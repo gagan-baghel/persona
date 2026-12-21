@@ -26,6 +26,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -45,8 +46,16 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/spacedoc/spacedocadapt"
 	"github.com/nwverse/persona/server/internal/workspaceboard"
 )
+
+const (
+	askTodoKeep   = askround.Keep
+	askTodoPrefix = askround.Prefix
+)
+
+var askClaimHold = askround.ClaimHold
 
 // testSpaceKindOwner is the extension the hub says contributes the space kind (extmgr/track_kinds.go).
 const testSpaceKindOwner = "space-conversations"
@@ -105,9 +114,7 @@ func admissionHub(t *testing.T) (*Service, *fakeHub, *resourceDevs) {
 func admissionSample(load float64, memTotal, memUsed, procs int64) *proto.MetricSample {
 	p := int(procs)
 	return &proto.MetricSample{
-		T: time.Now().Unix(), Load: &load,
-		MemTotal: memTotal, MemUsed: memUsed,
-		ClaudeProcs: &p,
+		T: time.Now().Unix(), Load: &load, MemTotal: memTotal, MemUsed: memUsed, ClaudeProcs: &p,
 	}
 }
 
@@ -986,6 +993,7 @@ func (e *todoEventEnv) leaders(ids ...string) {
 	for _, id := range ids {
 		if id != "" {
 			rows = append(rows, db.ConversationSpace{MachineID: machine, SessionID: id})
+			e.f.listSession(machine, id) // a direction's conversation is listed: its space is read from it (#34853)
 		}
 	}
 	e.s.noteConversationSpaces(ctx, rows)
@@ -1444,10 +1452,11 @@ func newPlacementTestEnv(t *testing.T) *placementTestEnv {
 		{SessionID: "conv_pub", Title: "Public Chat", Assistant: true},
 		{SessionID: "conv_priv", Title: "Private Health Chat", Assistant: true, Space: SpaceHealth},
 	}
+	base.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	base.sessions["linux-heavy"] = nil
 	base.sessions["linux-idle"] = nil
 	base.sessions["mac-1"] = nil
-	th := &todoEventHub{fakeHub: base}
+	th := &todoEventHub{Hub: base}
 
 	d := &resourceDevs{
 		fleetDevs: newFleetDevs(),
@@ -1458,10 +1467,8 @@ func newPlacementTestEnv(t *testing.T) *placementTestEnv {
 			"mac-1":       {Kind: "remote", OS: "darwin", Arch: "arm64", System: &proto.System{OS: "darwin", Arch: "arm64", Cores: 12}},
 		},
 		samples: map[string]*proto.MetricSample{
-			"hub-1":       admissionSample(0.2, 32<<30, 8<<30, 0),
-			"linux-heavy": admissionSample(4.0, 32<<30, 20<<30, 2),
-			"linux-idle":  admissionSample(0.5, 32<<30, 6<<30, 0),
-			"mac-1":       admissionSample(1.0, 32<<30, 8<<30, 1),
+			"hub-1": admissionSample(0.2, 32<<30, 8<<30, 0), "linux-heavy": admissionSample(4.0, 32<<30, 20<<30, 2),
+			"linux-idle": admissionSample(0.5, 32<<30, 6<<30, 0), "mac-1": admissionSample(1.0, 32<<30, 8<<30, 1),
 		},
 		versions: map[string]*bool{},
 	}
@@ -1472,15 +1479,10 @@ func newPlacementTestEnv(t *testing.T) *placementTestEnv {
 
 	store := &placementTaskStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 	env := &placementTestEnv{
-		f:     th,
-		d:     d,
-		store: store,
-		now:   time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC),
+		f: th, d: d, store: store, now: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC),
 	}
 	s := New(Options{
-		Hub:   th,
-		Store: func() Store { return store },
-		Logf:  func(string, ...any) {},
+		Hub: th, Store: func() Store { return store }, Logf: func(string, ...any) {},
 	})
 	env.s = s
 	s.models().AllowAllDiscovered(true)
@@ -1542,10 +1544,10 @@ func extractPlanID(t *testing.T, res string) string {
 func (e *placementTestEnv) setDevicesOnline(online map[string]bool) {
 	e.f.mu.Lock()
 	defer e.f.mu.Unlock()
-	for i := range e.f.devices {
-		on := online[e.f.devices[i].ID]
-		e.f.devices[i].Online = on
-		e.f.devices[i].Reachable = on
+	for i := range e.f.Hub.(*fakeHub).devices {
+		on := online[e.f.Hub.(*fakeHub).devices[i].ID]
+		e.f.Hub.(*fakeHub).devices[i].Online = on
+		e.f.Hub.(*fakeHub).devices[i].Reachable = on
 	}
 }
 
@@ -1851,36 +1853,34 @@ func batchPlanCountEnabled(ctx context.Context) bool {
 	return enabled
 }
 
-// countingBatchPlanStore counts the single-plan and batch reads on top of an in-memory plan store, so a test can
-// prove the list makes exactly one batch read and no single-plan reads.
+// countingBatchPlanStore counts the single-plan and batch reads of an in-memory plan store (planMemStore, the store a
+// test's service uses), so a test can prove the list makes exactly one batch read and no single-plan reads.
 type countingBatchPlanStore struct {
-	*planMemStore
-	one      atomic.Int64
-	batch    atomic.Int64
-	batchIDs atomic.Int64
-	fail     atomic.Bool
+	planMemStore *planMemStore
+	one          atomic.Int64
+	batch        atomic.Int64
+	batchIDs     atomic.Int64
+	fail         atomic.Bool
 }
 
 func newCountingBatchPlanStore() *countingBatchPlanStore {
-	return &countingBatchPlanStore{planMemStore: &planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
-}
-
-func (c *countingBatchPlanStore) TaskPlan(ctx context.Context, id string) (*db.TaskPlanRow, error) {
-	if batchPlanCountEnabled(ctx) {
-		c.one.Add(1)
+	c := &countingBatchPlanStore{planMemStore: &planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
+	c.planMemStore.onTaskPlan = func(ctx context.Context) {
+		if batchPlanCountEnabled(ctx) {
+			c.one.Add(1)
+		}
 	}
-	return c.planMemStore.TaskPlan(ctx, id)
-}
-
-func (c *countingBatchPlanStore) TaskPlansByID(ctx context.Context, ids []string) ([]db.TaskPlanRow, error) {
-	if batchPlanCountEnabled(ctx) {
-		c.batch.Add(1)
-		c.batchIDs.Add(int64(len(ids)))
+	c.planMemStore.onTaskPlansByID = func(ctx context.Context, ids []string) error {
+		if batchPlanCountEnabled(ctx) {
+			c.batch.Add(1)
+			c.batchIDs.Add(int64(len(ids)))
+		}
+		if c.fail.Load() {
+			return errors.New("connection reset")
+		}
+		return nil
 	}
-	if c.fail.Load() {
-		return nil, errors.New("connection reset")
-	}
-	return c.planMemStore.TaskPlansByID(ctx, ids)
+	return c
 }
 
 func (c *countingBatchPlanStore) snapshot() (one, batch, ids int64) {
@@ -1904,7 +1904,7 @@ func batchPlansService(tb testing.TB, st *countingBatchPlanStore) *Service {
 	if st == nil {
 		s = storelessService(tb, f)
 	} else {
-		s = newServiceOn(tb, f, st)
+		s = newServiceOn(tb, f, st.planMemStore)
 	}
 	setSettings(tb, s, func(v *Settings) { v.Main = "conv1" })
 	main := scopeSession("conv1", "Persona", "")
@@ -1946,7 +1946,7 @@ func batchPlansService(tb testing.TB, st *countingBatchPlanStore) *Service {
 		} else {
 			row := db.TaskPlanRow{ID: planID, Conversation: "conv1", State: planStarted,
 				Tasks: marshalPlanTasks([]PlanTask{task}), CreatedAt: pieceCreated, UpdatedAt: pieceCreated}
-			if err := st.CreateTaskPlan(context.Background(), row); err != nil {
+			if err := st.planMemStore.CreateTaskPlan(context.Background(), row); err != nil {
 				tb.Fatal(err)
 			}
 		}
@@ -1970,8 +1970,7 @@ func batchPlansService(tb testing.TB, st *countingBatchPlanStore) *Service {
 	s.accept.mu.Lock()
 	s.accept.loaded = true
 	s.accept.asks = map[string]*acceptAsk{askTodoID: {
-		Conclusion: true, Outcome: outcomeDecide, AskedAt: askAt,
-		Reason: "Choose the rollout order", Recommend: "Use the first option",
+		Conclusion: true, Outcome: outcomeDecide, AskedAt: askAt, Reason: "Choose the rollout order", Recommend: "Use the first option",
 	}}
 	s.accept.mu.Unlock()
 	return s
@@ -2043,36 +2042,20 @@ func setupHandoffFixture(t *testing.T, store Store, srcLauncher, srcAgent, srcPe
 	e.f.mu.Unlock()
 
 	todo, err := e.s.createTaskTodo(ctx, "Fix auth token refresh race", "Investigate and fix the refresh race.", "m1", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	brief, err := e.s.putTaskBrief(ctx, briefRecord{
-		StartedBy:    briefByOwner,
-		Conversation: "m1",
-		Goal:         "Eliminate duplicate refresh calls under concurrent 401s",
-		Request:      &BriefRequest{Text: "Fix the refresh race and add regression tests", At: time.Now().UTC()},
-		DoneWhen:     []string{"go test -race passes", "no duplicate refresh requests"},
-		OutOfBounds:  []string{"Do not change wire schema"},
+		StartedBy: briefByOwner, Conversation: "m1", Goal: "Eliminate duplicate refresh calls under concurrent 401s",
+		Request:  &BriefRequest{Text: "Fix the refresh race and add regression tests", At: time.Now().UTC()},
+		DoneWhen: []string{"go test -race passes", "no duplicate refresh requests"}, OutOfBounds: []string{"Do not change wire schema"},
 	}, todo.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.s.linkTodoAgent(ctx, todo.ID, "box", srcSess.SessionID, todo.Title, "/code/app", srcAgent); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
+	mustDo(t, e.s.linkTodoAgent(ctx, todo.ID, "box", srcSess.SessionID, todo.Title, "/code/app", srcAgent))
 	if st := e.s.todoDB(); st != nil {
 		_, err := st.InsertTodoDecision(ctx, db.TodoDecisionRow{
-			ID:        "dec_1",
-			TodoID:    todo.ID,
-			Question:  "How should refresh be serialized?",
-			Choice:    "Single-flight per token key",
-			Reason:    "Avoids lock contention across unrelated tokens",
-			Source:    db.DecisionCard,
-			CreatedAt: time.Now().UTC(),
+			ID: "dec_1", TodoID: todo.ID, Question: "How should refresh be serialized?", Choice: "Single-flight per token key",
+			Reason: "Avoids lock contention across unrelated tokens", Source: db.DecisionCard, CreatedAt: time.Now().UTC(),
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, err)
 	}
 	srcSess.MachineID = "box"
 	srcSess.Cwd = "/code/app"
@@ -2103,10 +2086,9 @@ func setupHandoffFixture(t *testing.T, store Store, srcLauncher, srcAgent, srcPe
 		},
 		"git.review": func(_ string, _ json.RawMessage) (any, error) {
 			return proto.GitReview{
-				Root:  "/code/app",
-				Scope: proto.ReviewUncommitted,
-				Base:  proto.GitReviewBase{Hash: "1111222233334444", Short: "1111222", Subject: "base commit"},
-				Head:  &proto.GitReviewHead{Hash: "1111222233334444", Short: "1111222", Branch: "fix/auth-race"},
+				Root: "/code/app", Scope: proto.ReviewUncommitted,
+				Base: proto.GitReviewBase{Hash: "1111222233334444", Short: "1111222", Subject: "base commit"},
+				Head: &proto.GitReviewHead{Hash: "1111222233334444", Short: "1111222", Branch: "fix/auth-race"},
 				Files: []proto.GitReviewFile{
 					{Path: "server/auth.go", Status: "modified", Added: 18, Deleted: 4},
 					{Path: ".env.local", Status: "modified", Refused: true},
@@ -2134,11 +2116,8 @@ func newFailingHandoffStore(base Store, failUpdateDelivery, failLinkAgent error)
 		base = &memStore{}
 	}
 	return &failingHandoffStore{
-		Store:              base,
-		rows:               map[string]db.TodoContextHandoffRow{},
-		byOp:               map[string]string{},
-		failUpdateDelivery: failUpdateDelivery,
-		failLinkAgent:      failLinkAgent,
+		Store: base, rows: map[string]db.TodoContextHandoffRow{}, byOp: map[string]string{}, failUpdateDelivery: failUpdateDelivery,
+		failLinkAgent: failLinkAgent,
 	}
 }
 
@@ -2254,14 +2233,8 @@ func setAllBatchSessions(f *fakeHub, todos []Todo, activeSession, status, text s
 			}
 		}
 		sessions = append(sessions, proto.Session{
-			SessionID: ag.SessionID,
-			MachineID: ag.MachineID,
-			Cwd:       ag.Cwd,
-			Agent:     "claude",
-			Status:    sStatus,
-			State:     sState,
-			LastText:  lastText,
-			UpdatedAt: time.Now(),
+			SessionID: ag.SessionID, MachineID: ag.MachineID, Cwd: ag.Cwd, Agent: "claude", Status: sStatus, State: sState,
+			LastText: lastText, UpdatedAt: time.Now(),
 		})
 	}
 	f.setSessions("box", sessions...)
@@ -2321,7 +2294,7 @@ type recordedKBEvent struct {
 
 // todoEventHub is a hub that carries extensions: it takes the todo events.
 type todoEventHub struct {
-	*fakeHub
+	Hub
 	mu    sync.Mutex
 	sent  []recordedKBEvent
 	block chan struct{} // when set, the hub takes no event until it is closed
@@ -2348,7 +2321,7 @@ type todoEventEnv struct {
 // runs the one-second wait and the thread posts' waits only when advanced.
 func newTodoEventEnv(t *testing.T, st Store, modulesOff ...string) *todoEventEnv {
 	t.Helper()
-	f := &todoEventHub{fakeHub: newFakeHub().withMachine()}
+	f := &todoEventHub{Hub: newFakeHub().withMachine()}
 	opts := Options{Hub: f, Logf: testLogf(t), ModulesOff: modulesOff}
 	if st != nil {
 		opts.Store = func() Store { return st }
@@ -2360,8 +2333,8 @@ func newTodoEventEnv(t *testing.T, st Store, modulesOff ...string) *todoEventEnv
 	// Install before settings publish: a wall-clock callback left from setup can otherwise
 	// re-arm the direction tree in the middle of a fake-clock scheduling assertion.
 	s.directions.after, s.dtree.after = clock.After, clock.After
-	s = withSettings(t, f.fakeHub, s)
-	return &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.fakeHub}, hub: f, clock: clock}
+	s = withSettings(t, f.Hub.(*fakeHub), s)
+	return &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.Hub.(*fakeHub)}, hub: f, clock: clock}
 }
 
 // told waits for the queue to reach the hub and returns what it has been told since the last call.
@@ -2515,8 +2488,7 @@ type heldRestartStore struct {
 
 func newHeldRestartStore() *heldRestartStore {
 	return &heldRestartStore{
-		memStore: &memStore{},
-		todos:    map[string]db.TodoRow{},
+		memStore: &memStore{}, todos: map[string]db.TodoRow{},
 	}
 }
 
@@ -2594,16 +2566,8 @@ func (s *heldRestartStore) LinkTodoAgentWithSource(_ context.Context, todoID, ma
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.agents = append(s.agents, db.TodoAgentRow{
-		TodoID:     todoID,
-		MachineID:  machineID,
-		SessionID:  sessionID,
-		LinkedAt:   linkedAt,
-		Title:      title,
-		Cwd:        cwd,
-		Agent:      agent,
-		StartError: startError,
-		Source:     source,
-		Via:        via,
+		TodoID: todoID, MachineID: machineID, SessionID: sessionID, LinkedAt: linkedAt, Title: title, Cwd: cwd, Agent: agent,
+		StartError: startError, Source: source, Via: via,
 	})
 	return nil, nil
 }
@@ -2794,15 +2758,6 @@ func outcomeEnvWithLog(t *testing.T, st Store, reply string, logf func(string, .
 }
 
 const outcomeReply = "修好了：登录页在横屏时用了固定宽度。PR https://github.com/o/weather/pull/12 已合并。注意 iPad 模拟器要用原版的，瘦身的复现不了。"
-
-type phaseOutcomeStore struct {
-	*ctxAwareLinkStore
-	decisions []db.TodoDecisionRow
-}
-
-func (s *phaseOutcomeStore) ListTodoDecisions(context.Context, string, bool) ([]db.TodoDecisionRow, error) {
-	return append([]db.TodoDecisionRow(nil), s.decisions...), nil
-}
 
 // todoPageRows is a paginated answer decoded back into rows for assertions: the wire type keeps the rows as the
 // json.RawMessage the handler already encoded, and decoding them here keeps these assertions on the row values.
@@ -3011,9 +2966,7 @@ func seedTodos(t *testing.T, database *db.DB, rows ...db.TodoRow) {
 
 // newTodo makes a todo through the API, its id.
 func (e *todoEnv) newTodo(title string) string {
-	var created struct{ Todo Todo }
-	_ = json.Unmarshal(e.must("POST", "/api/v1/todos", `{"title":"`+title+`"}`).Body.Bytes(), &created)
-	return created.Todo.ID
+	return e.create(title).ID
 }
 
 // todoTool runs one of the todo tools from conversation conv1.
@@ -3025,12 +2978,8 @@ func (e *todoEnv) tool(name string, args map[string]any) (string, error) {
 // todoByID is the todo as the apps read it now.
 func (e *todoEnv) todo(id string) (Todo, bool) {
 	e.t.Helper()
-	var res struct{ Todos []Todo }
-	_ = json.Unmarshal(e.must("GET", "/api/v1/todos", "").Body.Bytes(), &res)
-	for _, t := range res.Todos {
-		if t.ID == id {
-			return t, true
-		}
+	if row := e.get(id); row != nil {
+		return *row, true
 	}
 	return Todo{}, false
 }
@@ -3372,8 +3321,9 @@ func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond fun
 // can exercise persistence and Service restarts cleanly without external dependencies.
 type memBlockerStore struct {
 	memStore
-	bmu      sync.Mutex
-	blockers map[string]db.TodoBlockerRow
+	bmu             sync.Mutex
+	blockers        map[string]db.TodoBlockerRow
+	listActiveCalls atomic.Int64 // ListTodoReadinessBlockers calls
 }
 
 func newMemBlockerStore() *memBlockerStore {
@@ -3465,6 +3415,7 @@ func (m *memBlockerStore) ListActiveTodoBlockers(_ context.Context) ([]db.TodoBl
 }
 
 func (m *memBlockerStore) ListTodoReadinessBlockers(_ context.Context, todoIDs []string) ([]db.TodoBlockerRow, error) {
+	m.listActiveCalls.Add(1)
 	return m.listFiltered(func(r db.TodoBlockerRow) bool {
 		return slices.Contains(todoIDs, r.TodoID)
 	}), nil
@@ -3702,13 +3653,31 @@ func validKind() assistantwire.TrackKindConfig {
 	}
 }
 
-// trackRegistryStore is a memStore with a registry (assistant_tracks) of its own.
+// trackRegistryStore is a memStore with a registry (assistant_tracks) of its own and, if feed is set, the
+// conversations of each to-do's feed.
 type trackRegistryStore struct {
 	*memStore
 	rows []db.Track
+	fmu  sync.Mutex
+	feed map[string][]string // FeedConversations' answer by to-do, under fmu (nil: memStore's)
 }
 
 func (st *trackRegistryStore) Tracks(context.Context) ([]db.Track, error) { return st.rows, nil }
+
+func (st *trackRegistryStore) FeedConversations(ctx context.Context, refs, kinds []string) (map[string][]string, error) {
+	st.fmu.Lock()
+	defer st.fmu.Unlock()
+	if st.feed == nil {
+		return st.memStore.FeedConversations(ctx, refs, kinds)
+	}
+	out := map[string][]string{}
+	for _, ref := range refs {
+		if convs := st.feed[ref]; len(convs) > 0 {
+			out[ref] = append([]string(nil), convs...)
+		}
+	}
+	return out, nil
+}
 
 // qaKindConfig is the kind of acceptance item 23 (#13472): a space whose information carries emotion, with a daily
 // rhythm, pushes capped at P1, reviewed by its own routine and listed under a group of its own.
@@ -3731,46 +3700,30 @@ type spaceMDNode struct {
 	offline bool
 }
 
-// spaceMDService is spaceTrackService with nodes that keep SPACE.md, a conversation in qa-plain (plain-00-0000), and
-// a node answering assistant.space_md the way node/assistant_space_md.go does, its digest the content's length.
 func spaceMDService(t *testing.T) (*Service, *fakeHub, *spaceMDNode) {
 	t.Helper()
 	s, f := spaceTrackService(t)
 	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "plain-00-0000", Cwd: "/home/me/.persona/tracks/qa-plain",
 		Assistant: true, Space: "qa-plain", Title: "QA plain", LastText: "budget"})
-	// With devices the manager answers session.get from its own nodes' lists, never the fake hub's: the server's node
-	// lists the same conversations, so selfSpace finds plain-00-0000 in qa-plain.
 	fd := newFleetDevs()
 	fd.add("server", "server").home = "/home/me"
 	fd.setSessions("server", append([]proto.Session(nil), f.sessions["server"]...))
 	s.devs = spaceDevs{fleetDevs: fd}
 	n := &spaceMDNode{content: "# QA plain\n\n" + spaceStateBegin + "\n" + spaceStateEnd + "\n"}
-	digest := func(s string) string { return fmt.Sprint(len(s)) }
+
 	f.answerNode(assistantwire.DeviceAssistantSpaceMD, func(_ string, raw json.RawMessage) (any, error) {
-		var c assistantwire.SpaceMDCall
-		if err := json.Unmarshal(raw, &c); err != nil {
-			return nil, err
-		}
+		c := pureCoreJSON[assistantwire.SpaceMDCall](t, raw)
 		n.calls = append(n.calls, c)
 		if n.offline {
 			return nil, fmt.Errorf("server: %w", apierr.ErrOffline)
 		}
-		cur := assistantwire.SpaceMD{Content: n.content, Digest: digest(n.content)}
 		switch c.Op {
 		case assistantwire.SpaceMDPutHuman:
-			switch {
-			case c.BaseDigest != cur.Digest:
-				cur.Refused = assistantwire.SpaceMDStale
-			case !strings.Contains(c.Content, spaceStateBegin+"\n"+spaceStateEnd):
-				cur.Refused = assistantwire.SpaceMDManaged
-			default:
-				n.content = c.Content
-				cur = assistantwire.SpaceMD{Content: n.content, Digest: digest(n.content)}
-			}
+			n.content = c.Content
 		case assistantwire.SpaceMDPutState:
-			cur.State = c.State
+			n.content = spacedocadapt.ApplyStateUpdate(n.content, c.State).Content
 		}
-		return cur, nil
+		return assistantwire.SpaceMD{Content: n.content, Digest: spacedocadapt.Read(n.content).Digest}, nil
 	})
 	return s, f, n
 }
@@ -3939,7 +3892,7 @@ func (d *boardDevs) List() []devices.Summary {
 	out := []devices.Summary{}
 	for _, id := range d.order {
 		if m := d.machines[id]; m != nil {
-			out = append(out, devices.Summary{ID: id, Name: id, Online: m.online, Home: m.home, HomeReal: m.homeReal})
+			out = append(out, devices.Summary{ID: id, Name: id, Online: m.online, Reachable: m.online, Home: m.home, HomeReal: m.homeReal})
 		}
 	}
 	return out
@@ -4125,12 +4078,25 @@ func custodyWorld(t *testing.T) *Service {
 	return s
 }
 
-// spaceSupervised makes lead the conversation space's configuration names as its supervisor (spaceprofile).
+// spaceSupervised projects an active seat into the in-memory registry.
 func spaceSupervised(s *Service, space, lead string) {
 	s.trackReg.mu.Lock()
 	defer s.trackReg.mu.Unlock()
 	s.trackReg.list, s.trackReg.at = append(s.builtinTracks(), trackEntry{Slug: space, Config: assistantwire.TrackKindConfig{
-		Supervision: "leaders"}, Override: []byte(`{"supervisor":"` + lead + `"}`)}), time.Now()
+		Supervision: "none"}, Supervisor: lead}), time.Now()
+	s.directions.seats.Invalidate()
+}
+
+// privateSpace turns space's privacy on (SpacePrivacy), as the owner does in its settings.
+func privateSpace(s *Service, space string) {
+	s.trackReg.mu.Lock()
+	for i := range s.trackReg.list {
+		if s.trackReg.list[i].Slug == space {
+			s.trackReg.list[i].Config.SpacePrivacy = true
+		}
+	}
+	s.trackReg.mu.Unlock()
+	s.directions.seats.Invalidate()
 }
 
 // briefingOn gives s one daily routine with facts on (enabled as given), due within the hour: what a held decision
@@ -4152,17 +4118,16 @@ func waitingDecision() map[string]any {
 	return a
 }
 
-// acceptPutFails is a store that cannot write the asks.
-type acceptPutFails struct {
-	*memStore
-	fail bool
-}
-
-func (m *acceptPutFails) PutSetting(ctx context.Context, key string, v any) error {
-	if key == acceptanceKey && m.fail {
-		return errors.New("the store is away")
+// acceptPutFails returns a store that cannot write the asks.
+func acceptPutFails() *memOver {
+	m := &memOver{memStore: &memStore{}}
+	m.putSetting = func(ctx context.Context, key string, v any) error {
+		if key == acceptanceKey {
+			return errors.New("the store is away")
+		}
+		return m.memStore.PutSetting(ctx, key, v)
 	}
-	return m.memStore.PutSetting(ctx, key, v)
+	return m
 }
 
 func (m *memStore) PlacementAudit(_ context.Context, since time.Time, limit int) ([]db.PlacementRow, error) {
@@ -4281,10 +4246,7 @@ func directionFilingSetSessions(e *todoEventEnv, extra ...proto.Session) {
 
 func releaseDecision() map[string]any {
 	return map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-		"verdict":   "needs_user",
-		"why_owner": "priority",
-		"reason":    "When should we ship?",
-		"recommend": "Ship Friday",
+		"verdict": "needs_user", "why_owner": "priority", "reason": "When should we ship?", "recommend": "Ship Friday",
 		"options": []map[string]string{
 			{"label": "Ship Friday", "leads_to": "Goes out before the weekend"},
 			{"label": "Wait for Monday", "leads_to": "Safer monitoring window"},
@@ -4316,4 +4278,55 @@ func ryokanDecision() map[string]any {
 			{"label": "Tsuki", "leads_to": "The quietest, at the top of the budget"},
 		},
 		"cost_of_waiting": "Rooms for that weekend sell out", "prior_decision": fixturePriorDecision, "new_context": fixtureNewContext}
+}
+
+func ptrBool(b bool) *bool { return &b }
+
+func useAdmissionSettings[T AdmissionSettings | string](t *testing.T, s *Service, setting T) {
+	t.Helper()
+	var cfg AdmissionSettings
+	switch v := any(setting).(type) {
+	case AdmissionSettings:
+		cfg = v
+	case string:
+		if err := json.Unmarshal([]byte(v), &cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.admission.cached, s.admission.at = &cfg, time.Now()
+}
+
+func armStopAnswer(e *todoEnv, err error) {
+	e.t.Helper()
+	e.f.answerNode(deviceSessionStop, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"stopped": false}, err
+	})
+}
+
+// stopCallIDs reads every session.stop target from the fake's recorded calls (custom node answers do
+// not populate f.stopped).
+func stopCallIDs(e *todoEnv) []string {
+	e.t.Helper()
+	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
+	var ids []string
+	for _, c := range e.f.calls {
+		if c.Method != deviceSessionStop {
+			continue
+		}
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(c.Params, &p)
+		ids = append(ids, p.SessionID)
+	}
+	return ids
+}
+
+func assertOneStopFor(t *testing.T, e *todoEnv, wantID string) {
+	t.Helper()
+	ids := stopCallIDs(e)
+	if len(ids) != 1 || ids[0] != wantID {
+		t.Fatalf("session.stop targets = %v, want exactly [%s]", ids, wantID)
+	}
 }

@@ -13,15 +13,38 @@ export interface Face { points: ScenePoint[]; color?: string; material: string; 
 export interface SceneGeometry { bounds: Bounds; faces: Face[] }
 
 const DEFAULTS = { matte: "#B8BDC5", glass: "#B8D8E8", metal: "#A9ADB5", screen: "#20242B", tile: "#D8CDBB", wood: "#B98955" };
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const rad = (degrees: number) => degrees * Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export function sceneCamera(input?: SceneCamera): SceneCameraState {
-  const yaw = ((input?.yaw ?? 225) % 360 + 360) % 360;
-  return { yaw, pitch: clamp(input?.pitch ?? 35, 10, 90), zoom: clamp(input?.zoom ?? 1, 0.5, 4) };
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const pair = (value: unknown): value is [number, number] => Array.isArray(value) && value.length === 2 && finite(value[0]) && finite(value[1]);
+export const scenePosition = (at: unknown, height?: unknown) => pair(at) && (height === undefined || finite(height));
+
+function validShapes(input: readonly SceneShape[]): SceneShape[] {
+  if (!Array.isArray(input)) return [];
+  return input.filter((shape) => {
+    if (!shape || typeof shape !== "object" || !finite(shape.bottom) || !finite(shape.top)) return false;
+    if (shape.kind === "box") return scenePosition(shape.center) && pair(shape.size) && shape.size[0] > 0 && shape.size[1] > 0 &&
+      (shape.yaw === undefined || finite(shape.yaw)) && (shape.round === undefined || finite(shape.round));
+    if (shape.kind === "cylinder") return scenePosition(shape.center) && finite(shape.radius) && shape.radius > 0;
+    if (shape.kind === "prism") return Array.isArray(shape.points) && shape.points.length >= 3 && shape.points.every(pair);
+    return false;
+  });
 }
 
-export function sceneBounds(shapes: readonly SceneShape[]): Bounds {
+export function sceneCamera(input?: SceneCamera): SceneCameraState {
+  const inputYaw = input?.yaw, inputPitch = input?.pitch, inputZoom = input?.zoom;
+  const yawValue = finite(inputYaw) ? inputYaw : 225;
+  const yaw = ((yawValue % 360 + 360) % 360);
+  return {
+    yaw,
+    pitch: clamp(finite(inputPitch) ? inputPitch : 35, 10, 90),
+    zoom: clamp(finite(inputZoom) ? inputZoom : 1, 0.5, 4),
+  };
+}
+
+function boundsOf(shapes: readonly SceneShape[]): Bounds {
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minH = Infinity, maxH = -Infinity;
   const include = (x: number, y: number, bottom: number, top: number) => {
     minX = Math.min(minX, x); maxX = Math.max(maxX, x);
@@ -42,11 +65,17 @@ export function sceneBounds(shapes: readonly SceneShape[]): Bounds {
       for (const p of shape.points) include(p[0], p[1], shape.bottom, shape.top);
     }
   }
-  if (!Number.isFinite(minX)) return { minX: -0.5, maxX: 0.5, minY: -0.5, maxY: 0.5, minH: 0, maxH: 1 };
+  if (![minX, maxX, minY, maxY, minH, maxH, maxX - minX, maxY - minY, maxH - minH].every(Number.isFinite)) {
+    return { minX: -0.5, maxX: 0.5, minY: -0.5, maxY: 0.5, minH: 0, maxH: 1 };
+  }
   if (maxX - minX < 0.01) { minX -= 0.05; maxX += 0.05; }
   if (maxY - minY < 0.01) { minY -= 0.05; maxY += 0.05; }
   if (maxH - minH < 0.005) maxH = minH + 0.05;
   return { minX, maxX, minY, maxY, minH, maxH };
+}
+
+export function sceneBounds(shapes: readonly SceneShape[]): Bounds {
+  return boundsOf(validShapes(shapes));
 }
 
 export function sceneProjection(bounds: Bounds, input: SceneCameraState, width: number, height: number): SceneProjection {
@@ -106,7 +135,7 @@ function planOf(shape: SceneShape): [number, number][] {
   });
 }
 
-export function sceneFaces(shapes: readonly SceneShape[]): Face[] {
+function facesOf(shapes: readonly SceneShape[]): Face[] {
   const faces: Face[] = [];
   for (const shape of shapes) {
     const box = shape.kind === "box" ? shape : undefined;
@@ -146,8 +175,13 @@ export function sceneFaces(shapes: readonly SceneShape[]): Face[] {
   return faces;
 }
 
-export function sceneGeometry(shapes: readonly SceneShape[]): SceneGeometry {
-  return { bounds: sceneBounds(shapes), faces: sceneFaces(shapes) };
+export function sceneFaces(shapes: readonly SceneShape[]): Face[] {
+  return facesOf(validShapes(shapes));
+}
+
+export function sceneGeometry(input: readonly SceneShape[]): SceneGeometry {
+  const shapes = validShapes(input);
+  return { bounds: boundsOf(shapes), faces: facesOf(shapes) };
 }
 
 function rgb(hex: string): [number, number, number] {
@@ -164,7 +198,9 @@ function path(ctx: CanvasRenderingContext2D, points: ProjectedPoint[]) {
   ctx.closePath();
 }
 function materialColor(face: Face): string {
-  return face.color || DEFAULTS[face.material as keyof typeof DEFAULTS] || DEFAULTS.matte;
+  return typeof face.color === "string" && HEX_COLOR.test(face.color)
+    ? face.color
+    : DEFAULTS[face.material as keyof typeof DEFAULTS] || DEFAULTS.matte;
 }
 
 /** Draw one frame. Pins stay DOM controls above it; active lamp gradients are lighting only. */
@@ -177,11 +213,15 @@ export function drawScene(
   camera: SceneCameraState,
   dark: boolean,
 ): void {
-  const project = sceneProjection(geometry.bounds, camera, width, height);
+  if (!finite(width) || !finite(height) || width <= 0 || height <= 0) return;
+  const cam = sceneCamera(camera);
+  const project = sceneProjection(geometry.bounds, cam, width, height);
   ctx.clearRect(0, 0, width, height);
-  const faces = geometry.faces.map((face) => {
+  const faces = geometry.faces.flatMap((face) => {
+    if (face.points.length < 3) return [];
     const points = face.points.map((p) => project(p.x, p.y, p.h));
-    return { face, points, depth: points.reduce((sum, p) => sum + p.depth, 0) / points.length };
+    if (!points.every((p) => finite(p.x) && finite(p.y) && finite(p.depth))) return [];
+    return [{ face, points, depth: points.reduce((sum, p) => sum + p.depth, 0) / points.length }];
   }).sort((a, b) => a.depth - b.depth);
   for (const { face, points } of faces) {
     const color = materialColor(face);
@@ -211,11 +251,17 @@ export function drawScene(
       ctx.strokeStyle = face.material === "tile" ? "rgba(0,0,0,0.12)" : "rgba(70,35,12,0.16)";
       ctx.lineWidth = 0.7;
       const step = face.material === "tile" ? 24 : 13;
-      for (let x = Math.floor(minX / step) * step; x < maxX + step; x += step) {
-        ctx.beginPath(); ctx.moveTo(x, minY); ctx.lineTo(x, maxY); ctx.stroke();
+      const firstX = clamp(Math.floor(minX / step) * step, 0, width), lastX = clamp(maxX + step, 0, width);
+      const y0 = clamp(minY, 0, height), y1 = clamp(maxY, 0, height);
+      for (let x = firstX; x < lastX; x += step) {
+        ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
       }
-      if (face.material === "tile") for (let y = Math.floor(minY / step) * step; y < maxY + step; y += step) {
-        ctx.beginPath(); ctx.moveTo(minX, y); ctx.lineTo(maxX, y); ctx.stroke();
+      if (face.material === "tile") {
+        const firstY = clamp(Math.floor(minY / step) * step, 0, height), lastY = clamp(maxY + step, 0, height);
+        const x0 = clamp(minX, 0, width), x1 = clamp(maxX, 0, width);
+        for (let y = firstY; y < lastY; y += step) {
+          ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+        }
       }
       ctx.restore();
     }
@@ -227,9 +273,10 @@ export function drawScene(
   }
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = "screen";
-  for (const pin of pins.filter((p) => p.light?.on).slice(0, 16)) {
+  for (const pin of pins.filter((p) => p.light?.on && scenePosition(p.at, p.height)).slice(0, 16)) {
     const p = project(pin.at[0], pin.at[1], pin.height ?? 0);
-    const radius = 90 * camera.zoom;
+    const radius = 90 * cam.zoom;
+    if (!finite(p.x) || !finite(p.y) || !finite(radius) || radius <= 0) continue;
     const gradient = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, radius);
     gradient.addColorStop(0, pin.light?.warmth === "cool" ? "rgba(190,220,255,0.32)" : "rgba(255,210,125,0.36)");
     gradient.addColorStop(1, "rgba(0,0,0,0)");

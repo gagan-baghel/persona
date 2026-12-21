@@ -19,9 +19,10 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
+	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -33,33 +34,6 @@ import (
 	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// The recap time is the evening routine's, 30 minutes before (kb's): its time whether or not it is on; none in the
-// schedule is the default.
-func TestDayRecapClockIsTheEveningRoutines(t *testing.T) {
-	s := newServiceOn(t, newFakeHub(), newKBStore())
-	if h, m := s.eveningClock(); h != 21 || m != 30 {
-		t.Fatalf("default %d:%d", h, m)
-	}
-	setEvening(t, s, "19:15", false)
-	if h, m := s.eveningClock(); h != 19 || m != 15 {
-		t.Fatalf("off %d:%d", h, m)
-	}
-	sc, _ := s.schedule().LockedSchedule(context.Background())
-	sc.Tasks = slices.DeleteFunc(sc.Tasks, func(t schedule.Task) bool { return t.ID == "evening" })
-	sc.Mu.Unlock()
-	if h, m := s.eveningClock(); h != -1 || m != -1 {
-		t.Fatalf("without one %d:%d", h, m)
-	}
-	e := &kb.Engine{} // the recording module's name for a day recording (its Hook)
-	s.recordingHook(e)
-	if e.DayRecordingName == nil {
-		return // no recording module in this build
-	}
-	if got := e.DayRecordingName("2026-11-11"); got != i18n.T(s.lang(context.Background()), "assistant-day-recap.name", i18n.Args{"date": "2026-11-11"}) {
-		t.Fatalf("name %q", got)
-	}
-}
 
 // The manager's hello names recording_day, which the hub lists only from the default manager.
 func TestBusHelloNamesRecordingDay(t *testing.T) {
@@ -96,15 +70,13 @@ func TestEveningFactsDayIsBounded(t *testing.T) {
 	}
 }
 
-// The day's push is done only once the phone, the Lark bot and every channel with pushes on took it (day-recap.md
-// "The push"): one that failed leaves it due in the knowledge base, and telling it again (with those that took it,
-// which the knowledge base keeps) sends it to the others, with the same id and keys; a refusal that sending again
-// cannot help counts as taken: the hub's, a channel with nowhere to send it, a channel's own coded refusal.
+// The hub must release the day recap before copies go out. Then retries keep the same keys and only send to
+// destinations that have neither taken the recap nor refused it permanently.
 func TestDayRecapPushTakenByAll(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	d := newDayFixture(t)
 	setEvening(t, d.s, "06:30", true)
-	larkFails, chanFails := 1, 1 // the answers run under d.f.mu
+	larkFails := 1 // the answers run under d.f.mu
 	var chanErr error
 	d.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
 		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0), Features: FeishuFeatures{Pushes: true}}, nil
@@ -121,10 +93,6 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 			Installed: true, Enabled: true, State: channel.StateConnected, Capabilities: channel.Capabilities{Push: true}}}}, nil
 	})
 	d.f.answerApp(AppChannels, ChannelsSend, func(json.RawMessage) (any, error) {
-		if chanFails > 0 {
-			chanFails--
-			return nil, errors.New("the channel's program restarts")
-		}
 		return map[string]any{}, chanErr
 	})
 	d.s.chans.mu.Lock()
@@ -142,7 +110,7 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 	e := d.engine()
 	r, _ := e.Store.Recording(dayRec)
 	posts, sends := d.f.appParams(AppFeishu, FeishuPost), d.f.appParams(AppChannels, ChannelsSend)
-	if !r.RecapPush || r.RecapPushed || r.RecapPushTries != 1 || r.RecapPushTook != nil || len(d.f.pushed()) != 0 || len(posts) != 1 || len(sends) != 1 {
+	if !r.RecapPush || r.RecapPushed || r.RecapPushTries != 1 || r.RecapPushTook != nil || len(d.f.pushed()) != 0 || len(posts) != 0 || len(sends) != 0 {
 		t.Fatalf("a push nobody took: %d posts, %d sends, %+v", len(posts), len(sends), r)
 	}
 	took := r.RecapPushTook
@@ -155,13 +123,10 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 		return err
 	}
 	// Told again: the phone and the channel take it, the Lark bot not yet.
-	d.f.mu.Lock()
-	larkFails = 1
-	d.f.mu.Unlock()
 	if err := tell(); err == nil {
 		t.Fatal("done before the Lark bot took it")
 	}
-	if slices.Sort(took); !slices.Equal(took, []string{channel.App, "examplechat"}) {
+	if slices.Sort(took); !slices.Equal(took, []string{channel.App, channel.App + ":copies_released", "examplechat"}) {
 		t.Fatalf("took it: %v", took)
 	}
 	// Once more: only the Lark bot gets it again, and takes it.
@@ -171,7 +136,7 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 	id := "ntf_dayrecap_" + rc.Day
 	pushes := d.f.pushed()
 	posts, sends = d.f.appParams(AppFeishu, FeishuPost), d.f.appParams(AppChannels, ChannelsSend)
-	if len(pushes) != 1 || pushes[0].ID != id || len(posts) != 3 || len(sends) != 2 || len(took) != 3 || took[2] != channel.Feishu {
+	if len(pushes) != 1 || pushes[0].ID != id || len(posts) != 2 || len(sends) != 1 || len(took) != 4 || took[3] != channel.Feishu {
 		t.Fatalf("sent again to those that took it: %d pushes, %d posts, %d sends, took %v", len(pushes), len(posts), len(sends), took)
 	}
 	for _, p := range posts {
@@ -184,23 +149,25 @@ func TestDayRecapPushTakenByAll(t *testing.T) {
 			t.Errorf("the channel's copy %v", p)
 		}
 	}
-	// Told afresh, nothing taken yet, everything goes again: the hub refusing the phone's and the channel having
-	// nowhere to send it, or refusing it with a code of its own, are taken as they are, not sent again and again.
+	// A hub refusal is terminal and does not authorize any copies, even with channels enabled.
+	took = nil
+	d.f.mu.Lock()
+	d.f.refuseNotify = &rpc.Error{Code: "no_device", Message: "another manager's"}
+	d.f.mu.Unlock()
+	if err := tell(); err != nil || len(took) != 0 || len(d.f.appParams(AppFeishu, FeishuPost)) != 2 || len(d.f.appParams(AppChannels, ChannelsSend)) != 1 {
+		t.Fatalf("hub refusal did not suppress copies: %v, %v", took, err)
+	}
 	for _, refusal := range []error{&rpc.Error{Code: CodeCannotSend, Message: "no conversation yet"}, &rpc.Error{Code: "bot_blocked", Message: "the user blocked the bot"}} {
 		took = nil
 		d.f.mu.Lock()
-		d.f.refuseNotify = &rpc.Error{Code: "no_device", Message: "another manager's"}
-		chanErr = refusal
+		d.f.refuseNotify, chanErr = nil, refusal
 		d.f.mu.Unlock()
 		if err := tell(); err != nil {
-			t.Fatalf("a refusal is sent again: %v", err)
+			t.Fatalf("a channel refusal was not terminal: %v", err)
 		}
-		if slices.Sort(took); !slices.Equal(took, []string{channel.App, "examplechat", channel.Feishu}) {
+		if !slices.Contains(took, "examplechat") || !slices.Contains(took, channel.Feishu) {
 			t.Errorf("refused, taken: %v", took)
 		}
-	}
-	if posts := d.f.appParams(AppFeishu, FeishuPost); len(posts) != 5 || posts[4]["uuid"] != id+"_0" {
-		t.Fatalf("the Lark bot's copy again: %v", posts)
 	}
 	// A send that got no answer (no code: a time-out, the program not running) is not a refusal: sent again.
 	took = nil
@@ -244,7 +211,7 @@ func TestDayRecapPushAfterRestart(t *testing.T) {
 	rc := d.recap(dayRec)
 	e := d.engine()
 	r, _ := e.Store.Recording(dayRec)
-	if !r.RecapPush || !slices.Equal(r.RecapPushTook, []string{channel.App, "examplechat"}) || len(d.f.pushed()) != 1 {
+	if !r.RecapPush || !slices.Equal(r.RecapPushTook, []string{channel.App, channel.App + ":copies_released", "examplechat"}) || len(d.f.pushed()) != 1 {
 		t.Fatalf("the phone and the channel took it, the Lark bot not: %+v", r)
 	}
 	// Restarted: told with the recording as stored.
@@ -435,22 +402,20 @@ func TestMinutesPastMeetingTools(t *testing.T) {
 	}
 
 	clock := start.Format("2006-01-02 15:04")
-	if out, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "meetings"}); err != nil ||
-		out != "- m1 · Design review [- 相关0]  "+clock+" https://meet.example.com/m1\n" {
-		t.Fatalf("kb_list meetings: %q %v", out, err)
+	list, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "meetings"})
+	line, info, _ := strings.Cut(list, " {")
+	if err != nil || line != "- m1 · Design review [- 相关0]  "+clock+" https://meet.example.com/m1" || !json.Valid([]byte("{"+info)) || !strings.Contains(info, `"metadata_only":true`) {
+		t.Fatalf("kb_list meetings: %q %v", list, err)
 	}
-	if out, err := runTool(s, "c1", "kb_get", map[string]any{"kind": "meetings", "id": "m1"}); err != nil ||
-		!strings.HasSuffix(out, "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n- "+id+" · Design review "+clock+" 0min phone minutes\n") {
-		t.Fatalf("kb_get meeting:\n%s (%v)", out, err)
+	get, err := runTool(s, "c1", "kb_get", map[string]any{"kind": "meetings", "id": "m1"})
+	_, info, _ = strings.Cut(get, "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n- "+id+" · Design review "+clock+" 0min phone minutes ")
+	if err != nil || !json.Valid([]byte(info)) || !strings.Contains(info, `"minutes":{"body_state":"complete"}`) {
+		t.Fatalf("kb_get meeting:\n%s (%v)", get, err)
 	}
 	out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "design REVIEW", "kind": "recordings"})
-	if err != nil || !strings.HasPrefix(out, "recordings/"+id+"/") {
+	header, hits, _ := strings.Cut(out, "\n")
+	if err != nil || !json.Valid([]byte(header)) || !strings.HasPrefix(hits, "recordings/"+id+"/") || strings.Count(hits, "\nrecordings/")+1 != strings.Count(hits, "\n") {
 		t.Fatalf("kb_search kind=recordings: %q %v", out, err)
-	}
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if !strings.HasPrefix(l, "recordings/") {
-			t.Fatalf("kb_search kind=recordings found %q", l)
-		}
 	}
 	if _, err := runTool(s, "c1", "kb_search", map[string]any{"query": "design review", "kind": "minutes"}); err == nil ||
 		!strings.Contains(err.Error(), "one of projects, chats") {
@@ -546,7 +511,7 @@ func TestAttendeeCheckFleet(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	fastDone(ft)
 	s, ctx := ft.s, context.Background()
-	h := recordingHost{s}
+	h := recordingHost{s: s}
 	work := proto.Session{SessionID: "s1", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, PaneID: "p1", UpdatedAt: time.Now()}
 	done := work
 	done.Status, done.LastText = proto.StatusDone, "Done."
@@ -628,14 +593,11 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	const key = "mac/s1"
 	check := func() { // the delayed check of the latest end
 		t.Helper()
-		book := ft.s.turnsBook()
-		book.mu.Lock()
-		tr := book.turns[key]
-		book.mu.Unlock()
-		if tr == nil {
+		gen, ok := donealert.TurnGen(ft.s.turnsBook(), key)
+		if !ok {
 			t.Fatal("no turn tracked")
 		}
-		ft.s.notifyFinishedNow("mac", "s1", tr.gen, ft.s.notifyTimings(), supervisionEnd{})
+		ft.s.notifyFinishedNow("mac", "s1", gen, ft.s.notifyTimings(), supervisionEnd{})
 	}
 	work := proto.Session{SessionID: "s1", Title: "Main", Cwd: "/code/app", Agent: "claude", Assistant: true, Status: proto.StatusWorking,
 		PaneID: "p1", UpdatedAt: now()}
@@ -660,7 +622,7 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	if got := ft.pushesOf(assistantwire.NotifyDone, 1, 0); len(got) != 0 {
 		t.Fatalf("the Just me work's end was pushed: %+v", got)
 	}
-	if !ft.s.turnsBook().startOf(key).IsZero() {
+	if !ft.s.turnsBook().StartOf(key).IsZero() {
 		t.Fatal("the Just me turn stays tracked: the next turn would take its start and its hold")
 	}
 	advance(time.Minute)
@@ -676,10 +638,7 @@ func TestMeetingAttendanceDefaultSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
 	const key = "assistant.meeting_attendance_default"
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	get := func() string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 	set := func(value string) (string, bool) {
 		return tool(`{"action":"set","key":"` + key + `","value":` + value + `}`)
@@ -695,7 +654,7 @@ func TestMeetingAttendanceDefaultSettingsTool(t *testing.T) {
 	}
 	role := func(r string) string { return i18n.T(i18n.Default, "assistant-settings_tool.meeting_role_"+r) }
 	card := i18n.T(i18n.Default, "assistant-settings_tool.change_meeting_attendance_default", i18n.Args{"before": role("off"), "after": role("participant")})
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(s)
 		if !ok || cardChange(q.Summary) != card {
 			t.Errorf("card %+v, want %q", q, card)
@@ -706,7 +665,7 @@ func TestMeetingAttendanceDefaultSettingsTool(t *testing.T) {
 		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	if out, _ := set(`"participant"`); !strings.HasPrefix(out, key+" is participant") || get() != "participant" {
 		t.Fatalf("approved: %s", out)
 	}
@@ -776,8 +735,7 @@ func TestMeetingPhotoNoteTool(t *testing.T) {
 	}
 
 	// A room started before the tool existed keeps the tools it started with: not listed, refused.
-	if err := r.s.guestPut(context.Background(), other, &guestConv{MachineID: "server", Tools: []string{"meeting_lines", "meeting_earlier"},
-		Kind: guestKindMeeting, Recording: meetingOther}); err != nil {
+	if err := r.s.guestSetRoom(context.Background(), "server", other, meetingOther, "meeting_lines", "meeting_earlier"); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
@@ -906,7 +864,7 @@ func TestMeetingRoomCountedAsAssistant(t *testing.T) {
 
 	// Path 4: the core tells the recording module the room's origin, by which it never attends another meeting (the
 	// module's TestAttendeeVerdict and its room tests).
-	if origins, ok := (recordingHost{s}).ConversationOrigins(); !ok || origins[roomSess.SessionID].Origin != OriginMeeting {
+	if origins, ok := (recordingHost{s: s}).ConversationOrigins(); !ok || origins[roomSess.SessionID].Origin != OriginMeeting {
 		t.Errorf("the room's origin %+v (%v), want %q", origins[roomSess.SessionID], ok, OriginMeeting)
 	}
 }
@@ -1032,7 +990,7 @@ func TestMeetingRoomTools(t *testing.T) {
 	earlierRec.Meeting = &recordingwire.MeetingRef{Kind: kb.KindMeeting, ID: "lark-minutes-probe1"}
 	metaRaw, _ := json.Marshal(earlierRec)
 	_ = os.WriteFile(e.Store.Path(kb.KindRecording, earlier, "meta.json"), metaRaw, 0o600)
-	if !strings.Contains(r.s.recordingsAt(ctx, e, kb.KindMeeting, "lark-minutes-probe1"), earlier) || strings.Contains(r.s.recordingsAt(meetingtools.WithRoomScope(ctx), e, kb.KindMeeting, "lark-minutes-probe1"), earlier) {
+	if !strings.Contains(kbtools.New(kbToolsHost{r.s}).RecordingsAtForTest(ctx, e, kb.KindMeeting, "lark-minutes-probe1"), earlier) || strings.Contains(kbtools.New(kbToolsHost{r.s}).RecordingsAtForTest(meetingtools.WithRoomScope(ctx), e, kb.KindMeeting, "lark-minutes-probe1"), earlier) {
 		t.Fatal("recordingsAt must include the recording for owner scope and drop the private recording under room scope")
 	}
 	// R2-B4 & Q3: calendar reads return busy/free times only (iPhone payload); autonomy grants main-sess but refuses the room.

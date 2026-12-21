@@ -69,8 +69,17 @@ var ErrNoNode = errors.New("no persona node")
 // Non-Desktop processes spawning it receive an empty tool list; authorization always relies on kernel lineage.
 const MCPScopeDesktop = "desktop"
 
+// MCPScopeAgyAgent marks the scoped MCP server entry installed in Persona's native Antigravity plugin
+// (~/.gemini/config/plugins/persona-agy/mcp_config.json). Only verified Persona-started interactive Antigravity CLI
+// panes receive Agent tools; Antigravity Desktop, ACP assistant/guest/inbox workers, and user-opened external agy
+// sessions receive an empty tool list.
+const MCPScopeAgyAgent = "agy-agent"
+
 // Request is one line a client sends on the node socket; the node answers with one line.
-const ReadonlyReportTokenEnv = "PERSONA_READONLY_REPORT_TOKEN"
+const (
+	ReadonlyReportTokenEnv = "PERSONA_READONLY_REPORT_TOKEN"
+	DispatchReadonlyEnv    = "PERSONA_DISPATCH_READONLY"
+)
 
 type Request struct {
 	ClientSchemaHash     string                          `json:"client_schema_hash,omitempty"`
@@ -119,6 +128,12 @@ type Request struct {
 	// WriteBoundary: a PreToolUse hook of a conversation started with the main conversation's write boundary
 	// (PERSONA_MAIN_WRITE_BOUNDARY): a node that cannot check one of its writes refuses it. Older nodes ignore it.
 	WriteBoundary bool `json:"write_boundary,omitempty"`
+	// DispatchReadonly: a PreToolUse hook of a Claude session started with read-only dispatch enforcement
+	// (PERSONA_DISPATCH_READONLY=1 or --dispatch-readonly): routes PowerShell to the node and fails closed if away.
+	DispatchReadonly bool `json:"dispatch_readonly,omitempty"`
+	// ReadonlyOnly: invoked from the dedicated read-only PreToolUse hook entry (--dispatch-readonly) so
+	// the node runs only the read-only guard and skips ordinary hook side effects already handled by claude-hooks.
+	ReadonlyOnly bool `json:"readonly_only,omitempty"`
 	// CreatedAt identifies the resumable hook occurrence across node reconnects.
 	// Older nodes ignore it and retain their legacy reconstruction behavior.
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -216,6 +231,9 @@ func dial(ctx context.Context, path string, req any, hangUpOnCancel bool) ([]byt
 		c, err = retryReadonlyToolDial(ctx, path, req, err)
 	}
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, fmt.Errorf("%w: %v", ErrNoNode, err)
 	}
 	defer c.Close()
@@ -227,12 +245,24 @@ func dial(ctx context.Context, path string, req any, hangUpOnCancel bool) ([]byt
 	}
 	b, _ := json.Marshal(req)
 	if _, err := c.Write(append(b, '\n')); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	reader := bufio.NewReader(c)
 	readLine := func() ([]byte, error) {
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
+			// Cancelling the request closes the connection on purpose. Report the context cause, not the close it
+			// caused, so callers can distinguish a slow discovery from a node that went away.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				return nil, fmt.Errorf("%w: waiting for the node response: %v", context.DeadlineExceeded, err)
+			}
 			return nil, fmt.Errorf("node closed connection: %w", err)
 		}
 		return line, nil

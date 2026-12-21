@@ -1,6 +1,10 @@
 {
   "row_header": "Show on conversation rows",
   "todo_tag": "Row Linked To-do Tag",
+  "direction_badge": "Row Direction Badge",
+  "directions_max_visible": "Directions visible",
+  "directions_order": "Directions order",
+  "time_sort": "Steady time sorting",
   "unlimited": "Unlimited",
   "save_failed": "Couldn’t save this display setting. Try again.",
   "machine_badge": "Row Computer Badge",

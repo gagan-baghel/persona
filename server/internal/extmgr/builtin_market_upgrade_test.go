@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/sandbox"
 )
 
 func TestBuiltinMarketUpgradeSurfaces(t *testing.T) {
@@ -390,6 +391,11 @@ func TestVolcBuiltinMarketHandoff(t *testing.T) {
 	// A restarted host registers the built-in factory before the installed row is
 	// loaded, so rollback can return to the actual built-in executable.
 	reg = restartExtensions(h)
+	// From here the installed package starts under the real sandbox default, as in the package's other tests that run
+	// it (volcHub): the test market's key is not a trusted one, so the package needs a sandbox this machine can start.
+	if support := sandbox.Probe(); !support.Available() {
+		t.Skip(support.Why)
+	}
 	h.extensions.sandboxes.noDefault = false
 	reloaded := reg.SnapshotExact(volcSpeechID)
 	if reloaded == nil || reloaded.Record.Source != extension.SourceInstalled || reloaded.Record.Enabled || !reloaded.Record.InstalledAt.Equal(row.InstalledAt) || h.TranscriptionInstall(ref) != pinned {

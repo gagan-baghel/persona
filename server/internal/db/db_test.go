@@ -597,6 +597,30 @@ func TestClientOps(t *testing.T) {
 	if stored, err := d.ClientOp(ctx, "00000000-0000-4000-8000-000000000001"); err != nil || stored == nil {
 		t.Fatalf("recent receipt removed: %+v, %v", stored, err)
 	}
+
+	// A finished receipt is taken back only from the state it was read in, by one retry, and loses its answer.
+	op.ID = "00000000-0000-4000-8000-000000000003"
+	if _, _, err := d.BeginClientOp(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "pending"); err != nil || taken {
+		t.Fatalf("reopened a pending receipt: %v, %v", taken, err)
+	}
+	if err := d.FinishClientOp(ctx, op.ID, "failed", json.RawMessage(`{"status":409,"body":"e30K"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "unknown"); err != nil || taken {
+		t.Fatalf("reopened from a state it is not in: %v, %v", taken, err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "failed"); err != nil || !taken {
+		t.Fatalf("reopen = %v, %v", taken, err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "failed"); err != nil || taken {
+		t.Fatalf("a second retry reopened it too: %v, %v", taken, err)
+	}
+	if stored, err := d.ClientOp(ctx, op.ID); err != nil || stored.State != "pending" || stored.Result != nil {
+		t.Fatalf("reopened = %+v, %v", stored, err)
+	}
 }
 
 func TestDevices(t *testing.T) {
@@ -1022,8 +1046,10 @@ func TestNodeSessionRecoveryPendingRoundTrip(t *testing.T) {
 	}
 }
 
-// state.load reaches node_sessions through node_sessions_started, so it reads only the 60-day window instead of every
-// session the machine ever had, both planned for its machine and as the generic plan a cached statement may switch to.
+// state.load reaches node_sessions through a machine-leading recovery index, so it reads only the relevant sessions
+// instead of every session the machine ever had, both planned for its machine and as the generic plan a cached
+// statement may switch to. The started/updated/creation indexes cover the predicate's three OR branches; the planner
+// may choose any of them.
 func TestNodeSessionsStartedIndexed(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	tx, err := d.pool.Begin(ctx)
@@ -1052,8 +1078,11 @@ func TestNodeSessionsStartedIndexed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if plan := strings.Join(lines, "\n"); !strings.Contains(plan, "node_sessions_started") || strings.Contains(plan, "node_sessions_pkey") {
-			t.Fatalf("%s: NodeSessions does not use node_sessions_started:\n%s", mode, plan)
+		plan := strings.Join(lines, "\n")
+		usesRecoveryIndex := strings.Contains(plan, "node_sessions_started") ||
+			strings.Contains(plan, "node_sessions_updated") || strings.Contains(plan, "node_sessions_creation_recovery")
+		if !usesRecoveryIndex || strings.Contains(plan, "node_sessions_pkey") {
+			t.Fatalf("%s: NodeSessions does not use a recovery index:\n%s", mode, plan)
 		}
 	}
 }
@@ -2079,6 +2108,14 @@ func TestSettings(t *testing.T) {
 	if ok, err := d.Setting(ctx, "assistant", &v); !ok || err != nil || v.Launcher != "cc_max" {
 		t.Fatalf("setting = %+v %v %v", v, ok, err)
 	}
+	if empty, err := d.Settings(ctx, nil); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("empty batch: %v %v", empty, err)
+	}
+	values, err := d.Settings(ctx, []string{"assistant", "missing", "assistant"})
+	if err != nil || len(values) != 1 || values["assistant"] == nil {
+		t.Fatalf("batch: %v %v", values, err)
+	}
+
 }
 
 func TestSessionViews(t *testing.T) {
@@ -2546,6 +2583,54 @@ func TestConnectorSecrets(t *testing.T) {
 	}
 	if _, ok, _ := d.ConnectorSecret(ctx, "example"); ok {
 		t.Fatal("still there after delete")
+	}
+}
+
+// Exercise the same JSON boundary as state.put and state.load. A failed write
+// can be retried, an acknowledged one only verified, and confirmation clears both.
+func TestNodeSessionDesktopSeedRetryRoundTrip(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	for _, tc := range []struct {
+		name, state string
+		retry       *bool
+	}{
+		{"failed", `{"desktop_pending_model":"requested","desktop_pending_effort":"low","desktop_seed_retry":true}`, new(true)},
+		{"acknowledged", `{"desktop_pending_model":"requested","desktop_pending_effort":"low","desktop_seed_retry":false}`, new(false)},
+		{"confirmed", `{}`, nil},
+		{"legacy", `{"desktop_pending_model":"requested","desktop_pending_effort":"low"}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var saved NodeSession
+			if err := json.Unmarshal([]byte(tc.state), &saved); err != nil {
+				t.Fatal(err)
+			}
+			saved.Launcher = "codex-app"
+			saved.Cwd = "/work/project"
+			if err := d.PutNodeSession(ctx, "server", "desktop-seed", saved); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := d.NodeSessions(ctx, "server")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := rows["desktop-seed"]
+			if !ok || got.DesktopPendingModel != saved.DesktopPendingModel || got.DesktopPendingEffort != saved.DesktopPendingEffort {
+				t.Fatal("pending settings lost")
+			}
+			data, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored struct {
+				Retry *bool `json:"desktop_seed_retry"`
+			}
+			if err := json.Unmarshal(data, &restored); err != nil {
+				t.Fatal(err)
+			}
+			if (restored.Retry == nil) != (tc.retry == nil) || (tc.retry != nil && *restored.Retry != *tc.retry) {
+				t.Fatalf("wrong retry authorization after %s", tc.name)
+			}
+		})
 	}
 }
 

@@ -2,7 +2,8 @@
 // apart from ExtensionChart so ViewBody can draw the same frame, with an empty plot of the same height, while the chart's
 // chunk loads (lib/lazy-page.ts): the item is as tall before the chunk arrives as after, and nothing below it moves.
 import type { ReactNode } from "react";
-import { seriesColors } from "../../lib/extension-ui-presentation";
+import { t } from "../../i18n";
+import { pointText, seriesColors } from "../../lib/extension-ui-presentation";
 import type { UIItem } from "../../lib/extension-ui";
 import { cx } from "../../ui/atoms";
 
@@ -19,6 +20,31 @@ export function chartKind(item: UIItem): "bar" | "line" {
   return item.kind === "line" ? "line" : "bar";
 }
 
+/** Tabular values for assistive technology, shared by both XY renderers. */
+export function ChartSeriesTable({ item, caption }: { item: UIItem; caption?: string }) {
+  const series = item.series ?? [];
+  const columns = series.map((s) => ({ ...s, unit: s.axis === "right" ? item.right_unit : item.unit }));
+  return (
+    <table>
+      {caption && <caption>{caption}</caption>}
+      <thead>
+        <tr>
+          <th scope="col">{item.title || t("extensions-extensionchart.label")}</th>
+          {columns.map((s, k) => <th key={k} scope="col">{s.name || s.unit || t("extensions-extensionchart.value")}</th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {series[0]?.points.map(({ label }, i) => (
+          <tr key={i}>
+            <th scope="row">{label}</th>
+            {columns.map((s, k) => <td key={k}>{s.points[i] ? pointText(s.points[i], s.unit) : ""}</td>)}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function ChartFrame({ item, compact, colors, children }: { item: UIItem; compact?: boolean; colors?: string[]; children: ReactNode }) {
   const series = item.series ?? [];
   const kind = chartKind(item);
@@ -29,21 +55,21 @@ export function ChartFrame({ item, compact, colors, children }: { item: UIItem; 
     <div className={cx(compact ? "px-4 py-2" : "px-4 pt-3 pb-2.5")}>
       {(title || series.length > 1 || (item.unit && !compact) || (right && item.right_unit && !compact)) && (
         <div className="mb-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          {title && <h4 className={cx("min-w-0 truncate font-medium text-ink-2", compact ? "text-[11.5px]" : "text-[12.5px]")}>{title}</h4>}
+          {title && <h4 className={cx("min-w-0 truncate font-medium text-ink-2", compact ? "text-submeta" : "text-tree-row")}>{title}</h4>}
           {/* the axis' numbers are in the unit: say it once */}
-          {item.unit && !compact && <span className="-ml-1.5 shrink-0 truncate text-submeta text-ink-3">{title ? `· ${item.unit}` : item.unit}</span>}
-          {right && item.right_unit && !compact && <span data-right-unit className="-ml-1.5 shrink-0 truncate text-submeta text-ink-3">{title || item.unit ? `· ${item.right_unit}` : item.right_unit}</span>}
+          {item.unit && !compact && <span className="-ml-1.5 min-w-0 truncate text-submeta text-ink-3">{title ? `· ${item.unit}` : item.unit}</span>}
+          {right && item.right_unit && !compact && <span data-right-unit className="-ml-1.5 min-w-0 truncate text-submeta text-ink-3">{title || item.unit ? `· ${item.right_unit}` : item.right_unit}</span>}
           <span className="flex-1" />
           {series.length > 1 && (
-            <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+            <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
               {series.map((s, i) => (
-                <span key={i} className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-ink-2">
+                <span key={i} className="flex min-w-0 items-center gap-1.5 text-[11px] text-ink-2">
                   {(s.kind ?? kind) === "bar" || (s.kind ?? kind) === "area" ? (
-                    <span aria-hidden className="inline-block size-2 rounded-[2px]" style={{ background: swatches[i] }} />
+                    <span aria-hidden className="inline-block size-2 shrink-0 rounded-[2px]" style={{ background: swatches[i] }} />
                   ) : (
-                    <span aria-hidden className="inline-block h-[2px] w-3 rounded-full" style={{ background: swatches[i] }} />
+                    <span aria-hidden className="inline-block h-[2px] w-3 shrink-0 rounded-full" style={{ background: swatches[i] }} />
                   )}
-                  {s.name}
+                  <span className="min-w-0 truncate">{s.name}</span>
                 </span>
               ))}
             </span>
@@ -51,7 +77,7 @@ export function ChartFrame({ item, compact, colors, children }: { item: UIItem; 
         </div>
       )}
       {children}
-      {item.detail && <p className={cx("mt-1 text-ink-3", compact ? "text-[11px]" : "text-[11.5px]")}>{item.detail}</p>}
+      {item.detail && <p className={cx("mt-1 text-ink-3", compact ? "text-[11px]" : "text-submeta")}>{item.detail}</p>}
     </div>
   );
 }

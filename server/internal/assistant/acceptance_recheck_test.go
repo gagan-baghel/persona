@@ -348,7 +348,7 @@ func TestChangedDeliveryRetryAndRestartDoNotDuplicate(t *testing.T) {
 }
 
 type recheckRaceStore struct {
-	*repositorystore.Store
+	Store *repositorystore.Store
 	armed atomic.Bool
 }
 
@@ -363,7 +363,7 @@ func (d *recheckRaceStore) PutTodoSupervision(ctx context.Context, r db.TodoSupe
 func TestChangedDeliveryReviewCommitRejectsConcurrentChange(t *testing.T) {
 	store := repositorystore.New(todoTestDB(t))
 	race := &recheckRaceStore{Store: store}
-	s, _, todo := changedDeliveryFixture(t, race, store)
+	s, _, todo := changedDeliveryFixture(t, overrideRepos(store, race), store)
 	rejectChangedPass(t, s, todo.ID)
 	key := pendingDeliveryRecheck(todoNow(s, todo.ID).Supervision).Key
 	race.armed.Store(true)
@@ -378,8 +378,8 @@ func TestChangedDeliveryReviewCommitRejectsConcurrentChange(t *testing.T) {
 }
 
 type recheckFaultStore struct {
-	*repositorystore.Store
-	fail atomic.Bool
+	Store *repositorystore.Store
+	fail  atomic.Bool
 }
 
 func (d *recheckFaultStore) PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error {
@@ -391,7 +391,7 @@ func (d *recheckFaultStore) PutTodoSupervision(ctx context.Context, r db.TodoSup
 func TestChangedDeliveryRequestWriteFailureRemainsRetryable(t *testing.T) {
 	store := repositorystore.New(todoTestDB(t))
 	fault := &recheckFaultStore{Store: store}
-	s, _, todo := changedDeliveryFixture(t, fault, store)
+	s, _, todo := changedDeliveryFixture(t, overrideRepos(store, fault), store)
 	fault.fail.Store(true)
 	rec := passTodo(s, todo.ID, askOf(s, todo.ID).AskedAt.Format(timeKeyLayout))
 	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "todo_accept_store_unavailable") {

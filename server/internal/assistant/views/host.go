@@ -44,7 +44,7 @@ type Host interface {
 	BroadcastFeedItem(ctx context.Context, conversation string, item assistantwire.FeedItem)
 	// BusyTaskRun is the page routines' BusyRun (pageroutine.Component).
 	BusyTaskRun(ctx context.Context, id string, err error) (proto.Session, bool)
-	// CanonicalMachine is Service.canonicalMachine.
+	// CanonicalMachine returns the machine ID used by the manager.
 	CanonicalMachine(machine string) string
 	// ConfirmOutboundOrErr is Service.confirmOutboundOrErr.
 	ConfirmOutboundOrErr(ctx context.Context, machine string, self string, targetMachine string, targetSession string, tool string, text string, summary string, args json.RawMessage, nothing string) error
@@ -86,8 +86,8 @@ type Host interface {
 	OwnerWordsProgress() modapi.OwnerWordsProgressPort
 	// PageRoutineDeleted is the page routines' Deleted (pageroutine.Component).
 	PageRoutineDeleted(ctx context.Context, id string, routineID string)
-	// PageRoutineGrant is the page routines' Grant (pageroutine.Component).
-	PageRoutineGrant(ctx context.Context, machine string, session string, id string, routinePage string, action string, pageID string, listing bool) (*db.AssistantPageRow, string, string, error)
+	// PageRoutineGrant is the page routines' Grant (pageroutine.Component), including the exact current-run identity.
+	PageRoutineGrant(ctx context.Context, machine string, session string, id string, routinePage string, action string, pageID string, listing bool) (*db.AssistantPageRow, string, string, string, error)
 	// PageRoutineOf is the page routines' Of (pageroutine.Component).
 	PageRoutineOf(ctx context.Context, machine string, session string) (string, string, bool, error)
 	// PageRoutineRemoved is the page routines' Removed (pageroutine.Component).
@@ -152,6 +152,7 @@ type Component struct {
 	inlineReconcile           inlineReconcileState        // views_inline.go: coalesced working-session inline-view reconciles and bounded retries
 	pages                     pagesRuntime                // pages_actions.go, pages_events.go: the pages' events, taps and turns (Dashboards)
 	timelineImportanceChat    timelineImportanceChatModel // nil: purposeModel("timeline.importance"); tests may supply one
+	timelineImportanceChatFP  string                      // valid only for the lifetime of the installed chat override
 	timelineImportanceEvents  timelineHighlightsNotifications
 	timelineImportanceWorkers timelineImportanceWorkerBook
 	viewActions               viewActionWakeBook // view_actions.go: pending card actions waiting for their conversation

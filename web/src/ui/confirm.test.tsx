@@ -32,6 +32,15 @@ describe("askConfirm", () => {
     expect(openConfirm()).toBeNull();
   });
 
+  it("says what it means a step under its 14 px title, as the app's other confirmations do", async () => {
+    await act(async () => { void askConfirm({ title: "Remove task?", message: "It can't be undone.", confirmLabel: "Remove" }); });
+    await settle();
+    const message = dialog()!.querySelector("[data-confirm-message]")!;
+    expect(message.classList).toContain("text-meta");
+    expect(message.classList).not.toContain("text-sm");
+    expect(message.closest("[data-dialog-body]")!.classList).toContain("text-meta");
+  });
+
   it("answers false for Cancel and for Esc", async () => {
     let first: Promise<boolean> | undefined;
     await act(async () => { first = askConfirm({ title: "Delete?", confirmLabel: "Delete" }); });

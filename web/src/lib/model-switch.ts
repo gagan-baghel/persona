@@ -94,7 +94,8 @@ export const isModelCommand = (draft: string) => draft.trim() === "/model";
 
 // ── opening the panel from the composer ──────────────────────────────────────
 
-type Opener = () => void;
+export type ModelPickerIntent = { intent: "switch-account"; launcher: string; model?: string };
+type Opener = (intent?: ModelPickerIntent) => void;
 const openers = new Map<string, Opener>();
 
 /** The model pill of the conversation `key` answers `/model` Enter with its panel; returns the unsubscribe. */
@@ -107,9 +108,10 @@ export function onModelPicker(key: string, open: Opener): () => void {
 
 /** Opens the conversation's model panel; false when it has none (the agent has no model switch): the composer then sends
  *  the text as it always did. */
-export function requestModelPicker(key: string): boolean {
+export function requestModelPicker(key: string, intent?: ModelPickerIntent): boolean {
   const open = openers.get(key);
   if (!open) return false;
-  open();
+  if (intent) open(intent);
+  else open();
   return true;
 }

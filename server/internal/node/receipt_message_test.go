@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,7 +25,7 @@ func TestPlanDenialUsesHubActorReceipt(t *testing.T) {
 			}
 			return proto.Resolution{Approve: new(false), AnsweredBy: tc.actor, Feedback: tc.feedback, ReceiptMessage: tc.receipt}
 		}
-		out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession, PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: json.RawMessage(`{"plan":"Check"}`)})
+		out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession, PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: hookwire.Payload(`{"plan":"Check"}`)})
 		msg := out.(map[string]any)["hookSpecificOutput"].(map[string]any)["decision"].(map[string]any)["message"].(string)
 		if tc.receipt != "" && msg != tc.receipt || tc.receipt == "" && (!strings.Contains(msg, "用户在手机上打回了这个计划") || !strings.Contains(msg, "修改意见：add tests first")) {
 			t.Fatalf("unexpected denial for %+v: %q", tc, msg)
@@ -56,8 +58,8 @@ func TestDelegatedResultContext(t *testing.T) {
 		{"Bash", `{"command":"echo second"}`},
 		{"AskUserQuestion", `{"questions":[{"question":"Which?"}]}`},
 	} {
-		in := hookInput{SessionID: decidedSession, HookEventName: "PermissionRequest", ToolName: tc.tool, ToolInput: json.RawMessage(tc.input)}
-		want := tc.tool + " " + interactionID(in, tc.input)
+		in := hookInput{SessionID: decidedSession, HookEventName: "PermissionRequest", ToolName: tc.tool, ToolInput: hookwire.Payload(tc.input)}
+		want := tc.tool + " " + hooks.InteractionID(in, tc.input)
 		for _, event := range []string{"PermissionRequest", "PostToolUse"} {
 			if event == "PostToolUse" && tc.tool == "Bash" {
 				for _, boundary := range []struct {
@@ -66,7 +68,7 @@ func TestDelegatedResultContext(t *testing.T) {
 				}{
 					{"Stop", "", true}, {"SessionStart", "", true}, {"Stop", "child", false}, {"UserPromptSubmit", "", false},
 				} {
-					raw, _ := json.Marshal(hookInput{SessionID: decidedSession, AgentID: boundary.agent, HookEventName: boundary.event})
+					raw, _ := json.Marshal(hookInput{SessionID: decidedSession, AgentID: hookwire.AgentID(boundary.agent), HookEventName: boundary.event})
 					if _, err := n.handleHook(t.Context(), sockRequest{Input: raw, Resume: boundary.resume}); err != nil {
 						t.Fatal(err)
 					}
@@ -74,14 +76,21 @@ func TestDelegatedResultContext(t *testing.T) {
 			}
 			in.HookEventName = event
 			if event == "PostToolUse" && tc.tool == "ExitPlanMode" {
-				in.ToolInput = json.RawMessage(`{"plan":"Check","planFilePath":"plan.md"}`)
+				in.ToolInput = hookwire.Payload(`{"plan":"Check","planFilePath":"plan.md"}`)
 			}
 			raw, _ := json.Marshal(in)
 			out, err := n.handleHook(t.Context(), sockRequest{Input: raw, ResultContext: event == "PermissionRequest", Attempt: tc.input})
 			if err != nil || out == nil {
 				t.Fatalf("%s %s: %v %v", tc.tool, event, out, err)
 			}
-			result := out.(map[string]any)["hookSpecificOutput"].(map[string]any)
+			encoded, _ := json.Marshal(out)
+			var wire struct {
+				Result map[string]any `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal(encoded, &wire); err != nil {
+				t.Fatal(err)
+			}
+			result := wire.Result
 			if event == "PostToolUse" {
 				if result["additionalContext"] != want {
 					t.Fatalf("wrong receipt: %v, want %s", out, want)

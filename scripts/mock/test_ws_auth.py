@@ -17,6 +17,7 @@ from urllib.request import urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sync_case  # noqa: E402
 import ws_auth  # noqa: E402
+import mock_process  # noqa: E402
 
 
 def headers(*values):
@@ -83,12 +84,7 @@ class HandshakeTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def upgrade(self, protocols=None):
@@ -147,12 +143,7 @@ class PairTokenGateTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def upgrade(self, protocols, path="/api/v1/ws"):
@@ -221,12 +212,7 @@ class RefusedBodyKeepAliveTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def _read_response(self, reader):

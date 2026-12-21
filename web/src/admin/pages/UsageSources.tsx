@@ -131,10 +131,10 @@ function SourceRow({ s, globalOn, onEdit, onChanged }: { s: UsageSource; globalO
           <Tag>{typeLabel(s.type)}</Tag>
           <Tag tone={st.tone}>{st.label}</Tag>
         </div>
-        <div className="mt-1 truncate font-mono text-[11.5px] text-ink-3" title={s.url}>
+        <div className="mt-1 truncate font-mono text-submeta text-ink-3" title={s.url}>
           {s.url}
         </div>
-        {st.detail && <div className={st.tone === "red" ? "mt-0.5 text-[11.5px] leading-relaxed text-red" : "mt-0.5 text-[11.5px] leading-relaxed text-ink-3"}>{st.detail}</div>}
+        {st.detail && <div className={st.tone === "red" ? "mt-0.5 text-submeta leading-relaxed text-red" : "mt-0.5 text-submeta leading-relaxed text-ink-3"}>{st.detail}</div>}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <Switch on={s.enabled} disabled={busy} onChange={(enabled) => void run(() => editUsageSource(s.id, { enabled }))} label={t("admin-pages-usage.enable_label", { name: s.name })} />
@@ -238,7 +238,7 @@ function SourceDialog({ target, onClose, onSaved }: { target: "add" | UsageSourc
     >
       <form onSubmit={save} className="space-y-3.5">
         <div>
-          <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("admin-pages-usage.type")}</span>
+          <span className="mb-1 block text-label font-medium text-ink-2">{t("admin-pages-usage.type")}</span>
           <Segmented
             label={t("admin-pages-usage.type")}
             value={type}
@@ -282,24 +282,24 @@ function SourceDialog({ target, onClose, onSaved }: { target: "add" | UsageSourc
           }
         />
         {saved?.has_key && type === "generic" && (
-          <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
+          <label className="flex items-center gap-2 text-tree-row text-ink-2">
             <input type="checkbox" checked={clearKey} onChange={(e) => (setClearKey(e.target.checked), clearTest())} />
             {t("admin-pages-usage.clear_key")}
           </label>
         )}
         {verdict && (
-          <div role="status" className={`flex items-start gap-2 rounded-control px-3 py-2 text-[12.5px] leading-relaxed break-words ${verdict.ok ? "bg-green-tint text-green" : "bg-red-tint text-red"}`}>
+          <div role="status" className={`flex items-start gap-2 rounded-control px-3 py-2 text-tree-row leading-relaxed break-words ${verdict.ok ? "bg-green-tint text-green" : "bg-red-tint text-red"}`}>
             <AdminIcon name={verdict.ok ? "check" : "alert"} size={14} className="mt-0.5 shrink-0" />
             <span className="min-w-0">{verdict.text}</span>
           </div>
         )}
         {error && (
-          <div role="alert" className="flex items-start gap-2 rounded-control bg-red-tint px-3 py-2 text-[12.5px] leading-relaxed break-words text-red">
+          <div role="alert" className="flex items-start gap-2 rounded-control bg-red-tint px-3 py-2 text-tree-row leading-relaxed break-words text-red">
             <AdminIcon name="alert" size={14} className="mt-0.5 shrink-0" />
             <span className="min-w-0">{error}</span>
           </div>
         )}
-        <p className="text-[11.5px] leading-relaxed text-ink-3">{t("admin-pages-usage.test_note")}</p>
+        <p className="text-submeta leading-relaxed text-ink-3">{t("admin-pages-usage.test_note")}</p>
         <button type="submit" hidden />
       </form>
     </Dialog>

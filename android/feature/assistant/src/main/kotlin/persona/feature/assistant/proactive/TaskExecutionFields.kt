@@ -44,6 +44,7 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.domain.models.ModelVariantGroups
 import persona.feature.assistant.R
 
 private val AllEffortIds = listOf("low", "medium", "high", "xhigh", "max")
@@ -152,14 +153,23 @@ internal fun resolveTaskExecution(
         ?: models?.agent?.takeIf(String::isNotBlank)
         ?: task?.execution?.takeIf { it.launcher == activeLauncher }?.agent.orEmpty()
     val modelList = models?.models.orEmpty()
-    val targetModelId = draft.model.trim().ifEmpty { inheritedModel }
+    val binding = ModelVariantGroups.launcherBindingState(
+        models = modelList,
+        model = draft.model,
+        effort = draft.effort,
+        followedModel = inheritedModel,
+        followedEffort = inheritedEffort,
+        allowed = if (activeAgent == "codex" || activeAgent == "traex") CodexEffortIds.toList() else AllEffortIds,
+        effortRule = taskEffortRule(activeAgent, knownLauncher, models),
+    )
+    val targetModelId = binding.effectiveModel.ifBlank { draft.model.trim().ifEmpty { inheritedModel } }
     val matchedModel = if (targetModelId.isNotEmpty()) {
         modelList.firstOrNull { it.id == targetModelId || targetModelId in it.aliases || it.resolved == targetModelId }
     } else {
         modelList.firstOrNull { it.isDefault }
     }
-    val effortChoices = taskEffortChoices(models, draft.model, inheritedModel, activeAgent, knownLauncher)
-    val defaultEffort = inheritedEffort.ifEmpty { matchedModel?.defaultEffort.orEmpty() }
+    val effortChoices = if (binding.folded) binding.choices else taskEffortChoices(models, draft.model, inheritedModel, activeAgent, knownLauncher)
+    val defaultEffort = if (binding.folded) binding.defaultEffort.orEmpty() else inheritedEffort.ifEmpty { matchedModel?.defaultEffort.orEmpty() }
     return TaskExecutionResolved(
         defaultMachineId = defaultMachine,
         activeMachineId = activeMachine,
@@ -192,9 +202,49 @@ internal fun applyModelPick(
     launcher: AgentLauncher?,
 ): TaskDraft {
     val trimmed = nextModel.trim()
+    if (trimmed.isNotEmpty() && models != null) {
+        val binding = ModelVariantGroups.launcherBindingState(
+            models = models.models,
+            model = draft.model,
+            effort = draft.effort,
+            followedModel = inheritedModel,
+            allowed = if (agent == "codex" || agent == "traex") CodexEffortIds.toList() else AllEffortIds,
+            effortRule = taskEffortRule(agent, launcher, models),
+        )
+        val patch = binding.pickModel(trimmed)
+        if (patch.effort != null) {
+            return draft.copy(model = patch.model ?: trimmed, effort = patch.effort!!)
+        }
+    }
     val nextChoices = taskEffortChoices(models, trimmed, inheritedModel, agent, launcher)
     val keptEffort = draft.effort.trim().takeIf { it.isNotEmpty() && it in nextChoices }.orEmpty()
     return draft.copy(model = trimmed, effort = keptEffort)
+}
+
+internal fun applyEffortPick(
+    draft: TaskDraft,
+    nextEffort: String,
+    models: LauncherModels?,
+    inheritedModel: String,
+    agent: String,
+    launcher: AgentLauncher?,
+): TaskDraft {
+    val trimmed = nextEffort.trim()
+    if (models != null) {
+        val binding = ModelVariantGroups.launcherBindingState(
+            models = models.models,
+            model = draft.model,
+            effort = draft.effort,
+            followedModel = inheritedModel,
+            allowed = if (agent == "codex" || agent == "traex") CodexEffortIds.toList() else AllEffortIds,
+            effortRule = taskEffortRule(agent, launcher, models),
+        )
+        if (binding.folded) {
+            val patch = binding.pickEffort(trimmed)
+            return draft.copy(model = patch.model ?: draft.model, effort = patch.effort ?: trimmed)
+        }
+    }
+    return draft.copy(effort = trimmed)
 }
 
 @StringRes
@@ -226,15 +276,22 @@ internal fun taskExecutionSummaryText(
     }
     val launcherTitle = resolved.knownLauncher?.title
         ?: resolved.activeLauncher.takeIf(String::isNotEmpty)
+    val effectiveEffortRaw = draft.effort.trim()
+        .ifEmpty {
+            resolved.matchedModel?.takeIf {
+                ModelVariantGroups.effortVariantBase(it.id, it.defaultEffort) != null
+            }?.defaultEffort.orEmpty()
+        }
+        .ifEmpty { resolved.defaultEffort }
     val effectiveModel = draft.model.trim()
         .ifEmpty { resolved.inheritedModel }
         .ifEmpty { resolved.matchedModel?.takeUnless { it.id == "default" }?.label.orEmpty() }
         .takeIf(String::isNotEmpty)
         ?.let { id ->
-            resolved.matchedModel?.takeIf { it.id == id || id in it.aliases }?.label ?: modelName(id)
+            val raw = resolved.matchedModel?.takeIf { it.id == id || id in it.aliases }?.label ?: modelName(id)
+            if (effectiveEffortRaw.isNotEmpty()) ModelVariantGroups.withoutEffortQualifier(raw) else raw
         }
-    val effectiveEffort = draft.effort.trim()
-        .ifEmpty { resolved.defaultEffort }
+    val effectiveEffort = effectiveEffortRaw
         .takeIf(String::isNotEmpty)
         ?.let { effortDisplayLabel(say, it) }
     val cwdPart = draft.cwd.takeIf(String::isNotEmpty)
@@ -452,9 +509,12 @@ internal fun LazyListScope.taskExecutionSection(
             else R.string.assistant_proactive_execution_follow_launcher,
         )
         val chosen = draft.model.trim()
+        val currentModelRows = catalog.models.takeIf { catalog.modelKey == "${resolved.activeMachineId}|${resolved.activeLauncher}" }?.models.orEmpty()
         val subtitle = when {
             modelsLoading -> stringResource(R.string.assistant_proactive_execution_loading_models)
-            chosen.isNotEmpty() -> resolved.matchedModel?.takeIf { it.id == chosen || chosen in it.aliases }?.label ?: modelName(chosen)
+            chosen.isNotEmpty() -> ModelVariantGroups.foldedDisplayName(currentModelRows, chosen)
+                ?: resolved.matchedModel?.takeIf { it.id == chosen || chosen in it.aliases }?.label
+                ?: modelName(chosen)
             else -> {
                 val inheritedName = resolved.inheritedModel.takeIf(String::isNotEmpty)?.let(::modelName)
                     ?: resolved.matchedModel?.takeUnless { it.id == "default" }?.label
@@ -482,7 +542,17 @@ internal fun LazyListScope.taskExecutionSection(
                 if (resolved.inheritsAssistant) R.string.assistant_proactive_execution_follow_assistant
                 else R.string.assistant_proactive_execution_follow_launcher,
             )
-            val chosen = draft.effort.trim()
+            val currentModelRows = catalog.models.takeIf { catalog.modelKey == "${resolved.activeMachineId}|${resolved.activeLauncher}" }?.models.orEmpty()
+            val effortBinding = ModelVariantGroups.launcherBindingState(
+                models = currentModelRows,
+                model = draft.model,
+                effort = draft.effort,
+                followedModel = resolved.inheritedModel,
+                followedEffort = resolved.inheritedEffort,
+                allowed = if (resolved.activeAgent == "codex" || resolved.activeAgent == "traex") CodexEffortIds.toList() else AllEffortIds,
+                effortRule = taskEffortRule(resolved.activeAgent, resolved.knownLauncher, catalog.models),
+            )
+            val chosen = effortBinding.value.trim()
             val subtitle = if (chosen.isNotEmpty()) {
                 effortDisplayLabel(say, chosen)
             } else {
@@ -686,14 +756,26 @@ internal fun TaskExecutionSheets(
                 onDismiss = dismiss,
                 custom = true,
                 owner = owner,
+                foldVariants = true,
             )
         }
         TaskExecutionSheet.Effort -> {
+            val modelKey = "${resolved.activeMachineId}|${resolved.activeLauncher}"
+            val currentModels = catalog.models.takeIf { catalog.modelKey == modelKey }
+            val effortBinding = ModelVariantGroups.launcherBindingState(
+                models = currentModels?.models.orEmpty(),
+                model = draft.model,
+                effort = draft.effort,
+                followedModel = resolved.inheritedModel,
+                followedEffort = resolved.inheritedEffort,
+                allowed = if (resolved.activeAgent == "codex" || resolved.activeAgent == "traex") CodexEffortIds.toList() else AllEffortIds,
+                effortRule = taskEffortRule(resolved.activeAgent, resolved.knownLauncher, currentModels),
+            )
             val defaultLabel = stringResource(
                 if (resolved.inheritsAssistant) R.string.assistant_proactive_execution_follow_assistant
                 else R.string.assistant_proactive_execution_follow_launcher,
             )
-            val chosen = draft.effort.trim()
+            val chosen = effortBinding.value.trim()
             val defaultSubtitle = resolved.defaultEffort.takeIf(String::isNotEmpty)?.let { effortDisplayLabel(say, it) }
             val options = buildList {
                 addAll(resolved.effortChoices)
@@ -706,7 +788,7 @@ internal fun TaskExecutionSheets(
                     checked = chosen.isEmpty(),
                     subtitle = defaultSubtitle,
                 ) {
-                    onChange(draft.copy(effort = ""))
+                    onChange(applyEffortPick(draft, "", currentModels, resolved.inheritedModel, resolved.activeAgent, resolved.knownLauncher))
                 })
                 options.forEach { level ->
                     add(JAction(
@@ -714,7 +796,7 @@ internal fun TaskExecutionSheets(
                         icon = PersonaIcons.effort,
                         checked = chosen == level,
                     ) {
-                        onChange(draft.copy(effort = level))
+                        onChange(applyEffortPick(draft, level, currentModels, resolved.inheritedModel, resolved.activeAgent, resolved.knownLauncher))
                     })
                 }
             }

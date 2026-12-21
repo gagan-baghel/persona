@@ -1,0 +1,17 @@
+/* An opened outermost work summary's header (WorkGroup.tsx) stays at the top of the chat while the summary's steps
+   scroll under it, and leaves with its last step (#32808, work-head-watch.ts). Opaque over the steps, whose code heads
+   stop under it (--sticky-top); a hover dims its words, never its fill. Stuck, it spans its row (a running summary's
+   capsule drops its outline) with Collapse at its end, and draws an edge under it. With the plan's chip after the
+   header (PlanCard.tsx PlanChip), the row holding both is what sticks (`[data-work-head]`) and Collapse is a button of
+   its own. Only in a chat: an exported copy of the summary draws its header where it is, and Collapse stays hidden
+   there. Loaded with the first summary opened; none of it is needed before. The fill is the page twice over: Frosted
+   Glass makes the page see-through, and the words passing under the header would show through it. */
+[data-chat-scroll] [data-work-group][data-pin] { --work-head-fill: linear-gradient(var(--page), var(--page)) var(--page); }
+[data-chat-scroll] [data-work-group][data-pin] > :is(button, [data-work-head]) { position: sticky; top: 0; z-index: 3; background: var(--work-head-fill); }
+[data-chat-scroll] [data-work-group][data-pin] > button:is(:hover, :active) { opacity: 1; }
+[data-chat-scroll] [data-work-group][data-pin] > button:hover > * { opacity: .8; }
+[data-chat-scroll] [data-work-group][data-stuck] > :is(button, [data-work-head]) { box-shadow: 0 6px 0 var(--page), 0 6px 0 var(--page), 0 7px 0 var(--line); }
+[data-chat-scroll] [data-work-group][data-stuck] > button.turn-capsule:is(*, :hover, :active) { width: 100%; border-color: transparent; border-radius: 0; background: var(--work-head-fill); }
+[data-chat-scroll] [data-work-group][data-stuck] > [data-work-head] > button.turn-capsule:is(*, :hover, :active) { border-color: transparent; background: transparent; }
+[data-chat-scroll] [data-work-group][data-stuck] > :is(button, [data-work-head]) [data-work-collapse] { display: flex; }
+[data-chat-scroll] [data-work-group][data-stuck] > [data-work-head] > button [data-work-collapse] { display: none; }

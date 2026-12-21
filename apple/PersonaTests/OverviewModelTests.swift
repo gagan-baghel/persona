@@ -398,6 +398,76 @@ struct OverviewModelTests {
         #expect(SidebarPageRoot.page(ShellRoute.overview).place == .overview)
     }
 
+    @Test func todayTimelineShowsHonestScheduledRunPhasesAndDirectChatNavigation() async throws {
+        let hub = FakeHub(url: "https://hub-sched.example.invalid")
+        hub.on("GET", "/api/v1/metrics", json: #"{"machines":[]}"#)
+        hub.on("GET", "/api/v1/usage/hours", json: Self.emptyHours)
+        hub.on("GET", "/api/v1/usage/windows", json: #"{"accounts":[]}"#)
+        hub.on("GET", KBStats.path) { _ in throw APIError(status: 404, message: "Not Found") }
+        for kind in KBStats.EntryKind.allCases {
+            hub.on("GET", "/api/v1/kb/\(kind.rawValue)", json: #"{"items":[]}"#)
+        }
+        hub.on("GET", "/api/v1/assistant/tasks", json: #"""
+        {"tasks":[
+          {"id":"t_ok","title":"Morning brief","prompt":"p","repeat":"daily","time":"08:00","weekdays":[],"enabled":true,
+           "last_run":"2026-12-05T08:00:00Z","last_status":"ok","last_phase":"succeeded","last_phase_at":"2026-12-05T08:00:02Z"},
+          {"id":"t_run","title":"PR patrol","prompt":"p","repeat":"interval","every_minutes":30,"enabled":true,
+           "last_run":"2026-12-04T08:00:00Z","last_status":"ok","last_phase":"running","last_phase_at":"2026-12-05T09:10:00Z",
+           "last_session_id":"s_run","run_machine_id":"mac-1","run_session_id":"s_run"},
+          {"id":"t_unc","title":"Deploy check","prompt":"p","repeat":"daily","time":"09:15","weekdays":[],"enabled":true,
+           "machine_id":"mac-orig","session_id":"s_orig",
+           "last_run":"2026-12-05T09:15:00Z","last_status":"failed","last_phase":"unconfirmed","last_phase_at":"2026-12-05T09:15:01Z"},
+          {"id":"t_leg","title":"Legacy job","prompt":"p","repeat":"daily","time":"07:00","weekdays":[],"enabled":true,
+           "last_run":"2026-12-05T07:00:00Z","last_status":"ok"}
+        ]}
+        """#)
+        hub.on("GET", "/api/v1/assistant/runs", json: #"""
+        {"runs":[
+          {"id":"r_ok","kind":"routine","ref_id":"t_ok","title":"Morning brief","due":"2026-12-05T08:00:00Z","at":"2026-12-05T08:00:02Z","status":"ok","phase":"succeeded","machine_id":"mac-1","session_id":"s_ok"}
+         ],
+         "run_states":[
+          {"id":"r_run","kind":"routine","ref_id":"t_run","title":"PR patrol","due":"2026-12-05T09:10:00Z","at":"2026-12-05T09:10:00Z","status":"ok","phase":"running","machine_id":"mac-1","session_id":"s_run"},
+          {"id":"r_unc","kind":"routine","ref_id":"t_unc","title":"Deploy check","due":"2026-12-05T09:15:00Z","at":"2026-12-05T09:15:01Z","status":"failed","delivery_unknown":true,"origin_machine_id":"mac-orig","origin_session_id":"s_orig"},
+          {"id":"r_fut","kind":"followup","ref_id":"fu_1","title":"Future phase","due":"2026-12-05T09:20:00Z","at":"2026-12-05T09:20:00Z","status":"ok","phase":"verifying_remote","machine_id":"mac-1","session_id":"s_fut"},
+          {"id":"r_ok","kind":"routine","ref_id":"t_ok","title":"Morning brief","due":"2026-12-05T08:00:00Z","at":"2026-12-05T08:00:02Z","status":"ok","phase":"succeeded","machine_id":"mac-1","session_id":"s_ok"}
+         ]}
+        """#)
+
+        let model = OverviewModel.testing(deps: OverviewDeps(
+            binding: { Self.binding("hub-sched") },
+            api: { hub.client },
+            assistantMachineID: { "mac-1" },
+            now: { Self.fixedNow },
+            calendar: { Self.utcCalendar }
+        ))
+        await model.refresh()
+
+        let rowsByTitle = Dictionary(uniqueKeysWithValues: model.today.timed.map { ($0.title, $0) })
+        let okRow = try #require(rowsByTitle["Morning brief"])
+        #expect(okRow.statusTone == .positive)
+        #expect(okRow.symbol == Theme.Icon.successFilled)
+        #expect(okRow.destination == .routine)
+
+        let legacyRow = try #require(rowsByTitle["Legacy job"])
+        #expect(legacyRow.statusTone == .neutral)
+        #expect(legacyRow.symbol != Theme.Icon.successFilled, "legacy ok without phase must not earn green checkmark")
+
+        let runRow = try #require(rowsByTitle["PR patrol"])
+        #expect(runRow.statusTone == .working)
+        #expect(runRow.isOngoing)
+        #expect(runRow.destination == .assistantChat(SessionKey(machineID: "mac-1", sessionID: "s_run")))
+
+        let uncRow = try #require(rowsByTitle["Deploy check"])
+        #expect(uncRow.statusTone == .caution)
+        #expect(uncRow.symbol == Theme.Icon.infoFilled)
+        #expect(uncRow.destination == .assistantChat(SessionKey(machineID: "mac-orig", sessionID: "s_orig")))
+
+        let futRow = try #require(rowsByTitle["Future phase"])
+        #expect(futRow.statusTone == .caution)
+        #expect(futRow.symbol != Theme.Icon.successFilled)
+        #expect(futRow.destination == .assistantChat(SessionKey(machineID: "mac-1", sessionID: "s_fut")))
+    }
+
     private final class AsyncGate {
         private var continuation: CheckedContinuation<Data, Never>?
         private var arrival: CheckedContinuation<Void, Never>?

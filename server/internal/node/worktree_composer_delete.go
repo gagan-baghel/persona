@@ -14,9 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/orcahost"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Preview records are deliberately ephemeral: a node restart invalidates confirmation, never authorizes a retry.
@@ -91,7 +92,7 @@ func (n *Node) worktreeDelete(ctx context.Context, kind, id string, raw json.Raw
 	if err != nil {
 		return nil, err
 	}
-	if err := n.guardBackendDeletion(w.Path); err != nil {
+	if err := n.localWorkspace().GuardBackendDeletion(w.Path); err != nil {
 		return nil, err
 	}
 	if prior != nil && !orcahost.SameWorkspace(prior.workspace, w) {
@@ -147,10 +148,10 @@ func (n *Node) worktreeDelete(ctx context.Context, kind, id string, raw json.Raw
 	} else {
 		var clearSeeded func() bool
 		if !folder {
-			n.harvestWorktreeTargetCache(ctx, w.Path)
-			removedCommonDir, _, _ = resolveWorktreeGitInfo(ctx, w.Path)
-			seeded := prepareSeededWorktreeRemoval(w.Path)
-			clearSeeded = func() bool { return removeSeededPaths(seeded) }
+			n.localWorkspace().HarvestWorktreeTargetCache(ctx, w.Path)
+			removedCommonDir, _, _ = localws.ResolveWorktreeGitInfo(ctx, w.Path)
+			seeded := localws.PrepareSeededWorktreeRemoval(w.Path)
+			clearSeeded = func() bool { return localws.RemoveSeededPaths(seeded) }
 		}
 		result, err := o.DeleteWorkspace(ctx, id, folder, in.DeleteBranch, in.Force, clearSeeded)
 		if err != nil {
@@ -175,7 +176,7 @@ func (n *Node) worktreeDelete(ctx context.Context, kind, id string, raw json.Raw
 	// Even a runtime completion acknowledgement must agree with the host-owned catalog and checkout disappearance.
 	completed := n.reconcileComposerDeletion(ctx, prior)
 	if completed.Removed && removedCommonDir != "" {
-		n.pruneOrphanWorktreeCacheByCommon(ctx, removedCommonDir)
+		n.localWorkspace().PruneOrphanWorktreeCacheByCommon(ctx, removedCommonDir)
 	}
 	completed.BranchDeleted = branchDeleted
 	refresh()
@@ -231,11 +232,11 @@ func inspectWorktreeDeletion(ctx context.Context, path string, folder bool) (*co
 	if folder {
 		return entry, 0, nil
 	}
-	gitDir, err := absGit(ctx, path, "--git-dir")
+	gitDir, err := localws.AbsGit(ctx, path, "--git-dir")
 	if err != nil {
 		return nil, 0, err
 	}
-	common, err := absGit(ctx, path, "--git-common-dir")
+	common, err := localws.AbsGit(ctx, path, "--git-common-dir")
 	if err != nil {
 		return nil, 0, err
 	}

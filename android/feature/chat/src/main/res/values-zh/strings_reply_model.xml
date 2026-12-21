@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_reply_switched">已切换到 %1$s</string>
+    <string name="chat_reply_off">由 %1$s 回答（你选的是 %2$s）</string>
+    <string name="chat_reply_model_aria">%1$s。查看模型详情</string>
+    <string name="chat_reply_model_details">详情</string>
+    <string name="chat_reply_model_title">模型</string>
+    <string name="chat_reply_model_answered">回答的模型</string>
+    <string name="chat_reply_model_picked">你选的模型</string>
+    <string name="chat_reply_model_copy">复制模型名</string>
+    <string name="chat_reply_model_copied">已复制模型名</string>
+    <string name="chat_reply_model_off_note">服务商用了和你选的不一样的模型回答。网关改走其他线路或回退到别的模型时会这样。</string>
+    <string name="chat_context_meter">上下文 %1$s</string>
+    <string name="chat_context_meter_share">上下文 %1$s · %2$d%%</string>
+    <string name="chat_info_picked_model">选的模型</string>
+    <string name="chat_info_answered_by">实际回答的模型</string>
+    <string name="chat_info_context_window">上下文窗口</string>
+</resources>

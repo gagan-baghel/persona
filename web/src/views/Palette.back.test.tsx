@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onOverlayEntry, useCloseOnBack } from "../lib/back-close";
 import { closePalette, getPalette, openPalette, registerContextCommands, usePalette } from "../lib/palette";
 import { NARROW } from "../lib/viewport";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // the screen's width, read through matchMedia (lib/viewport.ts keeps one list per query and reads `matches` each time)

@@ -12,7 +12,8 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 const apiOp = vi.hoisted(() => vi.fn(async (_path: string, _init?: unknown) => ({})));
-vi.mock("../lib/ops", () => ({ apiOp: (path: string, init?: unknown) => apiOp(path, init) }));
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../lib/ops", async (importOriginal) => ({ ...await importOriginal<typeof import("../lib/ops")>(), apiOp: (path: string, init?: unknown) => apiOp(path, init) }));
 import { getState } from "../lib/store";
 import type { Interaction, Item, Session } from "../lib/types";
 import { AgentComposer } from "./agents/AgentsView";

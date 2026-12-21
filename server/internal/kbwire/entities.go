@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/history"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -51,6 +52,12 @@ type Detail struct {
 	Recap json.RawMessage `json:"recap,omitempty"`
 	// Points: a topic's knowledge points (points.json, docs/assistant/knowledge.md "Topics"), grouped by Path.
 	Points []TopicPoint `json:"points,omitempty"`
+	// Fingerprint: a topic's points and the fields organizing reads, as one opaque string, for an organizing
+	// kb.update's expected_fingerprint (docs/assistant/knowledge.md "Organizing topics").
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Organizing: the pending, applying, stale and rejected organizing batches (merge proposals among them) that name
+	// a topic.
+	Organizing []TopicBatch `json:"organizing,omitempty"`
 	// Profiles: a person's profiles by writer ("user", "ext:<id>"), as written (Summary shows them too); none when no
 	// one wrote one.
 	Profiles map[string]ProfileRecord `json:"profiles,omitempty"`
@@ -97,6 +104,19 @@ type MomentRef struct {
 	At       time.Time `json:"at"`
 	Comments int       `json:"comments"`
 	Note     string    `json:"note,omitempty"` // how it bears on the project
+}
+
+// ReactionMessageID is the source's stable identifier for an archived message marked by an owner reaction.
+type ReactionMessageID string
+
+// ReactionRef records one archived message in a chat that the owner marked with an emoji reaction.
+// Stored alongside chat metadata rather than creating a separate KB entity kind.
+type ReactionRef struct {
+	MessageID ReactionMessageID `json:"message_id"`
+	At        time.Time         `json:"at"`
+	Sender    string            `json:"sender,omitempty"`
+	Snippet   string            `json:"snippet,omitempty"`
+	Reactions []string          `json:"reactions,omitempty"`
 }
 
 // Update is a change by hand (the app) or by the assistant. Set fields only; tagging set here is locked.
@@ -205,29 +225,36 @@ type Hit struct {
 
 // Entry is a row of a ranked list.
 type Entry struct {
-	Kind           string            `json:"kind"`
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	OneLine        string            `json:"one_line,omitempty"`
-	Importance     string            `json:"importance,omitempty"`
-	Relevance      int               `json:"relevance"`
-	Tags           []string          `json:"tags,omitempty"`
-	Updated        time.Time         `json:"updated"`
-	ModifiedAt     time.Time         `json:"modified_at,omitzero"`
-	Revision       int64             `json:"revision,omitempty"`
-	MinutesVersion int               `json:"minutes_version,omitempty"`
-	Category       string            `json:"category,omitempty"`
-	Sensitive      bool              `json:"sensitive,omitempty"`
-	Extra          string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
-	ProjectMode    string            `json:"project_mode,omitempty"`
-	Freshness      *ProjectFreshness `json:"freshness,omitempty"`
-	Sources        []ProjectSource   `json:"sources,omitempty"`
+	Kind                string            `json:"kind"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	OneLine             string            `json:"one_line,omitempty"`
+	Importance          string            `json:"importance,omitempty"`
+	Relevance           int               `json:"relevance"`
+	Tags                []string          `json:"tags,omitempty"`
+	Updated             time.Time         `json:"updated"`
+	Seen                time.Time         `json:"seen,omitzero"` // first discovery of the stored item
+	BodyState           string            `json:"body_state,omitempty"`
+	BodyBytes           int               `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time         `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time         `json:"body_source_updated_at,omitzero"`
+	ModifiedAt          time.Time         `json:"modified_at,omitzero"`
+	Revision            int64             `json:"revision,omitempty"`
+	MinutesVersion      int               `json:"minutes_version,omitempty"`
+	Category            string            `json:"category,omitempty"`
+	Sensitive           bool              `json:"sensitive,omitempty"`
+	Extra               string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
+	ProjectMode         string            `json:"project_mode,omitempty"`
+	Freshness           *ProjectFreshness `json:"freshness,omitempty"`
+	Sources             []ProjectSource   `json:"sources,omitempty"`
 	// Source is where it came from: a chat's source (lark, mail, wechat, github…); a document's, meeting's or event's
 	// connector, so an app can show which app a meeting was imported from (#8872).
 	Source string `json:"source,omitempty"`
 	// RecordingKind is a recording's kind: meeting, note or day (#8731), so a list can mark notes and all-day
 	// recordings among meetings. Absent on other kinds, and from a hub before it.
 	RecordingKind string `json:"recording_kind,omitempty"`
+	// RecordingDate is a civil date for internal range selection. Updated retains its wire representation.
+	RecordingDate string `json:"-"`
 	// MeetingID is a recording's imported meeting (#8872): the id of the meetings item it overlaps, as the meetings list
 	// has it, so a Meetings list shows the two as one row. Absent on other kinds, before a match, and from a hub before it.
 	MeetingID string `json:"meeting_id,omitempty"`
@@ -240,7 +267,7 @@ type Entry struct {
 // return and test them without importing the knowledge base.
 var (
 	ErrNotFound = errors.New("not found")
-	ErrReadOnly = errors.New("the knowledge base is read-only")
+	ErrReadOnly = history.ErrReadOnly
 )
 
 // TaggingFieldLocked: the user set field of t by hand, so no automatic writer changes it.

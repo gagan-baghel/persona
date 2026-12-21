@@ -5,10 +5,21 @@ import "github.com/nwverse/persona/server/internal/wireids"
 // MethodDeploymentFailure reports a local deployment failure through the reporting node's manager.
 const MethodDeploymentFailure = "deployment.failure"
 
+// DeploymentFailureTargetMain asks the manager to wake the owner's main
+// conversation instead of a named task supervisor. The manager resolves the
+// conversation from its own settings and only accepts the target from the
+// machine that routes the main conversation; a script can never name an
+// arbitrary recipient.
+const DeploymentFailureTargetMain = "main"
+
 // DeploymentFailure is an optional script report. TodoID names an existing task; the manager
 // verifies an active Agent binding on the reporting machine before waking its supervisor.
+//
+// Target is "" (the default task-supervisor route) or DeploymentFailureTargetMain.
+// TodoID is ignored when Target is "main".
 type DeploymentFailure struct {
 	TodoID      wireids.TodoID  `json:"todo_id"`
+	Target      string          `json:"target,omitempty"`
 	Batch       string          `json:"batch"`
 	Stage       string          `json:"stage"`
 	Log         string          `json:"log"`

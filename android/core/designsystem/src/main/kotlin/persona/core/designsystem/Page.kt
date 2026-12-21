@@ -471,6 +471,7 @@ fun JTopBar(
     titleBusy: Boolean = false,
     onTitleClick: (() -> Unit)? = null,
     showTitle: Boolean = true,
+    titleContent: (@Composable (compact: Boolean) -> Unit)? = null,
 ) {
     val home = LocalHomeChrome.current?.takeIf { onBack == null }
     if (home?.showSwitch == true) {
@@ -504,10 +505,14 @@ fun JTopBar(
             if (titleBusy) { JSpinner(Modifier.size(16.dp), stroke = 2.dp); Spacer(Modifier.width(8.dp.dense)) }
             AnimatedVisibility(showTitle, enter = fadeIn(), exit = fadeOut()) {
                 Column {
-                    Text(
-                        title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.ink, modifier = Modifier.semantics { heading() },
-                        style = when (style) { AppStyle.Board -> PersonaTheme.type.largeTitle.copy(fontSize = androidx.compose.ui.unit.TextUnit(20f, androidx.compose.ui.unit.TextUnitType.Sp)); else -> PersonaTheme.type.title.copy(fontSize = androidx.compose.ui.unit.TextUnit(17f, androidx.compose.ui.unit.TextUnitType.Sp)) },
-                    )
+                    if (titleContent != null) {
+                        titleContent(true)
+                    } else {
+                        Text(
+                            title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = palette.ink, modifier = Modifier.semantics { heading() },
+                            style = when (style) { AppStyle.Board -> PersonaTheme.type.largeTitle.copy(fontSize = androidx.compose.ui.unit.TextUnit(20f, androidx.compose.ui.unit.TextUnitType.Sp)); else -> PersonaTheme.type.title.copy(fontSize = androidx.compose.ui.unit.TextUnit(17f, androidx.compose.ui.unit.TextUnitType.Sp)) },
+                        )
+                    }
                     subtitle?.let { Text(it, style = PersonaTheme.type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
@@ -584,6 +589,8 @@ fun JListPage(
     fullWidth: Boolean = false,
     /** The list's scroll, so a tap spring can ignore a drag (`listTapScroll`). */
     listScroll: NestedScrollConnection? = null,
+    /** Replaces the page title text in both the large header (`compact = false`) and top bar (`compact = true`). */
+    titleContent: (@Composable (compact: Boolean) -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val style = PersonaTheme.style
@@ -597,7 +604,7 @@ fun JListPage(
     AdaptiveListProbe(page = title, state = state)
     PageFrame(
         modifier, ambience,
-        topBar = { JTopBar(title, barSubtitle.takeIf { collapsed }, onBack ?: LocalRootBack.current, actions, titleBusy, onTitleClick, showTitle = collapsed) },
+        topBar = { JTopBar(title, barSubtitle.takeIf { collapsed }, onBack ?: LocalRootBack.current, actions, titleBusy, onTitleClick, showTitle = collapsed, titleContent = titleContent) },
         bottomBar = bottomBar,
         underTop = { state.canScrollBackward },
         underBottom = { scrollUnderBottom && state.canScrollForward },
@@ -616,7 +623,11 @@ fun JListPage(
                     bottom = if (scrollUnderBottom) bottom + Tokens.Space.section else Tokens.Space.section),
             ) {
                 if (large) item("page-title", contentType = "page-title") {
-                    PageTitle(title, subtitle, summary, greet, titleBusy, onTitleClick)
+                    if (titleContent != null) {
+                        PageCustomTitle(titleContent, subtitle, summary, titleBusy, onTitleClick)
+                    } else {
+                        PageTitle(title, subtitle, summary, greet, titleBusy, onTitleClick)
+                    }
                 }
                 content()
             }
@@ -662,6 +673,31 @@ private fun PageTitle(
                 if (summary != null && subtitle != null) Text(subtitle, style = type.callout, color = palette.ink3)
             }
         }
+    }
+}
+
+@Composable
+private fun PageCustomTitle(
+    titleContent: @Composable (compact: Boolean) -> Unit,
+    subtitle: String?,
+    summary: String?,
+    busy: Boolean,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = PersonaTheme.palette
+    val type = PersonaTheme.type
+    val click = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
+    Column(
+        modifier.fillMaxWidth().padding(top = Tokens.Space.s, bottom = Tokens.Space.m),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+            titleContent(false)
+            if (busy) JSpinner(Modifier.size(Tokens.Size.iconXS))
+        }
+        summary?.let { Text(it, style = type.voice, color = palette.ink2, modifier = click) }
+        subtitle?.let { Text(it, style = type.callout, color = if (summary != null) palette.ink3 else palette.ink2, modifier = click) }
     }
 }
 

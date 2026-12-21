@@ -425,6 +425,9 @@ func TestAssistantClaudeMDEvidenceBeforeConclusion(t *testing.T) {
 			if !strings.Contains(got, tc.fastPath) {
 				t.Errorf("locale %q, work guide %t: the simple snapshot fast path was lost: %q", tc.locale, guide, tc.fastPath)
 			}
+			if !strings.Contains(got, "find matches or errors first. Read relevant ranges as needed.") {
+				t.Errorf("locale %q, work guide %t: missing guidance on reading excerpts", tc.locale, guide)
+			}
 			for _, want := range tc.mustContain {
 				if !strings.Contains(got, want) {
 					t.Errorf("locale %q, work guide %t: evidence-before-conclusion contract missing %q", tc.locale, guide, want)

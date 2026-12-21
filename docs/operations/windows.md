@@ -25,13 +25,99 @@ The table below is for Orca; where the herdr engine differs is in the table in t
 | Files: delete with Undo, Replace in move and copy | ✅ | Deleted files and folders go to the user's Recycle Bin through the shell (`IFileOperation`), so Explorer lists them and can restore them too; Undo from the phone or the web puts them back by their `trash_id`, after a restart as well. What the shell would delete for good instead (a network folder, a drive without a Recycle Bin, the Recycle Bin turned off or too small, a path over 259 characters) and a file open in another program are refused and stay where they are. `server/internal/node/trash_windows.go` (#9933) |
 | Port forwarding | ✅ | Win32 calls, no processes spawned: the process tree from a Toolhelp snapshot, listeners from `GetExtendedTcpTable` (#2114, [ports.md](ports.md)). A server whose tree Git Bash broke (`cd x && npm run dev` from Claude Code's Bash tool) is found by the pane its environment names (#9815) |
 | Codex discovery (processes, homes, `--listen` endpoints, which rollouts a process holds open) | ✅ | Win32 calls, no processes spawned: Toolhelp32 and the PEB for `codex.exe`, each one's handle table for its open rollouts ("Codex" below). Compatible Codex forks are still not discovered |
-| Codex desktop App chats: list, state, send text and images | ✅ | Through the App's bus, the named pipe `\\.\pipe\codex-ipc` ("Codex" below) |
+| Codex desktop App chats: list, state, send text and images | ✅ | Through the native queue for text on supported builds, or the App's named pipe `\\.\pipe\codex-ipc` ("Codex" below) |
 | Codex CLI running in a plain terminal | ✅ view, state | Seen as running from the rollout it holds open (working / done as on macOS), so never resumed into a second writer; view only, as on macOS. On a `--listen` app-server it joins like anywhere else |
 | Open an Orca terminal for an Agent | ✅ | PowerShell 7 selected explicitly through the runtime's shell-selection capability; older runtimes are refused before terminal creation. |
 | Processes the node starts itself: managed launchers, `codex` start | ✅ | `osproc.Exec`: Windows has no exec, so it starts a child in the same console and exits with its exit code ("herdr" below). A Codex start's first message is one argument read from its start file, never typed; measured on a real Windows 11 machine on 2026-12-04 ("Codex" below) |
 | hub self-update | ❌ | Still `syscall.Exec`; the hub doesn't run natively on Windows (#1179) |
 | Updating the resident node through the hub ([node-update.md](node-update.md)) | ✅ | **Redeploy** works as on Linux and macOS once the scheduled task's supervisor runs the node with `--supervised` (persona-link from this change on). With no exec on Windows, the node moves its running file aside, puts the new one in place and exits asking the supervisor to start it again at once ("Updates through the hub" below). A node under an older supervisor says to run `persona-link install` once; the hub needs a `personad-windows-<arch>.exe` build of its version to send: in its `bin/nodes` (`deploy.sh` puts it there, a hub update installs it from releases after v0.9.1), or the release's ("Node packages" in node-update.md) |
 | Passive mode (hub connects to this machine) | ✅ hub on the same computer | Checked on a real Windows 11 machine (2026-12-04, #23155) with a hub in Docker Desktop on the same computer: `persona-link pair --listen 127.0.0.1:<port> --addr host.docker.internal:<port>` and `persona-link run` in the foreground, the admin request behind **Computers › Add Computer › Hub connects** paired it, and the computer showed online with its node. Docker Desktop's relay for `host.docker.internal` connects from the computer's own loopback, so no firewall rule was needed. A hub on another computer has to reach a port on a LAN or public address, which needs the inbound rule `install --listen` prints (`New-NetFirewallRule`, in an administrator PowerShell); that was not checked. `install --listen` itself was not run on that machine (it registers the scheduled task) |
+
+## Desktop over VNC (see and control the screen)
+
+A Windows computer's own desktop can be viewed and taken over from the phone or the web over VNC, the same way a Linux
+computer's desktop is ([computer-use.md](../extensions/computer-use.md) "Linux and Windows desktops"). It needs a VNC
+server on the computer; Persona neither ships nor installs one.
+
+- **Server.** TightVNC, TigerVNC or UltraVNC, listening on the computer's loopback or LAN on port 5900 (another port:
+  set `PERSONA_DESKTOP_VNC_PORT` in the node's environment to it). Offer VNC Authentication (a password) or no
+  authentication; those are the sign-ins every client can do.
+- **Path.** The node probes its own loopback (the handshake only, never a sign-in) and reports the server; while the
+  `screen-share` module is on the hub opens the port relay for that one port, and the app's **Desktop** section or the
+  web's **View screen** draws it. Persona exposes no port of its own.
+- **Limits.** The node runs as the signed-in user's scheduled task with no administrator rights: the desktop is
+  reachable while the user stays signed in, and the secure desktop (UAC prompts, the lock screen, Ctrl+Alt+Del) is
+  outside what a VNC server running as that user can show or control. Without the Persona Screen helper (below) the
+  picture is the VNC server's own encoding.
+- **Checked?** The node's handshake probe and the hub's projection are covered by tests and run on every system; the
+  path has not been exercised end to end on a real Windows machine yet.
+
+## Persona Screen: the hardware video channel
+
+A Windows computer's VNC picture is the VNC server's own encoding. With the Persona Screen helper the node also
+offers the live-screen hardware video channel ([computer-use.md](../extensions/computer-use.md) "Live screen video
+(#3954)"): the helper captures the desktop with DXGI desktop duplication (Windows.Graphics.Capture, then GDI, where
+the desktop has no DXGI output), scales and converts it to NV12 on the GPU, and encodes it with the Media
+Foundation hardware encoder; the phone and the browser decode it with theirs. Input, clipboard and the fallback
+picture stay on VNC, so nothing changes for a viewer when the helper is absent.
+
+- **The hub installs it.** The release publishes `persona-screen-windows-amd64.exe.gz` and lists it under `helpers`
+  in the manifest (`helpers.persona-screen["windows-amd64"]`: the archive's size and sha256, and the unpacked
+  binary's sha256). A Windows computer that is online with the `screen-share` module on needs no copy by hand: the
+  hub resolves that build with the same `HelperDownload` the iPhone bridge uses and hands the node the addresses and
+  hashes (`screen.helper_install`, `server/internal/extmgr/desktop_helper.go`). The node downloads it, checks the
+  archive's size and sha256, unpacks it, checks the unpacked binary's sha256, runs the staged binary's `version` and
+  requires `persona-screen <version> (wire <n>)` with the wire number this node speaks, swaps it into `~/.persona/bin`
+  with one rename and records a sidecar next to it
+  (`server/internal/modules/screen-share/nodescreen/screenhelper_install.go`). The node still looks next to its own
+  executable first and in `~/.persona/bin` second; without a helper `screen.dial` answers `video_unavailable`. A
+  `persona-screen.exe` next to the node's own executable is the user's own as well: the node resolves it ahead of the
+  hub's copy and reports no helper identity for it, so the hub sees no helper and its install is refused with
+  `externally_managed`. The computer then shows `external` with that error until that file is removed.
+- **`PERSONA_SCREEN_HELPER`.** It names a helper explicitly, for a build kept elsewhere. Such a helper is the user's
+  own: the node answers `externally_managed` and the hub never replaces it.
+- **What the hub checks.** `desktop.status` reports `screen_video.helper` with the installed `version`, its `sha256`
+  and `managed` (`hub` or `external`); the hub compares that sha256 with the release's `binary_sha256` and installs
+  when the node reports no helper or another build. While those facts are unchanged it looks the release up again at
+  most every 10 minutes. A failed install waits 10 minutes before the next try, and three consecutive failures stop
+  the automatic retries until the user asks again or the computer reconnects.
+- **The state and the manual install.** `GET /api/v1/machines/{mid}/desktop/helper` returns this computer's state:
+  `installing`, `installed`, `failed` with the reason, `unavailable` when the hub has no release source for helpers,
+  the release has no build for this computer, the node answers `video_unavailable` (its screen-share module is off or
+  it has no helper support) or the node is too old to know `screen.helper_install`, and `external` when the helper is
+  managed elsewhere; a version is shown only for a helper that is there and only when the node reported one. It
+  answers 404 while the `screen-share` module is off or the computer is not a Linux or Windows computer. `POST` to the
+  same address installs or reinstalls the release's helper now, clearing the backoff and the give-up; it answers 409
+  while the module is off, the computer is not a Windows computer, the computer is offline or an install is already
+  running.
+- **How the node starts it.** One loopback TCP connection per stream and a one-time token as the helper's first
+  line (`server/internal/modules/screen-share/nodescreen/screenhelper_stream.go`); the helper carries the video
+  wire (`spec/fixtures/screen-video`) and the node joins it to the pair's screen session. `--preflight` answers
+  `screen_recording: granted|missing` and the codecs the hardware encoder offers; the node reports that as
+  `screen_video` in `desktop.status`, and the hub projects it in `Machine.desktop`.
+- **Building it.** `native/persona-screen` is a Rust crate: `cargo build --release --target
+  x86_64-pc-windows-msvc` for the binary (it needs the Windows SDK linker; `cargo check` needs only the target's
+  standard library). Its portable core (wire, capture plan, rate control, idle refinement, timing, the frame
+  loop) has no Windows dependency and is tested on any host with `cargo test`. The release builds it with
+  `native/persona-screen/release.sh <out dir> [windows/amd64]`, which writes `persona-screen-windows-amd64.exe` for
+  `x86_64-pc-windows-gnu` and needs Rust, that target and the mingw-w64 linker (`x86_64-w64-mingw32-gcc`); a release
+  machine without them prints a `note:` line, skips the helper and goes on, so that release carries no Windows helper
+  and the hub reports `unavailable` for those computers.
+- **Checking a machine.** Run the helper from the signed-in user's interactive session: `--diagnose` prints the
+  adapters, outputs, monitors and capture items; `--preflight` prints `screen_recording` and the codecs;
+  `--bench 10` captures, converts and encodes for ten seconds and prints the codec, size, frame count and the
+  capture and encode medians (`--codec h264` forces a codec; `--window` captures a window of the helper's own
+  that the bench animates, for a machine whose desktop has no display attached). `--diagnose` says when no display
+  is attached to the desktop: that is a headless machine, where nothing is composed and every backend reads black.
+- **Limits.** The helper runs in the signed-in user's session with no administrator rights, like the node. It
+  cannot read the secure desktop (UAC prompts, the lock screen, Ctrl+Alt+Del): `DuplicateOutput` answers
+  `E_ACCESSDENIED` there and the helper pauses with `locked` until the session comes back.
+- **Checked?** The portable core is covered by 73 tests, including the shared wire fixtures, and the Windows
+  backends type-check for `x86_64-pc-windows-msvc` and build for `x86_64-pc-windows-gnu`. On a real Windows 11
+  machine (RTX 3080 Ti, driver 32.0.16.1656) `--diagnose`, `--preflight` and `--bench 10` ran: Media Foundation
+  encoded 1080p HEVC and H.264 in hardware (8-11 ms a frame), and Windows.Graphics.Capture captured real pixels
+  from a moving window and streamed them for ten seconds. That machine's desktop had no display attached, so its
+  monitor capture, DXGI desktop duplication and the node-to-hub-to-client path have not been seen with real pixels.
 
 ## Desktop projects and new sessions
 
@@ -274,9 +360,12 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
 
   Background shell commands use the same PowerShell 7 resolver: `PERSONA_PWSH` when explicitly set, Herdr's configured
   `pwsh.exe`, PATH, then standard PowerShell 7 installation directories. An invalid explicit path fails without a
-  fallback. Stock native background Codex keeps its direct argv/file-stdin route. The node does not discover or start
-  Git Bash or Windows PowerShell 5. Orca must support explicit shell selection; Herdr App terminals receive PowerShell
-  7 explicitly. Missing support returns an error before terminal creation.
+  fallback; with none set, a candidate that does not work is passed over for the next. The Microsoft Store's
+  `pwsh.exe` alias counts, explicit or on PATH, and gives the executable in the installed package (#34259). Stock
+  native background Codex keeps its direct argv/file-stdin route. The node does not start Windows PowerShell 5, and
+  starts Git Bash only for a gated skill tool's bash script (see Shell below). Orca must support explicit shell
+  selection; Herdr App terminals receive PowerShell 7 explicitly. Missing support returns an error before terminal
+  creation.
 
   A Claude Code launcher starting from exactly the Windows user home uses Persona's assistant directory instead.
   The CLI kind determines this rule, including custom Claude profiles. Ordinary projects, home subdirectories and
@@ -286,9 +375,14 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
   tool sets retain both PowerShell and Bash. User environment, permissions, hooks and authentication settings remain
   intact. Opaque wrappers retain their own settings and receive the process preference without a forced overlay.
 
-  Windows generated hooks retain AskUserQuestion's Pre/Post lifecycle and perform no command review. Cached
-  PowerShell PreToolUse calls continue without contacting the node or changing Claude's permission decision. There is
-  no PowerShell AST gate, policy handshake, hook-failure blocking or policy-specific CLI version floor. Existing
+  Windows generated hooks retain AskUserQuestion's Pre/Post lifecycle and perform no command review on ordinary sessions. Cached
+  PowerShell PreToolUse calls on ordinary sessions continue without contacting the node or changing Claude's permission decision, with
+  no PowerShell AST gate, policy handshake, hook-failure blocking or policy-specific CLI version floor. Enforced read-only dispatches
+  (`PERSONA_DISPATCH_READONLY=1`, `--dispatch-readonly`) are the exception: they attach the dedicated wildcard `onFailure: "block"`
+  `PreToolUse` hook (where supported by the installed Claude Code version; older versions ignore `onFailure` and fall back to the
+  hook client's own fail-closed denial plus the `PermissionRequest` second gate), forward `PowerShell` to the node (where it is
+  denied before execution), fail closed when the node is unreachable or in standby, and launch Claude in `default` (ask) mode so
+  `PermissionRequest` remains active. Existing
   non-Windows Bash behavior remains. Voice KeyCommand and DSH wake commands use PowerShell syntax on Windows.
 
 - **Herdr restore**: a Windows PowerShell 7 pane receives a short `resume_argv` pointing to a retained private
@@ -345,10 +439,15 @@ What the node needs to know about Codex on macOS / Linux comes from `ps`, `lsof`
 - **Which rollouts a process holds open**: its handle table (`NtQueryInformationProcess(ProcessHandleInformation)`); each File handle is duplicated for a moment, and only disk files are asked their path
   (`GetFinalPathNameByHandle`). A Codex App app-server has about 700 handles; one pass takes 3–10 ms. Asking each rollout who holds it instead (`FileProcessIdsUsingFileInformation`, the Restart Manager's `RmGetList`)
   took about 40 ms per file, seconds for a home with a few hundred rollouts. The scan runs every 30 seconds and again right before a resume.
-- **The Codex App** (`codex_desktop_windows.go`): its bus is not `<CODEX_HOME>/ipc/ipc.sock` but one named pipe per user session, `\\.\pipe\codex-ipc` (the App's main process is `ChatGPT.exe`, package `OpenAI.Codex`).
+- **The Codex App** (`codex_desktop_windows.go`): its legacy bus is not `<CODEX_HOME>/ipc/ipc.sock` but one named pipe per user session, `\\.\pipe\codex-ipc` (the App's main process is `ChatGPT.exe`, package `OpenAI.Codex`).
   Frames and methods are the macOS ones. The pipe is looked for in the pipe namespace (`FindFirstFile`), never opened just to see it: `os.Stat` opens it, which takes one of the App's free pipe instances or connects.
   The pipe does not say which Codex home the App uses, so an App chat is one in a home with the App's `.codex-global-state.sqlite` or `.codex-global-state.json`.
-  A thread the App has not loaded is opened with `codex://threads/<id>` through `ShellExecute` (no console window), only once `HKEY_CLASSES_ROOT\codex` is a URL protocol with a handler: the package registers it as a packaged app's protocol, with no `shell\open\command`.
+  With the pipe, a thread the App has not loaded is opened with `codex://threads/<id>` through `ShellExecute` (no console window), only once `HKEY_CLASSES_ROOT\codex` is a URL protocol with a handler: the package registers it as a packaged app's protocol, with no `shell\open\command`.
+  When the pipe is absent, the node can send text through the running App's native queue. The default Codex home must have App state, and the registered `codex://` handler must match the running package in the node's Windows session.
+  The node checks the bundled CLI for queue support. Interrupt still requires the pipe.
+  **Screen sharing:** Pause screen sharing before sending a private message from your phone. Without the pipe, the node asks Windows to open the target chat on each queue send, even if Codex loaded that chat earlier. This can bring Codex to the foreground and switch the visible chat. Retrying a pending message can open the chat again.
+  The running process alone cannot tell the node whether Codex is still reading the queue for that chat. A queue receipt confirms only that the message was queued. If no reply appears, check the target chat and its queue on the PC. Do not resend a message that is still queued or already appears in the conversation.
+  For a new chat with an explicit model or reasoning effort, the node checks the saved settings in SQLite before sending the first message. If verification fails, the chat may exist without that message.
 - **`personad codex-start`**: npm installs `codex` as `codex.cmd`, and a batch file has `cmd.exe` read its arguments again, the first message among them (quotes, `&`, `%`, line breaks). codex-start runs the `codex.exe` the shim would start
   (with the `CODEX_MANAGED_*` variables its `codex.js` sets); another batch file launcher is refused when there is a message.
 - **A start's first message** (#11145): Orca's pane runs Git Bash, which sources the start file that runs `personad codex-start <file>`; the Herdr App runs that command as program arguments. Either way only
@@ -381,6 +480,11 @@ The desktop app's Code page and a `claude` in an ordinary terminal (Windows Term
 Windows launcher shell scripts use validated PowerShell 7 through `PERSONA_PWSH`, the configured Herdr shell, PATH or
 standard installation locations. These routes do not select Git Bash or Windows PowerShell 5. Native argv paths and
 additional optional POSIX scripts are separate entrypoints; the PS7 carrier and broader script migration are deferred.
+
+A gated skill tool's script (the assistant's command gates, `runGateScript`) is bash, so it runs in Git for Windows'
+`bin\bash.exe` (`osproc.BashCommand`, #33131): `PERSONA_BASH` when set, else the install that holds the first
+`git.exe` on PATH, else `%ProgramFiles%\Git`. Never a bare `bash`, which is WSL's `System32\bash.exe` on a service's
+PATH; without Git Bash the tool returns an error that names Git for Windows.
 
 ## Real-machine checks
 

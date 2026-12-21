@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -37,18 +36,39 @@ private const val NOTIFICATION_RETRIES = 2
 internal fun Flow<ServerEvent>.notificationEvents(): Flow<ServerEvent> =
     filter { it is NotifyEvent || it is InteractionEvent || it is InteractionResolvedEvent }.buffer(64)
 
+/**
+ * The resident service's delivery loop over the hub's events ([HubService]): a notice given up on goes to [failed] and the
+ * next one is still delivered. Only this loop's own cancellation ends it; a callee's `CancellationException` (a preferences
+ * lookup whose route was replaced: "Pairing changed") is one failed notice (#28878).
+ */
+internal suspend fun Flow<ServerEvent>.deliverTo(delivery: NotificationDelivery, failed: (Exception) -> Unit) =
+    notificationEvents().collect { event ->
+        try {
+            delivery.accept(event)
+        } catch (failure: Exception) {
+            if (failure is CancellationException) currentCoroutineContext().ensureActive()
+            failed(failure)
+        }
+    }
+
 internal class NotificationReceipts {
     private val mutex = Mutex()
     private val handled = mutableMapOf<String?, LinkedHashSet<String>>()
 
+    /**
+     * Runs [handle] until it reports the notice handled, at most [NOTIFICATION_RETRIES] more times, each try bounded. A
+     * notice without a delivery id (a hub or socket without per-device replay) is never sent again, so it is retried just
+     * the same: preferences are not ready while every reconnect picks its route (#28878). Only one with an id is
+     * deduplicated and acknowledged.
+     */
     suspend fun deliver(id: String?, acknowledge: (String) -> Boolean, handle: suspend () -> Boolean) {
-        if (id.isNullOrEmpty()) {
-            val _ = handle()
-            return
-        }
         for (attempt in 0..NOTIFICATION_RETRIES) {
             if (attempt > 0) delay(250L shl (attempt - 1))
             try {
+                if (id.isNullOrEmpty()) {
+                    if (withTimeoutOrNull(NOTIFICATION_TIMEOUT_MS) { handle() } == true) return
+                    continue
+                }
                 val complete = mutex.withLock {
                     val recent = handled.getOrPut(GroupKeys.namespaceOf(id)) { linkedSetOf() }
                     if (id !in recent) {
@@ -64,10 +84,8 @@ internal class NotificationReceipts {
                 }
                 if (complete) return
             } catch (failure: Exception) {
-                if (failure is CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                    if (failure !is TimeoutCancellationException) throw failure
-                }
+                // This delivery's own cancellation ends it; a timeout or a callee's cancellation is one failed try.
+                if (failure is CancellationException) currentCoroutineContext().ensureActive()
                 if (attempt == NOTIFICATION_RETRIES) throw failure
             }
         }
@@ -81,7 +99,8 @@ internal class NotificationDelivery(
     private val suppressed: (SessionKey) -> Boolean,
     /** Catch-up supplies its own hub group's preferences; live passes null so Notifier rechecks the current setting. */
     private val postInteraction: (Interaction, Boolean, DeviceNotificationPreferences?) -> Unit,
-    private val postNotify: (NotifyEvent) -> Unit,
+    /** Only the default of [postWithPreferences]: every notice is built with the preferences delivery checked. */
+    postNotify: (NotifyEvent) -> Unit,
     private val retract: (String) -> Unit,
     private val preferences: suspend () -> DeviceNotificationPreferences? = { DeviceNotificationPreferences() },
     private val notified: () -> Set<String> = { emptySet() },
@@ -104,7 +123,8 @@ internal class NotificationDelivery(
     }
 
     suspend fun accept(event: ServerEvent) {
-        if (event is NotifyEvent && !event.deliveryId.isNullOrEmpty()) acceptOnce(event)
+        // A notify is in no snapshot a refetch reads: [receipts] bounds each try and retries it.
+        if (event is NotifyEvent) acceptOnce(event)
         else withTimeout(NOTIFICATION_TIMEOUT_MS) { acceptOnce(event) }
     }
 
@@ -144,7 +164,8 @@ internal class NotificationDelivery(
                     if (NotificationPolicy.expired(ix)) { retractCard(id, ix.createdAt); return@deliver true }
                     if (session == null || !suppressed(session)) postInteraction(ix, event.quiet, settings.takeIf { deliveryId != null })
                 } else if (session == null || !suppressed(session)) {
-                    if (deliveryId == null) postNotify(event) else postWithPreferences(event, settings)
+                    // Built with the preferences just checked: the binding may be gone again while a route is picked.
+                    postWithPreferences(event, settings)
                 }
                 true
             }

@@ -67,7 +67,7 @@ describe("FailureNote", () => {
     for (const id of ["chat-failure-retry", "chat-failure-lark"]) {
       const b = host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
       const classes = b.className.split(/\s+/);
-      expect(classes).toEqual(expect.arrayContaining(["touch-hit", "h-7", "whitespace-nowrap"]));
+      expect(classes).toEqual(expect.arrayContaining(["touch-hit", "min-h-7", "whitespace-nowrap"]));
       expect(classes).not.toContain("h-8");
     }
     expect(host.querySelector('[data-testid="chat-failure-lark"]')!.getAttribute("target")).toBe("_blank");

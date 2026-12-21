@@ -74,7 +74,7 @@ function FileTree({ root, collapsed, toggle, select, selected }: {
           const closed = collapsed.has(path);
           return (
             <div key={path}>
-              {/* ui-placement-ok: toggles folder node in changed-files tree */}
+              {/* toggles folder node in changed-files tree */}
               <button type="button" aria-expanded={!closed} onClick={() => toggle(path)} className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-tree-row font-medium text-ink-2 transition-colors hover:bg-hover [@media(pointer:coarse)]:min-h-11" style={{ paddingLeft: `${8 + depth * CHANGES_TREE_INDENT}px` }}>
                 <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" style={{ transform: closed ? undefined : "rotate(90deg)" }} />
                 <Icon name="folder" size={14} className="shrink-0 text-ink-3" />
@@ -85,7 +85,7 @@ function FileTree({ root, collapsed, toggle, select, selected }: {
           );
         })}
         {[...node.files].sort((a, b) => a.shown.localeCompare(b.shown)).map((file) => (
-          // ui-placement-ok: selects a changed file in the tree
+          // selects a changed file in the tree
           <button key={file.path} type="button" title={file.path} data-change-file={file.path} aria-current={selected === file.path ? "true" : undefined} onClick={() => select(file.path)} className={cx("flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-tree-row text-ink-2 transition-colors hover:bg-hover [@media(pointer:coarse)]:min-h-11", selected === file.path && "bg-hover-2 font-medium text-ink")}>
             <span className="min-w-0 flex-1 overflow-hidden">
               <span className="flex items-center gap-1.5" style={{ paddingLeft: `min(${(depth + 1) * CHANGES_TREE_INDENT}px, ${CHANGES_TREE_INDENT_MAX_SHARE * 100}%)` }}>
@@ -351,14 +351,14 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
         {tr.error && (
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
             <span className="min-w-0 flex-1 truncate">{tr.error}</span>
-            {/* ui-placement-ok: retries failed transcript load */}
+            {/* retries failed transcript load */}
             <button type="button" onClick={tr.reload} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
           </div>
         )}
         {foldError && (
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
             <span className="min-w-0 flex-1">{foldError}</span>
-            {/* ui-placement-ok: retries failed fold expansion */}
+            {/* retries failed fold expansion */}
             <button type="button" onClick={retryFolds} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
           </div>
         )}
@@ -383,14 +383,14 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
       [WORKSPACE_BROWSER]: {
         key: "open-file",
         node: (
-          // ui-placement-ok: projected core/files.workspace-browser action
+          // projected core/files.workspace-browser action
           <button type="button" aria-label={t("session-changes.open_file")} title={t("session-changes.open_file")} data-open-file data-ui-placement={WORKSPACE_BROWSER} onClick={openSelectedFile} className={action}>
             <Icon name="read" size={13} />
             <span className="max-sm:hidden">{t("session-changes.open_file")}</span>
           </button>
         ),
         menu: [
-          // ui-placement-ok: overflow row for projected core/files.workspace-browser
+          // overflow row for projected core/files.workspace-browser
           { key: "open-file", label: t("session-changes.open_file"), icon: "read", onSelect: openSelectedFile },
         ],
       },
@@ -399,14 +399,14 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
       [WORKSPACE_REVIEW]: {
         key: "review-git",
         node: (
-          // ui-placement-ok: projected core/files.workspace-review action
+          // projected core/files.workspace-review action
           <button type="button" aria-label={t("session-changes.review_git")} title={t("session-changes.review_git")} data-review-with-git data-ui-placement={WORKSPACE_REVIEW} onClick={reviewWithGit} className={action}>
             <Icon name="pullRequest" size={13} />
             <span className="max-sm:hidden">{t("session-changes.review_git")}</span>
           </button>
         ),
         menu: [
-          // ui-placement-ok: overflow row for projected core/files.workspace-review
+          // overflow row for projected core/files.workspace-review
           { key: "review-git", label: t("session-changes.review_git"), icon: "pullRequest", onSelect: reviewWithGit },
         ],
       },
@@ -440,7 +440,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
           {showScope && (
             <div role="group" aria-label={t("session-changes.scope_label")} data-ui-placement={WORKSPACE_DIFF_SCOPE} className="flex rounded-control bg-field p-0.5">
               {(["exchange", "session"] as const).map((value) => (
-                // ui-placement-ok: projected core/files.diff-scope toggle option
+                // projected core/files.diff-scope toggle option
                 <button key={value} type="button" data-change-scope={value} aria-pressed={scope === value} onClick={() => { pendingLive.current.clear(); setPending({ count: 0, path: "" }); setScope(value); }} className={cx("min-h-7 rounded-[6px] px-2 text-label whitespace-nowrap [@media(pointer:coarse)]:min-h-11", scope === value ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink")}>
                   {t(`session-changes.${value}`)}
                 </button>
@@ -448,7 +448,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
             </div>
           )}
           {showNewChanges && (
-            // ui-placement-ok: projected core/files.workspace-changes live update pill
+            // projected core/files.workspace-changes live update pill
             <button type="button" data-new-changes data-ui-placement={WORKSPACE_CHANGES} onClick={() => selectFile(pending.path)} className="ml-auto flex min-h-7 shrink-0 items-center rounded-full bg-accent-tint px-2 text-submeta font-medium whitespace-nowrap text-accent-ink [@media(pointer:coarse)]:min-h-11">
               {t("session-changes.new_changes", { count: pending.count })}
             </button>
@@ -456,7 +456,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
           {showDiffMode && (
             <div role="group" aria-label={t("extensions-codeviews.unified")} data-ui-placement={WORKSPACE_DIFF_VIEW} className={cx("flex rounded-control bg-field p-0.5", !showNewChanges && "ml-auto")}>
               {(["unified", "split"] as const).map((m) => (
-                // ui-placement-ok: projected core/files.diff-view mode option
+                // projected core/files.diff-view mode option
                 <button
                   key={m}
                   type="button"
@@ -480,7 +480,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
       {tr.error && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
           <span className="min-w-0 flex-1 truncate">{tr.error}</span>
-          {/* ui-placement-ok: retries failed transcript history load */}
+          {/* retries failed transcript history load */}
           <button type="button" onClick={tr.reload} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
         </div>
       )}
@@ -510,7 +510,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
           {foldError && (
             <div className="flex items-center gap-2 p-2 text-label text-red" role="alert">
               <span className="min-w-0 flex-1">{foldError}</span>
-              {/* ui-placement-ok: retries failed change fold expansion */}
+              {/* retries failed change fold expansion */}
               <button type="button" onClick={retryFolds} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
             </div>
           )}

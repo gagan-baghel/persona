@@ -61,6 +61,7 @@ func TestAgyProfileUsage(t *testing.T) {
 		{"status", "work", "personal"}, {"add", "work", "--priority", "high"},
 		{"add", "work", "--name"}, {"add", "work", "--purge"},
 		{"login", "work", "--json"}, {"remove", "work", "--", "--purge"},
+		{"import", "work"}, {"import", "--token-file", "/tmp/token"}, {"import", "work", "--token-file"},
 	} {
 		var usage UsageError
 		err := runAgyProfile(t.Context(), args, nil, io.Discard)
@@ -113,5 +114,32 @@ exit 17
 	}
 	if string(got) != "login\n--no-browser\n" {
 		t.Fatalf("agy received %q", got)
+	}
+}
+
+func TestAgyProfileImportCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := runAgyProfile(t.Context(), []string{"add", "work"}, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "work.json")
+	token := `{"token":{"access_token":"fixture-access","refresh_token":"fixture-refresh"},"id_token_email":"fixture@example.com"}`
+	if err := os.WriteFile(source, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runAgyProfile(t.Context(), []string{"import", "work", "--token-file", source}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "agy@work\tsigned_in=true\taccount:") || strings.Contains(out.String(), "fixture") {
+		t.Fatalf("import output %q", out.String())
+	}
+	if err := runAgyProfile(t.Context(), []string{"import", "work", "--token-file", source}, nil, io.Discard); err == nil {
+		t.Fatal("a second import overwrote the sign-in without --replace")
+	}
+	if err := runAgyProfile(t.Context(), []string{"import", "work", "--token-file", source, "--replace"}, nil, io.Discard); err != nil {
+		t.Fatal(err)
 	}
 }

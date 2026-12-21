@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 import persona.core.contracts.GitReview
 import persona.core.contracts.GitReviewTargetSpec
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 
 class InlineFileTooLarge : Exception()
@@ -36,6 +37,27 @@ const val FILE_MKDIR_FEATURE = "file_mkdir"
 
 /** Hub hello capability announcing text file creation and revision-safe writes (`POST /api/v1/machines/{mid}/files/write`). */
 const val FILE_WRITE_FEATURE = "file_write"
+
+/** Hub hello capability announcing remote file copy and duplicate (`POST /api/v1/machines/{mid}/files/copy`). */
+const val FILE_COPY_FEATURE = "file_copy"
+
+/** Hub hello capability announcing remote ZIP compression and multi-item/folder ZIP download (`POST /api/v1/machines/{mid}/files/zip`). */
+const val FILE_ZIP_FEATURE = "file_zip"
+
+/** Hub hello capability announcing detailed `GET /api/v1/machines/{mid}/stat?detail=1` and symlink listing fields. */
+const val FILE_INFO_FEATURE = "file_info"
+
+/** Hub hello capability announcing directory file uploads (`POST /api/v1/machines/{mid}/files?dest=dir`). */
+const val UPLOAD_DIR_FEATURE = "upload_dir"
+
+/** Hub hello capability announcing remote Unix permission updates (`POST /api/v1/machines/{mid}/files/chmod`). */
+const val FILE_CHMOD_FEATURE = "file_chmod"
+
+/** Maximum directory upload size enforced by hub and node (`proto.MaxDirUploadBytes`, 2 GiB). */
+const val MAX_DIR_UPLOAD_BYTES = 2L shl 30
+
+/** Maximum Unix permission bitmask accepted by `files/chmod` (`0..0777`; setuid/setgid/sticky are rejected). */
+const val MAX_CHMOD_MODE = 0x1FF
 
 /** Maximum text file size opened in the inline editor (1 MiB, matching web and iOS). */
 const val MAX_TEXT_EDIT_BYTES = 1L shl 20
@@ -65,6 +87,29 @@ interface SessionFiles {
      */
     suspend fun stat(machineId: String, cwd: String, paths: List<String>): SessionPathStats =
         throw UnsupportedOperationException("stat")
+    /** Whether [fileInfo] returns detailed metadata (`file_info` capability; an unknown feature list offers it). */
+    fun readsFileInfo(machineId: String): Boolean = false
+    /**
+     * `GET /api/v1/machines/{mid}/stat?path=<path>&cwd=<cwd>&detail=1` (docs/protocol/protocol.md "File details and links"):
+     * returns detailed metadata (permissions, owner, group, timestamps, item counts, symlink target/real path) for one entry.
+     */
+    suspend fun fileInfo(machineId: String, cwd: String, path: String): SessionPathStat =
+        throw UnsupportedOperationException("fileInfo")
+    /** Whether [chmod] works for [machineId] (its hub's `file_chmod` capability). */
+    fun changesPermissions(machineId: String): Boolean = false
+    /**
+     * `POST /api/v1/machines/{mid}/files/chmod` (docs/protocol/protocol.md "Changing files"):
+     * updates permission bits [mode] (`0..0777`) for [path] and returns the applied mode.
+     * Windows computers answer `409 unsupported`; non-writable paths answer `409 read_only`.
+     */
+    suspend fun chmod(machineId: String, cwd: String, path: String, mode: Int): SessionFileChmodResult =
+        throw UnsupportedOperationException("chmod")
+    /**
+     * `GET /api/v1/machines/{mid}/fs/find?cwd=<directory>[&limit=<limit>]`:
+     * lists file paths relative to [directory] for name search under the shown folder.
+     */
+    suspend fun findFiles(machineId: String, directory: String, limit: Int? = null): SessionFileFindResult =
+        throw UnsupportedOperationException("findFiles")
     /**
      * A file's whole bytes (file/download, not capped at the 2 MB of [file]) written to [into]; the byte count.
      * Transports that can't stream say so with [UnsupportedOperationException].
@@ -147,6 +192,46 @@ interface SessionFiles {
      * hub refuses a diverged branch, local changes, no upstream or a failed sign-in, with its reason.
      */
     suspend fun pull(machineId: String, cwd: String): SessionGitPull = throw UnsupportedOperationException("pull")
+    /** Whether Git panel writes and branch PR operations work for [machineId] (its hub's `git_write` capability). */
+    fun writesGit(machineId: String): Boolean = false
+    /** `GET /api/v1/machines/{mid}/git/branches?cwd=`: local branches followed by remote-only branches, newest first. */
+    suspend fun branches(machineId: String, cwd: String): SessionGitBranches =
+        throw UnsupportedOperationException("branches")
+    /** `GET /api/v1/machines/{mid}/git/pr?cwd=`: the current branch's pull request, checks, and unresolved review threads. */
+    suspend fun pullRequest(machineId: String, cwd: String): SessionGitPullRequestAnswer =
+        throw UnsupportedOperationException("pullRequest")
+    /** `POST /api/v1/machines/{mid}/git/stage`: stages [paths] (`git add`) or unstages them (`git restore --staged`). */
+    suspend fun stage(machineId: String, cwd: String, paths: List<String>, unstage: Boolean = false): SessionGitWriteResult =
+        throw UnsupportedOperationException("stage")
+    /** `POST /api/v1/machines/{mid}/git/commit`: commits staged changes with [message] (hub waits up to 5 minutes). */
+    suspend fun commit(machineId: String, cwd: String, message: String): SessionGitWriteResult =
+        throw UnsupportedOperationException("commit")
+    /** `POST /api/v1/machines/{mid}/git/push`: pushes the current branch without forcing (hub waits up to 3 minutes). */
+    suspend fun push(machineId: String, cwd: String, setUpstream: Boolean = false): SessionGitWriteResult =
+        throw UnsupportedOperationException("push")
+    /** `POST /api/v1/machines/{mid}/git/switch`: switches to [branch] or creates it from [from] (empty = HEAD). */
+    suspend fun switchBranch(
+        machineId: String,
+        cwd: String,
+        branch: String,
+        create: Boolean = false,
+        from: String? = null,
+    ): SessionGitWriteResult = throw UnsupportedOperationException("switchBranch")
+    /** `POST /api/v1/machines/{mid}/git/stash`: lists, pushes, applies, pops, or drops stash entries. */
+    suspend fun stash(machineId: String, cwd: String, request: SessionGitStashRequest): SessionGitWriteResult =
+        throw UnsupportedOperationException("stash")
+    /** `POST /api/v1/machines/{mid}/git/pr`: opens a pull request for the current pushed branch (hub waits up to 2 minutes). */
+    suspend fun createPullRequest(
+        machineId: String,
+        cwd: String,
+        request: SessionGitPrCreateRequest,
+    ): SessionGitPullRequestAnswer = throw UnsupportedOperationException("createPullRequest")
+    /** `POST /api/v1/machines/{mid}/git/pr/merge`: merges a pull request or toggles auto-merge (hub waits up to 3 minutes). */
+    suspend fun mergePullRequest(
+        machineId: String,
+        cwd: String,
+        request: SessionGitPrMergeRequest,
+    ): SessionGitPullRequestAnswer = throw UnsupportedOperationException("mergePullRequest")
     /**
      * Whether [rename], [move], [trash] and [restore] work for [machineId] (its hub's `file_edit` feature). An unknown feature list
      * (an older hub's reply) offers them and lets the answer tell, as iOS `FolderEdits.available`.
@@ -164,13 +249,83 @@ interface SessionFiles {
      */
     suspend fun move(machineId: String, cwd: String, path: String, directory: String, conflict: SessionMoveConflictPolicy? = null): SessionMovedFile =
         throw UnsupportedOperationException("move")
+    /**
+     * `POST …/files/move`: one or more [paths] into [directory]. Without [conflict], any taken destination name refuses
+     * the whole move with `409 exists` before anything moves.
+     */
+    suspend fun move(
+        machineId: String,
+        cwd: String,
+        paths: List<String>,
+        directory: String,
+        conflict: SessionMoveConflictPolicy? = null,
+    ): List<SessionMovedFile> = paths.map { move(machineId, cwd, it, directory, conflict) }
     /** `POST …/files/trash`: [paths] to the machine's trash, each with the id [restore] takes to put it back. */
     suspend fun trash(machineId: String, cwd: String, paths: List<String>): List<SessionTrashedFile> =
         throw UnsupportedOperationException("trash")
     /** `POST …/files/restore` (Undo): what [trash] took put back where it was; the paths it is at again. */
     suspend fun restore(machineId: String, trashIds: List<String>): List<String> = throw UnsupportedOperationException("restore")
+    /** Whether [copy] works for [machineId] (its hub's `file_copy` capability). */
+    fun copiesFiles(machineId: String): Boolean = false
+    /**
+     * `POST …/files/copy` (docs/protocol/protocol.md "Changing files"): copies [paths] into [directory].
+     * A null [conflict] refuses the whole copy on `409 exists` ([SessionFileExistsException]);
+     * [SessionMoveConflictPolicy.KeepBoth] auto-numbers collisions (also used for Duplicate into the same folder),
+     * and [SessionMoveConflictPolicy.Replace] moves an existing file to the computer's Trash before copying.
+     * Cancelling the calling coroutine cancels the HTTP request and propagates cancellation to the node.
+     */
+    suspend fun copy(
+        machineId: String,
+        cwd: String,
+        paths: List<String>,
+        directory: String,
+        conflict: SessionMoveConflictPolicy? = null,
+        operationId: String? = null,
+    ): List<SessionMovedFile> = throw UnsupportedOperationException("copy")
+    /** Whether [zip] works for [machineId] (its hub's `file_zip` capability). */
+    fun zipsFiles(machineId: String): Boolean = false
+    /**
+     * `POST …/files/zip` (docs/protocol/protocol.md "Changing files"): zips [paths] into [directory] as [name],
+     * or when [directory] is null into a temporary node archive for [download]. Cancelling the calling coroutine
+     * cancels the HTTP request and propagates cancellation to the node.
+     */
+    suspend fun zip(
+        machineId: String,
+        cwd: String,
+        paths: List<String>,
+        name: String? = null,
+        directory: String? = null,
+        operationId: String? = null,
+    ): SessionZippedFile = throw UnsupportedOperationException("zip")
+    /**
+     * `GET …/files/operations/{oid}` (docs/protocol/protocol.md "Changing files"): polls progress for an in-flight
+     * or recently settled copy or zip operation. The original POST remains authoritative for completion and errors.
+     */
+    suspend fun fileOperation(machineId: String, operationId: String): SessionFileOperation =
+        throw UnsupportedOperationException("fileOperation")
     /** Whether [makeFolder] works for [machineId] (its hub's `file_mkdir` capability). */
     fun createsFolders(machineId: String): Boolean = false
+    /** Whether [upload] into a browsed folder works for [machineId] (its hub's `upload_dir` capability). */
+    fun uploadsFiles(machineId: String): Boolean = false
+    /**
+     * `POST /api/v1/machines/{mid}/files?name=<name>&dest=dir&dir=<directory>[&cwd=<cwd>][&conflict=replace|keep]`
+     * (docs/protocol/protocol.md "Changing files"): streams [contentLength] bytes from [openInput] into [directory]
+     * without buffering the file in memory, reporting `(uploaded, total)` as chunks are written.
+     *
+     * Without [conflict], a taken destination name refuses with `409 exists` ([SessionFileExistsException]) before
+     * bytes are written; retry with [SessionMoveConflictPolicy.Replace] or [SessionMoveConflictPolicy.KeepBoth].
+     * Cancelling the calling coroutine cancels the HTTP call and aborts the partial file on the node.
+     */
+    suspend fun upload(
+        machineId: String,
+        cwd: String,
+        directory: String,
+        name: String,
+        contentLength: Long,
+        openInput: () -> InputStream,
+        conflict: SessionMoveConflictPolicy? = null,
+        onProgress: (uploaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): SessionUploadedFile = throw UnsupportedOperationException("upload")
     /**
      * `POST …/files/mkdir` (docs/protocol/protocol.md "Changing files"): creates folder [name] inside [directory]
      * and returns its path. Throws [SessionFileExistsException] on `409 exists`.
@@ -276,6 +431,32 @@ enum class SessionMoveConflictPolicy { KeepBoth, Replace }
 
 @Serializable data class SessionMovedFiles(val moved: List<SessionMovedFile> = emptyList())
 
+@Serializable data class SessionCopiedFiles(val copied: List<SessionMovedFile> = emptyList())
+
+/** Answer of `POST /api/v1/machines/{mid}/files/zip`: the archive created in a folder or temporary download area. */
+@Serializable data class SessionZippedFile(
+    val path: String,
+    val name: String = "",
+    val size: Long = 0,
+    val files: Int = 0,
+)
+
+/** Answer of `GET /api/v1/machines/{mid}/files/operations/{oid}` (`proto.FileOperation`). */
+@Serializable data class SessionFileOperation(
+    val id: String,
+    val kind: String = "",
+    val state: String = "",
+    @SerialName("files_done") val filesDone: Int = 0,
+    @SerialName("files_total") val filesTotal: Int = 0,
+    @SerialName("bytes_done") val bytesDone: Long = 0,
+    @SerialName("bytes_total") val bytesTotal: Long = 0,
+) {
+    val running: Boolean get() = state == "running"
+    val done: Boolean get() = state == "done"
+    val failed: Boolean get() = state == "failed"
+    val cancelled: Boolean get() = state == "cancelled"
+}
+
 /** One path `POST …/files/trash` moved to the machine's trash, and the opaque id that puts it back. */
 @Serializable data class SessionTrashedFile(val path: String, @SerialName("trash_id") val trashId: String)
 
@@ -289,6 +470,13 @@ data class SessionFileWriteOptions(
     val revision: String? = null,
     val sha256: String? = null,
     val force: Boolean = false,
+)
+
+/** Answer of `POST /api/v1/machines/{mid}/files?dest=dir` (`proto.UploadedFile`). */
+@Serializable data class SessionUploadedFile(
+    val path: String,
+    val name: String = "",
+    val size: Long = 0,
 )
 
 /** Answer of `POST /api/v1/machines/{mid}/files/write`: the file's new metadata for subsequent revision checks. */
@@ -324,10 +512,46 @@ class SessionFileChangedException(
 /** What a pull did: the repository's status after it, and whether it brought anything. */
 @Serializable data class SessionGitPull(val status: SessionGitStatus, val updated: Boolean = false)
 
-/** `GET /api/v1/machines/{id}/stat`: each path as asked, `file`, `dir`, `denied` (macOS keeps it from the node) or `missing`. */
+/** `GET /api/v1/machines/{id}/stat`: each path as asked, `file`, `dir`, `link`, `denied` or `missing`, plus optional `detail=1` metadata. */
 @Serializable data class SessionPathStats(val stats: List<SessionPathStat> = emptyList())
 
-@Serializable data class SessionPathStat(val path: String, val kind: String = "missing", val size: Long = 0)
+@Serializable data class SessionPathStat(
+    val path: String,
+    val kind: String = "missing",
+    val size: Long = 0,
+    val mode: Int? = null,
+    val owner: String? = null,
+    val group: String? = null,
+    val mtime: String? = null,
+    val ctime: String? = null,
+    val birthtime: String? = null,
+    val items: Int? = null,
+    @SerialName("items_more") val itemsMore: Boolean = false,
+    val symlink: Boolean = false,
+    @SerialName("link_target") val linkTarget: String? = null,
+    @SerialName("link_real") val linkReal: String? = null,
+    @SerialName("link_broken") val linkBroken: Boolean = false,
+    val mime: String? = null,
+) {
+    /** Whether the node populated `detail=1` fields rather than a legacy `{path, kind, size}` answer. */
+    val detailed: Boolean
+        get() = mode != null || owner != null || group != null || mtime != null || ctime != null ||
+            birthtime != null || items != null || symlink || mime != null
+}
+
+/** Answer of `GET /api/v1/machines/{mid}/fs/find`: file paths relative to [cwd]. */
+@Serializable data class SessionFileFindResult(
+    val cwd: String = "",
+    val files: List<String> = emptyList(),
+    val truncated: Boolean = false,
+    val source: String = "",
+)
+
+/** Answer of `POST /api/v1/machines/{mid}/files/chmod`: the path and resulting Unix mode bits. */
+@Serializable data class SessionFileChmodResult(
+    val path: String = "",
+    val mode: Int = 0,
+)
 
 @Serializable data class SessionDirectory(
     val path: String,
@@ -341,6 +565,8 @@ class SessionFileChangedException(
     val symlink: Boolean = false,
     val size: Long = 0,
     val mtime: String? = null,
+    @SerialName("link_target") val linkTarget: String? = null,
+    @SerialName("link_broken") val linkBroken: Boolean = false,
 )
 
 @Serializable data class SessionFileContent(

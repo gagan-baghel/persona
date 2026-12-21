@@ -3,7 +3,6 @@ package knowledge
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -14,7 +13,7 @@ import (
 // toolUI is the knowledge-history module's layer answering its tools with the tool's name.
 type toolUI struct{ knowledgeuihost.Layer }
 
-func (toolUI) Tool(_ context.Context, name string, _ json.RawMessage) (string, error) {
+func (toolUI) Call(_ context.Context, name string, _ json.RawMessage) (string, error) {
 	return "ran " + name, nil
 }
 
@@ -32,7 +31,7 @@ func TestHistoryToolIsTheLayers(t *testing.T) {
 }
 
 // The module's host is the component: the knowledge base's settings and the history import's part of them, an
-// engine to write only while the knowledge base may be written, the import's notice through Host.HistoryNotice, and
+// import port bound to the current archive, the import's notice through Host.HistoryNotice, and
 // the connectors' archives asked of the hub with the source's id.
 func TestUIHostAnswersFromTheComponent(t *testing.T) {
 	ctx := context.Background()
@@ -43,23 +42,21 @@ func TestUIHostAnswersFromTheComponent(t *testing.T) {
 	f.mu.Lock()
 	f.hello.KB = &assistantwire.KBSettings{History: history}
 	f.mu.Unlock()
-	if h.Settings(ctx) != c.Settings(ctx) || h.History(ctx) != history {
-		t.Fatalf("settings %+v, history %+v", h.Settings(ctx), h.History(ctx))
+	if h.HistorySettings(ctx) != history || h.History(ctx) != history {
+		t.Fatalf("settings %+v, history %+v", h.HistorySettings(ctx), h.History(ctx))
 	}
-	if _, err := h.WritableEngine(ctx); err != nil {
-		t.Fatalf("a writable knowledge base: %v", err)
-	}
-	if h.Current() != c.Current() || h.Current() == nil {
-		t.Fatalf("the open engine: %v", h.Current())
+	a, err := h.HistoryAssets(ctx)
+	if err != nil || a.ReadOnly() || a.DataDir() != c.Current().Store.Dir {
+		t.Fatalf("writable archive: %v", err)
 	}
 	f.mu.Lock()
 	f.hello.KB = &assistantwire.KBSettings{History: history, ReadOnly: true}
 	f.mu.Unlock()
-	if h.History(ctx) != nil {
+	if h.History(ctx) != nil || h.HistorySettings(ctx) != history {
 		t.Fatal("a read-only knowledge base has no history import")
 	}
-	if _, err := h.WritableEngine(ctx); err == nil || !strings.Contains(err.Error(), "not writable") {
-		t.Fatalf("a read-only knowledge base gave an engine to write: %v", err)
+	if a, err := h.HistoryAssets(ctx); err != nil || !a.ReadOnly() {
+		t.Fatalf("read-only archive: %v", err)
 	}
 
 	h.Notify(ctx, "Import paused", "The source asked to wait.")
@@ -81,5 +78,22 @@ func TestUIHostAnswersFromTheComponent(t *testing.T) {
 	}
 	if asked := f.appParams(assistantwire.AppConnectors, assistantwire.ConnectorsHistoryChats); len(asked) != 1 || asked[0]["id"] != "chat" {
 		t.Fatalf("the source's chats were asked with %+v", asked)
+	}
+}
+
+func TestSupervisedJobsHistoryDisabled(t *testing.T) {
+	c := newKBService(t, newFakeHub())
+	if jobs := c.JobSnapshots(t.Context()); len(jobs) != 1 || jobs[0].State != "unavailable" {
+		t.Fatal(jobs)
+	}
+	h := knowledgeUIHost{c}
+	h.JobWake("archive")
+	select {
+	case source := <-c.JobWakes():
+		if source != "archive" {
+			t.Fatal(source)
+		}
+	default:
+		t.Fatal("stop hint was lost")
 	}
 }

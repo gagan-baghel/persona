@@ -72,7 +72,7 @@
     },
     {
       "name": "cards_on_no_session",
-      "description": "A card on no session is a row of its own, keyed by the card, with that one card.",
+      "description": "A card on no session is a row of its own on the Agents badge and, being an owner decision, is also homed to the main Persona conversation's persona_cards count (D18), keyed by the card.",
       "input": {
         "needs_you": "a_card_with_no_session_is_its_own_row"
       },
@@ -101,12 +101,26 @@
               ]
             },
             "persona_cards": {
-              "n": 0
+              "n": 2,
+              "keys": [
+                {
+                  "id": "card:ix-a",
+                  "cards": [
+                    "ix-a"
+                  ]
+                },
+                {
+                  "id": "card:ix-b",
+                  "cards": [
+                    "ix-b"
+                  ]
+                }
+              ]
             }
           },
           "totals": {
             "agents_needs_you": 2,
-            "persona_cards": 0
+            "persona_cards": 2
           }
         }
       }
@@ -328,7 +342,7 @@
     },
     {
       "name": "persona_counts_cards_one_at_a_time",
-      "description": "Persona lists its cards and the quiet task's card one at a time. Agents lists the worker and the sessionless card.",
+      "description": "Persona lists its cards, the quiet task's card and the sessionless owner card one at a time. Agents lists the worker and the sessionless card.",
       "input": {
         "persona_cards": "persona_conversations_and_quiet_tasks"
       },
@@ -357,7 +371,7 @@
               ]
             },
             "persona_cards": {
-              "n": 3,
+              "n": 4,
               "keys": [
                 {
                   "id": "card:ix-permission",
@@ -376,13 +390,19 @@
                   "cards": [
                     "ix-quiet"
                   ]
+                },
+                {
+                  "id": "card:ix-sessionless",
+                  "cards": [
+                    "ix-sessionless"
+                  ]
                 }
               ]
             }
           },
           "totals": {
             "agents_needs_you": 2,
-            "persona_cards": 3
+            "persona_cards": 4
           }
         }
       }

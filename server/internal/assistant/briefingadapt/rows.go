@@ -1,8 +1,8 @@
 package briefingadapt
 
 import (
+	"cmp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -25,6 +25,8 @@ func (selected *factRows[Row]) rank(row Row, limit int, compare func(Row, Row) i
 	}
 }
 
+// Split once in board order. The feed needs every row and the same review
+// set excludes tasks from both completed and in-progress sections.
 func boardSections(rows []modapi.BriefBoardRow, unknown bool) (waiting, accept []modapi.BriefBoardRow, reviewing map[string]bool) {
 	reviewing = make(map[string]bool)
 	for _, row := range rows {
@@ -38,6 +40,7 @@ func boardSections(rows []modapi.BriefBoardRow, unknown bool) (waiting, accept [
 	return waiting, accept, reviewing
 }
 
+// Exclusions beyond the visible prefix still reduce the reported total.
 func listed[Row any](rows []Row, reported int, exclude func(Row) bool) (shown []Row, total int) {
 	total = max(reported, len(rows))
 	for _, row := range rows {
@@ -50,15 +53,27 @@ func listed[Row any](rows []Row, reported int, exclude func(Row) bool) (shown []
 	return shown, total
 }
 
+// Oldest first, with undated checks last and a deterministic order for ties.
+func byTimeAndID(a, b *time.Time, aID, bID string) int {
+	switch {
+	case a == nil && b != nil:
+		return 1
+	case a != nil && b == nil:
+		return -1
+	case a != nil:
+		if order := a.Compare(*b); order != 0 {
+			return order
+		}
+	}
+	return cmp.Compare(aID, bID)
+}
+
 func progress(rows []modapi.BriefTodoProgress, skip map[string]bool) ([]modapi.BriefTaskProgress, int) {
 	var active factRows[modapi.BriefTodoProgress]
 	for _, row := range rows {
 		if row.Active && !skip[row.ID] {
 			active.rank(row, ProgressMax, func(left, right modapi.BriefTodoProgress) int {
-				if order := left.CreatedAt.Compare(right.CreatedAt); order != 0 {
-					return order
-				}
-				return strings.Compare(left.ID, right.ID)
+				return byTimeAndID(&left.CreatedAt, &right.CreatedAt, left.ID, right.ID)
 			})
 		}
 	}
@@ -79,12 +94,7 @@ func Following(items []modapi.BriefInboxSignal, now time.Time, loc *time.Locatio
 }
 
 func following(items []modapi.BriefInboxSignal, now time.Time, loc *time.Location) (factRows[modapi.BriefFollow], factRows[modapi.BriefFollow]) {
-	if loc == nil {
-		loc = time.UTC
-	}
-	year, month, date := now.In(loc).Date()
-	day := dateStart(year, month, date, loc)
-	nextDay := dateStart(year, month, date+1, loc)
+	today := localDay(now, cmp.Or(loc, time.UTC))
 	waitedBefore := now.Add(-24 * time.Hour)
 	var waiting, due factRows[modapi.BriefInboxSignal]
 	for _, item := range items {
@@ -93,32 +103,17 @@ func following(items []modapi.BriefInboxSignal, now time.Time, loc *time.Locatio
 		}
 		if item.Now == inboxNowWaiting && item.WaitingSince != nil && item.WaitingSince.Before(waitedBefore) {
 			waiting.rank(item, FollowingMax, func(left, right modapi.BriefInboxSignal) int {
-				if order := left.WaitingSince.Compare(*right.WaitingSince); order != 0 {
-					return order
-				}
-				return strings.Compare(left.ID, right.ID)
+				return byTimeAndID(left.WaitingSince, right.WaitingSince, left.ID, right.ID)
 			})
 		}
-		checkToday := item.Now == inboxNowWaiting && item.CheckAt != nil && !item.CheckAt.Before(day) && item.CheckAt.Before(nextDay)
+		checkToday := item.Now == inboxNowWaiting && item.CheckAt != nil && today.contains(*item.CheckAt)
 		if checkToday || item.Now == inboxNowCheckDue || item.Now == inboxNowFollowUpAsk {
-			due.rank(item, FollowingMax, byCheckTime)
+			due.rank(item, FollowingMax, func(left, right modapi.BriefInboxSignal) int {
+				return byTimeAndID(left.CheckAt, right.CheckAt, left.ID, right.ID)
+			})
 		}
 	}
 	return followRows(waiting), followRows(due)
-}
-
-func byCheckTime(left, right modapi.BriefInboxSignal) int {
-	switch {
-	case left.CheckAt == nil && right.CheckAt != nil:
-		return 1
-	case left.CheckAt != nil && right.CheckAt == nil:
-		return -1
-	case left.CheckAt != nil:
-		if order := left.CheckAt.Compare(*right.CheckAt); order != 0 {
-			return order
-		}
-	}
-	return strings.Compare(left.ID, right.ID)
 }
 
 func followRows(items factRows[modapi.BriefInboxSignal]) factRows[modapi.BriefFollow] {

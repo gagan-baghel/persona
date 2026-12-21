@@ -1,5 +1,7 @@
 package persona.feature.inbox
 
+import persona.core.contracts.InboxFolderMove
+import persona.core.contracts.InboxFolderSettingsPatch
 import persona.core.contracts.api.InboxBulkAction
 import persona.core.contracts.api.InboxDoneTarget
 import persona.core.contracts.api.LarkMember
@@ -130,6 +132,11 @@ internal class PinnedInboxRepository(val base: InboxRepository, val pins: Manage
     override suspend fun savePolicy(target: InboxPolicyTarget, tier: InboxPolicyTier, twin: InboxPolicyTwin) =
         withContext(pins) { base.savePolicy(target, tier, twin) }
     override suspend fun removePolicy(id: String, manager: String?) = withContext(pins) { base.removePolicy(id, manager) }
+    override suspend fun inboxFolders(manager: String?) = withContext(pins) { base.inboxFolders(manager) }
+    override suspend fun updateInboxFolders(patch: InboxFolderSettingsPatch, manager: String?) =
+        withContext(pins) { base.updateInboxFolders(patch, manager) }
+    override suspend fun moveInboxItemFolder(record: InboxRecord, move: InboxFolderMove) =
+        withContext(pins) { base.moveInboxItemFolder(record, move) }
     override suspend fun larkChatPins(feedId: String, accountId: String?, cursor: String?) =
         withContext(pins) { base.larkChatPins(feedId, accountId, cursor) }
     override suspend fun larkPinTarget(feedId: String, messageId: String, accountId: String, topic: Boolean) =

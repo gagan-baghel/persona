@@ -3,6 +3,7 @@ package owndb
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -381,5 +382,31 @@ func TestNoMoveWithoutKeepingWhere(t *testing.T) {
 		if m := countIn(t, own, `SELECT count(*) FROM manager_moved`); m != 0 {
 			t.Fatal("copied without keeping where")
 		}
+	}
+}
+
+func TestDropSharedRefusesAnotherSchemaInTheSameDatabase(t *testing.T) {
+	raw := newMigratedDatabase(t, db.AllSets)
+	execIn(t, raw, `CREATE SCHEMA alternate;
+		CREATE TABLE alternate.manager_moved (LIKE public.manager_moved INCLUDING ALL);
+		INSERT INTO alternate.manager_moved (direction, peer) VALUES ('in','fresh install');
+		CREATE TABLE alternate.todos (id text)`)
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", "alternate")
+	u.RawQuery = q.Encode()
+	home := t.TempDir()
+	if err := managerconf.WriteOwnDatabase(home, managerconf.OwnDatabase{URL: u.String(), Container: "fixture", Moved: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := DropShared(t.Context(), home, raw, true, &out); err == nil || !strings.Contains(err.Error(), "cannot be told apart") {
+		t.Fatalf("same physical database: %v, %s", err, out.String())
+	}
+	if n := countIn(t, raw, "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename='todos'"); n != 1 {
+		t.Fatal("dropped the original table")
 	}
 }

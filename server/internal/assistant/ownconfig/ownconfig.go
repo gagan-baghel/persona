@@ -21,8 +21,19 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/managerconf"
+	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+)
+
+// InfoTagExitTimeoutMinSeconds/MaxSeconds bound assistant.info_tag_exit_timeout_seconds. The minimum is one second:
+// zero would make the synchronous outbound tag a no-budget call, which cannot be the intended pin. The maximum stays
+// below the background turn budget (infotag.turnTimeout, 60s), so Latest still treats an exit budget as the short
+// attempt; it may nevertheless cross ai.MinNormalTimeoutBudget (10s), in which case a deadline is counted as a normal
+// failure rather than timeout_fallback (documented on the wire field).
+const (
+	InfoTagExitTimeoutMinSeconds = 1
+	InfoTagExitTimeoutMaxSeconds = 30
 )
 
 // defaultTrueBool decodes an optional JSON boolean that defaults to true when omitted or null.
@@ -55,8 +66,10 @@ type Config struct {
 		Notes                         *string                     `json:"notes"`
 		Machine                       *string                     `json:"machine"`
 		Launcher                      *string                     `json:"launcher"`
-		MemoryDreaming                bool                        `json:"memory_dreaming"`
+		MemoryDreaming                *bool                       `json:"memory_dreaming"`
 		OutboundVoiceGate             proto.OutboundVoiceGateMode `json:"outbound_voice_gate"`
+		OutboundComposeMode           string                      `json:"outbound_compose_mode"`
+		OutboundDocBriefMode          string                      `json:"outbound_doc_brief_mode"`
 		CompleteAgentlessTodos        bool                        `json:"complete_agentless_todos"`
 		AutoApproveReversibleSettings bool                        `json:"auto_approve_reversible_settings"`
 		InternalFleetAutonomy         bool                        `json:"internal_fleet_autonomy"`
@@ -64,8 +77,10 @@ type Config struct {
 		TaskExecutionWaitSeconds      *int                        `json:"task_execution_wait_seconds"`
 		TaskExecutionLegacyFallback   *bool                       `json:"task_execution_legacy_fallback"`
 		NodeUpdateHandoffGraceSeconds *int                        `json:"node_update_handoff_grace_seconds"`
+		InfoTagExitTimeoutSeconds     *int                        `json:"info_tag_exit_timeout_seconds"`
 		ClosedWorktreeTTLHours        *int                        `json:"closed_worktree_ttl_hours"`
 		AssistantRewindEnabled        defaultTrueBool             `json:"assistant_rewind_enabled"`
+		AutoMemory                    defaultTrueBool             `json:"auto_memory"`
 		CommandGate                   *proto.CommandGatePolicy    `json:"command_gate,omitempty"`
 		AutoFreshSegment              *segmentrotate.Config       `json:"auto_fresh_segment,omitempty"`
 	} `json:"assistant"`
@@ -93,6 +108,8 @@ type Config struct {
 		// ProjectsExistingOnly: when true, automatic compression only attaches activity to existing projects and never
 		// creates new projects on the fly (#21812).
 		ProjectsExistingOnly bool `json:"projects_existing_only,omitempty"`
+		// AliasExpand enables .lexicon.json alias OR groups in kb_search; default false.
+		AliasExpand bool `json:"alias_expand,omitempty"`
 	} `json:"kb"`
 	AI *aiwire.Config `json:"ai"`
 	// Inbox: of it the hello carried the models and the AI twin's machine, each replaced only when it is there (the
@@ -152,8 +169,9 @@ func Read(file string, maxSupervisionBatchMinutes int) (Config, error) {
 	if file == "" {
 		return c, nil
 	}
-	b, err := managerconf.Sections(file, "project_review", "assistant.assistant_rewind_enabled", "assistant.command_gate", "assistant.auto_fresh_segment",
-		"assistant.closed_worktree_ttl_hours", "assistant.internal_fleet_autonomy", "assistant.sota_tool_surface", "assistant.write_boundary")
+	b, err := managerconf.Sections(file, "project_review", "assistant.assistant_rewind_enabled", "assistant.auto_memory", "assistant.command_gate", "assistant.auto_fresh_segment",
+		"assistant.closed_worktree_ttl_hours", "assistant.internal_fleet_autonomy", "assistant.sota_tool_surface", "assistant.write_boundary",
+		"assistant.info_tag_exit_timeout_seconds")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return c, nil
@@ -171,6 +189,18 @@ func Read(file string, maxSupervisionBatchMinutes int) (Config, error) {
 		if a.OutboundVoiceGate != "" && !a.OutboundVoiceGate.Valid() {
 			return c, fmt.Errorf("assistant.outbound_voice_gate must be off, advisory or strict")
 		}
+		a.OutboundComposeMode = strings.TrimSpace(a.OutboundComposeMode)
+		if a.OutboundComposeMode != "" {
+			if _, ok := outboundcompose.ParseMode(a.OutboundComposeMode); !ok {
+				return c, fmt.Errorf("assistant.outbound_compose_mode must be off, shadow or enforce")
+			}
+		}
+		a.OutboundDocBriefMode = strings.TrimSpace(a.OutboundDocBriefMode)
+		if a.OutboundDocBriefMode != "" {
+			if _, ok := outboundcompose.ParseMode(a.OutboundDocBriefMode); !ok {
+				return c, fmt.Errorf("assistant.outbound_doc_brief_mode must be off, shadow or enforce")
+			}
+		}
 		if a.SupervisionBatchMinutes != nil {
 			if minutes := *a.SupervisionBatchMinutes; minutes < 0 || minutes > maxSupervisionBatchMinutes {
 				return c, fmt.Errorf("assistant.supervision_batch_minutes must be between 0 and %d", maxSupervisionBatchMinutes)
@@ -181,6 +211,9 @@ func Read(file string, maxSupervisionBatchMinutes int) (Config, error) {
 		}
 		if a.NodeUpdateHandoffGraceSeconds != nil && (*a.NodeUpdateHandoffGraceSeconds < 0 || *a.NodeUpdateHandoffGraceSeconds > proto.MaxNodeUpdateHandoffGraceSeconds) {
 			return c, fmt.Errorf("assistant.node_update_handoff_grace_seconds must be between 0 and %d", proto.MaxNodeUpdateHandoffGraceSeconds)
+		}
+		if a.InfoTagExitTimeoutSeconds != nil && (*a.InfoTagExitTimeoutSeconds < InfoTagExitTimeoutMinSeconds || *a.InfoTagExitTimeoutSeconds > InfoTagExitTimeoutMaxSeconds) {
+			return c, fmt.Errorf("assistant.info_tag_exit_timeout_seconds must be between %d and %d", InfoTagExitTimeoutMinSeconds, InfoTagExitTimeoutMaxSeconds)
 		}
 		if a.ClosedWorktreeTTLHours != nil && (*a.ClosedWorktreeTTLHours < 0 || *a.ClosedWorktreeTTLHours > taskworkspace.MaxRetentionHours) {
 			return c, fmt.Errorf("assistant.closed_worktree_ttl_hours must be between 0 and %d", taskworkspace.MaxRetentionHours)
@@ -204,8 +237,10 @@ func (c Config) Over(h assistantwire.Hello) assistantwire.Hello {
 	h.Assistant.AutoApproveReversibleSettings = c.Assistant != nil && c.Assistant.AutoApproveReversibleSettings
 	h.Assistant.InternalFleetAutonomy = c.Assistant != nil && c.Assistant.InternalFleetAutonomy
 	if a := c.Assistant; a != nil {
-		h.Assistant.MemoryDreaming = a.MemoryDreaming
+		h.Assistant.MemoryDreaming = a.MemoryDreaming != nil && *a.MemoryDreaming
 		h.Assistant.OutboundVoiceGate = a.OutboundVoiceGate
+		h.Assistant.OutboundComposeMode = a.OutboundComposeMode
+		h.Assistant.OutboundDocBriefMode = a.OutboundDocBriefMode
 		h.Assistant.CompleteAgentlessTodos = a.CompleteAgentlessTodos
 		if a.SupervisionBatchMinutes != nil {
 			h.Assistant.SupervisionBatchMinutes = a.SupervisionBatchMinutes
@@ -219,11 +254,17 @@ func (c Config) Over(h assistantwire.Hello) assistantwire.Hello {
 		if a.NodeUpdateHandoffGraceSeconds != nil {
 			h.Assistant.NodeUpdateHandoffGraceSeconds = a.NodeUpdateHandoffGraceSeconds
 		}
+		if a.InfoTagExitTimeoutSeconds != nil {
+			h.Assistant.InfoTagExitTimeoutSeconds = a.InfoTagExitTimeoutSeconds
+		}
 		if a.ClosedWorktreeTTLHours != nil {
 			h.Assistant.ClosedWorktreeTTLHours = a.ClosedWorktreeTTLHours
 		}
 		if a.AssistantRewindEnabled.set {
 			h.Assistant.AssistantRewindOff = !a.AssistantRewindEnabled.val
+		}
+		if a.AutoMemory.set {
+			h.Assistant.AutoMemoryOff = !a.AutoMemory.val
 		}
 		if a.Owner != nil {
 			h.Owner = strings.TrimSpace(*a.Owner)
@@ -244,7 +285,7 @@ func (c Config) Over(h assistantwire.Hello) assistantwire.Hello {
 	if k := c.KB; k != nil {
 		h.KB = &assistantwire.KBSettings{Off: k.Enabled != nil && !*k.Enabled, ReadOnly: k.ReadOnly, TextDays: k.TextDays,
 			AttachmentDays: k.AttachmentDays, TrashDays: k.TrashDays, SelectDays: k.SelectDays, ExtraDirs: k.ExtraDirs, RemoteFolders: k.RemoteFolders, AttachmentDaysBySource: positiveDays(k.AttachmentDaysBySource), History: k.History,
-			LarkMinutes: k.LarkMinutes, ImportProvider: k.ImportProvider, ProjectsExistingOnly: k.ProjectsExistingOnly}
+			LarkMinutes: k.LarkMinutes, ImportProvider: k.ImportProvider, ProjectsExistingOnly: k.ProjectsExistingOnly, AliasExpand: k.AliasExpand}
 		h.Models.KBAI = k.AI
 	}
 	if c.AI != nil {

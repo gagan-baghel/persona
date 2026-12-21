@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_slash_model_detail">モデルを切り替える</string>
-    <string name="chat_slash_loop_detail">タスクを定期的に繰り返す</string>
-    <string name="chat_loop_usage">形式：/loop [間隔] タスク（例：/loop 10m CI を確認）。間隔を省くと Claude がペースを決めます</string>
-    <string name="chat_loop_every_no_task">%1$sごと：タスクがまだありません</string>
-    <string name="chat_loop_every_task">%1$sごとに繰り返す：%2$s</string>
-    <string name="chat_loop_self_paced">Claude のペースで繰り返す：%1$s</string>
+    <string name="chat_slash_loop_detail">定期的に同じ作業を繰り返す</string>
+    <string name="chat_loop_usage">形式：/loop [間隔] タスク（例：/loop 10m CIを確認）。間隔を省くとClaudeがペースを決めます</string>
+    <string name="chat_loop_every_no_task">%1$sごと：まだタスクがありません</string>
+    <string name="chat_loop_every_task">%1$sごとに繰り返し：%2$s</string>
+    <string name="chat_loop_self_paced">Claudeのペースで繰り返し：%1$s</string>
     <plurals name="chat_loop_seconds">
         <item quantity="other">%d 秒</item>
     </plurals>
@@ -20,9 +20,14 @@
     </plurals>
     <string name="chat_mention">ファイルまたはセッションを参照</string>
     <string name="chat_mention_all">ロール、ファイル、セッションをメンション</string>
-    <string name="chat_mention_roles">コラボレーションロール</string>
+    <string name="chat_mention_roles">協力ロール</string>
+    <string name="chat_mention_skills">スキル</string>
+    <string name="chat_skills_loading">この環境のスキルを読み込み中…</string>
+    <string name="chat_skills_partial">確認済みのローカルスキルのみ表示しています。他のスキルがある場合があります。</string>
+    <string name="chat_skills_error">この環境のスキルは利用できません。通常のチャットや他の参照は使えます。</string>
+    <string name="chat_skill_remove">スキル %1$s を削除</string>
     <string name="chat_mention_reading_roles">ロールを読み込み中…</string>
-    <string name="chat_mention_no_match_any">一致する項目がありません</string>
+    <string name="chat_mention_no_match_any">一致する項目はありません</string>
     <string name="chat_mention_used_file">このセッションで使ったファイル</string>
     <string name="chat_mention_folder">フォルダ</string>
     <string name="chat_mention_session_folder">セッションのフォルダ</string>
@@ -34,7 +39,7 @@
     <string name="chat_mention_quote_cwd">フォルダ：%1$s</string>
     <string name="chat_mention_quote_last">最近の発言：%1$s</string>
     <string name="chat_quote_yours">あなたのメッセージを引用</string>
-    <string name="chat_quote_from">%1$s を引用</string>
+    <string name="chat_quote_from">%1$sを引用</string>
     <string name="chat_quote_selection">選択したテキストを引用 · %1$s</string>
     <string name="chat_quote_session">セッション %1$s を引用</string>
     <string name="chat_sent_quote_task">タスク「%1$s」</string>
@@ -46,6 +51,7 @@
     <string name="chat_modes_bypass_restart">このターンが終わるとセッションを再起動して適用します。会話はそのまま続きます</string>
     <string name="chat_modes_bypass_pending">このターンが終わるとセッションを再起動してフルアクセスに切り替えます</string>
     <string name="chat_modes_bypass_next_message">次のメッセージから適用されます</string>
+    <string name="chat_modes_next_start">次回起動時に反映されます</string>
     <string name="chat_layout_attach_local">このデバイスから添付</string>
     <string name="chat_layout_reference_file">ファイルを参照</string>
     <string name="chat_layout_reference_session">会話を参照</string>

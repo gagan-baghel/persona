@@ -398,6 +398,21 @@ describe("core/navigation.sidebar-conversation-menu projection", () => {
     }
   });
 
+  it("rejects unknown fixed keys even before adoption and with a customized menu", () => {
+    const items = ["open-tab", "unknown", "rename", "leader", "end"].map(key => ({ key, label: key, onSelect: vi.fn() }));
+    const hidden = makeSnapshot({ overrides: [{
+      scope: uIPlacementScope("web:regular"),
+      region_id: SIDEBAR_CONVERSATION_MENU_REGION,
+      entries: [{ id: uIPlacementID("core/navigation.conversation-rename"), visibility: "hidden" }],
+    }] });
+    for (const snapshot of [undefined, makeSnapshot({ adopted: false }), makeSnapshot({}), hidden]) {
+      const resolved = resolveSidebarConversationMenuPlacements(snapshot, "regular");
+      expect(applySidebarConversationMenuPlacements(items, resolved).map(item => item.key)).toEqual(
+        snapshot === hidden ? ["open-tab", "leader", "end"] : ["open-tab", "rename", "leader", "end"],
+      );
+    }
+  });
+
   it("honors bucket limit on pinned entries by overflowing excess pinned entries to more", () => {
     const snap = makeSnapshot({
       overrides: [

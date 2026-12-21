@@ -178,7 +178,7 @@ func (s *Component) taskInputExecution(ctx context.Context, t Task, record *mode
 	if !t.startsFresh() && t.RunSessionID != "" && t.RunMachineID == ex.MachineID && t.RunLauncher == ex.Launcher &&
 		taskExecutionChangeReason(t, ex, override) == "" && !((t.PushesOnlyAsked() || t.Repeat != RepeatOnce) && s.MayBeMain(ctx, t.RunSessionID)) {
 		target.Session = t.RunSessionID
-		if c, ok := s.host.Session(ctx, ex.MachineID, t.RunSessionID); ok && s.host.SignedOut(c) && (c.Agent == "" || c.Agent == "claude") {
+		if c, ok := s.host.Session(ctx, ex.MachineID, t.RunSessionID); ok && models.SignedOut(c) && (c.Agent == "" || c.Agent == "claude") {
 			target.profile = meetingProfile
 		}
 	} else if ex.Launcher == "claude" || ex.Agent == "" || ex.Agent == "claude" {

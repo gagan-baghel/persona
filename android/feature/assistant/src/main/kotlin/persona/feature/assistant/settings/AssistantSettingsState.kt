@@ -262,6 +262,7 @@ internal data class AssistantSettingsUiState(
     val taskTrust: TaskTrustState = TaskTrustState(),
     val directionNotes: DirectionNotesState = DirectionNotesState(),
     val repositories: RepositoriesState = RepositoriesState(),
+    val savingAcceptLandingGuard: AcceptLandingGuardSwitch? = null,
 ) {
     val permissionSupported: Boolean get() = !loading && !loadFailed &&
         config?.permissionDefaults?.supports(config.manager) == true
@@ -980,6 +981,57 @@ internal class AssistantSettingsState(
         )
     }
 
+    /**
+     * Sparse toggle for one deterministic accept-landing guard (#30002, #30007).
+     * Optimistically toggles the switch with saving state, confirms hub echo and manager identity,
+     * and rolls back with an error notice on failure, unconfirmed response, or cancellation.
+     */
+    suspend fun setAcceptLandingGuard(
+        guard: AcceptLandingGuardSwitch,
+        on: Boolean,
+        expectedOwner: String? = null,
+    ): Boolean {
+        val current = state.value.config ?: return false
+        val was = guard.value(current) ?: return false
+        if (was == on || state.value.busy) return false
+        val owner = current.manager?.takeIf(String::isNotBlank)
+        if (expectedOwner != null && owner != null && owner != expectedOwner) return false
+        val revision = configRevision
+        set { copy(config = guard.with(current, on), savingAcceptLandingGuard = guard) }
+        var confirmed = true
+        val ok = try {
+            perform(SettingsText(R.string.assistant_settings_save_failed), preferMessage = true) {
+                val updated = api.updateConfig(guard.update(on))
+                currentCoroutineContext().ensureActive()
+                if (revision != configRevision) return@perform
+                val ownerMatches = owner == null || updated.manager == owner
+                if (!ownerMatches || guard.value(updated) != on) {
+                    confirmed = false
+                    return@perform
+                }
+                set { copy(config = updated) }
+            }
+        } catch (cancelled: CancellationException) {
+            if (revision == configRevision) {
+                set { copy(config = this.config?.let { guard.with(it, was) }, savingAcceptLandingGuard = null) }
+            }
+            throw cancelled
+        } finally {
+            set { copy(savingAcceptLandingGuard = null) }
+        }
+        if ((!ok || !confirmed) && revision == configRevision) {
+            set {
+                copy(
+                    config = this.config?.let { guard.with(it, was) },
+                    notice = if (ok && !confirmed) {
+                        SettingsNotice(SettingsText(R.string.assistant_governance_accept_landing_unconfirmed), error = true)
+                    } else notice,
+                )
+            }
+        }
+        return ok && confirmed
+    }
+
     suspend fun setFoldRoutineRelayReplies(on: Boolean): Boolean {
         val config = state.value.config ?: return false
         val was = config.foldRoutineRelayReplies ?: return false
@@ -1147,6 +1199,36 @@ internal class AssistantSettingsState(
                     (nextArchive == null || updated.archiveClosedDays == null || updated.archiveClosedDays == nextArchive)
             },
         )
+    }
+
+    /** Sparse save for Auto-compaction & idle release with manager identity and echo confirmation. */
+    suspend fun saveAutoCompact(patch: AutoCompactPatch, expectedOwner: String): AutoCompactSaveOutcome {
+        val current = state.value.config ?: return AutoCompactSaveOutcome.Failed("")
+        if (patch.isEmpty) return AutoCompactSaveOutcome.Saved(current)
+        if (state.value.busy) return AutoCompactSaveOutcome.Failed("")
+        val revision = configRevision
+        set { copy(busy = true) }
+        return try {
+            val updated = api.updateConfig(patch.toConfigUpdate())
+            currentCoroutineContext().ensureActive()
+            val hasManagerIdentity = !updated.manager.isNullOrBlank() || !current.manager.isNullOrBlank()
+            if (hasManagerIdentity && updated.manager != expectedOwner) {
+                AutoCompactSaveOutcome.WrongAssistant
+            } else if (!patch.matchesResponse(updated)) {
+                val mainDropped = AutoCompactNumberField.MainCompactWindow in patch.numbers &&
+                    updated.mainCompactWindow == null
+                AutoCompactSaveOutcome.Unconfirmed(mainUnsupported = mainDropped)
+            } else {
+                if (revision == configRevision) set { copy(config = updated) }
+                AutoCompactSaveOutcome.Saved(updated)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            AutoCompactSaveOutcome.Failed(error.message?.trim().orEmpty())
+        } finally {
+            set { copy(busy = false) }
+        }
     }
 
     // ------------------------------------------------------------------ Task trust

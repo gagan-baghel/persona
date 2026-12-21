@@ -132,7 +132,7 @@ func (s *Service) view(ctx context.Context) (syncView, error) {
 	if appID != "" {
 		v.Bots = append(v.Bots, botView{BotID: larksyncwire.PrimaryBot, AppID: appID, Domain: domain,
 			Role: larksyncwire.RoleChatAndSync, Tier: st.primaryTier(), Approval: st.prefs.PrimaryApproval, Primary: true,
-			HasSecret: secret != "", Registering: st.prefs.PrimaryRegistration != nil})
+			HasSecret: secret != "" || s.host.PrimaryTokens(ctx) != nil, Registering: st.prefs.PrimaryRegistration != nil})
 	}
 	for _, b := range st.bots {
 		v.Bots = append(v.Bots, botView{BotID: b.BotID, Label: b.Label, AppID: b.AppID, Domain: b.Domain,
@@ -226,6 +226,8 @@ func writeSyncErr(w http.ResponseWriter, _ *http.Request, err error) {
 		code, slug = http.StatusNotFound, "not_found"
 	case errors.Is(err, errNoApp):
 		code, slug = http.StatusConflict, "no_app"
+	case errors.Is(err, errTokensFromExtension):
+		code, slug = http.StatusConflict, "tokens_from_extension"
 	case errors.Is(err, errRedirect):
 		code, slug = http.StatusBadRequest, "bad_redirect"
 	case errors.Is(err, errState), errors.Is(err, errExchange):
@@ -391,6 +393,10 @@ func (s *Service) Routes(api *http.ServeMux) {
 		app, err := s.app(r.Context(), &st, bot)
 		if err != nil {
 			writeSyncErr(w, r, err)
+			return
+		}
+		if app.Tokens != nil {
+			writeSyncErr(w, r, errTokensFromExtension)
 			return
 		}
 		region := brand(app.Domain)

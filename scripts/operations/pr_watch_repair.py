@@ -6,10 +6,13 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from go_failure_compare import failed_go_tests, failed_test_names  # noqa: E402
 from pr_watch_common import CLAUDE_NON_VERBOSE_SETTINGS, RepairAttemptError, WatchError, SHA, bounded, checked, gh_json, github_time, parse_json_object, pr_snapshot, run, temporary_verification_env, test_or_fix
 from pr_watch_merge import linked_issue
 from pr_watch_review import argv_with_prefix
@@ -49,14 +52,6 @@ def repair_command(config, arguments):
     return argv_with_prefix(config.get("repair_command", config.get("command", "claude")), arguments)
 
 
-def failed_test_names(text):
-    """Extract reproducible Go test names without treating passing logs as failures."""
-    names = set()
-    for match in re.finditer(r"(?m)^--- FAIL: ([A-Za-z0-9_./-]+)", text or ""):
-        names.add(match.group(1).split("/")[0])
-    return sorted(names)
-
-
 def failure_signature(text):
     """Compare failed lane labels and specific diagnostics, not test names alone."""
     signatures = []
@@ -75,19 +70,6 @@ def failure_test_ids(text):
     ids = set(re.findall(r"(?m)^--- FAIL: ([A-Za-z0-9_./-]+)", text or ""))
     ids.update(re.findall(r"(?m)^(?:FAIL|ERROR): ([A-Za-z0-9_./-]+)", text or ""))
     return ids
-
-
-def failed_go_tests(worktree, text):
-    """Associate each failed test with its package for an exact main comparison."""
-    failures = {}
-    package = None
-    for line in (text or "").splitlines():
-        match = re.match(r"^--- FAIL: [^ ]+ \(([^,]+),", line)
-        if match and "/server/" in match.group(1):
-            package = match.group(1).split("/server/", 1)[1]
-            test = line.split("--- FAIL: ", 1)[1].split(" ", 1)[0]
-            failures.setdefault(package, set()).add(test.split("/")[0])
-    return {name: sorted(tests) for name, tests in failures.items() if list(Path(worktree, "server", name).glob("*.go"))}
 
 
 def main_failure_comparison(repo, pr, worktree, failure, timeout=600, git_root=None, command=None, failures=None, environ=None):

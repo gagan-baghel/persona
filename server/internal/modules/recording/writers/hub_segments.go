@@ -5,7 +5,32 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
+
+// toMaterialTranscript maps the stored recording and its transcript-of-record
+// segments to materialalgo's neutral RenderTranscript input. The pure renderer
+// lives in the extension; the zone is resolved exactly as the knowledge base's
+// own renderer did (a day recording's tz, else the owner's zone).
+func toMaterialTranscript(r *Recording, segs []RecordingSegment, zone *time.Location) materialalgo.TranscriptInput {
+	in := materialalgo.TranscriptInput{
+		Title:     r.Title,
+		AITitle:   r.AITitle,
+		StartedAt: r.StartedAt,
+		Zone:      zone,
+		Segments:  make([]materialalgo.TranscriptSegment, 0, len(segs)),
+		Bookmarks: make([]materialalgo.TranscriptBookmark, 0, len(r.Bookmarks)),
+	}
+	for _, sg := range segs {
+		in.Segments = append(in.Segments, materialalgo.TranscriptSegment{Start: sg.Start, Text: sg.Text, Echo: sg.Echo})
+	}
+	for _, b := range r.Bookmarks {
+		in.Bookmarks = append(in.Bookmarks, materialalgo.TranscriptBookmark{At: b.At, Label: b.Label})
+	}
+	return in
+}
 
 // cleanHubSegments are the hub's sentences as hub_segments.json keeps them: mended as the live log's are (cleanLive),
 // empty ones left out, in time order, Source SourceHub, Persona's echo kept with its mark (Echo, echo.go); at most as
@@ -140,7 +165,7 @@ func (s *store) putHubLocked(r *Recording, pass string, timing TranscriptTiming,
 		return h, nil, err
 	}
 	record := s.TranscriptOfRecord(true, device, segs)
-	md := []byte(s.renderTranscript(r, record))
+	md := []byte(materialalgo.RenderTranscript(toMaterialTranscript(r, record, recordingwire.RecordingZone(r, s.Zone()))))
 	return h, record, s.writeRecordingFile(s.path(KindRecording, string(r.ID), "transcript.md"), md)
 }
 
@@ -209,7 +234,7 @@ func (e *engine) repairRecord(r *Recording) (bool, error) {
 		return false, err
 	}
 	record := st.recordLocked(r, device)
-	want := st.renderTranscript(r, record)
+	want := materialalgo.RenderTranscript(toMaterialTranscript(r, record, recordingwire.RecordingZone(r, st.Zone())))
 	path := st.path(KindRecording, string(r.ID), "transcript.md")
 	changed := false
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != want {

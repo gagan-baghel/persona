@@ -53,7 +53,7 @@ describe("the sidebar hub notice slot", () => {
     // and a side-effect import without `from` must not slip past it either.
     const staticImport = (leaf: string) =>
       new RegExp(`^import\\s+[^;\\n]*?["'][^"']*/${leaf.replaceAll(".", "\\.")}["']`, "m");
-    for (const source of [read("./HubNoticeRow.tsx"), read("../Sidebar.tsx")]) {
+    for (const source of [read("./HubNoticeRow.tsx"), read("../shell/navigation/Sidebar.tsx")]) {
       expect(source).not.toMatch(staticImport("HubNoticeBody"));
       expect(source).not.toMatch(staticImport("hub-update"));
     }

@@ -11,6 +11,57 @@ nonisolated struct WatchGroupData: Equatable, Sendable {
     static let empty = WatchGroupData(sessions: [], interactions: [], machines: [])
 }
 
+/// Protocol/build admission rejection recorded for a watch hub group after HTTP 409 `app_too_old` / `hub_too_old`.
+nonisolated struct WatchGroupCompat: Equatable, Sendable {
+    var compat: HubCompat
+    var message: String?
+
+    /// Extracts an admission incompatibility (`app_too_old` / `hub_too_old`) from an error, or `nil` for any other error.
+    static func of(_ error: Error) -> WatchGroupCompat? {
+        guard let apiError = error as? APIError, let compat = apiError.hubCompat, compat != .ok else { return nil }
+        let trimmed = apiError.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return WatchGroupCompat(compat: compat, message: trimmed.isEmpty ? nil : trimmed)
+    }
+
+    /// Headline for a single-hub incompatibility card on Apple Watch.
+    var title: String {
+        switch compat {
+        case .appTooOld: String(localized: "App Update Required")
+        case .hubTooOld: String(localized: "Hub Update Required")
+        case .ok: ""
+        }
+    }
+
+    /// Localized upgrade guidance distinguishing Persona app updates from Persona server updates.
+    var guidance: String {
+        compat.defaultFailureMessage
+    }
+
+    /// Per-group localized upgrade guidance for multi-hub incompatibility banners on Apple Watch.
+    func groupBanner(name: String?) -> String {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch compat {
+        case .appTooOld:
+            return trimmed.isEmpty
+                ? String(localized: "A hub group needs a newer Persona app. Update the app to reconnect.")
+                : String(localized: "“\(trimmed)” needs a newer Persona app. Update the app to reconnect.")
+        case .hubTooOld:
+            return trimmed.isEmpty
+                ? String(localized: "A hub group is too old for this app. Update the Persona server to reconnect.")
+                : String(localized: "“\(trimmed)” is too old for this app. Update the Persona server to reconnect.")
+        case .ok:
+            return ""
+        }
+    }
+}
+
+/// One watch hub group's incompatibility banner item (stable identity by group key).
+nonisolated struct WatchIncompatibleGroupItem: Equatable, Sendable, Identifiable {
+    var group: String
+    var compat: WatchGroupCompat
+    var id: String { group }
+}
+
 /// Pure decisions behind the watch's refresh: keeping a failed group's last cards, never buzzing twice for the same
 /// card, and what a phone summary carries and whether it is still news. The watch and its tests use these; Foundation only, no UI.
 nonisolated enum WatchGroupRefresh {
@@ -47,6 +98,41 @@ nonisolated enum WatchGroupRefresh {
         var stored = old
         for (group, data) in new { stored[group] = data }
         return (stored, failures.filter { stored[$0] != nil }.sorted())
+    }
+
+    /// Groups eligible to query on this refresh. Automatic polls skip groups already rejected at admission so the
+    /// 8-second loop does not create a retry storm; manual retries probe every configured group again.
+    static func pollableGroups(_ groups: [String], incompatible: [String: WatchGroupCompat], manual: Bool) -> [String] {
+        manual ? groups : groups.filter { incompatible[$0] == nil }
+    }
+
+    /// Reconciles per-group admission incompatibilities after a refresh: drops removed groups and groups that
+    /// answered successfully, preserves skipped incompatible groups, and records newly detected rejections.
+    static func reconcileIncompatibilities(current: [String: WatchGroupCompat], activeGroups: [String],
+                                           succeeded: Set<String>, detected: [String: WatchGroupCompat]) -> [String: WatchGroupCompat] {
+        let active = Set(activeGroups)
+        var next = current.filter { active.contains($0.key) && !succeeded.contains($0.key) }
+        for (group, compat) in detected where active.contains(group) {
+            next[group] = compat
+        }
+        return next
+    }
+
+    /// Whole-page incompatibility for single-hub configurations; multi-hub configurations show per-group banners.
+    static func blockingIncompatibility(groups: [String], incompatible: [String: WatchGroupCompat]) -> WatchGroupCompat? {
+        guard groups.count == 1, let only = groups.first else { return nil }
+        return incompatible[only]
+    }
+
+    /// Multi-hub incompatibility banners in stable `groups` order; empty for single-hub (handled by `blockingIncompatibility`).
+    static func incompatibleGroupItems(groups: [String], incompatible: [String: WatchGroupCompat]) -> [WatchIncompatibleGroupItem] {
+        guard groups.count > 1 else { return [] }
+        return groups.compactMap { g in incompatible[g].map { WatchIncompatibleGroupItem(group: g, compat: $0) } }
+    }
+
+    /// True when every configured group is currently rejected at admission.
+    static func allGroupsIncompatible(groups: [String], incompatible: [String: WatchGroupCompat]) -> Bool {
+        !groups.isEmpty && groups.allSatisfy { incompatible[$0] != nil }
     }
 
     /// Whether a phone summary is news to the watch. Its application context replays at launch and can arrive late, so

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
+	"github.com/nwverse/persona/server/internal/meetingwire"
 )
 
 type fakeMeetingService struct {
@@ -25,9 +26,64 @@ type fakeMeetingService struct {
 	onInvite      func(context.Context, larkmeetingwire.Invite)
 	onEnded       func(context.Context, larkmeetingwire.Ended)
 	setAttendance func(context.Context, string, string) (*botcard.CardResponse, error)
+	joinByNumber  func(context.Context, larkmeetingwire.LarkMeetingJoinRequest) (larkmeetingwire.LarkMeetingJoin, error)
+	joinStatus    func(context.Context, larkmeetingwire.LarkJoinRecordingID) (larkmeetingwire.LarkMeetingJoin, bool)
+	upcoming      func(context.Context) (larkmeetingwire.LarkUpcomingMeetings, error)
+	calendarGrant func(context.Context) (larkmeetingwire.LarkCalendarGrant, error)
+	forgotOwner   int
+	stoppedWaits  int
+	provider      meetingwire.Provider // the bot as a meeting provider (meetings_api_test.go)
 }
 
+func (f *fakeMeetingService) ForgetOwner(context.Context) {
+	f.mu.Lock()
+	f.forgotOwner++
+	f.mu.Unlock()
+}
+
+func (f *fakeMeetingService) StopWaits(context.Context) {
+	f.mu.Lock()
+	f.stoppedWaits++
+	f.mu.Unlock()
+}
+
+func (f *fakeMeetingService) MeetingProvider() meetingwire.Provider { return f.provider }
+
 func (f *fakeMeetingService) Start(context.Context) {}
+
+func (f *fakeMeetingService) JoinByNumber(ctx context.Context, req larkmeetingwire.LarkMeetingJoinRequest) (larkmeetingwire.LarkMeetingJoin, error) {
+	if f.joinByNumber != nil {
+		return f.joinByNumber(ctx, req)
+	}
+	return larkmeetingwire.LarkMeetingJoin{}, larkmeetingwire.ErrJoinOff
+}
+
+func (f *fakeMeetingService) JoinByNumberFor(ctx context.Context, req larkmeetingwire.LarkMeetingJoinRequest, _ meetingwire.JoinOrder) (larkmeetingwire.LarkMeetingJoin, error) {
+	return f.JoinByNumber(ctx, req)
+}
+
+func (f *fakeMeetingService) WaitRestored(context.Context) bool { return true }
+
+func (f *fakeMeetingService) JoinStatus(ctx context.Context, id larkmeetingwire.LarkJoinRecordingID) (larkmeetingwire.LarkMeetingJoin, bool) {
+	if f.joinStatus != nil {
+		return f.joinStatus(ctx, id)
+	}
+	return larkmeetingwire.LarkMeetingJoin{}, false
+}
+
+func (f *fakeMeetingService) Upcoming(ctx context.Context) (larkmeetingwire.LarkUpcomingMeetings, error) {
+	if f.upcoming != nil {
+		return f.upcoming(ctx)
+	}
+	return larkmeetingwire.LarkUpcomingMeetings{}, larkmeetingwire.ErrJoinOff
+}
+
+func (f *fakeMeetingService) AskCalendarGrant(ctx context.Context) (larkmeetingwire.LarkCalendarGrant, error) {
+	if f.calendarGrant != nil {
+		return f.calendarGrant(ctx)
+	}
+	return larkmeetingwire.LarkCalendarGrant{}, larkmeetingwire.ErrJoinOff
+}
 
 func (f *fakeMeetingService) SetAttendance(ctx context.Context, recordingID, attendance string) (*botcard.CardResponse, error) {
 	f.mu.Lock()

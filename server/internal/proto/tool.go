@@ -16,8 +16,8 @@ type Tool struct {
 	// (integrations/dsh), and points at the tool.
 	Shell []string `json:"shell,omitempty"`
 	// DeferLoading: an assistant tool used too rarely to send in full with every request; the manager marks them
-	// (assistant/tool_loading.go). personad mcp leaves Claude Code's alwaysLoad off such a tool, so it waits behind
-	// ToolSearch. Absent (an older manager, node or MCP server) is loaded up front, as before.
+	// (assistant/tool_loading.go, by toolfold.Decide). personad mcp leaves Claude Code's alwaysLoad off such a tool,
+	// so it waits behind ToolSearch. Absent (an older manager, node or MCP server) is loaded up front, as before.
 	DeferLoading bool `json:"defer_loading,omitempty"`
 	// PinnedLoading marks an explicit user choice that passed visibility and sensitivity checks.
 	PinnedLoading bool `json:"pinned_loading,omitempty"`

@@ -1,5 +1,5 @@
 // Put in terminal on a reply's shell code blocks (docs/web/web.md "Put in terminal"; docs/design/DESIGN_SYSTEM.md §3.11).
-// Only a chat offers it (views/chat/ChatView.tsx provides this context around its transcript), so a code block anywhere
+// Only a chat offers it (views/shell/chat/ChatView.tsx provides this context around its transcript), so a code block anywhere
 // else that draws Markdown (the Inbox, a file, a knowledge page) never does. The Markdown cache keeps element trees keyed
 // without their components (ui/markdown-cache.ts), so the action comes through a context, read when the cached elements
 // render, never through `components`. Kept tiny: every code block reads it; the button and its rules load on their own.

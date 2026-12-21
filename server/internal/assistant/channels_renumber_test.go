@@ -21,7 +21,7 @@ import (
 // renumberHub simulates a transcript whose history generation, items, and optional committed_to_seq evolve across an
 // active synthetic turn and its shorter exported transcript.
 type renumberHub struct {
-	Hub
+	Hub            Hub
 	mu             sync.Mutex
 	history        string
 	items          []proto.Item
@@ -32,7 +32,7 @@ type renumberHub struct {
 	interrupted    int
 }
 
-func (h *renumberHub) DeviceCall(ctx context.Context, p assistantwire.DeviceCall) (json.RawMessage, error) {
+func (h *renumberHub) deviceCall(ctx context.Context, p assistantwire.DeviceCall) (json.RawMessage, error) {
 	if p.Method == "session.interrupt" {
 		h.mu.Lock()
 		h.interrupted++
@@ -135,7 +135,7 @@ func renumberChannelService(t *testing.T, h *renumberHub, sendFn func(map[string
 	st := &memStore{}
 	h.Hub.(*fakeHub).settings = &Settings{MachineID: "server", Main: "s1"}
 	h.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
-	s := withSettings(t, h.Hub.(*fakeHub), New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
+	s := withSettings(t, h.Hub.(*fakeHub), New(Options{Hub: &hubOver{Hub: h.Hub, deviceCall: h.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 	return s, &sent
 }
 

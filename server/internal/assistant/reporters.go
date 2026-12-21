@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -478,10 +479,10 @@ func (s *Service) dropQueuedTool(conversation, tool string) int {
 // dropQueued takes the queued messages drop picks off conversation's relay queue (one going in right now stays) and
 // says how many went.
 func (s *Service) dropQueued(conversation string, drop func(relayMsg) bool) int {
-	return len(s.takeQueued(conversation, drop))
+	return len(s.takeQueued(conversation, false, false, drop))
 }
 
-func (s *Service) takeQueued(conversation string, drop func(relayMsg) bool) []relayMsg {
+func (s *Service) takeQueued(conversation string, durable, reserve bool, drop func(relayMsg) bool) []relayMsg {
 	b := &s.relays
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -489,24 +490,21 @@ func (s *Service) takeQueued(conversation string, drop func(relayMsg) bool) []re
 		return nil
 	}
 	q := b.st.Queue[conversation]
-	kept := make([]relayMsg, 0, len(q))
-	var taken []relayMsg
-	for i, m := range q {
-		if !drop(m) || i == 0 && b.draining[conversation] {
-			kept = append(kept, m)
-		} else {
-			taken = append(taken, m)
-		}
-	}
-	if len(taken) == 0 {
-		return nil
+	taken, kept := relaypriority.SelectConvInTurn(q, b.draining[conversation], durable, drop)
+	if reserve || len(taken) == 0 {
+		return taken
 	}
 	if len(kept) == 0 {
 		delete(b.st.Queue, conversation)
 	} else {
 		b.st.Queue[conversation] = kept
 	}
-	s.saveRelayBestEffortLocked()
+	if !durable {
+		s.saveRelayBestEffortLocked()
+	} else if s.saveRelayLocked() != nil {
+		b.st.Queue[conversation] = q
+		return nil
+	}
 	return taken
 }
 
@@ -551,7 +549,7 @@ func (s *Service) restoreQueued(conversation string, msgs []relayMsg) bool {
 // UserStopped: the user stopped a conversation's turn in an app. A reporting one is stopped with what it handed out,
 // as the plugin's /stop does (the plugin sees it in GET /api/v1/assistant/reporters and says so in Feishu).
 func (s *Service) UserStopped(ctx context.Context, r SessionRef) {
-	s.retireTodoWork([2]string{r.MachineID, r.SessionID})
+	s.retireTodoWork(false, [2]string{r.MachineID, r.SessionID})
 	if _, ok := s.reporterOf(ctx, r.SessionID); !ok {
 		return
 	}

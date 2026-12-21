@@ -325,4 +325,84 @@ class AssistModelPreferencesTest {
         val codexOption = groups[3].options.single()
         assertEquals(ModelPick("codex", "gpt-5.3-codex", effort = "medium"), codexOption.pick)
     }
+
+    @Test
+    fun persistsRecentModelsPerHubScopeDeduplicatedAndCappedAtThree() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("test_assist_recent_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val store = AssistModelPreferences(prefs)
+
+        val neonLow = DigitalAssistantModelChoice(
+            pick = ModelPick("agy", "gemini-4-neon-low", effort = "low"),
+            modelLabel = "Gemini 4 Neon",
+            launcherLabel = "Antigravity",
+        )
+        val neonHigh = DigitalAssistantModelChoice(
+            pick = ModelPick("agy", "gemini-4-neon-high", effort = "high"),
+            modelLabel = "Gemini 4 Neon",
+            launcherLabel = "Antigravity",
+        )
+        val sonnet = DigitalAssistantModelChoice(
+            pick = ModelPick("claude", "claude-sonnet-4-5", effort = "medium"),
+            modelLabel = "Sonnet 4.5",
+            launcherLabel = "Claude Code",
+        )
+        val kimi = DigitalAssistantModelChoice(
+            pick = ModelPick("opencode", "opencode-go/kimi-k2.5"),
+            modelLabel = "Kimi K2.5",
+            launcherLabel = "OpenCode",
+        )
+        val codex = DigitalAssistantModelChoice(
+            pick = ModelPick("codex", "gpt-5.4", effort = "xhigh"),
+            modelLabel = "GPT-5.4",
+            launcherLabel = "Codex",
+        )
+
+        store.recordRecentModel("hub-a", neonLow)
+        store.recordRecentModel("hub-a", sonnet)
+        store.recordRecentModel("hub-a", neonHigh)
+        // Sibling variant replaces previous Neon entry at top without duplicating.
+        assertEquals(listOf(neonHigh, sonnet), store.readRecentModels("hub-a"))
+        assertTrue("Other Hub must remain isolated", store.readRecentModels("hub-b").isEmpty())
+
+        store.recordRecentModel("hub-a", kimi)
+        store.recordRecentModel("hub-a", codex)
+        assertEquals(listOf(codex, kimi, neonHigh), store.readRecentModels("hub-a"))
+        assertTrue(AssistModelPreferences.decodeRecentModels("not-json").isEmpty())
+    }
+
+    @Test
+    fun formatCompactAssistModelLabelSupportsLocalizedEffortWithoutDuplicatingQualifier() {
+        val zhEffort: (String) -> String = { level ->
+            when (level.lowercase()) {
+                "high" -> "高"
+                "xhigh" -> "很高"
+                "low" -> "低"
+                else -> level
+            }
+        }
+        assertEquals(
+            "Gemini 4 Neon · 高",
+            formatCompactAssistModelLabel(
+                choice = DigitalAssistantModelChoice(
+                    pick = ModelPick("agy", "gemini-4-neon-high", effort = "high"),
+                    modelLabel = "Gemini 4 Neon (High)",
+                    launcherLabel = "Antigravity",
+                ),
+                effortLabel = zhEffort,
+            ),
+        )
+        assertEquals(
+            "Gemini 4 Neon · 很高",
+            formatCompactAssistModelLabel(
+                choice = DigitalAssistantModelChoice(
+                    pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "xhigh"),
+                    modelLabel = "google-ai-plan/gemini-4-neon",
+                    launcherLabel = "OpenCode",
+                ),
+                effortLabel = zhEffort,
+            ),
+        )
+    }
 }

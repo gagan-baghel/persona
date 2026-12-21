@@ -220,7 +220,7 @@ describe("ConversationRowMenu (controlled & default)", () => {
     const s = makeSession();
     const canDeleteBox = createExternalBox(true);
     const customSelect = vi.fn();
-    const itemsBox = createExternalBox<MenuItem[]>([{ key: "custom-a", label: "Custom A", onSelect: customSelect }]);
+    const itemsBox = createExternalBox<MenuItem[]>([{ key: "copy", label: "Custom A", onSelect: customSelect }]);
     const customNavigate = vi.fn();
     const order = [s, makeSession({ session_id: "conv-2" })];
     saveOrder.mockClear();
@@ -259,14 +259,14 @@ describe("ConversationRowMenu (controlled & default)", () => {
     ));
     expect(menuMounts).toBe(1);
     // Move up / Move down (in place of Arrange chats, 2026-12-02) come after the items, before any destructive one
-    expect(capturedView!.items.map((i) => i.key)).toEqual(["direction-detail", "custom-a", "move-up", "move-down"]);
+    expect(capturedView!.items.map((i) => i.key)).toEqual(["direction-detail", "copy", "move-up", "move-down"]);
     expect(capturedView!.items.find((i) => i.key === "move-up")!.disabled).toBe(true); // the first can't go up
     act(() => capturedView!.items.find((i) => i.key === "direction-detail")!.onSelect());
     expect(customNavigate).toHaveBeenCalledWith({ name: "todos", direction: "conv-1", manager: "mgr-1" });
     act(() => capturedView!.items.find((i) => i.key === "move-down")!.onSelect());
     expect(saveOrder).toHaveBeenCalledTimes(1);
     expect(saveOrder).toHaveBeenLastCalledWith(["conv-2", "conv-1"]);
-    act(() => capturedView!.items.find((i) => i.key === "custom-a")!.onSelect());
+    act(() => capturedView!.items.find((i) => i.key === "copy")!.onSelect());
     expect(customSelect).toHaveBeenCalledTimes(1);
 
     // Switch canDelete and items from getter+subscribe to direct values: menu must NOT remount.
@@ -280,7 +280,7 @@ describe("ConversationRowMenu (controlled & default)", () => {
         order={order}
         deps={{
           canDelete: true,
-          items: [{ key: "custom-a", label: "Custom A", onSelect: customSelect }],
+          items: [{ key: "copy", label: "Custom A", onSelect: customSelect }],
           navigate: customNavigate,
           renderView,
         }}
@@ -296,12 +296,12 @@ describe("ConversationRowMenu (controlled & default)", () => {
         anchor={anchor}
         onClose={onClose}
         deps={{
-          items: [{ key: "custom-only", label: "Custom Only", onSelect: customSelect }],
+          items: [{ key: "rename", label: "Rename", onSelect: customSelect }, { key: "custom-only", label: "Custom Only", onSelect: customSelect }],
           renderView,
         }}
       />,
     ));
-    expect(capturedView!.items.map((i) => i.key)).toEqual(["custom-only"]);
+    expect(capturedView!.items.map((i) => i.key)).toEqual(["rename"]);
     expectNoDefaultSingletons();
   });
 

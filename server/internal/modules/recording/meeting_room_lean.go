@@ -3,13 +3,13 @@ package recording
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -27,55 +27,55 @@ import (
 // compacted.
 
 const (
-	roomLeanEvery       = 2 * time.Minute  // at most one batch this often to a lean room (the end batch does not wait)
-	roomListsEvery      = 30 * time.Minute // the lists go again once the last batch that showed them is this old
-	roomCompactSpan     = 45 * time.Minute // of the meeting the batches since the last compaction cover, and …
-	roomCompactRunes    = 10000            // … characters of their lines: then the room is compacted
-	roomCompactRetry    = 5 * time.Minute  // a compaction refused or failed is tried again at a look this much later
-	roomCompactAttempts = 3                // for the same span, then the room waits for its batches to cover another
-	roomCompactLost     = 10 * time.Minute // one the node does not report ended after this long has (the node's limit)
-	roomCompactWait     = time.Minute      // for the node's answer to assistant.compact
+	roomLeanEvery = 2 * time.Minute // at most one batch this often to a lean room (the end batch does not wait)
+	// The list/compaction limits have one home in livealgo; these names keep
+	// the module's call sites and tests reading unchanged.
+	roomListsEvery      = livealgo.RoomListsEvery   // the lists go again once the last batch that showed them is this old
+	roomCompactSpan     = livealgo.RoomCompactSpan  // of the meeting the batches since the last compaction cover, and …
+	roomCompactRunes    = livealgo.RoomCompactRunes // … characters of their lines: then the room is compacted
+	roomCompactRetry    = 5 * time.Minute           // a compaction refused or failed is tried again at a look this much later
+	roomCompactAttempts = 3                         // for the same span, then the room waits for its batches to cover another
+	roomCompactLost     = 10 * time.Minute          // one the node does not report ended after this long has (the node's limit)
+	roomCompactWait     = time.Minute               // for the node's answer to assistant.compact
 )
 
 // roomSpan is what the batches given to a lean room since feed position at cover: the earliest start and the latest
-// end among the live log's lines from there to its feed position (l.Fed), and their characters. Read off the live log,
-// it is what the batches gave but for two things, both bounded: lines a batch left out (over feedBatchRunes) count, and
-// lines a batch with the meeting so far gives again count once, and only after at.
+// end among the live log's lines from there to its feed position (l.Fed), and their characters. The rule is
+// livealgo.RoomSpan; the wire shapes are mapped here so the stored recordingwire.Live stays the module's model.
 func roomSpan(l recordingwire.Live, at int) (from, to float64, runes int) {
-	end := min(l.Fed, len(l.Segments))
-	seen := false
-	for _, sg := range l.Segments[min(max(at, 0), end):end] {
-		if sg.Text == "" {
-			continue // never fed
-		}
-		if !seen {
-			from, to, seen = sg.Start, sg.End, true
-		}
-		from, to, runes = min(from, sg.Start), max(to, sg.End), runes+utf8.RuneCountInString(sg.Text)
-	}
-	return from, to, runes
+	return livealgo.RoomSpan(toLiveSegments(l.Segments), l.Fed, at)
 }
 
 // roomCompactDue: the batches given since the room started or was last compacted cover roomCompactSpan of the meeting
-// (the earliest line's start to the latest line's end among them) and roomCompactRunes characters of lines.
+// (the earliest line's start to the latest line's end among them) and roomCompactRunes characters of lines. The rule
+// is livealgo.RoomCompactDue.
 func roomCompactDue(l recordingwire.Live, ln recordingwire.MeetingRoomLean) bool {
-	from, to, runes := roomSpan(l, ln.SpanAt)
-	return runes >= roomCompactRunes && to-from >= roomCompactSpan.Seconds()
+	return livealgo.RoomCompactDue(toLiveSegments(l.Segments), l.Fed, ln.SpanAt)
 }
 
 // roomListsDue: a lean room's next batch shows the topics and highlights so far: none showed them yet, its
-// conversation was compacted since, or the last that did is roomListsEvery old.
+// conversation was compacted since, or the last that did is roomListsEvery old. The rule is livealgo.RoomListsDue.
 func roomListsDue(ln recordingwire.MeetingRoomLean, now time.Time) bool {
-	return ln.ListsDue || ln.ListsAt.IsZero() || now.Sub(ln.ListsAt) >= roomListsEvery
+	return livealgo.RoomListsDue(ln.ListsDue, ln.ListsAt, now)
+}
+
+// toLiveSegments maps the stored live-log segments onto the pure livealgo
+// contract; the two shapes carry the same four fields.
+func toLiveSegments(in []recordingwire.LiveSegment) []livealgo.Segment {
+	out := make([]livealgo.Segment, len(in))
+	for i, sg := range in {
+		out[i] = livealgo.Segment{Start: sg.Start, End: sg.End, Text: sg.Text, Source: sg.Source}
+	}
+	return out
 }
 
 // roomBatchNote notes in recording id's room record that batch b, showing the lists, went to the lean room at sent;
 // ln is the record before it. The bookkeeping after it. (What the batch's lines add to the span is the live log's.)
-func (s *Recordings) roomBatchNote(e *kb.Engine, id string, b feedBatch, sent time.Time, ln recordingwire.MeetingRoomLean) recordingwire.MeetingRoomLean {
+func (s *Recordings) roomBatchNote(w *writers.Writers, id string, b feedBatch, sent time.Time, ln recordingwire.MeetingRoomLean) recordingwire.MeetingRoomLean {
 	if !b.lean || !b.lists {
 		return ln
 	}
-	if rm, ok := s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) { rm.Lean.ListsAt, rm.Lean.ListsDue = sent, false }); ok {
+	if rm, ok := s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) { rm.Lean.ListsAt, rm.Lean.ListsDue = sent, false }); ok {
 		return rm.Lean
 	}
 	return ln
@@ -119,11 +119,11 @@ func roomCompactedAt(ln *recordingwire.MeetingRoomLean, fed int) {
 // compacting the room on its own, and with start (the role on, the meeting's end not due) starts one that is due at an
 // idle moment (photos: a photo or withdrawal is still to go in). held: nothing goes into the room now, one runs or may;
 // at: when to look again for it (zero: nothing to do before the next batch); the room's bookkeeping after it.
-func (s *Recordings) roomCompaction(ctx context.Context, e *kb.Engine, id string, l recordingwire.Live, r recordingwire.Recording, now time.Time, start, photos bool, rd roomRead) (at time.Time, held bool, ln recordingwire.MeetingRoomLean) {
+func (s *Recordings) roomCompaction(ctx context.Context, w *writers.Writers, id string, l recordingwire.Live, r recordingwire.Recording, now time.Time, start, photos bool, rd roomRead) (at time.Time, held bool, ln recordingwire.MeetingRoomLean) {
 	room := r.Conv.Room
 	ln = room.Lean
 	set := func(fn func(ln *recordingwire.MeetingRoomLean)) bool {
-		rm, ok := s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) { fn(&rm.Lean) })
+		rm, ok := s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) { fn(&rm.Lean) })
 		if ok {
 			ln = rm.Lean
 		}

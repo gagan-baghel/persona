@@ -14,6 +14,20 @@ import Testing
         return (try #require(UserDefaults(suiteName: name)), name)
     }
 
+    @Test func onlyAnExplicitRecordTapStartsAMeeting() throws {
+        for action in [WatchRecordingLink.open, .meeting] {
+            let url = try #require(URL(string: action.rawValue))
+            #expect(WatchRecordingLink(url: url) == action)
+        }
+        for suffix in ["", "?meeting=0", "?end=clip", "?meeting=1&meeting=0", "/other?meeting=1"] {
+            let url = try #require(URL(string: "persona://record" + suffix))
+            #expect(WatchRecordingLink(url: url) == .open)
+        }
+        #expect(WatchRecordingLink(url: AllDayLink.url(.start)) == nil)
+        #expect(WatchRecordingLink.complication(offersStart: WatchRecordingOffers(.off).starts) == .open)
+        #expect(WatchRecordingLink.complication(offersStart: WatchRecordingOffers(.allowed).starts) == .meeting)
+    }
+
     // MARK: The payload, in the four compatibility cases
 
     /// New phone, new watch: the phone writes its word under the one new key, and the watch reads the same value back.

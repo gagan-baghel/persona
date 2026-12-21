@@ -2,9 +2,16 @@ package persona.core.hub
 
 import persona.core.contracts.api.HubUpdateActionUnsupportedException
 import persona.core.contracts.api.HubUpdatesUnsupported
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import persona.core.hub.ProtocolCompatibilityMockServer as MockWebServer
 import org.junit.Assert.*
@@ -29,6 +36,56 @@ class HttpHubUpdatesTest {
           "held":"这一版的代码不含 hub 部署时的提交"},
         "state":"waiting_idle","busy":[{"machine_id":"m1","machine":"工作站","session_id":"s1","title":"重构登录"}],
         "auto":true,"auto_notice":false,"last_check":"2026-11-04T09:00:00Z","confirmed":true,"future":{"x":1}}"""
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun slowCheckReadsTheBlockedResultWithoutPostingAgain() = runTest {
+        val id = "a".repeat(32)
+        val pending = """{"check_id":"$id","check_stage":"downloading","candidate_version":"v2"}"""
+        val preflight = """{"check_id":"$id","check_stage":"preflight","candidate_version":"v2"}"""
+        val blocked = """{"state":"available","can_update":false,"why_not":"Update requires attention",
+            "error":"Update requires attention","upgrade":{"epoch":"${"b".repeat(32)}","revision":3,"risk":"hard_block"}}"""
+        val paths = mutableListOf<String>()
+        val replies = List(17) { pending } + preflight + blocked
+        val api = checkFixture(paths, *replies.toTypedArray())
+        val check = async { api.check() }
+        runCurrent()
+        assertFalse(check.isCompleted)
+        advanceTimeBy(36_001)
+        val result = check.await()
+        assertTrue(result.isHardBlocked)
+        assertEquals("Update requires attention", result.error)
+        assertEquals(
+            listOf("POST /api/v1/hub/update/check?async=1") + List(18) { "GET /api/v1/hub/update/check/$id" },
+            paths,
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun leavingThePageStopsPolling() = runTest {
+        val id = "a".repeat(32)
+        val paths = mutableListOf<String>()
+        val api = checkFixture(paths, """{"check_id":"$id","check_stage":"downloading"}""")
+        val check = async { api.check() }
+        runCurrent()
+        check.cancelAndJoin()
+        advanceTimeBy(30_000)
+        assertEquals(listOf("POST /api/v1/hub/update/check?async=1"), paths)
+    }
+
+    private fun checkFixture(paths: MutableList<String>, vararg bodies: String): HttpHubUpdates {
+        val replies = bodies.iterator()
+        return HttpHubUpdates { path, method, _ ->
+            paths += "$method $path"
+            val body = replies.next()
+            okhttp3.Response.Builder()
+                .request(Request.Builder().url("https://example.com").build())
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(if ("check_id" in body) 202 else 200)
+                .message("Fixture")
+                .body(body.toResponseBody())
+                .build()
+        }
+    }
 
     @Test fun readsTheStatusAndToleratesWhatItDoesNotKnow() = withHub { server, api ->
         server.enqueue(MockResponse().setBody(waiting))
@@ -71,7 +128,7 @@ class HttpHubUpdatesTest {
     @Test fun checksStartsAndChangesTheSettings() = withHub { server, api ->
         repeat(6) { server.enqueue(MockResponse().setBody(waiting)) }
         api.check()
-        server.takeRequest().let { assertEquals("POST /api/v1/hub/update/check {}", ("${it.method} ${it.path} ${it.body.readUtf8()}").zhAny()) }
+        server.takeRequest().let { assertEquals("POST /api/v1/hub/update/check?async=1 {}", ("${it.method} ${it.path} ${it.body.readUtf8()}").zhAny()) }
         api.start(now = false)
         server.takeRequest().let { assertEquals("POST /api/v1/hub/update {}", ("${it.method} ${it.path} ${it.body.readUtf8()}").zhAny()) }
         api.start(now = true)
@@ -166,7 +223,7 @@ class HttpHubUpdatesTest {
         server.enqueue(MockResponse().setBody("""{"version":"1.42.0","build":420,"channel":"release","source":"beta","can_update":true,"supports_preview":true,"state":"available"}"""))
         api.check(preview = true)
         assertEquals(
-            """POST /api/v1/hub/update/check {"preview":true}""",
+            """POST /api/v1/hub/update/check?async=1 {"preview":true}""",
             server.takeRequest().let { "${it.method} ${it.path} ${it.body.readUtf8()}" },
         )
 

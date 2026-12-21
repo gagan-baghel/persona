@@ -1,0 +1,61 @@
+# The automatic idle compaction's mappings (internal/assistant/autocompact, #7891): the run of maincompact's book for
+# the main conversation and the direction leads (#14686), its notes of input and turn ends, the session lists it
+# watches, the schedule, the compaction before a preemptible relay, the attempt, the idle check and the pending
+# interaction check. Replay it from server/ on the commit before the move, after its preparation commit (the run in
+# autocompact.go of its own; main_auto_compact.go keeps the settings, compactRole, the conversations to track and what
+# other root files call):
+#   go run ./scripts/assistant_extract -export-members -set autocompact.go -field zzautocompact \
+#     -to internal/assistant/autocompact \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/autocompact.map rewrite
+# It runs without -tests: the root's compaction tests run it through a whole Service (the settings, the relay queue,
+# the session lists, the node calls) and stay with the root's names.
+# The rewrite moves the file (git mv), turns s.call and s.logf into the base's Call and Logf, the Service members
+# below into Host methods, backgroundRunning into a Host call, the device method names into assistantwire's, and
+# exports what the rest of the package uses. Then the hand edits, which the move's commit lists:
+# - service.go and start.go come back from the commit before the move (open PRs hold both): they keep calling
+#   noteMainAutoCompactInput, noteMainAutoCompactTurnEnded, scheduleMainAutoCompact and mainAutoCompactTurnSettled,
+#   which the root keeps as one-line forwarders, as the root's tests call them.
+# - The generated zzautocompact_wire.go goes into main_auto_compact.go (a file of its own would add one to the root's
+#   source files): s.autoCompact(), which makes the component at each call over the Service's book (it holds no state
+#   of its own, so the Service gains no field), and the adapter, autocompactHost renamed autoCompactHost, with the
+#   Service in a field: it embeds nothing, and its methods take a pointer (New gets &autoCompactHost{s}), so the
+#   compiler writes it no wrappers. The adapter answers Settings itself with mainAutoCompactSettings' body (that method
+#   goes), and Call, Logf and BackgroundRunning. s.zzautocompact.X becomes s.autoCompact().X in autofresh_wire.go,
+#   convswitch_wire.go, main_auto_rotate.go and main_auto_compact.go.
+# - The book, the Service's mainAutoCompact, is the component's book field (New takes it), not a Host method:
+#   c.host.MainAutoCompact().X becomes c.book.X.
+# - autocompact/host.go is by hand: the package doc, the layer, a Host that names platform.Base's Call and Logf rather
+#   than embedding the base, View with unexported fields and NewView (the root builds it), Component and New.
+# - autocompact/autocompact.go: the generated View type goes (host.go has it), and its Policy and Role become the
+#   unexported policy and role; maincompact's Host over the component, mainAutoCompactHost with its field s, is
+#   bookHost with a field c; HasPendingInteraction's doc comment, and the comments that named root functions say so.
+# - autocompact/autocompact_test.go tests the component on a fake Host and a book of its own.
+#
+# What stays in the root, and why: the setting parsers and their Service methods (profile.go, profile_write.go and
+# settings_tool.go call them: Settings v2); compactRole and the conversations mainAutoCompactSessions tracks on a
+# machine, whose cfg.Leaders reads archguard's supervision_sites.txt freezes by file and declaration; isMainSession
+# (autofresh_wire.go, main_auto_rotate.go, promise_check.go, start.go); isMainAutoCompactPreemptibleRelay and the
+# relay check of maybeCompactMainBeforeRelay (a relayMsg, conversations.go's; relay_drain.go and relay_once.go call
+# them); readMainSession (main_auto_rotate.go, and the Host's ReadSession); mainAutoCompactInFlight (relay_drain.go);
+# and the root's tests, which run the compaction through a whole Service. The debt: the four forwarders under the old
+# names, until service.go, start.go and the root's tests call the component.
+
+# The Service members the component reaches through its Host under another name. call and logf come from
+# platform.map's base lines (the Host names them itself rather than embedding platform.Base); the others the run uses
+# (hasNonPreemptibleQueuedRelay, queuedFor, meetingTurnNow, pendingQuestions, fleetOn, pendingInteractions,
+# settleDelay, schedulePendingSupervision) keep their names, capitalized.
+host mainAutoCompactSettings Settings
+host readMainSession ReadSession
+
+# Root objects the component asks its Host for.
+ident backgroundRunning c.host.BackgroundRunning
+
+# What the rest of the package uses of the set.
+export mainAutoCompactView View
+export noteMainAutoCompactInput NoteInput
+export noteMainAutoCompactTurnEnded NoteTurnEnded
+export observeMainAutoCompactSessions ObserveSessions
+export scheduleMainAutoCompact Schedule
+export compactMainBeforeRelay BeforeRelay
+export mainAutoCompactTurnSettled TurnSettled
+export hasPendingMainInteraction HasPendingInteraction

@@ -13,8 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Agent presets for Agents (#14672, agent_presets.go): an Agent starts another on a tier of the profile in use, as
-// the assistant does with agent_start, and reads beforehand which presets each computer can start.
+// Agent presets for Agents (#14672, models/agent_presets.go): an Agent starts another on a tier of the profile in
+// use, as the assistant does with agent_start, and reads beforehand which presets each computer can start.
 
 // presetsA2AFixture is memA2AFixture (an Agent on mac, A2A on its default scope) with Agent dispatch on and the starts
 // answered: mac has Claude Code and box a Codex wrapper, gateway. The profile in use has review, which runs gateway

@@ -1,4 +1,4 @@
-Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. remove_* unlinks IDs. User only: parent ("" = root), milestones, sources, mode. Omit milestone id to add. Reference-only keeps pointers; full restores details.{{template "shared/mcp_language" .}}
+Write KB facts; dirs `machine:path`. Merge/unmerge alone; explicit tags win; remove_* unlink ids. User-only: parent (""=root), milestones, sources, mode, refresh (rewrite now); omit milestone id to add. Reference-only keeps pointers. retire_memory (projects; main chat/bound lead only) tombstones kb_get memory ids out of snapshots.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -10,16 +10,13 @@ Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. re
       "enum": ["projects", "chats", "people", "docs", "meetings", "events", "recordings", "topics"]
     },
     "id": {
-      "type": "string",
-      "description": "ID or project name"
+      "type": "string"
     },
     "create": {
-      "type": "boolean",
-      "description": "people/topics by canonical ID"
+      "type": "boolean"
     },
     "stable_identity": {
       "type": "array",
-      "description": "required to initialize people",
       "items": {
         "type": "object",
         "required": ["kind", "value"],
@@ -30,21 +27,22 @@ Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. re
       }
     },
     "op_id": {
-      "type": "string",
-      "description": "same payload; omit for merges/acks"
+      "type": "string"
     },
     "ack_timeline_through": {
       "type": "integer",
-      "description": "reviewed project timeline_end; alone with ack_timeline_hash"
+      "description": "reviewed timeline_end; with ack_timeline_hash"
     },
     "ack_timeline_hash": {
-      "type": "string",
-      "description": "matching freshness.timeline_hash"
+      "type": "string"
     },
     "merge_into": {
       "type": "string"
     },
     "unmerge": {
+      "type": "boolean"
+    },
+    "refresh": {
       "type": "boolean"
     },
     "parent": {
@@ -60,9 +58,7 @@ Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. re
         "remove": { "type": "boolean" }
       }
     },
-    "name": {
-      "type": "string"
-    },
+    "name": { "type": "string" },
     "project_kind": {
       "type": "string",
       "enum": ["short", "long"]
@@ -80,15 +76,9 @@ Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. re
       "type": "string",
       "enum": ["active", "paused", "done"]
     },
-    "goal": {
-      "type": "string"
-    },
-    "my_role": {
-      "type": "string"
-    },
-    "note": {
-      "type": "string"
-    },
+    "goal": { "type": "string" },
+    "my_role": { "type": "string" },
+    "note": { "type": "string" },
     "communication_style": {
       "type": "string",
       "description": "chats/people; \"\" clears"
@@ -97,20 +87,16 @@ Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. re
       "type": "string",
       "enum": ["P0", "P1", "P2", "P3"]
     },
-    "relevance": {
-      "type": "integer"
-    },
+    "relevance": { "type": "integer" },
     "tags": {
       "type": "array",
       "items": { "type": "string" }
     },
     "summary": {
-      "type": "string",
-      "description": "replace summary.md"
+      "type": "string"
     },
     "log": {
-      "type": "string",
-      "description": "append a project timeline entry"
+      "type": "string"
     },
     "aliases": {
       "type": "array",
@@ -118,10 +104,7 @@ Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. re
     },
     "remove_aliases": {
       "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "description": "projects only"
+      "items": { "type": "string" }
     },
     "chats": {
       "type": "array",
@@ -146,6 +129,22 @@ Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. re
     "projects": {
       "type": "array",
       "items": { "type": "string" }
+    },
+    "remove_projects": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "retire_memory": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
     }
   }
 }

@@ -18,9 +18,9 @@ export function handOffAgents(sessions: readonly Session[], machines: Machine[])
 }
 
 /** One target to pick, checked when picked; `badge` follows its title (Hand to AI's "Last time"). */
-export function Target({ on, badge, onPick, title, sub, icon, className }: { on: boolean; badge?: React.ReactNode; onPick: () => void; title: string; sub?: string; icon: React.ReactNode; className?: string }) {
+export function Target({ on, disabled, badge, onPick, title, sub, icon, className }: { on: boolean; disabled?: boolean; badge?: React.ReactNode; onPick: () => void; title: string; sub?: string; icon: React.ReactNode; className?: string }) {
   return (
-    <button type="button" role="radio" aria-checked={on} onClick={onPick} className={cx("flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors", on ? "bg-accent-tint" : "hover:bg-hover", className)}>
+    <button type="button" role="radio" disabled={disabled} aria-checked={on} onClick={onPick} className={cx("flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors", disabled ? "opacity-50" : on ? "bg-accent-tint" : "hover:bg-hover", className)}>
       {icon}
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">

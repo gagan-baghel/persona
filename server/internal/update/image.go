@@ -489,3 +489,11 @@ func NewerVersion(latest, running string) bool {
 	r, ok2 := parseVersion(running)
 	return ok1 && ok2 && r.less(l)
 }
+
+// AtLeastVersion says whether running is a release version at or above minimum; false when either value is not a
+// release version, so branch and development builds fail closed instead of being ordered.
+func AtLeastVersion(running, minimum string) bool {
+	r, ok1 := parseVersion(running)
+	m, ok2 := parseVersion(minimum)
+	return ok1 && ok2 && !r.less(m)
+}

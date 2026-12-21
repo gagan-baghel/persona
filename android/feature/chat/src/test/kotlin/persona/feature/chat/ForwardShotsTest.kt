@@ -223,7 +223,7 @@ class ForwardShotsTest {
         menu.close()
         scene = Scene.Sheet
         settle()
-        listOf("转发到", "主对话", "开 Agent…", "最近", "照片同步支持 HEIC", "Mac Studio", "整理发布说明", "转发自 Claude · 博客迁移到 Astro")
+        listOf("转发到", "主对话", "新建 Agent…", "最近", "照片同步支持 HEIC", "Mac Studio", "整理发布说明", "转发自 Claude · 博客迁移到 Astro")
             .forEach { assertTrue(it, rule.onAllNodesWithText(it, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) }
         // Never the chat it comes from; a Persona conversation in Recent says so under its title.
         assertFalse(sheetTexts().contains("博客迁移到 Astro"))
@@ -232,7 +232,7 @@ class ForwardShotsTest {
         capture("sheet-$name")
         scene = Scene.Composer
         settle()
-        rule.onNodeWithTag(FORWARD_ROUTE_TAG, useUnmergedTree = true).assertExistsWithText("从 MacBook 转发 · 发到 Mac Studio 上的 Codex")
+        rule.onNodeWithTag(FORWARD_ROUTE_TAG, useUnmergedTree = true).assertExistsWithText("来自 MacBook · 发送至 Mac Studio 上的 Codex")
         capture("composer-$name")
         scene = Scene.Bubble
         settle()

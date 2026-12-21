@@ -23,7 +23,7 @@ It also rules out writing a second indexer inside Persona. This plan answers how
 | --- | --- | --- | --- |
 | `GET /api/v1/sessions?search=` (#7624) | Title, project, computer, launcher, model, state, latest text (`sessionsearch.Document` in `server/internal/sessionsearch/document.go`; operators `machine:`, `project:`, `harness:`, `since:` in `parseSearch`, `server/internal/sessionlist/search.go`) | The hub's in-memory list index (`runtimeSearchContext`, `server/internal/hub/sessions_search.go`) | Never opens a transcript (`SearchDocument` is "not a transcript"), so an earlier message is never matched |
 | Search in chat (#2977) | Every loaded item of one open chat (`web/src/lib/chat-search.ts`, Android `ChatSearchScreen.kt`) | The client | One session the user already found |
-| `GET /api/v1/assistant/search` (#6282) | The user's words and the replies in assistant chats (`server/internal/chatsearch/text.go`, `server/internal/db/assistant_search.go`) | The manager's Postgres, filled through `session.items` | Assistant chats only: its design (`docs/design/proposals/assistant-search.md`) leaves Agents' own history to #757, and it is an app endpoint, not a model tool |
+| `GET /api/v1/assistant/search` (#6282) | The user's words and the replies in assistant chats (`server/internal/chatsearch/searchtext/index.go`, `server/internal/db/assistant_search.go`) | The manager's Postgres, filled through `session.items` | Assistant chats only: its design (`docs/design/proposals/assistant-search.md`) leaves Agents' own history to #757, and it is an app endpoint, not a model tool |
 | `kb_search` | Knowledge-base files | The manager (`server/internal/kb/`) | Agent transcripts are not knowledge-base files |
 | `agent_read` | The last turns of one named session (`server/internal/prompts/mcp/agents/agent_read.md`) | The manager, through the node | Needs the session id first |
 
@@ -38,7 +38,7 @@ It also rules out writing a second indexer inside Persona. This plan answers how
 - **Codex App**: the App deletes rollouts once a chat's history moves into its SQLite database (#3305). The node reads
   that database with the system `sqlite3`, read-only (`codexAppThreads`, `server/internal/node/codex_appdb.go`), and
   writes the history back as rollout lines in its own state directory (`codexAppHistoryPath`,
-  `server/internal/node/codex_apphistory.go`), so one reader serves both.
+  `server/internal/node/codex_apphistory_shim.go`), so one reader serves both.
 - **Other programs** answer `session.items` through their own APIs (`server/internal/node/opencode.go`,
   `server/internal/node/ompcalls.go`, `server/internal/node/daemons.go`). This plan does not cover them in its first
   version (see "Coverage" below).
@@ -79,10 +79,9 @@ It also rules out writing a second indexer inside Persona. This plan answers how
 - `transcript.SanitizeShareText` (`server/internal/transcript/share_sanitize.go`, session sharing): private-key blocks,
   `Bearer` values, known token shapes (`sk-…`, `ghp_…`, `xox?-…`, `AIza…` and more), `NAME=value` assignments whose
   name says secret, credentials inside URLs, `curl -u`. It runs over the whole text before any clipping.
-- `chatsearch` (`server/internal/chatsearch/text.go`): what of an item is searchable (`IndexText`), folding
-  (`Fold`: NFKC and lower case), query words (`Words`), matching (`Holds`) and snippets (`Snippet`: about 40 characters
-  before the match and 80 after, UTF-16 ranges). The node cannot link it where it is: `cmd/persona-node`'s guard
-  refuses anything under `internal/assistant` (`server/cmd/persona-node/main_test.go`).
+- Assistant and Node share the query limits, all-word match and snippet window in `server/internal/chatsearch/query.go`.
+  The reader in `server/internal/chatsearch/searchtext` extracts visible text (`IndexText`), folds text with NFKC and
+  lower case (`Fold`), prepares query words (`Words`) and maps snippet highlights to UTF-16 offsets (`Snippet`).
 
 ## Design
 
@@ -104,11 +103,11 @@ A new node method, announced as `sessions_search_v1` in `server/internal/nodepro
 **Request**: `{query, project?, harness?, since?, include_tools?, limit?, budget_ms?}` (flat fields on
 `devicewire.SessionsSearchParams`, not a nested `filters` object: `server/internal/devicewire/session_search.go`).
 The node folds the
-query with `chatsearch.Words`; every word must be in the same item, as substrings after NFKC and lower case, so case,
+query with `searchtext.Words`; every word must be in the same item, as substrings after NFKC and lower case, so case,
 width and Chinese word boundaries do not matter (the rule `assistant_search` already uses).
 
 **What is searched**: by default the user's words and the Agent's replies as the chat shows them
-(`chatsearch.IndexText`). With `include_tools`, also tool names, tool input (after `proto.RedactArgs`) and tool output.
+(`searchtext.IndexText`). With `include_tools`, also tool names, tool input (after `proto.RedactArgs`) and tool output.
 Never thinking, injected prompts or images.
 
 **Which sessions**: Agent sessions only, the ones the node would list as the user's, by one predicate shared with the
@@ -165,7 +164,7 @@ never in the answer.
 
 Codex App chats need a step first. The node's history file for a chat (`codexAppHistoryPath`) is written or brought
 up to date only when the chat is opened or watched (`refreshCodexAppHistory`,
-`server/internal/node/codex_apphistory.go`), so a chat never opened in Persona has none, and an old one may lack the
+`server/internal/node/codex_apphistory_shim.go`), so a chat never opened in Persona has none, and an old one may lack the
 latest turns. Before matching, the node lists
 the eligible App threads from the App's database (`codexAppThreads`), newest first, and brings each history up to date
 with a form of `refreshCodexAppHistory` that takes the search's context and deadline (PR 2 adds it; today's callers
@@ -204,10 +203,10 @@ answer, so the App and the manager never know which one ran (`backend` is for th
   thread with all its segments, section 1). Each line goes through a prefilter that may only rule a line out, and a
   file with a line it did not rule out is read through `transcript.File` and matched on its visible items, whole
   (section 1).
-- **The prefilter** rules a line out only when its visible text cannot hold the words. `chatsearch.IndexText` shows a
+- **The prefilter** rules a line out only when its visible text cannot hold the words. `searchtext.IndexText` shows a
   reply's Markdown without its markup, so `foo**bar**` matches `foobar` although the raw bytes never hold `foobar`:
   comparing raw bytes would drop real matches. Instead the line and each word are reduced the same way: JSON escapes
-  decoded (`\n`, `\"`, `\\`, `\uXXXX`), folded as matching folds (`chatsearch.Fold`, NFKC and lower case), cut down to
+  decoded (`\n`, `\"`, `\\`, `\uXXXX`), folded as matching folds (`searchtext.Fold`, NFKC and lower case), cut down to
   letters, digits and combining marks, and recomposed (NFC). A line is ruled out when some word's reduced form is
   missing from the line's. Removing markup drops only characters that this reduction drops too, except where
   markup takes letters with it; a line holding such markup (a link or image target, `](`; a reference label, `][`;
@@ -322,7 +321,7 @@ A new route rather than a new mode of `search=`:
   session list) and redacted snippets.
 - **How a snippet is made**, on the node: the whole item text first (read with `File.Full` when the page copy was cut,
   section 1; an item that cannot be read whole gives no hit), tool input through `proto.RedactArgs`, then
-  `transcript.SanitizeShareText` over the whole text, and only then `chatsearch.Snippet` cuts the window. Redacting
+  `transcript.SanitizeShareText` over the whole text, and only then `searchtext.Snippet` cuts the window. Redacting
   before cutting means a credential cut in half at the edge of a snippet is never shown. A hit whose matched words fall
   inside a redacted span is dropped: the search should not answer "this token is in session X".
 - **What is searched by default**: messages only (section 1). Tool output is opt-in per search, because it is where

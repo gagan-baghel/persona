@@ -9,6 +9,7 @@ struct PersonaApp: App {
     @State private var model = AppModel.shared
     @Environment(\.scenePhase) private var phase
     #if DEBUG
+    private static let webBundleSample = UserDefaults.standard.string(forKey: "webBundleSample")
     private static let streamScrollScenario = UserDefaults.standard.string(forKey: "streamScrollFixture")
         .flatMap(StreamScrollFixture.Scenario.init(rawValue:))
     #endif
@@ -18,7 +19,15 @@ struct PersonaApp: App {
         if let scenario = Self.streamScrollScenario {
             StreamScrollFixture.Launch(scenario: scenario)
         } else {
+            #if os(iOS)
+            if let mode = Self.webBundleSample {
+                WebBundleSample(mode: mode)
+            } else {
+                RootView()
+            }
+            #else
             RootView()
+            #endif
         }
         #else
         RootView()
@@ -33,6 +42,8 @@ struct PersonaApp: App {
                 .urgentCallCover() // an answered urgent call's page, over everything (UrgentCallView.swift)
                 .overlay { MeetingFloatingWindow() } // a meeting recording with its room put away (#8731 V5)
                 .locationAlwaysOffer() // once, after a location read failed in the background (#13200)
+                // MetricKit's crashes, hangs and slow launches for the error reports (#34775): after the first frame, off the main actor.
+                .task { MetricKitReporter.shared.start() }
                 #endif
                 #if DEBUG && os(iOS)
                 .task { ProductionContinuityShadow.shared.install() } // Lazy: no core is created until a real input arrives.
@@ -152,6 +163,7 @@ struct PersonaApp: App {
                 // the audio past its retention.
                 RecordingDayTranscriber.shared.foreground()
                 RecordingDaySync.shared.foreground()
+                RecordingDayAudioSync.shared.foreground()
                 RecordingDayKeeper.shared.schedule()
                 LiveActivityController.shared.look(model.fleetLook) { model.fleetFaces }
                 // The home screen icon in step with the Avatar and Light & Dark (a scheme from a launch argument, a switch the system
@@ -160,7 +172,7 @@ struct PersonaApp: App {
                 Task {
                     if old != new { await model.refresh() }
                     #if os(iOS)
-                    await WorkoutReports.shared.refresh(model: model)
+                    await model.workoutReports.refresh(model: model)
                     #endif
                 }
                 #if os(iOS)
@@ -196,6 +208,7 @@ struct PersonaApp: App {
                 // model download a run started in front stops.
                 RecordingDayTranscriber.shared.background()
                 RecordingDaySync.shared.background()
+                RecordingDayAudioSync.shared.background()
                 #if os(iOS)
                 QuickAction.publish() // the home screen menu with the conversations' titles as they are now (#2191)
                 RecordingDayCatchUp.scheduleIfNeeded() // transcribe and upload the day's backlog while charging
@@ -220,6 +233,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         ErrorReports.installExceptionHandler(queue: .shared) // first: a crash while launching is reported too (#5621)
+        #if os(iOS) && canImport(Sentry)
+        // Whether the Sentry SDK is to run (#35649): it starts right after the first frame (`SDKTelemetry.firstFrameShown`),
+        // and until then the handler above and MetricKit cover a crash.
+        SDKTelemetry.launch()
+        #endif
         ExtensionSurfaceAppLease.install() // background time around the App Group store's lock, before anything writes it (#11360)
         LogWaterRefresh.writeSnapshot = { group in
             AppModel.shared.handle(.healthIntake, group: group)
@@ -237,7 +255,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         QuickAction.publish()
         // Here, for HealthKit to wake the app after a workout (#2526); only a build with background delivery reads the
         // reports' small state file this early.
-        if WorkoutReports.deliversInBackground { WorkoutReports.shared.observe() }
+        if WorkoutReports.deliversInBackground { AppModel.shared.workoutReports.syncObservation(for: AppModel.shared) }
         // The observers of the types phone_health_watch keeps current (#13740), for the same reason; a small defaults list.
         HealthSampleWatcher.shared.start()
         // Here too, for a launch iOS made for a significant location change: the Always session and the service are kept
@@ -392,9 +410,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             AppModel.shared.openExternal(path: open, latestAnswer: d.bool(forKey: "openFromDoneNotice"))
         }
         if d.string(forKey: "showLark") != nil { AppModel.shared.selectedTab = .mail }
+        let longDraft = d.bool(forKey: "checkpointLongDraft") ? String(repeating: "x", count: 4096) : nil
         if let open = d.string(forKey: "openAssistant"), let key = AppModel.shared.resolve(path: open) {
             AppModel.shared.selectedTab = .assistant
             AppModel.shared.assistantCurrent = key
+            if let longDraft { AppModel.shared.drafts[key] = longDraft }
         }
         // `-openHub <group id or 1-based index>`: the hub-level pages show that group (several groups).
         if let g = d.string(forKey: "openHub") {
@@ -404,6 +424,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if d.bool(forKey: "newAssistant") {
             AppModel.shared.selectedTab = .assistant
             AppModel.shared.assistantCurrent = nil
+            if let longDraft { AppModel.shared.starterDraft("").text = longDraft }
         }
         #if os(iOS)
         // `-openDictationControl YES`: the Dictate to Persona control's intent, including its cold-start request.
@@ -463,6 +484,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // deliver a chunk, and the catch-up task is registered before launching finishes, as the system requires.
         RecordingDayTranscriber.shared.start()
         RecordingDaySync.shared.start()
+        RecordingDayAudioSync.shared.start()
         #if os(iOS)
         RecordingDayCatchUp.register()
         #endif

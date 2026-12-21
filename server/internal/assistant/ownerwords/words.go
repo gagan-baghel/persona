@@ -78,7 +78,7 @@ func (w Words) store() Store {
 	return st
 }
 
-// ownerWordsLine is the owner's words in a user line the chat search index kept (its body, chatsearch.IndexText), as
+// ownerWordsLine is the owner's words in a user line the chat search index kept (its body, searchtext.IndexText), as
 // the weekly review reads them (source.OwnerWords) and the queue keeps them: false for what source.NotOwnerWords leaves
 // out (a command, a message Persona injected that the index's own reading let through). One rule for both.
 func ownerWordsLine(body string) (string, bool) {
@@ -156,7 +156,7 @@ func (w Words) put(ctx context.Context, st Store, r utteranceadapt.Record, evide
 
 // ConversationLines keeps the owner's lines among a page the chat search index just stored for the conversation c, on
 // the caller's stack (the index's: one page at a time, under its write fence). rows are what the index kept of the page
-// (chatsearch.IndexText), items the page itself, for the client message id a line carries; title names the
+// (searchtext.IndexText), items the page itself, for the client message id a line carries; title names the
 // conversation, asked only when a line is kept. Lines from before since (the retention) and lines without a time are
 // left out: the index reads a new conversation's whole history.
 func (w Words) ConversationLines(ctx context.Context, c proto.Session, title func() string, rows []db.SearchItemRow, items []proto.Item, since time.Time) {

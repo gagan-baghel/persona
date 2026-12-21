@@ -113,7 +113,7 @@ export function resolvedEffortFallback(
 export function purposeLaunch(p: ModelPurpose): ModelPurpose["launch"] {
   if (p.kind !== "launcher") return undefined;
   if (p.launch) return p.launch;
-  if (p.id === "inbox.agent" || p.id === "lark.agent") return "headless";
+  if (p.id === "inbox.agent" || p.id === "lark.agent" || p.id === "larkx.guest") return "headless";
   return [p.id, p.parent].some((id) => id === "assistant" || id === "schedule" || id?.startsWith("task.")) ? "headless" : "engine";
 }
 
@@ -469,7 +469,7 @@ export function summarizeResetImpact(purposes: ModelPurpose[]): ResetImpactSumma
   return { total, restorable, kept, keptItems, notes };
 }
 
-const ASSISTANT_CHILD_ORDER = ["assistant.main", "assistant.supervise", "meeting.room", "lark.agent", "owner_words.progress"];
+const ASSISTANT_CHILD_ORDER = ["assistant.main", "assistant.supervise", "meeting.room", "lark.agent", "larkx.guest", "owner_words.progress"];
 const AGENT_CHILD_ORDER = ["inbox.agent"];
 const KB_DIRECT_CHILD_ORDER = ["meeting.minutes", "inbox.triage"];
 const TRIAGE_CHILD_ORDER = ["agent.delegate", "translate", "owner_words.triage"];

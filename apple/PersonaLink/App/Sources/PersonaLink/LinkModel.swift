@@ -349,13 +349,23 @@ enum LinkText {
         environment["PERSONA_LANG"] = linkLanguage
         return environment
     }
-    /// The installed persona-link, else the App's own. When bundled SMAppService LaunchAgents are present,
-    /// prefer the bundled executable inside `Persona Link.app/Contents/Helpers/`.
+    /// The installed persona-link, else the App's own. Prefer the bundled executable inside
+    /// `Persona Link.app/Contents/Helpers/` only when bundled SMAppService LaunchAgents are actively registered.
     nonisolated static var helperURL: URL {
+        resolvedHelperURL(serviceManager: ServiceManager())
+    }
+
+    nonisolated static func resolvedHelperURL(
+        serviceManager: ServiceManager,
+        bundledHelperURL: URL = bundledHelperURL,
+        installedHelperURL: URL = installedHelperURL,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> URL {
         resolvedHelperURL(
             bundledHelperURL: bundledHelperURL,
             installedHelperURL: installedHelperURL,
-            bundleManaged: ServiceManager.defaultHasBundledAgents
+            bundleManaged: serviceManager.supportsBundledAgents && serviceManager.snapshot().anyRegistered,
+            isExecutable: isExecutable
         )
     }
 
@@ -635,6 +645,18 @@ enum LinkText {
         serviceBusy = serviceBusyDepth > 0
     }
 
+    nonisolated static func shouldAutoMigrateBundledAgents(
+        serviceManager manager: ServiceManager,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        guard manager.supportsBundledAgents,
+              LegacyMigration.bundleHasConfiguredUpdater(bundleURL: manager.bundleURL),
+              !manager.snapshot().anyRegistered else {
+            return false
+        }
+        return LegacyMigration(home: home, serviceManager: manager).hasLegacyPlists()
+    }
+
     /// Coalesces launch auto-migration and user-initiated service installation into one active task.
     private func runBundledMigration(autoOnly: Bool) async -> LegacyMigration.Outcome? {
         if let existing = activeMigrationTask {
@@ -645,8 +667,7 @@ enum LinkText {
         let manager = serviceManager
         if autoOnly {
             let needsAuto = await Task.detached(priority: .utility) {
-                guard manager.supportsBundledAgents, !manager.snapshot().anyRegistered else { return false }
-                return LegacyMigration(serviceManager: manager).hasLegacyPlists()
+                Self.shouldAutoMigrateBundledAgents(serviceManager: manager)
             }.value
             guard needsAuto else { return nil }
             if let existing = activeMigrationTask {
@@ -784,12 +805,13 @@ enum LinkText {
     // MARK: pairing and addresses: one-off runs of persona-link, which owns link.json
 
     /// A `persona://` link opened from outside: the pairing window fills in a link for this app and says what a link
-    /// for another one is. Nothing is sent to any hub here.
-    func openLink(_ url: URL) {
+    /// for another one is. Only a prefill or a recovery notice needs the pairing window.
+    @discardableResult
+    func openLink(_ url: URL) -> Bool {
         let check = PairLink.parseUpdateCheck(url)
         if check.isUpdateCheck {
-            checkForUpdates(channel: check.channel, userInitiated: false)
-            return
+            if updaterConfigured { checkForUpdates(channel: check.channel, userInitiated: false) }
+            return false
         }
         let parsed = PairLink.parse(url)
         if case .link(let l) = parsed {
@@ -798,7 +820,10 @@ enum LinkText {
         } else if let notice = PairLink.notice(for: parsed) {
             incoming = nil
             incomingNotice = notice
+        } else {
+            return false
         }
+        return true
     }
 
     /// The pairing window took the incoming link into its field.

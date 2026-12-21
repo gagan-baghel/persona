@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
 
 // Auto-allow rules (#30587): from a connector write's approval card the owner can say "always allow" for one exact
@@ -385,8 +386,25 @@ func DelegatedAlwaysAllow(scope, duration string) (json.RawMessage, bool) {
 // again, so the extension checks the grant and words it, then run as ApplyApproved runs a card's write. The ledger says
 // the card let it through, with the new description.
 func (r *Registry) ApplyDelegatedAlwaysAllow(ctx context.Context, connectorID, action string, args, alwaysAllow json.RawMessage) (proto.ToolResult, error) {
+	return r.applyDelegatedAlwaysAllow(ctx, connectorID, action, args, "", false, alwaysAllow)
+}
+
+// ApplyDelegatedAlwaysAllowVerified enforces Hard Invariant I1 on the original approved args
+// (fail-closed) before injecting always_allow, re-describing, and running ApplyApprovedVerified
+// on the merged payload.
+func (r *Registry) ApplyDelegatedAlwaysAllowVerified(ctx context.Context, connectorID, action string, args json.RawMessage, approvedPayloadHash string, alwaysAllow json.RawMessage) (proto.ToolResult, error) {
+	return r.applyDelegatedAlwaysAllow(ctx, connectorID, action, args, approvedPayloadHash, true, alwaysAllow)
+}
+
+func (r *Registry) applyDelegatedAlwaysAllow(ctx context.Context, connectorID, action string, args json.RawMessage, approvedPayloadHash string, verifyHash bool, alwaysAllow json.RawMessage) (proto.ToolResult, error) {
+	frozenArgs := slices.Clone(args)
+	if verifyHash {
+		if err := visiblewrite.VerifyPayloadHash(approvedPayloadHash, PayloadHash(connectorID, action, frozenArgs)); err != nil {
+			return proto.TextResult(action+" payload changed after approval: nothing was executed", true), fmt.Errorf("%w: %w", ErrPrecheckFailed, err)
+		}
+	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(args, &fields) != nil || fields == nil {
+	if json.Unmarshal(frozenArgs, &fields) != nil || fields == nil {
 		return proto.TextResult("the arguments are not an object", true), fmt.Errorf("%w: arguments are not an object", ErrPrecheckFailed)
 	}
 	for k := range fields {
@@ -411,5 +429,9 @@ func (r *Registry) ApplyDelegatedAlwaysAllow(ctx context.Context, connectorID, a
 	if err != nil {
 		return proto.TextResult(err.Error(), true), fmt.Errorf("%w: %v", ErrPrecheckFailed, err)
 	}
-	return r.ApplyApproved(ctx, connectorID, action, merged, LetThrough{Kind: ThroughCard, Summary: card(summary)})
+	through := LetThrough{Kind: ThroughCard, Summary: card(summary)}
+	if verifyHash {
+		return r.ApplyApprovedVerified(ctx, connectorID, action, merged, PayloadHash(connectorID, action, merged), through)
+	}
+	return r.ApplyApproved(ctx, connectorID, action, merged, through)
 }

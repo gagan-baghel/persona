@@ -27,7 +27,7 @@ func TestPersonaNodeDoesNotLinkTheHubOrTheManager(t *testing.T) {
 	}
 	// The hub's and the manager's own packages, and their sources and channels (they run in the manager).
 	forbidden := []string{"internal/hub", "internal/hubedge", "internal/assistant", "internal/manager", "internal/devices",
-		"internal/extmgr", "internal/db", "internal/relay", "internal/modules/voice", "internal/modules/mail", "internal/lark",
+		"internal/extmgr", "internal/db", "internal/relay", "internal/modules/voice", "extensions/mail", "internal/lark",
 		"internal/modules/lark", "internal/botport", "internal/apns", "internal/bus", "internal/workspaceboard",
 		"internal/usagesource", "internal/admin"}
 	// One go list -deps per platform, the five at once (in turn they took 11 s on the test machine's full run).

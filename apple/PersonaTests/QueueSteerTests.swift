@@ -339,4 +339,401 @@ struct QueueSteerTests {
         store.updateQueuePhotoMarks(queued: ["relay"], own: 0)
         #expect(store.queuePhotoMarks.isEmpty, "relayed rows never borrow a local pending message's photos")
     }
+
+    @Test func deliverQueuedRelaysGatingMatchesContract() throws {
+        let quiet = "来自「日报」（不唤醒）：备忘"
+        let deferred = "来自「日报」（稍后唤醒）：下午再看"
+        let ordinary = "来自「日报」：会自动送达"
+        let key = SessionKey(machineID: "m", sessionID: "s")
+        let ref = MachineRef(group: "", id: "m")
+
+        func makeModel(extra: String, online: Bool = true, compactionInFlight: Bool = false) throws -> AppModel {
+            let model = AppModel(stateFolder: Self.scratch())
+            model.linksUpForTests = online
+            model.applySessions([ref: [try session(extra)]])
+            if compactionInFlight { model.compactionRequests[key] = Date() }
+            return model
+        }
+
+        // Eligible: assistant, editable, online, non-compacting, quiet or deferred relay in tail.
+        #expect(try makeModel(extra: #","assistant":true,"queued":["\#(quiet)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try makeModel(extra: #","assistant":true,"queued":["\#(deferred)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try makeModel(extra: #","assistant":true,"queued":["我的一","\#(quiet)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+
+        // Ineligible: ordinary relay only, or quiet lookalike in owner's own queue.
+        #expect(try !makeModel(extra: #","assistant":true,"queued":["\#(ordinary)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"queued":["\#(quiet)","\#(ordinary)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"queued":["\#(quiet)"],"queued_relayed":0"#).canDeliverQueuedRelays(key))
+
+        // Ineligible: non-assistant, non-editable, archived, deleted, guest, aside, compacting, offline.
+        #expect(try !makeModel(extra: #","assistant":false,"queued":["\#(quiet)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"queued":["\#(quiet)"],"queued_relayed":1"# + Self.caps(send: false)).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"archived":true,"queued":["\#(quiet)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"deleted":true,"queued":["\#(quiet)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"guest":true,"queued":["\#(quiet)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"origin":"aside","queued":["\#(quiet)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"compaction":{"state":"running"},"queued":["\#(quiet)"],"queued_relayed":1"#).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"queued":["\#(quiet)"],"queued_relayed":1"#, compactionInFlight: true).canDeliverQueuedRelays(key))
+        #expect(try !makeModel(extra: #","assistant":true,"queued":["\#(quiet)"],"queued_relayed":1"#, online: false).canDeliverQueuedRelays(key))
+    }
+
+    @Test func deliverQueuedRelaysDistinguishesAdmissionEmptyAndFailureWithoutManufacturingMessages() async throws {
+        let quiet = "来自「日报」（不唤醒）：备忘"
+        let key = SessionKey(machineID: "m", sessionID: "target/1")
+        let ref = MachineRef(group: "", id: "m")
+        let route = "/api/v1/assistant/conversations/target%2F1/relays/deliver"
+        let json = #"{"machine_id":"m","session_id":"target/1","title":"t","cwd":"/tmp/p","status":"idle","state":"idle","assistant":true,"queued":["\#(quiet)"],"queued_relayed":1}"#
+        let row = try JSON.decoder.decode(Session.self, from: Data(json.utf8))
+
+        // Admission (> 0): reports queue admission, leaves queued rows visible, manufactures no owner message.
+        let hub = FakeHub()
+        var replies: [Result<Data, Error>] = [
+            .success(Data(#"{"queued_count":2}"#.utf8)),
+            .success(Data(#"{"queued_count":0}"#.utf8)),
+            .failure(APIError(status: 500, message: "unavailable")),
+            .success(Data(#"{"queued_count":-1}"#.utf8)),
+        ]
+        hub.on("POST", route) { _ in try replies.removeFirst().get() }
+
+        let model = AppModel(stateFolder: Self.scratch())
+        model.apiForTests = hub.client
+        model.linksUpForTests = true
+        model.visibleSession = key
+        model.applySessions([ref: [row]])
+
+        await model.deliverQueuedRelays(key)
+        #expect(hub.sent("POST", route).count == 1)
+        #expect(hub.requests.allSatisfy { $0.path == route }, "must not send an owner message")
+        #expect(model.chat(key).pending.isEmpty, "must not manufacture a local owner message")
+        #expect(model.session(key)?.queued == [quiet], "queued rows stay visible until the hub projects the update")
+        #expect(model.toast?.style == .success)
+        #expect(model.toast?.message == String(localized: "Queued \(2) messages for delivery. [Queue Strip]"))
+
+        // Empty (0): harmless info toast.
+        await model.deliverQueuedRelays(key)
+        #expect(model.toast?.style == .info)
+        #expect(model.toast?.message == String(localized: "No messages were waiting for delivery. [Queue Strip]"))
+
+        // Failure: error toast and queued rows stay visible.
+        await model.deliverQueuedRelays(key)
+        #expect(model.toast?.style == .error)
+        #expect(model.toast?.message == String(localized: "Couldn't queue messages for delivery. Try again. [Queue Strip]"))
+        #expect(model.session(key)?.queued == [quiet])
+
+        // Malformed negative count: treated as failure.
+        model.toast = nil
+        await model.deliverQueuedRelays(key)
+        #expect(model.toast?.style == .error)
+        #expect(hub.sent("POST", route).count == 4)
+    }
+
+    @Test func deliverQueuedRelaysSingleFlightGuardPreventsDoubleSubmit() async throws {
+        let quiet = "来自「日报」（稍后唤醒）：备忘"
+        let key = SessionKey(machineID: "m", sessionID: "s")
+        let ref = MachineRef(group: "", id: "m")
+        let route = "/api/v1/assistant/conversations/s/relays/deliver"
+
+        let hub = FakeHub()
+        var release: CheckedContinuation<Data, Error>?
+        hub.onAsync("POST", route) { _ in
+            try await withCheckedThrowingContinuation { continuation in
+                release = continuation
+            }
+        }
+
+        let model = AppModel(stateFolder: Self.scratch())
+        model.apiForTests = hub.client
+        model.linksUpForTests = true
+        model.visibleSession = key
+        model.applySessions([ref: [try session(#","assistant":true,"queued":["\#(quiet)"],"queued_relayed":1"#)]])
+
+        let first = Task { await model.deliverQueuedRelays(key) }
+        for _ in 0..<50 where release == nil { await Task.yield() }
+        #expect(release != nil)
+        #expect(model.deliveringRelays.contains(key))
+
+        // Second tap while first is in flight is ignored.
+        await model.deliverQueuedRelays(key)
+        #expect(hub.sent("POST", route).count == 1)
+
+        release?.resume(returning: Data(#"{"queued_count":1}"#.utf8))
+        await first.value
+        #expect(!model.deliveringRelays.contains(key))
+        #expect(model.toast?.style == .success)
+    }
+
+    @Test(arguments: [true, false])
+    func deliverQueuedRelaysSuppressesLateFeedbackAfterConversationSwitch(succeeds: Bool) async throws {
+        let quiet = "来自「日报」（不唤醒）：备忘"
+        let keyA = SessionKey(machineID: "m", sessionID: "s")
+        let keyB = SessionKey(machineID: "m", sessionID: "other")
+        let ref = MachineRef(group: "", id: "m")
+        let route = "/api/v1/assistant/conversations/s/relays/deliver"
+
+        // Case 1: switch A -> B while request is in flight.
+        do {
+            let hub = FakeHub()
+            var release: CheckedContinuation<Data, Error>?
+            hub.onAsync("POST", route) { _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    release = continuation
+                }
+            }
+            let model = AppModel(stateFolder: Self.scratch())
+            model.apiForTests = hub.client
+            model.linksUpForTests = true
+            model.visibleSession = keyA
+            model.applySessions([ref: [try session(#","assistant":true,"queued":["\#(quiet)"],"queued_relayed":1"#)]])
+
+            let task = Task { await model.deliverQueuedRelays(keyA) }
+            for _ in 0..<50 where release == nil { await Task.yield() }
+            #expect(release != nil)
+
+            model.visibleSession = keyB
+            if succeeds {
+                release?.resume(returning: Data(#"{"queued_count":1}"#.utf8))
+            } else {
+                release?.resume(throwing: APIError(status: 500, message: "unavailable"))
+            }
+            await task.value
+            #expect(model.toast == nil, "late response from A must not show a toast in B")
+        }
+
+        // Case 2: switch A -> B -> A while request is still in flight.
+        do {
+            let hub = FakeHub()
+            var release: CheckedContinuation<Data, Error>?
+            hub.onAsync("POST", route) { _ in
+                try await withCheckedThrowingContinuation { continuation in
+                    release = continuation
+                }
+            }
+            let model = AppModel(stateFolder: Self.scratch())
+            model.apiForTests = hub.client
+            model.linksUpForTests = true
+            model.visibleSession = keyA
+            model.applySessions([ref: [try session(#","assistant":true,"queued":["\#(quiet)"],"queued_relayed":1"#)]])
+
+            let task = Task { await model.deliverQueuedRelays(keyA) }
+            for _ in 0..<50 where release == nil { await Task.yield() }
+            #expect(release != nil)
+
+            model.visibleSession = keyB
+            model.visibleSession = keyA
+            if succeeds {
+                release?.resume(returning: Data(#"{"queued_count":1}"#.utf8))
+            } else {
+                release?.resume(throwing: APIError(status: 500, message: "unavailable"))
+            }
+            await task.value
+            #expect(model.toast == nil, "stale response from before an A->B->A switch must stay silent")
+        }
+    }
+
+    @Test func queuedUnconfirmedDecodesPreservesSummaryAndToleratesLegacyOrMalformedPayloads() throws {
+        // Older hub omits queued_unconfirmed: every own message remains sendable.
+        let legacy = try session(#","agent":"agy","source_kind":"runtime","queued":["one","two"]"# + Self.caps(sendNow: true, queueEdit: true))
+        #expect(legacy.queuedUnconfirmed == nil)
+        #expect(legacy.unconfirmedQueuedIndexes.isEmpty)
+        #expect(legacy.sendableOwnQueuedCount == 2)
+        #expect(legacy.hasSendableQueued)
+        #expect(!legacy.allOwnQueuedUnconfirmed)
+        #expect(!legacy.hasUnconfirmedQueued)
+
+        // Empty array normalizes to nil.
+        let empty = try session(#","queued":["one"],"queued_unconfirmed":[]"#)
+        #expect(empty.queuedUnconfirmed == nil)
+        #expect(empty.hasSendableQueued)
+
+        // Mixed queue decodes zero-based positions and survives encode/decode round-trip.
+        let mixed = try session(#","agent":"agy","source_kind":"runtime","queued":["Earlier","Next","Later"],"queued_unconfirmed":[0,2]"# + Self.caps(sendNow: true, queueEdit: true))
+        #expect(mixed.queuedUnconfirmed == [0, 2])
+        #expect(mixed.unconfirmedQueuedIndexes == [0, 2])
+        #expect(mixed.unconfirmedQueuedPositions == [0, 2])
+        #expect(mixed.sendableOwnQueuedCount == 1)
+        #expect(mixed.hasSendableQueued)
+        #expect(!mixed.allOwnQueuedUnconfirmed)
+        #expect(mixed.hasUnconfirmedQueued)
+        let roundTripped = try JSON.decoder.decode(Session.self, from: JSON.encoder.encode(mixed))
+        #expect(roundTripped.queuedUnconfirmed == [0, 2])
+
+        // Out-of-range, negative, duplicate and relayed-tail indexes are safely ignored.
+        let clamped = try session(#","queued":["one","two","relay"],"queued_relayed":1,"queued_unconfirmed":[-1,0,0,2,99]"#)
+        #expect(clamped.ownQueuedCount == 2)
+        #expect(clamped.unconfirmedQueuedIndexes == [0])
+        #expect(clamped.sendableOwnQueuedCount == 1)
+
+        // Malformed queued_unconfirmed never drops the Session row.
+        let malformed = try session(#","queued":["one"],"queued_unconfirmed":"bad""#)
+        #expect(malformed.queued == ["one"])
+        #expect(malformed.queuedUnconfirmed == nil)
+        #expect(malformed.hasSendableQueued)
+
+        // Summary patch preserves queued_unconfirmed; a complete row omitting it clears it.
+        let summary = try session(#","waiting":true"#).preservingDetails(from: mixed)
+        #expect(summary.queued == ["Earlier", "Next", "Later"])
+        #expect(summary.queuedUnconfirmed == [0, 2])
+        let completeCleared = try session(#","queued":["Next"]"#).preservingDetails(from: mixed)
+        #expect(completeCleared.queuedUnconfirmed == nil)
+    }
+
+    @Test func queueUnconfirmedStateCoversAllUnconfirmedMixedAndLegacyHeaders() {
+        let allUnconfirmed = QueueUnconfirmedState(own: 2, positions: [0, 1])
+        #expect(allUnconfirmed.hasUnconfirmed)
+        #expect(allUnconfirmed.allOwnUnconfirmed)
+        #expect(!allUnconfirmed.hasSendableOwn)
+        #expect(allUnconfirmed.sendableOwnCount == 0)
+        #expect(!allUnconfirmed.showsSendNow(sendsNow: true))
+        #expect(allUnconfirmed.showsAllUnconfirmedHeader(sendingCount: 0, relayedCount: 0))
+        #expect(!allUnconfirmed.showsAllUnconfirmedHeader(sendingCount: 1, relayedCount: 0))
+        #expect(!allUnconfirmed.showsAllUnconfirmedHeader(sendingCount: 0, relayedCount: 1))
+        #expect(allUnconfirmed.firstOwnIsUnconfirmed)
+
+        let mixed = QueueUnconfirmedState(own: 3, positions: [0, 2])
+        #expect(mixed.hasUnconfirmed)
+        #expect(!mixed.allOwnUnconfirmed)
+        #expect(mixed.hasSendableOwn)
+        #expect(mixed.sendableOwnCount == 1)
+        #expect(mixed.showsSendNow(sendsNow: true))
+        #expect(!mixed.showsSendNow(sendsNow: false))
+        #expect(!mixed.showsAllUnconfirmedHeader(sendingCount: 0, relayedCount: 0))
+        #expect(mixed.firstOwnIsUnconfirmed)
+        #expect(mixed.isUnconfirmed(0))
+        #expect(!mixed.isUnconfirmed(1))
+        #expect(mixed.isUnconfirmed(2))
+
+        let legacy = QueueUnconfirmedState(own: 2, positions: [])
+        #expect(!legacy.hasUnconfirmed)
+        #expect(!legacy.allOwnUnconfirmed)
+        #expect(legacy.hasSendableOwn)
+        #expect(legacy.showsSendNow(sendsNow: true))
+        #expect(!legacy.showsAllUnconfirmedHeader(sendingCount: 0, relayedCount: 0))
+        #expect(!legacy.firstOwnIsUnconfirmed)
+    }
+
+    @Test func sendQueuedNowSkipsAllUnconfirmedAndAllowsMixedQueues() async throws {
+        let hub = FakeHub()
+        hub.on("POST", "/api/v1/sessions/m/s/queue/send-now", json: #"{"sent":true}"#)
+        let model = AppModel(stateFolder: Self.scratch())
+        model.apiForTests = hub.client
+        let ref = MachineRef(group: "", id: "m")
+        let key = SessionKey(machineID: "m", sessionID: "s")
+
+        // All-unconfirmed queue: Send Now must not call the hub (avoids "Result unconfirmed" error).
+        let allUnconfirmed = try session(
+            #","agent":"agy","source_kind":"runtime","queued":["Earlier","Also uncertain"],"queued_unconfirmed":[0,1]"#
+                + Self.caps(sendNow: true, queueEdit: true)
+        )
+        model.applySessions([ref: [allUnconfirmed]])
+        await model.sendQueuedNow(key)
+        #expect(hub.sent("POST", "/api/v1/sessions/m/s/queue/send-now").isEmpty,
+                "must not send when every own queued entry is delivery-unconfirmed")
+
+        // Mixed queue: Send Now dispatches to the runtime, which skips unconfirmed positions and sends the eligible entry.
+        let mixed = try session(
+            #","agent":"agy","source_kind":"runtime","queued":["Earlier","Next","Later"],"queued_unconfirmed":[0,2]"#
+                + Self.caps(sendNow: true, queueEdit: true)
+        )
+        model.applySessions([ref: [mixed]])
+        await model.sendQueuedNow(key)
+        #expect(hub.sent("POST", "/api/v1/sessions/m/s/queue/send-now").count == 1)
+        #expect(model.toast?.style == .success)
+    }
+
+    @Test func editAndDeleteUnconfirmedQueueIncludeReviewSnapshotAndRestoreDraft() async throws {
+        let photo = try photoPayload()
+        let key = SessionKey(machineID: "m", sessionID: "s")
+        let ref = MachineRef(group: "", id: "m")
+
+        // 1. Delete an unconfirmed photo-only entry among identical empty-caption rows binds both expected_queue and expected_unconfirmed.
+        do {
+            let hub = FakeHub()
+            hub.on("POST", "/api/v1/sessions/m/s/queue", json: #"{"queue":["",""]}"#)
+            let model = AppModel(stateFolder: Self.scratch())
+            model.apiForTests = hub.client
+            let runtime = try session(
+                #","agent":"agy","source_kind":"runtime","queued":["",""],"queued_unconfirmed":[0]"#
+                    + Self.caps(sendNow: true, queueEdit: true)
+            )
+            model.applySessions([ref: [runtime]])
+
+            await model.editQueued(key, index: 0, delete: true)
+            let req = try #require(hub.sent("POST", "/api/v1/sessions/m/s/queue").first)
+            let body = try #require(req.body)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["keep"] as? [Int] == [1])
+            #expect(json["expected_queue"] as? [String] == ["", ""])
+            #expect(json["expected_unconfirmed"] as? [Int] == [0])
+            #expect(model.toast?.style == .success)
+        }
+
+        // 2. Edit (take back) an unconfirmed entry sends the snapshot and restores both text and image into the composer.
+        do {
+            let response: [String: Any] = [
+                "queue": ["Earlier", "Next"],
+                "images": [[["mime": photo.mime, "data": photo.data]], NSNull()],
+            ]
+            let hub = FakeHub()
+            hub.on("POST", "/api/v1/sessions/m/s/queue",
+                   json: String(decoding: try JSONSerialization.data(withJSONObject: response), as: UTF8.self))
+            let model = AppModel(stateFolder: Self.scratch())
+            model.apiForTests = hub.client
+            let runtime = try session(
+                #","agent":"agy","source_kind":"runtime","queued":["Earlier","Next"],"queued_unconfirmed":[0]"#
+                    + Self.caps(sendNow: true, queueEdit: true)
+            )
+            model.applySessions([ref: [runtime]])
+
+            await model.editQueued(key, index: 0, delete: false)
+            let req = try #require(hub.sent("POST", "/api/v1/sessions/m/s/queue").first)
+            let body = try #require(req.body)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["keep"] as? [Int] == [1])
+            #expect(json["expected_queue"] as? [String] == ["Earlier", "Next"])
+            #expect(json["expected_unconfirmed"] as? [Int] == [0])
+            #expect(model.drafts[key] == "Earlier")
+            #expect(model.composerAttachments(key).images.count == 1)
+            #expect(model.toast?.style == .success)
+        }
+
+        // 3. Move on a queue with unconfirmed items also forwards expected_queue and expected_unconfirmed.
+        do {
+            let hub = FakeHub()
+            hub.on("POST", "/api/v1/sessions/m/s/queue", json: #"{"queue":["Earlier","Next"]}"#)
+            let model = AppModel(stateFolder: Self.scratch())
+            model.apiForTests = hub.client
+            let runtime = try session(
+                #","agent":"agy","source_kind":"runtime","queued":["Earlier","Next"],"queued_unconfirmed":[0]"#
+                    + Self.caps(sendNow: true, queueEdit: true)
+            )
+            model.applySessions([ref: [runtime]])
+
+            await model.moveQueued(key, index: 0, by: 1)
+            let req = try #require(hub.sent("POST", "/api/v1/sessions/m/s/queue").first)
+            let body = try #require(req.body)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["keep"] as? [Int] == [1, 0])
+            #expect(json["expected_queue"] as? [String] == ["Earlier", "Next"])
+            #expect(json["expected_unconfirmed"] as? [Int] == [0])
+        }
+
+        // 4. Stale review snapshot rejected by the runtime leaves the composer draft untouched and surfaces an error.
+        do {
+            let hub = FakeHub()
+            hub.on("POST", "/api/v1/sessions/m/s/queue") { _ in
+                throw APIError(status: 409, message: "The queue changed meanwhile: look again", fields: ["code": "queue_changed"])
+            }
+            let model = AppModel(stateFolder: Self.scratch())
+            model.apiForTests = hub.client
+            let runtime = try session(
+                #","agent":"agy","source_kind":"runtime","queued":["Earlier","Next"],"queued_unconfirmed":[0]"#
+                    + Self.caps(sendNow: true, queueEdit: true)
+            )
+            model.applySessions([ref: [runtime]])
+
+            await model.editQueued(key, index: 0, delete: false)
+            #expect((model.drafts[key] ?? "").isEmpty, "rejected stale edit must not mutate the composer draft")
+            #expect(model.toast?.style == .error)
+        }
+    }
 }

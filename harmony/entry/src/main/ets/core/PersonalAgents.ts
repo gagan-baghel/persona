@@ -65,12 +65,75 @@ export interface PersonalAgentMessageBlock {
   readonly summary: string;
 }
 
+/**
+ * An attachment block (#31778, the web's `blockView` and Apple's `PersonalAgentAttachment`): `url` only when it is a
+ * safe https:// address, `name` only the file's base name (a source may send a whole path on its computer).
+ */
+export interface PersonalAgentAttachment {
+  readonly name: string;
+  readonly image: boolean;
+  readonly url: string;
+}
+
 export interface PersonalAgentMessage {
   readonly externalId: string;
   readonly role: string;
   readonly model: string;
   readonly plainText: string;
   readonly createTimeMs: number;
+  readonly attachments: PersonalAgentAttachment[];
+}
+
+// An absolute https:// address whose authority is a host (and port) only: no user or password, no spaces or control
+// characters anywhere. javascript:, data:, file:, http: and relative addresses never match.
+const SAFE_ATTACHMENT_URL = /^https:\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?([/?#][^\s]*)?$/;
+
+/** `raw` trimmed when it is a safe https:// address, else ''. */
+export function safePersonalAgentAttachmentUrl(raw: string): string {
+  const value = (raw || '').trim();
+  if (!value || /[\u0000-\u001f\u007f]/.test(value)) return '';
+  if (value.slice(0, 8).toLowerCase() !== 'https://') return '';
+  const candidate = 'https://' + value.slice(8);
+  return SAFE_ATTACHMENT_URL.test(candidate) ? candidate : '';
+}
+
+/** Whether an attachment's kind names an image: "image" or a MIME type under image/. */
+export function isPersonalAgentImageKind(kind: string): boolean {
+  const k = (kind || '').trim().toLowerCase();
+  return k === 'image' || k.startsWith('image/');
+}
+
+function lastPathPart(value: string): string {
+  const parts = value.split(/[\\/]/).filter((part: string) => part.length > 0);
+  return parts.length > 0 ? parts[parts.length - 1] : '';
+}
+
+function cleanName(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200);
+}
+
+/** The base name an attachment shows: its own name's last part, else its safe address's, else ''. */
+export function personalAgentAttachmentName(name: string, url: string): string {
+  const own = cleanName(lastPathPart(name || ''));
+  if (own || !url) return own;
+  const path = url.replace(/^https:\/\/[^/?#]*/i, '').split(/[?#]/)[0];
+  let decoded = path;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch (_) {
+    decoded = path;
+  }
+  return cleanName(lastPathPart(decoded));
+}
+
+/** The provider's product mark (`agentBrand`), only where the provider is that product's own agent; '' otherwise. */
+export function personalAgentProviderMark(provider: string): string {
+  switch (provider) {
+    case 'claude_duet': return 'claude';
+    case 'gemini_tasks':
+    case 'gemini_app': return 'gemini';
+    default: return '';
+  }
 }
 
 function asObj(raw: Object | null | undefined): Record<string, Object> | null {
@@ -208,9 +271,16 @@ export function parsePersonalAgentMessages(raw: Object | null | undefined): Pers
     if (!obj) continue;
     const blocks = Array.isArray(obj['blocks']) ? (obj['blocks'] as Object[]) : [];
     const lines: string[] = [];
+    const attachments: PersonalAgentAttachment[] = [];
     for (const block of blocks) {
       const bo = asObj(block);
       if (!bo) continue;
+      if (textVal(bo, 'type') === 'attachment') {
+        // Drawn on its own, never as text: its name may be a whole path on the source's computer.
+        const url = safePersonalAgentAttachmentUrl(textVal(bo, 'url'));
+        attachments.push({ name: personalAgentAttachmentName(textVal(bo, 'name'), url), image: isPersonalAgentImageKind(textVal(bo, 'kind')), url });
+        continue;
+      }
       const text = textVal(bo, 'text') || textVal(bo, 'summary') || textVal(bo, 'name');
       if (text) lines.push(text);
     }
@@ -219,7 +289,8 @@ export function parsePersonalAgentMessages(raw: Object | null | undefined): Pers
       role: textVal(obj, 'role'),
       model: textVal(obj, 'model'),
       plainText: lines.join('\n'),
-      createTimeMs: numVal(obj, 'createTimeMs', 'create_time_ms')
+      createTimeMs: numVal(obj, 'createTimeMs', 'create_time_ms'),
+      attachments
     });
   }
   return out;
@@ -327,7 +398,11 @@ export function personalAgentProviderLabel(provider: string, fallbackOther: stri
     case 'muse': return 'Muse';
     case 'cue': return 'Cue';
     case 'dots': return 'Dots';
+    case 'muse2api': return 'Muse';
     case 'claude_duet': return 'Claude Duet';
+    case 'gemini_tasks': return 'Gemini';
+    case 'gemini_app': return 'Gemini for Mac';
+    case 'groq': return 'Groq';
     default: return provider || fallbackOther;
   }
 }

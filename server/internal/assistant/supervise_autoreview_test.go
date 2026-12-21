@@ -58,9 +58,7 @@ func TestAutoReviewSkipsUnattributedCheckout(t *testing.T) {
 		task.WorkspaceResolved.Path = "/code/app"
 	})
 	s.releaseWorkspaceClaimsOnly(todo.ID)
-	if !s.preclaimWorkspace(t.Context(), "box", "/code/app", todo.ID) {
-		t.Fatal("could not claim the main checkout for the fixture")
-	}
+	failSupervisionIf(t, !s.preclaimWorkspace(t.Context(), "box", "/code/app", todo.ID), "could not claim the main checkout for the fixture")
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", WorkspaceCwd: "/code/app",
 		RepoRoot: "/projects/app", Worktree: "/code/app", Status: proto.StatusIdle})
 	s.superviseJudged(t.Context(), todo, time.Now(), taskDoneCheck{Verdict: verdictDone, Reason: "Work reported complete"}, nil)
@@ -107,9 +105,7 @@ func TestAutoReviewAdmission(t *testing.T) {
 		{"loop in a second worker", "活跃的 /loop", func(t *testing.T, s *Service, todo Todo, _ *proto.Session) []proto.Session {
 			peer := reviewPeer("/wt/app/other-login")
 			peer.Loop = &proto.LoopInfo{Kind: "cron"}
-			if err := s.linkTodoAgent(t.Context(), todo.ID, "box", peer.SessionID, "Monitor tests", peer.Cwd, "claude"); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, s.linkTodoAgent(t.Context(), todo.ID, "box", peer.SessionID, "Monitor tests", peer.Cwd, "claude"))
 			return []proto.Session{peer}
 		}},
 		{"parked after judge snapshot", "已停泊", func(t *testing.T, s *Service, todo Todo, _ *proto.Session) []proto.Session {
@@ -186,9 +182,7 @@ func bindExistingReviewTree(t *testing.T, s *Service, todo Todo, claim bool) {
 		p.WorkspaceResolved = &TaskWorkspaceResolved{Machine: "box", Path: reviewWork}
 	})
 	s.releaseWorkspaceClaimsOnly(todo.ID)
-	if claim && !s.preclaimWorkspace(t.Context(), "box", reviewWork, todo.ID) {
-		t.Fatal("could not claim the existing worktree")
-	}
+	failSupervisionIf(t, claim && !s.preclaimWorkspace(t.Context(), "box", reviewWork, todo.ID), "could not claim the existing worktree")
 }
 
 func parkReviewTask(t *testing.T, s *Service, todo Todo, evidence *ParkEvidence) {
@@ -199,9 +193,7 @@ func parkReviewTask(t *testing.T, s *Service, todo Todo, evidence *ParkEvidence)
 		v.Reviews = append(v.Reviews, TaskReview{At: now, Verdict: reviewParked, Until: now.Add(time.Hour), Evidence: evidence})
 		return true
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 }
 
 func reviewPeer(path string) proto.Session {
@@ -213,12 +205,8 @@ func reviewPeer(path string) proto.Session {
 func addReviewPeerTask(t *testing.T, s *Service, cwd string) {
 	t.Helper()
 	peer, err := s.createTodo(t.Context(), "Peer task", "Another task runs here", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.linkTodoAgent(t.Context(), peer.ID, "box", "peer", "Peer task", cwd, "claude"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionOK(t, s.linkTodoAgent(t.Context(), peer.ID, "box", "peer", "Peer task", cwd, "claude"))
 }
 
 func TestAutoReviewPreservesCommandWatch(t *testing.T) {
@@ -266,9 +254,7 @@ func TestAutoReviewRechecksBeforeRework(t *testing.T) {
 				f.setSessions("box", worker, reviewPeer(reviewWork))
 			case "worker changed":
 				worker.SessionID = "replacement"
-				if err := s.linkTodoAgent(t.Context(), todo.ID, "box", worker.SessionID, "Replacement", reviewWork, "claude"); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, s.linkTodoAgent(t.Context(), todo.ID, "box", worker.SessionID, "Replacement", reviewWork, "claude"))
 				f.setSessions("box", worker)
 			case "tree changed":
 				worker.Cwd, worker.WorkspaceCwd, worker.Worktree = "/wt/app/replacement", "/wt/app/replacement", "/wt/app/replacement"
@@ -320,9 +306,7 @@ func TestAutoReviewBlockingFindingsRework(t *testing.T) {
 		t.Fatalf("%d starts", len(starts))
 	}
 	r := starts[1]
-	if r["cwd"] != reviewCopy || r["launcher"] != "claude-review" || r["model"] != "review-model" || r["permission_mode"] != "plan" {
-		t.Fatalf("the reviewer's start: %v", r)
-	}
+	failSupervisionIf(t, r["cwd"] != reviewCopy || r["launcher"] != "claude-review" || r["model"] != "review-model" || r["permission_mode"] != "plan", "the reviewer's start: %v", r)
 	prompt, _ := r["prompt"].(string)
 	for _, want := range []string{"任务：修登录崩溃", "iPad 横屏时登录页崩溃，修好并补测试", "- PR 合并到 master", "- 浅色 / 深色截图贴进 PR",
 		"+if landscape { layout() }", "login/view.swift", `<review-findings count="N" blocking="M"/>`} {
@@ -345,12 +329,8 @@ func TestAutoReviewBlockingFindingsRework(t *testing.T) {
 			link = ag
 		}
 	}
-	if link.Source != sourceReview || link.Via != a.ID || link.ReleasedAt == nil {
-		t.Fatalf("the reviewer's link: %+v", link)
-	}
-	if !slices.ContainsFunc(s.todoReport(ctx).Quiet, func(q SessionRef) bool { return q.SessionID == a.SessionID }) {
-		t.Fatal("the reviewer is not quiet")
-	}
+	failSupervisionIf(t, link.Source != sourceReview || link.Via != a.ID || link.ReleasedAt == nil, "the reviewer's link: %+v", link)
+	failSupervisionIf(t, !slices.ContainsFunc(s.todoReport(ctx).Quiet, func(q SessionRef) bool { return q.SessionID == a.SessionID }), "the reviewer is not quiet")
 
 	n.answer(f, a.SessionID, "1. P0 login/view.swift:11 横屏仍会走旧路径 → 改成 layout()\n2. P2 命名\n<review-findings count=\"2\" blocking=\"1\"/>")
 	s.autoReviewTurnEnded(ctx, "box", a.SessionID)
@@ -379,19 +359,10 @@ func TestAutoReviewBlockingFindingsRework(t *testing.T) {
 
 // A reviewer linked to a todo is left out of the session list the apps get, while the node lists it.
 func TestReviewerHiddenFromTheSessionList(t *testing.T) {
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
-	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s, _, d := boxInventory()
 	ctx := context.Background()
 	todo, err := s.createTodo(ctx, "修登录崩溃", "iPad 横屏时登录页崩溃", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	d.setSessions("box", []proto.Session{{SessionID: "worker", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone},
 		{SessionID: "reviewer", Cwd: reviewCopy, Agent: "claude", Status: proto.StatusWorking}})
 	ids := func(list []proto.Session) []string {
@@ -404,9 +375,7 @@ func TestReviewerHiddenFromTheSessionList(t *testing.T) {
 	if got := ids(s.publishList("box")); !slices.Equal(got, []string{"worker", "reviewer"}) {
 		t.Fatalf("before the link: %v", got)
 	}
-	if err := s.linkReviewer(ctx, todo.ID, "box", "reviewer", reviewCopy, "claude", "rv_1"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.linkReviewer(ctx, todo.ID, "box", "reviewer", reviewCopy, "claude", "rv_1"))
 	if got := ids(s.publishList("box")); !slices.Equal(got, []string{"worker"}) {
 		t.Fatalf("the apps' list: %v", got)
 	}
@@ -478,14 +447,12 @@ func TestAutoReviewTickEndsAndTimesOut(t *testing.T) {
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle},
 		proto.Session{SessionID: a.SessionID, MachineID: "box", Cwd: reviewCopy, Agent: "claude", Status: proto.StatusWorking})
 	s.autoReviewTick(ctx, time.Now())
-	if autoReviewOf(s, todo.ID).State != autoRunning {
-		t.Fatal("ended while the reviewer works")
-	}
+	failSupervisionIf(t, autoReviewOf(s, todo.ID).State != autoRunning, "ended while the reviewer works")
 	n.answer(f, a.SessionID, "没有问题。\n<review-findings count=\"0\" blocking=\"0\"/>")
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle},
 		proto.Session{SessionID: a.SessionID, MachineID: "box", Cwd: reviewCopy, Agent: "claude", Status: proto.StatusIdle})
 	s.autoReviewTick(ctx, time.Now())
-	if v := todoNow(s, todo.ID).Supervision; v.State != reviewPending || v.AutoReview.State != autoClean {
+	if v := todoNow(s, todo.ID).Supervision; todoNow(s, todo.ID).DoneAt != nil || v.State != reviewPending || v.AutoReview.State != autoClean {
 		t.Fatalf("after the tick: %q %+v", v.State, v.AutoReview)
 	}
 
@@ -550,9 +517,7 @@ func TestAutoReviewStartFailures(t *testing.T) {
 // reviewer and copy, and its tick ends it from the reviewer's answer.
 func TestAutoReviewSurvivesRestart(t *testing.T) {
 	database, err := db.Open(context.Background(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	t.Cleanup(database.Close)
 	s, f, todo, n := autoReviewTask(t, database)
 	reviewWorkerTurn(s, f, proto.StatusWorking, "")
@@ -566,9 +531,7 @@ func TestAutoReviewSurvivesRestart(t *testing.T) {
 	withReviewWorktreeStatus(f2)
 	f2.setSessions("box", reviewWorker(proto.StatusIdle),
 		proto.Session{SessionID: a.SessionID, MachineID: "box", Cwd: reviewCopy, Agent: "claude", Status: proto.StatusIdle})
-	if err := again.ensureTodosLoaded(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, again.ensureTodosLoaded(context.Background()))
 	got := autoReviewOf(again, todo.ID)
 	if got.ID != a.ID || got.State != autoRunning || got.SessionID != a.SessionID || got.Worktree != reviewCopy || !again.isReviewer("box", a.SessionID) {
 		t.Fatalf("after the restart: %+v", got)
@@ -620,9 +583,7 @@ func TestAutoReviewBlockedFastFailAndCleanup(t *testing.T) {
 				t.Fatalf("at +%s: failed early: %+v", offset, got)
 			}
 			closed, removed := n.cleaned(f)
-			if len(closed) != 0 || len(removed) != 0 {
-				t.Fatalf("at +%s: cleaned resources prematurely: closed=%v removed=%v", offset, closed, removed)
-			}
+			failSupervisionIf(t, len(closed) != 0 || len(removed) != 0, "at +%s: cleaned resources prematurely: closed=%v removed=%v", offset, closed, removed)
 		}
 		if !blockedTrackerHas(s, a.ID) {
 			t.Fatalf("expected run %s to be tracked while blocked", a.ID)
@@ -670,12 +631,8 @@ func TestAutoReviewBlockedFastFailAndCleanup(t *testing.T) {
 		}
 		s.fleet.interactions["ix_rev_perm"] = &pending{
 			ix: proto.Interaction{
-				ID:        "ix_rev_perm",
-				MachineID: "box",
-				SessionID: a.SessionID,
-				Kind:      proto.IxPermission,
-				ToolName:  "Bash",
-				CreatedAt: a.StartedAt,
+				ID: "ix_rev_perm", MachineID: "box", SessionID: a.SessionID, Kind: proto.IxPermission,
+				ToolName: "Bash", CreatedAt: a.StartedAt,
 			},
 			done: cardDone,
 		}
@@ -708,14 +665,10 @@ func TestAutoReviewBlockedFastFailAndCleanup(t *testing.T) {
 		s.fleet.mu.Lock()
 		_, stillPending := s.fleet.interactions["ix_rev_perm"]
 		s.fleet.mu.Unlock()
-		if stillPending {
-			t.Fatal("pending permission card for closed hidden reviewer was not cancelled")
-		}
+		failSupervisionIf(t, stillPending, "pending permission card for closed hidden reviewer was not cancelled")
 		select {
 		case res := <-cardDone:
-			if (res.Allow != nil && *res.Allow) || (res.Approve != nil && *res.Approve) {
-				t.Fatalf("hidden reviewer permission card must never be auto-approved: %+v", res)
-			}
+			failSupervisionIf(t, (res.Allow != nil && *res.Allow) || (res.Approve != nil && *res.Approve), "hidden reviewer permission card must never be auto-approved: %+v", res)
 		default:
 		}
 		if blockedTrackerCount(s) != 0 {
@@ -752,9 +705,7 @@ func TestAutoReviewTransientBlockResetsAndCompletes(t *testing.T) {
 	// Resumes working -> continuous blocked timer must reset.
 	setReviewer(proto.StatusWorking)
 	s.autoReviewTick(ctx, t0.Add(65*time.Second))
-	if blockedTrackerHas(s, a.ID) {
-		t.Fatal("blocked timer was not reset when reviewer resumed working")
-	}
+	failSupervisionIf(t, blockedTrackerHas(s, a.ID), "blocked timer was not reset when reviewer resumed working")
 
 	// Second transient block: 45s (cumulative 105s > 75s, but continuous streak is only 45s < 75s).
 	setReviewer(proto.StatusBlocked)
@@ -797,9 +748,7 @@ func TestAutoReviewAutoDegradedDistinguishesWorkingVsStalled(t *testing.T) {
 			if got := autoReviewOf(s, todo.ID); got.State != autoRunning {
 				t.Fatalf("active working AutoDegraded reviewer killed at +%s: %+v", offset, got)
 			}
-			if blockedTrackerCount(s) != 0 {
-				t.Fatalf("active working AutoDegraded reviewer should not arm blocked timer at +%s", offset)
-			}
+			failSupervisionIf(t, blockedTrackerCount(s) != 0, "active working AutoDegraded reviewer should not arm blocked timer at +%s", offset)
 		}
 
 		// Finishes with a blocking finding -> normal rework path, never false-failed.
@@ -1081,12 +1030,8 @@ func TestAutoReviewTurnEndedYieldsWhenReviewerBlocked(t *testing.T) {
 		}
 		s.fleet.interactions["ix_rev_turn_end"] = &pending{
 			ix: proto.Interaction{
-				ID:        "ix_rev_turn_end",
-				MachineID: "box",
-				SessionID: a.SessionID,
-				Kind:      proto.IxPermission,
-				ToolName:  "Bash",
-				CreatedAt: a.StartedAt,
+				ID: "ix_rev_turn_end", MachineID: "box", SessionID: a.SessionID, Kind: proto.IxPermission,
+				ToolName: "Bash", CreatedAt: a.StartedAt,
 			},
 		}
 		s.fleet.mu.Unlock()
@@ -1118,9 +1063,7 @@ func TestAutoReviewBlockedTrackerCleanupAndConcurrency(t *testing.T) {
 		)
 		t0 := a.StartedAt.Add(20 * time.Second)
 		s.autoReviewTick(ctx, t0)
-		if !blockedTrackerHas(s, a.ID) {
-			t.Fatal("expected blocked run to be tracked")
-		}
+		failSupervisionIf(t, !blockedTrackerHas(s, a.ID), "expected blocked run to be tracked")
 
 		// Backward clock step must reset since safely instead of triggering false fast-fail.
 		s.autoReviewTick(ctx, t0.Add(-5*time.Second))
@@ -1152,9 +1095,7 @@ func TestAutoReviewBlockedTrackerCleanupAndConcurrency(t *testing.T) {
 			proto.Session{SessionID: a2.SessionID, MachineID: "box", Cwd: reviewCopy, Agent: "claude", Status: proto.StatusBlocked},
 		)
 		s2.autoReviewTick(ctx, a2.StartedAt.Add(10*time.Second))
-		if !blockedTrackerHas(s2, a2.ID) {
-			t.Fatal("expected blocked run tracked before timeout")
-		}
+		failSupervisionIf(t, !blockedTrackerHas(s2, a2.ID), "expected blocked run tracked before timeout")
 		s2.autoReviewTick(ctx, a2.StartedAt.Add(31*time.Minute))
 		if autoReviewOf(s2, todo2.ID).Error != whyTimeout {
 			t.Fatalf("expected timeout error, got %+v", autoReviewOf(s2, todo2.ID))
@@ -1271,9 +1212,7 @@ func TestAutoReviewGovernancePR2(t *testing.T) {
 		s3, f3, todo3, _ := supervisedReview(t)
 		a3 := autoReviewOf(s3, todo3.ID)
 		fl3, _, ok3 := s3.codeReviewCoord().FlightOf(a3.ID)
-		if !ok3 {
-			t.Fatal("expected flight binding")
-		}
+		failSupervisionIf(t, !ok3, "expected flight binding")
 		f3.mu.Lock()
 		f3.nodes[DeviceSessionItems] = func(_ string, _ json.RawMessage) (any, error) {
 			s3.codeReviewCoord().Flights().Complete(fl3, assistantwire.CodeReviewResult{Reply: "OK\n<review-findings count=\"0\" blocking=\"0\"/>", Outcome: assistantwire.AutoReviewOutcomeClean})

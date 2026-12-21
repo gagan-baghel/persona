@@ -4,27 +4,12 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-// toolFrom runs tool name as conversation session.
-func toolFrom(t *testing.T, s *Service, session, name string, args any) (string, bool) {
-	t.Helper()
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := s.Tool(context.Background(), ToolCall{Name: name, Arguments: raw, MachineID: "server", SessionID: session})
-	if len(r.Content) == 0 {
-		t.Fatalf("%s: no answer", name)
-	}
-	return r.Content[0].Text, r.IsError
-}
 
 // The owner answered a task's decision in the chat, and the conversation already passed it on with agent_send:
 // task_decided told_agent ends the decision as the card would (out of Needs you and needs_user, no default at its
@@ -33,9 +18,7 @@ func toolFrom(t *testing.T, s *Service, session, name string, args any) (string,
 func TestTaskDecidedEndsADecisionTheOwnerAnsweredInChat(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	if _, err := reviewErr(s, todo.ID, rolloutDecision()); err != nil {
-		t.Fatal(err)
-	}
+	reviewTask(t, s, todo.ID, rolloutDecision())
 	sent := len(sentToAgent(f))
 	said := "直接全量吧，不用灰度了"
 	if got, isErr := toolFrom(t, s, "conv-other", "task_decided", map[string]any{"todo_id": todo.ID, "option": "直接全量", "said": said,
@@ -78,9 +61,7 @@ func TestTaskDecidedEndsADecisionTheOwnerAnsweredInChat(t *testing.T) {
 func TestTaskDecidedSendsTheOptionToTheAgent(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "两种走法")
-	if _, err := reviewErr(s, todo.ID, rolloutDecision()); err != nil {
-		t.Fatal(err)
-	}
+	reviewTask(t, s, todo.ID, rolloutDecision())
 	sent := len(sentToAgent(f))
 	if got, isErr := tool(t, s, "task_decided", map[string]any{"todo_id": todo.ID, "option": "直接全量", "said": "全量"}); isErr {
 		t.Fatalf("task_decided: %s", got)
@@ -120,7 +101,7 @@ func TestTaskDecidedVerifiedTerminationRetiresQueuedIdle(t *testing.T) {
 	if cur := todoNow(s, todo.ID); !cur.Cancelled() || cur.DoneAt == nil {
 		t.Fatalf("termination left task open: %+v", cur.Supervision)
 	}
-	if _, ok := s.digestEntryRecheck(t.Context(), g, "", true); ok {
+	if _, ok, _ := s.digestEntryRecheck(t.Context(), g, "", true); ok {
 		t.Fatal("queued idle survived termination")
 	}
 	if got := len(sentToAgent(f)); got != before {
@@ -256,5 +237,52 @@ func TestTaskDecidedUserCheckRecordsDecisionOnTodo(t *testing.T) {
 	}
 	if len(outcome) != 1 || !strings.HasPrefix(outcome[0].SourceMessage, "outcome:"+todo.ID+":") {
 		t.Fatalf("outcome decisions %+v (all %+v)", outcome, list)
+	}
+}
+
+// The owner's own words, none of the options, are option "" (#33302), with a verified quote of the owner's message that
+// holds them. On the store they are the owner's decision on the to-do, the conversation and the quoted message its
+// source, and they go where the card's words go: to the task's agent, to its supervisor when no agent can take them, or
+// nowhere again when told_agent says the agent has them.
+func TestTaskDecidedTakesTheOwnersOwnWords(t *testing.T) {
+	const words = "都先别动，等评审通过了再说"
+	for _, via := range []string{"agent", "no agent", "told"} {
+		t.Run(via, func(t *testing.T) {
+			database := todoTestDB(t)
+			s, f, todo, _, _ := conclusionServiceOn(t, database, false)
+			waitsForReview(t, s, f, todo.ID, "两种走法")
+			reviewTask(t, s, todo.ID, rolloutDecision())
+			if s.stopSuperviseTimers(); via == "no agent" {
+				f.setSessions("box")
+			}
+			msg := ownerItem("m-words", words)
+			msg.TS = time.Now().UTC()
+			f.setItems(msg)
+			asked, sent := askOf(s, todo.ID).AskedAt, len(sentToAgent(f))
+			for said, quote := range map[string]string{words: "", "直接全量": msg.ID} { // no quote; words the quote does not hold
+				if got, isErr := tool(t, s, "task_decided", map[string]any{"todo_id": todo.ID, "option": "", "said": said, "quote": quote}); !isErr ||
+					!strings.Contains(got, "quote") {
+					t.Fatalf("%q: %v %s", said, isErr, got)
+				}
+			}
+			if got, isErr := tool(t, s, "task_decided", map[string]any{"todo_id": todo.ID, "option": "", "said": words, "quote": msg.ID,
+				"told_agent": via == "told"}); isErr {
+				t.Fatalf("task_decided: %s", got)
+			}
+			list, err := database.ListTodoDecisions(context.Background(), todo.ID, true)
+			if err != nil || len(list) != 1 || list[0].Choice != words || list[0].Reason != words || list[0].Source != db.DecisionManual ||
+				list[0].SourceSession != "conv1" || list[0].SourceMessage != ownerChatDecisionPrefix+msg.ID {
+				t.Fatalf("decisions %+v, %v", list, err)
+			}
+			s.supervise.mu.Lock()
+			g := s.supervise.pending[todo.ID+"|"+sigIdle]
+			s.supervise.mu.Unlock()
+			got := sentToAgent(f)[sent:]
+			if a := askOf(s, todo.ID); a.AcceptedAt.IsZero() || listedAsk(t, s, todo.ID) != nil || via != "agent" && len(got) != 0 ||
+				via == "agent" && (len(got) != 1 || !strings.Contains(got[0], words)) || via == "no agent" &&
+				(g.Key != "undelivered|"+asked.UTC().Format(time.RFC3339Nano) || !strings.Contains(g.Detail, words)) {
+				t.Fatalf("ask %+v, to the agent %q, to the supervisor %+v", a, got, g)
+			}
+		})
 	}
 }

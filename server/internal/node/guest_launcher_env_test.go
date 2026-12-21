@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -126,7 +128,7 @@ cat >/dev/null
 		}
 
 		n.mu.Lock()
-		p := n.procs[roomID]
+		p := n.processes.Session(roomID)
 		n.mu.Unlock()
 		if p == nil || !p.guest || !p.hasStarted() {
 			t.Fatalf("room proc state unexpected: p=%v", p)
@@ -249,7 +251,7 @@ func TestGuestSocketGuardsAroundLauncherBootstrap(t *testing.T) {
 		pidStart: assistantPIDStart(selfProc),
 	}
 	n.mu.Lock()
-	n.procs[guestID] = p
+	n.processes.Register(guestID, "", p)
 	n.mu.Unlock()
 
 	dialRaw := func(payload string) map[string]any {
@@ -306,7 +308,7 @@ func TestGuestSocketGuardsAroundLauncherBootstrap(t *testing.T) {
 	}
 	p2.started()
 	n.mu.Lock()
-	n.procs[guestID] = p2
+	n.processes.Register(guestID, "", p2)
 	n.mu.Unlock()
 	postStartOut := dialRaw(fmt.Sprintf(`{"kind":"launcher.env","name":"gw","launch_key":%q}`, key))
 	if postStartOut["error"] != asideScriptRefusal || postStartOut["env"] != nil {
@@ -326,7 +328,7 @@ func TestGuestSocketGuardsAroundLauncherBootstrap(t *testing.T) {
 		pidStart: assistantPIDStart(selfProc),
 	}
 	n.mu.Lock()
-	n.procs[guestID] = p3
+	n.processes.Register(guestID, "", p3)
 	n.mu.Unlock()
 	for _, kind := range []string{
 		"launcher.pi",
@@ -337,6 +339,7 @@ func TestGuestSocketGuardsAroundLauncherBootstrap(t *testing.T) {
 		"direction.progress",
 		"conversation.quiet_send",
 		nodeclient.DirectionFileKind,
+		nodeclient.DirectionFilingKind,
 		assistantwire.MethodDecisionRaise,
 		assistantwire.MethodDecisionGet,
 		assistantwire.MethodDecisionWithdraw,
@@ -367,7 +370,7 @@ func TestGuestSocketGuardsAroundLauncherBootstrap(t *testing.T) {
 		pidStart: assistantPIDStart(selfProc),
 	}
 	n.mu.Lock()
-	n.procs[guestID] = pPlain
+	n.processes.Register(guestID, "", pPlain)
 	n.mu.Unlock()
 	plainOut := dialRaw(fmt.Sprintf(`{"kind":"launcher.env","name":"gw","launch_key":%q}`, key))
 	if plainOut["error"] != asideScriptRefusal || plainOut["env"] != nil {
@@ -387,7 +390,7 @@ func TestGuestSocketGuardsAroundLauncherBootstrap(t *testing.T) {
 		pidStart: assistantPIDStart(selfProc),
 	}
 	n.mu.Lock()
-	n.procs[guestID] = pRev
+	n.processes.Register(guestID, "", pRev)
 	n.mu.Unlock()
 	n.state.revokeGuest(guestID, guestMeeting)
 	revokedOut := dialRaw(fmt.Sprintf(`{"kind":"launcher.env","name":"gw","launch_key":%q}`, key))
@@ -447,7 +450,7 @@ func TestSideChatAllowsLaunchAndNetTunnelRefusesWrites(t *testing.T) {
 	})
 	selfProc := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 	rig.n.mu.Lock()
-	rig.n.procs[sideID] = &assistantProc{
+	rig.n.processes.Register(sideID, "", &assistantProc{
 		id:       sideID,
 		agent:    "claude",
 		launcher: "gw",
@@ -455,7 +458,7 @@ func TestSideChatAllowsLaunchAndNetTunnelRefusesWrites(t *testing.T) {
 		exited:   make(chan struct{}),
 		origin:   originAside,
 		pidStart: assistantPIDStart(selfProc),
-	}
+	})
 	rig.n.mu.Unlock()
 
 	dialRaw := func(payload string) map[string]any {
@@ -506,6 +509,7 @@ func TestSideChatAllowsLaunchAndNetTunnelRefusesWrites(t *testing.T) {
 		"direction.progress",
 		"conversation.quiet_send",
 		nodeclient.DirectionFileKind,
+		nodeclient.DirectionFilingKind,
 		assistantwire.MethodDecisionRaise,
 		assistantwire.MethodDecisionWithdraw,
 		nodeclient.KBPutDocKind,

@@ -577,7 +577,7 @@ func optionalField(f Field) Field {
 // allowance only to entry lists and plain object lists it cannot edit. Their saved values are still type-, identity-
 // and bounds-checked.
 func (s *Schema) CheckPreservingEntries(raw json.RawMessage) error {
-	if s.hasMeetingSwitch() {
+	if s.HasMeetingSwitch() {
 		var err error
 		raw, _, err = meetingDraft(raw)
 		if err != nil {
@@ -590,13 +590,30 @@ func (s *Schema) CheckPreservingEntries(raw json.RawMessage) error {
 // CheckPreservingLists checks a configuration strictly while allowing preserved secret entry lists and/or plain object
 // lists (which the caller did not opt in to edit) to carry missing required fields from a schema upgrade.
 func (s *Schema) CheckPreservingLists(raw json.RawMessage, preserveEntries, preserveObjects bool) error {
+	return s.CheckPreservingFields(raw, s.preservedLists(preserveEntries, preserveObjects))
+}
+
+func (s *Schema) preservedLists(entries, objects bool) map[string]bool {
+	names := map[string]bool{}
+	if s != nil {
+		for _, f := range s.Fields {
+			if entries && f.EntryList() || objects && f.ObjectList() {
+				names[f.Name] = true
+			}
+		}
+	}
+	return names
+}
+
+// CheckPreservingFields relaxes missing required values only on lists restored by the registry.
+func (s *Schema) CheckPreservingFields(raw json.RawMessage, preserved map[string]bool) error {
 	if s == nil {
 		return s.Check(raw)
 	}
 	copy := *s
 	copy.Fields = slices.Clone(s.Fields)
 	for i, field := range copy.Fields {
-		if !((preserveEntries && field.EntryList()) || (preserveObjects && field.ObjectList())) {
+		if !preserved[field.Name] || !(field.EntryList() || field.ObjectList()) {
 			continue
 		}
 		field.Required = false

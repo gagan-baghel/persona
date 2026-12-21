@@ -8,6 +8,13 @@ public struct IntegrationSettings: Equatable, Sendable {
     public let readOnly: Bool
     public let fields: [String: JSONValue]
 
+    public init(ref: IntegrationRef, revision: String?, readOnly: Bool, fields: [String: JSONValue]) {
+        self.ref = ref
+        self.revision = revision
+        self.readOnly = readOnly
+        self.fields = fields
+    }
+
     public var configuration: [String: JSONValue]? { fields["config"]?.object }
 }
 
@@ -43,10 +50,52 @@ public struct ChannelRoutingEdit: Equatable, Sendable {
     }
 }
 
-public enum ChannelThreadMode: String, Encodable, Sendable {
-    case channelDefault = "channel_default"
-    case perGroupAndTopic = "per_group_and_topic"
-    case perTopic = "per_topic"
+/// How an IM channel maps chats and topics to Persona conversations (`server/internal/channel/channel.go`).
+/// Values from newer hubs decode to `.unknown` and encode back unchanged.
+public enum ChannelThreadMode: Codable, Hashable, Sendable {
+    case channelDefault
+    case perGroupAndTopic
+    case perTopic
+    case perChatAndTopic
+    /// A value from a newer hub that this client does not know yet, preserved as received.
+    case unknown(String)
+
+    public static let all: [ChannelThreadMode] = [
+        .channelDefault,
+        .perGroupAndTopic,
+        .perTopic,
+        .perChatAndTopic,
+    ]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "channel_default": self = .channelDefault
+        case "per_group_and_topic": self = .perGroupAndTopic
+        case "per_topic": self = .perTopic
+        case "per_chat_and_topic": self = .perChatAndTopic
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .channelDefault: "channel_default"
+        case .perGroupAndTopic: "per_group_and_topic"
+        case .perTopic: "per_topic"
+        case .perChatAndTopic: "per_chat_and_topic"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 /// The destinations the server lets a client set. A saved bot-owned destination can still appear in the detail.

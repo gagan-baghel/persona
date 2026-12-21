@@ -103,6 +103,33 @@ describe("All Persona chats rows", () => {
     expect(mark("plain", "row-todo")).toBeNull();
     expect(mark("lead", "row-todo")).toBeNull();
   });
+
+  it("shows both direction and pinned marks simultaneously on a pinned direction in orthogonal mode (#32533)", async () => {
+    hub.fetched = [conv("main"), conv("dir-pinned"), conv("dir-unpinned"), conv("plain-pinned")];
+    hub.state = {
+      assistant: {
+        machine_id: "server",
+        main: "main",
+        conversations: hub.fetched,
+        leaders: ["dir-pinned", "dir-unpinned"],
+        pinned_conversations: [
+          { conversation_id: "dir-pinned", machine_id: "server" },
+          { conversation_id: "plain-pinned", machine_id: "server" },
+        ],
+        conversation_pins_supported: true,
+        conversation_pins_orthogonal: true,
+      },
+      sessions: { server: hub.fetched },
+    };
+    await mount();
+
+    expect(mark("dir-pinned", "row-direction")).not.toBeNull();
+    expect(mark("dir-pinned", "row-pinned")).not.toBeNull();
+    expect(mark("dir-unpinned", "row-direction")).not.toBeNull();
+    expect(mark("dir-unpinned", "row-pinned")).toBeNull();
+    expect(mark("plain-pinned", "row-direction")).toBeNull();
+    expect(mark("plain-pinned", "row-pinned")).not.toBeNull();
+  });
 });
 
 

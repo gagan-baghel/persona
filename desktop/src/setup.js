@@ -54,7 +54,8 @@ const usePairedHubLabel = usePairedHubButton.querySelector(".btn-label");
 const pluginToggle = document.querySelector("#claude-plugin");
 const pluginStatus = document.querySelector("#claude-plugin-status");
 const loginToggle = document.querySelector("#launch-at-login");
-const loginStatus = document.querySelector("#launch-at-login-status");
+const desktopOption = loginToggle.closest(".toggle-row");
+const loginStatus = desktopOption.querySelector('[role="status"]');
 
 const hubSection = document.querySelector("#hub-settings");
 const linkSection = document.querySelector("#link-settings");
@@ -586,7 +587,38 @@ loginToggle.addEventListener("change", async () => {
   }
 });
 
-void window.desktopSetup.getHub().then(async ({ address, connectionFailed, mode, platform, locale, strings }) => {
+function renderShortcuts(shortcuts) {
+  const card = document.querySelector("#desktop-shortcuts");
+  for (const { key, title, hint, enabled } of shortcuts) {
+    // Reuse the Desktop option row. Each registered preference owns its own label, ID and change handler.
+    const row = desktopOption.cloneNode(true);
+    const toggle = row.querySelector("input");
+    const error = row.querySelector('[role="status"]');
+    error.setAttribute("role", "alert");
+    const label = row.querySelector(".toggle-title");
+    label.dataset.i18n = title;
+    label.textContent = t(title);
+    row.querySelector(".toggle-hint").textContent = t(hint);
+    toggle.id = `shortcut-${key}`;
+    toggle.checked = enabled;
+    toggle.addEventListener("change", async () => {
+      const next = toggle.checked;
+      toggle.disabled = true;
+      error.textContent = "";
+      try {
+        await window.desktopSetup.setShortcut(key, next);
+      } catch {
+        toggle.checked = !next;
+        error.textContent = t("shortcut_save_failed");
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+    card.append(row);
+  }
+}
+
+void window.desktopSetup.getHub().then(async ({ address, connectionFailed, mode, platform, locale, strings, shortcuts }) => {
   field.value = address || "";
   words = strings || {};
   document.documentElement.lang = locale || "en";
@@ -602,6 +634,7 @@ void window.desktopSetup.getHub().then(async ({ address, connectionFailed, mode,
     element.setAttribute("aria-label", t(element.dataset.i18nAriaLabel));
   }
 
+  renderShortcuts(shortcuts);
   if (mode === "settings") {
     currentMode = "settings";
     currentTab = "hub";

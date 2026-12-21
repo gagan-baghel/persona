@@ -9,6 +9,7 @@
 package shellread
 
 import (
+	"bytes"
 	"encoding/json"
 	"path"
 	"strings"
@@ -41,23 +42,9 @@ func Command(line string) bool {
 // (never both): a command line, an argv run without a shell, or an argv `sh|bash|zsh -c|-lc <line>`. An input that
 // replaces the environment or the shell is never proven.
 func ToolInput(raw json.RawMessage) bool {
-	var in map[string]json.RawMessage
-	if json.Unmarshal(raw, &in) != nil {
+	command, ok := InputCommand(raw, true)
+	if !ok {
 		return false
-	}
-	if _, ok := in["env"]; ok {
-		return false
-	}
-	if _, ok := in["shell"]; ok {
-		return false
-	}
-	command, hasCommand := in["command"]
-	cmd, hasCmd := in["cmd"]
-	if hasCommand == hasCmd {
-		return false
-	}
-	if hasCmd {
-		command = cmd
 	}
 	var line string
 	if json.Unmarshal(command, &line) == nil {
@@ -87,6 +74,9 @@ func stmtReads(st *syntax.Stmt) bool {
 		}
 	}
 	switch cmd := st.Cmd.(type) {
+	case *syntax.ForClause:
+		_, ok := fixedLoop(st, nil)
+		return ok
 	case *syntax.CallExpr:
 		return callReads(cmd)
 	case *syntax.BinaryCmd:
@@ -168,7 +158,9 @@ const (
 // literal is w after quote removal and where it has an unquoted pattern character. It fails on anything the shell
 // would expand or evaluate: parameters, command and process substitution, arithmetic, extended globs, brace expansion
 // (unquoted `{` or `}`), and ANSI-C or locale quoting.
-func literal(w *syntax.Word) (value string, pattern int, ok bool) {
+func literal(w *syntax.Word) (string, int, bool) { return wordLiteral(w, true) }
+
+func wordLiteral(w *syntax.Word, allowHome bool) (value string, pattern int, ok bool) {
 	if w == nil {
 		return "", noPattern, false
 	}
@@ -193,6 +185,9 @@ func literal(w *syntax.Word) (value string, pattern int, ok bool) {
 					// home directory and expands to an absolute path.
 					switch {
 					case c == '~' && b.Len() == 0:
+						if !allowHome {
+							return "", noPattern, false
+						}
 					case b.Len() == 0:
 						pattern = leadingPattern
 					case pattern == noPattern:
@@ -252,4 +247,166 @@ func digits(s string) bool {
 		}
 	}
 	return true
+}
+
+// InputCommand rejects ambiguous objects before either the card label or the
+// permission policy interprets the command. Only the label accepts cmd aliases.
+func InputCommand(raw json.RawMessage, allowCmd bool) (json.RawMessage, bool) {
+	if !json.Valid(raw) {
+		return nil, false
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	var command json.RawMessage
+	for d.More() {
+		k, err := d.Token()
+		name, ok := k.(string)
+		if err != nil || !ok {
+			return nil, false
+		}
+		var value json.RawMessage
+		if d.Decode(&value) != nil {
+			return nil, false
+		}
+		switch strings.ToLower(name) {
+		case "env", "shell":
+			return nil, false
+		case "command", "cmd":
+			if command != nil || name != "command" && (!allowCmd || name != "cmd") {
+				return nil, false
+			}
+			command = value
+		}
+	}
+	return command, command != nil
+}
+
+// Static requires literal arguments throughout the complete command list.
+func Static(line string) bool { _, ok := SplitStatic(line); return ok }
+
+func SplitStatic(line string) ([][]string, bool) { return SplitPipeline(line, StreamFilter) }
+
+// SingleCommandName identifies a literal, bare command in an otherwise denied
+// invocation. It leaves compound or unparseable syntax unattributed.
+func SingleCommandName(line string) string {
+	if len(line) > maxCommandBytes {
+		return ""
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(line), "")
+	if err != nil || len(file.Stmts) != 1 {
+		return ""
+	}
+	call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return ""
+	}
+	if name, pattern, ok := wordLiteral(call.Args[0], false); ok && pattern == noPattern && BareName(name) {
+		return name
+	}
+	return ""
+}
+
+// SplitPipeline applies the caller's stdin policy to each downstream stage.
+func SplitPipeline(line string, filter func([]string) bool) ([][]string, bool) {
+	return CheckedPipeline(line, filter, nil)
+}
+
+// CheckedPipeline also validates every fixed loop operand in the caller's workspace.
+func CheckedPipeline(line string, filter func([]string) bool, check func(string) bool) ([][]string, bool) {
+	if len(line) > maxCommandBytes || strings.ContainsAny(line, "\x00\r") || strings.Contains(line, "\\\n") {
+		return nil, false
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(line), "")
+	if err != nil {
+		return nil, false
+	}
+	if len(file.Stmts) == 1 {
+		if _, ok := file.Stmts[0].Cmd.(*syntax.ForClause); ok {
+			return fixedLoop(file.Stmts[0], check)
+		}
+	}
+	return splitStatements(file.Stmts, filter)
+}
+func splitStatements(stmts []*syntax.Stmt, filter func([]string) bool) ([][]string, bool) {
+	var out [][]string
+	var visit func(*syntax.Stmt) bool
+	visit = func(st *syntax.Stmt) bool {
+		if st.Background || st.Coprocess {
+			return false
+		}
+		for _, r := range st.Redirs {
+			if !redirectReads(r) {
+				return false
+			}
+			fd := ""
+			if r.N != nil {
+				fd = r.N.Value
+			}
+			switch r.Op {
+			case syntax.RdrOut, syntax.RdrAll:
+				if fd != "" && fd != "1" && fd != "2" {
+					return false
+				}
+			case syntax.DplOut:
+				target, _, _ := literal(r.Word)
+				if !(fd == "2" && target == "1" || (fd == "" || fd == "1") && target == "2") {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		switch c := st.Cmd.(type) {
+		case *syntax.BinaryCmd:
+			switch c.Op {
+			case syntax.AndStmt, syntax.OrStmt:
+				return visit(c.X) && visit(c.Y)
+			case syntax.Pipe, syntax.PipeAll:
+				if !visit(c.X) {
+					return false
+				}
+				start := len(out)
+				return visit(c.Y) && filter(out[start])
+			}
+		case *syntax.CallExpr:
+			for _, a := range c.Assigns {
+				if a.Name == nil || a.Append || a.Index != nil || a.Array != nil || a.Naked {
+					return false
+				}
+				k := a.Name.Value
+				if !readOnlyEnv[k] && !strings.HasPrefix(k, "LC_") && k != "NO_COLOR" && k != "CLICOLOR" {
+					return false
+				}
+				if a.Value != nil {
+					v, p, ok := wordLiteral(a.Value, false)
+					if !ok || p != noPattern || strings.ContainsAny(v, "/~") {
+						return false
+					}
+				}
+			}
+			var words []string
+			for _, w := range c.Args {
+				v, p, ok := wordLiteral(w, false)
+				// Git ancestry notation is literal in Bash.
+				if !ok || p != noPattern && !(len(words) > 0 && words[0] == "git" && p == innerPattern && strings.Contains(v, "~") && !strings.ContainsAny(v, "*?[#^")) {
+					return false
+				}
+				words = append(words, v)
+			}
+			if len(words) == 0 || !BareName(words[0]) {
+				return false
+			}
+			out = append(out, words)
+			return true
+		}
+		return false
+	}
+	for _, st := range stmts {
+		if !visit(st) {
+			return nil, false
+		}
+	}
+	return out, len(out) > 0
 }

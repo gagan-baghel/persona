@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -28,7 +30,7 @@ func TestAssistantSessionsPublishesEffortBeforeTranscriptExists(t *testing.T) {
 	}, false, false, false)
 
 	n.mu.Lock()
-	n.procs[id] = &assistantProc{
+	n.processes.Register(id, "", &assistantProc{
 		id:         id,
 		cwd:        cwd,
 		launcher:   "gw",
@@ -36,7 +38,7 @@ func TestAssistantSessionsPublishesEffortBeforeTranscriptExists(t *testing.T) {
 		cmd:        &exec.Cmd{},
 		exited:     make(chan struct{}),
 		lastActive: time.Now(),
-	}
+	})
 	n.mu.Unlock()
 
 	if path := n.transcriptPath(id); path != "" {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import persona.core.contracts.PaseoAgent
 import persona.core.contracts.api.AgentModel
@@ -27,13 +28,21 @@ internal fun LazyListScope.newAgentModelItems(state: NewAgentState, editable: Bo
             when {
                 list?.locked != null -> JRow(stringResource(R.string.agents_mode_follow), enabled = false, chevron = false,
                     trailing = { JIcon(PhIcons.LockSimple, stringResource(R.string.agents_model_locked), tint = PersonaTheme.palette.ink3) })
-                list != null -> JRow(state.pickedModel?.label ?: state.sentModel ?: stringResource(R.string.agents_model_default),
-                    subtitle = state.pickedModel.let { picked -> when {
-                        picked != null -> modelDetail(picked)
-                        state.sentModel != null -> null
-                        else -> defaultModelDetail(agentResources(), state)
-                    } },
-                    enabled = editable, onClick = onOpen, trailing = if (models.loading) ({ JSpinner() }) else null)
+                list != null -> {
+                    val picked = state.pickedModel?.takeUnless { it.id == LauncherDefaultModelId && state.sentModel == null }
+                    JRow(
+                        picked?.label ?: state.sentModel ?: followDefaultModelLabel(agentResources(), state),
+                        modifier = Modifier.testTag("newAgent.model.row"),
+                        subtitle = when {
+                            picked != null -> modelDetail(picked)
+                            state.sentModel != null -> null
+                            else -> defaultModelDetail(agentResources(), state)
+                        },
+                        enabled = editable,
+                        onClick = onOpen,
+                        trailing = if (models.loading) ({ JSpinner() }) else null,
+                    )
+                }
                 models.loading -> JRow(stringResource(R.string.agents_model_loading), subtitle = stringResource(R.string.agents_model_loading_detail, state.modelLauncherTitle), chevron = false, trailing = { JSpinner() })
                 else -> JRow(stringResource(R.string.agents_model_failed), subtitle = stringResource(R.string.agents_model_failed_detail, models.error?.text().orEmpty()), subtitleLines = 4, chevron = false,
                     trailing = { JButton(stringResource(R.string.agents_model_retry), onRetry, enabled = editable, kind = JButtonKind.Secondary, size = JButtonSize.Small) })
@@ -62,6 +71,7 @@ internal fun NewAgentModelSheet(
     }
     // A Paseo provider has no terminal and its own name: its note names only it, by its label (#8261), never the engine (#8143).
     val agent = list.agent.ifBlank { state.agentType }
+    val res = agentResources()
     JModelSheet(
         note = when {
             state.ompStart -> stringResource(R.string.agents_model_sheet_note_omp, state.modelLauncherTitle)
@@ -69,14 +79,22 @@ internal fun NewAgentModelSheet(
             else -> stringResource(R.string.agents_model_sheet_note, state.modelLauncherTitle, agent.agentLabel())
         },
         owner = state.launchers.firstOrNull { it.name == state.modelLauncher }?.title ?: state.modelLauncher,
-        models = list.models, selected = state.model, defaultDetail = defaultModelDetail(agentResources(), state),
+        models = list.models, selected = state.model, defaultDetail = defaultModelDetail(res, state),
         loading = state.models.loading, error = state.models.error?.text(),
         custom = state.ompStart,
         customDetail = stringResource(persona.core.designsystem.R.string.designsystem_modelpanel_use_typed_note),
         acceptsCustomId = { state.typedModel(it) != null },
+        defaultLabel = followDefaultModelLabel(res, state),
         onPick = onPick, onRefresh = onRefresh, onDismiss = onDismiss, initialQuery = initialQuery,
     )
 }
+
+/** Context-specific label for the follow-default selection (`""`): follows Agents settings when bound, else the launcher's default. */
+internal fun followDefaultModelLabel(res: android.content.res.Resources, state: NewAgentState): String =
+    res.getString(
+        if (state.configuredModel.isNotEmpty()) R.string.agents_model_follow_agents
+        else R.string.agents_model_follow_launcher,
+    )
 
 /** A model's second line (the design system's [detailLine]). */
 internal fun modelDetail(model: AgentModel): String? = model.detailLine()
@@ -85,8 +103,8 @@ internal fun modelDetail(model: AgentModel): String? = model.detailLine()
 internal fun defaultModelDetail(res: android.content.res.Resources, state: NewAgentState): String? {
     if (state.configuredModel.isNotEmpty()) return res.getString(R.string.agents_model_configured, state.configuredModel)
     if (state.ompStart) return res.getString(R.string.agents_model_omp_machine_default)
-    val default = state.modelList?.models?.firstOrNull { it.isDefault } ?: return null
-    return default.resolved?.takeIf { it.isNotBlank() } ?: default.label
+    val default = state.modelList?.models?.defaultCatalogModel() ?: return null
+    return default.resolved?.takeIf { it.isNotBlank() } ?: default.label.takeUnless { default.id == LauncherDefaultModelId }
 }
 
 /** The thinking efforts offered: "Follow launcher", then the server-listed levels in order (all standard levels when unknown). */

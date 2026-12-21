@@ -127,7 +127,7 @@ func (n *Node) checkProfile(ctx context.Context, launcher, conversation, asked s
 			selected = st.ConfigDir
 		}
 		n.mu.Lock()
-		p := n.procs[conversation]
+		p := n.processes.Session(conversation)
 		n.mu.Unlock()
 		if selected == "" && p != nil {
 			p.mu.Lock()

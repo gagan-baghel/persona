@@ -940,8 +940,8 @@ class CompilerResourceTests(unittest.TestCase):
         block = source[start:end]
         self.assertIn('ci_run \'Build iOS offline unit tests\' "$BUILD_SECONDS" bash -c', block)
         expected_build = {
-            "all": 1800,
-            "ios": 1800,
+            "all": 3600,
+            "ios": 3600,
             "ios18": 3600,
             "packages": None,
             "ios-build": None,
@@ -1033,7 +1033,7 @@ class CompilerResourceTests(unittest.TestCase):
                         "-destination", "generic/platform=iOS Simulator",
                         "ARCHS=" + os.uname().machine, "ONLY_ACTIVE_ARCH=YES",
                         "GCC_GENERATE_DEBUGGING_SYMBOLS=NO", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 150",
+                        "OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 100",
                         "-skip-testing:PersonaTests/OldHubCompatibilityIntegrationTests",
                         "-skip-testing:PersonaTests/NotificationServiceTests/opensWhatTheRelayDelivered()",
                         "-skip-testing:PersonaTests/VideoFileTests/nativeVideoPlaysSeeksAndCleansUp()",
@@ -1058,7 +1058,7 @@ class CompilerResourceTests(unittest.TestCase):
         self.assertNotIn("xcodebuild -jobs", block)
         # The only compiler settings are #11828's CI-only build speed-ups; no SWIFT_* setting (compilation mode,
         # explicit modules, optimization) changes the build.
-        self.assertNotIn("SWIFT_", block.replace("'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 150'", ""))
+        self.assertNotIn("SWIFT_", block.replace("'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 100'", ""))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/selfcheck"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -118,6 +119,7 @@ func (s *Service) selfCheckAtOpts(ctx context.Context, now time.Time, loc *time.
 			rep.AutopullStatus = s.collectSelfCheckAutopullStatus(ctx, until)
 		}
 		rep.InstructionBloat = collectSelfCheckInstructionBloat(ctx, s)
+		rep.RuleAudit = s.rulebooks().AuditSummary(ctx, since, until)
 	}
 	rep.Recommendations = selfcheck.BuildRecommendations(
 		lang, &rep, botCandidates, autoReviewBlocked, autoReviewMode,
@@ -552,7 +554,7 @@ func (s *Service) collectSelfCheckAutoReviewBlocked(ctx context.Context, since, 
 			continue
 		}
 		switch {
-		case a.State == autoFailed && isAutoReviewPermissionBlockError(a.Error):
+		case a.State == autoFailed && codereview.IsAutoReviewPermissionBlockError(a.Error):
 			count++
 			if a.EndedAt.After(latestBlocked) {
 				latestBlocked = *a.EndedAt

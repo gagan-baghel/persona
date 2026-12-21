@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func artifactRandID(prefix string) string {
@@ -513,6 +514,46 @@ func TestRevokeArtifactByAssistantScopingAndAudit(t *testing.T) {
 	if err := d.pool.QueryRow(ctx, `SELECT COUNT(*) FROM published_artifact_audit WHERE issuer = $1 AND artifact_id = $2 AND action = 'assistant_revoke'`,
 		issuer, art1.ArtifactID).Scan(&auditCount); err != nil || auditCount != 1 {
 		t.Fatalf("audit count after repeat = (%d, %v), want 1", auditCount, err)
+	}
+}
+
+// A reason longer than 500 bytes is cut at a character boundary: 167 CJK characters are 501 bytes and 500 = 166*3 + 2,
+// so a byte cut left half a character that Postgres refuses (SQLSTATE 22021) and the page stayed up.
+func TestRevokeArtifactByAssistantCutsLongReasonAtCharacterBoundary(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	issuer := "hub-art-unpub-cjk-" + artifactRandID("")
+	sha := "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	if err := d.UpsertArtifactBlob(ctx, sha, 512, now); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := d.CreateArtifactDraft(ctx, ArtifactDraftInput{
+		Issuer: issuer, OwnerSubject: "owner-a", SourceKind: "assistant_tool",
+		SourceManager: BuiltinAssistantManagerID, SourceMachine: "mac-1", SourceConversation: "conv-1",
+		Title: "Draft", NetworkLevel: "standard", EntryPath: "index.html",
+		ManifestJSON:  []byte(`[{"path":"index.html","sha256":"` + sha + `","size_bytes":512,"content_type":"text/html"}]`),
+		ContentSHA256: "dig-cjk", TotalBytes: 512, FileCount: 1, ExpiresAt: now.Add(time.Hour), Now: now,
+	}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	art, err := d.PublishArtifactDraft(ctx, ArtifactPublishInput{
+		DraftID: draft.DraftID, Issuer: issuer, OwnerSubject: "owner-a",
+		ExpectedRevision: draft.Revision, ContentSHA256: "dig-cjk",
+		TokenHash: "tok-unpub-cjk", TokenSealed: "sealed-cjk",
+		ByActor: "dev-1", MaxActivePerUser: 20, MaxVersions: 20, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	revoked, revokedNow, err := d.RevokeArtifactByAssistant(ctx, issuer, "owner-a", BuiltinAssistantManagerID, "mac-1", "conv-1", art.ArtifactID, strings.Repeat("撤", 167), now.Add(time.Minute))
+	if err != nil || !revokedNow || revoked.Status != "revoked" {
+		t.Fatalf("RevokeArtifactByAssistant with a 501-byte CJK reason = (%+v, %v, %v)", revoked, revokedNow, err)
+	}
+	if want := strings.Repeat("撤", 166); revoked.RevokedReason != want || !utf8.ValidString(revoked.RevokedReason) {
+		t.Fatalf("revoked reason = %d bytes, want the %d-byte %q", len(revoked.RevokedReason), len(want), want)
 	}
 }
 

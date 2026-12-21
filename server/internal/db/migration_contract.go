@@ -80,10 +80,14 @@ var (
 	reAddOtherConstr = lazyre.New(`(?i)^add\s+(?:constraint|unique|foreign|exclude)\b`)
 	reAddColumn      = lazyre.New(`(?is)^add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?(.*)$`)
 	// Gap rules (see checkMigrationSourcesAgainst).
-	reCreateTrigger   = lazyre.New(`(?is)^\s*create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s+.*?\bon\s+(?:only\s+)?` + sqlTableNamePat)
+	reCreateTrigger   = lazyre.New(`(?is)^\s*create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+` + sqlIdentPat + `\s+.*?\bon\s+(?:only\s+)?` + sqlTableNamePat)
 	reCreateUniqueIdx = lazyre.New(`(?i)^\s*create\s+unique\s+index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?(?:(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s+)?on\s+(?:only\s+)?` + sqlTableNamePat)
 	reReplaceFunc     = lazyre.New(`(?i)^\s*create\s+or\s+replace\s+(?:function|procedure)\b`)
 	reDropFuncTrigger = lazyre.New(`(?i)^\s*drop\s+(?:function|procedure|trigger)\b`)
+	reCreateRoutine   = lazyre.New(`(?i)^\s*create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+` + sqlTableNamePat + `\s*\(`)
+	reDropRoutines    = lazyre.New(`(?is)^\s*drop\s+(?:function|procedure)\s+(?:if\s+exists\s+)?(.*?)(?:\s+(?:cascade|restrict))?\s*$`)
+	reRoutineRef      = lazyre.New(`(?s)^\s*` + sqlTableNamePat + `\s*(?:\(.*\))?\s*$`)
+	reDropTrigger     = lazyre.New(`(?is)^\s*drop\s+trigger\s+(?:if\s+exists\s+)?` + sqlIdentPat + `\s+on\s+(?:only\s+)?` + sqlTableNamePat + `(?:\s+(?:cascade|restrict))?\s*$`)
 	reDeleteFrom      = lazyre.New(`(?is)^\s*delete\s+from\s+(?:only\s+)?` + sqlTableNamePat)
 	reUpdateStmt      = lazyre.New(`(?is)^\s*update\s+(?:only\s+)?` + sqlTableNamePat + `\s+set\s+(.*)$`)
 	reUpdateClauseEnd = lazyre.New(`(?i)\b(?:where|from|returning)\b`)
@@ -142,7 +146,7 @@ func CheckMigrationSources(part string, sources []MigrationSource) []MigrationCo
 // checkMigrationSourcesAgainst is CheckMigrationSources with the shipped set given: the gap rules check every source
 // whose "part/name" key is not in shipped.
 func checkMigrationSourcesAgainst(part string, sources []MigrationSource, shipped map[string]bool) []MigrationContractViolation {
-	checker := &sqlContractChecker{tables: map[string]*sqlTableState{}}
+	checker := &sqlContractChecker{tables: map[string]*sqlTableState{}, objects: map[string]bool{}}
 	var violations []MigrationContractViolation
 	for _, src := range sources {
 		gap := !shipped[part+"/"+src.Name]
@@ -186,6 +190,9 @@ func (t *sqlTableState) defaultCheckName(col string) string {
 
 type sqlContractChecker struct {
 	tables map[string]*sqlTableState
+	// objects are the functions ("routine:<name>") and triggers ("trigger:<table>.<name>") the migrations so far have
+	// created. N-1 has only these, so replacing or dropping anything else changes nothing it depends on.
+	objects map[string]bool
 }
 
 func (c *sqlContractChecker) table(name string) *sqlTableState {
@@ -217,6 +224,34 @@ func (c *sqlContractChecker) checkFile(part, name, sqlText string, gap bool) []M
 	oldTable := func(table string) bool {
 		t := c.tables[table]
 		return gap && (t == nil || !t.fresh)
+	}
+	// A function or trigger no earlier migration created is new to N-1, as a table is. Replacing or dropping it in
+	// this file (a DROP ... IF EXISTS ahead of its CREATE included) changes nothing N-1 depends on. One an earlier
+	// migration created is checked, since that migration may have shipped.
+	newHere := map[string]bool{}
+	created := func(key string) {
+		if !c.objects[key] {
+			c.objects[key], newHere[key] = true, true
+		}
+	}
+	hadBefore := func(key string) bool { return c.objects[key] && !newHere[key] }
+	// dropsOld: the DROP FUNCTION / PROCEDURE / TRIGGER removes one an earlier migration created, or names one in a
+	// form this checker cannot read.
+	dropsOld := func(code string) bool {
+		if m := reDropTrigger.FindStringSubmatch(code); m != nil {
+			return hadBefore("trigger:" + sqlBare(m[2]) + "." + sqlIdent(m[1]))
+		}
+		m := reDropRoutines.FindStringSubmatch(code)
+		if m == nil {
+			return true
+		}
+		for _, item := range sqlSplitTop(m[1]) {
+			ref := reRoutineRef.FindStringSubmatch(item)
+			if ref == nil || hadBefore("routine:"+sqlBare(ref[1])) {
+				return true
+			}
+		}
+		return false
 	}
 
 	recordColumn := func(table *sqlTableState, def string, checkNotNull bool) {
@@ -259,10 +294,16 @@ func (c *sqlContractChecker) checkFile(part, name, sqlText string, gap bool) []M
 	var handleStatement func(raw string)
 	handleStatement = func(raw string) {
 		code := strings.TrimSpace(sqlStripComments(raw))
-		if gap && reReplaceFunc.MatchString(code) {
+		if m := reCreateRoutine.FindStringSubmatch(code); m != nil {
+			key := "routine:" + sqlBare(m[1])
+			if gap && reReplaceFunc.MatchString(code) && hadBefore(key) {
+				add("replace_function", "CREATE OR REPLACE FUNCTION changes behaviour N-1 depends on")
+			}
+			created(key)
+		} else if gap && reReplaceFunc.MatchString(code) {
 			add("replace_function", "CREATE OR REPLACE FUNCTION changes behaviour N-1 depends on")
 		}
-		if gap && reDropFuncTrigger.MatchString(code) {
+		if gap && reDropFuncTrigger.MatchString(code) && dropsOld(code) {
 			add("drop_function_or_trigger", "DROP FUNCTION / TRIGGER removes behaviour N-1 depends on")
 		}
 		if code == "" || reCreateFunc.MatchString(code) {
@@ -328,8 +369,9 @@ func (c *sqlContractChecker) checkFile(part, name, sqlText string, gap bool) []M
 		}
 
 		if m := reCreateTrigger.FindStringSubmatch(code); m != nil {
-			if oldTable(sqlBare(m[1])) {
-				add("create_trigger", fmt.Sprintf("CREATE TRIGGER on %s changes writes N-1 makes", sqlBare(m[1])))
+			created("trigger:" + sqlBare(m[2]) + "." + sqlIdent(m[1]))
+			if oldTable(sqlBare(m[2])) {
+				add("create_trigger", fmt.Sprintf("CREATE TRIGGER on %s changes writes N-1 makes", sqlBare(m[2])))
 				return
 			}
 		}

@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -28,16 +27,14 @@ func (s *Service) setPromiseCheck(ctx context.Context, raw json.RawMessage) (*ow
 // lead on this manager's computer are checked; ordinary Agent and side conversations are not.
 func (s *Service) promiseCheckEligible(ctx context.Context, machine, sid string) bool {
 	cfg := s.settings(ctx)
-	leader := s.directionOf(sid)
+
 	return s.promiseCheckEnabled(ctx) && (isMainSession(cfg, machine, sid) ||
-		slices.Contains(cfg.Leaders, sid) && leader != nil && leader.Outside == nil &&
+		s.runtimeLeadEligible(ctx, sid) &&
 			s.sameMachine(machine, s.directionMachine(ctx, cfg, sid)))
 }
 
 func (s *Service) promiseCheckQueue(ctx context.Context, machine, sid, text string) error {
-	_, err := s.queueRelayDurable(sid, relayMsg{
-		From: "promise_check", FromTitle: "Persona", Tool: "promise_check", Text: text, At: time.Now().UTC(),
-	})
+	_, err := s.QueueWake(ctx, sid, "promise_check", "Persona", "promise_check", "", text, time.Now().UTC())
 	return err
 }
 

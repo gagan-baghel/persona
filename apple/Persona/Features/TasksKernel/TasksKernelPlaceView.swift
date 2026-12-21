@@ -4,61 +4,56 @@ import PersonalTodos
 import SwiftUI
 import TasksKernel
 
-/// Top-level entry surface for the To-dos place on iOS (#23382, Refs #19908).
-/// Negotiates Core Tasks (`tasks_contracts_v1`) and Personal To-dos (`module.personal-todos`) via `TasksDiscovery`:
-/// - Renders separate Core Tasks and Personal To-dos views when supported.
-/// - Smoothly falls back to legacy `TodosView` on older Hubs without `tasks_contracts_v1`.
+/// Top-level entry surface for Tasks and Personal To-dos on iOS (`tasks-kernel` GA, #31885).
+/// Negotiates Core Tasks (`tasks_contracts_v1` / `tasks_write_routes_v1`) and Personal To-dos (`module.personal-todos`)
+/// via `TasksDiscovery`:
+/// - Uses Core Tasks directly on any selected Manager advertising `tasks_contracts_v1`.
+/// - Exposes Personal To-dos when `module.personal-todos` is enabled on the selected Manager, collapsing single-home
+///   to Core Tasks when off (except explicit calendar setup requests).
+/// - Shows read-only upgrade guidance on older Hubs lacking `tasks_contracts_v1` and strictly forbids blind writes
+///   while capabilities are unknown (no fallback to the retired legacy writable To-dos shell).
 /// - Rebuilds transport and stores when Hub, credentials, or manager scope changes, and resets them on leave.
 struct TasksKernelPlaceView: View {
-    var openLegacyDetail: (TodoDetailRoute) -> Void
-
     @State private var session = TasksKernelSession()
-    @State private var surface: TasksKernelSurface = .core
     @State private var showCreateCore = false
     @State private var showCreatePersonal = false
     @State private var pushedCoreTask: CoreTaskDetailRoute? = nil
     @State private var pushedPersonalTodo: PersonalTodoDetailRoute? = nil
     @State private var scopeSnapshot: HostScopeSnapshot? = nil
     @State private var visitToken = 0
-    /// The side the sidebar's entry asked for, once To-dos has split (#24893).
+    /// Which split side navigation or a deep link asked for (`TodosSplit`).
     @State private var requested = TodosSurfaceRequest.shared
 
-    /// To-dos has split: the sidebar opens each side, and this page has no switch between them (`TodosSplit`).
-    private var split: Bool { scopeSnapshot?.todosSplit == true }
-
-    private var showsSurfaceSwitcher: Bool {
-        !split && session.coreAccess.canRead && session.personalAccess == .available
-    }
-
     private var effectiveSurface: TasksKernelSurface {
-        if split { return requested.surface }
-        if showsSurfaceSwitcher { return surface }
-        if !session.coreAccess.canRead && session.personalAccess == .available { return .personal }
-        return .core
+        TasksKernelRouting.resolveSurface(
+            requested: requested.surface,
+            allowsPersonalSetup: requested.allowsPersonalSetup,
+            coreAccess: session.coreAccess,
+            hasPersonalStore: session.personalStore != nil
+        )
     }
 
     private var navigationTitleText: String {
-        if showsSurfaceSwitcher {
-            return effectiveSurface == .personal
-                ? String(localized: "Personal To-dos [Tasks Kernel]")
-                : String(localized: "Tasks [Tasks Kernel]")
-        }
-        if effectiveSurface == .personal {
-            return String(localized: "Personal To-dos [Tasks Kernel]")
-        }
-        return String(localized: "Tasks [Tasks Kernel]")
+        effectiveSurface == .personal
+            ? String(localized: "Personal To-dos [Tasks Kernel]")
+            : String(localized: "Tasks [Tasks Kernel]")
     }
 
     var body: some View {
         Group {
-            if usesLegacyToDos {
-                TodosView(openDetail: openLegacyDetail)
-            } else if !session.discoveryLoaded {
+            if !session.discoveryLoaded {
                 discoveringView
-            } else if session.isFallbackToLegacy {
-                TodosView(openDetail: openLegacyDetail)
             } else {
-                kernelWorkspace
+                switch session.state {
+                case .active:
+                    kernelWorkspace
+                case .assistantOffline:
+                    offlineView
+                case .upgradeRequired:
+                    upgradeRequiredView
+                case .capabilityUnknown:
+                    capabilityUnknownView
+                }
             }
         }
         .background {
@@ -96,11 +91,6 @@ struct TasksKernelPlaceView: View {
         )
     }
 
-    private var usesLegacyToDos: Bool {
-        guard let snapshot = scopeSnapshot, !snapshot.todosSplit else { return false }
-        return snapshot.rosterHasAnyKernelHint || TasksKernelRouting.helloLacksContracts(snapshot.helloFeatures)
-    }
-
     private var discoveringView: some View {
         VStack(spacing: Theme.Space.m) {
             RowProgress()
@@ -116,20 +106,6 @@ struct TasksKernelPlaceView: View {
 
     private var kernelWorkspace: some View {
         VStack(spacing: Theme.Space.flush) {
-            if showsSurfaceSwitcher {
-                SegmentedChoice(
-                    String(localized: "Workspace [Tasks Kernel]"),
-                    [
-                        (value: TasksKernelSurface.core, label: String(localized: "Tasks [Tasks Kernel]")),
-                        (value: TasksKernelSurface.personal, label: String(localized: "Personal [Tasks Kernel]")),
-                    ],
-                    selection: $surface
-                )
-                .padding(.horizontal, Theme.Space.page)
-                .padding(.top, Theme.Space.s)
-                .accessibilityIdentifier("tasksKernel.surfaceSwitcher")
-            }
-
             if effectiveSurface == .personal, let personalStore = session.personalStore {
                 PersonalTodosView(
                     store: personalStore,
@@ -142,11 +118,9 @@ struct TasksKernelPlaceView: View {
                     },
                     showCreate: $showCreatePersonal
                 )
-            } else if effectiveSurface == .personal, split {
-                // Personal To-dos' module is not up yet: how far it is, not To-dos (#24893)
+            } else if effectiveSurface == .personal, requested.allowsPersonalSetup, session.coreAccess.canRead {
+                // Explicit calendar link while Personal To-dos is off: offer module setup (#24893).
                 PersonalTodosStartingView(moduleSwitch: session.personalModuleSwitch(), onUp: { visitToken &+= 1 })
-            } else if session.coreAccess == .offline {
-                offlineView
             } else if let coreStore = session.coreStore {
                 CoreTasksListView(
                     store: coreStore,
@@ -157,7 +131,7 @@ struct TasksKernelPlaceView: View {
                     showCreate: $showCreateCore
                 )
             } else {
-                TodosView(openDetail: openLegacyDetail)
+                upgradeRequiredContent
             }
         }
         .themedGroupedPage()
@@ -196,7 +170,7 @@ struct TasksKernelPlaceView: View {
                 PersonalTodoDetailView(itemID: route.itemID, store: personalStore, session: session)
             }
         }
-        // a to-do a link asked for, pushed once the workspace (and its destinations) is up and its side can show it
+        // Push any requested to-do detail once discovery settles and its owning surface is ready.
         .task(id: detailReadiness) { pushRequestedDetail() }
         .accessibilityIdentifier("tasksKernel.workspace")
     }
@@ -207,52 +181,89 @@ struct TasksKernelPlaceView: View {
                 symbol: Theme.Icon.offline,
                 title: String(localized: "Assistant Offline [Tasks Kernel]"),
                 message: String(localized: "Reconnect this assistant to view and update tasks. [Tasks Kernel]"),
-                action: (title: String(localized: "Retry [Tasks Kernel]"), run: {
-                    guard let snapshot = scopeSnapshot else { return }
-                    Task {
-                        await session.activate(
-                            scopeKey: snapshot.scopeKey,
-                            helloFeatures: snapshot.helloFeatures,
-                            managerDisplayNames: snapshot.managerNames,
-                            fallbackManagerID: snapshot.fallbackManagerID
-                        )
-                    }
-                }),
+                action: (title: String(localized: "Retry [Tasks Kernel]"), run: retryActivation),
                 tint: Theme.caution
             )
             .padding(Theme.Space.xl)
         }
         .themedGroupedPage()
+        .detailTitle(String(localized: "Tasks [Tasks Kernel]"))
+        .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("tasksKernel.core.offline")
     }
 
-    /// What decides whether a requested to-do can be pushed now: the request, and what the side needs to show it.
-    private var detailReadiness: String {
-        "\(requested.detail ?? "")|\(requested.surface.rawValue)|\(session.resolvedManager?.rawValue ?? "")|\(session.personalStore != nil)"
+    private var upgradeRequiredView: some View {
+        upgradeRequiredContent
+            .detailTitle(String(localized: "Tasks [Tasks Kernel]"))
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var upgradeRequiredContent: some View {
+        ScrollView {
+            EmptyStateView(
+                symbol: Theme.Icon.info,
+                title: String(localized: "Update Needed for Tasks [Tasks Kernel]"),
+                message: String(localized: "This assistant runs an older version that doesn't support Tasks yet. Update the assistant to view and manage tasks here. [Tasks Kernel]"),
+                action: (title: String(localized: "Retry [Tasks Kernel]"), run: retryActivation)
+            )
+            .padding(Theme.Space.xl)
+        }
+        .themedGroupedPage()
+        .accessibilityIdentifier("tasksKernel.core.upgradeRequired")
+    }
+
+    private var capabilityUnknownView: some View {
+        ScrollView {
+            EmptyStateView(
+                symbol: Theme.Icon.info,
+                title: String(localized: "Checking Assistant Capabilities [Tasks Kernel]"),
+                message: String(localized: "Task capabilities for this assistant couldn't be confirmed yet. Editing stays disabled until the assistant responds. [Tasks Kernel]"),
+                action: (title: String(localized: "Retry [Tasks Kernel]"), run: retryActivation)
+            )
+            .padding(Theme.Space.xl)
+        }
+        .themedGroupedPage()
+        .detailTitle(String(localized: "Tasks [Tasks Kernel]"))
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("tasksKernel.core.capabilityUnknown")
+    }
+
+    private func retryActivation() {
+        guard let snapshot = scopeSnapshot else {
+            visitToken &+= 1
+            return
+        }
+        Task {
+            await session.activate(
+                scopeKey: snapshot.scopeKey,
+                helloFeatures: snapshot.helloFeatures,
+                managerDisplayNames: snapshot.managerNames,
+                fallbackManagerID: snapshot.fallbackManagerID
+            )
+        }
+    }
+
+    private var detailReadiness: TasksKernelRouting.DetailRoute? {
+        guard session.state == .active, session.discoveryLoaded else { return nil }
+        return TasksKernelRouting.detailRoute(
+            for: requested, manager: session.resolvedManager,
+            hasCoreStore: session.coreStore != nil, hasPersonalStore: session.personalStore != nil
+        )
     }
 
     /// A to-do a link, the widget or Overview asked for (`TodosSurfaceRequest.detail`): pushed on its side from the
     /// workspace itself (its destinations are there), once the side can show it — Tasks once the place knows its
-    /// assistant, Personal To-dos once its module is up (until then its page says how far it is, and the request
-    /// waits). Taken only once pushed.
+    /// assistant, Personal To-dos once its module is up. Taken only once pushed.
     private func pushRequestedDetail() {
-        guard split, let id = requested.detail, session.discoveryLoaded else { return }
-        switch requested.surface {
-        case .core:
-            guard let manager = session.resolvedManager else { return }
-            requested.detail = nil
-            pushedCoreTask = CoreTaskDetailRoute(address: TaskAddress(manager: manager, id: TaskID(id)))
-        case .personal:
-            guard session.personalStore != nil else { return }
-            requested.detail = nil
-            pushedPersonalTodo = PersonalTodoDetailRoute(itemID: PersonalTodoID(rawValue: id))
+        guard let route = detailReadiness else { return }
+        switch route {
+        case .core(let task): pushedCoreTask = task
+        case .personal(let todo): pushedPersonalTodo = todo
         }
+        requested.detail = nil
     }
 
     private func openDelegatedCoreTask(_ address: TaskAddress) {
-        if showsSurfaceSwitcher {
-            surface = .core
-        }
         pushedCoreTask = CoreTaskDetailRoute(address: address)
     }
 
@@ -270,8 +281,8 @@ struct TasksKernelPlaceView: View {
     private func applyDebugLaunchTarget() {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "openPersonalTodos") {
-            // split, Personal To-dos' side whether or not its module is up (its page says how far it is)
-            if split { requested.surface = .personal } else if session.personalAccess == .available { surface = .personal }
+            requested.surface = .personal
+            requested.allowsPersonalSetup = defaults.bool(forKey: "openPersonalTodosSetup")
         }
         if let raw = defaults.string(forKey: "openCoreTask"), !raw.isEmpty {
             let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
@@ -291,7 +302,6 @@ private nonisolated struct HostScopeSnapshot: Equatable, Sendable {
     let helloFeatures: Set<String>
     let managerNames: [TaskManagerID: String]
     let fallbackManagerID: TaskManagerID?
-    let rosterHasAnyKernelHint: Bool
     let todosSplit: Bool
     let hasPersonalTodos: Bool
     let settingsRevision: Int
@@ -329,13 +339,11 @@ private struct TasksKernelScopeWatcher: View {
         }
         let fallbackManager = (app.currentAssistant?.id ?? roster?.defaultID).map { TaskManagerID($0) }
         let features = app.hubFeatures
-        let hasRosterHint = roster != nil && !roster!.installed.isEmpty
         return HostScopeSnapshot(
             scopeKey: TasksKernelScopeKey(group: hub.group, config: hub.config, scope: scope),
             helloFeatures: features,
             managerNames: names,
             fallbackManagerID: fallbackManager,
-            rosterHasAnyKernelHint: hasRosterHint,
             todosSplit: TodosSplit.isOn(in: app),
             hasPersonalTodos: TodosSplit.hasPersonalTodos(in: app),
             settingsRevision: app.assistantSettingsRevision,

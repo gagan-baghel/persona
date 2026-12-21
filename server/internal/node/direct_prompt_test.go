@@ -1,8 +1,6 @@
 package node
 
 import (
-	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,12 +14,9 @@ import (
 )
 
 // assistant.prepare with the direct profile marks the directory and writes the main conversation's complete
-// supervision policy beside its instructions; a standard prepare takes both back.
+// supervision policy beside its instructions; a prepare without a reference takes both back.
 func TestDirectPromptPrepareTracksTheProfile(t *testing.T) {
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
-	n, _ := testNode(t)
-	n.dir, n.bin, n.logger = t.TempDir(), "/opt/example/personad", log.New(io.Discard, "", 0)
+	n := newInstructionNode(t)
 	prepare := func(params map[string]any) string {
 		t.Helper()
 		out, err := n.handle(t.Context(), "assistant.prepare", mustJSON(params))
@@ -33,18 +28,38 @@ func TestDirectPromptPrepareTracksTheProfile(t *testing.T) {
 	params := map[string]any{"dir": ".persona/assistant", "claude_md": "# Persona\n", "prompt_profile": "direct", "supervision_reference": "the complete policy"}
 	cwd := prepare(params)
 	ref := filepath.Join(cwd, prompts.SupervisionReferenceFile)
-	if got, err := os.ReadFile(ref); err != nil || string(got) != "the complete policy" || !n.directPrompt(cwd) {
-		t.Fatalf("direct prepare: reference %q %v, direct %v", got, err, n.directPrompt(cwd))
+	if got, err := os.ReadFile(ref); err != nil || string(got) != "the complete policy" || !n.preparedPrompt(cwd).direct {
+		t.Fatalf("direct prepare: reference %q %v, direct %v", got, err, n.preparedPrompt(cwd).direct)
 	}
 	n.assistantPrepared = nil // a node restart: only the manager's next prepare says the profile again
-	if n.directPrompt(cwd) {
+	if n.preparedPrompt(cwd).direct {
 		t.Fatal("a directory not prepared since the node started counted as direct")
 	}
 	delete(params, "prompt_profile")
+	prepare(params)
+	main := modelExecution{IsMain: true, SupervisionRole: assistantwire.SupervisionRoleMain, SupervisionInstructions: "the complete policy", StyleInstructions: testToneCard}
+	if n.preparedPrompt(cwd).direct || n.localSystemLayer(cwd, main) != joinInstructionRemainderAndPolicy(prompts.RenderGuidedSupervisionPointer(), testToneCard) {
+		t.Fatal("guided prepare must shorten the main policy without enabling direct tools")
+	}
+	inbox, side, leader := main, main, main
+	inbox.Origin = originInbox
+	side.IsMain = false
+	leader.SupervisionRole = assistantwire.SupervisionRoleLeader
+	for _, other := range []modelExecution{inbox, side, leader} {
+		if n.localSystemLayer(cwd, other) != other.systemLayer() {
+			t.Fatal("a different role or origin received the main pointer")
+		}
+	}
+	if err := os.WriteFile(ref, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n.localSystemLayer(cwd, main) != main.systemLayer() {
+		t.Fatal("a changed guide replaced the manager policy")
+	}
 	delete(params, "supervision_reference")
 	cwd = prepare(params)
-	if _, err := os.Stat(ref); !os.IsNotExist(err) || n.directPrompt(cwd) {
-		t.Fatalf("standard prepare kept the direct profile: %v %v", err, n.directPrompt(cwd))
+	if _, err := os.Stat(ref); !os.IsNotExist(err) || n.preparedPrompt(cwd).direct || n.localSystemLayer(cwd, main) != main.systemLayer() {
+		t.Fatalf("standard prepare kept the direct profile: %v %v", err, n.preparedPrompt(cwd).direct)
 	}
 }
 
@@ -106,31 +121,6 @@ func (n *Node) claudeAssistantMCPAndToolsWith(id, cwd string, legacyMCP bool, to
 	return flags
 }
 
-// The main conversation and a leader the manager names (direct_leader) take the direct launch. A leader the manager
-// leaves out (a scheduled task's own conversation, an older manager) and an Inbox-origin leader keep the standard
-// launch, as do a side chat and the background supervisor.
-func TestDirectPromptRole(t *testing.T) {
-	for _, tc := range []struct {
-		main         bool
-		role         assistantwire.SupervisionRole
-		directLeader bool
-		inbox        bool
-		want         bool
-	}{
-		{true, assistantwire.SupervisionRoleMain, false, false, true},
-		{false, assistantwire.SupervisionRoleLeader, true, false, true},
-		{false, assistantwire.SupervisionRoleLeader, false, false, false},
-		{false, assistantwire.SupervisionRoleLeader, true, true, false},
-		{false, assistantwire.SupervisionRoleSide, true, false, false},
-		{false, assistantwire.SupervisionRoleBackground, true, false, false},
-		{false, assistantwire.SupervisionRoleNone, true, false, false},
-	} {
-		if got := directRole(tc.main, tc.role, tc.directLeader, tc.inbox); got != tc.want {
-			t.Errorf("directRole(%v, %q, %v, %v) = %v", tc.main, tc.role, tc.directLeader, tc.inbox, got)
-		}
-	}
-}
-
 // direct_leader reaches the execution with the role, and its absence (an older manager) is no direct leader.
 func TestDirectPromptLeaderMark(t *testing.T) {
 	role := assistantwire.SupervisionRoleLeader
@@ -154,7 +144,7 @@ func directGateCheck(t *testing.T, procDirect, dirDirect bool, origin, cmd strin
 		}
 	}
 	n.mu.Lock()
-	p := n.procs[testThread]
+	p := n.processes.Session(testThread)
 	p.direct, p.cwd, p.origin = procDirect, cwd, origin
 	n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(cwd): {direct: dirDirect}}
 	n.mu.Unlock()
@@ -270,8 +260,8 @@ func TestDirectSessionChecksProcAndDirectory(t *testing.T) {
 		t.Fatal("empty or missing session counted as direct")
 	}
 	n.mu.Lock()
-	n.procs["std"] = &assistantProc{id: "std", cwd: cwd, direct: false}
-	n.procs["dir"] = &assistantProc{id: "dir", cwd: cwd, direct: true}
+	n.processes.Register("std", "", &assistantProc{id: "std", cwd: cwd, direct: false})
+	n.processes.Register("dir", "", &assistantProc{id: "dir", cwd: cwd, direct: true})
 	n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(cwd): {direct: true}}
 	n.mu.Unlock()
 	if n.directSession("std") {
@@ -291,7 +281,7 @@ func TestDirectSessionChecksProcAndDirectory(t *testing.T) {
 // directDynamicName itself: each condition that keeps the card holds on its own.
 func TestDirectDynamicNameConditions(t *testing.T) {
 	cfg := proto.AssistantLark{Gates: []proto.CommandGate{{Command: "ol"}}}
-	base := larkVerdict{other: true, dynamic: true}
+	base := larkVerdict{Other: true, Dynamic: true}
 	if !directDynamicName(cfg, base, `$TOOL --summary`, false) {
 		t.Fatal("a bare dynamic program name was not let through")
 	}
@@ -301,18 +291,18 @@ func TestDirectDynamicNameConditions(t *testing.T) {
 		held bool
 	}{
 		"held":               {base, `$TOOL --summary`, true},
-		"not dynamic":        {larkVerdict{other: true}, `$TOOL --summary`, false},
-		"executable env":     {larkVerdict{other: true, dynamic: true, executableEnv: true}, `$TOOL --summary`, false},
-		"unsure":             {larkVerdict{other: true, dynamic: true, unsure: true}, `$TOOL --summary`, false},
-		"unparsed":           {larkVerdict{other: true, dynamic: true, unparsed: true}, `$TOOL --summary`, false},
-		"cli write":          {larkVerdict{other: true, dynamic: true, cliWrite: true}, `$TOOL --summary`, false},
-		"suspect send":       {larkVerdict{other: true, dynamic: true, suspectOutbound: true}, `$TOOL --summary`, false},
-		"gated call":         {larkVerdict{other: true, dynamic: true, calls: []larkCall{{}}}, `$TOOL --summary`, false},
-		"unread gate":        {larkVerdict{other: true, dynamic: true, unread: []int{0}}, `$TOOL --summary`, false},
-		"mentions gate":      {larkVerdict{other: true, dynamic: true, nonCallMentionsGateOrCLI: true}, `$TOOL --summary`, false},
+		"not dynamic":        {larkVerdict{Other: true}, `$TOOL --summary`, false},
+		"executable env":     {larkVerdict{Other: true, Dynamic: true, ExecutableEnv: true}, `$TOOL --summary`, false},
+		"unsure":             {larkVerdict{Other: true, Dynamic: true, Unsure: true}, `$TOOL --summary`, false},
+		"unparsed":           {larkVerdict{Other: true, Dynamic: true, Unparsed: true}, `$TOOL --summary`, false},
+		"cli write":          {larkVerdict{Other: true, Dynamic: true, CliWrite: true}, `$TOOL --summary`, false},
+		"suspect send":       {larkVerdict{Other: true, Dynamic: true, SuspectOutbound: true}, `$TOOL --summary`, false},
+		"gated call":         {larkVerdict{Other: true, Dynamic: true, Calls: []larkCall{{}}}, `$TOOL --summary`, false},
+		"unread gate":        {larkVerdict{Other: true, Dynamic: true, Unread: []int{0}}, `$TOOL --summary`, false},
+		"mentions gate":      {larkVerdict{Other: true, Dynamic: true, NonCallMentionsGateOrCLI: true}, `$TOOL --summary`, false},
 		"names lark-cli":     {base, `$TOOL lark-cli`, false},
 		"names the gate":     {base, `$TOOL --summary; ol status`, false},
-		"refused command":    {larkVerdict{other: true, dynamic: true, deny: "no"}, `$TOOL --summary`, false},
+		"refused command":    {larkVerdict{Other: true, Dynamic: true, Deny: "no"}, `$TOOL --summary`, false},
 		"substitution":       {base, `$(printf report) --summary`, false},
 		"backquotes":         {base, "`printf report` --summary", false},
 		"process subst in":   {base, `$TOOL <(printf x)`, false},

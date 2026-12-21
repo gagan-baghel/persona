@@ -61,7 +61,7 @@ func TestBackgroundToolsHaveMarkers(t *testing.T) {
 			input = `{"command":"sleep 60","run_in_background":true}`
 		}
 		line := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"` + name + `","input":` + input + `}]}}`
-		if !m.match([]byte(line)) {
+		if !m.Match([]byte(line)) {
 			t.Errorf("transcript.trackBackground handles %q but no node bgMarkers entry matches its tool_use line; add one in bgscan.go", name)
 		}
 	}

@@ -109,6 +109,9 @@ func (s *Service) updateOwnerWork(ctx context.Context, id string, change func(*S
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
 
+	if err := s.todos.warm(ctx, id); err != nil {
+		return err
+	}
 	t, ok := s.todoNow(id)
 	if !ok || t.Supervision == nil {
 		return nil
@@ -130,7 +133,7 @@ func (s *Service) updateOwnerWork(ctx context.Context, id string, change func(*S
 		}
 		cur.Supervision = next
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.todosChanged(ctx)
 	return nil
 }

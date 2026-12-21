@@ -27,7 +27,7 @@ RELEVANT = (".go", w.BASELINE_REL, "scripts/ci/wire_types_ratchet.py", "server/i
 
 
 def git(root, *args, check=True):
-    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, encoding="utf-8", timeout=GIT_TIMEOUT)
     if check and result.returncode != 0:
         raise w.WireTypesError("merge wire types: git {0} failed: {1}".format(" ".join(args), result.stderr.strip()))
     return result

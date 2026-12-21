@@ -96,4 +96,19 @@ class SessionNamingTest {
             .rowContent(AgentRowContext(located = false, preferHerdrTabName = true))
         assertEquals(emptyList<CoreText>(), matchingTitles.place)
     }
+
+    @Test fun shareTitleUsesShownTopBarNameAndOmitsPlaceholdersAndFolderFallbacks() {
+        assertEquals("CLI session name", herdrSession.shareTitle(preferTab = false))
+        assertEquals("Export work", herdrSession.shareTitle(preferTab = true))
+        assertEquals("Trimmed name", herdrSession.copy(title = "  Trimmed name  ").shareTitle(preferTab = false))
+        // Placeholder titles fall back to folder name or session ID in displayTitle, so shareTitle omits them.
+        val folderOnly = herdrSession.copy(title = "", slotId = null, tabId = null, slotName = null)
+        assertEquals("export", folderOnly.displayTitle(preferTab = false))
+        assertEquals("", folderOnly.shareTitle(preferTab = false))
+        assertEquals("", folderOnly.copy(title = "   ").shareTitle(preferTab = false))
+        assertEquals("", folderOnly.copy(title = "Claude Code").shareTitle(preferTab = false))
+        assertEquals("", folderOnly.copy(cwd = "").shareTitle(preferTab = false))
+        // When herdr tab name is promoted as the top-bar title, even an untitled CLI session uses that tab name.
+        assertEquals("Export work", herdrSession.copy(title = "").shareTitle(preferTab = true))
+    }
 }

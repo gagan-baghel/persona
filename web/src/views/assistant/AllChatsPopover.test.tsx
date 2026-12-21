@@ -6,9 +6,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
+import { buildTaskChatFallback } from "../../lib/conversation-origins";
+import { DEFAULT_ROW_DISPLAY, resetSidebarRowDisplay, setSidebarRowDisplayOption } from "../../lib/sidebar-display";
 import { getState } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { AllChatsPopover } from "./AllChatsPopover";
+import { DEFAULT_SIDEBAR_CONVERSATIONS } from "../sidebar-placements";
+import { SidebarConversationsPlacementContext } from "../shell/navigation/SidebarRows";
+import { AllChatsPopover } from "../shell/navigation/AllChatsPopover";
 import { POPOVER_POINTER_LEAVE_MS } from "./usePopoverPointerLeave";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -36,6 +40,7 @@ beforeEach(() => {
 afterEach(async () => {
   act(() => root.unmount());
   getState().assistant = assistantBefore;
+  resetSidebarRowDisplay();
   host.remove();
   side.remove();
   await initI18n("zh-Hans");
@@ -106,6 +111,38 @@ describe("All Persona chats beside the sidebar", () => {
     expect([...rows].map((r) => r.querySelector("[data-origin-mark]")?.getAttribute("data-origin-mark"))).toEqual(["lark_agent", "task", undefined]);
   });
 
+  it("falls back to scheduled tasks and background supervisor when a hub sends no origin (#25038)", () => {
+    const taskChats = buildTaskChatFallback(
+      [
+        { id: "t1", title: "Morning Briefing", run_session_id: "task-own" },
+        { id: "t2", title: "Continued", session_id: "user-continued", last_session_id: "user-continued" },
+      ],
+      [{ ref_id: "t1", session_id: "task-run" }],
+      "main",
+    );
+    draw(
+      true,
+      vi.fn(),
+      [
+        chat("bg", "Background supervisor", { updated_at: "2026-12-01T10:05:00Z" }),
+        chat("task-own", "Morning Briefing", { updated_at: "2026-12-01T10:04:00Z" }),
+        chat("task-run", "Earlier run", { updated_at: "2026-12-01T10:03:00Z" }),
+        chat("user-continued", "Continued user chat", { updated_at: "2026-12-01T10:02:00Z" }),
+        chat("explicit-user", "Morning Briefing", { origin: "user", updated_at: "2026-12-01T10:01:00Z" }),
+      ],
+      { background: "bg", taskChats, originFilters: true },
+    );
+
+    const marks = () => options().map((r) => r.querySelector("[data-origin-mark]")?.getAttribute("data-origin-mark"));
+    expect(marks()).toEqual(["task", "task", "task", undefined, undefined]);
+
+    // The Scheduled filter chip keeps the fallback-identified scheduled chats and background supervisor together.
+    const scheduledChip = [...panel()!.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("assistant-conversations.origin_task"))!;
+    act(() => scheduledChip.click());
+    expect(options()).toHaveLength(3);
+    expect(marks()).toEqual(["task", "task", "task"]);
+  });
+
   it("separates server directions and pinned chats ahead of date groups without duplicating chats", () => {
     getState().assistant = {
       machine_id: "m1",
@@ -140,6 +177,81 @@ describe("All Persona chats beside the sidebar", () => {
     search("notes");
     expect(panel()!.querySelector('[role="group"]')?.getAttribute("aria-label")).not.toBe(t("sidebar.directions"));
     expect(panel()!.querySelector('[role="group"]')?.getAttribute("aria-label")).not.toBe(t("sidebar.pinned_section"));
+  });
+
+  it("unifies Pinned + date groups and offers a Directions-only filter chip in orthogonal mode (#32533)", async () => {
+    await initI18n("en");
+    getState().assistant = {
+      machine_id: "m1",
+      leaders: ["dir-pinned", "dir-unpinned"],
+      pinned_conversations: [
+        { conversation_id: "dir-pinned", machine_id: "m1" },
+        { conversation_id: "pin-plain", machine_id: "m1" },
+      ],
+      conversation_pins_supported: true,
+      conversation_pins_orthogonal: true,
+    } as NonNullable<ReturnType<typeof getState>["assistant"]>;
+    draw(true, vi.fn(), [
+      chat("dir-pinned", "Release Rollout", { updated_at: "2026-12-07T10:00:00Z" }),
+      chat("dir-unpinned", "Quarterly Ops", { updated_at: "2026-12-08T10:00:00Z" }),
+      chat("pin-plain", "Reading List", { updated_at: "2026-12-06T10:00:00Z" }),
+      chat("plain-recent", "Quick Note", { updated_at: "2026-12-09T10:00:00Z" }),
+    ]);
+
+    // No standalone Directions group in orthogonal mode; first group is Pinned containing both dir-pinned and pin-plain.
+    const groups = [...panel()!.querySelectorAll<HTMLElement>('[role="listbox"] [role="group"]')];
+    expect(groups.map((g) => g.getAttribute("aria-label"))).not.toContain(t("sidebar.directions"));
+    expect(groups[0].getAttribute("aria-label")).toBe(t("sidebar.pinned_section"));
+    expect(options(groups[0]).map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Release Rollout"),
+      expect.stringContaining("Reading List"),
+    ]);
+    // Direction indicator is hidden by default (#33332) until explicitly enabled.
+    expect(panel()!.querySelectorAll("[data-direction-indicator]")).toHaveLength(0);
+
+    // Explicitly opting into directionBadge shows the indicator on both pinned and unpinned directions.
+    act(() => setSidebarRowDisplayOption("directionBadge", true));
+    expect(panel()!.querySelectorAll('[data-direction-indicator][data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toHaveLength(2);
+    act(() => resetSidebarRowDisplay());
+    expect(panel()!.querySelectorAll("[data-direction-indicator]")).toHaveLength(0);
+
+    // Placement context projection also controls visibility directly when provided.
+    act(() => root.render(
+      <SidebarConversationsPlacementContext.Provider
+        value={{ ...DEFAULT_SIDEBAR_CONVERSATIONS, rowDisplay: { ...DEFAULT_ROW_DISPLAY, directionBadge: true } }}
+      >
+        <AllChatsPopover
+          open
+          onClose={vi.fn()}
+          anchor={row}
+          chats={[
+            chat("dir-pinned", "Release Rollout", { updated_at: "2026-12-07T10:00:00Z" }),
+            chat("dir-unpinned", "Quarterly Ops", { updated_at: "2026-12-08T10:00:00Z" }),
+            chat("pin-plain", "Reading List", { updated_at: "2026-12-06T10:00:00Z" }),
+            chat("plain-recent", "Quick Note", { updated_at: "2026-12-09T10:00:00Z" }),
+          ]}
+          activeKey=""
+          routeOf={() => ({ name: "history" })}
+        />
+      </SidebarConversationsPlacementContext.Provider>,
+    ));
+    // Re-enable local display option only if read-only fallback is active (without Hub snapshot in this unit test).
+    act(() => setSidebarRowDisplayOption("directionBadge", true));
+    expect(panel()!.querySelectorAll('[data-direction-indicator][data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toHaveLength(2);
+    act(() => resetSidebarRowDisplay());
+
+    // Toggle Directions-only filter chip: keeps only pinned + unpinned directions.
+    const filterChip = panel()!.querySelector<HTMLElement>("[data-all-chats-directions-filter]")!.closest("button")!;
+    expect(filterChip).not.toBeNull();
+    act(() => { filterChip.click(); });
+    expect(options().map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Release Rollout"),
+      expect.stringContaining("Quarterly Ops"),
+    ]);
+
+    // Toggle off restores all 4 chats.
+    act(() => { filterChip.click(); });
+    expect(options()).toHaveLength(4);
   });
 
   it.each([

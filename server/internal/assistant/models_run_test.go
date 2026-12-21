@@ -27,7 +27,7 @@ import (
 // not a run.
 func TestAPIPurposeRunsOnALauncher(t *testing.T) {
 	s, f, _ := modelService(t)
-	devs := &runDevs{}
+	devs := &viaDevs{run: true}
 	s.devs = devs
 
 	p := purposeOf(t, s, "kb")
@@ -44,10 +44,10 @@ func TestAPIPurposeRunsOnALauncher(t *testing.T) {
 		t.Fatalf("status: %q", p.Status)
 	}
 	text, err := s.models().PurposeModel("kb.compress").Complete(context.Background(), "sys", "hi", 64)
-	if err != nil || text != "answer to hi" || len(devs.saw) != 1 {
-		t.Fatalf("complete: %q %v %d", text, err, len(devs.saw))
+	if err != nil || text != "answer to hi" || len(devs.runs) != 1 {
+		t.Fatalf("complete: %q %v %d", text, err, len(devs.runs))
 	}
-	if got := devs.saw[0]; got.Launcher != "claude" || got.Model != "m-1" || got.System != "sys" || got.TimeoutMS <= 0 {
+	if got := devs.runs[0]; got.Launcher != "claude" || got.Model != "m-1" || got.System != "sys" || got.TimeoutMS <= 0 {
 		t.Fatalf("params: %+v", got)
 	}
 	reply, err := s.models().PurposeModel("kb").Chat(context.Background(), ai.Request{Messages: []ai.Message{
@@ -55,7 +55,7 @@ func TestAPIPurposeRunsOnALauncher(t *testing.T) {
 	if err != nil || reply.Model != "m-run" {
 		t.Fatalf("chat: %+v %v", reply, err)
 	}
-	if in := devs.saw[1].Prompt; !strings.Contains(in, "User:\nfirst") || !strings.Contains(in, "Assistant:\nreply") || !strings.HasSuffix(strings.TrimSpace(strings.Split(in, "second")[0]), "User:") {
+	if in := devs.runs[1].Prompt; !strings.Contains(in, "User:\nfirst") || !strings.Contains(in, "Assistant:\nreply") || !strings.HasSuffix(strings.TrimSpace(strings.Split(in, "second")[0]), "User:") {
 		t.Fatalf("transcript: %q", in)
 	}
 
@@ -63,8 +63,8 @@ func TestAPIPurposeRunsOnALauncher(t *testing.T) {
 	if r := modelRequest(s, "PATCH", "inbox.triage", `{"revision":0,"provider":"launcher.claude"}`); r.Code != 200 {
 		t.Fatalf("triage: %d %s", r.Code, r.Body.String())
 	}
-	if _, err := s.models().PurposeModel("inbox.judge").Complete(context.Background(), "", "x", 16); err != nil || devs.saw[2].Effort != "" {
-		t.Fatalf("triage run: %v %+v", err, devs.saw[2])
+	if _, err := s.models().PurposeModel("inbox.judge").Complete(context.Background(), "", "x", 16); err != nil || devs.runs[2].Effort != "" {
+		t.Fatalf("triage run: %v %+v", err, devs.runs[2])
 	}
 
 	lang := s.lang(context.Background())
@@ -114,12 +114,12 @@ func TestAPIPurposeRunsOnALauncher(t *testing.T) {
 		if r := modelRequest(s, "PATCH", "kb", body); r.Code != 200 {
 			t.Fatalf("pick %s: %d %s", tc.name, r.Code, r.Body.String())
 		}
-		before := len(devs.saw)
+		before := len(devs.runs)
 		text, err := s.models().PurposeModel("kb").Complete(context.Background(), "sys-"+tc.name, "hi-"+tc.name, 64)
-		if err != nil || text != "answer to hi-"+tc.name || len(devs.saw) != before+1 {
+		if err != nil || text != "answer to hi-"+tc.name || len(devs.runs) != before+1 {
 			t.Fatalf("%s complete: %q %v", tc.name, text, err)
 		}
-		got := devs.saw[len(devs.saw)-1]
+		got := devs.runs[len(devs.runs)-1]
 		if got.Launcher != tc.name || got.Model != tc.model || got.Effort != tc.effort || got.System != "sys-"+tc.name {
 			t.Fatalf("%s params: %+v", tc.name, got)
 		}
@@ -150,7 +150,7 @@ func TestInboxGroupUsageReportsBothRoutes(t *testing.T) {
 	var logs logBuffer
 	s.logf = logs.logf
 	usage := ai.Usage{InputTokens: 14, OutputTokens: 7, CacheReadInputTokens: 95, CacheCreationInputTokens: 83}
-	s.devs = &runDevs{usage: usage}
+	s.devs = &viaDevs{run: true, usage: usage}
 
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
@@ -184,8 +184,8 @@ func TestInboxGroupUsageReportsBothRoutes(t *testing.T) {
 	}
 	const fields = `result=ok usage_reported=true input_tokens=14 output_tokens=7 cache_read_input_tokens=95 cache_creation_input_tokens=83`
 	for _, want := range []string{
-		`model_usage purpose="inbox.triage" operation="inbox_group" route=api provider="legacy.kb" model="relay-model" ` + fields,
-		`model_usage purpose="inbox.triage" operation="inbox_group" route=cli provider="launcher.claude" model="m-run" ` + fields,
+		`INFO model_usage purpose=inbox.triage operation=inbox_group route=api provider=legacy.kb model=relay-model ` + fields,
+		`INFO model_usage purpose=inbox.triage operation=inbox_group route=cli provider=launcher.claude model=m-run ` + fields,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
@@ -259,120 +259,4 @@ func TestUnconfiguredDoneJudgeDoesNotRefreshLaunchers(t *testing.T) {
 	if got := todoNow(s, todo.ID); got.Check == nil || got.Check.Reason != models.Mc(i18n.En, models.ModelNoAPIStatus) {
 		t.Fatalf("task check: %+v", got.Check)
 	}
-}
-
-// Runtime provenance (#12043 P1): only the verified built-in Antigravity companion (or shell/PATH/managed CLIs) is
-// offered in provider_ids and admitted by apiConfig; external agy runtimes and other runtimes advertising agy or codex
-// are excluded from provider_ids, apiConfig, and modelLauncherCompatible.
-func TestAPIPurposeRuntimeProvenanceFiltering(t *testing.T) {
-	s, f, _ := modelService(t)
-	ctx := context.Background()
-	byMachine := map[string][]proto.Launcher{
-		"server": {
-			{Name: "agy", Source: "agy", Agent: "agy", BuiltinCompanion: true},
-			{Name: "ext-agy", Source: "agy", Agent: "agy", BuiltinCompanion: false},
-			// An external companion the node verified to be its own agy sign-in (#28936).
-			{Name: "local-agy", Source: "agy", Agent: "agy", ModelRun: true},
-			{Name: "paseo-agy", Source: "paseo", Agent: "agy"},
-			{Name: "paseo-codex", Source: "paseo", Agent: "codex"},
-			{Name: "codex", Source: "zshrc", Agent: "codex"},
-		},
-		"m2": {
-			{Name: "mixed-agy", Source: "agy", Agent: "agy", BuiltinCompanion: true},
-		},
-	}
-	f.devices = []Device{{ID: "server", Name: "server", Online: true}, {ID: "m2", Name: "m2", Online: true}}
-	f.sessions["m2"] = nil
-	f.hello.Assistant.Machines = []string{"server", "m2"}
-	f.answerNode(DeviceLaunchersList, func(device string, _ json.RawMessage) (any, error) {
-		return map[string]any{"launchers": byMachine[device]}, nil
-	})
-
-	p := purposeOf(t, s, "kb")
-	for _, want := range []string{"launcher.agy", "launcher.local-agy", "launcher.codex"} {
-		if !slices.Contains(p.ProviderIDs, want) {
-			t.Fatalf("expected %s in provider_ids, got %v", want, p.ProviderIDs)
-		}
-	}
-	for _, reject := range []string{"launcher.ext-agy", "launcher.paseo-agy", "launcher.paseo-codex", "launcher.mixed-agy"} {
-		if slices.Contains(p.ProviderIDs, reject) {
-			t.Fatalf("unsupported runtime provider %s offered in provider_ids: %v", reject, p.ProviderIDs)
-		}
-		if _, err := s.models().ApiConfig(ctx, ModelBinding{Provider: reject}); err == nil {
-			t.Fatalf("apiConfig unexpectedly admitted %s", reject)
-		}
-		if r := modelRequest(s, http.MethodPatch, "kb", fmt.Sprintf(`{"revision":%d,"provider":%q}`, p.Revision, reject)); r.Code != http.StatusBadRequest {
-			t.Fatalf("PATCH unexpectedly admitted %s: %d %s", reject, r.Code, r.Body.String())
-		}
-	}
-
-	// Built-in Antigravity companion is accepted by apiConfig and PATCH.
-	if c, err := s.models().ApiConfig(ctx, ModelBinding{Provider: "launcher.agy"}); err != nil || c.RunLauncher != "agy" {
-		t.Fatalf("apiConfig for built-in agy companion: %+v %v", c, err)
-	}
-	if r := modelRequest(s, http.MethodPatch, "kb", fmt.Sprintf(`{"revision":%d,"provider":"launcher.agy"}`, p.Revision)); r.Code != http.StatusOK {
-		t.Fatalf("PATCH built-in agy companion: %d %s", r.Code, r.Body.String())
-	}
-	// So is an external companion the node reports model_run for: the node runs its own agy for it.
-	if c, err := s.models().ApiConfig(ctx, ModelBinding{Provider: "launcher.local-agy"}); err != nil || c.RunLauncher != "local-agy" || c.ViaMachine != "server" {
-		t.Fatalf("apiConfig for model_run agy companion: %+v %v", c, err)
-	}
-	p = purposeOf(t, s, "kb")
-	if r := modelRequest(s, http.MethodPatch, "kb", fmt.Sprintf(`{"revision":%d,"provider":"launcher.local-agy"}`, p.Revision)); r.Code != http.StatusOK {
-		t.Fatalf("PATCH model_run agy companion: %d %s", r.Code, r.Body.String())
-	}
-
-	// modelLauncherCompatible also rejects external agy and runtime-backed codex for API purposes while admitting
-	// built-in companion agy and shell codex.
-	apiPurpose, err := s.models().ModelPurposeDef(ctx, "kb")
-	if err != nil {
-		t.Fatal(err)
-	}
-	apiPurpose.MachineID = "server"
-	for _, tc := range []struct {
-		name string
-		l    ConfiguredLauncher
-		want bool
-	}{
-		{"builtin agy companion", ConfiguredLauncher{Launcher: proto.Launcher{Name: "agy", Source: "agy", Agent: "agy", BuiltinCompanion: true}}, true},
-		{"external agy runtime", ConfiguredLauncher{Launcher: proto.Launcher{Name: "agy", Source: "agy", Agent: "agy", BuiltinCompanion: false}}, false},
-		{"external agy runtime on the node's agy sign-in", ConfiguredLauncher{Launcher: proto.Launcher{Name: "agy", Source: "agy", Agent: "agy", ModelRun: true}}, true},
-		{"paseo agy runtime", ConfiguredLauncher{Launcher: proto.Launcher{Name: "paseo-agy", Source: "paseo", Agent: "agy"}}, false},
-		{"paseo codex runtime", ConfiguredLauncher{Launcher: proto.Launcher{Name: "paseo-codex", Source: "paseo", Agent: "codex"}}, false},
-		{"zshrc codex launcher", ConfiguredLauncher{Launcher: proto.Launcher{Name: "codex", Source: "zshrc", Agent: "codex"}}, true},
-	} {
-		if got := s.models().ModelLauncherCompatible(apiPurpose, tc.l, nil); got != tc.want {
-			t.Errorf("modelLauncherCompatible(%s) = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-
-	// Multi-machine provenance: same launcher name backed by external runtime on "server" and built-in companion on "m2"
-	// is excluded when the main chat machine is "server", and admitted only when the main chat machine is "m2".
-	t.Run("multi-machine provenance", func(t *testing.T) {
-		ms, mf, _ := modelService(t)
-		multi := map[string][]proto.Launcher{
-			"server": {{Name: "shared-agy", Source: "agy", Agent: "agy", BuiltinCompanion: false}},
-			"m2":     {{Name: "shared-agy", Source: "agy", Agent: "agy", BuiltinCompanion: true}},
-		}
-		mf.devices = []Device{{ID: "server", Name: "server", Online: true}, {ID: "m2", Name: "m2", Online: true}}
-		mf.sessions["m2"] = nil
-		mf.hello.Assistant.Machines = []string{"server", "m2"}
-		mf.answerNode(DeviceLaunchersList, func(device string, _ json.RawMessage) (any, error) {
-			return map[string]any{"launchers": multi[device]}, nil
-		})
-		if p := purposeOf(t, ms, "kb"); slices.Contains(p.ProviderIDs, "launcher.shared-agy") {
-			t.Fatalf("external runtime on main machine server should not be offered: %v", p.ProviderIDs)
-		}
-		if _, err := ms.models().ApiConfig(ctx, ModelBinding{Provider: "launcher.shared-agy"}); err == nil {
-			t.Fatal("apiConfig admitted external runtime on main machine server")
-		}
-		mf.hello.Assistant.MachineID = "m2"
-		ms.settingsChanged(ctx)
-		if p := purposeOf(t, ms, "kb"); !slices.Contains(p.ProviderIDs, "launcher.shared-agy") {
-			t.Fatalf("built-in companion on main machine m2 should be offered: %v", p.ProviderIDs)
-		}
-		if c, err := ms.models().ApiConfig(ctx, ModelBinding{Provider: "launcher.shared-agy"}); err != nil || c.RunLauncher != "shared-agy" || c.ViaMachine != "m2" {
-			t.Fatalf("apiConfig for built-in companion on m2: %+v %v", c, err)
-		}
-	})
 }

@@ -1,0 +1,37 @@
+# The extension memory read's mappings (internal/assistant/memoryread, #7891; docs/extensions/extensions.md "Assistant
+# memory"): what an extension granted assistant.memory.read reads of the assistant's memory, the memory files of every
+# space it may be shown, the main track's first, without the index, with their frontmatter read and their text within
+# bounds. Replay it from server/ on the commit before the move, after its preparation commit (memory_rpc.go's read moves
+# unchanged into memory_read.go; memory_rpc.go keeps memorySpaces, memoryCallError and errMemoryMachineOffline):
+#   go run ./scripts/assistant_extract -export-members -set memory_read.go -field zzmemoryread \
+#     -to internal/assistant/memoryread \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/memoryread.map rewrite
+# It runs without -tests: the root's two extension memory tests stay in memory_rpc_test.go (they run assistant.memory
+# through a whole Service with the fake hub's node), and TestMemoryFrontmatter moves by hand (below).
+# The rewrite moves the file (git mv), turns s.memorySpaces, s.extensionHides and s.memory into Host methods and s.logf
+# into the base's Logf, and exports ExtensionMemory, which conversations_rpc.go reaches. Then the hand edits, which the
+# move's commit lists:
+# - The generated zzmemoryread_wire.go goes, and conversations_rpc.go comes back from the commit before the move. The
+#   root's memory_rpc.go gets the accessor s.memoryRead() (the component holds no state, so it is made on each use and
+#   the Service gains no field), the forwarder extensionMemory (conversations_rpc.go), and the adapter memoryReadHost
+#   with the Service in a field (pointer receivers).
+# - memoryCallError(err) becomes c.host.CallError(err): the codes stay in the root, beside errNoAssistantMachine
+#   (start.go), errMemoryMachineOffline (which profile.go returns) and conversationsCallError.
+# - memoryread/host.go is by hand: the package doc, the layer (library: it holds no domain concept, and its effects,
+#   the memory call and the log, are the Host's), and a Host that names platform.Base's Logf itself rather than
+#   embedding the base; Component (no state) and New. ExtensionMemory gets a doc.
+# - TestMemoryFrontmatter moves from the root's memory_rpc_test.go into memoryread/memory_read_test.go unchanged, and
+#   the root file's first comment names the package. memory_read_test.go also tests the read on a fake Host.
+#
+# What stays in the root, and why: memorySpaces (memory_assemble_test.go calls it, and docs/assistant/health.md cites it
+# in memory_rpc.go), memoryCallError and errMemoryMachineOffline (above), and the root's two extension memory tests
+# (above). The debt is the forwarder extensionMemory.
+
+# The Service members the component reaches through its Host (Logf comes from platform.map's base lines; the Host
+# names it itself rather than embedding platform.Base).
+host memorySpaces MemorySpaces
+host extensionHides ExtensionHides
+host memory Memory
+
+# The exported name of what the rest of the package calls.
+export extensionMemory ExtensionMemory

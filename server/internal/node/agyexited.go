@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -79,6 +80,10 @@ func (n *Node) projectAgyExits(list []proto.Session, terminalCapabilities bool, 
 		conversation := conversations[k]
 		source := companion[s.SessionID]
 		if state == agyLockHeld {
+			if len(s.Background) == 0 && len(source.paneBackground) > 0 {
+				agy.NewBackgroundTasks(source.paneBackground, s.BackgroundEnded()).Apply(s)
+				n.agyRuntimeTaskLogs(s, conversation, pass)
+			}
 			if !terminalCapabilities {
 				continue
 			}
@@ -96,12 +101,10 @@ func (n *Node) projectAgyExits(list []proto.Session, terminalCapabilities bool, 
 			len(s.Queued) > 0 || s.PendingInteractions > 0 {
 			continue
 		}
-		switch state {
-		case agyLockFree, agyLockMissing, agyLockUnprobed:
-		default:
+		if state != agyLockFree && state != agyLockMissing && state != agyLockUnprobed {
 			continue
 		}
-		reportedTasks := len(s.Background) > 0 || source.hasPaneBackground
+		reportedTasks := len(s.Background) > 0 || len(source.paneBackground) > 0
 		checkWork := s.Status == proto.StatusWorking || reportedTasks
 		if checkWork {
 			p := processes()
@@ -112,7 +115,7 @@ func (n *Node) projectAgyExits(list []proto.Session, terminalCapabilities bool, 
 			// an unreadable export each leave the companion's status in place.
 			meta, ok := n.agyTranscriptMetaIn(root, conversation, now, agyFullTranscriptPath)
 			if !ok || !meta.completeRead || s.Status == proto.StatusWorking &&
-				(meta.turn.finalSeq == 0 || !reportedTasks && len(meta.background.running) == 0) {
+				(meta.Turn().FinalSeq() == 0 || !reportedTasks && len(meta.background.Running()) == 0) {
 				continue
 			}
 		} else if state != agyLockFree &&
@@ -137,11 +140,7 @@ func (n *Node) agyRuntimeReadRow(h *runtimeConn, row proto.Session) proto.Sessio
 	return rows[0]
 }
 
-type agyExitProcessSnapshot struct {
-	complete bool
-	external bool
-	acp      bool
-}
+type agyExitProcessSnapshot struct{ complete, external, acp bool }
 
 // agyExitProcesses checks for a CLI that might still own work without a presence lock. Platforms that cannot
 // attribute an agy process to a conversation, including Windows, keep ambiguous rows until that process exits.
@@ -152,8 +151,7 @@ func agyExitProcesses() agyExitProcessSnapshot {
 	if err != nil {
 		return agyExitProcessSnapshot{}
 	}
-	var found agyExitProcessSnapshot
-	self := os.Getpid()
+	found, self := agyExitProcessSnapshot{}, os.Getpid()
 	for pid, proc := range procs {
 		if ctx.Err() != nil {
 			return agyExitProcessSnapshot{}

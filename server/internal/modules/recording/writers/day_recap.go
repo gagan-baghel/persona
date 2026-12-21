@@ -2,15 +2,13 @@ package writers
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"math"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/recapalgo"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -29,15 +27,19 @@ func armRecap(r *Recording, reason string, now time.Time) {
 // askDayRecap is AskMinutes for day recording r (as read under recMu, which the caller holds): a recap from what the
 // hub has now, never a push; ErrRecordingIncomplete while it has no text. Asking again is trying again: the chunks the
 // model gave up on, or that wait after running out of time, are noted afresh (retryRecapNotes).
-func (e *engine) askDayRecap(r *Recording) error {
+func (e *engine) askDayRecap(r *Recording, silent bool) error {
 	if r.Chars == 0 {
 		return ErrRecordingIncomplete
 	}
 	if err := e.Store.retryRecapNotes(string(r.ID)); err != nil {
 		return err
 	}
+	// A normal evening/final due already queued keeps its push semantics; a silent request may mark only a new asked
+	// target or an already silent one.
+	silent = silent && (r.RecapDue == nil || r.RecapDue.Silent)
 	r.RecapAsks++
 	armRecap(r, RecapDueAsked, e.now())
+	r.RecapDue.Silent = silent
 	return e.Store.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 }
 
@@ -198,100 +200,37 @@ func rebaseRecap(r *Recording, recapped bool, now time.Time) {
 }
 
 // withdrawRepaired takes out of rc what upload u no longer says (see repairDayRecap) and gives it u's gaps; false when
-// nothing changed.
+// nothing changed. The pure filter is recapalgo.WithdrawRepaired; this adapter reads the upload's starts and gaps and
+// writes the filtered content back into the persisted recap without touching its version or timestamps.
 func withdrawRepaired(rc *DayRecap, u *RecordingUpload) bool {
 	starts := map[float64]bool{}
 	for _, sg := range u.Segments { // cleaned: only those with text
 		starts[sg.Start] = true
 	}
-	var erased, gaps []CoverageGap
-	if c := u.Coverage; c != nil {
-		gaps = gapsWithin(c.Gaps, rc.Covers.From, rc.Covers.To)
-		for _, g := range c.Gaps {
-			if g.Reason == GapErased {
-				erased = append(erased, g)
-			}
-		}
+	var coverageGaps []CoverageGap
+	if u.Coverage != nil {
+		coverageGaps = u.Coverage.Gaps
 	}
-	overlaps := func(from, to float64) bool {
-		return slices.ContainsFunc(erased, func(g CoverageGap) bool { return g.From <= to && g.To >= from })
-	}
-	// gone: at no longer starts a line with text, or (the phone's own log disagreeing) lies in an erased gap.
-	gone := func(at float64) bool { return !starts[at] || overlaps(at, at) }
-	changed := rc.Summary != ""
-	rc.Summary = "" // it may quote anything the PUT took out
-	timeline := rc.Timeline[:0]
-	for _, en := range rc.Timeline {
-		if overlaps(en.From, en.To) {
-			changed = true
-			continue
-		}
-		n := len(en.Points)
-		en.Points = slices.DeleteFunc(en.Points, func(p MinutesPoint) bool { return gone(p.At) })
-		changed = changed || len(en.Points) != n
-		if len(en.Points) > 0 {
-			timeline = append(timeline, en)
-		}
-	}
-	rc.Timeline = timeline
-	n := len(rc.Actions)
-	rc.Actions = slices.DeleteFunc(rc.Actions, func(a MinutesAction) bool { return gone(a.At) })
-	changed = changed || len(rc.Actions) != n
-	if !slices.Equal(rc.Gaps, gaps) {
-		rc.Gaps, changed = gaps, true
-	}
+	extRC := toRecap(rc)
+	changed := recapalgo.WithdrawRepaired(extRC, starts, toRecapGaps(coverageGaps))
+	rc.Summary = extRC.Summary
+	rc.Timeline = fromRecapEntries(extRC.Timeline)
+	rc.Actions = fromRecapActions(extRC.Actions)
+	rc.Gaps = fromRecapGaps(extRC.Gaps)
 	return changed
 }
 
-// gapsWithin is the part of gaps inside from–to, each cut to it.
-func gapsWithin(gaps []CoverageGap, from, to float64) []CoverageGap {
-	var out []CoverageGap
-	for _, g := range gaps {
-		if g.To <= from || g.From >= to {
-			continue
-		}
-		g.From, g.To = max(g.From, from), min(g.To, to)
-		out = append(out, g)
-	}
-	return out
-}
-
-// recapTodoNear is how far apart in time two actions with the same who and what may be and still be one task: one
-// said again later in the day is another.
-const recapTodoNear = 15 * 60
-
 // recapTaskKey is what makes a recap's action the same task in any version: who and what, trimmed and case-folded,
 // hashed (meta.json keeps it, and is searched).
-func recapTaskKey(who, what string) string {
-	norm := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
-	h := sha256.Sum256([]byte(norm(who) + "\x00" + norm(what)))
-	return hex.EncodeToString(h[:12])
-}
+func recapTaskKey(who, what string) string { return recapalgo.TaskKey(who, what) }
 
 // keepRecapTodos gives rc's actions the to-dos made of the same task in any version of r's recap: same who and what,
 // said within recapTodoNear of it, the nearest first; each to-do goes to one action at most. True when it gave any.
 func keepRecapTodos(rc *DayRecap, todos []RecapTodo) bool {
-	used, gave := map[string]bool{}, false
+	actions := toRecapActions(rc.Actions)
+	gave := recapalgo.KeepRecapTodos(actions, toRecapTodos(todos))
 	for i := range rc.Actions {
-		a := &rc.Actions[i]
-		if a.TodoID != "" {
-			used[a.TodoID] = true
-		}
-	}
-	for i := range rc.Actions {
-		a := &rc.Actions[i]
-		if a.TodoID != "" {
-			continue
-		}
-		key, best, gap := recapTaskKey(a.Who, a.What), "", math.Inf(1)
-		for _, t := range todos {
-			if d := math.Abs(t.At - a.At); t.Task == key && !used[t.Todo] && d <= recapTodoNear && d < gap {
-				best, gap = t.Todo, d
-			}
-		}
-		if best != "" {
-			a.TodoID, used[best], gave = best, true, true
-		}
+		rc.Actions[i].TodoID = string(actions[i].TodoID)
 	}
 	return gave
 }
@@ -374,70 +313,31 @@ func gapReason(l i18n.Lang, reason string) string {
 
 // renderDayRecap is recap.md: the recap with clock times in zone, the meetings and what was said outside them apart,
 // then the suggested to-dos; sections without anything are left out. Its headings and fixed words are in the
-// recap's language (kb-day-recap.json).
+// recap's language (kb-day-recap.json). The layout and boundaries are recapalgo.RenderDayRecap; every word and
+// parameterized sentence is resolved here through the i18n lookup so its substitution rules stay unchanged.
 func renderDayRecap(rc *DayRecap, start time.Time, zone *time.Location) string {
 	l := storedLang(rc.Language)
 	clock := func(sec float64) string { return start.Add(seconds(sec)).In(zone).Format("15:04") }
-	aside := func(text string) string { return i18n.T(l, "kb-day-recap.aside", i18n.Args{"text": text}) }
-	var b strings.Builder
-	b.WriteString("# " + i18n.T(l, "kb-day-recap.title", i18n.Args{"day": rc.Day}) + "\n\n")
-	if rc.Summary != "" {
-		b.WriteString(rc.Summary + "\n\n")
+	labels := recapalgo.Labels{
+		SoFar:    i18n.T(l, "kb-day-recap.so_far"),
+		ListSep:  i18n.T(l, "kb-day-recap.list_sep"),
+		Meetings: i18n.T(l, "kb-day-recap.meetings"),
+		Outside:  i18n.T(l, "kb-day-recap.outside"),
+		Actions:  i18n.T(l, "kb-day-recap.actions"),
+		Partial:  i18n.T(l, "kb-day-recap.partial"),
+		Title:    func(day string) string { return i18n.T(l, "kb-day-recap.title", i18n.Args{"day": day}) },
+		Covers: func(from, to string) string {
+			return i18n.T(l, "kb-day-recap.covers", i18n.Args{"from": from, "to": to})
+		},
+		Gap: func(from, to, reason string) string {
+			return i18n.T(l, "kb-day-recap.gap", i18n.Args{"from": from, "to": to, "reason": reason})
+		},
+		NotRecorded: func(gaps string) string {
+			return i18n.T(l, "kb-day-recap.not_recorded", i18n.Args{"gaps": gaps})
+		},
+		Aside:     func(text string) string { return i18n.T(l, "kb-day-recap.aside", i18n.Args{"text": text}) },
+		Owner:     func(who string) string { return i18n.T(l, "kb-day-recap.owner", i18n.Args{"who": who}) },
+		GapReason: func(reason recapalgo.GapReason) string { return gapReason(l, string(reason)) },
 	}
-	b.WriteString("- " + i18n.T(l, "kb-day-recap.covers", i18n.Args{"from": clock(rc.Covers.From), "to": clock(rc.Covers.To)}))
-	if !rc.Final {
-		b.WriteString(i18n.T(l, "kb-day-recap.so_far"))
-	}
-	b.WriteByte('\n')
-	if len(rc.Gaps) > 0 {
-		var gaps []string
-		for _, g := range rc.Gaps {
-			gaps = append(gaps, i18n.T(l, "kb-day-recap.gap", i18n.Args{"from": clock(g.From), "to": clock(g.To), "reason": gapReason(l, g.Reason)}))
-		}
-		b.WriteString("- " + i18n.T(l, "kb-day-recap.not_recorded", i18n.Args{"gaps": strings.Join(gaps, i18n.T(l, "kb-day-recap.list_sep"))}) + "\n")
-	}
-	section := func(title, kind string) {
-		first := true
-		for _, en := range rc.Timeline {
-			if en.Kind != kind {
-				continue
-			}
-			if first {
-				b.WriteString("\n## " + title + "\n\n")
-				first = false
-			}
-			b.WriteString("- " + clock(en.From) + "–" + clock(en.To) + " " + en.Title)
-			if m := en.Meeting; m != nil && m.Name != "" && m.Name != en.Title {
-				b.WriteString(aside(m.Name))
-			}
-			b.WriteByte('\n')
-			for _, p := range en.Points {
-				b.WriteString("  - [" + clock(p.At) + "] " + p.Text)
-				if p.Who != "" {
-					b.WriteString(aside(p.Who))
-				}
-				b.WriteByte('\n')
-			}
-		}
-	}
-	section(i18n.T(l, "kb-day-recap.meetings"), RecapMeeting)
-	section(i18n.T(l, "kb-day-recap.outside"), RecapOutside)
-	if len(rc.Actions) > 0 {
-		b.WriteString("\n## " + i18n.T(l, "kb-day-recap.actions") + "\n\n")
-		for _, a := range rc.Actions {
-			b.WriteString("- [" + clock(a.At) + "] ")
-			if a.Who != "" {
-				b.WriteString(i18n.T(l, "kb-day-recap.owner", i18n.Args{"who": a.Who}))
-			}
-			b.WriteString(a.What)
-			if by := cmp.Or(a.By, a.DueDate); by != "" {
-				b.WriteString(aside(by))
-			}
-			b.WriteByte('\n')
-		}
-	}
-	if rc.Partial {
-		b.WriteString("\n> " + i18n.T(l, "kb-day-recap.partial") + "\n")
-	}
-	return strings.TrimRight(b.String(), "\n")
+	return recapalgo.RenderDayRecap(toRecap(rc), recapalgo.RenderOptions{Labels: labels, Clock: clock})
 }

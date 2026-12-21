@@ -21,7 +21,7 @@ type inboxTaskLinkResult struct {
 
 func (s *Service) inboxTaskLinkRoutes() {
 	s.handle("POST /api/v1/inbox/{id}/task-link/recheck", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
+		if !inboxItemUp(s, w, r) {
 			return
 		}
 		out, code, err := s.recheckInboxTask(r.Context(), r.PathValue("id"))
@@ -154,7 +154,7 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 		return out, http.StatusOK, nil
 	}
 	if !confirmed {
-		delete(b.listMemo.kept, id)
+		b.listMemo.forget(id)
 		notify := assistantwire.InboxChangedItem{ID: it.ID, Source: it.Source, Kind: it.Kind, Title: it.Title}
 		out.Status, out.Item = "suggested", it.listed()
 		b.mu.Unlock()

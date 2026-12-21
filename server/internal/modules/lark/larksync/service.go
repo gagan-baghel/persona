@@ -46,6 +46,7 @@ type Host interface {
 	SealSecret(plain string) (string, error)
 	OpenSecret(sealed string) (string, error)
 	PrimaryApp(ctx context.Context) (appID, secret, domain string)
+	PrimaryTokens(ctx context.Context) larksyncwire.TokenSource
 	Registrar() syncRegistrar
 	RegisteredDomain(region string) string
 	CanWrite(r *http.Request) bool
@@ -223,6 +224,9 @@ type syncBinding struct {
 	// sealed, and whose authorization it is, so a restarted hub polls the same one and a card already sent still works.
 	AuthLinkEnc string `json:"auth_link_enc,omitempty"`
 	AuthOwner   string `json:"auth_owner,omitempty"`
+	// AuthScopes are the scopes that authorization asks for, so a later ask for a scope it lacks starts its own rather
+	// than sharing a page that would not grant it. One kept by an older hub has none: it asked for MeetingScope.
+	AuthScopes []string `json:"auth_scopes,omitempty"`
 }
 
 // pending says whether b is an authorization under way rather than a binding.
@@ -377,6 +381,9 @@ type Service struct {
 
 	lastPrune time.Time
 
+	// ownerBegin is held while AskOwner joins or starts the owner's authorization, so two asked at once (the meeting's
+	// and the calendar's) never both start one without the other's scopes: the second joins the first, or covers it.
+	ownerBegin sync.Mutex
 	// ownerAsk is the meetings' authorization of the owner this hub polls (meeting_grant.go), nil when none.
 	ownerMu  sync.Mutex
 	ownerAsk *ownerAsk
@@ -430,7 +437,10 @@ var (
 	errNoBot        = i18n.Err("hub-larksync.no_bot")
 	errNoBinding    = i18n.Err("hub-larksync.no_binding")
 	errNoApp        = i18n.Err("hub-larksync.no_app")
-	errRunning      = errors.New("lark sync: the binding is running")
+	// errTokensFromExtension refuses what needs the app secret (registration, device authorization) on an app whose
+	// tokens an extension supplies (docs/extensions/lark-token-providers.md).
+	errTokensFromExtension = i18n.Err("hub-larksync.tokens_from_extension")
+	errRunning             = errors.New("lark sync: the binding is running")
 )
 
 // seal seals plain with the manager's secret.key through Host: every value the sync seals goes through here, kept in
@@ -577,6 +587,10 @@ func (st syncState) clone() syncState {
 func (s *Service) app(ctx context.Context, st *syncState, botID string) (larksyncwire.App, error) {
 	if botID == larksyncwire.PrimaryBot {
 		id, secret, domain := s.host.PrimaryApp(ctx)
+		if tokens := s.host.PrimaryTokens(ctx); id != "" && tokens != nil {
+			// An extension supplies its tokens: no secret is read or sent, whatever else is configured.
+			return larksyncwire.App{AppID: id, Domain: domain, Tokens: tokens}, nil
+		}
 		if id == "" || secret == "" {
 			return larksyncwire.App{}, errNoApp
 		}

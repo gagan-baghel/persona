@@ -78,6 +78,8 @@ internal fun LazyListScope.machineControls(
     /** False while the manager it goes through is offline (several managers): no Reconnect row then, as on the web. */
     canReconnect: Boolean = true,
     onEngine: () -> Unit,
+    /** One-step entry to this computer's home terminal space (`pane_home_space`), shown while online. */
+    onHomeTerminal: (() -> Unit)? = null,
     onReconnect: () -> Unit,
     botmux: Boolean? = null,
     botmuxSaving: Boolean = false,
@@ -89,36 +91,62 @@ internal fun LazyListScope.machineControls(
     /** Remove computer, on a hub that supports `machine_remove` for eligible computers; null: no row. */
     remove: MachineRemoveRow? = null,
 ) {
-    val rows = 1 + (if (rename != null) 1 else 0) + (if (botmux != null) 1 else 0) + (if (move != null) 1 else 0) + (if (canReconnect) 1 else 0)
-    val first = if (rename != null) 1 else 0
+    val rows = 1 + (if (rename != null) 1 else 0) + (if (onHomeTerminal != null) 1 else 0) + (if (botmux != null) 1 else 0) + (if (move != null) 1 else 0) + (if (canReconnect) 1 else 0)
+    var index = 0
     item("controls-title") { JSectionHeader(stringResource(R.string.machines_controls_title)) }
-    if (rename != null) item("rename") {
-        JGroupItem(GroupPosition.of(0, rows)) {
-            JRow(stringResource(R.string.machines_rename), leadingIcon = PhIcons.PencilSimple, value = machine.displayName, enabled = !rename.busy,
-                onClick = rename.onClick, trailing = if (rename.busy) ({ JSpinner() }) else null)
+    if (rename != null) {
+        val pos = GroupPosition.of(index++, rows)
+        item("rename") {
+            JGroupItem(pos) {
+                JRow(stringResource(R.string.machines_rename), leadingIcon = PhIcons.PencilSimple, value = machine.displayName, enabled = !rename.busy,
+                    onClick = rename.onClick, trailing = if (rename.busy) ({ JSpinner() }) else null)
+            }
         }
     }
+    val enginePos = GroupPosition.of(index++, rows)
     item("engine") {
-        JGroupItem(GroupPosition.of(first, rows)) {
+        JGroupItem(enginePos) {
             // A set of several engines (set up on the web) is named in full: "herdr + Orca + Paseo" (#17052).
             JRow(stringResource(R.string.machines_engine), leadingIcon = PhIcons.TerminalWindow, value = Engines.summary(machine).text(), onClick = onEngine)
         }
     }
-    if (botmux != null) item("botmux") {
-        JGroupItem(GroupPosition.of(first + 1, rows)) {
-            JSwitchRow(stringResource(R.string.machines_botmux), botmux, onBotmux, leadingIcon = PhIcons.Stack, enabled = !botmuxSaving)
+    if (onHomeTerminal != null) {
+        val terminalPos = GroupPosition.of(index++, rows)
+        item("home-terminal") {
+            JGroupItem(terminalPos) {
+                JRow(
+                    title = stringResource(R.string.machines_terminal_title),
+                    subtitle = stringResource(R.string.machines_terminal_subtitle),
+                    leadingIcon = PersonaIcons.terminal,
+                    onClick = onHomeTerminal,
+                )
+            }
         }
     }
-    if (move != null) item("move") {
-        JGroupItem(GroupPosition.of(first + if (botmux != null) 2 else 1, rows)) {
-            JRow(stringResource(R.string.machines_move), leadingIcon = PhIcons.Robot, value = move.current, enabled = !move.busy,
-                onClick = move.onClick, trailing = if (move.busy) ({ JSpinner() }) else null)
+    if (botmux != null) {
+        val botmuxPos = GroupPosition.of(index++, rows)
+        item("botmux") {
+            JGroupItem(botmuxPos) {
+                JSwitchRow(stringResource(R.string.machines_botmux), botmux, onBotmux, leadingIcon = PhIcons.Stack, enabled = !botmuxSaving)
+            }
         }
     }
-    if (canReconnect) item("reconnect") {
-        JGroupItem(GroupPosition.of(rows - 1, rows)) {
-            JRow(stringResource(if (reconnecting) R.string.machines_reconnecting else R.string.machines_reconnect), leadingIcon = PhIcons.ArrowClockwise, enabled = !reconnecting,
-                onClick = onReconnect, chevron = false, trailing = if (reconnecting) ({ JSpinner() }) else null)
+    if (move != null) {
+        val movePos = GroupPosition.of(index++, rows)
+        item("move") {
+            JGroupItem(movePos) {
+                JRow(stringResource(R.string.machines_move), leadingIcon = PhIcons.Robot, value = move.current, enabled = !move.busy,
+                    onClick = move.onClick, trailing = if (move.busy) ({ JSpinner() }) else null)
+            }
+        }
+    }
+    if (canReconnect) {
+        val reconnectPos = GroupPosition.of(index, rows)
+        item("reconnect") {
+            JGroupItem(reconnectPos) {
+                JRow(stringResource(if (reconnecting) R.string.machines_reconnecting else R.string.machines_reconnect), leadingIcon = PhIcons.ArrowClockwise, enabled = !reconnecting,
+                    onClick = onReconnect, chevron = false, trailing = if (reconnecting) ({ JSpinner() }) else null)
+            }
         }
     }
     item("controls-note") {

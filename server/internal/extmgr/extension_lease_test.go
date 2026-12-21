@@ -64,6 +64,10 @@ func (r *renewSeen) list() []renewCall {
 func leaseMachine(h *Manager, id string, seen *renewSeen, answer func(ctx context.Context) error) *Machine {
 	m := &Machine{cfg: MachineConfig{ID: id, Name: id}, online: true, info: proto.NodeInfo{OS: "linux", Arch: "amd64"}}
 	m.peer = packageCaller{call: func(ctx context.Context, method string, params, out any) error {
+		if method == "plugin.node.status" {
+			out.(*proto.PluginNodeStates).Programs = []proto.PluginNodeState{{ID: "example-helper", Version: "1.0.0", State: "running"}}
+			return nil
+		}
 		if method != "plugin.node.renew" {
 			return nil
 		}
@@ -109,7 +113,11 @@ func leaseTestHub(t *testing.T, machines ...string) (*Manager, *leaseStore) {
 	h.store = store
 	startTestExtensions(t, h)
 	reg := h.extensions.reg
-	pv, err := reg.Preview(ctx, "dir:"+helperPackage(t), "")
+	dir := helperPackage(t)
+	editManifest(t, dir, func(manifest map[string]any) {
+		manifest["secrets"].([]any)[0].(map[string]any)["required"] = true
+	})
+	pv, err := reg.Preview(ctx, "dir:"+dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +210,7 @@ func TestExtensionLeasesRenewWhileForegroundPoolIsFull(t *testing.T) {
 func TestExtensionLeasesFailOpenOnTransientErrorWithinTheLease(t *testing.T) {
 	h, store := leaseTestHub(t, "box")
 	seen := &renewSeen{}
-	leaseMachine(h, "box", seen, nil)
+	m := leaseMachine(h, "box", seen, nil)
 	full := int(extensionLease / time.Second)
 	renewRound(t, h, 20*time.Second)
 	if !renewedHelper(seen.list(), full, full) {
@@ -211,6 +219,10 @@ func TestExtensionLeasesFailOpenOnTransientErrorWithinTheLease(t *testing.T) {
 	// The settings change (the readiness known before no longer holds) and the database fails as it is checked again.
 	store.fail.Store(true)
 	if err := h.extensions.reg.SetConfig(context.Background(), "example-helper", json.RawMessage(`{"computers":["box","spare"]}`), "test"); err != nil {
+		t.Fatal(err)
+	}
+	// Join a sync while the secret store is unavailable, before the next tick.
+	if err := h.syncExtensionNodes(t.Context(), m); err != nil {
 		t.Fatal(err)
 	}
 	before := len(seen.list())
@@ -232,12 +244,14 @@ func TestExtensionLeasesUnknownPastTheGrantRenewsNothing(t *testing.T) {
 	seen := &renewSeen{}
 	leaseMachine(h, "box", seen, nil)
 	renewRound(t, h, 20*time.Second)
+	// SetConfig starts a background sync that also reads the lease clock.
+	// Advance it before that sync and keep it fixed through recovery.
+	later := time.Now().Add(extensionLease + time.Minute)
+	h.extensionLeaseNow = func() time.Time { return later }
 	store.fail.Store(true)
 	if err := h.extensions.reg.SetConfig(context.Background(), "example-helper", json.RawMessage(`{"computers":["box","spare"]}`), "test"); err != nil {
 		t.Fatal(err)
 	}
-	later := time.Now().Add(extensionLease + time.Minute)
-	h.extensionLeaseNow = func() time.Time { return later }
 	before := len(seen.list())
 	renewRound(t, h, 20*time.Second)
 	if calls := seen.list()[before:]; renewedHelper(calls, 0, 1<<30) {
@@ -245,7 +259,6 @@ func TestExtensionLeasesUnknownPastTheGrantRenewsNothing(t *testing.T) {
 	}
 	// Known again: renewed in full.
 	store.fail.Store(false)
-	h.extensionLeaseNow = nil
 	before = len(seen.list())
 	renewRound(t, h, 20*time.Second)
 	if calls := seen.list()[before:]; !renewedHelper(calls, int(extensionLease/time.Second), int(extensionLease/time.Second)) {
@@ -321,5 +334,209 @@ func TestExtensionLeasesFanOutIsBounded(t *testing.T) {
 	}
 	if extensionRenewTimeout != 10*time.Second || extensionLeaseFanOut != 4 || extensionReadinessWait != 3*time.Second {
 		t.Fatal(fmt.Sprint("bounds changed: ", extensionRenewTimeout, extensionLeaseFanOut, extensionReadinessWait))
+	}
+}
+
+// The node acknowledges renew even when its process has already expired.
+// Observe recovery through the normal connection and lease entry points.
+func TestExtensionLeasesResyncLeaseExpiredProgram(t *testing.T) {
+	for _, scenario := range []string{"reported", "lost expiry", "manager restart"} {
+		t.Run(scenario, func(t *testing.T) {
+			const id = "example-helper"
+			h, _ := leaseTestHub(t, "box")
+			now := time.Now()
+			h.extensionLeaseNow = func() time.Time { return now }
+			if scenario == "manager restart" {
+				restartExtensions(h) // reload the installation from Postgres without a grant or a state row
+			}
+			m, seen := extensionNodeMachine(t, h, "box", "linux", "amd64", false)
+			synced := make(chan struct{}, 1)
+			var probes int
+			peer := m.peer
+			m.peer = packageCaller{nodeCaller: peer, call: func(ctx context.Context, method string, params, out any) error {
+				if method == "plugin.node.status" {
+					probes++
+					if scenario == "lost expiry" && probes == 1 {
+						return errors.New("lost status reply")
+					}
+					out.(*proto.PluginNodeStates).Programs = []proto.PluginNodeState{{ID: id, Version: "1.0.0", State: "lease_expired"}}
+					return nil
+				}
+				err := peer.Call(ctx, method, params, out)
+				if method == "plugin.node.sync" {
+					synced <- struct{}{}
+				}
+				return err
+			}}
+			waitRunning := func() {
+				t.Helper()
+				select {
+				case <-synced:
+				case <-time.After(5 * time.Second):
+					t.Fatalf("no sync: %v", seen())
+				}
+				withNodeSyncsHeld(h, "box", func() {
+					if rows := h.extensions.nodes.views(id); len(rows) != 1 || rows[0].State != "running" {
+						t.Fatalf("after sync: %+v", rows)
+					}
+				})
+			}
+			if scenario != "manager restart" {
+				h.NodeConnected("box")
+				waitRunning()
+			}
+			before := len(seen())
+			wantProbes := 1
+			switch scenario {
+			case "reported":
+				h.NodeEvent("box", "plugin.node.state", json.RawMessage(`{"id":"example-helper","version":"1.0.0","state":"lease_expired"}`))
+				wantProbes = 0
+			case "lost expiry":
+				now = now.Add(extensionLease + time.Second)
+				h.renewExtensionLeases(t.Context())
+				if until, _ := h.leaseGrant("box", id); until.After(now) {
+					t.Errorf("renew alone advanced a lapsed grant to %v", until)
+				}
+				now = now.Add(extensionLeaseEvery)
+				wantProbes = 2
+			}
+			h.renewExtensionLeases(t.Context())
+			waitRunning()
+			now = now.Add(extensionLeaseEvery)
+			h.renewExtensionLeases(t.Context())
+			var starts int
+			for _, call := range seen()[before:] {
+				if call.Method == "plugin.node.start" && call.Params["id"] == id {
+					starts++
+				}
+			}
+			if starts != 1 || probes != wantProbes {
+				t.Fatalf("starts=%d probes=%d, want one start and %d probes", starts, probes, wantProbes)
+			}
+		})
+	}
+}
+
+func TestExtensionNodeWithdrawalSurvivesLateReports(t *testing.T) {
+	for _, change := range []string{"disable", "uninstall", "deselect", "revoke secret", "revoke during renew"} {
+		t.Run(change, func(t *testing.T) {
+			const id = "example-helper"
+			ctx := t.Context()
+			h, _ := leaseTestHub(t, "box")
+			m, seen := extensionNodeMachine(t, h, "box", "linux", "amd64", false)
+			if err := h.syncExtensionNodes(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := h.leaseGrant("box", id); !ok {
+				t.Fatal("missing initial grant")
+			}
+			// The reply describes the run before withdrawal, even when the
+			// node sends it after the stop. Hold it until the stop sync completes.
+			later := time.Now().Add(extensionLease + time.Minute)
+			h.extensionLeaseNow = func() time.Time { return later }
+			asked, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			hold := "plugin.node.status"
+			if change == "revoke during renew" {
+				hold = "plugin.node.renew"
+			}
+			peer := m.peer
+			m.peer = packageCaller{nodeCaller: peer, call: func(ctx context.Context, method string, params, out any) error {
+				var err error
+				if method == "plugin.node.status" {
+					out.(*proto.PluginNodeStates).Programs = []proto.PluginNodeState{{ID: id, Version: "1.0.0", State: "running"}}
+				} else {
+					err = peer.Call(ctx, method, params, out)
+				}
+				if method == hold {
+					close(asked)
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-resume:
+					}
+				}
+				return err
+			}}
+			go func() {
+				defer close(done)
+				h.renewExtensionLeases(ctx)
+			}()
+			select {
+			case <-asked:
+			case <-done:
+				t.Fatal("no status after lease gap")
+			}
+			before := len(seen())
+			reg := h.extensions.reg
+			var err error
+			switch change {
+			case "disable":
+				err = reg.SetEnabled(ctx, id, false, "test")
+			case "uninstall":
+				err = reg.Uninstall(ctx, id, false, "test")
+			case "revoke secret", "revoke during renew":
+				err = reg.DeleteSecret(ctx, id, "api_key", "test")
+			case "deselect":
+				err = reg.SetConfig(ctx, id, json.RawMessage(`{"computers":[]}`), "test")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Reconnect with a revision-zero node, then receive its old reports out of order.
+			if err := h.syncExtensionNodes(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+			close(resume)
+			<-done
+			withNodeSyncsHeld(h, "box", func() {
+				for _, state := range []string{"lease_expired", "running"} {
+					h.NodeEvent("box", "plugin.node.state", must(json.Marshal(proto.PluginNodeState{ID: id, Version: "1.0.0", State: state})))
+					if rows := h.extensions.nodes.views(id); len(rows) != 0 {
+						t.Errorf("old report restored withdrawn program: %+v", rows)
+					}
+				}
+			})
+			if _, ok := h.leaseGrant("box", id); ok {
+				t.Error("late reply restored a withdrawn grant")
+			}
+			h.renewExtensionLeases(ctx)
+			if _, ok := h.leaseGrant("box", id); ok {
+				t.Error("withdrawn program kept its grant")
+			}
+			for _, call := range seen()[before:] {
+				if call.Method == "plugin.node.renew" || call.Method == "plugin.node.start" {
+					t.Errorf("withdrawn program received %s", call.Method)
+				}
+			}
+		})
+	}
+}
+
+func TestExtensionNodeLegacyReconnect(t *testing.T) {
+	h, _ := leaseTestHub(t, "box", "earlier")
+	m, seen := extensionNodeMachine(t, h, "box", "linux", "amd64", true)
+	if err := h.syncExtensionNodes(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	h.renewExtensionLeases(t.Context())
+	if states := h.extensions.nodes.views("example-helper"); len(states) != 1 || states[0].State != extensionNodeOutdated {
+		t.Fatalf("legacy status: %+v", states)
+	}
+	for _, call := range seen() {
+		switch call.Method {
+		case "plugin.node.start", "plugin.node.sync", "plugin.node.put.begin":
+			t.Errorf("unsupported node received %s", call.Method)
+		}
+	}
+
+	// A node from before identity slots can still start and stop ordinary programs.
+	earlier, calls := extensionNodeMachine(t, h, "earlier", "linux", "amd64", false, false)
+	if err := h.syncExtensionNodes(t.Context(), earlier); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(calls(), func(c browserCallSeen) bool {
+		return c.Method == "plugin.node.sync" && c.Params["identity"] != true && len(c.Params["programs"].([]any)) == 1
+	}) {
+		t.Fatalf("missing compatible sync: %v", calls())
 	}
 }

@@ -76,7 +76,7 @@ func containsNoThinkingEffort(efforts []string) bool {
 //  3. len(ModelEfforts) == 0 && !ModelNoEffort (unknown catalog): send "off" (thinking.disabled); if a gateway
 //     rejects it with HTTP 400, Client.messages strips thinking, retries once, and caches the rejection.
 func messagesEffortForRequest(cfg Config, r Request) string {
-	effort := strings.TrimSpace(effortForRequest(cfg.ReasoningEffort, r))
+	effort := strings.TrimSpace(effortForRequest(cfg, r))
 	if effort == "" || cfg.ModelNoEffort {
 		return ""
 	}
@@ -135,7 +135,7 @@ type messagesEffortCache struct {
 var processMessagesEffortCache messagesEffortCache
 
 func messagesEffortCacheKey(baseURL, key, model, viaMachine string) string {
-	return gateKeyFor("messages", apiEndpoint(baseURL, "messages"), key) + "\x00" + viaMachine + "\x00" + model
+	return gateKeyFor("messages", apiEndpoint(baseURL, "messages"), key) + "\x00" + viaMachine + "\x00" + normalizeGateModel(model)
 }
 
 func (c *messagesEffortCache) omitMessagesEffort(key, effort string) bool {

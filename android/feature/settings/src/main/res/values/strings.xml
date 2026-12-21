@@ -30,6 +30,9 @@
     <string name="settings_return_key_sends_hint">Send with Return; Shift-Return starts a new line</string>
     <string name="settings_assistant_token_speed">Show token speed (TPS) in Assistant chats</string>
     <string name="settings_assistant_token_speed_hint">Display live and latest-turn generation speed (tok/s) above the composer in Assistant chats, with speed details on tap. Agent sessions always show it. Saved on this device only.</string>
+    <string name="settings_screenshot_banner">Persona banner in screenshots</string>
+    <string name="settings_screenshot_banner_hint">When you take a screenshot of an Assistant or Agent chat, offer a branded copy with your assistant\'s picture, name, and %1$s at the top. Saved on this device only.</string>
+    <string name="settings_screenshot_banner_unsupported_hint">Requires Android 14 or later to detect system screenshots in chats and offer a branded copy.</string>
     <string name="settings_agent_icons">Agent icons</string>
     <string name="settings_agent_icon_backdrop_bare">Bare</string>
     <string name="settings_agent_icon_backdrop_circle">Circle</string>
@@ -52,4 +55,10 @@
     <string name="settings_ext_schedule_held">Waiting until the extension can run</string>
     <string name="settings_ext_point_schedules">Automatic run</string>
     <string name="settings_ext_point_notification_categories">Alert</string>
+    <string name="settings_ext_chart_references">References: %1$s</string>
+    <string name="settings_ext_chart_reference_line">Reference line at %1$s</string>
+    <string name="settings_ext_chart_reference_line_labeled">%1$s, reference line at %2$s</string>
+    <string name="settings_ext_chart_reference_band">Reference range %1$s to %2$s</string>
+    <string name="settings_ext_chart_reference_band_labeled">%1$s, reference range %2$s to %3$s</string>
+    <string name="settings_oauth_redirect_uri">Redirect URI</string>
 </resources>

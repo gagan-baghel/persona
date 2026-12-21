@@ -199,10 +199,13 @@ func mergeExtensionChannelSpec(
 		c.Models = slices.Clone(spec.Models)
 		c.DiscoveredModels = slices.Clone(spec.Models)
 	} else {
-		merged, manual := mergeOwnedDiscovery(c.Models, c.DiscoveredModels, spec.Models, c.DiscoveryManual)
+		// As a refresh does: a model the owner removed stays out while the extension lists it.
+		removedIDs, removed := c.ownerRemoved(spec.Models)
+		merged, manual := mergeOwnedDiscovery(c.Models, c.DiscoveredModels, withoutRemoved(spec.Models, removed), c.DiscoveryManual)
 		c.Models = merged
 		c.DiscoveredModels = slices.Clone(spec.Models)
 		c.DiscoveryManual = manual
+		c.DiscoveryRemoved = removedIDs
 	}
 
 	// Existing alias slots keep their legacy names and launch tuning (small_model, compact_window, args).

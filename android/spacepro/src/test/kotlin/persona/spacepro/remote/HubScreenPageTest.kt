@@ -8,23 +8,21 @@ import org.junit.Test
 
 class HubScreenPageTest {
     @Test
-    fun urlKeepsTheTokenInTheFragment() {
+    fun urlCarriesNoTokenAndKeepsOnlyDisplayFragmentKeys() {
         val url = HubScreenPage.url(
             hubBaseUrl = "https://hub.example.com/",
             machineId = "mac-1",
             machineName = "Studio Mac",
-            token = "secret+token",
         )
-        assertTrue(url.startsWith("https://hub.example.com/screen/mac-1#"))
-        assertTrue(url.contains("&embed=1"))
+        assertEquals("https://hub.example.com/screen/mac-1#name=Studio+Mac&embed=1", url)
+        assertFalse(url.contains("token="))
         assertFalse(url.contains("embedded="))
         assertFalse(url.contains("view_only="))
-        assertTrue(!url.substringBefore('#').contains("secret"))
     }
 
     @Test
-    fun reconnectChangesMoreThanTheFragment() {
-        fun url(reload: Int) = HubScreenPage.url("https://hub.example.com", "mac-1", "Studio Mac", "t", reload)
+    fun reconnectChangesMoreThanTheFragmentWithoutAnyToken() {
+        fun url(reload: Int) = HubScreenPage.url("https://hub.example.com", "mac-1", "Studio Mac", reload)
         // The loaded page strips its fragment, leaving path + query in the address bar.
         val afterFirstLoad = url(0).substringBefore('#')
         assertEquals("https://hub.example.com/screen/mac-1", afterFirstLoad)
@@ -32,7 +30,20 @@ class HubScreenPageTest {
         assertTrue(reconnect.substringBefore('#') != afterFirstLoad)
         assertEquals("https://hub.example.com/screen/mac-1?reload=1", reconnect.substringBefore('#'))
         assertTrue(url(2).substringBefore('#') != reconnect.substringBefore('#'))
-        assertTrue(reconnect.substringAfter('#').startsWith("token=t&"))
+        assertEquals("name=Studio+Mac&embed=1", reconnect.substringAfter('#'))
+        assertFalse(reconnect.contains("token="))
+    }
+
+    @Test
+    fun bootstrapUrlEnforcesAllowedHubOriginAndValidNonce() {
+        val boot = HubScreenPage.bootstrapUrl("https://hub.example.com/", "nonce-12345678")
+        assertEquals("https://hub.example.com/__persona_webview_auth/nonce-12345678", boot)
+        assertTrue(HubScreenPage.isSameHubOrigin(boot, "https://hub.example.com"))
+        assertNull(HubScreenPage.bootstrapUrl("http://public.example.com:18660", "nonce-12345678"))
+        assertNull(HubScreenPage.bootstrapUrl("https://hub.example.com?x=1", "nonce-12345678"))
+        assertNull(HubScreenPage.bootstrapUrl("https://hub.example.com#frag", "nonce-12345678"))
+        assertNull(HubScreenPage.bootstrapUrl("https://hub.example.com", "short"))
+        assertNull(HubScreenPage.bootstrapUrl("https://hub.example.com", "../escape"))
     }
 
     @Test

@@ -1,17 +1,19 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestClaudeAssistantPathSurvivesShellStartup(t *testing.T) {
+func TestClaudeAssistantPathRespectsShellStartup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX interactive shell")
 	}
@@ -23,34 +25,25 @@ func TestClaudeAssistantPathSurvivesShellStartup(t *testing.T) {
 			}
 			home := t.TempDir()
 			raw := filepath.Join(home, "raw")
-			managed := filepath.Join(home, "managed ' bin")
-			for _, dir := range []string{raw, managed} {
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
+			configured := filepath.Join(home, "configured ' bin", "lark-cli")
 			for _, name := range []string{".bashrc", ".bash_profile", ".zshrc", ".zprofile"} {
-				if err := os.WriteFile(filepath.Join(home, name), []byte("export PATH="+shellQuote(raw)+":/usr/bin:/bin\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				writeFile(t, filepath.Join(home, name), "export PATH="+shellQuote(raw)+":/usr/bin:/bin\n")
 			}
-			for _, dir := range []string{raw, managed} {
-				if err := os.WriteFile(filepath.Join(dir, "lark-cli"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := os.WriteFile(filepath.Join(raw, "claude"), []byte("#!/bin/sh\nprintf 'resolved='\ncommand -v lark-cli\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("HOME", home)
-			t.Setenv("ZDOTDIR", home)
+			writeExecutable(t, configured, "#!/bin/sh\n")
+			writeExecutable(t, filepath.Join(raw, "lark-cli"), "#!/bin/sh\n")
+			writeExecutable(t, filepath.Join(raw, "claude"), "#!/bin/sh\ncommand -v ex\ncommand -v lark-cli\n")
 			n := codexTestNode(t)
 			n.home, n.dir = home, t.TempDir()
-			env := []string{"HOME=" + home, "ZDOTDIR=" + home, "PATH=" + managed + ":/usr/bin:/bin", "PERSONA_ASSISTANT=1", "PERSONA_ASSISTANT_BIN=" + managed, "PERSONA_LARK_CLI_GATE=synthetic-lease"}
+			writeFile(t, filepath.Join(home, ".claude", "skills", "example", "scripts", "ex.sh"), "echo gated")
+			n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: configured}, Gates: olGate("example.com")}, time.Now())
+			env, release := n.assistantLarkEnv(home, testThread)
+			defer release()
+			env = append(env, "HOME="+home, "ZDOTDIR="+home, "PERSONA_ASSISTANT=1")
 			cmd := n.assistantCLICommand(shell, "claude", home, false, []string{"--permission-mode", proto.ModeBypass}, env)
 			out, err := cmd.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), "resolved="+filepath.Join(managed, "lark-cli")) {
-				t.Fatalf("startup lost node PATH: %s err=%v", out, err)
+			want := filepath.Join(n.assistantBin(home), "ex") + "\n" + filepath.Join(raw, "lark-cli") + "\n"
+			if err != nil || !strings.HasSuffix(string(out), want) {
+				t.Fatalf("shell commands = %q, want suffix %q, err=%v", out, want, err)
 			}
 		})
 	}

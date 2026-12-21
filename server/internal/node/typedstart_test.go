@@ -125,6 +125,7 @@ func TestHerdrStartThePaneRefusesClosesItsTab(t *testing.T) {
 // A real shell sources the start file as if the command were typed: a launcher that is an alias or a function runs,
 // with the node's directory and without the assistant's environment, and the file is gone after.
 func TestStartFileInRealShells(t *testing.T) {
+	skipPOSIXOnWindows(t, "bash and zsh sourcing the start file with POSIX rc files")
 	defs := "ccf() { claude --model from-function \"$@\"; }\nalias ccv='claude --model from-alias'\n"
 	for _, sh := range []struct{ name, rc string }{{"bash", ".bashrc"}, {"zsh", ".zshrc"}} {
 		t.Run(sh.name, func(t *testing.T) {

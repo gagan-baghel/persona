@@ -1,9 +1,11 @@
 // The live screen of a Mac (docs/extensions/computer-use.md "Live view"): macOS's Screen Sharing on its 127.0.0.1:5900, through the
 // hub's port relay, drawn by noVNC. View only until "Take control"; Screen Sharing asks for the Mac account's name and password
 // (Apple's ARD sign-in), which go to the Mac only and are not kept. The app shows this page in its web view.
-// A Linux computer's own desktop (#18142, "Linux desktops") opens here too: its VNC server on the port its node reported
+// A Linux or Windows computer's own desktop (docs/extensions/computer-use.md "Linux and Windows desktops") opens here
+// too: its VNC server on the port its node reported
 // (lib/desktop.ts desktopVNCPort; configurable there, 5900 by default), through the same relay and sign-in. It has no
-// displays menu and no video channel; a server that asks only for a password (VNC Authentication) gets no account field.
+// displays menu, and a video channel only where the desktop advertises one (a Windows computer with Persona Screen);
+// a server that asks only for a password (VNC Authentication) gets no account field.
 import { BASE } from "../../lib/base";
 import RFB from "@novnc/novnc";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -18,6 +20,8 @@ import { displayChoice, framing, keepPointerIn, layoutDisplays, machineDisplays,
 import { DEFAULT_VNC_PORT, desktopEntry, desktopVNCPort, type MachineDesktop } from "../../lib/desktop";
 import { accountOf, keepLabel, keysymsOf, screenSocket, toApp, type ScreenTarget } from "./screen";
 import { newPair } from "./pair";
+import { browserClipboard, clipboardSync, pasteCatcher, type ClipboardSync } from "./clipboard";
+import { screenTabTitle } from "./title";
 import { pictureChoice, qualityChoice, setPictureChoice, setQualityChoice, setStatsShown, statsShown, videoOffered, webTiers, type ScreenPicture, type ScreenQuality } from "./video";
 import type { Want } from "./video-link";
 import { budgetOf, chooseMobileData, currentMobileData, markMobileDataAsked, onMobileData, readNetwork, shouldAskMobileData, watchNetwork, type MobileData } from "./data-use";
@@ -35,7 +39,8 @@ type Phase =
   | { kind: "connecting" }
   | { kind: "signin"; failed?: string }
   | { kind: "live" }
-  | { kind: "closed"; why: string };
+  /** `lost`: the connection dropped (not closed on purpose, not refused): the side panel's workspace tries it again. */
+  | { kind: "closed"; why: string; lost?: boolean };
 
 type Computer = { enabled?: boolean; screen_sharing?: boolean; displays?: unknown; screen_video?: { permission?: string; asked?: boolean } | unknown };
 /** A sign-in sent to the Mac: typed (and to keep or not), or the one the app kept (saved). */
@@ -62,7 +67,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // Set once the hub says there is a screen to connect to: the connection lives from then on, whatever the page
   // shows (asking to sign in is part of it), until "Reconnect" or the page goes.
   const [go, setGo] = useState(false);
-  // A Linux desktop (#18142) rather than a Mac: the port its VNC greeted on, and whether its sign-in asks for an account
+  // A Linux or Windows desktop rather than a Mac: the port its VNC greeted on, and whether its sign-in asks for an account
   // (noVNC's credentialsrequired says: VNC Authentication wants a password only).
   const [desktop, setDesktop] = useState(false);
   const desktopRef = useRef(false);
@@ -99,6 +104,8 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // and the RFB WebSocket the page handed it, while it is shown.
   const [statsOn, setStatsOn] = useState(() => statsShown(target.mid));
   const [link, setLink] = useState<{ rfb: RFB; socket: WebSocket } | null>(null);
+  // The clipboard both ways while in control (#34991, ./clipboard).
+  const clipSync = useRef<ClipboardSync | null>(null);
 
   // What the hub says first: why there would be nothing to connect to.
   useEffect(() => {
@@ -118,11 +125,15 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
         }
         if (m && !m.online) throw new Error(t("screen-share-screenview.offline", { name: m.name }));
         if (m?.desktop) {
-          // The hub reports `desktop` only for a Linux computer while the live screen is on: ask its node again now.
+          // The hub reports `desktop` only for a Linux or Windows computer while the live screen is on: ask its node
+          // again now. A Windows computer with the Persona Screen helper also advertises the hardware video channel.
           const d = await linuxDesktop(target);
           if (!gone) {
             port.current = desktopVNCPort(d);
             setDesktop(true);
+            setHasVideo(videoOffered(d.screen_video));
+            const sv = (d.screen_video ?? {}) as { permission?: string; asked?: boolean };
+            setVideoPermission({ missing: sv.permission === "missing", asked: sv.asked === true });
             setPhase({ kind: "connecting" });
             setGo(true);
           }
@@ -159,9 +170,10 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
     // The page opens the RFB WebSocket and hands it to noVNC (its constructor takes a channel), so the connection stats
     // can count what it carries; it is the socket noVNC would open itself, the same URL with no subprotocols. noVNC
     // closes it when it disconnects.
-    // A Mac that offers video gets a pair on its RFB connection: the video channel binds to this one once it signs in.
-    const pair = hasVideoRef.current && !desktopRef.current ? newPair() : undefined;
-    // A Linux desktop's sign-in goes only to that computer and is never kept (desktop_signin_hint, #18142): no keychain.
+    // A computer that offers video gets a pair on its RFB connection: the video channel binds to this one once it
+    // signs in (a Mac, or a Windows computer whose desktop advertises screen_video).
+    const pair = hasVideoRef.current ? newPair() : undefined;
+    // A Linux or Windows desktop's sign-in goes only to that computer and is never kept (desktop_signin_hint): no keychain.
     const keep = canKeep && !desktopRef.current;
     const rawURL = screenSocket(window.location, target.mid, port.current, pair);
     void (async () => {
@@ -176,7 +188,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
       }
       if (gone || !screen.current) return;
       if (!signedURL) {
-        setPhase({ kind: "closed", why: desktopRef.current ? t("screen-share-screenview.desktop_connection_lost") : t("screen-share-screenview.connection_lost") });
+        setPhase({ kind: "closed", lost: true, why: desktopRef.current ? t("screen-share-screenview.desktop_connection_lost") : t("screen-share-screenview.connection_lost") });
         return;
       }
       const socket = new WebSocket(signedURL);
@@ -201,6 +213,28 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
       };
       window.addEventListener("blur", onWindowBlur);
       document.addEventListener("visibilitychange", onVisibilityChange);
+      const sync = clipboardSync({
+        rfb: r,
+        local: browserClipboard(),
+        inControl: () => controlRef.current,
+        catchPaste: pasteCatcher(document, () => r.focus()),
+      });
+      clipSync.current = sync;
+      // Ctrl/Cmd+V on the screen: kept from noVNC (which would cancel the browser's paste), so the local clipboard is
+      // on the remote before V is pressed there.
+      const holder = screen.current;
+      const onKey = (e: KeyboardEvent) => {
+        sync.gesture();
+        const how = sync.key(e);
+        if (!how) return;
+        if (how === "taken") e.preventDefault();
+        e.stopPropagation();
+      };
+      holder.addEventListener("keydown", onKey, true);
+      const onPointer = () => sync.gesture();
+      holder.addEventListener("pointerdown", onPointer, true);
+      const onWindowFocus = () => void sync.pull();
+      window.addEventListener("focus", onWindowFocus);
       const sized = new MutationObserver(() => {
         const w = canvas?.width ?? 0, h = canvas?.height ?? 0;
         if (w > 0 && h > 0) setFb((f) => (f?.w === w && f.h === h ? f : { w, h }));
@@ -262,13 +296,18 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
       r.addEventListener("disconnect", (e) => {
         releaseNoVNCCapture();
         const clean = (e as CustomEvent<{ clean: boolean }>).detail?.clean;
-        setPhase((p) => (p.kind === "signin" && p.failed ? p : { kind: "closed", why: clean ? t("screen-share-screenview.disconnected") : desktopRef.current ? t("screen-share-screenview.desktop_connection_lost") : t("screen-share-screenview.connection_lost") }));
+        setPhase((p) => (p.kind === "signin" && p.failed ? p : { kind: "closed", lost: !clean, why: clean ? t("screen-share-screenview.disconnected") : desktopRef.current ? t("screen-share-screenview.desktop_connection_lost") : t("screen-share-screenview.connection_lost") }));
       });
       rfb.current = r;
       setLink({ rfb: r, socket });
       teardown = () => {
         window.removeEventListener("blur", onWindowBlur);
         document.removeEventListener("visibilitychange", onVisibilityChange);
+        window.removeEventListener("focus", onWindowFocus);
+        holder.removeEventListener("keydown", onKey, true);
+        holder.removeEventListener("pointerdown", onPointer, true);
+        sync.stop();
+        clipSync.current = null;
         stopCursor();
         releaseNoVNCCapture();
         sized.disconnect();
@@ -290,7 +329,15 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   useEffect(() => {
     if (rfb.current) rfb.current.viewOnly = !control;
     if (!control) releaseNoVNCCapture();
+    else if (phase.kind === "live") void clipSync.current?.pull(); // taking control brings this clipboard along, where reading needs no prompt
   }, [control, phase.kind]);
+
+  // The local browser's tab says which computer and what this page is (#34991): several screens open at once, or beside
+  // the app's own tabs, are told apart. Not in the app or a chat's side panel, which name the computer themselves.
+  useEffect(() => {
+    if (target.embedded || target.panel) return;
+    document.title = screenTabTitle(name, phase.kind, video?.showing ? "video" : "vnc");
+  }, [target.embedded, target.panel, name, phase.kind, video?.showing]);
 
   // The room for the picture: the page below its bar.
   useLayoutEffect(() => {
@@ -312,7 +359,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // its list is the Mac's as the choice is made.
   const asked = useRef(0);
   const reask = useCallback(() => {
-    if (desktopRef.current) return; // a Linux desktop has no arrangement to read
+    if (desktopRef.current) return; // a Linux or Windows desktop has no arrangement to read
     const n = ++asked.current;
     sharing(target).then(
       (on) => n === asked.current && setDisplays(machineDisplays(on.displays)),
@@ -539,9 +586,36 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
     setPhase({ kind: "connecting" });
   };
 
+  // Under the side panel's workspace tabs (#30419, target.retry): a dropped connection is tried again by itself after 1,
+  // 2, 4, 8, then every 15 seconds (the terminal's back-off, lib/terminal.ts backoff), counted down where it says so; the
+  // count starts over once the screen is live. Reconnect still tries at once.
+  const [retryIn, setRetryIn] = useState(0);
+  const drops = useRef(0);
+  useEffect(() => {
+    if (phase.kind === "live") drops.current = 0;
+    if (!target.retry || phase.kind !== "closed" || !phase.lost) return;
+    drops.current += 1;
+    let left = Math.min(15, 2 ** (drops.current - 1));
+    setRetryIn(left);
+    const tick = setInterval(() => {
+      left -= 1;
+      if (left > 0) return setRetryIn(left);
+      clearInterval(tick);
+      setRetryIn(0);
+      setAttempt((n) => n + 1);
+      setPhase({ kind: "connecting" });
+    }, 1000);
+    return () => {
+      clearInterval(tick);
+      setRetryIn(0);
+    };
+  }, [phase, target.retry]);
+
   const live = phase.kind === "live";
   return (
-    <div className={cx("flex h-dvh flex-col text-ink", target.embedded ? "bg-transparent" : "bg-canvas")}>
+    // data-screen-phase: what the side panel around a #panel=1 page reads (views/machines/ScreenPanel.tsx shows the last
+    // picture until this says live)
+    <div data-screen-phase={phase.kind} className={cx("flex h-dvh flex-col text-ink", target.embedded ? "bg-transparent" : "bg-canvas")}>
       {!target.embedded && (
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
         {/* in a chat's side panel the panel's header names the computer and closes it: the state alone here */}
@@ -684,6 +758,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
               <div className="flex max-w-[360px] flex-col items-center gap-3 text-center">
                 {(phase.kind === "checking" || phase.kind === "connecting") && <Spinner size={18} />}
                 <p className="text-[13px] text-ink-2">{phaseText(phase, name)}</p>
+                {phase.kind === "closed" && retryIn > 0 && <p className="text-meta text-ink-3" data-screen-retry={retryIn}>{t("lib-connection.retry_in", { count: retryIn })}</p>}
                 {phase.kind === "closed" && (
                   <button type="button" onClick={reconnect} className="h-8 whitespace-nowrap rounded-control bg-surface px-3 text-[12.5px] font-medium shadow-btn hover:bg-hover">
                     {t("screen-share-screenview.reconnect")}

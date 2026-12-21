@@ -45,7 +45,8 @@ func PersonalTodoMaterialsEdit(input []modapi.PersonalTodoMaterialReceipt) (json
 			}
 		}
 		if !receipt.VerifiedAt.IsZero() {
-			receipt.VerifiedAt = modapi.PersonalTodoTimeOf(new(receipt.VerifiedAt.Time().UTC()))
+			verifiedAt := receipt.VerifiedAt.Time().UTC()
+			receipt.VerifiedAt = modapi.PersonalTodoTimeOf(&verifiedAt)
 		}
 		receipts[urlKey] = receipt
 	}
@@ -121,7 +122,7 @@ func personalTodoMaterialKey(raw string) (key string, recognized bool) {
 	return normalized, db.PersonalTodoLarkMaterial(parsed)
 }
 
-func (source personalTodoSnapshot) linkMaterials(link *db.TaskLinkRow) (bool, []modapi.PersonalTodoMaterialReceipt, error) {
+func (source personalTodoSnapshot) linkMaterials(link *db.TaskLinkRow, revision string) (bool, []modapi.PersonalTodoMaterialReceipt, error) {
 	var meta map[string]json.RawMessage
 	if len(link.MetaJSON) > 0 {
 		if err := json.Unmarshal(link.MetaJSON, &meta); err != nil {
@@ -134,10 +135,7 @@ func (source personalTodoSnapshot) linkMaterials(link *db.TaskLinkRow) (bool, []
 			return false, nil, err
 		}
 	}
-	revision, err := source.revision()
-	if err != nil {
-		return false, nil, err
-	}
+	var err error
 	receipts := source.Receipts
 	if len(prior) > 0 && !slices.Equal(prior, receipts) {
 		receipts, err = mergeLinkedMaterials(prior, receipts)

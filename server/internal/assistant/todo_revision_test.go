@@ -280,10 +280,14 @@ func TestTodosRevisionFingerprintsProjectionInputs(t *testing.T) {
 		}
 		changed(setting.name)
 	}
+	coreBefore := e.must(http.MethodGet, "/api/v1/tasks/revision", "").Header().Get("ETag")
 	e.title(lead, "Renamed fallback title")
 	changed("direction fallback label")
 	if s.trevision.writes.Load() != writes {
 		t.Fatal("a write notification masked the fingerprint check")
+	}
+	if got := e.must(http.MethodGet, "/api/v1/tasks/revision", "").Header().Get("ETag"); got == "" || got == coreBefore {
+		t.Fatalf("core task revision missed the direction label: %q", coreBefore)
 	}
 	pushes := todosSent(e.todoEnv)
 	e.syncLeaders()
@@ -307,10 +311,7 @@ func TestTodosRevisionUnchangedDoesNotReadTheStore(t *testing.T) {
 	s.todos.loaded = false
 	s.todos.mu.Unlock()
 
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/todos/revision", nil)
-	r.Header.Set("If-None-Match", tag)
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
+	w := readTodosRevision(s, tag)
 	if w.Code != http.StatusNotModified {
 		t.Fatalf("revision rebuilt or reloaded the list: %d %s", w.Code, w.Body.String())
 	}
@@ -345,10 +346,7 @@ func TestTodosRevisionChangesWithBrief(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("brief change: changed %v, %v", changed, err)
 	}
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/todos/revision", nil)
-	r.Header.Set("If-None-Match", tag)
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
+	w := readTodosRevision(s, tag)
 	if w.Code != http.StatusOK || w.Header().Get("ETag") == tag {
 		t.Fatalf("brief change left revision %q: %d", tag, w.Code)
 	}

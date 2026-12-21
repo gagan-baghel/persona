@@ -24,16 +24,21 @@ type ModuleSwitch db.ModuleSwitch
 const cacheMonitorAlias = "cache-monitor"
 
 func BuiltinModuleAliases() []string {
-	return []string{"weekly-review", cacheMonitorAlias, "second-opinion", "web-publishing", "briefing"}
+	var ids []string
+	for _, alias := range modapi.ExtensionAliases() {
+		ids = append(ids, string(alias.ID))
+	}
+	return ids
 }
 
 func BuiltinBootstraps(weekly extension.BuiltinBootstrap) map[string]extension.BuiltinBootstrap {
 	return map[string]extension.BuiltinBootstrap{
-		"weekly-review":   weekly,
-		cacheMonitorAlias: db.BootstrapOptInBuiltin,
-		"second-opinion":  db.BootstrapDefaultOnBuiltin,
-		"web-publishing":  db.BootstrapDefaultOnBuiltin,
-		"briefing":        db.BootstrapDefaultOnBuiltin,
+		"weekly-review":     weekly,
+		cacheMonitorAlias:   db.BootstrapOptInBuiltin,
+		"second-opinion":    db.BootstrapDefaultOnBuiltin,
+		"web-publishing":    db.BootstrapDefaultOnBuiltin,
+		"briefing":          db.BootstrapDefaultOnBuiltin,
+		"knowledge-history": db.BootstrapDefaultOnBuiltin,
 	}
 }
 
@@ -61,13 +66,15 @@ func (sw ModuleSwitch) Off(mods []modapi.Module) []string {
 
 // OffFor expands choices that imply other modules are off and includes opt-ins the owner did not enable.
 func (sw ModuleSwitch) OffFor(optIn []string) []string {
-	off := modapi.WithImpliedOff(sw.Disabled)
+	off := slices.Clone(sw.Disabled)
 	for _, id := range optIn {
 		if !slices.Contains(sw.Enabled, id) && !slices.Contains(off, id) {
 			off = append(off, id)
 		}
 	}
-	return slices.DeleteFunc(off, func(id string) bool { return slices.Contains(BuiltinModuleAliases(), id) })
+	// Remove migration fences first. A disabled parent (knowledge-ui)
+	// still switches off its child even when that child is now an alias.
+	return modapi.WithImpliedOff(slices.DeleteFunc(off, func(id string) bool { return slices.Contains(BuiltinModuleAliases(), id) }))
 }
 
 func (sw ModuleSwitch) canonical() ModuleSwitch {
@@ -113,9 +120,12 @@ func ValidateModuleSwitchID(catalog moduleCatalog, id string, optIn []string) er
 
 // ModuleReplacement carries the exact before and after values shown on the approval card.
 type ModuleReplacement struct {
-	stored ModuleSwitch
-	before ModuleSwitch
-	after  ModuleSwitch
+	stored        ModuleSwitch
+	before        ModuleSwitch
+	after         ModuleSwitch
+	names         map[string]string
+	aliases       []string
+	installations extension.BuiltinSwitches
 }
 
 // PrepareModuleReplacement validates the requested full value and captures the state to approve.
@@ -154,11 +164,53 @@ func PrepareModuleReplacement(ctx context.Context, st platform.Store, catalog mo
 // Unchanged reports whether the requested replacement already matches the saved choices.
 func (p ModuleReplacement) Unchanged() bool { return p.before.equal(p.after) }
 
-// CardText renders the full saved and proposed values.
+// CardText describes the resulting changes to readers without a structured approval view.
 func (p ModuleReplacement) CardText(l i18n.Lang) string {
+	group := p.cardGroup(l)
+	lines := []string{group.Title}
+	for _, field := range group.Fields {
+		lines = append(lines, field.Label+" · "+field.Before+" → "+*field.After)
+	}
+	return strings.Join(append(lines, group.Note), "\n")
+}
+
+func (p ModuleReplacement) CardDiff(l i18n.Lang) *CardDiff {
+	return NewCardDiff(l, []CardDiffGroup{p.cardGroup(l)})
+}
+
+func (p ModuleReplacement) ApprovalImages() (json.RawMessage, json.RawMessage) {
 	before, _ := json.Marshal(p.before)
 	after, _ := json.Marshal(p.after)
-	return i18n.T(l, "assistant-settings_tool.change_modules", i18n.Args{"before": string(before), "after": string(after)})
+	return before, after
+}
+
+func (p ModuleReplacement) cardGroup(l i18n.Lang) CardDiffGroup {
+	ids := append(slices.Clone(p.before.Disabled), p.before.Enabled...)
+	ids = append(ids, p.after.Disabled...)
+	ids = append(ids, p.after.Enabled...)
+	slices.Sort(ids)
+	state := func(sw ModuleSwitch, id string) string {
+		switch {
+		case slices.Contains(sw.Disabled, id):
+			return DiffLabel(l, "module_disabled")
+		case slices.Contains(sw.Enabled, id):
+			return DiffLabel(l, "module_enabled")
+		default:
+			return DiffLabel(l, "module_default")
+		}
+	}
+	group := CardDiffGroup{Title: i18n.T(l, "assistant-settings_tool.title_modules"), Note: DiffLabel(l, "module_restart")}
+	for _, id := range slices.Compact(ids) {
+		from, to := state(p.before, id), state(p.after, id)
+		if from != to {
+			name := p.names[id]
+			if name == "" {
+				name = id
+			}
+			group.Fields = append(group.Fields, DiffField(name, from, to))
+		}
+	}
+	return group
 }
 
 // SavedSwitch returns the approved choices for comparison with the runtime.
@@ -177,7 +229,7 @@ func (p ModuleReplacement) SavedText(l i18n.Lang, pendingRestart bool) string {
 }
 
 // ErrModuleSwitchUnavailable means the manager has no row-locking settings store.
-var ErrModuleSwitchUnavailable = errors.New("cannot save module settings without an atomic settings store")
+var ErrModuleSwitchUnavailable = db.ErrModuleSwitchUnavailable
 
 type moduleSwitchUpdater interface {
 	UpdateSetting(context.Context, string, func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error)
@@ -187,6 +239,17 @@ type ModuleAliases interface {
 	ProjectModuleAliases(context.Context, *assistantwire.ModuleSwitchView) error
 	SwitchModuleAlias(context.Context, assistantwire.ModuleSwitchUpdate, string) error
 }
+
+type moduleAliasBatch interface {
+	SnapshotModuleAliases(context.Context, *assistantwire.ModuleSwitchView, *extension.BuiltinSwitches) error
+	ReplaceModuleAliases(context.Context, extension.BuiltinSwitches, map[string]bool, string, extension.BuiltinSwitchCommit) error
+}
+
+type moduleBatchStore interface {
+	ModuleSwitchCommit(context.Context, func(json.RawMessage) (json.RawMessage, error)) extension.BuiltinSwitchCommit
+}
+
+type moduleRowEdit func(json.RawMessage) (json.RawMessage, error)
 
 // ModuleChanges serializes the commit and subsequent runtime publication for one manager.
 type ModuleChanges struct {
@@ -211,13 +274,25 @@ func (c *ModuleChanges) ProjectAliases(ctx context.Context, view *assistantwire.
 	return c.aliases.ProjectModuleAliases(ctx, view)
 }
 
-func (c *ModuleChanges) projected(ctx context.Context, sw ModuleSwitch) (ModuleSwitch, []string, error) {
-	if c.aliases == nil {
-		return sw, nil, nil
+func (sw ModuleSwitch) aliasView() assistantwire.ModuleSwitchView {
+	return assistantwire.ModuleSwitchView{Disabled: sw.Disabled, Enabled: sw.Enabled, OptIn: ModuleOptIns(nil)}
+}
+
+// A full replacement needs a known choice for every alias, both when
+// preparing the card and when checking it again before the transaction.
+func (c *ModuleChanges) approvalSwitch(ctx context.Context, sw ModuleSwitch, approved *extension.BuiltinSwitches) (ModuleSwitch, []string, error) {
+	view := sw.aliasView()
+	var err error
+	if batch, ok := c.aliases.(moduleAliasBatch); ok && approved != nil {
+		err = batch.SnapshotModuleAliases(ctx, &view, approved)
+	} else {
+		err = c.ProjectAliases(ctx, &view)
 	}
-	view := assistantwire.ModuleSwitchView{Disabled: sw.Disabled, Enabled: sw.Enabled, OptIn: ModuleOptIns(nil)}
-	if err := c.ProjectAliases(ctx, &view); err != nil {
+	if err != nil {
 		return ModuleSwitch{}, nil, err
+	}
+	if len(view.Unavailable) != 0 {
+		return ModuleSwitch{}, nil, extension.ErrIdentity
 	}
 	return ModuleSwitch{Disabled: view.Disabled, Enabled: view.Enabled}.canonical(), view.HotReload, nil
 }
@@ -227,18 +302,29 @@ func (c *ModuleChanges) JSON(ctx context.Context, st platform.Store) (string, er
 	if err != nil {
 		return "", err
 	}
-	projected, _, err := c.projected(ctx, saved)
-	if err != nil {
+	view := saved.aliasView()
+	if err := c.ProjectAliases(ctx, &view); err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(projected)
+	raw, err := json.Marshal(struct {
+		ModuleSwitch
+		Unavailable map[assistantwire.CapabilityModuleID]assistantwire.CapabilityReasonCode `json:"unavailable,omitempty"`
+	}{ModuleSwitch{Disabled: view.Disabled, Enabled: view.Enabled}.canonical(), view.Unavailable})
 	return string(raw), err
 }
 
 func (c *ModuleChanges) Prepare(ctx context.Context, st platform.Store, catalog moduleCatalog, raw json.RawMessage) (ModuleReplacement, error) {
 	proposal, err := PrepareModuleReplacement(ctx, st, catalog, raw)
 	if err == nil {
-		proposal.before, _, err = c.projected(ctx, proposal.stored)
+		proposal.before, proposal.aliases, err = c.approvalSwitch(ctx, proposal.stored, &proposal.installations)
+		// The projection explicitly lists disabled opt-in aliases even when
+		// the request simply omitted them. Show the same value on the card.
+		for _, id := range proposal.aliases {
+			if proposal.after.aliasOff(id) && !slices.Contains(proposal.after.Disabled, id) {
+				proposal.after.Disabled = append(proposal.after.Disabled, id)
+			}
+		}
+		slices.Sort(proposal.after.Disabled)
 	}
 	return proposal, err
 }
@@ -270,54 +356,59 @@ func (c *ModuleChanges) PatchAs(ctx context.Context, st platform.Store, in assis
 	})
 }
 
-// Replace saves a full approved switch if the row still matches the approval's before value.
+// Replace commits one approval against the settings row and every projected installation.
 func (c *ModuleChanges) Replace(ctx context.Context, st platform.Store, proposal ModuleReplacement) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	current, aliases, err := c.projected(ctx, proposal.stored)
+	current, aliases, err := c.approvalSwitch(ctx, proposal.stored, nil)
 	if err != nil {
 		return err
 	}
-	if !current.equal(proposal.before) {
+	if !current.equal(proposal.before) || !slices.Equal(aliases, proposal.aliases) {
 		return approval.ErrStale
 	}
 	next := proposal.SavedSwitch()
-	var changes []assistantwire.ModuleSwitchUpdate
+	changes := make(map[string]bool)
 	for _, id := range BuiltinModuleAliases() {
 		off := next.aliasOff(id)
 		if off != current.aliasOff(id) {
 			if !slices.Contains(aliases, id) {
 				return ErrModuleSwitchUnavailable
 			}
-			state := assistantwire.ModuleSwitchStateEnabled
-			if off {
-				state = assistantwire.ModuleSwitchStateDisabled
-			}
-			changes = append(changes, assistantwire.ModuleSwitchUpdate{Module: id, State: state})
+			changes[id] = !off
 		}
 	}
 	next.Disabled = slices.DeleteFunc(next.Disabled, func(id string) bool { return slices.Contains(aliases, id) })
 	next.Enabled = slices.DeleteFunc(next.Enabled, func(id string) bool { return slices.Contains(aliases, id) })
-	for _, id := range BuiltinModuleAliases() {
-		if slices.Contains(aliases, id) && slices.Contains(proposal.stored.Disabled, id) {
+	// Preserve retirement markers for managers that still run the old producers.
+	for _, id := range aliases {
+		if slices.Contains(proposal.stored.Disabled, id) {
 			next.Disabled = append(next.Disabled, id)
 		}
 	}
-	_, err = c.update(ctx, st, func(sw ModuleSwitch) (ModuleSwitch, error) {
+	edit := func(sw ModuleSwitch) (ModuleSwitch, error) {
 		if !sw.equal(proposal.stored) {
 			return ModuleSwitch{}, approval.ErrStale
 		}
 		return next, nil
-	})
-	if err != nil {
+	}
+	if len(aliases) == 0 {
+		_, err = c.update(ctx, st, edit)
 		return err
 	}
-	for _, change := range changes {
-		if err := c.aliases.SwitchModuleAlias(ctx, change, "persona_settings"); err != nil {
-			return err
-		}
+	// Even an ordinary-only edit must check the aliases shown on the card.
+	batch, ok := c.aliases.(moduleAliasBatch)
+	store, supported := st.(moduleBatchStore)
+	if !ok || !supported {
+		return ErrModuleSwitchUnavailable
 	}
-	return nil
+	_, err = c.save(ctx, edit, func(locked moduleRowEdit) error {
+		return batch.ReplaceModuleAliases(ctx, proposal.installations, changes, "persona_settings", store.ModuleSwitchCommit(ctx, locked))
+	})
+	if errors.Is(err, extension.ErrSettingsMoved) {
+		return approval.ErrStale
+	}
+	return err
 }
 
 func (sw ModuleSwitch) aliasOff(id string) bool {
@@ -329,8 +420,15 @@ func (c *ModuleChanges) update(ctx context.Context, st platform.Store, edit func
 	if !ok {
 		return ModuleSwitch{}, ErrModuleSwitchUnavailable
 	}
+	return c.save(ctx, edit, func(locked moduleRowEdit) error {
+		_, err := updater.UpdateSetting(ctx, db.ModulesSettingKey, locked)
+		return err
+	})
+}
+
+func (c *ModuleChanges) save(ctx context.Context, edit func(ModuleSwitch) (ModuleSwitch, error), commit func(moduleRowEdit) error) (ModuleSwitch, error) {
 	var saved ModuleSwitch
-	_, err := updater.UpdateSetting(ctx, db.ModulesSettingKey, func(raw json.RawMessage) (json.RawMessage, error) {
+	err := commit(func(raw json.RawMessage) (json.RawMessage, error) {
 		var current ModuleSwitch
 		if raw != nil {
 			if err := json.Unmarshal(raw, &current); err != nil {
@@ -351,7 +449,7 @@ func (c *ModuleChanges) update(ctx context.Context, st platform.Store, edit func
 	if err != nil {
 		return ModuleSwitch{}, err
 	}
-	// UpdateSetting has released the row lock. Even an unchanged row can need publication after a failed attempt.
+	// The transaction has released the row lock. Even an unchanged row can need publication after a failed attempt.
 	if c.publish != nil {
 		return saved, c.publish(ctx, saved)
 	}

@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/visiblewrite"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -44,7 +46,8 @@ type Registry struct {
 	autoConfirm []AutoConfirmPolicy
 	off         map[string]bool // switched off by the user (SetEnabled)
 	// feedsOff are the feeds the user turned off, by connector (SetFeed).
-	feedsOff map[string]map[Feed]bool
+	feedsOff        map[string]map[Feed]bool
+	archiveRevision map[string]uint64
 	// run is what Start was given. Each registered ID tracks its workers through cancellation.
 	run     *starter
 	running map[string]*connectorRun
@@ -73,7 +76,8 @@ type connectorRun struct {
 
 // NewRegistry holds no connector yet; rules are the write gate's (hub.json connector_gate, ValidateRules).
 func NewRegistry(rules []Rule) *Registry {
-	return &Registry{rules: rules, off: map[string]bool{}, feedsOff: map[string]map[Feed]bool{}, running: map[string]*connectorRun{}}
+	return &Registry{rules: rules, off: map[string]bool{}, feedsOff: map[string]map[Feed]bool{},
+		archiveRevision: map[string]uint64{}, running: map[string]*connectorRun{}}
 }
 
 // SetUserRules sets the rules the user made from the ledger ("don't ask again in this chat", ChatRuleFor), replacing
@@ -205,6 +209,7 @@ func (r *Registry) SetEnabled(id string, on bool) error {
 		r.startOneLocked(c)
 	} else {
 		r.off[id] = true
+		r.archiveRevision[id]++
 		switchedOff.Store(c, true)
 		cancel = r.takeCancelLocked(id)
 	}
@@ -225,16 +230,31 @@ func CheckSwitch(c Connector) error {
 
 // StartOff marks a connector not registered yet as switched off, so adding it after Start does not run it first.
 func (r *Registry) StartOff(id string) {
+	r.startOff(id)
+}
+
+// StartOffAndWait keeps the slot registered for an atomic replacement, but
+// joins the old Run and Watch first. Serialize with enabling the same id.
+func (r *Registry) StartOffAndWait(id string) {
+	if running := r.startOff(id); running != nil {
+		running.workers.Wait()
+	}
+}
+
+func (r *Registry) startOff(id string) *connectorRun {
 	r.mu.Lock()
 	r.off[id] = true
+	r.archiveRevision[id]++
 	if c := r.currentLocked(id); comparableConnector(c) {
 		switchedOff.Store(c, true)
 	}
+	running := r.running[id]
 	cancel := r.takeCancelLocked(id)
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	return running
 }
 
 // Enabled says whether a connector is switched on (every one is, until SetEnabled says otherwise).
@@ -274,6 +294,9 @@ func (r *Registry) SetFeed(id string, f Feed, on bool) error {
 			r.feedsOff[id] = map[Feed]bool{}
 		}
 		r.feedsOff[id][f] = true
+		if f == FeedArchive {
+			r.archiveRevision[id]++
+		}
 	}
 	return nil
 }
@@ -289,6 +312,15 @@ func CheckFeed(c Connector, f Feed) error {
 		return fmt.Errorf("%s has no %s", c.Name(), cp)
 	}
 	return nil
+}
+
+// ArchiveRevision changes when an outstanding archive read loses its source.
+// Switching back on or installing another connector under the same ID cannot
+// restore permission for a response already in flight.
+func (r *Registry) ArchiveRevision(id string) uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.archiveRevision[id]
 }
 
 // Feeds says whether a connector's feed is on (every one is, until SetFeed says otherwise).
@@ -354,6 +386,7 @@ func (r *Registry) remove(id string) *connectorRun {
 	}
 	c := r.list[i]
 	r.list = slices.Delete(r.list, i, i+1)
+	r.archiveRevision[id]++
 	if comparableConnector(c) {
 		switchedOff.Delete(c)
 	}
@@ -387,6 +420,7 @@ func (r *Registry) Replace(c Connector) (Connector, error) {
 	if old != nil {
 		i := slices.IndexFunc(r.list, func(o Connector) bool { return o.ID() == id })
 		r.list = slices.Delete(r.list, i, i+1)
+		r.archiveRevision[id]++
 		if comparableConnector(old) {
 			switchedOff.Delete(old)
 		}
@@ -539,15 +573,22 @@ var ErrPrecheckFailed = errors.New("connector action pre-execution check failed"
 // ErrAlreadyApplied reports that a prepared connector write was already executed once.
 var ErrAlreadyApplied = errors.New("connector action was already applied")
 
+// PayloadHash computes the canonical SHA-256 payload hash for a connector write action.
+func PayloadHash(connectorID, action string, args json.RawMessage) string {
+	target := visiblewrite.NewPayloadTarget(visiblewrite.ChannelGeneric, connectorID)
+	return visiblewrite.CanonicalToolRawJSONPayloadHash(action, args, target)
+}
+
 // PreparedAction is a gated connector action ready for owner confirmation. Callers present
 // Summary and Input on an approval card, then invoke Apply once on owner approval, Detach when
 // the calling turn releases while the card stays pending, or Discard if the card ends without approval.
 type PreparedAction struct {
-	connectorID string
-	action      string
-	summary     string
-	format      string
-	input       json.RawMessage
+	connectorID         string
+	action              string
+	summary             string
+	format              string
+	input               json.RawMessage
+	approvedPayloadHash string
 
 	r       *Registry
 	through LetThrough
@@ -569,8 +610,11 @@ func (p *PreparedAction) Summary() string { return p.summary }
 // Format returns how the card draws Summary: connectorwire.FormatMarkdown, or "" for literal text.
 func (p *PreparedAction) Format() string { return p.format }
 
-// Input returns the exact JSON arguments approved by the card.
-func (p *PreparedAction) Input() json.RawMessage { return p.input }
+// Input returns a defensive copy of the exact JSON arguments approved by the card.
+func (p *PreparedAction) Input() json.RawMessage { return slices.Clone(p.input) }
+
+// ApprovedPayloadHash returns the canonical SHA-256 payload hash frozen at preparation time.
+func (p *PreparedAction) ApprovedPayloadHash() string { return p.approvedPayloadHash }
 
 // ThroughSummary returns the gate summary recorded in the sent ledger on apply.
 func (p *PreparedAction) ThroughSummary() string { return p.through.Summary }
@@ -637,15 +681,22 @@ func (p *PreparedAction) Apply(ctx context.Context, cardID string) (proto.ToolRe
 		res := proto.TextResult("unknown tool "+p.action, true)
 		return res, fmt.Errorf("%w: unknown tool %s", ErrPrecheckFailed, p.action)
 	}
-	if d, rule, _ := decide(p.r.gateRules(), c.Manifest(), c.ID(), p.action, p.input, false, gateCall{}); d == Deny {
+	sentInput := slices.Clone(p.input)
+	if d, rule, _ := decide(p.r.gateRules(), c.Manifest(), c.ID(), p.action, sentInput, false, gateCall{}); d == Deny {
 		p.Discard()
 		text := "The hub's rules (connector_gate) do not allow " + p.action + "."
 		if rule == nil {
-			field, _ := repeatedField(p.input)
+			field, _ := repeatedField(sentInput)
 			text = repeatedText(p.action, field)
 		}
 		res := proto.ErrorResult(proto.ToolErrorDeclined, text, 0)
 		return res, fmt.Errorf("%w: %s", ErrPrecheckFailed, text)
+	}
+	sentHash := PayloadHash(p.connectorID, p.action, sentInput)
+	if err := visiblewrite.VerifyPayloadHash(p.approvedPayloadHash, sentHash); err != nil {
+		p.Discard()
+		res := proto.TextResult(p.action+" payload changed after approval: nothing was executed", true)
+		return res, fmt.Errorf("%w: %w", ErrPrecheckFailed, err)
 	}
 	if p.batch != nil {
 		p.batchMu.Lock()
@@ -655,9 +706,9 @@ func (p *PreparedAction) Apply(ctx context.Context, cardID string) (proto.ToolRe
 		}
 		p.batchMu.Unlock()
 	}
-	done, err := Write(ctx, a, p.action, p.input)
+	done, err := Write(ctx, a, p.action, sentInput)
 	if err == nil {
-		p.r.recordSent(ctx, c.ID(), p.action, p.input, done, p.through)
+		p.r.recordSent(ctx, c.ID(), p.action, sentInput, done, p.through)
 	}
 	return result(done.Text, err), err
 }
@@ -667,11 +718,22 @@ func (p *PreparedAction) Apply(ctx context.Context, cardID string) (proto.ToolRe
 // enabled state, status, action availability and Deny gate rules before running
 // Write and recording the sent ledger entry.
 func (r *Registry) ApplyApproved(ctx context.Context, connectorID, action string, args json.RawMessage, through LetThrough) (proto.ToolResult, error) {
+	return r.applyApproved(ctx, connectorID, action, args, "", false, through)
+}
+
+// ApplyApprovedVerified executes a previously prepared connector action only when the canonical
+// payload hash of args matches approvedPayloadHash (fail-closed).
+func (r *Registry) ApplyApprovedVerified(ctx context.Context, connectorID, action string, args json.RawMessage, approvedPayloadHash string, through LetThrough) (proto.ToolResult, error) {
+	return r.applyApproved(ctx, connectorID, action, args, approvedPayloadHash, true, through)
+}
+
+func (r *Registry) applyApproved(ctx context.Context, connectorID, action string, args json.RawMessage, approvedPayloadHash string, verifyHash bool, through LetThrough) (proto.ToolResult, error) {
 	if r == nil {
 		return proto.TextResult("connector registry is unavailable", true), ErrPrecheckFailed
 	}
-	if len(args) == 0 {
-		args = json.RawMessage(`{}`)
+	frozenArgs := slices.Clone(args)
+	if len(frozenArgs) == 0 {
+		frozenArgs = json.RawMessage(`{}`)
 	}
 	c := r.Owner(action)
 	if c == nil || c.ID() != connectorID || !r.Enabled(c.ID()) || !permittedWriter(ctx, c, action) {
@@ -695,18 +757,25 @@ func (r *Registry) ApplyApproved(ctx context.Context, connectorID, action string
 		res := proto.TextResult("unknown tool "+action, true)
 		return res, fmt.Errorf("%w: unknown tool %s", ErrPrecheckFailed, action)
 	}
-	if d, rule, _ := decide(r.gateRules(), c.Manifest(), c.ID(), action, args, false, gateCall{}); d == Deny {
+	if d, rule, _ := decide(r.gateRules(), c.Manifest(), c.ID(), action, frozenArgs, false, gateCall{}); d == Deny {
 		text := "The hub's rules (connector_gate) do not allow " + action + "."
 		if rule == nil {
-			field, _ := repeatedField(args)
+			field, _ := repeatedField(frozenArgs)
 			text = repeatedText(action, field)
 		}
 		res := proto.ErrorResult(proto.ToolErrorDeclined, text, 0)
 		return res, fmt.Errorf("%w: %s", ErrPrecheckFailed, text)
 	}
-	done, err := Write(ctx, a, action, args)
+	if verifyHash {
+		sentHash := PayloadHash(connectorID, action, frozenArgs)
+		if err := visiblewrite.VerifyPayloadHash(approvedPayloadHash, sentHash); err != nil {
+			res := proto.TextResult(action+" payload changed after approval: nothing was executed", true)
+			return res, fmt.Errorf("%w: %w", ErrPrecheckFailed, err)
+		}
+	}
+	done, err := Write(ctx, a, action, frozenArgs)
 	if err == nil {
-		r.recordSent(ctx, c.ID(), action, args, done, through)
+		r.recordSent(ctx, c.ID(), action, frozenArgs, done, through)
 	}
 	return result(done.Text, err), err
 }
@@ -716,12 +785,25 @@ func (r *Registry) ApplyApproved(ctx context.Context, connectorID, action string
 // it returns a PreparedAction without executing the write yet.
 func (r *Registry) PrepareCall(ctx context.Context, name string, args json.RawMessage) (*PreparedAction, *proto.ToolResult) {
 	c := r.Owner(name)
+	source, chat, _, delegated := DelegatedReadOf(ctx, name)
+	if delegated {
+		if !DelegableRead(c, name) || source != "connector:"+c.ID() || chat != ChatProvider(c) || chat && !c.Manifest().Has(CapInboxVisibility) {
+			res := proto.TextResult("Read access unavailable.", true)
+			return nil, &res
+		}
+		if chat {
+			ctx = connectorwire.WithGroupRead(ctx)
+			args = bytes.TrimSpace(args)
+		}
+	}
 	if c == nil || !permittedWriter(ctx, c, name) {
 		res := proto.TextResult("unknown tool "+name, true)
 		return nil, &res
 	}
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
+	} else {
+		args = slices.Clone(args)
 	}
 	if st := StatusOf(ctx, c); st.State != StateOK {
 		why := st.Error
@@ -748,6 +830,10 @@ func (r *Registry) PrepareCall(ctx context.Context, name string, args json.RawMe
 		res := result(t.Call(ctx, name, args))
 		return nil, &res
 	}
+	if delegated {
+		res := proto.TextResult("Read access unavailable.", true)
+		return nil, &res
+	}
 	a, ok := As[Actions](c)
 	if !ok || !has(a.Actions(), name) {
 		res := proto.TextResult("unknown tool "+name, true)
@@ -758,15 +844,17 @@ func (r *Registry) PrepareCall(ctx context.Context, name string, args json.RawMe
 		return nil, plan.result
 	}
 	if plan.needsCard {
+		frozenInput := slices.Clone(args)
 		return &PreparedAction{
-			connectorID: c.ID(),
-			action:      name,
-			summary:     plan.summary,
-			format:      plan.format,
-			input:       args,
-			r:           r,
-			through:     plan.through,
-			batch:       plan.batch,
+			connectorID:         c.ID(),
+			action:              name,
+			summary:             plan.summary,
+			format:              plan.format,
+			input:               frozenInput,
+			approvedPayloadHash: PayloadHash(c.ID(), name, frozenInput),
+			r:                   r,
+			through:             plan.through,
+			batch:               plan.batch,
 		}, nil
 	}
 	var done DoResult
@@ -839,6 +927,8 @@ func (r *Registry) call(ctx context.Context, name string, args json.RawMessage, 
 	}
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
+	} else {
+		args = slices.Clone(args)
 	}
 	if st := StatusOf(ctx, c); st.State != StateOK {
 		why := st.Error

@@ -10,6 +10,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.res.Resources
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import persona.core.contracts.ImageLimits
 import persona.core.contracts.Item
@@ -22,6 +27,7 @@ import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.LocalHubImageLimits
 import persona.core.designsystem.LocalPersonaName
+import persona.core.domain.lines.ChatTurn
 
 /**
  * Intent-only message actions and the forward sheet. Keeping these out of the already-large ChatPage composable lets
@@ -48,6 +54,10 @@ internal fun ChatMessageActions(
     eligibilityOf: ((MessageTarget) -> persona.core.domain.rewind.RewindEligibility?)? = null,
     onEditTarget: ((MessageTarget) -> Unit)? = null,
     viewingHistory: Boolean = false,
+    timeline: List<Item> = emptyList(),
+    turns: List<ChatTurn> = emptyList(),
+    textUpdates: Map<String, ChatTextUpdate> = emptyMap(),
+    canonicalIds: Map<String, String> = emptyMap(),
 ) {
     val resources = LocalResources.current
     val context = LocalContext.current
@@ -115,6 +125,11 @@ internal fun ChatMessageActions(
     } else null
     val pick = messageMenu.forwardPick
     val focus = LocalFocusManager.current
+    val personaName = LocalPersonaName.current
+    val exportPrefs = remember(context) { SharedPreferencesChatExportPreferences(context) }
+    LaunchedEffect(pick, turns, timeline) {
+        pick.updateQuestions(PickQuestions.map(turns, timeline))
+    }
     val menuWrites = messageMenuWrites(readOnly, session)
     val currentComposer by rememberUpdatedState(composer)
     val currentFork by rememberUpdatedState(onFork)
@@ -133,9 +148,54 @@ internal fun ChatMessageActions(
         onQuote = quoteTarget, onEdit = composer::edit,
         onContext = onContext, onForward = forwarding?.let { pick::open },
         onNotice = onNotice, onFork = onFork, rewind = rewindMenu, onDelete = onDelete, onEditPending = onEditPending,
-        share = shareCardSource(session, LocalPersonaName.current),
+        share = shareCardSource(session, personaName),
         starFor = ::starFor, onStar = onStar,
-        onEditTarget = onEditTarget, eligibilityOf = eligibilityOf, viewingHistory = viewingHistory)
+        onEditTarget = onEditTarget, eligibilityOf = eligibilityOf, viewingHistory = viewingHistory,
+        onSelectMessages = { target ->
+            focus.clearFocus()
+            pick.updateQuestions(PickQuestions.map(turns, timeline))
+            pick.start(target, exportPrefs)
+        })
+    if (pick.exportOpen) {
+        val header = remember(session, renderStyle, forwarding, personaName, resources) {
+            exportHeaderMeta(
+                session = session,
+                style = renderStyle,
+                forwarding = forwarding,
+                personaName = personaName,
+                fallbackTitle = resources.getString(R.string.chat_screen_untitled),
+            )
+        }
+        ChatExportPage(
+            title = header.title,
+            agent = header.agent,
+            offersQuestions = pick.offersQuestions,
+            includeQuestions = pick.includeQuestions,
+            onToggleIncludeQuestions = { enabled -> pick.setIncludeQuestions(enabled, exportPrefs) },
+            loadMessages = { include ->
+                val resolved = pick.resolvedTargets(
+                    timeline = timeline,
+                    textUpdates = textUpdates,
+                    canonicalIds = canonicalIds,
+                    resources = resources,
+                    includeOverride = include,
+                )
+                resolveExportMessages(
+                    targets = resolved,
+                    key = key,
+                    session = session,
+                    machine = machine,
+                    style = renderStyle,
+                    repository = repository,
+                    resources = resources,
+                    personaName = personaName,
+                )
+            },
+            photos = photoReader,
+            preferences = exportPrefs,
+            onDismiss = pick::dismissExport,
+        )
+    }
     val targets = pick.sheet ?: return
     if (forwarding == null) return
     val drafts = remember(targets, key, session, machine, renderStyle, forwarding, imageLimits) {
@@ -172,7 +232,8 @@ internal fun ChatMessageActions(
         },
         onSelectMessages = if (pick.selected != null) null else ({
             focus.clearFocus()
-            pick.start()
+            pick.updateQuestions(PickQuestions.map(turns, timeline))
+            pick.start(exportPrefs)
         }),
         onDismiss = pick::dismiss,
         onPicked = { target, completed ->
@@ -180,4 +241,39 @@ internal fun ChatMessageActions(
             deliverForward(target, completed, key, forwarding, resources,
                 onDuplicate = { handoff -> scope.launch { discardForwardedPhotos(context, handoff) } })
         })
+}
+
+/** Loads full text for any hub-cut targets and converts them into [ExportMessage]s for Copy or Export image. */
+internal suspend fun resolveExportMessages(
+    targets: List<MessageTarget>,
+    key: SessionKey,
+    session: Session?,
+    machine: Machine?,
+    style: ChatRenderStyle,
+    repository: ChatRepository,
+    resources: Resources,
+    personaName: String,
+): List<ExportMessage> = targets.map { target ->
+    val raw = target.cut?.let { repository.fullText(key, it) } ?: target.raw
+    exportMessageOf(
+        target = target,
+        raw = raw,
+        session = session,
+        machine = machine,
+        style = style,
+        resources = resources,
+        personaName = personaName,
+    )
+}
+
+/** Copies formatted picked messages to the system clipboard; returns true on success. */
+internal fun copyExportTextToClipboard(context: Context, text: String): Boolean {
+    if (text.isBlank()) return false
+    return try {
+        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+        clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.chat_export_copy), text))
+        true
+    } catch (_: Exception) {
+        false
+    }
 }

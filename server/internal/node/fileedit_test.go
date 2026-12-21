@@ -141,29 +141,6 @@ func TestRenameFileHardLinkRefused(t *testing.T) {
 	}
 }
 
-func TestIsSameOrSubdir(t *testing.T) {
-	cases := []struct {
-		dir, parent string
-		sep         byte
-		want        bool
-	}{
-		{"/a/b", "/a/b", '/', true},
-		{"/a/b/c", "/a/b", '/', true},
-		{"/a/b2", "/a/b", '/', false},
-		{"/a", "/", '/', true},
-		{`C:\Users\proj`, `C:\Users\proj`, '\\', true},
-		{`C:\Users\proj\sub`, `C:\Users\proj`, '\\', true},
-		{`C:\Users\proj2`, `C:\Users\proj`, '\\', false},
-		{`C:\Users\proj`, `C:\`, '\\', true},
-		{"/a", "", '/', false},
-	}
-	for _, tc := range cases {
-		if got := isSameOrSubdir(tc.dir, tc.parent, tc.sep); got != tc.want {
-			t.Errorf("isSameOrSubdir(%q, %q, %q) = %v, want %v", tc.dir, tc.parent, tc.sep, got, tc.want)
-		}
-	}
-}
-
 // Nothing outside what an upload may write is renamed, moved or trashed: Persona's folders, the Library, the home
 // itself, anything outside the home, and not into those either.
 func TestFileEditStaysInTheHome(t *testing.T) {
@@ -561,45 +538,6 @@ func TestRestoreResolvesParentSymlinksBeforeWriteGuard(t *testing.T) {
 		makeFile(t, filepath.Join(home4, "proj", "f.txt"), "data")
 		_, err := editCall(t, n4, "file.trash", map[string]any{"paths": []string{"~/proj/f.txt"}})
 		wantCode(t, err, proto.CodeReadOnly)
-	}
-}
-
-// Runs on all platforms including Windows (not skipped by skipOnRecycleBin).
-func TestNormalizeWinLinkTarget(t *testing.T) {
-	for _, tc := range []struct {
-		in     string
-		want   string
-		wantOK bool
-	}{
-		{`\??\C:\Users\alice\.claude`, `C:\Users\alice\.claude`, true},
-		{`\\?\C:\Users\alice\.persona`, `C:\Users\alice\.persona`, true},
-		{`//?/C:/Users/alice/.persona`, `C:\Users\alice\.persona`, true},
-		{`//./C:/Users/alice/.ssh`, `C:\Users\alice\.ssh`, true},
-		{`\??\C:`, `C:\`, true},
-		{`\\?\UNC\server\share\dir`, `\\server\share\dir`, true},
-		{`//?/UNC/server/share/dir`, `\\server\share\dir`, true},
-		{`\\?\UNC\?\C:\Users\alice\.ssh`, "", false},
-		{`\\?\UNC\.\Volume{1234}\secret`, "", false},
-		{`\??\Volume{1234-5678}\secret`, "", false},
-		{`//./Volume{1234-5678}/secret`, "", false},
-		{`\??\C:foo`, "", false},
-		{`C:..\.ssh`, "", false},
-		{`C:`, "", false},
-		{`//?`, "", false},
-		{`\??`, "", false},
-		{`..\proj`, `..\proj`, true},
-		{`\Users\alice\.claude`, `\Users\alice\.claude`, true},
-	} {
-		got, ok := normalizeWinLinkTarget(tc.in)
-		if ok != tc.wantOK || got != tc.want {
-			t.Errorf("normalizeWinLinkTarget(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
-		}
-	}
-	if !isWinDriveRooted(`\Users\alice\.claude`) || !isWinDriveRooted(`/Users/alice`) || isWinDriveRooted(`\\server\share`) || isWinDriveRooted(`..\proj`) {
-		t.Fatal("isWinDriveRooted classification failed")
-	}
-	if !isWinAbsPath(`C:\Users\alice`) || !isWinAbsPath(`\\server\share\dir`) || isWinAbsPath(`\Device\HarddiskVolume3\Users`) || isWinAbsPath(`..\proj`) {
-		t.Fatal("isWinAbsPath classification failed")
 	}
 }
 

@@ -70,6 +70,7 @@ var creationFailureReasons = map[string]bool{
 	"agy_cold_start_timeout":    true,
 	"agy_start_timeout":         true,
 	"agy_incompatible":          true,
+	"agy_mcp_unavailable":       true,
 	"agy_companion_offline":     true,
 	"rpc_timeout":               true,
 	"rpc_cancelled":             true,

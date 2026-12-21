@@ -1,19 +1,19 @@
 package writers
 
 import (
-	"fmt"
-	"math"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
-// refIndex is the position of photo n in refs, -1 when it is not there.
+// refIndex is the position of photo n in refs, -1 when it is not there. The
+// pure rule is materialalgo.RefIndex.
 func refIndex(refs []PhotoRef, n int) int {
-	return slices.IndexFunc(refs, func(r PhotoRef) bool { return r.N == n })
+	return materialalgo.RefIndex(toAlgoPhotoRefs(refs), n)
 }
 
 // photosHereLocked: recording id may get photo files: not deleted, its meta.json there (a write must never bring a
@@ -26,17 +26,10 @@ func (s *store) photosHereLocked(id string) bool {
 	return err == nil
 }
 
-// photoAt is at clamped into recording r: from its start to its ended_at, or to now while it records.
+// photoAt is at clamped into recording r: from its start to its ended_at, or to now while it records. The pure rule
+// is materialalgo.PhotoAt.
 func photoAt(r *Recording, at float64, now time.Time) float64 {
-	end := now
-	if r.EndedAt != nil {
-		end = *r.EndedAt
-	}
-	span := max(end.Sub(r.StartedAt).Seconds(), 0)
-	if math.IsNaN(at) || at < 0 {
-		return 0
-	}
-	return min(at, span)
+	return materialalgo.PhotoAt(r.StartedAt, r.EndedAt, at, now)
 }
 
 // photosRecording is the recording rawID names, for the photo routes: ErrRecordingDeleted after a delete, ErrNotFound
@@ -56,22 +49,12 @@ func (s *store) photosRecording(rawID string) (*Recording, error) {
 	return r, nil
 }
 
-// checkPhoto refuses what the HTTP layer should have: a photo PhotoAdd cannot store as it is.
+// checkPhoto refuses what the HTTP layer should have: a photo PhotoAdd cannot store as it is. The pure rule is
+// materialalgo.CheckPhoto; the algorithm's sentinel text is identical, so the bridge keeps errors.Is and the full
+// message.
 func checkPhoto(u PhotoUpload) error {
-	bad := func(f string, a ...any) error { return fmt.Errorf("%w: %s", ErrBadPhoto, fmt.Sprintf(f, a...)) }
-	switch {
-	case !uuidRe.MatchString(u.ID):
-		return bad("id must be a lowercase UUID")
-	case u.Mime != PhotoJPEG && u.Mime != PhotoPNG:
-		return bad("mime must be %s or %s", PhotoJPEG, PhotoPNG)
-	case len(u.Data) == 0 || u.Width <= 0 || u.Height <= 0:
-		return bad("no image")
-	case utf8.RuneCountInString(u.Text) > MaxPhotoText || utf8.RuneCountInString(u.Caption) > MaxPhotoCaption:
-		return bad("text is at most %d characters, caption at most %d", MaxPhotoText, MaxPhotoCaption)
-	case u.Digest == "":
-		return bad("no digest")
-	}
-	return nil
+	err := materialalgo.CheckPhoto(toAlgoPhotoUpload(u))
+	return bridgeAlgoError(err, ErrBadPhoto, materialalgo.ErrBadPhoto)
 }
 
 // PhotoAdd stores a photo of recording rawID; created is false when it was there already (a retry: the stored photo).
@@ -162,6 +145,26 @@ func (s *store) putPhotoLocked(id string, p storedPhoto, data []byte, b *photoBo
 		return err
 	}
 	return s.putPhotosLocked(id, b, start, zone)
+}
+
+// bumpPhotosRev moves recording id's PartPhotos revision (its minutes changed which photos they cite). The caller holds
+// recMu. The files write lock is held across the read-modify-write, exactly as the Core's old helper did and as
+// KBDoc.UpdateBook's CAS apply does, so a concurrent book commit cannot be overwritten by a stale read. A recording
+// that is gone (tombstoned or its meta.json removed) is left untouched: an empty book read for a missing domain must
+// never revive a deleted directory. A corrupt or unreadable book fails closed instead of being overwritten.
+func (s *store) bumpPhotosRev(id string, start time.Time) error {
+	zone := s.Zone()
+	s.recFilesMu.Lock()
+	defer s.recFilesMu.Unlock()
+	if !s.photosHereLocked(id) {
+		return nil
+	}
+	b, err := s.readPhotosBookLocked(id)
+	if err != nil {
+		return err
+	}
+	b.Rev++
+	return s.putPhotosLocked(id, &b, start, zone)
 }
 
 // Photos are recording rawID's listed photos, oldest first, each cited as its current minutes say, and PartPhotos'
@@ -269,28 +272,34 @@ func (e *engine) photoDelete(id string, n int) (bool, error) {
 	if err := e.photoUncite(r, n, i >= 0); err != nil {
 		return false, err
 	}
-	if i >= 0 {
-		p := b.Photos[i]
-		b.Photos = slices.Delete(b.Photos, i, i+1)
-		b.Deleted = append(b.Deleted, PhotoRef{N: p.N, ID: p.ID})
-		if p.Forwarded && !r.Trimmed() { // a trimmed recording's room is deleted with its copy
-			b.Withdraw = append(b.Withdraw, PhotoRef{N: p.N, ID: p.ID})
-		}
-		b.Rev++
-	}
 	zone := st.Zone()
+	var deleted bool
 	st.recFilesMu.Lock()
 	err = func() error {
 		if !st.photosHereLocked(id) {
 			return ErrNotFound
 		}
-		// The entry before the file: a listed photo always has its file. A repeat makes photos.md what photos.json
-		// lists first: the delete it repeats may have stopped between the two.
-		if i >= 0 {
-			if err := st.putPhotosLocked(id, &b, r.StartedAt, zone); err != nil {
-				return err
+		// Apply the delete to a book read under the write lock, not the pre-lock
+		// snapshot above: a concurrent CAS UpdateBook must not be overwritten with
+		// a stale whole book. In the serial case this is the same book the checks used.
+		cur, err := st.readPhotosBookLocked(id)
+		if err != nil {
+			return err
+		}
+		if j := cur.Index(n); j >= 0 {
+			deleted = true
+			p := cur.Photos[j]
+			cur.Photos = slices.Delete(cur.Photos, j, j+1)
+			cur.Deleted = append(cur.Deleted, PhotoRef{N: p.N, ID: p.ID})
+			if p.Forwarded && !r.Trimmed() { // a trimmed recording's room is deleted with its copy
+				cur.Withdraw = append(cur.Withdraw, PhotoRef{N: p.N, ID: p.ID})
 			}
-		} else if _, err := st.putPhotosTextLocked(id, &b, r.StartedAt, zone); err != nil {
+			cur.Rev++
+		}
+		// The entry before the file: a listed photo always has its file. A repeat writes the unchanged book back
+		// idempotently, so photos.json and photos.md are both finished from it: the delete it repeats may have stopped
+		// between writing the entry and the markdown.
+		if err := st.putPhotosLocked(id, &cur, r.StartedAt, zone); err != nil {
 			return err
 		}
 		return st.removePhotoFileLocked(id, n)
@@ -299,7 +308,10 @@ func (e *engine) photoDelete(id string, n int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return i >= 0, nil
+	// The answer follows the locked read: if a concurrent delete already removed
+	// the photo between the pre-lock read and this lock, this call is a repeat and
+	// reports false even though the earlier snapshot had it listed.
+	return deleted, nil
 }
 
 // removePhotoFileLocked removes photo n's image from recording id's attachments/, of either type (a repeat of its
@@ -331,7 +343,7 @@ func (e *engine) photoUncite(r *Recording, n int, listed bool) error {
 	case err == nil && minutesPhotos(m)[n]:
 		dropPhotos(m, func(p int) bool { return p == n })
 		m.Version = max(m.Version, r.MinutesVersion) + 1
-		m.Markdown = e.renderMinutes(m, r.StartedAt, st.Zone(), meetingSpeakersOf(r.Conv))
+		m.Markdown = e.renderMinutes(m, r.StartedAt, st.Zone(), recordingwire.MeetingSpeakersOf(r.Conv))
 		if wrote, err := st.putMinutes(string(r.ID), m); err != nil {
 			return err
 		} else if !wrote {
@@ -475,129 +487,266 @@ func (e *engine) PhotosForRoom(rawID string) (queued []Photo, withdraw []PhotoRe
 	if err != nil {
 		return nil, nil
 	}
-	for _, p := range b.Photos {
-		if p.Queued {
-			queued = append(queued, p.Photo(nil))
-		}
-	}
-	return queued, slices.Clone(b.Withdraw)
+	algoQueued, algoWithdraw := materialalgo.RoomPhotos(toAlgoPhotoBook(b))
+	return fromMatPhotos(algoQueued), fromAlgoPhotoRefs(algoWithdraw)
 }
 
 // PhotoSending records, before it is sent, that photo n of recording rawID is going into the room: forwarded from
 // then on (its revision moves), still queued until PhotoForwarded. So a send whose answer is lost, or cut off by a
 // restart, leaves a photo the room may have: a delete withdraws it there, the room may note it, and it is sent again
 // under its id (the hub's once-only guard answers delivered, or in doubt). ErrPhotoNotFound when it is not listed
-// (deleted since: it never goes in).
+// (deleted since: it never goes in). The book rule is materialalgo.ApplySending.
 func (e *engine) PhotoSending(rawID string, n int) error {
 	return e.photoUpdate(rawID, func(b *photoBook, _ *Recording) (bool, bool, error) {
-		i := b.Index(n)
-		if i < 0 {
-			return false, false, ErrPhotoNotFound
-		}
-		if b.Photos[i].Forwarded {
-			return false, false, nil
-		}
-		b.Photos[i].Forwarded = true
-		return true, true, nil
+		return photoTransition(b, func(ab *materialalgo.PhotoBook) (bool, bool, error) {
+			return materialalgo.ApplySending(ab, n)
+		})
 	})
 }
 
 // PhotoForwarded records that photo n of recording rawID went into the room (PhotoSending before it): no longer
 // queued; its revision stays. Nothing for one the owner deleted meanwhile (forwarded already, so withdrawn there);
-// ErrPhotoNotFound for any other.
+// ErrPhotoNotFound for any other. The book rule is materialalgo.ApplyForwarded.
 func (e *engine) PhotoForwarded(rawID string, n int) error {
 	return e.photoUpdate(rawID, func(b *photoBook, _ *Recording) (bool, bool, error) {
-		if i := b.Index(n); i >= 0 {
-			if !b.Photos[i].Queued {
-				return false, false, nil
-			}
-			b.Photos[i].Queued = false
-			return true, false, nil
-		}
-		if refIndex(b.Deleted, n) < 0 {
-			return false, false, ErrPhotoNotFound
-		}
-		return false, false, nil
+		return photoTransition(b, func(ab *materialalgo.PhotoBook) (bool, bool, error) {
+			return materialalgo.ApplyForwarded(ab, n)
+		})
 	})
 }
 
-// PhotoWithdrawn records that the room was told photo n of recording rawID was withdrawn; its revision stays.
+// PhotoWithdrawn records that the room was told photo n of recording rawID was withdrawn; its revision stays. The
+// book rule is materialalgo.ApplyWithdrawn.
 func (e *engine) PhotoWithdrawn(rawID string, n int) error {
 	return e.photoUpdate(rawID, func(b *photoBook, _ *Recording) (bool, bool, error) {
-		i := refIndex(b.Withdraw, n)
-		if i < 0 {
-			return false, false, nil
-		}
-		b.Withdraw = slices.Delete(b.Withdraw, i, i+1)
-		return true, false, nil
+		return photoTransition(b, func(ab *materialalgo.PhotoBook) (bool, bool, error) {
+			return materialalgo.ApplyWithdrawn(ab, n)
+		})
 	})
 }
 
 // PhotoNote sets the room's note on photo n of recording rawID (meeting_photo_note): only a listed photo that went into
-// the room, ErrPhotoNotFound otherwise. Its revision moves; the minutes are not made again for it.
+// the room, ErrPhotoNotFound otherwise. Its revision moves; the minutes are not made again for it. The validation is
+// materialalgo.CleanNote and the book rule is materialalgo.ApplyNote.
 func (e *engine) PhotoNote(rawID string, n int, text string) error {
-	text = strings.TrimSpace(text)
-	if text == "" || utf8.RuneCountInString(text) > MaxPhotoNote {
-		return fmt.Errorf("%w: a note is 1 to %d characters", ErrBadPhoto, MaxPhotoNote)
+	clean, err := materialalgo.CleanNote(text)
+	if err != nil {
+		return bridgeAlgoError(err, ErrBadPhoto, materialalgo.ErrBadPhoto)
 	}
+	text = clean
 	return e.photoUpdate(rawID, func(b *photoBook, _ *Recording) (bool, bool, error) {
-		i := b.Index(n)
-		if i < 0 || !b.Photos[i].Forwarded {
-			return false, false, ErrPhotoNotFound
-		}
-		if b.Photos[i].Note == text {
-			return false, false, nil
-		}
-		b.Photos[i].Note = text
-		return true, true, nil
+		return photoTransition(b, func(ab *materialalgo.PhotoBook) (bool, bool, error) {
+			return materialalgo.ApplyNote(ab, n, text)
+		})
 	})
 }
 
+// photoTransition runs one pure materialalgo book rule on a mapped copy of b and writes the book back on success,
+// bridging the algorithm's not-found sentinel onto the writers' while keeping errors.Is and the message.
+func photoTransition(b *photoBook, apply func(*materialalgo.PhotoBook) (bool, bool, error)) (bool, bool, error) {
+	ab := toAlgoPhotoBook(*b)
+	write, rev, err := apply(&ab)
+	if err != nil {
+		return false, false, bridgeAlgoError(err, ErrPhotoNotFound, materialalgo.ErrPhotoNotFound)
+	}
+	*b = fromAlgoPhotoBook(ab)
+	return write, rev, nil
+}
+
 // dropUnlistedPhotos takes out of m the items citing a photo that is not listed (deleted, or trimmed away, while the
-// model wrote them); the actions are numbered again.
+// model wrote them); the actions are numbered again. The pure rule is materialalgo.DropUnlistedPhotos.
 func dropUnlistedPhotos(m *Minutes, b photoBook) {
-	dropPhotos(m, func(n int) bool { return b.Index(n) < 0 })
+	am := toAlgoDropMinutes(m)
+	materialalgo.DropUnlistedPhotos(am, toAlgoPhotoBook(b))
+	fromAlgoDropMinutes(am, m)
 }
 
 // dropPhotos takes out of m the items citing a photo gone says goes (all four sections), and the overview's bullets
 // and conclusions citing it (an empty topic and group go with them, the overview once no topic is left); the actions
 // are numbered again, each keeping its to-do, and settled debates remap any outcome.decision index into the remaining
 // decisions (debates cite transcript lines only, so they stay). Not for a trimmed recording, whose minutes stay as they are.
+// The pure rule is materialalgo.DropPhotos.
 func dropPhotos(m *Minutes, gone func(n int) bool) {
-	cites := func(n int) bool { return n > 0 && gone(n) }
-	m.Points = slices.DeleteFunc(m.Points, func(x MinutesPoint) bool { return cites(x.Photo) })
-	var keptDecisions []MinutesItem
-	remap := make([]int, len(m.Decisions))
-	for i, d := range m.Decisions {
-		if cites(d.Photo) {
-			remap[i] = -1
-			continue
-		}
-		remap[i] = len(keptDecisions)
-		keptDecisions = append(keptDecisions, d)
-	}
-	m.Decisions = keptDecisions
-	remapDebateDecisions(m, remap)
-	m.Actions = slices.DeleteFunc(m.Actions, func(x MinutesAction) bool { return cites(x.Photo) })
-	m.Open = slices.DeleteFunc(m.Open, func(x MinutesItem) bool { return cites(x.Photo) })
-	dropOverviewPhotos(m, cites)
-	for i := range m.Actions {
-		m.Actions[i].ID = "a" + strconv.Itoa(i+1)
-	}
+	am := toAlgoDropMinutes(m)
+	materialalgo.DropPhotos(am, gone)
+	fromAlgoDropMinutes(am, m)
 }
 
 // citedChanged: a listed photo of b is cited by one of before and after and not the other, or a photo the owner
-// deleted is cited by before and not after (also the only photo the minutes cited).
+// deleted is cited by before and not after (also the only photo the minutes cited). The pure rule is
+// materialalgo.CitedChanged.
 func citedChanged(b photoBook, before, after map[int]bool) bool {
-	for _, p := range b.Photos {
-		if before[p.N] != after[p.N] {
-			return true
+	return materialalgo.CitedChanged(toAlgoPhotoBook(b), before, after)
+}
+
+// ---- materialalgo bridge: recordingwire photo/minutes shapes <-> strong wire ----
+
+func toAlgoPhotoRefs(in []PhotoRef) []materialalgo.PhotoRef {
+	if in == nil {
+		return nil
+	}
+	out := make([]materialalgo.PhotoRef, len(in))
+	for i, r := range in {
+		out[i] = materialalgo.PhotoRef{N: r.N, ID: materialalgo.PhotoID(r.ID)}
+	}
+	return out
+}
+
+func fromAlgoPhotoRefs(in []materialalgo.PhotoRef) []PhotoRef {
+	if in == nil {
+		return nil
+	}
+	out := make([]PhotoRef, len(in))
+	for i, r := range in {
+		out[i] = PhotoRef{N: r.N, ID: recordingwire.PhotoID(r.ID)}
+	}
+	return out
+}
+
+func toAlgoPhotoUpload(u PhotoUpload) materialalgo.PhotoUpload {
+	return materialalgo.PhotoUpload{ID: materialalgo.PhotoID(u.ID), At: u.At, Mime: materialalgo.MIME(u.Mime),
+		Data: u.Data, Width: u.Width, Height: u.Height, Text: u.Text, Caption: u.Caption, Digest: u.Digest}
+}
+
+func fromAlgoPhoto(in materialalgo.Photo) Photo {
+	return Photo{N: in.N, ID: recordingwire.PhotoID(in.ID), At: in.At, Mime: string(in.Mime),
+		Width: in.Width, Height: in.Height, Text: in.Text, Caption: in.Caption, Note: in.Note,
+		Cited: in.Cited, Forwarded: in.Forwarded, AddedAt: in.AddedAt}
+}
+
+func fromMatPhotos(in []materialalgo.Photo) []Photo {
+	if in == nil {
+		return nil
+	}
+	out := make([]Photo, len(in))
+	for i, p := range in {
+		out[i] = fromAlgoPhoto(p)
+	}
+	return out
+}
+
+func toAlgoStoredPhoto(p storedPhoto) materialalgo.StoredPhoto {
+	return materialalgo.StoredPhoto{N: p.N, ID: materialalgo.PhotoID(p.ID), At: p.At, Mime: materialalgo.MIME(p.Mime),
+		Width: p.Width, Height: p.Height, Text: p.Text, Caption: p.Caption, Note: p.Note,
+		Forwarded: p.Forwarded, Queued: p.Queued, AddedAt: p.AddedAt, Digest: p.Digest}
+}
+
+func fromAlgoStoredPhoto(p materialalgo.StoredPhoto) storedPhoto {
+	return storedPhoto{N: p.N, ID: recordingwire.PhotoID(p.ID), At: p.At, Mime: string(p.Mime),
+		Width: p.Width, Height: p.Height, Text: p.Text, Caption: p.Caption, Note: p.Note,
+		Forwarded: p.Forwarded, Queued: p.Queued, AddedAt: p.AddedAt, Digest: p.Digest}
+}
+
+func toAlgoPhotoBook(b photoBook) materialalgo.PhotoBook {
+	out := materialalgo.PhotoBook{Next: b.Next, Rev: b.Rev,
+		Deleted: toAlgoPhotoRefs(b.Deleted), Withdraw: toAlgoPhotoRefs(b.Withdraw)}
+	if b.Photos != nil {
+		out.Photos = make([]materialalgo.StoredPhoto, len(b.Photos))
+		for i, p := range b.Photos {
+			out.Photos[i] = toAlgoStoredPhoto(p)
 		}
 	}
-	for _, d := range b.Deleted {
-		if before[d.N] && !after[d.N] {
-			return true
+	return out
+}
+
+func fromAlgoPhotoBook(b materialalgo.PhotoBook) photoBook {
+	out := photoBook{Next: b.Next, Rev: b.Rev,
+		Deleted: fromAlgoPhotoRefs(b.Deleted), Withdraw: fromAlgoPhotoRefs(b.Withdraw)}
+	if b.Photos != nil {
+		out.Photos = make([]storedPhoto, len(b.Photos))
+		for i, p := range b.Photos {
+			out.Photos[i] = fromAlgoStoredPhoto(p)
 		}
 	}
-	return false
+	return out
+}
+
+func toAlgoMinutePoints(in []MinutesPoint) []materialalgo.Point {
+	if in == nil {
+		return nil
+	}
+	out := make([]materialalgo.Point, len(in))
+	for i, p := range in {
+		out[i] = materialalgo.Point{Text: p.Text, At: p.At, Photo: p.Photo, Artifact: p.Artifact, Who: p.Who}
+	}
+	return out
+}
+
+func fromAlgoMinutePoints(in []materialalgo.Point) []MinutesPoint {
+	if in == nil {
+		return nil
+	}
+	out := make([]MinutesPoint, len(in))
+	for i, p := range in {
+		out[i] = MinutesPoint{Text: p.Text, At: p.At, Photo: p.Photo, Artifact: p.Artifact, Who: p.Who}
+	}
+	return out
+}
+
+func toAlgoMinuteItems(in []MinutesItem) []materialalgo.Item {
+	if in == nil {
+		return nil
+	}
+	out := make([]materialalgo.Item, len(in))
+	for i, d := range in {
+		out[i] = materialalgo.Item{Text: d.Text, At: d.At, Photo: d.Photo, Artifact: d.Artifact}
+	}
+	return out
+}
+
+func fromAlgoMinuteItems(in []materialalgo.Item) []MinutesItem {
+	if in == nil {
+		return nil
+	}
+	out := make([]MinutesItem, len(in))
+	for i, d := range in {
+		out[i] = MinutesItem{Text: d.Text, At: d.At, Photo: d.Photo, Artifact: d.Artifact}
+	}
+	return out
+}
+
+func toAlgoMinuteActions(in []MinutesAction) []materialalgo.Action {
+	if in == nil {
+		return nil
+	}
+	out := make([]materialalgo.Action, len(in))
+	for i, a := range in {
+		out[i] = materialalgo.Action{ID: materialalgo.ActionID(a.ID), Who: a.Who, What: a.What, By: a.By,
+			DueDate: a.DueDate, At: a.At, Photo: a.Photo, Artifact: a.Artifact, TodoID: materialalgo.TodoID(a.TodoID)}
+	}
+	return out
+}
+
+func fromAlgoMinuteActions(in []materialalgo.Action) []MinutesAction {
+	if in == nil {
+		return nil
+	}
+	out := make([]MinutesAction, len(in))
+	for i, a := range in {
+		out[i] = MinutesAction{ID: string(a.ID), Who: a.Who, What: a.What, By: a.By, DueDate: a.DueDate,
+			At: a.At, Photo: a.Photo, Artifact: a.Artifact, TodoID: string(a.TodoID)}
+	}
+	return out
+}
+
+// toAlgoDropMinutes maps only the sections the photo drop rewrites; the other
+// Minutes fields stay on the original and are untouched.
+func toAlgoDropMinutes(m *Minutes) *materialalgo.Minutes {
+	return &materialalgo.Minutes{
+		Points:    toAlgoMinutePoints(m.Points),
+		Decisions: toAlgoMinutePoints(m.Decisions),
+		Actions:   toAlgoMinuteActions(m.Actions),
+		Open:      toAlgoMinuteItems(m.Open),
+		Overview:  toExtOverview(m.Overview),
+		Debates:   toExtStoredDebates(m.Debates),
+	}
+}
+
+func fromAlgoDropMinutes(am *materialalgo.Minutes, m *Minutes) {
+	m.Points = fromAlgoMinutePoints(am.Points)
+	m.Decisions = fromAlgoMinutePoints(am.Decisions)
+	m.Actions = fromAlgoMinuteActions(am.Actions)
+	m.Open = fromAlgoMinuteItems(am.Open)
+	m.Overview = fromExtOverview(am.Overview)
+	m.Debates = fromExtStoredDebates(am.Debates)
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -19,16 +20,13 @@ func TestCancelledTodoCarriesItsTimeAndReason(t *testing.T) {
 	if _, err := s.runTool(context.Background(), "server", "conv1", "task_review", raw); err != nil {
 		t.Fatal(err)
 	}
-	stored := todoNow(s, todo.ID)
-	if stored.DoneBy != db.DoneByCancelled || stored.DoneAt == nil {
+	if stored := todoNow(s, todo.ID); stored.DoneBy != db.DoneByCancelled || stored.DoneAt == nil {
 		t.Fatalf("stored cancellation = %+v", stored)
 	}
 	got := listedTodos(t, s)[todo.ID]
-	if got["done_by"] != db.DoneByReview || got["cancelled_reason"] != "用户改期，不再本轮做" {
+	if got["done_by"] != db.DoneByReview || got["cancelled_reason"] != "用户改期，不再本轮做" ||
+		got["cancelled_at"] == nil || got["cancelled_at"] != got["done_at"] {
 		t.Fatalf("listed cancellation = %+v", got)
-	}
-	if got["cancelled_at"] == nil || got["cancelled_at"] != got["done_at"] {
-		t.Fatalf("cancelled_at %v, done_at %v", got["cancelled_at"], got["done_at"])
 	}
 	for _, task := range s.snapshotTasks(context.Background(), "https://hub.example.com") {
 		if task.ID == todo.ID {
@@ -50,11 +48,9 @@ func TestLegacyCancelledTodoCarriesItsTimeAndReason(t *testing.T) {
 		Supervision: &Supervision{Supervisor: "conv1", State: reviewCancelled,
 			Reviews: []TaskReview{{Verdict: reviewCancelled, Note: "由新方案接手"}}}})
 	got := listedTodos(t, s)["legacy_cancelled"]
-	if got["done_by"] != db.DoneByReview || got["cancelled_reason"] != "由新方案接手" {
+	if got["done_by"] != db.DoneByReview || got["cancelled_reason"] != "由新方案接手" ||
+		got["cancelled_at"] == nil || got["cancelled_at"] != got["done_at"] {
 		t.Fatalf("legacy listed cancellation = %+v", got)
-	}
-	if got["cancelled_at"] == nil || got["cancelled_at"] != got["done_at"] {
-		t.Fatalf("legacy cancelled_at %v, done_at %v", got["cancelled_at"], got["done_at"])
 	}
 }
 
@@ -62,13 +58,11 @@ func TestLegacyCancelledTodoCarriesItsTimeAndReason(t *testing.T) {
 // must win over that old cancelled verdict; only a compatible legacy review marker may use the verdict as cancellation.
 func TestCancelledReopenedAndCompletedIsNotCancelled(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		doneBy string
-		finish func(*testing.T, *Service, string)
+		name, doneBy string
+		finish       func(*testing.T, *Service, string)
 	}{
 		{name: "user", doneBy: "", finish: func(t *testing.T, s *Service, id string) {
-			done := true
-			if _, err := s.editTodo(context.Background(), id, db.TodoEdit{Done: &done}); err != nil {
+			if _, err := s.editTodo(context.Background(), id, db.TodoEdit{Done: ptr(true)}); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -84,8 +78,7 @@ func TestCancelledReopenedAndCompletedIsNotCancelled(t *testing.T) {
 			if _, err := s.runTool(context.Background(), "server", "conv1", "task_review", raw); err != nil {
 				t.Fatal(err)
 			}
-			reopen := false
-			if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Done: &reopen}); err != nil {
+			if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Done: ptr(false)}); err != nil {
 				t.Fatal(err)
 			}
 			if cur := todoNow(s, todo.ID); cur.DoneAt != nil || cur.DoneBy != "" || cur.Supervision.State != reviewCancelled {
@@ -107,5 +100,34 @@ func TestCancelledReopenedAndCompletedIsNotCancelled(t *testing.T) {
 				t.Errorf("the API rewrote done_by after %s completion: got %q, want %q", tc.name, doneBy, tc.doneBy)
 			}
 		})
+	}
+}
+
+func TestScopedGrantRevokedOnCancelAndDelete(t *testing.T) {
+	ctx := t.Context()
+	for _, action := range []string{"cancel", "delete"} {
+		st := &memStore{}
+		s := newServiceOn(t, newFakeHub(), st)
+		now := time.Now()
+		putTodo(s, Todo{ID: action, DoneAt: &now, StartError: "failed"})
+		grants := []map[string]string{{"id": "old", "todo_id": action}, {"id": "other", "todo_id": "other"}}
+		if err := st.PutSetting(ctx, autonomy.AuditStorageKey, map[string]any{"scoped_grants": grants}); err != nil {
+			t.Fatal(err)
+		}
+		if action == "cancel" {
+			// A failed start already has DoneAt, so cancellation is not a first completion.
+			row := db.TodoRow{ID: action, DoneAt: &now, DoneBy: db.DoneByCancelled, UpdatedAt: now}
+			if _, _, ok := s.setTodoRow(action, row, nil); !ok {
+				t.Fatal("cancel failed")
+			}
+		} else if err := s.removeTodo(ctx, action); err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Grants []struct{ ID string } `json:"scoped_grants"`
+		}
+		if ok, err := st.Setting(ctx, autonomy.AuditStorageKey, &doc); err != nil || !ok || len(doc.Grants) != 1 || doc.Grants[0].ID != "other" {
+			t.Fatalf("%s left grants %v: %v", action, doc.Grants, err)
+		}
 	}
 }

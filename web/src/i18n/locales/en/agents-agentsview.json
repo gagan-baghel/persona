@@ -23,5 +23,7 @@
   "no_detail": "No more details",
   "composer_placeholder": "Message this agent (Enter to send, Shift+Enter for a new line)",
   "send": "Send",
-  "restore": "Restore"
+  "restore": "Restore",
+  "attachment": "Attachment",
+  "open_image": "Open {name}"
 }

@@ -3,6 +3,8 @@ import type { ChildStates } from "./herdr-tree";
 import type { Machine, Session } from "./types";
 import type { HostWorkspace, WorkspaceTarget } from "./workspace-catalog";
 
+export { showsWorktreeLevel } from "./agent-repos-level";
+
 /** Where a session's cwd sits: the repository it belongs to and the working tree inside it. `apart`: the cwd has the
  *  shape of a tree in a folder of trees kept apart from its repository (`~/.herdr/worktrees/<repository>/<tree>`), and
  *  `repo` is that folder, which names the repository without being its checkout. Only such a folder at the computer's
@@ -125,17 +127,4 @@ export function repoOf(cwd: string, repoRoot?: string): Repo {
     return { repo, name: baseName(repo), worktree: path, main: false };
   }
   return { repo: path, name: baseName(path), worktree: path, main: true };
-}
-
-/** Whether By repo shows a worktree row, rather than putting a lone main or equivalently named worktree's agents
- *  directly under the project. A worktree with children always keeps its level, and so does a branch the node named
- *  (#1805: machine → project → branch → sessions, as Orca shows it). A host's workspace keeps it while its name says
- *  more than the repository's, or while it has no Agent to list in its place; one named after its folder, which is the
- *  repository's, only repeated that name (#13454), and its heading carries its marks and menu instead. */
-export function showsWorktreeLevel(tree: RepoTree): boolean {
-  if (tree.worktrees.length !== 1) return true;
-  const w = tree.worktrees[0]!;
-  if (w.children.length > 0 || w.branch) return true;
-  if (w.workspace) return w.name !== tree.name || w.sessions.length === 0;
-  return !w.main && w.name !== tree.name;
 }

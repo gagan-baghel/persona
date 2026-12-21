@@ -459,7 +459,7 @@ func TestClaimAskTodoCheckedMissingRunAfterInterleavedDelete(t *testing.T) {
 	// Mark the question dropped first in the live book (the winning terminal outcome), as the interleaving
 	// close/delete does; the claim path reads the already-loaded in-memory list.
 	e.s.askTodos.Lock()
-	idx := slices.IndexFunc(e.s.askTodos.List(), func(a askTodo) bool { return a.TodoID == todo.ID })
+	idx := slices.IndexFunc(e.s.askTodos.List(), func(a askTodo) bool { return string(a.TodoID) == todo.ID })
 	if idx < 0 {
 		e.s.askTodos.Unlock()
 		t.Fatal("ask todo missing from live book")

@@ -11,6 +11,7 @@ package a2adirectory
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -63,12 +64,55 @@ func ResolveScope(callerSpace, requested string) (string, error) {
 	}
 }
 
-// Filter applies the scope, a deterministic order and the entry limit. It returns the kept
-// peers (deterministic prefix after sorting), the total count after scope filtering and
-// before limiting, and whether the limit truncated the list. limit <= 0 uses
-// DefaultSessionLimit; values above MaxSessionLimit are clamped.
+func statusRank(s assistantwire.A2ASessionStatus) int {
+	switch s {
+	case assistantwire.A2ASessionWorking:
+		return 0
+	case assistantwire.A2ASessionBlocked:
+		return 1
+	case assistantwire.A2ASessionIdle:
+		return 2
+	case assistantwire.A2ASessionInterrupted:
+		return 3
+	case assistantwire.A2ASessionDone:
+		return 4
+	case assistantwire.A2ASessionOffline:
+		return 6
+	default:
+		return 5
+	}
+}
+
+type machineBucket struct {
+	id      string
+	offline bool
+	hasLive bool
+	peers   []assistantwire.A2ASessionPeer
+}
+
+func appendRoundRobin(dst []assistantwire.A2ASessionPeer, buckets []*machineBucket) []assistantwire.A2ASessionPeer {
+	for round := 0; ; round++ {
+		added := false
+		for _, b := range buckets {
+			if round < len(b.peers) {
+				dst = append(dst, b.peers[round])
+				added = true
+			}
+		}
+		if !added {
+			return dst
+		}
+	}
+}
+
+// Filter applies the scope, a deterministic per-machine round-robin order (online machines
+// first, active and recently updated sessions first within each machine) and the entry
+// limit. It returns the kept peers, the total count after scope filtering and before
+// limiting, and whether the limit truncated the list. limit <= 0 uses DefaultSessionLimit;
+// values above MaxSessionLimit are clamped.
 func Filter(peers []assistantwire.A2ASessionPeer, callerSpace, scope string, limit int) (kept []assistantwire.A2ASessionPeer, total int, truncated bool) {
-	filtered := make([]assistantwire.A2ASessionPeer, 0, len(peers))
+	byMachine := map[string]*machineBucket{}
+	filteredCount := 0
 	for _, p := range peers {
 		switch scope {
 		case ScopeSpace:
@@ -84,29 +128,84 @@ func Filter(peers []assistantwire.A2ASessionPeer, callerSpace, scope string, lim
 			// ResolveScope validates before Filter; an unknown scope matches nothing.
 			continue
 		}
-		filtered = append(filtered, p)
+		b := byMachine[p.MachineID]
+		if b == nil {
+			b = &machineBucket{id: p.MachineID, offline: p.MachineOffline}
+			byMachine[p.MachineID] = b
+		}
+		if !p.MachineOffline {
+			b.offline = false
+		}
+		if p.Status != assistantwire.A2ASessionOffline {
+			b.hasLive = true
+		}
+		b.peers = append(b.peers, p)
+		filteredCount++
 	}
-	sort.SliceStable(filtered, func(i, j int) bool {
-		if filtered[i].MachineID != filtered[j].MachineID {
-			return filtered[i].MachineID < filtered[j].MachineID
+	var online, offline []*machineBucket
+	for _, b := range byMachine {
+		sort.SliceStable(b.peers, func(i, j int) bool {
+			ri, rj := statusRank(b.peers[i].Status), statusRank(b.peers[j].Status)
+			if ri != rj {
+				return ri < rj
+			}
+			if !b.peers[i].UpdatedAt.Equal(b.peers[j].UpdatedAt) {
+				return b.peers[i].UpdatedAt.After(b.peers[j].UpdatedAt)
+			}
+			if b.peers[i].SessionID != b.peers[j].SessionID {
+				return b.peers[i].SessionID < b.peers[j].SessionID
+			}
+			return b.peers[i].Title < b.peers[j].Title
+		})
+		if b.offline {
+			offline = append(offline, b)
+		} else {
+			online = append(online, b)
 		}
-		if filtered[i].SessionID != filtered[j].SessionID {
-			return filtered[i].SessionID < filtered[j].SessionID
-		}
-		return filtered[i].Title < filtered[j].Title
-	})
-	total = len(filtered)
+	}
+	sortBuckets := func(bs []*machineBucket) {
+		sort.SliceStable(bs, func(i, j int) bool {
+			if bs[i].hasLive != bs[j].hasLive {
+				return bs[i].hasLive
+			}
+			return bs[i].id < bs[j].id
+		})
+	}
+	sortBuckets(online)
+	sortBuckets(offline)
+
+	ordered := make([]assistantwire.A2ASessionPeer, 0, filteredCount)
+	ordered = appendRoundRobin(ordered, online)
+	ordered = appendRoundRobin(ordered, offline)
+
+	total = len(ordered)
 	if limit <= 0 {
 		limit = DefaultSessionLimit
 	}
 	if limit > MaxSessionLimit {
 		limit = MaxSessionLimit
 	}
-	truncated = len(filtered) > limit
+	truncated = len(ordered) > limit
 	if truncated {
-		filtered = filtered[:limit]
+		ordered = ordered[:limit]
 	}
-	return filtered, total, truncated
+	return ordered, total, truncated
+}
+
+// Select runs Filter and CapToBytes together and propagates byte-cap truncation into truncated.
+func Select(peers []assistantwire.A2ASessionPeer, callerSpace, scope string, limit, maxBytes int) (kept []assistantwire.A2ASessionPeer, total int, truncated bool) {
+	kept, total, truncated = Filter(peers, callerSpace, scope, limit)
+	beforeCap := len(kept)
+	kept, _ = CapToBytes(kept, maxBytes)
+	if len(kept) < beforeCap {
+		truncated = true
+	}
+	return kept, total, truncated
+}
+
+// TruncationHint explains that the session list was truncated and how to retrieve omitted sessions.
+func TruncationHint(returned, total int) string {
+	return fmt.Sprintf("Showing %d of %d sessions (truncated). Pass machine_id to list one computer or raise session_limit (up to %d).", returned, total, MaxSessionLimit)
 }
 
 // CapToBytes trims the deterministic peer prefix until the JSON encoding of the peer array
@@ -144,26 +243,56 @@ func JSONBytes(v any) int {
 	return len(b)
 }
 
-// SessionsResponse builds the a2a_sessions tool result with the exact legacy shapes:
-// catalog_only returns the catalog envelope with an empty session array; a presets call
-// returns the full envelope; a bare call (no presets flag) returns just the bounded peer
-// array, preserving the earlier wire shape. The IO-derived computers catalog and advertised
-// dispatch cap are supplied by the root Service; peers are already scope-filtered and capped.
-func SessionsResponse(catalogOnly, presets bool, scope string, peers []assistantwire.A2ASessionPeer, total, returned int, truncated bool, computers any, dispatchLimit int) any {
+// SessionsResponse builds the a2a_sessions tool result:
+// catalog_only returns the catalog envelope with an empty session array; presets returns
+// the full envelope; a non-presets call returns the bare peer array when complete
+// (preserving existing bare-array callers) and wraps truncated results in the session
+// envelope with session_total, session_returned, session_truncated and truncation_hint so
+// callers are never misled into thinking omitted machines have no sessions.
+func SessionsResponse(catalogOnly, presets bool, scope string, peers []assistantwire.A2ASessionPeer, total, returned int, truncated bool, computers any, dispatchLimit int, basis ...string) any {
+	dispatchBasis := ""
+	if len(basis) > 0 {
+		dispatchBasis = basis[0]
+	}
+	if peers == nil {
+		peers = []assistantwire.A2ASessionPeer{}
+	}
 	if catalogOnly {
-		return map[string]any{
+		out := map[string]any{
 			"sessions": []assistantwire.A2ASessionPeer{}, "computers": computers,
 			"dispatch_limit": dispatchLimit, "catalog_only": true,
 			"scope": scope, "scope_effective": scope,
 			"session_total": total, "session_returned": 0, "session_truncated": truncated,
 		}
+		if dispatchBasis != "" {
+			out["dispatch_limit_basis"] = dispatchBasis
+		}
+		if truncated {
+			out["truncation_hint"] = TruncationHint(0, total)
+		}
+		return out
 	}
 	if !presets {
-		return peers
+		if !truncated {
+			return peers
+		}
+		return map[string]any{
+			"sessions": peers,
+			"scope":    scope, "scope_effective": scope,
+			"session_total": total, "session_returned": returned, "session_truncated": true,
+			"truncation_hint": TruncationHint(returned, total),
+		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"sessions": peers, "computers": computers,
 		"dispatch_limit": dispatchLimit, "scope": scope, "scope_effective": scope,
 		"session_total": total, "session_returned": returned, "session_truncated": truncated,
 	}
+	if dispatchBasis != "" {
+		out["dispatch_limit_basis"] = dispatchBasis
+	}
+	if truncated {
+		out["truncation_hint"] = TruncationHint(returned, total)
+	}
+	return out
 }

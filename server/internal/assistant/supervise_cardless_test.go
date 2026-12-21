@@ -18,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,18 +35,14 @@ func TestReviewCardlessWaitGoesBackOnce(t *testing.T) {
 	}
 	// Inside the settle window: nothing yet.
 	s.superviseWatch(ctx, time.Now().Add(cardlessSettle-time.Minute))
-	if slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
-		t.Fatal("a card-less review was handed back inside the settle window")
-	}
+	failSupervisionIf(t, slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait), "a card-less review was handed back inside the settle window")
 	before := len(f.notices())
 	s.superviseWatch(ctx, time.Now().Add(cardlessSettle+time.Minute))
 	if !slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
 		t.Fatalf("a card-less review was not handed back: %v", pendingKinds(s, todo.ID))
 	}
 	cur := todoNow(s, todo.ID)
-	if cur.Supervision.CardlessToldAt == nil {
-		t.Fatal("the hand-back was not kept on the ledger round")
-	}
+	failSupervisionIf(t, cur.Supervision.CardlessToldAt == nil, "the hand-back was not kept on the ledger round")
 	setSuperviseTimings(s, shortSuperviseTimings) // the message goes out now, at the test's usual pace
 	releaseDigest(s)
 	waitFor(t, "the card-less message", func() bool { return len(f.notices()) > before })
@@ -61,9 +56,7 @@ func TestReviewCardlessWaitGoesBackOnce(t *testing.T) {
 	// The same review round is never handed back again, however many passes pass.
 	s.superviseWatch(ctx, time.Now().Add(2*time.Hour))
 	s.superviseWatch(ctx, time.Now().Add(48*time.Hour))
-	if slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
-		t.Fatal("the same review round was handed back twice")
-	}
+	failSupervisionIf(t, slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait), "the same review round was handed back twice")
 }
 
 // A worker that still holds a card the owner can answer is not card-less.
@@ -159,17 +152,13 @@ func TestReviewCardlessWaitSurvivesRestart(t *testing.T) {
 	t.Cleanup(func() { stopCardlessManager(again) })
 	quietDigest(again)
 	holdDigest(again)
-	if err := again.ensureTodosLoaded(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, again.ensureTodosLoaded(ctx))
 	cur := todoNow(again, todo.ID)
 	if cur.Supervision.CardlessToldAt == nil || cur.Supervision.State != reviewPending {
 		t.Fatalf("the marker did not survive the restart: %+v", cur.Supervision)
 	}
 	again.superviseWatch(ctx, time.Now().Add(2*time.Hour))
-	if slices.Contains(pendingKinds(again, todo.ID), sigCardlessWait) {
-		t.Fatal("a restart reissued the same card-less hand-back")
-	}
+	failSupervisionIf(t, slices.Contains(pendingKinds(again, todo.ID), sigCardlessWait), "a restart reissued the same card-less hand-back")
 	flushCardlessClaim(again)
 	if n := cardlessNotices(nextHub); n != 0 {
 		t.Fatalf("the restarted manager delivered %d duplicate card-less hand-backs", n)
@@ -215,9 +204,7 @@ func TestOwnerWaitCardlessSupervisionGoesBackOnce(t *testing.T) {
 			}
 			wait := todoNow(s, todo.ID).Supervision.Waits
 			s.superviseWatch(ctx, wait.At.Add(cardlessSettle-time.Minute))
-			if slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
-				t.Fatal("an owner wait was handed back inside the settle window")
-			}
+			failSupervisionIf(t, slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait), "an owner wait was handed back inside the settle window")
 			before := cardlessNotices(f)
 			s.superviseWatch(ctx, wait.At.Add(cardlessSettle+time.Minute))
 			g := pendingCardlessSignal(t, s, todo.ID)
@@ -228,9 +215,7 @@ func TestOwnerWaitCardlessSupervisionGoesBackOnce(t *testing.T) {
 			if cur.Waits == nil || cur.Waits.CardlessToldAt == nil {
 				t.Fatalf("owner wait was not stamped: %+v", cur.Waits)
 			}
-			if cur.CardlessToldAt != nil {
-				t.Fatal("owner-wait supervision changed the pending-review round marker")
-			}
+			failSupervisionIf(t, cur.CardlessToldAt != nil, "owner-wait supervision changed the pending-review round marker")
 			setSuperviseTimings(s, shortSuperviseTimings)
 			releaseDigest(s)
 			waitFor(t, "the owner-wait card-less message", func() bool { return cardlessNotices(f) > before })
@@ -240,14 +225,10 @@ func TestOwnerWaitCardlessSupervisionGoesBackOnce(t *testing.T) {
 					notice = n
 				}
 			}
-			if !strings.Contains(notice, "两版草稿等用户挑一版再发") {
-				t.Fatalf("the delivered notice lacks the owner-wait reason:\n%s", notice)
-			}
+			failSupervisionIf(t, !strings.Contains(notice, "两版草稿等用户挑一版再发"), "the delivered notice lacks the owner-wait reason:\n%s", notice)
 			forgetSignals(t, s)
 			s.superviseWatch(ctx, wait.At.Add(48*time.Hour))
-			if slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
-				t.Fatal("the same owner wait was handed back twice")
-			}
+			failSupervisionIf(t, slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait), "the same owner wait was handed back twice")
 		})
 	}
 }
@@ -258,14 +239,10 @@ func TestOwnerWaitCloneCopiesCardlessStampAndNotifiedAt(t *testing.T) {
 	origNotified, origTold := notified, told
 	v := &Supervision{Waits: &OwnerWait{NotifiedAt: &origNotified, CardlessToldAt: &origTold}}
 	clone := v.clone()
-	if clone.Waits.NotifiedAt == v.Waits.NotifiedAt || clone.Waits.CardlessToldAt == v.Waits.CardlessToldAt {
-		t.Fatal("cloning an owner wait aliased one of its timestamp pointers")
-	}
+	failSupervisionIf(t, clone.Waits.NotifiedAt == v.Waits.NotifiedAt || clone.Waits.CardlessToldAt == v.Waits.CardlessToldAt, "cloning an owner wait aliased one of its timestamp pointers")
 	*clone.Waits.NotifiedAt = clone.Waits.NotifiedAt.Add(time.Hour)
 	*clone.Waits.CardlessToldAt = clone.Waits.CardlessToldAt.Add(time.Hour)
-	if !v.Waits.NotifiedAt.Equal(wantNotified) || !v.Waits.CardlessToldAt.Equal(wantTold) {
-		t.Fatal("cloning an owner wait shared one of its timestamps")
-	}
+	failSupervisionIf(t, !v.Waits.NotifiedAt.Equal(wantNotified) || !v.Waits.CardlessToldAt.Equal(wantTold), "cloning an owner wait shared one of its timestamps")
 }
 
 func TestOwnerWaitCardlessSupervisionGuards(t *testing.T) {
@@ -313,9 +290,7 @@ func TestOwnerWaitCardlessSupervisionGuards(t *testing.T) {
 				tc.edit(context.Background(), s, f, todoNow(s, todo.ID))
 			}
 			s.superviseWatch(context.Background(), tc.at(todoNow(s, todo.ID)))
-			if slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
-				t.Fatal("a guarded owner wait was handed back")
-			}
+			failSupervisionIf(t, slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait), "a guarded owner wait was handed back")
 			if w := todoNow(s, todo.ID).Supervision.Waits; w != nil && w.CardlessToldAt != nil {
 				t.Fatalf("a guarded owner wait was stamped: %+v", w)
 			}
@@ -345,9 +320,7 @@ func TestOwnerWaitCardlessSupervisionWaitsForStop(t *testing.T) {
 	if !slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
 		t.Fatalf("the owner wait was not handed back after /stop was lifted: %v", pendingKinds(s, todo.ID))
 	}
-	if todoNow(s, todo.ID).Supervision.Waits.CardlessToldAt == nil {
-		t.Fatal("the recovered owner wait was not stamped")
-	}
+	failSupervisionIf(t, todoNow(s, todo.ID).Supervision.Waits.CardlessToldAt == nil, "the recovered owner wait was not stamped")
 }
 
 func TestOwnerWaitCardlessDigestDropsStaleClaim(t *testing.T) {
@@ -427,9 +400,7 @@ func pendingCardlessSignal(t *testing.T, s *Service, id string) superviseSignal 
 		g, ok = b.pending[key]
 		b.mu.Unlock()
 	}
-	if !ok {
-		t.Fatalf("no pending cardless signal for %s", id)
-	}
+	failSupervisionIf(t, !ok, "no pending cardless signal for %s", id)
 	return g
 }
 
@@ -443,12 +414,8 @@ func TestReviewCardlessWaitWaitsForAReachableWorker(t *testing.T) {
 	waitsForReview(t, s, f, todo.ID, "做完了。")
 	f.sessionsFail["box"] = 100
 	s.superviseWatch(ctx, time.Now().Add(cardlessSettle+time.Hour))
-	if slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
-		t.Fatal("the hand-back fired while the worker's machine was unreachable")
-	}
-	if todoNow(s, todo.ID).Supervision.CardlessToldAt != nil {
-		t.Fatal("the round marker was stamped on an unreachable worker")
-	}
+	failSupervisionIf(t, slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait), "the hand-back fired while the worker's machine was unreachable")
+	failSupervisionIf(t, todoNow(s, todo.ID).Supervision.CardlessToldAt != nil, "the round marker was stamped on an unreachable worker")
 	// Once the machine answers again, the same review round is handed back normally.
 	f.sessionsFail["box"] = 0
 	s.superviseWatch(ctx, time.Now().Add(cardlessSettle+2*time.Hour))
@@ -472,9 +439,7 @@ func TestCardlessDigestDropsWhenACardAppears(t *testing.T) {
 	}
 	// An owner-answerable ask now stands; the same queued entry must be suppressed on the next render.
 	s.askConclusion(ctx, todoNow(s, todo.ID), conclusionInput{Outcome: outcomeDecide, Reason: "要不要发布", Recommend: "发布"})
-	if askOf(s, todo.ID) == nil {
-		t.Fatal("the conclusion ask was not kept")
-	}
+	failSupervisionIf(t, askOf(s, todo.ID) == nil, "the conclusion ask was not kept")
 	if _, ok := s.digestEntry(ctx, g, ""); ok {
 		t.Fatal("the stale card-less entry rendered after an owner card appeared")
 	}
@@ -501,19 +466,6 @@ func TestCardlessDigestDropsWhenAWorkerResumes(t *testing.T) {
 	}
 }
 
-// A task leader's supervision message is rendered from worker_supervise.md, not the assistant supervise.md template:
-// the cardless_wait entry must carry an explanation and the required review action there too, instead of rendering as
-// an unexplained numbered line (#12648 P2).
-func TestCardlessWaitRenderedForTaskLeader(t *testing.T) {
-	e := prompts.SuperviseEntry{ID: "todo_1", Title: "Fix the build", Kind: sigCardlessWait, Minutes: 12}
-	got := prompts.RenderWorkerSupervise([]prompts.SuperviseEntry{e})
-	for _, want := range []string{"12 minutes for your review", "no card anyone can answer", "review it now", "Fix the build"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("worker cardless_wait render lacks %q:\n%s", want, got)
-		}
-	}
-}
-
 // A card-less review that comes due while its conversation is stopped (/stop, #3308) is not stamped as told, since
 // signal drops it then: once the user speaks again it is handed back (#13415).
 func TestReviewCardlessWaitUnderStopWaitsForTheUser(t *testing.T) {
@@ -524,9 +476,7 @@ func TestReviewCardlessWaitUnderStopWaitsForTheUser(t *testing.T) {
 	s.markReporter(ctx, "box", todo.Origin)
 	s.setReporterStopped(ctx, todo.Origin, "app")
 	s.superviseWatch(ctx, time.Now().Add(cardlessSettle+time.Minute))
-	if todoNow(s, todo.ID).Supervision.CardlessToldAt != nil {
-		t.Fatal("the round was stamped told while stopped, though nothing was queued")
-	}
+	failSupervisionIf(t, todoNow(s, todo.ID).Supervision.CardlessToldAt != nil, "the round was stamped told while stopped, though nothing was queued")
 	s.setReporterStopped(ctx, todo.Origin, "")
 	s.superviseWatch(ctx, time.Now().Add(cardlessSettle+2*time.Minute))
 	if !slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
@@ -548,12 +498,8 @@ func TestReviewCardlessWaitHoldsWhenAcceptBookUnreadable(t *testing.T) {
 	// Force the next acceptance-book read to fail rather than report an empty map.
 	st.fail.Store(true)
 	s.superviseWatch(ctx, time.Now().Add(cardlessSettle+time.Hour))
-	if slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
-		t.Fatal("the hand-back fired while the acceptance book was unreadable")
-	}
-	if todoNow(s, todo.ID).Supervision.CardlessToldAt != nil {
-		t.Fatal("the round marker was stamped while the acceptance book was unreadable")
-	}
+	failSupervisionIf(t, slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait), "the hand-back fired while the acceptance book was unreadable")
+	failSupervisionIf(t, todoNow(s, todo.ID).Supervision.CardlessToldAt != nil, "the round marker was stamped while the acceptance book was unreadable")
 	// Once the book reads again, the same review round is handed back normally.
 	st.fail.Store(false)
 	s.accept.mu.Lock()
@@ -584,9 +530,7 @@ func TestCardlessDigestRetriesWhenAcceptBookUnreadable(t *testing.T) {
 	s.accept.mu.Lock()
 	s.accept.loaded = false
 	s.accept.mu.Unlock()
-	if !s.cardlessDigestShouldRetry(g) {
-		t.Fatal("an unreadable acceptance book should mark the card-less entry for delivery retry")
-	}
+	failSupervisionIf(t, !s.cardlessDigestShouldRetry(g), "an unreadable acceptance book should mark the card-less entry for delivery retry")
 	if _, ok, deferRetry := s.digestEntryChecked(ctx, g, ""); ok || !deferRetry {
 		t.Fatalf("unreadable book: got ok=%v deferRetry=%v, want ok=false deferRetry=true", ok, deferRetry)
 	}
@@ -594,9 +538,7 @@ func TestCardlessDigestRetriesWhenAcceptBookUnreadable(t *testing.T) {
 	s.accept.mu.Lock()
 	s.accept.loaded = false
 	s.accept.mu.Unlock()
-	if s.cardlessDigestShouldRetry(g) {
-		t.Fatal("a readable acceptance book must not mark the entry for retry")
-	}
+	failSupervisionIf(t, s.cardlessDigestShouldRetry(g), "a readable acceptance book must not mark the entry for retry")
 	if _, ok := s.digestEntry(ctx, g, ""); !ok {
 		t.Fatal("the card-less entry did not render after the acceptance book recovered")
 	}
@@ -635,18 +577,12 @@ func TestReportedOwnerWaitWithoutJudgeGetsCardlessBackstop(t *testing.T) {
 			s.signalCardlessWait(t.Context(), todoNow(s, task.ID), []proto.Session{c}, lists, now.Add(cardlessSettle+time.Second))
 			got := todoNow(s, task.ID)
 			if pending {
-				if got.Supervision.Waits != nil {
-					t.Fatal("an answerable worker card was duplicated")
-				}
+				failSupervisionIf(t, got.Supervision.Waits != nil, "an answerable worker card was duplicated")
 				return
 			}
-			if got.Supervision.Waits == nil || !got.Supervision.Waits.Work.Equal(got.runtimeAt) {
-				t.Fatal("raw owner wait has no durable supervisor handoff")
-			}
+			failSupervisionIf(t, got.Supervision.Waits == nil || !got.Supervision.Waits.Work.Equal(got.runtimeAt), "raw owner wait has no durable supervisor handoff")
 			s.signalCardlessWait(t.Context(), got, []proto.Session{c}, lists, got.Supervision.Waits.At.Add(cardlessSettle+time.Second))
-			if !slices.Contains(pendingKinds(s, task.ID), sigCardlessWait) {
-				t.Fatal("raw owner wait never reaches existing cardless backstop")
-			}
+			failSupervisionIf(t, !slices.Contains(pendingKinds(s, task.ID), sigCardlessWait), "raw owner wait never reaches existing cardless backstop")
 		})
 	}
 }
@@ -734,9 +670,7 @@ func restartCardlessClaim(t *testing.T, store Store) (*Service, *fakeHub) {
 	t.Cleanup(func() { stopCardlessManager(s) })
 	holdDigest(s)
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Status: proto.StatusIdle, State: "idle"})
-	if err := s.ensureTodosLoaded(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.ensureTodosLoaded(context.Background()))
 	s.restoreSupervisePending(context.Background())
 	return s, f
 }
@@ -753,9 +687,7 @@ func restartCardlessClaimWithManualDigest(t *testing.T, store *cardlessClaimStor
 	s := New(Options{Hub: f, Store: func() Store { return overrideDB(store.DB, store) }, Logf: testLogf(t)})
 	stopSupervisionTimers(s)
 	withSettings(t, f, s)
-	if err := s.ensureTodosLoaded(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.ensureTodosLoaded(t.Context()))
 	s.restoreSupervisePending(t.Context())
 	return s, f
 }
@@ -768,9 +700,7 @@ func restartCardlessClaimWithManualDigest(t *testing.T, store *cardlessClaimStor
 func drainMainRelays(t *testing.T, s *Service) {
 	t.Helper()
 	c, ok := s.session(context.Background(), "server", "conv1")
-	if !ok {
-		t.Fatal("the main conversation is not listed")
-	}
+	failSupervisionIf(t, !ok, "the main conversation is not listed")
 	s.drainRelays("server", []proto.Session{c})
 	waitFor(t, "the main conversation's relay queue to go out", func() bool {
 		b := &s.relays
@@ -865,9 +795,7 @@ func TestCardlessClaimRecoveredPendingDeliversOnce(t *testing.T) {
 				v.PendingSince = nil
 				row := legacyLedgerRow(v, todo.ID, time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond))
 				s.todos.mu.Unlock()
-				if err := store.DB.PutTodoSupervision(context.Background(), row); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, store.DB.PutTodoSupervision(context.Background(), row))
 			}
 			runCardlessManager(t, s)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -886,9 +814,7 @@ func TestCardlessClaimRecoveredPendingDeliversOnce(t *testing.T) {
 			if mode == "legacy_ambiguous_marker_write" {
 				s.superviseWatch(ctx, time.Now().Add(cardlessSettle+2*time.Minute))
 			}
-			if mode != "legacy_claim" && todoNow(s, todo.ID).Supervision.CardlessToldAt != nil {
-				t.Fatal("the injected failure still acknowledged the marker")
-			}
+			failSupervisionIf(t, mode != "legacy_claim" && todoNow(s, todo.ID).Supervision.CardlessToldAt != nil, "the injected failure still acknowledged the marker")
 			if _, ok := storedSupervisePending(t, s)[todo.ID+"|"+sigCardlessWait]; !ok {
 				t.Fatal("the actual watch left no durable pending claim")
 			}
@@ -910,9 +836,7 @@ func TestCardlessClaimRecoveredPendingDeliversOnce(t *testing.T) {
 			if _, ok := storedSupervisePending(t, again)[todo.ID+"|"+sigCardlessWait]; ok {
 				t.Fatal("delivered claim stayed in the durable outbox")
 			}
-			if legacy && todoNow(again, todo.ID).Supervision.PendingSince != nil {
-				t.Fatal("claim recovery changed the legacy review's UI timestamp")
-			}
+			failSupervisionIf(t, legacy && todoNow(again, todo.ID).Supervision.PendingSince != nil, "claim recovery changed the legacy review's UI timestamp")
 			again.superviseWatch(context.Background(), time.Now().Add(48*time.Hour))
 			flushCardlessClaim(again)
 			drainMainRelays(t, again)
@@ -921,9 +845,7 @@ func TestCardlessClaimRecoveredPendingDeliversOnce(t *testing.T) {
 			}
 			stopCardlessManager(again)
 			// Fingerprint expiry cannot make a completed round eligible again; the marker is the durable receipt.
-			if err := store.DB.PutSetting(context.Background(), superviseDedupKey, map[string]superviseFingerprint{}); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, store.DB.PutSetting(context.Background(), superviseDedupKey, map[string]superviseFingerprint{}))
 			third, thirdHub := restartCardlessClaim(t, overrideDB(store.DB, store))
 			third.superviseWatch(context.Background(), time.Now().Add(48*time.Hour))
 			flushCardlessClaim(third)
@@ -984,9 +906,7 @@ func TestCardlessClaimRecoveryRechecksRoundUnderWriteLock(t *testing.T) {
 	if got := <-done; got != [2]bool{false, false} {
 		t.Fatalf("stale claim after a new review round: valid/retry = %v", got)
 	}
-	if todoNow(again, todo.ID).Supervision.CardlessToldAt != nil {
-		t.Fatal("the old pending claim stamped the new review round")
-	}
+	failSupervisionIf(t, todoNow(again, todo.ID).Supervision.CardlessToldAt != nil, "the old pending claim stamped the new review round")
 }
 
 func TestCardlessClaimLegacyCompletedMarker(t *testing.T) {
@@ -1009,9 +929,7 @@ func TestCardlessClaimLegacyCompletedMarker(t *testing.T) {
 			stamp := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 			v := todoNow(s, todo.ID).Supervision.clone()
 			v.PendingSince, v.CardlessToldAt = nil, &stamp
-			if err := store.DB.PutTodoSupervision(context.Background(), legacyLedgerRow(v, todo.ID, stamp)); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, store.DB.PutTodoSupervision(context.Background(), legacyLedgerRow(v, todo.ID, stamp)))
 			again, nextHub := restartCardlessClaimWithManualDigest(t, store)
 			if pending {
 				g := superviseSignal{Todo: todo.ID, Kind: sigCardlessWait, Key: "cardless@" + stamp.Add(-time.Hour).Format(time.RFC3339Nano), At: stamp}
@@ -1050,9 +968,7 @@ func TestCardlessClaimLegacyRetryDuringRecovery(t *testing.T) {
 	v.PendingSince = nil
 	row := legacyLedgerRow(v, todo.ID, time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond))
 	s.todos.mu.Unlock()
-	if err := store.DB.PutTodoSupervision(context.Background(), row); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, store.DB.PutTodoSupervision(context.Background(), row))
 	store.mu.Lock()
 	store.failMarker = true
 	store.mu.Unlock()
@@ -1154,9 +1070,7 @@ func TestCardlessClaimRetrySurvivesDigestAcknowledgment(t *testing.T) {
 			if mode != "all_retry" {
 				sibling := superviseSignal{Todo: todo.ID, Kind: sigReview, Key: "review-sibling", At: time.Now()}
 				if mode == "deduplicated_sibling" {
-					if !queueAndDeliverCardlessDigest(s, sibling) {
-						t.Fatal("the sibling's first real delivery failed")
-					}
+					failSupervisionIf(t, !queueAndDeliverCardlessDigest(s, sibling), "the sibling's first real delivery failed")
 					rearmDigest(s) // the real timer races the delivery under test, as in the other modes
 				}
 				s.queueSignal(sibling)
@@ -1166,9 +1080,7 @@ func TestCardlessClaimRetrySurvivesDigestAcknowledgment(t *testing.T) {
 			if _, ok := storedSupervisePending(t, s)[g.id()]; !ok {
 				t.Fatal("digest acknowledged a marker failure that it should retry")
 			}
-			if cardlessNotices(f) != 0 || todoNow(s, todo.ID).Supervision.CardlessToldAt != nil {
-				t.Fatal("a failed marker was treated as a delivered claim")
-			}
+			failSupervisionIf(t, cardlessNotices(f) != 0 || todoNow(s, todo.ID).Supervision.CardlessToldAt != nil, "a failed marker was treated as a delivered claim")
 			stopCardlessManager(s)
 			store.mu.Lock()
 			store.failMarker = false
@@ -1223,9 +1135,7 @@ func TestCardlessClaimOutboxFailureRetriesAfterRestart(t *testing.T) {
 	store.mu.Unlock()
 	now := time.Now().Add(cardlessSettle + time.Minute)
 	s.superviseWatch(context.Background(), now)
-	if !slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait) {
-		t.Fatal("the watch did not attempt to queue the cardless claim")
-	}
+	failSupervisionIf(t, !slices.Contains(pendingKinds(s, todo.ID), sigCardlessWait), "the watch did not attempt to queue the cardless claim")
 	if _, ok := storedSupervisePending(t, s)[todo.ID+"|"+sigCardlessWait]; ok || todoNow(s, todo.ID).Supervision.CardlessToldAt != nil {
 		t.Fatal("the failed write left a durable claim or acknowledged the review round")
 	}
@@ -1252,16 +1162,12 @@ func TestCardlessClaimMarkerFailureKeepsRecoveryRecord(t *testing.T) {
 	store.failMarker = true
 	store.mu.Unlock()
 	s.superviseWatch(context.Background(), time.Now().Add(cardlessSettle+time.Minute))
-	if todoNow(s, todo.ID).Supervision.CardlessToldAt != nil {
-		t.Fatal("the failed marker write acknowledged the review round")
-	}
+	failSupervisionIf(t, todoNow(s, todo.ID).Supervision.CardlessToldAt != nil, "the failed marker write acknowledged the review round")
 	store.mu.Lock()
 	store.failMarker = false
 	store.mu.Unlock()
 	again, _ := restartCardlessClaimWithManualDigest(t, store)
-	if !slices.Contains(pendingKinds(again, todo.ID), sigCardlessWait) {
-		t.Fatal("the failed marker write left no durable claim for restart to recover")
-	}
+	failSupervisionIf(t, !slices.Contains(pendingKinds(again, todo.ID), sigCardlessWait), "the failed marker write left no durable claim for restart to recover")
 	if _, ok := storedSupervisePending(t, again)[todo.ID+"|"+sigCardlessWait]; !ok || cardlessNotices(f) != 0 {
 		t.Fatal("recovery requires a durable claim with no earlier hand-back")
 	}

@@ -3,6 +3,7 @@ import type { SupervisionActivity } from '../core/SupervisionActivity';
 import type { TurnChangeSet } from '../core/WorkPresentation';
 import type { NextStepProposal, ToolTurnProjection, TranscriptItem } from '../core/Domain';
 import type { CollaborationCall } from '../core/CollaborationTranscript';
+import type { DriverDescriptorWire } from '../core/DriverDescriptor';
 
 // Decode untrusted JSON at the transport boundary. Unknown keys never become executable actions.
 import type { BranchGroupMeta } from '../core/RewindEdit';
@@ -11,6 +12,8 @@ import type { EngineSwitchContext } from '../core/EngineSwitch';
 import type { BotmuxMessage } from '../core/BotmuxPresentation';
 import type { MachineDesktopInfo } from '../core/MachineDesktop';
 import type { ScreenVideoAdvertiseInfo } from '../core/ScreenVideoProtocol';
+import type { ApprovalDecisionLike } from '../core/ApprovalWait';
+import type { HeldMessageStatusInput, UndeliveredBackgroundTask } from '../core/HeldMessagePresentation';
 
 export class Wire {
   static readonly legacyStartedBy: string = 'started_by_jarvis';
@@ -147,19 +150,37 @@ export class SessionLauncher {
   readonly agent: string;
   readonly label: string;
   readonly promptOptional: boolean;
-  constructor(name: string, agent: string, label: string, promptOptional: boolean) { this.promptOptional = promptOptional; this.name = name; this.agent = agent; this.label = label; }
+  readonly driver?: DriverDescriptorWire;
+  constructor(name: string, agent: string, label: string, promptOptional: boolean, driver?: DriverDescriptorWire) {
+    this.promptOptional = promptOptional;
+    this.name = name;
+    this.agent = agent;
+    this.label = label;
+    this.driver = driver;
+  }
   static choices(records: Record<string, Object>[]): SessionLauncher[] {
     const found = new Set<string>(), choices: SessionLauncher[] = [];
     for (const record of records) {
       const name = Wire.text(record, 'name').trim();
       if (!name || found.has(name)) continue;
       found.add(name);
-      const agent = Wire.text(record, 'agent_type', Wire.text(record, 'agent')) ||
+      const rawDriver = Wire.object(record, 'driver');
+      const hasDriver = Object.keys(rawDriver).length > 0;
+      const driver: DriverDescriptorWire | undefined = hasDriver ? (rawDriver as Object as DriverDescriptorWire) : undefined;
+      const driverFamily = hasDriver ? Wire.text(rawDriver, 'family') : '';
+      const driverDisplay = hasDriver ? Wire.text(rawDriver, 'display_name') : '';
+      const driverBehaviors = hasDriver ? Wire.object(rawDriver, 'behaviors') : Wire.payload([], []);
+      const explicitAgent = Wire.text(record, 'agent_type', Wire.text(record, 'agent'));
+      const agent = explicitAgent || driverFamily ||
         (name === 'codex' || name === 'codex-app' ? 'codex' : 'claude');
-      const family = agent === 'claude' ? 'Claude Code' : agent === 'codex' ? 'Codex' : agent;
+      const family = driverDisplay ||
+        (agent === 'claude' ? 'Claude Code' : agent === 'codex' ? 'Codex' : agent === 'agy' ? 'Antigravity' : agent === 'traex' ? 'TRAE CLI' : agent);
       const title = Wire.text(record, 'display_name') || name;
-      const label = title.toLowerCase() === agent || title.toLowerCase() === family.toLowerCase() ? family : family + ' · ' + title;
-      choices.push(new SessionLauncher(name, agent, label, agent !== 'codex' || Wire.bool(record, 'prompt_optional')));
+      const label = title.toLowerCase() === agent.toLowerCase() || title.toLowerCase() === family.toLowerCase() ? family : family + ' · ' + title;
+      const promptOptional = Wire.bool(record, 'prompt_optional') ||
+        Wire.bool(driverBehaviors, 'first_message_direct_start') ||
+        (driverFamily !== 'codex' && agent !== 'codex');
+      choices.push(new SessionLauncher(name, agent, label, promptOptional, driver));
     }
     return choices;
   }
@@ -324,7 +345,7 @@ export class ResourceRow {
   key(): string { return JSON.stringify(this.group ? [this.group, this.kind, this.manager, this.machine, this.id] : [this.kind, this.manager, this.machine, this.id]); }
 }
 
-export class HeldAgentMessage {
+export class HeldAgentMessage implements HeldMessageStatusInput {
   id: string = '';
   text: string = '';
   computer: string = '';
@@ -334,15 +355,43 @@ export class HeldAgentMessage {
   images: number = 0;
   at: string = '';
   deleteOnly: boolean = false;
+  blocker: string = '';
+  backgroundTasks: UndeliveredBackgroundTask[] = [];
+  backgroundTasksCount: number = 0;
 
   static from(data: Record<string, Object>): HeldAgentMessage | undefined {
     const id = Wire.text(data, 'id'), computer = Wire.text(data, 'computer'), state = Wire.text(data, 'state');
-    if (!id || !computer || (state !== 'waiting' && state !== 'failed')) return undefined;
+    if (!id || (state !== 'waiting' && state !== 'failed')) return undefined;
     const held = new HeldAgentMessage();
     held.id = id; held.computer = computer; held.state = state;
     held.queued = Wire.bool(data, 'queued') && state !== 'failed';
     held.text = Wire.text(data, 'text'); held.line = Wire.text(data, 'error'); held.images = Wire.number(data, 'images');
     held.at = Wire.text(data, 'at'); held.deleteOnly = Wire.bool(data, 'delete_only');
+    const blocker = state === 'failed' ? '' : Wire.text(data, 'blocker');
+    if (blocker === 'background_tasks') {
+      held.blocker = blocker;
+      const tasks: UndeliveredBackgroundTask[] = [];
+      const rawTasks = data['background_tasks'];
+      if (Array.isArray(rawTasks)) {
+        for (const entry of rawTasks as Object[]) {
+          const rec = Wire.record(entry);
+          const desc = Wire.text(rec, 'description') || Wire.text(rec, 'command') || Wire.text(rec, 'title');
+          if (!desc) continue;
+          const startedRaw = rec['started_at'];
+          let startedAtMs: number | null = null;
+          if (typeof startedRaw === 'number' && Number.isFinite(startedRaw) && startedRaw > 0) {
+            startedAtMs = startedRaw > 1e12 ? startedRaw : startedRaw * 1000;
+          } else if (typeof startedRaw === 'string' && startedRaw.trim()) {
+            const parsed = Date.parse(startedRaw.trim());
+            if (Number.isFinite(parsed) && parsed > 0) startedAtMs = parsed;
+          }
+          tasks.push({ description: desc, startedAtMs });
+        }
+      }
+      held.backgroundTasks = tasks;
+      const rawCount = Wire.number(data, 'background_tasks_count', 0);
+      held.backgroundTasksCount = Math.max(rawCount > 0 ? Math.floor(rawCount) : 0, tasks.length);
+    }
     return held;
   }
 }
@@ -470,7 +519,7 @@ export class ChatMessage {
 }
 
 @ObservedV2
-export class Decision {
+export class Decision implements ApprovalDecisionLike {
   @Trace id: string = '';
   @Trace machine: string = '';
   @Trace session: string = '';
@@ -493,6 +542,7 @@ export class DecisionField {
 }
 
 export class HubProfile {
+  debugMock: boolean = false;
   id: string = '';
   name: string = '';
   baseUrl: string = '';

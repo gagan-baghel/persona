@@ -86,7 +86,7 @@ func (manager *Manager) serveWorkspaceConversation(writer http.ResponseWriter, r
 		writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 		writer.WriteHeader(http.StatusConflict)
 	case action == "resolve":
-		body.StartAvailable = new(manager.WorkspaceStartAvailable(ctx, target))
+		body.StartAvailable = proto.BoolOf(manager.WorkspaceStartAvailable(ctx, target))
 	default:
 		body.TurnID = proto.StartOpID(turn.ID)
 	}

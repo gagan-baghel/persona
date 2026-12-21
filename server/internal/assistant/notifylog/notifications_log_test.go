@@ -116,7 +116,7 @@ func ackNotificationForTest(t *testing.T, l *testLog, id, state string) {
 
 func TestNewTakesNoService(t *testing.T) {
 	l := newTestLog(t)
-	want := []string{"GET /api/v1/assistant/notifications", "POST /api/v1/assistant/notifications/{id}/ack"}
+	want := []string{"GET /api/v1/assistant/notifications", "POST /api/v1/assistant/notifications/{id}/ack", "POST /api/v1/assistant/notifications/seen"}
 	if got := l.h.Patterns(); !slices.Equal(got, want) {
 		t.Fatalf("routes = %v, want %v", got, want)
 	}
@@ -140,10 +140,10 @@ func TestNotificationsLogMergesAndDeduplicatesScheduledRuns(t *testing.T) {
 		{ID: "page-job", Title: "Dashboard refresh", PageID: "page-1", RunMachineID: "mac", RunSessionID: "sess-page"},
 	}
 	sc.Runs = []schedule.ScheduleRun{
-		// Covered by a recorded notify_user in the same session window: must not duplicate.
-		{ID: "r1", Kind: "routine", RefID: "job-1", Title: "Morning digest", At: now.Add(-2 * time.Minute), Status: schedule.RunOK, MachineID: "mac", SessionID: "sess-job-1"},
-		// Standalone historical run: must appear as routine_push and be ackable via run:r2.
-		{ID: "r2", Kind: "routine", RefID: "job-2", Title: "Nightly check", At: now.Add(-15 * time.Minute), Status: schedule.RunFailed, Error: "upstream timeout", MachineID: "mac", SessionID: "sess-job-2"},
+		// Covered by a notify_user sent 40 minutes into the run (#33234).
+		{ID: "r1", Kind: "routine", RefID: "job-1", Title: "Morning digest", At: now.Add(-41 * time.Minute), Status: schedule.RunOK, MachineID: "mac", SessionID: "sess-job-1", WatchExtendedUntil: now},
+		// A short failed run remains visible even if its session sends a separate notification an hour later.
+		{ID: "r2", Kind: "routine", RefID: "job-2", Title: "Nightly check", At: now.Add(-62 * time.Minute), Status: schedule.RunFailed, Error: "upstream timeout", MachineID: "mac", SessionID: "sess-job-2"},
 		// Dashboard routine run: never pushes, must be excluded.
 		{ID: "r3", Kind: "routine", RefID: "page-job", Title: "Dashboard refresh", At: now.Add(-5 * time.Minute), Status: schedule.RunOK, MachineID: "mac", SessionID: "sess-page"},
 		// Owner-skipped run: must be excluded.
@@ -161,6 +161,15 @@ func TestNotificationsLogMergesAndDeduplicatesScheduledRuns(t *testing.T) {
 		MachineID: "mac",
 		SessionID: "sess-job-1",
 	}, false)
+	l.Record(ctx, assistantwire.NotificationRecord{
+		ID:        "ntf_unrelated",
+		Kind:      assistantwire.NotificationKindNotifyUser,
+		Source:    "notify_user",
+		Title:     "A separate update",
+		At:        now.Add(-2 * time.Minute),
+		MachineID: "mac",
+		SessionID: "sess-job-2",
+	}, false)
 
 	rec := l.serve(httptest.NewRequest(http.MethodGet, "/api/v1/assistant/notifications", nil))
 	if rec.Code != http.StatusOK {
@@ -170,14 +179,17 @@ func TestNotificationsLogMergesAndDeduplicatesScheduledRuns(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(list.Notifications) != 2 {
-		t.Fatalf("got %d notifications, want 2 (deduped r1, excluded r3/r4): %+v", len(list.Notifications), list.Notifications)
+	if len(list.Notifications) != 3 {
+		t.Fatalf("got %d notifications, want 3 (deduped r1, excluded r3/r4): %+v", len(list.Notifications), list.Notifications)
 	}
-	if string(list.Notifications[0].ID) != "ntf_morning" || string(list.Notifications[0].TaskID) != "job-1" || list.Notifications[0].TaskTitle != "Morning digest" {
+	if list.Notifications[0].ID != "ntf_morning" || list.Notifications[0].RunID != "r1" || list.Notifications[0].TaskID != "job-1" || list.Notifications[0].TaskTitle != "Morning digest" {
 		t.Fatalf("first item should be newest notify_user enriched with task metadata: %+v", list.Notifications[0])
 	}
-	if string(list.Notifications[1].ID) != "run:r2" || list.Notifications[1].Kind != assistantwire.NotificationKindRoutinePush || list.Notifications[1].RunStatus != assistantwire.NotificationRunStatusFailed || list.Notifications[1].Body != "upstream timeout" {
-		t.Fatalf("second item should be fallback run:r2: %+v", list.Notifications[1])
+	if got := list.Notifications[1]; got.ID != "ntf_unrelated" || got.RunID != "" {
+		t.Fatalf("the later notification inherited a short failed run: %+v", got)
+	}
+	if got := list.Notifications[2]; got.ID != "run:r2" || got.Kind != assistantwire.NotificationKindRoutinePush || got.RunStatus != assistantwire.NotificationRunStatusFailed || got.Body != "upstream timeout" {
+		t.Fatalf("short failure should still appear as run:r2: %+v", got)
 	}
 
 	// Acking a fallback run notification persists and reflects on subsequent reads.
@@ -190,8 +202,11 @@ func TestNotificationsLogMergesAndDeduplicatesScheduledRuns(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &list2); err != nil {
 		t.Fatalf("decode2: %v", err)
 	}
-	if string(list2.Notifications[1].ID) != "run:r2" || list2.Notifications[1].Ack.State != assistantwire.NotificationAckHandled || list2.Notifications[1].Ack.At.IsZero() {
-		t.Fatalf("expected run:r2 to stay acked: %+v", list2.Notifications[1])
+	if len(list2.Notifications) != 3 {
+		t.Fatalf("got %d notifications after ack, want 3: %+v", len(list2.Notifications), list2.Notifications)
+	}
+	if got := list2.Notifications[2]; got.ID != "run:r2" || got.Ack.State != assistantwire.NotificationAckHandled || got.Ack.At.IsZero() {
+		t.Fatalf("expected run:r2 to stay acked: %+v", got)
 	}
 }
 
@@ -535,7 +550,7 @@ func TestClaimOnceCoversMemoryAndDurableRecord(t *testing.T) {
 		t.Fatal("same process claimed a receipt twice")
 	}
 	l.Record(ctx, assistantwire.NotificationRecord{ID: "ntf_receipt", Kind: assistantwire.NotificationKindNotifyUser,
-		Source: "notify_user", Title: "Message sent", At: time.Now()}, false)
+		Source: "external_receipt", Title: "Message sent", At: time.Now()}, false)
 	l.claims = nil // a new process has no in-memory claim, but the durable record remains
 	if l.ClaimOnce(ctx, "ntf_receipt") {
 		t.Fatal("durable notification record did not suppress a duplicate receipt")

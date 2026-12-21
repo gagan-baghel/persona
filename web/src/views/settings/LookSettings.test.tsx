@@ -68,6 +68,36 @@ it("shows the light and the dark tone in the same place whatever the scheme, and
   }
 });
 
+it("previews the actual bubbles and check colors for each scheme and respects a fixed accent", () => {
+  localStorage.clear();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<ToneRow />));
+    const card = (scheme: string, tone: typeof TONES[number]) =>
+      host.querySelectorAll<HTMLButtonElement>(`[data-tone-scheme="${scheme}"] [role="radio"]`)[TONES.indexOf(tone)];
+    const paper = card("light", "paper"), slate = card("dark", "dimmed");
+    act(() => { paper.click(); slate.click(); });
+    const bubble = (el: HTMLElement) => el.querySelector<HTMLElement>(".ml-auto")!.style.background;
+    const check = (el: HTMLElement) => el.querySelector<HTMLElement>(".absolute")!.style;
+    expect(bubble(paper)).toBe("rgb(220, 234, 255)");
+    expect(bubble(slate)).toBe("rgb(29, 53, 87)");
+    expect(check(paper).background).toBe("rgb(53, 109, 163)");
+    expect(check(paper).color).toBe("rgb(255, 255, 255)");
+    expect(check(slate).color).toBe("rgb(17, 17, 19)");
+    act(() => setAccentChoice("lark"));
+    expect(bubble(paper)).toBe("rgb(209, 227, 255)");
+    expect(bubble(slate)).toBe("rgb(19, 48, 99)");
+    expect(check(paper).background).not.toBe("rgb(53, 109, 163)");
+  } finally {
+    act(() => root.unmount());
+    setAccentChoice("default");
+    localStorage.clear();
+    delete document.documentElement.dataset.darkTheme;
+    delete document.documentElement.dataset.lightTheme;
+  }
+});
+
 it("picks each scheme's tone on its own and can return to Default", () => {
   localStorage.clear();
   const host = document.createElement("div");

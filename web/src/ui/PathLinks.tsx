@@ -4,12 +4,12 @@
 import { Children, cloneElement, isValidElement, memo, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { fileDownloadURL } from "../lib/api";
 import { BASE } from "../lib/base";
-import { isImagePath, isMachineRef, resolveRef } from "../lib/files";
+import { isImagePath, resolveRef } from "../lib/files";
 import { htmlFileViewPath, isHtmlFilePath, machinePath } from "../lib/machine-route";
 import { openPanel, useReadOnlyFile, type Panel } from "../lib/panel";
-import { fileOpenRoutePath } from "../lib/url-sign";
+import { fileOpenRoutePath } from "../lib/url-sign-reads";
 import { useReviewSourceContext } from "./review-source-context";
-import { codePathRef, findPathRefs, splitAtRefs, uniquePaths, type PathRef } from "../lib/path-refs";
+import { PATH_LINE_END, findPathRefs, splitAtRefs, uniquePaths, type PathRef } from "../lib/path-refs";
 import { pathStat, usePathLinks } from "../lib/path-presence";
 import { FileImagePreview } from "../views/chat/FileImagePreview";
 import { FileGlyph } from "../views/session/files/file-glyph";
@@ -72,7 +72,7 @@ export function MachinePathLink({ mid, cwd, path, line, sid, readOnly, title, de
   const [preview, setPreview] = useState<FilePanel | null>(null);
   const resolved = resolveRef(cwd ?? "", path) || path;
   // Authored Markdown links keep their label and can use the same stat answer as a path named in the text.
-  const statPath = detected ? path : path.split(/[?#]/, 1)[0];
+  const statPath = detected ? path : path.split(/[?#]/, 1)[0].replace(PATH_LINE_END, "");
   const kind = pathStat(mid, cwd ?? "", statPath)?.kind;
   const html = !line && (!kind || kind === "file") && isHtmlFilePath(resolved);
   const showGlyph = detected || kind === "file" || kind === "dir";
@@ -151,12 +151,12 @@ export const PathText = memo(function PathText({ text, mid, cwd, readOnly }: Pat
 });
 
 // A command option's value is meaningful as written, even when it links to a file.
-function optionValue(text: string) {
+export function optionValue(text: string) {
   return /(?:^|\s)-{1,2}[a-zA-Z][\w-]*(?:=|\s+)["'`]?$/.test(text);
 }
 
 // Compare suffixes on directory boundaries. Keep the original separators in the label, including Windows backslashes.
-function pathNames(paths: string[]) {
+export function pathNames(paths: string[]) {
   const all = [...new Set(paths)].map((path) => [path, path.replaceAll("\\", "/")] as const);
   return new Map(all.map(([path, normalized]) => {
     let at = normalized.lastIndexOf("/") + 1;
@@ -169,61 +169,4 @@ function pathNames(paths: string[]) {
 
 function pathLabel(text: string, ref: PathRef, name?: string) {
   return name ? name + text.slice(ref.start + ref.path.length, ref.end) : text.slice(ref.start, ref.end);
-}
-
-// ── Markdown ──────────────────────────────────────────────
-
-// The little of hast this needs.
-type HNode = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HNode[] };
-
-/**
- * A rehype plugin: text naming a path `linkable` says yes to becomes a link (href the path, data-line its line), and
- * so does a code span that is one. Links, code blocks and formulas are left alone.
- */
-export function rehypePathLinks(linkable: (path: string) => boolean, file: (path: string) => boolean) {
-  return () => (tree: HNode) => {
-    const links: { path: string; text: HNode; start: number }[] = [];
-    walk(tree, linkable, (ref, text, code, keepLabel) => {
-      const title = text.slice(ref.start, ref.end);
-      const child = code?.children?.[0] ?? { type: "text", value: title };
-      if (!keepLabel && isMachineRef(ref.path) && file(ref.path)) links.push({ path: ref.path, text: child, start: code ? ref.start : 0 });
-      return { type: "element", tagName: "a", properties: { href: ref.path, dataLine: ref.line, title, dataPathLink: true }, children: [code ?? child] };
-    });
-    const names = pathNames(links.map((link) => link.path));
-    for (const { path, text, start } of links) {
-      text.value = text.value!.slice(0, start) + names.get(path) + text.value!.slice(start + path.length);
-    }
-  };
-}
-
-function walk(node: HNode, linkable: (path: string) => boolean, anchor: (ref: PathRef, text: string, code?: HNode, keepLabel?: boolean) => HNode) {
-  if (!node.children) return;
-  const out: HNode[] = [];
-  for (const [i, c] of node.children.entries()) {
-    if (c.type === "text" && c.value) {
-      const parts = splitAtRefs(c.value, findPathRefs(c.value), linkable);
-      if (parts.length === 1) out.push(c);
-      else for (const p of parts) if (typeof p === "string") p && out.push({ type: "text", value: p });
-      else out.push(anchor(p, c.value, undefined, optionValue(c.value.slice(0, p.start))));
-      continue;
-    }
-    if (c.type !== "element" || c.tagName === "a" || c.tagName === "pre" || isMath(c)) {
-      out.push(c);
-      continue;
-    }
-    if (c.tagName === "code") {
-      const text = c.children?.[0]?.value ?? "";
-      const ref = codePathRef(text);
-      out.push(ref && linkable(ref.path) ? anchor(ref, text, c, optionValue(node.children[i - 1]?.value ?? "")) : c);
-      continue;
-    }
-    walk(c, linkable, anchor);
-    out.push(c);
-  }
-  node.children = out;
-}
-
-function isMath(n: HNode) {
-  const cls = n.properties?.className;
-  return Array.isArray(cls) && cls.some((c) => typeof c === "string" && /katex|math/.test(c));
 }

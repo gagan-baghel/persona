@@ -86,12 +86,14 @@ export class OpencodeAcpClient extends EventEmitter {
     this.env = options.env || process.env
     this.log = options.log || (() => {})
     this._spawn = options.spawn || spawn
+    this._now = options.now || Date.now
     this.processGroup = options.processGroup === true && process.platform !== 'win32'
     this.onPermissionRequest = options.onPermissionRequest || (async () => ({ outcome: { outcome: 'cancelled' } }))
     // Optional `() => Promise<major>`: without it the 1.x arguments are used, as before.
     this.cliMajor = typeof options.cliMajor === 'function' ? options.cliMajor : null
     this.stopSeq = 0
     this.proc = null
+    this.startedAt = 0
     this.pending = new Map() // id -> { resolve, reject, timer }
     this.loadedSessions = new Set()
     this.generation = 0
@@ -139,6 +141,7 @@ export class OpencodeAcpClient extends EventEmitter {
       ...(this.processGroup ? { detached: true } : {}),
     })
     this.proc = child
+    this.startedAt = this._now()
     this.generation++
     this.loadedSessions.clear()
     this.buf = ''
@@ -233,6 +236,7 @@ export class OpencodeAcpClient extends EventEmitter {
 
   _clearProc() {
     this.proc = null
+    this.startedAt = 0
     this.loadedSessions.clear()
     this.capabilities = null
     this.agentInfo = null

@@ -85,7 +85,7 @@ the glasses microphone is simply the same input option, with no separate impleme
 
 ### Code
 
-- `apple/Persona/Glasses/MetaGlasses.swift`: the real implementation is compiled only under `#if canImport(MWDATCore) && canImport(MWDATCamera)`; otherwise it is a stub.
+- `apple/Persona/Glasses/MetaGlasses.swift`: the iOS implementation requires the `PERSONA_META_WEARABLES` Swift condition from `meta-wearables.yml`. The same opt-in adds the SDK and changes the compiler flags so an incremental build cannot reuse the previous stub or discover stale frameworks when switched off. Other builds use the stub.
   At launch, call `Wearables.configure()`; in `onOpenURL`, hand it the URL first (it recognizes only callbacks containing `metaWearablesAction`)
   through `handleUrl(_:onRegistrationRequest:)`: a registration the user started in Meta AI itself continues, where the plain `handleUrl(_:)` throws.
   Each handled callback bumps `callbacksHandled`, which the sheet re-reads the camera permission on. Sessions use `AutoDeviceSelector`

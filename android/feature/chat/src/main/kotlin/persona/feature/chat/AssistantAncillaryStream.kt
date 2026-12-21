@@ -133,10 +133,10 @@ internal class AssistantAncillaryStream(
 
     private fun snapshot(text: String, blocks: List<AssistantRenderedBlock>): AssistantAncillarySnapshot {
         val shown = text.trim()
-        val files = blocks.flatMap(AssistantRenderedBlock::files).sortedBy(FilePathRef::start)
-            .distinctBy(FilePathRef::path).take(6).map(FilePathRef::path)
-        val refs = blocks.flatMap(AssistantRenderedBlock::refs)
-            .sortedWith(compareBy<PathRef> { it.start }.thenByDescending { it.end }).take(40)
+        val allRefs = blocks.flatMap(AssistantRenderedBlock::refs)
+            .sortedWith(compareBy<PathRef> { it.start }.thenByDescending { it.end })
+        val files = PathRefs.unique(PathRefs.split(allRefs) { true }, limit = REPLY_FILE_CANDIDATE_LIMIT)
+        val refs = allRefs.take(40)
         val edits = blocks.flatMap(AssistantRenderedBlock::edits).sortedBy { it.range.first }
         val cards = blocks.flatMap(AssistantRenderedBlock::cards).sortedBy(AssistantFence::start)
         val ports = blocks.flatMap(AssistantRenderedBlock::ports)

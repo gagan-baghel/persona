@@ -11,6 +11,7 @@ import {
 } from "./assistant-conversation-pin-actions";
 import {
   conversationPinIds,
+  conversationPinsOrthogonal,
   isConversationPinned,
   matchesDisplayedPinnedConversation,
   parseConversationPins,
@@ -85,6 +86,45 @@ describe("assistant-conversation-pins pure helpers", () => {
     expect(isConversationPinned(assistant, "pin-1")).toBe(true);
     expect(isConversationPinned(assistant, "dir-1")).toBe(false);
     expect(isConversationPinned(assistant, "main-1")).toBe(false);
+  });
+
+  it("allows pinning active directions in orthogonal mode while still excluding main and background_supervisor (#32533)", () => {
+    const assistant = {
+      main: "main-1",
+      background_supervisor: "bg-1",
+      leaders: ["dir-1", "dir-2"],
+      conversation_pins_supported: true,
+      conversation_pins_orthogonal: true,
+      pinned_conversations: [
+        { conversation_id: "main-1", machine_id: "hub" },
+        { conversation_id: "bg-1", machine_id: "hub" },
+        { conversation_id: "dir-1", machine_id: "hub" },
+        { conversation_id: "pin-1", machine_id: "hub" },
+      ],
+    };
+    expect(conversationPinsOrthogonal(assistant)).toBe(true);
+    expect(conversationPinIds(assistant)).toEqual(["dir-1", "pin-1"]);
+    expect(isConversationPinned(assistant, "dir-1")).toBe(true);
+    expect(isConversationPinned(assistant, "dir-2")).toBe(false);
+    expect(isConversationPinned(assistant, "main-1")).toBe(false);
+    expect(isConversationPinned(assistant, "bg-1")).toBe(false);
+
+    const resolved = resolveSidebarPinnedConversations({
+      pins: assistant.pinned_conversations,
+      main: assistant.main,
+      backgroundSupervisor: assistant.background_supervisor,
+      leaders: assistant.leaders,
+      conversations: [chat("main-1"), chat("bg-1"), chat("dir-1"), chat("dir-2"), chat("pin-1")],
+      orthogonal: true,
+    });
+    expect(resolved.map((s) => s.session_id)).toEqual(["dir-1", "pin-1"]);
+
+    // Direction lead conversations can be pinned/unpinned directly in orthogonal mode, and Convert to pin is retired.
+    expect(canPinConversation(chat("dir-1"), { assistant, leader: true })).toBe(true);
+    expect(canPinConversation(chat("main-1"), { assistant, main: true })).toBe(false);
+    expect(canPinConversation(chat("bg-1"), { assistant, builtIn: true })).toBe(false);
+    expect(canPinConversation(chat("ext", { assistant: false }), { assistant, leader: true })).toBe(false);
+    expect(canConvertDirectionToPin(chat("dir-1"), { assistant, leader: true })).toBe(false);
   });
 
   it("resolves pinned conversations in hub order including pinned scheduled tasks, excluding archived/deleted/aside/leaders", () => {
@@ -295,5 +335,51 @@ describe("assistant-conversation-pins mutations and Manager scoping", () => {
     await expect(setConversationPinned(chat("c1"), true)).rejects.toThrow();
     await expect(endDirectionAndPin(chat("dir-1"))).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("pins and unpins active direction lead conversations optimistically with rollback on failure in orthogonal mode (#32533)", async () => {
+    let failUnpin = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://x").pathname;
+        if (path === "/api/v1/assistant") {
+          return json({
+            machine_id: "hub",
+            online: true,
+            main: "main",
+            leaders: ["dir-1"],
+            pinned_conversations: [],
+            conversation_pins_supported: true,
+            conversation_pins_orthogonal: true,
+            conversations: [chat("main"), chat("dir-1"), chat("c1")],
+          });
+        }
+        if (path === "/api/v1/assistant/conversations/dir-1/pin" && init?.method === "POST") {
+          return json({ conversation_id: "dir-1", pinned: true, changed: true });
+        }
+        if (path === "/api/v1/assistant/conversations/dir-1/pin" && init?.method === "DELETE") {
+          if (failUnpin) return json({ error: "temporary error" }, 500);
+          return json({ conversation_id: "dir-1", pinned: false, changed: true });
+        }
+        return json({});
+      }),
+    );
+
+    await refresh();
+    await setConversationPinned(chat("dir-1"), true);
+    expect(getState().assistant?.pinned_conversations?.map((p) => p.conversation_id)).toEqual(["dir-1"]);
+    expect(getState().assistant?.leaders).toEqual(["dir-1"]);
+
+    failUnpin = true;
+    await expect(setConversationPinned(chat("dir-1"), false)).rejects.toBeInstanceOf(ApiError);
+    // Rollback keeps dir-1 pinned without touching leaders.
+    expect(getState().assistant?.leaders).toEqual(["dir-1"]);
+
+    failUnpin = false;
+    await setConversationPinned(chat("dir-1"), true);
+    await setConversationPinned(chat("dir-1"), false);
+    expect(getState().assistant?.pinned_conversations).toEqual([]);
+    expect(getState().assistant?.leaders).toEqual(["dir-1"]);
   });
 });

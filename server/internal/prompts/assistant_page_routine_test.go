@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Prompt goldens for assistant/page_routine_run.md in all three languages (en, zh-Hans, ja).
+// Prompt golden for assistant/page_routine_run.md, English single-source whatever the owner's language.
 func TestGoldenPageRoutineRun(t *testing.T) {
 	samples := []struct {
 		name string
@@ -40,17 +40,19 @@ func TestGoldenPageRoutineRun(t *testing.T) {
 				PageID: "pg_0123456789abcdef", Title: "Sprint Board", ItemTypes: `{"streak":"metric"}`,
 			},
 		},
+		{
+			name: "charts",
+			data: PageRoutineRun{
+				PageID: "pg_0123456789abcdef", Title: "Cloud Spend", ItemTypes: `{"budget":"progress","spend":"chart","top":"table"}`,
+			},
+		},
 	}
-	for _, lang := range []string{"en", "zh-Hans", "ja"} {
-		var b strings.Builder
-		for i, s := range samples {
-			if i > 0 {
-				b.WriteString("\n---\n")
-			}
-			d := s.data
-			d.Language = lang
-			fmt.Fprintf(&b, "[%s]\n%s", s.name, RenderPageRoutineRun(d))
+	var b strings.Builder
+	for i, s := range samples {
+		if i > 0 {
+			b.WriteString("\n---\n")
 		}
-		assertGoldenFile(t, filepath.Join("..", "assistant", "testdata", "prompts", "page_routine_run."+lang+".golden"), b.String())
+		fmt.Fprintf(&b, "[%s]\n%s", s.name, RenderPageRoutineRun(s.data))
 	}
+	assertGoldenFile(t, filepath.Join("..", "assistant", "testdata", "prompts", "page_routine_run.golden"), b.String())
 }

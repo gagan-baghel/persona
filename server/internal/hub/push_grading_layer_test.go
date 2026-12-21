@@ -259,7 +259,7 @@ func TestPushGradingLayerPersistenceAcrossReload(t *testing.T) {
 	}
 	var got pushGradingLayerResponse
 	if err := json.Unmarshal(body, &got); err != nil || got.Layer == nil || got.Layer.Revision != 1 ||
-		got.Layer.Config.Actions.value.P2.value != "push" || got.Layer.Config.DedupWindow.value != 30*time.Minute {
+		got.Layer.Config.Actions.Value.P2.Value != "push" || time.Duration(got.Layer.Config.DedupWindow.Value) != 30*time.Minute {
 		t.Fatalf("reloaded layer = %s (%v)", body, err)
 	}
 
@@ -271,7 +271,7 @@ func TestPushGradingLayerPersistenceAcrossReload(t *testing.T) {
 	}
 	var res2 pushGradingLayerResponse
 	if err := json.Unmarshal(body, &res2); err != nil || res2.Layer == nil || res2.Layer.Revision != 2 ||
-		!res2.Layer.Config.Actions.value.P1.null || !res2.Layer.Config.DedupWindow.null {
+		!res2.Layer.Config.Actions.Value.P1.Null || !res2.Layer.Config.DedupWindow.Null {
 		t.Fatalf("PUT v2 response = %s (%v)", body, err)
 	}
 
@@ -287,7 +287,7 @@ func TestPushGradingLayerPersistenceAcrossReload(t *testing.T) {
 	flaky.failPut = false
 	flaky.mu.Unlock()
 	snap, err := readPushGradingSnapshot(context.Background(), store)
-	if err != nil || snap.Layer == nil || snap.Layer.Revision != 2 || snap.Layer.Config.Actions.value.P2.value != "silence" {
+	if err != nil || snap.Layer == nil || snap.Layer.Revision != 2 || snap.Layer.Config.Actions.Value.P2.Value != "silence" {
 		t.Fatalf("stored layer changed after failed store write: %+v err=%v", snap, err)
 	}
 

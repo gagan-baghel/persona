@@ -5,6 +5,7 @@ import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.AgentMessageHoldFeature
 import persona.core.contracts.CountsViewFeature
 import persona.core.contracts.SessionLiveFeature
+import persona.core.contracts.TodoSendStateFeature
 import persona.core.contracts.api.ConnectionState
 import java.io.EOFException
 import java.net.InetAddress
@@ -91,7 +92,7 @@ class HubNetworkingTest {
             OkHttpHubConnection(config, HubNetwork("first")).use { connection ->
                 val first = withTimeout(5000) { hellos.receive() }
                 assertEquals("android", (first.getValue("platform").jsonPrimitive.content).zhAny())
-                assertEquals(setOf("endpoints", "ws_notify", "app_ping", "elicitation", "approval_mirrors", AgentMessageHoldFeature, "tool_views", "persona_contracts_v1", CountsViewFeature, SessionLiveFeature),
+                assertEquals(setOf("endpoints", "ws_notify", "app_ping", "elicitation", "approval_mirrors", AgentMessageHoldFeature, "tool_views", "persona_contracts_v1", CountsViewFeature, SessionLiveFeature, TodoSendStateFeature),
                     first.getValue("features").jsonArray.map { it.jsonPrimitive.content }.toSet())
                 assertEquals(20, first.getValue("heartbeat").jsonObject.getValue("interval").jsonPrimitive.int)
                 withTimeout(5000) { connection.state.first { it == ConnectionState.Online } }

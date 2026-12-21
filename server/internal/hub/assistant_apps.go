@@ -16,10 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// The hub's plain capabilities the assistant asks for its directory and its settings (app.call, assistantwire): the
-// where the knowledge base keeps its files and the hub's own settings for persona_settings (the connectors' and the
-// extensions' parts are the manager's own: internal/extmgr). Nothing here knows what the
-// assistant does with them.
+// Hub app.call handlers for settings, notifications, device descriptions, and reviews.
 
 // assistantAppCall answers the app.call methods of this file; false for the others.
 func (h *Hub) assistantAppCall(ctx context.Context, from string, p assistantwire.AppCall) (json.RawMessage, bool, error) {
@@ -33,8 +30,7 @@ func (h *Hub) assistantAppCall(ctx context.Context, from string, p assistantwire
 		}
 		out = h.forwardSettingsCopyTarget(ctx, from, req)
 	case assistantwire.AppSettings + " " + assistantwire.SettingsListFiltered:
-		// The hub's own settings as they are, whatever the filter: the manager matches and trims them with its own
-		// (settingscatalog). That is the manager's logic; the hub links none of it (#23437).
+		// Return the hub's own settings unfiltered; the manager applies filtering (settingscatalog, #23437).
 		out = assistantwire.SettingsCatalog{Settings: h.selfCatalog()}
 	case assistantwire.AppSettings + " " + assistantwire.SettingsList:
 		list := h.selfCatalog()
@@ -44,6 +40,8 @@ func (h *Hub) assistantAppCall(ctx context.Context, from string, p assistantwire
 		out = assistantwire.SettingsCatalog{Settings: list}
 	case assistantwire.AppNotify + " " + assistantwire.NotifyQuietGet:
 		out = map[string]bool{"quiet": h.push.quietNow()}
+	case assistantwire.AppNotify + " " + assistantwire.NotifyPushReady:
+		out = assistantwire.NotifyPushReadyResult{Enabled: h.pushReady()}
 	case assistantwire.AppDevices + " " + assistantwire.DevicesDescribeMethod:
 		var req assistantwire.DevicesDescribe
 		if err := json.Unmarshal(p.Params, &req); err != nil || len(req.Ids) > devicesDescribeMost {
@@ -233,9 +231,7 @@ func reviewShareSummaryWire(s db.ReviewSnapshot, now time.Time) assistantwire.Re
 	}
 }
 
-// describeDevices names those of ids that are the owner's signed-in devices at now (#21320): a full or read-only
-// credential that is neither revoked nor expired, and not a computer's Persona Link. What it was made for is its
-// kind, "other" for any kind this hub does not name.
+// describeDevices names the owner's active full or read-only signed-in devices matching ids (#21320).
 func (h *Hub) describeDevices(ctx context.Context, ids []wireids.DeviceID, now time.Time) (assistantwire.DevicesDescribed, error) {
 	out := assistantwire.DevicesDescribed{Devices: []assistantwire.OwnerDevice{}}
 	if h.store == nil || len(ids) == 0 {

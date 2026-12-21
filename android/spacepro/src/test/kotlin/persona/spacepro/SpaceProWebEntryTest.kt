@@ -12,13 +12,15 @@ class SpaceProWebEntryTest {
     private val hub = HubWebAccess(hubUrl = "https://hub.example.com:8443", bearerToken = "example value")
 
     @Test
-    fun onlyWorkspaceEntriesReceiveTheSignInFragment() {
+    fun onlyWorkspaceEntriesBuildTokenlessHubUrls() {
         val route = HubWebDestination.Extensions.routePath
-        val uri = URI(requireNotNull(SpatialAppController.buildAuthenticatedWebUrl(hub, route)))
+        val built = requireNotNull(SpatialAppController.buildAuthenticatedWebUrl(hub, route))
+        val uri = URI(built)
         assertEquals("hub.example.com:8443", uri.rawAuthority)
         assertEquals("/settings", uri.path)
         assertEquals("tab=extensions", uri.query)
-        assertEquals("token=example+value", uri.rawFragment)
+        assertNull(uri.rawFragment)
+        assertEquals("https://hub.example.com:8443/settings?tab=extensions", built)
     }
 
     @Test

@@ -17,6 +17,9 @@ nonisolated struct AssistantNotification: Codable, Equatable, Sendable, Identifi
     var taskTitle: String?
     var runID: String?
     var runStatus: String?
+    var runPhase: String?
+    var originMachineID: String?
+    var originSessionID: String?
     var space: String?
     var held: Bool?
     var heldReason: String?
@@ -33,13 +36,17 @@ nonisolated struct AssistantNotification: Codable, Equatable, Sendable, Identifi
         case taskTitle = "task_title"
         case runID = "run_id"
         case runStatus = "run_status"
+        case runPhase = "run_phase"
+        case originMachineID = "origin_machine_id"
+        case originSessionID = "origin_session_id"
         case heldReason = "held_reason"
     }
 
     init(id: String, kind: String = "notify_user", source: String? = nil, title: String = "", body: String? = nil,
          at: String = "", machineID: String? = nil, sessionID: String? = nil, conversationTitle: String? = nil,
          todoID: String? = nil, taskID: String? = nil, taskTitle: String? = nil, runID: String? = nil,
-         runStatus: String? = nil, space: String? = nil, held: Bool? = nil, heldReason: String? = nil) {
+         runStatus: String? = nil, runPhase: String? = nil, originMachineID: String? = nil, originSessionID: String? = nil,
+         space: String? = nil, held: Bool? = nil, heldReason: String? = nil) {
         self.id = id
         self.kind = kind
         self.source = source
@@ -54,6 +61,9 @@ nonisolated struct AssistantNotification: Codable, Equatable, Sendable, Identifi
         self.taskTitle = taskTitle
         self.runID = runID
         self.runStatus = runStatus
+        self.runPhase = runPhase
+        self.originMachineID = originMachineID
+        self.originSessionID = originSessionID
         self.space = space
         self.held = held
         self.heldReason = heldReason
@@ -75,6 +85,9 @@ nonisolated struct AssistantNotification: Codable, Equatable, Sendable, Identifi
         taskTitle = try? c.decodeIfPresent(String.self, forKey: .taskTitle)
         runID = try? c.decodeIfPresent(String.self, forKey: .runID)
         runStatus = try? c.decodeIfPresent(String.self, forKey: .runStatus)
+        runPhase = try? c.decodeIfPresent(String.self, forKey: .runPhase)
+        originMachineID = try? c.decodeIfPresent(String.self, forKey: .originMachineID)
+        originSessionID = try? c.decodeIfPresent(String.self, forKey: .originSessionID)
         space = try? c.decodeIfPresent(String.self, forKey: .space)
         held = try? c.decodeIfPresent(Bool.self, forKey: .held)
         heldReason = try? c.decodeIfPresent(String.self, forKey: .heldReason)
@@ -160,6 +173,7 @@ nonisolated enum AssistantNotificationHeldReason: Equatable, Hashable, Sendable,
 
 nonisolated enum AssistantNotificationDestination: Equatable, Sendable {
     case conversation(machineID: String, sessionID: String)
+    case sourceConversation(machineID: String, sessionID: String)
     case session(group: String, machineID: String, sessionID: String)
     case todo(String)
     case url(URL)
@@ -234,6 +248,10 @@ nonisolated enum AssistantNotificationsLogic {
         if let sessionID = trimmed(record.sessionID),
            let machineID = trimmed(record.machineID) ?? trimmed(defaultMachineID) {
             return .conversation(machineID: machineID, sessionID: sessionID)
+        }
+        if let originSessionID = trimmed(record.originSessionID),
+           let originMachineID = trimmed(record.originMachineID) {
+            return .sourceConversation(machineID: originMachineID, sessionID: originSessionID)
         }
         if let todoID = trimmed(record.todoID) {
             return .todo(todoID)

@@ -336,4 +336,118 @@ class HubLinksTest {
         assertNull(page("https://proxy.example.com/s/m1/a", proxied))
         assertNull(page("https://proxy.example.com/personas/s/m1/a", proxied))
     }
+
+    @Test fun notificationsAndInboxHistoryLinksOpenHistoryAtOptionalFocus() {
+        assertEquals(HubPage.Screen(InboxHistoryRoute()), page("$hub/notifications"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute("ntf-42")), page("$hub/notifications/ntf-42"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute("run:r2")), page("$hub/notifications/run%3Ar2"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute()), page("$hub/inbox?view=history"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute("ntf-42")), page("$hub/inbox?view=history&focus=ntf-42"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute()), page("persona://open/notifications"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute("ntf-7")), page("persona://open/notifications/ntf-7"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute("ntf-9")), page("persona://open/inbox?view=history&focus=ntf-9"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute("ntf-11")), page("persona://open?route=%2Fnotifications%2Fntf-11"))
+        assertEquals(HubPage.Screen(InboxHistoryRoute("ntf-12")), page("persona://open?route=%2Finbox%3Fview%3Dhistory%26focus%3Dntf-12"))
+        assertEquals(HubPage.Screen(InboxRoute), page("$hub/inbox?view=list"))
+        assertNull(page("$hub/notifications/a/b"))
+
+        val router = Router()
+        val resolved = router.parse(RouteInput.DeepLink("persona://open/notifications/ntf-42"))
+        assertNotNull(resolved)
+        assertEquals(AppTab.Persona, resolved!!.tab)
+        assertEquals(InboxRoute, resolved.key)
+        assertTrue(resolved.inboxHistory)
+        assertEquals("ntf-42", resolved.inboxHistoryFocus)
+
+        val resolvedInboxHistory = router.parse(RouteInput.DeepLink("persona://open/inbox?view=history&focus=run%3A9"))
+        assertNotNull(resolvedInboxHistory)
+        assertEquals(AppTab.Persona, resolvedInboxHistory!!.tab)
+        assertEquals(InboxRoute, resolvedInboxHistory.key)
+        assertTrue(resolvedInboxHistory.inboxHistory)
+        assertEquals("run:9", resolvedInboxHistory.inboxHistoryFocus)
+    }
+
+    @Test fun tokenlessFileOpenLinksParseCleanlyWithoutExpectingToken() {
+        // Direct machine+path form copied from web conversations (`web/src/lib/url-sign.ts` `fileOpenRoutePath`).
+        assertEquals(
+            HubPage.Screen(
+                HubFileRoute(
+                    machineId = "m1",
+                    path = "/repo/report.pdf",
+                    cwd = "/repo",
+                    inline = true,
+                    fileName = "report.pdf",
+                ),
+            ),
+            page("$hub/file?machine=m1&path=%2Frepo%2Freport.pdf&cwd=%2Frepo&inline=1&name=report.pdf"),
+        )
+        assertEquals(
+            HubPage.Screen(HubFileRoute(machineId = "m1", path = "notes.md", download = true)),
+            page("$hub/file?machine=m1&path=notes.md&download=1&inline=1"),
+        )
+        assertEquals(
+            HubPage.Screen(HubFileRoute(machineId = "m1", path = "a.txt")),
+            page("persona://open/file?machine=m1&path=a.txt"),
+        )
+
+        // Target form for machine file downloads extracts machine+path for native authenticated opening.
+        assertEquals(
+            HubPage.Screen(
+                HubFileRoute(
+                    machineId = "mac 1",
+                    path = "docs/spec.pdf",
+                    cwd = "/work",
+                    targetApiPath = "/api/v1/machines/mac%201/file/download?path=docs%2Fspec.pdf&cwd=%2Fwork",
+                    download = true,
+                    fileName = "spec.pdf",
+                ),
+            ),
+            page("$hub/file?target=%2Fapi%2Fv1%2Fmachines%2Fmac%25201%2Ffile%2Fdownload%3Fpath%3Ddocs%252Fspec.pdf%26cwd%3D%252Fwork&download=1&name=spec.pdf"),
+        )
+
+        // General allowed `/api/v1/...` target form (e.g. session image, mail attachment, remote-image).
+        assertEquals(
+            HubPage.Screen(
+                HubFileRoute(
+                    targetApiPath = "/api/v1/sessions/s1/image?name=a.png",
+                    inline = false,
+                ),
+            ),
+            page("$hub/file?target=%2Fapi%2Fv1%2Fsessions%2Fs1%2Fimage%3Fname%3Da.png"),
+        )
+        assertEquals(
+            HubPage.Screen(
+                HubFileRoute(
+                    targetApiPath = "/api/v1/remote-image?url=https%3A%2F%2Fexample.com%2Fa.png",
+                    inline = false,
+                ),
+            ),
+            page("$hub/file?target=%2Fapi%2Fv1%2Fremote-image%3Furl%3Dhttps%253A%252F%252Fexample.com%252Fa.png"),
+        )
+        assertEquals(
+            HubPage.Screen(
+                HubFileRoute(
+                    targetApiPath = "/api/v1/remote-image/thumb?id=1",
+                    inline = false,
+                ),
+            ),
+            page("$hub/file?target=%2Fapi%2Fv1%2Fremote-image%2Fthumb%3Fid%3D1"),
+        )
+
+        // Rejects unsafe targets, disallowed API prefixes (including lookalike prefix), traversal, and embedded credentials.
+        assertNull(page("$hub/file"))
+        assertNull(page("$hub/file?machine=m1"))
+        assertNull(page("$hub/file?target=%2Fapi%2Fv1%2Fauth%2Ftokens"))
+        assertNull(page("$hub/file?target=%2Fapi%2Fv1%2Fremote-image-evil%3Furl%3Dhttps%253A%252F%252Fexample.com%252Fa.png"))
+        assertNull(page("$hub/file?target=%2Fapi%2Fv1%2Fmachines%2F..%2Fauth%2Ftokens"))
+        assertNull(page("$hub/file?target=%2Fapi%2Fv1%2Fsessions%2Fs1%2Fimage%3Fname%3Da.png%26token%3Djd_leak"))
+        assertNull(page("$hub/file?target=%2Fapi%2Fv1%2Fsessions%2Fs1%2Fimage%3Fname%3Da.png%26SIG%3Dv1.a.b"))
+        assertNull(page("$hub/file?target=https%3A%2F%2Fevil.example.com%2Fapi%2Fv1%2Fsessions%2Fs1"))
+
+        val router = Router()
+        val resolved = router.parse(RouteInput.DeepLink("persona://open/file?machine=m1&path=report.pdf"))
+        assertNotNull(resolved)
+        assertEquals(AppTab.Persona, resolved!!.tab)
+        assertEquals(HubFileRoute(machineId = "m1", path = "report.pdf"), resolved.key)
+    }
 }

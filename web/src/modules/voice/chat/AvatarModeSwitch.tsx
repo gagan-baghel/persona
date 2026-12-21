@@ -4,6 +4,7 @@
 // as it is).
 import { t } from "../../../i18n";
 import { cx } from "../../../ui/atoms";
+import { Icon } from "../../../ui/icons";
 import { onSegmentKey, SegmentedTrack } from "../../../ui/Segmented";
 import { AVATAR_DISPLAY_MODES, type AvatarDisplayMode } from "../avatar-layout";
 
@@ -21,24 +22,7 @@ export function avatarModeLabel(mode: AvatarDisplayMode): string {
 
 /** The mode's glyph: the picture filling a portrait screen, a column beside lines of talk, the voice alone. */
 export function AvatarModeGlyph({ mode, size = 16 }: { mode: AvatarDisplayMode; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {mode === "full" ? (
-        <g>
-          <rect x="5.5" y="2.5" width="13" height="19" rx="3" />
-          <circle cx="12" cy="10" r="2.5" />
-          <path d="M8 21.5c.4-2.7 2-4.3 4-4.3s3.6 1.6 4 4.3" />
-        </g>
-      ) : mode === "side" ? (
-        <g>
-          <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
-          <path d="M14.5 4v16M5.5 9h6M5.5 12.5h4" />
-        </g>
-      ) : (
-        <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" />
-      )}
-    </svg>
-  );
+  return <Icon name={mode === "full" ? "avatar-full" : mode === "side" ? "panel-right-text" : "audio-lines"} size={size} />;
 }
 
 export function AvatarModeSwitch({ mode, onChange, className }: {

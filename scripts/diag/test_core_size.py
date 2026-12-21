@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests of core_size.py's line counts (the builds are left to the script's own runs)."""
+import errno
 import importlib.util
 import io
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,12 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("core_size", Path(__file__).with_name("core_size.py"))
 core_size = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(core_size)
+
+
+def _unlink_readonly(path: Path) -> None:
+    """Clear the read-only bit before unlinking so Windows can remove read-only git objects (0444)."""
+    path.chmod(path.stat().st_mode | stat.S_IWRITE)
+    path.unlink()
 
 
 class CoreSizeTests(unittest.TestCase):
@@ -46,8 +54,34 @@ class CoreSizeTests(unittest.TestCase):
                 git("commit", "-qm", "add Go sources")
                 # A count-only run must not attempt to load the unrelated blob.
                 asset = git("rev-parse", "HEAD:server/notes.txt").decode()
-                (root / ".git" / "objects" / asset[:2] / asset[2:]).unlink()
+                _unlink_readonly(root / ".git" / "objects" / asset[:2] / asset[2:])
                 self.assertEqual(core_size.count("HEAD"), dict(empty, core_lines=1, core_test_lines=1))
+
+    def test_unlink_readonly_clears_readonly_bit_before_unlink(self):
+        real_unlink = os.unlink
+
+        def windows_like_unlink(path, *, dir_fd=None):
+            st = (
+                os.stat(path, follow_symlinks=False)
+                if dir_fd is None
+                else os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+            )
+            if not stat.S_ISLNK(st.st_mode) and not (st.st_mode & stat.S_IWRITE):
+                raise PermissionError(errno.EACCES, "Access is denied", os.fspath(path))
+            if dir_fd is None:
+                return real_unlink(path)
+            return real_unlink(path, dir_fd=dir_fd)
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "loose-object"
+            target.write_bytes(b"blob")
+            target.chmod(0o444)
+            self.assertEqual(target.stat().st_mode & stat.S_IWRITE, 0)
+            with patch.object(os, "unlink", side_effect=windows_like_unlink):
+                _unlink_readonly(target)
+            self.assertFalse(target.exists())
+            with self.assertRaises(FileNotFoundError):
+                _unlink_readonly(Path(directory) / "missing-object")
 
     def test_counts_core_and_each_module_apart(self):
         r = core_size.count("HEAD")

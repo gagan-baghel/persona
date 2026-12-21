@@ -1,5 +1,6 @@
 {
-  "identify": "第 1 步，共 3 步 · 添加隔离账号",
+  "identify": "为 {machine} 的 Antigravity 添加独立账号",
+  "isolation": "使用独立凭据目录，不污染本机 Keychain",
   "sign_in": "第 2 步，共 3 步 · 在电脑上登录",
   "verify": "第 3 步，共 3 步 · 账号已验证",
   "run_command": "请在所选电脑的终端运行此命令。",

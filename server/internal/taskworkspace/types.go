@@ -63,6 +63,15 @@ func (p *Problem) Error() string {
 	return "task_workspace_" + p.Code
 }
 
+// ProblemCode exposes the stable diagnostic code to neutral error classifiers, which then need not import this
+// package and so stay leaves.
+func (p *Problem) ProblemCode() string {
+	if p == nil {
+		return ""
+	}
+	return p.Code
+}
+
 // WithReason records the underlying cause on a failure and returns it for chaining. A nil cause leaves it unset.
 func (p *Problem) WithReason(err error) *Problem {
 	if p != nil && err != nil {
@@ -173,6 +182,9 @@ type Record struct {
 	Uses                []string                     `json:"uses"`
 	ReclaimClaim        *ReclaimClaim                `json:"reclaim_claim,omitempty"`   // Manager only
 	ReclaimAttempt      int64                        `json:"reclaim_attempt,omitempty"` // Node acknowledgement
+	ReconciledAttempt   int64                        `json:"reconciled_attempt,omitempty"`
+	LastSelection       *selectionReceipt            `json:"last_selection,omitempty"`   // Manager only
+	ReclaimFailures     *reclaimFailures             `json:"reclaim_failures,omitempty"` // Manager only
 	ReclaimError        *Problem                     `json:"reclaim_error,omitempty"`
 	StoragePreview      []repository.StorageResource `json:"storage_preview,omitempty"`  // Node reply only
 	StorageRemovals     []repository.StorageRemoval  `json:"storage_removals,omitempty"` // Node reply only

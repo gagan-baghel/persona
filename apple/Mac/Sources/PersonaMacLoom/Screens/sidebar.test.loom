@@ -78,6 +78,31 @@ test "directions and ordinary pinned conversations render in separate sections" 
     expect(!element("chat-dir-1").exists && !element("chat-pin-1").exists)
 }
 
+test "orthogonal mode renders pinned and recent directions with expandable work trees" {
+    set(conversations: [
+        "main": nil,
+        "directions": [],
+        "pinned": [
+            ["id": "dir-pin", "path": "/persona/dir-pin", "title": "Release roadmap", "isDirection": true, "running": false,
+             "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0,
+             "tasks": [["id": "t1", "title": "Ship build", "path": "/todos/t1", "state": "working", "agents": []]], "agents": []],
+            ["id": "chat-pin", "path": "/persona/chat-pin", "title": "Trip notes", "isDirection": false, "running": false,
+             "needsYou": 0, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]
+        ],
+        "recent": [
+            ["id": "dir-recent", "path": "/persona/dir-recent", "title": "Quiet direction", "isDirection": true, "running": false,
+             "needsYou": 0, "stuck": 0, "review": 0, "userCheck": 0,
+             "tasks": [["id": "t2", "title": "Audit logs", "path": "/todos/t2", "state": "working", "agents": []]], "agents": []]
+        ]
+    ])
+    expect(element("chat-dir-pin").exists && element("chat-chat-pin").exists && element("chat-dir-recent").exists)
+    // Their to-dos sit in the Agents tree, open by default, and fold from their own disclosure.
+    expect(element("task-chat-dir-pin-t1").exists && element("task-chat-dir-recent-t2").exists)
+    tap("fold-chat-dir-pin-t1")
+    expect(element("task-chat-dir-pin-t1").exists)
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": []])
+}
+
 test "an app too old for the hub opens the compatibility guide on tap" {
     set(link: "app_too_old")
     tap("link")

@@ -254,7 +254,7 @@ func TestUndeliveredFromSignedOutDeviceIsDeleteOnly(t *testing.T) {
 			}
 			assertFailed := func(service *Service) []proto.UndeliveredMessage {
 				t.Helper()
-				for _, v := range service.snapshot(ctx).Sessions {
+				for _, v := range service.snapshotWithCards(ctx).Sessions {
 					if v.SessionID == "conv1" {
 						rows := v.Undelivered
 						if len(rows) > 0 && rows[0].ID == "signed-out" && rows[0].State == proto.UndeliveredFailed &&

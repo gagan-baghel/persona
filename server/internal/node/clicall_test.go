@@ -30,8 +30,8 @@ import (
 // A caller is the assistant's when its process, or one of its ancestors, is an assistant process the node started.
 func TestAssistantOf(t *testing.T) {
 	n, _ := testNode(t)
-	n.procs["s1"] = &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: 100}}}
-	n.procs["s2"] = &assistantProc{id: "s2"} // not started yet
+	n.processes.Register("s1", "", &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: 100}}})
+	n.processes.Register("s2", "", &assistantProc{id: "s2"}) // not started yet
 	parents := map[int]int{300: 200, 200: 100, 100: 1, 400: 1, 500: 500}
 	parent := func(pid int) (int, error) {
 		if p, ok := parents[pid]; ok {
@@ -235,7 +235,7 @@ func TestAssistantWorkerPeerProcess(t *testing.T) {
 	if _, err := io.WriteString(conn, role+"\n"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.Copy(io.Discard, conn); err != nil {
+	if _, err := io.Copy(os.Stdout, conn); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -339,7 +339,7 @@ func TestCLICallOnlyForTheAssistant(t *testing.T) {
 		t.Fatalf("not the assistant: %+v, the hub was asked %v", res, asked)
 	}
 	n.mu.Lock()
-	n.procs["s1"] = &assistantProc{id: "s1", cwd: first, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+	n.processes.Register("s1", "", &assistantProc{id: "s1", cwd: first, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}})
 	n.mu.Unlock()
 	if res := ask("phone_contacts"); !res.IsError || len(asked) != 0 {
 		t.Fatalf("not a signed-in connector's: %+v", res)
@@ -358,8 +358,8 @@ func TestCLICallOnlyForTheAssistant(t *testing.T) {
 		}
 	}
 	n.mu.Lock()
-	delete(n.procs, "s1")
-	n.procs["s2"] = &assistantProc{id: "s2", cwd: second, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+	n.processes.Forget("s1", "", n.processes.Session("s1"))
+	n.processes.Register("s2", "", &assistantProc{id: "s2", cwd: second, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}})
 	n.mu.Unlock()
 	if res := ask("example_list"); !res.IsError {
 		t.Fatalf("second assistant called the first one's connector: %+v", res)
@@ -369,7 +369,7 @@ func TestCLICallOnlyForTheAssistant(t *testing.T) {
 	}
 	for _, cwd := range []string{"", filepath.Join(n.dir, "unprepared")} {
 		n.mu.Lock()
-		n.procs["s2"].cwd = cwd
+		n.processes.Session("s2").cwd = cwd
 		n.mu.Unlock()
 		if res := ask("other_list"); !res.IsError {
 			t.Fatalf("unprepared directory called a connector: %+v", res)
@@ -773,7 +773,7 @@ func TestMCPAssistantOnlyFromTheAssistantsProcesses(t *testing.T) {
 	check(mcpCall(true, "s1"), false, "s1")
 
 	n.mu.Lock()
-	n.procs["s1"] = &assistantProc{id: "s1", cmd: self}
+	n.processes.Register("s1", "", &assistantProc{id: "s1", cmd: self})
 	n.mu.Unlock()
 	check(mcpTools(true, "s1"), true, "s1")
 	check(mcpTools(true, ""), true, "s1") // the conversation's session, whatever the server names
@@ -784,7 +784,7 @@ func TestMCPAssistantOnlyFromTheAssistantsProcesses(t *testing.T) {
 
 	// The warm spare's server lists the tools as it starts, before a conversation adopts it.
 	n.mu.Lock()
-	delete(n.procs, "s1")
+	n.processes.Forget("s1", "", n.processes.Session("s1"))
 	n.spare = &assistantProc{id: "spare-1", cmd: self}
 	n.mu.Unlock()
 	check(mcpTools(true, "spare-1"), true, "spare-1")
@@ -792,12 +792,12 @@ func TestMCPAssistantOnlyFromTheAssistantsProcesses(t *testing.T) {
 	// A Codex process's server says the process's key until its thread exists.
 	n.mu.Lock()
 	n.spare = nil
-	n.akeys = map[string]*assistantProc{"proc-k": {cmd: self, cx: &codexConn{key: "proc-k"}}}
+	n.processes.Register("", "proc-k", &assistantProc{cmd: self, cx: &codexConn{key: "proc-k"}})
 	n.mu.Unlock()
 	check(mcpTools(true, "proc-k"), true, "proc-k")
 
 	n.mu.Lock()
-	n.akeys = map[string]*assistantProc{}
+	n.processes.Forget("", "proc-k", n.processes.Provisional("proc-k"))
 	n.mu.Unlock()
 	check(mcpCall(true, "proc-k"), false, "proc-k")
 }
@@ -839,7 +839,7 @@ func TestMCPAssistantFromARuntime(t *testing.T) {
 	n.runtimes.claim(conn("dsh"), "session-r")
 	n.state.put("session-r", sessionState{Cwd: identity.AssistantDir(n.home)})
 	n.mu.Lock()
-	n.akeys = map[string]*assistantProc{"proc-k": {cmd: &exec.Cmd{Process: &os.Process{Pid: 1 << 22}}, cx: &codexConn{key: "proc-k"}}}
+	n.processes.Register("", "proc-k", &assistantProc{cmd: &exec.Cmd{Process: &os.Process{Pid: 1 << 22}}, cx: &codexConn{key: "proc-k"}})
 	n.mu.Unlock()
 	for _, c := range []struct {
 		session string
@@ -870,8 +870,8 @@ func TestMCPAssistantNotFromARelay(t *testing.T) {
 // the node runs for the assistant, or an assistant conversation of a connected runtime that runs them.
 func TestMCPAssistantWithoutPeer(t *testing.T) {
 	n, _ := testNode(t)
-	n.procs["s1"] = &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: 100}}}
-	n.akeys = map[string]*assistantProc{"proc-k": {cmd: &exec.Cmd{Process: &os.Process{Pid: 200}}, cx: &codexConn{key: "proc-k"}}}
+	n.processes.Register("s1", "", &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: 100}}})
+	n.processes.Register("", "proc-k", &assistantProc{cmd: &exec.Cmd{Process: &os.Process{Pid: 200}}, cx: &codexConn{key: "proc-k"}})
 	n.state.put("session-r", sessionState{Cwd: identity.AssistantDir(n.home)})
 	n.state.put("session-w", sessionState{Cwd: filepath.Join(n.home, "work")})
 	check := func(cases map[string]bool) {

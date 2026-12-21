@@ -101,7 +101,7 @@ class MachOFiles(AppTree):
 
     def test_every_binary_in_every_bundle(self):
         self.full_app()
-        found = [os.path.relpath(p, self.app) for p in cnc.macho_files(self.app)]
+        found = [Path(os.path.relpath(p, self.app)).as_posix() for p in cnc.macho_files(self.app)]
         self.assertEqual(sorted(found), sorted([
             "Persona", "Persona.debug.dylib", "__preview.dylib", "Frameworks/PersonaCore.framework/PersonaCore",
             "PlugIns/PersonaNotify.appex/PersonaNotify", "PlugIns/PersonaWidgets.appex/PersonaWidgets",

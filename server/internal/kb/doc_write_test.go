@@ -123,7 +123,7 @@ func TestPutDocLifecycleIdempotencyAndIndex(t *testing.T) {
 		t.Fatalf("unexpected v2 result: %+v", upd)
 	}
 	it, ok := st.Item(KindDoc, "wearable-weekly-2000-w01")
-	if !ok || !it.At.Equal(periodAt) || !it.ModifiedAt.Equal(t3) || it.Revision != 2 || !it.Locked || it.TaggedAt.IsZero() {
+	if !ok || !it.At.Equal(periodAt) || !it.ModifiedAt.Equal(t3) || !it.BodyFetchedAt.Equal(t3) || !it.BodySourceUpdatedAt.Equal(t3) || it.Stale() || it.Revision != 2 || !it.Locked || it.TaggedAt.IsZero() {
 		t.Fatalf("stored v2 mismatch: %+v", it)
 	}
 	if hits := e.Search("TokenBetaUnique", false, 10); len(hits) != 1 {

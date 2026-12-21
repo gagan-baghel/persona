@@ -4,6 +4,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+import persona.buildlogic.NativeHost
 import persona.buildlogic.NativeLibraryPath
 
 plugins {
@@ -37,7 +38,7 @@ abstract class BuildHostTerminalVt @Inject constructor(private val execOperation
             environment("JAVA_HOME", javaHome.get().asFile.absolutePath)
             environment("CC", compiler.get())
             environment("PERSONA_TERMINAL_VT_JOBS", jobs.get())
-            commandLine("bash", source.resolve("scripts/build-host.sh"), staging)
+            commandLine(NativeHost.bash(), source.resolve("scripts/build-host.sh"), staging)
         }
         val output = outputDirectory.get().asFile.toPath()
         Files.createDirectories(output)
@@ -52,7 +53,10 @@ val nativeWorkspace = rootProject.layout.projectDirectory.dir("../native/termina
 val hostOs = providers.systemProperty("os.name").get()
 val hostArch = providers.systemProperty("os.arch").get()
 val macHost = hostOs.startsWith("Mac")
-val hostCompiler = providers.environmentVariable("CC").filter { it.isNotEmpty() }.orElse("clang")
+// Windows has no system C compiler to rely on: build-host.sh uses the pinned Zig's `zig cc`, which upstream.json (a
+// source above) identifies, and ignores CC.
+val hostCompiler = if (NativeHost.isWindows) providers.provider { "zig cc" }
+    else providers.environmentVariable("CC").filter { it.isNotEmpty() }.orElse("clang")
 val jdk = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) }
 val buildHostTerminalVt = tasks.register<BuildHostTerminalVt>("buildHostTerminalVt") {
     description = "Builds the host Terminal VT library for checked JNI tests."
@@ -62,7 +66,7 @@ val buildHostTerminalVt = tasks.register<BuildHostTerminalVt>("buildHostTerminal
     jniHeaders.from(javaHome.map { it.dir("include").asFileTree })
     host.set("$hostOs/$hostArch")
     compiler.set(hostCompiler)
-    compilerVersion.set(providers.exec {
+    compilerVersion.set(if (NativeHost.isWindows) providers.provider { "pinned in upstream.json" } else providers.exec {
         if (macHost) commandLine("xcrun", "--sdk", "macosx", "clang", "--version")
         else commandLine(hostCompiler.get(), "--version")
     }.standardOutput.asText)

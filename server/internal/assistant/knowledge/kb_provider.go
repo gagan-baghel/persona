@@ -41,11 +41,7 @@ func (c *Component) kbProviderCheckpointRPC(ctx context.Context, req assistantwi
 	// K2: the checkpoint projection is core-owned (internal/kb/historyconsent), so it answers without the
 	// knowledge-history module for imports the host still holds.
 	_, cp, ok := c.kbHistoryCheckpoint(ctx, b, history, "")
-	if !ok {
-		return nil, kbProviderDenied()
-	}
-	current, _, ok := c.ProviderBinding(ctx, req)
-	if !ok || current != b {
+	if !ok || !c.kbApprovalCurrent(ctx, req, b, cp.Approval) {
 		return nil, kbProviderDenied()
 	}
 	return &cp, nil
@@ -53,11 +49,15 @@ func (c *Component) kbProviderCheckpointRPC(ctx context.Context, req assistantwi
 
 func (c *Component) kbProviderSentMarkersRPC(ctx context.Context, req assistantwire.KBProviderRequest) (*wire.KBSentMarkersResult, error) {
 	b, history, ok := c.ProviderBinding(ctx, req)
-	// Sent markers are an installed importer's data call: while the built-in driver module is the importer, its
-	// presence is required (K0); the core-owned checkpoint itself answers without it after K2.
-	if !ok || c.ui == nil {
+	// Unlike the checkpoint, this read requires an active importer.
+	if !ok {
 		return nil, kbProviderDenied()
 	}
+	ctx, done, _, active := c.historyRun(ctx)
+	if !active {
+		return nil, kbProviderDenied()
+	}
+	defer done()
 	query := req.Params
 	if _, err := time.Parse(time.DateOnly, query.Day); err != nil || query.After < 0 || query.Approval == "" {
 		return nil, kbInvalidParams(assistantwire.MethodKBProviderSentMarkers, "invalid day, approval or starting line")
@@ -71,16 +71,22 @@ func (c *Component) kbProviderSentMarkersRPC(ctx context.Context, req assistantw
 		return nil, &rpc.Error{Code: "unavailable", Message: "sent markers unavailable"}
 	}
 	// The ledger lookup can span a change to the selected account, retention or plan.
-	current, history, ok := c.ProviderBinding(ctx, req)
-	if !ok || current != b {
-		return nil, kbProviderDenied()
-	}
-	fresh, ok := lookupHistoryCheckpoint(engine, history, b, query.Day, time.Now())
-	if !ok || fresh.Approval != cp.Approval {
+	if !c.HistoryAvailable(ctx) || !c.kbApprovalCurrent(ctx, req, b, cp.Approval) {
 		return nil, kbProviderDenied()
 	}
 	page := kbMarkerPage(day.Messages, query.After)
 	return &page, nil
+}
+
+// The installation can survive a revoked source, a new approval or a change
+// of retention. Resolve the current engine too, as it owns the live limits.
+func (c *Component) kbApprovalCurrent(ctx context.Context, req assistantwire.KBProviderRequest, b assistantwire.KBImportProvider, approval string) bool {
+	current, history, ok := c.ProviderBinding(ctx, req)
+	if !ok || current != b {
+		return false
+	}
+	_, fresh, ok := c.kbHistoryCheckpoint(ctx, b, history, req.Params.Day)
+	return ok && fresh.Approval == approval
 }
 
 func kbMarkerPage(messages []kb.DayMessage, after int) wire.KBSentMarkersResult {

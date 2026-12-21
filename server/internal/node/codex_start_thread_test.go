@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -35,19 +37,6 @@ func testCodexControlSocket(t *testing.T) (home, socket string) {
 		t.Fatal(err)
 	}
 	return home, filepath.Join(dir, "app-server-control.sock")
-}
-
-func listenCodexControlSocket(t *testing.T, socket string) *net.UnixListener {
-	t.Helper()
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
-	if err := os.Chmod(socket, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return listener
 }
 
 func codexStartSettingsFixture(t *testing.T) (*Node, *fakeHerdr, string, *remoteFixture, string) {
@@ -996,7 +985,7 @@ func TestCodexPreparedBackendLaunchFailureRecoveryAndFailClosed(t *testing.T) {
 			t.Fatalf("want resume failure, got %v", err)
 		}
 		if observedExpectedID != remoteRaw {
-			t.Fatalf("beforeDispatch recorded ExpectedSessionID = %q, want %q", observedExpectedID, remoteRaw)
+			t.Fatalf("BeforeDispatch recorded ExpectedSessionID = %q, want %q", observedExpectedID, remoteRaw)
 		}
 		if rf.count("thread/unsubscribe") != 1 || rf.count("thread/archive") != 1 {
 			t.Fatalf("prepared thread was not discarded: unsub=%d archive=%d", rf.count("thread/unsubscribe"), rf.count("thread/archive"))
@@ -1004,7 +993,7 @@ func TestCodexPreparedBackendLaunchFailureRecoveryAndFailClosed(t *testing.T) {
 		if insp := workspaceCall(t, n, "inspect", req); insp.Launch != nil {
 			t.Fatalf("confirmed close left Launch receipt behind: %+v", insp.Launch)
 		}
-		if _, lock, pinErr := n.pinBackendSession(t.Context(), remoteRaw, root, true); pinErr == nil {
+		if _, lock, pinErr := n.localWorkspace().PinBackendSession(t.Context(), remoteRaw, root, true); pinErr == nil {
 			if lock != nil {
 				lock.Close()
 			}
@@ -1091,15 +1080,15 @@ func TestCodexPreparedBackendLaunchFailureRecoveryAndFailClosed(t *testing.T) {
 
 	t.Run("adopted pane never closes or clears launch receipt", func(t *testing.T) {
 		n, f, _, req, root := setup(t, "ws_cx_adopted")
-		e, lock, err := n.lockBackendReceipt(req.WorkspaceID, "start", "")
+		e, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "start", "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer lock.Close()
 
 		adopted := &host.Created{SpaceID: "w1", SlotID: "w1:t2", Pane: host.PaneRef{Kind: host.Herdr, ID: "w1:p2"}}
-		b := &backendLaunch{executor: e, use: req.UseID, taskDispatch: true}
-		ctx := context.WithValue(withAdoptedPane(t.Context(), adopted, []string{"/bin/zsh"}), backendLaunchKey{}, b)
+		b := e.Launch(req.UseID, true, false)
+		ctx := b.Context(withAdoptedPane(t.Context(), adopted, []string{"/bin/zsh"}))
 		f.after(func(c herdrCall) {
 			if c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start") {
 				f.setScreen("w1:p2", "Error: Failed to resume session from rollout.jsonl: no rollout found\n$ ")
@@ -1113,8 +1102,8 @@ func TestCodexPreparedBackendLaunchFailureRecoveryAndFailClosed(t *testing.T) {
 		if len(f.trace("tab.close", "pane.close")) != 0 {
 			t.Fatalf("adopted pane was closed: %v", f.trace("tab.close", "pane.close"))
 		}
-		if e.journal.Launch == nil || e.journal.Launch.ExpectedSessionID != remoteRaw {
-			t.Fatalf("adopted pane cleared Launch receipt: %+v", e.journal.Launch)
+		if e.RecordedLaunch() == nil || e.RecordedLaunch().ExpectedSessionID != remoteRaw {
+			t.Fatalf("adopted pane cleared Launch receipt: %+v", e.RecordedLaunch())
 		}
 	})
 }

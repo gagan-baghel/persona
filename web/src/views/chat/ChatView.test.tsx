@@ -1,14 +1,14 @@
 import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Outgoing } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import type { Outgoing } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import type { Item, Session } from "../../lib/types";
 import { getFeedState, setRoute } from "../../lib/feed";
 import { outboxKey, type OutboxEntry } from "../../lib/outbox";
 import { toast } from "../../ui/atoms";
 import { t } from "../../i18n";
-import { ChatView } from "./ChatView";
-import { ComposerSource, footerRows } from "./AgentStatusLine";
+import { ChatView } from "../shell/chat/ChatView";
+import { ComposerSource, footerRows } from "../shell/chat/AgentStatusLine";
 import { loadCloseoutCard } from "./closeout-chunks";
 import { CloseoutEvidence } from "./closeout-evidence-chunk";
 
@@ -37,10 +37,10 @@ vi.mock("../../lib/handoff", async (importOriginal) => ({
   openTask: routing.openTask,
 }));
 
-vi.mock("./Composer", async (importOriginal) => {
+vi.mock("../shell/chat/Composer", async (importOriginal) => {
   const { useLinkManager } = await import("../../lib/manager-choice");
   return {
-    ...await importOriginal<typeof import("./Composer")>(),
+    ...await importOriginal<typeof import("../shell/chat/Composer")>(),
     Composer: ({ onSend, mention }: { onSend: (out: Outgoing) => Promise<boolean>; mention?: MentionSource }) => {
       captured.onSend = onSend;
       captured.mention = mention;
@@ -85,8 +85,8 @@ vi.mock("../../lib/router", async (importOriginal) => ({
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 // a reply's Forward and Use as context drawn in the page: they are in its menus (the bar's ⋯ since #5314), which open
 // on a click, so the chat's actions are read here as those menus read them
-vi.mock("./MessageActions", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./MessageActions")>();
+vi.mock("../shell/chat/MessageActions", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../shell/chat/MessageActions")>();
   const { useChatActions } = await import("./chat-actions");
   function MessageActions(p: Parameters<typeof real.MessageActions>[0]) {
     const chat = useChatActions();

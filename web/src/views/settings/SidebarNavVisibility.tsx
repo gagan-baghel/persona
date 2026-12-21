@@ -12,6 +12,7 @@ import {
   restoreHiddenNavPages,
   toggleNavPageHidden,
 } from "../../lib/sidebar-display";
+import { setPageShown, sidebarPageEnabled, useSidebarPrefs } from "../../lib/sidebar-pages";
 import { patchSidebarVisibility } from "../../lib/start-page";
 import { Button, cx, toast } from "../../ui/atoms";
 import { CheckMark } from "../../ui/CheckMark";
@@ -48,6 +49,7 @@ export function SidebarNavVisibilityGroup() {
   const { all, hiddenNavPages: hidden, syncedVisibility } = useNavPages();
   const [pending, setPending] = useState(false);
   const scope = feedCacheScope();
+  const prefs = useSidebarPrefs();
   const builtIn = all.filter((p) => !p.k.startsWith("p:"));
   const extensions = all.filter((p) => p.k.startsWith("p:"));
   const save = async (keys: string[], hide: boolean) => {
@@ -70,8 +72,16 @@ export function SidebarNavVisibilityGroup() {
   };
 
   const renderPage = (page: NavPage) => {
-    const shown = !hidden.has(page.k);
-    const toggle = () => syncedVisibility ? void save([page.k], shown) : toggleNavPageHidden(page.k);
+    const enabled = sidebarPageEnabled(page, prefs);
+    const shown = enabled && !hidden.has(page.k);
+    const toggle = async () => {
+      if (enabled || hidden.has(page.k)) {
+        if (syncedVisibility) {
+          if (!await save([page.k], shown) || scope !== feedCacheScope()) return;
+        } else toggleNavPageHidden(page.k);
+      }
+      if (!enabled) setPageShown(page.k, true);
+    };
     return <PageCheck key={page.k} page={page} shown={shown} pending={pending} onToggle={toggle} />;
   };
 

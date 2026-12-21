@@ -306,7 +306,7 @@ private fun AssistantViewCardBody(
             CardOutcome.Busy -> feedback?.notice(busyText)
             CardOutcome.Unsupported -> feedback?.notice(cannotAnswerText)
             is CardOutcome.Failed -> feedback?.notice(outcome.message ?: notSentText)
-            CardOutcome.Recorded, is CardOutcome.Open -> Unit
+            CardOutcome.Recorded, CardOutcome.Handled, is CardOutcome.Open -> Unit
         }
     }
     val all = host?.store?.state?.collectAsState()?.value
@@ -323,8 +323,9 @@ private fun AssistantViewCardBody(
     val stack = pushed.takeWhile { it in card.pages }
     val pageName = stack.lastOrNull()
     var localModel by remember(key, version, card.model) { mutableStateOf(card.model) }
-    val resolvedPage = remember(card, pageName, localModel) { card.resolvePage(pageName, localModel) }
     val edits = remember(key) { mutableStateMapOf<String, String>() }
+    val liveModel = card.page(pageName)?.bindFields(localModel, edits) ?: localModel
+    val resolvedPage = remember(card, pageName, liveModel) { card.resolvePage(pageName, liveModel) }
     var confirming by remember(key) { mutableStateOf<Confirming?>(null) }
     var choosing by remember(key) { mutableStateOf<ExtensionViewItem?>(null) }
     var sending by remember(key) { mutableStateOf<String?>(null) }
@@ -341,7 +342,7 @@ private fun AssistantViewCardBody(
     }
     val initial = remember(resolvedPage) { ExtensionViewText.fields(resolvedPage) + card.searchValues(resolvedPage) }
     val values = initial + edits.filterKeys { it in initial }
-    val state = ExtensionViewState(view = presented, values = values, acting = sending.takeIf { busy }, visibilityModel = localModel)
+    val state = ExtensionViewState(view = presented, values = values, acting = sending.takeIf { busy }, visibilityModel = liveModel)
 
     fun openInAppUri(targetUrl: String) {
         // Assistant card links always open inside the app (ChatLinkHost / shell navigation), never the external browser.
@@ -370,6 +371,12 @@ private fun AssistantViewCardBody(
                 if (opener != null) opener(target.machine, target.path)
                 else feedback?.notice(unsupportedText)
             }
+            is AssistantOpenTarget.Terminal -> {
+                val _ = runCatching { uri.openUri("persona://open/machines/${segment(target.machine)}/terminal") }
+            }
+            is AssistantOpenTarget.ExtensionTerminal -> {
+                val _ = runCatching { uri.openUri("persona://open/extension/${segment(target.extension)}/terminal/${segment(target.target)}") }
+            }
             null -> feedback?.notice(badLinkText)
         }
     }
@@ -387,7 +394,7 @@ private fun AssistantViewCardBody(
             feedback?.notice(if (answer != null) answeredText else cannotAnswerText)
             return
         }
-        val bound = ViewExpr.evalActionValues(action.boundValues, localModel)
+        val bound = ViewExpr.evalActionValues(action.boundValues, liveModel)
         val merged = sent + bound
         if (action.confirm != null) confirming = Confirming(item, action, merged, version)
         else send(action, merged, confirmed = false, seen = version)
@@ -406,7 +413,7 @@ private fun AssistantViewCardBody(
             openUrl != null -> {
                 if (streamingReadOnly) {
                     feedback?.notice(cannotAnswerText)
-                } else if (action.confirm != null) {
+                } else if (action.confirm != null || AssistantOpen.requiresConfirmation(openUrl)) {
                     confirming = Confirming(item, action, emptyMap(), version)
                 } else {
                     open(openUrl)
@@ -457,7 +464,7 @@ private fun AssistantViewCardBody(
         },
     )
     val reactiveState = ReactiveViewModelState(
-        model = localModel,
+        model = liveModel,
         onBind = { bind, value -> if (!picture) localModel = ViewExpr.applyControlBind(localModel, bind, value) },
         interactive = !picture,
     )

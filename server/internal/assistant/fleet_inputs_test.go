@@ -161,17 +161,11 @@ func TestLiveRoundsOverKeptListsAreFreshRounds(t *testing.T) {
 	}
 }
 
-// twiceDevs lists its first machine twice, as a list caught between two regroups could.
-type twiceDevs struct{ *fleetDevs }
-
-func (d twiceDevs) List() []devices.Summary {
-	list := d.fleetDevs.List()
-	return append(list, list[0])
-}
-
 // A machine listed twice is decorated into the kept array once: its second list is a copy of its own, as it was.
 func TestLiveRoundWithAMachineListedTwice(t *testing.T) {
-	d := twiceDevs{newFleetDevs()}
+	// d lists its first machine twice, as a list caught between two regroups could.
+	d := overDevs(newFleetDevs())
+	d.list = func() []devices.Summary { list := d.fleetDevs.List(); return append(list, list[0]) }
 	d.add("mac", "Mac")
 	d.setSessions("mac", liveRows("mac", 3, proto.StatusWorking))
 	s := New(Options{Hub: newFakeHub(), Logf: func(string, ...any) {}, Devices: d})

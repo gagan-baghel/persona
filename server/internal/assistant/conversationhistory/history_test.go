@@ -8,13 +8,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
-// testRow builds a sessionhistory.Row fixture through the sanctioned zero value + field assignment (the domain
-// out-literal ratchet counts composite literals of the sessionhistory core types across importers).
-func testRow(id string, at time.Time, mutate func(*sessionhistory.Row)) sessionhistory.Row {
-	var r sessionhistory.Row
+func testRow(id string, at time.Time, mutate func(*historywire.Row)) historywire.Row {
+	var r historywire.Row
 	r.Session.SessionID = id
 	r.Session.UpdatedAt = at
 	if mutate != nil {
@@ -162,25 +160,25 @@ func TestRunMergesHistoryDedupAndVisibility(t *testing.T) {
 		{SessionID: "live-only", MachineID: "m1", Title: "Live", UpdatedAt: now.Add(-2 * time.Hour)},
 		{SessionID: "dup", MachineID: "m1", Title: "Live decorated title", Archived: false, UpdatedAt: now.Add(-3 * time.Hour)},
 	}
-	historyRows := []sessionhistory.Row{
-		testRow("dup", now.Add(-4*time.Hour), func(r *sessionhistory.Row) {
+	historyRows := []historywire.Row{
+		testRow("dup", now.Add(-4*time.Hour), func(r *historywire.Row) {
 			r.Session.MachineID = "m1"
 			r.Session.Title = "Disk title"
 			r.Session.Archived = true
 		}),
-		testRow("old-archived", now.Add(-20*24*time.Hour), func(r *sessionhistory.Row) {
+		testRow("old-archived", now.Add(-20*24*time.Hour), func(r *historywire.Row) {
 			r.Session.MachineID = "m1"
 			r.Session.Title = "Old archived"
 			r.Session.Archived = true
 		}),
-		testRow("guest", now.Add(-20*24*time.Hour), func(r *sessionhistory.Row) { r.Session.MachineID = "m1"; r.Session.Title = "Guest" }),
-		testRow("hidden", now.Add(-20*24*time.Hour), func(r *sessionhistory.Row) { r.Session.MachineID = "m1"; r.Session.Title = "Hidden" }),
+		testRow("guest", now.Add(-20*24*time.Hour), func(r *historywire.Row) { r.Session.MachineID = "m1"; r.Session.Title = "Guest" }),
+		testRow("hidden", now.Add(-20*24*time.Hour), func(r *historywire.Row) { r.Session.MachineID = "m1"; r.Session.Title = "Hidden" }),
 	}
 	call := func(ctx context.Context, machine, method string, params, out any) error {
 		if method != "sessions.history" || machine != "m1" {
 			t.Fatalf("unexpected call %s/%s", machine, method)
 		}
-		ans := out.(*sessionhistory.Answer)
+		ans := out.(*historywire.Answer)
 		ans.Rows = historyRows
 		ans.Complete = true
 		return nil
@@ -243,16 +241,16 @@ func TestRunSkipsHistoryForRecentNonArchived(t *testing.T) {
 func TestRunArchiveContractAndManagerMarks(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	since := now.Add(-30 * 24 * time.Hour)
-	historyRows := []sessionhistory.Row{
+	historyRows := []historywire.Row{
 		// Node says archived (Codex archived_sessions).
-		testRow("node-archived", now.Add(-20*24*time.Hour), func(r *sessionhistory.Row) { r.Session.Archived = true }),
+		testRow("node-archived", now.Add(-20*24*time.Hour), func(r *historywire.Row) { r.Session.Archived = true }),
 		// Node says not archived, but the manager ledger marks it (Persona archive of an old Claude/Agy chat).
 		testRow("manager-archived", now.Add(-20*24*time.Hour), nil),
 		// Ordinary old conversation.
 		testRow("plain-old", now.Add(-20*24*time.Hour), nil),
 	}
 	call := func(ctx context.Context, machine, method string, params, out any) error {
-		ans := out.(*sessionhistory.Answer)
+		ans := out.(*historywire.Answer)
 		ans.Rows = historyRows
 		return nil
 	}
@@ -310,9 +308,9 @@ func TestFindFromLiveAndHistoryWithVisibility(t *testing.T) {
 
 	// History hit for an old archived Codex conversation.
 	opts.call = func(ctx context.Context, machine, method string, params, out any) error {
-		ans := out.(*sessionhistory.Answer)
-		ans.Rows = []sessionhistory.Row{
-			testRow("old-codex-arch", now.Add(-30*24*time.Hour), func(r *sessionhistory.Row) {
+		ans := out.(*historywire.Answer)
+		ans.Rows = []historywire.Row{
+			testRow("old-codex-arch", now.Add(-30*24*time.Hour), func(r *historywire.Row) {
 				r.Session.MachineID = machine
 				r.Session.Archived = true
 			}),
@@ -337,8 +335,8 @@ func TestFindFromLiveAndHistoryWithVisibility(t *testing.T) {
 	// Guest row is refused even when history returns it.
 	opts.isGuest = func(ctx context.Context, machine, id string) bool { return id == "guest-x" }
 	opts.call = func(ctx context.Context, machine, method string, params, out any) error {
-		ans := out.(*sessionhistory.Answer)
-		ans.Rows = []sessionhistory.Row{testRow("guest-x", now.Add(-30*24*time.Hour), nil)}
+		ans := out.(*historywire.Answer)
+		ans.Rows = []historywire.Row{testRow("guest-x", now.Add(-30*24*time.Hour), nil)}
 		return nil
 	}
 	if _, err := Find(ctx, opts, nil, "guest-x"); !errors.Is(err, ErrNotFound) {
@@ -349,8 +347,8 @@ func TestFindFromLiveAndHistoryWithVisibility(t *testing.T) {
 	opts.isGuest = nil
 	opts.isDeleted = func(ctx context.Context, machine, id string) bool { return id == "deleted-x" }
 	opts.call = func(ctx context.Context, machine, method string, params, out any) error {
-		ans := out.(*sessionhistory.Answer)
-		ans.Rows = []sessionhistory.Row{testRow("deleted-x", now.Add(-30*24*time.Hour), nil)}
+		ans := out.(*historywire.Answer)
+		ans.Rows = []historywire.Row{testRow("deleted-x", now.Add(-30*24*time.Hour), nil)}
 		return nil
 	}
 	if _, err := Find(ctx, opts, nil, "deleted-x"); !errors.Is(err, ErrNotFound) {
@@ -370,17 +368,17 @@ func TestFetchMachinePagesWithCursorAndToleratesFailure(t *testing.T) {
 			Limit     int    `json:"limit"`
 		}
 		_ = json.Unmarshal(raw, &p)
-		if !p.Assistant || p.Limit != sessionhistory.MaxLimit {
+		if !p.Assistant || p.Limit != historywire.MaxLimit {
 			t.Errorf("history params wrong: %+v", p)
 		}
 		cursors = append(cursors, p.Cursor)
-		ans := out.(*sessionhistory.Answer)
+		ans := out.(*historywire.Answer)
 		switch p.Cursor {
 		case "":
-			ans.Rows = []sessionhistory.Row{testRow("a", now, nil)}
+			ans.Rows = []historywire.Row{testRow("a", now, nil)}
 			ans.NextCursor = "page-2"
 		case "page-2":
-			ans.Rows = []sessionhistory.Row{testRow("b", now, nil)}
+			ans.Rows = []historywire.Row{testRow("b", now, nil)}
 			ans.NextCursor = ""
 		default:
 			t.Fatalf("unexpected cursor %q", p.Cursor)
@@ -418,19 +416,19 @@ func containsID(xs []string, want string) bool {
 func TestRunExcludesAssistantSubagents(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	call := func(_ context.Context, _ string, _ string, _ any, out any) error {
-		ans := out.(*sessionhistory.Answer)
-		ans.Rows = []sessionhistory.Row{
-			testRow("agy2-legit", now.Add(-15*24*time.Hour), func(r *sessionhistory.Row) {
+		ans := out.(*historywire.Answer)
+		ans.Rows = []historywire.Row{
+			testRow("agy2-legit", now.Add(-15*24*time.Hour), func(r *historywire.Row) {
 				r.Session.Assistant = true
 				r.Session.Title = "Legit old chat"
 			}),
-			testRow("agy2-sub-new", now.Add(-14*24*time.Hour), func(r *sessionhistory.Row) {
+			testRow("agy2-sub-new", now.Add(-14*24*time.Hour), func(r *historywire.Row) {
 				r.Session.Assistant = true
 				r.Session.IsSubagent = true
 				r.Session.ParentSessionID = "agy2-legit"
 				r.Session.SetAgentIntroduced(true)
 			}),
-			testRow("agy2-sub-old", now.Add(-13*24*time.Hour), func(r *sessionhistory.Row) {
+			testRow("agy2-sub-old", now.Add(-13*24*time.Hour), func(r *historywire.Row) {
 				r.Session.Assistant = true
 				r.Session.SetAgentIntroduced(true)
 			}),
@@ -481,7 +479,7 @@ func TestRunAndFindAnswerFromTheDurableCopy(t *testing.T) {
 		{MachineID: "m1", SessionID: "too-old", Assistant: true, UpdatedAt: days(90)},
 	}, stored: map[string]time.Time{"gone-chat": days(40), "on-disk": days(20), "deleted-chat": days(40), "too-old": days(90)}}
 	call := func(_ context.Context, _, _ string, _, out any) error {
-		out.(*sessionhistory.Answer).Rows = []sessionhistory.Row{testRow("on-disk", days(20), nil)}
+		out.(*historywire.Answer).Rows = []historywire.Row{testRow("on-disk", days(20), nil)}
 		return nil
 	}
 	opts := NewOptions(false, []string{"m1"}, nil, call, func() time.Time { return now }).Ledgers(nil, nil, nil,

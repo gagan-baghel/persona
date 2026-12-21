@@ -5,6 +5,8 @@
   "copy_failed": "画像をコピーできませんでした",
   "copy_image": "画像をコピー",
   "copy_redacted_text": "マスキング済みテキストをコピー",
+  "copy_requires_secure_context": "画像のコピーには HTTPS または localhost が必要です。「PNG をダウンロード」をお使いください",
+  "copy_unsupported": "このブラウザーは画像の直接コピーに対応していません。「PNG をダウンロード」をお使いください",
   "download": "PNG をダウンロード",
   "download_n": "{count} 枚をダウンロード",
   "failed": "画像を作成できませんでした",

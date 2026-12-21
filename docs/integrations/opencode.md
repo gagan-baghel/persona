@@ -90,6 +90,7 @@ opencode's plugin API provides the session's context (what remains after compact
 - **2.x schema**: `session_v2`, `session_message`, and (in OpenCode 2.4+) `session_part` (read by both `index.js` and `companion.mjs`; assistant messages whose inline `content` is empty hydrate parts from `session_part` in `ordinal` order, supporting pre-2.4 databases and mixed upgraded sessions).
 - **1.x schema**: `session`, `message`, and `part` (auto-detected and read by `companion.mjs` via `v1SessionItems` / `v1ImageOf`).
 - Both runtimes **only read** `opencode.db` (`file:…?mode=ro`, `PRAGMA query_only`, 300 ms busy timeout): `bun:sqlite` inside opencode's process, `node:sqlite` in Node / companion / tests. Location is `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share/opencode`); `PERSONA_OPENCODE_DB` can point elsewhere.
+- The session list is read at most every 3 s, or at the next call after a change. **A failed read keeps the last list that was read** and is tried again on the same schedule (the plugin opens a database that failed to open once a minute); history falls back to that list with `complete: false`. Only a database file that is not there lists nothing. A session closed or deleted meanwhile does not return with the kept list (#34549).
 - Pages for sessions not known to opencode return `not_found`, so node does not misattribute DSH, pi, or Antigravity sessions to opencode.
 
 ### seq and "a message still being written"

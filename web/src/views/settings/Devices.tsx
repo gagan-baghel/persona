@@ -139,7 +139,7 @@ export function Devices() {
           onCancel={() => setConfirm(null)}
           onConfirm={() => void revoke(tok.id)}
           trigger={
-            /* ui-placement-ok: revokes an individual paired device token */
+            /* revokes an individual paired device token */
             <Button tone="quiet" onClick={() => setConfirm(tok.id)} className="whitespace-nowrap text-red enabled:hover:text-red">
               {t("settings.revoke")}
             </Button>
@@ -151,23 +151,23 @@ export function Devices() {
 
   const connectButton = pairedVis === "pinned" ? (
     <span data-ui-placement={DEVICES_PAIRED_DEVICES} className="inline-flex">
-      {/* ui-placement-ok: projected paired-devices connect action */}
+      {/* projected paired-devices connect action */}
       <Button tone="quiet" icon="plus" onClick={() => setConnecting(true)} className="whitespace-nowrap">
         {t("settings-connectdevice.add")}
       </Button>
     </span>
   ) : pairedVis === "more" ? (
     <span data-ui-placement={DEVICES_PAIRED_DEVICES} className="inline-flex">
-      {/* ui-placement-ok: overflow menu trigger for tucked paired-devices connect action */}
+      {/* overflow menu trigger for tucked paired-devices connect action */}
       <IconButton icon="more" label={t("settings-connectdevice.add")} active={Boolean(connectMoreMenu.anchor)} onClick={connectMoreMenu.open} />
       {connectMoreMenu.anchor && (
-        /* ui-placement-ok: overflow menu for projected paired-devices connect action */
+        /* overflow menu for projected paired-devices connect action */
         <Menu
           anchor={connectMoreMenu.anchor}
           onClose={connectMoreMenu.close}
           align="right"
           items={[
-            // ui-placement-ok: overflow row for projected paired-devices connect action
+            // overflow row for projected paired-devices connect action
             { key: "connect-device", label: t("settings-connectdevice.add"), icon: "plus", onSelect: () => setConnecting(true) },
           ]}
         />
@@ -181,7 +181,7 @@ export function Devices() {
       onCancel={() => setConfirm(null)}
       onConfirm={() => void revokeOtherBrowsers()}
       trigger={
-        /* ui-placement-ok: revokes other browser sessions from the paired devices list */
+        /* revokes other browser sessions from the paired devices list */
         <Button
           tone="quiet"
           busy={revokingOthers}
@@ -211,7 +211,7 @@ export function Devices() {
       {!data && !error && <Loading />}
       {error && <div className="mb-4 flex items-center gap-3">
         <p role="alert" className="min-w-0 flex-1 text-[13px] break-words text-red">{error}</p>
-        {/* ui-placement-ok: retries failed paired-devices list load */}
+        {/* retries failed paired-devices list load */}
         <Button icon="retry" onClick={() => void load()} busy={loading}>{t("settings.retry")}</Button>
       </div>}
       {pairedVis !== "hidden" && data && groups.length === 0 && (

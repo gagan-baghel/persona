@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -53,23 +55,4 @@ func TestProviderRetryIsScopedToTheOpenTurnAndSupersededByProgress(t *testing.T)
 	check(t0.Add(32*time.Second), 0, true)
 	pos.turn = turn
 	check(t0.Add(30*time.Second+codexRetryTTL), 0, true)
-}
-
-func TestProviderRetryModelActivityClock(t *testing.T) {
-	r := codexLiveToolReader{}
-	for _, event := range []string{
-		`{"type":"event_msg","timestamp":"2026-11-23T03:30:01Z","payload":{"type":"task_started","turn_id":"abcd1234"}}`,
-		`{"type":"response_item","timestamp":"2026-11-23T03:30:02Z","payload":{"type":"function_call","name":"Read","call_id":"c"}}`,
-		`{"type":"response_item","timestamp":"2026-11-23T03:30:03Z","payload":{"type":"function_call_output","call_id":"c"}}`,
-		`{"type":"event_msg","timestamp":"2026-11-23T03:30:04Z","payload":{"type":"token_count"}}`,
-	} {
-		r.apply([]byte(event))
-	}
-	if got := r.lastModelActivity.UTC().Format(time.RFC3339); got != "2026-11-23T03:30:02Z" {
-		t.Fatalf("local activity superseded the retry: %s", got)
-	}
-	r.apply([]byte(`{"type":"event_msg","timestamp":"2026-11-23T03:30:05Z","payload":{"type":"item_completed","item":{"type":"Reasoning","id":"r"}}}`))
-	if got := r.lastModelActivity.UTC().Format(time.RFC3339); got != "2026-11-23T03:30:05Z" {
-		t.Fatal(got)
-	}
 }

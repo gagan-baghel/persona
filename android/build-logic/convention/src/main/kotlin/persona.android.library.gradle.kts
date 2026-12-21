@@ -1,3 +1,4 @@
+import persona.buildlogic.addRobolectricShadows
 import persona.buildlogic.configureFilteredTestRuns
 import persona.buildlogic.configureRepositoryTests
 import persona.buildlogic.configureReturnValueChecks
@@ -22,6 +23,8 @@ android {
     }
     // Robolectric tests run in Simplified Chinese unless they say otherwise (build-logic/robolectric).
     sourceSets.getByName("test").resources.srcDir(rootProject.file("build-logic/robolectric"))
+    // And with the shadows every Android module shares (persona/buildlogic/RobolectricShadows.kt).
+    addRobolectricShadows(sourceSets.getByName("test"))
     // CoreText in Simplified Chinese is opt-in per module: persona.coretext.zh.
     testOptions.unitTests.all { test ->
         // Robolectric under JDK 21 accesses raw FileDescriptor internals and the internal access bridge.

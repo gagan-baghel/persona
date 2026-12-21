@@ -10,9 +10,9 @@
     <string name="agents_close_space_closing">スペースを閉じています…</string>
     <string name="agents_close_space_blocked">現在このスペースを閉じることはできません。</string>
     <string name="agents_close_space_empty">このスペースに閉じるセッションはありません。</string>
-    <string name="agents_close_space_limit_reached">一度に閉じられるのは %1$d 件までです。先にいくつかのセッションを個別に閉じてください。</string>
+    <string name="agents_close_space_limit_reached">一度に閉じられるのは%1$d件までです。先にいくつかのセッションを個別に閉じてください。</string>
     <string name="agents_close_space_forbidden">スペースを閉じるにはフルアクセス権のあるデバイスが必要です。</string>
-    <string name="agents_close_space_unavailable">このハブはまだスペースを閉じる機能に対応していません。先に更新してください。</string>
+    <string name="agents_close_space_unavailable">この Persona サーバーはまだスペースを閉じる機能に対応していません。先に更新してください。</string>
     <string name="agents_close_space_failed">スペースを閉じられませんでした。</string>
     <string name="agents_close_space_unconfirmed">処理結果を確認できませんでした。再試行の前にスペースとアーカイブ済みセッションを確認してください。</string>
     <string name="agents_close_space_error_busy">このスペース内のセッションが処理中になりました。何も閉じていません。</string>
@@ -20,11 +20,11 @@
     <string name="agents_close_space_error_expired">プレビューの有効期限が切れました。何も閉じていません。</string>
     <string name="agents_close_space_agents">セッション</string>
     <string name="agents_close_space_untitled_agent">無題のセッション</string>
-    <string name="agents_close_space_agent_closes">閉じてアーカイブ済みセッションに移動します</string>
+    <string name="agents_close_space_agent_closes">閉じてアーカイブに移動します</string>
     <string name="agents_close_space_agent_archives">停止済みです。アーカイブ済みセッションに移動します。</string>
     <string name="agents_close_space_agent_gone">すでに一覧にありません</string>
-    <string name="agents_close_space_agent_closed">閉じてアーカイブ済みセッションに移動しました</string>
-    <string name="agents_close_space_agent_archived">アーカイブ済みセッションに移動しました</string>
+    <string name="agents_close_space_agent_closed">閉じてアーカイブに移動しました</string>
+    <string name="agents_close_space_agent_archived">アーカイブに移動しました</string>
     <string name="agents_close_space_agent_stays">開いたままになります</string>
     <string name="agents_close_space_agent_archived_open">アーカイブ済みセッションに移動しましたが、開いたままの可能性があります。%1$s</string>
     <string name="agents_close_space_workspace">ワークスペース</string>
@@ -36,7 +36,7 @@
     </plurals>
     <string name="agents_close_space_footer">閉じたセッションはアーカイブ済みセッションに移動します。10 分以内なら取り消せます。それ以降はアーカイブ済みセッションから個別に復元してください。</string>
     <string name="agents_close_space_done">スペースを閉じました。</string>
-    <string name="agents_close_space_sessions_done">セッションをアーカイブ済みセッションに移動しました。ワークスペースは開いたままです。</string>
+    <string name="agents_close_space_sessions_done">セッションをアーカイブに移動しました。ワークスペースは開いたままです。</string>
     <string name="agents_close_space_partial">一部が開いたままです。</string>
     <string name="agents_close_space_undo">取り消す</string>
     <string name="agents_close_space_undo_working">セッションを復元しています…</string>

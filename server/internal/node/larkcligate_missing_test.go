@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -53,7 +54,7 @@ func TestLarkRiskOfHelp(t *testing.T) {
 		{"the word is an Available Command", get, "im messages delete", ""},
 		{"no output", "", "im messages get", ""},
 	} {
-		if got := larkRiskOf([]byte(tc.help), strings.Fields(tc.words)); got != tc.want {
+		if got := larkgateport.RiskOf([]byte(tc.help), strings.Fields(tc.words)); got != tc.want {
 			t.Errorf("%s (%s): got %q, want %q", tc.name, tc.words, got, tc.want)
 		}
 	}

@@ -99,10 +99,9 @@ func wireFill(v reflect.Value, path string, depth int) {
 		v.SetString(path)
 	case reflect.Bool:
 		v.SetBool(true)
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		v.SetInt(int64(len(path)))
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		v.SetUint(uint64(len(path)))
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		wireNumber(v, len(path))
 	case reflect.Float32, reflect.Float64:
 		v.SetFloat(float64(len(path)) + 0.5)
 	case reflect.Pointer:
@@ -139,6 +138,21 @@ func wireFill(v reflect.Value, path string, depth int) {
 				name = f.Name
 			}
 			wireFill(v.Field(i), path+"."+name, depth+1)
+		}
+	}
+}
+
+// wireNumber sets the number v to n. A closed set over a number (wire.SectionFoldFlag) writes only its own values, so
+// where its MarshalJSON refuses n, v is the largest value below n it writes; a plain number takes n as it is.
+func wireNumber(v reflect.Value, n int) {
+	for ; ; n-- {
+		if v.CanInt() {
+			v.SetInt(int64(n))
+		} else {
+			v.SetUint(uint64(n))
+		}
+		if _, err := json.Marshal(v.Addr().Interface()); err == nil || n == 0 {
+			return
 		}
 	}
 }

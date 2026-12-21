@@ -82,89 +82,22 @@
           <div id="hub-url-display" class="hub-url"></div>
         </div>
 
-        <div id="annotation-destination"></div>
+        <form id="comment-selection-form" class="stack">
+          <div id="annotation-destination"></div>
+          <input type="submit" class="btn btn-primary" data-i18n="popupCommentSelection" />
+          <div id="comment-selection-error" class="alert-error" role="alert" hidden></div>
+        </form>
 
-        <label class="toggle-row" for="toggle-selection-btn">
-          <span class="toggle-copy">
-            <span class="toggle-title" data-i18n="popupToggleSelectionButton">Show button when selecting text</span>
-            <span class="toggle-hint" data-i18n="popupToggleSelectionHint">
-              You can always right-click selected text to comment to Persona.
-            </span>
-          </span>
-          <input id="toggle-selection-btn" class="toggle-input" type="checkbox" checked />
-        </label>
-
-        <button id="pick-element-btn" class="pick-element-cta" type="button">
+        <button id="pick-element-btn" hidden class="pick-element-cta" type="button">
           <span class="pick-element-icon persona-crosshair" aria-hidden="true"></span>
           <span class="pick-element-copy">
             <span class="pick-element-title" data-i18n="popupPickElementCta">Select an element on this page</span>
-            <span class="pick-element-hint" data-i18n="popupPickElementCtaHint">Hover to highlight, arrow keys to move the DOM tree, then add a note</span>
+            <span class="pick-element-hint" data-i18n="popupPickElementCtaHint">Point to an element or drag over an area to add a note.</span>
           </span>
         </button>
         <div id="pick-element-status" class="pick-element-status" role="status" hidden>
           <span id="pick-element-status-text" class="pick-element-status-text"></span>
           <button id="pick-element-retry" class="pick-element-retry" type="button" hidden data-i18n="popupPickElementReloadRetry">Reload page &amp; retry</button>
-        </div>
-
-        <label class="toggle-row" for="toggle-annotate-btn">
-          <span class="toggle-copy">
-            <span class="toggle-title" data-i18n="popupToggleAnnotate">Element picker &amp; annotation</span>
-            <span class="toggle-hint" data-i18n="popupToggleAnnotateHint">Turn off to remove the picker entry points and ignore its shortcut on this browser profile.</span>
-          </span>
-          <input id="toggle-annotate-btn" class="toggle-input" type="checkbox" checked />
-        </label>
-
-        <div class="shortcuts-card">
-          <div class="shortcuts-card-head">
-            <span class="toggle-title" data-i18n="popupShortcutsTitle">Keyboard shortcuts</span>
-            <button id="shortcuts-settings-btn" class="shortcuts-edit-btn" type="button" data-i18n="popupShortcutsEdit">
-              Change shortcuts
-            </button>
-          </div>
-          <div class="shortcut-line">
-            <span class="shortcut-name" data-i18n="commandTogglePersona">Turn Persona on or off on this site</span>
-            <kbd id="shortcut-toggle-keys" class="shortcut-keys">Ctrl+Shift+P</kbd>
-          </div>
-          <div class="shortcut-line">
-            <span class="shortcut-name" data-i18n="commandAnnotatePage">Pick or annotate an element</span>
-            <kbd id="shortcut-annotate-keys" class="shortcut-keys">Ctrl+Shift+E</kbd>
-          </div>
-          <label class="hotkey-fallback-row" for="toggle-inpage-hotkeys">
-            <input id="toggle-inpage-hotkeys" class="toggle-input" type="checkbox" checked />
-            <span class="toggle-hint" data-i18n="popupInPageHotkeysHint">Also catch the shortcuts above directly on web pages when the browser does not deliver them. It follows your real binding; the factory default is ⌘/Ctrl+Shift+E for the picker.</span>
-          </label>
-          <p class="shortcuts-hint" data-i18n="popupShortcutHint">Click “Change shortcuts” to open chrome://extensions/shortcuts. On Mac use ⌘ instead of Ctrl.</p>
-        </div>
-
-        <div class="url-rules">
-          <label class="field-label" for="url-rules-mode" data-i18n="popupUrlRulesModeLabel">Where the selection button appears</label>
-          <select id="url-rules-mode" class="text-input url-rules-select">
-            <option value="blacklist" data-i18n="popupUrlRulesModeBlacklist">Everywhere except blocked sites</option>
-            <option value="whitelist" data-i18n="popupUrlRulesModeWhitelist">Only on allowed sites</option>
-          </select>
-          <label class="field-label url-rules-text-label" for="url-rules-list" data-i18n="popupUrlRulesListLabel">
-            One domain or wildcard rule per line
-          </label>
-          <textarea
-            id="url-rules-list"
-            class="text-input url-rules-textarea"
-            rows="4"
-            spellcheck="false"
-            dir="ltr"
-            placeholder="*.example.com/*&#10;news.site.org/article/*"
-          ></textarea>
-          <p class="hint url-rules-hint" data-i18n="popupUrlRulesHint">
-            Examples: example.com, *.example.com/*, https://news.site.org/article/*. Your connected Persona address is always blocked because Persona Web already shows selection comments there.
-          </p>
-          <button id="url-rule-current-site" class="btn btn-secondary btn-full" type="button" data-i18n="urlRulesDisableCurrentSite">
-            Turn off on current site
-          </button>
-          <div class="url-rules-chips-head">
-            <span class="field-label" data-i18n="urlRulesCurrentRules">Saved site rules</span>
-          </div>
-          <ul id="url-rules-chips" class="url-rules-chips"></ul>
-          <p id="url-rules-empty" class="hint url-rules-empty" data-i18n="urlRulesEmpty">No site rules yet.</p>
-          <p id="url-rules-saved" class="url-rules-saved" role="status" hidden data-i18n="popupUrlRulesSaved">Saved</p>
         </div>
 
         <div id="signout-confirm" class="confirm-box" hidden>
@@ -180,13 +113,98 @@
         </div>
 
         <div id="connected-actions" class="row-actions">
-          <button id="open-persona-btn" class="btn btn-primary" type="button" data-i18n="popupOpenPersona">
+          <button id="open-persona-btn" class="btn btn-secondary" type="button" data-i18n="popupOpenPersona">
             Open Persona
           </button>
           <button id="signout-btn" class="btn btn-secondary" type="button" data-i18n="popupSignOut">
             Sign out
           </button>
         </div>
+
+        <details id="page-tools">
+          <summary class="toggle-title" data-i18n="popupPageTools"></summary>
+          <div class="stack">
+            <label class="toggle-row" for="toggle-selection-btn">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="popupToggleSelectionButton">Show button when selecting text</span>
+                <span class="toggle-hint" data-i18n="popupToggleSelectionHint">
+                  Show Ask Persona next to selected text. Leave off to use the popup instead.
+                </span>
+              </span>
+              <input id="toggle-selection-btn" class="toggle-input" type="checkbox" />
+            </label>
+
+            <label class="toggle-row" for="toggle-context-menus">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="popupToggleContextMenus"></span>
+                <span class="toggle-hint" data-i18n="popupToggleContextMenusHint"></span>
+              </span>
+              <input id="toggle-context-menus" class="toggle-input" type="checkbox" />
+            </label>
+
+            <label class="toggle-row" for="toggle-annotate-btn">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="popupToggleAnnotate">Element picker &amp; annotation</span>
+                <span class="toggle-hint" data-i18n="popupToggleAnnotateHint">Enable the picker here and in comments. Turn off to exit the picker and hide it.</span>
+              </span>
+              <input id="toggle-annotate-btn" class="toggle-input" type="checkbox" />
+            </label>
+
+            <label class="toggle-row" for="toggle-inpage-hotkeys">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="popupShortcutsTitle">Keyboard shortcuts</span>
+                <span class="toggle-hint" data-i18n="popupInPageHotkeysHint"></span>
+              </span>
+              <input id="toggle-inpage-hotkeys" class="toggle-input" type="checkbox" />
+            </label>
+
+            <div class="shortcuts-card">
+              <div class="shortcut-line" hidden>
+                <span class="shortcut-name" data-i18n="commandTogglePersona">Toggle the selection button</span>
+                <kbd id="shortcut-toggle-keys" class="shortcut-keys"></kbd>
+              </div>
+              <div class="shortcut-line" hidden>
+                <span class="shortcut-name" data-i18n="commandAnnotatePage">Pick or annotate an element</span>
+                <kbd id="shortcut-annotate-keys" class="shortcut-keys"></kbd>
+              </div>
+              <p class="shortcuts-hint" hidden data-i18n="popupShortcutHint"></p>
+              <button id="shortcuts-settings-btn" class="shortcuts-edit-btn" type="button" data-i18n="popupShortcutsEdit">
+                Change shortcuts
+              </button>
+            </div>
+
+            <div class="url-rules">
+              <label class="field-label" for="url-rules-mode" data-i18n="popupUrlRulesModeLabel">Where page tools work</label>
+              <select id="url-rules-mode" class="text-input url-rules-select">
+                <option value="blacklist" data-i18n="popupUrlRulesModeBlacklist">Everywhere except blocked sites</option>
+                <option value="whitelist" data-i18n="popupUrlRulesModeWhitelist">Only on allowed sites</option>
+              </select>
+              <label class="field-label url-rules-text-label" for="url-rules-list" data-i18n="popupUrlRulesListLabel">
+                One domain or wildcard rule per line
+              </label>
+              <textarea
+                id="url-rules-list"
+                class="text-input url-rules-textarea"
+                rows="4"
+                spellcheck="false"
+                dir="ltr"
+                placeholder="*.example.com/*&#10;news.site.org/article/*"
+              ></textarea>
+              <p class="hint url-rules-hint" data-i18n="popupUrlRulesHint">
+                Examples: example.com, *.example.com/*, https://news.site.org/article/*. Your connected Persona address is always blocked because Persona Web already shows selection comments there.
+              </p>
+              <button id="url-rule-current-site" class="btn btn-secondary btn-full" type="button" data-i18n="urlRulesDisableCurrentSite">
+                Turn off on current site
+              </button>
+              <div class="url-rules-chips-head">
+                <span class="field-label" data-i18n="urlRulesCurrentRules">Saved site rules</span>
+              </div>
+              <ul id="url-rules-chips" class="url-rules-chips"></ul>
+              <p id="url-rules-empty" class="hint url-rules-empty" data-i18n="urlRulesEmpty">No site rules yet.</p>
+              <p id="url-rules-saved" class="url-rules-saved" role="status" hidden data-i18n="popupUrlRulesSaved">Saved</p>
+            </div>
+          </div>
+        </details>
       </section>
     </main>
     <script type="module" src="popup.js"></script>

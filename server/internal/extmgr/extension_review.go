@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -28,6 +29,15 @@ func (slot Installation) SamePackage(other Installation) bool {
 	previous, next := slot.provider.Record, other.provider.Record
 	return previous.ID == next.ID && previous.InstalledAt.Equal(next.InstalledAt) && previous.Source == next.Source &&
 		previous.Version == next.Version && previous.PackageDigest == next.PackageDigest && previous.MarketKey == next.MarketKey
+}
+
+// ReviewSettingKey keeps the original keys through a verified handoff. An
+// independent install must never reuse another installation's file grants.
+func (slot Installation) ReviewSettingKey(key string) string {
+	if slot.FreshOfficial() {
+		return key + ".installed." + strconv.FormatInt(slot.provider.Record.InstalledAt.UnixMicro(), 10)
+	}
+	return key
 }
 
 func (slot Installation) ReviewTool(ctx context.Context, name string) (proto.Tool, bool) {

@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="chat_permission_sender_label">送信者</string>
+    <string name="chat_permission_sender_label">送信元</string>
     <string name="chat_permission_sender_unavailable">利用不可</string>
     <string name="chat_permission_sender_unavailable_choose">この送信者は現在利用できません。下から別の送信者を選んでください。</string>
     <string name="chat_permission_sender_unavailable_reason">%1$s — 下から別の送信者を選んでください。</string>
     <string name="chat_permission_sender_none_available">現在利用できる送信者がありません。</string>
     <string name="chat_permission_sender_pick_prompt">許可する前に送信者を選択してください。</string>
     <string name="chat_permission_sender_personal_hint">あなたの代わりにメッセージや返信を送信します。</string>
-    <string name="chat_permission_sender_scope_owner_dm">あなたとしてDM</string>
+    <string name="chat_permission_sender_scope_owner_dm">本人の1対1DM</string>
     <string name="chat_permission_sender_scope_bot_dm">Bot DM</string>
     <string name="chat_permission_sender_scope_group">グループチャット</string>
 
@@ -17,9 +17,9 @@
     <string name="chat_permission_edit_text_changed">許可すると編集後の本文が送信されます。</string>
     <string name="chat_permission_edit_text_empty">メッセージ本文は空にできません。</string>
 
-    <string name="chat_answered_allowed_edited">許可済み（編集済み）</string>
+    <string name="chat_answered_allowed_edited">許可（編集済み）</string>
     <string name="chat_answered_allowed_with_sender">%1$s · %2$s</string>
-    <string name="chat_answered_denied_reason">拒否済み：%1$s</string>
+    <string name="chat_answered_denied_reason">拒否：%1$s</string>
     <string name="chat_receipt_allowed_edited">許可しました（編集済み）：%1$s</string>
     <string name="chat_receipt_allowed_sender">%1$s · %2$s</string>
 
@@ -48,6 +48,6 @@
     <string name="chat_items_error_timeout">メッセージ履歴の読み込みがタイムアウトしました。チャット履歴は失われていません。</string>
     <string name="chat_items_error_failed">メッセージ履歴を読み込めませんでした。チャット履歴は失われていません。</string>
     <string name="chat_items_error_unavailable">メッセージ履歴は現在利用できません。</string>
-    <string name="chat_items_error_retrying_auto">自動で再試行しています…</string>
+    <string name="chat_items_error_retrying_auto">自動で再試行します…</string>
     <string name="chat_items_error_retry">再試行</string>
 </resources>

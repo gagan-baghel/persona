@@ -5,6 +5,7 @@ func init() {
 		"GET /api/v1/tasks":                            ScopeTodosRead,
 		"GET /api/v1/tasks/{id}":                       ScopeTodosRead,
 		"GET /api/v1/tasks/{id}/timeline":              ScopeTodosRead,
+		"GET /api/v1/tasks/{id}/rounds":                ScopeTodosRead,
 		"GET /api/v1/tasks/{id}/decisions":             ScopeTodosRead,
 		"POST /api/v1/tasks":                           ScopeTodosWrite,
 		"PATCH /api/v1/tasks/{id}":                     ScopeTodosWrite,

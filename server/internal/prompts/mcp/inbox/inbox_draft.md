@@ -1,4 +1,4 @@
-Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft in the user's inbox without blanks; put findings/omissions in `note` and optional row status moves in `changes`. Call once.{{template "shared/mcp_language" .}}
+Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft (no blanks); put findings/omissions in `note` and optional row status moves in `changes`. Call once. {{template "shared/visible_write_entities" .}} {{template "shared/visible_write_im" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {

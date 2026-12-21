@@ -25,7 +25,8 @@ type OwnerWordsProgressPort interface {
 	// (Start). A second Run at the same time answers ErrOwnerWordsProgressRunning at once.
 	Run(ctx context.Context, awayAfter func(stored json.RawMessage) time.Duration) error
 	// Start starts a run now, which shows its card even when nothing is new; while one runs it answers that one.
-	Start(ctx context.Context) (OwnerWordsProgressStart, error)
+	// A tool must pass its caller. Only the owner-checked HTTP route passes nil.
+	Start(ctx context.Context, caller *ToolCall) (OwnerWordsProgressStart, error)
 	// Presence tells the progress the owner's presence at at: an app came online, they spoke, or the last of their apps
 	// went offline.
 	Presence(at time.Time, kind OwnerPresence)
@@ -182,7 +183,7 @@ func (NoOwnerWordsProgress) Run(context.Context, func(json.RawMessage) time.Dura
 	return ErrOwnerWordsProgressUnavailable
 }
 
-func (NoOwnerWordsProgress) Start(context.Context) (OwnerWordsProgressStart, error) {
+func (NoOwnerWordsProgress) Start(context.Context, *ToolCall) (OwnerWordsProgressStart, error) {
 	return OwnerWordsProgressStart{}, ErrOwnerWordsProgressUnavailable
 }
 

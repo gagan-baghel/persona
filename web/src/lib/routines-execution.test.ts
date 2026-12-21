@@ -28,8 +28,21 @@ it("saves task execution edits and clears overrides explicitly", () => {
 it("shows resolved inherited and overridden execution without losing model or backend", () => {
   const names = [{ name: "assistant", display_name: "Assistant", agent: "claude" }, { name: "agents", agent: "codex" }];
   const inherited = { ...blankTask(), execution: { machine_id: "box", launcher: "assistant", model: "opus", effort: "high" } };
-  expect(runsWith(inherited, names)?.text).toBe("Assistant · claude · opus · high");
+  expect(runsWith(inherited, names)?.text).toBe(`${t("assistant-taskeditor.follow_assistant")} · Assistant · claude · opus · high`);
   expect(runsWith({ ...inherited, launcher: "agents", execution: { machine_id: "box", launcher: "agents", model: "test-model", effort: "high" } }, names)?.text).toBe("agents · codex · test-model · high");
+});
+
+it("only shows an original chat's confirmed execution, even on an older hub or a one-off", () => {
+  const task = { ...blankTask(), session_id: "origin", launcher: "legacy", effort: "low", repeat: "interval" as const };
+  const execution = { machine_id: "box", launcher: "selected", agent: "codex", model: "chosen", effort: "high" };
+  const source = t("assistant-taskeditor.follow_source");
+  expect(runsWith({ ...task, execution })?.text).toBe(source);
+  expect(runsWith(task)?.text).toBe(source);
+  expect(runsWith({ ...task, execution: { ...execution, source_title: "Travel plans" } })?.text)
+    .toBe(`${source} · Travel plans · selected · codex · chosen · high`);
+  expect(runsWith({ ...task, fresh_each_run: true, repeat: "once", execution: { ...execution, source_title: "" } })?.text)
+    .toBe(`${source} · selected · codex · chosen · high`);
+  expect(runsWith({ ...task, fresh_each_run: true, execution })?.text).toBe("selected · codex · chosen · high");
 });
 
 it("keeps historical unconfigured tasks sparse and preserves their legacy display", () => {

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -5,7 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 // traexHistory lists the full uncapped TRAE thread catalog through sessions.history: a thread older than the live
@@ -34,7 +36,7 @@ func TestTraexHistoryUncappedAndReported(t *testing.T) {
 
 	since := now.Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
 	ans := historyCall(t, n, map[string]any{"since": since, "limit": 200})
-	rows := map[string]sessionhistory.Row{}
+	rows := map[string]historywire.Row{}
 	for _, r := range ans.Rows {
 		rows[r.Session.SessionID] = r
 	}
@@ -54,7 +56,7 @@ func TestTraexHistoryUncappedAndReported(t *testing.T) {
 	if _, ok := rows[subID]; ok {
 		t.Fatal("a TRAE subagent thread was listed as an independent conversation")
 	}
-	var state *sessionhistory.SourceState
+	var state *historywire.SourceState
 	for i := range ans.Sources {
 		if ans.Sources[i].Source == historySourceTraex {
 			state = &ans.Sources[i]
@@ -65,7 +67,7 @@ func TestTraexHistoryUncappedAndReported(t *testing.T) {
 	}
 
 	// A window after the old thread's time excludes it.
-	q, err := sessionhistory.Parse(now.Add(-24*time.Hour).Format(time.RFC3339Nano), "", "", 200, now)
+	q, err := historywire.Parse(now.Add(-24*time.Hour).Format(time.RFC3339Nano), "", "", 200, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +86,7 @@ func TestAssistantSessionsNamesClaudeProcAgent(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	id := "01a10000-0000-7000-8000-000000000091"
 	n.mu.Lock()
-	n.procs[id] = &assistantProc{id: id, agent: "claude", launcher: "claude", cwd: "/synthetic/assistant"}
+	n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", launcher: "claude", cwd: "/synthetic/assistant"})
 	n.mu.Unlock()
 
 	rows := n.assistantSessions()

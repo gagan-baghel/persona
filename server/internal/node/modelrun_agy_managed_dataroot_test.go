@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -10,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/agentexec/agy/agygeminidir"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -72,7 +76,7 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		if cm["tag"] != "acct2" {
 			t.Fatalf("customModelsConfig = %#v, want tag=acct2", cm)
 		}
-		gotTok, err := os.ReadFile(filepath.Join(st.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
+		gotTok, err := os.ReadFile(filepath.Join(st.GeminiDir, "antigravity-cli", "antigravity-oauth-token"))
 		if err != nil {
 			t.Fatalf("read isolated oauth token: %v", err)
 		}
@@ -114,7 +118,7 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		if startups[1].PID == startups[0].PID {
 			t.Fatalf("expected new PID after acct2 token rotation, still %d", startups[1].PID)
 		}
-		gotTok2, err := os.ReadFile(filepath.Join(startups[1].Home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
+		gotTok2, err := os.ReadFile(filepath.Join(startups[1].GeminiDir, "antigravity-cli", "antigravity-oauth-token"))
 		if err != nil {
 			t.Fatalf("read rotated isolated oauth token: %v", err)
 		}
@@ -183,18 +187,20 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		if cm["tag"] != "home-acct" {
 			t.Fatalf("customModelsConfig = %#v, want tag=home-acct", cm)
 		}
-		gotTok, err := os.ReadFile(filepath.Join(st.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
+		gotTok, err := os.ReadFile(filepath.Join(st.GeminiDir, "antigravity-cli", "antigravity-oauth-token"))
 		if err != nil {
 			t.Fatalf("read isolated oauth token: %v", err)
 		}
 		if string(gotTok) != acct2Tok {
 			t.Fatalf("isolated oauth token = %q, want %q", string(gotTok), acct2Tok)
 		}
-		if runtime.GOOS == "darwin" {
-			// acct2Home has no Library/Keychains; the default user's Keychains must not leak into acct2's isolated HOME.
-			if _, err := os.Lstat(filepath.Join(st.Home, "Library", "Keychains")); !os.IsNotExist(err) {
-				t.Fatalf("expected no leaked default Library/Keychains in acct2 isoHome, err=%v", err)
-			}
+		// agy gets its folder by flag, so the launcher's HOME reaches it unchanged (its keychain sign-in included) and
+		// the default user's HOME does not.
+		if st.Home != acct2Home || st.GeminiDir == filepath.Join(acct2Home, ".gemini") {
+			t.Fatalf("worker HOME = %q, folder = %q; want HOME %q and a folder of its own", st.Home, st.GeminiDir, acct2Home)
+		}
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(st.GeminiDir), "Library")); !os.IsNotExist(err) {
+			t.Fatalf("no Library/Keychains link without a replaced HOME, err=%v", err)
 		}
 
 		// Verify file-token storage env is enabled because acct2Data has antigravity-oauth-token even though default has none.
@@ -202,15 +208,16 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("agyWarmKeyFor failed: ok=%v err=%v", ok, err)
 		}
-		if key.realDataRoot != acct2Data {
-			t.Fatalf("key.realDataRoot = %q, want %q", key.realDataRoot, acct2Data)
+		if key.RealDataRoot() != acct2Data {
+			t.Fatalf("key.realDataRoot = %q, want %q", key.RealDataRoot(), acct2Data)
 		}
-		cmd, err := fx.node.buildAgyWarmCmd(req, false, launch, t.TempDir(), st.Home)
+		iso, _ := agygeminidir.Prepare(t.TempDir(), acct2Data, "", agy.SignInFiles, true)
+		cmd, err := fx.node.buildAgyWarmCmd(req, false, launch, t.TempDir(), iso)
 		if err != nil {
 			t.Fatalf("buildAgyWarmCmd failed: %v", err)
 		}
-		if !slices.Contains(cmd.Env, agyFileSignInEnv+"=1") {
-			t.Fatalf("expected %s=1 in warm worker env when managed data root has token file", agyFileSignInEnv)
+		if !slices.Contains(cmd.Env, agy.FileSignInEnv+"=1") {
+			t.Fatalf("expected %s=1 in warm worker env when managed data root has token file", agy.FileSignInEnv)
 		}
 		for _, kv := range cmd.Env {
 			if strings.HasPrefix(kv, "ANTIGRAVITY_CLI_CONFIG_DIR=") {
@@ -272,18 +279,16 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 			t.Fatalf("cold customModelsConfig = %#v, want tag=alt", cm)
 		}
 
-		isoHome, err := n.prepareAgyIsolatedHomeFrom(workDir, gotData, gotHome, false)
-		if err != nil {
-			t.Fatalf("prepareAgyIsolatedHomeFrom: %v", err)
-		}
-		tok, err := os.ReadFile(filepath.Join(isoHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
-		if err != nil || string(tok) != "alt-tok" {
-			t.Fatalf("cold isolated token = %q, err=%v, want alt-tok", string(tok), err)
-		}
-		if runtime.GOOS == "darwin" {
-			target, err := os.Readlink(filepath.Join(isoHome, "Library", "Keychains"))
-			if err != nil || target != altKeychains {
-				t.Fatalf("isoHome Keychains symlink = %q (err=%v), want %q", target, err, altKeychains)
+		for _, byFlag := range []bool{true, false} {
+			iso, err := agygeminidir.Prepare(t.TempDir(), gotData, gotHome, agy.SignInFiles, byFlag)
+			tok, readErr := os.ReadFile(filepath.Join(iso.DataDir(), "antigravity-oauth-token"))
+			if err != nil || readErr != nil || string(tok) != "alt-tok" {
+				t.Fatalf("flag=%v: cold isolated token = %q, %v %v, want alt-tok", byFlag, tok, err, readErr)
+			}
+			// By flag HOME stays, so agy finds the keychain where it is; a replaced HOME links it (macOS).
+			target, err := os.Readlink(filepath.Join(filepath.Dir(iso.GeminiDir()), "Library", "Keychains"))
+			if want := runtime.GOOS == "darwin" && !byFlag; (err == nil) != want || want && target != altKeychains {
+				t.Fatalf("flag=%v: Keychains link = %q (err=%v), want one: %v", byFlag, target, err, want)
 			}
 		}
 	})

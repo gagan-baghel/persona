@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -5,112 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"sync/atomic"
 	"testing"
-	"time"
-
-	"github.com/nwverse/persona/sdk/go/wire"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-func legacyRuntimeItemsPipeline(n *Node, sessionID string, raw json.RawMessage, p runtimeCallParams) json.RawMessage {
-	out := n.echoedRaw(sessionID, raw, "items")
-	allowBind := p.BeforeSeq == 0 && p.ThroughSeq == 0
-	out = n.toolViews.attachRaw(sessionID, out, "items", allowBind)
-	out = n.ttft.annotateRaw(sessionID, out, "items", allowBind)
-	out = markTextLangRaw(out, "items") // the reply's language, as each batch to the hub carries it (text_lang.go)
-	if !p.FoldWork || p.AfterSeq != nil || p.ThroughSeq > 0 {
-		return out
-	}
-	var page map[string]json.RawMessage
-	if json.Unmarshal(out, &page) != nil {
-		return out
-	}
-	var items []proto.Item
-	if json.Unmarshal(page["items"], &items) != nil {
-		return out
-	}
-	if p.BeforeSeq == 0 {
-		items = transcript.FoldWorkLatest(items)
-	} else {
-		items = transcript.FoldWork(items)
-	}
-	folded, _ := json.Marshal(nonNil(items))
-	page["items"] = folded
-	encoded, err := json.Marshal(page)
-	if err != nil {
-		return out
-	}
-	return encoded
-}
-
-func newEquivalenceNode(sessionID string, t0 time.Time) *Node {
-	n := &Node{}
-	n.echoes.expect(echoRecord{
-		SessionID:   sessionID,
-		ClientMsgID: "cmsg-1",
-		Text:        "hello runtime",
-		SentAt:      t0,
-		AfterSeq:    0,
-		Source:      nil,
-	})
-	n.toolViews.record(sessionID, "maps_route", []wire.View{testMapView("v-1", "Route")})
-	n.ttft.arm(sessionID, t0, "p-1")
-	n.ttft.firstToken(sessionID, t0.Add(220*time.Millisecond), "p-1")
-	return n
-}
-
-func decodePayloadForCompare(t *testing.T, raw json.RawMessage) (map[string]json.RawMessage, []proto.Item) {
-	t.Helper()
-	var page map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &page); err != nil {
-		t.Fatalf("unmarshal page %s: %v", string(raw), err)
-	}
-	var items []proto.Item
-	if err := json.Unmarshal(page["items"], &items); err != nil {
-		t.Fatalf("unmarshal items %s: %v", string(page["items"]), err)
-	}
-	return page, items
-}
-
-func newPipeRuntimeConn(t *testing.T, handler func(ctx context.Context, method string, params json.RawMessage) (any, error)) *runtimeConn {
-	t.Helper()
-	c2sR, c2sW := io.Pipe()
-	s2cR, s2cW := io.Pipe()
-
-	clientPeer := rpc.New("node-test", c2sW)
-	serverPeer := rpc.New("rt-test", s2cW)
-	serverPeer.OnRequest = handler
-
-	ctx, cancel := context.WithCancel(context.Background())
-	clientDone := make(chan struct{})
-	serverDone := make(chan struct{})
-	go func() {
-		defer close(clientDone)
-		_ = clientPeer.Serve(ctx, s2cR)
-	}()
-	go func() {
-		defer close(serverDone)
-		_ = serverPeer.Serve(ctx, c2sR)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		_ = c2sW.Close()
-		_ = s2cW.Close()
-		_ = c2sR.Close()
-		_ = s2cR.Close()
-		<-clientDone
-		<-serverDone
-	})
-
-	return &runtimeConn{
-		peer:  clientPeer,
-		hello: runtimeHello{Runtime: "fake-rt", Name: "FakeRT"},
-	}
-}
 
 func TestRuntimeSessionItemsSingleflightCoalescesAndIsolatesCancel(t *testing.T) {
 	t.Run("coalesce_and_single_caller_cancel_does_not_abort_peers", func(t *testing.T) {
@@ -171,17 +70,7 @@ func TestRuntimeSessionItemsSingleflightCoalescesAndIsolatesCancel(t *testing.T)
 		if !ok {
 			t.Fatal("expected valid singleflight key")
 		}
-		for {
-			n.runtimeItemsFlights.mu.Lock()
-			f := n.runtimeItemsFlights.flights[key]
-			waiters := 0
-			if f != nil {
-				waiters = f.waiters
-			}
-			n.runtimeItemsFlights.mu.Unlock()
-			if waiters == 3 {
-				break
-			}
+		for n.runtimeItemsFlights.fg.Waiters(key) != 3 {
 		}
 
 		// Cancel caller A: only A should fail; the underlying RPC must stay alive for B and C.
@@ -263,17 +152,7 @@ func TestRuntimeSessionItemsSingleflightCoalescesAndIsolatesCancel(t *testing.T)
 			_, err := n.runtimeItemsFlights.do(ctx2, key, run)
 			err2 <- err
 		}()
-		for {
-			n.runtimeItemsFlights.mu.Lock()
-			f := n.runtimeItemsFlights.flights[key]
-			waiters := 0
-			if f != nil {
-				waiters = f.waiters
-			}
-			n.runtimeItemsFlights.mu.Unlock()
-			if waiters == 2 {
-				break
-			}
+		for n.runtimeItemsFlights.fg.Waiters(key) != 2 {
 		}
 
 		// Canceling first waiter keeps flight running.

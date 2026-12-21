@@ -254,6 +254,7 @@ internal object KotlinAnswerBuilder {
         } else null
         if (action == AnswerAction.Deny && draft.message.length > 4000) return blocked()
         if (context.entry == AnswerEntry.Notification && policyId == ApprovalAction.ChooseOption) {
+            if (interaction.hasOptionPreview) return blocked()
             val validOption = when (action) {
                 AnswerAction.PickOption -> draft.optionIndex in 0 until minOf(
                     policy.maxOptions!!, interaction.questions.orEmpty().single().options.size)

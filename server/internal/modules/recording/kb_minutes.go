@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/modules/recording/writers"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"strconv"
 	"time"
@@ -15,7 +12,9 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // Meeting minutes of the phone's recordings (modules/recording/writers/minutes.go, docs/assistant/meeting-minutes.md): asking for them, the
@@ -28,10 +27,7 @@ const codeMinutesStale = "minutes_stale"
 // can't be made again (kb/recording_trim.go).
 const codeTranscriptExpired = "transcript_expired"
 
-// minutesWritten pushes the minutes the knowledge-base loop wrote for a recording's current revision: one push per
-// recording and version (a stable id, so a restart does not repeat it), carrying the recording (an app that knows it
-// opens the meeting's thread; one that does not, the main conversation, as reminders do), and the same text with the
-// recording's web page to the Lark bot and the channels with pushes on.
+// minutesWritten pushes the current minutes and gates independent copies on a definite release.
 func (s *Recordings) minutesWritten(ctx context.Context, r recordingwire.Recording, m recordingwire.Minutes) {
 	l := s.lang(ctx)
 	title := i18n.T(l, "assistant-minutes.ready_title")
@@ -39,10 +35,14 @@ func (s *Recordings) minutesWritten(ctx context.Context, r recordingwire.Recordi
 	set := s.settings(ctx)
 	n := Notification{ID: "ntf_minutes_" + string(r.ID) + "_" + strconv.Itoa(m.Version), Kind: NotifyPush, Title: title, Body: body,
 		DeviceID: set.MachineID, SessionID: set.Main, RecordingID: string(r.ID)}
-	if err := s.h.Notify(ctx, n); err != nil {
+	res, err := s.h.Notify(ctx, n)
+	if err != nil {
 		s.logf("assistant: minutes push: %v", err)
-	} else {
-		s.noteCard(ctx, cardMinutesReady, n)
+	} else if res.Held || res.ReleasedForCopy() {
+		s.noteCard(ctx, cardMinutesReady, n, res)
+	}
+	if err != nil || !res.ReleasedForCopy() {
+		return
 	}
 	if link := recordingLink(s.webBase(ctx), string(r.ID)); link != "" {
 		body += "\n" + link
@@ -60,8 +60,7 @@ func (s *Recordings) minutesWritten(ctx context.Context, r recordingwire.Recordi
 	s.channelsPushed("", "", title, body)
 }
 
-// minutesFailed notifies the owner once when a recording's minutes exhaust retries and transition into MinutesFailed,
-// including a plain-language reason and a link to regenerate them on the recording detail page.
+// minutesFailed reports exhausted retries with a stable ID and gates copies on a definite release.
 func (s *Recordings) minutesFailed(ctx context.Context, r recordingwire.Recording) {
 	l := s.lang(ctx)
 	title := i18n.T(l, "assistant-minutes.failed_title")
@@ -89,8 +88,12 @@ func (s *Recordings) minutesFailed(ctx context.Context, r recordingwire.Recordin
 		SessionID:   set.Main,
 		RecordingID: string(r.ID),
 	}
-	if err := s.h.Notify(ctx, n); err != nil {
+	res, err := s.h.Notify(ctx, n)
+	if err != nil {
 		s.logf("assistant: minutes failure push: %v", err)
+	}
+	if err != nil || !res.ReleasedForCopy() {
+		return
 	}
 	if link := recordingLink(s.webBase(ctx), string(r.ID)); link != "" {
 		body += "\n" + link
@@ -103,16 +106,23 @@ func recordingLink(web, id string) string {
 	return deeplink.Web(web, deeplink.Recording(id))
 }
 
-func (s *Recordings) minutesRoutes(engine func(http.ResponseWriter, *http.Request) *kb.Engine) {
+// minutesReader is the recording and KBDoc read access needed to confirm action items.
+type minutesReader interface {
+	Recording(id recordingwire.ID) (*recordingwire.Recording, bool)
+	KBDoc() recordingwire.KBDocStore
+	Zone() *time.Location
+}
+
+func (s *Recordings) minutesRoutes(access recordingAccess) {
 	// Make (or make again) a recording's minutes at the knowledge base's next round, which this wakes; a day
 	// recording's recap (kb_day.go), from what the hub holds now, which never makes it a meeting and never pushes.
 	s.handle("POST /api/v1/recordings/{id}/minutes", func(w http.ResponseWriter, r *http.Request) {
-		e := engine(w, r)
+		e := access(w, r)
 		if e == nil {
 			return
 		}
-		_, day := dayRecording(e, r.PathValue("id"))
-		switch err := writersOf(e).AskMinutes(r.PathValue("id")); {
+		_, day := dayRecording(e.read, r.PathValue("id"))
+		switch err := e.writers.AskMinutes(r.PathValue("id")); {
 		case errors.Is(err, kbwire.ErrNotFound):
 			apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-minutes.no_recording"))
 			return
@@ -143,7 +153,7 @@ func (s *Recordings) minutesRoutes(engine func(http.ResponseWriter, *http.Reques
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-minutes.todo_forbidden"))
 			return
 		}
-		e := engine(w, r)
+		e := access(w, r)
 		if e == nil {
 			return
 		}
@@ -159,7 +169,7 @@ func (s *Recordings) minutesRoutes(engine func(http.ResponseWriter, *http.Reques
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-minutes.no_actions"))
 			return
 		}
-		if rec, ok := dayRecording(e, r.PathValue("id")); ok { // a day recording's recap: its suggested to-dos
+		if rec, ok := dayRecording(e.read, r.PathValue("id")); ok { // a day recording's recap: its suggested to-dos
 			todos, rc, err := s.dayRecapTodos(r.Context(), e, rec, req.Version, req.Actions)
 			var unknown unknownActionError
 			switch {
@@ -207,34 +217,35 @@ func (u unknownActionError) Error() string { return "no action item " + string(u
 // minutesTodos makes a to-do of each action of version of recording id's minutes (one that has one already keeps it)
 // and records them in the minutes. A to-do's id comes from the recording, the version and the action, so a request
 // retried after its answer was lost makes none twice.
-func (s *Recordings) minutesTodos(ctx context.Context, e *kb.Engine, id string, version int, actions []string) ([]any, *recordingwire.Minutes, error) {
+func (s *Recordings) minutesTodos(ctx context.Context, e *recordingRequest, id string, version int, actions []string) ([]any, *recordingwire.Minutes, error) {
 	s.minutesMu.Lock()
 	defer s.minutesMu.Unlock()
-	rid, _ := recordingwire.RecordingID(id)
-	m, err := e.Store.ReadMinutes(rid)
+	rid, _ := recordingwire.ParseID(id)
+	m, err := writers.ReadMinutesDoc(e.read.KBDoc(), rid)
 	if err != nil {
 		return nil, nil, err
 	}
 	if m.Version != version {
 		return nil, nil, writers.ErrMinutesStale
 	}
-	rec, ok := e.Store.Recording(rid)
+	rec, ok := e.read.Recording(rid)
 	if !ok {
 		return nil, nil, kbwire.ErrNotFound
 	}
 	note := s.minutesTodoNotes(ctx, rec, m)
-	out, made, byTask, err := s.actionTodos(ctx, m.Actions, actions, todosOfMinutes, rid, version, note)
+	out, made, byTask, err := s.actionTodos(ctx, m.Actions, actions, todosOfMinutes, string(rid), version, note)
 	if err != nil {
 		if made != nil {
 			// Those made so far are recorded all the same: a retry after the user deleted one must not make it again.
-			if _, serr := writersOf(e).SetMinutesTodos(rid, version, made, byTask); serr != nil {
+			if _, serr := e.writers.SetMinutesTodos(string(rid), version, made, byTask); serr != nil {
 				s.logf("assistant: minutes to-dos of %s: %v", rid, serr)
 			}
 		}
 		return out, nil, err
 	}
 	// Minutes written again meanwhile get the to-dos by task, so confirming the same task there makes none twice.
-	m, err = writersOf(e).SetMinutesTodos(rid, version, made, byTask)
+	m, err = e.writers.SetMinutesTodos(string(rid), version, made, byTask)
+	m.UseRecordingDate(rec)
 	return out, m, err
 }
 
@@ -243,14 +254,23 @@ func (s *Recordings) minutesTodos(ctx context.Context, e *kb.Engine, id string, 
 func (s *Recordings) minutesTodoNotes(ctx context.Context, rec *recordingwire.Recording, m *recordingwire.Minutes) func(recordingwire.MinutesAction) string {
 	loc, l, link := s.location(ctx), s.lang(ctx), recordingLink(s.webBase(ctx), string(rec.ID))
 	return func(a recordingwire.MinutesAction) string {
-		clock := rec.StartedAt.Add(time.Duration(a.At * float64(time.Second))).In(loc).Format("15:04:05")
-		notes := i18n.T(l, "assistant-minutes.todo_notes", i18n.Args{"meeting": m.Title, "when": m.When, "clock": clock})
-		if a.By != "" {
-			notes += "\n" + i18n.T(l, "assistant-minutes.todo_by", i18n.Args{"by": a.By})
+		var notes string
+		if date := rec.DateOnly(); date != "" {
+			notes = m.Title + " · " + date
+		} else {
+			clock := rec.StartedAt.Add(time.Duration(a.At * float64(time.Second))).In(loc).Format("15:04:05")
+			notes = i18n.T(l, "assistant-minutes.todo_notes", i18n.Args{"meeting": m.Title, "when": m.When, "clock": clock})
 		}
-		if link != "" {
-			notes += "\n" + link
-		}
-		return notes
+		return actionNotes(l, notes, a.By, link)
 	}
+}
+
+func actionNotes(l i18n.Lang, notes, by, link string) string {
+	if by != "" {
+		notes += "\n" + i18n.T(l, "assistant-minutes.todo_by", i18n.Args{"by": by})
+	}
+	if link != "" {
+		notes += "\n" + link
+	}
+	return notes
 }

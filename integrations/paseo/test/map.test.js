@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { basename, dirname, join } from 'node:path'
 import {
-  AGENT_NOTICE, AUTO_ACCEPT_ROOTS, CANCELED_NOTE, ERROR_LEAD, ERROR_TEXT, FROM_SESSION, SCHEDULE_NOTICE, agentRoot, agentRow, archivedUnderOwnId, asksForTool,
-  autoAcceptOf, codexThreadOf, backgroundOf, defaultProvider, effortFor, exitNote, interactionOf, launchersOf, linkedWorktree, modeBeforePlan,
-  parentAgentId, paseoMode, permissionModesOf, promptKey, providerRoots, responseOf, rewindOf, rowStatus, projectSpaces, sameKindProvider, sessionIdOf,
-  slotNameOf, spaceIdOf, startedByPersona, strayRecord, timelineItems, toolCall, transcriptOf, workspaceRow, paseoCheckouts,
+  AGENT_NOTICE, AUTO_ACCEPT_ROOTS, CANCELED_NOTE, ERROR_LEAD, ERROR_TEXT, FROM_SESSION, SCHEDULE_NOTICE, agentRoot, agentRow, agyConversationOf,
+  archivedUnderOwnId, asksForTool, autoAcceptOf, codexThreadOf, backgroundOf, defaultProvider, effortFor, exitNote, interactionOf, isAgyRoot,
+  launchersOf, linkedWorktree, modeBeforePlan, parentAgentId, paseoMode, permissionModesOf, promptKey, providerRoots, responseOf, rewindOf,
+  rowStatus, projectSpaces, sameKindProvider, sessionIdOf, slotNameOf, spaceIdOf, startedByPersona, strayRecord, timelineItems, toolCall,
+  transcriptOf, workspaceRow, paseoCheckouts,
 } from '../lib/map.js'
 import { agentSnapshot, autoAcceptFeature, entry, workspaceDescriptor } from './fake-paseo.js'
 
@@ -204,6 +206,70 @@ test('an archived Codex conversation keeps a Persona-owned id, without changing 
   assert.equal(archivedUnderOwnId({ ...codex, labels: { ...codex.labels, 'paseo.parent-agent-id': 'boss' } }, roots), false)
   assert.equal(archivedUnderOwnId({ ...codex, persistence: null }, roots), false, 'no known Codex thread yet')
   assert.equal(archivedUnderOwnId({ ...codex, persistence: null, runtimeInfo: { sessionId: thread } }, roots), true, 'a known runtime thread also identifies the conversation')
+})
+
+test('an Antigravity agent names its local conversation UUID across Paseo persistence formats and retains Persona-owned archives (#31599)', () => {
+  const conv = '2586fbd7-0a15-45b4-88d9-c9900c30a2f1'
+  const convUpper = conv.toUpperCase()
+  const pluginSid = `plugin:${JSON.stringify({ version: 1, data: { sessionId: conv } })}`
+  const pluginUpper = `plugin:${JSON.stringify({ version: 1, data: { sessionId: convUpper } })}`
+  const roots = providerRoots({
+    ...CONFIG,
+    antigravity: { label: 'Antigravity' },
+    'my-agy': { extends: 'antigravity', label: 'My Antigravity' },
+    'agy-alias': { extends: 'agy' },
+    'other-plugin': { label: 'Other Plugin' },
+  })
+  assert.deepEqual([isAgyRoot('antigravity'), isAgyRoot('agy'), isAgyRoot('codex'), isAgyRoot('claude')], [true, true, false, false])
+
+  // Real Paseo Antigravity agent shape (plugin JSON in sessionId + raw UUID in pluginProviderPersistence.data).
+  const full = agentSnapshot({
+    id: 'cb3ba5a9-96ca-4df1-8037-b28031e2926e',
+    provider: 'antigravity',
+    title: 'Fix duplicate session',
+    status: 'closed',
+    runtimeInfo: { provider: 'antigravity', sessionId: pluginSid },
+    persistence: {
+      provider: 'antigravity',
+      sessionId: pluginSid,
+      metadata: { pluginProviderPersistence: { version: 1, data: { sessionId: conv } } },
+    },
+  })
+  assert.equal(agyConversationOf(full, roots), conv)
+  const closedRow = agentRow(full, { roots, labels: { antigravity: 'Antigravity' } })
+  assert.deepEqual(
+    [closedRow.session_id, closedRow.agent, closedRow.launcher, closedRow.status, closedRow.agy_conversation, closedRow.capabilities.a2a_wake_on_send],
+    ['paseo-cb3ba5a9-96ca-4df1-8037-b28031e2926e', 'paseo', 'antigravity', 'offline', conv, true],
+  )
+
+  // Every supported format: pluginProviderPersistence.data, plugin: JSON in persistence/runtimeInfo, bare UUID, uppercase, extends chain.
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'my-agy', persistence: { sessionId: pluginUpper } }), roots), conv)
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'agy-alias', runtimeInfo: { sessionId: pluginSid } }), roots), conv)
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'antigravity', persistence: { sessionId: convUpper } }), roots), conv, 'future bare UUID')
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'antigravity', persistence: { sessionId: 'plugin:{not-json', metadata: { conversationId: convUpper } } }), roots), conv)
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'antigravity', persistence: { sessionId: `plugin:${JSON.stringify({ data: { conversationId: convUpper } })}` } }), roots), conv)
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'antigravity', persistence: { sessionId: 'plugin:null' }, runtimeInfo: { sessionId: conv } }), roots), conv)
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'antigravity', persistence: { sessionId: 'plugin:{"data":{"sessionId":"not-a-uuid"}}' } }), roots), undefined)
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'antigravity' }), roots), undefined)
+
+  // Non-Antigravity plugin or built-in providers carrying the same envelope must never claim an Antigravity conversation.
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'other-plugin', persistence: { sessionId: pluginSid } }), roots), undefined)
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'my-codex', persistence: { sessionId: conv } }), roots), undefined)
+  assert.equal(agyConversationOf(agentSnapshot({ provider: 'my-claude', persistence: { sessionId: conv } }), roots), undefined)
+
+  // Archive retention mirrors Codex: Persona-started Antigravity agents retain their offline row; Paseo-originated ones do not.
+  const at = '2026-11-04T10:00:00.000Z'
+  const archivedOwned = { ...full, archivedAt: at, labels: { 'persona.session': 'paseo-ag1' } }
+  assert.equal(archivedUnderOwnId(archivedOwned, roots), true)
+  const archivedRow = agentRow(archivedOwned, { roots, archived: true })
+  assert.deepEqual([archivedRow.session_id, archivedRow.status, archivedRow.agy_conversation, archivedRow.capabilities.a2a_wake_on_send], ['paseo-ag1', 'offline', conv, undefined])
+  assert.equal(archivedUnderOwnId({ ...full, archivedAt: at, labels: {} }, roots), false, 'Paseo-originated agents keep their archive behavior')
+  assert.equal(archivedUnderOwnId({ ...archivedOwned, labels: { 'persona.session': '../invalid' } }, roots), false)
+  assert.equal(archivedUnderOwnId({ ...archivedOwned, labels: { 'persona.session': conv } }, roots), false)
+  assert.equal(archivedUnderOwnId({ ...archivedOwned, labels: { 'persona.session': `agy-${conv}` } }, roots), false)
+  assert.equal(archivedUnderOwnId({ ...archivedOwned, labels: { ...archivedOwned.labels, 'paseo.parent-agent-id': 'boss' } }, roots), false)
+  assert.equal(archivedUnderOwnId({ ...archivedOwned, persistence: null, runtimeInfo: null }, roots), false)
+  assert.equal(archivedUnderOwnId({ ...archivedOwned, persistence: null, runtimeInfo: { sessionId: pluginSid } }, roots), true)
 })
 
 test("a delegated agent is its creator's subtask: its parent, no waiting to be looked at; the unfinished ones are the creator's background work", () => {
@@ -629,7 +695,9 @@ test("Paseo's workspaces as the node's rows: kind, branch, the space its agents 
   assert.equal(workspaceRow({ ...main, archivingAt: '2026-11-12T00:00:00Z' }), undefined, 'being archived')
   assert.equal(workspaceRow({ ...main, id: '../x' }), undefined)
   // Paseo's utils/worktree.js: sha256 of the main checkout, its first 8 bytes in base 36, 8 characters.
-  assert.match(paseoCheckouts('/home/u/.paseo/worktrees', '/w/app'), /^\/home\/u\/\.paseo\/worktrees\/[0-9a-z]{8}$/)
+  const checkouts = paseoCheckouts('/home/u/.paseo/worktrees', '/w/app')
+  assert.equal(dirname(checkouts), join('/home/u/.paseo/worktrees'))
+  assert.match(basename(checkouts), /^[0-9a-z]{8}$/)
   assert.equal(paseoCheckouts('/b', '/w/app'), paseoCheckouts('/b', '/w/app'))
   assert.notEqual(paseoCheckouts('/b', '/w/app'), paseoCheckouts('/b', '/w/app2'))
   const row = agentRow(agentSnapshot({ id: 'a1', provider: 'grok', workspaceId: 'wks_00000000000000c2', title: 'x' }), { roots: {} })

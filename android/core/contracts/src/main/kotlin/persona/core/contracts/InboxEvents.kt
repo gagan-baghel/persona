@@ -42,7 +42,17 @@ data class InboxSuggestion(
     val handback: Boolean = false,
     @SerialName("machine_id") val machineId: String? = null,
     @WireTime val at: String? = null,
-)
+    @SerialName("published_by_extension") val publishedByExtension: String? = null,
+    @SerialName("published_by_extension_name") val publishedByExtensionName: String? = null,
+) {
+    /** A reply's localized extension name, falling back to its ID; assistant replies have no attribution. */
+    val replyPublisher: String?
+        get() {
+            if (kind != "reply") return null
+            return (publishedByExtensionName?.takeIf { it.isNotBlank() }
+                ?: publishedByExtension?.takeIf { it.isNotBlank() })?.trim()
+        }
+}
 
 /** Who or what a follow-up waits on, what happens next, and when to look again (`follow`). */
 @KeepGeneratedSerializer
@@ -172,6 +182,10 @@ data class InboxEventFields(
     val linkedPersonalTodos: List<InboxLinkedPersonalTodo> = emptyList(),
     /** Bindable external entities offered for continuous task follow-up (`external_entities`). */
     val externalEntities: List<InboxExternalEntity> = emptyList(),
+    /** Folder path the item is filed under (`folder`), null or empty when unfiled. */
+    val folder: String? = null,
+    /** Who last filed the item (`folder_by`: `"model"`, `"user"`, or unknown future value). */
+    val folderBy: String? = null,
 ) {
     /** The hub sent any of them: the item opens as an event (Summary, Recap, Suggestion, Handling chain) rather than straight into its source. */
     val present: Boolean get() = status != null || recap != null || handling != null || suggestion != null || chain.isNotEmpty()
@@ -213,6 +227,8 @@ fun inboxEventFields(item: JsonObject): InboxEventFields = InboxEventFields(
     externalEntities = (item["external_entities"] as? JsonArray).orEmpty()
         .mapNotNull { it.decoded<InboxExternalEntity>() }
         .filter { it.ref.provider.isNotBlank() },
+    folder = (item["folder"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+    folderBy = (item["folder_by"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() },
 )
 
 /** The sections an open item can be in (`status`). */

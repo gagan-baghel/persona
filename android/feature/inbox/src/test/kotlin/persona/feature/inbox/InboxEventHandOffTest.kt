@@ -5,9 +5,14 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onChild
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTextInput
 import androidx.navigation3.runtime.NavKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
@@ -66,15 +71,17 @@ class InboxEventHandOffTest {
         assertEquals(1, repository.handOffRequests.size)
     }
 
-    @Test fun targetMenuListsThreeAgentsThenMore() {
-        val repository = HandOffBarTestRepository(agentCount = 5)
+    @Test fun targetPickerKeepsTheDraftAndSearchesBeyondTheFirstTwelve() {
+        val repository = HandOffBarTestRepository(agentCount = 15)
         show(repository)
+        rule.onNodeWithTag("inbox-handoff-field").performTextReplacement("Keep me")
         rule.onNodeWithTag("inbox-handoff-target").performClick()
-        rule.onNodeWithText("Agent 1").assertExists()
-        rule.onNodeWithText("Agent 3").assertExists()
-        rule.onNodeWithText("Agent 4").assertDoesNotExist()
-        rule.onNodeWithText("More…").performClick()
-        rule.onNodeWithText("Agent 4").performClick()
+        rule.onNodeWithText("Agent").performClick()
+        rule.onNodeWithTag("handoff-more").performClick()
+        rule.onNodeWithTag("handoff-query").onChild().performTextInput("Agent 15")
+        rule.onNode(hasText("Agent 15") and hasAnyAncestor(hasTestTag("handoff-list"))).performClick()
+        rule.onNodeWithTag("inbox-handoff-field").assertTextEquals("Keep me")
+        assertTrue(repository.handOffRequests.isEmpty())
         rule.onNodeWithTag("inbox-handoff-target").performClick()
         rule.onNode(isToggleable()).assertIsOff()
     }
@@ -132,6 +139,7 @@ internal fun handOffBarRecord(id: String = "item", done: Boolean = false) = Inbo
 )
 
 internal class HandOffBarTestRepository(
+    override val handOffDirectory: HandOffDirectory? = null,
     val record: InboxRecord = handOffBarRecord(),
     agentCount: Int = 1,
 ) : InboxRepository {

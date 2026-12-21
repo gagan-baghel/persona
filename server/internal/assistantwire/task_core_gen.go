@@ -6,6 +6,8 @@ package assistantwire
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // TaskCoreWireUnknownEnum is called with a closed enum's name and the raw value each time one with x-unknown "count"
@@ -124,6 +126,45 @@ type CoreTaskIdle struct {
 	Since time.Time `json:"since,omitzero"`
 }
 
+// CoreTaskPriority: the task's priority level. The todos.priority column stores only the empty string (the normal
+// default), high or low (constraint todos_priority_known); the write parser also accepts the explicit alias normal
+// and folds it to the empty string. The projection maps the empty stored value to the zero value so the field is
+// omitted, and maps a literal historical normal to this member. Values outside the closed set are not forged into a
+// known priority; a decoder keeps the raw string and counts it as unknown.
+// A value this side does not know keeps its raw string and is not Valid.
+type CoreTaskPriority string
+
+const (
+	CoreTaskPriorityHigh   CoreTaskPriority = "high"
+	CoreTaskPriorityNormal CoreTaskPriority = "normal"
+	CoreTaskPriorityLow    CoreTaskPriority = "low"
+)
+
+// CoreTaskPriorities are the values of CoreTaskPriority, in order.
+var CoreTaskPriorities = []CoreTaskPriority{CoreTaskPriorityHigh, CoreTaskPriorityNormal, CoreTaskPriorityLow}
+
+// Valid reports whether v is one of CoreTaskPriorities.
+func (v CoreTaskPriority) Valid() bool {
+	switch v {
+	case CoreTaskPriorityHigh, CoreTaskPriorityNormal, CoreTaskPriorityLow:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *CoreTaskPriority) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = CoreTaskPriority(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("CoreTaskPriority", raw)
+	}
+	return nil
+}
+
 type TaskSummary struct {
 	ID        TaskID        `json:"id"`
 	Manager   TaskManagerID `json:"manager"`
@@ -135,6 +176,31 @@ type TaskSummary struct {
 	// Why the task is idle, on an idle task when the manager knows. Absent on other phases and from older managers: a
 	// client then shows the phase alone.
 	Idle *CoreTaskIdle `json:"idle,omitempty"`
+	// The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.
+	RolePipeline *RolePipelineSummary `json:"role_pipeline,omitempty"`
+	// When the task was created. Absent when the stored row does not carry a creation time.
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	// When the task was completed; absent while it is open or its completion time is not stored.
+	DoneAt time.Time `json:"done_at,omitzero"`
+	// When the task was cancelled; absent unless it was cancelled.
+	CancelledAt time.Time `json:"cancelled_at,omitzero"`
+	// The task's due time; absent when no due time is set.
+	DueAt time.Time `json:"due_at,omitzero"`
+	// The slug of the project the task belongs to; absent when it belongs to no project.
+	Project string `json:"project,omitempty"`
+	// The effective direction id after the same explicit, supervisor, origin and parent-chain resolution as the To-dos
+	// board; absent when the task resolves to no direction.
+	EffectiveDirectionID wireids.ConversationID `json:"effective_direction_id,omitempty"`
+	// The label of effective_direction_id from the owner's direction settings; absent when no label is known.
+	EffectiveDirectionName string `json:"effective_direction_name,omitempty"`
+	// Whether the task currently has an open ask awaiting the owner.
+	AskPending bool `json:"ask_pending,omitempty"`
+	// Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and the
+	// committed TaskWritten.Quiet; absent when the task is not quiet.
+	Quiet bool `json:"quiet,omitempty"`
+	// The task's priority level; absent when no priority is stored (the normal default is the empty stored value). The
+	// projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string through.
+	Priority CoreTaskPriority `json:"priority,omitempty"`
 }
 
 // TaskListCounts: server-computed counts over the matching, visible tasks before pagination. Needs you is part of
@@ -152,10 +218,217 @@ type TaskList struct {
 	NextCursor TaskPageCursor `json:"next_cursor,omitempty"`
 }
 
+// TaskWritten: the committed scalar row returned by a Core Task write (POST/PATCH/seen/Inbox commit/external-run),
+// the `task` member of TaskWriteReply. It is the narrow Core receipt: the rich legacy `/todos` write delta carries
+// additional personal fields and count deltas. The lifecycle clocks use omitzero, so an absent clock is the
+// zero/cleared state; the v2 scalars (cancelled_at, due_at, project, priority) are additive and omitted by older
+// managers.
+type TaskWritten struct {
+	ID      TaskID        `json:"id"`
+	Manager TaskManagerID `json:"manager"`
+	Title   TaskTitle     `json:"title"`
+	// The committed note body; always present, possibly empty.
+	Notes     string    `json:"notes"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// When the task was completed; omitted while open. This omitzero clock is authoritative: an absent value means
+	// cleared.
+	DoneAt time.Time `json:"done_at,omitzero"`
+	// When the task was last reopened; omitted when never reopened or the zero state.
+	ReopenedAt time.Time `json:"reopened_at,omitzero"`
+	// When the owner last looked; omitted while unseen.
+	SeenAt time.Time `json:"seen_at,omitzero"`
+	// When the task was cancelled, normalized with the same boundary rule as TaskSummary: a legacy cancellation whose
+	// own marker was never stored borrows the closed row's done_at. Omitted while open.
+	CancelledAt time.Time `json:"cancelled_at,omitzero"`
+	// The task's due moment; omitted when no due time is set. This is the moment scalar, not the personal due_date day
+	// field.
+	DueAt time.Time `json:"due_at,omitzero"`
+	// The slug of the project the task belongs to; omitted when it belongs to no project.
+	Project string `json:"project,omitempty"`
+	// The closed Core Task priority; omitted for the empty normal default. A newer value decodes to the explicit unknown
+	// case instead of a forged known priority.
+	Priority CoreTaskPriority `json:"priority,omitempty"`
+	// Whether the task is muted from supervision and digest nudges; always present.
+	Quiet bool `json:"quiet"`
+	// The bound external run, when one exists.
+	ExternalRun *TaskExternalRun `json:"external_run,omitempty"`
+}
+
+// RolePipelineState: A to-do pipeline's lifecycle state.
+// A value this side does not know keeps its raw string and is not Valid.
+type RolePipelineState string
+
+const (
+	RolePipelineStateReady         RolePipelineState = "ready"
+	RolePipelineStateRunning       RolePipelineState = "running"
+	RolePipelineStateRework        RolePipelineState = "rework"
+	RolePipelineStatePendingReview RolePipelineState = "pending_review"
+	RolePipelineStateCompleted     RolePipelineState = "completed"
+	RolePipelineStateNeedsUser     RolePipelineState = "needs_user"
+	RolePipelineStateCancelled     RolePipelineState = "cancelled"
+)
+
+// RolePipelineStates are the values of RolePipelineState, in order.
+var RolePipelineStates = []RolePipelineState{RolePipelineStateReady, RolePipelineStateRunning, RolePipelineStateRework, RolePipelineStatePendingReview, RolePipelineStateCompleted, RolePipelineStateNeedsUser, RolePipelineStateCancelled}
+
+// Valid reports whether v is one of RolePipelineStates.
+func (v RolePipelineState) Valid() bool {
+	switch v {
+	case RolePipelineStateReady, RolePipelineStateRunning, RolePipelineStateRework, RolePipelineStatePendingReview, RolePipelineStateCompleted, RolePipelineStateNeedsUser, RolePipelineStateCancelled:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *RolePipelineState) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = RolePipelineState(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("RolePipelineState", raw)
+	}
+	return nil
+}
+
+// RolePipelineStageKind: the capability kind of one pipeline stage or collaboration role.
+// A value this side does not know keeps its raw string and is not Valid.
+type RolePipelineStageKind string
+
+const (
+	RolePipelineStageKindInvestigate RolePipelineStageKind = "investigate"
+	RolePipelineStageKindDesign      RolePipelineStageKind = "design"
+	RolePipelineStageKindImplement   RolePipelineStageKind = "implement"
+	RolePipelineStageKindVerify      RolePipelineStageKind = "verify"
+	RolePipelineStageKindReview      RolePipelineStageKind = "review"
+	RolePipelineStageKindCustom      RolePipelineStageKind = "custom"
+)
+
+// RolePipelineStageKinds are the values of RolePipelineStageKind, in order.
+var RolePipelineStageKinds = []RolePipelineStageKind{RolePipelineStageKindInvestigate, RolePipelineStageKindDesign, RolePipelineStageKindImplement, RolePipelineStageKindVerify, RolePipelineStageKindReview, RolePipelineStageKindCustom}
+
+// Valid reports whether v is one of RolePipelineStageKinds.
+func (v RolePipelineStageKind) Valid() bool {
+	switch v {
+	case RolePipelineStageKindInvestigate, RolePipelineStageKindDesign, RolePipelineStageKindImplement, RolePipelineStageKindVerify, RolePipelineStageKindReview, RolePipelineStageKindCustom:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *RolePipelineStageKind) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = RolePipelineStageKind(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("RolePipelineStageKind", raw)
+	}
+	return nil
+}
+
+// CollaborationRoleSlug: the @slug that names a built-in or custom collaboration role.
+type CollaborationRoleSlug string
+
+// String returns the ID as it is on the wire.
+func (v CollaborationRoleSlug) String() string { return string(v) }
+
+// RolePipelineStageID: A stage's stable identifier within one pipeline.
+type RolePipelineStageID string
+
+// String returns the ID as it is on the wire.
+func (v RolePipelineStageID) String() string { return string(v) }
+
+type RolePipelineSummarySwap struct {
+	FromRole CollaborationRoleSlug `json:"from_role"`
+	ToRole   CollaborationRoleSlug `json:"to_role"`
+}
+
+// RolePipelineSeatState: one parallel verification seat's state: pending (not started), running (its read-only Agent
+// works), passed, changes (blocking findings), or failed (could not start or timed out).
+// A value this side does not know keeps its raw string and is not Valid.
+type RolePipelineSeatState string
+
+const (
+	RolePipelineSeatStatePending RolePipelineSeatState = "pending"
+	RolePipelineSeatStateRunning RolePipelineSeatState = "running"
+	RolePipelineSeatStatePassed  RolePipelineSeatState = "passed"
+	RolePipelineSeatStateChanges RolePipelineSeatState = "changes"
+	RolePipelineSeatStateFailed  RolePipelineSeatState = "failed"
+)
+
+// RolePipelineSeatStates are the values of RolePipelineSeatState, in order.
+var RolePipelineSeatStates = []RolePipelineSeatState{RolePipelineSeatStatePending, RolePipelineSeatStateRunning, RolePipelineSeatStatePassed, RolePipelineSeatStateChanges, RolePipelineSeatStateFailed}
+
+// Valid reports whether v is one of RolePipelineSeatStates.
+func (v RolePipelineSeatState) Valid() bool {
+	switch v {
+	case RolePipelineSeatStatePending, RolePipelineSeatStateRunning, RolePipelineSeatStatePassed, RolePipelineSeatStateChanges, RolePipelineSeatStateFailed:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *RolePipelineSeatState) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = RolePipelineSeatState(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("RolePipelineSeatState", raw)
+	}
+	return nil
+}
+
+// RolePipelineSummarySeat: one read-only seat of a parallel verification group, projected compactly on the task list.
+type RolePipelineSummarySeat struct {
+	Role  CollaborationRoleSlug `json:"role"`
+	State RolePipelineSeatState `json:"state"`
+}
+
+type RolePipelineSummaryStage struct {
+	ID       RolePipelineStageID   `json:"id"`
+	Kind     RolePipelineStageKind `json:"kind"`
+	Role     CollaborationRoleSlug `json:"role"`
+	Runtime  string                `json:"runtime,omitempty"`
+	Done     bool                  `json:"done,omitempty"`
+	Current  bool                  `json:"current,omitempty"`
+	SentBack bool                  `json:"sent_back,omitempty"`
+	// The parallel verification seats' roles and live states while the stage runs a verification group; absent on a
+	// single-role stage.
+	VerifySeats []RolePipelineSummarySeat `json:"verify_seats,omitempty"`
+}
+
+type RolePipelineSummary struct {
+	State           RolePipelineState          `json:"state"`
+	Current         int                        `json:"current"`
+	Total           int                        `json:"total"`
+	ReworkRounds    int                        `json:"rework_rounds"`
+	MaxReworkRounds int                        `json:"max_rework_rounds"`
+	Stages          []RolePipelineSummaryStage `json:"stages"`
+	LastHead        string                     `json:"last_head,omitempty"`
+	LastArtifact    string                     `json:"last_artifact,omitempty"`
+	LastFinding     string                     `json:"last_finding,omitempty"`
+	LastSwap        *RolePipelineSummarySwap   `json:"last_swap,omitempty"`
+	UpdatedAt       time.Time                  `json:"updated_at"`
+}
+
 // taskCoreDefs makes a value of each definition, for tests that read examples by definition name.
 var taskCoreDefs = map[string]func() any{
-	"CoreTaskIdle":   func() any { return new(CoreTaskIdle) },
-	"TaskSummary":    func() any { return new(TaskSummary) },
-	"TaskListCounts": func() any { return new(TaskListCounts) },
-	"TaskList":       func() any { return new(TaskList) },
+	"CoreTaskIdle":             func() any { return new(CoreTaskIdle) },
+	"TaskSummary":              func() any { return new(TaskSummary) },
+	"TaskListCounts":           func() any { return new(TaskListCounts) },
+	"TaskList":                 func() any { return new(TaskList) },
+	"TaskWritten":              func() any { return new(TaskWritten) },
+	"RolePipelineSummarySwap":  func() any { return new(RolePipelineSummarySwap) },
+	"RolePipelineSummarySeat":  func() any { return new(RolePipelineSummarySeat) },
+	"RolePipelineSummaryStage": func() any { return new(RolePipelineSummaryStage) },
+	"RolePipelineSummary":      func() any { return new(RolePipelineSummary) },
 }

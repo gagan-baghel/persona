@@ -12,8 +12,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 func init() {
@@ -105,7 +106,7 @@ func (n *Node) prepareScratchWorkspace(ctx context.Context, req nodeproto.Scratc
 		if !st.IsDir() {
 			return nodeproto.ScratchWorkspaceResult{}, refusal("scratch_path_conflict", "scratch workspace path already exists and is not a directory", nil)
 		}
-		fileID, err := workspaceFileID(target)
+		fileID, err := localws.FileID(target)
 		if err != nil {
 			return nodeproto.ScratchWorkspaceResult{}, refusal("scratch_path_unsafe", fmt.Sprintf("cannot verify scratch directory identity: %v", err), nil)
 		}
@@ -153,7 +154,7 @@ func (n *Node) prepareScratchWorkspace(ctx context.Context, req nodeproto.Scratc
 		if err := os.Mkdir(target, 0o700); err != nil {
 			return nodeproto.ScratchWorkspaceResult{}, fmt.Errorf("create managed scratch directory: %w", err)
 		}
-		fileID, err := workspaceFileID(target)
+		fileID, err := localws.FileID(target)
 		if err != nil {
 			return nodeproto.ScratchWorkspaceResult{}, refusal("scratch_path_unsafe", fmt.Sprintf("cannot verify created scratch directory identity: %v", err), nil)
 		}
@@ -228,7 +229,7 @@ func writeScratchReceipt(receiptPath, todoID, target, fileID string) error {
 	if st, err := os.Lstat(receiptPath); err == nil && (st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular()) {
 		return refusal("scratch_path_unsafe", "scratch ownership receipt is not a regular file", nil)
 	}
-	return workspaceWrite(receiptPath, scratchWorkspaceReceipt{
+	return localws.WriteReceipt(receiptPath, scratchWorkspaceReceipt{
 		SchemaVersion: 1,
 		TodoID:        todoID,
 		Path:          target,

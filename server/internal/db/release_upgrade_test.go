@@ -202,24 +202,40 @@ func TestUpgradeFromThePreviousRelease(t *testing.T) {
 	}
 	for _, list := range lists {
 		release := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(list), "release-"), "-migrations.txt")
-		t.Run(release, func(t *testing.T) { upgradeFromRelease(t, releaseMigrations(t, list)) })
+		files := releaseMigrations(t, list)
+		t.Run(release, func(t *testing.T) { upgradeFromRelease(t, files, false) })
+		t.Run(release+"/legacy-ledger", func(t *testing.T) { upgradeFromRelease(t, files, true) })
 	}
 }
 
-func upgradeFromRelease(t *testing.T, release fstest.MapFS) {
+func upgradeFromRelease(t *testing.T, release fstest.MapFS, legacy bool) {
 	ctx := context.Background()
 	url := freshDatabase(t)
 	old, err := Attach(ctx, url, AllSets)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer old.Close()
 	if err := old.migrateFrom(ctx, release); err != nil {
-		old.Close()
 		t.Fatalf("the release's migrations: %v", err)
+	}
+	if legacy {
+		// A pre-split record covers both tracks. After the split, a NULL part
+		// covers only the matching file, even when its number was reused.
+		if _, err := old.pool.Exec(ctx, `DELETE FROM schema_migrations WHERE name IN ('0428_manager_moved.sql','0071_sent_messages.sql');
+			INSERT INTO schema_migrations (version, name) VALUES (71, '0071_sent_messages.sql');
+			UPDATE schema_migrations SET part=NULL, version=428, name='0428_todo_source.sql',
+				applied_at='2000-01-01T00:00:00Z' WHERE name='0429_todo_source.sql'`); err != nil {
+			t.Fatal(err)
+		}
+		ledger, err := ReadMigrationLedger(ctx, old)
+		if err != nil || !ledger.HasMigration(ManagerMigrationTrack(), "0429_todo_source.sql") ||
+			ledger.HasMigration(HubMigrationTrack(), "0429_todo_source.sql") {
+			t.Fatalf("legacy ledger classification: %v", err)
+		}
 	}
 	for i, q := range releaseRows {
 		if _, err := old.pool.Exec(ctx, q, releaseAt); err != nil {
-			old.Close()
 			t.Fatalf("release row %d: %v\n%s", i, err, q)
 		}
 	}
@@ -247,8 +263,21 @@ func upgradeFromRelease(t *testing.T, release fstest.MapFS) {
 	manager.UseTodoState(testTodoState) // as the manager wires its to-do state machine (connectTestDB does the same)
 
 	var want []string
+	if legacy {
+		// Check the physical repair, not just the normalized read snapshot.
+		var repaired bool
+		if err := manager.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM schema_migrations
+			WHERE part IS NULL AND version=429 AND name='0429_todo_source.sql' AND applied_at='2000-01-01T00:00:00Z')
+			AND EXISTS (SELECT FROM schema_migrations WHERE part='manager' AND version=428 AND name='0428_manager_moved.sql')`).Scan(&repaired); err != nil || !repaired {
+			t.Fatalf("renumbered history was not preserved: %v", err)
+		}
+		want = append(want, "0071_sent_messages.sql -", "0429_todo_source.sql -")
+	}
 	for part, names := range setFiles(t) {
 		for _, name := range names {
+			if legacy && (name == "0071_sent_messages.sql" || name == "0429_todo_source.sql") {
+				continue
+			}
 			want = append(want, name+" "+part)
 		}
 	}

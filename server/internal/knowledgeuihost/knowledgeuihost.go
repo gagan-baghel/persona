@@ -1,14 +1,7 @@
-// Package knowledgeuihost is the seam between the core and the knowledge history import's module
-// (internal/modules/knowledge-history, docs/architecture/core-and-modules.md "Knowledge history import"): what the core asks of the module (Layer) and what the module
-// asks of the core (Host), each in terms both sides name (the standard library, the knowledge base, the contracts).
-// The composition root (internal/modules/all) provides the module in the init of its file, under the module's build
-// constraint; without it nothing is provided and the core runs with no such layer: no history import, its tools and
-// its chat lists. The owner's consent plan, the STOP record and the import checkpoint are the core's
-// (internal/kb/historyconsent and its adapter, #16266 K2): kb.import_checkpoint answers from the host-held plan
-// with or without the module. The marks of what the owner sent from Persona on a knowledge base day are the core's
-// too (internal/assistant/kbsent): the sent-as-user ledger and the day files they are read from both are.
-//
-// The module is provided while the program initializes, before main runs, and only read afterwards.
+// Package knowledgeuihost binds the assistant's existing tools and selection
+// routes to the trusted history driver. Only the composition root supplies
+// the driver. Consent, checkpoint reads and sent annotations remain available
+// in the host independently of this binding.
 package knowledgeuihost
 
 import (
@@ -18,13 +11,13 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bgjobwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-// ModuleID is the module's id (its module.json): the kernel's switch turns it off by this name, and by PagesModuleID
+// ModuleID is the installation ID: the kernel's switch turns it off by this name, and by PagesModuleID
 // (modapi.ImpliedOff).
 const ModuleID = "knowledge-history"
 
@@ -35,11 +28,12 @@ const PagesModuleID = "knowledge-ui"
 // Layer is what the core asks of the knowledge history module. The consent/checkpoint projection is core-owned
 // (internal/kb/historyconsent); the module is the driver.
 type Layer interface {
-	// Tool runs one of the history import's assistant tools (kb_history_plan, kb_history_status,
+	JobSnapshots(context.Context) []bgjobwire.JobSnapshot
+	// Call runs one of the history import's assistant tools (kb_history_plan, kb_history_status,
 	// kb_history_stop, kb_history_resume).
-	Tool(ctx context.Context, name string, args json.RawMessage) (string, error)
-	// RunOnce runs what the history import of the knowledge base in data can run now.
-	RunOnce(ctx context.Context, data string) error
+	Call(ctx context.Context, name string, args json.RawMessage) (string, error)
+	// RunScheduled runs what the history import of the knowledge base in data can run now.
+	RunScheduled(ctx context.Context, data string, prepare func(context.Context, json.RawMessage, *[]int) error) error
 	// Chats are source's chats for the selection page (GET /api/v1/kb/selection/candidates): its plan's while the
 	// import runs or is stopped (cached), else listed by the source now (the names refreshed through the host). A
 	// chat's Source is what it is filed under ("": the connector's id).
@@ -47,30 +41,25 @@ type Layer interface {
 	// ChatsProblem says why Chats failed: "no_history" (the source offers no history now), "stopped" (the import
 	// stopped; text is why, in l) or "failed" (text is the error's code).
 	ChatsProblem(err error, l i18n.Lang) (problem, text string)
-	// Need is what the import reads of chat c of the connector now, by the selection.
-	Need(sel *kb.Selection, ret kb.Retention, connector string, c connectorwire.HistoryChat) kb.ReadPlan
 }
 
-// Host is what the module asks of the core: the same methods as the module's own Host.
+// Host is the trusted driver's access to the assistant.
 type Host interface {
 	Logf(format string, args ...any)
 	Lang(ctx context.Context) i18n.Lang
 	Location(ctx context.Context) *time.Location
-	// Engine is the knowledge base open now; WritableEngine the same only when it can be written.
-	Engine(ctx context.Context) (*kb.Engine, error)
-	WritableEngine(ctx context.Context) (*kb.Engine, error)
-	// Settings are the knowledge base's settings; History its history import's while the knowledge base is on and
-	// writable (nil otherwise).
-	Settings(ctx context.Context) *assistantwire.KBSettings
+	// HistoryAssets exposes only the history import operations on the open archive.
+	HistoryAssets(ctx context.Context) (assistantwire.KBHistoryAssets, error)
+	HistorySettings(ctx context.Context) *assistantwire.KBHistory
 	History(ctx context.Context) *assistantwire.KBHistory
-	// Connected: the manager is connected to the hub; Current is the knowledge base open now (nil: none).
+	// Connected: the manager is connected to the hub.
 	Connected() bool
-	Current() *kb.Engine
 	// Wake has the core's import loop look again now.
 	Wake()
+	JobWake(source string)
 	// Notify pushes the import's notice to the owner.
 	Notify(ctx context.Context, title, body string)
-	UpdateSelection(ctx context.Context, f func(*kb.Selection) (bool, error)) (*kb.Selection, error)
+	EditHistory(ctx context.Context, source string, edit assistantwire.KBHistoryEdit) error
 	RefreshNames(ctx context.Context, connector string, chats []connectorwire.HistoryChat)
 	// The connectors' archives, through the hub (connectors.*).
 	Archives(ctx context.Context) ([]assistantwire.ArchiveSource, error)
@@ -82,14 +71,11 @@ type Host interface {
 
 var port = moduleswitch.NewPort[func(Host) Layer]("knowledgeuihost")
 
-// tools are the provider's assistant tool names, the mcp_tools list of the knowledge-history module's module.json
-// (server/internal/modules/knowledge-history/module.json), passed to Provide by the composition root. They are static
-// per build and switch: the core lists and routes them through Tools without building the layer, so tool discovery
-// before New finishes lists them exactly as the switch says and there is no discovery race.
+// tools are the established Assistant names, reserved before a manager starts.
 var tools []string
 
 // Provide provides the module under its id: new makes its layer for one manager's host (init only; twice panics), and
-// names are the module's mcp_tools, the assistant tools this seam answers (Tools).
+// names are the assistant tools this seam answers (Tools).
 func Provide(module string, new func(Host) Layer, names ...string) {
 	tools = slices.Clone(names)
 	port.Provide(module, new)
@@ -98,7 +84,7 @@ func Provide(module string, new func(Host) Layer, names ...string) {
 // InBuild says whether the module is in this build and s has it on.
 func InBuild(s moduleswitch.Set) bool { return port.On(s) }
 
-// Tools are the assistant tool names the layer answers (the module.json mcp_tools Provide stored), known without making
+// Tools are the assistant tool names the layer answers (the names Provide stored), known without making
 // one: nil when the module is not in this build (nothing provided) or s switches it off. The core appends their
 // definitions from prompts/mcp and routes calls to the layer through the knowledge component's HistoryTool.
 func Tools(s moduleswitch.Set) []string {

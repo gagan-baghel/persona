@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,6 +49,7 @@ type watchSourceInput struct {
 	WatchID         w.ExternalWatchID     `json:"watch_id,omitempty"`
 	Title           string                `json:"title,omitempty"`
 	Ref             *w.ExternalRef        `json:"external_ref,omitempty"`
+	Kinds           []string              `json:"kinds,omitempty"`
 	Senders         []string              `json:"senders,omitempty"`
 	Keywords        []string              `json:"keywords,omitempty"`
 	Mentions        []string              `json:"mentions,omitempty"`
@@ -57,6 +59,7 @@ type watchSourceInput struct {
 	NewConversation bool                  `json:"new_conversation,omitempty"`
 	Status          w.ExternalWatchStatus `json:"status,omitempty"`
 	UserRequested   bool                  `json:"user_requested,omitempty"`
+	AckText         string                `json:"ack_text,omitempty"`
 }
 
 // RunWatchTool runs watch_source for call.
@@ -76,9 +79,12 @@ func (c *Component) RunWatchTool(ctx context.Context, call w.ToolCall, raw json.
 		return proto.TextResult("invalid watch_source arguments", true)
 	}
 	space, _ := c.host.KnownSpace(ctx, call.SessionID)
+	if strings.TrimSpace(in.AckText) != "" && slices.Contains([]string{"pause", "resume", "delete"}, in.Action) {
+		return proto.TextResult("ack_text can only be set when creating a rule; to change it, delete the rule and create it again", true)
+	}
 	switch in.Action {
 	case "list":
-		if in.WatchID != "" || in.Ref != nil || len(in.Senders) != 0 || len(in.Keywords) != 0 || len(in.Mentions) != 0 || in.OnMatch != "" {
+		if in.WatchID != "" || in.Ref != nil || len(in.Kinds) != 0 || len(in.Senders) != 0 || len(in.Keywords) != 0 || len(in.Mentions) != 0 || in.OnMatch != "" || in.AckText != "" {
 			return proto.TextResult("list accepts only an optional status filter", true)
 		}
 		var status w.ExternalWatchStatus
@@ -155,6 +161,7 @@ func (c *Component) createExternalWatchTool(ctx context.Context, call w.ToolCall
 		Title:       in.Title,
 		ExternalRef: *in.Ref,
 		PreFilter: w.ExternalPreFilter{
+			Kinds:    in.Kinds,
 			Senders:  in.Senders,
 			Keywords: in.Keywords,
 			Mentions: in.Mentions,
@@ -166,6 +173,7 @@ func (c *Component) createExternalWatchTool(ctx context.Context, call w.ToolCall
 		SessionID:       w.ExternalWatchSessionID(call.SessionID),
 		NewConversation: in.NewConversation,
 		Space:           space,
+		AckText:         in.AckText,
 	}
 	normalized, err := externalbindingadapt.WatchInput(spec)
 	if err != nil {
@@ -185,11 +193,12 @@ func (c *Component) createExternalWatchTool(ctx context.Context, call w.ToolCall
 		raw, err := json.Marshal(map[string]any{"watch": saved})
 		return string(raw), err
 	}
-	if c.watchOwnerConsentVerified(ctx, call.MachineID, call.SessionID, in.UserRequested, false, "", normalized.Title) {
+	autoReply := normalized.AckText != ""
+	if !autoReply && c.watchOwnerConsentVerified(ctx, call.MachineID, call.SessionID, in.UserRequested, false, "", normalized.Title) {
 		return apply(ctx)
 	}
 	summary := schedule.ExternalWatchApprovalSummary(l, false, inboxview.WatchSourceLabel(l, normalized.ExternalRef), normalized)
-	if cardpolicy.InternalWatchEligible(c.host.InternalFleetAutonomyCallerOK(ctx, call.MachineID, call.SessionID), space, normalized.Space, string(normalized.OnMatch)) {
+	if !autoReply && cardpolicy.InternalWatchEligible(c.host.InternalFleetAutonomyCallerOK(ctx, call.MachineID, call.SessionID), space, normalized.Space, string(normalized.OnMatch)) {
 		var out string
 		err := c.host.AuditFleetAutonomy(ctx, call.MachineID, call.SessionID, WatchTool, "watch_source.create", string(id), summary,
 			json.RawMessage("null"), reversibleSettingJSON(normalized), WatchTool,
@@ -215,7 +224,8 @@ func (c *Component) createExternalWatchTool(ctx context.Context, call w.ToolCall
 		Summary:       summary,
 		ToolInput:     shown,
 		SessionTitle:  "Persona",
-		DecisionClass: proto.DecisionDirection,
+		DecisionClass: watchCardClass(normalized.AckText),
+		OutwardWrite:  autoReply,
 		CreatedAt:     now,
 		ExpiresAt:     now.Add(c.host.CardWait()),
 	}, approvalops.Operation{
@@ -259,12 +269,13 @@ func (c *Component) resumeExternalWatchTool(ctx context.Context, call w.ToolCall
 		raw, err := json.Marshal(map[string]any{"watch": saved})
 		return string(raw), err
 	}
-	if c.watchOwnerConsentVerified(ctx, call.MachineID, call.SessionID, in.UserRequested, true, string(existing.ID), existing.Title) {
+	autoReply := existing.AckText != ""
+	if !autoReply && c.watchOwnerConsentVerified(ctx, call.MachineID, call.SessionID, in.UserRequested, true, string(existing.ID), existing.Title) {
 		return apply(ctx)
 	}
 	l := c.host.Lang(ctx)
 	summary := schedule.ExternalWatchApprovalSummary(l, true, inboxview.WatchSourceLabel(l, existing.ExternalRef), existing.ExternalWatchInput)
-	if cardpolicy.InternalWatchEligible(c.host.InternalFleetAutonomyCallerOK(ctx, call.MachineID, call.SessionID), space, existing.Space, string(existing.OnMatch)) {
+	if !autoReply && cardpolicy.InternalWatchEligible(c.host.InternalFleetAutonomyCallerOK(ctx, call.MachineID, call.SessionID), space, existing.Space, string(existing.OnMatch)) {
 		var out string
 		err := c.host.AuditFleetAutonomy(ctx, call.MachineID, call.SessionID, WatchTool, "watch_source.resume", string(existing.ID), summary,
 			reversibleSettingJSON(existing.Status), reversibleSettingJSON(w.ExternalWatchActive), WatchTool,
@@ -290,7 +301,8 @@ func (c *Component) resumeExternalWatchTool(ctx context.Context, call w.ToolCall
 		Summary:       summary,
 		ToolInput:     shown,
 		SessionTitle:  "Persona",
-		DecisionClass: proto.DecisionDirection,
+		DecisionClass: watchCardClass(existing.AckText),
+		OutwardWrite:  autoReply,
 		CreatedAt:     now,
 		ExpiresAt:     now.Add(c.host.CardWait()),
 	}, approvalops.Operation{
@@ -325,6 +337,13 @@ func (c *Component) watchOwnerConsentVerified(ctx context.Context, machine, sess
 		return schedule.OwnerTextRequestsWatchResume(combined, watchID, watchTitle)
 	}
 	return schedule.OwnerTextRequestsWatchCreate(combined)
+}
+
+func watchCardClass(ackText string) proto.DecisionClass {
+	if ackText != "" {
+		return proto.DecisionOutward
+	}
+	return proto.DecisionDirection
 }
 
 func watchToolJSONResult(v any) proto.ToolResult {

@@ -274,7 +274,8 @@ private fun CoreTaskBlockerRow(
                             text = stringResource(R.string.agents_tasks_kernel_manual_blocker_hint),
                             style = PersonaTheme.type.caption,
                             color = palette.ink3,
-                            maxLines = 1,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

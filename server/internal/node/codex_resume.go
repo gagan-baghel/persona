@@ -5,12 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexresume"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -72,17 +71,15 @@ func (n *Node) codexResumableIn(ctx context.Context, id string, pass *codexListP
 		return false
 	}
 	if _, err := resolveCodexRolloutPath(src.path, pass); errors.Is(err, os.ErrNotExist) {
-		if moved := rolloutPathIn(src.home, src.thread, pass); moved != "" {
-			src.path = moved
-		}
+		src.path = codexresume.RelocatedPath(err, src.path, rolloutPathIn(src.home, src.thread, pass))
 	}
 	o := readCodexOriginIn(src.path, pass)
-	if o.exec || o.sub || o.parent != "" || o.guardian {
+	if codexresume.OriginBlocks(o.exec, o.sub, o.guardian, o.parent) {
 		return false
 	}
 	// A shared app-server stamp corroborated by the sidebar remains App-owned. Only an explicit desktop origin becomes
 	// eligible for terminal recovery after the App and every writer have stopped.
-	if o.sharedAppStamp() && pass.appState(src.home).listed(src.thread) {
+	if codexresume.SharedAppOwned(o.sharedAppStamp(), pass.appState(src.home).listed(src.thread)) {
 		return false
 	}
 	desktop := o.desktop
@@ -112,7 +109,7 @@ func (n *Node) codexResumableIn(ctx context.Context, id string, pass *codexListP
 	if n.codexEncryptedFailed(id, turn) || desktop && n.codexTurnRunning(src, turn) {
 		return false
 	}
-	return !m.sub && m.cwd != "" && !n.codexWriterLockHeld(src)
+	return codexresume.Eligible(m.sub, m.cwd != "", n.codexWriterLockHeldIn(src, pass))
 }
 
 // codexRemoteConnecting: an app-server of home is configured but not connected yet.
@@ -163,12 +160,8 @@ func (n *Node) codexOpenNow(path string, cliOnly bool) (open, complete bool) {
 	}
 	rollouts, read := scanOpenRollouts(procs)
 	complete = listed && read
-	for _, paths := range rollouts {
-		for _, p := range paths {
-			if filepath.Base(p) == filepath.Base(path) {
-				return true, complete
-			}
-		}
+	if codexresume.HoldsBasePath(rollouts, path) {
+		return true, complete
 	}
 	return false, complete
 }
@@ -177,19 +170,12 @@ func (n *Node) codexOpenNow(path string, cliOnly bool) (open, complete bool) {
 // Codex in this machine's own Codex home, else plain codex. One on another app-server (--remote) would have that one
 // load the thread; one that sets CODEX_HOME looks for the thread in another home.
 func (n *Node) codexResumeLauncher(ctx context.Context, launcher string) string {
-	if launcher == "" || launcher == "claude" {
-		return "codex"
+	var argv []string
+	found := false
+	if launcher != "" && launcher != "claude" {
+		argv, found = n.codexLauncher(ctx, launcher)
 	}
-	argv, ok := n.codexLauncher(ctx, launcher)
-	if !ok || codexOnRemote(argv) {
-		return "codex"
-	}
-	for _, w := range argv {
-		if strings.HasPrefix(w, "CODEX_HOME=") {
-			return "codex"
-		}
-	}
-	return launcher
+	return codexresume.ResumeLauncher(launcher, argv, found, codexOnRemote(argv))
 }
 
 // paneOf is the pane bound to session id, "" for none.
@@ -277,7 +263,7 @@ func (n *Node) resumeCodexThread(ctx context.Context, id, launcher, text string,
 // resumeCodexSession is session.start's resume of a Codex thread that is not running: resumed like a message would
 // resume it, without one unless the start brings its first.
 func (n *Node) resumeCodexSession(ctx context.Context, id, launcher, prompt, mode string) (*proto.Session, error) {
-	defer n.typing.lock(id)() // not while a message to it is resuming it too
+	defer n.execution().Writes().Take(id)() // not while a message to it is resuming it too
 	if a, ok := n.agent(id); ok {
 		if codexModeIsReadOnly(mode) {
 			return nil, readonlyStartUnsupported() // A concurrent start cannot receive new CLI permission flags.

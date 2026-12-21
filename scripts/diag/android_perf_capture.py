@@ -56,7 +56,8 @@ def write_report(path, report):
     path = Path(path).resolve()
     pending = None
     try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".android-perf-", delete=False) as stream:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=path.parent, prefix=".android-perf-",
+                                delete=False) as stream:
             pending = Path(stream.name)
             json.dump(report, stream, ensure_ascii=False, indent=1)
         pending.replace(path)

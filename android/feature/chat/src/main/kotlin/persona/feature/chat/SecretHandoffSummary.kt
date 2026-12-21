@@ -33,7 +33,7 @@ fun SecretHandoffSummary(request: Interaction) {
             }
         }
         if (handoff.cwd.isNotEmpty()) Text(handoff.cwd, style = PersonaTheme.type.code, color = PersonaTheme.palette.ink2)
-        if (handoff.prompt.isNotEmpty()) Text(handoff.prompt, style = PersonaTheme.type.callout)
+        if (handoff.prompt.isNotEmpty()) CardLinkText(handoff.prompt, style = PersonaTheme.type.callout.copy(color = PersonaTheme.palette.ink), whole = true)
         Text(stringResource(R.string.chat_secret_handoff_note), style = PersonaTheme.type.caption,
             color = PersonaTheme.palette.ink2)
     }

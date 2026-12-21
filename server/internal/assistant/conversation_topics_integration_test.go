@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/topics"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -234,7 +234,8 @@ func TestConversationTopicsOrdinarySingleSegmentLifecycleAndSwitchInheritance(t 
 		{ID: "seg2-1", Seq: 1, TS: time.Now().UTC(), Role: "user", Kind: proto.KindText, Text: "Confirm the fallback plan"},
 	}
 	var segMu sync.Mutex
-	seg1Rev := int64(10)
+	ordinary := proto.Session{SessionID: ordinaryID, Assistant: true, Agent: "claude", Rev: 10,
+		SourceKind: proto.SourceRuntime, SourceInstanceID: "runtime-one"}
 	seg2Rev := int64(1)
 	f.answerNode(DeviceSessionItems, func(machine string, raw json.RawMessage) (any, error) {
 		var p historyParams
@@ -281,8 +282,7 @@ func TestConversationTopicsOrdinarySingleSegmentLifecycleAndSwitchInheritance(t 
 		}
 		return nil, errors.New("fake source item not found")
 	})
-	f.setSessions("server",
-		proto.Session{SessionID: ordinaryID, Assistant: true, Agent: "claude", Rev: seg1Rev},
+	f.setSessions("server", ordinary,
 		proto.Session{SessionID: agentID, Assistant: false, PaneID: "pane-1", Rev: 1},
 	)
 
@@ -351,9 +351,9 @@ func TestConversationTopicsOrdinarySingleSegmentLifecycleAndSwitchInheritance(t 
 	setSettings(t, s, func(v *Settings) { v.ConversationTopicsAuto = new(false) })
 	segMu.Lock()
 	seg1Items = append(seg1Items, proto.Item{ID: "ord-2", Seq: 2, TS: time.Now().UTC(), Role: "assistant", Kind: proto.KindText, Text: "Review monitoring thresholds"})
-	seg1Rev++
+	ordinary.Rev++
 	segMu.Unlock()
-	f.setSessions("server", proto.Session{SessionID: ordinaryID, Assistant: true, Agent: "claude", Rev: seg1Rev})
+	f.setSessions("server", ordinary)
 	refresh()
 	waitForCondition(t, 10*time.Second, "ordinary conversation refresh", func() bool {
 		board := readTopics().Board
@@ -362,15 +362,15 @@ func TestConversationTopicsOrdinarySingleSegmentLifecycleAndSwitchInheritance(t 
 
 	// A subsequent segment switch inherits the logical conversation ID and preserves its topics.
 	activeSeg, ok := logicalBefore.Active()
-	if !ok {
-		t.Fatal("missing active segment before switch")
+	if !ok || activeSeg.Engine != "claude|runtime:runtime-one" {
+		t.Fatalf("active segment before switch = %+v, found = %t", activeSeg, ok)
 	}
 	if err := d.BeginConversationSwitch(ctx, "server", ordinaryID, db.ConversationSwitch{
 		OperationID: "switch-op-1", ExpectedEpoch: logicalBefore.Epoch, SourceSegment: activeSeg.ID, Request: json.RawMessage(`{}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var nextSeg conversationlog.Segment
+	var nextSeg logwire.Segment
 	nextSeg.ID = "seg-two"
 	nextSeg.Ordinal = 2
 	nextSeg.MachineID = "server"
@@ -386,8 +386,7 @@ func TestConversationTopicsOrdinarySingleSegmentLifecycleAndSwitchInheritance(t 
 		t.Fatal(err)
 	}
 	s.logicalChanged()
-	f.setSessions("server",
-		proto.Session{SessionID: ordinaryID, Assistant: true, Agent: "claude", Rev: seg1Rev},
+	f.setSessions("server", ordinary,
 		proto.Session{SessionID: seg2ID, Assistant: true, Agent: "codex", Rev: seg2Rev},
 	)
 	logicalAfter, err := d.LogicalConversation(ctx, "server", ordinaryID)

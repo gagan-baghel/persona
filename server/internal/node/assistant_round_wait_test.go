@@ -1,15 +1,18 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/testkit"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // A message that needs every tool and comes while a round's process runs its turn (#7315, assistant_round.go
@@ -46,7 +49,7 @@ func holdsTheConversation(t *testing.T, n *Node, sent <-chan error) bool {
 		if len(sent) > 0 {
 			return true
 		}
-		unlock, free := n.assistantLife.tryLock(roundConversation)
+		unlock, free := n.assistantExec().Life().TryTake(roundConversation)
 		if free {
 			unlock()
 		}

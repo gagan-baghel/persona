@@ -21,9 +21,9 @@ import { Button, Dialog, EASE, IconButton, Loading, Menu, toast, useMenu, type M
 import { Icon, type IconName } from "../../ui/icons";
 import { NARROW, useMedia } from "../../ui/media-query";
 import { Markdown } from "../../ui/Markdown";
-import { ChatView } from "../chat/ChatView";
+import { useChatSurface } from "../chat/chat-surface";
 import { ReadOnlyChatView } from "../chat/ReadOnlyChatView";
-import { Composer, type Outgoing } from "../chat/Composer";
+import type { Outgoing } from "../../lib/composer-outgoing";
 import { AssistantModelPill } from "../chat/ModelPill";
 import { conversationTitle } from "../assistant/conversations";
 import { Empty, SectionTitle, Tag } from "../assistant/parts";
@@ -35,6 +35,7 @@ import { HealthReadOnlyData } from "./HealthReadOnlyData";
 import { ConversationCategories } from "./ConversationCategories";
 import { categoryLabel } from "./labels";
 import { SpaceMdEditor } from "./SpaceMdEditor";
+import { SpaceSupervisor } from "./SpaceSupervisor";
 import { SpaceEntriesSection } from "./entries/SpaceEntriesSection";
 import {
   PROJECTS_SPACE_ARCHIVE,
@@ -81,7 +82,7 @@ function SpaceResume({ slug }: { slug: string }) {
 function Header({ title, icon, onToggleSidebar, children }: { title: string; icon: IconName; onToggleSidebar: () => void; children?: React.ReactNode }) {
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
-      {/* ui-placement-ok: host-owned sidebar navigation toggle */}
+      {/* host-owned sidebar navigation toggle */}
       <IconButton icon="sidebar" label={t("spaces.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
       <h1 className="flex min-w-0 flex-1 items-center gap-2 text-card-title font-semibold text-ink">
         <Icon name={icon} size={14} className="shrink-0 text-accent-ink" />
@@ -101,7 +102,7 @@ function SpaceGone({ slug, archived, onToggleSidebar }: { slug: string; archived
           icon={archived ? "archive" : "layers"}
           title={archived ? t("spaces.archived_title") : t("spaces.gone_title")}
           action={
-            /* ui-placement-ok: returns to Persona home when a space is unavailable */
+            /* returns to Persona home when a space is unavailable */
             <Button icon="home" onClick={() => navigate({ name: "persona" })}>{t("spaces.back_to_persona")}</Button>
           }
         >
@@ -136,12 +137,12 @@ function SpaceChatActions({ slug, sid, list, readOnly }: { slug: string; sid: st
   for (const id of spacesPlacement.more) {
     if (id === PROJECTS_SPACE_HISTORY && items.length > 0) {
       moreItems.push(
-        // ui-placement-ok: overflow row for projected space-history action
+        // overflow row for projected space-history action
         { key: "space-history", label: t("spaces.history"), icon: "clock", children: items, onSelect: () => {} },
       );
     } else if (id === PROJECTS_SPACE_NEW_CHAT && !readOnly) {
       moreItems.push(
-        // ui-placement-ok: overflow row for projected space-new-chat action
+        // overflow row for projected space-new-chat action
         { key: "space-new-chat", label: t("spaces.new_chat"), icon: "compose", onSelect: () => navigate({ name: "track", slug, fresh: true }) },
       );
     }
@@ -152,28 +153,28 @@ function SpaceChatActions({ slug, sid, list, readOnly }: { slug: string; sid: st
       {pinnedIds.map((id) =>
         id === PROJECTS_SPACE_HISTORY ? (
           <span key={id} data-ui-placement={id} className="inline-flex">
-            {/* ui-placement-ok: projected space-history action */}
+            {/* projected space-history action */}
             <IconButton icon="clock" label={t("spaces.history")} onClick={menu.open} active={Boolean(menu.anchor)} />
           </span>
         ) : (
           <span key={id} data-ui-placement={id} className="inline-flex">
-            {/* ui-placement-ok: projected space-new-chat action */}
+            {/* projected space-new-chat action */}
             <IconButton icon="compose" label={t("spaces.new_chat")} onClick={() => navigate({ name: "track", slug, fresh: true })} />
           </span>
         ),
       )}
       {moreItems.length > 0 && (
         <>
-          {/* ui-placement-ok: overflow menu trigger for tucked space chat actions */}
+          {/* overflow menu trigger for tucked space chat actions */}
           <IconButton icon="more" label={t("spaces.actions")} onClick={moreMenu.open} active={Boolean(moreMenu.anchor)} />
           {moreMenu.anchor && (
-            /* ui-placement-ok: overflow menu for projected space chat actions */
+            /* overflow menu for projected space chat actions */
             <Menu anchor={moreMenu.anchor} onClose={moreMenu.close} align="right" width={240} items={moreItems} />
           )}
         </>
       )}
       {menu.anchor && (
-        /* ui-placement-ok: history dropdown menu for projected space-history action */
+        /* history dropdown menu for projected space-history action */
         <Menu anchor={menu.anchor} onClose={menu.close} align="right" width={320} header={t("spaces.recent")} items={items} />
       )}
     </>
@@ -182,6 +183,7 @@ function SpaceChatActions({ slug, sid, list, readOnly }: { slug: string; sid: st
 
 /** One of the space's conversations, on the space's computer (its list says which). `at` lands on one message. */
 function SpaceConversation({ slug, sid, track, readOnly, at, onToggleSidebar }: { slug: string; sid: string; track?: Track; readOnly: boolean; at?: string; onToggleSidebar: () => void }) {
+  const { ChatView, ChatHeaderContribution } = useChatSurface();
   const { list, mid, error, reload } = useSpaceConversations(slug);
   const [retrying, setRetrying] = useState(false);
   if (!mid && error) {
@@ -194,19 +196,28 @@ function SpaceConversation({ slug, sid, track, readOnly, at, onToggleSidebar }: 
         <Header title={track?.title || slug} icon={trackIcon(track)} onToggleSidebar={onToggleSidebar} />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-5 text-center" role="alert">
           <p className="max-w-[420px] break-words text-meta text-ink-2">{t("spaces.conversation_load_failed", { error })}</p>
-          {/* ui-placement-ok: retries failed space conversation load */}
+          {/* retries failed space conversation load */}
           <Button onClick={retry} busy={retrying} icon="retry">{t("spaces.retry")}</Button>
         </div>
       </div>
     );
   }
   if (!mid) return <Centered />;
-  const history = <SpaceChatActions slug={slug} sid={sid} list={list} readOnly={readOnly} />;
+  const supervisorConversation = list?.find((conversation) => conversation.session_id === track?.supervisor?.conversation_id);
+  const history = <>
+    {!readOnly && track && !track.builtin && (
+      <span data-space-supervisor-entry title={t("spaces.supervisor")} className="max-w-28 truncate rounded-control bg-field px-2 py-1 text-label text-ink-2 sm:max-w-40">
+        {track.supervisor ? t("spaces.supervisor_open", { name: supervisorConversation ? conversationTitle(supervisorConversation) : track.supervisor.name || t("spaces.supervisor_assigned") }) : t("spaces.supervisor_unset")}
+      </span>
+    )}
+    <SpaceChatActions slug={slug} sid={sid} list={list} readOnly={readOnly} />
+  </>;
   if (readOnly) return <ReadOnlyChatView key={sid} mid={mid} sid={sid} landAt={at} onToggleSidebar={onToggleSidebar} headerActions={history} />;
-  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("spaces.ask_placeholder", { name: track?.title || slug })} landAt={at} onToggleSidebar={onToggleSidebar} headerActions={history} />;
+  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("spaces.ask_placeholder", { name: track?.title || slug })} landAt={at} onToggleSidebar={onToggleSidebar} headerActions={<ChatHeaderContribution source="space-actions">{history}</ChatHeaderContribution>} />;
 }
 
 function SpaceHome({ track, readOnly, onToggleSidebar }: { track: Track; readOnly: boolean; onToggleSidebar: () => void }) {
+  const { Composer } = useChatSurface();
   const slug = track.slug;
   const assistant = useStore((s) => s.assistant);
   const startServiceTier = useStore((s) => hubHas(s.features, ASSISTANT_START_SERVICE_TIER_FEATURE));
@@ -264,17 +275,17 @@ function SpaceHome({ track, readOnly, onToggleSidebar }: { track: Track; readOnl
   for (const id of spacesPlacement.more) {
     if (id === PROJECTS_SPACE_REFRESH) {
       homeMoreItems.push(
-        // ui-placement-ok: overflow row for projected space-refresh action
+        // overflow row for projected space-refresh action
         { key: "refresh", label: t("spaces.refresh"), icon: "retry", onSelect: () => void reload() },
       );
     } else if (id === PROJECTS_SPACE_EDIT_README && canManage) {
       homeMoreItems.push(
-        // ui-placement-ok: overflow row for projected space-edit-readme action
+        // overflow row for projected space-edit-readme action
         { key: "md", label: t("spaces.md_edit"), icon: "pencil", onSelect: () => setEditing(true) },
       );
     } else if (id === PROJECTS_SPACE_ARCHIVE && canManage) {
       homeMoreItems.push(
-        // ui-placement-ok: overflow row for projected space-archive action
+        // overflow row for projected space-archive action
         { key: "archive", label: t("spaces.archive"), icon: "archive", onSelect: () => setArchiving(true) },
       );
     }
@@ -287,28 +298,28 @@ function SpaceHome({ track, readOnly, onToggleSidebar }: { track: Track; readOnl
         {homePinned.map((id) =>
           id === PROJECTS_SPACE_REFRESH ? (
             <span key={id} data-ui-placement={id} className="inline-flex">
-              {/* ui-placement-ok: projected space-refresh action */}
+              {/* projected space-refresh action */}
               <IconButton icon="retry" label={t("spaces.refresh")} onClick={() => void reload()} />
             </span>
           ) : id === PROJECTS_SPACE_EDIT_README ? (
             <span key={id} data-ui-placement={id} className="inline-flex">
-              {/* ui-placement-ok: projected inline space-edit-readme action */}
+              {/* projected inline space-edit-readme action */}
               <IconButton icon="pencil" label={t("spaces.md_edit")} onClick={() => setEditing(true)} />
             </span>
           ) : (
             <span key={id} data-ui-placement={id} className="inline-flex">
-              {/* ui-placement-ok: projected inline space-archive action */}
+              {/* projected inline space-archive action */}
               <IconButton icon="archive" label={t("spaces.archive")} onClick={() => setArchiving(true)} />
             </span>
           ),
         )}
         {homeMoreItems.length > 0 && (
-          /* ui-placement-ok: overflow menu trigger for projected space home actions */
+          /* overflow menu trigger for projected space home actions */
           <IconButton icon="more" label={t("spaces.actions")} onClick={menu.open} active={Boolean(menu.anchor)} />
         )}
       </Header>
       {menu.anchor && homeMoreItems.length > 0 && (
-        /* ui-placement-ok: overflow menu for projected space home actions */
+        /* overflow menu for projected space home actions */
         <Menu
           anchor={menu.anchor}
           onClose={menu.close}
@@ -325,6 +336,8 @@ function SpaceHome({ track, readOnly, onToggleSidebar }: { track: Track; readOnl
             <h2 className="text-2xl font-semibold tracking-tight text-ink">{track.title || slug}</h2>
             {track.description && <p className="mt-1.5 max-w-[520px] text-meta leading-relaxed text-ink-2">{track.description}</p>}
           </div>
+
+          {!readOnly && !track.builtin && <SpaceSupervisor key={slug} track={track} conversations={list} loadError={error} onReload={reload} />}
 
           {readOnly ? (
             <p role="status" data-testid="health-readonly-note" className="mb-5 flex items-start gap-2 rounded-card bg-inset px-4 py-3 text-meta leading-relaxed text-ink-2">
@@ -432,7 +445,7 @@ function SpaceMdCard({ slug, title, latest, editable, onEdit }: { slug: string; 
         right={
           editable && md ? (
             <span data-ui-placement={PROJECTS_SPACE_EDIT_README} className="inline-flex">
-              {/* ui-placement-ok: projected space-edit-readme action on SPACE.md card */}
+              {/* projected space-edit-readme action on SPACE.md card */}
               <Button tone="quiet" size="sm" icon="pencil" onClick={onEdit}>{t("spaces.md_edit")}</Button>
             </span>
           ) : undefined
@@ -480,7 +493,7 @@ function FoldedMarkdown({ text }: { text: string }) {
         <Markdown text={text} small />
       </div>
       {(long || open) && (
-        /* ui-placement-ok: expands or collapses the local SPACE.md card preview */
+        /* expands or collapses the local SPACE.md card preview */
         <button type="button" onClick={() => setOpen((x) => !x)} aria-expanded={open} className="mt-1.5 text-label font-medium text-accent-ink hover:underline">
           {open ? t("spaces.md_show_less") : t("spaces.md_show_more")}
         </button>
@@ -511,9 +524,9 @@ function ArchiveDialog({ open, track, onClose }: { open: boolean; track: Track; 
       title={t("spaces.archive_title", { name: track.title || track.slug })}
       footer={
         <>
-          {/* ui-placement-ok: cancels the space archive confirmation dialog */}
+          {/* cancels the space archive confirmation dialog */}
           <Button tone="quiet" onClick={onClose}>{t("spaces.cancel")}</Button>
-          {/* ui-placement-ok: confirms archiving the domain space */}
+          {/* confirms archiving the domain space */}
           <Button tone="primary" icon="archive" busy={busy} onClick={() => void archive()}>{t("spaces.archive")}</Button>
         </>
       }

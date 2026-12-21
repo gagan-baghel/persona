@@ -137,6 +137,23 @@ func TestCodexAsksPlanMode(t *testing.T) {
 	}
 }
 
+func TestCodexTurnCompletionClosesOnlyBlockingQuestions(t *testing.T) {
+	a := feed(askSyncCall, askAsyncItem, askAsyncOut, askDone)
+	if open := a.Open(); len(open) != 1 || !open[0].Async {
+		t.Fatalf("after turn completion, want only the asynchronous question, got %+v", open)
+	}
+	if facts := a.Facts(); len(facts) != 0 {
+		t.Fatalf("normal turn completion generated false withdrawal evidence: %+v", facts)
+	}
+}
+
+func TestCodexProjectedQuestionWithARecordedTimestamp(t *testing.T) {
+	row := strings.Replace(askAsyncItem, `"delivery":"async"`, `"delivery":"async","timestamp_recorded":true`, 1)
+	if open := feed(row).Open(); len(open) != 1 || !open[0].RecordedAppTime {
+		t.Fatalf("recorded desktop timestamp lost its provenance: %+v", open)
+	}
+}
+
 func TestCodexReplyMessage(t *testing.T) {
 	m := CodexReplyMessage([]CodexReply{{QuestionItemID: QuestionItemID("call_a1", 0), Question: "Tags <b> & co?", Answer: "a\nb @x"}})
 	if strings.Contains(m, "\n") || strings.Contains(m, "\\u003c") || !strings.Contains(m, "<b> & co") || !strings.HasPrefix(m, "<send_user_message_question_reply>[{") {

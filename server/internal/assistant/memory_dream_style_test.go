@@ -131,7 +131,7 @@ func newDreamStyleTestEnv(t *testing.T) *dreamStyleTestEnv {
 	h := &dreamTestHub{Hub: f}
 	st := &dreamStyleLedgerStore{inboxMemStore: newInboxMemStore()}
 	s := withSettings(t, f, New(Options{
-		Hub:   h,
+		Hub:   &hubOver{Hub: f, deviceCall: h.deviceCall},
 		Store: func() Store { return st },
 		Logf:  testLogf(t),
 		KB:    &knowledge.Options{Dir: t.TempDir()},
@@ -767,7 +767,7 @@ func TestMemoryDreamStylePrivacyVisibilitySensitivityAndOriginIsolation(t *testi
 		addWithOrigin(70, "server", "main", "Dear team, formal draft 1", "Casual edit 1")
 		addWithOrigin(71, "server", "main", "Dear team, formal draft 2", "SENSITIVE_MARKER casual edit 2")
 
-		checkedCtx := withKBWriteCheck(ctx, func(text string) error {
+		checkedCtx := kb.WithWriteCheck(ctx, func(text string) error {
 			if strings.Contains(text, "SENSITIVE_MARKER") {
 				return errors.New("sensitive blocked")
 			}

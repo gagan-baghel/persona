@@ -28,6 +28,7 @@
   "capacity_queued_switch_launcher": "モデルの容量がまだ不足しています。アカウントまたはモデルを切り替えると再開できます。",
   "upstream_unavailable_retrying": "モデルサービスが利用できません（再試行中）：{error}",
   "upstream_unavailable_stopped": "モデルサービスが利用できません（停止中）：{error}",
+  "upstream_repeated_no_progress_stopped": "モデルチャネルが進捗なしで連続失敗したため、自動再試行を停止しました。同じ内容の再送ではゲートウェイ変換または上流プロトコルの拒否が繰り返される可能性があります。モデルかチャネルを切り替えるか、新しいコンテキストを開始してください。詳細: {error}",
   "runtime_step_desync_retrying": "エージェントのランタイムが自身のツール手順を取り消しました。1 回だけ自動で続行します",
   "runtime_step_desync_stopped": "エージェントのランタイムが再び自身のツール手順を取り消しました（停止中）：{error}",
   "upstream_invalid_argument_retrying": "モデルサービスが前のリクエストを汎用エラーで拒否しました。続行しています",

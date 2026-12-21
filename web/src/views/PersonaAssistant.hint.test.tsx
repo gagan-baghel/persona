@@ -10,7 +10,7 @@ import { resetManagerChoice } from "../lib/manager-choice";
 import { initialRosterRead, loadRoster, resetRoster, rosterMain, type ManagerList } from "../lib/managers";
 import { getState, refreshAssistant, reset } from "../lib/store";
 import { useTranscript, type TranscriptCache } from "./chat/useTranscript";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -20,7 +20,7 @@ vi.hoisted(() => {
     IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } },
   });
 });
-vi.mock("./chat/ChatView", () => ({
+vi.mock("./shell/chat/ChatView", () => ({
   ChatView: function TranscriptProbe({ mid, sid, mainCache }: { mid: string; sid: string; mainCache?: TranscriptCache }) {
     useTranscript(mid, sid, { cache: mainCache });
     return <div data-chat={`${mid}/${sid}`} />;

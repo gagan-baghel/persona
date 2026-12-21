@@ -11,54 +11,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
-
-// A Claude Code screen with a message queued, as 2.1.319 draws it (#6088; the words made up).
-const queuedScreen = `⏺ Bash(go test ./...)
-  ⎿  Running…
-
-✻ Waddling… (12s · ↓ 120 tokens)
-
-❯ Also run the linter at the end.   ctrl+x ctrl+s to send now
-────────────────────────────────────────
-  Press up to edit queued messages · esc to interrupt`
-
-// The same as 2.1.311 draws it in a herdr pane (#2467, read off a real one): the hint names ctrl+enter, on the line
-// under the message.
-const queuedScreenCtrlEnter = `  Running build.sh in the foreground · 10s
-  ⎿  $ ./build.sh (10s)
-     (ctrl+b to run in background)
-
-❯ Also say the word pineapple at the end.
-  ctrl+enter to send now
-
-· Tinkering… (13s · ↓ 286 tokens)
-
-─────────────────────────────────────────────────────────────────────────────────
-❯ Press up to edit queued messages
-─────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt`
-
-// A Claude Code that labels the hint under its message "Queued ·" (2.1.326; testdata has one read off a herdr pane), as
-// one drew it fullscreen in a 93×21 terminal (2026-11-17, from the report): the node refused it as unrecognized and
-// pressed nothing.
-const queuedScreenQueuedLabel = `❯ 为啥要重建 es?
-  ⎿  Queued · ctrl+enter to send now
-· Waddling… (20m 25s · ↓ 76.8k tokens)
-────────
-❯ Press up to edit queued messages
-────────
-  Opus 5.5 (xhigh) … $17.32
-  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt`
-
-// A Claude Code whose send-now names keys a terminal can't press (made up: cmd is the Mac's command key).
-const queuedScreenOtherKeys = `❯ Also run the linter at the end.
-  cmd+enter to send now
-
-✻ Waddling… (12s · ↓ 120 tokens)
-────────────────────────────────────────
-❯ Press up to edit queued messages`
 
 // claudeScreen is a Claude Code screen read off a real pane (testdata/claude-<version>-<what>.txt).
 func claudeScreen(t *testing.T, name string) string {
@@ -70,20 +26,7 @@ func claudeScreen(t *testing.T, name string) string {
 	return string(b)
 }
 
-// A message queued with no send-now hint beside it at all.
-const queuedScreenNoHint = `❯ Also run the linter at the end.
-
-✻ Waddling… (12s · ↓ 120 tokens)
-────────────────────────────────────────
-❯ Press up to edit queued messages`
-
-const idleScreen = `⏺ All tests pass.
-
-❯
-────────────────────────────────────────
-  ? for shortcuts`
-
-// queueHost shows its scrolled screen, if any, until ctrl+end is pressed, then its queued screen (queuedScreen when
+// queueHost shows its scrolled screen, if any, until ctrl+end is pressed, then its queued screen (testkit.ClaudeQueuedScreen when
 // none is given) until a send-now key is pressed (unless stuck), then the screen with nothing queued.
 type queueHost struct {
 	bareHost
@@ -111,12 +54,12 @@ func (h *queueHost) Read(_ context.Context, _ host.PaneRef, opts host.ReadOpts) 
 		return h.scrolled, nil
 	}
 	if h.sent && !h.stuck {
-		return idleScreen, nil
+		return testkit.ClaudeIdleScreen, nil
 	}
 	if h.queued != "" {
 		return h.queued, nil
 	}
-	return queuedScreen, nil
+	return testkit.ClaudeQueuedScreen, nil
 }
 
 func (h *queueHost) SendKeys(ctx context.Context, p host.PaneRef, keys ...string) error {
@@ -150,7 +93,7 @@ func TestAutomaticClaudeSendNowOwnsOneMessageAndRequiresAbsorptionReceipt(t *tes
 				lines = append(lines, `{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","content":"follow-up"}`, lines[0])
 			}
 			writeLines(t, path, lines)
-			ownScreen := strings.ReplaceAll(queuedScreenCtrlEnter, "Also say the word pineapple at the end.", "follow-up")
+			ownScreen := strings.ReplaceAll(testkit.ClaudeQueuedScreenCtrlEnter, "Also say the word pineapple at the end.", "follow-up")
 			h := &queueHost{bareHost: bareHost{kind: host.Orca}, queued: ownScreen, ansi: strings.ReplaceAll(ownScreen, "❯ Press up to edit queued messages", "❯ \x1b[2mPress up to edit queued messages\x1b[22m")}
 			if outcome == "local draft" {
 				h.ansi = strings.ReplaceAll(h.ansi, "\x1b[2mPress up to edit queued messages\x1b[22m", "local draft")
@@ -159,7 +102,7 @@ func TestAutomaticClaudeSendNowOwnsOneMessageAndRequiresAbsorptionReceipt(t *tes
 				h.ansi = strings.ReplaceAll(h.ansi, "follow-up", "another message")
 			}
 			if outcome == "unknown hint" {
-				h.first = queuedScreenNoHint
+				h.first = testkit.ClaudeQueuedScreenNoHint
 				h.ansi = strings.ReplaceAll(h.ansi, "ctrl+enter to send now", "native action unavailable")
 			}
 			if outcome == "unsafe hint" {
@@ -215,9 +158,9 @@ func TestSendQueuedNow(t *testing.T) {
 	}
 
 	for screen, want := range map[string]string{
-		queuedScreen:                              "ctrl+x ctrl+s",
-		queuedScreenCtrlEnter:                     "ctrl+enter",
-		queuedScreenQueuedLabel:                   "ctrl+enter",
+		testkit.ClaudeQueuedScreen:                "ctrl+x ctrl+s",
+		testkit.ClaudeQueuedScreenCtrlEnter:       "ctrl+enter",
+		testkit.ClaudeQueuedScreenQueuedLabel:     "ctrl+enter",
 		claudeScreen(t, "2.1.321-send-now-herdr"): "ctrl+enter",
 		claudeScreen(t, "2.1.321-send-now-tmux"):  "ctrl+x ctrl+s",
 		claudeScreen(t, "2.1.326-send-now-herdr"): "ctrl+enter",
@@ -234,7 +177,7 @@ func TestSendQueuedNow(t *testing.T) {
 	}
 
 	// nothing queued on the screen (the queue was taken a moment ago): no key at all
-	h := &queueHost{bareHost: bareHost{kind: host.Orca}, first: idleScreen}
+	h := &queueHost{bareHost: bareHost{kind: host.Orca}, first: testkit.ClaudeIdleScreen}
 	if err := node(h, "claude").sendQueuedNow(context.Background(), "s1"); codeOf(err) != "nothing_queued" || len(h.keys) != 0 {
 		t.Fatalf("nothing queued: %v, keys %q", err, h.keys)
 	}
@@ -272,7 +215,7 @@ func TestSendQueuedNowUnrecognized(t *testing.T) {
 		return &Node{hosts: host.NewRegistry(h), agents: map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
 	}
 
-	h := &queueHost{bareHost: bareHost{kind: host.Orca}, first: queuedScreenOtherKeys}
+	h := &queueHost{bareHost: bareHost{kind: host.Orca}, first: testkit.ClaudeQueuedScreenOtherKeys}
 	err := node(h).sendQueuedNow(context.Background(), "s1")
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != "send_now_unrecognized" || len(h.keys) != 0 {
@@ -291,7 +234,7 @@ func TestSendQueuedNowUnrecognized(t *testing.T) {
 		t.Fatalf("a click: %v, keys %q", err, h.keys)
 	}
 
-	h = &queueHost{bareHost: bareHost{kind: host.Orca}, first: queuedScreenNoHint}
+	h = &queueHost{bareHost: bareHost{kind: host.Orca}, first: testkit.ClaudeQueuedScreenNoHint}
 	n := node(h)
 	p := filepath.Join(t.TempDir(), "s1.jsonl")
 	writeLines(t, p, []string{`{"type":"queue-operation","operation":"enqueue","content":"Also run the linter at the end."}`})
@@ -303,7 +246,7 @@ func TestSendQueuedNowUnrecognized(t *testing.T) {
 
 	// the same screen with the transcript's queue empty: nothing queued, not unrecognized
 	writeLines(t, p, []string{`{"type":"queue-operation","operation":"enqueue","content":"x"}`, `{"type":"queue-operation","operation":"remove","content":"x"}`})
-	h = &queueHost{bareHost: bareHost{kind: host.Orca}, first: queuedScreenNoHint}
+	h = &queueHost{bareHost: bareHost{kind: host.Orca}, first: testkit.ClaudeQueuedScreenNoHint}
 	n = node(h)
 	n.paths["s1"] = p
 	if err := n.sendQueuedNow(context.Background(), "s1"); codeOf(err) != "nothing_queued" || len(h.keys) != 0 {
@@ -321,7 +264,7 @@ func TestSendQueuedNowScrolledUp(t *testing.T) {
 		return &Node{hosts: host.NewRegistry(h), agents: map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
 	}
 	scrolled := claudeScreen(t, "2.1.321-send-now-scrolled")
-	if hint, _ := sendNowOffer(scrolled); hint != "" {
+	if hint, _ := nodekit.SendNowOffer(scrolled); hint != "" {
 		t.Fatalf("the scrolled screen has no hint, got %q", hint)
 	}
 
@@ -342,7 +285,7 @@ func TestSendQueuedNowScrolledUp(t *testing.T) {
 
 	// older output scrolled into view quotes a hint: not the queue's, the one at the end is pressed
 	quoting := strings.Replace(scrolled, "  Ran 1 shell command", "  ⎿  ctrl+x ctrl+q to send now", 1)
-	if hint, _ := sendNowOffer(quoting); hint != "ctrl+x ctrl+q to send now" {
+	if hint, _ := nodekit.SendNowOffer(quoting); hint != "ctrl+x ctrl+q to send now" {
 		t.Fatalf("the quoting screen should hold a hint-shaped line, got %q", hint)
 	}
 	h = &queueHost{bareHost: bareHost{kind: host.Orca}, scrolled: quoting, queued: claudeScreen(t, "2.1.321-send-now-back-at-end")}
@@ -358,92 +301,5 @@ func TestSendQueuedNowScrolledUp(t *testing.T) {
 	n.paths["s1"] = p
 	if err := n.sendQueuedNow(context.Background(), "s1"); codeOf(err) != "send_now_unrecognized" || strings.Join(h.keys, " ") != "ctrl+end" {
 		t.Fatalf("no hint at the end: %v, keys %q", err, h.keys)
-	}
-}
-
-func TestScrolledUp(t *testing.T) {
-	for screen, want := range map[string]string{
-		"✻ Brewed for 7s                Jump to bottom (ctrl+End) ↓": "ctrl+end",
-		"✻ Brewed for 7s                Jump to bottom (click) ↓":    "ctrl+end",
-		"✻ Brewed for 7s     Jump to bottom: fn+↓ to scroll":         "ctrl+end",
-		"✻ Brewed for 7s     3 new messages (ctrl+End) ↓":            "ctrl+end",
-		"✻ Brewed for 7s     Jump to bottom (ctrl+g) ↓":              "ctrl+g", // a rebound scroll:bottom
-	} {
-		if keys, ok := scrolledUp(screen); !ok || strings.Join(keys, " ") != want {
-			t.Errorf("%q: %q %v, want %q", screen, keys, ok, want)
-		}
-	}
-	for _, screen := range []string{idleScreen, queuedScreenCtrlEnter, "● Scroll down to jump to bottom."} {
-		if keys, ok := scrolledUp(screen); ok {
-			t.Errorf("not scrolled up: %q gave %q", screen, keys)
-		}
-	}
-}
-
-func TestSendNowOffer(t *testing.T) {
-	for screen, want := range map[string]string{
-		queuedScreen:          "ctrl+x ctrl+s",
-		queuedScreenCtrlEnter: "ctrl+enter",
-		"❯ x\n   ctrl+x   ctrl+s  to send   now": "ctrl+x ctrl+s", // spacing as the terminal lays it out
-		"❯ x\n  ctrl+enter\n  to send now":       "ctrl+enter",
-		// the same keys, worded or cased otherwise
-		"❯ x\n  Ctrl+Enter to send now":                 "ctrl+enter",
-		"❯ x\n  (ctrl+enter to send now)":               "ctrl+enter",
-		"❯ x\n  ctrl+enter · send now":                  "ctrl+enter",
-		"❯ x\n  ctrl+enter: send now":                   "ctrl+enter",
-		"❯ x\n  ctrl+enter send now":                    "ctrl+enter",
-		"❯ x\n  ⌃⏎ to send now":                         "ctrl+enter",
-		"❯ x\n  ^X ^S to send now":                      "ctrl+x ctrl+s",
-		"❯ x\n  opt+enter to send now":                  "alt+enter",
-		"❯ x\n  ctrl+shift+s to send now":               "ctrl+shift+s",
-		"❯ x\n  ctrl+enter to send now · esc to cancel": "ctrl+enter",
-		// the message ends in key names: only the hint's own keys
-		"❯ stop it with ctrl+c   ctrl+enter to send now":  "ctrl+enter",
-		"❯ stop it with ctrl+c\n  ctrl+enter to send now": "ctrl+enter",
-		// output above quotes an older hint: the lowest is the one beside the queue
-		"  ⎿  ctrl+x ctrl+s to send now\n❯ x\n  ctrl+enter to send now": "ctrl+enter",
-		// a label before the keys (2.1.326), whatever it says or binds
-		queuedScreenQueuedLabel:                                  "ctrl+enter",
-		"❯ x\n  ⎿  Queued · ctrl+x ctrl+s to send now":           "ctrl+x ctrl+s",
-		"❯ x\n  ⎿  Queued · Ctrl+Enter to send now":              "ctrl+enter",
-		"❯ x\n  ⎿  Queued • ctrl+enter to send now":              "ctrl+enter",
-		"❯ x\n  ⎿  Waiting · ⌃⏎ to send now":                     "ctrl+enter",
-		"❯ x\n∷ Queued · ctrl+enter to send now":                 "ctrl+enter",
-		"❯ x\n  ⎿  Queued · ctrl+enter to send now  ":            "ctrl+enter",
-		"❯ fix the ctrl+c\n  ⎿  Queued · ctrl+enter to send now": "ctrl+enter",
-		// Antigravity CLI (agy) queued line hint
-		"Check the tests... (alt+m to send immediately)":   "alt+m",
-		"❯ Check the tests... (Alt+M to send immediately)": "alt+m",
-		"Fix foo(bar) (opt+m to send immediately)":         "alt+m",
-		"  (alt+m to send immediately)":                    "alt+m",
-		"Check the tests... (alt+m to send immediately)  ": "alt+m",
-	} {
-		if _, keys := sendNowOffer(screen); strings.Join(keys, " ") != want {
-			t.Errorf("keys %q, want %q in\n%s", keys, want, screen)
-		}
-	}
-	for screen, want := range map[string]string{
-		queuedScreenOtherKeys:                      "cmd+enter to send now",
-		"❯ x\n  click to send now":                 "click to send now",
-		"❯ x\n  fn+enter to send now":              "fn+enter to send now",
-		"❯ x\n  ctrl+x cmd+s to send now":          "ctrl+x cmd+s to send now",
-		"❯ x\n  ⎿  Queued · click to send now":     "click to send now",
-		"❯ x\n  ⎿  Queued · cmd+enter to send now": "cmd+enter to send now",
-	} {
-		if hint, keys := sendNowOffer(screen); hint != want || keys != nil {
-			t.Errorf("unpressable: %q %q, want %q and no keys", hint, keys, want)
-		}
-	}
-	for _, screen := range []string{idleScreen, queuedScreenNoHint, "⏺ I am going to send now.",
-		"● Press ctrl+enter to send now", "● Use ctrl+enter to send now.", "❯ x\n  to send now", "❯ x\n  the end to send now",
-		// a label with no keys after it, or words between the separator and the keys
-		"❯ x\n  ⎿  Queued · to send now", "● Done · press ctrl+enter to send now"} {
-		if hint, keys := sendNowOffer(screen); hint != "" || keys != nil {
-			t.Errorf("no hint in %q: %q %q", screen, hint, keys)
-		}
-	}
-	if !offersSendNow(queuedScreen) || !offersSendNow(queuedScreenCtrlEnter) || !offersSendNow(queuedScreenQueuedLabel) ||
-		offersSendNow(idleScreen) || offersSendNow(queuedScreenOtherKeys) {
-		t.Fatal("the hint is what tells a queued message Persona can send")
 	}
 }

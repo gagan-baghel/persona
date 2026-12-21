@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
@@ -456,9 +457,7 @@ func TestScreenCardAskedAgainAfterTheNodeWasAwayIsPushed(t *testing.T) {
 	s := ft.s
 	n.setScreen(pickModel)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
+	onlyCard(t, s)
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "claude", Status: proto.StatusUnknown}})
 	s.NodeDetached("mac") // gone past the grace: its sessions show unknown, no card is read
 	if got := pendingIDs(s); len(got) != 0 {
@@ -466,9 +465,7 @@ func TestScreenCardAskedAgainAfterTheNodeWasAwayIsPushed(t *testing.T) {
 	}
 	ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking}) // back, working
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
+	onlyCard(t, s)
 	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 2 {
 		t.Fatalf("asked again after moving on: pushed %d times", len(pushes))
 	}
@@ -632,16 +629,12 @@ func TestScreenCardBackAfterTheGraceIsPushed(t *testing.T) {
 	s := ft.s
 	n.setScreen(pickModel)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
+	onlyCard(t, s)
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "claude", Status: proto.StatusUnknown}})
 	s.NodeDetached("mac")
 	time.Sleep(2 * resumeGrace)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
+	onlyCard(t, s)
 	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 2 {
 		t.Fatalf("back after the grace: pushed %d times", len(pushes))
 	}
@@ -935,7 +928,8 @@ func TestCodexScreenCardDoesNotReopenAfterReadOnly(t *testing.T) {
 	if err != nil || status != "failed" {
 		t.Fatalf("history should record delivery failure: status=%q, error=%v", status, err)
 	}
-	s.createScreenInteraction("mac", row) // same blocked pane and dialog on the next snapshot
+	s.syncScreenInteractions("mac", nil) // an intervening list gap must not forget the hand-back
+	s.createScreenInteraction("mac", row)
 	if got := pendingIDs(s); len(got) != 0 {
 		t.Fatalf("the permanently refused dialog reopened: %v", got)
 	}
@@ -1368,7 +1362,7 @@ func TestPermissionCallIsNeverGuessed(t *testing.T) {
 		{ix: proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolUseID: "c", Resumable: true, Agent: "codex"}},
 		{ix: proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolUseID: "c"}},
 		{ix: proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, Resumable: true}},
-		{ix: proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolUseID: "c", Resumable: true}, prepared: &preparedApproval{}},
+		{ix: proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolUseID: "c", Resumable: true}, prepared: &approvaldurable.Prepared{}},
 	} {
 		if terminalReconciled(p) {
 			t.Fatalf("a permission without a safe Claude Code call identity was reconciled: %+v", p.ix)

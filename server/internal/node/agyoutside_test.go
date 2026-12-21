@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -441,5 +443,24 @@ func TestAgyOutsideTerminalWaitsForTheCompanionsTurn(t *testing.T) {
 	}
 	if len(calls()) != 2 {
 		t.Fatalf("after the turn settled the language server was asked %+v", calls())
+	}
+}
+
+func TestSteerAgyOutsideTerminal(t *testing.T) {
+	n, _, _ := herdrNode(t)
+	n.runtimes = newRuntimeRegistry()
+	calls := fakeAgyTerminal(t, "tok-1", http.StatusOK)
+	old := agySummaryStatusFn
+	t.Cleanup(func() { agySummaryStatusFn = old })
+	agySummaryStatusFn = func(context.Context, string, string) (string, bool, error) {
+		if len(calls()) == 0 {
+			return "CASCADE_RUN_STATUS_RUNNING", true, nil
+		}
+		return "CASCADE_RUN_STATUS_IDLE", false, nil
+	}
+	_, err, handled := n.agyOutsideCall(t.Context(), "session.send", "agy-"+agyTestID, json.RawMessage(`{"steer":true}`), paneMessage{Text: "next"})
+	got := calls()
+	if !handled || err != nil || len(got) != 2 || got[0].path != agyLSService+"CancelCascadeInvocation" || got[1].path != agyLSService+"SendUserCascadeMessage" {
+		t.Fatalf("handled %v, err %v, calls %v", handled, err, got)
 	}
 }

@@ -37,7 +37,7 @@ def undeclared(text):
 
 class RepositoryTests(unittest.TestCase):
     def test_every_ui_test_class_declares_its_hubs_flags(self):
-        missing = {str(path.relative_to(ROOT)): names for path in sorted(UI_TESTS.rglob("*.swift"))
+        missing = {path.relative_to(ROOT).as_posix(): names for path in sorted(UI_TESTS.rglob("*.swift"))
                    if (names := undeclared(path.read_text(errors="replace")))}
         self.assertEqual({}, missing, "these UI tests read two or more hub variables of their own without saying which "
                          "mock each needs: read each through UITestHub.url(\"<VAR>\", flags: \"<MOCK_* flags>\") or a "

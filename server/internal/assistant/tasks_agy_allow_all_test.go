@@ -195,7 +195,7 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 
 	t.Run("pending placement upgrades settled default permission to bypassPermissions on agy when caller left permission unset", func(t *testing.T) {
 		e := newPlacementTestEnv(t)
-		e.f.launcherList = append(e.f.launcherList, proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true})
+		e.f.Hub.(*fakeHub).launcherList = append(e.f.Hub.(*fakeHub).launcherList, proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true})
 		ctx := context.Background()
 		_ = e.doReq(http.MethodGet, "/api/v1/assistant/placement/pending", roleExtension, "sched-ext", "")
 		res, err := e.s.toolTaskPlan(ctx, "conv_pub", json.RawMessage(`{
@@ -229,7 +229,7 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 			t.Fatalf("assign = %d %s, want 200", rec.Code, rec.Body.String())
 		}
 		waitFor(t, "assigned agy task starts", func() bool {
-			return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0
+			return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0
 		})
 		updated, err := e.s.loadPlan(ctx, planID)
 		if err != nil {
@@ -238,9 +238,9 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 		if updated.Tasks[0].Permission != "bypassPermissions" {
 			t.Fatalf("placed permission = %q, want bypassPermissions", updated.Tasks[0].Permission)
 		}
-		e.f.fakeHub.mu.Lock()
-		starts := append([]map[string]any(nil), e.f.fakeHub.starts...)
-		e.f.fakeHub.mu.Unlock()
+		e.f.Hub.(*fakeHub).mu.Lock()
+		starts := append([]map[string]any(nil), e.f.Hub.(*fakeHub).starts...)
+		e.f.Hub.(*fakeHub).mu.Unlock()
 		if len(starts) != 1 || starts[0]["permission_mode"] != "bypassPermissions" {
 			t.Fatalf("placed start = %v, want permission_mode=bypassPermissions", starts)
 		}

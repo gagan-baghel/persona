@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 )
 
 // approvalResultSends counts the messages f was given that carry approval id's terminal result.
@@ -38,7 +40,7 @@ func approvalRetryManager(t *testing.T, f *fakeHub, d *fleetDevs, st *fleetMem) 
 		mu.Unlock()
 		logf(format, args...)
 	}})
-	s.approvals.retryDelay = 20 * time.Millisecond
+	s.approvals.RetryDelay = 20 * time.Millisecond
 	run, end := context.WithCancel(context.Background())
 	s.running.Store(&run)
 	t.Cleanup(end)
@@ -58,7 +60,7 @@ func TestApprovalResultRetryEndsWithItsRun(t *testing.T) {
 		d.add("mac", "Mac")
 		a, _, _ := approvalRetryManager(t, newFakeHub(), d, newFleetMem())
 		id := "ix_retry_live_run"
-		putApprovalJournal(t, a, approvalJournalEntry{ID: id, MachineID: "mac", SessionID: "s1",
+		putApprovalJournal(t, a, approvaldurable.JournalEntry{ID: id, MachineID: "mac", SessionID: "s1",
 			Result: "Approval " + id + " is denied and is no longer pending.", UpdatedAt: time.Now().UTC()})
 		a.s.deliverApprovalResults() // s1 is not listed: a transient failure arms the retry
 		preparedTestConversation(a)
@@ -72,7 +74,7 @@ func TestApprovalResultRetryEndsWithItsRun(t *testing.T) {
 		dA.add("mac", "Mac")
 		a, endA, loggedA := approvalRetryManager(t, newFakeHub(), dA, st)
 		id := "ix_retry_run_ended"
-		putApprovalJournal(t, a, approvalJournalEntry{ID: id, MachineID: "mac", SessionID: "s1",
+		putApprovalJournal(t, a, approvaldurable.JournalEntry{ID: id, MachineID: "mac", SessionID: "s1",
 			Result: "Approval " + id + " is denied and is no longer pending.", UpdatedAt: time.Now().UTC()})
 		a.s.deliverApprovalResults() // s1 is not listed: a transient failure arms the retry
 		endA()
@@ -83,9 +85,9 @@ func TestApprovalResultRetryEndsWithItsRun(t *testing.T) {
 		if got := approvalResultSends(a.f, id); got != 0 {
 			t.Fatalf("the stopped manager delivered %d results after its run ended", got)
 		}
-		a.s.approvals.mu.Lock()
-		rearmed := a.s.approvals.retry
-		a.s.approvals.mu.Unlock()
+		a.s.approvals.Mu.Lock()
+		rearmed := a.s.approvals.Retry
+		a.s.approvals.Mu.Unlock()
 		if rearmed {
 			t.Fatal("the stopped manager armed another retry")
 		}

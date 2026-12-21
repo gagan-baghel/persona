@@ -16,7 +16,7 @@
 // import for itself. Opened from a provider import link (#5420), Add starts on that paste view with the link in it.
 import { ClaudeAPIWarning, useClaudeAPIWarning } from "./ClaudeAPIWarning";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, enc, errorText } from "../../lib/api";
+import { api, ApiError, enc, errorText } from "../../lib/api";
 import {
   assignByDefault,
   assignSummary,
@@ -168,7 +168,7 @@ const CLEARED_CLAUDE_TIERS: Pick<ProviderForm, "opus_model" | "sonnet_model" | "
 };
 
 /** Switch custom provider kind/agent while clearing untouched engine starter seeds and preserving user models. */
-function switchProviderKind(x: ProviderForm, v: ProviderKindChoice): ProviderForm {
+export function switchProviderKind(x: ProviderForm, v: ProviderKindChoice): ProviderForm {
   if (v === providerKindChoice(x)) return x;
   const seeded = isUntouchedEngineSeed(x);
   const models = seeded ? [] : x.models;
@@ -182,7 +182,11 @@ function switchProviderKind(x: ProviderForm, v: ProviderKindChoice): ProviderFor
       ...CLEARED_CLAUDE_TIERS,
       kind: "launcher",
       agent: v,
-      api: "messages",
+      // Codex speaks OpenAI Responses; omp speaks Anthropic Messages. The
+      // protocol selector is hidden for engine launchers, so the kind default
+      // has to carry the right wire protocol or execution reports no common
+      // protocol.
+      api: v === "codex" ? "responses" : "messages",
       ...(models.length ? { models, model } : { models: [formModel(seed)], model: seed.id }),
     };
   }
@@ -594,6 +598,18 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
         onClose();
       }
     } catch (e) {
+      // folded into a channel since the list was read: the hub refuses the alias's edit (400), so say where it is edited
+      // now. Loaded only then, so the wizard's chunk does not take the Channels card along.
+      if (old && e instanceof ApiError && e.status === 400) {
+        const alias = await import("./ChannelAliasNote");
+        const channel = await alias.aliasChannelNow(old.name);
+        if (channel) {
+          alias.launcherWriteFailed(e, channel);
+          onSaved();
+          onClose();
+          return;
+        }
+      }
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -646,10 +662,11 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
       error={shownProblem("name") ?? (isNew ? launcherNameProblem(f.name) : undefined)} hint={isNew ? t("settings-providerwizard.startup_id_hint") : t("settings-providerwizard.startup_id_fixed")} />
   );
 
+  // A busy save owns the dialog: closing it cannot strand an unanswered create/update or reopen over its result.
   return (
     <Dialog
       open={existing !== null}
-      onClose={onClose}
+      onClose={() => busy || onClose()}
       width={580}
       title={isNew ? t("settings-providerwizard.title_new") : t("settings-providerwizard.title_edit", { name: old ? providerTitle(old) : "" })}
       footer={
@@ -662,7 +679,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
           </>
         ) : (
           <>
-            <Button tone="quiet" onClick={onClose}>
+            <Button tone="quiet" disabled={busy} onClick={onClose}>
               {t("common.cancel")}
             </Button>
             <span className="flex-1" />
@@ -731,7 +748,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
           ))}
         </ol>
 
-        {hasLegacyChat && <label className="flex items-start gap-2 rounded-card bg-inset p-3 text-[12px] leading-relaxed text-ink-2">
+        {hasLegacyChat && <label className="flex items-start gap-2 rounded-card bg-inset p-3 text-meta leading-relaxed text-ink-2">
           <input type="checkbox" className="mt-0.5 shrink-0 accent-[var(--accent)]" checked={clearLegacyChat} onChange={(e) => setClearLegacyChat(e.target.checked)} />
           <span>{t("settings-providerwizard.chat_clear_legacy")}</span>
         </label>}
@@ -818,7 +835,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
                     {t("settings-providerwizard.discover")}
                   </Button>
                 </div>
-                <p className="text-[11px] text-ink-3">{hasLegacyChat ? t("settings-providerwizard.chat_probe_legacy") : referencePending(f) ? t("settings-providerfields.reference_saved") : testModel(f) ? t("settings-providerwizard.test_cost_current", { model: testModel(f) }) : t("settings-providerwizard.test_cost")}</p>
+                <p className="text-submeta text-ink-3">{hasLegacyChat ? t("settings-providerwizard.chat_probe_legacy") : referencePending(f) ? t("settings-providerfields.reference_saved") : testModel(f) ? t("settings-providerwizard.test_cost_current", { model: testModel(f) }) : t("settings-providerwizard.test_cost")}</p>
                 {!hasLegacyChat && (
                   <ConnectStatus
                     discovering={discovering}
@@ -859,7 +876,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
           </div>
         )}
 
-        {(error || (step === "models" && !canSave && (problems.models || problems.advanced))) && <p role="alert" className="text-[12px] text-red">{error || problems.models || problems.advanced}</p>}
+        {(error || (step === "models" && !canSave && (problems.models || problems.advanced))) && <p role="alert" className="text-meta text-red">{error || problems.models || problems.advanced}</p>}
         <button type="submit" hidden />
       </form>
     </Dialog>
@@ -895,11 +912,11 @@ function PickRow({ icon, title, mono, detail, meta, badge, current, onClick }: {
         <Tile icon={icon} />
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-2">
-            <span className={cx("truncate text-[13px] font-medium text-ink", mono && "font-mono")}>{title}</span>
+            <span className={cx("truncate text-meta font-medium text-ink", mono && "font-mono")}>{title}</span>
             {badge && <Pill>{badge}</Pill>}
           </span>
-          {detail && <span className="mt-0.5 line-clamp-2 block text-[11.5px] leading-relaxed text-ink-2">{detail}</span>}
-          {meta && <span className="mt-0.5 block truncate text-[11px] text-ink-3">{meta}</span>}
+          {detail && <span className="mt-0.5 line-clamp-2 block text-submeta leading-relaxed text-ink-2">{detail}</span>}
+          {meta && <span className="mt-0.5 block truncate text-submeta text-ink-3">{meta}</span>}
         </span>
         <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
       </button>
@@ -923,7 +940,7 @@ function PickStep({ presets, error, choice, onPick, onPaste, found, onFound }: {
   if (!presets) return <Loading />;
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-[12.5px] leading-relaxed text-ink-2">{t("settings-providerwizard.pick_intro")}</p>
+      <p className="text-meta leading-relaxed text-ink-2">{t("settings-providerwizard.pick_intro")}</p>
       <ul aria-label={t("settings-providerwizard.provider_type")} className="overflow-hidden rounded-card bg-surface shadow-btn">
         {presets.map((p) => (
           <PickRow key={p.id} icon={presetIcon(p)} title={presetTitle(p)} detail={p.description} meta={p.plugin === BUILTIN_PLUGIN ? "" : presetSubtitle(p)}
@@ -931,7 +948,7 @@ function PickStep({ presets, error, choice, onPick, onPaste, found, onFound }: {
         ))}
         <PickRow icon="link" title={t("settings-providerwizard.custom")} detail={t("settings-providerwizard.custom_detail")} current={choice === CUSTOM} onClick={() => onPick(CUSTOM)} />
       </ul>
-      {error && <p className="text-[12px] text-orange">{t("settings-providerwizard.presets_failed", { error })}</p>}
+      {error && <p className="text-meta text-orange">{t("settings-providerwizard.presets_failed", { error })}</p>}
       {onPaste && (
         <ul aria-label={t("settings-providerwizard.paste_title")} className="overflow-hidden rounded-card bg-surface shadow-btn">
           <PickRow icon="paste" title={t("settings-providerwizard.paste_title")} detail={t("settings-providerwizard.paste_detail")} onClick={onPaste} />
@@ -940,8 +957,8 @@ function PickStep({ presets, error, choice, onPick, onPaste, found, onFound }: {
       {found.length > 0 && (
         <section aria-labelledby={foundId} className="flex flex-col gap-1.5">
           <div className="px-1">
-            <h3 id={foundId} className="text-[12px] font-medium text-ink-2">{t("settings-providerwizard.found_title")}</h3>
-            <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-3">{t("settings-providerwizard.found_hint")}</p>
+            <h3 id={foundId} className="text-label font-medium text-ink-2">{t("settings-providerwizard.found_title")}</h3>
+            <p className="mt-0.5 text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.found_hint")}</p>
           </div>
           <ul aria-labelledby={foundId} className="overflow-hidden rounded-card bg-surface shadow-btn">
             {found.map((a) => (
@@ -992,8 +1009,8 @@ function KeyStep({ preset, pf, setPf, keyTest, onRetest, onOther, assign, setAss
       <div className="flex items-center gap-3 rounded-card bg-inset p-3 shadow-hairline">
         <Tile icon={presetIcon(preset)} />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-medium text-ink">{presetTitle(preset)}</span>
-          <span className="block truncate text-[11.5px] text-ink-3">{builtin ? presetHost(preset) : t("settings-providerwizard.extension_note", { plugin: preset.plugin })}</span>
+          <span className="block truncate text-meta font-medium text-ink">{presetTitle(preset)}</span>
+          <span className="block truncate text-submeta text-ink-3">{builtin ? presetHost(preset) : t("settings-providerwizard.extension_note", { plugin: preset.plugin })}</span>
         </span>
       </div>
       {assign === null && nameField}
@@ -1007,18 +1024,18 @@ function KeyStep({ preset, pf, setPf, keyTest, onRetest, onOther, assign, setAss
         </a>
       )}
       {pf.key_by_reference ? (
-        <p className="text-[11.5px] leading-relaxed text-ink-3">{t("settings-providerfields.reference_saved")}</p>
+        <p className="text-submeta leading-relaxed text-ink-3">{t("settings-providerfields.reference_saved")}</p>
       ) : presetTestable(preset) ? (
         <KeyTestStatus keyTest={keyTest} hasKey={!!pf.api_key.trim()} onRetest={onRetest} onOther={onOther} />
       ) : (
-        <p className="text-[11.5px] leading-relaxed text-ink-3">{t("settings-providerwizard.key_test_responses")}</p>
+        <p className="text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.key_test_responses")}</p>
       )}
-      {!presetRunsClaude(preset) && <p className="text-[11.5px] leading-relaxed text-ink-3">{t("settings-providerwizard.direct_note")}</p>}
+      {!presetRunsClaude(preset) && <p className="text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.direct_note")}</p>}
       {assign !== null && presetRunsClaude(preset) && (
         <div className="flex items-center gap-3 rounded-card bg-surface p-3 shadow-btn">
           <span className="min-w-0 flex-1">
-            <span className="block text-[13px] text-ink">{t("settings-providerwizard.assign_label")}</span>
-            <span className="mt-0.5 block text-[11.5px] leading-relaxed text-ink-3">
+            <span className="block text-meta text-ink">{t("settings-providerwizard.assign_label")}</span>
+            <span className="mt-0.5 block text-submeta leading-relaxed text-ink-3">
               {checking
                 ? t("settings-providerwizard.assign_checking")
                 : works === null
@@ -1052,18 +1069,18 @@ function KeyStep({ preset, pf, setPf, keyTest, onRetest, onOther, assign, setAss
         </Labelled>
       </Disclosure>
       {/* folded with a mistake in it: Save is off, so say why here (#5029) */}
-      {!more && hiddenProblem && <p role="alert" className="text-[12px] text-red">{hiddenProblem}</p>}
+      {!more && hiddenProblem && <p role="alert" className="text-meta text-red">{hiddenProblem}</p>}
       {devices}
     </div>
   );
 }
 
 function KeyTestStatus({ keyTest, hasKey, onRetest, onOther }: { keyTest: KeyTest | null; hasKey: boolean; onRetest: () => void; onOther: () => void }) {
-  if (!keyTest) return <p className="text-[11.5px] leading-relaxed text-ink-3">{hasKey ? t("settings-providerwizard.key_test_wait") : t("settings-providerwizard.key_test_cost")}</p>;
+  if (!keyTest) return <p className="text-submeta leading-relaxed text-ink-3">{hasKey ? t("settings-providerwizard.key_test_wait") : t("settings-providerwizard.key_test_cost")}</p>;
   if (keyTest.running) return <BusyLine>{t("settings-providerwizard.key_testing")}</BusyLine>;
   const r = keyTest.result;
   return (
-    <div role="status" className={cx("flex items-start gap-2 rounded-card p-3 text-[12px]", r.ok ? "bg-green-tint text-green" : "bg-red-tint text-red")}>
+    <div role="status" className={cx("flex items-start gap-2 rounded-card p-3 text-meta", r.ok ? "bg-green-tint text-green" : "bg-red-tint text-red")}>
       <Icon name={r.ok ? "check" : "warning"} size={13} stroke={2.4} className="mt-0.5 shrink-0" />
       <span className="min-w-0 flex-1 break-words">
         {r.ok ? t("settings-providerwizard.key_test_ok", { model: r.model ?? "", ms: r.ms }) : r.error || t("settings-providerwizard.key_test_failed")}
@@ -1101,7 +1118,7 @@ function ConnectStatus({ discovering, found, testing, test, waiting, onRetryFetc
     const line = waiting === "wait" ? t("settings-providerwizard.check_wait") : waiting === "leave" ? t("settings-providerwizard.check_leave_url") : t("settings-providerwizard.check_hint");
     return (
       <>
-        {waiting && <p className="text-[11.5px] leading-relaxed text-ink-3">{line}</p>}
+        {waiting && <p className="text-submeta leading-relaxed text-ink-3">{line}</p>}
         {auth}
       </>
     );
@@ -1111,7 +1128,7 @@ function ConnectStatus({ discovering, found, testing, test, waiting, onRetryFetc
       {testing
         ? <BusyLine>{t("settings-providerwizard.testing")}</BusyLine>
         : test && (
-            <div role="status" className={cx("flex items-start gap-1.5 text-[12px]", test.ok ? "text-green" : "text-red")}>
+            <div role="status" className={cx("flex items-start gap-1.5 text-meta", test.ok ? "text-green" : "text-red")}>
               <Icon name={test.ok ? "check" : "warning"} size={12} stroke={2.4} className="mt-0.5 shrink-0" />
               <span className="min-w-0 flex-1 break-words">{testText(test)}</span>
               {!test.ok && <LineAction onClick={onRetryTest}>{t("settings-providerwizard.retry")}</LineAction>}
@@ -1121,7 +1138,7 @@ function ConnectStatus({ discovering, found, testing, test, waiting, onRetryFetc
       {discovering
         ? <BusyLine>{t("settings-providerwizard.discovering")}</BusyLine>
         : found && (
-            <div role="status" className={cx("flex items-start gap-1.5 text-[12px]", found.error ? "text-orange" : "text-ink-2")}>
+            <div role="status" className={cx("flex items-start gap-1.5 text-meta", found.error ? "text-orange" : "text-ink-2")}>
               <span className="min-w-0 flex-1 break-words">
                 {found.error ? t("settings-providerwizard.discover_failed", { error: found.error }) : t("settings-providerwizard.discover_found", { count: found.n })}
               </span>
@@ -1143,7 +1160,7 @@ function AuthLine({ f, onChange }: { f: ProviderForm; onChange?: () => void }) {
   if (!method) return null;
   const name = authLabel(method);
   return (
-    <div className="flex items-start gap-1.5 text-[12px] text-ink-2">
+    <div className="flex items-start gap-1.5 text-meta text-ink-2">
       <span className="min-w-0 flex-1 break-words">
         {f.auth === "auto" ? t("settings-providerwizard.auth_found", { method: name }) : t("settings-providerwizard.auth_current", { method: name })}
       </span>
@@ -1177,22 +1194,22 @@ function DoneStep({ added, readiness }: { added: Added; readiness: Readiness | n
       <span className="flex size-10 items-center justify-center rounded-full bg-green-tint text-green">
         <Icon name="check" size={18} stroke={2.6} />
       </span>
-      <p className="text-[15px] font-semibold text-ink">{t("settings-providerwizard.done_title", { name })}</p>
-      {s.assigned && <p className="text-[13px] text-ink-2">{s.assigned}</p>}
+      <p className="text-card-title font-semibold text-ink">{t("settings-providerwizard.done_title", { name })}</p>
+      {s.assigned && <p className="text-meta text-ink-2">{s.assigned}</p>}
       {s.kept.map((k) => (
-        <p key={k} className="max-w-[420px] text-[12.5px] leading-relaxed text-ink-3">
+        <p key={k} className="max-w-[420px] text-meta leading-relaxed text-ink-3">
           {k}
         </p>
       ))}
       {!s.assigned && (
-        <p className="max-w-[420px] text-[12.5px] leading-relaxed text-ink-3">
+        <p className="max-w-[420px] text-meta leading-relaxed text-ink-3">
           {added.direct ? t("settings-providerwizard.direct_note") : t("settings-providerwizard.done_pick_later")}
         </p>
       )}
       {noClaude && (
         <div data-testid="wizard-no-claude" className="mt-2 flex w-full max-w-[460px] items-start gap-2.5 rounded-card bg-orange-tint p-3 text-left">
           <Icon name="warning" size={14} stroke={2.2} className="mt-0.5 shrink-0 text-orange" />
-          <span className="min-w-0 flex-1 text-[12.5px] leading-relaxed text-ink">
+          <span className="min-w-0 flex-1 text-meta leading-relaxed text-ink">
             {toMain
               ? machine ? t("settings-providerwizard.done_no_claude", { machine }) : t("settings-providerwizard.done_no_claude_any")
               : machine ? t("settings-providerwizard.done_no_claude_kept", { machine }) : t("settings-providerwizard.done_no_claude_kept_any")}
@@ -1254,14 +1271,14 @@ function ModelList({ f, setF, opening }: { f: ProviderForm; setF: React.Dispatch
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[12px] font-medium text-ink-2">{t("settings-providerwizard.models")}</span>
-        <span className="text-[11px] text-ink-3 tabular-nums">{t("settings-providerwizard.checked_count", { checked, total: f.models.length })}</span>
+        <span className="text-label font-medium text-ink-2">{t("settings-providerwizard.models")}</span>
+        <span className="text-submeta text-ink-3 tabular-nums">{t("settings-providerwizard.checked_count", { checked, total: f.models.length })}</span>
       </div>
       {long && <SearchField value={query} onChange={setQuery} placeholder={t("settings-providerwizard.filter_models")} tone="inset" />}
       {f.models.length === 0 ? (
-        <p className="rounded-card bg-inset px-3 py-4 text-center text-[12px] text-ink-3 shadow-hairline">{t("settings-providerwizard.no_models")}</p>
+        <p className="rounded-card bg-inset px-3 py-4 text-center text-meta text-ink-3 shadow-hairline">{t("settings-providerwizard.no_models")}</p>
       ) : shown.length === 0 ? (
-        <p className="rounded-card bg-inset px-3 py-4 text-center text-[12px] text-ink-3 shadow-hairline">{t("settings-providerwizard.filter_none")}</p>
+        <p className="rounded-card bg-inset px-3 py-4 text-center text-meta text-ink-3 shadow-hairline">{t("settings-providerwizard.filter_none")}</p>
       ) : (
         <ul aria-label={t("settings-providerwizard.models")} className="overflow-hidden rounded-card bg-surface shadow-btn">
           {shown.map(({ m, i }) => (
@@ -1269,7 +1286,7 @@ function ModelList({ f, setF, opening }: { f: ProviderForm; setF: React.Dispatch
           ))}
         </ul>
       )}
-      {chat && <p className="text-[11.5px] leading-relaxed text-ink-3">{t("settings-providerwizard.chat_effort_hint")}</p>}
+      {chat && <p className="text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.chat_effort_hint")}</p>}
       <div className="flex gap-2">
         <input value={adding} onChange={(e) => setAdding(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !composing(e.nativeEvent) && (e.preventDefault(), add())} placeholder={t("settings-providerwizard.add_model_id")} aria-label={t("settings-providerwizard.add_model_id")} autoComplete="off" spellCheck={false} className={cx(INPUT, "font-mono")} />
         <Button tone="secondary" icon="plus" disabled={!adding.trim()} onClick={add}>
@@ -1296,8 +1313,8 @@ function ModelRow({ m, showEffort, isDefault, onChange, onDefault }: { m: FormMo
           <CheckMark on={m.checked} />
         </button>
         <span className="min-w-0 flex-1">
-          <span className="block truncate font-mono text-[12.5px] text-ink">{m.id}</span>
-          {m.name && <span className="block truncate text-[11px] text-ink-3">{m.name}</span>}
+          <span className="block truncate font-mono text-meta text-ink">{m.id}</span>
+          {m.name && <span className="block truncate text-submeta text-ink-3">{m.name}</span>}
         </span>
         {isDefault ? (
           <span className={cx(MODEL_DEFAULT, "bg-accent-tint font-medium text-accent")}>{t("settings-providerwizard.default")}</span>
@@ -1313,7 +1330,7 @@ function ModelRow({ m, showEffort, isDefault, onChange, onDefault }: { m: FormMo
       </div>
       {m.checked && (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 pl-6.5">
-          <label className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
+          <label className="flex items-center gap-1.5 text-submeta text-ink-3">
             <span className="whitespace-nowrap">{t("settings-providerwizard.context")}</span>
             <input value={m.context_window} onChange={(e) => onChange({ context_window: e.target.value })} inputMode="numeric" placeholder="200000" aria-label={t("settings-providerwizard.context_window", { id: m.id })}
               className={cx(SMALL, "w-[104px] font-mono tabular-nums")} />
@@ -1326,7 +1343,7 @@ function ModelRow({ m, showEffort, isDefault, onChange, onDefault }: { m: FormMo
               </button>
             ))}
           </div>
-          <label className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
+          <label className="flex items-center gap-1.5 text-submeta text-ink-3">
             <span className="whitespace-nowrap">{t("settings-providerwizard.default_effort_short")}</span>
             <select value={m.default_effort} onChange={(e) => onChange({ default_effort: e.target.value })} aria-label={t("settings-providerwizard.model_default_effort", { id: m.id })} className={SMALL}>
               <option value="">{t("settings-providerwizard.unspecified")}</option>
@@ -1387,7 +1404,7 @@ function Advanced({ f, setF, set, hadEnv }: {
   const ids = useMemo(() => checkedIds(f), [f.models]);
   const launcher = f.kind !== "api";
   const chat = !launcher && f.api === "chat";
-  if (chat) return <p className="text-[11.5px] leading-relaxed text-ink-3">{t("settings-providerwizard.chat_advanced_hint")}</p>;
+  if (chat) return <p className="text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.chat_advanced_hint")}</p>;
   return (
     <>
       {launcher && hasTiers(f) && (
@@ -1396,8 +1413,8 @@ function Advanced({ f, setF, set, hadEnv }: {
           <TierSelect label={t("settings-providerwizard.tier_model", { tier: "Fable" })} value={f.fable_model} ids={ids} def={f.model.trim()} auto={f.tier_source.fable === "auto"} onChange={(v) => setF((x) => setTier(x, "fable", v))} />
           <div className="flex items-center gap-3 sm:pt-5">
             <span className="min-w-0 flex-1">
-              <span className="block text-[12px] font-medium text-ink-2">{t("settings-providerwizard.force_subagent")}</span>
-              <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-3">{t("settings-providerwizard.force_subagent_hint")}</span>
+              <span className="block text-meta font-medium text-ink-2">{t("settings-providerwizard.force_subagent")}</span>
+              <span className="mt-0.5 block text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.force_subagent_hint")}</span>
             </span>
             <Switch on={f.subagent_force} onChange={set("subagent_force")} label={t("settings-providerwizard.force_subagent")} />
           </div>
@@ -1535,8 +1552,8 @@ function ClaudeTiers({ f, setF, saved, open, onToggle }: { f: ProviderForm; setF
     <section aria-labelledby={titleId} className="flex flex-col gap-2.5 rounded-card bg-inset p-3 shadow-hairline">
       <div className="flex items-start gap-3">
         <span className="min-w-0 flex-1">
-          <span id={titleId} className="block text-[12.5px] font-medium text-ink-2">{t("settings-providerwizard.tiers_title")}</span>
-          <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-3">{t("settings-providerwizard.tiers_intro")}</span>
+          <span id={titleId} className="block text-label font-medium text-ink-2">{t("settings-providerwizard.tiers_title")}</span>
+          <span className="mt-0.5 block text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.tiers_intro")}</span>
         </span>
         <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={bodyId}
           className="touch-hit inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] font-medium text-accent hover:underline">
@@ -1557,11 +1574,11 @@ function ClaudeTiers({ f, setF, saved, open, onToggle }: { f: ProviderForm; setF
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5">
             {lines.map((l) => (
               <div key={l.row} className="contents">
-                <dt className="text-[11.5px] text-ink-3">{ROW_NAME[l.row]()}</dt>
+                <dt className="text-submeta text-ink-3">{ROW_NAME[l.row]()}</dt>
                 <dd className="flex min-w-0 items-center gap-1.5">
                   <span className={cx("truncate font-mono text-[12px]", l.model ? "text-ink" : "text-ink-3")}>{l.model || t("settings-providerwizard.same_as_default")}</span>
                   {l.auto ? <Pill>{t("settings-providerwizard.tier_auto")}</Pill> : l.follows && l.model ? (
-                    <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{l.follows === "small" ? t("settings-providerwizard.tier_follows_small") : t("settings-providerwizard.tier_is_default")}</span>
+                    <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">{l.follows === "small" ? t("settings-providerwizard.tier_follows_small") : t("settings-providerwizard.tier_is_default")}</span>
                   ) : null}
                 </dd>
               </div>
@@ -1569,9 +1586,9 @@ function ClaudeTiers({ f, setF, saved, open, onToggle }: { f: ProviderForm; setF
           </dl>
         )}
       </div>
-      {lines.some((l) => l.auto) && <p className="text-[11px] leading-relaxed text-ink-3">{t("settings-providerwizard.tiers_auto_note")}</p>}
+      {lines.some((l) => l.auto) && <p className="text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.tiers_auto_note")}</p>}
       {advice && (
-        <div role="status" className={cx("flex items-start gap-1.5 text-[12px] leading-relaxed", advice.sameAsOpus ? "text-orange" : "text-ink-2")}>
+        <div role="status" className={cx("flex items-start gap-1.5 text-meta leading-relaxed", advice.sameAsOpus ? "text-orange" : "text-ink-2")}>
           <Icon name={advice.sameAsOpus ? "warning" : "sparkles"} size={12} stroke={2.2} className="mt-1 shrink-0" />
           <span className="min-w-0 flex-1 break-words">
             {adviceText(advice)}

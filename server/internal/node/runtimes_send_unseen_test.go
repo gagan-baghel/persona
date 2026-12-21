@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -171,7 +173,7 @@ func TestRuntimeHandleSendUnseen(t *testing.T) {
 		answer := make(chan runtimeUnseenAnswer, 1)
 		go func() { answer <- f.call(proto.MethodSessionSendUnseen) }()
 		waitFor(t, "guarded retry waiting for input", func() bool {
-			_, canRetry := f.n.sends.completed("m1")
+			_, canRetry := f.n.execution().Deliveries().Completed("m1")
 			return !canRetry
 		})
 		f.mutateEcho(t, func(r *echoRecord) { r.SentAt = r.SentAt.Add(-time.Second) })

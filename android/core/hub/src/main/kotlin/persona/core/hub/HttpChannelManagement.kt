@@ -8,6 +8,7 @@ import persona.core.contracts.api.ChannelManagement
 import persona.core.contracts.api.ChannelNotFound
 import persona.core.contracts.api.ChannelReadOnly
 import persona.core.contracts.api.ChannelRejected
+import persona.core.contracts.api.ChannelSettingsMoved
 import persona.core.contracts.api.ChannelsUnsupported
 import persona.core.contracts.api.HubChannel
 import kotlinx.coroutines.flow.Flow
@@ -18,7 +19,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.HttpUrl
@@ -53,6 +56,7 @@ class HttpChannelManagement internal constructor(
     override suspend fun channel(id: String) = detail(call(path(id), "GET"))
 
     override suspend fun update(id: String, change: ChannelChange) = detail(call(path(id), "PUT", buildJsonObject {
+        change.expectedRevision?.trim()?.takeIf { it.isNotEmpty() }?.let { put("expected_revision", it) }
         change.enabled?.let { put("enabled", it) }
         change.target?.let { target ->
             putJsonObject("target") {
@@ -61,6 +65,8 @@ class HttpChannelManagement internal constructor(
                 target.sessionId?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
             }
         }
+        change.threadMode?.trim()?.takeIf { it.isNotEmpty() }?.let { put("thread_mode", it) }
+        change.threadIdleHours?.let { put("thread_idle_hours", it) }
         if (change.features.isNotEmpty()) putJsonObject("features") { change.features.forEach { (key, on) -> put(key, on) } }
     }))
 
@@ -96,10 +102,17 @@ class HttpChannelManagement internal constructor(
         throw refused(failure) ?: failure
     }
 
-    /** The hub's refusals that the page words itself: a value it will not take, a channel set up elsewhere, none such. */
+    /** The hub's refusals that the page words itself: a value it will not take, a channel set up elsewhere, a conflict, none such. */
     private fun refused(failure: HubFailure): Exception? = when {
         failure.status == 400 && failure.code == "invalid" -> ChannelRejected(failure.message)
         failure.status == 409 && failure.code == "read_only" -> ChannelReadOnly(failure.message)
+        failure.status == 409 && (failure.code == "settings_moved" || failure.code == "configuration_conflict") -> {
+            val current = runCatching {
+                (JsonCodec.parseToJsonElement(failure.body.orEmpty()) as? JsonObject)?.get("current") as? JsonObject
+            }.getOrNull()
+            val revision = (current?.get("revision") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ChannelSettingsMoved(failure.message, currentRevision = revision)
+        }
         failure.status == 404 && failure.code == "not_found" -> ChannelNotFound()
         else -> null
     }

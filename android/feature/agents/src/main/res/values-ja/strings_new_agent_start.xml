@@ -7,7 +7,7 @@
     <string name="agents_new_blocked_machine_offline">このコンピューターはオフラインです。</string>
     <string name="agents_new_blocked_directory_missing">開始する前にディレクトリを選んでください。</string>
     <string name="agents_new_blocked_directory_invalid">開始する前に有効なディレクトリを選んでください。</string>
-    <string name="agents_new_blocked_no_launchers">このコンピューターには使えるランチャーがありません。</string>
+    <string name="agents_new_blocked_no_launchers">このコンピューターには利用できるランチャーがありません。</string>
     <string name="agents_new_blocked_launcher_missing">開始する前にランチャーを選んでください。</string>
     <string name="agents_new_blocked_orchestrator">オーケストレーターの役割モデルを修正してください。</string>
     <string name="agents_new_blocked_attachment_failed">失敗した添付ファイルを再試行するか削除してください。</string>

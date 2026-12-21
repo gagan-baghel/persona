@@ -287,44 +287,37 @@ func TestScheduleSentRunSurvivesOutcomeWriteFailure(t *testing.T) {
 	}
 }
 
-type blockedScheduleWrite struct {
-	Store
-	once    sync.Once
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (st *blockedScheduleWrite) PutSetting(ctx context.Context, key string, value any) error {
-	blocked := false
-	if key == schedule.TasksKey {
-		st.once.Do(func() {
-			blocked = true
-			close(st.entered)
-		})
-	}
-	if blocked {
-		select {
-		case <-st.release:
-			return errors.New("injected delayed write failure")
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return st.Store.PutSetting(ctx, key, value)
-}
-
 func TestScheduleFailedMutationPreservesConcurrentChanges(t *testing.T) {
 	for _, outcome := range []bool{false, true} {
 		t.Run(map[bool]string{false: "user edit", true: "runtime outcome"}[outcome], func(t *testing.T) {
 			s, _, base := scheduleStorageFixture(t)
-			st := &blockedScheduleWrite{Store: base, entered: make(chan struct{}), release: make(chan struct{})}
+			var blockOnce sync.Once
+			entered, release := make(chan struct{}), make(chan struct{})
+			st := &storeOver{Store: base, putSetting: func(ctx context.Context, key string, value any) error {
+				blocked := false
+				if key == schedule.TasksKey {
+					blockOnce.Do(func() {
+						blocked = true
+						close(entered)
+					})
+				}
+				if blocked {
+					select {
+					case <-release:
+						return errors.New("injected delayed write failure")
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return base.PutSetting(ctx, key, value)
+			}}
 			s.setStore(func() Store { return st })
 			failed := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				failed <- scheduleRequest(s, "PUT", "tasks/daily", `{"title":"Rejected","prompt":"Rejected","repeat":"daily","time":"10:00","enabled":false}`)
 			}()
 			select {
-			case <-st.entered:
+			case <-entered:
 			case <-time.After(5 * time.Second):
 				t.Fatal("mutation did not reach the failing write")
 			}
@@ -337,7 +330,7 @@ func TestScheduleFailedMutationPreservesConcurrentChanges(t *testing.T) {
 					_, _, _ = s.schedule().ForgetConversation(context.Background(), "once")
 				}
 			}()
-			close(st.release)
+			close(release)
 			if w := <-failed; w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("failed write: HTTP %d: %s", w.Code, w.Body)
 			}

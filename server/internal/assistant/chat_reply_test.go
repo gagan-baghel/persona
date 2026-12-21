@@ -425,21 +425,27 @@ func TestChatReplyRelaySettingOnAndOff(t *testing.T) {
 	}
 }
 
-func answerPhoneSettingsCard(t *testing.T, s *Service, allow bool, check func(proto.Interaction)) {
+// answerPhoneSettingsCard answers the next card from a goroutine; want is the answer's outcome (answerEnded). The
+// tool call can return before that answer does, so the test's cleanup waits for it and reports it in the test.
+func answerPhoneSettingsCard(t *testing.T, s *Service, allow bool, want string, check func(proto.Interaction)) {
 	t.Helper()
+	answered := make(chan error, 1)
+	t.Cleanup(func() {
+		if err := <-answered; !answerEnded(err, want) {
+			t.Errorf("phone confirmation answer = %v, want %q", err, want)
+		}
+	})
 	go func() {
 		q, ok := awaitCard(s)
 		if !ok {
-			t.Error("missing phone confirmation card")
+			answered <- errors.New("missing phone confirmation card")
 			return
 		}
 		if check != nil {
 			check(q)
 		}
-		raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-		if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
-			t.Error(err)
-		}
+		_, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: q.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})})
+		answered <- err
 	}()
 }
 
@@ -495,7 +501,7 @@ func TestChatReplyMutedChatsSetting(t *testing.T) {
 	}
 
 	// Declining the add card changes nothing.
-	answerPhoneSettingsCard(t, h.s, false, func(q proto.Interaction) {
+	answerPhoneSettingsCard(t, h.s, false, "", func(q proto.Interaction) {
 		want := i18n.T(i18n.Default, "assistant-settings_tool.change_chat_reply_relay_muted_add", i18n.Args{"title": "On-call", "chat": replyChat})
 		if cardChange(q.Summary) != want {
 			t.Errorf("card summary = %q, want %q", q.Summary, want)
@@ -509,7 +515,7 @@ func TestChatReplyMutedChatsSetting(t *testing.T) {
 	}
 
 	// Approving the add card saves the normalized chat ID, drops queued chat_reply for that chat only, and keeps other chats.
-	answerPhoneSettingsCard(t, h.s, true, nil)
+	answerPhoneSettingsCard(t, h.s, true, "", nil)
 	if res := settingsTool(h.s, `{"action":"add","key":"`+chatReplyMutedChatsKey+`","value":"chat:1:`+replyChat+`"}`); res.IsError || !strings.Contains(res.Content[0].Text, replyChat) {
 		t.Fatalf("approved add = %+v", res)
 	}
@@ -563,7 +569,7 @@ func TestChatReplyMutedChatsSetting(t *testing.T) {
 			t.Fatalf("missing localization for %s: %q", lang, s)
 		}
 	}
-	answerPhoneSettingsCard(t, h.s, true, func(q proto.Interaction) {
+	answerPhoneSettingsCard(t, h.s, true, "", func(q proto.Interaction) {
 		want := i18n.T(i18n.Default, "assistant-settings_tool.change_chat_reply_relay_muted_remove", i18n.Args{"title": "On-call", "chat": replyChat})
 		if cardChange(q.Summary) != want {
 			t.Errorf("remove card summary = %q, want %q", q.Summary, want)
@@ -598,8 +604,8 @@ func TestChatReplyMutedChatsCapEnforcedOnApply(t *testing.T) {
 	}
 	setSettings(t, h.s, func(v *Settings) { v.ChatReplyMutedChats = seed })
 
-	// Fill the remaining slot while the confirmation card is waiting for approval.
-	answerPhoneSettingsCard(t, h.s, true, func(proto.Interaction) {
+	// Fill the remaining slot while the card waits. Its Allow then applies nothing, so the answer is 410 (#35410).
+	answerPhoneSettingsCard(t, h.s, true, "approval_not_applied", func(proto.Interaction) {
 		setSettings(t, h.s, func(v *Settings) {
 			v.ChatReplyMutedChats = append(slices.Clone(seed), chatReplyMutedChat{Chat: "feed-concurrent"})
 		})
@@ -673,8 +679,8 @@ func TestChatReplyAutoStopOnOwnerTakeover(t *testing.T) {
 			}}, nil
 		})
 		h.round(migratedConnectorID, replyBatch(replyChat, KindDM, peerAt, "m2"))
-		if q := h.queued("conv-a"); len(q) != 0 {
-			t.Fatalf("expected queued chat_reply dropped on owner takeover, got %+v", q)
+		if q := h.queued("conv-a"); len(q) != 1 || q[0].Chat != nil || !strings.Contains(q[0].Text, "todo_complete") {
+			t.Fatalf("expected only the owner-takeover notice queued (the chat_reply dropped), got %+v", q)
 		}
 		if told := h.told("conv-a"); len(told) != 0 {
 			t.Fatalf("expected no relayed message after takeover: %q", told)

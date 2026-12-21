@@ -71,7 +71,7 @@ class CheckTests(unittest.TestCase):
     def test_update_lowers_and_refuses_to_raise(self):
         root = tree({"docs/a.md": "中文\n"}, {"docs/a.md": 2, "docs/gone.md": 1})
         self.assertEqual(self.run_main(root, "--update")[0], 0)
-        self.assertEqual(json.loads((root / ratchet.BASELINE_REL).read_text()), {"docs/a.md": 1})
+        self.assertEqual(json.loads((root / ratchet.BASELINE_REL).read_text(encoding="utf-8")), {"docs/a.md": 1})
         (root / "docs/b.md").write_text("中文\n", encoding="utf-8")
         code, _, err = self.run_main(root, "--update")
         self.assertEqual(code, 1)

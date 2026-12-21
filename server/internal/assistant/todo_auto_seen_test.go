@@ -18,9 +18,7 @@ import (
 func acceptReviewForTest(t *testing.T, s *Service, todoID string, extra map[string]any) {
 	t.Helper()
 	payload := map[string]any{
-		"todo_id": todoID,
-		"verdict": reviewAccepted,
-		"note":    "Verified and merged",
+		"todo_id": todoID, "verdict": reviewAccepted, "note": "Verified and merged",
 		"checks": []map[string]any{
 			{"criterion": "PR 合并到 master", "met": true, "evidence": "merged"},
 			{"criterion": "浅色 / 深色截图贴进 PR", "met": true, "evidence": "attached"},
@@ -59,82 +57,41 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 		wantWorkerSeen bool
 	}{
 		{
-			name:           "saved opt-out still auto-sees autonomous",
-			todosV2:        false,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   true,
-			wantWorkerSeen: true,
+			name: "saved opt-out still auto-sees autonomous", todosV2: false, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusDone, workerState: proto.StateUnread, wantTodoSeen: true, wantWorkerSeen: true,
 		},
 		{
-			name:           "todos_v2 on autonomous done auto-sees todo and finished worker",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   true,
-			wantWorkerSeen: true,
+			name: "todos_v2 on autonomous done auto-sees todo and finished worker", todosV2: true, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusDone, workerState: proto.StateUnread, wantTodoSeen: true, wantWorkerSeen: true,
 		},
 		{
-			name:           "todos_v2 on autonomous skips working worker without blocking",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusWorking,
-			workerState:    proto.StateWorking,
-			wantTodoSeen:   true,
+			name: "todos_v2 on autonomous skips working worker without blocking", todosV2: true, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusWorking, workerState: proto.StateWorking, wantTodoSeen: true, wantWorkerSeen: false,
+		},
+		{
+			name: "todos_v2 on autonomous skips needs_you worker without blocking", todosV2: true, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusDone, workerState: proto.StateNeedsYou, wantTodoSeen: true, wantWorkerSeen: false,
+		},
+		{
+			name: "todos_v2 on autonomous skips offline worker without blocking", todosV2: true, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusOffline, workerState: proto.StateIdle, wantTodoSeen: true, wantWorkerSeen: false,
+		},
+		{
+			name: "todos_v2 on autonomous with user_check never auto-sees", todosV2: true, audience: db.AudienceAutonomous, userCheck: true,
+			workerStatus: proto.StatusDone, workerState: proto.StateUnread, wantTodoSeen: false, wantWorkerSeen: false,
+		},
+		{
+			name: "todos_v2 on autonomous with outcome=cannot never auto-sees", todosV2: true, audience: db.AudienceAutonomous,
+			outcome: outcomeCannot, workerStatus: proto.StatusDone, workerState: proto.StateUnread, wantTodoSeen: false,
 			wantWorkerSeen: false,
 		},
 		{
-			name:           "todos_v2 on autonomous skips needs_you worker without blocking",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateNeedsYou,
-			wantTodoSeen:   true,
-			wantWorkerSeen: false,
+			name: "todos_v2 on human never auto-sees", todosV2: true, audience: db.AudienceHuman, workerStatus: proto.StatusDone,
+			workerState: proto.StateUnread,
 		},
 		{
-			name:           "todos_v2 on autonomous skips offline worker without blocking",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusOffline,
-			workerState:    proto.StateIdle,
-			wantTodoSeen:   true,
-			wantWorkerSeen: false,
-		},
-		{
-			name:           "todos_v2 on autonomous with user_check never auto-sees",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			userCheck:      true,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
-			wantWorkerSeen: false,
-		},
-		{
-			name:           "todos_v2 on autonomous with outcome=cannot never auto-sees",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			outcome:        outcomeCannot,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
-			wantWorkerSeen: false,
-		},
-		{
-			name:         "todos_v2 on human never auto-sees",
-			todosV2:      true,
-			audience:     db.AudienceHuman,
-			workerStatus: proto.StatusDone,
-			workerState:  proto.StateUnread,
-		},
-		{
-			name:         "todos_v2 on unset audience never auto-sees",
-			todosV2:      true,
-			workerStatus: proto.StatusDone,
-			workerState:  proto.StateUnread,
+			name: "todos_v2 on unset audience never auto-sees", todosV2: true, workerStatus: proto.StatusDone,
+			workerState: proto.StateUnread,
 		},
 	}
 
@@ -146,12 +103,7 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 				t.Fatalf("set audience: %v", err)
 			}
 			f.setSessions("box", proto.Session{
-				SessionID: "s1",
-				MachineID: "box",
-				Cwd:       "/code/app",
-				Agent:     "claude",
-				Status:    tc.workerStatus,
-				State:     tc.workerState,
+				SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: tc.workerStatus, State: tc.workerState,
 				UpdatedAt: time.Now().UTC(),
 			})
 			if tc.audience == db.AudienceHuman {
@@ -199,12 +151,7 @@ func TestTodosV2AutoSeenUndoProtection(t *testing.T) {
 		t.Fatalf("set audience: %v", err)
 	}
 	f.setSessions("box", proto.Session{
-		SessionID: "s1",
-		MachineID: "box",
-		Cwd:       "/code/app",
-		Agent:     "claude",
-		Status:    proto.StatusDone,
-		State:     proto.StateUnread,
+		SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread,
 		UpdatedAt: time.Now().UTC(),
 	})
 
@@ -279,12 +226,7 @@ func TestTodosV2AutoSeenUndoSurvivesRestart(t *testing.T) {
 		t.Fatalf("set audience: %v", err)
 	}
 	f.setSessions("box", proto.Session{
-		SessionID: "s1",
-		MachineID: "box",
-		Cwd:       "/code/app",
-		Agent:     "claude",
-		Status:    proto.StatusDone,
-		State:     proto.StateUnread,
+		SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread,
 		UpdatedAt: time.Now().UTC(),
 	})
 

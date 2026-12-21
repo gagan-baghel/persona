@@ -1,6 +1,6 @@
 // A menu, editor or drag belongs to the manager, login, profile and list that opened it.
 import { credentialOwner, getToken, onCredentialChange } from "./api";
-import { clearGroupPreview, conversationGroups, groupPreview, groupsSupported, sameGroups } from "./conversation-groups";
+import { clearGroupPreview, conversationGroups, groupPreview, groupsSupported, sameGroupProfile, sameGroups } from "./conversation-groups";
 import { uuid } from "./format";
 import { onDefaultManager, onManagerChoice, shownManager } from "./manager-choice";
 import { liveAssistantProfile } from "./store";
@@ -40,8 +40,9 @@ export function groupProfileCurrent(profile: AssistantInfo | null | undefined): 
 
 /** Check again immediately before dispatch (including a lazy import or a retry). Previews never enter this comparison. */
 export function groupWriteCurrent({ scope, profile, settingsRevision, expected }: GroupWriteContext): boolean {
-  return scopeCurrent(scope) && groupProfileCurrent(profile) && settingsRevision === profile.settings_revision
-    && sameGroups(conversationGroups(profile), expected);
+  const current = liveAssistantProfile(scope.owner);
+  return scopeCurrent(scope) && groupProfileCurrent(current) && sameGroupProfile(profile, current)
+    && settingsRevision === current.settings_revision && sameGroups(conversationGroups(current), expected);
 }
 
 /** Only a confirmed post-write read may bind a successor (another editor change or Undo) to the original scope. */

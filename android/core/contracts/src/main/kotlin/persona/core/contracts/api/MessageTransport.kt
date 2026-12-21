@@ -31,6 +31,8 @@ data class MessageRequest(
     val via: String? = null,
     /** Inline image payloads sent alongside [text] (e.g. recovered compact-and-resend messages). */
     val images: List<ImagePayload> = emptyList(),
+    /** Explicit follow-up delivery intent (`true` = steer, `false` = queue, `null` = omit). */
+    val steer: Boolean? = null,
 ) {
     val headers: Map<String, String> get() = ProtocolCompatibility.operationHeaders(opId) + ("X-Persona-Features" to AgentMessageHoldFeature)
 }

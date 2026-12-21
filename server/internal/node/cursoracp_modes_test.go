@@ -1,3 +1,5 @@
+//go:build !node_shard || node_cursoracp
+
 package node
 
 import (
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -202,8 +205,8 @@ func TestCursorACPSessionModesAutoFallbackAndReply(t *testing.T) {
 	}
 
 	// Verify persisted state on disk reflects bypassPermissions, not default.
-	uuid, _ := cursorACPUUIDFromID(sid)
-	st := readCursorACPState(filepath.Join(cursorACPSessionsRoot(home), uuid))
+	uuid, _ := cursor.ECursorACPUUIDFromID(sid)
+	st := cursor.EReadCursorACPState(filepath.Join(cursor.ECursorACPSessionsRoot(home), uuid))
 	if st.PermissionMode != proto.ModeBypass {
 		t.Fatalf("persisted state permission_mode = %q, want %q", st.PermissionMode, proto.ModeBypass)
 	}
@@ -267,23 +270,23 @@ func TestCursorACPModeChangeWhileIdleReclaimedSurvivesSessionLoad(t *testing.T) 
 	})
 	sid := startFakeCursorSession(t, n, workDir, proto.ModeDefault)
 
-	// Reclaim the idle subprocess so s.proc == nil.
-	rh.cursorACP.mu.Lock()
-	bridge := rh.cursorACP.active
-	rh.cursorACP.mu.Unlock()
+	// Reclaim the idle subprocess so s.ProcForTest() == nil.
+	rh.cursorACP().mu.Lock()
+	bridge := rh.cursorACP().active
+	rh.cursorACP().mu.Unlock()
 	if bridge == nil {
 		t.Fatal("cursorACPBridge not active")
 	}
-	bridge.mu.Lock()
-	sess := bridge.sessions[sid]
-	bridge.mu.Unlock()
+	bridge.BridgeMuForTest().Lock()
+	sess := bridge.SessionsForTest()[sid]
+	bridge.BridgeMuForTest().Unlock()
 	if sess == nil {
 		t.Fatalf("session %s not in bridge map", sid)
 	}
-	bridge.reclaimIfIdle(sess)
-	sess.mu.Lock()
-	procAfterReclaim := sess.proc
-	sess.mu.Unlock()
+	bridge.ReclaimIfIdleForTest(sess)
+	sess.MuLockForTest()
+	procAfterReclaim := sess.ProcForTest()
+	sess.MuUnlockForTest()
 	if procAfterReclaim != nil {
 		t.Fatal("expected proc == nil after reclaimIfIdle")
 	}

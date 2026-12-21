@@ -37,12 +37,12 @@ class VoicePackageRecordTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def git(self, *args):
-        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, encoding="utf-8").stdout.strip()
 
     def write(self, path, text):
         p = self.root / path
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        p.write_text(text, encoding="utf-8")
 
     def commit(self, msg):
         self.git("add", "-A")
@@ -80,7 +80,7 @@ class VoicePackageRecordTest(unittest.TestCase):
     def test_a_stale_digest_fails_even_with_a_new_version(self):
         self.main_with_record()
         self.branch(self.base)
-        old = json.loads((self.root / vpr.RECORD).read_text())["digest"]
+        old = json.loads((self.root / vpr.RECORD).read_text(encoding="utf-8"))["digest"]
         self.write(SESSION, "package voice\n\nfunc f() {}\n")
         self.record("1.0.3", old)
         failures = self.check()
@@ -169,7 +169,7 @@ class VoicePackageRecordTest(unittest.TestCase):
             'for a in "$@"; do\n'
             '  if [ "$a" = "merge-tree" ]; then echo "usage: git merge-tree <base-tree> <branch1> <branch2>" >&2; exit 129; fi\n'
             "done\n"
-            f'exec "{real}" "$@"\n')
+            f'exec "{real}" "$@"\n', encoding="utf-8")
         (shim / "git").chmod(0o755)
         old = os.environ["PATH"]
         os.environ["PATH"] = f"{shim}{os.pathsep}{old}"

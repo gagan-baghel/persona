@@ -267,6 +267,8 @@ data class HubManager(
     @SerialName("module_features") val moduleFeatures: Set<String>? = null,
     /** Pure `/api/v1/assistant/capabilities` catalog support; absent (false) on older managers. */
     @SerialName("capabilities_catalog_v1") val capabilitiesCatalogV1: Boolean = false,
+    /** Assistant integrations projection (`/api/v1/assistant/integrations`) support; absent (false) on older managers. */
+    @SerialName("integrations_projection_v1") val integrationsProjectionV1: Boolean = false,
 ) {
     val isInstalling: Boolean get() = !installing.isNullOrBlank()
 }

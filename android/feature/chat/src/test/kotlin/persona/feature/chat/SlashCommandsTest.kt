@@ -64,7 +64,7 @@ class SlashCommandsTest {
     }
 
     @Test fun theSameFiveAsIosWithTheirMessages() {
-        assertEquals(listOf("继续", "/compact", "/context", "把当前改动按规范提交并推送", "简要汇报一下目前的进展、还剩什么"),
+        assertEquals(listOf("继续", "/compact", "/context", "请按规范提交当前改动并推送", "简要汇报目前的进展和剩余事项"),
             SlashCommand.all(res).map { it.text })
         assertEquals(listOf("继续", "压缩上下文 /compact", "查看上下文 /context", "提交并推送", "汇报进展"), SlashCommand.all(res).map { it.title })
         assertTrue(SlashCommand.clearCommand(res).clear)

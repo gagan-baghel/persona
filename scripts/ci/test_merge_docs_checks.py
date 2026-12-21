@@ -44,13 +44,13 @@ class MergeDocsChecksTests(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=Test", "-c",
-                               "user.email=test@example.com", *args], check=True, capture_output=True, text=True,
+                               "user.email=test@example.com", *args], check=True, capture_output=True, encoding="utf-8",
                               timeout=30).stdout.strip()
 
     def write(self, path, text):
         file = self.repo / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
+        file.write_text(text, encoding="utf-8")
 
     def commit(self):
         self.git("add", "-A")
@@ -60,7 +60,7 @@ class MergeDocsChecksTests(unittest.TestCase):
     def run_gate(self, base, head):
         result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/ci/merge_docs_checks.py"),
                                  "--root", str(self.repo), "--base", base, "--head", head],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, encoding="utf-8", timeout=30)
         return result.returncode, result.stdout, result.stderr
 
     def assert_cli_verdict(self, markdown, code, message):

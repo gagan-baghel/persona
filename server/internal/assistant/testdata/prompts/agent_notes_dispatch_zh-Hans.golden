@@ -19,5 +19,6 @@ Read the acceptance criteria.
 其他工作规矩（用 kb_agent_read 按路径读取）：
 - topics/large/agent-notes.md — Large
 - topics/other/agent-notes.md — Other
+工具列表里没有 kb_agent_read 时，它被 Persona 折叠了：先用 persona_tools_search 查到它，再用 persona_tool_call 调用（name 填 kb_agent_read，arguments 填 {"path": "<路径>"}）；只有 persona_call 时用它，参数相同。
 有 1 篇规矩因预算限制仅列在索引中。
 </persona-agent-notes>

@@ -130,17 +130,61 @@ enum AssistantScheduleText {
         return parts.isEmpty ? nil : (parts.joined(separator: " · "), r.permissionMode == "bypassPermissions")
     }
 
-    /// The last run in a few words, nil when it never ran: "Last Today 09:00 · Succeeded".
-    static func lastRun(_ r: APIClient.ScheduledTask) -> (text: String, failed: Bool)? {
-        guard let at = r.lastRun else { return nil }
-        let word = switch r.lastStatus {
-        case "failed": String(localized: "Failed")
-        case "skipped": String(localized: "Skipped")
-        case "ok": String(localized: "Ran")
-        default: String(localized: "Ran")
+    /// Resolved summary of a scheduled task's latest run, combining `run_states` with `last_phase` / `last_phase_at`.
+    struct LastRunSummary: Equatable, Sendable {
+        var at: Date
+        var phase: ScheduledRunPhase
+        var text: String
+        var error: String?
+        var chatTarget: APIClient.ScheduleRun.ChatTarget?
+        var quiet: Bool = false
+        var ownerSkipped: Bool = false
+
+        var failed: Bool { phase.isDefiniteFailure }
+    }
+
+    /// The last run in a few words, nil when it never ran: "Last Today 09:00 · Completed", "Last Today 09:00 · Received", etc.
+    static func lastRun(
+        _ r: APIClient.ScheduledTask,
+        latestRun: APIClient.ScheduleRun? = nil,
+        fallbackMachine: String? = nil,
+        now: Date = .now
+    ) -> LastRunSummary? {
+        if let run = latestRun, r.effectiveLastRunAt == nil || run.at >= r.effectiveLastRunAt! {
+            let phase = run.resolvedPhase
+            let word = AssistantRunText.statusWord(run)
+            let when = moment(run.at, now: now)
+            return LastRunSummary(
+                at: run.at,
+                phase: phase,
+                text: String(localized: "Last \(when) · \(word)"),
+                error: run.error,
+                chatTarget: run.chatTarget(fallbackMachine: fallbackMachine),
+                quiet: run.quiet == true,
+                ownerSkipped: run.ownerSkipped == true
+            )
         }
-        let when = moment(at)
-        return (String(localized: "Last \(when) · \(word)"), r.lastStatus == "failed")
+        guard let at = r.effectiveLastRunAt else { return nil }
+        let phase = r.resolvedLastPhase
+        let word = AssistantRunText.statusWord(phase)
+        let when = moment(at, now: now)
+        let execTarget: APIClient.ScheduleRun.ChatTarget? = {
+            guard let sid = r.lastSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty else { return nil }
+            let preferredMachine = sid == r.sessionID ? r.machineID : r.runMachineID
+            let resolvedMachine = [preferredMachine, fallbackMachine]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            guard let resolvedMachine else { return nil }
+            return APIClient.ScheduleRun.ChatTarget(key: SessionKey(machineID: resolvedMachine, sessionID: sid), isSource: false)
+        }()
+        let target = execTarget ?? (phase.isUnresolved ? r.originConversation.map { .init(key: $0, isSource: true) } : nil)
+        return LastRunSummary(
+            at: at,
+            phase: phase,
+            text: String(localized: "Last \(when) · \(word)"),
+            error: r.lastError,
+            chatTarget: target
+        )
     }
 
     /// An SF Symbol for a task, from its title.
@@ -295,7 +339,7 @@ struct AssistantRoutinesView: View {
 
     private func row(_ t: APIClient.ScheduledTask) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
-            AssistantTaskRow(task: t, open: { editing = t }) { on in
+            AssistantTaskRow(task: t, latestRun: page.latestRun(for: t.id), open: { editing = t }) { on in
                 var changed = t
                 changed.enabled = on
                 Haptics.tap()
@@ -315,10 +359,18 @@ struct AssistantRoutinesView: View {
     }
 
     /// The conversations the task's runs went into, under its row (#2838): they are kept here, not in the sidebar's
-    /// Recent. A tap opens one.
+    /// Recent. While an outcome is unresolved, also keeps an execution or explicitly labeled source chat openable.
     @ViewBuilder private func chats(_ t: APIClient.ScheduledTask) -> some View {
-        let chats = AssistantTaskChats.chats(of: t, runs: page.lastRuns, machineID: model.assistantConfig?.machineID ?? model.hubMachineID)
-        if !chats.isEmpty {
+        let fallbackMachine = model.assistantConfig?.machineID ?? model.hubMachineID
+        let chats = AssistantTaskChats.chats(of: t, runs: page.lastRuns, machineID: fallbackMachine)
+        let unresolvedTarget: APIClient.ScheduleRun.ChatTarget? = {
+            guard let last = AssistantScheduleText.lastRun(t, latestRun: page.latestRun(for: t.id), fallbackMachine: fallbackMachine),
+                  last.phase.isUnresolved,
+                  let target = last.chatTarget,
+                  !chats.contains(where: { $0.key == target.key }) else { return nil }
+            return target
+        }()
+        if !chats.isEmpty || unresolvedTarget != nil {
             FlowLayoutRow(spacing: Theme.Space.xs) {
                 ForEach(Array(chats.enumerated()), id: \.element.key) { i, c in
                     let label = AssistantTaskChats.label(c, index: i)
@@ -331,6 +383,20 @@ struct AssistantRoutinesView: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Open the \(label) chat of “\(AssistantScheduleText.title(t))”")
                     .accessibilityIdentifier("task-chat-\(t.id)-\(i)")
+                }
+                if let unresolvedTarget {
+                    let chipLabel = unresolvedTarget.isSource
+                        ? String(localized: "Original chat [Schedule Phase]")
+                        : String(localized: "Run chat [Schedule Phase]")
+                    Button {
+                        Haptics.tap()
+                        model.openAssistantConversation(model.inHub(unresolvedTarget.key))
+                    } label: {
+                        Chip(text: chipLabel, symbol: Theme.Icon.conversation, look: .tint(Theme.accent))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Open the \(chipLabel) chat of “\(AssistantScheduleText.title(t))”")
+                    .accessibilityIdentifier("task-chat-unresolved-\(t.id)")
                 }
             }
             .padding(.leading, AppStyle.current.usesBeautifulUI ? Theme.Space.l : Theme.Size.wellM + Theme.Space.m)
@@ -357,6 +423,7 @@ struct AssistantRoutinesView: View {
 /// default, and an on/off switch. Tapping opens the editor.
 struct AssistantTaskRow: View {
     var task: APIClient.ScheduledTask
+    var latestRun: APIClient.ScheduleRun? = nil
     var open: () -> Void
     var toggle: (Bool) -> Void
 
@@ -372,7 +439,7 @@ struct AssistantTaskRow: View {
         let with = AssistantScheduleText.runsWith(t)
         let next = t.enabled ? (t.nextRun ?? t.at) : nil
         let notes = [t.enabled ? next.map { let m = AssistantScheduleText.moment($0); return String(localized: "Next \(m) [Session Panes 0881ca]") } : String(localized: "Off [Git Hub Thread Models 6744b4]"),
-                     with?.text, AssistantScheduleText.lastRun(t)?.text,
+                     with?.text, AssistantScheduleText.lastRun(t, latestRun: latestRun)?.text,
                      t.createdBy == "assistant" && t.repeats != .once ? String(localized: "By Persona") : nil].compactMap { $0 }
         return TaskRow(TaskItem(id: t.id, title: AssistantScheduleText.title(t),
                                 subtitle: AssistantScheduleText.ruleLine(t),
@@ -450,12 +517,18 @@ struct AssistantTaskRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if let last = AssistantScheduleText.lastRun(t) {
-                    Label(last.text, systemImage: last.failed ? Theme.Icon.errorFilled : Theme.Icon.done)
-                        .labelStyle(AssistantCompactLabel())
-                        .font(Theme.Font.label)
-                        .foregroundStyle(last.failed ? Theme.danger : Color.secondary)
-                        .lineLimit(1)
+                if let last = AssistantScheduleText.lastRun(t, latestRun: latestRun) {
+                    let (symbol, tint) = AssistantRunText.symbol(last.phase)
+                    Label {
+                        Text(last.text)
+                            .foregroundStyle(AssistantRunText.detailColor(last.phase))
+                    } icon: {
+                        ThemedIcon(symbol)
+                            .foregroundStyle(tint)
+                    }
+                    .labelStyle(AssistantCompactLabel())
+                    .font(Theme.Font.label)
+                    .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -653,34 +726,7 @@ struct AssistantTaskEditor: View {
             if showsPush { pushSection }
             if showsInbox { inboxSection }
             conversationSection
-            Section {
-                Button { Task { await runNow() } } label: {
-                    HStack {
-                        Label("Run Now", systemImage: Theme.Icon.run).lineLimit(1)
-                        Spacer()
-                        if running { ProgressView() }
-                    }
-                }
-                .disabled(running || !isValid)
-                // The task's own conversation has its own row above.
-                if let last = saved?.lastSessionID, !last.isEmpty, last != saved?.runSessionID {
-                    Button { open(SessionKey(machineID: machineID, sessionID: last)) } label: {
-                        HStack {
-                            Label("View Last Result", systemImage: Theme.Icon.conversation).lineLimit(1)
-                            Spacer()
-                            if let at = saved?.lastRun {
-                                Text(WhenText.text(of: at)).font(Theme.Font.body).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                    }
-                }
-            } footer: {
-                if saved?.lastStatus == "failed", let err = saved?.lastError {
-                    Text("The last run didn't start: \(err)").foregroundStyle(Theme.danger)
-                } else {
-                    Text("Running now doesn't change its schedule. See the result in the chat when it's done.")
-                }
-            }
+            runSection
             if !runs.isEmpty {
                 Section {
                     ForEach(runs.prefix(5)) { r in AssistantRunRow(run: r, showTitle: false) }
@@ -757,6 +803,60 @@ struct AssistantTaskEditor: View {
             }
         }
         #endif
+    }
+
+    /// Run Now plus the latest run's honest phase and direct execution/source chat link (no automatic resend on uncertain outcomes).
+    @ViewBuilder private var runSection: some View {
+        let last = saved.flatMap { AssistantScheduleText.lastRun($0, latestRun: runs.first, fallbackMachine: machineID) }
+        let lastTarget: APIClient.ScheduleRun.ChatTarget? = last?.chatTarget.flatMap { target in
+            (target.isSource || last?.phase.isUnresolved == true || target.key != saved?.ownConversation) ? target : nil
+        }
+        Section {
+            Button { Task { await runNow() } } label: {
+                HStack {
+                    Label("Run Now", systemImage: Theme.Icon.run).lineLimit(1)
+                    Spacer()
+                    if running { ProgressView() }
+                }
+            }
+            .disabled(running || !isValid)
+            if let last, let target = lastTarget {
+                let (symbol, tint) = AssistantRunText.symbol(last.phase)
+                let title: String = if target.isSource {
+                    String(localized: "Open Original Chat [Schedule Phase]")
+                } else if last.phase.isUnresolved {
+                    String(localized: "Open Run Chat [Schedule Phase]")
+                } else {
+                    String(localized: "View Last Result")
+                }
+                Button { open(target.key) } label: {
+                    HStack(spacing: Theme.Space.m) {
+                        ThemedIcon(symbol).font(Theme.Font.heading).foregroundStyle(tint)
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            Text(title).foregroundStyle(Color.primary).lineLimit(1)
+                            Text("\(AssistantRunText.statusWord(last.phase, quiet: last.quiet, ownerSkipped: last.ownerSkipped)) · \(WhenText.text(of: last.at))")
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(AssistantRunText.detailColor(last.phase))
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: Theme.Space.xs)
+                        ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.captionStrong).foregroundStyle(.tertiary)
+                    }
+                }
+                .accessibilityIdentifier("task.lastRunChat")
+            }
+        } footer: {
+            if let last, last.phase.isDefiniteFailure, let err = last.error, !err.isEmpty {
+                Text("The last run didn't start: \(err)").foregroundStyle(Theme.danger)
+            } else if let last, last.phase.isUncertain {
+                Text("The last run's outcome hasn't been confirmed yet. Open its chat to check progress — Persona won't resend it automatically. [Schedule Phase]")
+                    .foregroundStyle(Theme.cautionText)
+            } else if let last, last.phase == .accepted || last.phase == .running {
+                Text("The latest run is still in progress. Open its chat to follow along. [Schedule Phase]")
+            } else {
+                Text("Running now doesn't change its schedule. See the result in the chat when it's done.")
+            }
+        }
     }
 
     /// Starts without asking (#8045): the kinds of task this task's own runs start without the plan card, each with Remove.

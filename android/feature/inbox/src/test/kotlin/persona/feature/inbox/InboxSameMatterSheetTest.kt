@@ -114,9 +114,9 @@ class InboxSameMatterSheetTest {
         assertEquals(InboxParentRef("inbox", "alpha"), repository.writes.single().second)
         assertEquals(1, dismisses)
         assertEquals(1, linked.size)
-        assertEquals("已连到「Alpha」", feedback.notices.single().message)
+        assertEquals("已关联到「Alpha」", feedback.notices.single().message)
         assertEquals(FeedbackStyle.Success, feedback.notices.single().style)
-        rule.onNodeWithText("是同一件事…").assertDoesNotExist()
+        rule.onNodeWithText("关联为同一件事…").assertDoesNotExist()
     }
 
     @Test fun aParentConflictKeepsThePickerItsQueryAndShowsTheLocalizedExplanation() {
@@ -124,7 +124,7 @@ class InboxSameMatterSheetTest {
         val alpha = record("alpha", "Alpha")
         val tree = InboxLineage(InboxParentRef("inbox", "current"), current)
         val repository = FakeRepository(listOf(current, alpha), tree).apply {
-            writeError = HubFailure(HubError.Server, "这个关联不成立，请选择其他内容。", status = 409, code = "conflict")
+            writeError = HubFailure(HubError.Server, "无法建立此关联，请选择其他条目。", status = 409, code = "conflict")
         }
         var dismisses = 0
         rule.setContent { Sheet(repository, current, tree, { dismisses++ }, {}) }
@@ -132,11 +132,11 @@ class InboxSameMatterSheetTest {
         rule.onNode(hasText("Alpha", substring = true) and hasClickAction() and !hasSetTextAction()).performClick()
         rule.waitForIdle()
         assertEquals(0, feedback.failures)
-        assertEquals("这个关联不成立，请选择其他内容。", feedback.notices.single().message)
+        assertEquals("无法建立此关联，请选择其他条目。", feedback.notices.single().message)
         assertEquals(FeedbackStyle.Error, feedback.notices.single().style)
         assertEquals(0, dismisses)
         rule.onNodeWithText("that parent would make a cycle").assertDoesNotExist()
-        rule.onNodeWithText("是同一件事…").assertExists()
+        rule.onNodeWithText("关联为同一件事…").assertExists()
         rule.onNode(hasText("Alpha", substring = true) and hasClickAction() and !hasSetTextAction()).assertExists()
     }
 
@@ -187,7 +187,7 @@ class InboxSameMatterSheetTest {
         }
         assertEquals(0, repository.lineCalls)
         rule.onNodeWithContentDescription("更多").performClick()
-        rule.onNodeWithText("是同一件事…").performClick()
+        rule.onNodeWithText("关联为同一件事…").performClick()
         rule.waitForIdle()
         assertEquals(1, repository.lineCalls)
         rule.onNode(hasSetTextAction()).assertExists()
@@ -205,7 +205,7 @@ class InboxSameMatterSheetTest {
                 }
             }
         }
-        rule.onNodeWithText("是同一件事…").performClick()
+        rule.onNodeWithText("关联为同一件事…").performClick()
         rule.onNode(hasSetTextAction()).assertExists()
         assertEquals(2, repository.lineCalls) // the root, then its direct child's descendants, still only after opening
     }

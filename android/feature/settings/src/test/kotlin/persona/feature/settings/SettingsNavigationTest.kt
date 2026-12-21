@@ -37,6 +37,7 @@ class SettingsNavigationTest {
             SettingsPage.Feishu to "feishu",
             SettingsPage.Channels to "channels",
             SettingsPage.HubUpdate to "hub-update",
+            SettingsPage.SharingLinks to "sharing-links",
             SettingsPage.Translation to "translate",
             SettingsPage.Triage to "triage",
             SettingsPage.Capsule to "capsule",

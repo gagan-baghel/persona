@@ -46,6 +46,8 @@ type siteList struct {
 	gone string // what the file of a stale line no longer does
 	why  string // why a file the guard finds must be listed
 	fix  string // what fixes a file the guard finds that is not listed
+	good string // optional rule-specific working example
+	doc  string // optional rule-specific documentation citation
 }
 
 var (
@@ -73,8 +75,14 @@ var (
 
 // message is a finding about the list: RULE <id> <what>. WHY ... FIX ... GOOD ... and the doc section.
 func (l siteList) message(what, why, fix string) string {
-	return "RULE " + l.rule + " " + what + ". WHY " + why + ". FIX " + fix + ". GOOD " + defectSitesGood + ". " +
-		defectSitesDoc
+	good, doc := l.good, l.doc
+	if good == "" {
+		good = defectSitesGood
+	}
+	if doc == "" {
+		doc = defectSitesDoc
+	}
+	return "RULE " + l.rule + " " + what + ". WHY " + why + ". FIX " + fix + ". GOOD " + good + ". " + doc
 }
 
 func TestRecoverOnlyAtListedSites(t *testing.T) {

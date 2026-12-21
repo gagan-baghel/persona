@@ -21,7 +21,7 @@ func TestSweepCompactionsEndsOrphanedRecordFromReplacedProcess(t *testing.T) {
 	// the compaction flags (the restarted process never ran /compact).
 	n.state.put(id, sessionState{Compaction: &proto.Compaction{State: proto.CompactionRunning, StartedAt: oldStart}})
 	replacement := &assistantProc{id: id, agent: "claude", exited: make(chan struct{})}
-	n.procs[id] = replacement
+	n.processes.Register(id, "", replacement)
 
 	n.sweepCompactions()
 
@@ -38,7 +38,7 @@ func TestSweepCompactionsEndsOrphanedRecordFromReplacedProcess(t *testing.T) {
 	liveStart := time.Now().Add(-5 * time.Second).UTC()
 	n.state.put(id2, sessionState{Compaction: &proto.Compaction{State: proto.CompactionRunning, StartedAt: liveStart}})
 	owning := &assistantProc{id: id2, agent: "claude", exited: make(chan struct{}), compacting: true, manual: true}
-	n.procs[id2] = owning
+	n.processes.Register(id2, "", owning)
 	n.sweepCompactions()
 	st2, _ := n.state.get(id2)
 	if st2.Compaction == nil || st2.Compaction.State != proto.CompactionRunning {
@@ -51,7 +51,7 @@ func TestSweepCompactionsEndsOrphanedRecordFromReplacedProcess(t *testing.T) {
 	n.state.put(id3, sessionState{Compaction: &proto.Compaction{State: proto.CompactionRunning, StartedAt: newStart}})
 	// The current process owns the NEW compaction even though a stale sweep snapshot remembered the old one.
 	newOwner := &assistantProc{id: id3, agent: "claude", exited: make(chan struct{}), compacting: true}
-	n.procs[id3] = newOwner
+	n.processes.Register(id3, "", newOwner)
 	n.sweepCompactions()
 	st3, _ := n.state.get(id3)
 	if st3.Compaction == nil || !st3.Compaction.StartedAt.Equal(newStart) || st3.Compaction.State != proto.CompactionRunning {
@@ -66,7 +66,7 @@ func TestSweepCompactionsEndsOrphanedRecordFromReplacedProcess(t *testing.T) {
 	n.state.put(id4, sessionState{Compaction: &proto.Compaction{State: proto.CompactionRunning, StartedAt: finishStart}})
 	finishing := &assistantProc{id: id4, agent: "claude", exited: make(chan struct{}),
 		compactionStartedAt: finishStart} // flags already cleared by the result reader
-	n.procs[id4] = finishing
+	n.processes.Register(id4, "", finishing)
 	n.sweepCompactions()
 	st4, _ := n.state.get(id4)
 	if st4.Compaction == nil || st4.Compaction.State != proto.CompactionRunning {

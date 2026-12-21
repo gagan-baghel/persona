@@ -17,7 +17,7 @@
     <string name="agents_compare_stopped">已停止</string>
     <string name="agents_compare_stopped_retry">该运行在启动前已停止，点击「重试」可立即启动。</string>
     <string name="agents_compare_stopped_gone">应用在启动前已重启，任务内容已不再保留。请通过「新建 Agent」重新发起。</string>
-    <string name="agents_compare_uncertain">hub 无法确认此次运行是否已启动，请打开后查看并决定下一步操作。</string>
+    <string name="agents_compare_uncertain">Persona 服务器无法确认此次运行是否已启动，请打开后查看并决定下一步操作。</string>
     <plurals name="agents_compare_changes">
         <item quantity="other">%1$d 个文件 · +%2$d −%3$d</item>
     </plurals>
@@ -49,10 +49,10 @@
     <string name="agents_compare_review_title">分支改动</string>
     <string name="agents_compare_review_base">对比基准 %1$s</string>
     <string name="agents_compare_review_empty">此分支目前还没有文件改动。</string>
-    <string name="agents_compare_review_unsupported">此 hub 暂不支持分支改动评审。</string>
+    <string name="agents_compare_review_unsupported">此 Persona 服务器暂不支持分支改动评审。</string>
     <string name="agents_compare_review_truncated">当前仅展示部分差异，打开会话可查看完整改动。</string>
     <string name="agents_compare_review_binary">二进制</string>
-    <string name="agents_compare_review_generated">自动生成</string>
+    <string name="agents_compare_review_generated">生成的文件</string>
     <string name="agents_compare_review_too_big">过大</string>
     <string name="agents_compare_review_refused">不可读取</string>
     <string name="agents_compare_review_hunk_omitted">此文件的补丁内容已省略。</string>
@@ -65,11 +65,11 @@
     <string name="agents_compare_review_collapse">收起差异</string>
 
     <string name="agents_compare_uncertain_title">启动状态未确认</string>
-    <string name="agents_compare_uncertain_body">hub 无法确认第 %1$d 次运行是否已启动。你可以仅查询回执而不重复启动，或前往 Agents 列表查看。</string>
+    <string name="agents_compare_uncertain_body">Persona 服务器无法确认第 %1$d 次运行是否已启动。你可以仅查询回执而不重复启动，或前往 Agents 列表查看。</string>
     <string name="agents_compare_uncertain_check">检查状态</string>
     <string name="agents_compare_uncertain_checking">正在检查…</string>
-    <string name="agents_compare_uncertain_still_pending">hub 上仍在启动中，请稍后再检查。</string>
-    <string name="agents_compare_uncertain_still_unknown">仍无法从 hub 确认状态，联网后可再试。</string>
+    <string name="agents_compare_uncertain_still_pending">Persona 服务器上仍在启动中，请稍后再检查。</string>
+    <string name="agents_compare_uncertain_still_unknown">仍无法从 Persona 服务器确认状态，联网后可再试。</string>
     <string name="agents_compare_uncertain_dismiss">关闭</string>
 
     <string name="agents_new_runs_label">运行次数</string>

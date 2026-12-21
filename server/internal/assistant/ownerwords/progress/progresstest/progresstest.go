@@ -47,6 +47,7 @@ type Host struct {
 	archived []string
 	closed   []string
 	views    map[string]assistantwire.TodoSummary
+	running  *assistantwire.ConversationTrayEntry
 	viewsErr error
 	handed   []Handed
 	reopened []string
@@ -238,6 +239,20 @@ func (h *Host) SetView(id string, phase assistantwire.TodoPhase, section assista
 	h.views[id] = assistantwire.TodoSummary{Phase: phase, Section: section}
 }
 
+// SetRunning sets the main chat tray's In progress entry (nil clears it back to unknown).
+func (h *Host) SetRunning(running *assistantwire.ConversationTrayEntry) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if running == nil {
+		h.running = nil
+		return
+	}
+	cp := *running
+	cp.Rows = slices.Clone(running.Rows)
+	cp.Shelved = slices.Clone(running.Shelved)
+	h.running = &cp
+}
+
 // FailViews makes every read of the tasks' views fail with err from now on (nil: they are read again).
 func (h *Host) FailViews(err error) {
 	h.mu.Lock()
@@ -245,12 +260,12 @@ func (h *Host) FailViews(err error) {
 	h.viewsErr = err
 }
 
-// TaskViews are the views set of ids (SetView); FailViews fails them.
-func (h *Host) TaskViews(_ context.Context, ids map[string]bool) (map[string]assistantwire.TodoSummary, error) {
+// TaskViews are the views set of ids (SetView) and the main chat tray's running entry (SetRunning); FailViews fails them.
+func (h *Host) TaskViews(_ context.Context, ids map[string]bool) (map[string]assistantwire.TodoSummary, *assistantwire.ConversationTrayEntry, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.viewsErr != nil {
-		return nil, h.viewsErr
+		return nil, nil, h.viewsErr
 	}
 	out := map[string]assistantwire.TodoSummary{}
 	for id := range ids {
@@ -258,7 +273,14 @@ func (h *Host) TaskViews(_ context.Context, ids map[string]bool) (map[string]ass
 			out[id] = v
 		}
 	}
-	return out, nil
+	var running *assistantwire.ConversationTrayEntry
+	if h.running != nil {
+		cp := *h.running
+		cp.Rows = slices.Clone(h.running.Rows)
+		cp.Shelved = slices.Clone(h.running.Shelved)
+		running = &cp
+	}
+	return out, running, nil
 }
 
 // Conversations are the run conversations started, in order.

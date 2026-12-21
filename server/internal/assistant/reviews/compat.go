@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/appointments"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -40,7 +39,10 @@ type InstallationHost interface {
 	CapabilityExtensions(context.Context) ([]assistantwire.IntegrationExtensionRead, error)
 }
 
-type WeeklyCompat struct{ host InstallationHost }
+type WeeklyCompat struct {
+	host  InstallationHost
+	store func() platform.Store
+}
 
 func NewWeeklyCompat(host InstallationHost) WeeklyCompat { return WeeklyCompat{host: host} }
 
@@ -53,45 +55,32 @@ func (bridge WeeklyCompat) Enabled(ctx context.Context) bool {
 }
 
 func BindWeekly(resolve func() WeeklyCompat, register func(string, http.HandlerFunc), store func() platform.Store) {
-	if _, compiled := builtinext.LookupProgram(WeeklyID); !compiled {
-		bindArchive(register, store)
-		return
-	}
 	for _, route := range []string{assistantwire.WeeklyReviewsRoute, assistantwire.WeeklyReviewRoute,
 		assistantwire.WeeklyReviewStartRoute, assistantwire.WeeklyReviewMeetingRoute,
 		assistantwire.WeeklyReviewSettingsRoute, assistantwire.WeeklyReviewSettingsPutRoute} {
 		register(route, func(out http.ResponseWriter, req *http.Request) {
-			if err := resolve().forward(out, req, route); err != nil {
+			bridge := resolve()
+			bridge.store = store
+			if err := bridge.forward(out, req, route); err != nil {
 				apierr.Write(out, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 			}
 		})
 	}
 }
 
-func weeklyCallerAllowed(req *http.Request) bool {
-	if len(req.Header.Values(assistantwire.RoleHeader)) != 1 || len(req.Header.Values(assistantwire.ExtensionHeader)) != 0 || len(req.Header.Values(assistantwire.DeviceIDHeader)) > 1 {
-		return false
-	}
-	device := strings.TrimSpace(req.Header.Get(assistantwire.DeviceIDHeader))
-	if strings.HasPrefix(device, "extension:") || strings.Contains(device, ",") {
-		return false
-	}
-	role := strings.TrimSpace(req.Header.Get(assistantwire.RoleHeader))
-	return role == "full" || role == "answer" && (req.Method == http.MethodGet || req.Method == http.MethodHead)
-}
-
 func (bridge WeeklyCompat) forward(out http.ResponseWriter, req *http.Request, route string) error {
-	if bridge.host == nil {
-		return storage.ErrUnavailable
-	}
-	slot, err := bridge.host.BuiltinInstallation(req.Context(), WeeklyID)
-	if err != nil {
-		return err
+	var slot extmgr.Installation
+	var err error
+	if bridge.host != nil {
+		slot, err = bridge.host.BuiltinInstallation(req.Context(), WeeklyID)
+		if err != nil && !errors.Is(err, extmgr.ErrNoProvider) {
+			return err
+		}
 	}
 	if !slot.Enabled() {
 		switch route {
 		case assistantwire.WeeklyReviewsRoute, assistantwire.WeeklyReviewRoute:
-			return archive(out, req, slot.Archive)
+			return bridge.archive(out, req, slot, nil)
 		case assistantwire.WeeklyReviewStartRoute:
 			out.Header().Set("Allow", "GET, HEAD")
 			out.WriteHeader(http.StatusMethodNotAllowed)
@@ -100,7 +89,7 @@ func (bridge WeeklyCompat) forward(out http.ResponseWriter, req *http.Request, r
 		}
 		return nil
 	}
-	if !weeklyCallerAllowed(req) || route == assistantwire.WeeklyReviewMeetingRoute && !extmgr.OwnerAppointmentRequest(req) {
+	if !assistantwire.DeviceRequest(req) || route == assistantwire.WeeklyReviewMeetingRoute && !extmgr.OwnerAppointmentRequest(req) {
 		apierr.Write(out, http.StatusForbidden, i18n.Err("http-status.forbidden"))
 		return nil
 	}
@@ -134,8 +123,9 @@ func (bridge WeeklyCompat) forward(out http.ResponseWriter, req *http.Request, r
 	}
 	forward := req.Clone(req.Context())
 	forward.Header.Del("If-Match")
-	if route == assistantwire.WeeklyReviewMeetingRoute || route == assistantwire.WeeklyReviewRoute {
-		return dispatchReview(out, forward, slot, path, data)
+	switch route {
+	case assistantwire.WeeklyReviewMeetingRoute, assistantwire.WeeklyReviewsRoute, assistantwire.WeeklyReviewRoute:
+		return bridge.dispatchReview(out, forward, slot, path, data)
 	}
 	forward.Body, forward.ContentLength, forward.TransferEncoding = io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
 	return slot.Dispatch(out, forward, path)
@@ -171,13 +161,7 @@ type appointmentReader interface {
 	Appointment(context.Context, wire.AppointmentRef) (db.TodoAppointment, error)
 }
 
-type reviewDispatcher interface {
-	appointmentReader
-	AppointmentRevision() db.AppointmentRevision
-	Dispatch(http.ResponseWriter, *http.Request, string) error
-}
-
-func dispatchReview(out http.ResponseWriter, req *http.Request, slot reviewDispatcher, path string, data []byte) error {
+func (bridge WeeklyCompat) dispatchReview(out http.ResponseWriter, req *http.Request, slot extmgr.Installation, path string, data []byte) error {
 	var pick ownerPick
 	if req.Method == http.MethodPost {
 		decoder := json.NewDecoder(bytes.NewReader(data))
@@ -199,11 +183,17 @@ func dispatchReview(out http.ResponseWriter, req *http.Request, slot reviewDispa
 			return storage.ErrUnavailable
 		}
 		raw := reply.body.Bytes()
+		if reply.status == http.StatusNotFound && req.Method != http.MethodPost && req.PathValue("id") != "" {
+			return bridge.archive(out, req, slot, nil)
+		}
 		if reply.status != http.StatusOK {
 			out.Header().Set("Content-Type", reply.header.Get("Content-Type"))
 			out.WriteHeader(reply.status)
 			_, err := out.Write(raw)
 			return err
+		}
+		if req.PathValue("id") == "" {
+			return bridge.archive(out, req, slot, raw)
 		}
 		if !pick.Preview {
 			return projectReview(out, req, slot, raw)
@@ -291,44 +281,6 @@ func readBlobReference(data []byte) (string, int, error) {
 	var ref reviewBlob
 	err := json.Unmarshal(data, &ref)
 	return ref.Handle, ref.Bytes, err
-}
-
-type archiveRead func(context.Context, string, func([]byte) (string, int, error)) ([]byte, error)
-
-func archive(out http.ResponseWriter, req *http.Request, load archiveRead) error {
-	if !weeklyCallerAllowed(req) {
-		apierr.Write(out, http.StatusForbidden, i18n.Err("http-status.forbidden"))
-		return nil
-	}
-	id := assistantwire.WeeklyReviewID(req.PathValue("id"))
-	if id == "" {
-		list := assistantwire.WeeklyReviewList{Reviews: []assistantwire.WeeklyReviewSummary{}}
-		data, err := load(req.Context(), "index", nil)
-		if err == nil && len(data) != 0 {
-			err = json.Unmarshal(data, &list)
-		}
-		if err == nil {
-			apierr.WriteJSON(out, list)
-		}
-		return err
-	}
-	if extwire.ValidReviewWeek(id.String()) {
-		var review assistantwire.WeeklyReview
-		data, err := load(req.Context(), "review."+id.String(), readBlobReference)
-		if err == nil && len(data) != 0 {
-			err = json.Unmarshal(data, &review)
-		}
-		if err != nil {
-			return err
-		}
-		if review.ID == id {
-			review.Meeting = nil
-			apierr.WriteJSON(out, review)
-			return nil
-		}
-	}
-	apierr.Write(out, http.StatusNotFound, i18n.Err("http-status.not_found"))
-	return nil
 }
 
 func (bridge WeeklyCompat) Setting(ctx context.Context) (assistantwire.WeeklyReviewSettings, error) {

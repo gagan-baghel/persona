@@ -2,13 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { RpcError } from '../../runtime-sdk/index.js'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { createPaseoBridge, TIMELINES_MAX, uuidOf } from '../lib/bridge.js'
+import { createPaseoBridge, TIMELINE_PAGE, TIMELINES_MAX, uuidOf } from '../lib/bridge.js'
 import { PaseoClient } from '../lib/paseo.js'
 import { agentSnapshot, autoAcceptFeature, entry, mcpServersError, startFakePaseo, workspaceDescriptor } from './fake-paseo.js'
 
@@ -26,17 +26,19 @@ const ENTRIES = [
   { provider: 'grok', enabled: true, status: 'ready', label: 'Grok', models: [] },
 ]
 // macOS keeps /tmp behind a link to /private/tmp; the bridge creates an Agent in the resolved folder.
-const TMP = realpathSync('/tmp')
-const PROJECT = { projectKey: 'prj_1', projectName: 'proj', workspaceName: '主线', checkout: { cwd: '/tmp', isGit: false } }
+const TMP = realpathSync(os.tmpdir())
+const linkDir = (target, link) => symlinkSync(target, link, process.platform === 'win32' ? 'junction' : undefined)
+const unlinkDirLink = (link) => (process.platform === 'win32' ? rmdirSync(link) : rmSync(link))
+const PROJECT = { projectKey: 'prj_1', projectName: 'proj', workspaceName: '主线', checkout: { cwd: TMP, isGit: false } }
 
 function agents() {
-  const claude = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: 'A', status: 'idle', lastUserMessageAt: '2026-11-04T00:00:00Z',
+  const claude = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: 'A', status: 'idle', lastUserMessageAt: '2026-11-04T00:00:00Z',
     persistence: { provider: 'my-claude', sessionId: SID, metadata: { provider: 'claude' } }, runtimeInfo: { provider: 'claude', sessionId: SID },
     availableModes: [{ id: 'default' }, { id: 'acceptEdits' }, { id: 'plan' }, { id: 'bypassPermissions' }], model: 'fable[1m]' })
-  const codex = agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: 'B', status: 'running', persistence: { provider: 'my-codex', sessionId: 'th-1', metadata: { provider: 'codex' } } })
-  const grok = agentSnapshot({ provider: 'grok', cwd: '/tmp', title: 'C', status: 'closed' })
-  const fresh = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: null })
-  const labeled = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: 'E', labels: { 'persona.session': 'paseo-e1' },
+  const codex = agentSnapshot({ provider: 'my-codex', cwd: TMP, title: 'B', status: 'running', persistence: { provider: 'my-codex', sessionId: 'th-1', metadata: { provider: 'codex' } } })
+  const grok = agentSnapshot({ provider: 'grok', cwd: TMP, title: 'C', status: 'closed' })
+  const fresh = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: null })
+  const labeled = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: 'E', labels: { 'persona.session': 'paseo-e1' },
     persistence: { provider: 'my-claude', sessionId: SID2, metadata: { provider: 'claude' } } })
   return { claude, codex, grok, fresh, labeled }
 }
@@ -45,7 +47,7 @@ async function setup(t, o = {}) {
   const a = agents()
   const fake = await startFakePaseo(t, { providers: PROVIDERS, entries: ENTRIES, agents: Object.values(a).map((agent) => ({ agent, project: PROJECT })), ...o })
   const node = await startFakeNode(t, { features: o.nodeFeatures ?? FEATURES, strict: o.strict })
-  const home = mkdtempSync('/tmp/ppaseo-')
+  const home = mkdtempSync(join(os.tmpdir(), 'ppaseo-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   // Where Paseo's own CLI finds its daemon: the address in the home's paseo.pid.
   writeFileSync(join(home, 'paseo.pid'), JSON.stringify({ pid: process.pid, listen: `127.0.0.1:${fake.port}` }))
@@ -71,7 +73,7 @@ test("Paseo's agents are the engine's sessions: Claude Code's by its session and
   assert.equal(node.hello.runtime, 'paseo')
   assert.equal(node.hello.name, 'Paseo')
   assert.equal(node.hello.version, '0.14.0', "Paseo's version")
-  assert.deepEqual(node.hello.caps, { start: true, send: true, interrupt: true, queue_edit: false, queue_send_now: false, rename: true, close: true, assistant: false, modes: true, model: true,
+  assert.deepEqual(node.hello.caps, { check_idle: true, start: true, send: true, interrupt: true, queue_edit: false, queue_send_now: false, rename: true, close: true, assistant: false, modes: true, model: true,
     models: true, check: true, rewind: true, seen: true, workspaces: true, resume: true, readonly: true, same_kind: true, history: true })
   assert.deepEqual(node.hello.launchers.map((l) => [l.name, l.agent, l.prompt_optional]),
     [['my-claude', 'claude', undefined], ['my-codex', 'codex', true], ['grok', 'paseo', undefined]])
@@ -88,11 +90,12 @@ test("Paseo's agents are the engine's sessions: Claude Code's by its session and
   assert.deepEqual([byId['paseo-e1'].transcript, byId['paseo-e1'].title], [SID2, 'E'])
   assert.deepEqual([byId[`paseo-${a.codex.id}`].agent, byId[`paseo-${a.codex.id}`].status, byId[`paseo-${a.codex.id}`].transcript], ['codex', 'working', undefined])
   assert.deepEqual([byId[`paseo-${a.grok.id}`].agent_label, byId[`paseo-${a.grok.id}`].status], ['Grok', 'offline'])
+  assert.deepEqual(await node.peer.call('runtime.check_idle', {}), { idle: false })
 })
 
 test('changes in Paseo move the list: a new agent, a status, one archived', async (t) => {
   const { fake, node, a, rows } = await setup(t)
-  const n = agentSnapshot({ provider: 'grok', cwd: '/tmp', title: 'new', status: 'running' })
+  const n = agentSnapshot({ provider: 'grok', cwd: TMP, title: 'new', status: 'running' })
   fake.upsert(n, PROJECT)
   await until('the new agent listed', () => rows().some((r) => r.session_id === `paseo-${n.id}` && r.status === 'working'))
   fake.update(a.codex.id, { status: 'idle', lastUserMessageAt: '2026-11-04T01:00:00Z' })
@@ -143,14 +146,14 @@ test("an agent's timeline as items, its live text, and what it writes next while
 })
 
 test('whole timelines are kept for the watched agents and the most recently read ones only', async (t) => {
-  const many = Array.from({ length: 40 }, (_, i) => agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: `T${i}`, status: 'idle' }))
+  const many = Array.from({ length: 40 }, (_, i) => agentSnapshot({ provider: 'my-codex', cwd: TMP, title: `T${i}`, status: 'idle' }))
   const base = Object.values(agents()).map((agent) => ({ agent, project: PROJECT }))
   const { fake, node, bridge } = await setup(t, { agents: [...base, ...many.map((agent) => ({ agent, project: PROJECT }))] })
   for (const [i, x] of many.entries()) {
     fake.setTimeline(x.id, [entry(1, { type: 'user_message', text: `question ${i}`, messageId: `u${i}` }), entry(2, { type: 'assistant_message', text: `answer ${i}` })])
   }
   const sid = (x) => `paseo-${x.id}`
-  const reads = (x) => fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id && r.limit === 0).length
+  const reads = (x) => fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id && r.direction === 'tail' && r.limit === TIMELINE_PAGE).length
   const kept = bridge.state.timelines
   const [watched, ...others] = many
   const first = await call(node, 'session.items', { session_id: sid(watched), turns: 3 })
@@ -317,7 +320,7 @@ test('a watched session another agent takes on: the watch follows that agent, an
   await until('closed', () => bridge.state.agents.get(a.claude.id)?.agent.status === 'closed')
   await call(node, 'session.watch', { session_id: SID, since_seq: 0, transcript: true })
   await until('followed', () => [...fake.subs.values()].some((s) => s.kind === 'timeline' && s.agentIds.includes(a.claude.id)))
-  const b = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: 'A again', status: 'running',
+  const b = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: 'A again', status: 'running',
     persistence: { provider: 'my-claude', sessionId: SID, metadata: { provider: 'claude' } }, runtimeInfo: { provider: 'claude', sessionId: SID } })
   fake.upsert(b, PROJECT)
   await until('the new agent followed', () => [...fake.subs.values()].some((s) => s.kind === 'timeline' && s.agentIds.includes(b.id)))
@@ -333,7 +336,7 @@ test('a watched session another agent takes on: the watch follows that agent, an
   await call(node, 'session.watch', { session_id: id, since_seq: 0 })
   await until('followed', () => [...fake.subs.values()].some((s) => s.kind === 'timeline' && s.agentIds.includes(a.labeled.id)))
   fake.update(a.labeled.id, { status: 'closed' })
-  const c = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: 'E again', status: 'running', labels: { 'persona.session': id },
+  const c = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: 'E again', status: 'running', labels: { 'persona.session': id },
     persistence: { provider: 'my-claude', sessionId: SID2, metadata: { provider: 'claude' } } })
   fake.setTimeline(c.id, [entry(1, { type: 'user_message', text: '一', messageId: 'u1' })])
   fake.upsert(c, PROJECT)
@@ -533,7 +536,7 @@ test("a launcher's models come from Paseo when asked, refreshed first when the p
 
 test("Settings › Models' test: one real prompt through Paseo's provider, its probe never a session, everything it made cleaned up", async (t) => {
   const { fake, node, rows } = await setup(t)
-  const dir = mkdtempSync('/tmp/ppaseo-check-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-check-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const projects = [{ projectId: 'prj_1' }]
   fake.handlers['project.list.request'] = () => ({ payload: { projects } })
@@ -607,13 +610,13 @@ const MCP_JSON = {
 }
 
 test("a new session gets Persona's agent tools, each server naming the session the agent is kept under", async (t) => {
-  const dir = mkdtempSync('/tmp/ppaseo-mcp-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-mcp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const mcpConfig = join(dir, 'mcp.json')
   writeFileSync(mcpConfig, JSON.stringify(MCP_JSON))
   const { fake, node } = await setup(t, { mcpConfig })
   for (const launcher of ['my-claude', 'my-codex']) {
-    await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher })
+    await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher })
     const req = fake.requestsOf('agent.create.request').at(-1)
     const sessionId = req.labels['persona.session']
     assert.equal(sessionId, `paseo-${req.agentId}`)
@@ -628,7 +631,7 @@ test("a new session gets Persona's agent tools, each server naming the session t
 })
 
 test('a Persona-started Paseo agent receives its own A2A MCP ticket', async (t) => {
-  const dir = mkdtempSync('/tmp/ppaseo-mcp-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-mcp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const mcpConfig = join(dir, 'mcp.json')
   writeFileSync(mcpConfig, JSON.stringify(MCP_JSON))
@@ -636,7 +639,7 @@ test('a Persona-started Paseo agent receives its own A2A MCP ticket', async (t) 
   const ticketRequests = []
   node.a2aMcpToken = (id) => { ticketRequests.push(id); return 'test-a2a-ticket' }
   const sessionId = 'paseo-a2a-test'
-  await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-codex', session_id: sessionId })
+  await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-codex', session_id: sessionId })
   const { mcpServers } = fake.requestsOf('agent.create.request').at(-1).config
   assert.deepEqual(ticketRequests, [sessionId])
   assert.equal(mcpServers.persona.env.PERSONA_A2A_TOKEN, undefined)
@@ -646,22 +649,22 @@ test('a Persona-started Paseo agent receives its own A2A MCP ticket', async (t) 
 })
 
 test("a new Claude Code session gets the Agent's own Persona tools preapproved; a provider that cannot is created again without that", async (t) => {
-  const dir = mkdtempSync('/tmp/ppaseo-mcp-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-mcp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const mcpConfig = join(dir, 'mcp.json')
   writeFileSync(mcpConfig, JSON.stringify(MCP_JSON))
   const own = ['mcp__persona__report_to_supervisor', 'mcp__persona__todo_decision_add', 'mcp__jarvis__report_to_supervisor']
   const { fake, node, logs } = await setup(t, { mcpConfig, allowTools: own })
-  await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude' })
+  await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude' })
   assert.deepEqual(fake.requestsOf('agent.create.request').at(-1).config.toolPolicy, { preapproved: [
     { kind: 'mcp', server: 'persona', tool: 'report_to_supervisor' }, { kind: 'mcp', server: 'persona', tool: 'todo_decision_add' },
   ] }, "only the servers it is given (none under the former name here)")
-  await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-codex' })
+  await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-codex' })
   assert.equal(fake.requestsOf('agent.create.request').at(-1).config.toolPolicy, undefined, 'Codex: Paseo would limit the server to those tools')
   fake.handlers['agent.create.request'] = (msg) => msg.config.toolPolicy
     ? { payload: { agent: null, error: `Provider '${msg.config.provider}' cannot preapprove exact MCP tools for unattended execution` } }
     : undefined
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude' })
   const [first, second] = fake.requestsOf('agent.create.request').slice(-2)
   assert.ok(first.config.toolPolicy && !second.config.toolPolicy && second.config.mcpServers, 'again with the tools, without the preapproval')
   assert.equal(second.labels['persona.session'], first.labels['persona.session'], 'the same Persona session')
@@ -679,12 +682,12 @@ test("the fake daemon takes config.mcpServers only in Paseo's stdio shape", () =
 })
 
 test("an Agent for a provider that takes no MCP servers is created again without them, once, and only for that error", async (t) => {
-  const dir = mkdtempSync('/tmp/ppaseo-mcp-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-mcp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const mcpConfig = join(dir, 'mcp.json')
   writeFileSync(mcpConfig, JSON.stringify(MCP_JSON))
   const { fake, node, logs, rows } = await setup(t, { mcpConfig, noMcpProviders: ['grok'] })
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'grok' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'grok' })
   const [first, second, ...more] = fake.requestsOf('agent.create.request')
   assert.equal(more.length, 0, 'one more request, not a loop')
   assert.ok(first.config.mcpServers.persona.env.PERSONA_SESSION_ID)
@@ -702,25 +705,25 @@ test("an Agent for a provider that takes no MCP servers is created again without
   // Any other failure is the answer, not a reason to try again.
   const before = fake.requestsOf('agent.create.request').length
   fake.handlers['agent.create.request'] = () => ({ payload: { agent: null, error: 'Provider unavailable' } })
-  await assert.rejects(call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude' }), /Provider unavailable/)
+  await assert.rejects(call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude' }), /Provider unavailable/)
   assert.equal(fake.requestsOf('agent.create.request').length, before + 1)
 
   // Without servers to give there is nothing to take away: the failure is final.
   const none = await setup(t, { noMcpProviders: ['grok'], mcpConfig: join(dir, 'absent.json') })
   none.fake.handlers['agent.create.request'] = () => ({ payload: { agent: null, error: "Provider 'grok' does not support MCP servers" } })
-  await assert.rejects(call(none.node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'grok' }), /does not support MCP servers/)
+  await assert.rejects(call(none.node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'grok' }), /does not support MCP servers/)
   assert.equal(none.fake.requestsOf('agent.create.request').length, 1)
 })
 
 test("a refusal that comes after the start was answered keeps the session id the row, the label and the tools named", async (t) => {
-  const dir = mkdtempSync('/tmp/ppaseo-mcp-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-mcp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const mcpConfig = join(dir, 'mcp.json')
   writeFileSync(mcpConfig, JSON.stringify(MCP_JSON))
   const { fake, node, rows } = await setup(t, { mcpConfig, noMcpProviders: ['grok'] })
   const known = new Set(rows().map((r) => r.session_id))
   fake.refuseDelay = 2000 // past the bridge's wait for the answer (callWait 1500 in setup)
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'grok' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'grok' })
   const placeholder = res.session.session_id
   const [first] = fake.requestsOf('agent.create.request')
   assert.equal(fake.requestsOf('agent.create.request').length, 1, 'the row came while the first request was unanswered')
@@ -740,30 +743,30 @@ test("a refusal that comes after the start was answered keeps the session id the
 test("the row of an agent Paseo is still creating names its provider as its listed row will (#8142)", async (t) => {
   const { fake, node } = await setup(t)
   fake.handlers['agent.create.request'] = () => null // Paseo still starting the provider: past the bridge's wait (callWait)
-  const grok = (await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'grok' })).session
+  const grok = (await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'grok' })).session
   assert.deepEqual([grok.agent, grok.agent_label, grok.launcher], ['paseo', 'Grok', 'grok'], "a provider the apps don't know: its label, not the engine's name")
-  const claude = (await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude' })).session
+  const claude = (await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude' })).session
   assert.deepEqual([claude.agent, claude.agent_label, claude.launcher], ['claude', undefined, 'my-claude'], 'Claude Code: the apps name it themselves')
 })
 
 test('a new session without a usable MCP config is created as before, and the log says why', async (t) => {
-  const dir = mkdtempSync('/tmp/ppaseo-mcp-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-mcp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const missing = await setup(t, { mcpConfig: join(dir, 'absent.json') })
-  await call(missing.node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude' })
+  await call(missing.node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude' })
   assert.deepEqual(missing.fake.requestsOf('agent.create.request')[0].config, { provider: 'my-claude', cwd: TMP })
   assert.ok(missing.logs.some((l) => /cannot read the MCP config .*absent\.json.*no Persona tools/.test(l)), missing.logs.join('\n'))
   const unset = await setup(t)
-  await call(unset.node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude' })
+  await call(unset.node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude' })
   assert.equal(unset.fake.requestsOf('agent.create.request')[0].config.mcpServers, undefined)
   assert.ok(unset.logs.some((l) => /no MCP config given/.test(l)))
 })
 
 test('a new session: an agent of the launcher\'s provider, with the form\'s choices, under an id kept on it', async (t) => {
   const { fake, node, rows } = await setup(t)
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: '修一下登录', launcher: 'my-claude', model: 'fable[1m]', permission_mode: 'acceptEdits', effort: 'high', workspace_id: 'wks_1' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: '修一下登录', launcher: 'my-claude', model: 'fable[1m]', permission_mode: 'acceptEdits', effort: 'high', workspace_id: 'wks_1' })
   const req = fake.requestsOf('agent.create.request')[0]
-  assert.deepEqual(req.config, { provider: 'my-claude', cwd: '/tmp', model: 'fable[1m]', modeId: 'acceptEdits', thinkingOptionId: 'high' })
+  assert.deepEqual(req.config, { provider: 'my-claude', cwd: TMP, model: 'fable[1m]', modeId: 'acceptEdits', thinkingOptionId: 'high' })
   assert.equal(req.initialPrompt, '修一下登录')
   assert.equal(req.workspaceId, 'wks_1')
   assert.equal(res.session.session_id, `paseo-${req.agentId}`)
@@ -772,12 +775,12 @@ test('a new session: an agent of the launcher\'s provider, with the form\'s choi
   assert.equal(res.instead, undefined, 'everything as asked: nothing to say')
   await until('listed', () => rows().some((r) => r.session_id === res.session.session_id))
   // A launcher of the login shell's that Paseo does not have: Paseo's provider of the same kind, said on the answer.
-  const other = await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'cc_gateway', agent_type: 'claude' })
+  const other = await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'cc_gateway', agent_type: 'claude' })
   assert.equal(fake.requestsOf('agent.create.request')[1].config.provider, 'my-claude')
   assert.deepEqual([other.session.launcher, other.instead], ['my-claude', { launcher: 'cc_gateway' }])
   await assert.rejects(call(node, 'session.start', { cwd: '/nonexistent/dir', prompt: 'x' }), /没有这个目录/)
   fake.handlers['agent.create.request'] = () => ({ payload: { agent: null, error: 'Provider unavailable' } })
-  await assert.rejects(call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'grok' }), /Paseo 没能新建：Provider unavailable/)
+  await assert.rejects(call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'grok' }), /Paseo 没能新建：Provider unavailable/)
 })
 
 test('home paths are expanded before validating and forwarding working directories', async (t) => {
@@ -837,7 +840,7 @@ test('home paths are expanded before validating and forwarding working directori
 
 test("a new Codex session: bypassPermissions starts it with Paseo's full-access mode; the other modes are left alone", async (t) => {
   const { fake, node } = await setup(t)
-  const start = (permission_mode) => call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-codex', permission_mode })
+  const start = (permission_mode) => call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-codex', permission_mode })
     .then(() => fake.requestsOf('agent.create.request').at(-1).config)
   assert.equal((await start('bypassPermissions')).modeId, 'full-access')
   assert.equal((await start('auto')).modeId, undefined)
@@ -846,7 +849,7 @@ test("a new Codex session: bypassPermissions starts it with Paseo's full-access 
 
 test("Grok: Allow all starts it with Paseo's Auto Accept on and switches that, the row follows; no other mode reaches it", async (t) => {
   const { fake, node, a, rows } = await setup(t)
-  const start = (launcher, permission_mode) => call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher, permission_mode })
+  const start = (launcher, permission_mode) => call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher, permission_mode })
   const created = () => fake.requestsOf('agent.create.request').at(-1).config
   const on = await start('grok', 'bypassPermissions')
   assert.deepEqual(created().featureValues, { auto_accept: true })
@@ -879,7 +882,7 @@ test("Grok: Allow all starts it with Paseo's Auto Accept on and switches that, t
 test("Allow all stays on a row Paseo unloaded or read again after a restart: the stored record lists no features, the last ones seen stand in (#8133)", async (t) => {
   const { fake, a, bridge, rows } = await setup(t)
   const mode = (id) => rows().find((r) => r.session_id === `paseo-${id}`)?.permission_mode
-  const other = agentSnapshot({ provider: 'grok', cwd: '/tmp', title: 'D', status: 'idle', features: [autoAcceptFeature(false)] })
+  const other = agentSnapshot({ provider: 'grok', cwd: TMP, title: 'D', status: 'idle', features: [autoAcceptFeature(false)] })
   fake.upsert(other, PROJECT)
   fake.update(a.grok.id, { status: 'idle', features: [autoAcceptFeature(true)] })
   await until('Allow all', () => mode(a.grok.id) === 'bypassPermissions' && rows().some((r) => r.session_id === `paseo-${other.id}`))
@@ -920,12 +923,12 @@ test('a launcher Paseo lacks starts on its provider of the same kind, said on th
   })
   // The manager has expanded a task's or agent_start's tier before the node sends session.start; the node names the
   // kind of agent the launcher starts (agent_type).
-  const start = (params) => call(node, 'session.start', { cwd: '/tmp', prompt: 'Check the project', permission_mode: 'acceptEdits', workspace_id: 'wks_1', ...params })
+  const start = (params) => call(node, 'session.start', { cwd: TMP, prompt: 'Check the project', permission_mode: 'acceptEdits', workspace_id: 'wks_1', ...params })
   const created = () => fake.requestsOf('agent.create.request').at(-1)
   // A Codex launcher (a preset's, a managed one, the login shell's): Paseo's Codex provider, never its Claude default.
   // The preset's model is the launcher's own, which my-codex does not offer: it runs its default, and the answer says so.
   let res = await start({ launcher: 'codex', agent_type: 'codex', model: 'preset-only-model', effort: 'high' })
-  assert.deepEqual(created().config, { provider: 'my-codex', cwd: '/tmp', thinkingOptionId: 'high' })
+  assert.deepEqual(created().config, { provider: 'my-codex', cwd: TMP, thinkingOptionId: 'high' })
   assert.equal(created().initialPrompt, 'Check the project')
   assert.equal(created().workspaceId, 'wks_1')
   assert.deepEqual([res.session.launcher, res.session.agent, res.session.model], ['my-codex', 'codex', undefined])
@@ -936,7 +939,7 @@ test('a launcher Paseo lacks starts on its provider of the same kind, said on th
   assert.deepEqual(res.instead, { launcher: 'codex' })
   // A Claude Code gateway of the login shell's: Paseo's Claude Code provider, keeping the model it offers too.
   res = await start({ launcher: 'cc_gateway', agent_type: 'claude', model: 'fable[1m]', effort: 'high' })
-  assert.deepEqual(created().config, { provider: 'my-claude', cwd: '/tmp', model: 'fable[1m]', modeId: 'acceptEdits', thinkingOptionId: 'high' })
+  assert.deepEqual(created().config, { provider: 'my-claude', cwd: TMP, model: 'fable[1m]', modeId: 'acceptEdits', thinkingOptionId: 'high' })
   assert.deepEqual(res.instead, { launcher: 'cc_gateway' })
   // With no word from the node (one older than #8140), the name says the kind as the node reads it: another name is
   // Claude Code's.
@@ -956,7 +959,7 @@ test('a launcher Paseo lacks starts on its provider of the same kind, said on th
 test('an unchanged or unspecified launcher keeps the requested model and effort', async (t) => {
   const { fake, node } = await setup(t)
   for (const params of [{ launcher: 'my-claude' }, { launcher: 'my-claude', shell_launcher: true }, {}, { launcher: '' }]) {
-    await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', model: 'fable[1m]', effort: 'high', ...params })
+    await call(node, 'session.start', { cwd: TMP, prompt: 'x', model: 'fable[1m]', effort: 'high', ...params })
     assert.deepEqual(fake.requestsOf('agent.create.request').at(-1).config, {
       provider: 'my-claude', cwd: TMP, model: 'fable[1m]', thinkingOptionId: 'high',
     })
@@ -966,7 +969,7 @@ test('an unchanged or unspecified launcher keeps the requested model and effort'
 test('a provider in error is replaced only by one of its own kind; with none, the start is refused rather than run on another kind (#8140)', async (t) => {
   const failing = (entries) => entries.map((e) => e.provider === 'my-claude' ? { ...e, status: 'error' } : e)
   const { fake, node } = await setup(t, { entries: failing(ENTRIES) })
-  const params = { cwd: '/tmp', prompt: 'x', launcher: 'my-claude', agent_type: 'claude', model: 'fable[1m]', effort: 'high', permission_mode: 'bypassPermissions' }
+  const params = { cwd: TMP, prompt: 'x', launcher: 'my-claude', agent_type: 'claude', model: 'fable[1m]', effort: 'high', permission_mode: 'bypassPermissions' }
   const err = await call(node, 'session.start', params).catch((e) => e)
   assert.equal(err.code, 'launcher_kind_missing')
   assert.match(err.message, /my-claude cannot start agents now \(error\)/)
@@ -983,7 +986,7 @@ test('a provider in error is replaced only by one of its own kind; with none, th
 
 test("an effort the model does not offer goes down to the nearest lower one it offers; the answer says so and the row runs at it (#8140)", async (t) => {
   const { fake, node, rows } = await setup(t)
-  const start = (params) => call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude', ...params })
+  const start = (params) => call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude', ...params })
   const created = () => fake.requestsOf('agent.create.request').at(-1).config
   // fable[1m], my-claude's default model, offers low, high and max.
   let res = await start({ effort: 'xhigh' })
@@ -994,13 +997,13 @@ test("an effort the model does not offer goes down to the nearest lower one it o
   res = await start({ effort: 'max' })
   assert.deepEqual([created().thinkingOptionId, res.instead], ['max', undefined])
   // A model whose efforts Paseo has not listed: as asked.
-  res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-codex', effort: 'xhigh' })
+  res = await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-codex', effort: 'xhigh' })
   assert.deepEqual([created().thinkingOptionId, res.instead], ['xhigh', undefined])
 })
 
 test('a read-only (plan) start: Paseo\'s plan mode on a Claude provider, never a writable fallback (#3238)', async (t) => {
   const { fake, node } = await setup(t)
-  const plan = (params) => call(node, 'session.start', { cwd: '/tmp', prompt: 'x', permission_mode: 'plan', ...params })
+  const plan = (params) => call(node, 'session.start', { cwd: TMP, prompt: 'x', permission_mode: 'plan', ...params })
   await plan({ launcher: 'my-claude' })
   assert.equal(fake.requestsOf('agent.create.request').at(-1).config.modeId, 'plan')
   // A Claude Code launcher Paseo does not have: its Claude provider in plan mode, without the model it does not offer.
@@ -1016,12 +1019,12 @@ test('a read-only (plan) start: Paseo\'s plan mode on a Claude provider, never a
   }
   assert.equal(fake.requestsOf('agent.create.request').length, before, 'refused before anything was created')
   // Paseo starting it in another mode after all: archived, and refused.
-  fake.handlers['agent.create.request'] = (msg) => ({ payload: { agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: '/tmp', currentModeId: 'bypassPermissions' }) } })
+  fake.handlers['agent.create.request'] = (msg) => ({ payload: { agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: TMP, currentModeId: 'bypassPermissions' }) } })
   const err = await plan({ launcher: 'my-claude' }).catch((e) => e)
   assert.equal(err.code, 'readonly_unsupported')
   assert.equal(fake.requestsOf('archive_agent_request').at(-1).agentId, fake.requestsOf('agent.create.request').at(-1).agentId)
   // A takeover cannot set the mode: refused unless Paseo's own agent is in plan already.
-  const take = await call(node, 'session.start', { cwd: '/tmp', resume: 'cccccccc-0000-4000-8000-000000000009', permission_mode: 'plan' }).catch((e) => e)
+  const take = await call(node, 'session.start', { cwd: TMP, resume: 'cccccccc-0000-4000-8000-000000000009', permission_mode: 'plan' }).catch((e) => e)
   assert.equal(take.code, 'readonly_unsupported')
   assert.equal(fake.requestsOf('import_agent_request').length, 0)
 })
@@ -1039,7 +1042,7 @@ test("完成未看 follows Paseo: seen there, seen here; a new turn to look at, 
 test('an agent Paseo unloads stays Unread, from when it finished, until it is looked at; a delegated one stays quiet (#8133)', async (t) => {
   const { fake, a, bridge, rows } = await setup(t)
   const row = (id) => rows().find((r) => r.session_id === id)
-  const kid = agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: 'review', status: 'idle', labels: { 'paseo.parent-agent-id': a.claude.id } })
+  const kid = agentSnapshot({ provider: 'my-codex', cwd: TMP, title: 'review', status: 'idle', labels: { 'paseo.parent-agent-id': a.claude.id } })
   fake.upsert(kid, PROJECT)
   fake.update(a.claude.id, { requiresAttention: true, attentionReason: 'finished' })
   await until('unread', () => row(SID)?.status === 'done' && row(`paseo-${kid.id}`))
@@ -1062,16 +1065,16 @@ test('an agent Paseo unloads stays Unread, from when it finished, until it is lo
 
 test('continuing a Claude session: the agent Paseo has, else Paseo imports it under the same id', async (t) => {
   const { fake, node, a } = await setup(t)
-  const mine = await call(node, 'session.start', { cwd: '/tmp', resume: SID, open_elsewhere: true })
+  const mine = await call(node, 'session.start', { cwd: TMP, resume: SID, open_elsewhere: true })
   assert.equal(mine.session.session_id, SID, "Paseo's own agent: taken as it is, even with its claude running")
   assert.equal(fake.requestsOf('import_agent_request').length, 0)
   const other = 'cccccccc-0000-4000-8000-000000000009'
-  const res = await call(node, 'session.start', { cwd: '/tmp', resume: other })
+  const res = await call(node, 'session.start', { cwd: TMP, resume: other })
   const imp = fake.requestsOf('import_agent_request')[0]
-  assert.deepEqual([imp.provider, imp.sessionId, imp.cwd, imp.labels['persona.session']], [a.claude.provider, other, '/tmp', other])
+  assert.deepEqual([imp.provider, imp.sessionId, imp.cwd, imp.labels['persona.session']], [a.claude.provider, other, TMP, other])
   assert.equal(res.session.session_id, other)
   assert.equal(res.session.transcript, other)
-  const err = await call(node, 'session.start', { cwd: '/tmp', resume: 'dddddddd-0000-4000-8000-000000000004', open_elsewhere: true }).catch((e) => e)
+  const err = await call(node, 'session.start', { cwd: TMP, resume: 'dddddddd-0000-4000-8000-000000000004', open_elsewhere: true }).catch((e) => e)
   assert.equal(err.code, 'open_elsewhere', 'a claude Paseo does not run has it: no second writer')
 })
 
@@ -1098,7 +1101,7 @@ test('a start Paseo refuses after the wait: starting meanwhile, then not running
     refuse = () => answerWith(c, 'agent.create.response', { requestId: msg.requestId, agent: null, error: 'Provider my-codex failed to start' })
     return null
   }
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'hi', launcher: 'my-codex' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'hi', launcher: 'my-codex' })
   const sid = res.session.session_id
   assert.deepEqual([res.session.status, res.session.starting, res.session.started_by_persona], ['idle', true, true], JSON.stringify(res.session))
   const row = () => rows().find((r) => r.session_id === sid)
@@ -1122,7 +1125,7 @@ test("a start answered before Paseo was done: the agent's row takes over under t
     finish = () => fake.answer(c, msg)
     return null
   }
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'hi', launcher: 'my-claude' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'hi', launcher: 'my-claude' })
   const sid = res.session.session_id
   const req = fake.requestsOf('agent.create.request')[0]
   assert.equal(sid, `paseo-${req.agentId}`)
@@ -1146,7 +1149,7 @@ test("a start whose answer the dropped connection lost: once Paseo is back, the 
     setTimeout(() => fake.drop(), 10) // …and the connection goes before its answer does
     return null
   }
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'hi', launcher: 'my-claude' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'hi', launcher: 'my-claude' })
   const [req, ...more] = fake.requestsOf('agent.create.request')
   assert.equal(more.length, 0, "found in Paseo's directory once it was back: not asked again")
   assert.equal(res.session.session_id, `paseo-${req.agentId}`)
@@ -1164,7 +1167,7 @@ test('a start whose request the dropped connection cut off: asked again with the
     setTimeout(() => fake.drop(), 10) // the connection goes before Paseo did anything with it
     return null
   }
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'hi', launcher: 'my-claude' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'hi', launcher: 'my-claude' })
   const [a, b, ...more] = fake.requestsOf('agent.create.request')
   assert.equal(more.length, 0)
   assert.equal(a.idempotencyKey, `persona:${a.labels['persona.session']}:1`)
@@ -1177,7 +1180,7 @@ test('a start whose request the dropped connection cut off: asked again with the
 test("the fake daemon keeps keyed creations as Paseo 0.15 does: the same request gets the same agent, another one under the key is refused", async (t) => {
   const fake = await startFakePaseo(t, { providers: PROVIDERS, entries: ENTRIES })
   const msg = { type: 'agent.create.request', requestId: 'r1', agentId: 'aaaaaaaa-0000-4000-8000-0000000000aa', idempotencyKey: 'k1',
-    config: { provider: 'my-claude', cwd: '/tmp' }, labels: { 'persona.session': 's1' } }
+    config: { provider: 'my-claude', cwd: TMP }, labels: { 'persona.session': 's1' } }
   const made = fake.createAgent(msg)
   assert.deepEqual(fake.createAgent({ ...msg, requestId: 'r2' }), made, 'asked again: the agent it made')
   assert.equal(fake.agents.size, 1)
@@ -1185,22 +1188,22 @@ test("the fake daemon keeps keyed creations as Paseo 0.15 does: the same request
 })
 
 test("the session id the hub names for a start is the session's: label, idempotency key, tools, row; one taken or malformed is not (#8130)", async (t) => {
-  const dir = mkdtempSync('/tmp/ppaseo-mcp-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-mcp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const mcpConfig = join(dir, 'mcp.json')
   writeFileSync(mcpConfig, JSON.stringify(MCP_JSON))
   const { fake, node, logs, rows } = await setup(t, { mcpConfig })
   const named = 'bbbbbbbb-0000-4000-8000-000000000042'
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude', session_id: named })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude', session_id: named })
   const req = fake.requestsOf('agent.create.request')[0]
   assert.deepEqual([req.labels['persona.session'], req.idempotencyKey, req.config.mcpServers.persona.env.PERSONA_SESSION_ID, res.session.session_id],
     [named, `persona:${named}:1`, named, named])
   await until('listed under it, as one Persona started', () => rows().find((r) => r.session_id === named)?.started_by_persona === true)
   // Another session's id (a listed agent's), or none the node takes: the start picks its own.
-  const taken = await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude', session_id: SID })
+  const taken = await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude', session_id: SID })
   assert.match(taken.session.session_id, /^paseo-/)
   assert.ok(logs.some((l) => l.includes(`session ${SID} is someone else's already`)))
-  const bad = await call(node, 'session.start', { cwd: '/tmp', prompt: 'x', launcher: 'my-claude', session_id: '../no' })
+  const bad = await call(node, 'session.start', { cwd: TMP, prompt: 'x', launcher: 'my-claude', session_id: '../no' })
   assert.match(bad.session.session_id, /^paseo-/)
   // Rows say which agents Persona started: one with its label, not one made in Paseo's own app.
   assert.equal(rows().find((r) => r.session_id === 'paseo-e1')?.started_by_persona, true)
@@ -1215,12 +1218,12 @@ test('a takeover Paseo takes long to import: listed as starting; the message wai
     return null
   }
   const other = 'cccccccc-0000-4000-8000-000000000009'
-  const res = await call(node, 'session.start', { cwd: '/tmp', resume: other })
+  const res = await call(node, 'session.start', { cwd: TMP, resume: other })
   assert.deepEqual([res.session.session_id, res.session.starting, res.session.transcript, res.session.started_by_persona], [other, true, other, true])
   const row = () => rows().find((r) => r.session_id === other)
   await until('listed as starting', () => row()?.starting === true)
   // A second takeover meanwhile is the same one.
-  assert.equal((await call(node, 'session.start', { cwd: '/tmp', resume: other })).session.session_id, other)
+  assert.equal((await call(node, 'session.start', { cwd: TMP, resume: other })).session.session_id, other)
   assert.equal(fake.requestsOf('import_agent_request').length, 1, 'one import')
   assert.deepEqual(await call(node, 'session.send', { session_id: other, text: 'carry on', client_msg_id: 'cm-take' }), { ok: true, queued: true })
   assert.equal(fake.requestsOf('send_agent_message_request').length, 0, 'not before Paseo has the agent')
@@ -1240,7 +1243,7 @@ test('a takeover Paseo fails after the wait: its row says why, the message that 
     return null
   }
   const other = 'cccccccc-0000-4000-8000-000000000009'
-  await call(node, 'session.start', { cwd: '/tmp', resume: other })
+  await call(node, 'session.start', { cwd: TMP, resume: other })
   assert.deepEqual(await call(node, 'session.send', { session_id: other, text: 'carry on', client_msg_id: 'cm-take' }), { ok: true, queued: true })
   fail()
   const row = () => rows().find((r) => r.session_id === other)
@@ -1259,7 +1262,7 @@ test('a takeover Paseo fails after the wait: its row says why, the message that 
 test('a creation Paseo never answers is given up after a while: its row says so (#8130)', async (t) => {
   const { fake, node, rows } = await setup(t, { startGiveUp: 2500 })
   fake.handlers['agent.create.request'] = () => null // never answered, the connection up all along
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'hi', launcher: 'my-codex' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'hi', launcher: 'my-codex' })
   const row = () => rows().find((r) => r.session_id === res.session.session_id)
   await until('given up', () => row()?.start_error, 6000)
   assert.deepEqual([row().status, row().starting], ['offline', undefined])
@@ -1273,17 +1276,17 @@ test('a start that failed late, whose agent Paseo makes after all: the agent is 
     refuse = () => answerWith(c, 'agent.create.response', { requestId: msg.requestId, agent: null, error: 'agent_request_outcome_unknown' })
     return null
   }
-  const res = await call(node, 'session.start', { cwd: '/tmp', prompt: 'hi', launcher: 'my-codex' })
+  const res = await call(node, 'session.start', { cwd: TMP, prompt: 'hi', launcher: 'my-codex' })
   const sid = res.session.session_id
   refuse()
   await until('its row says why', () => rows().find((r) => r.session_id === sid)?.start_error)
-  fake.upsert(agentSnapshot({ id: sid.slice('paseo-'.length), provider: 'my-codex', cwd: '/tmp', status: 'running', labels: { 'persona.session': sid } }), PROJECT)
+  fake.upsert(agentSnapshot({ id: sid.slice('paseo-'.length), provider: 'my-codex', cwd: TMP, status: 'running', labels: { 'persona.session': sid } }), PROJECT)
   await until("the agent's row", () => rows().find((r) => r.session_id === sid && !r.start_error && r.status === 'working'))
   assert.equal(bridge.state.inFlight.has(sid), false, 'the failure is not kept behind the agent')
 })
 
 test("a project's worktrees are one space; a new session at a worktree goes into Paseo's workspace there", async (t) => {
-  const dir = realpathSync(mkdtempSync('/tmp/ppaseo-wt-'))
+  const dir = realpathSync(mkdtempSync(join(os.tmpdir(), 'ppaseo-wt-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const app = join(dir, 'app')
   const wt = join(dir, 'brave-fox')
@@ -1330,7 +1333,7 @@ test("a project's worktrees are one space; a new session at a worktree goes into
 
 test("an agent that leaves Paseo's list has its Claude session named to the node, until it is listed again", async (t) => {
   const day = 86_400_000
-  const past = (id, days, o = {}) => ({ agent: agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: id, status: 'closed',
+  const past = (id, days, o = {}) => ({ agent: agentSnapshot({ provider: 'my-claude', cwd: TMP, title: id, status: 'closed',
     archivedAt: new Date(Date.now() - days * day).toISOString(), updatedAt: new Date(Date.now() - days * day).toISOString(),
     persistence: { provider: 'my-claude', sessionId: id, metadata: { provider: 'claude' } }, ...o }), project: PROJECT })
   const RECENT = 'bbbbbbbb-0000-4000-8000-000000000001'
@@ -1355,7 +1358,7 @@ test("an agent that leaves Paseo's list has its Claude session named to the node
   assert.deepEqual([...pushed().unlisted_transcripts].sort(), [SID, RECENT].sort(), 'an agent without a Claude session names nothing')
 
   // Taken over again (a message to the session not running): Paseo lists it, under another agent; named no more.
-  await call(node, 'session.start', { cwd: '/tmp', resume: SID })
+  await call(node, 'session.start', { cwd: TMP, resume: SID })
   await until('listed again', () => pushed().sessions.some((r) => r.session_id === SID))
   await until('named no more', () => !pushed().unlisted_transcripts?.includes(SID))
   assert.deepEqual(pushed().unlisted_transcripts, [RECENT])
@@ -1365,7 +1368,7 @@ test("only an archived agent of the user's own is named: not a deleted one, nor 
   const { fake, node, a } = await setup(t)
   const pushed = () => node.last('runtime.sessions')
   const KID = 'cccccccc-0000-4000-8000-000000000001'
-  fake.upsert(agentSnapshot({ id: 'kid', provider: 'my-claude', cwd: '/tmp', title: 'KID', labels: { 'paseo.parent-agent-id': a.claude.id },
+  fake.upsert(agentSnapshot({ id: 'kid', provider: 'my-claude', cwd: TMP, title: 'KID', labels: { 'paseo.parent-agent-id': a.claude.id },
     persistence: { provider: 'my-claude', sessionId: KID, metadata: { provider: 'claude' } } }), PROJECT)
   await until('the delegated agent', () => pushed().sessions.some((r) => r.title === 'KID'))
   // Deleted, and the list told of the removal, which says what an archive's does. Asked, Paseo has no such agent: it
@@ -1399,7 +1402,7 @@ test('an agent deleted in another client leaves the list: one that ran once Pase
   assert.equal(asked(a.codex.id), 2)
   // Its last state comes once more, late (Paseo sends an agent's updates one after another, each when it is ready).
   fake.emit('agents', { type: 'agent_update', payload: { kind: 'upsert', agent: { ...a.codex, status: 'closed' }, project: PROJECT } })
-  fake.upsert(agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: 'LATER' }), PROJECT)
+  fake.upsert(agentSnapshot({ provider: 'my-codex', cwd: TMP, title: 'LATER' }), PROJECT)
   await until('a later change listed', () => rows().some((r) => r.title === 'LATER'))
   assert.equal(has(a.codex), false, 'an update that comes after it was deleted does not list it again')
   // An agent only stopped is asked for too, and stays.
@@ -1425,7 +1428,7 @@ test('the directory is read again now and then: an agent deleted without a word 
   await until('named no more', () => !pushed().unlisted_transcripts?.includes(SID))
   // An archive the list was never told of: found out the same way, and its Claude session is named.
   const LOST = 'eeeeeeee-0000-4000-8000-000000000001'
-  const lost = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: 'LOST', persistence: { provider: 'my-claude', sessionId: LOST, metadata: { provider: 'claude' } } })
+  const lost = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: 'LOST', persistence: { provider: 'my-claude', sessionId: LOST, metadata: { provider: 'claude' } } })
   fake.upsert(lost, PROJECT)
   await until('listed', () => rows().some((r) => r.session_id === LOST))
   const at = new Date().toISOString()
@@ -1445,7 +1448,7 @@ test('the directory is read again now and then: an agent deleted without a word 
 test('agents archived while the bridge was away are read a page at a time, newest first, as far back as their sessions are named', async (t) => {
   const day = 86_400_000
   const id = (n) => `dddddddd-0000-4000-8000-${String(n).padStart(12, '0')}`
-  const past = (n, days) => ({ agent: agentSnapshot({ id: `gone-${n}`, provider: 'my-claude', cwd: '/tmp', title: `GONE${n}`, status: 'closed',
+  const past = (n, days) => ({ agent: agentSnapshot({ id: `gone-${n}`, provider: 'my-claude', cwd: TMP, title: `GONE${n}`, status: 'closed',
     archivedAt: new Date(Date.now() - days * day).toISOString(), updatedAt: new Date(Date.now() - days * day).toISOString(),
     persistence: { provider: 'my-claude', sessionId: id(n), metadata: { provider: 'claude' } } }), project: PROJECT })
   const base = Object.values(agents()).map((agent) => ({ agent, project: PROJECT }))
@@ -1501,7 +1504,7 @@ test('a session Persona started keeps its id once archived: a row not running, i
 test('a Persona-started Codex session keeps its id and thread through archive, bridge restart and a new message (#5129)', async (t) => {
   const thread = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0003'
   const { fake, node, bridge, paseo, rows, a } = await setup(t)
-  const started = await call(node, 'session.start', { cwd: '/tmp', prompt: 'Check the synthetic project', launcher: 'my-codex' })
+  const started = await call(node, 'session.start', { cwd: TMP, prompt: 'Check the synthetic project', launcher: 'my-codex' })
   const sid = started.session.session_id
   const id = fake.requestsOf('agent.create.request').at(-1).agentId
   fake.update(id, { persistence: { provider: 'my-codex', sessionId: thread, metadata: { provider: 'codex', threadId: thread } } })
@@ -1512,7 +1515,7 @@ test('a Persona-started Codex session keeps its id and thread through archive, b
   assert.deepEqual([row().session_id, row().codex_thread, row().agent, row().launcher], [sid, thread, 'codex', 'my-codex'])
   assert.equal(fake.agents.get(id).agent.labels['persona.session'], sid)
 
-  const second = await call(node, 'session.start', { cwd: '/tmp', prompt: 'Check another synthetic project', launcher: 'my-codex' })
+  const second = await call(node, 'session.start', { cwd: TMP, prompt: 'Check another synthetic project', launcher: 'my-codex' })
   const secondId = fake.requestsOf('agent.create.request').at(-1).agentId
   const secondThread = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0005'
   fake.update(secondId, { persistence: { provider: 'my-codex', sessionId: secondThread } })
@@ -1545,7 +1548,7 @@ test('a Persona-started Codex session keeps its id and thread through archive, b
   assert.equal(node.all('runtime.sessions').some((p) => p.sessions.some((r) => r.session_id === thread)), false, 'no push renames the session to its thread')
   assert.equal(fresh().filter((r) => r.codex_thread === thread).length, 1)
 
-  const resumed = await call(node, 'session.start', { cwd: '/tmp', resume: second.session.session_id })
+  const resumed = await call(node, 'session.start', { cwd: TMP, resume: second.session.session_id })
   assert.equal(fake.requestsOf('import_agent_request').at(-1).sessionId, secondThread)
   assert.equal(resumed.session.session_id, second.session.session_id)
   assert.equal(fake.agents.get(secondId).agent.archivedAt, null)
@@ -1561,7 +1564,7 @@ for (const unavailable of ['disabled', 'missing']) test(`an archived Codex resum
   const { fake, node, rows } = await setup(t, { entries,
     agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), { agent: kept, project: PROJECT }] })
   await until('the retained Codex row', () => rows().some((r) => r.session_id === 'paseo-kept-codex'))
-  await assert.rejects(call(node, 'session.start', { cwd: '/tmp', resume: 'paseo-kept-codex' }), (e) => e.code === 'unavailable')
+  await assert.rejects(call(node, 'session.start', { cwd: TMP, resume: 'paseo-kept-codex' }), (e) => e.code === 'unavailable')
   assert.equal(fake.requestsOf('import_agent_request').length, 0, 'no provider gets an import for the unavailable Codex session')
   assert.ok(fake.agents.get(kept.id).agent.archivedAt)
 })
@@ -1583,21 +1586,139 @@ test('archived Codex rows share a thread only once, and a live row takes precede
   assert.deepEqual(rows().filter((r) => r.codex_thread === thread).map((r) => r.session_id), ['paseo-live-codex'])
 })
 
+const AGY_PROVIDERS = { ...PROVIDERS, antigravity: { label: 'Antigravity' }, 'my-agy': { extends: 'antigravity', label: 'My Antigravity' } }
+const AGY_ENTRIES = [
+  ...ENTRIES,
+  { provider: 'antigravity', enabled: true, status: 'ready', label: 'Antigravity', models: [{ id: 'gemini', label: 'Gemini', isDefault: true }] },
+  { provider: 'my-agy', enabled: true, status: 'ready', label: 'My Antigravity', models: [{ id: 'gemini', label: 'Gemini', isDefault: true }] },
+]
+
+test('a Persona-started Antigravity session names agy_conversation through close, archive, bridge restart and resume (#31599)', async (t) => {
+  const conv1 = '2586fbd7-0a15-45b4-88d9-c9900c30a2f1'
+  const conv2 = '2586fbd7-0a15-45b4-88d9-c9900c30a2f2'
+  const conv3 = '2586fbd7-0a15-45b4-88d9-c9900c30a2f3'
+  const pluginSid = (id) => `plugin:${JSON.stringify({ version: 1, data: { sessionId: id } })}`
+  const ownAgy = agentSnapshot({
+    id: 'own-agy', provider: 'antigravity', cwd: TMP, title: 'Paseo-started AGy', status: 'closed',
+    runtimeInfo: { provider: 'antigravity', sessionId: pluginSid(conv3) },
+    persistence: { provider: 'antigravity', sessionId: pluginSid(conv3), metadata: { pluginProviderPersistence: { version: 1, data: { sessionId: conv3 } } } },
+  })
+  const { fake, node, bridge, paseo, rows } = await setup(t, {
+    providers: AGY_PROVIDERS,
+    entries: AGY_ENTRIES,
+    agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), { agent: ownAgy, project: PROJECT }],
+  })
+  await until('closed Paseo-started Antigravity row listed with agy_conversation', () => {
+    const r = rows().find((x) => x.session_id === 'paseo-own-agy')
+    return r?.status === 'offline' && r?.agy_conversation === conv3 && r?.capabilities?.a2a_wake_on_send === true
+  })
+
+  const started = await call(node, 'session.start', { cwd: TMP, prompt: 'Check Antigravity dedup', launcher: 'my-agy' })
+  const sid = started.session.session_id
+  const id = fake.requestsOf('agent.create.request').at(-1).agentId
+  fake.update(id, {
+    runtimeInfo: { provider: 'my-agy', sessionId: pluginSid(conv1) },
+    persistence: { provider: 'my-agy', sessionId: pluginSid(conv1), metadata: { pluginProviderPersistence: { version: 1, data: { sessionId: conv1 } } } },
+  })
+  const row = () => rows().find((r) => r.session_id === sid)
+  await until('agy_conversation known', () => row()?.agy_conversation === conv1)
+  await call(node, 'session.close', { session_id: sid })
+  await until('archived Antigravity session retained offline', () => row()?.status === 'offline')
+  assert.deepEqual([row().session_id, row().agy_conversation, row().agent, row().launcher], [sid, conv1, 'paseo', 'my-agy'])
+
+  const second = await call(node, 'session.start', { cwd: TMP, prompt: 'Second Antigravity check', launcher: 'antigravity' })
+  const secondId = fake.requestsOf('agent.create.request').at(-1).agentId
+  fake.update(secondId, { persistence: { provider: 'antigravity', sessionId: pluginSid(conv2) } })
+  await until('second agy_conversation known', () => rows().some((r) => r.session_id === second.session.session_id && r.agy_conversation === conv2))
+  await call(node, 'session.close', { session_id: second.session.session_id })
+  await until('both archived Antigravity sessions retained', () => rows().filter((r) => r.status === 'offline' && [conv1, conv2].includes(r.agy_conversation)).length === 2)
+  assert.ok(node.last('runtime.sessions').unlisted_transcripts.every((x) => x && ![conv1, conv2].includes(x)), 'Antigravity conversations never enter Claude unlisted_transcripts')
+
+  // A Paseo-originated Antigravity agent leaves the list when archived, matching Codex.
+  await call(node, 'session.close', { session_id: 'paseo-own-agy' })
+  await until('Paseo-originated Antigravity agent gone', () => !rows().some((r) => r.session_id === 'paseo-own-agy'))
+
+  // Across a bridge restart, retained Antigravity rows come back and restore with their original plugin sessionId.
+  bridge.stop()
+  const again = createPaseoBridge({ paseo: new PaseoClient({ home: paseo.home, retryMin: 30, retryMax: 100 }) },
+    { socketPath: node.path, retryMs: 30, pushDelayMs: 5, refreshMs: 0, callWait: 1500, sweepMs: 0 })
+  const mark = node.events.length
+  again.start()
+  t.after(() => again.stop())
+  const fresh = () => node.events.slice(mark).filter((e) => e.event === 'runtime.sessions').at(-1)?.params.sessions ?? []
+  await until('archived Antigravity row read after reconnect', () => fresh().some((r) => r.session_id === sid && r.status === 'offline' && r.agy_conversation === conv1))
+  assert.equal(fresh().some((r) => r.session_id === 'paseo-own-agy'), false)
+
+  await call(node, 'session.send', { session_id: sid, text: 'Continue in Paseo', client_msg_id: 'cm-agy-back' })
+  assert.equal(fake.requestsOf('send_agent_message_request').at(-1).agentId, id)
+  await until('same Antigravity session restored', () => fresh().some((r) => r.session_id === sid && r.status === 'working' && r.agy_conversation === conv1))
+  assert.equal(fake.agents.get(id).agent.archivedAt, null)
+
+  const resumed = await call(node, 'session.start', { cwd: TMP, resume: second.session.session_id })
+  const imp = fake.requestsOf('import_agent_request').at(-1)
+  assert.deepEqual([imp.provider, imp.sessionId, imp.labels['persona.session']], ['antigravity', pluginSid(conv2), second.session.session_id])
+  assert.equal(resumed.session.session_id, second.session.session_id)
+  assert.equal(fake.agents.get(secondId).agent.archivedAt, null)
+})
+
+for (const unavailable of ['disabled', 'missing']) test(`an archived Antigravity resume refuses its ${unavailable} provider instead of falling back to Claude (#31599)`, async (t) => {
+  const conv = '2586fbd7-0a15-45b4-88d9-c9900c30a2f4'
+  const pluginSid = `plugin:${JSON.stringify({ version: 1, data: { sessionId: conv } })}`
+  const kept = agentSnapshot({
+    id: 'kept-agy', provider: 'antigravity', labels: { 'persona.session': 'paseo-kept-agy' },
+    archivedAt: new Date().toISOString(), persistence: { provider: 'antigravity', sessionId: pluginSid },
+  })
+  const entries = unavailable === 'missing' ? AGY_ENTRIES.filter((e) => e.provider !== 'antigravity')
+    : AGY_ENTRIES.map((e) => e.provider === 'antigravity' ? { ...e, enabled: false } : e)
+  const { fake, node, rows } = await setup(t, {
+    providers: AGY_PROVIDERS, entries,
+    agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), { agent: kept, project: PROJECT }],
+  })
+  await until('retained Antigravity row', () => rows().some((r) => r.session_id === 'paseo-kept-agy'))
+  await assert.rejects(call(node, 'session.start', { cwd: TMP, resume: 'paseo-kept-agy' }), (e) => e.code === 'unavailable')
+  assert.equal(fake.requestsOf('import_agent_request').length, 0)
+  assert.ok(fake.agents.get(kept.id).agent.archivedAt)
+})
+
+test('archived Antigravity rows share a conversation only once, and a live row takes precedence (#31599)', async (t) => {
+  const conv = '2586fbd7-0a15-45b4-88d9-c9900c30a2f5'
+  const pluginSid = `plugin:${JSON.stringify({ version: 1, data: { sessionId: conv } })}`
+  const kept = (id, ago) => ({
+    agent: agentSnapshot({
+      id, provider: 'antigravity', labels: { 'persona.session': `paseo-${id}` },
+      archivedAt: new Date(Date.now() - ago).toISOString(), updatedAt: new Date(Date.now() - ago).toISOString(),
+      persistence: { provider: 'antigravity', sessionId: pluginSid },
+    }),
+    project: PROJECT,
+  })
+  const old = kept('older-agy', 60_000), latest = kept('newer-agy', 1000)
+  const { fake, rows } = await setup(t, {
+    providers: AGY_PROVIDERS, entries: AGY_ENTRIES,
+    agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), old, latest],
+  })
+  await until('newest archived Antigravity record', () => rows().some((r) => r.session_id === 'paseo-newer-agy'))
+  assert.deepEqual(rows().filter((r) => r.agy_conversation === conv).map((r) => r.session_id), ['paseo-newer-agy'])
+  const live = agentSnapshot({ id: 'live-agy', provider: 'antigravity', status: 'running', persistence: { provider: 'antigravity', sessionId: pluginSid } })
+  fake.upsert(live, PROJECT)
+  await until('live Antigravity row', () => rows().some((r) => r.session_id === 'paseo-live-agy'))
+  assert.deepEqual(rows().filter((r) => r.agy_conversation === conv).map((r) => r.session_id), ['paseo-live-agy'])
+})
+
 test('continuing a session an archived agent keeps: Paseo imports it into that agent, its label as it was', async (t) => {
   const { fake, node, a, rows } = await setup(t)
   await call(node, 'session.close', { session_id: 'paseo-e1' })
   await until('not running', () => rows().find((r) => r.session_id === 'paseo-e1')?.status === 'offline')
-  const plan = await call(node, 'session.start', { cwd: '/tmp', resume: 'paseo-e1', permission_mode: 'plan' }).catch((e) => e)
+  const plan = await call(node, 'session.start', { cwd: TMP, resume: 'paseo-e1', permission_mode: 'plan' }).catch((e) => e)
   assert.equal(plan.code, 'readonly_unsupported', 'a takeover keeps its own mode')
   const res = await call(node, 'session.start', { cwd: '/nowhere', resume: 'paseo-e1' })
   const imp = fake.requestsOf('import_agent_request').at(-1)
-  assert.deepEqual([imp.provider, imp.sessionId, imp.cwd, imp.labels['persona.session']], ['my-claude', SID2, '/tmp', 'paseo-e1'],
+  assert.deepEqual([imp.provider, imp.sessionId, imp.cwd, imp.labels['persona.session']], ['my-claude', SID2, TMP, 'paseo-e1'],
     "its own provider, Claude session and directory: Paseo's record of it")
   assert.equal(res.session.session_id, 'paseo-e1')
   assert.deepEqual([fake.agents.get(a.labeled.id).agent.archivedAt, fake.agents.size], [null, 5], 'the same agent, back: no second one')
   await until('listed as running again', () => rows().find((r) => r.session_id === 'paseo-e1')?.status === 'idle')
   // Listed again, it is the agent Paseo has, whatever the session was called.
-  const again = await call(node, 'session.start', { cwd: '/tmp', resume: 'paseo-e1' })
+  const again = await call(node, 'session.start', { cwd: TMP, resume: 'paseo-e1' })
   assert.equal(again.session.session_id, 'paseo-e1')
   assert.equal(fake.requestsOf('import_agent_request').length, 1)
 })
@@ -1612,7 +1733,7 @@ test("continuing the Claude session of an archived agent named to the node: Pase
   const T = 'bbbbbbbb-0000-4000-8000-0000000000a1'
   const day = 86_400_000
   // Started in Paseo's app on a provider other than the machine's latest, listed under its Claude session, archived.
-  const old = agentSnapshot({ provider: 'old-claude', cwd: '/tmp', title: 'Fix the build', status: 'closed',
+  const old = agentSnapshot({ provider: 'old-claude', cwd: TMP, title: 'Fix the build', status: 'closed',
     archivedAt: new Date(Date.now() - day).toISOString(), updatedAt: new Date(Date.now() - day).toISOString(),
     persistence: { provider: 'old-claude', sessionId: T, metadata: { provider: 'claude' } } })
   const base = Object.values(agents()).map((agent) => ({ agent, project: PROJECT }))
@@ -1621,7 +1742,7 @@ test("continuing the Claude session of an archived agent named to the node: Pase
   await until('named to the node', () => pushed().unlisted_transcripts?.includes(T))
   const res = await call(node, 'session.start', { cwd: '/nowhere', resume: T })
   const imp = fake.requestsOf('import_agent_request').at(-1)
-  assert.deepEqual([imp.provider, imp.sessionId, imp.cwd, imp.labels['persona.session']], ['old-claude', T, '/tmp', T],
+  assert.deepEqual([imp.provider, imp.sessionId, imp.cwd, imp.labels['persona.session']], ['old-claude', T, TMP, T],
     "its own provider and directory: Paseo's record of it")
   assert.equal(res.session.session_id, T)
   assert.deepEqual([fake.agents.get(old.id).agent.archivedAt, fake.agents.size], [null, 6], 'the same agent, back: no second one')
@@ -1634,9 +1755,9 @@ test("two agents on one Claude session are one conversation: under the older one
   const ago = (ms) => new Date(Date.now() - ms).toISOString()
   const claudeOn = (provider) => ({ provider, sessionId: T, metadata: { provider: 'claude' } })
   // Started from Persona on one provider, then moved by Paseo to another: a new agent on the same Claude session.
-  const older = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: 'Fix the build', status: 'idle', createdAt: ago(3_600_000),
+  const older = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: 'Fix the build', status: 'idle', createdAt: ago(3_600_000),
     updatedAt: ago(1_800_000), labels: { 'persona.session': 'paseo-b1' }, persistence: claudeOn('my-claude') })
-  const newer = agentSnapshot({ provider: 'old-claude', cwd: '/tmp', title: 'Fix the build', status: 'idle', createdAt: ago(600_000),
+  const newer = agentSnapshot({ provider: 'old-claude', cwd: TMP, title: 'Fix the build', status: 'idle', createdAt: ago(600_000),
     updatedAt: ago(600_000), persistence: claudeOn('old-claude') })
   const base = Object.values(agents()).map((agent) => ({ agent, project: PROJECT }))
   const { fake, node, rows } = await setup(t, { ...OLD_CLAUDE, agents: [...base, { agent: older, project: PROJECT }, { agent: newer, project: PROJECT }] })
@@ -1667,10 +1788,10 @@ test("two agents on one Claude session are one conversation: under the older one
 test("an agent on the Claude session of an older one archived before the bridge started takes that one's id once Paseo's archive is read (#8131)", async (t) => {
   const T = 'bbbbbbbb-0000-4000-8000-0000000000c1'
   const ago = (ms) => new Date(Date.now() - ms).toISOString()
-  const older = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: 'Fix the build', status: 'closed', createdAt: ago(7_200_000),
+  const older = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: 'Fix the build', status: 'closed', createdAt: ago(7_200_000),
     archivedAt: ago(3_600_000), updatedAt: ago(3_600_000), labels: { 'persona.session': 'paseo-c1' },
     persistence: { provider: 'my-claude', sessionId: T, metadata: { provider: 'claude' } } })
-  const newer = agentSnapshot({ provider: 'old-claude', cwd: '/tmp', title: 'Fix the build', status: 'idle', createdAt: ago(1_800_000),
+  const newer = agentSnapshot({ provider: 'old-claude', cwd: TMP, title: 'Fix the build', status: 'idle', createdAt: ago(1_800_000),
     updatedAt: ago(1_800_000), persistence: { provider: 'old-claude', sessionId: T, metadata: { provider: 'claude' } } })
   const base = Object.values(agents()).map((agent) => ({ agent, project: PROJECT }))
   const { fake, node, rows } = await setup(t, { ...OLD_CLAUDE, agents: [...base, { agent: older, project: PROJECT }, { agent: newer, project: PROJECT }] })
@@ -1686,7 +1807,7 @@ test("Paseo's archive at connect: archived agents that keep their id are rows, t
   const transcript = (n) => `ffffffff-0000-4000-8000-${String(n).padStart(12, '0')}`
   const kept = (n, days, o = {}) => {
     const at = new Date(Date.now() - days * day - n * 1000).toISOString()
-    return { agent: agentSnapshot({ id: `kept-${n}`, provider: 'my-claude', cwd: '/tmp', title: `K${n}`, status: 'closed', archivedAt: at, updatedAt: at,
+    return { agent: agentSnapshot({ id: `kept-${n}`, provider: 'my-claude', cwd: TMP, title: `K${n}`, status: 'closed', archivedAt: at, updatedAt: at,
       labels: { 'persona.session': `paseo-kept-${n}` }, persistence: { provider: 'my-claude', sessionId: transcript(n), metadata: { provider: 'claude' } }, ...o }),
       project: PROJECT }
   }
@@ -1694,9 +1815,9 @@ test("Paseo's archive at connect: archived agents that keep their id are rows, t
   // 82 archived this week, one 9 days ago; one whose session id an agent Paseo lists has, one whose transcript another has.
   const later = new Date(Date.now() + 60_000).toISOString() // the newest: within the list's limit
   const live = [
-    { agent: agentSnapshot({ id: 'live-1', provider: 'my-claude', cwd: '/tmp', title: 'L1', labels: { 'persona.session': 'paseo-kept-90' }, updatedAt: later,
+    { agent: agentSnapshot({ id: 'live-1', provider: 'my-claude', cwd: TMP, title: 'L1', labels: { 'persona.session': 'paseo-kept-90' }, updatedAt: later,
       persistence: { provider: 'my-claude', sessionId: transcript(190), metadata: { provider: 'claude' } } }), project: PROJECT },
-    { agent: agentSnapshot({ id: 'live-2', provider: 'my-claude', cwd: '/tmp', title: 'L2', updatedAt: later,
+    { agent: agentSnapshot({ id: 'live-2', provider: 'my-claude', cwd: TMP, title: 'L2', updatedAt: later,
       persistence: { provider: 'my-claude', sessionId: transcript(91), metadata: { provider: 'claude' } } }), project: PROJECT },
   ]
   const archivedOnes = [...Array.from({ length: 82 }, (_, i) => kept(i + 1, 1)), kept(100, 9), kept(90, 1), kept(91, 1)]
@@ -1729,7 +1850,7 @@ test("Paseo's archive at connect: archived agents that keep their id are rows, t
 test('an agent running Codex names its thread, an agent of Claude Code its transcript', async (t) => {
   const THREAD = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002'
   const { fake, rows } = await setup(t)
-  fake.upsert(agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: 'CX',
+  fake.upsert(agentSnapshot({ provider: 'my-codex', cwd: TMP, title: 'CX',
     persistence: { provider: 'my-codex', sessionId: THREAD, metadata: { provider: 'codex', threadId: THREAD } } }), PROJECT)
   await until('the agent', () => rows().some((r) => r.title === 'CX'))
   const by = Object.fromEntries(rows().map((r) => [r.title, r]))
@@ -1738,10 +1859,10 @@ test('an agent running Codex names its thread, an agent of Claude Code its trans
 })
 
 test('a repository opened through a symbolic link is named by its physical directory', async (t) => {
-  const dir = mkdtempSync('/tmp/ppaseo-ln-')
+  const dir = mkdtempSync(join(os.tmpdir(), 'ppaseo-ln-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   mkdirSync(join(dir, 'data', 'app'), { recursive: true })
-  symlinkSync(join(dir, 'data'), join(dir, 'home'))
+  linkDir(join(dir, 'data'), join(dir, 'home'))
   const opened = join(dir, 'home', 'app') // as the project was opened in Paseo
   const physical = realpathSync(join(dir, 'data', 'app')) // the temporary directory may be behind a link itself
   const placed = { agent: agentSnapshot({ provider: 'my-codex', cwd: opened, workspaceId: 'wks_ln', title: 'LN' }),
@@ -1757,11 +1878,11 @@ test('a repository opened through a symbolic link is named by its physical direc
 test("delegated agents are their creator's subtasks: its session their parent, the unfinished ones its background work", async (t) => {
   const { fake, a, rows } = await setup(t)
   const ran = '2026-11-04T00:00:00Z'
-  const kid = (o) => agentSnapshot({ provider: 'my-codex', cwd: '/tmp', labels: { 'paseo.parent-agent-id': a.claude.id, 'paseo.parent-server-id': 'srv_test' }, ...o })
+  const kid = (o) => agentSnapshot({ provider: 'my-codex', cwd: TMP, labels: { 'paseo.parent-agent-id': a.claude.id, 'paseo.parent-server-id': 'srv_test' }, ...o })
   const k1 = kid({ title: 'K1', status: 'running' })
   const k2 = kid({ title: 'K2', status: 'idle', lastUserMessageAt: ran, requiresAttention: true, attentionReason: 'finished' })
   const far = kid({ title: 'FAR', status: 'idle', lastUserMessageAt: ran, requiresAttention: true, workspaceId: 'wks_far' })
-  const lost = agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: 'LOST', status: 'idle', lastUserMessageAt: ran, requiresAttention: true,
+  const lost = agentSnapshot({ provider: 'my-codex', cwd: TMP, title: 'LOST', status: 'idle', lastUserMessageAt: ran, requiresAttention: true,
     labels: { 'paseo.parent-agent-id': 'deleted-agent' } })
   for (const x of [k1, k2, far, lost]) fake.upsert(x, PROJECT)
   const titled = () => Object.fromEntries(rows().map((r) => [r.title, r]))
@@ -1794,7 +1915,7 @@ test("delegated agents are their creator's subtasks: its session their parent, t
 
 test('an agent a delegated agent created is listed under it, however deep, and its card reaches the node; a ring of creators is rows of their own', async (t) => {
   const { fake, node, a, rows } = await setup(t, { strict: true })
-  const kid = (id, by, o) => agentSnapshot({ id, provider: 'my-codex', cwd: '/tmp', title: id, labels: { 'paseo.parent-agent-id': by }, ...o })
+  const kid = (id, by, o) => agentSnapshot({ id, provider: 'my-codex', cwd: TMP, title: id, labels: { 'paseo.parent-agent-id': by }, ...o })
   const list = [kid('MID', a.claude.id, { status: 'idle' }), kid('LEAF', 'MID', { status: 'running' }),
     kid('RING1', 'RING2', { status: 'idle', requiresAttention: true }), kid('RING2', 'RING1', { status: 'running' })]
   for (const x of list) fake.upsert(x, PROJECT)
@@ -1816,14 +1937,14 @@ test('an agent a delegated agent created is listed under it, however deep, and i
 
 test("the list keeps the user's own agents first: delegated agents fill what is left, the busy ones and their creator always", async (t) => {
   const at = (n) => new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString()
-  const own = (n, o = {}) => agentSnapshot({ id: `own-${n}`, provider: 'my-codex', cwd: '/tmp', title: `OWN${n}`, status: 'idle', updatedAt: at(n), ...o })
-  const kid = (n, parent, o = {}) => agentSnapshot({ id: `kid-${n}`, provider: 'my-codex', cwd: '/tmp', title: `KID${n}`, status: 'closed', updatedAt: at(n),
+  const own = (n, o = {}) => agentSnapshot({ id: `own-${n}`, provider: 'my-codex', cwd: TMP, title: `OWN${n}`, status: 'idle', updatedAt: at(n), ...o })
+  const kid = (n, parent, o = {}) => agentSnapshot({ id: `kid-${n}`, provider: 'my-codex', cwd: TMP, title: `KID${n}`, status: 'closed', updatedAt: at(n),
     labels: { 'paseo.parent-agent-id': parent }, ...o })
   // Newest last: the delegated agents are all newer than the user's own.
   const list = [own(1), own(2), own(3), kid(4, 'own-1', { status: 'running' }), kid(5, 'own-3'), kid(6, 'own-3'), kid(7, 'own-3'), kid(8, 'own-3')]
   const fake = await startFakePaseo(t, { providers: PROVIDERS, entries: ENTRIES, agents: list.map((agent) => ({ agent, project: PROJECT })) })
   const node = await startFakeNode(t, { features: FEATURES })
-  const home = mkdtempSync('/tmp/ppaseo-')
+  const home = mkdtempSync(join(os.tmpdir(), 'ppaseo-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   writeFileSync(join(home, 'paseo.pid'), JSON.stringify({ pid: process.pid, listen: `127.0.0.1:${fake.port}` }))
   const paseo = new PaseoClient({ home, retryMin: 30, retryMax: 100 })
@@ -1838,14 +1959,14 @@ test("the list keeps the user's own agents first: delegated agents fill what is 
 
 test('a busy agent keeps the whole line of its creators listed, past the list limit', async (t) => {
   const at = (n) => new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString()
-  const one = (id, n, o = {}) => agentSnapshot({ id, provider: 'my-codex', cwd: '/tmp', title: id, status: 'idle', updatedAt: at(n), ...o })
+  const one = (id, n, o = {}) => agentSnapshot({ id, provider: 'my-codex', cwd: TMP, title: id, status: 'idle', updatedAt: at(n), ...o })
   const by = (id) => ({ labels: { 'paseo.parent-agent-id': id } })
   // The oldest of the user's own started a line: TOP created MID (long done), MID created LEAF (working).
   const list = [one('TOP', 1), one('OWN2', 2), one('OWN3', 3), one('OWN4', 4), one('MID', 5, { status: 'closed', ...by('TOP') }),
     one('LEAF', 6, { status: 'running', ...by('MID') }), one('IDLE', 7, { status: 'closed', ...by('OWN4') })]
   const fake = await startFakePaseo(t, { providers: PROVIDERS, entries: ENTRIES, agents: list.map((agent) => ({ agent, project: PROJECT })) })
   const node = await startFakeNode(t, { features: FEATURES })
-  const home = mkdtempSync('/tmp/ppaseo-')
+  const home = mkdtempSync(join(os.tmpdir(), 'ppaseo-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   writeFileSync(join(home, 'paseo.pid'), JSON.stringify({ pid: process.pid, listen: `127.0.0.1:${fake.port}` }))
   const paseo = new PaseoClient({ home, retryMin: 30, retryMax: 100 })
@@ -1957,7 +2078,7 @@ test("a card stays pending until Paseo confirms its answer; Paseo's resolution r
 test("a reply that is also a subscription's event reaches both: the answer settles, and the subscription hears the resolution", async (t) => {
   const a = agents()
   const fake = await startFakePaseo(t, { providers: PROVIDERS, entries: ENTRIES, agents: [{ agent: a.codex, project: PROJECT }] })
-  const home = mkdtempSync('/tmp/ppaseo-')
+  const home = mkdtempSync(join(os.tmpdir(), 'ppaseo-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   writeFileSync(join(home, 'paseo.pid'), JSON.stringify({ pid: process.pid, listen: `127.0.0.1:${fake.port}` }))
   const paseo = new PaseoClient({ home, retryMin: 30, retryMax: 100 })
@@ -2089,7 +2210,7 @@ test("a reconnect's first page does not undo what Paseo said right after it: a t
   node.resolve = () => new Promise(() => {}) // nobody answers on the phone
   fake.permission(a.claude.id, { id: 'permission-1', provider: 'claude', name: 'Bash', kind: 'tool', input: { command: 'npm test' } })
   await until('on the phone', () => node.asked.length === 1)
-  const made = agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: 'MADE', status: 'running' })
+  const made = agentSnapshot({ provider: 'my-codex', cwd: TMP, title: 'MADE', status: 'running' })
   // While Paseo builds the next connection's first page: the Codex agent's turn ends (idle and marked for attention, its
   // updatedAt as it was: Paseo's onStreamTurnCompleted moves none), Claude Code answers its own card (nor does
   // onStreamPermissionResolved), an agent is made and Grok's is archived. Paseo sends those right after the page's reply
@@ -2118,7 +2239,7 @@ test("a reconnect's first page does not undo what Paseo said right after it: a t
 })
 
 test("a reconnect's first page of workspaces does not undo what Paseo said right after it: one archived, one made", async (t) => {
-  const dir = realpathSync(mkdtempSync('/tmp/ppaseo-ws-'))
+  const dir = realpathSync(mkdtempSync(join(os.tmpdir(), 'ppaseo-ws-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const w = repoWorkspaces(dir)
   const { fake, node, bridge } = await setup(t, { workspaces: [w.main, w.wt] })
@@ -2172,7 +2293,7 @@ test('the directory read again takes nothing that is the same as kept: an unload
   fake.upsert({ ...unloaded, status: 'closed', updatedAt: new Date(Date.now() + 2).toISOString() })
   await until('closed', () => rows().find((r) => r.session_id === `paseo-${a.grok.id}`)?.status === 'offline')
   // And an agent the bridge does not list: a launcher check's probe (another bridge's, still in Paseo's directory).
-  fake.upsert(agentSnapshot({ provider: 'my-claude', cwd: '/tmp', labels: { 'persona.check': '1' } }))
+  fake.upsert(agentSnapshot({ provider: 'my-claude', cwd: TMP, labels: { 'persona.check': '1' } }))
   await new Promise((r) => setTimeout(r, 150)) // the sweeps after it, the list told
   const pushes = node.all('runtime.sessions').length
   await new Promise((r) => setTimeout(r, 400)) // ten sweeps: nothing differs, nothing is told
@@ -2183,7 +2304,7 @@ test('the directory read again takes nothing that is the same as kept: an unload
 test("a failed read of Paseo's archive tells the node nothing, not that there are none; the sweep reads it again", async (t) => {
   const OLD = 'cccccccc-0000-4000-8000-000000000009'
   const at = new Date().toISOString()
-  const archivedOne = agentSnapshot({ provider: 'my-claude', cwd: '/tmp', title: 'archived', status: 'closed', archivedAt: at, updatedAt: at,
+  const archivedOne = agentSnapshot({ provider: 'my-claude', cwd: TMP, title: 'archived', status: 'closed', archivedAt: at, updatedAt: at,
     persistence: { provider: 'my-claude', sessionId: OLD, metadata: { provider: 'claude' } } })
   let fail = true
   const { node, logs } = await setup(t, {
@@ -2265,7 +2386,7 @@ test("the keepalive: a hung Paseo is the bridge's own close, a dropped socket is
 test("the hello names no app version: Paseo would read it as a version of its own app", async (t) => {
   const fake = await startFakePaseo(t, { providers: PROVIDERS, entries: ENTRIES })
   const node = await startFakeNode(t, { features: FEATURES })
-  const home = mkdtempSync('/tmp/ppaseo-')
+  const home = mkdtempSync(join(os.tmpdir(), 'ppaseo-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   writeFileSync(join(home, 'paseo.pid'), JSON.stringify({ pid: process.pid, listen: `127.0.0.1:${fake.port}` }))
   // The bridge's own client, as bridge.mjs has it.
@@ -2307,7 +2428,7 @@ test("an Agent Persona started on any provider calls its own Persona tools witho
   const { fake, node, a, rows } = await setup(t, { allowTools: own, providers, entries })
   node.resolve = () => ({ allow: true })
   const started = (provider, sid) => {
-    const x = agentSnapshot({ provider, cwd: '/tmp', title: sid, status: 'running', labels: { 'persona.session': sid } })
+    const x = agentSnapshot({ provider, cwd: TMP, title: sid, status: 'running', labels: { 'persona.session': sid } })
     fake.upsert(x, PROJECT)
     return x
   }
@@ -2401,7 +2522,7 @@ function repoWorkspaces(dir) {
 }
 
 test("Paseo's workspaces are the node's, agents in them or not: their kind, branch and space; a change that lists nothing new says nothing", async (t) => {
-  const dir = realpathSync(mkdtempSync('/tmp/ppaseo-ws-'))
+  const dir = realpathSync(mkdtempSync(join(os.tmpdir(), 'ppaseo-ws-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const w = repoWorkspaces(dir)
   const { fake, node, a, rows } = await setup(t, { workspaces: [w.main, w.wt, w.hidden] })
@@ -2427,7 +2548,7 @@ test("Paseo's workspaces are the node's, agents in them or not: their kind, bran
 })
 
 test('a session starts in a workspace that has no agents; a workspace Paseo no longer has is refused; a project or folder still names none', async (t) => {
-  const dir = realpathSync(mkdtempSync('/tmp/ppaseo-ws-'))
+  const dir = realpathSync(mkdtempSync(join(os.tmpdir(), 'ppaseo-ws-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const w = repoWorkspaces(dir)
   const { fake, node } = await setup(t, { workspaces: [w.main, w.wt] })
@@ -2446,7 +2567,7 @@ test('a session starts in a workspace that has no agents; a workspace Paseo no l
 })
 
 test("worktrees made by Paseo: from the workspace's folder, a new branch cut from its base or one checked out, no agent with it; where they go", async (t) => {
-  const dir = realpathSync(mkdtempSync('/tmp/ppaseo-ws-'))
+  const dir = realpathSync(mkdtempSync(join(os.tmpdir(), 'ppaseo-ws-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const w = repoWorkspaces(dir)
   const { fake, node, paseo } = await setup(t, { workspaces: [w.main, w.wt], worktreesRoot: join(dir, 'trees', 'abcd1234') })
@@ -2456,7 +2577,8 @@ test("worktrees made by Paseo: from the workspace's folder, a new branch cut fro
   const other = join(dir, 'other')
   mkdirSync(other)
   const { checkouts } = await call(node, 'workspace.prepare', { cwd: other, repo_root: other })
-  assert.match(checkouts, new RegExp(`^${paseo.home}/worktrees/[0-9a-z]{8}$`), "else where Paseo's own code puts them")
+  assert.equal(dirname(checkouts), join(paseo.home, 'worktrees'), "else where Paseo's own code puts them")
+  assert.match(basename(checkouts), /^[0-9a-z]{8}$/, "else where Paseo's own code puts them")
 
   const made = await call(node, 'workspace.create', { cwd: w.app, workspace_id: w.main.id, branch: 'feat/y', create_branch: true, base: 'main', name: 'feat-y', key: 'persona-k1' })
   const req = fake.requestsOf('workspace.create.request').at(-1)
@@ -2485,7 +2607,7 @@ test("worktrees made by Paseo: from the workspace's folder, a new branch cut fro
 
 // Real folders and Git checkouts: project identity must survive aliases without merging independent clones.
 function projectFixture(t) {
-  const dir = realpathSync(mkdtempSync('/tmp/ppaseo-project-'))
+  const dir = realpathSync(mkdtempSync(join(os.tmpdir(), 'ppaseo-project-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const repo = join(dir, 'app')
   mkdirSync(repo)
@@ -2493,7 +2615,7 @@ function projectFixture(t) {
   git(repo, 'init', '-b', 'main')
   git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'Initial')
   const alias = join(dir, 'alias')
-  symlinkSync(repo, alias)
+  linkDir(repo, alias)
   const project = (id, root) => ({ projectId: id, projectKind: 'git', projectRootPath: root })
   return { dir, repo, alias, git, project }
 }
@@ -2578,7 +2700,7 @@ test('path-only worktrees and direct Agent starts reuse the unique physical proj
   const folder = join(f.dir, 'notes')
   const folderAlias = join(f.dir, 'notes-alias')
   mkdirSync(folder)
-  symlinkSync(folder, folderAlias)
+  linkDir(folder, folderAlias)
   projects = [{ ...f.project('prj_notes', folderAlias), projectKind: 'non_git' }]
   await call(node, 'session.start', { cwd: folder, launcher: 'my-codex' })
   req = fake.requestsOf('workspace.create.request').at(-1)
@@ -2654,7 +2776,7 @@ test('symlink-alias duplicate projects at one physical root resolve deterministi
 test('symlink-alias duplicates with no record at the physical path prefer the project with more workspaces, then the lowest ID', async (t) => {
   const f = projectFixture(t)
   const alias2 = join(f.dir, 'alias2')
-  symlinkSync(f.repo, alias2)
+  linkDir(f.repo, alias2)
   const w = workspaceDescriptor({ workspaceDirectory: alias2, projectId: 'prj_zbusy' })
   const { fake, node } = await setup(t, { workspaces: [w] })
   await until('the workspace', () => node.last('runtime.workspaces'))
@@ -2701,7 +2823,7 @@ for (const [name, reply] of [
   ['RPC failure', { type: 'rpc_error', payload: { error: 'List unavailable', code: 'unavailable' } }],
   ['missing list', { payload: {} }],
   ['error with an empty list', { payload: { projects: [], error: 'Storage failed' } }],
-  ['invalid project', { payload: { projects: [{ projectRootPath: '/tmp' }] } }],
+  ['invalid project', { payload: { projects: [{ projectRootPath: TMP }] } }],
 ]) {
   test(`project discovery ${name} creates no workspace or Agent`, async (t) => {
     const f = projectFixture(t)
@@ -2747,10 +2869,10 @@ test('creation reads changed symlinks again instead of reusing the display path 
   fake.handlers['project.list.request'] = () => ({ payload: { projects: [f.project('prj_original', f.alias)] } })
   await makeTree(node, f.repo)
   assert.equal(fake.requestsOf('workspace.create.request').at(-1).source.projectId, 'prj_original')
-  rmSync(f.alias)
+  unlinkDirLink(f.alias)
   const other = join(f.dir, 'other')
   mkdirSync(other)
-  symlinkSync(other, f.alias)
+  linkDir(other, f.alias)
   await makeTree(node, f.repo)
   assert.equal(fake.requestsOf('workspace.create.request').at(-1).source.projectId, undefined)
 })
@@ -2824,7 +2946,7 @@ test('a slow directory workspace keeps the pending start visible and its later f
 // ---- renaming and archiving Paseo's workspaces (#6297) ----
 
 test("a workspace's title and a project's name are set in Paseo, and the rows say them at once; nothing else is renamed", async (t) => {
-  const dir = realpathSync(mkdtempSync('/tmp/ppaseo-ws-'))
+  const dir = realpathSync(mkdtempSync(join(os.tmpdir(), 'ppaseo-ws-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const w = repoWorkspaces(dir)
   const { fake, node, rows } = await setup(t, { workspaces: [w.main, w.wt], projects: ['prj_1'] })
@@ -2856,7 +2978,7 @@ test("a workspace's title and a project's name are set in Paseo, and the rows sa
 })
 
 test('a workspace archived in Paseo leaves the list with its agents; one Paseo does not have, or will not archive, is an error', async (t) => {
-  const dir = realpathSync(mkdtempSync('/tmp/ppaseo-ws-'))
+  const dir = realpathSync(mkdtempSync(join(os.tmpdir(), 'ppaseo-ws-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const w = repoWorkspaces(dir)
   const { fake, node, rows } = await setup(t, { workspaces: [w.main, w.wt] })
@@ -2931,7 +3053,7 @@ test('a reconnect refetches native job identities even when the summary count st
 })
 
 test('initial Paseo 0.16 discovery reads existing native jobs after subscribing to updates', async (t) => {
-  const existing = Array.from({ length: 4 }, (_, n) => agentSnapshot({ provider: 'my-codex', cwd: '/tmp', status: 'idle',
+  const existing = Array.from({ length: 4 }, (_, n) => agentSnapshot({ provider: 'my-codex', cwd: TMP, status: 'idle',
     backgroundWork: { count: n === 0 ? 1 : 0 } }))
   const { fake, rows } = await setup(t, { version: '0.16.0', features: { agentBackgroundWork: true },
     agents: existing.map((agent) => ({ agent, project: PROJECT })),
@@ -2946,7 +3068,7 @@ test('initial Paseo 0.16 discovery reads existing native jobs after subscribing 
 
 test("Paseo pin changes reach the catalog without an agent update, survive reconnect, and never write preferences", async (t) => {
   const pinnedAt = '2026-11-16T12:00:00.000Z'
-  const pinned = workspaceDescriptor({ id: 'wks_native_pin', workspaceDirectory: '/tmp', pinnedAt })
+  const pinned = workspaceDescriptor({ id: 'wks_native_pin', workspaceDirectory: TMP, pinnedAt })
   const sibling = { ...pinned, id: 'wks_native_sibling', pinnedAt: null }
   const { fake, node, bridge } = await setup(t, { workspaces: [pinned, sibling] })
   const rows = () => node.last('runtime.workspaces')?.workspaces ?? []
@@ -2975,9 +3097,9 @@ test("Paseo pin changes reach the catalog without an agent update, survive recon
 })
 
 test("a native pinned workspace keeps old conversations beyond the list limit, including a delegated agent's parents", async (t) => {
-  const workspace = workspaceDescriptor({ id: 'wks_old_pin', workspaceDirectory: '/tmp', pinnedAt: null })
+  const workspace = workspaceDescriptor({ id: 'wks_old_pin', workspaceDirectory: TMP, pinnedAt: null })
   const { fake, node, rows } = await setup(t, { workspaces: [workspace], listMax: 4 })
-  const old = (id, extra = {}) => agentSnapshot({ id, provider: 'my-codex', cwd: '/tmp', status: 'closed', updatedAt: '2020-01-01T00:00:00Z', ...extra })
+  const old = (id, extra = {}) => agentSnapshot({ id, provider: 'my-codex', cwd: TMP, status: 'closed', updatedAt: '2020-01-01T00:00:00Z', ...extra })
   const parent = old('old-parent', { workspaceId: workspace.id })
   const child = old('old-child', { workspaceId: workspace.id, labels: { 'paseo.parent-agent-id': parent.id } })
   fake.upsert(parent, PROJECT)
@@ -2993,13 +3115,13 @@ test("a native pinned workspace keeps old conversations beyond the list limit, i
 
 test('read-only (plan) start and takeover fail closed on missing mode, initialPrompt, dual-agent, pendingReadonly bypasses, and 0..callWait races', async (t) => {
   const { fake, node, bridge, rows } = await setup(t, { callWait: 80 })
-  const plan = (params) => call(node, 'session.start', { cwd: '/tmp', prompt: 'inspect only', permission_mode: 'plan', ...params })
+  const plan = (params) => call(node, 'session.start', { cwd: TMP, prompt: 'inspect only', permission_mode: 'plan', ...params })
 
   // 1. Synchronous start with missing/null/empty/uppercase currentModeId must withhold initialPrompt, archive, and refuse.
   for (const mode of [undefined, null, '', 'PLAN']) {
     const sendsBefore = fake.requestsOf('send_agent_message_request').length
     fake.handlers['agent.create.request'] = (msg) => ({
-      payload: { agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: '/tmp', currentModeId: mode }) },
+      payload: { agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: TMP, currentModeId: mode }) },
     })
     const err = await plan({ launcher: 'my-claude' }).catch((e) => e)
     assert.equal(err.code, 'readonly_unsupported', `sync start mode=${String(mode)}`)
@@ -3013,7 +3135,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   // 1b. Verified plan start withholds initialPrompt in create and delivers it only after plan mode is confirmed.
   const sendsBeforeOk = fake.requestsOf('send_agent_message_request').length
   fake.handlers['agent.create.request'] = (msg) => ({
-    payload: { agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: '/tmp', currentModeId: 'plan', labels: msg.labels }) },
+    payload: { agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: TMP, currentModeId: 'plan', labels: msg.labels }) },
   })
   const okPlan = await plan({ launcher: 'my-claude', prompt: 'verified readonly prompt' })
   assert.equal(fake.requestsOf('agent.create.request').at(-1).initialPrompt, undefined)
@@ -3029,7 +3151,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
     createMsg = msg
     finishCreate = () => answerWith(c, 'agent.create.response', {
       requestId: msg.requestId,
-      agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: '/tmp', currentModeId: null, labels: msg.labels }),
+      agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: TMP, currentModeId: null, labels: msg.labels }),
     })
     return null
   }
@@ -3039,15 +3161,15 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   const archivesBeforePush = fake.requestsOf('archive_agent_request').length
   // (a) Push premature non-plan update WITH empty string label "" (tests empty-string ?? bypass fix).
   fake.upsert(agentSnapshot({
-    id: createMsg.agentId, provider: 'my-claude', cwd: '/tmp', currentModeId: 'default',
+    id: createMsg.agentId, provider: 'my-claude', cwd: TMP, currentModeId: 'default',
     labels: { 'persona.session': '' },
   }), PROJECT)
   await until('premature non-plan update archived by pendingReadonly', () => fake.requestsOf('archive_agent_request').length > archivesBeforePush)
   assert.equal(bridge.state.agents.has(createMsg.agentId), false)
-  assert.equal(rows().find((r) => r.session_id === 'plan-late-1')?.starting, true)
+  await until('plan-late-1 stays starting', () => rows().find((r) => r.session_id === 'plan-late-1')?.starting === true)
   // (b) Push a 'plan' update then downgrade it to 'default' while still pending: must evict stale 'plan' entry!
   const planFirst = agentSnapshot({
-    id: createMsg.agentId, provider: 'my-claude', cwd: '/tmp', currentModeId: 'plan',
+    id: createMsg.agentId, provider: 'my-claude', cwd: TMP, currentModeId: 'plan',
     labels: createMsg.labels, updatedAt: new Date(Date.now() + 1000).toISOString(),
   })
   fake.upsert(planFirst, PROJECT)
@@ -3064,17 +3186,17 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   // 3. Dual live agents sharing a Claude session (older plan + newer default): readonly takeOver must validate active receiver!
   const sharedClaude = 'bbbbbbbb-0000-4000-8000-000000000201'
   const olderPlan = agentSnapshot({
-    id: 'dual-old-plan', provider: 'my-claude', cwd: '/tmp', status: 'idle', currentModeId: 'plan',
+    id: 'dual-old-plan', provider: 'my-claude', cwd: TMP, status: 'idle', currentModeId: 'plan',
     createdAt: '2026-11-20T00:00:00.000Z', persistence: { provider: 'my-claude', sessionId: sharedClaude },
   })
   const newerWritable = agentSnapshot({
-    id: 'dual-new-default', provider: 'my-claude', cwd: '/tmp', status: 'idle', currentModeId: 'default',
+    id: 'dual-new-default', provider: 'my-claude', cwd: TMP, status: 'idle', currentModeId: 'default',
     createdAt: '2026-11-21T00:00:00.000Z', persistence: { provider: 'my-claude', sessionId: sharedClaude },
   })
   fake.upsert(olderPlan, PROJECT)
   fake.upsert(newerWritable, PROJECT)
   await until('newer writable agent wins bySession', () => bridge.state.bySession.get(sharedClaude) === 'dual-new-default')
-  const dualErr = await call(node, 'session.start', { cwd: '/tmp', resume: sharedClaude, permission_mode: 'plan' }).catch((e) => e)
+  const dualErr = await call(node, 'session.start', { cwd: TMP, resume: sharedClaude, permission_mode: 'plan' }).catch((e) => e)
   assert.equal(dualErr.code, 'readonly_unsupported', 'must check active receiver, not older plan agent')
 
   // 4. Takeover of archived plan agent whose import returns non-plan or null: archive, refuse, and invalidate stale archived mode.
@@ -3082,7 +3204,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
     const archTranscript = `aaaaaaaa-0000-4000-8000-00000000010${idx + 1}`
     const archSid = `paseo-arch-plan-${idx + 1}`
     const archAgent = agentSnapshot({
-      id: `arch-plan-${idx + 1}`, provider: 'my-claude', cwd: '/tmp', status: 'idle', currentModeId: 'plan',
+      id: `arch-plan-${idx + 1}`, provider: 'my-claude', cwd: TMP, status: 'idle', currentModeId: 'plan',
       persistence: { provider: 'my-claude', sessionId: archTranscript }, labels: { 'persona.session': archSid },
     })
     fake.upsert(archAgent, PROJECT)
@@ -3094,17 +3216,17 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
       payload: {
         status: 'agent_resumed',
         agent: agentSnapshot({
-          id: `resumed-${idx + 1}`, provider: 'my-claude', cwd: '/tmp', currentModeId: mode,
+          id: `resumed-${idx + 1}`, provider: 'my-claude', cwd: TMP, currentModeId: mode,
           persistence: { provider: 'my-claude', sessionId: archTranscript }, labels: msg.labels,
         }),
       },
     })
-    const err = await call(node, 'session.start', { cwd: '/tmp', resume: archSid, permission_mode: 'plan' }).catch((e) => e)
+    const err = await call(node, 'session.start', { cwd: TMP, resume: archSid, permission_mode: 'plan' }).catch((e) => e)
     assert.equal(err.code, 'readonly_unsupported', `takeover resumed mode=${String(mode)}`)
     assert.equal(fake.requestsOf('archive_agent_request').at(-1).agentId, `resumed-${idx + 1}`)
     // Stale archived mode invalidated: immediate retry fails before calling import_agent_request again.
     const importsAfter = fake.requestsOf('import_agent_request').length
-    const cachedErr = await call(node, 'session.start', { cwd: '/tmp', resume: archSid, permission_mode: 'plan' }).catch((e) => e)
+    const cachedErr = await call(node, 'session.start', { cwd: TMP, resume: archSid, permission_mode: 'plan' }).catch((e) => e)
     assert.equal(cachedErr.code, 'readonly_unsupported')
     assert.equal(fake.requestsOf('import_agent_request').length, importsAfter)
   }
@@ -3113,7 +3235,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   const archTranscript3 = 'aaaaaaaa-0000-4000-8000-000000000103'
   const archSid3 = 'paseo-arch-plan-3'
   const archAgent3 = agentSnapshot({
-    id: 'arch-plan-3', provider: 'my-claude', cwd: '/tmp', status: 'idle', currentModeId: 'plan',
+    id: 'arch-plan-3', provider: 'my-claude', cwd: TMP, status: 'idle', currentModeId: 'plan',
     persistence: { provider: 'my-claude', sessionId: archTranscript3 }, labels: { 'persona.session': archSid3 },
   })
   fake.upsert(archAgent3, PROJECT)
@@ -3125,18 +3247,18 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
     finishLateImport = () => answerWith(c, 'status', {
       status: 'agent_resumed', requestId: msg.requestId,
       agent: agentSnapshot({
-        id: 'resumed-late-bad', provider: 'my-claude', cwd: '/tmp', currentModeId: 'default',
+        id: 'resumed-late-bad', provider: 'my-claude', cwd: TMP, currentModeId: 'default',
         persistence: { provider: 'my-claude', sessionId: archTranscript3 }, labels: msg.labels,
       }),
     })
     return null
   }
-  const lateTake = await call(node, 'session.start', { cwd: '/tmp', resume: archSid3, permission_mode: 'plan' })
+  const lateTake = await call(node, 'session.start', { cwd: TMP, resume: archSid3, permission_mode: 'plan' })
   assert.equal(lateTake.session.starting, true)
   // Unlabelled agent_update whose persistence.sessionId resolves via sharedId to archSid3 must be blocked!
   const archivesBeforeUnlabelled = fake.requestsOf('archive_agent_request').length
   fake.upsert(agentSnapshot({
-    id: 'unlabelled-bad-import', provider: 'my-claude', cwd: '/tmp', currentModeId: 'default',
+    id: 'unlabelled-bad-import', provider: 'my-claude', cwd: TMP, currentModeId: 'default',
     persistence: { provider: 'my-claude', sessionId: archTranscript3 },
   }), PROJECT)
   await until('unlabelled sharedId non-plan update archived', () => fake.requestsOf('archive_agent_request').length > archivesBeforeUnlabelled)
@@ -3156,7 +3278,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   const archTranscript4 = 'aaaaaaaa-0000-4000-8000-000000000104'
   const archSid4 = 'paseo-arch-plan-4'
   const archAgent4 = agentSnapshot({
-    id: 'arch-plan-4', provider: 'my-claude', cwd: '/tmp', status: 'idle', currentModeId: 'plan',
+    id: 'arch-plan-4', provider: 'my-claude', cwd: TMP, status: 'idle', currentModeId: 'plan',
     persistence: { provider: 'my-claude', sessionId: archTranscript4 }, labels: { 'persona.session': archSid4 },
   })
   fake.upsert(archAgent4, PROJECT)
@@ -3168,21 +3290,21 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
     finishImport4 = () => answerWith(c, 'status', {
       status: 'agent_resumed', requestId: msg.requestId,
       agent: agentSnapshot({
-        id: 'resumed-writable-4', provider: 'my-claude', cwd: '/tmp', currentModeId: 'default',
+        id: 'resumed-writable-4', provider: 'my-claude', cwd: TMP, currentModeId: 'default',
         persistence: { provider: 'my-claude', sessionId: archTranscript4 }, labels: msg.labels,
       }),
     })
     return null
   }
-  const writablePromise = call(node, 'session.start', { cwd: '/tmp', resume: archSid4 })
+  const writablePromise = call(node, 'session.start', { cwd: TMP, resume: archSid4 })
   await until('writable import sent before callWait expires', () => Boolean(finishImport4))
   // Arrives BEFORE callWait expires (0..callWait window): must STILL reject!
-  const raceReadonlyErr = await call(node, 'session.start', { cwd: '/tmp', resume: archSid4, permission_mode: 'plan' }).catch((e) => e)
+  const raceReadonlyErr = await call(node, 'session.start', { cwd: TMP, resume: archSid4, permission_mode: 'plan' }).catch((e) => e)
   assert.equal(raceReadonlyErr.code, 'readonly_unsupported')
   // Also wait until writablePromise times out to inFlight, and verify post-timeout readonly join STILL rejects.
   const writableStart = await writablePromise
   assert.equal(writableStart.session.starting, true)
-  const postTimeoutErr = await call(node, 'session.start', { cwd: '/tmp', resume: archSid4, permission_mode: 'plan' }).catch((e) => e)
+  const postTimeoutErr = await call(node, 'session.start', { cwd: TMP, resume: archSid4, permission_mode: 'plan' }).catch((e) => e)
   assert.equal(postTimeoutErr.code, 'readonly_unsupported')
   finishImport4()
   await until('writable import finishes cleanly', () => rows().some((r) => r.session_id === archSid4 && !r.starting))
@@ -3191,7 +3313,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   const archTranscript5 = 'aaaaaaaa-0000-4000-8000-000000000105'
   const archSid5 = 'paseo-arch-plan-5'
   const archAgent5 = agentSnapshot({
-    id: 'arch-plan-5', provider: 'my-claude', cwd: '/tmp', status: 'idle', currentModeId: 'plan',
+    id: 'arch-plan-5', provider: 'my-claude', cwd: TMP, status: 'idle', currentModeId: 'plan',
     persistence: { provider: 'my-claude', sessionId: archTranscript5 }, labels: { 'persona.session': archSid5 },
   })
   fake.upsert(archAgent5, PROJECT)
@@ -3206,7 +3328,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
       finishReadonly5 = () => answerWith(c, 'status', {
         status: 'agent_resumed', requestId: msg.requestId,
         agent: agentSnapshot({
-          id: 'resumed-readonly-fail-5', provider: 'my-claude', cwd: '/tmp', currentModeId: 'default',
+          id: 'resumed-readonly-fail-5', provider: 'my-claude', cwd: TMP, currentModeId: 'default',
           persistence: { provider: 'my-claude', sessionId: archTranscript5 }, labels: msg.labels,
         }),
       })
@@ -3217,17 +3339,17 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
       payload: {
         status: 'agent_resumed',
         agent: agentSnapshot({
-          id: 'resumed-writable-ok-5', provider: 'my-claude', cwd: '/tmp', currentModeId: 'default',
+          id: 'resumed-writable-ok-5', provider: 'my-claude', cwd: TMP, currentModeId: 'default',
           persistence: { provider: 'my-claude', sessionId: archTranscript5 }, labels: msg.labels,
         }),
       },
     }
   }
-  const readonly5 = await call(node, 'session.start', { cwd: '/tmp', resume: archSid5, permission_mode: 'plan' })
+  const readonly5 = await call(node, 'session.start', { cwd: TMP, resume: archSid5, permission_mode: 'plan' })
   assert.equal(readonly5.session.starting, true)
-  const writable5 = call(node, 'session.start', { cwd: '/tmp', resume: archSid5 })
+  const writable5 = call(node, 'session.start', { cwd: TMP, resume: archSid5 })
   // FIFO barrier on the same RPC connection ensures writable5 has entered takeOver and parked on readonly5.
-  await call(node, 'session.start', { cwd: '/tmp', resume: 'cccccccc-0000-4000-8000-000000000999', permission_mode: 'plan' }).catch(() => {})
+  await call(node, 'session.start', { cwd: TMP, resume: 'cccccccc-0000-4000-8000-000000000999', permission_mode: 'plan' }).catch(() => {})
   finishReadonly5()
   const writable5Res = await writable5
   assert.equal(writable5Res.session.session_id, archSid5)
@@ -3239,7 +3361,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   let finishPrompt8
   const sentTexts8 = []
   fake.handlers['agent.create.request'] = (msg) => ({
-    payload: { agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: '/tmp', currentModeId: 'plan', labels: msg.labels }) },
+    payload: { agent: agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: TMP, currentModeId: 'plan', labels: msg.labels }) },
   })
   fake.handlers.send_agent_message_request = (msg, c) => {
     sentTexts8.push(msg.text)
@@ -3252,10 +3374,10 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   const start8 = plan({ launcher: 'my-claude', session_id: 'plan-order-8', prompt: 'initial readonly prompt 8', client_msg_id: 'cm-init-8' })
   await until('initialPrompt sent and held open', () => Boolean(finishPrompt8))
   // Both a concurrent writable takeOver AND a concurrent session.send arrive while start8 is awaiting deliverMessage:
-  const takeover8 = call(node, 'session.start', { cwd: '/tmp', resume: 'plan-order-8' })
+  const takeover8 = call(node, 'session.start', { cwd: TMP, resume: 'plan-order-8' })
   const followUp8 = call(node, 'session.send', { session_id: 'plan-order-8', text: 'follow-up 8', client_msg_id: 'cm-follow-8' })
   // FIFO barrier confirms both entered bridge before releasing initialPrompt.
-  await call(node, 'session.start', { cwd: '/tmp', resume: 'cccccccc-0000-4000-8000-000000000998', permission_mode: 'plan' }).catch(() => {})
+  await call(node, 'session.start', { cwd: TMP, resume: 'cccccccc-0000-4000-8000-000000000998', permission_mode: 'plan' }).catch(() => {})
   assert.deepEqual(sentTexts8, ['initial readonly prompt 8'], 'follow-up send must wait until initialPrompt finishes')
   finishPrompt8()
   const [start8Res, takeover8Res, followUp8Res] = await Promise.all([start8, takeover8, followUp8])
@@ -3270,7 +3392,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   const archTranscript6 = 'aaaaaaaa-0000-4000-8000-000000000106'
   const archSid6 = 'paseo-arch-plan-6'
   const archAgent6 = agentSnapshot({
-    id: 'arch-plan-6', provider: 'my-claude', cwd: '/tmp', status: 'idle', currentModeId: 'plan',
+    id: 'arch-plan-6', provider: 'my-claude', cwd: TMP, status: 'idle', currentModeId: 'plan',
     persistence: { provider: 'my-claude', sessionId: archTranscript6 }, labels: { 'persona.session': archSid6 },
   })
   fake.upsert(archAgent6, PROJECT)
@@ -3282,18 +3404,18 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
     finishImport6 = () => answerWith(c, 'status', {
       status: 'agent_resumed', requestId: msg.requestId,
       agent: agentSnapshot({
-        id: 'resumed-bad-6', provider: 'my-claude', cwd: '/tmp', currentModeId: 'default',
+        id: 'resumed-bad-6', provider: 'my-claude', cwd: TMP, currentModeId: 'default',
         persistence: { provider: 'my-claude', sessionId: archTranscript6 }, labels: msg.labels,
       }),
     })
     return null
   }
   const sendsBefore6 = fake.requestsOf('send_agent_message_request').length
-  const roTake6 = call(node, 'session.start', { cwd: '/tmp', resume: archSid6, permission_mode: 'plan' })
+  const roTake6 = call(node, 'session.start', { cwd: TMP, resume: archSid6, permission_mode: 'plan' })
   await until('readonly import 6 sent before callWait', () => Boolean(finishImport6))
   // Arrives BEFORE callWait expires (0..callWait window): must wait on pendingOps, NOT wake archived agent!
   const send6 = call(node, 'session.send', { session_id: archSid6, text: 'must not wake archived', client_msg_id: 'cm-wake-6' })
-  await call(node, 'session.start', { cwd: '/tmp', resume: 'cccccccc-0000-4000-8000-000000000997', permission_mode: 'plan' }).catch(() => {})
+  await call(node, 'session.start', { cwd: TMP, resume: 'cccccccc-0000-4000-8000-000000000997', permission_mode: 'plan' }).catch(() => {})
   assert.equal(fake.requestsOf('send_agent_message_request').length, sendsBefore6, 'must not wake archived agent while readonly takeOver is pending')
   finishImport6()
   const [roTake6Err, send6Err] = await Promise.all([roTake6.catch((e) => e), send6.catch((e) => e)])
@@ -3305,7 +3427,7 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   let finishCreate10
   fake.handlers['agent.create.request'] = (msg, c) => {
     finishCreate10 = () => {
-      fake.upsert(agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: '/tmp', currentModeId: 'plan', labels: msg.labels }), PROJECT)
+      fake.upsert(agentSnapshot({ id: msg.agentId, provider: 'my-claude', cwd: TMP, currentModeId: 'plan', labels: msg.labels }), PROJECT)
       answerWith(c, 'agent.create.response', { requestId: msg.requestId, agent: null, error: 'late synthetic failure' })
     }
     return null
@@ -3325,29 +3447,29 @@ const HIST_UNTIL = '2027-01-01T00:00:00Z'
 const HIST_LIVE_1 = 'aaaaaaaa-0000-4000-8000-00000000a001'
 const HIST_LIVE_2 = 'aaaaaaaa-0000-4000-8000-00000000a002'
 const HIST_ARCH_IDS = Array.from({ length: 12 }, (_, i) => `aaaaaaaa-0000-4000-8000-0000000002${String(i + 1).padStart(2, '0')}`)
-const HIST_PROJECT = { projectKey: 'prj_hist', projectName: 'hist-project', workspaceName: 'main', checkout: { cwd: '/tmp', isGit: false } }
+const HIST_PROJECT = { projectKey: 'prj_hist', projectName: 'hist-project', workspaceName: 'main', checkout: { cwd: TMP, isGit: false } }
 
 // Four recent live agents (two Claude sessions by id, two Paseo-owned Grok agents) plus twelve archived Grok
 // agents spread over twelve fixed January days, far outside the live list's 7-day / 80-row archived budget.
 function historyFixtures() {
   const live = [
-    agentSnapshot({ id: 'hist-live-claude-1', provider: 'my-claude', cwd: '/tmp', title: 'Live Claude one', status: 'idle',
+    agentSnapshot({ id: 'hist-live-claude-1', provider: 'my-claude', cwd: TMP, title: 'Live Claude one', status: 'idle',
       createdAt: '2026-12-05T09:00:00Z', updatedAt: '2026-12-05T10:00:00Z',
       persistence: { provider: 'my-claude', sessionId: HIST_LIVE_1, metadata: { provider: 'claude' } },
       runtimeInfo: { provider: 'claude', sessionId: HIST_LIVE_1 } }),
-    agentSnapshot({ id: 'hist-live-claude-2', provider: 'my-claude', cwd: '/tmp', title: 'Live Claude two', status: 'done',
+    agentSnapshot({ id: 'hist-live-claude-2', provider: 'my-claude', cwd: TMP, title: 'Live Claude two', status: 'done',
       createdAt: '2026-12-05T09:05:00Z', updatedAt: '2026-12-05T10:05:00Z',
       persistence: { provider: 'my-claude', sessionId: HIST_LIVE_2, metadata: { provider: 'claude' } },
       runtimeInfo: { provider: 'claude', sessionId: HIST_LIVE_2 } }),
-    agentSnapshot({ id: 'hist-live-grok-1', provider: 'grok', cwd: '/tmp', title: 'Live Grok one', status: 'idle',
+    agentSnapshot({ id: 'hist-live-grok-1', provider: 'grok', cwd: TMP, title: 'Live Grok one', status: 'idle',
       createdAt: '2026-12-05T09:10:00Z', updatedAt: '2026-12-05T10:10:00Z' }),
-    agentSnapshot({ id: 'hist-live-grok-2', provider: 'grok', cwd: '/tmp', title: 'Live Grok two', status: 'idle',
+    agentSnapshot({ id: 'hist-live-grok-2', provider: 'grok', cwd: TMP, title: 'Live Grok two', status: 'idle',
       createdAt: '2026-12-05T09:15:00Z', updatedAt: '2026-12-05T10:15:00Z' }),
   ]
   const archived = HIST_ARCH_IDS.map((id, i) => {
     const day = String(i + 1).padStart(2, '0')
     const at = `2026-01-${day}T12:00:00Z`
-    return agentSnapshot({ id, provider: 'grok', cwd: '/tmp', title: `Archived Grok ${i + 1}`, status: 'closed',
+    return agentSnapshot({ id, provider: 'grok', cwd: TMP, title: `Archived Grok ${i + 1}`, status: 'closed',
       createdAt: `2026-01-${day}T11:00:00Z`, updatedAt: at, archivedAt: at })
   })
   return [...live, ...archived].map((agent) => ({ agent, project: HIST_PROJECT }))
@@ -3403,7 +3525,7 @@ test('sessions.history filters by the time window and pages with cursor and limi
 
 test('sessions.history falls back to cached rows with complete:false when the catalog read fails', async (t) => {
   const node = await startFakeNode(t, { features: FEATURES })
-  const cached = agentSnapshot({ id: 'hist-cached-arch', provider: 'grok', cwd: '/tmp', title: 'Cached archived agent', status: 'closed',
+  const cached = agentSnapshot({ id: 'hist-cached-arch', provider: 'grok', cwd: TMP, title: 'Cached archived agent', status: 'closed',
     createdAt: '2026-01-10T11:00:00Z', updatedAt: '2026-01-10T08:00:00Z', archivedAt: '2026-01-10T08:00:00Z' })
   const requests = []
   const stubPaseo = {
@@ -3571,4 +3693,159 @@ test('stale onPaseo setup failure does not close a newer healthy Paseo WebSocket
   await new Promise((r) => setImmediate(r))
 
   assert.deepEqual(ws2Closes, [], 'stale connection failure must not close the active healthy socket')
+})
+
+// ---- long conversations (#35026): Paseo cannot send a message past its size limit (100 MiB; a small one here) ----
+
+const SMALL = 8 * 1024 // bytes: the fake's message limit, some 15 of these entries
+
+/** A conversation of n entries from seq from: questions and answers in turn, each some 200 bytes of text. */
+function talk(n, from = 1, big = new Set()) {
+  return Array.from({ length: n }, (_, i) => {
+    const seq = from + i
+    const pad = (c) => c.repeat(big.has(seq) ? 2 * SMALL : 200)
+    return seq % 2 ? entry(seq, { type: 'user_message', text: `question ${seq} ${pad('q')}`, messageId: `u${seq}` })
+      : entry(seq, { type: 'assistant_message', text: `answer ${seq} ${pad('a')}` })
+  })
+}
+const seqs = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+
+/** An idle agent whose content is Paseo's timeline, besides the usual ones; Paseo sends only small messages. */
+async function longSetup(t) {
+  const x = agentSnapshot({ provider: 'my-codex', cwd: TMP, title: 'Long', status: 'idle' })
+  const s = await setup(t, { agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), { agent: x, project: PROJECT }] })
+  s.fake.messageLimit = SMALL
+  const id = `paseo-${x.id}`
+  const reads = () => s.fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id)
+  const pushes = () => s.node.all('session.items').filter((p) => p.session_id === id)
+  // A turn ended: the watch reads what is new.
+  const poke = () => s.fake.stream(x.id, { type: 'turn_completed', provider: 'codex', turnId: 't1' })
+  const watch = async () => {
+    await call(s.node, 'session.watch', { session_id: id, since_seq: 0 })
+    await until('the timeline followed', () => [...s.fake.subs.values()].some((sub) => sub.kind === 'timeline' && sub.agentIds.includes(x.id)))
+  }
+  return { ...s, x, id, reads, pushes, poke, watch }
+}
+
+const bounded = (rs) => rs.every((r) => Number.isInteger(r.limit) && r.limit >= 1 && r.limit <= TIMELINE_PAGE)
+/** A page Paseo could not send was asked again from the same cursor with fewer entries. */
+const retriedSmaller = (rs) => rs.some((r, i) => i > 0 && r.direction === rs[i - 1].direction && r.limit < rs[i - 1].limit &&
+  JSON.stringify(r.cursor) === JSON.stringify(rs[i - 1].cursor))
+
+test('a long conversation with no read kept is read in pages Paseo can send, from its end back, each entry once (#35026)', async (t) => {
+  const { fake, node, x, id, reads } = await longSetup(t)
+  fake.setTimeline(x.id, talk(300))
+  const p = await call(node, 'session.items', { session_id: id, after_seq: 0 })
+  assert.deepEqual(p.items.map((i) => i.seq), seqs(1, 300), 'all of it, in order, each once')
+  assert.equal(p.history, `paseo:${x.id}:ep1`)
+  const recent = await call(node, 'session.items', { session_id: id, turns: 1 })
+  assert.deepEqual(recent.items.map((i) => i.seq), [299, 300])
+  const rs = reads()
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  const back = rs.findIndex((r) => r.direction === 'before')
+  assert.ok(back > 0 && rs.slice(0, back).every((r) => r.direction === 'tail'), 'its tail first')
+  assert.ok(rs.slice(back).every((r) => r.direction === 'before'), 'then pages before it')
+  assert.ok(retriedSmaller(rs), 'a page too large asked again smaller')
+})
+
+test('a watch catches up on a large backlog after its cursor in pages, in order, without repeats or gaps (#35026)', async (t) => {
+  const { fake, x, reads, pushes, poke, watch } = await longSetup(t)
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  const before = pushes().length
+  const asked = reads().length
+  // A tool call whose result came near the end: one projected entry in two places of the sequence, seen by several pages.
+  const tool = { ...entry(3, { type: 'tool_call', callId: 'c1', name: 'shell', status: 'completed', error: null,
+    detail: { type: 'shell', command: 'make', output: 'ok', exitCode: 0 } }, 300), sourceSeqRanges: [{ startSeq: 3, endSeq: 3 }, { startSeq: 300, endSeq: 300 }] }
+  fake.setTimeline(x.id, [...talk(2), tool, ...talk(296, 4)])
+  poke()
+  await until('caught up', () => pushes().at(-1)?.to_seq === 300, 10_000)
+  const pushed = pushes().slice(before)
+  assert.equal(pushed[0].from_seq, 2, 'from where the watch was')
+  const items = pushed.flatMap((p) => p.items)
+  assert.equal(new Set(items.map((i) => i.id)).size, items.length, 'each item once')
+  assert.deepEqual(items.map((i) => i.seq), [...items.map((i) => i.seq)].sort((a, b) => a - b), 'in order')
+  assert.deepEqual(items.filter((i) => i.kind === 'text').map((i) => i.seq), seqs(4, 299), 'every message')
+  assert.ok(items.some((i) => i.kind === 'tool_use') && items.some((i) => i.kind === 'tool_result'))
+  const rs = reads().slice(asked)
+  assert.ok(rs.every((r) => r.direction === 'after'), 'only pages after the cursor')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  assert.ok(retriedSmaller(rs), 'a page too large asked again smaller')
+  // The cursor moved only through the pages read: each next page starts where the one before ended.
+  const cursors = rs.map((r) => r.cursor.seq)
+  assert.equal(cursors[0], 2)
+  for (let i = 1; i < cursors.length; i++) assert.ok(cursors[i] >= cursors[i - 1], `cursor ${cursors[i]} after ${cursors[i - 1]}`)
+})
+
+test('a watch whose cursor Paseo no longer takes (another epoch, a gap) reads the conversation again in pages (#35026)', async (t) => {
+  const { fake, node, bridge, x, id, reads, pushes, poke, watch } = await longSetup(t)
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  let asked = reads().length
+  // Rewritten (another epoch): the phone takes the new history whole.
+  fake.setTimeline(x.id, talk(300), 'ep2')
+  fake.update(x.id, { title: 'Long, rewritten' })
+  await until('the agent moved', () => bridge.state.agents.get(x.id)?.agent.title === 'Long, rewritten')
+  poke()
+  await until('the new history', () => pushes().some((p) => p.history === `paseo:${x.id}:ep2`), 10_000)
+  let rs = reads().slice(asked)
+  assert.equal(rs[0].direction, 'after')
+  assert.equal(rs[0].cursor.epoch, 'ep1')
+  assert.ok(rs.some((r) => r.direction === 'tail') && rs.some((r) => r.direction === 'before'), 'read again from its end back')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  const whole = await call(node, 'session.items', { session_id: id, after_seq: 0 })
+  assert.deepEqual(whole.items.map((i) => i.seq), seqs(1, 300))
+
+  // Paseo dropped the rows after the cursor (a gap): read again in pages, and what is new is pushed.
+  asked = reads().length
+  const before = pushes().length
+  fake.setTimeline(x.id, talk(41, 320), 'ep2')
+  poke()
+  await until('the rows after the gap', () => pushes().at(-1)?.to_seq === 360, 10_000)
+  rs = reads().slice(asked)
+  assert.ok(rs.some((r) => r.direction === 'tail'), 'read again from its end')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  assert.deepEqual(pushes().slice(before).flatMap((p) => p.items).map((i) => i.seq), seqs(320, 360))
+})
+
+test('an entry Paseo cannot send even alone stops the read there with an error, never skipped (#35026)', async (t) => {
+  const { fake, node, x, id, reads, pushes, poke, watch, logs } = await longSetup(t)
+  // No read kept: the conversation does not open, and says why.
+  fake.setTimeline(x.id, talk(30, 1, new Set([10])))
+  await assert.rejects(call(node, 'session.items', { session_id: id, turns: 3 }),
+    (e) => /Logical message too large/.test(e.message) && /not skipped/.test(e.message), 'an explicit error')
+  assert.ok(reads().some((r) => r.limit === 1), 'asked down to one entry')
+  assert.ok(bounded(reads()))
+
+  // A watch catching up: what comes before the entry is pushed, the watch's cursor stays before it. A tool call
+  // started before it and done after it (its result at 25) shows its call, its result once read past the entry.
+  const tool = { ...entry(5, { type: 'tool_call', callId: 'c1', name: 'shell', status: 'completed', error: null,
+    detail: { type: 'shell', command: 'make', output: 'ok', exitCode: 0 } }, 25), sourceSeqRanges: [{ startSeq: 5, endSeq: 5 }, { startSeq: 25, endSeq: 25 }] }
+  const withTool = (big) => [...talk(30, 1, big).filter((e) => e.seqStart !== 5 && e.seqStart !== 25), tool]
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  const before = pushes().length
+  fake.setTimeline(x.id, withTool(new Set([21])))
+  poke()
+  await until('up to the entry', () => pushes().at(-1)?.to_seq === 20, 10_000)
+  await until('the error logged', () => logs.some((l) => l.includes(x.id) && /Logical message too large/.test(l)))
+  const upTo = pushes().slice(before).flatMap((p) => p.items)
+  assert.deepEqual(upTo.map((i) => i.seq), seqs(3, 20))
+  assert.equal(upTo.find((i) => i.seq === 5)?.kind, 'tool_use')
+  // Read again: it stops at the same entry, nothing after it is pushed.
+  const asked = reads().length
+  poke()
+  await until('read again', () => reads().slice(asked).some((r) => r.limit === 1))
+  await until('read again to the end', () => logs.filter((l) => l.includes(x.id) && /Logical message too large/.test(l)).length >= 2)
+  assert.equal(reads().slice(asked)[0].cursor.seq, 20, 'from the entry, not past it')
+  assert.ok(pushes().every((p) => !(p.to_seq > 20)), 'nothing after it')
+  // Once Paseo can send it, the rest follows from there, each item once.
+  fake.setTimeline(x.id, withTool(new Set()))
+  poke()
+  await until('the rest', () => pushes().at(-1)?.to_seq === 30, 10_000)
+  const rest = pushes().filter((p) => p.from_seq >= 20 && p.items.length).flatMap((p) => p.items)
+  assert.deepEqual(rest.map((i) => i.seq), seqs(21, 30))
+  assert.equal(rest.find((i) => i.seq === 25)?.kind, 'tool_result')
+  const all = pushes().slice(before).flatMap((p) => p.items)
+  assert.equal(new Set(all.map((i) => i.id)).size, all.length, 'each item once')
 })

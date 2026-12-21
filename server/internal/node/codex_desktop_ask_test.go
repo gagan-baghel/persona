@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -66,13 +68,6 @@ func TestCodexDesktopAsyncQuestionWithoutPane(t *testing.T) {
 	}
 	if cards := n.codexCardsNow(ctx, ""); len(cards) != 0 {
 		t.Fatalf("the answered card remains open: %+v", cards)
-	}
-}
-
-func TestCodexAppHistoryKeepsAsyncQuestionFields(t *testing.T) {
-	item := codexRolloutItem("agentMessage", []byte(`{"id":"example-ask","text":"Choose a color","delivery":"async","questions":[{"title":"Choose a color","options":["Blue","Green"]}]}`))
-	if item["delivery"] != "async" || item["questions"] == nil {
-		t.Fatalf("history conversion lost the structured question: %+v", item)
 	}
 }
 
@@ -199,8 +194,6 @@ func TestCodexOlderInventoryCannotHideNewerQuestion(t *testing.T) {
 		t.Fatal("late partial scan replaced healthy inventory")
 	}
 }
-
-const codexHooksReviewScreen = "  Hooks need review\n  8 hooks are new or changed.\n  Hooks can run outside the sandbox after you trust them.\n\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n  enter confirm · esc skip\n"
 
 func TestRestingHerdrCodexHooksReviewIsBlocked(t *testing.T) {
 	n, f, _ := codexNode(t, proto.StatusIdle)

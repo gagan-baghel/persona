@@ -89,13 +89,13 @@ export function RecordingAsks({ detail, rec, auth, current }: Props) {
       <SectionTitle title={<span id={heading}>{t("recording.asks_title")}</span>} count={asks.length || undefined} />
       <Card>
         {status && (
-          <p role="status" className="flex items-start gap-2 px-4 py-2.5 text-[12.5px] leading-relaxed text-ink-2">
+          <p role="status" className="flex items-start gap-2 px-4 py-2.5 text-tree-row leading-relaxed text-ink-2">
             <Icon name={problem ? "warning" : "mic"} size={13} className="mt-0.5 shrink-0 text-ink-3" />
             <span className="min-w-0 flex-1 break-words">{status}</span>
           </p>
         )}
-        {!live && error && <p role="alert" className="px-4 py-2.5 text-[12.5px] leading-relaxed break-words text-red">{t("recording.asks_load_failed", { error })}</p>}
-        {live && !asks.length && <p className="px-4 py-2.5 text-[12.5px] leading-relaxed text-ink-3">{t("recording.asks_empty")}</p>}
+        {!live && error && <p role="alert" className="px-4 py-2.5 text-tree-row leading-relaxed break-words text-red">{t("recording.asks_load_failed", { error })}</p>}
+        {live && !asks.length && <p className="px-4 py-2.5 text-tree-row leading-relaxed text-ink-3">{t("recording.asks_empty")}</p>}
         {asks.length > 0 && (
           <ol className="divide-y divide-line">
             {asks.map((ask) => <AskRow key={ask.id} ask={ask} startedAt={rec.startedAt} />)}
@@ -148,13 +148,13 @@ export function AskRow({ ask, startedAt }: { ask: RecordingAsk; startedAt?: stri
           <Icon name={heard ? "mic" : spoken ? "voice" : "keyboard"} size={13} />
           <span className="sr-only">{source}</span>
         </span>
-        <p className="min-w-0 flex-1 break-words text-[13px] font-medium leading-relaxed text-ink">{ask.question.trim() || t("recording.ask_heard_empty")}</p>
-        {clock && <span className="shrink-0 whitespace-nowrap pt-px text-[11.5px] text-ink-3 tabular-nums">{clock}</span>}
+        <p className="min-w-0 flex-1 break-words text-meta font-medium leading-relaxed text-ink">{ask.question.trim() || t("recording.ask_heard_empty")}</p>
+        {clock && <span className="shrink-0 whitespace-nowrap pt-px text-submeta text-ink-3 tabular-nums">{clock}</span>}
       </div>
       <div className="mt-1 pl-[23px]">
         {ask.state === "answered" ? (
           <div className="flex items-start gap-2">
-            <p className="min-w-0 flex-1 break-words text-[13px] leading-relaxed text-ink-2 select-text">{ask.answer}</p>
+            <p className="min-w-0 flex-1 break-words text-meta leading-relaxed text-ink-2 select-text">{ask.answer}</p>
             {ask.speak && (
               <span title={t("recording.ask_speak")} className="mt-0.5 shrink-0 text-ink-3">
                 <Icon name="volume" size={13} />
@@ -163,12 +163,12 @@ export function AskRow({ ask, startedAt }: { ask: RecordingAsk; startedAt?: stri
             )}
           </div>
         ) : ask.state === "pending" ? (
-          <p className="text-[12.5px] leading-relaxed text-ink-3">{t("recording.ask_pending")}</p>
+          <p className="text-tree-row leading-relaxed text-ink-3">{t("recording.ask_pending")}</p>
         ) : ask.state === "failed" ? (
-          <p className="text-[12.5px] leading-relaxed text-red">{askFailure(ask)}</p>
+          <p className="text-tree-row leading-relaxed text-red">{askFailure(ask)}</p>
         ) : null}
         {sources.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px] leading-relaxed text-ink-3">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-submeta leading-relaxed text-ink-3">
             <span>{t("recording.ask_sources")}</span>
             {sources.map((s) => {
               const to: Route = { name: "kb", kind: s.kind, id: s.id };

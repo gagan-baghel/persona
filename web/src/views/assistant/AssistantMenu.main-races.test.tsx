@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, Children, Fragment, isValidElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../../lib/compaction";
@@ -30,10 +30,17 @@ const makeSession = (session_id: string): Session =>
 let capturedItems: MenuItem[] = [];
 let capturedDialogOpen = false;
 
+/** Whether the New Main Chat dialog is open. The menu's dialogs are a fragment since the Project… dialog joined it
+ *  (#31895); the New Main Chat dialog is the one given a scopeKey. */
+function newMainOpen(dialogs: ReactNode): boolean {
+  const list = isValidElement<{ children?: ReactNode }>(dialogs) && dialogs.type === Fragment ? dialogs.props.children : dialogs;
+  return Children.toArray(list).some((d) => isValidElement<{ open?: boolean; scopeKey?: string }>(d) && d.props.scopeKey !== undefined && Boolean(d.props.open));
+}
+
 function Probe({ session }: { session?: Session }) {
   const { items, dialogs } = useAssistantMenu(session);
   capturedItems = items;
-  capturedDialogOpen = Boolean(dialogs && typeof dialogs === "object" && "props" in dialogs && (dialogs as { props?: { open?: boolean } }).props?.open);
+  capturedDialogOpen = newMainOpen(dialogs);
   return null;
 }
 

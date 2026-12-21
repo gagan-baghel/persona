@@ -117,7 +117,7 @@ export function StatePill({ state, awaiting = false, waiting = false, dot = true
   const reply = awaiting && state === "idle";
   const bg = waiting && state === "working";
   return (
-    <span className={`inline-flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[11px] font-medium ${reply ? "bg-field text-green" : bg ? "bg-field text-ink-2" : tone[state]}`} data-bg-waiting={bg || undefined} data-state-pill="">
+    <span className={`inline-flex min-h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] leading-tight font-medium ${reply ? "bg-field text-green" : bg ? "bg-field text-ink-2" : tone[state]}`} data-bg-waiting={bg || undefined} data-state-pill="">
       {dot && (state === "working" || state === "needs_you") && <StatusMark state={state} size="sm" label={false} waiting={bg} />}
       {reply ? stateName("awaits_reply") : bg ? stateName("bg_waiting") : STATE_LABEL[state]}
     </span>
@@ -136,6 +136,7 @@ export function IconButton({
   disabled,
   iconSize = 15,
   pressed,
+  "aria-haspopup": hasPopup,
   buttonRef,
   testId,
 }: {
@@ -151,6 +152,7 @@ export function IconButton({
   iconSize?: number;
   /** A button that turns a mode on and off (Overview's Arrange cards): whether it is on (aria-pressed, drawn as `active`). */
   pressed?: boolean;
+  "aria-haspopup"?: React.AriaAttributes["aria-haspopup"];
   /** The button itself (not forwarded through `ref`: these buttons are plain, and a named prop keeps the call sites explicit). */
   buttonRef?: React.Ref<HTMLButtonElement>;
   testId?: string;
@@ -162,6 +164,7 @@ export function IconButton({
       data-testid={testId}
       aria-label={label}
       aria-pressed={pressed}
+      aria-haspopup={hasPopup}
       title={title ?? undefined}
       disabled={disabled}
       onClick={onClick}
@@ -179,6 +182,17 @@ export function IconButton({
 }
 
 type BtnTone = "primary" | "secondary" | "quiet" | "danger" | "accent";
+
+/** Omit default horizontal padding sides explicitly overridden in `className`, since joined Tailwind utilities resolve by stylesheet order. */
+function buttonHorizontalPadding(className: string): string {
+  if (/(?:^|\s)!?px?-/.test(className)) return "";
+  const hasLeft = /(?:^|\s)!?pl-/.test(className);
+  const hasRight = /(?:^|\s)!?pr-/.test(className);
+  if (!hasLeft && !hasRight) return "px-3";
+  if (!hasLeft) return "pl-3";
+  if (!hasRight) return "pr-3";
+  return "";
+}
 
 export function Button({
   children,
@@ -215,6 +229,9 @@ export function Button({
   "aria-pressed"?: boolean;
   /** The id of what it shows or hides. */
   "aria-controls"?: string;
+  "aria-haspopup"?: React.AriaAttributes["aria-haspopup"];
+  /** The id of text that describes this button to screen readers. */
+  "aria-describedby"?: string;
   /** A fuller name for screen readers, starting with the visible words, as "Show 2 more in Export". */
   "aria-label"?: string;
   /** The caller's own data-* attributes (a test's or a style's hook), kept on the button. */
@@ -227,7 +244,7 @@ export function Button({
   /** The button, for a page that hands the focus back to it (not the link's: `href` draws an <a>). */
   ref?: React.Ref<HTMLButtonElement>;
 }) {
-  const base = cx("button-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3 text-[12.5px] font-medium", size === "sm" ? "h-7" : "h-8");
+  const base = cx("button-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control py-1 text-[12.5px] font-medium", buttonHorizontalPadding(className), size === "sm" ? "min-h-7" : "min-h-8");
   if (href && !disabled && !busy) {
     // an <a> is never :enabled, so the link has its own hover / press
     const links: Record<BtnTone, string> = {
@@ -300,7 +317,7 @@ export function pillClass({ tone, size, wrap }: { tone?: PillTone; size?: "sm"; 
   return cx(
     "items-center rounded-full text-[11px] font-medium",
     size === "sm" ? "px-1" : "px-1.5",
-    wrap ? "min-h-5 max-w-full whitespace-normal break-words py-0.5" : "h-5 shrink-0 whitespace-nowrap",
+    wrap ? "min-h-5 max-w-full whitespace-normal break-words py-0.5 leading-tight" : "min-h-5 shrink-0 whitespace-nowrap py-0.5 leading-tight",
     tone === "accent" ? "bg-accent-tint text-accent-ink" : tone === "green" ? "bg-green-tint text-green" : tone === "red" ? "bg-red-tint text-red" : tone === "orange" ? "bg-orange-tint text-orange" : tone === "outline" ? "border border-line" : "bg-inset text-ink-2 shadow-hairline",
   );
 }
@@ -341,9 +358,9 @@ export function Switch({ on, onChange, disabled, label, className, describedBy, 
       title={title}
       disabled={disabled}
       onClick={() => onChange(!on)}
-      className={cx("switch touch-hit relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors duration-200 disabled:opacity-50", on ? "bg-switch-on" : "bg-switch-off", className)}
+      className={cx("switch touch-hit relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors duration-100 disabled:opacity-50", on ? "bg-switch-on" : "bg-switch-off", className)}
     >
-      <span aria-hidden className="absolute left-[2px] size-[18px] rounded-full bg-white shadow-knob transition-transform duration-200" style={{ transform: on ? "translateX(16px)" : "none", transitionTimingFunction: "var(--ease-spring)" }} />
+      <span aria-hidden className="absolute left-[2px] size-[18px] rounded-full bg-white shadow-knob transition-transform duration-100" style={{ transform: on ? "translateX(16px)" : "none", transitionTimingFunction: "var(--ease-out-strong)" }} />
     </button>
   );
 }
@@ -458,6 +475,8 @@ export function Menu({
   side = "bottom",
   width = 208,
   header,
+  search,
+  embedded,
   headerAsWritten = false,
   focusScoped = false,
   container,
@@ -472,6 +491,9 @@ export function Menu({
   side?: "top" | "bottom";
   width?: number;
   header?: string;
+  search?: React.ReactNode;
+  /** Accessible name for a flat radio group. Its containing sheet owns placement, dismissal and focus. */
+  embedded?: string;
   /** The header is or holds a name (a space's, a tab's, a worktree's): drawn as written. A label header is drawn in
    *  capitals, which would rewrite the name ("weather" as "WEATHER"). */
   headerAsWritten?: boolean;
@@ -503,7 +525,7 @@ export function Menu({
   });
   // On a narrow screen Back closes the menu first, like the drawer and the sheets, instead of leaving the page (#5132).
   // A row that opens a sheet or a panel takes the menu's entry over (back-close reuses an entry closed a tick before).
-  useCloseOnBack(true, onClose, useMedia(NARROW_QUERY), 0, beforeBackClose);
+  useCloseOnBack(!embedded, onClose, useMedia(NARROW_QUERY), 0, beforeBackClose);
 
   // Array children can change while open (for example, a chat review becomes available).
   // Follow the parent keys through the current inventory. Only a lazy loader owns a snapshot.
@@ -520,8 +542,24 @@ export function Menu({
   }
   // the key handler is registered once and reads this: what the menu is now
   const actives = levels.map((level, depth) => level.findIndex((item) => item.key === activeKeys[depth]));
-  const live = useRef({ levels, actives, subs, confirming, renaming, busy });
-  live.current = { levels, actives, subs, confirming, renaming, busy };
+  // A field that keeps the typing (a combobox or a text box) owns the focus and names the highlighted row on itself, as
+  // its role allows; the menu panel that supports aria-activedescendant is not focused there. Read the row id after every
+  // commit so a newly opened submenu is covered, and restore the field's own value when it clears or closes.
+  const keepsTyping = keepsTypingFocus(opener ?? anchor);
+  useLayoutEffect(() => {
+    const owner = opener ?? anchor;
+    if (!owner || !keepsTypingFocus(owner)) return;
+    const active = rows.current[openPath.length]?.[actives[openPath.length] ?? -1]?.id;
+    if (!active) return;
+    const previous = owner.getAttribute("aria-activedescendant");
+    owner.setAttribute("aria-activedescendant", active);
+    return () => {
+      if (previous === null) owner.removeAttribute("aria-activedescendant");
+      else owner.setAttribute("aria-activedescendant", previous);
+    };
+  });
+  const live = useRef({ levels, actives, subs, confirming, renaming, busy, embedded });
+  live.current = { levels, actives, subs, confirming, renaming, busy, embedded };
 
   const setActive = (depth: number, index: number) => {
     const it = live.current.levels[depth]?.[index];
@@ -654,6 +692,7 @@ export function Menu({
     // pointerdown, not mousedown: lifting the finger after a long press that opened the menu sends a compatibility
     // mousedown at the finger, outside the menu, which closed it at once. A tap outside still closes it.
     const down = (e: PointerEvent) => {
+      if (live.current.embedded) return;
       // A pointer target may be window/document, not an Element: only an actual Node can go to contains.
       const t = e.target;
       if ((t instanceof Element && t.closest(`[data-menu="${CSS.escape(id)}"]`)) || (t instanceof Node && anchor?.contains(t))) return;
@@ -663,10 +702,23 @@ export function Menu({
       const { levels: ls, actives: act, subs: open, renaming: renamed } = live.current;
       if (composing(e) || renamed) return; // an input in the menu takes its own keys
       const t = e.target as HTMLElement | null;
+      if (live.current.embedded) {
+        // Leave Tab, activation, typing and dismissal to the surrounding form.
+        if (!t || t.closest("[data-menu]")?.getAttribute("data-menu") !== id) return;
+        const index = rows.current[0]?.indexOf(t) ?? -1;
+        const move = keyIntent(e, ls[0], index, 0);
+        if (move.type === "move") {
+          e.preventDefault();
+          rows.current[0]?.[move.index]?.focus();
+        }
+        return;
+      }
       if (focusScoped && t !== anchor && t?.closest("[data-menu]")?.getAttribute("data-menu") !== id) return;
       const typing = Boolean(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable));
       // a field elsewhere on the page keeps its letters and its Backspace
       if (typing && (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete")) return;
+      if (t instanceof HTMLInputElement && t.closest("[data-menu-search]") &&
+          (e.key === "Home" || e.key === "End" || (e.key === "Escape" && t.value))) return;
       const depth = open.length;
       const intent = keyIntent(e, ls[depth], act[depth] ?? -1, depth);
       if (intent.type === "none") return;
@@ -727,15 +779,15 @@ export function Menu({
     },
   });
 
-  return createPortal(
+  const panels = (
     <>
-      <MenuPanel {...panelProps(0)} place={{ anchor, point, align, side, width }} header={header} headerAsWritten={headerAsWritten} />
+      <MenuPanel {...panelProps(0)} embedded={embedded} takeFocus={!embedded && !search && !keepsTyping && subs.length === 0} place={{ anchor, point, align, side, width }} header={header} search={search} headerAsWritten={headerAsWritten} />
       {subs.map((s, i) => (
-        <MenuPanel key={`${s.from}-${i}`} {...panelProps(i + 1)} place={{ rect: s.rect, width }} loading={s.loading} loadError={s.error} />
+        <MenuPanel key={`${s.from}-${i}`} {...panelProps(i + 1)} takeFocus={!keepsTyping && i === subs.length - 1} place={{ rect: s.rect, width }} loading={s.loading} loadError={s.error} />
       ))}
-    </>,
-    container ?? document.body,
+    </>
   );
+  return embedded ? panels : createPortal(panels, container ?? document.body);
 }
 
 /** The edge a placed menu grows from, next to what opened it, and the 2 px it comes in from (pop-in's `--pop-dy`):
@@ -763,10 +815,39 @@ type Place =
   | { anchor: HTMLElement | null; point?: { x: number; y: number }; align: "left" | "right"; side: "top" | "bottom"; width: number; rect?: undefined }
   | { rect: { left: number; right: number; top: number; bottom: number }; width: number };
 
+/** The trigger keeps the DOM focus only when it takes the typing: an input, a textarea, an editable, or a field that says
+ *  it is a combobox, a textbox or a searchbox. All of those carry an implicit or explicit role (textbox, searchbox,
+ *  combobox) that honors aria-activedescendant. Any other trigger (a plain button, a row's ⋯) hands the focus to the menu. */
+function keepsTypingFocus(el: HTMLElement | null): boolean {
+  if (!el || typeof el.getAttribute !== "function") return false;
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable) return true;
+  const role = el.getAttribute("role");
+  return role === "combobox" || role === "textbox" || role === "searchbox";
+}
+
+/** Focuses a menu panel without losing the words selected on the page. WebKit (and jsdom) drop the page's selection
+ *  when an element takes the focus, Chromium keeps it; a menu about those words (the selection menu, Copy) needs them
+ *  still selected, so a selection the focus dropped is put back. A selection inside a field is the field's own. */
+function focusKeepingSelection(panel: HTMLElement | null) {
+  if (!panel) return;
+  const sel = document.getSelection();
+  const kept: Range[] = [];
+  for (let i = 0; sel && !sel.isCollapsed && i < sel.rangeCount; i++) kept.push(sel.getRangeAt(i).cloneRange());
+  const inField = (r: Range) => {
+    const node = r.commonAncestorContainer;
+    const el = node instanceof Element ? node : node.parentElement;
+    return Boolean(el && ((el as HTMLElement).isContentEditable || el.closest("input, textarea")));
+  };
+  panel.focus({ preventScroll: true });
+  if (!sel || !kept.length || kept.some(inField) || (!sel.isCollapsed && sel.rangeCount)) return;
+  sel.removeAllRanges();
+  for (const r of kept) sel.addRange(r);
+}
+
 /** One level of a menu: the rows, the highlight gliding under them, a rename input or a failure where they call for it. */
 function MenuPanel({
-  id, depth, inSidePanel, items, active, confirming, renaming, busy, failure, rows: report, keyed, place, header, headerAsWritten, loading, loadError,
-  onHover, onEnter, onLeave, onChoose, onRename, onCancelRename,
+  id, depth, inSidePanel, items, active, confirming, renaming, busy, failure, rows: report, keyed, place, header, search, embedded, headerAsWritten, loading, loadError,
+  onHover, onEnter, onLeave, onChoose, onRename, onCancelRename, takeFocus,
 }: {
   id: string;
   depth: number;
@@ -782,6 +863,8 @@ function MenuPanel({
   keyed: { readonly current: boolean };
   place: Place;
   header?: string;
+  search?: React.ReactNode;
+  embedded?: string;
   headerAsWritten?: boolean;
   loading?: boolean;
   loadError?: string;
@@ -791,6 +874,8 @@ function MenuPanel({
   onChoose: (i: number) => void;
   onRename: (it: MenuItem, name: string) => void;
   onCancelRename: () => void;
+  /** A plain trigger cannot carry aria-activedescendant: the deepest open panel takes the focus and names its row. */
+  takeFocus?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const els = useRef<(HTMLElement | null)[]>([]);
@@ -801,8 +886,14 @@ function MenuPanel({
   const [more, setMore] = useState({ up: false, down: false });
   const narrow = useMedia(NARROW_QUERY);
   report(els.current);
+  // The focus enters only once placement has made the panel visible: Chromium ignores focus on visibility:hidden.
+  // It moves to a submenu as that opens and back to its parent as that closes; a re-render keeps the focus where a
+  // pointer or a key put it. No delayed focus can land after the menu has closed.
+  useLayoutEffect(() => {
+    if (takeFocus && pos.visibility !== "hidden") focusKeepingSelection(ref.current);
+  }, [takeFocus, pos.visibility]);
   // only lines to read (#4054): a popover that explains something, not a menu to choose from
-  const reading = items.length > 0 && items.every((it) => it.note);
+  const reading = !search && items.length > 0 && items.every((it) => it.note);
   const root = place.rect === undefined;
   // It grows from the edge next to what opened it, on the side it ended up (#23823): a menu with no room below its
   // button opens above it and comes up from its bottom edge, one with no room on the right grows from its right edge
@@ -812,11 +903,12 @@ function MenuPanel({
   useLayoutEffect(() => {
     const panel = ref.current;
     return () => {
-      if (panel) leaveAsCopy(panel);
+      if (panel && !embedded) leaveAsCopy(panel);
     };
-  }, []);
+  }, [embedded]);
 
   useLayoutEffect(() => {
+    if (embedded) return;
     const reposition = () => {
       if (!ref.current) return;
       // On a phone it keeps to what the keyboard leaves visible (the frame --kb-top / --kb-h follow).
@@ -866,16 +958,21 @@ function MenuPanel({
       vv?.removeEventListener("resize", reposition);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- placed again when what decides its place or height changes
-  }, [place.rect, root ? place.anchor : null, root ? place.point?.x : 0, root ? place.point?.y : 0, place.width, items.length, narrow, loading, loadError]);
+  }, [embedded, place.rect, root ? place.anchor : null, root ? place.point?.x : 0, root ? place.point?.y : 0, place.width, items.length, narrow, loading, loadError]);
 
   useLayoutEffect(() => {
     const el = els.current[active];
+    const panel = ref.current;
+    if (panel) {
+      if (el?.id) panel.setAttribute("aria-activedescendant", el.id);
+      else panel.removeAttribute("aria-activedescendant");
+    }
     setBox(el ? { top: el.offsetTop, height: el.offsetHeight } : null);
     // the keys moved the highlight to a row the cut hides (or the fade covers): the menu scrolls it into view. Not
     // for the pointer, whose row is in view already, so the menu never scrolls under it
     if (el && ref.current && keyed.current) reveal(ref.current, el);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `keyed` is a ref
-  }, [active]);
+  }, [active, renaming]);
 
   const measureMore = () => {
     const el = ref.current;
@@ -890,17 +987,19 @@ function MenuPanel({
   return (
     <div
       ref={ref}
-      role={reading ? "dialog" : "menu"}
-      aria-label={reading ? (header ?? items[0].label) : undefined}
+      role={embedded ? "radiogroup" : reading ? "dialog" : "menu"}
+      tabIndex={-1}
+      aria-label={embedded ?? (reading ? (header ?? items[0].label) : undefined)}
       data-menu={id}
       data-side-panel={inSidePanel ? "" : undefined}
-      className="fixed z-50 max-h-[calc(100dvh-(--spacing(4)))] overflow-y-auto rounded-card bg-surface p-1 shadow-overlay"
-      style={{ ...pos, animation: "pop-in 180ms var(--ease-spring) both", transformOrigin: from.origin, ["--pop-dy" as string]: from.dy }}
+      className={embedded ? "relative" : "fixed z-50 max-h-[calc(100dvh-(--spacing(4)))] overflow-y-auto rounded-card bg-surface p-1 shadow-overlay outline-none"}
+      style={embedded ? undefined : { ...pos, animation: "pop-in 110ms var(--ease-out-strong) both", transformOrigin: from.origin, ["--pop-dy" as string]: from.dy }}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
       onScroll={measureMore}
     >
       {more.up && <div aria-hidden data-menu-more="up" className="pointer-events-none sticky top-0 z-20 -mb-6 h-6 bg-linear-to-b from-surface to-transparent" />}
+      {search && <div data-menu-search className="sticky top-0 z-20 bg-surface p-1">{search}</div>}
       {header && <div className={cx("px-2 pt-1.5 pb-1 text-[10.5px] font-medium tracking-[0.06em] text-ink-3", !headerAsWritten && "uppercase")}>{header}</div>}
       <div className="relative">
         {/* the highlight and the rows: the menu's 14 px corner less its 4 px padding (10 px), so a lit end row's
@@ -908,7 +1007,7 @@ function MenuPanel({
         <span
           aria-hidden
           className="pointer-events-none absolute inset-x-0 rounded-[10px] bg-hover"
-          style={{ top: box?.top ?? 0, height: box?.height ?? 0, opacity: box ? 1 : 0, transition: `top 200ms ${EASE}, height 200ms ${EASE}, opacity 120ms ease` }}
+          style={{ top: box?.top ?? 0, height: box?.height ?? 0, opacity: box ? 1 : 0, transition: `top 110ms ${EASE}, height 110ms ${EASE}, opacity 80ms ease` }}
         />
         {loading && (
           <div className="relative z-10 flex h-8 items-center gap-2 px-2 text-[12.5px] text-ink-3 pointer-coarse:min-h-11">
@@ -952,6 +1051,7 @@ function MenuPanel({
             />
           ) : (
             <MenuRow
+              embedded={Boolean(embedded)}
               key={it.key}
               item={it}
               asking={confirming === it.key}
@@ -975,9 +1075,10 @@ function MenuPanel({
   );
 }
 
-function MenuRow({ item: it, asking, working, refCb, onHover, onChoose }: { item: MenuItem; asking: boolean; working: boolean; refCb: (el: HTMLElement | null) => void; onHover: () => void; onChoose: () => void }) {
+function MenuRow({ item: it, embedded, asking, working, refCb, onHover, onChoose }: { embedded: boolean; item: MenuItem; asking: boolean; working: boolean; refCb: (el: HTMLElement | null) => void; onHover: () => void; onChoose: () => void }) {
+  const rowId = useId();
   const accel = accelLabel(it);
-  const detailId = `${useId()}-detail`;
+  const detailId = `${rowId}-detail`;
   const label = rowLabel(it, asking ? it.key : null);
   const detail = asking && it.confirmDetail ? it.confirmDetail : it.detail;
   // A confirm-gated row is red only once it is actually asking; `danger` stays red at rest (#27077).
@@ -986,8 +1087,9 @@ function MenuRow({ item: it, asking, working, refCb, onHover, onChoose }: { item
   const tag = it.tag && <span className="ml-1.5 inline-block rounded-[5px] bg-ai-tint px-1.5 align-[1px] text-[10.5px] leading-[1.5] font-medium whitespace-nowrap text-ai">{it.tag}</span>;
   return (
     <button
+      id={rowId}
       ref={refCb}
-      role={it.radio ? "menuitemradio" : it.checkbox ? "menuitemcheckbox" : "menuitem"}
+      role={embedded ? (it.radio ? "radio" : undefined) : it.radio ? "menuitemradio" : it.checkbox ? "menuitemcheckbox" : "menuitem"}
       type="button"
       title={it.state ? `${it.label} · ${STATE_LABEL[it.state]}` : it.tip}
       disabled={it.disabled}
@@ -1001,11 +1103,11 @@ function MenuRow({ item: it, asking, working, refCb, onHover, onChoose }: { item
       onClick={onChoose}
       className={cx(
         "relative z-10 flex w-full items-center gap-2 rounded-[10px] px-2 pointer-coarse:min-h-11 text-left text-[12.5px] disabled:opacity-40",
-        it.wrap || detail ? "min-h-8 py-1.5" : "h-8",
-        dangerNow ? "text-red" : accentNow ? "text-mode-acts" : "text-ink",
+        embedded ? "min-h-11 py-1.5 text-meta" : it.wrap || detail ? "min-h-8 py-1.5" : "h-8",
+        embedded && it.submenu && "sticky bottom-0 bg-surface",
+        dangerNow ? "text-red" : accentNow ? "text-mode-acts" : it.dim ? "text-ink-2" : "text-ink",
         asking && "bg-red-tint font-medium",
         it.current && !asking && "bg-hover-2 font-medium",
-        it.dim && "opacity-55",
       )}
     >
       {it.state && <StatusMark state={it.state} />}
@@ -1179,7 +1281,7 @@ export function useExit(open: boolean, ms: number, play: () => (Animation | unde
 }
 
 /** A menu panel's exit (#23823): its entrance played back, toward the edge it grew from (pop-in's `--pop-dy`), as the
- *  all-chats panel leaves (views/assistant/AllChatsPopover.tsx). */
+ *  all-chats panel leaves (views/shell/navigation/AllChatsPopover.tsx). */
 export const MENU_OUT_MS = 140;
 
 /** Plays a closed menu panel's exit on a copy of it. Menus are dropped by their callers the moment they close (about
@@ -1309,8 +1411,8 @@ export function Dialog({
       ref={backdrop}
       data-closing={exit.leaving || undefined}
       inert={exit.leaving || undefined}
-      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/25 px-4 pt-[12vh] pb-8 backdrop-blur-[2px] dark:bg-black/45 max-sm:top-(--kb-top) max-sm:bottom-auto max-sm:h-(--kb-h) max-sm:items-end max-sm:overflow-hidden max-sm:p-0"
-      style={{ animation: "fade-in 140ms ease-out both" }}
+      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/25 px-4 pt-[max(12vh,calc(var(--mac-titlebar-inset)+(--spacing(2))))] pb-8 backdrop-blur-[2px] dark:bg-black/45 max-sm:top-(--kb-top) max-sm:bottom-auto max-sm:h-(--kb-h) max-sm:items-end max-sm:overflow-hidden max-sm:p-0"
+      style={{ animation: "fade-in 90ms ease-out both" }}
       onMouseDown={(e) => {
         if (e.target !== e.currentTarget) return;
         // The default mousedown focus change would blur the opener just after closing restores focus.
@@ -1327,7 +1429,7 @@ export function Dialog({
         aria-labelledby={shown.title ? titleId : labelledBy}
         aria-describedby={describedBy}
         tabIndex={-1}
-        className="flex max-h-[calc(88vh-(--spacing(8)))] w-full max-w-(--dialog-w) animate-[slide-up_240ms_var(--ease-spring)_both] flex-col overflow-hidden rounded-[14px] bg-surface shadow-overlay outline-none max-sm:max-h-[calc(var(--kb-h)*0.9)] max-sm:max-w-none max-sm:animate-none max-sm:rounded-b-none max-sm:transition-transform max-sm:duration-300 max-sm:ease-(--ease-out-strong) max-sm:starting:translate-y-full"
+        className="flex max-h-[calc(88vh-(--spacing(8)))] w-full max-w-(--dialog-w) animate-[slide-up_130ms_var(--ease-out-strong)_both] flex-col overflow-hidden rounded-[14px] bg-surface shadow-overlay outline-none max-sm:max-h-[calc(var(--kb-h)*0.9)] max-sm:max-w-none max-sm:animate-none max-sm:rounded-b-none max-sm:transition-transform max-sm:duration-150 max-sm:ease-(--ease-out-strong) max-sm:starting:translate-y-full"
         style={{ "--dialog-w": `${width}px` } as React.CSSProperties}
       >
         {shown.title && (
@@ -1336,7 +1438,8 @@ export function Dialog({
             <IconButton icon="x" label={t("ui-atoms.close")} onClick={onClose} size={26} iconSize={14} />
           </div>
         )}
-        <div ref={body} data-dialog-body className={cx("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-4 [overflow-anchor:none]", !shown.footer && "max-sm:pb-[calc(16px+env(safe-area-inset-bottom))]")}>{shown.children}</div>
+        {/* text-meta: what the body does not size itself reads a step under the 14 px title, not at the page's 16 px */}
+        <div ref={body} data-dialog-body className={cx("min-h-0 flex-1 overflow-y-auto overscroll-contain text-meta [overflow-anchor:none] pt-2 pb-4 px-4", !shown.footer && "max-sm:pb-[calc(16px+env(safe-area-inset-bottom))]")}>{shown.children}</div>
         {/* data-dialog-footer: what a toast on a phone keeps clear of (Toasts) */}
         {shown.footer && <div data-dialog-footer className="flex shrink-0 items-center justify-end gap-2 border-t border-line bg-inset px-4 py-2.5 max-sm:pb-[calc(10px+env(safe-area-inset-bottom))]">{shown.footer}</div>}
       </div>
@@ -1501,7 +1604,7 @@ export function Toasts({ lift: Lift }: { lift?: ComponentType<ToastLiftProps> })
           onFocus={() => setFocused(item.id)}
           onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setFocused((f) => (f === item.id ? null : f))}
           className="pointer-events-auto flex max-w-md items-center gap-2 rounded-[10px] border border-tooltip-border bg-tooltip-bg px-3 py-2 text-[12.5px] text-tooltip-fg shadow-overlay"
-          style={{ animation: `slide-up 220ms ${EASE} both` }}
+          style={{ animation: `slide-up 140ms ${EASE} both` }}
         >
           {item.tone === "error" && <Icon name="warning" size={13} stroke={2.2} className="shrink-0 text-red" />}
           {item.tone === "ok" && <Icon name="check" size={13} stroke={2.6} className="text-green" />}

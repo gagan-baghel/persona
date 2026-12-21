@@ -156,5 +156,7 @@
   "apply_pinned_notice": "個別固定中（切り替え対象外）：{names}",
   "err_orchestrator_model": "「{where}」で計画用と実行用を分けて指定できるモデルを選んでください。",
   "err_orchestrator_role": "「{where}」の計画用または実行用モデル「{model}」が無効か、役割の分担が入れ子になっています。",
-  "search_profile_words": "モデル構成 モデルの組み合わせ 起動プリセット"
+  "search_profile_words": "モデル構成 モデルの組み合わせ 起動プリセット",
+  "channel_unavailable": "チャネル利用不可",
+  "some_channels_unavailable": "一部プリセット利用不可"
 }

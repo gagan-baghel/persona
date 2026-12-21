@@ -12,6 +12,11 @@
 @media (pointer:coarse){.turn-capsule[data-expandable="true"]::after{content:"";position:absolute;inset:-9px 0}}
 .turn-slot-h{display:grid;flex-shrink:0;align-items:center;grid-template-columns:1fr;transition:grid-template-columns 260ms var(--ease-out-strong),opacity 200ms ease,margin 260ms var(--ease-out-strong)}
 .turn-slot-h[data-open="false"]{grid-template-columns:0fr;opacity:0;margin:0;pointer-events:none}
+/* A narrow chat column (ChatView's @container/session) keeps the yielding label whole: its progress folds away (#30411) */
+@container session (width < 40rem){.turn-slot-h[data-yield="narrow"]{grid-template-columns:0fr;opacity:0;margin:0;pointer-events:none}}
+/* With the plan's chip after a running summary's header (WorkGroup.tsx, PlanCard.tsx PlanChip), a narrow chat keeps the
+   chip's ring and count, and "N steps finished" with the dot after it gives the chip the room */
+@container session (width < 40rem){[data-work-head] .turn-capsule [data-work-steps],[data-work-head] .turn-capsule [data-work-steps]+.turn-capsule-line,[data-work-head]>.turn-capsule~* [data-plan-chip-step]{display:none}}
 .turn-verb-box{position:relative;display:inline-flex;height:calc(22px * var(--text-scale, 1));min-width:0;max-width:100%;align-items:center;overflow:hidden}
 .turn-capsule-line{line-height:22px}
 .turn-verb-box[data-rolling="true"]{mask-image:linear-gradient(to bottom,transparent 0%,#000 10%,#000 90%,transparent 100%)}

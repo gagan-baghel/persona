@@ -1,8 +1,13 @@
 package persona.core.hub
 
+import persona.core.contracts.Hello
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Machine
 import persona.core.contracts.MachineLinkSwitch
+import persona.core.contracts.PersonaSessionFilterEvent
+import persona.core.contracts.ServerEvent
+import persona.core.contracts.SessionsListEvent
+import persona.core.contracts.pushManager
 import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.ClaudeSetting
 import persona.core.contracts.api.ClaudeDirsState
@@ -10,12 +15,23 @@ import persona.core.contracts.api.LauncherQuotaAnswer
 import persona.core.contracts.api.HerdrState
 import persona.core.contracts.api.MachineManagement
 import persona.core.contracts.api.MachineMove
+import persona.core.contracts.api.MachinePersonaSessionFilter
+import persona.core.contracts.api.MachinePersonaSessionFilterCodec
+import persona.core.contracts.api.MachinePersonaSessionFilterScope
 import persona.core.contracts.api.MachineRemoveResult
 import persona.core.contracts.api.NO_TERMINAL_ENGINE
+import persona.core.contracts.api.PersonaSessionFilterSignal
+import persona.core.contracts.ComputerApp
+import persona.core.contracts.ComputerAppsAnswer
 import persona.core.contracts.MachineBrowser
+import persona.core.contracts.MachineComputer
 import persona.core.contracts.api.DoctorReport
 import persona.core.contracts.api.UsageAccount
 import persona.core.contracts.api.UsageWindows
+import persona.core.domain.usage.normalizeUsageAccountLabel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,11 +44,23 @@ import okhttp3.Response
  * route, adds the token and turns refusals into [HubFailure] (the hub's own words in its message).
  */
 class HttpMachineManagement internal constructor(
-    private val request: suspend (String, String, RequestBody?, Long?) -> Response,
+    private val requestWithHeaders: suspend (String, String, RequestBody?, Map<String, String>, Long?) -> Response,
+    private val events: Flow<ServerEvent>,
 ) : MachineManagement {
-    constructor(connection: OkHttpHubConnection) : this({ path, method, body, timeout ->
-        connection.request(path, method, body, readTimeoutSeconds = timeout)
-    })
+    internal constructor(
+        requestWithHeaders: suspend (String, String, RequestBody?, Map<String, String>, Long?) -> Response,
+    ) : this(requestWithHeaders, emptyFlow())
+
+    internal constructor(
+        request: suspend (String, String, RequestBody?, Long?) -> Response,
+    ) : this({ path, method, body, _, timeout -> request(path, method, body, timeout) }, emptyFlow())
+
+    constructor(connection: OkHttpHubConnection) : this(
+        requestWithHeaders = { path, method, body, headers, timeout ->
+            connection.request(path, method, body, headers = headers, readTimeoutSeconds = timeout)
+        },
+        events = connection.events,
+    )
 
     override suspend fun launchers(machineId: String): List<AgentLauncher> =
         (call(api("machines", machineId, "launchers"), "GET")["launchers"] as? JsonArray).orEmpty()
@@ -112,6 +140,81 @@ class HttpMachineManagement internal constructor(
 
     override suspend fun setBotmux(machineId: String, on: Boolean): Boolean = setBoolSwitch(machineId, "botmux", on)
 
+    override suspend fun personaSessionFilter(machineId: String, manager: String?): MachinePersonaSessionFilter? {
+        require(machineId.isNotBlank())
+        return try {
+            val body = call(api("machines", machineId, "persona-session-filter"), "GET")
+            MachinePersonaSessionFilterCodec.decodeMachine(body)
+                ?: throw HubFailure(HubError.Protocol, "hub answered persona-session-filter without on", retryable = false)
+        } catch (failure: HubFailure) {
+            if (!isMissingRoute(failure)) throw failure
+            try {
+                val legacyBody = call(legacyPersonaSessionFilterPath(manager), "GET")
+                MachinePersonaSessionFilterCodec.decodeLegacy(legacyBody)
+                    ?: throw HubFailure(HubError.Protocol, "hub answered legacy persona-session-filter without on", retryable = false)
+            } catch (legacyFailure: HubFailure) {
+                if (isMissingRoute(legacyFailure)) null else throw legacyFailure
+            }
+        }
+    }
+
+    override suspend fun setPersonaSessionFilter(
+        machineId: String,
+        on: Boolean,
+        scope: MachinePersonaSessionFilterScope,
+        manager: String?,
+    ): MachinePersonaSessionFilter {
+        require(machineId.isNotBlank())
+        val payload = buildJsonObject { put("on", on) }
+        if (scope == MachinePersonaSessionFilterScope.Hub) {
+            val legacyBody = call(legacyPersonaSessionFilterPath(manager), "PUT", payload)
+            return MachinePersonaSessionFilterCodec.decodeLegacy(legacyBody)
+                ?: throw HubFailure(HubError.Protocol, "hub answered legacy persona-session-filter without on", retryable = false)
+        }
+        return try {
+            val body = call(api("machines", machineId, "persona-session-filter"), "PUT", payload)
+            MachinePersonaSessionFilterCodec.decodeMachine(body)
+                ?: throw HubFailure(HubError.Protocol, "hub answered persona-session-filter without on", retryable = false)
+        } catch (failure: HubFailure) {
+            if (!isMissingRoute(failure)) throw failure
+            val legacyBody = call(legacyPersonaSessionFilterPath(manager), "PUT", payload)
+            MachinePersonaSessionFilterCodec.decodeLegacy(legacyBody)
+                ?: throw HubFailure(HubError.Protocol, "hub answered legacy persona-session-filter without on", retryable = false)
+        }
+    }
+
+    override fun personaSessionFilterChanges(machineId: String, manager: String?): Flow<PersonaSessionFilterSignal> {
+        val expectedManager = pushManager(manager)
+        return events.mapNotNull { event ->
+            when (event) {
+                is PersonaSessionFilterEvent -> {
+                    val targetMachine = event.machineId?.takeIf { it.isNotBlank() }
+                    val matches = if (targetMachine != null) {
+                        targetMachine == machineId
+                    } else {
+                        pushManager(event.manager) == expectedManager
+                    }
+                    if (matches) PersonaSessionFilterSignal.FilterChanged else null
+                }
+                is Hello -> PersonaSessionFilterSignal.Reconnected
+                is SessionsListEvent -> PersonaSessionFilterSignal.SessionsChanged
+                else -> null
+            }
+        }
+    }
+
+    private fun isMissingRoute(failure: HubFailure): Boolean = failure.status == 404 || failure.status == 405
+
+    private fun legacyPersonaSessionFilterPath(manager: String?): String {
+        val trimmed = manager?.trim()?.takeIf { it.isNotEmpty() }
+        val url = HttpUrl.Builder().scheme("https").host("example.com")
+            .addPathSegment("api").addPathSegment("v1")
+            .addPathSegment("machines").addPathSegment("persona-session-filter")
+            .apply { if (trimmed != null) addQueryParameter(ManagerQuery, trimmed) }
+            .build()
+        return if (url.encodedQuery != null) "${url.encodedPath}?${url.encodedQuery}" else url.encodedPath
+    }
+
     override suspend fun setOrcaChatStarts(machineId: String, on: Boolean): Boolean = setBoolSwitch(machineId, "orca-chat-starts", on)
 
     override suspend fun claudeLiveReplies(machineId: String): Boolean? = boolSwitch(machineId, "claude-live-replies")
@@ -185,8 +288,125 @@ class HttpMachineManagement internal constructor(
         return JsonCodec.decodeFromJsonElement(call(api("machines", machineId, "browser", action), "POST", buildJsonObject { }))
     }
 
+    // The hub gives the node 30 s to probe or run a computer-control job (server/internal/extmgr/computer.go).
+    override suspend fun computer(machineId: String): MachineComputer =
+        decodeComputer(call(api("machines", machineId, "computer"), "GET", timeout = 35))
+
+    override suspend fun setComputer(machineId: String, enabled: Boolean): MachineComputer =
+        decodeComputer(call(api("machines", machineId, "computer"), "PUT", buildJsonObject { put("enabled", enabled) }, timeout = 35))
+
+    override suspend fun computerJob(machineId: String, action: String): MachineComputer {
+        require(action in setOf("install", "grant", "cancel"))
+        return decodeComputer(call(api("machines", machineId, "computer", action), "POST", buildJsonObject { }, timeout = 35))
+    }
+
+    override suspend fun computerApps(machineId: String, expectedManager: String?): ComputerAppsAnswer {
+        val owner = expectedManager?.takeIf { it.isNotBlank() }
+        val path = computerAppsPath(machineId, expectedManager = owner)
+        val headers = owner?.let { mapOf(ManagerHeader to it) }.orEmpty()
+        return callComputerApps(path, "GET", headers, owner)
+    }
+
+    override suspend fun revokeComputerApp(machineId: String, bundleId: String, expectedManager: String?): ComputerAppsAnswer {
+        require(bundleId.isNotBlank())
+        val owner = expectedManager?.takeIf { it.isNotBlank() }
+        val path = computerAppsPath(machineId, revokeBundleId = bundleId, expectedManager = owner)
+        val headers = owner?.let { mapOf(ManagerHeader to it) }.orEmpty()
+        return callComputerApps(path, "DELETE", headers, owner)
+    }
+
+    private fun decodeComputer(body: JsonObject): MachineComputer = try {
+        JsonCodec.decodeFromJsonElement(body)
+    } catch (error: kotlinx.serialization.SerializationException) {
+        throw HubFailure(HubError.Protocol, cause = error)
+    }
+
+    private fun computerAppsPath(machineId: String, revokeBundleId: String? = null, expectedManager: String? = null): String {
+        val url = HttpUrl.Builder().scheme("https").host("example.com")
+            .addPathSegment("api").addPathSegment("v1")
+            .addPathSegment("machines").addPathSegment(machineId)
+            .addPathSegment("computer").addPathSegment("apps")
+            .apply {
+                if (revokeBundleId != null) {
+                    if (expectedManager != null) addPathSegment("revoke")
+                    addPathSegment(revokeBundleId)
+                }
+                if (expectedManager != null) addQueryParameter("expected_manager", expectedManager)
+            }.build()
+        return if (url.encodedQuery != null) "${url.encodedPath}?${url.encodedQuery}" else url.encodedPath
+    }
+
+    private suspend fun callComputerApps(
+        path: String,
+        method: String,
+        headers: Map<String, String>,
+        expectedManager: String?,
+    ): ComputerAppsAnswer = requestWithHeaders(path, method, null, headers, null).use { response ->
+        if (!response.isSuccessful) throw HubFailure.from(response)
+        val ownerProof = response.header(COMPUTER_APPS_OWNER_HEADER)
+        val text = response.body?.string().orEmpty()
+        val body = try {
+            if (text.isBlank()) throw HubFailure(
+                HubError.Protocol,
+                "hub answered computer apps with an empty body",
+                code = "invalid_computer_apps_response",
+                retryable = false,
+            )
+            JsonCodec.parseToJsonElement(text).jsonObject
+        } catch (failure: HubFailure) {
+            throw failure
+        } catch (error: Exception) {
+            throw HubFailure(
+                HubError.Protocol,
+                "hub answered computer apps with invalid JSON",
+                code = "invalid_computer_apps_response",
+                retryable = false,
+                cause = error,
+            )
+        }
+        val bodyManager = (body["manager"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
+        if (expectedManager != null && bodyManager != null && bodyManager != expectedManager) {
+            throw HubFailure(HubError.Server, "machine owner changed", status = 409, code = "machine_owner_changed", retryable = false)
+        }
+        val appsArray = body["apps"] as? JsonArray
+            ?: throw HubFailure(
+                HubError.Protocol,
+                "hub answered computer apps without an apps array",
+                code = "invalid_computer_apps_response",
+                retryable = false,
+            )
+        val apps = appsArray.map { element ->
+            val obj = element as? JsonObject
+                ?: throw HubFailure(
+                    HubError.Protocol,
+                    "hub answered computer apps with a non-object item",
+                    code = "invalid_computer_apps_response",
+                    retryable = false,
+                )
+            val bundleId = (obj["bundle_id"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                ?: throw HubFailure(
+                    HubError.Protocol,
+                    "hub answered computer apps without bundle_id",
+                    code = "invalid_computer_apps_response",
+                    retryable = false,
+                )
+            val name = (obj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                ?: throw HubFailure(
+                    HubError.Protocol,
+                    "hub answered computer apps without name",
+                    code = "invalid_computer_apps_response",
+                    retryable = false,
+                )
+            val at = (obj["at"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
+            ComputerApp(bundleId = bundleId, name = name, at = at)
+        }
+        val ownerVerified = expectedManager == null || ownerProof == expectedManager
+        ComputerAppsAnswer(apps = apps, manager = bodyManager, ownerVerified = ownerVerified)
+    }
+
     override suspend fun usageWindows(): List<UsageAccount> =
         JsonCodec.decodeFromJsonElement<UsageWindows>(call(api("usage", "windows"), "GET")).accounts
+            .map { account -> account.copy(accountLabel = normalizeUsageAccountLabel(account.accountLabel)) }
 
     private fun settings(body: JsonObject): List<ClaudeSetting> =
         (body["settings"] as? JsonArray).orEmpty().map { JsonCodec.decodeFromJsonElement<ClaudeSetting>(it) }
@@ -198,8 +418,14 @@ class HttpMachineManagement internal constructor(
         catch (error: kotlinx.serialization.SerializationException) { throw HubFailure(HubError.Protocol, cause = error) }
     }
 
-    private suspend fun call(path: String, method: String, body: JsonObject? = null, timeout: Long? = null): JsonObject =
-        request(path, method, body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType()), timeout).use {
+    private suspend fun call(
+        path: String,
+        method: String,
+        body: JsonObject? = null,
+        headers: Map<String, String> = emptyMap(),
+        timeout: Long? = null,
+    ): JsonObject =
+        requestWithHeaders(path, method, body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType()), headers, timeout).use {
             if (!it.isSuccessful) throw HubFailure.from(it)
             val text = it.body?.string().orEmpty()
             if (text.isBlank()) buildJsonObject { } else JsonCodec.parseToJsonElement(text).jsonObject
@@ -207,4 +433,8 @@ class HttpMachineManagement internal constructor(
 
     private fun api(vararg segments: String) = HttpUrl.Builder().scheme("https").host("example.com")
         .addPathSegment("api").addPathSegment("v1").apply { segments.forEach(::addPathSegment) }.build().encodedPath
+
+    companion object {
+        const val COMPUTER_APPS_OWNER_HEADER = "X-Persona-Computer-Apps-Owner"
+    }
 }

@@ -35,75 +35,94 @@ func pageAlertBody(question, readingWords, alertText string, l i18n.Lang) string
 	})
 }
 
-// PageReadingWritten runs after a reading is stored on watch page p (page patch, #13020):
-//   - clears any pending manual refresh ("Checking now…") and records separated refresh timing;
-//   - invalidates the page, the Dashboards index, and the page's Overview card (when on Overview);
-//   - evaluates the watch's alert rule deterministically (wire.Trips + atomic db.EvaluateAssistantPageAlert edge
-//     trigger and 12-hour cooldown) and sends the page_alert push (card ledger kind 1, level P1) only when the
-//     owner's alert switch is on and the rule newly trips outside the cooldown window.
-func (c *Component) PageReadingWritten(ctx context.Context, p *db.AssistantPageRow) {
+// PageReadingWritten runs after a reading is committed. When pagePatch supplies a verified reading, alert and refresh
+// handling uses exactly that independently reloaded row and never substitutes another read. Other existing callers
+// retain the latest-row lookup.
+func (c *Component) PageReadingWritten(ctx context.Context, p *db.AssistantPageRow, verified ...*db.AssistantPageReadingRow) {
 	if pending, ok := ctx.Value(pendingPageReading{}).(**db.AssistantPageRow); ok {
 		*pending = p
+		if pendingVerified, ok := ctx.Value(pendingVerifiedPageReading{}).(**db.AssistantPageReadingRow); ok && len(verified) > 0 {
+			*pendingVerified = verified[0]
+		}
 		return
 	}
-	if p != nil && p.Status == db.AssistantPageActive && p.ClearedRefresh == nil && p.RefreshAskedAt == nil {
-		c.pages.events.refresh.retireTerminal(p.ID, p.ContentAt)
-	}
-	c.pageReadingCommitted(ctx, p)
+	c.pageReadingCommitted(ctx, p, verified...)
 }
 
-func (c *Component) pageReadingCommitted(ctx context.Context, p *db.AssistantPageRow) {
+func (c *Component) pageReadingCommitted(ctx context.Context, p *db.AssistantPageRow, verified ...*db.AssistantPageReadingRow) {
 	if p == nil || p.Status != db.AssistantPageActive {
 		return
 	}
+	if p.ClearedRefresh == nil && p.RefreshAskedAt == nil {
+		c.pages.events.refresh.retireTerminal(p.ID, p.ContentAt)
+	}
 	if runID := c.pages.events.refresh.runForWrite(p.ClearedRefresh); runID != 0 {
 		c.completePageRefresh(ctx, p.ID, p.ContentAt, runID)
+	}
+	if !pageOwnerSupported(p) {
+		c.pageReadingChanged(p)
+		return
 	}
 	st, ok := c.PageStore()
 	if !ok {
 		return
 	}
-	rows, err := st.AssistantPageReadings(ctx, p.ID, 1)
-	if err != nil {
-		c.host.Logf("assistant pages: alert readings for %s: %v", p.ID, err)
-		return
-	}
+	var reading *db.AssistantPageReadingRow
 	evalAt := time.Now()
-	if len(rows) > 0 && !rows[0].At.IsZero() {
-		evalAt = rows[0].At
+	if len(verified) > 0 {
+		reading = verified[0]
+		if reading == nil || reading.PageID != p.ID || reading.At.IsZero() {
+			return
+		}
+		// The write's own transaction cleared the refresh mark it answered (p.ClearedRefresh); clearing again here,
+		// after the commit, would drop a refresh the owner asked for since.
+		evalAt = reading.At
+	} else {
+		rows, err := st.AssistantPageReadings(ctx, p.ID, 1)
+		if err != nil {
+			c.host.Logf("assistant pages: alert readings for %s: %v", p.ID, err)
+			return
+		}
+		if len(rows) == 0 {
+			return
+		}
+		reading = &rows[0]
+		if !reading.At.IsZero() {
+			evalAt = reading.At
+		}
 	}
 	c.pageReadingChanged(p)
-	if len(p.Watch) == 0 || len(rows) == 0 {
+	if len(p.Watch) == 0 {
 		return
 	}
 	watch, err := wire.ParsePageWatch(p.Watch)
 	if err != nil {
-		c.host.Logf("assistant pages: parse watch for %s: %v", p.ID, err)
+		c.host.Logf("assistant pages: alert page_id=%s outcome=unreadable reason=invalid_watch", p.ID)
 		return
 	}
-	reading, err := wire.ParsePageReading(watch, rows[0].Reading)
+	parsed, err := wire.ParsePageReading(watch, reading.Reading)
 	if err != nil {
-		c.host.Logf("assistant pages: parse reading for %s: %v", p.ID, err)
+		c.host.Logf("assistant pages: alert page_id=%s outcome=unreadable reason=invalid_reading", p.ID)
 		return
 	}
 	if watch.Alert == nil {
 		return
 	}
-	tripped := wire.Trips(watch.Alert, reading)
+	tripped := wire.Trips(watch.Alert, parsed)
 	_, shouldPush, err := st.EvaluateAssistantPageAlert(ctx, p.ID, tripped, db.AssistantPageAlertCooldown, evalAt)
 	if err != nil {
-		c.host.Logf("assistant pages: evaluate alert for %s: %v", p.ID, err)
+		c.host.Logf("assistant pages: alert page_id=%s outcome=failed reason=alert_evaluation", p.ID)
 		return
 	}
 	if !shouldPush {
 		return
 	}
 	l := c.host.Lang(ctx)
-	readingWords := watchReadingText(watch, reading, l)
+	readingWords := watchReadingText(watch, parsed, l)
 	// Deep link destination is PageAlertDeepLink(p.ID) (`/extension/-pages/<id>`); Notification currently carries
 	// no URL/DeepLink field in assistantwire, so clients route by RelatedKey until the push wire carries deep links.
 	_ = PageAlertDeepLink(p.ID)
-	title, body := p.Title, pageAlertBody(watch.Question, readingWords, rows[0].AlertText, l)
+	title, body := p.Title, pageAlertBody(watch.Question, readingWords, reading.AlertText, l)
 	if p.OwnerKind == db.AssistantPageOwnerConversation && p.OwnerRef != "" {
 		if sp, known := c.host.ConversationSpace(ctx, p.OwnerRef); sp != "" && (!known || c.host.ExitRedacts(ctx, title+"\n"+body, p.OwnerRef, sp)) {
 			title, body = c.host.RedactedNotice(ctx, l, sp)

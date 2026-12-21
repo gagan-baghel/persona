@@ -83,4 +83,33 @@ struct AgyProfileWireTests {
         let json = try encoder.encode(withConfirm)
         #expect(String(data: json, encoding: .utf8) == #"{"confirm_non_isolated":true,"pool_mode":"pooled"}"#)
     }
+
+    @Test func profileWritesKeepFalseAndOmitSchedulingFields() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let add = try encoder.encode(AgyProfileAddBody(id: "work", displayName: "Work"))
+        #expect(String(decoding: add, as: UTF8.self) == #"{"display_name":"Work","id":"work"}"#)
+        let minimal = try encoder.encode(AgyProfileAddBody(id: "work"))
+        #expect(String(decoding: minimal, as: UTF8.self) == #"{"id":"work"}"#)
+        let patch = AgyProfilesPatchBody(id: "work", displayName: "", enabled: false)
+        #expect(!patch.needsConfirmation())
+        let update = try encoder.encode(patch)
+        #expect(String(decoding: update, as: UTF8.self) == #"{"display_name":"","enabled":false,"id":"work"}"#)
+    }
+
+    @Test func defaultHasNoIDAndZeroUsageIsDifferentFromMissing() throws {
+        let response = try JSONDecoder().decode(AgyProfilesList.self, from: data("""
+        {"profiles":[{"launcher":"agy","signed_in":true,"gemini_5h":0,"active_sessions":0},
+          {"id":"work","launcher":"agy@work","duplicate_of":"agy","claude_gpt_5h":92.5,
+           "login_command":"login work","headless_login_command":"login work --no-browser"}]}
+        """))
+        let first = try #require(response.profiles.first)
+        #expect(first.id == nil && first.launcher == "agy")
+        #expect(first.signedIn == true && first.activeSessions == 0)
+        #expect(first.gemini5h == 0 && first.claudeGPT5h == nil)
+        let other = try #require(response.profiles.last)
+        #expect(other.duplicateOf == "agy" && other.claudeGPT5h == 92.5)
+        #expect(other.loginCommand == "login work")
+        #expect(other.headlessLoginCommand == "login work --no-browser")
+    }
 }

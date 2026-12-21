@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -19,28 +20,9 @@ const standbyAway = "the manager is not connected to this computer"
 // standbyHold is how long after the manager went away hooks that wait on the phone are told to retry.
 var standbyHold = 10 * time.Minute
 
-// holdsForPhone: the hook would wait on the phone if the manager were there (asksPhone), so in standby it is told to
-// retry. A Bash PreToolUse waits only for the assistant's gated commands, which standby cannot tell: it goes on
-// (a write-protected main conversation's client refuses it instead, nodeclient.Hook).
-func holdsForPhone(in hookInput, req sockRequest) bool {
-	if req.ReportOnly || req.Attempt == "" || !asksPhone(in) {
-		return false
-	}
-	return !(in.HookEventName == "PreToolUse" && in.ToolName == "Bash")
-}
-
-// spooled says whether standby keeps a hook's event: what the node reports to the manager (notifyHookEvent). A
-// resumed hook was reported by the node it first reached; a global report-only one only for the events it reports.
-func spooled(in hookInput, req sockRequest) bool {
-	if req.Resume || !validID(in.SessionID) {
-		return false
-	}
-	return !req.ReportOnly || reportedEvent(in)
-}
-
 // standby answers accepted node.sock requests while the manager is away.
 type standby struct {
-	sp     *spool
+	sp     *hooks.Spool
 	reload *ResidentReload
 	logf   func(string, ...any)
 	now    func() time.Time
@@ -49,9 +31,9 @@ type standby struct {
 	healthy time.Time // the manager was last there for a while (or the resident node started)
 }
 
-func newStandby(sp *spool, logf func(string, ...any)) *standby {
-	if sp != nil && sp.logf == nil {
-		sp.logf = logf
+func newStandby(sp *hooks.Spool, logf func(string, ...any)) *standby {
+	if sp != nil {
+		sp.SetLogger(logf)
 	}
 	return &standby{sp: sp, logf: logf, now: time.Now, healthy: time.Now()}
 }
@@ -132,10 +114,10 @@ func (s *standby) answer(req sockRequest) any {
 		if json.Unmarshal(req.Input, &in) != nil {
 			return map[string]any{"output": nil, "standby": true}
 		}
-		if spooled(in, req) {
+		if hooks.Spooled(in, req) {
 			s.keep("hook", req)
 		}
-		if holdsForPhone(in, req) && s.holding() {
+		if hooks.HoldsForPhone(in, req) && s.holding() {
 			return map[string]any{"retry": true} // the hook asks again; the manager is likely back soon
 		}
 		// The terminal decides, as with no manager at all. "standby" tells a client that enforces the main
@@ -175,7 +157,7 @@ func (s *standby) answer(req sockRequest) any {
 }
 
 func (s *standby) keep(kind string, req sockRequest) error {
-	dropped, err := s.sp.add(spoolEntry{ID: newUUID(), At: s.now().UTC(), Kind: kind, Request: req})
+	dropped, err := s.sp.Add(hooks.NewEntry(newUUID(), s.now().UTC(), kind, req))
 	if err != nil {
 		s.logf("standby: keep %s: %v", kind, err)
 	} else if dropped > 0 {

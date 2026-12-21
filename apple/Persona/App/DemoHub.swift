@@ -89,7 +89,54 @@ final class DemoHub {
         machines = all["machines"]?.array ?? []
         sessions = all["sessions"]?.array ?? []
         #if DEBUG
-        if UserDefaults.standard.bool(forKey: "showSampleConversationPins"),
+        if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins"),
+           case .object(var assistant) = data["assistant"] {
+            let machineID = assistant["machine_id"]?.string ?? "server"
+            let extraUnpinnedDir: JSONValue = .object([
+                "agent": .string("claude"), "assistant": .bool(true), "cwd": .string("/home/me/.persona/assistant"),
+                "effort": .string("high"), "last_text": .string("本周发布计划已同步各端进度。"), // i18n-ignore
+                "launcher": .string("claude"), "machine_id": .string(machineID), "model": .string("opus"),
+                "pending_interactions": .number(0), "permission_mode": .string("default"), "rev": .number(1000),
+                "seen_at": .string(Self.iso(start.addingTimeInterval(-3600))),
+                "session_id": .string("b2e4d6f8-0000-4000-8000-000000000005"),
+                "started_by_persona": .bool(true), "state": .string("idle"), "status": .string("idle"),
+                "title": .string("发布节奏规划"), // i18n-ignore
+                "updated_at": .string(Self.iso(start.addingTimeInterval(-3600))),
+            ])
+            let extraRecentChat: JSONValue = .object([
+                "agent": .string("claude"), "assistant": .bool(true), "cwd": .string("/home/me/.persona/assistant"),
+                "effort": .string("high"), "last_text": .string("已整理好行程和随身清单。"), // i18n-ignore
+                "launcher": .string("claude"), "machine_id": .string(machineID), "model": .string("opus"),
+                "pending_interactions": .number(0), "permission_mode": .string("default"), "rev": .number(1000),
+                "seen_at": .string(Self.iso(start.addingTimeInterval(-7200))),
+                "session_id": .string("b2e4d6f8-0000-4000-8000-000000000006"),
+                "started_by_persona": .bool(true), "state": .string("idle"), "status": .string("idle"),
+                "title": .string("周末旅行准备清单"), // i18n-ignore
+                "updated_at": .string(Self.iso(start.addingTimeInterval(-7200))),
+            ])
+            var conversations = assistant["conversations"]?.array ?? []
+            conversations.append(contentsOf: [extraUnpinnedDir, extraRecentChat])
+            assistant["conversations"] = .array(conversations)
+            sessions.append(contentsOf: [extraUnpinnedDir, extraRecentChat])
+            assistant["conversation_pins_supported"] = .bool(true)
+            assistant["conversation_pins_orthogonal"] = .bool(true)
+            // One pinned direction (0004), one pinned ordinary chat (0003), and one unpinned direction (0005).
+            assistant["leaders"] = .array([
+                .string("b2e4d6f8-0000-4000-8000-000000000004"),
+                .string("b2e4d6f8-0000-4000-8000-000000000005"),
+            ])
+            assistant["pinned_conversations"] = .array([
+                .object([
+                    "conversation_id": .string("b2e4d6f8-0000-4000-8000-000000000004"),
+                    "machine_id": .string(machineID),
+                ]),
+                .object([
+                    "conversation_id": .string("b2e4d6f8-0000-4000-8000-000000000003"),
+                    "machine_id": .string(machineID),
+                ]),
+            ])
+            data["assistant"] = .object(assistant)
+        } else if UserDefaults.standard.bool(forKey: "showSampleConversationPins"),
            case .object(var assistant) = data["assistant"] {
             let machineID = assistant["machine_id"]?.string ?? "server"
             assistant["conversation_pins_supported"] = .bool(true)
@@ -354,6 +401,7 @@ final class DemoHub {
         case ["assistant"]:
             var a = data["assistant"]?.object ?? [:]
             a["default_permission_mode"] = a["default_permission_mode"] ?? "default"
+            a["agent_card_supervision"] = a["agent_card_supervision"] ?? "main_only"
             // ?space=health lists the health space's own (docs/assistant/health.md); the plain list never holds them.
             let space = q["space"] ?? ""
             a["conversations"] = .array(sessions.filter { $0["assistant"]?.bool == true && ($0["space"]?.string ?? "") == space })
@@ -423,6 +471,43 @@ final class DemoHub {
         case ("mail", 4) where p[1] == "messages":
             guard let m = data["mail"]?[p[3]] else { throw notFound() }
             return ["message": m]
+        case ("assistant", 2) where p[1] == "leaders":
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins") {
+                return ["leaders": .array([
+                    .object(["id": .string("b2e4d6f8-0000-4000-8000-000000000004"), "name": .string("整理这个季度的读书笔记")]), // i18n-ignore
+                    .object(["id": .string("b2e4d6f8-0000-4000-8000-000000000005"), "name": .string("发布节奏规划")]), // i18n-ignore
+                ])]
+            }
+            #endif
+            throw notFound()
+        case ("assistant", 3) where p[1] == "directions" && p[2] == "tree":
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins") {
+                return ["directions": .array([
+                    .object(["id": .string("b2e4d6f8-0000-4000-8000-000000000001"), "secretary": .bool(true), "tasks": .array([])]),
+                    .object([
+                        "id": .string("b2e4d6f8-0000-4000-8000-000000000004"),
+                        "name": .string("整理这个季度的读书笔记"), // i18n-ignore
+                        "running": .bool(false),
+                        "counts": .object(["working": .number(1), "needs_you": .number(0)]),
+                        "tasks": .array([
+                            .object(["id": .string("todo_demo_read"), "title": .string("整理第 30 本书摘"), "state": .string("working"), "agents": .array([])]), // i18n-ignore
+                        ]),
+                    ]),
+                    .object([
+                        "id": .string("b2e4d6f8-0000-4000-8000-000000000005"),
+                        "name": .string("发布节奏规划"), // i18n-ignore
+                        "running": .bool(false),
+                        "counts": .object(["working": .number(0), "needs_you": .number(0)]),
+                        "tasks": .array([
+                            .object(["id": .string("todo_demo_release"), "title": .string("核对本周发布清单"), "state": .string("waiting"), "agents": .array([])]), // i18n-ignore
+                        ]),
+                    ]),
+                ])]
+            }
+            #endif
+            throw notFound()
         case ("assistant", 4) where p[1] == "conversations" && p[3] == "always": return ["grants": .array([])]
         case ("lark", 4) where p[1] == "conversations" && p[3] == "messages":
             return ["messages": .array(lark[p[2]] ?? []), "has_older": false, "has_newer": false]
@@ -855,8 +940,13 @@ final class DemoHub {
         load()
         sockets.removeAll { $0.socket == nil }
         sockets.append(WeakSocket(socket: s))
-        s.send(["type": "hello", "server_version": "demo", "client_id": "demo",
-                "features": ["file_upload", "terminal_stream", "task_push", "task_inbox", "health_intake", "health_items", .string(ProviderScopeForm.feature)]])
+        var features: [JSONValue] = ["file_upload", "terminal_stream", "task_push", "task_inbox", "health_intake", "health_items", .string(ProviderScopeForm.feature), .string(TaskPlan.permissionPreviewFeature)]
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins") {
+            features.append(.string(DirectionRoutes.feature))
+        }
+        #endif
+        s.send(["type": "hello", "server_version": "demo", "client_id": "demo", "features": .array(features)])
         s.send(["type": "machines", "machines": .array(machines)])
         for m in Set(sessions.compactMap { $0["machine_id"]?.string }).sorted() {
             s.send(["type": "sessions", "machine_id": .string(m), "sessions": .array(sessions.filter { $0["machine_id"]?.string == m })])

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_queue_relayed_note_normal">对话空闲后送达</string>
+    <string name="chat_queue_relayed_note_deferred">随下一轮消息或按时送达</string>
+    <string name="chat_queue_deliver_now">立即投递</string>
+    <string name="chat_queue_deliver_now_busy">正在入队…</string>
+    <string name="chat_queue_deliver_now_description">将其他对话留存的待送达消息立即加入送达队列</string>
+    <plurals name="chat_queue_deliver_queued">
+        <item quantity="other">已将 %1$d 条消息加入送达队列，等待 Persona 服务器送达。</item>
+    </plurals>
+    <string name="chat_queue_deliver_empty">当前没有等待送达的消息。</string>
+    <string name="chat_queue_deliver_already_in_flight">消息正在送达中，请稍候查看队列。</string>
+    <string name="chat_queue_deliver_forbidden">仅完整权限设备可以立即送达这些消息。</string>
+    <string name="chat_queue_deliver_unsupported">当前 Persona 服务器暂不支持立即送达，请升级服务器后再试。</string>
+    <string name="chat_queue_deliver_failed">未能将消息加入送达队列，请重试。</string>
+</resources>

@@ -64,11 +64,11 @@ func TestPersonaCardsLiveRoundIsolatesQuietAgents(t *testing.T) {
 	}
 
 	startAttention(t, s)
-	first := next(1, "ix-persona")
+	first := next(1, "ix-persona", "ix-sessionless")
 	if first.Counts.AgentsNeedsYou.N != 2 {
 		t.Fatalf("expected the worker and sessionless card in the Agents count: %+v", first.Counts.AgentsNeedsYou)
 	}
-	attention := ft.d.handedAttention()[0]
+	attention := handedAttention(ft.d)[0]
 	if len(attention.Items) != 1 || attention.Items[0].InteractionID != "ix-worker" {
 		t.Fatalf("the worker should be the sole Persona Link item: %+v", attention)
 	}
@@ -80,12 +80,12 @@ func TestPersonaCardsLiveRoundIsolatesQuietAgents(t *testing.T) {
 	add("ix-quiet", "quiet-side", proto.IxPermission, false)
 	add("ix-muted", "muted-quiet", proto.IxPermission, false)
 	add("ix-held", "held-quiet", proto.IxScreen, true)
-	second := next(2, "ix-persona", "ix-quiet")
+	second := next(2, "ix-persona", "ix-sessionless", "ix-quiet")
 	if !reflect.DeepEqual(second.Counts.AgentsNeedsYou, first.Counts.AgentsNeedsYou) {
 		t.Fatalf("quiet sessions changed Agents keys or held rows: before %+v, after %+v",
 			first.Counts.AgentsNeedsYou, second.Counts.AgentsNeedsYou)
 	}
-	all := ft.d.handedAttention()
+	all := handedAttention(ft.d)
 	if !reflect.DeepEqual(all[len(all)-1], attention) {
 		t.Fatalf("quiet sessions changed Persona Link: before %+v, after %+v", attention, all[len(all)-1])
 	}
@@ -96,5 +96,5 @@ func TestPersonaCardsLiveRoundIsolatesQuietAgents(t *testing.T) {
 	s.fleet.mu.Lock()
 	delete(s.fleet.interactions, "ix-quiet")
 	s.fleet.mu.Unlock()
-	next(3, "ix-persona")
+	next(3, "ix-persona", "ix-sessionless")
 }

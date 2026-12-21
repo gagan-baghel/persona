@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/modules/health/intaketest"
 )
 
 const itemsPath = "/api/v1/assistant/health/items"
@@ -41,8 +42,8 @@ func TestHealthItemsDefaults(t *testing.T) {
 	for _, name := range []string{"fresh", "entry", "undone", "settings", "pending_enabled", "pending_disabled", "imported"} {
 		t.Run(name, func(t *testing.T) {
 			st := &intakeTestStore{}
-			f := &importWaterHub{fakeHub: newFakeHub()}
-			s := New(&fakeCore{o: Options{Hub: f, Store: func() Store { return st }}})
+			f := &importWaterHub{fakeHub: newFakeHub(), Water: &intaketest.Water{}}
+			s := New(&fakeCore{o: Options{Hub: f, Store: func() Store { return st }}}, unknownFreeBytes)
 			switch name {
 			case "entry", "undone":
 				_, _, err := st.HealthIntakeAdd(ctx, assistantwire.HealthIntakeRow{ID: intakeTestID, Kind: "water", Amount: 250, At: time.Now()})
@@ -59,7 +60,7 @@ func TestHealthItemsDefaults(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "pending_enabled", "pending_disabled", "imported":
-				f.water = &assistantwire.WaterExtension{Enabled: name == "pending_enabled"}
+				f.Extension = &assistantwire.WaterExtension{Enabled: name == "pending_enabled"}
 				if name == "imported" {
 					if err := st.PutSetting(ctx, waterImportKey, waterImportReceipt{}); err != nil {
 						t.Fatal(err)
@@ -278,7 +279,7 @@ func TestHealthItemsWaterReminderGate(t *testing.T) {
 }
 
 func TestHealthItemsAbsentStillAcceptsImport(t *testing.T) {
-	s, _, st := importHarness(t, false)
+	s, _, st := importHarness(t)
 	putItems(t, s, []string{}, 0)
 	if result := doWaterImport(t, s, 200); result.Imported != 3 {
 		t.Fatal(result)
@@ -293,84 +294,11 @@ func TestHealthItemsAbsentStillAcceptsImport(t *testing.T) {
 	}
 }
 
-func TestHealthItemsDatabasePersistence(t *testing.T) {
-	s, _, _ := importHarness(t, true)
-	putItems(t, s, []string{"water", "activity"}, 0)
-	if w := intakeHTTP(s, "POST", "/api/v1/assistant/health/intake", `{"id":"`+intakeTestID+`","kind":"water","amount":300}`, "full"); w.Code != 200 {
-		t.Fatalf("record: %d %s", w.Code, w.Body)
-	}
-	putItems(t, s, []string{}, 1)
-	s = New(s.h) // No module-local state is needed to recover the list after a restart.
-	v := itemsReply(t, intakeHTTP(s, "GET", itemsPath, "", "full"), 200)
-	if !v.Saved || v.Revision != 2 || v.Items == nil || len(v.Items) != 0 {
-		t.Fatalf("persisted state: %+v", v)
-	}
-	putItems(t, s, []string{"water"}, 2)
-	w := intakeHTTP(s, "GET", "/api/v1/assistant/health/intake", "", "full")
-	var intake healthIntakeView
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &intake) != nil || intake.Water.Today != 300 ||
-		len(intake.Water.Entries) != 1 || !slices.Equal(intake.Items, []string{"water"}) {
-		t.Fatalf("records after re-adding: %d %s", w.Code, w.Body)
-	}
-}
-
 func TestHealthItemsStoredFutureIDs(t *testing.T) {
-	for _, realDB := range []bool{false, true} {
-		t.Run(fmt.Sprintf("postgres=%v", realDB), func(t *testing.T) {
-			ctx := context.Background()
-			s := newServiceOn(t, newFakeHub(), &intakeTestStore{})
-			if realDB {
-				s, _, _ = importHarness(t, true)
-			}
-			st := s.store()
-			stored := healthItemsSetting{Items: []string{"future-one", "water", "water", "future-two", "protein", "future-one"}, Revision: 7}
-			if err := st.PutSetting(ctx, healthItemsKey, stored); err != nil {
-				t.Fatal(err)
-			}
-			checkStored := func(items []string, revision int64) {
-				t.Helper()
-				var got healthItemsSetting
-				if found, err := st.Setting(ctx, healthItemsKey, &got); err != nil || !found || got.Revision != revision || !slices.Equal(got.Items, items) {
-					t.Fatalf("stored items: %+v, found=%v err=%v", got, found, err)
-				}
-			}
-			w := intakeHTTP(s, "GET", itemsPath, "", "full")
-			v := itemsReply(t, w, 200)
-			if !v.Saved || v.Revision != 7 || !slices.Equal(v.Items, []string{"water", "protein"}) || strings.Contains(w.Body.String(), "future-") {
-				t.Fatalf("future IDs leaked or blocked the read: %s", w.Body)
-			}
-			checkStored(stored.Items, 7) // Reading filters without rewriting anything.
-			w = intakeHTTP(s, "GET", "/api/v1/assistant/health/intake", "", "full")
-			var intake healthIntakeView
-			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &intake) != nil || !slices.Equal(intake.Items, v.Items) {
-				t.Fatalf("intake blocked by future IDs: %d %s", w.Code, w.Body)
-			}
-			putItems(t, s, []string{"trends", "water"}, 7)
-			checkStored([]string{"trends", "water", "future-one", "future-two", "future-one"}, 8)
-			if _, err := s.intakeTool(ctx, json.RawMessage(`{"action":"add_item","item":"protein"}`)); err != nil {
-				t.Fatal(err)
-			}
-			checkStored([]string{"trends", "water", "protein", "future-one", "future-two", "future-one"}, 9)
-			v = itemsReply(t, intakeHTTP(s, "GET", itemsPath, "", "full"), 200)
-			if !slices.Equal(v.Items, []string{"trends", "water", "protein"}) || v.Revision != 9 {
-				t.Fatalf("add_item read: %+v", v)
-			}
-			if w := intakeHTTP(s, "PUT", itemsPath, `{"items":["future-one"],"revision":9}`, "full"); w.Code != 400 {
-				t.Fatalf("unknown PUT input accepted: %d %s", w.Code, w.Body)
-			}
-			checkStored([]string{"trends", "water", "protein", "future-one", "future-two", "future-one"}, 9)
-			// Unknown-only saved lists stay explicitly empty, never become fresh-owner defaults.
-			if err := st.PutSetting(ctx, healthItemsKey, healthItemsSetting{Items: []string{"future-only", "future-only"}, Revision: 10}); err != nil {
-				t.Fatal(err)
-			}
-			v = itemsReply(t, intakeHTTP(s, "GET", itemsPath, "", "full"), 200)
-			if !v.Saved || v.Items == nil || len(v.Items) != 0 || v.Revision != 10 {
-				t.Fatalf("unknown-only saved list: %+v", v)
-			}
-			putItems(t, s, []string{}, 10)
-			checkStored([]string{"future-only", "future-only"}, 11)
-		})
-	}
+	t.Run("postgres=false", func(t *testing.T) {
+		st := &intakeTestStore{}
+		intaketest.CheckStoredFutureIDs(t, newServiceOn(t, newFakeHub(), st), st)
+	})
 }
 
 func TestHealthItemsFutureIDsDoNotBlockReminders(t *testing.T) {

@@ -239,7 +239,7 @@ func TestSettingsSensitiveKeysStrictlyRedacted(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
 
 	// Every registered non-sensitive setting in assistant must not be falsely flagged as sensitive.
-	for _, st := range append(s.allOwnSettings(), s.modelGroupOwnSettings()...) {
+	for _, st := range append(s.allOwnSettings(ctx), s.modelGroupOwnSettings()...) {
 		if isSensitiveSettingKey(st.Key) {
 			t.Errorf("registered non-sensitive setting %q falsely classified as sensitive", st.Key)
 		}

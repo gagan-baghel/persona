@@ -14,12 +14,12 @@
     <string name="chat_handoff_active_now">たった今アクティブ</string>
     <string name="chat_handoff_not_active">まだ動きがありません</string>
     <string name="chat_handoff_not_started">開始できませんでした</string>
-    <string name="chat_start_failed_details">開始できませんでした。詳しくはタスクを開いてください。</string>
-    <string name="chat_start_cause_connection">このコンピュータとの接続が切れました</string>
+    <string name="chat_start_failed_details">起動できませんでした。開いて詳細を確認してください。</string>
+    <string name="chat_start_cause_connection">このコンピューターとの接続が切れました</string>
     <string name="chat_start_cause_offline">このコンピュータはオフラインです</string>
-    <string name="chat_start_cause_timeout">開始に時間がかかりすぎました</string>
-    <string name="chat_start_cause_denied">このコンピュータが許可しませんでした</string>
-    <string name="chat_start_cause_update">このコンピュータの Persona を更新する必要があります</string>
+    <string name="chat_start_cause_timeout">起動に時間がかかりすぎました</string>
+    <string name="chat_start_cause_denied">このコンピューターで許可されませんでした</string>
+    <string name="chat_start_cause_update">このコンピューターの Persona を更新する必要があります</string>
     <string name="chat_handoff_interrupted">中断 · %1$s</string>
     <string name="chat_usage_limit">使用量の上限</string>
     <string name="chat_usage_limit_resets">使用量の上限 · %1$sにリセット</string>

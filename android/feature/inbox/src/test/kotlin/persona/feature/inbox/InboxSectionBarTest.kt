@@ -24,8 +24,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -154,9 +156,13 @@ class InboxSectionBarTest {
 
     private fun see(vararg texts: String) = texts.forEach { assertTrue(it, rule.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty()) }
     private fun gone(vararg texts: String) = texts.forEach { assertTrue(it, rule.onAllNodesWithText(it).fetchSemanticsNodes().isEmpty()) }
-    /** A choice of the bar (a heading with the same words has no selected state). */
-    private fun choice(label: String) = rule.onNode(hasText(label) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
-    private fun choices(): List<String> = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).fetchSemanticsNodes()
+    /** A choice of the section bar (excludes the header's Inbox | History switch and plain headings). */
+    private fun choice(label: String) = rule.onNode(
+        hasText(label) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected) and !hasAnyAncestor(hasTestTag("inbox-view-switch")),
+    )
+    private fun choices(): List<String> = rule.onAllNodes(
+        SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected) and !hasAnyAncestor(hasTestTag("inbox-view-switch")),
+    ).fetchSemanticsNodes()
         .mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text }
     /** A section's heading that folds on a tap (a heading without one has its words on a child node). */
     private fun foldingHeader(title: String) = rule.onAllNodes(hasText(title) and isHeading() and hasClickAction()).fetchSemanticsNodes().isNotEmpty()

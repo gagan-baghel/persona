@@ -6,7 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
 const runtimeUsageMaxCount = 1_000_000_000
@@ -46,7 +46,7 @@ func (n *Node) runtimeUsageReport(h *runtimeConn, params json.RawMessage, now ti
 		return
 	}
 	agent := n.runtimes.usageAgent(h, p.SessionID)
-	if !runtimeIDRe.MatchString(agent) || tokenuse.FileMetered(agent) {
+	if !runtimeIDRe.MatchString(agent) || usagemeter.FileMetered(agent) {
 		return
 	}
 	st, _ := n.state.get(p.SessionID)
@@ -58,10 +58,10 @@ func (n *Node) runtimeUsageReport(h *runtimeConn, params json.RawMessage, now ti
 				cwd = row.Cwd
 			}
 		}
-		dir = n.usageDirKey(cwd, dirs.temps)
-		dirs.want(dir)
+		dir = n.usageDirKey(cwd, dirs.Temps)
+		dirs.Want(dir)
 	}
-	n.runtimeUsage.Record(h.serial, p.SessionID, p.RequestID, now, proto.UsageBucket{
+	n.runtimeUsage.Record(h.serial, p.SessionID, p.RequestID, now, p.TS, proto.UsageBucket{
 		Minute: minute.Unix(), Model: p.Model, Launcher: st.Launcher, Agent: agent, Dir: dir,
 		Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite, Requests: 1,
 	})
@@ -72,7 +72,7 @@ func (n *Node) flushRuntimeUsage() {
 		return
 	}
 	dirs := n.usageDirs.get()
-	n.runtimeUsage.Flush(dirs != nil && dirs.sessions, func(buckets []proto.UsageReportBucket) error {
+	n.runtimeUsage.Flush(dirs != nil && dirs.Sessions, func(buckets []proto.UsageReportBucket) error {
 		return n.peer.Notify("usage", map[string]any{"add": true, "buckets": buckets})
 	})
 }

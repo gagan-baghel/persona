@@ -14,7 +14,7 @@ type Item struct {
 	Where    string    `json:"where,omitempty"` // where it came from (a chat id, "calendar"…)
 	Projects []string  `json:"projects,omitempty"`
 	Note     string    `json:"note,omitempty"`
-	Seen     time.Time `json:"seen"`
+	Seen     time.Time `json:"seen"` // ingestion assigns first discovery and preserves it on updates
 	// Signals are why the item concerns the owner, as far as the source can tell (Signal*): the knowledge base's
 	// selection decides by them which documents it keeps. A source that cannot tell one leaves it out.
 	Signals []string `json:"signals,omitempty"`
@@ -29,7 +29,12 @@ type Item struct {
 	// Revision only grows: an item handed over with a lower revision than the stored one does not replace it.
 	Revision int64  `json:"revision,omitempty"`
 	BodyHash string `json:"body_hash,omitempty"`
-	// Content is the item's text (a document as Markdown, a meeting's transcript), bounded by the source.
+	// BodyState describes availability separately from sync freshness. Older sources omit it.
+	BodyState           string    `json:"body_state,omitempty"`
+	BodyBytes           int       `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time `json:"body_source_updated_at,omitzero"`
+	// Content is the document text or meeting transcript, bounded by the source.
 	Content string `json:"content,omitempty"`
 	// Summary is the document's summary, kb.get's summary for it (a controlled document's, kb.put_doc).
 	Summary string `json:"summary,omitempty"`
@@ -45,6 +50,21 @@ type Item struct {
 	// Sources are every place the content was read from.
 	Sources []SourceRef `json:"sources,omitempty"`
 	Tagging
+}
+
+func (it Item) Stale() bool {
+	source := it.BodySourceUpdatedAt
+	if source.IsZero() {
+		source = it.ModifiedAt
+	}
+	return !it.BodyFetchedAt.IsZero() && !source.IsZero() && it.BodyFetchedAt.Before(source)
+}
+
+func (it Item) MetadataOnly() bool {
+	if it.BodyState != "" {
+		return it.BodyState != BodyComplete || it.Content == "" && it.BodyBytes == 0
+	}
+	return it.Content == "" && (it.Kind == "docs" || it.Kind == "meetings")
 }
 
 // SourceRef is one place a piece of content was read from: a channel (the connector or source name), the binding
@@ -85,11 +105,14 @@ func CanonicalSignals(in []string) []string {
 
 // Tagging is how an entity is tagged, as the knowledge base writes it into the entity's metadata.
 type Tagging struct {
-	Importance string    `json:"importance,omitempty"` // P0 (critical) … P3 (ignorable)
-	Relevance  int       `json:"relevance"`            // 0–100: how much it concerns the owner
-	Tags       []string  `json:"tags,omitempty"`
-	Locked     bool      `json:"locked,omitempty"`
-	TaggedAt   time.Time `json:"tagged_at,omitempty"`
+	Importance string   `json:"importance,omitempty"` // P0 (critical) … P3 (ignorable)
+	Relevance  int      `json:"relevance"`            // 0–100: how much it concerns the owner
+	Tags       []string `json:"tags,omitempty"`
+	// SensitiveCategories holds add-only sensitive information categories attached to this entity by policy inspection.
+	// Stored separately from user-editable Tags so tag edits cannot erase sensitivity and tag filters do not index it.
+	SensitiveCategories []string  `json:"sensitive_categories,omitempty"`
+	Locked              bool      `json:"locked,omitempty"`
+	TaggedAt            time.Time `json:"tagged_at,omitempty"`
 	// Pinned contains confirmed facts; pipeline writes cannot replace or clear it.
 	Pinned string `json:"pinned,omitempty"`
 	// LockedFields names update fields that automatic writes must preserve.

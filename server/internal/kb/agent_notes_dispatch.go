@@ -50,8 +50,10 @@ func agentNoteTitle(slug, text string) string {
 	return slug
 }
 
-// AgentNotesForDispatch selects published notes in priority order, using path order within each priority.
-func AgentNotesForDispatch(ctx context.Context, archive, repo, cwd, home, homeReal string, named []string, budget int) (full, index []prompts.AgentNote, omitted int) {
+// AgentNotesForDispatch selects published notes in priority order, using path order within each priority. project is
+// the task's knowledge-base project slug ("" for none): its project note counts as named, so a task filed under a
+// project gets that project's rules in full without the planner repeating the slug in agent_notes.
+func AgentNotesForDispatch(ctx context.Context, archive, repo, cwd, home, homeReal, project string, named []string, budget int) (full, index []prompts.AgentNote, omitted int) {
 	root, err := os.OpenRoot(archive)
 	if err != nil {
 		return nil, nil, 0
@@ -85,7 +87,7 @@ func AgentNotesForDispatch(ctx context.Context, archive, repo, cwd, home, homeRe
 				groups[0] = append(groups[0], row)
 			case scope.matchesRepo(repo) || proto.DirPatternMatchedOn(cwd, home, homeReal, scope.Dirs) != "":
 				groups[1] = append(groups[1], row)
-			case slices.Contains(named, slug):
+			case slices.Contains(named, slug) || kind == KindProject && project != "" && slug == project:
 				groups[2] = append(groups[2], row)
 			default:
 				row.Text = ""

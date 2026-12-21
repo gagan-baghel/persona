@@ -10,7 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/aisearch"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
-	"github.com/nwverse/persona/server/internal/chatsearch"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -82,7 +82,7 @@ func (s *Component) searchChats(ctx context.Context, q string, limit int) search
 	ans.Indexed.Total = len(list)
 	ans.Indexed.Done = s.searchProgress(list)
 	ans.Partial = ans.Indexed.Done < ans.Indexed.Total
-	words := chatsearch.Words(q)
+	words := searchtext.Words(q)
 	if len(words) == 0 {
 		return ans
 	}

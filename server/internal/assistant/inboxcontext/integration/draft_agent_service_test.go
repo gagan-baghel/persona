@@ -223,6 +223,7 @@ func newDraftAgentServiceHarness(t *testing.T, owner, locale string, cfg w.Inbox
 		Modules: []modapi.Module{},
 		Logf:    func(string, ...any) {},
 	})
+	stopAssistant(t, svc)
 	// Configure default machine on assistant settings (items are already seeded so initial loadInbox sees them).
 	setReq := httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(`{"machine_id":"mac","timezone":"Asia/Shanghai"}`))
 	setReq.Header.Set(assistant.RoleHeader, "full")

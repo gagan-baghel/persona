@@ -11,10 +11,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -547,6 +549,80 @@ func (s acceptanceUnavailableStore) Setting(ctx context.Context, key string, out
 		return false, errors.New("acceptance temporarily unavailable")
 	}
 	return s.backlogStore.Setting(ctx, key, out)
+}
+
+func TestStalledContextHoldsSupervisionUntilRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := newBacklogStore(false)
+		const id = "lead-conv"
+		st.seedSetting("assistant.settings", map[string]any{"machine_id": "server", "main": id})
+		st.seedSetting(relaySettingKey, map[string]any{
+			"queue": map[string][]map[string]any{id: {{
+				"from": "supervise", "tool": "supervise", "text": "Check progress", "at": time.Now().UTC(),
+			}}},
+		})
+		svc, hub := newBacklogService(st, proto.Session{SessionID: id, MachineID: "server", Assistant: true,
+			Status: proto.StatusIdle, TurnErrorCode: proto.TurnErrorContextStalled, TurnErrorKind: proto.TurnErrorUser})
+		refresh := func() {
+			svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+			synctest.Wait()
+		}
+		refresh()
+		if queueLenFor(st, id) != 1 || len(hub.snapshotSends()) != 0 {
+			t.Fatal("the queued digest must wait for recovery")
+		}
+		hub.sessions[0].TurnErrorCode, hub.sessions[0].TurnErrorKind = "", ""
+		refresh()
+		if queueLenFor(st, id) != 0 || len(hub.snapshotSends()) != 1 {
+			t.Fatal("the recovered conversation must receive the queued digest once")
+		}
+	})
+}
+
+func TestUsageLimitWithoutResetHoldsSupervisionAndRechecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := newBacklogStore(false)
+		const id = "lead-conv"
+		st.seedSetting("assistant.settings", map[string]any{"machine_id": "server", "main": id})
+		st.seedSetting(relaySettingKey, map[string]any{
+			"queue": map[string][]map[string]any{id: {{
+				"from": "supervise", "tool": "supervise", "text": "Check progress", "at": time.Now().UTC(),
+			}}},
+		})
+		// Stopped on usage_limit with no parseable TurnErrorResetsAt (as set by fleet decoration).
+		svc, hub := newBacklogService(st, proto.Session{
+			SessionID:     id,
+			MachineID:     "server",
+			Assistant:     true,
+			Status:        proto.StatusIdle,
+			TurnError:     "⚠ Individual quota reached.",
+			TurnErrorKind: proto.TurnErrorUsageLimit,
+		})
+		svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+		synctest.Wait()
+		if queueLenFor(st, id) != 1 || len(hub.snapshotSends()) != 0 {
+			t.Fatalf("usage_limit without reset should hold supervision: queue=%d sends=%d",
+				queueLenFor(st, id), len(hub.snapshotSends()))
+		}
+
+		// Recovery without a new SessionsChanged event must still deliver once the bounded re-check timer fires.
+		hub.mu.Lock()
+		hub.sessions[0].TurnError = ""
+		hub.sessions[0].TurnErrorKind = ""
+		hub.mu.Unlock()
+		<-time.After(supervisequeue.UsageLimitUnknownRecheck - time.Second)
+		synctest.Wait()
+		if queueLenFor(st, id) != 1 || len(hub.snapshotSends()) != 0 {
+			t.Fatalf("supervision drained before bounded re-check wait elapsed: queue=%d sends=%d",
+				queueLenFor(st, id), len(hub.snapshotSends()))
+		}
+		<-time.After(time.Second)
+		synctest.Wait()
+		if queueLenFor(st, id) != 0 || len(hub.snapshotSends()) != 1 {
+			t.Fatalf("supervision was not delivered after bounded re-check wait: queue=%d sends=%d",
+				queueLenFor(st, id), len(hub.snapshotSends()))
+		}
+	})
 }
 
 func TestServiceBacklogRetryingSiblingDoesNotHoldValidHead(t *testing.T) {

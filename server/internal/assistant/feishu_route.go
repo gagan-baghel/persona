@@ -14,9 +14,14 @@ import (
 // target_resolve.go.
 
 // startBotRun sends text (with its pictures) for the owner's message messageID into the target's conversation, or
-// starts one, and starts the run that answers it. ext are the run's channel values besides the reaction.
-func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string) error {
-	run := &channel.Run{ID: "fb_" + messageID, Channel: channel.Feishu, ReplyTo: messageID, Started: time.Now().UTC(), Label: rt.label,
+// starts one, and starts the run that answers it. ext are the run's channel values besides the reaction. replyTo is
+// the Feishu message the answer threads under; it defaults to messageID. Card button replies carry a stable synthetic
+// messageID (idempotent client identity) while threading the answer under the real card message via replyTo.
+func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarget, messageID, replyTo, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error {
+	if replyTo == "" {
+		replyTo = messageID
+	}
+	run := &channel.Run{ID: "fb_" + messageID, Channel: channel.Feishu, ReplyTo: replyTo, Started: time.Now().UTC(), Label: rt.label,
 		Probe: probe, Ext: ext}
 	if run.Ext == nil {
 		run.Ext = map[string]string{}
@@ -41,11 +46,16 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 		}()
 	}
 	if rt.isNew {
-		sess, err := s.Start(ctx, StartParams{Text: text, Images: images, Main: rt.main, Space: t.Space, Origin: OriginChannel, OriginRef: channel.Feishu})
+		p := StartParams{Text: text, Images: images, Main: rt.main, Space: t.Space, Origin: OriginChannel, OriginRef: channel.Feishu}
+		p, err := s.spaceRoute(s.settings(ctx)).Bind(ctx, t, rt.machine, p, start, s.spaceConversationDispatch(ctx, t.Space), s.models())
 		if err != nil {
 			return err
 		}
-		run.MachineID, run.SessionID, run.TargetKind, run.Probe = sess.MachineID, sess.SessionID, targetPersona, ""
+		sess, err := s.Start(ctx, p)
+		if err != nil {
+			return err
+		}
+		run.MachineID, run.SessionID, run.TargetKind, run.Probe = s.turnResumeComponent().AdoptFeishuStart(sess.MachineID, sess.SessionID, messageID, text, targetPersona)
 		if t.Kind == targetPersona {
 			bound := botTarget{Kind: targetPersona, MachineID: sess.MachineID, SessionID: sess.SessionID}
 			if run.Ext["chat"] != "" && run.Ext["thread"] != "" {
@@ -70,7 +80,7 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 		if !t.Agent() {
 			s.UserSpoke(ctx, SessionRef{MachineID: rt.machine, SessionID: sid})
 			var err error
-			if p, err = s.SendParams(ctx, SendParams{MachineID: rt.machine, SessionID: sid, Params: p}); err != nil {
+			if p, err = s.SendParams(ctx, SendParams{MachineID: rt.machine, SessionID: sid, Params: p, ChannelOwner: true}); err != nil {
 				return err
 			}
 		}
@@ -151,7 +161,7 @@ func (h larkHost) ThreadRouteCandidates(ctx context.Context, todoID string) []bo
 	if t.Origin != "" {
 		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: t.Origin})
 	} else if a, ok := s.askTodoOf(ctx, t.ID); ok {
-		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: a.SessionID})
+		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: string(a.SessionID)})
 	}
 	return candidates
 }

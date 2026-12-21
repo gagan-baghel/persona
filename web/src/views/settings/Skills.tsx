@@ -450,7 +450,7 @@ function PickZip({ view, onPick }: { view: ImportView; onPick: (file?: File) => 
 function Preview({ result }: { result: SkillImportResult }) {
   return (
     <>
-      <p role="status" className="flex items-center gap-1.5 text-label font-medium text-green">
+      <p role="status" className="flex items-center gap-1.5 text-label text-green">
         <Icon name="check" size={13} stroke={2.4} className="shrink-0" />
         {t("settings-skills.valid")}
       </p>

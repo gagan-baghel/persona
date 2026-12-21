@@ -160,7 +160,7 @@ func TestOwnerPresentAndIdleKeepTheCurrentDecisionCard(t *testing.T) {
 		{Todo: todo.ID, Kind: sigOwnerPresent, Key: key},
 		{Todo: todo.ID, Kind: sigIdle, Key: "old-stop"},
 	} {
-		if _, ok := s.digestEntryRecheck(t.Context(), g, "", true); ok {
+		if _, ok, _ := s.digestEntryRecheck(t.Context(), g, "", true); ok {
 			t.Fatalf("queued %s can still wake the supervisor", g.Kind)
 		}
 	}

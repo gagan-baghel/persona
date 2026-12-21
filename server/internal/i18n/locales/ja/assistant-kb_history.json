@@ -127,5 +127,13 @@
   "plan_back_rules": "各ルールがメッセージを保持する日数までさかのぼります。",
   "selection_unavailable": "ナレッジベースの選択設定をいま読み込めないため、一覧表示・承認・変更はしていません。1 分ほどしてからもう一度試してください。",
   "state_selection_unavailable": "選択設定の読み込み待ち",
+  "reason_not_approved": "取り込み計画の承認が必要です",
+  "reason_no_plan": "取り込み計画がまだありません",
+  "reason_plan_gone": "取り込み計画が見つかりません",
+  "reason_plan_unreadable": "取り込み計画を読み込めませんでした",
+  "reason_disabled": "履歴の取り込みが無効です",
+  "reason_not_listed": "このソースは履歴の取り込み設定から削除されました",
+  "reason_error": "一部の会話を取り込めませんでした",
+  "approval_needed_body": "{source} の取り込み計画を確認し、承認すると取り込みが始まります。",
   "reason_selection_unavailable": "選択設定を読み込めませんでした。承認はそのまま残っています"
 }

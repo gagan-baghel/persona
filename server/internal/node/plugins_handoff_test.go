@@ -79,16 +79,13 @@ func TestPluginIMessageHandoff(t *testing.T) {
 	ph := n.plugins()
 	t.Cleanup(func() { ph.stop(imessagewire.ID) })
 
-	// (a) node.info announces builtin_handoffs ["imessage"]; builtin_programs is exactly what it was before.
+	// A trimmed node can accept a lease without advertising a local reader.
 	info := n.info(context.Background())
 	if !slices.Equal(info.BuiltinHandoffs, []string{imessagewire.ID}) {
 		t.Fatalf("builtin_handoffs %v", info.BuiltinHandoffs)
 	}
 	if !slices.Equal(info.BuiltinPrograms, builtinProgramsInfo()) {
 		t.Fatalf("builtin_programs %v != builtinProgramsInfo() %v", info.BuiltinPrograms, builtinProgramsInfo())
-	}
-	if !slices.Contains(info.BuiltinPrograms, imessagewire.ID) {
-		t.Fatalf("imessage missing from builtin_programs: %v", info.BuiltinPrograms)
 	}
 	res, err := pluginCall(t, n, "node.info", map[string]any{})
 	if err != nil {

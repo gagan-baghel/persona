@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/relayproto"
 	"github.com/nwverse/persona/server/internal/webpush"
 )
 
@@ -26,6 +27,9 @@ const urgentCallRingFeature = "urgent_call_ring"
 // ringCall rings the phones and, when call.Computers, the computers that ring; Devices counts both (a browser's open
 // pages once). The reason stays the phones' only when no computer rang either.
 func (h *Hub) ringCall(ctx context.Context, manager string, call assistantwire.CallRing) assistantwire.CallRingResult {
+	if h.drQuarantined() {
+		return assistantwire.CallRingResult{Reason: assistantwire.CallNoPhone}
+	}
 	computers := 0
 	if call.Computers {
 		computers = h.ringComputers(call)
@@ -41,6 +45,9 @@ func (h *Hub) ringCall(ctx context.Context, manager string, call assistantwire.C
 // ringComputers counts the full-role pages open now that ring for calls (by the browser each belongs to), and pushes
 // the call to each subscribed browser that rings for calls and has no page open; it answers how many browsers that is.
 func (h *Hub) ringComputers(call assistantwire.CallRing) int {
+	if h.drQuarantined() {
+		return 0
+	}
 	h.mu.Lock()
 	pages := map[string]bool{}
 	for c := range h.clients {
@@ -64,7 +71,7 @@ func (h *Hub) ringComputers(call assistantwire.CallRing) int {
 			h.logf("urgent call %s: web push %s: %v", call.ID, cmp.Or(s.Browser, s.Device), err)
 			continue
 		}
-		w.dispatch(s, plain, webpush.Message{TTL: time.Duration(voipTTL(call.TTL)) * time.Second, Urgency: webpush.UrgencyHigh, Topic: webpush.TopicFor(webPushTag(map[string]any{"kind": "call", "id": call.ID.String()}))})
+		w.dispatch(s, plain, webpush.Message{TTL: time.Duration(relayproto.ClampVoIPTTL(call.TTL)) * time.Second, Urgency: webpush.UrgencyHigh, Topic: webpush.TopicFor(webPushTag(map[string]any{"kind": "call", "id": call.ID.String()}))})
 		rang++
 	}
 	return rang

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_put_pasted_touch">Pasted into %1$s on %2$s. Tap ⏎ to run it.</string>
+    <string name="terminal_put_why_busy">%1$s is in use on another device.</string>
+    <string name="terminal_put_why_watching">This page only watches %1$s.</string>
+    <string name="terminal_put_why_program">%1$s is running in %2$s.</string>
+    <string name="terminal_put_why_lines">This command has several lines, and the shell in %1$s might run each one as it arrives.</string>
+    <string name="terminal_put_why_timeout">The terminal on %1$s wasn\'t ready in time.</string>
+    <string name="terminal_put_why_gone">That terminal on %1$s was closed.</string>
+    <string name="terminal_put_why_offline">%1$s is offline.</string>
+    <string name="terminal_put_why_unreachable">Couldn\'t reach the terminal on %1$s.</string>
+    <string name="terminal_put_copied_instead">%1$s The command was copied instead; paste it when you\'re ready.</string>
+    <string name="terminal_put_copy">Copy</string>
+    <string name="terminal_put_copied">Copied</string>
+</resources>

@@ -16,6 +16,11 @@
     <string name="settings_switch_all_effort">思考レベル</string>
     <string name="settings_switch_all_keep_effort">それぞれのレベルを保つ</string>
     <string name="settings_switch_all_options">ほかに</string>
+    <string name="settings_switch_all_include_background">バックグラウンド処理モデルも切り替える</string>
+    <string name="settings_switch_all_include_background_hint">既定ではオフです。バックグラウンド処理は呼び出し頻度が高く、ログイン式のサブスクリプションランチャーへ切り替えるとレート制限やリスク制御にかかりやすいためです。</string>
+    <string name="settings_switch_all_legacy_background_warning">この旧バージョンではバックグラウンド処理モデルを維持できません。適用すると、これらのモデルも切り替わります。</string>
+    <string name="settings_switch_all_legacy_background_confirm">内容を理解したうえで、バックグラウンド処理モデルも切り替えます。</string>
+    <string name="settings_switch_all_background_kept_badge">既定で維持</string>
     <string name="settings_switch_all_include_overrides">独自のモデルを指定した用途も切り替える</string>
     <string name="settings_switch_all_include_tiers">使用中のプロファイルの Agent プリセットも切り替える</string>
     <string name="settings_switch_all_replace_balanced_tiers">バランスプールも置き換える</string>
@@ -42,6 +47,9 @@
     </plurals>
     <plurals name="settings_switch_all_conversations">
         <item quantity="other">%1$d 件の会話が既定に従います</item>
+    </plurals>
+    <plurals name="settings_switch_all_background_skipped">
+        <item quantity="other">バックグラウンド処理を既定で維持（%1$d）</item>
     </plurals>
     <plurals name="settings_switch_all_skipped">
         <item quantity="other">%1$d 件はそのまま</item>

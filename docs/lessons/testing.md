@@ -1,5 +1,17 @@
 # Lessons: testing and validation
 
+- In AGY functional tests, allow for the fake ACP process to start before asserting the contents of a native
+  error page (#34392). Keep short waits explicit in latency tests and check that a late result reaches watchers.
+  A Swarm progress log can precede delivery of the first session snapshot. Wait for the working row before
+  advancing the test clock, then check it again after the probe.
+
+- Keep both sides of an archive check inside the live catalog's age window (#34085). A fixed input date is
+  safe only when the reader uses the same clock. For a failed prompt write, let the worker's post-turn
+  usage query finish first. Close the fake input before replying to that query and wait for its result
+  before sending the prompt. Otherwise the query can consume the failure and trigger an early reconnect.
+  In process-group tests observe the expected timeout immediately, alongside the child startup signal.
+  Waiting for the signal first can leave an early rejection unhandled on a loaded host.
+
 - A dropped commit reply calls for two tests (#29283). Drop the reply after PostgreSQL commits, then separately hold
   COMMIT in a deferred trigger and return the transport error while PostgreSQL still holds the rows. Reuse the same
   warmed service for both reads, before and after releasing COMMIT. A plain SELECT in between can cache the old version
@@ -202,6 +214,8 @@ Pitfalls, odd behavior, and the tradeoffs made at the time (originally in `CLAUD
 - A web test that times out only in the full suite is usually loading or reading something inside its body (2026-11-06, #4955). Vitest reports the timeout as `STACK_TRACE_ERROR` at about 5000 ms (or the test's own budget). On unchanged master with `--maxWorkers=96`, 10 of 10 runs were red. `catalog.test` re-read every language's catalog files and loaded the admin catalogs in each test, `busy-motion.test` walked the whole source tree in each test, and `highlight-lazy.test` did its first `import("rehype-highlight")` inside the test, while the checks themselves take milliseconds. Load or read once at the top of the file instead (collection is not covered by the test timeout), and don't raise the timeout; #5326 (inlined catalogs under Vitest) and #5729 (Persona's warm-up) fixed other cases of the same kind. Two of the failures were not load. `initI18n` applied whichever overlapping call finished last, so a test that timed out mid-switch changed the next test's language (`a、b、c`); now only the latest call applies. `formatList` follows the system region, which under Node is the machine's locale, so on an en-SG machine `a, b and c` failed every run; tests that format set `navigator.languages` themselves.
 
 - A web test that waits a fixed number of `act` turns can still lose to a lazy chunk (2026-11-10, #2874). `RelayAccounts.test` pushed an account's page whose first item is a header, drawn by the `CodeViews` chunk under `lazyPage`; its first draw waits for a dynamic import, and under Vitest even importing a module that is already loaded takes event-loop turns, not just microtasks (2 to 8 `setImmediate` turns in three quiet runs). In one of three loaded full-suite runs that outlasted `settle`'s eight `act` turns and the header was missing; delaying the chunk by 300 ms failed the test every time. Load the chunks first with `beforeAll(() => loadPages(), 60_000)` (as `CodeViews.test` and `ime-enter.test` do), or wait for what the test looks for, rather than adding turns. When a mocked lazy module is the boundary, delaying its real factory makes the gap deterministic; await that import inside `act` and then assert the mounted element with a bounded wait, so module resolution does not escape `act` (#7156).
+
+- When most of a web test file fails with an empty host and React logs `overlapping act() calls`, fix the first case that timed out, not the blank ones (2026-12-15, #32679). Vitest moves on after a timeout but leaves the case's body running. Its pending `await act(…)` overlaps the next case's, and React 19 keeps the act scope in module-level state (`actScopeDepth`, `actQueue`): after the overlap the depth never returns to 0, so no later render in the file is flushed. On Windows, `Machines.test` failed 33 of 36 cases with `expected '' to contain …` behind one case that opened the computer page and six lazy tool panels cold (7–39 s alone with the limit lifted). Load such chunks in a `beforeAll` with its own budget. Import the modules the cases open rather than calling `loadPages()` when the file's graph registers far more pages than they need (155 there).
 
 - When a web test fakes first-screen deadlines, leave Node's `setImmediate` on the real clock because React's async `act` caches it on first use and can keep waiting on the old fake clock after timer restoration.
 
@@ -610,7 +624,7 @@ The `scripts/ci/` lanes are written for the hosted runners; on a Mac developer m
 
 - `scripts/ci/server.sh` (all / `node`) first runs "Browser runner resources" (`google-chrome --version`, `free -m`, `df -h /dev/shm`), a Linux runner diagnostic that exits 127 on macOS before any node test. Run `server.sh build`, `managers` and `other`, and the node shard's own step (`scripts/ci/server-shards.py node --database-file …` against the same Postgres 18 fixture); every Go test still runs.
 - `server/internal/extension/denohost` needs `bun` on PATH at the version `.github/workflows/server-test.yml` pins (1.4.2); without it `TestTrustedAdapterMatchesOfficialSDK` fails with "Bun is required", and with another version the committed `adapter.mjs` looks stale. A pinned copy outside the global environment works: `npm install --prefix <dir> bun@1.4.2`.
-- `scripts/ci/scripts.sh` expects Python 3.11 or later with `scripts/ci/requirements.txt` (PyYAML, Pillow, jsonschema) and `actionlint` (CI: `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12`). Xcode's `/usr/bin/python3` (3.9, no PyYAML) fails about twenty suites for reasons unrelated to the change; use a venv first on PATH.
+- `scripts/ci/scripts.sh` expects Python 3.11 or later with `scripts/ci/requirements.txt` (PyYAML, Pillow, jsonschema, tzdata) and `actionlint` (CI: `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12`). Xcode's `/usr/bin/python3` (3.9, no PyYAML) fails about twenty suites for reasons unrelated to the change; use a venv first on PATH.
 - `scripts/ci/apple.sh` refuses anything but Xcode 26.0.x (`DEVELOPER_DIR` defaults to `/Applications/Xcode_26.0.1.app`) and creates its own stock 26.0 simulator. On a Mac with only a newer Xcode, run a copy kept outside the repository that changes only those two things (drops the version check, picks the simulator runtime matching the selected Xcode's SDK) and sources the worktree's `common.sh`; every other step runs as written. Say in the PR which Xcode ran it.
 - The wire-types ratchet (`scripts/ci/wire_types_ratchet.py`) used to spawn `go test -count=1 -run ^TestEmit$ ./internal/archguard/wirecount/` from inside the Python comparison. Every local `merge-pr.sh` run (`merge_wire_types.py` counts the merge result and the base), every direct ratchet or `--update` run and every Python suite run on a Mac with Go on `PATH` therefore compiled the counter and rewrote the shared `go-build` cache (a cold rebuild is about 100 MiB for this package; after a cache cleanup the regeneration was visible several times a day). The Go counter already emitted its JSON document to `WIRE_COUNTS_OUT`; #23480 added the matching Python backend: `--counts-file` or `WIRE_COUNTS_FILE` reads that document and runs the identical comparison with no Go process. The Go backend stays the default for `guards.sh`, the scripts lane and the merge gate, so CI strictness is unchanged; a machine that must not compile Go produces the artifact on a Go-capable gate runner and points the ratchet at it. The Go-backed `CounterTests`/`MergeGateTests` still enable themselves when `go` is on `PATH`; on a Mac, check the no-Go path with `scripts/test/test_wire_ratchet_backend.py` and the `RatchetTests` under a `PATH` that has no Go.
 
@@ -1016,9 +1030,9 @@ Retain strict checks for the complete target set, existing modules, artifact pat
 
 ## Go tests requiring macOS built-in commands (2026-11-02)
 
-- The Messages connector reads `chat.db` with macOS `/usr/bin/sqlite3` (personad has no cgo). The Linux hub lacks `sqlite3`, so these tests skip there.
-  If the development Mac has no Go, cross-compile on hub: `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go test -c -o x.test ./internal/modules/imessage`,
-  copy to Mac, and run **in the package directory** (`testdata` is relative). Use the same approach for macOS-dependent `node` tests.
+- The Messages reader needs SQLite with JSON output. For a portable run, install `sqlite3` on PATH and use the
+  synthetic home under `server/extensions/imessage/reader/testdata/home`. From `server/`, run
+  `go test -count=1 ./internal/connector/conformance/imessagetest`. The opt-in parity writer requires SQLite.
 - `sqlite3 -json` prints nothing for no rows, not `[]`; check empty before parsing.
 
 ## Go tests dependent on time of day (2026-11-03, #656, #664)
@@ -1717,3 +1731,76 @@ lines out with nothing about the tests changed, each checked by a machine rather
   word for word. Fully reverting the fix the test guards may not compile (another test in the file calls a function the
   fix added), so break the fix in a few specific ways instead and check that the original tests and the compacted ones
   fail exactly the same subtests under each break.
+
+## Mock hub time zones on Windows (2026-12-15, #32456)
+
+The meeting, recording-minutes and to-do board mock suites passed on Linux and failed on Windows, with clock times 8
+hours off or the mock hub dying at startup. Three causes, each worth knowing on its own:
+
+- **No IANA zones without `tzdata`.** `zoneinfo` reads zones from the OS on macOS and Linux; Windows has none, only the
+  `tzdata` package, and without it every zone is unknown, `UTC` included. A fallback for an unknown zone (the meeting
+  clock's UTC) then stands in for every zone, silently. `tzdata` is in `scripts/ci/requirements.txt`, and the mock's
+  zone lookups go through `zone_info`, which raises `TimeZoneDatabaseMissing` when no zone at all can be read.
+- **`pip install --user` does not reach the mock hub.** The suites start it as `python3 -I mock_hub.py`, and `-I` skips
+  the user site, so `tzdata` installed with `--user` helps the test process but not the hub it starts. Install the
+  requirements into the Python that runs the mock: a venv first on `PATH`, with a `python3` in it, works.
+- **`time.tzset` is POSIX-only, and a `TZ` set before it leaks.** The minutes fixture tests set `TZ=Asia/Shanghai` and
+  then called `time.tzset()`, which raised on Windows before the `try` that puts `TZ` back. Every mock hub the rest of
+  the run started inherited that `TZ`, which the Windows C runtime reads as UTC, so tests in other classes were off by
+  the machine's offset. The tests now set the mock's `MINUTES_ZONE` (the hub's archive zone) instead; in-process code
+  that needs a zone should take one, not change the process's.
+
+## Comparing Go test and vet runs across two worktrees (2026-12-16, #33426)
+
+`scripts/ci/merge_verify.py` reruns tests on the merged tree and on base to tell new failures from old ones. What made
+that comparison lie:
+
+- **A rerun with `-skip` is a different run.** Skipping a test that is already red on base also skips whatever state it
+  leaves behind, so a new test that fails only after it (an order-dependent failure) passes the rerun. Recheck the
+  full package exactly as the first run ran it.
+- **In plain `go test` output, "passed" and "never ran" look the same.** Only failures are printed, so a panic in an
+  earlier test (or in a goroutine, or an `os.Exit`) that aborts the binary makes every later test look fine. Use
+  `go test -json` and require the test's own `pass` event; a test with a `run` event and no `pass`/`fail`/`skip` never
+  finished.
+- **Reruns that share `TMPDIR` or `HOME` pass tests that fail in every fresh CI job**: the first run leaves the file
+  the second one needs. Give each run its own empty directories, and point `GOTMPDIR` at the new `TMPDIR` too:
+  `t.TempDir()` creates its directories under `GOTMPDIR` when it is set, so a fresh `TMPDIR` alone still shares them.
+- **`go vet` replays cached results by content**, with paths relative to the tree that produced them: base's vet of a
+  file identical to the merged tree's can report `../../tree/server/x.go`. Compare diagnostics by path relative to
+  each tree's module root.
+- **A test already red on base can hide a new failure in its own body.** Compare its failure lines too, ignoring
+  numbers (line numbers move, counts and timestamps change) but counting repeats, and only trust a line the merged
+  tree prints twice and a base run of the same package never prints.
+- **Test names are not unique across packages, and text output cannot be split reliably.** Two packages'
+  `TestGuard` outputs add up unless failures are keyed by package, but splitting text at summary lines breaks as soon
+  as a test prints one (a nested `go test`'s `ok  \t<pkg>\t0.001s`, a table row `ok \trow1`), and a panic after
+  `--- FAIL:` is not indented, so it falls outside the test's block. Use `go test -json`: every event names its
+  `Package` and `Test`, test2json only takes framing the testing package marked as framing, and a panic inside a test
+  is that test's output.
+- **With `go test -json`, a test that never finished is the crash signal.** The binary runs verbose, so a subtest's
+  `fail` arrives before a later `os.Exit` or goroutine panic kills the binary: the parent and the crashing test keep a
+  `run` without `pass`/`fail`/`skip`, and a goroutine leaked by an earlier test panics inside the next test. Check
+  unfinished tests (and a `panic:` printed outside any test, as by `TestMain`) as well as failed ones; a `-skip` of
+  the base-red test that started it hides all of these.
+- **A `go` command can leave a process behind that recreates its `HOME`.** With telemetry in its default local mode,
+  every `go` command starts a detached telemetry child (output to `/dev/null`, so it does not hold the caller's pipe)
+  that nothing waits for; if it runs after the caller removed a temporary `HOME`, its `os.MkdirAll` creates
+  `.config/go/telemetry/...` again. A fast-failing `go build` plus quick cleanup leaked the directory most often. Write
+  `off` to `os.UserConfigDir()/go/telemetry/mode` in a throwaway `HOME` before running `go`; the `GOTELEMETRY`
+  environment variable is ignored.
+
+## Display-only conversation marks (#33332)
+
+Adding a click handler in a test only proves that action discovery works. A mark can expose a feature
+without a handler, and a row can switch its existing icon based on membership without adding a view.
+Exercise both changes on the shipped row builders. Keep a style-only edit in the same test so that a
+broader detector cannot pass by flagging every icon change.
+
+## A subpackage test that imports the root compiles the root once more (#34675)
+
+Go builds the assistant root once for its own tests and once more for every subpackage whose external tests import
+it, because those tests are linked with the subpackage's test variant. At about a million lines each extra variant
+is a full compile in every test build of `server/internal`. Keep those tests in `<subpackage>/integration`, a
+test-only package next to the subpackage; the compiler then resolves the root once for all of them. `briefingadapt`
+still needs its in-package test scaffolding (`NewInstalledTestRunner` and the fakes behind it) extracted before its
+tests can move.

@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
+
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -71,14 +74,14 @@ func TestElicitationHook(t *testing.T) {
 				go hub.Serve(ctx, n2hR)
 				go n.peer.Serve(ctx, h2nR)
 				in := hookInput{HookEventName: "Elicitation", SessionID: "test-session", MCPServerName: "example-mcp",
-					Message: "请选择", Mode: mode, RequestedSchema: json.RawMessage(`{"type":"object","properties":{"choice":{"type":"string"}}}`),
+					Message: "请选择", Mode: mode, RequestedSchema: hookwire.Payload(`{"type":"object","properties":{"choice":{"type":"string"}}}`),
 					URL: "https://example.com/confirm", ElicitationID: "request-example", AgentID: "agent-example", AgentType: "worker"}
 				raw, _ := json.Marshal(in)
 				callCtx, callCancel := context.WithTimeout(ctx, 5*time.Second)
 				defer callCancel()
 				out, err := n.handleHook(callCtx, sockRequest{Input: raw, Attempt: "attempt-example"})
 				if got.Kind != proto.IxElicitation || got.Elicitation.Mode != mode || got.MCPServerName != in.MCPServerName ||
-					got.AgentID != in.AgentID || got.ToolUseID != "" || !got.Resumable {
+					got.AgentID != string(in.AgentID) || got.ToolUseID != "" || !got.Resumable {
 					t.Fatalf("lost hook fields or invented a tool association: %+v", got)
 				}
 				if action == "disconnect" {
@@ -114,7 +117,7 @@ func TestElicitationHook(t *testing.T) {
 		t.Fatal("omitted mode must mean form")
 	}
 	in.ToolUseID = "call-example"
-	if interactionID(in, "one") == interactionID(in, "two") {
+	if hooks.InteractionID(in, "one") == hooks.InteractionID(in, "two") {
 		t.Fatal("multiple elicitations in one tool call must stay distinct")
 	}
 }

@@ -141,6 +141,7 @@ struct MachineDetailView: View {
                                 SystemFacts(system: system, machine: machine)
                             }
                         }
+                        AgyProfilesSection(machine: ref, launchers: launchers).id(ref)
                         launchersSection(machine)
                         // What plugins draw for this machine (docs/extensions/extensions.md「UI slots」machine_section).
                         ExtensionMachineSections(page: plugins, link: $pluginLink)

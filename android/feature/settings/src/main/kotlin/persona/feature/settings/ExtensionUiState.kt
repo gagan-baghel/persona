@@ -11,12 +11,14 @@ import persona.core.contracts.api.ExtensionUiNotFound
 import persona.core.contracts.api.ExtensionUiPlace
 import persona.core.contracts.api.ExtensionUiResult
 import persona.core.contracts.api.ExtensionUiUnsupported
+import persona.core.contracts.api.ExtensionUploadProgress
 import persona.core.contracts.api.ExtensionView
 import persona.core.contracts.api.ExtensionViewAction
 import persona.core.contracts.api.ExtensionViewItem
 import persona.core.contracts.api.ExtensionViewPush
 import persona.core.contracts.api.ExtensionViewSection
 import persona.core.contracts.api.SUBSCRIPTIONS_UI
+import persona.core.contracts.generated.ExtensionUIUpload
 import persona.core.designsystem.ChartMath
 import persona.core.designsystem.JCandle
 import persona.core.designsystem.JChartData
@@ -39,7 +41,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
+import persona.core.contracts.generated.ExtensionCopyAction
 import persona.core.domain.views.ViewExpr
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.intellij.markdown.MarkdownElementTypes
@@ -59,7 +61,7 @@ import kotlin.math.roundToLong
 // renderer is in ExtensionViewContent.kt; the pages that hold one are in ExtensionUiScreen.kt.
 
 /** Whether [ExtensionViewAction] triggers a server callback, a pushed page, a validated local open target, or a local v14 `set`. */
-internal fun ExtensionViewAction.hasTarget(): Boolean = id.isNotEmpty() || push != null || !open.isNullOrEmpty() || !set.isNullOrEmpty()
+internal fun ExtensionViewAction.hasTarget(): Boolean = copy != null || id.isNotEmpty() || push != null || !open.isNullOrEmpty() || !set.isNullOrEmpty()
 
 internal object ExtensionViewText {
     /** The four tones an extension may give, as the app's role colours; anything else is neutral. */
@@ -919,6 +921,10 @@ internal object ExtensionViewText {
 
     private fun tokenUnit(unit: String?): Boolean = unit?.trim()?.equals("tokens", ignoreCase = true) == true
 
+    /** Axis tick formatter shared by legacy and UI v17 charts. */
+    fun chartAxisNumber(value: Double, unit: String?, locale: java.util.Locale = java.util.Locale.ENGLISH): String =
+        chartNumber(value, unit, locale)
+
     private fun chartNumber(value: Double, unit: String?, locale: java.util.Locale): String =
         if (!tokenUnit(unit)) ChartMath.compact(value, locale)
         else if (!value.isFinite()) "—"
@@ -1010,6 +1016,8 @@ internal data class ExtensionViewState(
      * section: the section is not drawn at all.
      */
     val unsupported: Boolean = false,
+    /** Non-null when the hub rejected the current client platform (`404 {code: "unsupported_client"}`). */
+    val unsupportedMessage: String? = null,
     /** When the view was last drawn (or tried), for `refresh_after`. */
     val drawnAt: Long? = null,
     /** What the search box holds now (UI version 3); null: as the view says. */
@@ -1025,6 +1033,11 @@ internal data class ExtensionViewState(
     val sending: Set<String> = emptySet(),
     /** Some hosts keep view bindings separate from the wire page. */
     val visibilityModel: Map<String, JsonElement>? = null,
+    val edited: Set<String> = emptySet(),
+    /** Active chunked upload progress for an `action.upload = true` press; null when idle. */
+    val uploadProgress: ExtensionUploadProgress? = null,
+    /** Inline localized error from upload validation or transfer failure; cleared on retry or cancel. */
+    val uploadError: UiText? = null,
 ) {
     val viewModel: Map<String, JsonElement> get() = visibilityModel ?: view?.model.orEmpty()
     fun isVisible(visible: JsonElement?): Boolean = visible == null || ViewExpr.evalBoolean(visible, viewModel)
@@ -1032,7 +1045,7 @@ internal data class ExtensionViewState(
     fun visibleItems(section: ExtensionViewSection): List<ExtensionViewItem> =
         section.items.filter { isVisible(it.visible) }
 
-    val busy: Boolean get() = loading || acting != null
+    val busy: Boolean get() = loading || acting != null || uploadProgress != null
 }
 
 /**
@@ -1049,6 +1062,7 @@ internal data class ExtensionActionOutcome(
     val push: ExtensionViewPush? = null,
     val pop: Boolean = false,
     val openTarget: AssistantOpenTarget? = null,
+    val copy: ExtensionCopyAction? = null,
 )
 
 /**
@@ -1075,10 +1089,17 @@ internal class ExtensionViewModel(
     /** The view is on screen ([shown]); an `ui.invalidate` while it is not marks it [stale], drawn when it comes back. */
     private var shown = false
     private var stale = false
+    /** Invalidations during a load share one follow-up when that load ends. */
+    private var refreshPending = false
+    /** Identifies the invalidations a request has consumed when it completes. */
+    private var invalidationVersion = 0L
     /** Answers to the search box come back in order; an older one that arrives late is dropped. */
     private var asked = 0
 
     constructor(api: ExtensionUi, place: ExtensionUiPlace, context: ExtensionUiContext? = null) : this(api, place.extension, place.id, context)
+
+    private var cachedUploadSpec: ExtensionUIUpload? = null
+    private var uploadSpecResolved = false
 
     private fun currentState(): String? = state.value.view?.state ?: initialState
 
@@ -1089,18 +1110,69 @@ internal class ExtensionViewModel(
         throw error
     }
 
-    private suspend fun actionResult(id: String, values: Map<String, String>?): ExtensionUiResult {
+    private suspend fun actionResult(
+        id: String,
+        values: Map<String, String>?,
+        uploads: List<String>? = null,
+    ): ExtensionUiResult {
         val request = conversations?.request()
-        val result = pageRequest { api.uiAction(extension, ui, id, context, currentState(), values) }
+        val result = pageRequest {
+            if (uploads.isNullOrEmpty()) api.uiAction(extension, ui, id, context, currentState(), values)
+            else api.uiAction(extension, ui, id, context, currentState(), values, uploads)
+        }
         val intent = result.conversation ?: return result
         if (conversations?.present(request, intent) == true) return result
         // Never let a retired result replace the page or fall through to the empty-result reload.
         return ExtensionUiResult(conversation = intent)
     }
 
-    private fun retainedValues(view: ExtensionView, state: ExtensionViewState): Map<String, String> {
-        val fresh = ExtensionViewText.fields(view)
-        return fresh + state.values.filterKeys { it in fresh || it == view.filter?.name }
+    /** Returns the page's declared [ExtensionUIUpload] from [cached] or `GET /api/v1/extensions/-/ui`. */
+    suspend fun resolveUploadSpec(cached: ExtensionUIUpload?): ExtensionUIUpload? {
+        if (cached != null) {
+            cachedUploadSpec = cached
+            uploadSpecResolved = true
+            return cached
+        }
+        if (uploadSpecResolved) return cachedUploadSpec
+        val found = try {
+            api.uiPlaces("").firstOrNull { it.extension == extension && it.id == ui }?.upload
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return null
+        }
+        cachedUploadSpec = found
+        uploadSpecResolved = true
+        return found
+    }
+
+    fun showUploadError(message: UiText) = mutable.update { it.copy(uploadError = message) }
+
+    fun clearUploadError() = mutable.update { it.copy(uploadError = null) }
+
+    private fun ExtensionViewState.withSnapshot(next: ExtensionView, resetThrough: ExtensionViewState? = null): ExtensionViewState {
+        val fresh = ExtensionViewText.fields(next)
+        fun inputs(page: ExtensionView?) = page?.sections.orEmpty().flatMap { it.items }
+            .filter { it.name in edited }.associate { it.name to (it.type to it.kind) }
+        val previous = inputs(view)
+        val incoming = inputs(next)
+        val drafts = values.filter { (name, value) ->
+            name in edited && (name in fresh || name == next.filter?.name) && previous[name] == incoming[name] &&
+                resetThrough?.values?.get(name) != value
+        }
+        return copy(view = ExtensionCodeReview.keepLoaded(view, next), values = fresh + drafts, edited = drafts.keys,
+            visibilityModel = next.bindFields(next.model.orEmpty(), drafts))
+    }
+
+    private fun ExtensionViewState.withItems(items: List<ExtensionViewItem>): ExtensionViewState {
+        val page = view ?: return this
+        val next = ExtensionCodeReview.patchView(page, items)
+        if (next === page) return this
+        val keys = items.mapNotNull { it.key }.toSet()
+        val changedFields = items.any { it.type == "field" } || page.sections.any { section ->
+            section.items.any { it.type == "field" && it.key in keys }
+        }
+        return if (changedFields) withSnapshot(next) else copy(view = next)
     }
 
     /**
@@ -1109,21 +1181,51 @@ internal class ExtensionViewModel(
      * fields the new view still has, as on the web and iOS; the first draw, Retry, pull to refresh and a press that answers
      * nothing take the extension's values.
      */
-    suspend fun load(keepTyped: Boolean = false) {
+    suspend fun load(keepTyped: Boolean = false) = loadSnapshot(state.value.takeUnless { keepTyped })
+
+    private fun ExtensionViewState.withUnsupported(error: ExtensionUiUnsupported): ExtensionViewState = copy(
+        view = if (error.clientMessage != null) null else view,
+        unsupported = true,
+        unsupportedMessage = error.clientMessage,
+        error = null,
+        failure = null,
+    )
+
+    private suspend fun loadSnapshot(resetThrough: ExtensionViewState?) {
         if (state.value.loading) return
-        mutable.update { it.copy(loading = true) }
-        try {
-            val view = pageRequest { api.renderUi(extension, ui, context, currentState()) }
-            // drawn again for the same page: the diffs loaded since stay (UI version 5)
-            mutable.update {
-                it.copy(view = ExtensionCodeReview.keepLoaded(it.view, view), values = if (keepTyped) retainedValues(view, it) else ExtensionViewText.fields(view),
-                    error = null, failure = null, unsupported = false)
+        var reset = resetThrough
+        while (true) {
+            val version = invalidationVersion
+            mutable.update { it.copy(loading = true) }
+            try {
+                val view = pageRequest { api.renderUi(extension, ui, context, currentState()) }
+                // drawn again for the same page: the diffs loaded since stay (UI version 5)
+                mutable.update {
+                    it.withSnapshot(view, reset).copy(error = null, failure = null, unsupported = false, unsupportedMessage = null)
+                }
+            } catch (cancelled: CancellationException) {
+                if (refreshPending) {
+                    stale = true
+                    refreshPending = false
+                }
+                throw cancelled
             }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: ExtensionUiUnsupported) { mutable.update { it.copy(unsupported = true, error = null) } }
-        catch (_: ExtensionUiNotFound) { mutable.update { it.copy(unsupported = true, error = null) } }
-        catch (error: Exception) { mutable.update { it.copy(error = ExtensionFailure(R.string.settings_ext_load_failed, failureReasonText(error)), failure = error) } }
-        finally { mutable.update { it.copy(loading = false, drawnAt = now()) } }
+            catch (error: ExtensionUiUnsupported) {
+                mutable.update { it.withUnsupported(error) }
+            }
+            catch (_: ExtensionUiNotFound) { mutable.update { it.copy(unsupported = true, unsupportedMessage = null, error = null, failure = null) } }
+            catch (error: Exception) { mutable.update { it.copy(error = ExtensionFailure(R.string.settings_ext_load_failed, failureReasonText(error)), failure = error) } }
+            finally { mutable.update { it.copy(loading = false, drawnAt = now()) } }
+            if (invalidationVersion == version) refreshPending = false
+            if (!refreshPending) return
+            if (!shown) {
+                stale = true
+                return
+            }
+            stale = false
+            // An invalidation redraw keeps everything typed so far, including edits made during the last request.
+            reset = null
+        }
     }
 
     /**
@@ -1131,7 +1233,12 @@ internal class ExtensionViewModel(
      * comes back.
      */
     suspend fun invalidate() {
-        if (shown) load(keepTyped = true) else stale = true
+        if (!shown) stale = true
+        else if (state.value.loading) {
+            refreshPending = true
+            invalidationVersion++
+        }
+        else load(keepTyped = true)
     }
 
     /**
@@ -1140,9 +1247,15 @@ internal class ExtensionViewModel(
      */
     suspend fun shown(on: Boolean) {
         shown = on
-        if (on && stale && state.value.view != null) {
-            stale = false
-            load(keepTyped = true)
+        if (on && stale) {
+            if (state.value.loading) {
+                refreshPending = true
+                invalidationVersion++
+            }
+            else {
+                stale = false
+                load(keepTyped = true)
+            }
         }
     }
 
@@ -1155,6 +1268,12 @@ internal class ExtensionViewModel(
      */
     suspend fun keepFresh() {
         state.map(ExtensionViewText::refreshAt).distinctUntilChanged().collectLatest { at ->
+            // The response that moved refreshAt may have cancelled its own invalidation follow-up. This new round is
+            // active again, so retry it before a null refreshAt can park a visible page. Hidden or loading pages wait.
+            if (stale && shown && !state.value.loading) {
+                stale = false
+                load(keepTyped = true)
+            }
             at ?: return@collectLatest
             delay((at - now()).coerceAtLeast(0))
             load(keepTyped = true)
@@ -1176,11 +1295,13 @@ internal class ExtensionViewModel(
         return outcome
     }
 
-    fun edit(name: String, value: String) = mutable.update { it.copy(values = it.values + (name to value)) }
+    fun edit(name: String, value: String) = mutable.update { state ->
+        state.copy(values = state.values + (name to value), edited = state.edited + name,
+            visibilityModel = state.view?.bindFields(state.viewModel, mapOf(name to value)))
+    }
 
     fun bind(name: String, value: JsonElement) = mutable.update { state ->
-        val view = state.view ?: return@update state
-        state.copy(view = view.copy(model = JsonObject(ViewExpr.applyControlBind(state.viewModel, name, value))))
+        state.copy(visibilityModel = ViewExpr.applyControlBind(state.viewModel, name, value))
     }
 
     /** The latest value waiting for a control whose change is on its way (sent once that one is back). */
@@ -1195,6 +1316,7 @@ internal class ExtensionViewModel(
      * extension's value); nothing back draws the page again; a failure puts back the extension's last value.
      */
     suspend fun change(control: persona.core.contracts.api.ExtensionRowControl, value: String): ExtensionActionOutcome {
+        control.action.copy?.let { return ExtensionActionOutcome(copy = it) }
         val name = control.name.takeIf { it.isNotEmpty() } ?: return ExtensionActionOutcome()
         if (control.action.id.isEmpty()) return ExtensionActionOutcome()
         hold(name, value)
@@ -1223,22 +1345,34 @@ internal class ExtensionViewModel(
         val nextView = result.view
         when {
             nextView != null -> mutable.update { s ->
-                s.copy(view = ExtensionCodeReview.keepLoaded(s.view, nextView), values = retainedValues(nextView, s), error = null, drawnAt = now())
+                s.withSnapshot(nextView).copy(error = null, drawnAt = now())
             }
-            result.items.isNotEmpty() -> mutable.update { s -> s.copy(view = s.view?.let { ExtensionCodeReview.patchView(it, result.items) }) }
+            result.items.isNotEmpty() -> mutable.update { it.withItems(result.items) }
             result.conversation == null && result.toast == null && result.openUrl == null && result.push == null && !result.pop -> redraw()
         }
         ExtensionActionOutcome(result.toast?.takeIf { it.isNotBlank() }, result.openUrl?.takeIf(opens), push = result.push, pop = result.pop)
     } catch (cancelled: CancellationException) { throw cancelled }
+    catch (error: ExtensionUiUnsupported) {
+        if (error.clientMessage != null) {
+            mutable.update { it.withUnsupported(error) }
+            ExtensionActionOutcome()
+        } else {
+            ExtensionActionOutcome(error = ExtensionFailure(R.string.settings_ext_action_failed, failureReasonText(error)))
+        }
+    }
     catch (error: Exception) { ExtensionActionOutcome(error = ExtensionFailure(R.string.settings_ext_action_failed, failureReasonText(error))) }
 
     /** Draws the view again without holding the page (a control's answer said nothing). */
     private suspend fun redraw() {
         val view = try { pageRequest { api.renderUi(extension, ui, context, currentState()) } }
         catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: ExtensionUiUnsupported) {
+            if (error.clientMessage != null) mutable.update { it.withUnsupported(error) }
+            return
+        }
         catch (_: Exception) { return }
         mutable.update { s ->
-            s.copy(view = ExtensionCodeReview.keepLoaded(s.view, view), values = retainedValues(view, s), drawnAt = now())
+            s.withSnapshot(view).copy(drawnAt = now())
         }
     }
 
@@ -1259,20 +1393,29 @@ internal class ExtensionViewModel(
      * keeping what is being typed into its fields; [before] marks the state while it goes, [loadingMore] the section
      * spinning. An answer that a later one has overtaken is dropped.
      */
-    internal suspend fun quietly(id: String, values: Map<String, String>, loadingMore: Int? = null,
+    internal suspend fun quietly(action: ExtensionViewAction, values: Map<String, String>, loadingMore: Int? = null,
                                  before: (ExtensionViewState) -> ExtensionViewState): ExtensionActionOutcome {
+        action.copy?.let { return ExtensionActionOutcome(copy = it) }
         val ask = ++asked
         mutable.update { before(it).copy(loadingMore = loadingMore ?: it.loadingMore) }
         return try {
-            val result = actionResult(id, values)
+            val result = actionResult(action.id, values)
             if (ask == asked) result.view?.let { view ->
                 mutable.update { s ->
                     // What was typed stays; the view's new fields come in with its values.
-                    s.copy(view = ExtensionCodeReview.keepLoaded(s.view, view), values = retainedValues(view, s), error = null, drawnAt = now())
+                    s.withSnapshot(view).copy(error = null, drawnAt = now())
                 }
             }
             ExtensionActionOutcome(result.toast?.takeIf { it.isNotBlank() }, result.openUrl?.takeIf(opens), push = result.push, pop = result.pop)
         } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: ExtensionUiUnsupported) {
+            if (error.clientMessage != null) {
+                mutable.update { it.withUnsupported(error) }
+                ExtensionActionOutcome()
+            } else {
+                ExtensionActionOutcome(error = ExtensionFailure(R.string.settings_ext_action_failed, failureReasonText(error)))
+            }
+        }
         catch (error: Exception) { ExtensionActionOutcome(error = ExtensionFailure(R.string.settings_ext_action_failed, failureReasonText(error))) }
         finally { if (loadingMore != null) mutable.update { it.copy(loadingMore = null) } }
     }
@@ -1282,14 +1425,14 @@ internal class ExtensionViewModel(
      * comes near): sent with the action's own [values]; its components go in place, a new view replaces the page keeping
      * what is typed. Says what was answered; null when it failed.
      */
-    suspend fun fetch(action: ExtensionViewAction, values: Map<String, String>): ExtensionUiResult? = try {
+    suspend fun fetch(action: ExtensionViewAction, values: Map<String, String>): ExtensionUiResult? = if (action.copy != null) null else try {
         val result = actionResult(action.id, values + action.values.orEmpty())
         val view = result.view
         when {
             view != null -> mutable.update { s ->
-                s.copy(view = ExtensionCodeReview.keepLoaded(s.view, view), values = retainedValues(view, s), drawnAt = now())
+                s.withSnapshot(view).copy(drawnAt = now())
             }
-            result.items.isNotEmpty() -> mutable.update { s -> s.copy(view = s.view?.let { ExtensionCodeReview.patchView(it, result.items) }) }
+            result.items.isNotEmpty() -> mutable.update { it.withItems(result.items) }
         }
         result
     } catch (cancelled: CancellationException) { throw cancelled }
@@ -1299,12 +1442,15 @@ internal class ExtensionViewModel(
      * A button or a row was pressed (after its confirm, which the page asks): sends it, with the fields when it
      * submits. A new view replaces the page; nothing back draws it again.
      */
-    suspend fun press(action: ExtensionViewAction, values: Map<String, String>? = null): ExtensionActionOutcome {
+    suspend fun press(
+        action: ExtensionViewAction,
+        values: Map<String, String>? = null,
+        uploads: List<String>? = null,
+    ): ExtensionActionOutcome {
+        action.copy?.let { return ExtensionActionOutcome(copy = it) }
         action.set?.let { mutations ->
             mutable.update { state ->
-                val view = state.view
-                val model = view?.model ?: return@update state
-                state.copy(view = view.copy(model = JsonObject(ViewExpr.applySet(model, mutations))))
+                state.copy(visibilityModel = ViewExpr.applySet(state.viewModel, mutations))
             }
             return ExtensionActionOutcome()
         }
@@ -1318,28 +1464,88 @@ internal class ExtensionViewModel(
         // A push is not sent: the page draws the extension's page on top (UI version 3).
         action.push?.let { return ExtensionActionOutcome(push = it) }
         if (state.value.busy || action.id.isEmpty()) return ExtensionActionOutcome()
-        mutable.update { it.copy(acting = action.id) }
+        mutable.update { it.copy(acting = action.id, uploadError = null) }
         return try {
             val current = state.value
-            val result = actionResult(action.id, ExtensionViewText.sent(action, current.values, values))
+            val result = actionResult(action.id, ExtensionViewText.sent(action, current.values, values), uploads)
             val nextView = result.view
             when {
-                nextView != null -> mutable.update { it.copy(view = ExtensionCodeReview.keepLoaded(it.view, nextView),
-                    values = if (result.conversation != null) retainedValues(nextView, it) else ExtensionViewText.fields(nextView),
-                    error = null, drawnAt = now()) }
+                nextView != null -> mutable.update { it.withSnapshot(nextView, current.takeIf { result.conversation == null })
+                    .copy(error = null, drawnAt = now()) }
                 // UI version 5: components in place, or lines for a diff, say enough
-                result.items.isNotEmpty() -> mutable.update { s -> s.copy(view = s.view?.let { ExtensionCodeReview.patchView(it, result.items) }) }
+                result.items.isNotEmpty() -> mutable.update { it.withItems(result.items) }
                 result.lines != null -> Unit
-                result.conversation == null && result.toast == null && result.openUrl == null && result.push == null && !result.pop -> { mutable.update { it.copy(acting = null) }; load() }
+                result.conversation == null && result.toast == null && result.openUrl == null && result.push == null && !result.pop -> {
+                    mutable.update { it.copy(acting = null) }
+                    loadSnapshot(current)
+                }
             }
             ExtensionActionOutcome(result.toast?.takeIf { it.isNotBlank() }, result.openUrl?.takeIf(opens), push = result.push, pop = result.pop)
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: ExtensionUiUnsupported) {
-            mutable.update { it.copy(unsupported = true) }
+        catch (error: ExtensionUiUnsupported) {
+            mutable.update { it.withUnsupported(error) }
             ExtensionActionOutcome()
         } catch (error: Exception) {
             ExtensionActionOutcome(error = ExtensionFailure(R.string.settings_ext_action_failed, failureReasonText(error)))
         } finally { mutable.update { it.copy(acting = null) } }
+    }
+
+    /**
+     * Validates [files] against [spec], streams them in manager-sized chunks via [ExtensionUi.uploadUiFiles] with live
+     * progress updates, and submits [action] with the resulting `uploads` IDs. Validation failures and transfer errors
+     * surface inline via [ExtensionViewState.uploadError] without mutating the rest of the page; cancellation cleanly
+     * resets progress for safe retry.
+     */
+    suspend fun uploadAndPress(
+        action: ExtensionViewAction,
+        files: List<ExtensionPickedFile>,
+        spec: ExtensionUIUpload,
+        values: Map<String, String>? = null,
+        cacheDir: java.io.File? = null,
+    ): ExtensionActionOutcome {
+        if (state.value.busy || action.id.isEmpty()) return ExtensionActionOutcome()
+        val problem = ExtensionUploadPolicy.validate(spec, files)
+        if (problem != null) {
+            if (problem == ExtensionUploadProblem.Empty) return ExtensionActionOutcome()
+            mutable.update { it.copy(uploadError = ExtensionUploadPolicy.problemUiText(problem)) }
+            return ExtensionActionOutcome()
+        }
+        val totalKnown = files.sumOf { it.size.coerceAtLeast(0L) }
+        mutable.update {
+            it.copy(
+                acting = action.id,
+                uploadError = null,
+                uploadProgress = ExtensionUploadProgress(
+                    fileName = ExtensionUploadPolicy.sanitizeLeafName(files.first().name).ifEmpty { files.first().name },
+                    fileIndex = 0,
+                    fileCount = files.size,
+                    sentBytes = 0L,
+                    totalBytes = totalKnown,
+                ),
+            )
+        }
+        val uploadIds = try {
+            ExtensionUploadPolicy.prepareInputs(files, spec.maxBytes.toLong().coerceAtLeast(0L), cacheDir).use { batch ->
+                api.uploadUiFiles(extension, ui, batch.inputs) { progress ->
+                    mutable.update { it.copy(uploadProgress = progress) }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            mutable.update { it.copy(acting = null, uploadProgress = null) }
+            throw cancelled
+        } catch (tooLarge: ExtensionUploadTooLargeException) {
+            val message = ExtensionUploadPolicy.problemUiText(
+                ExtensionUploadProblem.TooLarge(tooLarge.fileName, tooLarge.maxBytes),
+            )
+            mutable.update { it.copy(acting = null, uploadProgress = null, uploadError = message) }
+            return ExtensionActionOutcome()
+        } catch (error: Exception) {
+            val message = UiText.Res(R.string.settings_ext_upload_failed, listOf(failureReasonText(error)))
+            mutable.update { it.copy(acting = null, uploadProgress = null, uploadError = message) }
+            return ExtensionActionOutcome()
+        }
+        mutable.update { it.copy(acting = null, uploadProgress = null) }
+        return press(action, values, uploads = uploadIds)
     }
 }
 
@@ -1354,7 +1560,7 @@ internal suspend fun ExtensionViewModel.search(query: String): ExtensionActionOu
         put("q", query)
         view.filter?.takeIf { it.name.isNotEmpty() }?.let { f -> (state.value.values[f.name] ?: f.value)?.let { put(f.name, it) } }
     }
-    return quietly(search.id, values) { it.copy(query = query) }
+    return quietly(search, values) { it.copy(query = query) }
 }
 
 /** The filter beside the search box was set to [value]: its action with `{name: value}` and the search's `q`. */
@@ -1367,14 +1573,14 @@ internal suspend fun ExtensionViewModel.filter(value: String): ExtensionActionOu
         q?.let { put("q", it) }
     }
     edit(filter.name, value)
-    return quietly(filter.action.id, values) { it }
+    return quietly(filter.action, values) { it }
 }
 
 /** The end of section [index] came on screen, or its "Load more" was tapped: its action, once until the answer is back. */
 internal suspend fun ExtensionViewModel.more(index: Int, section: ExtensionViewSection): ExtensionActionOutcome {
     val action = section.more?.action?.takeIf { it.id.isNotEmpty() } ?: return ExtensionActionOutcome()
     if (state.value.loadingMore != null || state.value.loading) return ExtensionActionOutcome()
-    return quietly(action.id, emptyMap(), loadingMore = index) { it }
+    return quietly(action, emptyMap(), loadingMore = index) { it }
 }
 
 internal data class ExtensionPlacesState(
@@ -1425,7 +1631,7 @@ internal suspend fun ExtensionViewModel.tab(value: String): ExtensionActionOutco
         view.filter?.takeIf { it.name.isNotEmpty() }?.let { f -> (state.value.values[f.name] ?: f.value)?.let { put(f.name, it) } }
     }
     edit(tabs.name, value)
-    return quietly(tabs.action.id, values) { it }
+    return quietly(tabs.action, values) { it }
 }
 
 /**

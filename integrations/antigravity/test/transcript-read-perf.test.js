@@ -24,6 +24,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import {
+  clearPagingBrain,
+  hasCachedTranscript,
+  protectActiveTranscript,
   protectBrainDir,
   readTranscript,
   readTranscriptAsync,
@@ -152,16 +155,19 @@ function installReadMeter(t, targetPrefix, filter = () => true) {
   }
 }
 
+// Some tests install several clocks. Their after hooks run in registration
+// order, so each must restore the real clock before the next file-age check.
+const realNow = Date.now
 function installFakeNow(t, initialMs) {
-  const origNow = Date.now
   let current = initialMs
   Date.now = () => current
-  t.after(() => { Date.now = origNow })
+  const restore = () => { Date.now = realNow }
+  t.after(restore)
   return {
     get: () => current,
     set: (ms) => { current = ms },
     advance: (deltaMs) => { current += deltaMs },
-    restore: () => { Date.now = origNow },
+    restore,
   }
 }
 
@@ -230,6 +236,40 @@ async function checkEvictionDuringPrefixHash(context) {
   assert.equal(unchargedBytes, 0, 'the evicted entry cannot hit while the other two fill the budget')
   assert.deepEqual(reread.steps, first.steps)
 }
+
+it('a list stat racing an active append cannot evict or reread the newer >64 MiB snapshot', async t => {
+  const { root, file } = makeBrainDir(t)
+  const count = makeLargeExport(file, 65)
+  const clock = installFakeNow(t, Date.now() + 5_000)
+  const release = protectActiveTranscript(root)
+  t.after(() => { release(); clearPagingBrain(root) })
+  readTranscript(root, true)
+  const meter = installReadMeter(t, root)
+  const stat = fsPromises.stat
+  let appended = false
+  fsPromises.stat = async (path, ...args) => {
+    const info = await stat(path, ...args)
+    if (path === file && !appended) {
+      appended = true
+      appendFileSync(file, line(makeStep(count, 'new export')))
+      clock.advance(5_000)
+      readTranscript(root, true)
+      meter.reset()
+    }
+    return info
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsPromises.stat = stat; syncBuiltinESMExports() })
+  const listing = await readTranscriptAsync(root, true, { cold: true })
+  assert.equal(listing.steps.at(-1).content, 'new export')
+  assert.equal(meter.stats.bytesRead, 0, 'an old stat must not look like truncation after a newer poll')
+
+  release()
+  assert.equal((await readTranscriptAsync(root, true)).steps, listing.steps)
+  assert.equal(meter.stats.bytesRead, 0, 'the final list refresh and next turn share a short paging lease')
+  clearPagingBrain(root)
+  assert.equal(hasCachedTranscript(file), false, 'the ordinary limit applies when the lease ends')
+})
 
 it('four watched large exports survive rotation and rejoin the ordinary budget on release', async (context) => {
   const { root } = makeBrainDir(context)
@@ -394,7 +434,7 @@ for (const sizes of [[32], [90], [14, 15, 16, 17, 18, 19, 20, 21]]) {
     })
     writeFileSync(fakeAcp, String.raw`
 import { createInterface } from 'node:readline'
-import { existsSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const home = process.argv[2]
 const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
@@ -406,7 +446,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   const gate = join(home, sessionId + '.chunks')
   const finish = join(home, sessionId + '.done')
   let streamed = false
-  const watcher = watch(home, () => {
+  // A retry can open after its finish marker exists. Check the marker
+  // directly so the fake does not depend on a subsequent directory event.
+  const poll = setInterval(() => {
     if (!streamed && existsSync(gate)) {
       streamed = true
       for (const text of ['new ', 'stream ', 'text']) {
@@ -414,10 +456,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
     }
     if (existsSync(finish)) {
-      watcher.close()
+      clearInterval(poll)
       send({ id, result: { stopReason: 'end_turn' } })
     }
-  })
+  }, 20)
   writeFileSync(join(home, sessionId + '.held'), '')
 })
 `)
@@ -462,12 +504,22 @@ createInterface({ input: process.stdin }).on('line', line => {
       for (let i = 0; i < 3; i++) onePass()
     })
     const newest = exports.at(-1)
+    const latest = () => node.peer.call('session.items', {
+      session_id: `agy-${newest.rawId}`, turns: 2, fold_work: true, lazy_images: true,
+    })
+    const active = await latest()
+    assert.equal(active.items.at(-1).text, 'Start turn')
+    assert.equal(active.committed_to_seq, newest.index)
+    assert.equal(active.to_seq, newest.index + 1)
     const appended = line(makeStep(newest.index, 'Start turn', { type: 'USER_INPUT', source: 'USER_EXPLICIT' })) +
       line(makeStep(newest.index + 1, 'new stream text', { type: 'PLANNER_RESPONSE', source: 'MODEL' }))
     appendFileSync(newest.file, appended)
     // Simulate the append landing immediately before the poll while avoiding a race with the next ACP read.
     const appendedAt = Math.max(fs.statSync(newest.file).mtimeMs, fs.statSync(newest.file).ctimeMs)
     clock.set(appendedAt)
+    const during = await measure('live page while the native export advances', async () => {
+      assert.deepEqual(await latest(), active, 'the live overlay owns the turn until handoff')
+    })
     const changed = await measure('one tick after a small append', onePass)
     clock.set(appendedAt + 1000)
     onePass()
@@ -487,6 +539,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     await until('ACP turns completed', () => runtime.idle(), 15_000)
     const page = await node.peer.call('session.items', { session_id: `agy-${newest.rawId}`, limit: 6 })
     assert.ok(page.items.some(item => item.text === 'new stream text'), 'the append is visible after the turn ends')
+    assert.equal(during, 0, 'reading a live page must not open the advancing export')
     assert.equal(stable, 0, 'stable active ticks must not reread transcript bytes')
     assert.ok(changed <= 2 * 4096 + Buffer.byteLength(appended), 'a small append must read only bounded anchors and the added bytes')
     assert.equal(streamed, 0, 'ACP chunks must reuse the verified transcript')

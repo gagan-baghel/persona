@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -11,7 +13,7 @@ func TestCodexCompletedTurnDoesNotReviveAfterStartResponse(t *testing.T) {
 	withFakeHub(t, n)
 	p, c, f := newFakeCodex(t, n, t.TempDir())
 	p.id, c.threadID = testThread, testThread
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: p.cwd, OriginKnown: true})
 	// A real turn finished before Persona observed either its start response or started notification.
 	p.busy = false

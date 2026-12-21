@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { relationalStore } from '@kit.ArkData';
 import { isHubStateKey } from '../core/StorageOwnership';
+import { feedMemoryCacheFor, purgeFeedMemoryCacheForHub } from '../core/FeedCacheSync';
 
 export interface UniqueLocalKey {
   prefix:string;
@@ -16,7 +17,9 @@ export class LocalStore {
   private static epochs: Map<string, Map<string, number>> = new Map();
   private store: relationalStore.RdbStore | undefined;
   private readonly name: string;
-  constructor(name: string = 'persona.db') {
+  private readonly persist: boolean;
+  constructor(name: string = 'persona.db', persist: boolean = true) {
+    this.persist = persist;
     if (!/^[a-zA-Z0-9_-]+\.db$/.test(name) || name.length > 96) throw new Error('invalid_store_name');
     this.name = name;
   }
@@ -38,8 +41,12 @@ export class LocalStore {
   revision(key: string): number { return this.keyEpoch(key); }
   accepts(key: string, revision: number): boolean { return revision === this.keyEpoch(key) && !this.retiredKey(key); }
   async open(context: common.Context): Promise<void> {
-    this.store = await relationalStore.getRdbStore(context, { name: this.name, securityLevel: relationalStore.SecurityLevel.S3 });
-    await this.store.executeSql('CREATE TABLE IF NOT EXISTS client_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    try {
+      this.store = await relationalStore.getRdbStore(context, {
+        name: this.name, securityLevel: relationalStore.SecurityLevel.S3, persist: this.persist
+      });
+      await this.store.executeSql('CREATE TABLE IF NOT EXISTS client_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    } catch (error) { throw error as Error; }
   }
   async get(key: string): Promise<string> {
     if (!this.store || this.retiredKey(key)) return '';
@@ -85,12 +92,38 @@ export class LocalStore {
     });
   }
   async remove(key: string, expectedEpoch: number = this.keyEpoch(key), expectedValue?: string): Promise<void> {
-    if (!this.store) return;
+    if (!this.store) {
+      if (key.startsWith('transcript:') && expectedValue === undefined) {
+        feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
+      }
+      return;
+    }
     const store = this.store, epoch = expectedEpoch;
     await this.queue(async () => {
-      if (epoch !== this.keyEpoch(key)) return;
-      if (expectedValue === undefined) await store.executeSql('DELETE FROM client_state WHERE key = ?', [key]);
-      else if (!this.retiredKey(key)) await store.executeSql('DELETE FROM client_state WHERE key = ? AND value = ?', [key, expectedValue]);
+      if (epoch !== this.keyEpoch(key)) {
+        if (key.startsWith('transcript:')) {
+          feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
+        }
+        return;
+      }
+      if (expectedValue === undefined) {
+        await store.executeSql('DELETE FROM client_state WHERE key = ?', [key]);
+        if (key.startsWith('transcript:')) {
+          feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
+        }
+      } else if (!this.retiredKey(key)) {
+        await store.executeSql('DELETE FROM client_state WHERE key = ? AND value = ?', [key, expectedValue]);
+        if (key.startsWith('transcript:')) {
+          const check = await store.querySql('SELECT value FROM client_state WHERE key = ?', [key]);
+          try {
+            if (!check.goToFirstRow()) {
+              feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
+            }
+          } finally {
+            check.close();
+          }
+        }
+      }
     });
   }
   async keys(prefix?:string, valueContains:string = ''): Promise<string[]> {
@@ -105,6 +138,7 @@ export class LocalStore {
   }
   async purgeHub(hub: string): Promise<void> {
     if (!hub) return;
+    purgeFeedMemoryCacheForHub(this as Object, hub);
     let hubs = LocalStore.retired.get(this.name);
     if (!hubs) { hubs = new Set(); LocalStore.retired.set(this.name, hubs); }
     hubs.add(hub);
@@ -120,5 +154,16 @@ export class LocalStore {
       for (const key of keys) await store.executeSql('DELETE FROM client_state WHERE key = ?', [key]);
     });
   }
-  async close(): Promise<void> { await this.pendingWrites(); if (this.store) { await this.store.close(); this.store = undefined; } }
+  async close(): Promise<void> {
+    await this.pendingWrites();
+    const store = this.store;
+    this.store = undefined;
+    if (!this.persist) {
+      LocalStore.writes.delete(this.name);
+      LocalStore.epochs.delete(this.name);
+      LocalStore.retired.delete(this.name);
+    }
+    try { if (store) await store.close(); }
+    catch (error) { throw error as Error; }
+  }
 }

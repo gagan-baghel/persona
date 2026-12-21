@@ -3,7 +3,6 @@
 package assistant
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -211,17 +210,12 @@ func TestBriefingPreflightRunNowStillDispatches(t *testing.T) {
 	}
 }
 
-type quietBriefingWriteFailure struct{ *selfCheckTestStore }
-
-func (quietBriefingWriteFailure) PutSettings(context.Context, map[string]any) error {
-	return errors.New("run history write unavailable")
-}
-
 func TestBriefingPreflightRunsIfQuietReceiptCannotBeSaved(t *testing.T) {
 	needsBriefingModule(t)
 	_, _, st, now := briefingPreflightFixture(t, "morning", Options{}, nil)
+	st.putSettingsErr = errors.New("run history write unavailable")
 	f := readyHub()
-	s := newServiceOn(t, f, quietBriefingWriteFailure{st})
+	s := newServiceOn(t, f, st)
 	if got := runDueBriefing(t, s, "morning", now); got.Status != schedule.RunOK || got.Quiet || f.sent() != 1 {
 		t.Fatalf("dispatch after rejected receipt: %+v, sends=%d", got, f.sent())
 	}

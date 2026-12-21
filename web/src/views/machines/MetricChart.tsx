@@ -96,7 +96,7 @@ export function MetricChart({
   return (
     <section className={cx("rounded-card bg-surface px-4 pt-3 pb-2 shadow-card", className)}>
       <div className="flex items-baseline gap-2">
-        <h3 className="truncate text-[12.5px] font-medium text-ink-2">{title}</h3>
+        <h3 className="truncate text-tree-row font-medium text-ink-2">{title}</h3>
         <span className="flex-1" />
         <span className="shrink-0 font-mono text-[11px] text-ink-3 tabular-nums">{hover !== null ? hm(picked?.t ?? hover) : t("machines-metricchart.now")}</span>
       </div>
@@ -106,13 +106,13 @@ export function MetricChart({
             {series.length > 1 && (
               <>
                 <span aria-hidden className="inline-block h-[2px] w-3 translate-y-[-3px] rounded-full" style={{ background: s.color }} />
-                <span className="text-[11.5px] text-ink-3">{s.name}</span>
+                <span className="text-submeta text-ink-3">{s.name}</span>
               </>
             )}
             <span className={cx("font-medium text-ink tabular-nums", series.length > 1 ? "text-[15px]" : "text-[20px] leading-7")}>{shown[i] === undefined && hover !== null ? "—" : format(shown[i])}</span>
           </span>
         ))}
-        {hover !== null && !picked && <span className="text-[11.5px] text-ink-3">{t("machines-metricchart.no_data_at")}</span>}
+        {hover !== null && !picked && <span className="text-submeta text-ink-3">{t("machines-metricchart.no_data_at")}</span>}
       </div>
       <div ref={box} className="relative mt-1.5">
         {width > 0 && (
@@ -169,7 +169,7 @@ export function MetricChart({
         )}
         {width === 0 && <div style={{ height: H + AXIS_H }} />}
         {isEmpty(points) && width > 0 && (
-          <p className="pointer-events-none absolute inset-x-0 top-[44%] -translate-y-1/2 text-center text-[12px] text-ink-3" style={{ paddingRight: AXIS_W }}>
+          <p className="pointer-events-none absolute inset-x-0 top-[44%] -translate-y-1/2 text-center text-label text-ink-3" style={{ paddingRight: AXIS_W }}>
             {t("machines-metricchart.no_data")}
           </p>
         )}

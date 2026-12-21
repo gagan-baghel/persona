@@ -11,6 +11,9 @@ final class ComposerHold {
     /// Where the finger is from where it went down.
     var translation: CGSize = .zero
     private(set) var heard = ""
+    /// The finger let go and the hub's last words are on their way (`DictationStarting.finishesOnHub`): the card stays
+    /// with "Transcribing…" until they come (at most `HubDictationSession.finalWait`), then they go into the draft.
+    private(set) var transcribing = false
     private(set) var since = Date.now
     /// The mic's frame in the box (`ComposerHold.space`); zero while no mic is on screen.
     var micFrame: CGRect = .zero
@@ -25,7 +28,8 @@ final class ComposerHold {
     /// Returns false when no hold began (a live call, or one already running).
     @discardableResult
     func begin(_ dictation: any DictationStarting, text: Binding<String>, hints: [String] = [], reduceMotion: Bool) -> Bool {
-        guard !holding else { return false }
+        // The last hold's words are still coming: a new one would take the microphone from under them.
+        guard !holding, !transcribing else { return false }
         // A live system call: a note, and no hold begins (dictation would cut the call's microphone).
         if let refusal = dictation.callRefusal {
             AppModel.shared.toast = Toast(refusal)
@@ -52,6 +56,23 @@ final class ComposerHold {
 
     func finish(_ outcome: DictationHold.Outcome, _ dictation: any DictationStarting, text: Binding<String>, reduceMotion: Bool) {
         guard holding else { return }
+        if outcome == .keep, dictation.finishesOnHub {
+            // The hub's words for what was said last come after the stop: the card says so meanwhile, and its words
+            // keep following the hub's (`begin`'s update, still this run's). Whatever the hub does, `finish` comes
+            // back within its wait with the best words heard, the device's when the hub has none.
+            let mine = run
+            withAnimation(reduceMotion ? nil : Theme.Motion.state) { transcribing = true }
+            end(reduceMotion: reduceMotion)
+            Task {
+                let words = await dictation.finish(settling: false)
+                guard run == mine else { return }
+                // Typed meanwhile, or not: the words go after the draft as it is now.
+                text.wrappedValue = DictationHold.joined(text.wrappedValue, words)
+                run = UUID()
+                withAnimation(reduceMotion ? nil : Theme.Motion.holdLeave) { transcribing = false }
+            }
+            return
+        }
         dictation.stop(settling: false)
         if outcome == .keep { text.wrappedValue = DictationHold.joined(draft, heard) }
         run = UUID()
@@ -101,7 +122,7 @@ struct ComposerHoldMic: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ComposerMicFace(listening: dictation.isListening && !hold.holding && !quiet, idleSymbol: idleSymbol)
+        ComposerMicFace(listening: dictation.isListening && !hold.holding && !hold.transcribing && !quiet, idleSymbol: idleSymbol)
             // The mic gone under the finger (the page went away, or the box closed to a line of voice and stop), or the
             // touch taken away (a call, a system alert): what was heard goes into the draft (`MicPress`).
             .modifier(MicPress(holds: !dictation.isListening, tap: tapped,
@@ -168,7 +189,7 @@ struct ComposerHoldOverlay: View {
         GeometryReader { box in
             // Each part comes and goes with its own transition: one around them all would hide theirs.
             ZStack(alignment: .topLeading) {
-                if hold.holding {
+                if hold.holding || hold.transcribing {
                     card(box.size)
                         .frame(width: box.size.width, height: box.size.height, alignment: .bottom)
                         .transition(.opacity)
@@ -230,7 +251,25 @@ struct ComposerHoldOverlay: View {
         .frame(maxHeight: transcriptMax)
     }
 
-    private var statusRow: some View {
+    @ViewBuilder private var statusRow: some View {
+        if hold.transcribing {
+            // Let go: the hub's last words are coming. The wave and the slide are gone; nothing can be dropped now.
+            HStack(spacing: Theme.Space.s) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Transcribing…")
+                    .font(Theme.Font.secondary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .transition(.opacity)
+        } else {
+            listeningRow
+        }
+    }
+
+    private var listeningRow: some View {
         HStack(spacing: Theme.Space.s) {
             RecordingDot(blinks: !reduceMotion)
             Text(timerInterval: hold.since...Date.distantFuture, countsDown: false)

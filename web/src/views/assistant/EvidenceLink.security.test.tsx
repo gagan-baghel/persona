@@ -1,9 +1,30 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const hubHandlers = vi.hoisted(() => new Map<string, (msg: Record<string, unknown>) => void>());
+
+vi.mock("../../lib/store", () => ({
+  getSession: () => undefined,
+  getState: () => ({ features: [] }),
+  hubHas: () => false,
+  larkOn: () => false,
+  onHubEvent: (type: string, handler: (msg: Record<string, unknown>) => void) => {
+    hubHandlers.set(type, handler);
+    return () => {
+      if (hubHandlers.get(type) === handler) hubHandlers.delete(type);
+    };
+  },
+}));
+
 import { EvidenceLink, EvidenceLinks } from "./EvidenceLink";
 
+function emitHello(msg: Record<string, unknown>) {
+  hubHandlers.get("hello")?.(msg);
+}
+
 afterEach(() => {
+  emitHello({ public_url: "", endpoints: [], mesh: { hubs: [] } });
   vi.unstubAllGlobals();
 });
 
@@ -66,5 +87,72 @@ describe("structured decision evidence (#22595)", () => {
       const ask = { link: "https://github.com/org/repo/pull/12", links };
       expect(renderToStaticMarkup(<EvidenceLinks ask={ask} todoId="t1" />)).toContain("PR #12");
     }
+  });
+
+  it("replaces a server host-only fallback label with the PR/Issue reference (#33262)", () => {
+    const issue = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" label="github.com" link="https://github.com/nwverse/persona/issues/33237" />,
+    );
+    expect(issue).toContain("Issue #33237");
+    expect(issue).not.toContain(">github.com<");
+    expect(issue).toContain('href="https://github.com/nwverse/persona/issues/33237"');
+
+    const pr = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" label="GitHub.COM" link="https://github.com/org/repo/pull/33262" />,
+    );
+    expect(pr).toContain("PR #33262");
+    expect(pr).not.toContain(">GitHub.COM<");
+
+    const mr = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" label="gitlab.example.com" link="https://gitlab.example.com/org/repo/-/merge_requests/7" />,
+    );
+    expect(mr).toContain("MR !7");
+  });
+
+  it("keeps a genuine custom label and a host fallback on a non-reference URL", () => {
+    const custom = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" label="Tracking issue" link="https://github.com/nwverse/persona/issues/33237" />,
+    );
+    expect(custom).toContain("Tracking issue");
+    expect(custom).not.toContain("Issue #33237");
+
+    const plain = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" label="example.com" link="https://example.com/preview" />,
+    );
+    expect(plain).toContain("example.com");
+  });
+});
+
+describe("task report links (#32747, #33237)", () => {
+  it("opens a minted /report link on an advertised hub address as an in-app route", () => {
+    vi.stubGlobal("location", { origin: "http://192.0.2.50:18660", href: "http://192.0.2.50:18660/persona", pathname: "/persona", search: "" });
+    emitHello({ public_url: "https://hub.example.com", endpoints: [], mesh: { hubs: [] } });
+    const html = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" label="Full audit" link="https://hub.example.com/report/t1/rpt_abc123" />,
+    );
+    expect(html).toContain('data-decision-link="internal"');
+    expect(html).toContain('href="/report/t1/rpt_abc123"');
+    expect(html).not.toContain("hub.example.com");
+    expect(html).toContain("Full audit");
+  });
+
+  it("rewrites a same-origin /report link without an explicit hello address", () => {
+    vi.stubGlobal("location", { origin: "http://192.0.2.50:18660", href: "http://192.0.2.50:18660/persona", pathname: "/persona", search: "" });
+    const html = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" link="http://192.0.2.50:18660/report/t1/rpt_abc123?manager=mgr-1" />,
+    );
+    expect(html).toContain('data-decision-link="internal"');
+    expect(html).toContain('href="/report/t1/rpt_abc123?manager=mgr-1"');
+  });
+
+  it("keeps a /report-shaped URL on an external host as an external link", () => {
+    vi.stubGlobal("location", { origin: "http://192.0.2.50:18660", href: "http://192.0.2.50:18660/persona", pathname: "/persona", search: "" });
+    const html = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" link="https://example.com/report/t1/rpt_external" />,
+    );
+    expect(html).toContain('data-decision-link="external"');
+    expect(html).toContain('href="https://example.com/report/t1/rpt_external"');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
   });
 });

@@ -45,7 +45,7 @@ import { NeedsYouPulseDot, WorkingArcSpinner } from './StatusMotionMarks';
 export struct QuickCommandSheet {
   @Require @Param model: ClientModel;
   @Param showWorkbench: boolean = false;
-  @Param showLiveView: boolean = true;
+  @Param showLiveView: boolean = false;
   @Param showExportChat: boolean = false;
   @Param showSavedPrompts: boolean = true;
   @Param placementFormFactor: UIPlacementFormFactor = 'compact';

@@ -120,6 +120,9 @@ var funcs = template.FuncMap{
 	"hasPrefix": strings.HasPrefix,
 	// ctx is text for inside a context block, unable to close it (ContextBody).
 	"ctx": ContextBody,
+	// guestBody is the block-outer visitor question: ctx escaping plus neutralization of client-parsed tags
+	// such as <attached_images> that a typed guest could otherwise forge (GuestQuestionBody).
+	"guestBody": GuestQuestionBody,
 	// quote is untrusted one-line text as a JSON string with no '<', '>' or line break left in it (QuoteUntrusted).
 	"quote": QuoteUntrusted,
 	// output is an agent's words for inside an <agent_output> block, unable to open or close one (AgentOutput).

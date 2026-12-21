@@ -18,7 +18,7 @@
   "effort_model_fixed": "此模型不支持调整思考强度。",
   "effort_terminal": "此 Codex 会话未建立共享控制连接，请在其终端中调整思考强度。",
   "switch_title": "切换此对话的连接？",
-  "switch_retained": "当前引擎为 {engine}。清空上下文后，引擎保持不变。",
+  "switch_retained": "当前引擎：{engine}",
   "switch_current": "当前连接：{name}",
   "switch_pending": "下一条消息（待生效）：{name}",
   "switch_next": "下一条消息：{name}",

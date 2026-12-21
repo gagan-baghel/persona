@@ -25,7 +25,7 @@ vi.mock("../../lib/store", async (importOriginal) => {
   };
 });
 
-const { PersonaAssistant } = await import("../PersonaAssistant");
+const { PersonaAssistant } = await import("../shell/overlays/PersonaAssistant");
 const { resetReadiness, actionLabel } = await import("../../lib/readiness");
 const { getState } = await import("../../lib/store");
 

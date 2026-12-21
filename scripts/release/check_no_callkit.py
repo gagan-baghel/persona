@@ -15,6 +15,7 @@ libswiftCallKit.dylib) fails the check, printed as `binary [arch] → dependency
 read, or no Mach-O at all fails it too. On success it prints one line: `no CallKit: N Mach-O files checked`.
 """
 import os
+from pathlib import PurePath
 import re
 import subprocess
 import sys
@@ -96,7 +97,7 @@ def dependencies(path, run=None):
 
 def scan(root, run=None):
     """(Mach-O files checked, `binary [arch] → dependency` for each CallKit dependency) under root; names are
-    relative to root's parent, so they start with the bundle's own name."""
+    relative to root's parent, so they start with the bundle's own name, and use '/' on every OS."""
     if not os.path.isdir(root):
         raise CheckError("%s is not a directory" % root)
     try:
@@ -110,7 +111,8 @@ def scan(root, run=None):
     for path in files:
         for arch, name, attribute in dependencies(path, run):
             if CALLKIT.search(name):
-                linked.append("%s%s → %s%s" % (os.path.relpath(path, base), " [%s]" % arch if arch else "", name,
+                linked.append("%s%s → %s%s" % (PurePath(os.path.relpath(path, base)).as_posix(),
+                                               " [%s]" % arch if arch else "", name,
                                                " (%s)" % attribute if attribute else ""))
     return len(files), linked
 

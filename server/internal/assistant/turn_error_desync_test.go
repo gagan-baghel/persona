@@ -77,7 +77,7 @@ func TestRuntimeStepDesyncContinuesOncePerInput(t *testing.T) {
 	again.UpdatedAt = turnEnd.Add(time.Minute)
 	f.setSessions("box", again)
 	triage(t, s, "s1")
-	stopped := desyncStoppedLine(s.lang(context.Background()), "")
+	stopped := workT(s.lang(context.Background()), "runtime_step_desync_stopped", i18n.Args{"error": ""})
 	stopped = strings.TrimRight(stopped[:strings.LastIndexAny(stopped, ":：")], " ")
 	if e := entryOf(t, s, "s1"); e.WakeAt != nil || !e.Work.WakeAt.IsZero() || !strings.HasPrefix(e.Work.Line, stopped) ||
 		!strings.Contains(e.Work.Wait, "mcp_github_search") {

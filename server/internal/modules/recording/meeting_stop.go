@@ -2,12 +2,13 @@ package recording
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -21,7 +22,9 @@ import (
 // {"state": "stopping"}. One with no socket, or that has not ended stopGrace later (an older client that ignores the
 // frame), is ended by the hub (hubEnd): complete with what the hub holds (writers.StopRecording), its live run stopped
 // with recording_stopped (the job closed: nothing more is billed), the minutes and the final pass woken, answered
-// {"state": "ended"}. A meeting already over answers ended too, so asking twice is harmless.
+// {"state": "ended"}. A meeting already over answers ended too, so asking twice is harmless. An id that is no recording
+// yet but a capture kind holds before writing it (the meeting bot's join waiting for its meeting to start,
+// RegisterWaitStopper) has its wait ended and answers ended as well.
 
 // codeRecordingStopped: the hub ended this meeting (POST …/stop). The audio socket's fatal error, and the refusal of
 // a new socket and of audio past the end.
@@ -48,7 +51,7 @@ func (s *Recordings) stopRoute(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		return
 	}
-	state, err := s.stopMeeting(r.Context(), e, r.PathValue("id"))
+	state, err := s.stopMeeting(r.Context(), transcriptionOf(e), r.PathValue("id"))
 	if err != nil {
 		writeMeetingError(w, err)
 		return
@@ -58,12 +61,16 @@ func (s *Recordings) stopRoute(w http.ResponseWriter, r *http.Request) {
 
 // stopMeeting ends meeting id (shared by POST /api/v1/recordings/{id}/stop and Capture.Stop).
 // Refusal order: ErrRecordingDeleted, ErrNotFound, ErrReadOnly, ErrNotMeeting, ErrTranscriptExpired.
-func (s *Recordings) stopMeeting(ctx context.Context, e *kb.Engine, id string) (recordingwire.CaptureStopState, error) {
-	_, rec, err := writersOf(e).MeetingRead(id)
+func (s *Recordings) stopMeeting(ctx context.Context, store transcriptionStore, id string) (recordingwire.CaptureStopState, error) {
+	w := store.writers
+	_, rec, err := w.MeetingRead(id)
 	if err != nil {
+		if errors.Is(err, kbwire.ErrNotFound) && s.stopWaiting(ctx, id) {
+			return recordingwire.CaptureStopEnded, nil
+		}
 		return "", err
 	}
-	if !s.meetingWritable(ctx, e) {
+	if s.kbReadOnly(ctx) || store.read.ReadOnly() {
 		return "", kbwire.ErrReadOnly
 	}
 	if !rec.IsMeeting() {
@@ -73,10 +80,10 @@ func (s *Recordings) stopMeeting(ctx context.Context, e *kb.Engine, id string) (
 		return recordingwire.CaptureStopEnded, nil
 	}
 	if run := s.hubRunOf(string(rec.ID)); run != nil && run.askStop() {
-		s.stopAfterGrace(e, run, string(rec.ID))
+		s.stopAfterGrace(w, run, string(rec.ID))
 		return recordingwire.CaptureStopStopping, nil
 	}
-	if err := s.hubEnd(e, string(rec.ID)); err != nil {
+	if err := s.hubEnd(w, string(rec.ID)); err != nil {
 		return "", err
 	}
 	return recordingwire.CaptureStopEnded, nil
@@ -96,7 +103,7 @@ func (r *hubRun) askStop() bool {
 
 // stopAfterGrace ends recording id stopGrace from now when its recorder, told to stop, has not ended it by then; not
 // once its run is over (deleted, trimmed, the service stopping, or ended by the hub meanwhile).
-func (s *Recordings) stopAfterGrace(e *kb.Engine, run *hubRun, id string) {
+func (s *Recordings) stopAfterGrace(w *writers.Writers, run *hubRun, id string) {
 	s.hubTr.wg.Add(1)
 	go func() {
 		defer s.hubTr.wg.Done()
@@ -107,7 +114,7 @@ func (s *Recordings) stopAfterGrace(e *kb.Engine, run *hubRun, id string) {
 			return
 		case <-t.C:
 		}
-		if err := s.hubEnd(e, id); err != nil {
+		if err := s.hubEnd(w, id); err != nil {
 			s.logf("recording %s: stop: %v", id, err)
 		}
 	}()
@@ -115,8 +122,8 @@ func (s *Recordings) stopAfterGrace(e *kb.Engine, run *hubRun, id string) {
 
 // hubEnd ends meeting id as the hub has it, unless it is over already (writers.StopRecording): its live run is stopped
 // with recording_stopped (its socket told and closed, its job closed), and the minutes and the final pass are woken.
-func (s *Recordings) hubEnd(e *kb.Engine, id string) error {
-	_, over, err := writersOf(e).StopRecording(id, time.Now())
+func (s *Recordings) hubEnd(w *writers.Writers, id string) error {
+	_, over, err := w.StopRecording(id, time.Now())
 	if err != nil || over {
 		return err
 	}

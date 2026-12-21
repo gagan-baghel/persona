@@ -84,6 +84,7 @@ class AssistOverlayControllerTest {
         val sentWithScreen = mutableListOf<Triple<String, ComposerAttachment, ChatLinkContext?>>()
         val persistedChoices = mutableListOf<DigitalAssistantModelChoice>()
         val persistedSelections = mutableListOf<AssistOverlaySelection>()
+        val recordedRecents = mutableListOf<DigitalAssistantModelChoice>()
         var modelSwitchFailure: Exception? = null
         var createConversationFailure: Exception? = null
         var nextCreatedSession: SessionKey = SessionKey("machine-1", "created-1")
@@ -103,6 +104,7 @@ class AssistOverlayControllerTest {
                 ),
             ),
         )
+        var effortSpecsResponse: Map<AssistModelMetaKey, AssistModelEffortSpec> = emptyMap()
         val publishedDrafts = mutableListOf<PublishedDraft>()
         val launchedTargets = mutableListOf<SessionKey?>()
         var wakeCount = 0
@@ -152,9 +154,17 @@ class AssistOverlayControllerTest {
                 catalogLoads++
                 catalogResponse
             },
+            loadOverlayModelCatalog = {
+                catalogLoads++
+                AssistOverlayModelCatalogPayload(
+                    catalog = catalogResponse,
+                    effortSpecs = effortSpecsResponse,
+                )
+            },
             onPersistDefaultModel = { persistedChoices += DigitalAssistantModelChoice() },
             onPersistModelChoice = { persistedChoices += it },
             onPersistSelection = { persistedSelections += it },
+            onRecordRecentModel = { recordedRecents += it },
             publishDraftForFullApp = { id, shot, ctx, text, target ->
                 publishedDrafts += PublishedDraft(id, shot, ctx, text, target)
             },
@@ -2825,6 +2835,91 @@ class AssistOverlayControllerTest {
         runCurrent()
 
         assertEquals(agyLowPick, harness.preparedModels.last().pick)
+
+        harness.controller.endSession()
+        runCurrent()
+    }
+
+    @Test
+    fun selectModelEffortKeepsPickerOpenRecordsRecentAndSanitizesUnsupportedEffortFromCatalog() = runTest {
+        val pilotPickWithStaleEffort = ModelPick("opencode", "opencode-go/pilot-no-effort", effort = "high")
+        val staleChoice = DigitalAssistantModelChoice(
+            pick = pilotPickWithStaleEffort,
+            modelLabel = "Pilot",
+            launcherLabel = "OpenCode",
+        )
+        val harness = Harness(
+            scope = this,
+            initialModelChoice = staleChoice,
+        )
+        harness.catalogResponse = DigitalAssistantModelCatalog(
+            groups = listOf(
+                DigitalAssistantModelGroup(
+                    launcher = "opencode",
+                    title = "OpenCode",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "opencode-go/pilot-no-effort"),
+                            modelLabel = "opencode-go/pilot-no-effort",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "medium"),
+                            modelLabel = "google-ai-plan/gemini-4-neon",
+                            launcherLabel = "OpenCode",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        harness.effortSpecsResponse = mapOf(
+            AssistModelMetaKey("opencode", "opencode-go/pilot-no-effort") to AssistModelEffortSpec(
+                efforts = emptyList(),
+                explicitNoEfforts = true,
+            ),
+            AssistModelMetaKey("opencode", "google-ai-plan/gemini-4-neon") to AssistModelEffortSpec(
+                efforts = listOf("low", "medium", "high", "xhigh"),
+                defaultEffort = "medium",
+            ),
+        )
+
+        harness.controller.beginSession(supportsScreenshot = false)
+        harness.controller.onHubUpdate(
+            AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey, conversationsLoaded = true),
+        )
+        harness.controller.toggleModelPicker()
+        runCurrent()
+
+        // Loaded catalog explicitly declares no efforts for pilot model -> stale effort stripped immediately.
+        assertEquals(
+            ModelPick("opencode", "opencode-go/pilot-no-effort", effort = null),
+            harness.controller.state.value.modelChoice.pick,
+        )
+
+        // Selecting a multi-effort model keeping picker open records recent & keeps picker visible for effort pick.
+        val neonMedium = DigitalAssistantModelChoice(
+            pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "medium"),
+            modelLabel = "Gemini 4 Neon",
+            launcherLabel = "OpenCode",
+        )
+        harness.controller.selectModelKeepingPickerOpen(neonMedium)
+        assertTrue(harness.controller.state.value.modelPickerOpen)
+        assertEquals(neonMedium, harness.controller.state.value.modelChoice)
+        assertEquals(listOf(neonMedium), harness.controller.state.value.recentModels)
+
+        // Switching thinking effort updates immediately, keeps picker open, deduplicates recent, and forwards on send.
+        val neonHigh = neonMedium.copy(pick = neonMedium.pick!!.copy(effort = "high"))
+        harness.controller.selectModelEffort(neonHigh)
+        assertTrue(harness.controller.state.value.modelPickerOpen)
+        assertEquals(neonHigh, harness.controller.state.value.modelChoice)
+        assertEquals(listOf(neonHigh), harness.controller.state.value.recentModels)
+        assertEquals(listOf(neonMedium, neonHigh), harness.recordedRecents)
+
+        harness.controller.updateDraftText("Reason deeply about this")
+        harness.controller.send()
+        runCurrent()
+        assertFalse(harness.controller.state.value.modelPickerOpen)
+        assertEquals(ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "high"), harness.preparedModels.last().pick)
 
         harness.controller.endSession()
         runCurrent()

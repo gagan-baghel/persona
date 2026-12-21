@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -15,8 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A transient failure is published to the manager's durable retry scheduler.
-// The node must not replay the original request or start an immediate retry.
+// A transient failure goes to the manager's durable retry scheduler: the node must not replay the request or retry immediately.
 func TestAssistantTransientErrorWaitsForManager(t *testing.T) {
 	f := cliTest(t)
 	script := `printf '%s\n' "$*" >> "$CLI_FAKE_DIR/cli-argv"
@@ -49,8 +50,7 @@ done
 	}
 }
 
-// The user's model is not automatically a bad configuration: a gateway can call a model that answered moments ago
-// missing. The real process/stream-json seam retries it once, without repeating the owner's message (#5234).
+// A model that answered moments ago can be transiently missing at the gateway; the real stream-json seam retries it once without repeating the owner's message (#5234).
 func TestAssistantTransientErrorRetriesAModelThatJustAnswered(t *testing.T) {
 	f := cliTest(t)
 	script := `printf '%s\n' "$*" >> "$CLI_FAKE_DIR/cli-argv"
@@ -169,11 +169,7 @@ done
 	}
 }
 
-// A recovery resend is the node continuing the failed turn, not a message the user sent while it answered. The recovery
-// holds the failed turn busy, but neither its same-model retry to the running process nor the resend to the next
-// model's new process carries the mid-turn note, and neither moves foreground work to the background, even when the
-// conversation's messages carry interject_background (the setting on) and its Claude Code takes background_tasks
-// (#10178). The fake CLI is the real node process/stream-json seam, not a model call.
+// A recovery resend continues the failed turn, not a user interjection: neither the same-model retry nor the next-model resend carries the mid-turn note or moves foreground work to background even with interject_background and background_tasks (#10178); the fake CLI is the real process/stream-json seam, not a model call.
 func TestAssistantRecoveryResendIsNoInterjection(t *testing.T) {
 	f := cliTest(t)
 	script := `printf '%s\n' "$*" >> "$CLI_FAKE_DIR/cli-argv"
@@ -224,10 +220,7 @@ done
 	if p := f.proc(id); p == nil || p.model.Model != "fallback-model" {
 		t.Fatalf("the next model did not answer: %+v", p)
 	}
-	notes := map[string]bool{
-		prompts.RenderInterject(prompts.Interject{}):                 true,
-		prompts.RenderInterject(prompts.Interject{Background: true}): true,
-	}
+	notes := map[string]bool{prompts.RenderInterject(prompts.Interject{}): true, prompts.RenderInterject(prompts.Interject{Background: true}): true}
 	lines := strings.Split(strings.TrimSpace(f.file("user.jsonl")), "\n")
 	for i, raw := range lines {
 		var line struct {
@@ -279,7 +272,7 @@ func TestAssistantCodexStructuredRecoveryClasses(t *testing.T) {
 			p, c, _ := newFakeCodex(t, n, t.TempDir())
 			p.id, c.threadID = testThread, testThread
 			p.busy = true
-			n.procs[testThread] = p
+			n.processes.Register(testThread, "", p)
 			called := make(chan struct{}, 1)
 			assistantRecoverySend = func(context.Context, *Node, *assistantProc, string, string, modelExecution) error {
 				called <- struct{}{}
@@ -312,93 +305,13 @@ func TestModelRetryPromptGolden(t *testing.T) {
 	goldenNode(t, "model_retry", prompts.RenderModelRetry())
 }
 
-func TestAssistantRecoverableErrorClasses(t *testing.T) {
-	for _, tc := range []struct {
-		name, result string
-		failed, want bool
-	}{
-		{"safeguards", "API Error: 400 safeguards flagged this message", true, true},
-		{"429", "API Error: 429 Too Many Requests", true, true},
-		{"subscription 429", "API Error: 429 account_quota_exhausted: Account usage limit reached", true, false},
-		{"usage limit text", "API Error: 429 usage_limit_reached", true, false},
-		{"rate limit", "API Error: rate_limit_error", true, true},
-		{"500", "API Error: 500 internal server error", true, true},
-		{"503", "API Error: 503 no eligible upstream", true, true},
-		{"529", "API Error: 529 overloaded", true, true},
-		{"own 400", "API Error: 400 invalid request", true, false},
-		// Its own one resend in a new process, never an ordinary retry or a move to another model (#10365).
-		{"tool search refused", "API Error: 400 request is not representable on this edge: ToolSearch is not supported on this endpoint (defer_loading:true, tool_search_*, tool_reference)", true, false},
-		{"400 with upstream detail", "API Error: 400 rejected; upstream 500 was only diagnostic", true, false},
-		{"401", "API Error: 401 invalid API key", true, false},
-		{"model route", "API Error: 404 model not found", true, false},
-		{"context", "Prompt is too long", true, false},
-		{"4290 milliseconds is not 429", "API Error: timed out after 4290ms", true, false},
-		{"successful result mentioning an error", "API Error: 503", false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := assistantRecoverableError(tc.failed, tc.result, true); got != tc.want {
-				t.Fatalf("assistantRecoverableError(%v, %q) = %v, want %v", tc.failed, tc.result, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestNextAssistantModelFollowsLauncherOrderOnce(t *testing.T) {
-	list := proto.LauncherModels{Models: []proto.AgentModel{
-		{ID: "default", Default: true},
-		{ID: "primary", Resolved: "resolved-primary"},
-		{ID: "fallback", Resolved: "resolved-fallback"},
-		{ID: "third"},
-	}}
-	if got, ok := nextAssistantModel(list, "resolved-primary", map[string]bool{"resolved-primary": true, "primary": true}, assistantFit{}); !ok || got != "fallback" {
-		t.Fatalf("next after a resolved alias = %q %v", got, ok)
-	}
-	if got, ok := nextAssistantModel(list, "fallback", map[string]bool{"fallback": true}, assistantFit{}); !ok || got != "third" {
-		t.Fatalf("next after fallback = %q %v", got, ok)
-	}
-	if got, ok := nextAssistantModel(list, "custom", map[string]bool{"custom": true}, assistantFit{}); !ok || got != "primary" {
-		t.Fatalf("a custom current model starts with the first concrete entry = %q %v", got, ok)
-	}
-	// Past the last entry the list goes on from the top (#10277); it is exhausted once every entry was tried.
-	if got, ok := nextAssistantModel(list, "third", map[string]bool{"third": true}, assistantFit{}); !ok || got != "primary" {
-		t.Fatalf("next after the last entry = %q %v, want primary", got, ok)
-	}
-	tried := map[string]bool{"third": true, "primary": true, "fallback": true}
-	if got, ok := nextAssistantModel(list, "third", tried, assistantFit{}); ok || got != "" {
-		t.Fatalf("the exhausted list selected %q", got)
-	}
-	list.Locked = "the launcher fixes its model"
-	if got, ok := nextAssistantModel(list, "primary", nil, assistantFit{}); ok || got != "" {
-		t.Fatalf("a locked launcher selected %q", got)
-	}
-}
-
-func TestNextAssistantModelResolvesAnUnreportedDefault(t *testing.T) {
-	list := proto.LauncherModels{Models: []proto.AgentModel{
-		{ID: "default", Default: true, Resolved: "primary-model"},
-		{ID: "primary-model"},
-		{ID: "fallback-model"},
-	}}
-	if got, ok := nextAssistantModel(list, "", map[string]bool{}, assistantFit{}); !ok || got != "fallback-model" {
-		t.Fatalf("an unreported default selected %q %v, want the genuinely different fallback-model", got, ok)
-	}
-	codex := proto.LauncherModels{Models: []proto.AgentModel{{ID: "primary-model", Default: true}, {ID: "fallback-model"}}}
-	if got, ok := nextAssistantModel(codex, "", nil, assistantFit{}); !ok || got != "fallback-model" {
-		t.Fatalf("a native default model selected %q %v, want fallback-model", got, ok)
-	}
-	if got, ok := nextAssistantModel(list, "default", nil, assistantFit{}); !ok || got != "fallback-model" {
-		t.Fatalf("the literal default alias selected %q %v, want fallback-model", got, ok)
-	}
-}
-
 func TestAssistantFallbackDoesNotRepeatTheResolvedAlias(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "opus"}, replyModel: "resolved-opus", tasksObserved: true}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	r := &assistantTurnRecovery{retried: map[string]bool{"opus": true}, used: map[string]bool{"opus": true}}
-	n.recoveries = map[string]*assistantTurnRecovery{id: r}
-
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	models := assistantRecoveryModels
 	assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) {
 		return proto.LauncherModels{Models: []proto.AgentModel{
@@ -424,23 +337,6 @@ func TestAssistantFallbackDoesNotRepeatTheResolvedAlias(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the resolved alias was not followed by a genuinely different model")
-	}
-}
-
-func TestAssistantFallbackEffortFollowsTheNextModel(t *testing.T) {
-	list := proto.LauncherModels{Models: []proto.AgentModel{{ID: "supports", Efforts: []string{"high", "max"}}, {ID: "limited", Efforts: []string{"low", "high"}}, {ID: "unknown"}}}
-	for _, tc := range []struct {
-		id, effort, want string
-	}{
-		{"supports", "max", "max"},
-		{"limited", "max", effortAuto},
-		{"unknown", "max", effortAuto},
-		{"limited", effortAuto, effortAuto},
-	} {
-		got := assistantExecutionForModel(modelExecution{Effort: tc.effort, UseEffort: true}, list, tc.id)
-		if got.Model != tc.id || got.Effort != tc.want || !got.UseEffort {
-			t.Errorf("%s at %s: %+v, want effort %s", tc.id, tc.effort, got, tc.want)
-		}
 	}
 }
 
@@ -477,21 +373,14 @@ done
 	}
 }
 
-// The model switch registers its replacement before it marks it busy and sends it the retry. The fixture's wait for
-// the end of a turn must not take that gap for it, as the node does not (#3815): waiting on busy alone counted the
-// requests while the fallback model had not been asked yet.
+// The switch registers the replacement before marking it busy and sending the retry; the fixture's turn-end wait must not mistake that gap for an idle turn (#3815): busy-only waiting counted requests before the fallback was asked.
 func TestCLIFixtureIdleWaitsOutTheModelSwitch(t *testing.T) {
 	n := assistantNode(t)
 	f := &cliFixture{n: n}
 	const id = "11111111-2222-3333-4444-555555555555"
 	replacement := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "fallback-model"}, tasksObserved: true}
-	n.procs[id] = replacement
-	n.recoveries = map[string]*assistantTurnRecovery{id: {
-		retried: map[string]bool{"primary-model": true},
-		used:    map[string]bool{"primary-model": true, "fallback-model": true},
-		proc:    replacement,
-		running: true,
-	}}
+	n.processes.Register(id, "", replacement)
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {retried: map[string]bool{"primary-model": true}, used: map[string]bool{"primary-model": true, "fallback-model": true}, proc: replacement, running: true}})
 	if f.turnOver(id) {
 		t.Fatal("the registered replacement, not yet busy, ended a turn its recovery still holds")
 	}
@@ -499,7 +388,7 @@ func TestCLIFixtureIdleWaitsOutTheModelSwitch(t *testing.T) {
 		t.Fatalf("the node publishes the model switch as %+v, want working", sessions)
 	}
 	n.mu.Lock()
-	delete(n.recoveries, id) // finishAssistantRecovery ends the recovery before it clears busy
+	n.recoveryReg().Delete(id) // finishAssistantRecovery ends the recovery before it clears busy
 	n.mu.Unlock()
 	if !f.turnOver(id) {
 		t.Fatal("an idle process with no recovery did not end the turn")
@@ -524,7 +413,7 @@ func TestAssistantStartupRetryKeepsItsRecovery(t *testing.T) {
 	old := keptProc(t, n, id, "claude")
 	old.launcher, old.cwd, old.tasksObserved = "claude", cwd, true
 	r := &assistantTurnRecovery{retried: map[string]bool{}, used: map[string]bool{}, running: true}
-	n.recoveries = map[string]*assistantTurnRecovery{id: r}
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	_, err := n.assistantSend(withAssistantRecovery(context.Background(), r, true), id, cwd, "claude", "retry", nil, "", "")
 	if err := <-back; err != nil {
 		t.Fatal(err)
@@ -533,7 +422,7 @@ func TestAssistantStartupRetryKeepsItsRecovery(t *testing.T) {
 		t.Fatalf("the launcher's internal startup retry failed: %v", err)
 	}
 	n.mu.Lock()
-	current, recovery := n.procs[id], n.recoveries[id]
+	current, recovery := n.processes.Session(id), n.recoveryReg().Lookup(id)
 	n.mu.Unlock()
 	if current == nil || !current.alive() {
 		t.Fatal("the launcher retry did not leave a live process")
@@ -587,7 +476,7 @@ done
 	cliWait(t, "the exited process to publish its final state", func() bool {
 		f.n.mu.Lock()
 		defer f.n.mu.Unlock()
-		return f.n.procs[id] == nil && f.n.recoveries[id] == nil
+		return f.n.processes.Session(id) == nil && f.n.recoveryReg().Lookup(id) == nil
 	})
 }
 
@@ -595,10 +484,9 @@ func TestAssistantRecoveryKeepsSessionWorkingBetweenProcesses(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}, tasksObserved: true}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	r := &assistantTurnRecovery{retried: map[string]bool{"primary-model": true}, used: map[string]bool{"primary-model": true}}
-	n.recoveries = map[string]*assistantTurnRecovery{id: r}
-
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	models := assistantRecoveryModels
 	assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) {
 		return proto.LauncherModels{Models: []proto.AgentModel{{ID: "primary-model"}, {ID: "fallback-model"}}}, nil
@@ -607,7 +495,7 @@ func TestAssistantRecoveryKeepsSessionWorkingBetweenProcesses(t *testing.T) {
 	gap, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	assistantRecoverySend = func(_ context.Context, n *Node, p *assistantProc, _, _ string, _ modelExecution) error {
 		n.mu.Lock()
-		delete(n.procs, p.id) // the old process is gone; the replacement has not finished starting
+		n.processes.Forget(p.id, "", n.processes.Session(p.id)) // the old process is gone; the replacement has not finished starting
 		n.mu.Unlock()
 		close(gap)
 		<-release
@@ -630,7 +518,7 @@ func TestAssistantRecoveryKeepsSessionWorkingBetweenProcesses(t *testing.T) {
 		t.Fatalf("the recovery gap was published as a final non-working state: %+v", sessions)
 	}
 	n.mu.Lock()
-	n.procs[id] = &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "fallback-model"}}
+	n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "fallback-model"}})
 	n.mu.Unlock()
 	sessions = n.assistantSessions()
 	if len(sessions) != 1 || sessions[0].Status != proto.StatusWorking {
@@ -646,8 +534,8 @@ func TestAssistantRecoveryCancelReleasesTheHeldTurn(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := &assistantProc{id: id, busy: true}
-	n.procs[id] = p
-	n.recoveries = map[string]*assistantTurnRecovery{id: {running: true}}
+	n.processes.Register(id, "", p)
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {running: true}})
 	n.cancelAssistantRecovery(id)
 	p.mu.Lock()
 	busy := p.busy
@@ -655,7 +543,7 @@ func TestAssistantRecoveryCancelReleasesTheHeldTurn(t *testing.T) {
 	if busy {
 		t.Fatal("a newer message's failed send would leave the cancelled turn working forever")
 	}
-	if _, ok := n.recoveries[id]; ok {
+	if _, ok := n.recoveryReg().Get(id); ok {
 		t.Fatal("the newer message did not cancel the old recovery")
 	}
 }
@@ -664,14 +552,14 @@ func TestAssistantRecoveryIgnoresAReplacedProcessCleanup(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
 	old, current := &assistantProc{id: id}, &assistantProc{id: id}
-	n.procs[id] = current
-	n.recoveries = map[string]*assistantTurnRecovery{id: {running: true}}
+	n.processes.Register(id, "", current)
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {running: true}})
 	n.clearAssistantRecovery(old, true)
-	if n.recoveries[id] == nil {
+	if n.recoveryReg().Lookup(id) == nil {
 		t.Fatal("a replaced process cleared its replacement's recovery")
 	}
 	n.clearAssistantRecovery(current, true)
-	if n.recoveries[id] != nil {
+	if n.recoveryReg().Lookup(id) != nil {
 		t.Fatal("the current process did not clear its completed recovery")
 	}
 }
@@ -679,11 +567,11 @@ func TestAssistantRecoveryIgnoresAReplacedProcessCleanup(t *testing.T) {
 func TestAssistantInterruptCancelsRecovery(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
-	n.recoveries = map[string]*assistantTurnRecovery{id: {running: true}}
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {running: true}})
 	if err := n.assistantInterrupt(id); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := n.recoveries[id]; ok {
+	if _, ok := n.recoveryReg().Get(id); ok {
 		t.Fatal("an explicit Stop left a recovery able to restart the conversation")
 	}
 }
@@ -701,14 +589,14 @@ func TestAssistantFallbackNeverKillsUnknownOrRunningBackgroundTasks(t *testing.T
 			n := assistantNode(t)
 			const id = "11111111-2222-3333-4444-555555555555"
 			p := &assistantProc{id: id, agent: "claude", launcher: "claude", tasksObserved: tc.observed, tasks: tc.tasks}
-			n.procs[id] = p
+			n.processes.Register(id, "", p)
 			r := &assistantTurnRecovery{}
-			n.recoveries = map[string]*assistantTurnRecovery{id: r}
+			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 			_, err := n.assistantSend(withAssistantRecovery(context.Background(), r, true), id, "", "claude", "retry", nil, "", "")
 			if !errors.Is(err, errAssistantRecoveryTasks) {
 				t.Fatalf("restart error = %v, want %v", err, errAssistantRecoveryTasks)
 			}
-			if n.procs[id] != p {
+			if n.processes.Session(id) != p {
 				t.Fatal("the old process was stopped without a proven empty background inventory")
 			}
 		})
@@ -729,7 +617,7 @@ func TestCodexBackgroundInventoryRequiresAnExplicitDataList(t *testing.T) {
 			n := codexTestNode(t)
 			p, c, f := newFakeCodex(t, n, t.TempDir())
 			p.id, c.threadID = testThread, testThread
-			n.procs[p.id] = p
+			n.processes.Register(p.id, "", p)
 			f.results["thread/backgroundTerminals/list"] = tc.result
 			c.syncTasks(context.Background())
 			p.mu.Lock()
@@ -745,17 +633,17 @@ func TestCodexBackgroundInventoryRequiresAnExplicitDataList(t *testing.T) {
 func TestAssistantHandoverKeepsTheDeliveredRecoveryTurnWorking(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude")
 	p.busy = true
 	r := &assistantTurnRecovery{retried: map[string]bool{"primary-model": true}, used: map[string]bool{"primary-model": true, "resolved-primary": true}}
-	a.recoveries = map[string]*assistantTurnRecovery{id: r}
+	a.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	a.handOverAssistants()
 	if adopted := k.adopt(b); len(adopted) != 1 || adopted[0] != p {
 		t.Fatalf("the running recovery turn was not handed over: %+v", adopted)
 	}
-	if b.recoveries[id] != r || !r.retried["primary-model"] || !r.used["resolved-primary"] {
+	if b.recoveryReg().Lookup(id) != r || !r.retried["primary-model"] || !r.used["resolved-primary"] {
 		t.Fatal("handover lost the recovery's per-model retry budget")
 	}
 	p.mu.Lock()
@@ -769,17 +657,16 @@ func TestAssistantHandoverKeepsTheDeliveredRecoveryTurnWorking(t *testing.T) {
 func TestAssistantHandoverResumesPendingFailureWithTheSameBudget(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude")
 	p.launcher, p.model, p.busy = "claude", modelExecution{Model: "primary-model"}, true
 	r := &assistantTurnRecovery{retried: map[string]bool{"primary-model": true}, used: map[string]bool{"primary-model": true}}
-	a.recoveries = map[string]*assistantTurnRecovery{id: r}
+	a.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	a.handOverAssistants()
 	if !a.recoverAssistantResult(p, true, "API Error: safeguards flagged") {
 		t.Fatal("a result in the handover gap was published instead of queued")
 	}
-
 	models := assistantRecoveryModels
 	assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) {
 		return proto.LauncherModels{Models: []proto.AgentModel{{ID: "primary-model"}, {ID: "fallback-model"}}}, nil
@@ -808,7 +695,7 @@ func TestAssistantHandoverResumesPendingFailureWithTheSameBudget(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the queued handover failure did not resume on the new Node")
 	}
-	if b.recoveries[id] != r || !r.retried["primary-model"] {
+	if b.recoveryReg().Lookup(id) != r || !r.retried["primary-model"] {
 		t.Fatal("the pending handover lost its original recovery budget")
 	}
 }
@@ -816,12 +703,12 @@ func TestAssistantHandoverResumesPendingFailureWithTheSameBudget(t *testing.T) {
 func TestAssistantSuccessBeforeAdoptionDoesNotMigrateRecovery(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude")
 	p.busy = true
 	r := &assistantTurnRecovery{retried: map[string]bool{}, used: map[string]bool{}}
-	a.recoveries = map[string]*assistantTurnRecovery{id: r}
+	a.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	a.handOverAssistants()
 	a.clearAssistantRecovery(p, true) // success is recorded, but the result handler has not cleared busy yet
 	if adopted := k.adopt(b); len(adopted) != 1 {
@@ -830,7 +717,7 @@ func TestAssistantSuccessBeforeAdoptionDoesNotMigrateRecovery(t *testing.T) {
 	p.mu.Lock()
 	p.busy = false
 	p.mu.Unlock()
-	if b.recoveries[id] != nil {
+	if b.recoveryReg().Lookup(id) != nil {
 		t.Fatal("adoption migrated a recovery whose successful result had already arrived")
 	}
 }
@@ -838,12 +725,12 @@ func TestAssistantSuccessBeforeAdoptionDoesNotMigrateRecovery(t *testing.T) {
 func TestAssistantSuccessOnTheOldNodeClearsTheAdoptedRecovery(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude")
 	p.busy = true
 	r := &assistantTurnRecovery{retried: map[string]bool{}, used: map[string]bool{}}
-	a.recoveries = map[string]*assistantTurnRecovery{id: r}
+	a.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	a.handOverAssistants()
 	if adopted := k.adopt(b); len(adopted) != 1 {
 		t.Fatalf("the live conversation was not adopted: %+v", adopted)
@@ -852,7 +739,7 @@ func TestAssistantSuccessOnTheOldNodeClearsTheAdoptedRecovery(t *testing.T) {
 	p.mu.Lock()
 	p.busy = false
 	p.mu.Unlock()
-	if b.recoveries[id] != nil {
+	if b.recoveryReg().Lookup(id) != nil {
 		t.Fatal("a successful result on the old owner left the adopted session recovering forever")
 	}
 }
@@ -860,17 +747,16 @@ func TestAssistantSuccessOnTheOldNodeClearsTheAdoptedRecovery(t *testing.T) {
 func TestAssistantResultOnTheOldNodeForwardsAfterAdoption(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude")
 	p.launcher, p.model, p.busy = "claude", modelExecution{Model: "primary-model"}, true
 	r := &assistantTurnRecovery{retried: map[string]bool{"primary-model": true}, used: map[string]bool{"primary-model": true}}
-	a.recoveries = map[string]*assistantTurnRecovery{id: r}
+	a.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	a.handOverAssistants()
 	if adopted := k.adopt(b); len(adopted) != 1 {
 		t.Fatalf("the live conversation was not adopted: %+v", adopted)
 	}
-
 	models := assistantRecoveryModels
 	assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) {
 		return proto.LauncherModels{Models: []proto.AgentModel{{ID: "primary-model"}, {ID: "fallback-model"}}}, nil
@@ -898,13 +784,12 @@ func TestAssistantResultOnTheOldNodeForwardsAfterAdoption(t *testing.T) {
 func TestAssistantRecoveryCannotRestartOnTheOldNodeAfterHandover(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude")
 	p.launcher, p.model = "claude", modelExecution{Model: "primary-model"}
 	r := &assistantTurnRecovery{retried: map[string]bool{}, used: map[string]bool{"primary-model": true}}
-	a.recoveries = map[string]*assistantTurnRecovery{id: r}
-
+	a.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	stubHandoverRecovery(t, a, b)
 	entered, release, handed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var released atomic.Bool
@@ -918,11 +803,11 @@ func TestAssistantRecoveryCannotRestartOnTheOldNodeAfterHandover(t *testing.T) {
 	assistantRecoverySend = func(_ context.Context, n *Node, p *assistantProc, _, _ string, _ modelExecution) error {
 		close(entered)
 		<-release // the connection starts handing over before this send enters assistantSend's session lock
-		defer n.typing.lock(p.id)()
+		defer n.execution().Writes().Take(p.id)()
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		if n.recoveries[p.id] == r && n.procs[p.id] == nil {
-			n.procs[p.id] = &assistantProc{id: p.id, agent: "claude", launcher: "claude"}
+		if n.recoveryReg().Lookup(p.id) == r && n.processes.Session(p.id) == nil {
+			n.processes.Register(p.id, "", &assistantProc{id: p.id, agent: "claude", launcher: "claude"})
 			spawned.Add(1)
 		}
 		return nil
@@ -958,12 +843,12 @@ func TestAssistantRecoveryCannotRestartOnTheOldNodeAfterHandover(t *testing.T) {
 		t.Fatal("the ended connection's Node started a replacement process after the new Node took over")
 	}
 	a.mu.Lock()
-	left := len(a.procs)
+	left := a.processes.Count()
 	a.mu.Unlock()
 	if left != 0 {
 		t.Fatal("the old Node retained a process after handover")
 	}
-	if b.recoveries[id] != r {
+	if b.recoveryReg().Lookup(id) != r {
 		t.Fatal("the new Node did not retain the handed-over recovery")
 	}
 }
@@ -972,10 +857,9 @@ func TestAssistantPendingFailureUsesTheReplacementProcess(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
 	old := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}, tasksObserved: true}
-	n.procs[id] = old
+	n.processes.Register(id, "", old)
 	r := &assistantTurnRecovery{retried: map[string]bool{"primary-model": true}, used: map[string]bool{"primary-model": true}, running: true}
-	n.recoveries = map[string]*assistantTurnRecovery{id: r}
-
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	models := assistantRecoveryModels
 	assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) {
 		return proto.LauncherModels{Models: []proto.AgentModel{{ID: "primary-model"}, {ID: "fallback-model"}, {ID: "second-fallback"}}}, nil
@@ -987,7 +871,7 @@ func TestAssistantPendingFailureUsesTheReplacementProcess(t *testing.T) {
 		if call == 1 {
 			replacement := &assistantProc{id: p.id, agent: "claude", launcher: p.launcher, model: execution, busy: true, tasksObserved: true}
 			n.mu.Lock()
-			n.procs[p.id] = replacement
+			n.processes.Register(p.id, "", replacement)
 			n.mu.Unlock()
 			// The replacement's first result arrives before its recovery send has returned.
 			n.recoverAssistantResult(replacement, true, "API Error: safeguards flagged")
@@ -995,7 +879,12 @@ func TestAssistantPendingFailureUsesTheReplacementProcess(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() {
-		waitWithin(t, 2*time.Second, "recovery workers finish", func() bool { n.mu.Lock(); defer n.mu.Unlock(); r := n.recoveries[id]; return r == nil || !r.running })
+		waitWithin(t, 2*time.Second, "recovery workers finish", func() bool {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			r := n.recoveryReg().Lookup(id)
+			return r == nil || !r.running
+		})
 		assistantRecoveryModels, assistantRecoverySend = models, send
 	})
 	n.runAssistantRecovery(old, r, "claude", old.cwd, old.model, "primary-model", false)
@@ -1034,7 +923,7 @@ func TestTaskExecutionEachTurnCanRetryWithoutModelFallback(t *testing.T) {
 		cliWait(t, "the recovery send to return", func() bool {
 			f.n.mu.Lock()
 			defer f.n.mu.Unlock()
-			recovery := f.n.recoveries[id]
+			recovery := f.n.recoveryReg().Lookup(id)
 			return recovery != nil && !recovery.running
 		})
 		if err := os.WriteFile(retryResult, nil, 0600); err != nil {
@@ -1082,9 +971,7 @@ func TestTaskExecutionEachTurnCanRetryWithoutModelFallback(t *testing.T) {
 	}
 }
 
-// claudeLikeCLI behaves as Claude Code 2.1.311 does on the seams recovery uses: no background_tasks_changed at start,
-// a control response with the request's own id, and the current task set (empty) only behind a repeated initialize.
-// The launcher's model list is a separate process asked with request_id persona-models.
+// claudeLikeCLI mirrors Claude Code 2.1.311 on recovery seams: no background_tasks_changed at start, a control response with the request id, the empty task set only after a repeated initialize, and the model list via a separate persona-models request.
 const claudeLikeCLI = `printf '%s\n' "$*" >> "$CLI_FAKE_DIR/cli-argv"
 echo '{"type":"system","subtype":"init"}'
 model=primary-model
@@ -1124,8 +1011,7 @@ while IFS= read -r line; do
 done
 `
 
-// A Claude conversation that never ran a background task still moves to the next model: Claude Code reports its task
-// set only when it changes, so the node asks for it before the restart (#3495).
+// A Claude conversation that never ran a background task still moves to the next model: Claude Code reports its task set only on change, so the node asks before restart (#3495).
 func TestAssistantFallbackAsksClaudeForItsTasks(t *testing.T) {
 	f := cliTest(t)
 	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+claudeLikeCLI), 0o700); err != nil {
@@ -1147,8 +1033,7 @@ func TestAssistantFallbackAsksClaudeForItsTasks(t *testing.T) {
 	}
 }
 
-// A user's message while a delivered recovery turn answers must not find the process idle: it would restart it
-// mid-answer. Only a recovery that still holds the failed turn gives its busy back (#3495).
+// A user message while a delivered recovery turn answers must not find the process idle (it would restart mid-answer); only a recovery still holding the failed turn gives its busy back (#3495).
 func TestAssistantRecoveryCancelKeepsADeliveredTurnBusy(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	for _, tc := range []struct {
@@ -1162,8 +1047,8 @@ func TestAssistantRecoveryCancelKeepsADeliveredTurnBusy(t *testing.T) {
 	} {
 		n := assistantNode(t)
 		p := &assistantProc{id: id, busy: true}
-		n.procs[id] = p
-		n.recoveries = map[string]*assistantTurnRecovery{id: tc.recovery}
+		n.processes.Register(id, "", p)
+		n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: tc.recovery})
 		n.cancelAssistantRecovery(id)
 		p.mu.Lock()
 		busy := p.busy
@@ -1171,14 +1056,13 @@ func TestAssistantRecoveryCancelKeepsADeliveredTurnBusy(t *testing.T) {
 		if busy != tc.busy {
 			t.Errorf("%s: busy %v after a newer message, want %v", tc.name, busy, tc.busy)
 		}
-		if n.recoveries[id] != nil {
+		if n.recoveryReg().Lookup(id) != nil {
 			t.Errorf("%s: the newer message did not cancel the recovery", tc.name)
 		}
 	}
 }
 
-// A failure a handover carried goes on only once the session state is in, and one that cannot go on, or comes to a
-// connection whose state did not load, ends with its idle state instead of keeping the conversation Working (#3495).
+// A handover-carried failure goes on only once session state is in; one that cannot go on, or lands on a connection whose state did not load, ends idle instead of keeping the conversation Working (#3495).
 func TestAssistantAdoptedFailureEndsWhenItCannotResume(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	for _, tc := range []struct {
@@ -1191,23 +1075,22 @@ func TestAssistantAdoptedFailureEndsWhenItCannotResume(t *testing.T) {
 	} {
 		n := assistantNode(t)
 		p := &assistantProc{id: id, agent: "claude", busy: true, manual: tc.manual}
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		failure := &assistantPendingFailure{text: "API Error: 503 no eligible upstream account is currently available"}
 		r := &assistantTurnRecovery{retried: map[string]bool{}, used: map[string]bool{}, pending: failure, proc: p}
-		n.recoveries = map[string]*assistantTurnRecovery{id: r}
+		n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 		n.adoptedFailures = []adoptedFailure{{p, r, failure}}
 		n.resumeAdoptedFailures(tc.loaded)
 		p.mu.Lock()
 		busy := p.busy
 		p.mu.Unlock()
-		if busy || n.recoveries[id] != nil {
-			t.Errorf("%s: the conversation stays Working (busy %v, recovery %v)", tc.name, busy, n.recoveries[id] != nil)
+		if busy || n.recoveryReg().Lookup(id) != nil {
+			t.Errorf("%s: the conversation stays Working (busy %v, recovery %v)", tc.name, busy, n.recoveryReg().Lookup(id) != nil)
 		}
 	}
 }
 
-// A model switch whose new start is refused leaves the conversation its live process: it stops only once the new start
-// is checked (#3495).
+// A model switch whose new start is refused leaves the conversation its live process: it stops only once the new start is checked (#3495).
 func TestAssistantFallbackRefusedKeepsTheProcess(t *testing.T) {
 	n := codexTestNode(t)
 	withFakeHub(t, n)
@@ -1216,45 +1099,21 @@ func TestAssistantFallbackRefusedKeepsTheProcess(t *testing.T) {
 	old := keptProc(t, n, id, "claude")
 	old.launcher, old.cwd, old.tasksObserved = "claude", cwd, true
 	r := &assistantTurnRecovery{retried: map[string]bool{}, used: map[string]bool{}, running: true}
-	n.recoveries = map[string]*assistantTurnRecovery{id: r}
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	_, err := n.assistantSend(withAssistantRecovery(context.Background(), r, true), id, cwd, "claude", "retry", nil, "not-a-mode", "",
 		modelExecution{Model: "fallback-model"})
 	if err == nil {
 		t.Fatal("an invalid start was accepted")
 	}
 	n.mu.Lock()
-	current := n.procs[id]
+	current := n.processes.Session(id)
 	n.mu.Unlock()
 	if current != old || !old.alive() {
 		t.Fatal("the refused switch stopped the conversation's process")
 	}
 }
 
-// The structured kind wins over the words, and a 4xx other than 429 is never replayed (#3495).
-func TestAssistantRecoverableKinds(t *testing.T) {
-	for _, tc := range []struct {
-		text  string
-		kinds []string
-		want  bool
-	}{
-		{"API Error: 503 no eligible upstream", nil, true},
-		{"API Error: 429 Too Many Requests", nil, true},
-		{"API Error: Rate limit reached", nil, true},
-		{"API Error: 403 Forbidden: upstream 502", nil, false},
-		{"API Error: 401 Unauthorized, retry in 500 ms", nil, false},
-		{"API Error: Rate limit reached", []string{proto.TurnErrorUsageLimit}, false},
-		{"unexpected status 403 Forbidden: upstream 502", []string{proto.TurnErrorUser}, false},
-		{"stream failed", []string{proto.TurnErrorUser, assistantModelServiceFailure}, false},
-		{"API Error: safeguards flagged this message", []string{proto.TurnErrorUser}, true},
-		{"stream failed", []string{"", assistantModelServiceFailure}, true},
-	} {
-		if got := assistantRecoverable(true, tc.text, tc.kinds); got != tc.want {
-			t.Errorf("%q %v: recoverable %v, want %v", tc.text, tc.kinds, got, tc.want)
-		}
-	}
-}
-
-// A Claude usage limit is told by the transcript, not the result's words (#3495).
+// The structured kind wins over the words and a non-429 4xx is never replayed; a Claude usage limit is read from the transcript, not the result's words (#3495).
 func TestClaudeResultKindsReadTheTranscript(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	line := func(extra string) string {
@@ -1300,9 +1159,9 @@ func TestAssistantFallbackMarksTheResolvedDefaultUsed(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := &assistantProc{id: id, agent: "claude"}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	r := &assistantTurnRecovery{retried: map[string]bool{"": true}, used: map[string]bool{}, running: true}
-	n.recoveries = map[string]*assistantTurnRecovery{id: r}
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: r})
 	n.runAssistantRecovery(p, r, "claude", "", modelExecution{}, "", false)
 	if selected != "opus" {
 		t.Fatalf("selected %q, want opus", selected)
@@ -1316,8 +1175,8 @@ func TestAssistantFallbackMarksTheResolvedDefaultUsed(t *testing.T) {
 func TestAssistantInterruptCancelsBeforeWaiting(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
-	n.recoveries = map[string]*assistantTurnRecovery{id: {running: true}}
-	unlock := n.typing.lock(id) // another send holds the conversation
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {running: true}})
+	unlock := n.execution().Writes().Take(id) // another send holds the conversation
 	done := make(chan struct{})
 	go func() {
 		_ = n.assistantInterrupt(id)
@@ -1326,7 +1185,7 @@ func TestAssistantInterruptCancelsBeforeWaiting(t *testing.T) {
 	waitWithin(t, time.Second, "Stop cancels the recovery before the send lock is released", func() bool {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		return n.recoveries[id] == nil
+		return n.recoveryReg().Lookup(id) == nil
 	})
 	unlock()
 	<-done
@@ -1336,7 +1195,7 @@ func TestAssistantInterruptCancelsBeforeWaiting(t *testing.T) {
 func TestAssistantFirstFailureInTheHandoverGapIsCarried(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude")
 	p.launcher, p.model, p.busy = "claude", modelExecution{Model: "primary-model"}, true
@@ -1364,8 +1223,7 @@ func TestAssistantFirstFailureInTheHandoverGapIsCarried(t *testing.T) {
 	}
 }
 
-// A Claude safeguards refusal goes straight to the next model: Claude Code has already continued once on the same
-// one. A Codex refusal still gets its same-model retry (#4283).
+// A Claude safeguards refusal goes straight to the next model because Claude Code already continued once on the same one; a Codex refusal still gets its same-model retry (#4283).
 func TestAssistantClaudeRefusalSwitchesAtOnce(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	models, send := assistantRecoveryModels, assistantRecoverySend
@@ -1386,7 +1244,7 @@ func TestAssistantClaudeRefusalSwitchesAtOnce(t *testing.T) {
 		}
 		n := assistantNode(t)
 		p := &assistantProc{id: id, agent: agent, launcher: agent, model: modelExecution{Model: "primary-model"}}
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		if !n.recoverAssistantResult(p, true, "API Error: Opus 5.5's safeguards flagged this message") {
 			t.Fatalf("%s: the refusal was not recovered", agent)
 		}
@@ -1401,8 +1259,7 @@ func TestAssistantClaudeRefusalSwitchesAtOnce(t *testing.T) {
 	}
 }
 
-// A fallback the gateway does not have is the recovery's own pick: it is spent and the next model takes the turn. The
-// same failure on the model the user asked for stays theirs (#4283).
+// A fallback the gateway does not have is the recovery's own pick: spent, the next model takes the turn; the same failure on the model the user asked for stays theirs (#4283).
 func TestAssistantUnavailableFallbackMovesOn(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	const missing = "There's an issue with the selected model (ccone/claude-fable-5-2). It may not exist or you may not have access to it."
@@ -1419,9 +1276,9 @@ func TestAssistantUnavailableFallbackMovesOn(t *testing.T) {
 	}
 	n := assistantNode(t)
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "fable"}}
-	n.procs[id] = p
-	n.recoveries = map[string]*assistantTurnRecovery{id: {retried: map[string]bool{"": true}, switched: true,
-		used: map[string]bool{"claude-opus-5-5": true, "fable": true}}}
+	n.processes.Register(id, "", p)
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {retried: map[string]bool{"": true}, switched: true,
+		used: map[string]bool{"claude-opus-5-5": true, "fable": true}}})
 	if !n.recoverAssistantResult(p, true, missing, proto.TurnErrorUser, assistantRecordKind) {
 		t.Fatal("an unavailable fallback ended the recovery")
 	}
@@ -1435,14 +1292,13 @@ func TestAssistantUnavailableFallbackMovesOn(t *testing.T) {
 	}
 	own := assistantNode(t)
 	q := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "fable"}}
-	own.procs[id] = q
+	own.processes.Register(id, "", q)
 	if own.recoverAssistantResult(q, true, missing, proto.TurnErrorUser, assistantRecordKind) {
 		t.Fatal("a model the user asked for that does not exist was replayed")
 	}
 }
 
-// A fallback the gateway does not serve is remembered for its launcher: the next chain, in this conversation or
-// another, does not pick it again until it expires (#5234).
+// A fallback the gateway does not serve is remembered for its launcher, so no chain in this or another conversation picks it again until it expires (#5234).
 func TestAssistantUnavailableFallbackIsRemembered(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	const missing = "There's an issue with the selected model (ccone/claude-fable-5-2). It may not exist or you may not have access to it."
@@ -1458,21 +1314,20 @@ func TestAssistantUnavailableFallbackIsRemembered(t *testing.T) {
 	}
 	n := assistantNode(t)
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "fable"}}
-	n.procs[id] = p
-	n.recoveries = map[string]*assistantTurnRecovery{id: {retried: map[string]bool{"": true}, switched: true, launcher: "claude",
-		used: map[string]bool{"claude-opus-5-5": true, "fable": true}}}
+	n.processes.Register(id, "", p)
+	n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {retried: map[string]bool{"": true}, switched: true, launcher: "claude",
+		used: map[string]bool{"claude-opus-5-5": true, "fable": true}}})
 	if !n.recoverAssistantResult(p, true, missing, proto.TurnErrorUser, assistantRecordKind) {
 		t.Fatal("an unavailable fallback ended the recovery")
 	}
 	if m := <-got; m != "haiku" {
 		t.Fatalf("went on to %q, want haiku", m)
 	}
-
 	// The next message's chain, from the configured model: refused on it, it must not offer fable again.
 	const other = "22222222-3333-4444-5555-666666666666"
 	q := &assistantProc{id: other, agent: "claude", launcher: "claude", model: modelExecution{}}
 	n.mu.Lock()
-	n.procs[other] = q
+	n.processes.Register(other, "", q)
 	n.mu.Unlock()
 	if !n.recoverAssistantResult(q, true, "API Error: Opus 5.5's safeguards flagged this message") {
 		t.Fatal("the refusal was not recovered")
@@ -1480,7 +1335,6 @@ func TestAssistantUnavailableFallbackIsRemembered(t *testing.T) {
 	if m := <-got; m != "haiku" {
 		t.Fatalf("a later chain picked %q, want haiku (fable is unavailable)", m)
 	}
-
 	// Once it expires the model is offered again.
 	n.mu.Lock()
 	for k := range n.unavailable {
@@ -1494,8 +1348,7 @@ func TestAssistantUnavailableFallbackIsRemembered(t *testing.T) {
 	}
 }
 
-// A model that answered here within the hour and now "does not exist" is the gateway's passing failure: the turn is
-// recovered. One that never answered here stays the user's to fix (#5234).
+// A model that answered here within the hour and now "does not exist" is the gateway's passing failure and is recovered; one that never answered here stays the user's to fix (#5234).
 func TestAssistantTransient404OnAModelThatJustAnswered(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	const gone = "There's an issue with the selected model (claude-opus-5-5). It may not exist or you may not have access to it."
@@ -1520,7 +1373,7 @@ func TestAssistantTransient404OnAModelThatJustAnswered(t *testing.T) {
 		if !c.repliedAt.IsZero() {
 			p.replyModel, p.repliedAt = "claude-opus-5-5", c.repliedAt
 		}
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		if got := n.recoverAssistantResult(p, true, gone, proto.TurnErrorUser, assistantRecordKind); got != c.want {
 			t.Errorf("%s: recovered %v, want %v", c.name, got, c.want)
 			continue

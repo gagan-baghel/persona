@@ -5,7 +5,7 @@
 // `needs_look`, both the hub's (clients only read them); opening it sends the card action `opened` (#24076).
 import type { AssistantView } from "./extension-wire";
 import { api } from "./api";
-import { actionsPath } from "./assistant-views";
+import { actionsPath } from "./assistant-view-store";
 import { uuid } from "./format";
 
 /** The conversation's summary: the newest card the hub pins (it keeps at most one). */

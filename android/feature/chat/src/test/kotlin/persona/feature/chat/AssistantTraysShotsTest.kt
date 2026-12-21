@@ -228,7 +228,7 @@ class AssistantTraysShotsTest {
                 fixture.sessionRows.value = fixture.sessionRows.value.map { if (it.key == workers[0].key) workers[0] else it }
                 settle()
                 rule.onAllNodes(hasTestTag("assistant-work-spinner") and hasAnyAncestor(hasTestTag("assistant-progress-todo:background-0")), useUnmergedTree = true).assertCountEquals(1)
-                rule.onNodeWithText("后台任务 2 个在跑").assertIsDisplayed() // i18n-ignore: localized screenshot assertion
+                rule.onNodeWithText("有 2 个后台任务正在运行").assertIsDisplayed() // i18n-ignore: localized screenshot assertion
                 rule.onAllNodes(hasTestTag("assistant-work-spinner") and hasAnyAncestor(hasTestTag("assistant-progress-todo:background-1")), useUnmergedTree = true).assertCountEquals(1)
                 rule.onNodeWithText("Adversarial review").assertIsDisplayed()
                 rule.onNodeWithText(" · 5/6+").assertIsDisplayed()
@@ -236,7 +236,7 @@ class AssistantTraysShotsTest {
                 corners += shot("background-${s.name.lowercase()}-${if (d) "dark" else "light"}-${if (big) "large" else "default"}")
                 fixture.sessionRows.value = fixture.sessionRows.value.map { if (it.key == workers[0].key)
                     workers[0].copy(backgroundTasksCount = 0, runningSubagents = 3) else it }; settle()
-                rule.onNodeWithText("子 Agent 3 个在跑").assertIsDisplayed() // i18n-ignore: localized screenshot assertion
+                rule.onNodeWithText("有 3 个子 Agent 正在运行").assertIsDisplayed() // i18n-ignore: localized screenshot assertion
                 fixture.sessionRows.value = fixture.sessionRows.value.map { if (it.key == workers[0].key)
                     workers[0].copy(state = "idle", status = "idle", backgroundWorking = false, backgroundTasksCount = 0,
                         work = persona.core.contracts.WorkState(phase = "blocked", on = "external", wait = "Wait for deployment")) else it }; settle()
@@ -408,7 +408,8 @@ class AssistantTraysShotsTest {
                 rule.onNodeWithTag("assistant-entry-running").performClick(); settle()
                 rule.onNodeWithTag("assistant-tray-needs").assertDoesNotExist()
                 rule.onNodeWithTag("assistant-tray-running").assertIsDisplayed()
-                rule.onNodeWithText("3 / 5 steps").assertIsDisplayed()
+                rule.onAllNodesWithTag("assistant-running-mode-toggle").assertCountEquals(0)
+                rule.onNodeWithText("Step 3/5", substring = true).assertIsDisplayed()
                 rule.onNodeWithTag("assistant-agent-manual").assertIsDisplayed()
                 // the tasks' agents are in their tasks' rows, never rows of their own; the asking task is not here
                 rule.onNodeWithTag("assistant-agent-working").assertDoesNotExist()
@@ -507,7 +508,7 @@ class AssistantTraysShotsTest {
     /** The same in Chinese: 已停下 on the right (#3576). */
     @Test @Config(qualifiers = "zh-w400dp-h900dp-xhdpi")
     fun aStoppedTaskSaysWhyItIsNotDoneInChinese() =
-        stoppedTaskShots("progress-stopped-zh", "停下了，还没完成 · Waiting for CI to finish", "已停下", "进行中", listOf(AppStyle.Glass))
+        stoppedTaskShots("progress-stopped-zh", "已停止，尚未完成 · Waiting for CI to finish", "已停下", "进行中", listOf(AppStyle.Glass))
 
     private fun stoppedTaskShots(name: String, line: String, stoppedLabel: String, runningLabel: String, styles: List<AppStyle>) {
         val fixture = Fixture()
@@ -858,7 +859,7 @@ class AssistantTraysShotsTest {
         assertTrue(fixture.tasks.todos.value.single().isDone)
         assertNull(fixture.tasks.todos.value.single().doneBy)
         rule.onNodeWithTag("assistant-entry-needs").performClick(); settle()
-        rule.onNodeWithText("都处理完了").assertIsDisplayed()
+        rule.onNodeWithText("已全部处理").assertIsDisplayed()
         shot("direct-finish-confirmed")
     }
 
@@ -1072,6 +1073,7 @@ class AssistantTraysShotsTest {
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d; settle()
             rule.onNodeWithTag("assistant-tray-running").assertIsDisplayed()
+            rule.onAllNodesWithTag("assistant-running-mode-toggle").assertCountEquals(0)
             rule.onNodeWithText("0 items", useUnmergedTree = true).assertIsDisplayed()
             rule.onNodeWithText("No tasks in progress", useUnmergedTree = true).assertIsDisplayed()
             rule.onNode(hasText("Supervision and schedules", substring = true)).assertDoesNotExist()
@@ -1079,11 +1081,6 @@ class AssistantTraysShotsTest {
             rule.onNodeWithText("Routine supervision").assertDoesNotExist()
             rule.onNode(hasText("Next run:", substring = true)).assertDoesNotExist()
         }
-        // Overview mode shows the same clean empty state without listing schedules.
-        rule.onNodeWithText("Overview", useUnmergedTree = true).performClick(); settle()
-        rule.onNodeWithText("No tasks in progress", useUnmergedTree = true).assertIsDisplayed()
-        rule.onNodeWithText("Morning briefing").assertDoesNotExist()
-        rule.onNodeWithText("Routine supervision").assertDoesNotExist()
         assertEquals("Opening the In progress tray must not fetch scheduled tasks", 0, tasksReads)
     }
 }

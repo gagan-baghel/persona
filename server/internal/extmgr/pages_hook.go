@@ -83,8 +83,10 @@ func (h *Manager) pagesUI(w http.ResponseWriter, r *http.Request) {
 	var pe *PagesError
 	switch {
 	case errors.As(err, &pe):
+		h.logf("pages ui %s: refused %q: %d %s: %v", r.PathValue("ui"), in.Action, pe.Status, pe.Code, pe.Err)
 		writeExtensionResponseError(w, r, pe.Status, pe.Code, pe.Err)
 	case err != nil:
+		h.logf("pages ui %s: %q failed: %v", r.PathValue("ui"), in.Action, err)
 		writeExtensionResponseError(w, r, http.StatusServiceUnavailable, "unavailable", err)
 	default:
 		writeJSON(w, res)

@@ -53,3 +53,19 @@ func TestDirectTargetsAndCurlFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyProjectionPath(t *testing.T) {
+	for want, paths := range map[bool][]string{
+		true: {".", "~", "~/notes", "./docs/a.md", "/tmp/report.txt", "dir/.envoy"},
+		false: {"", "~other/file", "$HOME/file", "a\x00b", "*", "?", "a[b]", "a{b}", "a/../b",
+			".env", ".env.local", "prod.env", "~/.config/foo", "~/.lark-cli/config", "~/.aws", "~/.ssh/id_rsa", ".kube",
+			".docker", ".gnupg", ".netrc", ".npmrc", ".pypirc", "hub.json", "id_ed25519", "SECRET.txt", "myCredentials",
+			"token.txt", "a.PEM", "b.key", "/etc/shadow", "/etc/gshadow", "/proc/1/environ"},
+	} {
+		for _, path := range paths {
+			if got := SafeReadOnlyPath(path); got != want {
+				t.Errorf("%q: safe = %v, want %v", path, got, want)
+			}
+		}
+	}
+}

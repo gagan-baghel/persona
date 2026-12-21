@@ -24,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.contracts.isTraeCliId
 import persona.core.designsystem.AgentMarkSpec
 import persona.core.designsystem.AgentRow
@@ -42,6 +43,7 @@ import persona.core.designsystem.agentMark
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.operationFeedback
 import persona.core.designsystem.resolve
+import persona.core.moduleapi.SecondaryAction
 
 internal const val FORWARD_SHEET_TAG = "forward-sheet"
 
@@ -78,6 +80,7 @@ internal fun ForwardSheet(
             pinnedConversations = if (persona) assistant.conversationPins else emptyList(),
             directionNames = if (persona) assistant.directionNames else emptyMap(),
             backgroundSupervisor = if (persona) assistant.backgroundSupervisor else null,
+            orthogonalPins = persona && assistant.conversationPinsOrthogonal,
         )
     }
     val memory = remember(drafts) { forwarding.memory(from) }
@@ -98,6 +101,7 @@ internal fun ForwardSheet(
             leaders = held.leaders,
             pinnedConversations = held.pinnedConversations,
             backgroundSupervisor = held.backgroundSupervisor,
+            orthogonalPins = held.orthogonalPins,
         )
     }
     val machineName: (String) -> String = { id -> held.machines.firstOrNull { it.id == id }?.displayName ?: id }
@@ -121,10 +125,11 @@ internal fun ForwardSheet(
         }
     }
 
+    val showSelection = messageFooterPlacement().choice(SecondaryAction.SelectMessages) != UIPlacementVisibility.Hidden
     JSheet(onDismiss, Modifier.testTag(FORWARD_SHEET_TAG), title = stringResource(R.string.chat_forward_title), dismissible = busy == null) {
         JSearchField(query, { query = it }, stringResource(R.string.chat_forward_search), Modifier.fillMaxWidth())
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            if (onSelectMessages != null && query.isBlank()) item("select") {
+            if (showSelection && onSelectMessages != null && query.isBlank()) item("select") {
                 JRow(stringResource(R.string.chat_forward_select_messages), Modifier.testTag("forward-select-messages"),
                     leadingIcon = PersonaIcons.success, enabled = busy == null, onClick = onSelectMessages)
             }
@@ -194,6 +199,7 @@ private data class ForwardHeld(
     val pinnedConversations: List<persona.core.contracts.api.ConversationPin> = emptyList(),
     val directionNames: Map<String, String> = emptyMap(),
     val backgroundSupervisor: String? = null,
+    val orthogonalPins: Boolean = false,
 )
 
 /**

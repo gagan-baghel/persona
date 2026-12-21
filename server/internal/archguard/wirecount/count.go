@@ -96,7 +96,7 @@ func classify(c Counts, name, field string, typ ast.Expr) {
 			c.add("ptr-error-string", name)
 		}
 	}
-	if holds(typ, isMapAny) {
+	if holds(typ, IsMapAny) {
 		c.add("map-any", name)
 	}
 	if holds(typ, func(e ast.Expr) bool { return isSelector(e, "json", "RawMessage") }) {
@@ -140,9 +140,10 @@ func isAny(e ast.Expr) bool {
 	return ok && (it.Methods == nil || len(it.Methods.List) == 0)
 }
 
-func isMapAny(e ast.Expr) bool {
+// IsMapAny identifies the untyped payload shapes map[string]any and map[string]interface{}.
+func IsMapAny(e ast.Expr) bool {
 	m, ok := e.(*ast.MapType)
-	return ok && isIdent(m.Key, "string") && isAny(m.Value)
+	return ok && isIdent(ast.Unparen(m.Key), "string") && isAny(ast.Unparen(m.Value))
 }
 
 // holds reports whether a type expression is, or is built from (pointer, slice, array, map, channel), a type for
@@ -171,7 +172,7 @@ func CountHandlers(c Counts, f *ast.File) {
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CompositeLit:
-			if x.Type != nil && isMapAny(x.Type) {
+			if x.Type != nil && IsMapAny(x.Type) {
 				for _, elt := range x.Elts {
 					kv, ok := elt.(*ast.KeyValueExpr)
 					if !ok {
@@ -214,7 +215,7 @@ func countCall(c Counts, call *ast.CallExpr) {
 func countWriteJSON(c Counts, call *ast.CallExpr) {
 	for _, arg := range call.Args {
 		lit, ok := arg.(*ast.CompositeLit)
-		if !ok || lit.Type == nil || !isMapAny(lit.Type) {
+		if !ok || lit.Type == nil || !IsMapAny(lit.Type) {
 			continue
 		}
 		var keys []string

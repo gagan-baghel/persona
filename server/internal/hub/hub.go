@@ -16,10 +16,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
+	"github.com/nwverse/persona/server/internal/hub/hubttft"
+	"github.com/nwverse/persona/server/internal/hub/publicshare"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -57,11 +63,10 @@ type Hub struct {
 	cfg        *Config
 	readOnlyMu sync.RWMutex // leaf lock guarding runtime toggles of cfg.Security.AllowReadOnlySessions
 	version    string
-	build      update.Build     // channel, build number, where updates come from (docs/operations/hub-update.md)
-	upd        *updater         // updating itself to the publisher's release (selfupdate.go)
-	shareSite  sharingSiteState // the sharing site set in the app (sharing_site.go)
-	recovery   recoveryService  // read-only whole-install Recovery inventory (recovery_routes.go)
-	changelog  hubChangelog     // deployment history and derived highlights (changelog.go)
+	build      update.Build    // channel, build number, where updates come from (docs/operations/hub-update.md)
+	upd        *updater        // updating itself to the publisher's release (selfupdate.go)
+	recovery   recoveryService // read-only whole-install Recovery inventory (recovery_routes.go)
+	changelog  hubChangelog    // deployment history and derived highlights (changelog.go)
 	// quiesce and assistantProc pause the hub's own writers for a Web
 	// development snapshot (quiesce.go).
 	quiesce       writeQuiescer
@@ -140,8 +145,8 @@ type Hub struct {
 	// extensions (agent_changed.go); has its own lock, taken inside sessionsMu.
 	agentChanges agentChanges
 	// origins: what repository each listed directory holds, as its computer said when a catalog asked
-	// (sessions_catalog.go); has its own lock.
-	origins placeOrigins
+	// (sessions_catalog.go); the book and its lock live in sessioncache.
+	origins sessioncache.OriginBook
 
 	mu      sync.Mutex
 	clients map[*client]struct{}
@@ -162,7 +167,8 @@ type Hub struct {
 	// deltas: the live text of each session's message being generated, as last relayed (machine, session -> text): a
 	// client subscribing in the middle of it gets it after the backlog instead of waiting for the next token.
 	deltas              map[[2]string]string
-	ttft                hubTTFTTracker
+	ttft                hubttft.Tracker
+	sessionCache        sessioncache.Cache
 	phoneTools          map[string]db.PhoneToolRegistration
 	clientOS            map[string]string // credential -> latest client_hello.os.name ("iOS", "iPadOS", …); guarded by mu
 	calls               map[string]chan proto.ToolResult
@@ -208,29 +214,32 @@ type Hub struct {
 
 	deletedConversationContent map[[2]string]bool // Manager/conversation transport tombstones; guarded by mu.
 
-	secret          secretState           // secretkey.go
-	devtok          devTokens             // device token lookups (devicetokens.go)
-	readonlyMu      sync.Mutex            // serializes active-cap checks on read-only session issuance (readonly_sessions.go)
-	viewLinks       viewLinkStore         // short-lived read-only view link tokens (view_links.go)
-	shareIngress    shareIngress          // anonymous admission limits; no sharing business state
-	review          reviewRuntimeState    // isolated external snapshot review rate limits & IP salt (review_shares.go)
-	artifacts       artifactsRuntimeState // published static pages runtime state (artifacts_*.go)
-	shareTurnProofs turnStartProofBook    // short-lived one-time start proofs for delegated sharing claims
-	public          publicState           // TLS identity, listener and advertised addresses (public.go)
-	sends           sendLog               // messages being / just sent, by client_msg_id (send.go)
-	fresh           freshStarts           // agents started for a todo without a prompt, until their first message (assistant_todos.go)
+	secret          secretState                         // secretkey.go
+	devtok          devTokens                           // device token lookups (devicetokens.go)
+	readonlyMu      sync.Mutex                          // serializes active-cap checks on read-only session issuance (readonly_sessions.go)
+	viewLinks       viewLinkStore                       // short-lived read-only view link tokens (view_links.go)
+	shareIngress    shareIngress                        // anonymous admission limits; no sharing business state
+	sharingService  atomic.Pointer[publicshare.Sharing] // SHARE-1 stateful sharing/site takeover (lazy; see sharing_shell.go)
+	review          reviewRuntimeState                  // isolated external snapshot review rate limits & IP salt (review_shares.go)
+	artifacts       artifactsRuntimeState               // published static pages runtime state (artifacts_*.go)
+	shareTurnProofs turnStartProofBook                  // short-lived one-time start proofs for delegated sharing claims
+	public          publicState                         // TLS identity, listener and advertised addresses (public.go)
+	sends           sendLog                             // messages being / just sent, by client_msg_id (send.go)
+	fresh           freshStarts                         // agents started for a todo without a prompt, until their first message (assistant_todos.go)
 	// ext is what the hub keeps of the extensions, connectors and bots, the manager's (extensions_link.go).
 	ext   extLink
 	admin adminState // the admin UI (admin.go, docs/operations/admin.md)
 
 	apiMux *http.ServeMux // the API's routes: the one a request goes to decides what an extension's token may do
 
-	mesh   meshState       // the other hubs of the mesh group (mesh.go)
-	tunnel linkTunnelState // raw-TLS Persona Link tunnels over the mesh (peer_tunnel.go)
-	fleet  fleet           // guards machines and byID (machines.go)
+	mesh        meshState        // the other hubs of the mesh group (mesh.go)
+	tunnel      linkTunnelState  // raw-TLS Persona Link tunnels over the mesh (peer_tunnel.go)
+	peerFed     *federation.Peer // converged peer dial/link/pair/tunnel/auth core (hub/federation)
+	peerFedOnce sync.Once        // guards one-time federation component construction
+	fleet       fleet            // guards machines and byID (machines.go)
 	// historyReads are the history rows an extension's or scoped token was given lately, which it may read though
 	// the live list does not have them (sessions_history.go).
-	historyReads historyReads
+	historyReads sessioncache.HistoryReads
 
 	todoLinks todoLinks // what the assistant reports of its todos' agents (assistant_todos.go)
 
@@ -342,7 +351,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 
 	h := &Hub{
 		deployCtx: ctx,
-		shutdown:  budget, cfg: cfg, version: b.Version, build: b, logger: slotLogger(slot),
+		shutdown:  budget, cfg: cfg, version: b.Version, build: b, logger: slot.Logger(),
 		byID: map[string]*Machine{}, clients: map[*client]struct{}{}, calls: map[string]chan proto.ToolResult{},
 		slot: slot,
 	}
@@ -353,6 +362,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	}
 	h.extLost.started = time.Now() // managers' extensions may call before their managers are back (extensions_proof.go)
 	h.teeErrors()                  // the log's error lines become reports while an extension takes them (error_reports.go)
+	defer telemetry.Start("persona-hub", b.Version, cfg.Telemetry, h.telemetryNames, h.logf).Stop()
 	h.builtinLooks = builtinPersonaFS()
 	h.live = newLiveActivities(h)
 	if err := cfg.checkPrivateNetworkOnly(); err != nil {
@@ -395,6 +405,10 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 		}
 	}()
 	h.store = database
+	h.loadDRStartup(ctx) // fail-closed DR quarantine & instance ID before writers, phone queue, pushes, mesh, or assistant start
+	if err := h.loadMachineRevocations(ctx); err != nil {
+		return fmt.Errorf("load machine revocations: %w", err)
+	}
 	if err := h.validateDevicesOwner(ctx); err != nil {
 		return err
 	}
@@ -434,6 +448,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	h.push.web = newWebPusher(h.store, h.logf) // browsers' subscriptions and the VAPID key, in the hub's settings (#7459)
 	h.push.web.quiesce = &h.quiesce
 	h.push.web.revoked = h.isDeviceRevoked
+	h.push.web.drQuarantined = h.drQuarantined
 	h.push.traffic = h.recordTraffic
 	h.push.desktopOnline = h.desktopOnline
 	h.push.desktopOpen = h.desktopOpen
@@ -444,6 +459,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	h.push.privateOnly = cfg.Security.PrivateNetworkOnly          // own APNs key only, sealed (push.go relayed, push_send.go)
 	h.push.devicesChanged = func() { go h.fleetClientsChanged() } // a phone that takes MCP forms by push (fleet_link.go)
 	h.push.onZeroAccepted = h.pushZeroAccepted                    // zero-acceptance alert push report to originating manager
+	h.push.drQuarantined = h.drQuarantined
 	go h.projectReviewOwnerLoop(ctx)
 	go h.push.maintenanceLoop(ctx)
 	h.loadArtifactPause(ctx)
@@ -463,6 +479,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	startResidentHandoverWatch(ctx, h.version, h.build.Number, h.logf)
 	h.sayMovedSections()
 	h.sayRetiredKeys()
+	h.slot.ExpectManager(h.cfg.Assistant.StartsBuiltin()) // before serveHTTP listens: clients' first requests wait for it
 	// The assistant, its own process on the bus (assistant_process.go); it carries the machines, so the hub's stop
 	// waits for it as it waited for the node connections.
 	h.nodeWorkers.Add(1)
@@ -474,7 +491,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	h.loadAssistantProfile(ctx) // the user's zone and the main conversation before the assistant reports (assistant_profile.go)
 	h.loadExtReport(ctx)        // what the apps saw of the extensions, until the manager reports (extensions_link.go)
 	go h.personaTiersLoop(ctx)
-	if controlled == nil {
+	if controlled == nil && h.slot == nil {
 		h.upd.start(ctx)
 	}
 	go h.adminStartup(ctx) // the admin UI's first-run setup code, while it has no password (admin_setupcode.go)
@@ -846,7 +863,7 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 	}
 	select {
 	case r := <-ch:
-		r = annotateHealthSnapshot(name, r)
+		r = compat.AnnotateHealthSnapshot(name, r)
 		if !r.IsError && (name == "phone_calendar_create_event" || name == "phone_reminders_create") {
 			// A completed quick-result write came from this selected connection. Queued receipts returned above have
 			// no executing device, and older clients leave whichever identity fields they do not supply absent.

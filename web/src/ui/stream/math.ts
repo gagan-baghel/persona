@@ -15,7 +15,18 @@ const math = lazyPlugin<Pluggable>(() =>
   ]).then(([m]) => m.default as Pluggable),
 );
 
+/** KaTeX's stylesheet and copy-tex, without loading rehype-katex on the main thread: the Markdown worker runs
+ *  rehype-katex off the main thread (ui/markdown-compile.ts), the page only needs the CSS and the copy handler. */
+const mathStyle = lazyPlugin<true>(() =>
+  Promise.all([
+    import("katex/dist/katex.min.css"),
+    typeof document === "undefined" ? null : import("katex/contrib/copy-tex"),
+  ]).then(() => true as const),
+);
+
 /** Loads KaTeX (once); resolves with the rehype plugin. */
 export const loadMath = math.load;
-/** The KaTeX plugin once loaded; asks for it when `wanted`. */
+/** The KaTeX plugin once loaded; asks for it when `wanted` (streaming and the synchronous fallback compile). */
 export const useMath = math.use;
+/** Loads KaTeX's CSS and copy-tex for the worker-compiled formulas; asks for it when `wanted`. */
+export const useKatexStyle = mathStyle.use;

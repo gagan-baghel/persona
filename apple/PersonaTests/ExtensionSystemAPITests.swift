@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WidgetKit
 @testable import Persona
 import PersonaWire
 
@@ -131,6 +132,27 @@ import PersonaWire
         }
     }
 
+    @Test func privateWidgetAnswerEvictsTheOldPageAndState() throws {
+        try withStore { store in
+            let group = try seed(store)
+            var record = cache()
+            record.answer.view.state = "cached state"
+            try store.save(record, expected: group)
+            let url = try #require(store.root).appendingPathComponent("snapshot.json")
+            #expect(try String(contentsOf: url, encoding: .utf8).contains("cached state"))
+            let nested = #"{"pages":{"extra":{"sections":[{"items":[{"type":"row","title":"Access","actions":[{"title":"Copy","action":{"id":"local","copy":{"text":"sample private text","sensitive":true}}}]}]}]}},"sections":[],"state":"private state"}"#
+            record.answer.view = try JSONDecoder().decode(ExtensionView.self, from: Data(nested.utf8))
+            for view in [record.answer.view, ExtensionView(state: "private state", noCache: true)] {
+                record.answer.view = view
+                try store.save(record, expected: group)
+                let bytes = try String(contentsOf: url, encoding: .utf8)
+                #expect(!bytes.contains("sample private text"))
+                #expect(!bytes.contains("private state") && !bytes.contains("cached state"))
+                #expect(store.read().groups[""]?.cache.isEmpty == true)
+            }
+        }
+    }
+
     private func withAsyncStore(_ body: (ExtensionSurfaceStore) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -182,6 +204,30 @@ import PersonaWire
             #expect(await client.widget(key, family: "small", store: store) == nil)
             #expect(store.read().groups.isEmpty)
         }
+    }
+
+    @Test func widgetChoicesRequireAPlacementForThisHost() throws {
+        var watch = widget
+        watch.id = "watch"
+        watch.families = ["accessory_inline"]
+        var future = widget
+        future.id = "future"
+        future.families = ["future"]
+        let group = ExtensionSurfaceGroup(credential: credential, widgets: [watch, widget, future])
+        let snapshot = ExtensionSurfaceSnapshot(groups: ["work": group])
+        func choices(_ families: Set<String>) -> [ExtensionSurfaceKey] {
+            ExtensionSurfaceDirectory.widgetChoices(in: snapshot, supported: families).compactMap { ExtensionSurfaceKey(id: $0.id) }
+        }
+        #expect(choices([]).isEmpty)
+        let saved = ExtensionSurfaceKey(group: "work", owner: "sample", contribution: "watch").id
+        let restored = ExtensionSurfaceDirectory.widgetChoices(in: snapshot, supported: ["small"], restoring: [saved])
+        #expect(restored.map(\.id) == [saved])
+        #expect(choices(["accessory_inline"]) == [.init(group: "work", owner: "sample", contribution: "watch")])
+        #expect(choices(["small", "medium", "large"]) == [.init(group: "work", owner: "sample", contribution: "today")])
+        #expect(choices(ExtensionSystemWidget.supportedFamilies).map(\.contribution) == ["watch", "today"])
+        #expect(ExtensionSystemWidget.family(.systemExtraLarge) == nil)
+        #expect(ExtensionSystemWidget.family(.accessoryRectangular) == "accessory_rectangular")
+        #expect(ExtensionSurfaceDirectory.widgetChoices(in: ExtensionSurfaceSnapshot()).isEmpty)
     }
 
     @Test func systemEntityIDsAreCanonicalAcrossProcesses() {

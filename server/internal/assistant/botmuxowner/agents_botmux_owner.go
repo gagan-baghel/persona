@@ -18,7 +18,7 @@ import (
 
 // The BotMux Owner Union ID (Settings › Agents, under "Show botmux sessions"): who the computers' botmux sends speak
 // for when botmux takes actor "owner" (docs/integrations/engines.md "botmux"). The default manager keeps it with the
-// other Agents display settings (the root's agents_display.go) and hands it to the nodes (node.configure
+// other Agents display settings (internal/assistant/agentprefs) and hands it to the nodes (node.configure
 // botmux_owner_union_id): on a change to every computer online, and on each new connection (the models'
 // NodeConnectCalls). Empty: the nodes send botmux the plain external-event trigger. Suggestions come from the
 // computers' bots.json, read-only, and are never saved by themselves (GET /api/v1/agents/botmux-owner-candidates).
@@ -50,8 +50,8 @@ func (c *Component) Save(ctx context.Context, id proto.BotmuxOwnerUnionID) error
 	return st.PutSetting(ctx, agentsBotmuxOwnerKey, string(id))
 }
 
-// sharedBotmuxOwner is the hub-wide id, read from the default manager when this one is another (as the root's
-// useHerdrTabName).
+// sharedBotmuxOwner is the hub-wide id, read from the default manager when this one is another (as agentprefs'
+// UseHerdrTabName).
 // ok is false when it cannot be read: a node is then handed nothing, so it keeps what it has.
 func (c *Component) sharedBotmuxOwner(ctx context.Context) (proto.BotmuxOwnerUnionID, bool) {
 	if c.host.FleetOn() {

@@ -103,7 +103,7 @@ export function LineList({
   if (!rows.length) return null;
   return (
     <section className="mt-3" data-inbox-line>
-      <p className="mb-1 text-[11.5px] font-medium text-ink-3">{t("inbox-inboxline.title")}</p>
+      <p className="mb-1 text-submeta font-medium text-ink-3">{t("inbox-inboxline.title")}</p>
       <ul className="flex flex-col gap-0.5">
         {rows.map((r) => {
           const target = r.detach;
@@ -114,7 +114,7 @@ export function LineList({
                 disabled={!r.route}
                 onClick={() => r.route && openFromInbox(r.route)}
                 className={cx(
-                  "flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] whitespace-nowrap",
+                  "flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left text-tree-row whitespace-nowrap",
                   r.route ? "text-ink hover:bg-field" : "cursor-default text-ink-3",
                 )}
               >

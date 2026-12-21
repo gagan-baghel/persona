@@ -1,3 +1,4 @@
 {
+  "grant_switch": "この会話で 24 時間以内に {key} のオン・オフをさらに 8 回まで許可します。",
   "write_card": "{extension}：{summary}"
 }

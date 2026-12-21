@@ -74,7 +74,7 @@ export function RefusalDialog({ refusal, onClose }: { refusal: GitRefusal | null
       {refusal && (
         <>
           {refusal.files.length > 0 && (
-            <ul className="mb-3 max-h-40 overflow-y-auto rounded-control bg-field px-3 py-2 font-mono text-[12px] text-ink-2">
+            <ul className="mb-3 max-h-40 overflow-y-auto rounded-control bg-field px-3 py-2 font-mono text-label text-ink-2">
               {refusal.files.map((f) => (
                 <li key={f} className="truncate" title={f}>
                   {f}
@@ -82,7 +82,7 @@ export function RefusalDialog({ refusal, onClose }: { refusal: GitRefusal | null
               ))}
             </ul>
           )}
-          <pre className="max-h-60 overflow-auto rounded-control bg-field px-3 py-2 font-mono text-[11.5px] leading-[1.5] whitespace-pre-wrap text-ink-3">{refusal.detail}</pre>
+          <pre className="max-h-60 overflow-auto rounded-control bg-field px-3 py-2 font-mono text-submeta leading-[1.5] whitespace-pre-wrap text-ink-3">{refusal.detail}</pre>
           <div className="mt-4 flex justify-end">
             <Button tone="primary" onClick={onClose}>
               {t("session-gitwrite.ok")}
@@ -128,7 +128,7 @@ export function StageAll({ s, writer }: { s: GitStatus; writer: GitWriter }) {
       type="button"
       disabled={writer.busy !== null}
       onClick={() => void writer.run("stage:all", "stage", { paths: s.files.map((f) => f.path), unstage: all })}
-      className="text-[12px] font-medium whitespace-nowrap text-accent-ink hover:underline disabled:text-ink-3"
+      className="text-label font-medium whitespace-nowrap text-accent-ink hover:underline disabled:text-ink-3"
     >
       {all ? t("session-gitwrite.unstage_all") : t("session-gitwrite.stage_all")}
     </button>
@@ -158,10 +158,10 @@ export function CommitBox({ s, writer }: { s: GitStatus; writer: GitWriter }) {
         rows={2}
         placeholder={t("session-gitwrite.message_placeholder")}
         aria-label={t("session-gitwrite.message_label")}
-        className="block w-full resize-y rounded-control bg-field px-3 py-2 text-[13px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent/40"
+        className="block w-full resize-y rounded-control bg-field px-3 py-2 text-meta text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent/40"
       />
       <div className="mt-2 flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[12px] text-ink-3">
+        <span className="min-w-0 flex-1 truncate text-label text-ink-3">
           {!s.branch ? t("session-gitwrite.detached_no_commit") : staged ? t("session-gitwrite.staged_count", { count: staged }) : t("session-gitwrite.nothing_staged")}
         </span>
         <Button tone="primary" icon="commit" busy={writer.busy === "commit"} disabled={!can} onClick={() => void commit()}>
@@ -211,7 +211,7 @@ export function PushButton({ s, writer }: { s: GitStatus; writer: GitWriter }) {
               ? t("session-gitwrite.push_gone", { branch: s.branch, upstream: s.upstream ?? "" })
               : t("session-gitwrite.push_confirm", { count: ahead, upstream: s.upstream ?? "" })}
         </div>
-        <div className="mt-1 text-[12px] text-ink-3">{t("session-gitwrite.push_never_force")}</div>
+        <div className="mt-1 text-label text-ink-3">{t("session-gitwrite.push_never_force")}</div>
         <div className="mt-4 flex justify-end gap-2">
           <Button tone="secondary" onClick={() => setAsking(false)}>
             {t("common.cancel")}
@@ -276,7 +276,7 @@ export function BranchesView({ base, cwd, s, writer, onBack, onClose }: { base: 
       <div className="px-3 pt-3 sm:px-4">
         <SearchField value={query} onChange={setQuery} placeholder={t("session-gitwrite.branch_search")} label={t("session-gitwrite.branch_search")} />
         {canCreate && (
-          <button type="button" disabled={writer.busy !== null} onClick={() => pick(name, true, `switch:create:${name}`)} className="mt-2 flex h-10 w-full items-center gap-2 rounded-card bg-surface px-4 text-left text-[13px] font-medium text-accent-ink shadow-card hover:bg-hover disabled:text-ink-3">
+          <button type="button" disabled={writer.busy !== null} onClick={() => pick(name, true, `switch:create:${name}`)} className="mt-2 flex h-10 w-full items-center gap-2 rounded-card bg-surface px-4 text-left text-meta font-medium text-accent-ink shadow-card hover:bg-hover disabled:text-ink-3">
             <Icon name="plus" size={14} stroke={2.2} />
             <span className="min-w-0 flex-1 truncate">{t("session-gitwrite.branch_create", { branch: name })}</span>
             {writer.busy === `switch:create:${name}` && <Spinner />}
@@ -300,22 +300,22 @@ export function BranchesView({ base, cwd, s, writer, onBack, onClose }: { base: 
                 >
                   <Icon name="branch" size={14} className={cx("shrink-0", b.current ? "text-accent" : "text-ink-3")} />
                   <span className="min-w-0 flex-1">
-                    <span className={cx("block truncate text-[13px] font-medium", b.current ? "text-accent-ink" : "text-ink")}>{b.name}</span>
-                    <span className="block truncate text-[11.5px] text-ink-3">
+                    <span className={cx("block truncate text-meta font-medium", b.current ? "text-accent-ink" : "text-ink")}>{b.name}</span>
+                    <span className="block truncate text-submeta text-ink-3">
                       {b.subject} · {ago(b.date)}
                     </span>
                   </span>
                   {b.current ? (
-                    <span className="shrink-0 text-[11.5px] text-ink-3">{t("session-gitwrite.current")}</span>
+                    <span className="shrink-0 text-submeta text-ink-3">{t("session-gitwrite.current")}</span>
                   ) : writer.busy === rowKey ? (
                     <Spinner />
                   ) : b.remote ? (
-                    <span className="shrink-0 text-[11.5px] text-ink-3">{t("session-gitwrite.remote")}</span>
+                    <span className="shrink-0 text-submeta text-ink-3">{t("session-gitwrite.remote")}</span>
                   ) : null}
                 </button>
               );
             })}
-            {shown.length === 0 && !canCreate && <div className="px-4 py-3 text-[13px] text-ink-3">{t("session-gitwrite.no_branches")}</div>}
+            {shown.length === 0 && !canCreate && <div className="px-4 py-3 text-meta text-ink-3">{t("session-gitwrite.no_branches")}</div>}
           </div>
         )}
       </div>
@@ -393,10 +393,10 @@ export function StashesView({ s, writer, onBack, onClose }: { s: GitStatus; writ
             onChange={(e) => setMessage(e.target.value)}
             placeholder={t("session-gitwrite.stash_message")}
             aria-label={t("session-gitwrite.stash_message")}
-            className="block h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent/40"
+            className="block h-9 w-full rounded-control bg-field px-3 text-meta text-ink outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent/40"
           />
           <div className="mt-2 flex items-center gap-2">
-            <label className="flex min-w-0 flex-1 items-center gap-2 text-[12px] text-ink-2">
+            <label className="flex min-w-0 flex-1 items-center gap-2 text-label text-ink-2">
               <input type="checkbox" checked={untracked} onChange={(e) => setUntracked(e.target.checked)} className="accent-(--color-accent)" />
               <span className="truncate">{t("session-gitwrite.stash_untracked")}</span>
             </label>
@@ -405,26 +405,26 @@ export function StashesView({ s, writer, onBack, onClose }: { s: GitStatus; writ
             </Button>
           </div>
         </div>
-        <div className="mt-5 mb-1.5 flex items-center justify-between gap-2 px-1 text-[12px] font-medium text-ink-3">
+        <div className="mt-5 mb-1.5 flex items-center justify-between gap-2 px-1 text-label font-medium text-ink-3">
           <span>{t("session-gitwrite.stash_list")}</span>
           <Button tone="quiet" disabled={writer.busy !== null} onClick={() => void refresh()}>{t("session-gitwrite.stash_refresh")}</Button>
         </div>
-        {list?.some((e) => !hasStashIdentity(e)) && <p className="mb-3 text-[13px] text-ink-2">{t("session-gitwrite.stash_old_node")}</p>}
+        {list?.some((e) => !hasStashIdentity(e)) && <p className="mb-3 text-meta text-ink-2">{t("session-gitwrite.stash_old_node")}</p>}
         <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
           {list === null && (!failed || writer.busy === "stash:list") ? (
             <div className="flex h-16 items-center justify-center">
               <Loading />
             </div>
           ) : !list || list.length === 0 ? (
-            <div className="px-4 py-3 text-[13px] text-ink-3">{t(list === null ? "session-gitwrite.stashes_failed" : "session-gitwrite.no_stashes")}</div>
+            <div className="px-4 py-3 text-meta text-ink-3">{t(list === null ? "session-gitwrite.stashes_failed" : "session-gitwrite.no_stashes")}</div>
           ) : (
             list.map((e) => (
               <div key={`${e.oid ?? "legacy"}:${e.index}`} className="flex items-center gap-2 px-4 py-2.5">
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium text-ink" title={e.message}>
+                  <span className="block truncate text-meta font-medium text-ink" title={e.message}>
                     {e.message}
                   </span>
-                  <span className="block text-[11.5px] text-ink-3">
+                  <span className="block text-submeta text-ink-3">
                     stash@{"{"}
                     {e.index}
                     {"}"} · {ago(e.date)}

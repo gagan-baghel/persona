@@ -103,5 +103,9 @@
   "refresh_success": "已刷新",
   "refresh_error": "刷新失败，仍显示上次的额度",
   "details_unavailable": "暂时无法读取账号资料，仍可查看额度",
-  "view_in_resources": "在资源中查看"
+  "view_in_resources": "在资源中查看",
+  "use_active": "正在 {machines} 上使用",
+  "use_active_cooling": "正在 {machines} 上使用 · 额度已用完 · {reset}",
+  "use_standby": "待命",
+  "use_cooling": "额度已用完 · {reset}"
 }

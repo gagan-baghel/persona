@@ -1,0 +1,6 @@
+# Legacy module implementations awaiting migration, by manifest ID and package.
+# Remove each row with its implementation. This inventory can only shrink.
+lark internal/modules/lark
+personal-todos internal/modules/personal-todos
+recording internal/modules/recording
+voice internal/modules/voice

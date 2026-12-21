@@ -1,0 +1,119 @@
+package acceptlanding
+
+import (
+	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
+
+func clipRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+func gapReport(field, value string) string {
+	return "The analysis is ready.\n\n### Persona 工作报告\n\n- Status: done\n- Merged: n/a\n- Deployed: n/a\n- " + field + ": " + value + "\n\n---" // i18n-ignore: real report headings
+}
+
+func TestHasLandingEvidence(t *testing.T) {
+	facts := guardFacts(func(f *ReviewFacts) {
+		f.otherReviewLink = func(s string) bool { return s == "https://example.com/reviews/1" }
+	})
+	if facts.hasLandingEvidence() {
+		t.Fatal("empty delivery must have no landing evidence")
+	}
+	if !facts.Delivery("https://github.com/o/r/pull/7", "", nil, nil).hasLandingEvidence() {
+		t.Fatal("task PRURL must count")
+	}
+	if !facts.Delivery("", "https://github.com/o/r/pull/8", nil, nil).hasLandingEvidence() {
+		t.Fatal("review link PR must count")
+	}
+	if facts.Delivery("", "https://example.com/docs", nil, nil).hasLandingEvidence() {
+		t.Fatal("an unrelated link must not count")
+	}
+	if !facts.Delivery("", "", []string{"https://example.com/reviews/1"}, nil).hasLandingEvidence() {
+		t.Fatal("a non-PR review in the link list must count")
+	}
+	withArtifact := []assistantwire.ReviewCheck{{Criterion: "c", Met: true, Artifacts: []assistantwire.CriterionArtifact{{
+		Kind: assistantwire.CriterionArtifactKindPr, URL: "https://github.com/o/r/pull/9",
+	}}}}
+	if !facts.Delivery("", "", nil, withArtifact).hasLandingEvidence() {
+		t.Fatal("pr criterion artifact must count")
+	}
+	deployArtifact := []assistantwire.ReviewCheck{{Criterion: "c", Met: true, Artifacts: []assistantwire.CriterionArtifact{{
+		Kind: assistantwire.CriterionArtifactKindDeploy, Build: "b-1",
+	}}}}
+	if !facts.Delivery("", "", nil, deployArtifact).hasLandingEvidence() {
+		t.Fatal("deploy criterion artifact must count")
+	}
+}
+
+func TestWeakCloseoutArtifact(t *testing.T) {
+	report := gapReport("Artifact", "commit abc1234")
+	if weak, phrase := WeakCloseoutArtifact(report, clipRunes); !weak {
+		t.Fatalf("commit artifact must be weak, phrase=%q", phrase)
+	}
+	prReport := "The PR is merged.\n\n### Persona 工作报告\n\n- Status: done\n- Merged: yes\n- Deployed: n/a\n- Artifact: pr https://github.com/o/r/pull/1\n\n---" // i18n-ignore: fixture report
+	if weak, _ := WeakCloseoutArtifact(prReport, clipRunes); weak {
+		t.Fatal("merged PR artifact must not be weak")
+	}
+}
+
+func TestEvidenceHasGapBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		gap  bool
+	}{
+		{"待验证", true}, {"仍缺截图", true}, {"本地通过；仍缺截图", true}, {"现场效果待验证", true}, // i18n-ignore: agent evidence
+		{"待办已全部完成", false},
+		{"pending", true}, {"not yet", true}, {"not yet done", true}, {"CI pending", true},
+		{"Local checks passed. CI pending", true}, {"No pending work remains", false}, {"No CI pending", false},
+		{"All checks passed; no pending work remains", false}, {"No tests pending", false}, {"There is no verification pending", false},
+		{"No pending work remains; CI pending", true},
+		{"Not run", true}, {"Missing: live check", true}, {"Tests not yet run", true},
+		{"Local checks passed; pending verification on device", true}, {"未验证线上效果", true},
+		{"The hypothesis does not hold", false}, {"The experiment was inconclusive", false},
+		{"Verified the missing-field regression", false}, {"No missing evidence", false},
+		{"Nothing failed but verification is pending", true},
+		{"No blockers yet but CI pending", true},
+		{"No tests failed however CI pending", true},
+		{"Pending checks complete", false}, {"Pending items resolved", false}, {"Pending tests finished", false},
+		{"deployment pending", true}, {"screenshots pending", true},
+		{"CI is still pending", true}, {"checks are still pending", true}, {"The build is still pending", true},
+		{"No deployment pending", false}, {"Nothing is pending", false}, {"All reviews are complete", false},
+		{"It is not pending", false},
+		// Mid-sentence direct negation of the pending tail must not be generic gaps.
+		{"Deployment is not still pending", false},
+		// The negation scope hole also applies to and/yet/while joins (ARK on 536e6b8).
+		{"Nothing failed and verification is pending", true},
+		{"Nothing failed while verification is pending", true},
+		{"No blockers, yet CI pending", true},
+		// "not yet" must keep matching after teaching the splitter about "yet".
+		{"Tests are not yet complete", true},
+		// Splitting on and/while must not turn a completed second clause into a gap.
+		{"No errors and all checks pass", false},
+		{"Nothing failed and deployment is complete", false},
+		{"No blockers while the release is live", false},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			if got := EvidenceHasGap(tc.text); got != tc.gap {
+				t.Fatalf("EvidenceHasGap(%q)=%v want %v", tc.text, got, tc.gap)
+			}
+		})
+	}
+}
+
+func TestDeclinesGap(t *testing.T) {
+	if !DeclinesGap("No follow-up: Production validation. Reason: retired.", "Production validation") {
+		t.Fatal("exact gap with rationale must decline")
+	}
+	if DeclinesGap("No follow-up: Documentation polish. Reason: no value.", "Production validation") {
+		t.Fatal("unrelated gap must not decline")
+	}
+	if DeclinesGap("No follow-up: Production validation.", "Production validation") {
+		t.Fatal("missing rationale must not decline")
+	}
+}

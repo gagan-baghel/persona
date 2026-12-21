@@ -675,8 +675,8 @@ func EscalatedFingerprint(machine string, ix proto.Interaction) string {
 	return machine + "|" + ix.SessionID + "|" + ix.Kind + "|" + hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-// QuestionTexts extracts the lower-cased question wordings on ix for telling two cards of one ask apart.
-func QuestionTexts(ix proto.Interaction) []string {
+// questionTexts extracts the lower-cased question wordings on ix for telling two cards of one ask apart.
+func questionTexts(ix proto.Interaction) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(t string) {
@@ -697,9 +697,9 @@ func QuestionTexts(ix proto.Interaction) []string {
 	return out
 }
 
-// QuestionTextsOverlap reports whether two cards ask the same thing. A short fragment does not count:
+// questionTextsOverlap reports whether two cards ask the same thing. A short fragment does not count:
 // a header of a few letters would match an unrelated question.
-func QuestionTextsOverlap(a, b []string) bool {
+func questionTextsOverlap(a, b []string) bool {
 	for _, x := range a {
 		for _, y := range b {
 			if x == y {

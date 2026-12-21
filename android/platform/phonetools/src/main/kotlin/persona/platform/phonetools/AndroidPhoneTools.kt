@@ -5,6 +5,7 @@ import android.os.*
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import persona.core.contracts.api.PhoneToolResult
+import persona.platform.phonetools.control.ClipboardProvenanceLedger
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.time.ZoneId
@@ -43,6 +44,9 @@ class AndroidPhoneTools(context: Context, private val foreground: () -> Boolean)
             "phone_location_current" -> {
                 if (!foreground()) PhoneToolText.needsForeground() else LocationTool(context).current()
             }
+            "phone_location_search" -> MapsTool(context).search(args)
+            "phone_maps_search_nearby" -> MapsTool(context).searchNearby(args, foreground())
+            "phone_maps_navigate" -> if (foreground()) MapsTool(context).navigate(args) else PhoneToolText.needsForeground()
             "phone_health_summary" -> Health.summary(context, args)
             "phone_workouts_recent" -> Workouts.recent(context, args)
             "phone_workout_detail" -> Workouts.detail(context, args)
@@ -58,7 +62,16 @@ class AndroidPhoneTools(context: Context, private val foreground: () -> Boolean)
                     // An empty string is a request too: it clears the clipboard (iOS keeps it writable).
                     val text = args.raw("text") ?: invalid("text is required")
                     clipboard.setPrimaryClip(ClipData.newPlainText("Persona", text))
-                    PhoneToolResult.text(buildJsonObject { put("ok", true); put("characters", text.characters()) }.toString())
+                    val proof = if (text.isEmpty()) null else ClipboardProvenanceLedger.shared.record(text)
+                    PhoneToolResult.text(buildJsonObject {
+                        put("ok", true)
+                        put("characters", text.characters())
+                        if (proof != null) {
+                            // Proof for the verified phone_control paste path; no plaintext is returned.
+                            put("sha256", proof.sha256)
+                            put("nonce", proof.nonce)
+                        }
+                    }.toString())
                 } else {
                     val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
                     PhoneToolResult.text(buildJsonObject {
@@ -69,6 +82,13 @@ class AndroidPhoneTools(context: Context, private val foreground: () -> Boolean)
                 }
             }
             "phone_call_start" -> if (foreground()) CallTool.start(context, args) else PhoneToolText.needsForeground()
+            "phone_messages_compose" -> if (foreground()) MessagesTool.compose(context, args) else PhoneToolText.needsForeground()
+            "phone_alarm_create" -> if (foreground()) AlarmsTool.create(context, args) else PhoneToolText.needsForeground()
+            "phone_timer_start" -> if (foreground()) AlarmsTool.startTimer(context, args) else PhoneToolText.needsForeground()
+            "phone_alarm_cancel" -> if (foreground()) AlarmsTool.cancel(context, args) else PhoneToolText.needsForeground()
+            "phone_media_play" -> MediaTool(context).play(args)
+            "phone_media_control" -> MediaTool(context).control(args)
+            "phone_media_open" -> if (foreground()) MediaTool(context).open(args) else PhoneToolText.needsForeground()
             "phone_notify" -> PhoneNotifications(context).schedule(args)
             "phone_notifications_list" -> PhoneNotifications(context).list(args.int("limit", 50, 1, 100))
             else -> PhoneToolText.unknownTool(name, emptyList())

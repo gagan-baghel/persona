@@ -8,28 +8,11 @@ import (
 	"reflect"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-type countingBlockerQueueStore struct {
-	*memBlockerQueueStore
-	sweeps atomic.Int32
-}
-
-func newCountingBlockerQueueStore() *countingBlockerQueueStore {
-	return &countingBlockerQueueStore{
-		memBlockerQueueStore: newMemBlockerQueueStore(),
-	}
-}
-
-func (c *countingBlockerQueueStore) TaskPlansQueued(ctx context.Context, now time.Time) ([]db.TaskPlanRow, error) {
-	c.sweeps.Add(1)
-	return c.memBlockerQueueStore.TaskPlansQueued(ctx, now)
-}
 
 func TestTodosV2BlockerExternalPRCaseInsensitiveFastPath(t *testing.T) {
 	cases := []struct {
@@ -94,7 +77,7 @@ func TestTodosV2BlockerExternalPRCaseInsensitiveFastPath(t *testing.T) {
 }
 
 func TestTodosV2BlockerBatchUnblockDeduplicatesSweep(t *testing.T) {
-	st := newCountingBlockerQueueStore()
+	st := newMemBlockerQueueStore()
 	s, _ := newQuietServiceOn(t, st)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	s.briefsOptional = true

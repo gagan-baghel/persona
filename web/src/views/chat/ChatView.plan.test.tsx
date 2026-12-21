@@ -26,8 +26,14 @@ const media = vi.hoisted(() => {
   g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   // jsdom has no CSS namespace
   g.CSS ??= { escape: (s: string) => s.replace(/["\\]/g, "\\$&") };
-  // the card is inside a folded summary, never drawn: the pill shows without any report
-  g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+  // the plan's chip in the running header is scrolled out of the chat's view: the pill shows
+  g.IntersectionObserver = class {
+    constructor(private cb: IntersectionObserverCallback) {}
+    observe(target: Element) { this.cb([{ target, isIntersecting: false } as unknown as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  };
   return {
     set(q: string, matches: boolean) {
       const e = entry(q);
@@ -42,7 +48,7 @@ vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "session", mid: "m", sid: "s" }) }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { reset, upsertSession } = await import("../../lib/store");
 const { SHORT } = await import("../../lib/viewport");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

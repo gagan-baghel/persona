@@ -11,6 +11,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.UUID
 import persona.core.contracts.InboxExternalEntity
+import persona.core.contracts.InboxFolderMove
+import persona.core.contracts.InboxFolderSettingsPatch
+import persona.core.contracts.InboxFolderState
 import persona.core.contracts.InboxLinkedTask
 import persona.core.contracts.SessionKey
 import persona.core.contracts.LarkReaction
@@ -282,6 +285,15 @@ interface InboxRepository : persona.core.contracts.api.InboxRepository {
         error("Inbox policies unavailable")
     /** Removes a rule by its id ("Rules" › Remove) on [manager] (the one "Rules" read it from), else the default. */
     suspend fun removePolicy(id: String, manager: String? = null): Unit = error("Inbox policies unavailable")
+
+    /** Folder settings and hub folder counts for [manager] (null: default/active manager); null when unsupported (404/405). */
+    suspend fun inboxFolders(manager: String? = null): InboxFolderState? = null
+    /** Saves automatic folder filing and/or folder rules for [manager] (null: default/active manager). */
+    suspend fun updateInboxFolders(patch: InboxFolderSettingsPatch, manager: String? = null): InboxFolderState =
+        throw UnsupportedOperationException("Inbox folders unavailable")
+    /** Moves [record] to a folder path, manual Unfiled, or lets AI decide, reconciling snapshot state and returning the updated record. */
+    suspend fun moveInboxItemFolder(record: InboxRecord, move: InboxFolderMove): InboxRecord =
+        throw UnsupportedOperationException("Inbox folders unavailable")
 }
 
 enum class InboxFoldedState { Omitted, Loading, Loaded, Failed }
@@ -613,6 +625,8 @@ data class InboxPreferences(
     val grouping: String = persona.core.domain.inbox.InboxGroups.SOURCE,
     /** The groups opened or folded against how they start, as "section/key" (InboxGroups.isOpen). */
     val folds: List<String> = emptyList(),
+    /** Active folder filter (`""` all folders, `"/"` unfiled, or a folder path). */
+    val folder: String = "",
 )
 
 /** Where a manager's done history goes on: after the entry done at [before] with id [beforeId] (the hub's `next`). */

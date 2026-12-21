@@ -77,3 +77,17 @@ func TestSourceChatFlagsOnTheWire(t *testing.T) {
 		t.Fatalf("got %s\nwant %s", raw, want)
 	}
 }
+
+func TestBodyFieldsRollingUpgrade(t *testing.T) {
+	var item Item
+	if err := json.Unmarshal([]byte(`{"id":"doc","body_state":"pending_sync","body_bytes":4,"future":true}`), &item); err != nil || item.BodyState != "pending_sync" || item.BodyBytes != 4 {
+		t.Fatal(item, err)
+	}
+	raw, err := json.Marshal(item)
+	var old struct {
+		ID string `json:"id"`
+	}
+	if err != nil || json.Unmarshal(raw, &old) != nil || old.ID != "doc" {
+		t.Fatal(string(raw), err)
+	}
+}

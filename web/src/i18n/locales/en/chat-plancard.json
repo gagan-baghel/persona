@@ -1,4 +1,5 @@
 {
   "step_of": "Step {step} of {total}",
-  "close": "Close Plan"
+  "close": "Close Plan",
+  "chip_label": "Plan: step {step} of {total}, {current}"
 }

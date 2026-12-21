@@ -262,11 +262,13 @@ extension AppModel {
     static let sentWait: TimeInterval = 60 + 90 * 10
 
     func saveOutbox() {
-        outboxWriter.run { [weak self] in // one write at a time, the latest last
-            guard let self else { return }
-            let list = self.chats.flatMap { key, store in store.pending.map { OutboxEntry(key: key, message: $0) } }
-            StateCache.save(Self.outboxName, list, in: self.stateFolder)
-        }
+        outboxWriter.run { [weak self] in self?.writeOutbox() }
+    }
+
+    /// The first dispatch and debounced saves must reach disk in order, even for a large outbox.
+    func writeOutbox() {
+        let list = chats.flatMap { key, store in store.pending.map { OutboxEntry(key: key, message: $0) } }
+        StateCache.saveIfChanged(Self.outboxName, list, in: stateFolder)
     }
 
     /// At launch: what was still going out comes back as waiting (a resend carries the same id, so one that did

@@ -12,13 +12,14 @@
 // option replaces the old one locally (the wire value stays an array), so a replacement never shows two chosen or a
 // too-many error. Drafts stay through any failure or conflict. One write at a time, and a conflict or an uncertain write
 // needs Reload first.
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { formatList, t } from "../../../i18n";
 import { ConfigurationController, draftValue, type FieldState, type FormState, type Problem } from "../../../lib/configuration/controller";
 import { ERROR_CODES, fieldValue, sameValue, scalarLength, type ConfigurationDocument, type ConfigurationField, type ConfigurationGroup, type ConfigurationSource, type FieldValue, type KnownField } from "../../../lib/configuration/contract";
 import { invalidConditions, type ConfigurationGuidance, type GuidanceNote } from "../../../lib/configuration/guidance";
-import { Button, Dialog, Loading, Spinner } from "../../../ui/atoms";
+import { Button, cx, Dialog, Loading, Spinner } from "../../../ui/atoms";
 import { CheckMark } from "../../../ui/CheckMark";
+import { Disclosure } from "../../../ui/Disclosure";
 import { inputClass, Segmented, textareaClass } from "../../assistant/parts";
 import { ChoiceRows } from "../ProviderFields";
 import { Group, RowFailed, settingsInputClass, Switch } from "../SettingsParts";
@@ -36,7 +37,7 @@ type FieldExtra = (field: ConfigurationField, ctl: ConfigurationController, s: F
 type FieldBadge = { id: string; content: ReactNode };
 type TocTitleResolver = (doc: ConfigurationDocument, group: ConfigurationGroup) => string | undefined;
 
-export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, afterFields, tocTitle }: { source: ConfigurationSource; fieldExtra?: FieldExtra; guidance?: ConfigurationGuidance; fieldBadge?: FieldBadge; afterFields?: ReactNode; tocTitle?: TocTitleResolver }) {
+export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, beforeFields, afterFields, tocTitle, embedded, labCard }: { source: ConfigurationSource; fieldExtra?: FieldExtra; guidance?: ConfigurationGuidance; fieldBadge?: FieldBadge; beforeFields?: ReactNode; afterFields?: ReactNode; tocTitle?: TocTitleResolver; embedded?: boolean; labCard?: boolean }) {
   const [ctl, setCtl] = useState<ConfigurationController | null>(null);
   useEffect(() => {
     const c = new ConfigurationController(source, guidance);
@@ -47,8 +48,8 @@ export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, af
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source.key]);
   useLayoutEffect(() => ctl?.setGuidance(guidance), [ctl, guidance]);
-  if (!ctl || ctl.source.key !== source.key) return <FormLoading />;
-  return <ConfigurationFormView ctl={ctl} fieldBadge={fieldBadge} fieldExtra={fieldExtra} afterFields={afterFields} tocTitle={tocTitle} />;
+  if (!ctl || ctl.source.key !== source.key) return embedded ? <div className="px-4 py-3"><Loading /></div> : <FormLoading />;
+  return <ConfigurationFormView ctl={ctl} fieldBadge={fieldBadge} fieldExtra={fieldExtra} beforeFields={beforeFields} afterFields={afterFields} tocTitle={tocTitle} embedded={embedded} labCard={labCard} />;
 }
 
 function FormLoading() {
@@ -65,30 +66,37 @@ export function ConfigurationFormView({
   ctl,
   fieldBadge,
   fieldExtra,
+  beforeFields,
   afterFields,
   tocTitle,
   embedded = false,
+  labCard = false,
   hideDefaultWhenAtDefault = false,
   onReload = () => ctl.reload(),
 }: {
   ctl: ConfigurationController;
   fieldBadge?: FieldBadge;
   fieldExtra?: FieldExtra;
+  /** A row at the top of the first group, inside its card (a themed card's summary and shortcuts). */
+  beforeFields?: ReactNode;
   afterFields?: ReactNode;
   tocTitle?: TocTitleResolver;
   embedded?: boolean;
+  /** The Labs page supplies the category heading and folds each field's supporting details. */
+  labCard?: boolean;
   /** Suppress the redundant "Default <value>" footer line while the field already equals its default. */
   hideDefaultWhenAtDefault?: boolean;
   onReload?: () => void;
 }) {
   const s = useSyncExternalStore(ctl.subscribe, ctl.snapshot);
   const heading = useRef<HTMLHeadingElement>(null);
+  const form = useRef<HTMLElement>(null);
   const previouslyConfirming = useRef(false);
   const request = s.confirmation;
   const descriptionId = useId();
   useEffect(() => {
     if (!request && previouslyConfirming.current && document.activeElement === document.body) {
-      heading.current?.focus({ preventScroll: true });
+      (heading.current ?? form.current)?.focus({ preventScroll: true });
     }
     previouslyConfirming.current = !!request;
   }, [request]);
@@ -137,6 +145,7 @@ export function ConfigurationFormView({
         {banners}
         {doc.groups.map((g, i) => (
           <div key={g.id} className="divide-y divide-line">
+            {i === 0 ? beforeFields : null}
             {g.fields.map((f) => (
               <FieldRow
                 key={f.id}
@@ -145,7 +154,8 @@ export function ConfigurationFormView({
                 field={f}
                 badge={fieldBadge?.id === f.id ? fieldBadge.content : undefined}
                 extra={fieldExtra?.(f, ctl, s)}
-                hideDefaultWhenAtDefault={hideDefaultWhenAtDefault}
+                foldDetails={labCard}
+                hideDefaultWhenAtDefault={hideDefaultWhenAtDefault || labCard}
               />
             ))}
             {i === doc.groups.length - 1 ? afterFields : null}
@@ -157,15 +167,20 @@ export function ConfigurationFormView({
   }
 
   return (
-    <section aria-label={doc.title} data-configuration={doc.id}>
-      <div className="mb-1.5 px-1">
-        <h2 ref={heading} tabIndex={-1} className="text-label font-medium text-ink-3">{doc.title}</h2>
+    <section ref={form} tabIndex={labCard ? -1 : undefined} aria-label={doc.title} data-configuration={doc.id}>
+      {(!labCard || doc.description || Boolean(ctl.guidance?.notes?.length)) && <div className="mb-1.5 px-1">
+        {!labCard && <h2 ref={heading} tabIndex={-1} className="text-label font-medium text-ink-3">{doc.title}</h2>}
         {doc.description && <p className="mt-0.5 text-submeta leading-relaxed text-ink-3">{doc.description}</p>}
         <Notes notes={ctl.guidance?.notes} />
-      </div>
+      </div>}
       {banners}
       {doc.groups.map((g, i) => (
-        <Group key={g.id} title={g.title || undefined} tocTitle={tocTitle?.(doc, g)} footer={g.description} anchor={`configuration-${doc.id}-${g.id}`}>
+        <Group key={g.id} title={labCard ? undefined : g.title || undefined} toc={!labCard}
+          tocTitle={labCard ? undefined : tocTitle?.(doc, g)} footer={g.description} anchor={`configuration-${doc.id}-${g.id}`}>
+          {labCard && g.fields.length > 1 && g.title && g.title !== t("settings-labs.trial") && (
+            <h3 className="px-4 py-2.5 text-meta font-medium text-ink">{g.title}</h3>
+          )}
+          {i === 0 ? beforeFields : null}
           {g.fields.map((f) => (
             <FieldRow
               key={f.id}
@@ -174,6 +189,8 @@ export function ConfigurationFormView({
               field={f}
               badge={fieldBadge?.id === f.id ? fieldBadge.content : undefined}
               extra={fieldExtra?.(f, ctl, s)}
+              foldDetails={labCard}
+              hideDefaultWhenAtDefault={labCard}
             />
           ))}
           {i === doc.groups.length - 1 ? afterFields : null}
@@ -212,12 +229,24 @@ function valueText(field: KnownField, v: FieldValue): string {
   }
 }
 
-function FieldRow({ ctl, s, field, badge, extra, hideDefaultWhenAtDefault = false }: {
+/** What a page adds to a field, by its document's and its own id: Labs marks a feature's stage, a choice of the owner's
+ *  own and the way back to the default (docs/architecture/feature-channels.md). `ownDefault` drops the form's default
+ *  line and reset, since the marks say what the default is. */
+export interface FieldMarks {
+  badge?: ReactNode;
+  notice?: ReactNode;
+  details?: ReactNode;
+  ownDefault?: boolean;
+}
+export const FieldMarksContext = createContext<((doc: string, field: string) => FieldMarks | undefined) | null>(null);
+
+function FieldRow({ ctl, s, field, badge, extra, foldDetails = false, hideDefaultWhenAtDefault = false }: {
   ctl: ConfigurationController;
   s: FormState;
   field: ConfigurationField;
   badge?: ReactNode;
   extra?: ReactNode;
+  foldDetails?: boolean;
   hideDefaultWhenAtDefault?: boolean;
 }) {
   const titleId = useId();
@@ -225,6 +254,7 @@ function FieldRow({ ctl, s, field, badge, extra, hideDefaultWhenAtDefault = fals
   const countId = useId();
   const invalidId = useId();
   const doc = s.doc!;
+  const marks = useContext(FieldMarksContext)?.(doc.id, field.id);
   const fs: FieldState = s.fields[field.id] ?? {};
   const notice = doc.notices?.[field.id];
   const known = field.kind === "unsupported" ? null : field;
@@ -245,22 +275,35 @@ function FieldRow({ ctl, s, field, badge, extra, hideDefaultWhenAtDefault = fals
   const count = known?.kind === "text" && known.text.max_length !== undefined ? t("settings-configuration.count", { n: scalarLength(text), max: known.text.max_length }) : undefined;
   const invalid = !!known && value === undefined;
   const described = [field.description ? descId : undefined, count !== undefined ? countId : undefined, invalid ? invalidId : undefined].filter(Boolean).join(" ") || undefined;
-  const resettable = !!known && editable && !selectionDirty && (value === undefined || !sameValue(value, known.default));
+  const resettable = !!known && editable && !selectionDirty && !marks?.ownDefault && (value === undefined || !sameValue(value, known.default));
+
+  const details = field.details?.length || marks?.details ? (
+    <>
+      {field.details?.length ? (
+        <dl className={cx("grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-submeta leading-snug", !foldDetails && "mt-1.5")}>
+          {field.details.map((d, i) => <Detail key={i} term={d.title}>{d.description}</Detail>)}
+        </dl>
+      ) : null}
+      {marks?.details}
+    </>
+  ) : null;
+  const titleBadge = marks?.badge ? <>{badge}{marks.badge}</> : badge;
 
   return (
     <div data-settings-row={`configuration-${doc.id}-${field.id}`} data-configuration-field={field.id} data-kind={field.kind} className="px-4 py-2.5">
-      <div className="flex flex-col gap-x-3 gap-y-1.5 sm:flex-row sm:items-start">
+      <div className={cx("flex gap-x-3 gap-y-1.5", foldDetails && known?.kind === "toggle" ? "items-start" : "flex-col sm:flex-row sm:items-start")}>
         <div className="min-w-0 flex-1">
-          {badge ? (
+          {titleBadge ? (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink">
               <span id={titleId}>{field.title}</span>
-              {badge}
+              {titleBadge}
             </div>
           ) : <div id={titleId} className="text-meta text-ink">{field.title}</div>}
           {field.description && <p id={descId} className="mt-0.5 text-submeta leading-snug text-ink-3">{field.description}</p>}
         </div>
         {known && inline && <div className="shrink-0"><InlineControl ctl={ctl} field={known} shown={shown} can={can} titleId={titleId} descId={described} invalidValue={invalid} /></div>}
       </div>
+      {marks?.notice}
       {known && !inline && (
         <div className="mt-2">
           <BlockControl ctl={ctl} field={known} shown={shown} fs={fs} can={can} editable={editable} titleId={titleId} descId={described} dirty={typedDirty} />
@@ -274,16 +317,9 @@ function FieldRow({ ctl, s, field, badge, extra, hideDefaultWhenAtDefault = fals
       {field.kind === "unsupported" && <Note tone="caution">{field.reason === "kind" ? t("settings-configuration.unsupported_kind") : t("settings-configuration.unsupported_definition")}</Note>}
       {invalid && <Note id={invalidId} tone="caution">{t("settings-configuration.invalid_value")}</Note>}
       {known?.disabled_reason ? <Note>{known.disabled_reason}</Note> : known?.read_only ? <Note>{t("settings-configuration.read_only")}</Note> : null}
-      {known && known.details?.length ? (
-        <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-submeta leading-snug">
-          {known.details.map((d, i) => <Detail key={i} term={d.title}>{d.description}</Detail>)}
-        </dl>
-      ) : null}
-      {!known && field.details?.length ? (
-        <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-submeta leading-snug">
-          {field.details.map((d, i) => <Detail key={i} term={d.title}>{d.description}</Detail>)}
-        </dl>
-      ) : null}
+      {details && (foldDetails
+        ? <Disclosure className="mt-1.5" data-configuration-details="">{details}</Disclosure>
+        : details)}
       {known && (
         <FieldFooter
           ctl={ctl}
@@ -295,7 +331,7 @@ function FieldRow({ ctl, s, field, badge, extra, hideDefaultWhenAtDefault = fals
           countId={countId}
           busy={s.busy === field.id}
           saved={fs.saved}
-          showDefault={!hideDefaultWhenAtDefault || resettable}
+          showDefault={!marks?.ownDefault && (!hideDefaultWhenAtDefault || resettable)}
         />
       )}
     </div>
@@ -315,9 +351,9 @@ function FieldFooter({ ctl, field, can, resettable, dirty, count, countId, busy,
   saved?: FieldState["saved"];
   showDefault?: boolean;
 }) {
-  if (!showDefault && count === undefined && !busy && !saved && !resettable && !dirty) return null;
+  const visible = showDefault || count !== undefined || busy || saved || resettable || dirty;
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+    <div className={visible ? "mt-2 flex flex-wrap items-center gap-x-2 gap-y-1" : "sr-only"}>
       {showDefault && (
         <span className="min-w-0 text-submeta leading-snug text-ink-3">
           {t("settings-configuration.default")} <span className="text-ink-2">{valueText(field, field.default)}</span>

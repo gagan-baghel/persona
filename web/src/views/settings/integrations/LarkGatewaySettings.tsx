@@ -59,8 +59,8 @@ function LarkAccountRow({ a, isDefault }: { a: LarkAccount; isDefault: boolean }
     <div data-account={a.id} className="flex items-center gap-3 px-4 py-2.5">
       <LarkAvatar name={accountTitle(a)} size={30} avatarURL={a.avatar_url} avatar={a.avatar} account={a.id} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] text-ink">{accountTitle(a)}</div>
-        <div className={cx("mt-0.5 truncate text-[11.5px]", a.signed_in ? "text-ink-3" : "text-red")}>{detail}</div>
+        <div className="truncate text-meta text-ink">{accountTitle(a)}</div>
+        <div className={cx("mt-0.5 truncate text-submeta", a.signed_in ? "text-ink-3" : "text-red")}>{detail}</div>
       </div>
       {isDefault && <Pill>{t("settings-connectors.default")}</Pill>}
       {a.signed_in && a.unread > 0 && <Count n={a.unread} />}

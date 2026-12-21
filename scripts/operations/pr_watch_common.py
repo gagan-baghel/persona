@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -99,7 +100,7 @@ def clean_env(environ=None):
     return env
 
 
-def run(argv, cwd=None, timeout=120, environ=None, input_text=None):
+def run(argv, cwd=None, timeout=120, environ=None, input_text=None, stop_grace=10, wait_for_group=False):
     """Run an argv command with a bounded lifetime, including its process group."""
     if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(x, str) for x in argv):
         raise WatchError("a command must be a non-empty argv list")
@@ -124,8 +125,10 @@ def run(argv, cwd=None, timeout=120, environ=None, input_text=None):
             options.seek(0)
             arguments = [arguments[0], "--args", str(options.fileno()), *arguments[command + 1:]]
             pass_fds = (options.fileno(),)
-            return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds)
-    return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds)
+            return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds,
+                                stop_grace=stop_grace, wait_for_group=wait_for_group)
+    return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds,
+                        stop_grace=stop_grace, wait_for_group=wait_for_group)
 
 
 def _bounded_command(argv):
@@ -137,7 +140,7 @@ def _bounded_command(argv):
     return shlex.split(wrapper) + list(argv)
 
 
-def _run_process(argv, cwd, timeout, environ, input_text, pass_fds):
+def _run_process(argv, cwd, timeout, environ, input_text, pass_fds, stop_grace=10, wait_for_group=False):
     proc = subprocess.Popen(
         _bounded_command(argv), cwd=cwd, env=clean_env(environ), stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, pass_fds=pass_fds,
@@ -145,10 +148,10 @@ def _run_process(argv, cwd, timeout, environ, input_text, pass_fds):
     try:
         stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
     except subprocess.TimeoutExpired:
-        stop_process(proc)
+        stop_process(proc, grace=stop_grace, wait_for_group=wait_for_group)
         raise WatchError("command timed out after %ss: %s" % (timeout, Path(argv[0]).name))
     except BaseException:
-        stop_process(proc)
+        stop_process(proc, grace=stop_grace, wait_for_group=wait_for_group)
         raise
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
@@ -170,18 +173,44 @@ def _kill_process_group(pid, sig):
         pass
 
 
-def stop_process(proc):
+def _group_has_members(pid):
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_process(proc, grace=10, wait_for_group=False):
     try:
         if proc.returncode is not None:
             return
         _kill_process_group(proc.pid, signal.SIGTERM)
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            pass
-        # Always signal the process group with SIGKILL even if the session leader
-        # exited on SIGTERM, so detached descendants cannot linger holding pipes or locks.
-        _kill_process_group(proc.pid, signal.SIGKILL)
+        if wait_for_group:
+            # Wait for the entire process group to empty up to `grace` seconds so cleanup handlers
+            # such as merge_verify.py can remove temporary worktrees before SIGKILL lands.
+            deadline = time.monotonic() + max(0.0, float(grace))
+            while time.monotonic() < deadline:
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=0.1)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if not _group_has_members(proc.pid):
+                    break
+                time.sleep(0.1)
+            if _group_has_members(proc.pid) or proc.poll() is None:
+                _kill_process_group(proc.pid, signal.SIGKILL)
+        else:
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+            # Always signal the process group with SIGKILL even if the session leader
+            # exited on SIGTERM, so detached descendants cannot linger holding pipes or locks.
+            _kill_process_group(proc.pid, signal.SIGKILL)
         if proc.returncode is None:
             try:
                 proc.wait(timeout=10)

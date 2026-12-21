@@ -37,22 +37,6 @@
   margin-block-start: auto;
 }
 
-.health-empty {
-  display: grid;
-  flex: 1;
-  align-content: center;
-  justify-items: center;
-  gap: .75rem;
-  min-height: 0;
-  overflow: auto;
-  padding: 1rem;
-  text-align: center;
-  color: var(--ink-2);
-  font-size: .875rem;
-  overflow-wrap: anywhere;
-}
-
-.health-empty h2,
 .health-dashboard-header h2 {
   color: var(--ink);
   font-weight: 600;
@@ -238,4 +222,150 @@
   .health-dashboard-header {
     padding-inline: .75rem;
   }
+}
+
+/* The Health trial has its own width so the existing workspace keeps its saved presentation. */
+@container health-workspace (width >= 1024px) {
+  .health-workspace[data-enhanced] .health-dashboard {
+    flex-basis: min(clamp(24rem, 36cqi, 30rem), calc(100cqi - 560px));
+  }
+}
+
+.health-workspace[data-enhanced] .health-dashboard-header {
+  gap: var(--spacing);
+}
+
+.health-workspace[data-enhanced] .health-dashboard-header h2 {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.health-workspace[data-enhanced] .health-dashboard-body:not([hidden]) {
+  overflow-wrap: anywhere;
+}
+
+.health-dashboard-body[hidden] {
+  display: none;
+}
+
+.health-strength-layout {
+  display: grid;
+  gap: calc(var(--spacing) * 3);
+  min-width: 0;
+}
+
+.health-strength-priority,
+.health-strength-recent,
+.health-intake-row {
+  min-width: 0;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.health-strength-priority,
+.health-strength-recent {
+  padding-block: calc(var(--spacing) * 2);
+}
+
+.health-strength-priority h3,
+.health-strength-recent h3 {
+  font-size: var(--text-card-title);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.health-strength-priority {
+  border: 1px solid var(--line);
+}
+
+.health-strength-priority button,
+.health-strength-recent button:not([aria-label]) {
+  white-space: normal;
+}
+
+.health-strength-more {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing);
+  width: 100%;
+  min-height: 2.75rem;
+  padding-inline: calc(var(--spacing) * 4);
+  font-size: var(--text-meta);
+  color: var(--ink-2);
+}
+
+.health-strength-shortcuts,
+.health-intake-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing);
+}
+
+.health-strength-shortcuts > button {
+  flex: 1 1 auto;
+}
+
+.health-strength-priority button,
+.health-strength-shortcuts > button,
+.health-dashboard button.health-dashboard-action,
+.health-intake-actions > button {
+  min-block-size: 2.75rem;
+  min-inline-size: 2.75rem;
+  height: auto;
+  white-space: normal;
+}
+
+.health-overview-link,
+.health-intake-link {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 2.75rem;
+  border-radius: var(--radius-control);
+  color: var(--accent-ink);
+}
+
+.health-overview-link {
+  padding-inline: calc(var(--spacing) * 2);
+  font-size: var(--text-meta);
+}
+
+.health-overview-link:hover,
+.health-intake-link:hover,
+.health-strength-more:hover {
+  background: var(--hover);
+}
+
+.health-intake-list {
+  display: grid;
+  gap: calc(var(--spacing) * 2);
+}
+
+.health-intake-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--spacing) * 2);
+  padding: calc(var(--spacing) * 2);
+}
+
+.health-intake-link {
+  min-width: 0;
+  padding-inline: calc(var(--spacing) * 2);
+  color: var(--ink);
+}
+
+/* Persona View rows and labels can grow in the dashboard as browser text size increases. */
+:is(.health-strength-layout, [data-health-detail]) button > .min-w-0 > .truncate,
+:is(.health-strength-layout, [data-health-detail]) button > .truncate,
+.health-strength-recent .truncate {
+  white-space: normal;
+}
+
+:is(.health-strength-layout, [data-health-detail]) button .line-clamp-2 {
+  display: block;
 }

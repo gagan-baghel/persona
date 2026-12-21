@@ -1,5 +1,5 @@
 // A link's prefilled text (lib/link-text.ts, docs/protocol/deep-links.md "Prefilled text") applied to the box this page
-// shows: its own chunk, which the Persona page asks for only when its address carries `text=` (views/PersonaAssistant.tsx
+// shows: its own chunk, which the Persona page asks for only when its address carries `text=` (views/shell/overlays/PersonaAssistant.tsx
 // `useLinkText`), so none of it is on the first screen.
 import { stripBase } from "../../lib/base";
 import { sendLinkText } from "../../lib/drafts";

@@ -17,10 +17,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/conversationtopics/topicprogress"
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -52,9 +51,8 @@ type Host interface {
 	IsBackgroundSession(ctx context.Context, id string) bool
 	// IsGuest says whether machine's session is a guest's (Service.isGuest).
 	IsGuest(ctx context.Context, machine string, session string) bool
-	// Launcher is the launcher the settings name, which a conversation with no engine of its own is adopted under
-	// (Service.conversationTopicLauncher).
-	Launcher(ctx context.Context) string
+	// KnowledgeModel provides the configured knowledge model for automatic organization.
+	KnowledgeModel() JSONModel
 	// LogicalChanged tells the logical conversations' readers that one changed (Service.logicalChanged).
 	LogicalChanged()
 	// LogicalConversationSpace is the space logical conversation c runs in; false when it is not known
@@ -65,21 +63,16 @@ type Host interface {
 	// LogicalHistoryPage is a page of logical conversation c's history, read through st
 	// (Service.logicalHistoryPage).
 	LogicalHistoryPage(ctx context.Context, st LogicalStore, c *db.LogicalConversation, p durablehistory.Params) (durablehistory.Page, error)
-	// Models is the models component, for the launchers' agents and the topics' model (Service.models).
-	Models() *models.Component
 	// NoteSpace notes the space machine's conversation id runs in, from its listed row or as the main
 	// conversation's; false when it is neither (Service.conversationTopicNoteSpace).
 	NoteSpace(ctx context.Context, machine string, id string, row proto.Session, listed bool) bool
 	// Persistent says whether the board of machine's conversation id outlives the conversation
 	// (Service.conversationTopicBoardPersistent).
 	Persistent(ctx context.Context, machine string, id string) bool
-	// PhysicalAliases are the ids machine's conversations are kept under, its own first (Service.physicalAliases).
+	// PhysicalAliases lists all ids for the physical machine (Service.physicalAliases).
 	PhysicalAliases(machine string) []string
 	// PhysicalHistoryCall is a history call to machine (Service.physicalHistoryCall).
 	PhysicalHistoryCall(ctx context.Context, machine string, method string, p any, out any) error
-	// PhysicalLogicalConversation is the logical conversation machine's session belongs to, read through st; nil
-	// without one (Service.physicalLogicalConversation).
-	PhysicalLogicalConversation(ctx context.Context, st LogicalStore, machine string, session string) (*db.LogicalConversation, error)
 	// PhysicalSameMachine says whether two machine ids name one physical machine (Service.physicalSameMachine).
 	PhysicalSameMachine(a string, b string) bool
 	// RecoverySpace is the space a compaction recovery hook belongs to; false when the topics stay out of it
@@ -87,6 +80,9 @@ type Host interface {
 	RecoverySpace(ctx context.Context, p assistantwire.ContextParams) (string, bool)
 	// RequestMachine is the machine a request's conversation id runs on (Service.conversationTopicRequestMachine).
 	RequestMachine(ctx context.Context, id string) string
+	// SourceExecutionIdentity identifies the session's original engine for adoption, falling back to the
+	// configured launcher when the listed session has no usable identity.
+	SourceExecutionIdentity(ctx context.Context, machine string, row proto.Session, listed bool) string
 	// SpaceConversationOnMachine is conversation id on machine, within the space in names
 	// (Service.spaceConversationOnMachine).
 	SpaceConversationOnMachine(ctx context.Context, machine string, id string, in *string) (proto.Session, error)
@@ -114,7 +110,7 @@ type LogicalStore interface {
 	ReleaseConversationLease(context.Context, *db.ConversationLease) error
 	CheckConversationEpoch(context.Context, string, string, int64) (*db.LogicalConversation, error)
 	BeginConversationSwitch(context.Context, string, string, db.ConversationSwitch) error
-	PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error
+	PrepareConversationSegment(context.Context, string, string, string, logwire.Segment, db.SegmentRoute, int) error
 	ActivateConversationSegment(context.Context, string, string, string, int64) error
 	ConversationSwitch(context.Context, string, string, string) (*db.ConversationSwitch, error)
 	ObserveConversationSource(context.Context, string, string, string) error

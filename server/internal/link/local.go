@@ -37,6 +37,7 @@ type Config struct {
 	HubName     string     `json:"hub_name,omitempty"`
 	MachineName string     `json:"machine_name,omitempty"` // the last display name received from the hub
 	FP          string     `json:"fp"`                     // pins the hub's TLS SubjectPublicKeyInfo by its base64url SHA-256 digest
+	FPNext      string     `json:"fp_next,omitempty"`      // staged next SPKI pin during zero-downtime TLS rotation
 	Trust       string     `json:"trust,omitempty"`        // TrustSystem enables CA and hostname verification only when FP is empty
 	Token       string     `json:"token"`
 	Endpoints   []Endpoint `json:"endpoints"`
@@ -44,8 +45,11 @@ type Config struct {
 	Proxy       string     `json:"proxy,omitempty"`        // an outbound HTTP(S) CONNECT proxy; "off" disables environment proxies
 	ProxyAlways bool       `json:"proxy_always,omitempty"` // SSH.Always takes precedence over ProxyAlways
 	ProxyFirst  bool       `json:"proxy_first,omitempty"`
-	Mode        string     `json:"mode,omitempty"` // ModeActive (also when empty: files from before passive mode) or ModePassive
-	Passive     *Passive   `json:"passive,omitempty"`
+	// Via: the entry hubs the hub named (its pairing link, then its endpoints updates), through which Link reaches it
+	// when it does not answer directly (entry.go). An outbound proxy set here comes first.
+	Via     []Entry  `json:"via,omitempty"`
+	Mode    string   `json:"mode,omitempty"` // ModeActive (also when empty: files from before passive mode) or ModePassive
+	Passive *Passive `json:"passive,omitempty"`
 }
 
 // The two modes (docs/operations/link.md "Passive mode").
@@ -433,7 +437,9 @@ func interfaceIP(a net.Addr) netip.Addr {
 	return p.Addr().Unmap().WithZone("")
 }
 
-func isFallbackKind(kind string) bool { return kind == KindProxy || kind == KindSSH }
+func isFallbackKind(kind string) bool {
+	return kind == KindProxy || kind == KindSSH || kind == KindEntry
+}
 
 // Only the joined network watcher can invalidate the active loop's route hint while serving.
 type routeMemory struct {

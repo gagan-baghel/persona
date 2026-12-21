@@ -72,12 +72,13 @@ vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../..
 
 import { t } from "../../i18n";
 import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
-import { getInboxScopes, resetInboxScopesForTests, SCOPE_KEY, type InboxScope } from "../../lib/inbox-scopes";
+import { activateInboxScopes, getInboxScopes, reloadScoped, resetInboxScopesForTests, SCOPE_KEY, type InboxScope } from "../../lib/inbox-scopes";
 import { resetMailForTests } from "../../lib/mail";
 import { BUILTIN_MANAGER, resetManagerChoice } from "../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../lib/managers";
 import { toast } from "../../ui/atoms";
 import { Inbox } from "./Inbox";
+import { InboxList } from "./InboxList";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -329,6 +330,55 @@ describe("a scope picked", () => {
     expect(getInboxScopes().status).toBe("ok");
     expect(clean().disabled).toBe(false);
     expect(clean().textContent).toContain("Reviewer");
+  });
+
+  it("holds a retained selection until the scope answers, and closes its menu if a later answer fails", async () => {
+    keep(REVIEWER);
+    let answer!: () => void;
+    hub.scoped = (id) => new Promise<Reply>((resolve) => {
+      answer = () => resolve({ status: 200, body: { items: [hub.items[0]], scope: { id, name: "Reviewer" } } });
+    });
+    activateInboxScopes("");
+    // Pass the selection directly so the list also covers a parent that has not cleared it yet.
+    act(() => root.render(<InboxList picked={new Set(["r1"])} onPicked={vi.fn()} />));
+    await flush();
+    expect(host.querySelector("[data-pick-bar]")).toBeNull();
+    await act(async () => answer());
+    await flush();
+    const row = host.querySelector<HTMLElement>('[data-item="r1"][data-picked]')!;
+    expect(host.querySelector("[data-pick-bar]")).not.toBeNull();
+    act(() => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    expect(document.querySelector('[role="menu"]')?.textContent).toContain(t("inbox-inboxlist.mark_done_title"));
+
+    hub.scoped = () => ({ status: 503, code: "scope_unavailable" });
+    await act(async () => reloadScoped());
+    expect(rows()).toEqual(["r1"]);
+    expect(host.querySelector("[data-pick-bar], [data-picked]")).toBeNull();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>("[data-clean-all]")!.disabled).toBe(true);
+
+    hub.scoped = null;
+    await click(host.querySelector('[data-testid="inbox-scope-retry"]'));
+    expect(host.querySelector("[data-pick-bar]")).not.toBeNull();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(hub.calls.some((c) => c.path === "/inbox/bulk")).toBe(false);
+  });
+
+  it("drops an existing bulk confirmation when its cached scope is no longer verified", async () => {
+    keep(REVIEWER);
+    hub.items[0] = chat("r1", "oc_release", { updated_at: at(24 * 10) });
+    await mount();
+    const stale = t("inbox-inboxlist.stale_action", { days: 7 });
+    await click([...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === stale));
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    hub.scoped = () => ({ status: 500 });
+    await emit("inbox");
+    expect(getInboxScopes().status).toBe("failed");
+    expect(host.querySelector<HTMLButtonElement>("[data-clean-all]")!.disabled).toBe(true);
+    hub.scoped = null;
+    await click(host.querySelector('[data-testid="inbox-scope-retry"]'));
+    expect(document.querySelector('[role="dialog"]:not([inert]):not([data-closing])')).toBeNull();
+    expect(hub.calls.some((c) => c.path === "/inbox/bulk")).toBe(false);
   });
 
   it("goes back to all channels when the scope is gone, reads the scopes again and says so", async () => {

@@ -17,6 +17,7 @@ import persona.core.contracts.api.hubCodedFailure
 import persona.core.domain.sort.*
 import persona.core.domain.answer.requestSourceLabel
 import persona.core.domain.answer.RequestExpiry
+import persona.core.domain.answer.hasOptionPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -645,7 +646,7 @@ internal fun retainOpenedRows(
 }
 
 internal fun Interaction.quickQuestion(): Question? = questions?.singleOrNull()?.takeIf {
-    kind == "question" && !it.multiSelect && it.options.size in 1..4 && secret != true
+    kind == "question" && !it.multiSelect && it.options.size in 1..4 && secret != true && !hasOptionPreview
 }
 
 internal fun Interaction.sourceLabel(res: Resources, metadata: AgentsMetadata): String? =

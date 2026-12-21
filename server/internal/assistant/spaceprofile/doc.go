@@ -1,9 +1,8 @@
-// Package spaceprofile models space defaults, supervision, and workspace boundaries for assistant spaces.
+// Package spaceprofile models space defaults and workspace boundaries.
+// The legacy supervisor override is validated only for compatibility.
+// Active assignments live in the supervisor directory.
 //
-// Capabilities are shared across spaces: a space supplies defaults and configuration rather than capability blocks.
-// SpaceProfile defines:
-//   - a space's supervisor conversation (set in a track's config_override as "supervisor" beside its kind's
-//     supervision option; the one source of a space's supervisor on a card's custody chain),
+// The profile determines
 //   - each space's default list scope (own space by default, while supporting explicit main, named-space, or
 //     cross-space listing), and
 //   - its permitted agent working-directory root (defaulting to "<space dir>/work/"), unifying agent directory checks

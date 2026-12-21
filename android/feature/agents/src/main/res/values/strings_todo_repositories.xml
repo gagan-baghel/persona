@@ -4,7 +4,7 @@
     <string name="agents_todo_repos_edit">Edit</string>
     <string name="agents_todo_repos_empty">No repositories linked yet</string>
     <string name="agents_todo_repos_legacy_pr">Pull request</string>
-    <string name="agents_todo_repos_legacy_note">Read-only on an older hub</string>
+    <string name="agents_todo_repos_legacy_note">Read-only on an older Persona server</string>
     <string name="agents_todo_repos_load_failed">Couldn\'t load repository bindings</string>
     <string name="agents_todo_repos_retry">Retry</string>
     <string name="agents_todo_repos_ref_default">Default branch</string>

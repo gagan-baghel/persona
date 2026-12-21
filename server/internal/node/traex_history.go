@@ -9,7 +9,14 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
+
+// traexAgent is the canonical closed-set TRAE family id carried on the node's
+// string-typed agent fields. It stays as a thin alias so read-only history and
+// pane identification keep naming the family after the in-tree launch path moved
+// to the external runtime driver.
+const traexAgent = string(proto.DriverFamilyTraex)
 
 type traexHistoryRevisionCache struct {
 	stamp    string
@@ -100,6 +107,10 @@ func (n *Node) traexRefreshHistory(id string) {
 
 // Keep a conversation readable and listed after its terminal exits, as for rollout-backed agents.
 func (n *Node) traexSessions(seen map[string]bool) []proto.Session {
+	return n.traexSessionsIn(seen, nil)
+}
+
+func (n *Node) traexSessionsIn(seen map[string]bool, pass *codexListPass) []proto.Session {
 	var out []proto.Session
 	for id, t := range n.traexThreads() {
 		if seen[id] || !traexConversation(t) {
@@ -107,8 +118,8 @@ func (n *Node) traexSessions(seen map[string]bool) []proto.Session {
 		}
 		s := proto.Session{SessionID: id, Agent: traexAgent, Title: t.Title, Cwd: t.Cwd, Model: t.Model, Effort: t.Effort,
 			Status: proto.StatusOffline, UpdatedAt: t.updated(), CodexRoute: codexRouteTerminal}
-		if p := n.traexPath(id); p != "" {
-			if st, err := os.Stat(p); err == nil {
+		if p := n.traexPathIn(id, pass); p != "" {
+			if st, err := pass.stat(p); err == nil {
 				m := n.meta(p, st)
 				s.LastText, s.Rev = snippet(m.lastText), st.Size()
 				if !m.activity.IsZero() && (s.UpdatedAt.IsZero() || m.activity.After(s.UpdatedAt)) {
@@ -117,7 +128,7 @@ func (n *Node) traexSessions(seen map[string]bool) []proto.Session {
 				m.turnErr.set(&s)
 			}
 		}
-		n.decorate(&s)
+		n.decorateIn(&s, pass)
 		out = append(out, s)
 	}
 	// The final list's stable time sort must not inherit random map order for ties.
@@ -130,12 +141,12 @@ func (n *Node) traexSessions(seen map[string]bool) []proto.Session {
 // paginated thread read has no age or row limit; the history scan additionally asks for archived threads so archived
 // TRAE conversations stay reachable. A database read that fails (no sqlite CLI, older schema) falls back to the
 // cached unarchived snapshot the live list uses.
-func (n *Node) traexHistory(q sessionhistory.Query, ownedOnly bool) []sessionhistory.Item[sessionhistory.Row] {
+func (n *Node) traexHistory(q historywire.Query, ownedOnly bool) []sessionhistory.Item[historywire.Row] {
 	home := n.traexHome()
 	threads := n.traexHistoryThreads(home)
 	archived := n.traexArchivedSet(home)
 	keep := n.keptSessions()
-	var out []sessionhistory.Item[sessionhistory.Row]
+	var out []sessionhistory.Item[historywire.Row]
 	for id, t := range threads {
 		if !traexConversation(t) {
 			continue // subagent histories never become independent terminal conversations
@@ -170,7 +181,7 @@ func (n *Node) traexHistory(q sessionhistory.Query, ownedOnly bool) []sessionhis
 			Capabilities: &proto.SessionCapabilities{Read: true},
 		}
 		n.decorate(&s)
-		var r sessionhistory.Row
+		var r historywire.Row
 		r.Session = s
 		r.Source = historySourceTraex
 		r.ActiveAt = updated

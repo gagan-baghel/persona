@@ -6,7 +6,8 @@
 // while the page scrolls, and does not wait for Cua Driver, which the screen does not use. The screen is the screen-share
 // module's page of its own (core/module-host.ts `standalonePages`): while that module is off there is no button.
 import { MoveToManager } from "../ManagerParts";
-import { hostedManagersForMachine, offlineManagerOf, useRoster } from "../../lib/managers";
+import { offlineManagerOf, useRoster } from "../../lib/managers";
+import { hostedManagersForMachine } from "../../lib/managers-admin";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import { api, ApiError, enc, errorText, isAbort } from "../../lib/api";
 import { ago, byAttention, stateOf } from "../../lib/format";
@@ -42,6 +43,7 @@ import { alertLabel, launcherFailing, launcherHealthStale, launcherNotLoggedIn, 
 import { channelLabel, executionHealth } from "../../lib/execution";
 import { hubLabel, routeText } from "../../lib/mesh";
 import { machineDeployment } from "../../lib/machine-deploy";
+import { isPending, machineErrorText } from "../../lib/add-computer";
 import { classifyConnection } from "../../lib/node-health";
 import { SCREEN_PAGE, screenPath, showsScreen } from "../../lib/computer";
 import { openRemoteScreenSpatialWindow, useSpatialActive } from "../../lib/spatial";
@@ -83,6 +85,8 @@ import { ENGINE_HOSTS } from "../../lib/engines";
 import { NodeHealth } from "./NodeHealth";
 import { UsageSection } from "./UsageSection";
 import { AgyProfilesSection } from "./AgyProfilesSection";
+import { isAgyAccount } from "../../lib/agy-account-group";
+import { scrollBehavior } from "../../ui/stream/motion";
 import { MachineExtensionSections } from "../extensions/ExtensionPlaces";
 import { t } from "../../i18n";
 
@@ -131,7 +135,7 @@ function RenameMachine({ m, onDone }: { m: DetailMachine; onDone: () => void }) 
         placeholder={m.id}
         aria-label={t("machines-machinedetail.rename_label")}
         maxLength={40}
-        className="h-8 w-[240px] max-w-full rounded-control bg-inset px-2.5 text-[13px] text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
+        className="h-8 w-[240px] max-w-full rounded-control bg-inset px-2.5 text-meta text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
       />
       <Button tone="quiet" className="h-8" onClick={onDone}>
         {t("common.cancel")}
@@ -139,7 +143,7 @@ function RenameMachine({ m, onDone }: { m: DetailMachine; onDone: () => void }) 
       <Button tone="primary" type="submit" className="h-8" busy={busy}>
         {t("common.save")}
       </Button>
-      <p className="w-full text-[11.5px] text-ink-3">{t("machines-machinedetail.rename_hint")}</p>
+      <p className="w-full text-submeta text-ink-3">{t("machines-machinedetail.rename_hint")}</p>
     </form>
   );
 }
@@ -169,6 +173,18 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
   const [data, setData] = useState<{ metrics: DetailMetrics; range: MetricRange; at: number } | null>(null);
   const [failure, setFailure] = useState("");
   const [launchers, setLaunchers] = useState<MachineLauncher[] | null>(null);
+  const [profileCount, setProfileCount] = useState<number>();
+  const agyLaunchers = launchers?.filter(item => isAgyAccount(item.name));
+  const agyCount = profileCount ?? agyLaunchers?.length;
+  const otherLaunchers = launchers?.filter(item => !isAgyAccount(item.name));
+  const scrollToAccounts = () => {
+    const card = document.getElementById("agy-accounts");
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView?.({ behavior: scrollBehavior() });
+  };
+  useEffect(() => {
+    if (management && m && location.hash === "#agy-accounts") scrollToAccounts();
+  }, [management, m?.id]);
   const [launcherError, setLauncherError] = useState("");
   const [channelHealth, setChannelHealth] = useState<LauncherHealthRecord[]>([]);
   const [reconnecting, setReconnecting] = useState(false);
@@ -263,7 +279,9 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
   // a linked hub's computer is that hub's to give (`not_movable`): in a mesh every computer names its hub
   const selfHub = useStore((s) => s.mesh.find((x) => x.self)?.hub_id);
   const ownHub = !m?.hub_id || !selfHub || m.hub_id === selfHub; // one of this hub's own computers
-  const connFailure = m && !expectedDisconnect && !goneWith ? classifyConnection(m) : null;
+  const pending = Boolean(m && isPending(m));
+  const coded = m && !expectedDisconnect && !goneWith && !pending ? machineErrorText(m.error_code) : "";
+  const connFailure = m && !expectedDisconnect && !goneWith && !coded ? classifyConnection(m) : null;
   const panesOn = useStore(s => s.features.includes("terminal_panes"));
   const homeShells = useHomeShells();
   // whether this computer keeps My terminals: its terminal listing, read once here where the hub opens them
@@ -305,8 +323,8 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
         ) : (
           <div className="flex flex-col items-start gap-3 rounded-card bg-surface p-4 shadow-card">
             <p className="text-[13.5px] font-medium text-ink">{t("machines-machinedetail.not_found")}</p>
-            <p className="text-[12.5px] text-ink-2">{t("machines-machinedetail.not_found_detail", { id: mid })}</p>
-            <a href={href({ name: "machines" })} onClick={(e) => onLinkClick(e, { name: "machines" })} className="text-[12.5px] font-medium text-accent-ink hover:underline">
+            <p className="text-tree-row text-ink-2">{t("machines-machinedetail.not_found_detail", { id: mid })}</p>
+            <a href={href({ name: "machines" })} onClick={(e) => onLinkClick(e, { name: "machines" })} className="text-tree-row font-medium text-accent-ink hover:underline">
               {t("machines-machinedetail.back_to_list")}
             </a>
           </div>
@@ -357,10 +375,10 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
                   </span>
                 )}
               </div>
-              <p className="mt-0.5 truncate text-[12px] text-ink-3" title={systemLine(system, m)}>
+              <p className="mt-0.5 truncate text-label text-ink-3" title={systemLine(system, m)}>
                 {systemLine(system, m)}
               </p>
-              {route && <p className="mt-0.5 truncate text-[11.5px] text-ink-3" title={t("machines-machinedetail.route_hint")}>{t("machines-machinedetail.route", { route })}</p>}
+              {route && <p className="mt-0.5 truncate text-submeta text-ink-3" title={t("machines-machinedetail.route_hint")}>{t("machines-machinedetail.route", { route })}</p>}
             </div>
           </div>
           {online && <div className="flex flex-wrap items-center gap-2">
@@ -378,21 +396,23 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
           )}
         </div>
         {!online && !expectedDisconnect && (
-          <div className="mx-4 mb-3.5 rounded-[8px] bg-red-tint px-2.5 py-1.5 text-[12px] text-red" data-offline-box>
-            {/* The plain reason and next step lead when the error text says why; the raw error then goes last, small and
-                grey, for whoever debugs it. Without a known reason the raw text (or the generic line) stays first. */}
+          <div className="mx-4 mb-3.5 rounded-[8px] bg-red-tint px-2.5 py-1.5 text-label text-red" data-offline-box>
+            {/* The plain reason and next step lead when error_code or the error text says why; the raw error then goes
+                last, small and grey, for whoever debugs it. Without a known reason the raw text (or the generic line) stays first. */}
             {goneWith ? (
               <p className="break-words font-medium" data-error-code="manager_offline" title={m.error}>{t("settings-managers.machine_offline", { name: goneWith.name })}</p>
+            ) : coded ? (
+              <p className="break-words font-medium" data-error-code={m.error_code}>{coded}</p>
             ) : connFailure ? (
               <p className="break-words font-medium" data-failure={connFailure.kind}>{t("node-health.failure_line", { title: connFailure.title, next: connFailure.next })}</p>
             ) : (
               <p className="break-words">{m.error || t("machines-machinedetail.unreachable")}</p>
             )}
-            <p className="mt-0.5 text-red/80">{[m.last_seen && ago(m.last_seen) && t("machines-machinedetail.last_seen", { when: ago(m.last_seen) }), connectionText(m)].filter(Boolean).join(" · ")}</p>
-            {connFailure && m.error && <p className="mt-1 break-words font-mono text-[11px] text-ink-3" data-raw-error>{m.error}</p>}
+            <p className="mt-0.5 text-red">{[m.last_seen && ago(m.last_seen) && t("machines-machinedetail.last_seen", { when: ago(m.last_seen) }), connectionText(m)].filter(Boolean).join(" · ")}</p>
+            {(coded || connFailure) && m.error && <p className="mt-1 break-words font-mono text-[11px] text-ink-3" data-raw-error>{m.error}</p>}
           </div>
         )}
-        {online && m.error && <p className="mx-4 mb-3.5 rounded-[8px] bg-red-tint px-2.5 py-1.5 text-[12px] text-red">{m.error}</p>}
+        {online && m.error && <p className="mx-4 mb-3.5 rounded-[8px] bg-red-tint px-2.5 py-1.5 text-label text-red">{m.error}</p>}
       </section>
       <MachineViewLinks mid={mid} view={subview} />
       {deployment?.visible && !management && <div role="status" className="flex flex-wrap items-center gap-2 rounded-card bg-surface px-4 py-2 text-label text-orange shadow-card">
@@ -419,7 +439,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
           {/* until its agents are read, how many there are is unknown: no count, and no "No agents running" */}
           <Heading title="Agent" count={online && full.loaded ? agentCount : undefined} />
           {groups.length === 0 ? (
-            <p className="rounded-card bg-surface px-4 py-3 text-[12.5px] text-ink-3 shadow-card" data-agents={online ? (full.loaded ? "yes" : full.error ? "failed" : "loading") : undefined}>
+            <p className="rounded-card bg-surface px-4 py-3 text-tree-row text-ink-3 shadow-card" data-agents={online ? (full.loaded ? "yes" : full.error ? "failed" : "loading") : undefined}>
               {!online ? t("machines-machinedetail.agents_offline") : full.loaded ? t("machines-machinedetail.no_agents") : full.error ? t("machines-machinedetail.agents_failed_detail") : t("machines-machinedetail.agents_loading")}
             </p>
           ) : (
@@ -434,14 +454,14 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
                       <a
                         href={href({ name: "space", mid, space: g.name, workspace: g.workspace?.id })}
                         onClick={(e) => onLinkClick(e, { name: "space", mid, space: g.name, workspace: g.workspace?.id })}
-                        className="group/space flex min-w-0 items-center gap-0.5 truncate rounded-[5px] text-[12.5px] font-medium text-ink hover:text-accent-ink"
+                        className="group/space flex min-w-0 items-center gap-0.5 truncate rounded-[5px] text-tree-row font-medium text-ink hover:text-accent-ink"
                         title={t("machines-machinedetail.open_space", { name: g.name })}
                       >
                         <span className="truncate">{g.name}</span>
                         <Icon name="chevronRight" size={11} stroke={2.4} className="shrink-0 text-ink-3 transition-transform duration-150 group-hover/space:translate-x-0.5" />
                       </a>
                     ) : (
-                      <span className="truncate text-[12.5px] font-medium text-ink">{g.name}</span>
+                      <span className="truncate text-tree-row font-medium text-ink">{g.name}</span>
                     )}
                     <span className="block truncate text-submeta text-ink-3">{countsText(g.counts)}</span>
                     </div>
@@ -480,7 +500,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
       </>}
       {subview === "monitoring" && <>
         {/* its token usage, then how busy it is, then the engine and what it can do (#4973, as in the apps) */}
-        <UsageSection mid={mid} heading={(right) => <Heading title={t("machines-usage.title")} right={right} />} />
+        <UsageSection mid={mid} manager={m.manager} heading={(right) => <Heading title={t("machines-usage.title")} right={right} />} />
 
         {/* monitoring */}
         <section>
@@ -496,7 +516,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
                     aria-checked={range === k}
                     onClick={() => setRange(k)}
                     className={cx(
-                      "flex h-7 items-center whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition-[background-color,color] duration-150",
+                      "flex h-7 items-center whitespace-nowrap rounded-[6px] px-2.5 text-label transition-[background-color,color] duration-150",
                       range === k ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
                     )}
                   >
@@ -509,8 +529,8 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
           {!data ? (
             failure ? (
               <div className="rounded-card bg-surface px-4 py-6 text-center shadow-card">
-                <p className="text-[13px] font-medium text-ink">{t("machines-machinedetail.no_metrics")}</p>
-                <p className="mt-1 text-[12px] text-ink-3">{failure}</p>
+                <p className="text-meta font-medium text-ink">{t("machines-machinedetail.no_metrics")}</p>
+                <p className="mt-1 text-label text-ink-3">{failure}</p>
               </div>
             ) : (
               <div className="flex h-40 items-center justify-center rounded-card bg-surface shadow-card">
@@ -521,8 +541,8 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
             <Monitor data={data} range={range} online={online} system={system} onRange={setRange} machine={{ id: m.id, name: m.name }} />
           )}
           <p className="mt-2 px-1 text-submeta text-ink-3">{range === "1h" ? t("machines-machinedetail.refresh_10s") : t("machines-machinedetail.refresh_1m")}</p>
-          {data && failure && <p className="mt-2 px-1 text-[11.5px] text-red">{t("machines-machinedetail.refresh_failed", { error: failure })}</p>}
-          <p className="mt-2 px-1 text-[11.5px] leading-relaxed text-ink-3">{t("machines-machinedetail.metrics_note")}</p>
+          {data && failure && <p className="mt-2 px-1 text-submeta text-red">{t("machines-machinedetail.refresh_failed", { error: failure })}</p>}
+          <p className="mt-2 px-1 text-submeta leading-relaxed text-ink-3">{t("machines-machinedetail.metrics_note")}</p>
           {/* what load counts, under the tile and the chart that show it (#12519) */}
           {data && <p className="mt-1 px-1 text-submeta leading-relaxed text-ink-3" data-testid="load-definition">{loadDefinition()}</p>}
         </section>
@@ -538,7 +558,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
             <dl className="-mb-px grid grid-cols-1 md:grid-cols-2">
               {systemFacts(system, m, Date.now() / 1000).map(([k, v, mono]) => (
                 <div key={k} className="flex items-baseline gap-3 border-b border-line px-4 py-2 md:odd:border-r">
-                  <dt className="w-[84px] shrink-0 whitespace-nowrap text-[12px] text-ink-3">{k}</dt>
+                  <dt className="w-[84px] shrink-0 whitespace-nowrap text-label text-ink-3">{k}</dt>
                   <dd className={cx("min-w-0 flex-1 text-[12.5px] break-words text-ink-2 select-text", mono && "font-mono text-[12px]")}>{v}</dd>
                 </div>
               ))}
@@ -549,9 +569,8 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
       {management && <>
         <section>
           <Heading title={t("machines-machinedetail.configuration")} />
-          <PersonaSessionFilter key={m.id} machineID={m.id} manager={m.manager} />
+          <PersonaSessionFilter key={`persona-filter-${m.id}`} machineID={m.id} manager={m.manager} />
           <EngineSection key={m.id} machine={m} heading={<h3 className="mb-2 flex items-center gap-2 text-sm font-medium text-ink"><Icon name="gear" size={14} />{t("machines-machinedetail.engine")}</h3>} />
-          <AgyProfilesSection key={m.id} mid={mid} heading={<h3 id="agy-profiles-heading" className="mb-2 flex items-center gap-2 text-sm font-medium text-ink"><Icon name="profile" size={14} />{t("machines-machinedetail.agy_profiles")}</h3>} />
           <div className="my-3 flex flex-wrap items-center gap-2">
             {canRename && (renaming ? <RenameMachine m={m} onDone={() => setRenaming(false)} /> :
               <Button icon="write" onClick={() => setRenaming(true)}>{t("machines-machinedetail.rename")}</Button>)}
@@ -609,6 +628,12 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
                       <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{label}</span>
                       {label !== name && <span className="shrink-0 font-mono text-submeta text-ink-3">{name}</span>}
                       <Pill size="sm" tone={tone}>{badge}</Pill>
+                      {(isAgyAccount(r.launcher) || isAgyAccount(name) || name === "native:agy" || label === "Antigravity")
+                        && (r.state !== "ok" || notLoggedIn || (agyCount ?? 0) > 1) &&
+                        <a href="#agy-accounts" className="shrink-0 text-submeta text-accent-ink hover:underline"
+                          onClick={event => { event.preventDefault(); scrollToAccounts(); }}>
+                          {t("agy-profiles.manage_count", { count: agyCount || "—" })}
+                        </a>}
                     </div>
                     {notLoggedIn && (
                       <p className="text-submeta text-ink-3">{t("machines-machinedetail.channel_not_logged_in_hint")}</p>
@@ -639,29 +664,39 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
 
         {/* launchers */}
         <section>
-          <Heading title={t("machines-machinedetail.launchers")} count={online && launchers?.length ? launchers.length : undefined} />
+          <Heading title={t("machines-machinedetail.launchers")} count={online && launchers?.length ? (otherLaunchers?.length ?? 0) + (agyCount ? 1 : 0) : undefined} />
+          <div id="agy-accounts" tabIndex={-1} className="mb-3 rounded-card bg-surface px-4 py-3 shadow-card">
+            <AgyProfilesSection key={m.id} mid={mid} machineName={m.name} online={online} onCount={setProfileCount}
+              launcherSummary={agyLaunchers?.map(item => (
+                <div key={item.name} className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
+                  <ProviderName of={item} className="min-w-0 truncate text-ink" idClassName="truncate text-submeta text-ink-3" />
+                  {item.model && <code className="break-all text-submeta">{item.model}</code>}
+                </div>
+              ))}
+              heading={<h3 id="agy-profiles-heading" className="flex items-center gap-2 text-sm font-medium text-ink"><Icon name="profile" size={14} />{t("machines-machinedetail.agy_profiles")}</h3>} />
+          </div>
           <div className="overflow-hidden rounded-card bg-surface shadow-card">
             {!online ? (
-              <p className="px-4 py-3 text-[12.5px] text-ink-3">{t("machines-machinedetail.launchers_offline")}</p>
+              <p className="px-4 py-3 text-tree-row text-ink-3">{t("machines-machinedetail.launchers_offline")}</p>
             ) : launcherError && !launchers ? (
-              <p className="px-4 py-3 text-[12.5px] text-red">{t("machines-machinedetail.launchers_failed", { error: launcherError })}</p>
+              <p className="px-4 py-3 text-tree-row text-red">{t("machines-machinedetail.launchers_failed", { error: launcherError })}</p>
             ) : !launchers ? (
               <div className="px-4 py-3">
                 <Loading />
               </div>
             ) : launchers.length === 0 ? (
-              <p className="px-4 py-3 text-[12.5px] text-ink-3">{t("machines-machinedetail.no_launchers")}</p>
+              <p className="px-4 py-3 text-tree-row text-ink-3">{t("machines-machinedetail.no_launchers")}</p>
             ) : (
               <div className="divide-y divide-line">
-                {launchers.map((l) => {
+                {otherLaunchers?.map((l) => {
                   const kind = l.agent_type || l.agent || "claude";
                   return (
                     <div key={l.name} className="flex items-center gap-3 px-4 py-2">
                       {/* a provider's display name, its startup ID beside it (#5029); an rc alias's ID in mono, as before */}
-                      <ProviderName of={l} className="min-w-0 truncate text-[12.5px] text-ink" idClassName="min-w-0 shrink-[2] truncate text-[11.5px] text-ink-3" />
+                      <ProviderName of={l} className="min-w-0 truncate text-tree-row text-ink" idClassName="min-w-0 shrink-[2] truncate text-submeta text-ink-3" />
                       {kind !== "claude" && <span className="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full bg-inset px-1.5 text-[11px] font-medium text-ink-2 shadow-hairline">{kind === "codex" || isTraeCli(kind) ? agentName(kind) : kind}</span>}
                       <span className="flex-1" />
-                      {l.model && <span className="shrink-0 truncate font-mono text-[11.5px] text-ink-3">{l.model}</span>}
+                      {l.model && <span className="shrink-0 truncate font-mono text-submeta text-ink-3">{l.model}</span>}
                     </div>
                   );
                 })}
@@ -716,7 +751,7 @@ function Page({ mid, subview, title, right, onToggleSidebar, children }: { mid: 
             if (back) history.back();
             else navigate(parent, true);
           }}
-          className="flex min-h-11 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[7px] pr-2 pl-1 text-[12.5px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+          className="flex min-h-11 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[7px] pr-2 pl-1 text-tree-row text-ink-3 transition-colors hover:bg-hover hover:text-ink"
         >
           <Icon name="chevronLeft" size={14} stroke={2.2} />
           {t(back || parent.name === "machine" ? "machines.view_back" : "machines-machinedetail.machines")}
@@ -736,8 +771,8 @@ function Page({ mid, subview, title, right, onToggleSidebar, children }: { mid: 
 function Heading({ title, count, right }: { title: string; count?: number; right?: React.ReactNode }) {
   return (
     <div className="mb-2.5 flex min-h-7 items-center gap-2 px-1">
-      <h2 className="text-[13px] font-medium text-ink">{title}</h2>
-      {count !== undefined && <span className="text-[12px] text-ink-3 tabular-nums">{count}</span>}
+      <h2 className="text-meta font-medium text-ink">{title}</h2>
+      {count !== undefined && <span className="text-label text-ink-3 tabular-nums">{count}</span>}
       <span className="flex-1" />
       {right}
     </div>
@@ -779,7 +814,7 @@ function Monitor({
         {current}
         {perCore && <CoreBars cores={perCore} />}
         <div className={cx("flex flex-col items-center gap-2.5 rounded-card bg-surface px-4 py-7 text-center shadow-card transition-opacity duration-200", data.range !== range && "opacity-60")}>
-          <p className="text-[12.5px] text-ink-2">
+          <p className="text-tree-row text-ink-2">
             {online ? t("machines-machinedetail.just_started") : t("machines-machinedetail.offline_range", { range: RANGES[data.range].label })}
           </p>
           {!online && data.range !== "24h" && (
@@ -962,9 +997,9 @@ function CoreBars({ cores }: { cores: number[] }) {
   return (
     <section className="mt-3 rounded-card bg-surface px-4 pt-3 pb-3.5 shadow-card" role="img" aria-label={t("machines-machinedetail.cores_label", { count: cores.length, busiest: percent(busiest) })}>
       <div className="flex items-baseline gap-2">
-        <h3 className="truncate text-[12.5px] font-medium text-ink-2">{t("machines-machinedetail.per_core")}</h3>
+        <h3 className="truncate text-tree-row font-medium text-ink-2">{t("machines-machinedetail.per_core")}</h3>
         <span className="flex-1" />
-        <span className="shrink-0 text-[11.5px] whitespace-nowrap text-ink-3 tabular-nums">{t("machines-machinedetail.busiest", { value: percent(busiest) })}</span>
+        <span className="shrink-0 text-submeta whitespace-nowrap text-ink-3 tabular-nums">{t("machines-machinedetail.busiest", { value: percent(busiest) })}</span>
       </div>
       <div className={cx("mt-2.5 flex h-11 items-end", cores.length > 32 ? "gap-px" : "gap-0.5")}>
         {cores.map((c, i) => (

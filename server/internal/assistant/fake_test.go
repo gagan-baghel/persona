@@ -249,7 +249,8 @@ type modelCall struct{ System, User string }
 func newFakeHub() *fakeHub {
 	// "Notify tasks from the main chat only in the main chat" is on by default (tasks from the main conversation are quiet, #1731).
 	return &fakeHub{sessions: map[string][]proto.Session{}, sessionsFail: map[string]int{}, known: map[string]bool{},
-		offline: map[string]bool{}, tokens: map[string][]map[string]map[string]string{}, managed: map[string][]proto.ManagedLauncher{}}
+		offline: map[string]bool{},
+		tokens:  map[string][]map[string]map[string]string{}, managed: map[string][]proto.ManagedLauncher{}}
 }
 
 // withMachine adds the assistant's machine "server" (no sessions yet).
@@ -1472,6 +1473,8 @@ func newServiceOnOpts(t testing.TB, f *fakeHub, st Store, opts Options) *Service
 // withSettings saves f.settings as s's own (none: s keeps what it has), and gives the hub's hello the fake model.
 func withSettings(t testing.TB, f *fakeHub, s *Service) *Service {
 	t.Helper()
+	bindRelayTimings(t, &s.relays)
+	t.Cleanup(func() { stopRelayCallbacks(&s.relays) })
 	t.Cleanup(func() { s.stopReceiptRechecks(); s.waitInboxTaskTerminal(); todosFlush.Delete(s) })
 	last := new(sync.Map)                                         // under 0, the push still settling: todosPushSoon arms one at a time
 	if s.tpush.SetAfterIfNil(func(d time.Duration, send func()) { // a cleanup's todosTold sends it sooner
@@ -1483,7 +1486,7 @@ func withSettings(t testing.TB, f *fakeHub, s *Service) *Service {
 	}
 	s.handoffs = newFailingHandoffStore(nil, nil, nil)
 	installTestTrackKinds(s)
-	if s.backgroundComponents.briefing != nil && !s.moduleRuntime.Current().SwitchedOff("briefing") {
+	if briefingCompiled() && !s.moduleRuntime.Current().SwitchedOff("briefing") {
 		s.backgroundComponents.briefing = s.newBriefing(testBriefing)
 	}
 	f.fakeModel(t)

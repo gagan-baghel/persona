@@ -32,7 +32,7 @@ func TestAgyProjectContextFollowsWorkflowCommand(t *testing.T) {
 }
 
 func TestAgyTodoHandoffKeepsDecisionsAfterWorkflowCommand(t *testing.T) {
-	store := &phaseOutcomeStore{ctxAwareLinkStore: newCtxAwareLinkStore()}
+	store := newCtxAwareLinkStore()
 	now := time.Now().UTC()
 	store.rows = []db.TodoRow{{ID: "todo-agy", Title: "Ship", CreatedAt: now.Add(-time.Hour)}}
 	store.decisions = []db.TodoDecisionRow{{ID: "dec-agy", TodoID: "todo-agy", Question: "Which target?", Choice: "production", Source: db.DecisionManual, CreatedAt: now}}
@@ -57,7 +57,7 @@ func TestAgyTodoHandoffKeepsDecisionsAfterWorkflowCommand(t *testing.T) {
 }
 
 func TestAgyTodoHandoffTrimsContextlessWorkflow(t *testing.T) {
-	store := &phaseOutcomeStore{ctxAwareLinkStore: newCtxAwareLinkStore()}
+	store := newCtxAwareLinkStore()
 	store.rows = []db.TodoRow{{ID: "todo-bare", Title: "Ship", CreatedAt: time.Now().UTC().Add(-time.Hour)}}
 	s := newServiceOn(t, newFakeHub().withMachine(), store)
 	if err := s.ensureTodosLoaded(context.Background()); err != nil {

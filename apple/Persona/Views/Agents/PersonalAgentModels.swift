@@ -77,9 +77,13 @@ nonisolated struct PersonalAgentBlock: Decodable, Hashable, Sendable {
     var status: String?
     var summary: String?
     var emoji: String?
+    /// An attachment's kind ("image", a MIME type, "file") and address; only an https:// one is ever used
+    /// (`PersonalAgentAttachment`).
+    var kind: String?
+    var url: String?
     var raw: JSONValue
 
-    private enum Keys: String, CodingKey { case type, text, name, status, summary, emoji }
+    private enum Keys: String, CodingKey { case type, text, name, status, summary, emoji, kind, url }
 
     init(from decoder: Decoder) throws {
         raw = try JSONValue(from: decoder)
@@ -90,10 +94,66 @@ nonisolated struct PersonalAgentBlock: Decodable, Hashable, Sendable {
         status = try? c.decode(String.self, forKey: .status)
         summary = try? c.decode(String.self, forKey: .summary)
         emoji = try? c.decode(String.self, forKey: .emoji)
+        kind = try? c.decode(String.self, forKey: .kind)
+        url = try? c.decode(String.self, forKey: .url)
     }
 
     init(text: String) {
         type = "text"; self.text = text; raw = .object(["type": .string("text"), "text": .string(text)])
+    }
+}
+
+/// What an `attachment` block shows (#31778; the web's `blockView`, the same rules): a picture when its kind is an image
+/// and its address a safe https:// one, else its file name alone. A source may put a whole path on its computer in
+/// `name`; only its last part is shown, and the block's JSON never is.
+nonisolated struct PersonalAgentAttachment: Equatable, Sendable {
+    /// The file name to show; "" when the block names none (the view says "Attachment").
+    var name: String
+    var isImage: Bool
+    /// The address, only when it is an absolute https:// URL with a host and no credentials.
+    var url: String?
+
+    init(name: String, isImage: Bool, url: String?) {
+        self.name = name
+        self.isImage = isImage
+        self.url = url
+    }
+
+    init(_ block: PersonalAgentBlock) {
+        url = Self.safeURL(block.url)
+        isImage = Self.isImageKind(block.kind)
+        name = Self.displayName(block.name, url: url)
+    }
+
+    /// `raw` when it is an absolute https:// address with a host and no user or password; nil for javascript:, data:,
+    /// file:, http:, relative and malformed ones.
+    static func safeURL(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+              let c = URLComponents(string: trimmed), c.scheme?.lowercased() == "https",
+              let host = c.host, !host.isEmpty, c.user == nil, c.password == nil, let url = c.url
+        else { return nil }
+        return url.absoluteString
+    }
+
+    static func isImageKind(_ kind: String?) -> Bool {
+        let k = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return k == "image" || k.hasPrefix("image/")
+    }
+
+    /// The last part of `name` (either slash), else of the safe address's path; control characters dropped, at most
+    /// 200 characters.
+    static func displayName(_ name: String?, url: String?) -> String {
+        func base(_ s: String) -> String {
+            s.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        }
+        func clean(_ s: String) -> String {
+            String(String(s.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f })
+                .trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        }
+        let own = clean(base(name ?? ""))
+        if !own.isEmpty { return own }
+        guard let url, let path = URLComponents(string: url)?.percentEncodedPath else { return "" }
+        return clean(base(path.removingPercentEncoding ?? path))
     }
 }
 

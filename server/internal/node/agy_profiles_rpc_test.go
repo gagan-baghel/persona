@@ -1,6 +1,9 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -11,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestAgyProfileCLIRemovalDrainsBeforePurge(t *testing.T) {
@@ -106,7 +111,7 @@ func TestAgyProfileDeletionWaitsForDrainBeforeCleanup(t *testing.T) {
 			t.Fatal("accepted a new request while draining")
 		}
 		return failed
-	}, clearAgyProfileSignInAndIndex)
+	}, clearAgyProfileSignInAndIndex, false)
 	if !errors.Is(err, failed) {
 		t.Fatalf("drain error = %v", err)
 	}
@@ -160,7 +165,7 @@ func TestAgyProfilesRPC(t *testing.T) {
 	}
 	view := call(assistantwire.AgyProfilesPatchRPC, `{"id":"beta","display_name":"Work","enabled":false}`)
 	beta := view.Profiles[2]
-	if beta.Enabled == nil || *beta.Enabled || beta.SignedIn == nil || !*beta.SignedIn ||
+	if beta.Enabled != proto.BoolFalse || beta.SignedIn != proto.BoolTrue ||
 		beta.DuplicateOf != "agy@alpha" || beta.DisplayName != "Work" || !strings.HasSuffix(beta.HeadlessLoginCommand, "beta --no-browser") {
 		t.Fatalf("unexpected profile: %+v", beta)
 	}
@@ -180,5 +185,114 @@ func TestAgyProfilesRPC(t *testing.T) {
 	}
 	if got, err := os.ReadFile(artifact); err != nil || string(got) != "preserve" {
 		t.Fatalf("shared artifact was affected: %q, %v", got, err)
+	}
+
+	// Unified token pair (agy 1.5.31+) is detected on status and removed on delete.
+	call(assistantwire.AgyProfilesAddRPC, `{"id":"gamma"}`)
+	gammaData := agyProfileData(agyProfileHome(home, "gamma"))
+	writeAgyProfileFixture(t, filepath.Join(gammaData, agy.UnifiedTokenFile),
+		`{"id_token_email":"gamma@example.test","unified":true,"token":{"refresh_token":"secret-marker-gamma"}}`)
+	writeAgyProfileFixture(t, filepath.Join(gammaData, agy.UnifiedSessionFile), "")
+	view = call(assistantwire.AgyProfilesListRPC, `{}`)
+	var gamma *assistantwire.AgyProfileView
+	for i := range view.Profiles {
+		if view.Profiles[i].ID == "gamma" {
+			gamma = &view.Profiles[i]
+			break
+		}
+	}
+	if gamma == nil || gamma.SignedIn != proto.BoolTrue {
+		t.Fatalf("unified-token profile not reported signed in: %+v", view.Profiles)
+	}
+	call(assistantwire.AgyProfilesDeleteRPC, `{"id":"gamma"}`)
+	for _, name := range []string{agy.UnifiedTokenFile, agy.UnifiedSessionFile} {
+		if _, err := os.Stat(filepath.Join(gammaData, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s was not cleared on profile delete: %v", name, err)
+		}
+	}
+}
+
+func TestAgyProfileDisableNotifiesLaunchersChangedOnDrainFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyProfileData(home))
+	for _, id := range []string{"work", "other"} {
+		addAgyProfileFixture(t, home, id)
+	}
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	notified := make(chan struct{}, 4)
+	barrier := make(chan struct{}, 2)
+	hubPeer := rpc.New("hub", c2)
+	hubPeer.OnEvent = func(event string, _ json.RawMessage) {
+		switch event {
+		case "launchers.changed":
+			notified <- struct{}{}
+		case "test.barrier":
+			barrier <- struct{}{}
+		}
+	}
+	nodePeer := rpc.New("node", c1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = hubPeer.Serve(ctx, c2) }()
+	go func() { _ = nodePeer.Serve(ctx, c1) }()
+
+	n := &Node{
+		home: home,
+		peer: nodePeer,
+		runtimes: &runtimeRegistry{conns: map[int]*runtimeConn{
+			1: {serial: 1, localAgy: true, ready: true, peer: nil},
+		}},
+	}
+	// Pre-commit error (not_found) must not notify launchers.changed.
+	if _, err := n.agyProfilesCall(assistantwire.AgyProfilesPatchRPC, json.RawMessage(`{"id":"missing","enabled":false}`)); err == nil {
+		t.Fatal("expected error for unknown profile")
+	}
+	if err := nodePeer.Notify("test.barrier", nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-barrier:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for peer barrier")
+	}
+	if len(notified) != 0 {
+		t.Fatalf("pre-commit error unexpectedly emitted %d launchers.changed notification(s)", len(notified))
+	}
+	for _, tc := range []struct {
+		method string
+		body   string
+		id     proto.AgyProfileID
+	}{
+		{assistantwire.AgyProfilesPatchRPC, `{"id":"work","enabled":false}`, "work"},
+		{assistantwire.AgyProfilesDeleteRPC, `{"id":"other"}`, "other"},
+	} {
+		_, err := n.agyProfilesCall(tc.method, json.RawMessage(tc.body))
+		var rpcErr *rpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "agy_profile_change_failed" {
+			t.Fatalf("%s = %v, want agy_profile_change_failed", tc.method, err)
+		}
+		select {
+		case <-notified:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s committed disable before drain failure without notifying launchers.changed", tc.method)
+		}
+		view, err := n.agyProfilesView()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, p := range view.Profiles {
+			if p.ID == tc.id {
+				found = true
+				if p.Enabled != proto.BoolFalse {
+					t.Fatalf("%s did not persist enabled=false: %+v", tc.method, p)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("profile %s missing from view after drain failure", tc.id)
+		}
 	}
 }

@@ -681,6 +681,7 @@ struct RewindEditFixturesTests {
         let sel = BranchSelection(groupID: "bg_1", branchID: "node:br_1")
 
         // First fetch fails -> records error.
+        controller.useBranchSession(key)
         let firstOK = await controller.loadBranch(sel, key: key, model: model)
         #expect(firstOK == false)
         controller.selectedBranch = sel
@@ -688,7 +689,7 @@ struct RewindEditFixturesTests {
         // Retry succeeds -> populates read-only projection.
         let secondOK = await controller.loadBranch(sel, key: key, model: model)
         #expect(secondOK == true)
-        let proj = controller.projection(activeItems: store.itemsWithBranchGroups, activeFeed: [], tailBranches: [], conversationID: "conv-1")
+        let proj = controller.projection(activeItems: store.itemsWithBranchGroups, activeFeed: [], tailBranches: [], key: key)
         #expect(proj.viewingHistory == true)
         #expect(proj.composerReadOnly == true)
         #expect(proj.visibleItemIDs == ["u1#0", "a1#0", "u2_v1#0", "a2_v1#0"])

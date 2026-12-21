@@ -128,7 +128,11 @@ final class ChatRewindEditController {
 
     var activeEdit: ActiveEdit? = nil
     var selectedBranch: BranchSelection? = nil
-    var branchPayloads: [String: ConversationBranch] = [:]
+    private var branchSession: SessionKey?
+    private(set) var payloadRevision = 0
+    var branchPayloads: [String: ConversationBranch] = [:] {
+        didSet { payloadRevision += 1 }
+    }
     var loadingBranchID: String? = nil
     var branchError: String? = nil
     var archivedNotice: String? = nil
@@ -140,7 +144,7 @@ final class ChatRewindEditController {
     var viewingHistory: Bool { selectedBranch != nil }
 
     /// Projects active items & feed with any selected historical branch or in-flight optimistic edit cut.
-    func projection(activeItems: [Item], activeFeed: [FeedItem], tailBranches: [BranchSummary], conversationID: String) -> BranchViewProjection {
+    func projection(activeItems: [Item], activeFeed: [FeedItem], tailBranches: [BranchSummary], key: SessionKey) -> BranchViewProjection {
         if let cutID = activeEdit?.optimisticCutItemID, selectedBranch == nil {
             let cutEntry = cutID.split(separator: "#").first.map(String.init) ?? cutID
             if let cutIndex = activeItems.firstIndex(where: {
@@ -167,7 +171,7 @@ final class ChatRewindEditController {
                     tailBranches: [],
                     branchPayloads: [:],
                     selectedBranch: nil,
-                    conversationID: conversationID
+                    conversationID: key.sessionID
                 )
             }
         }
@@ -176,8 +180,8 @@ final class ChatRewindEditController {
             activeFeed: activeFeed,
             tailBranches: tailBranches,
             branchPayloads: branchPayloads,
-            selectedBranch: selectedBranch,
-            conversationID: conversationID
+            selectedBranch: branchSession == key ? selectedBranch : nil,
+            conversationID: key.sessionID
         )
     }
 
@@ -275,8 +279,15 @@ final class ChatRewindEditController {
         )
     }
 
+    func useBranchSession(_ key: SessionKey) {
+        guard branchSession != key else { return }
+        branchSession = key
+        branchPayloads = [:]
+    }
+
     /// Switches to a historical branch, fetching lazily if not yet cached.
     func openBranch(_ selection: BranchSelection, key: SessionKey, model: AppModel) {
+        useBranchSession(key)
         activeEdit = nil
         selectedBranch = selection
         branchError = nil
@@ -293,14 +304,17 @@ final class ChatRewindEditController {
     /// Loads a branch payload into cache and returns whether it succeeded.
     @discardableResult
     func loadBranch(_ selection: BranchSelection, key: SessionKey, model: AppModel) async -> Bool {
+        guard branchSession == key else { return false }
         loadingBranchID = selection.branchID
         branchError = nil
         do {
             let payload = try await model.conversationBranch(key, branchID: selection.branchID)
+            guard branchSession == key else { return false }
             branchPayloads[selection.branchID] = payload
             if loadingBranchID == selection.branchID { loadingBranchID = nil }
             return true
         } catch {
+            guard branchSession == key else { return false }
             if loadingBranchID == selection.branchID { loadingBranchID = nil }
             if selectedBranch == selection {
                 branchError = error.shown ?? error.localizedDescription
@@ -353,6 +367,7 @@ final class ChatRewindEditController {
     func resetForSessionSwitch() {
         activeEdit = nil
         selectedBranch = nil
+        branchSession = nil
         branchPayloads = [:]
         loadingBranchID = nil
         branchError = nil
@@ -382,7 +397,8 @@ final class ChatRewindEditController {
     /// Fallback for jumping to a deep-linked or quoted item that now lives inside an archived branch (`branch_ref`).
     func openArchivedItemIfFound(key: SessionKey, itemID: String, model: AppModel) async -> Bool {
         guard let api = model.api(key.group) else { return false }
-        guard let full = try? await api.fullItem(key, id: itemID), let ref = full.branchRef else { return false }
+        useBranchSession(key)
+        guard let full = try? await api.fullItem(key, id: itemID), branchSession == key, let ref = full.branchRef else { return false }
         let selection = BranchSelection(groupID: ref.groupID, branchID: ref.branchID)
         selectedBranch = selection
         activeEdit = nil

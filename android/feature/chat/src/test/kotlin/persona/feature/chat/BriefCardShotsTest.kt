@@ -379,7 +379,7 @@ class BriefCardShotsTest {
         rule.onAllNodesWithText("Already handled").assertCountEquals(2)
         rule.onAllNodesWithTag("brief-take-accept1").assertCountEquals(0)
         rule.onAllNodesWithTag("brief-handled-later1").assertCountEquals(2).onFirst().performClick()
-        rule.onAllNodesWithText("The hub is too old for this button").assertCountEquals(2)
+        rule.onAllNodesWithText("The Persona server is too old for this button").assertCountEquals(2)
         rule.onAllNodesWithTag("brief-handled-later1").assertCountEquals(0)
         assertEquals(emptyList<Pair<String, String>>(), api.accepted)
         assertEquals(emptyList<String>(), api.handled)

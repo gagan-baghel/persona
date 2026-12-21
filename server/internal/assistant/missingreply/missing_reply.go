@@ -137,7 +137,19 @@ func missingFinalReply(items []proto.Item) bool {
 	}
 	for i := len(items) - 1; i >= 0; i-- {
 		it := items[i]
-		if it.Role != "assistant" || it.Kind != proto.KindText || it.Narration {
+		if it.Role != "assistant" || it.Narration {
+			continue
+		}
+		switch it.Kind {
+		case proto.KindThinking:
+			// The node projects a foreground/background whole-reply sentinel as folded thinking.
+			// It still means the turn gave no written answer; ordinary thoughts do not count.
+			if it.FullSize == 0 && channel.Placeholder(it.Text) {
+				return true
+			}
+			continue
+		case proto.KindText:
+		default:
 			continue
 		}
 		if it.FullSize > 0 {

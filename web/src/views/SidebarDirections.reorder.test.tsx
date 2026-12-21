@@ -25,8 +25,8 @@ import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
 import { getState, refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
 import { ConversationRowMenu, type ConversationRowMenuViewProps } from "./ConversationRowMenu";
-import { Sidebar } from "./Sidebar";
-import { SidebarDirectionsSection } from "./SidebarDirections";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { SidebarDirectionRow, SidebarDirectionsSection } from "./SidebarDirections";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -266,6 +266,56 @@ describe("SidebarDirectionsSection direct drag-and-drop reordering", () => {
     expect(host.querySelector("[data-direction-drag-item]")).toBeNull();
     expect(host.querySelector("[data-direction-drag-handle]")).toBeNull();
   });
+
+  it("keeps reorderable drag handles free of floating grip icons outside the row capsule", () => {
+    renderControlled({ onReorder: vi.fn() });
+    const handles = [...host.querySelectorAll<HTMLElement>("[data-direction-drag-handle]")];
+    expect(handles).toHaveLength(3);
+    for (const handle of handles) {
+      expect(handle.getAttribute("draggable")).toBe("true");
+      expect(handle.querySelector(".direction-drag-grip")).toBeNull();
+    }
+    expect(host.querySelectorAll(".direction-drag-grip")).toHaveLength(0);
+  });
+
+  it("renders no drag handles while reordering is unavailable", () => {
+    // Several directions but no onReorder handler: no drag wrapper.
+    renderControlled({ onReorder: undefined });
+    expect(host.querySelector("[data-direction-drag-handle]")).toBeNull();
+    expect(host.querySelector(".direction-drag-grip")).toBeNull();
+
+    // A reorder handler with a single direction: dragging stays off.
+    renderControlled({ list: [entries[0]], onReorder: vi.fn() });
+    expect(host.querySelector("[data-direction-drag-handle]")).toBeNull();
+    expect(host.querySelector(".direction-drag-grip")).toBeNull();
+  });
+
+  it("keeps the drag wrapper clean even when the direction has no tree node", () => {
+    const dragHeaderProps = {
+      draggable: true as const,
+      onDragStart: vi.fn(),
+      onDragEnd: vi.fn(),
+    };
+    act(() => {
+      root.render(
+        <SidebarDirectionRow
+          id="lead-solo"
+          name="Solo"
+          row={<a href="/persona/lead-solo">Solo</a>}
+          reg={() => () => {}}
+          hover={() => {}}
+          go={() => (e) => e.preventDefault()}
+          directionTree={null}
+          dragHeaderProps={dragHeaderProps}
+        />,
+      );
+    });
+    const handle = host.querySelector<HTMLElement>('[data-direction-drag-handle="lead-solo"]')!;
+    expect(handle).not.toBeNull();
+    expect(handle.getAttribute("draggable")).toBe("true");
+    expect(handle.querySelector(".direction-drag-grip")).toBeNull();
+    expect(handle.querySelector('a[href="/persona/lead-solo"]')).not.toBeNull();
+  });
 });
 
 describe("Sidebar pinned chat drag integration and ConversationRowMenu fallback", () => {
@@ -301,6 +351,13 @@ describe("Sidebar pinned chat drag integration and ConversationRowMenu fallback"
     const handleA = host.querySelector<HTMLElement>('[data-direction-drag-handle="lead-a"]')!;
     const itemC = host.querySelector<HTMLElement>('[data-direction-drag-item="lead-c"]')!;
     mockBox(itemC, 80, 40);
+
+    // Reorderable leader rows carry whole-header drag handles without floating external grip icons.
+    for (const id of ["lead-a", "lead-b", "lead-c"]) {
+      const handle = host.querySelector(`[data-direction-drag-handle="${id}"]`);
+      expect(handle, `missing drag handle for ${id}`).not.toBeNull();
+      expect(handle!.querySelector(".direction-drag-grip")).toBeNull();
+    }
 
     act(() => { handleA.dispatchEvent(dragEvent("dragstart")); });
     act(() => { itemC.dispatchEvent(dragEvent("dragover", { clientY: 112 })); });

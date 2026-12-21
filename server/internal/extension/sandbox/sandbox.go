@@ -46,7 +46,10 @@ type Plan struct {
 	// the proxy's, ProxySocket).
 	Pkg, Data, Run string
 	// Tools are its command-line programs (manifest.tools), read-only; "" when it has none.
-	Tools       string
+	Tools string
+	// Grants (macOS) are the extra paths the owner let it read and the helpers it may run (ResolveGrant, #31778);
+	// none for every extension the owner granted nothing.
+	Grants      []GrantedPath
 	ProxySocket string
 	// ProxyURL (macOS) is the hub's proxy on loopback with the extension's credential; its port is the only one the
 	// profile lets the program reach (Darwin).
@@ -468,7 +471,7 @@ func toolsRule(tools string, real func(string) string) string {
 
 // Darwin is the command line that runs plan under sandbox-exec, and the environment it adds: no network but the hub's
 // proxy on loopback, no writing but its data and run directories, no reading the home directory but its package,
-// data and run directories.
+// data and run directories, and the paths the owner granted it (plan.Grants, read-only).
 func Darwin(plan Plan) (string, []string, []string) {
 	home, _ := os.UserHomeDir()
 	real := func(p string) string {
@@ -489,7 +492,11 @@ func Darwin(plan Plan) (string, []string, []string) {
 	// directory, so without these every such path fails (execvp: Operation not permitted). Each link is allowed on
 	// its own (literal): reading it gives only where it points, and what is behind it is checked by its real path.
 	var links []string
-	for _, p := range []string{plan.Pkg, plan.Data, plan.Run, tmp, plan.Command, plan.Tools} {
+	paths := []string{plan.Pkg, plan.Data, plan.Run, tmp, plan.Command, plan.Tools}
+	for _, g := range plan.Grants {
+		paths = append(paths, g.path)
+	}
+	for _, p := range paths {
 		if p == "" {
 			continue
 		}
@@ -511,7 +518,7 @@ func Darwin(plan Plan) (string, []string, []string) {
 	if plan.Pkg != "" {
 		programRead = `(subpath ` + q(real(plan.Pkg)) + `)`
 	}
-	profile := strings.Join([]string{
+	rules := []string{
 		"(version 1)",
 		"(allow default)",
 		"(deny network-outbound)",
@@ -523,7 +530,10 @@ func Darwin(plan Plan) (string, []string, []string) {
 		`(allow file-read* ` + programRead + ` (subpath ` + q(real(plan.Data)) + `) (subpath ` + q(real(plan.Run)) + `))`,
 		toolsRule(plan.Tools, real),
 		linkRule,
-	}, "\n")
+	}
+	// The owner's grants come last and only allow reading (and running a granted helper): the network and write
+	// denials above stay whole.
+	profile := strings.Join(append(rules, grantRules(plan.Grants)...), "\n")
 	args := append([]string{"-p", profile, plan.Command}, plan.Args...)
 	env := append(ProxyEnv(plan.ProxyURL), "HOME="+plan.Data, "TMPDIR="+tmp)
 	return "/usr/bin/sandbox-exec", args, env

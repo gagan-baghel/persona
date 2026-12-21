@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -23,7 +25,7 @@ func TestAssistantCompactOriginRPCAndHistory(t *testing.T) {
 			writeFile(t, path, boundary("before"))
 			n.setPath(id, path)
 			n.state.put(id, sessionState{Launcher: "claude"})
-			n.procs[id] = &assistantProc{id: id, agent: "claude", stdin: &stdinBuf{}}
+			n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", stdin: &stdinBuf{}})
 			if _, err := nodeCall(t, n, "assistant.compact", map[string]any{"session_id": id, "compact_origin": origin}); err != nil {
 				t.Fatal(err)
 			}

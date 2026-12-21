@@ -27,7 +27,8 @@ func ProvenanceTail(w *proto.AssistantEntryWhere, place [4]string, main bool, la
 			return ""
 		}
 	}
-	labels := make([]string, 0, len(w.Places))
+	const maxLabels = 5
+	labels := make([]string, 0, min(maxLabels, len(w.Places)))
 	seen := map[string]bool{}
 	for _, p := range w.Places {
 		label := oneLineLabel(p.Name)
@@ -40,6 +41,9 @@ func ProvenanceTail(w *proto.AssistantEntryWhere, place [4]string, main bool, la
 		}
 		seen[key] = true
 		labels = append(labels, label)
+		if len(labels) == maxLabels {
+			break
+		}
 	}
 	if len(labels) == 0 {
 		return ""

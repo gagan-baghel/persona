@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -33,11 +35,9 @@ func TestClaudeQuestionPreToolUseDoesNotWaitForPhone(t *testing.T) {
 	fakeAgent(t)
 	n := codexTestNode(t)
 	withCancelHub(t, n)
-	done := runHookAsync(t, n, map[string]any{
-		"hook_event_name": "PreToolUse", "session_id": decidedSession, "tool_name": "AskUserQuestion",
-		"tool_input": map[string]any{"questions": []any{map[string]any{"question": "Which?", "header": "Pick",
-			"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}}}}},
-	})
+	done := runHookAsync(t, n, hookInput{HookEventName: "PreToolUse", SessionID: decidedSession, ToolName: "AskUserQuestion",
+		ToolInput: hookFixturePayload(map[string]any{"questions": []any{map[string]any{"question": "Which?", "header": "Pick",
+			"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}}}}})})
 	select {
 	case out := <-done:
 		if out != nil {
@@ -83,10 +83,8 @@ func TestClaudeQuestionTerminalAnswerWithdrawsPhoneCard(t *testing.T) {
 	if _, err := n.handleHook(context.Background(), sockRequest{Input: pre}); err != nil {
 		t.Fatal(err)
 	}
-	done := runHookAsync(t, n, map[string]any{
-		"hook_event_name": "PermissionRequest", "session_id": decidedSession, "tool_name": "AskUserQuestion",
-		"tool_input": map[string]any{"questions": questions},
-	})
+	done := runHookAsync(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession, ToolName: "AskUserQuestion",
+		ToolInput: hookFixturePayload(map[string]any{"questions": questions})})
 	waitFor(t, "the phone card", func() bool { asked, _ := h.counts(); return asked == 1 })
 	postInput, _ := json.Marshal(map[string]any{
 		"questions": questions, "answers": map[string]string{"Which?": "A"},
@@ -128,7 +126,7 @@ func TestClaudeQuestionTerminalCompletionBeforePermissionRequest(t *testing.T) {
 	}
 	postInput := json.RawMessage(`{"answers":{"Which?":"A"},"annotations":{},"metadata":{"source":"terminal"}}`)
 	post, _ := json.Marshal(hookInput{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "AskUserQuestion",
-		ToolUseID: "toolu_early", ToolInput: postInput})
+		ToolUseID: "toolu_early", ToolInput: hookwire.Payload(postInput)})
 	if _, err := n.handleHook(context.Background(), sockRequest{Input: post}); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +148,7 @@ func TestClaudeQuestionResumeKeepsOriginalToolUseID(t *testing.T) {
 	input, _ := json.Marshal(map[string]any{"questions": questions})
 	pre := func(id string) {
 		raw, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", SessionID: "s1", ToolName: "AskUserQuestion",
-			ToolUseID: id, ToolInput: input})
+			ToolUseID: hookwire.ToolUseID(id), ToolInput: input})
 		if _, err := n.handleHook(context.Background(), sockRequest{Input: raw}); err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +226,7 @@ func TestClaudeQuestionOutOfOrderPermissionRequestsKeepTheirIDs(t *testing.T) {
 	input, _ := json.Marshal(map[string]any{"questions": questions})
 	hook := func(event, id string, raw json.RawMessage) {
 		t.Helper()
-		in, _ := json.Marshal(hookInput{HookEventName: event, SessionID: "s1", ToolName: "AskUserQuestion", ToolUseID: id, ToolInput: raw})
+		in, _ := json.Marshal(hookInput{HookEventName: event, SessionID: "s1", ToolName: "AskUserQuestion", ToolUseID: hookwire.ToolUseID(id), ToolInput: hookwire.Payload(raw)})
 		if _, err := n.handleHook(context.Background(), sockRequest{Input: in}); err != nil {
 			t.Fatal(err)
 		}
@@ -270,8 +268,7 @@ func TestClaudeQuestionStandbyReplayKeepsTerminalAnswer(t *testing.T) {
 		ToolUseID: "toolu_spooled", ToolInput: postInput})
 	at := time.Now().Add(-5 * time.Minute) // standby may hold a reconnecting hook for ten minutes
 	for i, raw := range []json.RawMessage{pre, permission, post} {
-		if err := n.replayHook(spoolEntry{ID: string(rune('a' + i)), At: at.Add(time.Duration(i) * time.Second), Kind: "hook",
-			Request: sockRequest{Kind: "hook", Input: raw, Attempt: "a1"}}); err != nil {
+		if err := n.replay().ReplayHook(hooks.NewEntry(string(rune('a'+i)), at.Add(time.Duration(i)*time.Second), "hook", sockRequest{Kind: "hook", Input: raw, Attempt: "a1"})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -299,15 +296,14 @@ func TestClaudeQuestionReplayAheadStillKeepsTerminalAnswer(t *testing.T) {
 	postInput, _ := json.Marshal(map[string]any{"questions": questions, "answers": map[string]string{"Which?": "A"}})
 	post, _ := json.Marshal(hookInput{HookEventName: "PostToolUse", SessionID: decidedSession, ToolName: "AskUserQuestion",
 		ToolUseID: "toolu_ahead", ToolInput: postInput})
-	sp := openSpool(filepath.Join(t.TempDir(), spoolFile))
+	sp := hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
 	for i, raw := range []json.RawMessage{pre, permission, post} {
-		if _, err := sp.add(spoolEntry{ID: string(rune('a' + i)), At: time.Now(), Kind: "hook",
-			Request: sockRequest{Kind: "hook", Input: raw, Attempt: "a1"}}); err != nil {
+		if _, err := sp.Add(hooks.NewEntry(string(rune('a'+i)), time.Now(), "hook", sockRequest{Kind: "hook", Input: raw, Attempt: "a1"})); err != nil {
 			t.Fatal(err)
 		}
 	}
 	stop, _ := json.Marshal(hookInput{HookEventName: "Stop", SessionID: decidedSession})
-	n.ahead.note(sockRequest{Kind: "hook", Input: stop}) // a newer live Stop makes every kept event "behind"
+	n.ahead.Note(sockRequest{Kind: "hook", Input: stop}) // a newer live Stop makes every kept event "behind"
 	n.replayed, n.stateReady = make(chan struct{}), make(chan struct{})
 	close(n.stateReady)
 	n.replaySpool(context.Background(), sp)
@@ -331,10 +327,9 @@ func TestClaudeQuestionReplayDoesNotTakeLivePendingID(t *testing.T) {
 	oldPermission := questionHookInput("PermissionRequest", input, "", "")
 	postInput, _ := json.Marshal(map[string]any{"questions": questions, "answers": map[string]string{"Which?": "A"}})
 	oldPost := questionHookInput("PostToolUse", postInput, "toolu_old", "")
-	sp := openSpool(filepath.Join(t.TempDir(), spoolFile))
+	sp := hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
 	for i, raw := range []json.RawMessage{oldPre, oldPermission, oldPost} {
-		if _, err := sp.add(spoolEntry{ID: string(rune('a' + i)), At: time.Now().Add(-time.Minute), Kind: "hook",
-			Request: sockRequest{Kind: "hook", Input: raw, Attempt: "a1"}}); err != nil {
+		if _, err := sp.Add(hooks.NewEntry(string(rune('a'+i)), time.Now().Add(-time.Minute), "hook", sockRequest{Kind: "hook", Input: raw, Attempt: "a1"})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -342,7 +337,7 @@ func TestClaudeQuestionReplayDoesNotTakeLivePendingID(t *testing.T) {
 	if _, err := n.handleHook(context.Background(), sockRequest{Input: livePre}); err != nil {
 		t.Fatal(err)
 	}
-	n.ahead.note(sockRequest{Kind: "hook", Input: livePre})
+	n.ahead.Note(sockRequest{Kind: "hook", Input: livePre})
 	n.replayed, n.stateReady = make(chan struct{}), make(chan struct{})
 	close(n.stateReady)
 	n.replaySpool(context.Background(), sp)
@@ -405,7 +400,7 @@ func TestClaudeQuestionLateReceiptDoesNotCancelNextIdenticalQuestion(t *testing.
 	input, _ := json.Marshal(map[string]any{"questions": questions})
 	for _, id := range []string{"toolu_first", "toolu_second"} {
 		raw, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", SessionID: "s1", ToolName: "AskUserQuestion",
-			ToolUseID: id, ToolInput: input})
+			ToolUseID: hookwire.ToolUseID(id), ToolInput: input})
 		if _, err := n.handleHook(context.Background(), sockRequest{Input: raw}); err != nil {
 			t.Fatal(err)
 		}
@@ -415,10 +410,8 @@ func TestClaudeQuestionLateReceiptDoesNotCancelNextIdenticalQuestion(t *testing.
 			}
 		}
 	}
-	done := runHookAsync(t, n, map[string]any{
-		"hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "AskUserQuestion",
-		"tool_input": map[string]any{"questions": questions},
-	})
+	done := runHookAsync(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "AskUserQuestion",
+		ToolInput: hookFixturePayload(map[string]any{"questions": questions})})
 	waitFor(t, "the second card", func() bool { return len(fh.interactions()) == 2 })
 	postInput, _ := json.Marshal(map[string]any{"questions": questions, "answers": map[string]string{"Which?": "A"}})
 	post, _ := json.Marshal(hookInput{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "AskUserQuestion",

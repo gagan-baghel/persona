@@ -19,10 +19,14 @@ func (p workspaceConfigPort) Manager() modapi.WorkspaceManagerID {
 	return modapi.WorkspaceManagerID(p.s.managerIdentity())
 }
 
+// CheckTarget enforces the same manager scope for configuration, governance and orchestration.
+// GET and HEAD may omit the manager, but an explicit target must always match.
 func (p workspaceConfigPort) CheckTarget(w http.ResponseWriter, r *http.Request) bool {
 	return p.s.settingsTarget(w, r, r.Method != http.MethodGet && r.Method != http.MethodHead)
 }
 
+// WriteError preserves the details clients need to resolve configuration conflicts.
+// A stale notes edit returns the current notes and revision with the 409 response.
 func (p workspaceConfigPort) WriteError(w http.ResponseWriter, err error) {
 	var notes *notesChanged
 	var naming workspacenaming.Problem

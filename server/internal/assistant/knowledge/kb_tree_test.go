@@ -12,12 +12,12 @@ import (
 
 // The project tree over HTTP and in what the assistant's tools say of it (#12927): the list carries each project's
 // parent and milestones, the detail its tree, a refused parent a code, and each change the update that undoes it.
-// Moved from the root package (#22701); the root's kb tools hand ProjectTreeSaved and ProjectTreeText on as they are
-// (TestKBProjectTreeTools there).
+// Moved from the root package (#22701); the kb tools hand ProjectTreeSaved and ProjectTreeText on as they are
+// (internal/assistant/kbtools, TestKBProjectTreeTools there).
 func TestKBProjectTreeHTTPAndTools(t *testing.T) {
 	s := newKBService(t, newFakeHub())
 	e := kbEng(t, s)
-	// update writes a project as kb_update does (the root's tools_apps.go) and says what it says of the tree.
+	// update writes a project as kb_update does (internal/assistant/kbtools) and says what it says of the tree.
 	update := func(raw string) string {
 		t.Helper()
 		var a struct {

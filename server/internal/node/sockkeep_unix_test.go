@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -260,5 +261,26 @@ func TestReceiverRejectsOnlyTheChangedSocketBinding(t *testing.T) {
 	}
 	if got := acceptLine(t, takeSocket(t, next.sockets, runtime.path)); got != "untouched\n" {
 		t.Fatalf("receiver altered the healthy slot's backlog: %q", got)
+	}
+}
+
+func TestHandoverEnvStripsConfiguredExtraPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin")
+	resetExtraPathForTest(t)
+	n, err := New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := os.Getenv("PATH")
+	if _, err := request(t, n, "node.configure", map[string]any{"extra_path": []string{"/opt/tools/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	env := (&ResidentFiles{}).handoverEnv(os.Environ(), [4]int{3, 4})
+	if !slices.Contains(env, "PATH="+base) {
+		t.Fatalf("handoverEnv kept extra_path in PATH: %q", env)
+	}
+	if custom := (&ResidentFiles{}).handoverEnv([]string{"PATH=/custom/bin:/usr/bin"}, [4]int{3, 4}); !slices.Contains(custom, "PATH=/custom/bin:/usr/bin") {
+		t.Fatalf("handoverEnv altered external PATH: %q", custom)
 	}
 }

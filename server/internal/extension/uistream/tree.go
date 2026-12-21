@@ -417,7 +417,7 @@ func exactShape(source any, typ reflect.Type) error {
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
-	if typ == rawMessageType {
+	if typ == rawMessageType || typ == reflect.TypeFor[wire.DataModel]() {
 		return nil
 	}
 	switch typ.Kind() {

@@ -35,11 +35,17 @@ func (r *Registry) HoldModule(id string, off bool) bool {
 		delete(r.extensions, id)
 		changed = true
 	case !off && hold.builtin != nil:
-		if row := r.dormant[id]; row.Source == SourceBuiltin {
-			r.loadBuiltinRow(hold.builtin, row)
-			delete(r.dormant, id)
+		row := r.dormant[id]
+		if row.Source == SourceInstalled && r.handoffs[id] {
+			r.loadHandoff(context.Background(), hold.builtin, row)
+		} else {
+			if row.Source == SourceBuiltin {
+				r.loadBuiltinRow(hold.builtin, row)
+			}
+			r.extensions[id] = hold.builtin
 		}
-		r.extensions[id], hold.builtin = hold.builtin, nil
+		hold.builtin = nil
+		delete(r.dormant, id)
 		changed = true
 	}
 	r.moduleHolds[id] = hold

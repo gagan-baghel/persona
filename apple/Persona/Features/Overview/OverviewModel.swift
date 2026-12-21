@@ -11,6 +11,7 @@ nonisolated enum OverviewDestination: Hashable, Sendable {
     case calendar
     case todo(String)
     case routine
+    case assistantChat(SessionKey)
     case agent(SessionKey)
 }
 
@@ -30,6 +31,11 @@ nonisolated struct OverviewNeedsYouItem: Identifiable, Hashable, Sendable {
     var destination: OverviewDestination
 }
 
+/// Semantic tint for an Overview Today timeline row's scheduled run status (P4: precomputed outside `body`).
+nonisolated enum OverviewRowTone: Hashable, Sendable {
+    case positive, working, caution, danger, neutral
+}
+
 /// One pre-formatted row in Overview's Today timeline (P4: formatting stays outside SwiftUI `body`).
 nonisolated struct OverviewTimelineRow: Identifiable, Hashable, Sendable {
     var id: String
@@ -37,6 +43,8 @@ nonisolated struct OverviewTimelineRow: Identifiable, Hashable, Sendable {
     var kind: OverviewScheduleItem.Kind
     var timeText: String
     var endText: String?
+    var statusText: String? = nil
+    var statusTone: OverviewRowTone? = nil
     var isPast: Bool
     var isOngoing: Bool
     var symbol: String
@@ -165,6 +173,7 @@ struct OverviewDeps {
     var binding: @MainActor () -> OverviewHubBinding?
     var api: @MainActor () -> APIClient?
     var apiForGroup: @MainActor (String) -> APIClient?
+    var assistantMachineID: @MainActor () -> String?
     var hubFeatures: @MainActor () -> Set<String>
     var scopedMachines: @MainActor () -> [Machine]
     var scopedInteractions: @MainActor () -> [Interaction]
@@ -181,6 +190,7 @@ struct OverviewDeps {
         binding: @escaping @MainActor () -> OverviewHubBinding?,
         api: @escaping @MainActor () -> APIClient?,
         apiForGroup: (@MainActor (String) -> APIClient?)? = nil,
+        assistantMachineID: @escaping @MainActor () -> String? = { nil },
         hubFeatures: @escaping @MainActor () -> Set<String> = { [] },
         scopedMachines: @escaping @MainActor () -> [Machine] = { [] },
         scopedInteractions: @escaping @MainActor () -> [Interaction] = { [] },
@@ -194,6 +204,7 @@ struct OverviewDeps {
         self.binding = binding
         self.api = api
         self.apiForGroup = apiForGroup ?? { _ in api() }
+        self.assistantMachineID = assistantMachineID
         self.hubFeatures = hubFeatures
         self.scopedMachines = scopedMachines
         self.scopedInteractions = scopedInteractions
@@ -214,6 +225,7 @@ struct OverviewDeps {
             },
             api: { AppModel.shared.api },
             apiForGroup: { AppModel.shared.api($0) },
+            assistantMachineID: { AppModel.shared.assistantConfig?.machineID ?? AppModel.shared.hubMachineID },
             hubFeatures: { AppModel.shared.hub?.features ?? [] },
             scopedMachines: { AppModel.shared.scopedMachines(inFront: true) },
             scopedInteractions: { AppModel.shared.scopedInteractions },
@@ -263,6 +275,7 @@ struct OverviewDeps {
     @ObservationIgnored private var kbError = false
 
     @ObservationIgnored private var fetchedRoutines: [APIClient.ScheduledTask] = []
+    @ObservationIgnored private var fetchedRuns: [APIClient.ScheduleRun] = []
     @ObservationIgnored private var scheduleLoaded = false
 
     // Independent per-tile in-flight tasks cancelled on hub switch or page teardown.
@@ -411,6 +424,7 @@ struct OverviewDeps {
         kbLoaded = false
         kbError = false
         fetchedRoutines = []
+        fetchedRuns = []
         scheduleLoaded = false
     }
 
@@ -612,10 +626,14 @@ struct OverviewDeps {
     /// again, so the card counts once the main chat has it). No card, no meetings: never `POST …/today` from here.
     private func loadSchedule(gen: UInt64, now: Date, calendar: Calendar) async {
         guard let api = deps.api() else { return }
-        let routines = (try? await api.scheduledTasks()) ?? []
+        async let routinesRead = try? api.scheduledTasks()
+        async let runsRead = try? api.scheduleRuns()
+        let routines = await routinesRead ?? []
+        let runs = await runsRead ?? []
         guard !Task.isCancelled, generation == gen else { return }
 
         fetchedRoutines = routines
+        fetchedRuns = runs
         scheduleLoaded = true
         reprojectScheduleAndNeedsYou(now: now, calendar: calendar)
     }
@@ -748,13 +766,18 @@ struct OverviewDeps {
         let todos = deps.todos()
         let extra = deps.extraScheduleItems(now, calendar)
 
-        let items = OverviewScheduleNormalizer.normalize(
+        let normalized = OverviewScheduleNormalizer.normalizeWithRunOutcomes(
             meetings: meetings,
             todos: todos,
             routines: fetchedRoutines,
+            runs: fetchedRuns,
+            fallbackMachineID: deps.assistantMachineID(),
             extra: extra,
+            now: now,
             calendar: calendar
         )
+        let items = normalized.items
+        let runOutcomes = normalized.runOutcomes
         let calSummary = OverviewSummary.CalendarTile.compute(items, now: now)
         let timeline = TodayTimeline.compute(items, now: now, calendar: calendar)
 
@@ -804,10 +827,10 @@ struct OverviewDeps {
         if calendarTile != nextCalendar { calendarTile = nextCalendar }
 
         let allDayRows = timeline.allDay.map { item in
-            Self.timelineRow(item, now: now, calendar: calendar)
+            Self.timelineRow(item, runOutcome: runOutcomes[item.id], now: now, calendar: calendar)
         }
         let timedRows = timeline.timed.map { item in
-            Self.timelineRow(item, now: now, calendar: calendar)
+            Self.timelineRow(item, runOutcome: runOutcomes[item.id], now: now, calendar: calendar)
         }
         let nextToday = OverviewTodaySnapshot(
             allDay: allDayRows,
@@ -869,9 +892,14 @@ struct OverviewDeps {
         return String(format: "%04d-%02d-%02d", y, m, d)
     }
 
-    private static func timelineRow(_ item: OverviewScheduleItem, now: Date, calendar: Calendar) -> OverviewTimelineRow {
-        let symbol: String
-        let destination: OverviewDestination?
+    private static func timelineRow(
+        _ item: OverviewScheduleItem,
+        runOutcome: OverviewRoutineRunOutcome?,
+        now: Date,
+        calendar: Calendar
+    ) -> OverviewTimelineRow {
+        var symbol: String
+        var destination: OverviewDestination?
         switch item.kind {
         case .meeting:
             symbol = Theme.Icon.video
@@ -886,6 +914,20 @@ struct OverviewDeps {
         case .event:
             symbol = Theme.Icon.calendarView
             destination = .calendar
+        }
+
+        let statusText: String?
+        let statusTone: OverviewRowTone?
+        if let runOutcome {
+            symbol = runOutcome.symbol
+            statusText = runOutcome.statusText
+            statusTone = runOutcome.tone
+            if let chatTarget = runOutcome.unresolvedChatTarget {
+                destination = .assistantChat(chatTarget.key)
+            }
+        } else {
+            statusText = nil
+            statusTone = nil
         }
 
         let timeText: String
@@ -905,8 +947,8 @@ struct OverviewDeps {
                 isOngoing = start <= now && end > now
                 isPast = end <= now
             } else {
-                isOngoing = false
-                isPast = start < now
+                isOngoing = runOutcome?.phase == .running
+                isPast = runOutcome?.phase.isUnresolved == true ? false : start < now
             }
         }
         return OverviewTimelineRow(
@@ -915,12 +957,23 @@ struct OverviewDeps {
             kind: item.kind,
             timeText: timeText,
             endText: endText,
+            statusText: statusText,
+            statusTone: statusTone,
             isPast: isPast,
             isOngoing: isOngoing,
             symbol: symbol,
             destination: destination
         )
     }
+}
+
+/// Pre-derived display state for a scheduled task run shown in Overview's Today timeline.
+nonisolated struct OverviewRoutineRunOutcome: Equatable, Sendable {
+    var phase: ScheduledRunPhase
+    var symbol: String
+    var statusText: String
+    var tone: OverviewRowTone
+    var unresolvedChatTarget: APIClient.ScheduleRun.ChatTarget?
 }
 
 /// Pure normalizer turning Hub Today meetings, open Todos, enabled Routines, and optional extra items
@@ -944,7 +997,30 @@ nonisolated enum OverviewScheduleNormalizer {
         extra: [OverviewScheduleItem],
         calendar: Calendar
     ) -> [OverviewScheduleItem] {
+        normalizeWithRunOutcomes(
+            meetings: meetings,
+            todos: todos,
+            routines: routines,
+            runs: [],
+            fallbackMachineID: nil,
+            extra: extra,
+            now: nil,
+            calendar: calendar
+        ).items
+    }
+
+    static func normalizeWithRunOutcomes(
+        meetings: [TodayBody.Meeting],
+        todos: [TodoItem],
+        routines: [APIClient.ScheduledTask],
+        runs: [APIClient.ScheduleRun],
+        fallbackMachineID: String?,
+        extra: [OverviewScheduleItem],
+        now: Date?,
+        calendar: Calendar
+    ) -> (items: [OverviewScheduleItem], runOutcomes: [String: OverviewRoutineRunOutcome]) {
         var items: [OverviewScheduleItem] = []
+        var runOutcomes: [String: OverviewRoutineRunOutcome] = [:]
         var seenIDs: Set<String> = []
 
         for (index, meeting) in meetings.enumerated() {
@@ -978,24 +1054,168 @@ nonisolated enum OverviewScheduleNormalizer {
             }
         }
 
-        for routine in routines where routine.enabled {
-            let runs = routine.nextRuns.isEmpty ? [routine.nextRun].compactMap { $0 } : routine.nextRuns
-            for run in runs {
-                let id = "routine:\(routine.id):\(Int(run.timeIntervalSince1970))"
+        var latestByTask: [String: APIClient.ScheduleRun] = [:]
+        for run in runs where !run.refID.isEmpty {
+            if let existing = latestByTask[run.refID], existing.at >= run.at { continue }
+            latestByTask[run.refID] = run
+        }
+
+        var coveredRefIDs: Set<String> = []
+        for routine in routines {
+            if routine.enabled {
+                let upcomingRuns = routine.nextRuns.isEmpty ? [routine.nextRun].compactMap { $0 } : routine.nextRuns
+                for run in upcomingRuns {
+                    let id = "routine:\(routine.id):\(Int(run.timeIntervalSince1970))"
+                    guard seenIDs.insert(id).inserted else { continue }
+                    items.append(OverviewScheduleItem(
+                        id: id,
+                        title: routine.title,
+                        kind: .routine,
+                        timing: .timed(start: run, end: nil)
+                    ))
+                }
+            }
+            if let now {
+                let latest = latestByTask[routine.id]
+                let summaryAt: Date?
+                let phase: ScheduledRunPhase
+                let quiet: Bool
+                let ownerSkipped: Bool
+                let chatTarget: APIClient.ScheduleRun.ChatTarget?
+                if let latest, routine.effectiveLastRunAt == nil || latest.at >= routine.effectiveLastRunAt! {
+                    summaryAt = latest.at
+                    phase = latest.resolvedPhase
+                    quiet = latest.quiet == true
+                    ownerSkipped = latest.ownerSkipped == true
+                    chatTarget = latest.chatTarget(fallbackMachine: fallbackMachineID)
+                } else if let at = routine.effectiveLastRunAt {
+                    summaryAt = at
+                    phase = routine.resolvedLastPhase
+                    quiet = false
+                    ownerSkipped = false
+                    chatTarget = routineChatTarget(routine, phase: phase, fallbackMachineID: fallbackMachineID)
+                } else {
+                    summaryAt = nil
+                    phase = .unconfirmed
+                    quiet = false
+                    ownerSkipped = false
+                    chatTarget = nil
+                }
+                if let at = summaryAt, calendar.isDate(at, inSameDayAs: now) {
+                    coveredRefIDs.insert(routine.id)
+                    let id = "routine-run:\(routine.id):\(Int(at.timeIntervalSince1970))"
+                    let upcomingID = "routine:\(routine.id):\(Int(at.timeIntervalSince1970))"
+                    if !seenIDs.contains(upcomingID), seenIDs.insert(id).inserted {
+                        let title = routine.title.isEmpty ? (latest?.title ?? "") : routine.title
+                        items.append(OverviewScheduleItem(
+                            id: id,
+                            title: title,
+                            kind: .routine,
+                            timing: .timed(start: at, end: nil)
+                        ))
+                        runOutcomes[id] = makeOutcome(phase: phase, quiet: quiet, ownerSkipped: ownerSkipped, chatTarget: chatTarget)
+                    }
+                }
+            }
+        }
+
+        if let now {
+            for run in runs where calendar.isDate(run.at, inSameDayAs: now) {
+                guard run.refID.isEmpty || !coveredRefIDs.contains(run.refID) else { continue }
+                if !run.refID.isEmpty { coveredRefIDs.insert(run.refID) }
+                let id = "routine-run:\(run.id):\(Int(run.at.timeIntervalSince1970))"
                 guard seenIDs.insert(id).inserted else { continue }
                 items.append(OverviewScheduleItem(
                     id: id,
-                    title: routine.title,
+                    title: run.title,
                     kind: .routine,
-                    timing: .timed(start: run, end: nil)
+                    timing: .timed(start: run.at, end: nil)
                 ))
+                runOutcomes[id] = makeOutcome(
+                    phase: run.resolvedPhase,
+                    quiet: run.quiet == true,
+                    ownerSkipped: run.ownerSkipped == true,
+                    chatTarget: run.chatTarget(fallbackMachine: fallbackMachineID)
+                )
             }
         }
 
         for item in extra where seenIDs.insert(item.id).inserted {
             items.append(item)
         }
-        return items
+        return (items, runOutcomes)
+    }
+
+    private static func routineChatTarget(
+        _ routine: APIClient.ScheduledTask,
+        phase: ScheduledRunPhase,
+        fallbackMachineID: String?
+    ) -> APIClient.ScheduleRun.ChatTarget? {
+        if let sid = routine.lastSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            let preferred = sid == routine.sessionID ? routine.machineID : routine.runMachineID
+            let resolved = [preferred, fallbackMachineID]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            if let resolved {
+                return .init(key: SessionKey(machineID: resolved, sessionID: sid), isSource: false)
+            }
+        }
+        if phase.isUnresolved, let origin = routine.originConversation {
+            return .init(key: origin, isSource: true)
+        }
+        return nil
+    }
+
+    private static func makeOutcome(
+        phase: ScheduledRunPhase,
+        quiet: Bool,
+        ownerSkipped: Bool,
+        chatTarget: APIClient.ScheduleRun.ChatTarget?
+    ) -> OverviewRoutineRunOutcome {
+        let symbol: String
+        let tone: OverviewRowTone
+        switch phase {
+        case .succeeded:
+            symbol = Theme.Icon.successFilled
+            tone = .positive
+        case .running:
+            symbol = Theme.Icon.inProgress
+            tone = .working
+        case .unconfirmed, .unknown:
+            symbol = Theme.Icon.infoFilled
+            tone = .caution
+        case .failed:
+            symbol = Theme.Icon.errorFilled
+            tone = .danger
+        case .skipped:
+            symbol = Theme.Icon.skipped
+            tone = .neutral
+        case .accepted, .legacyRan:
+            symbol = Theme.Icon.time
+            tone = .neutral
+        }
+        let word: String = switch phase {
+        case .accepted: String(localized: "Received [Schedule Phase]")
+        case .running: String(localized: "Running [Schedule Phase]")
+        case .unconfirmed, .unknown: String(localized: "Result unconfirmed [Schedule Phase]")
+        case .succeeded:
+            quiet ? String(localized: "Nothing to report [Schedule Phase]") : String(localized: "Completed [Schedule Phase]")
+        case .failed: String(localized: "Failed")
+        case .skipped:
+            ownerSkipped ? String(localized: "Skipped by you [Schedule Phase]") : String(localized: "Skipped")
+        case .legacyRan: String(localized: "Ran")
+        }
+        let unresolvedChat = phase.isUnresolved ? chatTarget : nil
+        let statusText = unresolvedChat?.isSource == true
+            ? "\(word) · \(String(localized: "Original chat [Schedule Phase]"))"
+            : word
+        return OverviewRoutineRunOutcome(
+            phase: phase,
+            symbol: symbol,
+            statusText: statusText,
+            tone: tone,
+            unresolvedChatTarget: unresolvedChat
+        )
     }
 }
 

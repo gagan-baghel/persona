@@ -51,9 +51,7 @@ func TestNeedsUserPendingSurvivesRestartBeforeDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	work := time.Now()
-	if !s.noteOwnerWait(ctx, todo, work, "选择发布方式") {
-		t.Fatal("could not record the owner wait")
-	}
+	failSupervisionIf(t, !s.noteOwnerWait(ctx, todo, work, "选择发布方式"), "could not record the owner wait")
 	g := superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: work.UTC().Format(time.RFC3339Nano)}
 	if got := storedSupervisePending(t, s)[g.id()]; got.Key != g.Key {
 		t.Fatalf("the gathered needs-user signal was not persisted: %+v", got)
@@ -323,9 +321,7 @@ func TestTaskLeaderDeliveryAcknowledgesPending(t *testing.T) {
 	s.signal(g)
 	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking})
 	lead := TodoAgent{MachineID: "box", SessionID: "s1"}
-	if !s.deliverToLeaderAgent(context.Background(), lead, []superviseSignal{g}, testWeb, time.Now(), time.Time{}) {
-		t.Fatal("the online task leader did not accept its worker signal")
-	}
+	failSupervisionIf(t, !s.deliverToLeaderAgent(context.Background(), lead, []superviseSignal{g}, testWeb, time.Now(), time.Time{}), "the online task leader did not accept its worker signal")
 	if got := storedSupervisePending(t, s); len(got) != 0 {
 		t.Fatalf("the worker signal stayed pending after delivery: %+v", got)
 	}
@@ -350,9 +346,7 @@ func TestOfflineTaskLeaderAcknowledgesOnlyAfterSend(t *testing.T) {
 		return map[string]any{"ok": true}, nil
 	})
 	lead := TodoAgent{MachineID: "box", SessionID: "s1"}
-	if s.deliverToLeaderAgent(context.Background(), lead, []superviseSignal{g}, testWeb, time.Now(), time.Time{}) {
-		t.Fatal("an offline resume is not synchronous delivery")
-	}
+	failSupervisionIf(t, s.deliverToLeaderAgent(context.Background(), lead, []superviseSignal{g}, testWeb, time.Now(), time.Time{}), "an offline resume is not synchronous delivery")
 	<-started
 	if got := storedSupervisePending(t, s)[g.id()]; got.Key != g.Key {
 		t.Fatal("the offline leader was acknowledged before its real send")
@@ -386,36 +380,24 @@ func TestOfflineLeaderSecondBatchDoesNotAcknowledgeInflightSignal(t *testing.T) 
 	markLeaderTurnSignalled(t, s, first)
 	markLeaderTurnSignalled(t, s, newer)
 	firstEntry, ok := s.digestEntry(ctx, first, testWeb)
-	if !ok {
-		t.Fatal("the first signal is not renderable")
-	}
+	failSupervisionIf(t, !ok, "the first signal is not renderable")
 	_, _, rollback, err := s.reserveSupervisionDelivery(ctx, []prompts.SuperviseEntry{firstEntry}, []superviseSignal{first}, time.Now(), leaderResumeDelivery)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	// The first offline send is still in flight. A second online digest carries only the new signal; its synchronous
 	// success must leave the first signal's pending entry and receipt for the first delivery callback.
 	lead := TodoAgent{MachineID: "box", SessionID: "s1"}
 	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking})
-	if !s.deliverToLeaderAgent(ctx, lead, []superviseSignal{first, newer}, testWeb, time.Now(), time.Time{}) {
-		t.Fatal("the second online batch did not deliver")
-	}
+	failSupervisionIf(t, !s.deliverToLeaderAgent(ctx, lead, []superviseSignal{first, newer}, testWeb, time.Now(), time.Time{}), "the second online batch did not deliver")
 	text := strings.Join(deliveredTo(f, "s1"), "\n")
-	if strings.Contains(text, first.Todo) || !strings.Contains(text, newer.Todo) {
-		t.Fatalf("the second batch did not filter exactly the in-flight entry:\n%s", text)
-	}
+	failSupervisionIf(t, strings.Contains(text, first.Todo) || !strings.Contains(text, newer.Todo), "the second batch did not filter exactly the in-flight entry:\n%s", text)
 	if got := storedSupervisePending(t, s)[first.id()]; got.Key != first.Key {
 		t.Fatal("the second batch acknowledged the first in-flight signal")
 	}
 	if got := storedSupervisePending(t, s)[newer.id()]; got.Key != "" {
 		t.Fatalf("the second batch's own signal stayed pending: %+v", got)
 	}
-	if s.turnSignalled(first) {
-		t.Fatal("the second batch closed the first in-flight signal's turn receipt")
-	}
-	if !s.turnSignalled(newer) {
-		t.Fatal("the second batch's own turn receipt was not closed")
-	}
+	failSupervisionIf(t, s.turnSignalled(first), "the second batch closed the first in-flight signal's turn receipt")
+	failSupervisionIf(t, !s.turnSignalled(newer), "the second batch's own turn receipt was not closed")
 	s.supervise.dedupMu.Lock()
 	rollback()
 	s.leaderDelivered(ctx, lead, []prompts.SuperviseEntry{firstEntry}, []superviseSignal{first}, []superviseSignal{first}, []superviseSignal{first})
@@ -463,9 +445,7 @@ func TestOfflineLeaderSuccessAcknowledgesFilteredBatch(t *testing.T) {
 			}
 			lead := TodoAgent{MachineID: "box", SessionID: "s1"}
 			list := []superviseSignal{stale, live}
-			if s.deliverToLeaderAgent(context.Background(), lead, list, testWeb, time.Now(), time.Time{}) {
-				t.Fatal("an offline resume is not synchronous delivery")
-			}
+			failSupervisionIf(t, s.deliverToLeaderAgent(context.Background(), lead, list, testWeb, time.Now(), time.Time{}), "an offline resume is not synchronous delivery")
 			waitFor(t, "the live member's real-send acknowledgment", func() bool {
 				return storedSupervisePending(t, s)[live.id()].Key == ""
 			})
@@ -664,9 +644,7 @@ func TestInitialSupervisionOutboxFailureBlocksDeliveryUntilDurable(t *testing.T)
 	s.signal(g)
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	accepted := s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, testWeb, time.Now(), time.Time{})
-	if accepted {
-		t.Fatal("a signal with no durable outbox entry was accepted for direct delivery")
-	}
+	failSupervisionIf(t, accepted, "a signal with no durable outbox entry was accepted for direct delivery")
 	if got := len(f.noticesTo("conv1")); got != 0 {
 		t.Fatalf("a non-durable decision was sent: %d messages", got)
 	}
@@ -719,9 +697,7 @@ func TestFailedSupervisionQueueWriteDoesNotMarkTurnTold(t *testing.T) {
 	s.supervise.mu.Lock()
 	_, pending := s.supervise.pending[g.id()]
 	s.supervise.mu.Unlock()
-	if !pending {
-		t.Fatal("the failed queue write did not restore the in-memory signal")
-	}
+	failSupervisionIf(t, !pending, "the failed queue write did not restore the in-memory signal")
 
 	simulateSupervisionRestart(t, s)
 	st.setFail(false)
@@ -794,9 +770,7 @@ func TestQueuedSupervisionAndOutboxAreAtomic(t *testing.T) {
 	s.supervise.mu.Lock()
 	_, restored := s.supervise.pending[g.id()]
 	s.supervise.mu.Unlock()
-	if restored {
-		t.Fatal("the queued signal was restored for a second delivery")
-	}
+	failSupervisionIf(t, restored, "the queued signal was restored for a second delivery")
 }
 
 // A real send succeeded but its ACK was lost. On restart an offline dedup hit retries the real send instead of stranding it.
@@ -808,9 +782,7 @@ func TestOfflineLeaderDedupHitRetriesPending(t *testing.T) {
 	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking})
 	s.signal(g)
 	lead := TodoAgent{MachineID: "box", SessionID: "s1"}
-	if !s.deliverToLeaderAgent(context.Background(), lead, []superviseSignal{g}, testWeb, time.Now(), time.Time{}) {
-		t.Fatal("the initial real send failed")
-	}
+	failSupervisionIf(t, !s.deliverToLeaderAgent(context.Background(), lead, []superviseSignal{g}, testWeb, time.Now(), time.Time{}), "the initial real send failed")
 	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g }) // ACK lost after that send
 	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", Status: proto.StatusOffline})
 	simulateSupervisionRestart(t, s)
@@ -850,9 +822,7 @@ func TestLeaderEmptyDeliveryMarksTurnToldAfterRestart(t *testing.T) {
 				putTodo(s, closed)
 			}
 			lead := TodoAgent{MachineID: "box", SessionID: "s1"}
-			if s.deliverToLeaderAgent(ctx, lead, []superviseSignal{g}, testWeb, time.Now(), time.Time{}) {
-				t.Fatal("an empty dedup/moot batch must not report a new send")
-			}
+			failSupervisionIf(t, s.deliverToLeaderAgent(ctx, lead, []superviseSignal{g}, testWeb, time.Now(), time.Time{}), "an empty dedup/moot batch must not report a new send")
 			requireLeaderTurnToldAfterRestart(t, s, g)
 		})
 	}
@@ -862,9 +832,7 @@ func TestLeaderEmptyDeliveryMarksTurnToldAfterRestart(t *testing.T) {
 func reserveUndelivered(t *testing.T, s *Service, g superviseSignal) {
 	t.Helper()
 	entry, ok := s.digestEntry(context.Background(), g, testWeb)
-	if !ok {
-		t.Fatal("the test signal is not renderable")
-	}
+	failSupervisionIf(t, !ok, "the test signal is not renderable")
 	s.supervise.dedupMu.Lock()
 	defer s.supervise.dedupMu.Unlock()
 	// sendDigest takes the stretch out of the in-memory gather before reserving it; only the durable outbox then
@@ -874,9 +842,7 @@ func reserveUndelivered(t *testing.T, s *Service, g superviseSignal) {
 	s.supervise.sent[g.id()] = g.Key
 	s.supervise.mu.Unlock()
 	_, _, _, err := s.reserveSupervision(context.Background(), []prompts.SuperviseEntry{entry}, []superviseSignal{g}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 }
 
 // A dedup reservation is not delivery evidence: a still-pending needs-user signal must be delivered after restart.
@@ -959,9 +925,7 @@ func TestMixedDedupBatchDeliversEveryPending(t *testing.T) {
 	s.superviseTimes = superviseTimings{gather: 1, every: 1, urgent: 1}
 	s.sendDigest(context.Background())
 	got := strings.Join(f.noticesTo("conv1"), "\n")
-	if !strings.Contains(got, old.Detail) || !strings.Contains(got, newer.Detail) {
-		t.Fatalf("the mixed batch dropped a pending member:\n%s", got)
-	}
+	failSupervisionIf(t, !strings.Contains(got, old.Detail) || !strings.Contains(got, newer.Detail), "the mixed batch dropped a pending member:\n%s", got)
 	if got := storedSupervisePending(t, s); len(got) != 0 {
 		t.Fatalf("the mixed batch left delivered members pending: %+v", got)
 	}
@@ -979,9 +943,7 @@ func TestTaskLeaderMixedDedupBatchDeliversEveryPending(t *testing.T) {
 	reserveUndelivered(t, s, old)
 	s.signal(newer)
 	lead := TodoAgent{MachineID: "box", SessionID: "s1"}
-	if !s.deliverToLeaderAgent(context.Background(), lead, []superviseSignal{old, newer}, testWeb, time.Now(), time.Time{}) {
-		t.Fatal("the mixed leader batch was not delivered")
-	}
+	failSupervisionIf(t, !s.deliverToLeaderAgent(context.Background(), lead, []superviseSignal{old, newer}, testWeb, time.Now(), time.Time{}), "the mixed leader batch was not delivered")
 	messages := deliveredTo(f, "s1")
 	if len(messages) == 0 || !strings.Contains(messages[len(messages)-1], old.Detail) || !strings.Contains(messages[len(messages)-1], newer.Detail) {
 		t.Fatalf("the leader's mixed batch dropped a member: %q", messages)
@@ -1013,9 +975,7 @@ func TestLeaderMixedDeliveryMarksDedupHitTurnTold(t *testing.T) {
 	markLeaderTurnSignalled(t, s, newer)
 	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking})
 	lead := TodoAgent{MachineID: "box", SessionID: "s1"}
-	if !s.deliverToLeaderAgent(ctx, lead, []superviseSignal{old, newer}, testWeb, time.Now(), time.Time{}) {
-		t.Fatal("the mixed leader batch's new member was not delivered")
-	}
+	failSupervisionIf(t, !s.deliverToLeaderAgent(ctx, lead, []superviseSignal{old, newer}, testWeb, time.Now(), time.Time{}), "the mixed leader batch's new member was not delivered")
 	requireLeaderTurnToldAfterRestart(t, s, old)
 	requireLeaderTurnToldAfterRestart(t, s, newer)
 }
@@ -1048,4 +1008,46 @@ func TestStopReportingDropsPersistedPending(t *testing.T) {
 	if got := storedSupervisePending(t, s); len(got) != 0 {
 		t.Fatalf("the stopped task's persisted signal survived: %+v", got)
 	}
+}
+
+// The restore takes its durable snapshot before it waits for supervise.mu. Working must be serialized with the whole
+// restore, not only with digest admission, or that older snapshot can be inserted after the idle was retracted.
+func TestWorkingSerializesIdleRetractionWithPendingRestore(t *testing.T) {
+	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
+	s, _, todo := newSupervisedServiceOn(t, st)
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	ctx := context.Background()
+	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+		v.State = reviewPending
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	old := superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: "restore-race-old", Detail: "old restored idle", At: time.Now()}
+	s.signal(old)
+	if got := storedSupervisePending(t, s)[old.id()]; got.Key != old.Key {
+		t.Fatalf("the old idle was not durable: %+v", got)
+	}
+	simulateSupervisionRestart(t, s)
+
+	// restoreSupervisePending holds pendingLoadMu while it waits for the relay lock and through its later book insertion.
+	// Working must wait for that same mutex, so its retraction cannot run before the older snapshot has been merged.
+	s.relays.mu.Lock()
+	restoreDone := make(chan struct{})
+	go func() {
+		s.restoreSupervisePending(ctx)
+		close(restoreDone)
+	}()
+	waitForSuperviseMutex(t, "restoreSupervisePending", &s.relays.mu)
+	workingDone := make(chan struct{})
+	go func() {
+		s.supervisedWorking(ctx, todoNow(s, todo.ID))
+		close(workingDone)
+	}()
+	waitForSuperviseMutex(t, "supervisedWorking", &s.supervise.pendingLoadMu)
+	s.relays.mu.Unlock()
+	<-restoreDone
+	<-workingDone
+
+	failSupervisionIf(t, idlePendingForReplayTest(s, old), "the restore inserted its older idle snapshot after working retracted it")
 }

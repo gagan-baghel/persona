@@ -32,7 +32,9 @@
     { "name": "chat_undelivered_bg_refusal_compaction", "value": "コンテキストを圧縮中です。しばらくしてから再試行してください。" },
     { "name": "chat_undelivered_bg_refusal_outdated", "value": "バックグラウンドタスクを停止して送信するにはホストノードの更新が必要です。" },
     { "name": "chat_undelivered_bg_refusal_question", "value": "先に未回答の質問にお答えください。" },
+    { "name": "chat_undelivered_failed_default", "value": "このメッセージを送信できませんでした。" },
     { "name": "chat_undelivered_stop_bg_send", "value": "バックグラウンドタスクを停止して送信" },
+    { "name": "chat_undelivered_waiting_default", "value": "送信を待機しています。" },
     { "name": "chat_withdrawn_restored", "value": "{agent} が返信する前に中断しました。メッセージを入力欄に戻しました。" },
     { "name": "model_fallback_terminal_step", "value": "{model} に戻すには、Claude Code で /model と入力して選択してください。新規セッションの既定モデルも変わる場合があります。" },
     { "name": "outward_markdown_image", "value": "{host} の画像" }

@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/conversationtopics/conversationtopicsadapt"
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -54,23 +53,12 @@ func (c *Component) resolveConversationTopicsEnsuringLogical(ctx context.Context
 	return c.resolveConversationTopicsMode(ctx, machine, id, true)
 }
 
-func (s *Component) ensureConversationTopicsLogical(ctx context.Context, st conversationTopicStore, machine, id string) (*db.LogicalConversation, error) {
+func (s *Component) adoptConversationTopicsLogical(ctx context.Context, st conversationTopicStore, machine, id string) error {
 	if !s.host.HistoryEligible(ctx, machine, id) {
-		return nil, errConversationTopicsNotFound
+		return errConversationTopicsNotFound
 	}
 	row, known := s.host.HistorySession(ctx, machine, id)
-	var sourceEngine string
-	if known && models.AssistantKind(sessionEngineAgent(row)) != "" {
-		sourceEngine = proto.AssistantExecutionIdentity(sessionEngineAgent(row), row.SourceKind, row.SourceInstanceID, row.Launcher)
-	}
-	if sourceEngine == "" {
-		launcher := s.host.Launcher(ctx)
-		agent := s.host.Models().LauncherAgent(ctx, machine, launcher)
-		if models.AssistantKind(agent) == "" {
-			agent = "claude"
-		}
-		sourceEngine = proto.AssistantExecutionIdentity(agent, "", "", launcher)
-	}
+	sourceEngine := s.host.SourceExecutionIdentity(ctx, machine, row, known)
 	var historyGen string
 	if hs, ok := s.host.Store().(durablehistory.PageStore); ok {
 		if h, err := hs.ConversationHistory(ctx, machine, id); err == nil && h != nil && h.History != "" {
@@ -80,34 +68,24 @@ func (s *Component) ensureConversationTopicsLogical(ctx context.Context, st conv
 	if historyGen == "" {
 		var page durablehistory.Page
 		if err := s.host.PhysicalHistoryCall(ctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": id, "limit": 1, "lazy_images": true}, &page); err != nil {
-			return nil, errors.Join(ErrUnavailable, err)
+			return errors.Join(ErrUnavailable, err)
 		}
 		historyGen = page.History
 	}
 	if historyGen == "" {
-		return nil, errors.Join(ErrUnavailable, durablehistory.ErrGenerationUnavailable)
+		return errors.Join(ErrUnavailable, durablehistory.ErrGenerationUnavailable)
 	}
 	s.host.NoteSpace(ctx, machine, id, row, known)
 	if err := st.AdoptConversationAliases(ctx, machine, id, randomHex(16), sourceEngine, historyGen, s.host.PhysicalAliases(machine)); err != nil {
 		if errors.Is(err, db.ErrConversationDeleted) {
-			return nil, errConversationTopicsNotFound
+			return errConversationTopicsNotFound
 		}
 		if !errors.Is(err, db.ErrConversationEpoch) {
-			return nil, errors.Join(ErrUnavailable, err)
+			return errors.Join(ErrUnavailable, err)
 		}
 	}
 	s.host.LogicalChanged()
-	c, err := s.host.PhysicalLogicalConversation(ctx, st, machine, id)
-	if errors.Is(err, db.ErrConversationDeleted) {
-		return nil, errConversationTopicsNotFound
-	}
-	if err != nil {
-		return nil, errors.Join(ErrUnavailable, err)
-	}
-	if c == nil || c.Deleted {
-		return nil, errConversationTopicsNotFound
-	}
-	return c, nil
+	return nil
 }
 
 func (s *Component) resolveConversationTopicsMode(ctx context.Context, machine, id string, ensureLogical bool) (ConversationTopicResolved, error) {
@@ -115,20 +93,21 @@ func (s *Component) resolveConversationTopicsMode(ctx context.Context, machine, 
 	if !ok || !validSessionID(id) {
 		return ConversationTopicResolved{}, ErrUnavailable
 	}
-	c, err := s.host.PhysicalLogicalConversation(ctx, st, machine, id)
+	c, err := s.ReadPhysicalLogicalConversation(ctx, st, machine, id)
+	if err == nil && c == nil && ensureLogical {
+		if err := s.adoptConversationTopicsLogical(ctx, st, machine, id); err != nil {
+			return ConversationTopicResolved{}, err
+		}
+		// Recheck every alias, including after a concurrent adoption won the epoch.
+		c, err = s.ReadPhysicalLogicalConversation(ctx, st, machine, id)
+	}
 	if errors.Is(err, db.ErrConversationDeleted) {
 		return ConversationTopicResolved{}, errConversationTopicsNotFound
 	}
 	if err != nil {
 		return ConversationTopicResolved{}, errors.Join(ErrUnavailable, err)
 	}
-	if c == nil && ensureLogical {
-		c, err = s.ensureConversationTopicsLogical(ctx, st, machine, id)
-		if err != nil {
-			return ConversationTopicResolved{}, err
-		}
-	}
-	if c == nil || c.Deleted {
+	if c == nil {
 		return ConversationTopicResolved{}, errConversationTopicsNotFound
 	}
 	space, known := s.host.LogicalConversationSpace(ctx, c)
@@ -522,21 +501,13 @@ func (c *Component) ItemsChanged(machine string, raw json.RawMessage) {
 	c.applyConversationTopicsItemsSnapshot(ctx, resolved, snapshot)
 }
 
-// applyConversationTopicsItemsSnapshot reacts to a new runtime item for a resolved conversation. It clears the
-// topic backoff and wakes a running organization; a board with real content is marked stale so the next pass covers
-// the new item. A never-successful empty error board is a failed cold start: its error state is kept and only the
-// worker is woken, so the empty failure is not relabeled as a stale board.
+// applyConversationTopicsItemsSnapshot marks a board with content stale after an item notification. A failed cold
+// start keeps its error visible. The worker compares the history watermark before retrying a failed model pass.
 func (c *Component) applyConversationTopicsItemsSnapshot(ctx context.Context, resolved ConversationTopicResolved,
 	snapshot *db.AssistantConversationTopicSnapshot) {
-	if conversationTopicsEmptyFailedBoard(snapshot) {
-		// A never-successful empty error board is a failed cold start. Keep freshness="error" and its last_error so
-		// the failure stays visible; atomically clear backoff and force-wake any running pass under one lock so an
-		// exiting attempt cannot slip a new backoff in between. Do not relabel it stale, which would hide the failure.
-		c.conversationTopicsClearBackoffAndDirtyForce(resolved.Key)
-		return
-	}
-	c.conversationTopicsClearBackoff(resolved.Key)
-	if snapshot == nil || (snapshot.Board.Freshness == "stale" && snapshot.Board.LastError == "") {
+	coldStart := conversationTopicsEmptyFailedBoard(snapshot)
+	c.conversationTopicsItemsArrived(resolved.Key, coldStart)
+	if coldStart || snapshot == nil || (snapshot.Board.Freshness == "stale" && snapshot.Board.LastError == "") {
 		return
 	}
 	updated, err := resolved.Store.MarkAssistantConversationTopicsStale(ctx, resolved.Key, snapshot.Board.Version, time.Now().UTC())

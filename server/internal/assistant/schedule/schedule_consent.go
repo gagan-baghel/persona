@@ -95,15 +95,14 @@ var commonRoutineNouns = []string{
 }
 
 // IsUnattended reports whether (machine, session) is currently executing in an
-// unattended or non-owner context (scheduled round, external watch wake,
-// handover, inbox, page routine, or guest conversation).
+// unattended, non-owner, or unverifiable context (scheduled round, external watch wake,
+// handover, inbox, page routine, guest conversation, or non-interactive/unknown turn).
 func (c *Component) IsUnattended(ctx context.Context, machine, session string) bool {
-	return c.recurringCallUnattended(ctx, machine, session)
+	return c.recurringCallUnattended(ctx, machine, session) || c.TurnProvenance(ctx, machine, session) != TurnInteractive
 }
 
-// recurringCallUnattended reports whether the calling conversation is in an
-// unattended or non-owner execution context where direct cardless recurring
-// task creation/modification is never permitted.
+// recurringCallUnattended checks live activity only. verifiedOwnerTurn calls
+// it before and after its own transcript read and checks scheduledTurn on that read.
 func (c *Component) recurringCallUnattended(ctx context.Context, machine, session string) bool {
 	if machine == "" || session == "" {
 		return true
@@ -169,14 +168,16 @@ func (c *Component) verifiedOwnerTurn(ctx context.Context, machine, session stri
 		return nil, false
 	}
 	var res struct {
-		Items []proto.Item `json:"items"`
+		Items    []proto.Item `json:"items"`
+		Partial  bool         `json:"partial"`
+		Fallback bool         `json:"fallback"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := c.host.Call(cctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": session, "turns": 1, "lazy_images": true}, &res); err != nil {
 		return nil, false
 	}
-	if len(res.Items) == 0 || len(res.Items) >= sharedelegation.HandoffTurnMost {
+	if res.Partial || res.Fallback || len(res.Items) == 0 || len(res.Items) >= sharedelegation.HandoffTurnMost {
 		return nil, false
 	}
 	if scheduledTurn(res.Items) {
@@ -305,6 +306,7 @@ type taskDefinitionSnapshot struct {
 	Push               string        `json:"push,omitempty"`
 	Inbox              string        `json:"inbox,omitempty"`
 	Until              time.Time     `json:"until,omitzero"`
+	CatchUpMinutes     int           `json:"catch_up_window_minutes,omitempty"`
 	RunIf              *RoutineCheck `json:"run_if,omitempty"`
 	FreshEachRun       bool          `json:"fresh_each_run,omitempty"`
 	TodoID             string        `json:"todo_id,omitempty"`
@@ -323,6 +325,7 @@ type taskDefinitionSnapshot struct {
 	Space              string        `json:"space,omitempty"`
 	Facts              bool          `json:"facts,omitempty"`
 	WakeOn             *TaskWakeOn   `json:"wake_on,omitempty"`
+	Visitor            bool          `json:"visitor,omitempty"`
 }
 
 func canonicalTaskDefinition(t Task) []byte {
@@ -347,6 +350,7 @@ func canonicalTaskDefinition(t Task) []byte {
 		Push:               t.Push,
 		Inbox:              t.Inbox,
 		Until:              t.Until.UTC(),
+		CatchUpMinutes:     t.CatchUpMinutes,
 		RunIf:              t.RunIf,
 		FreshEachRun:       t.FreshEachRun,
 		TodoID:             t.TodoID,
@@ -365,6 +369,7 @@ func canonicalTaskDefinition(t Task) []byte {
 		Space:              t.Space,
 		Facts:              t.Facts,
 		WakeOn:             t.WakeOn,
+		Visitor:            t.Visitor,
 	})
 	return raw
 }
@@ -485,7 +490,7 @@ func (c *Component) confirmRecurringTask(ctx context.Context, req recurringConse
 }
 
 func (c *Component) fleetAutonomyRecurringEligible(ctx context.Context, req recurringConsentRequest) bool {
-	if c.fleetAutonomyAllowed == nil || c.fleetAutonomyAudit == nil || !c.host.Hello(ctx).Assistant.InternalFleetAutonomy {
+	if c.fleetAutonomyAllowed == nil || c.fleetAutonomyAudit == nil {
 		return false
 	}
 	if c.IsUnattended(ctx, req.MachineID, req.SessionID) {

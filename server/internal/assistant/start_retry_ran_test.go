@@ -56,13 +56,11 @@ func TestRetryOnAnotherLauncherOfATaskWhoseLauncherWasChosenForIt(t *testing.T) 
 			}
 			f.setFailStart(c.failure)
 			args, _ := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
-			res, err := s.toolTaskPlan(ctx, conv, args)
+			res, err := s.toolTaskPlan(outsideDataTurn(ctx), conv, args)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.startPlan(ctx, planID(t, res), nil, false); err != nil {
-				t.Fatal(err)
-			}
+			startOrAssertAuditedPlan(t, s, res)
 			waitFor(t, "the start to fail", func() bool { return onlyTodo(s).StartError != "" && s.taskStarting.Load() == 0 })
 			f.setFailStart(nil)
 			todo := onlyTodo(s)

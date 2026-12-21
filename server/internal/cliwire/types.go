@@ -42,6 +42,8 @@ type Profile struct {
 	Brand       string `json:"brand,omitempty"`
 	User        string `json:"user,omitempty"`
 	TokenStatus string `json:"token_status,omitempty"`
+	// Active: lark-cli's default profile (`active` in its list), the one a command without --profile uses.
+	Active bool `json:"active,omitempty"`
 }
 
 // DaysUntilExpiry returns the rounded-up number of calendar days remaining for

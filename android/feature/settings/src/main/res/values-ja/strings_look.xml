@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_tone">トーン</string>
+    <string name="settings_tone_hint">ライトとダークでそれぞれ選べます。「システムに合わせる」のときは、どちらを使うかをシステムが決めます。この端末だけに適用されます。</string>
+    <string name="settings_tone_segment_in_use">%1$s · 使用中</string>
+    <string name="settings_tone_light_label">ライトのトーン</string>
+    <string name="settings_tone_dark_label">ダークのトーン</string>
+    <string name="settings_text_size">文字サイズ</string>
+    <string name="settings_text_size_hint">アプリ全体の文字サイズを変更します。システムの文字サイズ設定はこの設定の下に重ねて適用されます。この端末だけに適用されます。</string>
+    <string name="settings_turn_loading">処理・作業ステータス</string>
+    <string name="settings_turn_loading_icon">左側のローディングアイコン</string>
+    <string name="settings_turn_loading_icon_hint">処理中・作業中に左側へ表示するアニメーションアイコンを選びます。「自動」は各場所のいつもの表示のままです。この端末だけに適用されます。</string>
+    <string name="settings_turn_loading_surface">カプセル背景</string>
+    <string name="settings_turn_loading_surface_hint">枠なしのインライン表示、フラットなカプセル、作業中に柔らかな暖色トーンが付く「ウォーム」から選べます。この端末だけに適用されます。</string>
+    <string name="settings_turn_loading_preview">ライブプレビュー</string>
+    <string name="settings_turn_loading_preview_assistant">Persona 会話</string>
+    <string name="settings_turn_loading_preview_agents">Agent セッション</string>
+    <string name="settings_turn_loading_preview_assistant_action">Web 外観調整 Agent と連携中</string>
+    <string name="settings_turn_loading_preview_agent_action">WorkGroup.tsx を編集中</string>
+</resources>

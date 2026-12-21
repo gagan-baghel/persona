@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -60,9 +62,7 @@ func TestServedChatRuleIsReadByTheNodesGate(t *testing.T) {
 		fh.mu.Lock()
 		fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
 		fh.mu.Unlock()
-		n.mu.Lock()
-		n.larkCfg, n.larkCfgAt = olCfg(c.rules...), time.Now().Add(time.Hour)
-		n.mu.Unlock()
+		n.setPolicy(olCfg(c.rules...), time.Now().Add(time.Hour))
 		cwd := c.cwd
 		if cwd == "" {
 			cwd = t.TempDir()

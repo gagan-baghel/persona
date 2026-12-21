@@ -56,6 +56,16 @@ var highlightDecisionTools = map[string]bool{
 	"ask_user":        true,
 }
 
+// HighlightToolNames includes dispatchers whose nested calls can affect a turn.
+// A durable reader can prefilter by suffix before resolving namespaces and arguments.
+func HighlightToolNames() []string {
+	names := append(slices.Clone(supervisionTools), compat.FoldCallTool, compat.FoldCallAlias)
+	for name := range highlightDecisionTools {
+		names = append(names, name)
+	}
+	return names
+}
+
 // UserInputPositionsWithHighlights classifies turns from full items with deterministic marks
 // (needs_you, starred, substantive decision cards) and non-user origins.
 // pendingToolUseIDs and starredItemIDs are supplied per request so caches remain stateless.

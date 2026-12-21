@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -326,7 +326,7 @@ func TestDurableHistoryUserInputsServedFromDBWhenFreshAndComplete(t *testing.T) 
 		// Lazy user image: complete=false in DB only because Image.Data is empty, metadata is intact.
 		{ID: "u2#0", Seq: 5, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Lazy: true}},
 		// Oversized tool_result truncated in DB: does not affect user input index.
-		{ID: "tr#0", Seq: 6, Role: "user", Kind: proto.KindToolResult, ToolUseID: "t1", Text: strings.Repeat("x", conversationlog.MaxItemBytes+100)},
+		{ID: "tr#0", Seq: 6, Role: "user", Kind: proto.KindToolResult, ToolUseID: "t1", Text: strings.Repeat("x", logwire.MaxItemBytes+100)},
 		{ID: "a2#0", Seq: 7, Role: "assistant", Kind: proto.KindText, Text: "Saw the photo."},
 	}
 	if err := database.PutConversationPage(ctx, db.ConversationPage{

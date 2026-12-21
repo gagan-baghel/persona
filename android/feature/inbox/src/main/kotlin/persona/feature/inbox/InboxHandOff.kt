@@ -2,10 +2,7 @@ package persona.feature.inbox
 
 import android.content.res.Resources
 
-import persona.core.contracts.Session
 import persona.core.contracts.contextBody
-import persona.core.domain.sort.canSend
-import java.time.Instant
 import persona.core.inbox.*
 
 /** What to ask for, as iOS and the old app offer it; an empty request means the first. */
@@ -46,9 +43,9 @@ fun handoffPrompt(res: Resources, item: HandOffItem, ask: String = ""): String {
 }
 
 /** `<persona-context kind="context" title="…" url="">`, as iOS `ContextRef.xml` writes it. */
-internal fun contextTag(title: String, text: String, url: String = ""): String {
+internal fun contextTag(title: String, text: String, url: String = "", kind: String = "context"): String {
     fun escape(value: String) = value.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
-    return "<persona-context kind=\"context\" title=\"${escape(title)}\" url=\"${escape(url)}\">\n" +
+    return "<persona-context kind=\"$kind\" title=\"${escape(title)}\" url=\"${escape(url)}\">\n" +
         contextBody(text) + "\n</persona-context>"
 }
 
@@ -63,10 +60,42 @@ class HandOffAttempt {
     private var last: Pair<String, String>? = null
 
     fun operationId(text: String, target: HandOffTarget?): String {
-        val key = (target?.key ?: "persona") + "\n" + text
+        val key = (target?.stored ?: "main") + "\n" + text
         last?.takeIf { it.first == key }?.let { return it.second }
         return java.util.UUID.randomUUID().toString().also { last = key to it }
     }
 
     fun done() { last = null }
 }
+
+internal fun InboxRepository.localAgents(): List<HandOffTarget> {
+    val state = snapshot.value
+    return handOffTargets(state.sessions.map { it.session }, state.machines, Int.MAX_VALUE)
+}
+
+internal suspend fun InboxRepository.restoreHandOff(record: InboxRecord, stored: String?, res: Resources): HandOffTarget? =
+    when (stored) {
+        null, InboxHandOffMemory.MAIN -> null
+        "new" -> HandOffTarget("", "", res.getString(R.string.inbox_handoff_new), "", HandOffKind.New, record.handOffOwner())
+        else -> if (handOffDirectory != null) checkNotNull(handOffDirectory).resolve(record, stored)
+            else localAgents().singleOrNull { it.stored == stored } ?: throw HandOffUnavailable()
+    }
+
+/** Called after Undo expires, and again before each retry. A missing target never becomes a main-chat request. */
+internal suspend fun InboxRepository.deliverHandOff(record: InboxRecord, target: HandOffTarget?, text: String, id: String, checkOnly: Boolean = false): persona.core.contracts.SessionKey? {
+    if (checkOnly && target?.kind !in setOf(HandOffKind.New, HandOffKind.Conversation)) throw HandOffUnknown()
+    if (target == null) return handOff(InboxHandOffRequest(record.item.id, text, operationId = id))
+    val directory = handOffDirectory
+    if (target.kind != HandOffKind.Agent) return checkNotNull(directory).sendChat(record, target, text, id, checkOnly)
+    if (target.manager != null && target.manager != record.handOffOwner()) throw HandOffUnavailable()
+    val current = if (directory != null) directory.resolve(record, target.stored)
+        else localAgents().singleOrNull { it.stored == target.stored }
+    if (current == null || current.machineId != target.machineId || current.sessionId != target.sessionId ||
+        current.kind != target.kind || current.manager != target.manager ||
+        target.machineId.isBlank() || target.sessionId.isBlank()) throw HandOffUnavailable()
+    return handOff(InboxHandOffRequest(record.item.id, text, target.machineId, target.sessionId, id, target.title))
+}
+
+internal fun newAgentForInbox(record: InboxRecord, draft: String, context: String? = null) =
+    persona.core.navigation.NewAgentRoute(prompt = draft, context = contextTag(record.item.title,
+        context?.takeIf(String::isNotBlank) ?: record.item.preview, kind = "forward"))

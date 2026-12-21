@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"time"
@@ -17,9 +18,11 @@ import (
 type ProfileCache[P any] struct {
 	mu sync.Mutex
 	profileReadMark[P]
-	pending      *int64 // revision before a group write whose acknowledgement was lost
+	pending      *int64 // revision before a write whose acknowledgement was lost
 	at, pairedAt time.Time
 	writeGen     uint64
+	loading      chan struct{}
+	loadMark     profileReadMark[P]
 }
 
 type profileReadMark[P any] struct {
@@ -129,9 +132,35 @@ func (b *ProfileCache[P]) Reload(ctx context.Context, store func() platform.Stor
 	return b.Load(ctx, store, withDigest, logf)
 }
 
+// RefreshSources observes independent edits on manager.updated without
+// expiring the joint cache on an unchanged row. A failed read may use the
+// last good profile but must not interpret an outage as an empty row.
+func (b *ProfileCache[P]) RefreshSources(ctx context.Context, oldInputs, newInputs DomainInputs,
+	store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any), project func(P) SavedDefaults) SourceChanges {
+	previous, _, _ := b.Snapshot()
+	current, ok := b.load(ctx, store, withDigest, logf, true)
+	if !ok {
+		current, _, _ = b.Snapshot()
+		if current == nil {
+			return externalChanges(oldInputs, newInputs)
+		}
+	}
+	saved := project(*current)
+	changes := Compare(oldInputs, newInputs, saved)
+	if previous != nil && previous != current {
+		changes = changes.withProfiles(oldInputs, newInputs, project(*previous), saved)
+	}
+	return changes
+}
+
 func (b *ProfileCache[P]) Load(ctx context.Context, store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any)) (*P, bool) {
+	return b.load(ctx, store, withDigest, logf, false)
+}
+
+func (b *ProfileCache[P]) load(ctx context.Context, store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any), retry bool) (*P, bool) {
 	var firstGen uint64
-	for retry := false; ; retry = true {
+	var hasFirstGen bool
+	for {
 		st := store()
 		b.mu.Lock()
 		if b.cached != nil && b.pending == nil && (st == nil || !retry && time.Since(b.at) < profileFresh) {
@@ -140,56 +169,94 @@ func (b *ProfileCache[P]) Load(ctx context.Context, store func() platform.Store,
 			return v, true
 		}
 		mark, pending := b.profileReadMark, b.pending
-		if !retry {
-			firstGen = mark.gen
+		if !hasFirstGen {
+			firstGen, hasFirstGen = mark.gen, true
 		}
-		b.mu.Unlock()
-		if pending != nil {
-			if err := WaitForWrite(ctx, st, ProfileKey, *pending); err != nil {
-				logf("assistant: wait for profile write: %v", err)
+		if !retry && b.loading != nil && b.loadMark == mark {
+			wait := b.loading
+			b.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
 				return nil, false
 			}
 		}
-		var record P
-		started := time.Now()
-		digest, err := ReadProfile(ctx, st, &record)
-		if err != nil {
-			// A receipt may arrive after a newer shared-store SELECT. Always attempt the
-			// reread first. Only an outage can fall back to a fresh write confirmed since
-			// this GET began, never to an expired observation or an unconfirmed edit.
-			b.mu.Lock()
-			if ctx.Err() == nil && b.writeGen != firstGen && b.writeGen == b.gen && b.cached != nil && b.pending == nil && time.Since(b.at) < profileFresh {
-				v := b.cached
-				b.mu.Unlock()
-				return v, true
-			}
-			b.mu.Unlock()
-			logf("assistant: settings: %v", err)
-			return nil, false
+		done := make(chan struct{})
+		b.loading, b.loadMark = done, mark
+		b.mu.Unlock()
+		p, ok, repeat := b.loadOnce(ctx, st, mark, pending, firstGen, done, withDigest, logf)
+		if !repeat {
+			return p, ok
 		}
-		record = withDigest(record, digest)
-		if p, accepted := b.publishRead(mark, &record, started, false); accepted {
-			return p, true
+		retry = true
+	}
+}
+
+func (b *ProfileCache[P]) loadOnce(
+	ctx context.Context,
+	st platform.Store,
+	mark profileReadMark[P],
+	pending *int64,
+	firstGen uint64,
+	done chan struct{},
+	withDigest func(P, *int) P,
+	logf func(string, ...any),
+) (*P, bool, bool) {
+	defer func() {
+		b.mu.Lock()
+		if b.loading == done {
+			b.loading = nil
 		}
-		if ctx.Err() != nil {
-			return nil, false
+		b.mu.Unlock()
+		close(done)
+	}()
+	if pending != nil {
+		if err := WaitForWrite(ctx, st, ProfileKey, *pending); err != nil {
+			logf("assistant: wait for profile write: %v", err)
+			return nil, false, false
 		}
 	}
+	var record P
+	started := time.Now()
+	digest, err := ReadProfile(ctx, st, &record)
+	if err != nil {
+		// A receipt may arrive after a newer shared-store SELECT. Always attempt the
+		// reread first. Only an outage can fall back to a fresh write confirmed since
+		// this GET began, never to an expired observation or an unconfirmed edit.
+		b.mu.Lock()
+		if ctx.Err() == nil && b.writeGen != firstGen && b.writeGen == b.gen && b.cached != nil && b.pending == nil && time.Since(b.at) < profileFresh {
+			v := b.cached
+			b.mu.Unlock()
+			return v, true, false
+		}
+		b.mu.Unlock()
+		logf("assistant: settings: %v", err)
+		return nil, false, false
+	}
+	record = withDigest(record, digest)
+	if p, accepted := b.publishRead(mark, &record, started, false); accepted {
+		return p, true, false
+	}
+	if ctx.Err() != nil {
+		return nil, false, false
+	}
+	return nil, false, true
 }
 
 // Update requires the manager's profile change lock. No cache lock spans I/O or application callbacks.
 // If only a side row was written, a newer read invalidates the candidate pair rather than being overwritten.
 func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[T]], st platform.Store,
 	withDigest func(settingshape.Preserving[T], *int) settingshape.Preserving[T],
-	change func(*T, ProfileEdit) error, check func(T) error, sideRowOnly func(T) bool,
-	save func(context.Context, ProfileEdit, settingshape.Preserving[T]) error, unread error, logf func(string, ...any)) (T, bool, error) {
+	change func(*T, ProfileEdit, *ChangeSet) error, check func(T) error, sideRowOnly func(T) bool,
+	save func(context.Context, ProfileEdit, settingshape.Preserving[T]) error, unread error, logf func(string, ...any)) (T, CommitResult, error) {
 	var zero T
 	b.mu.Lock()
 	mark, pending := b.profileReadMark, b.pending
 	b.mu.Unlock()
 	if pending != nil {
 		if err := WaitForWrite(ctx, st, ProfileKey, *pending); err != nil {
-			return zero, false, unread
+			return zero, CommitResult{}, unread
 		}
 	}
 	started := time.Now()
@@ -197,7 +264,7 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 	write, digest, err := ReadForEdit(ctx, st, &record)
 	if err != nil {
 		logf("assistant: settings: %v", err)
-		return zero, false, unread
+		return zero, CommitResult{}, unread
 	}
 	record = withDigest(record, digest)
 	if st == nil && mark.cached != nil {
@@ -206,11 +273,16 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 	v := record.Value()
 	if check != nil {
 		if err := check(v); err != nil {
-			return zero, false, err
+			return zero, CommitResult{}, err
 		}
 	}
-	if err := change(&v, write); err != nil {
-		return zero, false, err
+	var changes ChangeSet
+	if err := change(&v, write, &changes); err != nil {
+		return zero, CommitResult{}, err
+	}
+	// Custom writers own their side rows, even when the menu is unchanged.
+	if save == nil && changes.noOp() {
+		return record.Value(), CommitResult{noOp: true}, nil
 	}
 	record = record.With(v)
 	if st != nil {
@@ -220,19 +292,11 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 			err = write.Put(ctx, map[string]any{ProfileKey: record})
 		}
 		if err != nil {
-			if len(write.guards) != 0 {
-				var rolledBack *db.SettingsRollbackError
-				if errors.Is(err, ErrProfileConflict) {
-					b.Invalidate(nil)
-				} else if !errors.As(err, &rolledBack) {
-					b.Invalidate(&write.revision)
-				}
-			}
-			return zero, false, err
+			return zero, CommitResult{}, b.writeError(write, changes.planned && save == nil, err)
 		}
 	} else if save != nil {
 		// A storeless manager can reject an invalid edit, but cannot commit its side rows.
-		return zero, false, errors.New("no database on this hub")
+		return zero, CommitResult{}, errors.New("no database on this hub")
 	}
 	sideOnly := sideRowOnly != nil && sideRowOnly(v)
 	b.mu.Lock()
@@ -249,5 +313,26 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 		}
 	}
 	b.mu.Unlock()
-	return v, collided, nil
+	return v, CommitResult{menu: changes.menu, collided: collided}, nil
+}
+
+// Only a revisioned write can be fenced on the next read. Preserve the
+// original errors of existing guarded writers.
+func (b *ProfileCache[P]) writeError(write ProfileEdit, planned bool, err error) error {
+	conditional := planned && Conditional(write.store)
+	if !conditional && len(write.guards) == 0 {
+		return err
+	}
+	if errors.Is(err, ErrProfileConflict) {
+		b.Invalidate(nil)
+		return err
+	}
+	if _, rolledBack := errors.AsType[*db.SettingsRollbackError](err); rolledBack {
+		return err
+	}
+	b.Invalidate(&write.revision)
+	if conditional {
+		return fmt.Errorf("%w: %w", ErrCommitUnknown, err)
+	}
+	return err
 }

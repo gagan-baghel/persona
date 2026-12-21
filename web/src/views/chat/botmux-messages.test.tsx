@@ -7,7 +7,7 @@ import { t } from "../../i18n";
 import { setBotmuxMode } from "../../lib/botmux-mode";
 import { segments } from "../../lib/turns";
 import type { Item, Session } from "../../lib/types";
-import { AgentStatusLine } from "./AgentStatusLine";
+import { AgentStatusLine } from "../shell/chat/AgentStatusLine";
 import { SegmentView } from "./SegmentView";
 
 // A botmux session's exchange as the node sends it (docs/protocol/protocol.md "BotMux messages"): the message with

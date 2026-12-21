@@ -320,6 +320,29 @@ class HttpTasksApiStreamingAndPaginationTest {
             output.contains("COUNT=1250") && output.contains("WIRE_OK=true") && output.contains("SINGLE_OVERSIZED_OK=true"))
         println(output.trim())
     }
+
+    @Test
+    fun feedStreamsConversationTrayAndOlderHubOmitsIt() = runBlocking {
+        MockWebServer().use { server ->
+            val (api, _) = trackedApi(server, features = setOf("assistant_tray"))
+            server.enqueue(MockResponse().setBody(
+                """{"items":[],"next_cursor":"","tray":{"epoch":"b7e1c2a9","rev":5,"as_of":1796000000000,
+                    "entries":{"running":{"n":2,"rows":[{"key":"task:t-a"},{"key":"task:t-b","root":"task:t-a"}]}}}}""",
+            ))
+            val page = api.feedPages("main").read(null, null)
+            val tray = page.tray ?: error("expected streamed tray")
+            assertEquals("b7e1c2a9", tray.epoch.raw)
+            assertEquals(5, tray.rev)
+            assertEquals(1796000000000L, tray.asOf)
+            assertEquals(2, tray.entries.running?.n)
+            assertEquals(listOf("task:t-a", "task:t-b"), tray.entries.running?.rows?.map { it.key.raw })
+            assertEquals("task:t-a", tray.entries.running?.rows?.get(1)?.root?.raw)
+
+            server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+            val legacy = api.feed("main", null)
+            assertNull(legacy.tray)
+        }
+    }
 }
 
 /**

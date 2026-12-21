@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // The assistant on a Codex launcher runs `codex app-server` (Codex's JSON-RPC server for IDEs, newline-delimited JSON
@@ -45,6 +46,7 @@ type codexConn struct {
 	nameGates func(id string)
 
 	mu                  sync.Mutex
+	policy              nodekit.CodexPolicy
 	pending             map[int64]chan codexReply
 	asks                map[string]context.CancelFunc // server request id → the phone question waiting for it
 	turnID              string                        // the turn running, "" when idle
@@ -55,6 +57,7 @@ type codexConn struct {
 	refuseAsks          bool                // role-change detach: deny late server asks instead of registering them
 	closed              bool
 	threadID            string
+	title               *nodekit.CodexThreadTitle // only on a native Codex thread/start
 	speedModel          string
 	serviceTier         string
 	serviceTierRevision uint64
@@ -67,12 +70,7 @@ type codexReply struct {
 	Err    *codexError
 }
 
-type codexError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-func (e *codexError) Error() string { return fmt.Sprintf("codex: %s (%d)", e.Message, e.Code) }
+type codexError = nodekit.CodexError
 
 // codexMessage is any line from the app-server: a response (id + result / error), a notification (method + params)
 // or a request to us (id + method + params).
@@ -167,7 +165,7 @@ func (n *Node) resolveAssistantKey(id string) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if p := n.akeys[id]; p != nil && p.id != "" {
+	if p := n.processes.Provisional(id); p != nil && p.id != "" {
 		return p.id
 	}
 	return id

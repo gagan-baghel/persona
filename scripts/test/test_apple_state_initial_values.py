@@ -113,7 +113,7 @@ def scan_sources(sources):
 
 
 def scan():
-    return scan_sources({str(Path(p).relative_to(ROOT)): Path(p).read_text(encoding="utf-8", errors="replace")
+    return scan_sources({Path(p).relative_to(ROOT).as_posix(): Path(p).read_text(encoding="utf-8", errors="replace")
                          for p in apple_comments.sources() if p.endswith(".swift")})
 
 

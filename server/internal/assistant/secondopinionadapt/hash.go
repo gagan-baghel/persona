@@ -143,56 +143,58 @@ func mergeDraftTasks(plan assistantwire.SecondOpinionPlanInput, drafts []assista
 	return merged, nil
 }
 
+func writeOptionalField(b *strings.Builder, prefix, value string) {
+	if value != "" {
+		fmt.Fprintf(b, "%s%s\n", prefix, strings.TrimSpace(value))
+	}
+}
+
+func writeDirection(b *strings.Builder, id assistantwire.SecondOpinionDirectionID, name, goal string) {
+	if id != "" || name != "" {
+		fmt.Fprintf(b, "Direction: %s (%s)\n", strings.TrimSpace(name), strings.TrimSpace(string(id)))
+	}
+	if g := strings.TrimSpace(goal); g != "" {
+		fmt.Fprintf(b, "Direction Goal: %s\n", g)
+	}
+}
+
+func finishDocument(b *strings.Builder, focus string) string {
+	if f := strings.TrimSpace(focus); f != "" {
+		fmt.Fprintf(b, "\n## Requested Focus\n%s\n", f)
+	}
+	return b.String()
+}
+
 func assemblePlanDocument(plan assistantwire.SecondOpinionPlanInput, focus string) string {
 	var b strings.Builder
 	b.WriteString("# Authoritative Task Plan\n")
 	fmt.Fprintf(&b, "Plan ID: %s\n", plan.PlanID)
-	if plan.DirectionID != "" || plan.DirectionName != "" {
-		fmt.Fprintf(&b, "Direction: %s (%s)\n", strings.TrimSpace(plan.DirectionName), strings.TrimSpace(string(plan.DirectionID)))
-	}
-	if g := strings.TrimSpace(plan.DirectionGoal); g != "" {
-		fmt.Fprintf(&b, "Direction Goal: %s\n", g)
-	}
+	writeDirection(&b, plan.DirectionID, plan.DirectionName, plan.DirectionGoal)
 	if g := strings.TrimSpace(plan.UserGoal); g != "" {
 		fmt.Fprintf(&b, "User Goal: %s\n", g)
 	}
 	for i, t := range plan.Tasks {
 		fmt.Fprintf(&b, "\n## Task %d: %s\n", i+1, strings.TrimSpace(t.Title))
 		fmt.Fprintf(&b, "- Machine: %s\n- Cwd: %s\n", strings.TrimSpace(t.Machine), strings.TrimSpace(t.Cwd))
-		if t.Repo != "" {
-			fmt.Fprintf(&b, "- Repo: %s\n", strings.TrimSpace(t.Repo))
-		}
+		writeOptionalField(&b, "- Repo: ", t.Repo)
 		if t.Launcher != "" || t.Model != "" || t.Effort != "" {
 			fmt.Fprintf(&b, "- Execution: launcher=%s model=%s effort=%s\n", strings.TrimSpace(t.Launcher), strings.TrimSpace(t.Model), strings.TrimSpace(t.Effort))
 		}
 		fmt.Fprintf(&b, "- Permission: %s (readonly=%t)\n", strings.TrimSpace(t.Permission), t.Readonly)
-		if t.Supervisor != "" {
-			fmt.Fprintf(&b, "- Supervisor: %s\n", strings.TrimSpace(t.Supervisor))
-		}
-		if t.Goal != "" {
-			fmt.Fprintf(&b, "- Goal: %s\n", strings.TrimSpace(t.Goal))
-		}
-		if t.DoneWhen != "" {
-			fmt.Fprintf(&b, "- Done When: %s\n", strings.TrimSpace(t.DoneWhen))
-		}
+		writeOptionalField(&b, "- Supervisor: ", t.Supervisor)
+		writeOptionalField(&b, "- Goal: ", t.Goal)
+		writeOptionalField(&b, "- Done When: ", t.DoneWhen)
 		if len(t.WritePrefixes) > 0 {
 			fmt.Fprintf(&b, "- Write Prefixes: %s\n", strings.Join(t.WritePrefixes, ", "))
 		}
 		if len(t.ChangedFiles) > 0 {
 			fmt.Fprintf(&b, "- Changed Files: %s\n", strings.Join(t.ChangedFiles, ", "))
 		}
-		if t.WorkspaceHint != "" {
-			fmt.Fprintf(&b, "- Workspace: %s\n", strings.TrimSpace(t.WorkspaceHint))
-		}
-		if t.Context != "" {
-			fmt.Fprintf(&b, "- Context:\n%s\n", strings.TrimSpace(t.Context))
-		}
+		writeOptionalField(&b, "- Workspace: ", t.WorkspaceHint)
+		writeOptionalField(&b, "- Context:\n", t.Context)
 		fmt.Fprintf(&b, "- Prompt:\n%s\n", strings.TrimSpace(t.Prompt))
 	}
-	if f := strings.TrimSpace(focus); f != "" {
-		fmt.Fprintf(&b, "\n## Requested Focus\n%s\n", f)
-	}
-	return b.String()
+	return finishDocument(&b, focus)
 }
 
 func buildUserPayload(assembled string, files []proto.WorktreeTrackedFile) string {
@@ -216,54 +218,25 @@ func assembleDecisionDocument(dec assistantwire.SecondOpinionDecisionInput, focu
 	var b strings.Builder
 	b.WriteString("# Authoritative Owner Decision\n")
 	fmt.Fprintf(&b, "Todo ID: %s\nTitle: %s\n", dec.TodoID, strings.TrimSpace(dec.Title))
-	if dec.DirectionID != "" || dec.DirectionName != "" {
-		fmt.Fprintf(&b, "Direction: %s (%s)\n", strings.TrimSpace(dec.DirectionName), strings.TrimSpace(string(dec.DirectionID)))
-	}
-	if g := strings.TrimSpace(dec.DirectionGoal); g != "" {
-		fmt.Fprintf(&b, "Direction Goal: %s\n", g)
-	}
+	writeDirection(&b, dec.DirectionID, dec.DirectionName, dec.DirectionGoal)
 	if n := strings.TrimSpace(dec.Notes); n != "" {
 		fmt.Fprintf(&b, "Task Notes: %s\n", n)
 	}
 	if !dec.AskedAt.IsZero() {
 		fmt.Fprintf(&b, "Asked At: %s\n", dec.AskedAt.UTC().Format(time.RFC3339))
 	}
-	if dec.Headline != "" {
-		fmt.Fprintf(&b, "Headline: %s\n", strings.TrimSpace(dec.Headline))
-	}
-	if dec.Question != "" {
-		fmt.Fprintf(&b, "Question: %s\n", strings.TrimSpace(dec.Question))
-	}
-	if dec.Detail != "" {
-		fmt.Fprintf(&b, "Detail:\n%s\n", strings.TrimSpace(dec.Detail))
-	}
-	if dec.Verdict != "" {
-		fmt.Fprintf(&b, "Verdict: %s\n", strings.TrimSpace(dec.Verdict))
-	}
-	if dec.Summary != "" {
-		fmt.Fprintf(&b, "Summary: %s\n", strings.TrimSpace(dec.Summary))
-	}
-	if dec.Recommend != "" {
-		fmt.Fprintf(&b, "Recommended Option: %s\n", strings.TrimSpace(dec.Recommend))
-	}
-	if dec.WhyOwner != "" {
-		fmt.Fprintf(&b, "Why Owner Must Decide: %s\n", strings.TrimSpace(dec.WhyOwner))
-	}
-	if dec.CostOfWaiting != "" {
-		fmt.Fprintf(&b, "Cost Of Waiting: %s\n", strings.TrimSpace(dec.CostOfWaiting))
-	}
-	if dec.Risk != "" {
-		fmt.Fprintf(&b, "Risk: %s\n", strings.TrimSpace(dec.Risk))
-	}
-	if dec.Stands != "" {
-		fmt.Fprintf(&b, "Current Standing: %s\n", strings.TrimSpace(dec.Stands))
-	}
-	if dec.Background != "" {
-		fmt.Fprintf(&b, "Background: %s\n", strings.TrimSpace(dec.Background))
-	}
-	if dec.FollowUpPreview != "" {
-		fmt.Fprintf(&b, "Follow-up Preview: %s\n", strings.TrimSpace(dec.FollowUpPreview))
-	}
+	writeOptionalField(&b, "Headline: ", dec.Headline)
+	writeOptionalField(&b, "Question: ", dec.Question)
+	writeOptionalField(&b, "Detail:\n", dec.Detail)
+	writeOptionalField(&b, "Verdict: ", dec.Verdict)
+	writeOptionalField(&b, "Summary: ", dec.Summary)
+	writeOptionalField(&b, "Recommended Option: ", dec.Recommend)
+	writeOptionalField(&b, "Why Owner Must Decide: ", dec.WhyOwner)
+	writeOptionalField(&b, "Cost Of Waiting: ", dec.CostOfWaiting)
+	writeOptionalField(&b, "Risk: ", dec.Risk)
+	writeOptionalField(&b, "Current Standing: ", dec.Stands)
+	writeOptionalField(&b, "Background: ", dec.Background)
+	writeOptionalField(&b, "Follow-up Preview: ", dec.FollowUpPreview)
 	if len(dec.Options) > 0 {
 		b.WriteString("\n## Options\n")
 		for i, o := range dec.Options {
@@ -291,8 +264,5 @@ func assembleDecisionDocument(dec assistantwire.SecondOpinionDecisionInput, focu
 			b.WriteByte('\n')
 		}
 	}
-	if f := strings.TrimSpace(focus); f != "" {
-		fmt.Fprintf(&b, "\n## Requested Focus\n%s\n", f)
-	}
-	return b.String()
+	return finishDocument(&b, focus)
 }

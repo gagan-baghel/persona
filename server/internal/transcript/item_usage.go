@@ -12,6 +12,12 @@ import (
 // usage, counted by the same rules as the usage meter (tokenuse). A Claude Code request's usage rides on the first item its reply lines made; a Codex turn's total on its
 // turn_duration item (or its interrupted notice); a finished subagent's or workflow run's on its report, set by the node.
 
+// ItemUsage projects a request onto a chat item. Reasoning is already included in output.
+func ItemUsage(model string, fast bool, tokens tokenuse.Tokens) proto.TokenUsage {
+	return proto.TokenUsage{Model: model, Fast: fast, Input: tokens.Input, Output: tokens.Output,
+		CacheRead: tokens.CacheRead, CacheWrite: tokens.CacheWrite, CacheWrite1h: tokens.CacheWrite1h}
+}
+
 // replyUsage puts the usage of the request a reply line belongs to on the first item the line made (first; the caller
 // passes it only when there is one), as far as the request's earlier lines did not already. A line that made no item
 // (a thinking block with nothing shown) leaves it to the request's next line. A subagent's lines in the session's
@@ -27,7 +33,7 @@ func (m *Meta) replyUsage(e *entry, first *proto.Item) {
 		return
 	}
 	if add, ok := m.usage.Add(e.Message.ID, t); ok {
-		first.Usage = []proto.TokenUsage{tokenuse.Record{Model: e.Message.Model, Fast: fast, Tokens: add}.Item()}
+		first.Usage = []proto.TokenUsage{ItemUsage(e.Message.Model, fast, add)}
 	}
 }
 

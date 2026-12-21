@@ -6,6 +6,8 @@
 // for the shown panel at the row's end, or under the tabs when the row is too narrow (so the tabs never move).
 // Tabs the user opens and closes (the side panel's side questions, #25791) pass `onClose`: a × after each tab's words,
 // outside the tab so the row stays one keyboard stop, and Delete on a tab closes it (the next chosen tab takes the focus).
+// `after` holds a control right after the last tab, outside the tab list (the workspace's + for a New tab, #35847): it
+// stays in view while the tabs scroll.
 // Picking a value (a view, a filter, a mode) is not a tab bar: that is Segmented (role radiogroup). A route is a link
 // with aria-current. No page hand-writes role="tablist" (src/ui/Tabs.guard.test.ts).
 import { useLayoutEffect, useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
@@ -28,6 +30,9 @@ export interface TabItem<T extends string> {
   /** Drawn after the words (a spinner while the tab's panel is being read, a small tag). */
   trailing?: ReactNode;
   testId?: string;
+  /** With `onClose`, false draws this one as a plain tab: a row of fixed tabs and one that closes (the side panel's
+   *  workspace, #30419). */
+  closable?: boolean;
 }
 
 /** The id of a tab and of its panel under one `idBase` (React useId in the page). */
@@ -68,7 +73,7 @@ const LOOK = {
   close: "touch-hit flex size-5 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors motion-reduce:transition-none hover:bg-hover hover:text-ink-2",
 };
 
-export function Tabs<T extends string>({ items, value, onChange, label, idBase, elementIds, end, onClose, closeLabel, className, ...rest }: {
+export function Tabs<T extends string>({ items, value, onChange, label, idBase, elementIds, end, after, onClose, closeLabel, className, ...rest }: {
   items: readonly TabItem<T>[];
   value: T;
   onChange: (id: T) => void;
@@ -81,6 +86,8 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
   elementIds?: { tab: (id: T) => string; panel: (id: T) => string };
   /** The shown panel's controls, at the row's end. */
   end?: ReactNode;
+  /** A control right after the last tab, outside the tab list (one that adds a tab). */
+  after?: ReactNode;
   /** Tabs the user opens and closes: each gets a × after its words, and Delete on a tab closes it. The page decides
    *  which tab is chosen next (`value`); that tab then takes the focus. */
   onClose?: (id: T) => void;
@@ -113,7 +120,7 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
   // one keyboard stop: the chosen tab, or the first that can be chosen when the chosen one is not in the row
   const stop = items.some((it) => it.id === value && !it.disabled) ? value : items.find((it) => !it.disabled)?.id;
   const onKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
-    if (e.key === "Delete" && onClose) {
+    if (e.key === "Delete" && onClose && items[i]!.closable !== false) {
       e.preventDefault();
       refocus.current = true;
       onClose(items[i]!.id);
@@ -128,11 +135,12 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
   };
 
   const tabs = (
-    <div className={LOOK.track}>
+    <div className={cx(LOOK.track, after ? "flex items-center gap-1" : undefined)}>
       <span aria-hidden className={LOOK.line} />
-      <div ref={row} role="tablist" aria-label={label} aria-orientation="horizontal" className={LOOK.list}>
+      <div ref={row} role="tablist" aria-label={label} aria-orientation="horizontal" className={cx(LOOK.list, after ? "min-w-0" : undefined)}>
         {items.map((it, i) => {
           const on = it.id === value;
+          const closes = Boolean(onClose) && it.closable !== false;
           const tab = (
             <button
               key={it.id}
@@ -141,8 +149,8 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
               id={elementIds ? elementIds.tab(it.id) : idBase ? tabElementId(idBase, it.id) : undefined}
               aria-controls={elementIds ? elementIds.panel(it.id) : idBase ? tabPanelElementId(idBase, it.id) : undefined}
               aria-selected={on}
-              aria-keyshortcuts={onClose ? "Delete" : undefined}
-              title={onClose ? it.label : undefined}
+              aria-keyshortcuts={closes ? "Delete" : undefined}
+              title={closes ? it.label : undefined}
               tabIndex={it.id === stop ? 0 : -1}
               disabled={it.disabled}
               data-tab={it.id}
@@ -152,13 +160,13 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
               className={LOOK.tab}
             >
               {it.icon && <Icon name={it.icon} size={14} className="shrink-0" />}
-              <span className={onClose ? LOOK.closableWords : undefined}>{it.label}</span>
+              <span className={closes ? LOOK.closableWords : undefined}>{it.label}</span>
               {it.count !== undefined && <CountBadge count={it.count} tone={it.countTone ?? "neutral"} label={it.countLabel} />}
               {it.trailing}
-              {!onClose && <span aria-hidden className={LOOK.bar} />}
+              {!closes && <span aria-hidden className={LOOK.bar} />}
             </button>
           );
-          if (!onClose) return tab;
+          if (!closes || !onClose) return tab;
           return (
             <div key={it.id} role="presentation" data-tab-closable className={LOOK.closable}>
               {tab}
@@ -170,6 +178,7 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
           );
         })}
       </div>
+      {after}
     </div>
   );
   return (

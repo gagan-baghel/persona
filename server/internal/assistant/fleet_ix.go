@@ -10,16 +10,20 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
-	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -41,12 +45,13 @@ import (
 // relayed route (fleet_routes.go).
 
 type pending struct {
+	screen      *screencard.Presence
 	ix          proto.Interaction
 	done        chan proto.Resolution
 	nativeCodex *nativeCodexCard // authenticated node request, available before the session inventory catches up
 	// prepared is the authoritative process-local operation behind an assistant-owned approvalops.
 	// Clarification releases only its original caller; the card and this operation stay pending.
-	prepared *preparedApproval
+	prepared *approvaldurable.Prepared
 	// resolved broadcasts a claimed answer to every overlapping resumable waiter.
 	resolved        chan struct{}
 	resolution      *proto.Resolution
@@ -60,8 +65,9 @@ type pending struct {
 	// it ends the interaction unless the hook claims it again in time.
 	orphaned *time.Timer
 	// checkedAt / checking bound transcript reads for a plan answered outside Persona.
-	checkedAt time.Time
-	checking  bool
+	checkedAt  time.Time
+	checking   bool
+	receivedAt time.Time // hub receive time; skew fallback for node-stamped CreatedAt (fleetstate.EffectiveWaitAt)
 	// answeredBy is who resolved it (Resolution.AnsweredBy), so the hub can say the assistant answered, with why
 	// (Resolution.Reason) and its answers then (a question's: never a secret).
 	answeredBy, answeredReason string
@@ -71,6 +77,7 @@ type pending struct {
 	// answerDelivery is guarded by fleet.mu and projected onto copies of ix.
 	answerIntent                   *db.CodexQuestionIntent
 	nativeTerminalOnly             bool
+	nativeCanSkip                  bool
 	nativeSourceUnknown            bool
 	answerDelivery                 proto.AnswerDelivery
 	answerWaitReason               string
@@ -108,6 +115,7 @@ type pending struct {
 	deadlineChanged chan struct{}
 	// remindTimer fires once after pendingReminderDelay to re-push an unanswered owner-facing card (#16159).
 	remindTimer *time.Timer
+	remindAt    time.Time
 	reminded    bool
 }
 
@@ -229,140 +237,6 @@ func (s *Service) holdUnroutedInternalAgentCard(ix proto.Interaction, reason str
 	return true
 }
 
-// ownerQuestionRingFor is how long a pushed owner-turn question still counts as that session's open ask after its
-// card has left the pending map. A hook card that replaces the terminal dialog arrives in this window and must not
-// ring again. A later, different question is not held back past it.
-const ownerQuestionRingFor = 2 * time.Minute
-
-// ownerQuestionRing is the owner question already pushed for one session.
-type ownerQuestionRing struct {
-	id      string
-	toolUse string
-	texts   []string
-	at      time.Time
-}
-
-func ownerQuestionSessionKey(ix proto.Interaction) string {
-	if ix.SessionID == "" {
-		return ""
-	}
-	return ix.MachineID + "\x00" + ix.SessionID
-}
-
-// ownerAskRelation is how a new owner-turn card relates to the one already pushed for that session, a closed set with
-// one constructor per value (docs/server/architecture.md "Closed sets and lifecycles"). It is comparable. The zero
-// ownerAskRelation is ownerAskHold.
-type ownerAskRelation struct{ relation uint8 }
-
-// ownerAskHold is the same ask: do not ring.
-func ownerAskHold() ownerAskRelation { return ownerAskRelation{} }
-
-// ownerAskPush is a different ask: ring, and remember this card.
-func ownerAskPush() ownerAskRelation { return ownerAskRelation{relation: 1} }
-
-// ownerAskCheckLive is the same wording past the window: ring only if the remembered card is gone.
-func ownerAskCheckLive() ownerAskRelation { return ownerAskRelation{relation: 2} }
-
-// takeOwnerQuestionPush reports whether ix should ring. The first card of an owner-turn question does. A second card
-// for the same ask — the same tool call, or the hook that replaces the terminal dialog — does not.
-// ownerQuestionMu is never held across fleet.mu: a live-card check drops the ring lock first.
-func (s *Service) takeOwnerQuestionPush(ix proto.Interaction) bool {
-	if s.inputCardSource(ix, false) != cardOwnerTurnQuestion {
-		return true
-	}
-	key := ownerQuestionSessionKey(ix)
-	if key == "" {
-		return true
-	}
-	for {
-		now := time.Now()
-		s.ownerQuestionMu.Lock()
-		if s.ownerQuestionRings == nil {
-			s.ownerQuestionRings = map[string]ownerQuestionRing{}
-		}
-		ring, ok := s.ownerQuestionRings[key]
-		if !ok {
-			s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
-			s.ownerQuestionMu.Unlock()
-			return true
-		}
-		switch ownerAskRelationOf(ring, ix, now) {
-		case ownerAskPush():
-			s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
-			s.ownerQuestionMu.Unlock()
-			return true
-		case ownerAskHold():
-			s.ownerQuestionRings[key] = ring.takenBy(ix)
-			s.ownerQuestionMu.Unlock()
-			return false
-		}
-		remembered := ring.id
-		s.ownerQuestionMu.Unlock()
-		s.fleet.mu.Lock()
-		_, live := s.fleet.interactions[remembered]
-		s.fleet.mu.Unlock()
-		s.ownerQuestionMu.Lock()
-		ring, ok = s.ownerQuestionRings[key]
-		if !ok || ring.id != remembered {
-			s.ownerQuestionMu.Unlock()
-			continue
-		}
-		if live {
-			s.ownerQuestionRings[key] = ring.takenBy(ix)
-			s.ownerQuestionMu.Unlock()
-			return false
-		}
-		s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
-		s.ownerQuestionMu.Unlock()
-		return true
-	}
-}
-
-func newOwnerQuestionRing(ix proto.Interaction, now time.Time) ownerQuestionRing {
-	return ownerQuestionRing{id: ix.ID, toolUse: ix.ToolUseID, texts: cardburst.QuestionTexts(ix), at: now}
-}
-
-// takenBy keeps the remembered wording and moves the ring onto ix, the card now open for that ask.
-func (ring ownerQuestionRing) takenBy(ix proto.Interaction) ownerQuestionRing {
-	ring.id = ix.ID
-	if ix.ToolUseID != "" {
-		ring.toolUse = ix.ToolUseID
-	}
-	return ring
-}
-
-// ownerAskRelationOf reports whether ring is the same ask as ix. Two different tool calls are different asks. The
-// same wording within ownerQuestionRingFor is the same ask. Past that window the caller checks the pending map.
-func ownerAskRelationOf(ring ownerQuestionRing, ix proto.Interaction, now time.Time) ownerAskRelation {
-	if ring.toolUse != "" && ix.ToolUseID != "" && ring.toolUse != ix.ToolUseID {
-		return ownerAskPush()
-	}
-	sameTool := ring.toolUse != "" && ring.toolUse == ix.ToolUseID
-	if !sameTool && !cardburst.QuestionTextsOverlap(ring.texts, cardburst.QuestionTexts(ix)) {
-		return ownerAskPush()
-	}
-	if sameTool || now.Sub(ring.at) <= ownerQuestionRingFor {
-		return ownerAskHold()
-	}
-	return ownerAskCheckLive()
-}
-
-// clearOwnerQuestionRing forgets a session's open ask when the card that owns the ring was answered or expired.
-// A successor that already took the ring is left in place.
-func (s *Service) clearOwnerQuestionRing(ix proto.Interaction) {
-	key := ownerQuestionSessionKey(ix)
-	if key == "" {
-		return
-	}
-	s.ownerQuestionMu.Lock()
-	defer s.ownerQuestionMu.Unlock()
-	ring, ok := s.ownerQuestionRings[key]
-	if !ok || ring.id != ix.ID {
-		return
-	}
-	delete(s.ownerQuestionRings, key)
-}
-
 // tell is announce once nothing is in the way: the card on the apps, the push, the channels, or the main conversation
 // for a quiet task.
 func (s *Service) tell(ix proto.Interaction) {
@@ -410,7 +284,7 @@ func (s *Service) tellUser(ix proto.Interaction, push bool) {
 		return
 	}
 	s.recordConfirmationNotification(ix)
-	if push && !s.muted(ix.MachineID, ix.SessionID) && s.takeOwnerQuestionPush(ix) {
+	if push && !s.muted(ix.MachineID, ix.SessionID) && s.ownerQuestions.Take(ix) {
 		if esc, ok := s.escalatedCardOf(context.Background(), ix); ok && esc.explicit {
 			s.notifyInteractionWithEscalation(ix, s.machineName(ix.MachineID), s.fleetLive().LinkCovers(ix), true, esc.level, esc.key, esc.whyOwner)
 		} else {
@@ -434,16 +308,92 @@ func (s *Service) armPendingReminder(ix proto.Interaction) {
 	if delay <= 0 || !reminderEligible(ix) {
 		return
 	}
-	if !ix.NoExpiry && !ix.ExpiresAt.IsZero() && time.Until(ix.ExpiresAt) <= delay {
-		return
-	}
+	now := time.Now()
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[ix.ID]
 	if p == nil || p.claimed || p.graceEnded || !p.told || !p.pushed || p.reminded || p.remindTimer != nil {
 		s.fleet.mu.Unlock()
 		return
 	}
-	p.remindTimer = time.AfterFunc(delay, func() { s.firePendingReminder(ix.ID, p) })
+	remindedPrev, remindAtPrev, hasDeferred := s.writerLease.Handover().ConsumeCardReminder(ix.ID, now)
+	if hasDeferred {
+		if remindedPrev {
+			p.reminded, p.remindAt = true, time.Time{}
+			s.fleet.mu.Unlock()
+			return
+		}
+		if !remindAtPrev.IsZero() {
+			if !ix.NoExpiry && !ix.ExpiresAt.IsZero() && !remindAtPrev.Before(ix.ExpiresAt) {
+				s.fleet.mu.Unlock()
+				return
+			}
+			delay = max(remindAtPrev.Sub(now), 0)
+		}
+	} else if !ix.NoExpiry && !ix.ExpiresAt.IsZero() && ix.ExpiresAt.Sub(now) <= delay {
+		s.fleet.mu.Unlock()
+		return
+	}
+	p.remindAt = now.Add(delay)
+	if canArmCardReminderTimer(s) {
+		p.remindTimer = time.AfterFunc(delay, func() { s.firePendingReminder(ix.ID, p) })
+	}
+	s.fleet.mu.Unlock()
+}
+
+func canArmCardReminderTimer(s *Service) bool {
+	if l := s.boundWriterLease(); l != nil && l.Probation {
+		return false
+	}
+	return true
+}
+
+func applyRestoredCardReminder(s *Service, ix proto.Interaction) {
+	if pendingReminderDelay <= 0 || !reminderEligible(ix) {
+		return
+	}
+	now := time.Now()
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	p := s.fleet.interactions[ix.ID]
+	if p == nil || p.claimed || p.graceEnded || p.reminded || p.remindTimer != nil || p.ix.Delegating {
+		return
+	}
+	remindedPrev, remindAtPrev, ok := s.writerLease.Handover().ConsumeCardReminder(ix.ID, now)
+	if !ok {
+		return
+	}
+	if remindedPrev {
+		p.reminded, p.remindAt = true, time.Time{}
+		return
+	}
+	if remindAtPrev.IsZero() || (!ix.NoExpiry && !ix.ExpiresAt.IsZero() && !remindAtPrev.Before(ix.ExpiresAt)) {
+		return
+	}
+	p.told, p.pushed, p.remindAt = true, true, remindAtPrev
+	if s.running.Load() != nil && canArmCardReminderTimer(s) {
+		p.remindTimer = time.AfterFunc(max(remindAtPrev.Sub(now), 0), func() { s.firePendingReminder(ix.ID, p) })
+	}
+}
+
+func armRestoredCardReminders(s *Service) {
+	if !canArmCardReminderTimer(s) {
+		return
+	}
+	now := time.Now()
+	s.fleet.mu.Lock()
+	for id, p := range s.fleet.interactions {
+		if p == nil || p.claimed || p.graceEnded || p.reminded || p.remindTimer != nil || p.remindAt.IsZero() {
+			continue
+		}
+		if !p.ix.NoExpiry && !p.ix.ExpiresAt.IsZero() && !p.remindAt.Before(p.ix.ExpiresAt) {
+			p.remindAt = time.Time{}
+			continue
+		}
+		if p.told && p.pushed {
+			cid, cp := id, p
+			cp.remindTimer = time.AfterFunc(max(cp.remindAt.Sub(now), 0), func() { s.firePendingReminder(cid, cp) })
+		}
+	}
 	s.fleet.mu.Unlock()
 }
 
@@ -453,7 +403,7 @@ func (s *Service) firePendingReminder(id string, p *pending) {
 		s.fleet.mu.Unlock()
 		return
 	}
-	if a := p.prepared; a != nil && (a.terminal || a.paused) {
+	if a := p.prepared; a != nil && (a.Terminal || a.Paused) {
 		p.remindTimer = nil
 		s.fleet.mu.Unlock()
 		return
@@ -549,22 +499,10 @@ func (s *Service) markTold(ix proto.Interaction) {
 // nodeInteraction is a node's interaction.create: allowed right away when "Always allow in this session" already covers it, else
 // shown and waited for.
 func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (proto.Resolution, error) {
-	// Display-copy and exact-proposal identity are manager-owned. A runtime
-	// cannot redirect its waiter, forge an owner-action proposal or waive expiry.
-	ix.MirrorOf, ix.MirrorMain = "", false
-	ix.TodoID = ""
-	ix.Delegating, ix.Delegate, ix.PushLevel = false, nil, ""
-	ix.ApprovalBatchID, ix.ApprovalItemID = "", ""
-	ix.OwnerProposal, ix.NoExpiry = false, false
-	ix.OwnerApprovalPhrases = nil
-	ix.NoHandBack = false
-	ix.OutwardWrite = ix.OutwardWrite && ix.Kind == proto.IxPermission
-	if ix.Kind != proto.IxPermission {
-		ix.GatedCommand, ix.MessagePreview = nil, nil
-	}
-	ix.DecisionClass, ix.ContextView, ix.ReadOnlyCommand = "", nil, false
-	ix = ix.WithoutQuestionBodies()
-	ix.SenderOptions, ix.DefaultSender = nil, ""
+	// Only native hook claims can reach the capability check. Never store
+	// them on a card or reuse them in another approval flow.
+	loop, write, read := dispatchcap.NativeClaims(ix)
+	ix = codexq.StripCardFields(ix)
 	outboundvoice.ScrubIngress(&ix)
 	if reservedCard(ix) {
 		return proto.Resolution{}, errReservedCard
@@ -577,7 +515,9 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 		return r, nil
 	}
 	// Session capabilities decide first, including read-only restrictions. Ambiguous commands still ask.
-	if r, decided, err := s.capabilityDecide(ctx, ix); decided || err != nil {
+	request := ix
+	request.LoopPathsVerified, request.WorkspaceWriteVerified, request.ReadPathsVerified = loop, write, read
+	if r, decided, err := s.capabilityDecide(ctx, request, &ix.ReadPathsUnconfirmed); decided || err != nil {
 		return r, err
 	}
 	inAssistant := s.ixInAssistant(ctx, ix)
@@ -587,7 +527,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	}
 	outboundvoice.PrepareNodeInteraction(outboundVoiceGateMode(s, ctx), &ix, s.lang(ctx))
 	confirms := s.ixPolicy(ctx, ix).ConfirmOutbound || inboxWholeBash || ix.HasVoiceLintHardBlocks() ||
-		(strings.EqualFold(ix.ToolName, "Bash") && len(ix.AlwaysKeys) == 0 && s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false))
+		(strings.EqualFold(ix.ToolName, "Bash") && len(ix.AlwaysKeys) == 0 && ((ix.OutwardWrite && ix.WriteOperation) || s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) || s.autonomyEngine().ContentTaintFor(s.canonical(ix.MachineID), ix.SessionID, time.Now()).Active()))
 	ix = nodeCard(ix, s.fleetStore() != nil, confirms, inAssistant)
 	if ix.Kind == proto.IxPermission {
 		l := s.lang(ctx)
@@ -708,14 +648,14 @@ func (s *Service) waitInteraction(ctx context.Context, ix proto.Interaction) (pr
 	return s.waitInteractionPrepared(ctx, ix, nil)
 }
 
-func (s *Service) waitInteractionPrepared(ctx context.Context, ix proto.Interaction, prepared *preparedApproval) (proto.Resolution, error) {
+func (s *Service) waitInteractionPrepared(ctx context.Context, ix proto.Interaction, prepared *approvaldurable.Prepared) (proto.Resolution, error) {
 	return s.waitInteractionReady(ctx, ix, prepared, nil)
 }
 
 // waitInteractionReady is waitInteractionPrepared with an optional registration
 // notification for server-owned proposal groups. The notification is closed
 // after the pending entry and its announcement exist, before this waiter blocks.
-func (s *Service) waitInteractionReady(ctx context.Context, ix proto.Interaction, prepared *preparedApproval, ready chan<- struct{}) (proto.Resolution, error) {
+func (s *Service) waitInteractionReady(ctx context.Context, ix proto.Interaction, prepared *approvaldurable.Prepared, ready chan<- struct{}) (proto.Resolution, error) {
 	var registered func(*pending)
 	if ready != nil {
 		registered = func(*pending) { close(ready) }
@@ -725,7 +665,7 @@ func (s *Service) waitInteractionReady(ctx context.Context, ix proto.Interaction
 
 // waitInteractionReadyResult also reports registration failures to callers that
 // must release a separate tool wait without waiting for the proposal's decision.
-func (s *Service) waitInteractionReadyResult(ctx context.Context, ix proto.Interaction, prepared *preparedApproval, ready chan<- error) (result proto.Resolution, resultErr error) {
+func (s *Service) waitInteractionReadyResult(ctx context.Context, ix proto.Interaction, prepared *approvaldurable.Prepared, ready chan<- error) (result proto.Resolution, resultErr error) {
 	readySent := false
 	notifyReady := func(err error) {
 		if ready != nil && !readySent {
@@ -743,7 +683,7 @@ func (s *Service) waitInteractionReadyResult(ctx context.Context, ix proto.Inter
 	return s.waitRegisteredInteraction(ctx, ix, prepared, func(*pending) { notifyReady(nil) })
 }
 
-func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Interaction, prepared *preparedApproval, registered func(*pending)) (proto.Resolution, error) {
+func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Interaction, prepared *approvaldurable.Prepared, registered func(*pending)) (proto.Resolution, error) {
 	// The node may send its first request while FleetUp is still restoring the last manager's cards.
 	// Do not let that recovery cancel a card this process is about to persist.
 	if s.fleetOn() {
@@ -784,7 +724,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 			ix.MirrorMain = true
 		}
 	}
-	var recovered *approvalJournalEntry
+	var recovered *approvaldurable.JournalEntry
 	if ix.Resumable && ix.Detachable {
 		entry, found, err := s.approvalJournalRecord(ctx, ix)
 		if err != nil {
@@ -798,7 +738,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		ix.NoExpiry = false
 	}
 	ix = s.bindInteractionTodo(ctx, ix)
-	freshLogical, err := s.logicalPublishInteraction(ctx, ix)
+	freshLogical, err := s.logicalHistory().LogicalPublishInteraction(ctx, ix)
 	if err != nil {
 		return proto.Resolution{}, err
 	}
@@ -859,14 +799,14 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 				// The reconnecting hook is now the caller whose lifetime governs the
 				// initial wait. The disconnected context must not expire a card its
 				// resumable request has already reclaimed.
-				p.prepared.caller = ctx
+				p.prepared.Caller = ctx
 			} else if prepared != nil && !p.claimed {
 				// A card restored from Postgres after a manager restart has p.prepared == nil
 				// until its still-running hook reconnects with the prepared coordinator (#12918).
 				p.prepared = prepared
 				p.ix.CanClarify = true
-				if p.prepared.decisionDeadline.IsZero() {
-					p.prepared.decisionDeadline = p.ix.ExpiresAt
+				if p.prepared.DecisionDeadline.IsZero() {
+					p.prepared.DecisionDeadline = p.ix.ExpiresAt
 				}
 			}
 			if p.graceEnded {
@@ -883,11 +823,11 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 				p.orphaned.Stop() // fired but not decided yet: it finds p.orphaned nil and leaves the card to the hook
 				p.orphaned = nil
 			}
-			if a := p.prepared; ix.Resumable && a != nil && !a.clarified && !a.terminal {
+			if a := p.prepared; ix.Resumable && a != nil && !a.Clarified && !a.Terminal {
 				// The initial timer may have fired while the card was orphaned and
 				// deliberately done nothing. Reclaiming starts a fresh initial wait.
-				if a.decisionTimer != nil {
-					a.decisionTimer.Stop()
+				if a.DecisionTimer != nil {
+					a.DecisionTimer.Stop()
 				}
 				restartPrepared = true
 			}
@@ -936,7 +876,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 			if res, ok := burst.FailClosedResolution(ix); ok {
 				s.noteCardBurstTripped(ix, burst)
 				if prepared != nil {
-					prepared.result, prepared.outcome = res, approvalops.Outcome{Text: res.Message}
+					prepared.Result, prepared.Outcome = res, approvalops.Outcome{Text: res.Message}
 				}
 				releaseAdmission()
 				return res, nil
@@ -945,14 +885,14 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 			ix.Reason = strings.TrimSpace(ix.Reason + " " + note)
 		}
 	}
-	if !again && prepared != nil && prepared.op.Durable != nil {
-		if durable, ok := s.approvalDurable().Persist(ctx, ix, prepared.op); ok {
-			prepared.durable = durable
+	if !again && prepared != nil && prepared.Op.Durable != nil {
+		if durable, ok := s.approvalDurable().PersistTracked(ctx, ix, prepared.Op, s.physicalAliases); ok {
+			prepared.Durable = durable
 			ix.Resumable = true
 		}
 	}
 	nativeCodex, _ := ctx.Value(nativeCodexCardKey{}).(*nativeCodexCard)
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: prepared, seenTTL: seenTTL, deadlineChanged: make(chan struct{}, 1), nativeCodex: nativeCodex}
+	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: prepared, seenTTL: seenTTL, deadlineChanged: make(chan struct{}, 1), nativeCodex: nativeCodex, receivedAt: time.Now().UTC()}
 	if restoredHandoff != nil {
 		p.restoreStandaloneHandoff(*restoredHandoff)
 		ix = p.ix
@@ -972,30 +912,13 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		// one. An in-flight question finishes first; a final answer already
 		// claimed on the old card wins instead.
 		replaced = nil
-		var attempt *clarifyAttempt
-		if prepared != nil && prepared.op.Replacement != "" {
-			for _, old := range s.fleet.interactions {
-				if old.prepared != nil && old.prepared.clarified && !old.claimed && !old.prepared.terminal &&
-					old.prepared.op.Replacement == prepared.op.Replacement && old.ix.MachineID == ix.MachineID && old.ix.SessionID == ix.SessionID {
-					if old.prepared.attempt != nil {
-						attempt = old.prepared.attempt
-						break
-					}
-					replaced = old
-					old.claimed = true
-					old.prepared.terminal = true
-					old.prepared.reportStatus = "replaced"
-					old.prepared.outcome = approvalops.Outcome{Text: fmt.Sprintf("Newer approval %s replaced this proposal. Nothing changed; a decision on the fresh card is required.", ix.ID)}
-					old.prepared.result = proto.Resolution{Dismiss: true, Reason: "replaced"}
-					old.resolution = &old.prepared.result
-					stopPreparedTimersLocked(old.prepared)
-					break
-				}
-			}
+		var attempt *approvaldurable.ClarifyAttempt
+		if prepared != nil {
+			replaced, attempt = s.replaceClarifiedProposalLocked(ix, prepared.Op.Replacement)
 		}
 		if attempt != nil {
 			s.fleet.mu.Unlock()
-			<-attempt.done
+			<-attempt.Done
 			continue
 		}
 		dropped = nil
@@ -1041,6 +964,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 	if registered != nil {
 		registered(p)
 	}
+	approvaldurable.NotifyOnRegistered(ctx)
 	resume := pushMCPInteraction(ctx, ix)
 	defer resume()
 	return s.await(ctx, p)
@@ -1190,7 +1114,8 @@ awaitLoop:
 	if status == "expired" && ownerOnlyTimedCard(expiredIx) {
 		s.noteOwnerActionCardExpired(expiredIx)
 	}
-	s.recordEndBy(id, status, endedByOfStatus(status), nil)
+	s.recordEndBy(id, status, cardanswer.EndedBy(status, nil), nil)
+	s.observeRecoveryCard(context.WithoutCancel(ctx), expiredIx, status, proto.Resolution{Dismiss: true, Reason: dismissedReason(status)}, time.Time{})
 	s.finishPending(p)
 	// Why nobody answered it, so that whoever waits on it never takes the end for the user's decline: its time
 	// ran out, or the one waiting went away first.
@@ -1235,6 +1160,7 @@ func (s *Service) orphanLocked(p *pending) bool {
 		s.fleet.mu.Unlock()
 		if still {
 			s.recordEnd(p.ix.ID, status, nil)
+			s.observeRecoveryCard(context.Background(), p.ix, status, proto.Resolution{Dismiss: true, Reason: dismissedReason(status)}, time.Time{})
 			s.finishPending(p)
 		}
 	})
@@ -1389,146 +1315,47 @@ func (s *Service) recordEndOccurrenceStrictBy(ix proto.Interaction, status, by s
 
 var errInteractionIDReused = askround.ErrInteractionIDReused
 
-// endedByOf is who or what ended a card, as far as its history's status and the answer kept on it tell: someone who
-// answered for the user (AnsweredBy), a kept "Always allow", its time running out, its asker going away, or a newer
-// card. "" when they do not tell (an answer whose route does not say it came from a device).
-func endedByOf(status string, r *proto.Resolution) string {
-	if r != nil {
-		switch {
-		case r.AnsweredBy != "":
-			return r.AnsweredBy
-		case r.Remembered:
-			return db.EndedByRemembered
-		case r.Dismiss && (r.Reason == proto.DismissedCleared || r.Reason == "replaced"):
-			return db.EndedByCleared
-		case r.Dismiss && r.Reason == proto.DismissedWithdrawn:
-			return db.EndedByWithdrawn
-		case r.Dismiss && r.Reason == proto.DismissedExpired:
-			return db.EndedByExpired
-		}
-	}
-	return endedByOfStatus(status)
-}
-
-// endedByOfStatus is who or what ended a card nobody answered, by its history's status: its time ran out (expired), or
-// its asker went away (cancelled). "" for any other status.
-func endedByOfStatus(status string) string {
-	switch status {
-	case "expired":
-		return db.EndedByExpired
-	case "cancelled":
-		return db.EndedByWithdrawn
-	}
-	return ""
-}
+func endedByOf(status string, r *proto.Resolution) string { return cardanswer.EndedBy(status, r) }
 
 // errNotPending: the interaction was answered, withdrawn or expired already.
-var errNotPending = errors.New("no longer pending")
+// It is the durable resolve flow's sentinel aliased here so errors.Is keeps identity.
+var errNotPending = approvaldurable.ErrNotPending
 
-// answeredJustNow is errNotPending for a card another answer claimed a moment ago. That answer reaches the history
-// only after the claim (recordEnd), so whoever asks in between is told it from the claim (#1230).
+// answeredJustNow is errNotPending for a card another answer claimed or that ended unapplied (#1230).
 type answeredJustNow struct {
-	id     string
-	status string
-	kept   proto.Resolution // as the history keeps it
+	id, status, code, reason string
+	msg                      error
+	kept                     proto.Resolution
 }
 
-func (e *answeredJustNow) Error() string {
-	return fmt.Sprintf("interaction %s is %v", e.id, errNotPending)
+func (e *answeredJustNow) Error() string { return fleetview.EndedErrorText(e.msg, e.id, errNotPending) }
+func (e *answeredJustNow) Text(l i18n.Lang) string {
+	return fleetview.EndedLocalized(l, e.msg, e.id, errNotPending)
 }
 func (e *answeredJustNow) Unwrap() error { return errNotPending }
 
-// endStatus is how an answer ends its card in the history.
-func endStatus(r proto.Resolution) string {
-	switch {
-	case r.Cancel:
-		return "cancelled"
-	case r.Dismiss:
-		return "dismissed"
-	}
-	return "resolved"
-}
+func endStatus(r proto.Resolution) string { return cardanswer.EndStatus(r) }
 
 var errInvalidElicitation = errors.New("elicitation requires action accept, decline or cancel")
-var errMissingAllow = errors.New("permission resolution requires allow")
-var errMissingApprove = errors.New("plan resolution requires approve")
 
-func validateInteractionDecision(ix proto.Interaction, r proto.Resolution) error {
-	if r.Cancel && (!ix.CanCancel || ix.Kind != proto.IxQuestion || !r.IsQuestionCancel()) {
-		return errInvalidQuestionCancel
-	}
-	if r.Dismiss {
-		return nil
-	}
-	switch {
-	case ix.Kind == proto.IxPermission && r.Allow == nil:
-		return errMissingAllow
-	case ix.Kind == proto.IxPlan && r.Approve == nil:
-		return errMissingApprove
-	}
-	return nil
-}
+var errMissingInteractionField = approvaldurable.ErrMissingInteractionField
 
-var errMissingInteractionField = errors.New("a required interaction field is missing")
-
-var errInvalidEditedAnswer = errors.New("edited_text requires an editable permission card and a plain allow")
-var errInvalidSenderSelection = errors.New("selected_sender is invalid or unavailable for this card")
+var errInvalidEditedAnswer = approvaldurable.ErrInvalidEditedAnswer
+var errInvalidSenderSelection = approvaldurable.ErrInvalidSenderSelection
 
 // editedAnswerAllowed rejects an edit before its card or channel owner action is consumed. The node still has to
 // prove that the rewritten command has the same tool, gate, method, path and query; this checks only the answer envelope.
+// The rule moved to approvaldurable (#34788); this is the root forwarder.
 func editedAnswerAllowed(ix proto.Interaction, r proto.Resolution) bool {
-	if r.EditedText == "" {
-		return true
-	}
-	if ix.Kind != proto.IxPermission || ix.EditableText == "" || len(ix.Fields) != 0 ||
-		!utf8.ValidString(r.EditedText) || strings.TrimSpace(r.EditedText) == "" ||
-		!r.PlainAllowWithEditedText() {
-		return false
-	}
-	if r.SelectedSender != "" && len(ix.SenderOptions) == 0 {
-		return false
-	}
-	if ix.ToolName == "message_send" && len(r.EditedText) > outboundtext.MaxMessageBytes {
-		return false
-	}
-	return true
+	return approvaldurable.EditedAnswerAllowed(ix, r)
 }
 
 // validateSenderSelection enforces the strict SenderOptions whitelist before a
 // card or channel owner action is consumed. Invalid or disabled selections
 // return errInvalidSenderSelection (HTTP 400) while leaving the card pending.
+// The rule moved to approvaldurable (#34788); this is the root forwarder.
 func validateSenderSelection(ix proto.Interaction, r proto.Resolution) error {
-	if len(ix.SenderOptions) == 0 {
-		if r.SelectedSender != "" {
-			return errInvalidSenderSelection
-		}
-		return nil
-	}
-	if r.Dismiss || r.Cancel || r.Allow == nil || !*r.Allow {
-		if r.SelectedSender != "" {
-			return errInvalidSenderSelection
-		}
-		return nil
-	}
-	if r.Always || r.AlwaysAllow != nil || r.Remembered {
-		return errInvalidSenderSelection
-	}
-	key := r.SelectedSender
-	if key == "" {
-		key = ix.DefaultSender
-	}
-	if key == "" {
-		return errInvalidSenderSelection
-	}
-	for _, opt := range ix.SenderOptions {
-		if opt.Key == key {
-			if opt.Disabled {
-				return errInvalidSenderSelection
-			}
-			return nil
-		}
-	}
-	return errInvalidSenderSelection
+	return approvaldurable.ValidateSenderSelection(ix, r)
 }
 
 // resolve answers an interaction. A screen card acts right away and its error comes back (the dialog changed:
@@ -1633,7 +1460,7 @@ func (s *Service) resolveAnswerAt(ctx context.Context, id string, r proto.Resolu
 	if ownerSettingsCardID(id) {
 		return errOutboundOwnerAnswer
 	}
-	return s.logicalInteractionAnswer(ctx, id, r, func() error {
+	return s.logicalHistory().LogicalInteractionAnswer(ctx, id, r, func() error {
 		return s.resolveActiveAnswer(ctx, id, r, remember, authorization, approver, expected)
 	})
 }
@@ -1679,7 +1506,7 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 	if p != nil && p.prepared != nil {
 		ix := p.ix
 		s.fleet.mu.Unlock()
-		if err := validateInteractionDecision(ix, r); err != nil {
+		if err := cardanswer.ValidateDecision(ix, r); err != nil {
 			return err
 		}
 		return s.resolvePreparedAnswerAt(ctx, p, r, remember, authorization, expected)
@@ -1687,6 +1514,15 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 	if p != nil && !expected.matches(p.ix) {
 		s.fleet.mu.Unlock()
 		return fmt.Errorf("interaction %s is %w", id, errNotPending)
+	}
+	if p != nil && p.ix.ToolName == "collab_send" && r.Allow != nil && (!devicewire.IsOwnerAnswer(ctx) ||
+		authorization != nil || r.AnsweredBy != "" || r.Always || r.AlwaysAllow != nil || r.Remembered) {
+		s.fleet.mu.Unlock()
+		return errOutboundOwnerAnswer
+	}
+	if p != nil && !actionbatchhost.Permitted(ctx, p.ix, r) {
+		s.fleet.mu.Unlock()
+		return errOwnerOnlyCard
 	}
 	handoff := p != nil && p.ix.ToolName == proto.SecretHandoffTool
 	if handoff && !proto.SecretHandoffDeclines(r) && (!approver.AllowsHandoff() || authorization != nil) {
@@ -1704,7 +1540,7 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 			deny := false
 			r.Allow = &deny
 		}
-		if err := validateInteractionDecision(p.ix, r); err != nil {
+		if err := cardanswer.ValidateDecision(p.displayInteraction(), r); err != nil {
 			s.fleet.mu.Unlock()
 			return err
 		}
@@ -1745,6 +1581,10 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		}
 		r.Values = declaredValues(p.ix, r.Values)
 		r = honest(p.ix, r)
+		if p.ix.Kind == proto.IxPlan && r.Approve != nil && *r.Approve {
+			ro, prevMode := s.sessionPlanStateLocked(p.ix.MachineID, p.ix.SessionID)
+			r.Mode = cardanswer.ResolveActiveAnswerPlanMode(p.ix.PlanThen, prevMode, r.AnsweredBy, true, ro, r.Mode)
+		}
 	}
 	if p != nil && p.persisting != nil {
 		attempt := p.persisting
@@ -1780,6 +1620,22 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		s.fleet.mu.Unlock()
 		return fmt.Errorf("standing authorizations require a hook-waited card")
 	}
+	if p != nil && p.codex && p.ix.IsNativeCodexQuestion() && r.Cancel {
+		olderCards, err := s.skipNativeCodexQuestionLocked(ctx, p, r, by)
+		s.fleet.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		expected.attribute()
+		for _, old := range olderCards {
+			if err := s.recordEndOccurrenceStrictBy(old.ix, "cancelled", db.EndedByCleared, nil); err != nil {
+				s.logf("retire older card for skipped Codex question: %v", err)
+			}
+			s.finished(old)
+		}
+		s.notifyCodexSettled(p, p.ix, "cancelled", by, &r)
+		return nil
+	}
 	if p != nil && p.local != nil {
 		p.stopReminderLocked()
 		delete(s.fleet.interactions, id) // claimed: a second answer to the same card is not pending any more
@@ -1788,11 +1644,11 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 			if s.fleet.screenAnswered == nil {
 				s.fleet.screenAnswered = map[string]answeredScreen{}
 			}
-			s.fleet.screenAnswered[id] = answeredScreen{machine: p.ix.MachineID, session: p.ix.SessionID,
+			s.fleet.screenAnswered[id] = answeredScreen{machine: p.ix.MachineID, session: p.ix.SessionID, screen: p.screen,
 				createdAt: p.ix.CreatedAt}
 		} else if p.ix.Kind == proto.IxScreen {
 			// Handed back to the computer: no key goes, the dialog stays, and the next list must not ask it again.
-			s.handBackScreenLocked(p.ix)
+			s.handBackScreenLocked(p.ix, p.screen)
 		}
 	} else if p != nil {
 		p.claimed = true
@@ -1918,21 +1774,9 @@ func redacted(ix proto.Interaction, r proto.Resolution) proto.Resolution {
 }
 
 // declaredValues are the values of the fields ix declares; any other key is dropped as the answer comes in: nothing
-// reads one, and the history and everyone told of the answer would get it as typed.
+// reads one, and the history and everyone told of the answer would get it as typed. The rule moved to approvaldurable.
 func declaredValues(ix proto.Interaction, values map[string]string) map[string]string {
-	if len(values) == 0 {
-		return values
-	}
-	var out map[string]string
-	for _, f := range ix.Fields {
-		if v, ok := values[f.Key]; ok {
-			if out == nil {
-				out = map[string]string{}
-			}
-			out[f.Key] = v
-		}
-	}
-	return out
+	return approvaldurable.DeclaredValues(ix, values)
 }
 
 // hasSecretField: ix asks for something the history redacts (a password).
@@ -1967,7 +1811,7 @@ func (s *Service) finishLogicalInteractionRoute(id string) {
 	if id == "" {
 		return
 	}
-	if routes, ok := s.store().(logicalInteractionStore); ok {
+	if routes, ok := s.store().(logicalhistory.LogicalInteractionStore); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = routes.FinishConversationInteraction(ctx, id)
 		cancel()
@@ -1986,7 +1830,7 @@ func (s *Service) finishPending(expected *pending) {
 // finishInteraction is for lifecycle callers that genuinely have only an ID.
 // Occurrence-holding waiters and finalizers use finishPending instead.
 func (s *Service) finishInteraction(id string) {
-	if routes, ok := s.store().(logicalInteractionStore); ok {
+	if routes, ok := s.store().(logicalhistory.LogicalInteractionStore); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = routes.FinishConversationInteraction(ctx, id)
 		cancel()
@@ -2020,20 +1864,14 @@ func (s *Service) finished(p *pending) {
 	s.taskPlanApproval()
 	s.fleet.mu.Lock()
 	ix := p.ix
-	done := assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt, AnsweredBy: p.answeredBy, AnswerDelivery: p.answerDelivery.Code()}
-	if done.AnswerDelivery == proto.AnswerQueued {
-		done.AnswerDelivery = proto.CodexAnswerGone
-	}
-	if done.AnsweredBy != "" {
-		done.Reason, done.Answers = p.answeredReason, p.answeredWith
-	}
-	var how *proto.Resolution
-	if p.expired && ix.ToolName == "ask_user" { // the assistant's question becomes a to-do (ask_todo.go): its card says so
-		how = &proto.Resolution{Dismiss: true, Reason: proto.DismissedExpired}
-	}
-	resyncScreen := p.expired && p.local == nil && !ix.NoHandBack &&
-		(ix.Kind == proto.IxPermission || ix.Kind == proto.IxQuestion && ix.ToolName == "AskUserQuestion")
+	// Freeze this exact occurrence under fleet.mu (answers copied); Complete is lock-free.
+	snap := fleetstate.NewInteractionSnapshot(ix, fleetstate.NewInteractionFinish(
+		p.expired, p.claimed, p.local != nil,
+		p.answeredBy, p.answeredReason, p.answeredWith, p.answerDelivery.Code(),
+	))
 	s.fleet.mu.Unlock()
+	completion := snap.Complete()
+	done, how, resyncScreen := completion.Resolved(), completion.Dismiss(), completion.ResyncScreen()
 	go s.urgentcall().CardDone(ix.ID) // a call about it stops ringing (urgentcall/urgent_call_loop.go)
 	if how != nil && s.askLaterSpokeOf(ix.ID) {
 		// Asked without waiting, and the owner wrote in the conversation meanwhile: it makes no to-do (ask_later.go).
@@ -2042,8 +1880,8 @@ func (s *Service) finished(p *pending) {
 	s.channelsEnded(ix, how)
 	// An owner answer or an expiry ends the ask. A replacement (the hook card after the terminal dialog) leaves the
 	// ring, so the successor does not ring again.
-	if p.claimed || p.expired || p.answeredBy != "" {
-		s.clearOwnerQuestionRing(ix)
+	if completion.Claimed() || completion.Expired() || completion.AnsweredBy() != "" {
+		s.ownerQuestions.Clear(ix)
 	}
 	s.cardBurstTracker().OnFinished(ix.ID)
 	if v, ok := s.cardAsks.Load(ix.ID); ok {
@@ -2126,16 +1964,15 @@ func (s *Service) pendingCards() ([]proto.Interaction, map[string]bool) {
 }
 
 // visiblePendingCards is the ambient projection, never the authoritative transport inventory.
-func (s *Service) visiblePendingCards() ([]proto.Interaction, map[string]bool) {
+func (s *Service) visiblePendingCards(opts ...inventoryOption) ([]proto.Interaction, map[string]bool) {
 	out, told := s.pendingCards()
-	out = slices.DeleteFunc(out, func(ix proto.Interaction) bool {
-		if !s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
-			return false
-		}
-		delete(told, ix.ID)
-		return true
-	})
-	return out, told
+	receivedAt := map[string]time.Time{}
+	s.fleet.mu.Lock()
+	for id, p := range s.fleet.interactions {
+		receivedAt[id] = p.receivedAt
+	}
+	s.fleet.mu.Unlock()
+	return fleetstate.VisiblePendingCards(out, told, s.supersededCutoffs(opts...), receivedAt, s.canonical, s.directoryHiddenSession)
 }
 
 func (s *Service) visiblePendingInteractions() []proto.Interaction {
@@ -2239,8 +2076,7 @@ func (s *Service) pendingOf(want map[string]map[string]bool) map[[2]string][]pro
 	return out
 }
 
-// heldOnlySessions returns canonical (machine, session) keys whose pending cards (direct or folded) are all held by a
-// supervisor or assistant (Delegating == true), with at least one pending card and zero non-delegating owner cards.
+// heldOnlySessions snapshots unclaimed cards before projecting the sessions held only by a supervisor or assistant.
 func (s *Service) heldOnlySessions() map[[2]string]bool {
 	s.fleet.mu.Lock()
 	snap := make([]proto.Interaction, 0, len(s.fleet.interactions))
@@ -2250,48 +2086,10 @@ func (s *Service) heldOnlySessions() map[[2]string]bool {
 		}
 	}
 	s.fleet.mu.Unlock()
-	if len(snap) == 0 {
-		return nil
-	}
-	type flags struct {
-		held bool
-		user bool
-	}
-	bySession := map[[2]string]flags{}
-	mark := func(m, sid string, delegating bool) {
-		if m == "" || sid == "" {
-			return
-		}
-		k := [2]string{m, sid}
-		st := bySession[k]
-		if delegating {
-			st.held = true
-		} else {
-			st.user = true
-		}
-		bySession[k] = st
-	}
-	for _, ix := range snap {
-		mid := s.canonical(ix.MachineID)
-		underMid, under, _, side := s.foldedUnderWithMachine(mid, ix.SessionID)
-		if under == "" && ix.FoldedUnder != "" {
-			under, underMid, side = ix.FoldedUnder, ix.FoldedUnderMachineID, ix.FoldedSide
-		}
-		mark(mid, ix.SessionID, ix.Delegating)
-		if under != "" {
-			mark(s.canonical(cmp.Or(underMid, mid)), under, ix.Delegating)
-		}
-		if side != "" {
-			mark(mid, side, ix.Delegating)
-		}
-	}
-	out := map[[2]string]bool{}
-	for k, st := range bySession {
-		if st.held && !st.user {
-			out[k] = true
-		}
-	}
-	return out
+	return fleetinventory.HeldOnlySessions(snap, s.canonical, func(mid, sid string) (string, string, string) {
+		underMid, under, _, side := s.foldedUnderWithMachine(mid, sid)
+		return underMid, under, side
+	})
 }
 
 // cardStateChanged refreshes todo views and the direction tree when a card is routed, escalated, or resolved, even if
@@ -2307,7 +2105,7 @@ func (s *Service) cardStateChanged(ix proto.Interaction) {
 		if machine == "" {
 			return
 		}
-		s.todoRunsChanged(machine)
+		s.todoRunsChanged(machine, true)
 	}
 	notify(mid)
 	if under != "" {
@@ -2361,13 +2159,19 @@ func (s *Service) expireLoop(ctx context.Context) {
 // The tick supplies one cutoff for the whole pass.
 func (s *Service) expireLocalInteractions(now time.Time) {
 	s.fleet.mu.Lock()
-	var expired []*pending
-	for _, p := range s.fleet.interactions {
-		if p.local != nil && !p.ix.ExpiresAt.IsZero() && now.After(p.ix.ExpiresAt) {
+	var expired, withdrawn []*pending
+	for id, p := range s.fleet.interactions {
+		if p.screen.Expired(now) {
+			delete(s.fleet.interactions, id)
+			withdrawn = append(withdrawn, p)
+		} else if p.local != nil && !p.ix.ExpiresAt.IsZero() && now.After(p.ix.ExpiresAt) {
 			expired = append(expired, p)
 		}
 	}
 	s.fleet.mu.Unlock()
+	for _, p := range withdrawn {
+		s.finishScreen(p)
+	}
 	for _, p := range expired {
 		s.finishExpiredPending(p)
 	}
@@ -2381,11 +2185,10 @@ var errReservedCard = errors.New("the tool names " + proto.SecretRunTool + ", " 
 	proto.CommandInputTool + ", and approval display IDs, are reserved for manager-owned cards")
 
 // reservedCard: ix calls itself the password card, the hand-off card, a command-input card, or an
-// authoritative operation inside the display-copy ID namespace.
+// authoritative operation inside the display-copy ID namespace. The universal rule lives in the durable
+// approval package; the host-specific settings/tone/appointment card prefixes are composed here.
 func reservedCard(ix proto.Interaction) bool {
-	return ix.ToolName == proto.SecretRunTool || ix.ToolName == proto.SecretHandoffTool || ix.ToolName == proto.CommandInputTool ||
-		strings.HasPrefix(ix.ID, proto.ApprovalMirrorIDPrefix) ||
-		ownerSettingsCardID(ix.ID)
+	return approvaldurable.ReservedCard(ix) || ownerSettingsCardID(ix.ID)
 }
 
 // askHub is fleet.ask: a card one of the hub's own features asks (a mail send, Cua's apps, persona_settings),
@@ -2406,6 +2209,11 @@ func (s *Service) askHub(ctx context.Context, ix proto.Interaction) (proto.Resol
 	}
 	if m, ok := s.fleetMachine(ix.MachineID); ok {
 		ix.MachineID = m.ID
+	}
+	// A group turn always needs its own device answer. Do not consume
+	// remembered grants or run the manager's autonomous policy for it.
+	if ix.ToolName == "collab_send" && ix.Private && ix.DecisionClass == proto.DecisionInPerson && ix.SessionID == "" && ix.MachineID == "" {
+		return s.waitInteraction(ctx, s.ownCard(ctx, ix))
 	}
 	if ix.Kind == proto.IxPermission && !ix.OwnerProposal && len(ix.ToolInput) > 0 {
 		if book, ok := newOwnerActionBook(s.store()); ok {
@@ -2482,7 +2290,8 @@ func honest(ix proto.Interaction, r proto.Resolution) proto.Resolution {
 // has a computer terminal to hand back to, a question no more than a permission (#23250), so NoHandBack is always set.
 func (s *Service) ownCard(ctx context.Context, ix proto.Interaction) proto.Interaction {
 	ix = s.resolveInteractionSessionTitle(ctx, ix)
-	ix.NoHandBack, ix.ReadOnlyCommand = true, false // only a node's shell card carries the manager's read-only proof
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified = false, false, false
+	ix.NoHandBack, ix.ReadOnlyCommand, ix.ReadPathsUnconfirmed = true, false, false // only a node's shell card carries the manager's read-only proof
 	if ix.Kind != proto.IxPermission {
 		return ix
 	}
@@ -2776,7 +2585,7 @@ func (s *Service) restoreStoredInteractions(ctx context.Context, st staleInterac
 	store := s.store()
 	// Fail-close any durable prepared approvals interrupted mid-execution before
 	// ExpireStaleInteractions can mislabel an expired-while-executing card as cancelled.
-	s.approvalDurable().ReconcileInterrupted(ctx)
+	s.approvalDurable().ReconcileInterruptedWithAbort(ctx, s.approvalJournalAborted)
 	resumable, cancelled, err := func() (out []proto.Interaction, cancelled []proto.Interaction, err error) {
 		defer guard(&err) // a test's store may not keep the table
 		return st.ExpireStaleInteractions(ctx)
@@ -2796,7 +2605,7 @@ func (s *Service) restoreStoredInteractions(ctx context.Context, st staleInterac
 	}
 	for _, ix := range cancelled {
 		s.approvalDurable().FinishExpired(ctx, ix)
-		if !s.logicalInteractionStillPending(ix.ID, nil) {
+		if !s.logicalHistory().LogicalInteractionStillPending(ix.ID, nil) {
 			s.finishLogicalInteractionRoute(ix.ID)
 		}
 		s.tellResolved(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
@@ -2893,7 +2702,7 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 	handed := map[string]bool{}
 	for _, ix := range snapshot {
 		s.restoreInteractionPolicy(ctx, &ix)
-		var entry approvalJournalEntry
+		var entry approvaldurable.JournalEntry
 		if ix.Detachable {
 			readCtx, cancel := context.WithTimeout(ctx, historyTimeout)
 			var err error
@@ -2935,6 +2744,16 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 		)
 		if rec != nil && rec.Status == "pending" && sameDurableApprovalOccurrence(ix, rec.Interaction) {
 			if ix.IsNativeCodexQuestion() {
+				skipped, err := codexq.SkippedCall(ctx, store, ix, historyTimeout)
+				if err != nil || skipped {
+					s.fleet.mu.Unlock()
+					releaseAdmission()
+					if err != nil {
+						retry = append(retry, ix)
+						s.logf("check skipped restored Codex call: %v", err)
+					}
+					continue
+				}
 				p := s.codexPending(ix.MachineID, ix)
 				p.nativeTerminalOnly, p.ix.TerminalOnly = ix.TerminalOnly, false
 				p.nativeSourceUnknown = true
@@ -2962,7 +2781,10 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 				cleanupIx := rec.Interaction
 				s.fleet.mu.Unlock()
 				releaseAdmission()
-				s.approvalDurable().FinalizeUnrestored(ctx, cleanupIx, durableSnap, cleanupState)
+				if err := s.approvalDurable().FinalizeUnrestoredWithAbort(ctx, cleanupIx, durableSnap, cleanupState, s.approvalJournalAborted); err != nil {
+					retry = append(retry, ix)
+					s.logf("finalize unrestored approval %s: %v", ix.ID, err)
+				}
 				continue
 			}
 			promoteDeadline = promote
@@ -2989,6 +2811,8 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 		if handed[ix.ID] {
 			if publish {
 				s.show(ix)
+			} else {
+				applyRestoredCardReminder(s, ix)
 			}
 			continue
 		}
@@ -3007,6 +2831,9 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 	}
 	if !publish {
 		s.resumeDelegations(ctx, unrouted...)
+		for _, ix := range unrouted {
+			applyRestoredCardReminder(s, ix)
+		}
 	}
 	if len(retry) > 0 {
 		time.AfterFunc(time.Minute, func() {
@@ -3018,7 +2845,7 @@ func (s *Service) restoreInteractionSnapshots(ctx context.Context, store Store, 
 	}
 }
 
-var errCardHandedToOwner = errors.New("this interaction was handed to the user")
+var errCardHandedToOwner = approvaldurable.ErrCardHandedToOwner
 
 // restoreRoute puts card ix, restored after a restart, back on its way to the supervisor of the task it belongs to:
 // the route lived on the pending card only, and the apps got the card back without it. The ladder is derived now, as
@@ -3033,7 +2860,7 @@ func (s *Service) restoreRoute(ctx context.Context, ix proto.Interaction) bool {
 	if s.activeInternalCard(ix) {
 		return s.handNonOwnerCard(ix)
 	}
-	if !routable(ix) {
+	if !ladderRoutable(ix) {
 		return false
 	}
 	s.supervise.routingMu.Lock()

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseAPIError } from "./api-errors";
-import { agentStatus, agentSummary, attachedAgentNotices, buildTaskIndex, loopCadence, loopLabel, loopNext, loopShortLabel, loopTask, stableSubagents, subagentEnded, taskBadge, taskPill, terminalCalls, wakeSummary } from "./tasks";
+import { agentStatus, attachedAgentNotices, buildTaskIndex, isLaunchReceipt, loopCadence, loopLabel, loopNext, loopShortLabel, stableSubagents, taskBadge, taskPill, terminalCalls, wakeSummary } from "./tasks";
+import { agentSummary, loopTask, modelChipLabel, subagentEnded } from "./task-more";
 import type { Item, Subagent } from "./types";
 import type { Step } from "./turns";
 import * as tasksModule from "./tasks";
@@ -98,6 +99,29 @@ describe("a subagent call's card", () => {
     expect(agentStatus(res("42 passed"), undefined, true)).toBe("completed");
   });
 
+  it("recognizes Antigravity subagent launch receipts as running background subagents and links conversationId", () => {
+    const subId = "22222222-2222-4222-8222-222222222222";
+    const receipt = `Created the following subagent:\n{\n  "conversationId": "${subId}"\n}\nThe subagent will send you a message when it has completed its task.`;
+    const runningMeta: Subagent = { id: subId, session_id: `agy-w1-p2@${subId}`, running: true, started_at: "2026-12-15T10:00:00Z" };
+    const doneMeta: Subagent = { ...runningMeta, running: false, updated_at: "2026-12-15T10:02:00Z", last_text: "Found 3 root causes." };
+
+    expect(isLaunchReceipt(res(receipt))).toBe(true);
+    expect(agentStatus(res(receipt), runningMeta, false)).toBe("running");
+    expect(agentStatus(res(receipt), doneMeta, false)).toBe("completed");
+    expect(agentSummary(res(receipt), runningMeta)).toBe("");
+    expect(agentSummary(res(receipt), doneMeta)).toBe("Found 3 root causes.");
+    expect(terminalCalls([res(receipt)]).has("c")).toBe(false);
+
+    const idx = buildTaskIndex([
+      { id: "t1#0", seq: 1, role: "assistant", kind: "tool_use", tool_use_id: "call_1_0", tool_name: "Agent", tool_input: { description: "Research" } },
+      { id: "r1#0", seq: 2, role: "user", kind: "tool_result", tool_use_id: "call_1_0", text: receipt },
+      { id: "n1#0", seq: 3, role: "system", kind: "notice", text: "Subagent done", task: { kind: "agent", status: "completed", title: "Research", task_id: subId, detail: "Findings" } },
+    ]);
+    expect(idx.started.has("call_1_0")).toBe(true);
+    expect(idx.calls.get("n1#0")).toBe("call_1_0");
+    expect(idx.reports.get("call_1_0")?.map((it) => it.id)).toEqual(["n1#0"]);
+  });
+
   it("uses the latest nonterminal evidence instead of a past completion for working bars", () => {
     const finished: Item = { ...res("Done"), task: { kind: "agent", status: "completed", tool_use_id: "c" } };
     const resumed: Item = { ...res("Working again"), id: "resumed#0", seq: 3, task: { kind: "agent", status: "running", tool_use_id: "c" } };
@@ -158,7 +182,6 @@ describe("a subagent call's card", () => {
 
 describe("subagent cards (#5030)", () => {
   it("modelChipLabel: a Claude id as family and version, GPT as OpenAI writes it, anything else in title case", () => {
-    const { modelChipLabel } = tasksModule;
     expect(modelChipLabel("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
     expect(modelChipLabel("claude-opus-4-8[1m]")).toBe("Opus 4.8");
     expect(modelChipLabel("claude-fable-5")).toBe("Fable 5");

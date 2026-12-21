@@ -116,39 +116,39 @@ export function SavedSearchesDialog({ model, initialQuery, onReturn, onApply }: 
       <Button tone="primary" busy={busy} disabled={!writable || stale || !!invalid || (!editor.item && (doc?.searches.length ?? 0) >= SAVED_SEARCH_LIMIT)} onClick={() => void save()} testId="saved-search-save">{word("save")}</Button>
     </> : <Button onClick={onReturn}>{word("back_to_search")}</Button>}>
     <div ref={area} className="min-w-0 space-y-3" data-saved-searches>
-      {state.unsupported ? <p role="status" className="text-sm text-ink-2">{word("unsupported")}</p> : <>
+      {state.unsupported ? <p role="status" className="text-meta text-ink-2">{word("unsupported")}</p> : <>
         {!doc && (state.loading || !state.error) && <Loading label={word("loading")} />}
-        {state.error && <div role="alert" className="space-y-2 text-sm text-red"><p>{state.error}</p>{!editor && <Button busy={state.loading} disabled={busy} onClick={() => void model.refresh()}>{word("retry")}</Button>}</div>}
-        {state.readonly && <p className="rounded-control bg-inset px-3 py-2 text-sm text-ink-2">{word("read_only")}</p>}
+        {state.error && <div role="alert" className="space-y-2 text-meta text-red"><p>{state.error}</p>{!editor && <Button busy={state.loading} disabled={busy} onClick={() => void model.refresh()}>{word("retry")}</Button>}</div>}
+        {state.readonly && <p className="rounded-control bg-inset px-3 py-2 text-meta text-ink-2">{word("read_only")}</p>}
         {editor ? <form className="min-w-0 space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) { event.preventDefault(); void save(); }
         }}>
-          <p className="text-sm text-ink-2">{word("editor_hint")}</p>
-          <div><label htmlFor={nameID} className="mb-1 block text-sm font-medium text-ink">{word("name")}</label>
+          <p className="text-meta text-ink-2">{word("editor_hint")}</p>
+          <div><label htmlFor={nameID} className="mb-1 block text-meta font-medium text-ink">{word("name")}</label>
             <input id={nameID} autoFocus className="w-full rounded-control bg-field px-3 py-2 text-sm text-ink outline-none focus:ring-2 focus:ring-accent" maxLength={SAVED_SEARCH_NAME_MAX * 2} value={editor.name} disabled={busy || !writable} onChange={(event) => setEditor({ ...editor, name: event.target.value })} aria-describedby={hintID} />
           </div>
-          <div><label htmlFor={queryID} className="mb-1 block text-sm font-medium text-ink">{word("query")}</label>
+          <div><label htmlFor={queryID} className="mb-1 block text-meta font-medium text-ink">{word("query")}</label>
             <textarea id={queryID} rows={3} spellCheck={false} className="w-full resize-y rounded-control bg-field px-3 py-2 font-mono text-sm text-ink outline-none focus:ring-2 focus:ring-accent" value={editor.query} disabled={busy || !writable} onChange={(event) => setEditor({ ...editor, query: event.target.value })} aria-describedby={hintID} />
           </div>
           <p id={hintID} className="text-xs text-ink-3">{word("query_hint")}</p>
-          {(attempted || Boolean(editor.name.trim() && editor.query.trim())) && invalid && <p role="alert" className="text-sm text-red">{invalid}</p>}
-          {!editor.item && (doc?.searches.length ?? 0) >= SAVED_SEARCH_LIMIT && <p role="alert" className="text-sm text-ink-2">{word("limit", { count: SAVED_SEARCH_LIMIT })}</p>}
+          {(attempted || Boolean(editor.name.trim() && editor.query.trim())) && invalid && <p role="alert" className="text-meta text-red">{invalid}</p>}
+          {!editor.item && (doc?.searches.length ?? 0) >= SAVED_SEARCH_LIMIT && <p role="alert" className="text-meta text-ink-2">{word("limit", { count: SAVED_SEARCH_LIMIT })}</p>}
           {stale && <section className="min-w-0 space-y-2 rounded-control border border-line bg-inset p-3" aria-label={word("latest_title")}>
-            <h3 className="text-sm font-medium text-ink">{word("latest_title")}</h3>
-            <p className="text-sm text-ink-2">{word(gone ? "removed_elsewhere" : "draft_kept")}</p>
-            {latest && <dl className="space-y-2 text-sm"><div><dt className="text-xs text-ink-3">{word("name")}</dt><dd className="break-words text-ink [overflow-wrap:anywhere]">{latest.name}</dd></div><div><dt className="text-xs text-ink-3">{word("query")}</dt><dd className="whitespace-pre-wrap break-words font-mono text-ink [overflow-wrap:anywhere]">{latest.query}</dd></div></dl>}
+            <h3 className="text-meta font-medium text-ink">{word("latest_title")}</h3>
+            <p className="text-meta text-ink-2">{word(gone ? "removed_elsewhere" : "draft_kept")}</p>
+            {latest && <dl className="space-y-2 text-meta"><div><dt className="text-xs text-ink-3">{word("name")}</dt><dd className="break-words text-ink [overflow-wrap:anywhere]">{latest.name}</dd></div><div><dt className="text-xs text-ink-3">{word("query")}</dt><dd className="whitespace-pre-wrap break-words font-mono text-ink [overflow-wrap:anywhere]">{latest.query}</dd></div></dl>}
             <Button disabled={busy || !writable || !!invalid} onClick={() => void save(true)}>{word(gone ? "save_as_new" : "review_save")}</Button>
           </section>}
         </form> : doc && <>
-          <div className="flex flex-wrap items-center gap-2"><h3 ref={heading} tabIndex={-1} className="min-w-0 flex-1 text-sm font-medium text-ink outline-none">{word("list_heading", { count: doc.searches.length })}</h3>
+          <div className="flex flex-wrap items-center gap-2"><h3 ref={heading} tabIndex={-1} className="min-w-0 flex-1 text-meta font-medium text-ink outline-none">{word("list_heading", { count: doc.searches.length })}</h3>
             {writable && <Button icon="plus" disabled={busy || doc.searches.length >= SAVED_SEARCH_LIMIT} onClick={() => edit(null)}>{word("add")}</Button>}
           </div>
-          <p className="text-sm text-ink-2">{word("intro")}</p>
-          {state.canUndo && <div role="status" className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2"><span className="min-w-0 flex-1 text-sm text-ink-2">{word("deleted")}</span><Button icon="undo" busy={busy} testId="saved-search-undo" onClick={() => { focusAfterAction.current = true; void model.undo(); }}>{word("undo")}</Button></div>}
-          {!doc.searches.length && <p className="py-4 text-sm text-ink-3">{word("empty")}</p>}
+          <p className="text-meta text-ink-2">{word("intro")}</p>
+          {state.canUndo && <div role="status" className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2"><span className="min-w-0 flex-1 text-meta text-ink-2">{word("deleted")}</span><Button icon="undo" busy={busy} testId="saved-search-undo" onClick={() => { focusAfterAction.current = true; void model.undo(); }}>{word("undo")}</Button></div>}
+          {!doc.searches.length && <p className="py-4 text-meta text-ink-3">{word("empty")}</p>}
           <ol className="min-w-0 divide-y divide-line">{doc.searches.map((item, index) => <li key={item.id} data-saved-search={item.id} className="min-w-0 space-y-2 py-3">
             <button type="button" className="block min-h-11 w-full min-w-0 rounded-control px-2 py-1 text-left hover:bg-hover" aria-label={word("apply_named", { name: item.name })} onClick={() => onApply(item.query)}>
-              <span className="block break-words text-sm font-medium text-ink [overflow-wrap:anywhere]">{item.name}</span>
+              <span className="block break-words text-meta font-medium text-ink [overflow-wrap:anywhere]">{item.name}</span>
               <span className="mt-1 block whitespace-pre-wrap break-words font-mono text-xs text-ink-3 [overflow-wrap:anywhere]">{item.query}</span>
             </button>
             {writable && <div className="flex flex-wrap items-center gap-1 px-2">

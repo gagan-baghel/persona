@@ -20,6 +20,15 @@ const draw = (prompt: ConnectorPrompt) =>
   );
 
 describe("a sign-in step", () => {
+  it("draws fixed OAuth authorization with a copyable redirect URI and no form", () => {
+    const html = draw({ kind: "oauth2", step: "authorize", url: "https://accounts.example.com/authorize", state: "synthetic-state", link: "https://example.com/api/v1/auth/oauth/callback" });
+    expect(html).toContain("https://example.com/api/v1/auth/oauth/callback");
+    expect(html).toContain("打开授权页面");
+    expect(html).toContain("正在等待授权");
+    expect(html).not.toContain("<form");
+    expect(html).not.toContain("synthetic-state");
+  });
+
   it("draws the hub's QR code with 保存二维码, and no 下一步", () => {
     const html = draw({ step: "qr", kind: "qr", url: "https://example.com/q", interval: 2, hint: "用微信扫一扫", qr: { size: 3, rows: ["101", "010", "101"] } });
     expect(html).toContain('role="img"');

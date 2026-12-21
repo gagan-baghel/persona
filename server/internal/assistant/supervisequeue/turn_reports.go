@@ -117,7 +117,7 @@ func SortEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
 		"failed": 3, "started": 3, "todo_ready": 3, "pr_merged": 3, "parent_closeout": 3, "blockers_unblocked": 3, "write_conflict": 3,
 		"interrupted": 4, "outage_recovery": 4, "orphaned": 4, "recovered": 4, "timed_out": 4,
 		"review": 5, "review_nudge": 5,
-		"stalled": 6, "foreground_stalled": 6, "no_progress": 6, "loop_noop": 6, "leader_stuck": 6, "overdue": 6, "inbox": 6,
+		"stalled": 6, "foreground_stalled": 6, "no_progress": 6, "loop_noop": 6, "leader_stuck": 6, "leader_down": 6, "overdue": 6, "inbox": 6,
 		"report": 7,
 	}
 	at := func(e prompts.SuperviseEntry) int {

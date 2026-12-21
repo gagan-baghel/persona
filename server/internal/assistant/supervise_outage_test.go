@@ -150,8 +150,7 @@ func newOutageSupervisedService(t *testing.T, st Store) (*Service, *fakeHub, *ou
 	t.Cleanup(func() { todosTold(t, s) })
 	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
 		"title": "Fix login crash", "prompt": "fix login crash and add tests", "machine": "box", "cwd": "/code/app", "readonly": true,
-		"why": "repo is on box", "done_when": []string{"PR merged to main"},
-		"expect_minutes": 30,
+		"why": "repo is on box", "done_when": []string{"PR merged to main"}, "expect_minutes": 30,
 	}}})
 	if _, err := s.toolTaskPlan(context.Background(), "conv1", raw); err != nil {
 		t.Fatal(err)
@@ -162,15 +161,9 @@ func newOutageSupervisedService(t *testing.T, st Store) (*Service, *fakeHub, *ou
 	})
 	todo := s.todosOf(context.Background(), "*")[0]
 	f.setSessions("box", proto.Session{
-		MachineID:     "box",
-		SessionID:     todo.Agents[0].SessionID,
-		Agent:         "claude",
-		Status:        proto.StatusDone,
-		State:         proto.StateUnread,
-		TurnError:     "503 Service Unavailable: no eligible upstream account",
-		TurnErrorCode: proto.TurnErrorUpstreamUnavailable,
-		LastText:      "partial work before provider outage",
-		UpdatedAt:     time.Now().Add(-time.Second),
+		MachineID: "box", SessionID: todo.Agents[0].SessionID, Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread,
+		TurnError: "503 Service Unavailable: no eligible upstream account", TurnErrorCode: proto.TurnErrorUpstreamUnavailable,
+		LastText: "partial work before provider outage", UpdatedAt: time.Now().Add(-time.Second),
 	})
 	return s, f, d, todo
 }
@@ -193,11 +186,7 @@ func TestGoldenOutageRecoveryLanguages(t *testing.T) {
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			got := prompts.RenderOutageRecovery(prompts.OutageRecovery{
-				Language:     tc.lang,
-				Provider:     "claude",
-				Suppressed:   3,
-				Interrupted:  2,
-				Unjudged:     1,
+				Language: tc.lang, Provider: "claude", Suppressed: 3, Interrupted: 2, Unjudged: 1,
 				LatestState:  outageStateLabel(tc.lang, "stopped_error"),
 				LatestDetail: "503 Service Unavailable: no eligible upstream account",
 			})
@@ -366,8 +355,7 @@ func TestOutageHoldPreservesOwnerDecisionAndUnrelatedFailures(t *testing.T) {
 
 	// 5. Explicit owner decision (verdictNeedsUser even with model error) must NOT be held.
 	s.superviseJudged(ctx, codexTodo, time.Now().Add(-time.Minute), taskDoneCheck{
-		Verdict: verdictNeedsUser,
-		Reason:  "confirm production cutover",
+		Verdict: verdictNeedsUser, Reason: "confirm production cutover",
 	}, errors.New("503 Service Unavailable"))
 
 	waitFor(t, "owner decision and unrelated failures delivered", func() bool {
@@ -465,10 +453,7 @@ func TestOutageHoldDropsStaleOrClosedTask(t *testing.T) {
 		if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
 			v.State = reviewParked
 			v.Reviews = append(v.Reviews, TaskReview{
-				At:        time.Now().UTC(),
-				Verdict:   reviewParked,
-				Reason:    "waiting on external check",
-				Until:     time.Now().Add(time.Hour).UTC(),
+				At: time.Now().UTC(), Verdict: reviewParked, Reason: "waiting on external check", Until: time.Now().Add(time.Hour).UTC(),
 				WaitingOn: "external_event",
 			})
 			return true
@@ -557,15 +542,9 @@ func TestOutageHoldUsesGatewayRetryAtRecoveryMetadata(t *testing.T) {
 	group.QuotaPool = &models.GatewayQuotaPool{Source: "gw1", Provider: "claude"}
 	withLauncherGroups(s, group)
 	f.setSessions("box", proto.Session{
-		MachineID:     "box",
-		SessionID:     todo.Agents[0].SessionID,
-		Agent:         "claude",
-		Launcher:      "gw-claude",
-		Status:        proto.StatusDone,
-		State:         proto.StateUnread,
-		TurnError:     "503 Service Unavailable: no eligible upstream account",
-		TurnErrorCode: proto.TurnErrorUpstreamUnavailable,
-		UpdatedAt:     time.Now().Add(-time.Second),
+		MachineID: "box", SessionID: todo.Agents[0].SessionID, Agent: "claude", Launcher: "gw-claude", Status: proto.StatusDone,
+		State: proto.StateUnread, TurnError: "503 Service Unavailable: no eligible upstream account",
+		TurnErrorCode: proto.TurnErrorUpstreamUnavailable, UpdatedAt: time.Now().Add(-time.Second),
 	})
 	recovery := time.Now().Add(80 * time.Millisecond)
 	d.mu.Lock()
@@ -658,15 +637,12 @@ func TestOutageHoldPersistsAcrossRestartAndSeparatesPerTaskDigests(t *testing.T)
 
 func TestOutageHoldDoesNotAlterAccountExhaustionContinuationLimits(t *testing.T) {
 	sess := proto.Session{
-		MachineID: "box",
-		SessionID: "s1",
-		Agent:     "claude",
-		TurnError: "no other eligible account",
+		MachineID: "box", SessionID: "s1", Agent: "claude", TurnError: "no other eligible account",
 	}
-	if accountExhaustionRetryAllowed(sess, 0, 0) {
+	if models.AccountPoolRetryAllowed(sess, 0, 0) {
 		t.Fatal("default account_exhaustion_max_retries=0 must remain disallowed for coding Agents")
 	}
-	if !accountExhaustionRetryAllowed(sess, 0, 1) || accountExhaustionRetryAllowed(sess, 1, 1) {
+	if !models.AccountPoolRetryAllowed(sess, 0, 1) || models.AccountPoolRetryAllowed(sess, 1, 1) {
 		t.Fatal("explicit opt-in account_exhaustion_max_retries=1 limit must remain unchanged")
 	}
 }

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -34,7 +36,7 @@ func TestModelRunCodexWindowsScript(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	answer, err := n.modelRunCodex(t.Context(), proto.ModelRunParams{Launcher: "modelrun_fixture", Prompt: "prompt bytes 中文", System: "system bytes"}, dir, context.DeadlineExceeded)
+	answer, err := n.RunCodexModel(t.Context(), proto.ModelRunParams{Launcher: "modelrun_fixture", Prompt: "prompt bytes 中文", System: "system bytes"}, dir, context.DeadlineExceeded)
 	if err != nil || answer.Text != "ok" {
 		t.Fatalf("%+v %v", answer, err)
 	}
@@ -73,7 +75,7 @@ func TestModelRunCodexWindowsLive(t *testing.T) {
 	defer cancel()
 	n := &Node{bin: os.Getenv("PERSONA_TEST_SOURCE_BIN")}
 	start := time.Now()
-	answer, err := n.modelRunCodex(ctx, proto.ModelRunParams{Launcher: "codex", Prompt: "Reply ok.", System: "Reply briefly."}, t.TempDir(), context.DeadlineExceeded)
+	answer, err := n.RunCodexModel(ctx, proto.ModelRunParams{Launcher: "codex", Prompt: "Reply ok.", System: "Reply briefly."}, t.TempDir(), context.DeadlineExceeded)
 	t.Logf("elapsed=%s answer=%q error=%v", time.Since(start), answer.Text, err)
 	if err != nil || answer.Text != "ok" {
 		t.Fatalf("background turn: answer=%q error=%v", answer.Text, err)

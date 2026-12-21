@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 type herdrWorkspaceDeletion struct {
@@ -32,9 +33,9 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 	}
 	hh, ok := h.(*herdrHost)
 	if !ok {
-		return nil, 0, worktreeUnsupported(host.Herdr)
+		return nil, 0, localws.WorktreeUnsupported(host.Herdr)
 	}
-	route, err := hh.target(ctx, id)
+	route, err := hh.Target(ctx, id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -64,9 +65,9 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 		spaces[0].Cwd = real
 	}
 	target := &herdrWorkspaceDeletion{host: hh, route: route, workspace: spaces[0], panes: strings.Join(panes, "\n"), closeOnly: closeOnly}
-	if route.c.Socket != "" {
+	if route.Client().Socket != "" {
 		// The CLI can reach servers whose socket is unavailable to this client.
-		target.socket, _ = os.Stat(route.c.Socket)
+		target.socket, _ = os.Stat(route.Client().Socket)
 	}
 	entry := &composerDeletion{node: n, herdr: target, created: time.Now()}
 	if closeOnly {
@@ -76,7 +77,7 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 	if !filepath.IsAbs(path) {
 		return nil, 0, composerError(ctx, "identity_unavailable")
 	}
-	if err := n.guardBackendDeletion(path); err != nil {
+	if err := n.localWorkspace().GuardBackendDeletion(path); err != nil {
 		return nil, 0, err
 	}
 	top, err := git(ctx, path, "rev-parse", "--show-toplevel")
@@ -92,7 +93,7 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 		return nil, 0, err
 	}
 	target.branch = strings.TrimSpace(branch)
-	target.common, err = absGit(ctx, path, "--git-common-dir")
+	target.common, err = localws.AbsGit(ctx, path, "--git-common-dir")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -103,7 +104,7 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 func sameHerdrDeletion(a, b *composerDeletion) bool {
 	x, y := a.herdr, b.herdr
 	if x == nil || y == nil || x.workspace.ID != y.workspace.ID || x.workspace.Cwd != y.workspace.Cwd ||
-		x.route.c.Socket != y.route.c.Socket || x.route.session != y.route.session || x.panes != y.panes ||
+		x.route.Client().Socket != y.route.Client().Socket || x.route.SessionName() != y.route.SessionName() || x.panes != y.panes ||
 		x.closeOnly != y.closeOnly || x.branch != y.branch || x.common != y.common {
 		return false
 	}
@@ -192,11 +193,11 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 	target := current.herdr
 	var seeded []string
 	if in.CloseOnly {
-		err = target.route.c.WorkspaceClose(ctx, target.route.id)
+		err = target.route.Client().WorkspaceClose(ctx, target.route.PaneID())
 	} else {
-		n.harvestWorktreeTargetCache(ctx, target.workspace.Cwd)
-		seeded = prepareSeededWorktreeRemoval(target.workspace.Cwd)
-		err = target.route.c.WorktreeRemove(ctx, target.route.id, in.Force)
+		n.localWorkspace().HarvestWorktreeTargetCache(ctx, target.workspace.Cwd)
+		seeded = localws.PrepareSeededWorktreeRemoval(target.workspace.Cwd)
+		err = target.route.Client().WorktreeRemove(ctx, target.route.PaneID(), in.Force)
 	}
 	result := n.reconcileHerdrDeletion(ctx, prior)
 	if err != nil {
@@ -207,8 +208,8 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 		if errors.As(err, &native) && native.Code == "workspace_group_close_required" {
 			return nil, refusal("worktree_herdr_children", composerError(ctx, "herdr_children").Error(), nil)
 		}
-		if !in.CloseOnly && removeSeededPaths(seeded) {
-			err = target.route.c.WorktreeRemove(ctx, target.route.id, in.Force)
+		if !in.CloseOnly && localws.RemoveSeededPaths(seeded) {
+			err = target.route.Client().WorktreeRemove(ctx, target.route.PaneID(), in.Force)
 			result = n.reconcileHerdrDeletion(ctx, prior)
 			if result.Removed {
 				return result, nil
@@ -219,7 +220,7 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 		}
 	}
 	if result.Removed && !in.CloseOnly {
-		n.pruneOrphanWorktreeCacheByCommon(ctx, target.common)
+		n.localWorkspace().PruneOrphanWorktreeCacheByCommon(ctx, target.common)
 		if in.DeleteBranch && target.branch != "" {
 			_, err = git(ctx, target.common, "branch", "-d", target.branch)
 			result.BranchDeleted = err == nil

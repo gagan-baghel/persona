@@ -297,6 +297,63 @@ describe("reconnecting", () => {
     vi.advanceTimersByTime(20_000);
     expect(getState().conn).toBe("online");
   });
+
+  it("keeps increasing ordinary backoff until an authenticated hello arrives", () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      online().drop();
+      vi.advanceTimersByTime(449);
+      expect(FakeSocket.all).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(FakeSocket.all).toHaveLength(2);
+
+      last().open();
+      last().drop(); // open, but no hello: the first retry must not reset the backoff
+      vi.advanceTimersByTime(1199);
+      expect(FakeSocket.all).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(FakeSocket.all).toHaveLength(3);
+
+      last().open();
+      last().drop();
+      vi.advanceTimersByTime(2400);
+      expect(FakeSocket.all).toHaveLength(4);
+
+      last().open();
+      last().push({ type: "hello", event_stream: "s1", event_seq: 6, resumed: true });
+      last().drop();
+      vi.advanceTimersByTime(450);
+      expect(FakeSocket.all).toHaveLength(5); // a real hello starts a fresh backoff sequence
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  it("keeps restart backoff across pre-hello drops and resets it only after hello", () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      const first = online();
+      first.push({ type: "hub_restarting" });
+      first.drop(1001);
+      vi.advanceTimersByTime(275);
+      expect(FakeSocket.all).toHaveLength(2);
+
+      last().open();
+      last().drop();
+      vi.advanceTimersByTime(749);
+      expect(FakeSocket.all).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(FakeSocket.all).toHaveLength(3);
+
+      last().open();
+      last().push({ type: "hello", event_stream: "s1", event_seq: 6, resumed: true });
+      last().drop(1001);
+      vi.advanceTimersByTime(275);
+      expect(FakeSocket.all).toHaveLength(4);
+    } finally {
+      random.mockRestore();
+    }
+  });
 });
 
 describe("live pushes (#1963)", () => {
@@ -1029,14 +1086,14 @@ describe("stale HTTP upgrade probe races (#15754)", () => {
 it("recovers live conversation features after hello and ignores older rosters or superseded reads", () => {
   online(["assistant_model_pick"]);
   const initial = getState().features;
-  const live = { online: true, assistant_segments: true, assistant_direction_clear: true };
+  const live = { online: true, assistant_segments: true, assistant_direction_clear: true, assistant_new_segment: true };
   syncConversationFeatures(initial, live);
   const ready = getState().features;
-  expect(ready).toEqual(["assistant_model_pick", "assistant_segments", "assistant_direction_clear"]);
+  expect(ready).toEqual(["assistant_model_pick", "assistant_segments", "assistant_direction_clear", "assistant_new_segment"]);
   syncConversationFeatures(initial, { ...live, online: false });
   syncConversationFeatures(ready, { online: true });
   expect(getState().features).toBe(ready);
-  syncConversationFeatures(ready, { ...live, assistant_direction_clear: false });
+  syncConversationFeatures(ready, { ...live, assistant_direction_clear: false, assistant_new_segment: false });
   expect(getState().features).toEqual(["assistant_model_pick", "assistant_segments"]);
   syncConversationFeatures(getState().features, { ...live, online: false });
   expect(getState().features).toEqual(["assistant_model_pick"]);

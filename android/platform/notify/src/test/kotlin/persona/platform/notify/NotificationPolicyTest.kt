@@ -82,6 +82,38 @@ class NotificationPolicyTest {
         assertEquals(NotificationPolicy.actions(card), NotificationPolicy.actions(card.copy(reversible = true)))
     }
 
+    @Test fun optionPreviewsBlockNotificationOneTapActionsAcrossAllOptions() {
+        val card = interaction("question")
+        val withPreviewPastCap = card.copy(
+            questions = listOf(
+                Question(
+                    question = "Choose layout",
+                    options = listOf(
+                        QuestionOption("Compact"),
+                        QuestionOption("Split"),
+                        QuestionOption("Cards"),
+                        QuestionOption("Minimal", preview = "+-----+\n| Min |\n+-----+"),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(NotificationPolicy.actions(withPreviewPastCap).isEmpty())
+        assertNull(NotificationPolicy.resolution(withPreviewPastCap, "answer.0", null))
+
+        val withBlankPreview = card.copy(
+            questions = listOf(
+                Question(
+                    question = "Choose layout",
+                    options = listOf(
+                        QuestionOption("Compact", preview = " \n "),
+                        QuestionOption("Split", preview = "```\n\n```"),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(listOf("Compact", "Split"), NotificationPolicy.actions(withBlankPreview).map { it.label })
+    }
+
     @Test fun sayingNoComesBeforeSayingYes() {
         // The same order as the ongoing notification and Android's dialogs: the negative button on the left.
         assertEquals(listOf(R.string.notify_action_deny, R.string.notify_action_allow),
@@ -97,12 +129,13 @@ class NotificationPolicyTest {
         assertEquals(Notifier.CH_DONE, NotificationPolicy.channel(NotifyEvent("done", "machine", "session")))
         assertEquals(Notifier.CH_DONE, NotificationPolicy.channel(NotifyEvent("reply", "machine", "session")))
         // As the hub sends it (#4035): decoding used to turn "reply" into "unknown", which posts nothing.
-        for ((kind, channel) in listOf("reply" to Notifier.CH_DONE, "done" to Notifier.CH_DONE, "assistant" to Notifier.CH_ASSISTANT, "alert" to "alert")) {
+        for ((kind, channel) in listOf("reply" to Notifier.CH_DONE, "done" to Notifier.CH_DONE, "assistant" to Notifier.CH_ALERT, "alert" to "alert")) {
             val wire = persona.core.contracts.ServerEvent.decode(
                 """{"type":"notify","kind":"$kind","machine_id":"machine","session_id":"session","title":"t","body":"b"}""") as NotifyEvent
             assertEquals(kind, channel, NotificationPolicy.channel(wire))
         }
-        assertEquals(Notifier.CH_ASSISTANT, NotificationPolicy.channel(NotifyEvent("assistant", "machine", "session")))
+        // An explicit assistant reminder shows heads-up, on the existing high-importance alert channel (#28878).
+        assertEquals(Notifier.CH_ALERT, NotificationPolicy.channel(NotifyEvent("assistant", "machine", "session")))
         assertNull(NotificationPolicy.channel(NotifyEvent("interaction", "machine", "session")))
         assertNull(NotificationPolicy.channel(NotifyEvent("unknown", "machine", "session")))
         val session = SessionKey("machine", "session")

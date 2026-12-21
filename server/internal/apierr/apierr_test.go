@@ -127,8 +127,9 @@ func TestCallNotFoundReason(t *testing.T) {
 // The hub localizes start refusals with no parameters for both a session's start_error and the HTTP response.
 func TestPlainStartRefusalLocalization(t *testing.T) {
 	for _, code := range []string{
-		"readonly_unsupported", "directory_untypable", "omp_options", proto.CodeAgyCompanionOffline,
+		"readonly_unsupported", "directory_untypable", "directory_missing", "directory_unavailable", "omp_options", proto.CodeAgyCompanionOffline,
 		proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout, proto.CodeAgyIncompatible,
+		proto.CodeOrchestratorOverrideUnsupported,
 		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive,
 	} {
 		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
@@ -140,6 +141,19 @@ func TestPlainStartRefusalLocalization(t *testing.T) {
 			if body["error"] != want {
 				t.Fatalf("%s %s HTTP refusal = %v, want %q", lang, code, body, want)
 			}
+		}
+	}
+}
+
+func TestCallExplainsOrchestratorOverrideRefusal(t *testing.T) {
+	const code = proto.CodeOrchestratorOverrideUnsupported
+	for _, lang := range []i18n.Lang{"", i18n.En, i18n.ZhHans, i18n.Ja} {
+		refusal := &rpc.Error{Code: code, Message: "ACP diagnostic", Data: json.RawMessage(`{"delivered":"none","retryable":false}`)}
+		rec := httptest.NewRecorder()
+		body := call(t, WithMachine(langWriter{rec, lang}, "Studio"), rec, OnMachine(refusal, "Studio"))
+		if rec.Code != http.StatusConflict || body["code"] != code || body["error"] != i18n.T(lang, "rpc-errors."+code) ||
+			body["delivered"] != "none" || body["retryable"] != false || body["detail"] != refusal.Message {
+			t.Errorf("%s: %d %v", lang, rec.Code, body)
 		}
 	}
 }
@@ -171,6 +185,26 @@ func TestAgyStartTimeoutSentence(t *testing.T) {
 		want := i18n.T(lang, "rpc-errors."+code+"_reason", i18n.Args{"last_error": reason})
 		if got != want || !strings.Contains(got, reason) {
 			t.Fatalf("%s reason sentence = %q, want %q", lang, got, want)
+		}
+	}
+}
+
+func TestAgyMCPUnavailableSentence(t *testing.T) {
+	const code = proto.CodeAgyMCPUnavailable
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		wantPlain := i18n.T(lang, "rpc-errors.agy_mcp_unavailable")
+		if wantPlain == "" || wantPlain == "rpc-errors.agy_mcp_unavailable" {
+			t.Fatalf("%s missing rpc-errors.agy_mcp_unavailable", lang)
+		}
+		if got := Sentence(lang, code, nil); got != wantPlain {
+			t.Fatalf("%s plain sentence = %q, want %q", lang, got, wantPlain)
+		}
+		if got := Sentence(lang, code, map[string]any{"reason": "receipt_unavailable"}); got != wantPlain {
+			t.Fatalf("%s receipt_unavailable sentence = %q, want %q", lang, got, wantPlain)
+		}
+		wantGoogle := i18n.T(lang, "rpc-errors.agy_google_unreachable")
+		if got := Sentence(lang, code, map[string]any{"reason": "google_unreachable"}); got != wantGoogle {
+			t.Fatalf("%s google_unreachable sentence = %q, want %q", lang, got, wantGoogle)
 		}
 	}
 }
@@ -467,6 +501,9 @@ func TestRPCFailureLocalePreservesOutcomeAndDiagnostics(t *testing.T) {
 		{"omp stopped", &rpc.Error{Code: "omp_stopped", Message: "node's own words"}, "rpc-errors.omp_stopped"},
 		// a read of an agent its engine let go, which only an open chat starts (Paseo, #8132)
 		{"not loaded", &rpc.Error{Code: proto.CodeNotLoaded, Message: "the runtime's own words"}, "rpc-errors.not_loaded"},
+		// an Antigravity send refused because agy could not reach Google to load the Persona tools (#31745)
+		{"agy google unreachable", &rpc.Error{Code: proto.CodeAgyMCPUnavailable, Message: "the runtime's own words", Data: json.RawMessage(`{"delivered":"none","retryable":true,"reason":"google_unreachable"}`)}, "rpc-errors.agy_google_unreachable"},
+		{"agy mcp unavailable", &rpc.Error{Code: proto.CodeAgyMCPUnavailable, Message: "Antigravity could not load Persona tools. Try again.", Data: json.RawMessage(`{"delivered":"none","retryable":true,"reason":"receipt_unavailable"}`)}, "rpc-errors.agy_mcp_unavailable"},
 		// an owner's message to an Agent with older ones held for it (devices held.go, #10661)
 		{"held ahead", &rpc.Error{Code: "held_ahead", Message: "the manager's own words", Data: json.RawMessage(`{"delivered":"none"}`)}, "rpc-errors.held_ahead"},
 		{"held not kept", &rpc.Error{Code: "held_not_kept", Message: "the manager's own words", Data: json.RawMessage(`{"delivered":"none"}`)}, "rpc-errors.held_not_kept"},
@@ -1092,5 +1129,43 @@ func TestNodeSendErrorMapping(t *testing.T) {
 			t.Fatalf("timeout net.Error: %d %v", status, body)
 		}
 		var _ net.Error = fakeNetErr{}
+
+		// CodeDeadline carrying delivered:"none" preserves retryability and stage on 504.
+		rec = httptest.NewRecorder()
+		status, body = NodeSendError(langWriter{rec, i18n.En}, &rpc.Error{
+			Code:    "deadline",
+			Message: "Launch preparation did not finish within 1s.",
+			Data:    json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`),
+		})
+		if status != http.StatusGatewayTimeout || body["code"] != "deadline" || body["delivered"] != "none" ||
+			body["retryable"] != true || body["stage"] != "preparation_timeout" ||
+			body["user_message"] != i18n.T(i18n.En, "apierr-apierr.computer_timeout_here") {
+			t.Fatalf("deadline delivered=none retryable: %d %v", status, body)
+		}
+		rec = httptest.NewRecorder()
+		status, body = NodeSendError(langWriter{rec, i18n.En}, &rpc.Error{
+			Code:    "deadline",
+			Message: "context canceled",
+			Data:    json.RawMessage(`{"delivered":"none","retryable":false}`),
+		})
+		if status != http.StatusGatewayTimeout || body["code"] != "deadline" || body["delivered"] != "none" || body["retryable"] != false {
+			t.Fatalf("deadline delivered=none canceled: %d %v", status, body)
+		}
+		rec = httptest.NewRecorder()
+		status, body = NodeSendError(langWriter{rec, i18n.En}, &rpc.Error{Code: "deadline", Message: "deadline"})
+		if status != http.StatusGatewayTimeout || body["code"] != "deadline" || body["delivered"] != nil || body["retryable"] != nil {
+			t.Fatalf("bare deadline: %d %v", status, body)
+		}
 	})
+}
+
+func TestAgyEligibilityRefusalLocalization(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.Ja, i18n.Default} {
+		rec := httptest.NewRecorder()
+		err := &rpc.Error{Code: "not_delivered", Message: "refused before typing", Data: json.RawMessage(`{"reason":"agy_eligibility","delivered":"none","retryable":false}`)}
+		body := call(t, langWriter{rec, lang}, rec, err)
+		if body["error"] != i18n.T(lang, "rpc-errors.agy_eligibility") || body["delivered"] != "none" || body["retryable"] != false {
+			t.Errorf("%s: %d %v", lang, rec.Code, body)
+		}
+	}
 }

@@ -104,7 +104,7 @@ authority for applying a switch.
   [Hub modes](../../../server/internal/hub/ultracode.go), [Hub send](../../../server/internal/hub/send.go),
   [node switch](../../../server/internal/node/engine_switch.go) and [session wire](../../../server/internal/proto/session_wire.go).
 - [Web picker](../../../web/src/lib/session-panel.ts), [Web modes client](../../../web/src/views/chat/SessionDialogs.tsx),
-  [Web send](../../../web/src/views/chat/ChatView.tsx) and [Web windows](../../../web/src/lib/engine-stretches.ts).
+  [Web send](../../../web/src/views/shell/chat/ChatView.tsx) and [Web windows](../../../web/src/lib/engine-stretches.ts).
 - [Android outbox transport](../../../android/core/hub/src/main/kotlin/persona/core/hub/HttpMessageTransport.kt) and
   [Android window projection](../../../android/core/domain/src/main/kotlin/persona/core/domain/lines/EngineHistoryWindows.kt).
 

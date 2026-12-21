@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -251,8 +252,88 @@ func (c *Component) sendRulebookView(ctx context.Context, cfg assistantwire.Rule
 	}
 }
 
+// materializeRulebookNow synchronously pushes cfg's current rendered view under views.pushing
+// and updates views.sent[slug] so subsequent ViewLoop ticks recognize the restored state and never revert it.
+func (c *Component) materializeRulebookNow(ctx context.Context, cfg assistantwire.RulebookConfig, reason string) error {
+	if !cfg.Materialize.Enabled || cfg.Materialize.MachineID == "" || cfg.Materialize.TargetSlug == "" {
+		return nil
+	}
+	c.views.pushing.Lock()
+	defer c.views.pushing.Unlock()
+	slug, machine := cfg.Slug, string(cfg.Materialize.MachineID)
+	c.views.mu.Lock()
+	if t := c.views.timers[slug]; t != nil {
+		t.Stop()
+		delete(c.views.timers, slug)
+	}
+	c.views.mu.Unlock()
+	personal := machine == c.host.OwnMachine(ctx)
+	entries, err := c.Entries(ctx, slug, personal)
+	if err != nil {
+		c.views.mu.Lock()
+		delete(c.views.sent, slug)
+		c.views.mu.Unlock()
+		return err
+	}
+	r := Render(cfg, entries, time.Now())
+	digest := rulebookViewDigest(machine, cfg.Materialize.TargetSlug, r)
+	req := assistantwire.ViewMaterializeRequest{
+		TargetSlug:      cfg.Materialize.TargetSlug,
+		Rev:             int64(len(entries)),
+		ActiveMarkdown:  r.ActiveMarkdown,
+		ActiveSHA256:    r.ActiveSHA256,
+		HistoryMarkdown: r.HistoryMarkdown,
+		Reason:          reason,
+	}
+	cctx, cancel := context.WithTimeout(ctx, rulebookViewTimeout)
+	defer cancel()
+	var res assistantwire.ViewMaterializeResponse
+	if err := c.host.NodeCall(cctx, machine, assistantwire.MethodViewMaterialize, req, &res); err != nil {
+		c.views.mu.Lock()
+		delete(c.views.sent, slug)
+		if rulebookViewOffline(err) {
+			if c.views.pending == nil {
+				c.views.pending = map[string]map[string]struct{}{}
+			}
+			if c.views.pending[machine] == nil {
+				c.views.pending[machine] = map[string]struct{}{}
+			}
+			c.views.pending[machine][slug] = struct{}{}
+			c.views.mu.Unlock()
+			c.host.Logf("rulebooks: view of %s deferred after %s (target %s offline): %v", slug, reason, machine, err)
+			return nil
+		}
+		c.views.mu.Unlock()
+		c.host.Logf("rulebooks: view of %s not materialized after %s on %s (PG committed; ViewLoop will retry): %v", slug, reason, machine, err)
+		return nil
+	}
+	c.views.mu.Lock()
+	if c.views.sent == nil {
+		c.views.sent = map[string]string{}
+	}
+	c.views.sent[slug] = digest
+	if c.views.pending != nil {
+		delete(c.views.pending[machine], slug)
+	}
+	c.views.mu.Unlock()
+	return nil
+}
+
 // rulebookViewOffline says whether err is a push that did not reach its computer, to send again when it connects.
 func rulebookViewOffline(err error) bool {
-	return errors.Is(err, apierr.ErrOffline) || errors.Is(err, assistantwire.ErrNoDevice) || errors.Is(err, rpc.ErrNotSent) ||
-		errors.Is(err, context.DeadlineExceeded)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, apierr.ErrOffline) || errors.Is(err, apierr.ErrReconnecting) ||
+		errors.Is(err, assistantwire.ErrNoDevice) || errors.Is(err, rpc.ErrNotSent) ||
+		errors.Is(err, rpc.ErrClosed) || errors.Is(err, rpc.ErrSuspended) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) && (re.Code == assistantwire.CodeMachineOffline || re.Code == assistantwire.CodeNoDevice || re.Code == proto.CodeNoMachine) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "offline") || strings.Contains(msg, "no machine") || strings.Contains(msg, "no assistant machine")
 }

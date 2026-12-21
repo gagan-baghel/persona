@@ -261,6 +261,8 @@ func TestFailureNoticeOutOfOrderWatchersSettleInStartOrder(t *testing.T) {
 	s, f := newFailureNoticeService(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
+	asOf := now
+	s.SetFailureNoticeNow(func() time.Time { return asOf })
 	task := failureNoticeTask()
 	first := failureNoticeRun(now, "API Error: 503 first")
 	second := failureNoticeRun(now.Add(time.Minute), "API Error: 529 second")
@@ -268,6 +270,8 @@ func TestFailureNoticeOutOfOrderWatchersSettleInStartOrder(t *testing.T) {
 	s.RegisterFailureNoticeRun(task, second)
 	// The later run ends first; it must not alert ahead of the earlier one.
 	s.SettleFailureNoticeFailure(ctx, task, second, second.Error, false)
+	asOf = now.Add(40 * time.Minute)
+	s.SweepFailureNotices(ctx, asOf)
 	if p := f.pushed(); len(p) != 0 {
 		t.Fatalf("a later run alerted before an earlier run settled: %+v", p)
 	}
@@ -277,7 +281,8 @@ func TestFailureNoticeOutOfOrderWatchersSettleInStartOrder(t *testing.T) {
 	if len(p) != 1 || p[0].Body != first.Error {
 		t.Fatalf("first settled run did not alert first: %+v", p)
 	}
-	s.SweepFailureNotices(ctx, now.Add(2*time.Minute))
+	asOf = asOf.Add(FailureNoticeSweepInterval)
+	s.SweepFailureNotices(ctx, asOf)
 	p = f.pushed()
 	if len(p) != 2 || !strings.Contains(p[1].Body, second.Error) ||
 		!strings.HasPrefix(p[1].Body, i18n.T(i18n.En, "assistant-schedule.run_failed_changed", i18n.Args{"previous": 1, "total": 2})) {

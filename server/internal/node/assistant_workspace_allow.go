@@ -68,14 +68,14 @@ func (n *Node) ownWorkspaceCall(in hookInput) bool {
 	if in.PermissionMode == "plan" {
 		return false
 	}
-	path := workspaceToolPath(in.ToolName, in.ToolInput)
-	isGuest, _, _, _, _ := n.guestSessionInfo(in.SessionID, in.Cwd)
+	path := workspaceToolPath(in.ToolName, json.RawMessage(in.ToolInput))
+	isGuest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd)
 	if path == "" || isGuest {
 		return false
 	}
-	origin, cwd := n.assistantOriginCwd(in.SessionID)
+	origin, cwd := n.assistantOriginCwd(string(in.SessionID))
 	if cwd == "" { // no process here (an external start, a round's fork): where its record says it started
-		cwd = n.assistantHome(in.SessionID, "")
+		cwd = n.assistantHome(string(in.SessionID), "")
 	}
 	return origin != originInbox && inWorkspace(path, cwd)
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -27,6 +28,24 @@ func IsTodoManageTool(tool string) bool {
 // has a live Agent or an active external run (active). A to-do the caller cannot find must answer true for both.
 type TodoGuard func(id string) (private, active bool)
 
+// plainReopen excludes combined requests that also start or send to an Agent.
+// Both flows share the same card tool name.
+func plainReopen(ix proto.Interaction) bool {
+	if canonicalInnerTool(ix.ToolName) != "todo_reopen" || ix.OutwardWrite || connector.HasRepeatedField(ix.ToolInput) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(ix.ToolInput, &fields) != nil || len(fields["id"]) == 0 {
+		return false
+	}
+	for key, v := range fields {
+		if key != "id" && !(key == "resume" && string(v) == "false") {
+			return false
+		}
+	}
+	return true
+}
+
 // EvaluateTodoManage decides whether a to-do management card (confirmTodoCard: todo_delete, todo_reopen,
 // todo_complete) may run without the phone card under autonomous mode.
 //
@@ -35,7 +54,7 @@ type TodoGuard func(id string) (private, active bool)
 // or a todo_complete / todo_delete whose to-do still has a live Agent or external run: closing those stays the
 // owner's decision. privacySpaceOutbound is asked only once the checks before it pass.
 func EvaluateTodoManage(caller TrustDecision, ix proto.Interaction, todoID string, privacySpaceOutbound func() bool, guard TodoGuard) GateDecision {
-	if !caller.Allowed() {
+	if !caller.Allowed() && !(caller.CanAudit() && plainReopen(ix)) {
 		return denyGate(caller.Reason())
 	}
 	if ix.Kind != proto.IxPermission {

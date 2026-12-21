@@ -20,8 +20,12 @@ type ownerIntent struct {
 
 var intents sync.Map
 
+func verifiedAppointmentOwner(revision db.AppointmentRevision) bool {
+	return revision.TrustedBuiltin || revision.FreshOfficial && revision.Owner.Extension == "weekly-review"
+}
+
 func AuthorizeOwner(revision db.AppointmentRevision, row db.TodoAppointment, book *wire.AppointmentBookParams, ring *wire.AppointmentRingParams) (wire.AppointmentApprovalID, func(), error) {
-	if !revision.TrustedBuiltin || revision.Owner != row.Owner || revision.Version == "" || revision.UpdatedAt.IsZero() || (book == nil) == (ring == nil) {
+	if !verifiedAppointmentOwner(revision) || revision.Owner != row.Owner || revision.Version == "" || revision.UpdatedAt.IsZero() || (book == nil) == (ring == nil) {
 		return "", nil, denied
 	}
 	var ask proposal

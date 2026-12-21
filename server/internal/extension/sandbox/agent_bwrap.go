@@ -94,7 +94,7 @@ func LinuxAgent(bwrap string, plan AgentPlan) ([]string, error) {
 	// equivalent of Darwin's no-write rules on the data directory and every folder above it.
 	mounted := map[string]bool{"/": true}
 	for _, d := range dirs {
-		for p := filepath.Dir(d.real); p != "/" && p != "."; p = filepath.Dir(p) {
+		for p := filepath.Dir(d.real); !atWalkTop(p); p = filepath.Dir(p) {
 			if !mounted[p] {
 				args = append(args, "--bind", p, p)
 				mounted[p] = true

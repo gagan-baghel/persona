@@ -66,7 +66,7 @@ func stillPending(t *testing.T, s *Service, id string) {
 	}
 }
 
-func (m *fleetMem) endedByOf(id string) (string, *proto.Resolution) {
+func fleetEndedByOf(m *fleetMem, id string) (string, *proto.Resolution) {
 	m.fmu.Lock()
 	defer m.fmu.Unlock()
 	return m.endedBy[id], m.res[id]
@@ -99,7 +99,7 @@ func TestQuestionTimeoutTellsTheAgentToGoOn(t *testing.T) {
 	}
 	stillPending(t, e.s, early.ID)
 	waitFor(t, "the history says the timeout answered", func() bool {
-		by, res := e.st.endedByOf(q.ID)
+		by, res := fleetEndedByOf(e.st, q.ID)
 		return by == db.EndedByTimeout && res != nil && res.AnsweredBy == proto.AnsweredByTimeout && strings.Contains(res.Reason, "30 minutes")
 	})
 	var told bool
@@ -293,7 +293,7 @@ func TestQuestionTimeoutAnswerFirstWins(t *testing.T) {
 		t.Fatalf("ask_timed_out events = %d", n)
 	}
 	waitFor(t, "the history keeps the user's answer", func() bool {
-		_, res := e.st.endedByOf(q.ID)
+		_, res := fleetEndedByOf(e.st, q.ID)
 		return res != nil && res.AnsweredBy == "" && res.Answers[timeoutAsk] == "testify"
 	})
 	// The timeout's answer, claimed first, leaves a later answer nothing to take.
@@ -343,7 +343,7 @@ func TestQuestionTimeoutSurvivesAManagerRestart(t *testing.T) {
 		t.Fatalf("the hook got %+v", r)
 	}
 	waitFor(t, "the history says the timeout answered", func() bool {
-		by, _ := st.endedByOf(q.ID)
+		by, _ := fleetEndedByOf(st.fleetMem, q.ID)
 		return by == db.EndedByTimeout
 	})
 }
@@ -424,10 +424,7 @@ func TestQuestionTimeoutSettingDefaultsAndView(t *testing.T) {
 func TestQuestionTimeoutSettingToolApprovalAndReadback(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "conv1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "conv1")
 	if got, isErr := tool(`{"action":"get","key":"assistant.question_timeout_minutes"}`); isErr || got != "0" {
 		t.Fatalf("default readback: %q error=%v", got, isErr)
 	}
@@ -439,7 +436,7 @@ func TestQuestionTimeoutSettingToolApprovalAndReadback(t *testing.T) {
 	if len(s.pendingQuestions()) != 0 {
 		t.Fatal("invalid values unexpectedly created approval cards")
 	}
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(s)
 		if !ok {
 			return
@@ -452,7 +449,7 @@ func TestQuestionTimeoutSettingToolApprovalAndReadback(t *testing.T) {
 		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 			t.Errorf("approve: %v", err)
 		}
-	}()
+	})
 	if out, isErr := tool(`{"action":"set","key":"assistant.question_timeout_minutes","value":30}`); isErr || !strings.Contains(out, "30") {
 		t.Fatalf("approved setting: %q error=%v", out, isErr)
 	}

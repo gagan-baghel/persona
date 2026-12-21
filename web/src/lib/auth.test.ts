@@ -86,8 +86,8 @@ describe("pair", () => {
   it("keeps a device token without trading it", async () => {
     calls.good = "jd_device";
     await pair("jd_device");
-    expect(calls.list.map((c) => c.path)).toEqual(["/machines"]);
-    expect(setPairedToken).toHaveBeenCalledWith("jd_device");
+    expect(calls.list.map((c) => c.path)).toEqual(["/machines", "/auth/tokens"]);
+    expect(setPairedToken).toHaveBeenCalledWith("jd_device", undefined);
   });
   it("throws what the hub said for a link without a token", async () => {
     calls.good = "jp_example";

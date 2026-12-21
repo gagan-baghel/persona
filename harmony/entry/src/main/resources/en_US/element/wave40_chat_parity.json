@@ -32,7 +32,9 @@
     { "name": "chat_undelivered_bg_refusal_compaction", "value": "Compacting context right now; try again in a moment." },
     { "name": "chat_undelivered_bg_refusal_outdated", "value": "Update the host node to stop background tasks and send." },
     { "name": "chat_undelivered_bg_refusal_question", "value": "Answer the pending question first." },
+    { "name": "chat_undelivered_failed_default", "value": "Could not deliver this message." },
     { "name": "chat_undelivered_stop_bg_send", "value": "Stop background tasks and send" },
+    { "name": "chat_undelivered_waiting_default", "value": "Waiting to send." },
     { "name": "chat_withdrawn_restored", "value": "Interrupted before {agent} replied. Your message is back in the input box." },
     { "name": "model_fallback_terminal_step", "value": "To switch back to {model}, type /model in Claude Code and choose it. This may also change the default model for new sessions." },
     { "name": "outward_markdown_image", "value": "Image at {host}" }

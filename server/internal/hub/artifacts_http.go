@@ -13,8 +13,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -130,18 +132,6 @@ func (h *Hub) writeArtifactAdmissionErr(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-func parseArtifactExpiryDays(days int, now time.Time) (*time.Time, bool) {
-	switch days {
-	case 0:
-		return nil, true // long-term
-	case 1, 7, 30:
-		t := now.Add(time.Duration(days) * 24 * time.Hour)
-		return &t, true
-	default:
-		return nil, false
-	}
-}
-
 func (h *Hub) artifactPublicURL(rawToken string) string {
 	origin := h.artifactsOrigin()
 	if origin == "" || rawToken == "" {
@@ -179,17 +169,6 @@ func (h *Hub) mintPreviewURL(ctx context.Context, s *db.DB, issuer, ownerSubject
 		return "", err
 	}
 	return h.artifactPreviewURL(rawTok), nil
-}
-
-func artifactSourceKindOf(raw, autoConv string) assistantwire.ArtifactSourceKind {
-	k := assistantwire.ArtifactSourceKind(raw)
-	if k.Valid() {
-		return k
-	}
-	if autoConv != "" {
-		return assistantwire.ArtifactSourceAssistantTool
-	}
-	return assistantwire.ArtifactSourceOwnerUpload
 }
 
 func (h *Hub) resolveArtifactOriginDisplay(machineID, sessionID, storedMachineName, storedSessionTitle string) (string, string) {
@@ -261,7 +240,7 @@ type artifactDTO struct {
 
 func (h *Hub) toArtifactDTO(a db.PublishedArtifact, includeFiles bool, now time.Time) artifactDTO {
 	expired := a.Status == "active" && a.ExpiresAt != nil && !a.ExpiresAt.After(now)
-	sourceKind := artifactSourceKindOf(a.SourceKind, a.AutoUpdateConversation)
+	sourceKind := artifactrules.SourceKindOf(a.SourceKind, a.AutoUpdateConversation)
 	sourceMachine := a.SourceMachine
 	sourceSession := a.SourceSession
 	if sourceMachine == "" && a.AutoUpdateMachine != "" {
@@ -699,7 +678,7 @@ func (h *Hub) updateArtifact(w http.ResponseWriter, r *http.Request) {
 		patch.Title = &t
 	}
 	if in.ExpiresInDays != nil {
-		exp, valid := parseArtifactExpiryDays(*in.ExpiresInDays, now)
+		exp, valid := artifactrules.ParseExpiryDays(*in.ExpiresInDays, now)
 		if !valid {
 			h.artifactErr(w, r, http.StatusBadRequest, "invalid_expiry", "artifacts.invalid_expiry")
 			return
@@ -822,7 +801,7 @@ func (h *Hub) republishArtifact(w http.ResponseWriter, r *http.Request) {
 		days = *in.ExpiresInDays
 	}
 	now := time.Now().UTC()
-	expiresAt, valid := parseArtifactExpiryDays(days, now)
+	expiresAt, valid := artifactrules.ParseExpiryDays(days, now)
 	if !valid {
 		h.artifactErr(w, r, http.StatusBadRequest, "invalid_expiry", "artifacts.invalid_expiry")
 		return
@@ -993,7 +972,7 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var files []artifactFileInput
+	var files []artifactrules.File
 	switch ct {
 	case "application/zip", "application/x-zip-compressed":
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
@@ -1001,7 +980,7 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 			h.artifactErr(w, r, http.StatusRequestEntityTooLarge, "site_too_large", "artifacts.site_too_large")
 			return
 		}
-		files, err = extractArtifactZip(raw, limits)
+		files, err = artifactrules.ExtractZip(raw, artifactBundleLimits(limits))
 		if err != nil {
 			writeErrCode(w, http.StatusBadRequest, "invalid_bundle", err)
 			return
@@ -1012,7 +991,7 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 			h.artifactErr(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "artifacts.file_too_large")
 			return
 		}
-		files = []artifactFileInput{{Path: "index.html", Bytes: raw}}
+		files = []artifactrules.File{artifactrules.NewFile("index.html", "", raw)}
 	case "application/json", "":
 		var in struct {
 			DraftID             string  `json:"draft_id"`
@@ -1070,10 +1049,10 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 				} else {
 					data = []byte(f.ContentText)
 				}
-				files = append(files, artifactFileInput{Path: f.Path, Bytes: data})
+				files = append(files, artifactrules.NewFile(f.Path, "", data))
 			}
 		} else if in.HTML != "" {
-			files = []artifactFileInput{{Path: "index.html", Bytes: []byte(in.HTML)}}
+			files = []artifactrules.File{artifactrules.NewFile("index.html", "", []byte(in.HTML))}
 		}
 	default:
 		h.artifactErr(w, r, http.StatusUnsupportedMediaType, "invalid_request", "artifacts.invalid_request")
@@ -1120,9 +1099,7 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "Untitled page"
 	}
-	if len(title) > 200 {
-		title = title[:200]
-	}
+	title = textfmt.CutBytes(title, 200)
 	if netLevel == "" {
 		netLevel = h.cfg.Artifacts.effectiveDefaultNetwork()
 	}
@@ -1131,25 +1108,25 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !(targetID != "" && suggestedDays == assistantwire.ArtifactExpiryKeepCurrent) {
-		if _, valid := parseArtifactExpiryDays(suggestedDays, now); !valid {
+		if _, valid := artifactrules.ParseExpiryDays(suggestedDays, now); !valid {
 			h.artifactErr(w, r, http.StatusBadRequest, "invalid_expiry", "artifacts.invalid_expiry")
 			return
 		}
 	}
 
 	mode := h.cfg.Artifacts.effectiveMode()
-	entries, warnings, err := validateArtifactFiles(files, limits, mode)
+	entries, warnings, err := artifactrules.ValidateFiles(files, artifactBundleLimits(limits), mode)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_bundle", err)
 		return
 	}
 	if h.cfg.Artifacts.secretScanEnabled() {
-		warnings = append(warnings, scanArtifactSecrets(files)...)
+		warnings = append(warnings, artifactrules.ScanSecrets(files)...)
 	}
 
 	// Persist content-addressed blobs with hub-wide quota enforcement.
 	for _, f := range files {
-		if _, err := h.putArtifactBlobBytes(ctx, f.Bytes, limits.MaxTotalHubBytes, now); err != nil {
+		if _, err := h.putArtifactBlobBytes(ctx, f.Bytes(), limits.MaxTotalHubBytes, now); err != nil {
 			h.writeArtifactMutationErr(w, r, err)
 			return
 		}
@@ -1161,7 +1138,7 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	manifestJSON, _ := json.Marshal(entries)
 	warningsJSON, _ := json.Marshal(warnings)
-	contentSHA := computeArtifactContentSHA256(entries, netLevel, allowDL)
+	contentSHA := artifactrules.ComputeContentSHA256(entries, netLevel, allowDL)
 
 	draftIn := db.ArtifactDraftInput{
 		DraftID:             reuseDraftID,
@@ -1254,7 +1231,7 @@ func (h *Hub) publishArtifactDraft(w http.ResponseWriter, r *http.Request) {
 		if *in.ExpiresInDays == assistantwire.ArtifactExpiryKeepCurrent && draftBefore.TargetArtifactID != "" {
 			// Explicitly preserve the target page's current expiry.
 		} else {
-			exp, valid := parseArtifactExpiryDays(*in.ExpiresInDays, now)
+			exp, valid := artifactrules.ParseExpiryDays(*in.ExpiresInDays, now)
 			if !valid {
 				h.artifactErr(w, r, http.StatusBadRequest, "invalid_expiry", "artifacts.invalid_expiry")
 				return
@@ -1263,7 +1240,7 @@ func (h *Hub) publishArtifactDraft(w http.ResponseWriter, r *http.Request) {
 			expiresAtSet = true
 		}
 	} else if draftBefore.TargetArtifactID == "" {
-		exp, valid := parseArtifactExpiryDays(draftBefore.SuggestedExpiryDays, now)
+		exp, valid := artifactrules.ParseExpiryDays(draftBefore.SuggestedExpiryDays, now)
 		if !valid {
 			h.artifactErr(w, r, http.StatusBadRequest, "invalid_expiry", "artifacts.invalid_expiry")
 			return
@@ -1495,10 +1472,10 @@ func (h *Hub) artifactInteractionGate(w http.ResponseWriter, r *http.Request, in
 		if draft.TargetArtifactID != "" && draft.SuggestedExpiryDays == assistantwire.ArtifactExpiryKeepCurrent {
 			// Preserve the target page's current expiry when the update draft did not request a change.
 		} else {
-			parsed, valid := parseArtifactExpiryDays(draft.SuggestedExpiryDays, now)
+			parsed, valid := artifactrules.ParseExpiryDays(draft.SuggestedExpiryDays, now)
 			if !valid {
 				if draft.TargetArtifactID == "" {
-					parsed, _ = parseArtifactExpiryDays(7, now)
+					parsed, _ = artifactrules.ParseExpiryDays(7, now)
 					exp = parsed
 					expSet = true
 				}

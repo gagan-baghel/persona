@@ -32,7 +32,7 @@ const item = {
 
 test('Personal To-dos discovery uses the selected manager and keeps one home in each rollout state', () => {
   const input = {
-    features, assistantTasksKernel: true, defaultManager: 'assistant', targetManager: manager,
+    features, defaultManager: 'assistant', targetManager: manager,
     roster: [
       { id: 'assistant', online: true, tasks_contracts_v1: true, module_features: ['modules', 'module.personal-todos'] },
       { id: manager, online: true, tasks_contracts_v1: true, module_features: ['modules'] },
@@ -42,9 +42,7 @@ test('Personal To-dos discovery uses the selected manager and keeps one home in 
   assert.equal(resolvePersonalTodosSource(input), 'core_tasks');
   assert.equal(resolvePersonalTodosSource({ ...input, targetManager: 'assistant' }), 'personal_todos');
   assert.equal(resolvePersonalTodosSource({ ...input, targetManager: 'old' }), 'legacy');
-  assert.equal(resolvePersonalTodosSource({ ...input, targetManager: 'assistant', assistantTasksKernel: false }), 'legacy');
-  assert.equal(resolvePersonalTodosSource({ assistantTasksKernel: true }), 'legacy');
-  assert.equal(resolvePersonalTodosSource({ features, assistantTasksKernel: true, defaultManager: manager, targetManager: manager }), 'personal_todos');
+  assert.equal(resolvePersonalTodosSource({ features, defaultManager: manager, targetManager: manager }), 'legacy');
   assert.equal(resolvePersonalTodosSource({ ...input, roster: input.roster.slice(1), targetManager: 'other' }), 'legacy');
 });
 

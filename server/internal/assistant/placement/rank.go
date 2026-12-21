@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
+	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -62,6 +63,8 @@ func NewHit(key string, args i18n.Args) Hit {
 type CandidateScore struct {
 	machineID            string
 	diskTier             int
+	manifestMatch        int
+	freeSlots            int
 	ratioBucket          int64
 	slotRatio            float64
 	availableMemoryBytes int64
@@ -77,6 +80,29 @@ func (s CandidateScore) SlotRatio() float64 { return s.slotRatio }
 
 // LoadPerCore returns the candidate's 1-minute load per core (0 when unreported).
 func (s CandidateScore) LoadPerCore() float64 { return s.loadPerCore }
+
+// FreeSlots returns how many new starts the dynamic headroom rule estimates for this candidate.
+func (s CandidateScore) FreeSlots() int { return s.freeSlots }
+
+// WithFreeSlots replaces the estimate after the caller has applied the resolved memory floor,
+// swap reading and workload budget.
+func (s CandidateScore) WithFreeSlots(n int) CandidateScore {
+	s.freeSlots = max(n, 0)
+	return s
+}
+
+// ManifestMatch reports whether the candidate received a soft manifest constraint match bonus.
+func (s CandidateScore) ManifestMatch() bool { return s.manifestMatch > 0 }
+
+// WithManifestMatch marks whether a candidate satisfied declared manifest constraints for soft ranking preference.
+func (s CandidateScore) WithManifestMatch(matched bool) CandidateScore {
+	if matched {
+		s.manifestMatch = 1
+	} else {
+		s.manifestMatch = 0
+	}
+	return s
+}
 
 // EffectiveDiskFree extracts the bottleneck free disk space from a node's sample.
 // When writable per-mount disks are reported (#25916), the disk with the least free space wins;
@@ -123,9 +149,19 @@ func DiskHeadroomTier(diskFree *int64) int {
 	return 0
 }
 
-// ScoreCandidate computes a candidate's memory- and disk-aware placement score.
-// It returns false when available memory is non-positive.
+// ScoreCandidate computes a candidate's score. active is used both for the legacy ratio and as the reservation
+// count; callers that know working sessions and unlinked claims separately should use ScoreCandidateWithClaims.
 func ScoreCandidate(machineID string, availableMemoryBytes int64, diskFreeBytes *int64, active int, load1M *float64, cores int) (CandidateScore, bool) {
+	return scoreCandidate(machineID, availableMemoryBytes, diskFreeBytes, active, active, load1M, cores)
+}
+
+// ScoreCandidateWithClaims keeps working agents in the legacy ratio while reserving memory only for claims that
+// are not yet visible in the node's memory sample. Counting working agents as reservations would deduct them twice.
+func ScoreCandidateWithClaims(machineID string, availableMemoryBytes int64, diskFreeBytes *int64, working, claims int, load1M *float64, cores int) (CandidateScore, bool) {
+	return scoreCandidate(machineID, availableMemoryBytes, diskFreeBytes, working+claims, claims, load1M, cores)
+}
+
+func scoreCandidate(machineID string, availableMemoryBytes int64, diskFreeBytes *int64, active, reservations int, load1M *float64, cores int) (CandidateScore, bool) {
 	memSlots := float64(availableMemoryBytes) / float64(SlotMemoryBytes)
 	if memSlots <= 0 {
 		return CandidateScore{}, false
@@ -147,9 +183,16 @@ func ScoreCandidate(machineID string, availableMemoryBytes int64, diskFreeBytes 
 	if load1M != nil && cores > 0 {
 		loadRate = *load1M / float64(cores)
 	}
+	budget := loadadmit.BudgetFor(loadadmit.WorkloadStandard)
+	slotInput := loadadmit.Input{}.WithCores(cores).WithLoad1(load1M).
+		WithMemory(availableMemoryBytes, 0).WithMemoryFloor(-1).
+		WithReservedMemory(int64(max(reservations, 0)) * budget.MemoryBytes()).
+		WithDiskFree(diskFreeBytes).WithWorkload(loadadmit.WorkloadStandard)
+	freeSlots := loadadmit.Slots(slotInput)
 	return CandidateScore{
 		machineID:            machineID,
 		diskTier:             DiskHeadroomTier(diskFreeBytes),
+		freeSlots:            freeSlots,
 		ratioBucket:          ratioBucket,
 		slotRatio:            slotRatio,
 		availableMemoryBytes: availableMemoryBytes,
@@ -160,13 +203,41 @@ func ScoreCandidate(machineID string, availableMemoryBytes int64, diskFreeBytes 
 
 // CompareScores defines a strict total ordering between two eligible candidates, best first:
 //  1. Disk headroom tier ascending (healthy/unreported before tight/low disk)
-//  2. Effective working-to-slot ratio bucket ascending
+//  2. New slots the dynamic headroom rule supports, descending
 //  3. Available memory descending
-//  4. Free disk GiB descending (unreported = -1, preserving transitivity)
+//  4. Free disk GiB descending (unreported = -1; keeps the existing disk tie-break stable)
 //  5. 1-minute load per core ascending
 //  6. Machine ID ascending
 func CompareScores(a, b CandidateScore) int {
 	if c := cmp.Compare(a.diskTier, b.diskTier); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.manifestMatch, a.manifestMatch); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.freeSlots, a.freeSlots); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.availableMemoryBytes, a.availableMemoryBytes); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.diskFreeGiB, a.diskFreeGiB); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.loadPerCore, b.loadPerCore); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.machineID, b.machineID)
+}
+
+// CompareLegacyScores is the pre-dynamic ordering: disk tier, working-to-slot ratio, available
+// memory, free disk, load and machine id. Shadow/off admission keeps this order so observation
+// cannot move existing placement decisions.
+func CompareLegacyScores(a, b CandidateScore) int {
+	if c := cmp.Compare(a.diskTier, b.diskTier); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.manifestMatch, a.manifestMatch); c != 0 {
 		return c
 	}
 	if c := cmp.Compare(a.ratioBucket, b.ratioBucket); c != 0 {
@@ -182,6 +253,15 @@ func CompareScores(a, b CandidateScore) int {
 		return c
 	}
 	return cmp.Compare(a.machineID, b.machineID)
+}
+
+// CompareScoresForMode uses slot ordering only when dynamic enforcement is on; shadow and off
+// preserve the legacy ratio ordering.
+func CompareScoresForMode(mode string, a, b CandidateScore) int {
+	if mode == admissionline.DynamicSlotsOn {
+		return CompareScores(a, b)
+	}
+	return CompareLegacyScores(a, b)
 }
 
 func argString(args i18n.Args, key, fallback string) string {
@@ -274,6 +354,7 @@ func exclusionArgs(args i18n.Args) *assistantwire.MachinePlacementExclusionArgs 
 	setStr(&out.Actual, "actual")
 	setStr(&out.Required, "required")
 	setStr(&out.Capability, "capability")
+	setStr(&out.Capabilities, "capabilities")
 	if !set {
 		return nil
 	}
@@ -311,6 +392,10 @@ func HitText(lang i18n.Lang, key string, args i18n.Args) string {
 		return i18n.T(lang, "assistant-tasks.placement_hit_capability_mismatch", i18n.Args{
 			"capability": argString(args, "capability", "unknown"),
 		})
+	case admissionline.DedicatedHitKey:
+		return i18n.T(lang, "assistant-tasks.placement_hit_dedicated_machine", i18n.Args{
+			"capabilities": argString(args, "capabilities", "unknown"),
+		})
 	case "assistant_workspace":
 		return i18n.T(lang, "assistant-tasks.placement_hit_assistant_workspace")
 	case "directory_missing":
@@ -330,6 +415,31 @@ func HitText(lang i18n.Lang, key string, args i18n.Args) string {
 		})
 	case "no_resources":
 		return i18n.T(lang, "assistant-tasks.placement_hit_no_resources")
+	case "manifest_unavailable":
+		return i18n.T(lang, "assistant-tasks.placement_hit_manifest_unavailable")
+	case "cli_missing":
+		return i18n.T(lang, "assistant-tasks.placement_hit_cli_missing", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+		})
+	case "cli_version_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_cli_version_mismatch", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+			"actual":   argString(args, "actual", "unknown"),
+		})
+	case "repo_missing":
+		return i18n.T(lang, "assistant-tasks.placement_hit_repo_missing", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+		})
+	case "egress_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_egress_mismatch", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+			"actual":   argString(args, "actual", "unspecified"),
+		})
+	case "skill_fingerprint_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_skill_fingerprint_mismatch", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+			"actual":   argString(args, "actual", "none"),
+		})
 	default:
 		return key
 	}
@@ -402,6 +512,27 @@ func NewDiagnosticCandidate(machine string, hits []Hit) DiagnosticCandidate {
 	return DiagnosticCandidate{machine: machine, hits: hits}
 }
 
+// FormatHits formats one candidate's placement filter hits as a compact comma-separated list.
+func FormatHits(hits []Hit) string {
+	if len(hits) == 0 {
+		return "no_hits"
+	}
+	out := make([]string, 0, len(hits))
+	for _, h := range hits {
+		if len(h.args) == 0 {
+			out = append(out, h.key)
+			continue
+		}
+		keys := slices.Sorted(maps.Keys(h.args))
+		kvs := make([]string, 0, len(keys))
+		for _, k := range keys {
+			kvs = append(kvs, fmt.Sprintf("%s=%v", k, h.args[k]))
+		}
+		out = append(out, fmt.Sprintf("%s(%s)", h.key, strings.Join(kvs, ",")))
+	}
+	return strings.Join(out, ",")
+}
+
 // DiagnosticLog formats per-machine placement filter hits for compact hub logging.
 func DiagnosticLog(candidates []DiagnosticCandidate) string {
 	if len(candidates) == 0 {
@@ -412,20 +543,7 @@ func DiagnosticLog(candidates []DiagnosticCandidate) string {
 		if len(c.hits) == 0 {
 			continue
 		}
-		hits := make([]string, 0, len(c.hits))
-		for _, h := range c.hits {
-			if len(h.args) == 0 {
-				hits = append(hits, h.key)
-				continue
-			}
-			keys := slices.Sorted(maps.Keys(h.args))
-			kvs := make([]string, 0, len(keys))
-			for _, k := range keys {
-				kvs = append(kvs, fmt.Sprintf("%s=%v", k, h.args[k]))
-			}
-			hits = append(hits, fmt.Sprintf("%s(%s)", h.key, strings.Join(kvs, ",")))
-		}
-		parts = append(parts, fmt.Sprintf("%s[%s]", c.machine, strings.Join(hits, ",")))
+		parts = append(parts, fmt.Sprintf("%s[%s]", c.machine, FormatHits(c.hits)))
 	}
 	if len(parts) == 0 {
 		return "no_hits"
@@ -447,11 +565,11 @@ func BuildHeadroomAndScore(machineID string, availMem, totalMem int64, diskFree,
 		Cores:                &coreCount,
 		Load1M:               load1M,
 	}
-	active := max(claims, 0)
-	if working != nil && *working > 0 {
-		active += *working
+	workingCount := 0
+	if working != nil {
+		workingCount = *working
 	}
-	score, ok := ScoreCandidate(machineID, avail, diskFree, active, load1M, cores)
+	score, ok := ScoreCandidateWithClaims(machineID, avail, diskFree, workingCount, claims, load1M, cores)
 	if !ok {
 		return h, nil
 	}
@@ -461,6 +579,21 @@ func BuildHeadroomAndScore(machineID string, availMem, totalMem int64, diskFree,
 		h.LoadPerCore = &loadRate
 	}
 	return h, &score
+}
+
+// ApplyFreeSlots records the resolved dynamic-slot estimate on a recommendation headroom and
+// returns a score carrying the same value for ranking. A nil score stays nil (an ineligible
+// machine), while its headroom can still expose the observation.
+func ApplyFreeSlots(h *assistantwire.MachinePlacementHeadroom, score *CandidateScore, slots int) *CandidateScore {
+	slots = max(slots, 0)
+	if h != nil {
+		h.FreeSlots = &slots
+	}
+	if score == nil {
+		return nil
+	}
+	updated := score.WithFreeSlots(slots)
+	return &updated
 }
 
 // RecommendationInput holds one machine's facts and admission findings for read-only recommendation ranking.
@@ -520,7 +653,7 @@ func BuildScopedRecommendations(inputs []RecommendationInput, lang i18n.Lang, ex
 		}
 	}
 	slices.SortFunc(eligible, func(a, b eligibleRow) int {
-		return CompareScores(a.score, b.score)
+		return CompareLegacyScores(a.score, b.score)
 	})
 	out := make([]assistantwire.MachinePlacementRecommendation, 0, len(inputs))
 	for i, row := range eligible {
@@ -613,6 +746,10 @@ func cloneHeadroom(h *assistantwire.MachinePlacementHeadroom) *assistantwire.Mac
 	if h.SlotRatio != nil {
 		v := *h.SlotRatio
 		cp.SlotRatio = &v
+	}
+	if h.FreeSlots != nil {
+		v := *h.FreeSlots
+		cp.FreeSlots = &v
 	}
 	return &cp
 }

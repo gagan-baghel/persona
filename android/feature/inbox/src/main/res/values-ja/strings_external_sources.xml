@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="inbox_ext_src_connect">ソースを方向または To-do に接続</string>
+    <string name="inbox_ext_src_connect">ソースを方向またはToDo に接続</string>
     <string name="inbox_ext_src_add_binding">外部ソースを接続</string>
     <string name="inbox_ext_src_binding_saved">ソースの接続を保存しました</string>
     <string name="inbox_ext_src_source">ソース</string>
@@ -46,7 +46,7 @@
     <string name="inbox_ext_src_destination">接続先</string>
     <string name="inbox_ext_src_target_kind">接続先の種類</string>
     <string name="inbox_ext_src_direction">方向</string>
-    <string name="inbox_ext_src_todo">To-do</string>
+    <string name="inbox_ext_src_todo">ToDo</string>
     <string name="inbox_ext_src_pick_target">接続先を選択</string>
     <string name="inbox_ext_src_untitled">タイトルなし</string>
     <string name="inbox_ext_src_policy">更新の扱い</string>
@@ -70,13 +70,13 @@
     <string name="inbox_ext_src_option_owner">更新に対応</string>
     <string name="inbox_ext_src_option_fyi">情報共有のみ</string>
     <string name="inbox_ext_src_option_ask_owner">先に確認する</string>
-    <string name="inbox_ext_src_option_auto_todo">To-do を自動作成</string>
+    <string name="inbox_ext_src_option_auto_todo">ToDoを自動作成</string>
     <string name="inbox_ext_src_from_default">Persona の既定値</string>
     <string name="inbox_ext_src_from_channel">チャネルの既定値</string>
     <string name="inbox_ext_src_from_container">ソースの設定</string>
     <string name="inbox_ext_src_from_item">項目の設定</string>
     <string name="inbox_ext_src_from_binding">この接続</string>
-    <string name="inbox_ext_src_projected_hint">この項目は To-do のリポジトリからリンク済みです。個別の更新ポリシーを設定する場合は、ここから接続します。</string>
+    <string name="inbox_ext_src_projected_hint">この項目はToDo のリポジトリからリンク済みです。個別の更新ポリシーを設定する場合は、ここから接続します。</string>
     <string name="inbox_ext_src_duplicate">このソースはすでに接続されています。接続先の「外部ソース」から編集できます。</string>
     <string name="inbox_ext_src_target_gone">その接続先は利用できなくなりました。別の接続先を選んでください。</string>
     <string name="inbox_ext_src_binding_gone">この接続は削除されました。「外部ソース」を開き直すと一覧を更新できます。</string>

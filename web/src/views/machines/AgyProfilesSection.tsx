@@ -1,33 +1,42 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { crossAccount, deleteAgyProfile, loadAgyProfiles, patchAgyProfile, type AgyPoolMode, type AgyProfilesResponse, type AgyProfileView } from "../../lib/agy-profiles";
-import { ApiError, errorText } from "../../lib/api";
+import { crossAccount, deleteAgyProfile, patchAgyProfile, type AgyPoolMode, type AgyProfilesResponse, type AgyProfileView } from "../../lib/agy-profiles";
+import { agyBindings } from "../../lib/agy-account-group";
+import { useAgyProfiles } from "../../lib/use-agy-profiles";
+import { errorText } from "../../lib/api";
 import { Button, Dialog, Switch, toast } from "../../ui/atoms";
 import { AgyProfileWizard } from "./AgyProfileWizard";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 
-export function AgyProfilesSection({ mid, heading }: { mid: string; heading: ReactNode }) {
-  const [data, setData] = useState<AgyProfilesResponse>();
-  const [loadError, setLoadError] = useState("");
-  const [busy, setBusy] = useState(false);
+export function AgyProfilesSection({ mid, heading, online = true, machineName = mid, onCount, launcherSummary }: {
+  mid: string; heading: ReactNode; online?: boolean; machineName?: string; onCount?: (count?: number) => void;
+  launcherSummary?: ReactNode;
+}) {
+  const { data, error, loading, saving, retry, mutate, setData } = useAgyProfiles(mid, online);
+  const busy = saving || !online || !data || Boolean(error || loading);
+  const [dialogMid, setDialogMid] = useState(mid);
   const [login, setLogin] = useState<AgyProfileView | true>();
   const [remove, setRemove] = useState<AgyProfileView>();
   const [confirm, setConfirm] = useState<AgyPoolMode>();
 
+  if (dialogMid !== mid) {
+    setDialogMid(mid);
+    setLogin(undefined);
+    setRemove(undefined);
+    setConfirm(undefined);
+  }
   useEffect(() => {
-    const controller = new AbortController();
-    void loadAgyProfiles(mid, controller.signal).then((response) => {
-      if (!controller.signal.aborted) setData(response);
-    }, (error) => {
-      if (controller.signal.aborted || error instanceof ApiError && (error.status === 404 || error.status === 409)) return;
-      setLoadError(errorText(error));
-    });
-    return () => controller.abort();
-  }, [mid]);
+    if (!online) {
+      setLogin(undefined);
+      setRemove(undefined);
+      setConfirm(undefined);
+    }
+  }, [online]);
+  useEffect(() => onCount?.(data?.profiles?.length), [onCount, data]);
 
-  if (!data) return loadError ? <p role="status" className="px-1 py-2 text-sm text-ink-3">{t("agy-profiles.load_failed", { error: loadError })}</p> : null;
-
-  const mode = data.pool_mode ?? "explicit";
-  const profiles = data.profiles ?? [];
+  const mode = data?.pool_mode ?? "explicit";
+  const profiles = data?.profiles ?? [];
+  const bindings = agyBindings(profiles);
   const showAccounts = profiles.some((profile) => Boolean(profile.id)) || crossAccount(mode);
   const addButton = (
     <Button tone="quiet" size="sm" icon="plus" data-add onClick={() => setLogin(true)} disabled={busy}>
@@ -36,15 +45,11 @@ export function AgyProfilesSection({ mid, heading }: { mid: string; heading: Rea
   );
 
   async function save(update: () => Promise<AgyProfilesResponse>) {
-    setBusy(true);
     try {
-      setData(await update());
-      return true;
+      return await mutate(update);
     } catch (error) {
       toast(errorText(error), "error");
       return false;
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -53,27 +58,33 @@ export function AgyProfilesSection({ mid, heading }: { mid: string; heading: Rea
   }
 
   return (
-    <section aria-labelledby={showAccounts ? "agy-profiles-heading" : undefined} className={showAccounts ? "space-y-3 border-t border-line pt-3" : undefined}>
-      {showAccounts && <>
-        {heading}
+    <section aria-labelledby="agy-profiles-heading" className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">{heading}{addButton}</div>
+      {!online ? <p role="status" className="text-meta text-ink-2">{t("agy-profiles.offline")}</p>
+        : error ? <div role="alert" className="flex flex-wrap items-center gap-2 text-meta text-red">
+          {t("agy-profiles.load_failed", { error })}
+          <Button size="sm" onClick={retry}>{t("agy-profiles.retry")}</Button>
+        </div> : loading && <p role="status" className="text-meta text-ink-3">{t("common.loading")}</p>}
+      {error && !profiles.length && launcherSummary}
+      {profiles.length > 0 &&
         <ul className="divide-y divide-line">
           {profiles.map((profile) => (
             <AgyAccountRow key={profile.launcher ?? profile.id} profile={profile} busy={busy}
+              duplicate={bindings.related(profile.launcher ?? "").join(", ")}
               onToggle={(enabled) => void save(() => patchAgyProfile(mid, { id: profile.id, enabled }))}
               onLogin={() => setLogin(profile)} onRemove={() => setRemove(profile)}
             />
           ))}
-        </ul>
+        </ul>}
+      {showAccounts &&
         <AgySchedulingModes mode={mode} busy={busy} onPick={(next) => {
           if (crossAccount(next)) setConfirm(next);
           else void setMode(next);
-        }} />
-      </>}
-      {addButton}
-      {login && <AgyProfileWizard mid={mid} initialProfile={login === true ? undefined : login} onChange={setData} onClose={() => setLogin(undefined)} />}
-      {confirm && (
+        }} />}
+      {online && login && <AgyProfileWizard key={mid} mid={mid} machineName={machineName} initialProfile={login === true ? undefined : login} onChange={setData} onClose={() => setLogin(undefined)} />}
+      {online && confirm && (
         <Dialog open title={t("agy-profiles.cross_account_title")} onClose={() => { if (!busy) setConfirm(undefined); }}>
-          <p className="text-sm text-orange">{t("agy-profiles.cross_account_warning")}</p>
+          <p className="text-meta text-orange">{t("agy-profiles.cross_account_warning")}</p>
           <div className="mt-3 flex justify-end gap-2">
             <Button onClick={() => setConfirm(undefined)} disabled={busy}>{t("agy-profiles.cancel")}</Button>
             <Button tone="primary" data-cross-confirm busy={busy} onClick={async () => {
@@ -82,9 +93,9 @@ export function AgyProfilesSection({ mid, heading }: { mid: string; heading: Rea
           </div>
         </Dialog>
       )}
-      {remove?.id && (
+      {online && remove?.id && (
         <Dialog open title={t("agy-profiles.remove_title")} onClose={() => { if (!busy) setRemove(undefined); }}>
-          <p className="text-sm text-ink-2">{t("agy-profiles.remove_confirm", { id: remove.id })}</p>
+          <p className="text-meta text-ink-2">{t("agy-profiles.remove_confirm", { id: remove.id })}</p>
           <div className="mt-3 flex justify-end gap-2">
             <Button onClick={() => setRemove(undefined)} disabled={busy}>{t("agy-profiles.cancel")}</Button>
             <Button tone="danger" data-remove-confirm busy={busy} onClick={async () => {
@@ -97,7 +108,8 @@ export function AgyProfilesSection({ mid, heading }: { mid: string; heading: Rea
   );
 }
 
-function AgyAccountRow({ profile, busy, onToggle, onLogin, onRemove }: {
+function AgyAccountRow({ profile, duplicate, busy, onToggle, onLogin, onRemove }: {
+  duplicate: string;
   profile: AgyProfileView; busy: boolean; onToggle: (enabled: boolean) => void; onLogin: () => void; onRemove: () => void;
 }) {
   const name = profile.display_name || profile.id || t("agy-profiles.default_label");
@@ -118,8 +130,8 @@ function AgyAccountRow({ profile, busy, onToggle, onLogin, onRemove }: {
           <AgyQuota label={t("agy-profiles.claude_quota")} used={profile.claude_gpt_5h} />
           {profile.active_sessions !== undefined && <span>{t("agy-profiles.active_sessions", { count: profile.active_sessions })}</span>}
         </div>
-        {profile.duplicate_of && <p role="status" data-duplicate-binding="" className="text-xs font-medium text-orange">
-          {t("agy-profiles.duplicate_of", { launcher: profile.duplicate_of })}
+        {duplicate && <p role="status" data-duplicate-binding="" className="text-xs font-medium text-orange">
+          {t("agy-profiles.duplicate_of", { launcher: duplicate })}
         </p>}
       </div>
       {profile.id && <div className="flex shrink-0 items-center gap-1">
@@ -148,20 +160,20 @@ function AgySchedulingModes({ mode, busy, onPick }: { mode: AgyPoolMode; busy: b
       data-pool-mode={next} onClick={() => onPick(next)} disabled={busy || mode === next}>{label}</Button>
   );
   return (
-    <div className="grid gap-3 border-t border-line pt-3 sm:grid-cols-2">
+    <div className="space-y-3 border-t border-line pt-3">
       <div data-agy-explicit-risk="" className="space-y-2">
         <p className="inline-flex rounded-full bg-green-tint px-2 py-0.5 text-xs font-medium text-green">{t("agy-profiles.pool_mode_explicit")}</p>
         <p className="text-sm text-ink-2">{t("agy-profiles.pool_mode_explicit_hint")}</p>
         {pick("explicit", t("agy-profiles.use_explicit"))}
       </div>
-      <div data-agy-cross-account-risk="" className="space-y-2">
-        <p className="inline-flex rounded-full bg-orange-tint px-2 py-0.5 text-xs font-medium text-orange">{t("agy-profiles.cross_risk_badge")}</p>
+      <DisclosureSection defaultOpen={crossAccount(mode)} data-agy-cross-account-risk="" bodyClassName="space-y-2 pt-2"
+        header={<span className="text-meta font-medium text-orange">{t("agy-profiles.cross_risk_badge")}</span>}>
         <p className="text-sm text-ink-2">{t("agy-profiles.cross_account_warning")}</p>
         <div className="flex flex-wrap gap-2">
           {pick("auto_fallback", t("agy-profiles.pool_mode_auto_fallback"))}
           {pick("pooled", t("agy-profiles.pool_mode_pooled"))}
         </div>
-      </div>
+      </DisclosureSection>
     </div>
   );
 }

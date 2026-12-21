@@ -10,6 +10,7 @@ import { sessionDeletable, sessionMenuActions, sessionTitle, activityOf, stateOf
 import { dropSession, getState, refresh, upsertSession, useStore } from "./store";
 import { toast } from "../ui/atoms";
 import { t } from "../i18n";
+import { isBlockingBackground } from "./types";
 import type { Session } from "./types";
 
 /** The hub's features (hello): archives at all, and "Archive and close" with them. */
@@ -31,7 +32,7 @@ export function archiveBusy(s: Session): boolean {
     s.starting || s.status === "working" || st === "working" ||
       (!unanswerable && (s.status === "blocked" || st === "needs_you")) ||
       s.background_working || s.background_waiting || (s.pending_interactions ?? 0) > 0 ||
-      (s.background?.length ?? 0) > 0 || (s.background_count ?? 0) > 0 ||
+      s.background?.some(isBlockingBackground) || (s.background_count ?? 0) > 0 ||
       (s.running_subagents ?? 0) > 0 || s.subagents?.some((x) => x.running) ||
       (s.running_workflows ?? 0) > 0 || s.workflows?.some((x) => x.running),
   );

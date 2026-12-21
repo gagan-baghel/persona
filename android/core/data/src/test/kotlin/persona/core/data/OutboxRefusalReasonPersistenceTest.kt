@@ -86,7 +86,7 @@ class OutboxRefusalReasonPersistenceTest {
             sqlite.close()
         }
         val db = open(file)
-        assertEquals(8, db.openHelper.readableDatabase.version)
+        assertEquals(9, db.openHelper.readableDatabase.version)
         val restored = RoomOutboxStore(db, scope).entries.first().single()
         assertEquals("agy_in_terminal", restored.error)
         assertNull(restored.reason)

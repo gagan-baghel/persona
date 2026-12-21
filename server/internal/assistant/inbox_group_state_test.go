@@ -777,7 +777,7 @@ func TestInboxGroupStateSaveFailureIsUndoneAndRetried(t *testing.T) {
 	round := assistantwire.InboxRound{Epoch: "state-save-fails", Seq: 1, Round: roundPoll,
 		Names: map[string]string{src.ID: src.Name}, Sources: []assistantwire.InboxSource{src}}
 
-	h.st.writeFails(true)
+	inboxWriteFails(h.st, true)
 	if err := h.Service.InboxCollected(context.Background(), round); err != nil {
 		t.Fatalf("InboxCollected: %v", err)
 	}
@@ -788,7 +788,7 @@ func TestInboxGroupStateSaveFailureIsUndoneAndRetried(t *testing.T) {
 		t.Fatalf("a failed save was left in memory: open=%v done_by=%q chain=%d/%d", open, doneBy, chain, beforeChain)
 	}
 
-	h.st.writeFails(false)
+	inboxWriteFails(h.st, false)
 	round.Seq = 2
 	if err := h.Service.InboxCollected(context.Background(), round); err != nil {
 		t.Fatalf("InboxCollected: %v", err)

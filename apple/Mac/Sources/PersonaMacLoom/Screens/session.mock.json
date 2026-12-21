@@ -11,6 +11,7 @@
     "app.savedPromptDraft": "Review the plan.",
     "app.selectPromptConversation": null,
     "hub.clientID": "c-1",
+    "hub.followUpSteer": null,
     "hub.get": {
       "sequence": [
         {

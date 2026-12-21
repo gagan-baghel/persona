@@ -35,15 +35,14 @@ func TestRememberedKindCoversItsFolderTreeOverTheBus(t *testing.T) {
 	box := connectTaskNode(t, h, "box")
 	m := h.machineByID("box")
 	m.mu.Lock()
-	m.info.Home, m.info.HomeReal = "/home/me", "/data/home/me"
+	box.items, m.info.Home, m.info.HomeReal = []proto.Item{{Role: "user", Kind: proto.KindText, Text: "Proceed"}}, "/home/me", "/data/home/me"
 	m.mu.Unlock()
 	dialAssistant(t, h, srv.URL, false)
 
 	do := func(method, path, body string) (int, string) {
 		t.Helper()
 		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

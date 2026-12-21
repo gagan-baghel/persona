@@ -3,9 +3,8 @@
 // (docs/assistant/meeting-minutes.md, docs/assistant/day-recap.md). Its routes, the hub transcription of meetings,
 // the meeting asks, photos and live view, the minutes' and day recaps' delivery and the recordings saved into tracks.
 //
-// The core reaches it through internal/recordinghost, filled by internal/modules/all; it reaches the core through its
-// Host (host.go) and the knowledge base (internal/kb, which keeps the recordings' storage: a declared core-service
-// dependency, archguard's testdata/module_services.txt).
+// The core loads the module through internal/recordinghost, wired by internal/modules/all. The module uses
+// Host (host.go) for core services and internal/recordingwire interfaces for knowledge base access.
 package recording
 
 import (

@@ -49,6 +49,7 @@ import ipaddress
 import itertools
 import json
 import os
+from pathlib import PurePath
 import plistlib
 import re
 import struct
@@ -999,7 +1000,7 @@ def is_public_go_archive_member(path):
     if name in {"personad", "persona-hub", "persona-manager", "persona-node", "persona-link"}:
         return True
     return bool(re.fullmatch(
-        r"(personad|persona-hub|persona-manager|persona-node|persona-link)(?:-windows-(?:amd64|arm64))?[.]exe",
+        r"(personad|persona-hub|persona-manager|persona-node|persona-link|persona-screen)(?:-windows-(?:amd64|arm64))?[.]exe",
         name,
     ))
 
@@ -1087,6 +1088,12 @@ def archive_members(path):
                 yield name, data
 
 
+def bundle_entry(path, root):
+    """path relative to root with '/' on every OS: a finding names a bundle or archive entry the same way wherever the
+    check runs (#32455)."""
+    return PurePath(os.path.relpath(path, root)).as_posix()
+
+
 def main():
     args = sys.argv[1:]
     whole_short = "--whole-short" in args
@@ -1121,7 +1128,7 @@ def main():
                     else:
                         members = [(os.path.join(dirpath, name), data) for name, data in archive_members(path)]
                 except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, tarfile.TarError, zlib.error):
-                    bad.append((os.path.relpath(path, root), "invalid release archive"))
+                    bad.append((bundle_entry(path, root), "invalid release archive"))
                     continue
             for member_path, member_data in members:
                 kinds = set()
@@ -1211,7 +1218,7 @@ def main():
                                     scan_stream(_bytes_texts(decoded, private_only=True), generic=False)
                                     if GZIP_MAGIC in decoded:
                                         gzip_queue.append((decoded, src_depth + 1))
-                bad += [(os.path.relpath(member_path, root), k) for k in sorted(kinds)]
+                bad += [(bundle_entry(member_path, root), k) for k in sorted(kinds)]
     for f, k in bad:
         print("%s: %s" % (f, k))
     if bad:

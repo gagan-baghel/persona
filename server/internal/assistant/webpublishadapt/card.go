@@ -1,6 +1,7 @@
 package webpublishadapt
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -36,56 +37,32 @@ func buildConfirmCard(
 	_, _ = rand.Read(raw[:])
 	ixID := "art_" + hex.EncodeToString(raw[:])
 
-	isAgent := caller.SourceKind == assistantwire.ArtifactSourceAgentSession
-	header := i18n.T(lang, "artifacts.card_header")
-	publishLabel := i18n.T(lang, "artifacts.card_opt_publish")
-	publishDesc := i18n.T(lang, "artifacts.card_opt_publish_desc")
-	declineLabel := i18n.T(lang, "artifacts.card_opt_decline")
-	declineDesc := i18n.T(lang, "artifacts.card_opt_decline_desc")
-
-	opts := []proto.QuestionOption{
-		{Label: publishLabel, Description: publishDesc},
-	}
-	var publishAutoLabel string
+	publish := cardOption(lang, "artifacts.card_opt_publish", "artifacts.card_opt_publish_desc")
+	decline := cardOption(lang, "artifacts.card_opt_decline", "artifacts.card_opt_decline_desc")
+	opts := []proto.QuestionOption{publish}
+	var auto proto.QuestionOption
 	if submit.AllowAutoUpdateOptIn {
-		if isAgent {
-			publishAutoLabel = i18n.T(lang, "artifacts.card_opt_publish_auto_agent")
-			opts = append(opts, proto.QuestionOption{
-				Label:       publishAutoLabel,
-				Description: i18n.T(lang, "artifacts.card_opt_publish_auto_agent_desc"),
-			})
+		if caller.SourceKind == assistantwire.ArtifactSourceAgentSession {
+			auto = cardOption(lang, "artifacts.card_opt_publish_auto_agent", "artifacts.card_opt_publish_auto_agent_desc")
 		} else {
-			publishAutoLabel = i18n.T(lang, "artifacts.card_opt_publish_auto")
-			opts = append(opts, proto.QuestionOption{
-				Label:       publishAutoLabel,
-				Description: i18n.T(lang, "artifacts.card_opt_publish_auto_desc"),
-			})
+			auto = cardOption(lang, "artifacts.card_opt_publish_auto", "artifacts.card_opt_publish_auto_desc")
 		}
+		opts = append(opts, auto)
 	}
-	opts = append(opts, proto.QuestionOption{Label: declineLabel, Description: declineDesc})
+	opts = append(opts, decline)
 
 	var md strings.Builder
-	fmt.Fprintf(&md, "**%s**\n\n", escapeMarkdownInline(title))
-	if isAgent {
-		fmt.Fprintf(&md, "%s\n\n", agentOriginLine(lang, caller.SessionTitle, caller.MachineName))
-	}
-	if summary != "" {
-		fmt.Fprintf(&md, "%s\n\n", escapeMarkdownInline(summary))
-	}
+	writeCardIntro(&md, lang, caller, title, summary, false)
 	netLabel := i18n.T(lang, "artifacts.net_"+submit.NetworkLevel)
 	dlLabel := i18n.T(lang, "artifacts.downloads_off")
 	if submit.AllowDownloads {
 		dlLabel = i18n.T(lang, "artifacts.downloads_on")
 	}
-	expMeta := expiryMetaLine(lang, targetID, submit)
-	if isAgent && caller.TodoTitle != "" {
-		fmt.Fprintf(&md, "- %s\n", i18n.T(lang, "artifacts.card_meta_task", i18n.Args{"task": escapeMarkdownInline(caller.TodoTitle)}))
-	}
 	fmt.Fprintf(&md, "- %s\n- %s\n- %s\n- %s\n",
 		i18n.T(lang, "artifacts.card_meta_files", i18n.Args{"count": submit.FileCount, "size": formatByteSize(submit.TotalBytes)}),
 		i18n.T(lang, "artifacts.card_meta_network", i18n.Args{"level": netLabel}),
 		i18n.T(lang, "artifacts.card_meta_downloads", i18n.Args{"state": dlLabel}),
-		expMeta,
+		expiryMetaLine(lang, targetID, submit),
 	)
 	if submit.FallbackReason != "" {
 		fmt.Fprintf(&md, "\n> %s\n", fallbackReasonText(lang, submit.FallbackReason))
@@ -152,7 +129,7 @@ func buildConfirmCard(
 		CreatedAt:    now,
 		ExpiresAt:    now.Add(confirmCardTTL),
 		Questions: []proto.Question{{
-			Header:   header,
+			Header:   i18n.T(lang, "artifacts.card_header"),
 			Question: questionText,
 			Options:  opts,
 		}},
@@ -160,24 +137,41 @@ func buildConfirmCard(
 	return confirmCardSpec{
 		interaction:      ix,
 		questionText:     questionText,
-		publishLabel:     publishLabel,
-		publishAutoLabel: publishAutoLabel,
-		declineLabel:     declineLabel,
+		publishLabel:     publish.Label,
+		publishAutoLabel: auto.Label,
+		declineLabel:     decline.Label,
 	}
 }
 
-func agentOriginLine(lang i18n.Lang, sessionTitle, machineName string) string {
-	s := escapeMarkdownInline(sessionTitle)
-	m := escapeMarkdownInline(machineName)
-	switch {
-	case s != "" && m != "":
-		return i18n.T(lang, "artifacts.card_agent_origin", i18n.Args{"session": s, "machine": m})
-	case s != "":
-		return i18n.T(lang, "artifacts.card_agent_origin_no_machine", i18n.Args{"session": s})
-	case m != "":
-		return i18n.T(lang, "artifacts.card_agent_origin_no_title", i18n.Args{"machine": m})
-	default:
-		return i18n.T(lang, "artifacts.card_agent_origin_generic")
+func cardOption(lang i18n.Lang, label, description string) proto.QuestionOption {
+	return proto.QuestionOption{Label: i18n.T(lang, label), Description: i18n.T(lang, description)}
+}
+
+func writeCardIntro(md *strings.Builder, lang i18n.Lang, caller resolvedCaller, title, summary string, stateWrite bool) {
+	fmt.Fprintf(md, "**%s**\n\n", escapeMarkdownInline(title))
+	isAgent := caller.SourceKind == assistantwire.ArtifactSourceAgentSession
+	if isAgent {
+		session, machine := escapeMarkdownInline(caller.SessionTitle), escapeMarkdownInline(caller.MachineName)
+		var suffix string
+		switch {
+		case session == "" && machine == "":
+			suffix = "_generic"
+		case session == "":
+			suffix = "_no_title"
+		case machine == "":
+			suffix = "_no_machine"
+		}
+		key := "artifacts.card_agent_origin" + suffix
+		if stateWrite {
+			key = "artifacts.state_card_agent_origin" + suffix
+		}
+		fmt.Fprintf(md, "%s\n\n", i18n.T(lang, key, i18n.Args{"session": session, "machine": machine}))
+	}
+	if summary != "" {
+		fmt.Fprintf(md, "%s\n\n", escapeMarkdownInline(summary))
+	}
+	if isAgent && caller.TodoTitle != "" {
+		fmt.Fprintf(md, "- %s\n", i18n.T(lang, "artifacts.card_meta_task", i18n.Args{"task": escapeMarkdownInline(caller.TodoTitle)}))
 	}
 }
 
@@ -277,47 +271,16 @@ func buildStateConfirmCard(
 	_, _ = rand.Read(raw[:])
 	ixID := "artstate_" + hex.EncodeToString(raw[:])
 
-	displayTitle := strings.TrimSpace(title)
-	if displayTitle == "" {
-		displayTitle = string(artifactID)
-	}
-	isDelete := op == assistantwire.ArtifactStateOpDelete
-	isAgent := caller.SourceKind == assistantwire.ArtifactSourceAgentSession
-
-	headerKey := "artifacts.state_card_header_set"
-	summaryKey := "artifacts.state_card_summary_set"
-	promptKey := "artifacts.state_card_prompt_set"
-	confirmKey := "artifacts.state_card_opt_confirm_set"
-	confirmDescKey := "artifacts.state_card_opt_confirm_set_desc"
-	if isDelete {
-		headerKey = "artifacts.state_card_header_delete"
-		summaryKey = "artifacts.state_card_summary_delete"
-		promptKey = "artifacts.state_card_prompt_delete"
-		confirmKey = "artifacts.state_card_opt_confirm_delete"
-		confirmDescKey = "artifacts.state_card_opt_confirm_delete_desc"
-	}
-
-	header := i18n.T(lang, headerKey)
-	confirmLabel := i18n.T(lang, confirmKey)
-	confirmDesc := i18n.T(lang, confirmDescKey)
-	declineLabel := i18n.T(lang, "artifacts.state_card_opt_decline")
-	declineDesc := i18n.T(lang, "artifacts.state_card_opt_decline_desc")
-
-	opts := []proto.QuestionOption{
-		{Label: confirmLabel, Description: confirmDesc},
-		{Label: declineLabel, Description: declineDesc},
-	}
+	displayTitle := cmp.Or(strings.TrimSpace(title), string(artifactID))
+	action := string(op)
+	confirmKey := "artifacts.state_card_opt_confirm_" + action
+	confirm := cardOption(lang, confirmKey, confirmKey+"_desc")
+	decline := cardOption(lang, "artifacts.state_card_opt_decline", "artifacts.state_card_opt_decline_desc")
 
 	var md strings.Builder
-	fmt.Fprintf(&md, "**%s**\n\n", escapeMarkdownInline(displayTitle))
-	if isAgent {
-		fmt.Fprintf(&md, "%s\n\n", stateAgentOriginLine(lang, caller.SessionTitle, caller.MachineName))
-	}
-	if isAgent && caller.TodoTitle != "" {
-		fmt.Fprintf(&md, "- %s\n", i18n.T(lang, "artifacts.card_meta_task", i18n.Args{"task": escapeMarkdownInline(caller.TodoTitle)}))
-	}
+	writeCardIntro(&md, lang, caller, displayTitle, "", true)
 	fmt.Fprintf(&md, "- %s\n", i18n.T(lang, "artifacts.state_card_meta_key", i18n.Args{"key": escapeMarkdownInline(key)}))
-	if !isDelete {
+	if op != assistantwire.ArtifactStateOpDelete {
 		fmt.Fprintf(&md, "- %s\n", i18n.T(lang, "artifacts.state_card_meta_size", i18n.Args{"size": formatByteSize(int64(valueBytes))}))
 		if valuePreview != "" {
 			fence := safeCodeFence(valuePreview)
@@ -330,7 +293,7 @@ func buildStateConfirmCard(
 			}
 		}
 	}
-	md.WriteString("\n" + i18n.T(lang, promptKey))
+	md.WriteString("\n" + i18n.T(lang, "artifacts.state_card_prompt_"+action))
 	questionText := md.String()
 
 	toolInput, _ := json.Marshal(assistantwire.ArtifactStateConfirmCardPayload{
@@ -358,7 +321,7 @@ func buildStateConfirmCard(
 		SessionID:    caller.SessionID,
 		ToolName:     assistantwire.ArtifactToolName,
 		ToolInput:    toolInput,
-		Summary:      i18n.T(lang, summaryKey, i18n.Args{"title": displayTitle}),
+		Summary:      i18n.T(lang, "artifacts.state_card_summary_"+action, i18n.Args{"title": displayTitle}),
 		Format:       "markdown",
 		CanCancel:    true,
 		NoHandBack:   true,
@@ -366,31 +329,16 @@ func buildStateConfirmCard(
 		CreatedAt:    now,
 		ExpiresAt:    now.Add(confirmCardTTL),
 		Questions: []proto.Question{{
-			Header:   header,
+			Header:   i18n.T(lang, "artifacts.state_card_header_"+action),
 			Question: questionText,
-			Options:  opts,
+			Options:  []proto.QuestionOption{confirm, decline},
 		}},
 	}
 	return stateConfirmCardSpec{
 		interaction:  ix,
 		questionText: questionText,
-		confirmLabel: confirmLabel,
-		declineLabel: declineLabel,
-	}
-}
-
-func stateAgentOriginLine(lang i18n.Lang, sessionTitle, machineName string) string {
-	s := escapeMarkdownInline(sessionTitle)
-	m := escapeMarkdownInline(machineName)
-	switch {
-	case s != "" && m != "":
-		return i18n.T(lang, "artifacts.state_card_agent_origin", i18n.Args{"session": s, "machine": m})
-	case s != "":
-		return i18n.T(lang, "artifacts.state_card_agent_origin_no_machine", i18n.Args{"session": s})
-	case m != "":
-		return i18n.T(lang, "artifacts.state_card_agent_origin_no_title", i18n.Args{"machine": m})
-	default:
-		return i18n.T(lang, "artifacts.state_card_agent_origin_generic")
+		confirmLabel: confirm.Label,
+		declineLabel: decline.Label,
 	}
 }
 
@@ -429,22 +377,12 @@ func buildGuestAppendConfirmCard(
 	_, _ = rand.Read(raw[:])
 	ixID := "artstate_" + hex.EncodeToString(raw[:])
 
-	displayTitle := strings.TrimSpace(title)
-	if displayTitle == "" {
-		displayTitle = string(artifactID)
-	}
-	isAgent := caller.SourceKind == assistantwire.ArtifactSourceAgentSession
-	confirmLabel := i18n.T(lang, "artifacts.guest_card_opt_confirm")
-	declineLabel := i18n.T(lang, "artifacts.state_card_opt_decline")
+	displayTitle := cmp.Or(strings.TrimSpace(title), string(artifactID))
+	confirm := cardOption(lang, "artifacts.guest_card_opt_confirm", "artifacts.guest_card_opt_confirm_desc")
+	decline := cardOption(lang, "artifacts.state_card_opt_decline", "artifacts.guest_card_opt_decline_desc")
 
 	var md strings.Builder
-	fmt.Fprintf(&md, "**%s**\n\n", escapeMarkdownInline(displayTitle))
-	if isAgent {
-		fmt.Fprintf(&md, "%s\n\n", stateAgentOriginLine(lang, caller.SessionTitle, caller.MachineName))
-	}
-	if isAgent && caller.TodoTitle != "" {
-		fmt.Fprintf(&md, "- %s\n", i18n.T(lang, "artifacts.card_meta_task", i18n.Args{"task": escapeMarkdownInline(caller.TodoTitle)}))
-	}
+	writeCardIntro(&md, lang, caller, displayTitle, "", true)
 	fmt.Fprintf(&md, "- %s\n", i18n.T(lang, "artifacts.guest_card_meta_limits", i18n.Args{
 		"size":  formatByteSize(int64(limits.MaxValueBytes)),
 		"count": limits.MaxEntries,
@@ -485,11 +423,8 @@ func buildGuestAppendConfirmCard(
 		Questions: []proto.Question{{
 			Header:   i18n.T(lang, "artifacts.guest_card_header"),
 			Question: questionText,
-			Options: []proto.QuestionOption{
-				{Label: confirmLabel, Description: i18n.T(lang, "artifacts.guest_card_opt_confirm_desc")},
-				{Label: declineLabel, Description: i18n.T(lang, "artifacts.guest_card_opt_decline_desc")},
-			},
+			Options:  []proto.QuestionOption{confirm, decline},
 		}},
 	}
-	return stateConfirmCardSpec{interaction: ix, questionText: questionText, confirmLabel: confirmLabel, declineLabel: declineLabel}
+	return stateConfirmCardSpec{interaction: ix, questionText: questionText, confirmLabel: confirm.Label, declineLabel: decline.Label}
 }

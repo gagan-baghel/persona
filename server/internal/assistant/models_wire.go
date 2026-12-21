@@ -6,16 +6,16 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/assistant/readiness"
+	"github.com/nwverse/persona/server/internal/assistant/secrets"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
 
-// models is the Service's models component (internal/assistant/models). New makes it; a Service a test builds as a
-// literal gets one at its first use, with the empty books the Service's own fields had before the move (#23574).
+// New sets up models. A Service built as a literal in tests gets the same empty component on first use (#23574).
 func (s *Service) models() *models.Component {
 	if c := s.modelsComponent.Load(); c != nil {
 		return c
@@ -35,6 +35,17 @@ type OrcaChats interface {
 func (s *Service) routeOrcaChat(ctx context.Context, m Device, own models.StartPick, params map[string]any, agent models.StartAgent) (models.StartAgent, string) {
 	return s.models().RouteOrcaChat(ctx, m, own, params, agent)
 }
+
+// presetsOn and writePresets are the models' PresetsOn and WritePresets (models/agent_presets.go), under the names
+// dispatch.go's overview for dispatch_read calls them by; a2aComputer is the models' A2AComputer, a row of
+// a2a_sessions' computers.
+func (s *Service) presetsOn(ctx context.Context, machines []Device) models.Presets {
+	return s.models().PresetsOn(ctx, machines)
+}
+
+var writePresets = models.WritePresets
+
+type a2aComputer = models.A2AComputer
 
 // modelsHost is the models component's Host: the Service it forwards to, held in a field (platform_host.go says why).
 type modelsHost struct {
@@ -60,6 +71,13 @@ func (h modelsHost) AssistantDefaultLauncher(ctx context.Context) string {
 }
 
 func (h modelsHost) AssistantID() string { return h.s.id }
+
+// ModelPurposeAllowed applies the Inbox triage master switch at the common model-resolution checkpoint. Other
+// purposes, including manual translation and draft replies, are unaffected.
+func (h modelsHost) ModelPurposeAllowed(ctx context.Context, purpose string) bool {
+	v, _ := h.s.settingsLastGood(ctx)
+	return models.InboxTriageModelAllowed(ctx, inboxTriageEnabledOf(v), purpose)
+}
 
 func (h modelsHost) BotmuxOwnerNodeCall(ctx context.Context, machine string) (devicewire.NodeCall, bool) {
 	return h.s.botmuxOwner().NodeCall(ctx, machine)
@@ -98,11 +116,11 @@ func (h modelsHost) LogicalExecutionMachine(ctx context.Context, machine string,
 }
 
 func (h modelsHost) LogicalIndex() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation, error) {
-	return h.s.logicalIndex()
+	return h.s.logicalHistory().LogicalIndex()
 }
 
 func (h modelsHost) LogicalLiveTarget(machine string) (string, string, bool) {
-	return h.s.logicalLiveTarget(machine)
+	return h.s.logicalHistory().LogicalLiveTarget(machine)
 }
 
 func (h modelsHost) LogicalPickConversation(ctx context.Context, machine string, session string) (*db.LogicalConversation, error) {
@@ -140,7 +158,9 @@ func (h modelsHost) OrcaChatStarts(ctx context.Context, machine string) bool {
 	return h.s.orcaChats != nil && h.s.orcaChats.OrcaChatStarts(ctx, machine)
 }
 
-func (h modelsHost) PhysicalDeviceLayer() models.DeviceLayer { return h.s.physicalDevices() }
+func (h modelsHost) PhysicalDeviceLayer() models.DeviceLayer {
+	return h.s.logicalHistory().PhysicalDevices()
+}
 
 func (h modelsHost) PlacementCandidate(ctx context.Context, machine string, rank *int) {
 	h.s.placementCandidate(ctx, machine, rank)
@@ -162,7 +182,7 @@ func (h modelsHost) SavedEffectiveLauncher(ctx context.Context) (string, bool) {
 }
 
 func (h modelsHost) SavedLauncher(ctx context.Context) (string, bool) { return h.s.savedLauncher(ctx) }
-func (h modelsHost) SecretRefs() models.LauncherSecrets               { return h.s.refs }
+func (h modelsHost) SecretRefs() models.LauncherSecrets               { return secrets.ForModels(h.s.refs) }
 
 func (h modelsHost) SendOnPick(ctx context.Context, machine string, sid string, p map[string]any, pick models.ModelPick, lang i18n.Lang) error {
 	return h.s.sendOnPick(ctx, machine, sid, p, pick, lang)
@@ -203,9 +223,6 @@ func (h modelsHost) LatestTurnError(sess proto.Session) (text, kind string) {
 	return latestTurnError(sess)
 }
 
-func (h modelsHost) MissingCode(text string) string   { return readiness.MissingCode(text) }
-func (h modelsHost) TransientStartErr(err error) bool { return transientStartErr(err) }
-
 func (h modelsHost) LogicalRefusal(ctx context.Context, code string) error {
 	return logicalRefusal(ctx, code)
 }
@@ -228,4 +245,8 @@ func (h modelsHost) WithRequestDevices(ctx context.Context, devs ...Device) cont
 
 func (h modelsHost) InRequestDeviceMemo(ctx context.Context) bool {
 	return requestDevicesMemo(ctx) != nil
+}
+func (h modelsHost) WorkflowBudgetController() *workflowbudget.Controller { return budgetCtrl(h.s) }
+func (h modelsHost) OnWorkflowBudgetResumed(ctx context.Context, wf assistantwire.WorkflowID) {
+	wakeBudgetPausedTasks(h.s, ctx, wf)
 }

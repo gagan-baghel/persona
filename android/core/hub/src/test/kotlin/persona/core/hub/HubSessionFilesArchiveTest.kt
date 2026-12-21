@@ -157,4 +157,50 @@ class HubSessionFilesArchiveTest {
             assertEquals("file_changed", failure.code)
         }
     }
+
+    @Test fun downloadArchiveEntryReplacesAFileAlreadyAtTheTarget() = runBlocking {
+        // Opening an entry again downloads it over the copy already there. `File.renameTo` refused that on Windows (#32437).
+        var payload = "first copy of the entry\n".toByteArray()
+        var status = 200
+        val api = HubSessionFiles(
+            request = { error("unexpected standard request: $it") },
+            downloadStream = { path, _ ->
+                Response.Builder()
+                    .request(Request.Builder().url("https://example.com$path").build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(status)
+                    .message(if (status == 200) "ok" else "err")
+                    .body((if (status == 200) payload else """{"code":"not_found"}""".toByteArray()).toResponseBody())
+                    .build()
+            },
+            features = { setOf(FILE_ARCHIVE_FEATURE) },
+        )
+        val dir = kotlin.io.path.createTempDirectory("archive-replace").toFile()
+        try {
+            val into = File(dir, "hello.txt")
+            // Longer than either copy, so writing over it in place instead of replacing it would leave its tail.
+            into.writeText("an older and much longer copy that the download must replace entirely\n")
+
+            assertEquals(payload.size.toLong(), api.downloadArchiveEntry("m", "/repo", "bundle.zip", "hello.txt", "rev-1", into))
+            assertArrayEquals(payload, into.readBytes())
+
+            payload = "second\n".toByteArray()
+            assertEquals(payload.size.toLong(), api.downloadArchiveEntry("m", "/repo", "bundle.zip", "hello.txt", "rev-2", into))
+            assertArrayEquals(payload, into.readBytes())
+            assertEquals(listOf("hello.txt"), dir.list()!!.toList())
+
+            // A failed request leaves the file already there as it was, and no part file.
+            status = 404
+            try {
+                val _ = api.downloadArchiveEntry("m", "/repo", "bundle.zip", "hello.txt", "rev-3", into)
+                fail("Expected HubFailure for 404")
+            } catch (failure: HubFailure) {
+                assertEquals(404, failure.status)
+            }
+            assertArrayEquals("second\n".toByteArray(), into.readBytes())
+            assertEquals(listOf("hello.txt"), dir.list()!!.toList())
+        } finally {
+            val _ = dir.deleteRecursively()
+        }
+    }
 }

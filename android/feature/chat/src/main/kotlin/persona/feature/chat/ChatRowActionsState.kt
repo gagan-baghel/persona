@@ -18,20 +18,21 @@ internal fun rememberChatRowActions(
     menu: MessageMenuState, onRetry: () -> Unit, imageDescription: String,
     emptyRetryLineId: String? = null, onRetryEmpty: (String) -> Unit = {},
     compactResend: CompactResendAction? = null,
+    supportsFileThumb: Boolean = true,
 ): ChatRowActions {
     val currentOpenPath by rememberUpdatedState(onOpenPathState)
     val currentRetryEmpty by rememberUpdatedState(onRetryEmpty)
-    return remember(key, repository, replyImages, localImages, photos, retryId, exhausted, onOpenPath != null, pathPresence, files, cwd, emptyRetryLineId, compactResend) {
+    return remember(key, repository, replyImages, localImages, photos, retryId, exhausted, onOpenPath != null, pathPresence, files, cwd, emptyRetryLineId, compactResend, supportsFileThumb) {
         ChatRowActions(key, fullText = { item -> repository.fullText(key, item.id) },
             openPath = if (onOpenPath != null) ({ path, line -> currentOpenPath?.invoke(path, line) }) else null,
             paths = pathPresence,
             photos = photos, pictures = { chatViewerImages(key, currentItems(), repository, imageDescription) },
             openImages = onOpenImages,
             menu = menu, retryLineId = retryId, onRetry = onRetry, imageDescription = imageDescription,
-            thumbnails = files?.let { sessionFiles ->
+            thumbnails = if (supportsFileThumb) files?.let { sessionFiles ->
                 val directory = cwd.orEmpty().ifBlank { "~" }
                 ({ path -> "${key.machineId}\n$directory\n$path" to { pixels: Int -> sessionFiles.thumbnail(key.machineId, directory, path, pixels) } })
-            }, viewerImage = { item, description -> chatViewerImage(key, item, repository, description) }, exhausted = exhausted,
+            } else null, viewerImage = { item, description -> chatViewerImage(key, item, repository, description) }, exhausted = exhausted,
             replyImages = replyImages, localImages = localImages,
             onRetryEmpty = if (emptyRetryLineId != null) ({ text -> currentRetryEmpty(text) }) else null,
             emptyRetryLineId = emptyRetryLineId,

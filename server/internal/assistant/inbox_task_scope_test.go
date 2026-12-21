@@ -175,40 +175,10 @@ func TestInboxStaleGitHubLinkIsCleared(t *testing.T) {
 }
 
 func TestInboxScopeOf(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		it   InboxItem
-		repo string
-		keys []string
-	}{
-		{"repo tag", InboxItem{Source: "github", Connector: &InboxConnector{Tags: []connector.Tag{{Key: "repo", Value: "Example/Project"}}}}, "example/project", nil},
-		{"thread only", InboxItem{Source: "github", Connector: &InboxConnector{Thread: "example/project#4"}}, "example/project", nil},
-		{"thread of another source", InboxItem{Source: "mail", Connector: &InboxConnector{Thread: "example/project#4"}}, "", nil},
-		{"chat thread", InboxItem{Connector: &InboxConnector{Thread: "larkcli:chat:oc_chat456:thread:omt_thread123"}}, "", []string{"oc_chat456", "omt_thread123"}},
-		{"short ids ignored", InboxItem{Connector: &InboxConnector{Thread: "x:chat:ab"}}, "", nil},
-		{"none", InboxItem{}, "", nil},
-	} {
-		sc := inboxScopeOf(&c.it)
-		if sc.repo != c.repo || strings.Join(sc.keys, ",") != strings.Join(c.keys, ",") {
-			t.Errorf("%s: %+v", c.name, sc)
-		}
+	if sc := inboxScopeOf(&InboxItem{Source: "github", Connector: &InboxConnector{Tags: []connector.Tag{{Key: "repo", Value: "Example/Project"}}}}); sc.repo != "example/project" || len(sc.keys) != 0 || len(inboxScopeOf(&InboxItem{}).keys) != 0 {
+		t.Errorf("repo tag: %+v", sc) // the cases are with taskapp.ResolveInboxScope
 	}
-	for _, c := range []struct {
-		text string
-		want bool
-	}{
-		{"see https://github.com/example/project/pull/3", true},
-		{"example/project.", true},
-		{"example/project-tools", false},
-		{"other-example/project", false},
-		{"example/projects", false},
-	} {
-		if namesRepo(c.text, "example/project") != c.want {
-			t.Errorf("namesRepo(%q) = %v", c.text, !c.want)
-		}
-	}
-	if !taskOfRepo(Todo{Agents: []TodoAgent{{Cwd: "/home/u/src/project-fix-12"}}}, "example/project") ||
-		taskOfRepo(Todo{Agents: []TodoAgent{{Cwd: "/home/u/src/other"}}}, "example/project") {
+	if !taskOfRepo(Todo{Agents: []TodoAgent{{Cwd: "/home/u/src/project-fix-12"}}}, "example/project") || taskOfRepo(Todo{Agents: []TodoAgent{{Cwd: "/home/u/src/other"}}}, "example/project") {
 		t.Error("taskOfRepo by working directory")
 	}
 }

@@ -11,6 +11,7 @@ import {
   applyMakeDirectionToSidebarConfig,
   applyPinChangeToSidebarConfig,
   conversationPinPath,
+  conversationPinsOrthogonal,
   conversationPinsSupported,
   directionEndAndPinPath,
   directionEndPath,
@@ -31,25 +32,25 @@ registerHooks({
     if (specifier === '@kit.ArkTS') return { url: 'pins-boundary:' + specifier, shortCircuit: true };
     if (specifier === '../core/SessionSnapshot' ||
       (context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache') ||
-      (context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation') ||
+      (context.parentURL?.endsWith('/BotmuxSettings.ts') && (specifier === './BotmuxPresentation' || specifier === './UnreadQuietRules')) ||
       (context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility')) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
       if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext',
-        './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision',
+        './ChatDraftStore', './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility', './InteractionDecision',
         '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents',
         '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent',
-        '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity',
-        '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive',
+        '../core/MessageImageGallery', '../core/TranscriptCache', '../core/FeedCacheSync', '../core/BackgroundActivity',
+        '../core/ChatSendFeedback', '../core/DictationLanguage', '../core/HubDictationWire', '../core/UnreadQuietRules', './AgentAttention', './SessionArchive',
         './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat',
         '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace',
-        '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings',
+        '../core/SideRequest', '../core/WithdrawnMessages', '../core/InterjectionPlacement', '../core/CountsView', '../core/NotificationSettings',
         '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation',
         '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover',
         '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet',
         '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings',
-        '../core/ConversationOrder', '../core/ConversationPins', '../core/PhoneInterfaceStyle',
+        '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary', '../core/RuntimeMemoryBudget', '../core/PhoneInterfaceStyle',
         '../core/ChatForwardWire', '../core/Markdown'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
@@ -58,7 +59,7 @@ registerHooks({
     }
     if (context.parentURL?.endsWith('/DemoRepository.ets') || context.parentURL?.endsWith('/DemoTransport.ets') ||
       context.parentURL?.endsWith('/HubRepository.ets') || context.parentURL?.endsWith('/MutationStore.ets')) {
-      if (['./Wire', './TodoViewWire', './IDsWire', './HubRepository', './InteractionDecision', './MutationStore', './DemoTransport'].includes(specifier)) {
+      if (['./Wire', './TodoViewWire', './IDsWire', './HubRepository', './InteractionDecision', './MutationStore', './DemoTransport', './TaskRouteCompat'].includes(specifier)) {
         return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
       }
       if (['../core/StorageOwnership', '../core/DemoRichMediaFixtures', '../core/ClientLocale', '../core/SupervisionFleet'].includes(specifier)) {
@@ -79,7 +80,7 @@ registerHooks({
       return { url: new URL('../core/ChatForwardWire.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') &&
-      ['../core/OutboundSenders', '../core/ItemsLoadRecovery', '../core/SupervisionFleet', '../core/ConversationPins'].includes(specifier)) {
+      ['../core/OutboundSenders', '../core/ItemsLoadRecovery', '../core/SupervisionFleet', '../core/ConversationPins', '../core/DriverDescriptor'].includes(specifier)) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if ((context.parentURL?.endsWith('/AgentAttention.ets') || context.parentURL?.endsWith('/AgentViews.ets') || context.parentURL?.endsWith('/InteractionDecision.ets')) && specifier.startsWith('.')) {
@@ -526,7 +527,14 @@ test('QuickCommandPalette separates pinned and direction aliases, UI surfaces co
     'phone_chat_convert_to_pin_message', 'phone_chat_convert_to_pin_confirm',
     'phone_chat_converted_to_pin', 'phone_chat_archive_direction_title',
     'phone_chat_archive_direction_message', 'phone_chat_pin_limit', 'phone_chat_pin_role_conflict',
-    'phone_chat_pin_archived', 'phone_chat_not_a_direction', 'phone_chat_pins_unavailable'
+    'phone_chat_pin_archived', 'phone_chat_not_a_direction', 'phone_chat_pins_unavailable',
+    'phone_all_chats_directions_only', 'phone_chat_direction_settings', 'phone_chat_direction_title',
+    'phone_chat_direction_standalone', 'phone_chat_direction_standalone_desc',
+    'phone_chat_direction_file_under', 'phone_chat_direction_file_under_desc',
+    'phone_chat_direction_search', 'phone_chat_direction_promote', 'phone_chat_direction_promote_desc',
+    'phone_chat_direction_promote_confirm', 'phone_chat_direction_active_title',
+    'phone_chat_direction_active_desc', 'phone_chat_direction_end_confirm',
+    'phone_chat_direction_none_available'
   ];
   for (const locale of ['base', 'en_US', 'zh_CN', 'ja_JP']) {
     const baseStrings = new Map(
@@ -544,4 +552,85 @@ test('QuickCommandPalette separates pinned and direction aliases, UI surfaces co
       assert.ok((waveStrings.get(key) || '').trim().length > 0, `${locale}:${key} missing`);
     }
   }
+});
+
+test('conversation_pins_orthogonal decouples directions from pins, strips capability from snapshots, and wires unified UI', async () => {
+  const cfg = {
+    main: 'main-chat',
+    background_supervisor: 'bg-sup',
+    leaders: ['dir-1'],
+    conversation_pins_supported: true,
+    conversation_pins_orthogonal: true,
+    pinned_conversations: [
+      { conversation_id: 'main-chat', machine_id: 'mac' },
+      { conversation_id: 'bg-sup', machine_id: 'mac' },
+      { conversation_id: 'dir-1', machine_id: 'mac' },
+      { conversation_id: 'chat-a', machine_id: 'mac' }
+    ]
+  };
+  assert.equal(conversationPinsOrthogonal(cfg), true);
+  assert.equal(readConversationPins(cfg).orthogonal, true);
+  // Active direction lead stays in pinned_conversations while main/background stay excluded.
+  assert.deepEqual(pinnedConversationIds(cfg), ['dir-1', 'chat-a']);
+  assert.equal(isConversationPinned(cfg, 'dir-1'), true);
+  assert.equal(isDirectionLeader(cfg, 'dir-1'), true);
+
+  // Unpinning a direction never removes it from leaders.
+  const afterUnpin = applyPinChangeToSidebarConfig(cfg, 'dir-1', 'mac', false);
+  assert.deepEqual(afterUnpin.leaders, ['dir-1']);
+  assert.deepEqual(pinnedConversationIds(afterUnpin), ['chat-a']);
+
+  // Promoting a chat in orthogonal mode adds to leaders AND default-pins at front.
+  const afterMake = applyMakeDirectionToSidebarConfig(afterUnpin, 'chat-b', 'mac-b');
+  assert.deepEqual(afterMake.leaders, ['dir-1', 'chat-b']);
+  assert.deepEqual(pinnedConversationIds(afterMake), ['chat-b', 'chat-a']);
+
+  // ClientModel accepts conversation_pins_orthogonal and strips it on snapshot restore.
+  const model = new ClientModel();
+  try {
+    model.profile.id = 'hub-o';
+    model.profile.hubId = 'hub-o';
+    model.profile.manager = 'work';
+    model.connected = true;
+    model.demo = false;
+    model.acceptSidebarConfig({
+      main: 'main-chat',
+      machine_id: 'mac',
+      leaders: ['dir-1'],
+      pinned_conversations: [{ conversation_id: 'dir-1', machine_id: 'mac' }],
+      conversation_pins_supported: true,
+      conversation_pins_orthogonal: true
+    });
+    assert.equal(model.conversationPinsOrthogonal(), true);
+    assert.deepEqual(model.pinnedConversationIds(), ['dir-1']);
+
+    const scope = model.scope();
+    await model.local.put('snapshot:' + scope, JSON.stringify({
+      sessions: [],
+      conversations: [],
+      heldActions: [],
+      sidebarConfig: JSON.stringify({
+        main: 'main-chat',
+        leaders: ['dir-1'],
+        pinned_conversations: [{ conversation_id: 'dir-1', machine_id: 'mac' }],
+        conversation_pins_supported: true,
+        conversation_pins_orthogonal: true
+      })
+    }));
+    await model.restoreSnapshot(model.connectionGeneration(), scope);
+    assert.equal(model.conversationPinsOrthogonal(), false, 'offline snapshot must strip conversation_pins_orthogonal');
+    assert.equal(model.conversationPinsSupported(), false);
+  } finally {
+    stopClientTimers(model);
+  }
+
+  // Verify unified Direction sheet, sidebar direction tree retention, and Directions-only filter wiring.
+  assert.match(readEts('components/DirectionMembershipSheet.ets'), /phone_chat_direction_standalone/);
+  assert.match(readEts('components/DirectionMembershipSheet.ets'), /phone_chat_direction_file_under/);
+  assert.match(readEts('components/DirectionMembershipSheet.ets'), /phone_chat_direction_promote/);
+  assert.match(readEts('components/PhoneAllChats.ets'), /phone_all_chats_directions_only/);
+  assert.match(readEts('components/PhoneAllChats.ets'), /DirectionMembershipSheet/);
+  assert.match(readEts('components/SidebarConversationGroups.ets'), /orthogonalSidebarChats/);
+  assert.match(readEts('components/SidebarConversationGroups.ets'), /isDirectionRow/);
+  assert.match(readEts('components/RemovalActions.ets'), /conversationPinsOrthogonal/);
 });

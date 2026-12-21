@@ -26,7 +26,7 @@ func (s *Service) memoryEntrySrc() memoryEntrySource {
 }
 
 // entryTrackUnknown marks an entry whose track cannot be told: it is in no conversation's own track and not known.
-const entryTrackUnknown = "-"
+const entryTrackUnknown = memoryapp.UnknownTrack
 
 // memoryEntryUses computes source track, own/track-default categories and untagged conversation tags; unknown category or track makes an entry not known (info_use.go holds the scene rules).
 func (s *Service) memoryEntryUses(ctx context.Context, entries []proto.AssistantEntry) func(proto.AssistantEntry) infoUse {
@@ -116,37 +116,21 @@ func (s *Service) memoryEntryUses(ctx context.Context, entries []proto.Assistant
 const memoryExtensionIDPrefix = memoryapp.ExtensionEntryIDPrefix
 
 // memoryExtensionEntry is an entry of the memory extension as a source hands it over.
-type memoryExtensionEntry struct {
-	ID          string
-	Text        string
-	OriginSpace string   // origin_space slug, "" main
-	Categories  []string // information categories; none means general
-	Tags        []string
-	Facet       string // extension grouping for explicit recall
-	Standing    bool   // kept in every conversation; only these enter a standing channel
-	Rank        int    // 0..1000, ordering recall and entity matches
-	// Optional applicability triple; nil when omitted.
-	Where *proto.AssistantEntryWhere
-	Who   *proto.AssistantEntryWho
-	When  *proto.AssistantEntryWhen
-	// Source is the authenticated extension id for the delivery journal.
-	Source string
-}
+type memoryExtensionEntry = memoryapp.Entry
 
-// memoryExtensionBatch is one source's batch. Tagged promises origin_space/categories were written on every entry; otherwise a missing field means nothing is known (an older extension).
+// memoryExtensionBatch joins validated rows with per-source cache diagnostics.
 type memoryExtensionBatch struct {
 	Entries       []memoryExtensionEntry
 	Tagged        bool
-	Names         []string // extension names for the Inbox background block
-	StandingBytes int      // stated standing budget; 0 none
-	// Drops aggregates ignored dimensions by "source/dimension/reason"; counts only, never ids or text.
-	Drops map[string]int
+	Names         []string
+	StandingBytes int
+	Drops         map[string]int
 }
 
 // standingBudget applies the pure memoryapp budget rule with this manager's choices (#15312).
 func (b memoryExtensionBatch) standingBudget(owner int) int {
-	return memoryapp.StandingBudget(b.StandingBytes, owner, memoryExtensionStandingDefault,
-		memoryExtensionStandingMost, memoryExtensionStandingOptions)
+	return min(memoryExtensionStandingCeiling, memoryapp.StandingBudget(b.StandingBytes, owner, memoryExtensionStandingDefault,
+		memoryExtensionStandingCeiling, memoryExtensionStandingOptions))
 }
 
 // memoryExtensionSource hands the assembler the memory extension's entries: personal says the receiver may see what is about the owner (every one of them is).
@@ -167,15 +151,8 @@ func (s *Service) memoryExtensionEntries(ctx context.Context, personal bool) mem
 	return b
 }
 
-// assistantEntries are b's entries as the assembler carries them: personal, for any executor, ids prefixed. The applicability triple and source ride along; with applicability off the scope stays exactly this hardcoded "any".
 func (b memoryExtensionBatch) assistantEntries() []proto.AssistantEntry {
-	out := make([]proto.AssistantEntry, 0, len(b.Entries))
-	for _, e := range b.Entries {
-		out = append(out, proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + e.ID), Text: e.Text, OriginSpace: e.OriginSpace,
-			Category: e.Categories, Tag: e.Tags, Scope: proto.AssistantEntryScope{Executor: "any", Personal: true}, Status: "active",
-			Where: e.Where, Who: e.Who, When: e.When, MemoryExtension: e.Source})
-	}
-	return out
+	return memoryapp.Scene{}.Entries(b.Entries, "")
 }
 
 // memoryExtensionUses applies the same strict rules: tagged entries keep their track and inherit defaults; untagged ones are unknown-track and sensitive elsewhere; unknown category/track is not known.
@@ -192,8 +169,8 @@ func (s *Service) memoryExtensionUses(ctx context.Context, tagged bool) func(pro
 }
 
 // memorySources are the assembler's sources together, oldest first: the memory extension's entries, then the ledger's. Each entry is seen by its own source's rules and spends its own source's budget (assembleEntries).
-func (s *Service) memorySources(ctx context.Context, ledger []proto.AssistantEntry, ext memoryExtensionBatch) ([]proto.AssistantEntry, func(proto.AssistantEntry) infoUse) {
-	extEntries := ext.assistantEntries()
+func (s *Service) memorySources(ctx context.Context, ledger []proto.AssistantEntry, ext memoryExtensionBatch, f assembleFor) ([]proto.AssistantEntry, func(proto.AssistantEntry) infoUse) {
+	extEntries := f.Scene.Entries(ext.Entries, f.MemoryLang)
 	if len(extEntries) == 0 {
 		return ledger, s.memoryEntryUses(ctx, ledger)
 	}

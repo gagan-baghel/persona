@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,8 +26,10 @@ const (
 	eventSupervisionBytes = 8 << 10
 	eventActionBytes      = 16 << 10
 	eventPageBytes        = 4 << 10
+	eventExcerptBytes     = 512
 	expandEventTool       = assistantwire.ExpandEventTool
 	eventIDPrefix         = "event_"
+	eventIDLen            = len(eventIDPrefix) + 32
 )
 
 type systemEventStore interface {
@@ -48,6 +51,7 @@ type systemEvent struct {
 	budget                           int
 	key, title, source, status, link string
 	payload, excerpt                 string
+	excerptBytes                     int // the excerpt's JSON-encoded size limit; 0 is eventExcerptBytes
 }
 
 type expandEventInput struct {
@@ -92,6 +96,11 @@ func summarizeSystemEvent(machine, session string, event systemEvent) (string, s
 	if excerpt == "" {
 		excerpt = event.payload
 	}
+	return id, eventSummaryJSON(id, event, eventSummaryField(excerpt, cmp.Or(event.excerptBytes, eventExcerptBytes)))
+}
+
+// eventSummaryJSON is the summary that stands in for a spilled payload, with excerpt already cut to size.
+func eventSummaryJSON(id string, event systemEvent, excerpt string) string {
 	summary, _ := json.Marshal(struct {
 		Title       string           `json:"title"`
 		Source      string           `json:"source"`
@@ -102,10 +111,10 @@ func summarizeSystemEvent(machine, session string, event systemEvent) (string, s
 		ExpandEvent expandEventInput `json:"expand_event"`
 	}{
 		Title: eventSummaryField(event.title, 192), Source: eventSummaryField(event.source, 96),
-		Status: eventSummaryField(event.status, 96), Excerpt: eventSummaryField(excerpt, 512),
+		Status: eventSummaryField(event.status, 96), Excerpt: excerpt,
 		URL: event.link, EventID: id, ExpandEvent: expandEventInput{ID: id},
 	})
-	return id, string(summary)
+	return string(summary)
 }
 
 // startSystemEvent keeps a launch spill sealed until a trusted start reply

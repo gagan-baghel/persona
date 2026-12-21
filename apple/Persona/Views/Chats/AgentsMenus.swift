@@ -470,8 +470,8 @@ extension AgentRowMenu {
                   terminal: s.canTerminal, renamable: s.canRename, closable: s.canClose, attachable: s.canAttach, deletable: s.canDelete,
                   paneActions: NodeMenu.paneItems(s),
                   interruptible: (s.state == .working || s.state == .needsYou) && s.canInterrupt, unread: s.needsSeen(muted: model.isMuted(s)),
-                  takeoverAvailable: s.isCodex && !s.canSend && s.capabilities?.takeover?.canResume == true,
-                  continueAvailable: s.isCodex && !s.canSend && s.capabilities?.takeover != nil,
+                  takeoverAvailable: s.offersTakeover,
+                  continueAvailable: s.offersTakeoverContinuation,
                   pinnedOrder: pinnedOrder,
                   actions: actions)
     }

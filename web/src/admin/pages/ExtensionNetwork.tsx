@@ -72,21 +72,21 @@ export function NetworkBlock({ p, onChanged, linked }: { p: AdminExtension; onCh
   const blocked = e?.denied ?? 0;
   return (
     <div id="network" ref={box} data-extension-network={p.id}>
-      <p className="mb-1.5 text-[12px] font-medium text-ink-2">{t("admin-pages-extensions.network_title")}</p>
+      <p className="mb-1.5 text-label font-medium text-ink-2">{t("admin-pages-extensions.network_title")}</p>
       {/* the highlight is an inset ring: the details' collapse clips anything drawn outside the block */}
       <div className={cx("divide-y divide-line overflow-hidden rounded-control transition-shadow duration-[400ms]", lit ? "shadow-[inset_0_0_0_2px_var(--accent)]" : "shadow-hairline")}>
         <div className="flex items-center gap-3 px-3 py-2.5">
           <AdminIcon name="shield" size={14} className={cx("shrink-0", !s.enabled ? "text-ink-3" : s.active ? "text-green" : "text-orange")} />
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] text-ink">{t("admin-pages-extensions.sandbox_label")}</div>
-            {note && <div className="mt-0.5 text-[11.5px] leading-snug break-words text-ink-3">{note}</div>}
-            {s.enabled && !s.active && <div className="mt-0.5 text-[11.5px] leading-snug text-ink-3">{t("admin-pages-extensions.sandbox_proxy_still")}</div>}
+            <div className="text-meta text-ink">{t("admin-pages-extensions.sandbox_label")}</div>
+            {note && <div className="mt-0.5 text-submeta leading-snug break-words text-ink-3">{note}</div>}
+            {s.enabled && !s.active && <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("admin-pages-extensions.sandbox_proxy_still")}</div>}
           </div>
           <Switch on={s.enabled} disabled={busy} onChange={(on) => (on ? void set(true) : setAsking(true))} label={t("admin-pages-extensions.sandbox_switch_label", { name: p.name })} />
         </div>
         {!s.enabled && (
           <div className="px-3 py-2.5">
-            <p className="flex items-start gap-2 rounded-control bg-orange-tint px-3 py-2 text-[12.5px] leading-relaxed text-ink">
+            <p className="flex items-start gap-2 rounded-control bg-orange-tint px-3 py-2 text-tree-row leading-relaxed text-ink">
               <AdminIcon name="alert" size={13} className="mt-0.5 shrink-0 text-orange" />
               {t("admin-pages-extensions.sandbox_off_note", { name: p.name })}
             </p>
@@ -94,8 +94,8 @@ export function NetworkBlock({ p, onChanged, linked }: { p: AdminExtension; onCh
         )}
         {s.enabled && e && (
           <div className="flex items-center gap-3 px-3 py-2.5">
-            <span className="min-w-0 flex-1 text-[13px] text-ink">{t("admin-pages-extensions.network_egress")}</span>
-            <span className="shrink-0 text-[12.5px] whitespace-nowrap tabular-nums">
+            <span className="min-w-0 flex-1 text-meta text-ink">{t("admin-pages-extensions.network_egress")}</span>
+            <span className="shrink-0 text-tree-row whitespace-nowrap tabular-nums">
               <span className="text-green">{t("admin-pages-extensions.network_allowed", { count: e.allowed ?? 0 })}</span>
               <span className="text-ink-3"> · </span>
               <span className={blocked ? "text-red" : "text-ink-3"}>{t("admin-pages-extensions.network_blocked", { count: blocked })}</span>
@@ -113,7 +113,7 @@ export function NetworkBlock({ p, onChanged, linked }: { p: AdminExtension; onCh
           <Button tone="danger" busy={busy} onClick={() => void set(false)}>{t("admin-pages-extensions.sandbox_off_confirm")}</Button>
         </>}
       >
-        <p className="text-[12.5px] leading-relaxed text-ink-2">{t("admin-pages-extensions.sandbox_off_body")} {t("admin-pages-extensions.sandbox_off_one_host")}</p>
+        <p className="text-tree-row leading-relaxed text-ink-2">{t("admin-pages-extensions.sandbox_off_body")} {t("admin-pages-extensions.sandbox_off_one_host")}</p>
       </Dialog>
     </div>
   );
@@ -163,13 +163,13 @@ function OwnerHosts({ p, onChanged }: { p: AdminExtension; onChanged: (p: AdminE
     <>
       {blocked.length > 0 && (
         <>
-          <p className="mt-3 mb-1.5 text-[12px] font-medium text-ink-2">{t("admin-pages-extensions.hosts_blocked")}</p>
+          <p className="mt-3 mb-1.5 text-label font-medium text-ink-2">{t("admin-pages-extensions.hosts_blocked")}</p>
           <div className="divide-y divide-line overflow-hidden rounded-control shadow-hairline" data-hosts-blocked>
             {blocked.map((d) => (
               <div key={d.target} className="flex items-center gap-3 px-3 py-2">
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-mono text-[12px] text-ink select-text">{d.target}</div>
-                  <div className="text-[11.5px] text-ink-3 tabular-nums">{t("admin-pages-extensions.host_blocked_times", { count: d.count, when: ago(d.at) })}</div>
+                  <div className="truncate font-mono text-label text-ink select-text">{d.target}</div>
+                  <div className="text-submeta text-ink-3 tabular-nums">{t("admin-pages-extensions.host_blocked_times", { count: d.count, when: ago(d.at) })}</div>
                 </div>
                 <Button tone="secondary" className="h-7 shrink-0 px-2.5" busy={busy === d.target} disabled={!!busy} onClick={() => void allow(d.target, false)}>
                   {t("admin-pages-extensions.host_allow")}
@@ -179,15 +179,15 @@ function OwnerHosts({ p, onChanged }: { p: AdminExtension; onChanged: (p: AdminE
           </div>
         </>
       )}
-      <p className="mt-3 mb-1.5 text-[12px] font-medium text-ink-2">{t("admin-pages-extensions.hosts_allowed")}</p>
+      <p className="mt-3 mb-1.5 text-label font-medium text-ink-2">{t("admin-pages-extensions.hosts_allowed")}</p>
       <div className="divide-y divide-line overflow-hidden rounded-control shadow-hairline" data-hosts-allowed>
         {allowedHosts.map((a) => {
           const host = hostText(a);
           return (
             <div key={host} className="flex items-center gap-3 px-3 py-2">
               <div className="min-w-0 flex-1">
-                <div className="truncate font-mono text-[12px] text-ink select-text">{host}</div>
-                <div className="text-[11.5px] text-ink-3">{t(a.port ? "admin-pages-extensions.host_this_port" : "admin-pages-extensions.host_any_port")}{a.at ? ` · ${ago(a.at)}` : ""}</div>
+                <div className="truncate font-mono text-label text-ink select-text">{host}</div>
+                <div className="text-submeta text-ink-3">{t(a.port ? "admin-pages-extensions.host_this_port" : "admin-pages-extensions.host_any_port")}{a.at ? ` · ${ago(a.at)}` : ""}</div>
               </div>
               <Button tone="quiet" className="h-7 shrink-0 px-2" busy={busy === host} disabled={!!busy} onClick={() => void revoke(host)}>
                 {t("admin-pages-extensions.host_revoke")}
@@ -212,7 +212,7 @@ function OwnerHosts({ p, onChanged }: { p: AdminExtension; onChanged: (p: AdminE
               spellCheck={false}
               autoCapitalize="off"
               className={cx(
-                "h-8 w-full min-w-0 rounded-control bg-inset px-2.5 font-mono text-[12.5px] text-ink shadow-hairline outline-none transition-shadow placeholder:font-sans placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]",
+                "h-8 w-full min-w-0 rounded-control bg-inset px-2.5 font-mono text-tree-row text-ink shadow-hairline outline-none transition-shadow placeholder:font-sans placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]",
                 error && "shadow-[0_0_0_1px_var(--red)]",
               )}
             />
@@ -220,7 +220,7 @@ function OwnerHosts({ p, onChanged }: { p: AdminExtension; onChanged: (p: AdminE
               {t("admin-pages-extensions.host_allow")}
             </Button>
           </div>
-          {error && <p className="mt-1 text-[11.5px] leading-relaxed text-red">{error}</p>}
+          {error && <p className="mt-1 text-submeta leading-relaxed text-red">{error}</p>}
         </form>
       </div>
     </>

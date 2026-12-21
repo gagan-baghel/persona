@@ -24,7 +24,7 @@ import (
 var assistantOnlyEnv = []string{
 	modelSourceEnv, modelSourceBinEnv,
 	"PERSONA_ASSISTANT", "PERSONA_ASSISTANT_BIN", "PERSONA_SESSION_ID", "PERSONA_SPACE", trackKindEnv, categoriesEnv, "PERSONA_GUEST",
-	"PERSONA_MAIN_WRITE_BOUNDARY", // only the main conversation's own hooks say it was started with the write boundary
+	"PERSONA_MAIN_WRITE_BOUNDARY", "PERSONA_DISPATCH_READONLY", // only the main conversation or a readonly dispatch sets these for its own hooks
 	"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "ENABLE_TOOL_SEARCH",
 	"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
 	"CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_EFFORT",
@@ -65,7 +65,7 @@ const agentMarkEnv = "PERSONA_AGENT=1"
 // agentWriteBoundaryOff empties the main conversation's write boundary mark (PERSONA_MAIN_WRITE_BOUNDARY) for an Agent
 // started in fish, which cannot unset it: an Agent that took it over from its pane would have its writes checked as the
 // main conversation's.
-const agentWriteBoundaryOff = "PERSONA_MAIN_WRITE_BOUNDARY="
+const agentWriteBoundaryOff = "PERSONA_MAIN_WRITE_BOUNDARY= PERSONA_DISPATCH_READONLY="
 
 // agentCommand is cmd, a command line quoted with q that starts an Agent in a pane whose shell is shells (the programs
 // in front of it, takesAssign): with this node's directory in front as PERSONA_HOME and the Agent mark (agentMarkEnv)

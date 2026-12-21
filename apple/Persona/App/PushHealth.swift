@@ -48,7 +48,11 @@ nonisolated struct PushHealth: Codable, Equatable, Sendable {
 
 /// What Settings › Notifications says about background push.
 nonisolated struct PushStatus: Equatable, Sendable {
-    enum Level: Sendable { case available, lastFailed, unavailable, unknown }
+    enum Level: Sendable {
+        case available, lastFailed, unavailable, unknown
+        /// Notifications were never asked on this device: a choice not made yet, not an outage.
+        case notAsked
+    }
     var level: Level
     var title: String
     var reason: String?
@@ -68,7 +72,8 @@ nonisolated struct PushNoticeContent: Equatable, Sendable {
 }
 
 extension PushHealth {
-    /// A confirmed outage only: unknown or unchecked hubs and a route whose latest push merely failed stay quiet.
+    /// A confirmed outage only: unknown or unchecked hubs and a route whose latest push merely failed stay quiet, and so
+    /// do notifications never asked, so Persona's own ask (`PushPermissionAskNotice`) shows in this place instead.
     func mainNotice(group: String, allowed: Bool?) -> PushNoticeContent? {
         guard status(group: group, allowed: allowed).level == .unavailable else { return nil }
         if (allowed ?? notificationsAllowed) == false {
@@ -109,9 +114,16 @@ private extension PushHealth.Relay {
 }
 
 extension PushHealth {
-    /// The status at the hub of `group`, with notifications `allowed` in Settings now (nil: unknown).
+    /// The status at the hub of `group`, with notifications `allowed` in Settings now (nil: the last known answer,
+    /// `notificationsAllowed`; nil there too: never asked, which is said before anything about the hub).
     func status(group: String, allowed: Bool?) -> PushStatus {
-        if (allowed ?? notificationsAllowed) == false {
+        guard let allowed = allowed ?? notificationsAllowed else {
+            return PushStatus(level: .notAsked,
+                              title: String(localized: "push.notAsked", defaultValue: "Not Turned On",
+                                            comment: "Background push status: notifications were never turned on (the system permission was never asked)"),
+                              reason: String(localized: "Notifications for Persona aren't turned on yet."), action: nil)
+        }
+        if !allowed {
             return PushStatus(level: .unavailable, title: String(localized: "push.unavailable", defaultValue: "Unavailable"),
                               reason: String(localized: "Notifications for Persona are off in Settings."),
                               action: String(localized: "Allow notifications for Persona in Settings."))

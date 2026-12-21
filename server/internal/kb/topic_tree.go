@@ -7,11 +7,12 @@ import (
 // Topic parents (the topic tree, a Labs trial: docs/web/web.md "Labs"): a topic may sit under another topic, its
 // parent, a slug in meta.json. A group is a topic with no points of its own, only topics under it. The topic list
 // leaves groups out, as it leaves out every topic without points (listTopics); a client drawing the tree asks for them
-// (TopicGroups). The rules are the project tree's (project_tree.go): only the user sets a parent, through
-// UserUpdate.Parent (PUT /api/v1/kb/topics/{id} from the app, and the assistant's kb_update at the user's word). An
-// extension's kb.update cannot: kbwire.Update has no parent, so the field is refused as unknown. Setting it locks it
-// (locked_fields "parent"), so automatic curation never changes it. Depth is not limited: the hub refuses only a topic
-// as its own parent, a cycle and a parent that does not exist. Past SuggestedTreeDepth the apps show a hint.
+// (TopicGroups). The rules are the project tree's (project_tree.go): the user sets a parent through UserUpdate.Parent
+// (PUT /api/v1/kb/topics/{id} from the app, and the assistant's kb_update at the user's word), and setting it locks it
+// (locked_fields "parent"), so no organizing pass changes it. A pass (the built-in pipeline, or an extension's
+// kb.update) sets a parent only through an organizing call against the topic's fingerprint, and only one nobody else
+// holds (topic_organize.go). Depth is not limited: the hub refuses only a topic as its own parent, a cycle and a
+// parent that does not exist. Past SuggestedTreeDepth the apps show a hint.
 
 // TopicParents maps each topic to the topic it shows under: its parent when that topic exists and is not itself.
 // A parent that would close a cycle (written by hand into the files) is dropped for the topic where the cycle is

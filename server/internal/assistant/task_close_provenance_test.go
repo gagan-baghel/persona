@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -148,7 +149,7 @@ func TestClosedTaskArchiveOverlayPreservesCurrentProvenance(t *testing.T) {
 					want = &proto.SessionCapabilities{Read: true, Terminal: pane != ""}
 				}
 				rows := []proto.Session{c}
-				markAgentArchives("box", rows,
+				archiveread.MarkSessions("box", rows,
 					map[string]agentArchive{runtimeListID("box", c.SessionID): rec}, nil, 0)
 				if len(rows) != 1 {
 					t.Fatalf("closed-task overlay returned %d rows", len(rows))

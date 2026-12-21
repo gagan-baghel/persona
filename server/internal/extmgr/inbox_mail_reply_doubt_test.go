@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/mailwire"
@@ -50,7 +49,10 @@ func TestInboxMailReplyItsServerDidNotAnswerStaysInDoubt(t *testing.T) {
 			"not sent: inbox_send_failed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			h, logs := sendTestManager(t, "/nonexistent/lark-cli", time.Second)
+			h := newTestManager(t)
+			h.store = a2NewSentStore()
+			var logs syncLog
+			h.opts.Logf = func(format string, args ...any) { logs.add(fmt.Sprintf(format, args...)) }
 			m := &replyFailMail{err: c.err}
 			h.mail = m
 			raw, _ := json.Marshal(map[string]any{"account_id": "a", "uid": 7, "mailbox": "INBOX", "text": "the reply text itself", "send_id": "send-1"})
@@ -67,7 +69,7 @@ func TestInboxMailReplyItsServerDidNotAnswerStaysInDoubt(t *testing.T) {
 			if st := h.store.(*a2SentStore).rows["inbox:send-1"]; st != c.record {
 				t.Fatalf("its record: %q, want %q", st, c.record)
 			}
-			if l := logs(); !strings.Contains(l, "through mail "+c.log) {
+			if l := logs.String(); !strings.Contains(l, "through mail "+c.log) {
 				t.Fatalf("the log does not say it: %s", l)
 			}
 		})

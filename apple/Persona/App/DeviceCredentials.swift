@@ -78,7 +78,7 @@ extension AppModel {
     /// still on the old token goes on with it at once: whatever address or route it took (a candidate address, a mesh
     /// peer, the SSH tunnel), whichever group the hub is in by now (a hello may regroup it while the trade is out).
     /// Comparing whole configs missed those, and the socket stayed on the pairing token until the hub dropped it after
-    /// its grace (docs/protocol/protocol.md「临时配对」): 401 on every attempt, Connecting… for good (#2766).
+    /// its grace (docs/protocol/protocol.md「Temporary pairing」): 401 on every attempt, Connecting… for good (#2766).
     func adoptDeviceToken(hub id: String, old: String, token: String, deviceID: String) {
         tradedTokens[old] = token
         // nil: paired again with another link meanwhile; that pairing trades its own.
@@ -197,7 +197,8 @@ nonisolated enum DeviceCredentialTrade {
               r.hubs[i].config == expected.config, r.hubs[i].watch == expected.watch,
               r.hubs[i].watchDeviceID == expected.watchDeviceID else { return nil }
         var out = r
-        out.hubs[i].watch = ServerConfig(url: expected.config.url, token: token.token, spkiPin: expected.config.spkiPin)
+        out.hubs[i].watch = ServerConfig(url: expected.config.url, token: token.token,
+                                         spkiPin: expected.config.spkiPin, spkiPinNext: expected.config.spkiPinNext)
         out.hubs[i].watchDeviceID = token.id
         return out
     }

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -26,7 +26,7 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 		MachineID: "server",
 		SessionID: "main-chat",
 		History:   "logical-h1",
-		Segments:  []conversationlog.Segment{seg1, seg2},
+		Segments:  []logwire.Segment{seg1, seg2},
 	}
 	singleSeg := reloadSegment("seg-1", 1, "single-chat", "claude", "claude", "active")
 	singleSeg.SourceHistory = "h1"
@@ -34,7 +34,7 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 		MachineID: "server",
 		SessionID: "single-chat",
 		History:   "logical-single",
-		Segments:  []conversationlog.Segment{singleSeg},
+		Segments:  []logwire.Segment{singleSeg},
 	}
 	st := &memLogicalStore{
 		Store: newMemHistoryStore(),
@@ -248,7 +248,7 @@ func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
 		MachineID: "server",
 		SessionID: "single-chat",
 		History:   "logical-h2",
-		Segments:  []conversationlog.Segment{seg},
+		Segments:  []logwire.Segment{seg},
 	}
 
 	newStore := func() *trackingLogicalStore {
@@ -339,7 +339,7 @@ func TestLogicalHistoryProjectsCommittedToSeqAcrossGraduationAndRewind(t *testin
 		MachineID: "server",
 		SessionID: "main-chat",
 		History:   "logical-h1",
-		Segments:  []conversationlog.Segment{seg1, seg2},
+		Segments:  []logwire.Segment{seg1, seg2},
 	}
 	st := &memLogicalStore{
 		Store: newMemHistoryStore(),

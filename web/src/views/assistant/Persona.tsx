@@ -5,7 +5,7 @@
 // from /personas and the choice stays this browser's. The picker UI lives in PersonaPicker.tsx so it stays off the cold first screen.
 import { useEffect, useSyncExternalStore } from "react";
 import { api, ApiError, errorText } from "../../lib/api";
-import { signURL } from "../../lib/url-sign";
+import { signURL } from "../../lib/url-sign-reads";
 import { afterFirstMessages } from "../../lib/first-screen-gate";
 import {
   BUILTIN_PERSONA, isBuiltinPersona, localized, lookPackages, normalizePersonaChoice, personaFileURL,
@@ -14,6 +14,7 @@ import {
 import { isResumed } from "../../lib/reconnect";
 import { onHubEvent } from "../../lib/store";
 import { PackagePersonaAvatar, PackagePersonaDot } from "./PersonaFaces";
+import { loadFaceBlob } from "./face-cache";
 import { personaAccent, setPersonaAccent } from "../../ui/look";
 import { currentLanguage, t } from "../../i18n";
 import { setLookIcon } from "../../lib/look-icon";
@@ -151,23 +152,25 @@ export function readPersonasAgain() {
   else again();
 }
 
-/** Every file of the package in the browser's cache before it is shown; false when one did not come. */
+/** Every file of the package in the in-memory blob cache before it is shown; false when one did not come. */
 function preload(p: PersonaInfo): Promise<boolean> {
   return Promise.all(
-    personaFiles(p.manifest).map((f) =>
-      signURL(personaFileURL(p, f))
+    personaFiles(p.manifest).map((f) => {
+      const url = personaFileURL(p, f);
+      return loadFaceBlob(url)
+        .then((blobURL) => blobURL ?? signURL(url))
         .then(
-          (signed) =>
+          (resolved) =>
             new Promise<boolean>((done) => {
-              if (!signed) return done(false);
+              if (!resolved) return done(false);
               const img = new Image();
               img.onload = () => done(true);
               img.onerror = () => done(false);
-              img.src = signed;
+              img.src = resolved;
             }),
         )
-        .catch(() => false),
-    ),
+        .catch(() => false);
+    }),
   ).then((all) => all.every(Boolean));
 }
 

@@ -8,13 +8,19 @@ import java.nio.charset.StandardCharsets
 
 /**
  * The hub-served `/screen/<machine-id>` page the Remote Screen window loads in a WebView, and the
- * origin rules that keep its authenticated `#token=` URL on the paired hub. The page itself speaks RFB
- * to the machine through the hub (noVNC in `web/src/modules/screen-share`); this module never does.
+ * origin rules that keep its authenticated session strictly on the paired hub without placing
+ * long-lived device tokens in WebView URLs. The page itself speaks RFB to the machine through the
+ * hub (noVNC in `web/src/modules/screen-share`); this module never does.
  */
 object HubScreenPage {
+    const val BOOTSTRAP_PATH_PREFIX = "/__persona_webview_auth/"
+    private val NONCE_PATTERN = Regex("^[A-Za-z0-9_-]{8,128}$")
+
     /**
-     * Builds the hub-served `/screen/<machine-id>` URL with token kept strictly in the fragment.
-     * Emits only the keys consumed and stripped by `web/src/modules/screen-share/screen.ts` (`token`, `name`, `embed`).
+     * Builds the tokenless hub-served `/screen/<machine-id>` URL.
+     * Emits only non-secret display/embed parameters consumed by `web/src/modules/screen-share/screen.ts`
+     * (`name`, `embed`); authentication is delivered through the same-origin in-memory WebView bootstrap
+     * (`HubWebViewAuth`) instead of embedding a long-lived device token in the URL.
      * Interactive vs. view-only control is toggled live via `window.personaScreen?.setControl(...)`.
      *
      * [reload] above 0 (Reconnect) adds `?reload=<n>`: the loaded page strips its fragment from the address, so a URL
@@ -24,15 +30,28 @@ object HubScreenPage {
         hubBaseUrl: String,
         machineId: String,
         machineName: String,
-        token: String,
         reload: Int = 0,
     ): String {
         val base = hubBaseUrl.trim().trimEnd('/')
         val encodedMachine = encodePathSegment(machineId)
         val encodedName = URLEncoder.encode(machineName, StandardCharsets.UTF_8.name())
-        val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
         val query = if (reload > 0) "?reload=$reload" else ""
-        return "$base/screen/$encodedMachine$query#token=$encodedToken&name=$encodedName&embed=1"
+        return "$base/screen/$encodedMachine$query#name=$encodedName&embed=1"
+    }
+
+    /**
+     * Builds a same-origin one-shot bootstrap URL intercepted strictly in-memory by `WebViewClient`
+     * (`shouldInterceptRequest`) to seed same-origin `localStorage` and redirect via `location.replace(...)`.
+     * Never hits the network and never carries any credential in the URL.
+     */
+    fun bootstrapUrl(hubBaseUrl: String, nonce: String): String? {
+        val trimmed = hubBaseUrl.trim()
+        if (!isAllowedHubUrl(trimmed) || !NONCE_PATTERN.matches(nonce)) return null
+        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (parsed.rawQuery != null || parsed.rawFragment != null) return null
+        val base = trimmed.trimEnd('/')
+        val candidate = "$base$BOOTSTRAP_PATH_PREFIX$nonce"
+        return candidate.takeIf { isSameHubOrigin(it, base) }
     }
 
     /** Formats a URL's `"host:port"` origin key matching `HubPairingClient.systemTrustedOrigin`, canonicalizing IPv6 literals. */
@@ -43,7 +62,7 @@ object HubScreenPage {
     }
 
     /**
-     * Accepts HTTPS and explicit loopback tunnels for the authenticated `#token=` fragment.
+     * Accepts HTTPS and explicit loopback tunnels for authenticated embedded WebViews.
      */
     fun isAllowedHubUrl(rawUrl: String): Boolean {
         val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false

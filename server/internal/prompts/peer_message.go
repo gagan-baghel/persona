@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"encoding/json"
 	"strings"
 	"sync"
 	"unicode"
@@ -66,15 +67,52 @@ func PeerMessageBody(s string) (body string, ok bool) {
 // the user did not write it and, when known, who did (agents/peer_relay, #25790): never the owner's head of
 // PeerMessage.
 type PeerRelay struct {
-	Language string // Owner language; empty is the default (zh-Hans), as PeerMessage.
-	Sender   string // the conversation that wrote it, as the manager named it (CleanRelaySender); "" when unknown
-	Text     string // what it wrote
+	Language     string // Owner language; empty is the default (zh-Hans), as PeerMessage.
+	Sender       string // the conversation that wrote it, as the manager named it (CleanRelaySender); "" when unknown
+	ReplyMachine string // verified sender machine ID for CLI/A2A callback (CleanRelayID); omitted unless paired with ReplySession
+	ReplySession string // verified sender session ID for CLI/A2A callback (CleanRelayID); omitted unless paired with ReplyMachine
+	Executable   string // JSON-encoded absolute path of personad on this computer; omitted when empty or invalid
+	Text         string // what it wrote
 }
 
-// RenderPeerRelay is m's text under the relay head, its sender cleaned (CleanRelaySender).
+// RenderPeerRelay is m's text under the relay head, its sender and reply address cleaned.
 func RenderPeerRelay(m PeerRelay) string {
 	m.Sender = CleanRelaySender(m.Sender)
+	m.ReplyMachine = CleanRelayID(m.ReplyMachine)
+	m.ReplySession = CleanRelayID(m.ReplySession)
+	if m.ReplyMachine == "" || m.ReplySession == "" {
+		m.ReplyMachine, m.ReplySession, m.Executable = "", "", ""
+	} else {
+		m.Executable = cleanRelayExecutable(m.Executable)
+	}
 	return render("agents/peer_relay", m)
+}
+
+// CleanRelayID returns id when it is a safe plain identifier for a peer relay
+// reply address (non-empty, at most 200 bytes, without whitespace, control
+// runes, or quote/markup/URL delimiters), and "" otherwise.
+func CleanRelayID(id string) string {
+	if id == "" || len(id) > 200 || strings.ContainsFunc(id, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("\"'`\\<>&/?#", r)
+	}) {
+		return ""
+	}
+	return id
+}
+
+func cleanRelayExecutable(raw string) string {
+	if raw == "" || strings.ContainsAny(raw, "\n\r") {
+		return ""
+	}
+	var decoded string
+	if json.Unmarshal([]byte(raw), &decoded) != nil || strings.TrimSpace(decoded) == "" || strings.ContainsAny(decoded, "\n\r") {
+		return ""
+	}
+	b, err := json.Marshal(decoded)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // PeerRelayStop is what a Stop the owner did not press (a manager's session.interrupt) sends a Claude session outside
@@ -106,19 +144,67 @@ func CleanRelaySender(name string) string {
 	return string(words)
 }
 
-// peerRelayHead is one way agents/peer_relay starts: before the sender's name and after it (after is "" for the head
-// without one).
-type peerRelayHead struct{ before, after string }
+// peerRelayHead is one way agents/peer_relay starts: literal segments separated by dynamic slots
+// (optional Sender, optional ReplyMachine/ReplySession, optional Executable). senderSlot is the
+// 0-based slot index holding Sender, or -1 when the head names no sender.
+type peerRelayHead struct {
+	parts      []string
+	senderSlot int
+}
 
-// peerRelayHeads are agents/peer_relay's heads in every language, with a sender and without, rendered on first use
-// (peerMessageHeads says why not at start).
+// splitPeerRelayHead splits a rendered template head at the given ordered placeholder sentinels.
+func splitPeerRelayHead(head string, sentinels []string, senderSlot int) peerRelayHead {
+	parts := make([]string, 0, len(sentinels)+1)
+	rest := head
+	for _, s := range sentinels {
+		before, after, ok := strings.Cut(rest, s)
+		if !ok {
+			return peerRelayHead{parts: []string{head}, senderSlot: -1}
+		}
+		parts = append(parts, before)
+		rest = after
+	}
+	parts = append(parts, rest)
+	return peerRelayHead{parts: parts, senderSlot: senderSlot}
+}
+
+// peerRelayHeads are agents/peer_relay's heads in every language, with and without a sender,
+// reply address, and executable path, rendered on first use (peerMessageHeads says why not at start).
+// The no-reply shapes are byte-identical to the pre-#16407 relay heads, so older transcripts and
+// rolling-upgrade nodes continue to parse without a separate legacy table.
 var peerRelayHeads = sync.OnceValue(func() []peerRelayHead {
 	var heads []peerRelayHead
+	const (
+		sSender  = "\x01"
+		sMachine = "\x02"
+		sSession = "\x03"
+		sExec    = "\x04"
+		sText    = "\x00"
+	)
 	for _, language := range []string{"", "English", "日本語"} {
-		head, _, _ := strings.Cut(render("agents/peer_relay", PeerRelay{Language: language, Sender: "\x01", Text: "\x00"}), "\x00")
-		before, after, _ := strings.Cut(head, "\x01")
-		bare, _, _ := strings.Cut(render("agents/peer_relay", PeerRelay{Language: language, Text: "\x00"}), "\x00")
-		heads = append(heads, peerRelayHead{before: before, after: after}, peerRelayHead{before: bare})
+		for _, withSender := range []bool{true, false} {
+			for _, replyKind := range []int{2, 1, 0} { // longest (with exec) first, then reply-only, then no-reply
+				m := PeerRelay{Language: language, Text: sText}
+				var sentinels []string
+				senderSlot := -1
+				if withSender {
+					m.Sender = sSender
+					senderSlot = 0
+					sentinels = append(sentinels, sSender)
+				}
+				if replyKind >= 1 {
+					m.ReplyMachine = sMachine
+					m.ReplySession = sSession
+					sentinels = append(sentinels, sMachine, sSession)
+				}
+				if replyKind == 2 {
+					m.Executable = sExec
+					sentinels = append(sentinels, sExec)
+				}
+				head, _, _ := strings.Cut(render("agents/peer_relay", m), sText)
+				heads = append(heads, splitPeerRelayHead(head, sentinels, senderSlot))
+			}
+		}
 	}
 	return heads
 })
@@ -127,16 +213,25 @@ var peerRelayHeads = sync.OnceValue(func() []peerRelayHead {
 // false when s does not start with the relay head.
 func PeerRelayBody(s string) (sender, body string, ok bool) {
 	for _, head := range peerRelayHeads() {
-		rest, found := strings.CutPrefix(s, head.before)
+		rest, found := strings.CutPrefix(s, head.parts[0])
 		if !found {
 			continue
 		}
-		if head.after == "" {
-			return "", rest, true
+		matched := true
+		name := ""
+		for i := 1; i < len(head.parts); i++ {
+			val, next, cut := strings.Cut(rest, head.parts[i])
+			if !cut || val == "" || strings.ContainsAny(val, "\n\r") {
+				matched = false
+				break
+			}
+			if i-1 == head.senderSlot {
+				name = val
+			}
+			rest = next
 		}
-		name, body, found := strings.Cut(rest, head.after)
-		if found && name != "" && !strings.ContainsAny(name, "\n\r") {
-			return name, body, true
+		if matched {
+			return name, rest, true
 		}
 	}
 	return "", s, false
@@ -144,10 +239,11 @@ func PeerRelayBody(s string) (sender, body string, ok bool) {
 
 // PeerShownBody is the words of a message the node sent through a peer inbox as a terminal shows them, without
 // Persona's head (#25941): the owner's head of PeerMessage, a current or an older one, or the relay head of PeerRelay,
-// in any language, with or without a sender. A terminal wraps the head onto rows of its own width, so heads are matched
-// with white space left out. ok false when s starts with no head; a head whose end is not on the screen (the dialog
-// shows only its first rows) gives "" with ok true, so a head is never shown for the message. The sender a relay head
-// names is the message's own text and is not returned: a card names a sender only from what the node kept.
+// in any language, with or without a sender or reply address. A terminal wraps the head onto rows of its own width, so
+// heads are matched with white space left out. ok false when s starts with no head; a head whose end is not on the
+// screen (the dialog shows only its first rows) gives "" with ok true, so a head is never shown for the message. The
+// sender a relay head names is the message's own text and is not returned: a card names a sender only from what the
+// node kept.
 func PeerShownBody(s string) (string, bool) {
 	runes := []rune(s)
 	var squashed []rune
@@ -167,29 +263,40 @@ func PeerShownBody(s string) (string, bool) {
 	squash := func(h string) string { return strings.Join(strings.Fields(h), "") }
 	var heads []peerRelayHead
 	for _, h := range peerMessageHeads() {
-		heads = append(heads, peerRelayHead{before: h})
+		heads = append(heads, peerRelayHead{parts: []string{h}, senderSlot: -1})
 	}
 	heads = append(heads, peerRelayHeads()...)
+	partial := false
 	for _, h := range heads {
-		before, after := squash(h.before), squash(h.after)
-		if before == "" {
+		sp0 := squash(h.parts[0])
+		if sp0 == "" {
 			continue
 		}
-		if strings.HasPrefix(before, text) {
-			return "", true // the screen ends inside the head
-		}
-		if !strings.HasPrefix(text, before) {
+		if strings.HasPrefix(sp0, text) {
+			partial = true
 			continue
 		}
-		n := len([]rune(before))
-		if h.after == "" {
-			return rest(n), true
+		if !strings.HasPrefix(text, sp0) {
+			continue
 		}
-		name, _, found := strings.Cut(string(squashed[n:]), after)
-		if !found {
-			return "", true // the head's end is not on the screen: what shows is all head
+		pos := len([]rune(sp0))
+		matched := true
+		for i := 1; i < len(h.parts); i++ {
+			spi := squash(h.parts[i])
+			val, _, found := strings.Cut(string(squashed[pos:]), spi)
+			if !found {
+				partial = true
+				matched = false
+				break
+			}
+			pos += len([]rune(val)) + len([]rune(spi))
 		}
-		return rest(n + len([]rune(name)) + len([]rune(after))), true
+		if matched {
+			return rest(pos), true
+		}
+	}
+	if partial {
+		return "", true
 	}
 	return s, false
 }

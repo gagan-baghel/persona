@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
@@ -47,7 +48,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import persona.core.moduleapi.SecondaryAction
+import persona.core.moduleapi.SecondaryAction.TerminalFind
+import persona.core.moduleapi.SecondaryAction.TerminalLineInput
 import persona.core.moduleapi.SecondaryAction.TerminalSettings
+import persona.core.moduleapi.SecondaryAction.TerminalShortcuts
 import persona.core.moduleapi.SecondaryAction.TerminalWrap
 import persona.core.moduleapi.SecondaryPlacementRegion
 import persona.core.moduleapi.rememberSecondaryPlacement
@@ -79,6 +84,19 @@ class TerminalPaneQuickActions(
     val hasAny: Boolean get() = canSplit || canGit || canClose
 }
 
+/**
+ * Device-local saved commands bridge for [TerminalPage]: tapping a command types it into the terminal without Enter,
+ * while its trailing Run action sends it with Enter (respecting read-only protection).
+ */
+internal class SavedCommandsController(
+    val commands: List<String>,
+    val onAdd: (String) -> Unit,
+    val onUpdate: (index: Int, command: String) -> Unit,
+    val onRemove: (index: Int) -> Unit,
+    val onReset: () -> Unit,
+    val onMove: ((index: Int, delta: Int) -> Unit)? = null,
+)
+
 @Composable
 fun TerminalScreen(
     model: TerminalViewModel,
@@ -94,12 +112,19 @@ fun TerminalScreen(
 @Composable
 internal fun TerminalPage(
     model: TerminalViewModel,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     sessionTitle: String,
     grab: TerminalGrab?,
     /** Resume in Terminal (#5565): resume once when the not-running state offers it. */
     resumeOnOpen: Boolean = false,
     paneActions: TerminalPaneQuickActions? = null,
+    savedCommands: SavedCommandsController? = null,
+    extraTopBarActions: (@Composable () -> Unit)? = null,
+    headerBelowTopBar: (@Composable () -> Unit)? = null,
+    initialFindOpen: Boolean = false,
+    initialFindQuery: String = "",
+    initialLineBoxOpen: Boolean = false,
+    initialLineBoxSecret: Boolean = false,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -107,9 +132,18 @@ internal fun TerminalPage(
     var keyboard by remember { mutableStateOf(false) }
     var wrap by remember { mutableStateOf(true) }
     var canvas by remember { mutableStateOf<TerminalCanvasView?>(null) }
-    var paste by remember { mutableStateOf<String?>(null) }
+    var paste by remember { mutableStateOf<TerminalClipboardPaste?>(null) }
     var selecting by remember { mutableStateOf<String?>(null) }
-    var display by remember { mutableStateOf(false) }
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.Terminal)
+    var display by remember(placement.shown(TerminalSettings)) { mutableStateOf(false) }
+    var showSavedCommands by remember { mutableStateOf(false) }
+    var findState by remember(initialFindOpen, initialFindQuery) {
+        mutableStateOf(
+            if (initialFindOpen) TerminalFindState(open = true).withQuery(initialFindQuery, state.lines)
+            else TerminalFindState(),
+        )
+    }
+    var showLineBox by remember { mutableStateOf(initialLineBoxOpen) }
     var showGitSheet by remember { mutableStateOf(false) }
     var confirmGitPush by remember { mutableStateOf(false) }
     var confirmClosePane by remember { mutableStateOf(false) }
@@ -119,13 +153,42 @@ internal fun TerminalPage(
     val active = state.driving
     // Keys work whenever the hub is reachable: straight into the stream while driving, through /keys while watching.
     val typing = state.online
+    val canSendMacrosAndLineBox = !state.isReadOnly
     val palette = PersonaTheme.palette
+    val reduceMotion = PersonaTheme.reduceMotion
+    val terminalIsDark = state.themeMode.isDark(PersonaTheme.darkTheme)
+    val terminalBgColor = when {
+        terminalIsDark -> palette.terminalBackground
+        !palette.dark -> palette.background
+        else -> Tokens.Semantic.Glass.Light.pageBackground
+    }
+    val terminalFgColor = when {
+        terminalIsDark -> palette.terminalText
+        !palette.dark -> palette.ink
+        else -> Tokens.Semantic.Glass.Light.text
+    }
+    val matchBgColor = palette.caution.copy(alpha = if (terminalIsDark) 0.34f else 0.28f)
+    val activeMatchBgColor = palette.accent.copy(alpha = if (terminalIsDark) 0.45f else 0.32f)
+    val activeMatchBorderColor = palette.accent
+    val effectiveSavedCommands = savedCommands ?: SavedCommandsController(
+        commands = state.savedCommands,
+        onAdd = model::addSavedCommand,
+        onUpdate = model::updateSavedCommand,
+        onRemove = model::removeSavedCommand,
+        onMove = model::moveSavedCommand,
+        onReset = model::resetSavedCommands,
+    )
     val feedback = LocalAppFeedback.current
     LaunchedEffect(model, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.run() } }
     val resources = LocalResources.current
     LaunchedEffect(model, feedback, resources) { model.notices.collect { feedback?.notice(resources.getString(it.text)) } }
     LaunchedEffect(model, feedback, resources) {
         model.resumeFailures.collect { feedback?.notice(it ?: resources.getString(R.string.terminal_resume_failed)) }
+    }
+    LaunchedEffect(state.lines) {
+        if (findState.open && findState.hasQuery) {
+            findState = findState.refreshed(state.lines)
+        }
     }
     // Resume in Terminal (#5565): once, the way its Resume Session does, so the progress and the Agent show here.
     LaunchedEffect(resumeOnOpen, state.resumable, state.resuming) {
@@ -135,16 +198,48 @@ internal fun TerminalPage(
         }
     }
     LaunchedEffect(typing) { if (!typing) { keyboard = false; paste = null } }
+    BackHandler(findState.open) { findState = findState.closed() }
+    BackHandler(!findState.open && showLineBox) { showLineBox = false }
     DisposableEffect(model) { onDispose { canvas?.keyboard(false) } }
     fun pasteClipboard() {
-        val clip = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return
-        if (clip.itemCount == 0) return
-        val text = clip.getItemAt(0).coerceToText(context).toString()
-        if (text.contains('\n') || text.contains('\r')) paste = text else model.type(text)
+        if (state.isReadOnly) {
+            feedback?.notice(resources.getString(R.string.terminal_paste_readonly), FeedbackStyle.Info)
+            return
+        }
+        val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+        val raw = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(context)?.toString().orEmpty() else ""
+        if (raw.isEmpty()) {
+            feedback?.notice(resources.getString(R.string.terminal_paste_empty), FeedbackStyle.Info)
+            return
+        }
+        val prepared = prepareClipboardPaste(raw)
+        if (prepared == null) {
+            feedback?.notice(resources.getString(R.string.terminal_paste_blocked_controls), FeedbackStyle.Info)
+            return
+        }
+        if (prepared.isMultiline) {
+            paste = prepared
+        } else {
+            val sent = model.pasteCommandWithoutEnter(prepared.sanitized, multiline = false)
+            if (sent && (prepared.strippedControlChars || prepared.hadTrailingNewline)) {
+                feedback?.notice(resources.getString(R.string.terminal_paste_sanitized_notice), FeedbackStyle.Info)
+            }
+        }
     }
+    fun setLineInput(open: Boolean) {
+        showLineBox = open
+        if (open) keyboard = false
+    }
+    val quickTools = placement.order(listOf(TerminalFind, TerminalLineInput, TerminalShortcuts))
+    val moreTools = terminalMoreTools(
+        quickTools.filter(placement::more),
+        canFind = state.loaded,
+        onFind = { findState = findState.opened(state.lines) },
+        onLineInput = { setLineInput(true) },
+        onSavedCommands = { showSavedCommands = true },
+    )
     // A terminal redraws all the time (every frame of the program, every wheel line): glass over it re-blurred its
     // bars and edges on each of those frames, on top of a slow link (2026-11-01). Its page is opaque in every style.
-    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.Terminal)
     CompositionLocalProvider(LocalGlassLevel provides GlassLevel.Solid) {
     val control: @Composable () -> Unit = {
         // Fitted to the phone (Orca's terminals, read by screen): controlling as when driving its stream.
@@ -177,8 +272,11 @@ internal fun TerminalPage(
         val activePaneActions = paneActions?.takeIf { it.hasAny && state.online }
         val actions = buildList {
             if (placement.more(TerminalSettings)) add(JAction(displayLabel, PersonaIcons.options) { display = true })
-            if (!placement.shown(TerminalSettings) && placement.more(TerminalWrap)) {
-                add(JAction(wrapLabel, PersonaIcons.fixedOrder, enabled = !active, checked = wrap) { wrap = !wrap })
+            if (!placement.shown(TerminalSettings)) {
+                if (placement.more(TerminalWrap)) {
+                    add(JAction(wrapLabel, PersonaIcons.fixedOrder, enabled = !active, checked = wrap) { wrap = !wrap })
+                }
+                moreTools.forEach { (_, tool) -> add(tool) }
             }
             if (activePaneActions != null) {
                 val hadDisplayActions = isNotEmpty()
@@ -214,13 +312,59 @@ internal fun TerminalPage(
         }
     }
     JPage(sessionTitle, modifier = Modifier.imePadding(), edges = grab == null, topBar = {
-        if (grab == null) JTopBar(sessionTitle, subtitle = terminalSubtitle(state), onBack = onBack, actions = { control(); tools() })
+        if (grab == null) JTopBar(sessionTitle, subtitle = terminalSubtitle(state), onBack = onBack, actions = { control(); tools(); extraTopBarActions?.invoke() })
         else TerminalCoverBar(terminalSubtitle(state), grab, control, tools)
     }, bottomBar = {
-        TerminalKeyBar(state.modifiers, typing, { key, action, quick -> if (typing) model.modifier(key, action, quick) }, model::press, keyboard,
-            toggleKeyboard = { if (typing) keyboard = !keyboard }, paste = { if (typing) pasteClipboard() })
+        Column(Modifier.fillMaxWidth()) {
+            if (showLineBox) {
+                TerminalLineBox(
+                    canSend = canSendMacrosAndLineBox,
+                    canSendMultiline = state.driving,
+                    onSend = model::sendLineBox,
+                    onClose = { showLineBox = false },
+                    initialSecretMode = initialLineBoxSecret,
+                )
+            }
+            TerminalKeyBar(
+                modifiers = state.modifiers,
+                enabled = typing,
+                modifierAction = { key, action, quick -> if (typing) model.modifier(key, action, quick) },
+                press = model::press,
+                keyboard = keyboard,
+                toggleKeyboard = {
+                    if (typing) {
+                        if (!keyboard) showLineBox = false
+                        keyboard = !keyboard
+                    }
+                },
+                paste = { pasteClipboard() },
+                pinnedTools = quickTools.filter(placement::pinned),
+                findOpen = findState.open,
+                canFind = state.loaded,
+                onToggleFind = {
+                    findState = if (findState.open) findState.closed() else findState.opened(state.lines)
+                },
+                lineBoxOpen = showLineBox,
+                onToggleLineBox = { setLineInput(!showLineBox) },
+                // Home already supplied its own saved commands button before the other terminals gained it.
+                hasHomeCommands = savedCommands != null,
+                onSavedCommands = { showSavedCommands = true },
+            )
+        }
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            headerBelowTopBar?.invoke()
+            if (findState.open) {
+                TerminalFindBar(
+                    state = findState,
+                    onQueryChange = { q -> findState = findState.withQuery(q, state.lines) },
+                    onClear = { findState = findState.cleared() },
+                    onToggleCaseSensitive = { findState = findState.toggledCaseSensitive(state.lines) },
+                    onPrevious = { findState = findState.stepped(-1) },
+                    onNext = { findState = findState.stepped(1) },
+                    onClose = { findState = findState.closed() },
+                )
+            }
             // OSC 8 links open where every link opens: the shell's in-app card (other schemes are confirmed first).
             val uriHandler = LocalUriHandler.current
             // The notice sits above the terminal, never over its text.
@@ -231,18 +375,31 @@ internal fun TerminalPage(
                 onAction = if (state.resuming) null else model::resume)
             state.note?.takeUnless { notRunning }?.let { note -> JNotice(stringResource(note.text), Modifier.padding(horizontal = pagePadding, vertical = Tokens.Space.s),
                 actionLabel = stringResource(R.string.terminal_retry), onAction = model::retry) }
-            Box(Modifier.fillMaxWidth().weight(1f).background(palette.terminalBackground)) {
-                AndroidView(factory = { ctx -> TerminalCanvasView(ctx, palette.terminalText.toArgb(), palette.terminalBackground.toArgb()).also { view ->
+            val highlights = findState.toHighlights()
+            Box(Modifier.fillMaxWidth().weight(1f).background(terminalBgColor)) {
+                AndroidView(factory = { ctx -> TerminalCanvasView(ctx, terminalFgColor.toArgb(), terminalBgColor.toArgb()).also { view ->
                     canvas = view
                     view.onGrid = model::grid; view.onText = model::type; view.onKey = model::press
                     view.onHardware = model::hardware; view.onMarked = model::marked; view.onWheel = model::wheel; view.onCell = model::click
                     view.onLink = { url -> val _ = runCatching { uriHandler.openUri(url) } }
                 } }, modifier = Modifier.fillMaxSize().clipToBounds(), update = { view ->
                     view.font(state.fontSize)
-                    view.render(state, wrap, palette.terminalText.toArgb(), palette.terminalBackground.toArgb()); view.keyboard(keyboard && typing)
+                    view.render(
+                        value = state,
+                        wrap = wrap,
+                        fg = terminalFgColor.toArgb(),
+                        bg = terminalBgColor.toArgb(),
+                        darkPalette = terminalIsDark,
+                        reduceMotion = reduceMotion,
+                        highlights = highlights,
+                        matchBg = matchBgColor.toArgb(),
+                        activeMatchBg = activeMatchBgColor.toArgb(),
+                        activeMatchBorder = activeMatchBorderColor.toArgb(),
+                    )
+                    view.keyboard(keyboard && typing && !showLineBox)
                 }, onRelease = { it.keyboard(false); canvas = null })
                 // Over a chat it drags down like the bar: there is no output under the finger to scroll (iOS #4328).
-                if (notRunning) TerminalNotRunning(state.resumable, state.resuming, model::resume, Modifier.matchParentSize().then(grab?.drag ?: Modifier))
+                if (notRunning) TerminalNotRunning(state.resumable, state.resuming, terminalIsDark, terminalBgColor, model::resume, Modifier.matchParentSize().then(grab?.drag ?: Modifier))
                 else if (!state.loaded) JSpinner(Modifier.align(Alignment.Center))
             }
         }
@@ -252,11 +409,88 @@ internal fun TerminalPage(
         text = stringResource(R.string.terminal_busy_text),
         confirm = stringResource(R.string.terminal_take_over) to { model.takeOver(force = true) },
         dismiss = stringResource(R.string.terminal_control_watching) to { model.watch(remember = false) })
-    paste?.let { text -> JDialog(onDismiss = { paste = null }, title = stringResource(R.string.terminal_paste_title),
-        content = { Text(text, style = PersonaTheme.type.code, color = PersonaTheme.palette.ink, maxLines = 8, overflow = TextOverflow.Ellipsis) },
-        confirm = stringResource(R.string.terminal_paste) to { model.type(text); paste = null }) }
+    paste?.let { prepared ->
+        val canPasteMultiline = state.driving
+        JDialog(
+            onDismiss = { paste = null },
+            title = stringResource(R.string.terminal_paste_title),
+            confirmEnabled = canPasteMultiline,
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                    Text(
+                        pluralStringResource(R.plurals.terminal_paste_line_count, prepared.lineCount, prepared.lineCount),
+                        style = PersonaTheme.type.caption,
+                        color = PersonaTheme.palette.ink2,
+                    )
+                    if (prepared.strippedControlChars || prepared.hadTrailingNewline) {
+                        Text(
+                            stringResource(R.string.terminal_paste_sanitized_note),
+                            style = PersonaTheme.type.caption,
+                            color = PersonaTheme.palette.ink2,
+                        )
+                    }
+                    if (!canPasteMultiline) {
+                        Text(
+                            stringResource(R.string.terminal_paste_multiline_needs_control),
+                            style = PersonaTheme.type.caption,
+                            color = PersonaTheme.palette.cautionText,
+                        )
+                    }
+                    Text(
+                        prepared.sanitized,
+                        style = PersonaTheme.type.code,
+                        color = PersonaTheme.palette.ink,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            confirm = stringResource(R.string.terminal_paste) to {
+                val sent = model.pasteCommandWithoutEnter(prepared.sanitized, multiline = true)
+                paste = null
+                if (sent && (prepared.strippedControlChars || prepared.hadTrailingNewline)) {
+                    feedback?.notice(resources.getString(R.string.terminal_paste_sanitized_notice), FeedbackStyle.Info)
+                }
+            },
+        )
+    }
     selecting?.let { text -> TerminalSelectText(text) { selecting = null } }
-    if (display) TerminalDisplaySheet(state.fontSize, model::font, wrap, { wrap = it }, showWrap = placement.more(TerminalWrap), wrapEnabled = !active, onDismiss = { display = false })
+    if (display) {
+        TerminalDisplaySheet(
+            fontSize = state.fontSize,
+            onFont = model::font,
+            wrap = wrap,
+            onWrap = { wrap = it },
+            showWrap = placement.more(TerminalWrap),
+            wrapEnabled = !active,
+            themeMode = state.themeMode,
+            onThemeMode = model::setThemeMode,
+            cursorStyle = state.cursorStyle,
+            onCursorStyle = model::setCursorStyle,
+            cursorBlink = state.cursorBlink,
+            onCursorBlink = model::setCursorBlink,
+            mouseReporting = state.mouseReporting,
+            onMouseReporting = model::setMouseReporting,
+            moreTools = moreTools,
+            onDismiss = { display = false },
+        )
+    }
+    if (showSavedCommands) {
+        SavedCommandsSheet(
+            commands = effectiveSavedCommands.commands,
+            canType = canSendMacrosAndLineBox,
+            onDismiss = { showSavedCommands = false },
+            // Typing only: never appends Enter/Return so the user reviews the command first.
+            onPick = { command -> model.sendSavedCommand(command, run = false) },
+            // One-tap run: sends sanitized command + Enter while respecting read-only protection.
+            onRun = { command -> model.sendSavedCommand(command, run = true) },
+            onAdd = effectiveSavedCommands.onAdd,
+            onUpdate = effectiveSavedCommands.onUpdate,
+            onRemove = effectiveSavedCommands.onRemove,
+            onMove = effectiveSavedCommands.onMove,
+            onReset = effectiveSavedCommands.onReset,
+        )
+    }
     if (showGitSheet && paneActions != null && paneActions.canGit) {
         val gitTitle = if (paneActions.branch.isNotBlank()) {
             stringResource(R.string.terminal_git_section_branch, paneActions.branch)
@@ -311,10 +545,16 @@ internal fun TerminalPage(
  * session. A retained shell stays visible with the same explicit Resume action above it.
  */
 @Composable
-private fun TerminalNotRunning(resumable: Boolean, resuming: Boolean, onResume: () -> Unit, modifier: Modifier) {
-    Box(modifier.background(PersonaTheme.palette.terminalBackground), contentAlignment = Alignment.Center) {
-        // The terminal is dark in either appearance, so what stands in for it is drawn in the dark palette, as on iOS.
-        PersonaTheme(darkTheme = true) {
+private fun TerminalNotRunning(
+    resumable: Boolean,
+    resuming: Boolean,
+    darkTheme: Boolean,
+    backgroundColor: androidx.compose.ui.graphics.Color,
+    onResume: () -> Unit,
+    modifier: Modifier,
+) {
+    Box(modifier.background(backgroundColor), contentAlignment = Alignment.Center) {
+        PersonaTheme(darkTheme = darkTheme) {
             JEmptyState(stringResource(R.string.terminal_no_terminal_title),
                 stringResource(if (resumable) R.string.terminal_note_no_terminal_resume else R.string.terminal_note_no_terminal),
                 icon = PhIcons.TerminalWindow,
@@ -352,7 +592,7 @@ fun TerminalCover(
 /** What drags the cover down ([drag]: its bar, and the not-running state) and what closes it. */
 internal class TerminalGrab(val drag: Modifier, val close: () -> Unit)
 
-/** DESIGN_SYSTEM.md 4.2, "Terminal cover drag": let go past this, it closes (iOS 140 pt). */
+/** Releasing a drag past this distance closes the terminal cover (DESIGN_SYSTEM.md 4.2 "Gestures", iOS 140 pt). */
 private val CoverCloseDistance = 140.dp
 
 /** How far a flick carries on, in seconds at its speed (UIKit's normal deceleration, iOS's predicted end). */
@@ -445,14 +685,61 @@ private fun terminalSubtitle(state: TerminalUiState): String? = when {
     else -> null
 }
 
-/** "Display": the font size (a step at a time, the sheet stays open) and folding what is only watched. */
+/** More uses the Display sheet, or the pane menu when Display itself is hidden. */
+@Composable
+private fun terminalMoreTools(
+    actions: List<SecondaryAction>,
+    canFind: Boolean,
+    onFind: () -> Unit,
+    onLineInput: () -> Unit,
+    onSavedCommands: () -> Unit,
+): List<Pair<String, JAction>> = actions.mapNotNull { action ->
+    when (action) {
+        TerminalFind -> "terminal-option-find" to JAction(
+            stringResource(R.string.terminal_find), PersonaIcons.search, enabled = canFind, onClick = onFind,
+        )
+        TerminalLineInput -> "terminal-option-line-box" to JAction(
+            stringResource(R.string.terminal_line_box_toggle), PersonaIcons.compose, onClick = onLineInput,
+        )
+        TerminalShortcuts -> "terminal-option-saved-commands" to JAction(
+            stringResource(R.string.terminal_saved_commands_title), PersonaIcons.backgroundTasks, onClick = onSavedCommands,
+        )
+        else -> null
+    }
+}
+
+/** "Display": device-local terminal appearance, cursor, mouse reporting, and quick tools. */
 @Composable
 private fun TerminalDisplaySheet(
-    fontSize: Float, onFont: (Boolean) -> Unit, wrap: Boolean, onWrap: (Boolean) -> Unit, showWrap: Boolean, wrapEnabled: Boolean,
+    fontSize: Float,
+    onFont: (Boolean) -> Unit,
+    wrap: Boolean,
+    onWrap: (Boolean) -> Unit,
+    showWrap: Boolean,
+    wrapEnabled: Boolean,
+    themeMode: TerminalThemeMode,
+    onThemeMode: (TerminalThemeMode) -> Unit,
+    cursorStyle: TerminalCursorStyle,
+    onCursorStyle: (TerminalCursorStyle) -> Unit,
+    cursorBlink: Boolean,
+    onCursorBlink: (Boolean) -> Unit,
+    mouseReporting: Boolean,
+    onMouseReporting: (Boolean) -> Unit,
+    moreTools: List<Pair<String, JAction>>,
     onDismiss: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
-    JSheet(onDismiss, title = stringResource(R.string.terminal_display)) {
+    val themeOptions = listOf(
+        JSegment(stringResource(R.string.terminal_theme_dark)),
+        JSegment(stringResource(R.string.terminal_theme_light)),
+        JSegment(stringResource(R.string.terminal_theme_follow_app)),
+    )
+    val cursorOptions = listOf(
+        JSegment(stringResource(R.string.terminal_cursor_block)),
+        JSegment(stringResource(R.string.terminal_cursor_underline)),
+        JSegment(stringResource(R.string.terminal_cursor_bar)),
+    )
+    JSheet(onDismiss, title = stringResource(R.string.terminal_display), scrollable = true) {
         JRow(stringResource(R.string.terminal_font_size), subtitle = stringResource(R.string.terminal_font_size_note), trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                 JButton(stringResource(R.string.terminal_font_down), { onFont(false) }, kind = JButtonKind.Secondary, size = JButtonSize.Small, enabled = fontSize > TerminalFontSize.MIN)
@@ -464,6 +751,79 @@ private fun TerminalDisplaySheet(
         })
         if (showWrap) JSwitchRow(stringResource(R.string.terminal_wrap), wrap, onWrap, enabled = wrapEnabled,
             subtitle = stringResource(if (wrapEnabled) R.string.terminal_wrap_on_note else R.string.terminal_wrap_off_note))
+        JDivider()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.m),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
+            Text(
+                text = stringResource(R.string.terminal_theme),
+                style = PersonaTheme.type.callout,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            JSegmented(
+                options = themeOptions,
+                selected = TerminalThemeMode.entries.indexOf(themeMode),
+                onSelect = { index -> TerminalThemeMode.entries.getOrNull(index)?.let(onThemeMode) },
+                compact = true,
+                modifier = Modifier.testTag("terminal-option-theme"),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.s),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
+            Text(
+                text = stringResource(R.string.terminal_cursor_style),
+                style = PersonaTheme.type.callout,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            JSegmented(
+                options = cursorOptions,
+                selected = TerminalCursorStyle.entries.indexOf(cursorStyle),
+                onSelect = { index -> TerminalCursorStyle.entries.getOrNull(index)?.let(onCursorStyle) },
+                compact = true,
+                modifier = Modifier.testTag("terminal-option-cursor-style"),
+            )
+        }
+        JSwitchRow(
+            title = stringResource(R.string.terminal_cursor_blink),
+            checked = cursorBlink,
+            onCheckedChange = onCursorBlink,
+            subtitle = stringResource(R.string.terminal_cursor_blink_note),
+            modifier = Modifier.testTag("terminal-option-cursor-blink"),
+        )
+        JSwitchRow(
+            title = stringResource(R.string.terminal_mouse_reporting),
+            checked = mouseReporting,
+            onCheckedChange = onMouseReporting,
+            subtitle = stringResource(
+                if (mouseReporting) R.string.terminal_mouse_reporting_on_note
+                else R.string.terminal_mouse_reporting_off_note,
+            ),
+            modifier = Modifier.testTag("terminal-option-mouse-reporting"),
+        )
+        if (moreTools.isNotEmpty()) JDivider()
+        for ((tag, tool) in moreTools) {
+            JRow(
+                title = tool.label,
+                leadingIcon = tool.icon,
+                enabled = tool.enabled,
+                onClick = {
+                    onDismiss()
+                    tool.onClick()
+                },
+                modifier = Modifier.testTag(tag),
+            )
+        }
     }
 }
 
@@ -471,6 +831,14 @@ private fun TerminalDisplaySheet(
 private fun TerminalKeyBar(
     modifiers: Map<TerminalModifiers.Key, ModifierState>, enabled: Boolean, modifierAction: (TerminalModifiers.Key, String, Boolean) -> Unit,
     press: (String) -> Unit, keyboard: Boolean, toggleKeyboard: () -> Unit, paste: () -> Unit,
+    pinnedTools: List<SecondaryAction>,
+    findOpen: Boolean,
+    canFind: Boolean,
+    onToggleFind: () -> Unit,
+    lineBoxOpen: Boolean,
+    onToggleLineBox: () -> Unit,
+    hasHomeCommands: Boolean,
+    onSavedCommands: () -> Unit,
 ) {
     val currentModifierAction by rememberUpdatedState(modifierAction)
     val currentToggle by rememberUpdatedState(toggleKeyboard)
@@ -479,14 +847,49 @@ private fun TerminalKeyBar(
     val modifierStates = ModifierState.entries.associateWith { stringResource(it.description) }
     val keyNames = keyNameSources.mapValues { (_, name) -> if (name is Int) stringResource(name) else name.toString() }
     ComposerFrame(trailing = {
-        JChip(stringResource(if (keyboard) R.string.terminal_keyboard_hide else R.string.terminal_keyboard_show), selected = keyboard, icon = PhIcons.Keyboard,
-                modifier = Modifier.heightIn(min = Tokens.MinTouch.android).semantics {
-                    role = Role.Button; contentDescription = keyboardDescription
-                    onClick { currentToggle(); true }
-                }.pointerInput(Unit) { detectTapGestures(onTap = { currentToggle() }, onDoubleTap = { currentPress("enter") }) })
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (hasHomeCommands || TerminalShortcuts in pinnedTools) {
+                JIconButton(
+                    icon = PersonaIcons.backgroundTasks,
+                    contentDescription = stringResource(R.string.terminal_saved_commands_title),
+                    onClick = onSavedCommands,
+                )
+            }
+            JChip(stringResource(if (keyboard) R.string.terminal_keyboard_hide else R.string.terminal_keyboard_show), selected = keyboard, icon = PhIcons.Keyboard,
+                    modifier = Modifier.heightIn(min = Tokens.MinTouch.android).semantics {
+                        role = Role.Button; contentDescription = keyboardDescription
+                        onClick { currentToggle(); true }
+                    }.pointerInput(Unit) { detectTapGestures(onTap = { currentToggle() }, onDoubleTap = { currentPress("enter") }) })
+        }
     }, field = {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs), verticalAlignment = Alignment.CenterVertically) {
+            for (action in pinnedTools) {
+                when (action) {
+                    TerminalFind -> JKeyCap(
+                        label = "",
+                        icon = PersonaIcons.search,
+                        state = if (findOpen) KeyCapState.Once else KeyCapState.Off,
+                        onClick = onToggleFind,
+                        enabled = canFind,
+                        contentDescription = stringResource(R.string.terminal_find),
+                        modifier = Modifier.testTag("terminal-keybar-find"),
+                    )
+                    TerminalLineInput -> JKeyCap(
+                        label = "",
+                        icon = PersonaIcons.compose,
+                        state = if (lineBoxOpen) KeyCapState.Once else KeyCapState.Off,
+                        onClick = onToggleLineBox,
+                        enabled = true,
+                        contentDescription = stringResource(R.string.terminal_line_box_toggle),
+                        modifier = Modifier.testTag("terminal-keybar-line-box"),
+                    )
+                    else -> Unit
+                }
+            }
             TerminalModifiers.Key.entries.forEach { key ->
                 val value = modifiers[key] ?: ModifierState.OFF
                 val label = when (key) { TerminalModifiers.Key.CTRL -> "Ctrl"; TerminalModifiers.Key.ALT -> "Alt"; TerminalModifiers.Key.SHIFT -> "⇧" }

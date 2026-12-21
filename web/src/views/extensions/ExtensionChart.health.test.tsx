@@ -13,6 +13,7 @@ import { ExtensionChart } from "./ExtensionChart";
 const WIDTH = 326; // a 390px phone's card, less its padding
 let host: HTMLDivElement;
 let root: Root;
+let resizePlot: (width: number) => void;
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -20,7 +21,8 @@ beforeEach(() => {
     class {
       constructor(private cb: ResizeObserverCallback) {}
       observe() {
-        this.cb([{ contentRect: { width: WIDTH } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+        resizePlot = (width) => this.cb([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+        resizePlot(WIDTH);
       }
       unobserve() {}
       disconnect() {}
@@ -219,6 +221,64 @@ describe("a compact line far from zero", () => {
     expect(zeroLines()).toHaveLength(1);
     act(() => root.render(<ExtensionChart item={{ ...weight, kind: "bar" }} compact />));
     expect(zeroLines()).toHaveLength(1);
+  });
+});
+
+describe("a compact week of working sets", () => {
+  const dates = ["12-08", "12-09", "12-10", "12-11", "12-12", "12-13", "12-14"];
+  const week = (values: number[]): UIItem => ({
+    type: "chart", kind: "bar", title: "Working sets", unit: "sets",
+    series: [{ points: dates.map((label, i) => ({ label, value: values[i] })) }],
+  });
+  const axisLabels = () => [...svg().querySelectorAll("text")];
+  const barCenters = () => [...svg().querySelectorAll("path")].map((path) => {
+    const edges = [...path.getAttribute("d")!.matchAll(/[MQ]([\d.]+),/g)].map((match) => Number(match[1]));
+    return (edges[0] + edges.at(-1)!) / (2 * Number(hit().getAttribute("width")));
+  });
+
+  it("puts two sparse bars directly over their dates and keeps all seven dates in the table", () => {
+    act(() => root.render(<ExtensionChart item={week([0, 0, 3, 12, 0, 0, 0])} compact />));
+    expect(axisLabels().map((label) => label.textContent)).toEqual(dates);
+    const centers = barCenters();
+    expect(centers).toHaveLength(2);
+    expect(centers[0]).toBeCloseTo(2.5 / 7, 6);
+    expect(centers[1]).toBe(0.5);
+    expect(Number(axisLabels()[2].getAttribute("x")) / WIDTH).toBeCloseTo(centers[0], 6);
+    expect(Number(axisLabels()[3].getAttribute("x")) / WIDTH).toBe(centers[1]);
+    expect([...host.querySelectorAll("tbody th")].map((cell) => cell.textContent)).toEqual(dates);
+    pointer(hit(), "pointermove", "mouse", WIDTH * centers[0]);
+    expect(tip()?.textContent).toContain("12-10");
+    expect(tip()?.textContent).toContain("3 sets");
+  });
+
+  it("updates the marks and read-out together on refresh, then keeps the single bar centered on resize", () => {
+    // Hold animation frames. An old bar must not be painted against the new value axis.
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    act(() => root.render(<ExtensionChart item={week([0, 0, 3, 12, 0, 0, 0])} compact />));
+    expect(barCenters()).toHaveLength(2);
+    pointer(hit(), "pointerdown", "touch", WIDTH / 2);
+    expect(tip()?.textContent).toContain("12 sets");
+    act(() => root.render(<ExtensionChart item={week([0, 0, 0, 14, 0, 0, 0])} compact />));
+    expect(barCenters()).toEqual([0.5]);
+    expect(tip()?.textContent).toContain("14 sets");
+    act(() => resizePlot(180));
+    expect(barCenters()).toEqual([0.5]);
+    expect(axisLabels().length).toBeLessThan(7);
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(7);
+    act(() => resizePlot(WIDTH));
+    expect(axisLabels().map((label) => label.textContent)).toEqual(dates);
+    act(() => root.render(<ExtensionChart item={week([0, 0, 0, 0, 0, 0, 0])} compact />));
+    expect(barCenters()).toEqual([]);
+    expect(tip()?.textContent).toContain("0 sets");
+  });
+
+  it("keeps compact edge labels on a line and on a bar with ordinary categories", () => {
+    act(() => root.render(<ExtensionChart item={{ ...week(kg), kind: "line" }} compact />));
+    expect(axisLabels().map((label) => label.textContent)).toEqual(["12-08", "12-14"]);
+    const categories = ["Apples", "Beans", "Corn", "Dates", "Eggs", "Figs", "Grapes"];
+    const categoryBar: UIItem = { type: "chart", kind: "bar", series: [{ points: categories.map((label) => ({ label, value: 2 })) }] };
+    act(() => root.render(<ExtensionChart item={categoryBar} compact />));
+    expect(axisLabels().map((label) => label.textContent)).toEqual(["Apples", "Grapes"]);
   });
 });
 

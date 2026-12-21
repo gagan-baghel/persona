@@ -6,7 +6,7 @@
 
 import { t } from "../i18n";
 import { isChildSessionStep } from "./child-cards";
-import { collaborationReceipt, normalizeRoleHandle } from "./collaboration-roles";
+import { collaborationReceipt, normalizeRoleHandle } from "./collaboration-role-reads";
 import { readPersonaToolCall } from "./persona-tool-call";
 import type { PlanSnapshot } from "./plan-snapshot-wire";
 import { toolLabel, type Step } from "./turns";
@@ -334,25 +334,8 @@ export function stepPlan(s: Step): PlanList | undefined {
   return { todos, done: todos.filter((todo) => todo.status === "completed").length, total: todos.length };
 }
 
-/** A plan of two or more items, which draws a card and the pill (cindy draws none for a list of one). */
+/** A plan of two or more items, which draws the header's chip and the pill (cindy draws none for a list of one). */
 export const isPlanOfTwo = (plan: PlanList | undefined): plan is PlanList => !!plan && plan.total >= 2 && plan.todos.length > 0;
-
-/** A plan call that can be its exchange's plan card: its plan (stepPlan) has two or more items. The one rule for the
- *  card and the pill. */
-export const isPlanList = (s: Step): s is ToolStep => s.kind === "tool" && isPlanOfTwo(stepPlan(s));
-
-/** The step of an exchange that draws its plan card: its latest plan list, "" for none (cindy draws one card per plan,
- *  where its latest list was written). Its other plan updates stay in the summary as ordinary rows, each inspectable
- *  (super rule 2; cindy drops them). The hub's list is the whole plan as it stands, so the exchange's latest one decides:
- *  of fewer than two items it is no plan, and an earlier list of the exchange is a state the plan has left. A
- *  TodoWrite's own list from an older hub keeps the rule it had: a later list of one gives way to an earlier one. */
-export function planCardStep(steps: Step[]): string {
-  for (let i = steps.length - 1; i >= 0; i--) {
-    if (isPlanList(steps[i])) return steps[i].id;
-    if (hubPlan(steps[i])) return "";
-  }
-  return "";
-}
 
 export interface Todo {
   content: string;

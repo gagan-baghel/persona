@@ -118,7 +118,7 @@ func TestOwnerWaitingNoticeBoundedSizeAdversarialSweep(t *testing.T) {
 }
 
 // quoteSample is the primitive selection input for the generic NewestByTime helper; the root
-// relayMsg carries the same At/QueuedAt ordering via ownerQuoteTime.
+// relayMsg carries the same At/QueuedAt ordering when collecting Quotes.
 type quoteSample struct {
 	at   time.Time
 	text string
@@ -168,5 +168,75 @@ func TestNewestByTimeOwnerNoticeReorder(t *testing.T) {
 	tie := NewestByTime([]quoteSample{tieEarlier, tieLater}, func(q quoteSample) time.Time { return q.at })
 	if tie.text != "tie later in slice" {
 		t.Fatalf("equal At must tie-break to the later slice element: %+v", tie)
+	}
+}
+
+func TestFreshQuotes(t *testing.T) {
+	key := func(session, id string) string { return session + "/" + id }
+	var marks map[string]struct{}
+	ids := []string{"one", "two"}
+	if FreshQuotes(nil, "a", ids, key) != nil || FreshQuotes(&marks, "a", ids, nil) != nil || marks != nil {
+		t.Fatal("invalid arguments must not announce or mutate state")
+	}
+	check := func(session string, quotes []string, want string) {
+		t.Helper()
+		if got := strings.Join(FreshQuotes(&marks, session, quotes, key), ","); got != want {
+			t.Fatalf("%s: got %q, want %q", session, got, want)
+		}
+	}
+	check("a", ids, "one,two")
+	check("ab", ids, "one,two")
+	check("a", []string{"two", "one"}, "")
+	check("a", []string{"two", "three", "three"}, "three")
+	check("a", ids, "one")
+	check("a", nil, "")
+	check("ab", ids, "")
+	if len(marks) != 2 {
+		t.Fatalf("clearing one session left stale marks: %v", marks)
+	}
+}
+
+func TestOwnerWaitingNoticeDedupOncePerMessage(t *testing.T) {
+	now := time.Now()
+	var marks map[string]struct{}
+	var q Quotes
+	q.Add("first", "main", "Main", "first correction", now.Add(-2*time.Minute))
+	if got := q.Notice(&marks, "one", now); !strings.Contains(got, "first correction") {
+		t.Fatal(got)
+	}
+	for range 3 {
+		if got := q.Notice(&marks, "one", now); got != "" {
+			t.Fatalf("duplicate: %q", got)
+		}
+	}
+	q.Add("second", "main", "Main", "second correction overrides", now.Add(-30*time.Second))
+	second := q.Notice(&marks, "one", now)
+	if !strings.Contains(second, "2 verified owner corrections are waiting") || !strings.Contains(second, "second correction overrides") || strings.Contains(second, "first correction") || q.Notice(&marks, "one", now) != "" {
+		t.Fatal(second)
+	}
+	if len(marks) != 2 {
+		t.Fatal(marks)
+	}
+	Quotes{}.Notice(&marks, "one", now)
+	if len(marks) != 0 {
+		t.Fatal(marks)
+	}
+}
+
+func TestOwnerWaitingNoticeSessionIsolation(t *testing.T) {
+	now := time.Now()
+	var q Quotes
+	q.Add("first", "main", "Main conversation", "Stop the outbound migration", now.Add(-3*time.Minute))
+	var marks map[string]struct{}
+	for _, id := range []string{"one", "two"} {
+		text := q.Notice(&marks, id, now)
+		if !strings.HasPrefix(text, OwnerNoticePrefix) || len(text) > OwnerNoticeBlockMaxBytes {
+			t.Fatal(text)
+		}
+		for _, want := range []string{"1 verified owner correction is waiting", `from "Main conversation"`, "3m ago", "Stop the outbound migration", "irreversible external write", "end or yield this turn"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("notice %q missing %q", text, want)
+			}
+		}
 	}
 }

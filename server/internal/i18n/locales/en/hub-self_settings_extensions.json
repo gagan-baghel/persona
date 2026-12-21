@@ -9,5 +9,9 @@
   "default": "{value} (default)",
   "on": "On",
   "off": "Off",
-  "list_separator": ", "
+  "list_separator": ", ",
+  "list_default": "Default ({count} items)",
+  "list_empty": "Empty list (0 items)",
+  "list_count": "{count} items",
+  "list_more": "… {count} more changes"
 }

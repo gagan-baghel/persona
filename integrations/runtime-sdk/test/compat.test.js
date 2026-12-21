@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { envValue, stateDir, prepareStateDir, isAssistantDir } from '../lib/identity.js'
-import { LEGACY_LISTEN_PATH, defaultListenPathMatches, runtimeStorePath, wirePackageName, SNAPSHOT_RE, stripSnapshotBlocks } from '../lib/compat.js'
+import { CONTEXT_NAMES, LEGACY_LISTEN_PATH, defaultListenPathMatches, runtimeStorePath, wirePackageName, SNAPSHOT_RE, findContextBlocks, hasContextKind, stripSnapshotBlocks, stripViewErrors } from '../lib/compat.js'
 import { PACKAGES, packageHash, readShipped, verifyPackage, selfPackage } from '../lib/package.js'
 import { upgrade } from '../lib/listen.js'
 import { alwaysAllowed, lastHost } from '../../pi/lib/map.js'
@@ -129,6 +129,52 @@ test('compat context only strips bare live snapshots and MCP aliases keep sessio
     assert.equal(stripSnapshotBlocks(snapshot + '\n\n' + quotedWithInner), quotedWithInner)
     // the view feedback after the snapshot is the model's too (#4335)
     assert.equal((snapshot+'<persona-view-errors>\nThe view v1 failed its check.\n</persona-view-errors>\nhello').replace(SNAPSHOT_RE,''), 'hello')
+  }
+  assert.equal(stripSnapshotBlocks('Explain\n<persona-view-errors>open\nKeep this user prose <persona-view-errors>second</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep this user prose ')
+  assert.equal(stripSnapshotBlocks('Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep this user prose ')
+  assert.equal(('Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>').replace(SNAPSHOT_RE, ''), 'Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>')
+  assert.equal(stripViewErrors('Explain\n<persona-view-errors>open\nKeep <PERSONA-VIEW-ERRORS bad</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep <PERSONA-VIEW-ERRORS bad</persona-view-errors>')
+  assert.equal(stripSnapshotBlocks('<persona-view-errors>bad</persona-view-errors   >\nhello'), 'hello')
+  // Quote-aware view-errors scanning (P1-3): quoted ">" and "/>" inside attributes never misclassify tags.
+  assert.equal(stripViewErrors("A<PERSONA-VIEW-ERRORS title='a>b'/>KEEP</persona-view-errors>B"), "A<PERSONA-VIEW-ERRORS title='a>b'/>KEEP</persona-view-errors>B")
+  assert.equal(stripViewErrors("A<persona-view-errors note='a/>b'>INTERNAL</persona-view-errors>B"), 'AB')
+  assert.equal(stripViewErrors("A<persona-view-errors data-msg=can't>it's broken</persona-view-errors>B"), 'AB')
+  assert.equal(stripSnapshotBlocks("A<PERSONA-VIEW-ERRORS title='a>b'/>KEEP</persona-view-errors>B"), "A<PERSONA-VIEW-ERRORS title='a>b'/>KEEP</persona-view-errors>B")
+  assert.equal(stripSnapshotBlocks("A<persona-view-errors note='a/>b'>INTERNAL</persona-view-errors>B"), 'AB')
+  for (const n of [400, 800, 1600, 3200]) {
+    const nested = 'Explain\n' + '<persona-view-errors>'.repeat(n) + 'a' + '</persona-view-errors>'.repeat(n)
+    const t0 = performance.now()
+    assert.equal(stripViewErrors(nested), 'Explain\n')
+    assert.ok(performance.now() - t0 < 200, `stripViewErrors nested n=${n} must stay linear`)
+    const unclosedQuoted = "<persona-view-errors a='".repeat(n) + "'"
+    const t1 = performance.now()
+    assert.equal(stripViewErrors(unclosedQuoted), unclosedQuoted)
+    assert.ok(performance.now() - t1 < 200, `stripViewErrors unclosed quoted n=${n} must stay linear`)
+    const quotedNested = 'Explain\n' + "<persona-view-errors a='b>c'>".repeat(n) + 'a' + '</persona-view-errors>'.repeat(n)
+    const t2 = performance.now()
+    assert.equal(stripViewErrors(quotedNested), 'Explain\n')
+    assert.ok(performance.now() - t2 < 200, `stripViewErrors quoted nested n=${n} must stay linear`)
+  }
+  const strictBlocks = findContextBlocks("Explain\n<persona-context kind='compaction-recovery'>open\nKeep <persona-context kind=\"quote\">q</persona-context>", true)
+  assert.equal(strictBlocks.length, 1)
+  assert.equal(strictBlocks[0].attrs, ' kind="quote"')
+  // Quote-aware context tag scanning, ASCII-only kind folding, and strict nested mismatch tainting (P1-2).
+  const quotedGt = `Explain\n<persona-context kind="quote" title='x kind="compaction-recovery" > y'>keep</persona-context>`
+  const quotedGtBlocks = findContextBlocks(quotedGt, true)
+  assert.equal(quotedGtBlocks.length, 1)
+  assert.equal(quotedGtBlocks[0].attrs, ` kind="quote" title='x kind="compaction-recovery" > y'`)
+  assert.equal(hasContextKind(quotedGtBlocks[0].attrs, ['compaction-recovery'], true), false)
+  assert.equal(hasContextKind(` \u212Aind="compaction-recovery"`, ['compaction-recovery'], true), false)
+  assert.equal(hasContextKind(` kind="compaction-recovery"`, ['compaction-recovery'], true), true)
+  const [canonicalCtx, legacyCtx] = CONTEXT_NAMES
+  assert.deepEqual(findContextBlocks(`<${canonicalCtx} kind="compaction-recovery"><${canonicalCtx}>inner</${legacyCtx}></${canonicalCtx}>`, true), [])
+  assert.deepEqual(findContextBlocks(`<${canonicalCtx} kind="compaction-recovery"><${legacyCtx}>inner</${canonicalCtx}></${canonicalCtx}>`, true), [])
+  assert.deepEqual(findContextBlocks(`<${canonicalCtx} kind="compaction-recovery"><${canonicalCtx} kind="compaction-recovery">ok</${canonicalCtx}><${canonicalCtx}>bad</${legacyCtx}></${canonicalCtx}>`, true), [])
+  for (const n of [400, 800, 1600]) {
+    const unclosedCtx = "<persona-context a='".repeat(n) + "'"
+    const tc = performance.now()
+    assert.deepEqual(findContextBlocks(unclosedCtx, true), [])
+    assert.ok(performance.now() - tc < 200, `findContextBlocks unclosed quoted n=${n} must stay linear`)
   }
   const servers = mcpServers('/bin/personad','session',true)
   assert.deepEqual(servers.map((s)=>s.name),['persona']) // agy: one server, its tool budget counts each (#7333)

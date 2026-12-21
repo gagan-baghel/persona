@@ -125,4 +125,60 @@ class HeldAgentMessageContractTest {
         assertNull(mergeUndeliveredMessages(emptyList(), emptyList()))
         assertEquals(listOf(second), mergeUndeliveredMessages(null, listOf(second, second.copy(id = "MSG-2"))))
     }
+
+    @Test fun decodesBackgroundTasksBlockerFieldsAndKeepsOlderHubCompatibility() {
+        val raw = """
+            {
+              "id": "msg-bg",
+              "text": "check status",
+              "at": "2026-12-03T12:00:00Z",
+              "state": "waiting",
+              "queued": true,
+              "blocker": "background_tasks",
+              "background_tasks": [
+                {"description": "sleep 4200", "started_at": "2026-12-03T11:48:00Z"},
+                {"description": "watch build"}
+              ],
+              "background_tasks_count": 3,
+              "error": "Waiting for 3 background tasks: sleep 4200, watch build",
+              "unknown_future_field": true
+            }
+        """.trimIndent()
+        val blocked = JsonCodec.decodeFromString<UndeliveredMessage>(raw)
+        assertEquals(UndeliveredBlocker.BACKGROUND_TASKS, blocked.blocker)
+        assertEquals(
+            listOf(
+                BlockingBackgroundTask(description = "sleep 4200", startedAt = "2026-12-03T11:48:00Z"),
+                BlockingBackgroundTask(description = "watch build", startedAt = null),
+            ),
+            blocked.backgroundTasks,
+        )
+        assertEquals(3, blocked.backgroundTasksCount)
+        assertTrue(blocked.isBackgroundBlocked)
+        assertTrue(blocked.canDelete)
+        assertFalse(blocked.canRetry)
+
+        // Failed messages, logical-queue messages, offline-Agent held messages, and unknown blockers are never background-blocked.
+        assertFalse(blocked.copy(state = "failed").isBackgroundBlocked)
+        assertFalse(blocked.copy(reason = UndeliveredReason.QUEUED).isBackgroundBlocked)
+        assertFalse(blocked.copy(computer = "Studio Mac").isBackgroundBlocked)
+        assertFalse(blocked.copy(blocker = "future_blocker").isBackgroundBlocked)
+
+        // Older hubs omitting blocker fields or sending nulls decode safely with defaults.
+        val legacy = JsonCodec.decodeFromString<UndeliveredMessage>(
+            """{"id":"legacy","text":"hi","state":"waiting","queued":true}""",
+        )
+        assertNull(legacy.blocker)
+        assertTrue(legacy.backgroundTasks.isEmpty())
+        assertEquals(0, legacy.backgroundTasksCount)
+        assertFalse(legacy.isBackgroundBlocked)
+
+        val nulls = JsonCodec.decodeFromString<UndeliveredMessage>(
+            """{"id":"nulls","text":"hi","state":"waiting","blocker":null,"background_tasks":null,"background_tasks_count":null}""",
+        )
+        assertNull(nulls.blocker)
+        assertTrue(nulls.backgroundTasks.isEmpty())
+        assertEquals(0, nulls.backgroundTasksCount)
+        assertFalse(nulls.isBackgroundBlocked)
+    }
 }

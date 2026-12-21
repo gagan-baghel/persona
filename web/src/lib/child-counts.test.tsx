@@ -28,11 +28,11 @@ const { homeOverview } = await import("./herdr-tree");
 const { assistantEntries } = await import("./assistant-entries");
 const { dockAgents } = await import("./todos");
 const { waitingAgents: managerWaiting } = await import("./manager-attention");
-const { waitingAgents: inboxWaiting } = await import("./inbox");
+const { waitingAgents: inboxWaiting } = await import("./inbox-list");
 const { requestRoute } = await import("./card-focus");
 const { backgroundWork } = await import("./background-work");
 const { runtimeNeedsYou } = await import("./runtime-list");
-const { sidebarPending } = await import("../views/sidebar-pending");
+const { sidebarPending } = await import("../views/pending-work-source");
 const { answeredSessions } = await import("../views/assistant/answered-lookup");
 
 const at = "2026-11-12T08:00:00Z";

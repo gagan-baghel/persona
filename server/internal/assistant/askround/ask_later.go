@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround/askroundwire"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Ask_user without holding the turn (#4928): the durable book of the questions asked with wait false, until the
@@ -27,14 +27,7 @@ const AskLaterMax = 20
 var AskLaterKeep = 24 * time.Hour
 
 // AskLater is the record of a question asked without waiting, until its conversation was told how it ended.
-type AskLater struct {
-	Interaction proto.Interaction `json:"interaction"`
-	// Message is what the conversation is told, set once the card ended; EndedAt is when.
-	Message string    `json:"message,omitempty"`
-	EndedAt time.Time `json:"ended_at,omitzero"`
-	// SpokeAt is when the owner first wrote in the asking conversation while the card was up (AskLaterSpoke).
-	SpokeAt time.Time `json:"spoke_at,omitzero"`
-}
+type AskLater = askroundwire.AskLater
 
 // Host is what the book needs of the rest of the assistant: the store it persists in and the log. platform.Base is
 // the assistant's own base, so a component or the root can serve it without a second adapter.

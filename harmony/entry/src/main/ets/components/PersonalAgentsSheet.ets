@@ -16,6 +16,7 @@ import {
   PERSONAL_AGENT_ACCOUNTS_UI,
   PERSONAL_AGENT_PREFS_PATH,
   PersonalAgentAccount,
+  PersonalAgentAttachment,
   PersonalAgentExtensionUIPage,
   PersonalAgentMessage,
   PersonalAgentPrefsState,
@@ -36,12 +37,15 @@ import {
   personalAgentForwardLink,
   personalAgentPrefsLocalKey,
   personalAgentProviderLabel,
+  personalAgentProviderMark,
   personalAgentSessionPath,
   personalAgentWebURL,
   sortPersonalAgentSessionsByPin,
   togglePersonalAgentPin
 } from '../core/PersonalAgents';
+import { agentBrand, agentBrandColor } from '../design/AgentBrand';
 import { ExtensionPage } from './ExtensionPage';
+import { PersonalAgentAttachmentView } from './PersonalAgentAttachmentView';
 import { PhoneChatForwardPicker } from './PhoneChatForward';
 import { ClientModel } from '../models/ClientModel';
 import { PhoneChatForward } from '../models/PhoneChatForward';
@@ -757,12 +761,22 @@ export struct PersonalAgentsSheet {
   @Builder sessionRow(session: PersonalAgentSession, hidden: boolean) {
     Row({ space: Tokens.spaceM }) {
       Stack({ alignContent: Alignment.Center }) {
-        Text(this.sessionTitle(session).slice(0, 1).toUpperCase())
-          .fontSize('15vp')
-          .minFontScale(1)
-          .maxFontScale(1)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Colors.ai)
+        // Its product's mark when the provider is that product's own agent (Gemini for gemini_app, #31778).
+        if (agentBrand(personalAgentProviderMark(session.provider))) {
+          Image(agentBrand(personalAgentProviderMark(session.provider)))
+            .width(20)
+            .height(20)
+            .objectFit(ImageFit.Contain)
+            .fillColor(agentBrandColor(personalAgentProviderMark(session.provider)))
+            .accessibilityText(this.providerLabel(session.provider))
+        } else {
+          Text(this.sessionTitle(session).slice(0, 1).toUpperCase())
+            .fontSize('15vp')
+            .minFontScale(1)
+            .maxFontScale(1)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Colors.ai)
+        }
       }
       .width(36)
       .height(36)
@@ -787,7 +801,7 @@ export struct PersonalAgentsSheet {
               .fontColor([Colors.link])
           }
           if (session.provider) {
-            PersonaStatusPill({ tone: 'neutral', label: session.provider })
+            PersonaStatusPill({ tone: 'neutral', label: this.providerLabel(session.provider) })
           }
         }
         .width('100%')
@@ -947,11 +961,16 @@ export struct PersonalAgentsSheet {
                       .maxFontScale(Tokens.typeMaxScale('label'))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Colors.secondary)
-                    Text(msg.plainText)
-                      .fontSize(Tokens.typeSize('secondary', this.isCompact))
-                      .minFontScale(Tokens.typeMinScale('secondary'))
-                      .maxFontScale(Tokens.typeMaxScale('secondary'))
-                      .fontColor(Colors.ink)
+                    if (msg.plainText.length > 0) {
+                      Text(msg.plainText)
+                        .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                        .minFontScale(Tokens.typeMinScale('secondary'))
+                        .maxFontScale(Tokens.typeMaxScale('secondary'))
+                        .fontColor(Colors.ink)
+                    }
+                    ForEach(msg.attachments, (attachment: PersonalAgentAttachment) => {
+                      PersonalAgentAttachmentView({ attachment: attachment, compact: this.isCompact })
+                    }, (attachment: PersonalAgentAttachment, idx: number) => String(idx) + ':' + attachment.url + ':' + attachment.name)
                   }
                   .width('100%')
                   .alignItems(HorizontalAlign.Start)
@@ -968,11 +987,16 @@ export struct PersonalAgentsSheet {
                       .maxFontScale(Tokens.typeMaxScale('label'))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Colors.secondary)
-                    Text(msg.plainText)
-                      .fontSize(Tokens.typeSize('secondary', this.isCompact))
-                      .minFontScale(Tokens.typeMinScale('secondary'))
-                      .maxFontScale(Tokens.typeMaxScale('secondary'))
-                      .fontColor(Colors.ink)
+                    if (msg.plainText.length > 0) {
+                      Text(msg.plainText)
+                        .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                        .minFontScale(Tokens.typeMinScale('secondary'))
+                        .maxFontScale(Tokens.typeMaxScale('secondary'))
+                        .fontColor(Colors.ink)
+                    }
+                    ForEach(msg.attachments, (attachment: PersonalAgentAttachment) => {
+                      PersonalAgentAttachmentView({ attachment: attachment, compact: this.isCompact })
+                    }, (attachment: PersonalAgentAttachment, idx: number) => String(idx) + ':' + attachment.url + ':' + attachment.name)
                   }
                   .width('100%')
                   .alignItems(HorizontalAlign.Start)

@@ -21,6 +21,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // snapshotPrefix starts the folder name of every review copy.
@@ -40,19 +41,19 @@ func (n *Node) worktreeSnapshot(ctx context.Context, kind, cwd, nameHint string)
 	if dir == "" || !filepath.IsAbs(dir) {
 		return res, refusal("not_a_repository", "the folder is not in a Git repository", nil)
 	}
-	repo, err := repoAt(ctx, dir)
+	repo, err := localws.RepoAt(ctx, dir)
 	if err != nil {
 		return res, refusal("not_a_repository", "the folder is not in a Git repository", nil)
 	}
-	head, err := git(ctx, repo.root, "rev-parse", "--verify", "HEAD^{commit}")
+	head, err := git(ctx, repo.Root(), "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return res, refusal("no_commit", "the repository has no commit yet", nil)
 	}
 	h, _ := n.hostOfKind(kind)
-	base := n.worktreesDir(h, repo.name)
+	base := n.localWorkspace().CheckoutsDir(h, repo.Name())
 	slug := herdr.WorktreeSlug(nameHint)
-	if len(slug) > maxSlug {
-		slug = strings.TrimRight(slug[:maxSlug], "-")
+	if len(slug) > localws.MaxSlug {
+		slug = strings.TrimRight(slug[:localws.MaxSlug], "-")
 	}
 	name := snapshotPrefix + strings.Trim(cmp.Or(slug, "change"), "-")
 	dest := ""
@@ -61,35 +62,35 @@ func (n *Node) worktreeSnapshot(ctx context.Context, kind, cwd, nameHint string)
 		if i > 1 {
 			p += "-" + strconv.Itoa(i)
 		}
-		if !pathTaken(p) {
+		if !localws.PathTaken(p) {
 			dest = p
 		}
 	}
 	if dest == "" {
 		return res, refusal("worktree_failed", "no free folder for the review copy", nil)
 	}
-	if dest, err = n.checkoutPath(ctx, repo.root, dest); err != nil {
+	if dest, err = n.localWorkspace().CheckoutPath(ctx, repo.Root(), dest); err != nil {
 		return res, err
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return res, err
 	}
 	head = strings.TrimSpace(head)
-	if err := n.addWorktree(ctx, repo.root, dest, "worktree", "add", "--detach", "--", dest, head); err != nil {
-		return res, refusal("worktree_failed", gitFailure(err), nil)
+	if err := n.localWorkspace().AddWorktree(ctx, repo.Root(), dest, "worktree", "add", "--detach", "--", dest, head); err != nil {
+		return res, refusal("worktree_failed", localws.GitFailure(err), nil)
 	}
-	res = proto.WorktreeSnapshot{Path: dest, Root: repo.root, Head: head}
+	res = proto.WorktreeSnapshot{Path: dest, Root: repo.Root(), Head: head}
 	fail := func(err error) (proto.WorktreeSnapshot, error) {
-		_, _ = gitTimed(context.WithoutCancel(ctx), repo.root, time.Minute, "worktree", "remove", "--force", "--", dest)
+		_, _ = gitTimed(context.WithoutCancel(ctx), repo.Root(), time.Minute, "worktree", "remove", "--force", "--", dest)
 		return proto.WorktreeSnapshot{}, refusal("worktree_failed", err.Error(), nil)
 	}
-	if err := applyTrackedChange(ctx, repo.root, dest); err != nil {
+	if err := applyTrackedChange(ctx, repo.Root(), dest); err != nil {
 		return fail(err)
 	}
-	if res.Skipped, err = copyUntracked(ctx, repo.root, dest); err != nil {
+	if res.Skipped, err = copyUntracked(ctx, repo.Root(), dest); err != nil {
 		return fail(err)
 	}
-	n.worktreeLocalFiles(ctx, repo.root, dest) // last: never in the way of the change itself
+	n.localWorkspace().WorktreeLocalFiles(ctx, repo.Root(), dest) // last: never in the way of the change itself
 	return res, nil
 }
 
@@ -101,12 +102,12 @@ func (n *Node) isReviewCopy(ctx context.Context, kind, dir string) bool {
 	if !filepath.IsAbs(dir) || !strings.HasPrefix(filepath.Base(dir), snapshotPrefix) {
 		return false
 	}
-	repo, err := repoAt(ctx, dir)
-	if err != nil || repo.mainRoot == "" || realPath(repo.root) != realPath(dir) { // not a linked worktree's own folder
+	repo, err := localws.RepoAt(ctx, dir)
+	if err != nil || repo.MainRoot() == "" || realPath(repo.Root()) != realPath(dir) { // not a linked worktree's own folder
 		return false
 	}
 	h, _ := n.hostOfKind(kind)
-	return within(realPath(dir), realPath(n.worktreesDir(h, repo.name)))
+	return within(realPath(dir), realPath(n.localWorkspace().CheckoutsDir(h, repo.Name())))
 }
 
 // applyTrackedChange puts the tracked files' uncommitted change of root (staged and not, against HEAD) into dest.

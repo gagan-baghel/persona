@@ -7,12 +7,32 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const locales = ["en", "zh_CN", "ja"];
 
+test("each locale tells users which part of Persona to update, including on sign-out", () => {
+  const targets = {
+    en: ["browser extension", "server"],
+    zh_CN: ["浏览器扩展", "服务端"],
+    ja: ["ブラウザ拡張機能", "サーバー"],
+  };
+  for (const loc of locales) {
+    const messages = JSON.parse(readFileSync(join(root, "_locales", loc, "messages.json"), "utf8"));
+    const [extension, server] = targets[loc];
+    assert.ok(messages.errorUpdateExtension.message.includes(extension), loc);
+    assert.ok(messages.errorUpdateServer.message.includes(server), loc);
+    assert.ok(messages.popupSignOutUpgrade.message.includes("$UPDATE$"), loc);
+    assert.equal(messages.popupSignOutUpgrade.placeholders.update.content, "$1");
+  }
+});
+
 test("all browser extension locales (en, zh_CN, ja) define the exact same non-empty keys", () => {
   const loaded = Object.fromEntries(
     locales.map((loc) => [loc, JSON.parse(readFileSync(join(root, "_locales", loc, "messages.json"), "utf8"))]),
   );
   const enKeys = Object.keys(loaded.en).sort();
   assert.ok(enKeys.length > 0);
+  const popup = readFileSync(join(root, "popup.html"), "utf8");
+  for (const [, key] of popup.matchAll(/data-i18n="([^"]+)"/g)) {
+    assert.ok(loaded.en[key], `popup label ${key} needs a translation`);
+  }
   for (const loc of locales) {
     const keys = Object.keys(loaded[loc]).sort();
     assert.deepEqual(keys, enKeys, `locale ${loc} keys differ from en`);

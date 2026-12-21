@@ -1,0 +1,163 @@
+<resources>
+    <!-- 设置 › Skills：上下文预算、工具加载模式、能力固定与受管 MCP (#28440) -->
+    <string name="assistant_cap_budget_title">常驻上下文预算</string>
+    <string name="assistant_cap_budget_pct">%1$d%%</string>
+    <string name="assistant_cap_budget_caption">推荐常驻上下文预算</string>
+    <string name="assistant_cap_budget_weighted">加权启动字节</string>
+    <string name="assistant_cap_budget_over">已超出推荐预算，建议将低频工具设为按需加载。</string>
+    <string name="assistant_cap_totals_calls">共 %1$d 次调用（直调 %2$d · 按需 %3$d）</string>
+    <string name="assistant_cap_budget_projection_title">各运行时预算概览</string>
+    <string name="assistant_cap_budget_live">当前活跃客户端上报的预算。</string>
+    <string name="assistant_cap_budget_reference">新连接的参考预算。</string>
+    <string name="assistant_cap_budget_client_antigravity">Antigravity</string>
+    <string name="assistant_cap_budget_client_claude_code">Claude Code</string>
+    <string name="assistant_cap_budget_client_codex">Codex</string>
+    <string name="assistant_cap_budget_client_unknown">其他运行时</string>
+    <string name="assistant_cap_budget_profile">%1$s · 启动已用 %2$s · 启动上限 %3$s · 发现上限 %4$s</string>
+    <string name="assistant_cap_budget_projected_spare">预计可用发现空间：%1$s</string>
+    <string name="assistant_cap_budget_last_advertised">最近通告：已用 %1$s · 剩余 %2$s · 已提升 %3$d 项</string>
+
+    <string name="assistant_cap_aggregate_badge">跨场景</string>
+    <string name="assistant_cap_aggregate_title">全部场景汇总</string>
+    <string name="assistant_cap_aggregate_caption">来自所有对话的只读统计</string>
+    <string name="assistant_cap_aggregate_stats">%1$d 次调用 · 直调 %2$d · 按需 %3$d · 错误 %4$s · 均耗 %5$s</string>
+    <string name="assistant_cap_aggregate_hint">全场景视图仅作只读概览。请选择具体场景以查看预算并调整固定或可见性。</string>
+    <string name="assistant_cap_aggregate_edit_main">编辑主对话</string>
+
+    <string name="assistant_cap_surface_title">助手精简工具</string>
+    <string name="assistant_cap_surface_hint">优先常驻常用工具，进阶工具按需搜索加载。</string>
+    <string name="assistant_cap_surface_scope_main">作用于主对话。</string>
+    <string name="assistant_cap_surface_scope_directions">作用于主对话和方向对话。</string>
+    <string name="assistant_cap_surface_active">当前生效：%1$s。</string>
+    <string name="assistant_cap_surface_compact">精简工具加载</string>
+    <string name="assistant_cap_surface_legacy">标准工具加载</string>
+    <string name="assistant_cap_surface_paused">已开启全量加载工具，紧凑模式暂时停用。</string>
+    <string name="assistant_cap_surface_file">此设置由服务端配置文件锁定管理。</string>
+    <string name="assistant_cap_surface_confirm_title">切换助手工具加载模式？</string>
+    <string name="assistant_cap_surface_confirm_action">切换</string>
+    <string name="assistant_cap_surface_confirm_compact">仅常驻常用工具，进阶工具在需要时再按需加载。</string>
+    <string name="assistant_cap_surface_confirm_legacy">恢复为传统工具加载模式。</string>
+    <string name="assistant_cap_surface_conflict">该设置已在别处变更，已自动刷新为最新配置。</string>
+    <string name="assistant_cap_surface_save_failed">未能切换工具加载模式，请重试。</string>
+
+    <string name="assistant_cap_window_7d">近 7 天</string>
+    <string name="assistant_cap_window_30d">近 30 天</string>
+    <string name="assistant_cap_scene_main">主对话</string>
+    <string name="assistant_cap_scene_leader">方向负责</string>
+    <string name="assistant_cap_scene_ordinary">普通对话</string>
+    <string name="assistant_cap_scene_space">空间</string>
+    <string name="assistant_cap_scene_all">全部场景</string>
+
+    <string name="assistant_cap_reset_defaults">恢复默认</string>
+    <string name="assistant_cap_reset_defaults_count">恢复默认（%1$d）</string>
+    <string name="assistant_cap_reset_title">重置全部固定覆盖？</string>
+    <string name="assistant_cap_reset_text">将清除所有场景下手动设置的固定与折叠覆写，恢复系统默认加载策略。</string>
+    <string name="assistant_cap_reset_confirm">确认重置</string>
+    <string name="assistant_cap_reset_done">已恢复默认加载策略。</string>
+
+    <string name="assistant_cap_tab_tools">Persona 工具</string>
+    <string name="assistant_cap_tab_mcp">外部 MCP</string>
+    <string name="assistant_cap_tools_search_placeholder">筛选工具</string>
+    <string name="assistant_cap_tools_empty">当前视图下没有匹配的工具。</string>
+    <string name="assistant_cap_tools_unsupported">当前 Persona 服务器暂不支持能力调用统计与常驻管控，升级后即可启用。</string>
+    <string name="assistant_cap_tools_load_failed">无法加载能力用量数据，请重试。</string>
+    <string name="assistant_cap_forbidden">仅完整权限设备可管理能力设置。</string>
+
+    <string name="assistant_cap_source_persona">Persona</string>
+    <string name="assistant_cap_source_extension">扩展</string>
+    <string name="assistant_cap_source_phone">手机</string>
+    <string name="assistant_cap_source_external_mcp">MCP</string>
+    <string name="assistant_cap_source_skill">技能</string>
+    <string name="assistant_cap_source_cli">CLI</string>
+    <string name="assistant_cap_source_unknown">其他</string>
+
+    <string name="assistant_cap_state_eager">常驻</string>
+    <string name="assistant_cap_state_folded">折叠</string>
+    <string name="assistant_cap_state_excluded">场景排除</string>
+    <string name="assistant_cap_state_aggregate">跨场景</string>
+    <string name="assistant_cap_state_unknown">其他</string>
+
+    <string name="assistant_cap_recommend_pin">建议常驻</string>
+    <string name="assistant_cap_recommend_fold">建议折叠</string>
+    <string name="assistant_cap_disabled_badge">已禁用</string>
+    <string name="assistant_cap_sensitive_locked_hint">高敏感工具：受安全策略锁定，仅按需加载，不可固定。</string>
+    <string name="assistant_cap_metric_calls">%1$d 次调用（直调 %2$d · 按需 %3$d）</string>
+    <string name="assistant_cap_metric_rates">折叠率 %1$s · 错误率 %2$s · %3$s</string>
+    <string name="assistant_cap_metric_calls_short">%1$d 次调用</string>
+    <string name="assistant_cap_metric_error_rate">错误率 %1$s</string>
+    <string name="assistant_cap_tool_enabled_label">在此场景启用</string>
+    <string name="assistant_cap_pin_default">默认</string>
+    <string name="assistant_cap_pin_pinned">常驻</string>
+    <string name="assistant_cap_pin_folded">折叠</string>
+    <string name="assistant_cap_detail_default_policy">默认策略：%1$s</string>
+    <string name="assistant_cap_detail_avg_duration">平均耗时：%1$s</string>
+    <string name="assistant_cap_reason_default">沿用当前对话的默认策略。</string>
+    <string name="assistant_cap_reason_required">对话启动时必需常驻。</string>
+    <string name="assistant_cap_reason_pinned">已手动固定为常驻加载。</string>
+    <string name="assistant_cap_reason_folded">已手动折叠为按需加载。</string>
+    <string name="assistant_cap_reason_budget">为控制启动预算而自动按需加载。</string>
+    <string name="assistant_cap_reason_locked">受安全策略锁定，不可常驻。</string>
+    <string name="assistant_cap_reason_visibility">已在角色可见性设置中关闭。</string>
+
+    <string name="assistant_cap_mcp_add">新增 MCP 服务器</string>
+    <string name="assistant_cap_mcp_search_placeholder">筛选 MCP 服务器</string>
+    <string name="assistant_cap_mcp_empty">尚未配置受管 MCP 服务器。</string>
+    <string name="assistant_cap_mcp_unsupported">当前 Persona 服务器暂不支持受管 MCP 服务器配置，升级后即可启用。</string>
+    <string name="assistant_cap_mcp_load_failed">无法加载受管 MCP 服务器，请重试。</string>
+    <string name="assistant_cap_mcp_extensions_unavailable">扩展 MCP 目录暂不可用，自定义服务器仍可编辑。</string>
+    <string name="assistant_cap_mcp_source_custom">自定义</string>
+    <string name="assistant_cap_mcp_source_extension">扩展</string>
+    <string name="assistant_cap_mcp_source_extension_id">扩展 · %1$s</string>
+    <string name="assistant_cap_mcp_transport_stdio">Stdio</string>
+    <string name="assistant_cap_mcp_transport_http">HTTP</string>
+    <string name="assistant_cap_mcp_transport_unknown">其他</string>
+    <string name="assistant_cap_mcp_secrets_saved">已保存密钥</string>
+    <string name="assistant_cap_mcp_extension_readonly_note">由扩展托管，仅可调整加载方式。</string>
+    <string name="assistant_cap_mcp_enabled_label">已启用</string>
+    <string name="assistant_cap_mcp_edit">编辑</string>
+    <string name="assistant_cap_mcp_delete">删除</string>
+    <string name="assistant_cap_mcp_delete_title">删除 MCP 服务器「%1$s」？</string>
+    <string name="assistant_cap_mcp_delete_text">删除后将移除该服务器配置及其已保存的环境变量密钥。</string>
+    <string name="assistant_cap_mcp_delete_confirm">删除</string>
+
+    <string name="assistant_cap_mcp_dialog_add">新增自定义 MCP 服务器</string>
+    <string name="assistant_cap_mcp_dialog_edit">编辑 %1$s</string>
+    <string name="assistant_cap_mcp_create">创建</string>
+    <string name="assistant_cap_mcp_save">保存</string>
+    <string name="assistant_cap_mcp_field_name">服务器名称</string>
+    <string name="assistant_cap_mcp_name_placeholder">my-mcp-server</string>
+    <string name="assistant_cap_mcp_field_transport">传输类型</string>
+    <string name="assistant_cap_mcp_field_command">启动命令</string>
+    <string name="assistant_cap_mcp_command_placeholder">npx</string>
+    <string name="assistant_cap_mcp_field_args">启动参数（每行一个）</string>
+    <string name="assistant_cap_mcp_args_placeholder">-y\n@modelcontextprotocol/server-filesystem</string>
+    <string name="assistant_cap_mcp_args_keep_placeholder">留空则保留现有参数</string>
+    <string name="assistant_cap_mcp_field_url">服务器 URL</string>
+    <string name="assistant_cap_mcp_url_placeholder">https://mcp.example.com/sse</string>
+    <string name="assistant_cap_mcp_keep_current">当前：%1$s（留空保持不变）</string>
+    <string name="assistant_cap_mcp_http_hint">请填写不含内嵌账号密码的 http:// 或 https:// 地址。HTTP 传输不使用启动命令或环境变量。</string>
+    <string name="assistant_cap_mcp_field_env">环境变量与密钥</string>
+    <string name="assistant_cap_mcp_env_add">添加变量</string>
+    <string name="assistant_cap_mcp_env_hint">已保存的密钥不会回显。留空表示保持原值，输入新值将覆盖，标记删除则在保存时清除该键。</string>
+    <string name="assistant_cap_mcp_env_leave_blank">已保存 — 留空保持不变</string>
+    <string name="assistant_cap_mcp_env_will_delete">将在保存时删除</string>
+    <string name="assistant_cap_mcp_env_keep">保留</string>
+    <string name="assistant_cap_mcp_env_key_label">变量名</string>
+    <string name="assistant_cap_mcp_env_key_placeholder">API_TOKEN</string>
+    <string name="assistant_cap_mcp_env_value_label">变量值或密钥</string>
+    <string name="assistant_cap_mcp_field_pin">加载方式</string>
+
+    <string name="assistant_cap_mcp_err_name">请输入有效的服务器名称（支持字母、数字、点、短横线，不可含 __ 或 Persona 保留名）。</string>
+    <string name="assistant_cap_mcp_err_command">Stdio 传输必须填写启动命令。</string>
+    <string name="assistant_cap_mcp_err_url">请输入不含内嵌认证信息的有效 http:// 或 https:// URL。</string>
+    <string name="assistant_cap_mcp_err_env_key">环境变量名格式无效：%1$s</string>
+    <string name="assistant_cap_mcp_save_failed">未能保存 MCP 服务器，请检查配置后重试。</string>
+
+    <string name="assistant_cap_local_skills_header">已安装的 Skills</string>
+    <string name="assistant_cap_bytes_b">%1$d B</string>
+    <string name="assistant_cap_bytes_kb">%1$.1f KB</string>
+    <string name="assistant_cap_bytes_mb">%1$.1f MB</string>
+    <string name="assistant_cap_duration_none">—</string>
+    <string name="assistant_cap_duration_ms">%1$d ms</string>
+    <string name="assistant_cap_duration_s">%1$.1f s</string>
+</resources>

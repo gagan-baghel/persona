@@ -64,6 +64,8 @@ type convOrigin struct {
 	// Ext is the extension whose token opened it (SessionView.OpenedBy): noted by the start only, never backfilled, so
 	// one opened before it was noted has none.
 	Ext string `json:"ext,omitempty"`
+	// Visitor: someone else holds it (StartParams.Visitor); noted by the start only, and kept once noted.
+	Visitor bool `json:"visitor,omitempty"`
 }
 
 type originBook struct {
@@ -88,7 +90,7 @@ func (s *Service) originsLocked(ctx context.Context) bool {
 	m := map[string]*convOrigin{}
 	if st := s.store(); st != nil {
 		if _, err := st.Setting(ctx, originsKey, &m); err != nil {
-			s.logf("load conversation origins: %v", err)
+			s.logf("conversation origins operation=load outcome=unavailable reason=store_read")
 			return false
 		}
 	}
@@ -115,29 +117,44 @@ func (s *Service) saveOriginsLocked(ctx context.Context) error {
 // originSet records a new conversation's origin and opener (ext, "" for none), replacing any backfill guess.
 // It schedules the snapshot so the start can answer without waiting for the hub.
 func (s *Service) originSet(ctx context.Context, machine, id, origin, ref, ext string) {
+	s.noteOrigin(ctx, id, convOrigin{MachineID: machine, Origin: origin, Ref: ref, Ext: ext})
+}
+
+// noteOrigin is originSet of n (its machine, origin, ref, ext and visitor), which keeps a visitor noted before.
+func (s *Service) noteOrigin(ctx context.Context, id string, n convOrigin) {
 	if id == "" {
 		return
 	}
-	if origin == "" {
-		origin = OriginUser
-	}
+	n.Origin = firstNonEmpty(n.Origin, OriginUser)
 	b := &s.origins
 	b.mu.Lock()
 	if !s.originsLocked(ctx) {
 		b.mu.Unlock()
 		return
 	}
-	if o := b.m[id]; o != nil && o.By == originByStart && o.Origin == origin && o.Ref == ref && o.Ext == ext {
+	o := b.m[id]
+	n.Visitor = n.Visitor || o != nil && o.Visitor
+	if o != nil && o.By == originByStart && o.Origin == n.Origin && o.Ref == n.Ref && o.Ext == n.Ext && o.Visitor == n.Visitor {
 		b.mu.Unlock()
 		return
 	}
-	b.m[id] = &convOrigin{MachineID: machine, Origin: origin, Ref: ref, Ext: ext, By: originByStart, At: time.Now().UTC()}
+	n.By, n.At = originByStart, time.Now().UTC()
+	b.m[id] = &n
 	err := s.saveOriginsLocked(ctx)
 	b.mu.Unlock()
 	if err != nil {
-		s.logf("save conversation origins: %v", err)
+		s.logf("conversation origins operation=save outcome=unavailable reason=store_write machine_id=%s session_id=%s", n.MachineID, id)
 	}
 	s.publishSoon()
+	if n.Origin == OriginTask {
+		if t, ok := s.pageRoutineTask(ctx, n.Ref); ok && t.PageID != "" {
+			if _, pending := s.pendingPageRoutineStartBound(n.MachineID, id); pending {
+				s.pageRoutineDiscoveryChanged()
+			} else {
+				s.pageRoutineAccessChanged(ctx)
+			}
+		}
+	}
 }
 
 // originMadeMain drops the extension that opened conversation id, which becomes the main one: it is the user's from
@@ -171,45 +188,33 @@ func (s *Service) originMadeMain(ctx context.Context, id string) error {
 // originNoted: the book has where conversation id on machine comes from, so this manager's assistant started it (the
 // start, or the backfill of one of its assistant rows). false while the book cannot be read.
 func (s *Service) originNoted(ctx context.Context, machine, id string) bool {
-	if id == "" {
-		return false
-	}
+	o, _ := s.originOf(ctx, id)
+	return id != "" && o != nil && (o.MachineID == "" || o.MachineID == machine)
+}
+
+// originOf is the book's entry for conversation id (nil for none, an entry never changed in place); known is false
+// while the book cannot be read, when there is none either.
+func (s *Service) originOf(ctx context.Context, id string) (o *convOrigin, known bool) {
 	b := &s.origins
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !s.originsLocked(ctx) {
-		return false
+	if known = s.originsLocked(ctx); known {
+		o = b.m[id]
 	}
-	o := b.m[id]
-	return o != nil && (o.MachineID == "" || o.MachineID == machine)
+	return o, known
 }
 
 // inboxOrigin reads the supervisor-eligibility fact from the origin book. known is false only when the book cannot be
 // read: a successful read without a record is non-Inbox and keeps ordinary-side behavior while asynchronous backfill
 // catches up.
 func (s *Service) inboxOrigin(ctx context.Context, machine, id string) (inbox, known bool) {
-	b := &s.origins
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.originsLocked(ctx) {
-		return false, false
-	}
-	o := b.m[id]
-	return o != nil && o.Origin == OriginInbox && (o.MachineID == "" || s.sameMachine(machine, o.MachineID)), true
+	o, known := s.originOf(ctx, id)
+	return o != nil && o.Origin == OriginInbox && (o.MachineID == "" || s.sameMachine(machine, o.MachineID)), known
 }
 
 // originMachine returns the computer recorded when conversation id was opened, or "" if unknown.
 func (s *Service) originMachine(ctx context.Context, id string) string {
-	if id == "" {
-		return ""
-	}
-	b := &s.origins
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.originsLocked(ctx) {
-		return ""
-	}
-	if o := b.m[id]; o != nil {
+	if o, _ := s.originOf(ctx, id); id != "" && o != nil {
 		return o.MachineID
 	}
 	return ""
@@ -217,13 +222,7 @@ func (s *Service) originMachine(ctx context.Context, id string) string {
 
 // taskOwnOrigin verifies that the saved destination belongs to an ordinary task conversation.
 func (s *Service) taskOwnOrigin(ctx context.Context, t schedule.Task) bool {
-	b := &s.origins
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.originsLocked(ctx) {
-		return false
-	}
-	o := b.m[t.RunSessionID]
+	o, _ := s.originOf(ctx, t.RunSessionID)
 	return o != nil && o.Origin == OriginTask && (o.Ref == "" || o.Ref == t.ID) &&
 		(o.MachineID == "" || o.MachineID == t.RunMachineID)
 }
@@ -261,8 +260,12 @@ func (s *Service) conversationOriginOf(ctx context.Context, machine, id string) 
 	return "", "", "", "", false, nil
 }
 
-func (s *Service) recordExternalAgentOrigin(ctx context.Context, p assistantwire.AgentExternalOriginParams) error {
-	return s.origins.extAgents.Record(ctx, s.store(), s.logf, s.canonical(strings.TrimSpace(string(p.MachineID))), p)
+func (s *Service) recordExternalAgentOrigin(ctx context.Context, p assistantwire.AgentExternalOriginParams) (assistantwire.AgentExternalOriginResult, error) {
+	res, err := s.origins.extAgents.RecordWithResult(ctx, s.store(), s.logf, s.canonical(strings.TrimSpace(string(p.MachineID))), p)
+	if err == nil {
+		s.publishSoon()
+	}
+	return res, err
 }
 
 func (s *Service) externalAgentOriginOf(ctx context.Context, canonMachine, session string) (role, ext string, external bool, err error) {
@@ -283,14 +286,7 @@ func (s *Service) gatherOriginEvidence(ctx context.Context) originEvidence {
 	b := &s.inbox
 	if b.loaded.Load() {
 		b.mu.Lock()
-		for _, it := range b.items {
-			if it.Agent != nil && it.Agent.SessionID != "" {
-				cp := *it
-				ag := *it.Agent
-				cp.Agent = &ag
-				ev.inbox[it.Agent.SessionID] = &cp
-			}
-		}
+		ev.inbox = b.originAgentCopiesLocked()
 		b.mu.Unlock()
 	}
 	if sc, err := s.schedule().LockedSchedule(ctx); err == nil {
@@ -346,13 +342,9 @@ func (s *Service) isAssistantRow(c proto.Session) bool {
 
 type originUndo = conversationhistory.OriginUndo[*convOrigin]
 
-func (s *Service) originOnMachine(o *convOrigin, sessionMachine string) bool {
-	return o.MachineID == "" || sessionMachine == "" || s.sameMachine(o.MachineID, sessionMachine)
-}
-
 func (s *Service) prunableOrigin(o *convOrigin, machine string, c proto.Session) bool {
 	return o != nil && o.By == originByBackfill && o.Origin != OriginSubagent && c.IsAgentIntroduced() &&
-		s.originOnMachine(o, firstNonEmpty(c.MachineID, machine))
+		conversationhistory.OriginOnMachine(o.MachineID, firstNonEmpty(c.MachineID, machine), s.sameMachine)
 }
 
 // BackfillResult is what one backfill did.
@@ -362,7 +354,7 @@ type BackfillResult struct {
 }
 
 // backfillOrigins notes an origin for every assistant conversation of the list that has none (redo: and judges the
-// backfill's own again). It never replaces one the start noted, so it can run any number of times.
+// backfill's own again). It never replaces one the start noted, and leaves a new one to a side start in flight (#35008).
 func (s *Service) backfillOrigins(ctx context.Context, machine string, list []proto.Session, redo bool) (BackfillResult, error) {
 	res := BackfillResult{Filled: map[string]int{}}
 	b := &s.origins
@@ -379,7 +371,7 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 			continue
 		}
 		o := b.m[c.SessionID]
-		if o != nil && !s.originOnMachine(o, firstNonEmpty(c.MachineID, machine)) {
+		if o != nil && !conversationhistory.OriginOnMachine(o.MachineID, firstNonEmpty(c.MachineID, machine), s.sameMachine) {
 			continue
 		}
 		seen[c.SessionID] = true
@@ -389,7 +381,7 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 			}
 			continue
 		}
-		if o != nil && (o.By != originByBackfill || !redo) || o == nil && !redo && b.checked[c.SessionID] {
+		if o != nil && (o.By != originByBackfill || !redo) || o == nil && (!redo && b.checked[c.SessionID] || s.startingAssistants.AsideStarting(s.canonical(firstNonEmpty(c.MachineID, machine)))) {
 			continue
 		}
 		todo = append(todo, c)
@@ -460,7 +452,7 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		id := g.c.SessionID
 		mid := firstNonEmpty(g.c.MachineID, machine)
 		o := b.m[id]
-		if o != nil && !s.originOnMachine(o, mid) {
+		if o != nil && !conversationhistory.OriginOnMachine(o.MachineID, mid, s.sameMachine) {
 			continue
 		}
 		remember(id)
@@ -481,7 +473,7 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 	}
 	for _, id := range offlineSubagents {
 		o := b.m[id]
-		if o == nil || o.By != originByBackfill || o.Origin != OriginUser || !s.originOnMachine(o, offlineTodo[id]) {
+		if o == nil || o.By != originByBackfill || o.Origin != OriginUser || !conversationhistory.OriginOnMachine(o.MachineID, offlineTodo[id], s.sameMachine) {
 			continue
 		}
 		remember(id)

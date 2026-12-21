@@ -192,14 +192,18 @@ export interface EngineLeg {
 export interface SessionCapabilities {
   takeover?: { running: boolean; can_resume: boolean; reason?: string };
   claude_takeover?: { running: boolean; can_resume: boolean; reason?: string };
+  /** Unified takeover mechanism hint when advertised by a newer hub/driver (proto.DriverTakeoverKind). */
+  takeover_kind?: DriverTakeoverKind;
   read?: boolean;
   send?: boolean;
   interrupt?: boolean;
   queue_edit?: boolean;
   queue_send_now?: boolean;
   approve?: boolean;
-  /** This session can receive replies to its native Codex async questions. */
+  /** This session can receive replies to its native async questions. */
   answer_questions?: boolean;
+  /** Native async question capability hint; absent falls back to descriptor/legacy Codex predicate. */
+  native_async_question?: boolean;
   terminal?: boolean;
   attach?: boolean;
   /** Whether the runtime explicitly supports session model changes. */
@@ -475,6 +479,8 @@ export interface Session {
    *  model_route / rate_limited / model_fallback_unavailable (the model Claude Code fell back to after a refusal can't
    *  be used: no "Continue"). */
   turn_error_code?: string;
+  /** Whether the failed turn had already run tool calls or produced work before the error. */
+  turn_error_after_work?: boolean;
   /** The refusal fallback still active in this session, as Claude Code recorded it (#2289). */
   model_fallback?: ModelRefusal;
   /** "Back to the configured model" was asked and no newer reply has come yet (#2528): the next start asks for `to`. Not
@@ -489,6 +495,10 @@ export interface Session {
   pending_interactions?: number;
   unseen_result?: boolean;
   queued?: string[];
+  /** Zero-based positions in queued that may already have been delivered. Review or withdraw only. */
+  queued_unconfirmed?: number[];
+  /** Recent client_msg_ids removed from a session's native queue without entering the transcript (#32509). */
+  withdrawn_queued_ids?: string[];
   /** In a Persona chat, the last this many of `queued` came from other conversations: the assistant delivers them when
    *  the turn ends, and the strip's actions leave them alone (#4342). */
   queued_relayed?: number;
@@ -521,6 +531,8 @@ export interface Session {
   is_subagent?: boolean;
   /** Introduced by an agent or Persona manager rather than opened directly by the user. */
   agent_introduced?: boolean;
+  /** Manager decision for the selective Unread list only. */
+  background_unread?: boolean;
   /** The listed session this child folds under (an Agent another Agent started: a Codex subagent, an Agent a Paseo Agent
    *  created, or an A2A subagent), set by the hub's manager (docs/protocol/protocol.md "Session hierarchy", #5120): the
    *  web never lists or counts it on its own, and draws it under that session. */
@@ -565,6 +577,8 @@ export interface Session {
    *  worker, set once that has lasted ten minutes, omitted otherwise). The state is still Working: a hint, not a state. */
   background_stalled_since?: string;
   rev?: number;
+  /** Live clear boundary when the hub/session row carries it; used to fence stale cached history. */
+  clear_floor_seq?: number;
   suggestion?: string;
   /** The suggestion names a command, a path, a link, a secret-looking string or a risky action (#4644): it is filled
    *  in, never sent with one tap. An older hub never sends it. */
@@ -622,6 +636,8 @@ export interface Session {
   pending_input?: boolean;
   /** Optional server-owned Conversation Topics rollup (#18847 Phase 2); omitted when no board exists or unavailable. */
   topic_summary?: ConversationTopicSummary;
+  /** Optional driver capability descriptor attached by a newer hub; omitted on older hubs. */
+  driver?: DriverDescriptorWire;
 }
 
 /** Lightweight Conversation Topics rollup attached to an assistant conversation row when a durable board exists
@@ -711,6 +727,8 @@ export interface LoopInfo {
 export interface BackgroundTask {
   id: string;
   kind: string;
+  /** A service that can outlive the turn and stays in the background panel. */
+  daemon?: boolean;
   description?: string;
   command?: string;
   output_file?: string;
@@ -723,6 +741,10 @@ export interface BackgroundTask {
   expires_at?: string;
   /** A workflow: its run in Session.workflows. */
   run_id?: string;
+}
+
+export function isBlockingBackground(task: BackgroundTask): boolean {
+  return !task.daemon;
 }
 
 /** A Claude Code workflow run (the Workflow tool, proto.Workflow; docs/protocol/protocol.md "workflows"). */
@@ -841,6 +863,12 @@ export interface FoldToolView {
   view: Record<string, unknown>;
 }
 
+/** One category count inside a server-side background fold (proto.FoldCategoryCount). */
+export interface FoldCategoryCount {
+  kind: string;
+  count: number;
+}
+
 /** What model requests used (proto.TokenUsage): tokens by kind, `in` without the cache; `cache_write_1h` is the part of
  *  `cache_write` written for an hour; `fast`: Claude Code's fast speed. Entries with the same `id` (and model) are one
  *  report, counted once. */
@@ -874,6 +902,7 @@ export interface Botmux {
 }
 
 export interface Item {
+  stored?: { machine_id?: string; session_id?: string; history?: string; item_id?: string; complete?: boolean };
   id: string;
   seq: number;
   ts?: string;
@@ -897,7 +926,7 @@ export interface Item {
   narration?: boolean;
   codex_heartbeat_quiet?: boolean;
   task?: TaskNote;
-  fold?: { items: number; tools: number; thoughts: number; until?: string; through_seq: number; through_id?: string; images?: FoldImage[]; tasks?: FoldTaskSnapshot[]; plan_snapshot?: PlanSnapshot; latest_thinking?: Item; supervision_user?: boolean; changes?: FoldChange[] | null; usage?: TokenUsage[]; sources?: FoldSource[]; botmux?: Botmux[]; tool_views?: FoldToolView[] };
+  fold?: { items: number; tools: number; thoughts: number; errors?: number; tool_names?: string[]; until?: string; through_seq: number; through_id?: string; scope?: "work" | "background" | (string & {}); rounds?: number; categories?: FoldCategoryCount[]; images?: FoldImage[]; tasks?: FoldTaskSnapshot[]; plan_snapshot?: PlanSnapshot; latest_thinking?: Item; supervision_user?: boolean; owner_alert?: "none" | "attempt" | (string & {}); unrecovered_error?: "none" | "unrecovered" | (string & {}); changes?: FoldChange[] | null; usage?: TokenUsage[]; sources?: FoldSource[]; botmux?: Botmux[]; tool_views?: FoldToolView[] };
   /** Out-of-band declarative UI views returned by a tool call (#14730); never sent to model runtimes. */
   tool_views?: unknown[];
   image?: { mime: string; data?: string; lazy?: boolean; size?: number; width?: number; height?: number; version?: string; source_machine?: string };
@@ -953,6 +982,12 @@ export interface Item {
   branch_ref?: BranchRef;
   /** Client-only promotion evidence transferred from a removed Fold.supervision_user during an overlapping merge. */
   supervisionUser?: boolean;
+  /** Client-only alert-attempt evidence transferred from a removed Fold.owner_alert during an overlapping merge. */
+  ownerAlertAttempt?: boolean;
+  /** Client-only unrecovered-error evidence transferred from a removed Fold during an overlapping merge (B06). */
+  unrecoveredError?: boolean;
+  /** Client-only protected fold span retained while a flagged fold is only partially replaced or reconciled. */
+  protectedSpan?: { from: { seq: number; id?: string }; through: { seq: number; id?: string } };
   /** The wire field behind it (proto.Item.SupervisionUser, `supervision_user`): a user's visible action folded into this
    *  work item. Absent from older nodes; either spelling promotes a round. */
   supervision_user?: boolean;
@@ -1305,6 +1340,8 @@ export interface Interaction {
   message_preview?: ApprovalMessagePreview;
   /** The manager proved this shell card's command only reads (`docs/protocol/protocol.md`, "Read-only commands"). */
   read_only_command?: boolean;
+  /** Asked only because its computer did not confirm every path this read-only command reads is in its workspace (`docs/protocol/protocol.md`, "Read-only commands"). */
+  read_paths_unconfirmed?: boolean;
   /** A trusted connector gate marked this as an outward write on behalf of the owner. */
   outward_write?: boolean;
   /** The decision class from a trusted server-produced card. Older servers can omit it. */
@@ -1466,6 +1503,139 @@ export interface Launcher {
   /** A Persona-managed provider pi on this computer can use too (docs/integrations/pi.md "Persona's model providers");
    *  absent for every other launcher and from an older hub. */
   pi?: boolean;
+  /** Optional driver capability descriptor for this launcher's family (proto.Launcher.Driver); omitted by older hubs. */
+  driver?: DriverDescriptorWire;
+}
+
+/** Closed canonical driver families on the descriptor wire (proto.DriverFamily); unknown values degrade cleanly. */
+export type DriverFamily = "" | "claude" | "codex" | "agy" | "traex" | (string & {});
+
+/** Closed driver mechanism vocabulary (proto.DriverProtocol); unknown values degrade cleanly. */
+export type DriverProtocol = "" | "cli" | "app-server" | "acp" | (string & {});
+
+/** Closed Persona permission-mode vocabulary on the descriptor wire (proto.DriverPermissionMode). */
+export type DriverPermissionMode = "" | "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions" | (string & {});
+
+/** Closed effort-level union advertised by built-in drivers (proto.DriverEffortLevel). */
+export type DriverEffortLevel = "" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | (string & {});
+
+export type DriverIconKind = "builtin" | "extension" | "url" | (string & {});
+
+export interface DriverIconWire {
+  kind?: DriverIconKind;
+  key?: string;
+  path?: string;
+}
+
+export interface DriverBrandWire {
+  accent?: string;
+  glyph?: string;
+}
+
+export interface DriverModeMappingWire {
+  permission?: Record<string, string>;
+  effort?: Record<string, string>;
+}
+
+export interface DriverUsesWire {
+  interactive_session?: boolean;
+  hosted_assistant?: boolean;
+  model_invocation?: boolean;
+  model_discovery?: boolean;
+  health_probe?: boolean;
+  terminal_pane?: boolean;
+  resume_session?: boolean;
+}
+
+export interface DriverDispatchWire {
+  native_inbox?: boolean;
+  native_review?: boolean;
+  companion?: boolean;
+  headless?: boolean;
+  needs_assistant_backend?: boolean;
+  chat_modes?: boolean;
+}
+
+export interface DriverRuntimeWire {
+  wire_protocols?: string[];
+  effort_via?: string;
+  live_switch?: string[];
+  resume_across_channel?: boolean;
+  model_families?: string[];
+  managed?: boolean;
+}
+
+export interface DriverBehaviorsWire {
+  first_message_direct_start?: boolean;
+  rewind?: boolean;
+  fork?: boolean;
+  run_here?: boolean;
+  terminal_claim?: boolean;
+  transcript_kinds?: string[];
+  history?: boolean;
+  checkpoint?: boolean;
+  assistant?: boolean;
+  model_run?: boolean;
+  model_catalog?: boolean;
+  usage_reader?: boolean;
+  hook_install?: boolean;
+}
+
+export type DriverTakeoverKind = "claude" | "codex" | "driver" | (string & {});
+
+export interface DriverTakeoverWire {
+  supported?: boolean;
+  kind?: DriverTakeoverKind;
+}
+
+export type DriverAttestation = "none" | "pid-lineage" | "verified-companion" | "sandbox-relay" | (string & {});
+
+export interface DriverOriginWire {
+  inbox_policy?: boolean;
+  attestation?: DriverAttestation;
+}
+
+export type DriverPackageKind = "builtin" | "extension" | (string & {});
+
+export interface DriverPackageWire {
+  kind?: DriverPackageKind;
+  name?: string;
+  version?: string;
+  path?: string;
+}
+
+/** Optional wire projection of an agent driver's capability descriptor (proto.DriverDescriptorWire). */
+export interface DriverDescriptorWire {
+  version?: number;
+  family?: DriverFamily;
+  protocol?: DriverProtocol;
+  ext_id?: string;
+  runtime_id?: string;
+
+  display_name?: string;
+  aliases?: string[];
+  icon?: DriverIconWire;
+  brand?: DriverBrandWire;
+  search_terms?: string[];
+
+  permission_modes?: DriverPermissionMode[];
+  refuses_start_permission_modes?: boolean;
+  chat_permission_modes?: DriverPermissionMode[];
+  inbox_permission_modes?: DriverPermissionMode[];
+  effort_levels?: DriverEffortLevel[];
+  default_effort?: DriverEffortLevel;
+  allow_auto_effort?: boolean;
+  mode_mapping?: DriverModeMappingWire;
+
+  uses?: DriverUsesWire;
+  dispatch?: DriverDispatchWire;
+  runtime?: DriverRuntimeWire;
+  behaviors?: DriverBehaviorsWire;
+
+  takeover?: DriverTakeoverWire;
+  origin_attestation?: DriverOriginWire;
+  guest_isolation?: boolean;
+  package?: DriverPackageWire;
 }
 
 /** A launcher's health record on one computer (#1643). */
@@ -1539,6 +1709,42 @@ export interface AutoFreshSegmentSettings {
   max_tokens_max?: number;
 }
 
+export interface FormerMain {
+  machine_id: string;
+  session_id: string;
+  until: string;
+}
+
+/** The hub returns null until a choice is saved. Older hubs omit unsupported fields. */
+export type UILabChoice = boolean | null;
+
+/** How early an assistant turns on new features (docs/architecture/feature-channels.md). */
+export type FeatureChannel = "stable" | "beta" | "dev";
+
+/** Where a feature with a Labs discovery window is presented for the manager's projected calendar day. */
+export type FeatureDisplayPlacement = "labs" | "advanced";
+
+/** What the manager decides for one registered feature on GET /api/v1/assistant, while it names `feature_channels`. */
+export interface FeatureDecision {
+  id: string;
+  stage: "dev" | "beta" | "stable" | "deprecated";
+  effective: boolean;
+  source: "lock" | "dependency" | "override" | "file_default" | "kept_previous" | "channel";
+  /** Omitted by managers from before it: read as "none". */
+  cost?: "model" | "none";
+  /** Omitted by older managers or features without a Labs discovery window. */
+  display_placement?: FeatureDisplayPlacement;
+  /** Named advanced settings destination (for example, "appearance.sidebar-keep-place" or "agents.highlights"). */
+  settings_target?: string;
+}
+
+/** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+export interface GitHubAuthStatus {
+  state: "ready" | "missing" | "error";
+  reason?: string;
+  checked_at?: string;
+}
+
 export interface AssistantInfo extends TodoReadMetadata {
   /** Omitted by older hubs; zero is an authoritative empty list. */
   sidebar?: { unarchived_chat_count: number } | null;
@@ -1546,6 +1752,20 @@ export interface AssistantInfo extends TodoReadMetadata {
   machine_handoffs?: boolean;
   /** Opt in to the Sorting model for complex approval explanations. Omitted by older managers. */
   approval_plain_explain?: boolean;
+  auto_approve_reversible_settings?: boolean;
+  verify_drawer?: UILabChoice;
+  review_report?: UILabChoice;
+  health_main_chat?: UILabChoice;
+  sidebar_keep_place?: UILabChoice;
+  code_projects?: UILabChoice;
+  /** Hide the pinned Focused/Full log switch bar in direction conversations (#33228); null until a choice is saved. */
+  hide_leader_view_bar?: UILabChoice;
+  /** Derived-sidebar chat rows open the derived work popover on plain click; null means the historical default (on). */
+  sidebar_derived_click_popover?: UILabChoice;
+  /** The feature channel and what it decides; omitted by managers without `feature_channels`. */
+  feature_channel?: FeatureChannel;
+  features?: FeatureDecision[];
+  feature_channel_changes?: Partial<Record<FeatureChannel, { on: string[]; off: string[] }>>;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
   dictation_transcription_mode?: "auto" | "hub" | "device";
@@ -1556,8 +1776,12 @@ export interface AssistantInfo extends TodoReadMetadata {
   launcher?: string;
   cwd?: string;
   main?: string;
+  /** Ongoing Health chat, only in a Health-space list when available. */
+  main_session_id?: string;
   /** The previous main chat, when automatically archived by this manager. */
   main_rotated_from?: { machine_id: string; session_id: string };
+  /** Previous main chats replaced via New main chat or Clear context, newest first. */
+  former_main?: FormerMain[];
   /** Starting sections within the same chat. Older managers omit the setting. */
   auto_fresh_segment?: AutoFreshSegmentSettings;
   timezone?: string;
@@ -1570,12 +1794,22 @@ export interface AssistantInfo extends TodoReadMetadata {
   pinned_conversations?: ConversationPin[];
   /** True when both the current Hub and Manager support ordinary conversation pins and end-and-pin (#31269). */
   conversation_pins_supported?: boolean;
+  /** True when conversation pins and directions are orthogonal (P ∩ {M, B} = ∅; directions may be pinned or unpinned, #32533). */
+  conversation_pins_orthogonal?: boolean;
   /** "Fold background rounds" in effect (#4314, docs/assistant/assistant.md "Background rounds"); absent from an older hub, which means on. */
   main_background_folded?: boolean;
   /** "Follow-up messages while replying" in effect. Off by default and absent from older managers. */
   interject_background?: boolean;
   /** Opt-in to fold routine relay replies and skip their finished notification in the main conversation. */
   fold_routine_relay_replies?: boolean;
+  /** Opt-in to detach routine background rounds and scheduled conclusions out of main chat (#24004); default off. */
+  main_background_to_notifications?: boolean;
+  /** Server-persisted monotonic read watermarks for detached background surfaces (#24004). */
+  background_seen?: {
+    main_seen_at?: string;
+    main_seen_by_session?: Record<string, string>;
+    routines_seen_at?: string;
+  };
   /** "Show scheduled task chats" in the sidebar's Recent (#8324, lib/recent-task-chats.ts): one value on the hub for all
    *  of the user's devices, off by default; absent from an older hub (no switch, and Recent leaves them out). */
   recent_task_chats?: boolean;
@@ -1595,8 +1829,6 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** The background supervisor's conversation (#4927, lib/background-supervisor.ts): its session id once the hub made
    *  it; absent before that and from an older hub. Read-only. */
   background_supervisor?: string;
-  /** Compatibility signal for managers using the unified to-do projection. */
-  todos_v2?: boolean;
   /** Task Kernel Labs toggle (#19908). On by default and absent from older hubs. */
   tasks_kernel?: boolean;
   /** Auto-clear unseen badges for autonomously completed to-dos under todos_v2 (#16098, #16111); defaults to "all_autonomous". */
@@ -1611,18 +1843,18 @@ export interface AssistantInfo extends TodoReadMetadata {
   todos_v2_quiet_hours?: string;
   /** Digest batching window in minutes (0, 30, 60, or 120) for non-urgent notifications under todos_v2 (#16433). */
   todos_v2_digest_window_minutes?: TodosV2DigestWindowMinutes;
-  /** Older managers may not support editing channel routes. */
-  integrations_v2?: boolean;
   /** Experimental chat timeline highlights Labs toggle (#18813, #18863); off by default and absent from older hubs. */
   timeline_highlights?: boolean;
   /** Experimental collaboration roles and compact handoffs (#26447); off by default and absent from older managers. */
   collaboration_roles?: boolean;
+  /** Atomic workspace + conversation rewind from a turn checkpoint Labs toggle; off by default and absent from older hubs. */
+  workspace_checkpoint_rewind?: boolean;
   /** Covered-by task relation (#31238); off by default and absent from older hubs. */
   covered_by_task?: boolean;
   /** Experimental Agents Highlights tab Labs toggle (#18803, #18807); off by default and absent from older hubs. */
   agents_highlights?: boolean;
   /** null until saved, absent on managers without this UI lab. */
-  focused_directions?: boolean | null;
+  focused_directions?: UILabChoice;
   /** Visual answer density preference: "auto" (default), "compact", or "text_only". */
   visual_answers_density?: "auto" | "compact" | "text_only";
   /** Phase 1 borderless container & semantic `--p-*` theme injection Lab toggle; off by default. */
@@ -1633,13 +1865,19 @@ export interface AssistantInfo extends TodoReadMetadata {
   worktree_build_cache?: boolean;
   /** Separate chats and dispatched/local work in the sidebar Labs toggle; off by default and absent from older managers. */
   sidebar_derived_nav?: boolean;
+  /** Group main-chat context controls and prior main chats under Context in the main Assistant chat menu; off by default and absent from older managers. */
+  main_context_menu?: UILabChoice;
   /** More legible chat work rows Labs toggle (#30031); off by default and absent from older managers. */
   readable_work_rows?: boolean;
   /** Absent on older hubs, null until a shared choice is saved. */
-  task_detail_tabs?: boolean | null;
-  rpg_role_icons?: boolean | null;
+  task_detail_tabs?: UILabChoice;
+  rpg_role_icons?: UILabChoice;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];
+  /** Active code-delivery closeout rule; absent from older hubs and before the profile loads. */
+  delivery_gate?: string;
+  /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+  github_auth_status?: GitHubAuthStatus;
   conversations: Session[];
 }
 
@@ -1693,11 +1931,12 @@ export interface SessionLive {
   thought_s?: number;
   /** Generation is paused (for example, while a tool call executes), so token-rate measuring pauses. */
   paused?: boolean;
-  /** The model request error Claude is retrying, without the countdown or attempt suffix. */
+  /** The model request error being retried (Claude's screen, or the Antigravity runtime from agy's transcript), without
+   *  the countdown or attempt suffix. */
   retry_error?: string;
-  /** Current model request attempt, as shown on screen. */
+  /** Current model request attempt (the first retry is attempt 2). */
   retry_attempt?: number;
-  /** Maximum number of attempts, as shown on screen. */
+  /** Maximum number of attempts, when known: Claude shows it; agy does not say, so its retries have none. */
   retry_max?: number;
   /** When the node read it (RFC 3339). */
   at?: string;

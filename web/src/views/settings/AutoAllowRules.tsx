@@ -14,36 +14,61 @@ export function AutoAllowRules({ client, ownerCurrent }: { client: ScopedAssista
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
-  const life = useRef({ live: false, seq: 0 });
+  const life = useRef({ live: false, seq: 0, busy: false, controller: null as AbortController | null });
   const current = () => life.current.live && ownerCurrent();
-  const read = async () => {
+  const read = async (keepProblem = false) => {
     const seq = ++life.current.seq;
+    life.current.controller?.abort();
+    const controller = new AbortController();
+    life.current.controller = controller;
     try {
-      const value = await listAutoAllowRules(client);
-      if (current() && seq === life.current.seq) { setRules(value.rules); setProblem(""); }
+      const value = await listAutoAllowRules(client, controller.signal);
+      if (current() && seq === life.current.seq) {
+        setRules(value.rules);
+        if (!keepProblem) setProblem("");
+      }
     } catch {
-      if (current() && seq === life.current.seq) setProblem(t("settings-sent.auto_rules_error"));
+      if (current() && seq === life.current.seq && !controller.signal.aborted && !keepProblem) {
+        setProblem(t("settings-sent.auto_rules_error"));
+      }
+    } finally {
+      if (life.current.controller === controller) life.current.controller = null;
     }
   };
   useEffect(() => {
     const l = life.current;
     l.live = true;
     const stop = visiblePoll(() => { void read(); }, 0, documentPage);
-    return () => { l.live = false; l.seq++; stop(); };
+    return () => {
+      l.live = false;
+      l.seq++;
+      l.busy = false;
+      l.controller?.abort();
+      l.controller = null;
+      stop();
+    };
     // Keyed by the owning settings lifetime; props do not restart reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const revoke = async (id: string | null) => {
-    if (busy || !current()) return;
+    if (life.current.busy || !current()) return;
+    life.current.busy = true;
     setBusy(id ?? "all");
+    let failed = false;
     try {
       if (id) await revokeAutoAllowRule(client, id);
       else await revokeAllAutoAllowRules(client);
       if (current()) { setProblem(""); setConfirmAll(false); }
     } catch {
-      if (current()) setProblem(t("settings-sent.auto_rules_revoke_error"));
+      failed = true;
+      if (current()) { setProblem(t("settings-sent.auto_rules_revoke_error")); setConfirmAll(false); }
     } finally {
-      if (current()) { await read(); setBusy(null); }
+      try {
+        if (current()) await read(failed);
+      } finally {
+        life.current.busy = false;
+        if (current()) setBusy(null);
+      }
     }
   };
   return <>
@@ -68,7 +93,7 @@ export function AutoAllowRules({ client, ownerCurrent }: { client: ScopedAssista
       <Button tone="quiet" disabled={busy !== null} onClick={() => setConfirmAll(false)}>{t("common.cancel")}</Button>
       <Button tone="primary" busy={busy === "all"} onClick={() => { void revoke(null); }}>{t("settings-sent.auto_rules_revoke_all")}</Button>
     </>}>
-      <p className="text-sm text-ink-2">{t("settings-sent.auto_rules_revoke_all_confirm")}</p>
+      <p className="text-meta text-ink-2">{t("settings-sent.auto_rules_revoke_all_confirm")}</p>
     </Dialog>
   </>;
 }

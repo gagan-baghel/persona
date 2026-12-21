@@ -12,6 +12,12 @@ import type { Session } from "./types";
 const both = [AGENT_ARCHIVES_FEATURE, AGENT_ARCHIVE_CLOSE_FEATURE];
 const open: Session = { machine_id: "mac", session_id: "s1", title: "Fix the build", cwd: "/w/app", status: "idle", state: "idle", agent: "claude", pane_id: "w1:p1" };
 
+it("allows archiving with only a daemon and waits for a finite command", () => {
+  const daemon = { id: "preview", kind: "shell", daemon: true };
+  expect(archiveBusy({ ...open, background: [daemon] })).toBe(false);
+  expect(archiveBusy({ ...open, background: [daemon, { id: "build", kind: "shell" }] })).toBe(true);
+});
+
 describe("unanswerable Claude background sessions", () => {
   const blocked: Session = { ...open, pane_id: undefined, source_kind: "claude_bg", status: "blocked", state: "needs_you", pending_interactions: 0 };
 

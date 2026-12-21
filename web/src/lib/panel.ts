@@ -2,7 +2,8 @@
 // Agent or task opened from a conversation (lib/agent-open.ts), or the terminal opened from one of those panels.
 // One panel at a time: opening from outside replaces it and clears the back stack; drilling in from inside the active
 // side panel pushes the previous panel onto a bounded back stack. Session panels close when the page moves to another
-// conversation; a link, a task and an Agent stay until closed (they are not tied to the conversation they came from).
+// conversation; a link, a task, an Agent and an extension's side panel stay until closed (they are not tied to the
+// conversation they came from).
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import type { DiffScope, MarkdownAnchor } from "./comments";
 import type { MessagePinRole } from "./message-pins";
@@ -31,6 +32,11 @@ interface SidePanelHeaderControls {
   expandButton?: ReactNode;
   closeButton?: ReactNode;
   openTerminal?: (mid: string, sid: string) => void;
+  /** In the workspace's tabs (#30419): the tab row holds ⤢ and ×, so a panel's header is a slim bar under it. */
+  compact?: boolean;
+  /** Beside a Persona chat (#30419, D12): the picker of the Agent the tabs show, drawn as the slim bar's title of the
+   *  panels that are that Agent's. */
+  picker?: ReactNode;
 }
 
 export const SidePanelHeaderContext = createContext<SidePanelHeaderControls>({});
@@ -97,11 +103,18 @@ export type Panel =
   /** A task of a conversation, opened from it while Agents open in the side panel (lib/agent-open.ts, #5424): its
    *  Agent's chat (docs/assistant/unified-entry.md "Task details"). `manager` scopes ids shared by assistants. */
   | { kind: "task"; todo: string; manager?: string; agent?: TaskPanelAgent }
-  | { kind: "conversation-tasks"; mid: string; sid: string; manager: string }
+  /** The Workspace button uses Tasks as its fallback. A direct request for Tasks always opens the list. */
+  | { kind: "conversation-tasks"; mid: string; sid: string; manager: string; workspaceDefault?: boolean }
   /** An Agent opened from a conversation while Agents open in the side panel (#5424), one no task stands for (#1113)
    *  included: its chat. */
   | { kind: "agent"; mid: string; sid: string }
   | { kind: "terminal"; mid: string; sid: string }
+  /** An Agent chat's session overview as the first tab of the right-hand workspace (#30419, the owner's D3, Settings › Labs):
+   *  the chat draws its overview into the panel (views/shell/overlays/SidePanel.tsx OverviewSlot), not beside itself. */
+  | { kind: "overview"; mid: string; sid: string }
+  /** The right-hand workspace's New tab (#35847, Settings › Labs): what the conversation `mid` / `sid` (a Persona chat's:
+   *  mid "") can open there, to choose one (views/WorkspaceRow.tsx NewTabPage; lib/workspace.ts openNewTab). */
+  | { kind: "new-tab"; mid: string; sid: string }
   /** A lead's Team (#5180, lib/team.ts): its workers' strip and the conversation of `worker` (else the one lib/team.ts
    *  shownWorker picks). `sid` is the lead's: the panel stays while the page shows the lead. */
   | { kind: "team"; mid: string; sid: string; worker?: string; at?: string }
@@ -121,6 +134,10 @@ export type Panel =
   /** The session's dev server in a headless browser on its computer (docs/web/preview.md); `port` / `path`: the one to
    *  show (a localhost link of a reply), else the one shown last or the first running one. */
   | { kind: "preview"; mid: string; sid: string; cwd: string; port?: number; path?: string }
+  /** An extension's side panel page (placement side_panel, docs/extensions/extensions.md "Side panel pages"): drawn
+   *  beside whatever page is open and, like a link, it stays open across navigation, so the page keeps its state while
+   *  the user moves between pages. `manager`: whose extension (none: the default's). */
+  | { kind: "extension"; extension: string; ui: string; manager?: string }
   /** Subscription quota limits and unconnected providers (#19348): stays open across navigation like a link panel. */
   | { kind: "usage" }
   /** A computer's live screen beside a chat (the owner, 2026-12-04: as the phone opens it from a chat, without leaving
@@ -205,6 +222,8 @@ function panelTargetKey(p: Panel): string {
     case "changes":
     case "agent":
     case "terminal":
+    case "overview":
+    case "new-tab":
     case "team":
     case "sides":
     case "background":
@@ -227,6 +246,8 @@ function panelTargetKey(p: Panel): string {
       return `card-details:${p.key}`;
     case "screen":
       return `screen:${p.mid}`;
+    case "extension":
+      return `extension:${p.manager ?? ""}:${p.extension}/${p.ui}`;
   }
 }
 
@@ -239,7 +260,39 @@ const emit = () => listeners.forEach((l) => l());
 /** Calls `l` whenever the open panel or the back stack changes; returns the unsubscribe. */
 export const subscribePanel = sub;
 
+let sidePanelPreloader: (() => void) | null = null;
+
+/** Register the SidePanel chunk preloader from the host without pulling SidePanel into the startup bundle. */
+export function registerSidePanelPreloader(fn: () => void) {
+  sidePanelPreloader = fn;
+  return () => {
+    if (sidePanelPreloader === fn) sidePanelPreloader = null;
+  };
+}
+
+/** Warm the SidePanel chunk on user intent (hover, focus, or panel open). */
+export function preloadSidePanel() {
+  sidePanelPreloader?.();
+}
+
+// The side-question action warms both the side panel and the side-question panel together. The chunk owner registers
+// the pair so chat content can request the warm-up without importing the protected chunk module.
+let sideQuestionPreloader: (() => unknown) | null = null;
+
+export function registerSideQuestionPreloader(fn: () => unknown) {
+  sideQuestionPreloader = fn;
+  return () => {
+    if (sideQuestionPreloader === fn) sideQuestionPreloader = null;
+  };
+}
+
+/** Warm the side panel plus the side-question panel chunks on user intent. */
+export function preloadSideQuestionPanels(): unknown {
+  return sideQuestionPreloader?.();
+}
+
 export function openPanel(p: Panel | null, options?: OpenPanelOptions) {
+  if (p) preloadSidePanel();
   pendingVideo = p?.kind === "file" && options?.playVideo ? p : null;
   // a subagent's conversation is not opened (#5030): its parent's chat, at the subagent's card
   if (p?.kind === "agent") p = { ...p, sid: followSubagentLink(p.mid, p.sid) };
@@ -329,6 +382,7 @@ export function togglePanel(p: Panel) {
   const c = current;
   const sameKind = c && c.kind === p.kind && (
     c.kind === "usage"
+    || (c.kind === "extension" && panelTargetKey(c) === panelTargetKey(p))
     || (
       "mid" in c && "mid" in p && c.mid === p.mid
       && ("sid" in c && "sid" in p ? c.sid === p.sid : true)
@@ -336,6 +390,17 @@ export function togglePanel(p: Panel) {
     )
   );
   openPanel(sameKind ? null : p, { push: false });
+}
+
+/** Opens (or, when it is the one open, closes) an extension's side panel page beside the current page
+ *  (docs/extensions/extensions.md "Side panel pages"). */
+export function toggleExtensionPanel(extension: string, ui: string, manager?: string) {
+  togglePanel({ kind: "extension", extension, ui, ...(manager ? { manager } : {}) });
+}
+
+/** Whether the panel open now is extension `extension`'s side panel page `ui`. */
+export function isExtensionPanel(p: Panel | null, extension: string, ui: string): boolean {
+  return p?.kind === "extension" && p.extension === extension && p.ui === ui;
 }
 
 export function usePanel(): Panel | null {

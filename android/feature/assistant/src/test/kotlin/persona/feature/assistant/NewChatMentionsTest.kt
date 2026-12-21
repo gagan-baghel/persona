@@ -47,8 +47,8 @@ class NewChatMentionsTest {
     @Before fun setup() = AssistantManagerChoice.choose("hub", null, "assistant")
     @After fun cleanup() = AssistantManagerChoice.reset()
 
-    private class Hub(main: SessionKey) : AssistantRepository, MessageSender, MainConversationSender {
-        override val assistant = MutableStateFlow(AssistantSnapshot(mainSession = main))
+    private class Hub(initial: AssistantSnapshot) : AssistantRepository, MessageSender, MainConversationSender {
+        override val assistant = MutableStateFlow(initial)
         override val outbox = MutableStateFlow(emptyList<OutboxMessage>())
         val sent = mutableListOf<Pair<SessionKey, String>>()
         override suspend fun refresh() = Unit
@@ -74,8 +74,13 @@ class NewChatMentionsTest {
         override suspend fun show(machineId: String, cwd: String, hash: String) = throw UnsupportedOperationException()
     }
 
-    private fun mount(machine: Machine = Machine(), needs: List<NeedsYouLine> = emptyList(), still: Boolean = true): Hub {
-        val hub = Hub(main)
+    private fun mount(
+        machine: Machine = Machine(),
+        needs: List<NeedsYouLine> = emptyList(),
+        still: Boolean = true,
+        snapshot: AssistantSnapshot = AssistantSnapshot(mainSession = main),
+    ): Hub {
+        val hub = Hub(snapshot)
         rule.setContent {
             PersonaTheme(reduceMotion = still, style = AppStyle.Glass) {
                 CompositionLocalProvider(LocalManagerRoster provides ManagerRoster(listOf(
@@ -184,5 +189,44 @@ class NewChatMentionsTest {
         rule.onAllNodesWithText("Plan ready", substring = true).assertCountEquals(0)
         type("Hello")
         rule.onNodeWithText("Plan ready", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun newChatMentionsDirectionsFromSnapshotAndSendsToNewConversation() {
+        val release = Session(
+            machineId = "mac",
+            sessionId = "release-lead",
+            title = "Release planning",
+            assistant = true,
+            lastText = "Release checklist is ready.",
+        )
+        val hub = mount(
+            snapshot = AssistantSnapshot(
+                mainSession = main,
+                conversations = listOf(
+                    Session(machineId = "mac", sessionId = "main", title = "Main chat", assistant = true),
+                    release,
+                ),
+                leaders = listOf("main", release.sessionId),
+                directionNames = mapOf(release.sessionId to "Release Review"),
+            ),
+        )
+        type("@")
+        rule.onNodeWithText("Directions").assertIsDisplayed()
+        rule.onNodeWithText("Release Review").assertIsDisplayed()
+        rule.onNodeWithText("Photo sync").assertIsDisplayed()
+
+        rule.onNodeWithText("Release Review").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Quoting direction Release Review").assertIsDisplayed()
+        type("Check this against the latest release")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.waitUntil(5_000) { hub.sent.isNotEmpty() }
+
+        val (target, text) = hub.sent.single()
+        assertEquals(SessionKey("mac", "new"), target)
+        assertTrue(text, text.contains("""direction_id="release-lead""""))
+        assertTrue(text, text.contains("""conversation_id="release-lead""""))
+        assertTrue(text, text.contains("""url="persona://session/mac/release-lead""""))
+        assertTrue(text, text.endsWith("</persona-context>\n\nCheck this against the latest release"))
     }
 }

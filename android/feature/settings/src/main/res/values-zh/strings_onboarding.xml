@@ -37,7 +37,7 @@
     <string name="settings_onb_purpose_agent_new">新开的 Agent</string>
     <string name="settings_onb_assigned">现在用它：%1$s。</string>
     <string name="settings_onb_assigned_both">现在用它：%1$s、%2$s。</string>
-    <string name="settings_onb_kept">%1$s：%2$s</string>
+    <string name="settings_onb_kept">保留 %1$s 原样：%2$s</string>
     <string name="settings_onb_kept_customized">没有改，你选过别的模型，保留你的选择。</string>
     <string name="settings_onb_kept_incompatible">没有改，它跑不了这个供应商。</string>
     <string name="settings_onb_kept_failed">没改成，可以在「模型配置」里手动选。</string>
@@ -55,13 +55,13 @@
     <string name="settings_onb_connect_target_web">浏览器</string>
     <string name="settings_onb_connect_qr_app">App 配对二维码</string>
     <string name="settings_onb_connect_qr_web">网页登录二维码</string>
-    <string name="settings_onb_connect_hint_app">在新设备的 Persona 配对页扫这个码。Mac 和 Android 也可以拷贝配对链接后粘贴。</string>
+    <string name="settings_onb_connect_hint_app">在新设备的 Persona 配对页扫这个码。Mac 和 Android 也可以复制配对链接后粘贴。</string>
     <string name="settings_onb_connect_hint_web">用另一台手机的相机扫码，直接在浏览器里打开；或把登录链接拷到另一台电脑的浏览器。</string>
     <string name="settings_onb_connect_web_old">这个 hub 版本还不能给浏览器出登录码，先升级 hub。</string>
     <string name="settings_onb_connect_loopback">这台手机经本机转发连 hub，这个登录链接在别的设备上打不开。</string>
-    <string name="settings_onb_connect_copy_app">拷贝配对链接</string>
-    <string name="settings_onb_connect_copy_web">拷贝登录链接</string>
-    <string name="settings_onb_copied">已拷贝</string>
+    <string name="settings_onb_connect_copy_app">复制配对链接</string>
+    <string name="settings_onb_connect_copy_web">复制登录链接</string>
+    <string name="settings_onb_copied">已复制</string>
     <string name="settings_onb_connect_expires">%1$s 后失效，只能用一次</string>
     <string name="settings_onb_connect_expired">这个码已经过期</string>
     <string name="settings_onb_connect_expired_hint">重新生成一个，再在新设备上扫。</string>

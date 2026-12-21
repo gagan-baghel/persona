@@ -482,8 +482,12 @@ test('4. NativeFloatWindow guards phone fallbacks, drives API 26 floatView & cre
   assert.equal(fw.floatViewSupported, true);
   assert.equal(fw.isPCOrTablet(), true);
 
-  // Open float pulse
-  const fvOpened = await fw.openFloatPulse({
+  // Binding a capable stage and receiving a fleet update must not open a window.
+  fw.updatePulseSummary({ hubId: 'hub-1', scope: 'scope:hub-1:mgr-a', connected: true, needsYou: 1, working: 0, unread: 0 });
+  assert.equal(fw.floatPulseActive, false);
+  assert.deepEqual(fvEvents, []);
+  assert.equal(subWins.size, 0);
+  const fvOpened = await fw.toggleFloatPulse({
     hubId: 'hub-1', scope: 'scope:hub-1:mgr-a', connected: true,
     needsYou: 1, working: 2, unread: 0,
     topPendingTitle: 'Approve bash', topPendingMachine: 'm1', topPendingSession: 'sess-1'
@@ -573,10 +577,12 @@ test('5. ArkUI V2 wiring, >= 44vp touch targets, a11y labels, EntryAbility hooks
   assert.match(entryAbility, /topPendingManager:\s*topManager/);
 
   const indexEts = readMain('ets/pages/Index.ets');
+  const indexSheetHosts = readMain('ets/pages/IndexSheetHosts.ets');
   assert.match(indexEts, /@Monitor\('desktopStatusBar\.quickCommandSignal'\)/);
   assert.match(indexEts, /@Monitor\('desktopStatusBar\.detachCodeSignal'\)/);
   assert.match(indexEts, /@Monitor\('floatWindow\.codeSubWindowOpen'\)/);
-  assert.match(indexEts, /in_chat_screen\.popout/);
+  assert.match(indexSheetHosts, /in_chat_screen\.popout/);
+  assert.match(indexEts, /IndexInChatScreenPanel\(/);
   assert.match(indexEts, /workstation_float_permission_denied/);
   assert.match(indexEts, /workstation_float_failed/);
   assert.match(indexEts, /canPopOutWindow:\s*this\.canPopOutWindowNow\(\)/);

@@ -110,7 +110,7 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
   const machineRoute: Route = { name: "machine", mid };
   const header = (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
-      {/* ui-placement-ok: host-owned sidebar navigation toggle */}
+      {/* host-owned sidebar navigation toggle */}
       <IconButton icon="sidebar" label={t("space-page.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
       <a
         href={href(machineRoute)}
@@ -129,7 +129,7 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
       {space && view.first && headerPinned.map((id) =>
         id === PROJECTS_SPACE_PIN ? (
           <span key={id} data-ui-placement={id} className="inline-flex">
-            {/* ui-placement-ok: projected inline space-pin action */}
+            {/* projected inline space-pin action */}
             <IconButton
               icon="pin"
               label={pinned ? t("agentmenus.unpin_space") : t("agentmenus.pin_space")}
@@ -139,7 +139,7 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
           </span>
         ) : (
           <span key={id} data-ui-placement={id} className="inline-flex">
-            {/* ui-placement-ok: projected inline space-mute action */}
+            {/* projected inline space-mute action */}
             <IconButton
               icon={muted ? "bell" : "bellOff"}
               label={muted ? t("agentmenus.unmute_space") : t("agentmenus.mute_space")}
@@ -150,7 +150,7 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
         ),
       )}
       {space && view.first && (
-        /* ui-placement-ok: overflow menu trigger for projected space actions */
+        /* overflow menu trigger for projected space actions */
         <IconButton icon="more" label={t("space-page.actions")} onClick={(e) => setMenu((x) => (x ? null : e.currentTarget))} />
       )}
     </header>
@@ -173,9 +173,9 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
               detail={t("space-page.agents_failed_detail")}
               action={
                 <span className="flex items-center gap-2">
-                  {/* ui-placement-ok: retries failed agent list load on space page */}
+                  {/* retries failed agent list load on space page */}
                   <Button tone="secondary" icon="retry" onClick={retryAgentList}>{t("space-page.retry")}</Button>
-                  {/* ui-placement-ok: navigates back to the parent machine page */}
+                  {/* navigates back to the parent machine page */}
                   <Button tone="quiet" icon="machine" onClick={() => navigate(machineRoute)}>{t("space-page.back_to_machine_button")}</Button>
                 </span>
               }
@@ -188,7 +188,7 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
               title={t("space-page.gone_title")}
               detail={t("space-page.gone_detail", { name: routeName, machine: machineName })}
               action={
-                /* ui-placement-ok: navigates back to the parent machine page from gone state */
+                /* navigates back to the parent machine page from gone state */
                 <Button tone="secondary" icon="machine" onClick={() => navigate(machineRoute)}>{t("space-page.back_to_machine_button")}</Button>
               }
             />
@@ -238,11 +238,11 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
               right={
                 <span className="flex items-center gap-1">
                   {unread.length > 0 && (
-                    /* ui-placement-ok: marks unread agents in this space as seen */
+                    /* marks unread agents in this space as seen */
                     <Button tone="quiet" icon="check" onClick={() => setConfirmSeen(unread)}>{markAllSeenLabel()}</Button>
                   )}
                   {online && known?.available !== false && known?.online !== false && cwd && (
-                    /* ui-placement-ok: starts a new agent inside this machine space */
+                    /* starts a new agent inside this machine space */
                     <Button tone="secondary" icon="plus" onClick={() => openNewAgent(known ? boardAgentPreset(known) : { machineId: mid, cwd })}>{t("space-page.new_agent")}</Button>
                   )}
                 </span>
@@ -267,13 +267,13 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
                   <span className="flex items-center gap-1">
                     {linkTodoVis === "pinned" && (
                       <span data-ui-placement={PROJECTS_SPACE_LINK_TODO} className="inline-flex">
-                        {/* ui-placement-ok: projected space-link-todo action */}
+                        {/* projected space-link-todo action */}
                         <Button tone="quiet" icon="todo" onClick={() => setLinkTarget({ machineId: mid, space })}>{spaceTodo ? t("space-page.relink_todo") : t("space-page.link_todo")}</Button>
                       </span>
                     )}
                     {unlinkTodoVis === "pinned" && spaceTodo && (
                       <span data-ui-placement={PROJECTS_SPACE_UNLINK_TODO} className="inline-flex">
-                        {/* ui-placement-ok: projected inline space-unlink-todo action */}
+                        {/* projected inline space-unlink-todo action */}
                         <Button
                           tone="quiet"
                           icon="x"

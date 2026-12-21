@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_layout_conversation_list">对话列表</string>
+    <string name="settings_layout_direction_badge">方向图标</string>
     <string name="settings_layout_page_inbox">收件箱</string>
     <string name="settings_layout_area_inbox_list">收件箱列表</string>
     <string name="settings_layout_area_inbox_detail">收件箱详情</string>
@@ -21,6 +23,9 @@
     <string name="settings_layout_action_inbox_filters">筛选项目</string>
     <string name="settings_layout_action_inbox_search">搜索收件箱</string>
     <string name="settings_layout_action_inbox_sources">按来源筛选</string>
+    <string name="settings_layout_area_collaboration">协作群</string>
+    <string name="settings_layout_action_new_collaboration">新建协作群</string>
+    <string name="settings_layout_action_collaboration_mentions">提及成员</string>
     <string name="settings_layout_action_inbox_selection">选择项目</string>
     <string name="settings_layout_action_inbox_hand_off">交给 AI</string>
     <string name="settings_layout_action_inbox_status">标记完成或重新打开</string>
@@ -70,6 +75,9 @@
     <string name="settings_layout_action_terminal_new">新建终端或标签页</string>
     <string name="settings_layout_action_terminal_settings">显示设置</string>
     <string name="settings_layout_action_terminal_wrap">自动换行</string>
+    <string name="settings_layout_action_terminal_find">查找</string>
+    <string name="settings_layout_action_terminal_line_input">行输入</string>
+    <string name="settings_layout_action_terminal_shortcuts">常用命令快捷入口</string>
     <string name="settings_layout_action_file_view_mode">切换预览模式</string>
     <string name="settings_layout_action_file_reload">重新加载预览</string>
     <string name="settings_layout_action_file_hidden">显示隐藏文件</string>
@@ -82,9 +90,33 @@
     <string name="settings_layout_action_workspace_git">Git 标签页</string>
     <string name="settings_layout_action_git_refresh">刷新 Git</string>
     <string name="settings_layout_action_git_history">提交历史</string>
+    <string name="settings_layout_action_workspace_review">代码评审</string>
+    <string name="settings_layout_action_git_branches">分支</string>
+    <string name="settings_layout_action_git_stashes">贮藏</string>
+    <string name="settings_layout_action_git_push">推送</string>
+    <string name="settings_layout_action_git_stage_all">全部暂存或取消暂存</string>
     <string name="settings_layout_action_link_copy">复制链接</string>
     <string name="settings_layout_action_link_open">在浏览器中打开</string>
     <string name="settings_layout_show">显示</string>
     <string name="settings_layout_move_to_more">移至更多</string>
     <string name="settings_layout_restore_page">恢复%1$s默认设置</string>
+    <string name="settings_layout_action_select_messages">多选消息</string>
+    <string name="settings_layout_action_export_image">将所选消息导出为图片</string>
+    <string name="settings_layout_page_calendar">待办日历菜单</string>
+    <string name="settings_layout_page_published">已发布页面卡片</string>
+    <string name="settings_layout_page_delivery">消息发送快捷操作</string>
+    <string name="settings_layout_action_task_workspace">打开任务工作区</string>
+    <string name="settings_layout_action_include_hidden">显示隐藏会话</string>
+    <string name="settings_layout_action_device_events">显示手机日历日程</string>
+    <string name="settings_layout_action_page_data">管理页面数据</string>
+    <string name="settings_layout_action_page_delete">永久删除页面</string>
+    <string name="settings_layout_action_stop_background">停止后台任务并发送</string>
+    <string name="settings_layout_action_chat_agent_share_title">分享对话</string>
+    <string name="settings_layout_action_chat_menu_fork">分支到新聊天</string>
+    <string name="settings_layout_action_files_open_terminal_here">在此打开终端</string>
+    <string name="settings_layout_action_files_download_folder_zip">打包下载此文件夹</string>
+    <string name="settings_layout_action_files_compress">压缩为 ZIP</string>
+    <string name="settings_layout_action_files_share">分享</string>
+    <string name="settings_layout_action_chat_link_lark_app">在飞书中打开</string>
+    <string name="settings_layout_action_chat_link_share">分享</string>
 </resources>

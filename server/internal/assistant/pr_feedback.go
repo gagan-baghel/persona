@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/coalesce"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 )
 
 const (
@@ -42,6 +45,9 @@ type prFeedbackItem struct {
 type prFeedbackBook struct {
 	locks   cardLocks // one routing pass per task and PR, without holding a lock across other PRs' sends
 	writeMu sync.Mutex
+
+	// prWindow is the bounded cross-channel PR announcement coalescer (#34981). Zero value is ready.
+	prWindow coalesce.PRWindow
 
 	timerMu sync.Mutex
 	timers  map[string]*prFeedbackTimer
@@ -397,7 +403,7 @@ func (f *prFeedback) candidates(ctx context.Context, status TodoPRStatus, g gith
 			continue
 		}
 		body := strings.TrimSpace(item.Body)
-		if prFeedbackNoWake.MatchString(body) {
+		if inboxview.ReviewNoWakeRe.MatchString(body) {
 			continue
 		}
 		if !f.viewerChecked {
@@ -408,7 +414,7 @@ func (f *prFeedback) candidates(ctx context.Context, status TodoPRStatus, g gith
 			continue
 		}
 		anchor := "#issuecomment-"
-		substantive, failure := !commentedReviewLooksInformational(body), prFeedbackReportsFailure(body)
+		substantive, failure := !inboxview.CommentedReviewLooksInformational(body), inboxview.FeedbackReportsFailure(body)
 		if reviews {
 			inline, err := g.prReviewComments(ctx, f.pullPath, item.ID)
 			if err != nil {
@@ -558,16 +564,16 @@ func combinedPRReview(body string, inline []githubPRInlineComment) (preview stri
 	if body = strings.TrimSpace(body); body != "" {
 		parts = append(parts, body)
 	}
-	substantive, failure = !commentedReviewLooksInformational(body), prFeedbackReportsFailure(body)
+	substantive, failure = !inboxview.CommentedReviewLooksInformational(body), inboxview.FeedbackReportsFailure(body)
 	seen := make(map[int64]bool)
 	for _, c := range inline {
 		body := strings.TrimSpace(c.Body)
-		if body == "" || prFeedbackNoWake.MatchString(body) || c.ID > 0 && seen[c.ID] {
+		if body == "" || inboxview.ReviewNoWakeRe.MatchString(body) || c.ID > 0 && seen[c.ID] {
 			continue
 		}
 		seen[c.ID] = true
-		substantive = substantive || !commentedReviewLooksInformational(body)
-		failure = failure || prFeedbackReportsFailure(body)
+		substantive = substantive || !inboxview.CommentedReviewLooksInformational(body)
+		failure = failure || inboxview.FeedbackReportsFailure(body)
 		location := oneLine(c.Path)
 		if line := cmp.Or(c.Line, c.OriginalLine); location != "" && line > 0 {
 			location += ":" + strconv.Itoa(line)

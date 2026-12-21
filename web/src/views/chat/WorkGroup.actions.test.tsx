@@ -26,7 +26,7 @@ it("command rows show a run verb and the full argv, and search rows retain the q
   expect(presentAction(tool("2", "Grep", { pattern: "missing reply", path: "src/example.ts" }).use).param).toEqual({ text: "missing reply · src/example.ts", title: "missing reply · src/example.ts" });
 });
 
-it("live runs close when superseded; manual reopen and external jumps work; only the current run previews edits", () => {
+it("live runs close when superseded; manual reopen and external jumps work; an edit stays folded in every run (#32362)", () => {
   forgetExpanded();
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
@@ -39,13 +39,14 @@ it("live runs close when superseded; manual reopen and external jumps work; only
     expect(heads()[0].getAttribute("aria-expanded")).toBe("false");
     act(() => heads()[0].click());
     expect(heads()[1].getAttribute("aria-expanded")).toBe("true");
-    expect(host.querySelectorAll("[data-live-edit-diff]")).toHaveLength(1);
+    expect(host.querySelector('[data-tool-use="edit"] > button')!.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-diff-line]")).toBeNull();
     expect(host.querySelectorAll(".border-tool-rail")).toHaveLength(1);
     draw(false);
     expect(heads().map(b => b.getAttribute("aria-expanded"))).toEqual(["true", "false", "true"]);
     act(() => heads()[1].click());
     expect(heads()[1].getAttribute("aria-expanded")).toBe("true");
-    expect(host.querySelector("[data-live-edit-diff]")).toBeNull();
+    expect(host.querySelector("[data-diff-line]")).toBeNull();
     act(() => heads()[1].click());
     act(() => openExpanded(["actions:first"]));
     expect(host.querySelector('[data-tool-use="edit"]')).not.toBeNull();

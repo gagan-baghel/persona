@@ -82,7 +82,7 @@ func TestTaskWorkspaceBulkEditsPostgres(t *testing.T) {
 			t.Errorf("saved title for %s = %q, want %q", id, row.Title, title)
 		}
 	}
-	legacy := workspaceConfigJSON[todoRetitleResponse](t, e, http.MethodPost, "/api/v1/todos/retitle?dry_run=1", "")
+	legacy := workspaceConfigJSON[assistantwire.WorkspaceRetitleResult](t, e, http.MethodPost, "/api/v1/todos/retitle?dry_run=1", "")
 	if !legacy.DryRun || len(legacy.Todos) != 0 {
 		t.Fatalf("legacy retitle proposed another mutation after the workspace applied it: %+v", legacy)
 	}

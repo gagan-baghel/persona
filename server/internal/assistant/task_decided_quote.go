@@ -67,10 +67,7 @@ func (s *Service) verifiedChatCancellation(ctx context.Context, t Todo, d db.Tod
 	if d.Source != db.DecisionManual || d.SourceMachine == "" || d.SourceSession == "" || strings.TrimSpace(d.Reason) == "" {
 		return false
 	}
-	supervisor := t.Origin
-	if t.Supervision != nil && t.Supervision.Supervisor != "" {
-		supervisor = t.Supervision.Supervisor
-	}
+	supervisor := cmp.Or(supervisorOf(t), t.Origin)
 	if d.SourceSession != supervisor && !s.isMain(ctx, d.SourceSession) {
 		return false
 	}

@@ -133,6 +133,7 @@ func (s *tierPlanStore) FeedByRef(_ context.Context, _ string, _ []string, _ int
 }
 
 type tierFailClosedHub struct {
+	store        *tierPlanStore
 	mu           sync.Mutex
 	launchers    []proto.Launcher
 	checkErrors  map[string]string
@@ -278,6 +279,7 @@ func newTierFailClosedService(t *testing.T, checkErrors map[string]string, unhea
 	}
 
 	hub := &tierFailClosedHub{
+		store: store,
 		launchers: []proto.Launcher{
 			{Name: "strict-a", Agent: "codex", Source: "zshrc"},
 			{Name: "strict-b", Agent: "codex", Source: "zshrc"},
@@ -306,7 +308,7 @@ func httpJSON(t *testing.T, svc *assistant.Service, method, path, body string) *
 	return rec
 }
 
-func planAndStart(t *testing.T, svc *assistant.Service, task map[string]any) (string, assistant.TaskPlan) {
+func submitTierPlan(t *testing.T, svc *assistant.Service, task map[string]any) (string, bool) {
 	t.Helper()
 	if _, ok := task["role"]; !ok {
 		task["role"] = "worker"
@@ -327,16 +329,43 @@ func planAndStart(t *testing.T, svc *assistant.Service, task map[string]any) (st
 		Name:      "task_plan",
 		Arguments: rawArgs,
 	})
-	if res.IsError {
-		t.Fatalf("task_plan returned error: %+v", res.Content)
-	}
 	var text strings.Builder
-	for _, b := range res.Content {
-		text.WriteString(b.Text)
+	for _, block := range res.Content {
+		text.WriteString(block.Text)
 	}
-	planID := planIDPattern.FindString(text.String())
+	return text.String(), res.IsError
+}
+
+// A known failure is refused at plan preflight. No task with a different tier
+// or weaker permissions should be saved for a later start.
+func requireTierRefusal(t *testing.T, svc *assistant.Service, hub *tierFailClosedHub, task map[string]any) {
+	t.Helper()
+	text, refused := submitTierPlan(t, svc, task)
+	if !refused || !strings.Contains(text, "launch.channel.unhealthy") || strings.Count(text, "shell:strict-a") != 1 || planIDPattern.MatchString(text) {
+		t.Fatalf("expected a channel refusal before plan creation, got %q", text)
+	}
+	if !strings.Contains(text, "claude / native:claude") || strings.Contains(text, "shell:strict-b") != (task["tier"] == "strict-only") {
+		t.Fatalf("alternatives must include healthy launchers and exclude every failed pair: %q", text)
+	}
+	if starts := hub.started(); len(starts) != 0 {
+		t.Fatalf("unexpected fallback outside tier: %+v", starts)
+	}
+	hub.store.planMu.Lock()
+	defer hub.store.planMu.Unlock()
+	if len(hub.store.plans) != 0 {
+		t.Fatal("refused tier left a runnable plan")
+	}
+}
+
+func planAndStart(t *testing.T, svc *assistant.Service, task map[string]any) (string, assistant.TaskPlan) {
+	t.Helper()
+	text, refused := submitTierPlan(t, svc, task)
+	if refused {
+		t.Fatalf("task_plan returned error: %s", text)
+	}
+	planID := planIDPattern.FindString(text)
 	if planID == "" {
-		t.Fatalf("task_plan output missing plan id: %s", text.String())
+		t.Fatalf("task_plan output missing plan id: %s", text)
 	}
 	startResp := httpJSON(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/start", `{}`)
 	if startResp.Code != http.StatusOK {
@@ -384,7 +413,7 @@ func TestTaskPlanExplicitTierFailClosedWhenUnhealthy(t *testing.T) {
 					[]string{"strict-a"},
 					"claude",
 				)
-				planID, _ := planAndStart(t, svc, map[string]any{
+				requireTierRefusal(t, svc, hub, map[string]any{
 					"title":          "Strict review",
 					"prompt":         "Audit the change",
 					"machine":        "box",
@@ -396,28 +425,6 @@ func TestTaskPlanExplicitTierFailClosedWhenUnhealthy(t *testing.T) {
 					"readonly":       true,
 					"why":            "strict audit",
 				})
-				p := waitForPlan(t, svc, planID, func(p assistant.TaskPlan) bool {
-					return len(p.Tasks) == 1 && p.Tasks[0].Error != ""
-				})
-				if got := hub.started(); len(got) != 0 {
-					t.Fatalf("unhealthy single-candidate tier escaped to fallback launcher: starts=%+v", got)
-				}
-				task := p.Tasks[0]
-				if task.Tier != "strict-only" {
-					t.Fatalf("task.Tier = %q, want strict-only preserved", task.Tier)
-				}
-				if task.Launcher != "" {
-					t.Fatalf("task.Launcher = %q, want empty (tier-owned)", task.Launcher)
-				}
-				if task.Permission != "plan" || task.Capability != "readonly" {
-					t.Fatalf("task authority mutated: permission=%q capability=%q, want plan/readonly", task.Permission, task.Capability)
-				}
-				if strings.Contains(task.Why, "Skipped unhealthy") || strings.Contains(task.Why, "claude") {
-					t.Fatalf("task.Why unexpectedly recorded unhealthy fallback: %q", task.Why)
-				}
-				if !strings.Contains(task.Error, "strict-a") {
-					t.Fatalf("task.Error = %q, want strict-a failure detail", task.Error)
-				}
 			})
 		}
 	})
@@ -461,7 +468,7 @@ func TestTaskPlanExplicitTierFailClosedWhenUnhealthy(t *testing.T) {
 			[]string{"strict-a", "strict-b"},
 			"claude",
 		)
-		planID, _ := planAndStart(t, svc, map[string]any{
+		requireTierRefusal(t, svc, hub, map[string]any{
 			"title":      "All-unhealthy multi-candidate audit",
 			"prompt":     "Audit when both tier candidates are down",
 			"machine":    "box",
@@ -471,19 +478,6 @@ func TestTaskPlanExplicitTierFailClosedWhenUnhealthy(t *testing.T) {
 			"readonly":   true,
 			"why":        "strict multi audit",
 		})
-		p := waitForPlan(t, svc, planID, func(p assistant.TaskPlan) bool {
-			return len(p.Tasks) == 1 && p.Tasks[0].Error != ""
-		})
-		if got := hub.started(); len(got) != 0 {
-			t.Fatalf("all-unhealthy multi-candidate tier escaped to outside launcher: starts=%+v", got)
-		}
-		task := p.Tasks[0]
-		if task.Tier != "strict-multi" || task.Launcher != "" || !task.Readonly || task.Capability != "readonly" {
-			t.Fatalf("task fields mutated on fail-closed: tier=%q launcher=%q readonly=%v cap=%q", task.Tier, task.Launcher, task.Readonly, task.Capability)
-		}
-		if strings.Contains(task.Why, "Skipped unhealthy") || strings.Contains(task.Why, "claude") {
-			t.Fatalf("task.Why unexpectedly recorded outside fallback: %q", task.Why)
-		}
 	})
 
 	t.Run("unspecified tier keeps healthy launcher fallback for unhealthy default", func(t *testing.T) {
@@ -513,4 +507,44 @@ func TestTaskPlanExplicitTierFailClosedWhenUnhealthy(t *testing.T) {
 			t.Fatalf("expected pair_switched_unhealthy notice in task.Why, got %q", p.Tasks[0].Why)
 		}
 	})
+}
+
+func TestTaskPlanReadonlyOrderedRoleDispatch(t *testing.T) {
+	for _, tier := range []string{"review", ""} {
+		t.Run("tier="+tier, func(t *testing.T) {
+			store := &tierPlanStore{MemStore: &platformtest.MemStore{}}
+			hub := &tierFailClosedHub{launchers: []proto.Launcher{
+				{Name: "agy-first", Agent: "agy", Source: "zshrc"},
+				{Name: "codex-open", Agent: "codex", Source: "zshrc", ReadonlyUnsupported: true},
+				{Name: "codex", Agent: "codex", Source: "zshrc"},
+				{Name: "claude", Agent: "claude", Source: "builtin"},
+			}}
+			profile := models.ModelProfile{ID: "economy", Name: "Economy", DefaultRole: "review", Tiers: map[string]models.ModelTier{
+				"review": {Launcher: "agy-first", CandidatePolicy: models.CandidatePolicyOrdered, Candidates: []models.TierCandidate{
+					{Launcher: "agy-first"}, {Launcher: "codex-open"}, {Launcher: "codex"},
+				}},
+			}}
+			for key, value := range map[string]any{
+				models.ModelProfilesKey:     models.ModelProfiles{Profiles: []models.ModelProfile{profile}},
+				models.ModelProfileStateKey: models.ModelProfileState{Active: profile.ID},
+				"assistant":                 map[string]bool{"collaboration_roles": true},
+			} {
+				if err := store.PutSetting(t.Context(), key, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
+			id, _ := planAndStart(t, svc, map[string]any{
+				"title": "Audit", "prompt": "Audit the login flow", "tier": tier, "machine": "box", "cwd": "/work", "readonly": true, "capability": "readonly",
+			})
+			plan := waitForPlan(t, svc, id, func(p assistant.TaskPlan) bool { return len(p.Tasks) == 1 && p.Tasks[0].Dispatch != nil })
+			task := plan.Tasks[0]
+			if task.Dispatch.Candidate != 2 || task.Dispatch.Tier != "review" || task.Tier != tier || !task.Readonly || task.Capability != "readonly" {
+				t.Fatalf("unexpected dispatch: %+v", task)
+			}
+			if starts := hub.started(); len(starts) != 1 || starts[0]["launcher"] != "codex" || starts[0]["permission_mode"] != "plan" || starts[0]["enforce_readonly"] != true {
+				t.Fatalf("expected only a sandboxed Codex start, got %+v", starts)
+			}
+		})
+	}
 }

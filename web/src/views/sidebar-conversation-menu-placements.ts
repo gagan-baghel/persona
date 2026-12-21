@@ -3,9 +3,12 @@
 // Preserves 100% identical menu items, order, and dividers on legacy Hubs, unadopted baselines,
 // and default recommendations while supporting show (pinned), tuck (more), hide, and reorder.
 import type { PublicPlacements } from "../lib/ui-placements-client";
-import { projectUIPlacements, webUIPlacementScope, type UIPlacementFormFactor } from "../lib/ui-placements-projection";
+import { effectiveUIPlacements, orderPlacementGroup } from "../lib/ui-placements-effective";
+import { webUIPlacementScope, type UIPlacementFormFactor } from "../lib/ui-placements-projection";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../lib/ui-placements-registry";
 import { uIPlacementRegionID, type UIPlacementVisibility } from "../lib/ui-placements-wire";
+import { CONVERSATION_HEADER_REGION, CONVERSATION_NEW_SEGMENT, projectHeaderBucket } from "./chat/conversation-header-placements";
+import { fixedChatKeys, headerOverflowPlacementBinding } from "./chat/fixed-chat-placements";
 import type { MenuItem } from "../ui/atoms";
 
 export const SIDEBAR_CONVERSATION_MENU_REGION = uIPlacementRegionID(
@@ -48,6 +51,8 @@ export const sidebarConversationMenuPlacementBinding = {
 export interface ResolvedSidebarConversationMenuPlacements {
   /** True when `core/navigation.sidebar-conversation-menu` has live adopted Web placements; false preserves legacy defaults 1:1. */
   live: boolean;
+  showNewSegment: boolean;
+  showProject: boolean;
   /** True when all 10 entries match the shipped default visibility (`more`) and canonical order. */
   isDefault: boolean;
   visibility: Readonly<Record<SidebarConversationMenuEntryID, UIPlacementVisibility>>;
@@ -60,6 +65,8 @@ const KNOWN_IDS = new Set<string>(SIDEBAR_CONVERSATION_MENU_ENTRY_IDS);
 
 const BUNDLED_FALLBACK: ResolvedSidebarConversationMenuPlacements = {
   live: false,
+  showNewSegment: true,
+  showProject: true,
   isDefault: true,
   visibility: SIDEBAR_CONVERSATION_MENU_DEFAULTS,
   order: SIDEBAR_CONVERSATION_MENU_ENTRY_IDS,
@@ -73,49 +80,26 @@ export function resolveSidebarConversationMenuPlacements(
   formFactor: UIPlacementFormFactor,
 ): ResolvedSidebarConversationMenuPlacements {
   if (!placements) return BUNDLED_FALLBACK;
-  const bucket = projectUIPlacements(
-    placements.layout,
-    placements.recommendation,
-    webUIPlacementScope(formFactor),
-  ).find((item) => item.region_id === SIDEBAR_CONVERSATION_MENU_REGION);
-  if (!bucket?.entries?.length) return BUNDLED_FALLBACK;
+  const sheet = effectiveUIPlacements(placements, webUIPlacementScope(formFactor));
+  // Mirror these two header commands only when the user's header layout allows them.
+  const header = projectHeaderBucket(sheet.find((item) => item.region_id === CONVERSATION_HEADER_REGION));
+  const shared = {
+    showNewSegment: !header.entries.some((item) => item.id === CONVERSATION_NEW_SEGMENT && item.visibility === "hidden"),
+    showProject: fixedChatKeys(sheet, headerOverflowPlacementBinding).has("conversation-project"),
+  };
+  const bucket = sheet.find((item) => item.region_id === SIDEBAR_CONVERSATION_MENU_REGION);
+  if (!bucket?.entries?.length) return { ...BUNDLED_FALLBACK, ...shared };
 
   const liveById = new Map<SidebarConversationMenuEntryID, UIPlacementVisibility>();
-  const liveOrder: SidebarConversationMenuEntryID[] = [];
   for (const entry of bucket.entries) {
     if (!entry.binding?.hosts.includes("web") || !entry.visibility) continue;
     if (!KNOWN_IDS.has(entry.id)) continue;
     const id = entry.id as SidebarConversationMenuEntryID;
-    if (!liveById.has(id)) liveOrder.push(id);
     liveById.set(id, entry.visibility);
   }
-  if (!liveOrder.length) return BUNDLED_FALLBACK;
+  if (!liveById.size) return { ...BUNDLED_FALLBACK, ...shared };
 
-  // Preserve projected order for adopted entries while keeping any unadopted entry in its canonical slot.
-  const order: SidebarConversationMenuEntryID[] = [];
-  const emitted = new Set<SidebarConversationMenuEntryID>();
-  let cursor = 0;
-  for (const id of SIDEBAR_CONVERSATION_MENU_ENTRY_IDS) {
-    if (liveById.has(id)) {
-      while (cursor < liveOrder.length) {
-        const nextId = liveOrder[cursor++]!;
-        if (emitted.has(nextId)) continue;
-        order.push(nextId);
-        emitted.add(nextId);
-        break;
-      }
-    } else if (!emitted.has(id)) {
-      order.push(id);
-      emitted.add(id);
-    }
-  }
-  for (const id of SIDEBAR_CONVERSATION_MENU_ENTRY_IDS) {
-    if (!emitted.has(id)) {
-      order.push(id);
-      emitted.add(id);
-    }
-  }
-
+  const order = orderPlacementGroup(SIDEBAR_CONVERSATION_MENU_ENTRY_IDS, liveById);
   const visibility = { ...SIDEBAR_CONVERSATION_MENU_DEFAULTS };
   for (const [id, vis] of liveById) visibility[id] = vis;
 
@@ -145,6 +129,7 @@ export function resolveSidebarConversationMenuPlacements(
     order.every((id, idx) => id === SIDEBAR_CONVERSATION_MENU_ENTRY_IDS[idx] && visibility[id] === "more");
 
   return {
+    ...shared,
     live: true,
     isDefault,
     visibility,
@@ -184,6 +169,12 @@ export function placementIDForConversationMenuKey(key: string): SidebarConversat
   }
 }
 
+// Only these shipped host controls keep their fixed positions. New rows need a placement.
+const HOST_KEYS = new Set([
+  "open-tab", "direction-detail", "conversation-project", CONVERSATION_NEW_SEGMENT, "pin", "convert-to-pin", "leader", "end",
+  "move-up", "move-down", "order-reset", "leader-move-up", "leader-move-down",
+]);
+
 type MenuUnit =
   | { kind: "managed"; id: SidebarConversationMenuEntryID; items: MenuItem[] }
   | { kind: "host"; items: MenuItem[] };
@@ -211,13 +202,15 @@ export function applySidebarConversationMenuPlacements(
   items: readonly MenuItem[],
   resolved: ResolvedSidebarConversationMenuPlacements,
 ): MenuItem[] {
-  if (!resolved.live || resolved.isDefault) return [...items];
+  if (resolved.isDefault) {
+    return items.filter(({ key }) => HOST_KEYS.has(key) || placementIDForConversationMenuKey(key));
+  }
 
   const units: MenuUnit[] = [];
   for (const item of items) {
     const id = placementIDForConversationMenuKey(item.key);
     if (!id) {
-      units.push({ kind: "host", items: [item] });
+      if (HOST_KEYS.has(item.key)) units.push({ kind: "host", items: [item] });
       continue;
     }
     const last = units[units.length - 1];

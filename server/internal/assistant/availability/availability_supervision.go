@@ -83,24 +83,53 @@ func (s *Component) SupervisorRuns(ctx context.Context, id, role string) (model,
 }
 
 // TaskReviewed records conversation self's review of task todo: verdict as written, round the task's rework rounds
-// so far in all and rework those since it was last accepted.
-func (c *Component) TaskReviewed(ctx context.Context, self, todo, verdict string, round, rework int) {
+// so far in all and rework those since it was last accepted. kind is the round's rework_kind (empty off a verdict
+// that is not a rework), and the working agent's tier/model/effort are read from the task's latest dispatch.
+func (c *Component) TaskReviewed(ctx context.Context, self, todo, verdict string, round, rework int, kind string) {
 	role := c.supervisorRole(ctx, self)
 	model, effort := c.SupervisorRuns(ctx, self, role)
-	c.reviewRecorded(todo, verdict, round, rework, self, role, model, effort)
+	c.reviewRecorded(ctx, todo, verdict, round, rework, kind, self, role, model, effort)
 }
 
 // LeaderTaskReviewed records the review a task leader's agent (machine's session) gave its worker task todo, by what
 // the agent's node lists it running on.
-func (s *Component) LeaderTaskReviewed(machine, session, todo, verdict string, round, rework int) {
+func (s *Component) LeaderTaskReviewed(ctx context.Context, machine, session, todo, verdict string, round, rework int, kind string) {
 	var model, effort string
 	if c, ok := s.host.NodeSession(machine, session); ok {
 		model, effort = c.Model, c.Effort
 	}
-	s.reviewRecorded(todo, verdict, round, rework, session, SupervisorTaskLeader, model, effort)
+	s.reviewRecorded(ctx, todo, verdict, round, rework, kind, session, SupervisorTaskLeader, model, effort)
 }
 
-func (c *Component) reviewRecorded(todo, verdict string, round, rework int, reviewer, role, model, effort string) {
+// latestRoutingReader is the store's read of a to-do's newest active dispatch (db.ModelRouting has it); asserted
+// against the shared Store so the availability Host stays unchanged.
+type latestRoutingReader interface {
+	LatestModelRouting(ctx context.Context, todoID string) (*db.ModelRoutingRow, error)
+}
+
+// workerDispatch names the working agent the task's latest active dispatch settled on, for the per-model rework
+// statistics (#31963). Unknown while there is no database, no row or the read fails: the event omits the keys rather
+// than inventing a model.
+func (c *Component) workerDispatch(ctx context.Context, todo string) (tier, model, effort string) {
+	st := c.host.Store()
+	if st == nil || todo == "" {
+		return "", "", ""
+	}
+	reader, ok := st.(latestRoutingReader)
+	if !ok {
+		return "", "", ""
+	}
+	// A review must not wait on the stats read: bound it like the other background record writes.
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	row, err := reader.LatestModelRouting(read, todo)
+	if err != nil || row == nil {
+		return "", "", ""
+	}
+	return row.Tier, row.Model, row.Effort
+}
+
+func (c *Component) reviewRecorded(ctx context.Context, todo, verdict string, round, rework int, kind, reviewer, role, model, effort string) {
 	detail := map[string]any{"todo": todo, "verdict": verdict, "round": round, "rework_rounds": rework,
 		"conversation": reviewer, "role": role}
 	if model != "" {
@@ -108,6 +137,22 @@ func (c *Component) reviewRecorded(todo, verdict string, round, rework int, revi
 	}
 	if effort != "" {
 		detail["effort"] = effort
+	}
+	// The worker the review judges, distinct from the reviewer above. Snapshot the latest dispatch at review time:
+	// the rework ladder's next candidate is started only after this event, so this is the round that was reviewed.
+	if tier, wmodel, weffort := c.workerDispatch(ctx, todo); tier != "" || wmodel != "" || weffort != "" {
+		detail["tier"] = tier
+		if wmodel != "" {
+			detail["worker_model"] = wmodel
+		}
+		if weffort != "" {
+			detail["worker_effort"] = weffort
+		}
+	}
+	// A rework past its cap is rewritten to needs_user before this point; the kind belongs to the rework verdict
+	// only (readTaskReviewArgs enforces the same on input).
+	if kind != "" && verdict == reviewRework {
+		detail["rework_kind"] = kind
 	}
 	c.host.WorkEvent("", "", TaskReviewedEvent, detail)
 }

@@ -102,6 +102,14 @@ fun <T> inSidebarList(
 fun inSidebarList(keys: List<String>, prefs: SidebarPrefs): Set<String> =
     inSidebarList(keys, prefs, keyOf = { it }, groupOf = { null })
 
+/** Reordering saves every key. Only an explicit main list, More or group choice enables Published pages. */
+fun SidebarPrefs.needsSidebarOptIn(key: String): Boolean =
+    key == "published" && key !in shown && key !in hidden && key !in assign
+
+fun SidebarPrefs.sidebarOmissions(sidebarOmitted: List<String>): List<String> =
+    if (needsSidebarOptIn("published") && "published" !in sidebarOmitted) sidebarOmitted + "published"
+    else sidebarOmitted
+
 /** Split of pages into the main sidebar list and what waits under More, both in user order. */
 data class ArrangedSidebarPages<T>(
     val shown: List<T>,
@@ -124,7 +132,7 @@ fun <T> arrangeSidebarPages(
     }
     val orderedPages = orderedSidebarPages(defaultKeys, prefs.order).mapNotNull { byKey[it] }
     val listed = inSidebarList(orderedPages, prefs, keyOf, groupOf, topOf)
-    val omitted = sidebarOmitted.mapTo(mutableSetOf(), ::canonicalSidebarPageKey)
+    val omitted = prefs.sidebarOmissions(sidebarOmitted).mapTo(mutableSetOf(), ::canonicalSidebarPageKey)
     val shown = ArrayList<T>(orderedPages.size)
     val more = ArrayList<T>()
     for (page in orderedPages) {

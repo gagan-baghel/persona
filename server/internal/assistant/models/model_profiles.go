@@ -179,6 +179,13 @@ func CloneModelProfile(p ModelProfile) ModelProfile {
 			if tier.Host != nil {
 				tier.Host = new(*tier.Host)
 			}
+			if tier.PipelineWorktree != nil {
+				tier.PipelineWorktree = new(*tier.PipelineWorktree)
+			}
+			if tier.PipelineContract != nil {
+				contract := *tier.PipelineContract
+				tier.PipelineContract = &contract
+			}
 			tier.Candidates = slices.Clone(tier.Candidates)
 			tier.Aliases = slices.Clone(tier.Aliases)
 			tiers[name] = tier
@@ -478,7 +485,11 @@ func (c *Component) putModelProfileSettings(ctx context.Context, values map[stri
 	if tx, ok := st.(interface {
 		PutSettings(context.Context, map[string]any) error
 	}); ok {
-		return tx.PutSettings(ctx, values)
+		if err := tx.PutSettings(ctx, values); err != nil {
+			return err
+		}
+		c.onSettingsWritten(values)
+		return nil
 	}
 	return ErrModelProfileAtomicStore
 }

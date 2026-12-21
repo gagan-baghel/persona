@@ -59,9 +59,10 @@ object PendingCardClassSerializer : KSerializer<PendingCardClass> {
 
 /**
  * A secondary action of a pending card, beside its answer: later, put it aside for now; dismiss, do not handle it;
- * ask_in_main, answer it in the main chat instead; skip, decline to answer a question; hand_back, answer it on the
- * computer instead; write_other, write an answer of one's own. The words and where a client draws them are the
- * client's. A value this app does not know decodes to Unknown with the raw value, and encodes back as it came.
+ * ask_in_main, answer it in the main chat instead; ask_in_direction, answer it in the direction (leader) chat the
+ * task belongs to; skip, decline to answer a question; hand_back, answer it on the computer instead; write_other,
+ * write an answer of one's own. The words and where a client draws them are the client's. A value this app does not
+ * know decodes to Unknown with the raw value, and encodes back as it came.
  */
 @Serializable(with = PendingCardActionKeySerializer::class)
 sealed interface PendingCardActionKey {
@@ -70,6 +71,7 @@ sealed interface PendingCardActionKey {
     data object Later : PendingCardActionKey { override val raw: String = "later" }
     data object Dismiss : PendingCardActionKey { override val raw: String = "dismiss" }
     data object AskInMain : PendingCardActionKey { override val raw: String = "ask_in_main" }
+    data object AskInDirection : PendingCardActionKey { override val raw: String = "ask_in_direction" }
     data object Skip : PendingCardActionKey { override val raw: String = "skip" }
     data object HandBack : PendingCardActionKey { override val raw: String = "hand_back" }
     data object WriteOther : PendingCardActionKey { override val raw: String = "write_other" }
@@ -78,12 +80,13 @@ sealed interface PendingCardActionKey {
     data class Unknown(override val raw: String) : PendingCardActionKey
 
     companion object {
-        val ALL: List<PendingCardActionKey> = listOf(PendingCardActionKey.Later, PendingCardActionKey.Dismiss, PendingCardActionKey.AskInMain, PendingCardActionKey.Skip, PendingCardActionKey.HandBack, PendingCardActionKey.WriteOther)
+        val ALL: List<PendingCardActionKey> = listOf(PendingCardActionKey.Later, PendingCardActionKey.Dismiss, PendingCardActionKey.AskInMain, PendingCardActionKey.AskInDirection, PendingCardActionKey.Skip, PendingCardActionKey.HandBack, PendingCardActionKey.WriteOther)
 
         fun of(raw: String): PendingCardActionKey = when (raw) {
             "later" -> PendingCardActionKey.Later
             "dismiss" -> PendingCardActionKey.Dismiss
             "ask_in_main" -> PendingCardActionKey.AskInMain
+            "ask_in_direction" -> PendingCardActionKey.AskInDirection
             "skip" -> PendingCardActionKey.Skip
             "hand_back" -> PendingCardActionKey.HandBack
             "write_other" -> PendingCardActionKey.WriteOther
@@ -117,6 +120,12 @@ data class PendingCardAction(
      * usable. A client's own reasons (a request under way, a device that may not answer) still apply on top.
      */
     val disabled: Boolean? = null,
+    /**
+     * The conversation id the action opens, when the hub knows the destination: ask_in_direction names the current
+     * direction (leader) conversation the task belongs to. Absent when the action has no fixed destination
+     * (ask_in_main resolves the current main chat on the client).
+     */
+    val target: String? = null,
 )
 
 /**

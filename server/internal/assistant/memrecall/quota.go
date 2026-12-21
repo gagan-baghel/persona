@@ -42,16 +42,18 @@ const memoryExtensionIDPrefix = "memory-extension:"
 // candidate supplied to SelectRecall or SelectRecallLegacy. All fields are unexported
 // to satisfy library domain rules; callers construct it via NewRecallEntry.
 type RecallEntry struct {
-	id         string
-	rawID      string
-	text       string
-	matchText  string
-	facet      string
-	tags       []string
-	categories []string
-	extension  string
-	rank       int
-	order      int
+	id           string
+	rawID        string
+	origin       string
+	text         string
+	matchText    string
+	sceneMatched bool
+	facet        string
+	tags         []string
+	categories   []string
+	extension    string
+	rank         int
+	order        int
 }
 
 // NewRecallEntry constructs a recall candidate. id is the per-turn dedup identity
@@ -76,6 +78,13 @@ func NewRecallEntry(id, rawID, text, facet string, tags, categories []string, ex
 // When matchText is empty, MatchText() falls back to Text().
 func (e RecallEntry) WithMatchText(matchText string) RecallEntry {
 	e.matchText = matchText
+	return e
+}
+
+// WithSceneMatch keeps a provider's semantic query hit through local ranking.
+// It grants no access to a channel, project or space.
+func (e RecallEntry) WithSceneMatch(matched bool) RecallEntry {
+	e.sceneMatched = matched
 	return e
 }
 
@@ -183,11 +192,16 @@ type scoredCandidate struct {
 	matchTier         int
 	sameProject       bool
 	discriminativeHit bool
+	lexicalMatch      int
+	lexicalScore      int
 	legacyScore       int
 	index             int
 }
 
 func compareSNR(x, y scoredCandidate) int {
+	if c := compareWeightedLexical(x, y); c != 0 {
+		return c
+	}
 	if x.fullMatch != y.fullMatch {
 		if x.fullMatch {
 			return -1
@@ -213,6 +227,9 @@ func compareSNR(x, y scoredCandidate) int {
 }
 
 func compareLegacy(x, y scoredCandidate) int {
+	if c := compareWeightedLexical(x, y); c != 0 {
+		return c
+	}
 	if x.fullMatch != y.fullMatch {
 		if x.fullMatch {
 			return -1
@@ -232,7 +249,8 @@ func compareLegacy(x, y scoredCandidate) int {
 }
 
 // SelectRecallWithMode dispatches to SelectRecall when snrEnabled is true, or
-// SelectRecallLegacy when snrEnabled is false.
+// SelectRecallLegacy when snrEnabled is false. When both score v2 switches are
+// enabled, either mode applies deterministic weighted lexical ordering first.
 func SelectRecallWithMode(
 	snrEnabled bool,
 	entries []RecallEntry,
@@ -243,6 +261,12 @@ func SelectRecallWithMode(
 	maxBytes int,
 	normText func(string) string,
 ) []SelectedEntry {
+	if recallScoreV2FromEnvironment() {
+		if snrEnabled {
+			return selectRecall(entries, query, projectSlug, projectName, ledger, session, maxBytes, normText, true)
+		}
+		return selectRecallLegacy(entries, query, projectSlug, projectName, ledger, session, maxBytes, normText, true)
+	}
 	if snrEnabled {
 		return SelectRecall(entries, query, projectSlug, projectName, ledger, session, maxBytes, normText)
 	}
@@ -272,12 +296,12 @@ func SelectRecallOrRecent(
 		return SelectRecallWithMode(snrEnabled, entries, query, projectSlug, projectName, ledger, session, maxBytes, normText)
 	}
 	var out []SelectedEntry
-	ledger.SelectAndCommit(session, func(delivered func(string, string) bool, commit func(string, string)) {
+	ledger.selectAndCommitWithSubjects(session, func(delivered func(string, string, []string) bool, commit func(string, string)) {
 		elig := make([]RecallEntry, 0, len(entries))
 		norms := make([]string, 0, len(entries))
 		for _, e := range entries {
 			n := normText(e.text)
-			if !delivered(e.id, n) {
+			if !delivered(e.id, n, recallEntrySubjects(e)) {
 				elig = append(elig, e)
 				norms = append(norms, n)
 			}
@@ -307,6 +331,19 @@ func SelectRecallLegacy(
 	session string,
 	maxBytes int,
 	normText func(string) string,
+) []SelectedEntry {
+	return selectRecallLegacy(entries, query, projectSlug, projectName, ledger, session, maxBytes, normText, false)
+}
+
+func selectRecallLegacy(
+	entries []RecallEntry,
+	query string,
+	projectSlug, projectName string,
+	ledger *TurnRecallLedger,
+	session string,
+	maxBytes int,
+	normText func(string) string,
+	scoreV2 bool,
 ) []SelectedEntry {
 	if len(entries) == 0 || maxBytes <= 0 {
 		return nil
@@ -355,9 +392,13 @@ func SelectRecallLegacy(
 			})
 			continue
 		}
-		matched, subjectHits, exactSubjectHits := ScoreEntry(e.MatchText(), e.facet, e.tags, e.categories, terms)
+		matched, subjectHits, exactSubjectHits, _ := e.score(terms)
 		if matched == 0 {
 			continue
+		}
+		lexicalMatch, lexicalScore := lexicalMatchNone, 0
+		if scoreV2 {
+			lexicalMatch, lexicalScore = weightedLexicalScore(e.MatchText(), e.facet, e.tags, e.categories, terms)
 		}
 		candidates = append(candidates, scoredCandidate{
 			entry:        e,
@@ -367,6 +408,8 @@ func SelectRecallLegacy(
 			matchedTerms: matched,
 			matchTier:    ComputeMatchTier(matched, subjectHits, exactSubjectHits, len(terms), matchesProject),
 			sameProject:  matchesProject,
+			lexicalMatch: lexicalMatch,
+			lexicalScore: lexicalScore,
 			legacyScore:  exactSubjectHits*40 + subjectHits*15 + matched*10 + e.rank + projectBoost,
 		})
 	}
@@ -376,9 +419,9 @@ func SelectRecallLegacy(
 	slices.SortStableFunc(candidates, compareLegacy)
 	var out []SelectedEntry
 	left := maxBytes
-	ledger.SelectAndCommit(session, func(delivered func(string, string) bool, commit func(string, string)) {
+	ledger.selectAndCommitWithSubjects(session, func(delivered func(string, string, []string) bool, commit func(string, string)) {
 		for _, c := range candidates {
-			if delivered(c.entry.id, c.norm) || len(c.entry.text) > left {
+			if delivered(c.entry.id, c.norm, recallEntrySubjects(c.entry)) || len(c.entry.text) > left {
 				continue
 			}
 			left -= len(c.entry.text)
@@ -412,6 +455,19 @@ func SelectRecall(
 	session string,
 	maxBytes int,
 	normText func(string) string,
+) []SelectedEntry {
+	return selectRecall(entries, query, projectSlug, projectName, ledger, session, maxBytes, normText, false)
+}
+
+func selectRecall(
+	entries []RecallEntry,
+	query string,
+	projectSlug, projectName string,
+	ledger *TurnRecallLedger,
+	session string,
+	maxBytes int,
+	normText func(string) string,
+	scoreV2 bool,
 ) []SelectedEntry {
 	if len(entries) == 0 || maxBytes <= 0 {
 		return nil
@@ -464,9 +520,13 @@ func SelectRecall(
 			})
 			continue
 		}
-		matched, subjectHits, exactSubjectHits, discriminativeHit := ScoreEntryDetail(e.MatchText(), e.facet, e.tags, e.categories, terms)
+		matched, subjectHits, exactSubjectHits, discriminativeHit := e.score(terms)
 		if matched == 0 {
 			continue
+		}
+		lexicalMatch, lexicalScore := lexicalMatchNone, 0
+		if scoreV2 {
+			lexicalMatch, lexicalScore = weightedLexicalScore(e.MatchText(), e.facet, e.tags, e.categories, terms)
 		}
 		// Summary Gate: derived summary blocks enter only when explicitly matched by subject.
 		if layer == LayerSummary && subjectHits == 0 {
@@ -483,6 +543,8 @@ func SelectRecall(
 			matchTier:         tier,
 			sameProject:       matchesProject,
 			discriminativeHit: discriminativeHit,
+			lexicalMatch:      lexicalMatch,
+			lexicalScore:      lexicalScore,
 		})
 	}
 	if len(candidates) == 0 {
@@ -494,8 +556,8 @@ func SelectRecall(
 	}
 
 	var out []SelectedEntry
-	ledger.SelectAndCommitWithTier1(session, func(
-		delivered func(string, string) bool,
+	ledger.selectAndCommitWithTier1Subjects(session, func(
+		delivered func(string, string, []string) bool,
 		commit func(string, string),
 		tier1Used int,
 		addTier1Bytes func(int),
@@ -517,9 +579,21 @@ func SelectRecall(
 	return out
 }
 
+func recallEntrySubjects(e RecallEntry) []string {
+	rawID := strings.TrimSpace(e.rawID)
+	id := strings.TrimSpace(e.id)
+	if rawID == "" || rawID == id || rawID == strings.TrimPrefix(id, memoryExtensionIDPrefix) {
+		return e.tags
+	}
+	subjects := make([]string, 0, len(e.tags)+1)
+	subjects = append(subjects, rawID)
+	subjects = append(subjects, e.tags...)
+	return subjects
+}
+
 func selectWithinBudget(
 	sorted []scoredCandidate,
-	delivered func(id, norm string) bool,
+	delivered func(id, norm string, subjects []string) bool,
 	tier1Used int,
 	maxBytes int,
 ) (selected []scoredCandidate, tier1Added int) {
@@ -533,7 +607,7 @@ func selectWithinBudget(
 	hasToolsStrong := false
 	hasBehaviorStrong := false
 	for _, c := range sorted {
-		if delivered(c.entry.id, c.norm) || len(c.entry.text) > maxBytes {
+		if delivered(c.entry.id, c.norm, recallEntrySubjects(c.entry)) || len(c.entry.text) > maxBytes {
 			continue
 		}
 		if c.layer == LayerSummary {
@@ -771,7 +845,7 @@ func selectWithinBudget(
 	}
 
 	for _, c := range sorted {
-		if isPicked(c) || delivered(c.entry.id, c.norm) || len(c.entry.text) > maxBytes {
+		if isPicked(c) || delivered(c.entry.id, c.norm, recallEntrySubjects(c.entry)) || len(c.entry.text) > maxBytes {
 			continue
 		}
 		if c.layer != LayerSummary && c.matchTier < MatchTierMedium {

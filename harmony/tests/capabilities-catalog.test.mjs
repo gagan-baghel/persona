@@ -75,7 +75,7 @@ registerHooks({
     if (specifier === '../platform/LocalStore') return { url: 'cap-stub:local-store', shortCircuit: true };
     if (specifier === './MutationStore') return { url: 'cap-stub:mutation-store', shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'cap-stub:arkts', shortCircuit: true };
-    if (['../core/DemoRichMediaFixtures', '../core/BotmuxPresentation', '../core/OutboundSenders', '../core/RequestSource', '../core/ClientLocale', '../core/SupervisionFleet'].includes(specifier)) {
+    if (['../core/DemoRichMediaFixtures', '../core/BotmuxPresentation', '../core/OutboundSenders', '../core/RequestSource', '../core/ClientLocale', '../core/SupervisionFleet', '../core/DriverDescriptor'].includes(specifier)) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -552,9 +552,9 @@ test('capabilities-catalog: DemoRepository exercises capabilities catalog, hot/c
 });
 
 // ============================================================================
-// 7. 4-Locale i18n Parity (All 21 Modules + Controls), Zero Collisions & Wire Guards
+// 7. 4-Locale i18n Parity (All 22 Modules + Controls), Zero Collisions & Wire Guards
 // ============================================================================
-test('capabilities-catalog: 4-locale i18n parity, all 21 built-in modules, zero collisions, and zero wire-schema collisions', () => {
+test('capabilities-catalog: 4-locale i18n parity, all 22 built-in modules, zero collisions, and zero wire-schema collisions', () => {
   const locales = ['base', 'en_US', 'zh_CN', 'ja_JP'];
   const resRoot = new URL('../entry/src/main/resources/', import.meta.url);
   const maps = new Map();
@@ -589,8 +589,8 @@ test('capabilities-catalog: 4-locale i18n parity, all 21 built-in modules, zero 
     }
   }
 
-  // Verify all 21 built-in modules have both title and desc keys in all 4 locales.
-  assert.equal(HARMONY_BUILTIN_MODULE_IDS.length, 21);
+  // Verify all 22 built-in modules have both title and desc keys in all 4 locales.
+  assert.equal(HARMONY_BUILTIN_MODULE_IDS.length, 22);
   for (const modId of HARMONY_BUILTIN_MODULE_IDS) {
     const tKey = builtinModuleTitleKey(modId);
     const dKey = builtinModuleDescKey(modId);

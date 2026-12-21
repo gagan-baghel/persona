@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -57,7 +58,7 @@ var (
 
 func (s *Service) inboxSuggestionRoutes() {
 	s.handle("POST /api/v1/inbox/{id}/suggestion", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
+		if !inboxItemUp(s, w, r) {
 			return
 		}
 		var in suggestionReq
@@ -69,6 +70,9 @@ func (s *Service) inboxSuggestionRoutes() {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish(key))
 			return
 		}
+		if !inboxcontext.CheckExtensionSuggestionConfirm(w, r, in.Action, suggestConfirm) {
+			return
+		}
 		if in.SelectedSender != "" && !ownFullDevice(r) {
 			apierr.Write(w, http.StatusForbidden, errAnswerOnly)
 			return
@@ -78,25 +82,9 @@ func (s *Service) inboxSuggestionRoutes() {
 			apierr.WriteJSON(w, it)
 			return
 		}
-		if status, code, key, withItem, structured := inboxreconcile.ClassifySuggestionRouteError(err, errNoInboxItem,
+		if inboxreconcile.WriteSuggestionRouteError(w, err, it, it.ID != "", errNoInboxItem,
 			errSuggestionStale, errInboxItemDone, errInboxInvalidSender, errInboxSenderChanged, errAnswerOnly,
-			errInboxTodoSection, errMailReplyTargetChanged, errReplyPolicyBlocked, errors.As(err, new(errSuggestion))); status != 0 {
-			if code == "" {
-				apierr.Write(w, status, err)
-				return
-			}
-			msg := err.Error()
-			if key != "" {
-				msg = i18n.T(i18n.OfWriter(w), key)
-			}
-			body := map[string]any{"code": code, "error": msg}
-			if structured {
-				body["retryable"], body["delivered"] = false, "none"
-			}
-			if withItem && (it.ID != "" || !structured) {
-				body["item"] = it
-			}
-			apierr.WriteBody(w, status, body)
+			errInboxTodoSection, errMailReplyTargetChanged, errReplyPolicyBlocked, errors.As(err, new(errSuggestion))) {
 			return
 		}
 		if !s.writeInboxSendError(w, r, "suggestion", r.PathValue("id"), err, it) {
@@ -179,7 +167,7 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 			}
 			checkVisLocked := func(live *InboxItem, vis *assistantwire.InboxVisibilityConfig) (InboxItem, bool) {
 				if live != nil && inboxVisibilityWithMembersExcludedLocked(b, live, vis) {
-					return live.listed(), true
+					return inboxread.Clone(live.listed()), true
 				}
 				return InboxItem{}, false
 			}
@@ -395,10 +383,11 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 		b.setHandling(it, HandlingLooking, "", now)
 	case g.Kind == SuggestConclusion:
 		b.chainAdd(it, confirmedEntry(l, text, false, now))
+		clearClosedAgent(it.Agent)
 		b.setHandling(it, HandlingDone, "", now)
 		b.file(it, now, "user")
 	case g.Kind == SuggestHandoff:
-		delete(b.listMemo.kept, it.ID)
+		b.listMemo.forget(it.ID)
 	default:
 		b.chainAdd(it, confirmedEntry(l, text, edited, now))
 	}
@@ -530,7 +519,9 @@ func executeInboxAgentConfirm(ctx context.Context, s *Service, it *InboxItem, g 
 		})
 		b.mu.Unlock()
 	} else {
-		machine, cwd = cmp.Or(g.MachineID, hubMachine), cmp.Or(g.Cwd, "~")
+		machine = cmp.Or(g.MachineID, hubMachine)
+		cwd, _, _ = guardInboxAgentCwd(ctx, s, callerSession, machine, g.Cwd, "~", false)
+		cwd = cmp.Or(cwd, "~")
 	}
 	loc := s.location(ctx)
 	// Settings resolution can block. Reauthorize the live item and exact suggestion immediately before launch/send.
@@ -629,7 +620,7 @@ func startConfirmedInboxAgent(ctx context.Context, s *Service, it *InboxItem, g 
 	var lateAutoBrake *inboxautoagent.HardBrakeTarget
 	b.mu.Lock()
 	if err != nil {
-		reason := i18n.T(b.userLang(), inboxreconcile.AgentConfirmFailKey(continued))
+		reason := inboxreconcile.FormatAgentConfirmFailureReason(b.userLang(), continued, err)
 		if auto && it.Agent != nil && it.Agent.AutoAgentNotify != nil {
 			n := inboxautoagent.BuildFailedNotification(b.userLang(), it.ID, it.Title, reason,
 				cmp.Or(it.Agent.MachineID, machine), it.Agent.SessionID, it.Agent.AutoAgentNotify.TriggerVersion)

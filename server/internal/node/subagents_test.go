@@ -262,13 +262,7 @@ func TestSubagentEdgeDetails(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "agent-test.jsonl")
-			if err := os.WriteFile(path, []byte(tt.body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			st, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			st := writeBody(t, path, tt.body)
 			got := subagentEdgesCached(path, st, true)
 			if got.started.Format(time.RFC3339) != start || got.lastAt.Format(time.RFC3339) != tt.lastAt ||
 				got.model != tt.model || got.last != tt.last || got.tokens != tt.tokens || got.calls != tt.calls || !reflect.DeepEqual(got.latestTool, tt.tool) {
@@ -279,12 +273,7 @@ func TestSubagentEdgeDetails(t *testing.T) {
 			}
 			// A subagent's: the same steps, latest call and times (#5602), usage and model (#5030).
 			sub := filepath.Join(t.TempDir(), "agent-test.jsonl")
-			if err := os.WriteFile(sub, []byte(tt.body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if st, err = os.Stat(sub); err != nil {
-				t.Fatal(err)
-			}
+			st = writeBody(t, sub, tt.body)
 			if s := subagentEdgesCached(sub, st, false); !reflect.DeepEqual(s, got) {
 				t.Fatalf("a subagent's = %+v, tool = %+v; want %+v", s, s.latestTool, got)
 			}
@@ -394,13 +383,7 @@ func TestSubagentEdgesSkipOversizedLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent-test.jsonl")
 	body := `{"type":"user","timestamp":"2026-01-01T00:00:00Z"}` + "\n" + strings.Repeat("x", usageMaxLine+1) + "\n" +
 		edgeReply("after", "2026-01-01T00:01:00Z", "model-a", `[{"type":"tool_use","id":"a","name":"Read","input":{}}]`, `{"input_tokens":10}`)
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := writeBody(t, path, body)
 	if got := subagentEdgesCached(path, st, true); got.calls != 1 || got.tokens != 10 || got.model != "model-a" {
 		t.Fatalf("details after oversized line = %+v", got)
 	}
@@ -520,9 +503,7 @@ func TestSubagentEdgesEitherWayReadsOnlyNewLines(t *testing.T) {
 		return edgeReply(id, "2026-01-01T00:00:01Z", "model-a", `[{"type":"tool_use","id":"`+id+`","name":"Read","input":{}}]`,
 			`{"input_tokens":`+strconv.Itoa(tokens)+`}`)
 	}
-	if err := os.WriteFile(path, []byte(prompt+call("t1", 5)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeBody(t, path, prompt+call("t1", 5))
 	read := func(full bool, calls, tokens int) {
 		t.Helper()
 		st, err := os.Stat(path)

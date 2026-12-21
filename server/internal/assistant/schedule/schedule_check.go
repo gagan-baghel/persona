@@ -55,9 +55,17 @@ func ParseRoutineCheck(raw json.RawMessage) (*RoutineCheck, error) {
 }
 
 func (c *Component) ApproveRoutineCheck(ctx context.Context, machine, self string, check *RoutineCheck) (bool, error) {
+	if check == nil {
+		return false, errors.New("missing run_if")
+	}
 	input, err := canonicalRoutineCheck(check)
 	if err != nil {
 		return false, err
+	}
+	if risk, _ := autonomy.ClassifyParkWatchCommand(check.Command); risk == "forbidden" {
+		return false, errors.New("forbidden run_if")
+	} else if risk == "low" {
+		return true, nil
 	}
 	return c.routineChecks.Wait(ctx, machine, self, string(input), c.host.SettingCardWait(), func(ctx context.Context) (bool, error) {
 		now := time.Now().UTC()

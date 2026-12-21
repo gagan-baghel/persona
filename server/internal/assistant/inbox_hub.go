@@ -8,25 +8,25 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// What the inbox asks of the hub: its settings, the sources' (a mail's text, a reply, a connector's group tools…),
-// the knowledge base's. The models are the assistant's own (models.go), reached in this file only (inboxModelJSON,
-// inboxModelComplete).
-
-// The model configuration's purposes the inbox uses.
-const (
-	purposeTriage = "inbox.triage" // model 1: triage and summary, relating batches to events
+const ( // The model configuration's purposes the inbox uses; Sorting's operations are assistantwire.TriageOperations.
+	purposeTriage = "inbox.triage" // model 1: Sorting's other uses (reply policy, folders…), and its operations' default
 	purposeJudge  = "inbox.judge"  // model 2: which "Needs you" items the AI twin takes
 	purposeDraft  = "inbox.draft"  // "AI draft reply"
 )
+const purposeTriageRecheck, purposeTriageTitle = assistantwire.PurposeInboxTriageRecheck, assistantwire.PurposeInboxTriageTitle
 
 // inboxModelJSON asks purpose's model (the assistant's model configuration, models.go) for a JSON object into out;
 // maxTokens is the room the answer needs (0: the model's default). ctx's deadline bounds the call.
 func (s *Service) inboxModelJSON(ctx context.Context, purpose, system, input string, maxTokens int, out any) error {
+	ctx = models.WithInboxTriageCall(ctx)
 	if maxTokens > 0 {
 		return s.models().PurposeModel(purpose).JSONMax(ctx, system, input, maxTokens, out)
 	}
@@ -35,10 +35,10 @@ func (s *Service) inboxModelJSON(ctx context.Context, purpose, system, input str
 
 // inboxModelComplete asks purpose's model for text (ctx with a deadline, like inboxModelJSON).
 func (s *Service) inboxModelComplete(ctx context.Context, purpose, system, input string, maxTokens int) (string, error) {
+	ctx = models.WithInboxTriageCall(ctx)
 	return s.models().PurposeModel(purpose).Complete(ctx, system, input, maxTokens)
 }
 
-// modelUnconfigured: nothing is set up for the purpose.
 func modelUnconfigured(err error) bool { return ai.IsNotConfigured(err) }
 
 // modelPaused: the model's connection is held; quota: its quota is used up (rather than busy).
@@ -61,13 +61,18 @@ const (
 	inboxGroupAppend   = assistantwire.InboxGroupAppend
 )
 
-// inboxConfigFor is how long the hub's inbox settings are taken as they were read.
-const inboxConfigFor = 5 * time.Second
+const inboxConfigFor = 30 * time.Second
 
-// queryInboxConfig distinguishes a valid configuration object (including {}) from an absent response. appCall accepts
-// empty responses for other methods, but an authorization configuration must be an actual JSON object.
 func (s *Service) queryInboxConfig(ctx context.Context) (assistantwire.InboxConfig, error) {
-	params, _ := json.Marshal(map[string]any{})
+	return s.fetchInboxConfig(ctx, false)
+}
+
+// Authorization requires an actual object, even when empty.
+func (s *Service) fetchInboxConfig(ctx context.Context, cached bool) (assistantwire.InboxConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return assistantwire.InboxConfig{}, err
+	}
+	params, _ := json.Marshal(map[string]bool{"cached": cached})
 	p := AppCall{AppID: AppInbox, Method: assistantwire.InboxConfigMethod, Params: params}
 	res, ok, err := s.localFleetAppCall(ctx, p)
 	if !ok {
@@ -87,37 +92,37 @@ func (s *Service) queryInboxConfig(ctx context.Context) (assistantwire.InboxConf
 	return cfg, nil
 }
 
-// inboxConfig is the hub's inbox settings (InboxConfigMethod), read again after a few seconds; while the hub can't
-// say, the last ones (none: the zero settings).
 func (s *Service) inboxConfig(ctx context.Context) assistantwire.InboxConfig {
-	b := &s.inbox
-	b.cfgMu.Lock()
-	defer b.cfgMu.Unlock()
-	if !b.cfgAt.IsZero() && time.Since(b.cfgAt) < inboxConfigFor {
-		return b.cfg
-	}
-	cfg, err := s.queryInboxConfig(ctx)
-	if err != nil {
-		s.logf("inbox: the hub's settings: %v", err)
-		return b.cfg
-	}
-	b.cfg, b.cfgAt = cfg, time.Now()
+	cfg, _ := s.readInboxConfig(ctx, true)
 	return cfg
 }
 
-// inboxConfigFresh is the outbound authorization read. Unlike the display/background cache, it never substitutes a
-// previous or zero configuration when the hub cannot answer: an outward action must not rely on an unknown policy.
+// Outbound authorization never substitutes cached policy on failure.
 func (s *Service) inboxConfigFresh(ctx context.Context) (assistantwire.InboxConfig, error) {
+	return s.readInboxConfig(ctx, false)
+}
+
+func (s *Service) readInboxConfig(ctx context.Context, cached bool) (assistantwire.InboxConfig, error) {
 	b := &s.inbox
 	b.cfgMu.Lock()
-	defer b.cfgMu.Unlock()
-	cfg, err := s.queryInboxConfig(ctx)
-	if err != nil {
-		s.logf("inbox: fresh settings before an outward action: %v", err)
-		return assistantwire.InboxConfig{}, err
+	epoch, at, last := b.cfgEpoch, b.cfgAt, b.cfg
+	b.cfgMu.Unlock()
+	if cached && (ctx.Err() != nil || time.Since(at) < inboxConfigFor) {
+		return last, nil
 	}
-	b.cfg, b.cfgAt = cfg, time.Now()
-	return cfg, nil
+	cfg, err := s.fetchInboxConfig(ctx, cached)
+	if err != nil && (!cached || !errors.Is(ctx.Err(), context.Canceled)) {
+		s.logf("inbox: configuration read failed (fresh=%t): %v", !cached, err)
+	}
+	b.cfgMu.Lock()
+	defer b.cfgMu.Unlock()
+	if err == nil && b.cfgEpoch == epoch && (!cached || b.cfgAt == at) {
+		b.cfg, b.cfgAt = cfg, time.Now()
+	}
+	if cached {
+		return b.cfg, err
+	}
+	return cfg, err
 }
 
 // inboxMailBody is one mail read in full by the hub.
@@ -169,6 +174,13 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 		// InboxOutboundSend and must never travel over legacy connectorReply.
 		return false, i18n.Err("assistant-outbound.scope_changed")
 	}
+	if automatic && (((approval.Kind == "card" || approval.Kind == "autonomous") && !approval.LegacyNoPayloadHash) || approval.ApprovedPayloadHash != "") {
+		sentHash := outboundvoice.ComputeConnectorReplyPayloadHash(source, r.Thread, approval.Identity, r.Text, approval.RendererVersion)
+		if err := outboundvoice.VerifyApprovedPayloadHash(approval.ApprovedPayloadHash, sentHash); err != nil {
+			return false, err
+		}
+		approval.SentPayloadHash = sentHash
+	}
 	if automatic || params["sender_identity"] == "user" {
 		var policy struct {
 			SenderIdentity bool `json:"sender_identity"`
@@ -183,6 +195,7 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 	}
 	var err error
 	var already bool
+	approvaldurable.ApplyInboxReplyScope(ctx, params, automatic, r.ItemID, &approval.EventID, &approval.InboxItemID, &approval.AccountScope, &approval.ReplyTo, &approval.TargetKind, &approval.ReplyInThread)
 	if automatic {
 		approval.Thread = r.Thread
 		params["sender_identity"] = approval.Identity

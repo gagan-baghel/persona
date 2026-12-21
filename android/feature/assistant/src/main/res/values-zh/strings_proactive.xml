@@ -140,6 +140,15 @@
     </plurals>
 
     <!-- Runs and failures -->
+    <string name="assistant_proactive_phase_accepted">已接收</string>
+    <string name="assistant_proactive_phase_running">运行中</string>
+    <string name="assistant_proactive_phase_unconfirmed">结果未确认</string>
+    <string name="assistant_proactive_phase_succeeded">已完成</string>
+    <string name="assistant_proactive_phase_quiet">无事可报</string>
+    <string name="assistant_proactive_phase_owner_skipped">已由你跳过</string>
+    <string name="assistant_proactive_open_run_chat">打开此次运行的对话</string>
+    <string name="assistant_proactive_open_source_chat">打开来源对话</string>
+    <string name="assistant_proactive_run_legacy_fallback">已回退为旧版任务执行</string>
     <string name="assistant_proactive_outcome_ran">已运行</string>
     <string name="assistant_proactive_outcome_failed">没跑起来</string>
     <string name="assistant_proactive_outcome_skipped">已跳过</string>

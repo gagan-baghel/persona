@@ -291,3 +291,29 @@ func TestConversationGroupsAtomicRejectExistingTombstone(t *testing.T) {
 		t.Fatal("tombstone refusal changed a group row")
 	}
 }
+
+// Organize chats saves a whole plan in one write, and its Undo is the same write back (#32854).
+func TestConversationGroupsApplyPlanAndUndo(t *testing.T) {
+	st := new(g.Store)
+	s := atomicManager(t, st)
+	const apply = g.Groups + "/apply"
+	const both = `[{"tag":"planning","color":"blue"},{"tag":"trip","color":"pink"}]`
+	new(g.Trace).Edit(t, s, "POST", apply, `{"expected_conversation_groups":`+g.Planning+`,"conversation_groups":`+both+`,"moves":[{"conversation_id":"`+g.Main+`","group":"trip"}]}`, 200, true)
+	p, b := profile(t, st), book(t, st)
+	if !slices.Equal(p.ConversationGroups, []w.ConversationGroup{{Tag: "planning", Color: "blue"}, {Tag: "trip", Color: "pink"}}) ||
+		!slices.Equal(b[g.Main].Tags, []string{"misc", "trip"}) || !slices.Equal(b[g.Other].Tags, []string{"planning", "keep"}) {
+		t.Fatalf("applied: %v; main %v, other %v", p.ConversationGroups, b[g.Main].Tags, b[g.Other].Tags)
+	}
+	// The same plan again changes nothing; a group the plan does not list is refused before anything changes.
+	new(g.Trace).Edit(t, s, "POST", apply, `{"expected_conversation_groups":`+both+`,"conversation_groups":`+both+`,"moves":[{"conversation_id":"`+g.Main+`","group":"trip"}]}`, 200, false)
+	new(g.Trace).Do(t, s, "POST", apply, `{"expected_conversation_groups":`+both+`,"conversation_groups":`+g.Planning+`,"moves":[{"conversation_id":"`+g.Other+`","group":"trip"}]}`, http.StatusNotFound)
+	// Undo: the list from before, and the chat back in its group; the dropped group's tag leaves the chat too.
+	undo := `{"expected_conversation_groups":` + both + `,"conversation_groups":` + g.Planning + `,"moves":[{"conversation_id":"` + g.Main + `","group":"planning"}]}`
+	new(g.Trace).Edit(t, s, "POST", apply, undo, 200, true)
+	p, b = profile(t, st), book(t, st)
+	if !slices.Equal(p.ConversationGroups, []w.ConversationGroup{{Tag: "planning", Color: "blue"}}) || !slices.Equal(b[g.Main].Tags, []string{"misc", "planning"}) {
+		t.Fatalf("undone: %v; main %v", p.ConversationGroups, b[g.Main].Tags)
+	}
+	// A second Undo meets a list that is no longer the one it expects.
+	new(g.Trace).Do(t, s, "POST", apply, undo, http.StatusConflict)
+}

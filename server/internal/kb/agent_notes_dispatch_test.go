@@ -63,7 +63,7 @@ func TestAgentNotesDispatchSelectionAndBudget(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			named := []string{"large", "named", "always", "named"}
-			full, index, omitted := AgentNotesForDispatch(t.Context(), archive, "github.com/fixture/widget", "/work/widget-test/src", "", "", named, tc.budget)
+			full, index, omitted := AgentNotesForDispatch(t.Context(), archive, "github.com/fixture/widget", "/work/widget-test/src", "", "", "", named, tc.budget)
 			if got := titles(full); !slices.Equal(got, tc.full) {
 				t.Fatalf("full notes = %v, want %v", got, tc.full)
 			}
@@ -76,5 +76,39 @@ func TestAgentNotesDispatchSelectionAndBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAgentNotesDispatchTaskProject(t *testing.T) {
+	archive := t.TempDir()
+	for path, text := range map[string]string{
+		"projects/billing": "# Billing\nRun the ledger fixtures.",
+		"topics/billing":   "# Billing topic\nA topic that shares the slug.",
+		"projects/other":   "# Other\nAnother project.",
+	} {
+		file := filepath.Join(archive, path, "agent-notes.md")
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := func(rows []prompts.AgentNote) []string {
+		var out []string
+		for _, row := range rows {
+			out = append(out, row.Path)
+		}
+		return out
+	}
+	full, index, _ := AgentNotesForDispatch(t.Context(), archive, "", "", "", "", "billing", nil, 8192)
+	if got, want := paths(full), []string{"projects/billing/agent-notes.md"}; !slices.Equal(got, want) {
+		t.Fatalf("full notes = %v, want %v", got, want)
+	}
+	if got, want := paths(index), []string{"projects/other/agent-notes.md", "topics/billing/agent-notes.md"}; !slices.Equal(got, want) {
+		t.Fatalf("index = %v, want %v", got, want)
+	}
+	if full, _, _ := AgentNotesForDispatch(t.Context(), archive, "", "", "", "", "", nil, 8192); len(full) != 0 {
+		t.Fatalf("no project still carried %v in full", paths(full))
 	}
 }

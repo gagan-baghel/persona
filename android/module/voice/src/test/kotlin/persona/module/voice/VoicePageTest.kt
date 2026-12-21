@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -76,20 +77,56 @@ class VoicePageTest {
         val page = page()
         page.begin()
         advanceUntilIdle()
-        assertEquals(VoiceSetup.Failed("hub 没有给出结果：upstream"), page.state.value.setup)
+        assertEquals(VoiceSetup.Failed("Persona 服务器没有给出结果：upstream"), page.state.value.setup)
         assertTrue(extensions.sockets.isEmpty())
 
         extensions.choiceError = null
         extensions.modelsError = HubFailure(HubError.Timeout)
         page.begin()
         advanceUntilIdle()
-        assertEquals(VoiceSetup.Failed("连不上 hub，连上后点重试。"), page.state.value.setup)
+        assertEquals(VoiceSetup.Failed("连不上 Persona 服务器，连上后点重试。"), page.state.value.setup)
 
         extensions.modelsError = null
         page.begin()
         advanceUntilIdle()
         assertEquals("重试 reads it again", VoiceSetup.Ready("deep"), page.state.value.setup)
         assertNotNull(page.session.value)
+        page.close()
+    }
+
+    @Test fun changingVoiceKeepsTheMicrophoneMutedOnlyForThisCall() = runTest {
+        val page = page()
+        page.begin()
+        advanceUntilIdle()
+        extensions.extension.onOpen()
+        extensions.extension.onText(Ready)
+        page.session.value!!.setMuted(true)
+
+        val speech = ByteArray(640) { if (it % 2 == 0) 0 else 8 }
+        fun speak(): ByteArray {
+            audios.last().listener!!.onFrame(speech.copyOf(), speech.size, 2048f / 6000)
+            return extensions.socket.frames.last()
+        }
+
+        fun firstFrame(): ByteArray {
+            extensions.extension.onOpen()
+            extensions.extension.onText(Ready)
+            return speak()
+        }
+
+        page.pickVoice("soft")
+        assertArrayEquals(ByteArray(speech.size), firstFrame())
+        assertTrue(page.session.value!!.state.value.muted)
+        page.pickVoice("calm")
+        page.pickVoice("soft") // Still connecting when the voice changes again.
+        assertArrayEquals(ByteArray(speech.size), firstFrame())
+        page.session.value!!.setMuted(false)
+        assertArrayEquals(speech, speak())
+
+        page.session.value!!.setMuted(true)
+        page.begin()
+        advanceUntilIdle()
+        assertArrayEquals(speech, firstFrame())
         page.close()
     }
 
@@ -130,7 +167,7 @@ class VoicePageTest {
         val page = page()
         page.begin()
         advanceUntilIdle()
-        assertEquals("连不上 hub", page.state.value.voicesError)
+        assertEquals("连不上 Persona 服务器", page.state.value.voicesError)
         extensions.extension.onOpen()
         assertEquals("""{"type":"start","model":"deep","voice":"soft"}""", extensions.socket.texts.single())
         assertEquals("深", page.state.value.subtitle)

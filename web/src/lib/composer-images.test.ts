@@ -115,6 +115,72 @@ describe("composer image draft persistence", () => {
     expect(restoredPick.data).toBe(picked.data);
   });
 
+  it("keeps a long picture's slices with its one tile across a reload, and drops them all with it (#35106)", async () => {
+    const slices = ["top", "middle", "bottom"].map((part) => ({ mime: "image/jpeg", data: btoa(part) }));
+    const original = new Blob(["the whole capture"], { type: "image/png" });
+    const long: Attachment = { ...picture("capture.png", "top", undefined, original), mime: "image/jpeg", slices, sliceTotal: 4 };
+    images.setComposerImages(key, [long, picture()]);
+    await saved();
+    await reload();
+    await images.hydrateComposerImages(key);
+    const [restored, plain] = images.getComposerImages(key);
+    expect(restored).toMatchObject({ id: long.id, data: slices[0].data, slices, sliceTotal: 4 });
+    expect(await urls.get(restored.url)?.text()).toBe("the whole capture");
+    expect(images.attachmentPictures(restored)).toEqual(slices);
+    expect(images.attachmentPictures(plain)).toEqual([{ mime: "image/png", data: plain.data }]);
+    expect(plain.slices).toBeUndefined();
+
+    images.setComposerImages(key, [plain]);
+    await vi.waitFor(async () => expect((await records())[0]?.images).toHaveLength(1));
+    expect(JSON.stringify(await records())).not.toContain(slices[1].data);
+  });
+
+  it("numbers a comment's picture after every slice sent before it (#35218)", async () => {
+    const { withQuoteBlock } = await import("./drafts");
+    const slices = ["1", "2", "3", "4", "5", "6"].map((part) => ({ mime: "image/jpeg", data: btoa(part) }));
+    const long: Attachment = { ...picture("capture.png", "1"), mime: "image/jpeg", slices, sliceTotal: 6 };
+    const sent = [long];
+    expect(images.sentPictureCount(sent)).toBe(6);
+    expect(images.sentPictureCount([long, picture()])).toBe(7);
+    const comment = { text: "the chart", comment: { body: "Why does it dip?" }, images: [{ id: "c1", name: "drawn.png", mime: "image/png", data: btoa("drawn") }] };
+    const body = withQuoteBlock([comment], "Look at these", images.sentPictureCount(sent));
+    expect(body).toContain("Attached images for this comment (positions in this message): 7");
+    expect(body).not.toContain("positions in this message): 2");
+  });
+
+  it("never replaces a long picture with a markup edit, so its slices stay (#35218)", () => {
+    const slices = ["top", "bottom"].map((part) => ({ mime: "image/jpeg", data: btoa(part) }));
+    const long: Attachment = { ...picture("capture.png", "top"), mime: "image/jpeg", slices, sliceTotal: 2 };
+    const plain = picture("photo.png", "photo");
+    expect(images.canMarkUp(long)).toBe(false);
+    expect(images.canMarkUp(plain)).toBe(true);
+    const edit = images.fromDraftImage({ name: "capture.png", mime: "image/png", data: btoa("marked up") }, long.id);
+    const kept = images.withMarkedUp([long, plain], long.id, edit);
+    expect(kept[0]).toBe(long);
+    expect(kept[0].slices).toEqual(slices);
+    expect(kept[0].sliceTotal).toBe(2);
+    expect(images.attachmentPictures(kept[0])).toEqual(slices);
+    const editedPlain = images.fromDraftImage({ name: "photo.png", mime: "image/png", data: btoa("marked") }, plain.id);
+    expect(images.withMarkedUp([long, plain], plain.id, editedPlain)[1]).toBe(editedPlain);
+  });
+
+  it("moves the markup stage among the pictures it shows when one is removed (#35244)", () => {
+    const sliced = (name: string): Attachment => ({ ...picture(name, name), mime: "image/jpeg", slices: [{ mime: "image/jpeg", data: btoa(name) }, { mime: "image/jpeg", data: btoa(name + "2") }], sliceTotal: 2 });
+    const [long1, long2, p0, p1, p2] = [sliced("long1"), sliced("long2"), picture("p0", "p0"), picture("p1", "p1"), picture("p2", "p2")];
+    const tray = [long1, long2, p0, p1, p2];
+    expect(images.stageAfterRemove(tray, p0.id)).toBe(p1.id);
+    expect(images.stageAfterRemove(tray, p2.id)).toBe(p1.id);
+    expect(images.stageAfterRemove(tray, long1.id)).toBe(p0.id);
+    expect(images.stageAfterRemove([long1, p0], p0.id)).toBeUndefined();
+    // the current picture stays when another goes, and the stage never lands on a long one
+    for (const gone of tray) {
+      const after = images.stageAfterRemove(tray, gone.id);
+      expect([long1.id, long2.id]).not.toContain(after);
+    }
+    expect(images.stageOnAdd(long1)).toBeUndefined();
+    expect(images.stageOnAdd(p0)).toBe(p0.id);
+  });
+
   it("keeps the synchronous marker when only the saved draft survives a reload", async () => {
     images.setComposerImages(key, [picture()]);
     await saved();
@@ -287,5 +353,112 @@ describe("composer image draft persistence", () => {
     images.setComposerImages(key, [next]);
     await vi.dynamicImportSettled();
     expect(images.getComposerImages(key)).toEqual([next]);
+  });
+
+  it.each(["clear", "send"] as const)("clears the localStorage marker synchronously on %s so immediate reload never resurrects the image", async (action) => {
+    const draft = picture("ephemeral.png");
+    images.setComposerImages(key, [draft]);
+    await saved();
+    expect(hasImageDraft(key)).toBe(true);
+
+    // Clear or send optimistically: marker must disappear synchronously before any async IDB transaction runs.
+    if (action === "clear") images.setComposerImages(key, []);
+    else images.takeComposerImages(key, [draft]);
+    expect(hasImageDraft(key)).toBe(false);
+
+    // Simulating an immediate page reload before IDB delete finishes must not resurrect the cleared image.
+    await reload();
+    await images.hydrateComposerImages(key);
+    expect(images.getComposerImages(key)).toEqual([]);
+  });
+
+  it("moves disk-backed unhydrated image drafts across carryDraft key changes", async () => {
+    images.setComposerImages("cached/main", [picture("disk-carried.png", "carried-bytes")]);
+    await saved("cached/main");
+
+    // Simulate reload where cached/main has not hydrated into memory yet, then carryDraft re-addresses it.
+    await reload();
+    expect(images.getComposerImages("cached/main")).toEqual([]);
+    expect(hasImageDraft("cached/main")).toBe(true);
+
+    images.moveComposerImages("cached/main", "current/main");
+    await vi.waitFor(() => expect(images.getComposerImages("current/main").map((img) => img.name)).toEqual(["disk-carried.png"]));
+    await vi.waitFor(() => expect(hasImageDraft("current/main")).toBe(true));
+    expect(hasImageDraft("cached/main")).toBe(false);
+    expect((await records()).map((r) => r.draftKey)).toEqual(["current/main"]);
+  });
+
+  it("preserves the target's disk-backed images when a carry starts before target hydration", async () => {
+    images.setComposerImages("cached/main", [picture("from-cached.png", "cached")]);
+    images.setComposerImages("current/main", [picture("already-current.png", "current")]);
+    await Promise.all([saved("cached/main"), saved("current/main")]);
+    await reload();
+
+    images.moveComposerImages("cached/main", "current/main");
+
+    await vi.waitFor(() => expect(images.getComposerImages("current/main").some((img) => img.name === "from-cached.png")).toBe(true));
+    expect(images.getComposerImages("current/main").map((img) => img.name).sort()).toEqual(["already-current.png", "from-cached.png"]);
+    await vi.waitFor(async () => {
+      const current = (await records()).find((record) => record.draftKey === "current/main");
+      expect(current?.images.map((image) => image.data).sort()).toEqual([btoa("cached"), btoa("current")].sort());
+    });
+    expect(hasImageDraft("cached/main")).toBe(false);
+  });
+
+  it("re-hydrates cleanly after deletion scope changes leave a stale in-memory entry", async () => {
+    images.setComposerImages(key, [picture("survives.png")]);
+    await saved();
+    deletions.clearConversationDeletions();
+    expect(images.getComposerImages(key)).toEqual([]);
+
+    await images.hydrateComposerImages(key);
+    expect(images.getComposerImages(key).map((img) => img.name)).toEqual(["survives.png"]);
+  });
+
+  it("drops cached images when another tab removes the presence marker via storage event", async () => {
+    const draft = picture("shared.png");
+    images.setComposerImages(key, [draft]);
+    await saved();
+    expect(images.getComposerImages(key)).toHaveLength(1);
+
+    const marker = `${imageDraftPrefix}${key}`;
+    localStorage.removeItem(marker);
+    window.dispatchEvent(new StorageEvent("storage", { key: marker, oldValue: "owner", newValue: null }));
+
+    expect(images.getComposerImages(key)).toEqual([]);
+    expect(revoke).toHaveBeenCalledWith(draft.url);
+  });
+
+  it("honors another tab's removal while a replacement disk write is pending", async () => {
+    images.setComposerImages(key, [picture("before-pending.png")]);
+    await saved();
+    const disk = await import("./composer-images-idb");
+    const write = disk.writeImageDraft;
+    const started = pause();
+    const held = pause();
+    const finished = pause();
+    vi.spyOn(disk, "writeImageDraft").mockImplementationOnce(async (...args) => {
+      started.resume();
+      await held.ready;
+      try { return await write(...args); }
+      finally { finished.resume(); }
+    });
+    const next = picture("pending-replacement.png");
+    images.setComposerImages(key, [next]);
+    await started.ready;
+
+    const marker = `${imageDraftPrefix}${key}`;
+    localStorage.removeItem(marker);
+    window.dispatchEvent(new StorageEvent("storage", { key: marker, oldValue: "owner", newValue: null }));
+
+    expect(images.getComposerImages(key)).toEqual([]);
+    expect(revoke).toHaveBeenCalledWith(next.url);
+    held.resume();
+    await finished.ready;
+    expect(hasImageDraft(key)).toBe(false);
+
+    await reload();
+    await images.hydrateComposerImages(key);
+    expect(images.getComposerImages(key)).toEqual([]);
   });
 });

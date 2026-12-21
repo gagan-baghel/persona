@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_put_in_terminal">Offer Put in terminal on commands in chats</string>
+    <string name="settings_put_in_terminal_hint">Add Put in terminal to commands in replies; they paste into your terminal and wait for Enter. This device only.</string>
+</resources>

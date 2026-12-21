@@ -3,6 +3,8 @@ package autonomy
 import (
 	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/shellread"
 )
 
 // parkWatchQuery is one program's read-only queries a reviewer may approve: its subcommand paths and the options they
@@ -71,4 +73,21 @@ func ParkWatchReviewable(command string) bool {
 		}
 	}
 	return true
+}
+
+// watchStatusQuery never promotes the reviewer's general option grammar to
+// unattended execution. Each admitted option must consume a checked value.
+func watchStatusQuery(w []string) bool {
+	if len(w) < 2 {
+		return false
+	}
+	switch w[0] {
+	case "docker":
+		return shellread.ProcessQuery(w)
+	case "git":
+		return w[1] == "status" && (len(w) == 2 || len(w) == 3 && slices.Contains([]string{"--porcelain", "--short", "-sb"}, w[2]))
+	case "gh":
+		return len(w) >= 3 && (w[1] == "pr" && w[2] == "checks" || w[1] == "run" && w[2] == "view") && shellread.GitHubQuery(w[1:]) && parkWatchArgs(w[3:], map[string]string{"--repo": "atom", "-R": "atom", "--json": "fields"}, nil)
+	}
+	return false
 }

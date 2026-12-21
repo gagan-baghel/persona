@@ -1,458 +1,31 @@
 package writers
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers/writerstest"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
-// overviewFixtures is the shared fixture the mock hub, the iPhone and the web check too.
-const overviewFixtures = "../../../../../spec/fixtures/minutes-overview/cases.json"
-
-type overviewCase struct {
-	Name  string `json:"name"`
-	Input struct {
-		Minutes json.RawMessage `json:"minutes"`
-	} `json:"input"`
-	Expected struct {
-		Layout   string          `json:"layout"`
-		Overview json.RawMessage `json:"overview"`
-		Markdown *string         `json:"markdown"`
-	} `json:"expected"`
-}
-
-func overviewCases(t *testing.T) map[string]overviewCase {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.FromSlash(overviewFixtures))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var file struct {
-		Version int            `json:"version"`
-		Cases   []overviewCase `json:"cases"`
-	}
-	if err := json.Unmarshal(raw, &file); err != nil || file.Version != 1 || len(file.Cases) == 0 {
-		t.Fatalf("fixtures: version %d, %d cases, %v", file.Version, len(file.Cases), err)
-	}
-	out := map[string]overviewCase{}
-	for _, c := range file.Cases {
-		if _, dup := out[c.Name]; dup || c.Name == "" {
-			t.Fatalf("case name %q twice or empty", c.Name)
-		}
-		out[c.Name] = c
-	}
-	return out
-}
-
-// sprintMeeting is the contract's example meeting: 70 minutes from 14:00, a line at each item's time, the calendar
-// naming it, its place and its people; photo 2 (at 1950 s) has words, photo 1 none.
-func sprintMeeting(t *testing.T, e *testEngine, start time.Time) {
-	t.Helper()
-	lines := []struct {
-		at   float64
-		text string
-	}{
-		{0, "Let's start: the export, the release date and the cache bug."},
-		{312, "Ada says the export drops entries over 4 MB."},
-		{655, "The size-limit message is done."},
-		{1504.5, "So we keep the cap, and warn when an entry is skipped."},
-		{1810, "The 20th is at risk."},
-		{1830, "Bo raised the load-test QPS to 40K."},
-		{2100, "Bo adds the warning text and the regression test by Friday."},
-		{2290, "If the cache bug is not fixed by Wednesday, the release moves a week."},
-		{2350, "Cy shares the load-test report."},
-		{2408, "Is the cap per entry or per recording? Not decided."},
-	}
-	u := RecordingUpload{Revision: 1, StartedAt: start, Duration: 4200, Language: "en-US", Device: "phone", Complete: true,
-		Kind: recordingwire.RecordingMeeting, Calendar: &recordingwire.RecordingCalendar{Title: "Sprint review", Attendees: []string{"Ada", "Bo", "Cy"}, Location: "Room 3"}}
-	for _, l := range lines {
-		u.Segments = append(u.Segments, RecordingSegment{Start: l.at, End: l.at + 9, Text: l.text})
-	}
-	end := start.Add(70 * time.Minute)
-	u.EndedAt = &end
-	putRecording(t, e, recID, u, start.Add(2*time.Hour))
-	addPhoto(t, e, recID, photoUpload(1, 100, "", ""), false)
-	addPhoto(t, e, recID, photoUpload(2, 1950, "Whiteboard", "cache bug: reproduced once, weak network"), false)
-}
-
-// sprintReply is what a model answers for sprintMeeting in the summary card's shape, its key figures marked.
-const sprintReply = `{
-  "title": "Sprint review",
-  "where": "",
-  "attendees": ["Ada", "Bo", "Cy"],
-  "headline": "Export ships with the size cap; the release date waits on the cache fix",
-  "conclusions": [
-    {"text": "Export ships with the **4 MB** cap and a warning", "line": 4},
-    {"text": "The release date hangs on the cache fix by **Wednesday**", "line": 8},
-    {"text": "Load target raised to **40K** QPS", "line": "[6]"}
-  ],
-  "topics": [
-    {"title": "Export", "group": "Project progress", "icon": "progress",
-     "points": [{"text": "Export drops entries over **4 MB**", "line": 2, "who": "Ada"},
-                {"text": "The export size-limit message is **done**", "line": 3}],
-     "decisions": [{"text": "Export **keeps the cap**, with a warning when an entry is skipped", "line": 4}]},
-    {"title": "Release date", "group": "Project progress", "icon": "schedule",
-     "points": [{"text": "The release on the 20th is **at risk**", "line": 5}],
-     "decisions": [{"text": "The release moves **a week** unless the cache bug is fixed by Wednesday", "line": 8}]},
-    {"title": "Load testing", "group": "Tooling and performance", "icon": "performance",
-     "points": [{"text": "Load-test QPS raised to **40K**", "line": 6, "who": "Bo"}]},
-    {"title": "Cache bug", "group": "Tooling and performance", "icon": "quality",
-     "points": [{"text": "The cache bug reproduced **once** on a weak network", "photo": "P2"}]}
-  ],
-  "actions": [
-    {"who": "Bo", "what": "Add the warning text and the regression test", "by": "Friday", "due_date": "2026-11-13", "line": 7},
-    {"who": "Cy", "what": "Share the load-test report", "line": 9}
-  ],
-  "open": [{"text": "Whether the cap is per entry or per recording", "line": 10}]
-}`
-
-// jsonEqual: a and b are the same JSON once decoded into T (and so in T's field order).
-func jsonEqual[T any](t *testing.T, a, b any) bool {
-	t.Helper()
-	norm := func(v any) string {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var x T
-		if err := json.Unmarshal(raw, &x); err != nil {
-			t.Fatal(err)
-		}
-		out, _ := json.Marshal(x)
-		return string(out)
-	}
-	return norm(a) == norm(b)
-}
-
-// overviewProblems are the guarantees ("The `overview` field") m's overview breaks.
-func overviewProblems(m *Minutes) []string {
-	var bad []string
-	add := func(f string, a ...any) { bad = append(bad, fmt.Sprintf(f, a...)) }
-	for _, p := range m.Points {
-		if strings.Contains(p.Text, "**") {
-			add("point %q has **", p.Text)
-		}
-	}
-	for _, d := range m.Decisions {
-		if strings.Contains(d.Text, "**") {
-			add("decision %q has **", d.Text)
-		}
-	}
-	o := m.Overview
-	if o == nil {
-		return bad
-	}
-	noMarks := func(what, s string, most int) {
-		if strings.Contains(s, "**") {
-			add("%s %q has **", what, s)
-		}
-		if utf8.RuneCountInString(s) > most {
-			add("%s %q is over %d", what, s, most)
-		}
-	}
-	strongOK := func(text string, strong []string) {
-		if len(strong) > minutesStrongMax || len(strongSpans(text, strong)) != len(strong) {
-			add("strong %q of %q", strong, text)
-		}
-		for _, s := range strong {
-			if n := utf8.RuneCountInString(s); n < 1 || n > minutesStrongRunes || s == text {
-				add("strong %q of %q", s, text)
-			}
-		}
-	}
-	noMarks("headline", o.Headline, minutesHeadlineRunes)
-	if strings.EqualFold(o.Headline, m.Title) && o.Headline != "" {
-		add("headline is the title")
-	}
-	if len(o.Groups) == 0 || len(o.Groups) > minutesGroupsMax || len(o.Groups) == 1 && o.Groups[0].Title != "" {
-		add("%d groups", len(o.Groups))
-	}
-	var bullets []MinutesBullet
-	cites := map[int]bool{}
-	topics := 0
-	lastGroup := math.Inf(-1)
-	for _, g := range o.Groups {
-		noMarks("group", g.Title, minutesGroupRunes)
-		if len(o.Groups) > 1 && g.Title == "" {
-			add("an untitled group among %d", len(o.Groups))
-		}
-		if len(g.Topics) == 0 {
-			add("group %q has no topic", g.Title)
-			continue
-		}
-		if f := firstAt(g.Topics[0]); f < lastGroup {
-			add("group %q out of order", g.Title)
-		} else {
-			lastGroup = f
-		}
-		lastTopic := math.Inf(-1)
-		for _, tp := range g.Topics {
-			topics++
-			noMarks("topic", tp.Title, minutesTopicRunes)
-			if tp.Title == "" || !slices.Contains(minutesTopicIcons, tp.Icon) || len(tp.Bullets) == 0 {
-				add("topic %+v", tp)
-				continue
-			}
-			if firstAt(tp) < lastTopic {
-				add("topic %q out of order", tp.Title)
-			}
-			lastTopic = firstAt(tp)
-			for i, b := range tp.Bullets {
-				noMarks("bullet", b.Text, minutesTextRunes)
-				strongOK(b.Text, b.Strong)
-				if i > 0 && b.At < tp.Bullets[i-1].At {
-					add("bullet %q out of order", b.Text)
-				}
-				if b.Decision && b.Who != "" {
-					add("decision %q has a who", b.Text)
-				}
-				if b.Photo > 0 {
-					cites[b.Photo] = true
-				}
-				bullets = append(bullets, b)
-			}
-		}
-	}
-	if topics > minutesTopics {
-		add("%d topics", topics)
-	}
-	for i := 0; i < len(o.Groups); i++ {
-		for j := i + 1; j < len(o.Groups); j++ {
-			if strings.EqualFold(o.Groups[i].Title, o.Groups[j].Title) {
-				add("group %q twice", o.Groups[i].Title)
-			}
-		}
-	}
-	if len(o.Conclusions) > minutesConclusions {
-		add("%d conclusions", len(o.Conclusions))
-	}
-	for _, c := range o.Conclusions {
-		noMarks("conclusion", c.Text, minutesConclusionRunes)
-		strongOK(c.Text, c.Strong)
-		if c.Photo > 0 && !cites[c.Photo] {
-			add("conclusion %q cites photo %d no bullet cites", c.Text, c.Photo)
-		}
-	}
-	// One to one: every point and decision is one bullet, every bullet one of them.
-	var mirror []MinutesBullet
-	for _, p := range m.Points {
-		mirror = append(mirror, MinutesBullet{Text: p.Text, At: p.At, Photo: p.Photo, Who: p.Who})
-	}
-	for _, d := range m.Decisions {
-		mirror = append(mirror, MinutesBullet{Text: d.Text, At: d.At, Photo: d.Photo, Decision: true})
-	}
-	key := func(b MinutesBullet) string {
-		return fmt.Sprintf("%v|%q|%v|%d|%q", b.Decision, b.Text, b.At, b.Photo, b.Who)
-	}
-	var got, want []string
-	for _, b := range bullets {
-		got = append(got, key(b))
-	}
-	for _, b := range mirror {
-		want = append(want, key(b))
-	}
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		add("bullets %v, items %v", got, want)
-	}
-	return bad
-}
-
-func checkOverview(t *testing.T, m *Minutes) {
-	t.Helper()
-	for _, p := range overviewProblems(m) {
-		t.Error(p)
-	}
-}
-
-// The contract's example meeting answered in the summary card's shape: the stored minutes are the shared fixture's
-// "rich" case, overview and legacy lists alike, word for word, and so is their Markdown; the legacy lists have no
-// marks, the push counts the decisions as before.
-func TestMinutesOverview(t *testing.T) {
-	rich := overviewCases(t)["rich"]
-	var want Minutes
-	if err := json.Unmarshal(rich.Input.Minutes, &want); err != nil || want.Overview == nil {
-		t.Fatalf("fixture: %v", err)
-	}
-	m := &captureModel{reply: sprintReply}
-	e := goldenEngine(t, m)
-	var told []Minutes
-	e.minutesWritten = func(_ context.Context, _ Recording, mm Minutes) { told = append(told, mm) }
-	start := time.Date(2026, 11, 10, 14, 0, 0, 0, goldenZone)
-	sprintMeeting(t, e, start)
-	if n := e.WriteMinutes(context.Background(), 2); n != 1 {
-		t.Fatalf("wrote %d", n)
-	}
-	got, err := e.Store.ReadMinutes(recID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Title != want.Title || got.When != want.When || got.Where != want.Where || strings.Join(got.Attendees, ",") != "Ada,Bo,Cy" ||
-		got.Language != "en" {
-		t.Errorf("head %+v", got)
-	}
-	for name, pair := range map[string][2]any{"points": {got.Points, want.Points}, "decisions": {got.Decisions, want.Decisions},
-		"actions": {got.Actions, want.Actions}, "open": {got.Open, want.Open}} {
-		if !jsonEqual[any](t, pair[0], pair[1]) {
-			a, _ := json.Marshal(pair[0])
-			b, _ := json.Marshal(pair[1])
-			t.Errorf("%s\n got %s\nwant %s", name, a, b)
-		}
-	}
-	if !jsonEqual[MinutesOverview](t, got.Overview, want.Overview) {
-		a, _ := json.MarshalIndent(got.Overview, "", " ")
-		t.Errorf("overview:\n%s", a)
-	}
-	checkOverview(t, got)
-	if got.Markdown != *rich.Expected.Markdown {
-		t.Errorf("markdown:\n%s\n--- want ---\n%s", got.Markdown, *rich.Expected.Markdown)
-	}
-	if md := readFile(t, e, recID, "minutes.md"); md != got.Markdown+"\n" {
-		t.Errorf("minutes.md %q", md)
-	}
-	// What minutes.json carries for clients to show has no ** (only its Markdown has): strong is a field of its own.
-	var stored map[string]any
-	if err := json.Unmarshal([]byte(readFile(t, e, recID, "minutes.json")), &stored); err != nil {
-		t.Fatal(err)
-	}
-	delete(stored, "markdown")
-	if raw, _ := json.Marshal(stored); strings.Contains(string(raw), "**") || !strings.Contains(string(raw), `"strong":[`) {
-		t.Errorf("minutes.json:\n%s", raw)
-	}
-	if len(told) != 1 || len(told[0].Decisions) != 2 || len(told[0].Actions) != 2 {
-		t.Errorf("told %+v", told)
-	}
-	// Searched as before: a decision is found in minutes.md, after its "Decided:".
-	if ms := e.Matches(KindRecording, recID, "keeps the cap", 40); len(ms) != 1 || !strings.HasSuffix(ms[0].Path, "/minutes.md") {
-		t.Errorf("matches %+v", ms)
-	}
-	// The cited photos are the items': photo 2 only.
-	if ps, _, _ := e.Photos(recID); len(ps) != 2 || ps[0].Cited || !ps[1].Cited {
-		t.Errorf("photos %+v", ps)
-	}
-}
-
-// writeOne writes the minutes of a three-line English meeting (lines 1–3 at 0, 10 and 20 s) answered with reply,
-// and what the log said.
-func writeOne(t *testing.T, reply string) (*testEngine, *Minutes, []string) {
-	t.Helper()
-	e := goldenEngine(t, &funcModel{f: func(int, string, string) (string, error) { return reply, nil }})
-	var mu sync.Mutex
-	var logged []string
-	e.Logf = func(f string, a ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		logged = append(logged, fmt.Sprintf(f, a...))
-	}
-	start := time.Date(2026, 11, 10, 14, 0, 0, 0, goldenZone)
-	u := meetingUpload(1, start, "First line", "Second line", "Third line")
-	u.Language = "en-US"
-	putRecording(t, e, recID, u, start.Add(time.Hour))
-	if n := e.WriteMinutes(context.Background(), 2); n != 1 {
-		t.Fatalf("wrote %d of %s; log %v", n, reply, logged)
-	}
-	m, err := e.Store.ReadMinutes(recID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := recordingNow(t, e, recID); r.MinutesState != MinutesReady || r.MinutesFails != 0 {
-		t.Fatalf("%q after %d failures", r.MinutesState, r.MinutesFails)
-	}
-	return e, m, logged
-}
-
-// topicsReply is an answer with n topics, topic i titled title(i) holding one point that cites line 1 + i%3.
-func topicsReply(n int, title func(i int) string) string {
-	var topics []string
-	for i := range n {
-		topics = append(topics, fmt.Sprintf(`{"title":%q,"icon":"general","points":[{"text":"Point %d","line":%d}]}`, title(i), i, 1+i%3))
-	}
-	return `{"title":"t","topics":[` + strings.Join(topics, ",") + `]}`
-}
-
-// The overview is all or nothing: an old-shaped answer, a mix, a topic with items but no title, more than 12 topics,
-// or nothing to put under a topic leaves it out, with the minutes written as before (the Markdown byte for byte),
-// never as a failure, and the log saying why. What counts is what is kept.
-func TestMinutesOverviewLeftOut(t *testing.T) {
-	legacy := "# t\n\n- When: 2026-11-10 14:00–14:01\n\n## Key points\n\n- [14:00:00] First\n\n## Decisions\n\n- [14:00:10] Second"
-	for _, tc := range []struct {
-		name, reply, why, markdown string
-	}{
-		{"old shape", `{"title":"t","points":[{"text":"First","line":1}],"decisions":[{"text":"Second","line":2}]}`,
-			"points or decisions outside topics", legacy},
-		{"mix", `{"title":"t","topics":[{"title":"A","points":[{"text":"First","line":1}]}],"decisions":[{"text":"Second","line":2}]}`,
-			"points or decisions outside topics", legacy},
-		{"untitled topic", `{"title":"t","topics":[{"title":"A","points":[{"text":"First","line":1}]},{"title":" ** ","decisions":[{"text":"Second","line":2}]}]}`,
-			"a topic with items has no title", legacy},
-		{"13 topics", topicsReply(13, func(i int) string { return fmt.Sprintf("Topic %d", i) }), "more than 12 topics", ""},
-		{"no point or decision", `{"title":"t","topics":[{"title":"A","points":[{"text":"Nowhere","line":9}]}],"actions":[{"what":"Send it","line":3}]}`,
-			"no point or decision", "# t\n\n- When: 2026-11-10 14:00–14:01\n\n## Action items\n\n- [14:00:20] Send it"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, m, logged := writeOne(t, tc.reply)
-			if m.Overview != nil {
-				t.Fatalf("overview %+v", m.Overview)
-			}
-			if tc.markdown != "" && m.Markdown != tc.markdown {
-				t.Errorf("markdown:\n%s\n--- want ---\n%s", m.Markdown, tc.markdown)
-			}
-			if strings.Contains(m.Markdown, "AI-generated") || strings.Contains(m.Markdown, "Core conclusions") {
-				t.Errorf("markdown in the card's layout:\n%s", m.Markdown)
-			}
-			if want := "kb: recording " + recID + ": minutes: no overview: " + tc.why; !slices.Contains(logged, want) {
-				t.Errorf("log %q, want %q", logged, want)
-			}
-		})
-	}
-	// Counted after the checks: a point outside topics that cites nothing read, and an untitled topic whose items all
-	// went, leave the overview in; two titles that differ only in case are one topic, so 13 are 12.
-	for name, reply := range map[string]string{
-		"dropped outside": `{"title":"t","topics":[{"title":"A","points":[{"text":"First","line":1}]},{"title":"","points":[{"text":"Gone","line":99}]}],` +
-			`"points":[{"text":"Nowhere","line":42}]}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, m, logged := writeOne(t, reply)
-			if m.Overview == nil {
-				t.Fatalf("no overview: %v", logged)
-			}
-			checkOverview(t, m)
-		})
-	}
-	_, m, _ := writeOne(t, topicsReply(13, func(i int) string {
-		if i == 12 {
-			return "TOPIC 0"
-		}
-		return fmt.Sprintf("Topic %d", i)
-	}))
-	if g := m.Overview.Groups; len(g) != 1 || len(g[0].Topics) != 12 || g[0].Topics[0].Title != "Topic 0" || len(g[0].Topics[0].Bullets) != 2 {
-		t.Errorf("merged %+v", g)
-	}
-}
-
 // build decodes reply as the model's answer does (JSONMax unmarshals it) and builds the minutes from read.
-func build(t *testing.T, e *testEngine, reply string, read []minutesLine) (*Minutes, error) {
+func build(t *testing.T, e *engine, reply string, read []minutesLine) (*Minutes, error) {
 	t.Helper()
 	var a minutesAnswer
 	if err := json.Unmarshal([]byte(reply), &a); err != nil {
 		return nil, err
 	}
 	r := &Recording{ID: recID, StartedAt: time.Date(2026, 11, 10, 14, 0, 0, 0, goldenZone), Duration: 600, Title: "Weekly sync"}
-	return e.eng().buildMinutes(r, a, read, goldenZone, i18n.En)
+	return e.buildMinutes(r, a, read, goldenZone, i18n.En)
 }
 
 var overviewRead = []minutesLine{{N: 1, At: 0, Text: "first"}, {N: 2, At: 10, Text: "second"}, {N: 3, At: 20, Text: "third"},
@@ -463,7 +36,7 @@ var overviewRead = []minutesLine{{N: 1, At: 0, Text: "first"}, {N: 2, At: 10, Te
 // object or a topic's malformed points or decisions make the answer unusable, as malformed points do. Lengths are
 // clipped, marks taken out, and a conclusion cites a photo only when a bullet does.
 func TestMinutesOverviewLenient(t *testing.T) {
-	e := goldenEngine(t, nil)
+	e := ruleEngine()
 	one := func(reply string) *Minutes {
 		t.Helper()
 		m, err := build(t, e, reply, overviewRead)
@@ -479,7 +52,7 @@ func TestMinutesOverviewLenient(t *testing.T) {
 		!slices.Equal(o.Groups[0].Topics[0].Bullets[0].Strong, []string{"done"}) {
 		t.Fatalf("overview %+v", m.Overview)
 	}
-	checkOverview(t, m)
+	writerstest.CheckOverview(t, m)
 
 	long := strings.Repeat("长", 300)
 	m = one(`{"title":"weekly SYNC","headline":"Weekly sync","conclusions":["x",{"text":5,"line":1},null,{"text":"Ok **here**","line":1},` +
@@ -489,7 +62,7 @@ func TestMinutesOverviewLenient(t *testing.T) {
 		`"actions":[{"what":"Send **the** notes","line":1}],"open":[{"text":"Is it **per entry**?","line":2}]}`)
 	o := m.Overview
 	if o == nil || o.Headline != "" || len(o.Conclusions) != minutesConclusions || o.Conclusions[0].Text != "Ok here" ||
-		!jsonEqual[MinutesConclusion](t, o.Conclusions[1], MinutesConclusion{Text: "Photo and line", At: 10}) ||
+		!writerstest.JSONEqual[MinutesConclusion](t, o.Conclusions[1], MinutesConclusion{Text: "Photo and line", At: 10}) ||
 		utf8.RuneCountInString(o.Conclusions[2].Text) != minutesConclusionRunes || !strings.HasSuffix(o.Conclusions[2].Text, "…") ||
 		o.Conclusions[3].Text != "Fifth" {
 		t.Fatalf("conclusions %+v", o)
@@ -500,11 +73,11 @@ func TestMinutesOverviewLenient(t *testing.T) {
 	if m.Actions[0].What != "Send the notes" || m.Open[0].Text != "Is it per entry?" {
 		t.Errorf("marks left in %+v %+v", m.Actions, m.Open)
 	}
-	checkOverview(t, m)
+	writerstest.CheckOverview(t, m)
 
 	// A photo a bullet cites: the conclusion cites it too, at its time. The headline is one line, clipped.
 	m = one(`{"headline":"A\nheadline ` + long + `","conclusions":[{"text":"From the board","photo":"P1","line":1}],"topics":[{"title":"Board","points":[{"text":"Board","photo":1}]}]}`)
-	if o := m.Overview; o == nil || !jsonEqual[MinutesConclusion](t, o.Conclusions[0], MinutesConclusion{Text: "From the board", At: 15, Photo: 1}) ||
+	if o := m.Overview; o == nil || !writerstest.JSONEqual[MinutesConclusion](t, o.Conclusions[0], MinutesConclusion{Text: "From the board", At: 15, Photo: 1}) ||
 		!strings.HasPrefix(o.Headline, "A headline 长") || utf8.RuneCountInString(o.Headline) != minutesHeadlineRunes {
 		t.Fatalf("overview %+v", o)
 	}
@@ -539,7 +112,7 @@ func TestMinutesOverviewLenient(t *testing.T) {
 		`"actions":[{"who":"**Bo**","what":"Send it","by":"**Friday**","due_date":"**2026-11-13**","line":3}]}`), &a); err != nil {
 		t.Fatal(err)
 	}
-	m, err := e.eng().buildMinutes(r, a, read, goldenZone, i18n.En)
+	m, err := e.buildMinutes(r, a, read, goldenZone, i18n.En)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +138,7 @@ func TestMinutesOverviewLenient(t *testing.T) {
 		m.Overview.Groups[0].Topics[0].Bullets[3].Strong != nil || m.Actions[0].What != x(399)+"…" || m.Open[0].Text != x(399)+"…" {
 		t.Errorf("clipped %v %+v %+v %+v", lengths, m.Decisions, m.Actions, m.Open)
 	}
-	checkOverview(t, m)
+	writerstest.CheckOverview(t, m)
 
 	// Conclusions alone are not minutes: they never count as the citation that makes an answer usable.
 	if _, err := build(t, e, `{"headline":"h","conclusions":[{"text":"c","line":1}],"topics":[{"title":"A"}]}`, overviewRead); !errors.Is(err, errMinutesUnusable) {
@@ -573,27 +146,11 @@ func TestMinutesOverviewLenient(t *testing.T) {
 	}
 }
 
-// groupsOf is each group's title and its topics' titles, "title: a, b".
-func groupsOf(o *MinutesOverview) []string {
-	var out []string
-	if o == nil {
-		return nil
-	}
-	for _, g := range o.Groups {
-		var ts []string
-		for _, tp := range g.Topics {
-			ts = append(ts, tp.Title)
-		}
-		out = append(out, g.Title+": "+strings.Join(ts, ", "))
-	}
-	return out
-}
-
 // Named groups only with at least 4 topics that all name one of 2 to 4 groups (names compared after cleaning,
 // ignoring case); otherwise one untitled group. Topics are ordered by their first bullet, groups by their first
 // topic; same-titled topics are merged into the first, which keeps its title, group and icon.
 func TestMinutesOverviewGroups(t *testing.T) {
-	e := goldenEngine(t, nil)
+	e := ruleEngine()
 	topic := func(title, group string, lines ...int) string {
 		var ps []string
 		for _, l := range lines {
@@ -628,10 +185,10 @@ func TestMinutesOverviewGroups(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := groupsOf(m.Overview); !slices.Equal(got, tc.want) {
+			if got := writerstest.GroupsOf(m.Overview); !slices.Equal(got, tc.want) {
 				t.Errorf("groups %q, want %q", got, tc.want)
 			}
-			checkOverview(t, m)
+			writerstest.CheckOverview(t, m)
 		})
 	}
 	// The merged topic keeps the first one's title, group and icon, and has both's bullets in time order.
@@ -875,7 +432,7 @@ func cleanOverview(raw json.RawMessage) map[string]any {
 // left of its overview and its bold segments; and, for the cases the hub writes (or reads as none), the hub's
 // Markdown of the same minutes, byte for byte. The hub reads an overview it cannot decode as none.
 func TestMinutesOverviewFixture(t *testing.T) {
-	cases := overviewCases(t)
+	cases := writerstest.OverviewCases(t, "../../../../..")
 	for _, name := range []string{"legacy_only", "rich", "one_group", "repeated_figure", "unknown_icon", "strong_not_found", "empty_topic",
 		"overview_empty_object", "overview_string", "overview_null", "groups_not_array", "nothing_left", "malformed_members", "figure_signs",
 		"photo_numbers"} {
@@ -923,7 +480,7 @@ func TestMinutesOverviewFixture(t *testing.T) {
 				t.Errorf("markdown:\n%s\n--- want ---\n%s", md, *c.Expected.Markdown)
 			}
 			if name == "rich" || name == "one_group" || name == "figure_signs" { // the others break what the hub guarantees on purpose
-				checkOverview(t, &m)
+				writerstest.CheckOverview(t, &m)
 			}
 		})
 	}
@@ -987,17 +544,17 @@ func TestMinutesOverviewPhotoDropped(t *testing.T) {
 				{Title: "Y", Topics: []MinutesTopic{{Title: "C", Icon: "general", Bullets: []MinutesBullet{b("c", 3, 0)}},
 					{Title: "D", Icon: "general", Bullets: []MinutesBullet{b("d", 4, 2), b("e", 5, 0)}}}},
 			}}}
-	checkOverview(t, m)
+	writerstest.CheckOverview(t, m)
 	dropPhotos(m, func(n int) bool { return n == 1 })
-	if got := groupsOf(m.Overview); !slices.Equal(got, []string{": B, C, D"}) || len(m.Overview.Conclusions) != 1 || len(m.Points) != 4 {
+	if got := writerstest.GroupsOf(m.Overview); !slices.Equal(got, []string{": B, C, D"}) || len(m.Overview.Conclusions) != 1 || len(m.Points) != 4 {
 		t.Fatalf("after photo 1: %q %+v", got, m.Overview.Conclusions)
 	}
-	checkOverview(t, m)
+	writerstest.CheckOverview(t, m)
 	dropPhotos(m, func(n int) bool { return n == 2 })
-	if got := groupsOf(m.Overview); !slices.Equal(got, []string{": B, C, D"}) || len(m.Overview.Groups[0].Topics[2].Bullets) != 1 {
+	if got := writerstest.GroupsOf(m.Overview); !slices.Equal(got, []string{": B, C, D"}) || len(m.Overview.Groups[0].Topics[2].Bullets) != 1 {
 		t.Fatalf("after photo 2: %q", got)
 	}
-	checkOverview(t, m)
+	writerstest.CheckOverview(t, m)
 	only := &Minutes{Points: []MinutesPoint{{Text: "a", At: 1, Photo: 3}}, Actions: []MinutesAction{{ID: "a1", What: "x", At: 2}},
 		Overview: &MinutesOverview{Headline: "h", Conclusions: []MinutesConclusion{{Text: "c", At: 1, Photo: 3}},
 			Groups: []MinutesGroup{{Topics: []MinutesTopic{{Title: "A", Icon: "general", Bullets: []MinutesBullet{b("a", 1, 3)}}}}}}}

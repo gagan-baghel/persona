@@ -41,6 +41,7 @@ import persona.core.contracts.api.OverviewCardSpan
 import persona.core.contracts.api.OverviewEntry
 import persona.core.contracts.api.OverviewNavigationState
 import persona.core.contracts.api.OverviewNavigationStore
+import persona.core.contracts.api.TodoSendReceiptSource
 import persona.core.designsystem.Ambience
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.GroupPosition
@@ -93,6 +94,9 @@ data class OverviewActions(
     val onOpenNeedsYouLine: (NeedsYouLine) -> Unit = {},
     val onOpenExtensionRoute: (ExtensionUiRoute) -> Unit = {},
     val onAnswerDecision: OverviewDecisionSubmitter? = null,
+    val onDeclineBlockedDecision: OverviewBlockedDecliner? = null,
+    val onOpenTerminal: ((SessionKey) -> Unit)? = null,
+    val sendReceipts: TodoSendReceiptSource? = null,
 )
 
 /**
@@ -145,6 +149,7 @@ fun OverviewScreen(
             prefs = navState.entries,
             extensionOf = { it.extension },
             idOf = { it.id },
+            isExtensionSlot = { it.placement == "overview_card" },
         )
     }
     val runs = remember(arranged) { overviewRuns(arranged) }

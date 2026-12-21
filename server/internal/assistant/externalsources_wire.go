@@ -19,7 +19,18 @@ import (
 // holds no state of its own, so a Service makes it at each use, a Service a test builds as a literal too, and keeps no
 // field for it.
 func (s *Service) externalSources() *externalsources.Component {
-	return externalsources.New(externalSourcesHost{s, s, s})
+	return externalsources.New(externalSourcesHost{s, s, s}).
+		WithSendFactNotifier(s.approvalDurable().NotifySentRow).
+		WithLeaderCaller(s.externalSourceLeaderCaller)
+}
+
+func (s *Service) externalSourceLeaderCaller(ctx context.Context, machine, session string) bool {
+	role, ok := s.toolVisibilityRole(ctx, machine, session)
+	if !ok || role != assistantwire.ToolRoleLeader {
+		return false
+	}
+	seat, _ := s.activeSupervisor(ctx, session)
+	return !seat.IsSpace()
 }
 
 // The names the rest of the package reads the component by, each forwarding to it, so that its callers compile

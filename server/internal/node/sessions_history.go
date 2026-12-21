@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,7 +11,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historyread"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -26,66 +28,48 @@ import (
 // runtimeHistoryTimeout bounds one runtime's answer to one sessions.history page.
 var runtimeHistoryTimeout = 30 * time.Second
 
-// Node-built-in history source names for the readers this package owns (TRAE CLI threads and stopped omp session
-// files). The core sessionhistory contract carries Source as an opaque string and its exported source vocabulary is
-// under a shrink-only domain-rule baseline, so these node-owned sources stay unexported constants here rather than
-// new core constants; the hub relays the strings unchanged.
+// The node names its built-in sources. The hub relays these strings unchanged;
+// the canonical constants live with the history rules in sessionexec.
 const (
-	historySourceTraex  = "traex"
-	historySourceOmp    = "omp"
-	historySourceCursor = "cursor" // Cursor CLI conversations, once Cursor is on for this computer (cursor_history.go)
+	historySourceTraex  = sessionexec.HistorySourceTraex
+	historySourceOmp    = sessionexec.HistorySourceOmp
+	historySourceCursor = sessionexec.HistorySourceCursor
 )
 
-type historyParams struct {
-	Since   string `json:"since"`
-	Until   string `json:"until"`
-	Cursor  string `json:"cursor"`
-	Limit   int    `json:"limit"`
-	Source  string `json:"source"`
-	Runtime string `json:"runtime"`
-	// Assistant selects the assistant-conversation history window behind assistant.conversations: the
-	// node's own Claude/Codex assistant scans (Codex archived_sessions included) and the assistant-classified
-	// rows of runtimes that declare caps.history. The default (false) is the Agent sessions history the hub's
-	// /api/v1/sessions?include_inactive=1 serves and keeps assistant conversations out.
-	Assistant bool `json:"assistant"`
-}
+// historyParams is the node-facing alias of the core request record.
+type historyParams = sessionexec.HistoryParams
 
 func init() { nodeRPC("sessions.history", (*Node).sessionsHistory) } // sessions active in a time window, inactive ones too
 
 // sessionsHistory answers sessions.history: one page of every source's sessions in the window (or of the one source
 // asked), merged newest first, and how each source answered.
-func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (sessionhistory.Answer, error) {
-	var p historyParams
-	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
-		return sessionhistory.Answer{}, errors.New("sessions.history: malformed params")
-	}
-	q, err := sessionhistory.Parse(p.Since, p.Until, p.Cursor, p.Limit, time.Now())
+func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (historywire.Answer, error) {
+	p, err := sessionexec.ParseHistoryParams(raw)
 	if err != nil {
-		return sessionhistory.Answer{}, err
+		return historywire.Answer{}, err
 	}
-	switch p.Source {
-	case "", sessionhistory.SourceClaude, sessionhistory.SourceCodex, sessionhistory.SourceRuntime,
-		historySourceTraex, historySourceOmp, historySourceCursor:
-	default:
-		return sessionhistory.Answer{}, errors.Join(sessionhistory.ErrInvalid, errors.New("unknown source "+p.Source))
+	q, err := historywire.Parse(p.Since, p.Until, p.Cursor, p.Limit, time.Now())
+	if err != nil {
+		return historywire.Answer{}, err
 	}
-	after, _ := sessionhistory.DecodeCursor(q.Cursor) // Parse checked it
+	if !sessionexec.ValidHistorySource(p.Source) {
+		return historywire.Answer{}, sessionexec.UnknownHistorySourceError(p.Source)
+	}
+	after := historyread.CursorKey(q)
 	wants := func(source string) bool { return p.Source == "" || p.Source == source }
 	// Warm startup can serve History before this connection's full node.configure reaches the node.
 	if n.sessionListingPending.Load() && n.sessionConfigReady != nil {
 		select {
 		case <-n.sessionConfigReady:
 		case <-ctx.Done():
-			var empty sessionhistory.Answer
-			return empty, ctx.Err()
+			return historywire.Answer{}, ctx.Err()
 		}
 	}
 	ownedOnly := n.personaStartedSessionsOnly.Load()
 	// History is one-shot, unlike the live list which publishes again when the launch state arrives. Wait for the
 	// initial copy even without the Persona-only filter: the rows assembled below restore their origin from it.
 	if err := n.state.loaded(ctx); err != nil {
-		var empty sessionhistory.Answer
-		return empty, err
+		return historywire.Answer{}, err
 	}
 	linkedCursor := n.cursorPanes.linkedIDs()
 	exclude := func(s *proto.Session) bool {
@@ -94,25 +78,27 @@ func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (sessio
 	if p.Assistant {
 		return n.assistantSessionsHistory(ctx, q, after, ownedOnly, exclude), nil
 	}
-	ans := sessionhistory.Answer{Rows: []sessionhistory.Row{}, Complete: true}
-	var parts []sessionhistory.Part[sessionhistory.Row]
-	if wants(sessionhistory.SourceClaude) {
-		parts = append(parts, sessionhistory.Part[sessionhistory.Row]{Items: sessionhistory.After(n.claudeHistory(q, ownedOnly), after)})
-		ans.Sources = append(ans.Sources, sessionhistory.SourceState{Source: sessionhistory.SourceClaude, Honored: true, Complete: true})
+	var sources []historywire.SourceState
+	var parts []sessionhistory.Part[historywire.Row]
+	local := func(source string, items []sessionhistory.Item[historywire.Row]) {
+		parts = append(parts, sessionhistory.After(items, after))
+		sources = append(sources, historywire.SourceState{Source: source, Honored: true, Complete: true})
 	}
-	if wants(sessionhistory.SourceCodex) {
-		parts = append(parts, sessionhistory.Part[sessionhistory.Row]{Items: sessionhistory.After(n.codexHistory(q, ownedOnly), after)})
-		ans.Sources = append(ans.Sources, sessionhistory.SourceState{Source: sessionhistory.SourceCodex, Honored: true, Complete: true})
+	if wants(historywire.SourceClaude) {
+		local(historywire.SourceClaude, n.claudeHistory(q, ownedOnly))
 	}
-	if wants(sessionhistory.SourceRuntime) && n.runtimes != nil {
+	if wants(historywire.SourceCodex) {
+		local(historywire.SourceCodex, n.codexHistory(q, ownedOnly))
+	}
+	if wants(historywire.SourceRuntime) && n.runtimes != nil {
 		for _, h := range n.runtimes.ready() {
 			id := h.id()
 			if p.Runtime != "" && p.Runtime != id {
 				continue
 			}
-			part, state := n.runtimeHistory(ctx, h, q, after, exclude, nil)
+			part, state := n.runtimeHistory(ctx, h, q, exclude, nil)
 			parts = append(parts, part)
-			ans.Sources = append(ans.Sources, state)
+			sources = append(sources, state)
 		}
 	}
 	// The connected omp extension runs as an omp-<pid> runtime and already serves its full catalog through
@@ -121,72 +107,30 @@ func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (sessio
 	runtimeHistoryIDs := map[string]bool{}
 	for _, part := range parts {
 		for _, it := range part.Items {
-			if it.V.Source == sessionhistory.SourceRuntime {
+			if it.V.Source == historywire.SourceRuntime {
 				runtimeHistoryIDs[it.V.Session.SessionID] = true
 			}
 		}
 	}
 	if wants(historySourceTraex) {
-		traexItems := n.traexHistory(q, ownedOnly)
-		var traexPart sessionhistory.Part[sessionhistory.Row]
-		traexPart.Items = sessionhistory.After(traexItems, after)
-		parts = append(parts, traexPart)
-		var traexState sessionhistory.SourceState
-		traexState.Source = historySourceTraex
-		traexState.Honored = true
-		traexState.Complete = true
-		ans.Sources = append(ans.Sources, traexState)
+		local(historySourceTraex, n.traexHistory(q, ownedOnly))
 	}
 	if wants(historySourceOmp) {
-		ompItems := n.ompHistory(q, ownedOnly, runtimeHistoryIDs)
-		var ompPart sessionhistory.Part[sessionhistory.Row]
-		ompPart.Items = sessionhistory.After(ompItems, after)
-		parts = append(parts, ompPart)
-		var ompState sessionhistory.SourceState
-		ompState.Source = historySourceOmp
-		ompState.Honored = true
-		ompState.Complete = true
-		ans.Sources = append(ans.Sources, ompState)
+		local(historySourceOmp, n.ompHistory(q, ownedOnly, runtimeHistoryIDs))
 	}
 	if wants(historySourceCursor) && n.cursor.on.Load() {
-		var cursorPart sessionhistory.Part[sessionhistory.Row]
-		cursorPart.Items = sessionhistory.After(n.cursorHistory(q, ownedOnly, runtimeHistoryIDs), after)
-		parts = append(parts, cursorPart)
-		var cursorState sessionhistory.SourceState
-		cursorState.Source = historySourceCursor
-		cursorState.Honored = true
-		cursorState.Complete = true
-		ans.Sources = append(ans.Sources, cursorState)
+		local(historySourceCursor, n.cursorHistory(q, ownedOnly, runtimeHistoryIDs))
 	}
-	for _, s := range ans.Sources {
-		ans.Complete = ans.Complete && s.Honored && s.Complete
-	}
-	page, next := sessionhistory.Merge(parts, q.Limit)
-	for _, it := range page {
-		if it.V.Session.Agent == "" {
-			// Every history row names its runtime: the built-in sources set Agent explicitly and runtime rows are
-			// normalized from the hello agent; this keeps the wire invariant for any future source.
-			if it.V.Runtime != "" {
-				it.V.Session.Agent = it.V.Runtime
-			} else {
-				it.V.Session.Agent = it.V.Source
-			}
-		}
-		it.V.Session.Title = transcript.ListTitle(it.V.Session.Title) // as the live list's rows (sessionListIn, #16343)
-		ans.Rows = append(ans.Rows, it.V)
-	}
-	if next != nil {
-		ans.NextCursor = sessionhistory.EncodeCursor(*next)
-	}
-	return ans, nil
+	ans := historyread.Answer(parts, sources, q.Limit)
+	return sessionexec.FinalizeHistoryAnswer(ans), nil
 }
 
 // historyItem is the shared assembly point for the node's own history rows. It restores launch provenance before the
 // row enters a page, so ended and archived sessions use the live Persona-only filter's ownership decision instead
 // of defaulting to false.
-func (n *Node) historyItem(r sessionhistory.Row) sessionhistory.Item[sessionhistory.Row] {
+func (n *Node) historyItem(r historywire.Row) sessionhistory.Item[historywire.Row] {
 	n.restoreHistoryOrigin(&r.Session)
-	return sessionhistory.Item[sessionhistory.Row]{Key: sessionhistory.KeyOf(r.At(), r.NodeKey()), V: r}
+	return sessionhistory.NewItem(sessionhistory.NewKey(r.At().UnixMilli(), r.NodeKey()), r)
 }
 
 // restoreHistoryOrigin applies the live Persona-only filter's launch-origin decision without recomputing a history
@@ -200,16 +144,17 @@ func (n *Node) restoreHistoryOrigin(s *proto.Session) {
 // list would exclude is dropped before paging, so a page stays full. keep, when non-nil, further filters the
 // normalized rows (the assistant history window keeps only assistant conversations); the raw row's assistant mark
 // is restored before keep runs.
-func (n *Node) runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhistory.Query, after *sessionhistory.Key, exclude func(*proto.Session) bool, keep func(*proto.Session) bool) (sessionhistory.Part[sessionhistory.Row], sessionhistory.SourceState) {
+func (n *Node) runtimeHistory(ctx context.Context, h *runtimeConn, q historywire.Query, exclude func(*proto.Session) bool, keep func(*proto.Session) bool) (sessionhistory.Part[historywire.Row], historywire.SourceState) {
 	h.mu.Lock()
 	id, supported := h.hello.Runtime, h.hello.Caps.History
 	h.mu.Unlock()
-	state := sessionhistory.SourceState{Source: sessionhistory.SourceRuntime, Runtime: id}
+	var empty sessionhistory.Part[historywire.Row]
+	state := historywire.SourceState{Source: historywire.SourceRuntime, Runtime: id}
 	if !supported {
-		state.Reason = sessionhistory.ReasonUnsupported
-		return sessionhistory.Part[sessionhistory.Row]{}, state
+		state.Reason = historywire.ReasonUnsupported
+		return empty, state
 	}
-	fetch := func(ctx context.Context, sub sessionhistory.Query) (sessionhistory.Page[sessionhistory.Row], error) {
+	fetch := func(ctx context.Context, sub historywire.Query, cursor string) (historyread.Page[historywire.Row], error) {
 		cctx, cancel := context.WithTimeout(ctx, runtimeHistoryTimeout)
 		defer cancel()
 		var res struct {
@@ -217,21 +162,21 @@ func (n *Node) runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhist
 			NextCursor string            `json:"next_cursor"`
 			Complete   bool              `json:"complete"`
 		}
-		if err := h.peer.Call(cctx, "sessions.history", sub.Params(), &res); err != nil {
-			return sessionhistory.Page[sessionhistory.Row]{}, err
+		if err := h.peer.Call(cctx, "sessions.history", sub.Params(cursor), &res); err != nil {
+			return historyread.Page[historywire.Row]{}, err
 		}
-		page := sessionhistory.Page[sessionhistory.Row]{NextCursor: res.NextCursor, Complete: res.Complete}
+		page := historyread.NewPage[historywire.Row](res.NextCursor, res.Complete)
 		// Keyed by the runtime's own ids and times, before normalizing: its order goes by them. A deleted session is
 		// in no history; a row that does not read is dropped, as a list drops it.
-		rows := map[string]sessionhistory.Row{}
+		rows := map[string]historywire.Row{}
 		var sessions []proto.Session
 		for _, raw := range res.Rows {
-			r, deleted, err := sessionhistory.RuntimeRow(raw)
+			r, deleted, err := historywire.RuntimeRow(raw)
 			if err != nil || deleted || r.Session.SessionID == "" {
 				continue
 			}
 			r.Session.PaneID = "" // a pane is the live list's (runtimes_events.go), never a past session's
-			r.Source, r.Runtime = sessionhistory.SourceRuntime, id
+			r.Source, r.Runtime = historywire.SourceRuntime, id
 			if _, dup := rows[r.Session.SessionID]; dup {
 				continue
 			}
@@ -242,10 +187,8 @@ func (n *Node) runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhist
 		preview := func(_ string, text string) string { return transcript.WithoutBotmuxSentinel(text) }
 		for _, s := range n.normalizeRuntimeRowsWithForkDenied(h, sessions, preview, nil) {
 			r := rows[s.SessionID]
-			key := sessionhistory.KeyOf(r.At(), r.NodeKey())
-			if page.Reached == nil || page.Reached.Before(key) {
-				page.Reached = &key // read, left out or not: the page goes on past it (Merge)
-			}
+			key := sessionhistory.NewKey(r.At().UnixMilli(), r.NodeKey())
+			page.Reach(key) // even a filtered row advances the page
 			if exclude(&s) {
 				continue
 			}
@@ -258,14 +201,14 @@ func (n *Node) runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhist
 			}
 			r.Session = s
 			n.restoreHistoryOrigin(&r.Session)
-			page.Items = append(page.Items, sessionhistory.Item[sessionhistory.Row]{Key: key, V: r})
+			page.Add(key, r)
 		}
 		return page, nil
 	}
-	part, complete, err := sessionhistory.Collect(ctx, fetch, q, after, q.Limit)
+	part, complete, err := historyread.Collect(ctx, fetch, q)
 	if err != nil {
-		state.Reason = sessionhistory.ReasonFailed
-		return sessionhistory.Part[sessionhistory.Row]{}, state
+		state.Reason = historywire.ReasonFailed
+		return empty, state
 	}
 	state.Honored, state.Complete = true, complete
 	return part, state
@@ -274,7 +217,7 @@ func (n *Node) runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhist
 // claudeHistory lists the Claude Code transcripts updated in the window, whatever their age, with the live list's
 // filters on whose they are (scope, blocked directories, other platforms' and programs' runs, probes that never said
 // anything). The assistant's conversations are not Agents' sessions: left out.
-func (n *Node) claudeHistory(q sessionhistory.Query, ownedOnly bool) []sessionhistory.Item[sessionhistory.Row] {
+func (n *Node) claudeHistory(q historywire.Query, ownedOnly bool) []sessionhistory.Item[historywire.Row] {
 	type cand struct {
 		path string
 		st   os.FileInfo
@@ -311,9 +254,9 @@ func (n *Node) claudeHistory(q sessionhistory.Query, ownedOnly bool) []sessionhi
 		newest[id] = cand{p, st}
 	}
 	keep := n.keptSessions()
-	var out []sessionhistory.Item[sessionhistory.Row]
+	var out []sessionhistory.Item[historywire.Row]
 	for id, c := range newest {
-		m := n.meta(c.path, c.st)
+		m := n.metaQuick(c.path, c.st)
 		updated := lastUsed(m, c.st)
 		if !q.In(updated) || isLauncherCheckRun(c.path, m) {
 			continue
@@ -331,7 +274,7 @@ func (n *Node) claudeHistory(q sessionhistory.Query, ownedOnly bool) []sessionhi
 			Capabilities: &proto.SessionCapabilities{Read: true},
 		}
 		untitled(&s, m)
-		out = append(out, n.historyItem(sessionhistory.Row{Session: s, Source: sessionhistory.SourceClaude, ActiveAt: updated}))
+		out = append(out, n.historyItem(historywire.Row{Session: s, Source: historywire.SourceClaude, ActiveAt: updated}))
 	}
 	return sessionhistory.Sorted(out)
 }
@@ -339,7 +282,7 @@ func (n *Node) claudeHistory(q sessionhistory.Query, ownedOnly bool) []sessionhi
 // codexHistory lists the Codex rollouts (every configured home, archived ones too) updated in the window, whatever
 // their age: the conversations only, not their subagents' threads or programs' one-shot runs (codex exec), with the
 // live list's filters on whose they are. The assistant's conversations are left out.
-func (n *Node) codexHistory(q sessionhistory.Query, ownedOnly bool) []sessionhistory.Item[sessionhistory.Row] {
+func (n *Node) codexHistory(q historywire.Query, ownedOnly bool) []sessionhistory.Item[historywire.Row] {
 	if n.codices == nil {
 		return nil
 	}
@@ -379,12 +322,12 @@ func (n *Node) codexHistory(q sessionhistory.Query, ownedOnly bool) []sessionhis
 		}
 	}
 	keep := n.keptSessions()
-	var out []sessionhistory.Item[sessionhistory.Row]
+	var out []sessionhistory.Item[historywire.Row]
 	for id, c := range newest {
 		if n.isAssistantSession(id) || n.agentFiltered("codex", c.path) && !keep[id] || n.codexBlocked(id) {
 			continue
 		}
-		m := n.meta(c.path, c.st)
+		m := n.metaQuick(c.path, c.st)
 		updated := lastUsed(m, c.st)
 		if !q.In(updated) || !n.sessionScopeAllows(m.cwd) || n.restBlocked(id, m.cwd, keep) {
 			continue
@@ -396,7 +339,7 @@ func (n *Node) codexHistory(q sessionhistory.Query, ownedOnly bool) []sessionhis
 			Archived: c.archived, Capabilities: &proto.SessionCapabilities{Read: true},
 		}
 		untitled(&s, m)
-		out = append(out, n.historyItem(sessionhistory.Row{Session: s, Source: sessionhistory.SourceCodex, ActiveAt: updated}))
+		out = append(out, n.historyItem(historywire.Row{Session: s, Source: historywire.SourceCodex, ActiveAt: updated}))
 	}
 	return sessionhistory.Sorted(out)
 }

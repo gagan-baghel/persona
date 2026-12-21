@@ -3,6 +3,7 @@
 // lightweight UTF-8 editor with mtime+SHA-256 CAS & pre-save unified diff confirmation,
 // sensitive-file warnings, create/rename/move/safe-delete, log tail, streaming download & upload.
 // Strictly human-facing Web UI only — zero AI MCP tools, kept inside the lazy chunk.
+import { setClientHeaders } from "../../lib/early-contract";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { currentLanguage, formatDate, t } from "../../i18n";
 import { api, ApiError, enc, errorText, getToken, isAbort } from "../../lib/api";
@@ -883,6 +884,7 @@ function FileBrowser({ machine, path, file, routed }: { machine?: Machine } & Di
         confirmSensitive: opts.confirmSensitive,
       });
       xhr.open("POST", url);
+      setClientHeaders(xhr);
       xhr.setRequestHeader("Authorization", `Bearer ${getToken()}`);
       xhr.setRequestHeader("Accept-Language", currentLanguage());
       xhr.setRequestHeader("Content-Type", "application/octet-stream");

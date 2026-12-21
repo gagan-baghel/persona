@@ -129,6 +129,7 @@ struct SettingsNavigationTests {
             ("prompts", .prompts),
             ("prompt", .prompts),
             ("newPrompt", .prompts),
+            ("preferences", .preferences),
             ("replySpeech", .replySpeech),
             ("ownerApproval", .ownerApproval),
             ("skills", .skills),

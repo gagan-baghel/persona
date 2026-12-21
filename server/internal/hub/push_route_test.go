@@ -89,13 +89,13 @@ func TestDeviceRegistrationSaysWhichWay(t *testing.T) {
 func TestDirectHubRoutesDirect(t *testing.T) {
 	h := newTestHub(t)
 	h.push.direct = &apns.Client{}
-	h.push.register(Device{DeviceID: "phone", APNSToken: "aa", RelayError: "403 topic not served"})
-	if r, _ := h.push.routeOfID("phone"); r.Route != "direct" || r.Reason != "" {
-		t.Fatalf("route %+v", r)
-	}
 	h.push.register(Device{DeviceID: "mac"})
-	if r, _ := h.push.routeOfID("mac"); r.Route != "none" || r.Reason != "no_token" {
-		t.Fatalf("no token %+v", r)
+	if r, _ := h.push.routeOfID("mac"); r.Route != "none" || r.Reason != "no_token" || h.pushReady() {
+		t.Fatalf("no token %+v ready=%v", r, h.pushReady())
+	}
+	h.push.register(Device{DeviceID: "phone", APNSToken: "aa", RelayError: "403 topic not served"})
+	if r, _ := h.push.routeOfID("phone"); r.Route != "direct" || r.Reason != "" || !h.pushReady() {
+		t.Fatalf("route %+v ready=%v", r, h.pushReady())
 	}
 }
 
@@ -248,7 +248,7 @@ func TestDoctorListsPushRoutes(t *testing.T) {
 	defer srv.Close()
 	get := func(ctx context.Context, path string) (*http.Response, error) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		return http.DefaultClient.Do(req)
 	}
 	d := &doctorReport{l: i18n.ZhHans} // the wording the report had before it spoke other languages

@@ -44,6 +44,7 @@ type chatData struct {
 	resolve        func(t assistantwire.ChatTarget) (assistantwire.ChatResolved, error)
 	answer         func(id string, r proto.Resolution) (bool, error)
 	answerStatus   assistantwire.InteractionResolveStatus
+	answerReason   assistantwire.InteractionResolveReason
 	view           func(ix proto.Interaction) assistantwire.AskView
 	route          func(ix proto.Interaction) assistantwire.AskRoute
 	sensitive      func(ix proto.Interaction) bool
@@ -52,6 +53,10 @@ type chatData struct {
 	pendingIx      func(id string) (proto.Interaction, bool)
 	deadline       func(ix proto.Interaction) (time.Time, bool)
 	gone           func(ix proto.Interaction) bool
+	wakeText       func(string)
+	askAnswer      func(string) (string, bool)
+	routes         []assistantwire.ChatTarget
+	startErr       error
 	todoOf         func(chat, thread string) (assistantwire.ChatTodo, bool)
 	decision       func(todoID, text, messageID string) string
 	closeAsk       func(context.Context, string) error
@@ -63,15 +68,19 @@ type chatData struct {
 	interrupt      func(ctx context.Context, rt assistantwire.ChatResolved) (string, string)
 	findInterrupt  func(match func(*channel.Run) bool) func(proto.Session, func(string) string)
 	resolutionText func(l i18n.Lang, ix proto.Interaction, r proto.Resolution) string
+	catalog        func(assistantwire.ChatModelQuery) (assistantwire.ChatModelCatalog, error)
+	switchModel    func(assistantwire.ChatModelSwitchReq) (assistantwire.ChatModelSwitchResult, error)
 
 	guest *guestFake
 }
 
 // startedRun is a run the chat asked the core to start for a message (Host.StartRun).
 type startedRun struct {
+	start     *proto.ExecutionSpec
 	rt        assistantwire.ChatResolved
 	t         assistantwire.ChatTarget
 	messageID string
+	replyTo   string
 	text      string
 	images    []proto.Image
 	probe     string
@@ -211,14 +220,26 @@ func (s *Service) Allowed(l i18n.Lang, f assistantwire.FeishuFeatures, t assista
 	return nil
 }
 
-func (s *Service) StartRun(_ context.Context, rt assistantwire.ChatResolved, t assistantwire.ChatTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string) error {
+func (s *Service) StartRun(_ context.Context, rt assistantwire.ChatResolved, t assistantwire.ChatTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error {
 	d := s.ch()
+	replyTo := messageID
+	if ext != nil {
+		if v := ext[botcard.PVactReplyToExt]; v != "" {
+			replyTo = v
+		}
+	}
 	s.tmu.Lock()
-	d.started = append(d.started, startedRun{rt: rt, t: t, messageID: messageID, text: text, images: images, probe: probe,
+	d.started = append(d.started, startedRun{rt: rt, t: t, start: start, messageID: messageID, replyTo: replyTo, text: text, images: images, probe: probe,
 		reaction: reaction, ext: ext})
 	s.tmu.Unlock()
-	return nil
+	return d.startErr
 }
+
+// PVactKey is the fixed test HMAC key for pvact envelopes.
+func (s *Service) PVactKey(context.Context) []byte { return testPVactKey }
+
+// testPVactKey is a 32-byte key shared by the lark pvact tests.
+var testPVactKey = []byte("0123456789abcdef0123456789abcdef")
 
 func (s *Service) Hello(context.Context) assistantwire.Hello { return s.ch().hello }
 
@@ -335,25 +356,17 @@ func (s *Service) PendingQuestion(ix proto.Interaction) string { return strings.
 
 func (s *Service) MainChat(context.Context) (string, string) { return s.ch().main, "server" }
 
-func (s *Service) MainModel(context.Context, string, string, i18n.Lang) (string, string, string, error) {
-	return "claude", "", "", nil
-}
-
-func (s *Service) LauncherModels(context.Context, string, string) (proto.LauncherModels, error) {
-	return proto.LauncherModels{}, nil
-}
-
-func (s *Service) ListsModel(res proto.LauncherModels, model string) bool {
-	for _, m := range res.Models {
-		if m.ID == model {
-			return true
-		}
+func (s *Service) SessionModelCatalog(_ context.Context, q assistantwire.ChatModelQuery) (assistantwire.ChatModelCatalog, error) {
+	if fn := s.ch().catalog; fn != nil {
+		return fn(q)
 	}
-	return false
+	return assistantwire.ChatModelCatalog{}, nil
 }
-
-func (s *Service) PickModel(context.Context, string, string, proto.ModelPick, i18n.Lang) error {
-	return nil
+func (s *Service) SwitchSessionModel(_ context.Context, q assistantwire.ChatModelSwitchReq) (assistantwire.ChatModelSwitchResult, error) {
+	if fn := s.ch().switchModel; fn != nil {
+		return fn(q)
+	}
+	return assistantwire.ChatModelSwitchResult{}, nil
 }
 
 // EndedText is the core's endedText.
@@ -363,6 +376,14 @@ func (s *Service) EndedText(l i18n.Lang, status, fallback string) string {
 		return i18n.T(l, "assistant-feishu_cards.card_expired")
 	case "cancelled":
 		return i18n.T(l, "assistant-feishu_cards.card_withdrawn")
+	case "stale":
+		return i18n.T(l, "assistant-answered.ended_stale")
+	case "not_applied":
+		return i18n.T(l, "assistant-answered.ended_not_applied")
+	case "caller_gone":
+		return i18n.T(l, "assistant-answered.ended_caller_gone")
+	case "failed":
+		return i18n.T(l, "assistant-answered.ended_failed")
 	}
 	return i18n.T(l, fallback)
 }
@@ -441,13 +462,14 @@ func (s *Service) ResolveInteractionAt(_ context.Context, id string, r proto.Res
 	d.resolved = append(d.resolved, resolvedAnswer{id: id, r: r, action: action, expected: expected})
 	answer := d.answer
 	status := d.answerStatus
+	reason := d.answerReason
 	s.tmu.Unlock()
 	ok := true
 	var err error
 	if answer != nil {
 		ok, err = answer(id, r)
 	}
-	return assistantwire.InteractionResolveReceipt{OK: ok, Status: status}, err
+	return assistantwire.InteractionResolveReceipt{OK: ok, Status: status, Reason: reason}, err
 }
 
 func (s *Service) ValidateClarifyQuestion(string) error { return nil }
@@ -515,7 +537,7 @@ func (s *Service) TodoOfThread(chat, thread string) (assistantwire.ChatTodo, boo
 func (s *Service) ThreadNoReply(context.Context, string, string, assistantwire.ChannelTarget) {}
 
 func (s *Service) ThreadRouteCandidates(context.Context, string) []assistantwire.ChatTarget {
-	return nil
+	return s.ch().routes
 }
 
 func (s *Service) TopicDecision(_ context.Context, todoID, _, text, messageID string) string {
@@ -525,9 +547,16 @@ func (s *Service) TopicDecision(_ context.Context, todoID, _, text, messageID st
 	return assistantwire.DecisionNoted
 }
 
-func (s *Service) TopicWake(context.Context, string, string, string, string) {}
+func (s *Service) TopicWake(_ context.Context, _, _, text, _ string) {
+	if f := s.ch().wakeText; f != nil {
+		f(text)
+	}
+}
 
-func (s *Service) AskTodoTopicAnswer(context.Context, string, string) (string, bool) {
+func (s *Service) AskTodoTopicAnswer(_ context.Context, _, text string) (string, bool) {
+	if f := s.ch().askAnswer; f != nil {
+		return f(text)
+	}
 	return "", false
 }
 func (s *Service) SettleAskClaim(_ context.Context, todoID string, ok bool) {

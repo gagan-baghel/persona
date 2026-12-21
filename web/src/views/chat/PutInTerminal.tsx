@@ -140,7 +140,7 @@ export function PutInTerminal({ chat, text, lang, notice }: CodeTerminalProps) {
         aria-busy={busy || undefined}
         onClick={() => void press()}
         data-put-in-terminal=""
-        className="touch-hit inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-chip px-1.5 text-ink-3 transition-colors duration-150 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"
+        className="touch-hit inline-flex min-h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-chip px-1.5 py-0.5 text-ink-3 transition-colors duration-150 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"
       >
         {busy ? <Spinner size={12} /> : <Icon name="terminal" size={12.5} stroke={1.9} />}
         {t("chat-putinterminal.put")}

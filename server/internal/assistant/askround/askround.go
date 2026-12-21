@@ -73,6 +73,8 @@ func RecordedInteraction(ctx context.Context, recorder Recorder, ix proto.Intera
 // occurrence. An unreadable or unknown durable legacy occurrence stays unbound instead of guessing from a later assignment.
 func BindInteraction(ctx context.Context, recorder Recorder, ix proto.Interaction, timeout time.Duration,
 	active func(context.Context) (wireids.TodoID, error), logf func(string, ...any)) proto.Interaction {
+	// An explicit todo_id on the tool call is the caller's reviewed link and survives the active-session default.
+	explicit := ix.TodoID
 	ix.TodoID = ""
 	if ix.Kind != proto.IxQuestion {
 		return ix
@@ -87,11 +89,18 @@ func BindInteraction(ctx context.Context, recorder Recorder, ix proto.Interactio
 		}
 		if rec != nil {
 			ix.TodoID = rec.Interaction.TodoID
+			if ix.TodoID == "" {
+				ix.TodoID = explicit
+			}
 			return ix
 		}
 		if ix.CreatedAt.IsZero() {
+			ix.TodoID = explicit
 			return ix
 		}
+	}
+	if explicit != "" {
+		ix.TodoID = explicit
 	}
 	if active == nil {
 		return ix
@@ -103,7 +112,10 @@ func BindInteraction(ctx context.Context, recorder Recorder, ix proto.Interactio
 		}
 		return ix
 	}
-	ix.TodoID = todoID
+	// The explicit link wins over the calling session's current active todo.
+	if ix.TodoID == "" {
+		ix.TodoID = todoID
+	}
 	return ix
 }
 

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import { agentName } from "./agent-kind";
 import { NEW_CONVERSATION, pickEffort, pickLauncher, pickModel } from "./assistant-chat";
-import { assistantPick, assistantPillView, assistantSetup, resolveSpaceDispatchDefault, type AssistantChat } from "./assistant-models";
+import { assistantPick, assistantPillView, assistantSetup, findAssistantUnavailable, resolveSpaceDispatchDefault, type AssistantChat } from "./assistant-models";
 import { assistantPanel, assistantPickOf } from "./assistant-panel";
 import type { LauncherModels } from "./launcher-models";
 import { panelSections } from "./model-panel";
@@ -299,13 +299,37 @@ describe("the panel's providers", () => {
       ["relay", "relay", "claude", ""],
       ["team-api", "Team API", "claude", ""],
       ["codex", "Codex", "codex", ""],
-      ["gpt-direct", "GPT direct", "claude", "直连 API 用的是 Responses 协议，跑不了主对话"],
+      ["gpt-direct", "GPT direct", "api", "直连 API 用的是 Responses 协议，跑不了主对话"],
       ["far-gw", "far-gw", "claude", "这个服务商不对这台电脑开放"],
     ]);
-    expect(providers.find((p) => p.id === "gpt-direct")!.models).toBeNull();
+    expect(providers.find((p) => p.id === "gpt-direct")).toMatchObject({ engine: "api", direct: true, models: null });
     // the provider it runs on is the one whose models switch "at once" (Recommended); its row is the default's model
     expect(state).toEqual({ current: { provider: "claude", model: "opus", effort: "high" }, recommended: ["claude"] });
     expect(providers.find((p) => p.id === "codex")).toMatchObject({ loading: true, models: null });
+  });
+
+  it("keeps unavailable direct API providers on engine 'api' with direct: true instead of falling back to Claude Code", () => {
+    const mixed: AssistantLaunchers = {
+      launchers: [
+        { name: "claude", source: "builtin" },
+        { name: "opencode-rt", source: "opencode", display_name: "OpenCode", agent: "opencode", assistant: true },
+      ],
+      def: { provider: "claude" },
+      unavailable: [
+        { name: "opencode", display_name: "opencode", kind: "api", agent: "", api: "chat", code: "api_protocol", reason: "Chat Completions API cannot run main chat" },
+      ],
+    };
+    const { providers } = assistantPanel(assistantSetup(chat({ isMain: true }), mixed), mixed, listOf, {});
+    expect(providers.find((p) => p.id === "opencode-rt")).toMatchObject({ engine: "opencode", name: "OpenCode" });
+    expect(providers.find((p) => p.id === "opencode-rt")?.direct).toBeUndefined();
+    expect(providers.find((p) => p.id === "opencode")).toMatchObject({
+      id: "opencode",
+      name: "opencode",
+      engine: "api",
+      direct: true,
+      models: null,
+      unavailable: "Chat Completions API cannot run main chat",
+    });
   });
 
   it("a Paseo provider that can't run it is off as that provider, never 'paseo' (#8142)", () => {
@@ -706,4 +730,167 @@ it("keeps High disabled while its quota awaits verification", () => {
   const rows = result.providers[0].models;
   expect(rows?.[0].unavailable).toBe(t("ui-modelpanel.quota_pending"));
   expect(rows?.[1].unavailable).toBe(t("ui-modelpanel.quota_exhausted"));
+});
+
+describe("runtime launcher without a model list (#31512)", () => {
+  const sharedFixture: AssistantLaunchers = {
+    launchers: [
+      { name: "runtime", source: "runtime", agent: "claude", assistant: true, model: "默认" },
+      { name: "codex-gw", source: "persona", agent: "codex", model: "gpt-5.5" },
+      { name: "team-api", source: "persona", agent: "claude", model: "claude-sonnet-4-5" },
+    ],
+    def: { provider: "runtime" },
+    unavailable: [],
+  };
+  const fixtureLists: Record<string, ModelList> = {
+    runtime: { list: { agent: "claude", models: [] } },
+    "codex-gw": { list: { agent: "codex", models: [] } },
+    "team-api": { list: { agent: "claude", models: [] } },
+  };
+  const fixtureListOf = (name: string) => fixtureLists[name] ?? {};
+
+  it("synthesizes a pickable Default model row for a runtime launcher with an empty model list and placeholder model", () => {
+    const main = chat({
+      isMain: true,
+      followsDefault: true,
+      session: session({ launcher: "claude", agent: "claude", model: "opus", effort: "high" }),
+    });
+    const setup = assistantSetup(main, sharedFixture);
+    expect(setup).toEqual({ provider: "claude", model: "opus", effort: "high", source: "own" });
+
+    const { providers, state } = assistantPanel(setup, sharedFixture, fixtureListOf, { running: true, engine: "claude", switching: true });
+    const runtime = providers.find((p) => p.id === "runtime")!;
+    expect(runtime.isDefault).toBe(true);
+    expect(runtime.unavailable).toBeUndefined();
+    expect(runtime.models).toEqual([
+      {
+        id: "default",
+        name: t("ui-modelpanel.default_row"),
+        description: t("ui-modelpanel.desc_use_default"),
+        providerDefault: true,
+        efforts: [],
+      },
+    ]);
+    // Selecting the runtime Default row produces a model-less launcher pick that triggers the connection switch.
+    expect(assistantPickOf({ provider: "runtime", model: "default" }, fixtureLists.runtime.list, state.current)).toEqual({ launcher: "runtime" });
+    const sections = panelSections({ providers, state, view: { kind: "provider", provider: "runtime" }, query: "", favorites: [], recent: [], overrides: {} });
+    expect(sections).toHaveLength(1);
+    expect(sections[0].rows.map((r) => [r.provider.id, r.model.id])).toEqual([["runtime", "default"]]);
+  });
+
+  it("highlights the synthesized Default row as current when the conversation already runs on that runtime launcher", () => {
+    const onRuntime = chat({
+      isMain: true,
+      followsDefault: true,
+      session: session({ launcher: "runtime", agent: "claude", source_kind: "runtime", source_instance_id: "runtime", model: undefined, effort: undefined }),
+    });
+    const setup = assistantSetup(onRuntime, sharedFixture);
+    expect(setup).toEqual({ provider: "runtime", model: undefined, effort: undefined, source: "default" });
+    const { state } = assistantPanel(setup, sharedFixture, fixtureListOf, { running: true, engine: "claude", switching: true });
+    expect(state.current).toEqual({ provider: "runtime", model: "default" });
+    expect(assistantPickOf({ provider: "runtime", model: "default" }, fixtureLists.runtime.list, state.current)).toBeNull();
+  });
+});
+
+describe("unavailable providers in assistantPillView", () => {
+  it("matches unavailable entries by exact or launcher-prefixed name and ignores synthetic execution ids", () => {
+    expect(findAssistantUnavailable(info, "gpt-direct")?.display_name).toBe("GPT direct");
+    expect(findAssistantUnavailable(info, "launcher.gpt-direct")?.display_name).toBe("GPT direct");
+    expect(findAssistantUnavailable(info, "execution:gpt-direct:claude")).toBeUndefined();
+  });
+
+  it("keeps an unavailable direct API default or pick on engine 'api' with its display_name", () => {
+    const outOfScopeApi: AssistantLaunchers = {
+      launchers: [{ name: "claude", source: "builtin" }],
+      def: { provider: "launcher.messages-oos", model: "claude-sonnet-5-5" },
+      unavailable: [
+        { name: "messages-oos", display_name: "Team Messages API", kind: "api", api: "messages", code: "launcher_out_of_scope", reason: "Out of scope" },
+        { name: "gpt-direct", display_name: "GPT direct", kind: "api", api: "responses", code: "api_protocol", reason: "Responses API" },
+      ],
+    };
+
+    const freshDefault = chat({ isMain: true, session: undefined });
+    const freshSetup = assistantSetup(freshDefault, outOfScopeApi);
+    expect(freshSetup).toMatchObject({ provider: "launcher.messages-oos", model: "claude-sonnet-5-5", source: "default" });
+    expect(assistantPillView(freshDefault, freshSetup, outOfScopeApi, {})).toMatchObject({
+      engine: "api",
+      provider: "Team Messages API",
+      model: "Sonnet 5.5",
+    });
+
+    const runningClaude = chat({ isMain: true, session: session({ agent: "claude", launcher: "claude", model: "claude-opus-5-5" }) });
+    const runningSetup = assistantSetup(runningClaude, outOfScopeApi);
+    expect(runningSetup).toMatchObject({ provider: "launcher.messages-oos", model: "claude-sonnet-5-5", source: "default" });
+    expect(assistantPillView(runningClaude, runningSetup, outOfScopeApi, { list: { agent: "claude", models: [] } })).toMatchObject({
+      engine: "api",
+      provider: "Team Messages API",
+      model: "Sonnet 5.5",
+    });
+
+    const pickedDirect = chat({ session: session({ model_pick: { launcher: "gpt-direct", model: "gpt-5.4" } }) });
+    const pickedSetup = assistantSetup(pickedDirect, outOfScopeApi);
+    expect(assistantPillView(pickedDirect, pickedSetup, outOfScopeApi, { list: { agent: "claude", models: [] } })).toMatchObject({
+      engine: "api",
+      provider: "GPT direct",
+      model: "GPT-5.4",
+    });
+  });
+
+  it("never misclassifies an unavailable direct API named after a marked runtime or leaks legacy Claude session metadata", () => {
+    const colliding: AssistantLaunchers = {
+      launchers: [
+        { name: "claude", source: "builtin" },
+        { name: "opencode-rt", source: "opencode", display_name: "OpenCode", agent: "opencode", assistant: true },
+      ],
+      def: { provider: "opencode", model: "gpt-5.4" },
+      unavailable: [
+        { name: "opencode", display_name: "OpenCode Direct", kind: "api", agent: "", api: "chat", code: "api_protocol", reason: "Chat Completions API" },
+      ],
+    };
+
+    const runningClaude = chat({ isMain: true, session: session({ agent: "claude", launcher: "claude", model: "claude-opus-5-5" }) });
+    const setup = assistantSetup(runningClaude, colliding);
+    expect(setup).toMatchObject({ provider: "opencode", model: "gpt-5.4", source: "default" });
+    expect(assistantPillView(runningClaude, setup, colliding, { list: { agent: "opencode", models: [] } })).toMatchObject({
+      engine: "api",
+      provider: "OpenCode Direct",
+      model: "GPT-5.4",
+    });
+
+    const legacyClaude = chat({
+      isMain: true,
+      def: { provider: "opencode" },
+      session: session({ agent: "claude", launcher: undefined, model: "claude-sonnet-5-5", agent_label: "Claude Custom" }),
+    });
+    const legacySetup = assistantSetup(legacyClaude, colliding);
+    const legacyView = assistantPillView(legacyClaude, legacySetup, colliding, {});
+    expect(legacyView).toMatchObject({ engine: "api", provider: "OpenCode Direct" });
+    expect(legacyView.model).toBeUndefined();
+    expect(legacyView.engineLabel).toBeUndefined();
+  });
+
+  it("preserves engine and display_name for unavailable non-API providers such as Codex and Paseo", () => {
+    const nonApiUnavailable: AssistantLaunchers = {
+      launchers: [{ name: "claude", source: "builtin" }],
+      def: { provider: "claude" },
+      unavailable: [
+        { name: "codex-work", display_name: "Codex Work", kind: "launcher", agent: "codex", code: "launcher_out_of_scope", reason: "Out of scope" },
+        { name: "grok", display_name: "Grok", kind: "launcher", agent: "paseo", code: "not_main_chat", reason: "Cannot run main chat" },
+      ],
+    };
+
+    const codexPick = chat({ session: session({ model_pick: { launcher: "codex-work", model: "gpt-5.5" } }) });
+    expect(assistantPillView(codexPick, assistantSetup(codexPick, nonApiUnavailable), nonApiUnavailable, {})).toMatchObject({
+      engine: "codex",
+      provider: "Codex Work",
+      model: "GPT-5.5",
+    });
+
+    const paseoPick = chat({ session: session({ model_pick: { launcher: "grok", model: "grok-4" } }) });
+    expect(assistantPillView(paseoPick, assistantSetup(paseoPick, nonApiUnavailable), nonApiUnavailable, {})).toMatchObject({
+      engine: "grok",
+      provider: "Grok",
+      model: "Grok 4",
+    });
+  });
 });

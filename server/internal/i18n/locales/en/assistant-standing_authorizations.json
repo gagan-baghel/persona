@@ -1,7 +1,9 @@
 {
   "full_access": "Full access is required to manage standing authorizations.",
   "conflict": "Standing authorizations changed. Refresh the list and try again.",
-  "change": "Change standing authorizations. These grants allow matching questions and plans to continue without another confirmation. Tool permissions always stay manual. Conditions must be independently verified.\n\nBefore:\n{before}\n\nAfter:\n{after}",
+  "impact": "Matching decisions can continue without another confirmation. Tool permissions still require approval. Conditions must be verified independently.",
+  "folder_grant": "Computer: {computer} · Folder: {folder}\nActions: {actions}\nConditions: {conditions}\n“{quote}”",
+  "reordered": "The existing authorizations change order.",
   "continue": "Already authorized, continue.",
   "basis": "Standing authorization {id}: “{quote}” (source: {source})."
 }

@@ -89,3 +89,25 @@ func TestCheckFetchErrorDefers(t *testing.T) {
 		t.Fatal("draft review should refuse")
 	}
 }
+
+// A wait on the PR the current park already waits on is that park taken over or registered again, not a new wait.
+func TestSamePR(t *testing.T) {
+	const pr = "https://github.com/acme/widgets/pull/42"
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{pr, pr, true},
+		{pr, "https://github.com/Acme/Widgets/pull/42", true},
+		{pr, pr + "/files", true},
+		{pr, "https://github.com/acme/widgets/pull/43", false},
+		{pr, "https://github.com/acme/other/pull/42", false},
+		{pr, "", false},
+		{"", "", false},
+		{"https://example.org/acme/widgets/pull/42", "https://example.org/acme/widgets/pull/42", false},
+	} {
+		if got := SamePR(tc.a, tc.b); got != tc.want {
+			t.Errorf("SamePR(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

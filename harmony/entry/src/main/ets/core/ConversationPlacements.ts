@@ -3,7 +3,7 @@ import { entryIn, harmonyPlacementRows, harmonyPlacementScope, nativePlacementAc
 import type { NativePlacementActions, UIPlacementChoice, UIPlacementFormFactor, UIPlacementOption, UIPlacementRegion, UIPlacementRow } from './UIPlacementProjection';
 import type { UIPlacementRead } from './UIPlacementsLegacyCompat';
 import type { UIPlacementEditorStatus } from './UIPlacementReads';
-import type { UIPlacementEntryChoices, UIPlacementOp, UIPlacementPatch, UIPlacementTarget, UIPlacementVisibility } from '../models/UIPlacementsWire';
+import type { UIPlacementEntryChoices, UIPlacementID, UIPlacementOp, UIPlacementPatch, UIPlacementTarget, UIPlacementVisibility } from '../models/UIPlacementsWire';
 
 export type ConversationHeaderAction = 'core/conversation.new-chat' | 'core/conversation.share' |
   'core/conversation.ask-on-side' | 'core/conversation.export' | 'core/conversation.topics' |
@@ -101,7 +101,68 @@ const messageActions: readonly UIPlacementOption[] = [
   { id: 'core/message.quote', label: 'chat_lift_quote', defaultVisibility: 'more' },
   { id: 'core/message.forward', label: 'chat_forward_action', defaultVisibility: 'more' },
   { id: 'core/message.select-text', label: 'chat_lift_select', defaultVisibility: 'more' },
+  { id: 'core/message.ask-on-side', label: 'side_question_action', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true },
+  { id: 'core/message.send-to-main', label: 'side_send_to_main', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true },
 ];
+
+// Process blocks share the core/message.process-blocks region. The background-activity leaf is the unified
+// non-user fold switch (#36137), not a vertical block; it registers hidden by default and the Interface
+// Layout canvas binds its two states in a later phase.
+export const BACKGROUND_ACTIVITY_PLACEMENT_ID: UIPlacementID = 'core/message.background-activity';
+export const messageProcessBlocks: readonly UIPlacementOption[] = [
+  { id: BACKGROUND_ACTIVITY_PLACEMENT_ID, label: 'background_activity', defaultVisibility: 'hidden' },
+];
+
+export const messageProcessBlocksRegion = 'core/message.process-blocks';
+
+const backgroundActivityRegion: UIPlacementRegion = {
+  id: messageProcessBlocksRegion,
+  entries: [BACKGROUND_ACTIVITY_PLACEMENT_ID],
+  variants: [],
+};
+
+/**
+ * The governed `core/message.background-activity` visibility for a form factor. Undefined when the Hub snapshot
+ * does not manage the leaf (an older Hub or a placements read without the process-blocks catalog entry).
+ */
+export function backgroundActivityPlacementVisibility(
+  read: UIPlacementRead | undefined,
+  formFactor: UIPlacementFormFactor,
+): UIPlacementVisibility | undefined {
+  if (!read) return undefined;
+  const projection = projectUIPlacements(read.layout, read.recommendation, backgroundActivityRegion, formFactor);
+  return entryIn(projection, BACKGROUND_ACTIVITY_PLACEMENT_ID)?.visibility;
+}
+
+/**
+ * Resolve the unified background fold default (#36137, Plan A): the governed placement leaf is authoritative —
+ * `hidden` folds background rounds into the compact summary (the default), `pinned` expands every round. When the
+ * connected Hub snapshot omits the managed leaf or carries an unsupported value, fall back to the legacy
+ * `assistant.main_background_folded` profile value; when that is absent too, the product default is folded.
+ */
+export function backgroundActivityFolded(
+  read: UIPlacementRead | undefined,
+  formFactor: UIPlacementFormFactor,
+  legacyMainBackgroundFolded: boolean | undefined,
+): boolean {
+  const visibility = backgroundActivityPlacementVisibility(read, formFactor);
+  if (visibility === 'hidden') return true;
+  if (visibility === 'pinned') return false;
+  return legacyMainBackgroundFolded ?? true;
+}
+
+/**
+ * Build the PATCH that flips the governed leaf between fold (`hidden`) and expand (`pinned`). Returns undefined
+ * for an older Hub whose recommendation does not advertise the Harmony-bound leaf.
+ */
+export function backgroundActivityFoldPatch(
+  read: UIPlacementRead,
+  formFactor: UIPlacementFormFactor,
+  folded: boolean,
+): UIPlacementPatch | undefined {
+  return placementVisibilityPatch(read, backgroundActivityRegion, formFactor,
+    BACKGROUND_ACTIVITY_PLACEMENT_ID, folded ? 'hidden' : 'pinned');
+}
 
 export const modelID = 'core/composer.model';
 const composerActions: readonly UIPlacementOption[] = [
@@ -112,6 +173,11 @@ const composerActions: readonly UIPlacementOption[] = [
   { id: 'core/composer.attach-local', label: 'conversation_layout_attach_local', defaultVisibility: 'more' },
   { id: 'core/composer.reference-file', label: 'conversation_layout_reference_file', defaultVisibility: 'more' },
   { id: 'core/composer.reference-session', label: 'conversation_layout_reference_session', defaultVisibility: 'more' },
+  { id: 'core/composer.reference-knowledge', label: 'knowledge', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true, menuOnly: true },
+  { id: 'core/composer.reference-todo', label: 'todos', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true, menuOnly: true },
+  { id: 'core/composer.reference-inbox', label: 'inbox', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true, menuOnly: true },
+  { id: 'core/composer.ask-on-side', label: 'ask_on_side', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true, menuOnly: true },
+  { id: 'core/composer.mention', label: 'mention_menu_action', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true, menuOnly: true },
 ];
 
 function actionOptions(section: 'messages' | 'composer'): readonly UIPlacementOption[] {
@@ -127,9 +193,33 @@ function placementRegion(section: ConversationPlacementSection, formFactor: UIPl
   };
 }
 
+// These shipped actions run on this device and have no public Hub binding.
+interface DeviceChatTool {
+  id: string;
+  label: string;
+  section: 'messages' | 'composer';
+}
+
+const deviceChatTools: readonly DeviceChatTool[] = [
+  { id: 'read-aloud', label: 'read_aloud', section: 'messages' },
+  { id: 'ocr', label: 'vision_ocr_extract', section: 'composer' },
+  { id: 'doc_scan', label: 'vision_scan_document', section: 'composer' },
+];
+
+export function deviceChatToolRows(formFactor: UIPlacementFormFactor, hidden: readonly string[], ready: boolean): UIPlacementRow[] {
+  return deviceChatTools.map((tool: DeviceChatTool): UIPlacementRow => ({
+    region: placementRegion(tool.section, formFactor), id: tool.id, label: tool.label, menuOnly: true,
+    visibility: hidden.includes(tool.id) ? 'hidden' : 'more', canEdit: ready, canRestore: false,
+  }));
+}
+
 export function conversationActionLayout(read: UIPlacementRead | undefined, formFactor: UIPlacementFormFactor,
-  section: 'messages' | 'composer'): NativePlacementActions {
-  return nativePlacementActions(read, placementRegion(section, formFactor), formFactor, actionOptions(section), section === 'messages');
+  section: 'messages' | 'composer', hiddenDeviceTools: readonly string[] = []): NativePlacementActions {
+  const layout = nativePlacementActions(read, placementRegion(section, formFactor), formFactor, actionOptions(section), section === 'messages');
+  for (const tool of deviceChatTools) {
+    if (tool.section === section) layout.visibility.set(tool.id, hiddenDeviceTools.includes(tool.id) ? 'hidden' : 'more');
+  }
+  return layout;
 }
 
 export type ComposerModelVariant = 'full' | 'compact';

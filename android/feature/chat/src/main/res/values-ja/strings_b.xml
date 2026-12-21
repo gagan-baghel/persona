@@ -9,7 +9,7 @@
     <string name="chat_api_error_time">時刻</string>
     <string name="chat_api_error_copy_raw">原文をコピー</string>
     <string name="chat_api_error_transient">一時的な障害</string>
-    <string name="chat_api_error_needs_action">要対応</string>
+    <string name="chat_api_error_needs_action">対応が必要</string>
     <plurals name="chat_api_error_repeated">
         <item quantity="other">%1$d回連続</item>
     </plurals>
@@ -47,7 +47,7 @@
     <string name="chat_chrome_status_machine_offline">コンピューターがオフライン</string>
     <string name="chat_chrome_status_submitting">回答を送信中</string>
     <string name="chat_chrome_status_unconfirmed">要確認</string>
-    <string name="chat_chrome_status_needs_you">対応待ち</string>
+    <string name="chat_chrome_status_needs_you">あなたの対応待ち</string>
     <string name="chat_chrome_status_stopping">中断中</string>
     <string name="chat_chrome_worked_minutes">%1$d分</string>
     <string name="chat_chrome_worked_hours">%1$d時間%2$d分</string>
@@ -72,8 +72,13 @@
     <string name="chat_chrome_mute">通知をミュート</string>
     <string name="chat_chrome_copy_resume">再開コマンドをコピー</string>
     <string name="chat_chrome_resume_copied">再開コマンドをコピーしました</string>
+    <string name="chat_chrome_copy_folder_path">フォルダーのパスをコピー</string>
+    <string name="chat_chrome_folder_path_copied">フォルダパスをコピーしました</string>
+    <string name="chat_chrome_copy_session_id">セッションIDをコピー</string>
+    <string name="chat_chrome_session_id_copied">セッションIDをコピーしました</string>
+    <string name="chat_chrome_developer">開発者向け</string>
     <string name="chat_chrome_close_agent">エージェントを閉じる</string>
-    <string name="chat_chrome_delete_chat">チャットを削除</string>
+    <string name="chat_chrome_delete_chat">会話を削除</string>
     <string name="chat_chrome_notice_verify">確認</string>
     <string name="chat_chrome_notice_dismiss">閉じる</string>
     <string name="chat_chrome_rename_text">タブ名は%1$sに同期されます。セッション名はClaudeの/renameを使うので、Macのclaude --resumeでも表示されます。</string>
@@ -91,7 +96,7 @@
     <string name="chat_chrome_peers_empty_title">他のセッションはありません</string>
     <string name="chat_chrome_peers_empty_text">このスペースには今、他のエージェントはいません。</string>
     <string name="chat_chrome_connected">接続済み</string>
-    <string name="chat_chrome_conn_cert">ハブの証明書を確認し、もう一度コードをスキャンしてペアリングしてください。</string>
+    <string name="chat_chrome_conn_cert">Persona サーバーの証明書を確認し、もう一度コードをスキャンしてペアリングしてください。</string>
     <string name="chat_chrome_conn_revoked">もう一度コードをスキャンしてペアリングしてください。</string>
     <string name="chat_chrome_conn_app_too_old">このアプリはサーバーに対して古すぎます。Android アプリをアップデートして再接続してください。</string>
     <string name="chat_chrome_conn_hub_too_old">サーバーがこのアプリに対して古すぎます。サーバーをアップデートして再接続してください。</string>
@@ -153,7 +158,7 @@
     <plurals name="chat_time_hours_ago">
         <item quantity="other">%1$d時間前</item>
     </plurals>
-    <string name="chat_time_yesterday">昨日%1$s</string>
+    <string name="chat_time_yesterday">昨日 %1$s</string>
     <string name="chat_full_text_loading">読み込み中…</string>
     <string name="chat_full_text_failed">読み込めませんでした。タップして再試行</string>
     <string name="chat_full_text_open">全文を表示（%1$s）</string>
@@ -176,19 +181,34 @@
     <string name="chat_secret_handoff_note">Persona とアシスタントは値を見ません。</string>
     <string name="chat_secret_handoff_always_scope">常に許可：%1$s。</string>
     <string name="chat_plan_approve_edits">編集を承認</string>
-    <string name="chat_plan_reject">差し戻し</string>
+    <string name="chat_plan_reject">差し戻す</string>
     <string name="chat_plan_approve_all">承認して自動実行</string>
     <string name="chat_plan_approve_all_note">すべて許可と同じです。以降のコマンドや編集は確認されません</string>
     <string name="chat_plan_read_first_note">全画面でプランを最後まで読むと、承認して自動実行できます</string>
     <string name="chat_question_previous">前の質問</string>
     <string name="chat_question_submit">送信</string>
     <string name="chat_question_next">次の質問</string>
-    <string name="chat_question_position">%2$d 問中 %1$d 問目</string>
+    <string name="chat_question_position">全%2$d問中%1$d問目</string>
     <string name="chat_screen_submit_password">パスワードを送信</string>
     <string name="chat_screen_chat_instead">チャットで伝える</string>
     <string name="chat_request_read_only">対応済みか取り消し済みです。履歴のみ表示しています</string>
     <string name="chat_request_uncertain">リクエストを確認するか、ターミナルで確認してください</string>
     <string name="chat_answer_queued">回答を待機列に追加しました。エージェントが空き次第、送信します。</string>
+    <string name="chat_answer_wait_checking">回答の送信方法を確認しています。</string>
+    <string name="chat_answer_wait_working">現在のターンが実行中で、安全に回答を差し込めません。</string>
+    <string name="chat_answer_wait_delivery">このエージェントに別のメッセージを送信中です。</string>
+    <string name="chat_answer_wait_record">会話記録を現在読み取れません。</string>
+    <string name="chat_answer_wait_native">元の質問画面を安全に識別できません。</string>
+    <string name="chat_answer_wait_changed">送信前に元の質問が変更されました。</string>
+    <string name="chat_answer_wait_draft">元の回答欄にローカルの下書きがあります。</string>
+    <string name="chat_answer_wait_protocol">この Codex バージョンはターン中の回答に対応していません。</string>
+    <string name="chat_answer_wait_older">安全なターン内回答には、エージェントのコンピューターの Persona の更新が必要です。</string>
+    <string name="chat_answer_wait_compacting">エージェントが会話を圧縮しています。</string>
+    <string name="chat_answer_wait_multiple">複数の質問が開いているため、安全に回答先を特定できません。</string>
+    <string name="chat_answer_wait_connection">Codex との接続で、ターン中の回答を現在受け付けられません。</string>
+    <string name="chat_answer_wait_claude_hook">この質問には確認済みのターン内回答経路がありません。利用可能な経路では現在のターンが中断されます。</string>
+    <string name="chat_answer_wait_elapsed">待機時間: %1$d 秒。</string>
+    <string name="chat_interrupt_deliver">中断して送信</string>
     <string name="chat_answer_draft">ターミナルに下書きがあります。送信または消去してから、再度回答してください。</string>
     <string name="chat_answer_dialog">ターミナルで選択を待っています。ターミナルで操作してから、再度回答してください。</string>
     <string name="chat_request_busy">選択内容を送信しています…</string>
@@ -225,6 +245,7 @@
     <string name="chat_request_unsupported">このリクエストはまだスマートフォンで対応できません。コンピューターで確認して対応してください。</string>
     <string name="chat_request_terminal_help">ターミナルでの対応</string>
     <string name="chat_request_dismiss">コンピューターに任せる</string>
+    <string name="chat_request_dismiss_hint">回答や拒否をせずにカードを閉じます。コンピューターのターミナルで回答できます。</string>
     <string name="chat_terminal_help_title">コンピューターで対応</string>
     <string name="chat_terminal_help_text">このセッションのコンピューターでターミナルを開き、現在の質問を確認してから操作してください。</string>
     <string name="chat_terminal_help_ok">OK</string>
@@ -289,11 +310,11 @@
     <string name="chat_menu_share">共有</string>
     <string name="chat_menu_context">コンテキストにする</string>
     <string name="chat_menu_edit">編集</string>
-    <string name="chat_menu_more_actions">メッセージのその他の操作</string>
+    <string name="chat_menu_more_actions">その他のメッセージ操作</string>
     <string name="chat_menu_context_title">%1$s · メッセージ</string>
     <string name="chat_draft_read_failed">下書きを読み込めませんでした。入力内容はこのページに一時的に残ります</string>
     <string name="chat_draft_save_failed">下書きを保存できませんでした。入力内容はこのページに残っています。アプリを終了しないでください</string>
-    <string name="chat_dictation_stop">音声入力を停止</string>
+    <string name="chat_dictation_stop">音声入力を終了</string>
     <string name="chat_dictation_listening">聞き取り中…</string>
     <string name="chat_dictation_slide">左にスライドしてキャンセル</string>
     <string name="chat_dictation_stopped">音声入力が停止しました。もう一度お試しください。</string>
@@ -309,7 +330,7 @@
     <string name="chat_source_supervision">進捗確認</string>
     <string name="chat_source_notice">タスク通知</string>
     <string name="chat_source_unknown">送信元</string>
-    <string name="chat_source_expand">もっと見る</string>
+    <string name="chat_source_expand">展開</string>
     <string name="chat_source_collapse">折りたたむ</string>
     <string name="chat_bubble_show_more">展開</string>
     <string name="chat_bubble_show_less">折りたたむ</string>
@@ -339,18 +360,18 @@
     <string name="chat_modes_confirm_leave_title">フルアクセスをやめますか？</string>
     <string name="chat_modes_confirm_leave_action">%1$sに切り替え</string>
     <string name="chat_modes_confirm_leave_text">このエージェントはフルアクセスで起動していないため、切り替えるとここからは戻せません。</string>
-    <string name="chat_modes_effort_minimal">最小</string>
+    <string name="chat_modes_effort_minimal">Minimal</string>
     <string name="chat_modes_effort_low">低</string>
     <string name="chat_modes_effort_medium">中</string>
     <string name="chat_modes_effort_high">高</string>
     <string name="chat_modes_effort_xhigh">とても高い</string>
-    <string name="chat_modes_effort_max">最大</string>
-    <string name="chat_modes_effort_ultra">超高</string>
+    <string name="chat_modes_effort_max">Max</string>
+    <string name="chat_modes_effort_ultra">Ultra</string>
     <string name="chat_modes_effort_low_detail">最速。簡単な作業に十分です</string>
     <string name="chat_modes_effort_medium_detail">やや速い</string>
-    <string name="chat_modes_effort_high_detail">ほとんどのタスクの既定</string>
+    <string name="chat_modes_effort_high_detail">ほとんどの作業の既定</string>
     <string name="chat_modes_effort_xhigh_detail">より丁寧ですが、遅く高くなります</string>
-    <string name="chat_modes_effort_max_detail">最も遅く最も丁寧</string>
+    <string name="chat_modes_effort_max_detail">最も遅く、最も丁寧</string>
     <string name="chat_modes_codex_minimal_detail">ほぼ考えず最速</string>
     <string name="chat_modes_codex_low_detail">速い。簡単な作業に十分です</string>
     <string name="chat_modes_codex_medium_detail">速さはほどほど</string>
@@ -359,7 +380,7 @@
     <string name="chat_modes_model_default">既定</string>
     <string name="chat_modes_model_default_detail">アカウントの既定</string>
     <string name="chat_modes_model_opus_detail">最も高性能</string>
-    <string name="chat_modes_model_sonnet_detail">バランス型</string>
+    <string name="chat_modes_model_sonnet_detail">速さと丁寧さのバランス</string>
     <string name="chat_modes_model_haiku_detail">最速</string>
     <string name="chat_modes_unknown_detail">このバージョンのアプリはこのモードにまだ対応していません</string>
     <string name="chat_modes_launcher_default">ランチャーに従う</string>
@@ -374,7 +395,7 @@
     <string name="chat_modes_button">モード</string>
     <string name="chat_modes_title">チャットモード</string>
     <string name="chat_modes_locked">このセッションのモードはスマートフォンで変更できません</string>
-    <string name="chat_modes_offline">ハブに接続するとモードを変更できます</string>
+    <string name="chat_modes_offline">Persona サーバーに接続するとモードを変更できます</string>
     <string name="chat_modes_section_permissions">ファイルの権限</string>
     <string name="chat_modes_section_effort">思考の深さ</string>
     <string name="chat_modes_section_model">モデル</string>
@@ -392,7 +413,7 @@
     <string name="chat_dialog_cancel">キャンセル</string>
     <string name="chat_dialog_send_failed">送信できませんでした。もう一度お試しください</string>
     <string name="chat_dialog_hand_title">Personaに任せる</string>
-    <string name="chat_dialog_hand_hint">Personaに何をしてもらいますか？</string>
+    <string name="chat_dialog_hand_hint">Personaにしてほしいこと</string>
     <plurals name="chat_queue_title">
         <item quantity="other">キュー%1$d件・%2$sが手すき次第順に処理します</item>
     </plurals>
@@ -428,9 +449,9 @@
     <string name="chat_reader_search_all">全文を検索</string>
     <string name="chat_reader_scope_page">範囲：このページ</string>
     <string name="chat_reader_scope_all">範囲：全文</string>
-    <string name="chat_reader_not_found">見つかりません</string>
-    <string name="chat_reader_previous_match">前の一致</string>
-    <string name="chat_reader_next_match">次の一致</string>
+    <string name="chat_reader_not_found">未検出</string>
+    <string name="chat_reader_previous_match">前の一致箇所</string>
+    <string name="chat_reader_next_match">次の一致箇所</string>
     <string name="chat_reader_first_page">最初のページ</string>
     <string name="chat_reader_previous_page">前のページ</string>
     <string name="chat_reader_next_page">次のページ</string>
@@ -450,7 +471,7 @@
     <plurals name="chat_steps_collapse">
         <item quantity="other">%1$dステップを折りたたむ</item>
     </plurals>
-    <string name="chat_search_title">チャット内を検索</string>
+    <string name="chat_search_title">会話内を検索</string>
     <string name="chat_search_field">読み込んだ記録を検索</string>
     <plurals name="chat_search_hits">
         <item quantity="other">%1$d件ヒット、%2$d回分を読み込み済み</item>
@@ -477,7 +498,7 @@
     <string name="chat_search_unlocatable">この記録は現在見つけられません。検索前の位置に戻れます</string>
     <string name="chat_search_origin_changed">元の記録が変わりました。現在の記録をそのままご覧ください</string>
     <string name="chat_slash_continue_title">続ける</string>
-    <string name="chat_slash_continue_word">/続ける</string>
+    <string name="chat_slash_continue_word">/続行</string>
     <string name="chat_slash_continue_detail">作業を続けてもらう</string>
     <string name="chat_slash_continue_text">続けてください</string>
     <string name="chat_slash_compact_title">コンテキストを圧縮（/compact）</string>
@@ -491,7 +512,7 @@
     <string name="chat_slash_report_title">進捗を報告</string>
     <string name="chat_slash_report_word">/報告</string>
     <string name="chat_slash_report_detail">進捗と残りの作業を報告</string>
-    <string name="chat_slash_report_text">これまでの進捗と残りの作業を簡潔に報告してください</string>
+    <string name="chat_slash_report_text">ここまでの進捗と残りの作業を簡潔に報告してください</string>
     <string name="chat_slash_clear_title">コンテキストをクリア（/clear）</string>
     <string name="chat_slash_clear_detail">コンテキストをクリアして新しいセッションを開始</string>
     <string name="chat_slash_clear_main_detail">チャットをクリアして最初から</string>
@@ -501,11 +522,11 @@
     <string name="chat_link_message_gone">リンク先のメッセージはこの会話にありません</string>
     <string name="chat_tasks_return">タスクを見る前の位置に戻る</string>
     <string name="chat_task_note_output">出力を見る</string>
-    <string name="chat_task_note_jump">開始したステップへ移動</string>
+    <string name="chat_task_note_jump">起動したステップへ移動</string>
     <string name="chat_tasks_bar">%1$d/%2$d件完了、%3$d件進行中</string>
     <string name="chat_tasks_view_all">すべてのタスクを表示</string>
     <string name="chat_tasks_title">タスクの進捗</string>
-    <string name="chat_tasks_done_count">%1$d/%2$d件完了</string>
+    <string name="chat_tasks_done_count">%1$d/%2$d 完了</string>
     <string name="chat_tasks_empty_title">タスクはありません</string>
     <string name="chat_tasks_empty_text">読み込んだ記録にはまだタスクリストがありません。</string>
     <string name="chat_tasks_note">読み込んだ記録から作成しています。現在のコンピューターの状態と異なる場合があります</string>
@@ -537,8 +558,8 @@
     <string name="chat_doc_pages">Pages 書類</string>
     <string name="chat_doc_numbers">Numbers スプレッドシート</string>
     <string name="chat_doc_keynote">Keynote プレゼンテーション</string>
-    <string name="chat_doc_rtf">RTF 書類</string>
-    <string name="chat_doc_pdf">PDF 書類</string>
+    <string name="chat_doc_rtf">RTF 文書</string>
+    <string name="chat_doc_pdf">PDF 文書</string>
     <string name="chat_doc_other">書類</string>
     <string name="chat_turn_fix_not_logged_in">モデル未接続：Claude Code CLI にログインしていません</string>
     <string name="chat_turn_fix_not_logged_in_launcher">%1$sにログインしてください</string>

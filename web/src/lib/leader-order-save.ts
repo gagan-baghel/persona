@@ -4,6 +4,7 @@
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api, errorText } from "./api";
+import { PINNED_ORDER_EVENT, pinnedOrderKey } from "./sidebar-directions";
 import { getState, patchAssistant, refreshAssistant } from "./store";
 import type { AssistantInfo } from "./types";
 
@@ -68,6 +69,17 @@ export function leaderOrderAfterStep(
     return mergeHiddenLeaders(visibleIds, saved);
   }
   return leaderOrderAfterDrop(visibleIds, saved, id, visibleIds[to], by > 0);
+}
+
+/** Persists mixed Pinned section drag-and-drop order locally (off first screen, #32533). */
+export function savePinnedOrder(manager: string | undefined, order: readonly string[]): void {
+  const k = pinnedOrderKey(manager);
+  const clean = [...new Set(order.map((id) => id.trim()).filter(Boolean))];
+  try {
+    if (clean.length) localStorage.setItem(k, JSON.stringify(clean));
+    else localStorage.removeItem(k);
+  } catch {}
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PINNED_ORDER_EVENT));
 }
 
 export async function saveLeaderOrder(order: string[]): Promise<void> {

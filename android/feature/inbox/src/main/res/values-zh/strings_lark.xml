@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="inbox_lark_latest_failed">最新消息没加载出来，再试一次</string>
-    <string name="inbox_lark_older_failed">更早的消息没加载出来，再试一次</string>
+    <string name="inbox_lark_older_failed">无法加载更早的消息，请重试。</string>
     <string name="inbox_lark_sent_refresh_failed">消息已经发出去了，但没刷新出来。再试一次</string>
     <string name="inbox_lark_unconfirmed">还不知道送到没有。不会自动重发</string>
     <string name="inbox_lark_check_unfinished">没核对成，过一会儿再试</string>
     <string name="inbox_lark_react_failed">回应失败</string>
     <string name="inbox_lark_refresh_failed">会话没刷新出来，再试一次</string>
-    <string name="inbox_lark_actions">会话操作</string>
+    <string name="inbox_lark_actions">对话操作</string>
     <string name="inbox_lark_jump_mention">跳到 @我 的消息</string>
     <string name="inbox_lark_refresh">刷新会话</string>
     <string name="inbox_lark_reply_to">回复 %1$s</string>
@@ -22,7 +22,7 @@
         <item quantity="other">%1$d 条回复</item>
     </plurals>
     <string name="inbox_lark_avatar_fallback">信</string>
-    <string name="inbox_lark_image_failed">图片加载失败</string>
+    <string name="inbox_lark_image_failed">无法加载图片</string>
     <string name="inbox_lark_opening">正在打开…</string>
     <string name="inbox_lark_file">文件：%1$s</string>
     <string name="inbox_lark_file_failed">文件没打开。再试一次，或者装一个能打开它的应用</string>
@@ -65,11 +65,11 @@
     <string name="inbox_lark_thread_reply">回复话题</string>
     <string name="inbox_lark_emoji_default">默认表情</string>
     <string name="inbox_lark_emoji_group">表情</string>
-    <string name="inbox_lark_react">表情回复</string>
+    <string name="inbox_lark_react">表情</string>
     <string name="inbox_lark_more_emoji">更多表情</string>
-    <string name="inbox_lark_copy">拷贝</string>
+    <string name="inbox_lark_copy">复制</string>
     <string name="inbox_lark_view_profile">查看名片</string>
-    <string name="inbox_lark_reactions">表情回应</string>
+    <string name="inbox_lark_reactions">表情回复</string>
     <string name="inbox_lark_code_copy">复制</string>
     <string name="inbox_lark_on_leave">请假中</string>
     <string name="inbox_lark_in_meeting">会议中</string>
@@ -98,7 +98,7 @@
     <string name="inbox_lark_part_separator">，</string>
     <string name="inbox_lark_pins_title">Pin 消息</string>
     <string name="inbox_lark_pins_loading">加载 Pin 消息…</string>
-    <string name="inbox_lark_pins_empty_title">还没有 Pin 消息</string>
+    <string name="inbox_lark_pins_empty_title">暂无 Pin 消息</string>
     <string name="inbox_lark_pins_empty_text">长按聊天中的消息，选择「添加 Pin」。</string>
     <string name="inbox_lark_pins_reload">重新加载</string>
     <string name="inbox_lark_pins_more">加载更多</string>
@@ -114,7 +114,7 @@
     <string name="inbox_lark_pin_add_failed">没能添加 Pin，请重试</string>
     <string name="inbox_lark_pin_account_changed">飞书账号已切换，请重新打开会话</string>
     <string name="inbox_lark_pin_unknown">还不知道成没成。重新加载 Pin 列表看看</string>
-    <string name="inbox_lark_pin_upgrade">升级 Hub 后可使用 Pin 消息。请在设置中打开 Hub，检查更新。</string>
+    <string name="inbox_lark_pin_upgrade">升级 Persona 服务器后可使用 Pin 消息。请在设置中打开 Persona 服务器，检查更新。</string>
     <string name="inbox_lark_pin_unavailable">原消息已不可用</string>
     <string name="inbox_lark_pin_message">消息</string>
     <string name="inbox_lark_pin_recalled_suffix">%1$s · 已撤回</string>
@@ -153,33 +153,33 @@
     <string name="inbox_lark_doc_comments_reply">回复</string>
     <string name="inbox_lark_doc_comments_resolve">解决</string>
     <string name="inbox_lark_doc_comments_reopen">重新打开</string>
-    <string name="inbox_lark_doc_comments_none_open">没有未解决的评论</string>
+    <string name="inbox_lark_doc_comments_none_open">暂无未解决的评论</string>
     <string name="inbox_lark_doc_comments_none_resolved">没有已解决的评论</string>
     <string name="inbox_lark_doc_comments_none_open_write">在下面写一条，或者长按正文评论。</string>
     <string name="inbox_lark_doc_comments_none_open_read">在飞书里对文档发表的评论会出现在这里</string>
     <string name="inbox_lark_doc_comments_none_resolved_text">解决后的评论会收在这里</string>
     <string name="inbox_lark_doc_comments_placeholder_document">评论全文</string>
     <string name="inbox_lark_doc_comments_placeholder_reply">回复</string>
-    <string name="inbox_lark_doc_comments_placeholder_passage">评论这段</string>
+    <string name="inbox_lark_doc_comments_placeholder_passage">评论所选内容</string>
     <string name="inbox_lark_doc_comments_replying_to">回复 %1$s</string>
     <string name="inbox_lark_doc_comments_cancel_reply">不回复了</string>
-    <string name="inbox_lark_doc_comments_on_passage">评论这段</string>
+    <string name="inbox_lark_doc_comments_on_passage">评论所选内容</string>
     <string name="inbox_lark_doc_comments_cancel_passage">不评论这段</string>
-    <string name="inbox_lark_doc_comments_send_failed">没发出去：%1$s</string>
-    <string name="inbox_lark_doc_comments_resolve_failed">没能标为已解决：%1$s</string>
-    <string name="inbox_lark_doc_comments_reopen_failed">没能重新打开：%1$s</string>
+    <string name="inbox_lark_doc_comments_send_failed">发送失败：%1$s</string>
+    <string name="inbox_lark_doc_comments_resolve_failed">无法标为已解决：%1$s</string>
+    <string name="inbox_lark_doc_comments_reopen_failed">无法重新打开：%1$s</string>
     <string name="inbox_lark_doc_comments_load_failed">评论读取失败</string>
     <string name="inbox_lark_doc_comments_unsupported">这种文档不能在这里评论</string>
-    <string name="inbox_lark_doc_comments_unreachable">连不上 hub</string>
+    <string name="inbox_lark_doc_comments_unreachable">连不上 Persona 服务器</string>
     <string name="inbox_lark_doc_comments_unnamed">飞书用户</string>
     <plurals name="inbox_lark_doc_comments_images">
         <item quantity="other">%d 张图片</item>
     </plurals>
     <string name="inbox_lark_doc_comment_selection">评论</string>
-    <string name="inbox_lark_doc_comment_passage">评论这段</string>
+    <string name="inbox_lark_doc_comment_passage">评论所选内容</string>
     <string name="inbox_lark_attach_add">添加附件</string>
     <string name="inbox_lark_attach_sheet_title">添加附件</string>
-    <string name="inbox_lark_attach_photos">图片</string>
+    <string name="inbox_lark_attach_photos">照片</string>
     <string name="inbox_lark_attach_photos_hint">每次最多 4 个附件，图片自动压缩至 7.5 MiB 以内</string>
     <string name="inbox_lark_attach_files">文件</string>
     <string name="inbox_lark_attach_files_hint">单个文件不超过 100 MiB</string>

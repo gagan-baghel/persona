@@ -1,12 +1,15 @@
+import type { MessageActionID } from "../shell/chat/message-action-model";
+import type { ShellHost } from "../../core/ui-contracts";
 import { t } from "../../i18n";
 import { onDemand } from "../../lib/on-demand";
 import { bundledConversationTasks } from "../../lib/ui-placements-legacy-compat";
 import { projectUIPlacements, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
-import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../../lib/ui-placements-registry";
+import type { WebUIPlacementEntryID } from "../../lib/ui-placements-registry";
 import type { UIPlacementBucket, UIPlacementLayout, UIPlacementRecommendation, UIPlacementVisibility } from "../../lib/ui-placements-wire";
+import { fixedChatKeys, headerActionsPlacementBinding, headerOverflowPlacementBinding } from "./fixed-chat-placements";
 import type { IconName } from "../../ui/icons";
 
-export const CONVERSATION_HEADER_REGION = "core/conversation.header" satisfies WebUIPlacementRegionID;
+export const CONVERSATION_HEADER_REGION = "core/conversation.header" satisfies Extract<ShellHost, { role: "conversation-frame" }>["region"];
 
 export const CONVERSATION_TASKS = "core/conversation.tasks" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_LOCATE_IN_SIDEBAR = "core/conversation.locate-in-sidebar" satisfies WebUIPlacementEntryID;
@@ -18,10 +21,12 @@ export const CONVERSATION_FIND = "core/conversation.find" satisfies WebUIPlaceme
 export const CONVERSATION_KNOWLEDGE = "core/conversation.knowledge" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_ASK_ON_SIDE = "core/conversation.ask-on-side" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_RENAME = "core/conversation.rename" satisfies WebUIPlacementEntryID;
-export const CONVERSATION_EXPORT = "core/conversation.export" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_AUTO_RENAME = "core/conversation.auto-rename" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_EXPORT = "core/conversation.export" satisfies MessageActionID<"core/conversation.header">;
 export const CONVERSATION_ARCHIVE = "core/conversation.archive" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_TERMINAL = "core/conversation.terminal" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_COMPACT = "core/conversation.compact" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_NEW_SEGMENT = "core/conversation.new-segment" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_CLEAR = "core/conversation.clear" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_NEW_MAIN = "core/conversation.new-main" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_PIN = "core/conversation.pin" satisfies WebUIPlacementEntryID;
@@ -32,6 +37,7 @@ export const CONVERSATION_COPY_SESSION_ID = "core/conversation.copy-session-id" 
 export const CONVERSATION_DELETE = "core/conversation.delete" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_MOVE_DIRECTION = "core/conversation.move-direction" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_BACKGROUND_ACTIVITY = "core/conversation.background-activity" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_DIRECTION_HANDOFF = "core/conversation.direction-handoff" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_CHAT_WIDTH = "core/conversation.chat-width" satisfies WebUIPlacementEntryID;
 export const chatWidthControl = onDemand(() => import("./ChatWidthToggle"));
 
@@ -48,12 +54,14 @@ export const conversationHeaderPlacementBinding = {
     [CONVERSATION_KNOWLEDGE]: { label: () => t("assistant-assistantchat.knowledge"), icon: "book" },
     [CONVERSATION_ASK_ON_SIDE]: { label: () => t("chat-chatview.ask_on_side"), icon: "sideSessions" },
     [CONVERSATION_RENAME]: { label: () => t("chat-chatview.rename"), icon: "pencil" },
+    [CONVERSATION_AUTO_RENAME]: { label: () => t("chat-chatview.auto_rename"), icon: "sparkles" },
     [CONVERSATION_EXPORT]: { label: () => t("chat-chatview.export"), icon: "download" },
     [CONVERSATION_ARCHIVE]: { label: () => t("conversation-menu.archive"), icon: "archive" },
     [CONVERSATION_TERMINAL]: { label: () => t("lib-terminals.terminal"), icon: "terminal" },
     [CONVERSATION_COMPACT]: { label: () => t("assistant-assistantchat.compact"), icon: "layers" },
+    [CONVERSATION_NEW_SEGMENT]: { label: () => t("assistant-assistantchat.segment_menu"), icon: "plus" },
     [CONVERSATION_CLEAR]: { label: () => t("assistant-assistantchat.clear"), icon: "retry" },
-    [CONVERSATION_NEW_MAIN]: { label: () => t("assistant-assistantchat.new_main_ellipsis"), icon: "compose" },
+    [CONVERSATION_NEW_MAIN]: { label: () => t("assistant-assistantchat.new_main_ellipsis"), icon: "repeat" },
     [CONVERSATION_PIN]: { label: () => t("chat-chatview.pin"), icon: "pin" },
     [CONVERSATION_MUTE]: { label: () => t("chat-chatview.mute"), icon: "bellOff" },
     [CONVERSATION_GIT]: { label: () => "Git", icon: "git" },
@@ -62,6 +70,7 @@ export const conversationHeaderPlacementBinding = {
     [CONVERSATION_DELETE]: { label: () => t("chat-chatview.delete_chat"), icon: "trash" },
     [CONVERSATION_MOVE_DIRECTION]: { label: () => t("agentmenus.move_to_direction"), icon: "folder" },
     [CONVERSATION_BACKGROUND_ACTIVITY]: { label: () => t("chat-chatview.background_activity"), icon: "list" },
+    [CONVERSATION_DIRECTION_HANDOFF]: { label: () => t("assistant-assistantchat.direction_handoff_ellipsis"), icon: "arrowLeftRight" },
     [CONVERSATION_CHAT_WIDTH]: { label: () => chatWidthControl.now()?.chatWidthLabel() ?? t("common.loading"), icon: "columns" },
   },
 } as const;
@@ -95,10 +104,12 @@ const BUNDLED_HEADER_ORDER: readonly PlacementID[] = [
   CONVERSATION_KNOWLEDGE,
   CONVERSATION_ASK_ON_SIDE,
   CONVERSATION_RENAME,
+  CONVERSATION_AUTO_RENAME,
   CONVERSATION_EXPORT,
   CONVERSATION_ARCHIVE,
   CONVERSATION_TERMINAL,
   CONVERSATION_COMPACT,
+  CONVERSATION_NEW_SEGMENT,
   CONVERSATION_CLEAR,
   CONVERSATION_NEW_MAIN,
   CONVERSATION_PIN,
@@ -109,6 +120,7 @@ const BUNDLED_HEADER_ORDER: readonly PlacementID[] = [
   CONVERSATION_DELETE,
   CONVERSATION_MOVE_DIRECTION,
   CONVERSATION_BACKGROUND_ACTIVITY,
+  CONVERSATION_DIRECTION_HANDOFF,
   CONVERSATION_CHAT_WIDTH,
 ];
 
@@ -123,7 +135,9 @@ export function isHeaderPlacementID(id: string): id is PlacementID {
  */
 function bundledHeaderVisibility(id: PlacementID, formFactor: UIPlacementFormFactor): UIPlacementVisibility {
   switch (id) {
+    case CONVERSATION_DIRECTION_HANDOFF:
     case CONVERSATION_CHAT_WIDTH:
+    case CONVERSATION_AUTO_RENAME:
       return "hidden";
     case CONVERSATION_TASKS:
       return bundledConversationTasks(formFactor);
@@ -142,6 +156,7 @@ function bundledHeaderVisibility(id: PlacementID, formFactor: UIPlacementFormFac
     case CONVERSATION_ARCHIVE:
     case CONVERSATION_TERMINAL:
     case CONVERSATION_COMPACT:
+    case CONVERSATION_NEW_SEGMENT:
     case CONVERSATION_CLEAR:
     case CONVERSATION_NEW_MAIN:
     case CONVERSATION_PIN:
@@ -191,6 +206,7 @@ export interface ChatHeaderAction {
   ariaDescription?: string;
   ariaControls?: string;
   badgeCount?: number;
+  onIntent?: () => void;
   variant?: ConversationHeaderVariant;
   onSelect: () => void;
 }
@@ -217,6 +233,7 @@ export interface ChatHeaderOfferedAction {
   ariaDescription?: string;
   ariaControls?: string;
   badgeCount?: number;
+  onIntent?: () => void;
   variant?: ConversationHeaderVariant;
   onSelect: () => void;
 }
@@ -246,17 +263,26 @@ export function projectHeaderBucket(bucket: UIPlacementBucket | undefined): Proj
   return { entries, limit: bucket?.limit };
 }
 
+function fixedHeader(sheet: readonly UIPlacementBucket[]) {
+  return {
+    controls: fixedChatKeys(sheet, headerActionsPlacementBinding),
+    menu: fixedChatKeys(sheet, headerOverflowPlacementBinding),
+  };
+}
+
+export const bundledFixedHeader = fixedHeader([]);
+
 export function projectConversationHeaderPlacements(
   layout: UIPlacementLayout,
   recommendation: UIPlacementRecommendation,
   effective?: readonly UIPlacementBucket[],
-): ProjectedConversationHeader {
-  const forFormFactor = (formFactor: UIPlacementFormFactor): ProjectedHeaderFormFactor => {
+) {
+  const forFormFactor = (formFactor: UIPlacementFormFactor) => {
     const scope = webUIPlacementScope(formFactor);
     const sheet = effective
       ? effective.filter((item) => item.scope === scope)
       : projectUIPlacements(layout, recommendation, scope);
-    return projectHeaderBucket(sheet.find((item) => item.region_id === region));
+    return { ...projectHeaderBucket(sheet.find((item) => item.region_id === region)), fixed: fixedHeader(sheet) };
   };
   return { compact: forFormFactor("compact"), regular: forFormFactor("regular") };
 }
@@ -303,6 +329,7 @@ export function resolveConversationHeaderPlacements(
   const formFactor: UIPlacementFormFactor = compact ? "compact" : "regular";
   const offeredById = new Map<PlacementID, ChatHeaderAction>();
   for (const item of offered) {
+    if (!isHeaderPlacementID(item.id)) continue;
     if (compact && item.id === CONVERSATION_CHAT_WIDTH) continue;
     offeredById.set(item.id, toHeaderAction(item));
   }
@@ -362,10 +389,10 @@ export function resolveConversationHeaderPlacements(
   return { compact, toolbar: finalToolbar, overflow: finalOverflow, overflowIds, hiddenIds };
 }
 
-/** Single-entry helper for legacy Tasks callers. */
+/** Resolve a single registered action for hosts that only need one header command. */
 export function resolveChatHeaderPlacement(
   logicalWidth: number,
-  placement?: ChatHeaderPlacement,
+  placement?: ChatHeaderPlacement | { id: typeof CONVERSATION_NEW_SEGMENT; open: () => void; disabled: boolean },
   projected?: ConversationTasksPlacements,
 ): {
   compact: boolean;
@@ -375,10 +402,14 @@ export function resolveChatHeaderPlacement(
   // Keep the original 640 px breakpoint on the header's layout box.
   const compact = logicalWidth > 0 && logicalWidth < 640;
   const formFactor = compact ? "compact" : "regular";
-  const visibility = projected?.[formFactor] ?? bundledConversationTasks(formFactor);
+  const visibility = projected?.[formFactor] ?? (placement?.id === CONVERSATION_NEW_SEGMENT
+    ? bundledHeaderVisibility(placement.id, formFactor) : bundledConversationTasks(formFactor));
   if (!placement || visibility === "hidden") return { compact, overflow: [] };
-  const { id, checked, onSelect } = placement;
+  const { id } = placement;
+  const checked = "checked" in placement ? placement.checked : undefined;
+  const onSelect = "open" in placement ? placement.open : placement.onSelect;
   const { label, icon } = placements[id];
   const action: ChatHeaderAction = { key: id, label: label(), icon, pressed: checked, checked, onSelect: () => onSelect(id) };
+  if ("disabled" in placement) action.disabled = placement.disabled;
   return visibility === "more" ? { compact, overflow: [action] } : { compact, toolbar: action, overflow: [] };
 }

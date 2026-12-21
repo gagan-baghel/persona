@@ -1,4 +1,51 @@
 {
+ "phone_alarm_cancel": {
+  "description": "Cancel (delete) an alarm or timer Persona set: pass its id from phone_alarms_list. The user must approve on the phone.",
+  "properties": {
+   "id": {
+    "description": "Alarm or timer id from phone_alarms_list.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "id"
+  ],
+  "source": "alarms"
+ },
+ "phone_alarm_create": {
+  "description": "Set an alarm that rings like the Clock app's, even in silent mode or Focus. `time` is either HH:mm (24-hour, the next time it comes, or on the `repeat` days) or an ISO 8601 date and time with a timezone for one exact moment. The user must approve on the phone. Returns the alarm's id.",
+  "properties": {
+   "label": {
+    "description": "What the alarm is for, shown when it rings.",
+    "type": "string"
+   },
+   "repeat": {
+    "description": "Days it repeats on, with HH:mm: mon, tue, wed, thu, fri, sat, sun. Default: once.",
+    "items": {
+     "description": "A weekday.",
+     "enum": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri",
+      "sat",
+      "sun"
+     ],
+     "type": "string"
+    },
+    "type": "array"
+   },
+   "time": {
+    "description": "HH:mm (24-hour), or ISO 8601 date-time with a timezone.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "time"
+  ],
+  "source": "alarms"
+ },
  "phone_calendar_create_event": {
   "description": "Create a calendar event. `start` and `end` are ISO 8601 with a timezone (e.g. 2026-10-24T14:00:00+08:00). For an all-day event pass all_day=true and dates at 00:00. The user must approve the event on the phone before it is saved. Returns the new event's identifier.",
   "properties": {
@@ -496,6 +543,175 @@
   "required": [],
   "source": "location"
  },
+ "phone_location_search": {
+  "description": "Find a place by name or address (an office building, a street address, a shop) and return candidates with name, address, latitude and longitude, nearest to the phone first when its location is known. Use it to get the coordinates of a place the user names, then confirm the right one with the user.",
+  "properties": {
+   "limit": {
+    "description": "Maximum number of places, default 5, max 10.",
+    "maximum": 10,
+    "minimum": 1,
+    "type": "integer"
+   },
+   "query": {
+    "description": "Name or address to look for.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "query"
+  ],
+  "source": "location"
+ },
+ "phone_maps_navigate": {
+  "description": "Open directions to a place in the Apple Maps app, with a transport mode. Navigation then runs in Maps, not in Persona: tell the user Maps has opened, do not say you are navigating. Persona must be open on the iPhone.",
+  "properties": {
+   "latitude": {
+    "description": "Destination latitude.",
+    "type": "number"
+   },
+   "longitude": {
+    "description": "Destination longitude.",
+    "type": "number"
+   },
+   "mode": {
+    "description": "driving (default), walking or transit.",
+    "enum": [
+     "driving",
+     "walking",
+     "transit"
+    ],
+    "type": "string"
+   },
+   "name": {
+    "description": "Destination name shown in Maps.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "latitude",
+   "longitude"
+  ],
+  "source": "location"
+ },
+ "phone_maps_search_nearby": {
+  "description": "Search places near the user (or near the latitude / longitude given), such as \"quiet cafe\" or \"pharmacy\", with Apple Maps. Returns each place's name, address, latitude, longitude, distance in meters from the search center, category, phone and website, nearest first, and the source. Apple Maps does not give opening hours to apps: say so instead of guessing. Use phone_maps_navigate to hand one to Maps.",
+  "properties": {
+   "latitude": {
+    "description": "Search center latitude. Default: the phone's current location.",
+    "type": "number"
+   },
+   "limit": {
+    "description": "Maximum number of places, default 8, max 20.",
+    "maximum": 20,
+    "minimum": 1,
+    "type": "integer"
+   },
+   "longitude": {
+    "description": "Search center longitude. Default: the phone's current location.",
+    "type": "number"
+   },
+   "query": {
+    "description": "What to look for, e.g. quiet cafe.",
+    "type": "string"
+   },
+   "radius_meters": {
+    "description": "How far around the center to look, default 1500, 100–50000.",
+    "maximum": 50000,
+    "minimum": 100,
+    "type": "integer"
+   }
+  },
+  "required": [
+   "query"
+  ],
+  "source": "location"
+ },
+ "phone_media_control": {
+  "description": "Control the Music app's player on the iPhone: play, pause, next, previous, or status (what is playing). Only Apple Music's player: other apps cannot be controlled.",
+  "properties": {
+   "action": {
+    "description": "play, pause, next, previous or status.",
+    "enum": [
+     "play",
+     "pause",
+     "next",
+     "previous",
+     "status"
+    ],
+    "type": "string"
+   }
+  },
+  "required": [
+   "action"
+  ],
+  "source": "media"
+ },
+ "phone_media_open": {
+  "description": "Open a search in Spotify or YouTube (their app when installed, otherwise the web page). This only opens the search: nothing plays until the user picks something, so say it was opened, not that it is playing. Persona must be open on the iPhone.",
+  "properties": {
+   "query": {
+    "description": "What to search for.",
+    "type": "string"
+   },
+   "service": {
+    "description": "spotify or youtube.",
+    "enum": [
+     "spotify",
+     "youtube"
+    ],
+    "type": "string"
+   }
+  },
+  "required": [
+   "service",
+   "query"
+  ],
+  "source": "media"
+ },
+ "phone_media_play": {
+  "description": "Search Apple Music and play the best match in the Music app on the iPhone: a song (default), an album or a playlist. Needs an Apple Music subscription to play from the catalog; without one the tool says so. Returns what was queued and whether it is playing.",
+  "properties": {
+   "kind": {
+    "description": "song (default), album or playlist.",
+    "enum": [
+     "song",
+     "album",
+     "playlist"
+    ],
+    "type": "string"
+   },
+   "query": {
+    "description": "What to play, e.g. a song and artist, an album, or a mood such as focus coding.",
+    "type": "string"
+   }
+  },
+  "required": [
+   "query"
+  ],
+  "source": "media"
+ },
+ "phone_messages_compose": {
+  "description": "Open the iPhone's message compose sheet (SMS / iMessage) with the recipients and text filled in. The user reviews it and taps Send themselves, or cancels: the result is sent, cancelled or failed, and nothing is sent without them. Resolve the recipient's number with phone_contacts_search first, and ask when a contact has several numbers. Persona must be open on the iPhone. It cannot read messages or message history.",
+  "properties": {
+   "body": {
+    "description": "The message text.",
+    "type": "string"
+   },
+   "recipients": {
+    "description": "Phone numbers or iMessage email addresses, at least one.",
+    "items": {
+     "description": "A phone number or email address.",
+     "type": "string"
+    },
+    "type": "array"
+   }
+  },
+  "required": [
+   "recipients",
+   "body"
+  ],
+  "source": "messages"
+ },
  "phone_notify": {
   "description": "Post a notification on the phone. Use it to tell the user about something that happened while they were not looking (a long task finished, a build failed). delay_seconds schedules it a few seconds or minutes later; omit it to notify immediately. The first call asks for notification permission. Returns whether the notification was scheduled.",
   "properties": {
@@ -561,6 +777,25 @@
   },
   "required": [],
   "source": "photos"
+ },
+ "phone_timer_start": {
+  "description": "Start a countdown timer that rings when it ends, even in silent mode or Focus. The user must approve on the phone. Returns the timer's id (pause, resume and cancel it with that id).",
+  "properties": {
+   "label": {
+    "description": "What the timer is for.",
+    "type": "string"
+   },
+   "seconds": {
+    "description": "Length in seconds, 1–86400.",
+    "maximum": 86400,
+    "minimum": 1,
+    "type": "integer"
+   }
+  },
+  "required": [
+   "seconds"
+  ],
+  "source": "alarms"
  },
  "phone_workout_detail": {
   "description": "One workout from Apple Health by its id (from phone_workouts_recent or a workout report): the fields phone_workouts_recent gives, plus splits (whole kilometres in order, the seconds each took with pauses left out) for runs, walks, hikes and rides, and heart_rate (the average bpm of each minute from the start). No route or location is read.",

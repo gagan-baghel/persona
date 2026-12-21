@@ -94,7 +94,7 @@ class DelegatingCardShotsTest {
 
     @Config(qualifiers = "zh-w400dp-h1400dp-xhdpi")
     @Test fun simplifiedChineseEveryStyleLightAndDark() = shots("zh-Hans",
-        Words("助手在看", "助手补充的情况", "助手推荐"))
+        Words("助手查看中", "助手了解到的情况", "助手推荐"))
 
     @Config(qualifiers = "ja-w400dp-h1400dp-xhdpi")
     @Test fun japaneseEveryStyleLightAndDark() = shots("ja",

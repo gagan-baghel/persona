@@ -95,7 +95,7 @@ func TestExternalDirectoryDoesNotWaitForOrReplaceTheOrdinarySource(t *testing.T)
 			s.models().ZshrcLaunchersLastSeen(t.Context())
 			started, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			s.hub = externalInventoryContextHub{Hub: f, list: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			s.hub = externalInventoryContextHub(f, func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 				var params map[string]any
 				if err := json.Unmarshal(p.Params, &params); err != nil {
 					return nil, err
@@ -113,7 +113,7 @@ func TestExternalDirectoryDoesNotWaitForOrReplaceTheOrdinarySource(t *testing.T)
 					return nil, errors.New("example shell inventory failed")
 				}
 				return json.Marshal(models.LauncherListing{Launchers: []proto.Launcher{ordinary}})
-			}}
+			})
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			// The normal HTTP route must answer before the ordinary shell is released.
@@ -169,10 +169,10 @@ func TestExternalDirectoryRequiresTheEnabledNodeSignal(t *testing.T) {
 	f.devices[0].ExternalInventory = false
 	f.mu.Unlock()
 	var calls atomic.Int32
-	s.hub = externalInventoryContextHub{Hub: f, list: func(_ context.Context, _ DeviceCall) (json.RawMessage, error) {
+	s.hub = externalInventoryContextHub(f, func(_ context.Context, _ DeviceCall) (json.RawMessage, error) {
 		calls.Add(1)
 		return json.Marshal(models.LauncherListing{})
-	}}
+	})
 	requireExternalError(t, s.sendModel(t.Context(), "server", "main", map[string]any{}, i18n.En), "disabled")
 	if calls.Load() != 0 {
 		t.Fatal("a stale external snapshot caused an inventory RPC on a disabled node")

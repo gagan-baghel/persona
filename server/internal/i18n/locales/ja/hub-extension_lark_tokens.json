@@ -1,0 +1,14 @@
+{
+  "no_provider": "このアプリがトークンを取得する拡張機能（{provider}）がインストールされていないか、オフになっています。「設定 › 拡張機能」でオンにするか、アプリを App Secret に戻してください",
+  "no_provider_named": "このアプリのトークンを提供する拡張機能が選ばれていません。manager.json の bots.feishu.token_source が \"secret\" でも \"extension\" でもないか、token_provider がありません。修正してから Persona サーバーを再起動してください",
+  "provider_off": "{provider} が実行されていません。「設定 › 拡張機能」でオンにしてから、もう一度お試しください",
+  "wrong_kind": "{provider} は {kind} のアプリにトークンを提供しません",
+  "rate_limited": "{provider} へのトークン要求が多すぎます。しばらくしてからお試しください",
+  "invalid_grant": "{provider}：認可が無効になりました。もう一度認可してください",
+  "refused": "{provider} が拒否しました：{why}",
+  "unavailable": "{provider} は今トークンを提供できません：{why}",
+  "failed": "{provider} はトークンを提供できませんでした：{why}",
+  "too_long": "{provider} の応答が上限を超えています",
+  "bad_answer": "{provider} の応答は Persona で使えません：{why}",
+  "turn_off_bot": "Lark ボットはこの拡張機能の「{provider}」からアプリのトークンを取得しています。オフにするかアンインストールすると、もう一度オンにするかボットを App Secret に戻すまで、ボット・日次同期・会議の録音はトークンを取得できなくなります。"
+}

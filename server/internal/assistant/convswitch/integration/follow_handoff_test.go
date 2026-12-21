@@ -1,9 +1,12 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -97,8 +100,8 @@ func (s *handoffTestStore) LogicalConversations(context.Context) ([]db.LogicalCo
 	return out, nil
 }
 
-func makeTestSegment(id string, ordinal int, machine, sid, engine, launcher, model, effort, history, state string) conversationlog.Segment {
-	var s conversationlog.Segment
+func makeTestSegment(id string, ordinal int, machine, sid, engine, launcher, model, effort, history, state string) logwire.Segment {
+	var s logwire.Segment
 	s.ID, s.Ordinal, s.MachineID, s.SessionID = id, ordinal, machine, sid
 	s.Engine, s.Launcher, s.Model, s.Effort = engine, launcher, model, effort
 	s.SourceHistory, s.State = history, state
@@ -111,7 +114,7 @@ func (s *handoffTestStore) AdoptConversationAliases(_ context.Context, machine, 
 	if _, exists := s.convs[[2]string{machine, sid}]; !exists {
 		s.convs[[2]string{machine, sid}] = &db.LogicalConversation{
 			MachineID: machine, SessionID: sid, Epoch: 1,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeTestSegment(segID, 1, machine, sid, engine, "", "", "", history, "active"),
 			},
 		}
@@ -179,7 +182,7 @@ func (s *handoffTestStore) ReleaseConversationLease(context.Context, *db.Convers
 func (s *handoffTestStore) CheckConversationEpoch(ctx context.Context, m, id string, _ int64) (*db.LogicalConversation, error) {
 	return s.LogicalConversation(ctx, m, id)
 }
-func (s *handoffTestStore) PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error {
+func (s *handoffTestStore) PrepareConversationSegment(context.Context, string, string, string, logwire.Segment, db.SegmentRoute, int) error {
 	return nil
 }
 func (s *handoffTestStore) ActivateConversationSegment(context.Context, string, string, string, int64) error {
@@ -412,7 +415,7 @@ func TestMultiStageSecondAutoFollowHandoffAndBidirectionalRuntime(t *testing.T) 
 	}
 	store.putConv(&db.LogicalConversation{
 		MachineID: "server", SessionID: "lead-multi", Epoch: 2,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeTestSegment("seg-1", 1, "server", "lead-multi", "agy|runtime:agy", "agy", "", "", "", "retired"),
 			makeTestSegment("seg-2", 2, "server", "phys-claude", "claude", "claude", "", "", "", "active"),
 		},
@@ -441,7 +444,7 @@ func TestMultiStageSecondAutoFollowHandoffAndBidirectionalRuntime(t *testing.T) 
 	}
 	store.putConv(&db.LogicalConversation{
 		MachineID: "server", SessionID: "lead-multi", Epoch: 3,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeTestSegment("seg-1", 1, "server", "lead-multi", "agy|runtime:agy", "agy", "", "", "", "retired"),
 			makeTestSegment("seg-2", 2, "server", "phys-claude", "claude", "claude", "", "", "", "retired"),
 			makeTestSegment("seg-3", 3, "server", "phys-agy", "agy|runtime:agy", "agy", "", "", "", "active"),
@@ -569,7 +572,7 @@ func TestMultiStageDirectionPinAppliesAndNeverHandsOff(t *testing.T) {
 		}
 		store.putConv(&db.LogicalConversation{
 			MachineID: "server", SessionID: "lead-pinned", Epoch: 2,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeTestSegment("seg-1", 1, "server", "lead-pinned", "codex", "codex", "", "", "", "retired"),
 				makeTestSegment("seg-2", 2, "server", "phys-claude", "claude", "claude", "", "", "", "active"),
 			},
@@ -603,7 +606,7 @@ func TestMultiStageDirectionPinAppliesAndNeverHandsOff(t *testing.T) {
 		}
 		store.putConv(&db.LogicalConversation{
 			MachineID: "server", SessionID: "lead-pinned", Epoch: 2,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeTestSegment("seg-1", 1, "server", "lead-pinned", "codex", "codex", "", "", "", "retired"),
 				makeTestSegment("seg-2", 2, "server", "phys-claude", "claude", "claude", "", "", "", "active"),
 			},
@@ -635,7 +638,7 @@ func TestMultiStageFollowDefaultsBoundaries(t *testing.T) {
 		}
 		store.putConv(&db.LogicalConversation{
 			MachineID: "server", SessionID: "lead-multi", Epoch: 2,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeTestSegment("seg-1", 1, "server", "lead-multi", "codex", "codex", "", "", "", "retired"),
 				makeTestSegment("seg-2", 2, "server", "phys-claude", "claude", "claude", "claude-explicit", "medium", "", "active"),
 			},
@@ -664,7 +667,7 @@ func TestMultiStageFollowDefaultsBoundaries(t *testing.T) {
 			}
 			store.putConv(&db.LogicalConversation{
 				MachineID: "server", SessionID: "side-multi", Epoch: 2,
-				Segments: []conversationlog.Segment{
+				Segments: []logwire.Segment{
 					makeTestSegment("seg-1", 1, "server", "side-multi", "codex", "codex", "", "", "", "retired"),
 					makeTestSegment("seg-2", 2, "server", "phys-claude", "claude", "claude", "", "", "", "active"),
 				},
@@ -700,7 +703,7 @@ func TestMultiStageFollowDefaultsBoundaries(t *testing.T) {
 		}
 		store.putConv(&db.LogicalConversation{
 			MachineID: "server", SessionID: "lead-multi", Epoch: 2,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeTestSegment("seg-1", 1, "server", "lead-multi", "codex", "codex", "", "", "", "retired"),
 				makeTestSegment("seg-2", 2, "server", "phys-claude", "claude", "claude", "", "", "", "active"),
 			},
@@ -716,6 +719,70 @@ func TestMultiStageFollowDefaultsBoundaries(t *testing.T) {
 		}
 		if len(store.startedSwitches()) != 0 {
 			t.Fatal("must not hand off when follow_defaults_across_agents is off")
+		}
+	})
+}
+
+func TestMainConversationFollowsRuntimeDefaultWithoutModelList(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("automatic follow handoff moves native claude main chat to same-kind runtime default without explicit model", func(t *testing.T) {
+		svc, hub, store := newHandoffFixture(t, true, assistantwire.ModelBinding{
+			Provider: "launcher.runtime",
+		})
+		// Shared fixture shape (#31512): built-in claude is no longer among assistant launchers; runtime has agent=claude, source=runtime, placeholder model.
+		hub.launchers = []proto.Launcher{
+			{Name: "runtime", Source: "runtime", Agent: "claude", Assistant: true, SupervisionPolicy: true, Model: "默认"},
+			{Name: "codex-gw", Source: "persona", Agent: "codex", Assistant: true, SupervisionPolicy: true, Model: "gpt-5.5"},
+			{Name: "team-api", Source: "persona", Agent: "claude", Assistant: true, SupervisionPolicy: true, Model: "claude-sonnet-4-5"},
+		}
+		hub.engines["runtime"] = "claude|runtime:runtime"
+		hub.sessions[[2]string{"server", "main-chat"}] = proto.Session{
+			SessionID: "main-chat", MachineID: "server", Assistant: true,
+			Agent: "claude", Launcher: "claude", Model: "opus", Effort: "high",
+		}
+		if _, err := svc.SendParams(ctx, assistant.SendParams{
+			MachineID: "server", SessionID: "main-chat", Params: map[string]any{"text": "follow runtime default"},
+		}); err != nil {
+			t.Fatalf("SendParams native claude -> runtime default: %v", err)
+		}
+		switches := store.startedSwitches()
+		if len(switches) != 1 {
+			t.Fatalf("expected 1 switch for native claude -> runtime default, got %d", len(switches))
+		}
+		req := decodeSwitchReq(t, switches[0])
+		if req.ExpectedEpoch != 1 || req.Launcher != "runtime" || req.Model != "" || !req.FollowsDefault {
+			t.Fatalf("unexpected switch request: %+v", req)
+		}
+	})
+
+	t.Run("explicit POST /switch accepts model-less runtime default launcher for native claude main chat", func(t *testing.T) {
+		svc, hub, store := newHandoffFixture(t, false, assistantwire.ModelBinding{
+			Provider: "launcher.runtime",
+		})
+		hub.launchers = []proto.Launcher{
+			{Name: "runtime", Source: "runtime", Agent: "claude", Assistant: true, SupervisionPolicy: true, Model: "默认"},
+			{Name: "team-api", Source: "persona", Agent: "claude", Assistant: true, SupervisionPolicy: true, Model: "claude-sonnet-4-5"},
+		}
+		hub.engines["runtime"] = "claude|runtime:runtime"
+		hub.sessions[[2]string{"server", "main-chat"}] = proto.Session{
+			SessionID: "main-chat", MachineID: "server", Assistant: true,
+			Agent: "claude", Launcher: "claude", Model: "opus", Effort: "high",
+		}
+		body := bytes.NewBufferString(`{"operation_id":"op-runtime-default","expected_epoch":1,"source_machine_id":"server","machine_id":"server","launcher":"runtime"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/main-chat/switch", body)
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /switch status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		switches := store.startedSwitches()
+		if len(switches) != 1 {
+			t.Fatalf("expected 1 switch, got %d", len(switches))
+		}
+		swReq := decodeSwitchReq(t, switches[0])
+		if swReq.Launcher != "runtime" || swReq.Model != "" || swReq.Effort != "" {
+			t.Fatalf("unexpected explicit switch request: %+v", swReq)
 		}
 	})
 }

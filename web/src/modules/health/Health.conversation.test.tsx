@@ -24,7 +24,7 @@ vi.mock("./reports", async (orig) => ({
   ...(await orig<typeof import("./reports")>()),
   startHealthConversation: () => (hub.started++, hub.start()),
 }));
-vi.mock("../../views/chat/ChatView", () => ({
+vi.mock("../../views/shell/chat/ChatView", () => ({
   ChatView: ({ mid, sid, headerActions, placeholder, landAt }: { mid: string; sid: string; headerActions?: React.ReactNode; placeholder?: string; landAt?: string }) => <div><p data-chat data-placeholder={placeholder} data-at={landAt}>{`${mid}/${sid}`}</p>{headerActions}</div>,
 }));
 
@@ -56,6 +56,8 @@ const click = async (button: HTMLElement | null | undefined) => {
 };
 const byLabel = (key: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${t(key)}"]`);
 const disclosure = (key: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-controls]")].find((b) => b.textContent === t(key));
+const byText = (scope: ParentNode, label: string) => [...scope.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label);
+const starter = () => host.querySelector<HTMLElement>('[data-testid="health-starter"]');
 const renderPage = async () => {
   const route = parse(location.pathname);
   if (route.name !== "module") throw new Error("Expected the Health route");
@@ -162,6 +164,42 @@ describe("a health conversation", () => {
   });
 });
 
+describe("the ongoing Health conversation", () => {
+  const main = { ...conv("ongoing"), machine_id: "other-computer" };
+  const latest = conv("latest", "2026-11-11T08:00:00Z");
+  const ongoing = () => Promise.resolve({ machine_id: "mac", main_session_id: main.session_id, conversations: [latest, main] });
+
+  it.each([true, false])("opens the ongoing chat in either layout (workspace: %s)", async (workspace) => {
+    writeHealthWorkspaceLab(workspace);
+    hub.answers.push(ongoing, ongoing);
+    await renderPage();
+    expect(location.pathname).toBe("/health/ongoing");
+    await renderPage();
+    expect(host.querySelector("[data-chat]")?.textContent).toBe("other-computer/ongoing");
+    await click(byLabel("health.new_chat"));
+    expect(location.pathname).toBe("/health/new");
+    hub.answers.push(ongoing);
+    await renderPage();
+    expect(host.querySelector("textarea")).not.toBeNull();
+  });
+
+  it("honors a direct conversation link and falls back when the ongoing row is unavailable", async () => {
+    writeHealthWorkspaceLab(true);
+    history.replaceState(null, "", "/health/latest");
+    hub.answers.push(ongoing);
+    await renderPage();
+    expect(host.querySelector("[data-chat]")?.textContent).toBe("mac/latest");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    history.replaceState(null, "", "/health");
+    hub.answers.push(() => Promise.resolve({
+      machine_id: "mac", main_session_id: main.session_id, conversations: [latest, { ...main, archived: true }],
+    }));
+    await renderPage();
+    expect(location.pathname).toBe("/health/latest");
+  });
+});
+
 describe("entering the Health workspace", () => {
   beforeEach(() => writeHealthWorkspaceLab(true));
 
@@ -205,7 +243,9 @@ describe("entering the Health workspace", () => {
     await renderPage();
     expect(location.pathname).toBe("/health");
     expect(host.querySelector("textarea")).toBeNull();
+    expect(host.textContent).toContain(t("health.list_load_failed"));
     expect(host.textContent).toContain("hub away");
+    expect(byText(host, t("health.retry"))).toBeTruthy();
     await click(byLabel("health.new_chat"));
     await renderPage();
     expect(location.pathname).toBe("/health/new");
@@ -217,7 +257,8 @@ describe("entering the Health workspace", () => {
     hub.answers.push(empty);
     await renderPage();
     expect(location.pathname).toBe("/health");
-    expect(host.textContent).toContain(t("health.workspace_empty_title"));
+    expect(starter()?.textContent).toContain(t("health.starter_title"));
+    expect(byLabel("health.history")).toBeNull();
     hub.answers.push(listed);
     act(() => hub.listeners.get("hello")?.forEach((l) => l()));
     await flush();
@@ -232,7 +273,35 @@ describe("entering the Health workspace", () => {
     await renderPage();
     expect(location.pathname).toBe("/health/new");
     expect(host.querySelector("textarea")).not.toBeNull();
-    expect(host.textContent).not.toContain(t("health.workspace_empty_title"));
+    // the page is never only the box (#36574): what it is for, prompts, the report upload and where the data comes from
+    const text = starter()?.textContent ?? "";
+    for (const key of ["health.starter_title", "health.starter_body", "health.suggestion_sleep", "health.suggestion_steps", "health.suggestion_log", "health.report_upload", "health.starter_phone"]) {
+      expect(text).toContain(t(key));
+    }
+    expect(starter()?.querySelector('[data-testid="health-starter-upload"]')?.getAttribute("data-ui-placement")).toBe("module/health/starter-prompts");
+    expect(byLabel("health.history")).not.toBeNull();
+    expect(hub.started).toBe(0);
+  });
+
+  it("says on a new chat that the earlier chats could not be read, and Retry reads them again", async () => {
+    history.replaceState(null, "", "/health/new");
+    hub.answers.push(failing);
+    await renderPage();
+    expect(starter()?.textContent).toContain(t("health.starter_title"));
+    const alert = host.querySelector<HTMLElement>('[role="alert"]');
+    expect(alert?.textContent).toContain(t("health.history_load_failed"));
+    hub.answers.push(listed);
+    await click(byText(alert!, t("health.retry")));
+    expect(host.textContent).not.toContain(t("health.history_load_failed"));
+    expect(byLabel("health.history")).not.toBeNull();
+  });
+
+  it("fills the trial's box with a suggested question and sends nothing", async () => {
+    history.replaceState(null, "", "/health/new");
+    hub.answers.push(listed);
+    await renderPage();
+    await click(byText(starter()!, t("health.suggestion_log")));
+    expect(host.querySelector("textarea")?.value).toBe(t("health.suggestion_log"));
     expect(hub.started).toBe(0);
   });
 
@@ -241,9 +310,12 @@ describe("entering the Health workspace", () => {
     history.replaceState(null, "", "/health/gone");
     await renderPage();
     expect(host.textContent).toContain(t("health.conversation_unavailable"));
+    expect(host.textContent).toContain(t("health.unavailable_body"));
     expect(host.querySelector("[data-chat]")).toBeNull();
     expect(host.querySelector("textarea")).toBeNull();
     expect(hub.started).toBe(0);
+    await click(byText(host, t("health.back_to_health")));
+    expect(location.pathname).toBe("/health");
   });
 
   it("opens the phone dashboard over the existing chat pane and keeps the composer mounted", async () => {
@@ -299,8 +371,8 @@ describe("the browser's Health workspace trial", () => {
     expect(location.pathname).toBe("/health");
     expect(history.length).toBe(before);
     expect(host.querySelector("#health-dashboard")).toBeNull();
-    expect(host.textContent).toContain(t("health.hero_title"));
-    expect(host.textContent).toContain(t("health.suggestion_sleep"));
+    expect(starter()?.textContent).toContain(t("health.starter_title"));
+    expect(starter()?.textContent).toContain(t("health.suggestion_sleep"));
     expect(host.querySelector('a[href="/health/h1"]')).not.toBeNull();
     expect(host.querySelector("textarea")).not.toBeNull();
     expect(hub.started).toBe(0);
@@ -310,7 +382,7 @@ describe("the browser's Health workspace trial", () => {
     history.replaceState(null, "", "/health/new");
     hub.answers.push(listed, listed);
     await renderPage();
-    expect(host.textContent).toContain(t("health.hero_title"));
+    expect(starter()?.textContent).toContain(t("health.starter_title"));
     history.pushState(null, "", "/health/h1");
     await renderPage();
     expect(host.querySelector("[data-chat]")?.textContent).toBe("mac/h1");
@@ -331,16 +403,41 @@ describe("the browser's Health workspace trial", () => {
     await act(async () => { expect(writeHealthWorkspaceLab(true)).toBe(true); });
     await vi.waitFor(() => expect(host.querySelector("#health-dashboard")).not.toBeNull());
     expect(host.querySelector("textarea")?.value).toBe("Keep my health draft");
-    expect(host.textContent).not.toContain(t("health.hero_title"));
 
     // Settings in another tab sends a storage event. The open Health page reacts without a reload.
     localStorage.removeItem(HEALTH_WORKSPACE_KEY);
     await act(async () => window.dispatchEvent(new StorageEvent("storage", { key: HEALTH_WORKSPACE_KEY })));
     expect(host.querySelector("#health-dashboard")).toBeNull();
     expect(host.querySelector("textarea")?.value).toBe("Keep my health draft");
-    expect(host.textContent).toContain(t("health.hero_title"));
+    expect(starter()).not.toBeNull();
     expect(location.pathname).toBe("/health/new");
     expect(hub.started).toBe(0);
+  });
+
+  it("fills the box with a suggested question and sends nothing", async () => {
+    history.replaceState(null, "", "/health/new");
+    hub.answers.push(listed);
+    await renderPage();
+    expect(host.querySelector("#health-dashboard")).toBeNull();
+    expect(starter()?.querySelector('[data-testid="health-starter-upload"]')?.textContent).toBe(t("health.report_upload"));
+    await click(byText(starter()!, t("health.suggestion_log")));
+    expect(host.querySelector("textarea")?.value).toBe(t("health.suggestion_log"));
+    expect(hub.started).toBe(0);
+  });
+
+  it("draws no empty sections on an empty account and folds the sources and privacy into one row", async () => {
+    hub.answers.push(empty);
+    await renderPage();
+    expect(host.querySelector("#health-dashboard")).toBeNull();
+    expect(starter()?.textContent).toContain(t("health.starter_phone"));
+    expect(host.querySelector('[data-testid="health-reports"]')).toBeNull();
+    for (const key of ["health.reports_empty", "health.memory_empty", "health.recent", "health.memory"]) {
+      expect(host.textContent).not.toContain(t(key));
+    }
+    expect(host.textContent).not.toContain(t("health.privacy_separate"));
+    await click(disclosure("health.sources_privacy"));
+    expect(host.textContent).toContain(t("health.privacy_separate"));
+    expect(host.textContent).toContain(t("health.source_phone_body"));
   });
 
   it("settles a first send accepted while the trial is being turned off", async () => {

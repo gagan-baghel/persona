@@ -98,6 +98,9 @@ jobs:
           "$pg_bin/pg_dump" --version
           "$pg_bin/pg_restore" --version
           printf '%s\n' "$pg_bin" >> "$GITHUB_PATH"
+      - name: Cache standalone extension dependencies for offline tests
+        if: matrix.shard == 'build' || matrix.shard == 'other' || matrix.shard == 'core-other'
+        run: bash scripts/ci/cache-extension-deps.sh
       - name: Server checks
         shell: bash
         run: |
@@ -170,6 +173,9 @@ jobs:
         if: matrix.shard == 'core-other'
         with:
           bun-version: '1.4.2'
+      - name: Cache standalone extension dependencies for offline tests
+        if: matrix.shard == 'build'
+        run: bash scripts/ci/cache-extension-deps.sh
       - name: Server checks
         shell: bash
         run: scripts/ci/server.sh "$CI_SERVER_SHARD"

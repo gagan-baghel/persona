@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -5,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -321,4 +325,51 @@ func TestCodexPaneIdentitySupersedesTimedOutReadAfterCooldown(t *testing.T) {
 			return n.codices.paneReads.inflight[a.PaneID] == 0
 		})
 	})
+}
+
+func TestHerdrFollowsCodexInPlaceRewriteAndLegacyHookBinary(t *testing.T) {
+	if !codexHookBinary("/opt/bin/"+compat.DaemonBinary) || !codexHookBinary("/opt/bin/"+compat.NodeUpgrade+".exe") {
+		t.Fatal("codexHookBinary rejected legacy daemon or node binary")
+	}
+	n, childID := remoteTestNode(t), "f8000000-0000-4000-8000-000000000002"
+	writeThread(t, n.home, remoteRaw, n.home, "original")
+	home := n.codexHome()
+	childPath := filepath.Join(filepath.Dir(rolloutPath(home, remoteRaw)), "rollout-2026-12-15T17-16-37-"+childID+".jsonl")
+	meta := `{"timestamp":"2026-12-15T17:16:37Z","type":"session_meta","payload":{"id":"` + childID + `","forked_from_id":"` + remoteRaw + `","cwd":` + strconv.Quote(n.home) + `,"source":"cli","thread_source":"user"}}` + "\n"
+	idx := `{"id":"` + remoteRaw + `","thread_name":"Shared Title"}` + "\n" + `{"id":"` + childID + `","thread_name":"Shared Title"}` + "\n"
+	if os.WriteFile(childPath, []byte(meta), 0o600) != nil || os.WriteFile(filepath.Join(home, "session_index.jsonl"), []byte(idx), 0o600) != nil {
+		t.Fatal("write fixture failed")
+	}
+	expireRollouts(home, true)
+	if f, err := os.Open(childPath); err != nil {
+		t.Fatal(err)
+	} else {
+		defer f.Close()
+	}
+	a := host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: n.home, AgentStatus: proto.StatusDone, Title: "Shared Title | repo", AgentSession: &host.AgentSession{Kind: "id", Value: remoteRaw}}
+	n.codices.byPane, n.codices.byPanePID = map[string]string{a.PaneID: home}, map[string]int{a.PaneID: os.Getpid()}
+	n.setAgentsAt([]host.Agent{a}, 0, nil)
+	if _, ok := n.agent(childID); !ok {
+		t.Fatalf("pane did not follow rewrite to %s; agents=%v", childID, n.agents)
+	}
+}
+
+// A switch from Claude Code starts Codex in the pane that session ran in, and the pane stays bound to it until the new
+// thread shows (#34362). The lists in between must not take that Claude id for the pane's Codex thread: registered as
+// one, it was at once an id of both products, blocked for good, so the earlier session could never be read again.
+func TestCodexPaneStillBoundToAClaudeSessionIsNotItsThread(t *testing.T) {
+	for _, pane := range []string{"w1:p1", "orca:tab1"} {
+		n := remoteTestNode(t)
+		const claudeID = "aaaa0000-0000-4000-8000-0000000c1a0d"
+		n.mu.Lock()
+		n.panes, n.paths = map[string]string{pane: claudeID}, map[string]string{claudeID: filepath.Join(n.home, ".claude", "projects", "-code", claudeID+".jsonl")}
+		n.mu.Unlock()
+		n.setAgentsAt([]host.Agent{{Agent: "codex", PaneID: pane, Cwd: n.home, AgentStatus: proto.StatusIdle}}, 0, nil)
+		if _, listed := n.agent(claudeID); listed || n.codexBlocked(claudeID) {
+			t.Fatalf("pane %s: the Claude session it is still bound to became its Codex thread (listed %v) and a blocked id", pane, listed)
+		}
+		if _, known := n.codexSource(claudeID); known {
+			t.Fatalf("pane %s: a Codex thread was made up from the Claude session id", pane)
+		}
+	}
 }

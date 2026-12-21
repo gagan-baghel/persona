@@ -2,16 +2,20 @@
 // shapes Paseo 0.14 / 0.15 use (packages/protocol messages.ts), and helpers to make things happen in it.
 
 import { createHash, randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { WsConnection } from '../../runtime-sdk/lib/listen.js'
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+const TMP = realpathSync(tmpdir())
 
 /** An agent snapshot with what the bridge reads; fields override. */
 export function agentSnapshot(fields = {}) {
   const now = new Date().toISOString()
   return {
-    id: randomUUID(), provider: 'claude', cwd: '/tmp', workspaceId: 'wks_1', model: null, thinkingOptionId: null,
+    id: randomUUID(), provider: 'claude', cwd: TMP, workspaceId: 'wks_1', model: null, thinkingOptionId: null,
     effectiveThinkingOptionId: null, createdAt: now, updatedAt: now, lastUserMessageAt: null, status: 'idle', activeTurn: null,
     capabilities: {}, currentModeId: null, availableModes: [], pendingPermissions: [], persistence: null, runtimeInfo: null,
     title: null, labels: {}, archivedAt: null, ...fields,
@@ -30,7 +34,7 @@ export function autoAcceptFeature(value = false) {
  */
 export function workspaceDescriptor(fields = {}) {
   const now = new Date().toISOString()
-  const dir = fields.workspaceDirectory ?? '/tmp'
+  const dir = fields.workspaceDirectory ?? TMP
   const kind = fields.workspaceKind ?? 'local_checkout'
   const git = kind !== 'directory'
   return {
@@ -81,12 +85,13 @@ export async function startFakePaseo(t, o = {}) {
     entries: o.entries ?? [],
     agents: new Map((o.agents ?? []).map((e) => [e.agent.id, { agent: e.agent, project: e.project ?? null }])),
     workspaces: new Map((o.workspaces ?? []).map((d) => [d.id, d])), // id → descriptor (archived ones leave)
-    worktreesRoot: o.worktreesRoot ?? '/tmp/paseo-worktrees', // where workspace.create puts a worktree
+    worktreesRoot: o.worktreesRoot ?? join(TMP, 'paseo-worktrees'), // where workspace.create puts a worktree
     projects: new Set(o.projects ?? []), // project ids with no workspace (a rename finds them)
     renamed: [], // ['workspace' | 'project', id, the title or custom name set]
     archivedWorkspaces: [], // ids archive_workspace_request archived
     onArchiveWorkspace: undefined, // (descriptor) => the disk part of an archive (a test's; a throw is Paseo's error)
     timelines: new Map(), // agent id → { epoch, entries }
+    messageLimit: Infinity, // bytes: a timeline answer larger is refused as Paseo refuses one past 100 MiB (a test's small one)
     loads: [], // ids of the agents a timeline request loaded from storage (closed or archived ones), in order
     conns: [],
     requests: [], // every session request, in order
@@ -219,7 +224,7 @@ export async function startFakePaseo(t, o = {}) {
         }
         const branch = s.action === 'checkout' ? s.refName : (s.branchName ?? s.worktreeSlug ?? 'generated-name')
         const slug = (s.worktreeSlug ?? branch).toLowerCase().replace(/[^a-z0-9]+/g, '-')
-        const dir = `${f.worktreesRoot}/${slug}`
+        const dir = join(f.worktreesRoot, slug)
         const d = workspaceDescriptor({ workspaceDirectory: dir, projectRootPath: s.cwd, workspaceKind: 'worktree', name: branch, worktreeSlug: slug, project: undefined,
           gitRuntime: { currentBranch: branch, isPaseoOwnedWorktree: true, isDirty: false } })
         delete d.project
@@ -286,16 +291,16 @@ export async function startFakePaseo(t, o = {}) {
         }
         const a = f.agents.get(msg.agentId)
         const tl = f.timelines.get(msg.agentId) ?? { epoch: 'ep1', entries: [] }
-        let list = tl.entries
-        if (msg.direction === 'after' && msg.cursor) list = list.filter((e) => e.seqStart > msg.cursor.seq)
-        if (msg.direction === 'tail' && msg.limit > 0) list = list.slice(-msg.limit)
-        const maxSeq = Math.max(0, ...tl.entries.map((e) => e.seqEnd))
-        const stale = msg.cursor && msg.cursor.epoch !== tl.epoch
-        return reply(c, 'fetch_agent_timeline_response', {
+        const out = {
           requestId: id, agentId: msg.agentId, agent: a?.agent ?? null, direction: msg.direction ?? 'tail', projection: 'projected',
-          epoch: tl.epoch, reset: Boolean(stale), staleCursor: Boolean(stale), gap: false,
-          window: { minSeq: 1, maxSeq, nextSeq: maxSeq + 1 }, entries: stale ? tl.entries : list, error: a ? null : 'Agent not found',
-        })
+          ...timelinePage(tl, msg), error: a ? null : 'Agent not found',
+        }
+        // Paseo checks a message's size before it splits it into frames (frame-transport.ts): over the limit, the
+        // answer is its error.
+        if (Buffer.byteLength(JSON.stringify({ type: 'fetch_agent_timeline_response', payload: out })) > f.messageLimit) {
+          return reply(c, 'fetch_agent_timeline_response', { ...out, entries: [], error: 'Logical message too large' })
+        }
+        return reply(c, 'fetch_agent_timeline_response', out)
       }
       case 'send_agent_message_request': {
         // A message to an archived agent takes it back from the archive first, its labels as they were (Paseo 0.14
@@ -561,6 +566,58 @@ function replyType(type) {
   if (type.endsWith('.request')) return `${type.slice(0, -'.request'.length)}.response`
   if (type.endsWith('_request')) return `${type.slice(0, -'_request'.length)}_response`
   return `${type}_response`
+}
+
+/**
+ * A page of a timeline as Paseo 0.21 selects one (fetch-page.ts, timeline-page-reference.ts): tail, before or after a
+ * cursor, at most limit entries (0: all; none given: Paseo's 200). A cursor of another epoch is stale and one after
+ * that misses rows (or is ahead) a gap: either answers a reset tail.
+ */
+function timelinePage(tl, msg) {
+  const entries = [...tl.entries].sort((x, y) => x.seqStart - y.seqStart)
+  const limit = msg.limit ?? 200
+  const cursor = msg.cursor
+  const minSeq = entries.length ? Math.min(...entries.map((e) => e.seqStart)) : 0
+  const maxSeq = entries.length ? Math.max(...entries.map((e) => e.seqEnd)) : 0
+  const staleCursor = Boolean(cursor && cursor.epoch !== tl.epoch)
+  const direction = msg.direction ?? 'tail'
+  const gap = !staleCursor && direction === 'after' && Boolean(cursor) && ((entries.length > 0 && cursor.seq < minSeq - 1) || cursor.seq > maxSeq)
+  const reset = staleCursor || gap
+  const at = (seq) => (seq === null || seq === undefined ? null : { epoch: tl.epoch, seq })
+  const base = { epoch: tl.epoch, reset, staleCursor, gap, window: { minSeq, maxSeq, nextSeq: maxSeq + 1 } }
+  if (!entries.length) return { ...base, startCursor: null, endCursor: null, hasOlder: false, hasNewer: false, entries: [] }
+  const take = (list) => list.map((e) => ({ ...e }))
+  const mode = reset ? 'tail' : direction
+  if (mode === 'tail') {
+    let start = limit === 0 ? 0 : Math.max(0, entries.length - limit)
+    for (let i = start - 1; i >= 0; i--) if (entries[i].seqEnd >= entries[start].seqStart) start = i
+    const list = entries.slice(start)
+    return { ...base, startCursor: at(list[0].seqStart), endCursor: at(maxSeq), hasOlder: start > 0, hasNewer: false, entries: take(list) }
+  }
+  if (mode === 'after') {
+    const startSeq = Math.max(minSeq, (cursor?.seq ?? minSeq - 1) + 1)
+    const ranges = (e) => e.sourceSeqRanges ?? [{ startSeq: e.seqStart, endSeq: e.seqEnd }]
+    const first = (e) => {
+      for (const r of ranges(e)) if (Math.max(r.startSeq, startSeq) <= Math.min(r.endSeq, maxSeq)) return Math.max(r.startSeq, startSeq)
+      return null
+    }
+    const eligible = entries.map((e, i) => ({ e, i, f: first(e) })).filter((x) => x.f !== null).sort((x, y) => x.f - y.f || x.i - y.i)
+    const list = (limit === 0 ? eligible : eligible.slice(0, limit)).sort((x, y) => x.i - y.i).map((x) => x.e)
+    let endSeq = startSeq - 1
+    for (const r of list.flatMap(ranges).sort((x, y) => x.startSeq - y.startSeq || x.endSeq - y.endSeq)) {
+      if (r.endSeq <= endSeq) continue
+      if (r.startSeq > endSeq + 1) break
+      endSeq = Math.min(r.endSeq, maxSeq)
+    }
+    const end = list.length && endSeq >= startSeq ? endSeq : null
+    return { ...base, startCursor: end === null ? null : at(startSeq), endCursor: at(end), hasOlder: startSeq > minSeq,
+      hasNewer: end !== null && end < maxSeq, entries: take(list) }
+  }
+  const endSeq = Math.min(maxSeq, (cursor?.seq ?? maxSeq + 1) - 1)
+  const eligible = entries.filter((e) => e.seqStart <= endSeq)
+  const list = limit === 0 || limit >= eligible.length ? eligible : eligible.slice(eligible.length - limit)
+  return { ...base, startCursor: at(list[0]?.seqStart), endCursor: list.length ? at(endSeq) : null, hasOlder: list.length < eligible.length,
+    hasNewer: endSeq < maxSeq, entries: take(list) }
 }
 
 /** A projected timeline entry. */

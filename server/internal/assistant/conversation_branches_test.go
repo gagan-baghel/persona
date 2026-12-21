@@ -19,7 +19,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -863,7 +863,7 @@ func TestConversationBranchesLogicalRetiredSegmentAndBusyGuardsPostgres(t *testi
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var seg2 conversationlog.Segment
+	var seg2 logwire.Segment
 	seg2.ID = "seg2"
 	seg2.MachineID = "server"
 	seg2.SessionID = "seg-two"

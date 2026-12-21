@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -515,5 +516,54 @@ func TestSelfSettingsExtensionEnabledStaleAndConcurrency(t *testing.T) {
 	}
 	if succeeded == 0 {
 		t.Fatalf("expected at least one concurrent disable call to succeed; errors=%v", results)
+	}
+}
+
+// The assistant's switch says what the settings' turn-off confirmation says: when the Lark bot gets its app's tokens
+// from the extension, its get, its approval card (in the owner's language) and its answer all warn. Another extension's
+// switch does not.
+func TestSelfSettingsExtensionEnabledWarnsAboutTheBotTokens(t *testing.T) {
+	h, _ := extensionEnabledTestHub(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	h.bots.mu.Lock()
+	h.bots.set = FeishuBotSettings{AppID: "cli_test", TokenSource: botTokenSourceExtension, TokenProvider: "sample-ext/tokens"}
+	h.bots.loaded = true
+	h.bots.mu.Unlock()
+	english := i18n.T(i18n.En, "hub-extension_lark_tokens.turn_off_bot", i18n.Args{"provider": "tokens"})
+	owners := i18n.T(h.userLang(), "hub-extension_lark_tokens.turn_off_bot", i18n.Args{"provider": "tokens"})
+
+	got, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"get","key":"extension.sample-ext.enabled"}`))
+	if err != nil || !strings.Contains(got, "Disabling it: "+english) {
+		t.Fatalf("get: %q %v", got, err)
+	}
+	th := hubOf(h)
+	var asked []proto.Interaction
+	th.mu.Lock()
+	th.answer = func(ix proto.Interaction) proto.Resolution {
+		asked = append(asked, ix)
+		yes := true
+		return proto.Resolution{Allow: &yes}
+	}
+	th.mu.Unlock()
+	out, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"set","key":"extension.sample-ext.enabled","value":false}`))
+	if err != nil || !strings.Contains(out, "is now disabled.") || !strings.Contains(out, "Warning: "+english) {
+		t.Fatalf("disable: %q %v", out, err)
+	}
+	if len(asked) != 1 || !strings.Contains(asked[0].Summary, owners) {
+		t.Fatalf("card summary = %q", asked[0].Summary)
+	}
+	// Turning it back on warns of nothing; neither does another extension.
+	if out, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"set","key":"extension.sample-ext.enabled","value":true}`)); err != nil || strings.Contains(out, "Warning") || strings.Contains(asked[1].Summary, owners) {
+		t.Fatalf("enable: %q %v; card %q", out, err, asked[1].Summary)
+	}
+	h.bots.mu.Lock()
+	h.bots.set.TokenProvider = "another-ext/tokens"
+	h.bots.mu.Unlock()
+	if got, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"get","key":"extension.sample-ext.enabled"}`)); err != nil || strings.Contains(got, "Disabling it") {
+		t.Fatalf("get for an extension the bot does not use: %q %v", got, err)
+	}
+	if out, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"set","key":"extension.sample-ext.enabled","value":false}`)); err != nil || strings.Contains(out, "Warning") || strings.Contains(asked[2].Summary, owners) {
+		t.Fatalf("disable an extension the bot does not use: %q %v; card %q", out, err, asked[2].Summary)
 	}
 }

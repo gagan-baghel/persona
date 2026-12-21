@@ -80,7 +80,7 @@ func (a *archivedHub) connect() {
 func (a *archivedHub) sessions(t *testing.T) string {
 	t.Helper()
 	r, _ := http.NewRequest(http.MethodGet, a.srv.URL+"/api/v1/sessions?machine_id=box", nil)
-	r.Header.Set("Authorization", "Bearer "+a.h.cfg.Token)
+	r.Header = http.Header{"Authorization": {"Bearer " + a.h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := a.srv.Client().Do(r)
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ func TestArchivedApartAnswersAsTheWholeList(t *testing.T) {
 	status := func(a *archivedHub, path string) int {
 		t.Helper()
 		r, _ := http.NewRequest(http.MethodGet, a.srv.URL+path, nil)
-		r.Header.Set("Authorization", "Bearer "+a.h.cfg.Token)
+		r.Header = http.Header{"Authorization": {"Bearer " + a.h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		res, err := a.srv.Client().Do(r)
 		if err != nil {
 			t.Fatal(err)
@@ -288,7 +288,7 @@ func TestArchivedApartAnswersAsTheWholeList(t *testing.T) {
 	place := sessionlist.Place{Machine: "box", Key: "w9"}
 	counted := map[sessionlist.Place]sessionlist.PlaceCount{place: {}}
 	for _, a := range []*archivedHub{whole, split} {
-		if got := a.h.spaceAttrs(map[string]bool{"box": true}, counted)[place].name; got != "Archived space" {
+		if got := a.h.spaceAttrs(map[string]bool{"box": true}, counted)[place].Name; got != "Archived space" {
 			t.Fatalf("space name %q", got)
 		}
 	}

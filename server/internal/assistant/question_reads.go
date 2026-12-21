@@ -1,13 +1,12 @@
 package assistant
 
 import (
-	"errors"
-
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/questionreads"
 )
 
-var errInvalidQuestionCancel = errors.New("cancellation requires a supported question and no answer or other action")
+var errInvalidQuestionCancel = cardanswer.ErrInvalidQuestionCancel
 
 // The question rail's read marks' side of the root package (#7891, #13021, internal/assistant/questionreads): the
 // component on each use, whose routes service.go's New binds through questionReadRoutes, and the Host it reaches the

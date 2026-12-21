@@ -17,6 +17,7 @@
   "effort": "思考强度",
   "faster": "更高效",
   "smarter": "更智能",
+  "model_source": "来源：{owner}",
   "context": "{value} 上下文",
   "engine": "Agent",
   "typed_before": "历史输入",
@@ -105,5 +106,7 @@
   "hide_launcher": "在选择器中隐藏 {provider}",
   "hidden_launchers": "已隐藏（{count}）",
   "restore_launcher": "恢复显示",
-  "restore_all_launchers": "恢复全部隐藏项"
+  "restore_all_launchers": "恢复全部隐藏项",
+  "direct_api": "直接 API",
+  "direct_api_badge": "API"
 }

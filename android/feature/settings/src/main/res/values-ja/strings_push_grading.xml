@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_push_grading_section">プッシュ通知の優先度フィルター</string>
-    <string name="settings_push_grading_loading">優先度フィルターを確認しています…</string>
-    <string name="settings_push_grading_load_failed">プッシュ通知の優先度フィルターを読み込めません</string>
+    <string name="settings_push_grading_section">必要なときだけ通知する</string>
+    <string name="settings_push_grading_loading">通知ルールを確認しています…</string>
+    <string name="settings_push_grading_load_failed">全デバイス共通の通知ルールを読み込めませんでした</string>
     <string name="settings_push_grading_retry">再試行</string>
     <string name="settings_push_grading_refresh">更新</string>
-    <string name="settings_push_grading_unsupported">このハブはまだプッシュ通知の優先度フィルターに対応していません。ハブを更新するとここでオンにできます。</string>
+    <string name="settings_push_grading_unsupported">この通知ルールを使うには、Persona サーバーを更新してください。</string>
     <string name="settings_push_grading_held_entry">保留された通知</string>
     <string name="settings_push_grading_held_entry_hint">プッシュ通知の優先度フィルターがオンの間に保留された P1 / P2 通知</string>
     <string name="settings_push_grading_held_title">今日保留された通知</string>
@@ -58,17 +58,17 @@
     <string name="settings_push_grading_task_prefs_saving">保存中…</string>
     <string name="settings_push_grading_task_prefs_saved">保存しました</string>
     <string name="settings_push_grading_task_prefs_save_failed">設定を保存できませんでした</string>
-    <string name="settings_push_grading_auto_seen_label">未確認バッジの自動クリア</string>
-    <string name="settings_push_grading_auto_seen_hint">自律的に完了したタスクの未確認バッジを自動で消す範囲を選びます。</string>
+    <string name="settings_push_grading_auto_seen_label">おまかせで完了したタスクの未読マークを消す</string>
+    <string name="settings_push_grading_auto_seen_hint">あなたの判断を待たずにタスクが完了したとき、未読マークを自動で消します。</string>
     <string name="settings_push_grading_auto_seen_off">オフ</string>
     <string name="settings_push_grading_auto_seen_subtasks">サブタスクのみ</string>
     <string name="settings_push_grading_auto_seen_all">すべての自律タスク</string>
-    <string name="settings_push_grading_pending_review_label">確認待ちの静観時間</string>
-    <string name="settings_push_grading_pending_review_hint">確認待ちタスクを「作業中」のまま静観する時間です。過ぎると「要対応」に上がります。</string>
-    <string name="settings_push_grading_pending_review_off">オフ（即時）</string>
-    <string name="settings_push_grading_can_wait_label">急がない判断の保留時間</string>
-    <string name="settings_push_grading_can_wait_hint">急がない判断を保留する時間です。過ぎると自動で「要対応」に昇格します。</string>
-    <string name="settings_push_grading_can_wait_off">オフ（自動昇格なし）</string>
+    <string name="settings_push_grading_pending_review_label">確認をお願いするまでの待ち時間</string>
+    <string name="settings_push_grading_pending_review_hint">完了したタスクは、この時間が過ぎるまで「作業中」に残り、その後「要対応」に移って確認を求めます。</string>
+    <string name="settings_push_grading_pending_review_off">オフ（すぐ「要対応」へ）</string>
+    <string name="settings_push_grading_can_wait_label">急がない判断を知らせるまでの待ち時間</string>
+    <string name="settings_push_grading_can_wait_hint">急がない判断は、この時間が過ぎてから「要対応」に移します。</string>
+    <string name="settings_push_grading_can_wait_off">オフ（要対応には移さない）</string>
     <string name="settings_push_grading_quiet_hours_label">タスクのおやすみ時間</string>
     <string name="settings_push_grading_quiet_hours_hint">この 24 時間帯は急がない通知を保留します（日付をまたぐ設定も可）。緊急の通知・承認・操作カードは常に即時通知されます。</string>
     <string name="settings_push_grading_quiet_hours_off">オフ</string>
@@ -77,8 +77,8 @@
     <string name="settings_push_grading_quiet_hours_save">保存</string>
     <string name="settings_push_grading_quiet_hours_clear">クリア</string>
     <string name="settings_push_grading_quiet_hours_invalid">開始と終了が異なる有効な 24 時間範囲（HH:MM–HH:MM）を指定してください。</string>
-    <string name="settings_push_grading_digest_label">ダイジェストまとめ間隔</string>
-    <string name="settings_push_grading_digest_hint">この間隔内の急がない更新をまとめて通知し、都度の割り込みを減らします。</string>
+    <string name="settings_push_grading_digest_label">急がない進捗通知をまとめる</string>
+    <string name="settings_push_grading_digest_hint">この時間内の急がない進捗を、時間が過ぎてからまとめて通知します。</string>
     <string name="settings_push_grading_digest_off">オフ</string>
     <string name="settings_push_grading_fold_children_label">親目標の配下で急がないサブタスクを折りたたむ</string>
     <string name="settings_push_grading_fold_children_hint">通常のサブタスクは親目標の下にまとめ、要対応のものだけ表示します。</string>

@@ -1,0 +1,11 @@
+{
+  "title": "方向与空间的工作进度",
+  "directions": "方向",
+  "spaces": "空间",
+  "private_space": "隐私空间",
+  "idle": "暂无工作运行",
+  "reached": "已完成",
+  "doing": "正在做",
+  "updated": "更新时间",
+  "link": "查看结果 {count}"
+}

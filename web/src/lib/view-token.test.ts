@@ -105,12 +105,23 @@ describe("temporary read-only view tokens", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await openLinkedToken("jv_valid_link");
+    await openLinkedToken("jv_expired_link");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(getToken()).toBe("jd_valid_now");
     expect(isTemporaryViewSession()).toBe(false);
     expect(getTemporaryViewToken()).toBe("");
+  });
+
+  it("reports an expired view link after a transient check without signing out", async () => {
+    setPairedToken("jd_saved", "dev_saved");
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(jsonResp(500, { error: "busy" }))
+      .mockResolvedValueOnce(jsonResp(401, { error: "invalid token" })));
+    await expect(openLinkedToken("jv_expired_link")).rejects.toMatchObject({ status: 401 });
+    expect(getToken()).toBe("jd_saved");
+    expect(localStorage.getItem("persona.tokenId")).toBe("dev_saved");
+    expect(localStorage.getItem("persona.lastSignOut")).toBeNull();
   });
 
   it("keeps the persistent credential when both checks fail with a non-auth server error", async () => {
@@ -144,19 +155,27 @@ describe("temporary read-only view tokens", () => {
     expect(getTemporaryViewToken()).toBe("");
   });
 
-  it("clears a persistently broken credential after a non-auth failure when the view link succeeds", async () => {
-    setPairedToken("jd_broken_other", "dev_old");
+  it.each([409, 500, 503, 0, 401, 403])("handles persistent recheck %i independently of a valid view link", async status => {
+    setPairedToken("jd_saved", "dev_saved");
+    let checks = 0;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
-      const auth = new Headers(init?.headers).get("Authorization");
-      if (auth === "Bearer jd_broken_other") return jsonResp(500, { error: "bad token format", code: "internal" });
-      if (auth === "Bearer jv_valid_link") return jsonResp(200, { machines: [] });
-      return jsonResp(401, { error: "invalid token" });
+      if (new Headers(init?.headers).get("Authorization") === "Bearer jv_valid_link") return jsonResp(200, { machines: [] });
+      if (++checks === 1) return jsonResp(500, { error: "busy" });
+      if (!status) throw new TypeError("offline");
+      return jsonResp(status, { error: "failed" });
     }));
-
     await openLinkedToken("jv_valid_link");
+    expect(checks).toBeGreaterThanOrEqual(2);
+    const rejected = status === 401 || status === 403;
+    expect(getToken()).toBe(rejected ? "jv_valid_link" : "jd_saved");
+    expect(localStorage.getItem("persona.tokenId")).toBe(rejected ? null : "dev_saved");
+    expect(JSON.parse(localStorage.getItem("persona.lastSignOut") ?? "null")).toEqual(
+      rejected ? { reason: "linked_token_auth_failed", timestamp: expect.any(Number) } : null);
+  }, 15000);
 
-    expect(localStorage.getItem("persona.token")).toBeNull();
-    expect(getToken()).toBe("jv_valid_link");
-    expect(isTemporaryViewSession()).toBe(true);
+  it.each(["http_401", "ws_4001", "user_logout"] as const)("records only reason and time for %s", reason => {
+    setPairedToken("jd_saved", "dev_saved");
+    setToken("", undefined, reason);
+    expect(JSON.parse(localStorage.getItem("persona.lastSignOut")!)).toEqual({ reason, timestamp: expect.any(Number) });
   });
 });

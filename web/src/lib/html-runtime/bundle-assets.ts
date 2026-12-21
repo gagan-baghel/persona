@@ -57,7 +57,7 @@ function decodeAsset(payload: string): Uint8Array {
   return Uint8Array.from(atob(payload), char => char.charCodeAt(0));
 }
 
-function decodeText(payload: string): string {
+export function decodeText(payload: string): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(decodeAsset(payload));
 }
 

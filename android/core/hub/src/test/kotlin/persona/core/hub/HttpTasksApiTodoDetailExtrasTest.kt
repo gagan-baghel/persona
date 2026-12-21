@@ -94,7 +94,42 @@ class HttpTasksApiTodoDetailExtrasTest {
             assertEquals("POST", postReq.method)
             val delReq = server.takeRequest()
             assertEquals("DELETE", delReq.method)
-            assertEquals("/api/v1/todos/t-drop", delReq.path)
+            assertEquals("/api/v1/tasks/t-drop", delReq.path)
+        }
+    }
+
+    @Test
+    fun createTodoWithImagesRollbackTwinFallsBackToTodosWithExplicitOwner() = runBlocking {
+        MockWebServer().use { server ->
+            val api = apiFor(server)
+            // POST accepts the images payload but the persisted record omits them.
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"todo":{"id":"t-drop-owner","manager":"mgr-rollback","title":"Dropped"}}""",
+                ),
+            )
+            // N-1 hub has no /tasks delete twin: provable router 404 -> one /todos retry.
+            server.enqueue(MockResponse().setResponseCode(404).setBody("Not Found"))
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            try {
+                api.createTodoWithImages(
+                    title = "Dropped",
+                    images = listOf(TodoImageUpload(id = "img-1", mime = "image/png", data = "iVBORw==", name = "shot.png")),
+                )
+                fail("Expected TodoImagesNotSavedException")
+            } catch (e: TodoImagesNotSavedException) {
+                assertFalse(e.cleanupFailed)
+            }
+            server.takeRequest() // POST /todos
+            val primary = server.takeRequest()
+            assertEquals("DELETE", primary.method)
+            assertEquals("/api/v1/tasks/t-drop-owner", primary.path)
+            assertEquals("mgr-rollback", primary.getHeader(ManagerHeader))
+            val legacy = server.takeRequest()
+            assertEquals("DELETE", legacy.method)
+            assertEquals("/api/v1/todos/t-drop-owner", legacy.path)
+            assertEquals("mgr-rollback", legacy.getHeader(ManagerHeader))
+            assertEquals(3, server.requestCount)
         }
     }
 
@@ -131,8 +166,54 @@ class HttpTasksApiTodoDetailExtrasTest {
             assertArrayEquals(png, bytes)
             val req = server.takeRequest()
             assertEquals("GET", req.method)
-            assertEquals("/api/v1/todos/t1/images/img-1", req.path)
+            assertEquals("/api/v1/tasks/t1/images/img-1", req.path)
             assertEquals("mgr-team", req.getHeader(ManagerHeader))
+        }
+    }
+
+    @Test
+    fun todoImageBytesFallsBackToTodosOnceOnRouterMissAndKeepsManagerHeader() = runBlocking {
+        MockWebServer().use { server ->
+            val api = apiFor(server)
+            val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            // N-1 hub has no /tasks image route: a codeless plain router 404 before any handler.
+            server.enqueue(MockResponse().setResponseCode(404).setBody("Not Found"))
+            server.enqueue(
+                MockResponse()
+                    .addHeader("Content-Type", "image/png")
+                    .setBody(Buffer().write(png)),
+            )
+            val bytes = api.todoImageBytes("t1", "img-1", manager = "mgr-team")
+            assertArrayEquals(png, bytes)
+
+            val primary = server.takeRequest()
+            assertEquals("/api/v1/tasks/t1/images/img-1", primary.path)
+            assertEquals("mgr-team", primary.getHeader(ManagerHeader))
+            val legacy = server.takeRequest()
+            assertEquals("/api/v1/todos/t1/images/img-1", legacy.path)
+            assertEquals("mgr-team", legacy.getHeader(ManagerHeader))
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun todoImageBytesHandlerMissingImageIsNeverReplayed() = runBlocking {
+        MockWebServer().use { server ->
+            val api = apiFor(server)
+            server.enqueue(
+                MockResponse().setResponseCode(404)
+                    .setBody("""{"code":"todo_image_not_found","error":"image not found"}"""),
+            )
+            try {
+                api.todoImageBytes("t1", "missing")
+                fail("Expected HubFailure for a handler-level missing image")
+            } catch (e: HubFailure) {
+                assertEquals(404, e.status)
+                assertEquals("todo_image_not_found", e.code)
+            }
+            val req = server.takeRequest()
+            assertEquals("/api/v1/tasks/t1/images/missing", req.path)
+            assertEquals(1, server.requestCount)
         }
     }
 

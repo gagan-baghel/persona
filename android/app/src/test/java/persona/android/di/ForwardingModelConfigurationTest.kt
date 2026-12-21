@@ -11,6 +11,9 @@ import persona.core.contracts.api.ModelConfigurationDraft
 import persona.core.contracts.api.ModelProfileSaveInput
 import persona.core.contracts.api.ModelPurpose
 import persona.core.contracts.generated.ModelDirectionPinRequest
+import persona.core.contracts.generated.ModelOverrideResetRequest
+import persona.core.contracts.generated.ModelOverrideScope
+import persona.core.contracts.generated.ModelOverrideScopeKind
 import persona.core.contracts.generated.ModelOverrideUndoReceipt
 import persona.core.contracts.generated.ModelSwitchAllRequest
 
@@ -31,6 +34,7 @@ class ForwardingModelConfigurationTest {
 
     private val calls: Map<String, suspend ModelConfiguration.() -> Unit> = mapOf(
         "catalog" to { catalog() },
+        "inheritanceCatalog" to { inheritanceCatalog() },
         "purpose" to { purpose("assistant") },
         "save" to { save(ModelPurpose(id = "assistant"), ModelConfigurationDraft()) },
         "providerModels" to { providerModels("claude", refresh = true, machine = "m") },
@@ -43,6 +47,7 @@ class ForwardingModelConfigurationTest {
         "clearProfiles" to { clearProfiles(1) },
         "switchSources" to { switchSources() },
         "switchAll" to { switchAll(ModelSwitchAllRequest(provider = "claude", dryRun = true, expectedRevision = "r1")) },
+        "resetOverrides" to { resetOverrides(ModelOverrideResetRequest(ModelOverrideScope(ModelOverrideScopeKind.All), "r1", dryRun = true)) },
         "restoreOverrides" to { restoreOverrides(ModelOverrideUndoReceipt("receipt")) },
         "directionPins" to { directionPins() },
         "putDirectionPin" to { putDirectionPin("lead", ModelDirectionPinRequest(provider = "launcher.claude")) },

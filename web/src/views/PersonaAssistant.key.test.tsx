@@ -8,7 +8,7 @@ import { setToken } from "../lib/api";
 import { feedCacheScope, writeFeedCache } from "../lib/feed-cache";
 import { resetManagerChoice } from "../lib/manager-choice";
 import { getState, reset } from "../lib/store";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -19,7 +19,7 @@ vi.hoisted(() => {
   });
 });
 const mounts = vi.hoisted(() => ({ count: 0 }));
-vi.mock("./chat/ChatView", () => ({
+vi.mock("./shell/chat/ChatView", () => ({
   ChatView: (p: { mid: string; sid: string }) => {
     useEffect(() => { mounts.count++; }, []);
     return <div data-chat={`${p.mid}/${p.sid}`} />;

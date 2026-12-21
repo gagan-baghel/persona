@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -98,7 +100,7 @@ func TestRecentlyNotifiedLineGoesInTheNextMessageAndNothingElseMoves(t *testing.
 		t.Errorf("the third message repeats the line, unchanged:\n%s", msgs[2])
 	}
 	n.mu.Lock()
-	same, rev := n.procs[testThread] == p, n.ctxRev[testThread]
+	same, rev := n.processes.Session(testThread) == p, n.ctxRev[testThread]
 	n.mu.Unlock()
 	if !same || p.cmd == nil || rev != 300 {
 		t.Errorf("process replaced (%v) or the last revision %d is not 300", !same, rev)

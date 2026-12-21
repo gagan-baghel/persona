@@ -11,6 +11,8 @@ import PersonaWire
 /// Without a model (the assistant's cards, docs/extensions/extensions.md「Assistant cards: `persona-view` and `persona-card`」) nothing can be used: rows and buttons do
 /// nothing, fields, search, filter and more are not drawn; links open as usual.
 struct ExtensionViewRenderer: View {
+    @State private var localFolds = ExtensionSectionFolds()
+    private var folds: ExtensionSectionFolds { (model as? ExtensionViewModel)?.sectionFolds ?? localFolds }
     @Environment(\.assistantHTMLRendering) private var htmlContext
     @Environment(\.extensionV14Runtime) private var v14Runtime
     /// UI version 8: the page's width, where its page measured it (rows side by side need it), and the text size.
@@ -34,7 +36,7 @@ struct ExtensionViewRenderer: View {
                 .listRowBackground(Color.clear)
         }
         let runtime = v14Runtime ?? (model as? ExtensionViewModel)?.v14Runtime
-        ForEach(ExtensionParts.of(view, heading: heading, includeHTML: htmlContext != nil, liveModel: runtime?.model)) { g in
+        ForEach(ExtensionParts.of(view, heading: heading, includeHTML: htmlContext != nil, liveModel: runtime?.model, folds: folds)) { g in
             Section {
                 if sideBySide(g) {
                     // UI version 8: a run of rows side by side is one list row (no hairlines between them, as on the
@@ -67,7 +69,7 @@ struct ExtensionViewRenderer: View {
             } header: {
                 // UI version 8: a section's icon and link beside its title; one without them keeps its plain title.
                 if let s = g.head {
-                    ExtensionSectionHead(section: s, title: g.title, place: .list, model: model, link: $link)
+                    ExtensionSectionHead(section: s, title: g.title, index: g.sectionIndex, folds: folds, place: .list, model: model, link: $link)
                 } else if let t = g.title, !t.isEmpty { SettingsHeading(t) }
             } footer: {
                 if let f = g.footer, !f.isEmpty { Text(f) }
@@ -108,16 +110,22 @@ struct ExtensionParts: Identifiable {
     var items: [Item]
     /// UI version 8: the section, on its first part, when its title has an icon or a link beside it.
     var head: ExtensionSection? = nil
+    var sectionIndex = 0
     /// UI version 8: how many of its rows sit side by side where there is room (its section's `columns`).
     var columns = 1
 
     static func of(_ view: ExtensionView, heading: String? = nil, includeHTML: Bool = false,
-                   liveModel: [String: JSONValue]? = nil) -> [ExtensionParts] {
+                   liveModel: [String: JSONValue]? = nil, folds: ExtensionSectionFolds? = nil) -> [ExtensionParts] {
         let model = liveModel ?? view.model?.additionalProperties ?? [:]
         var out: [ExtensionParts] = []
         for entry in ExtensionViewStack.sections(in: view, model: model) {
             let i = entry.index
             let s = entry.section
+            if folds?.collapsed(s, at: i) == true {
+                out.append(ExtensionParts(id: entry.id, title: s.title ?? (i == 0 ? heading : nil),
+                                          items: [], head: s, sectionIndex: i))
+                continue
+            }
             var parts: [(index: Int, items: [Item])] = [(0, [])]
             var leftOut = false
             for (j, c) in s.items.enumerated() {
@@ -150,9 +158,10 @@ struct ExtensionParts: Identifiable {
             for (j, part) in parts.enumerated() {
                 let title = j == 0 ? (s.title?.isEmpty == false ? s.title : (out.isEmpty ? heading : nil)) : nil
                 let last = j == parts.count - 1
-                out.append(ExtensionParts(id: s.key.map { "k:" + $0 + ".part:\(part.index)" } ?? "\(i).\(part.index)", title: title, footer: last ? s.footer : nil, more: last ? s.more : nil,
+                let id = j == 0 ? entry.id : entry.id + ".part:\(part.index)"
+                out.append(ExtensionParts(id: id, title: title, footer: last ? s.footer : nil, more: last ? s.more : nil,
                                           items: part.items, head: j == 0 && ExtensionSectionHead.wanted(s) ? s : nil,
-                                          columns: ExtensionColumns.rowColumns(s)))
+                                          sectionIndex: i, columns: ExtensionColumns.rowColumns(s)))
             }
         }
         return out
@@ -614,6 +623,8 @@ extension EnvironmentValues {
 /// heading and a card of its components, a divider a line between them. The same components as
 /// `ExtensionViewRenderer`, drawn by `ExtensionItemRow`.
 struct ExtensionViewStack: View {
+    @State private var localFolds = ExtensionSectionFolds()
+    private var folds: ExtensionSectionFolds { (model as? ExtensionViewModel)?.sectionFolds ?? v14Runtime?.sectionFolds ?? localFolds }
     struct SectionEntry: Identifiable {
         var index: Int
         var section: ExtensionSection
@@ -653,19 +664,19 @@ struct ExtensionViewStack: View {
                     if ExtensionSectionHead.wanted(s) {
                         // UI version 8: its icon and link beside the title; with them, a card that draws no section
                         // titles (an overview card) shows the section's own, so the link says where it goes.
-                        ExtensionSectionHead(section: s, title: title ?? s.title, place: .stack, model: model, link: $link)
+                        ExtensionSectionHead(section: s, title: title ?? s.title, index: i, folds: folds, place: .stack, model: model, link: $link)
                             .padding(.horizontal, Theme.Space.xs)
                     } else if let t = title, !t.isEmpty {
                         Text(t).font(Theme.Font.sectionHeader).foregroundStyle(.secondary).lineLimit(1)
                             .padding(.horizontal, Theme.Space.xs)
                     }
-                    if s.items.contains(where: {
+                    if !folds.collapsed(s, at: i), s.items.contains(where: {
                         !Self.leftOut($0, html: htmlContext != nil) && ExtensionVisibility.shows($0.visibility, model: visibleModel)
                     }) || (s.more != nil && model != nil) {
                         let body = ExtensionSectionItems(section: s, index: i, model: model, link: $link)
                         if cards { body.environment(\.extensionCardInset, CardStyle.padding).card() } else { body }
                     }
-                    if let f = s.footer, !f.isEmpty {
+                    if !folds.collapsed(s, at: i), let f = s.footer, !f.isEmpty {
                         Text(f).font(Theme.Font.label).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
                     }
                 }
@@ -726,7 +737,8 @@ private struct ExtensionLinkSheet: ViewModifier {
 }
 
 /// A page an extension pushes: its extension, which of its interfaces (its `ui`), the state it starts with.
-nonisolated struct ExtensionPushTarget: Hashable, Sendable {
+nonisolated struct ExtensionPushTarget: Hashable, Identifiable, Sendable {
+    var id: Self { self }
     var plugin: String
     var ui: String
     var state: String?
@@ -760,6 +772,29 @@ private struct ExtensionPushes: ViewModifier {
         let target = asking.flatMap { m in
             m.pushed.map { ExtensionPushTarget(model: m, push: $0) }
         }
+        let isSheet = asking?.pushed?.presentation == .sheet
+        page(content, asking: asking, target: isSheet ? nil : target)
+            .sheet(item: Binding(get: { isSheet ? target : nil }, set: { new in
+                if new == nil { close(asking) }
+            })) { t in
+                NavigationStack {
+                    ExtensionPageView(plugin: t.plugin, ui: t.ui, title: t.title, state: t.state, depth: t.depth,
+                                      group: t.group, context: t.context, manager: t.manager)
+                        .toolbar {
+                            SheetClose(id: "plugin-ui-sheet-close") { close(asking) }
+                        }
+                }
+                .environment(\.splitPush, nil)
+            }
+    }
+
+    private func close(_ model: ExtensionViewModel?) {
+        guard let model, model.pushed != nil else { return }
+        model.pushed = nil
+        Task { await model.refresh() }
+    }
+
+    @ViewBuilder private func page(_ content: Content, asking: ExtensionViewModel?, target: ExtensionPushTarget?) -> some View {
         if let splitPush {
             content
                 .onChange(of: target) { _, t in
@@ -802,7 +837,7 @@ private struct ExtensionPageSource: Hashable {
     let group: String
     let manager: String?
     let plugin: String
-    let ui: String
+    var ui: String
     let context: ExtensionUIContext
     let state: String?
     let depth: Int
@@ -828,10 +863,33 @@ struct ExtensionPageView: View {
 
     var body: some View {
         ExtensionConversationHostContainer(defaultTitle: title) {
-            MountedExtensionPage(source: source, title: title, initial: initial)
+            destination
                 .id(source)
                 .id(app.link(source.group).map(ObjectIdentifier.init))
         }
+    }
+
+    @ViewBuilder private var destination: some View {
+        #if os(iOS)
+        if let route = ExtensionSlots.shared.webPage(owner: source.plugin, ui: source.ui, group: source.group,
+                                                      manager: source.manager), let api = app.api(source.group) {
+            WebBundlePage(client: .init(api: api.manager(source.manager), route: route),
+                          socket: app.socket(source.group), title: title) { fallback in
+                declarative(fallback)
+            }
+            .id(route)
+        } else {
+            declarative(source.ui)
+        }
+        #else
+        declarative(source.ui)
+        #endif
+    }
+
+    private func declarative(_ ui: String) -> some View {
+        var target = source
+        target.ui = ui
+        return MountedExtensionPage(source: target, title: title, initial: initial).id(target)
     }
 
     static func headerTitle(plugin: String, ui: String, view: String?, opened: String) -> String {
@@ -980,7 +1038,7 @@ private struct ExtensionSearchField: ViewModifier {
                             prompt: s.placeholder?.isEmpty == false ? s.placeholder! : String(localized: "Search"))
                 .task(id: page.query) {
                     // Only what was typed since the last search: coming back to the page asks nothing again.
-                    guard page.query != page.searchedQuery else { return }
+                    guard s.action.copy == nil, page.query != page.searchedQuery else { return }
                     let query = page.query
                     var chosen = ["q": query]
                     if let filter = page.view?.filter { chosen[filter.name] = page.values[filter.name] ?? filter.value }

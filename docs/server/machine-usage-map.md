@@ -21,7 +21,7 @@ core's: core does not know any offload product, only the extension point.
 
 | Part | Where |
 | --- | --- |
-| Node scan, cache, protection rules, trash | `server/internal/node/diskmap/` (walk, cache, rules, overview, apps), `server/internal/node/machine_storage_usage.go` (the five methods; the trash itself is the existing `toTrash` in `server/internal/node/fileedit.go`) |
+| Node scan, cache, protection rules, trash | `server/internal/node/workspace/` (diskmap walk, cache, rules, overview, apps; W8-1a folded the former node/diskmap package in), `server/internal/node/machine_storage_usage.go` (the five methods; the trash itself is the existing `toTrash` in `server/internal/node/fileedit.go`) |
 | Wire types and method names | `server/internal/proto/machine_storage_usage.go` |
 | HTTP routes (role, capability, limits, pass-through) | `server/internal/devices/usagemap.go`, relayed by the hub from the route list in `server/internal/devicewire/wire.go` |
 | Extension point `disk_offload` | `server/internal/extension/disk_offload.go` and `server/internal/extension/points.go`, `server/internal/extmgr/extension_offload.go`, `schema/extension/offload.schema.json` |
@@ -170,8 +170,8 @@ provider takes the item is its own answer (`offload.run` with `dry_run`).
   bytes?}]}`, no side effect; `kind` is `file`, `dir`, `app` or empty when the path is not there, `bytes` the cached
   size when the map knows it. The manager calls it before handing paths to an extension.
 
-None of these is on the read-only facade (`node.MachineOps`), the `ops` command line or the opt-in MCP server:
-the usage scan may join them later; the mutating three never do.
+The usage map has its own node RPCs. The local diagnostics provider (`probe.Local`), the `ops` command line and the
+opt-in MCP server exclude these operations, including all trash actions.
 
 ## Manager routes
 
@@ -359,7 +359,7 @@ Android and HarmonyOS keep their current machine pages; the routes are ready for
 
 ## Tests
 
-- **Node** (`go test -p 2 ./internal/node/diskmap/ ./internal/node/ -run 'Storage|Usage|Trash'`): the walker on
+- **Node** (`go test -p 2 ./internal/node/workspace/ ./internal/node/ -run 'Storage|Usage|Trash'`): the walker on
   temporary trees (links, hard links, deadline, entry budget, `other` merging, prefetch depth; another filesystem is
   not covered, since a test cannot mount one in a temporary folder); the overview's groups adding up to the volume;
   app aggregation from fixture bundles; the cache (join, expiry, `rescan`, in-place update after a trash); every

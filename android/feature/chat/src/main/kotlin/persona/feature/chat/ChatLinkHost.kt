@@ -543,9 +543,9 @@ private fun ChatLinkCardHeader(
                         null to JAction(stringResource(R.string.chat_link_download), PersonaIcons.down) { download() }
                     },
                     larkLink?.takeIf { forwarded == null }?.let { link ->
-                        null to JAction(stringResource(R.string.chat_link_lark_app), PersonaIcons.byApp) {
+                        placement.bind(SecondaryAction.LinkOpenApp, JAction(stringResource(R.string.chat_link_lark_app), PersonaIcons.byApp) {
                             if (!launchLarkApp(context, link)) feedback?.notice(noApp)
-                        }
+                        })
                     },
                     if (forwarded != null) null else SecondaryAction.LinkOpen to JAction(stringResource(R.string.chat_link_open_browser), PhIcons.ArrowSquareOut) {
                         val opened = runCatching {
@@ -553,10 +553,10 @@ private fun ChatLinkCardHeader(
                         }.isSuccess
                         if (!opened) feedback?.notice(noBrowser)
                     },
-                    (null to JAction(stringResource(R.string.chat_link_share), PhIcons.ShareNetwork) {
+                    (placement.bind(SecondaryAction.LinkShare, JAction(stringResource(R.string.chat_link_share), PhIcons.ShareNetwork) {
                         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, page())
                         val _ = runCatching { context.startActivity(Intent.createChooser(send, null)) }
-                    }).takeIf { forwarded == null },
+                    })).takeIf { forwarded == null },
                 ))
                 if (actions.isNotEmpty()) {
                     JIconButton(PhIcons.DotsThree, stringResource(R.string.chat_link_actions), { onMenu(true) })

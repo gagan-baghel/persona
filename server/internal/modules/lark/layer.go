@@ -119,7 +119,8 @@ type Host interface {
 	SessionExists(ctx context.Context, machine, session string) bool
 	TargetLabel(ctx context.Context, t assistantwire.ChatTarget) string
 	Allowed(l i18n.Lang, f assistantwire.FeishuFeatures, t assistantwire.ChatTarget) error
-	StartRun(ctx context.Context, rt assistantwire.ChatResolved, t assistantwire.ChatTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string) error
+	StartRun(ctx context.Context, rt assistantwire.ChatResolved, t assistantwire.ChatTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error
+	PVactKey(ctx context.Context) []byte
 	Hello(ctx context.Context) assistantwire.Hello
 	// AnswerLanguage is the language a prompt asks the answer in, for the owner's locale ("" for the default).
 	AnswerLanguage(locale string) string
@@ -160,12 +161,10 @@ type Host interface {
 	FeishuRuns() int
 	VisiblePending() []proto.Interaction
 	PendingQuestion(ix proto.Interaction) string
-	// MainChat is the main conversation and the machine it runs on ("" without one); MainModel what it runs on now.
+	// MainChat is the main conversation and the machine it runs on ("" without one).
 	MainChat(ctx context.Context) (main, machine string)
-	MainModel(ctx context.Context, machine, main string, l i18n.Lang) (launcher, model, effort string, err error)
-	LauncherModels(ctx context.Context, machine, launcher string) (proto.LauncherModels, error)
-	ListsModel(res proto.LauncherModels, model string) bool
-	PickModel(ctx context.Context, main, machine string, pick proto.ModelPick, l i18n.Lang) error
+	SessionModelCatalog(context.Context, assistantwire.ChatModelQuery) (assistantwire.ChatModelCatalog, error)
+	SwitchSessionModel(context.Context, assistantwire.ChatModelSwitchReq) (assistantwire.ChatModelSwitchResult, error)
 
 	// The cards' presses and typed answers (card_actions.go, text_answer.go): an interaction answered, closed or
 	// asked about, a card's words, a decision or acceptance pressed (kind is the toast's), a later question handled,
@@ -292,7 +291,7 @@ func (l *Layer) Reply(ctx context.Context, to assistantwire.ChannelTarget, reply
 
 // AnswerCards lays out an answer as the bot's cards, each with the text it goes as when the card is refused.
 func (l *Layer) AnswerCards(lang i18n.Lang, name func(*url.URL) string, answer string, quiet bool, steps []string, foot string) ([]*botcard.Card, []string) {
-	return answerCardParts(answerCards(lang, name, answer, quiet, steps, foot))
+	return answerCardParts(answerCards(context.Background(), lang, name, answer, quiet, steps, foot, nil, nil))
 }
 
 func answerCardParts(acs []botAnswerCard) ([]*botcard.Card, []string) {

@@ -40,6 +40,13 @@ func answerOutboundSettingsCard(s *Service, id string, owner bool, answer string
 	return w
 }
 
+// answerEnded reports whether err answers an owner answer as want: no error for "", else the 410 code (#35410) of
+// an approval that ended without applying (approval_stale, approval_not_applied, approval_cancelled).
+func answerEnded(err error, want string) bool {
+	var ended *answeredJustNow
+	return want == "" && err == nil || want != "" && errors.As(err, &ended) && ended.code == want
+}
+
 type preparedTestResult struct {
 	out approvalops.Outcome
 	err error
@@ -292,9 +299,9 @@ func (e *askTodoEnv) mustEnd(id, answer string) {
 }
 
 // askLater has s1 ask without waiting on s and waits until its card is on the queue.
-func (a *askRig) askLater(t *testing.T, s *Service) proto.Interaction {
+func (a *askRig) askLater(t *testing.T, s *Service, input string) proto.Interaction {
 	t.Helper()
-	args := strings.Replace(askUserArgs, `{"why_owner"`, `{"wait":false,"why_owner"`, 1)
+	args := strings.Replace(input, `{"why_owner"`, `{"wait":false,"why_owner"`, 1)
 	if _, err := s.toolAskUser(context.Background(), "mac", "s1", json.RawMessage(args)); err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +627,7 @@ func newAskRig(t *testing.T) *askRig {
 	t.Helper()
 	r := newNudgeRig(t)
 	mem := newFleetMem()
-	s := withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return mem }, Logf: testLogf(t), Devices: hookDevs{r.d, r}}))
+	s := withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return mem }, Logf: testLogf(t), Devices: hookDevs(r.d, r)}))
 	s.fleet.interactions = map[string]*pending{}
 	s.setLarkNow(func() time.Time { return r.now })
 	var mu sync.Mutex
@@ -712,6 +719,7 @@ type outboundMemoryStore struct {
 	failOutcome  bool
 	claims       map[string]string
 	identityRead chan struct{}
+	afterRecord  func() error // runs after RecordSentAsUser records a row, outside auditMu; its error fails the call
 }
 
 func (st *outboundMemoryStore) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -770,7 +778,12 @@ func (st *outboundMemoryStore) CompareSetting(ctx context.Context, key string, r
 	return true, st.PutSetting(ctx, key, value)
 }
 
-func (st *outboundMemoryStore) RecordSentAsUser(_ context.Context, row db.SentAsUser) (int64, error) {
+func (st *outboundMemoryStore) RecordSentAsUser(_ context.Context, row db.SentAsUser) (id int64, err error) {
+	defer func() {
+		if err == nil && st.afterRecord != nil {
+			err = st.afterRecord()
+		}
+	}()
 	st.auditMu.Lock()
 	defer st.auditMu.Unlock()
 	if st.failAudit {
@@ -795,9 +808,9 @@ func (st *outboundMemoryStore) SetSentAsUserSettlement(_ context.Context, id int
 	if st.failOutcome {
 		return errors.New("outcome write failed")
 	}
-	var through map[string]string
+	through := map[string]any{}
 	_ = json.Unmarshal(st.audit[id-1].LetThrough, &through)
-	wasPending := through["outcome"] == "" || through["outcome"] == "pending"
+	wasPending := through["outcome"] == nil || through["outcome"] == "" || through["outcome"] == "pending"
 	through["outcome"] = outcome
 	st.audit[id-1].LetThrough, _ = json.Marshal(through)
 	if ref := proto.CleanMessageRef(messageRef); ref != "" && st.audit[id-1].MessageRef == "" {

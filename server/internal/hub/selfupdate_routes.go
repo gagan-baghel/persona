@@ -104,22 +104,39 @@ func (u *updater) routes(api *http.ServeMux) {
 			writeBodyErr(w, err, err)
 			return
 		}
-		if _, err := u.checkMode(r.Context(), body.Preview); err != nil && !errors.Is(err, errNotRelease) {
-			if errors.Is(err, errUpgradeRecovery) {
-				u.writeUpdateConflict(w, r, err)
-				return
-			}
-			writeErr(w, http.StatusBadGateway, err)
+		background := r.URL.Query().Get("async") == "1"
+		job, start, err := u.reserveCheck(r.Context(), updateCheckOptions{
+			preview: body.Preview, fromHTTP: true, async: background, autoAfter: !body.Preview,
+		})
+		if err != nil {
+			u.writeCheckResult(w, r, err, nil)
 			return
 		}
-		if !body.Preview {
-			if u.wantsAuto() {
-				go u.install(context.WithoutCancel(r.Context()), true)
-			} else {
-				u.noteHeld(r.Context())
-			}
+		if start {
+			go u.finishHTTPCheck(context.WithoutCancel(r.Context()), job)
 		}
-		writeJSON(w, u.viewIn(u.h.requestLang(r)))
+		if job == nil {
+			u.writeCheckResult(w, r, nil, nil)
+			return
+		}
+		if background {
+			u.writeAsyncCheck(w, r, job, true)
+			return
+		}
+		_ = job.wait(r.Context())
+		if r.Context().Err() == nil {
+			u.writeAsyncCheck(w, r, job, false)
+		}
+	})
+	api.HandleFunc("GET /api/v1/hub/update/check/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		job := u.findCheckLocked(updateCheckID{r.PathValue("id")}, time.Now())
+		u.mu.Unlock()
+		if job == nil {
+			writeErr(w, http.StatusNotFound, i18n.Err("http-status.not_found"))
+			return
+		}
+		u.writeAsyncCheck(w, r, job, false)
 	})
 	api.HandleFunc("POST /api/v1/hub/update", func(w http.ResponseWriter, r *http.Request) {
 		if err := u.load(r.Context()); err != nil {
@@ -330,6 +347,7 @@ func (u *updater) routes(api *http.ServeMux) {
 				publishStatusChange = true
 			}
 			if u.settings.Source != prev.Source {
+				u.opGen++
 				u.discardDevelopmentStageLocked(nil)
 				u.release, u.blocked, u.lastCheck = nil, nil, time.Time{}
 				u.upgradeFor, u.upgradeProblem = nil, ""

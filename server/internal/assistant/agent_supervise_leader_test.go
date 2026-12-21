@@ -23,7 +23,7 @@ func TestAdoptTaskLeader(t *testing.T) {
 			c.Cwd, c.Agent, c.PaneID = "/code/app", tc.agent, "w1:p1"
 			s, f := leadTakeEnv(t, c)
 			const exe = "/opt/task tools/persona-node"
-			s.hub = &taskHandoffTestHub{fakeHub: f, info: map[string]proto.NodeInfo{"box": {Executable: exe}}}
+			s.hub = &hubOver{Hub: f, deviceCall: (&taskHandoffTestHub{Hub: f, info: map[string]proto.NodeInfo{"box": {Executable: exe}}}).deviceCall}
 			args := map[string]any{"machine": "box", "session_id": c.SessionID, "role": "leader", "done_when": []string{"checks pass"}}
 			res, err := runJSON(t, s, tc.caller, "agent_supervise", args)
 			if err != nil {
@@ -177,7 +177,7 @@ func TestAdoptTaskLeaderEntryUsesSessionSource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newQuietService(t)
-			s.hub = &taskHandoffTestHub{fakeHub: f, info: map[string]proto.NodeInfo{"box": {Executable: tc.executable}}}
+			s.hub = &hubOver{Hub: f, deviceCall: (&taskHandoffTestHub{Hub: f, info: map[string]proto.NodeInfo{"box": {Executable: tc.executable}}}).deviceCall}
 			entry := s.adoptedTaskEntry(t.Context(), "box", proto.Session{Agent: tc.agent, SourceKind: tc.source, Host: tc.host, SourceInstanceID: tc.inst, SourceThreadID: tc.thread})
 			if entry.MCP != tc.mcp || entry.Terminal() != tc.terminal {
 				t.Fatalf("entry: %+v", entry)

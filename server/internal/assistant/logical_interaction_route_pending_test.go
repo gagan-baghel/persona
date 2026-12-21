@@ -11,7 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -29,7 +29,7 @@ func newLogicalRouteMemStore(ft *fleetTest, conv db.LogicalConversation) *logica
 func logicalAssistantFixture(t *testing.T) (*fleetTest, *logicalRouteMemStore) {
 	t.Helper()
 	ft := newFleetTest(t)
-	var seg1, seg2 conversationlog.Segment
+	var seg1, seg2 logwire.Segment
 	seg1.ID, seg1.Ordinal, seg1.MachineID, seg1.SessionID, seg1.Engine, seg1.SourceHistory, seg1.State =
 		"seg-1", 1, "mac", "side-chat", "claude", "h1", "retired"
 	seg2.ID, seg2.Ordinal, seg2.MachineID, seg2.SessionID, seg2.Engine, seg2.SourceHistory, seg2.State =
@@ -39,12 +39,12 @@ func logicalAssistantFixture(t *testing.T) (*fleetTest, *logicalRouteMemStore) {
 		SessionID: "side-chat",
 		Epoch:     2,
 		History:   "logical-h",
-		Segments:  []conversationlog.Segment{seg1, seg2},
+		Segments:  []logwire.Segment{seg1, seg2},
 	}
 	st := newLogicalRouteMemStore(ft, conv)
 	ft.d.add("mac", "Mac")
 	ft.s.setStore(func() Store { return st })
-	ft.s.devs = &logicalDevices{Devices: ft.d, s: ft.s}
+	ft.s.devs = logicalTestDevices(ft.d, ft.s)
 	ft.d.setSessions("mac", []proto.Session{{
 		MachineID: "mac",
 		SessionID: "agy-active-1",

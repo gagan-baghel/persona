@@ -12,7 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -248,29 +248,6 @@ func TestExtensionMessagesScanOnPastToolWork(t *testing.T) {
 	}
 }
 
-// privateSegmentRPCHub answers the history scan and gives each physical segment its own readable source.
-type privateSegmentRPCHub struct {
-	Hub
-	history []proto.Session
-}
-
-func (h *privateSegmentRPCHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
-	if call.Method == "sessions.history" {
-		return json.Marshal(map[string]any{"rows": h.history, "complete": true})
-	}
-	if call.Method == DeviceSessionItems {
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
-		if err := json.Unmarshal(call.Params, &p); err != nil {
-			return nil, err
-		}
-		text := map[string]string{"root-chat": "first segment", "segment-two": "second segment"}[p.SessionID]
-		items := []proto.Item{convItem(1, "assistant", proto.KindText, text)}
-		return json.Marshal(map[string]any{"items": items, "history": "history-" + p.SessionID})
-	}
-	return h.Hub.DeviceCall(ctx, call)
-}
 func TestExtensionConversationsAndMessagesHidePrivateSegments(t *testing.T) {
 	s, _ := conversationsService(t)
 	frozen := 1
@@ -280,15 +257,34 @@ func TestExtensionConversationsAndMessagesHidePrivateSegments(t *testing.T) {
 	second.Offset, second.SourceHistory = 1, "history-segment-two"
 	var c db.LogicalConversation
 	c.MachineID, c.SessionID, c.Epoch, c.History = "server", "root-chat", 1, "logical:test"
-	c.Segments = []conversationlog.Segment{first, second}
+	c.Segments = []logwire.Segment{first, second}
 	st := &memLogicalStore{Store: s.store(), convs: map[[2]string]*db.LogicalConversation{
 		{"server", "root-chat"}: &c,
 	}}
 	s.setStore(func() Store { return st })
 	s.logicalChanged()
-	s.hub = &privateSegmentRPCHub{Hub: s.hub, history: []proto.Session{
+	// The hub answers the history scan and gives each physical segment its own readable source.
+	history := []proto.Session{
 		{MachineID: "server", SessionID: "root-chat", Assistant: true, Cwd: "/work/assistant", UpdatedAt: convDay.Add(time.Hour)},
 		{MachineID: "server", SessionID: "segment-two", Assistant: true, Cwd: "/work/assistant", UpdatedAt: convDay.Add(2 * time.Hour)},
+	}
+	inner := s.hub
+	s.hub = &hubOver{Hub: inner, deviceCall: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+		if call.Method == "sessions.history" {
+			return json.Marshal(map[string]any{"rows": history, "complete": true})
+		}
+		if call.Method == DeviceSessionItems {
+			var p struct {
+				SessionID string `json:"session_id"`
+			}
+			if err := json.Unmarshal(call.Params, &p); err != nil {
+				return nil, err
+			}
+			text := map[string]string{"root-chat": "first segment", "segment-two": "second segment"}[p.SessionID]
+			items := []proto.Item{convItem(1, "assistant", proto.KindText, text)}
+			return json.Marshal(map[string]any{"items": items, "history": "history-" + p.SessionID})
+		}
+		return inner.DeviceCall(ctx, call)
 	}}
 	var list assistantwire.AssistantConversationsResult
 	if err := askConversations(t, s, assistantwire.MethodAssistantConversations,

@@ -31,22 +31,16 @@ const gatewaySource = "lark"
 // itemTokens finds stored items by the other names they are known by: their aliases and the token in their link.
 // Built on the first lookup of a kind within one CollectItems call, then kept up to date by add.
 type itemTokens struct {
-	byKind map[string]map[string]string // kind → alias or link token → stored item ID
+	byKind map[string]map[string][]string // kind → alias or link token → stored item IDs, first stored first
+	byID   map[string]map[string]*Item    // kind → ID → metadata-only stored item
 }
 
 // find is the stored item of its kind that its ID, one of its aliases or the token in its link names, by the
 // stored items' own IDs, aliases and link tokens.
 func (t *itemTokens) find(s *Store, it *Item) (*Item, bool) {
 	idx := t.kind(s, it.Kind)
-	names := append([]string{it.ID}, it.Aliases...)
-	if tok := linkToken(it.URL); tok != "" {
-		names = append(names, tok)
-	}
-	for _, n := range names {
-		if n == "" {
-			continue
-		}
-		if id, ok := idx[SafeID(n)]; ok {
+	for _, n := range itemLookupNames(it) {
+		for _, id := range idx[SafeID(n)] {
 			if old, ok := s.Item(it.Kind, id); ok {
 				return old, true
 			}
@@ -55,35 +49,125 @@ func (t *itemTokens) find(s *Store, it *Item) (*Item, bool) {
 	return nil, false
 }
 
+// itemLookupNames are the identities an item is stored or findable by. The canonical-key token is included for
+// reconciliation: some older records carry the object token only in canonical_key.
+func itemLookupNames(it *Item) []string {
+	names := append([]string{it.ID}, it.Aliases...)
+	if tok := linkToken(it.URL); tok != "" {
+		names = append(names, tok)
+	}
+	if _, tok, ok := strings.Cut(it.CanonicalKey, ":"); ok && tok != "" {
+		names = append(names, tok)
+	}
+	return names
+}
+
+// candidates returns every stored item the names of it match, without stopping at the first.
+func (t *itemTokens) candidates(s *Store, it *Item) []*Item {
+	idx := t.kind(s, it.Kind)
+	byID := t.byID[it.Kind]
+	seen := map[string]bool{}
+	var out []*Item
+	for _, n := range itemLookupNames(it) {
+		for _, id := range idx[SafeID(n)] {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			// The index was built from the metadata cache; reuse that copy instead of reading every candidate's
+			// full body. convergeHollowPair rereads the chosen survivor and stub under the write lock.
+			if old := byID[id]; old != nil {
+				out = append(out, old)
+			}
+		}
+	}
+	return out
+}
+
+// findCanonical finds the one canonical record among the stored items named like it. Different canonical keys
+// make the match ambiguous; no caller may merge that.
+func (t *itemTokens) findCanonical(s *Store, it *Item) (*Item, bool) {
+	// The shared canonical-name snapshot answers the common ID case before a per-batch index is built.
+	if named, ok := s.canonicalItemByName(it.Kind, it.ID); ok && canonicalPairCompatible(named, it) {
+		return named, true
+	}
+	var match *Item
+	keys := map[string]bool{}
+	for _, old := range t.candidates(s, it) {
+		if old.CanonicalKey == "" {
+			continue
+		}
+		if !canonicalPairCompatible(old, it) {
+			continue
+		}
+		keys[old.CanonicalKey] = true
+		if match == nil || preferCanonicalSurvivor(old, match) {
+			match = old
+		}
+	}
+	if len(keys) != 1 {
+		return nil, false
+	}
+	return match, true
+}
+
+// repoint makes every name that found removedID find survivorID later in the same ingestion batch.
+func (t *itemTokens) repoint(kind, removedID, survivorID string) {
+	idx, ok := t.byKind[kind]
+	if !ok {
+		return
+	}
+	for name, ids := range idx {
+		out := ids[:0]
+		for _, id := range ids {
+			if id == removedID {
+				if !slices.Contains(out, survivorID) {
+					out = append(out, survivorID)
+				}
+				continue
+			}
+			out = append(out, id)
+		}
+		idx[name] = out
+	}
+}
+
 // add makes an item just written findable by the items after it in the same call.
 func (t *itemTokens) add(it *Item) {
 	if idx, ok := t.byKind[it.Kind]; ok {
 		indexItem(idx, it)
 	}
+	if byID, ok := t.byID[it.Kind]; ok {
+		byID[it.ID] = it
+	}
 }
 
-func (t *itemTokens) kind(s *Store, kind string) map[string]string {
+func (t *itemTokens) kind(s *Store, kind string) map[string][]string {
 	if idx, ok := t.byKind[kind]; ok {
 		return idx
 	}
 	if t.byKind == nil {
-		t.byKind = map[string]map[string]string{}
+		t.byKind = map[string]map[string][]string{}
 	}
-	idx := map[string]string{}
+	if t.byID == nil {
+		t.byID = map[string]map[string]*Item{}
+	}
+	idx := map[string][]string{}
+	byID := map[string]*Item{}
 	for _, it := range s.Items(kind) {
 		indexItem(idx, it)
+		byID[it.ID] = it
 	}
 	t.byKind[kind] = idx
+	t.byID[kind] = byID
 	return idx
 }
 
-// indexItem adds an item's names to idx; a name another item already has stays with that one (the first stored).
-func indexItem(idx map[string]string, it *Item) {
+// indexItem adds an item's names to idx; a name another item already has keeps that one first (the first stored).
+func indexItem(idx map[string][]string, it *Item) {
 	put := func(n string) {
-		if n = SafeID(n); n != "" {
-			if _, taken := idx[n]; !taken {
-				idx[n] = it.ID
-			}
+		if n = SafeID(n); n != "" && !slices.Contains(idx[n], it.ID) {
+			idx[n] = append(idx[n], it.ID)
 		}
 	}
 	put(it.ID)
@@ -91,6 +175,9 @@ func indexItem(idx map[string]string, it *Item) {
 		put(a)
 	}
 	put(linkToken(it.URL))
+	if _, tok, ok := strings.Cut(it.CanonicalKey, ":"); ok {
+		put(tok)
+	}
 }
 
 // linkKinds are the path segments of a Feishu or Lark link that a document's, wiki node's or minutes' token follows.
@@ -151,9 +238,8 @@ func (e *Engine) mergeCanonical(old, it *Item, source string) (*Item, error) {
 	next.Sources = larksyncwire.MergeSources(have, it.Sources)
 	changed := len(next.Sources) != len(old.Sources)
 	decision := larksyncwire.Decide(larksyncwire.IndexRecord{Revision: old.Revision, BodyHash: old.BodyHash}, true, it.Revision, it.BodyHash)
-	if decision == larksyncwire.DecideSame && old.Content == "" && old.BodyHash == "" && it.Content != "" {
-		// A stored item that never had a body (a link's stub, the gateway's metadata) takes the first one handed
-		// over, whatever revision it comes with.
+	if decision == larksyncwire.DecideSame && (old.Content == "" && old.BodyHash == "" || old.MetadataOnly() && !it.MetadataOnly()) && it.Content != "" {
+		// A first body or a source completing a partial body can arrive at the same revision.
 		decision = larksyncwire.DecideNewer
 	}
 	if decision != larksyncwire.DecideStale {
@@ -164,8 +250,20 @@ func (e *Engine) mergeCanonical(old, it *Item, source string) (*Item, error) {
 			next.Signals, changed = signals, true
 		}
 	}
+	statusOnly := old.Content == "" && it.Content == "" && it.BodyState != ""
+	if decision == larksyncwire.DecideSame && (owner == source || statusOnly) && it.bodyChanged(old) && (it.Content == "" || old.Content == it.Content) {
+		it.inheritBody(old)
+		next.copyBody(it)
+		next.Content, next.BodyHash = it.Content, it.BodyHash
+		if next.taggingChanged(old) {
+			next.TaggedAt = time.Time{}
+		}
+		changed = true
+	}
 	if decision == larksyncwire.DecideNewer {
-		retag := it.Title != "" && it.Title != old.Title || it.Content != old.Content
+		it.inheritBody(old)
+		next.copyBody(it)
+
 		if it.Title != "" {
 			next.Title = it.Title
 		}
@@ -187,13 +285,16 @@ func (e *Engine) mergeCanonical(old, it *Item, source string) (*Item, error) {
 		}
 		next.Content, next.Revision, next.BodyHash, next.CanonicalKey = it.Content, it.Revision, it.BodyHash, it.CanonicalKey
 		next.Aliases = mergeAliases(old.ID, old.Aliases, append([]string{it.ID}, it.Aliases...))
-		if retag {
+		if next.taggingChanged(old) {
 			next.TaggedAt = time.Time{}
 		}
 		changed = true
 	} else if aliases := mergeAliases(old.ID, old.Aliases, append([]string{it.ID}, it.Aliases...)); len(aliases) != len(old.Aliases) {
 		// The other names it is known by are kept whatever the revision: a later item must find it by them.
 		next.Aliases, changed = aliases, true
+	}
+	if mergeItemSensitivity(&next, it) {
+		changed = true
 	}
 	if !changed {
 		return old, nil
@@ -208,12 +309,13 @@ func (e *Engine) mergeCanonical(old, it *Item, source string) (*Item, error) {
 // its owner updates it without them (a source that sends no canonical key, such as the Lark gateway, after the sync
 // merged into its item). An item that never had them is unchanged, so such a source is collected as before.
 func keepCanonical(it, old *Item) {
+	mergeItemSensitivity(it, old)
 	if it.CanonicalKey != "" || old.CanonicalKey == "" && len(old.Sources) == 0 && len(old.Aliases) == 0 {
 		return
 	}
 	it.CanonicalKey, it.Aliases, it.Sources = old.CanonicalKey, mergeAliases(it.ID, old.Aliases, it.Aliases), old.Sources
 	it.Revision = max(it.Revision, old.Revision)
-	if it.Content == "" && it.BodyHash == "" {
+	if it.Content == "" && it.BodyHash == "" && it.BodyState == "" {
 		it.Content, it.BodyHash = old.Content, old.BodyHash
 	}
 }

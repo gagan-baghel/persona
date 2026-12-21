@@ -3,8 +3,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +18,7 @@ SKIP_LINE = "RESULT skip: omp is not installed"
 
 class OmpSmokeScriptTests(unittest.TestCase):
     def test_shell_syntax(self):
-        bash = shutil.which("bash")
+        bash = host_bash.bash_path()
         self.assertIsNotNone(bash)
         result = subprocess.run(
             [bash, "-n", str(SCRIPT)], capture_output=True, text=True, timeout=30
@@ -22,7 +26,7 @@ class OmpSmokeScriptTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
     def test_herdr_without_omp_skips_cleanly(self):
-        bash = shutil.which("bash")
+        bash = host_bash.bash_path()
         dirname_bin = shutil.which("dirname")
         self.assertIsNotNone(bash)
         self.assertIsNotNone(dirname_bin)
@@ -47,7 +51,7 @@ class OmpSmokeScriptTests(unittest.TestCase):
         self.assertEqual([SKIP_LINE], [line for line in lines if line.startswith("RESULT ")], output)
 
     def test_clears_inherited_herdr_socket_and_escalates_watchdog_to_sigkill(self):
-        bash = shutil.which("bash")
+        bash = host_bash.bash_path()
         self.assertIsNotNone(bash)
         with tempfile.TemporaryDirectory(prefix="omp-smoke-watchdog-") as tmp:
             tmp_path = Path(tmp)

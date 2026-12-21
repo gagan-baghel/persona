@@ -123,9 +123,11 @@ import Testing
         let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let listed = (json["autoShortcuts"] as? [[String: Any]] ?? []).compactMap { $0["actionIdentifier"] as? String }
         #expect(listed.count == PersonaShortcuts.appShortcuts.count)
-        for intent in ["OpenPersonaTypingIntent", "CallPersonaIntent", "StartMeetingRecordingIntent"] {
-            #expect(listed.contains(intent), "\(intent) is not in the build's App Shortcuts: \(listed)")
-        }
+        // A same-size replacement also changes what Siri and Spotlight offer after an upgrade.
+        #expect(Set(listed) == [
+            "TalkToPersonaIntent", "CallPersonaIntent", AskPersonaIntent.persistentIdentifier, "AgentTaskIntent", "AgentsStatusIntent",
+            "OpenPersonaTypingIntent", PersonaStatusIntent.persistentIdentifier, "ApproveFirstIntent", "AddTodoIntent", "StartMeetingRecordingIntent",
+        ])
     }
 
     private static func model(_ hub: FakeHub = FakeHub()) throws -> AppModel {

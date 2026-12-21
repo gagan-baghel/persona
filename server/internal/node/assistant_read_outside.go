@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -142,14 +143,14 @@ func readOutsideAllowed(tool, path, cwd, home string, stateDirs []string) bool {
 // it may make without a card (readOutsideAllowed). Not for a guest's conversation or the Inbox's (what strangers sent
 // keeps its confirmations).
 func (n *Node) readOutsideCall(in hookInput) bool {
-	path := workspaceToolPath(in.ToolName, in.ToolInput)
-	isGuest, _, _, _, _ := n.guestSessionInfo(in.SessionID, in.Cwd)
+	path := workspaceToolPath(in.ToolName, json.RawMessage(in.ToolInput))
+	isGuest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd)
 	if path == "" || isGuest {
 		return false
 	}
-	origin, cwd := n.assistantOriginCwd(in.SessionID)
+	origin, cwd := n.assistantOriginCwd(string(in.SessionID))
 	if cwd == "" {
-		cwd = n.assistantHome(in.SessionID, "")
+		cwd = n.assistantHome(string(in.SessionID), "")
 	}
 	if origin == originInbox {
 		return false

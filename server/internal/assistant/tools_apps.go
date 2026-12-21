@@ -5,15 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
-	"github.com/nwverse/persona/server/internal/assistant/knowledge"
-	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
+	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -22,178 +19,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The tools on the knowledge base, which is the assistant's own (kb_*, kb.go), and on what the hub keeps: its
-// interaction queue (interaction_answer) and its inbox (inbox_draft), apps that take and return data (app.call
-// interactions / inbox). The arguments, the rules and what the model reads are here.
-
-// ---- kb_* (prompts/mcp/kb) ----
-
-func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage) (string, error) {
-	e, err := s.knowledge.Get(ctx)
-	if err != nil {
-		return "", err
-	}
-	switch name {
-	case "kb_search":
-		a := struct {
-			Query    string `json:"query"`
-			Kind     string `json:"kind"`
-			Messages *bool  `json:"messages"`
-			Limit    int    `json:"limit"`
-		}{}
-		_ = json.Unmarshal(args, &a)
-		if a.Limit <= 0 {
-			a.Limit = 40
-		}
-		messages, limit := a.Messages == nil || *a.Messages, min(a.Limit, 200)
-		var skipPath func(rel string) bool
-		if isOutwardReader(ctx) {
-			skipPath = knowledge.DocSkipPath(e, knowledge.DocSensitive)
-		}
-		if meetingtools.IsRoomScope(ctx) {
-			skipPath = meetingtools.SkipKBPath(e, skipPath)
-		}
-		var out string
-		switch {
-		case a.Kind == "":
-			out = e.SearchTieredText(a.Query, messages, limit, skipPath, profileSkip(ctx)...)
-		case knowledge.RPCKind(a.Kind):
-			out = e.SearchKindText(a.Query, a.Kind, messages, limit, skipPath, profileSkip(ctx)...)
-		default:
-			return "", fmt.Errorf("kind %q: one of projects, chats, people, docs, meetings, events, recordings, topics", a.Kind)
-		}
-		if out == "" {
-			// A neutral, localized line: it can be relayed to the owner, so it never names the store's disk path.
-			l := s.lang(ctx)
-			if strings.TrimSpace(a.Query) == "" {
-				return i18n.T(l, "assistant-kb_tools.search_empty_no_query"), nil
-			}
-			return i18n.T(l, "assistant-kb_tools.search_empty", i18n.Args{"query": a.Query}), nil
-		}
-		return out, nil
-	case "kb_list":
-		var a struct {
-			Kind, Tag string
-			Limit     int
-		}
-		_ = json.Unmarshal(args, &a)
-		if a.Limit <= 0 {
-			a.Limit = 30
-		}
-		items := e.List(a.Kind, a.Tag)
-		if a.Kind == kb.KindDoc && isOutwardReader(ctx) {
-			filtered := items[:0]
-			for _, it := range items {
-				if !knowledge.DocSensitive(it.Sensitive, it.Category) {
-					filtered = append(filtered, it)
-				}
-			}
-			items = filtered
-		}
-		if meetingtools.IsRoomScope(ctx) {
-			items = meetingtools.FilterRoomKBItems(e, a.Kind, items)
-		}
-		if a.Kind == kb.KindRecording {
-			items = s.recordingLines(ctx, e, items, a.Limit)
-		}
-		if len(items) > a.Limit {
-			items = items[:a.Limit]
-		}
-		if a.Kind == kb.KindMeeting || a.Kind == kb.KindEvent { // when it is (or was), so "last week's" can be told
-			loc := s.location(ctx)
-			for i, x := range items {
-				if !x.Updated.IsZero() {
-					items[i].Extra = strings.TrimSpace(x.Updated.In(loc).Format("2006-01-02 15:04") + " " + x.Extra)
-				}
-			}
-		}
-		if len(items) == 0 {
-			return i18n.T(s.lang(ctx), "assistant-kb_tools.list_empty"), nil
-		}
-		var b strings.Builder
-		lang := s.lang(ctx)
-		for _, x := range items {
-			if (a.Kind == kb.KindTopic || a.Kind == kb.KindPerson) && x.Importance == "" && x.Relevance == 0 {
-				fmt.Fprintf(&b, "- %s · %s %s %s%s", x.ID, x.Name,
-					strings.Join(x.Tags, ","), x.Extra, prefix(" — ", x.OneLine))
-			} else {
-				fmt.Fprintf(&b, "- %s · %s [%s 相关%d] %s %s%s", x.ID, x.Name, orDash(x.Importance), x.Relevance,
-					strings.Join(x.Tags, ","), x.Extra, prefix(" — ", x.OneLine))
-			}
-			knowledge.WriteProjectReview(&b, lang, x.ProjectMode, x.Freshness, x.Sources, true)
-			b.WriteByte('\n')
-		}
-		return b.String(), nil
-	case "kb_get":
-		var a struct {
-			Kind        string `json:"kind"`
-			ID          string `json:"id"`
-			Section     string `json:"section"`
-			From        string `json:"from"`
-			To          string `json:"to"`
-			RecentChars *int   `json:"recent_chars"`
-			Limit       int    `json:"limit"`
-			MaxBytes    int    `json:"max_bytes"`
-			Offset      int    `json:"offset"`
-		}
-		_ = json.Unmarshal(args, &a)
-		outward := isOutwardReader(ctx)
-		allowEntity := meetingtools.KBEntityAllow(ctx, e, a.Kind, outward, knowledge.DocSensitive)
-		return knowledge.RenderKBGetTool(
-			e, a.Kind, a.ID, a.Section, a.From, a.To, a.RecentChars,
-			a.Limit, a.MaxBytes, a.Offset, outward, allowEntity, s.location(ctx), s.lang(ctx),
-			func(id string, m *kb.Minutes) string { return s.minutesActionLines(ctx, id, m) },
-			func(id string, rc *kb.DayRecap) string { return s.recapActionLines(ctx, id, rc) },
-			func(kind, id string) string { return s.recordingsAt(ctx, e, kind, id) },
-		)
-	case "kb_update":
-		if e.Store.ReadOnly() {
-			return "", kb.ErrReadOnly
-		}
-		var a struct {
-			Kind string `json:"kind"`
-			ID   string `json:"id"`
-			kb.UserUpdate
-		}
-		if err := knowledge.DecodeParams(name, args, &a); err != nil {
-			return "", err
-		}
-		if err := kb.ValidateTimelineAckPayload(args); err != nil {
-			return "", err
-		}
-		if a.AckTimelineThrough == nil && a.LockLists == nil { // a removal keeps out just that link; locking a whole list is the user's choice in the app
-			a.LockLists = new(false)
-		}
-		if check := kbWriteCheckOf(ctx); check != nil {
-			if text := kbUpdateText(args); text != "" {
-				if err := check(text); err != nil {
-					return "", err
-				}
-			}
-		}
-		ignored := kb.UserUnsupported(a.Kind, a.UserUpdate)
-		var undo *kb.UserUpdate
-		if a.Kind == kb.KindProject {
-			undo = e.TreeUndo(a.ID, a.UserUpdate)
-		}
-		id, err := e.ApplyUser(a.Kind, a.ID, a.UserUpdate)
-		if err != nil {
-			return "", err
-		}
-		if a.Unmerge {
-			return "Unmerged " + a.Kind + "/" + id + ".", nil
-		}
-		out := "Saved " + a.Kind + "/" + id + "."
-		for _, f := range ignored { // said, so the model does not take a dropped field for written
-			out += "\nNot saved: " + f.Field + " (" + f.Reason + ")."
-		}
-		if a.Kind == kb.KindProject && (a.Parent != nil || a.Milestones != nil || a.Milestone != nil) {
-			out += knowledge.ProjectTreeSaved(e, id, undo)
-		}
-		return out, nil
-	}
-	return "", fmt.Errorf("unknown tool %s", name)
-}
+// The tools on what the hub keeps: its interaction queue (interaction_answer) and its inbox (inbox_draft), apps that
+// take and return data (app.call interactions / inbox). The arguments, the rules and what the model reads are here.
+// The tools on the knowledge base (kb_*) are internal/assistant/kbtools's; the root's side of them is here too: toolKB,
+// their Host adapter and kb_list's rank of an entry.
 
 func orDash(s string) string {
 	if s == "" {
@@ -202,22 +31,83 @@ func orDash(s string) string {
 	return s
 }
 
-func prefix(p, s string) string {
-	if s == "" {
-		return ""
+// ---- kb_* (internal/assistant/kbtools) ----
+
+// toolKB runs kb tool name (kb_search, kb_list, kb_get or kb_update) with args (internal/assistant/kbtools); tools.go
+// and fleet_events.go call it. The tools hold no state, so each call makes them on the Service, a Service a test builds
+// as a literal too.
+func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	return kbtools.NewWithSync(kbToolsHost{s}, s.ext).Tool(ctx, name, args)
+}
+
+// kbToolsHost is the kb tools' Host: the Service it forwards to, held in a field (platform_host.go says why). It
+// answers the two platform.Base methods the Host names itself rather than embedding the whole base.
+type kbToolsHost struct{ s *Service }
+
+var _ kbtools.Host = kbToolsHost{}
+
+func (h kbToolsHost) Lang(ctx context.Context) i18n.Lang          { return h.s.lang(ctx) }
+func (h kbToolsHost) Location(ctx context.Context) *time.Location { return h.s.location(ctx) }
+
+func (h kbToolsHost) Knowledge(ctx context.Context) (*kb.Engine, error) {
+	return h.s.knowledge.Get(ctx)
+}
+
+func (h kbToolsHost) OutwardReader(ctx context.Context) bool { return isOutwardReader(ctx) }
+
+// CheckWrite runs kb.WriteCheckOf on the words a knowledge-base write args carry.
+func (h kbToolsHost) CheckWrite(ctx context.Context, args json.RawMessage) error {
+	if check := kb.WriteCheckOf(ctx); check != nil {
+		if text := kbtools.UpdateWriteText(args); text != "" {
+			return check(text)
+		}
 	}
-	return p + s
+	return nil
+}
+
+// RetireCallerFacts gathers the caller's role and bound project for the kbtools retire policy (#33599). The decision
+// itself lives in the kbtools component; this is the root's thin fact adapter over its supervision primitives.
+func (h kbToolsHost) RetireCallerFacts(ctx context.Context) (kbtools.CallerFacts, error) {
+	caller, ok := ctx.Value(toolCallerKey{}).(toolCaller)
+	if !ok || caller.conversation == "" {
+		return kbtools.CallerFacts{}, nil
+	}
+	isMain := h.s.isMain(ctx, caller.conversation)
+	var isLeader bool
+	var bound string
+	if h.s.supervisionRoleOf(ctx, caller.conversation).IsLeader() {
+		isLeader = true
+		bound, _ = h.s.leaderBoundProject(ctx, caller.conversation)
+	}
+	return kbtools.NewCallerFacts(caller.conversation, isMain, isLeader, bound), nil
+}
+
+func (h kbToolsHost) MinutesActionLines(ctx context.Context, id string, m *kb.Minutes) string {
+	return h.s.minutesActionLines(ctx, id, m)
+}
+
+func (h kbToolsHost) RecapActionLines(ctx context.Context, id string, rc *kb.DayRecap) string {
+	return h.s.recapActionLines(ctx, id, rc)
+}
+
+func (h kbToolsHost) ListRank(importance string, relevance int) string {
+	return kbListRank(importance, relevance)
+}
+
+// kbListRank is how kb_list shows an entry's importance and relevance (the Host's ListRank). It stays in this file
+// with its Chinese label, which the i18n ratchet counts here (internal/i18n/hardcoded-baseline.json).
+func kbListRank(importance string, relevance int) string {
+	return fmt.Sprintf("[%s 相关%d]", orDash(importance), relevance)
 }
 
 // ---- interaction_answer (prompts/mcp/agents) ----
 
-// toolInteractionAnswer answers another agent's question for the user (docs/assistant/assistant.md). A permission or
-// a plan is answered here only by the supervisor it was handed to (ask_route.go): it is the supervisor's call, kept
-// as the assistant's (AnsweredBy), never the user's. For a permission or plan, denial executes nothing; only an
+// toolInteractionAnswer answers another agent's question for the user (docs/assistant/assistant.md). A permission or a
+// plan is answered here only by the supervisor it was handed to (ask_route.go): it is the supervisor's call, kept as
+// the assistant's (AnsweredBy), never the user's. For a permission or plan, denial executes nothing; only an
 // affirmative answer that is the user's alone (userApproval) is refused for ask_escalate. A terminal dialog handed to
-// it is answered by answerScreenCard. Any other permission, plan
-// or terminal dialog is the user's to decide, and an assistant conversation (this one among them) is never answered by
-// the assistant.
+// it is answered by answerScreenCard. Any other permission, plan or terminal dialog is the user's to decide, and an
+// assistant conversation (this one among them) is never answered by the assistant.
 //
 // Admission follows the durable route as well as the live routing classification, for permission cards only. A
 // scheduled routine runs in its own Assistant conversation and its permission card is handed to the main conversation
@@ -230,13 +120,11 @@ func prefix(p, s string) string {
 // Ordinary task agents without an unattended-routine binding keep the generic app path below, whose ladder authority is
 // answerApprovalCard's routedTo check.
 //
-// A supervising conversation's own permission uses a separate route-backed disjunct.
-// A schedule can be bound to one of them, so they stay out of the unattended-routine
-// disjunct above: admitting them there would skip the unattended proof and let the
-// reviewer Allow an owner's card (#18719). Their own durable route still names the
-// reviewer after activeInternalCard flips false (the latest turn re-reads as
-// owner-started). That call enters the routed checks. An Allow of an owner-started
-// supervisor card is refused as the owner's; a denial executes nothing.
+// A supervising conversation's own permission uses a separate route-backed disjunct. A schedule can be bound to one of
+// them, so they stay out of the unattended-routine disjunct above: admitting them there would skip the unattended proof
+// and let the reviewer Allow an owner's card (#18719). Their own durable route still names the reviewer after
+// activeInternalCard flips false (the latest turn re-reads as owner-started). That call enters the routed checks. An
+// Allow of an owner-started supervisor card is refused as the owner's; a denial executes nothing.
 func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Machine       string          `json:"machine"`
@@ -256,7 +144,7 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 			return s.answerParkWatchCard(ctx, self, ix, in, a.Machine, a.SessionID, a.Allow, a.Reason)
 		}
 		todo, routed := s.routedTo(ix.ID, self, s.isMain(ctx, self))
-		cfg := s.settings(ctx)
+
 		// The durable route is the reviewer's authority. activeInternalCard is the routing-time classification and can
 		// be false at answer time for a scheduled routine's own Assistant conversation even though the route still
 		// names this conversation (a later owner turn, or a task-ladder route that did not run the unattended
@@ -270,14 +158,13 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		// with the owner. A permission the durable route still names is admitted on its own, so a denial is not
 		// reported as an assistant conversation the reviewer cannot answer.
 		routeBackedRoutine := routed && ix.Kind == proto.IxPermission && s.internalCard(ix) &&
-			!cfg.supervisorConversation(ix.SessionID) &&
+			!s.supervisorConversation(ctx, ix.SessionID) &&
 			s.unattendedAssistantConversation(ctx, ix.MachineID, ix.SessionID)
-		// The reviewer was handed this supervisor permission and the route still names
-		// them. activeInternalCard is false once the latest turn re-reads as
-		// owner-started, the same contradiction #19274 fixed for unattended routines.
-		// An Allow of that owner-started card is refused inside the permission branch.
+		// The reviewer was handed this supervisor permission and the route still names them. activeInternalCard is
+		// false once the latest turn re-reads as owner-started, the same contradiction #19274 fixed for unattended
+		// routines. An Allow of that owner-started card is refused inside the permission branch.
 		routeBackedSupervisor := routed && ix.Kind == proto.IxPermission && s.internalCard(ix) &&
-			cfg.supervisorConversation(ix.SessionID)
+			s.supervisorConversation(ctx, ix.SessionID)
 		if s.activeInternalCard(ix) || routeBackedRoutine || routeBackedSupervisor {
 			if !routed || self == ix.SessionID {
 				return "", errors.New("this internal interaction was not handed to you")
@@ -286,20 +173,18 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 				return "", errors.New("internal interaction source changed or expired")
 			}
 			if ix.Kind == proto.IxPermission {
-				// Routing also admits an unavailable unattended turn so it can close
-				// unanswered. An affirmative decision needs current proof again: the
-				// source may have accepted owner input or become unreadable since routing.
-				// A designated reviewer's denial still executes nothing. A supervisor
-				// source is not re-proved here: an owner-started Allow is refused just below.
-				if a.Allow != nil && *a.Allow && s.inputCardSource(ix, false) == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) {
+				// Routing also admits an unavailable unattended turn so it can close unanswered. An affirmative
+				// decision needs current proof again: the source may have accepted owner input or become unreadable
+				// since routing. A designated reviewer's denial still executes nothing. A supervisor source is not
+				// re-proved here: an owner-started Allow is refused just below.
+				if a.Allow != nil && *a.Allow && s.inputCardSource(ix, false) == cardAgentPermission && !s.supervisorConversation(ctx, ix.SessionID) {
 					if unattended, err := s.unattendedAssistantPermission(ctx, ix); err != nil || !unattended {
 						return "", errors.New("cannot approve this interaction without its current unattended input")
 					}
 				}
-				// The turn was not owner-started when this card was handed over. If it
-				// re-reads as the owner's now, Allow stays theirs (#18719). Denial
-				// executes nothing and still closes the card the route named.
-				if a.Allow != nil && *a.Allow && cfg.supervisorConversation(ix.SessionID) && s.ownerStartedSupervisorPermission(ctx, ix) {
+				// The turn was not owner-started when this card was handed over. If it re-reads as the owner's now,
+				// Allow stays theirs (#18719). Denial executes nothing and still closes the card the route named.
+				if a.Allow != nil && *a.Allow && s.supervisorConversation(ctx, ix.SessionID) && s.ownerStartedSupervisorPermission(ctx, ix) {
 					return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
 				}
 				return s.answerApprovalCard(ctx, self, ix, a.Allow, a.Reason)
@@ -335,17 +220,29 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		if s.inputCardSource(ix, false) == cardOwnerTurnQuestion {
 			return "", errors.New("the owner is in this turn; only they answer this question")
 		}
-		// A native child's approval is bound to its own pending occurrence. The parent's dispatch supplies the
-		// route, while the exact child ID avoids a lookup by prefix or through a lagging Agent list.
+		// A routed approval is answered from its own pending occurrence where the Agent list cannot vouch for its source: a
+		// native child, routed by its parent's dispatch and named only by its exact ID (no lookup by prefix), or a source
+		// the list does not show (a desktop runtime's headless child) named by computer and session, unless it is private,
+		// unattended or hidden; with hiding rules on, a card without a folder counts as hidden unless supervised. A
+		// conversation this manager started is an assistant conversation whatever its folder (#20844): the user's.
 		if routed && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) &&
-			a.SessionID == ix.SessionID && s.canonical(a.Machine) == s.canonical(ix.MachineID) &&
-			!cfg.supervisorConversation(ix.SessionID) && !s.ixInAssistant(ctx, ix) && !s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
-			if dispatch := s.cardDispatch(ctx, ix); dispatch != "" && dispatch != ix.SessionID {
+			!s.supervisorConversation(ctx, ix.SessionID) && !s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
+			byName := func(m string) (string, bool) { d, ok := s.machineByName(ctx, m); return d.ID, ok }
+			nativeChild := func() bool { dispatch := s.cardDispatch(ctx, ix); return dispatch != "" && dispatch != ix.SessionID }
+			row, listed := s.nodeSession(ix.MachineID, ix.SessionID)
+			assistant := s.ixInAssistant(ctx, ix) || s.startedAssistantOn(ctx, ix.MachineID, ix.SessionID)
+			unlisted := !listed && !ix.Private && !s.justMeNow(ix.MachineID, ix.SessionID) && !s.unattendedAssistantConversation(ctx, ix.MachineID, ix.SessionID) &&
+				cardpolicy.NamesCardSource(ix, a.Machine, a.SessionID, s.canonical, byName) && !s.hiddenByDirectory(ix.MachineID, proto.Session{SessionID: ix.SessionID, Cwd: ix.Cwd}) &&
+				!(ix.Cwd == "" && s.workspaceDirHidden(ctx, ix.MachineID) != nil && !s.directorySessionSupervised(ix.MachineID, ix.SessionID))
+			if unlisted && assistant {
+				return "", errors.New("that interaction belongs to an assistant conversation; only the user answers it")
+			}
+			if !assistant && (unlisted || a.SessionID == ix.SessionID && s.canonical(a.Machine) == s.canonical(ix.MachineID) && nativeChild()) {
 				if !time.Now().Before(ix.ExpiresAt) {
 					return "", fmt.Errorf("interaction %s expired", ix.ID)
 				}
 				out, err := s.answerApprovalCard(ctx, self, ix, a.Allow, a.Reason)
-				if row, listed := s.nodeSession(ix.MachineID, ix.SessionID); err == nil && listed {
+				if err == nil && listed {
 					s.noteAgentSendInteractionAnswered(self, ix.MachineID, ix.SessionID, row, time.Now())
 				}
 				return out, err
@@ -357,8 +254,8 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		return "", err
 	}
 	if c.Assistant || c.SessionID == self {
-		// The card may already be gone because the user resolved it. Say so, with the
-		// result, instead of telling the reviewer that only the user can answer it.
+		// The card may already be gone because the user resolved it. Say so, with the result, instead of telling the
+		// reviewer that only the user can answer it.
 		if err := s.reviewerClosedCard(strings.TrimSpace(a.InteractionID)); err != nil {
 			return "", err
 		}
@@ -382,7 +279,7 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 		return "", fmt.Errorf("interaction %s is a %s, only the user can answer it in the app", ix.ID, ix.Kind)
 	}
 	if ix.MachineID != am.ID || ix.SessionID != c.SessionID {
-		return "", fmt.Errorf("interaction %s belongs to another agent: machine=%s session_id=%s", ix.ID, ix.MachineID, ix.SessionID)
+		return "", cardpolicy.OwnershipMismatchError(ix)
 	}
 	if time.Now().After(ix.ExpiresAt) {
 		return "", fmt.Errorf("interaction %s expired", ix.ID)
@@ -499,7 +396,7 @@ func (s *Service) answerApprovalCard(ctx context.Context, self string, ix proto.
 		}
 		return "", err
 	}
-	return cardreceipt.ApprovalResult(ix.Kind == proto.IxPlan, *allow, attributionSent, todo), nil
+	return cardreceipt.ApprovalResultForMode(ix.Kind == proto.IxPlan, *allow, attributionSent, s.planApprovalMode(ix), todo), nil
 }
 
 // answerScreenCard is interaction_answer on terminal dialog ix (a screen card): only the conversation supervising its
@@ -542,45 +439,14 @@ func (s *Service) reviewerClosedCard(id string) error {
 		return nil
 	}
 	if status == "resolved" && res.AnsweredBy == "" && !res.Dismiss && !res.Cancel {
-		return fmt.Errorf("interaction %s was already handled by the user: %s", id, userHandledResult(res))
+		return fmt.Errorf("interaction %s was already handled by the user: %s", id, cardpolicy.UserHandledResult(res))
 	}
 	return interactionEnded(id, status)
 }
 
-// userHandledResult is the owner's decision on a resolved permission or plan card.
-func userHandledResult(res proto.Resolution) string {
-	switch {
-	case res.Allow != nil && *res.Allow:
-		return "allowed"
-	case res.Allow != nil:
-		return "denied"
-	case res.Approve != nil && *res.Approve:
-		return "approved"
-	case res.Approve != nil:
-		return "rejected"
-	default:
-		return "answered"
-	}
-}
-
-// interactionEnded says how an interaction that is no longer pending ended (status, from the hub's history), or that
-// there is none.
-func interactionEnded(id, status string) error {
-	switch status {
-	case "resolved":
-		return fmt.Errorf("interaction %s was already answered", id)
-	case "dismissed":
-		return fmt.Errorf("interaction %s was dismissed", id)
-	case "expired":
-		return fmt.Errorf("interaction %s expired", id)
-	case "cancelled":
-		return fmt.Errorf("interaction %s was cancelled", id)
-	}
-	return fmt.Errorf("no pending interaction %s (use agents_list)", id)
-}
-
 var (
 	interactionAnswers = cardpolicy.Answers
+	interactionEnded   = cardpolicy.InteractionEnded
 	checkOptions       = cardpolicy.CheckOptions
 	optionLabels       = cardpolicy.OptionLabels
 	screenPick         = cardpolicy.ScreenPick
@@ -623,60 +489,4 @@ func (s *Service) toolInboxDraft(ctx context.Context, self string, args json.Raw
 		return "", fmt.Errorf("change %+v is not one the item lists (ref, field and one of its values)", *refused)
 	}
 	return "The draft is in the user's inbox; they will send it. You're done.", nil
-}
-
-// recordingsAt is what kb_get adds to calendar item kind/id (meetings or events, id as stored): the recordings matched
-// to it (kb.Engine.RecordingsAt: by time, as their calendar item or their imported meeting, #8872, or one of its other
-// join entries, #28748), which hold its minutes; "" when there are none.
-func (s *Service) recordingsAt(ctx context.Context, e *kb.Engine, kind, id string) string {
-	var at []kb.Entry
-	for _, r := range e.RecordingsAt(kind, id) {
-		if meetingtools.IsRoomScope(ctx) && !meetingtools.RoomRecordingAllowed(e, string(r.ID)) {
-			continue
-		}
-		at = append(at, kb.Entry{Kind: kb.KindRecording, ID: string(r.ID), Name: r.Name, Updated: r.StartedAt})
-	}
-	if len(at) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n")
-	for _, x := range s.recordingLines(ctx, e, at, 10) {
-		fmt.Fprintf(&b, "- %s · %s %s\n", x.ID, x.Name, x.Extra)
-	}
-	return b.String()
-}
-
-// recordingLines is kb_list's first limit recordings newest first (what "the meeting just now" asks for), each saying
-// when it started, for how long, and whether it has minutes.
-func (s *Service) recordingLines(ctx context.Context, e *kb.Engine, items []kb.Entry, limit int) []kb.Entry {
-	loc := s.location(ctx)
-	sort.SliceStable(items, func(i, j int) bool { return items[i].Updated.After(items[j].Updated) })
-	items = items[:min(limit, len(items))]
-	for i, x := range items {
-		r, ok := e.Store.Recording(x.ID)
-		if !ok {
-			continue
-		}
-		extra := r.StartedAt.In(loc).Format("2006-01-02 15:04") + " " + strconv.Itoa(int(r.Duration/60)) + "min " + r.Device
-		switch r.MinutesState {
-		case kb.MinutesReady:
-			extra += " minutes"
-		case kb.MinutesPending:
-			extra += " minutes-pending"
-		case kb.MinutesFailed:
-			extra += " minutes-failed"
-		}
-		if r.Kind == kb.RecordingDay { // an all-day recording (kb_day.go): its recap, not minutes
-			extra += " all-day"
-			if r.RecapState != "" {
-				extra += " recap-" + string(r.RecapState)
-			}
-		}
-		if r.Trimmed() {
-			extra += " transcript-expired"
-		}
-		items[i].Extra = extra
-	}
-	return items
 }

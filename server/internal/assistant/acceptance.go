@@ -116,6 +116,10 @@ type acceptAsk struct {
 	// to hear of it once it is pushed after all: the task's leader conversation, or the background supervisor, whose
 	// tasks' ledgers name the main conversation (heldEscalates, supervise_background.go).
 	RaisedBy string `json:"raised_by,omitempty"`
+	// MainToldAt: the main conversation was already told about this held decision because it blocked
+	// the direction's only active work (#33596), or by the no-briefing fallback. The later push-time
+	// escalation skips an ask with this set, so each decision is told once. Zero on old ledgers.
+	MainToldAt time.Time `json:"main_told_at,omitzero"`
 	// OutsideID identifies a script or extension's decision. Its durable caller
 	// record lives beside this book (outside_decisions.go), so replacing this
 	// card cannot erase an answer the caller has not polled yet.
@@ -214,7 +218,12 @@ func (s *Service) saveAcceptErrLocked(ctx context.Context) error {
 	return s.saveOutsideLocked(ctx, "", false)
 }
 
+// saveOutsideLocked writes through the gate of task supervision's writes: none once stopped for good (stopTasks).
 func (s *Service) saveOutsideLocked(ctx context.Context, decisionID string, create bool) error {
+	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return s.writeOutsideLocked(ctx, decisionID, create) })
+}
+
+func (s *Service) writeOutsideLocked(ctx context.Context, decisionID string, create bool) error {
 	if !s.accept.loaded {
 		return nil
 	}
@@ -334,6 +343,9 @@ func acceptAskEnded(a *acceptAsk, t Todo) bool { return acceptAskEndedForPolicy(
 func acceptAskEndedForPolicy(a *acceptAsk, t Todo, policy string) bool {
 	if a.OutsideID != "" || t.DoneAt != nil && acceptexpiry.Retired(policy, a.AskedAt, *t.DoneAt, time.Now()) {
 		return t.DoneAt != nil
+	}
+	if t.DoneAt != nil && len(a.Messages) == 0 && !decideAsk(a) && acceptexpiry.CardlessReview(a.NoCard, t.DoneBy == db.DoneByReview, a.MessageID, a.AskedAt, *t.DoneAt, time.Now()) {
+		return true
 	}
 	if a.BySupervisor && t.Supervision.state(t) != reviewAccepted {
 		return true

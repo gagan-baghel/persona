@@ -14,12 +14,16 @@ import { usageKey } from "../../lib/turn-usage";
 import type { ModelTokens } from "../../lib/turn-cost";
 import type { ReplyModel } from "../../lib/model-change";
 import { REPLY_BAR_LINGER_MS } from "../../ui/motion";
+import { Icon } from "../../ui/icons";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 import { LatestReplyId } from "./latest-message-time";
 import { forgetPrices } from "../../lib/turn-cost";
 import { Answer, SegmentView } from "./SegmentView";
 import { StepView, type WorkProps } from "./WorkGroup";
+
+/** The check the copy button shows once copied (the icon library's `check`). */
+const CHECK_PATH = renderToStaticMarkup(<Icon name="check" />).match(/ d="([^"]+)"/)![1];
 
 const copied = vi.hoisted(() => vi.fn(async (..._: unknown[]) => true));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), copyText: copied }));
@@ -152,7 +156,7 @@ describe("the reply bar", () => {
       await act(async () => button("复制消息").click());
       expect(writeText).toHaveBeenCalledExactlyOnceWith("All done.");
       expect(copied).not.toHaveBeenCalled(); // copyText, which says "Copied"
-      const check = () => button("复制消息").innerHTML.includes("M20 6L9 17l-5-5");
+      const check = () => button("复制消息").innerHTML.includes(CHECK_PATH);
       expect(check()).toBe(true);
       leave();
       wait(REPLY_BAR_LINGER_MS * 2);
@@ -179,7 +183,7 @@ describe("the reply bar", () => {
     try {
       await act(async () => button("复制消息").click());
       expect(setData.mock.calls).toEqual([["text/plain", "All done."], ["text/html", "<p>All done.</p>"]]);
-      expect(button("复制消息").innerHTML).toContain("M20 6L9 17l-5-5");
+      expect(button("复制消息").innerHTML).toContain(CHECK_PATH);
     } finally {
       document.execCommand = previous;
     }

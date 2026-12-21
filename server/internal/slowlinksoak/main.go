@@ -29,6 +29,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/errreport"
+	"github.com/nwverse/persona/server/internal/hubclient"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/netshape"
@@ -328,7 +329,7 @@ func onlyThrough(path, address string) error {
 }
 
 func soakSession(ctx context.Context, api soakAPI, transcript, hubLog string, shots int, sessionMB float64, watch, step time.Duration, px *shapedProxy, rep *report) (*report, error) {
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(api.hub, "http")+"/api/v1/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + api.token}}})
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(api.hub, "http")+"/api/v1/ws", &websocket.DialOptions{HTTPHeader: hubclient.Headers(api.token)})
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +509,7 @@ func (api soakAPI) get(ctx context.Context, path string, within time.Duration, o
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+api.token)
+	req.Header = hubclient.Headers(api.token)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err

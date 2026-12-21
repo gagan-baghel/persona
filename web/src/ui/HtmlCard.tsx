@@ -41,6 +41,7 @@ import { useLinkManager } from "../lib/manager-choice";
 import { useStore } from "../lib/store";
 import { openTargetOf } from "./AssistantCard";
 import { CardDisplayPortal, DetachedDesktopFrame } from "./HtmlCardOverlay";
+import { useReplacementFocus } from "./modal-background";
 import { Button, cx, Dialog, IconButton, toast } from "./atoms";
 import { Icon } from "./icons";
 import "./intelligent-card.css";
@@ -148,6 +149,8 @@ export default function HtmlCard({
   }, []);
 
   const displayMode = effectiveDisplayMode(requestedMode, viewportWidth);
+  const opener = useRef<HTMLButtonElement>(null);
+  useReplacementFocus(displayMode !== "inline", opener);
 
   const switchDisplayMode = useCallback(
     (next: HtmlDisplayMode) => {
@@ -732,6 +735,7 @@ export default function HtmlCard({
             </span>
           )}
           <button
+            ref={opener}
             type="button"
             onClick={() => switchDisplayMode("fullscreen")}
             title={t("ui-htmlcard.mode_fullscreen")}

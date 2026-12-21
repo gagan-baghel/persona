@@ -79,11 +79,7 @@ func TestRepositoryReferenceCatalog(t *testing.T) {
 		testRepositoryReferenceCatalog(t, ruleStore{&memStore{}})
 	})
 	t.Run("postgres", func(t *testing.T) {
-		database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(database.Close)
+		database := managerDB(t)
 		testRepositoryReferenceCatalog(t, database)
 	})
 }
@@ -272,16 +268,12 @@ func TestRepositoryStorageFailuresStayFailures(t *testing.T) {
 	if w := placeDo(s, "", "POST", repoBase, repoExample); w.Code != 503 || *calls != 0 {
 		t.Fatalf("no store: %d calls %d", w.Code, *calls)
 	}
-	s, _ = repositoryService(t, repositoryFailStore{Store: ruleStore{&memStore{}}})
+	s, _ = repositoryService(t, &storeOver{Store: ruleStore{&memStore{}}, setting: func(context.Context, string, any) (bool, error) {
+		return false, errors.New("synthetic private store detail")
+	}})
 	if w := placeDo(s, "", "POST", repoBase, repoExample); w.Code != 503 {
 		t.Fatalf("read failure: %d %s", w.Code, w.Body)
 	}
-}
-
-type repositoryFailStore struct{ Store }
-
-func (repositoryFailStore) Setting(context.Context, string, any) (bool, error) {
-	return false, errors.New("synthetic private store detail")
 }
 
 func TestRepositoryPostgresPersistenceAndIsolation(t *testing.T) {

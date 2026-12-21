@@ -19,22 +19,31 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import persona.core.designsystem.LocalIsSidebarRoot
+import persona.core.designsystem.LocalManagerGroup
 import persona.core.navigation.OverviewRoute
 import persona.core.navigation.SidebarScheduleRoute
 import persona.android.navigation.needsYouRoute
+import persona.core.contracts.GroupKeys
 import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.Todo
 import persona.core.contracts.api.AskAnswer
+import persona.core.contracts.api.TaskAnswerDelivery
+import persona.core.contracts.api.hubCodedFailure
+import persona.core.designsystem.operationFeedback
+import persona.core.navigation.TerminalRoute
 import persona.core.contracts.api.CurrentAssistant
 import persona.core.contracts.api.ExtensionUiPlace
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.OverviewNavigationApi
 import persona.core.domain.sort.AgentPreferences
 import persona.core.domain.tasks.OverviewInboxSource
+import persona.core.domain.tasks.blockedDecisionRound
 import persona.core.domain.tasks.buildOverviewSnapshot
 import persona.core.hub.HttpNavigationApi
 import persona.core.hub.OkHttpHubConnection
+import persona.core.domain.tasks.isRecordedDeliveryRefusal
+import persona.core.domain.tasks.recordedDeliveryRefusalReason
 import persona.core.navigation.AgentsRoute
 import persona.core.navigation.AppTab
 import persona.core.navigation.ChatRoute
@@ -166,6 +175,7 @@ private fun ShellOverviewPage(
     onSidebarDestination: (NavKey) -> Unit,
     onOpenWithCard: (ResolvedRoute) -> Unit,
 ) {
+    val context = LocalContext.current
     val machines by session.sessions.machines.collectAsStateWithLifecycle()
     val inboxSnapshot by session.inbox.snapshot.collectAsStateWithLifecycle()
     val assistantSnapshot by session.assistant.assistant.collectAsStateWithLifecycle()
@@ -221,10 +231,13 @@ private fun ShellOverviewPage(
     val extensionCards: List<ExtensionUiPlace> = slotsState.cards
     val extensionUi = services.extensions?.takeUnless { services.demo }
     val invalidations = extensionSlots?.invalidations ?: emptyFlow()
+    val managerGroup = LocalManagerGroup.current
 
     val actions = remember(
+        context,
         navigator,
         session.tasks,
+        managerGroup,
         onShowAssistantHome,
         onSidebarDestination,
         onOpenWithCard,
@@ -241,17 +254,66 @@ private fun ShellOverviewPage(
             onOpenExtensionRoute = { route -> navigator.navigate(route) },
             onAnswerDecision = session.tasks?.let { tasksStore ->
                 { todo, optionLabel, onDone, onError ->
-                    tasksStore.answerTask(
+                    tasksStore.answerTaskWithDelivery(
                         todo = todo,
                         answer = AskAnswer.Option(optionLabel),
-                        onError = { err -> onError(err.message.orEmpty()) },
+                        onError = { err ->
+                            if (isRecordedDeliveryRefusal(err)) {
+                                onDone(recordedRefusalResult(err))
+                            } else {
+                                onError(operationFeedback(err).text.resolve(context.resources))
+                            }
+                        },
                         onChanged = { onDone(OverviewDecisionAnswerResult.AlreadyHandled) },
-                        onDone = { taken ->
-                            onDone(if (taken) OverviewDecisionAnswerResult.Taken else OverviewDecisionAnswerResult.AlreadyHandled)
+                        onDone = { taken, delivery ->
+                            onDone(
+                                when {
+                                    !taken -> OverviewDecisionAnswerResult.AlreadyHandled
+                                    delivery == TaskAnswerDelivery.Pending -> OverviewDecisionAnswerResult.Pending
+                                    delivery == TaskAnswerDelivery.RecordedForSupervisor -> OverviewDecisionAnswerResult.RecordedForSupervisor
+                                    delivery == TaskAnswerDelivery.RecordedRefused -> {
+                                        val round = todo.blockedDecisionRound() ?: todo.ask?.askedAt.orEmpty()
+                                        val rec = tasksStore.answerDeliveryFor(todo.id, round)
+                                        OverviewDecisionAnswerResult.RecordedRefused(
+                                            dialog = rec?.dialog,
+                                            reason = rec?.reason,
+                                            terminal = rec?.terminal,
+                                        )
+                                    }
+                                    else -> OverviewDecisionAnswerResult.Taken
+                                },
+                            )
                         },
                     )
                 }
             },
+            onDeclineBlockedDecision = session.tasks?.let { tasksStore ->
+                { todo, onDone, onError ->
+                    tasksStore.declineBlockedAsk(
+                        todo = todo,
+                        onError = { err ->
+                            if (isRecordedDeliveryRefusal(err)) {
+                                onDone(recordedRefusalResult(err))
+                            } else {
+                                onError(operationFeedback(err).text.resolve(context.resources))
+                            }
+                        },
+                        onChanged = { onDone(OverviewDecisionAnswerResult.AlreadyHandled) },
+                        onDone = { taken, _ ->
+                            onDone(
+                                if (taken) OverviewDecisionAnswerResult.RecordedForSupervisor
+                                else OverviewDecisionAnswerResult.AlreadyHandled,
+                            )
+                        },
+                    )
+                }
+            },
+            onOpenTerminal = { key ->
+                val scoped = if (managerGroup.isNullOrBlank() || GroupKeys.namespaceOf(key.machineId) != null) key
+                    else GroupKeys.key(key, managerGroup)
+                navigator.navigate(TerminalRoute(scoped.machineId, scoped.sessionId))
+            },
+            sendReceipts = session.tasks,
         )
     }
 
@@ -265,5 +327,17 @@ private fun ShellOverviewPage(
         extensionInvalidations = invalidations,
         scopeKey = session.identity,
         onBack = onBack,
+    )
+}
+
+private fun recordedRefusalResult(err: Throwable): OverviewDecisionAnswerResult.RecordedRefused {
+    val coded = hubCodedFailure(err)
+    val terminal = if (!coded?.machineId.isNullOrBlank() && !coded?.sessionId.isNullOrBlank()) {
+        persona.core.contracts.SessionKey(coded!!.machineId!!, coded.sessionId!!)
+    } else null
+    return OverviewDecisionAnswerResult.RecordedRefused(
+        dialog = coded?.dialog?.takeIf(String::isNotBlank),
+        reason = recordedDeliveryRefusalReason(err),
+        terminal = terminal,
     )
 }

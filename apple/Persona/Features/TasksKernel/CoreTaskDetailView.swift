@@ -62,8 +62,8 @@ struct CoreTaskDetailView: View {
                 if UserDefaults.standard.bool(forKey: "showTodoHandoff"), detailState.value != nil { showHandOff = true }
                 #endif
             }
-            .task(id: address.id.rawValue) {
-                decisions.select(address.id.rawValue)
+            .task(id: "\(address.manager.rawValue)|\(address.id.rawValue)") {
+                decisions.select(address.id.rawValue, manager: model.itemManager(address.manager.rawValue))
                 await decisions.load()
             }
             .sheet(item: $editSeed) { seed in
@@ -381,6 +381,12 @@ struct CoreTaskDetailView: View {
                 todo: TodoStore.shared.todo(id: address.id.rawValue) ?? TodoItem(id: address.id.rawValue, title: row.summary.title.rawValue),
                 lookup: TodosLogic.makeSessionLookup(model.sessionsNow),
                 decisions: decisions
+            )
+
+            AgentCommunicationGrantsSection(
+                filter: .task(todoID: address.id.rawValue),
+                manager: address.manager.rawValue,
+                api: model.api
             )
 
             if !row.agents.isEmpty {

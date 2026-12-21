@@ -53,6 +53,9 @@ func Main(ctx context.Context, build update.Build, args []string, out io.Writer)
 	if len(args) == 0 {
 		return errors.New("usage: personad manager update check|start|status|run|confirm|rollback|inventory --plan PATH")
 	}
+	if len(args) == 3 && args[0] == "check-chain" && args[1] == "--dir" && filepath.IsAbs(args[2]) {
+		return checkManagerChain(ctx, args[2], out)
+	}
 	action := args[0]
 	switch action {
 	case "check", "start", "status", "run", "confirm", "rollback", "inventory":

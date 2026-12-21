@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/startdefaults"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -26,7 +27,7 @@ import (
 // /api/v1/assistant/start-defaults, start_defaults_routes.go); a policy an extension writes must expire within
 // startDefaultsMaxExpiry, so a stopped or uninstalled extension leaves nothing in force. With no policy, an expired one
 // or no rule that fits a task, the task starts exactly as it would without the feature (apart from the Codex goal
-// default, startGoalSource), and explicit caller values always win.
+// default, startdefaults.GoalSource), and explicit caller values always win.
 
 // StartDefaults is what one policy rule gives a task start.
 type StartDefaults struct {
@@ -460,11 +461,11 @@ func (s *Service) conversationAgyRestriction(ctx context.Context, session string
 	if session == OriginInbox || session == "origin:"+OriginInbox {
 		return OriginInbox, false
 	}
-	gb := &s.guests
-	gb.mu.Lock()
-	gErr := s.guestsLocked(ctx)
-	isGuest := gErr != nil || gb.m[session] != nil
-	gb.mu.Unlock()
+	// A guest-book read failure fails closed (guest=true) so untrusted sessions never get agy_mode during an outage.
+	isGuest, gErr := s.meetingSession().GuestExists(ctx, session)
+	if gErr != nil {
+		isGuest = true
+	}
 	if isGuest {
 		return "", true
 	}
@@ -719,20 +720,15 @@ func (s *Service) applyStartExtras(ctx context.Context, t *PlanTask, caller mode
 	}
 }
 
-// startGoalSource delegates to startdefaults.GoalSource.
-func startGoalSource(d StartDefaults, ruled bool, agent string, resume bool, doneWhen int) (goal, byDefault bool) {
-	return startdefaults.GoalSource(d.Goal, ruled, agent, resume, doneWhen)
-}
-
-// applyStartGoal adds the task's goal to its start when startGoalSource says so: Claude Code's /goal and Codex's
+// applyStartGoal adds the task's goal to its start when startdefaults.GoalSource says so: Claude Code's /goal and Codex's
 // alike, typed after the first message (docs/integrations/agent-goal.md). It runs on every start try, with or without
 // a policy rule; a goal over proto.StartGoalMax is left out and logged. refusedHere says the start is one the node is
 // known to refuse a goal for (defaultGoalRefusedOn): the built-in default is then left out, logged, rather than sent
 // to be refused and started again; a rule's goal still goes, so its refusal reaches the task's why. byDefault says the
 // goal sent is the built-in default, whose refusal is only logged (startTaskAgent).
-func (s *Service) applyStartGoal(t *PlanTask, d StartDefaults, ruled bool, agent string, refusedHere bool, params map[string]any) (byDefault bool) {
+func (s *Service) applyStartGoal(ctx context.Context, t *PlanTask, d StartDefaults, ruled bool, agent string, refusedHere bool, params map[string]any) (byDefault bool) {
 	resume, _ := params["resume_session_id"].(string)
-	goal, byDefault := startGoalSource(d, ruled, agent, resume != "", len(t.DoneWhen))
+	goal, byDefault := startdefaults.GoalSource(d.Goal, ruled, agent, resume != "", len(t.DoneWhen))
 	if !goal {
 		return false
 	}
@@ -740,7 +736,7 @@ func (s *Service) applyStartGoal(t *PlanTask, d StartDefaults, ruled bool, agent
 		s.logf("task %s: this start cannot take a goal; starting without the default goal", t.TodoID)
 		return false
 	}
-	text := prompts.RenderTaskGoal(t.DoneWhen)
+	text := prompts.RenderTaskGoalWithFeedback(t.DoneWhen, reworkescalation.GoalFeedback(ctx))
 	if utf8.RuneCountInString(text) > proto.StartGoalMax {
 		s.logf("task %s: goal longer than %d runes, no /goal set", t.TodoID, proto.StartGoalMax)
 		return false

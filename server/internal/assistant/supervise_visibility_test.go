@@ -18,13 +18,9 @@ func TestAgentSendOmitsSideConversationSender(t *testing.T) {
 	s, f := newQuietService(t)
 	ctx := context.Background()
 	assigned, err := s.createTodo(ctx, "Example task", "Fix and verify the example task.", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, assigned.ID, "conv1", []string{"Tests pass"}, 30)
-	if err := s.linkTodoAgent(ctx, assigned.ID, "box", "s1abcdef", "Example task", "/code/app", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.linkTodoAgent(ctx, assigned.ID, "box", "s1abcdef", "Example task", "/code/app", "claude"))
 	f.setSessions("box", proto.Session{SessionID: "s1abcdef", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle})
 	args := json.RawMessage(`{"machine":"box","session_id":"s1abcdef","text":"Can you explain a different change?"}`)
 	if _, err := s.runTool(ctx, "server", "conv-other", "agent_send", args); err != nil {
@@ -36,45 +32,33 @@ This message does not replace or complete your assigned task. Answer it separate
 </persona-context>
 <persona-side-conversation />
 Can you explain a different change?`
-	if len(messages) != 1 || messages[0] != want || sentSources(f)[0] != "side_conversation conv-other" {
-		t.Fatalf("side instruction = %q, want %q", messages, want)
-	}
+	failSupervisionIf(t, len(messages) != 1 || messages[0] != want || sentSources(f)[0] != "side_conversation conv-other", "side instruction = %q, want %q", messages, want)
 	if _, err := s.runTool(ctx, "server", "conv1", "agent_send", args); err != nil {
 		t.Fatal(err)
 	}
 	messages = sentToAgent(f)
-	if len(messages) != 2 || messages[1] != "Can you explain a different change?" {
-		t.Fatalf("owner instruction misclassified: %q", messages)
-	}
+	failSupervisionIf(t, len(messages) != 2 || messages[1] != "Can you explain a different change?", "owner instruction misclassified: %q", messages)
 	f.setSessions("box", proto.Session{SessionID: "s2abcdef", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle})
 	unassigned := json.RawMessage(`{"machine":"box","session_id":"s2abcdef","text":"Can you explain a different change?"}`)
 	if _, err := s.runTool(ctx, "server", "conv-other", "agent_send", unassigned); err != nil {
 		t.Fatal(err)
 	}
 	messages = sentToAgent(f)
-	if len(messages) != 3 || messages[2] != "Can you explain a different change?" {
-		t.Fatalf("unassigned instruction misclassified: %q", messages)
-	}
+	failSupervisionIf(t, len(messages) != 3 || messages[2] != "Can you explain a different change?", "unassigned instruction misclassified: %q", messages)
 }
 
 func TestSupervisionInfoNeverWakes(t *testing.T) {
 	s, f := newQuietService(t)
 	s.signal(superviseSignal{Todo: "todo_example", Kind: sigReport, Report: upReportProgress, Key: "step-1"})
-	if len(s.supervise.pending) != 0 || s.supervise.timer != nil || len(f.notices()) != 0 {
-		t.Fatal("an info update scheduled a main-conversation wake")
-	}
-	if (superviseSignal{Kind: sigIdle}).level() != supervisionTriage {
-		t.Fatal("a stopped task is not triage")
-	}
+	failSupervisionIf(t, len(s.supervise.pending) != 0 || s.supervise.timer != nil || len(f.notices()) != 0, "an info update scheduled a main-conversation wake")
+	failSupervisionIf(t, (superviseSignal{Kind: sigIdle}).level() != supervisionTriage, "a stopped task is not triage")
 }
 
 func TestDigestDedupDoesNotWakeMainTwice(t *testing.T) {
 	s, f := newQuietServiceOn(t, &memStore{})
 	ctx := context.Background()
 	assigned, err := s.createTodo(ctx, "Example task", "Collect task evidence.", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, assigned.ID, "conv1", []string{"Evidence collected"}, 30)
 	g := superviseSignal{Todo: assigned.ID, Session: "example-agent", Kind: sigIdle, Key: "first-turn", Detail: "No task handoff occurred."}
 	s.signal(g)
@@ -104,21 +88,15 @@ func TestSupervisionSummaryDedupPersists(t *testing.T) {
 	entry := prompts.SuperviseEntry{ID: "todo_example", AgentID: "agent-example", Last: "Still waiting for task evidence."}
 	g := superviseSignal{Todo: entry.ID, Machine: "example-machine", Session: entry.AgentID, Kind: sigIdle, Key: "turn-one"}
 	out, _, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now)
-	if err != nil || len(out) != 1 {
-		t.Fatalf("first reservation: %v, %v", out, err)
-	}
+	failSupervisionIf(t, err != nil || len(out) != 1, "first reservation: %v, %v", out, err)
 	// A restarted manager has no in-memory sent keys; its Postgres setting still prevents the duplicate.
 	restarted, _ := newQuietServiceOn(t, st)
 	g.Key, g.Minutes = "turn-two", 12
 	g.Detail = "A differently worded judge reason."
 	out, _, _, err = restarted.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now.Add(12*time.Minute))
-	if err != nil || len(out) != 0 {
-		t.Fatalf("unchanged summary woke after restart: %v, %v", out, err)
-	}
+	failSupervisionIf(t, err != nil || len(out) != 0, "unchanged summary woke after restart: %v, %v", out, err)
 	out, _, _, err = restarted.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now.Add(30*time.Minute))
-	if err != nil || len(out) != 0 {
-		t.Fatalf("unchanged routine deduplication expired: %v, %v", out, err)
-	}
+	failSupervisionIf(t, err != nil || len(out) != 0, "unchanged routine deduplication expired: %v, %v", out, err)
 }
 
 func TestSupervisionDedupKeepsNewInformation(t *testing.T) {
@@ -144,9 +122,7 @@ func TestSupervisionDedupKeepsNewInformation(t *testing.T) {
 				e.Ask = "Should the change be enabled?"
 			}
 			out, _, _, err := s.reserveSupervision(context.Background(), []prompts.SuperviseEntry{e}, []superviseSignal{g}, now.Add(time.Minute))
-			if err != nil || len(out) != 1 {
-				t.Fatalf("new information suppressed: %v, %v", out, err)
-			}
+			failSupervisionIf(t, err != nil || len(out) != 1, "new information suppressed: %v, %v", out, err)
 		})
 	}
 }
@@ -172,18 +148,12 @@ func TestSupervisionDedupKeepsEachNewEvent(t *testing.T) {
 			g := superviseSignal{Todo: e.ID, Session: e.AgentID, Kind: c.kind, Key: c.first, Detail: "Synthetic detail."}
 			reserve := func(s *Service, at time.Time) int {
 				out, _, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{e}, []superviseSignal{g}, at)
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, err)
 				return len(out)
 			}
-			if reserve(s, now) != 1 {
-				t.Fatal("the first event was not told")
-			}
+			failSupervisionIf(t, reserve(s, now) != 1, "the first event was not told")
 			restarted, _ := newQuietServiceOn(t, st)
-			if reserve(restarted, now.Add(5*time.Minute)) != 0 {
-				t.Fatal("the same event was told twice")
-			}
+			failSupervisionIf(t, reserve(restarted, now.Add(5*time.Minute)) != 0, "the same event was told twice")
 			g.Key = c.next
 			if reserve(restarted, now.Add(6*time.Minute)) != 1 {
 				t.Fatalf("the new event (key %q) was folded into the one before (key %q)", c.next, c.first)
@@ -220,19 +190,13 @@ func TestSupervisionReservationRollbackAndFailure(t *testing.T) {
 	g := superviseSignal{Todo: e.ID, Kind: sigIdle}
 	now := time.Now()
 	_, _, rollback, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{e}, []superviseSignal{g}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	rollback()
 	out, _, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{e}, []superviseSignal{g}, now.Add(time.Second))
-	if err != nil || len(out) != 1 {
-		t.Fatalf("failed delivery poisoned retry: %v, %v", out, err)
-	}
+	failSupervisionIf(t, err != nil || len(out) != 1, "failed delivery poisoned retry: %v, %v", out, err)
 	st.FailKey(superviseDedupKey, errors.New("synthetic read failure"))
 	_, kept, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{e}, []superviseSignal{g}, now.Add(time.Minute))
-	if err == nil || len(kept) != 1 {
-		t.Fatal("read failure was treated as an empty successful history")
-	}
+	failSupervisionIf(t, err == nil || len(kept) != 1, "read failure was treated as an empty successful history")
 }
 
 func TestSupervisionRegisteredBeforeDispatch(t *testing.T) {
@@ -243,12 +207,8 @@ func TestSupervisionRegisteredBeforeDispatch(t *testing.T) {
 			t.Errorf("fast tool call lost its supervision context: %v", err)
 		}
 	}
-	if err := s.deliverRelay(ctx, "server", "conv1", relayMsg{Tool: superviseTool, Text: "Synthetic supervision."}); err != nil {
-		t.Fatal(err)
-	}
-	if !s.supervising("conv1") {
-		t.Fatal("dispatch released its own supervision hold")
-	}
+	requireSupervisionOK(t, s.deliverRelay(ctx, "server", "conv1", relayMsg{Tool: superviseTool, Text: "Synthetic supervision."}))
+	failSupervisionIf(t, !s.supervising("conv1"), "dispatch released its own supervision hold")
 	// End the first supervision turn before testing a standalone failed dispatch on conv1
 	// (an overlapping failed dispatch intentionally leaves an earlier still-active lease intact).
 	s.endSupervisionTurn(ctx, "conv1", time.Now(), false)
@@ -257,9 +217,7 @@ func TestSupervisionRegisteredBeforeDispatch(t *testing.T) {
 	if err := s.deliverRelay(ctx, "server", "conv1", relayMsg{Tool: superviseTool}); err == nil {
 		t.Fatal("dispatch failure ignored")
 	}
-	if s.supervising("conv1") {
-		t.Fatal("failed dispatch left unrelated user input held")
-	}
+	failSupervisionIf(t, s.supervising("conv1"), "failed dispatch left unrelated user input held")
 }
 
 func TestSupervisionFinishVisibility(t *testing.T) {
@@ -272,24 +230,16 @@ func TestSupervisionFinishVisibility(t *testing.T) {
 	s.holdPushes(ctx, "conv1")
 	res, err := s.toolSupervisionFinish(ctx, "conv1", args)
 	var body map[string]string
-	if err != nil || json.Unmarshal([]byte(res), &body) != nil || body["visibility"] != "silent" || body["level"] != supervisionTriage {
-		t.Fatalf("silent finish: %q, %v", res, err)
-	}
-	if !s.supervising("conv1") {
-		t.Fatal("silent finish released automatic notifications")
-	}
+	failSupervisionIf(t, err != nil || json.Unmarshal([]byte(res), &body) != nil || body["visibility"] != "silent" || body["level"] != supervisionTriage, "silent finish: %q, %v", res, err)
+	failSupervisionIf(t, !s.supervising("conv1"), "silent finish released automatic notifications")
 	res, err = s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"user","summary":"A decision is needed."}`))
-	if err != nil || json.Unmarshal([]byte(res), &body) != nil || body["level"] != supervisionUser {
-		t.Fatalf("visible finish: %q, %v", res, err)
-	}
-	if _, err := s.toolSupervisionFinish(ctx, "conv1", args); err == nil {
-		t.Fatal("a promoted turn was hidden again")
-	}
+	failSupervisionIf(t, err != nil || json.Unmarshal([]byte(res), &body) != nil || body["level"] != supervisionUser, "visible finish: %q, %v", res, err)
+	res, err = s.toolSupervisionFinish(ctx, "conv1", args)
+	failSupervisionIf(t, !keptVisible(res, err), "a promoted turn was hidden again: %q, %v", res, err)
 	s.holdPushes(ctx, "conv2")
 	s.promoteSupervision("conv2")
-	if _, err := s.toolSupervisionFinish(ctx, "conv2", args); err == nil {
-		t.Fatal("a user notification or question could be hidden")
-	}
+	res, err = s.toolSupervisionFinish(ctx, "conv2", args)
+	failSupervisionIf(t, !keptVisible(res, err), "a user notification or question could be hidden: %q, %v", res, err)
 }
 
 func TestInternalAcceptedReviewDisposition(t *testing.T) {
@@ -394,13 +344,9 @@ func TestInternalAcceptedReviewDisposition(t *testing.T) {
 			if receipt.Background != tc.wantBackground {
 				t.Fatalf("task_review background=%v, want %v: %s", receipt.Background, tc.wantBackground, res)
 			}
-			_, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Handled internally."}`))
-			if tc.wantBackground && err != nil {
-				t.Fatalf("internal accepted review still promoted the round: %v", err)
-			}
-			if !tc.wantBackground && err == nil {
-				t.Fatal("a user-visible review could be hidden by a silent finish")
-			}
+			fin, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Handled internally."}`))
+			failSupervisionIf(t, tc.wantBackground && (err != nil || !strings.Contains(fin, `"visibility":"silent"`)), "internal accepted review still promoted the round: %q, %v", fin, err)
+			failSupervisionIf(t, !tc.wantBackground && !keptVisible(fin, err), "a user-visible review could be hidden by a silent finish: %q, %v", fin, err)
 		})
 	}
 }

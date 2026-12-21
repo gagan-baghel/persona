@@ -394,6 +394,8 @@ func TestLauncherHealthIgnoresRefusedStarts(t *testing.T) {
 		&rpc.Error{Code: "ultracode_unsupported", Message: "Claude Code 版本太旧"},
 		&rpc.Error{Code: "readonly_unsupported", Message: "This launcher cannot enforce read-only mode"},
 		&rpc.Error{Code: proto.CodeDirectoryUntypable, Message: "a directory name with a tab"},
+		&rpc.Error{Code: proto.CodeDirectoryMissing, Message: "missing directory"},
+		&rpc.Error{Code: proto.CodeDirectoryUnavailable, Message: "unavailable directory"},
 	} {
 		s.models().RecordStartFailure(ctx, "l4", "work", err)
 		if r, ok := s.models().LauncherHealth(ctx, "l4", "work"); ok {
@@ -527,10 +529,10 @@ func TestMachinesListExcludesNotLoggedInFromFailingLaunchers(t *testing.T) {
 	if len(snaps) != 1 {
 		t.Fatalf("snaps = %d", len(snaps))
 	}
-	if len(snaps[0].summary.FailingLaunchers) != 0 {
-		t.Fatalf("FailingLaunchers included not_logged_in: %+v", snaps[0].summary.FailingLaunchers)
+	if len(snaps[0].Summary().FailingLaunchers) != 0 {
+		t.Fatalf("FailingLaunchers included not_logged_in: %+v", snaps[0].Summary().FailingLaunchers)
 	}
-	failed, _ := snaps[0].facts.FailingLaunchers().Value().([]models.LauncherHealth)
+	failed, _ := snaps[0].Facts().FailingLaunchers().Value().([]models.LauncherHealth)
 	if len(failed) != 0 {
 		t.Fatalf("facts.FailingLaunchers included not_logged_in: %+v", failed)
 	}

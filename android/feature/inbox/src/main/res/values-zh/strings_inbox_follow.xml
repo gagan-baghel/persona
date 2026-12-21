@@ -42,11 +42,11 @@
     <string name="inbox_task_stop_following">停止跟进</string>
     <string name="inbox_task_leader_session">负责人会话</string>
     <string name="inbox_task_open_leader_session">打开负责人会话：%1$s</string>
-    <string name="inbox_task_open_task">查看任务</string>
+    <string name="inbox_task_open_task">打开任务</string>
     <string name="inbox_task_confirmed_notice">已确认关联到「%1$s」</string>
     <string name="inbox_task_progress_waiting_on_you">等待你</string>
-    <string name="inbox_task_progress_stuck">受阻</string>
-    <string name="inbox_task_progress_done_for_review">待验收</string>
+    <string name="inbox_task_progress_stuck">卡住</string>
+    <string name="inbox_task_progress_done_for_review">等待验收</string>
     <string name="inbox_task_progress_working">进行中</string>
     <string name="inbox_task_phase_done">已完成</string>
     <string name="inbox_task_phase_cancelled">已取消</string>
@@ -54,7 +54,7 @@
     <string name="inbox_row_where">%1$s · %2$s</string>
     <string name="inbox_time_tomorrow">明天</string>
     <string name="inbox_time_yesterday">昨天</string>
-    <string name="inbox_event_assistant_says">助手说</string>
+    <string name="inbox_event_assistant_says">助手说明</string>
     <string name="inbox_event_processing_chat">处理对话 ›</string>
     <string name="inbox_task_rebind">改绑</string>
     <string name="inbox_task_action_link">关联任务</string>
@@ -100,10 +100,10 @@
     <string name="inbox_task_phase_active">进行中</string>
     <string name="inbox_task_phase_needs_you">需要你</string>
     <string name="inbox_task_phase_waiting">等待中</string>
-    <string name="inbox_task_phase_pending_review">待验收</string>
-    <string name="inbox_todo_add_title">加入个人待办</string>
+    <string name="inbox_task_phase_pending_review">等待验收</string>
+    <string name="inbox_todo_add_title">加入待办</string>
     <string name="inbox_todo_field_title">标题</string>
-    <string name="inbox_todo_due_label">截止时间</string>
+    <string name="inbox_todo_due_label">截止</string>
     <string name="inbox_todo_due_hour">1 小时后</string>
     <string name="inbox_todo_due_today">今天，全天</string>
     <string name="inbox_todo_due_tomorrow">明天</string>
@@ -113,6 +113,6 @@
     <string name="inbox_todo_section_placeholder">可选，输入或新建分组名称…</string>
     <string name="inbox_todo_section_too_long">分组名称不能超过 64 个字符</string>
     <string name="inbox_todo_submit_add">添加</string>
-    <string name="inbox_todo_added_notice">已加入个人待办</string>
+    <string name="inbox_todo_added_notice">已加入待办</string>
     <string name="inbox_todo_skipped_notice">该条目已处理，未重复创建待办</string>
 </resources>

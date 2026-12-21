@@ -36,6 +36,7 @@ android {
         java.srcDir("src/test/kotlin")
         java.filter.include(
             "persona/feature/settings/AboutBuildSnapshot.kt",
+            "persona/feature/settings/WebBundleFixtures.kt",
             "persona/feature/settings/generated/AboutBuildRow.kt",
         )
     }
@@ -54,6 +55,7 @@ dependencies {
     implementation(libs.coil.network.okhttp)
     // An assistant card's html page: its own WebView and the bridge's message listener (AssistantHtml.kt).
     implementation(libs.androidx.webkit)
+    implementation(libs.jsoup)
     implementation(libs.compose.preview)
     testImplementation(libs.junit)
     // An inbox item's page in pictures: the inbox's header over a plugin's body (InboxItemShotsTest).

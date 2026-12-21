@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -97,11 +98,7 @@ type InboxChainEntry struct {
 }
 
 // InboxChainMessage is one message of a received batch.
-type InboxChainMessage struct {
-	Sender string     `json:"sender,omitempty"`
-	Text   string     `json:"text"`
-	At     *time.Time `json:"at,omitempty"`
-}
+type InboxChainMessage = assistantwire.InboxChainMessage
 
 // InboxChainLink is where tapping an entry goes.
 type InboxChainLink struct {
@@ -127,7 +124,7 @@ type InboxRelated struct {
 // GET /api/v1/inbox encodes it again (inbox_list_memo.go): many changes put an entry here and make a call before they
 // save, or never save (a reply kept open). Under b.mu.
 func (b *inboxBook) chainAdd(it *InboxItem, e InboxChainEntry) {
-	delete(b.listMemo.kept, it.ID)
+	b.listMemo.forget(it.ID)
 	if len(it.Chain) == 0 && e.Kind != ChainReceived {
 		it.Chain = synthesizedChain(b.userLang(), it)
 		it.ChainSeq = len(it.Chain)
@@ -162,6 +159,17 @@ func synthesizedChain(l i18n.Lang, it *InboxItem) []InboxChainEntry {
 	return out
 }
 
+// Entries predating Via can still carry a mail UID or a chat position.
+func (it *InboxItem) receivedMail(e *InboxChainEntry) bool {
+	if e.Via != "" {
+		return e.Via == "mail"
+	}
+	if l := e.Link; l != nil && l.Type == LinkSource && (l.UID != 0 || l.Position != "" || l.URL != "") {
+		return l.UID != 0
+	}
+	return it.Mail != nil || it.Source == "mail"
+}
+
 // listedChain is the chain as listed: an item from before chains gets its synthesized entries (loadInbox gives
 // them in the user's language; one made since always has a received entry). A conclusion has no link (it expands
 // inline): one stored with the conversation's link before is listed without it.
@@ -171,13 +179,14 @@ func listedChain(it *InboxItem) []InboxChainEntry {
 	}
 	return inboxcontext.CloneSanitizedChain(it.Chain, func(e *InboxChainEntry) {
 		e.TurnAt = nil // node-side dedup bookkeeping, never sent to the apps
+		if e.Kind == ChainReceived && it.receivedMail(e) {
+			e.Messages = inboxview.CleanMailMessages(e.Messages)
+		}
 		if e.Kind == ChainConcluded {
 			e.Link = nil
 		}
 	})
 }
-
-func tierWord(l i18n.Lang, tier string) string { return inboxcontext.TierWord(l, tier) }
 
 func triagedEntry(l i18n.Lang, it *InboxItem) InboxChainEntry {
 	text, detail := inboxcontext.TriagedEntryCopy(l, inboxautoagent.TriagedChainKey(it.Tier, it.Urgent, it.ResponseTier), it.Tier, it.Reason)
@@ -241,7 +250,7 @@ func seenOf(it *InboxItem) inboxSeen {
 // batch's; else they are read from the item. Under b.mu.
 func (b *inboxBook) noteReceived(it *InboxItem, prev inboxSeen, messages []InboxChainMessage, sourceEvent ...string) {
 	// Only this message's event (captureExternalInbox, below) carries the full text; later ones match on the preview.
-	defer func() { it.lastText, it.lastTextOf = "", "" }()
+	defer func() { it.lastText, it.lastTextOf, it.lastMentioned = "", "", false }()
 	if it.Last == prev.last && prev.last != "" {
 		return
 	}
@@ -277,7 +286,7 @@ func (b *inboxBook) noteReceived(it *InboxItem, prev inboxSeen, messages []Inbox
 	e.Messages = inboxcontext.TailSlice(messages, chainMessagesMax)
 	if len(it.Chain) > 0 && it.Chain[len(it.Chain)-1].Kind == ChainReceived {
 		last := &it.Chain[len(it.Chain)-1]
-		delete(b.listMemo.kept, it.ID)
+		b.listMemo.forget(it.ID)
 		last.Count += e.Count
 		last.At, last.Via = e.At, e.Via
 		if last.Sender != e.Sender {

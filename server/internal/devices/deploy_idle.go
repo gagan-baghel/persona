@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -11,6 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// deployIdleCheckTimeout bounds one sessions.list probe while an automatic update waits for idle.
+const deployIdleCheckTimeout = 15 * time.Second
+
+// deployIdleTimeoutMaxBackoff caps the retry interval after consecutive per-probe idle-check timeouts.
+const deployIdleTimeoutMaxBackoff = 30 * time.Second
 
 // nodeUpdateBusy asks the node once whether it would refuse an update's commit now: the legacy update protocol's wait
 // for idle (deploy_legacy.go waitNodeIdle). handoff asks the node to refuse new headless turns meanwhile
@@ -53,31 +60,62 @@ func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (sessions []p
 	}
 	var list struct {
 		Sessions   []proto.Session `json:"sessions"`
+		Incomplete bool            `json:"incomplete"`
 		UpdateBusy *bool           `json:"update_busy"` // the node's own commit check (node_update_idle)
 	}
 	snapshot := new(sessionSnapshot)
-	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	check, cancel := context.WithTimeout(ctx, cmp.Or(m.deployIdleCheckTimeout, deployIdleCheckTimeout))
 	err = m.callWithSnapshot(check, "sessions.list", params, &list, snapshot)
 	cancel()
 	if err != nil {
 		return nil, nil, explain(i18n.Err("devices-deploy.idle_check_failed", i18n.Args{"err": err.Error()}), err)
 	}
-	sessions, accepted := m.acceptSessionsList(snapshot, list.Sessions, false)
+	complete := !list.Incomplete && list.Sessions != nil
+	_, accepted := m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, complete, false)
+	// An event may have superseded the RPC. Only the current complete list
+	// on that same connection can stand in for its rows. A peer's own
+	// update_busy answer belongs exclusively to the RPC that supplied it.
 	m.mu.Lock()
 	ownCheck := nodeHas(m.info, nodeproto.NodeUpdateIdle) && list.UpdateBusy != nil
+	live := snapshot.peer == m.peer && m.currentConnectionListCompleteLocked(time.Now())
+	if ownCheck && (!accepted || snapshot.revision != m.sessionRevision || snapshot.seq != m.appliedListSeq) {
+		live = false
+	}
+	sessions = slices.Clone(m.sessions)
 	m.mu.Unlock()
+	if !complete || !live || ctx.Err() != nil || slices.ContainsFunc(sessions, uncertainUpdateRow) {
+		busy := true
+		return nil, &busy, nil
+	}
 	if ownCheck {
 		// Only the node knows whether a conversation it runs headless is busy: its rows do not say so (#6364).
-		// A rejected response has no current update_busy to accept, so ask the node again rather than deploy on it.
-		busy := !accepted || *list.UpdateBusy
-		return nil, &busy, nil
+		return nil, list.UpdateBusy, nil
 	}
 	return sessions, nil, nil
 }
 
+func uncertainUpdateRow(s proto.Session) bool {
+	if s.Status == proto.StatusInterrupted {
+		return proto.BlocksPlannedSwitch(s)
+	}
+	// Older providers may supply only one field. Every supplied value has
+	// to be understood before the usual restart ownership rules apply.
+	switch s.Status {
+	case "", proto.StatusIdle, proto.StatusDone, proto.StatusWorking, proto.StatusBlocked, proto.StatusOffline:
+	default:
+		return true
+	}
+	switch s.State {
+	case "", proto.StateIdle, proto.StateUnread, proto.StateWorking, proto.StateNeedsYou, proto.StateOffline:
+	default:
+		return true
+	}
+	return s.SessionID == "" || s.Status == "" && s.State == ""
+}
+
 // sessionAtWork: the old commit check (nodes before node_update_idle) refuses while s is at work.
 func sessionAtWork(s proto.Session) bool {
-	if s.Starting || s.State == proto.StateWorking || s.State == proto.StateNeedsYou || s.Status == proto.StatusWorking || s.PendingInteractions > 0 || len(s.Background) > 0 {
+	if s.Starting || s.BlocksSteer() || s.State == proto.StateWorking || s.Status == proto.StatusWorking || len(s.Queued) > 0 || len(s.Background) > 0 {
 		return true
 	}
 	return slices.ContainsFunc(s.Subagents, func(sub proto.Subagent) bool { return sub.Running })
@@ -220,6 +258,23 @@ func (w *idleWaitLog) busy(holders []proto.Session, now time.Time) {
 		return
 	}
 	w.at, w.written = now, w.last.key
+}
+
+// checkTimedOut notes a transient per-probe sessions.list timeout while the node stays online, rate-limited like busy
+// so slow probes neither spam the log nor erase the last known holders.
+func (w *idleWaitLog) checkTimedOut(err error, now time.Time) {
+	const timeoutKey = "idle check timed out"
+	switch {
+	case w.since.IsZero():
+		w.since = now
+		w.last = idleHolders{key: timeoutKey, text: timeoutKey}
+		w.m.d.logf("[%s] update to build %s waits for idle: idle check timed out (%v); will retry", w.m.cfg.ID, w.target, err)
+		w.at, w.written = now, timeoutKey
+	case now.Sub(w.at) >= w.m.deployIdleLogEvery:
+		w.m.d.logf("[%s] update to build %s still waits for idle (%s so far): idle check timed out (%v); will retry", w.m.cfg.ID, w.target,
+			now.Sub(w.since).Round(time.Second), err)
+		w.at = now
+	}
 }
 
 // goesOn notes that the wait ended and the update goes on (why: "idle", "Redeploy pressed"), if it waited at all.

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -332,6 +333,26 @@ func TestFoldGroupVocabularyAlignedWithPrompt(t *testing.T) {
 	}
 	if foldGroup("phone_reminders_create") != "phone" || foldGroup("todo_create") != "todo" || foldGroup("a2a_send") != "a2a" {
 		t.Fatal("prefix grouping regressed")
+	}
+	if foldGroup("browser_run") != "browser" || foldGroup("browser_look") != "browser" {
+		t.Fatal("browser tools must group under browser")
+	}
+}
+
+func TestAssistantFoldedGroupHintForBrowser(t *testing.T) {
+	browserFold := newFoldState([]toolfold.Entry{toolfold.NewEntry("browser_run", "browser", "run", []byte(`{"type":"object"}`))}, nil)
+	computerFold := newFoldState([]toolfold.Entry{toolfold.NewEntry("computer_state", "computer", "state", []byte(`{"type":"object"}`))}, nil)
+
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	if got := assistantFoldedGroupHint(browserFold); !strings.Contains(got, `"browser"`) || !strings.Contains(got, "persona_tools_search") {
+		t.Fatalf("assistant with folded browser tool = %q, want browser discovery hint", got)
+	}
+	if got := assistantFoldedGroupHint(computerFold); got != "" {
+		t.Fatalf("assistant without folded browser tool = %q, want empty", got)
+	}
+	t.Setenv("PERSONA_ASSISTANT", "0")
+	if got := assistantFoldedGroupHint(browserFold); got != "" {
+		t.Fatalf("non-assistant leaked browser hint: %q", got)
 	}
 }
 
@@ -833,6 +854,21 @@ func TestFoldCallRejections(t *testing.T) {
 			t.Fatal("unknown name must not reach the node")
 		}
 	})
+	t.Run("page outside the permitted set is refused before the node", func(t *testing.T) {
+		rec := installFoldRecorder(t, body, nil)
+		res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool,
+			map[string]any{"name": "page", "arguments": map[string]any{"action": "get", "id": "pg_0000000000000001"}}))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		text, isError := foldResultText(t, res)
+		if !isError || !strings.Contains(text, "Unknown folded tool page") {
+			t.Fatalf("missing page must be an Unknown folded tool error, got isError=%v text=%q", isError, text)
+		}
+		if len(rec.callRequests()) != 0 {
+			t.Fatal("page outside the permitted set must not reach the node")
+		}
+	})
 	t.Run("meta recursion is rejected", func(t *testing.T) {
 		for _, inner := range []string{foldSearchTool, foldCallTool, workSearchName, legacyAgyCallName} {
 			rec := installFoldRecorder(t, body, nil)
@@ -1278,8 +1314,19 @@ func TestFoldInitializeInstructions(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	instructions := res.(map[string]any)["instructions"].(string)
-	if !strings.Contains(instructions, foldSearchTool) || !strings.Contains(instructions, foldCallTool) {
-		t.Fatalf("folded initialize instructions must guide meta-tool use: %s", instructions)
+	if !strings.Contains(instructions, foldSearchTool) || !strings.Contains(instructions, foldCallTool) || !strings.Contains(instructions, foldCallInstructionExample) {
+		t.Fatalf("folded initialize instructions must guide meta-tool use with example: %s", instructions)
+	}
+
+	sotaBody := []byte(`{"folding":true,"sota_surface":true,"tool_language":"en","tools":[{"name":"ask_user"}]}`)
+	installFoldRecorder(t, sotaBody, nil)
+	res, rerr = handle(context.Background(), "test", request{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize", Params: json.RawMessage(`{"protocolVersion":"2025-06-18"}`)})
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	sotaInstructions := res.(map[string]any)["instructions"].(string)
+	if !strings.Contains(sotaInstructions, foldCallInstructionExample) {
+		t.Fatalf("SOTA initialize instructions must include canonical example: %s", sotaInstructions)
 	}
 
 	legacyBody := foldReplyBody(t, "r", false, foldMainLikeTools())
@@ -1289,8 +1336,135 @@ func TestFoldInitializeInstructions(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	legacyInstructions := res.(map[string]any)["instructions"].(string)
-	if strings.Contains(legacyInstructions, foldUsageInstruction) {
-		t.Fatalf("non-fold initialize must not carry the fold usage sentence: %s", legacyInstructions)
+	if strings.Contains(legacyInstructions, foldUsageInstruction) || strings.Contains(legacyInstructions, foldCallInstructionExample) {
+		t.Fatalf("non-fold initialize must not carry the fold usage sentence or example: %s", legacyInstructions)
+	}
+}
+
+func TestFoldCallNormalizesPascalCaseWrapperKeys(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := foldMainLikeTools()
+	tools = append(tools, foldNodeTool{Name: "todo_create", Description: "Create.", InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"}}}`), DeferLoading: true})
+	body := foldReplyBody(t, "r", true, tools)
+
+	t.Run("accepts Name and ToolName with object or JSON-string Arguments", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"Name + object Arguments", map[string]any{"Name": "todo_create", "Arguments": map[string]any{"title": "ok"}}},
+			{"ToolName + object Arguments", map[string]any{"ToolName": "todo_create", "Arguments": map[string]any{"title": "ok"}}},
+			{"Name + JSON string Arguments", map[string]any{"Name": "todo_create", "Arguments": `{"title":"ok"}`}},
+			{"ToolName + JSON string Arguments", map[string]any{"ToolName": "todo_create", "Arguments": `{"title":"ok"}`}},
+			{"Name + null Arguments", map[string]any{"Name": "todo_create", "Arguments": nil}},
+			{"matching name and ToolName with matching arguments", map[string]any{"name": "todo_create", "ToolName": "todo_create", "arguments": map[string]any{"title": "ok"}, "Arguments": `{"title":"ok"}`}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := installFoldRecorder(t, body, []byte(`{"content":[{"type":"text","text":"created"}]}`))
+				res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, tc.args))
+				if rerr != nil {
+					t.Fatalf("unexpected rpc error: %+v", rerr)
+				}
+				text, isError := foldResultText(t, res)
+				if isError || text != "created" {
+					t.Fatalf("unexpected result: isError=%v text=%q", isError, text)
+				}
+				calls := rec.callRequests()
+				if len(calls) != 1 || calls[0]["name"] != "todo_create" {
+					t.Fatalf("unexpected forwarded calls: %+v", calls)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects conflicting keys, invalid Arguments strings, extra keys, and lowercase string arguments", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, want string
+			args       map[string]any
+		}{
+			{"conflicting name and ToolName", "conflicting top-level tool name keys", map[string]any{"name": "todo_create", "ToolName": "other", "arguments": map[string]any{}}},
+			{"conflicting Name and ToolName", "conflicting top-level tool name keys", map[string]any{"Name": "todo_create", "ToolName": "other", "Arguments": map[string]any{}}},
+			{"conflicting arguments and Arguments", "conflicting top-level arguments keys", map[string]any{"name": "todo_create", "arguments": map[string]any{"title": "a"}, "Arguments": `{"title":"b"}`}},
+			{"invalid Arguments JSON string", "Arguments string must decode to a JSON object", map[string]any{"ToolName": "todo_create", "Arguments": "{bad"}},
+			{"non-object Arguments JSON string", "Arguments string must decode to a JSON object", map[string]any{"ToolName": "todo_create", "Arguments": `["x"]`}},
+			{"extra illegal top-level key", `unexpected top-level keys ["Extra"]`, map[string]any{"ToolName": "todo_create", "Arguments": map[string]any{"title": "ok"}, "Extra": true}},
+			{"lowercase string arguments stays rejected", "arguments must be a JSON object", map[string]any{"name": "todo_create", "arguments": `{"title":"ok"}`}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := installFoldRecorder(t, body, nil)
+				_, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, tc.args))
+				if rerr == nil || rerr.Code != -32602 || !strings.Contains(rerr.Message, tc.want) {
+					t.Fatalf("rerr = %+v, want -32602 containing %q", rerr, tc.want)
+				}
+				if len(rec.callRequests()) != 0 {
+					t.Fatal("rejected envelope must not reach the node")
+				}
+			})
+		}
+	})
+}
+
+// A supervision tool that is direct because its conversation now supervises an open task still dispatches through
+// persona_tool_call: a client that listed tools before keeps its older list (#36518). Other core tools stay refused.
+func TestFoldCallStillDispatchesTheSupervisingSupplement(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := append(foldMainLikeTools(), foldNodeTool{Name: "agent_read", Description: "Read an Agent.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)})
+	body := foldReplyBody(t, "r", true, tools)
+	rec := installFoldRecorder(t, body, []byte(`{"content":[{"type":"text","text":"read"}]}`))
+	res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "agent_read", "arguments": map[string]any{}}))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if text, isError := foldResultText(t, res); isError || text != "read" {
+		t.Fatalf("agent_read through the fold: isError=%v text=%q", isError, text)
+	}
+	if calls := rec.callRequests(); len(calls) != 1 || calls[0]["name"] != "agent_read" {
+		t.Fatalf("forwarded %+v", calls)
+	}
+}
+
+// The snake-case and short envelope keys models send after #35463 normalize too, and a nameless envelope whose keys are
+// exactly one folded tool's parameters is refused with that tool's name (#36517).
+func TestFoldCallNormalizesShortWrapperKeysAndNamesAFlattenedTool(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := foldMainLikeTools()
+	tools = append(tools,
+		foldNodeTool{Name: "todo_create", Description: "Create.", InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"}}}`), DeferLoading: true},
+		foldNodeTool{Name: "flat_probe", Description: "Probe.", InputSchema: json.RawMessage(`{"type":"object","required":["zz_flat_key"],"properties":{"zz_flat_key":{"type":"string"},"zz_flat_opt":{"type":"string"}}}`), DeferLoading: true})
+	body := foldReplyBody(t, "r", true, tools)
+	for _, args := range []map[string]any{
+		{"tool_name": "todo_create", "arguments": map[string]any{"title": "ok"}},
+		{"name": "todo_create", "args": map[string]any{"title": "ok"}},
+		{"tool": "todo_create", "args": `{"title":"ok"}`},
+	} {
+		rec := installFoldRecorder(t, body, []byte(`{"content":[{"type":"text","text":"created"}]}`))
+		res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, args))
+		if rerr != nil {
+			t.Fatalf("%v: unexpected rpc error: %+v", args, rerr)
+		}
+		if text, isError := foldResultText(t, res); isError || text != "created" {
+			t.Fatalf("%v: isError=%v text=%q", args, isError, text)
+		}
+		if calls := rec.callRequests(); len(calls) != 1 || calls[0]["name"] != "todo_create" {
+			t.Fatalf("%v: forwarded %+v", args, calls)
+		}
+	}
+	for _, tc := range []struct {
+		args          map[string]any
+		want, notWant string
+	}{
+		{map[string]any{"zz_flat_key": "x", "zz_flat_opt": "y"}, `flat_probe's parameters: send {"name": "flat_probe"`, ""},
+		{map[string]any{"zz_flat_opt": "y"}, "name is required", "flat_probe's parameters"}, // its required key is missing
+		{map[string]any{"name": "todo_create", "args": []any{"x"}}, `unexpected top-level keys ["args"]`, ""},
+	} {
+		rec := installFoldRecorder(t, body, nil)
+		_, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, tc.args))
+		if rerr == nil || rerr.Code != -32602 || !strings.Contains(rerr.Message, tc.want) || tc.notWant != "" && strings.Contains(rerr.Message, tc.notWant) {
+			t.Fatalf("%v: rerr = %+v, want %q", tc.args, rerr, tc.want)
+		}
+		if len(rec.callRequests()) != 0 {
+			t.Fatalf("%v: a refused envelope reached the node", tc.args)
+		}
 	}
 }
 
@@ -1366,5 +1540,24 @@ func TestFoldingMainFixtureByteReduction(t *testing.T) {
 	const minReduction = 0.8818
 	if cut < minReduction {
 		t.Fatalf("Main fixture byte reduction %.2f%% is below the required %.2f%% (OFF=%d ON=%d)", cut*100, minReduction*100, offBytes, onBytes)
+	}
+}
+
+func TestFoldUngrantableReadHint(t *testing.T) {
+	body := foldReplyBody(t, "r", true, foldMainLikeTools())
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		t.Fatal(err)
+	}
+	obj["read_hints"] = []string{assistantwire.ReadHint("docs_find")}
+	body, _ = json.Marshal(obj)
+	rec := installFoldRecorder(t, body, nil)
+	res, rerr := handle(t.Context(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "docs_find"}))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	text, failed := foldResultText(t, res)
+	if !failed || !strings.Contains(text, "read_scopes") || len(rec.callRequests()) != 0 {
+		t.Fatalf("hint: %s", text)
 	}
 }

@@ -79,6 +79,58 @@ func TestCleanDirPatternRejectsRecursiveWildcardCatchAlls(t *testing.T) {
 	}
 }
 
+// A Windows computer's folder can be named by its drive or share path, held to the same refusals as / and ~/
+// patterns, and matched as #27781 matches it (#32635).
+func TestWindowsDirPatterns(t *testing.T) {
+	for in, want := range map[string]string{
+		`C:\work`:                     `C:\work`,
+		` D:/repos/bots/ `:            `D:/repos/bots`,
+		`d:\Work\\`:                   `d:\Work`,
+		`\\server\share\bots\`:        `\\server\share\bots`,
+		`C:\Users\me\.automation\*`:   `C:\Users\me\.automation\*`,
+		`C:\work\**\codex-home`:       `C:\work\**\codex-home`,
+		`C:\*\*`:                      `C:\*\*`,
+		`C:\Users\me`:                 `C:\Users\me`,
+		`\\server\share\users\me\[a]`: `\\server\share\users\me\[a]`,
+	} {
+		got, ok := CleanDirPattern(in)
+		if !ok || got != want || !ValidDirPattern(got) {
+			t.Errorf("CleanDirPattern(%q) = (%q, %v), valid %v; want (%q, true), valid", in, got, ok, ValidDirPattern(got), want)
+		}
+	}
+	for _, everything := range []string{`C:\`, `C:/`, `c:\\`, `C:\*`, `C:\**`, `C:\**\*`, `C:/*/**`, `C:\a\..\**`, `C:\..`,
+		`\\server\share`, `\\server\share\`, `\\server\share\*`, `\\server\share\**`} {
+		if got, ok := CleanDirPattern(everything); ok {
+			t.Errorf("CleanDirPattern(%q) = (%q, true), want a refused catch-all", everything, got)
+		}
+	}
+	for _, bad := range []string{`C:\work\[`, `\\*\share\x`, `\\server\sh?re\x`, `C:work`, `work\x`} {
+		if ValidDirPattern(bad) {
+			t.Errorf("ValidDirPattern(%q) = true", bad)
+		}
+	}
+	if got := CleanClaudeDirPatterns([]string{`D:\claude-work\`, `C:\`, `D:\claude-work`}); !slices.Equal(got, []string{`D:\claude-work`}) {
+		t.Errorf("CleanClaudeDirPatterns = %q", got)
+	}
+	if got := CleanCodexDirPatterns([]string{`E:/codex-homes/*`, `E:/**`}); !slices.Equal(got, []string{`E:/codex-homes/*`}) {
+		t.Errorf("CleanCodexDirPatterns = %q", got)
+	}
+	const home = `C:\Users\me`
+	patterns := []string{`d:/work`, `\\server\share\bots`, `C:\Users\me\.automation\*`}
+	for dir, want := range map[string]string{
+		`D:\Work\app\src`:                  `d:/work`,
+		`D:\workshop`:                      "",
+		`\\SERVER\Share\bots\x`:            `\\server\share\bots`,
+		`C:\Users\me\.automation\claude-a`: `C:\Users\me\.automation\*`,
+		`C:\Users\me\.automation`:          "",
+		`E:\work`:                          "",
+	} {
+		if got := DirPatternMatchedBy(dir, home, patterns); got != want {
+			t.Errorf("DirPatternMatchedBy(%q) = %q, want %q", dir, got, want)
+		}
+	}
+}
+
 // A home reached through a link: either name of it is the same folder, in the dir and in the pattern.
 func TestDirPatternMatchedOnLinkedHome(t *testing.T) {
 	const home, real = "/home/me", "/data/home/me"

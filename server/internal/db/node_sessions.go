@@ -3,8 +3,11 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -74,6 +77,7 @@ type NodeSession struct {
 	// Requested initial Codex App settings still awaiting desktop readback before first-message delivery.
 	DesktopPendingModel  string `json:"desktop_pending_model,omitempty"`
 	DesktopPendingEffort string `json:"desktop_pending_effort,omitempty"`
+	DesktopSeedRetry     *bool  `json:"desktop_seed_retry,omitempty"`
 	// Opaque node-owned process observation, not a preference for later starts.
 	UltracodeProcess json.RawMessage `json:"ultracode_process,omitempty"`
 	// Guest and GuestKind: a guest conversation's tools and kind (node/assistant_guest.go), kept with the model: every
@@ -89,6 +93,8 @@ type NodeSession struct {
 	// MCPPolicy is the node-owned third-party MCP exposure this Agent started with. It is opaque here like
 	// PendingSwitch: an absent value on an older row means legacy inheritance when the node resumes it.
 	MCPPolicy json.RawMessage `json:"mcp_policy,omitempty"`
+	// PendingModel is the node-owned in-place model queue, including any terminal failure.
+	PendingModel json.RawMessage `json:"pending_model,omitempty"`
 	// EngineHistory: the conversation's earlier stretches this session continues after a switch between Claude Code
 	// and Codex (node/engine_switch.go), opaque here like PendingSwitch, kept with the model so the session list leaves
 	// those sessions out after a node restart too.
@@ -138,11 +144,17 @@ type NodeSession struct {
 	SegmentInputs []string `json:"segment_inputs,omitempty"`
 	// SegmentRetired marks a physical segment retired by a logical switch so it stops accepting new turns or idle recovery.
 	SegmentRetired bool `json:"segment_retired,omitempty"`
+	// Older nodes omit the opaque discussion ledger. Preserve it on their writes.
+	DiscussionLedger string `json:"discussion_ledger,omitempty"`
 	// RecoveryPending / RecoveryHookPending: the compaction checkpoint whose recovery block the conversation's next
 	// input still has to carry (node/session_state.go), node-owned. Every put carries the node's whole record, so the
 	// newest wins and an empty one clears it; kept so a node restart before that input does not drop it (#24652).
+	CompactProfile      string `json:"compact_profile,omitempty"`
+	CompactInstructions string `json:"compact_instructions,omitempty"`
 	RecoveryPending     string `json:"recovery_pending,omitempty"`
 	RecoveryHookPending bool   `json:"recovery_hook_pending,omitempty"`
+	// ContentTaint records active external content taint provenance persisted across state.put / state.load.
+	ContentTaint *proto.ContentTaint `json:"content_taint,omitzero"`
 }
 
 // startedAtUnknown is the effective unknown-start projection for a state, including the private override set by
@@ -191,7 +203,9 @@ const putNodeSessionSQL = `WITH saved AS (
 			'codex_goal_pause', $58::jsonb)
 			-- a function takes at most 100 arguments: fields past that go in a second object.
 			|| jsonb_build_object('recovery_pending', $59::text, 'recovery_hook_pending', $60::boolean,
-				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean, 'mcp_policy', $64::jsonb), now() FROM saved
+				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean, 'mcp_policy', $64::jsonb,
+				'compact_profile', $65::text, 'compact_instructions', $66::text, 'discussion_ledger', NULLIF($67::text, ''),
+				'discussion_revision', $68::bigint) || jsonb_build_object('pending_model', $69::jsonb, 'desktop_seed_retry', $70::boolean, 'content_taint', $71::jsonb), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -243,8 +257,16 @@ const putNodeSessionSQL = `WITH saved AS (
 				'side_promoted', COALESCE((settings.value->>'side_promoted')::boolean, false) OR $63::boolean,
 				'inherited_title', COALESCE(NULLIF($55::text, ''), settings.value->>'inherited_title', ''),
 				'todo_creation_id', COALESCE(NULLIF(settings.value->>'todo_creation_id', ''), $56::text),
-				'mcp_policy', COALESCE($64::jsonb, settings.value->'mcp_policy'))
-			-- start_op_id is immutable once recorded: any later update keeps the original op id.
+				'mcp_policy', COALESCE($64::jsonb, settings.value->'mcp_policy'),
+				'discussion_revision', GREATEST(COALESCE((settings.value->>'discussion_revision')::bigint, 0), $68::bigint),
+				'discussion_ledger', CASE
+					WHEN $67::text = '' OR COALESCE((settings.value->>'discussion_revision')::bigint, 0) >= GREATEST(1, $68::bigint)
+					THEN settings.value->>'discussion_ledger'
+					ELSE $67::text END)
+			|| CASE WHEN $65::text = '' THEN jsonb_build_object(
+    'compact_profile',settings.value->'compact_profile','compact_instructions',settings.value->'compact_instructions')
+    ELSE '{}'::jsonb END
+   -- start_op_id is immutable once recorded: any later update keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
 				ELSE '{}'::jsonb END
@@ -302,6 +324,13 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 			return err
 		}
 	}
+	var contentTaint json.RawMessage
+	if s.ContentTaint.Active() {
+		contentTaint, err = json.Marshal(s.ContentTaint.Clone())
+		if err != nil {
+			return err
+		}
+	}
 	_, err = d.pool.Exec(ctx, putNodeSessionSQL,
 		machine, id, s.Pane, s.Launcher, s.Cwd, startedAt, tasks, s.Model, s.ModelFingerprint, s.ModelEffort, s.AppMode, s.AppEffort,
 		s.UltracodeProcess, unknownStart, s.CreationID, s.Incarnation, guest, s.GuestKind, s.ConfigDir, pendingSwitch, engineHistory, pendingHandoff,
@@ -310,19 +339,35 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
 		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.SegmentOperation, s.AutomaticCompacts,
 		s.FreshFork, s.InheritedTitle, s.TodoCreationID, s.RevokedGuestRoomID, jsonOrNil(s.CodexGoalPause), s.RecoveryPending,
-		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy))
+		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy), s.CompactProfile, s.CompactInstructions, s.DiscussionLedger, discussionRevision(s.DiscussionLedger), jsonOrNil(s.PendingModel), s.DesktopSeedRetry, jsonOrNil(contentTaint))
 	return err
 }
 
-// nodeSessionsSQL reads a machine's sessions from the last 60 days through node_sessions_started (0418), with the
-// model settings PutNodeSession keeps beside each one.
+// NodeSessionStop reads the committed marker after the state writer has merged pending
+// snapshots. Neither an unrelated session nor the age of this session affects the lookup.
+func (d *DB) NodeSessionStop(ctx context.Context, machine, id string) (NodeSession, bool, error) {
+	var row NodeSession
+	err := d.pool.QueryRow(ctx, `SELECT s.value->>'stop_cause', (s.value->>'stop_cause_at')::bigint
+		FROM node_sessions n JOIN settings s ON s.key = 'node_model.' || n.machine_id || '.' || n.session_id
+		WHERE n.machine_id = $1 AND n.session_id = $2`, machine, id).Scan(&row.StopCause, &row.StopCauseAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NodeSession{}, false, nil
+	}
+	return row, err == nil, err
+}
+
+// A user stop or exit can arrive long after launch. Keep it for the same 60-day
+// recovery window after the write, or a restart would treat the stop as unknown.
 // settings holds a node_model row for every session ever started, so the row is fetched per session through
 // settings_pkey: a join on the computed key lets the planner hash all of settings instead. The jsonb comes back
 // whole because extracting its fields in an outer SELECT repeats the subquery once per field.
 const nodeSessionsSQL = `SELECT n.session_id, n.pane, n.launcher, n.cwd, n.started_at, n.tasks, n.creation_id, n.incarnation,
 		COALESCE((SELECT s.value FROM settings s WHERE s.key = 'node_model.' || n.machine_id || '.' || n.session_id), '{}')
 		FROM node_sessions n
-		WHERE n.machine_id = $1 AND (n.started_at > now() - interval '60 days' OR n.creation_id <> '')`
+		WHERE n.machine_id = $1 AND (n.started_at > now() - interval '60 days' OR n.creation_id <> ''
+			OR (n.updated_at > now() - interval '60 days' AND
+				(SELECT s.value->>'stop_cause' FROM settings s WHERE s.key = 'node_model.' || n.machine_id || '.' || n.session_id)
+				IN ('user', 'exit')))`
 
 // nodeModel is the node_model.<machine>.<session> settings value PutNodeSession writes.
 type nodeModel struct {
@@ -343,6 +388,7 @@ type nodeModel struct {
 	AppEffort            string          `json:"app_effort"`
 	DesktopPendingModel  string          `json:"desktop_pending_model"`
 	DesktopPendingEffort string          `json:"desktop_pending_effort"`
+	DesktopSeedRetry     *bool           `json:"desktop_seed_retry"`
 	ConfigDir            string          `json:"config_dir"`
 	ModelSource          json.RawMessage `json:"model_source"`
 	// UltracodeProcess and StartedAtUnknown: the ultracode observation of the session's process, and a row stored
@@ -357,6 +403,7 @@ type nodeModel struct {
 	RevokedGuestRoomID   string          `json:"revoked_guest_room_id"`
 	PendingSwitch        json.RawMessage `json:"pending_switch"`
 	MCPPolicy            json.RawMessage `json:"mcp_policy"`
+	PendingModel         json.RawMessage `json:"pending_model"`
 	EngineHistory        json.RawMessage `json:"engine_history"`
 	PendingHandoff       json.RawMessage `json:"pending_handoff"`
 	ModelRecovery        json.RawMessage `json:"model_recovery"`
@@ -387,8 +434,12 @@ type nodeModel struct {
 	SegmentRetired   bool            `json:"segment_retired"`
 	OrcaTerminal     json.RawMessage `json:"orca_terminal"`
 	// The pending compaction checkpoint; a row written before it was kept has none (#24652).
-	RecoveryPending     string `json:"recovery_pending"`
-	RecoveryHookPending bool   `json:"recovery_hook_pending"`
+	DiscussionLedger    string              `json:"discussion_ledger"`
+	CompactProfile      string              `json:"compact_profile"`
+	CompactInstructions string              `json:"compact_instructions"`
+	RecoveryPending     string              `json:"recovery_pending"`
+	RecoveryHookPending bool                `json:"recovery_hook_pending"`
+	ContentTaint        *proto.ContentTaint `json:"content_taint"`
 }
 
 // jsonOrNil is raw, or nil when it holds nothing (empty, or a JSON null).
@@ -420,6 +471,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.AppModeExplicit = m.AppModeExplicit
 		s.AppModeAt = m.AppModeAt
 		s.DesktopPendingModel, s.DesktopPendingEffort = m.DesktopPendingModel, m.DesktopPendingEffort
+		s.DesktopSeedRetry = m.DesktopSeedRetry
 		s.Origin = m.Origin
 		s.OriginKnown = m.OriginKnown
 		s.SideOf, s.SidePromoted = m.SideOf, m.SidePromoted
@@ -431,6 +483,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.UltracodeProcess, s.PendingSwitch, s.EngineHistory = jsonOrNil(m.UltracodeProcess), jsonOrNil(m.PendingSwitch), jsonOrNil(m.EngineHistory)
 		s.MCPPolicy = jsonOrNil(m.MCPPolicy)
 		s.PendingHandoff = jsonOrNil(m.PendingHandoff)
+		s.PendingModel = jsonOrNil(m.PendingModel)
 		s.ModelRecovery = jsonOrNil(m.ModelRecovery)
 		s.IdleCompaction = jsonOrNil(m.IdleCompaction)
 		s.AutomaticCompacts = jsonOrNil(m.AutomaticCompacts)
@@ -452,7 +505,10 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.SegmentInputs = m.SegmentInputs
 		s.SegmentRetired = m.SegmentRetired
 		s.OrcaTerminal = jsonOrNil(m.OrcaTerminal)
+		s.CompactProfile, s.CompactInstructions = m.CompactProfile, m.CompactInstructions
+		s.DiscussionLedger = m.DiscussionLedger
 		s.RecoveryPending, s.RecoveryHookPending = m.RecoveryPending, m.RecoveryHookPending
+		s.ContentTaint = m.ContentTaint.Clone()
 		s.StopCause, s.StopCauseAt = m.StopCause, m.StopCauseAt
 		s.RanAt = m.RanAt
 		if m.StartedAtUnknown {

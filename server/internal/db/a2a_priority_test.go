@@ -62,7 +62,7 @@ func TestA2APriorityQueueAndUnsentHeadPreemption(t *testing.T) {
 		t.Fatalf("fifo-3 (priority_queue=false) = %+v, %v", t3, err)
 	}
 	t1.State = "completed"
-	if ok, err := d.A2AUpdate(ctx, *t1, time.Now().UTC(), nil); err != nil || !ok {
+	if ok, err := d.A2AUpdate(ctx, t1, time.Now().UTC(), nil); err != nil || !ok {
 		t.Fatalf("complete fifo-1: ok=%v err=%v", ok, err)
 	}
 	got2, _ := d.A2AGet(ctx, "fifo-2")
@@ -96,7 +96,7 @@ func TestA2APriorityQueueAndUnsentHeadPreemption(t *testing.T) {
 	}
 	// Complete u1 -> p0 promotes first ahead of u2 and n1!
 	u1.State = "completed"
-	if ok, err := d.A2AUpdate(ctx, *u1, time.Now().UTC(), nil); err != nil || !ok {
+	if ok, err := d.A2AUpdate(ctx, u1, time.Now().UTC(), nil); err != nil || !ok {
 		t.Fatalf("complete pq-u1: ok=%v err=%v", ok, err)
 	}
 	gotP0, _ := d.A2AGet(ctx, "pq-p0")
@@ -106,7 +106,7 @@ func TestA2APriorityQueueAndUnsentHeadPreemption(t *testing.T) {
 	}
 	// Complete p0 -> u2 promotes next ahead of n1!
 	gotP0.State = "completed"
-	if ok, err := d.A2AUpdate(ctx, *gotP0, time.Now().UTC(), nil); err != nil || !ok {
+	if ok, err := d.A2AUpdate(ctx, gotP0, time.Now().UTC(), nil); err != nil || !ok {
 		t.Fatalf("complete pq-p0: ok=%v err=%v", ok, err)
 	}
 	gotU2, _ = d.A2AGet(ctx, "pq-u2")

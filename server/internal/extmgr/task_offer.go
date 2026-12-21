@@ -17,6 +17,7 @@ const maxTaskOffers = 100
 
 type offerQuery struct {
 	keyword, kind, category, client string
+	caps                            extwire.UICapabilities
 	state                           extwire.TaskOfferState
 	zeroConfig                      *bool
 	limit                           int
@@ -32,7 +33,7 @@ func (manager *Manager) DiscoverTaskOffers(ctx context.Context, query string, ki
 func (manager *Manager) discover(ctx context.Context, query offerQuery) []extwire.TaskOffer {
 	lang := manager.contextLang(ctx)
 	query.keyword = strings.ToLower(strings.TrimSpace(query.keyword))
-	snapshots, dormant := manager.extensions.reg.CatalogSnapshots()
+	snapshots, dormant, _ := manager.extensions.reg.CatalogSnapshots()
 	installed := make(map[string]*extension.Extension, len(snapshots)+len(dormant))
 	for _, current := range snapshots {
 		installed[current.Record.ID] = current
@@ -143,8 +144,8 @@ func (query offerQuery) add(matches []extwire.TaskOffer, offer extwire.TaskOffer
 		offer.Contributes["extension_pack"] = append(offer.Contributes["extension_pack"], member.ID)
 	}
 	pages := manifest.UIs()
-	projectOfferUI(&offer, manifest, pages, query.client)
-	if query.client != "" && len(pages) > 0 && len(offer.Contributes) == 0 {
+	query.projectOfferUI(&offer, manifest, pages)
+	if (query.client != "" || query.caps != "") && len(pages) > 0 && len(offer.Contributes) == 0 {
 		return matches
 	}
 	kind := query.kind
@@ -168,12 +169,12 @@ func (query offerQuery) add(matches []extwire.TaskOffer, offer extwire.TaskOffer
 	return append(matches, offer)
 }
 
-func projectOfferUI(offer *extwire.TaskOffer, manifest *extension.Manifest, pages []extension.UIItem, client string) {
+func (query offerQuery) projectOfferUI(offer *extwire.TaskOffer, manifest *extension.Manifest, pages []extension.UIItem) {
 	offer.ClientTier = extwire.OfferHeadless
 	delete(offer.Contributes, "ui")
 	for _, page := range pages {
-		if client != "" {
-			selected, ok := manifest.UIFor(pages, page, client)
+		if query.client != "" || query.caps != "" {
+			selected, ok := manifest.UIForCapabilities(pages, page, query.client, query.caps)
 			if !ok || selected.ID != page.ID {
 				continue
 			}

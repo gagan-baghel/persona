@@ -3,131 +3,29 @@
 package webpublishadapt_test
 
 import (
-	"archive/zip"
-	"bytes"
-	"compress/flate"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	webpublishing "github.com/nwverse/persona/server/extensions/web-publishing"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt/integration"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
-	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 const publishingAdmin = "/api/v1/extensions/" + webpublishadapt.ID + "/-/"
-
-func publishingPackage(test *testing.T) string {
-	test.Helper()
-	source, bundle := test.TempDir(), test.TempDir()
-	for _, dir := range []string{"extensions/web-publishing", "cmd/web-publishing"} {
-		integration.Check(test, os.CopyFS(filepath.Join(source, dir), os.DirFS(filepath.Join("../../..", dir))))
-	}
-	sdk, err := filepath.Abs("../../../../sdk/go")
-	integration.Check(test, err)
-	module := fmt.Sprintf("module github.com/nwverse/persona/server\n\ngo 1.27.1\nrequire github.com/nwverse/persona/sdk/go v0.0.0\nreplace github.com/nwverse/persona/sdk/go => %q\n", sdk)
-	integration.Check(test, os.WriteFile(filepath.Join(source, "go.mod"), []byte(module), 0600))
-	binary := filepath.Join(bundle, webpublishadapt.ID)
-	args := []string{"build"}
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, option := range info.Settings {
-			if option.Key == "-race" && option.Value == "true" {
-				args = append(args, "-race")
-			}
-		}
-	}
-	build := exec.CommandContext(test.Context(), "go", append(args, "-o", binary, "./cmd/web-publishing")...)
-	build.Dir, build.Env = source, append(os.Environ(), "GOWORK=off", "GOPROXY=off")
-	if output, err := build.CombinedOutput(); err != nil {
-		test.Fatalf("standalone build: %v: %s", err, output)
-	}
-	manifest, err := exec.CommandContext(test.Context(), binary, "manifest").Output()
-	integration.Check(test, err)
-	if !bytes.Equal(manifest, webpublishing.Manifest) {
-		test.Fatal("standalone manifest differs from the built-in")
-	}
-	manifest, err = extension.PackagedManifest(manifest, false)
-	integration.Check(test, err)
-	integration.Check(test, os.WriteFile(filepath.Join(bundle, extension.ManifestFile), manifest, 0600))
-	locales := filepath.Join(bundle, extension.L10nDir)
-	integration.Check(test, os.Mkdir(locales, 0700))
-	for lang, raw := range webpublishing.Locales {
-		integration.Check(test, os.WriteFile(filepath.Join(locales, lang+".json"), raw, 0600))
-	}
-	return bundle
-}
-
-func publishingMarket(test *testing.T, database *db.DB, bundle string) string {
-	test.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	integration.Check(test, err)
-	previous := extension.Official
-	test.Cleanup(func() { extension.Official = previous })
-	extension.Official = extension.OfficialMarket{Spec: "github:example/pages", SigningKey: extension.FormatSigningKey(public)}
-	assets := test.TempDir()
-	server := httptest.NewTLSServer(http.FileServer(http.Dir(assets)))
-	test.Cleanup(server.Close)
-	ca := filepath.Join(test.TempDir(), "ca.pem")
-	integration.Check(test, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600))
-	const id = "official"
-	manifest, err := os.ReadFile(filepath.Join(bundle, extension.ManifestFile))
-	integration.Check(test, err)
-	var archive bytes.Buffer
-	writer := zip.NewWriter(&archive)
-	writer.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
-		return flate.NewWriter(out, flate.BestSpeed)
-	})
-	integration.Check(test, writer.AddFS(os.DirFS(bundle)))
-	integration.Check(test, writer.Close())
-	integration.Check(test, os.WriteFile(filepath.Join(assets, id+".zip"), archive.Bytes(), 0600))
-	pkg := extension.MarketPackage{Platforms: []string{extension.Platform()}, URL: server.URL + "/" + id + ".zip", SHA256: fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())), Size: int64(archive.Len())}
-	payload, err := json.Marshal(extension.MarketIndex{MarketVersion: 1, Name: id, Extensions: []extension.MarketEntry{{Manifest: manifest, Packages: []extension.MarketPackage{pkg}}}})
-	integration.Check(test, err)
-	index, err := extension.SignCatalog(payload, private)
-	integration.Check(test, err)
-	verified, err := extension.ParseCatalog(index, extension.Official.SigningKey)
-	integration.Check(test, err)
-	if len(verified.Index.Extensions) != 1 || verified.SignedBy != extension.Official.SigningKey {
-		test.Fatalf("invalid %s catalog: %v", id, verified.Warnings)
-	}
-	now := time.Now()
-	integration.Check(test, database.PutExtensionMarket(test.Context(), extension.MarketRecord{ID: id, Spec: extension.Official.Spec + "@" + id, SigningKey: extension.Official.SigningKey, Index: index, FetchedAt: &now, AddedAt: now}))
-	return ca
-}
 
 type marketClient struct{ host *extmgr.Manager }
 
 func (client *marketClient) admin(test *testing.T, method, path, body string, status int) []byte {
 	test.Helper()
-	req := httptest.NewRequestWithContext(test.Context(), method, path, strings.NewReader(body))
-	req.Header.Set(extwire.HeaderOwner, "1")
-	req.Header.Set(extwire.HeaderRole, "full")
-	reply := httptest.NewRecorder()
-	client.host.ServeHTTP(reply, req)
-	if reply.Code != status {
-		test.Fatalf("%s %s: %d want %d: %.500s", method, path, reply.Code, status, reply.Body.String())
-	}
-	return reply.Body.Bytes()
+	return integration.Admin(test, client.host, method, path, body, status)
 }
 
 func (client *marketClient) preview(test *testing.T, market string, status int) extension.Preview {
@@ -156,7 +54,7 @@ func TestPublishingHandoffAndRestart(test *testing.T) {
 	const id = webpublishadapt.ID
 	ctx := test.Context()
 	store := integration.Database(test)
-	ca := publishingMarket(test, store, publishingPackage(test))
+	ca := integration.SignedMarket(test, store, "../../..", id)
 	dir, err := os.MkdirTemp("", "wp-")
 	integration.Check(test, err)
 	test.Cleanup(func() { os.RemoveAll(dir) })

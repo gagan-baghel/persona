@@ -29,8 +29,8 @@ func TestOfficeCLI(t *testing.T) {
 		}
 		return
 	}
-	if !strings.Contains(nodecmd.Usage(), "  personad office docx|pptx|xlsx|check …\n") {
-		t.Fatal("missing Office usage")
+	if usage := nodecmd.Usage(); strings.Count(usage, "  personad office ") != 1 || !strings.Contains(usage, "  personad office docx|pptx|xlsx|check …\n") {
+		t.Fatal("expected exactly one Office command with the supported subcommands")
 	}
 	dir := t.TempDir()
 	standalone := buildOfficeSkill(t)

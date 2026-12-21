@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 // A node from before titles were cut answers sessions.history with its agents' titles whole, an opening prompt among
@@ -20,12 +20,12 @@ func TestSessionsHistoryCarriesBoundedTitles(t *testing.T) {
 	h := newTestHub(t)
 	now := time.Now().UTC().Add(-time.Minute)
 	long := strings.Repeat("请把这个页面的布局改成两栏。", 2500)
-	row := func(s proto.Session) sessionhistory.Row {
-		var r sessionhistory.Row
-		r.Session, r.Source = s, sessionhistory.SourceClaude
+	row := func(s proto.Session) historywire.Row {
+		var r historywire.Row
+		r.Session, r.Source = s, historywire.SourceClaude
 		return r
 	}
-	historyNode(t, h, "ma", nodeHistory([]sessionhistory.Row{
+	historyNode(t, h, "ma", nodeHistory([]historywire.Row{
 		row(proto.Session{SessionID: "long", Title: long, Status: proto.StatusOffline, UpdatedAt: now}),
 		row(proto.Session{SessionID: "short", Title: "Fix the login page", Status: proto.StatusOffline, UpdatedAt: now.Add(-time.Hour)}),
 	}))
@@ -36,7 +36,7 @@ func TestSessionsHistoryCarriesBoundedTitles(t *testing.T) {
 		t.Fatalf("%d %s", code, body)
 	}
 	var resp struct {
-		Sessions []sessionhistory.Row `json:"sessions"`
+		Sessions []historywire.Row `json:"sessions"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatal(err)

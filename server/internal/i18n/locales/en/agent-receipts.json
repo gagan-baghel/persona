@@ -17,6 +17,6 @@
   "plan_permission_scope": "Even if the tool says the user approved, this approval covers the plan only. Writes may still require separate permission.",
   "question_answer_attribution": "{actor} answered these questions; this was not the user's own answer.",
   "readonly_plan_exit_feedback": "This task is read-only. Stay in plan mode; do not submit a plan for implementation or ask to leave plan mode.",
-  "readonly_write_feedback": "This task is read-only. Do not write files, redirect output, change configuration or run mutating commands. Use reading and search tools and report through Persona.",
+  "readonly_write_feedback": "This task is read-only. Persona blocked an operation that could change data. Use Read or Grep to inspect files. If changes are necessary, request a writable task via report_to_supervisor.",
   "feedback_label": " Feedback: "
 }

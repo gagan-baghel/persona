@@ -438,6 +438,7 @@
           "build": 100,
           "channel": "release",
           "can_update": true,
+          "why_not": "The Persona server needs recovery. Check the recovery instructions on the computer running the Persona server.",
           "latest": {
             "version": "v2.0.0",
             "build": 200,

@@ -3,7 +3,7 @@
 // machines shows the empty state, and one that cannot be reached at all says it cannot see them.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Machine, MachineMetrics } from "../lib/types";
 import { chooseManager, resetManagerChoice } from "../lib/manager-choice";
 import { currentRoster, resetRoster, setRoster } from "../lib/managers";
@@ -82,6 +82,23 @@ afterEach(() => {
 });
 
 describe("Machines", () => {
+  // The route cases open the computer page and its tool panels, lazy pages whose first load is a cold transform. Inside
+  // "opens every tool on B" that took 7 s or more on Windows, past the 5 s limit, and the timed-out case's act() calls
+  // then overlapped the next case's and left React's act scope open: every later case rendered nothing (#32679).
+  // Loading those chunks once here, with their own budget, keeps that out of the cases; each case still opens them
+  // through its links. Not loadPages(): it would load all 155 lazy pages this file's graph registers.
+  beforeAll(async () => {
+    await Promise.all([
+      import("./machines/MachineDetail"),
+      import("./machines/FileBrowserPanel"),
+      import("./machines/StoragePanel"),
+      import("./machines/ServicesPanel"),
+      import("./machines/NetworkPanel"),
+      import("./machines/ToolchainPanel"),
+      import("./machines/PortsProcessesPanel"),
+    ]);
+  }, 60_000);
+
   it("puts cards first and assistant resources last under Computers, the usage summary above them in every view", async () => {
     fake.machines = ["a", "b"].map(id => ({ id, name: id, online: true }));
     metricsReplies["/api/v1/metrics"] = [{

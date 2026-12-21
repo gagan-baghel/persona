@@ -7,7 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePalette, openPalette, usePalette } from "../lib/palette";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -68,9 +68,9 @@ describe("the node's commands in the palette", () => {
   });
 
   it("are not imported by the first screen's sidebar, its node dialogs or the app shell", () => {
-    for (const file of ["./Sidebar.tsx", "./NodePrompt.tsx", "../App.tsx"]) {
+    for (const file of ["./shell/navigation/Sidebar.tsx", "./shell/overlays/NodePrompt.tsx", "../App.tsx"]) {
       const source = readFileSync(new URL(file, import.meta.url), "utf8");
-      expect(source, file).not.toMatch(/["']\.\.?\/(?:lib\/)?node-palette["']/);
+      expect(source, file).not.toMatch(/["'](?:\.\.?\/)+(?:lib\/)?node-palette["']/);
     }
   });
 });

@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -28,9 +29,11 @@ import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
 import persona.core.contracts.parseTime
 import persona.core.contracts.api.Run
+import persona.core.contracts.api.ScheduledRunPhase
 import persona.core.contracts.api.ScheduledTask
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
 import persona.feature.assistant.R
 import kotlinx.coroutines.flow.filter
@@ -82,6 +85,8 @@ internal fun TaskRow(
 ) {
     val palette = PersonaTheme.palette
     val failed = lastRun?.failed == true
+    val running = lastRun?.phase == ScheduledRunPhase.Running
+    val unconfirmed = lastRun?.phase == ScheduledRunPhase.Unconfirmed || lastRun?.phase is ScheduledRunPhase.Unknown
     val title = task.displayTitle(say)
     val skippedPending = task.enabled && parseTime(task.skipNextAt) != null
     val hasSkipAction = skipNextTarget(task) != null
@@ -116,9 +121,23 @@ internal fun TaskRow(
             chevron = false,
         ) {
             Box(Modifier.stableAlpha(if (task.enabled) 1f else 0.55f)) {
-                JAvatar(task.title, icon = taskIcon(task.title, task.repeat),
-                    badge = when { failed -> PhIcons.Warning; task.byAssistant -> PhIcons.Sparkle; else -> null },
-                    badgeColor = if (failed) palette.danger.dot else null)
+                JAvatar(
+                    task.title,
+                    icon = taskIcon(task.title, task.repeat),
+                    badge = when {
+                        failed -> PhIcons.Warning
+                        running -> PersonaIcons.inProgress
+                        unconfirmed -> PersonaIcons.info
+                        task.byAssistant -> PhIcons.Sparkle
+                        else -> null
+                    },
+                    badgeColor = when {
+                        failed -> palette.danger.dot
+                        running -> palette.working.dot
+                        unconfirmed -> palette.caution
+                        else -> null
+                    },
+                )
             }
             Spacer(Modifier.width(Tokens.Space.m))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
@@ -129,11 +148,20 @@ internal fun TaskRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (skippedPending) {
-                    JTag(
-                        text = stringResource(R.string.assistant_proactive_skipped_tag),
-                        modifier = Modifier.testTag("task-skip-tag-${task.id}"),
-                        status = Status.Waiting,
+                val tags = task.normalizedTags
+                if (skippedPending || tags.isNotEmpty()) {
+                    ScheduleTaskTagBadges(
+                        tags = tags,
+                        taskId = task.id,
+                        leading = if (skippedPending) {
+                            {
+                                JTag(
+                                    text = stringResource(R.string.assistant_proactive_skipped_tag),
+                                    modifier = Modifier.testTag("task-skip-tag-${task.id}"),
+                                    status = Status.Waiting,
+                                )
+                            }
+                        } else null,
                     )
                 }
                 Text(
@@ -162,8 +190,10 @@ internal fun OneOffRow(
     task: ScheduledTask, machines: List<Machine>, say: ProactiveText, now: Instant, zone: ZoneId, position: GroupPosition, busy: Boolean,
     onOpen: () -> Unit, onMore: () -> Unit,
 ) {
+    val palette = PersonaTheme.palette
     val title = task.displayTitle(say)
     val at = parseTime(task.at)
+    val tags = task.normalizedTags
     val lines = listOfNotNull(
         at?.let { stringResource(R.string.assistant_proactive_moment_until, say.moment(it, now, zone), say.until(it, now, zone)) },
         task.whereLine(say, machines),
@@ -174,40 +204,75 @@ internal fun OneOffRow(
     )
     JGroupItem(position) {
         JRow(
-            title, subtitle = lines.joinToString("\n"), subtitleLines = lines.size + 1,
-            leading = {
-                Box(Modifier.stableAlpha(if (task.enabled) 1f else 0.55f)) {
-                    JAvatar(title, icon = if (task.origin != null) PhIcons.ArrowBendUpLeft else PhIcons.BellRinging)
-                }
-            },
             trailing = {
                 if (busy) JSpinner(Modifier.size(Tokens.Space.Standard.xl))
                 else JIconButton(PhIcons.DotsThree, stringResource(R.string.assistant_proactive_actions_for, title), onMore)
             },
             onClick = onOpen, onLongClick = onMore, chevron = false,
-        )
+        ) {
+            Box(Modifier.stableAlpha(if (task.enabled) 1f else 0.55f)) {
+                JAvatar(title, icon = if (task.origin != null) PhIcons.ArrowBendUpLeft else PhIcons.BellRinging)
+            }
+            Spacer(Modifier.width(Tokens.Space.m))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+                Text(
+                    text = title,
+                    style = PersonaTheme.type.body,
+                    color = palette.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (tags.isNotEmpty()) {
+                    ScheduleTaskTagBadges(tags = tags, taskId = task.id)
+                }
+                Text(
+                    text = lines.joinToString("\n"),
+                    style = PersonaTheme.type.caption,
+                    color = palette.ink2,
+                    maxLines = lines.size + 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
-/** One run: how it went, when, and why when it did not run. Opens the conversation it started. */
+internal data class RunPhaseVisual(val icon: PhIcon, val tint: Color)
+
+/**
+ * Semantic icon and palette tint for each scheduled run phase.
+ * Only [ScheduledRunPhase.Succeeded] earns the green check; receipt, running, unconfirmed/unknown and legacy `ok`
+ * stay clearly distinct from both confirmed success and definite failure.
+ */
+internal fun runPhaseVisual(phase: ScheduledRunPhase, palette: PersonaPalette): RunPhaseVisual = when (phase) {
+    ScheduledRunPhase.Succeeded -> RunPhaseVisual(PersonaIcons.success, palette.done.dot)
+    ScheduledRunPhase.Running -> RunPhaseVisual(PersonaIcons.inProgress, palette.working.dot)
+    ScheduledRunPhase.Accepted -> RunPhaseVisual(PersonaIcons.time, palette.ink3)
+    ScheduledRunPhase.Unconfirmed, is ScheduledRunPhase.Unknown -> RunPhaseVisual(PersonaIcons.info, palette.caution)
+    ScheduledRunPhase.Failed -> RunPhaseVisual(PhIcons.WarningCircle, palette.danger.dot)
+    ScheduledRunPhase.Skipped -> RunPhaseVisual(PhIcons.ClockCountdown, palette.ink3)
+    ScheduledRunPhase.LegacyRan -> RunPhaseVisual(PersonaIcons.time, palette.ink3)
+}
+
+/** One run: its phase, when, and detail. Opens the recorded execution chat or explicitly identified source chat. */
 @Composable
 internal fun RunRow(
-    run: Run, title: String, time: String, position: GroupPosition, conversation: SessionKey?, say: ProactiveText,
+    run: Run, title: String, time: String, position: GroupPosition, chatTarget: RunChatTarget?, say: ProactiveText,
     onOpen: (SessionKey) -> Unit,
 ) {
     val palette = PersonaTheme.palette
-    val outcome = run.outcome
-    val (icon, tint) = when (outcome) {
-        RunOutcome.Ran -> PhIcons.CheckCircle to palette.done.dot
-        RunOutcome.Failed -> PhIcons.WarningCircle to palette.danger.dot
-        RunOutcome.Skipped -> PhIcons.ClockCountdown to palette.ink3
-        RunOutcome.Unknown -> PhIcons.Question to palette.ink3
-    }
+    val visual = runPhaseVisual(run.resolvedPhase, palette)
+    val statusWord = run.statusWord(say)
+    val detail = run.detail(say, isSourceChat = chatTarget?.isSource == true)
+    val rowModifier = if (run.id.isNotBlank()) Modifier.testTag("proactive-run-${run.id}") else Modifier
     JGroupItem(position) {
         JRow(
-            title, subtitle = listOf(time, run.detail(say)).filter { it.isNotBlank() && it != title }.joinToString("\n"), subtitleLines = 3,
-            leading = { JIcon(icon, stringResource(outcome.word), size = Tokens.Space.xl, tint = tint, selected = true) },
-            onClick = conversation?.let { key -> { onOpen(key) } },
+            title,
+            modifier = rowModifier,
+            subtitle = listOf(time, detail).filter { it.isNotBlank() && it != title }.joinToString("\n"),
+            subtitleLines = 3,
+            leading = { JIcon(visual.icon, statusWord, size = Tokens.Space.xl, tint = visual.tint, selected = true) },
+            onClick = chatTarget?.session?.let { key -> { onOpen(key) } },
         )
     }
 }

@@ -12,7 +12,7 @@
     <string name="agents_close_space_empty">There are no sessions to close in this space.</string>
     <string name="agents_close_space_limit_reached">A space can be closed with up to %1$d sessions. Close individual sessions first.</string>
     <string name="agents_close_space_forbidden">A full-access device is required to close a space.</string>
-    <string name="agents_close_space_unavailable">This hub can’t close spaces yet. Update it first.</string>
+    <string name="agents_close_space_unavailable">This Persona server can’t close spaces yet. Update it first.</string>
     <string name="agents_close_space_failed">Couldn’t close the space.</string>
     <string name="agents_close_space_unconfirmed">The close couldn’t be confirmed. Check this space and Archived sessions before trying again.</string>
     <string name="agents_close_space_error_busy">A session in this space became busy. Nothing was closed.</string>

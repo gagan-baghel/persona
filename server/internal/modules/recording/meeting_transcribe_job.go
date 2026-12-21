@@ -3,14 +3,14 @@ package recording
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extwire"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
@@ -100,9 +100,9 @@ func (r *hubRun) runJob(j *liveJob) {
 	s := r.s
 	ctx := s.runCtx()
 	r.mu.Lock()
-	e := r.e
+	w := r.e
 	r.mu.Unlock()
-	_, rec, err := writersOf(e).LiveRead(r.id)
+	_, rec, err := w.LiveRead(r.id)
 	if err != nil {
 		r.jobFailed(j, extwire.TEUpstreamUnavailable, err)
 		return
@@ -491,18 +491,18 @@ func (r *hubRun) usage(j *liveJob, seconds float64, sessions int) {
 	if add > 0 {
 		j.usage = seconds
 	}
-	e := r.e
+	w := r.e
 	r.mu.Unlock()
 	if add <= 0 {
 		return
 	}
 	r.s.logf("recording %s: transcription usage %.1f s billed (live job: %.1f s, %d session(s))", r.id, add, seconds, sessions)
-	r.s.addUsage(e, r.id, add)
+	r.s.addUsage(w, r.id, add)
 }
 
 // addUsage adds seconds to recording id's billed transcription seconds.
-func (s *Recordings) addUsage(e *kb.Engine, id string, seconds float64) {
-	if _, err := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+func (s *Recordings) addUsage(w *writers.Writers, id string, seconds float64) {
+	if _, err := w.TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		t.UsageSeconds += seconds
 		return nil
 	}); err != nil && !errors.Is(err, kbwire.ErrNotFound) && !errors.Is(err, recordingwire.ErrRecordingDeleted) {

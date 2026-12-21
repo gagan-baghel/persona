@@ -91,8 +91,8 @@ func TestSentRowKeepsHowAPolicyLetAWriteThrough(t *testing.T) {
 		if err := json.Unmarshal(row.LetThrough, &got); err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != len(tc.want) {
-			t.Fatalf("let_through = %v, want %v", got, tc.want)
+		if !hasValidSentEventID(got) || len(got) != len(tc.want)+1 {
+			t.Fatalf("let_through = %v, want %v plus outbound_event_id", got, tc.want)
 		}
 		for k, v := range tc.want {
 			if got[k] != v {

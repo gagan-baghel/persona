@@ -24,7 +24,7 @@ const transcript = vi.hoisted(() => ({ items: [] as Item[], loading: false, erro
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-const { Header } = await import("./ChatView");
+const { Header } = await import("../shell/chat/ChatView");
 const { clearSidebarLocate, getPendingSidebarLocate, onSidebarLocate } = await import("../../lib/sidebar-api");
 const { reset } = await import("../../lib/store");
 const { initI18n, t } = await import("../../i18n");
@@ -83,8 +83,8 @@ describe("ChatView locate-in-sidebar toolbar button", () => {
     expect(btn!.getAttribute("title")).toBeNull();
     expect(btn!.getAttribute("aria-pressed")).toBeNull();
     expect(tip?.textContent).toBe("在侧栏定位当前对话");
-    expect(tip?.className).toContain("peer-hover/locate:visible");
-    expect(tip?.className).toContain("peer-focus-visible/locate:visible");
+    expect(tip?.className).toContain("peer-hover/header:visible");
+    expect(tip?.className).toContain("peer-focus-visible/header:visible");
 
     // Placed immediately to the left of the overview list icon in DOM order.
     expect(btn!.compareDocumentPosition(overviewBtn!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

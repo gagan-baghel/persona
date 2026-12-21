@@ -21,26 +21,69 @@ func (r *Runner) Body(f *modapi.BriefSnapshot, title string) modapi.BriefBody {
 	if f == nil {
 		return modapi.BriefBody{}
 	}
-	b := modapi.BriefBody{
-		TopicProgress:    f.TopicProgress,
-		Contributions:    f.Contributions,
-		Confirmations:    f.Confirmations,
-		Title:            title,
-		At:               f.At,
-		Hours:            int(Window / time.Hour),
-		WaitingUnknown:   f.WaitingUnknown,
-		DoneTotal:        f.DoneTotal,
-		Failed:           f.Failed,
-		FailedTotal:      f.FailedTotal,
-		Waiting:          []modapi.BriefBodyRow{},
-		Done:             []modapi.BriefBodyDone{},
-		Accept:           []modapi.BriefBodyRow{},
-		ProgressTotal:    f.ProgressTotal,
-		Progress:         []modapi.BriefBodyProgress{},
-		Directions:       f.Directions,
-		DisabledRoutines: f.DisabledRoutines,
+	b := baseFeedBody(f, title)
+	for _, x := range f.Accept {
+		out := feedRow(x)
+		out.Title, out.Detail, out.AskedAt = r.feedTodoTitle(x.ID), cmp.Or(x.Detail, f.Changed[x.ID]), x.Asked
+		out.EvidenceLink = x.EvidenceLink
+		if a, ok := f.Asks[x.ID]; ok {
+			out.Links = a.Links
+			out.Verdict, out.Outcome = a.Verdict, a.Outcome
+			if a.Decide {
+				out.Recommend = a.Recommend
+			}
+		}
+		if out.Detail == out.Verdict || out.Detail == out.Title {
+			out.Detail = ""
+		}
+		b.Accept = append(b.Accept, out)
 	}
-	b.DeferredSupervision = f.DeferredSupervision
+	if r.todos != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, fup := range r.todos.StalePRFollowups(ctx, f.At, f.Lang) {
+			if fup.Title == "" {
+				fup.Title = r.feedTodoTitle(fup.TodoID)
+			}
+			b.PRFollowups = append(b.PRFollowups, fup)
+		}
+	}
+	return b
+}
+
+func (r *Runner) feedTodoTitle(id string) string {
+	if r.todos != nil {
+		if title, ok := r.todos.TodoTitle(id); ok {
+			return title
+		}
+	}
+	return id
+}
+
+// baseFeedBody assembles the saved sections. Acceptance and follow-ups need current titles.
+// Required lists must encode as [] even when no rows were collected.
+func baseFeedBody(f *modapi.BriefSnapshot, title string) modapi.BriefBody {
+	b := modapi.BriefBody{
+		TopicProgress:       f.TopicProgress,
+		DeferredSupervision: f.DeferredSupervision,
+		Contributions:       f.Contributions,
+		Confirmations:       f.Confirmations,
+		Title:               title,
+		At:                  f.At,
+		Hours:               int(Window / time.Hour),
+		WaitingUnknown:      f.WaitingUnknown,
+		DoneTotal:           f.DoneTotal,
+		Failed:              f.Failed,
+		FailedTotal:         f.FailedTotal,
+		Waiting:             feedChatRows(f.Waiting),
+		LaterTotal:          f.LaterTotal,
+		Done:                []modapi.BriefBodyDone{},
+		Accept:              []modapi.BriefBodyRow{},
+		ProgressTotal:       f.ProgressTotal,
+		Progress:            []modapi.BriefBodyProgress{},
+		Directions:          f.Directions,
+		DisabledRoutines:    f.DisabledRoutines,
+	}
 	if b.Failed == nil {
 		b.Failed = []modapi.BriefFailure{}
 	}
@@ -64,52 +107,9 @@ func (r *Runner) Body(f *modapi.BriefSnapshot, title string) modapi.BriefBody {
 		Attempts:               f.NorthStar.Attempts,
 		OK:                     f.NorthStar.OK,
 	}
-	row := func(x modapi.BriefBoardRow) modapi.BriefBodyRow {
-		return modapi.BriefBodyRow{
-			ID:      x.ID,
-			Title:   x.Summary,
-			From:    x.From,
-			Link:    x.Link,
-			WaitedS: int64(x.Waited / time.Second),
-			Nudged:  x.Nudged,
-		}
+	if len(f.Later) > 0 {
+		b.Later = feedChatRows(f.Later)
 	}
-	// A row of what waits in a chat: the chat it came from, for the apps to open (the tasks to verify open their to-do).
-	chatRow := func(x modapi.BriefBoardRow) modapi.BriefBodyRow {
-		out := row(x)
-		if x.Session != "" {
-			out.MachineID, out.SessionID = x.Machine, x.Session
-		}
-		return out
-	}
-	for _, x := range f.Waiting {
-		b.Waiting = append(b.Waiting, chatRow(x))
-	}
-	for _, x := range f.Accept {
-		out := row(x)
-		out.Title, out.Detail, out.AskedAt = x.ID, cmp.Or(x.Detail, f.Changed[x.ID]), x.Asked
-		out.EvidenceLink = x.EvidenceLink
-		if a, ok := f.Asks[x.ID]; ok {
-			out.Links = a.Links
-			out.Verdict, out.Outcome = a.Verdict, a.Outcome
-			if a.Decide {
-				out.Recommend = a.Recommend
-			}
-		}
-		if r.todos != nil {
-			if title, ok := r.todos.TodoTitle(x.ID); ok {
-				out.Title = title
-			}
-		}
-		if out.Detail == out.Verdict || out.Detail == out.Title {
-			out.Detail = ""
-		}
-		b.Accept = append(b.Accept, out)
-	}
-	for _, x := range f.Later {
-		b.Later = append(b.Later, chatRow(x))
-	}
-	b.LaterTotal = f.LaterTotal
 	if f.Setup != nil {
 		b.Setup = f.Setup.Suggestions
 	}
@@ -119,20 +119,26 @@ func (r *Runner) Body(f *modapi.BriefSnapshot, title string) modapi.BriefBody {
 	for _, p := range f.Progress {
 		b.Progress = append(b.Progress, modapi.BriefBodyProgress{ID: p.ID, Title: p.Title, Stage: p.Stage, StageKind: p.StageKind})
 	}
-	if r.todos != nil {
-		briefCtx, briefCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		for _, fup := range r.todos.StalePRFollowups(briefCtx, f.At, f.Lang) {
-			if fup.Title == "" {
-				fup.Title = fup.TodoID
-				if t, ok := r.todos.TodoTitle(fup.TodoID); ok {
-					fup.Title = t
-				}
-			}
-			b.PRFollowups = append(b.PRFollowups, fup)
-		}
-		briefCancel()
-	}
 	return b
+}
+
+func feedRow(x modapi.BriefBoardRow) modapi.BriefBodyRow {
+	return modapi.BriefBodyRow{
+		ID: x.ID, Title: x.Summary, From: x.From, Link: x.Link,
+		WaitedS: int64(x.Waited / time.Second), Nudged: x.Nudged,
+	}
+}
+
+// Waiting and Later open the source chat. Acceptance rows open only their to-do.
+func feedChatRows(rows []modapi.BriefBoardRow) []modapi.BriefBodyRow {
+	out := make([]modapi.BriefBodyRow, len(rows))
+	for i, x := range rows {
+		out[i] = feedRow(x)
+		if x.Session != "" {
+			out[i].MachineID, out[i].SessionID = x.Machine, x.Session
+		}
+	}
+	return out
 }
 
 // writeFeed writes a run's facts into its conversation, with the time it was sent as its time: after the run's ⏰ message.

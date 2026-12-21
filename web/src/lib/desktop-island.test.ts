@@ -5,7 +5,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { DesktopIslandSignals, ISLAND_ROWS, islandState, setIslandOn } from "./desktop-island";
+import { DesktopIslandSignals, setIslandOn } from "./desktop-island";
+import { ISLAND_ROWS, islandState } from "./desktop-island-runtime";
 import type { DesktopIslandState } from "./desktop-types";
 import type { Interaction, Session } from "./types";
 

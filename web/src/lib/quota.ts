@@ -6,8 +6,8 @@ import { formatTokens } from "./tokens";
 
 export function modelQuotaReason(list: LauncherModels | null | undefined, id: string): string | undefined {
   const limits = list?.unavailable_models;
-  if (!limits || !Object.prototype.hasOwnProperty.call(limits, id)) return undefined;
   if (list?.pending_quota_models?.includes(id)) return t("ui-modelpanel.quota_pending");
+  if (!limits || !Object.prototype.hasOwnProperty.call(limits, id)) return undefined;
   const reset = limits[id];
   const exhausted = t("ui-modelpanel.quota_exhausted");
   if (!reset) return exhausted;

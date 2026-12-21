@@ -47,6 +47,12 @@
   "errorSessionExpired": {
     "message": "登录已失效或被撤销，请点击浏览器工具栏中的 Persona 扩展图标重新扫码登录。"
   },
+  "errorUpdateExtension": {
+    "message": "请更新 Persona 浏览器扩展。"
+  },
+  "errorUpdateServer": {
+    "message": "请更新 Persona 服务端。"
+  },
   "errorSendFailed": {
     "message": "发送失败：$REASON$",
     "placeholders": {
@@ -125,16 +131,16 @@
     "message": "划词时显示快捷按钮"
   },
   "popupToggleSelectionHint": {
-    "message": "关闭后仍可通过选中文字后右键菜单发送到 Persona。"
+    "message": "开启后，选中文字时会显示“问 Persona”。关闭时仍可从弹窗评论。"
   },
   "popupUrlRulesModeLabel": {
-    "message": "「询问 Persona」按钮的显示范围"
+    "message": "网页工具的适用范围"
   },
   "popupUrlRulesModeBlacklist": {
-    "message": "除屏蔽网站外，所有网页都显示"
+    "message": "除已屏蔽网站外的所有网站"
   },
   "popupUrlRulesModeWhitelist": {
-    "message": "仅在允许的网站上显示"
+    "message": "仅限允许的网站"
   },
   "popupUrlRulesListLabel": {
     "message": "每行一条域名或通配符规则"
@@ -162,6 +168,14 @@
   },
   "popupSignOutAnyway": {
     "message": "仅本地退出"
+  },
+  "popupSignOutUpgrade": {
+    "message": "$UPDATE$你可以先在本地退出，之后在「设置 › 设备」中撤销此次登录。",
+    "placeholders": {
+      "update": {
+        "content": "$1"
+      }
+    }
   },
   "popupSignOutRevokeFailed": {
     "message": "无法连接 Persona 撤销此次登录（$REASON$）。可先仅在本地退出，之后在「设置 › 设备」中撤销。",
@@ -205,7 +219,7 @@
     "message": "在当前网站关闭"
   },
   "commandTogglePersona": {
-    "message": "在此网站开启或关闭 Persona"
+    "message": "切换划词按钮"
   },
   "commandAnnotatePage": {
     "message": "点选或标注当前页面的元素"
@@ -214,7 +228,7 @@
     "message": "在当前页面选择元素"
   },
   "popupPickElementCtaHint": {
-    "message": "悬停高亮，方向键沿 DOM 树调整，然后写评论"
+    "message": "选择元素或框选区域，添加备注。"
   },
   "popupPickElementReloadRetry": {
     "message": "刷新页面并重试"
@@ -226,13 +240,13 @@
     "message": "已在此网站关闭 Persona。"
   },
   "popupPickElementDisabledHint": {
-    "message": "请先打开下方的「元素选择与标注」开关。"
+    "message": "请在“网页工具与快捷方式”中开启元素选择与标注。"
   },
   "popupPickElementNoTab": {
     "message": "没有找到活动网页标签。"
   },
   "popupPickElementUnsupportedPage": {
-    "message": "请在普通的 http(s) 网页上使用元素选择。"
+    "message": "请在普通网页上使用此工具。"
   },
   "annotationBlockedSiteToast": {
     "message": "已在此网站关闭 Persona"
@@ -244,10 +258,10 @@
     "message": "元素选择与标注"
   },
   "popupToggleAnnotateHint": {
-    "message": "关闭后移除元素选择入口，并忽略其快捷键（本浏览器配置）。"
+    "message": "开启后，可从弹窗或评论框选择网页元素。关闭后会退出并隐藏选择工具。"
   },
   "popupInPageHotkeysHint": {
-    "message": "当浏览器（如 Dia）不下发快捷键时，也在网页内直接响应上方按键；会自动跟随你的实际绑定，出厂默认为 ⌘/Ctrl+Shift+E（元素选择）。与网站冲突时可关闭。"
+    "message": "开启后，可用快捷键切换划词按钮或启动已启用的标注工具。关闭后两个快捷键都不生效。"
   },
   "popoverPickElement": {
     "message": "改为选择页面元素"
@@ -268,7 +282,7 @@
     "message": "浏览器未绑定该命令；Persona 会在网页内直接监听此组合键。点「修改快捷键」可设为浏览器全局快捷键。"
   },
   "popupShortcutHint": {
-    "message": "打开 chrome://extensions/shortcuts 修改。Mac 上请用 ⌘ 代替 Ctrl。"
+    "message": "浏览器未分配快捷键时，在网页上使用此处显示的按键。Mac 上用 ⌘ 代替 Ctrl。"
   },
   "annotationInspectHint": {
     "message": "点击选择元素 · ↑ 父元素 ↓ 子元素 ← → 兄弟元素 · Shift+点击多选 · 回车标注"
@@ -392,5 +406,17 @@
   },
   "errorSendUncertain": {
     "message": "无法确认是否送达。重试将检查同一次发送，不会更换收件会话。"
+  },
+  "popupCommentSelection": {
+    "message": "评论选中的文字"
+  },
+  "popupPageTools": {
+    "message": "网页工具与快捷方式"
+  },
+  "popupToggleContextMenus": {
+    "message": "右键菜单"
+  },
+  "popupToggleContextMenusHint": {
+    "message": "开启后，右键可评论选中文字或在当前网站停用 Persona。关闭后移除这两项。"
   }
 }

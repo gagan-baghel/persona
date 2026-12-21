@@ -3,17 +3,21 @@ package schedule
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -333,5 +337,91 @@ func TestBriefingManualDoesNotDisplacePendingDispatch(t *testing.T) {
 	manager.WaitInflight()
 	if host.sendCount() != 1 || !manager.sched.Tasks[0].LastRun.Equal(task.LastRun) {
 		t.Fatal("pending occurrence did not retain its original admission")
+	}
+}
+
+type briefingLogHost struct {
+	*kernelTestHost
+	logs []string
+}
+
+func (h *briefingLogHost) Logf(format string, args ...any) {
+	h.logs = append(h.logs, fmt.Sprintf(format, args...))
+}
+
+func TestBriefingPostgresDeliveryEvidence(t *testing.T) {
+	store, task := kernelFixture(t)
+	ctx := t.Context()
+	if err := store.PutSetting(ctx, BriefFallbacksKey, map[string]time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	id := briefingadapt.FallbackID(task.ID, task.At)
+	key, mirror := "sent:push:"+id, "sent:mirror:"+id
+	component, host := kernelManager(t, store, task)
+	logged := &briefingLogHost{kernelTestHost: host}
+	component.host = logged
+	check := func(want string) {
+		t.Helper()
+		for _, line := range logged.logs {
+			if strings.Contains(line, key) && strings.Contains(line, want) {
+				logged.logs = nil
+				return
+			}
+		}
+		t.Fatalf("missing %q in %v", want, logged.logs)
+	}
+
+	// A stale writer must not reserve a receipt. A successor can still submit.
+	kernelWriter(t, store)
+	if component.ClaimFallbackReceipt(ctx, key) {
+		t.Fatal("stale writer admitted a delivery")
+	}
+	check("receipt=not_submitted")
+	first := NewWithFeatures(logged, nil, nil, host.PushRoutine)
+	attach := func(c *Component) *briefingadapt.Runner {
+		r := briefingadapt.New(nil, logged.Logf, nil, nil, nil, nil, nil, c, nil, nil, nil)
+		r.SetTaskRun(task.ID, &modapi.BriefRun{Facts: &modapi.BriefSnapshot{At: task.At}})
+		r.Sent(modapi.BriefScheduleRun{RefID: task.ID, SessionID: task.SessionID, Due: task.At})
+		return r
+	}
+	runner := attach(first)
+	_, receipt, blocked := runner.ClaimPush(task.SessionID, "en", true)
+	if blocked || receipt != key {
+		t.Fatalf("unexpected push reservation %q after takeover", receipt)
+	}
+	check("receipt=committed delivery=unknown")
+	records := 0
+	after := runner.ObservePush(receipt, func(_ context.Context, _ assistantwire.NotifyResult, err error) {
+		if errors.Is(err, context.DeadlineExceeded) {
+			records++
+		}
+	})
+	after(ctx, assistantwire.NotifyResult{}, context.DeadlineExceeded)
+	check("delivery=unknown timeout=true")
+	if _, _, blocked := runner.ClaimPush(task.SessionID, "en", true); !blocked || records != 1 {
+		t.Fatalf("timeout allowed another push or lost the notification record: %d", records)
+	}
+
+	// An old writer knows only the timestamp map. It must retain this key
+	// while claiming another channel, even if it crashes before sending.
+	var receipts map[string]time.Time
+	rev, _, err := store.SettingWithRevision(ctx, BriefFallbacksKey, &receipts)
+	if err != nil || len(receipts) != 1 || receipts[key].IsZero() {
+		t.Fatalf("legacy receipt: %v %v", receipts, err)
+	}
+	receipts[mirror] = task.At
+	rev, saved, err := store.CompareSettingRevision(ctx, BriefFallbacksKey, rev, receipts)
+	if err != nil || !saved {
+		t.Fatalf("legacy write: %v %v", saved, err)
+	}
+	restarted := NewWithFeatures(logged, nil, nil, host.PushRoutine)
+	if _, _, blocked := attach(restarted).ClaimPush(task.SessionID, "en", true); !blocked || first.ClaimFallbackReceipt(ctx, mirror) {
+		t.Fatal("replay sent again")
+	}
+	check("receipt=existing")
+	var got map[string]time.Time
+	gotRev, _, err := store.SettingWithRevision(ctx, BriefFallbacksKey, &got)
+	if err != nil || gotRev != rev || !maps.Equal(got, receipts) {
+		t.Fatalf("duplicate rewrote receipts: rev=%d map=%v err=%v", gotRev, got, err)
 	}
 }

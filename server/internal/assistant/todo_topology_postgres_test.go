@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -42,25 +44,19 @@ func TestTodoTopologyPostgresReopenWinsQueuedClaim(t *testing.T) {
 	const planID = "plan-dispatch"
 	raw, err := json.Marshal([]PlanTask{{TodoID: downstream.ID, Queue: &TaskQueue{Key: workspaceQueueKey,
 		QueuedAt: now, NextAt: now, Workspace: &taskWorkspaceWait{Path: "/work"}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	if err := st.CreateTaskPlan(ctx, db.TaskPlanRow{ID: planID, Conversation: "conv1", Tasks: raw,
 		State: planStarted, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := e.s.loadPlan(ctx, planID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	task := plan.Tasks[0]
 	task.planID, task.planIndex = planID, 0
 
 	// A different manager writes the reopen and its new edge epoch but holds the commit.
 	writer, err := db.Open(ctx, os.Getenv(dbtest.Env), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	defer writer.Close()
 	reopenWritten := make(chan struct{})
 	commit := make(chan struct{})
@@ -104,9 +100,7 @@ func TestTodoTopologyPostgresReopenWinsQueuedClaim(t *testing.T) {
 		var waiting bool
 		err := writer.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
 			WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)`).Scan(&waiting)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, err)
 		if waiting {
 			break
 		}
@@ -127,9 +121,7 @@ func TestTodoTopologyPostgresReopenWinsQueuedClaim(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("claim did not finish after reopen committed")
 	}
-	if err := <-reopenResult; err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, <-reopenResult)
 	plan, err = e.s.loadPlan(ctx, planID)
 	if err != nil || plan.Tasks[0].Queue == nil || plan.Tasks[0].Queue.Claimed {
 		t.Fatalf("reopen should leave the same start queued: plan=%+v err=%v", plan, err)
@@ -195,12 +187,12 @@ func TestTodoTopologyPostgresSplitRollbackAndRetry(t *testing.T) {
 		t.Fatalf("split changed source notes: parent=%+v", parent)
 	}
 	for _, child := range first.Children {
-		row := mustTodoRow(t, ctx, st.DB, child.ID)
+		row := mustTodoRow(t, ctx, st.DB, child.ID.String())
 		if row.SplitFrom != source.ID || row.PartOf != source.ID {
 			t.Fatalf("split child lost its provenance: %+v", row)
 		}
 	}
-	links, err := st.TodoRepositories(ctx, first.Children[0].ID)
+	links, err := st.TodoRepositories(ctx, first.Children[0].ID.String())
 	if err != nil || len(links.Repositories) != 1 || len(links.Repositories[0].Links) != 1 ||
 		links.Repositories[0].Links[0].Role != repository.LinkRoleReference {
 		t.Fatalf("split did not copy a reference link: %+v, %v", links, err)
@@ -297,7 +289,7 @@ func TestTodoTopologyPostgresMergeRollbackAndRetry(t *testing.T) {
 
 	allowWrite()
 	first, err := e.s.mergeTodos(ctx, target.ID, in)
-	if err != nil || !slices.Equal(first.ReparentedChildren, []string{child.ID}) || first.TransferredLinks != 1 || first.TransferredBlockers != 1 {
+	if err != nil || !slices.Equal(first.ReparentedChildren, []assistantwire.TaskID{assistantwire.TaskID(child.ID)}) || first.TransferredLinks != 1 || first.TransferredBlockers != 1 {
 		t.Fatalf("merge retry failed: %+v, %v", first, err)
 	}
 	reloaded := newServiceOn(t, e.f, st)
@@ -316,12 +308,8 @@ func TestTodoTopologyPostgresReorganizeRollback(t *testing.T) {
 	e.sessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true},
 		proto.Session{SessionID: leader, MachineID: "server", Assistant: true})
 	first, err := e.s.createTodo(ctx, "Ready to move", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.s.superviseTodo(ctx, first.ID, "conv1", nil, 0); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
+	mustDo(t, e.s.superviseTodo(ctx, first.ID, "conv1", nil, 0))
 	second := e.create("Refuse this move")
 	parent := e.create("Destination")
 	allowWrite := rejectTopologyWrite(t, st, "todos", "reorganize_test_direction", "title <> 'Refuse this move' OR direction_id = ''")
@@ -406,9 +394,7 @@ func TestTodoTopologyPostgresDirectionCreationTransferAndReparent(t *testing.T) 
 	e.sessions("server", proto.Session{SessionID: "conv1", Assistant: true},
 		proto.Session{SessionID: first, Assistant: true}, proto.Session{SessionID: second, Assistant: true})
 	task, err := e.s.createTodo(ctx, "Prepare the release", "", first, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	requireDirection := func(want string) {
 		t.Helper()
 		row := mustTodoRow(t, ctx, st.DB, task.ID)
@@ -417,9 +403,7 @@ func TestTodoTopologyPostgresDirectionCreationTransferAndReparent(t *testing.T) 
 		}
 	}
 	requireDirection(first)
-	if err := e.s.superviseTodo(ctx, task.ID, first, nil, 0); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, e.s.superviseTodo(ctx, task.ID, first, nil, 0))
 	e.s.supervise.routingMu.Lock()
 	_, blocked, err := e.s.transferTaskLocked(ctx, task, second, first)
 	e.s.supervise.routingMu.Unlock()
@@ -428,9 +412,7 @@ func TestTodoTopologyPostgresDirectionCreationTransferAndReparent(t *testing.T) 
 	}
 	requireDirection(second)
 	parent, err := e.s.createTodo(ctx, "Legacy view parent", "", first, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	if _, err := e.s.reorganizeTodos(ctx, todoReorganizeRequest{IDs: []string{task.ID}, PartOf: &parent.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -468,9 +450,7 @@ func requireBlockerTodoSnapshot(t *testing.T, database *db.DB, todoID string, wa
 		t.Fatalf("blocker resolution closed or changed completion for %s: %+v", todoID, got.todo)
 	}
 	rows, err := database.ListTodoFreshnessSignals(t.Context(), todoID, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	got.freshness = rows
 	gotRefs := make([]string, 0, len(rows))
 	for _, row := range rows {
@@ -486,9 +466,7 @@ func requireBlockerTodoSnapshot(t *testing.T, database *db.DB, todoID string, wa
 		t.Fatalf("blocker freshness refs for %s = %v, want %v", todoID, gotRefs, wantRefs)
 	}
 	pending, err := todoruntime.NewOutbox(database).Pending(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	for _, delivery := range pending {
 		if delivery.Key().TodoID() == todoID {
 			got.deliveries = append(got.deliveries, delivery)
@@ -627,9 +605,7 @@ func TestTodoTopologyPostgresCriticalPathIgnoresHierarchy(t *testing.T) {
 		t.Helper()
 		var list todosList
 		w := e.must(http.MethodGet, "/api/v1/todos", "")
-		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, json.Unmarshal(w.Body.Bytes(), &list))
 		ranks := make(map[string]int)
 		for _, item := range list.Todos {
 			if item.View != nil && item.View.Section == assistantwire.TodoListSectionNeedsYou {
@@ -650,5 +626,243 @@ func TestTodoTopologyPostgresCriticalPathIgnoresHierarchy(t *testing.T) {
 	mustAddTodoBlocker(t, ctx, e.s, parent.ID, todoBlockerKindTodoDone, step.ID, "")
 	if rank := ranks(); rank[step.ID] >= rank[old.ID] {
 		t.Fatalf("an active execution dependency did not change decision order: %+v", rank)
+	}
+}
+
+// A merge closes its source as it always has (#17755): done at the merge's own time, DoneAt and UpdatedAt the same
+// instant, by cancellation, for "merged into <target>"; the same without the database as in its transaction, and as
+// the database keeps it after a restart.
+func TestTodoMergeClosesTheSourceAsBefore(t *testing.T) {
+	check := func(t *testing.T, s *Service, from, to time.Time, targetID, sourceID string) {
+		t.Helper()
+		got, ok := s.todoNow(sourceID)
+		if !ok || got.DoneAt == nil {
+			t.Fatalf("the merged source is not closed: %+v (found %t)", got, ok)
+		}
+		if got.MergedInto != targetID || todoNow(s, targetID).DoneAt != nil {
+			t.Fatal("merge lost its live target")
+		}
+		if got.DoneBy != db.DoneByCancelled || got.DoneReason != "merged into "+targetID {
+			t.Fatalf("source closed by %q for %q, want %q for %q", got.DoneBy, got.DoneReason, db.DoneByCancelled,
+				"merged into "+targetID)
+		}
+		if !got.UpdatedAt.Equal(*got.DoneAt) || got.DoneAt.Before(from) || got.DoneAt.After(to) {
+			t.Fatalf("source done at %v, updated at %v: want one instant within the merge [%v, %v]", *got.DoneAt,
+				got.UpdatedAt, from, to)
+		}
+	}
+	merge := func(t *testing.T, s *Service, targetID, sourceID string) (time.Time, time.Time) {
+		t.Helper()
+		from := time.Now().UTC().Truncate(time.Millisecond)
+		if _, err := s.mergeTodos(context.Background(), targetID, todoMergeRequest{SourceID: sourceID}); err != nil {
+			t.Fatalf("mergeTodos: %v", err)
+		}
+		return from, time.Now().UTC()
+	}
+
+	t.Run("memory", func(t *testing.T) {
+		s, _ := newTopologyTestEnv(t, true)
+		ctx := context.Background()
+		target, err := s.createPlainTodo(ctx, "Primary goal", "", db.TodoEdit{}, nil)
+		mustDo(t, err)
+		source, err := s.createPlainTodo(ctx, "Duplicate goal", "", db.TodoEdit{}, nil)
+		mustDo(t, err)
+		from, to := merge(t, s, target.ID, source.ID)
+		check(t, s, from, to, target.ID, source.ID)
+	})
+
+	t.Run("postgres", func(t *testing.T) {
+		e, st := topologyPostgres(t)
+		target := e.create("Primary goal")
+		source := e.create("Duplicate goal")
+		from, to := merge(t, e.s, target.ID, source.ID)
+		check(t, e.s, from, to, target.ID, source.ID)
+		reloaded := newServiceOn(t, e.f, st)
+		mustDo(t, reloaded.ensureTodosLoaded(context.Background()))
+		check(t, reloaded, from, to, target.ID, source.ID)
+	})
+}
+
+func TestMatterWatchPostgres(t *testing.T) {
+	e, st := topologyPostgres(t)
+	s, ctx, now := e.s, t.Context(), time.Now().UTC()
+	setSettings(t, s, func(v *Settings) { v.Main = ""; v.MachineID = "server"; v.AutoSupervisionMode = supervisionModeAll })
+	s.supervise.mu.Lock()
+	s.supervise.stopped = true // inspect the durable queue before the timer can drain it
+	s.supervise.mu.Unlock()
+	root := createRequestAndPiece(t, s, "lead", "Work", "", "", nil)
+	_, _, err := s.updateSupervision(ctx, root.ID, func(v *Supervision) bool { v.Supervisor = "lead"; return true })
+	mustDo(t, err)
+	check := func(at time.Time, want string, lists machineSessions) {
+		t.Helper()
+		putTodo(s, root)
+		s.sweepMatters(ctx, at, lists)
+		if got, _, err := st.MatterContract(ctx, root.ID); err != nil || got != want {
+			t.Fatalf("want %s, got %q %v for %+v", want, got, err, root.Supervision)
+		}
+	}
+	old := now.Add(-time.Hour)
+	for _, v := range []*Supervision{
+		{State: reviewPending, PendingSince: &now},
+		{State: "", AutoReview: &AutoReview{State: autoRunning}},
+		{State: reviewRework, UpdatedAt: old, AutoReview: &AutoReview{State: autoRunning}},
+		{State: reviewRework, UpdatedAt: now},
+		{Waits: &OwnerWait{At: now}},
+		{Waits: &OwnerWait{InteractionID: "ask", At: old}},
+	} {
+		v.Supervisor, root.Supervision = "lead", v
+		check(now, "ok", nil)
+	}
+	root.Supervision = &Supervision{Supervisor: "lead", State: reviewParked, Reviews: []TaskReview{{Verdict: reviewParked, WaitingOn: parkCoveredBy}}}
+	cover := Todo{ID: "cover", Agents: []TodoAgent{{MachineID: "server", SessionID: "new"}}}
+	root.CoveredBy = cover.ID
+	putTodo(s, cover)
+	check(now, "ok", nil)
+	cover.DoneAt = &now
+	putTodo(s, cover)
+	failSupervisionIf(t, s.matterReviewActive(root, now), "closed coverage")
+	root.Supervision = &Supervision{Supervisor: "lead", State: reviewRework, UpdatedAt: old}
+	root.Agents = cover.Agents
+	check(now, "ok", machineSessions{"server": {list: []proto.Session{{MachineID: "server", SessionID: "new", Starting: true}}}})
+	check(now, "ok", machineSessions{"server": {err: context.DeadlineExceeded}})
+	e.f.mu.Lock()
+	e.f.sessionsFail["box"] = 100
+	e.f.mu.Unlock()
+	root.Agents = []TodoAgent{{MachineID: "box", SessionID: "new"}}
+	cache := machineSessions{}
+	check(now, "ok", cache)
+	failSupervisionIf(t, len(cache) != 0, "short read leaked into shared cache")
+	root.Agents = nil
+	check(now, "violation", nil)
+	pending := func(to string) superviseSignal {
+		t.Helper()
+		for _, g := range storedSupervisePending(t, s) {
+			if g.matterWake() && g.To == to {
+				return g
+			}
+		}
+		t.Fatalf("no wake for %s", to)
+		return superviseSignal{}
+	}
+	g := pending("lead")
+	entry, ok := s.digestEntry(ctx, g, "")
+	if !ok || entry.ID != root.ID {
+		t.Fatal(entry, g)
+	}
+	s.supervise.dedupMu.Lock()
+	for i, want := range []int{1, 0} {
+		out, _, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now.Add(time.Duration(i)*time.Hour))
+		if err != nil || len(out) != want {
+			t.Error(out, err)
+		}
+		s.ackSupervisionDedupLocked(ctx, []superviseSignal{g})
+	}
+	s.supervise.dedupMu.Unlock()
+	setSettings(t, s, func(v *Settings) { v.Main = "main" })
+	check(now.Add(29*time.Minute), "violation", nil)
+	check(now.Add(30*time.Minute), "escalated", nil)
+	main := pending("main")
+	if entry, ok := s.digestEntry(ctx, main, ""); !ok || entry.ID != "" || main.Todo != "" || strings.Contains(entry.Title, root.ID) {
+		t.Fatal(entry, main)
+	}
+	if _, ok := s.digestEntry(ctx, g, ""); ok {
+		t.Fatal("old incident still deliverable")
+	}
+	root.Supervision = &Supervision{Supervisor: "lead", State: reviewPending, PendingSince: &old}
+	check(now.Add(31*time.Minute), "escalated", nil)
+	root.Supervision = &Supervision{Supervisor: "lead", Waits: &OwnerWait{InteractionID: "ask", CardlessToldAt: &now}}
+	check(now.Add(32*time.Minute), "escalated", nil)
+	root.Supervision = &Supervision{Supervisor: "lead", Waits: &OwnerWait{InteractionID: "ask"}}
+	check(now.Add(33*time.Minute), "ok", nil)
+	if _, ok := s.digestEntry(ctx, main, ""); ok {
+		t.Fatal("recovered escalation still deliverable")
+	}
+	root.Supervision = &Supervision{Supervisor: "lead", Waits: &OwnerWait{At: old}}
+	check(now.Add(34*time.Minute), "violation", nil)
+}
+
+func TestMatterAcceptancePostgres(t *testing.T) {
+	e, st := topologyPostgres(t)
+	s, ctx := e.s, t.Context()
+	root := createRequestAndPiece(t, s, "lead", "Work", "", "", nil)
+	step := createRequestAndPiece(t, s, "lead", "Step", "", root.ID, nil)
+	accept := func() error { return s.acceptMatterStep(ctx, step, acceptanceGapDisposition{}, false, false) }
+	if accept() == nil {
+		t.Fatal("missing continuation")
+	}
+	var id string
+	mustDo(t, st.QueryRow(ctx, `INSERT INTO supervised_jobs(id,supervisor_id,todo_id,title,probe_kind,probe_target,dedup_key,observed_state)
+ VALUES ('job','lead',$1,'Sync','builtin','target','key','running') RETURNING id`, root.ID).Scan(&id))
+	mustDo(t, accept())
+	if err := st.QueryRow(ctx, "UPDATE supervised_jobs SET shadow=true WHERE id=$1 RETURNING id", id).Scan(&id); err != nil || accept() == nil {
+		t.Fatal("shadow job", err)
+	}
+}
+
+func TestMatterContextPostgres(t *testing.T) {
+	e, st := topologyPostgres(t)
+	s, ctx := e.s, t.Context()
+	setSettings(t, s, func(v *Settings) {
+		v.Main = "main"
+		v.MachineID = "server"
+		v.OrchestrationPolicy, v.PromptDirect = orchestrationAutonomous, ptr(true)
+		v.AutoSupervisionMode = supervisionModeAll
+	})
+	e.f.setSessions("server", proto.Session{SessionID: "main", MachineID: "server", Assistant: true}, proto.Session{SessionID: "lead", MachineID: "server", Assistant: true, Space: "space-alpha"})
+	s.originSet(ctx, "server", "lead", OriginUser, "", "")
+	mustDo(t, st.InsertTrack(ctx, db.Track{Slug: "space-alpha", Title: "Alpha", Kind: trackKindSpace, Template: trackTemplateSpace}))
+	mustDo(t, st.NoteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: "server", SessionID: "lead", Space: "space-alpha"}}))
+	mustDo(t, s.supervisors(ctx).SetSpaceSupervisor(ctx, "space-alpha", "lead", nil))
+	var id string
+	mustDo(t, st.QueryRow(ctx, `INSERT INTO supervised_jobs(id,supervisor_id,title,probe_kind,probe_target,dedup_key,observed_state,alert_state,reason_code)
+ VALUES ('job','lead','RestrictedTitle','builtin','target','key','failed','failed','RestrictedReason') RETURNING id`).Scan(&id))
+	s.takeSnapshot(make(chan struct{}))
+	render := func() string { return s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main"}).Text }
+	if text := render(); !strings.Contains(text, "RestrictedTitle") {
+		t.Fatal(text)
+	}
+	mustDo(t, st.QueryRow(ctx, `UPDATE assistant_tracks SET config_override='{"space_privacy":true}' WHERE slug='space-alpha' RETURNING slug`).Scan(&id))
+	s.tracksChanged()
+	if text := render(); strings.Contains(text, "RestrictedTitle") || strings.Contains(text, "RestrictedReason") || !strings.Contains(text, "alerts=1") {
+		t.Fatal(text)
+	}
+}
+
+func TestTodoTopologyPostgresColdDependencies(t *testing.T) {
+	t.Setenv("PERSONA_TEST_DB_MAX_CONNS", "1")
+	e, st := topologyPostgres(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	source, target := e.create("Group"), e.create("Destination")
+	old := time.Now().UTC().Add(-8 * 24 * time.Hour)
+	cold := db.TodoRow{
+		ID: "todo_history", Title: "Previously finished", Notes: "original body",
+		CreatedAt: old, UpdatedAt: old, DoneAt: &old, PartOf: source.ID,
+	}
+	seedTodos(t, st.DB, cold)
+	reloadTodos(t, e.s)
+	if header := todoNow(e.s, cold.ID); header.Notes != "" || header.DoneAt == nil {
+		t.Fatal("expected a cold dependency")
+	}
+	now := time.Now().UTC()
+	_, err := e.s.insertTaskTodo(ctx, db.TodoRow{
+		ID: "todo_next", Title: "Next step", CreatedAt: now, UpdatedAt: now,
+		After: []string{cold.ID}, PartOf: source.ID,
+	}, nil, nil)
+	mustDo(t, err)
+	_, err = e.s.splitTodo(ctx, source.ID, todoSplitRequest{Children: []todoSplitChildInput{
+		{Title: "Verify", After: []string{cold.ID}}, {Title: "Publish"},
+	}})
+	mustDo(t, err)
+	_, err = e.s.mergeTodos(ctx, target.ID, todoMergeRequest{SourceID: source.ID})
+	mustDo(t, err)
+	if got := mustTodoRow(t, ctx, st.DB, cold.ID); got.PartOf != target.ID || got.Notes != cold.Notes {
+		t.Fatalf("merged child = %+v", got)
+	}
+	reloadTodos(t, e.s)
+	_, err = e.s.reorganizeTodos(ctx, todoReorganizeRequest{IDs: []string{cold.ID}, PartOf: new(string)})
+	mustDo(t, err)
+	if got := mustTodoRow(t, ctx, st.DB, cold.ID); got.PartOf != "" || got.Notes != cold.Notes {
+		t.Fatalf("detached child = %+v", got)
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -155,7 +155,7 @@ func enableTestShellLaunchers(t *testing.T, h *logicalUnlockHost, launchers []pr
 }
 
 func switchedLogicalConversation(machine, sid, launcher, engine, runtime, channel, model, effort string) *db.LogicalConversation {
-	var seg1, seg2 conversationlog.Segment
+	var seg1, seg2 logwire.Segment
 	seg1.ID, seg1.Ordinal, seg1.State = "seg-1", 1, "retired"
 	seg1.MachineID, seg1.SessionID, seg1.Engine, seg1.Launcher = machine, sid, "claude", "shell-old"
 	seg2.ID, seg2.Ordinal, seg2.State = "seg-2", 2, "active"
@@ -165,7 +165,7 @@ func switchedLogicalConversation(machine, sid, launcher, engine, runtime, channe
 		MachineID: machine,
 		SessionID: sid,
 		Epoch:     2,
-		Segments:  []conversationlog.Segment{seg1, seg2},
+		Segments:  []logwire.Segment{seg1, seg2},
 		Routes: map[string]db.SegmentRoute{
 			"seg-2": {Runtime: runtime, Channel: channel},
 		},

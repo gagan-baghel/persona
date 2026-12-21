@@ -40,7 +40,7 @@ object PairingModule {
         updates: AppUpdates, diagnostics: SettingsDiagnostics, devices: WiredDeviceSettings, runtime: ConnectionRuntime,
         machines: MachineManagement, models: ModelConfiguration, execution: ExecutionConfig, extensions: ExtensionManagement, providers: ProviderSetup,
         connectors: ConnectorsManagement, channels: ChannelManagement, platform: persona.android.platform.PlatformPairing,
-        hubUpdates: HubUpdates, managers: HubManagers, sent: HubSent, translation: TranslationSettings, triage: AgentTriage, knowledgeSelection: KnowledgeSelection, capsule: persona.android.capsule.CapsuleRuntime,
+        hubUpdates: HubUpdates, sharingSite: SharingSiteApi, managers: HubManagers, sent: HubSent, translation: TranslationSettings, triage: AgentTriage, knowledgeSelection: KnowledgeSelection, capsule: persona.android.capsule.CapsuleRuntime,
         digitalAssistantModel: persona.android.assist.AssistModelRuntime,
         attempts: PairingAttempts, application: Application, readiness: AssistantReadinessSource, feishuBot: FeishuBotSettings,
         standing: StandingAuthorizationsSource, extensionTrust: ExtensionTrustSource, stacks: GroupStacks,
@@ -48,7 +48,7 @@ object PairingModule {
     ) = SettingsServices(pairing, connection, sessions, updates, diagnostics, binding = devices.binding,
         // Explicit: the runtime cannot be a ConnectionEndpoints itself (its HubConnection.state has another type).
         disconnect = { pairing.unpair() }, endpoints = runtime.endpoints, machines = machines, models = models, execution = execution, extensions = extensions, providers = providers,
-        channels = channels, feishuBot = feishuBot, hubUpdates = hubUpdates, managers = managers, sent = sent,
+        channels = channels, feishuBot = feishuBot, hubUpdates = hubUpdates, sharingSite = sharingSite, managers = managers, sent = sent,
         hubs = runtime.hubGroups, tunnels = runtime.hubTunnels, addHub = platform.adding, connectors = connectors,
         translation = translation, triage = triage, knowledgeSelection = knowledgeSelection, capsule = capsule,
         digitalAssistantModel = digitalAssistantModel, pairingAttempts = attempts, readiness = readiness,
@@ -57,6 +57,7 @@ object PairingModule {
         desktops = (application as PersonaApp).desktops, clearCacheFiles = { files -> persona.core.data.CacheClearing.delete(files) },
         assistantManagement = SelectedGroupAssistantSettings(stacks),
         capabilitiesCatalog = SelectedGroupCapabilitiesCatalog(stacks),
+        integrationsProjection = SelectedGroupIntegrationsProjection(stacks),
         assistantModules = SelectedGroupAssistantModules(stacks),
         readSettings = preferences)
 }
@@ -83,11 +84,30 @@ private class SelectedGroupAssistantSettings(
     override suspend fun launcherModels(machineId: String, launcher: String) = api().launcherModels(machineId, launcher)
     override suspend fun launcherModels(machineId: String, launcher: String, refresh: Boolean) = api().launcherModels(machineId, launcher, refresh)
     override suspend fun endConversation(session: SessionKey) = api().endConversation(session)
+    override suspend fun deliverQuietRelays(session: SessionKey) = api().deliverQuietRelays(session)
     override suspend fun makeDirection(session: SessionKey) = api().makeDirection(session)
     override suspend fun endDirection(session: SessionKey) = api().endDirection(session)
     override suspend fun pinConversation(session: SessionKey) = api().pinConversation(session)
     override suspend fun unpinConversation(session: SessionKey) = api().unpinConversation(session)
     override suspend fun endDirectionAndPin(session: SessionKey) = api().endDirectionAndPin(session)
+    override suspend fun fileSessionToDirection(session: SessionKey, direction: String?) = api().fileSessionToDirection(session, direction)
+    override suspend fun conversationProject(session: SessionKey) = api().conversationProject(session)
+    override suspend fun setConversationProject(session: SessionKey, project: String) = api().setConversationProject(session, project)
+    override suspend fun saveConversationGroups(
+        groups: List<ConversationGroup>,
+        expected: List<ConversationGroup>,
+    ) = api().saveConversationGroups(groups, expected)
+    override suspend fun setConversationGroup(
+        session: SessionKey,
+        group: String,
+        color: String?,
+        expected: List<ConversationGroup>?,
+    ) = api().setConversationGroup(session, group, color, expected)
+    override suspend fun renameConversationGroup(
+        from: String,
+        to: String,
+        expected: List<ConversationGroup>?,
+    ) = api().renameConversationGroup(from, to, expected)
     override suspend fun tasks() = api().tasks()
     override suspend fun saveTask(task: ScheduledTask) = api().saveTask(task)
     override suspend fun deleteTask(id: String) = api().deleteTask(id)
@@ -107,6 +127,26 @@ private class SelectedGroupAssistantSettings(
     override suspend fun pauseWatch(id: String) = api().pauseWatch(id)
     override suspend fun resumeWatch(id: String) = api().resumeWatch(id)
     override suspend fun deleteWatch(id: String) = api().deleteWatch(id)
+    override suspend fun standingAuthorizations() = api().standingAuthorizations()
+    override suspend fun revokeStandingAuthorization(id: String) = api().revokeStandingAuthorization(id)
+    override suspend fun outboundMessages() = api().outboundMessages()
+    override suspend fun setAgentCommunication(enabled: Boolean) = api().setAgentCommunication(enabled)
+    override suspend fun outboundApprovalStatus(approvalId: String) = api().outboundApprovalStatus(approvalId)
+    override suspend fun skills() = api().skills()
+    override suspend fun capabilityUsage(window: CapabilityWindow, scene: CapabilityScene) =
+        api().capabilityUsage(window, scene)
+    override suspend fun capabilityPinning() = api().capabilityPinning()
+    override suspend fun updateCapabilityPinning(update: CapabilityPinUpdate) =
+        api().updateCapabilityPinning(update)
+    override suspend fun toolVisibility() = api().toolVisibility()
+    override suspend fun updateToolVisibility(policies: ToolVisibilityPolicies) =
+        api().updateToolVisibility(policies)
+    override suspend fun toolSurface() = api().toolSurface()
+    override suspend fun updateToolSurface(mode: ToolSurfaceMode, expectedMode: ToolSurfaceMode) =
+        api().updateToolSurface(mode, expectedMode)
+    override suspend fun managedMcpServers() = api().managedMcpServers()
+    override suspend fun updateManagedMcpServer(update: McpServerUpdate) =
+        api().updateManagedMcpServer(update)
 }
 
 /** Selected-group fallback [CapabilitiesCatalogApi] for standalone Settings entries outside [persona.android.ui.PersonaShell]. */
@@ -119,6 +159,21 @@ private class SelectedGroupCapabilitiesCatalog(private val stacks: GroupStacks) 
 
     override suspend fun detail(manager: persona.core.contracts.generated.TaskManagerID, kind: String, id: String, lang: String) =
         api().detail(manager, kind, id, lang)
+}
+
+/** Selected-group fallback [IntegrationsProjectionApi] for standalone Settings entries outside [persona.android.ui.PersonaShell]. */
+private class SelectedGroupIntegrationsProjection(private val stacks: GroupStacks) : IntegrationsProjectionApi {
+    private fun api(): IntegrationsProjectionApi =
+        stacks.selected.value?.integrationsProjectionApi ?: throw HubFailure(HubError.NoNetwork)
+
+    override suspend fun catalog(manager: persona.core.contracts.generated.TaskManagerID) =
+        api().catalog(manager)
+
+    override suspend fun detail(
+        manager: persona.core.contracts.generated.TaskManagerID,
+        kind: persona.core.contracts.generated.IntegrationKind,
+        id: String,
+    ) = api().detail(manager, kind, id)
 }
 
 /** Selected-group fallback [AssistantModulesApi] for standalone Settings entries outside [persona.android.ui.PersonaShell]. */
@@ -148,12 +203,18 @@ class WiredPairingService @Inject constructor(application: Application, private 
     override suspend fun pair(request: PairingRequest) = pair(request) {}
 
     // The runtime replaces the pairing and carries over the same hub's saved routes.
-    override suspend fun pair(request: PairingRequest, progress: (PairingProgress) -> Unit) = pair(request, progress) { it, access -> runtime.pair(it, access) }
+    override suspend fun pair(request: PairingRequest, progress: (PairingProgress) -> Unit) =
+        pair(request, progress) { credentials, access, hubName, mesh -> runtime.pair(credentials, access, hubName, mesh) }
 
     /** Pairs one more hub next to the existing ones (settings › hub › "Add hub"); the same checks as [pair]. */
-    suspend fun addHub(request: PairingRequest, progress: (PairingProgress) -> Unit) = pair(request, progress) { it, access -> runtime.addHub(it, access) }
+    suspend fun addHub(request: PairingRequest, progress: (PairingProgress) -> Unit) =
+        pair(request, progress) { credentials, access, hubName, mesh -> runtime.addHub(credentials, access, hubName, mesh) }
 
-    private suspend fun pair(request: PairingRequest, progress: (PairingProgress) -> Unit, save: suspend (HubCredentials, HubAccess?) -> Unit) = lock.withLock {
+    private suspend fun pair(
+        request: PairingRequest,
+        progress: (PairingProgress) -> Unit,
+        save: suspend (HubCredentials, HubAccess?, String?, List<persona.core.contracts.MeshHub>?) -> Unit,
+    ) = lock.withLock {
         var networking: HubPairingClient? = null
         try {
             progress(PairingProgress(PairingStage.Parse))
@@ -161,9 +222,19 @@ class WiredPairingService @Inject constructor(application: Application, private 
             val parsed = request.parsedPairingLink()?.copy(access = request.access)
                 ?: request.copy(url = request.url.trim(), token = request.token.trim())
             val addresses = HubPairingClient.addresses(parsed)
+            val viaCandidates = HubPairingClient.viaCandidates(parsed)
             // A link's `url` behind a proxy with a public CA's certificate (#2622): that origin alone is checked like any site.
             val proxied = setOfNotNull(HubPairingClient.systemTrustedOrigin(parsed))
-            networking = HubPairingClient(parsed.hub, parsed.fp, addresses, app.clientVersion(), parsed.access, systemOrigins = proxied, appBuild = app.clientBuild())
+            networking = HubPairingClient(
+                parsed.hub,
+                parsed.fp,
+                addresses,
+                app.clientVersion(),
+                parsed.access,
+                systemOrigins = proxied,
+                appBuild = app.clientBuild(),
+                viaCandidates = viaCandidates,
+            )
             var replacedPrevious = false
             val result = networking.pair(
                 parsed.token,
@@ -175,7 +246,7 @@ class WiredPairingService @Inject constructor(application: Application, private 
             val saved = HubCredentials(result.address, result.hubId, result.fingerprint,
                 result.candidates, result.token, result.deviceId, systemOrigins = result.systemOrigins.toList())
             withContext(NonCancellable) {
-                save(saved, parsed.access)
+                save(saved, parsed.access, result.hubName, result.mesh)
                 if (replacedPrevious && result.deviceId != null) {
                     runtime.forgetUnrevokedDeviceId(result.hubId)
                 }

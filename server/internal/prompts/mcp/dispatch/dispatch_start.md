@@ -9,7 +9,7 @@ Give `worktree.branch` when the work needs a branch and checkout of its own on t
   "properties": {
     "machine": {
       "type": "string",
-      "description": "the other computer's id or name, as dispatch_read lists it"
+      "description": "the other computer's id or name, or \"auto\" to choose another eligible computer; auto never selects the calling computer and applies placement_constraints, and works in every dynamic_slots mode"
     },
     "cwd": {
       "type": "string",
@@ -52,6 +52,21 @@ Give `worktree.branch` when the work needs a branch and checkout of its own on t
     "tier": {
       "type": "string",
       "description": "an optional Agent preset shortcut that computer can start, by name as dispatch_read lists it; explicit fields override it"
+    },
+    "placement_constraints": {
+      "type": "object",
+      "description": "hard limits used only when machine is \"auto\"",
+      "properties": {
+        "os": {"type": "string", "enum": ["linux", "darwin", "windows"]},
+        "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+        "require_hub": {"type": "boolean"},
+        "workload": {"type": "string", "enum": ["light", "standard", "heavy"]},
+        "candidate_machines": {"type": "array", "maxItems": 32, "items": {"type": "string"}},
+        "required_clis": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+        "required_repo_origin": {"type": "string"},
+        "required_egress_class": {"type": "string"},
+        "required_skill_fingerprint": {"type": "string"}
+      }
     },
     "message_id": {
       "type": "string",

@@ -63,8 +63,8 @@ class ModelLabelsShotsTest {
             listOf("GPT-6.1 Sol", "GPT-6.1", "GPT-4o Mini", "GPT-6.1 Codex Max", "自定义名称", "Claude Opus").forEach {
                 rule.onNodeWithText(it).assertExists()
             }
-            // A formatted title must not create a raw-id subtitle in an otherwise unnamed row.
-            assertEquals(0, rule.onAllNodesWithText("gpt-6.1-sol").fetchSemanticsNodes().size)
+            // #26575: every concrete row shows its friendly title and real model ID in small monospace.
+            assertEquals(1, rule.onAllNodesWithText("gpt-6.1-sol").fetchSemanticsNodes().size)
             rule.onNodeWithText("alias → gpt-6.1-sol").assertExists()
             rule.onNodeWithText("GPT-6.1 Sol").performClick()
             assertEquals("gpt-6.1-sol", picked)

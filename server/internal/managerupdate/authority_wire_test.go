@@ -87,8 +87,8 @@ func assertAuthorityWire(t *testing.T, values [][]byte, wantMain, wantMachine st
 			return
 		}
 		query, ok := next.(*pgproto3.Query)
-		if !ok || !strings.HasPrefix(query.String, "SELECT s.value->>'main', s.value->>'machine_id', s.xmin::text") ||
-			!strings.Contains(query.String, "LEFT JOIN public.settings AS s ON s.key = 'assistant'") {
+		if !ok || !strings.HasPrefix(query.String, "SELECT s.value->>'main', s.value->>'machine_id',") ||
+			!strings.Contains(query.String, "ledger.relnamespace = c.relnamespace") || !strings.Contains(query.String, "WHERE s.key = 'assistant'") {
 			finished <- fmt.Errorf("unexpected authority SQL message: %#v", next)
 			return
 		}

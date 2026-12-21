@@ -49,6 +49,7 @@
   "topics_needs_action_filter": "対応が必要",
   "topics_needs_action_empty": "対応が必要な議題のあるチャットはありません",
   "topics_needs_action_clear": "絞り込みをクリア",
+  "directions_only": "方向のみ",
   "derived_popover_title": "派生タスク",
   "derived_summary": "{total} 件",
   "derived_summary_active": "{active}/{total} 実行中",

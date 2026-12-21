@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -129,5 +130,53 @@ func TestModelConfigExplainsAnOutOfScopeProvider(t *testing.T) {
 	p := purposeOf(t, s, "assistant")
 	if p.MachineID != "server" || !strings.Contains(p.Status, "server") || slices.Contains(p.ProviderIDs, "launcher.box") {
 		t.Fatalf("assistant purpose: machine %q status %q providers %v", p.MachineID, p.Status, p.ProviderIDs)
+	}
+}
+
+// ownServiceHangs is a host whose machines never answer launchers.own_service before the call gives up.
+type ownServiceHangs struct{ *serviceHost }
+
+func (h ownServiceHangs) Call(ctx context.Context, device, method string, params, out any) error {
+	if method == DeviceLaunchersOwnService {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return h.serviceHost.Call(ctx, device, method, params, out)
+}
+
+func TestPickerOwnServiceKeepsTheLastAnswerWhenTimeRunsOut(t *testing.T) {
+	s, f := scopeService(t)
+	s.host = ownServiceHangs{f}
+	previous := proto.OwnServiceState{Agent: "claude", Known: true, Own: true, Via: "login"}
+	s.ModelsConfigState().OwnMu.Lock()
+	s.ModelsConfigState().Own = map[string]OwnSeen{"mac/claude": {St: previous, At: time.Now().Add(-2 * OwnServiceFresh)}}
+	s.ModelsConfigState().OwnMu.Unlock()
+	for _, tc := range []struct {
+		name   string
+		budget time.Duration
+	}{
+		{name: "deadline already expired", budget: -time.Second},
+		{name: "shortened probe times out", budget: 50 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.WithValue(t.Context(), PickerDiscoveryDeadline{}, time.Now().Add(tc.budget))
+			if got := s.OwnService(ctx, "mac", "claude"); got != previous {
+				t.Fatalf("own service = %+v, want last answer %+v", got, previous)
+			}
+			if got, fresh := s.OwnServiceCached("mac", "claude"); got != previous || fresh {
+				t.Fatalf("cached own service = %+v, fresh=%v, want the original stale answer", got, fresh)
+			}
+		})
+	}
+	current := proto.OwnServiceState{Agent: "claude", Known: true}
+	f.mu.Lock()
+	f.ownServices = map[string]proto.OwnServiceState{"mac/claude": current}
+	f.mu.Unlock()
+	s.host = f
+	if got := s.OwnService(t.Context(), "mac", "claude"); got != current {
+		t.Fatalf("own service after a successful probe = %+v, want %+v", got, current)
+	}
+	if got, fresh := s.OwnServiceCached("mac", "claude"); got != current || !fresh {
+		t.Fatalf("updated own service = %+v, fresh=%v, want the new answer", got, fresh)
 	}
 }

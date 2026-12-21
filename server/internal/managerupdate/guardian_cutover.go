@@ -19,11 +19,7 @@ func admitManagerUpdate(dir string) error { return managerInstallState(dir).Admi
 
 func (c *Controller) prepareGuardianCutover(ctx context.Context, p Plan) (upgrade.CutoverPlan, string, error) {
 	var plan upgrade.CutoverPlan
-	raw, err := standalonePublishedPolicy()
-	if err != nil {
-		return plan, "", err
-	}
-	from, err := ManagerCutoverGeneration(raw)
+	from, err := publishedManagerGeneration()
 	if err != nil || from == 0 {
 		return plan, "", err
 	}
@@ -53,7 +49,13 @@ func ObserveManagerShutdown(dir string, build update.Build, active *db.DB) (func
 	if err != nil {
 		return nil, err
 	}
-	if !(from == build.Version && sameProgram(exe, intent.ManagerProgramPath())) && !IsUpdateWorker(dir, build) {
+	if IsUpdateWorker(dir, build) {
+		if intent.Cutover().ManagerChain() {
+			if err := requireChainLauncher(dir); err != nil {
+				return nil, err
+			}
+		}
+	} else if from != build.Version || !sameProgram(exe, intent.ManagerProgramPath()) {
 		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -84,6 +86,9 @@ func (c *Controller) finishGuardianCutover(p Plan, r Receipt) (Receipt, error) {
 		return r, err
 	}
 	if cutover.active() {
+		if err := cutover.confirmable(); err != nil {
+			return r, err
+		}
 		if err := retirePackageSelection(p.Dir); err != nil {
 			return r, err
 		}
@@ -137,14 +142,19 @@ func (c *Controller) stopForCutover(ctx context.Context, p Plan, cutover manager
 		}
 		switch status.Phase() {
 		case upgrade.Quiesced():
-			return nil
+			// A previous Manager can rewrite the journal while acknowledging shutdown.
+			return checkManagerHandoff(status.Intent().Cutover())
 		case upgrade.Prepared():
 		default:
 			return upgrade.ErrInstallTransition
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("previous Manager did not acknowledge that its database writers stopped: %w", ctx.Err())
+			err := fmt.Errorf("previous Manager did not acknowledge that its database writers stopped: %w", ctx.Err())
+			if status.Intent().Cutover().ManagerChain() {
+				return errors.Join(errManagerBridge, err)
+			}
+			return err
 		case <-tick.C:
 		}
 	}

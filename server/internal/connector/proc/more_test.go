@@ -16,8 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// settingsProgram has the user's settings, settles its inbox, hears of computers and takes a sign-in source: what the
-// hub's own GitHub connector does, for a program taking its place. Its status's account says what it was given.
+// settingsProgram reports the sign-in source it received through its status.
 type settingsProgram struct {
 	mu       sync.Mutex
 	options  json.RawMessage

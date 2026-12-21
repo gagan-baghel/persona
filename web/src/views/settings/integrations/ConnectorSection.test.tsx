@@ -361,6 +361,41 @@ describe("ConnectorConnectionBlock", () => {
     expect(blockButtons().some((b) => (b.textContent ?? "").trim() === signInStartLabel("Chat Bridge"))).toBe(false);
   });
 
+  it("saves GitHub CI without replaying stale mutes and shows the other device's new mute", async () => {
+    const client = bindScopedAssistant(ownedAssistant("assistant"), { kind: "connector", id: "github" });
+    const options = { ci: "mine", muted_repos: ["org/noisy"], ignore_branches: ["release/*"] };
+    const request = vi.spyOn(client, "request").mockResolvedValue({
+      id: "github", options: { ...options, ci: "off", muted_repos: ["org/noisy", "org/new"] },
+    });
+    act(() => root.render(<GitHubInbox client={client} options={options} onSaved={vi.fn()} />));
+
+    const select = host.querySelector("select")!;
+    await act(async () => {
+      select.value = "off";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    expect(request).toHaveBeenCalledExactlyOnceWith("/connectors/github/settings", {
+      method: "PUT", json: { options: { ci: "off", ignore_branches: ["release/*"] } },
+    });
+    expect(host.textContent).toContain("org/new");
+  });
+
+  it("unmutes only the selected repository without saving the connector options", async () => {
+    const client = bindScopedAssistant(ownedAssistant("assistant"), { kind: "connector", id: "github" });
+    const request = vi.spyOn(client, "request").mockResolvedValue({ id: "github" });
+    const options = { ci: "mine", muted_repos: ["org/noisy", "org/other"] };
+    act(() => root.render(<GitHubInbox client={client} options={options} onSaved={vi.fn()} />));
+
+    const unmute = t("settings-hubconnector.unmute", { repo: "org/noisy" });
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${unmute}"]`)!.click());
+
+    expect(request).toHaveBeenCalledExactlyOnceWith("/connectors/github/settings", {
+      method: "PUT", json: { repo_mute: { repo: "org/noisy", muted: false } },
+    });
+    expect(host.textContent).toContain("org/other");
+  });
+
   it("keeps the GitHubInbox CI failures select content-width without a conflicting w-full class", () => {
     act(() => {
       root.render(

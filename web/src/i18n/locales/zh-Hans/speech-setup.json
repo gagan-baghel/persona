@@ -4,5 +4,6 @@
   "key_placeholder": "粘贴 API Key",
   "no_service": "还没有语音服务",
   "open": "打开",
+  "other_service": "配置其他语音服务",
   "show": "显示"
 }

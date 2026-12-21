@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { Badge, BindableString, Component, ImageComponent, RowComponent, RowControl, Tile, View, UIStreamEvent } from "../../lib/extension-wire";
 import { literalAction, literalString } from "../../lib/extension-wire-bindable";
 import type { UIAction, UIItem } from "../../lib/extension-ui";
-import { imageURL, isHttps, toneOf } from "../../lib/extension-ui";
+import { toneOf } from "../../lib/extension-ui";
+import { imageURL, isHttps } from "../../lib/extension-ui-presentation";
 import { openLink } from "../../lib/links";
 import { t } from "../../i18n";
 import { Button, cx, Dialog, IconButton, Pill } from "../../ui/atoms";
@@ -23,6 +24,7 @@ export function nativeRenderGap(view: View, media?: NativeMedia, navigate?: Nati
     if ("$expr" in value) return "UI v14 binding";
     for (const [name, child] of Object.entries(value)) {
       if (name === "values") continue; // scalar callback maps are data, not native component properties
+      if (name === "visible") continue; // UI v18 native streams evaluate BindableBoolean visible locally
       if (name === "color" && "text" in value) return "badge.color";
       if ((name === "reply" || name === "open") && typeof child === "string" || name === "pop" && child === true || name === "page" && typeof child === "string") return "assistant-only action navigation";
       if (name === "icon" && typeof child === "string" && !supportsIcon(iconOf(child))) return `icon.${child}`;
@@ -123,7 +125,7 @@ function NativeRow({ item: it, handlers: h, media }: { item: RowComponent | Tile
     onPointerUp={(e) => { if (touch.current && touch.current.x - e.clientX >= NATIVE.swipeDistance && it.actions?.some((a) => a.swipe)) setMore(true); cancelTouch(); }}>
     {"image" in it && it.image && <Picture item={{ type: "image", src: it.image, alt: title, no_zoom: true }} media={media} />}
     <div className={NATIVE.row}>
-      {action ? <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:opacity-60" disabled={!!disabled} onClick={() => h.onPress(action)}>{body}</button> : <div className="flex min-w-0 flex-1 items-center gap-3">{body}</div>}
+      {action ? <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:opacity-60" disabled={!!disabled} onClick={() => h.onPress(action, undefined, h.onPicked)}>{body}</button> : <div className="flex min-w-0 flex-1 items-center gap-3">{body}</div>}
       {it.control && <Control control={it.control} handlers={h} />}
       {it.actions?.length ? <IconButton icon="more" label={t("extensions-native.actions")} active={more} onClick={() => setMore((v) => !v)} /> : null}
     </div>
@@ -192,7 +194,10 @@ export function streamItemRenderer(media?: NativeMedia) {
           {stat.spark && <NativeSpark spark={stat.spark} label={label} />}
         </div>;
       })}</div>;
-      case "link": if (!isHttps(it.url)) return null; return <div className={NATIVE.row}><Button tone="quiet" onClick={() => openLink(it.url, it.title)}>{it.title || new URL(it.url).host}</Button></div>;
+      case "link": if (!isHttps(it.url)) return null; return <div className={NATIVE.row}><Button tone="quiet" onClick={(e) => {
+        openLink(it.url, it.title);
+        if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) h.onPicked?.();
+      }}>{it.title || new URL(it.url).host}</Button></div>;
     }
     return undefined;
   };

@@ -54,9 +54,6 @@ const view17Health = `{"sections":[{"items":[
 ]}]}`
 
 func TestUIVersion17KeepsEveryChartField(t *testing.T) {
-	if UIVersion != 17 {
-		t.Fatalf("UIVersion = %d, want 17", UIVersion)
-	}
 	want := decodeVersionedView(t, view17Health)
 	for _, version := range []int{17, 18} {
 		got := fitChartView17(t, view17Health, version)

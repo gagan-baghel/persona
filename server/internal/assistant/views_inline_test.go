@@ -20,7 +20,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -681,13 +681,13 @@ type inlineViewBroadcast struct {
 }
 
 type recordingInlineHub struct {
-	Hub
+	Hub          Hub
 	bmu          sync.Mutex
 	blocks       []inlineViewBroadcast
 	onDeviceCall func(assistantwire.DeviceCall)
 }
 
-func (h *recordingInlineHub) DeviceCall(ctx context.Context, p assistantwire.DeviceCall) (json.RawMessage, error) {
+func (h *recordingInlineHub) deviceCall(ctx context.Context, p assistantwire.DeviceCall) (json.RawMessage, error) {
 	h.bmu.Lock()
 	hook := h.onDeviceCall
 	h.bmu.Unlock()
@@ -697,7 +697,7 @@ func (h *recordingInlineHub) DeviceCall(ctx context.Context, p assistantwire.Dev
 	return h.Hub.DeviceCall(ctx, p)
 }
 
-func (h *recordingInlineHub) Broadcast(ctx context.Context, b Broadcast) {
+func (h *recordingInlineHub) broadcast(ctx context.Context, b Broadcast) {
 	var ev struct {
 		Type         string `json:"type"`
 		Conversation string `json:"conversation"`
@@ -729,7 +729,7 @@ func TestInlineViewQueuedWorkingUnlocksSettledTurnViaReconcileAndPageRepair(t *t
 		f.mu.Unlock()
 		h := &recordingInlineHub{Hub: f}
 		st := newMemInlineViewStore()
-		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
+		s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: h.Hub, deviceCall: h.deviceCall, broadcast: h.broadcast}, Store: func() Store { return st }, Logf: testLogf(t)}))
 		t.Cleanup(func() {
 			if q := s.fleet.q.ch; q != nil {
 				close(q)
@@ -841,7 +841,7 @@ func TestFleetWorkingToWorkingQueuedTurnsReconcilePriorInlineViewAndCoalesce(t *
 		d.add("mac", "Mac")
 		f.setSessions("mac")
 		st := newMemInlineViewStore()
-		s := New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t), Devices: d})
+		s := New(Options{Hub: &hubOver{Hub: h.Hub, deviceCall: h.deviceCall, broadcast: h.broadcast}, Store: func() Store { return st }, Logf: testLogf(t), Devices: d})
 		ft := &fleetTest{t: t, s: s, d: d, f: f}
 		t.Cleanup(func() {
 			if q := s.fleet.q.ch; q != nil {
@@ -997,9 +997,9 @@ type gatedInlineHub struct {
 	gateRelease   chan struct{}
 }
 
-func (h *gatedInlineHub) DeviceCall(ctx context.Context, p assistantwire.DeviceCall) (json.RawMessage, error) {
+func (h *gatedInlineHub) deviceCall(ctx context.Context, p assistantwire.DeviceCall) (json.RawMessage, error) {
 	if p.Method != DeviceSessionItems {
-		return h.recordingInlineHub.DeviceCall(ctx, p)
+		return h.recordingInlineHub.deviceCall(ctx, p)
 	}
 	h.gmu.Lock()
 	h.active++
@@ -1021,7 +1021,7 @@ func (h *gatedInlineHub) DeviceCall(ctx context.Context, p assistantwire.DeviceC
 		close(entered)
 		<-release
 	}
-	return h.recordingInlineHub.DeviceCall(ctx, p)
+	return h.recordingInlineHub.deviceCall(ctx, p)
 }
 
 func TestInlineViewDelayedRetryCoalescesWithInFlightWorkingScan(t *testing.T) {
@@ -1035,7 +1035,7 @@ func TestInlineViewDelayedRetryCoalescesWithInFlightWorkingScan(t *testing.T) {
 		d.add("mac", "Mac")
 		f.setSessions("mac")
 		st := newMemInlineViewStore()
-		s := New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t), Devices: d})
+		s := New(Options{Hub: &hubOver{Hub: h.Hub, deviceCall: h.deviceCall, broadcast: h.broadcast}, Store: func() Store { return st }, Logf: testLogf(t), Devices: d})
 		ft := &fleetTest{t: t, s: s, d: d, f: f}
 		t.Cleanup(func() {
 			if q := s.fleet.q.ch; q != nil {
@@ -1180,11 +1180,11 @@ func (m *memLogicalInlineStore) PutConversationSummary(ctx context.Context, mach
 	return m.hist.PutConversationSummary(ctx, machine, sid, history, rev, summary)
 }
 
-func (m *memLogicalInlineStore) ConversationItems(ctx context.Context, machine, sid, history string, afterSeq, beforeSeq, limit int, desc bool) ([]conversationlog.Item, error) {
+func (m *memLogicalInlineStore) ConversationItems(ctx context.Context, machine, sid, history string, afterSeq, beforeSeq, limit int, desc bool) ([]logwire.Item, error) {
 	return m.hist.ConversationItems(ctx, machine, sid, history, afterSeq, beforeSeq, limit, desc)
 }
 
-func (m *memLogicalInlineStore) ConversationItem(ctx context.Context, machine, sid, history, itemID string) (*conversationlog.Item, error) {
+func (m *memLogicalInlineStore) ConversationItem(ctx context.Context, machine, sid, history, itemID string) (*logwire.Item, error) {
 	return m.hist.ConversationItem(ctx, machine, sid, history, itemID)
 }
 
@@ -1220,7 +1220,7 @@ func TestLogicalMultiSegmentInlineViewUnlockWhileWorking(t *testing.T) {
 			Epoch:     2,
 			History:   "logical-h2",
 			Revision:  20,
-			Segments:  []conversationlog.Segment{seg1, seg2},
+			Segments:  []logwire.Segment{seg1, seg2},
 		}
 
 		hist := newMemHistoryStore()
@@ -1256,7 +1256,7 @@ func TestLogicalMultiSegmentInlineViewUnlockWhileWorking(t *testing.T) {
 			SessionID: logicalSID, Agent: "agy", Launcher: "agy", Assistant: true, Status: proto.StatusWorking, Rev: 20,
 		})
 
-		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
+		s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: h.Hub, deviceCall: h.deviceCall, broadcast: h.broadcast}, Store: func() Store { return st }, Logf: testLogf(t)}))
 
 		var mu sync.Mutex
 		var retiredNodeCalls int

@@ -14,27 +14,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/engines-extra/terncli"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/modules/engines-extra/terncli"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // PaneEnv is the environment variable Tern sets in every block's processes: the block's number.
 const PaneEnv = "TERN_PANE"
 
-type Driver struct{}
-
-func (Driver) Kind() string { return host.Tern }
-
-func (Driver) Host(logf func(string, ...any)) host.Host {
+// Open creates a fresh Tern host with its own CLI client.
+func Open(logf func(string, ...any)) *Host {
 	client := terncli.New()
 	client.SetLog(logf)
 	return New(client)
 }
-
-func (Driver) Probe(ctx context.Context) proto.Engine { return Probe(ctx, terncli.New()) }
 
 // Host is Tern through its `tern` command line. A pane is a terminal block, its id the block's number — what Tern puts
 // in the block's processes as TERN_PANE. Spaces are Tern sessions and slots their tabs, from every open window (each
@@ -68,16 +62,17 @@ func New(c *terncli.Client) *Host { return &Host{c: c} }
 
 // Probe reports Tern's availability and version for node.info: available when its binary is there and its session
 // daemon answers (`tern inspect`); the version is the binary's, also while Tern is not running.
-func Probe(ctx context.Context, c *terncli.Client) proto.Engine {
-	e := proto.Engine{ID: proto.EngineTern, Name: proto.EngineNames[proto.EngineTern]}
+func Probe(ctx context.Context) (available bool, version string) {
+	return probe(ctx, terncli.New())
+}
+
+func probe(ctx context.Context, c *terncli.Client) (available bool, version string) {
 	if c == nil || c.Bin() == "" {
-		return e
+		return false, ""
 	}
-	e.Version = c.Version(ctx)
-	if _, err := c.Inspect(ctx, ""); err == nil {
-		e.Available = true
-	}
-	return e
+	version = c.Version(ctx)
+	_, err := c.Inspect(ctx, "")
+	return err == nil, version
 }
 
 const (
@@ -293,7 +288,7 @@ loop:
 			v.layout.Agents = append(v.layout.Agents, a)
 		}
 	}
-	nodekit.FillSpaceDirectories(v.layout.Spaces, v.layout.Panes)
+	host.FillSpaceDirectories(v.layout.Spaces, v.layout.Panes)
 	return v, nil
 }
 
@@ -305,7 +300,7 @@ func ternAgent(s terncli.Session, t terncli.Tab, b terncli.Block, p *terncli.Pro
 	a := host.Agent{
 		Cwd: b.Cwd(), PaneID: host.PaneRef{Kind: host.Tern, ID: b.ID()}.String(),
 		WorkspaceID: s.ID(), TabID: t.ID(),
-		Title: nodekit.StripSpinner(b.Title()), RawTitle: b.Title(),
+		Title: host.StripSpinner(b.Title()), RawTitle: b.Title(),
 	}
 	if p == nil || p.Foreground() == nil {
 		return a
@@ -315,7 +310,7 @@ func ternAgent(s terncli.Session, t terncli.Tab, b terncli.Block, p *terncli.Pro
 	if ternShellOrHerdr(fg) {
 		return a
 	}
-	if k := nodekit.AgentOfCmd(fg.Argv()); k != "" {
+	if k := host.AgentOfCmd(fg.Argv()); k != "" {
 		a.Agent, a.AgentStatus = k, proto.StatusUnknown
 	}
 	return a
@@ -327,7 +322,7 @@ func ternShellOrHerdr(fg *terncli.Proc) bool {
 	if argv := fg.Argv(); len(argv) > 0 {
 		argv0 = argv[0]
 	}
-	return nodekit.ShellProgram(fg.Name()) || nodekit.ShellProgram(argv0) || fg.Name() == "herdr" || filepath.Base(argv0) == "herdr"
+	return host.ShellProgram(fg.Name()) || host.ShellProgram(argv0) || fg.Name() == "herdr" || filepath.Base(argv0) == "herdr"
 }
 
 func (h *Host) Snapshot(ctx context.Context) (*host.Layout, error) {
@@ -524,7 +519,7 @@ func (h *Host) front(ctx context.Context, pane host.PaneRef) (string, error) {
 	if err != nil {
 		return "", ternInputErr(err)
 	}
-	if p.Foreground() == nil || ternShellOrHerdr(p.Foreground()) || nodekit.AgentOfCmd(p.Foreground().Argv()) == "" {
+	if p.Foreground() == nil || ternShellOrHerdr(p.Foreground()) || host.AgentOfCmd(p.Foreground().Argv()) == "" {
 		return "", host.Mark(fmt.Errorf("tern: no agent runs in front of block %s", pane.ID), host.ErrNotDelivered)
 	}
 	return w, nil
@@ -539,7 +534,7 @@ func (h *Host) Prompt(ctx context.Context, pane host.PaneRef, text string) error
 		return err
 	}
 	id := pane.ID
-	if err := h.c.Paste(ctx, w, id, strings.ReplaceAll(text, "\x1b", nodekit.InertEscape)); err != nil {
+	if err := h.c.Paste(ctx, w, id, strings.ReplaceAll(text, "\x1b", host.InertEscape)); err != nil {
 		return ternInputErr(err)
 	}
 	afterPaste := func(err error) error {
@@ -548,7 +543,7 @@ func (h *Host) Prompt(ctx context.Context, pane host.PaneRef, text string) error
 	select {
 	case <-ctx.Done():
 		return afterPaste(ctx.Err())
-	case <-time.After(nodekit.PasteGap(text, nodekit.DefaultSubmitGap)):
+	case <-time.After(host.PasteGap(text, host.DefaultSubmitGap)):
 	}
 	w, err = h.front(ctx, pane)
 	if err != nil {

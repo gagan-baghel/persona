@@ -10,17 +10,23 @@ import { api, enc, errorText, isAbort } from "../../lib/api";
 import { BASE } from "../../lib/base";
 import { type KBDetail, type KBDetailResponse, type KBEntry, type KBList } from "../../lib/kb";
 import { pointDay, pointSources, pointWarns, POINT_KINDS, pointKindLabel } from "../../lib/kb-points";
+import { applyFolds, pickAgain, readPlace, wayTo, withFold, withPick, writePlace, type Place } from "../../lib/kb-map-place";
 import { buildProjectMap, buildTopicMap, buildTopicTreeMap, layout, links, moved, pointsUnder, walk, type Box, type Layout, type MapNode, type Placed, type SummaryItem, type TopicData } from "../../lib/kb-map";
 import { buildTreeMap, canMove, nodeId, SUGGESTED_DEPTH, type Verdict } from "../../lib/kb-tree";
+import { topicAskContext } from "../../lib/kb-map-ask";
+import { supportOf } from "../../lib/kb-map-sources";
+import { exportName, topicTreeMarkdown } from "../../lib/kb-map-export";
 import { navigate } from "../../lib/router";
 import { onHubEvent } from "../../lib/store";
 import { kbTopicTree, subscribeKbTopicTree } from "../../lib/labs-kb-topic-tree-store";
-import { Button, cx, IconButton, Menu, PageLoading } from "../../ui/atoms";
+import { Button, copyText, cx, IconButton, Menu, PageLoading } from "../../ui/atoms";
 import { type MenuAt } from "../../ui/menu-model";
 import { Icon } from "../../ui/icons";
 import { onSegmentKey } from "../../ui/Segmented";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { settingsHref } from "../../lib/settings-href";
+import { currentKBScope } from "./cache";
+import { giveContext } from "../link/handoff";
 import { ErrorBox } from "./KBList";
 import { Card, SectionTitle, TonePill } from "./KBParts";
 import { moveProject, nodeMenu, ProjectHome, TreeRootPanel, useTreeData } from "./ProjectTree";
@@ -349,6 +355,19 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
   const [zoom, setZoom] = useState(1);
   const host = useRef<HTMLDivElement>(null);
   const root = load && "root" in load && !load.empty ? load.root : null;
+  // The topic tree keeps where it was left (lib/kb-map-place.ts): what was opened or closed is drawn again on each fresh
+  // build, before the layout; the picked node is picked again below, once the parents are known. Nothing of it for the
+  // other maps, whose ids change when they are rebuilt.
+  const scope = currentKBScope();
+  const keep = useRef<{ tree: boolean; scope: string; place: Place; parents: Map<string, MapNode | null> }>({ tree: false, scope: "", place: { folds: [], sel: [] }, parents: new Map() });
+  const restored = useMemo(() => {
+    if (!root?.tree) return null;
+    const place = readPlace(scope);
+    keep.current.place = place; // what changes from here on is added to what was read for this build
+    return { place, pick: pickAgain(applyFolds(root, place), place) };
+  }, [root, scope]);
+  keep.current.tree = Boolean(root?.tree);
+  keep.current.scope = scope;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `folds` stands for the folding the layout reads off the nodes
   const L = useMemo(() => (root ? layout(root, measure) : null), [root, folds]);
   // Opening or closing a branch keeps that node where it is on screen. The new layout is drawn moved by `shift`, so the node
@@ -387,6 +406,13 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
     if (root) walk(root, (n, p) => m.set(n.id, p));
     return m;
   }, [root]);
+  keep.current.parents = parents;
+  const remember = useCallback((fn: (p: Place) => Place) => {
+    const k = keep.current;
+    if (!k.tree) return;
+    k.place = fn(k.place);
+    writePlace(k.scope, k.place);
+  }, []);
   const pick = (v: View) => {
     if (v === view) return;
     setSel("");
@@ -399,16 +425,25 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
     kept.current = p ? { id: n.id, x: p.x + shift.x, y: p.y + shift.y } : null;
     n.collapsed = !n.collapsed;
     if (view === "tree") closed.current.set(n.id, n.collapsed);
+    remember((pl) => withFold(pl, n.id, n.collapsed === true));
     bump((x) => x + 1);
-  }, []);
+  }, [remember]);
   // Opened from the side panel: its branch opens, and the map brings it to the middle once it is laid out.
   const centerOn = useRef("");
   const reveal = useCallback((n: MapNode) => {
     for (let p = parents.get(n.id); p; p = parents.get(p.id)) p.collapsed = false;
     centerOn.current = n.id;
     setSel(n.id);
+    remember((pl) => withPick(pl, wayTo(n.id, parents)));
     bump((x) => x + 1);
-  }, [parents]);
+  }, [parents, remember]);
+  // A fresh build of the topic tree picks the kept node again, unless one is picked already.
+  const selNow = useRef("");
+  selNow.current = sel;
+  useEffect(() => {
+    const n = restored?.pick && byId.get(restored.pick);
+    if (n && !selNow.current) reveal(n);
+  }, [restored, byId, reveal]);
   useEffect(() => {
     const el = host.current, p = centerOn.current && L?.placed.find((x) => x.node.id === centerOn.current);
     if (!el || !p) return;
@@ -445,9 +480,12 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
   const drag = useMemo<DragApi>(() => ({ canDrop, onDrop: drop }), [canDrop, drop]);
   const dragEnabled = view === "tree" && mode === "tree" && tree.list ? drag : undefined;
   const onMenu = view === "tree" && tree.list ? (n: MapNode, at: MenuAt) => { if (n.project) setMenu({ node: n, at }); } : undefined;
+  // The topic tree (root.tree) opens its panel as a sheet on a narrow screen too, where the side panel is not shown.
+  const topicSheet = view === "topics" && root?.tree === true;
   const choose = (n: MapNode) => {
     setSel(n.id);
-    if (view === "tree" && n.project) setSheet(true);
+    remember((pl) => withPick(pl, n.kind === "root" ? [] : wayTo(n.id, parents)));
+    if ((view === "tree" && n.project) || (topicSheet && n.kind !== "root")) setSheet(true);
   };
   const panel = (n: MapNode) => view === "tree"
     ? n.project
@@ -501,7 +539,7 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
           <div className="relative min-w-0 flex-1">
             <div ref={host} onKeyDown={zoomKey} className="absolute inset-0 cursor-grab select-none overflow-auto bg-canvas active:cursor-grabbing"
               style={{ backgroundImage: "radial-gradient(var(--line-strong) 1px, transparent 1px)", backgroundSize: "22px 22px", touchAction: "pan-x pan-y", overflowAnchor: "none" }}>
-              {L && <MapCanvas key={view === "tree" ? `tree:${mode}` : view} L={L} shift={shift} title={load.root.title} sel={selected?.id ?? ""} zoom={zoom} onFit={setZoom} onSelect={choose} onToggle={toggle} drag={dragEnabled} onMenu={onMenu} />}
+              {L && <MapCanvas key={view === "tree" ? `tree:${mode}` : view} L={L} shift={shift} title={load.root.title} sel={selected?.id ?? ""} zoom={zoom} onFit={setZoom} start={restored?.pick} onSelect={choose} onToggle={toggle} drag={dragEnabled} onMenu={onMenu} />}
             </div>
             {view === "tree" && arrange("absolute top-3 left-3 z-10 inline-flex bg-surface md:hidden")}
             <div className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-0.5 rounded-[12px] bg-surface p-1 text-[12px] shadow-overlay">
@@ -514,7 +552,7 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
           <aside aria-label={t("knowledge-knowledgemap.details")} className="hidden w-[380px] shrink-0 overflow-y-auto border-l border-line bg-surface lg:block">
             {selected && panel(selected)}
           </aside>
-          {view === "tree" && sheet && selected?.project && (
+          {sheet && ((view === "tree" && selected?.project) || (topicSheet && selected && selected.kind !== "root")) && (
             // phone and narrow windows: the same panel as a sheet from the bottom
             <div className="fixed inset-x-0 bottom-0 z-30 max-h-[62vh] overflow-y-auto rounded-t-[16px] bg-surface shadow-overlay lg:hidden" data-tree-sheet="">
               <div className="sticky top-0 z-[1] flex justify-end bg-surface px-3 pt-2"><IconButton icon="x" label={t("knowledge-knowledgemap.close")} size={28} onClick={() => setSheet(false)} /></div>
@@ -567,8 +605,8 @@ type DragApi = { canDrop: (a: MapNode, b: MapNode) => Verdict; onDrop: (a: MapNo
 /** How far a press moves before it is a drag, and how long a finger holds for the node menu. */
 const DRAG_PX = 6, HOLD_MS = 450;
 
-function MapCanvas({ L, shift, title, sel, zoom, onFit, onSelect, onToggle, drag, onMenu }: {
-  L: Layout; shift: Shift; title: string; sel: string; zoom: number; onFit: (z: number) => void; onSelect: (n: MapNode) => void; onToggle: (n: MapNode) => void;
+function MapCanvas({ L, shift, title, sel, zoom, start, onFit, onSelect, onToggle, drag, onMenu }: {
+  L: Layout; shift: Shift; title: string; sel: string; zoom: number; start?: string; onFit: (z: number) => void; onSelect: (n: MapNode) => void; onToggle: (n: MapNode) => void;
   drag?: DragApi;
   /** a project node's menu (right click, Shift+F10, a long press) */
   onMenu?: (n: MapNode, at: MenuAt) => void;
@@ -669,7 +707,10 @@ function MapCanvas({ L, shift, title, sel, zoom, onFit, onSelect, onToggle, drag
     fitted.current = "done";
     const s = box.current!.getBoundingClientRect(), h = host.getBoundingClientRect();
     const left = s.left - h.left + host.scrollLeft, top = s.top - h.top + host.scrollTop; // where the map sits inside the padding
-    host.scrollTo({ left: left + L.cx * zoom - host.clientWidth / 2, top: top + L.cy * zoom - host.clientHeight / 2 });
+    // the topic tree comes back where it was left: the picked node in the middle, not the root
+    const at = start ? L.placed.find((x) => x.node.id === start) : undefined;
+    if (at) host.scrollTo({ left: left + (at.x + at.box.w / 2) * zoom - host.clientWidth / 2, top: top + at.y * zoom - host.clientHeight / 2 });
+    else host.scrollTo({ left: left + L.cx * zoom - host.clientWidth / 2, top: top + L.cy * zoom - host.clientHeight / 2 });
   });
   // The edges and nodes, kept while only the zoom changes: a zoom resizes the drawing, nothing in it.
   const drawing = useMemo(() => draw(drawn, sel, onSelect, onToggle, { dragging, verdicts, drag, down, onMenu, suppress }), [drawn, sel, onSelect, onToggle, dragging, verdicts, drag, onMenu]);
@@ -898,7 +939,7 @@ const Panel = memo(function Panel({ node, root, parents, failed, onOpen }: { nod
   for (let p = parents.get(node.id); p && p.kind !== "root"; p = parents.get(p.id)) crumbs.unshift(p.title);
   if (node.kind === "root") return node.view === "topics" ? <TopicsRootPanel root={root} failed={failed} onOpen={onOpen} /> : <ProjectsRootPanel root={root} failed={failed} />;
   if (node.point) return <PointPanel node={node} crumbs={crumbs} />;
-  if (node.isTopic) return <TopicPanel node={node} crumbs={crumbs} onOpen={onOpen} />;
+  if (node.isTopic) return <TopicPanel node={node} crumbs={crumbs} onOpen={onOpen} ask={root.tree === true} support={root.tree === true} />;
   if (node.kind === "project") return <ProjectPanel node={node} crumbs={crumbs} />;
   return (
     <div className="p-5">
@@ -945,6 +986,29 @@ function KindCounts({ points }: { points: MapNode[] }) {
   );
 }
 
+/** The topic tree as a Markdown file, or on the clipboard (read only: built from the map as drawn). */
+function ExportButtons({ root }: { root: MapNode }) {
+  const md = () => topicTreeMarkdown(root);
+  const save = () => {
+    const url = URL.createObjectURL(new Blob([md()], { type: "text/markdown;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = exportName();
+    a.rel = "noopener";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
+  const cls = "min-h-11 pointer-fine:min-h-8";
+  return (
+    <div className="mb-3 flex flex-wrap gap-2" data-export="">
+      <Button tone="secondary" icon="download" className={cls} title={t("knowledge-topicedit.export_title")} onClick={save}>{t("knowledge-topicedit.export_md")}</Button>
+      <Button tone="secondary" icon="copy" className={cls} title={t("knowledge-topicedit.copy_title")} onClick={() => void copyText(md(), { done: t("knowledge-topicedit.copied") })}>{t("knowledge-topicedit.copy_md")}</Button>
+    </div>
+  );
+}
+
 function TopicsRootPanel({ root, failed, onOpen }: { root: MapNode; failed: number; onOpen: (n: MapNode) => void }) {
   const points = pointsUnder(root);
   const sources = new Set(points.flatMap((p) => (p.point!.sources ?? []).map((s) => `${s.kind}/${s.id}`)));
@@ -958,6 +1022,7 @@ function TopicsRootPanel({ root, failed, onOpen }: { root: MapNode; failed: numb
       <Callout title={t("knowledge-knowledgemap.topics_about_title")}>{t("knowledge-knowledgemap.topics_about")}</Callout>
       {failed > 0 && <p className="mb-3 text-[12px] text-orange">{t("knowledge-knowledgemap.failed", { count: failed })}</p>}
       <KindCounts points={points} />
+      {root.tree && <ExportButtons root={root} />}
       {root.kids.map((k) => (
         <button key={k.id} type="button" onClick={() => onOpen(k)} className="flex w-full items-center gap-2 border-t border-line py-2 text-left text-[12.5px] text-ink hover:text-accent-ink">
           <Icon name="light" size={13} stroke={2} className="shrink-0 text-ink-3" /><span className="truncate">{k.title}</span>
@@ -968,8 +1033,11 @@ function TopicsRootPanel({ root, failed, onOpen }: { root: MapNode; failed: numb
   );
 }
 
-function TopicPanel({ node, crumbs, onOpen }: { node: MapNode; crumbs: string[]; onOpen: (n: MapNode) => void }) {
+function TopicPanel({ node, crumbs, onOpen, ask, support }: { node: MapNode; crumbs: string[]; onOpen: (n: MapNode) => void; ask: boolean; support: boolean }) {
   const points = pointsUnder(node);
+  // The topic tree only: the topic (or subtopic) and its points go to Persona's chat as a context card. A node's id is
+  // `t:<slug>` or `t:<slug>/<subtopic>…`, so the slug names the topic page the card points back to.
+  const askPersona = () => giveContext(topicAskContext(node.id.slice(2).split("/")[0]!, [...crumbs, node.title], points.map((p) => p.point!), node.body));
   return (
     <div className="p-5">
       <h2 className="text-[18px] font-semibold leading-snug text-ink">{node.title}</h2>
@@ -977,7 +1045,13 @@ function TopicPanel({ node, crumbs, onOpen }: { node: MapNode; crumbs: string[];
       {node.deep && <p className="mt-1.5 text-label text-attention">{t("knowledge-knowledgemap.deep_hint", { levels: node.deep.levels, suggested: SUGGESTED_DEPTH })}</p>}
       {node.body && <div className="mt-3"><Callout title={t("knowledge-knowledgemap.topic_about")}>{node.body}</Callout></div>}
       <KindCounts points={points} />
+      {support && <Support points={points} />}
       {node.open && <OpenButton open={node.open} />}
+      {ask && points.length > 0 && (
+        <div className="mt-2">
+          <Button tone="accent" icon="spark" className="min-h-11 pointer-fine:min-h-8" title={t("knowledge-knowledgemap.ask_title")} onClick={askPersona}>{t("knowledge-knowledgemap.ask")}</Button>
+        </div>
+      )}
       {node.kids.filter((k) => k.isTopic).map((k) => (
         <button key={k.id} type="button" onClick={() => onOpen(k)} className="mt-2 flex w-full items-center gap-2 border-t border-line py-2 text-left text-[12.5px] text-ink hover:text-accent-ink">
           <Icon name="book" size={13} stroke={2} className="shrink-0 text-ink-3" /><span className="truncate">{k.title}</span>
@@ -999,6 +1073,33 @@ function TopicPanel({ node, crumbs, onOpen }: { node: MapNode; crumbs: string[];
   );
 }
 
+/** The topic tree: what a topic, a subtopic or a group of topics stands on, its points and the sources they came from,
+ *  each source a button that opens it (a chat summary or a project's page). A group with no points of its own counts what
+ *  is under it. */
+function Support({ points }: { points: MapNode[] }) {
+  const { sources } = supportOf(points.map((n) => ({ point: n.point!, links: n.links })));
+  if (!sources.length) return null;
+  return (
+    <section className="mb-3" data-support="">
+      <SectionTitle title={t("knowledge-knowledgemap.support_title")} count={t("knowledge-knowledgemap.points", { count: points.length }) + " · " + t("knowledge-knowledgemap.sources_count", { count: sources.length })} />
+      <Card>
+        {sources.slice(0, 8).map(({ entry, points: n }) => (
+          <button key={`${entry.kind}/${entry.id}`} type="button" title={t("knowledge-knowledgemap.support_open", { name: entry.name })} onClick={() => navigate({ name: "kb", kind: entry.kind, id: entry.id })}
+            className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-tree-row text-ink hover:bg-hover pointer-fine:min-h-8">
+            <Icon name={entry.kind === "chats" ? "chat" : "layers"} size={13} stroke={2} className="shrink-0 text-ink-3" />
+            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+            <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{t("knowledge-knowledgemap.points", { count: n })}</span>
+            <Icon name="chevronRight" size={12} stroke={2.2} className="shrink-0 text-ink-3" />
+          </button>
+        ))}
+      </Card>
+    </section>
+  );
+}
+
+/** The day the source said it, when the point records one. */
+const said = (p: NonNullable<MapNode["point"]>, s: { kind: string; id: string }) => p.sources?.find((x) => x.kind === s.kind && x.id === s.id)?.day;
+
 function PointPanel({ node, crumbs }: { node: MapNode; crumbs: string[] }) {
   const p = node.point!;
   const sources = pointSources(p, node.links);
@@ -1017,9 +1118,10 @@ function PointPanel({ node, crumbs }: { node: MapNode; crumbs: string[] }) {
           <Card>
             {sources.map((s) => (
               <button key={`${s.kind}/${s.id}`} type="button" onClick={() => navigate({ name: "kb", kind: s.kind, id: s.id })}
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-[12.5px] text-ink hover:bg-hover">
+                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-tree-row text-ink hover:bg-hover pointer-fine:min-h-8">
                 <Icon name={s.kind === "chats" ? "chat" : "layers"} size={13} stroke={2} className="shrink-0 text-ink-3" />
                 <span className="min-w-0 flex-1 truncate">{s.name}</span>
+                {said(p, s) && <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{pointDay(said(p, s)!)}</span>}
                 <Icon name="chevronRight" size={12} stroke={2.2} className="shrink-0 text-ink-3" />
               </button>
             ))}

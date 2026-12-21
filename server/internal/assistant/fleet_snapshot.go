@@ -52,10 +52,9 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 		}
 		r.seq = snap.Seq
 	}
-	oldWork, oldOn, oldLinks, oldQuiet, oldMarks := r.work, r.workOn, r.links, r.quiet, r.marks
-	oldCompleted := r.completed
-	oldOrigins := r.originWork
-	oldSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
+	oldWork, oldOn, oldLinks, oldQuiet, oldMarks, oldCompleted, oldOrigins := r.work, r.workOn, r.links, r.quiet, r.marks, r.completed, r.originWork
+	oldProfile, oldInbox, oldReady := r.profile, r.inbox, r.got && !r.stalePartial
+	r.stalePartial = snap.Partial
 	var changed []string
 	// An empty cache can use provisional views until the first complete report.
 	if !snap.Partial || !r.got && len(r.sessions) == 0 {
@@ -115,8 +114,7 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 			changed = append(changed, mid)
 		}
 	}
-	newSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
-	if oldOn != r.workOn || oldSupervisedQuiet != newSupervisedQuiet {
+	if oldOn != r.workOn || fleetinventory.UnreadInputsChanged(s.agentPrefs().UnreadQuietPolicy().Any(), oldReady, r.got && !r.stalePartial, oldProfile, r.profile, oldInbox, r.inbox) {
 		for _, m := range s.fleetMachines() {
 			add(m.ID)
 		}

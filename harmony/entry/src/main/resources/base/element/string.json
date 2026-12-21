@@ -3446,7 +3446,7 @@
     },
     {
       "name": "admin_interject_background",
-      "value": "Allow background interjections"
+      "value": "Follow-up messages while replying"
     },
     {
       "name": "admin_knowledge_topics",
@@ -6810,7 +6810,7 @@
     },
     {
       "name": "decision_scope_commands",
-      "value": "All commands in this conversation"
+      "value": "Always allow covers every shell command in this conversation, not only the command shown here — including later commands that change or delete files."
     },
     {
       "name": "decision_scope_tool",
@@ -11393,6 +11393,10 @@
       "value": "Unsupported dropped item"
     },
     {
+      "name": "composer_drop_limit_reached",
+      "value": "Draft is full; shorten it to add more items"
+    },
+    {
       "name": "health_kit_sync_title",
       "value": "Huawei Health Sync"
     },
@@ -11627,6 +11631,14 @@
     {
       "name": "conversation_layout_hidden",
       "value": "Hidden"
+    },
+    {
+      "name": "conversation_layout_background_fold",
+      "value": "Fold"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "Fold background rounds into one line, or expand every round."
     },
     {
       "name": "conversation_layout_prompt_shortcuts",
@@ -13457,6 +13469,10 @@
       "value": "Load steps"
     },
     {
+      "name": "work_awaiting_approval",
+      "value": "Waiting for approval"
+    },
+    {
       "name": "work_no_result",
       "value": "No result recorded"
     },
@@ -13751,6 +13767,742 @@
     {
       "name": "admin_hub_hide_notice_policy_note",
       "value": "Hides routine Persona server update banners across clients. Compatibility alerts, active updates, and rollback notices still appear."
+    },
+    {
+      "name": "personal_agent_image_load",
+      "value": "Load image from {host}"
+    },
+    {
+      "name": "follow_up_behavior_title",
+      "value": "Follow-up messages while replying"
+    },
+    {
+      "name": "follow_up_behavior_queue",
+      "value": "Queue (default)"
+    },
+    {
+      "name": "follow_up_behavior_steer",
+      "value": "Steer (send immediately)"
+    },
+    {
+      "name": "follow_up_behavior_note",
+      "value": "Applies to both Assistant and Agents when you send a follow-up while a reply is in progress. Queue waits until the current reply finishes (you can still choose Send now). Steer guides the active reply right away when supported, or stops the current reply and sends your new message. Messages waiting on your approval always stay queued."
+    },
+    {
+      "name": "follow_up_toggle_failed",
+      "value": "Could not update follow-up mode: {error}"
+    },
+    {
+      "name": "follow_up_toggle_unconfirmed",
+      "value": "Server did not confirm the change."
+    },
+    {
+      "name": "unread_quiet_section_title",
+      "value": "Quiet rules for Unread"
+    },
+    {
+      "name": "unread_quiet_section_hint",
+      "value": "Configure which cleanly completed runs fold under Show. Failures, pending questions, pins, and handoffs stay visible."
+    },
+    {
+      "name": "hide_background_unread",
+      "value": "Fold only background runs in Unread"
+    },
+    {
+      "name": "hide_background_unread_hint",
+      "value": "Group finished subagents and scheduled runs under Show while keeping handoffs and work that needs you visible."
+    },
+    {
+      "name": "hide_routine_task_unread",
+      "value": "Fold routine task runs in Unread"
+    },
+    {
+      "name": "hide_routine_task_unread_hint",
+      "value": "Fold cleanly completed scheduled task runs under Show while keeping failures, open to-dos, and handoffs visible."
+    },
+    {
+      "name": "unread_quiet_origins",
+      "value": "Fold completed sessions by origin"
+    },
+    {
+      "name": "unread_quiet_origins_hint",
+      "value": "Fold cleanly completed sessions started from selected origins when they end without errors or owner replies."
+    },
+    {
+      "name": "unread_quiet_origin_lark_agent",
+      "value": "Chat-triggered (/agent)"
+    },
+    {
+      "name": "unread_quiet_origin_extension",
+      "value": "Extension sessions"
+    },
+    {
+      "name": "unread_quiet_origin_channel",
+      "value": "Channel sessions"
+    },
+    {
+      "name": "unread_quiet_prefixes",
+      "value": "Fold completed sessions by title prefix"
+    },
+    {
+      "name": "unread_quiet_prefixes_hint",
+      "value": "Fold cleanly completed sessions whose title starts with any listed prefix (up to 20)."
+    },
+    {
+      "name": "unread_quiet_prefixes_placeholder",
+      "value": "Add title prefix (e.g. /cmd ·)"
+    },
+    {
+      "name": "unread_quiet_prefixes_add",
+      "value": "Add"
+    },
+    {
+      "name": "unread_quiet_prefixes_remove",
+      "value": "Remove prefix {prefix}"
+    },
+    {
+      "name": "unread_quiet_prefixes_empty",
+      "value": "No quiet title prefixes configured."
+    },
+    {
+      "name": "unread_quiet_prefix_empty",
+      "value": "Enter a non-empty prefix."
+    },
+    {
+      "name": "unread_quiet_prefix_control_char",
+      "value": "Control characters are not allowed."
+    },
+    {
+      "name": "unread_quiet_prefix_too_long",
+      "value": "Prefix must be 64 characters or fewer."
+    },
+    {
+      "name": "unread_quiet_prefix_limit_reached",
+      "value": "You can configure at most 20 prefixes."
+    },
+    {
+      "name": "unread_quiet_prefix_duplicate",
+      "value": "That prefix is already listed."
+    },
+    {
+      "name": "unread_settle_hours",
+      "value": "Auto-settle older Unread sessions"
+    },
+    {
+      "name": "unread_settle_hours_hint",
+      "value": "Move cleanly completed unread sessions older than this window under Show without marking them seen or archiving them."
+    },
+    {
+      "name": "unread_settle_off",
+      "value": "Off"
+    },
+    {
+      "name": "unread_settle_24h",
+      "value": "After 24 hours"
+    },
+    {
+      "name": "unread_settle_48h",
+      "value": "After 48 hours"
+    },
+    {
+      "name": "unread_settle_72h",
+      "value": "After 72 hours"
+    },
+    {
+      "name": "unread_settle_168h",
+      "value": "After 7 days"
+    },
+    {
+      "name": "unread_settle_custom",
+      "value": "After {hours} hours"
+    },
+    {
+      "name": "done_close_title",
+      "value": "Stop completed Agents after"
+    },
+    {
+      "name": "done_close_hint",
+      "value": "Close idle completed sessions after this grace (0–{max} min, 0 disables). Transcripts stay resumable."
+    },
+    {
+      "name": "done_close_unit",
+      "value": "min"
+    },
+    {
+      "name": "done_close_invalid",
+      "value": "Enter a whole number of minutes."
+    },
+    {
+      "name": "done_close_range",
+      "value": "Minutes must be between 0 and 525600."
+    },
+    {
+      "name": "done_close_unconfirmed",
+      "value": "Could not confirm the updated completed-Agent stop setting."
+    },
+    {
+      "name": "extension_ui_unsupported_client",
+      "value": "Open this extension on a supported device. You can still manage it here."
+    },
+    {
+      "name": "inbox_automation_title",
+      "value": "Inbox command sources & script automation"
+    },
+    {
+      "name": "inbox_automation_summary",
+      "value": "Sources / Scripts / Rules: {summary}"
+    },
+    {
+      "name": "inbox_automation_sources_title",
+      "value": "Command sources"
+    },
+    {
+      "name": "inbox_automation_scripts_title",
+      "value": "Whitelisted scripts"
+    },
+    {
+      "name": "inbox_automation_rules_title",
+      "value": "Routing rules"
+    },
+    {
+      "name": "inbox_automation_source_name",
+      "value": "Source name"
+    },
+    {
+      "name": "inbox_automation_script_name",
+      "value": "Script name"
+    },
+    {
+      "name": "inbox_automation_rule_value",
+      "value": "Match value"
+    },
+    {
+      "name": "inbox_automation_add",
+      "value": "Add"
+    },
+    {
+      "name": "inbox_automation_submit",
+      "value": "Submit for approval"
+    },
+    {
+      "name": "inbox_automation_pending_changes",
+      "value": "{count} pending change(s)"
+    },
+    {
+      "name": "inbox_automation_audit_title",
+      "value": "Recent audit runs"
+    },
+    {
+      "name": "inbox_automation_script_in_use",
+      "value": "Remove rules referencing this script before deleting it."
+    },
+    {
+      "name": "inbox_automation_status_pending",
+      "value": "Waiting for approval"
+    },
+    {
+      "name": "inbox_automation_status_approved",
+      "value": "Approved"
+    },
+    {
+      "name": "inbox_automation_status_applied",
+      "value": "Applied"
+    },
+    {
+      "name": "inbox_automation_status_declined",
+      "value": "Declined"
+    },
+    {
+      "name": "inbox_automation_status_failed",
+      "value": "Failed"
+    },
+    {
+      "name": "inbox_automation_reset",
+      "value": "Reset"
+    },
+    {
+      "name": "unread_promote_section",
+      "value": "Unread visibility"
+    },
+    {
+      "name": "unread_promote_action",
+      "value": "Show in Unread"
+    },
+    {
+      "name": "unread_unpromote_action",
+      "value": "Return to quiet"
+    },
+    {
+      "name": "unread_promoted_toast",
+      "value": "Moved to Unread"
+    },
+    {
+      "name": "unread_unpromoted_toast",
+      "value": "Returned to quiet Unread"
+    },
+    {
+      "name": "inbox_automation_load_failed",
+      "value": "Failed to load inbox automation settings"
+    },
+    {
+      "name": "inbox_automation_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "inbox_automation_approval_timeout",
+      "value": "Approval timed out. Check owner approvals and retry."
+    },
+    {
+      "name": "inbox_automation_status_unknown",
+      "value": "Unknown status"
+    },
+    {
+      "name": "inbox_automation_rule_source",
+      "value": "Rule source"
+    },
+    {
+      "name": "inbox_automation_rule_tag",
+      "value": "Rule tag"
+    },
+    {
+      "name": "inbox_automation_rule_script",
+      "value": "Target script"
+    },
+    {
+      "name": "inbox_automation_err_duplicate_id",
+      "value": "An item with this ID already exists"
+    },
+    {
+      "name": "inbox_automation_err_script_in_use",
+      "value": "Script is referenced by a rule and cannot be removed"
+    },
+    {
+      "name": "inbox_automation_err_too_many_sources",
+      "value": "Too many command sources"
+    },
+    {
+      "name": "inbox_automation_err_too_many_scripts",
+      "value": "Too many whitelisted scripts"
+    },
+    {
+      "name": "inbox_automation_err_too_many_rules",
+      "value": "Too many automation rules"
+    },
+    {
+      "name": "inbox_automation_err_id_required",
+      "value": "ID is required"
+    },
+    {
+      "name": "inbox_automation_err_id_pattern",
+      "value": "ID contains invalid characters"
+    },
+    {
+      "name": "inbox_automation_err_path_required",
+      "value": "Path is required"
+    },
+    {
+      "name": "inbox_automation_err_path_too_long",
+      "value": "Path is too long"
+    },
+    {
+      "name": "inbox_automation_err_path_must_be_absolute",
+      "value": "Path must be absolute (start with /)"
+    },
+    {
+      "name": "inbox_automation_err_path_invalid_char",
+      "value": "Path contains invalid characters or .. segments"
+    },
+    {
+      "name": "inbox_automation_err_path_shell_meta",
+      "value": "Path contains disallowed shell metacharacters"
+    },
+    {
+      "name": "inbox_automation_err_interval_range",
+      "value": "Interval is out of allowed range"
+    },
+    {
+      "name": "inbox_automation_err_timeout_range",
+      "value": "Timeout is out of allowed range"
+    },
+    {
+      "name": "inbox_automation_err_args_max",
+      "value": "Too many arguments"
+    },
+    {
+      "name": "inbox_automation_err_arg_invalid",
+      "value": "Argument is invalid"
+    },
+    {
+      "name": "inbox_automation_err_format_invalid",
+      "value": "Output format is invalid"
+    },
+    {
+      "name": "inbox_automation_err_tier_invalid",
+      "value": "Inbox tier is invalid"
+    },
+    {
+      "name": "inbox_automation_err_tag_invalid",
+      "value": "Tag key or value is invalid"
+    },
+    {
+      "name": "inbox_automation_err_source_required",
+      "value": "Rule source is required"
+    },
+    {
+      "name": "inbox_automation_err_source_invalid",
+      "value": "Rule source is not recognized"
+    },
+    {
+      "name": "inbox_automation_err_value_required",
+      "value": "Rule match value is required"
+    },
+    {
+      "name": "inbox_automation_err_script_unknown",
+      "value": "Selected script does not exist"
+    },
+    {
+      "name": "done_close_save_failed",
+      "value": "Could not save idle close delay"
+    },
+    {
+      "name": "unread_promote_show_all",
+      "value": "Show all ({count})"
+    },
+    {
+      "name": "inbox_automation_err_id_reserved",
+      "value": "Source ID conflicts with a reserved rule source"
+    },
+    {
+      "name": "inbox_automation_remote_conflict",
+      "value": "Inbox automation changed remotely. Reset to load the latest config before submitting."
+    },
+    {
+      "name": "assistant_new_segment_action",
+      "value": "New segment…"
+    },
+    {
+      "name": "assistant_new_segment_title",
+      "value": "Start a new segment"
+    },
+    {
+      "name": "assistant_new_segment_direction_body",
+      "value": "Start a fresh session with updated Direction notes, instructions, and skills. This keeps the same sidebar entry, history, and tasks."
+    },
+    {
+      "name": "assistant_new_segment_body",
+      "value": "Start a fresh session with updated instructions and skills. Earlier messages remain visible in history."
+    },
+    {
+      "name": "assistant_new_segment_summary",
+      "value": "Start with a summary"
+    },
+    {
+      "name": "assistant_new_segment_summary_hint",
+      "value": "Carries a brief summary and recent context into your next message."
+    },
+    {
+      "name": "assistant_new_segment_none",
+      "value": "Start clean"
+    },
+    {
+      "name": "assistant_new_segment_none_hint",
+      "value": "Skips summary extraction. Earlier messages stay in history."
+    },
+    {
+      "name": "assistant_new_segment_done",
+      "value": "Started a new segment."
+    },
+    {
+      "name": "assistant_new_segment_unavailable",
+      "value": "New segment is unavailable for this conversation."
+    },
+    {
+      "name": "assistant_new_segment_busy",
+      "value": "Wait for the current turn or switch to finish first."
+    },
+    {
+      "name": "composer_queue_unconfirmed",
+      "value": "Awaiting review"
+    },
+    {
+      "name": "agent_launch_discard_hint",
+      "value": "Discarding removes this failed attempt and its unsent message or attachments."
+    },
+    {
+      "name": "perm_mode_default",
+      "value": "Ask per request"
+    },
+    {
+      "name": "perm_mode_auto",
+      "value": "Auto"
+    },
+    {
+      "name": "perm_mode_bypass",
+      "value": "Full access"
+    },
+    {
+      "name": "perm_mode_accept_edits",
+      "value": "Accept edits"
+    },
+    {
+      "name": "perm_mode_plan",
+      "value": "Plan only"
+    },
+    {
+      "name": "perm_desc_default",
+      "value": "Follows the Agent's built-in mode and asks before risky actions."
+    },
+    {
+      "name": "perm_desc_auto",
+      "value": "Follows the Agent's built-in automatic approval mode."
+    },
+    {
+      "name": "perm_desc_bypass",
+      "value": "Follows the Agent's built-in full-access mode without asking."
+    },
+    {
+      "name": "perm_desc_accept_edits",
+      "value": "Follows the Agent's built-in mode and accepts file edits automatically."
+    },
+    {
+      "name": "perm_desc_plan",
+      "value": "Read-only planning mode. No files are edited."
+    },
+    {
+      "name": "perm_source_agent_default",
+      "value": "From “Agent default permission”"
+    },
+    {
+      "name": "perm_source_role",
+      "value": "From role permission"
+    },
+    {
+      "name": "perm_source_task",
+      "value": "From task override"
+    },
+    {
+      "name": "perm_source_model_config",
+      "value": "From model configuration"
+    },
+    {
+      "name": "perm_source_safety_boundary",
+      "value": "Limited by read-only safety boundary"
+    },
+    {
+      "name": "perm_source_launcher_default",
+      "value": "From Agent runtime default"
+    },
+    {
+      "name": "perm_tool_permission",
+      "value": "Tool permission"
+    },
+    {
+      "name": "perm_role_label",
+      "value": "Role"
+    },
+    {
+      "name": "perm_runtime_label",
+      "value": "Runtime"
+    },
+    {
+      "name": "perm_workspace_label",
+      "value": "Workspace"
+    },
+    {
+      "name": "perm_adjust_once",
+      "value": "Adjust once"
+    },
+    {
+      "name": "perm_adjust_done",
+      "value": "Done"
+    },
+    {
+      "name": "perm_adjusted_once",
+      "value": "Adjusted for this task only"
+    },
+    {
+      "name": "perm_use_default_once",
+      "value": "Use Ask per request for this task"
+    },
+    {
+      "name": "perm_reason_readonly",
+      "value": "This task is read-only and cannot switch to a writable permission mode."
+    },
+    {
+      "name": "perm_reason_unsupported",
+      "value": "This runtime does not support the requested permission mode."
+    },
+    {
+      "name": "perm_reason_blocked_dependency",
+      "value": "Blocked because a prerequisite task is not ready."
+    },
+    {
+      "name": "perm_changed_notice",
+      "value": "Permissions changed. Review the updated settings and confirm again."
+    },
+    {
+      "name": "perm_preview_checking",
+      "value": "Checking permissions…"
+    },
+    {
+      "name": "perm_preview_failed",
+      "value": "Could not verify permissions right now."
+    },
+    {
+      "name": "perm_preview_retry",
+      "value": "Check again"
+    },
+    {
+      "name": "perm_start_ready_only",
+      "value": "Start {n} ready"
+    },
+    {
+      "name": "perm_deferred_heading",
+      "value": "Waiting for permission confirmation ({n})"
+    },
+    {
+      "name": "perm_deferred_badge",
+      "value": "Deferred"
+    },
+    {
+      "name": "perm_all_blocked",
+      "value": "No task is ready to start yet. Review the permission notices above."
+    },
+    {
+      "name": "perm_resume_button",
+      "value": "Confirm & start {n} deferred"
+    },
+    {
+      "name": "perm_settings_agent_default_header",
+      "value": "Agent default permission"
+    },
+    {
+      "name": "perm_settings_agent_default_row",
+      "value": "Default mode"
+    },
+    {
+      "name": "perm_settings_agent_default_caption",
+      "value": "Applies to new Agents and any role that follows the default. Uses each Agent's built-in permission modes."
+    },
+    {
+      "name": "perm_settings_supervision_header",
+      "value": "Who handles requests for confirmation?"
+    },
+    {
+      "name": "perm_settings_supervision_row",
+      "value": "Confirmation requests"
+    },
+    {
+      "name": "perm_supervision_main_only",
+      "value": "Main chat tasks supervised; others to you"
+    },
+    {
+      "name": "perm_supervision_supervised",
+      "value": "All supervised tasks; others to you"
+    },
+    {
+      "name": "perm_supervision_all",
+      "value": "Supervisor tries all first"
+    },
+    {
+      "name": "perm_supervision_off",
+      "value": "Always ask you directly"
+    },
+    {
+      "name": "perm_settings_roles_header",
+      "value": "Role permissions"
+    },
+    {
+      "name": "perm_settings_role_follows",
+      "value": "Follows default · {mode}"
+    },
+    {
+      "name": "perm_settings_role_exception",
+      "value": "Exception"
+    },
+    {
+      "name": "perm_settings_role_stricter",
+      "value": "Stricter than the default"
+    },
+    {
+      "name": "perm_settings_role_follow_default",
+      "value": "Follow default"
+    },
+    {
+      "name": "perm_settings_role_readonly",
+      "value": "Read-only role"
+    },
+    {
+      "name": "perm_settings_persona_header",
+      "value": "Persona's own permissions"
+    },
+    {
+      "name": "perm_settings_persona_unset",
+      "value": "Not set"
+    },
+    {
+      "name": "perm_settings_persona_unset_warning",
+      "value": "Persona's own default permission is not set yet. Choose a mode for new Persona conversations."
+    },
+    {
+      "name": "perm_settings_conflict",
+      "value": "Settings changed on another device. Reloaded latest values."
+    },
+    {
+      "name": "perm_settings_save_failed",
+      "value": "Could not save permission setting."
+    },
+    {
+      "name": "chat_long_image_note",
+      "value": "(Long image split into {total} parts, in order)"
+    },
+    {
+      "name": "chat_long_image_note_partial",
+      "value": "(Long image split into {total} parts, in order; only the first {attached} are attached)"
+    },
+    {
+      "name": "chat_long_image_slices_badge",
+      "value": "{count} parts"
+    },
+    {
+      "name": "main_background_to_notifications",
+      "value": "Keep routine updates in Scheduled tasks"
+    },
+    {
+      "name": "main_background_to_notifications_hint",
+      "value": "Off by default. Moves verified routine patrols, supervision, scheduled tasks, and quiet relays out of Main Chat into Background activity while keeping questions, approvals, errors, and your messages inline."
+    },
+    {
+      "name": "main_background_to_notifications_unconfirmed",
+      "value": "The Persona server did not confirm this main-chat routing setting. Reload and try again."
+    },
+    {
+      "name": "background_activity_mark_seen",
+      "value": "Mark seen"
+    },
+    {
+      "name": "background_activity_unseen_badge",
+      "value": "{count} unseen"
+    },
+    {
+      "name": "background_activity_all_seen",
+      "value": "All caught up"
+    },
+    {
+      "name": "perm_reason_unverified",
+      "value": "Couldn’t verify the requested permissions on {machine}."
+    },
+    {
+      "name": "perm_unverified_confirm_note",
+      "value": "Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission."
+    },
+    {
+      "name": "perm_unverified_confirm_action",
+      "value": "I confirm — start with {mode}"
+    },
+    {
+      "name": "perm_unverified_confirmed_status",
+      "value": "Confirmed: starts with {mode}"
     }
   ]
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // The api extension point (docs/extensions/extensions.md "App endpoints"): a plugin serves a part of the app's API under
@@ -90,6 +91,12 @@ func (h *Manager) features() []string {
 	if h.collabOnNow() {
 		out = append(out, messagingFeature) // the first-party collab source (collab_host.go)
 	}
+	if h.larkMeetingJoinOn() {
+		out = append(out, larkMeetingJoinFeature) // the meeting bot joins the meeting the owner picks (bots_meeting_join.go)
+	}
+	if h.meetingsOn() {
+		out = append(out, meetingsJoinFeature) // the assistant joins and books meetings at a provider (meetings_api.go)
+	}
 	if h.extensions == nil {
 		return out
 	}
@@ -107,6 +114,15 @@ func (h *Manager) features() []string {
 	}
 	if len(h.extensions.messagingSources()) > 0 && !slices.Contains(out, messagingFeature) {
 		out = append(out, messagingFeature)
+	}
+	if telemetry.MetricsOn() {
+		out = append(out, telemetryFeature) // the apps send their own timings (web_telemetry.go)
+	}
+	if telemetry.TraceRatio() > 0 {
+		out = append(out, telemetryRUMFeature) // and the web app its own spans
+	}
+	if telemetry.EnvelopesOn() {
+		out = append(out, telemetrySDKFeature) // the apps send through their Sentry SDKs (sdk_envelope.go)
 	}
 	on := h.ErrorReportsOn()
 	h.errReports.on.Store(on)

@@ -81,6 +81,7 @@ func (c ChatFacts) Selected() bool {
 // MessageFacts are what a source reports about a message, and whether it is within a personal rule's context.
 type MessageFacts struct {
 	Mine         bool
+	ReactedMine  bool // the owner placed an emoji reaction on this message
 	Mentioned    bool // the owner by name
 	MentionedAll bool // an @all: a mention only with include_all
 	// SenderBot: the message's sender is a bot/app or an AI agent as the source reported it
@@ -109,6 +110,7 @@ func SenderIsBot(senderType kbwire.SourceSenderType) bool {
 func MessageFactsOf(m SourceMessage) MessageFacts {
 	return MessageFacts{
 		Mine:         m.Mine,
+		ReactedMine:  hasOwnerReaction(m),
 		Mentioned:    m.Mentioned,
 		MentionedAll: m.MentionedAll,
 		SenderBot:    SenderIsBot(m.SenderType),
@@ -175,7 +177,7 @@ func (s *Selection) matches(name string, c ChatFacts, m MessageFacts) bool {
 		// sender class because it is kept as the context of a valid anchor.
 		return s.MentionOwns(c.Source, m) || m.NearMention
 	case RuleMine:
-		return m.Mine || m.NearMine
+		return m.Mine || m.NearMine || m.ReactedMine
 	case RuleDM:
 		return kind == RuleDM && !c.Bot
 	case RuleGroup:
@@ -336,56 +338,7 @@ func (s *Selection) dayBounds(ret Retention, source, chatID string) (minText, ma
 	return
 }
 
-// ReadPlan is what reading a chat needs (the history import's plan; daily ingestion reads what a connector sends).
-type ReadPlan struct {
-	// Read: some rule that can match one of its messages stores it. Not read: nothing of it is stored at all.
-	Read bool `json:"read,omitempty"`
-	// Whole: a plain message is stored (the chat's rule, or a per-item store), so the whole chat is read.
-	Whole bool `json:"whole,omitempty"`
-	// Personal: only what the personal rules keep is stored (Read without Whole): the owner's messages (Mine, with
-	// MineContext on each side) and the ones that mention them (Mentions).
-	Personal bool `json:"personal,omitempty"`
-	Mine     bool `json:"mine,omitempty"`
-	Mentions bool `json:"mentions,omitempty"`
-	// Context is how many messages are read on each side of the owner's (the mine rule's context, with Mine).
-	Context int `json:"context,omitempty"`
-	// MentionContext is how many messages are read on each side of one that mentions the owner (the mentions rule's
-	// context, with Mentions); zero means only the mentioned message itself.
-	MentionContext int `json:"mention_context,omitempty"`
-	// IgnoreBotSenders is the mentions rule's sender filter as the plan resolves it for the chat's source: true when
-	// the effective mentions rule excludes bot/agent senders. It is part of the read fingerprint: turning the filter
-	// off again (bot/agent mentions back in) grows the mention anchor set and its windows, so Wider reports it. Old
-	// plans and history states omit the field and restore false (the historical behavior: every reported mention
-	// counts); enabling the filter is a narrowing and never widens.
-	IgnoreBotSenders bool `json:"ignore_bot_senders,omitempty"`
-	// Days is how far back anything of it can be stored (the most days of the rules that can store its messages).
-	Days int `json:"days,omitempty"`
-}
-
-// Wider says p reads something q does not: a chat q left unread, a whole chat q read only around the owner's
-// messages, a kind of personal message q did not look for, more around the owner's or a mention anchor's messages,
-// bot/agent mention senders q excluded, or further back.
-func (p ReadPlan) Wider(q ReadPlan) bool {
-	switch {
-	case !p.Read:
-		return false
-	case !q.Read, p.Whole && !q.Whole:
-		return true
-	case q.Whole:
-		return p.Days > q.Days
-	}
-	return p.Mine && !q.Mine ||
-		p.Mentions && !q.Mentions ||
-		p.Mine && p.Context > q.Context ||
-		p.Mentions && p.MentionContext > q.MentionContext ||
-		// q's plan ignored bot/agent senders and p reads them again: the mention anchor set grows. This
-		// bit belongs to the mentions read only: a plan with Mentions=false (for example a chat read only
-		// by the mine rule) never filtered mention senders, so toggling the flag there must not widen.
-		// The reverse (p enables the filter and narrows) is not wider; the zero value on old records means
-		// "no filter".
-		p.Mentions && !p.IgnoreBotSenders && q.IgnoreBotSenders ||
-		p.Days > q.Days
-}
+type ReadPlan = kbwire.ReadPlan
 
 // ReadChat is the read plan of a chat: whether anything of it is stored, all of it or what the personal rules keep.
 func (s *Selection) ReadChat(ret Retention, c ChatFacts) ReadPlan {

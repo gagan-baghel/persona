@@ -64,9 +64,11 @@ func TestHealthSpaceIsolation(t *testing.T) {
 		t.Fatal("main sent to a health conversation")
 	}
 	// From the health space: default lists own space only; explicit scope=all reaches main, and cross-space sends confirm.
-	out, _ = spaceTool(t, s, "sleep-000-0000", "conversations_list", `{}`)
-	if strings.Contains(out, "main-0000") || strings.Contains(out, "work-0000") || !strings.Contains(out, "steps-000-0000") {
-		t.Fatalf("health's conversations_list: %s", out)
+	for _, args := range []string{`{}`, `{"scope":"space","space":"health"}`} {
+		out, _ = spaceTool(t, s, "sleep-000-0000", "conversations_list", args)
+		if strings.Contains(out, "main-0000") || strings.Contains(out, "work-0000") || !strings.Contains(out, "steps-000-0000") {
+			t.Fatalf("health's conversations_list: %s", out)
+		}
 	}
 	out, _ = spaceTool(t, s, "sleep-000-0000", "conversations_list", `{"scope":"all"}`)
 	if !strings.Contains(out, "work-0000-0000") || !strings.Contains(out, "space:main") || !strings.Contains(out, "steps-000-0000") {
@@ -182,16 +184,21 @@ func TestHealthSpaceTasksAndRefusals(t *testing.T) {
 	}
 }
 
-// What leaves the health space leaves with the user knowing (docs/assistant/health.md "Outbound", #3194): notify_user says there is
-// news, not the news; a hand-off to a coding agent is confirmed on the phone each time; the schedule tools see only
-// the space's own tasks. The assistant's own conversations are as before.
+// Health confirms outward handoffs but a verified request can start in its own work directory.
 func TestHealthSpaceOutbound(t *testing.T) {
 	ctx := context.Background()
 	f := healthHub()
-	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "code-0000-0000", Cwd: "/home/me/src/app", Agent: "claude",
-		Status: proto.StatusIdle, Title: "app"})
-	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "health-agent", Cwd: "/home/me/.persona/health/work", Agent: "claude",
-		Status: proto.StatusIdle, Title: "health Agent"})
+	home := t.TempDir()
+	f.devices[0].DataDir = home + "/" + compat.StateDir
+	if err := os.MkdirAll(f.devices[0].DataDir+"/health/work", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.devices[0].DataDir, home+"/.persona"); err != nil {
+		t.Fatal(err)
+	}
+	alias := home + "/.persona/health/work"
+	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "code-0000-0000", Cwd: "/home/me/src/app", Agent: "claude", Status: proto.StatusIdle, Title: "app"})
+	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "health-agent", Cwd: "/home/me/.persona/health/work", Agent: "claude", Status: proto.StatusIdle, Title: "health Agent"})
 	s := newTestService(t, f)
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "main-0000-0000" })
 
@@ -224,6 +231,10 @@ func TestHealthSpaceOutbound(t *testing.T) {
 		t.Fatalf("declined agent_start: %s, starts %v", out, f.starts)
 	}
 
+	attestScheduleOwnerTurn(t, s, f, "server", "sleep-000-0000", "Start an agent in this space")
+	if out, failed := spaceTool(t, s, "sleep-000-0000", "agent_start", fmt.Sprintf(`{"machine":"server","cwd":%q,"prompt":"Read the report"}`, alias)); failed || len(f.starts) != 1 || f.starts[0]["cwd"] != alias {
+		t.Fatalf("expected an in-place start without a second confirmation: %s, starts %v", out, f.starts)
+	}
 	attestScheduleOwner(t, s, "server", "sleep-000-0000")
 	if _, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_routine", `{"title":"睡眠周报","prompt":"总结这周睡眠","time":"09:00","user_requested":true}`); isErr {
 		t.Fatal("health routine")
@@ -241,8 +252,10 @@ func TestHealthSpaceOutbound(t *testing.T) {
 			ownID = task.ID
 		}
 	}
-	if out, _ := spaceTool(t, s, "sleep-000-0000", "list_followups", `{}`); !strings.Contains(out, healthID) || strings.Contains(out, ownID) {
-		t.Fatalf("health's list_followups: %s", out)
+	for _, args := range []string{`{}`, `{"scope":"space","space":"health"}`} {
+		if out, _ := spaceTool(t, s, "sleep-000-0000", "list_followups", args); !strings.Contains(out, healthID) || strings.Contains(out, ownID) {
+			t.Fatalf("health's list_followups: %s", out)
+		}
 	}
 	if out, _ := spaceTool(t, s, "sleep-000-0000", "list_followups", `{"scope":"all"}`); !strings.Contains(out, healthID) || !strings.Contains(out, ownID) {
 		t.Fatalf("health's scope=all list_followups: %s", out)

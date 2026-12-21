@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_session)
 
 package node
 
@@ -98,6 +98,8 @@ func TestFakeCodexHandoverAppServer(t *testing.T) {
 		if m.Method == "turn/start" {
 			say(map[string]any{"method": "turn/started", "params": map[string]any{
 				"threadId": thread, "turn": map[string]any{"id": "turn-1", "status": "inProgress"}}})
+			say(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+				"threadId": thread, "turnId": "turn-1", "itemId": "reply", "delta": "parent text"}})
 			say(map[string]any{"id": "ask-1", "method": "item/commandExecution/requestApproval", "params": map[string]any{
 				"threadId": thread, "turnId": "turn-1", "itemId": "item-1", "command": "touch handed-over"}})
 		}
@@ -124,11 +126,7 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "codex"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dir, err := os.MkdirTemp("", "cdx-") // short: the runner's sockets live under it
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := shortTempDir(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	logs := &syncBuffer{}
@@ -150,9 +148,12 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	fhA.mu.Unlock()
 	t.Cleanup(func() { a.gates().close() })
 
-	p, err := a.spawnAssistantAppServer("codex", "", t.TempDir(), "codex", false, false, "")
+	p, err := a.spawnAssistantAppServer("codex", "", t.TempDir(), "codex", false, false, "", modelExecution{StartupContext: ctx})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if p.model.StartupContext != nil {
+		t.Fatal("resident app-server process model retained StartupContext")
 	}
 	if p.runner == nil || p.runner.runtime != runnerRuntimeCodex {
 		t.Fatalf("not runner-hosted: %+v", p.runner)
@@ -188,8 +189,8 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.mu.Lock()
-	delete(a.procs, p.id)
-	delete(a.akeys, key)
+	a.processes.Forget(p.id, "", a.processes.Session(p.id))
+	a.processes.Forget(key, "", a.processes.Session(key))
 	a.mu.Unlock()
 	liveAssistants.Delete(p) // nothing of A speaks for it any more, as runnerExitHost.List leaves it
 	var h codexHandover
@@ -254,6 +255,9 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 		case <-time.After(15 * time.Second):
 		}
 	})
+	if got := q.snapshot(0, nil).ParentTextAt; got.IsZero() || !got.Equal(h.Proc.ParentTextAt) {
+		t.Fatalf("adopted parent text time %v, handed over %v", got, h.Proc.ParentTextAt)
+	}
 	if q.startupCatalog() != "launch" || q.id != codexHandoverTestThread || q.cx.key != key || q.runner.conv != key {
 		t.Fatalf("restored session %q key %q runner %q", q.id, q.cx.key, q.runner.conv)
 	}

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
+	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -662,7 +663,7 @@ func formatBatchItemDetail(l i18n.Lang, item batchDecisionEntry, showRec bool) s
 	if item.detail != "" {
 		parts = append(parts, closeOpenMarkdown(botcard.CardMarkdown(closeOpenMarkdown(item.detail))))
 	}
-	if cue := visualEvidenceMetaCue(l, item.ask.VisualEvidence); cue != "" {
+	if cue := visualevidence.MetaCue(l, visualEvidenceSummary(l, item.ask.VisualEvidence)); cue != "" {
 		parts = append(parts, botcard.EscapeMarkdown(cue))
 	}
 	if cost := fullCostOfWaiting(&item.ask); cost != "" {

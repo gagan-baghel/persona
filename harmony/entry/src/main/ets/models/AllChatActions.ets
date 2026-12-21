@@ -12,6 +12,7 @@ import {
   applyMakeDirectionToSidebarConfig,
   applyPinChangeToSidebarConfig,
   conversationPinPath,
+  conversationPinsOrthogonal,
   conversationPinsSupported,
   directionEndAndPinPath,
   directionEndPath,
@@ -68,6 +69,7 @@ export class AllChatActions {
   private missingRoutes: boolean = false;
   private readRevision: number = 0;
   private externalDirectionIds: Set<string> = new Set();
+  @Trace private filedBySession: Map<string, string> = new Map();
 
   bind(client: ClientModel): void {
     if (this.client!==client || this.scope!==client.scope() || this.generation!==client.connectionGeneration()) {
@@ -80,6 +82,7 @@ export class AllChatActions {
   close(): void {
     this.client=undefined; this.readRevision++; this.treeInput=''; this.missingRoutes=false; this.treeLoaded=false;
     this.externalDirectionIds=new Set();
+    this.filedBySession=new Map();
     this.directions=[]; this.hidden=[]; this.pending=[]; this.clearNotice();
   }
   clearNotice(): void { this.notice=''; this.detail=''; this.failure=false; this.undo=undefined; }
@@ -115,6 +118,17 @@ export class AllChatActions {
     if (!owner) return false;
     return owner.demo || conversationPinsSupported(Wire.parse(owner.sidebarConfig));
   }
+  supportsOrthogonalPins(client?: ClientModel): boolean {
+    const owner = client || this.client;
+    if (!owner) return false;
+    return conversationPinsOrthogonal(Wire.parse(owner.sidebarConfig));
+  }
+  filedDirectionId(target: ChatActionTarget): string {
+    const tracked = this.filedBySession.get(target.session);
+    if (tracked !== undefined) return tracked;
+    const row = this.row(target);
+    return row ? Wire.text(row.readData(), 'direction_id') : '';
+  }
   isDirection(target: ChatActionTarget): boolean {
     return isDirectionLeader(Wire.parse(target.client.sidebarConfig), target.session);
   }
@@ -135,12 +149,14 @@ export class AllChatActions {
     return target.client.viewerRole === undefined || target.client.viewerRole === 'full';
   }
   canPinConversation(target: ChatActionTarget): boolean {
+    const orthogonal = this.supportsOrthogonalPins(target.client);
     return this.supportsConversationPins(target.client) && this.isOrdinaryEligible(target) &&
-      !this.isDirection(target) && !this.isPinnedConversation(target) && !this.isExternalDirection(target);
+      (orthogonal || !this.isDirection(target)) && !this.isPinnedConversation(target) && !this.isExternalDirection(target);
   }
   canUnpinConversation(target: ChatActionTarget): boolean {
+    const orthogonal = this.supportsOrthogonalPins(target.client);
     return this.supportsConversationPins(target.client) && this.isOrdinaryEligible(target) &&
-      !this.isDirection(target) && this.isPinnedConversation(target);
+      (orthogonal || !this.isDirection(target)) && this.isPinnedConversation(target) && !this.isExternalDirection(target);
   }
   canMakeDirection(target: ChatActionTarget): boolean {
     return this.canChangeChat(target) && !this.isDirection(target);
@@ -149,9 +165,13 @@ export class AllChatActions {
     return this.canChangeChat(target) && this.isDirection(target);
   }
   canEndDirectionAndPin(target: ChatActionTarget): boolean {
+    if (this.supportsOrthogonalPins(target.client)) return false;
     return this.supportsConversationPins(target.client) && this.canChangeChat(target) &&
       this.isDirection(target) && !this.isExternalDirection(target) &&
       (target.client.viewerRole === undefined || target.client.viewerRole === 'full');
+  }
+  legacyMoveChoices(target: ChatActionTarget): ChatDirection[] {
+    return this.supportsOrthogonalPins(target.client) ? [] : this.choices(target);
   }
   private permitted(target: ChatActionTarget,path: string): boolean {
     return this.current(target) && !this.pending.includes(target.key) && !target.client.operationBlocked(path);
@@ -162,7 +182,7 @@ export class AllChatActions {
   private async readDirections(): Promise<void> {
     const client=this.client, scope=this.scope, generation=this.generation, rev=++this.readRevision;
     if (!client || !client.connected || client.demo || this.missingRoutes || !client.features.includes('direction_sessions')) {
-      this.directions=[]; this.externalDirectionIds=new Set(); this.treeLoaded=false; return;
+      this.directions=[]; this.externalDirectionIds=new Set(); this.filedBySession=new Map(); this.treeLoaded=false; return;
     }
     const valid=(): boolean => this.client===client && this.readRevision===rev && client.owns(generation,scope);
     try {
@@ -171,11 +191,20 @@ export class AllChatActions {
       this.treeLoaded=Array.isArray(tree['directions']);
       const rows=Wire.rows(tree,'directions').filter((r:Record<string,Object>) => !!Wire.text(r,'id') && !Wire.bool(r,'secretary'));
       this.externalDirectionIds=new Set<string>(rows.filter((r:Record<string,Object>) => Wire.bool(r,'external')).map((r:Record<string,Object>) => Wire.text(r,'id')));
+      const filed=new Map<string, string>();
+      for (const r of rows) {
+        const dirId=Wire.text(r,'id');
+        for (const sess of Wire.rows(r,'sessions')) {
+          const sid=Wire.text(sess,'session_id') || Wire.text(sess,'id');
+          if (sid) filed.set(sid, dirId);
+        }
+      }
+      this.filedBySession=filed;
       this.directions=rows.map((r:Record<string,Object>) => {
         const id=Wire.text(r,'id'), chat=client.conversations.find((s:ResourceRow) => (s.session || s.id)===id);
         return new ChatDirection(id,Wire.text(r,'name') || chat?.title || '');
       });
-    } catch (_) { if (valid()) { this.directions=[]; this.externalDirectionIds=new Set(); this.treeLoaded=false; } }
+    } catch (_) { if (valid()) { this.directions=[]; this.externalDirectionIds=new Set(); this.filedBySession=new Map(); this.treeLoaded=false; } }
   }
 
   choices(target: ChatActionTarget,ownWrite: boolean=false): ChatDirection[] {
@@ -301,7 +330,7 @@ export class AllChatActions {
     const manager = this.targetManager(target);
     const repo = target.client.repo();
     return this.write(target, path, 'POST', {}, () => this.canMakeDirection(target), (_result: Record<string, Object>) => {
-      const next = applyMakeDirectionToSidebarConfig(Wire.parse(target.client.sidebarConfig), target.session);
+      const next = applyMakeDirectionToSidebarConfig(Wire.parse(target.client.sidebarConfig), target.session, target.machine);
       target.client.sidebarConfig = JSON.stringify(next);
       this.notice = 'phone_chat_pinned';
       target.client.refreshAssistantSettings?.().catch(() => {});
@@ -351,6 +380,10 @@ export class AllChatActions {
     if (!choices.length || (undo ? !prior || prior.target.key!==target.key : !!choice && !choices.some((c:ChatDirection) => c.id===choice.id))) return;
     await this.write(target,path,'PUT',body,() => this.choices(target,true).length>0 &&
       (undo || !choice || this.directions.some((c:ChatDirection) => c.id===choice.id)),(result:Record<string,Object>) => {
+      const nextFiled=new Map<string, string>(this.filedBySession);
+      if (direction) nextFiled.set(target.session, direction);
+      else nextFiled.delete(target.session);
+      this.filedBySession=nextFiled;
       if (undo) { this.notice='phone_chat_move_undone'; return; }
       const changed=Wire.bool(result,'changed');
       this.detail=choice?.name || '';

@@ -88,6 +88,12 @@ func (h *Hub) httpProxyTransport(r *http.Request) bool {
 	return s == sourceLoopback || s == sourceLAN && forwardedHTTPS(r)
 }
 
+// managerProxyHTTPS requires both a loopback hop and explicit HTTPS termination
+// for install codes and bus credentials. The caller still uses public auth and rate limits.
+func (h *Hub) managerProxyHTTPS(r *http.Request) bool {
+	return h.httpProxyTransport(r) && h.connectionSource(r) == sourceLoopback && forwardedHTTPS(r)
+}
+
 // trustedSource: ip is in security.trusted_cidrs.
 func (h *Hub) trustedSource(ip netip.Addr) bool {
 	for _, cidr := range h.cfg.Security.TrustedCIDRs {

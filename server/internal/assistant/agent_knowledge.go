@@ -40,9 +40,9 @@ func (s *Service) agentKnowledgeDestination(ctx context.Context, machine string)
 		!slices.ContainsFunc(s.hello(ctx).Assistant.WorkMachines, func(work string) bool { return s.sameMachine(machine, work) })
 }
 
-func (s *Service) withAgentNotes(ctx context.Context, m Device, cwd string, named []string, prompt string) string {
-	if !s.agentKnowledgeDestination(ctx, m.ID) {
-		return prompt
+func (s *Service) withAgentNotes(ctx context.Context, m Device, cwd, todoID string, named []string, prompt string) string {
+	if todo, _ := s.todoNow(todoID); s.agentKnowledgeDestination(ctx, m.ID) { // its project's note counts as named
+		return s.knowledge.AppendAgentNotes(ctx, m, cwd, todo.Project, named, s.settings(ctx).NotesBudget(), repoLookup, prompt)
 	}
-	return s.knowledge.AppendAgentNotes(ctx, m, cwd, named, s.settings(ctx).NotesBudget(), repoLookup, prompt)
+	return prompt
 }

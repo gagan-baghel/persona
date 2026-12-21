@@ -1525,8 +1525,9 @@ describe("manager-owned integration links", () => {
     const credToggle = host.querySelector<HTMLButtonElement>('[data-disclosure-row="feishu-credentials"] > button')!;
     await act(async () => credToggle.click());
     const credContent = host.querySelector('[data-disclosure-content="feishu-credentials"]')!;
+    // App ID, the token source, App Secret and the platform are all locked.
     expect([...credContent.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")].map((field) => field.disabled))
-      .toEqual([true, true, true]);
+      .toEqual([true, true, true, true]);
     expect(button("settings-feishubot.verify_save").disabled).toBe(true);
     // Master enable switch lives in L1 Hero.
     const enable = host.querySelector<HTMLButtonElement>(`[data-integration-hero] [role="switch"][aria-label="${t("settings-feishubot.enable")}"]`)!;

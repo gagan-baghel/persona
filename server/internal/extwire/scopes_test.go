@@ -68,13 +68,19 @@ func TestAddRouteScopesPanicsOnADuplicate(t *testing.T) {
 	addRouteScopes(map[string]string{route: ScopeInboxWrite, "GET /api/v1/never-added": ScopeKBRead})
 }
 
-// A scope that says it reads opens routes that only read: every route of a scope named *.read is a GET (#17851). An
-// extension granted one was told on the install page that it reads, and a route added to such a scope later asks the
-// user nothing again, so the name is the promise: a route that changes, sends or spends takes a scope of its own.
-func TestReadScopesOnlyGet(t *testing.T) {
+// A scope that says it reads opens only routes that read: GET routes, plus the explicitly reviewed placement
+// recommendation POST whose typed body keeps cwd and other task constraints out of the URL. Its integration tests prove
+// that it creates no plan, placement or Agent. Every other scope named *.read remains GET-only (#17851).
+func TestReadScopesOnlyReadRoutes(t *testing.T) {
 	t.Parallel()
 	for route, scope := range RouteScopes {
 		if !strings.HasSuffix(scope, ".read") {
+			continue
+		}
+		if route == "POST /api/v1/assistant/placement/recommend" {
+			if scope != ScopeMachinesRead {
+				t.Errorf("read-only placement recommendation has scope %q, want %q", scope, ScopeMachinesRead)
+			}
 			continue
 		}
 		if method, _, ok := strings.Cut(route, " "); !ok || method != "GET" {

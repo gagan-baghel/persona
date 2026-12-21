@@ -11,6 +11,34 @@ SCRIPT = Path(__file__).with_name("transcript_stats.py")
 
 
 class TranscriptStatsTests(unittest.TestCase):
+    def test_utf8_bom_preserves_first_record_and_snapshot_comparison(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            transcript = root / "session.jsonl"
+            command = [sys.executable, "-B", str(SCRIPT)]
+            records = '{"type":"session_meta","payload":{"cli_version":"1.0"}}\ninvalid\n'
+            transcript.write_text(records, encoding="utf-8-sig")
+            snapshot = subprocess.check_output(command + ["--json", directory], timeout=10)
+            data = json.loads(snapshot)
+            self.assertEqual(data["lines"], 2)
+            self.assertEqual(data["versions"], {"codex 1.0": 1})
+            self.assertEqual(data["kinds"]["(bad json)"], 1)
+            baseline = root / "before.json"
+            baseline.write_bytes(b"\xef\xbb\xbf" + snapshot)
+            transcript.write_text(records, encoding="utf-8")
+            comparison = subprocess.check_output(command + ["--compare", str(baseline), directory], timeout=10)
+            self.assertEqual(comparison.count(b"No changes."), 2)
+
+    def test_bracketed_root_does_not_select_a_sibling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, kind in (("[a]", "user"), ("a", "assistant")):
+                folder = root / name / "nested"
+                folder.mkdir(parents=True)
+                (folder / "session.jsonl").write_text(json.dumps({"type": kind}) + "\n")
+            output = subprocess.check_output([sys.executable, "-B", str(SCRIPT), "--json", str(root / "[a]")])
+            self.assertEqual(json.loads(output)["kinds"], {"claude user": 1})
+
     def test_rejects_missing_or_nondirectory_explicit_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,23 +1,8 @@
-// Unforgeable native host chrome and QuickJS sandbox for extension Web bundles (#22675, #31301):
-//
-// - Renders an unforgeable Persona identity header strip OUTSIDE the sandbox display frame with a restrained three-tier
-//   trust hierarchy (low-noise inline verification + icon disable for official signed bundles, distinct publisher badge
-//   for third-party signed bundles, and prominent amber "Unsigned / Local" badge for unverified/local bundles),
-//   subtle sandbox indicator, optional fallback switch, and one-click disable/revoke control;
-// - Injects all 25 semantic `--p-*` Design Tokens on startup and observes live light/dark, tone, accent, extension
-//   theme, and text-size changes via `observePageThemeTokens` -> `card.updateTheme` without reloading the worker or frame;
-// - Runs the extension bundle strictly inside Persona's verified QuickJS Worker + fixed nonce srcdoc display frame
-//   (lib/html-runtime/, sandbox="allow-scripts", zero external egress, zero cookies/tokens);
-// - Clicking "Disable / Revoke" (or receiving an external state/digest change) immediately terminates the QuickJS
-//   worker and tears down the display frame before the network round-trip completes;
-// - Keeps the sandbox frame in its own isolated stacking context (`isolate overflow-hidden z-0`) so custom content
-//   can never overlap app navigation, header chrome, or native confirmation dialogs.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { currentLanguage, t } from "../../i18n";
+import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import {
-  actionBinding,
   defaultWebBundleClient,
   isWebBundleEnabled,
   isWebBundleUseRejected,
@@ -27,23 +12,23 @@ import {
   type WebBundlePageStatus,
   type WebBundlePayload,
 } from "../../lib/extension-web-bundle";
-import { runCard } from "../../lib/html-runtime/host";
-import type { ActionPayload, ActionResult, StopReason } from "../../lib/html-runtime/protocol";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
-import { observePageThemeTokens, readPageThemeTokens } from "../../lib/html-runtime/theme-tokens";
+import { WEB_BUNDLE_FRAME_NAME } from "../../lib/html-runtime/web-bundle-document";
+import { runWebBundle } from "../../lib/html-runtime/web-bundle-frame";
 import { defaultManager, messageManager } from "../../lib/manager-choice";
 import { isResumed } from "../../lib/reconnect";
 import { onHubEvent } from "../../lib/store";
-import { Button, cx, Dialog, IconButton, Loading, Pill, Spinner, toast } from "../../ui/atoms";
+import { Button, cx, Dialog, dropToastsSaying, IconButton, Loading, Pill, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { nameBesideTitle, navIcon } from "./ExtensionSlots";
 import { ExtensionWebRiskCard } from "./ExtensionWebRiskCard";
 import { NavPageIcon } from "./NavPageIcon";
 
+type StopReason = "crash" | "revoked" | "digest_mismatch";
 type SandboxPhase =
   | { kind: "loading" }
   | { kind: "running" }
-  | { kind: "stopped"; reason: StopReason | "user" | "revoked" | "digest_mismatch" };
+  | { kind: "stopped"; reason: StopReason };
 
 type ChromeTrustTier = "official" | "third_party" | "unsigned";
 
@@ -54,12 +39,8 @@ function resolveChromeTrustTier(status: WebBundlePageStatus): ChromeTrustTier {
   return "official";
 }
 
-const STOP_REASON_KEY: Record<StopReason | "user" | "revoked" | "digest_mismatch", string> = {
-  user: "extensions-webbundle.runtime_stopped_user",
+const STOP_REASON_KEY: Record<StopReason, string> = {
   revoked: "extensions-webbundle.runtime_stopped_revoked",
-  time: "extensions-webbundle.runtime_limit_time",
-  memory: "extensions-webbundle.runtime_limit_memory",
-  size: "extensions-webbundle.runtime_limit_size",
   crash: "extensions-webbundle.runtime_crash",
   digest_mismatch: "extensions-webbundle.payload_digest_mismatch",
 };
@@ -69,12 +50,12 @@ export interface ExtensionWebBundleHostProps {
   payload: WebBundlePayload;
   manager?: string;
   revoking?: boolean;
-  /** Called immediately after tearing down the sandbox worker and display frame. */
+  /** When true (embedded card/section without a page header), keep boxed card framing and show extension identity. */
+  embedded?: boolean;
   onRevoke: () => void | Promise<void>;
   onSwitchToFallback?: () => void;
   onUseRejected?: (grantId: string) => void;
   client?: ExtensionWebBundleClient;
-  /** Optional custom worker factory for tests. */
   worker?: () => Worker;
   /** Optional height class override for embedded layouts (defaults to full flexible container). */
   className?: string;
@@ -85,24 +66,18 @@ export function ExtensionWebBundleHost({
   payload,
   manager,
   revoking = false,
+  embedded = false,
   onRevoke,
   onSwitchToFallback,
   onUseRejected,
   client = defaultWebBundleClient,
-  worker,
   className,
 }: ExtensionWebBundleHostProps) {
   const frame = useRef<HTMLIFrameElement | null>(null);
-  const [frameEl, setFrameEl] = useState<HTMLIFrameElement | null>(null);
-  const setFrameRef = useCallback((el: HTMLIFrameElement | null) => {
-    frame.current = el;
-    setFrameEl(el);
-  }, []);
-  const run = useRef<{ stop: () => void; disarm: () => void } | null>(null);
-  const mounted = useRef(true);
+  const run = useRef<(() => void) | null>(null);
 
   const authorized = isWebBundleEnabled(status);
-  const digestMatches = Boolean(status.digest && payload.digest === status.digest && payload.revision === status.revision);
+  const digestMatches = Boolean(status.digest && payload.digest === status.digest && payload.revision === status.revision && payload.entry === status.entry);
 
   const [phase, setPhase] = useState<SandboxPhase>(() => {
     if (!authorized) return { kind: "stopped", reason: "revoked" };
@@ -111,156 +86,50 @@ export function ExtensionWebBundleHost({
   });
   const [hasScriptError, setHasScriptError] = useState(false);
   const [runEpoch, setRunEpoch] = useState(0);
-  const [dark, setDark] = useState(() => readPageThemeTokens().dark);
-  const [confirmation, setConfirmation] = useState<{ action: string; destructive: boolean; finish: (accepted: boolean) => void }>();
+  const [confirmation, setConfirmation] = useState<{ action: string; destructive: boolean; reauthorize: boolean; finish: (accepted: boolean) => void }>();
   const confirmationDetails = useId();
 
-  const handleAction = useCallback(async (action: string, payload: ActionPayload, signal: AbortSignal): Promise<ActionResult | false> => {
-    const binding = actionBinding(status);
-    if (!binding || signal.aborted || !status.allowed_actions.includes(action)) return false;
-    const destructive = status.destructive_actions?.includes(action) ?? false;
-    const requiresConfirmation = destructive || status.confirm_actions?.includes(action) === true;
-    if (requiresConfirmation) {
-      const confirmed = await new Promise<boolean>((resolve) => {
-        const cancel = () => finish(false);
-        const finish = (accepted: boolean) => {
-          signal.removeEventListener("abort", cancel);
-          setConfirmation(undefined);
-          resolve(accepted);
-        };
-        signal.addEventListener("abort", cancel, { once: true });
-        setConfirmation({ action, destructive, finish });
-      });
-      if (!confirmed || signal.aborted) return false;
-    }
-    try {
-      return await client.invokeAction(status.extension_id, status.page_id, action, {
-        ...binding, payload, confirmed: requiresConfirmation, signal, manager,
-      });
-    } catch (error) {
-      if (!signal.aborted) {
-        if (isWebBundleUseRejected(error)) onUseRejected?.(binding.grant_id);
-        toast(errorText(error), "error");
-      }
-      return false;
-    }
-  }, [status, manager, client, onUseRejected]);
-  const bridgeAction = actionBinding(status) ? handleAction : undefined;
+  const confirm = useCallback((action: string, destructive: boolean, reauthorize: boolean, signal: AbortSignal) =>
+    new Promise<boolean>((resolve) => {
+      dropToastsSaying(t("extensions-webbundle.biometric_required"));
+      const cancel = () => finish(false);
+      const finish = (accepted: boolean) => {
+        signal.removeEventListener("abort", cancel);
+        setConfirmation(undefined);
+        resolve(accepted);
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      setConfirmation({ action, destructive, reauthorize, finish });
+    }), []);
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const teardown = useCallback((reason: StopReason | "user" | "revoked" | "digest_mismatch") => {
-    const active = run.current;
-    run.current = null;
-    if (active) {
-      active.disarm();
-      active.stop();
-    }
-    if (frame.current) {
-      // Clear the display frame immediately so revoked content cannot linger visually.
-      frame.current.srcdoc = "";
-    }
-    if (mounted.current) setPhase({ kind: "stopped", reason });
-  }, []);
-
-  const live = authorized && digestMatches && (phase.kind === "loading" || phase.kind === "running");
-
-  // Re-evaluate sandbox eligibility whenever authorization, digest match, payload, or retry epoch changes.
-  // Moving back to "loading" remounts the iframe so the runner effect below can restart QuickJS cleanly.
-  useEffect(() => {
-    if (!authorized) {
-      teardown("revoked");
-      return;
-    }
-    if (!digestMatches) {
-      teardown("digest_mismatch");
-      return;
-    }
-    setHasScriptError(false);
-    setPhase((prev) => (prev.kind === "loading" ? prev : { kind: "loading" }));
-  }, [authorized, digestMatches, payload.html, payload.assets, payload.digest, payload.revision, runEpoch, worker, teardown]);
-
-  // Mount & start the QuickJS Worker runtime only when authorized, digest-verified, and the iframe is mounted.
+  const live = authorized && digestMatches && !revoking && phase.kind !== "stopped";
   useLayoutEffect(() => {
-    if (!live || !frameEl) return;
+    if (!authorized || revoking) setPhase({ kind: "stopped", reason: "revoked" });
+    else if (!digestMatches) setPhase({ kind: "stopped", reason: "digest_mismatch" });
+    else setPhase({ kind: "loading" });
+  }, [authorized, revoking, digestMatches, status.grant_id, payload.digest, payload.revision, runEpoch]);
 
-    let effectActive = true;
-    const disarm = () => {
-      effectActive = false;
-    };
-    const initialTheme = readPageThemeTokens();
-    setDark(initialTheme.dark);
-    const card = runCard({
-      frame: frameEl,
-      html: payload.html,
-      profile: "extension_web",
-      bundleAssets: payload.assets,
-      bundleEntry: payload.entry,
-      bundleResources: payload.resources,
-      info: {
-        width: Math.round(frameEl.clientWidth) || 720,
-        height: Math.round(frameEl.clientHeight) || 520,
-        dpr: typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
-        lang: currentLanguage(),
-        dark: initialTheme.dark,
-        profile: "extension_web",
-        bridge: bridgeAction ? "extension_action" : "none",
-      },
-      themeVars: initialTheme.vars,
-      onBridge: async () => false,
-      onAction: bridgeAction,
-      onState: (s) => {
-        if (!effectActive) return;
-        if (s.kind === "running") setPhase({ kind: "running" });
-        else if (s.kind === "stopped") {
-          run.current = null;
-          setPhase({ kind: "stopped", reason: s.reason });
-        }
-      },
-      onError: () => {
-        if (effectActive) setHasScriptError(true);
-      },
-      ...(worker ? { worker } : {}),
+  useLayoutEffect(() => {
+    if (!live || !frame.current) return;
+    setHasScriptError(false);
+    const stop = runWebBundle({
+      frame: frame.current, status, payload, manager, client, confirm, onUseRejected,
+      onReady: () => setPhase({ kind: "running" }),
+      onError: () => setHasScriptError(true),
+      onStop: reason => setPhase({ kind: "stopped", reason }),
     });
-    let initialEmit = true;
-    const stopTheme = observePageThemeTokens((snap) => {
-      if (!effectActive) return;
-      if (initialEmit) {
-        initialEmit = false;
-        return;
-      }
-      setDark(snap.dark);
-      card.updateTheme?.(snap.dark, snap.vars);
-    });
-    let stopped = false;
-    const stopOnce = () => {
-      if (stopped) return;
-      stopped = true;
-      stopTheme();
-      card.stop();
-    };
-    if (effectActive) {
-      run.current = { stop: stopOnce, disarm };
-    }
-
+    run.current = stop;
     return () => {
-      effectActive = false;
-      if (run.current?.stop === stopOnce) run.current = null;
-      stopOnce();
-      frameEl.srcdoc = "";
+      run.current = null;
+      stop();
     };
-  }, [live, frameEl, payload, runEpoch, worker, bridgeAction]);
+  }, [live, status, payload, manager, client, confirm, onUseRejected]);
 
   const handleRevoke = useCallback(() => {
-    // Immediate local teardown before any network call: worker terminated and frame cleared at once.
-    teardown("revoked");
+    run.current?.();
+    setPhase({ kind: "stopped", reason: "revoked" });
     void onRevoke();
-  }, [teardown, onRevoke]);
+  }, [onRevoke]);
 
   const subtitle = nameBesideTitle(status.extension_name, status.page_title);
   const publisherLabel = webBundlePublisherLabel(status);
@@ -278,43 +147,52 @@ export function ExtensionWebBundleHost({
 
   return (
     <div
-      className={cx("flex min-h-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-card", className)}
+      className={cx(
+        "flex min-h-0 flex-1 flex-col overflow-hidden",
+        embedded ? "rounded-card bg-surface shadow-card" : "bg-page",
+        className,
+      )}
       data-extension-web-host=""
+      data-host-presentation={embedded ? "embedded" : "flush"}
       data-sandbox-state={phase.kind}
       data-sandbox-reason={phase.kind === "stopped" ? phase.reason : undefined}
       data-extension-id={status.extension_id}
       data-page-id={status.page_id}
     >
-      {/* Unforgeable native Persona identity bar strictly outside the sandbox frame */}
+      {/* Unforgeable native Persona utility bar strictly outside the sandbox frame */}
       <div
         className={cx(
-          "relative z-10 flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 sm:px-3.5",
-          isUnsigned ? "bg-inset" : "bg-surface",
+          "relative z-10 flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-3 py-0.5 sm:px-4",
+          embedded ? (isUnsigned ? "bg-inset" : "bg-surface") : "bg-page",
         )}
         data-extension-web-chrome=""
         data-chrome-trust={trustTier}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-chip bg-field text-ink-2">
-            <NavPageIcon
-              icon={navIcon(status.icon)}
-              navIconUrl={status.nav_icon_url}
-              manager={manager}
-              size={13}
-              templateSize={14}
-            />
-          </span>
-
-          <div className="flex min-w-0 max-w-36 shrink-0 items-baseline gap-1.5 sm:max-w-none sm:shrink">
-            <span className="truncate text-tree-row font-semibold text-ink" data-chrome-extension-name="">
-              {status.extension_name}
-            </span>
-            {subtitle && (
-              <span className="hidden truncate text-label text-ink-3 md:inline">
-                · {status.page_title}
+          {embedded && (
+            <>
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-chip bg-field text-ink-2">
+                <NavPageIcon
+                  icon={navIcon(status.icon)}
+                  navIconUrl={status.nav_icon_url}
+                  manager={manager}
+                  size={12}
+                  templateSize={13}
+                />
               </span>
-            )}
-          </div>
+
+              <div className="flex min-w-0 max-w-36 items-baseline gap-1.5 sm:max-w-none">
+                <span className="truncate text-label font-semibold text-ink" data-chrome-extension-name="">
+                  {status.extension_name}
+                </span>
+                {subtitle && (
+                  <span className="hidden truncate text-submeta text-ink-3 md:inline">
+                    · {status.page_title}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
 
           {isOfficial ? (
             <span
@@ -322,18 +200,18 @@ export function ExtensionWebBundleHost({
               title={publisherLabel}
               data-chrome-publisher-verified="true"
             >
-              <Icon name="check" size={11.5} stroke={2.4} className="shrink-0 text-green" />
+              <Icon name="check" size={11} stroke={2.4} className="shrink-0 text-green" />
               <span className="truncate">{publisherLabel}</span>
             </span>
           ) : isUnsigned ? (
-            <Pill tone="orange" className="min-w-0 max-w-full" title={publisherLabel}>
+            <Pill tone="orange" size="sm" className="min-w-0 max-w-full shrink!" title={publisherLabel}>
               <span className="inline-flex min-w-0 items-center gap-1" data-chrome-publisher-verified="false">
                 <Icon name="warning" size={10.5} stroke={2.2} className="shrink-0" />
                 <span className="truncate">{publisherLabel}</span>
               </span>
             </Pill>
           ) : (
-            <Pill tone="outline" className="min-w-0 max-w-full bg-inset text-ink-2" title={publisherLabel}>
+            <Pill tone="outline" size="sm" className="min-w-0 max-w-full shrink! bg-surface text-ink-2" title={publisherLabel}>
               <span className="inline-flex min-w-0 items-center gap-1" data-chrome-publisher-verified="true">
                 <Icon name="shield" size={10.5} stroke={2.1} className="shrink-0 text-ink-3" />
                 <span className="truncate">{publisherLabel}</span>
@@ -346,9 +224,8 @@ export function ExtensionWebBundleHost({
             title={sandboxBadgeLabel}
             data-chrome-sandbox-badge=""
           >
-            <span aria-hidden="true" className="hidden text-line-strong lg:inline">|</span>
-            <Icon name="lock" size={11} stroke={2.1} className="shrink-0" />
-            <span className="sr-only lg:not-sr-only">{sandboxBadgeLabel}</span>
+            <Icon name="lock" size={10.5} stroke={2.1} className="shrink-0" />
+            <span className="sr-only md:not-sr-only">{sandboxBadgeLabel}</span>
           </span>
         </div>
 
@@ -387,8 +264,8 @@ export function ExtensionWebBundleHost({
                 icon="power"
                 label={revokeLabel}
                 title={revokeLabel}
-                size={28}
-                iconSize={14}
+                size={26}
+                iconSize={13.5}
                 disabled={revokeDisabled}
                 testId="ext-web-revoke-btn"
                 className="enabled:hover:bg-danger-wash enabled:hover:text-red"
@@ -397,7 +274,7 @@ export function ExtensionWebBundleHost({
             )
           ) : (
             <Button
-              tone={isUnsigned ? "secondary" : "quiet"}
+              tone="quiet"
               size="sm"
               icon="power"
               busy={revoking}
@@ -430,11 +307,11 @@ export function ExtensionWebBundleHost({
               </div>
             )}
             <iframe
-              ref={setFrameRef}
+              ref={frame}
+              name={WEB_BUNDLE_FRAME_NAME}
               sandbox={FRAME_SANDBOX}
               referrerPolicy="no-referrer"
               title={frameTitle}
-              style={{ colorScheme: dark ? "dark" : "light" }}
               className="block size-full min-h-0 flex-1 border-0 bg-transparent"
             />
           </>
@@ -470,7 +347,7 @@ export function ExtensionWebBundleHost({
       <Dialog
         open={!!confirmation}
         onClose={() => confirmation?.finish(false)}
-        title={t("extensions-webbundle.action_confirm_title")}
+        title={t(confirmation?.reauthorize ? "extensions-webbundle.reauthorize_title" : "extensions-webbundle.action_confirm_title")}
         describedBy={confirmationDetails}
         footer={<>
           <Button tone="secondary" className="min-h-11" onClick={() => confirmation?.finish(false)}>{t("common.cancel")}</Button>
@@ -480,7 +357,8 @@ export function ExtensionWebBundleHost({
         </>}
       >
         <p id={confirmationDetails} className="wrap-anywhere text-meta text-ink">
-          {t("extensions-webbundle.action_confirm_body", { extension: status.extension_name, action: confirmation?.action ?? "" })}
+          {t(confirmation?.reauthorize ? "extensions-webbundle.reauthorize_body" : "extensions-webbundle.action_confirm_body",
+            { extension: status.extension_name, action: confirmation?.action ?? "" })}
         </p>
         {confirmation?.destructive && <p className="mt-2 text-meta text-ink-2">{t("extensions-webbundle.action_destructive")}</p>}
       </Dialog>
@@ -498,6 +376,7 @@ export interface ExtensionWebBundleViewProps {
   fallbackUi?: string;
   icon?: string;
   navIconUrl?: string;
+  embedded?: boolean;
   onSwitchToFallback?: (fallbackUi: string) => void;
   /** Signals whether the authorized sandbox host is actively mounted and should fill the available viewport. */
   onFullViewport?: (active: boolean) => void;
@@ -518,6 +397,7 @@ export function ExtensionWebBundleView({
   fallbackUi,
   icon,
   navIconUrl,
+  embedded = false,
   onSwitchToFallback,
   onFullViewport,
   worker,
@@ -539,8 +419,6 @@ export function ExtensionWebBundleView({
 
   const pause = useCallback((grantId: string) => {
     const active = current.current;
-    // Layout cleanup terminates the worker, aborts any confirmation and clears
-    // the frame in the same delivery turn. A queued status also sees the revocation at render time.
     flushSync(() => {
       rememberRevocation(grantId);
       if (active?.grant_id !== grantId) return;
@@ -717,6 +595,7 @@ export function ExtensionWebBundleView({
         status={presentation}
         payload={payload}
         manager={manager}
+        embedded={embedded}
         client={client}
         onUseRejected={pause}
         onRevoke={handleRevoke}

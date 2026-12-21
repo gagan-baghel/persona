@@ -159,3 +159,141 @@ func TestFitSnapshotFoldsUnstartedBeforeKnowledgeAndRoutines(t *testing.T) {
 		t.Fatalf("expected only the unstarted preview to be folded:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestFitSnapshotLeavesASmallSnapshotAlone(t *testing.T) {
+	s := prompts.Snapshot{Now: fitNow, Zone: "Asia/Shanghai",
+		Needs:    []prompts.SnapshotAgent{{Label: "assistant › a", Machine: "build-1", Session: "s1", Line: "在等"}},
+		Routines: []prompts.SnapshotRoutine{{Label: "早报", Rule: "每天 09:00"}}, RoutinesTotal: 1}
+	if got, want := fitSnapshot(s), prompts.RenderSnapshot(s); got != want {
+		t.Fatalf("a snapshot under the budget changed:\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestSnapshotDoneAndMutedStayCounts(t *testing.T) {
+	s := prompts.Snapshot{Now: fitNow, Zone: "Asia/Shanghai",
+		Needs:    []prompts.SnapshotAgent{{Label: "等你批准发布", Machine: "build-1", Session: "need-1", Line: "可以合并吗"}},
+		Awaiting: []prompts.SnapshotAgent{{Label: "看过还没回复", Machine: "build-1", Session: "wait-1", Line: "选哪个方案"}},
+		Done:     []prompts.SnapshotAgent{{Label: "已经修完的登录问题", Machine: "build-2", Session: "done-1", Line: "测试通过"}},
+		Muted:    []prompts.SnapshotAgent{{Label: "已经屏蔽的巡检", Machine: "build-3", Session: "mute-1", Line: "没有新事"}},
+		Working:  []prompts.SnapshotAgent{{Label: "后台在跑的编译", Machine: "build-4", Session: "work-1", Ultracode: "on"}}}
+	got := fitSnapshot(s)
+	for _, want := range []string{
+		"- Agents：需要你 1 个，完成未看 0 个，工作中 1 个（详情用 agents_list）",
+		"  - 做完的（24 小时内）：1 个，agents_list state=done 查",
+		"  - 已屏蔽（用户关了它们的通知，上面的数不算它们；别主动提，问到再说）：1 个，agents_list state=muted 查",
+		"等你批准发布", "看过还没回复", "可以合并吗", "选哪个方案",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"已经修完的登录问题", "已经屏蔽的巡检", "后台在跑的编译", "  - 工作中：", "done-1", "mute-1", "work-1", "测试通过", "没有新事"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("done, muted or working details stayed in an under-budget snapshot (%q):\n%s", unwanted, got)
+		}
+	}
+}
+
+// The recently notified line is the first thing left out over the budget, and nothing waiting for the owner goes
+// before it.
+func TestFitSnapshotLeavesRecentlyNotifiedOutFirst(t *testing.T) {
+	notified := []prompts.SnapshotNotified{{At: fitNow, Level: "P1", Title: strings.Repeat("a", 60)}, {At: fitNow, Level: "P0", Title: strings.Repeat("b", 60)}}
+	s := prompts.Snapshot{Now: fitNow, Zone: "UTC",
+		Needs: []prompts.SnapshotAgent{{Label: "等你批准发布", Machine: "build-1", Session: "need-1", Line: "可以合并吗"}},
+		KB:    "知识库条目\n"}
+	without := runes(prompts.RenderSnapshot(s))
+	s.KB = strings.Repeat("知", snapshotBudget-without-120) + "\n" // just under the budget without the line, over with it
+	if n := runes(prompts.RenderSnapshot(s)); n > snapshotBudget {
+		t.Fatalf("fixture is over the budget without the line (%d)", n)
+	}
+	s.Notified, s.NotifiedTotal = notified, 2
+	if n := runes(prompts.RenderSnapshot(s)); n <= snapshotBudget {
+		t.Fatalf("fixture has to be over the budget with the line (%d)", n)
+	}
+	got := fitSnapshot(s)
+	if runes(got) > snapshotBudget {
+		t.Fatalf("not fitted: %d characters", runes(got))
+	}
+	for _, want := range []string{"- 最近通知过用户的：2 条，没列出", "  - 需要你：", "可以合并吗", "- 知识库（kb_get 看详情）：", "知知知知"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "aaaa") || strings.Contains(got, "放不下") {
+		t.Errorf("the line was kept whole, or something else was left out first:\n%s", got)
+	}
+}
+
+// At the budget's edge, to the character: the count is kept when it fits, and when even it does not, it goes and
+// nothing of higher priority is touched (no other section left out, no cut); and the count is never longer than the
+// line it stands for, whatever that line is.
+func TestRecentlyNotifiedOmissionAtTheBudgetEdge(t *testing.T) {
+	base := prompts.Snapshot{Now: fitNow, Zone: "UTC",
+		Needs:  []prompts.SnapshotAgent{{Label: "等你批准发布", Machine: "build-1", Session: "need-1", Line: "可以合并吗"}},
+		Missed: []prompts.SnapshotMiss{{At: fitNow, Label: "早报", Why: "模型不可用"}}, MissedTotal: 1,
+		Routines: []prompts.SnapshotRoutine{{Label: "早报", Rule: "每天 09:00"}}, RoutinesTotal: 1}
+	withKB := func(extra int) prompts.Snapshot {
+		s := base
+		s.KB = strings.Repeat("知", max(extra, 0)) + "\n"
+		return s
+	}
+	oneChar := []prompts.SnapshotNotified{{At: fitNow, Title: "x"}} // no level, the shortest line there is
+	full := withKB(0)
+	full.Notified, full.NotifiedTotal = oneChar, 1
+	omitted := full
+	omitted.Omit.Notified = true
+	if f, o := runes(prompts.RenderSnapshot(full)), runes(prompts.RenderSnapshot(omitted)); o >= f {
+		t.Fatalf("the omitted form (%d characters) is not shorter than the line it stands for (%d)", o, f)
+	}
+	for _, n := range []prompts.SnapshotNotified{{At: fitNow, Title: "x"}, {At: fitNow, Level: "P0", Title: strings.Repeat("长", 60), Held: true}} {
+		l := full
+		l.Notified, l.NotifiedTotal = []prompts.SnapshotNotified{n}, 1
+		o := l
+		o.Omit.Notified = true
+		if runes(prompts.RenderSnapshot(o)) >= runes(prompts.RenderSnapshot(l)) {
+			t.Errorf("the omitted form is not shorter for %+v", n)
+		}
+	}
+	// Room left, in characters, with the count and with nothing, for a knowledge-base filler of k characters.
+	baseSize := runes(prompts.RenderSnapshot(withKB(0)))
+	countOnly := runes(prompts.RenderSnapshot(omitted)) - baseSize // what the count adds
+	if countOnly <= 0 {
+		t.Fatalf("the count adds %d characters", countOnly)
+	}
+	fill := snapshotBudget - baseSize // filler that makes the snapshot exactly the budget, without the line
+	check := func(name string, extra int, wantCount bool) {
+		t.Helper()
+		s := withKB(extra)
+		s.Notified, s.NotifiedTotal = oneChar, 1
+		got := fitSnapshot(s)
+		if n := runes(got); n > snapshotBudget {
+			t.Errorf("%s: %d characters, over the budget", name, n)
+		}
+		if has := strings.Contains(got, "- 最近通知过用户的：1 条，没列出"); has != wantCount {
+			t.Errorf("%s: the count is there = %v, want %v:\n%s", name, has, wantCount, got)
+		}
+		if strings.Contains(got, "「x」") || strings.Contains(got, `"x"`) {
+			t.Errorf("%s: the title is listed:\n%s", name, got)
+		}
+		for _, higher := range []string{"  - 需要你：", "可以合并吗", "没成功的定时任务", "- 每天的定时任务：早报", "- 知识库（kb_get 看详情）：\n"} {
+			if !strings.Contains(got, higher) {
+				t.Errorf("%s: higher-priority %q is gone:\n%s", name, higher, got)
+			}
+		}
+		if strings.Contains(got, "放不下") || strings.Contains(got, "快照到此截断") {
+			t.Errorf("%s: something was left out or cut:\n%s", name, got)
+		}
+	}
+	// The count (countOnly characters) just fits.
+	check("count fits exactly", fill-countOnly, true)
+	// One character more of the others: the count no longer fits, so it goes whole and the rest is untouched.
+	check("count over by one", fill-countOnly+1, false)
+	// Without the line the snapshot is exactly the budget: still untouched.
+	check("no room at all", fill, false)
+	// With room to spare the line itself is not omitted.
+	s := withKB(0)
+	s.Notified, s.NotifiedTotal = oneChar, 1
+	if got := fitSnapshot(s); !strings.Contains(got, `"x"`) {
+		t.Errorf("a snapshot with room lost its line:\n%s", got)
+	}
+}

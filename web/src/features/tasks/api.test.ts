@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../lib/api";
+import { ApiError, credentialOwner, setPairedToken, setToken } from "../../lib/api";
 import { MANAGER_HEADER, resetManagerChoice } from "../../lib/manager-choice";
 import type { ManagerList } from "../../lib/managers";
 import {
@@ -61,6 +61,7 @@ import {
   unlinkInboxItemFromTask,
   unmarkTaskSeen,
   type TaskDetailsResponse,
+  type TaskCreateRetry,
   type TaskSummary,
 } from "./index";
 
@@ -73,12 +74,15 @@ function jsonRes(body: unknown, status = 200, headers: Record<string, string> = 
 
 describe("Core Task Kernel API client & capability negotiation", () => {
   beforeEach(() => {
+    setToken("");
     clearTaskCache();
     resetManagerChoice();
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
+    setToken("");
     clearTaskCache();
   });
 
@@ -337,8 +341,351 @@ describe("Core Task Kernel API client & capability negotiation", () => {
     expect(new Set(opIds).size).toBe(3);
   });
 
-  it("keeps cache entries isolated by (manager, id), filters flat summaries, and validates task image paths", () => {
-    expect(taskCompositeKey("m1", "same")).not.toBe(taskCompositeKey("m2", "same"));
+  it("reuses one op id across automatic retries of the same create", async () => {
+    vi.useFakeTimers();
+    const opIds: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      if (opIds.length === 1) return Promise.reject(new TypeError("connection lost"));
+      return Promise.resolve(jsonRes({ ok: true, task: { id: "todo_42", manager: "mgr-b", title: "New item", notes: "", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+    }));
+    const created = createTask({ title: "New item" }, "mgr-b");
+    const completed = expect(created).resolves.toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(500);
+    await completed;
+    expect(opIds).toHaveLength(2);
+    expect(opIds[1]).toBe(opIds[0]);
+  });
+
+  it("reuses the saved op id for the same draft's manual retry, then clears it", async () => {
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    const opIds: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      return Promise.reject(new TypeError("connection lost"));
+    }));
+    const first = createTask({ title: "Same draft" }, "mgr-b", undefined, retry);
+    const failed = expect(first).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await failed;
+    const firstId = opIds[0];
+
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      return Promise.resolve(jsonRes({ ok: true, task: { id: "todo_42", manager: "mgr-b", title: "Same draft", notes: "", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+    }));
+    await createTask({ title: "Same draft" }, "mgr-b", undefined, retry);
+    expect(opIds.at(-1)).toBe(firstId);
+
+    await createTask({ title: "Changed draft" }, "mgr-b", undefined, retry);
+    expect(opIds.at(-1)).not.toBe(firstId);
+  }, 10_000);
+
+  it("keeps an uncertain draft's op id while another draft succeeds", async () => {
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    const ids: Record<string, string[]> = { A: [], B: [] };
+    let failA = true;
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      const title = String((JSON.parse(String(init?.body ?? "{}")) as { title?: string }).title ?? "");
+      ids[title].push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      if (title === "A" && failA) return Promise.reject(new TypeError("connection lost"));
+      return Promise.resolve(jsonRes({ ok: true, task: { id: `todo_${title}`, manager: "mgr-b", title, notes: "", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+    }));
+
+    const first = createTask({ title: "A" }, "mgr-b", undefined, retry);
+    const failed = expect(first).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await failed;
+    failA = false;
+    await createTask({ title: "B" }, "mgr-b", undefined, retry);
+    await createTask({ title: "A" }, "mgr-b", undefined, retry);
+
+    expect(ids.A.at(-1)).toBe(ids.A[0]);
+    expect(ids.B[0]).not.toBe(ids.A[0]);
+    expect(retry.pending ?? {}).toEqual({});
+  }, 10_000);
+
+  it("keeps one op id for the same draft while the credential is unchanged", async () => {
+    setToken("synthetic-credential-a");
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    const opIds: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      return Promise.reject(new TypeError("connection lost"));
+    }));
+    const failed = expect(createTask({ title: "Credential draft", notes: "Same" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await failed;
+    const firstId = opIds[0];
+    expect(firstId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    expect(Object.values(retry.pending ?? {})).toEqual([firstId]);
+
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      return Promise.resolve(jsonRes({ ok: true, task: { id: "todo_42", manager: "mgr-b", title: "Credential draft", notes: "Same", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+    }));
+    await createTask({ title: "Credential draft", notes: "Same" }, "mgr-b", undefined, retry);
+    expect(opIds.at(-1)).toBe(firstId);
+    expect(retry.pending ?? {}).toEqual({});
+  }, 10_000);
+
+  it("starts a new op id for the same draft after signing out and after pairing again", async () => {
+    setToken("synthetic-credential-a");
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    const opIds: string[] = [];
+    const failCreate = () => {
+      vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+        opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+        return Promise.reject(new TypeError("connection lost"));
+      }));
+      return expect(createTask({ title: "Shared draft", notes: "Same" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    };
+    const succeedCreate = () => {
+      vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+        opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+        return Promise.resolve(jsonRes({ ok: true, task: { id: "todo_42", manager: "mgr-b", title: "Shared draft", notes: "Same", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+      }));
+      return createTask({ title: "Shared draft", notes: "Same" }, "mgr-b", undefined, retry);
+    };
+
+    const firstFailed = failCreate();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await firstFailed;
+    const firstId = opIds[0];
+
+    setToken("");
+    const signedOutFailed = failCreate();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await signedOutFailed;
+    const afterSignOut = opIds.at(-1)!;
+    expect(afterSignOut).not.toBe(firstId);
+    expect(Object.values(retry.pending ?? {})).toEqual([afterSignOut]);
+
+    setPairedToken("synthetic-credential-b");
+    await succeedCreate();
+    const afterPairing = opIds.at(-1)!;
+    expect(afterPairing).not.toBe(firstId);
+    expect(afterPairing).not.toBe(afterSignOut);
+    expect(retry.pending ?? {}).toEqual({});
+  }, 10_000);
+
+  it("retires an anonymous draft's op id once a credential arrives", async () => {
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    const opIds: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      return Promise.reject(new TypeError("connection lost"));
+    }));
+    const failed = expect(createTask({ title: "Anonymous draft" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await failed;
+    const anonymousId = opIds[0];
+    expect(Object.values(retry.pending ?? {})).toEqual([anonymousId]);
+
+    setToken("synthetic-credential-a");
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      return Promise.resolve(jsonRes({ ok: true, task: { id: "todo_42", manager: "mgr-b", title: "Anonymous draft", notes: "", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+    }));
+    await createTask({ title: "Anonymous draft" }, "mgr-b", undefined, retry);
+    expect(opIds.at(-1)).not.toBe(anonymousId);
+    expect(retry.pending ?? {}).toEqual({});
+  }, 10_000);
+
+  it("retires the saved op id on sign-out and same-token re-login or re-pair, while keeping it on idempotent token writes without storing raw tokens", async () => {
+    const secretToken = "synthetic-credential-a";
+    setToken(secretToken);
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    const opIds: string[] = [];
+    const failCreate = () => {
+      vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+        opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+        return Promise.reject(new TypeError("connection lost"));
+      }));
+      return expect(createTask({ title: "Same token draft", notes: "Same" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    };
+    const succeedCreate = () => {
+      vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+        opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+        return Promise.resolve(jsonRes({ ok: true, task: { id: "todo_42", manager: "mgr-b", title: "Same token draft", notes: "Same", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+      }));
+      return createTask({ title: "Same token draft", notes: "Same" }, "mgr-b", undefined, retry);
+    };
+
+    const firstFailed = failCreate();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await firstFailed;
+    const firstId = opIds[0]!;
+    expect(retry.owner).toMatch(/^credential-\d+$/);
+    expect(retry.owner).not.toContain(secretToken);
+    expect(Object.keys(retry.pending ?? {}).join(" ")).not.toContain(secretToken);
+    expect(firstId).not.toContain(secretToken);
+
+    // Re-writing the same active token must not retire the in-progress credential partition.
+    setToken(secretToken);
+    const sameTokenRetry = failCreate();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await sameTokenRetry;
+    expect(opIds.at(-1)).toBe(firstId);
+
+    // Signing out and signing back in with the same raw token must start a new partition.
+    setToken("");
+    setToken(secretToken);
+    const reSignedInFailed = failCreate();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await reSignedInFailed;
+    const afterReSignIn = opIds.at(-1)!;
+    expect(afterReSignIn).not.toBe(firstId);
+
+    // Re-pairing with the same raw token must also start a fresh partition.
+    setPairedToken(secretToken);
+    await succeedCreate();
+    const afterSameTokenPair = opIds.at(-1)!;
+    expect(afterSameTokenPair).not.toBe(firstId);
+    expect(afterSameTokenPair).not.toBe(afterReSignIn);
+    expect(retry.pending ?? {}).toEqual({});
+  }, 10_000);
+
+  it("keeps the replacement credential's pending op id intact when an earlier credential's in-flight creates settle late", async () => {
+    setToken("synthetic-credential-a");
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    const opIds: string[] = [];
+    let rejectLateTransient!: (reason: unknown) => void;
+    let resolveLateDefinite!: (response: Response) => void;
+    let resolveLateSuccess!: (response: Response) => void;
+    let bShouldSucceed = false;
+    let callCount = 0;
+
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      opIds.push(new Headers(init?.headers).get("X-Persona-Op-Id")!);
+      callCount++;
+      if (callCount === 1) return new Promise<Response>((_res, rej) => { rejectLateTransient = rej; });
+      if (callCount === 2) return new Promise<Response>((res) => { resolveLateDefinite = res; });
+      if (callCount === 3) return new Promise<Response>((res) => { resolveLateSuccess = res; });
+      if (!bShouldSucceed) return Promise.reject(new TypeError("connection lost"));
+      return Promise.resolve(jsonRes({ ok: true, task: { id: "todo_42", manager: "mgr-b", title: "Concurrent draft", notes: "Same", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+    }));
+
+    const lateTransient = expect(createTask({ title: "Concurrent draft", notes: "Same" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    const lateDefinite = expect(createTask({ title: "Concurrent draft", notes: "Same" }, "mgr-b", undefined, retry)).rejects.toBeInstanceOf(ApiError);
+    const lateSuccess = createTask({ title: "Concurrent draft", notes: "Same" }, "mgr-b", undefined, retry);
+    const [idA1, idA2, idA3] = opIds;
+
+    setPairedToken("synthetic-credential-b");
+    const ownerB = credentialOwner();
+    const failedB = expect(createTask({ title: "Concurrent draft", notes: "Same" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await failedB;
+    const idB = opIds.at(-1)!;
+    expect(idB).not.toBe(idA1);
+    expect(idB).not.toBe(idA2);
+    expect(idB).not.toBe(idA3);
+    expect(retry.owner).toBe(ownerB);
+    expect(Object.values(retry.pending ?? {})).toEqual([idB]);
+
+    // All three late settlements from Credential A arrive after Credential B owns `retry`.
+    rejectLateTransient(new TypeError("connection lost"));
+    await lateTransient;
+    resolveLateDefinite(jsonRes({ error: "stale" }, 400));
+    await lateDefinite;
+    resolveLateSuccess(jsonRes({ ok: true, task: { id: "todo_old", manager: "mgr-b", title: "Concurrent draft", notes: "Same", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+    await lateSuccess;
+
+    expect(retry.owner).toBe(ownerB);
+    expect(Object.values(retry.pending ?? {})).toEqual([idB]);
+
+    bShouldSucceed = true;
+    await createTask({ title: "Concurrent draft", notes: "Same" }, "mgr-b", undefined, retry);
+    expect(opIds.at(-1)).toBe(idB);
+    expect(retry.pending ?? {}).toEqual({});
+  }, 10_000);
+
+  it("drops retired pending state when an in-flight create fails transiently after sign-out before any new create", async () => {
+    setToken("synthetic-credential-a");
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    let rejectLate!: (reason: unknown) => void;
+    let phase: "seed" | "inflight" = "seed";
+
+    vi.stubGlobal("fetch", vi.fn(() => {
+      if (phase === "seed") return Promise.reject(new TypeError("connection lost"));
+      return new Promise<Response>((_res, rej) => { rejectLate = rej; });
+    }));
+
+    const seeded = expect(createTask({ title: "Earlier draft" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await seeded;
+    expect(Object.keys(retry.pending ?? {})).toHaveLength(1);
+
+    phase = "inflight";
+    const inflight = expect(createTask({ title: "Late draft" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(400_000);
+    setToken("");
+    rejectLate(new TypeError("connection lost"));
+    await inflight;
+
+    expect(retry.pending).toBeUndefined();
+    expect(retry.owner).toBeUndefined();
+  }, 10_000);
+
+  it("stops automatic retries once the credential changes during backoff and clears retired state on late settlement", async () => {
+    setToken("synthetic-credential-a");
+    vi.useFakeTimers();
+    const retry: TaskCreateRetry = {};
+    const authHeaders: (string | null)[] = [];
+    vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
+      authHeaders.push(new Headers(init?.headers).get("Authorization"));
+      return Promise.reject(new TypeError("connection lost"));
+    }));
+
+    const creating = expect(createTask({ title: "Backoff draft" }, "mgr-b", undefined, retry)).rejects.toMatchObject({ name: "AbortError" });
+    setPairedToken("synthetic-credential-b");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await creating;
+
+    expect(authHeaders).toEqual(["Bearer synthetic-credential-a"]);
+    expect(retry.pending).toBeUndefined();
+    expect(retry.owner).toBeUndefined();
+
+    // A late 200 for a retired credential before the replacement creates also drops stale pending drafts.
+    setToken("synthetic-credential-a");
+    let resolveLate!: (response: Response) => void;
+    let phase: "seed" | "inflight" = "seed";
+    vi.stubGlobal("fetch", vi.fn(() => {
+      if (phase === "seed") return Promise.reject(new TypeError("connection lost"));
+      return new Promise<Response>((res) => { resolveLate = res; });
+    }));
+    const seeded = expect(createTask({ title: "Earlier draft" }, "mgr-b", undefined, retry)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(400_000);
+    await seeded;
+    expect(Object.keys(retry.pending ?? {})).toHaveLength(1);
+
+    phase = "inflight";
+    const lateOk = createTask({ title: "Late ok draft" }, "mgr-b", undefined, retry);
+    setToken("");
+    resolveLate(jsonRes({ ok: true, task: { id: "todo_42", manager: "mgr-b", title: "Late ok draft", notes: "", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", quiet: false } }));
+    await lateOk;
+    expect(retry.pending).toBeUndefined();
+    expect(retry.owner).toBeUndefined();
+  }, 10_000);
+
+  it("does not automatically retry a definite create refusal", async () => {
+    const retry: TaskCreateRetry = {};
+    const fetcher = vi.fn(() => Promise.resolve(jsonRes({ error: "invalid title" }, 400)));
+    vi.stubGlobal("fetch", fetcher);
+    await expect(createTask({ title: "Bad" }, "mgr-b", undefined, retry)).rejects.toBeInstanceOf(ApiError);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(retry.pending).toBeUndefined();
+  });
+
+  it("keeps cache entries isolated by (manager, id), filters flat summaries, and validates task image paths", () => {    expect(taskCompositeKey("m1", "same")).not.toBe(taskCompositeKey("m2", "same"));
     const makeDetail = (manager: string, title: string): TaskDetailsResponse => ({
       task: {
         id: taskID("same"),

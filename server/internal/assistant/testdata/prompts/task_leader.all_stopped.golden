@@ -1,6 +1,6 @@
 Persona · supervision: 1 of the worker tasks you handed out with task_plan need you. This message is not from the user.
 
-1. "Example task" (example): all participants, including the task leader and its workers, have been inactive for 30 minutes, with no pending answer or scheduled wake. No recent background activity was observed; missing activity times are bounded by the background task's start or its launching Agent's stop. Check each participant's stated wait below, resolve missing handoffs or decisions, and deliver the next action through your available task tools. Waiting on another stopped participant is not progress; verify before restarting work (box/leader: agent: waiting for the worker
+1. "Example task" (example): all participants, including the task leader and its workers, have been inactive for 30 minutes, with no pending answer or scheduled wake. No recent background activity was observed; missing activity times are bounded by the background task's start or its launching Agent's stop. Verify waits, especially on stopped participants. Fix missing decisions or handoffs and act via task tools. (box/leader: agent: waiting for the worker
 box/worker: agent: waiting for the leader)
    Done when: not written down: judge by what the task asked for
 

@@ -2,7 +2,6 @@ package persona.feature.chat
 
 import android.content.Context
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +35,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -60,9 +58,6 @@ import persona.core.designsystem.AppStyleStore
 import persona.core.designsystem.LocalAppStyleStore
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
-import persona.core.domain.tasks.OverviewItem
-import persona.core.domain.tasks.OverviewSummary
-import persona.core.domain.tasks.RunningOverview
 import persona.core.domain.tasks.TasksStore
 
 @RunWith(AndroidJUnit4::class)
@@ -77,14 +72,12 @@ class DrawerCollapsibleHeadersTest {
     fun setUp() {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         rule.activity.getSharedPreferences("persona-appearance", Context.MODE_PRIVATE).edit().clear().commit()
-        rule.activity.getSharedPreferences(RunningTrayModeStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @After
     fun tearDown() {
         scope.cancel()
         rule.activity.getSharedPreferences("persona-appearance", Context.MODE_PRIVATE).edit().clear().commit()
-        rule.activity.getSharedPreferences(RunningTrayModeStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     private fun hostFor(
@@ -172,87 +165,6 @@ class DrawerCollapsibleHeadersTest {
             .assert(SemanticsMatcher("onClick label is $expectedAction") {
                 it.config.getOrNull(SemanticsActions.OnClick)?.label == expectedAction
             })
-    }
-
-    @Test fun overviewExternalGroupHeaderAlignsAndTogglesOnWholeRowAcrossThreeStyles() {
-        val externalTodo = Todo(
-            id = "t-ext-1",
-            title = "Wait on vendor API",
-            origin = "main",
-            createdAt = nowIso,
-            updatedAt = nowIso,
-        )
-        val overview = RunningOverview(
-            activeItems = emptyList(),
-            externalItems = listOf(
-                OverviewItem(
-                    id = "t-ext-1",
-                    root = externalTodo,
-                    title = "Wait on vendor API",
-                    doneCount = 0,
-                    totalCount = 1,
-                    ratio = 0f,
-                    active = false,
-                    queued = false,
-                    passiveExternal = true,
-                    summary = OverviewSummary.NoteLine("Waiting for response"),
-                    steps = emptyList(),
-                    primaryAgentKey = null,
-                    primaryAgentTitle = null,
-                    latestAt = 0L,
-                ),
-            ),
-            standaloneAgents = emptyList(),
-            queuedItems = emptyList(),
-            notStarted = emptyList(),
-        )
-        val host = hostFor(todos = listOf(externalTodo))
-        val uiState = RunningOverviewUiState(RunningTrayModeStore(rule.activity))
-        var style by mutableStateOf(AppStyle.Glass)
-
-        rule.setContent {
-            PersonaTheme(darkTheme = false, reduceMotion = true, style = style) {
-                LazyColumn {
-                    runningOverviewItems(overview = overview, uiState = uiState, host = host)
-                }
-            }
-        }
-        rule.waitForIdle()
-
-        val title = "Waiting external / hands-off (1)"
-        for (appStyle in AppStyle.entries) {
-            style = appStyle
-            rule.waitForIdle()
-            assertAlignedCollapsibleHeader(
-                label = "external-$appStyle",
-                headerTag = "assistant-overview-external-header",
-                toggleTag = "assistant-overview-external-toggle",
-                iconTag = "assistant-overview-external-icon",
-                titleText = title,
-                expanded = uiState.externalOpen,
-            )
-        }
-
-        // Clicking title text expands the external group
-        rule.onAllNodesWithTag("assistant-overview-item-t-ext-1").assertCountEquals(0)
-        rule.onNodeWithText(title, useUnmergedTree = true).performClick()
-        rule.waitForIdle()
-        assertEquals(true, uiState.externalOpen)
-        rule.onNodeWithTag("assistant-overview-item-t-ext-1").assertIsDisplayed()
-        assertAlignedCollapsibleHeader(
-            label = "external-expanded",
-            headerTag = "assistant-overview-external-header",
-            toggleTag = "assistant-overview-external-toggle",
-            iconTag = "assistant-overview-external-icon",
-            titleText = title,
-            expanded = true,
-        )
-
-        // Clicking disclosure chevron collapses it back
-        rule.onNodeWithTag("assistant-overview-external-icon", useUnmergedTree = true).performClick()
-        rule.waitForIdle()
-        assertEquals(false, uiState.externalOpen)
-        rule.onAllNodesWithTag("assistant-overview-item-t-ext-1").assertCountEquals(0)
     }
 
     @Test fun notStartedCollapsibleHeaderAlignsAndTogglesOnWholeRowAcrossThreeStyles() {

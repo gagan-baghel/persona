@@ -89,23 +89,6 @@ func TestPromptFallbackPastesSafelyBeforeEnter(t *testing.T) {
 	})
 }
 
-// In a paste only newline, carriage return and tab stay controls: an escape, which could end the paste and press the
-// keys after it, any other C0, DEL and C1 are shown instead, and bytes that are not UTF-8 are replaced.
-func TestInertControls(t *testing.T) {
-	for in, want := range map[string]string{
-		"fix the build":             "fix the build",
-		"一\n二\r\n\t三 🙂 <ESC>":       "一\n二\r\n\t三 🙂 <ESC>",
-		"go\x1b[201~\x1b[Z":         "go<ESC>[201~<ESC>[Z",
-		"a\x00b\x03c\x08d\x7fe":     "a<U+0000>b<U+0003>c<U+0008>d<U+007F>e",
-		"a\u0085b\u009b201~\u009bZ": "a<U+0085>b<U+009B>201~<U+009B>Z",
-		"a\x9b201~\xff":             "a\uFFFD201~\uFFFD",
-	} {
-		if got := inertControls(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestFindBlock(t *testing.T) {
 	all := []string{"a", "b", "c", "a", "b", "d"}
 	if got := findBlock(all, []string{"a", "b"}); got != 3 {
@@ -162,18 +145,18 @@ func TestStartTabFailedBackendLaunchClearOnlyOnConfirmedClose(t *testing.T) {
 			if acq := workspaceCall(t, n, "acquire", req); acq.Error != nil {
 				t.Fatalf("acquire: %v", acq.Error)
 			}
-			e, lock, err := n.lockBackendReceipt(req.WorkspaceID, "start", "")
+			e, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "start", "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer lock.Close()
 
-			b := &backendLaunch{executor: e, use: req.UseID, taskDispatch: true, pinned: tc.pinned}
-			if err := b.beforeDispatch(startID); err != nil {
+			b := e.Launch(req.UseID, true, tc.pinned)
+			if err := b.BeforeDispatch(startID); err != nil {
 				t.Fatal(err)
 			}
 			if tc.pinned {
-				if err := e.recordLaunchSession(startID); err != nil {
+				if err := e.RecordLaunchSession(startID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -183,7 +166,7 @@ func TestStartTabFailedBackendLaunchClearOnlyOnConfirmedClose(t *testing.T) {
 			if tc.closeFail {
 				f.reply("tab.close", herdrFail{Code: "unavailable", Message: "close failed"})
 			}
-			ctx := context.WithValue(t.Context(), backendLaunchKey{}, b)
+			ctx := b.Context(t.Context())
 			if tc.adopted {
 				ctx = withAdoptedPane(ctx, created, []string{"/bin/zsh"})
 			}
@@ -193,11 +176,11 @@ func TestStartTabFailedBackendLaunchClearOnlyOnConfirmedClose(t *testing.T) {
 				t.Fatalf("unexpected startTabFailed error: %v", gotErr)
 			}
 			if tc.wantClear {
-				if e.journal.Launch != nil {
-					t.Fatalf("confirmed close did not clear Launch receipt: %+v", e.journal.Launch)
+				if e.RecordedLaunch() != nil {
+					t.Fatalf("confirmed close did not clear Launch receipt: %+v", e.RecordedLaunch())
 				}
 			} else {
-				if e.journal.Launch == nil {
+				if e.RecordedLaunch() == nil {
 					t.Fatal("unconfirmed/adopted/pinned failure unexpectedly cleared Launch receipt")
 				}
 			}

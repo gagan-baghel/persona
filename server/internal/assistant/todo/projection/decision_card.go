@@ -16,6 +16,17 @@ import (
 // #25490) takes only that answer again, its card's own answer: Later, and Don't handle, which hands the recorded answer
 // to the supervisor (the asks route's decline, #25534), with no other way to answer it. No ask: no card.
 func DecisionCard(f Facts, expired bool) *proto.PendingCard {
+	return decisionCard(f, expired, nil)
+}
+
+// DecisionCardWithDirection is DecisionCard plus Ask in direction chat when isDirection names the to-do's owning
+// direction leader conversation. The manager supplies the current-leader predicate (its supervision directory); the
+// pure projection never decides membership itself. A nil predicate leaves the action off, as on older callers.
+func DecisionCardWithDirection(f Facts, expired bool, isDirection func(string) bool) *proto.PendingCard {
+	return decisionCard(f, expired, isDirection)
+}
+
+func decisionCard(f Facts, expired bool, isDirection func(string) bool) *proto.PendingCard {
 	a := f.Ask
 	if a == nil {
 		return nil
@@ -41,9 +52,34 @@ func DecisionCard(f Facts, expired bool) *proto.PendingCard {
 	}
 	if f.DoneAt == nil && reviewState(&f) == reviewNeedsUser && !roundDismissed(&f) && a.Verdict != "" {
 		c.Actions = append(c.Actions, proto.PendingCardAction{Key: proto.PendingCardActionKeyAskInMain})
+		// A decision owned by a current direction leader can also be discussed in that leader conversation. The
+		// candidate follows the same ownership order as the board: explicit direction, supervisor, then origin.
+		if dirID := directionOwnerID(f); isDirection != nil && dirID != "" && isDirection(dirID) {
+			c.Actions = append(c.Actions, proto.PendingCardAction{Key: proto.PendingCardActionKeyAskInDirection, Target: dirID})
+		}
 	}
 	c.Actions = append(c.Actions, proto.PendingCardAction{Key: proto.PendingCardActionKeyWriteOther})
 	return c
+}
+
+// directionOwnerID returns the conversation id that owns a to-do for the direction affordance: the explicit
+// direction_id first, then the supervising conversation, then the originating one. The caller's current-leader
+// predicate decides whether the id is a direction leader rather than the main chat, a background supervisor or a
+// task-leader agent ref.
+func directionOwnerID(f Facts) string {
+	for _, id := range []string{f.DirectionID, supervisorID(f), f.Origin} {
+		if id = strings.TrimSpace(id); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func supervisorID(f Facts) string {
+	if f.Supervision == nil {
+		return ""
+	}
+	return f.Supervision.Supervisor
 }
 
 // roundDismissed: the owner chose Don't handle on the decision round waiting now, its latest review's (the web

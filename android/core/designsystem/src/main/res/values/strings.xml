@@ -220,6 +220,7 @@
     <string name="designsystem_attachment_edit">Edit</string>
     <string name="designsystem_brand_persona">Persona</string>
     <string name="designsystem_brand_lark">Lark</string>
+    <string name="designsystem_brand_github">GitHub</string>
     <!-- An agent's mark (#6390): the agent, and the client it runs in. -->
     <string name="designsystem_agent_mark_cli">%1$s, command line</string>
     <string name="designsystem_agent_mark_desktop">%1$s, desktop app</string>
@@ -305,6 +306,7 @@
     <string name="designsystem_model_search">Search names or IDs</string>
     <string name="designsystem_model_refresh_failed">Didn\'t refresh: %1$s</string>
     <string name="designsystem_model_default">Default</string>
+    <string name="designsystem_model_current_default">Current default</string>
     <string name="designsystem_model_unlisted">Current setting, not in the list</string>
     <string name="designsystem_model_all">All models</string>
     <string name="designsystem_model_results">Results</string>

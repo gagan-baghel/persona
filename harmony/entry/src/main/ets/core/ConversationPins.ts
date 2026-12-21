@@ -14,6 +14,7 @@ export interface ConversationPin {
 
 export interface ConversationPinsSnapshot {
   readonly supported: boolean;
+  readonly orthogonal: boolean;
   readonly pins: ConversationPin[];
 }
 
@@ -63,6 +64,7 @@ export function directionEndAndPinPath(conversationId: string): string {
  */
 export function readConversationPins(record: Record<string, Object>): ConversationPinsSnapshot {
   const supported = record['conversation_pins_supported'] === true;
+  const orthogonal = record['conversation_pins_orthogonal'] === true;
   const raw = record['pinned_conversations'];
   const pins: ConversationPin[] = [];
   const seen = new Set<string>();
@@ -83,7 +85,7 @@ export function readConversationPins(record: Record<string, Object>): Conversati
       pins.push({ conversation_id: conversationId, machine_id: machineId });
     }
   }
-  return { supported, pins };
+  return { supported, orthogonal, pins };
 }
 
 export function serializeConversationPins(pins: readonly ConversationPin[]): Record<string, Object>[] {
@@ -106,6 +108,10 @@ export function conversationPinsSupported(config: Record<string, Object>): boole
   return config['conversation_pins_supported'] === true;
 }
 
+export function conversationPinsOrthogonal(config: Record<string, Object>): boolean {
+  return config['conversation_pins_orthogonal'] === true;
+}
+
 export function isDirectionLeader(config: Record<string, Object>, conversationId: string): boolean {
   const clean = (conversationId || '').trim();
   if (!clean) return false;
@@ -113,13 +119,13 @@ export function isDirectionLeader(config: Record<string, Object>, conversationId
 }
 
 /**
- * Returns ordinary pinned entries after enforcing role mutual exclusion against
- * `main`, `background_supervisor`, and current `leaders`.
+ * Returns effective pinned entries after excluding `main`, `background_supervisor`,
+ * and — on legacy hubs without `conversation_pins_orthogonal` — active `leaders`.
  */
 export function effectiveConversationPins(config: Record<string, Object>): ConversationPin[] {
   const mainId = textField(config, 'main');
   const background = textField(config, 'background_supervisor');
-  const leaders = new Set<string>(stringList(config, 'leaders'));
+  const leaders = conversationPinsOrthogonal(config) ? new Set<string>() : new Set<string>(stringList(config, 'leaders'));
   return readConversationPins(config).pins.filter((pin: ConversationPin): boolean =>
     pin.conversation_id !== mainId &&
     pin.conversation_id !== background &&
@@ -186,14 +192,34 @@ export function applyPinChangeToSidebarConfig(
 
 export function applyMakeDirectionToSidebarConfig(
   config: Record<string, Object>,
-  conversationId: string
+  conversationId: string,
+  machineId: string = ''
 ): Record<string, Object> {
   const cleanId = (conversationId || '').trim();
+  const cleanMachine = (machineId || '').trim();
   const next: Record<string, Object> = { ...config };
   const leaders = stringList(config, 'leaders').filter((id: string): boolean => id !== cleanId);
   if (cleanId) leaders.push(cleanId);
   next['leaders'] = leaders;
-  const remaining = readConversationPins(config).pins.filter((entry: ConversationPin): boolean => entry.conversation_id !== cleanId);
+  const existing = readConversationPins(config).pins;
+  if (conversationPinsOrthogonal(config)) {
+    if (cleanId && !existing.some((entry: ConversationPin): boolean => entry.conversation_id === cleanId) &&
+      existing.length < CONVERSATION_PINS_MAX) {
+      next['pinned_conversations'] = serializeConversationPins(
+        [{ conversation_id: cleanId, machine_id: cleanMachine }].concat(existing)
+      );
+    } else if (cleanId && cleanMachine) {
+      next['pinned_conversations'] = serializeConversationPins(existing.map((entry: ConversationPin): ConversationPin =>
+        entry.conversation_id === cleanId && !entry.machine_id
+          ? { conversation_id: cleanId, machine_id: cleanMachine }
+          : entry
+      ));
+    } else {
+      next['pinned_conversations'] = serializeConversationPins(existing);
+    }
+    return next;
+  }
+  const remaining = existing.filter((entry: ConversationPin): boolean => entry.conversation_id !== cleanId);
   next['pinned_conversations'] = serializeConversationPins(remaining);
   return next;
 }

@@ -1,9 +1,8 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
@@ -24,15 +23,7 @@ func (s *Service) briefDirections(ctx context.Context, now time.Time, l i18n.Lan
 	if !ok { // the briefing module is off: no wait rows to work out
 		return nil, nil
 	}
-	ids := make([]string, 0, len(cfg.Leaders)+1)
-	if cfg.Main != "" {
-		ids = append(ids, cfg.Main)
-	}
-	for _, id := range cfg.Leaders {
-		if id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
+	ids, byID := briefingadapt.DirectionIDs(cfg.Main, s.supervisors(ctx).ActiveIDs(ctx))
 	if len(ids) == 0 {
 		return nil, s.briefDisabledRoutines(ctx, now, l, nil)
 	}
@@ -42,21 +33,11 @@ func (s *Service) briefDirections(ctx context.Context, now time.Time, l i18n.Lan
 	}
 	loc := s.location(ctx)
 	dirs := make([]prompts.BriefDirection, len(ids))
-	byID := make(map[string]int, len(ids))
 	for i, id := range ids {
 		dirs[i] = prompts.BriefDirection{ID: id, Name: names[id], Owner: id == cfg.Main, Link: sessionLink(web, s.directionMachine(ctx, cfg, id), id, true)}
-		byID[id] = i
-	}
-	directionOf := func(t Todo) (int, bool) {
-		id := t.Origin
-		if t.Supervision != nil && t.Supervision.Supervisor != "" {
-			id = t.Supervision.Supervisor
+		if seat, _ := s.activeSupervisor(ctx, id); seat.IsSpace() {
+			dirs[i].Scope, dirs[i].SpaceSlug = "space", seat.Space
 		}
-		if i, ok := byID[id]; ok {
-			return i, true
-		}
-		i, ok := byID[cfg.Main]
-		return i, ok && (t.Supervision != nil || t.Origin != "")
 	}
 
 	queued := map[string]*TaskQueue{}
@@ -74,59 +55,36 @@ func (s *Service) briefDirections(ctx context.Context, now time.Time, l i18n.Lan
 
 	// Cards are mapped only through a real open task/session link. A card in a leader or main chat without such a link
 	// stays at direction level; nothing guesses a task from its title. Private cards never contribute title or reason.
-	cards := map[string][]proto.Interaction{}
+	// pendingInteractions is oldest first. Keep just the first eligible card per task.
+	cards := map[string]*proto.Interaction{}
 	var loose []proto.Interaction
-	for _, ix := range s.pendingInteractions() {
+	pending := s.pendingInteractions()
+	for i := range pending {
+		ix := &pending[i]
 		if s.interactionEnded(ix.ID) || now.Sub(ix.CreatedAt) < waits.CardAfter() {
 			continue
 		}
 		if t, ok := s.todoOfSession(ctx, ix.MachineID, ix.SessionID); ok {
-			cards[t.ID] = append(cards[t.ID], ix)
+			if cards[t.ID] == nil {
+				cards[t.ID] = ix
+			}
 		} else if _, ok := byID[ix.SessionID]; ok {
-			loose = append(loose, ix)
+			loose = append(loose, *ix)
 		}
 	}
 
-	todos := s.todosOf(ctx, "*")
-	// Originless to-dos never enter directionOf above, but long-stalled unplanned work is exactly what the owner
-	// cannot see in the unchanged-work digest. List only the 72h+ subset in the main direction's wait rows without
-	// changing that direction's Open/Active/Undispatched task counts. Other directions' stale rows are added in their
-	// normal loop after the existing review/card/agent classification.
-	var unownedStale []prompts.BriefWait
-	staleBrief := map[string]bool{}
+	// Use one inventory for tasks and stale waits, including rows without an origin.
+	var todos []Todo
+	if s.ensureTodosLoaded(ctx) == nil {
+		todos = s.staleOpenTodos()
+	}
 	ownerAsks := s.todoAsks(ctx)
-	staleThresholds := staleTodoThresholdsOf(s.settings(ctx))
-	scheduledStale, scheduledErr := s.staleScheduledTodoIDs(ctx, now)
-	if scheduledErr != nil {
-		s.logf("stale todo: briefing scheduled follow-ups unavailable: %v", scheduledErr)
-		scheduledStale = map[string]bool{}
+	staleAfter := staleTodoThresholdsOf(cfg).Brief
+	scheduled, err := s.staleScheduledTodoIDs(ctx, now)
+	if err != nil {
+		s.logf("stale todo: briefing scheduled follow-ups unavailable: %v", err)
 	}
-	for _, t := range s.staleOpenTodos() {
-		if scheduledErr != nil || scheduledStale[t.ID] {
-			continue
-		}
-		if !staleTodoEnabled(s.settings(ctx)) || t.DoneAt != nil || !staleTodoOlderThan(t, now, staleThresholds.Brief) {
-			continue
-		}
-		if queued[t.ID] != nil || len(cards[t.ID]) > 0 {
-			continue
-		}
-		if _, waitingOwner := ownerAsks[t.ID]; waitingOwner {
-			continue
-		}
-		staleBrief[t.ID] = true
-		w := staleBriefWait(l, t, web, now, loc)
-		if t.Origin != "" {
-			continue // included in the normal direction loop below
-		}
-		if i, ok := directionOf(t); ok {
-			// todosOf("*") excludes originless rows, so an originless to-do with a recorded supervisor never reaches
-			// that loop. Place its stale row in the resolved direction directly.
-			dirs[i].Waits = append(dirs[i].Waits, w)
-		} else {
-			unownedStale = append(unownedStale, w)
-		}
-	}
+	showStale := staleTodoEnabled(cfg) && err == nil
 	lists := machineSessions{}
 	reachable := map[string]bool{}
 	for _, d := range s.devices(ctx) {
@@ -134,47 +92,48 @@ func (s *Service) briefDirections(ctx context.Context, now time.Time, l i18n.Lan
 	}
 	orphanLists, orphanFailed := map[string]map[string]proto.Session{}, map[string]bool{}
 	for _, t := range todos {
-		if t.DoneAt != nil {
+		if isAskTodo(t.ID) { // Questions have their own rows, including legacy ones with an origin.
 			continue
 		}
-		i, ok := directionOf(t)
+		id := cmp.Or(supervisorOf(t), t.Origin)
+		i, ok := byID[id]
 		if !ok {
-			continue
+			i, ok = byID[cfg.Main]
+			if !ok {
+				continue
+			}
 		}
 		d := &dirs[i]
-		d.Open++
-		queue := queued[t.ID]
-		if len(t.Agents) == 0 && queue == nil && !parkDueExhausted(todoParking(t), now) {
-			d.Undispatched++
-			if staleBrief[t.ID] {
+		queue, card := queued[t.ID], cards[t.ID]
+		// Originless rows can contribute a stale wait, but never change task counts.
+		undispatched := len(t.Agents) == 0 && queue == nil && !parkDueExhausted(todoParking(t), now)
+		if t.Origin != "" {
+			d.Open++
+			if undispatched {
+				d.Undispatched++
+			}
+		}
+		if t.Origin == "" || undispatched {
+			_, waitingOwner := ownerAsks[t.ID]
+			if showStale && !scheduled[t.ID] && queue == nil && card == nil && !waitingOwner && staleTodoOlderThan(t, now, staleAfter) {
 				d.Waits = append(d.Waits, staleBriefWait(l, t, web, now, loc))
 			}
 			continue
 		}
 		agents := s.taskAgentsIn(ctx, t, lists)
-		w, stopped := s.briefTaskWait(ctx, t, agents, cards[t.ID], queue, now, waits, reachable, orphanLists, orphanFailed)
+		w, stopped := s.briefTaskWait(ctx, t, agents, card, queue, now, waits, reachable, orphanLists, orphanFailed)
 		if !stopped {
 			d.Active++
 			continue
 		}
-		w.Link = todoLink(web, t.ID)
-		if w.Kind == "private" && w.InteractionID != "" {
-			// A task-linked ordinary card still opens its to-do. A Private card keeps only its conversation link, never a
-			// URL that would reveal the task identity it deliberately omits.
-			ix := cards[t.ID][0]
-			for _, candidate := range cards[t.ID] {
-				if candidate.ID == w.InteractionID {
-					ix = candidate
-					break
-				}
-			}
-			w.Link = sessionLink(web, ix.MachineID, ix.SessionID, s.sessionAssistantLocal(ix.MachineID, ix.SessionID))
+		if w.Kind == "private" {
+			// Only the conversation link is safe on a private card.
+			w.Link = sessionLink(web, card.MachineID, card.SessionID, s.sessionAssistantLocal(card.MachineID, card.SessionID))
+		} else {
+			w.Link = todoLink(web, t.ID)
 		}
 		w.Line = briefWaitLine(l, w, now, loc)
 		d.Waits = append(d.Waits, w)
-	}
-	if main, ok := byID[cfg.Main]; ok {
-		dirs[main].Waits = append(dirs[main].Waits, unownedStale...)
 	}
 	for _, ix := range loose {
 		i := byID[ix.SessionID]
@@ -184,12 +143,18 @@ func (s *Service) briefDirections(ctx context.Context, now time.Time, l i18n.Lan
 		dirs[i].Waits = append(dirs[i].Waits, w)
 	}
 	for i := range dirs {
+		if s.privateSupervisor(ctx, dirs[i].SpaceSlug) {
+			dirs[i].More = len(dirs[i].Waits)
+			dirs[i].Waits = nil
+			dirs[i].Link = ""
+			continue
+		}
 		waits.FoldDirection(&dirs[i])
 	}
 	return dirs, s.briefDisabledRoutines(ctx, now, l, names)
 }
 
-func (s *Service) briefTaskWait(ctx context.Context, t Todo, agents []proto.Session, cards []proto.Interaction, queue *TaskQueue,
+func (s *Service) briefTaskWait(ctx context.Context, t Todo, agents []proto.Session, card *proto.Interaction, queue *TaskQueue,
 	now time.Time, waits briefingadapt.WaitRules, reachable map[string]bool, lists map[string]map[string]proto.Session, failed map[string]bool) (prompts.BriefWait, bool) {
 	base := prompts.BriefWait{TodoID: t.ID, Title: clip(oneLine(t.Title), 80)}
 	v := t.Supervision
@@ -223,9 +188,8 @@ func (s *Service) briefTaskWait(ctx context.Context, t Todo, agents []proto.Sess
 			}
 		}
 	}
-	if len(cards) > 0 {
-		slices.SortFunc(cards, func(a, b proto.Interaction) int { return a.CreatedAt.Compare(b.CreatedAt) })
-		w := briefCardWait(cards[0], s.botLang(ctx))
+	if card != nil {
+		w := briefCardWait(*card, s.botLang(ctx))
 		if w.Kind != "private" {
 			w.TodoID, w.Title = base.TodoID, base.Title
 		}
@@ -238,6 +202,17 @@ func (s *Service) briefTaskWait(ctx context.Context, t Todo, agents []proto.Sess
 		}
 		base.Kind, base.WaitingOn, base.Since, base.Until, base.Reason = "capacity", "capacity", queue.QueuedAt, until, clip(oneLine(queue.Reason), 120)
 		return base, true
+	}
+	var latest proto.Session
+	var moved time.Time
+	for _, c := range agents {
+		at := c.UpdatedAt
+		if c.ActivityAt != nil && c.ActivityAt.After(at) {
+			at = *c.ActivityAt
+		}
+		if at.After(moved) {
+			latest, moved = c, at
+		}
 	}
 	if len(t.Agents) > 0 {
 		if oa, known := s.orphanAgents(ctx, t, reachable, lists, failed); known {
@@ -252,28 +227,11 @@ func (s *Service) briefTaskWait(ctx context.Context, t Todo, agents []proto.Sess
 					}
 					s.orphans.mu.Unlock()
 				}
-				if o.Reason != orphanOffline {
-					if since.Equal(now) {
-						// A closed/error session already has a real last-activity timestamp. On first discovery there
-						// is no earlier orphan mark, so do not rewrite a long-finished run as "stopped just now".
-						var last time.Time
-						for _, c := range agents {
-							at := c.UpdatedAt
-							if c.ActivityAt != nil && c.ActivityAt.After(at) {
-								at = *c.ActivityAt
-							}
-							if at.After(last) {
-								last = at
-							}
-						}
-						if !last.IsZero() && last.Before(since) {
-							since = last
-						}
-					}
-					base.Kind, base.WaitingOn, base.Since, base.Reason = "orphaned", "technical", since, o.Reason
-					return base, true
+				// On first discovery a closed session already has a last activity time.
+				if o.Reason != orphanOffline && since.Equal(now) && !moved.IsZero() && moved.Before(since) {
+					since = moved
 				}
-				if now.Sub(since) >= waits.OrphanAfter() {
+				if o.Reason != orphanOffline || now.Sub(since) >= waits.OrphanAfter() {
 					base.Kind, base.WaitingOn, base.Since, base.Reason = "orphaned", "technical", since, o.Reason
 					return base, true
 				}
@@ -287,17 +245,6 @@ func (s *Service) briefTaskWait(ctx context.Context, t Todo, agents []proto.Sess
 	expect := 0
 	if v != nil {
 		expect = v.ExpectMinutes
-	}
-	var latest proto.Session
-	var moved time.Time
-	for _, c := range agents {
-		at := c.UpdatedAt
-		if c.ActivityAt != nil && c.ActivityAt.After(at) {
-			at = *c.ActivityAt
-		}
-		if at.After(moved) {
-			latest, moved = c, at
-		}
 	}
 	// The task is as live as its most recently active agent. An old stopped session must not make a task with another
 	// active agent look stalled; the threshold (working vs. silent) comes from that latest session's state.
@@ -355,15 +302,7 @@ func briefCardWait(ix proto.Interaction, l i18n.Lang) prompts.BriefWait {
 }
 
 func briefWaitLine(l i18n.Lang, w prompts.BriefWait, now time.Time, loc *time.Location) string {
-	line := i18n.T(l, "assistant-briefing.wait_line", i18n.Args{"title": w.Title,
-		"kind": i18n.T(l, "assistant-briefing.wait_kind_"+w.Kind), "wait": boardWait(l, boardWaited(now, w.Since))})
-	if !w.Until.IsZero() {
-		line = i18n.T(l, "assistant-briefing.wait_until", i18n.Args{"line": line, "time": w.Until.In(loc).Format("2006-01-02 15:04")})
-	}
-	if w.Reason != "" && w.Kind != "private" {
-		line += " — " + w.Reason
-	}
-	return line
+	return briefingadapt.WaitLine(l, w, boardWait(l, boardWaited(now, w.Since)), loc)
 }
 
 // briefDisabledRoutines includes disabled Facts/Report routines (the daily reports) and interval/cron patrols. Legacy
@@ -391,31 +330,16 @@ func (s *Service) briefDisabledRoutines(ctx context.Context, now time.Time, l i1
 		default:
 			continue
 		}
-		direction := t.SessionID
-		if direction == "" {
-			direction = cfg.Main
-		}
-		name := names[direction]
-		if name == "" {
-			name = direction
-		}
+		direction := cmp.Or(t.SessionID, cfg.Main)
+		name := cmp.Or(names[direction], direction)
 		r := prompts.BriefDisabledRoutine{ID: t.ID, Title: t.LabelIn(l), Direction: name, Kind: kind,
 			Link: sessionLink(web, t.RunMachineID, t.RunSessionID, true)}
 		if !t.DisabledAt.IsZero() {
 			at := t.DisabledAt
 			r.DisabledAt = &at
-			r.Line = i18n.T(l, "assistant-briefing.disabled_line", i18n.Args{"title": r.Title, "direction": r.Direction,
-				"wait": boardWait(l, boardWaited(now, at))})
-		} else {
-			r.Line = i18n.T(l, "assistant-briefing.disabled_unknown", i18n.Args{"title": r.Title, "direction": r.Direction})
 		}
 		out = append(out, r)
 	}
-	slices.SortFunc(out, func(a, b prompts.BriefDisabledRoutine) int {
-		if c := strings.Compare(a.Direction, b.Direction); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
+	briefingadapt.FormatDisabledRoutines(l, out, func(at time.Time) string { return boardWait(l, boardWaited(now, at)) })
 	return out
 }

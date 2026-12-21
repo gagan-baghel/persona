@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+func TestUICapabilities(t *testing.T) {
+	for _, test := range []struct {
+		values []string
+		want   UICapabilities
+	}{
+		{nil, ""}, {[]string{""}, UINone}, {[]string{"none"}, UINone},
+		{[]string{"not_web_bundle, web_bundle_next"}, UINone},
+		{[]string{"future", " web_bundle , other"}, UIWebBundle},
+		{[]string{"web_bundle, none"}, UINone},
+	} {
+		if got := ParseUICapabilities(test.values); got != test.want {
+			t.Errorf("%q: got %q, want %q", test.values, got, test.want)
+		}
+	}
+}
+
 func TestAuthorizedOwnerWire(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -1,5 +1,6 @@
 import { explicitEffort, modelDisplayName } from './ModelDisplay.ts';
 import type { JsonObject } from './Domain';
+import { extractDriverDescriptor, resolveDriver } from './DriverDescriptor.ts';
 
 export class ComposerIdentity {
   agent: string = '';
@@ -99,12 +100,23 @@ export function isPiEffortSwitchingAllowed(session: JsonObject | undefined, perm
 export function sessionComposerIdentity(session: JsonObject | undefined, optimisticDisplayModel?: string): ComposerIdentity {
   const result = new ComposerIdentity();
   if (!session) return result;
-  const agent = word(session.agent) || 'claude';
-  const names: Record<string, string> = {codex:'Codex', claude:'Claude Code', gemini:'Gemini', opencode:'OpenCode', traex:'TRAE', pi:'Pi'};
-  result.agent = word(session.agent_label) || names[agent] || agent;
+  const rawRecord = session as Object as Record<string, Object>;
+  const driver = extractDriverDescriptor(rawRecord);
+  const rawAgent = word(session.agent);
+  const agent = rawAgent || (driver ? '' : 'claude');
+  const resolved = resolveDriver({
+    agent,
+    launcher: word(session.launcher),
+    agentLabel: word(session.agent_label),
+    sourceKind: word(session.source_kind),
+    driver
+  });
+  result.agent = (resolved.source === 'descriptor' && resolved.descriptor?.display_name)
+    ? resolved.descriptor.display_name
+    : (word(session.agent_label) || resolved.displayName || agent);
   const resolvedModel = sessionDisplayModel(session, optimisticDisplayModel);
   result.model = modelDisplayName(resolvedModel || '');
-  result.brand = agent;
+  result.brand = resolved.iconKey || resolved.family || agent;
   result.effort = explicitEffort(word(session.effort));
   const tier = word(session.service_tier).toLowerCase();
   if (!tier || tier === 'default' || tier === 'standard') return result;

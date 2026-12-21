@@ -5,9 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Session } from "../lib/types";
 import { agentRowMenuItems } from "./AgentRowMenu";
 import { AgentsPage } from "./AgentsPage";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 import { ShellSwitchView } from "./ShellSwitch";
-import { NavGrid, navGridColumns, type NavPage } from "./Sidebar";
+import { NavGrid, navGridColumns, type NavPage } from "./shell/navigation/Sidebar";
 
 // the sidebar's modules read the colour scheme and this browser's settings when they load
 vi.hoisted(() => {

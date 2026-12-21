@@ -58,7 +58,7 @@ internal class ChatStatusRecovery(
                 } else {
                     reconnectRequested = true
                     when (val result = source.reconnect(machineId)) {
-                        ChatActionResult.Done -> notice = res.getString(R.string.chat_recovery_reconnect_requested)
+                        ChatActionResult.Done, is ChatActionResult.ModesDone -> notice = res.getString(R.string.chat_recovery_reconnect_requested)
                         ChatActionResult.Unknown -> notice = res.getString(R.string.chat_recovery_reconnect_unknown)
                         is ChatActionResult.Failed -> { reconnectRequested = false; notice = result.reason.resolve(res) }
                     }

@@ -10,7 +10,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	larkgate "github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // spaceMain is PERSONA_SPACE outside any space: the assistant's main conversations and the ones beside them.
@@ -84,12 +86,23 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 		gp.markRemote(session)
 	}
 	var bases []string // the addresses opened for this process or pending start
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := n.assistantLark(ctx)
 	basePath := os.Getenv("PATH")
 	if opGuardActive(n.dir) {
 		_ = ensureOpGuard(n.dir)
 		basePath = prependPathList(basePath, opGuardBinDir(n.dir))
 	}
-	env = []string{"PATH=" + bin + string(os.PathListSeparator) + basePath, "PERSONA_ASSISTANT_BIN=" + bin,
+	path := bin + string(os.PathListSeparator) + basePath
+	// Non-login shells may lack the CLI's install directory. Keep existing commands first.
+	if cfg.CLI != nil {
+		dir := filepath.Dir(n.larkCLIBin(cfg.CLI))
+		if filepath.IsAbs(dir) && !slices.Contains(filepath.SplitList(path), dir) {
+			path += string(os.PathListSeparator) + dir
+		}
+	}
+	env = []string{"PATH=" + path, "PERSONA_ASSISTANT_BIN=" + bin,
 		"PERSONA_SPACE=" + space}
 	env = append(env, opGuardEnvList(n.dir)...)
 	if kind := n.trackKind(cwd); kind != "" {
@@ -98,19 +111,16 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 	if cats, known := n.processCategories(cwd, session); known {
 		env = append(env, categoriesEnv+"="+cats) // categories_env.go
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cfg := n.assistantLark(ctx)
 	wrote := map[string]bool{}
 	for _, g := range cfg.Gates {
 		if !safeCommandName(g.Command) || g.Script == "" {
 			continue
 		}
-		script := filepath.Join(skills, filepath.FromSlash(g.Script))
-		if !fileExists(script) || !strings.HasPrefix(filepath.Clean(script), filepath.Clean(skills)+string(os.PathSeparator)) {
+		script := n.gateScript(cwd, &g)
+		if script == "" {
 			continue
 		}
-		wrapper := gateCommandWrapper(g.Command, script)
+		wrapper := gateCommandWrapper(g, script)
 		_ = os.WriteFile(filepath.Join(bin, g.Command), []byte(wrapper), 0o755)
 		wrote[g.Command] = true
 		held := map[string]bool{} // credentials the proxy adds: not for the assistant's process
@@ -119,7 +129,7 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 			for _, s := range g.Secret {
 				held[s] = true
 			}
-			for _, m := range gateAuthRef.FindAllStringSubmatch(g.Auth.Value, -1) {
+			for _, m := range nodekit.GateAuthRef.FindAllStringSubmatch(g.Auth.Value, -1) {
 				held[m[1]] = true
 			}
 			if g.Relay && g.SocketEnv != "" {
@@ -170,26 +180,17 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 				continue
 			}
 			p := filepath.Join(bin, e.Name())
+			if e.Name() == "lark-cli" {
+				if e.Type().IsRegular() {
+					removeLarkCLIWrapper(p)
+				}
+				continue
+			}
 			if b, err := os.ReadFile(p); err == nil && (strings.Contains(string(b), gateWrapperMark) || strings.Contains(string(b), legacyWrapperMark)) {
 				_ = os.Remove(p)
 			}
 		}
 	}
-	shimReady := n.writeLarkCLIWrapper(bin, cfg.CLI)
-	// The capability belongs to the process/session, never to the shared wrapper directory.
-	if shimReady {
-		if sessionScoped && session != "" {
-			if base, err := gp.openSession("lark-cli", session, inSpace, remote); err == nil {
-				env = append(env, "PERSONA_LARK_CLI_GATE="+base)
-			}
-		} else if base, done, err := gp.openIn("lark-cli", session, inSpace, remote); err == nil {
-			env = append(env, "PERSONA_LARK_CLI_GATE="+base)
-			released, bases = append(released, done), append(bases, base)
-		}
-	}
-	// The profile goes in the environment too, which lark-cli reads as --profile: Claude Code runs each Bash command
-	// through the user's shell snapshot, which puts the login shell's PATH back, and that may find another lark-cli
-	// before the wrapper (#9123). The snapshot exports PATH alone; the gate refuses a command that sets this one.
 	if cfg.CLI != nil && cfg.CLI.Profile != "" {
 		env = append(env, larkProfileEnvName+"="+cfg.CLI.Profile)
 	}
@@ -215,15 +216,13 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 	return env, release, name
 }
 
-const gateWrapperMark = "# a skill's gated command"
+// Only the two historical Persona headers identify a managed lark-cli script.
+func removeLarkCLIWrapper(path string) { larkgate.RemoveLegacyLarkCLIWrapper(path) }
 
-// legacyWrapperMark is in the wrapper an older node wrote for the one gated command it had, before gates were the
-// extensions' ("# <helper> (<skill>), on the assistant's PATH (node/larkgate.go)."): it goes like any gone gate's.
-const legacyWrapperMark = ", on the assistant's PATH (node/larkgate.go)."
+// gateWrapperMark / legacyWrapperMark are defined with the shared wrapper rules
+// in larkgate_usage.go (W10-1d2) and re-exported from internal/larkgate.
 
 var envName = lazyre.New(`^[A-Z_][A-Z0-9_]*$`)
 
 // safeCommandName: a plain file name for a command on PATH.
-func safeCommandName(s string) bool {
-	return commandNameRe.MatchString(s) && s != "lark-cli"
-}
+func safeCommandName(s string) bool { return larkgate.SafeCommandName(s) }

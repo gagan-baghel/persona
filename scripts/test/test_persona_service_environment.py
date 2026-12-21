@@ -2,11 +2,15 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 from test_persona_script_identity import FORMER_NAME, FORMER_PREFIX
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 SCRIPT = ROOT / 'scripts/deploy/node-launchd.sh'
 
@@ -38,7 +42,7 @@ class PersonaServiceEnvironmentTests(unittest.TestCase):
                     if custom:
                         env['PERSONA_HOME'] = str(state)
                         env[FORMER_PREFIX + 'HOME'] = str(home / 'ignored-former-profile')
-                    result = subprocess.run(['bash', str(SCRIPT), 'install'], env=env, capture_output=True, text=True, timeout=15)
+                    result = subprocess.run([host_bash.bash(), str(SCRIPT), 'install'], env=env, capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     if system == 'Darwin':
                         with open(home / 'Library/LaunchAgents/com.persona.node.plist', 'rb') as file:
@@ -52,7 +56,7 @@ class PersonaServiceEnvironmentTests(unittest.TestCase):
                         setting = 'PERSONA_NODE_PREVENT_IDLE_SLEEP'
                         for mode, expected in [('1', '1'), (None, '1'), ('0', '0')]:
                             options = env if mode is None else {**env, setting: mode}
-                            result = subprocess.run(['bash', str(SCRIPT), 'install'], env=options, capture_output=True, text=True, timeout=15)
+                            result = subprocess.run([host_bash.bash(), str(SCRIPT), 'install'], env=options, capture_output=True, text=True, timeout=15)
                             self.assertEqual(result.returncode, 0, result.stderr)
                             with plist.open('rb') as file:
                                 self.assertEqual(plistlib.load(file)['EnvironmentVariables'][setting], expected)
@@ -90,7 +94,7 @@ class PersonaServiceEnvironmentTests(unittest.TestCase):
                 path.chmod(0o755)
             env = {k: v for k, v in os.environ.items() if not k.startswith(('PERSONA_', FORMER_PREFIX))}
             env.update({'HOME': str(home), 'PATH': str(commands) + ':' + os.environ['PATH']})
-            result = subprocess.run(['bash', str(SCRIPT), 'restart-idle'], env=env, capture_output=True, text=True, timeout=15)
+            result = subprocess.run([host_bash.bash(), str(SCRIPT), 'restart-idle'], env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('restarts once no conversation is busy', result.stdout)
             self.assertIn('--user kill -s HUP --kill-who=main personad-node.service', calls.read_text().splitlines())

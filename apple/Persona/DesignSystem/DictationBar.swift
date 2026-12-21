@@ -10,6 +10,9 @@ import SwiftUI
     func start(hints: [String], update: @escaping (String) -> Void, failed: @escaping (String) -> Void)
     func finish(settling: Bool) async -> String
     func stop(settling: Bool)
+    /// The words of this run are still on their way from the hub (`Dictation.finishesOnHub`): a hold let go waits for
+    /// them (`finish`) instead of keeping `heard` at once.
+    var finishesOnHub: Bool { get }
 }
 
 extension Dictation: DictationStarting {}
@@ -17,6 +20,8 @@ extension Dictation: DictationStarting {}
 extension DictationStarting {
     /// A stand-in (tests' fakes) asks the gate itself; `Dictation` has its own, which tests can replace.
     var callRefusal: String? { LiveCallGate.dictationRefusal }
+    /// A stand-in never transcribes on the hub.
+    var finishesOnHub: Bool { false }
 }
 
 /// The composer's mic tapped (not held): the composer's capsule turns into ChatGPT's dictation bar, [✕] the wave and

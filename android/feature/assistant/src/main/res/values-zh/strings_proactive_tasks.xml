@@ -136,7 +136,7 @@
     <string name="assistant_proactive_skip_done">已设置跳过下次运行</string>
     <string name="assistant_proactive_cancel_skip_done">已取消跳过，将按计划运行</string>
     <string name="assistant_proactive_skip_conflict">计划已变更。请查看下次运行时间后再试。</string>
-    <string name="assistant_proactive_skip_unsupported">当前中枢尚不支持跳过下次运行。请升级中枢后再试。</string>
+    <string name="assistant_proactive_skip_unsupported">当前 Persona 服务器尚不支持跳过下次运行。请更新 Persona 服务器后再试。</string>
     <string name="assistant_proactive_skip_failed">无法更新跳过设置：%1$s</string>
     <string name="assistant_proactive_continuity">跨轮运行</string>
     <string name="assistant_proactive_continuity_summary">沿用同一对话 · 无状态笔记</string>
@@ -152,4 +152,19 @@
     <string name="assistant_proactive_state_note_clear">清空状态笔记</string>
     <string name="assistant_proactive_view_last_chat">查看最近一次对话</string>
     <string name="assistant_proactive_conversation_fresh_each_run_note">每次运行都会新建对话，历史运行产生的对话仍会保留。</string>
+    <string name="assistant_proactive_tags">标签</string>
+    <string name="assistant_proactive_tags_filter">按标签筛选</string>
+    <string name="assistant_proactive_tags_all">全部</string>
+    <string name="assistant_proactive_tags_empty_title">没有匹配的定时任务</string>
+    <string name="assistant_proactive_tags_empty_body">当前没有带「%1$s」标签的定时任务。</string>
+    <string name="assistant_proactive_tags_clear_filter">清除筛选</string>
+    <string name="assistant_proactive_tags_placeholder">添加标签</string>
+    <string name="assistant_proactive_tags_add">添加标签</string>
+    <string name="assistant_proactive_tags_remove">移除 %1$s</string>
+    <string name="assistant_proactive_tags_clear_all">清空全部</string>
+    <string name="assistant_proactive_tags_suggestions">已有标签</string>
+    <string name="assistant_proactive_tags_hint">最多 %1$d 个标签，每个不超过 %2$d 个字符。</string>
+    <string name="assistant_proactive_tags_too_many">每个任务最多 %1$d 个标签。</string>
+    <string name="assistant_proactive_tags_too_long">每个标签最多 %1$d 个字符。</string>
+    <string name="assistant_proactive_tags_overflow">+%1$d</string>
 </resources>

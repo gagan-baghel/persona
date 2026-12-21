@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -67,9 +68,10 @@ const (
 
 // Why a push was held back.
 const (
-	interceptReasonP1    = "ln_p1_held"   // P1 while push grading is on: kept for the list / briefing
-	interceptReasonP2    = "ln_p2_silent" // P2 while push grading is on: silent
-	interceptReasonDedup = "ln_dedup_12h" // the same related key pushed within the last 12 hours
+	interceptReasonP1       = "ln_p1_held"             // P1 while push grading is on: kept for the list / briefing
+	interceptReasonP2       = "ln_p2_silent"           // P2 while push grading is on: silent
+	interceptReasonDedup    = "ln_dedup_12h"           // the same related key pushed within the last 12 hours
+	interceptReasonBurstCap = pushburst.ReasonBurstCap // burst of distinct ordinary pushes (or same pending card) exceeded cap
 	// These are delivery-drop reasons, not grading holds: neither creates a held-push intercept.
 	interceptReasonMuted          = "muted"                  // the owner muted this session or its space
 	interceptReasonNotifyCooldown = "ln_notify_cooldown_10m" // the same keyless alert already reached a device route
@@ -189,8 +191,8 @@ type pushPolicy struct {
 	derivedLevel bool
 	asked        bool
 	mainConv     bool
-	// scheduledBriefing marks a scheduled briefing's own first-turn notify_user, which push grading must let through
-	// so the briefing can deliver the owner-approved notice it was configured for.
+	// scheduledBriefing marks a scheduled briefing's own delivery (its first-turn notify_user, or the routine's
+	// finished push with its counts), which push grading must let through so the briefing reaches the owner.
 	scheduledBriefing bool
 	// link is the page the push opens (assistantwire.Notification.Link, checked): the payload carries it as `link`.
 	link string
@@ -416,7 +418,7 @@ func (p *Pusher) resolveEffectiveFromSnapshot(
 	}
 	baseCfg = resolvePushGrading(base, nil, "")
 	cfg = resolvePushGrading(base, layer, layerSource)
-	if ownerExplicit && (base == nil || !base.Enabled.set || base.Enabled.null) {
+	if ownerExplicit && (base == nil || !base.Enabled.Set || base.Enabled.Null) {
 		baseCfg.Enabled = ownerEnabled
 		baseCfg.By["enabled"] = "base"
 		cfg.Enabled = ownerEnabled
@@ -453,11 +455,26 @@ func (p *Pusher) applyPushGrading(policy pushPolicy) (allow bool, reason string)
 }
 
 func (p *Pusher) applyPushGradingID(policy pushPolicy) (allow bool, reason, pushID string) {
-	allow, reason, pushID, _ = p.applyPushGradingMeta(policy)
+	allow, reason, pushID, _, _ = p.applyPushGradingBurst(policy)
 	return allow, reason, pushID
 }
 
-func (p *Pusher) applyPushGradingMeta(policy pushPolicy) (allow bool, reason, pushID, effectiveLevel string) {
+func (p *Pusher) reserveBurst(now time.Time, policy pushPolicy, effectiveLevel string) (pushburst.Reservation, bool) {
+	capOrd, capCard := pushburst.Classify(policy.system, policy.derivedLevel, policy.kind, effectiveLevel, policy.cardID)
+	if !capOrd && !capCard {
+		return pushburst.Reservation{}, true
+	}
+	subj := pushburst.Subject(policy.kind, policy.relatedKey, policy.machineID, policy.sessionID, policy.extension)
+	return p.burst.Reserve(now, normalizeGradingManager(policy.manager), subj, policy.cardID, capOrd, capCard)
+}
+
+func (p *Pusher) settleBurst(res pushburst.Reservation, delivered bool) {
+	if p != nil {
+		p.burst.Settle(res, delivered)
+	}
+}
+
+func (p *Pusher) applyPushGradingBurst(policy pushPolicy) (allow bool, reason, pushID, effectiveLevel string, burstRes pushburst.Reservation) {
 	level := policy.level
 	if level == "" {
 		level = assistantwire.LevelP1
@@ -479,29 +496,41 @@ func (p *Pusher) applyPushGradingMeta(policy pushPolicy) (allow bool, reason, pu
 	if !attn.Active() && !cfg.Enabled {
 		if reason := policy.decisionGateHeldReason(); reason != "" {
 			p.gradingMu.Unlock()
-			return false, reason, "", level
+			return false, reason, "", level, pushburst.Reservation{}
+		}
+		res, ok := p.reserveBurst(now, policy, level)
+		if !ok {
+			p.gradingMu.Unlock()
+			return false, interceptReasonBurstCap, "", level, pushburst.Reservation{}
 		}
 		// Grading is off for this manager and no attention mode is in force:
 		// allowed pushes go out and the delivery counts still remember them.
 		pushID = p.addSentLocked(pushSent{At: now.UTC(), Level: level, RelatedKey: key, Manager: policy.manager})
 		p.gradingMu.Unlock()
-		return true, "", pushID, level
+		return true, "", pushID, level, res
 	}
 	eval := evaluatePushGradingDecision(now, cfg, baseCfg, attn, p.gradingLastAlert[mgr], policy)
 	if eval.Allow {
+		res, ok := p.reserveBurst(now, policy, eval.EffectiveLevel)
+		if !ok {
+			in.Level, in.Reason = eval.EffectiveLevel, interceptReasonBurstCap
+			p.addInterceptLocked(in, cfg.MergeHeld)
+			p.gradingMu.Unlock()
+			return false, interceptReasonBurstCap, "", eval.EffectiveLevel, pushburst.Reservation{}
+		}
 		if key != "" && (eval.EffectiveLevel == assistantwire.LevelP0 || attn.Active() || cfg.Enabled) {
 			p.noteKeyPushedLocked(mgr, key, now)
 		}
 		pushID = p.addSentLocked(pushSent{At: now.UTC(), Level: eval.EffectiveLevel, RelatedKey: key, Manager: policy.manager})
 		p.gradingMu.Unlock()
-		return true, "", pushID, eval.EffectiveLevel
+		return true, "", pushID, eval.EffectiveLevel, res
 	}
 	in.Level = eval.EffectiveLevel
 	in.Reason = eval.LiveReason
 	merge := cfg.MergeHeld && !eval.AttentionHeld && eval.LiveReason == interceptReasonP1 && eval.EffectiveLevel == assistantwire.LevelP1
 	p.addInterceptLocked(in, merge)
 	p.gradingMu.Unlock()
-	return false, eval.LiveReason, "", eval.EffectiveLevel
+	return false, eval.LiveReason, "", eval.EffectiveLevel, pushburst.Reservation{}
 }
 
 // noteKeyPushedLocked remembers that key alerted on manager at now, and forgets keys older than
@@ -560,7 +589,7 @@ func (p *Pusher) addInterceptLocked(in heldPushRecord, merge bool) {
 		minute := in.At.Truncate(time.Minute)
 		for i := len(p.intercepts) - 1; i >= 0 && i >= len(p.intercepts)-64; i-- {
 			e := &p.intercepts[i]
-			if e.Reason != interceptReasonP1 || e.Manager != in.Manager ||
+			if e.Reason != in.Reason || e.Manager != in.Manager ||
 				e.TodoID != in.TodoID || e.MachineID != in.MachineID || e.SessionID != in.SessionID ||
 				relatedDestination(e.RelatedKey) != relatedDestination(in.RelatedKey) {
 				// One merged row has one destination. A different (or missing) source needs its own row.

@@ -58,7 +58,7 @@ func TestDecisionScriptSocketRejectsMixedAction(t *testing.T) {
 			t.Fatalf("invalid envelope: %s, %v", response, err)
 		}
 	}
-	request := nodeclient.DecisionRaiseRequest{Decision: assistantwire.OutsideDecisionRequest{TypedAction: json.RawMessage(`{}`), Ref: "other"}}
+	request := nodeclient.DecisionRaiseRequest{Decision: assistantwire.OutsideDecisionRequest{TypedAction: assistantwire.OutsideAction(`{}`), Ref: "other"}}
 	if _, err := nodeclient.DecisionRaiseNode(t.Context(), hub.dial, request, ""); err == nil {
 		t.Fatal("mixed action serialized")
 	}

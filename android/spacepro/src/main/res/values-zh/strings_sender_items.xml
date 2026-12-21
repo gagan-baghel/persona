@@ -7,7 +7,7 @@
     <string name="spacepro_sender_none_available">当前没有可用的发送身份。</string>
     <string name="spacepro_sender_pick_prompt">请先选择发送身份，再允许发送。</string>
     <string name="spacepro_sender_personal_hint">这会代你发送消息或回复。</string>
-    <string name="spacepro_sender_scope_owner_dm">以你身份发私聊</string>
+    <string name="spacepro_sender_scope_owner_dm">本人 1:1 私聊</string>
     <string name="spacepro_sender_scope_bot_dm">机器人私聊</string>
     <string name="spacepro_sender_scope_group">群聊</string>
 
@@ -49,11 +49,11 @@
     <string name="spacepro_items_error_timeout">历史消息加载超时，聊天记录未丢失。</string>
     <string name="spacepro_items_error_failed">历史消息加载失败，聊天记录未丢失。</string>
     <string name="spacepro_items_error_unavailable">当前无法加载历史消息。</string>
-    <string name="spacepro_items_error_retrying_auto">正在自动重试…</string>
+    <string name="spacepro_items_error_retrying_auto">稍后将自动重试…</string>
 
     <string name="spacepro_receipt_allowed">已允许</string>
-    <string name="spacepro_receipt_allowed_edited">已允许（已修改正文）</string>
-    <string name="spacepro_receipt_always_allowed">已总是允许</string>
+    <string name="spacepro_receipt_allowed_edited">允许（已编辑）</string>
+    <string name="spacepro_receipt_always_allowed">总是允许</string>
     <string name="spacepro_receipt_denied">已拒绝</string>
     <string name="spacepro_receipt_denied_reason">已拒绝：%1$s</string>
     <string name="spacepro_receipt_with_sender">%1$s · %2$s</string>

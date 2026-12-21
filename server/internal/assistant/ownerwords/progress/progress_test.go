@@ -20,7 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/triage"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/chatsearch"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -219,7 +219,7 @@ func TestTheBriefIsNeverTheOwnersWords(t *testing.T) {
 	w.task("todo_login", "Fix the login page", []string{"agent-1"}, "please fix the redirect")
 	w.sessions("agent-1")
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	s := w.started()
@@ -240,13 +240,13 @@ func TestTheBriefIsNeverTheOwnersWords(t *testing.T) {
 		if src := prompts.ItemSource(it); it.ClientMsgID == "" && (src == nil || src.Kind != proto.SourceOwnerWordsProgress) {
 			t.Errorf("%s: the item's source is %+v", it.ID, src)
 		}
-		if got, ok := chatsearch.IndexText(it); ok {
+		if got, ok := searchtext.IndexText(it); ok {
 			t.Errorf("%s: the chat search index keeps the brief: %q", it.ID, got)
 		}
 		queue := &ownerwordstest.Store{}
 		words := ownerwords.New(ownerwordstest.Host{Database: queue})
 		var rows []db.SearchItemRow
-		if body, ok := chatsearch.IndexText(it); ok {
+		if body, ok := searchtext.IndexText(it); ok {
 			rows = append(rows, db.SearchItemRow{Seq: it.Seq, ItemID: it.ID, Role: it.Role, TS: it.TS, Body: body})
 		}
 		words.ConversationLines(t.Context(), proto.Session{MachineID: s.Machine, SessionID: s.Conversation},
@@ -256,7 +256,7 @@ func TestTheBriefIsNeverTheOwnersWords(t *testing.T) {
 		}
 	}
 	// What the brief would be without its source is an ordinary user line the index keeps: the source is what keeps it out.
-	if _, ok := chatsearch.IndexText(proto.Item{Role: "user", Kind: proto.KindText, Text: s.Text, ClientMsgID: "c2"}); !ok {
+	if _, ok := searchtext.IndexText(proto.Item{Role: "user", Kind: proto.KindText, Text: s.Text, ClientMsgID: "c2"}); !ok {
 		t.Error("without its source the brief should read as a user line; the test would prove nothing")
 	}
 }

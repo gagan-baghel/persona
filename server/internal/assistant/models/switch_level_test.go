@@ -4,8 +4,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// legacySessionEngineAgent is the rule turnresume/engine.go carried before the
+// convergence into proto. It is the differential oracle for ExecutionNow's
+// launcher fallback.
+func legacySessionEngineAgent(row proto.Session) string {
+	if row.Agent == "" && row.SourceKind != proto.SourceRuntime {
+		return "claude"
+	}
+	return row.Agent
+}
 
 func TestAgyAccountSwitchRequiresHandoff(t *testing.T) {
 	d := switchDecl()
@@ -55,6 +67,160 @@ func TestClassifySwitchClaudeManagedProfileIsolation(t *testing.T) {
 		if got := d.ClassifySwitch(on(tc.from), on(tc.to)); got != tc.want {
 			t.Errorf("%s: classifySwitch = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// An in-place pick checks the same boundary: out of a managed Claude Code profile only to a managed API-key
+// connection, and never to a launcher the declarations cannot read (a pick saved in place to native
+// claude left every send refused with assistant_launcher_profile_switch).
+func TestLeavesPrivateProfile(t *testing.T) {
+	d := switchDecl()
+	native := proto.NativeChannel("claude")
+	d.Channels[native] = proto.ChannelSupply{Name: native, Kind: proto.ChannelNative, Runtime: "claude"}
+	d.Channels["gw-oauth"] = proto.ChannelSupply{Name: "gw-oauth", Kind: proto.ChannelManaged, Endpoints: []proto.WireProtocol{proto.ProtocolAnthropicMessages}}
+	d.Aliases = append(d.Aliases, ExecAlias{Name: "claude", Spec: proto.ExecutionSpec{Runtime: "claude", Channel: native}},
+		ExecAlias{Name: "gw-oauth", Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw-oauth"}})
+	d.ClaudeOAuthManaged = map[string]bool{"gw-oauth": true}
+	cases := []struct {
+		from, to string
+		want     bool
+	}{
+		{"gw", "claude", true},        // managed API-key to native: the reported stuck move
+		{"gw", "unknown-shell", true}, // a launcher no declaration stands for is no managed API-key connection
+		{"gw", "gw2", false},          // managed API-key connections resume across each other
+		{"gw", "gw", false},
+		{"claude", "gw", false},  // native transcripts are not in a managed private profile
+		{"gw-oauth", "gw", true}, // an OAuth-managed profile binds its transcript
+		{"gw", "gw-oauth", true},
+		{"oa-codex", "claude", false}, // another runtime: the engine check refuses it
+		{"unknown-shell", "claude", false},
+	}
+	for _, tc := range cases {
+		got := d.LeavesPrivateProfile(ConversationExecution{Launcher: tc.from}, ConversationExecution{Launcher: tc.to})
+		if got != tc.want {
+			t.Errorf("%s -> %s: LeavesPrivateProfile = %v, want %v", tc.from, tc.to, got, tc.want)
+		}
+		if tc.want && d.ClassifySwitch(ConversationExecution{Machine: "m1", Launcher: tc.from}, ConversationExecution{Machine: "m1", Launcher: tc.to}) != SwitchHandoff {
+			t.Errorf("%s -> %s: an explicit switch does not hand off where a pick is refused", tc.from, tc.to)
+		}
+	}
+}
+
+// TestExecutionNowEngineDefaultDifferential pins the row interpretation the
+// model base shares with turnresume after the rule moved to proto: Runtime
+// empty values are never guessed as claude, old rows default to claude, an
+// explicit launcher wins, the active segment takes priority once epoch > 1,
+// and RequestedModel overrides the transcript-reported Model.
+func TestExecutionNowEngineDefaultDifferential(t *testing.T) {
+	requested := "requested-model"
+	segmentConv := &db.LogicalConversation{
+		MachineID: "m1", SessionID: "s1", Epoch: 2,
+		Segments: []logwire.Segment{{
+			ID: "seg-2", MachineID: "m2", SessionID: "s1", State: "active",
+			Launcher: "seg-launcher", Model: "seg-model", Effort: "high", PermissionMode: "plan",
+		}},
+		Routes: map[string]db.SegmentRoute{"seg-2": {Runtime: "codex", Channel: "oa"}},
+	}
+	cases := []struct {
+		name           string
+		machine        string
+		row            proto.Session
+		conv           *db.LogicalConversation
+		wantMachine    string
+		wantLauncher   string
+		wantRuntime    string
+		wantChannel    string
+		wantModel      string
+		wantEffort     string
+		wantPermission string
+	}{
+		{
+			name:         "old non-runtime empty agent defaults to claude",
+			machine:      "fallback-m",
+			row:          proto.Session{SessionID: "old"},
+			wantMachine:  "fallback-m",
+			wantLauncher: "claude",
+		},
+		{
+			name:         "runtime empty agent stays empty, never claude",
+			machine:      "fallback-m",
+			row:          proto.Session{SessionID: "rt", SourceKind: proto.SourceRuntime},
+			wantMachine:  "fallback-m",
+			wantLauncher: "",
+		},
+		{
+			name:         "explicit launcher wins over the inferred engine",
+			row:          proto.Session{MachineID: "m1", Launcher: "gw", Agent: "claude"},
+			wantMachine:  "m1",
+			wantLauncher: "gw",
+		},
+		{
+			name:         "explicit launcher on an old empty row still wins",
+			row:          proto.Session{MachineID: "m1", Launcher: "gw"},
+			wantMachine:  "m1",
+			wantLauncher: "gw",
+		},
+		{
+			name:         "explicit agent is the fallback launcher",
+			row:          proto.Session{MachineID: "m1", Agent: "codex"},
+			wantMachine:  "m1",
+			wantLauncher: "codex",
+		},
+		{
+			name:         "RequestedModel overrides the transcript model",
+			row:          proto.Session{MachineID: "m1", Agent: "claude", Model: "reported-model", RequestedModel: &requested},
+			wantMachine:  "m1",
+			wantLauncher: "claude",
+			wantModel:    "requested-model",
+		},
+		{
+			name:         "nil RequestedModel keeps the reported model",
+			row:          proto.Session{MachineID: "m1", Agent: "claude", Model: "reported-model"},
+			wantMachine:  "m1",
+			wantLauncher: "claude",
+			wantModel:    "reported-model",
+		},
+		{
+			name:           "active segment wins over the row at epoch above one",
+			row:            proto.Session{MachineID: "m1", Agent: "claude", Launcher: "row-launcher", Model: "row-model", Effort: "low"},
+			conv:           segmentConv,
+			wantMachine:    "m2",
+			wantLauncher:   "seg-launcher",
+			wantRuntime:    "codex",
+			wantChannel:    "oa",
+			wantModel:      "seg-model",
+			wantEffort:     "high",
+			wantPermission: "plan",
+		},
+		{
+			name:         "epoch one keeps reading the row even with a segment",
+			row:          proto.Session{MachineID: "m1", Agent: "claude", Model: "row-model"},
+			conv:         &db.LogicalConversation{Epoch: 1, Segments: segmentConv.Segments, Routes: segmentConv.Routes},
+			wantMachine:  "m1",
+			wantLauncher: "claude",
+			wantModel:    "row-model",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExecutionNow(tc.machine, tc.row, tc.conv)
+			if got.Machine != tc.wantMachine || got.Launcher != tc.wantLauncher || got.Runtime != tc.wantRuntime ||
+				got.Channel != tc.wantChannel || got.Model != tc.wantModel || got.Effort != tc.wantEffort ||
+				got.PermissionMode != tc.wantPermission {
+				t.Fatalf("ExecutionNow = %+v, want machine=%q launcher=%q runtime=%q channel=%q model=%q effort=%q permission=%q",
+					got, tc.wantMachine, tc.wantLauncher, tc.wantRuntime, tc.wantChannel, tc.wantModel, tc.wantEffort, tc.wantPermission)
+			}
+			// The row-only fallback must be the shared rule, identical to the
+			// legacy turnresume interpretation for every row shape.
+			if tc.conv == nil || tc.conv.Epoch <= 1 {
+				if tc.row.Launcher == "" && got.Launcher != legacySessionEngineAgent(tc.row) {
+					t.Errorf("launcher fallback %q diverges from legacy rule %q", got.Launcher, legacySessionEngineAgent(tc.row))
+				}
+				if want := proto.SessionEngineAgent(tc.row); want != legacySessionEngineAgent(tc.row) {
+					t.Errorf("proto rule %q diverges from legacy rule %q for %+v", want, legacySessionEngineAgent(tc.row), tc.row)
+				}
+			}
+		})
 	}
 }
 

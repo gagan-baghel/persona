@@ -14,8 +14,9 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-func Supported(req *http.Request, conditional bool) bool {
-	return conditional && requestrole.Full(req) && req.Header.Get(assistantwire.ExtensionHeader) == "" && req.Header.Get(assistantwire.ConversationPinsHeader) == "1"
+func Capabilities(req *http.Request, conditional bool) assistantwire.ConversationPinCapabilities {
+	supported := conditional && requestrole.Full(req) && req.Header.Get(assistantwire.ExtensionHeader) == "" && req.Header.Get(assistantwire.ConversationPinsHeader) == "1"
+	return assistantwire.ConversationPinCapabilities{ConversationPinsSupported: supported, ConversationPinsOrthogonal: supported}
 }
 
 var ErrArchiveMain = i18n.Err("assistant-conversations.archive_main")

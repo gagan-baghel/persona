@@ -6,7 +6,7 @@ Let scripts, CI, long-running jobs, and programs that don't run in herdr reach t
 - `personad notify "title" [body]`: sends a notification, best effort by default.
 - `personad create-direction <name> --project <slug>`: creates a direction and prints its leader as JSON.
 - `personad write-progress <direction-id>`: replaces a direction's progress and prints its leader as JSON.
-- `personad file-session [--machine <machine-id>] --session <session-id> (--direction <direction-id> | --own | --remove)`: silently files, moves, marks on its own, or unfiles a session under a direction without waking any conversation and prints the filing JSON.
+- `personad file-session [--machine <machine-id>] --session <session-id> (--direction <direction-id> | --own | --remove | --get)`: silently files, moves, marks on its own, or unfiles a session under a direction without waking any conversation and prints the filing JSON; `--get` only reads the filing (#33333).
 - `personad quiet-send <conversation-id> --text <msg|->`: leaves a quiet bookkeeping note in a managed assistant conversation without waking the model and prints the receipt as JSON.
 - `personad decision raise --file decision.json`: raises a rich Needs-you decision and returns its durable id immediately; `get` polls the answer and `withdraw` cancels it.
 
@@ -114,7 +114,7 @@ personad ask "question" [--options a,b,c] [--timeout 10m] [--require-remote]
 personad notify "title" [body] [--silent] [--error] [--push-level P0|P1|P2] [--strict]
 personad create-direction <name> --project <slug> [--machine <machine-id> --session <session-id>]
 personad write-progress <direction-id> [--reached <text>] [--doing <text>] [--needs-you <text>] [--link <url> ...]
-personad file-session [--machine <machine-id>] --session <session-id> (--direction <direction-id> | --own | --remove)
+personad file-session [--machine <machine-id>] --session <session-id> (--direction <direction-id> | --own | --remove | --get)
 personad quiet-send <conversation-id> --text <msg|-> [--from-title <label>] [--from-machine <machine-id> --from-session <session-id>] [--idempotency-key <key>]
 personad kb put-doc --id <id> --title <title> (--body <text> | --body-file <path|->) [--category <slug>] [--tags a,b] [--projects slug,...] [--sensitive] [--at <RFC3339>] [--expected-revision <n>] [--input-json <file|->] [--json]
 ```
@@ -148,8 +148,8 @@ Human-readable diagnostics after the `personad ask: ` / `personad notify: ` pref
 - Flags can go before or after the positional argument; a bare `--` ends flag parsing, so a name or direction id beginning with `-` can follow it.
 - Every progress write replaces all three text fields. An omitted `--reached`, `--doing` or `--needs-you` is sent as an empty string, clearing that field; this is not a patch of only the supplied flags. At least one of the three must be non-empty. No text, including a write with links alone, is a local usage error and does not contact the node.
 - Repeat `--link` for evidence links. Values stay in command-line order and are never split on commas, so a URL containing a comma remains one link.
-- `file-session` requires `--session <session-id>` and exactly one of `--direction <direction-id>` (file or move), `--own` (keep the session on its own, overriding a leader's recorded origin), or `--remove` (remove its filing entry, as `{"direction":null}`). `--machine` is optional; when omitted, the local node fills in its own canonical `machine_id`. Filing changes only the `assistant.direction_sessions` book and triggers no model call or conversation wake.
-- On success, stdout is one compact JSON object followed by a newline: `{"leader":{...}}` for `create-direction` / `write-progress`, and `{"status":"ok","direction":...,"previous":...,"changed":...}` for `file-session`. Diagnostics go to stderr with the `personad create-direction: `, `personad write-progress: `, or `personad file-session: ` prefix.
+- `file-session` requires `--session <session-id>` and exactly one of `--direction <direction-id>` (file or move), `--own` (keep the session on its own, overriding a leader's recorded origin), `--remove` (remove its filing entry, as `{"direction":null}`), or `--get` (read the filing and write nothing). `--machine` is optional; when omitted, the local node fills in its own canonical `machine_id`. Filing changes only the `assistant.direction_sessions` book and triggers no model call or conversation wake.
+- On success, stdout is one compact JSON object followed by a newline: `{"leader":{...}}` for `create-direction` / `write-progress`, and `{"status":"ok","direction":...,"previous":...,"changed":...}` for `file-session`. `file-session --get` prints `{"status":"ok","direction":...}`: the direction id, `""` when the session is on its own, or `null` when the book has no live entry for it (never filed, or the entry was taken out), plus `"project"` when the direction has a project. It reads only the owner's entry in the book (what `file-session` writes), not where placement rules would show the session. Diagnostics go to stderr with the `personad create-direction: `, `personad write-progress: `, or `personad file-session: ` prefix.
 
 | Exit code | Direction commands |
 | --- | --- |
@@ -274,13 +274,15 @@ personad write-progress
   └─ node.sock  {"kind":"direction.progress","input":{"id":"…","reached":"…","doing":"","needs_you":"","links":["…","…"]}}
 personad file-session
   └─ node.sock  {"kind":"direction.file","input":{"machine_id":"…","session_id":"…","direction":"…"|""|null}}
+personad file-session --get
+  └─ node.sock  {"kind":"direction.filing","input":{"machine_id":"…","session_id":"…"}}
 personad quiet-send
   └─ node.sock  {"kind":"conversation.quiet_send","input":{"conversation_id":"…","text":"…","from_title":"…","from_machine_id":"…","from_session_id":"…","idempotency_key":"…"}}
 ```
 
 `machine_id` and `session_id` are omitted together on `create-direction` when no explicit session was supplied. On `file-session`, omitting `machine_id` lets the local node fill in its canonical `machine_id`, and `direction` is always present (a direction id, `""` for `--own`, or `null` for `--remove`). The CLI always includes the three progress text fields, including empty strings, and omits `links` when none were supplied. The node forwards one request to its manager and returns one reply:
 
-- `{"status":"ok","leader":{...}}` for `direction.create` / `direction.progress`, or `{"status":"ok","direction":...,"previous":...,"changed":...}` for `direction.file`, on success;
+- `{"status":"ok","leader":{...}}` for `direction.create` / `direction.progress`, `{"status":"ok","direction":...,"previous":...,"changed":...}` for `direction.file`, or `{"status":"ok","direction":"…"|""|null,"project":"…"}` for `direction.filing` (`direction` always present, `project` only when there is one), on success;
 - `{"status":"invalid","error":"…"}`, `{"status":"failed","code":"…","error":"…"}` or `{"status":"unavailable","error":"…"}` on the matching failure.
 
 node's replies for `ask` / `notify`:

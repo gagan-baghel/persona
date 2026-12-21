@@ -262,12 +262,12 @@ type fakeWatchControlHost struct {
 	logs       []string
 }
 
-func (h *fakeWatchControlHost) Lang(context.Context) i18n.Lang   { return i18n.En }
-func (h *fakeWatchControlHost) IsFull(*http.Request) bool        { return true }
-func (h *fakeWatchControlHost) LoadTodos(context.Context) error  { return nil }
-func (h *fakeWatchControlHost) LockWrite() func()                { return func() {} }
-func (h *fakeWatchControlHost) HasStore() bool                   { return true }
-func (h *fakeWatchControlHost) Logf(f string, args ...any)       { h.logs = append(h.logs, f) }
+func (h *fakeWatchControlHost) Lang(context.Context) i18n.Lang        { return i18n.En }
+func (h *fakeWatchControlHost) IsFull(*http.Request) bool             { return true }
+func (h *fakeWatchControlHost) LoadTodos(context.Context) error       { return nil }
+func (h *fakeWatchControlHost) LockWrite() func()                     { return func() {} }
+func (h *fakeWatchControlHost) HasStore() bool                        { return true }
+func (h *fakeWatchControlHost) Logf(f string, args ...any)            { h.logs = append(h.logs, f) }
 func (h *fakeWatchControlHost) StartSweep(context.Context, time.Time) { h.sweepCalls++ }
 func (h *fakeWatchControlHost) PutWatch(context.Context, db.ParkWatchRow) error {
 	h.putCalls++

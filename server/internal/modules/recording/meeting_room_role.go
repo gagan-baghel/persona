@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordingwire"
@@ -49,7 +49,7 @@ func (s *Recordings) roomTold(id, role, told string) string {
 // turn runs (the busy check, on the room's row as rd has it, or read now when nil).
 // When to look again; false when there is nothing to tell, or its sends keep failing (photoSendTries), so the batch may
 // go: it is tried again at every look.
-func (s *Recordings) roomRole(ctx context.Context, e *kb.Engine, id string, r recordingwire.Recording, now time.Time, rd *roomRead) (time.Time, bool) {
+func (s *Recordings) roomRole(ctx context.Context, w *writers.Writers, id string, r recordingwire.Recording, now time.Time, rd *roomRead) (time.Time, bool) {
 	room := r.Conv.Room
 	role := r.AttendanceRole()
 	if role == recordingwire.AttendanceOff {
@@ -82,7 +82,7 @@ func (s *Recordings) roomRole(ctx context.Context, e *kb.Engine, id string, r re
 	sent, n := s.roomSendPhoto(ctx, target.ref, msgID, text, src, nil)
 	switch {
 	case sent:
-		s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) { rm.Told, rm.ToldN = told, room.ToldN+1 })
+		s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) { rm.Told, rm.ToldN = told, room.ToldN+1 })
 		return now.Add(feedBusyPoll), true // the batch after its turn
 	case n < photoSendTries:
 		return now.Add(feedRetry), true

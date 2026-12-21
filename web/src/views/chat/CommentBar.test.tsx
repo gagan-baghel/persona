@@ -12,7 +12,7 @@ import { ChatActionsContext } from "./chat-actions";
 import { CommentBar, placeCommentBar, placePaneDockedBar, type CommentBarBounds } from "./CommentBar";
 import { preloadCommentBar } from "./CommentBarOverlay";
 import * as sideChat from "../../lib/side-chat";
-import { SidePanel, SidesPanel } from "../side-panel-chunks";
+import { SidePanel, SidesPanel } from "../shell/overlays/side-panel-chunks";
 import { CommentMarks } from "./CommentMarks";
 import { preloadCommentsPopover } from "./CommentCard";
 import { QuoteBars } from "./ComposerQuoteBars";
@@ -132,11 +132,47 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     expect(document.activeElement).not.toBe(input);
     expect(onSave).not.toHaveBeenCalled();
     act(() => input.focus());
-    expect(barButton(t("chat-comments.copy_selection"))).toBeNull();
-    expect(barButton(t("chat-comments.translate_selection"))).toBeNull();
+    expect(barButton(t("chat-comments.copy_selection"))).not.toBeNull();
+    expect(barButton(t("chat-comments.translate_selection"))).not.toBeNull();
     act(() => { setInputValue(input, " "); input.blur(); });
     expect(barButton(t("chat-comments.copy_selection"))).toBeNull();
     expect(barButton(t("chat-comments.translate_selection"))).toBeNull();
+  });
+
+  it("focuses a mounted bar on request and copies the passage unless note text is selected", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const render = (autoFocus: boolean) => act(() => root.render(
+      <CommentBar anchor={{ x: 200, top: 100, bottom: 120 }} selectionText="The passage" shortcutHint="C"
+        autoFocus={autoFocus} onSave={vi.fn()} onCancel={vi.fn()} />,
+    ));
+    render(false);
+    const bar = document.querySelector<HTMLElement>("[data-comment-bar]")!;
+    const input = bar.querySelector("textarea")!;
+    expect(bar.dataset.focused).toBe("false");
+    render(true);
+    expect(document.activeElement).toBe(input);
+    expect(bar.dataset.focused).toBe("true");
+    expect(bar.querySelector("[data-comment-shortcut]")).toBeNull();
+    expect(barButton(t("chat-comments.copy_selection"))).not.toBeNull();
+
+    const shortcut = (mod: KeyboardEventInit) => new KeyboardEvent("keydown", { key: "c", ...mod, bubbles: true, cancelable: true });
+    const setData = vi.fn();
+    const copy = () => Object.assign(new Event("copy", { bubbles: true, cancelable: true }), { clipboardData: { setData } });
+    await act(async () => {
+      expect(input.dispatchEvent(shortcut({ ctrlKey: true }))).toBe(false);
+      expect(input.dispatchEvent(shortcut({ metaKey: true }))).toBe(false);
+      expect(input.dispatchEvent(copy())).toBe(false);
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(writeText).toHaveBeenCalledWith("The passage");
+    expect(setData).toHaveBeenCalledExactlyOnceWith("text/plain", "The passage");
+    act(() => setInputValue(input, "My note"));
+    input.setSelectionRange(3, 7);
+    expect(input.dispatchEvent(shortcut({ ctrlKey: true }))).toBe(true);
+    expect(input.dispatchEvent(copy())).toBe(true);
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(setData).toHaveBeenCalledTimes(1);
   });
 
   it("renders Share as image only when onShareImage is provided on a text selection and hides it while typing (#26108)", () => {
@@ -149,10 +185,12 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     expect(onShareImage).toHaveBeenCalledTimes(1);
     expect(onSave).not.toHaveBeenCalled();
 
-    // Hides when user focuses the comment input
     const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
     act(() => input.focus());
+    expect(barButton(t("chat-comments.share_image"))).not.toBeNull();
+    act(() => setInputValue(input, "A note"));
     expect(barButton(t("chat-comments.share_image"))).toBeNull();
+    act(() => setInputValue(input, ""));
 
     // Omitted when onShareImage is not passed (e.g. code line comments or pin edits)
     act(() => root.render(<CommentBar selectionText="Excerpt" onSave={onSave} onCancel={() => {}} />));
@@ -209,6 +247,78 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     act(() => input.blur());
     expect(barButton(t("chat-comments.translate_selection"))).not.toBeNull();
     expect(translationPreview()).toBeNull();
+  });
+
+  it("opens with an empty note that fits without sizing its box or measuring the bar twice (#36422)", () => {
+    // a box with no height set shows one 24px line; a set height reads back as given
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLTextAreaElement) { return this.value.split("\n").length * 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", { configurable: true, get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 24; } });
+    let barReads = 0;
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-comment-bar")) barReads++;
+      return 320;
+    });
+    try {
+      act(() => root.render(<CommentBar anchor={{ x: 400, top: 390, bottom: 410 }} onSave={() => {}} onCancel={() => {}} />));
+      const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+      expect(input.style.height).toBe("");
+      expect(barReads).toBe(1);
+      // the note turning non-empty places the bar again (its quick actions go); a new line sizes the box and places it
+      act(() => setInputValue(input, "a"));
+      expect(input.style.height).toBe("");
+      expect(barReads).toBe(2);
+      act(() => setInputValue(input, "a\nb"));
+      expect(input.style.height).toBe(`${2 * 24}px`);
+      expect(barReads).toBe(3);
+    } finally {
+      delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+    }
+  });
+
+  it("measures the note box and the bar only when typing can change their size", () => {
+    // jsdom lays nothing out: a line per "\n", 24px each, and the box reads back the height it was given
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLTextAreaElement) { return this.value.split("\n").length * 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", { configurable: true, get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 0; } });
+    let barReads = 0;
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-comment-bar")) barReads++;
+      return 320;
+    });
+    try {
+      act(() => root.render(<CommentBar anchor={{ x: 400, top: 390, bottom: 410 }} onSave={() => {}} onCancel={() => {}} />));
+      const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+      act(() => setInputValue(input, "a"));
+      const records: MutationRecord[] = [];
+      const observer = new MutationObserver((list) => records.push(...list));
+      observer.observe(input, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+      const collapses = () => {
+        records.push(...observer.takeRecords());
+        return records.filter((r) => r.oldValue?.includes("height: auto")).length;
+      };
+      const reads = barReads;
+      for (const value of ["ab", "abc", "abcd"]) act(() => setInputValue(input, value));
+      expect(collapses()).toBe(0);
+      expect(barReads).toBe(reads);
+      expect(input.style.height).toBe("24px");
+      // the text child (defaultValue) is not rewritten on each key: that DOM change restyles the page through :has()
+      expect(input.textContent).toBe("");
+      expect(input.value).toBe("abcd");
+
+      act(() => setInputValue(input, "abcd\ne"));
+      expect(collapses()).toBe(1);
+      expect(input.style.height).toBe(`${2 * 24}px`);
+      expect(barReads).toBe(reads + 1);
+
+      act(() => setInputValue(input, "abcd"));
+      expect(collapses()).toBe(2);
+      expect(input.style.height).toBe("24px");
+      expect(barReads).toBe(reads + 2);
+      observer.disconnect();
+    } finally {
+      delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+    }
   });
 
   it("clamps floating bar position inside the viewport and flips above when near the bottom", () => {
@@ -310,7 +420,7 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     expect(sideQuestion.title).toBe(t("side-question.action"));
 
     act(() => note.focus());
-    expect(barButton(t("side-question.action"))).toBeNull();
+    expect(barButton(t("side-question.action"))).not.toBeNull();
     expect(bar.querySelector("[data-comment-bar-context]")?.textContent).toContain(excerpt);
     expect(barButton(t("chat-comments.cancel"))).not.toBeNull();
   });

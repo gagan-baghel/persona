@@ -21,8 +21,19 @@ type requestClient struct {
 	Build          int
 }
 
+func headerClient(r *http.Request) (client requestClient) {
+	if !compat.HeaderConflict(r.Header, "X-Persona-Client") {
+		client = parseRequestClient(compat.Header(r.Header, "X-Persona-Client"))
+	}
+	client.Instance = parseRequestClientInstance(r.Header.Get("X-Persona-Client-Instance"))
+	return client
+}
+
 func declaredClient(r *http.Request) requestClient {
-	client := requestClientOf(r.Context())
+	client, ok := r.Context().Value(requestClientKey{}).(requestClient)
+	if !ok { // Peer forwarding enters the authenticated API without logRequests.
+		client = headerClient(r)
+	}
 	var query url.Values
 	if r.URL.Path == "/api/v1/ws" {
 		query = r.URL.Query()

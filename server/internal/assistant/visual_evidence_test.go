@@ -42,11 +42,11 @@ func visualTestPNG(t *testing.T) []byte {
 }
 
 type uploadTimeoutHub struct {
-	Hub
+	Hub         Hub
 	uploadCalls atomic.Int32
 }
 
-func (u *uploadTimeoutHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
+func (u *uploadTimeoutHub) appCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
 	if p.AppID == AppFeishu && p.Method == FeishuUploadImage {
 		u.uploadCalls.Add(1)
 		<-ctx.Done()
@@ -56,13 +56,13 @@ func (u *uploadTimeoutHub) AppCall(ctx context.Context, p AppCall) (json.RawMess
 }
 
 type uploadGateHub struct {
-	Hub
+	Hub         Hub
 	enteredOnce sync.Once
 	entered     chan struct{}
 	release     chan struct{}
 }
 
-func (u *uploadGateHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
+func (u *uploadGateHub) appCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
 	if p.AppID == AppFeishu && p.Method == FeishuUploadImage {
 		u.enteredOnce.Do(func() { close(u.entered) })
 		select {
@@ -789,7 +789,7 @@ func TestVisualEvidencePostAskPreparedNoDataRace(t *testing.T) {
 			entered: make(chan struct{}),
 			release: make(chan struct{}),
 		}
-		return gh
+		return &hubOver{Hub: f, appCall: gh.appCall}
 	})
 
 	root := t.TempDir()
@@ -1143,7 +1143,7 @@ func TestVisualEvidenceValidationAndSecurityNegativeCases(t *testing.T) {
 		var th *uploadTimeoutHub
 		s, f, todo, posts, _ := conclusionServiceWithHub(t, nil, false, func(f *fakeHub) Hub {
 			th = &uploadTimeoutHub{Hub: f}
-			return th
+			return &hubOver{Hub: f, appCall: th.appCall}
 		})
 		f.setLocale(string(i18n.En))
 

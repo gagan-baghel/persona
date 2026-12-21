@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 func agyPlannerLine(idx int, status string, ts time.Time, model string, in, cacheRead, out int) string {
@@ -76,20 +78,20 @@ func TestUsageMeterAgyEndToEnd(t *testing.T) {
 
 	m := newUsageMeter()
 	sessions := map[string]bool{}
-	m.launcherOf = func(s string) string { sessions[s] = true; return "agy-launcher" }
+	m.LauncherOf = func(s string) string { sessions[s] = true; return "agy-launcher" }
 	cutoff := now.Add(-time.Hour)
 
 	var listed []usagePath
 	for _, f := range n.usageFiles(cutoff) {
-		if f.ad.agent() == agyAgent {
+		if f.Source.Agent() == agyAgent {
 			listed = append(listed, f)
-			m.scan(f, cutoff)
+			m.Scan(f, cutoff)
 		}
 	}
 	if len(listed) != 4 {
 		t.Fatalf("listed %d agy files, want 4 (skipping duplicate full transcript and .hidden)", len(listed))
 	}
-	if got := (agyUsage{}).startDir(p1); got != "/work/app" {
+	if got := (usagemeterlocal.Agy{}).StartDir(p1, headCwd); got != "/work/app" {
 		t.Fatalf("startDir(p1) = %q, want /work/app", got)
 	}
 	for _, id := range []string{conv1, conv2, convFork, convParallel} {
@@ -99,9 +101,9 @@ func TestUsageMeterAgyEndToEnd(t *testing.T) {
 	}
 
 	minute := now.Unix() / 60 * 60
-	b := m.buckets[usageKey{minute, "gemini-4-neon-medium", "agy-launcher", agyAgent, ""}]
+	b := m.Buckets[usageKey{Minute: minute, Model: "gemini-4-neon-medium", Launcher: "agy-launcher", Agent: agyAgent, Dir: ""}]
 	if b == nil {
-		t.Fatalf("missing agy bucket; buckets=%+v", m.buckets)
+		t.Fatalf("missing agy bucket; buckets=%+v", m.Buckets)
 	}
 	// Requests: conv1 (2) + conv2 (1) + convFork (1 new; step1 deduped) + convParallel (1) = 5.
 	wantIn := int64(23514 + 7736 + 1000 + 500 + 1234)
@@ -126,7 +128,7 @@ func TestUsageMeterAgyEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.scan(usagePath{p1, st, agyUsage{}}, cutoff)
+	m.Scan(usagePath{Path: p1, Stat: st, Source: usagemeterlocal.Agy{}}, cutoff)
 	if b.Requests != 6 || b.Input != wantIn+300 || b.CacheRead != wantCacheRead+900 || b.Output != wantOut+50 {
 		t.Fatalf("after append: bucket = %+v", b)
 	}
@@ -140,7 +142,7 @@ func TestUsageMeterAgyEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.scan(usagePath{p1, st, agyUsage{}}, cutoff)
+	m.Scan(usagePath{Path: p1, Stat: st, Source: usagemeterlocal.Agy{}}, cutoff)
 	// step1 must NOT be double-counted; stepRewound MUST be counted.
 	if b.Requests != 7 || b.Input != wantIn+300+400 || b.CacheRead != wantCacheRead+900+2000 || b.Output != wantOut+50+70 {
 		t.Fatalf("after rewind: bucket = %+v", b)
@@ -167,7 +169,7 @@ func TestUsageAgyRootsScopeAndFirstTime(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	// Empty/missing brain dir returns nothing without error.
-	if got := (agyUsage{}).paths(n, now.Add(-time.Hour)); len(got) != 0 {
+	if got := testSource(n, agyAgent).Paths(now.Add(-time.Hour)); len(got) != 0 {
 		t.Fatalf("empty dirs paths = %v, want empty", got)
 	}
 
@@ -176,14 +178,14 @@ func TestUsageAgyRootsScopeAndFirstTime(t *testing.T) {
 	writeAgyTranscript(t, extra, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", agyTranscriptPath,
 		agyPlannerLine(1, "DONE", now, "gemini-4-neon-medium", 20, 0, 3))
 
-	got := (agyUsage{}).paths(n, now.Add(-time.Hour))
+	got := testSource(n, agyAgent).Paths(now.Add(-time.Hour))
 	if len(got) != 2 {
 		t.Fatalf("paths = %v, want 2 (symlinked extra root deduped)", got)
 	}
 
 	// Session-scoped node must not list global agy transcripts.
 	scoped := scopedTestNode(t)
-	if got := (agyUsage{}).paths(scoped, now.Add(-time.Hour)); len(got) != 0 {
+	if got := testSource(scoped, agyAgent).Paths(now.Add(-time.Hour)); len(got) != 0 {
 		t.Fatalf("scoped paths = %v, want empty", got)
 	}
 
@@ -209,12 +211,12 @@ func t3AgyProfile(t *testing.T, t3Home, profile string) string {
 func meterAgy(t *testing.T, n *Node, cutoff time.Time) ([]string, *usageMeter) {
 	t.Helper()
 	m := newUsageMeter()
-	m.launcherOf = func(string) string { return "" }
+	m.LauncherOf = func(string) string { return "" }
 	var listed []string
 	for _, f := range n.usageFiles(cutoff) {
-		if f.ad.agent() == agyAgent {
-			listed = append(listed, f.path)
-			m.scan(f, cutoff)
+		if f.Source.Agent() == agyAgent {
+			listed = append(listed, f.Path)
+			m.Scan(f, cutoff)
 		}
 	}
 	return listed, m
@@ -249,12 +251,12 @@ func TestUsageAgyT3ManagedProfiles(t *testing.T) {
 	if len(listed) != 1 || listed[0] != p {
 		t.Fatalf("agy usage files = %v, want [%s]", listed, p)
 	}
-	if got := (agyUsage{}).session(p); got != agyAgent+"-"+conv {
+	if got := (usagemeterlocal.Agy{}).Session(p); got != agyAgent+"-"+conv {
 		t.Fatalf("session(%s) = %q, want %q", p, got, agyAgent+"-"+conv)
 	}
-	b := m.buckets[usageKey{now.Unix() / 60 * 60, "gemini-4-neon-medium", "", agyAgent, ""}]
+	b := m.Buckets[usageKey{Minute: now.Unix() / 60 * 60, Model: "gemini-4-neon-medium", Launcher: "", Agent: agyAgent, Dir: ""}]
 	if b == nil || b.Requests != 1 || b.Input != 1200 || b.CacheRead != 3400 || b.Output != 56 {
-		t.Fatalf("bucket = %+v, want req=1 in=1200 cache_read=3400 out=56 (all buckets %+v)", b, m.buckets)
+		t.Fatalf("bucket = %+v, want req=1 in=1200 cache_read=3400 out=56 (all buckets %+v)", b, m.Buckets)
 	}
 
 	// No T3 home on the machine: nothing listed, nothing in the way.
@@ -292,8 +294,8 @@ func TestUsageAgyT3ProfileAlsoExtraRootCountsOnce(t *testing.T) {
 	if len(listed) != 2 || !slices.Contains(listed, pLearned) || !slices.Contains(listed, pOnly) {
 		t.Fatalf("agy usage files = %v, want [%s %s] once each", listed, pLearned, pOnly)
 	}
-	b := m.buckets[usageKey{now.Unix() / 60 * 60, "gemini-4-neon-medium", "", agyAgent, ""}]
+	b := m.Buckets[usageKey{Minute: now.Unix() / 60 * 60, Model: "gemini-4-neon-medium", Launcher: "", Agent: agyAgent, Dir: ""}]
 	if b == nil || b.Requests != 2 || b.Input != 1100 || b.CacheRead != 2200 || b.Output != 30 {
-		t.Fatalf("bucket = %+v, want req=2 in=1100 cache_read=2200 out=30 (all buckets %+v)", b, m.buckets)
+		t.Fatalf("bucket = %+v, want req=2 in=1100 cache_read=2200 out=30 (all buckets %+v)", b, m.Buckets)
 	}
 }

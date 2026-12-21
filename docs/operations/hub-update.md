@@ -4,6 +4,151 @@ User, 2026-11-02: "Can the phone manage the hub's version? Does the hub check fo
 Issue #284 introduced automatic installation of manually published public releases. Private Hub installations can also publish validated canonical-branch builds automatically, as described below. Both paths use the same updater and rollback mechanism.
 Implemented in 4 steps; after each step, the corresponding "Plan" is rewritten as the current state, keeping the trade-offs.
 
+## Bridge Stable Release Readiness Checklist
+
+For release maintainers and operators following [#31759](https://github.com/nwverse/persona/issues/31759).
+Bridge Stable is the first stable release that can guide later upgrades across several database changes.
+It introduces no controlled switch. Older apps may display only the release text.
+
+### Pin this message first in Manifest.Notes and Release Notes
+
+[The Go release policy](../../server/internal/upgrade/release_policy.go) owns the bilingual opening.
+Pass a single release plan to both `personad release manifest` and `personad release verify`. Supply only
+the ordinary changelog in `--notes`. Carry the resulting `Manifest.Notes` into the Release body unchanged,
+before any attribution. Older callers without a plan keep their existing behavior and receive no policy
+or bridge-text checks beyond the usual manifest verification.
+
+| Plan field `bridge` | When to use it | Opening |
+| --- | --- | --- |
+| `none` | Ordinary releases that still accept the original clients and databases without a cutover | Changelog only, even if a bridge is pinned |
+| `self` | A stable bridge with format 1, both client minima at zero, Hub read/write [1,2], Manager read/write [1,1] and both cutovers off | This stable tag |
+| `required` | A release that raises a minimum or activates a cutover, including patches that retain those requirements | The earlier verified stable tag pinned in `recommendedBridgeVersion` |
+
+A beta cannot be the bridge. Across two stable releases, raising either client minimum rules out raising
+a database read or write minimum or starting or advancing a cutover in the same release. Expanding a
+maximum, registering an inactive step and withdrawing a cutover do not count as database increases.
+
+This example shows the policy fields of a release plan. Replace the sample versions and placeholders
+with verified values. Include the existing release plan's commit and build when available. If supplied,
+they must match the manifest, as must any explicit version or channel flags.
+
+```json
+{
+  "schema": 1,
+  "version": "1.2.3",
+  "channel": "release",
+  "bridge": "self",
+  "previous_stable": {
+    "tag": "v1.2.2",
+    "commit": "<full commit of the verified stable tag>",
+    "policy": "previous-policy.json",
+    "sha256": "<lowercase SHA-256 of the exact snapshot bytes>"
+  }
+}
+```
+
+The publisher must verify the previous stable tag and commit and extract
+`server/internal/upgrade/testdata/release-policy.json` from that commit. Resolve relative snapshot paths
+beside the plan. Both commands check the pinned digest and canonical bytes and compare this build's
+embedded snapshot with its compiled policy. A stable plan must have a baseline. For the first release
+after a tag without a snapshot, use a separately reviewed projection of that exact tag and commit.
+Never substitute a beta, the highest local tag or the candidate's own defaults.
+
+The example below uses `vX.Y.Z` for the tag selected by Go. Keep the command on one line. It selects the
+same release for the installer and downloads even after Latest moves. Use it only on older, installer-managed
+Hub machines. Keep the regular update route for machines already at or above that version.
+
+<!-- bridge-notes-start -->
+**Using a version older than vX.Y.Z?** Update Persona to vX.Y.Z first. Or copy the command below and run it on the computer that runs Persona. It keeps your data and restarts Persona. Once you can open Persona again, check for updates to finish.
+
+**当前版本低于 vX.Y.Z？** 请先将 Persona 更新到 vX.Y.Z。也可以直接复制下面的命令，在运行 Persona 的电脑上执行。它会保留你的数据并重启 Persona。重新打开后，再检查一次更新即可。 <!-- i18n-ignore -->
+
+`bridge=https://github.com/nwverse/persona/releases/download/vX.Y.Z && curl -fsSL "$bridge/install.sh" | PERSONA_DL="$bridge" sh -s -- --hub`
+<!-- bridge-notes-end -->
+
+While Bridge Stable is Latest, the regular command also selects it automatically.
+
+```sh
+curl -fsSL https://github.com/nwverse/persona/releases/latest/download/install.sh | sh -s -- --hub
+```
+
+`--hub` calls `personad hub setup` on the existing installation. Omitting it can leave the old service running.
+The installer verifies the downloads and installs the bridge. A later controlled update must go through the
+running bridge's update flow. Never replace a stopped writer with an incompatible target to bypass that flow.
+
+### Before signing off
+
+- [ ] Fetch tags and confirm the previous stable tag (N-1). Keep `v0.16.0`, `v0.17.0` and `v0.18.0` in
+  `HISTORY`. Add any newer N-1 before running the gate. Record the tag commits and candidate commit.
+- [ ] Run the following from the repository root on a clean checkout on a non-root Linux runner with
+  [the drill prerequisites](testing.md#controlled-upgrade-cutover-drill), curl, awk, jq and Docker Compose.
+  Set `PERSONA_TEST_DATABASE_URL` to a disposable PostgreSQL instance with database creation privileges.
+  Require exit zero, all named Go tests and both final drill `PASS` lines. A missing tool, tag, test, skip,
+  timeout or failed check blocks release.
+
+```bash
+set -euo pipefail
+: "${PERSONA_TEST_DATABASE_URL:?use a disposable test cluster}"
+git -C "$PWD" fetch origin main --tags
+git -C "$PWD" tag --list 'v[0-9]*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$'
+python3 scripts/ci/migration_freeze.py --base origin/main
+python3 scripts/privacy_check.py
+scripts/test/check-fast.sh --base origin/main
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+(cd server && go test -count=1 -v ./internal/upgrade ./internal/db ./internal/hubcli \
+  -run '^Test(PublishedHubPolicy|HistoricalHubPreflight|BridgePolicy.*|PreflightExportsCompiledDeclaration|MigrationStep.*|ControlledStep.*|FinalControlledStep.*|Bootstrap.*|UpgradeFromThePreviousRelease|OpenPreservesLegacyBootstrap)$') | tee "$log"
+for test in PublishedHubPolicy HistoricalHubPreflight PreflightExportsCompiledDeclaration MigrationStepCatalog \
+  ControlledStepHistoricalRecords FinalControlledStepOwnsStartupSQL BootstrapMatchesControlledUpgrade \
+  UpgradeFromThePreviousRelease OpenPreservesLegacyBootstrap
+do
+  grep -q "^--- PASS: Test$test " "$log"
+done
+if grep -q -- '--- SKIP:' "$log"
+then
+  exit 1
+fi
+(cd scripts/test && python3 -m unittest -v test_upgrade_cutover_drill test_persona_install \
+  test_deployment_rolling_compat.DeploymentRollingCompatibilityTests test_persona_migration_edges) 2>&1 | tee "$log"
+if grep -qi 'skipped' "$log"
+then
+  exit 1
+fi
+python3 scripts/test/upgrade_cutover_drill.py --scenario history
+python3 scripts/test/upgrade_cutover_drill.py --scenario all
+```
+
+- [ ] Check every tagged Hub reaches the bridge while health probes continue and no controlled backup
+  appears. Verify the old Edge remains serving until restarted and a capable Edge refreshes in place when
+  idle. Check the capability on the control socket. Upgrade the standalone Manager's installed launcher
+  as well as its worker. Confirm both installer takeovers retain the original data.
+- [ ] In the overlay only, require one stopped backup per installation, distinct receipts through 1→4,
+  ordinary SQL after the last transform, full fresh schema equality and no retired review storage. Check the
+  built-in and standalone Managers, package follow, guardian acknowledgement, and both recovery boundaries
+  below. The Linux drill substitutes service control for systemd and launchd. Verify those native service
+  restarts separately on supported machines.
+- [ ] For each edition and signed rebuild, set `PROGRAM` to its local release binary and `DIST` to its
+  staged artifacts. Use the same verified `PLAN`, build number, commit and changelog for both editions.
+  Repeat verification on the final files before upload.
+
+```bash
+"$PROGRAM" hub preflight --export | jq -e '.hub_preflight == {"format":1} and .min_client_protocol == 0'
+"$PROGRAM" release manifest --plan "$PLAN" --dir "$DIST" --build "$BUILD" --commit "$COMMIT" \
+  --notes "$CHANGELOG" --out "$DIST/latest.json"
+"$PROGRAM" release verify --plan "$PLAN" --dir "$DIST" --manifest "$DIST/latest.json"
+jq -r .notes "$DIST/latest.json"
+```
+
+- [ ] Confirm compiled Hub read/write ranges [1,2] and Manager [1,1]. Compare the published opening in
+  both languages with the staged version and inspect the text from an older app. Keep the official download
+  available at the immutable tag. After **stable publication**, record online upgrades, service versions,
+  reconnects, reads and writes with the actual signed-off artifacts, including an N-1 installation.
+- [ ] Before raising the client minimum, run the [retirement checks](../protocol/rolling-upgrade-compatibility.md#retirement-checks)
+  and review outstanding consumers and evidence. A forecast does not authorize removal.
+- [ ] **Open PR 10 separately only after Bridge Stable ships and passes online acceptance.** Repeat the
+  N-1, split database and recovery checks for its specific step. Never ship it together with
+  [#30273](https://github.com/nwverse/persona/issues/30273) PR B4 (`MinClientProtocol=2`).
+
 ## What's New API
 
 The `hub_changelog` feature advertises these routes to signed-in apps with a full credential.
@@ -988,6 +1133,11 @@ The existing path of building from the default branch and deploying directly (`d
 - **Deploy only from a working tree that contains the default branch**: `deploy.sh` first fetches the remote's default branch (how it finds the branch: the comment above the check); if the current HEAD does not contain it, nothing is deployed and it exits 2 (same if it cannot be fetched);
   deploying a branch that is behind would swap changes someone else just deployed (hub and web) back to old ones. For a deliberate rollback, use `PERSONA_DEPLOY_ANY_COMMIT=1`. See `docs/lessons/server.md` ("Deploying from a stale branch").
 - WeChat and Telegram are installed and upgraded from the extension marketplace; `deploy.sh` does not build their programs.
+- **Pause scheduled backups around a deploy.** On a hub with the backup timers ([hub-backup.md](hub-backup.md)), run
+  `systemctl --user stop persona-backup.timer persona-backup.service` before deploying and
+  `systemctl --user start persona-backup.timer` after. A migration that changes a table waits for a running
+  database dump, and the hub's queries on that table wait behind the migration; stopping the service ends the
+  dump at once and leaves no partial snapshot.
 - **Update a hub with `deploy.sh <hub machine id>`, not by copying a binary and running `personad hub switch` by hand.** `deploy.sh` first puts this build's node packages for every platform in the hub's `bin/nodes/`, then switches the hub blue-green (no restart while the socket units are unchanged, `docs/operations/hub-restart.md`).
   A hand switch leaves `bin/nodes/` on the previous build. The manager takes an unlabelled `personad-<os>-<arch>` there for its own version only when the hub's version string is in the file (the node's self-check would refuse it otherwise, #12958), so the old builds are no longer sent as the new version; the computers fall back to the release of the hub's version, or wait until the right builds are in place (a changed file is looked at again at once). Before that check, the new hub pushed the old builds to every computer the moment they reconnected.
   To check: every `bin/nodes/persona-node-*.version` on the hub machine equals the hub's `/api/v1/health` version.
@@ -1071,6 +1221,7 @@ With no result yet, it prompts for a check. If the installed build number is hig
 ### Beta updates (opt-in)
 
 **Stable remains the default.** Settings › hub lets a person choose the beta update source explicitly; nothing about an existing installation switches it to prereleases. Choosing **Release** returns to the stable source. A running check, download or confirmation must finish before changing channels, and switching discards the other channel's candidate rather than installing it. The existing `web-dev` private build/backup channel stays separate.
+Which features are on is a separate choice, each assistant's feature channel ([feature-channels.md](../architecture/feature-channels.md)): the update source and the feature channel are stored apart and neither changes the other.
 
 - **Feed contract**: the official stable feed is `https://github.com/<owner>/<repo>/releases/latest/download`. Beta uses the independent prerelease pointer `https://github.com/<owner>/<repo>/releases/download/beta-channel/latest.json`; it never moves the stable `releases/latest` pointer. Its manifest has `"channel":"beta"` and a `X.Y.Z-beta.N` version. Stable manifests without a `channel` remain valid only on the stable source. The hub rejects a stable/beta manifest or pointer mix-up rather than silently falling back. Custom/private `update.url` sources have no automatic beta replacement.
 - **Immutable files**: `beta-channel` carries only the index. `scripts/operations/beta_channel_release.py` verifies the immutable prerelease's source, manifest and remote index digests, then points it at the newest verified beta. Actual programs still download from `releases/download/vX.Y.Z-beta.N/`, so a subsequent prerelease cannot replace bytes selected by an earlier check. Beta build numbers are UTC timestamps like stable ones and must increase; the channel choice is not permission to downgrade silently.
@@ -1133,13 +1284,15 @@ Download → Verify → Prepare → Wait for idle → Replace → Restart → Co
      - No watchdog is started: the entry process is the watchdog.
    - **Without an entry process** (Windows, `PERSONA_HUB_EDGE=0`): start the watchdog first (below), then `syscall.Exec` the new binary with the same arguments and environment
      (the program the hub runs as: `persona-hub` for a hub run as `persona-hub`, see "Programs swapped together with personad").
-     Carry the socket passed by systemd along (`LISTEN_FDS`, `execListenEnv` in `listen.go`; this step used to be missing, so the new process failed because the port was occupied);
+     Carry the socket passed by systemd along (`LISTEN_FDS`, `osproc.ExecKeepingListeners`; this step used to be missing, so the new process failed because the port was occupied);
      restart under the same process id, without relying on the service manager.
    - The local node is a child process of the hub and exits with it; the new hub starts it with the new binary. It runs as the `personad` beside the manager's program (or as that program when no `personad` of its build is there), and as `persona-node` only when one of the new build is beside it, which the update does not put there ([../server/server.md](../server/server.md) ("Programs")).
 7. **Confirm**: on startup the new hub sees `pending.json`; success requires all three conditions below (delete pending, write update history, broadcast "Updated to …"):
    - HTTP is up;
    - The database is connected;
    - Every machine that was online before restart reconnects within 2 minutes (offline machines do not count).
+   After confirmation cleanup, a local slot checks every 30 seconds for idle before [refreshing the replaced edge](hub-restart.md#blue-green-switching-the-hubs-edge-internalhubedge).
+   This separate handoff never uses the earlier **Update Now** override. The replacement edge advertises its own controlled cutover protocol.
 8. **Rollback**, two layers:
    - **The new process itself**: if conditions are not met within 2 minutes, or startup count exceeds 3 (repeated crashes under a service manager), replace with `.prev` and `exec` it.
      If the startup count cannot be written to `pending.json` (disk full, read-only, wrong directory owner), roll back immediately too: without a stored count, repeated crashes can never reach 3 (#2613).
@@ -1310,17 +1463,17 @@ but retains the verified packages for that commit. Confirmation rechecks those p
 without rebuilding. Applying a retained program backup checks its saved declaration against the live
 installation. Neither path can skip a required backup or the check after it.
 The updater checks each active track's read and write windows and required ordinary migration milestones at
-its expected startup generation. A selected track uses its predecessor plus one. Other active tracks use their
-current generations, including generation one. Generation-only callers retain the window check. Historical releases
-without a declaration use the generation-one compatibility contract.
+its expected startup generation. A selected track targets the release's declared predecessor plus one. Other active
+tracks use their current generations, including generation one. Generation-only callers retain the window check.
+Historical releases without a declaration use the generation-one compatibility contract.
 
 A transition can declare `hub_from_generation` or `manager_from_generation`. When the active database matches,
 the Hub refuses a legacy shared database, an Edge below the required controlled cutover protocol version, a local Node sharing the Hub's
 program, missing PostgreSQL client tools, or unverified backup space or restore permissions. The existing
 [built-in manager database move](../server/server.md#the-default-managers-own-database) is the way to split the
 legacy database. The installer reads the active database identities and, for a moved built-in Manager, the
-corresponding `MovedIn` and `MovedOut` records. Only the databases at their declared predecessor generation are
-dumped. The PostgreSQL role needs permission to create and rename the selected databases on the primary, and
+corresponding `MovedIn` and `MovedOut` records. The candidate dumps each affected database once, regardless of how many
+generations it crosses. The PostgreSQL role needs permission to create and rename the selected databases on the primary, and
 the Hub machine needs `pg_dump`, `pg_restore`, and `psql`.
 
 ### Stopped database backup and recovery
@@ -1336,9 +1489,19 @@ on the new version if one is configured. Node reconnects are recorded separately
 Managers can then obtain the confirmed package and act on their local install journals.
 See [Standalone Manager controlled updates](../assistant/managers.md#standalone-manager-controlled-updates).
 
-The Edge gives both a hot handoff and a cold controlled start the maintenance window. After the backup, the candidate
-checks the remaining time and applies the same ledger compatibility rules as database startup to every active track
-before acquiring `may_commit`. A standalone Manager uses the same commit gate.
+The Edge gives both a hot handoff and a cold controlled start the maintenance window.
+The Hub and standalone Manager candidates use the same commit gate. The backup and every step on every database
+share one deadline. The candidate checks the remaining budget after acquiring the backup lock and again under the
+journal lock before entering `may_commit`. It resolves the range from the live ledger and its own release declaration.
+A journal entry without `to_generation` permits only the single hop from `from_generation` to the next generation.
+If the range differs or any active track would be unwritable, the supervisor can still roll back the programs.
+
+One `may_commit` covers the whole recovery set. Each step takes its own PostgreSQL transaction and migration lock,
+checks its prerequisites and writes its receipt in that transaction. The final step on each changed track also runs
+remaining ordinary SQL and checks the write window and schema before recording its receipt. On failure, look for
+the track and unit ID in the `commit_unknown` diagnostic. Keep writers stopped and inspect the database receipts.
+Never resume from a partially committed range automatically.
+
 The Watchdog reads the journal before claiming the pending record. When activation times out, the Edge checks and
 claims rollback before stopping a candidate. If the commit fence denies rollback, the Edge waits for readiness or exit.
 If the confirmation timer expires and the journal refuses rollback, the Edge keeps a healthy committed slot serving
@@ -1348,7 +1511,8 @@ without rerunning the controlled migrations. Release and Web development install
 `update/development/adopting.json` when claiming the pending record. The attempt is resolved after readiness succeeds
 and the receipt can finish package publication and history recording after another restart.
 
-The private `controlled-upgrade/backups/` directory retains the three newest complete cutover backups. Each
+The private `controlled-upgrade/backups/` directory retains the three newest complete cutover backups and protects
+the active attempt's snapshot even if its timestamp falls outside that set. Each
 snapshot has one custom-format PostgreSQL archive per affected database, the predecessor executables, the local
 configuration and key files, and restricted restore connection files. The `manifest.json` lists versions, database
 identities, generations, and SHA-256 checksums. A controlled snapshot stops if an affected database has enabled
@@ -1358,15 +1522,79 @@ before checking free space. The pending record and its Watchdog claim protect th
 the update confirms or fully restores the previous program set. Later updates may reuse those files. Each retained
 snapshot has its own copies for offline recovery.
 
-Before `may_commit`, a failed attempt can restore the previous programs automatically. After `may_commit`, stop
-the Hub, its built-in Manager, and their supervisors and open the local recovery checklist. Verify the selected
-manifest and use its commands on the original PostgreSQL cluster. The first command renames the current database
-so it remains available for inspection. The `pg_restore` command then recreates the original database name from
-the archive. Restore the files under `runtime` to the installation home and clear paths listed under `absent_runtime`.
-Restore each `programs` entry's archive member to its `target` with executable permissions. An entry without a
-`path` records an absent program, so remove it from the target if present. For an older snapshot without `programs`,
-verify the preimages listed in `previous_programs` against the saved release version. Follow the manifest to verify the
-predecessor generations, preserve the journal and supervisor markers outside their live paths, and restart.
+#### Offline reconciliation and restore after `commit_unknown`
+
+Before `may_commit`, let the supervisor finish rollback. Verify `resolved`, the old builds, unchanged ledgers
+and data. A failed snapshot must leave no complete new backup. After the fence, even a lost acknowledgement
+can hide a commit. For `may_commit` with an uncertain outcome or `commit_unknown`, never retry a hop, edit a
+receipt, clear the journal to test startup or launch a previous program against the live databases. A known
+`committed` attempt awaiting confirmation follows the bound-build restart path above.
+
+1. Stop all writers and automatic restarts for this installation, including the Edge, Watchdog and any
+   separately supervised built-in Manager. For a standalone Manager, stop its worker, guardian and service
+   supervisor on that machine. Leave PostgreSQL running. Preserve private copies of the programs, logs,
+   configuration, journal, pending or active markers and backup before making changes. Keep connection files,
+   credentials and absolute paths out of public reports.
+2. Set `INSTALL_HOME` to that installation's runtime directory. Read its own attempt and follow its absolute
+   `backup` path. Do this separately for a standalone Manager. Keep the backup in its original location.
+
+```bash
+set -euo pipefail
+umask 077
+state="${INSTALL_HOME:?choose the stopped installation}/controlled-upgrade"
+journal="$state/attempt.json"
+jq '{attempt_id,phase,candidate_id,candidate_build,block_reason,next_steps,databases,cutover,previous_programs,standalone_manager}' "$journal"
+backup=$(jq -er '.backup | select(startswith("/"))' "$journal")
+manifest="$backup/manifest.json"
+jq -e 'select(.format == 1) | {from_version,to_version,databases,programs,absent_runtime,next_steps}' "$manifest"
+(cd "$backup" && jq -er '.files[] | [.sha256,.path] | join("  ")' manifest.json | sha256sum --check --strict)
+```
+
+3. Check that every dump, connection file, runtime file and saved program is accounted for, with matching
+   size, mode and digest. Check the predecessor version and the candidate bound to the attempt. Match each
+   `cutover` entry's `part`, `identity`, `from_generation` and `to_generation` to the manifest. An omitted
+   journal target means exactly one hop. If evidence is missing, disagrees, or cannot be trusted, stay stopped
+   and locate the matching set. Never substitute the newest backup or a reusable `.prev`.
+4. For each affected database, connect locally with the installation's database and schema search path.
+   Save the output privately. The identity is the cluster system identifier, a slash, the URL-escaped database
+   name and, for a non-public ledger, another slash and the escaped schema name.
+
+```sql
+BEGIN READ ONLY;
+SELECT system_identifier::text, current_database(), n.nspname AS ledger_schema
+FROM pg_control_system(), pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.oid = 'schema_migrations'::regclass;
+SELECT part, -version AS generation, name, applied_at
+FROM schema_migrations WHERE version < 0 ORDER BY part, version DESC;
+SELECT part, version, name, applied_at
+FROM schema_migrations WHERE version >= 0 ORDER BY part, version, name;
+COMMIT;
+```
+
+5. Compare the complete ordered prefix for `upgrade:hub` and `upgrade:manager` against the candidate's
+   step IDs (`upgrade:<unit>`). Generation 1 has no negative receipt. Preserve any historical
+   `upgrade:fresh-install` prefix. A reason such as `commit_unknown: manager/split-drill-entries` names the
+   uncertain step. The drill can show the Hub at 4 and the built-in Manager at 2. Neither the reason nor
+   the highest receipt alone establishes that the installation is safe to start.
+6. For rollback, confirm the restore plan with the operator. Restore **every** database in this recovery set
+   on its original cluster, including tracks whose steps completed. Review each local manifest command and
+   connection file. Run that entry's `park_command` verbatim, then its `restore_command`, checking each exit
+   status. The first uses `psql` to verify the cluster and rename the current database to `parked_database`.
+   The second uses `pg_restore --no-password --create --exit-on-error` through the recorded maintenance
+   database. Keep the parked databases. On any error, stay stopped and inspect the PostgreSQL error and
+   current names before retrying. Never repeat a successful park against a partially restored database.
+7. Restore `runtime/` relative to the installation home with private permissions. Remove paths in
+   `absent_runtime`. Include configuration, keys and any recorded Manager package state. Restore each
+   `programs[].path` to its absolute `target` with executable permissions, removing a target if its entry
+   has no path. For older manifests without `programs`, verify the `previous_programs` preimages against
+   the saved release. Repeat the identity and ledger queries, verify each predecessor generation, ordinary
+   records, receipts and representative data against the backup, and check all restored program versions.
+8. Only after verification, move `controlled-upgrade/attempt.json`, any legacy `controlled-upgrade/recovery.json`
+   and the Hub's `update/pending.json` and `update/pending.json.watch` together to private evidence storage.
+   For the standalone Manager move its own journal, legacy record and `.manager-update-active.json` instead.
+   Preserve any `update/development/adopting.json` and investigate a conflicting confirmation before proceeding.
+   Start the restored services, verify authenticated health, Manager reconnection, reads and writes and
+   unchanged predecessor receipts, then resume automatic supervision. Retain the evidence and parked copies.
 
 Release contributors register a `MigrationUnit` in `HubMigrationRegistry`, declare its predecessor in
 `hub-preflight.json`, and set the build's supported generations in `db.CurrentCompatibility`. The
@@ -1389,12 +1617,22 @@ scenario follows the Hub's rebuilt package index through a standalone Manager's 
 | --- | --- | --- |
 | GET | `/api/v1/hub/update` | `{version, build, channel, can_update, supports_preview, latest?{version, build, released, notes, bad}, state, progress, busy[]{machine, session, title}, error, auto, auto_update_nodes, auto_notice, hide_update_notice, last_check, update_url?, update_url_from?, update_proxy?, source_behind?, process}` (`update_url` to `source_behind`: "Update source"; `source_behind` only when true; `process`: "Running since and errors" below) |
 | GET | `/api/v1/hub/errors/summary` | Read-only error totals and redacted groups, with full credentials. See "Running since and errors" below. |
-| POST | `/api/v1/hub/update/check` | Check immediately. An optional `{"preview": true}` refreshes status without automatic installation. |
+| POST | `/api/v1/hub/update/check` | Check immediately. An optional `{"preview": true}` refreshes status without automatic installation. A client that can poll adds `?async=1`. |
+| GET | `/api/v1/hub/update/check/{id}` | Read the progress or final result of an asynchronous check. Requires the same full credentials as the check. |
 | POST | `/api/v1/hub/update` | Start an update or confirm a client warning. On Web development, `{"target": "latest"}` resolves the latest commit under reservation. `{"now": true}` skips only the idle wait. |
 | PUT | `/api/v1/hub/update/settings` | `{auto}`; `{auto_notice_seen: true}`; `{auto_update_nodes: true\|false}`; `{hide_update_notice: true\|false}` (changing `hide_update_notice` broadcasts `hub_update` to connected clients) |
 | GET | `/api/v1/hub/update/history` | Update history, newest first |
 | GET | `/api/v1/skills` | Skills on the machine running the assistant: `[{name, description, source: user\|builtin\|plugin}]` |
 | WS event | `hub_update` | Shared status with the public fields below, pushed to open clients when state or progress changes |
+
+An asynchronous check returns the usual update status when ready, or HTTP 202 with `check_id`, `check_stage`
+(`resolving`, `downloading`, `verifying`, or `preflight`) and `candidate_version` once known. Clients read the check
+by ID every two seconds while showing the existing checking indicator. The final reply uses the same body and HTTP
+status as a synchronous check, including findings that block installation. The Hub shares concurrent checks of the
+selected source. A successful result for the same caller and mode can be reused for up to 15 seconds. The installation
+path checks the candidate again before switching. Completed replies can be read for up to two minutes and are stored only in memory.
+Leaving the page stops the client's reads. The Hub continues the check within its own deadline. Older Hubs ignore
+`?async=1` and reply synchronously, and older clients keep their synchronous response.
 
 `state`: `idle` / `checking` / `resolving` / `available` / `downloading` / `waiting_idle` / `restarting` / `confirming` / `updated` / `rolled_back` / `failed`.
 

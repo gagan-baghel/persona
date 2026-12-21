@@ -53,7 +53,7 @@ const source: ConfigurationSource = {
   },
 };
 
-export function HealthWorkspaceLab() {
+export function HealthWorkspaceLab({ labCard }: { labCard: boolean }) {
   const [ctl, setCtl] = useState<ConfigurationController | null>(null);
   useEffect(() => {
     const controller = new ConfigurationController(source);
@@ -65,6 +65,7 @@ export function HealthWorkspaceLab() {
   return (
     <ConfigurationFormView
       ctl={ctl}
+      labCard={labCard}
       tocTitle={() => t("settings-labs.health_workspace_title")}
       fieldExtra={(field, _ctl, state) => field.id === FIELD && (
         <HealthWorkspacePreview on={(state.fields[FIELD]?.pending ?? state.doc?.values[FIELD]) === true} />

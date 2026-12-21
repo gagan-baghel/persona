@@ -1,19 +1,20 @@
-// Finished Markdown drawn once per content (#2465, docs/web/web.md "Markdown cache and on-demand highlighting"). The React
-// tree that react-markdown's synchronous Markdown() makes of a block is kept, so a block drawn again from the same input
-// skips the whole parse (micromark, mdast, hast, the rehype plugins, the JSX): a conversation opened again (ChatView
-// remounts per conversation) or a reply that re-renders for another reason. The key is everything that tree is made
-// from: the Markdown text, the remark plugin list (by identity), which rehype plugins run (KaTeX in or not, the
-// path-link set) and the machine and directory the link components belong to; anything new a tree is made from must
-// join the key, or a kept tree is drawn stale. A tree is plain data (elements and the hast nodes they carry), so one tree can be drawn
-// in several places at once. Streaming and fading blocks are not kept: they change at every update.
-import type { ReactElement } from "react";
-import ReactMarkdown, { type Options } from "react-markdown";
+// Finished Markdown compiled once per content (docs/web/web.md "Markdown cache and on-demand highlighting"). The
+// worker (ui/markdown.worker.ts) or the synchronous fallback compiles a finished block to the compact render IR
+// (ui/markdown-ir.ts); the IR is kept here in a module-level LRU, so a block drawn again from the same input skips the
+// whole parse (micromark, GFM, CJK emphasis, remark-math, rehype-katex, path links, reply images) and draws at once
+// from the kept tree: a conversation opened again (ChatView remounts per conversation) or a reply re-rendering for
+// another reason. The key is everything the compiled tree depends on: the source text, the remark/plugin set, the
+// path-link set and machine/directory/overrides; anything new a tree is made from must join the key, or a kept tree
+// is drawn stale. A tree is plain data (elements and text, no React, no functions), so one tree can be drawn in
+// several places at once. Streaming and fading blocks are not kept: they change at every update.
+import type { RenderRoot } from "./markdown-ir";
 
 /** Rollback switch: off draws every block through <ReactMarkdown> again, as before #2465. */
 export const markdownCache = { on: true };
 
-/** At most this many characters of keys (the source, mostly) are kept; the least recently drawn blocks go first. A tree
- *  takes about 13 bytes of heap per character (9 MB for a 200-turn chat's 722 KB), so this is roughly 25 MB at most. */
+/** At most this many characters of keys (the source, mostly) are kept; the least recently drawn blocks go first. A
+ *  compiled tree is smaller than the parsed HAST it came from (~13 bytes of heap per character of Markdown), so this
+ *  stays roughly 25 MB at most. */
 const MAX_CHARS = 2_000_000;
 /** At most this many blocks: well above a long conversation's count, so drawing one again in order does not push out
  *  the blocks it is about to draw (a 200-turn chat has about 600). */
@@ -21,8 +22,17 @@ const MAX_BLOCKS = 4_000;
 /** A block longer than this is drawn but not kept: one long document would push out a whole chat. */
 const MAX_BLOCK_CHARS = MAX_CHARS / 8;
 
-const trees = new Map<string, ReactElement>();
+const PREP_MAX_CHARS = 1_000_000;
+const PREP_MAX_BLOCKS = 4_000;
+
+const trees = new Map<string, RenderRoot>();
 let chars = 0;
+
+/** What preprocessing found (without the compiled tree): the paths the text names and whether it has a formula. Small
+ *  enough to keep under its own budget so a remount knows its path-link/KaTeX keys synchronously before compiling. */
+export type PreparedInfo = { paths: string[]; hasMath: boolean };
+const prepared = new Map<string, PreparedInfo>();
+let preparedChars = 0;
 
 /**
  * The key of a block: `plugins` names the rehype plugins that run (their options included), `mid` / `cwd` the link
@@ -32,41 +42,63 @@ export function markdownKey(md: string, plugins: string, mid: string | undefined
   return `${plugins}\0${mid ?? ""}\0${mid ? (cwd ?? "\u0001") : ""}\0${md}`;
 }
 
-/** The remark plugin lists met, by identity: a block parsed with another list (a module constant each) is kept apart
- *  without the caller naming it in the key. A list made afresh for each draw would only miss. */
-const remarkLists = new WeakMap<object, number>();
-let remarkCount = 0;
-function remarkId(list: Options["remarkPlugins"]): number {
-  if (!list) return 0;
-  let id = remarkLists.get(list);
-  if (id === undefined) remarkLists.set(list, (id = ++remarkCount));
-  return id;
+/** The compiled tree kept under `key`, moved to the most-recent end; undefined on a miss. */
+export function getCompiledMarkdown(key: string): RenderRoot | undefined {
+  const hit = trees.get(key);
+  if (!hit) return undefined;
+  trees.delete(key);
+  trees.set(key, hit);
+  return hit;
 }
 
-/** The tree of `options` (react-markdown's Markdown), kept under `key` and its remark plugin list: drawn again from the
- *  cache while it is there. */
-export function cachedMarkdown(blockKey: string, options: Readonly<Options>): ReactElement {
-  const key = `${remarkId(options.remarkPlugins)}\0${blockKey}`;
-  const hit = trees.get(key);
-  if (hit) {
-    trees.delete(key);
-    trees.set(key, hit);
-    return hit;
-  }
-  const tree = ReactMarkdown(options);
+/** Keeps a compiled tree under `key` (unless the block is too long to keep), evicting the least recently drawn blocks. */
+export function rememberCompiledMarkdown(key: string, tree: RenderRoot): RenderRoot {
   if (key.length > MAX_BLOCK_CHARS) return tree;
+  const previous = trees.get(key);
+  if (previous) {
+    trees.delete(key);
+    chars -= key.length;
+  }
   trees.set(key, tree);
   chars += key.length;
-  for (const k of trees.keys()) {
+  for (const old of trees.keys()) {
     if (chars <= MAX_CHARS && trees.size <= MAX_BLOCKS) break;
-    trees.delete(k);
-    chars -= k.length;
+    trees.delete(old);
+    chars -= old.length;
   }
   return tree;
 }
 
-/** Tests: forget every kept tree. */
+export function getPreparedMarkdown(key: string): PreparedInfo | undefined {
+  const hit = prepared.get(key);
+  if (!hit) return undefined;
+  prepared.delete(key);
+  prepared.set(key, hit);
+  return hit;
+}
+
+export function rememberPreparedMarkdown(key: string, info: PreparedInfo): PreparedInfo {
+  if (key.length > MAX_BLOCK_CHARS) return info;
+  const previous = prepared.get(key);
+  if (previous) {
+    prepared.delete(key);
+    preparedChars -= key.length;
+  }
+  prepared.set(key, info);
+  preparedChars += key.length;
+  for (const old of prepared.keys()) {
+    if (preparedChars <= PREP_MAX_CHARS && prepared.size <= PREP_MAX_BLOCKS) break;
+    prepared.delete(old);
+    preparedChars -= old.length;
+  }
+  return info;
+}
+
+
+/** Tests: forget every kept tree and preprocessing answer. */
 export function forgetMarkdown(): void {
   trees.clear();
   chars = 0;
+  prepared.clear();
+  preparedChars = 0;
 }

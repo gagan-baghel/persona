@@ -133,7 +133,9 @@ struct VoiceConversationTests {
         rig.audio.capture(.pcm(1600))
         socket.ready(rig.key, input: 24000, output: 24000)
         #expect(rig.audio.reconfigured == [VoiceAudioFormat(inputRate: 24000, outputRate: 24000)])
-        #expect(socket.audio.reduce(0) { $0 + $1.count } == 2400 * 2, "the tenth of a second held, at the new rate")
+        let heldBytes: Int = 2400 * 2 // typed outside #expect for Xcode 26.0 (#34374)
+        #expect(socket.audio.reduce(0) { (sum: Int, chunk: Data) -> Int in sum + chunk.count } == heldBytes,
+                "the tenth of a second held, at the new rate")
         #expect(call.phase == .live(.listening))
 
         // The next call of the group records at those rates from the start.
@@ -345,6 +347,22 @@ struct VoiceConversationTests {
         call.change(voice: "marin")
         #expect(rig.audio.startedLeads == [0, 0, 4], "back to the slow voice: its lead")
         #expect(rig.leads.level(group: rig.key.group, extensionID: "voice", voice: "cedar", now: rig.clock.now) == 0)
+        call.end(.user)
+    }
+
+    @Test func unmutingDoesNotResumeHearingAnOldPartialCaption() async {
+        let rig = VoiceRig()
+        let (call, socket) = await live(rig)
+        socket.deliver(#"{"type":"transcript","id":"u1","role":"user","text":"hello","final":false}"#)
+        #expect(call.phase == .live(.hearing))
+        call.muted = true
+        #expect(call.phase == .live(.listening))
+        socket.deliver(#"{"type":"transcript","id":"u1","role":"user","text":"hello again","final":false}"#)
+        call.muted = false
+        #expect(call.phase == .live(.listening))
+        #expect(call.captions.last?.text == "hello again")
+        socket.deliver(#"{"type":"transcript","id":"u2","role":"user","text":"next","final":false}"#)
+        #expect(call.phase == .live(.hearing))
         call.end(.user)
     }
 

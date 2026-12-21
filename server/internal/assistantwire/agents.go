@@ -1,6 +1,7 @@
 package assistantwire
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -231,6 +232,8 @@ type TriageConfig struct {
 	// JustFinishedHours: how long after its turn ended a done turn nobody has seen stays Just finished on the lists
 	// (proto.WorkState.JustFinished, #9751). Default 3.
 	JustFinishedHours int `json:"just_finished_hours,omitempty"`
+	// Channel429 overrides defaults for shared channel HTTP 429 pacing, cooldown, and half-open probe recovery.
+	Channel429 *ChannelPacePolicy `json:"channel_429,omitempty"`
 }
 
 // WorkReport is the snapshot's work (Snapshot.Work): where each agent stands after its latest turn, as the manager
@@ -284,10 +287,13 @@ var AgentToolNames = []string{"report_to_supervisor", "todo_decisions", "todo_de
 	"todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", WaitUntilTool}
 
 const (
-	// MethodAgentStartParams: AgentStartParams → {params}: an Agent the app starts (POST /api/v1/sessions), with what
-	// it runs on filled in and its tab named. An error with CodeBadRequest is the app's to see (400); while the manager
-	// is not connected the hub starts it as the app asked.
-	MethodAgentStartParams = "agents.start_params"
+	// Only a hub that sees this capability on the serving connection sends Plan.
+	// Without it the same method still returns the legacy params and launcher_note.
+	CapabilityAgentStartPlan = "agent_start_plan"
+	// CapabilityAgentStartResults accepts the node reply on session.start_ended
+	// and settles background starts against the manager's local inventory.
+	CapabilityAgentStartResults = "agent_start_results"
+	MethodAgentStartParams      = "agents.start_params"
 	// MethodAgentResumeParams: AgentResumeParams → {params}: a message that resumes an Agent nothing says the launcher
 	// of (started outside Persona), with the launcher and model it is to run on.
 	MethodAgentResumeParams = "agents.resume_params"
@@ -328,10 +334,22 @@ type AgentExternalOriginParams struct {
 	SessionID wireids.SessionID       `json:"session_id"`
 	Role      AgentExternalOriginRole `json:"role"`
 	Extension wireids.ExtensionID     `json:"extension,omitempty"`
+	Origin    string                  `json:"origin,omitempty"`
+	OriginRef string                  `json:"origin_ref,omitempty"`
+	Create    bool                    `json:"create,omitempty"`
+	Resume    bool                    `json:"resume,omitempty"`
+}
+
+// AgentExternalOriginResult carries the authoritative persisted creation provenance for an externally
+// initiated session (empty on older managers or when resuming a pre-existing owner session).
+type AgentExternalOriginResult struct {
+	Origin    string `json:"origin,omitempty"`
+	OriginRef string `json:"origin_ref,omitempty"`
+	OpenedBy  string `json:"opened_by,omitempty"`
 }
 
 // AgentExternalOriginMethod records an externally initiated Agent session with its manager.
-var AgentExternalOriginMethod = buswire.Method[AgentExternalOriginParams, buswire.None]{Name: MethodAgentExternalOrigin}
+var AgentExternalOriginMethod = buswire.Method[AgentExternalOriginParams, AgentExternalOriginResult]{Name: MethodAgentExternalOrigin}
 
 // AgentManualTitleResult carries the user-set title, or an empty string when there is none.
 type AgentManualTitleResult struct {
@@ -348,14 +366,103 @@ type AgentTabNameResult struct {
 	Name string `json:"name"`
 }
 
-// AgentStartParams is agents.start_params's params: Params are POST /api/v1/sessions's (the node's session.start);
-// NameFrom is what the tab is named from now ("": not now: it has a name, resumes a session, or is named later). Lang
-// is the app's language, the one a refusal is said in ("": the user's; an older hub sends none).
+// AgentStartParams carries either a typed Plan request or legacy Params.
+// NameFrom supplies the local tab placeholder and Lang localizes refusals.
 type AgentStartParams struct {
-	MachineID string         `json:"machine_id"`
-	Params    map[string]any `json:"params"`
-	NameFrom  string         `json:"name_from,omitempty"`
-	Lang      string         `json:"lang,omitempty"`
+	MachineID string            `json:"machine_id"`
+	Params    map[string]any    `json:"params,omitempty"`
+	Plan      *AgentStartIntent `json:"plan,omitempty"`
+	NameFrom  string            `json:"name_from,omitempty"`
+	Lang      string            `json:"lang,omitempty"`
+}
+
+// AgentRuntime names an extensible launcher runtime, including one configured on the hub.
+type AgentRuntime string
+
+// AgentStartSelection contains only execution fields the manager may choose.
+// Input, identity, provenance, strict flags and the node method stay with the hub.
+type AgentStartSelection struct {
+	Launcher       string       `json:"launcher"`
+	AgentType      AgentRuntime `json:"agent_type,omitempty"`
+	Host           string       `json:"host,omitempty"`
+	Model          string       `json:"model,omitempty"`
+	Effort         string       `json:"effort,omitempty"`
+	Speed          string       `json:"speed,omitempty"`
+	PermissionMode string       `json:"permission_mode,omitempty"`
+	TabName        string       `json:"tab_name,omitempty"`
+	Async          bool         `json:"async,omitempty"`
+}
+
+// AgentStartIntent opts in to a plan on the current agents.start_params call.
+// ConfiguredAgents contains only launcher names and their hub-configured runtime hints.
+type AgentStartIntent struct {
+	AgentStartSelection
+	ConfiguredAgents      map[string]string         `json:"configured_agents,omitempty"`
+	Cwd                   string                    `json:"cwd"`
+	Runtime               string                    `json:"runtime,omitempty"`
+	Channel               string                    `json:"channel,omitempty"`
+	Tier                  string                    `json:"tier,omitempty"`
+	Capability            string                    `json:"capability,omitempty"`
+	ResumeSessionID       wireids.SessionID         `json:"resume_session_id,omitempty"`
+	RequireLauncher       bool                      `json:"require_launcher,omitempty"`
+	LauncherDefaultEffort bool                      `json:"launcher_default_effort,omitempty"`
+	WorkSession           bool                      `json:"work_session,omitempty"`
+	ModelAliases          proto.ModelAliases        `json:"model_aliases,omitempty"`
+	Orchestrator          *proto.OrchestratorConfig `json:"orchestrator,omitempty"`
+	ServiceTier           string                    `json:"service_tier,omitempty"`
+	Ultracode             bool                      `json:"ultracode,omitempty"`
+	Goal                  string                    `json:"goal,omitempty"`
+}
+
+// AgentStartPlan is the entire negotiated reply. A legacy params reply has no
+// machine binding and cannot be mistaken for a successful negotiation.
+type AgentStartPlan struct {
+	AgentStartSelection
+	MachineID        wireids.MachineID `json:"machine_id"`
+	Exec             *proto.ExecTurn   `json:"exec,omitempty"`
+	ExplicitModel    string            `json:"explicit_model,omitempty"`
+	ModelFingerprint string            `json:"model_fingerprint,omitempty"`
+	ProcFingerprint  string            `json:"proc_fingerprint,omitempty"`
+	EnforceReadonly  bool              `json:"enforce_readonly,omitempty"`
+	PlanThen         string            `json:"plan_then,omitempty"`
+	LauncherNote     string            `json:"launcher_note,omitempty"`
+}
+
+// ApplySelection projects the allowlisted fields into the existing model or node
+// adapter. Empty selections clear a draft value dropped during resolution.
+func (p AgentStartParams) ApplySelection(s AgentStartSelection) {
+	p.Params["launcher"], p.Params["async"] = s.Launcher, s.Async
+	p.SetOption("agent_type", string(s.AgentType))
+	p.SetOption("host", s.Host)
+	p.SetOption("model", s.Model)
+	p.SetOption("effort", s.Effort)
+	p.SetOption("speed", s.Speed)
+	p.SetOption("permission_mode", s.PermissionMode)
+	p.SetOption("tab_name", s.TabName)
+}
+
+func (p AgentStartParams) SetOption(key, value string) {
+	if value == "" {
+		delete(p.Params, key)
+	} else {
+		p.Params[key] = value
+	}
+}
+
+// CanStartAsync is shared by the manager and the hub's transport budget.
+// Unrecognized launchers retain the legacy Claude default.
+func CanStartAsync(asked bool, resume, launcher, agent string) bool {
+	if !asked || resume != "" || launcher == "claude-desktop" || launcher == "codex-app" {
+		return false
+	}
+	if agent != "" {
+		return agent == "claude"
+	}
+	switch launcher {
+	case "codex", "traex", "omp", "agy", "pi", "cursor":
+		return false
+	}
+	return true
 }
 
 // AgentTabNameStart is agents.tab_name_started's params: the started session and the placeholder its tab still has to
@@ -403,6 +510,45 @@ var agentRoutes = []string{
 	"POST /api/v1/tabs/autoname",
 	"POST /api/v1/sessions/{mid}/{sid}/review",
 	"GET /api/v1/sessions/{mid}/{sid}/review",
+	"POST /api/v1/sessions/{mid}/{sid}/unread-delivery",
+	"POST /api/v1/sessions/{mid}/{sid}/unread-promote",
 }
 
 func init() { Routes = append(Routes, agentRoutes...) }
+
+// AgentStartInput holds the launch arguments shared across runtime choices.
+type AgentStartInput struct {
+	ReadScopes        json.RawMessage    `json:"read_scopes"`
+	Machine           string             `json:"machine"`
+	Cwd               string             `json:"cwd"`
+	Workspace         *TaskWorkspace     `json:"workspace"`
+	Prompt            string             `json:"prompt"`
+	TodoID            wireids.TodoID     `json:"todo_id"`
+	AgentNotes        []string           `json:"agent_notes"`
+	SkipProjectMemory bool               `json:"skip_project_memory"`
+	ModelAliases      proto.ModelAliases `json:"model_aliases"`
+	Launcher          string             `json:"launcher"`
+	Runtime           string             `json:"runtime"`
+	Channel           string             `json:"channel"`
+	Model             string             `json:"model"`
+	Effort            string             `json:"effort"`
+	Speed             string             `json:"speed"`
+	Capability        string             `json:"capability"`
+	PermissionMode    string             `json:"permission_mode"`
+	Tier              string             `json:"tier"`
+	Pool              string             `json:"pool"`
+	Host              string             `json:"host"` // agy (the Antigravity companion) or an engine host; "": the hub's choice (start_host.go)
+	Worktree          struct {
+		Branch string `json:"branch"`
+	} `json:"worktree"`
+	Ultracode bool   `json:"ultracode"`
+	AgyMode   string `json:"agy_mode"`
+	// Attachments: the user's pictures and files, by their paths on this conversation's computer (#2437).
+	Attachments []string `json:"attachments"`
+	// SecretEnv: environment variables the Agent gets from secret providers, by reference, after the user
+	// approves on the phone (secret_handoff.go).
+	SecretEnv map[string]string `json:"secret_env"`
+	// RolePipeline: start this Agent as the first stage of a collaboration-role pipeline. The Agent's first
+	// prompt is that stage's prompt; the durable document is written once the Agent is linked.
+	RolePipeline *RolePipelinePlanSpec `json:"role_pipeline"`
+}

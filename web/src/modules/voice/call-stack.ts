@@ -2,6 +2,7 @@
 // resampling) and the browser's side of it (audio.ts and the capture worklet's address, the cues, the pace check).
 // calls.ts imports this with import() when the page's first call starts, so the first screen does not carry it; the
 // first-screen modules import these only as types.
+import { CLIENT_HTTP_HEADERS } from "../../lib/early-contract";
 import { getToken } from "../../lib/api";
 import { BASE } from "../../lib/base";
 import { extRoot } from "../../lib/extension-api";
@@ -38,7 +39,7 @@ export function browserDeps(mid: string, sid: string, extensionID: string, conte
       try {
         // fetch, not api(): a 401 here is the call's to report, not a sign-out of the whole page
         const r = await fetch(`${BASE}/api/v1${extRoot()}/${encodeURIComponent(extensionID)}/info`, {
-          headers: { Authorization: `Bearer ${getToken()}`, ...itemHeaders(manager) },
+          headers: { ...CLIENT_HTTP_HEADERS, Authorization: `Bearer ${getToken()}`, ...itemHeaders(manager) },
         });
         return r.status;
       } catch {
@@ -63,7 +64,7 @@ export function browserDeps(mid: string, sid: string, extensionID: string, conte
       // it with its ETag (the hub answers 304 for the same picture); `?manager=` (docs/assistant/voice.md 5.13) keys it
       // per manager.
       const url = withManager(`${BASE}/api/v1${extRoot()}/${encodeURIComponent(extensionID)}/${AVATAR_POSTER_PATH}`, manager);
-      const r = await fetch(url, { headers: { Authorization: `Bearer ${getToken()}` } });
+      const r = await fetch(url, { headers: { ...CLIENT_HTTP_HEADERS, Authorization: `Bearer ${getToken()}` } });
       if (!r.ok) return null;
       const etag = r.headers.get("ETag");
       return { blob: await r.blob(), version: etag ? etag.replace(/^W\//, "").replaceAll('"', "") || null : null };

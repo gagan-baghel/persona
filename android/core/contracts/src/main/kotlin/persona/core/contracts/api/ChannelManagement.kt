@@ -63,11 +63,26 @@ class ChannelRejected(message: String) : Exception(message)
 /** The channel is set up elsewhere (409 `read_only`): hub.json, its extension's page. */
 class ChannelReadOnly(message: String) : Exception(message)
 
+/**
+ * The channel settings changed elsewhere while this edit was being saved (409 `settings_moved`).
+ * Callers must preserve the user's draft and let them reload or apply against the latest revision.
+ */
+class ChannelSettingsMoved(
+    message: String,
+    val currentRevision: String? = null,
+) : Exception(message)
+
 /** `PUT /api/v1/channels/{id}`: null and empty are left out, so only what changed is sent. */
 data class ChannelChange(
     val enabled: Boolean? = null,
     val target: ChannelTarget? = null,
     val features: Map<String, Boolean> = emptyMap(),
+    /** Server-supplied revision for optimistic concurrency; omitted on older hubs without revision. */
+    val expectedRevision: String? = null,
+    /** Group/topic routing mode when advertised by the hub; omitted when unchanged. */
+    val threadMode: String? = null,
+    /** Inactivity timeout in hours before a routed topic opens a new conversation; omitted when unchanged. */
+    val threadIdleHours: Int? = null,
 )
 
 /** One of `GET /api/v1/channels` (`channel.View`). */
@@ -93,6 +108,12 @@ data class HubChannel(
     val description: String? = null,
     val capabilities: ChannelCapabilities = ChannelCapabilities(),
     val target: ChannelTarget? = null,
+    /** Group/topic routing mode when advertised by the hub; null on older hubs. */
+    @SerialName("thread_mode") val threadMode: String? = null,
+    /** Inactivity timeout in hours for topic routing; null on older hubs. */
+    @SerialName("thread_idle_hours") val threadIdleHours: Int? = null,
+    /** Deterministic server-computed revision of committed channel routing state; null on older hubs. */
+    val revision: String? = null,
     val features: List<ChannelFeature> = emptyList(),
     /** `none | qr | code | fields | config`. */
     val bind: String = "none",
@@ -163,6 +184,10 @@ data class ChannelConversation(
     val at: String? = null,
 )
 
+/** Set when topic or thread routing currently takes precedence over the channel's default target. */
+@Serializable
+data class ChannelTargetOverride(val mode: String = "")
+
 /** `GET /api/v1/channels/{id}` (`channel.Detail`): the channel with more keys beside it, in one object. */
 data class ChannelDetail(
     val channel: HubChannel,
@@ -170,19 +195,31 @@ data class ChannelDetail(
     val conversations: List<ChannelConversation> = emptyList(),
     /** The channel's own full page: an app route (`settings/extensions/<id>`, `settings/model-config`), not a web address. */
     val settingsUrl: String? = null,
+    /** Set when topic or thread routing currently takes precedence over the channel's default target. */
+    val targetOverride: ChannelTargetOverride? = null,
 ) {
+    /** Committed writable settings revision returned by the hub; null on older hubs without revision locking. */
+    val revision: String? get() = channel.revision?.takeIf { it.isNotBlank() }
+
     @Serializable
     private data class Extra(
         val waiting: ChannelWaiting = ChannelWaiting(),
         val conversations: List<ChannelConversation> = emptyList(),
         @SerialName("settings_url") val settingsUrl: String? = null,
+        @SerialName("target_override") val targetOverride: ChannelTargetOverride? = null,
     )
 
     companion object {
         fun decode(json: JsonElement): ChannelDetail {
             val channel = JsonCodec.decodeFromJsonElement(HubChannel.serializer(), json)
             val extra = JsonCodec.decodeFromJsonElement(Extra.serializer(), json)
-            return ChannelDetail(channel, extra.waiting, extra.conversations, extra.settingsUrl?.takeIf { it.isNotBlank() })
+            return ChannelDetail(
+                channel,
+                extra.waiting,
+                extra.conversations,
+                extra.settingsUrl?.takeIf { it.isNotBlank() },
+                extra.targetOverride?.takeIf { it.mode.isNotBlank() },
+            )
         }
     }
 }

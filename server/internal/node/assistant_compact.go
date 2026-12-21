@@ -1,21 +1,21 @@
 package node
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -34,15 +34,19 @@ const assistantCompactTimeout = 10 * time.Minute
 // process was replaced/exited or gained work during the scan; the caller then skips the kill and keeps the ordinary
 // in-place compaction path, so a message already delivered to the process is never lost to a strong kill (#24951
 // review).
-func (n *Node) takeWarmOverflowHeal(id string, p *assistantProc) (*assistantProc, bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if n.procs[id] != p || !p.alive() || p.workingLocked() {
+func (n *Node) takeWarmOverflowHeal(id string, p *assistantProc) (taken *assistantProc, claimed bool) {
+	if p != nil && p.agent == "claude" && n.hasRunningSubagent(id) {
 		return nil, false
 	}
-	return n.takeAssistantLocked(id), true
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	defer func() { n.retireAuthority(claimed, taken, false) }() // after p's unlock defer: n->k (#33387)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if n.processes.Session(id) != p || !p.alive() || p.workingLocked() {
+		return nil, false
+	}
+	return n.takeAssistantLocked(id), true // named taken/claimed reach the retire defer after p unlock
 }
 
 // assistantCompact starts compacting conversation id, resuming its process when it is not running; with onlyRunning
@@ -50,7 +54,7 @@ func (n *Node) takeWarmOverflowHeal(id string, p *assistantProc) (*assistantProc
 // running is never started only to be compacted.
 func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool, origin ...string) (compactErr error) {
 	if n.runtimeAssistant(id) {
-		return n.assistantCompactRuntime(ctx, id, onlyRunning)
+		return n.assistantCompactRuntime(ctx, id, onlyRunning, origin...)
 	}
 	if !validID(id) {
 		return errors.New("invalid session id")
@@ -60,7 +64,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		ctx, finish = n.beginExternalStartup(ctx, id)
 		defer finish()
 	}
-	defer n.assistantLife.lock(id)() // not while a send or a restore has this conversation's process (model_restore.go)
+	defer n.assistantExec().Life().Take(id)() // not while a send or a restore has this conversation's process (model_restore.go)
 	// As in assistantSend, a start after pruning the only, refused turn counts as starting only while it can still come up.
 	drop := func() {}
 	defer func() {
@@ -69,7 +73,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		}
 	}()
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if err := n.checkLiveAssistantDir(p); err != nil {
 		return err
@@ -362,6 +366,63 @@ func (n *Node) compactAssistantProc(ctx context.Context, p *assistantProc, start
 	return nil
 }
 
+// explicitCompactBeforeInput adapts compactbeforeinput.RunExplicit; the A2A short-deadline marker is node-private.
+func (n *Node) explicitCompactBeforeInput(ctx context.Context, p *assistantProc, text string, images []proto.Image) (bool, error) {
+	if _, a2a := ctx.Value(a2aIdleKey{}).(bool); a2a {
+		return false, nil
+	}
+	return compactbeforeinput.RunExplicit(ctx, &compactGate{n: n, p: p}, compactbeforeinput.NewRequest(p.id, text, images))
+}
+
+// compactGate adapts *Node/*assistantProc to compactbeforeinput.Gate; reads keep the p.mu -> p.cx.mu order.
+type compactGate struct {
+	n *Node
+	p *assistantProc
+}
+
+func (g *compactGate) View() compactbeforeinput.View {
+	p := g.p
+	p.mu.Lock()
+	v := compactbeforeinput.NewView(p.agent).WithContext(p.context, p.declaredWindow).
+		WithProcess(p.busy, p.compacting, p.manual, p.releaseCompaction, slices.ContainsFunc(p.written, p.holdsLocked))
+	if p.cx != nil {
+		p.cx.mu.Lock()
+		v = v.WithTurn(p.cx.turnID, len(p.cx.asks))
+		p.cx.mu.Unlock()
+	}
+	p.mu.Unlock()
+	return v
+}
+
+func (g *compactGate) Compacting() bool {
+	g.p.mu.Lock()
+	defer g.p.mu.Unlock()
+	return g.p.compacting
+}
+
+func (g *compactGate) Exited() <-chan struct{}          { return g.p.exited }
+func (g *compactGate) Logf(format string, args ...any)  { g.n.logf(format, args...) }
+func (g *compactGate) ShortID(id string) string         { return short(id) }
+func (g *compactGate) ContextUse(id string) (int, int)  { return g.n.contextUse(id) }
+func (g *compactGate) CompactionTimeout() time.Duration { return assistantCompactTimeout }
+func (g *compactGate) IdleWait() time.Duration          { return g.n.idleCompactWait }
+func (g *compactGate) StartCompaction(ctx context.Context, at time.Time, origin string) error {
+	return g.n.compactAssistantProc(ctx, g.p, at, origin)
+}
+func (g *compactGate) Refusal(code, message string, data map[string]any) error {
+	return refusal(code, message, data)
+}
+func (g *compactGate) CompactionOf(id string) *proto.Compaction {
+	st, _ := g.n.state.get(id)
+	return st.Compaction
+}
+func (g *compactGate) RecordIdleContext(id string, tokens int) {
+	g.n.recordIdleCompactionContext(id, tokens)
+}
+func (g *compactGate) ClaimIdleAttempt(id string, policy *assistantwire.IdleCompaction, now time.Time) bool {
+	return g.n.claimIdleCompactionAttempt(id, policy, now)
+}
+
 // setCompaction records where the user's compaction is at and pushes the session list.
 func (n *Node) setCompaction(id, cwd string, c *proto.Compaction) {
 	n.state.updateOrCreate(id, sessionState{Cwd: cwd}, func(st *sessionState) bool {
@@ -507,7 +568,7 @@ func (n *Node) sweepCompactions() {
 		}
 		recordStart := st.Compaction.StartedAt
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		switch {
 		case p == nil || !p.alive():
@@ -545,49 +606,28 @@ func (p *assistantProc) compactionGenerationMatches(startedAt time.Time) bool {
 }
 
 // claudeCompactionCanceled is the local command source emitted in stream-json by Claude Code 2.1.326 and 2.1.329.
-const claudeCompactionCanceled = "<local-command-stdout>Compaction canceled.</local-command-stdout>"
+const claudeCompactionCanceled = assistant.CompactCanceledMarker
 
 // compactFailure describes a /compact that ended without a boundary.
 func compactFailure(lang i18n.Lang, canceled, isError bool, result string, details ...string) string {
-	result = strings.TrimSpace(result)
-	if result == "" {
-		if isError {
-			if detail := strings.TrimSpace(strings.Join(details, " ")); detail != "" {
-				return snippet(detail)
-			}
-			return "压缩出错了"
-		}
-		if canceled {
-			return i18n.T(lang, "node-assistant-compact.canceled")
-		}
-		return "没有压缩：对话太短，或者 Claude Code 没有执行 /compact"
-	}
-	return snippet(result)
+	return assistant.CompactFailure(lang, canceled, isError, result, details...)
 }
 
 // ---- what a new main conversation is told about the old one ----
 
-const (
-	handoffTurnMax   = 800  // characters of each recent message
-	handoffRecentMax = 6000 // characters of the recent messages together
-	handoffTurns     = 12
-	handoffPageLimit = 400
-)
+const handoffPageLimit = 400
 
-// HandoffTurn is one recent message of a conversation handed off: role user or assistant.
-type HandoffTurn struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
+// HandoffTurn is the wire representation of a recent message. The node-free
+// shape and projection live in sessionexec/assistant.
+type HandoffTurn = assistant.HandoffTurn
+
+func recentTurns(items []proto.Item, after int, skipBackground bool) []HandoffTurn {
+	return assistant.RecentTurns(items, after, skipBackground)
 }
 
 // Handoff is what assistant.handoff reads from a conversation: its latest compaction summary ("" when it was never
 // compacted) and the messages after it, the newest last.
-type Handoff struct {
-	NativeSessionID string        `json:"native_session_id,omitempty"`
-	TranscriptPath  string        `json:"transcript_path,omitempty"`
-	Summary         string        `json:"summary"`
-	Recent          []HandoffTurn `json:"recent"`
-}
+type Handoff = assistant.Handoff
 
 // handoffReference resolves a local file without reading its contents, even when the manager already has a summary.
 func (n *Node) handoffReference(id string) (string, string) {
@@ -648,7 +688,7 @@ func (n *Node) assistantHandoff(ctx context.Context, id string, skipBackground b
 	if err != nil {
 		return Handoff{}, err
 	}
-	summary, at := lastCompactSummary(r)
+	summary, at := compaction.LastSummary(r)
 	r.Close()
 	f, err := n.file(id)
 	if err != nil {
@@ -657,102 +697,6 @@ func (n *Node) assistantHandoff(ctx context.Context, id string, skipBackground b
 	n.refresh(id, f)
 	page, _, _ := f.Page(0, handoffPageLimit)
 	return Handoff{Summary: textfmt.ClipHandoffSummaryBytes(summary, textfmt.HandoffSummaryMaxBytes), Recent: recentTurns(page, at, skipBackground)}, nil
-}
-
-// lastCompactSummary is the summary of a transcript's last compaction (Claude Code's JSONL or a Codex rollout) and
-// its line (1-based; 0 when it was never compacted).
-func lastCompactSummary(r io.Reader) (summary string, at int) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for seq := 1; sc.Scan(); seq++ {
-		if s, ok := compactSummary(sc.Bytes()); ok {
-			summary, at = s, seq
-		}
-	}
-	return summary, at
-}
-
-// recentTurns are the text of the user's and the assistant's messages after line `after`, the newest last, within
-// handoffTurns messages and handoffRecentMax characters. With skipBackground, the messages of background rounds
-// (prompts.BackgroundRounds: supervision, follow-ups, patrols, other conversations' messages, task notices, and the
-// replies to them) are left out, so only the owner's own exchanges are carried.
-func recentTurns(items []proto.Item, after int, skipBackground bool) []HandoffTurn {
-	out := []HandoffTurn{}
-	var rounds prompts.BackgroundRounds
-	for _, it := range items {
-		if background := rounds.In(it); skipBackground && background {
-			continue
-		}
-		if it.Seq <= after || it.Kind != proto.KindText || (it.Role != "user" && it.Role != "assistant") {
-			continue
-		}
-		text := strings.TrimSpace(compat.StripContextBlocks(it.Text, "", true))
-		if text == "" {
-			continue
-		}
-		out = append(out, HandoffTurn{Role: it.Role, Text: clipHandoff(text, handoffTurnMax)})
-	}
-	if len(out) > handoffTurns {
-		out = out[len(out)-handoffTurns:]
-	}
-	total := 0
-	for i := len(out) - 1; i >= 0; i-- { // the newest are kept
-		total += len([]rune(out[i].Text))
-		if total > handoffRecentMax {
-			return out[i+1:]
-		}
-	}
-	return out
-}
-
-// compactSummary is the summary a transcript line carries: Claude Code's user line with isCompactSummary, or a
-// Codex rollout's compacted line.
-func compactSummary(line []byte) (string, bool) {
-	var e struct {
-		Type             string `json:"type"`
-		IsCompactSummary bool   `json:"isCompactSummary"`
-		Message          *struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"message"`
-		Payload struct {
-			Message string `json:"message"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal(line, &e) != nil {
-		return "", false
-	}
-	switch {
-	case e.Type == "user" && e.IsCompactSummary && e.Message != nil:
-		var s string
-		if json.Unmarshal(e.Message.Content, &s) == nil {
-			return strings.TrimSpace(s), true
-		}
-		var blocks []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal(e.Message.Content, &blocks)
-		var b strings.Builder
-		for _, bl := range blocks {
-			if bl.Type == "text" {
-				b.WriteString(bl.Text)
-			}
-		}
-		return strings.TrimSpace(b.String()), true
-	case e.Type == "compacted" && strings.TrimSpace(e.Payload.Message) != "":
-		return strings.TrimSpace(e.Payload.Message), true
-	}
-	return "", false
-}
-
-// clipHandoff clips one recent message turn in runes. Compaction summaries use the shared byte ceiling in
-// textfmt.ClipHandoffSummaryBytes instead.
-func clipHandoff(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }
 
 // assistantCompactCommand supplies configured instructions for explicit and idle Claude compactions. Automatic
@@ -766,8 +710,8 @@ func (n *Node) assistantCompactCommand(id string) string {
 }
 func (n *Node) assistantCompactInstructions(id string) string {
 	if n.peer != nil {
-		if instructions := n.assistantContext(id).CompactInstructions; instructions != "" {
-			return instructions
+		if p := n.assistantContext(id).CompactInstructions; p != nil && *p != "" {
+			return *p
 		}
 	}
 	st, _ := n.state.get(id)

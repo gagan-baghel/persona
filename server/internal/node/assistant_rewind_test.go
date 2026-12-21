@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -19,10 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// claudeRewindTestNode sets up an offline Claude assistant session whose transcript lives under the node's
-// assistant project folder and whose sessionState.Cwd is the real assistant directory (so isAssistantSession
-// recognizes it even without a live process or after restart). It uses fakeClaudeHomeBash so these tests run
-// under zsh when installed and via the production bash fallback on CI runners without zsh.
+// claudeRewindTestNode sets up an offline Claude assistant whose transcript lives under the node's assistant project folder and whose sessionState.Cwd is the real assistant directory (so isAssistantSession recognizes it without a live process or restart); fakeClaudeHomeBash runs under zsh when installed and the production bash fallback on CI.
 func claudeRewindTestNode(t *testing.T, lines *roundLines, failRound bool) (n *Node, argv, input string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -76,7 +75,6 @@ func rewindRPCErrorCode(t *testing.T, err error) string {
 func TestClaudeAssistantRewindByTargetItemIDUsesResumeSessionAt(t *testing.T) {
 	n, argv, _ := claudeRewindTestNode(t, rewindAssistantTranscript("2.1.322"), false)
 	n.claudeV.set("2.1.322")
-
 	// Start a live process and make it settled idle.
 	if _, err := n.assistantSend(context.Background(), roundConversation, "", "", "fourth question", nil, "", ""); err != nil {
 		t.Fatal(err)
@@ -85,14 +83,12 @@ func TestClaudeAssistantRewindByTargetItemIDUsesResumeSessionAt(t *testing.T) {
 	if before == nil || !before.alive() {
 		t.Fatal("expected live idle assistant process before rewind")
 	}
-
 	f, err := n.file(roundConversation)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _, _ = f.RefreshSpan()
 	histBefore := f.End().History
-
 	res, err := n.rewind(context.Background(), roundConversation, rewindOpts{
 		TargetItemID:    "u2#0",
 		ExpectedHistory: histBefore,
@@ -109,13 +105,11 @@ func TestClaudeAssistantRewindByTargetItemIDUsesResumeSessionAt(t *testing.T) {
 		t.Fatalf("expected idle process to be detached and stopped on rewind (proc=%v stopped=%v)", roundProc(n) != nil, before.stopped.Load())
 	}
 	waitFor(t, "idle process to exit on rewind", func() bool { return !before.alive() })
-
 	// Verify state persisted pending rewind anchor and cut UUID.
 	st, ok := n.state.get(roundConversation)
 	if !ok || st.PendingRewindAnchor != "a1" || st.PendingRewindCutUUID != "u2" || st.PendingRewindReset {
 		t.Fatalf("unexpected persisted rewind state: %+v", st)
 	}
-
 	// Verify u2 and u3 are hidden immediately.
 	items, _, span := f.Page(0, 100)
 	if span.History == histBefore {
@@ -126,7 +120,6 @@ func TestClaudeAssistantRewindByTargetItemIDUsesResumeSessionAt(t *testing.T) {
 			t.Fatalf("truncated item %s still visible after rewind", it.ID)
 		}
 	}
-
 	// Next user message must resume with --resume-session-at a1 (and NOT as a supervision round).
 	if _, err := n.assistantSend(context.Background(), roundConversation, "", "", "edited second question", nil, "", ""); err != nil {
 		t.Fatalf("post-rewind send failed: %v", err)
@@ -142,14 +135,13 @@ func TestClaudeAssistantRewindByTargetItemIDUsesResumeSessionAt(t *testing.T) {
 	if got := argAfter(rewindStart, "--resume-session-at"); got != "a1" {
 		t.Fatalf("expected --resume-session-at a1, got %q (args=%v)", got, rewindStart)
 	}
-
 	// Pending rewind state must be cleared once the replacement turn starts.
 	st, _ = n.state.get(roundConversation)
 	if st.PendingRewindAnchor != "" || st.PendingRewindCutUUID != "" || st.PendingRewindReset {
 		t.Fatalf("expected pending rewind state cleared after send, got %+v", st)
 	}
 	n.mu.Lock()
-	after := n.procs[roundConversation]
+	after := n.processes.Session(roundConversation)
 	n.mu.Unlock()
 	if after == nil || after.round || after.toolSet != "" {
 		t.Fatalf("post-rewind process must be a normal full-tool conversation, got round=%v toolSet=%q", after != nil && after.round, after.toolSet)
@@ -159,14 +151,12 @@ func TestClaudeAssistantRewindByTargetItemIDUsesResumeSessionAt(t *testing.T) {
 func TestClaudeAssistantRewindPersistsAcrossNodeRestart(t *testing.T) {
 	n1, argv, _ := claudeRewindTestNode(t, rewindAssistantTranscript("2.1.322"), false)
 	n1.claudeV.set("2.1.322")
-
 	if _, err := n1.rewind(context.Background(), roundConversation, rewindOpts{
 		TargetItemID: "u2#0",
 		Restore:      RestoreConversation,
 	}); err != nil {
 		t.Fatalf("rewind failed: %v", err)
 	}
-
 	// Snapshot persisted sessionState and construct a fresh Node (simulating process restart).
 	persisted, ok := n1.state.get(roundConversation)
 	if !ok {
@@ -177,7 +167,6 @@ func TestClaudeAssistantRewindPersistsAcrossNodeRestart(t *testing.T) {
 	n2.claudeV.set("2.1.322")
 	n2.state.put(roundConversation, persisted)
 	t.Cleanup(n2.stopAllAssistants)
-
 	// Cold file read on restarted node must still hide u2..u3.
 	f2, err := n2.file(roundConversation)
 	if err != nil {
@@ -189,7 +178,6 @@ func TestClaudeAssistantRewindPersistsAcrossNodeRestart(t *testing.T) {
 			t.Fatalf("restarted node resurrected truncated item %s", it.ID)
 		}
 	}
-
 	// Next send on the restarted node must still pass --resume-session-at a1.
 	if _, err := n2.assistantSend(context.Background(), roundConversation, "", "", "after restart edit", nil, "", ""); err != nil {
 		t.Fatalf("send after restart failed: %v", err)
@@ -220,13 +208,11 @@ func TestClaudeAssistantRewindRejectsBeforeCompactWithHumanMessage(t *testing.T)
 
 	n, _, _ := claudeRewindTestNode(t, l, false)
 	n.claudeV.set("2.1.322")
-
 	// Start idle process to confirm a refused before-compact rewind does not kill it.
 	if _, err := n.assistantSend(context.Background(), roundConversation, "", "", "another turn", nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	live := idleRound(n)
-
 	_, err := n.rewind(context.Background(), roundConversation, rewindOpts{
 		TargetItemID: "u1#0",
 		Restore:      RestoreConversation,
@@ -237,7 +223,6 @@ func TestClaudeAssistantRewindRejectsBeforeCompactWithHumanMessage(t *testing.T)
 	if !live.alive() {
 		t.Fatal("refused before-compact rewind must not stop the live process")
 	}
-
 	// Verify localized plain-language reason in en, zh-Hans, and ja.
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		body := apierr.LocalizedBody(http.StatusConflict, proto.CodeRewindBeforeCompact, err, lang)
@@ -246,7 +231,6 @@ func TestClaudeAssistantRewindRejectsBeforeCompactWithHumanMessage(t *testing.T)
 			t.Fatalf("lang %s: non-human error message %q", lang, msg)
 		}
 	}
-
 	// Verify session.items marks pre-compaction items with before_compact=true and post-compaction items false.
 	itemsRaw, _ := json.Marshal(map[string]any{"session_id": roundConversation, "limit": 50})
 	itemsOut, err := n.handle(context.Background(), "session.items", itemsRaw)
@@ -399,7 +383,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 	// Busy process is rejected with rewind_busy.
 	busyProc := &assistantProc{id: roundConversation, agent: "claude", claudeVersion: "2.1.322", busy: true, exited: make(chan struct{}), born: time.Now()}
 	n.mu.Lock()
-	n.procs[roundConversation] = busyProc
+	n.processes.Register(roundConversation, "", busyProc)
 	n.mu.Unlock()
 	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{
 		TargetItemID: "u2#0",
@@ -422,7 +406,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 		t.Fatalf("expected %s for queued input, got %q (%v)", rewindBusy, code, err)
 	}
 	n.mu.Lock()
-	delete(n.procs, roundConversation)
+	n.processes.Forget(roundConversation, "", n.processes.Session(roundConversation))
 	n.mu.Unlock()
 
 	// code_and_conversation is rejected for assistant conversations.
@@ -434,8 +418,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 		t.Fatalf("expected %s for code_and_conversation, got %q (%v)", rewindUnsupported, code, err)
 	}
 
-	// Retired segment is rejected with rewind_retired_segment.
-	// SegmentRetired is owned by state.update (stateFile.put preserves the existing flag).
+	// Retired segment is rejected with rewind_retired_segment; SegmentRetired is owned by state.update (stateFile.put preserves the existing flag).
 	n.state.update(roundConversation, func(st *sessionState) bool {
 		st.SegmentRetired = true
 		return true
@@ -530,8 +513,7 @@ func TestClaudeAssistantOfflineListStateRewindAndResend(t *testing.T) {
 	n.claudeV.set("2.1.322")
 	n.setKept([]string{roundConversation}) // as the hub keeps the main/direction assistant conversations listed at rest
 
-	// Idle/at-rest Claude assistant (no live entry in n.procs) is listed from disk with StatusOffline
-	// while still advertising send, rewind, and edit_in_place capabilities (#22457).
+	// Idle/at-rest Claude assistant (no live process-directory entry) is listed from disk as StatusOffline while still advertising send, rewind and edit_in_place (#22457).
 	if roundProc(n) != nil {
 		t.Fatal("expected no live assistant process before rewind")
 	}

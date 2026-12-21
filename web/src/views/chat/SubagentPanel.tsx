@@ -22,7 +22,8 @@ import { AgentMark } from "../../ui/AgentMark";
 import { Button, IconButton, Menu, toast, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
+import { SwarmBoardSlot, SwarmHeaderOwnerContext } from "./SwarmBoardSlot";
 import { openExpanded } from "./expanded";
 import {
   embeddedSubagentStatus,
@@ -432,7 +433,7 @@ function SubagentPanelView({
           <AgentMark agent={agent.agent} label={agent.label} size={13} decorative />
           {provenance && <span data-subagent-provenance className="sr-only">{provenance}</span>}
         </span>
-        <h2 className="min-w-0 flex-1 truncate text-[14px] font-medium text-ink" title={provenance ? `${title} · ${provenance}` : title}>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={provenance ? `${title} · ${provenance}` : title}>
           {title}
         </h2>
         <span
@@ -455,6 +456,13 @@ function SubagentPanelView({
             <span className="text-ink-3">{t("chat-sessionoverview.ended")}</span>
           )}
         </span>
+        <SwarmBoardSlot
+          mid={mid}
+          sid={sid}
+          session={child}
+          working={status === "running"}
+          variant="header"
+        />
         {canStop && (
           <Button
             tone="danger"
@@ -484,7 +492,9 @@ function SubagentPanelView({
         {renderChat ? (
           renderChat({ mid, sid, embedded: true })
         ) : (
-          <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="subagent" />
+          <SwarmHeaderOwnerContext.Provider value={true}>
+            <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="subagent" />
+          </SwarmHeaderOwnerContext.Provider>
         )}
       </div>
     </div>

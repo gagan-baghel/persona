@@ -51,3 +51,40 @@ func TestCanCloseSpaceReadonlyResult(t *testing.T) {
 		})
 	}
 }
+
+func TestCanCloseSpaceGovernedReadonlyResult(t *testing.T) {
+	const space = "example-space"
+	for _, tc := range []struct {
+		name, reviewer                    string
+		inSpace, origin, active, assigned bool
+		source                            string
+		known, readonly, human            bool
+		reason, note                      string
+		want                              bool
+	}{
+		{"original dispatcher", space, true, true, false, false, "", false, true, false, "verified", "", true},
+		{"adoption", space, true, false, true, true, space, true, true, false, "verified", "", true},
+		{"delegation with note", space, true, false, true, true, space, true, true, false, "", "checked", true},
+		{"human delivery", space, true, false, true, true, space, true, true, true, "verified", "", false},
+		{"main origin", space, true, false, true, true, "", true, true, false, "verified", "", false},
+		{"different space", space, true, false, true, true, "other-space", true, true, false, "verified", "", false},
+		{"unconfirmed origin", space, true, false, true, true, space, false, true, false, "verified", "", false},
+		{"another supervisor", space, true, false, true, false, space, true, true, false, "verified", "", false},
+		{"former supervisor", space, true, false, false, true, space, true, true, false, "verified", "", false},
+		{"ordinary member", space, true, false, false, false, space, true, true, false, "verified", "", false},
+		{"direction supervisor", "", true, false, false, true, space, true, true, false, "verified", "", false},
+		{"unknown reviewer space", space, false, false, true, true, space, true, true, false, "verified", "", false},
+		{"blank spaces", " ", true, false, true, true, "", true, true, false, "verified", "", false},
+		{"writable", space, true, false, true, true, space, true, false, false, "verified", "", false},
+		{"missing evidence", space, true, false, true, true, space, true, true, false, " ", "\t", false},
+		{"dispatcher missing evidence", space, true, true, true, true, space, true, true, false, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CanCloseSpaceGovernedReadonlyResult(tc.reviewer, tc.inSpace, tc.origin, tc.active, tc.assigned,
+				tc.source, tc.known, tc.readonly, tc.human, tc.reason, tc.note)
+			if got != tc.want {
+				t.Fatalf("can close = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

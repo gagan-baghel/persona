@@ -363,6 +363,77 @@ class HttpChatActionsTest {
         }
     }
 
+    @Test fun stopBackgroundAndSendUndeliveredEncodesPathForwardsManagerHeaderAndPropagatesErrors() = runBlocking {
+        MockWebServer().use { server ->
+            val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+            val actions = HttpChatActions(
+                slowRequest = { path, method, body ->
+                    http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
+                },
+                request = { path, method, body ->
+                    http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
+                },
+                slowRequestWithHeaders = { path, method, body, headers ->
+                    val builder = Request.Builder().url(server.url(path)).method(method, body)
+                    headers.forEach { (k, v) -> builder.header(k, v) }
+                    http.newCall(builder.build()).execute()
+                },
+            )
+            val session = Session(machineId = "machine", sessionId = "conversation/with#separator", assistant = true, manager = "work")
+            val messageId = "message/with#separator"
+
+            // 200 OK with explicit manager header and URL-encoded path segments.
+            server.enqueue(MockResponse().setBody("""{"ok":true,"stopped_tasks":2}"""))
+            actions.stopBackgroundAndSendUndelivered(session, messageId)
+            val okReq = server.takeRequest()
+            assertEquals("POST", okReq.method)
+            assertEquals(
+                "/api/v1/assistant/conversations/conversation%2Fwith%23separator/undelivered/message%2Fwith%23separator/stop-background-and-send",
+                okReq.path,
+            )
+            assertEquals("{}", okReq.body.readUtf8())
+            assertEquals("work", okReq.getHeader(ManagerHeader))
+
+            // Default manager (null) omits explicit X-Persona-Manager header.
+            server.enqueue(MockResponse().setBody("""{"ok":true,"stopped_tasks":1}"""))
+            actions.stopBackgroundAndSendUndelivered(session.copy(manager = null), "msg-1")
+            val defaultReq = server.takeRequest()
+            assertEquals("/api/v1/assistant/conversations/conversation%2Fwith%23separator/undelivered/msg-1/stop-background-and-send", defaultReq.path)
+            assertNull(defaultReq.getHeader(ManagerHeader))
+
+            // Older hub 404 / 405 and 409 conflict propagate HubFailure with status and hub error text.
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            val notFound = runCatching { actions.stopBackgroundAndSendUndelivered(session, "msg-1") }.exceptionOrNull() as HubFailure
+            assertEquals(404, notFound.status)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(405).setBody("""{"error":"method not allowed"}"""))
+            val notAllowed = runCatching { actions.stopBackgroundAndSendUndelivered(session, "msg-1") }.exceptionOrNull() as HubFailure
+            assertEquals(405, notAllowed.status)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"No background tasks are blocking this message"}"""))
+            val conflict = runCatching { actions.stopBackgroundAndSendUndelivered(session, "msg-1") }.exceptionOrNull() as HubFailure
+            assertEquals(409, conflict.status)
+            assertEquals("No background tasks are blocking this message", conflict.message)
+            server.takeRequest()
+            assertEquals(5, server.requestCount)
+        }
+
+        // CancellationException is never swallowed.
+        val cancelling = HttpChatActions(
+            slowRequest = { _, _, _ -> throw kotlinx.coroutines.CancellationException("cancelled") },
+            request = { _, _, _ -> error("unexpected") },
+        )
+        val cancelled = try {
+            cancelling.stopBackgroundAndSendUndelivered(Session("m", "s", assistant = true), "msg-1")
+            false
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            true
+        }
+        assertTrue(cancelled)
+    }
+
     @Test fun attachPostsToTheSessionAndVerifiesTheAttachedFlag() = runBlocking {
         MockWebServer().use { server ->
             val actions = actions(server)
@@ -708,5 +779,61 @@ class HttpChatActionsTest {
         assertTrue(blank is ChatActionResult.Failed)
         assertTrue((blank as ChatActionResult.Failed).cause is IllegalArgumentException)
         assertEquals(1, slowCalls)
+    }
+
+    @Test fun modesResponseParsesAppliedResumeAndRemainsCompatibleWithOlderHubs() = runBlocking {
+        MockWebServer().use { server ->
+            val actions = actions(server)
+            val stopped = Session(
+                machineId = "m",
+                sessionId = "s-stopped",
+                agent = "claude",
+                status = "offline",
+                permissionMode = "default",
+                capabilities = SessionCapabilities(read = true, terminal = true),
+            )
+
+            server.enqueue(MockResponse().setBody("""{"ok":true,"applied":"resume","changed":true}"""))
+            val resumed = actions.execute(stopped, ChatAction.Modes(permissionMode = "bypassPermissions", model = "claude-opus-4-6", effort = "high"))
+            assertEquals(ChatActionResult.ModesDone(ChatActionResult.APPLIED_RESUME), resumed)
+            assertTrue(resumed.isDone)
+            assertEquals("resume", resumed.modesApplied)
+            val body = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals("bypassPermissions", body["permission_mode"]?.jsonPrimitive?.content)
+            assertEquals("claude-opus-4-6", body["model"]?.jsonPrimitive?.content)
+            assertEquals("high", body["effort"]?.jsonPrimitive?.content)
+
+            // Other explicit applied values are preserved as ModesDone.
+            server.enqueue(MockResponse().setBody("""{"ok":true,"applied":"restart"}"""))
+            assertEquals(ChatActionResult.ModesDone(ChatActionResult.APPLIED_RESTART), actions.execute(stopped, ChatAction.Modes(permissionMode = "bypassPermissions")))
+            server.takeRequest()
+
+            // Older hubs omitting `applied` or returning empty JSON stay ChatActionResult.Done.
+            for (raw in listOf("{}", """{"ok":true}""", """{"ok":true,"applied":""}""", "")) {
+                server.enqueue(MockResponse().setBody(raw))
+                val compat = actions.execute(stopped, ChatAction.Modes(effort = "medium"))
+                assertEquals(ChatActionResult.Done, compat)
+                assertTrue(compat.isDone)
+                assertNull(compat.modesApplied)
+                server.takeRequest()
+            }
+        }
+
+        // Verification (`modesApplied`) reconciles stopped sessions using `requestedModel`, `default` -> `""`, and cleared `bypassPending`.
+        val savedStopped = Session(
+            machineId = "m",
+            sessionId = "s-stopped",
+            agent = "claude",
+            status = "offline",
+            permissionMode = "bypassPermissions",
+            bypassPending = false,
+            model = "claude-sonnet-4-5",
+            requestedModel = "claude-opus-4-6",
+            effort = "high",
+        )
+        assertTrue(modesApplied(savedStopped, ChatAction.Modes(permissionMode = "bypassPermissions", model = "claude-opus-4-6", effort = "high")))
+        assertFalse(modesApplied(savedStopped.copy(bypassPending = true), ChatAction.Modes(permissionMode = "plan")))
+        assertTrue(modesApplied(savedStopped.copy(requestedModel = ""), ChatAction.Modes(model = "default")))
+        assertFalse(modesApplied(savedStopped, ChatAction.Modes(model = "default")))
     }
 }

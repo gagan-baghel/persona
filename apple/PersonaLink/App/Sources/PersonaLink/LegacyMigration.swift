@@ -184,6 +184,15 @@ nonisolated struct LegacyMigration: Sendable {
         }
     }
 
+    static func bundleHasConfiguredUpdater(bundleURL: URL) -> Bool {
+        let infoURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: infoURL),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return false
+        }
+        return AppUpdater.isConfigurationValid(infoDictionary: dict)
+    }
+
     /// Serializes migrations process-wide so launch auto-migration and menu actions never race on global
     /// `SMAppService` registrations, backup copies, or rollback state.
     func migrate(preferredPersonaHome: String? = nil) -> Outcome {
@@ -195,6 +204,7 @@ nonisolated struct LegacyMigration: Sendable {
     private func performMigrate(preferredPersonaHome: String? = nil) -> Outcome {
         let fm = FileManager.default
         guard serviceManager.supportsBundledAgents,
+              Self.bundleHasConfiguredUpdater(bundleURL: bundleURL),
               fm.isExecutableFile(atPath: bundledNodeURL.path),
               fm.isExecutableFile(atPath: bundledLinkURL.path) else {
             return .unsupportedBundle

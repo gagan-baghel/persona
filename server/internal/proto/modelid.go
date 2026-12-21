@@ -181,12 +181,166 @@ func ResolveEffortVariantModel(model, effort string) (string, bool) {
 	}
 	core := TrimModelWindow(trimmed)
 	window := trimmed[len(core):]
-	lower := strings.ToLower(core)
-	for _, level := range EffortLevels {
-		suffix := "-" + level
-		if strings.HasSuffix(lower, suffix) && len(core) > len(suffix) {
-			return core[:len(core)-len(suffix)] + "-" + eff + window, true
+	base, level, ok := SplitModelEffortSuffix(core)
+	if !ok || !slices.Contains(EffortLevels, level) || IsOrchestratorModelID(core) {
+		return trimmed, false
+	}
+	return base + "-" + eff + window, true
+}
+
+// CatalogResolveOptions keeps cross-engine carryover separate from explicit choices.
+type CatalogResolveOptions struct {
+	ClampUnsupported   bool
+	AllowDefaultEffort bool
+	AllowAliasMatch    bool
+}
+
+// CatalogModelMatch describes the offered row and the effort the runtime receives.
+type CatalogModelMatch struct {
+	Matched           bool
+	ConcreteModel     string
+	WireEffort        string
+	EffectiveEffort   string
+	Folded            bool
+	EffortUnsupported bool
+	SupportedEfforts  []string
+}
+
+// SplitModelEffortSuffix recognizes a trailing effort word on a model without its window marker.
+func SplitModelEffortSuffix(id string) (base, effort string, ok bool) {
+	i := strings.LastIndexByte(id, '-')
+	if i > 0 {
+		level := strings.ToLower(id[i+1:])
+		if level != "none" && slices.Contains(EffortWords, level) {
+			return id[:i], level, true
 		}
 	}
-	return trimmed, false
+	return "", "", false
+}
+
+// CatalogVariantGroups indexes offered variants by lower-case base and level.
+// Keep the first advertised spelling and never manufacture a sibling.
+func CatalogVariantGroups(catalog []AgentModel) map[string]map[string]string {
+	groups := make(map[string]map[string]string)
+	for _, row := range catalog {
+		core := TrimModelWindow(row.ID)
+		base, level, ok := SplitModelEffortSuffix(core)
+		if row.Custom || !ok || IsOrchestratorModelID(core) || !slices.Contains(EffortLevels, level) {
+			continue
+		}
+		key := strings.ToLower(base)
+		if groups[key] == nil {
+			groups[key] = make(map[string]string)
+		}
+		if groups[key][level] == "" {
+			groups[key][level] = strings.TrimSpace(row.ID)
+		}
+	}
+	return groups
+}
+
+// ClampEffort picks the strongest supported level no higher than the request,
+// falling back to the weakest when all offered levels are higher.
+func ClampEffort(effort string, supported []string) string {
+	if len(supported) == 0 || slices.Contains(supported, effort) {
+		return effort
+	}
+	at := slices.Index(EffortWords, effort)
+	best, bestAt := supported[0], -1
+	for _, level := range supported {
+		if i := slices.Index(EffortWords, level); i >= 0 && i <= at && i > bestAt {
+			best, bestAt = level, i
+		}
+	}
+	return best
+}
+
+// ResolveCatalogModelEffort validates a logical choice against a concrete launcher catalog.
+func ResolveCatalogModelEffort(catalog []AgentModel, model, effort string, opts CatalogResolveOptions) CatalogModelMatch {
+	model = strings.TrimSpace(model)
+	core := TrimModelWindow(model)
+	if core == "" {
+		return CatalogModelMatch{}
+	}
+	window := model[len(core):]
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	explicit := effort != "" && effort != "auto"
+	orch := IsOrchestratorModelID(core)
+	var row *AgentModel
+	for i := range catalog {
+		m := &catalog[i]
+		if m.Custom || strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		if strings.EqualFold(TrimModelWindow(m.ID), core) {
+			row = m
+			break
+		}
+		if row == nil && !orch && opts.AllowAliasMatch && (SameLauncherModel(core, m.ID) ||
+			SameLauncherModel(core, m.Resolved) || slices.ContainsFunc(m.Aliases, func(a string) bool { return SameLauncherModel(core, a) })) {
+			row = m
+		}
+	}
+	hasExact := row != nil && strings.EqualFold(TrimModelWindow(row.ID), core)
+	base, suffix, hasSuffix := SplitModelEffortSuffix(core)
+	if !hasSuffix || !slices.Contains(EffortLevels, suffix) {
+		base, suffix, hasSuffix = core, "", false
+	}
+	var match CatalogModelMatch
+	var variants map[string]string
+	if !orch && !(hasExact && !hasSuffix && (!explicit || slices.Contains(row.Efforts, effort))) {
+		variants = CatalogVariantGroups(catalog)[strings.ToLower(base)]
+	}
+	if len(variants) > 1 || !hasSuffix && !hasExact && len(variants) == 1 {
+		match.Folded = true
+		for _, level := range EffortLevels {
+			if variants[level] != "" {
+				match.SupportedEfforts = append(match.SupportedEfforts, level)
+			}
+		}
+		switch {
+		case explicit:
+		case hasSuffix:
+			effort = suffix
+		case opts.AllowDefaultEffort:
+			effort = "high"
+			if variants[effort] == "" {
+				effort = match.SupportedEfforts[len(match.SupportedEfforts)-1]
+			}
+			for _, m := range catalog {
+				if _, level, ok := SplitModelEffortSuffix(TrimModelWindow(m.ID)); ok && m.Default && !m.Custom && variants[level] == strings.TrimSpace(m.ID) {
+					effort = level
+					break
+				}
+			}
+		default:
+			return CatalogModelMatch{}
+		}
+	} else if row != nil {
+		match.SupportedEfforts = row.Efforts
+		if orch && explicit {
+			if !opts.ClampUnsupported || !slices.Contains(EffortWords, effort) {
+				return CatalogModelMatch{EffortUnsupported: true}
+			}
+			effort = ""
+		}
+	} else {
+		return CatalogModelMatch{}
+	}
+	if effort != "" && effort != "auto" && (len(match.SupportedEfforts) > 0 && !slices.Contains(match.SupportedEfforts, effort) || !slices.Contains(EffortWords, effort)) {
+		if !opts.ClampUnsupported || !slices.Contains(EffortWords, effort) {
+			return CatalogModelMatch{EffortUnsupported: true, SupportedEfforts: match.SupportedEfforts}
+		}
+		effort = ClampEffort(effort, match.SupportedEfforts)
+	}
+	match.Matched, match.EffectiveEffort = true, effort
+	if match.Folded {
+		match.ConcreteModel = variants[effort]
+	} else {
+		match.ConcreteModel, match.WireEffort = strings.TrimSpace(row.ID), effort
+	}
+	if window != "" && TrimModelWindow(match.ConcreteModel) == match.ConcreteModel {
+		match.ConcreteModel += window
+	}
+	return match
 }

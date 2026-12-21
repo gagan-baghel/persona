@@ -56,10 +56,12 @@ vi.mock("../../lib/store", async (orig) => {
 });
 
 import { t } from "../../i18n";
-import { loadRoutedItem, reloadInbox, resetInboxForTests, setDone, type InboxItem } from "../../lib/inbox";
+import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { loadRoutedItem, setDone } from "../../lib/inbox-more";
 import { getState } from "../../lib/store";
 import { resetMailForTests } from "../../lib/mail";
 import { Inbox } from "./Inbox";
+import { iconStroke } from "../../ui/icons";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -191,7 +193,7 @@ describe("inbox groups (#2059)", () => {
     expect(jump).not.toBeNull();
     const arrow = jump!.querySelector('svg[width="10"]');
     expect(arrow?.querySelector("path")?.getAttribute("d")).toBeTruthy();
-    expect(arrow?.getAttribute("stroke-width")).toBe("2.4");
+    expect(arrow?.getAttribute("stroke-width")).toBe(String(iconStroke(10)));
     await click(jump);
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     expect([...document.querySelectorAll('[role="menuitem"]')].some(item => item.textContent?.includes("7 天前"))).toBe(true);

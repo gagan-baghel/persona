@@ -1,6 +1,6 @@
 import type { DirectionHome, DirectionNode } from '../core/Directions';
 import { directionAttentionCount } from '../core/Directions';
-import { effectiveConversationPins } from '../core/ConversationPins';
+import { effectiveConversationPins, isDirectionLeader } from '../core/ConversationPins';
 import type { ConversationPin } from '../core/ConversationPins';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
@@ -16,6 +16,7 @@ import { DirectionBranchContents, DirectionBranchControl, DirectionBranchStatus 
 export struct SidebarConversationLabel {
   @Require @Param model: ClientModel;
   @Require @Param row: ResourceRow;
+  @Require @Param showDirectionBadges: boolean;
   @Param compact: boolean = false;
   @Param showDetail: boolean = false;
 
@@ -25,9 +26,16 @@ export struct SidebarConversationLabel {
       .filter((value: string) => value.length > 0).join(' · ');
   }
 
+  @Computed get showsDirectionBadge(): boolean {
+    return this.showDirectionBadges && isDirectionLeader(Wire.parse(this.model.sidebarConfig), this.row.session || this.row.id);
+  }
+
   build() {
     Row({ space: Tokens.inset }) {
-      SymbolGlyph(Symbols.spaces).fontSize(Tokens.symbolFont).fontColor([Colors.secondary]).width(Tokens.symbol)
+      SymbolGlyph(this.showsDirectionBadge ? $r('sys.symbol.compass') : Symbols.spaces)
+        .fontSize(Tokens.symbolFont)
+        .fontColor([this.showsDirectionBadge ? Colors.link : Colors.secondary])
+        .width(Tokens.symbol)
       Column({ space: Tokens.fine }) {
         Text(this.row.title || this.row.id)
           .fontSize(Tokens.typeSize('bodyUi', this.compact))

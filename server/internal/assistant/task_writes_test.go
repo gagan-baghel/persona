@@ -40,7 +40,7 @@ func TestCoreTaskWritesShareTheTodoLedger(t *testing.T) {
 	done := decodeTaskReply[assistantwire.TaskWriteReply](t, e.must(http.MethodPatch, core, `{"done":true}`)).Task
 	state := decodeTaskReply[taskDetails](t, e.must(http.MethodGet, core, "")).Task
 	if state.Phase != assistantwire.CoreTaskPhaseDone || state.Notes != "Revised draft" || !state.Quiet ||
-		done.DoneAt.IsZero() || state.DoneAt == nil || !state.DoneAt.Equal(done.DoneAt) {
+		done.DoneAt.IsZero() || state.DoneAt.IsZero() || !state.DoneAt.Equal(done.DoneAt) {
 		t.Fatalf("Core detail after alternating writes: %+v, receipt %+v", state, done)
 	}
 	row, err := st.GetTodo(t.Context(), id)

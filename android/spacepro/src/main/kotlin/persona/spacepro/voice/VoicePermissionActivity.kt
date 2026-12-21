@@ -20,8 +20,9 @@ class VoicePermissionActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val requestId = intent?.getLongExtra(EXTRA_PERMISSION_REQUEST_ID, 0L)?.takeIf { it > 0L }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            SpatialAppController.shared.onVoicePermissionResult(applicationContext, granted = true)
+            SpatialAppController.shared.onVoicePermissionResult(applicationContext, granted = true, requestId = requestId)
             finish()
             return
         }
@@ -33,17 +34,23 @@ class VoicePermissionActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_CODE) return
+        val requestId = intent?.getLongExtra(EXTRA_PERMISSION_REQUEST_ID, 0L)?.takeIf { it > 0L }
         val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-        SpatialAppController.shared.onVoicePermissionResult(applicationContext, granted)
+        SpatialAppController.shared.onVoicePermissionResult(applicationContext, granted, requestId = requestId)
         finish()
     }
 
     companion object {
         private const val REQUEST_CODE = 0x5650
+        private const val EXTRA_PERMISSION_REQUEST_ID = "persona.spacepro.EXTRA_PERMISSION_REQUEST_ID"
 
-        fun launch(context: Context) {
+        fun launch(context: Context, requestId: Long = 0L) {
             context.startActivity(
-                Intent(context, VoicePermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(context, VoicePermissionActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .apply {
+                        if (requestId > 0L) putExtra(EXTRA_PERMISSION_REQUEST_ID, requestId)
+                    },
             )
         }
     }

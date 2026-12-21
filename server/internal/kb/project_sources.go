@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -99,6 +100,9 @@ func (e *Engine) projectSourceUpdate(id string, u *UserUpdate) error {
 				blocked = append(blocked, field)
 			}
 		}
+		if u.Refresh { // a reference-only project has no summary to rewrite: the mark would never clear
+			blocked = append(blocked, "refresh")
+		}
 		if len(blocked) > 0 {
 			return fmt.Errorf("%w: cannot save %s", ErrReferenceOnly, strings.Join(blocked, ", "))
 		}
@@ -195,7 +199,10 @@ func (e *Engine) projectSources(p *Project, catalog func() map[string]kbwire.Pro
 	}
 	for _, ref := range p.Items {
 		if kind, id, ok := strings.Cut(ref, "/"); ok && slices.Contains([]string{KindDoc, KindMeeting, KindEvent}, kind) {
-			if item, ok := e.Store.Item(kind, id); ok {
+			if item, ok, _ := e.Store.itemMetadata(context.Background(), kind, id); ok {
+				if item.MetadataOnly() {
+					continue
+				}
 				if key, link := canonicalSourceURL(item.URL); key != "" {
 					add(kbwire.ProjectSource{ID: key, URL: link}, ref)
 					continue

@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_overview_title">セッションの概要</string>
-    <string name="chat_overview_section_environment">環境</string>
+    <string name="chat_overview_section_environment">実行環境</string>
     <string name="chat_overview_section_context">コンテキスト</string>
     <string name="chat_overview_section_subagents">サブエージェント</string>
     <string name="chat_overview_section_background">バックグラウンドタスク</string>
     <string name="chat_overview_computer">コンピュータ</string>
     <string name="chat_overview_subagents_running_count">%1$d 件が実行中</string>
-    <string name="chat_overview_subagents_ended_count">%1$d 件終了</string>
+    <string name="chat_overview_subagents_ended_count">%1$d 件が終了</string>
     <string name="chat_overview_subagents_running_group">実行中 · %1$d</string>
     <string name="chat_overview_subagents_ended_group">終了 · %1$d</string>
-    <string name="chat_overview_subagents_needs_you">確認待ち</string>
+    <string name="chat_overview_subagents_needs_you">要対応</string>
     <string name="chat_overview_subagents_button_running">サブエージェント：%1$d 件が実行中</string>
-    <string name="chat_overview_subagents_button_needs_you">サブエージェント：%1$d 件が確認待ち</string>
+    <string name="chat_overview_subagents_button_needs_you">サブエージェント：要対応 %1$d 件</string>
     <string name="chat_overview_background_open_all">バックグラウンドタスクをすべて表示</string>
     <string name="chat_subagent_view_full">すべて表示</string>
     <string name="chat_topics_title">今回の話題</string>
@@ -23,8 +23,8 @@
     <string name="chat_topics_resolved">解決済み</string>
     <string name="chat_topics_other">その他</string>
     <string name="chat_topics_group_count">%1$s · %2$d</string>
-    <string name="chat_topics_count_needs_action">対応が必要%1$d件</string>
-    <string name="chat_topics_count_handed_off">引き継ぎ済み%1$d件</string>
+    <string name="chat_topics_count_needs_action">対応が必要 %1$d</string>
+    <string name="chat_topics_count_handed_off">引き継ぎ済み %1$d</string>
     <string name="chat_topics_count_resolved">解決済み%1$d件</string>
     <string name="chat_topics_fresh">記録された議題は最新です</string>
     <string name="chat_topics_stale">新しい内容の整理待ちです</string>
@@ -36,7 +36,7 @@
     <string name="chat_topics_refresh">再整理</string>
     <string name="chat_topics_refreshing">整理中…</string>
     <string name="chat_topics_add">漏れを追加</string>
-    <string name="chat_topics_add_title">漏れた議題を追加</string>
+    <string name="chat_topics_add_title">漏れを追加</string>
     <string name="chat_topics_add_field_title">議題</string>
     <string name="chat_topics_add_field_title_placeholder">話した内容や対応が必要な項目</string>
     <string name="chat_topics_add_field_resolution">結論メモ</string>
@@ -44,7 +44,7 @@
     <string name="chat_topics_add_submit">追加</string>
     <string name="chat_topics_resolve">解決済みにする</string>
     <string name="chat_topics_resolve_title">議題を解決済みにする</string>
-    <string name="chat_topics_resolve_done_preset">対応済み</string>
+    <string name="chat_topics_resolve_done_preset">完了</string>
     <string name="chat_topics_resolve_wont_do_preset">対応しないことに決定</string>
     <string name="chat_topics_resolve_confirm">保存</string>
     <string name="chat_topics_reopen">再開する</string>
@@ -52,8 +52,8 @@
     <string name="chat_topics_delete_title">この議題を削除しますか？</string>
     <string name="chat_topics_delete_message">削除した議題は振り返りから取り除かれ、自動整理で復元されません。</string>
     <string name="chat_topics_more_actions">議題の操作</string>
-    <string name="chat_topics_jump_source">元のメッセージへ</string>
-    <string name="chat_topics_source_missing">元のメッセージを開けません</string>
+    <string name="chat_topics_jump_source">元の発言へ</string>
+    <string name="chat_topics_source_missing">元のメッセージは利用できません</string>
     <string name="chat_topics_open_todo">ToDoを開く</string>
     <string name="chat_topics_todo_needs_you">要対応</string>
     <string name="chat_topics_todo_working">作業中</string>
@@ -61,9 +61,9 @@
     <string name="chat_topics_todo_ready">完了したばかり</string>
     <string name="chat_topics_todo_done">完了</string>
     <string name="chat_topics_todo_canceled">キャンセル済み</string>
-    <string name="chat_topics_todo_failed">起動失敗</string>
+    <string name="chat_topics_todo_failed">開始に失敗</string>
     <string name="chat_topics_todo_todo">未着手</string>
-    <string name="chat_topics_todo_someday">いつか</string>
+    <string name="chat_topics_todo_someday">いつかやる</string>
     <string name="chat_topics_todo_missing">ToDoが見つかりません</string>
     <string name="chat_topics_todo_unknown">ToDoの状態不明</string>
     <string name="chat_topics_action_failed">議題を更新できませんでした</string>

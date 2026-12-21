@@ -8,7 +8,7 @@ import (
 )
 
 // TestEvictFilesKeepsLiveAssistantProcs verifies that running headless assistant
-// processes registered in n.procs are never evicted from n.files when opening
+// processes registered in the process directory are never evicted from n.files when opening
 // more than maxFiles transcripts, while exited procs and offline sessions are
 // evicted in LRU order.
 func TestEvictFilesKeepsLiveAssistantProcs(t *testing.T) {
@@ -33,10 +33,10 @@ func TestEvictFilesKeepsLiveAssistantProcs(t *testing.T) {
 
 	n.mu.Lock()
 	for i := 0; i < liveCount; i++ {
-		n.procs[id(i)] = &assistantProc{id: id(i), agent: "claude", exited: make(chan struct{})}
+		n.processes.Register(id(i), "", &assistantProc{id: id(i), agent: "claude", exited: make(chan struct{})})
 	}
-	// An exited process still present in n.procs is not live and must remain evictable.
-	n.procs[id(liveCount)] = &assistantProc{id: id(liveCount), agent: "claude", exited: exited}
+	// An exited process still present in the process directory is not live and must remain evictable.
+	n.processes.Register(id(liveCount), "", &assistantProc{id: id(liveCount), agent: "claude", exited: exited})
 	n.mu.Unlock()
 
 	for i := 0; i < total; i++ {
@@ -82,7 +82,7 @@ func TestEvictFilesKeepsLiveAssistantProcs(t *testing.T) {
 			sid := id(1000 + i)
 			writeCodexToolLines(t, filepath.Join(dir2, sid+".jsonl"), 0, 1)
 			n2.mu.Lock()
-			n2.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
+			n2.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})})
 			n2.mu.Unlock()
 			if _, err := n2.file(sid); err != nil {
 				t.Fatalf("open live %d: %v", i, err)

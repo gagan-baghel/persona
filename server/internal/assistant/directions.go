@@ -1,23 +1,21 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
+	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -87,30 +85,12 @@ type leaderTold struct {
 	Ended   bool   `json:"ended,omitempty"`
 }
 
-// titlePrefix is an assistant conversation title's "MMDD | kind | " (titles.go), which a direction's name leaves out.
-var titlePrefix = lazyre.New(`^\s*\d{4}\s*\|[^|]*\|\s*`)
-
-// titleRole is the wrapping a leader's title often has when its first message set its role ("你是「基建」这条线的主管…",
-// i18n-ignore: matches the owner's own words): the name is what the brackets hold (#3744).
-var titleRole = lazyre.New(`^你是「([^」]+)」`) // i18n-ignore
-
-// directionName is what a direction is called (#3679): the name the owner or the secretary gave it, else its
-// knowledge-base project's name, else its conversation's title without the "MMDD | kind | " prefix and, when what is
-// left starts 你是「X」 (a role given in the first message), just X (the title as it is when nothing is left).
 func directionName(d *direction, title, projectName string) string {
-	if d != nil && d.Name != "" {
-		return d.Name
+	explicit := ""
+	if d != nil {
+		explicit = d.Name
 	}
-	if projectName != "" {
-		return projectName
-	}
-	if t := strings.TrimSpace(titlePrefix.ReplaceAllString(title, "")); t != "" {
-		if m := titleRole.FindStringSubmatch(t); m != nil && strings.TrimSpace(m[1]) != "" {
-			return strings.TrimSpace(m[1])
-		}
-		return t
-	}
-	return title
+	return convpins.DirectionName(explicit, title, projectName)
 }
 
 // projectNames are the knowledge base's names of the projects slugs name, by slug (one missing from the knowledge base
@@ -174,6 +154,7 @@ func nameOf(d *direction, title string, pn map[string]string, ok bool) string {
 }
 
 type directionBook struct {
+	seats      supervisionstore.Cache
 	mu         sync.Mutex
 	loaded     bool
 	m          map[string]*direction // by leader conversation id
@@ -188,6 +169,7 @@ type directionBook struct {
 	inflight  map[string]*notesFlight
 	ownerSeen map[string][]string
 	namedOn   uint64
+	handoffs  convpins.DirectionHandoff
 }
 
 // clock is now on b's clock; b.mu is held.
@@ -251,6 +233,7 @@ func (s *Service) saveDirectionsCheckedLocked(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	defer s.directions.seats.Invalidate()
 	return st.PutSetting(ctx, directionsKey, s.directions.m)
 }
 
@@ -287,22 +270,8 @@ func (s *Service) directionMachineNow(ctx context.Context, id string) string {
 // routed machine, the background supervisor's machine, the persisted direction record's machine for a
 // conversation-backed direction, else the computer listing id as an assistant conversation, else cfg.MachineID.
 func (s *Service) directionMachine(ctx context.Context, cfg Settings, id string) string {
-	if id == "" {
-		return cfg.MachineID
-	}
-	if cfg.Main != "" && id == cfg.Main {
-		return cfg.mainRouteMachine()
-	}
-	if cfg.BackgroundSupervisor != "" && id == cfg.BackgroundSupervisor {
-		return cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID)
-	}
-	if d := s.directionOf(id); d != nil && d.Outside == nil && d.MachineID != "" {
-		return d.MachineID
-	}
-	if m := s.conversationMachineWithSettings(ctx, cfg, id); m != "" {
-		return m
-	}
-	return cfg.MachineID
+	m, _, _ := s.lookupConversationMachine(ctx, cfg, id, 1)
+	return m
 }
 
 // activeLeaderMachines returns distinct computers hosting active conversation-backed direction leaders
@@ -594,14 +563,7 @@ func directionLeaderView(id string, d *direction, title string, pnames map[strin
 // told of (installed after they were made); the events keep it up to date from then on.
 func (s *Service) directionRoutes() {
 	s.handle("GET /api/v1/assistant/leaders", func(w http.ResponseWriter, r *http.Request) {
-		list, err := s.directionList(r.Context())
-		if err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, err)
-			return
-		}
-		raw, _ := json.Marshal(map[string]any{"leaders": list})
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write(raw)
+		supervisionstore.Leaders(s.supervisors(r.Context()), w, r, s.directionList, s.privateSupervisor)
 	})
 }
 
@@ -609,14 +571,9 @@ func (s *Service) directionList(ctx context.Context) ([]leaderView, error) {
 	titles, ok := s.conversationTitles()
 	pnames, pok := s.projectNames(ctx, s.directionProjects(ctx)...)
 	cfg := s.settings(ctx)
-	rank := make(map[string]int, len(cfg.Leaders))
-	for _, id := range cfg.Leaders {
-		if id == "" || id == cfg.Main {
-			continue
-		}
-		if _, exists := rank[id]; !exists {
-			rank[id] = len(rank)
-		}
+	terms, rank, err := s.supervisors(ctx).Directions(ctx, cfg.Leaders)
+	if err != nil {
+		return nil, err
 	}
 	b := &s.directions
 	b.mu.Lock()
@@ -625,26 +582,23 @@ func (s *Service) directionList(ctx context.Context) ([]leaderView, error) {
 		return nil, errors.New("the leaders could not be read")
 	}
 	list := make([]leaderView, 0, len(b.m))
-	for id, d := range b.m {
-		list = append(list, directionLeaderView(id, d, titles[id].title, pnames, pok))
+	if terms == nil {
+		for id, d := range b.m {
+			list = append(list, directionLeaderView(id, d, titles[id].title, pnames, pok))
+		}
+	} else {
+		for id, term := range terms {
+			var d direction
+			if detail := b.m[id]; detail != nil {
+				d = *detail
+			}
+			d.Name, d.Notes, d.MachineID, d.At, d.EndedAt = term.Name, term.Notes, term.MachineID, term.CreatedAt, term.EndedAt
+			d.Outside = (*directionOutside)(term.Binding)
+			list = append(list, directionLeaderView(id, &d, titles[id].title, pnames, pok))
+		}
 	}
 	b.mu.Unlock()
-	slices.SortFunc(list, func(a, b leaderView) int {
-		if a.Ended != b.Ended {
-			return cond(a.Ended, 1, -1)
-		}
-		if !a.Ended {
-			ra, oka := rank[a.ID]
-			rb, okb := rank[b.ID]
-			if oka != okb {
-				return cond(oka, -1, 1)
-			}
-			if oka && ra != rb {
-				return cmp.Compare(ra, rb)
-			}
-		}
-		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID))
-	})
+	supervisionstore.SortLeaders(list, rank, func(v leaderView) (string, bool, time.Time) { return v.ID, v.Ended, v.At })
 	return list, nil
 }
 
@@ -687,51 +641,55 @@ func (s *Service) conversationMachine(ctx context.Context, sid, machine string) 
 }
 
 func (s *Service) conversationMachineWithSettings(ctx context.Context, cfg Settings, sid string) string {
-	if sid == "" {
-		return cfg.MachineID
-	}
-	if cfg.Main != "" && cfg.Main == sid {
-		return cfg.mainRouteMachine()
-	}
-	var found []proto.Session
-	if s.devs != nil {
-		for _, m := range s.strictFleetMachines() {
-			if sess, ok := s.devs.Session(m.ID, sid); ok && (m.isAssistant(sess) || sess.LogicalPlaceholder && sess.Assistant) {
-				sess.MachineID = m.ID
-				found = append(found, sess)
-			}
+	m, _, _ := s.lookupConversationMachine(ctx, cfg, sid, 0)
+	return m
+}
+
+func (s *Service) lookupConversationMachine(ctx context.Context, cfg Settings, sid string, mode int) (string, bool, error) {
+	find := func(strict bool) ([]proto.Session, bool) {
+		if s.devs != nil {
+			return swarmboard.CollectSessions(s.strictFleetMachines(), func(m fleetMachine) (string, proto.Session, bool, bool) {
+				sess, ok := s.devs.Session(m.ID, sid)
+				return m.ID, sess, m.isAssistant(sess) || sess.LogicalPlaceholder && sess.Assistant, ok
+			}, s.isAssistantRow, strict)
 		}
-	} else {
-		if cfg.MachineID != "" {
-			if sess, ok := s.session(ctx, cfg.MachineID, sid); ok && sess.Assistant {
-				sess.MachineID = cfg.MachineID
-				found = append(found, sess)
-			}
+		return swarmboard.CollectSessions(append([]Device{{ID: cfg.MachineID}}, s.devices(ctx)...), func(d Device) (string, proto.Session, bool, bool) {
+			sess, ok := s.session(ctx, d.ID, sid)
+			return d.ID, sess, sess.Assistant, d.ID != "" && ok
+		}, s.isAssistantRow, strict)
+	}
+	logical := func() (string, bool, bool) {
+		rows, _, err := s.logicalHistory().LogicalIndex()
+		if err != nil {
+			return "", false, false
 		}
-		for _, d := range s.devices(ctx) {
-			if d.ID != "" && d.ID != cfg.MachineID {
-				if sess, ok := s.session(ctx, d.ID, sid); ok && sess.Assistant {
-					sess.MachineID = d.ID
-					found = append(found, sess)
-				}
-			}
+		return swarmboard.FindLogical(rows, sid)
+	}
+	dirM := func() string {
+		if d := s.directionOf(sid); d != nil && d.EndedAt == nil && d.Outside == nil {
+			return d.MachineID
 		}
+		return ""
 	}
-	if best := s.dedupeAssistantConversations(cfg, found); len(best) > 0 {
-		return best[0].MachineID
-	}
-	if d := s.directionOf(sid); d != nil && d.Outside == nil && d.MachineID != "" {
-		return d.MachineID
-	}
-	if m := s.originMachine(ctx, sid); m != "" {
-		if _, ok := s.device(ctx, m); ok {
-			return m
-		}
-	}
-	if m := s.titleMachine(ctx, sid); m != "" {
-		if _, ok := s.device(ctx, m); ok {
-			return m
-		}
-	}
-	return cfg.MachineID
+	return swarmboard.ResolveMachine(sid, mode, cfg.Main, cfg.mainRouteMachine(), cfg.BackgroundSupervisor, cfg.BackgroundSupervisorMachineID, cfg.MachineID,
+		find, func(rows []proto.Session) []proto.Session { return s.dedupeAssistantConversations(cfg, rows) }, logical,
+		dirM, func() string { return s.originMachine(ctx, sid) }, func() string { return s.titleMachine(ctx, sid) },
+		func(m string) bool { _, ok := s.device(ctx, m); return ok })
+}
+
+type swarmBoardHost struct{ s *Service }
+
+func (h swarmBoardHost) ValidConversationID(id string) bool { return validSessionID(id) }
+func (h swarmBoardHost) HiddenFromExtension(ctx context.Context, id string) bool {
+	return h.s.feedHiddenFromExtension(ctx, id)
+}
+func (h swarmBoardHost) ResolveSwarmConversationMachine(ctx context.Context, id string) (string, bool, error) {
+	return h.s.lookupConversationMachine(ctx, h.s.settings(ctx), id, swarmboard.ResolveStrict)
+}
+func (h swarmBoardHost) ReadSwarmBoard(ctx context.Context, machineID string, req proto.SwarmRequest) (proto.SwarmBoard, error) {
+	var board proto.SwarmBoard
+	return board, h.s.call(ctx, machineID, proto.MethodSessionSwarm, req, &board)
+}
+func (h swarmBoardHost) WriteSwarmJSON(ctx context.Context, w http.ResponseWriter, id string, value any) {
+	h.s.writeConversationJSON(ctx, w, id, value)
 }

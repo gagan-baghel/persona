@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -66,11 +65,10 @@ func (host settingsHost) CurrentModuleSnapshot() settings.ModuleSnapshot {
 
 // loadModules seals the Core route bindings and supplies the ports once per Manager.
 func (s *Service) loadModules(mods []modapi.Module, off []string) {
-	if _, compiled := builtinext.LookupProgram(briefingadapt.ID); compiled {
-		s.backgroundComponents.briefing = s.newBriefing(briefingadapt.Installed(func() any { return s.ext }))
-	}
+	s.backgroundComponents.briefing = s.newBriefing(briefingadapt.Installed(func() any { return s.ext }))
 	s.origins.publishing = webpublishadapt.Bind(webPublishHost{viewsHost{s, s, s, s}}, func() any { return s.ext }, s.appCall)
-	s.moduleChanges = settings.NewModuleChanges(func(_ context.Context, sw ModuleSwitch) error {
+	s.moduleChanges = settings.NewModuleChanges(func(ctx context.Context, sw ModuleSwitch) error {
+		before := s.moduleRuntime.Current()
 		return s.moduleRuntime.Publish(sw, func(toolsChanged bool) {
 			if ext, ok := s.ext.(interface{ SyncModules(moduleswitch.Set) }); ok {
 				ext.SyncModules(s.moduleRuntime.Current().Switch())
@@ -78,7 +76,10 @@ func (s *Service) loadModules(mods []modapi.Module, off []string) {
 			if toolsChanged {
 				s.mcpChanges.Notify()
 			}
-			if hub, ok := s.hub.(interface{ PublishManagerStatus() }); ok {
+			if !slices.Equal(before.Kernel().Modules(), s.moduleRuntime.Current().Kernel().Modules()) {
+				broadcastSettingsChanged(ctx, s)
+			}
+			if hub, ok := s.currentHub().(interface{ PublishManagerStatus() }); ok {
 				hub.PublishManagerStatus()
 			}
 		})
@@ -103,13 +104,11 @@ func reservedCoreToolNames() map[string]bool {
 	for _, name := range slices.Concat(agentKnowledgeToolNames, toolfold.TaskKernelToolNames) {
 		out[name] = true
 	}
-	for _, name := range append(slices.Clone(toolNames), ownerActionPrepareTool, "todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "health_intake", "health_strength", "urgent_call", knowledge.FolderSearchTool, knowledge.FolderReadTool, spaceStateTool, externalSourcesReadTool, externalSourcesWriteTool,
+	for _, name := range append(slices.Clone(toolNames), ownerActionPrepareTool, "todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "health_intake", "health_strength", "urgent_call", knowledge.FolderSearchTool, knowledge.FolderReadTool, spaceStateTool, externalSourcesReadTool, externalSourcesWriteTool, "kb_graph", "kb_relations",
 		"resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel", assistantwire.ResourceLaneTool, assistantwire.ResourceLaneControlTool, expandEventTool, channelroute.ReplyTool) {
 		out[name] = true
 	}
-	// Names a provider seam serves are not a kernel module's to take: the knowledge-history module's four
-	// kb_history_* tools are declared in its module.json mcp_tools and listed through knowledgeuihost.Tools. In a
-	// build without the seam the list is empty.
+	// Reserve the original history tools before installation discovery.
 	for _, name := range knowledgeuihost.Tools(moduleswitch.Set{}) {
 		out[name] = true
 	}
@@ -132,7 +131,11 @@ func (weekly weeklySettings) PrepareChange(ctx context.Context, raw json.RawMess
 }
 
 func (s *Service) moduleFeatures() []string {
-	return s.moduleChanges.Features(s.runCtx(), s.moduleRuntime.Current().Features())
+	features := s.moduleRuntime.Current().Features()
+	if s.ext == nil && knowledgeuihost.InBuild(s.moduleSwitch) {
+		return append(features, "module."+knowledgeuihost.ModuleID)
+	}
+	return s.moduleChanges.Features(s.runCtx(), features)
 }
 
 // moduleTools are the loaded modules' MCP definitions. Off modules and unavailable tools contribute none.
@@ -196,6 +199,10 @@ func moduleStored(v Settings, key string) json.RawMessage {
 	return nil
 }
 
+func (host settingsHost) ReversibleSettingsEnabled(ctx context.Context) bool {
+	return host.s.reversibleSettingsEnabled(ctx)
+}
+
 func (host settingsHost) ReadModuleValue(ctx context.Context, key string) json.RawMessage {
 	return moduleStored(host.s.settings(ctx), key)
 }
@@ -213,7 +220,7 @@ func (host settingsHost) UpdateModuleValue(ctx context.Context, key string, assi
 func unavailableModuleSetting(key string) error { return settings.UnavailableModuleSetting(key) }
 
 // briefingWaits are the wait rules of the routine facts' module for the settings v; false when no module gives the
-// routine facts (the briefing is off or not compiled in).
+// routine facts (no verified provider is enabled).
 func (s *Service) briefingWaits(ctx context.Context, v Settings) (briefingadapt.WaitRules, bool) {
 	if !s.backgroundComponents.briefing.Enabled(ctx) {
 		return nil, false

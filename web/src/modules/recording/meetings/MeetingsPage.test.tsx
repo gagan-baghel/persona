@@ -322,4 +322,179 @@ describe("MeetingsPage speech setup offer", () => {
     expect(apiMock.setupPosts).toEqual([{}]);
     expect(host.querySelector('[data-testid="speech-setup-offer"]')).toBeNull();
   });
+
+  it("offers a subtle secondary action to open Settings › Integrations for another speech service", async () => {
+    window.history.replaceState(null, "", "/meetings");
+    await open();
+    const otherBtn = host.querySelector('[data-testid="speech-setup-other-service"]') as HTMLButtonElement | null;
+    expect(otherBtn).not.toBeNull();
+    await act(async () => {
+      otherBtn!.click();
+    });
+    expect(window.location.pathname + window.location.search).toBe("/settings?tab=integrations");
+  });
+});
+
+describe("MeetingsPage hub recorder failure rollback and unmount completion", () => {
+  it("exits live view with an error alert when audio.start fails, then starts normally on retry", async () => {
+    apiMock.ready = true;
+    localStorage.setItem("persona.meetings.consented.hub", "1");
+
+    const { MeetingsPage } = await import("./MeetingsPage");
+    const recorder = await import("./recorder");
+
+    let failStart = true;
+    const closeSpy = vi.fn();
+    const sock = {
+      binaryType: "",
+      readyState: 1,
+      onopen: null as ((e: unknown) => void) | null,
+      onmessage: null as ((e: { data: unknown }) => void) | null,
+      onclose: null as ((e: unknown) => void) | null,
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    const emptyKept = {
+      save: async () => {},
+      add: async () => {},
+      read: async () => [],
+      bounds: async () => null,
+      drop: async () => {},
+      remove: async () => {},
+      forget: async () => {},
+      meetings: async () => [],
+    };
+    recorder.setRecorderDeps({
+      openAudio: async () => ({
+        shared: false,
+        start: async () => {
+          if (failStart) throw new Error("audio_worklet_failed");
+        },
+        pause: () => {},
+        onShareEnded: () => {},
+        close: closeSpy,
+      }),
+      openSocket: () => sock,
+      upload: async () => ({ transcription: "hub" }),
+      kept: emptyKept,
+      locks: null,
+      setTimer: () => 0,
+      clearTimer: () => {},
+    });
+
+    await act(async () => root.render(<MeetingsPage />));
+    await act(async () => {});
+
+    // Attempt 1: audio.start rejects -> must return to QuickStart with alert, never stay in fake live view.
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {});
+
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="meeting-live"]')).toBeNull();
+    expect(host.querySelector('[data-testid="meeting-quick-start"]')).not.toBeNull();
+    const alert = host.querySelector('[data-testid="meeting-failed"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent?.trim().length).toBeGreaterThan(0);
+
+    // Attempt 2: audio.start succeeds -> transitions cleanly to LiveMeeting in recording phase.
+    failStart = false;
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {});
+
+    const live = host.querySelector('[data-testid="meeting-live"]');
+    expect(live).not.toBeNull();
+    expect(live?.getAttribute("data-phase")).toBe("recording");
+    expect(host.querySelector('[data-testid="meeting-failed"]')).toBeNull();
+
+    await act(async () => {
+      await recorder.stopRecording();
+      recorder.clearRecording();
+    });
+    await act(async () => {});
+  });
+
+  it("keeps finishing state intact when MeetingsPage unmounts while a complete upload is in flight", async () => {
+    apiMock.ready = true;
+    localStorage.setItem("persona.meetings.consented.hub", "1");
+
+    const { MeetingsPage } = await import("./MeetingsPage");
+    const recorder = await import("./recorder");
+
+    const rows = new Map<string, unknown>();
+    const forgetSpy = vi.fn(async (id: string) => void rows.delete(id));
+    let resolveComplete!: (v: { transcription: string }) => void;
+    let completeStarted = false;
+    const sock = {
+      binaryType: "",
+      readyState: 1,
+      onopen: null as ((e: unknown) => void) | null,
+      onmessage: null as ((e: { data: unknown }) => void) | null,
+      onclose: null as ((e: unknown) => void) | null,
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    recorder.setRecorderDeps({
+      openAudio: async () => ({
+        shared: false,
+        start: async () => {},
+        pause: () => {},
+        onShareEnded: () => {},
+        close: () => {},
+      }),
+      openSocket: () => sock,
+      upload: async (_id, body) => {
+        if (body.complete) {
+          completeStarted = true;
+          return await new Promise((res) => (resolveComplete = res));
+        }
+        return { transcription: "hub" };
+      },
+      uploadAudio: async () => ({ gaps: [] }),
+      kept: {
+        save: async (m) => void rows.set(m.id, m),
+        add: async () => {},
+        read: async () => [],
+        bounds: async () => null,
+        drop: async () => {},
+        remove: async () => {},
+        forget: forgetSpy,
+        meetings: async () => [...rows.values()] as never,
+      },
+      locks: null,
+      setTimer: () => 0,
+      clearTimer: () => {},
+    });
+
+    await act(async () => root.render(<MeetingsPage />));
+    await act(async () => {});
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {});
+    expect(recorder.recording()?.phase).toBe("recording");
+
+    let stopping!: Promise<void>;
+    await act(async () => {
+      stopping = recorder.stopRecording();
+    });
+    expect(completeStarted).toBe(true);
+    expect(forgetSpy).not.toHaveBeenCalled();
+
+    // Switching pages unmounts MeetingsPage while complete upload is still pending.
+    act(() => root.unmount());
+    root = createRoot(host);
+    expect(forgetSpy).not.toHaveBeenCalled();
+    expect(rows.size).toBe(1);
+
+    resolveComplete({ transcription: "hub" });
+    await stopping;
+    expect(forgetSpy).toHaveBeenCalledTimes(1);
+    expect(rows.size).toBe(0);
+    expect(recorder.recording()?.phase).toBe("ended");
+    recorder.clearRecording();
+  });
 });

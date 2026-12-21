@@ -14,11 +14,14 @@ import (
 )
 
 func TestMacLinkPlist(t *testing.T) {
-	plist := linkPlist(`/Applications/Persona Link.app/Contents/Helpers/persona-link`, `/Users/me/Library/Application Support/Persona/link.log`)
+	// PERSONA_HOME is the log's directory. linkPlist takes it with filepath, as the macOS install builds every path for
+	// the host it runs on (a Mac), so the log path is spelled for this host and the test runs on Windows too (#32585).
+	home := filepath.FromSlash("/Users/me/Library/Application Support/Persona")
+	plist := linkPlist(`/Applications/Persona Link.app/Contents/Helpers/persona-link`, filepath.Join(home, "link.log"))
 	for _, want := range []string{
 		`<key>Label</key><string>com.persona.link</string>`,
 		`<string>/Applications/Persona Link.app/Contents/Helpers/persona-link</string><string>run</string><string>--log</string>`,
-		`<key>PERSONA_HOME</key><string>/Users/me/Library/Application Support/Persona</string>`,
+		`<key>PERSONA_HOME</key><string>` + home + `</string>`,
 		`<key>RunAtLoad</key><true/>`, `<key>KeepAlive</key><true/>`,
 		`<key>StandardOutPath</key><string>/dev/null</string>`,
 	} {

@@ -4,12 +4,12 @@
     <string name="settings_about_commit_unknown">不明</string>
     <string name="settings_about_commit_copy">ビルドのコミットをコピー</string>
     <string name="settings_about_commit_copied">ビルドのコミットをコピーしました</string>
-    <string name="settings_developing_title">Developing Persona</string>
+    <string name="settings_developing_title">Persona を開発中</string>
     <string name="settings_developing_footer">このアプリのログ、エラー、エネルギー使用量を記録します。データはこのデバイスにのみ保存され、オフにすると削除されます。</string>
     <string name="settings_developing_recorded">記録済み</string>
     <string name="settings_developing_recorded_since">開始 %1$s · %2$s</string>
     <string name="settings_developing_export">診断情報を書き出す…</string>
-    <string name="settings_developing_off_title">Developing Personaをオフにしますか？</string>
+    <string name="settings_developing_off_title">「Persona を開発中」をオフにしますか？</string>
     <string name="settings_developing_off_text">このデバイスに記録された診断情報を削除します。必要な場合は先に書き出してください。</string>
     <string name="settings_developing_export_first">先に書き出す…</string>
     <string name="settings_developing_off_delete">オフにして削除</string>
@@ -27,5 +27,5 @@
     <string name="settings_developing_send_agent">Agentに送信…</string>
     <string name="settings_developing_share_failed">共有を開けませんでした。アーカイブはこのデバイスに残っています。もう一度お試しください。</string>
     <string name="settings_developing_retry">再試行</string>
-    <string name="settings_developing_toggle_failed">Developing Personaを変更できませんでした。以前の設定と記録は保持されています。もう一度お試しください。</string>
+    <string name="settings_developing_toggle_failed">「Persona を開発中」を変更できませんでした。以前の設定と記録は保持されています。もう一度お試しください。</string>
 </resources>

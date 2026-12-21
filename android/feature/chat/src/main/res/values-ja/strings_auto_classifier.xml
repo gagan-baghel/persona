@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_auto_classifier_title">このモデルプロバイダーでは自動レビューを使用できません</string>
+    <string name="chat_auto_classifier_body">自動安全性チェックを実行できないため、コマンドやファイル編集がブロックされています。「%1$s」に切り替えると、エージェントが直接確認を求められるようになります。</string>
+    <string name="chat_auto_classifier_body_offline">自動安全性チェックを実行できないため、コマンドやファイル編集がブロックされました。コンピューターを再接続するか新しいターンを開始して「%1$s」に切り替えてください。</string>
+    <string name="chat_auto_classifier_switch">%1$sに切り替え</string>
+    <string name="chat_auto_classifier_unavailable">権限モードを変更するには、このコンピューターを再接続してください。</string>
+    <string name="chat_auto_classifier_dismiss">通知を閉じる</string>
+</resources>

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -447,6 +448,17 @@ func TestReadTurnFollowsManagerContinuationsAndBoundsNewRequests(t *testing.T) {
 				agentSays("Second answer."),
 			),
 			want: "First answer.",
+		},
+		{
+			name: "restart turn-resume continuation stays in the channel run",
+			run:  Run{MsgIDs: []string{"larkx-1"}},
+			items: numbered(
+				userSays("larkx-1", "原表下线进展"),
+				agentSays("我先核对数据。"),
+				userSays("turn-resume:tok123", "<persona-answer-again />\n继续并给出最终答复"),
+				agentSays("这是续跑后的最终结论。"),
+			),
+			want: "这是续跑后的最终结论。",
 		},
 		{
 			name: "folded run keeps auto-continue answer in first part",
@@ -1262,4 +1274,321 @@ func TestReadTurnKeepsTurnThroughAbsorbedForeignMessage(t *testing.T) {
 	if got, all := RunAnswer(&Run{MsgIDs: []string{"feishu-1", "feishu-2"}}, folded); !all || texts(got) != "First answer.|Second answer." {
 		t.Fatalf("folded run = %q, all=%v", texts(got), all)
 	}
+}
+
+// #31323: the conversation's status said the turn was over while Claude Code was still working (an in-turn
+// auto-compaction). The transcript's last items were tool results then; the run must not answer with the passing line
+// written before the tool call. It waits while the turn is in flight, and answers when its real last words arrive.
+func TestReadTurnInFlightTurnIsNotAnswered(t *testing.T) {
+	now := time.Now()
+	recent := func(it proto.Item) proto.Item { it.TS = now.Add(-30 * time.Second); return it }
+	src := &pagedSource{page: 50, items: numbered(
+		userSays("lark-1", "各台机器是否正常？"), agentSays("我查实时机器指标，再给你合并结论。"),
+		recent(toolUse), recent(toolResult))}
+	r := &Run{MsgIDs: []string{"lark-1"}}
+	rd, err := ReadTurn(t.Context(), src, r)
+	if err != nil || !rd.Found || rd.Words || !rd.InFlight {
+		t.Fatalf("reading = %+v, %v", rd, err)
+	}
+	if got := rd.Answer; got != "我查实时机器指标，再给你合并结论。" {
+		t.Fatalf("answer so far %q", got)
+	}
+	if res := r.Decide(rd, Look{Now: now, Exists: true}); res != nil {
+		t.Fatalf("an in-flight turn was answered: %+v", res)
+	}
+	// A failed or offline conversation still ends the run as before, and a stopped turn is not held either.
+	if res := r.Decide(rd, Look{Now: now, Exists: true, Failed: true}); res == nil || res.End != EndError {
+		t.Fatalf("a failed turn: %+v", res)
+	}
+	if res := r.Decide(rd, Look{Now: now, Exists: true, Offline: true}); res == nil {
+		t.Fatal("an offline turn was held")
+	}
+	// Silence past InFlightMost, or a transcript without timestamps, falls back to the usual settle rule.
+	stale := rd
+	stale.LastItemAt = now.Add(-10 * time.Minute)
+	if res := r.Decide(stale, Look{Now: now, Exists: true}); res == nil {
+		t.Fatal("a turn silent past InFlightMost was held")
+	}
+	undated := rd
+	undated.LastItemAt = time.Time{}
+	if res := r.Decide(undated, Look{Now: now, Exists: true}); res == nil {
+		t.Fatal("a turn without timestamps was held")
+	}
+	// The turn goes on: an auto-compaction, more tool calls, then its real answer and the turn's duration.
+	src.items = numbered(
+		userSays("lark-1", "各台机器是否正常？"), agentSays("我查实时机器指标，再给你合并结论。"), toolUse, toolResult,
+		proto.Item{Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice, TS: now.Add(-20 * time.Second)},
+		agentSays("初查有两台负载异常。"), toolUse, toolResult,
+		agentSays("**结论：5 台正常，2 台负载异常。**"), proto.Item{Role: "system", Kind: "turn_duration", TS: now})
+	rd, err = ReadTurn(t.Context(), src, r)
+	if err != nil || !rd.Found || !rd.Words || rd.InFlight {
+		t.Fatalf("finished turn = %+v, %v", rd, err)
+	}
+	res := r.Decide(rd, Look{Now: now, Exists: true})
+	if res == nil || res.Answer != "**结论：5 台正常，2 台负载异常。**" {
+		t.Fatalf("the real answer: %+v", res)
+	}
+}
+
+// An interrupted turn whose tail is a tool call still ends (its stop notice says how), and a turn that ended on a
+// duration marker without words is not taken as still running.
+func TestReadTurnInFlightTurnEndedStillEnds(t *testing.T) {
+	now := time.Now()
+	interrupted := &pagedSource{page: 50, items: numbered(
+		userSays("lark-1", "run it"), agentSays("Running it."), toolUse, toolResult,
+		proto.Item{Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: now})}
+	r := &Run{MsgIDs: []string{"lark-1"}}
+	rd, err := ReadTurn(t.Context(), interrupted, r)
+	if err != nil || !rd.Found || rd.Stopped == "" {
+		t.Fatalf("interrupted = %+v, %v", rd, err)
+	}
+	if res := r.Decide(rd, Look{Now: now, Exists: true}); res == nil {
+		t.Fatal("an interrupted turn was held")
+	}
+	wordless := &pagedSource{page: 50, items: numbered(
+		userSays("lark-1", "run it"), toolUse, toolResult,
+		proto.Item{Role: "system", Kind: "turn_duration", TS: now})}
+	rd, err = ReadTurn(t.Context(), wordless, r)
+	if err != nil || !rd.Found {
+		t.Fatalf("wordless = %+v, %v", rd, err)
+	}
+	if rd.InFlight {
+		t.Fatal("a turn closed by its duration marker reads as still running")
+	}
+}
+
+func TestReadTurnCompletedMultipartAndCoalescedInputs(t *testing.T) {
+	durFor := func(seq int, userItemID string) proto.Item {
+		return proto.Item{Seq: seq, Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{DurationMS: 5, UserItemID: userItemID}}
+	}
+
+	t.Run("text_plus_two_images", func(t *testing.T) {
+		r := &Run{Base: 0, MsgIDs: []string{"m1"}, Started: t0, Seen: true}
+		src := &pagedSource{page: 10, items: []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "compare these two", ClientMsgID: "m1"},
+			{ID: "u1#1", Seq: 1, Role: "user", Kind: proto.KindImage, ClientMsgID: "m1"},
+			{ID: "u1#2", Seq: 1, Role: "user", Kind: proto.KindImage, ClientMsgID: "m1"},
+			{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Both screenshots match."},
+			durFor(3, "u1#0"),
+		}}
+		rd, err := ReadTurn(context.Background(), src, r)
+		if err != nil || !rd.Found || rd.Answer != "Both screenshots match." {
+			t.Fatalf("ReadTurn = %+v, %v", rd, err)
+		}
+		if !rd.Completed {
+			t.Fatalf("text+2 images with UserItemID=u1#0: want Completed=true, got %+v", rd)
+		}
+		if res := r.Decide(rd, Look{Now: t0.Add(time.Minute), Offline: true}); res == nil || res.End != EndDone {
+			t.Fatalf("offline Decide = %+v, want EndDone", res)
+		}
+	})
+
+	t.Run("image_before_text_client_msg_id", func(t *testing.T) {
+		r := &Run{Base: 0, MsgIDs: []string{"m1"}, Started: t0, Seen: true}
+		src := &pagedSource{page: 10, items: []proto.Item{
+			{ID: "1@abc#media0", Seq: 1, Role: "user", Kind: proto.KindImage, ClientMsgID: "m1"},
+			{ID: "1@abc#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "explain this chart", ClientMsgID: "m1"},
+			{ID: "2@abc#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Latency dropped 20%."},
+			durFor(3, "1@abc#media0"),
+		}}
+		rd, err := ReadTurn(context.Background(), src, r)
+		if err != nil || !rd.Found || rd.Answer != "Latency dropped 20%." {
+			t.Fatalf("ReadTurn = %+v, %v", rd, err)
+		}
+		if !rd.Completed {
+			t.Fatalf("image-first+text with UserItemID=1@abc#media0: want Completed=true, got %+v", rd)
+		}
+		if res := r.Decide(rd, Look{Now: t0.Add(time.Minute), Offline: true}); res == nil || res.End != EndDone {
+			t.Fatalf("offline Decide = %+v, want EndDone", res)
+		}
+	})
+
+	t.Run("image_before_text_probe", func(t *testing.T) {
+		r := &Run{Base: 0, Probe: "explain this chart", Started: t0, Seen: true}
+		src := &pagedSource{page: 10, items: []proto.Item{
+			{ID: "1@abc#media0", Seq: 1, Role: "user", Kind: proto.KindImage},
+			{ID: "1@abc#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "explain this chart"},
+			{ID: "2@abc#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Latency dropped 20%."},
+			durFor(3, "1@abc#media0"),
+		}}
+		rd, err := ReadTurn(context.Background(), src, r)
+		if err != nil || !rd.Found || rd.Answer != "Latency dropped 20%." {
+			t.Fatalf("ReadTurn = %+v, %v", rd, err)
+		}
+		if !rd.Completed {
+			t.Fatalf("probe-matched image-first+text with UserItemID=1@abc#media0: want Completed=true, got %+v", rd)
+		}
+		if res := r.Decide(rd, Look{Now: t0.Add(time.Minute), Offline: true}); res == nil || res.End != EndDone {
+			t.Fatalf("offline Decide = %+v, want EndDone", res)
+		}
+	})
+
+	t.Run("multi_block_text_same_seq", func(t *testing.T) {
+		r := &Run{Base: 0, MsgIDs: []string{"m1"}, Started: t0, Seen: true}
+		src := &pagedSource{page: 10, items: []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "part one", ClientMsgID: "m1"},
+			{ID: "u1#1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "part two", ClientMsgID: "m1"},
+			{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Handled both parts."},
+			durFor(3, "u1#0"),
+		}}
+		rd, err := ReadTurn(context.Background(), src, r)
+		if err != nil || !rd.Found || rd.Answer != "Handled both parts." {
+			t.Fatalf("ReadTurn = %+v, %v", rd, err)
+		}
+		if !rd.Completed {
+			t.Fatalf("multi-block text with UserItemID=u1#0: want Completed=true, got %+v", rd)
+		}
+	})
+
+	t.Run("supervision_with_two_images_still_rejected", func(t *testing.T) {
+		items := []proto.Item{
+			{ID: "sup#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "supervision check", Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+			{ID: "sup#1", Seq: 1, Role: "user", Kind: proto.KindImage},
+			{ID: "sup#2", Seq: 1, Role: "user", Kind: proto.KindImage},
+			{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "supervision done"},
+			durFor(3, "sup#2"),
+		}
+		if lastTurnCompleted(items) {
+			t.Fatal("supervision turn with 2 images must not be treated as completed user turn")
+		}
+	})
+
+	t.Run("coalesced_line_distinct_client_msg_id_stays_separate", func(t *testing.T) {
+		base := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: "supervision check", Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+			{ID: "u1#1", Seq: 10, Role: "user", Kind: proto.KindImage, ClientMsgID: "m2"},
+			{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "Analyzed your image."},
+		}
+		if !lastTurnCompleted(append(slices.Clone(base), durFor(12, "u1#1"))) {
+			t.Fatal("distinct user image send on coalesced line with matching UserItemID should complete")
+		}
+		if lastTurnCompleted(append(slices.Clone(base), durFor(12, "u1#0"))) {
+			t.Fatal("stale UserItemID from coalesced supervision send must not complete distinct user image send")
+		}
+	})
+
+	t.Run("stale_earlier_turn_duration_rejected_on_multipart", func(t *testing.T) {
+		first := &Run{Base: 0, MsgIDs: []string{"m1"}, Started: t0, Seen: true}
+		second := &Run{Base: 2, MsgIDs: []string{"m2"}, Started: t0.Add(10 * time.Second), Seen: true}
+		second.Fold(first)
+		src := &pagedSource{page: 10, items: []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "first", ClientMsgID: "m1"},
+			{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "first answer"},
+			{ID: "u2#0", Seq: 3, Role: "user", Kind: proto.KindText, Text: "second", ClientMsgID: "m2"},
+			{ID: "u2#1", Seq: 3, Role: "user", Kind: proto.KindImage, ClientMsgID: "m2"},
+			{ID: "u2#2", Seq: 3, Role: "user", Kind: proto.KindImage, ClientMsgID: "m2"},
+			{ID: "a2#0", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "partial second answer"},
+			durFor(5, "u1#0"),
+		}}
+		rd, err := ReadTurn(context.Background(), src, second)
+		if err != nil || !rd.Found {
+			t.Fatalf("ReadTurn = %+v, %v", rd, err)
+		}
+		if rd.Completed {
+			t.Fatalf("stale u1#0 duration must not complete multipart u2: %+v", rd)
+		}
+	})
+
+	t.Run("mixed_tag_text_plus_untagged_image", func(t *testing.T) {
+		r := &Run{Base: 0, MsgIDs: []string{"m1"}, Started: t0, Seen: true}
+		src := &pagedSource{page: 10, items: []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "check this screenshot", ClientMsgID: "m1"},
+			{ID: "u1#1", Seq: 1, Role: "user", Kind: proto.KindImage},
+			{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Looks healthy."},
+			durFor(3, "u1#0"),
+		}}
+		rd, err := ReadTurn(context.Background(), src, r)
+		if err != nil || !rd.Found || rd.Answer != "Looks healthy." {
+			t.Fatalf("ReadTurn = %+v, %v", rd, err)
+		}
+		if !rd.Completed {
+			t.Fatalf("mixed-tag [text m1, image \"\"] with UserItemID=u1#0: want Completed=true, got %+v", rd)
+		}
+		if res := r.Decide(rd, Look{Now: t0.Add(time.Minute), Offline: true}); res == nil || res.End != EndDone {
+			t.Fatalf("offline Decide = %+v, want EndDone", res)
+		}
+	})
+
+	t.Run("mixed_tag_untagged_image_before_tagged_text", func(t *testing.T) {
+		r := &Run{Base: 0, MsgIDs: []string{"m1"}, Started: t0, Seen: true}
+		src := &pagedSource{page: 10, items: []proto.Item{
+			{ID: "1@abc#media0", Seq: 1, Role: "user", Kind: proto.KindImage},
+			{ID: "1@abc#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "check this screenshot", ClientMsgID: "m1"},
+			{ID: "2@abc#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Looks healthy."},
+			durFor(3, "1@abc#media0"),
+		}}
+		rd, err := ReadTurn(context.Background(), src, r)
+		if err != nil || !rd.Found || rd.Answer != "Looks healthy." {
+			t.Fatalf("ReadTurn = %+v, %v", rd, err)
+		}
+		if !rd.Completed {
+			t.Fatalf("mixed-tag [image \"\", text m1] with UserItemID=1@abc#media0: want Completed=true, got %+v", rd)
+		}
+		if res := r.Decide(rd, Look{Now: t0.Add(time.Minute), Offline: true}); res == nil || res.End != EndDone {
+			t.Fatalf("offline Decide = %+v, want EndDone", res)
+		}
+	})
+
+	t.Run("mixed_tag_folded_run_untagged_image_before_tagged_text", func(t *testing.T) {
+		first := &Run{Base: 0, MsgIDs: []string{"m1"}, Started: t0, Seen: true}
+		second := &Run{Base: 2, MsgIDs: []string{"m2"}, Started: t0.Add(10 * time.Second), Seen: true}
+		second.Fold(first)
+		src := &pagedSource{page: 10, items: []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "first", ClientMsgID: "m1"},
+			{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "first answer"},
+			{ID: "2@abc#media0", Seq: 3, Role: "user", Kind: proto.KindImage},
+			{ID: "2@abc#0", Seq: 3, Role: "user", Kind: proto.KindText, Text: "second", ClientMsgID: "m2"},
+			{ID: "a2#0", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "second answer"},
+			durFor(5, "2@abc#media0"),
+		}}
+		rd, err := ReadTurn(context.Background(), src, second)
+		if err != nil || !rd.Found || rd.Answer != "first answer\n\nsecond answer" {
+			t.Fatalf("ReadTurn = %+v, %v", rd, err)
+		}
+		if !rd.Completed {
+			t.Fatalf("folded mixed-tag [image \"\", text m2]: want Completed=true, got %+v", rd)
+		}
+	})
+
+	t.Run("coalesced_tagged_text_and_untagged_text_stay_separate", func(t *testing.T) {
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: "first", ClientMsgID: "m1"},
+			{ID: "u1#1", Seq: 10, Role: "user", Kind: proto.KindText, Text: "second"},
+			{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "partial"},
+			durFor(12, "u1#0"),
+		}
+		if lastTurnCompleted(items) {
+			t.Fatal("stale duration from tagged send must not complete coalesced untagged text send")
+		}
+	})
+
+	t.Run("coalesced_legacy_text_supervision_provenance_separated", func(t *testing.T) {
+		legacySup := prompts.MessageSourceText("supervision check", &proto.MessageSource{Kind: proto.SourceSupervision})
+		base := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: legacySup},
+			{ID: "u1#1", Seq: 10, Role: "user", Kind: proto.KindText, Text: "user question"},
+			{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "answer"},
+		}
+		if lastTurnCompleted(append(slices.Clone(base), durFor(12, "u1#0"))) {
+			t.Fatal("stale duration from coalesced legacy supervision send must not complete plain user send")
+		}
+		if !lastTurnCompleted(append(slices.Clone(base), durFor(12, "u1#1"))) {
+			t.Fatal("plain user send on coalesced line with legacy supervision send should complete on its own UserItemID")
+		}
+	})
+
+	t.Run("coalesced_same_source_distinct_relay_ids_separated", func(t *testing.T) {
+		src := &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "peer"}
+		base := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: prompts.RelayMessageText("first relay", src, "relay-1"), Source: src},
+			{ID: "u1#1", Seq: 10, Role: "user", Kind: proto.KindText, Text: prompts.RelayMessageText("second relay", src, "relay-2"), Source: src},
+			{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "partial answer"},
+		}
+		if lastTurnCompleted(append(slices.Clone(base), durFor(12, "u1#0"))) {
+			t.Fatal("stale duration from relay-1 must not complete coalesced relay-2")
+		}
+		if !lastTurnCompleted(append(slices.Clone(base), durFor(12, "u1#1"))) {
+			t.Fatal("relay-2 should complete on its own UserItemID")
+		}
+	})
 }

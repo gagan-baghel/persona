@@ -46,6 +46,12 @@ class InboxHandOffShotsTest {
     private val navigator = HandOffTestNavigator()
     private var dismissed = false
 
+    private fun pick(tab: String, name: String) {
+        rule.onNodeWithTag("sheet-handoff-target").performClick()
+        rule.onNodeWithText(tab).performClick()
+        rule.onNodeWithText(name).performClick()
+    }
+
     private fun show() {
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
@@ -57,16 +63,16 @@ class InboxHandOffShotsTest {
     @Test fun targetChangesKeepTheSwitchOffUntilItIsChosen() {
         show()
         rule.onNode(isToggleable()).assertIsOff()
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         rule.onNode(isToggleable()).assertIsOff()
-        rule.onNodeWithText("Persona").performClick()
+        pick("Chats", "Main chat")
         rule.onNode(isToggleable()).assertIsOff()
         rule.onNode(isToggleable()).performClick().assertIsOn()
-        rule.onNodeWithText("Example agent").performClick()
-        rule.onNodeWithText("Persona").performClick()
+        pick("Agent", "Example agent")
+        pick("Chats", "Main chat")
         rule.onNode(isToggleable()).assertIsOn()
         rule.onNode(isToggleable()).performClick().assertIsOff()
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         rule.onNode(isToggleable()).assertIsOff()
     }
 
@@ -84,7 +90,7 @@ class InboxHandOffShotsTest {
 
     @Test fun agentTargetDoesNotMarkDoneByDefaultAndOpensAgentConversation() {
         show()
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         rule.onNodeWithText("Send", substring = false).performClick()
         rule.waitForIdle()
         assertTrue(dismissed)
@@ -99,7 +105,7 @@ class InboxHandOffShotsTest {
 
     @Test fun agentTargetMarksDoneWhenExplicitlyChosen() {
         show()
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         rule.onNode(isToggleable()).performClick().assertIsOn()
         rule.onNodeWithText("Send", substring = false).performClick()
         rule.waitForIdle()
@@ -134,7 +140,7 @@ class InboxHandOffShotsTest {
         assertTrue(dismissed)
     }
 
-    /** Per source (#2121): the sender's last target is preselected and marked; one that has ended falls back with a note. */
+    /** Per source (#2121): the sender's last target is preselected and marked; an unavailable destination needs a new choice. */
     @Test fun aSourceStartsWhereItWentLastTime() {
         val remembering = HandOffTestRepository(listOf(InboxMuteOption("sender", "me@example.com", "Me")))
         remembering.handOffMemory.value = listOf(HandOffMemoryEntry("mail|sender:me@example.com", "agent:laptop/agent"))
@@ -142,26 +148,28 @@ class InboxHandOffShotsTest {
         rule.waitForIdle()
         rule.onNode(isToggleable()).assertIsOff()
         rule.onNodeWithText("Last time").assertExists()
-        rule.onNodeWithText("Persona").performClick()
+        pick("Chats", "Main chat")
         rule.onNodeWithText("Send", substring = false).performClick()
         rule.waitForIdle()
         assertEquals(HandOffMemoryEntry("mail|sender:me@example.com", "main"), remembering.handOffMemory.value.first())
     }
 
-    @Test fun anEndedAgentFallsBackToPersonaAndSaysSo() {
+    @Test fun anEndedAgentRequiresAnExplicitChoice() {
         val remembering = HandOffTestRepository(listOf(InboxMuteOption("sender", "me@example.com", "Me")))
         remembering.handOffMemory.value = listOf(HandOffMemoryEntry("mail|sender:me@example.com", "agent:laptop/gone"))
         rule.setContent { PersonaTheme(reduceMotion = true) { InboxHandOffSheet(remembering, remembering.record, navigator, onDismiss = {}) } }
         rule.waitForIdle()
         rule.onNode(isToggleable()).assertIsOff()
         rule.onNodeWithText("Last time").assertDoesNotExist()
-        rule.onNodeWithText("has ended", substring = true).assertExists()
+        rule.onNodeWithText("Choose again", substring = true).assertExists()
+        rule.onNodeWithText("Send").assertIsNotEnabled()
+        assertTrue(remembering.requests.isEmpty())
     }
 
     @Test fun sendingToAnAgentRemembersTheSource() {
         val remembering = HandOffTestRepository(listOf(InboxMuteOption("repo", "example/weather", "example/weather")))
         rule.setContent { PersonaTheme(reduceMotion = true) { InboxHandOffSheet(remembering, remembering.record, navigator, onDismiss = {}) } }
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         rule.onNodeWithText("Send", substring = false).performClick()
         rule.waitForIdle()
         assertEquals(listOf(HandOffMemoryEntry("mail|repo:example/weather", "agent:laptop/agent")), remembering.handOffMemory.value)

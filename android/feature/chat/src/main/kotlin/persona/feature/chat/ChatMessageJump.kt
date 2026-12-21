@@ -54,6 +54,7 @@ internal fun ChatMessageJump(
     hasOlder: Boolean, loading: Boolean, search: ChatSearchState, onItem: (String?) -> Unit, onNotice: (String) -> Unit,
     canonicalItemIds: Map<String, String> = emptyMap(),
     navigationKey: suspend (String) -> String = { it },
+    onJumpToRow: ((String) -> Unit)? = null,
 ) {
     val res = LocalResources.current
     var item by remember { mutableStateOf<String?>(null) }
@@ -64,6 +65,7 @@ internal fun ChatMessageJump(
     }
     fun done() { item = null; onItem(null) }
     val resolve by rememberUpdatedState(navigationKey)
+    val jumpRead by rememberUpdatedState(onJumpToRow)
     val currentLines by rememberUpdatedState(lines)
     val currentHasOlder by rememberUpdatedState(hasOlder)
     val currentLoading by rememberUpdatedState(loading)
@@ -92,6 +94,7 @@ internal fun ChatMessageJump(
                     withFrameNanos { }
                     if (list.scrollToEntry(ChatListEntry(target), alignTop = true)) {
                         search.highlight = step.rowId
+                        jumpRead?.invoke(step.rowId)
                         done()
                     }
                 }

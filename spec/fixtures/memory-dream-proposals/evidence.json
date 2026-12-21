@@ -1,0 +1,100 @@
+{
+  "cases": [
+    {
+      "name": "verified preference evidence",
+      "expected": {
+        "definition": "MemoryDreamPreferenceEvidenceSummary",
+        "value": {
+          "status": "verified",
+          "run_id": "1767355200000-0123456789abcdef",
+          "source_message_count": 2
+        }
+      }
+    },
+    {
+      "name": "unavailable preference evidence",
+      "expected": {
+        "definition": "MemoryDreamPreferenceEvidenceSummary",
+        "value": {
+          "status": "unavailable",
+          "source_message_count": 0
+        }
+      }
+    },
+    {
+      "name": "missing replay gate",
+      "expected": {
+        "definition": "MemoryDreamRegressionSummary",
+        "value": {
+          "status": "missing",
+          "pass": 0,
+          "fail": 0,
+          "unverified": 0,
+          "executable": 0,
+          "hard_block": 0,
+          "required_executable": 0
+        }
+      }
+    },
+    {
+      "name": "stale replay gate",
+      "expected": {
+        "definition": "MemoryDreamRegressionSummary",
+        "value": {
+          "status": "stale",
+          "pass": 2,
+          "fail": 0,
+          "unverified": 0,
+          "executable": 2,
+          "hard_block": 0,
+          "required_executable": 3
+        }
+      }
+    },
+    {
+      "name": "unverified replay gate",
+      "expected": {
+        "definition": "MemoryDreamRegressionSummary",
+        "value": {
+          "status": "unverified",
+          "pass": 1,
+          "fail": 0,
+          "unverified": 1,
+          "executable": 2,
+          "hard_block": 0,
+          "required_executable": 2
+        }
+      }
+    },
+    {
+      "name": "failed replay gate",
+      "expected": {
+        "definition": "MemoryDreamRegressionSummary",
+        "value": {
+          "status": "failed",
+          "pass": 1,
+          "fail": 1,
+          "unverified": 0,
+          "executable": 2,
+          "hard_block": 1,
+          "required_executable": 2
+        }
+      }
+    },
+    {
+      "name": "ready replay gate",
+      "expected": {
+        "definition": "MemoryDreamRegressionSummary",
+        "value": {
+          "status": "ready",
+          "pass": 3,
+          "fail": 0,
+          "unverified": 0,
+          "executable": 3,
+          "hard_block": 0,
+          "required_executable": 3
+        }
+      }
+    }
+  ]
+}

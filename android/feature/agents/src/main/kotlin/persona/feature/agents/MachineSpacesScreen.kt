@@ -113,13 +113,14 @@ private fun LazyListScope.projectSection(
                 is ProjectLine.Project -> {
                     val project = line.project
                     val time = relativeTime(resources, project.updatedAt, now)
+                    val projectTitle = if (project.space.isHomeSpace) stringResource(R.string.agents_my_terminals) else project.space.name
                     JRow(onClick = { onOpenSpace(project.space) }) {
                         if (busy) {
                             val lead = project.lead?.session
-                            AgentProjectLine(project.space.name, project.state.designStatus, project.tally.counts, waiting = project.tally.waiting,
+                            AgentProjectLine(projectTitle, project.state.designStatus, project.tally.counts, waiting = project.tally.waiting,
                                 pinned = project.pinned, muted = project.muted, lead = lead?.let { it.slotLabel ?: it.displayTitle },
                                 words = lead?.lastText, time = time)
-                        } else AgentIdleProjectLine(project.space.name, idleDetail(project, agentsOf), time = time)
+                        } else AgentIdleProjectLine(projectTitle, idleDetail(project, agentsOf), time = time)
                     }
                 }
             }

@@ -116,7 +116,7 @@ func TestAgyUnlinkedRestrictedGuestOrUnlistedMachine(t *testing.T) {
 			case "handoff":
 				err = s.guestSetHandoff(ctx, "server", "conv1", "handoff", []string{"agent_read"})
 			case "room":
-				err = s.guestPut(ctx, "conv1", &guestConv{MachineID: "server", Kind: guestKindMeeting, Recording: "recording", Tools: []string{"agent_read"}})
+				err = s.guestSetRoom(ctx, "server", "conv1", "recording", "agent_read")
 			default:
 				f.mu.Lock()
 				f.devices = []Device{{ID: "server", Name: "server", Reachable: true}}

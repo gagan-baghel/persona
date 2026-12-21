@@ -106,29 +106,20 @@ func TestSessionWorkWaitingForWriteHonorsCallerCancel(t *testing.T) {
 	}
 }
 
-type usageWriteFaultStore struct {
-	usageStore
-	add func(context.Context, time.Time, db.ModelCall) error
-}
-
-func (st *usageWriteFaultStore) AddModelCall(ctx context.Context, at time.Time, call db.ModelCall) error {
-	return st.add(ctx, at, call)
-}
-
 var usageCheckpointModelSequence atomic.Uint64
 
 func TestModelUsageWriteSurvivesCheckpoint(t *testing.T) {
 	run := func(t *testing.T) {
-		st := &usageWriteFaultStore{usageStore: usageStore{downStore: &downStore{memStore: &memStore{}}}}
-		st.add = func(ctx context.Context, at time.Time, call db.ModelCall) error {
+		st := &usageStore{downStore: &downStore{memStore: &memStore{}}}
+		st.wait = func(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(37 * time.Second):
-				return st.usageStore.AddModelCall(ctx, at, call)
+				return nil
 			}
 		}
-		s := New(Options{Hub: newFakeHub(), Devices: &runDevs{usage: ai.Usage{InputTokens: 11}}, Store: func() Store { return st }})
+		s := New(Options{Hub: newFakeHub(), Devices: &viaDevs{run: true, usage: ai.Usage{InputTokens: 11}}, Store: func() Store { return st }})
 		// The process-wide CLI gate keeps a wake channel owned by this bubble.
 		// Give each invocation its own gate key, including repeated runs of the same test name.
 		model := fmt.Sprintf("usage-checkpoint-%d", usageCheckpointModelSequence.Add(1))

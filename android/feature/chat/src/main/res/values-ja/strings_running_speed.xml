@@ -6,14 +6,14 @@
     <string name="chat_running_speed_pill_a11y">生成速度：%1$s tok/s。タップして詳細を表示。</string>
     <string name="chat_running_speed_sheet_title">生成速度</string>
     <string name="chat_running_speed_latest">最新</string>
-    <string name="chat_running_speed_latest_turn">直近のターン</string>
+    <string name="chat_running_speed_latest_turn">直近ターン</string>
     <string name="chat_running_speed_average">平均</string>
     <string name="chat_running_speed_output">出力</string>
     <string name="chat_running_speed_peak">ピーク</string>
     <string name="chat_running_speed_duration">所要時間</string>
     <string name="chat_running_speed_tokens">%1$s tok</string>
     <string name="chat_running_speed_recent_turns">直近ターンの比較</string>
-    <string name="chat_running_speed_turn_label">ターン %1$d</string>
+    <string name="chat_running_speed_turn_label">%1$d 回目</string>
     <string name="chat_running_speed_turn_meta">%1$s tok · %2$s</string>
     <string name="chat_running_speed_chart_a11y">生成速度の履歴チャート</string>
     <string name="chat_running_speed_unavailable">—</string>

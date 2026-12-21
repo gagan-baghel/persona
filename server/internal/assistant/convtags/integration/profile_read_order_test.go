@@ -178,3 +178,28 @@ func TestConversationGroupsProfileReadOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestMenuSaveAcrossProfileReadsPostgres(t *testing.T) {
+	s, observer, peer := publicationManager(t)
+	wantPlanningList(t, holdProfileGET(t, s, true)(), 60, g.Main, g.Other)
+	s.ProfileChanged(t.Context())
+	late := holdProfileGET(t, s, false)
+	before := removePlanningMember(t, peer, observer)
+	trace := new(g.Trace)
+	trace.Do(t, s, "PATCH", g.Root, `{"main_context_menu":true}`, 200)
+	trace.WantEvents(t, 0, "assistant")
+	committed := g.ObservedPair(t, observer)
+	if committed[0].Rev != before[0].Rev+1 || committed[1] != before[1] {
+		t.Fatal("menu edit must write just the profile")
+	}
+	wantDigestReply(t, late(), 60)
+	// The old scalar must not resurrect its previous pair or renew the
+	// membership lease. A fresh joint read sees the peer's tag removal.
+	reply := g.HTTP(t.Context(), s, "full", http.MethodGet, planningList, "")
+	wantPlanningList(t, reply, 60, g.Main)
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(reply.Body.Bytes(), &fields) != nil || string(fields["main_context_menu"]) != "true" {
+		t.Fatal("late read replaced the committed menu")
+	}
+	wantPublicationRows(t, observer, committed, 60)
+}

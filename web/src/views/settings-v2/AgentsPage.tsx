@@ -11,7 +11,7 @@ import { AGENT_TEXT } from "../../lib/agent-settings";
 import { ApiError, errorText } from "../../lib/api";
 import { setAgentDetails, useAgentDetails } from "../../lib/context-usage";
 import { useScopedMachines } from "../../lib/current-assistant";
-import { showTurnedOnPage } from "../../lib/sidebar-pages";
+import { showTurnedOnPage } from "../../lib/sidebar-page-more";
 import { setSidebarTerminals, useSidebarTerminals } from "../../lib/sidebar-terminals";
 import { setShellEntry, useHomeShells, useShellEntrySetting } from "../../lib/shell-entry";
 import { setPutInTerminal, usePutInTerminalSetting } from "../../lib/put-in-terminal-pref";
@@ -23,29 +23,34 @@ import { AgentOpenRow } from "../settings/AgentOpenSetting";
 import { AgentsDisplayRow } from "../settings/AgentsDisplayRow";
 import { AgentDetailsPreview } from "../settings/AgentSettingPreviews";
 import { AgentSettings } from "../settings/AgentSettings";
+import { DefaultLauncherHealthBanner } from "../DefaultLauncherHealthBanner";
 import { HerdrSessions } from "../settings/HerdrSessions";
 import { HiddenAgentDirs } from "../settings/HiddenAgentDirs";
 import { AGENT_KINDS, type AgentTab, type SettingsSection } from "../settings/nav";
 import { CompactRowHints, Group, Row, RowFailed, Switch } from "../settings/SettingsParts";
+import { SettledFeatureSetting } from "../settings/SettledFeatureSetting";
 import { TerminalModeRow } from "../settings/TerminalModeSetting";
 
 export interface AgentsPageProps {
   section: SettingsSection | null;
+  manager?: string;
 }
 
 function isAgentTab(section: SettingsSection | null): section is AgentTab {
   return section !== null && (AGENT_KINDS as readonly string[]).includes(section);
 }
 
-export function AgentsPage({ section }: AgentsPageProps) {
+export function AgentsPage({ section, manager }: AgentsPageProps) {
   const machines = useScopedMachines();
 
   return (
     <div className="sv2-agents-page" data-sv2-agents-page="">
+      <DefaultLauncherHealthBanner />
       <AgentPreferencesCard />
 
       <Group title={t("settings-v2.section_list_display")} anchor="agents-display">
         <AgentsDisplayRow />
+        <SettledFeatureSetting target="agents.highlights" manager={manager} />
       </Group>
 
       <AgentEnginesCard section={section} />
@@ -182,7 +187,7 @@ function AgentEnginesCard({ section }: { section: SettingsSection | null }) {
         data-sv2-flat-groups=""
         data-agent-engine-panel={activeAgent}
       >
-        <AgentSettings key={activeAgent} agent={activeAgent} />
+        <AgentSettings key={activeAgent} agent={activeAgent} hideDefaultLauncherHealth />
       </div>
     </Group>
   );

@@ -18,7 +18,7 @@
     <string name="agents_notice_todo_created_not_linked">待办已创建，但挂上失败：%1$s</string>
     <string name="agents_notice_space_linked">项目已挂到待办</string>
     <string name="agents_notice_space_unlinked">项目已移出待办</string>
-    <string name="agents_space_todo_link">挂到待办…</string>
+    <string name="agents_space_todo_link">关联到待办…</string>
     <string name="agents_space_todo_move">改挂到其他待办…</string>
     <string name="agents_space_todo_unlink">移出待办</string>
     <string name="agents_flag_space_todo">待办：%1$s</string>

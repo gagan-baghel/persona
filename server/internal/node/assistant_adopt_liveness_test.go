@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -13,8 +15,7 @@ import (
 	"testing"
 )
 
-// fakeAssistantProc is a conversation's process table entry for pid, without a real process: nothing here signals pid.
-// dead closes exited (its exit has been handled); reaped marks only that Wait returned (its group is being swept).
+// fakeAssistantProc is a conversation's process-table entry for pid without a real process: dead closes exited (exit handled), reaped marks only that Wait returned (its group is being swept).
 func fakeAssistantProc(id string, pid int, start string, dead, reaped bool) *assistantProc {
 	p := &assistantProc{id: id, agent: "claude", cmd: &exec.Cmd{Process: &os.Process{Pid: pid}}, exited: make(chan struct{}), pidStart: start}
 	if dead {
@@ -24,16 +25,7 @@ func fakeAssistantProc(id string, pid int, start string, dead, reaped bool) *ass
 	return p
 }
 
-// stubStartMarks makes procStartMarkOf answer from marks ("" for a pid not in it: gone).
-func stubStartMarks(t *testing.T, marks map[int]string) {
-	t.Helper()
-	was := procStartMarkOf
-	t.Cleanup(func() { procStartMarkOf = was })
-	procStartMarkOf = func(pid int) string { return marks[pid] }
-}
-
-// A kept process whose Wait returns while adopt installs it is never left in the new Node's tables: its pid, given to
-// another process, would otherwise name the conversation there for as long as the node runs.
+// A kept process whose Wait returns while adopt installs it is never left in the new Node's tables: its pid, given to another process, would name the conversation there for as long as the node runs.
 func TestAdoptLeavesOutAProcessThatExitedAsItWasInstalled(t *testing.T) {
 	for _, c := range []struct {
 		name         string
@@ -46,12 +38,10 @@ func TestAdoptLeavesOutAProcessThatExitedAsItWasInstalled(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n := assistantNode(t)
-			n.akeys = map[string]*assistantProc{}
 			p := fakeAssistantProc("conv-1", 4001, "", c.dead, c.reaped)
 			p.cx = &codexConn{p: p, key: "codex-key"}
-			r := &assistantTurnRecovery{}
 			n.mu.Lock()
-			got := n.installAdoptedLocked("conv-1", p, r)
+			got := n.installAdoptedLocked("conv-1", p)
 			n.mu.Unlock()
 			if got != c.installed {
 				t.Fatalf("installed %v, want %v", got, c.installed)
@@ -59,7 +49,7 @@ func TestAdoptLeavesOutAProcessThatExitedAsItWasInstalled(t *testing.T) {
 			if p.owner.Load() != n {
 				t.Fatal("the owner is not the adopting Node: an exit after this would look in the old one's tables")
 			}
-			inTables := n.procs["conv-1"] == p || n.akeys["codex-key"] == p || n.recoveries["conv-1"] == r
+			inTables := n.processes.Session("conv-1") == p || n.processes.Provisional("codex-key") == p
 			if inTables != c.installed {
 				t.Fatalf("in the new Node's tables: %v, want %v", inTables, c.installed)
 			}
@@ -67,22 +57,19 @@ func TestAdoptLeavesOutAProcessThatExitedAsItWasInstalled(t *testing.T) {
 	}
 }
 
-// adopt and the process's exit racing in every order: once both are done, the dead process is in no table of either
-// Node, nor kept. Run with -race.
+// adopt and the process exit race in every order: once both finish the dead process is in neither Node's tables nor kept. Run with -race.
 func TestAdoptRacingAnExitNeverOrphansTheProcess(t *testing.T) {
 	const id, key = "conv-race", "codex-race"
 	a, b := assistantNode(t), assistantNode(t)
 	for i := range 200 {
 		k := newAssistantKeeper()
-		a.keeper, b.keeper = k, k
-		a.akeys, b.akeys = map[string]*assistantProc{}, map[string]*assistantProc{}
-		a.procs, b.procs = map[string]*assistantProc{}, map[string]*assistantProc{}
+		a.keeperState, b.keeperState = k, k
 		p := fakeAssistantProc(id, 4100+i, "", false, false)
 		p.cx = &codexConn{p: p, key: key}
-		p.owner.Store(a)
-		a.procs[id], a.akeys[key] = p, p
+		a.bindOwner(p)
+		a.processes.Register(id, key, p)
 		a.handOverAssistants()
-		if k.procs[id] != p {
+		if cur, ok := k.sessions.Get(id); !ok || cur != p {
 			t.Fatal("the running process was not kept")
 		}
 		var wg sync.WaitGroup
@@ -94,28 +81,25 @@ func TestAdoptRacingAnExitNeverOrphansTheProcess(t *testing.T) {
 			close(p.exited)
 		}()
 		wg.Wait()
-		if b.procs[id] == p || b.akeys[key] == p || a.procs[id] == p || a.akeys[key] == p || k.procs[id] == p {
+		if b.processes.Session(id) == p || b.processes.Provisional(key) == p || a.processes.Session(id) == p || a.processes.Provisional(key) == p || k.sessions.Has(id, p) {
 			t.Fatalf("round %d: the exited process stayed in a table", i)
 		}
 	}
 }
 
-// localAssistantRoots names a conversation only by the pid of a process still running as it: not one that exited, not
-// one whose Wait returned (its pid is free), not a pid the system has since given to another process.
+// localAssistantRoots names a conversation only by the pid of a process still running as it: not an exited one, not one whose Wait returned (pid free), not a pid the system gave another process.
 func TestLocalAssistantRootsLeaveOutDeadAndReusedPIDs(t *testing.T) {
 	n := assistantNode(t)
-	n.akeys = map[string]*assistantProc{}
 	stubStartMarks(t, map[int]string{101: "s101", 104: "someone-else", 106: "s106"})
-	n.procs["live"] = fakeAssistantProc("live", 101, "s101", false, false)
-	n.procs["exited"] = fakeAssistantProc("exited", 102, "s102", true, true)
-	n.procs["reaped"] = fakeAssistantProc("reaped", 103, "s103", false, true)
-	n.procs["reused"] = fakeAssistantProc("reused", 104, "s104", false, false)
-	n.procs["unmarked"] = fakeAssistantProc("unmarked", 105, "", false, false) // the system tells no start here
+	n.processes.Register("live", "", fakeAssistantProc("live", 101, "s101", false, false))
+	n.processes.Register("exited", "", fakeAssistantProc("exited", 102, "s102", true, true))
+	n.processes.Register("reaped", "", fakeAssistantProc("reaped", 103, "s103", false, true))
+	n.processes.Register("reused", "", fakeAssistantProc("reused", 104, "s104", false, false))
+	n.processes.Register("unmarked", "", fakeAssistantProc("unmarked", 105, "", false, false)) // the system tells no start here
 	codex := fakeAssistantProc("", 107, "s107", true, true)
 	codex.cx = &codexConn{p: codex, key: "codex-dead"}
-	n.akeys["codex-dead"] = codex
+	n.processes.Register("", "codex-dead", codex)
 	n.spare = fakeAssistantProc("spare", 106, "s106", false, false)
-
 	roots := n.localAssistantRoots()
 	want := map[int]string{101: "live", 105: "unmarked", 106: "spare"}
 	if len(roots) != len(want) {
@@ -141,18 +125,16 @@ func TestLocalAssistantRootsLeaveOutDeadAndReusedPIDs(t *testing.T) {
 	}
 }
 
-// A process the sweep finds exited (an exit that went to another owner's tables) leaves at once, busy or not, with
-// its Codex key; a stop takes the key with the process.
+// A process the sweep finds exited (an exit that went to another owner's tables) leaves at once, busy or not, with its Codex key; a stop takes the key with the process.
 func TestSweepAssistantsDropsExitedProcessesAndTheirKeys(t *testing.T) {
 	n := assistantNode(t)
-	n.akeys = map[string]*assistantProc{}
 	dead := fakeAssistantProc("conv-dead", 4201, "", true, true)
 	dead.busy = true
 	dead.cx = &codexConn{p: dead, key: "codex-dead"}
-	n.procs["conv-dead"], n.akeys["codex-dead"] = dead, dead
+	n.processes.Register("conv-dead", "codex-dead", dead)
 	n.sweepAssistants()
 	n.mu.Lock()
-	left, key := n.procs["conv-dead"], n.akeys["codex-dead"]
+	left, key := n.processes.Session("conv-dead"), n.processes.Provisional("codex-dead")
 	n.mu.Unlock()
 	if left != nil || key != nil {
 		t.Fatalf("the exited process stayed: proc %v, key %v", left != nil, key != nil)
@@ -160,8 +142,8 @@ func TestSweepAssistantsDropsExitedProcessesAndTheirKeys(t *testing.T) {
 
 	held := fakeAssistantProc("conv-held", 4202, "", true, true)
 	held.cx = &codexConn{p: held, key: "codex-held"}
-	n.procs["conv-held"], n.akeys["codex-held"] = held, held
-	if n.takeAssistant("conv-held") != held || n.akeys["codex-held"] != nil {
+	n.processes.Register("conv-held", "codex-held", held)
+	if n.takeAssistant("conv-held") != held || n.processes.Provisional("codex-held") != nil {
 		t.Fatal("takeAssistant left the Codex key naming the conversation")
 	}
 }
@@ -198,9 +180,7 @@ func TestOtherAssistantWorker(t *testing.T) {
 	}
 }
 
-// The helper process for TestRuntimeMCPCallFromAnotherWorkerIsRefused: a runtime's assistant worker whose
-// descendants (here itself) make MCP calls on the hook socket. It sends each JSON line it reads on stdin as one
-// request and prints each answer.
+// Helper process for TestRuntimeMCPCallFromAnotherWorkerIsRefused: a runtime assistant worker whose descendants (here itself) make MCP calls on the hook socket; it relays each stdin JSON line to the socket and prints the answer.
 func TestRuntimeWorkerHelperProcess(t *testing.T) {
 	sock := os.Getenv("PERSONA_TEST_WORKER_SOCK")
 	if sock == "" {
@@ -220,8 +200,7 @@ func TestRuntimeWorkerHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-// Two assistant conversations of one runtime: a process under conversation B's worker naming conversation A's session
-// is refused (a to-do it files would land in A's chat); naming its own goes to the hub as before.
+// Two assistant conversations of one runtime: a process under B's worker naming A's session is refused (its to-do would land in A's chat); naming its own goes to the hub as before.
 func TestRuntimeMCPCallFromAnotherWorkerIsRefused(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("no peer process here")
@@ -246,7 +225,6 @@ func TestRuntimeMCPCallFromAnotherWorkerIsRefused(t *testing.T) {
 		t.Fatalf("second conversation: %s %v", raw, err)
 	}
 	const sessionB = "session-b1"
-
 	sockDir, err := os.MkdirTemp("/tmp", "mcpw") // unix socket paths are short on macOS
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +245,6 @@ func TestRuntimeMCPCallFromAnotherWorkerIsRefused(t *testing.T) {
 			go n.serveSock(t.Context(), c)
 		}
 	}()
-
 	worker := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRuntimeWorkerHelperProcess$")
 	worker.Env = append(os.Environ(), "PERSONA_TEST_WORKER_SOCK="+sock)
 	stdin, err := worker.StdinPipe()
@@ -286,7 +263,6 @@ func TestRuntimeMCPCallFromAnotherWorkerIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the worker report", func() bool { return len(n.runtimes.assistantWorkers()) == 1 })
-
 	answers := bufio.NewReader(stdout)
 	call := func(session string) map[string]any {
 		t.Helper()
@@ -310,7 +286,6 @@ func TestRuntimeMCPCallFromAnotherWorkerIsRefused(t *testing.T) {
 		defer calls.mu.Unlock()
 		return len(calls.calls)
 	}
-
 	before := hubCalls()
 	if r := call(sessionA); r["is_error"] != true || !strings.Contains(callText(r), "another assistant conversation") {
 		t.Fatalf("conversation B's process acting as A: %v", r)

@@ -9,7 +9,7 @@
     <string name="agents_todo_bulk_due_today">今天</string>
     <string name="agents_todo_bulk_due_tomorrow">明天</string>
     <string name="agents_todo_bulk_due_next_week">下周</string>
-    <string name="agents_todo_bulk_due_pick">选一个日期…</string>
+    <string name="agents_todo_bulk_due_pick">选择日期…</string>
     <string name="agents_todo_bulk_due_none">清除日期</string>
     <string name="agents_todo_bulk_priority">优先级</string>
     <string name="agents_todo_bulk_exit">取消</string>
@@ -17,7 +17,7 @@
     <string name="agents_todo_bulk_deselect_all">取消全选</string>
     <string name="agents_todo_bulk_section_action">%1$s：%2$s</string>
     <string name="agents_todo_bulk_concern">关注点要打开后汇报</string>
-    <string name="agents_todo_bulk_action_failed">操作失败：%1$s</string>
+    <string name="agents_todo_bulk_action_failed">更新失败：%1$s</string>
     <plurals name="agents_todo_bulk_selected">
         <item quantity="other">已选 %1$d 项</item>
     </plurals>
@@ -85,7 +85,7 @@
     <string name="agents_decision_queue_done">完成</string>
     <string name="agents_decision_queue_close">关闭</string>
     <string name="agents_decision_queue_open_todo">打开「%1$s」</string>
-    <string name="agents_decision_queue_open_link">查看链接</string>
+    <string name="agents_decision_queue_open_link">打开链接</string>
     <string name="agents_decision_queue_cause_shared_blocker">公共卡点</string>
     <string name="agents_decision_queue_cause_same_pr">同一 PR</string>
     <string name="agents_decision_queue_group_other">其他决策</string>

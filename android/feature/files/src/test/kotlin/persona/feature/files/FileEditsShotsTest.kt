@@ -337,5 +337,5 @@ class FileEditsShotsTest {
     @Test fun english() = shots("en", mapOf("rename" to "Name", "trash" to "Move “README.md” to the Trash?"))
 
     @Config(sdk = [35], qualifiers = "zh-w320dp-h800dp-xhdpi")
-    @Test fun simplifiedChinese() = shots("zh", mapOf("rename" to "名称", "trash" to "把「README.md」移到废纸篓？"))
+    @Test fun simplifiedChinese() = shots("zh", mapOf("rename" to "名称", "trash" to "将「README.md」移至废纸篓？"))
 }

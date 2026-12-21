@@ -164,3 +164,16 @@ func TestLocalHubURLAndBindingValidation(t *testing.T) {
 		t.Fatalf("binding keys = %v, err=%v", obj.Keys(), err)
 	}
 }
+
+func TestCLIHubProbeHeaders(t *testing.T) {
+	for _, path := range []string{"/api/v1/health", "/api/v1/endpoints", "/api/v1/managers"} {
+		h := CLIHubHeaders(path, "fixture")
+		if h.Get("Authorization") != "Bearer fixture" {
+			t.Fatalf("lost credential on %s", path)
+		}
+		declared := h.Get("X-Persona-Client-Protocol") == "2" && h.Get("X-Persona-Min-Hub-Protocol") == "1"
+		if declared != (path != "/api/v1/health") {
+			t.Fatalf("wrong declaration on %s", path)
+		}
+	}
+}

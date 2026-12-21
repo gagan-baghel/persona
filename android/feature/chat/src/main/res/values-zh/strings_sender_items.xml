@@ -7,7 +7,7 @@
     <string name="chat_permission_sender_none_available">当前没有可用的发送身份。</string>
     <string name="chat_permission_sender_pick_prompt">请先选择发送身份，再允许发送。</string>
     <string name="chat_permission_sender_personal_hint">这会代你发送消息或回复。</string>
-    <string name="chat_permission_sender_scope_owner_dm">以你身份发私聊</string>
+    <string name="chat_permission_sender_scope_owner_dm">本人 1:1 私聊</string>
     <string name="chat_permission_sender_scope_bot_dm">机器人私聊</string>
     <string name="chat_permission_sender_scope_group">群聊</string>
 
@@ -17,7 +17,7 @@
     <string name="chat_permission_edit_text_changed">允许后将按修改后的正文发送。</string>
     <string name="chat_permission_edit_text_empty">消息正文不能为空。</string>
 
-    <string name="chat_answered_allowed_edited">已允许（已编辑）</string>
+    <string name="chat_answered_allowed_edited">允许（已编辑）</string>
     <string name="chat_answered_allowed_with_sender">%1$s · %2$s</string>
     <string name="chat_answered_denied_reason">已拒绝：%1$s</string>
     <string name="chat_receipt_allowed_edited">已允许（已编辑）：%1$s</string>
@@ -48,6 +48,6 @@
     <string name="chat_items_error_timeout">历史消息加载超时，聊天记录未丢失。</string>
     <string name="chat_items_error_failed">历史消息加载失败，聊天记录未丢失。</string>
     <string name="chat_items_error_unavailable">当前无法加载历史消息。</string>
-    <string name="chat_items_error_retrying_auto">正在自动重试…</string>
+    <string name="chat_items_error_retrying_auto">稍后将自动重试…</string>
     <string name="chat_items_error_retry">重试</string>
 </resources>

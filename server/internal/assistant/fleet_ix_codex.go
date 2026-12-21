@@ -23,8 +23,9 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 	if !ok {
 		return
 	}
+	store := s.store()
 	lang := s.commandInputLang(p.Interactions)
-	listed := codexq.BuildListed(machine, p.Interactions, reservedCard,
+	listed := codexq.BuildListed(machine, p, store, reservedCard,
 		func(ix proto.Interaction) { s.logf("[%s] codex card %s: %v", machine, ix.ID, errReservedCard) },
 		func(ix proto.Interaction, input bool) proto.Interaction {
 			ix = screencard.CleanTitle(ix)
@@ -43,7 +44,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		})
 	s.fleet.mu.Lock()
 	m := s.ixMapLocked()
-	loadRec := codexq.RecordLoader(s.store(), s.runCtx, historyTimeout)
+	loadRec := codexq.RecordLoader(store, s.runCtx, historyTimeout)
 	recs := codexq.ResolveCollisions(machine, listed, func(id string) (string, bool) {
 		if pd := m[id]; pd != nil {
 			return pd.ix.MachineID, true
@@ -52,14 +53,19 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 	}, loadRec)
 	existing := make([]codexq.ExistingCard, 0, len(m))
 	for id, pd := range m {
-		existing = append(existing, codexq.NewExistingCard(id, pd.ix, pd.codex, pd.answerIntent, pd.answerDelivery, pd.nativeSourceUnknown, pd.nativeTerminalOnly))
+		existing = append(existing, codexq.NewExistingCard(id, pd.displayInteraction(), pd.codex, pd.answerIntent, pd.answerDelivery, pd.nativeSourceUnknown, pd.nativeTerminalOnly))
 	}
 	diff := codexq.ReconcileExisting(machine, p.NativeEvidence, p.Facts, existing, listed, sameDurableApprovalOccurrence)
+	var changed []*pending
+	diff.EachSkipChange(func(id string, canSkip bool) {
+		m[id].nativeCanSkip = canSkip
+		changed = append(changed, m[id])
+	})
 	var completed []nativeQuestionOutcome
 	diff.EachCompleted(func(id string, out codexq.Outcome) {
 		completed = append(completed, nativeQuestionOutcome{p: m[id], Outcome: out})
 	})
-	var changed, gone, screens []*pending
+	var gone, screens []*pending
 	diff.EachChanged(func(id string, sourceUnknown, terminalOnly, setTerminal bool) {
 		pd := m[id]
 		if setTerminal {
@@ -78,7 +84,10 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		if codexq.ShouldSkipListed(ix, m[ix.ID] != nil, s.fleet.codexAnswered[ix.ID], func() bool { return hasOwnedNativeCall(m, ix) }) {
 			continue
 		}
-		intent, skip := codexq.RestoreIntent(recs[ix.ID], ix, sameDurableApprovalOccurrence)
+		intent, skip, err := codexq.RestoreListedIntent(s.runCtx(), store, recs[ix.ID], ix, sameDurableApprovalOccurrence, historyTimeout)
+		if err != nil {
+			s.logf("check skipped Codex call: %v", err)
+		}
 		if skip {
 			continue
 		}
@@ -92,13 +101,8 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		m[ix.ID] = pd
 		added = append(added, pd.displayInteraction())
 	}
-	if s.fleet.codexAnnounced == nil {
-		s.fleet.codexAnnounced = map[string]time.Time{}
-	}
-	if s.fleet.codexEnded == nil {
-		s.fleet.codexEnded = map[string]time.Time{}
-	}
-	quiet := codexq.TrackAnnounced(time.Now(), codexAnnouncedFor, codexAskedAgain, s.fleet.codexAnnounced, s.fleet.codexEnded, s.fleet.codexAnswered, diff, added, recs, sameDurableApprovalOccurrence)
+	quiet, announced, ended := codexq.TrackAnnounced(time.Now(), codexAnnouncedFor, codexAskedAgain, s.fleet.codexAnnounced, s.fleet.codexEnded, s.fleet.codexAnswered, diff, added, recs, sameDurableApprovalOccurrence)
+	s.fleet.codexAnnounced, s.fleet.codexEnded = announced, ended
 	s.fleet.mu.Unlock()
 	for _, out := range completed {
 		s.settleNativeQuestion(out)
@@ -154,7 +158,7 @@ func (s *Service) newCodexPending(machine string, ix proto.Interaction, intent *
 
 func (s *Service) codexPending(machine string, ix proto.Interaction) *pending {
 	ix.AlwaysHonored, ix.ToolTitle, ix.ToolNameTitle, ix.NoHandBack = nil, "", "", false
-	p := &pending{ix: ix, codex: true}
+	p := &pending{ix: ix, codex: true, nativeCanSkip: ix.CanCancel}
 	p.local = func(answerCtx context.Context, r proto.Resolution) error {
 		return codexq.AnswerLocal(answerCtx, ix, r, codexAnswerTimeout, codexAskedAgain, codexCard{s, p, ix, machine})
 	}

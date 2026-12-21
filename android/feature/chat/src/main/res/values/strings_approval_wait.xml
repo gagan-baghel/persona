@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_approval_step_waiting">Waiting for approval</string>
+    <string name="chat_approval_step_declined">Declined</string>
+    <plurals name="chat_approval_work_waiting">
+        <item quantity="one">%1$s, %2$d waiting for approval</item>
+        <item quantity="other">%1$s, %2$d waiting for approval</item>
+    </plurals>
+    <plurals name="chat_approval_work_declined">
+        <item quantity="one">%1$s, %2$d declined</item>
+        <item quantity="other">%1$s, %2$d declined</item>
+    </plurals>
+</resources>

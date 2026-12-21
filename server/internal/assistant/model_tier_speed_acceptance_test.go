@@ -159,14 +159,7 @@ func speedSchemaFields11141(t *testing.T, tool proto.Tool, nested bool) (speed, 
 
 func TestSpeedToolSchemas11141(t *testing.T) {
 	s, _, _ := newProfileTaskService(t)
-	raw, err := json.Marshal(map[string]any{"session_id": "main", "assistant": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, handled, err := s.NodeRequest(context.Background(), "server", "mcp.tools", raw)
-	if err != nil || !handled {
-		t.Fatalf("mcp.tools: handled %v err %v", handled, err)
-	}
+	out := privacyRequest(t, s, "server", "mcp.tools", map[string]any{"session_id": "main", "assistant": true})
 	listed, ok := out.(map[string]any)["tools"].([]proto.Tool)
 	if !ok {
 		t.Fatalf("mcp.tools result: %+v", out)

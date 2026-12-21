@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.delay
 import persona.core.contracts.Machine
+import persona.core.contracts.AnswerDelivery
 import persona.core.contracts.Interaction
 import persona.core.contracts.Resolution
 import persona.core.domain.answer.AnswerAction
@@ -70,7 +71,8 @@ internal fun ToDecideEntry(ids: List<String>, state: ToDecideState, showing: Boo
         else stringResource(R.string.chat_to_decide_arrived, arrived)
     AssistantTrayEntry(title, ids.size, AssistantTrayTone.Pending, showing,
         stringResource(if (showing) R.string.chat_tray_expanded else R.string.chat_tray_collapsed),
-        { if (showing) state.collapse(ids) else onShow() }, Modifier.testTag("assistant-entry-to-decide"))
+        { if (showing) state.collapse(ids) else onShow() }, Modifier.testTag("assistant-entry-to-decide"),
+        hint = stringResource(R.string.chat_tray_hint_to_decide))
 }
 
 @Composable
@@ -113,8 +115,12 @@ internal fun ToDecidePanel(
                 onResolve = currentAnswer,
             )
         } else {
+            val onInterrupt = if (requestBlock == null) ({
+                currentAnswer(Resolution(action = AnswerDelivery.INTERRUPT_AND_DELIVER_ACTION))
+            }) else null
             RequestEditor(request, machine, busy, uncertain, full = fullPage, linkVisible = linkVisible,
-                blockedReason = requestBlock, onExpand = { full = true }, terminalHelp = false) { action, draft, read ->
+                blockedReason = requestBlock, onExpand = { full = true }, terminalHelp = false,
+                onInterrupt = onInterrupt) { action, draft, read ->
                 AnswerBuilder.build(request, action, draft, AnswerContext(fullPlanRead = read)).resolution?.let(currentAnswer)
             }
         }
@@ -163,13 +169,15 @@ internal fun ToDecidePanel(
         }
     ) {
         val reviewKicker = reviewModel?.let { sessionReviewKicker(it) }
-        val dockHeadline = toDecideReviewHeadline(reviewModel, request.headline.text())
+        val fallbackTitle = if (request.kind == "permission") semanticPermissionTitle(request) else request.headline.text()
+        val dockHeadline = toDecideReviewHeadline(reviewModel, fallbackTitle)
         val dockKicker = if (compactDock) null else toDecideReviewKicker(card.title, reviewKicker)
         if (ids.size > 1 && !compactDock) ToDecidePosition(ids.size, index, select)
         key(request.id) {
             DecisionDock(kind, dockHeadline, Modifier.weight(1f, fill = false), onExpand = { full = true },
                 expires = RequestExpiry.label(request.expiresAt, now)?.text(),
-                kicker = dockKicker) {
+                kicker = dockKicker,
+                wholeLinks = request.showsWholeCardLinks) {
                 if (!compactDock) actions { state.collapse(ids) }
                 if (!full) editor(false)
             }
@@ -177,7 +185,8 @@ internal fun ToDecidePanel(
         }
     }
     if (full) {
-        val fullTitle = toDecideReviewHeadline(reviewModel, request.headline.text())
+        val fullFallbackTitle = if (request.kind == "permission") semanticPermissionTitle(request) else request.headline.text()
+        val fullTitle = toDecideReviewHeadline(reviewModel, fullFallbackTitle)
         JSheet(onDismiss = { full = false }, title = fullTitle) {
             Column(Modifier.fillMaxHeight().imePadding()) {
                 if (ids.size > 1) ToDecidePosition(ids.size, index, select)

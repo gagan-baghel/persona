@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/relayfold"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -381,28 +382,8 @@ func (s *Service) quoteByIDOrWords(ctx context.Context, self string, items []pro
 
 // quoteExcerpt matches in whitespace-folded text and returns the corresponding original bytes, including any
 // spaces, tabs and line breaks between the first and last words. The selector has already been folded.
-func quoteExcerpt(text, words string) string {
-	fields := strings.Fields(text)
-	start := strings.Index(strings.Join(fields, " "), words)
-	if start < 0 {
-		return ""
-	}
-	end := start + len(words)
-	var raw, folded, from int
-	for _, field := range fields {
-		raw += strings.Index(text[raw:], field)
-		next := folded + len(field)
-		if folded <= start && start < next {
-			from = raw + start - folded
-		}
-		if end <= next {
-			return text[from : raw+end-folded]
-		}
-		raw += len(field)
-		folded = next + 1
-	}
-	return ""
-}
+// The pure rule lives in relayfold.QuoteExcerpt (#34788, Lane C); this is the root forwarder.
+func quoteExcerpt(text, words string) string { return relayfold.QuoteExcerpt(text, words) }
 
 // quoteWords is what a relayed quote needs to say where and when the owner wrote it without an id: the title book,
 // which conversation is the main one, the owner's zone and their language. Whoever reads the receiving chat reads
@@ -428,22 +409,15 @@ func (s *Service) quoteWords(ctx context.Context, quote *relayRequest) quoteWord
 
 // said is where the owner wrote it: the main conversation, which each language names itself, else the conversation's
 // own name. Neither, and the line leaves the place out, because an id tells whoever reads the chat nothing.
+// The pure naming rule lives in relayfold.QuotePlaceName (#34788, Lane C); this is the root forwarder.
 func (w quoteWords) said(id string) (name string, main bool) {
-	switch {
-	case id == "":
-		return "", false
-	case id == w.main:
-		return "", true
-	}
-	return w.titles[id].title, false
+	return relayfold.QuotePlaceName(id, w.main, w.titles[id].title)
 }
 
 // when is the moment the owner wrote it on their own clock; the template writes it out in their language.
+// The zone conversion rule lives in relayfold.QuoteTime (#34788, Lane C).
 func (w quoteWords) when(at time.Time) time.Time {
-	if w.zone == nil {
-		return at.UTC()
-	}
-	return at.In(w.zone)
+	return relayfold.QuoteTime(at, w.zone)
 }
 
 // relayQuoteOf is the quote as the receiver reads it (assistant/relay.md).
@@ -456,13 +430,11 @@ func relayQuoteOf(req *relayRequest, w quoteWords) *prompts.RelayQuote {
 		Conversation: name, Main: main, Text: req.Text}
 }
 
-// quoteNote is what a send's result says about the quote it carried.
+// quoteNote is what a send's result says about the quote it carried. The wording rule lives in
+// relayfold.QuoteNote (#34788, Lane C); this is the root forwarder.
 func quoteNote(req *relayRequest) string {
 	if req == nil {
 		return ""
 	}
-	if req.Part {
-		return fmt.Sprintf(" Part of the user's message %s went with it verbatim. Work handed out on it records those words.", req.MessageID)
-	}
-	return fmt.Sprintf(" The user's message %s went with it verbatim. Work handed out on it records their words.", req.MessageID)
+	return relayfold.QuoteNote(req.MessageID, req.Part)
 }

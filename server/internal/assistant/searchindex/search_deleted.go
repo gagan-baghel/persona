@@ -10,7 +10,7 @@ import (
 
 // The index mirrors transcript words, unlike saved task briefs and knowledge.
 // A durable tombstone is already committed before this cleanup; retries must
-// finish it too. Index writes hold conversationWrites until their DB commit.
+// finish it too. Index writes hold the conversation write guard's read side until their DB commit.
 func (c *Component) dropSearchIndex(ctx context.Context, st searchStore, machine, id string) error {
 	if st != nil {
 		ctx, cancel := context.WithTimeout(ctx, searchCallTimeout)
@@ -22,7 +22,10 @@ func (c *Component) dropSearchIndex(ctx context.Context, st searchStore, machine
 	k := searchKey{machine, id}
 	c.search.mu.Lock()
 	delete(c.search.cursors, k)
+	delete(c.search.prefix, k)
+	delete(c.search.verify, k)
 	delete(c.search.readRev, k)
+	delete(c.search.missingRev, k)
 	delete(c.search.readAt, k)
 	delete(c.search.retry, k)
 	delete(c.search.refusal, k)

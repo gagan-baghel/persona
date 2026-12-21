@@ -67,6 +67,22 @@ describe("helpers", () => {
     expect(childRollup(row("p", { waiting: false, agent: "claude", running_subagents: 1, children: { total: 1, working: 1 } }))).toEqual({ kind: "running", count: 2 });
     // Paseo runtime summary row deduplicates overlapping background agents via Math.max
     expect(childRollup(row("p", { waiting: false, source_kind: "runtime", running_subagents: 3, children: { total: 3, working: 2 } }))).toEqual({ kind: "running", count: 3 });
+    // Antigravity herdr pane deduplicates overlapping embedded subagents against folded agy-<uuid> child rows
+    const agyChildUuid = "11111111-2222-4333-8444-555555555552";
+    expect(childRollup(row("agy-w1-p1", {
+      agent: "agy",
+      waiting: false,
+      running_subagents: 1,
+      children: { total: 1, working: 1 },
+    }))).toEqual({ kind: "running", count: 1 });
+    expect(childRollup(
+      row("agy-w1-p1", {
+        agent: "agy",
+        subagents: [{ id: `call_1@${agyChildUuid}`, session_id: `agy-w1-p1@${agyChildUuid}`, running: true }],
+        children: { total: 1, working: 1 },
+      }),
+      [row(`agy-${agyChildUuid}`, { state: "working" })],
+    )).toEqual({ kind: "running", count: 1 });
     // Explicit childrenRows deduplicates overlapping IDs and ignores side sessions
     expect(childRollup(
       row("p", { subagents: [{ id: "a", session_id: "p@a", running: true }] }),

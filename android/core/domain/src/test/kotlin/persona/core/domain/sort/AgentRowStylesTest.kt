@@ -129,7 +129,7 @@ class AgentRowStylesTest {
         for ((state, word) in listOf("needs_you" to "Needs you", "working" to "Working", "unread" to "Unread", "idle" to "Seen",
             "offline" to "Not running", "unknown" to "Unknown")) assertEquals(word, row(state).stateLabel.english())
         // The words in the app's other languages, from iOS's catalog.
-        assertEquals("工作中（后台）", row { copy(workflows = listOf(workflow)) }.stateLabel.zh())
+        assertEquals("进行中（后台）", row { copy(workflows = listOf(workflow)) }.stateLabel.zh())
         assertEquals("后台等待中", row { copy(backgroundWaiting = true) }.stateLabel.zh())
     }
 

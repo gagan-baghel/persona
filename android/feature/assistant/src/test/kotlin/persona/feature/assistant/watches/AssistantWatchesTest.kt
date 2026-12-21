@@ -756,7 +756,7 @@ class AssistantWatchesTest {
         activeModel = AssistantWatchesModel(unsupportedApi)
         rule.waitForIdle()
         rule.onNodeWithTag("watches-unsupported").assertIsDisplayed()
-        rule.onNodeWithText("Not on this hub yet").assertIsDisplayed()
+        rule.onNodeWithText("Not on this Persona server yet").assertIsDisplayed()
         captureIfRequested("watches-en-unsupported-360dp-light")
 
         activeModel = AssistantWatchesModel(failingApi)

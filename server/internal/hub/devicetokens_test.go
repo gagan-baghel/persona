@@ -240,12 +240,22 @@ func call(t *testing.T, h http.Handler, method, path, token, body string) (int, 
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.RemoteAddr = "127.0.0.1:12345"
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	out := map[string]any{}
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	return w.Code, out
+}
+
+// withProtocol2 makes shared in-process fixtures speak the current client
+// protocol pair so authenticated requests pass the post-B4 admission floor.
+func withProtocol2(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-Persona-Client-Protocol", "2")
+		r.Header.Set("X-Persona-Min-Hub-Protocol", "1")
+		h.ServeHTTP(w, r)
+	})
 }
 
 func TestDeviceTokens(t *testing.T) {
@@ -441,12 +451,8 @@ func TestAnswerRoleCannotPickTheFreeTextField(t *testing.T) {
 // device; an id that is not a web credential (a phone's) is left alone, and an old client without "replaces" still
 // just gets a new one.
 func TestWebSignInReplacesItsEarlierDevice(t *testing.T) {
-	h := newTestHub(t)
-	h.store = &tokenStore{memStore: *newMemStore(), rows: map[string]db.DeviceToken{}, rev: map[string]bool{}}
-	mux := h.routes()
-	master := h.cfg.Token
-
-	_, phone := call(t, mux, "POST", "/api/v1/auth/tokens", master, `{"name":"iPhone","kind":"phone"}`)
+	f := newBrowserFixture(t)
+	mux, master, phone := f.mux, f.h.cfg.Token, f.phone
 	code, first := call(t, mux, "POST", "/api/v1/auth/tokens", master, `{"name":"网页（Chrome · Mac · 11月6日）","kind":"web"}`)
 	if code != 200 || first["replaced"] != nil {
 		t.Fatalf("first sign-in: %d %v", code, first)
@@ -474,7 +480,21 @@ func TestWebSignInReplacesItsEarlierDevice(t *testing.T) {
 		t.Fatalf("the phone was taken off: %d", code)
 	}
 
-	code, list := call(t, mux, "GET", "/api/v1/auth/tokens", master, "")
+	// Pasting an existing web token resolves its ID and retires only the previous browser.
+	token := third["token"].(string)
+	code, list := call(t, mux, "GET", "/api/v1/auth/tokens", token, "")
+	if code != 200 || list["current"] != third["id"] {
+		t.Fatal("missing caller metadata")
+	}
+	if code, _ := call(t, mux, "DELETE", "/api/v1/auth/tokens/"+second["id"].(string), token, ""); code != 200 {
+		t.Fatal("could not retire previous browser")
+	}
+	if code, _ := call(t, mux, "GET", "/api/v1/machines", second["token"].(string), ""); code != http.StatusUnauthorized {
+		t.Fatal("previous browser still active")
+	}
+	if code, _ := call(t, mux, "GET", "/api/v1/machines", token, ""); code != 200 {
+		t.Fatal("pasted device no longer active")
+	}
 	kinds := map[string]int{}
 	for _, it := range list["tokens"].([]any) {
 		kinds[it.(map[string]any)["kind"].(string)]++

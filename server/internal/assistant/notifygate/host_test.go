@@ -21,13 +21,17 @@ const (
 )
 
 // fakeHost is the gate's Host for its tests: the platform's fake base, a schedule on no store, and what the root
-// answers set field by field.
+// answers set field by field. It records each conversation whose space the gate asked for, in order.
 type fakeHost struct {
 	*platformtest.FakeBase
 	sched *schedule.Component
+	quiet Quiet // the Service's low-distraction switch, as the root hands it to New
 
 	mu            sync.Mutex
-	pushCaps      map[string]string // session -> its track's push_cap
+	tracks        []fakeTrack       // the registry's tracks
+	spaces        map[string]string // session -> the space it runs in ("" the assistant's own)
+	spaceUnknown  map[string]bool   // sessions whose space cannot be told
+	spacesAsked   []string          // the sessions ConversationSpace was asked for, in order
 	attention     assistantwire.Attention
 	inbox         map[string]bool // session -> opened for the Inbox's AI twin
 	originsUnread bool
@@ -42,24 +46,49 @@ var _ Host = (*fakeHost)(nil)
 
 func newFakeHost(t *testing.T) *fakeHost {
 	return &fakeHost{
-		FakeBase:    platformtest.NewBase(t),
-		sched:       schedule.New(scheduleOnly{}),
-		pushCaps:    map[string]string{},
-		inbox:       map[string]bool{},
-		watching:    map[string]bool{},
-		taskOrigins: map[string]string{},
-		consumed:    map[string]bool{},
+		FakeBase:     platformtest.NewBase(t),
+		sched:        schedule.New(scheduleOnly{}),
+		spaces:       map[string]string{},
+		spaceUnknown: map[string]bool{},
+		inbox:        map[string]bool{},
+		watching:     map[string]bool{},
+		taskOrigins:  map[string]string{},
+		consumed:     map[string]bool{},
 	}
 }
 
 func (h *fakeHost) gate() *Component {
-	return New(h, testScheduledCard, testOwnerAskedCard, testRunLead)
+	return New(h, &h.quiet, testScheduledCard, testOwnerAskedCard, testRunLead)
 }
 
-func (h *fakeHost) AnyTrackCapped(context.Context) bool {
+// fakeTrack is a registered track: its slug, whether it is archived, and its push_cap.
+type fakeTrack struct {
+	slug     string
+	archived bool
+	pushCap  string
+}
+
+func (t fakeTrack) Slug() string   { return t.slug }
+func (t fakeTrack) Archived() bool { return t.archived }
+func (t fakeTrack) Config() assistantwire.TrackKindConfig {
+	return assistantwire.TrackKindConfig{Attention: assistantwire.TrackAttention{PushCap: t.pushCap}}
+}
+
+// track registers a track of that push_cap, and conversation session in it.
+func (h *fakeHost) track(slug, pushCap string, archived bool, session string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.pushCaps) > 0
+	h.tracks = append(h.tracks, fakeTrack{slug: slug, archived: archived, pushCap: pushCap})
+	h.spaces[session] = slug
+}
+
+// asked are the sessions ConversationSpace was asked for so far, and forgets them.
+func (h *fakeHost) asked() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.spacesAsked
+	h.spacesAsked = nil
+	return out
 }
 
 func (h *fakeHost) AttentionNow(context.Context) assistantwire.Attention {
@@ -68,18 +97,11 @@ func (h *fakeHost) AttentionNow(context.Context) assistantwire.Attention {
 	return h.attention
 }
 
-// CappedLevel holds a notify push to its track's cap as the root's rule (track_attention.go) does: a level ("" is P1)
-// louder than a P1 or P2 cap becomes the cap; no cap, or a P0 one, keeps it.
-func (h *fakeHost) CappedLevel(kind, level, limit string) string {
-	quiet := map[string]int{assistantwire.LevelP1: 1, assistantwire.LevelP2: 2}
-	implied := level
-	if implied == "" {
-		implied = assistantwire.LevelP1
-	}
-	if kind != assistantwire.NotifyPush || quiet[limit] == 0 || quiet[implied] >= quiet[limit] {
-		return level
-	}
-	return limit
+func (h *fakeHost) ConversationSpace(_ context.Context, id string) (space string, known bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.spacesAsked = append(h.spacesAsked, id)
+	return h.spaces[id], !h.spaceUnknown[id]
 }
 
 func (h *fakeHost) InboxOrigin(_ context.Context, _, id string) (inbox, known bool) {
@@ -126,10 +148,14 @@ func (h *fakeHost) TaskOrigin(_, session string) string {
 	return h.taskOrigins[session]
 }
 
-func (h *fakeHost) TrackPushCap(_ context.Context, sid string) string {
+func (h *fakeHost) Tracks(context.Context) []Track {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.pushCaps[sid]
+	out := make([]Track, len(h.tracks))
+	for i, t := range h.tracks {
+		out[i] = t
+	}
+	return out
 }
 
 // scheduleOnly is the schedule's Host for the gate's tests: no store, so the schedule reads as its default routines,

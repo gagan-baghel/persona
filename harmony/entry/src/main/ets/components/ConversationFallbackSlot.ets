@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { bareDiagnosticModelId, formatReplyCostUsd, formatReplyDuration, ModelListPrice } from '../core/ChatDiagnostics';
+import { formatHeldBlockerStatusLine } from '../core/HeldMessagePresentation';
 import { parseModelFallbackView } from '../core/ModelFallback';
 import type { FallbackView } from '../core/ModelFallback';
 import {
@@ -521,12 +522,7 @@ export struct HeldBackgroundBlockerRow {
   @Local private env: NativeEnvironment = nativeEnvironment;
 
   private statusLine(): string {
-    const count = Math.max(1, this.blocker.totalCount || this.blocker.tasks.length);
-    const head = count === 1
-      ? tr('chat_undelivered_bg_headline_one')
-      : tr('chat_undelivered_bg_headline_other').replace('{count}', String(count));
-    const names = this.blocker.tasks.slice(0, 2).map((t: UndeliveredBackgroundTask) => t.description).join(' · ');
-    return names ? head + ' · ' + names : head;
+    return formatHeldBlockerStatusLine(this.message.held?.line || '', this.blocker, tr);
   }
 
   build() {

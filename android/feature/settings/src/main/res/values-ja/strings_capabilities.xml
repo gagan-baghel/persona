@@ -129,6 +129,8 @@
     <string name="settings_cap_module_briefing_desc">予定・未読メッセージ・ToDo をまとめて毎日のダイジェストを作成します。</string>
     <string name="settings_cap_module_cache_monitor_title">キャッシュ診断</string>
     <string name="settings_cap_module_cache_monitor_desc">アシスタントごとのキャッシュ効率や使用状況を確認し、動作の診断に役立てます。</string>
+    <string name="settings_cap_module_computer_use_title">コンピューター操作</string>
+    <string name="settings_cap_module_computer_use_desc">アシスタントがコンピューター上のブラウザーやアプリを操作し、タスクを完了します。</string>
     <string name="settings_cap_module_engines_extra_title">追加ターミナルエンジン</string>
     <string name="settings_cap_module_engines_extra_desc">接続済みコンピューターで追加のターミナル・コマンド連携エンジンを利用できます。</string>
     <string name="settings_cap_module_execution_pools_title">実行プール</string>

@@ -1,0 +1,264 @@
+{
+  "string": [
+    {
+      "name": "meetings_rules_section_title",
+      "value": "Auto-join rules"
+    },
+    {
+      "name": "meetings_rules_summary",
+      "value": "Every rule starts off; declined meetings are never joined"
+    },
+    {
+      "name": "meetings_rule_organizer",
+      "value": "Meetings I organize"
+    },
+    {
+      "name": "meetings_rule_title",
+      "value": "Meetings with keywords in the title"
+    },
+    {
+      "name": "meetings_rule_accepted",
+      "value": "Every meeting I accept"
+    },
+    {
+      "name": "meetings_rule_keywords_placeholder",
+      "value": "Title keywords (comma-separated, up to 20)"
+    },
+    {
+      "name": "meetings_rule_save_keywords",
+      "value": "Save keywords"
+    },
+    {
+      "name": "meetings_rule_exclude_placeholder",
+      "value": "Exclude title words (comma-separated)"
+    },
+    {
+      "name": "meetings_rule_save_exclusions",
+      "value": "Save exclusions"
+    },
+    {
+      "name": "meetings_rule_skip_private",
+      "value": "Skip private meetings"
+    },
+    {
+      "name": "meetings_rule_skip_unanswered",
+      "value": "Skip unanswered meetings"
+    },
+    {
+      "name": "meetings_rule_coming_up",
+      "value": "Booked automatically"
+    },
+    {
+      "name": "meetings_rule_none_matched",
+      "value": "No upcoming meetings match active rules yet"
+    },
+    {
+      "name": "meetings_rule_matched_label",
+      "value": "Rule: {rule}"
+    },
+    {
+      "name": "meetings_rule_skip_once",
+      "value": "Skip"
+    },
+    {
+      "name": "meetings_validation_link_required",
+      "value": "Enter a meeting link or ID"
+    },
+    {
+      "name": "meetings_validation_start_required",
+      "value": "Enter a start time to book ahead"
+    },
+    {
+      "name": "meetings_provider_settings_hint",
+      "value": "Open this provider's settings in Persona to enable its permissions, then try again"
+    },
+    {
+      "name": "meetings_rule_err_title_required",
+      "value": "Add at least one title keyword before turning this rule on"
+    },
+    {
+      "name": "meetings_rule_err_too_many",
+      "value": "You can add up to 20 keywords per list"
+    },
+    {
+      "name": "meetings_rule_err_too_long",
+      "value": "Each keyword must be 40 characters or fewer"
+    },
+    {
+      "name": "meetings_rule_err_unsupported_kind",
+      "value": "This provider uses a newer auto-join rule that this app version cannot edit. Update Persona to change these rules."
+    },
+    {
+      "name": "meetings_generic_failed",
+      "value": "Meeting action could not be completed. Try again."
+    },
+    {
+      "name": "meetings_err_booking_changed",
+      "value": "This booking changed on the server. Refreshed the list — please try again."
+    },
+    {
+      "name": "meetings_err_booking_unconfirmed",
+      "value": "Could not confirm whether that meeting change went through. Check your bookings before trying again."
+    },
+    {
+      "name": "meetings_err_join_unconfirmed",
+      "value": "Could not confirm whether the assistant joined. Check your meetings or refresh before trying again."
+    },
+    {
+      "name": "meetings_err_limit_reached",
+      "value": "Booking limit reached. Cancel another booking before adding a new one."
+    },
+    {
+      "name": "meetings_err_skip_limit_reached",
+      "value": "Too many occurrences have been skipped for this series. Cancel the series instead if you no longer want it booked."
+    },
+    {
+      "name": "meetings_err_calendar_failed",
+      "value": "Could not reach the calendar service. Try again shortly."
+    },
+    {
+      "name": "meetings_err_grant_unavailable",
+      "value": "Calendar authorization is not available for this provider right now."
+    },
+    {
+      "name": "meetings_err_invalid_request",
+      "value": "Check the meeting link, time, or passcode and try again."
+    },
+    {
+      "name": "meetings_err_unavailable",
+      "value": "Meetings service is temporarily unavailable. Try again shortly."
+    },
+    {
+      "name": "meetings_state_selected",
+      "value": "Selected"
+    },
+    {
+      "name": "meetings_state_unselected",
+      "value": "Not selected"
+    },
+    {
+      "name": "swarm_board_title",
+      "value": "Swarm Board"
+    },
+    {
+      "name": "swarm_workers_tally",
+      "value": "{working}/{total} working"
+    },
+    {
+      "name": "swarm_roster_heading",
+      "value": "Members"
+    },
+    {
+      "name": "swarm_messages_heading",
+      "value": "Board updates"
+    },
+    {
+      "name": "swarm_state_working",
+      "value": "Working"
+    },
+    {
+      "name": "swarm_state_waiting",
+      "value": "Waiting"
+    },
+    {
+      "name": "swarm_state_stopped",
+      "value": "Stopped"
+    },
+    {
+      "name": "swarm_state_unknown",
+      "value": "Unknown"
+    },
+    {
+      "name": "swarm_load_failed",
+      "value": "Unable to refresh Swarm Board"
+    },
+    {
+      "name": "swarm_threads_heading",
+      "value": "Threads"
+    },
+    {
+      "name": "swarm_role_coordinator",
+      "value": "Coordinator"
+    },
+    {
+      "name": "swarm_truncated_notice",
+      "value": "Showing latest messages"
+    },
+    {
+      "name": "swarm_fleet_active_tally",
+      "value": "Active Swarms: {count} · {working}/{total} workers"
+    },
+    {
+      "name": "meetings_rule_title_pending",
+      "value": "Unsaved — add keywords and tap Save to turn on"
+    },
+    {
+      "name": "meetings_rule_cancel_edit",
+      "value": "Cancel"
+    },
+    {
+      "name": "meetings_booking_skip_this_occurrence",
+      "value": "Skip this occurrence"
+    },
+    {
+      "name": "meetings_rule_draft_conflicted",
+      "value": "Rules updated elsewhere — discard draft to edit the latest list"
+    },
+    {
+      "name": "meetings_rule_discard_draft",
+      "value": "Discard draft"
+    },
+    {
+      "name": "meetings_rule_err_invalid_quoting",
+      "value": "Check quotation marks around keywords and try again"
+    },
+    {
+      "name": "meetings_join_state_requested",
+      "value": "Join requested"
+    },
+    {
+      "name": "meetings_join_typed_fallback_label",
+      "value": "Meeting link"
+    },
+    {
+      "name": "meetings_rule_err_changed",
+      "value": "Auto-join rules changed on another device. Refreshed the latest settings — review and try again."
+    },
+    {
+      "name": "meetings_cancel_late",
+      "value": "The meeting had already started, so Persona couldn’t cancel: it’s in the meeting."
+    },
+    {
+      "name": "meetings_booking_passcode_repair_guidance",
+      "value": "Enter the passcode to update this booking, or rebook this calendar meeting if it was cancelled on another device."
+    },
+    {
+      "name": "meetings_join_unlock_other_providers",
+      "value": "Continue with other meetings"
+    },
+    {
+      "name": "meetings_booking_series_passcode_repair_guidance",
+      "value": "Enter the passcode to update this series, or rebook this series (folding any single-meeting bookings in it) if it was cancelled on another device."
+    },
+    {
+      "name": "meetings_rule_save_exclusions_first",
+      "value": "Save or discard your exclusion keyword changes before enabling more auto-join rules"
+    },
+    {
+      "name": "meetings_upcoming_truncated",
+      "value": "Some upcoming meetings could not be loaded. Refresh to check the latest schedule."
+    },
+    {
+      "name": "meetings_booking_repair_passcode",
+      "value": "Rebook with passcode"
+    },
+    {
+      "name": "meetings_booking_save_passcode",
+      "value": "Confirm rebook"
+    },
+    {
+      "name": "meetings_err_booking_rebooked",
+      "value": "Your booking changed and was rebooked with a new ID. Review the refreshed bookings list."
+    }
+  ]
+}

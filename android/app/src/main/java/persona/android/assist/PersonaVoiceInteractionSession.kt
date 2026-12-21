@@ -106,6 +106,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
             onSnapshot = { snapshot -> controller.onHubUpdate(snapshot) },
             onModelChoice = { choice -> controller.onModelChoiceUpdated(choice) },
             onSelection = { selection -> controller.onSelectionUpdated(selection) },
+            onRecentModels = { recent -> controller.onRecentModelsUpdated(recent) },
         )
         controller = createOverlayController(
             uiContext = uiContext,
@@ -157,6 +158,8 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
                         onSelectNewConversation = controller::selectNewConversation,
                         onSelectDefaultModel = controller::selectDefaultModel,
                         onSelectModel = controller::selectModel,
+                        onSelectModelKeepOpen = controller::selectModelKeepingPickerOpen,
+                        onSelectModelEffort = controller::selectModelEffort,
                         onRetryWithDefaultMain = controller::retryWithDefaultMain,
                         onSend = controller::send,
                         onOpenInPersona = controller::openInPersona,
@@ -546,9 +549,11 @@ internal fun createOverlayController(
         sendTextToMain = bridge::sendTextToMain,
         sendWithScreenToMain = bridge::sendWithScreenToMain,
         loadModelCatalog = bridge::loadModelCatalog,
+        loadOverlayModelCatalog = bridge::loadOverlayModelCatalog,
         onPersistDefaultModel = bridge::selectDefaultModel,
         onPersistModelChoice = bridge::selectModel,
         onPersistSelection = bridge::saveSelection,
+        onRecordRecentModel = bridge::recordRecentModel,
         publishDraftForFullApp = { id, screenshot, contextCard, text, targetSession ->
             AssistDraftBus.publish(id = id, screenshot = screenshot, context = contextCard, text = text)
             if (targetSession != null) {
@@ -563,6 +568,7 @@ internal fun createOverlayController(
         defaultModelStartError = { uiContext.getString(R.string.app_assist_model_start_failed) },
         initialModelChoice = bridge.currentModelChoice(),
         initialSelection = bridge.currentSelection(),
+        initialRecentModels = bridge.currentRecentModels(),
     )
 }
 

@@ -14,6 +14,7 @@ import (
 type webBundleUses struct {
 	mu     sync.Mutex
 	active map[*WebBundleLease]struct{}
+	copies map[string]webBundleCopy
 }
 
 // WebBundleLease is the lifetime of a custom page instance and its pending
@@ -111,7 +112,7 @@ func (l *WebBundleLease) matches(ext *extension.Extension) error {
 func (h *Manager) webBundleInstallationChanged(ctx context.Context, id string, prune bool) {
 	s := &h.webBundleUses
 	s.mu.Lock()
-	active := len(s.active) != 0
+	active := len(s.active) != 0 || len(s.copies) != 0
 	s.mu.Unlock()
 	if !active && !prune {
 		return
@@ -120,6 +121,11 @@ func (h *Manager) webBundleInstallationChanged(ctx context.Context, id string, p
 	defer cancel()
 	err := h.extensions.reg.WithWebBundleExtension(id, func(ext *extension.Extension) error {
 		s.mu.Lock()
+		for ref, entry := range s.copies {
+			if string(entry.use.Identity.ExtensionID) == id {
+				s.dropCopyLocked(ref)
+			}
+		}
 		for l := range s.active {
 			u := l.use
 			if string(u.Identity.ExtensionID) == id && !ext.MatchesWebBundle(u.Identity, u.Digest, u.SourceRevision) {
@@ -150,6 +156,11 @@ func (l *WebBundleLease) Close() {
 func (s *webBundleUses) cancel(grant extwire.WebBundleGrantID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for ref, entry := range s.copies {
+		if grant == "" || entry.use.GrantID == grant {
+			s.dropCopyLocked(ref)
+		}
+	}
 	for l := range s.active {
 		if grant == "" || grant == l.use.GrantID {
 			l.cancel()

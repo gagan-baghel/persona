@@ -269,3 +269,39 @@ test('agy before 1.5.22 is recognised as having no usage subcommand', () => {
     assert.throws(() => quotaFromUsageCli(answer), (error) => error.unsupported === true, JSON.stringify(answer))
   }
 })
+
+test('agy usage --json: parses multi-line pretty-printed JSON surrounded by diagnostic output', () => {
+  const pretty = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [{
+          name: 'Gemini {pro} "quoted\\" \\\\',
+          buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.75, reset_time: '2026-12-04T09:04:48Z' }],
+        }],
+      },
+    },
+  }, null, 2)
+  const other = JSON.stringify({ status: 'SUCCESS', command: { name: 'version', data: {} } }, null, 2)
+
+  for (const [label, stdout] of [
+    ['leading motd', `shell startup notice\n${pretty}\n`],
+    ['leading and trailing diagnostics', `warning: init\n${pretty}\ndone\n`],
+    ['crlf with trailing diagnostics', `warning: init\r\n${pretty.replace(/\n/g, '\r\n')}\r\ndone\r\n`],
+    ['followed by non-usage multiline object', `motd\n${pretty}\n${other}\n`],
+    ['preceded by non-usage multiline object', `${other}\n${pretty}\n`],
+    ['followed by malformed brace line', `motd\n${pretty}\n{not json\n`],
+  ]) {
+    const account = usageAccountFromQuota(quotaFromUsageCli({ code: 0, stdout }), cliAt)
+    assert.equal(account.windows.length, 1, label)
+    assert.equal(account.windows[0].used_percent, 25, label)
+    assert.equal(account.windows[0].model, 'Gemini {pro} "quoted\\" \\\\', label)
+  }
+
+  // Trailing non-whitespace on the closing brace line must not match.
+  assert.throws(
+    () => quotaFromUsageCli({ code: 0, stdout: `motd\n${pretty} trailing\n` }),
+    (error) => error.unsupported !== true,
+  )
+})

@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
@@ -269,13 +270,8 @@ type NodeContext struct {
 	PersonaHome string `json:"persona_home,omitempty"`
 	PathFlavor  string `json:"path_flavor,omitempty"`
 }
-type RepositoryPlan struct {
-	RepoID       string                      `json:"repo_id"`
-	RequestedRef repositorywire.RequestedRef `json:"requested_ref"`
-	RelativePath string                      `json:"relative_path"`
-	AbsolutePath string                      `json:"absolute_path"`
-	TaskBranch   string                      `json:"task_branch"`
-}
+type RepositoryPlan = assistantwire.RepositoryPlan
+
 type Plan struct {
 	Version      string           `json:"version"`
 	Source       Source           `json:"source"`
@@ -538,7 +534,13 @@ func ResolveWithPhysicalBase(s Source, n NodeContext, physicalBase func(string) 
 			p.add("branch_invalid", "branch_template", repo.RepoID, "error")
 			continue
 		}
-		plan.Repositories = append(plan.Repositories, RepositoryPlan{repo.RepoID, repo.RequestedRef, path, filepath.Join(root, path), branch})
+		plan.Repositories = append(plan.Repositories, RepositoryPlan{
+			RepoID:       repo.RepoID,
+			RequestedRef: repo.RequestedRef,
+			RelativePath: path,
+			AbsolutePath: filepath.Join(root, path),
+			TaskBranch:   branch,
+		})
 	}
 	if !strings.Contains(s.Rules.TaskDirectoryTemplate, "{task-id}") {
 		p.add("collision_risk", "task_directory_template", "", "warning")

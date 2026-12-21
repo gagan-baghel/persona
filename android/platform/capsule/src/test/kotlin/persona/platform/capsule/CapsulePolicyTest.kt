@@ -61,6 +61,17 @@ class CapsulePolicyTest {
         assertEquals(2, content.urgentCount)
         assertEquals(0, CapsuleContent().urgentCount)
     }
+    @Test fun onlySavedActiveModesWithPermissionOutsideSafePauseCanStartTheOverlay() {
+        for (key in listOf(null, "", "future-mode", "off", "active", "always")) {
+            val mode = CapsuleMode.fromKey(key)
+            for (permission in listOf(false, true)) for (paused in listOf(false, true)) {
+                val allowed = (key == "active" || key == "always") && permission && !paused
+                assertEquals("key=$key permission=$permission paused=$paused", allowed,
+                    mode.canRun(permission, paused))
+            }
+        }
+    }
+
     @Test fun freshInstallAndUnpairedContentStayDisabled() {
         assertEquals(CapsuleMode.Off, CapsuleMode.fromKey(null))
         assertFalse(CapsuleContent().available)

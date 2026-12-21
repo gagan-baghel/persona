@@ -22,10 +22,16 @@ all), `today`, what each client did before it read `card`, and, where they diffe
 ## What the actions are
 
 Only the actions beside the answer: putting the card aside (`later`, `dismiss`), answering it another way
-(`ask_in_main`, `write_other`), declining a question (`skip`) and answering it on the computer (`hand_back`). A card's
-own answers (options, Allow and Deny, Always allow, a sender, editing the text), navigation (View in Chat, Open in
-Inbox), a client's own second confirmation and recovery (retry, reopen) are not actions here. A decision's fixed
-answers (`decide_yourself`, `not_what_i_asked`, `explain_first`) stay in its `responses`.
+(`ask_in_main`, `ask_in_direction`, `write_other`), declining a question (`skip`) and answering it on the computer
+(`hand_back`). A card's own answers (options, Allow and Deny, Always allow, a sender, editing the text), navigation
+(View in Chat, Open in Inbox), a client's own second confirmation and recovery (retry, reopen) are not actions here.
+A decision's fixed answers (`decide_yourself`, `not_what_i_asked`, `explain_first`) stay in its `responses`.
+
+`ask_in_direction` is offered only on a task decision whose owning to-do resolves to a **current conversation-backed
+direction leader** (the explicit `direction_id`, else the supervising conversation, else the origin, accepted by the
+manager's current-leader predicate). Its optional `target` is that leader conversation id; the client opens it and
+quotes the decision into its composer without sending or answering the card. Cards with no direction owner do not list
+the action. `ask_in_main` keeps its existing destination (the current main chat, resolved client-side, no `target`).
 
 The words, the menu groups and where a client draws each action are the client's; both clients draw them as decided
 below. A task decision, a reply draft and a write-back group their ⋯ with the same two titles, "Put it aside" and
@@ -66,7 +72,7 @@ What the clients do with what the hub declares:
 | Card | Actions |
 | --- | --- |
 | Task decision | `later` and `dismiss` in the ⋯, Put it aside (Needs you tray only); `ask_in_main` in the ⋯, Answer another way, with the fixed answers of `responses` and the options past the fourth; `write_other` a row under the options |
-| An Agent's question | `skip` in the ⋯, no groups; `hand_back` in the card's header; `write_other` the last option row |
+| An Agent's question | On web, `skip` beside the answer controls; `hand_back` in the card's header; `write_other` the last option row |
 | An Agent's other cards (plan, permission, terminal, form, command input, tool loop check) | `hand_back` under the body; `skip`, where there is one, in the ⋯ |
 | Reply draft | `later` and `dismiss` in the ⋯, Put it aside |
 | Write-back | `later` in the ⋯, Put it aside |

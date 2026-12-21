@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -136,6 +137,8 @@ func TestLateExitCannotDetachReplacement(t *testing.T) {
 }
 
 type nodePeer struct {
+	mu           sync.Mutex
+	connected    []string
 	started      chan struct{}
 	panicOnEvent bool
 }
@@ -149,9 +152,13 @@ func (peer *nodePeer) Available() bool {
 	}
 }
 
-func (peer *nodePeer) Serving() int64       { return 1 }
-func (peer *nodePeer) BusySessions() int64  { return 2 }
-func (peer *nodePeer) NodeConnected(string) {}
+func (peer *nodePeer) Serving() int64      { return 1 }
+func (peer *nodePeer) BusySessions() int64 { return 2 }
+func (peer *nodePeer) NodeConnected(machine string) {
+	peer.mu.Lock()
+	peer.connected = append(peer.connected, machine)
+	peer.mu.Unlock()
+}
 func (peer *nodePeer) NodeEvent(string, string, json.RawMessage) bool {
 	if peer.panicOnEvent {
 		panic("bad event")
@@ -220,5 +227,35 @@ func TestNodeEventPanicFallsThrough(t *testing.T) {
 	opts := peers.devices(devices.Options{})
 	if opts.OnEvent("node", "event", nil) || failure == nil {
 		t.Fatal("panic hid the event from the assistant or went unreported")
+	}
+}
+
+func TestDevicePortsOnResumedNotifiesPeer(t *testing.T) {
+	for _, event := range []string{"connect", "resume"} {
+		t.Run(event, func(t *testing.T) {
+			var peers Peers
+			old, current := &nodePeer{}, &nodePeer{}
+			peers.host.Store(&generation{devicePorts: old})
+			var seen []string
+			next := func(machine string) {
+				seen = append(seen, machine)
+				if machine == "replaced" {
+					peers.host.Store(&generation{devicePorts: current})
+				}
+			}
+			opts := peers.devices(devices.Options{OnConnected: next, OnResumed: next})
+			forward := opts.OnConnected
+			if event == "resume" {
+				forward = opts.OnResumed
+			}
+			// A host replaced during the assistant callback must not receive stale work.
+			forward("replaced")
+			forward("box")
+			forward("box")
+			if !slices.Equal(seen, []string{"replaced", "box", "box"}) || len(old.connected) != 0 ||
+				!slices.Equal(current.connected, []string{"box", "box"}) {
+				t.Fatalf("assistant=%v old=%v current=%v", seen, old.connected, current.connected)
+			}
+		})
 	}
 }

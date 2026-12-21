@@ -6,9 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/modapi"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
@@ -46,9 +45,17 @@ func WorkspaceRepositoryLabel(repo repositorywire.TaskRepository) string {
 	return cmp.Or(repo.SourceSnapshot.Identity.Path, repo.DirectoryAlias, repo.RepoID)
 }
 
-func WorkspaceBoardProgressAt(row db.TodoRow, last time.Time, sessions []proto.Session, linked func(proto.Session) bool) time.Time {
-	for _, session := range sessions {
-		if strings.TrimSpace(session.Activity) == "" && strings.TrimSpace(session.LastText) == "" || !linked(session) {
+// WorkspaceBoardProgressAt counts only activity from unreleased links. A parked interaction
+// can keep a released session in the projection even after it stopped working on this task.
+func WorkspaceBoardProgressAt(f *projection.Facts, reported time.Time, hasResponsibleNotes bool) time.Time {
+	last := reported
+	for _, session := range f.Sessions {
+		if strings.TrimSpace(session.Activity) == "" && strings.TrimSpace(session.LastText) == "" {
+			continue
+		}
+		if !slices.ContainsFunc(f.Agents, func(agent projection.Agent) bool {
+			return agent.MachineID == session.MachineID && agent.SessionID == session.SessionID && agent.ReleasedAt == nil
+		}) {
 			continue
 		}
 		at := cmp.Or(session.UpdatedAt, session.StateSince)
@@ -59,8 +66,8 @@ func WorkspaceBoardProgressAt(row db.TodoRow, last time.Time, sessions []proto.S
 			last = at
 		}
 	}
-	if last.IsZero() && row.Responsible != nil && strings.TrimSpace(row.Notes) != "" {
-		last = row.UpdatedAt
+	if last.IsZero() && hasResponsibleNotes {
+		last = f.UpdatedAt
 	}
-	return cmp.Or(last, row.CreatedAt)
+	return cmp.Or(last, f.CreatedAt)
 }

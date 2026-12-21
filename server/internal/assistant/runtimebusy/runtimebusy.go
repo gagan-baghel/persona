@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -18,8 +19,15 @@ import (
 // shared worker pool is full, it is restarting for an update, or other work did not settle in time.
 var codes = []string{proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout}
 
+// isRuntimeBusyCode reports whether code explicitly names a runtime-busy refusal (for example "runtime_busy" or
+// "<runtime>_runtime_busy"). Other retryable undelivered refusals such as agy_mcp_unavailable or terminal_not_ready
+// mean tool or terminal setup failed, not "no room right now", so they must not enter the 1-hour runtime-busy queue (#32252).
+func isRuntimeBusyCode(code string) bool {
+	return code == "runtime_busy" || strings.HasSuffix(code, "_runtime_busy")
+}
+
 // Refusal is the code of err when it is a runtime's refusal of a start for want of room right now: one of codes, or
-// any other coded refusal whose data says both delivered "none" (nothing ran, so starting again cannot open a second
+// a runtime-busy code whose data says both delivered "none" (nothing ran, so starting again cannot open a second
 // Agent) and retryable true. A refusal that says it was delivered in any way, or retryable false, is never one, and
 // neither is a cancelled start; ok is false for those and for any other error.
 func Refusal(err error) (code string, ok bool) {
@@ -37,7 +45,7 @@ func Refusal(err error) (code string, ok bool) {
 	if data.Delivered != "" && data.Delivered != "none" || data.Retryable != nil && !*data.Retryable {
 		return "", false
 	}
-	if slices.Contains(codes, re.Code) || data.Delivered == "none" && data.Retryable != nil && *data.Retryable {
+	if slices.Contains(codes, re.Code) || isRuntimeBusyCode(re.Code) && data.Delivered == "none" && data.Retryable != nil && *data.Retryable {
 		return re.Code, true
 	}
 	return "", false

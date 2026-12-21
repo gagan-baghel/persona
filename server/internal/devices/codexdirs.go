@@ -67,7 +67,7 @@ func (m *Machine) setBlockedCodexDirs(ctx context.Context, patterns []string) er
 	patterns = proto.CleanCodexDirPatterns(patterns)
 	for _, p := range patterns {
 		if !proto.ValidCodexDirPattern(p) {
-			return fmt.Errorf("%w %q: a path or glob starting with /, ~/ or *", errBadPattern, p)
+			return fmt.Errorf("%w %q: a path or glob starting with /, ~/ or * (on Windows also a drive or share: C:\\…, \\\\server\\share\\…)", errBadPattern, p)
 		}
 	}
 	if err := m.d.opts.Store.PutSetting(ctx, codexDirsBlockedKey(m.cfg.ID), patterns); err != nil {

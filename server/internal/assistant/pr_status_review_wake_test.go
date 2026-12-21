@@ -169,9 +169,9 @@ type reviewWakeResponseForge struct {
 }
 
 func (f *reviewWakeResponseForge) PRStatus(context.Context, string, int) (TodoPRStatus, error) {
-	if f.beforeResponse != nil {
-		f.beforeResponse()
-		f.beforeResponse = nil
+	if before := f.beforeResponse; before != nil {
+		f.beforeResponse = nil // once: the park it runs reads the PR status too (#30017's admission check)
+		before()
 	}
 	return f.status, nil
 }

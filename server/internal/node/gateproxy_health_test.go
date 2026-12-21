@@ -1,10 +1,7 @@
 package node
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -18,108 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// sendAllowed is the kind of rule that stops confirming sends in a conversation (docs/assistant/assistant.md "Lark: skill supplied by the Lark extension", Gate).
-var sendAllowed = proto.LarkRule{Method: "POST", Path: "/conversations/*/messages", Action: "allow"}
-
-// spaceRig is a node on a fake hub, with the proxied example gate (the given rules first) and a phone that says yes to
-// every card. processIn starts an assistant process the way the node does, so that the address it gets at the gate
-// proxy is the one a real process would.
-type spaceRig struct {
-	t     *testing.T
-	n     *Node
-	api   *fakeAPI
-	hub   *scriptHub
-	state string // the state directory (.persona) a conversation's directory is in
-}
-
-func newSpaceRig(t *testing.T, user ...proto.LarkRule) *spaceRig {
-	t.Helper()
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	api := newFakeAPI(t)
-	hub := newScriptHub(t, func(context.Context, proto.Interaction) (any, error) {
-		return proto.Resolution{Allow: boolp(true)}, nil
-	}, notifyOK)
-	n := hub.n
-	n.mu.Lock()
-	n.dir = t.TempDir()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, user...)}}, time.Now()
-	n.mu.Unlock()
-	t.Cleanup(func() { n.gates().close() })
-	return &spaceRig{t: t, n: n, api: api, hub: hub, state: filepath.Join(t.TempDir(), ".persona")}
-}
-
-// skillIn puts the skill of every gate the node has in cwd, where assistantLarkEnv looks for its script.
-func (r *spaceRig) skillIn(cwd string) {
-	r.t.Helper()
-	r.n.mu.Lock()
-	gates := append([]proto.CommandGate(nil), r.n.larkCfg.Gates...)
-	r.n.mu.Unlock()
-	for _, g := range gates {
-		script := filepath.Join(cwd, ".claude", "skills", filepath.FromSlash(g.Script))
-		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
-			r.t.Fatal(err)
-		}
-		if err := os.WriteFile(script, []byte("#!/bin/bash\n"), 0o755); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-}
-
-// addGate gives the node another command gate, as a second extension would.
-func (r *spaceRig) addGate(g proto.CommandGate) {
-	r.n.mu.Lock()
-	defer r.n.mu.Unlock()
-	r.n.larkCfg.Gates = append(r.n.larkCfg.Gates, g)
-}
-
-// processIn starts an assistant process for session in cwd, which has the gates' skills; base is its own address at
-// the example gate's proxy.
-func (r *spaceRig) processIn(cwd, session string) (base string) {
-	r.t.Helper()
-	r.skillIn(cwd)
-	env, release := r.n.assistantLarkEnv(cwd, session)
-	r.t.Cleanup(release)
-	base, ok := envOf(env, "EXAMPLE_BASE")
-	if !ok {
-		r.t.Fatalf("no address at the gate proxy in the process's environment: %v", env)
-	}
-	return base
-}
-
-// processNamed is processIn for a process whose conversation has no id yet (a new Codex conversation): name gives it
-// one later. env is what the process got, with the address of each gate.
-func (r *spaceRig) processNamed(cwd string) (env []string, name func(id string)) {
-	r.t.Helper()
-	r.skillIn(cwd)
-	env, release, name := r.n.assistantLarkEnvNamed(cwd, "")
-	r.t.Cleanup(release)
-	return env, name
-}
-
-// open is openIn for a process outside the health space, for the tests that are not about the space.
-func (p *gateProxy) open(command, session string) (base string, release func(), err error) {
-	return p.openIn(command, session, false, false)
-}
-
-// cards is how many cards the phone was asked.
-func (r *spaceRig) cards() int {
-	r.hub.mu.Lock()
-	defer r.hub.mu.Unlock()
-	return len(r.hub.created)
-}
-
-// check runs command through the gate as the node does for a Bash call of the process's conversation, and says what it
-// decided.
-func (r *spaceRig) check(cwd, session, command string) string {
-	r.t.Helper()
-	ix := proto.Interaction{SessionID: session, ExpiresAt: time.Now().Add(time.Minute)}
-	d, _, err := r.n.larkCheck(context.Background(), session, cwd, command, ix)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return d
-}
 
 // A health conversation's Feishu writes are confirmed on the phone each time (docs/assistant/health.md "Outbound"), also when a
 // rule allows the route and the request reaches the gate proxy on its own instead of through the gated command: it is
@@ -296,16 +191,16 @@ func TestGateProxyHealthTakesOnlyItsOwnConversationsCard(t *testing.T) {
 func TestKeptHealthConversationStillNeedsTheCardThroughTheNextConnection(t *testing.T) {
 	r := newSpaceRig(t, sendAllowed)
 	keeper := newAssistantKeeper()
-	r.n.keeper = keeper // before the first use of the proxy, which is the keeper's then
+	r.n.keeperState = keeper // before the first use of the proxy, which is the keeper's then
 	base := r.processIn(filepath.Join(r.state, identity.SpaceHealth), "h1")
-	next := &Node{dir: t.TempDir(), keeper: keeper, larkCfgAt: time.Now(), logger: log.New(io.Discard, "", 0),
-		larkCfg: proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(r.api.URL, sendAllowed)}}}
+	next := &Node{dir: t.TempDir(), keeperState: keeper, logger: log.New(io.Discard, "", 0)}
+	next.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(r.api.URL, sendAllowed)}}, time.Now())
 	next.gates() // the proxy goes by the next connection's config from now on
 	url := base + "/api/v1/conversations/7123/messages"
 	if code, _ := send(t, "POST", url, `{"text":"hi"}`); code != http.StatusForbidden {
 		t.Fatalf("a write no card confirmed, after the connection changed: %d", code)
 	}
-	next.grantGateCalls(next.larkCfg, "h1", []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/7123/messages", Body: `{"text":"hi"}`}},
+	next.grantGateCalls(next.policy.Snapshot(), next.policyConfig(), "h1", []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/7123/messages", Body: `{"text":"hi"}`}},
 		proto.LarkLetThrough{Kind: proto.LarkThroughCard})
 	if code, _ := send(t, "POST", url, `{"text":"hi"}`); code != http.StatusOK {
 		t.Fatalf("the write the next connection's phone confirmed: %d", code)
@@ -373,7 +268,7 @@ func TestGateProxyHealthAddressesStandForTheThreadOnceItStarts(t *testing.T) {
 	if code, _ := send(t, "POST", url, `{"text":"hi"}`); code != http.StatusForbidden {
 		t.Fatalf("a write before the thread exists: %d", code)
 	}
-	r.n.modes, r.n.akeys, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]*assistantProc{}, map[string]quickMeta{}, map[string]*bgScan{}
+	r.n.modes, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]quickMeta{}, map[string]*bgScan{}
 	p, c, f := newFakeCodex(t, r.n, cwd)
 	c.nameGates = name
 	f.results["thread/start"] = map[string]any{"thread": map[string]any{"id": testThread, "path": ""}}
@@ -461,46 +356,6 @@ func TestLarkCheckHealthWriteAfterACdGoesOnceAfterTheCard(t *testing.T) {
 	}
 }
 
-// lastCard is the card the phone was asked last.
-func (h *scriptHub) lastCard() proto.Interaction {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.created[len(h.created)-1]
-}
-
-// fakeCodexHome makes `codex` on the interactive shell's PATH (zsh or bash, as fakeClaudeHome does for claude) a
-// stand-in for `codex app-server`: this test binary, run as TestFakeCodexAppServer. It answers the handshake and thread/start with the
-// thread id given, and writes the address it was given at the example gate (EXAMPLE_BASE) to the file returned.
-func fakeCodexHome(t *testing.T, thread string) (addrFile string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the launcher is a POSIX shell script") // Git Bash would need the test binary's path in its own form
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Short: HOME holds the runner's socket mirror when a test's data directory is too long for its sockets.
-	home := shortTempDir(t)
-	bin := filepath.Join(home, "bin")
-	if err := os.MkdirAll(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	script := "#!/bin/sh\nexec " + shellQuote(exe) + " -test.run='^TestFakeCodexAppServer$'\n"
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.WriteFile(filepath.Join(home, ".zshrc"), nil, 0o600)
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
-	addrFile = filepath.Join(home, "address")
-	t.Setenv("PERSONA_FAKE_CODEX_THREAD", thread)
-	t.Setenv("PERSONA_FAKE_CODEX_ADDRESS", addrFile)
-	return addrFile
-}
-
 // TestFakeCodexAppServer is the program fakeCodexHome puts on PATH, not a test: it answers the app-server's handshake
 // and thread/start, and ends when its input does.
 func TestFakeCodexAppServer(t *testing.T) {
@@ -509,95 +364,6 @@ func TestFakeCodexAppServer(t *testing.T) {
 	}
 	serveFakeCodexAppServer(t, nil)
 	os.Exit(0)
-}
-
-func serveFakeCodexAppServer(t *testing.T, openThread func() *codexError) {
-	thread := os.Getenv("PERSONA_FAKE_CODEX_THREAD")
-	home := firstNonEmpty(os.Getenv("CODEX_HOME"), filepath.Join(os.Getenv("HOME"), ".codex"))
-	trace := os.Getenv("PERSONA_FAKE_CODEX_TRACE")
-	_ = os.WriteFile(os.Getenv("PERSONA_FAKE_CODEX_ADDRESS"), []byte(os.Getenv("EXAMPLE_BASE")), 0o600)
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	for sc.Scan() {
-		var m struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params struct {
-				ThreadID string
-				Cwd      string
-			} `json:"params"`
-		}
-		if json.Unmarshal(sc.Bytes(), &m) != nil || len(m.ID) == 0 || m.Method == "" {
-			continue // a notification, or the node answering a request of ours
-		}
-		var result any = map[string]any{}
-		if trace != "" {
-			method := strings.ReplaceAll(m.Method, "/", "-")
-			if err := os.WriteFile(filepath.Join(trace, method), sc.Bytes(), 0o600); err != nil {
-				b, _ := json.Marshal(map[string]any{"id": m.ID, "error": map[string]any{"code": -32603, "message": "write failed"}})
-				fmt.Println(string(b))
-				continue
-			}
-		}
-		if m.Method == "initialize" {
-			if trace != "" {
-				if err := os.WriteFile(filepath.Join(trace, "codex-home"), []byte(home), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			result = map[string]any{"codexHome": home}
-		}
-		if m.Method == "thread/start" || m.Method == "thread/resume" {
-			if openThread != nil {
-				if err := openThread(); err != nil {
-					b, _ := json.Marshal(map[string]any{"id": m.ID, "error": err})
-					fmt.Println(string(b))
-					continue
-				}
-			}
-			if record := os.Getenv("PERSONA_FAKE_CODEX_START"); record != "" {
-				_ = os.WriteFile(record, append([]byte(nil), sc.Bytes()...), 0o600)
-			}
-			path := os.Getenv("PERSONA_FAKE_CODEX_PATH")
-			if m.Method == "thread/start" && os.Getenv("PERSONA_FAKE_CODEX_LOOKUP_HOME") == "1" {
-				now := time.Now()
-				day := filepath.Join(home, "sessions", filepath.FromSlash(now.Format("2006/01/02")))
-				if err := os.MkdirAll(day, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				path = filepath.Join(day, "rollout-"+now.Format("2006-01-02T15-04-05")+"-"+thread+".jsonl")
-				writeOfflineAssistantHeaderAt(t, path, thread, m.Params.Cwd, nil)
-			}
-			if m.Method == "thread/resume" && os.Getenv("PERSONA_FAKE_CODEX_LOOKUP_HOME") == "1" {
-				path = rolloutPath(home, m.Params.ThreadID)
-				if path == "" {
-					b, _ := json.Marshal(map[string]any{"id": m.ID, "error": map[string]any{"code": -32602, "message": "thread absent from this Codex home"}})
-					fmt.Println(string(b))
-					continue
-				}
-				thread = rolloutThreadID(home, path)
-			}
-			reply := map[string]any{"thread": map[string]any{"id": thread, "path": path}}
-			if sandbox := os.Getenv("PERSONA_FAKE_CODEX_SANDBOX"); sandbox != "" {
-				reply["approvalPolicy"], reply["sandbox"] = firstNonEmpty(os.Getenv("PERSONA_FAKE_CODEX_APPROVAL"), "untrusted"), map[string]any{"type": sandbox}
-			}
-			result = reply
-		}
-		if m.Method == "turn/start" && os.Getenv("PERSONA_FAKE_CODEX_COMPLETE") == "1" {
-			result = map[string]any{"turn": map[string]any{"id": "turn-1"}}
-		}
-		if m.Method == "thread/backgroundTerminals/list" {
-			result = map[string]any{"data": []any{}}
-		}
-		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
-		fmt.Println(string(b))
-		if m.Method == "turn/start" && os.Getenv("PERSONA_FAKE_CODEX_COMPLETE") == "1" {
-			done, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{
-				"threadId": thread, "turn": map[string]any{"id": "turn-1", "status": "completed"},
-			}})
-			fmt.Println(string(done))
-		}
-	}
 }
 
 // A new Codex conversation, through the real spawnCodex: its process is started before the conversation has an id, so
@@ -616,7 +382,7 @@ func TestGateProxyHealthNewCodexConversationGoesOnceAfterTheCard(t *testing.T) {
 			cwd := filepath.Join(r.state, identity.SpaceHealth)
 			r.skillIn(cwd)
 			r.n.mu.Lock()
-			r.n.modes, r.n.akeys, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]*assistantProc{}, map[string]quickMeta{}, map[string]*bgScan{}
+			r.n.modes, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]quickMeta{}, map[string]*bgScan{}
 			r.n.mu.Unlock()
 			p, err := r.n.spawnCodex("", cwd, "codex", false, tc.spare)
 			if err != nil {
@@ -696,6 +462,52 @@ func TestGateProxyHealthNamingNamesEveryAddress(t *testing.T) {
 		got := r.api.requests()
 		if len(got) != i+1 || got[i].Auth != "Bearer "+g.token {
 			t.Fatalf("%s: the API got %+v", g.command, got)
+		}
+	}
+}
+
+func fakeCodexHome(t *testing.T, thread string) (addrFile string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the launcher is a POSIX shell script") // Git Bash would need the test binary's path in its own form
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Short: HOME holds the runner's socket mirror when a test's data directory is too long for its sockets.
+	home := shortTempDir(t)
+	bin := filepath.Join(home, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nexec " + shellQuote(exe) + " -test.run='^TestFakeCodexAppServer$'\n"
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(home, ".zshrc"), nil, 0o600)
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	addrFile = filepath.Join(home, "address")
+	t.Setenv("PERSONA_FAKE_CODEX_THREAD", thread)
+	t.Setenv("PERSONA_FAKE_CODEX_ADDRESS", addrFile)
+	return addrFile
+}
+
+func (r *spaceRig) skillIn(cwd string) {
+	r.t.Helper()
+	r.n.mu.Lock()
+	gates := append([]proto.CommandGate(nil), r.n.policyConfig().Gates...)
+	r.n.mu.Unlock()
+	for _, g := range gates {
+		script := filepath.Join(cwd, ".claude", "skills", filepath.FromSlash(g.Script))
+		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := os.WriteFile(script, []byte("#!/bin/bash\n"), 0o755); err != nil {
+			r.t.Fatal(err)
 		}
 	}
 }

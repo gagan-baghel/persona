@@ -1,3 +1,3 @@
 <resources>
-    <string name="chat_composer_ask_persona">%1$s に聞く</string>
+    <string name="chat_composer_ask_persona">%1$s に質問</string>
 </resources>

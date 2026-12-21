@@ -2,7 +2,8 @@
 // one gateway serving several runtimes is one channel, and choices that don't fit grey out with a reason instead of
 // disappearing.
 import { describe, expect, it } from "vitest";
-import { axisChoices, effortChoicesFor, NATIVE_CHANNEL, pairSource, routeAxes, routeWords, sourceFor, type AxisSource } from "./route-axes";
+import { t } from "../i18n";
+import { axisChoices, effortChoicesFor, NATIVE_CHANNEL, pairSource, routeAxes, routeWords, runtimeName, sourceFor, sourceRuntime, type AxisSource } from "./route-axes";
 
 // What a typical computer's launcher list looks like: native runtimes mixed with gateway launchers.
 const sources: AxisSource[] = [
@@ -168,5 +169,27 @@ describe("live data: launchers, hub routes and a direct API together", () => {
     const labels = axes.channels.map((c) => c.label);
     expect(labels).toEqual(["RelayGate", "RelayGate（直接 API）", "RelayGate (relaygate-2)"]);
     expect(new Set(labels.map((l) => l.toLowerCase())).size).toBe(labels.length);
+  });
+
+  it("keeps direct API sources on their own 'api' runtime with localized label and direct-API channel", () => {
+    expect(sourceRuntime({ id: "opencode-direct", name: "opencode", engine: "api", direct: true })).toBe("api");
+    expect(sourceRuntime({ id: "opencode-direct", name: "opencode", engine: "", direct: true })).toBe("api");
+    expect(runtimeName("api")).toBe(t("ui-modelpanel.direct_api"));
+
+    const axes = routeAxes([
+      { id: "claude", name: "Claude Code", engine: "claude" },
+      { id: "opencode", name: "OpenCode", engine: "opencode" },
+      { id: "opencode-direct", name: "opencode", engine: "api", direct: true, unavailable: "Chat Completions only" },
+      { id: "api", name: "api", engine: "api", direct: true, unavailable: "Responses only" },
+    ]);
+    expect(axes.runtimes).toEqual([
+      { id: "claude", label: "Claude Code" },
+      { id: "opencode", label: t("agent-mark.opencode") },
+      { id: "api", label: t("ui-modelpanel.direct_api") },
+    ]);
+    // A direct API named "api" or "opencode" never becomes Native sign-in and stays labeled as Direct API.
+    expect(axes.entries.find((e) => e.id === "api")?.channel).not.toBe(NATIVE_CHANNEL);
+    expect(axes.channels.map((c) => c.label)).toContain(t("ui-modelpanel.axis_direct_api", { name: "opencode" }));
+    expect(axes.channels.map((c) => c.label)).toContain(t("ui-modelpanel.axis_direct_api", { name: "api" }));
   });
 });

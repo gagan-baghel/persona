@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 	"io"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/tmux"
 )
@@ -60,13 +62,13 @@ type tuiBridge struct {
 	client *exec.Cmd
 	ptmx   *os.File
 
-	mu        sync.Mutex
-	tr        *tuiTranslator
-	offset    int64     // where the transcript's new lines start
-	path      string    // the transcript, once found
-	rowAt     time.Time // when the transcript last grew
-	tasks     string    // the background tasks last reported, as a key
-	tasksSent bool      // a list went out at all
+	mu            sync.Mutex
+	tr            *tuiTranslator
+	offset        int64                      // where the transcript's new lines start
+	path          string                     // the transcript, once found
+	rowAt         time.Time                  // when the transcript last grew
+	interruptMark steerrest.InterruptMarker  // latest Esc attempt bound to the next screen settle
+	taskInventory screen.ClaudeTaskInventory // last reported background-task key and refresh flag
 
 	clientOut  *tuiTail      // what the tmux client printed, last bytes
 	clientDone chan struct{} // closed once the tmux client exited and what it printed is in clientOut
@@ -206,20 +208,7 @@ func (b *tuiBridge) ownSession(ctx context.Context) error {
 // one tmux sets from the folder it starts in: Claude Code takes its working directory from PWD, and the folder written
 // another way (a symlinked home: /home/me for /data/home/me) is another directory to it, added to the conversation's.
 func tuiScript(argv []string, pwd string, hasPWD bool) string {
-	quote := func(a string) string { return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'" }
-	var sb strings.Builder
-	sb.WriteString("unset TMUX TMUX_PANE TERM_PROGRAM TERM_PROGRAM_VERSION\n")
-	if hasPWD {
-		sb.WriteString("export PWD=" + quote(pwd) + "\n")
-	} else {
-		sb.WriteString("unset PWD\n")
-	}
-	sb.WriteString("exec")
-	for _, a := range argv {
-		sb.WriteString(" " + quote(a))
-	}
-	sb.WriteString("\n")
-	return sb.String()
+	return assistant.TUIScript(argv, pwd, hasPWD)
 }
 
 // tuiTail keeps the last bytes written to it.

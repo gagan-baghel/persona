@@ -19,5 +19,7 @@
   "retry_now": "立即重试",
   "show_details": "{state}，查看连接详情",
   "not_done_hub": "无法连接 Persona 服务器，刚才的操作未能生效",
-  "not_done_network": "无网络连接，刚才的操作未能生效"
+  "not_done_network": "无网络连接，刚才的操作未能生效",
+  "compat_app_too_old": "需要刷新页面 · 点击重载",
+  "compat_hub_too_old": "Persona 服务器版本过旧 · 去更新"
 }

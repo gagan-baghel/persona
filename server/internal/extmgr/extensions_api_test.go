@@ -530,7 +530,7 @@ func TestExtensionsGetTheUserTimezone(t *testing.T) {
 		t.Fatalf("%d %v", code, out)
 	}
 	for _, zone := range []struct{ setting, want string }{
-		{"", time.Local.String()}, {"Invalid/Zone", time.Local.String()}, {"Asia/Shanghai", "Asia/Shanghai"},
+		{"", ""}, {"Invalid/Zone", ""}, {"Local", ""}, {"Asia/Shanghai", "Asia/Shanghai"},
 	} {
 		tz := zone.setting
 		h.opts.Timezone = func() string { return tz } // the assistant's settings, in this process

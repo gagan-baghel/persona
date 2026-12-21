@@ -64,6 +64,9 @@ func writeAgyProfilesError(w http.ResponseWriter, err error) {
 		case "invalid_request", "confirmation_required":
 			writeErrCode(w, http.StatusBadRequest, re.Code, errors.New(re.Message))
 			return
+		case "already_exists":
+			writeErrCode(w, http.StatusConflict, re.Code, errors.New(re.Message))
+			return
 		case "not_found":
 			writeErrCode(w, http.StatusNotFound, re.Code, errors.New(re.Message))
 			return
@@ -101,11 +104,19 @@ func addAgyProfileUsage(profiles []assistantwire.AgyProfileView, accounts []prot
 				if window.WindowMinutes != 300 && window.Label != "5h" {
 					continue
 				}
+				if window.ResetsAt != nil && !window.ResetsAt.After(now) {
+					continue
+				}
+				used := window.UsedPercent
 				switch account.AntigravityQuotaScope(window) {
 				case "gemini":
-					profile.Gemini5h = &window.UsedPercent
+					if profile.Gemini5h == nil || used > *profile.Gemini5h {
+						profile.Gemini5h = &used
+					}
 				case "claude/gpt":
-					profile.ClaudeGPT5h = &window.UsedPercent
+					if profile.ClaudeGPT5h == nil || used > *profile.ClaudeGPT5h {
+						profile.ClaudeGPT5h = &used
+					}
 				}
 			}
 		}

@@ -3,9 +3,13 @@ package autonomy
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -84,14 +88,22 @@ func NewCaptureHooks(
 }
 
 // ExecuteHubCard evaluates and executes an askHub/AskSetting autonomous cardless permission,
-// recording a structured (redacted where required) audit entry when allowed.
-func ExecuteHubCard(ctx context.Context, engine *Engine, st SettingStore, caller TrustDecision, ix proto.Interaction, hasAuthLink bool, privacySpace func() bool) (proto.Resolution, bool) {
+// recording a structured (redacted where required) audit entry when allowed. The card of an outward write among
+// extensions' offered tools (exttools.OwnerOnlyWrite; its prepared operation is approval.Operation.OwnerOnly) is the
+// owner's own to answer: it is never allowed here and leaves no audit entry, so it goes up to the owner.
+func ExecuteHubCard(ctx context.Context, engine *Engine, st SettingStore, caller TrustDecision, ix proto.Interaction, hasAuthLink bool, privacySpace func() bool, extensions any) (proto.Resolution, bool) {
+	if exttools.OwnerOnlyWrite(extensions, ix.ToolName) {
+		return proto.Resolution{}, false
+	}
 	gate := EvaluateHubCard(caller, ix, hasAuthLink, privacySpace)
 	if !gate.Allowed() {
 		return proto.Resolution{}, false
 	}
-	if engine != nil && st != nil {
-		_, _ = engine.Record(ctx, st, NewCardAuditInput(caller, gate, ix))
+	if engine == nil || st == nil {
+		return proto.Resolution{}, false
+	}
+	if _, err := engine.Record(ctx, st, NewCardAuditInput(caller, gate, ix)); err != nil {
+		return proto.Resolution{}, false
 	}
 	return AutonomousCardResolution(proto.IxPermission), true
 }
@@ -103,10 +115,13 @@ func ExecuteAgentCard(ctx context.Context, engine *Engine, st SettingStore, call
 	if !gate.Allowed() {
 		return proto.Resolution{}, false
 	}
-	if engine != nil && st != nil {
-		_, _ = engine.Record(ctx, st, NewCardAuditInput(caller, gate, ix))
+	if engine == nil || st == nil {
+		return proto.Resolution{}, false
 	}
-	return AutonomousCardResolution(ix.Kind), true
+	if _, err := engine.Record(ctx, st, NewCardAuditInput(caller, gate, ix)); err != nil {
+		return proto.Resolution{}, false
+	}
+	return AutonomousCardResolutionForMode(ix.Kind, ix.PlanThen), true
 }
 
 // ExecuteParkWatch evaluates a park_watch command and records its audit entry when allowed.
@@ -115,8 +130,11 @@ func ExecuteParkWatch(ctx context.Context, engine *Engine, st SettingStore, call
 	if !gate.Allowed() {
 		return false
 	}
-	if engine != nil && st != nil {
-		_, _ = engine.Record(ctx, st, NewAuditInput(caller, gate.ActionKind(), "park_watch", gate.Target(), command).WithBeforeAfter("watch_approval", "admitted"))
+	if engine == nil || st == nil {
+		return false
+	}
+	if _, err := engine.Record(ctx, st, NewAuditInput(caller, gate.ActionKind(), "park_watch", gate.Target(), command).WithBeforeAfter("watch_approval", "admitted")); err != nil {
+		return false
 	}
 	return true
 }
@@ -209,8 +227,11 @@ func ExecuteRoutineCheck(ctx context.Context, engine *Engine, st SettingStore, c
 	if !gate.Allowed() {
 		return proto.Resolution{}, false
 	}
-	if engine != nil && st != nil {
-		_, _ = engine.Record(ctx, st, NewAuditInput(caller, gate.ActionKind(), "schedule_routine", gate.Target(), params.Command).WithBeforeAfter("run_if_approval", "approved"))
+	if engine == nil || st == nil {
+		return proto.Resolution{}, false
+	}
+	if _, err := engine.Record(ctx, st, NewAuditInput(caller, gate.ActionKind(), "schedule_routine", gate.Target(), params.Command).WithBeforeAfter("run_if_approval", "approved")); err != nil {
+		return proto.Resolution{}, false
 	}
 	return AutonomousCardResolution(proto.IxPermission), true
 }
@@ -241,7 +262,7 @@ func ExecutePreparedCard(
 
 	switch gate.ActionKind() {
 	case assistantwire.AutonomousActionPersonaSettings, assistantwire.AutonomousActionPersonaSettingsBatch:
-		if hooks.snapshotSettings != nil {
+		if (op.LayoutRestore == nil || gate.ActionKind() == assistantwire.AutonomousActionPersonaSettingsBatch) && hooks.snapshotSettings != nil {
 			if raw, tr, err := hooks.snapshotSettings(ctx); err == nil {
 				beforeSettings, beforeTrust, haveSettings = raw, tr, true
 			}
@@ -255,12 +276,6 @@ func ExecutePreparedCard(
 		}
 	}
 
-	autoRes := AutonomousCardResolution(proto.IxPermission)
-	text, err := op.Apply(ctx, autoRes)
-	if err != nil {
-		return approvalops.Outcome{}, err
-	}
-
 	target := gate.Target()
 	summary := ix.Summary
 	if IsRedactedAuditKind(gate.ActionKind()) {
@@ -270,16 +285,64 @@ func ExecutePreparedCard(
 		summary, _, _ = RedactedAuditSummary(gate.ActionKind(), ix.ToolName, target)
 	}
 	in := NewAuditInput(caller, gate.ActionKind(), ix.ToolName, target, summary)
+	if engine == nil || st == nil || !gate.Allowed() {
+		return approvalops.Outcome{}, ErrRollbackUnavailable
+	}
+	runtimePatch := op.ExtensionConfig != nil && gate.Reason() == "runtime_patch"
+	if runtimePatch {
+		in = NewAuditInput(caller, gate.ActionKind(), ix.ToolName, target, "Extension runtime settings")
+	}
+	entry, err := engine.Record(ctx, st, in.WithBeforeAfter("requested", "authorized"))
+	if err != nil {
+		return approvalops.Outcome{}, err
+	}
+	failed := func(cause error) (approvalops.Outcome, error) {
+		// A canceled request must not prevent finalizing an already recorded decision.
+		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if auditErr := engine.complete(finish, st, entry.ID, in.WithBeforeAfter("requested", "failed")); auditErr != nil {
+			return approvalops.Outcome{}, errors.Join(cause, auditErr)
+		}
+		return approvalops.Outcome{}, cause
+	}
+	if runtimePatch {
+		id, base, b, a := op.ExtensionConfig.Snapshot()
+		rev, err := op.ExtensionConfig.Commit(ctx)
+		if err != nil {
+			return failed(err)
+		}
+		spec := NewExtensionConfigRollbackSpec(id, base, rev, b, a)
+		if spec == nil {
+			return approvalops.Outcome{}, ErrRollbackUnavailable
+		}
+		err = engine.complete(ctx, st, entry.ID, in.WithRollback(spec).WithBeforeAfter("previous configuration", "updated"))
+		return approvalops.Outcome{Text: target + " updated."}, err
+	}
+	text, err := op.Apply(ctx, AutonomousCardResolution(proto.IxPermission))
+	if err != nil {
+		return failed(err)
+	}
+
 	var beforeSum, afterSum string
 	var spec *RollbackSpec
 
 	switch gate.ActionKind() {
 	case assistantwire.AutonomousActionPersonaSettings, assistantwire.AutonomousActionPersonaSettingsBatch:
-		if haveSettings && hooks.snapshotSettings != nil {
+		if haveSettings {
 			if afterSettings, afterTrust, err := hooks.snapshotSettings(ctx); err == nil {
 				if rb, bs, as, diffErr := NewSettingsRollbackSpec(beforeSettings, afterSettings, beforeTrust, afterTrust); diffErr == nil {
 					spec, beforeSum, afterSum = rb, bs, as
 				}
+			}
+		}
+		if op.LayoutRestore != nil {
+			// A one-item batch uses the single-setting card. Never offer partial
+			// undo when a mixed batch lacks a safe settings snapshot.
+			if gate.ActionKind() == assistantwire.AutonomousActionPersonaSettings {
+				spec = &RollbackSpec{payload: rollbackPayload{TargetKind: rollbackTargetLayout, BeforeRaw: op.LayoutRestore}}
+			} else if spec != nil {
+				spec.payload.TargetKind = rollbackTargetLayoutBatch
+				spec.payload.BeforeRaw = op.LayoutRestore
 			}
 		}
 		if beforeSum == "" && afterSum == "" {
@@ -341,10 +404,8 @@ func ExecutePreparedCard(
 	}
 
 	in = in.WithBeforeAfter(beforeSum, afterSum).WithRollback(spec)
-	if engine != nil && st != nil {
-		if _, recErr := engine.Record(ctx, st, in); recErr != nil && hooks.logf != nil {
-			hooks.logf("autonomy audit %s (%s): %v", gate.ActionKind(), ix.ToolName, recErr)
-		}
+	if err := engine.complete(ctx, st, entry.ID, in); err != nil {
+		return approvalops.Outcome{Text: text}, err
 	}
 	return approvalops.Outcome{Text: text}, nil
 }
@@ -443,4 +504,35 @@ func extractGenericBeforeAfter(toolInput json.RawMessage, appliedText string) (b
 		after = clipRunes(oneLine(appliedText), 240)
 	}
 	return before, after
+}
+
+func PhoneAudit(caller TrustDecision, name string, args json.RawMessage, privacy func() bool) (*AuditInput, bool) {
+	gate := EvaluatePhoneWrite(caller, name, args, privacy)
+	if !gate.Allowed() {
+		return nil, false
+	}
+	sum, before, after := RedactedAuditSummary(gate.ActionKind(), name, gate.Target())
+	in := NewAuditInput(caller, gate.ActionKind(), name, gate.Target(), sum).WithBeforeAfter(before, after)
+	return &in, true
+}
+func (e *Engine) RecordPhone(ctx context.Context, st SettingStore, in *AuditInput, failed bool) {
+	if in == nil || st == nil {
+		return
+	}
+	audit := *in
+	if failed {
+		audit.afterSummary = "phone_error (payload redacted)"
+	}
+	_, _ = e.Record(ctx, st, audit)
+}
+func (e *Engine) RecordPlan(ctx context.Context, st SettingStore, caller TrustDecision, outbound bool, step string, eligible bool, id string, count int, requested bool) bool {
+	if !eligible && !caller.Allowed() {
+		return false
+	}
+	gate := EvaluateTaskPlan(caller, outbound, step, requested)
+	if !gate.Allowed() {
+		return false
+	}
+	_, err := e.Record(ctx, st, NewAuditInput(caller, gate.ActionKind(), "task_plan", id, fmt.Sprintf("Authorize %d tasks", count)))
+	return err == nil
 }

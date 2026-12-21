@@ -19,6 +19,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.ModelRestoreOutcome
+import persona.core.contracts.generated.ModelSwitchProfileID
+import persona.core.contracts.generated.ModelSwitchTargetID
 import persona.core.designsystem.*
 import java.io.File
 
@@ -71,11 +73,17 @@ abstract class ModelSwitchAllShotsBase(private val lang: String) {
         scrollTo("error")
         rule.onNodeWithTag("switch-all-error").assertExists()
         capture("conflict")
+        scrollTo("option-background")
+        rule.onNodeWithTag("switch-all-include-background").assertExists()
+        capture("options-background")
         scrollTo("actions")
         rule.onNodeWithTag("switch-all-preview").performClick()
         rule.waitForIdle()
         scrollTo("preview-header")
         capture("preview")
+        scrollTo("background-skip-default-kb")
+        rule.onNodeWithTag("switch-all-background-skip-kb").assertExists()
+        capture("preview-background-kept")
         scrollTo("actions")
         rule.onNodeWithTag("switch-all-apply").assertIsEnabled()
         rule.onNodeWithTag("switch-all-apply").performClick()
@@ -103,7 +111,7 @@ abstract class ModelSwitchAllShotsBase(private val lang: String) {
                 persona.core.contracts.api.ModelSwitchAllOutcome.Done(switchResult(request.dryRun).copy(
                     conversations = followingPicks,
                     skipped = listOf(persona.core.contracts.generated.ModelSwitchSkipped(persona.core.contracts.generated.ModelSwitchTargetKind.Conversation,
-                        "pinned-1", "Budget review", persona.core.contracts.generated.ModelSwitchSkipCode.PinnedConversation, "Pinned")),
+                        ModelSwitchTargetID("pinned-1"), "Budget review", persona.core.contracts.generated.ModelSwitchSkipCode.PinnedConversation, "Pinned")),
                 ))
             }
         }
@@ -155,12 +163,12 @@ abstract class ModelSwitchAllShotsBase(private val lang: String) {
             switchAnswer = { request ->
                 persona.core.contracts.api.ModelSwitchAllOutcome.Done(switchResult(request.dryRun).copy(
                     willCreateProfile = true,
-                    activeProfileId = "balanced",
+                    activeProfileId = ModelSwitchProfileID("balanced"),
                     activeProfileName = "Balanced",
                     changes = listOf(
                         persona.core.contracts.generated.ModelSwitchChange(
                             persona.core.contracts.generated.ModelSwitchTargetKind.Preset,
-                            "core", "core",
+                            ModelSwitchTargetID("core"), "core",
                             persona.core.contracts.generated.ModelSwitchBinding("launcher.claude", "Claude Code", "claude-old", "high"),
                             persona.core.contracts.generated.ModelSwitchBinding("launcher.claude", "Claude Code", "claude-default", "xhigh"),
                             afterCandidates = listOf(
@@ -232,7 +240,7 @@ abstract class ModelSwitchAllShotsBase(private val lang: String) {
                 val changes = if (request.tiersMode == persona.core.contracts.generated.ModelSwitchTiersMode.All) {
                     base.changes + persona.core.contracts.generated.ModelSwitchChange(
                         persona.core.contracts.generated.ModelSwitchTargetKind.Preset,
-                        "economy", "economy",
+                        ModelSwitchTargetID("economy"), "economy",
                         persona.core.contracts.generated.ModelSwitchBinding("launcher.codex", "Codex", "codex-model", "low"),
                         persona.core.contracts.generated.ModelSwitchBinding("launcher.claude", "Claude Code", "claude-default", "low"),
                     )
@@ -287,6 +295,60 @@ abstract class ModelSwitchAllShotsBase(private val lang: String) {
         rule.waitForIdle()
         scrollTo("option-tiers")
         rule.onNodeWithTag("switch-all-replace-balanced-tiers").assertDoesNotExist()
+    }
+
+    @Test fun olderManagerRequiresBackgroundSwitchConfirmation() {
+        var dark by mutableStateOf(false)
+        val hub = SwitchAllFakeHub().apply { backgroundOptInSupported = null }
+        val model = ModelSwitchAllModel(hub, { hub.revision }, {})
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true) {
+                Box(Modifier.testTag("shot").fillMaxSize().background(PersonaTheme.palette.background)) { ModelSwitchAllPage(model) {} }
+            }
+        }
+        fun capture() {
+            for (night in listOf(false, true)) {
+                dark = night
+                Snapshot.sendApplyNotifications(); rule.waitForIdle()
+                val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
+                File(out(), "android-switch-all-legacy-warning-$lang-${if (night) "dark" else "light"}.png").outputStream().use {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNode(hasScrollToKeyAction()).performScrollToKey("legacy-background-warning")
+        rule.waitForIdle()
+        rule.onNodeWithTag("switch-all-include-background").assertDoesNotExist()
+        rule.onNodeWithTag("switch-all-legacy-background-warning").assertExists()
+        rule.onNodeWithTag("switch-all-legacy-background-confirm").assertIsOff()
+        capture()
+        rule.onNodeWithTag("switch-all-source-launcher.claude").performClick()
+        rule.onNode(hasScrollToKeyAction()).performScrollToKey("actions")
+        rule.waitForIdle()
+        rule.onNodeWithTag("switch-all-preview").performClick()
+        rule.waitForIdle()
+        rule.onNode(hasScrollToKeyAction()).performScrollToKey("actions")
+        rule.waitForIdle()
+        rule.onNodeWithTag("switch-all-apply").assertIsNotEnabled()
+        rule.onNode(hasScrollToKeyAction()).performScrollToKey("option-legacy-background-confirm")
+        rule.onNodeWithTag("switch-all-legacy-background-confirm").performClick()
+        rule.onNode(hasScrollToKeyAction()).performScrollToKey("actions")
+        rule.waitForIdle()
+        rule.onNodeWithTag("switch-all-preview").performClick()
+        rule.waitForIdle()
+        rule.onNode(hasScrollToKeyAction()).performScrollToKey("actions")
+        rule.waitForIdle()
+        rule.onNodeWithTag("switch-all-apply").assertIsEnabled()
+        rule.onNodeWithTag("switch-all-apply").performClick()
+        rule.waitForIdle()
+        val requests = hub.requests.map {
+            persona.core.contracts.JsonCodec.encodeToString(
+                persona.core.contracts.generated.ModelSwitchAllRequest.serializer(), it,
+            )
+        }
+        org.junit.Assert.assertTrue(requests.isNotEmpty())
+        org.junit.Assert.assertTrue(requests.all { "include_background" !in it })
     }
 
     private fun balancedModeLabel() = when (lang) { "ja" -> "バランス使用"; "zh" -> "平衡使用"; else -> "Balanced pool" } // i18n-ignore: the shown label

@@ -106,6 +106,11 @@ func (manager *Manager) discoverExtensions(writer http.ResponseWriter, request *
 		return
 	}
 	ctx := i18n.With(request.Context(), manager.requestLang(request))
+	caller := principalOf(ctx)
+	query.caps = caller.UICapabilities
+	if query.caps != "" && query.client == "" {
+		query.client = extwire.UIPlatform(caller.Client)
+	}
 	writeJSON(writer, extwire.TaskOffers{Offers: manager.discover(ctx, query)})
 }
 

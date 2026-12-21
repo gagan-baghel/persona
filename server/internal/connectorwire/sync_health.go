@@ -1,6 +1,11 @@
 package connectorwire
 
-import "time"
+import (
+	"math"
+	"regexp"
+	"sync"
+	"time"
+)
 
 // SyncCategory is the allowlisted source name used in user-facing alerts.
 type SyncCategory string
@@ -70,6 +75,10 @@ const (
 // SyncHealth is the latest outcome of one source stage. Notification times survive recovery;
 // compared to FailureSince, they can also identify notices already sent within the active incident.
 type SyncHealth struct {
+	Channel       string       `json:"channel,omitempty"`
+	Coverage14d   *float64     `json:"coverage_14d,omitempty"`
+	Pending       *int         `json:"pending,omitempty"`
+	Livelock      *bool        `json:"livelock,omitempty"`
 	Subject       SyncSubject  `json:"subject,omitempty"`
 	Stage         SyncStage    `json:"stage"`
 	State         SyncState    `json:"state"`
@@ -155,4 +164,28 @@ func (h SyncHealth) AfterReconnect() SyncHealth {
 		h.State, h.Code, h.FailureSince, h.Failures, h.Sustained = "", "", time.Time{}, 0, false
 	}
 	return h
+}
+
+var knowledgeChannel = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile("^[a-z0-9_-]{1,64}$")
+})
+
+// ForKnowledge accepts only public status codes and channel slugs. Unknown
+// measurements stay absent, distinct from an observed zero.
+func (h SyncHealth) ForKnowledge() (SyncHealth, bool) {
+	switch h.State {
+	case SyncHealthy, SyncPartial, SyncReconnect, SyncDisabled, SyncDegraded:
+	default:
+		return SyncHealth{}, false
+	}
+	if h.Channel != "" && !knowledgeChannel().MatchString(h.Channel) {
+		return SyncHealth{}, false
+	}
+	if h.Pending != nil && *h.Pending < 0 {
+		h.Pending = nil
+	}
+	if p := h.Coverage14d; p != nil && (math.IsNaN(*p) || math.IsInf(*p, 0) || *p < 0 || *p > 1) {
+		h.Coverage14d = nil
+	}
+	return h, true
 }

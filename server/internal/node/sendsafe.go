@@ -6,15 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sync"
+	"strings"
 	"time"
 
+	termherdr "github.com/nwverse/persona/server/internal/agentexec/termhost/herdr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/engineport"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/sessionexec"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // Typing into someone's terminal is the riskiest thing Persona does. Before a message goes into a running agent's
@@ -113,10 +119,12 @@ func (n *Node) promptChanged(id, pane, rev string, d *screen.Dialog) error {
 
 // sendOpts are the optional fields of session.send.
 type sendOpts struct {
-	ClientMsgID    string `json:"client_msg_id"`
-	TaskID         string `json:"task_id"`
-	WorkspaceID    string `json:"workspace_id"`
-	WorkspaceLabel string `json:"workspace_label"`
+	OnceID         assistantwire.RelayOnceID `json:"once_id,omitempty"`
+	Steer          bool                      `json:"steer,omitempty"`
+	ClientMsgID    string                    `json:"client_msg_id"`
+	TaskID         string                    `json:"task_id"`
+	WorkspaceID    string                    `json:"workspace_id"`
+	WorkspaceLabel string                    `json:"workspace_label"`
 	// ClearDraft is the draft the user saw in a refusal and chose to clear: cleared only if the box still shows it.
 	ClearDraft string `json:"clear_draft"`
 	// WaitForEffort says the sender can keep the message if the thinking effort is still pending.
@@ -143,12 +151,10 @@ type sendOpts struct {
 	// human-input marker and drops any a caller sent). A Claude outside Persona's terminals takes it as the person's
 	// input through its tmux pane, or through Persona's plugin when it has no pane; every other message keeps its inbox.
 	OwnerInput bool `json:"owner_input"`
-	// RelayFrom: who wrote a message that is not the owner's own, as the manager names them (agent_send: the calling
-	// conversation). A Claude outside Persona's terminals is told the message came from them, not from the user
-	// (claudepeer.go peerVoice, #25790); it decides nothing else, and the hub drops it from the apps' and extensions' sends.
-	RelayFrom string `json:"relay_from"`
-	// RelayFromRuntime and RelayFromSession: that conversation's runtime, by its display name, and its session. The card
-	// of a message an outside Claude holds names them, and declining it there tells that session (heldsend.go, #25941).
+	// RelayFrom, RelayFromMachine, RelayFromRuntime and RelayFromSession: who wrote a non-owner message
+	// (agent_send); hub drops them from app/extension sends. Used for the relay head (#25790, #16407) and held cards (#25941).
+	RelayFrom        string `json:"relay_from"`
+	RelayFromMachine string `json:"relay_from_machine"`
 	RelayFromRuntime string `json:"relay_from_runtime"`
 	RelayFromSession string `json:"relay_from_session"`
 	// CompactIfFull: the assistant's agent_send (#11137): a Claude Code or Codex Agent whose context is nearly full when
@@ -188,8 +194,8 @@ func (n *Node) resumeLauncher(st sessionState, id string, opts sendOpts) (string
 // Delivery states a failed send reports: "none" when nothing reached the pane (safe to resend), "unknown" when the
 // failure came after typing started.
 const (
-	deliveredNone    = "none"
-	deliveredUnknown = "unknown"
+	deliveredNone    = sessionexec.DeliveredNone
+	deliveredUnknown = sessionexec.DeliveredUnknown
 )
 
 func refusal(code, message string, data map[string]any) error {
@@ -199,6 +205,18 @@ func refusal(code, message string, data map[string]any) error {
 	data["delivered"] = deliveredNone
 	b, _ := json.Marshal(data)
 	return &rpc.Error{Code: code, Message: message, Data: b}
+}
+
+// rawMap crosses a typed-port JSON document back to the untyped map the node's
+// legacy projection and runtime helpers mutate. The modelpool package carries
+// only json.RawMessage payloads; this conversion lives at the adapter.
+func rawMap(raw json.RawMessage) map[string]any {
+	var data map[string]any
+	_ = json.Unmarshal(raw, &data)
+	if data == nil {
+		return map[string]any{}
+	}
+	return data
 }
 
 // failure is a coded failure of something other than a message (a tab, a pane, a start's new tab): code and data for
@@ -238,7 +256,7 @@ func (n *Node) checkPaneFor(ctx context.Context, pane, kind string, opts sendOpt
 	}
 	n.refreshFinishedHerdrPane(pane)
 	if opts.readBox {
-		return unreadBoxRefusal()
+		return n.unreadScreen(pane, err)
 	}
 	return deliveryRefusal(host.Mark(err, host.ErrNotDelivered))
 }
@@ -264,11 +282,16 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 			return err
 		}
 		if err != nil && opts.readBox {
-			return unreadBoxRefusal()
+			return n.unreadScreen(pane, err)
 		}
 		if err == nil && opts.DismissNotice {
 			if text, err = n.closeNotices(ctx, pane, text, false); err != nil {
 				return err
+			}
+			if kind == "claude" && effortPickerShown(text) {
+				if text, err = n.closeStrayEffortPicker(ctx, pane, false); err != nil {
+					return err
+				}
 			}
 		}
 		if err == nil && screen.Choosing(text) {
@@ -279,7 +302,7 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 		}
 		return nil
 	}
-	unread := false  // the last read failed: it says nothing of the box
+	var unread error // why the last read failed (nil: it did not): it says nothing of the box
 	cut := false     // … because herdr cut its every answer (herdr.ErrTruncated): it is there, the screen is not
 	colored := false // the last read had colors: only they tell Claude's grey suggestion from a draft
 	partial := false // the last read is the screen's bottom rows only (bottomRead): a dialog's head may be above them
@@ -301,26 +324,35 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 				return "", readErr
 			}
 		}
-		unread, cut = err != nil, errors.Is(err, herdr.ErrTruncated)
+		unread, cut = err, errors.Is(err, herdr.ErrTruncated)
 		return s, nil
 	}
 	shown, err := read()
 	if err != nil {
 		return err
 	}
-	if unread && (opts.readBox || cut) {
-		return unreadBoxRefusal()
+	if unread != nil && (opts.readBox || cut) {
+		return n.unreadScreen(pane, unread)
 	}
 	// Only a whole screen tells a notice from a dialog whose head is above the bottom rows: Enter there would answer it.
 	if opts.DismissNotice && !partial {
 		if shown, err = n.closeNotices(ctx, pane, shown, true); err != nil {
 			return err
 		}
+		// A /effort picker left open is a settings picker, not a question: Esc closes it with nothing changed.
+		if effortPickerShown(screen.Plain(shown)) {
+			if _, err = n.closeStrayEffortPicker(ctx, pane, true); err != nil {
+				return err
+			}
+			if shown, err = read(); err != nil {
+				return err
+			}
+		}
 	}
 	code, in := screen.CheckClaude(shown)
 	// What we typed a moment ago may still show while Claude takes it: wait for the box to empty rather than call our
 	// own message a draft.
-	for wait := time.Now().Add(2 * time.Second); code == screen.InputDraft && n.typing.ours(pane, in.Text) && time.Now().Before(wait); {
+	for wait := time.Now().Add(2 * time.Second); code == screen.InputDraft && n.ourInput(pane, in.Text) && time.Now().Before(wait); {
 		time.Sleep(100 * time.Millisecond)
 		if shown, err = read(); err != nil {
 			return err
@@ -346,8 +378,8 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 		}
 		code, in = screen.CheckClaude(shown)
 	}
-	if unread && (opts.readBox || cut) {
-		return unreadBoxRefusal()
+	if unread != nil && (opts.readBox || cut) {
+		return n.unreadScreen(pane, unread)
 	}
 	switch code {
 	case screen.DialogOpen:
@@ -387,16 +419,16 @@ func (n *Node) plainBoxRefusal(ctx context.Context, pane, shown, clearDraft stri
 	}
 	// What we typed a moment ago may still show while Claude takes it: wait for the box to empty rather than probe our
 	// own message and call it a draft (as herdr's check does).
-	for wait := time.Now().Add(2 * time.Second); n.typing.ours(pane, text) && time.Now().Before(wait); {
+	for wait := time.Now().Add(2 * time.Second); n.ourInput(pane, text) && time.Now().Before(wait); {
 		if !sleepCtx(ctx, 100*time.Millisecond) {
-			return unreadBoxRefusal()
+			return n.unreadScreen(pane, ctx.Err())
 		}
 		s, err := n.readPane(ctx, pane, "visible", 60)
 		if errors.Is(err, errTerminalFinished) {
 			return err
 		}
 		if err != nil {
-			return unreadBoxRefusal()
+			return n.unreadScreen(pane, err)
 		}
 		if text, _ = tuiPromptText(s); promptTextEmpty(text) {
 			return nil
@@ -430,7 +462,8 @@ func (n *Node) plainBoxRefusal(ctx context.Context, pane, shown, clearDraft stri
 }
 
 // errTerminalFinished marks a terminal that has ended or disappeared. ErrNotDelivered separately marks that no input was typed.
-var errTerminalFinished = errors.New("terminal finished")
+// It is the same sentinel the moved herdr-core host marks, so errors.Is survives the package boundary.
+var errTerminalFinished = termherdr.ErrTerminalFinished
 
 // Refusals of a host that takes input on its own terms (herdr-core): it refused the text with nothing typed, or it
 // cannot type text without submitting it.
@@ -445,6 +478,14 @@ const (
 // box: nothing typed. The hub words it by its reason (apierr's notDeliveredKeys, #17057).
 func unreadBoxRefusal() error {
 	return refusal(notDelivered, i18n.T(i18n.Default, "rpc-errors.not_delivered_screen_unreadable"), map[string]any{"reason": "screen_unreadable"})
+}
+
+// unreadScreen is unreadBoxRefusal for a read of pane that failed with err: the error to the node's log with the pane
+// and its host, its class (never its words, which may carry paths) to the refusal's read_error (#36072).
+func (n *Node) unreadScreen(pane string, err error) error {
+	class := nodekit.ReadErrorClass(err, herdr.ErrTruncated, errTerminalFinished)
+	n.logf("send to %s refused: screen unreadable (%s host, %s): %v", pane, host.ParsePane(pane).Kind, class, err)
+	return refusal(notDelivered, i18n.T(i18n.Default, "rpc-errors.not_delivered_screen_unreadable"), map[string]any{"reason": "screen_unreadable", "read_error": class})
 }
 
 // shellOnlyRefusal refuses a send into a pane whose agent exited, its terminal back at the shell: nothing typed. The
@@ -479,18 +520,16 @@ func deliveryRefusal(err error) error {
 	if errors.Is(err, errTerminalFinished) {
 		return refusal(notDelivered, i18n.T(i18n.Default, "rpc-errors.not_delivered_finished"), map[string]any{"reason": "terminal_finished"})
 	}
-	var down *botmuxDownError
-	if errors.As(err, &down) {
-		return refusal(notDelivered, fmt.Sprintf(botmuxDownMessage, down.App, down.Why), nil)
+	if app, why, ok := botmuxDaemonDown(err); ok {
+		return refusal(notDelivered, fmt.Sprintf(botmuxDownMessage, app, why), nil)
 	}
-	var owner *botmuxOwnerRefusedError
-	if errors.As(err, &owner) {
+	if code, ok := botmuxOwnerRefusalKind(err); ok {
 		// botmux's 403 for the owner: say which, so the hub words it (apierr notDeliveredKeys), not "try again shortly".
 		reason := botmuxOwnerRefusedReason
-		switch owner.Code {
-		case botmuxOwnerUnresolved:
+		switch code {
+		case engineport.BotmuxCodeOwnerUnresolved:
 			reason = botmuxOwnerUnresolvedReason
-		case botmuxOwnerMismatch:
+		case engineport.BotmuxCodeOwnerMismatch:
 			reason = botmuxOwnerMismatchReason
 		}
 		return refusal(notDelivered, i18n.T(i18n.Default, "rpc-errors.not_delivered_"+reason), map[string]any{"reason": reason})
@@ -526,16 +565,23 @@ func dialogRefusal(plain string) error { return dialogRefusalOf(plain, true) }
 // notice, since the dialog's head and other options may be above them.
 func dialogRefusalOf(plain string, whole bool) error {
 	head, notice := screen.DialogHead(plain), whole && screen.NoticeOnly(plain)
+	picker := whole && !notice && effortPickerShown(plain) // Esc closes it, nothing changed: dismiss_notice may (effort_picker.go)
 	msg := dialogMessage
 	if head != "" {
 		msg = "电脑上的终端正开着一个对话框（「" + clipDialog(head, 120) + "」），这条消息没有发出去："
-		if notice {
+		switch {
+		case notice:
 			msg += "它只是一条通知，按回车就关掉，可以让发送先关掉它再发。"
-		} else {
+		case picker:
+			msg += effortPickerNotice
+		default:
 			msg += "先回答或关掉它再发。"
 		}
 	}
-	data := map[string]any{"notice": notice}
+	data := map[string]any{"notice": notice || picker}
+	if picker {
+		data["picker"] = "effort"
+	}
 	if head != "" {
 		data["dialog"] = head
 	}
@@ -613,112 +659,9 @@ func draftMessage(draft string) string {
 	return "电脑上的输入框里有没发出去的内容：「" + draft + "」。这条消息没有发出去，免得拼在一起。"
 }
 
-// sentLog remembers the client_msg_id of recent sends (10 minutes) so a retry is not typed twice.
-type sentLog struct {
-	mu   sync.Mutex
-	sent map[string]*sendRecord
-}
-
-type sendRecord struct {
-	at   time.Time
-	done chan struct{}
-	err  error
-}
-
-const sentTTL = 10 * time.Minute
-
-// once runs send for a client_msg_id at most once: a retry waits for a send in flight and returns its outcome, or
-// succeeds at once after a delivered one. Refused sends (nothing typed) are forgotten, so their retry runs again.
-func (l *sentLog) once(id string, send func() error) error {
-	return l.onceReplacing(id, nil, send)
-}
-
-// completed returns the cached attempt and whether it can be replaced after an echo check. An in-flight or
-// acknowledged send may still be written to the transcript later.
-func (l *sentLog) completed(id string) (*sendRecord, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	r := l.sent[id]
-	if r == nil {
-		return nil, true
-	}
-	select {
-	case <-r.done:
-		return r, maybeDelivered(r.err)
-	default:
-		return r, false
-	}
-}
-
-// onceReplacing allows an echo-checked retry to supersede only the specific ambiguous attempt it checked.
-func (l *sentLog) onceReplacing(id string, previous *sendRecord, send func() error) error {
-	if id == "" {
-		return send()
-	}
-	l.mu.Lock()
-	if l.sent == nil {
-		l.sent = map[string]*sendRecord{}
-	}
-	for k, r := range l.sent {
-		if time.Since(r.at) > sentTTL && (k != id || previous == nil) {
-			select {
-			case <-r.done:
-				delete(l.sent, k)
-			default:
-			}
-		}
-	}
-	if r := l.sent[id]; r != nil && r != previous {
-		l.mu.Unlock()
-		<-r.done
-		return r.err
-	}
-	r := &sendRecord{at: time.Now(), done: make(chan struct{})}
-	l.sent[id] = r
-	l.mu.Unlock()
-	r.err = send()
-	if r.err != nil && !maybeDelivered(r.err) {
-		l.mu.Lock()
-		if l.sent[id] == r {
-			if previous != nil && rpcCode(r.err) == proto.CodeEchoUnconfirmed {
-				l.sent[id] = previous // the recheck declined before replacing the ambiguous attempt
-			} else {
-				delete(l.sent, id)
-			}
-		}
-		l.mu.Unlock()
-	}
-	close(r.done)
-	return r.err
-}
-
-// uncertain marks a failure while typing into the pane: the message may have arrived. A refusal (nothing delivered)
-// stays one.
-func uncertain(err error) error {
-	if err == nil {
-		return nil
-	}
-	var re *rpc.Error
-	if errors.As(err, &re) && re.Code != "" && deliveredOf(re) == deliveredNone {
-		return err
-	}
-	b, _ := json.Marshal(map[string]any{"delivered": deliveredUnknown})
-	return &rpc.Error{Message: err.Error(), Data: b}
-}
-
-func maybeDelivered(err error) bool {
-	e, ok := err.(*rpc.Error)
-	return ok && deliveredOf(e) == deliveredUnknown
-}
-
-// deliveredOf is the delivered an RPC error's data says, "" for none.
-func deliveredOf(e *rpc.Error) string {
-	var d struct {
-		Delivered string `json:"delivered"`
-	}
-	_ = json.Unmarshal(e.Data, &d)
-	return d.Delivered
-}
+func uncertain(err error) error       { return sessionexec.Uncertain(err) }
+func maybeDelivered(err error) bool   { return sessionexec.MaybeDelivered(err) }
+func deliveredOf(e *rpc.Error) string { return sessionexec.DeliveredOf(e) }
 
 // Herdr resumes offline sessions in a new pane, and so does Orca (all but Claude Code since #17044) once nothing has
 // the session open: a Claude session once its last pane runs no agent (suspended, in the background) and start's openElsewhereRefusal finds
@@ -794,4 +737,24 @@ func (n *Node) resumeEngineRefusal(ctx context.Context, id string) error {
 		return nil
 	}
 	return n.notRunningRefusal(ctx, id)
+}
+
+func (n *Node) execution() *sessionexec.Directory { return n.assistantExec().Execution() }
+
+func (n *Node) assistantExec() *assistant.Sessions { return &n.switches().sessions }
+
+// Wait outside the input reservation. A start supplies its own first prompt.
+func (n *Node) inputTurn(ctx context.Context, id string) (func(), error) {
+	return n.execution().Begin(ctx, id, admissionFrom(ctx), func() error {
+		if err := n.starts.wait(ctx, id); err != nil {
+			return err
+		}
+		return n.switches().wait(ctx, id)
+	})
+}
+
+func (n *Node) ourInput(pane, box string) bool {
+	text, ok := n.execution().Input().Recent(pane)
+	b := strings.Join(strings.Fields(box), "")
+	return ok && b != "" && (strings.HasPrefix(strings.Join(strings.Fields(text), ""), b) || pastePlaceholder.MatchString(box))
 }

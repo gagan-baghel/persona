@@ -17,9 +17,11 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -46,7 +48,7 @@ import java.io.File
  * text), and "Standard" brings it back. PNGs for every style, light and dark, both densities, in `build/density-shots/`.
  */
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [35], qualifiers = "en-w400dp-h3200dp-xhdpi")
+@Config(sdk = [35], qualifiers = "en-w400dp-h5600dp-xhdpi")
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class LayoutDensityShotsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
@@ -79,8 +81,9 @@ class LayoutDensityShotsTest {
         }
         val out = File(System.getProperty("persona.shots") ?: "build/density-shots").also { it.mkdirs() }
         val heights = mutableMapOf<LayoutDensity, Int>()
+        val densitySegment = hasAnyAncestor(hasTestTag("settings-layout-density"))
         for (density in LayoutDensity.entries) {
-            rule.onNodeWithText(density.labelFor()).performClick()
+            rule.onNode(hasText(density.labelFor()) and densitySegment).performClick()
             rule.waitForIdle()
             assertEquals(density, store.density.value)
             for (s in AppStyle.entries) for (d in listOf(false, true)) {
@@ -96,7 +99,7 @@ class LayoutDensityShotsTest {
             rule.waitForIdle()
         }
         assertTrue("Compact must be shorter: $heights", heights.getValue(LayoutDensity.Compact) < heights.getValue(LayoutDensity.Standard))
-        rule.onNodeWithText("Standard").performClick()
+        rule.onNode(hasText("Standard") and densitySegment).performClick()
         rule.waitForIdle()
         assertEquals(LayoutDensity.Standard, store.density.value)
     }

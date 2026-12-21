@@ -366,6 +366,52 @@ type App struct {
 	AppSecret string
 	// Domain is "", "feishu", "lark" or the open platform's URL (botcard.ResolveDomain).
 	Domain string
+	// Tokens, when set, supplies the app's tokens instead of AppSecret (which is then empty): an extension the owner
+	// chose (docs/extensions/lark-token-providers.md). Nothing then falls back to a secret, and the flows that need one
+	// (device authorization, registration) are refused.
+	Tokens TokenSource
+}
+
+// TokenSource supplies an app's tokens for an extension that holds what exchanging them takes. Its TenantToken and
+// Endpoint are the bot client's (botcard.TokenSource has the same methods); UserToken trades an authorization code
+// or a refresh token for a user token, as the token endpoint would. Its failures are *Error, of the kind that says
+// what to do (an invalid grant means authorizing again).
+type TokenSource interface {
+	TenantToken(ctx context.Context) (token string, lifetime time.Duration, err error)
+	Endpoint(ctx context.Context) (url string, ping time.Duration, err error)
+	UserToken(ctx context.Context, grant UserTokenGrant) (UserTokenAnswer, error)
+}
+
+// UserGrant is what a user token is asked for with (UserTokenGrant.GrantType).
+type UserGrant string
+
+// User token grants.
+const (
+	GrantAuthorizationCode UserGrant = "authorization_code"
+	GrantRefreshToken      UserGrant = "refresh_token"
+)
+
+// UserTokenType is the kind of a user token as the token endpoint names it ("Bearer"), "" when not said.
+type UserTokenType string
+
+// UserTokenGrant is what a user token is asked for with: an authorization code (with the redirect URI and PKCE
+// verifier it was issued for) or a refresh token.
+type UserTokenGrant struct {
+	GrantType    UserGrant
+	Code         string
+	RedirectURI  string
+	CodeVerifier string
+	RefreshToken string
+}
+
+// UserTokenAnswer is a user token as the token endpoint answers it: lifetimes in seconds, 0 unknown.
+type UserTokenAnswer struct {
+	AccessToken      string
+	ExpiresIn        int64
+	RefreshToken     string
+	RefreshExpiresIn int64
+	Scope            string
+	TokenType        UserTokenType
 }
 
 // AuthRequest starts a browser authorization (OAuth v3 with PKCE).

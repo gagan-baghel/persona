@@ -14,19 +14,17 @@ extension TodosV1 {
 }
 
 #if os(iOS)
-/// The To-dos place's page: the V1 list while the gate is on, else today's list (`TodosView`, frozen). Which one is
-/// decided once, when the page is made: a hello that turns V1 on while the page is up (a hub whose manager connects
-/// late), or while a to-do is pushed over it, never swaps it; the next time To-dos opens it is the V1 list
-/// (docs/apple/ios.md "To-dos (V1, #10465)").
+/// The Tasks / To-dos place page: the debug V1 list when launched with `-showTodosV1 YES`, else `TasksKernelPlaceView`.
+/// `TodosV1.released` stays `false` on iOS Release builds so production always uses `TasksKernelPlaceView` (#31885).
 struct TodosPlacePage: View {
-    /// Programmatic opens from today's list share the stack's value-based path with rows and lineage links (#5732).
+    /// Retained for cross-platform call sites; `TasksKernelPlaceView` routes Core Tasks and Personal To-dos directly.
     var openDetail: (TodoDetailRoute) -> Void
     /// A stored value's read (P3), kept for the page's life.
     @State private var choice = TodosPageChoice()
 
     var body: some View {
         Group {
-            if choice.v1 { TodoListView() } else { TasksKernelPlaceView(openLegacyDetail: openDetail) }
+            if choice.v1 { TodoListView() } else { TasksKernelPlaceView() }
         }
         .onAppear { choice.shown() }
         #if DEBUG || PERF_SIGNPOST

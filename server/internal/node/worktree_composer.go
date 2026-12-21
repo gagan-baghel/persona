@@ -3,11 +3,12 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/orcahost"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func worktreeComposerContext(ctx context.Context, raw json.RawMessage) context.Context {
@@ -19,7 +20,7 @@ func worktreeComposerContext(ctx context.Context, raw json.RawMessage) context.C
 }
 
 func composerError(ctx context.Context, key string, args ...i18n.Args) error {
-	return errors.New(i18n.T(i18n.From(ctx), "worktree-composer."+key, args...))
+	return localws.ComposerError(ctx, key, args...)
 }
 
 func rejectComposerFields(ctx context.Context, raw json.RawMessage) error {
@@ -27,30 +28,33 @@ func rejectComposerFields(ctx context.Context, raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return err
 	}
-	for _, key := range []string{"name", "branch_override", "base_ref", "no_parent", "note", "sparse_preset_id", "source_id", "source_url"} {
-		if _, present := in[key]; present {
-			return composerError(worktreeComposerContext(ctx, raw), "composer_required")
-		}
+	keys := make(map[string]struct{}, len(in))
+	for key := range in {
+		keys[key] = struct{}{}
+	}
+	if key, ok := workspace.HasComposerLegacyField(keys); ok {
+		_ = key
+		return composerError(worktreeComposerContext(ctx, raw), "composer_required")
 	}
 	return nil
 }
 
 func (orcaLocal) ComposerRepo(ctx context.Context, path string) (proto.WorktreePrepare, error) {
-	repo, err := repoAt(ctx, path)
+	repo, err := localws.RepoAt(ctx, path)
 	if err != nil {
 		return proto.WorktreePrepare{}, err
 	}
-	if err = requireCommit(ctx, repo); err != nil {
+	if err = localws.RequireCommit(ctx, repo); err != nil {
 		return proto.WorktreePrepare{}, err
 	}
-	return proto.WorktreePrepare{Root: repo.root, RepoName: repo.name, Branch: repo.branch}, nil
+	return proto.WorktreePrepare{Root: repo.Root(), RepoName: repo.Name(), Branch: repo.Branch()}, nil
 }
 
 func (orcaLocal) CheckBranch(ctx context.Context, dir, branch string) error {
-	return checkBranch(ctx, dir, branch)
+	return localws.CheckBranch(ctx, dir, branch)
 }
 func (orcaLocal) BranchExists(ctx context.Context, dir, branch string) bool {
-	return branchExists(ctx, dir, branch)
+	return localws.BranchExists(ctx, dir, branch)
 }
 
 // Composer operations use runtime identities, never a client-supplied checkout path. Legacy branch/path creation
@@ -76,7 +80,7 @@ func (n *Node) worktreeComposerPrepare(ctx context.Context, kind, id string) (pr
 }
 
 func (n *Node) worktreeCompose(ctx context.Context, kind, id string, raw json.RawMessage) (proto.WorktreeCreateResult, error) {
-	return orcahost.Composer(n.orcaWorkspace).Create(ctx, kind, id, raw, maxBranch)
+	return orcahost.Composer(n.orcaWorkspace).Create(ctx, kind, id, raw, localws.MaxBranch)
 }
 
 func (n *Node) worktreeSources(ctx context.Context, kind, id string, raw json.RawMessage) (any, error) {

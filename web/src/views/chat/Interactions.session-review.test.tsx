@@ -12,7 +12,9 @@ const hub = vi.hoisted(() => ({
   calls: [] as { path: string; body: Record<string, unknown> }[],
   fail: false,
 }));
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn(async (path: string, init: { json: Record<string, unknown> }) => {
     hub.calls.push({ path, body: init.json });
     if (hub.fail) throw new Error("source Agent refused delivery");

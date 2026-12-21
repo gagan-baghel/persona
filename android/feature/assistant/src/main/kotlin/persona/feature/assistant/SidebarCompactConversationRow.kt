@@ -436,13 +436,16 @@ internal fun NarrowRecentSubHeading(
     }
 }
 
-/** Flat indented utility row ("All chats (N)", "Archived (N)") matching the narrow drawer conversation density. */
+/** Flat indented utility row ("All chats", "Archived (N)") matching the narrow drawer conversation density. */
 @Composable
 internal fun NarrowSidebarUtilityRow(
     title: String,
     icon: PhIcon,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    trailingCount: Int? = null,
+    trailingCountDescription: String? = null,
+    trailingCountTestTag: String? = null,
 ) {
     val palette = PersonaTheme.palette
     Row(
@@ -460,5 +463,19 @@ internal fun NarrowSidebarUtilityRow(
             JIcon(icon, null, size = Tokens.Size.markS, tint = palette.ink3, decorative = true)
         }
         Text(title, Modifier.weight(1f), style = PersonaTheme.type.body, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (trailingCount != null) {
+            Text(
+                text = trailingCount.toString(),
+                modifier = Modifier
+                    .then(if (trailingCountTestTag != null) Modifier.testTag(trailingCountTestTag) else Modifier)
+                    .semantics {
+                        if (trailingCountDescription != null) contentDescription = trailingCountDescription
+                    },
+                style = PersonaTheme.type.micro,
+                color = palette.ink2,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }

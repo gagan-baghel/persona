@@ -4,8 +4,17 @@ import persona.core.contracts.Session
 import persona.core.domain.sort.canSend
 import java.time.Instant
 
-/** An agent "Hand to AI" can send to: the most recently active live ones, never Persona itself (iOS: eight). */
-data class HandOffTarget(val machineId: String, val sessionId: String, val title: String, val machine: String) {
+enum class HandOffKind { Agent, Conversation, New }
+
+data class HandOffTarget(val machineId: String, val sessionId: String, val title: String, val machine: String,
+    val kind: HandOffKind = HandOffKind.Agent,
+    val manager: String? = null,
+) {
+    val stored: String get() = when (kind) {
+        HandOffKind.New -> "new"
+        HandOffKind.Conversation -> "conversation:$key"
+        HandOffKind.Agent -> "agent:$key"
+    }
     val key: String get() = "$machineId/$sessionId"
 }
 

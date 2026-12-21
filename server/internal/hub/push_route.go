@@ -8,26 +8,18 @@ import (
 	"unicode/utf8"
 )
 
-// The way this hub's pushes reach a device (docs/operations/push-relay.md "Which way a device is pushed", #5998): a phone whose
-// relay registration failed used to send empty relay fields, and with no apns.json its background pushes went nowhere
-// without a word anywhere.
+// How this hub's pushes reach a device, and why one does not go (docs/operations/push-relay.md, #5998).
 const (
-	pushDirect = "direct" // the hub's own APNs key (apns.json)
-	pushRelay  = "relay"  // the relay the phone registered with
-	pushNone   = "none"
-)
-
-// Why a device's pushes do not go, or did not the last time.
-const (
+	pushDirect      = "direct" // the hub's own APNs key (apns.json)
+	pushRelay       = "relay"  // the relay the phone registered with
+	pushNone        = "none"
 	pushNoToken     = "no_token"     // the device has no APNs token: notifications not allowed, or APNs refused it
 	pushRelayFailed = "relay_failed" // the phone's relay registration failed (Detail: its words)
 	pushNoRelay     = "no_relay"     // no apns.json, and the phone names no relay (a build without one, or an older app)
 	pushFailed      = "push_failed"  // the way is there, but the last push did not go (Detail: APNs' or the relay's words)
 	pushNoKey       = "no_push_key"  // office network mode: the phone registered no push key, so nothing it can open is sent
+	relayErrorMax   = 300            // bounds what a phone may say about its relay registration
 )
-
-// relayErrorMax bounds what a phone may say about its relay registration.
-const relayErrorMax = 300
 
 // pushRoute is a device's way, as the devices API, Settings › Devices and `hub doctor` show it.
 type pushRoute struct {
@@ -83,8 +75,7 @@ func (p *Pusher) routeOfID(id string) (pushRoute, bool) {
 	return p.routeOf(d), true
 }
 
-// pushed notes how a push to d's own token went: err nil, it went.
-// Stale outcomes after a device re-registered a different push target or was removed are ignored.
+// pushed notes how a push to d's own token went, ignoring stale outcomes after target change or removal.
 func (p *Pusher) pushed(d Device, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -101,9 +92,7 @@ func (p *Pusher) pushed(d Device, err error) {
 	}
 }
 
-// pushedAs is pushed for a push of pushType. A Live Activity push goes to the activity's own token, not d's, so its
-// answer says nothing about d's way: it neither sets nor clears push_failed. Accepted, it still shows the app is
-// installed.
+// pushedAs is pushed for pushType; Live Activity pushes use their own token and neither set nor clear push_failed.
 func (p *Pusher) pushedAs(d Device, pushType string, err error) {
 	if pushType != "liveactivity" {
 		p.pushed(d, err)
@@ -116,8 +105,7 @@ func (p *Pusher) pushedAs(d Device, pushType string, err error) {
 	}
 }
 
-// acceptedLocked notes that APNs or the relay took a push for d: d's LastPushAt, saved by maintenance. It is false,
-// and notes nothing, when the device was removed or registered another push target since. p.mu is held.
+// acceptedLocked records LastPushAt when APNs or the relay accepted a push for d's current target. p.mu is held.
 func (p *Pusher) acceptedLocked(d Device) bool {
 	cur, ok := p.devices[d.DeviceID]
 	if !ok || !samePushTarget(cur, d) {
@@ -132,29 +120,21 @@ func (p *Pusher) acceptedLocked(d Device) bool {
 	return true
 }
 
-// settingsOnly: a row only notification settings made (an Android phone, a browser, the simulator), which never
-// registered for APNs and is notified over the WebSocket. It has no push way to show (#1911); an iPhone that
-// registered without a token has a kind and still says why.
+// settingsOnly marks a preferences-only row that never registered for APNs (#1911).
 func settingsOnly(d Device) bool { return d.APNSToken == "" && d.Kind == "" }
 
-// routesByCredential is, per device token, the way of the device it registered last (Settings › Devices).
-// Settings-only rows are skipped before picking the newest, so one can never hide a registered device.
+// routesByCredential returns the latest registered device route per credential, skipping settings-only rows.
 func (p *Pusher) routesByCredential() map[string]pushRoute {
 	out := map[string]pushRoute{}
 	if p == nil {
 		return out
 	}
-	newest := map[string]Device{}
 	for _, d := range p.list() {
-		if d.Credential == "" || settingsOnly(d) {
-			continue
+		if d.Credential != "" && !settingsOnly(d) {
+			if _, seen := out[d.Credential]; !seen {
+				out[d.Credential] = p.routeOf(d)
+			}
 		}
-		if cur, ok := newest[d.Credential]; !ok || d.UpdatedAt.After(cur.UpdatedAt) {
-			newest[d.Credential] = d
-		}
-	}
-	for cred, d := range newest {
-		out[cred] = p.routeOf(d)
 	}
 	return out
 }
@@ -180,8 +160,7 @@ type pushDevice struct {
 	Push      pushRoute `json:"push"`
 }
 
-// pushRoutes: GET /api/v1/devices/push, every device the hub pushes to and its way, and every browser with Web Push
-// (`hub doctor`).
+// pushRoutes serves GET /api/v1/devices/push for device and Web Push routes.
 func (h *Hub) pushRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/devices/push", func(w http.ResponseWriter, r *http.Request) {
 		devices := []pushDevice{}
@@ -189,14 +168,35 @@ func (h *Hub) pushRoutes(api *http.ServeMux) {
 		if h.push != nil {
 			direct = h.push.direct != nil
 			for _, d := range h.push.list() {
-				if settingsOnly(d) {
-					continue // nothing registered
+				if !settingsOnly(d) {
+					devices = append(devices, pushDevice{DeviceID: d.DeviceID, Name: d.Name, Kind: d.Kind, UpdatedAt: d.UpdatedAt, Push: h.push.routeOf(d)})
 				}
-				devices = append(devices, pushDevice{DeviceID: d.DeviceID, Name: d.Name, Kind: d.Kind, UpdatedAt: d.UpdatedAt, Push: h.push.routeOf(d)})
 			}
 		}
 		writeJSON(w, map[string]any{"direct": direct, "devices": devices, "web": h.webPushList()})
 	})
+}
+
+// pushReady reports whether any registered device or current Web Push browser has a usable push route.
+func (h *Hub) pushReady() bool {
+	if h.push == nil {
+		return false
+	}
+	for _, d := range h.push.list() {
+		if r := h.push.routeOf(d).Route; (r == pushRelay || r == pushDirect && (!h.push.privateOnly || d.PushKey != "")) &&
+			!h.push.isRevoked(d.Credential) && !h.push.isRevoked(d.CredentialID) {
+			return true
+		}
+	}
+	w := h.push.webPusher()
+	if key := w.currentKey(); key != "" {
+		for _, s := range w.list() {
+			if s.Key == key && !w.isRevoked(s.Credential) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // clipRelayError keeps what a phone or a failed push says to one line of relayErrorMax bytes.

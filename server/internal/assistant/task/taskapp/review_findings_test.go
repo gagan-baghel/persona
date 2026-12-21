@@ -2,10 +2,14 @@ package taskapp
 
 import (
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -128,12 +132,12 @@ func TestFindingsTakeoverPolicy(t *testing.T) {
 		if decided, allowed, _, _, _, _ := ResolveLogicalTakeoverTarget(switching, nil, "box", "dir1"); !decided || allowed {
 			t.Fatalf("in-flight switch = (%v, %v), want (true, false)", decided, allowed)
 		}
-		var activeSeg conversationlog.Segment
+		var activeSeg logwire.Segment
 		activeSeg.ID, activeSeg.Ordinal, activeSeg.MachineID, activeSeg.SessionID, activeSeg.State = "s2", 2, "remote", "agy-seg-2", "active"
 		switched := &db.LogicalConversation{
 			MachineID: "box", SessionID: "dir1",
 			Switch:   &db.ConversationSwitch{Phase: "active"},
-			Segments: []conversationlog.Segment{activeSeg},
+			Segments: []logwire.Segment{activeSeg},
 			Routes:   map[string]db.SegmentRoute{"s2": {Runtime: "agy"}},
 		}
 		if decided, allowed, check, m, id, rt := ResolveLogicalTakeoverTarget(switched, nil, "box", "dir1"); decided || allowed || !check || m != "remote" || id != "agy-seg-2" || rt != "agy" {
@@ -242,5 +246,85 @@ func TestFindingHelpers(t *testing.T) {
 	}
 	if _, _, _, _, err := CleanInvestigationFinding("bad id", "Sum", "Do next", "report#2", seen); err == nil {
 		t.Fatal("invalid finding id should fail")
+	}
+}
+
+func TestFindingDropIDs(t *testing.T) {
+	for question, want := range map[string][]string{
+		"Drop investigation finding logs?":                 {"logs"},
+		" Drop investigation findings logs, rollout, f3? ": {"logs", "rollout", "f3"},
+		"Drop investigation findings logs?":                {"logs"},
+		"Drop investigation findings logs,rollout?":        {"logs", "rollout"},
+	} {
+		if ids, ok := FindingDropIDs(question); !ok || !slices.Equal(ids, want) {
+			t.Errorf("FindingDropIDs(%q) = (%v, %v), want %v", question, ids, ok, want)
+		}
+	}
+	tooMany := make([]string, maxFindingDropIDs+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("f%d", i)
+	}
+	if ids, _ := FindingDropIDs("Drop investigation findings all?"); !slices.Equal(ids, []string{"all"}) {
+		t.Errorf(`"all" is not a wildcard, only a finding of that ID: %v`, ids)
+	}
+	for _, question := range []string{
+		"Drop investigation findings *?",
+		"Drop investigation findings logs, logs?",
+		"Drop investigation findings logs, , rollout?",
+		"Drop investigation findings logs rollout?",
+		"Drop investigation findings logs, rollout",
+		"Drop investigation findings ?",
+		"Drop investigation finding logs, rollout?",
+		"Drop the investigation findings logs, rollout?",
+		"Drop investigation findings " + strings.Join(tooMany, ", ") + "?",
+	} {
+		if ids, ok := FindingDropIDs(question); ok {
+			t.Errorf("FindingDropIDs(%q) accepted %v", question, ids)
+		}
+	}
+	if names, ok := FindingDropNames("Drop investigation findings logs, rollout?"); !ok || names != "logs, rollout" {
+		t.Fatalf("FindingDropNames = (%q, %v)", names, ok)
+	}
+}
+
+func TestOwnerFindingDrop(t *testing.T) {
+	reported := time.Date(2026, 1, 2, 3, 4, 5, 6789, time.UTC)
+	owner := func(question string) db.TodoDecisionRow {
+		return db.TodoDecisionRow{ID: "dec_1", Question: question, Choice: "Drop", Reason: "No longer needed.",
+			Source: db.DecisionManual, SourceMessage: FindingOwnerDecisionPrefix + "dec_1", CreatedAt: reported.Add(time.Minute)}
+	}
+	bulk := owner("Drop investigation findings logs, rollout?")
+	for _, finding := range []string{"logs", "rollout"} {
+		if !OwnerFindingDrop(bulk, "dec_1", finding, reported) {
+			t.Errorf("one owner answer on a list did not drop %q", finding)
+		}
+	}
+	if OwnerFindingDrop(bulk, "dec_1", "metrics", reported) {
+		t.Error("a list dropped a finding it does not name")
+	}
+	if !OwnerFindingDrop(owner("Drop investigation finding logs?"), "dec_1", "logs", reported) {
+		t.Error("the single-finding question no longer drops its finding")
+	}
+	for name, edit := range map[string]func(*db.TodoDecisionRow){
+		"another decision":      func(d *db.TodoDecisionRow) { d.ID = "dec_2" },
+		"agent source":          func(d *db.TodoDecisionRow) { d.Source = db.DecisionAgent },
+		"no owner provenance":   func(d *db.TodoDecisionRow) { d.SourceMessage = "" },
+		"copied provenance":     func(d *db.TodoDecisionRow) { d.SourceMessage = FindingOwnerDecisionPrefix + "dec_2" },
+		"relayed by a session":  func(d *db.TodoDecisionRow) { d.SourceMachine, d.SourceSession = "box", "conv1" },
+		"kept":                  func(d *db.TodoDecisionRow) { d.Choice = "Keep" },
+		"no reason":             func(d *db.TodoDecisionRow) { d.Reason = "  " },
+		"before the report":     func(d *db.TodoDecisionRow) { d.CreatedAt = reported.Add(-time.Second) },
+		"superseded":            func(d *db.TodoDecisionRow) { d.SupersededBy = "dec_3" },
+		"not a drop question":   func(d *db.TodoDecisionRow) { d.Question = "Drop logs and rollout?" },
+		"implicit all findings": func(d *db.TodoDecisionRow) { d.Question = "Drop investigation findings all?" },
+	} {
+		d := bulk
+		edit(&d)
+		if OwnerFindingDrop(d, "dec_1", "logs", reported) {
+			t.Errorf("%s: decision dropped the finding", name)
+		}
+	}
+	if !OwnerFindingDrop(bulk, "dec_1", "logs", bulk.CreatedAt) {
+		t.Error("a decision written in the report's microsecond was refused")
 	}
 }

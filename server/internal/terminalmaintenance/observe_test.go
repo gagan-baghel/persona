@@ -141,6 +141,7 @@ func TestProcessTableReadsMacOSNobody(t *testing.T) {
 }
 
 func TestRealReadOnlyProcessObservation(t *testing.T) {
+	requireProcessObservation(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	p, err := readProcess(ctx, os.Getpid())

@@ -76,12 +76,12 @@ class TaskLaunchReconciliationShotsTest {
                 }
             }
             rule.mainClock.advanceTimeBy(500)
-            rule.onNodeWithText("正在开 Agent", useUnmergedTree = true).assertExists()
+            rule.onNodeWithText("正在启动 Agent", useUnmergedTree = true).assertExists()
             // A late successful ACK arrives while the detail remains open.
             rule.runOnIdle { api.task = task; store.reloadTodos() }
             rule.mainClock.advanceTimeBy(500)
             rule.onNodeWithText("打开对话", useUnmergedTree = true).assertExists()
-            rule.onAllNodesWithText("正在开 Agent", useUnmergedTree = true).assertCountEquals(0)
+            rule.onAllNodesWithText("正在启动 Agent", useUnmergedTree = true).assertCountEquals(0)
             capture("bound-outside-window", style, dark)
             rule.onNodeWithText("打开对话", useUnmergedTree = true).performClick()
             rule.runOnIdle { assertEquals(key, opened); sheet.value = TaskSheet.Task("task") }
@@ -91,21 +91,21 @@ class TaskLaunchReconciliationShotsTest {
                 scope.launch { connection.events.emit(SessionsListEvent("r12")) }
             }
             rule.mainClock.advanceTimeBy(500)
-            rule.onAllNodesWithText("在做", useUnmergedTree = true).assertCountEquals(2)
+            rule.onAllNodesWithText("进行中", useUnmergedTree = true).assertCountEquals(2)
             assertTrue(rule.onAllNodesWithText("python3 verify.py", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
             capture("working-python", style, dark)
             rule.runOnIdle { api.task = task.copy(doneAt = "2026-01-01T00:00:00Z"); store.reloadTodos() }
             rule.mainClock.advanceTimeBy(500)
             rule.runOnIdle { api.task = task; store.reloadTodos() }
             rule.mainClock.advanceTimeBy(500)
-            rule.onAllNodesWithText("在做", useUnmergedTree = true).assertCountEquals(2)
+            rule.onAllNodesWithText("进行中", useUnmergedTree = true).assertCountEquals(2)
             capture("reopened-working", style, dark)
             rule.runOnIdle {
                 api.task = task.copy(supervision = Supervision(supervisor = "main", state = "pending_review"))
                 store.reloadTodos()
             }
             rule.mainClock.advanceTimeBy(500)
-            rule.onAllNodesWithText("完成", useUnmergedTree = true).assertCountEquals(0)
+            rule.onAllNodesWithText("已完成", useUnmergedTree = true).assertCountEquals(0)
             capture("pending-review", style, dark)
             rule.runOnIdle {
                 api.task = task.copy(doneAt = "2026-01-01T00:00:00Z", doneBy = "review",
@@ -116,7 +116,7 @@ class TaskLaunchReconciliationShotsTest {
                 scope.launch { connection.events.emit(SessionsListEvent("r13")) }
             }
             rule.mainClock.advanceTimeBy(500)
-            rule.onAllNodesWithText("完成", useUnmergedTree = true).assertCountEquals(2)
+            rule.onAllNodesWithText("已完成", useUnmergedTree = true).assertCountEquals(2)
             capture("accepted-done", style, dark)
             assertEquals(0, api.retries)
         } finally { scope.cancel() }

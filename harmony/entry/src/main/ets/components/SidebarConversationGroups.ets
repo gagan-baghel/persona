@@ -1,7 +1,7 @@
 import { CapsuleSegmentButtonV2, LengthMetrics, SegmentButtonV2Items, SymbolGlyphModifier } from '@kit.ArkUI';
 import { conversationGroupOf, sidebarGroups, groupTagChoices, GROUPS_MAX } from '../core/ConversationGroups';
 import type { ConversationGroup, GroupColor, GroupTagChoice, SidebarGroup } from '../core/ConversationGroups';
-import { isConversationPinned, pinnedConversationIds } from '../core/ConversationPins';
+import { conversationPinsOrthogonal, isConversationPinned, isDirectionLeader, pinnedConversationIds } from '../core/ConversationPins';
 import { Colors } from '../design/Colors';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
@@ -11,7 +11,8 @@ import type { GroupActionSnapshot } from '../models/AllChatActions';
 import { BoundRow, reconcileBoundRows } from '../models/RowBinding';
 import { ResourceRow, Wire } from '../models/Wire';
 import { toastCenter } from '../models/ToastCenter';
-import { orderedOpenConversationRows, assistantSidebarChats, assistantChatSource, assistantChatState, SidebarChats, ScheduledChatOrigins } from '../models/AssistantRecentChats';
+import { orderedOpenConversationRows, assistantChatSource, assistantChatState, SidebarChats, ScheduledChatOrigins } from '../models/AssistantRecentChats';
+import { orthogonalSidebarChats } from '../models/OrthogonalSidebarChats';
 import { DirectionTreeModel } from '../models/DirectionTreeModel';
 import { SidebarDirectionEntry } from './SidebarDirectionEntry';
 import { ClientModel } from '../models/ClientModel';
@@ -203,7 +204,7 @@ export class SidebarGroupList {
   project(model: ClientModel, rows: ResourceRow[], history: ScheduledChatOrigins, actions: ConversationGroupActions,
     filter: number, runningIds?: ReadonlySet<string>): SidebarChats {
     const config = Wire.parse(model.sidebarConfig);
-    const leaders = new Set(Wire.strings(config, 'leaders'));
+    const leaders = conversationPinsOrthogonal(config) ? new Set<string>() : new Set(Wire.strings(config, 'leaders'));
     const ordinaryPins = new Set(pinnedConversationIds(config));
     const background = Wire.text(config, 'background_supervisor');
     const filtered = filter < 0 ? rows : rows.filter(row => {
@@ -240,7 +241,7 @@ export class SidebarGroupList {
     }
     this.owner = model;
     this.scope = scope;
-    return assistantSidebarChats(filtered.filter(row => !grouped.has(row)), model.mainId, model.mainMachineId, config,
+    return orthogonalSidebarChats(filtered.filter(row => !grouped.has(row)), model.mainId, model.mainMachineId, config,
       history, model.profile.id, model.profile.manager, model.conversationOrder, runningIds);
   }
 }
@@ -392,18 +393,22 @@ export struct SidebarConversationGroups {
     return rows.filter((binding: BoundRow<ResourceRow>) => this.matchesSearch(binding));
   }
 
+  private isDirectionRow(row: ResourceRow): boolean {
+    return isDirectionLeader(Wire.parse(this.model.sidebarConfig), row.session || row.id);
+  }
+
   @Builder chatHeader(binding: BoundRow<ResourceRow>, pinned: boolean, color: GroupColor | undefined) {
     if (!pinned && (this.recentChatMenuAvailable(binding) || canToggleOrdinaryConversationPin(this.model, binding.value) ||
       this.groupAction && this.actions.editable(this.groupAction.owner) && this.actions.chatRow(this.groupAction.owner, new ChatActionTarget(this.model, binding.value)))) {
-      Row() { this.rowTile(binding, color, !this.treeEnabled) }
+      Row() { this.rowTile(binding, color, this.isDirectionRow(binding.value) ? !this.tree.node('pinned', binding.value.session || binding.value.id) : !this.treeEnabled) }
         .bindContextMenu(this.recentChatMenu(this.groupAction, new ChatActionTarget(this.model, binding.value), binding.value, this.orderMenuView(binding.value)), ResponseType.LongPress)
-    } else this.rowTile(binding, color, pinned ? !this.tree.node('pinned', binding.value.session || binding.value.id) : !this.treeEnabled)
+    } else this.rowTile(binding, color, (pinned || this.isDirectionRow(binding.value)) ? !this.tree.node('pinned', binding.value.session || binding.value.id) : !this.treeEnabled)
   }
 
   @Builder chat(binding: BoundRow<ResourceRow>, prefix: string, color?: GroupColor) {
     ListItem() {
       SidebarDirectionEntry({ model: this.model, tree: this.tree, row: binding.value,
-        home: prefix === 'spaces.direction.' ? 'pinned' : 'conversation', label: this.label(binding.value),
+        home: (prefix === 'spaces.direction.' || this.isDirectionRow(binding.value)) ? 'pinned' : 'conversation', label: this.label(binding.value),
         selected: !this.drawer && this.selectedKey === this.model.target(binding.value), onActivate: () => this.onOpen(binding.value),
         onTarget: (row: ResourceRow) => this.onTreeTarget(row), content: () => { this.chatHeader(binding, prefix === 'spaces.direction.', color); },
         onHeaderVisibility: (visible: boolean, ratio: number) => { if (!this.drawer) this.onVisible(binding.value, visible ? ratio : -1); } })

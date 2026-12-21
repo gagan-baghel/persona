@@ -1,5 +1,7 @@
 {
   "string": [
+    {"name": "conversation_layout_conversation_list", "value": "对话列表"},
+    {"name": "conversation_layout_direction_badge", "value": "方向图标"},
     {"name": "conversation_layout_tasks", "value": "任务"},
     {"name": "conversation_layout_inbox_list", "value": "收件箱列表"},
     {"name": "conversation_layout_inbox_detail", "value": "收件箱详情"},

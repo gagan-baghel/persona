@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_push_grading_section">推送分级</string>
-    <string name="settings_push_grading_loading">正在检查推送分级…</string>
-    <string name="settings_push_grading_load_failed">无法加载推送分级设置</string>
+    <string name="settings_push_grading_section">只在需要时提醒我</string>
+    <string name="settings_push_grading_loading">正在检查提醒规则…</string>
+    <string name="settings_push_grading_load_failed">无法加载全设备提醒规则</string>
     <string name="settings_push_grading_retry">重试</string>
     <string name="settings_push_grading_refresh">刷新</string>
-    <string name="settings_push_grading_unsupported">当前 hub 暂不支持推送分级，升级 hub 后即可在此开启。</string>
+    <string name="settings_push_grading_unsupported">更新 Persona 服务器后即可使用此提醒规则。</string>
     <string name="settings_push_grading_held_entry">已拦截推送</string>
     <string name="settings_push_grading_held_entry_hint">开启推送分级后被拦截的 P1 / P2 推送</string>
     <string name="settings_push_grading_held_title">今日已拦截的推送</string>
@@ -58,17 +58,17 @@
     <string name="settings_push_grading_task_prefs_saving">正在保存…</string>
     <string name="settings_push_grading_task_prefs_saved">已保存</string>
     <string name="settings_push_grading_task_prefs_save_failed">无法保存偏好设置</string>
-    <string name="settings_push_grading_auto_seen_label">自动清除未看角标</string>
-    <string name="settings_push_grading_auto_seen_hint">自动清除自主完成任务的未看角标。</string>
+    <string name="settings_push_grading_auto_seen_label">自动清除已代办任务的未读标记</string>
+    <string name="settings_push_grading_auto_seen_hint">任务无需你参与就完成时，自动清除它的未读标记。</string>
     <string name="settings_push_grading_auto_seen_off">关闭</string>
     <string name="settings_push_grading_auto_seen_subtasks">仅子任务</string>
     <string name="settings_push_grading_auto_seen_all">全部自主任务</string>
-    <string name="settings_push_grading_pending_review_label">待验收静默时长</string>
-    <string name="settings_push_grading_pending_review_hint">任务待验收时停留在「工作中」的静默时长，超时后将自动进入「需要你」。</string>
-    <string name="settings_push_grading_pending_review_off">关闭（立即进入）</string>
-    <string name="settings_push_grading_can_wait_label">非紧急决策延后时长</string>
-    <string name="settings_push_grading_can_wait_hint">低优先级决策延后等待的时长，超时后会自动升级至「需要你」。</string>
-    <string name="settings_push_grading_can_wait_off">关闭（不自动升级）</string>
+    <string name="settings_push_grading_pending_review_label">多久后提醒你验收</string>
+    <string name="settings_push_grading_pending_review_hint">任务完成后先留在「进行中」，到时再移到「需要你」，请你验收。</string>
+    <string name="settings_push_grading_pending_review_off">关闭（立即进入「需要你」）</string>
+    <string name="settings_push_grading_can_wait_label">多久后提醒你处理不紧急的决定</string>
+    <string name="settings_push_grading_can_wait_hint">不紧急的决定等到这个时间，再移到「需要你」。</string>
+    <string name="settings_push_grading_can_wait_off">关闭（继续等候）</string>
     <string name="settings_push_grading_quiet_hours_label">任务免打扰时段</string>
     <string name="settings_push_grading_quiet_hours_hint">在此 24 小时时段内暂缓非紧急提醒（支持跨午夜）。紧急提醒、审批和交互卡片始终不受免打扰限制。</string>
     <string name="settings_push_grading_quiet_hours_off">已关闭</string>
@@ -77,8 +77,8 @@
     <string name="settings_push_grading_quiet_hours_save">保存</string>
     <string name="settings_push_grading_quiet_hours_clear">清空</string>
     <string name="settings_push_grading_quiet_hours_invalid">请选择有效的 24 小时时段（HH:MM–HH:MM），且开始与结束时间不能相同。</string>
-    <string name="settings_push_grading_digest_label">摘要合并窗口</string>
-    <string name="settings_push_grading_digest_hint">将此时间窗口内的非紧急动态合并为一次摘要，减少逐条打扰。</string>
+    <string name="settings_push_grading_digest_label">合并常规任务进展</string>
+    <string name="settings_push_grading_digest_hint">在这段时间内收到的常规进展，等时间到了合在一条通知里发出。</string>
     <string name="settings_push_grading_digest_off">关闭</string>
     <string name="settings_push_grading_fold_children_label">父目标自动折叠非紧急子任务</string>
     <string name="settings_push_grading_fold_children_hint">常规子任务默认折叠在所属父目标下，需要你时会自动展开。</string>

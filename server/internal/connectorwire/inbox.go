@@ -8,6 +8,23 @@ import (
 	"unicode/utf8"
 )
 
+// ContentCoverage describes the worst extracted visibility across the item's new activity batch
+// (`opaque` > `partial` > `full`). Empty means unspecified (for older connectors or unclassified sources).
+type ContentCoverage string
+
+// Coverage levels for extracted message content.
+const (
+	ContentCoverageUnknown ContentCoverage = ""
+	ContentCoverageFull    ContentCoverage = "full"
+	ContentCoveragePartial ContentCoverage = "partial"
+	ContentCoverageOpaque  ContentCoverage = "opaque"
+)
+
+// Known reports whether c is one of the classified coverage levels ("" is unspecified).
+func (c ContentCoverage) Known() bool {
+	return c == ContentCoverageFull || c == ContentCoveragePartial || c == ContentCoverageOpaque
+}
+
 // Tier is the inbox's tier a connector's rules decide for a thing (InboxThing.Tier).
 type Tier string
 
@@ -20,6 +37,39 @@ const (
 
 // Known says whether t is one of the tiers ("" is not: it leaves the tier to the model).
 func (t Tier) Known() bool { return t == TierAction || t == TierFYI || t == TierNoise }
+
+// OncallSeverity is the structured severity of an oncall notice (P0 or P1).
+type OncallSeverity string
+
+const (
+	OncallSeverityP0 OncallSeverity = "P0"
+	OncallSeverityP1 OncallSeverity = "P1"
+)
+
+// Known reports whether s is a supported oncall severity.
+func (s OncallSeverity) Known() bool { return s == OncallSeverityP0 || s == OncallSeverityP1 }
+
+// OncallSignal carries structured oncall alert attributes from a verified built-in Feishu card.
+type OncallSignal struct {
+	Severity   OncallSeverity `json:"severity"`
+	SenderApp  string         `json:"sender_app,omitempty"`
+	SenderName string         `json:"sender_name,omitempty"`
+	Chat       string         `json:"chat_id,omitempty"`
+	ChatName   string         `json:"chat_name,omitempty"`
+	TicketRef  string         `json:"ticket_ref,omitempty"`
+	Assigned   bool           `json:"assigned,omitempty"`
+	Mentioned  bool           `json:"mentioned,omitempty"`
+	SentAt     time.Time      `json:"sent_at,omitzero"`
+}
+
+// OncallSourceCandidate records a Feishu bot that recently sent the owner a structured P0/P1 card,
+// used only to pre-fill trusted source options in Settings without enabling calls automatically.
+type OncallSourceCandidate struct {
+	SenderApp  string `json:"sender_app"`
+	SenderName string `json:"sender_name,omitempty"`
+	Chat       string `json:"chat_id,omitempty"`
+	ChatName   string `json:"chat_name,omitempty"`
+}
 
 // ConnectorCommitOID is an observed Git commit object ID (SHA), not an entity ID. Empty means unknown.
 type ConnectorCommitOID string
@@ -50,12 +100,24 @@ type InboxThing struct {
 	// LastText is the newest message's full text, at most 4000 characters. Watch rules and source pre-filters look for
 	// their keywords and @ mentions in it, so a word past Preview's short line still matches; without it they use
 	// Preview. Preview stays what the Inbox row shows. Optional: an older hub ignores it.
-	LastText string `json:"last_text,omitempty"`
-	Context  string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
+	LastText  string `json:"last_text,omitempty"`
+	Mentioned bool   `json:"mentioned,omitempty"`
+	// Context is the thread as text, for triage, drafting and the AI twin.
+	Context string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
+	// ContentCoverage classifies the worst extracted visibility across the item's new activity batch
+	// (opaque > partial > full; empty means unspecified).
+	ContentCoverage ContentCoverage `json:"content_coverage,omitempty"`
+	// ContentCoverageReason gives a short machine code when ContentCoverage is partial or opaque
+	// (for example card_title_only, card_truncated, card_partial_blocks, card_opaque, media_only).
+	ContentCoverageReason string `json:"content_coverage_reason,omitempty"`
 	// At is when the newest move happened; Last marks it, and a different Last adds to the open item.
 	At   time.Time `json:"at,omitempty"`
 	Last string    `json:"last,omitempty"`
-	URL  string    `json:"url,omitempty"` // the thread on the web, opened in the app
+	// LegacyLast is the cursor the previous connector program would have written for this activity
+	// (the official GitHub package before the built-in). An open item still holding it can take Last
+	// without counting a move. Optional: an older hub ignores it.
+	LegacyLast string `json:"legacy_last,omitempty"`
+	URL        string `json:"url,omitempty"` // the thread on the web, opened in the app
 	// ThreadState is the observed lifecycle of a GitHub pull request: open, closed or merged.
 	ThreadState string `json:"thread_state,omitempty"`
 	// HeadOID is the pull request's current head when the source already read its details. It lets an associated
@@ -80,6 +142,10 @@ type InboxThing struct {
 	// in a responsibility role. The built-in Lark source uses it to override
 	// sender mutes only; chat mutes and already handled state still apply.
 	OwnerAssigned bool `json:"owner_assigned,omitempty"`
+	// Oncall holds structured oncall alert metadata extracted from a trusted built-in Feishu card.
+	Oncall *OncallSignal `json:"oncall,omitempty"`
+	// OncallCandidate identifies a bot that recently sent a structured P0/P1 card (for Settings pre-fill only).
+	OncallCandidate *OncallSourceCandidate `json:"oncall_candidate,omitempty"`
 	// Rules are the user's own triage rules for this thing, in their words (a source's or an account's): when set
 	// the model gets them instead of the hub's inbox.rules; the default criteria stay underneath. "" uses inbox.rules.
 	Rules string `json:"rules,omitempty"`
@@ -299,9 +365,9 @@ type GroupNew struct {
 	Title    string   `json:"title,omitempty"`
 }
 
-// MigratableConnectors are the hub's own connectors a plugin may take over while they move out of the hub (Feishu
-// through the Lark extension, docs/plans/plan-extensions.md "Step 3"; GitHub, #2830): a plugin's connector with the same id replaces
-// the hub's while the plugin is on, and its inbox things may carry the items' own blocks (ThingExtra).
+// MigratableConnectors identifies the historical sources whose Inbox
+// blocks (ThingExtra) follow the same id across connector handoffs. Lark
+// can still have a hub connector. GitHub is served only by a program.
 var MigratableConnectors = []string{"lark", "github"}
 
 // ThingExtra is an inbox item's own fields that the generic thing has no place for: the item keeps the shape the

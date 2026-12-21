@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -19,6 +21,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 const cacheFixtureBody = `{"model":"example-model","system":[{"type":"text","text":"fixture prompt","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"fixture"}],"max_tokens":100,"stream":true}`
@@ -57,7 +60,7 @@ func TestAssistantCacheProxyScopeAndLauncherPrecedence(t *testing.T) {
 			}
 			writeFile(t, filepath.Join(f.dir, "cache-wire.py"), cacheWirePython)
 			script := strings.Replace(fakeCLI, `*'"type":"user"'*)`, `*'"type":"user"'*)`+"\n      python3 \"$CLI_FAKE_DIR/cache-wire.py\" \"$@\"", 1)
-			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
+			fakeexe.WriteMode(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
 			var requests atomic.Int32
 			var marked atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -643,7 +646,7 @@ func TestAssistantCacheProxyEndToEndLoopbackBypassAndUpstreamProxy(t *testing.T)
 			t.Setenv("CACHE_FIXTURE_BODY", cacheFixtureBody)
 			writeFile(t, filepath.Join(f.dir, "cache-wire-proxy.py"), cacheWireProxyPython)
 			script := strings.Replace(fakeCLI, `*'"type":"user"'*)`, `*'"type":"user"'*)`+"\n      python3 \"$CLI_FAKE_DIR/cache-wire-proxy.py\" \"$@\"", 1)
-			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
+			fakeexe.WriteMode(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
 
 			var loopback503 atomic.Int32
 			var normalViaProxy atomic.Int32
@@ -947,8 +950,8 @@ func TestCacheWarmBreakerCooldownAndPolicyReset(t *testing.T) {
 func TestCacheWarmRecyclingRetainsFailureBeforeReplacement(t *testing.T) {
 	n := assistantNode(t)
 	p := &assistantProc{id: newUUID(), agent: "claude", stdin: &stdinBuf{}, turnError: "502 upstream request failed"}
-	n.procs[p.id] = p
-	defer n.assistantLife.lock(p.id)()
+	n.processes.Register(p.id, "", p)
+	defer n.assistantExec().Life().Take(p.id)()
 	if !n.recycleTrippedCacheWarm(p) || !p.stopped.Load() {
 		t.Fatal("idle CLI was not stopped")
 	}

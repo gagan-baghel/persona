@@ -255,7 +255,7 @@ func (s *Service) finishExternalRunForReview(ctx context.Context, id string, bef
 		}
 		return true
 	}, func(v *Supervision) bool {
-		v.State, v.Waits = reviewPending, nil
+		v.State, v.Waits, v.ResumedAt = reviewPending, nil, nil
 		return true
 	}, nil, db.TodoSupervisionGuard{ExternalRun: &db.TodoExternalRunReview{Prior: before, Next: next}})
 	return changed, ev, err

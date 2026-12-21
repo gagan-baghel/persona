@@ -25,7 +25,6 @@ const outboundSettingsCardTTL = 24 * time.Hour
 
 var errOutboundSettingsChanged = i18n.Err("assistant-outbound.settings_changed")
 var errOwnerCardsBusy = errors.New("too many pending outward-message approvals")
-
 var errOutboundOwnerAnswer = i18n.Err("assistant-standing_authorizations.full_access")
 
 type outboundSettingsProposal struct {
@@ -42,8 +41,7 @@ type outboundSettingsStore interface {
 }
 
 func outboundSettingsCard(ix proto.Interaction) bool {
-	return ix.Kind == proto.IxPermission && ix.ToolName == "persona_settings" && ix.Resumable &&
-		ix.MachineID == "" && ix.SessionID == "" && ownerSettingsCardID(ix.ID)
+	return ix.Kind == proto.IxPermission && ix.ToolName == "persona_settings" && ix.Resumable && ix.MachineID == "" && ix.SessionID == "" && ownerSettingsCardID(ix.ID)
 }
 
 func ownerSettingsCardID(id string) bool {

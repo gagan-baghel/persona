@@ -72,6 +72,11 @@ func RegenerateCommand(chats []connectorwire.HistoryChat, at instant.Instant) hi
 	return historyconsent.NewRegenerateCommand(list, at)
 }
 
+// DiscoveryCommand limits consent inheritance to chats added by this refresh.
+func DiscoveryCommand(prior int, defaults historyconsent.CurrentReads) historyconsent.Command {
+	return historyconsent.NewDiscoveryCommand(mustValue(historyconsent.ParseCount(prior)), defaults)
+}
+
 // ApproveCommand builds the approval command for the current reads at at.
 func ApproveCommand(reads historyconsent.CurrentReads, at instant.Instant) historyconsent.Command {
 	return historyconsent.NewApproveCommand(reads, at)

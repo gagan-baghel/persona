@@ -29,7 +29,8 @@ import {
 } from "./spaces/spaces-actions-placements";
 import { t } from "../i18n";
 import { markAllSeenLabel } from "../lib/state-labels";
-import { refreshWorkspaceCatalog, useWorkspaceCatalog, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { useWorkspaceCatalog, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
 import { renamesRuntimeSpace, spaceWorktreeSources, worktreeActionKey } from "../lib/worktree-actions-context";
 import type { WorkspaceTarget } from "../lib/workspace-target";
 import { homeSession, spaceGroupLabel } from "../lib/space-name";
@@ -263,7 +264,7 @@ export function SpaceMenuView({
     const own = nodeItems !== undefined ? [...nodeItems] : nodeActions(node, nodeDeps!, { omit });
     const items = before.length && own.length ? [...before, { ...own[0], divider: true }, ...own.slice(1)] : [...before, ...own];
     return (
-      /* ui-placement-ok: projected space context menu host */
+      /* projected space context menu host */
       <Menu key={menuKey} anchor={at.anchor ?? null} point={at.point} onClose={onClose} align="right" width={224} header={header} headerAsWritten items={items} />
     );
   }
@@ -499,7 +500,7 @@ export function SpaceMenu({
       if (linkedTodo) {
         if (linkTodoVisible) {
           todoItemsById[PROJECTS_SPACE_LINK_TODO] =
-            // ui-placement-ok: projected space-link-todo relink row
+            // projected space-link-todo relink row
             {
               key: "relink-todo",
               label: t("agentmenus.move_to_other_todo"),
@@ -512,7 +513,7 @@ export function SpaceMenu({
         }
         if (unlinkTodoVisible) {
           todoItemsById[PROJECTS_SPACE_UNLINK_TODO] =
-            // ui-placement-ok: projected space-unlink-todo row
+            // projected space-unlink-todo row
             {
               key: "unlink-todo",
               label: t("agentmenus.remove_from_todo"),
@@ -550,7 +551,7 @@ export function SpaceMenu({
         }
       } else if (linkTodoVisible) {
         todoItemsById[PROJECTS_SPACE_LINK_TODO] =
-          // ui-placement-ok: projected space-link-todo row
+          // projected space-link-todo row
           {
             key: "link-todo",
             label: t("agentmenus.attach_to_todo"),
@@ -573,7 +574,7 @@ export function SpaceMenu({
     const pinMuteItemsById: Partial<Record<typeof PROJECTS_SPACE_PIN | typeof PROJECTS_SPACE_MUTE, MenuItem>> = {};
     if (pinVisible) {
       pinMuteItemsById[PROJECTS_SPACE_PIN] =
-        // ui-placement-ok: projected space-pin row
+        // projected space-pin row
         {
           key: "pin",
           label: pinned ? t("agentmenus.unpin_space") : t("agentmenus.pin_space"),
@@ -599,7 +600,7 @@ export function SpaceMenu({
     }
     if (muteVisible) {
       pinMuteItemsById[PROJECTS_SPACE_MUTE] =
-        // ui-placement-ok: projected space-mute row
+        // projected space-mute row
         {
           key: "mute",
           label: muted ? t("agentmenus.unmute_space") : t("agentmenus.mute_space"),
@@ -633,7 +634,7 @@ export function SpaceMenu({
 
     const rawItems: MenuItem[] = [
       ...(openPage && first?.space_id ? [
-        // ui-placement-ok: host-owned navigation row opening the space detail page
+        // host-owned navigation row opening the space detail page
         {
           key: "open",
           label: t("agentmenus.open_space"),
@@ -645,7 +646,7 @@ export function SpaceMenu({
         },
       ] : []),
       ...(unread.length ? [
-        // ui-placement-ok: host-owned mark-all-seen row for unread space agents
+        // host-owned mark-all-seen row for unread space agents
         {
           key: "seen",
           label: markAllSeenLabel(unread.length),
@@ -657,7 +658,7 @@ export function SpaceMenu({
         },
       ] : []),
       ...(canRenameSpace && first ? [
-        // ui-placement-ok: host-owned rename row for the logical agent space
+        // host-owned rename row for the logical agent space
         {
           key: "rename",
           label: t("agentmenus.rename_space"),
@@ -671,7 +672,7 @@ export function SpaceMenu({
       ...orderedTodoItems,
       ...orderedPinMuteItems,
       ...(first?.cwd ? [
-        // ui-placement-ok: child worktree creation row owned by agents.launch-and-worktree-actions
+        // child worktree creation row owned by agents.launch-and-worktree-actions
         {
           key: "new-worktree",
           label: t("worktree-actions.new_child"),
@@ -695,7 +696,7 @@ export function SpaceMenu({
     const groupId = first?.space_id || first?.workspace_id;
     const closeTarget = allowCloseSpace && groupId ? groupCloseSpaceTarget(machines, sp.machineId, groupId, sp.name) : undefined;
     if (closeTarget) rawItems.push(
-      // ui-placement-ok: close-space row owned by agents.launch-and-worktree-actions
+      // close-space row owned by agents.launch-and-worktree-actions
       {
         key: "close-space", label: t("close-space.menu"), icon: "x", danger: true, divider: true,
         onSelect: () => openCloseSpace(closeTarget, closeScope),

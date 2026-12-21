@@ -19,7 +19,7 @@ import (
 
 func TestMachineRedeployThroughLogicalDevices(t *testing.T) {
 	s, d := newMachineRedeployService(t, Device{ID: "box-1", Name: "Studio Mac", Online: true, Reachable: true})
-	s.devs = &logicalDevices{Devices: d, s: s}
+	s.devs = logicalTestDevices(d, s)
 	out, err := callMachineRedeploy(t, s, "box-1")
 	if err != nil {
 		t.Fatalf("redeploy through the logical devices: %v", err)
@@ -34,7 +34,7 @@ func TestMachineRedeployThroughLogicalDevices(t *testing.T) {
 
 func TestNodeCapabilitiesThroughLogicalDevices(t *testing.T) {
 	s, _ := newTaskService(t)
-	s.devs = &logicalDevices{Devices: closeoutDevices{newFleetDevs()}, s: s}
+	s.devs = logicalTestDevices(closeoutDevices(newFleetDevs()), s)
 	if got := s.closeoutForm("box", "en"); got != closeout.MarkdownExample("en") {
 		t.Fatalf("a node announcing markdown closeouts got the XML form through the logical devices: %q", got)
 	}
@@ -42,14 +42,16 @@ func TestNodeCapabilitiesThroughLogicalDevices(t *testing.T) {
 
 // The models component (internal/assistant/models, #23574) reaches the devices through its Host's DeviceLayer, which
 // is the same wrapper: a type assertion on it misses the same capabilities. So does one on the Host's Nodes in the
-// BotMux Owner Union ID (internal/assistant/botmuxowner), on the Host's Devs in the auth relay (authrelay) or on
-// the devs of the node adapters (nodeadapters), which were all root code that read s.devs.
+// BotMux Owner Union ID (internal/assistant/botmuxowner), on the Host's Devs in the auth relay (authrelay), on the
+// devs of the node adapters (nodeadapters), in the agents switch (agentswitch), in the supervision instructions
+// (task/supervisionpolicy; their Hosts' NodeReady and NodeAnnounced ask the physical devices) or in the Agents display
+// settings (agentprefs), all once root code.
 func TestOptionalDeviceCapabilitiesAreAskedOfThePhysicalDevices(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{"models", "botmuxowner", "authrelay", "nodeadapters"} {
+	for _, dir := range []string{"models", "botmuxowner", "authrelay", "nodeadapters", "agentswitch", "task/supervisionpolicy", "agentprefs"} {
 		component, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)
@@ -72,8 +74,7 @@ func TestOptionalDeviceCapabilitiesAreAskedOfThePhysicalDevices(t *testing.T) {
 			}
 			if call, ok := a.X.(*ast.CallExpr); ok {
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "DeviceLayer" {
-					t.Errorf("%s: a type assertion on the Host's DeviceLayer misses what logicalDevices does not promote: "+
-						"assert on the Host's PhysicalDeviceLayer()", fset.Position(a.Pos()))
+					t.Errorf("%s: a type assertion on the Host's DeviceLayer misses what logicalDevices does not promote: assert on the Host's PhysicalDeviceLayer()", fset.Position(a.Pos()))
 				}
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Nodes" || sel.Sel.Name == "Devs") {
 					t.Errorf("%s: a type assertion on the Host's %s misses what logicalDevices does not promote: "+
@@ -86,7 +87,8 @@ func TestOptionalDeviceCapabilitiesAreAskedOfThePhysicalDevices(t *testing.T) {
 				return true
 			}
 			if star, ok := a.Type.(*ast.StarExpr); ok {
-				if id, ok := star.X.(*ast.Ident); ok && id.Name == "logicalDevices" {
+				id, alias := star.X.(*ast.Ident) // the wrapper by the root's alias, or by its logicalhistory name (#35687)
+				if moved, ok := star.X.(*ast.SelectorExpr); alias && id.Name == "logicalDevices" || ok && moved.Sel.Name == "LogicalDevices" {
 					return true
 				}
 			}

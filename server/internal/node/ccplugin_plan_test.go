@@ -1,13 +1,13 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_claude)
 
 package node
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,7 +36,7 @@ func TestCCPluginDesktopExitPlanMode(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			decision, retry := n.askCCPluginPermission(ctx, claudeProc{Entrypoint: tc.entrypoint},
-				hookInput{SessionID: sidA, ToolName: "ExitPlanMode", ToolInput: json.RawMessage(`{"plan":"Step 1"}`)},
+				hookInput{SessionID: sidA, ToolName: "ExitPlanMode", ToolInput: hookwire.Payload(`{"plan":"Step 1"}`)},
 				proto.Interaction{ID: "ix_plan_test", SessionID: sidA, Agent: "claude",
 					CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(3 * time.Second)})
 			if retry || decision["behavior"] != "allow" {

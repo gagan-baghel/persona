@@ -2,10 +2,14 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -43,7 +47,7 @@ class RecoveryDrillCI(unittest.TestCase):
                             env = dict(os.environ, RUNNER_TEMP=directory, CI_SERVER_SHARD=shard,
                                        CI_RECOVERY_DRILL=drills.get(shard, ""), SERVER_OUTPUT=output,
                                        SERVER_EXIT=str(server_exit))
-                            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step], cwd=directory,
+                            result = subprocess.run([host_bash.bash(), "-e", "-o", "pipefail", "-c", step], cwd=directory,
                                                     env=env, capture_output=True, text=True, timeout=10)
                             self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                             if expected == 1:

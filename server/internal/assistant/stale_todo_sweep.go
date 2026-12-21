@@ -1,13 +1,14 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistant/schedulebackoff"
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/todo/radar"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -50,16 +51,18 @@ func (s *Service) sweepStaleTodos(ctx context.Context, now time.Time) {
 		s.logf("stale todo: read scheduled follow-ups: %v", err)
 		return
 	}
-	thresholds := staleTodoThresholdsOf(s.settings(ctx))
+	cfg := s.settings(ctx)
+	thresholds := staleTodoThresholdsOf(cfg)
 	for _, t := range tasks {
-		key, minutes, ok := staleTodoCandidate(t, now, thresholds.Supervisor)
+		key, minutes, ok := staleTodoCandidate(t, now, thresholds.Supervisor,
+			radar.EarlyThreshold(cfg.StaleTodoUnstartedAfterMinutes))
 		if !ok || queued[t.ID] || scheduled[t.ID] {
 			continue
 		}
 		if _, waitingOwner := ownerAsks[t.ID]; waitingOwner {
 			continue
 		}
-		if minutes >= int(thresholds.Owner/time.Minute) {
+		if minutes >= int(thresholds.Owner/time.Minute) && !strings.HasPrefix(key, radar.OpenWaitKeyPrefix) {
 			s.escalateStaleTodoOwner(ctx, t, key)
 			continue
 		}
@@ -67,7 +70,6 @@ func (s *Service) sweepStaleTodos(ctx context.Context, now time.Time) {
 			s.logf("stale todo: acceptance ledger is unreadable; defer scan")
 			return
 		}
-		cfg := s.settings(ctx)
 		g := superviseSignal{
 			Todo:    t.ID,
 			Kind:    sigStaleTodo,
@@ -98,34 +100,11 @@ func (s *Service) staleOpenTodos() []Todo {
 // overdue-but-enabled task still counts: the scheduler owns its deferred run. An exhausted Until, disabled task,
 // completed one-off or missing next run does not. Unbound follow-ups are deliberately not inferred from prose.
 func (s *Service) staleScheduledTodoIDs(ctx context.Context, now time.Time) (map[string]bool, error) {
-	tasks, _, _, err := s.schedule().PeekSchedule(ctx)
+	tasks, runs, _, err := s.schedule().PeekSchedule(ctx)
 	if err != nil {
 		return nil, err
 	}
-	loc := s.location(ctx)
-	out := make(map[string]bool)
-	for _, t := range tasks {
-		if staleScheduleHasNext(t, now, loc) {
-			out[t.TodoID] = true
-		}
-	}
-	return out, nil
-}
-
-func staleScheduleHasNext(t schedule.Task, now time.Time, loc *time.Location) bool {
-	t.TodoID = strings.TrimSpace(t.TodoID)
-	if t.TodoID == "" || !t.Enabled || t.Done() {
-		return false
-	}
-	next := t.Next(now, loc)
-	next = schedulebackoff.ClampNext(t.Enabled, next, t.FailureBackoffUntil, now)
-	if next.IsZero() {
-		return false
-	}
-	if t.Repeat != schedule.RepeatOnce && !t.Until.IsZero() && (!now.Before(t.Until) || !next.Before(t.Until)) {
-		return false
-	}
-	return true
+	return livesnapshot.OwnedTodoIDs(tasks, runs, now, s.location(ctx)), nil
 }
 
 // staleQueuedTodoIDs returns plan tasks with a live queue record. A queued start already has a concrete next attempt
@@ -154,14 +133,16 @@ func (s *Service) staleQueuedTodoIDs(ctx context.Context) (map[string]bool, erro
 // step appears. Queue/acceptance read errors are transient: the caller retains the durable signal for a later retry
 // rather than treating an unreadable store as proof that no next step exists.
 func (s *Service) staleTodoSignalCurrent(ctx context.Context, g superviseSignal, now time.Time) (bool, error) {
-	if !staleTodoEnabled(s.settings(ctx)) {
+	cfg := s.settings(ctx)
+	if !staleTodoEnabled(cfg) {
 		return false, nil
 	}
 	t, ok := s.todoNow(g.Todo)
 	if !ok {
 		return false, nil
 	}
-	key, _, ok := staleTodoCandidate(t, now, staleTodoAfterOf(s.settings(ctx)))
+	key, _, ok := staleTodoCandidate(t, now, staleTodoAfterOf(cfg),
+		radar.EarlyThreshold(cfg.StaleTodoUnstartedAfterMinutes))
 	if !ok || key != g.Key {
 		return false, nil
 	}
@@ -207,6 +188,8 @@ func (s *Service) staleTodoDigestEntry(ctx context.Context, g superviseSignal, w
 		ID: t.ID, Title: t.Title, Kind: sigStaleTodo, Detail: strings.TrimSpace(g.Detail), Minutes: g.Minutes,
 		DoneWhen: doneWhen, Link: todoLink(web, t.ID), Quiet: t.Quiet,
 	}
+	e.Detail = radar.WithOwnership(e.Detail,
+		cmp.Or(s.todoDirectionLabels(ctx, s.settings(ctx))[t.DirectionID], t.DirectionID), g.To)
 	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }

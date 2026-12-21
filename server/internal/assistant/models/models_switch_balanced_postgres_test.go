@@ -38,6 +38,9 @@ func TestSwitchSourcesAdvertisesBalanced(t *testing.T) {
 	if !out.Balanced {
 		t.Fatalf("switch-sources balanced = false, want true: %+v", out)
 	}
+	if !out.BackgroundOptIn {
+		t.Fatalf("switch-sources background_opt_in = false, want true: %+v", out)
+	}
 	if len(out.Sources) < 2 {
 		t.Fatalf("sources = %+v", out.Sources)
 	}
@@ -411,7 +414,7 @@ func TestSwitchAllBalancedProtectsPurposeBindings(t *testing.T) {
 				{Provider: "launcher.codex", Model: "gpt-5.4"},
 				{Provider: "launcher.claude", Model: "claude-new"},
 			},
-			IncludeOverrides: true, ExpectedRevision: r.catalog().OverridesRevision,
+			IncludeBackground: true, IncludeOverrides: true, ExpectedRevision: r.catalog().OverridesRevision,
 		}
 		out := r.switchResult(r.switchAll(req))
 		if skip, ok := switchSkip(out, assistantwire.ModelSwitchTargetKindOverride, memory); !ok || skip.Code != assistantwire.ModelSwitchSkipCodeIncompatible {
@@ -454,7 +457,7 @@ func TestBalancedSwitchProtectsInheritedMemory(t *testing.T) {
 		Provider: "launcher.codex", Sources: []assistantwire.ModelSwitchSourceTarget{
 			{Provider: "launcher.codex", Model: "gpt-6.3-fixture"},
 			{Provider: "launcher.claude", Model: "claude-library"},
-		}, IncludeOverrides: true, DryRun: true, ExpectedRevision: r.catalog().OverridesRevision,
+		}, IncludeBackground: true, IncludeOverrides: true, DryRun: true, ExpectedRevision: r.catalog().OverridesRevision,
 	}
 	preview := r.switchResult(r.switchAll(req))
 	if change, ok := switchChange(preview, assistantwire.ModelSwitchTargetKindDefault, "kb"); !ok || change.After.Provider != "launcher.codex" {

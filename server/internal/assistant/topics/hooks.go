@@ -2,7 +2,6 @@ package topics
 
 import (
 	"context"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -12,7 +11,7 @@ import (
 // component, because they still organize a board through the whole Service. Each goes when the last root test that
 // uses it moves into this package (docs/server/architecture.md "The assistant root package"). The component's own
 // code uses the unexported names these wrap. A hook carries a name of its own where production code selects the plain
-// one for something else (Resolve, FromRequest, BackoffActive, Materials): the guard that keeps
+// one for something else (Resolve, FromRequest, Materials): the guard that keeps
 // production code off the hooks matches names.
 
 // WorkersState is the organization's book of jobs, follow-ups and backoffs, whose clock and timer a test sets and
@@ -49,37 +48,11 @@ func (c *Component) ProofFromItems(ctx context.Context, resolved ConversationTop
 	return c.conversationTopicProofFromItems(ctx, resolved, current, topic, items)
 }
 
-// TopicsBackoffActive reports whether the board's backoff holds off a pass now; force clears it instead.
-func (c *Component) TopicsBackoffActive(key db.AssistantConversationTopicKey, signature string,
-	snapshot *db.AssistantConversationTopicSnapshot, force bool) bool {
-	return c.conversationTopicsBackoffActive(key, signature, snapshot, force)
-}
-
-// RecordError records a failed pass in the board's backoff and returns the delay before the next.
-func (c *Component) RecordError(key db.AssistantConversationTopicKey, signature string, minDelay time.Duration,
-	pinnedLimit bool) time.Duration {
-	return c.conversationTopicsRecordError(key, signature, minDelay, pinnedLimit)
-}
-
-// ClearBackoff forgets the board's backoff.
-func (c *Component) ClearBackoff(key db.AssistantConversationTopicKey) {
-	c.conversationTopicsClearBackoff(key)
-}
-
-// AllUserOverridesAtLimit reports whether the owner's own topics are as many as a board may hold.
-func AllUserOverridesAtLimit(topics []db.AssistantConversationTopicRow) bool {
-	return conversationTopicsAllUserOverridesAtLimit(topics)
-}
-
 // TopicMaterials are items as the model's materials, whether any was cut, and the seq where the input budget ran
 // out (0: it did not).
 func TopicMaterials(items []proto.Item) ([]ConversationTopicMaterial, bool, int) {
 	return conversationTopicMaterials(items)
 }
 
-// The organization's limits the root's tests assert.
-const (
-	ItemRunes        = conversationTopicItemRunes
-	ErrorBackoffBase = conversationTopicErrorBackoffBase
-	ErrorBackoffMax  = conversationTopicErrorBackoffMax
-)
+// ItemRunes is the per-item rune limit for the model's materials.
+const ItemRunes = conversationTopicItemRunes

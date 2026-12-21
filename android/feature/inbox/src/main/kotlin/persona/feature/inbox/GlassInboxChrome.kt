@@ -180,7 +180,8 @@ internal fun projectInboxAgentRow(
     fallbackKindLabel: String,
 ): InboxAgentRowModel {
     val heading = interaction.sessionTitle.ifBlank { interaction.title }
-    val ask = (interaction.askLine ?: interaction.summary)?.trim()?.trimStart('#')?.trim()
+    val rawAsk = (interaction.askLine ?: interaction.summary)?.trim()
+    val ask = (if (interaction.kind == "permission" || interaction.kind == "screen") rawAsk else rawAsk?.trimStart('#')?.trim())
         ?.takeIf { it.isNotEmpty() && it != heading }
     val rawHeadline = interaction.title.trim()
     val subtitleHeadline = if (rawHeadline.isEmpty() || rawHeadline == ask) fallbackKindLabel else rawHeadline

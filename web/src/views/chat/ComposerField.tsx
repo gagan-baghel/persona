@@ -8,9 +8,10 @@ const InlineField = lazyPage(() => import("./InlineMentionInput").then((m) => m.
 export const preloadInlineField = () => void InlineField.preload().catch(() => {});
 
 /** Plain drafts use the native field. When the first token arrives, keep focus and logical offsets through the swap. */
-export function ComposerField({ inputRef, value, label, placeholder, disabled, readOnly, composerInput, onChange,
+export function ComposerField({ inputRef, value, resetKey, label, placeholder, disabled: unavailable, keepDraftFocus, readOnly, composerInput, onChange,
   onSelectionChange, onFocus, onBlur, onKeyDown, onPaste, onCompositionStart, onCompositionEnd, ...appearance
-}: InlineMentionInputProps) {
+}: InlineMentionInputProps & { keepDraftFocus?: boolean }) {
+  const disabled = unavailable && !keepDraftFocus;
   const hasTokens = value.some((part) => typeof part !== "string");
   const [inline, setInline] = useState(() => hasTokens && InlineField.ready());
   const plain = useRef<HTMLTextAreaElement>(null);
@@ -46,6 +47,16 @@ export function ComposerField({ inputRef, value, label, placeholder, disabled, r
       }
     },
   }));
+  // React keeps a controlled textarea's defaultValue, its text child, equal to its value, so every key replaced that text
+  // node. Chrome answers a structural change by re-checking the page's `:has()` rules up the tree and restyled the whole
+  // chat under them, about 2,000 elements a key in a long chat (#35531). Nothing here uses the field's default (no form
+  // reset): it reads the live value, so React finds them equal and leaves the text child alone.
+  useLayoutEffect(() => {
+    const el = plain.current;
+    if (!el) return;
+    Object.defineProperty(el, "defaultValue", { configurable: true, get: () => el.value, set: () => {} });
+    return () => { Reflect.deleteProperty(el, "defaultValue"); };
+  }, [inline]);
   useLayoutEffect(() => {
     if (!replacing.current) return;
     replacing.current = false;
@@ -72,7 +83,7 @@ export function ComposerField({ inputRef, value, label, placeholder, disabled, r
     rich.current?.setSelectionRange(...cursor.current);
   }, [inline]);
 
-  if (inline) return <InlineField inputRef={rich} value={value} label={label} placeholder={placeholder}
+  if (inline) return <InlineField inputRef={rich} value={value} resetKey={resetKey} label={label} placeholder={placeholder}
     disabled={disabled} readOnly={readOnly} composerInput={composerInput} onChange={onChange}
     onSelectionChange={onSelectionChange} onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown} onPaste={onPaste}
     onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd} {...appearance} />;

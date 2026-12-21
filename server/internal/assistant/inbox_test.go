@@ -765,7 +765,7 @@ func TestInboxAdmitRollsBackFailedRows(t *testing.T) {
 		return n
 	}
 
-	st.writeFails(true)
+	inboxWriteFails(st, true)
 	collectAndAdmit(h)
 	if n := listed(); n != 0 || len(st.ids) != 0 || h.in.kicks != 0 {
 		t.Fatalf("the failed admission stuck: %d listed, stored %v, %d kick(s)", n, st.ids, h.in.kicks)
@@ -776,7 +776,7 @@ func TestInboxAdmitRollsBackFailedRows(t *testing.T) {
 		}
 	}
 
-	st.writeFails(false)
+	inboxWriteFails(st, false)
 	asked := len(model.asked())
 	collectAndAdmit(h)
 	if n := len(model.asked()) - asked; n != triageConcurrency {
@@ -792,7 +792,7 @@ func TestInboxAdmitRollsBackFailedRows(t *testing.T) {
 func TestInboxTranslateRollsBackAFailedRow(t *testing.T) {
 	h, en, _, translated := translateHub(t)
 	ctx := context.Background()
-	h.st.writeFails(true)
+	inboxWriteFails(h.st, true)
 	h.Service.translateInbox(ctx)
 	h.passOver()
 	h.Service.inbox.mu.Lock()
@@ -802,7 +802,7 @@ func TestInboxTranslateRollsBackAFailedRow(t *testing.T) {
 		t.Fatalf("the failed translation stuck: %+v (stored %v, %d asked)", kept, h.st.saved(en.ID), translated())
 	}
 
-	h.st.writeFails(false)
+	inboxWriteFails(h.st, false)
 	h.Service.translateInbox(ctx)
 	h.passOver()
 	h.Service.inbox.mu.Lock()
@@ -1225,14 +1225,14 @@ func TestInboxAppliesThingsAFailedSourceCarries(t *testing.T) {
 	}
 }
 
-// failingCollectHub is the test hub, except that collecting the sources now (inbox.collect) fails with err while it
-// is set.
+// failingCollectHub is the test hub's app calls (appCall), except that collecting the sources now (inbox.collect)
+// fails with err while it is set.
 type failingCollectHub struct {
-	Hub
+	Hub Hub
 	err error
 }
 
-func (h *failingCollectHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
+func (h *failingCollectHub) appCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
 	if h.err != nil && p.AppID == AppInbox && p.Method == assistantwire.InboxCollect {
 		return nil, h.err
 	}
@@ -1246,7 +1246,7 @@ func TestInboxRefreshSaysWhenTheCollectFailed(t *testing.T) {
 	h := newInboxHub(t)
 	h.addConnector(&inboxConnector{things: []connector.InboxThing{thing("a", time.Now())}}, false)
 	bridge := &failingCollectHub{Hub: h.Service.hub, err: errors.New("hand the round to the manager: context deadline exceeded")}
-	setHub(h.Service, bridge)
+	setHub(h.Service, &hubOver{Hub: bridge.Hub, appCall: bridge.appCall})
 	said := map[any]bool{}
 	for _, l := range []i18n.Lang{i18n.En, i18n.Ja} {
 		status, body := serveJSON(t, h.Service, "POST", "/api/v1/inbox/refresh?sources=all", string(l), `{}`)

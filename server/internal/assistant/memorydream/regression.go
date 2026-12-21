@@ -15,6 +15,8 @@ import (
 const (
 	// RegressionPoolKey stores the CAS-protected FIFO ring buffer of anonymized fact/polarity regression cases.
 	RegressionPoolKey = "assistant.memory_dream_regression_pool"
+	// RegressionReportsKey stores body-free replay reports indexed by proposal fingerprint and execution versions.
+	RegressionReportsKey = "assistant.memory_dream_regression_reports"
 	// RegressionPoolCap bounds the ring buffer size.
 	RegressionPoolCap = 64
 )

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/githubwire"
+	"github.com/nwverse/persona/server/internal/connector/proc"
 )
 
 // auditRow is one plugin_audit row as auditingStore keeps it.
@@ -209,10 +209,7 @@ func TestGitHubSourceIsAudited(t *testing.T) {
 	st := newAuditingStore()
 	h.store = st
 	h.connectors = connector.NewRegistry(nil)
-	gh := newTestGitHub(t, githubwire.Config{Auth: githubwire.AuthConfig{FromMachine: "mac"}}, "Example Mac", func(context.Context, string) (string, error) {
-		return "", githubwire.ErrOffline
-	})
-	gh.UseSecrets(h.secretsFor("github"))
+	gh := proc.New(proc.Config{ID: "github", Name: "GitHub", Manifest: connector.Manifest{Capabilities: []connector.Capability{connector.CapStatus}}})
 	if err := h.addConnector(gh); err != nil {
 		t.Fatal(err)
 	}

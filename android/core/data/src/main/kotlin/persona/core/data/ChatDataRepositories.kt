@@ -92,6 +92,8 @@ class ChatDataRepositories private constructor(
         }
     }
     val interactions = HubInteractionCenter(transport, connection, scope, snapshots, sessions.sessions)
+    /** Pairing-scoped settlement tracker for recorded to-do answers (`todo_send_state`, #25289 / #25446). */
+    val todoSendReceipts = TodoSendStateRepository(connection, scope)
     /** [sessions] as the pages show them: an agent whose card was just answered here is at work (#4525). */
     val shownSessions: StateFlow<List<Session>> = agentViewedSessions(answeredSessions(sessions.sessions, interactions),
         interactions.pending, preferences?.preferences?.map { it.mutes } ?: flowOf(persona.core.contracts.api.HubPreferenceSet()))

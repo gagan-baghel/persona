@@ -5,14 +5,12 @@
 // extensions' groups come in by themselves; removing one gives its pages back to Pages.
 import { useState } from "react";
 import { t } from "../../i18n";
-import {
-  addPageGroup, arrangeSections, EXTENSION_CAP, getSidebarPrefs, inList, movePageGroup, ordered, pageGroups, placePage, removePageGroup, renamePageGroup,
-  restoreSidebarPrefs, setPageGroup, setPageOrder, setPageShown, useSidebarPrefs, chosen,
-} from "../../lib/sidebar-pages";
+import { arrangeSections, EXTENSION_CAP, getSidebarPrefs, ordered, pageGroups, placePage, removePageGroup, setPageGroup, setPageShown, useSidebarPrefs, chosen } from "../../lib/sidebar-pages";
+import { addPageGroup, inList, movePageGroup, renamePageGroup, restoreSidebarPrefs, setPageOrder } from "../../lib/sidebar-page-more";
 import { useStartPageSynced } from "../../lib/start-page";
 import { Button, cx, IconButton, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { useNavPages } from "../Sidebar";
+import { useNavPages } from "../SidebarParts";
 import { resetPagesWithUndo } from "../SidebarPageList";
 import { NavPageIcon } from "../extensions/NavPageIcon";
 import { Group, Switch } from "./SettingsParts";

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -207,7 +208,7 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 	if herdrCoreProgramIn(ctx) != nil {
 		// terminal.run already started PowerShell with its private script; no typed input.
 		p := herdrCoreProgramIn(ctx)
-		return &typedStart{launch: launch, created: created, path: p.startFile, script: p.script}, nil
+		return &typedStart{launch: launch, created: created, path: p.StartFile(), script: p.Script()}, nil
 	}
 	if err := windowsPaneShellError(shells...); err != nil {
 		if closeOnError {
@@ -215,9 +216,9 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 		}
 		return nil, err
 	}
-	backend := backendLaunchFrom(ctx)
+	backend := localws.LaunchFrom(ctx)
 	if backend != nil {
-		cmd = cdThen(backend.executor.journal.Plan.RootPath, cmd, shells...)
+		cmd = cdThen(backend.Root(), cmd, shells...)
 	}
 	useStartFile := n.typesStartFile(launch, shells...)
 	t := &typedStart{launch: launch, created: created, line: cmd}
@@ -247,7 +248,7 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 	}
 	t.line = startLineChoice(cmd, t.path, anchor, bash, useStartFile, shells...)
 	if backend != nil {
-		if err := backend.beforeDispatch(anchor); err != nil {
+		if err := backend.BeforeDispatch(anchor); err != nil {
 			t.done()
 			if closeOnError {
 				n.closeNewTab(ctx, launch, created, ws)

@@ -17,6 +17,9 @@ type FeedItem struct {
 	Body         json.RawMessage `json:"body,omitempty"`
 }
 
+// FeedView identifies a live view card. Ref is the view ID.
+const FeedView = "view"
+
 // FeedNotice is the kind of a line the hub writes into a conversation. Its ref is the to-do id for a task notice, and
 // its body is a FeedNoticeBody. The web reads it in web/src/lib/feed.ts (feedNotice).
 const FeedNotice = "notice"
@@ -24,6 +27,17 @@ const FeedNotice = "notice"
 // FeedNoticeBody is a notice's body.
 type FeedNoticeBody struct {
 	Text string `json:"text"`
+}
+
+// FeedReportBody is the payload of a supervisor's task report.
+type FeedReportBody struct {
+	Kind     string   `json:"kind"`
+	Text     string   `json:"text"`
+	Evidence []string `json:"evidence,omitempty"`
+	Step     int      `json:"step,omitempty"`
+	Steps    int      `json:"steps,omitempty"`
+	// Later marks a question deferred without waking the supervisor.
+	Later bool `json:"later,omitempty"`
 }
 
 // FeedAnsweredBody is the body of a line of kind "answered", the conversation's record of a task's card the user dealt

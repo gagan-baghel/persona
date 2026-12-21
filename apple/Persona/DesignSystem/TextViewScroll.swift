@@ -20,6 +20,36 @@ enum TextViewScroll {
         view.setContentOffset(CGPoint(x: view.contentOffset.x, y: y), animated: false)
     }
 
+    /// True when the text view can scroll past its visible bounds or is currently displaced from its resting origin.
+    /// Single-line and short multi-line drafts resting at the top edge need neither a synchronous `layoutIfNeeded()`
+    /// nor `scrollRangeToVisible(_:)` on every keystroke (#32101).
+    nonisolated static func needsSettling(
+        offsetY: CGFloat,
+        contentHeight: CGFloat,
+        boundsHeight: CGFloat,
+        insetTop: CGFloat,
+        insetBottom: CGFloat,
+        exceedsMaxLines: Bool = false
+    ) -> Bool {
+        if exceedsMaxLines { return true }
+        let top = -insetTop
+        if abs(offsetY - top) > 0.5 { return true }
+        guard boundsHeight > 0 else { return false }
+        return contentHeight + insetTop + insetBottom > boundsHeight + 0.5
+    }
+
+    @MainActor static func needsSettling(_ view: UITextView, exceedsMaxLines: Bool = false) -> Bool {
+        let inset = view.adjustedContentInset
+        return needsSettling(
+            offsetY: view.contentOffset.y,
+            contentHeight: view.contentSize.height,
+            boundsHeight: view.bounds.height,
+            insetTop: inset.top,
+            insetBottom: inset.bottom,
+            exceedsMaxLines: exceedsMaxLines
+        )
+    }
+
     /// Only edits request caret following. Geometry changes just settle an out-of-range offset; UIKit already follows
     /// a cursor the person moves. Capture the original view, never a different responder that gained focus meanwhile.
     @MainActor static func settleFocused(revealCaret: Bool = false) {
@@ -28,7 +58,8 @@ enum TextViewScroll {
     }
 
     /// A later manual scroll or selection change wins over already queued edit work.
-    @MainActor static func scheduleSettling(_ view: UITextView, revealCaret: Bool = false) {
+    @MainActor static func scheduleSettling(_ view: UITextView, revealCaret: Bool = false, exceedsMaxLines: Bool = false) {
+        guard needsSettling(view, exceedsMaxLines: exceedsMaxLines) else { return }
         let offset = view.contentOffset
         let selection = view.selectedRange
         let text = view.text
@@ -36,10 +67,14 @@ enum TextViewScroll {
         DispatchQueue.main.async { [weak view] in
             guard let view, view.isFirstResponder == focused,
                   !view.isTracking, !view.isDragging, !view.isDecelerating else { return }
+            guard needsSettling(view, exceedsMaxLines: exceedsMaxLines) else { return }
             let followsEdit = revealCaret && view.contentOffset == offset && view.selectedRange == selection && view.text == text
-            if followsEdit { view.layoutIfNeeded() }
+            // Avoid forcing synchronous layout while IME marked text is active on a non-overflowing draft;
+            // UIKit tracks the active composition caret natively.
+            let shouldRevealCaret = followsEdit && (exceedsMaxLines || view.markedTextRange == nil)
+            if shouldRevealCaret { view.layoutIfNeeded() }
             settle(view)
-            if followsEdit, selection.location != NSNotFound {
+            if shouldRevealCaret, selection.location != NSNotFound {
                 view.scrollRangeToVisible(selection)
             }
         }

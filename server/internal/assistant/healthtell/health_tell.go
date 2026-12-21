@@ -107,7 +107,7 @@ func (c *Component) TrainingChat(ctx context.Context, day string) (assistantwire
 	if !ok || v.Day != day || v.MachineID != c.host.MachineID(ctx) || v.SessionID == "" {
 		return assistantwire.SessionRef{}, false
 	}
-	if !c.host.TrainingChatOpen(ctx, v.MachineID, v.SessionID) {
+	if !c.host.TrainingChatOpen(ctx, v.MachineID, v.SessionID, false) {
 		return assistantwire.SessionRef{}, false
 	}
 	return assistantwire.SessionRef{MachineID: v.MachineID, SessionID: v.SessionID}, true
@@ -208,12 +208,25 @@ func (c *Component) deliverHealthTell(ctx context.Context, st healthTellStore, r
 	if r.Attempts > 0 && time.Since(r.UpdatedAt) < healthTellRetryInterval {
 		return false, false
 	}
+	release, ongoing := c.lockMainChat(ctx)
+	defer release()
+	var ongoingRef assistantwire.SessionRef
+	if ongoing && r.NewSessionID == "" {
+		var err error
+		ongoingRef, err = c.readMainChat(ctx)
+		if err != nil {
+			return false, false
+		}
+	}
 	machine := c.host.MachineID(ctx)
+	if ongoingRef.SessionID != "" {
+		machine = ongoingRef.MachineID
+	}
 	if r.NewSessionID == "" && r.SessionID != "" {
 		machine = r.MachineID
 	}
 	m, ok := c.host.Device(ctx, machine)
-	if machine == "" || !ok || !m.Online {
+	if machine == "" || ((!ok || !m.Online) && ongoingRef.SessionID == "") {
 		return false, false
 	}
 	day := r.CreatedAt.In(c.host.Location(ctx)).Format("2006-01-02")
@@ -221,7 +234,11 @@ func (c *Component) deliverHealthTell(ctx context.Context, st healthTellStore, r
 	if r.NewSessionID == "" {
 		ref := assistantwire.SessionRef{MachineID: r.MachineID, SessionID: r.SessionID}
 		if ref.SessionID == "" {
-			if candidate, ok := c.TrainingChat(ctx, day); ok {
+			candidate := ongoingRef
+			if !ongoing {
+				candidate, _ = c.TrainingChat(ctx, day)
+			}
+			if candidate.SessionID != "" {
 				pinned, err := st.ReserveHealthTellTarget(ctx, r.ID, candidate.MachineID, candidate.SessionID)
 				if err != nil {
 					c.host.Logf("health tell %s: reserve target: %v", r.ID, err)
@@ -241,7 +258,7 @@ func (c *Component) deliverHealthTell(ctx context.Context, st healthTellStore, r
 				return false, false
 			}
 			var refusal *rpc.Error
-			deleted := errors.As(err, &refusal) && refusal.Code == "conversation_deleted"
+			deleted := errors.As(err, &refusal) && refusal.Code == "conversation_deleted" || ongoing && errors.Is(err, db.ErrConversationDeleted)
 			if !schedule.TaskSourceDefinitelyUnsent(err, ref.SessionID) && !deleted {
 				return c.healthTellAttempt(ctx, st, r, err, false)
 			}
@@ -269,7 +286,11 @@ func (c *Component) deliverHealthTell(ctx context.Context, st healthTellStore, r
 		return c.healthTellAttempt(ctx, st, r, err, c.host.SendUnknown(err) && !claude)
 	}
 	ref := assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}
-	c.KeepTrainingChat(ctx, day, ref, true)
+	if ongoing {
+		c.keepMainChat(context.WithoutCancel(ctx), ref, assistantwire.SessionRef{MachineID: r.MachineID, SessionID: r.SessionID})
+	} else {
+		c.KeepTrainingChat(ctx, day, ref, true)
+	}
 	return c.healthTellDelivered(ctx, st, r, ref)
 }
 

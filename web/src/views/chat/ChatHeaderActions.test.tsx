@@ -5,8 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { IconButton, Menu, useMenu } from "../../ui/atoms";
 import { uIPlacementEntryVariantID, uIPlacementID, uIPlacementRegionID, uIPlacementScope } from "../../lib/ui-placements-wire";
-import { ChatHeaderActions } from "./ChatHeaderActions";
+import { fixedChatKeys } from "./fixed-chat-placements";
+import { ChatHeaderActions } from "../shell/chat/ChatHeaderActions";
 import {
+  CONVERSATION_CLEAR,
   CONVERSATION_FILES,
   CONVERSATION_HEADER_REGION,
   CONVERSATION_LOCATE_IN_SIDEBAR,
@@ -129,6 +131,39 @@ it("renders multi-action toolbar order, custom tooltip, and overview badge with 
   expect(save).not.toHaveBeenCalled();
 });
 
+it("gives pinned icons one delayed hover hint and immediate keyboard feedback without native titles", async () => {
+  const onIntent = vi.fn();
+  const pinned: PlacementID[] = [CONVERSATION_CLEAR, CONVERSATION_FILES, CONVERSATION_TERMINAL, CONVERSATION_SESSION_OVERVIEW];
+  const { toolbar } = resolveConversationHeaderPlacements(1024, [
+    { id: CONVERSATION_CLEAR, title: "Clear history", onSelect: vi.fn() },
+    { id: CONVERSATION_FILES, onSelect: vi.fn(), onIntent },
+    { id: CONVERSATION_TERMINAL, attentionDot: { title: "Needs you", terminalWaits: true }, onSelect: vi.fn() },
+    { id: CONVERSATION_SESSION_OVERVIEW, overviewTrigger: true, badgeCount: 2, onSelect: vi.fn() },
+  ], {
+    regular: { entries: pinned.map((id) => ({ id, visibility: "pinned" })) },
+    compact: { entries: [] },
+  });
+  await act(async () => root.render(<ChatHeaderActions actions={toolbar} />));
+  const buttons = [...host.querySelectorAll("button")];
+  expect(buttons).toHaveLength(4);
+  expect(host.querySelector("[title]")).toBeNull();
+  const hints = buttons.map((button) => {
+    expect(button.classList.contains("peer/header")).toBe(true);
+    const hint = button.parentElement!.querySelector(".bg-tooltip-bg")!;
+    expect(hint.getAttribute("aria-hidden")).toBe("true");
+    expect(hint.classList).toContain("pointer-events-none");
+    expect(hint.classList).toContain("peer-hover/header:delay-300");
+    expect(hint.classList).toContain("peer-focus-visible/header:visible");
+    expect(hint.classList).toContain("peer-focus-visible/header:transition-none");
+    return hint.textContent;
+  });
+  expect(hints).toEqual(["Clear history", t("chat-chatview.files"), "Needs you", t("chat-chatview.session_overview")]);
+  expect(host.querySelector("[data-terminal-waits]")).not.toBeNull();
+  expect(host.querySelector("[data-background-count]")?.textContent).toBe("2");
+  buttons[1].focus();
+  expect(onIntent).toHaveBeenCalledOnce();
+});
+
 it("renders icon-label variants for the 6 high-frequency header actions, falls back on unknown/unlisted variants, and keeps overflow native", async () => {
   const bucket = projectHeaderBucket({
     scope: uIPlacementScope("web:regular"),
@@ -182,6 +217,10 @@ it("renders icon-label variants for the 6 high-frequency header actions, falls b
     t("chat-chatview.new_chat"),
     t("lib-terminals.terminal"),
   ]);
+  expect(host.querySelector("[title]")).toBeNull();
+  const tips = [...host.querySelectorAll(".bg-tooltip-bg")];
+  expect(tips).toHaveLength(labels.length);
+  expect(tips.every((tip) => tip.classList.contains("@min-[680px]:hidden"))).toBe(true);
   expect(labels.every((el) => el.className.includes("@max-[680px]:hidden"))).toBe(true);
   expect(host.querySelectorAll('[data-ui-variant="icon-label"]')).toHaveLength(6);
   expect(host.querySelector("[data-background-count]")?.textContent).toBe("2");
@@ -203,4 +242,28 @@ it("renders icon-label variants for the 6 high-frequency header actions, falls b
   await act(async () => root.render(<ChatHeaderActions actions={fallback.toolbar} />));
   expect(host.querySelector("[data-header-action-label]")).toBeNull();
   expect(host.querySelector("[data-ui-variant]")).toBeNull();
+});
+
+it("rejects unregistered offers before projection and at the toolbar", () => {
+  const id = "core/conversation.future" as PlacementID;
+  const onSelect = vi.fn();
+  const result = resolveConversationHeaderPlacements(860, [{ id, onSelect }]);
+  expect(result.toolbar).toEqual([]);
+  expect(result.overflow).toEqual([]);
+  act(() => root.render(<ChatHeaderActions action={{ key: id, label: "Future", icon: "more", onSelect }} />));
+  expect(host.querySelector("button")).toBeNull();
+});
+
+it("keeps a fixed registration without a shipped position hidden until explicitly adopted on Web", () => {
+  const binding = {
+    region: "core/conversation.header-actions",
+    entries: { "core/conversation.team": { key: "team", defaultVisibility: "hidden" } },
+  } as const;
+  expect(fixedChatKeys([], binding).size).toBe(0);
+  const sheet = (host: "web" | "ios") => [{
+    scope: uIPlacementScope("web:compact"), region_id: uIPlacementRegionID(binding.region),
+    entries: [{ id: uIPlacementID("core/conversation.team"), visibility: "pinned" as const, binding: { hosts: [host] } }],
+  }];
+  expect(fixedChatKeys(sheet("ios"), binding).size).toBe(0);
+  expect(fixedChatKeys(sheet("web"), binding)).toEqual(new Set(["team"]));
 });

@@ -244,6 +244,7 @@ test('NativeLiveView starts, deduplicates, recovers 1003500006/1003500009, persi
     async put(k, v) { liveState.storage.set(k, v); }
   };
   await controller.initialize({}, storage);
+  await controller.setEnabled(true);
   const fakeModel = { profile: { id: 'hub-1', manager: 'work' } };
 
   // Start from Hub fleet event.
@@ -290,4 +291,38 @@ test('NativeLiveView starts, deduplicates, recovers 1003500006/1003500009, persi
   assert.equal(ok, true);
   assert.equal(liveState.updated.length, 3);
   await controller.stopNow();
+});
+
+test('only a saved boolean opt-in restores Live View, including the quick command and recording paths', async () => {
+  const recording = { phase: 'recording', recordingId: 'one', startedAtMs: 5000, elapsedMs: 1000, topic: 'Example' };
+  const model = { profile: { id: 'hub', manager: 'work' } };
+  for (const enabled of [undefined, false, 'true', true]) {
+    resetLiveMocks();
+    const controller = new NativeLiveView();
+    assert.equal(controller.enabled, false);
+    const storage = new Map([['live_view_prefs', JSON.stringify({ enabled, lockDetails: true })]]);
+    await controller.initialize({}, { get: async key => storage.get(key), put: async (key, value) => storage.set(key, value) });
+    assert.equal(controller.enabled, enabled === true);
+    assert.equal(controller.lockDetails, true);
+    await controller.receiveFleetEvent(model, { phase: 'working', working: 1 }, 5000);
+    const current = controller.currentState;
+    assert.equal(await controller.publishSample('needsYou'), enabled === true);
+    assert.equal(await controller.startOrUpdateRecording(recording, 6000), enabled === true);
+    if (enabled !== true) {
+      assert.equal(controller.currentState, current);
+      assert.deepEqual(liveState.started, []);
+      assert.deepEqual(liveState.updated, []);
+      await controller.setEnabled(true);
+      assert.equal(await controller.publishSample('working'), true);
+      assert.equal(await controller.startOrUpdateRecording(recording, 7000), true);
+    }
+    assert.equal(controller.active, true);
+    assert.equal(controller.recordingActive, true);
+    await controller.setEnabled(false);
+    assert.equal(controller.active || controller.recordingActive, false);
+    assert.equal(liveState.stopped.length, 2);
+    assert.deepEqual(JSON.parse(storage.get('live_view_prefs')), { enabled: false, lockDetails: true });
+    assert.equal(await controller.publishSample('needsYou'), false);
+    assert.equal(await controller.publishSample('none'), true);
+  }
 });

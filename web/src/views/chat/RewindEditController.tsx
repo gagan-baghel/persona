@@ -2,6 +2,7 @@
 // Stays completely off the first screen until the user starts an edit / branch switch or a chat carries branch metadata.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { t } from "../../i18n";
+import { useStore } from "../../lib/store";
 import { errorText } from "../../lib/api";
 import { normalizeBranchFeed, projectBranchView, selectBranchVersion, slicePrefix, type BranchSelection } from "../../lib/branch-view";
 import { COMPOSER_INPUT } from "../../lib/dock-focus";
@@ -9,6 +10,7 @@ import { EDIT_SEND_SETTLE_MS } from "../../lib/edit-last-key";
 import type { FeedItem } from "../../lib/feed";
 import { uuid } from "../../lib/format";
 import type { RewindRestore } from "../../lib/rewind";
+import { clearCheckpointSession, loadCheckpoints, registerCheckpointSession, setCheckpointItems, watchCheckpointSession } from "../../lib/rewind-checkpoints";
 import {
   fetchBranch,
   lastEditableInPlaceMessage,
@@ -28,7 +30,7 @@ import { scrollBehavior } from "../../ui/stream/motion";
 import { BranchSwitcherPill, HistoryBranchBanner, HistoryReadOnlyComposer, RewoundTailRow } from "./BranchHistoryViewer";
 import { InPlaceEditBubble } from "./InPlaceEditBubble";
 import type { ChatActions, LiveValue } from "./chat-actions";
-import type { Outgoing } from "./Composer";
+import type { Outgoing } from "../shell/chat/Composer";
 
 export type RewindEditIntent =
   | { kind: "edit"; msg: UserMessage; editText?: string }
@@ -130,6 +132,8 @@ export default function RewindEditController({
   composerBox: RefObject<HTMLDivElement | null>;
 }) {
   const draftKey = `${mid}/${sid}`;
+  // The workspace_checkpoint_rewind Labs switch; read here, so ChatView only decides whether to mount this chunk.
+  const checkpointRewind = useStore((s) => s.assistant?.workspace_checkpoint_rewind === true);
   const rewindDeclared = session?.capabilities?.rewind === true;
   const editInPlaceCap = Boolean(session?.capabilities?.edit_in_place);
   const liveHistory = live.history ?? "";
@@ -544,6 +548,20 @@ export default function RewindEditController({
     }
     return map;
   }, [projection.switchers, branchLoading, onSelectBranch]);
+
+  // The menu chunk reads this registry: items and checkpoints of this chat, and the turn a row picked for the rewind.
+  // Opening the chat reads nothing from its computer; a menu that can rewind asks for the checkpoints (#36533).
+  const checkpointsReadable = checkpointRewind && canRewind && !detached;
+  useEffect(() => {
+    if (!checkpointRewind) return;
+    if (checkpointsReadable) watchCheckpointSession(draftKey, itemsRef.current, (signal) => loadCheckpoints(mid, sid, signal));
+    else registerCheckpointSession(draftKey, itemsRef.current, []);
+    return () => clearCheckpointSession(draftKey);
+  }, [checkpointRewind, checkpointsReadable, draftKey, mid, sid]);
+
+  useEffect(() => {
+    if (checkpointRewind) setCheckpointItems(draftKey, liveItems);
+  }, [checkpointRewind, draftKey, liveItems]);
 
   const snapshot = useMemo<RewindEditSnapshot>(() => ({
     key: draftKey,

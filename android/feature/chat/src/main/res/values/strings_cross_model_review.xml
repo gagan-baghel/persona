@@ -8,6 +8,7 @@
     <string name="chat_session_review_busy">The Agent is busy, starting, or waiting on another answer</string>
     <string name="chat_session_review_running">A review is already running</string>
     <string name="chat_session_review_no_change">There are no changes to review</string>
+    <string name="chat_session_review_not_git">Requires a Git repository</string>
     <string name="chat_session_review_checking">Checking review availability…</string>
     <string name="chat_session_review_starting">Starting review…</string>
     <string name="chat_session_review_requested">Review requested</string>

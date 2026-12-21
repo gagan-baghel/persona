@@ -13,33 +13,29 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func newMemConvSwitchTerminalStore(base Store) *memConvSwitchTerminalStore {
+func newMemConvSwitchTerminalStore(base *memStore) *memConvSwitchTerminalStore {
 	return &memConvSwitchTerminalStore{
-		memLogicalStore: &memLogicalStore{
-			Store: base,
-			convs: map[[2]string]*db.LogicalConversation{},
-		},
-		switches:     map[string]*db.ConversationSwitch{},
-		handoffs:     map[string]json.RawMessage{},
-		claimed:      map[string]bool{},
-		pendingInput: map[[2]string]*db.ConversationInput{},
-		unresolved:   map[[2]string]*db.ConversationInput{},
-		feedByID:     map[string]db.FeedRow{},
-		feed:         map[string][]db.FeedRow{},
+		memLogicalStore: &memLogicalStore{Store: base, convs: map[[2]string]*db.LogicalConversation{}},
+		switches:        map[string]*db.ConversationSwitch{},
+		handoffs:        map[string]json.RawMessage{},
+		claimed:         map[string]bool{},
+		pendingInput:    map[[2]string]*db.ConversationInput{},
+		unresolved:      map[[2]string]*db.ConversationInput{},
+		feedByID:        map[string]db.FeedRow{},
+		feed:            map[string][]db.FeedRow{},
 	}
 }
 
 func newConvSwitchTerminalFixture(t *testing.T) (*Service, *fakeHub, *memConvSwitchTerminalStore) {
 	t.Helper()
-	base := &memStore{}
-	st := newMemConvSwitchTerminalStore(base)
+	st := newMemConvSwitchTerminalStore(&memStore{})
 	f := newFakeHub().withMachine()
 	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: func(string, ...any) {}}))
 	setSettings(t, s, func(cfg *Settings) { cfg.Main = "main-chat" })
@@ -154,8 +150,8 @@ func TestConversationSwitchReportPhaseSettledAndJSONValidity(t *testing.T) {
 		if !*report.Settled || report.BatchID == "" || report.Note == "" {
 			t.Fatalf("in-place report must be settled with note: %+v", report)
 		}
-		if len(report.Items) != 1 || report.Items[0].Outcome != convswitch.Switched || report.Items[0].Phase != "accepted" {
-			t.Fatalf("in-place item expected outcome=switched phase=accepted: %+v", report.Items)
+		if len(report.Items) != 1 || report.Items[0].Outcome != convswitch.Switched || report.Items[0].Phase != "accepted" || report.Items[0].Level != string(proto.SwitchLive) {
+			t.Fatalf("expected an accepted live switch: %+v", report.Items)
 		}
 	})
 
@@ -238,7 +234,8 @@ func TestConversationSwitchReportPhaseSettledAndJSONValidity(t *testing.T) {
 	})
 
 	t.Run("all-refused non-preview execution reports settled=true and phase=rejected", func(t *testing.T) {
-		s, _, _ := newConvSwitchTerminalFixture(t)
+		s, f, _ := newConvSwitchTerminalFixture(t)
+		f.setSessions("server", proto.Session{SessionID: "busy-chat", MachineID: "server", Assistant: true, Status: proto.StatusBlocked})
 		text, err := s.runTool(ctx, "server", "main-chat", "conversations_switch",
 			json.RawMessage(`{"conversation_ids":["busy-chat"],"launcher":"sub","model":"old-model","effort":"medium","fresh_segment":true}`))
 		if err != nil {
@@ -248,7 +245,7 @@ func TestConversationSwitchReportPhaseSettledAndJSONValidity(t *testing.T) {
 		if !*report.Settled || report.BatchID != "" || len(report.Items) != 1 {
 			t.Fatalf("all-refused report: %+v", report)
 		}
-		if report.Items[0].Outcome != convswitch.Refused || report.Items[0].Phase != "rejected" || report.Items[0].Code != assistantwire.CodeConversationBusy {
+		if report.Items[0].Outcome != convswitch.Refused || report.Items[0].Phase != "rejected" || report.Items[0].Code != convswitch.ReasonBlocked {
 			t.Fatalf("refused item: %+v", report.Items[0])
 		}
 	})
@@ -309,7 +306,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 			MachineID: "server",
 			SessionID: "fresh-chat",
 			Epoch:     1,
-			Segments:  []conversationlog.Segment{reloadSegment("seg-1", 1, "fresh-chat", "claude", "sub", "active")},
+			Segments:  []logwire.Segment{reloadSegment("seg-1", 1, "fresh-chat", "claude", "sub", "active")},
 			Switch:    op,
 		}
 		st.convs[[2]string{"server", "fresh-chat"}] = c
@@ -419,7 +416,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 
 	t.Run("direction clear rejection does not emit launcher-switch notice", func(t *testing.T) {
 		s, f, st, c := setupPreparing(t, "op-clear-refused", true)
-		clear := clearIntent(c.Switch)
+		clear := logicalhistory.ClearIntent(c.Switch)
 		f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
 			return nil, apierr.ErrOffline
 		})
@@ -454,7 +451,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 			MachineID: "server",
 			SessionID: "fresh-chat",
 			Epoch:     2,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				reloadSegment("seg-1", 1, "fresh-chat", "claude", "sub", "retired"),
 				reloadSegment("seg-2", 2, "prepared-chat-1", "codex", "fallback", "active"),
 			},
@@ -519,7 +516,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 			MachineID: "server",
 			SessionID: "fresh-chat",
 			Epoch:     2,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				reloadSegment("seg-1", 1, "fresh-chat", "claude", "sub", "retired"),
 				active,
 			},
@@ -543,7 +540,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.reconcileLogicalInput(context.Background(), st, snap, active, in); err != nil {
+		if err := s.logicalHistory().ReconcileLogicalInput(context.Background(), st, snap, active, in); err != nil {
 			t.Fatalf("reconcileLogicalInput: %v", err)
 		}
 		for _, conv := range []string{"main-chat", "fresh-chat"} {

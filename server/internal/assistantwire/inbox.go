@@ -1,7 +1,6 @@
 package assistantwire
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"iter"
@@ -10,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/mailwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -326,6 +326,8 @@ type InboxOutboundSendParams struct {
 	Mentions       []connectorwire.OutboundMention `json:"mentions,omitempty"`
 	ReplyTo        string                          `json:"reply_to,omitempty"`
 	ReplyInThread  bool                            `json:"reply_in_thread,omitempty"`
+	AccountScope   string                          `json:"account_scope,omitempty"`
+	ChatScope      connectorwire.OutboundChatScope `json:"chat_scope,omitempty"`
 }
 
 // InboxOutboundSendResult carries the single-channel delivery outcome and
@@ -526,10 +528,7 @@ func (a InboxMailAccount) Mailboxes() iter.Seq[InboxMailFolder] {
 // MailFolderKey preserves the account-only identity of historical INBOX data. Other IMAP names are case-sensitive
 // and may contain the delimiters used in an Inbox item ID or an archive cursor.
 func MailFolderKey(account, mailbox string) string {
-	if mailbox == "" || strings.EqualFold(mailbox, "INBOX") {
-		return account
-	}
-	return account + ":m:" + base64.RawURLEncoding.EncodeToString([]byte(mailbox))
+	return mailwire.FolderKey(account, mailbox)
 }
 
 // MailAddress is a mail's sender or recipient (mail.Address).
@@ -862,11 +861,29 @@ type InboxMute struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+// InboxSinceHead carries the manager's delta metadata alongside the Inbox rows.
+// A partial response identifies the exact subset supplied for catch-up.
+type InboxSinceHead struct {
+	Cursor  string            `json:"cursor"`
+	Delta   bool              `json:"delta"`
+	Partial bool              `json:"partial"`
+	Removed []json.RawMessage `json:"removed"`
+}
+
 // InboxNeedsYou is EventInboxNeedsYou's params: how many open items are in "Needs you" (status action; the ones not
 // triaged yet count), the connectors' among them, read or not: this manager's inbox part of the switchers' badges. The
 // apps' Inbox badge is not this number: it counts only the unread ones.
 type InboxNeedsYou struct {
-	Count int `json:"count"`
+	Count           int   `json:"count"`
+	Unread          *int  `json:"unread,omitempty"` // absent from older managers
+	HasOpenHandoffs *bool `json:"has_open_handoffs,omitempty"`
+}
+
+// InboxChainMessage is one message of a received batch.
+type InboxChainMessage struct {
+	Sender string     `json:"sender,omitempty"`
+	Text   string     `json:"text"`
+	At     *time.Time `json:"at,omitempty"`
 }
 
 // InboxChanged is EventInboxChanged's params: the items that changed and were stored (the extension manager tells the

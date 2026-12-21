@@ -56,6 +56,7 @@ type turns struct {
 	// secondOpinionInFlight tracks in-flight second_opinion workers per (kind, targetID) so a slow
 	// review never triggers concurrent duplicate LLM calls or double quota consumption (second_opinion_card.go).
 	secondOpinionInFlight map[string]bool
+	busGate               botcard.InboundBusGate
 }
 
 // workerGroup counts in-flight background workers so Layer.Wait can drain them with a context deadline

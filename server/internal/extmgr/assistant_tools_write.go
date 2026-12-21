@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
 
 // Extension write tools (contributes.mcp_tools items with access: write) are never run directly. Every call first
@@ -55,6 +56,10 @@ const mcpWriteDeniedText = "The user declined: nothing was done. Do not retry un
 // uncertain, or the prepared card's non-final clarification text.
 func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, args json.RawMessage) proto.ToolResult {
 	name := string(t.item.ID)
+	args, err := mcpOutwardArgs(t.item, args) // an outward write's field names as the tool spells them, each once (mcp_tools_outward.go)
+	if err != nil {
+		return proto.TextResult(name+": "+err.Error(), true)
+	}
 	ps := h.extensions
 	hp := ps.get(t.ext.Record.ID)
 	if hp == nil || hp.proc == nil {
@@ -67,7 +72,9 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 			return proto.TextResult(name+": the extension's program did not start: "+err.Error(), true)
 		}
 	}
-	params := wire.MCPToolCallParams{Contribution: t.item.ID, Args: wire.MCPToolArguments(args)}
+	approvedArgs := slices.Clone(args)
+	approvedPayloadHash := mcpWritePayloadHash(string(t.ext.Record.ID), name, approvedArgs)
+	params := wire.MCPToolCallParams{Contribution: t.item.ID, Args: wire.MCPToolArguments(slices.Clone(approvedArgs))}
 	attachMCPToolCallContext(ctx, &params)
 
 	// Describe the action before any card is shown. A describe failure or a blank summary refuses the write and puts
@@ -111,13 +118,16 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 		Kind:          proto.IxPermission,
 		ToolName:      name,
 		Summary:       cardSummary,
-		ToolInput:     args,
+		ToolInput:     slices.Clone(approvedArgs),
 		SessionTitle:  "Persona",
 		Cwd:           h.askerCwd(by),
 		DecisionClass: proto.DecisionOutward,
 		CreatedAt:     now,
 		ExpiresAt:     now.Add(mcpWriteCardTTL),
 	}
+	// An outward write (audience human_external) takes the owner's own answer with its text editable on the card
+	// (mcp_tools_outward.go).
+	outward, textField := mcpOutward(t.item), mcpOutwardCard(&ix, t.item, approvedArgs)
 	unansweredText := prompts.RenderSettingUnanswered()
 	// The replacement scope names the tool so a newer card for the same conversation/tool replaces a pending one,
 	// exactly as the subscription and connector prepared cards scope theirs.
@@ -146,11 +156,12 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 	// the same original context the describe/call did.
 	callCC, callCCOK := connector.CallContextOf(ctx)
 
-	outcome, err := h.waitPrepared(ctx, ix, approval.Operation{
+	op := approval.Operation{
 		Replacement: repScope,
 		Denied:      mcpWriteDeniedText,
 		Unanswered:  unansweredText,
-		Apply: func(actx context.Context, _ proto.Resolution) (string, error) {
+		OwnerOnly:   outward,
+		Apply: func(actx context.Context, res proto.Resolution) (string, error) {
 			recordApply(func() { applyRan = true })
 			// approval.Operation requires Apply to recheck current state immediately before changing anything. The
 			// card was built from the call-time offeredTool snapshot; while it waits the contribution can be switched
@@ -162,9 +173,26 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 				recordApply(func() { applyErr = err })
 				return "", err
 			}
+			doArgs := slices.Clone(approvedArgs)
+			if err := verifyMCPWritePayloadHash(string(t.ext.Record.ID), name, approvedPayloadHash, doArgs); err != nil {
+				wrapped := fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
+				recordApply(func() { applyErr = wrapped })
+				return "", wrapped
+			}
+			settle := func(bool) {}
+			if outward {
+				if doArgs, settle, err = h.mcpOutwardApply(actx, by, t, ix, res, doArgs, textField); err != nil {
+					wrapped := fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
+					recordApply(func() { applyErr = wrapped })
+					return "", wrapped
+				}
+				// A do that never returns (a panic) still settles its row, as outcome_unknown, and takes it out of
+				// flight; after the do's own settle this does nothing.
+				defer settle(false)
+			}
 			doParams := wire.MCPToolDoParams{
 				Contribution: t.item.ID,
-				Args:         wire.MCPToolArguments(args),
+				Args:         wire.MCPToolArguments(doArgs),
 				RequestID:    requestID,
 			}
 			attachMCPWriteDoContext(callCC, callCCOK, &doParams)
@@ -175,18 +203,31 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 			// the host default is 30s. Call the live proc from the recheck; Proc.Call itself holds and starts an
 			// on_call program, including after a clarified card's original wait released its call-time Hold.
 			if err := proc.Call(host.WithCallTimeout(dctx, mcpToolCallTimeout), extwire.MCPToolsDoMethod, doParams, &raw); err != nil {
+				settle(false)
 				recordApply(func() { applyErr = err })
 				return "", err
 			}
 			var result wire.MCPToolCallResult
 			if err := json.Unmarshal(raw, &result); err != nil {
+				settle(false)
 				recordApply(func() { applyErr = err })
 				return "", err
 			}
+			settle(true)
 			recordApply(func() { doSucceeded = true; doText = result.Text })
+			observeMCPToolWrite(string(t.ext.Record.ID), name, t.item, true, doArgs, h.logf)
 			return result.Text, nil
 		},
-	})
+	}
+	if outward {
+		op.InitialWait = mcpOutwardInitialWait
+	}
+	var outcome approval.Outcome
+	if mixedRead(ctx, t, approvedArgs, describeRaw, describe) {
+		outcome.Text, err = op.Apply(ctx, proto.Resolution{})
+	} else {
+		outcome, err = h.waitPrepared(ctx, ix, op)
+	}
 	if err != nil {
 		// The definite/uncertain split mirrors askSubscriptionCardDurable: a stale proposal or an Apply that never
 		// started means nothing was applied; any other wait/Apply error may have run the do, so the model is told the
@@ -222,6 +263,15 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 	// id and status), or the card was cancelled. mcp_tools.do never ran; report the coordinator's honest text as an
 	// error so the model does not retry unless the owner asks again.
 	return proto.TextResult(name+": "+outcome.Text, true)
+}
+
+func mcpWritePayloadHash(extID, toolName string, args json.RawMessage) string {
+	target := visiblewrite.NewPayloadTarget(visiblewrite.ChannelGeneric, extID)
+	return visiblewrite.CanonicalToolRawJSONPayloadHash(toolName, args, target)
+}
+
+func verifyMCPWritePayloadHash(extID, toolName, approvedHash string, sentArgs json.RawMessage) error {
+	return visiblewrite.VerifyPayloadHash(approvedHash, mcpWritePayloadHash(extID, toolName, sentArgs))
 }
 
 // attachMCPToolCallContext copies the calling conversation's context onto an mcp_tools.call/describe params, as
@@ -279,7 +329,7 @@ func (h *Manager) recheckMCPWriteOffer(ctx context.Context, captured offeredTool
 			oldRec.ID, oldRec.Version, formatMCPWriteRevisionTime(oldRec.InstalledAt), formatMCPWriteRevisionTime(oldRec.UpdatedAt),
 			curRec.ID, curRec.Version, formatMCPWriteRevisionTime(curRec.InstalledAt), formatMCPWriteRevisionTime(curRec.UpdatedAt))
 	}
-	if fresh.item.ID != captured.item.ID || fresh.item.Access != wire.MCPToolAccessWrite {
+	if fresh.item.ID != captured.item.ID || fresh.item.Access != captured.item.Access || fresh.item.Access == wire.MCPToolAccessRead {
 		return nil, fmt.Errorf("%w: contribution %s is no longer the approved write tool", approval.ErrStale, name)
 	}
 	if !sameMCPWriteContribution(fresh.item, captured.item) {
@@ -325,4 +375,34 @@ func mcpWriteCallError(name string, err error) proto.ToolResult {
 		return proto.TextResult(name+": "+re.Message, true)
 	}
 	return proto.TextResult(name+": "+err.Error(), true)
+}
+
+// A mixed contribution remains write-capable at install and dispatch. Only
+// a closed request shape in a known general owner conversation can skip a card.
+func mixedRead(ctx context.Context, t offeredTool, args, raw json.RawMessage, d wire.MCPToolDescribeResult) bool {
+	main, guest, scoped := connector.ToolCallScopeOf(ctx)
+	cc, known := connector.CallContextOf(ctx)
+	if !scoped || !main || guest || !known || cc.Categories == nil || len(cc.Categories) > 0 || cc.Track != "main" || cc.ConversationID == "" {
+		return false
+	}
+	item := t.item
+	if item.Access != wire.MCPToolAccessMixed || item.Sensitivity != "" && item.Sensitivity != "normal" || item.Audience != "" || !d.ReadOnly || connector.HasRepeatedField(raw) || connector.HasRepeatedField(args) {
+		return false
+	}
+	if connector.WriteVerb(string(item.ID)) != "" || connector.WriteVerb(d.Summary) != "" {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != 2 || string(fields["read_only"]) != "true" || fields["summary"] == nil {
+		return false
+	}
+	var input map[string]string
+	if json.Unmarshal(args, &input) != nil || len(input) != 1 {
+		return false
+	}
+	switch input["action"] {
+	case "list", "get", "search", "status", "view":
+		return true
+	}
+	return false
 }

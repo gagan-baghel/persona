@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"slices"
 	"strings"
@@ -30,9 +31,9 @@ func (c *conversation) runTool(gen int, e event) {
 		return
 	}
 	at, reply := c.gate.agent, c.reply
-	label := toolLabels[e.name]
-	if label == "" {
-		label = e.name
+	label := e.name
+	if key := toolLabelKeys[e.name]; key != "" {
+		label = i18n.T(c.language(), key)
 	}
 	switch e.name {
 	case "remain_silent":
@@ -71,6 +72,22 @@ func (c *conversation) runTool(gen int, e event) {
 				go c.sendUp(gen, frames...)
 			}
 		}
+		return
+	case "get_status", "stop_target", "answer_card":
+		// The bound conversation's controls (#33179): what a delegation starting with "Status:", "Stop:" or "Answer:"
+		// does, without the mark. Answered as a delegation is: on its call, its one commentary.
+		var in struct {
+			Question string `json:"question"`
+			Reason   string `json:"reason"`
+			Answer   string `json:"answer"`
+		}
+		_ = json.Unmarshal([]byte(e.args), &in)
+		if e.id != "" {
+			c.delegations[e.id] = gen
+		}
+		kind := controlKinds[e.name]
+		text := strings.TrimSpace(firstNonEmpty(in.Answer, in.Reason, in.Question))
+		c.handOverBoundAs(handoverName(e.id, e.callID)+" ("+e.name+")", kind, text, text, e.id, gen, at, reply)
 		return
 	case "ask_persona", "delegate_task":
 		// A handover: protocol 2 reports it with run frames, protocol 1 with a tool line.
@@ -206,6 +223,9 @@ func (c *conversation) waitGate(name string, at time.Time, caption bool, reply s
 			now := time.Now()
 			worded := c.gate.openSince(at, now)
 			by := c.gate.openedBy(at, now)
+			// The user's own voice counts while the caption is waited for too, not only by the time the model acted
+			// (#33179): on the measured service their caption of a request can come seconds after the call.
+			heard := heard || c.gate.heardSince(at, now)
 			due := caption && c.captionDue()
 			held := due && reply != "" && slices.Contains(c.silent, reply)
 			open := heard || worded
@@ -289,8 +309,14 @@ func (c *conversation) tell(r *voiceRun, w words, final, agent bool) {
 		// What is said of the run now says more than a heartbeat of it still waiting to be said.
 		c.queue = slices.DeleteFunc(c.queue, func(s *sentWords) bool { return s.run == r.ID && s.prio == prioHeartbeat })
 	}
+	if delegation != "" {
+		w = c.withOwedSnapshotLocked(w) // the live dialect's new snapshot, with the next commentary (snapshot_refresh.go)
+	}
 	c.mu.Unlock()
 	c.deliver(&sentWords{words: w, delegation: delegation, gen: gen, agent: agent})
+	if final && agent {
+		go c.quietRefresh() // where things stand now, told quietly where the service takes it (snapshot_refresh.go)
+	}
 }
 
 // answerOn gives the model s as the one commentary of delegation (of upstream session gen) while that is open in this

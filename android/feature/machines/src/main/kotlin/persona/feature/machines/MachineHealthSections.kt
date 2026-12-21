@@ -318,6 +318,9 @@ internal fun LazyListScope.usageWindows(accounts: List<UsageAccount>, now: Insta
 private fun providerTitle(provider: String): String = when (provider) {
     "claude" -> "Claude"
     "codex" -> "Codex"
+    "antigravity", "agy" -> "Antigravity"
+    "deepseek" -> "DeepSeek"
+    "kimi" -> "Kimi"
     "xai" -> "xAI"
     USAGE_OTHER_PROVIDER -> stringResource(R.string.machines_usage_provider_other)
     else -> provider.replaceFirstChar { it.uppercase() }
@@ -342,16 +345,21 @@ private fun UsageProviderCard(group: UsageProviderGroup, now: Instant) {
 @Composable
 private fun UsageAccountBlock(a: UsageAccount, now: Instant) {
     val palette = PersonaTheme.palette
+    val display = usageAccountDisplay(a)
     // The computers that read it by name; never "this computer", which reads as the phone in hand (#1907).
     val sources = a.machines.ifEmpty { listOfNotNull(stringResource(R.string.machines_usage_source_local).takeIf { a.local }) } + a.sources
-    val plan = planNote(a)
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-            Text(a.name, Modifier.weight(1f), style = PersonaTheme.type.label, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (a.stale) Text(stringResource(R.string.machines_usage_stale_age, sampleAge(a.sampledAt, now)),
-                style = PersonaTheme.type.caption, color = palette.cautionText, maxLines = 1)
+        Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                Text(display.title, Modifier.weight(1f), style = PersonaTheme.type.label, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (a.stale) Text(stringResource(R.string.machines_usage_stale_age, sampleAge(a.sampledAt, now)),
+                    style = PersonaTheme.type.caption, color = palette.cautionText, maxLines = 1)
+            }
+            display.accountLabel?.let { label ->
+                Text(label, style = PersonaTheme.type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        val line = listOfNotNull(plan.takeIf { it.isNotEmpty() }, sources.takeIf { it.isNotEmpty() }?.joinToString(" · ")).joinToString(" · ")
+        val line = listOfNotNull(display.planNote.takeIf { it.isNotEmpty() }, sources.takeIf { it.isNotEmpty() }?.joinToString(" · ")).joinToString(" · ")
         if (line.isNotEmpty()) Text(line, style = PersonaTheme.type.caption, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         problemText(a.problem)?.let { Text(stringResource(it), style = PersonaTheme.type.caption, color = palette.cautionText) }
         orderedWindows(a).forEach { WindowRow(it, now, a.stale) }
@@ -385,14 +393,17 @@ private fun UsageResetChart(group: UsageProviderGroup, now: Instant) {
     val specs = mutableListOf<JResetChartRowSpec>()
     val parts = mutableListOf<String>()
     for (row in rows) {
+        val display = usageAccountDisplay(row.account)
         val five = row.five?.let { JResetBarSpec(it.endFraction, chartLabel(it.resetsInMillis)) }
         val week = row.week?.let { JResetBarSpec(it.endFraction, chartLabel(it.resetsInMillis)) }
-        specs += JResetChartRowSpec(row.account.name, row.account.plan?.trim().orEmpty().substringBefore(' '), five, week)
+        val sub = display.accountLabel ?: display.planNote.substringBefore(' ')
+        specs += JResetChartRowSpec(display.title, sub, five, week)
         val windows = listOfNotNull(
             row.five?.let { stringResource(R.string.machines_usage_timeline_window, "5h", resetText(Instant.ofEpochMilli(now.toEpochMilli() + it.resetsInMillis).toString(), now).orEmpty()) },
             row.week?.let { stringResource(R.string.machines_usage_timeline_window, "7d", resetText(Instant.ofEpochMilli(now.toEpochMilli() + it.resetsInMillis).toString(), now).orEmpty()) },
         )
-        parts += stringResource(R.string.machines_usage_chart_row, row.account.name, windows.joinToString(", "))
+        val rowLabel = listOfNotNull(display.title, display.accountLabel).joinToString(" · ")
+        parts += stringResource(R.string.machines_usage_chart_row, rowLabel, windows.joinToString(", "))
     }
     val anyProtect = group.accounts.any { a -> a.windows.any { protectLine(it) != null } }
     val legend = listOfNotNull(

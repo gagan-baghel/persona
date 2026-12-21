@@ -7,14 +7,17 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func TestAgyPathLaunchers(t *testing.T) {
+	skipPOSIXOnWindows(t, "agy wrapper scripts on PATH (#! and the executable bit)")
 	bin := t.TempDir()
 	a := filepath.Join(bin, "agy-a")
 	b := filepath.Join(bin, "agy-b")
@@ -113,6 +116,7 @@ alias agy-prefix='export AGY_ACCOUNT=a && agy'
 }
 
 func TestAgyWrapperModelsAndWorkAgentCommand(t *testing.T) {
+	skipPOSIXOnWindows(t, "agy wrapper scripts on PATH (#! and the executable bit)")
 	t.Setenv("AGY_ACCOUNT", "")
 	n, home := testNode(t)
 	t.Setenv("HOME", home)
@@ -258,18 +262,18 @@ func TestExternalAgyRuntimeLauncherBypassesHerdrPane(t *testing.T) {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeScript(t, filepath.Join(bin, "agy"), `#!/bin/sh
+	fakeexe.Write(t, filepath.Join(bin, "agy"), `#!/bin/sh
 if [ "$1" = "models" ]; then
   printf 'cli-model\tCLI Model\n'
   exit 0
 fi
 exit 0
-`, 0o755)
+`) // agy.exe on Windows (#32726)
 	for _, rc := range []string{".bashrc", ".bash_profile", ".zshrc"} {
 		writeFile(t, filepath.Join(home, rc), "export PATH=\"$HOME/.local/bin\"\n")
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("PATH", strings.Join([]string{bin, "/usr/bin", "/bin"}, string(os.PathListSeparator))) // agy.exe on Windows
 	withShellLaunchers(t)
 	launcherCache.Lock()
 	oldCodex, oldAliases, oldSettings, oldScripts := launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts
@@ -359,7 +363,11 @@ exit 0
 		t.Fatalf("launcherModels(antigravity) = (%+v, %v), want desktop-model from external runtime", models, err)
 	}
 
-	// If a matching shell/PATH launcher of the same name actually exists, it still takes precedence.
+	// If a matching shell/PATH launcher of the same name actually exists, it still takes precedence. PATH launchers are
+	// scripts found by #! and the executable bit, which Windows has neither of (#32726).
+	if runtime.GOOS == "windows" {
+		return
+	}
 	writeScript(t, filepath.Join(bin, "antigravity"), `#!/bin/sh
 exec "$HOME/.local/bin/agy" "$@"
 `, 0o755)

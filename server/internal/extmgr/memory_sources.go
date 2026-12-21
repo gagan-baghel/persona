@@ -49,9 +49,11 @@ type MemoryReadBounds struct {
 type MemorySourceRead struct {
 	Extension, Contribution string
 	// Name is the extension's name, what the Inbox's background calls it.
-	Name  string
-	Pages []wire.MemoryEntriesResult
-	Err   error
+	Name string
+	// SceneMatched distinguishes a provider's query results from an unfiltered fallback.
+	SceneMatched bool
+	Pages        []wire.MemoryEntriesResult
+	Err          error
 	// Drops aggregates applicability dimensions that could not be decoded at
 	// the JSON boundary, keyed "dimension/reason" by entry count. It contains no
 	// entry id or text and is logged once per successful source read.
@@ -99,6 +101,10 @@ type memorySourcesTracker struct {
 	now             func() time.Time
 	caller          func(extension string) memoryCaller
 	procGen         func(*hubExtension) uint64
+
+	// methodMu guards optional-method downgrades and confirmations, keyed by process generation.
+	methodMu    sync.Mutex
+	methodCache map[memoryMethodCacheKey]memoryMethodCacheState
 }
 
 func (t *memorySourcesTracker) procGeneration(hp *hubExtension) uint64 {
@@ -120,13 +126,15 @@ func (t *memorySourcesTracker) clock() time.Time {
 
 func (t *memorySourcesTracker) dropExtension(ids ...string) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.targetedPending = false
 	for key := range t.entries {
 		if slices.Contains(ids, key.extension) {
 			delete(t.entries, key)
 		}
 	}
+	t.mu.Unlock()
+	// Take the method cache lock only after releasing the entry lock; the two caches never nest.
+	t.dropMethods(ids...)
 }
 
 func (t *memorySourcesTracker) markChanged(hp *hubExtension, keys []memorySourceKey, dataGen uint64) bool {
@@ -175,7 +183,7 @@ func (t *memorySourcesTracker) takeTargeted() bool {
 	return targeted
 }
 
-func (t *memorySourcesTracker) beginRead(key memorySourceKey, hp *hubExtension, targeted bool, now time.Time) (cached MemorySourceRead, reuse bool, seq uint64, procGen uint64) {
+func (t *memorySourcesTracker) beginRead(key memorySourceKey, hp *hubExtension, targeted, scene bool, now time.Time) (cached MemorySourceRead, reuse bool, seq uint64, procGen uint64) {
 	procGen = t.procGeneration(hp)
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -192,7 +200,13 @@ func (t *memorySourcesTracker) beginRead(key memorySourceKey, hp *hubExtension, 
 		st.lastGen = 0
 		st.cachedOK = false
 	}
-	if targeted && !st.dirty && st.cachedOK && now.Sub(st.cachedAt) < memorySourceCacheFresh {
+	// A short scene request can borrow the last good pool across the
+	// refresh boundary, but never past the hub's stale-data limit.
+	fresh := memorySourceCacheFresh
+	if scene {
+		fresh = 15 * time.Minute
+	}
+	if targeted && !st.dirty && st.cachedOK && now.Sub(st.cachedAt) < fresh {
 		return cloneMemorySourceRead(st.cached), true, st.dirtySeq, procGen
 	}
 	return MemorySourceRead{}, false, st.dirtySeq, procGen
@@ -322,6 +336,16 @@ var errMemoryNotStarted = errors.New("the extensions have not started")
 // refreshes read every active source. A contribution whose program does not run, or whose read fails, says why and
 // is logged; before startup there is one read, failed with errMemoryNotStarted.
 func (h *Manager) MemorySourceReads(ctx context.Context, b MemoryReadBounds) []MemorySourceRead {
+	return h.memoryReads(ctx, b, nil)
+}
+
+// MemorySceneReads asks for candidates. Only unfiltered reads can populate the shared cache.
+// The assembler checks visibility for both paths and matches the unfiltered fallback locally.
+func (h *Manager) MemorySceneReads(ctx context.Context, b MemoryReadBounds, scene wire.MemoryEntriesParams) []MemorySourceRead {
+	return h.memoryReads(ctx, b, &scene)
+}
+
+func (h *Manager) memoryReads(ctx context.Context, b MemoryReadBounds, scene *wire.MemoryEntriesParams) []MemorySourceRead {
 	if !h.startedNow() {
 		return []MemorySourceRead{{Err: errMemoryNotStarted}}
 	}
@@ -329,7 +353,7 @@ func (h *Manager) MemorySourceReads(ctx context.Context, b MemoryReadBounds) []M
 		return nil
 	}
 	ps := h.extensions
-	targeted := ps.memory.takeTargeted()
+	targeted := scene != nil || ps.memory.takeTargeted()
 	now := ps.memory.clock()
 	var out []MemorySourceRead
 	for _, src := range ps.reg.MemorySources() {
@@ -344,28 +368,64 @@ func (h *Manager) MemorySourceReads(ctx context.Context, b MemoryReadBounds) []M
 		} else if hp != nil && hp.proc != nil {
 			caller = hp.proc
 		}
-		if cached, reuse, seq, procGen := ps.memory.beginRead(key, hp, targeted, now); reuse && caller != nil {
+		cached, reuse, seq, procGen := ps.memory.beginRead(key, hp, targeted, scene != nil, now)
+		r := MemorySourceRead{Extension: src.Extension, Contribution: src.Contribution, Name: src.ExtensionName}
+		// Only process hosts negotiate scene support per generation.
+		// Other callers keep the original unfiltered request.
+		if scene != nil && caller != nil && hp != nil {
+			if ps.memory.readScene(ctx, hp, procGen, caller, b, *scene, &r) {
+				out = append(out, r)
+				continue
+			}
+		}
+		if reuse && caller != nil {
 			out = append(out, cached)
 			continue
-		} else {
-			r := MemorySourceRead{Extension: src.Extension, Contribution: src.Contribution, Name: src.ExtensionName}
-			if caller == nil {
-				r.Err = errors.New("its program does not run")
-			} else {
-				r.Pages, r.Err = readMemoryPagesCollect(ctx, caller, src.Contribution, b, &r.Drops)
-			}
-			ps.memory.finishRead(key, hp, seq, procGen, r, ps.memory.clock())
-			if r.Err != nil {
-				r.Pages = nil
-				ps.logf("plugin %s: memory.entries: none of its entries used this time: %v", src.Extension, r.Err)
-			} else if len(r.Drops) > 0 {
-				ps.logf("plugin %s: memory.entries: ignored undecodable applicability dimensions (entries kept): %s",
-					src.Extension, memoryDropsSummary(r.Drops))
-			}
-			out = append(out, r)
 		}
+		if caller == nil {
+			r.Err = errors.New("its program does not run")
+		} else {
+			r.Pages, r.Err = readMemoryPagesCollect(ctx, caller, src.Contribution, b, &r.Drops)
+		}
+		if scene == nil {
+			ps.memory.finishRead(key, hp, seq, procGen, r, ps.memory.clock())
+		}
+		if r.Err != nil {
+			r.Pages = nil
+			ps.logf("plugin %s: memory.entries: none of its entries used this time: %v", src.Extension, r.Err)
+		} else if len(r.Drops) > 0 {
+			ps.logf("plugin %s: memory.entries: ignored undecodable applicability dimensions (entries kept): %s",
+				src.Extension, memoryDropsSummary(r.Drops))
+		}
+		out = append(out, r)
 	}
 	return out
+}
+
+// readScene returns false to restart at the beginning of the unfiltered pool.
+// Capability belongs to a running extension, across all of its contributions.
+func (t *memorySourcesTracker) readScene(ctx context.Context, hp *hubExtension, gen uint64, caller memoryCaller, b MemoryReadBounds, p wire.MemoryEntriesParams, r *MemorySourceRead) bool {
+	if old := hp.legacyMemoryGeneration.Load(); old != nil && *old == gen {
+		return false
+	}
+	p.Contribution = r.Contribution
+	r.Pages, r.Err = readMemoryQuery(ctx, caller, &p, b, &r.Drops)
+	if t.procGeneration(hp) != gen {
+		r.Pages = nil
+		r.Err = errors.New("memory source restarted")
+		return true
+	}
+	if r.Err == nil {
+		r.SceneMatched = strings.TrimSpace(p.Query) != ""
+		return true
+	}
+	// An invalid cursor or a rejected value is not a capability signal.
+	// Retry from the pool this turn, but probe again next turn.
+	if p.After == "" && strings.Contains(strings.ToLower(r.Err.Error()), "unknown field") {
+		hp.legacyMemoryGeneration.Store(&gen)
+	}
+	r.Err, r.Pages, r.Drops = nil, nil, nil
+	return false
 }
 
 // memoryCaller is the program a contribution's calls go to (a *host.Proc; a test's).
@@ -384,6 +444,10 @@ func readMemoryPages(ctx context.Context, proc memoryCaller, contribution string
 // readMemoryPagesCollect is readMemoryPages plus aggregate JSON dimension
 // counters when drops is non-nil.
 func readMemoryPagesCollect(ctx context.Context, proc memoryCaller, contribution string, b MemoryReadBounds, drops *map[string]int) ([]wire.MemoryEntriesResult, error) {
+	return readMemoryQuery(ctx, proc, &wire.MemoryEntriesParams{Contribution: contribution}, b, drops)
+}
+
+func readMemoryQuery(ctx context.Context, proc memoryCaller, p *wire.MemoryEntriesParams, b MemoryReadBounds, drops *map[string]int) ([]wire.MemoryEntriesResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, b.ReadTimeout)
 	defer cancel()
 	var pages []wire.MemoryEntriesResult
@@ -393,7 +457,8 @@ func readMemoryPagesCollect(ctx context.Context, proc memoryCaller, contribution
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("incomplete memory read: %w", err)
 		}
-		page, size, err := memoryPage(ctx, proc, wire.MemoryEntriesParams{Contribution: contribution, Limit: b.PageLimit, After: after}, b, drops)
+		p.Limit, p.After = b.PageLimit, after
+		page, size, err := memoryPage(ctx, proc, *p, b, drops)
 		if err != nil {
 			return nil, err
 		}

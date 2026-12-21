@@ -3,7 +3,10 @@ package larkcli
 // The adapter's configuration, values and error kinds live in the contract internal/cliwire; these names keep the
 // package's code and callers compiling unchanged (#13404).
 
-import "github.com/nwverse/persona/server/internal/cliwire"
+import (
+	cli "github.com/nwverse/persona/server/extensions/lark/larkcli"
+	"github.com/nwverse/persona/server/internal/cliwire"
+)
 
 type (
 	AuthStatus           = cliwire.AuthStatus
@@ -74,3 +77,16 @@ var (
 
 // cliError is how the runner makes its errors (cliwire.NewError).
 var cliError = cliwire.NewError
+
+// The extension classifies the reply. Only the host produces the wire error
+// and attaches allowlisted diagnostic fields.
+type commandResult = cli.Result
+
+func classifyFailure(result commandResult) *Error {
+	diagnostic := cliwire.ParseDiagnostic(result.Stdout(), result.Stderr())
+	kind, scopes := cli.ClassifyFailure(result, diagnostic != nil)
+	if !kind.Valid() {
+		return nil
+	}
+	return &Error{Kind: ErrorKind(kind.String()), MissingScopes: scopes, Diagnostic: diagnostic}
+}

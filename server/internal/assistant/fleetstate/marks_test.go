@@ -15,17 +15,17 @@ func TestMarkStates(t *testing.T) {
 	var book fleetstate.Book
 	t0 := time.Now()
 	list := []proto.Session{{SessionID: "a", State: proto.StateWorking}}
-	book.Fill("mac", list, t0, true, nil)
+	book.Fill("mac", list, t0, fleetstate.FillPublishComplete(), nil)
 	if !list[0].StateSince.Equal(t0) {
 		t.Fatalf("first sight: %v", list[0].StateSince)
 	}
 	list = []proto.Session{{SessionID: "a", State: proto.StateWorking}}
-	book.Fill("mac", list, t0.Add(time.Minute), true, nil)
+	book.Fill("mac", list, t0.Add(time.Minute), fleetstate.FillPublishComplete(), nil)
 	if !list[0].StateSince.Equal(t0) {
 		t.Fatalf("same state moved: %v", list[0].StateSince)
 	}
 	list = []proto.Session{{SessionID: "a", State: proto.StateNeedsYou}}
-	book.Fill("mac", list, t0.Add(2*time.Minute), true, nil)
+	book.Fill("mac", list, t0.Add(2*time.Minute), fleetstate.FillPublishComplete(), nil)
 	if !list[0].StateSince.Equal(t0.Add(2 * time.Minute)) {
 		t.Fatalf("state change kept old time: %v", list[0].StateSince)
 	}
@@ -38,17 +38,17 @@ func TestMarkStatesForgetsEndedSessions(t *testing.T) {
 	hooked := map[[2]string]bool{}
 	forget := func(key [2]string) { delete(hooked, key) }
 	t0 := time.Now()
-	book.Fill("other", []proto.Session{{SessionID: "o", State: proto.StateWorking}}, t0, true, forget)
+	book.Fill("other", []proto.Session{{SessionID: "o", State: proto.StateWorking}}, t0, fleetstate.FillPublishComplete(), forget)
 	list := []proto.Session{{SessionID: "keep", State: proto.StateWorking}}
-	book.Fill("mac", list, t0, true, forget)
+	book.Fill("mac", list, t0, fleetstate.FillPublishComplete(), forget)
 	for i := range 500 {
 		id := fmt.Sprintf("s%d", i)
-		book.Fill("mac", append(list, proto.Session{SessionID: id, State: proto.StateWorking}), t0.Add(time.Second), true, forget)
+		book.Fill("mac", append(list, proto.Session{SessionID: id, State: proto.StateWorking}), t0.Add(time.Second), fleetstate.FillPublishComplete(), forget)
 		hooked[[2]string{"mac", id}] = true
 	}
 	hooked[[2]string{"other", "o"}] = true
 	hooked[[2]string{"mac", "early"}] = true
-	book.Fill("mac", list, t0.Add(time.Minute), true, forget)
+	book.Fill("mac", list, t0.Add(time.Minute), fleetstate.FillPublishComplete(), forget)
 	if !list[0].StateSince.Equal(t0) {
 		t.Fatalf("a listed session's mark moved: %v", list[0].StateSince)
 	}
@@ -68,7 +68,7 @@ func TestMarkStatesForgetsEndedSessions(t *testing.T) {
 	}
 	for _, machine := range []string{"mac", "other"} {
 		deleted := 0
-		book.Fill(machine, nil, t0.Add(2*time.Minute), true, func([2]string) { deleted++ })
+		book.Fill(machine, nil, t0.Add(2*time.Minute), fleetstate.FillPublishComplete(), func([2]string) { deleted++ })
 		if deleted != 1 {
 			t.Fatalf("empty publish for %s removed %d marks, want one", machine, deleted)
 		}
@@ -78,19 +78,19 @@ func TestMarkStatesForgetsEndedSessions(t *testing.T) {
 func TestPartialStateMarksKeepOtherSessions(t *testing.T) {
 	var book fleetstate.Book
 	start := time.Now()
-	book.Fill("mac", []proto.Session{{SessionID: "coding", State: proto.StateWorking}}, start, true, nil)
+	book.Fill("mac", []proto.Session{{SessionID: "coding", State: proto.StateWorking}}, start, fleetstate.FillPublishComplete(), nil)
 	key := [2]string{"mac", "coding"}
 	hooked := map[[2]string]bool{key: true}
 	forget := func(key [2]string) { delete(hooked, key) }
 	rows := []proto.Session{{SessionID: "main", State: proto.StateWorking}}
-	book.Fill("mac", rows, start.Add(time.Minute), false, forget)
+	book.Fill("mac", rows, start.Add(time.Minute), fleetstate.FillReadOnly(), forget)
 	if mark, ok := book.Get(key[0], key[1]); !ok || !mark.At().Equal(start) || !hooked[key] || !rows[0].StateSince.Equal(start.Add(time.Minute)) {
 		t.Fatal("partial decoration lost state continuity")
 	}
 	if _, ok := book.Get("mac", "main"); ok {
 		t.Fatal("partial decoration created a mark")
 	}
-	book.Fill("mac", rows, start.Add(2*time.Minute), true, forget)
+	book.Fill("mac", rows, start.Add(2*time.Minute), fleetstate.FillPublishComplete(), forget)
 	if !rows[0].StateSince.Equal(start.Add(2 * time.Minute)) {
 		t.Fatalf("first publish reused the read's time: %v", rows[0].StateSince)
 	}
@@ -99,12 +99,63 @@ func TestPartialStateMarksKeepOtherSessions(t *testing.T) {
 	}
 }
 
+func TestIncompletePublishUpdatesListedWithoutPruning(t *testing.T) {
+	var book fleetstate.Book
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	hooked := map[[2]string]bool{{"mac", "unlisted"}: true}
+	forget := func(key [2]string) { delete(hooked, key) }
+
+	base := []proto.Session{
+		{SessionID: "keep", State: proto.StateIdle},
+		{SessionID: "move", State: proto.StateIdle},
+		{SessionID: "unlisted", State: proto.StateOffline},
+	}
+	book.Fill("mac", base, t0, fleetstate.FillPublishComplete(), forget)
+
+	partial := []proto.Session{
+		{SessionID: "keep", State: proto.StateIdle},
+		{SessionID: "move", State: proto.StateWorking},
+		{SessionID: "added", State: proto.StateIdle},
+	}
+	t1 := t0.Add(time.Minute)
+	counts := book.Fill("mac", partial, t1, fleetstate.FillPublish(), forget)
+	if !partial[0].StateSince.Equal(t0) || !partial[1].StateSince.Equal(t1) || !partial[2].StateSince.Equal(t1) {
+		t.Fatalf("incomplete publish StateSince: %+v", partial)
+	}
+	if mark, ok := book.Get("mac", "unlisted"); !ok || mark.State() != proto.StateOffline || !mark.At().Equal(t0) {
+		t.Fatalf("incomplete publish dropped or moved unlisted mark: %+v ok=%v", mark, ok)
+	}
+	if !hooked[[2]string{"mac", "unlisted"}] {
+		t.Fatal("incomplete publish cleared unlisted hook flag")
+	}
+	var logs []string
+	counts.Log("mac", len(partial), func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
+	if want := "fleet state marks: machine=mac rows=3 moved=1 created=1 deleted=0"; len(logs) != 1 || logs[0] != want {
+		t.Fatalf("incomplete publish counts = %q, want %q", logs, want)
+	}
+
+	// Recovering with a complete list keeps unlisted's original StateSince and only prunes genuinely absent rows.
+	recovered := []proto.Session{
+		{SessionID: "keep", State: proto.StateIdle},
+		{SessionID: "move", State: proto.StateWorking},
+		{SessionID: "unlisted", State: proto.StateOffline},
+	}
+	t2 := t0.Add(2 * time.Minute)
+	book.Fill("mac", recovered, t2, fleetstate.FillPublishComplete(), forget)
+	if !recovered[2].StateSince.Equal(t0) {
+		t.Fatalf("recovered unlisted session lost original StateSince: %v, want %v", recovered[2].StateSince, t0)
+	}
+	if _, ok := book.Get("mac", "added"); ok {
+		t.Fatal("complete publish did not prune session removed since incomplete publish")
+	}
+}
+
 func TestPublishedStateMarkLog(t *testing.T) {
 	var book fleetstate.Book
 	var logs []string
 	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 	fill := func(machine string, rows []proto.Session, now time.Time, publishing bool) {
-		counts := book.Fill(machine, rows, now, publishing, nil)
+		counts := book.Fill(machine, rows, now, fleetstate.PublishMode(publishing, true), nil)
 		if book.AllowLog(machine, now, counts) {
 			counts.Log(machine, len(rows), logf)
 		}

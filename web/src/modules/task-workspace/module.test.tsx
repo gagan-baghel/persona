@@ -27,12 +27,12 @@ vi.hoisted(() => {
 
 import {
   connectModuleHub,
-  enabledSettingsTabs,
   MODULES_FEATURE,
   registerModule,
   resetModulesForTest,
   type ModuleDescriptor,
 } from "../../core/module-host";
+import { enabledSettingsTabs } from "../../core/module-settings";
 import { ModuleSettingsPage, forgetModuleSettingsPages } from "../../core/ModuleSettingsPage";
 import { forgetModuleSwitches, setModuleSwitchedOff } from "../../core/module-switch";
 import { clearTaskCache } from "../../features/tasks";
@@ -213,6 +213,33 @@ describe("the task-workspace module", () => {
     expect(requestedPaths.some((p) => p.includes("task-workspace"))).toBe(false);
   });
 
+  it("keeps List hidden before hello while Workspace loads and restores it on failure", async () => {
+    vi.stubGlobal("fetch", () => json({ tasks: [], counts: { open: 0, closed: 0, needs_you: 0 } }));
+    let fail!: (error: Error) => void;
+    const pending = new Promise<never>((_, reject) => { fail = reject; });
+    registerModule(counted({ load: () => pending }));
+
+    act(() => root.render(<TasksBasicPage />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+
+    expect(host.querySelector('[role="status"]')?.textContent).toContain(t("common.loading"));
+    expect(host.querySelector('[data-testid="tasks-basic-page"]')).toBeNull();
+    expect(host.querySelector(".tasks-core-list-pane")).toBeNull();
+    expect(host.querySelector('[data-testid="tw-switch-basic"]')).toBeNull();
+
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await act(async () => fail(new Error("Workspace unavailable")));
+      await flush();
+      expect(host.querySelector('[data-testid="tasks-basic-page"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="tasks-list-empty"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="tw-switch-basic"]')?.getAttribute("aria-checked")).toBe("true");
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("lazily mounts the workspace board and detail context when enabled and allows switching back to flat list", async () => {
     let detailFetches = 0;
     vi.stubGlobal(
@@ -331,6 +358,8 @@ describe("the task-workspace module", () => {
     });
 
     act(() => root.render(<TasksBasicPage selectedId="todo_ws_1" />));
+    expect(host.querySelector('[data-testid="tasks-basic-page"]')).toBeNull();
+    expect(host.querySelector(".tasks-core-list-pane")).toBeNull();
     await act(async () => {
       await vi.dynamicImportSettled();
     });

@@ -304,7 +304,8 @@ func TestSearchKnowledgeKind(t *testing.T) {
 			t.Fatalf("%s: %s", args, out)
 		}
 	}
-	if len(got) != 2 || got[0] != "kind=recordings&q=vendor+cap" || got[1] != "q=vendor" {
+	// results=1 (#33179): the ranked search; this server answers as a hub from before it did, with lines
+	if len(got) != 2 || got[0] != "kind=recordings&q=vendor+cap&results=1" || got[1] != "q=vendor&results=1" {
 		t.Fatalf("queries %q", got)
 	}
 }

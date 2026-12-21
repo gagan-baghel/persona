@@ -8,7 +8,11 @@ import (
 	"slices"
 	"time"
 
+	sdk "github.com/nwverse/persona/sdk/go/mailwire"
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connector/serve"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/mailwire"
 )
@@ -240,4 +244,43 @@ func groupMailIncidents(incidents []connectorwire.SyncIncident) map[connectorwir
 		groups[incident.Health.Subject] = append(groups[incident.Health.Subject], incident)
 	}
 	return groups
+}
+
+// kbMailPoll is how often the knowledge base asks mail for changes (its manifest's Poll).
+const kbMailPoll = 6 * time.Minute
+
+type mailArchiveReadError connectorwire.SyncReadCode
+
+func (e mailArchiveReadError) Error() string { return "mail archive read: " + string(e) }
+
+func (c hostedMail) Changes(ctx context.Context, cursor string, limit int) ([]connector.ChatBatch, string, bool, error) {
+	round := c.h.startMailSync(kbMailPoll)
+	var out struct {
+		serve.ChangesResult
+		Accounts []mailwire.MailAccountID
+		Notes    []sdk.SyncNote
+		Failure  connectorwire.SyncReadCode
+	}
+	if err := c.Invoke(ctx, "archive.changes", wire.ConnectorChangesParams{Cursor: cursor, Limit: limit}, &out); err != nil {
+		return nil, cursor, false, err
+	}
+	err := c.h.recordArchive(ctx, round, out.Accounts, out.Notes, out.Failure)
+	return out.Batches, out.Next, out.More, err
+}
+
+func (h *Manager) recordArchive(ctx context.Context, round mailSyncRound, accounts []mailwire.MailAccountID, notes []sdk.SyncNote, failure connectorwire.SyncReadCode) error {
+	for _, n := range notes {
+		if n.Stage == string(connectorwire.SyncArchiveAccounts) && n.Code == "" {
+			round.accounts = make([]connectorwire.SyncSubject, len(accounts))
+			for i, id := range accounts {
+				round.accounts[i] = connectorwire.SyncSubject(id)
+			}
+		}
+		round.note(connectorwire.SyncStage(n.Stage), n.Account, connectorwire.SyncReadCode(n.Code))
+	}
+	h.saveMailSync(ctx, round)
+	if failure != "" {
+		return mailArchiveReadError(failure)
+	}
+	return nil
 }

@@ -21,7 +21,7 @@ func preparedPauseState(ft *fleetTest, id string) (paused bool, accepted, answer
 	if p == nil || p.prepared == nil {
 		return false, 0, 0, 0
 	}
-	return p.prepared.paused, p.prepared.acceptedSeq, p.prepared.answeredSeq, len(p.prepared.channelRuns)
+	return p.prepared.Paused, p.prepared.AcceptedSeq, p.prepared.AnsweredSeq, len(p.prepared.ChannelRuns)
 }
 
 func TestClarificationTurnsCoverOnlyTheirAcceptedQuestions(t *testing.T) {
@@ -563,18 +563,6 @@ func TestClarificationResumesFromOfflineAndUnknownSessionTurns(t *testing.T) {
 	waitApprovalResult(t, ft, "ix_offline_resume")
 }
 
-type blockingA2AStore struct {
-	*memA2AStore
-	onReady func(ctx context.Context)
-}
-
-func (b *blockingA2AStore) A2AReady(ctx context.Context, machine, session string) error {
-	if b.onReady != nil {
-		b.onReady(ctx)
-	}
-	return b.memA2AStore.A2AReady(ctx, machine, session)
-}
-
 // BLOCKER #3: A delayed async TurnEnded goroutine (for example blocked in Postgres A2AReady)
 // from an earlier turn must never run approvalAnswerTurnEnded out of order after a later turn's
 // synchronous inOrder turn-start.
@@ -582,21 +570,19 @@ func TestClarificationTurnEndOrderSurvivesDelayedTurnEnded(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
-	st := &blockingA2AStore{
-		memA2AStore: newMemA2AStore(),
-		onReady: func(ctx context.Context) {
-			// Only block TurnEnded's A2AReady (which carries supervisionEndKey), not inOrder's a2aIdleRefs.
-			if ctx.Value(supervisionEndKey{}) == nil {
-				return
+	st := newMemA2AStore()
+	st.onReady = func(ctx context.Context) {
+		// Only block TurnEnded's A2AReady (which carries supervisionEndKey), not inOrder's a2aIdleRefs.
+		if ctx.Value(supervisionEndKey{}) == nil {
+			return
+		}
+		if calls.Add(1) == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
 			}
-			if calls.Add(1) == 1 {
-				close(entered)
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-			}
-		},
+		}
 	}
 	f := newFakeHub()
 	d := newFleetDevs()
@@ -658,7 +644,7 @@ func TestClarificationTurnEndOrderSurvivesDelayedTurnEnded(t *testing.T) {
 	// Turn 2 is STILL running, so the delayed TurnEnded from Turn 1 must NOT have resumed the pause or cleared turnActive.
 	paused, accepted, answered, _ := preparedPauseState(ft, "ix_delayed_turn_end")
 	ft.s.fleet.mu.Lock()
-	turnActive := ft.s.fleet.interactions["ix_delayed_turn_end"].prepared.turnActive
+	turnActive := ft.s.fleet.interactions["ix_delayed_turn_end"].prepared.TurnActive
 	ft.s.fleet.mu.Unlock()
 	if !paused || accepted != 1 || answered != 0 || !turnActive {
 		t.Fatalf("delayed Turn 1 TurnEnded corrupted Turn 2: paused=%v accepted=%d answered=%d turnActive=%v", paused, accepted, answered, turnActive)

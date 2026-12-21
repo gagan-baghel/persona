@@ -17,7 +17,7 @@ def fixtures():
     out = {}
     for path in sorted(FIXTURES.glob("*.json")):
         _, locale, _, name, _, _ = path.name.split(".")
-        out[f"{locale}.{name}"] = json.loads(path.read_text())
+        out[f"{locale}.{name}"] = json.loads(path.read_text(encoding="utf-8"))
     return out
 
 

@@ -18,12 +18,12 @@ const decision = example("decision");
 const form = example("form");
 const fence = (v: unknown) => "```persona-view\n" + JSON.stringify(v) + "\n```\n";
 
-function draw(text: string, o: { conversation?: string; item?: string } = {}) {
+function draw(text: string, o: { conversation?: string; item?: string; streaming?: boolean } = {}) {
   const item = o.item === undefined ? "item-1" : o.item;
   return renderToStaticMarkup(
     <CardConversation.Provider value={o.conversation ?? "c1"}>
       <CardItem.Provider value={item ? { id: item, text } : null}>
-        <Markdown text={text} />
+        <Markdown text={text} streaming={o.streaming} />
       </CardItem.Provider>
     </CardConversation.Provider>,
   );
@@ -195,6 +195,81 @@ describe("正文卡片", () => {
     expect(html).toContain('data-assistant-card="fallback"');
     expect(html).toContain(decision.fallback);
     expect(html).not.toContain("data-card-key");
+  });
+});
+
+describe("streaming card fences", () => {
+  const view = {
+    fallback: "View pending",
+    sections: [{ title: "TRUE_VIEW", items: [{ type: "markdown", text: "TRUE_VIEW_BODY" }] }],
+  };
+  const legacy = { type: "stat", title: "Pending steps", value: 8432, unit: "steps" };
+  const samples = {
+    "persona-view": { payload: view, shown: "TRUE_VIEW_BODY" },
+    "persona-card": { payload: legacy, shown: "8,432" },
+  } as const;
+  const languages = ["persona-view", "persona-card"] as const;
+  const cardFence = (language: string, payload: unknown) => `\`\`\`${language}\n${JSON.stringify(payload)}\n\`\`\``;
+
+  it.each([
+    { language: "persona-view", partial: '{"title":"RAW_VIEW","sections":[', raw: "RAW_VIEW" },
+    { language: "persona-card", partial: '{"type":"stat","title":"RAW_LEGACY","value":', raw: "RAW_LEGACY" },
+  ])("shows a fallback instead of raw JSON while $language is incomplete", ({ language, partial, raw }) => {
+    const html = draw(`\`\`\`${language}\n${partial}`, { item: "", streaming: true });
+    expect(html).toContain('data-assistant-card="fallback"');
+    expect(html).not.toContain(raw);
+    expect(html).not.toContain(`language-${language}`);
+  });
+
+  it.each(languages)("waits for the closing fence even when the %s JSON is complete", (language) => {
+    const html = draw(`\`\`\`${language}\n${JSON.stringify(samples[language].payload)}`, { item: "", streaming: true });
+    expect(html).toContain('data-assistant-card="fallback"');
+    expect(html).not.toContain(samples[language].shown);
+    expect(html).not.toContain(`language-${language}`);
+  });
+
+  it("recognizes an uppercase tilde fence with CRLF while it is incomplete", () => {
+    const html = draw(`~~~PERSONA-VIEW\r\n${JSON.stringify(view)}`, { item: "", streaming: true });
+    expect(html).toContain('data-assistant-card="fallback"');
+    expect(html).not.toContain("TRUE_VIEW_BODY");
+  });
+
+  it.each(languages)("draws the real %s card after its fence closes", (language) => {
+    const html = draw(cardFence(language, samples[language].payload), { item: "", streaming: true });
+    expect(html).toContain(`data-assistant-card="${language}"`);
+    expect(html).toContain(samples[language].shown);
+    expect(html).not.toContain(`language-${language}`);
+  });
+
+  it.each([
+    { separator: "\n", label: "the same chunk" },
+    { separator: "\n\n", label: "separate chunks" },
+  ])("keeps an earlier closed card real in $label while the next card is incomplete", ({ separator }) => {
+    const text = `${cardFence("persona-view", view)}${separator}\`\`\`persona-card\n{"type":"stat","title":"RAW_LEGACY","value":`;
+    const html = draw(text, { item: "", streaming: true });
+    expect(html).toContain("TRUE_VIEW_BODY");
+    expect(html).toContain('data-assistant-card="fallback"');
+    expect(html).not.toContain("RAW_LEGACY");
+  });
+
+  it.each(languages)("keeps closed invalid %s JSON as code", (language) => {
+    const html = draw(`\`\`\`${language}\nnot JSON\n\`\`\``, { item: "", streaming: true });
+    expect(html).toContain(`language-${language}`);
+    expect(html).not.toContain("data-assistant-card");
+  });
+
+  it("leaves an ordinary unclosed code fence alone", () => {
+    const html = draw("```ts\nconst answer = ", { item: "", streaming: true });
+    expect(html).toContain("language-ts");
+    expect(html).toContain("const answer =");
+    expect(html).not.toContain("data-assistant-card");
+  });
+
+  it.each(languages)("keeps an oversized streaming %s card behind its fallback", (language) => {
+    const payload = "payload-marker".repeat(5_000);
+    const html = draw(`~~~${language}\n{"image":"${payload}`, { item: "", streaming: true });
+    expect(html).toContain('data-assistant-card="fallback"');
+    expect(html).not.toContain("payload-marker");
   });
 });
 

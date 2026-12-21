@@ -17,7 +17,7 @@ func terminalOutputSocketPrivate(c net.Conn, binding *socketBinding) bool {
 	}
 	path := binding.path
 	addr, ok := c.LocalAddr().(*net.UnixAddr)
-	if !ok || addr.Name != path || !terminalOutputPeerOwner(c) {
+	if !ok || addr.Name != path || !peerSameUser(c) {
 		return false
 	}
 	fi, err := os.Lstat(path)

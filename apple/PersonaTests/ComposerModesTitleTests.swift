@@ -15,7 +15,7 @@ struct ComposerModesTitleTests {
         #expect(SessionModes.modelName("claude-fable-5-2[1m]") == "Fable 5.2")
         #expect(SessionModes.modelName("claude-sonnet-5-5[1m]") == "Sonnet 5.5")
         #expect(SessionModes.modelName("claude-opus-5-5-20260101") == "Opus 5.5")
-        #expect(SessionModes.modelName("claude-3-5-sonnet-20241022") == "Sonnet")
+        #expect(SessionModes.modelName("claude-3-5-sonnet-20241022") == "Sonnet 3.5")
         #expect(SessionModes.modelName("openai/gpt-5.5") == "GPT-5.5")
         #expect(SessionModes.modelName("") == nil)
         #expect(SessionModes.modelName(nil) == nil)
@@ -30,12 +30,12 @@ struct ComposerModesTitleTests {
         ("gpt-5.5-mini", "GPT-5.5 Mini"),
         ("gpt-4o-mini", "GPT-4o Mini"),
         ("gpt-6.1-sol-codex-mini-preview-2026-11-05", "GPT-6.1 Sol Codex Mini Preview 2026 11 05"),
-        ("gpt-6.1-sol[1m]", "GPT-6.1 Sol[1m]"),
-        ("gpt-", "gpt-"),
-        ("gpt--6.1", "gpt--6.1"),
-        ("my-gpt-6.1-sol", "my-gpt-6.1-sol"),
-        ("glm-5.3", "glm-5.3"),
-        ("deepseek-v4", "deepseek-v4")
+        ("gpt-6.1-sol[1m]", "GPT-6.1 Sol"),
+        ("gpt-", "GPT"),
+        ("gpt--6.1", "GPT 6.1"),
+        ("my-gpt-6.1-sol", "My GPT 6.1 Sol"),
+        ("glm-5.3", "GLM 5.3"),
+        ("deepseek-v4", "DeepSeek V4")
     ])
     func gptDisplayNames(raw: String, expected: String) {
         #expect(SessionModes.modelName(raw) == expected)
@@ -53,7 +53,7 @@ struct ComposerModesTitleTests {
         ("gemini-pro-orchestrator-neon", "Gemini Pro Orchestrator Neon"),
         ("gemini-pro-orchestrator-neon-high", "Gemini Pro Orchestrator Neon"),
         ("gemini-4-flash-high-preview", "Gemini 4 Flash High Preview"),
-        ("gemini--4", "gemini--4"),
+        ("gemini--4", "Gemini 4"),
         ("Gemini 4 Carbon", "Gemini 4 Carbon")
     ])
     func geminiDisplayNames(raw: String, expected: String) {
@@ -64,7 +64,7 @@ struct ComposerModesTitleTests {
 
     @Test func emptyAndUnknownNames() {
         #expect(SessionModes.modelName("   ") == nil)
-        #expect(SessionModes.modelName("unknown-model") == "unknown-model")
+        #expect(SessionModes.modelName("unknown-model") == "Unknown Model")
         #expect(SessionModes.composerTitle(model: SessionModes.modelName(""), effort: "高")?.spoken == "思考 高")
         #expect(SessionModes.composerTitle(model: SessionModes.modelName(nil), effort: nil) == nil)
     }

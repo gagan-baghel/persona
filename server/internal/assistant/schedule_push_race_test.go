@@ -84,7 +84,7 @@ func (e *patrolEnv) done(items []proto.Item, lastText string) {
 func (e *patrolEnv) pushes(want int) int {
 	deciding, delivering := funcName((*Service).notifyFinishedNow)+"(", "\ncreated by "+funcName((*Service).deliverCardThen)+" in goroutine "
 	waitFor(e.t, "the finished push's decision and delivery", func() bool {
-		return e.ft.s.turnsBook().startOf("mac/"+e.sess.SessionID).IsZero() && !slices.ContainsFunc(goroutineStacks(), func(stack string) bool {
+		return e.ft.s.turnsBook().StartOf("mac/"+e.sess.SessionID).IsZero() && !slices.ContainsFunc(goroutineStacks(), func(stack string) bool {
 			return strings.Contains(stack, deciding) || strings.Contains(stack, delivering)
 		})
 	})
@@ -243,12 +243,6 @@ func TestQuietPatrolInputWrittenAfterUsersTurn(t *testing.T) {
 	if !e.mirrored() {
 		t.Error("the user's answer with a patrol input written after it would be hidden from channels")
 	}
-}
-
-// turnDurationItem is the item the transcript reader makes of Claude Code's system/turn_duration line: the turn it closes ended.
-func turnDurationItem() proto.Item {
-	return proto.Item{Role: "system", Kind: "turn_duration",
-		TurnDuration: &proto.TurnDuration{DurationMS: 4100, Source: "claude_turn_duration", ParentUUID: "p1"}}
 }
 
 // End to end: a patrol that checks with a tool and ends without text gets no completion push and is not mirrored;

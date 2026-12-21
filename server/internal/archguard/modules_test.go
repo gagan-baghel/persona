@@ -1,12 +1,14 @@
 package archguard
 
 import (
+	"bytes"
 	"encoding/json"
 	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -32,12 +34,13 @@ const (
 
 // goFile is one .go file's package (its directory under the server module), whether it is a test, and its imports.
 type goFile struct {
-	pkg, name string
-	test      bool
-	imports   []string
+	pkg, name       string
+	test            bool
+	imports         []string
+	mentionsBuiltin bool // A registry method can be called without importing its package.
 }
 
-// serverGoFiles are the server module's files as scanGoFiles reads them. Five guards read the whole module, which does
+// serverGoFiles are the server module's files as scanGoFiles reads them. Several guards read the whole module, which does
 // not change while they run, so it is read once per test binary and every guard gets that one list (none changes it).
 func serverGoFiles(t *testing.T) []goFile {
 	t.Helper()
@@ -80,12 +83,17 @@ func readGoFiles(root string) ([]goFile, error) {
 		if !strings.HasSuffix(name, ".go") {
 			return nil
 		}
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		f, err := parser.ParseFile(fset, path, src, parser.ImportsOnly)
 		if err != nil {
 			return err
 		}
 		dir, _ := filepath.Rel(root, filepath.Dir(path))
 		g := goFile{pkg: filepath.ToSlash(dir), name: name, test: strings.HasSuffix(name, "_test.go")}
+		g.mentionsBuiltin = bytes.Contains(src, []byte("Builtin"))
 		for _, imp := range f.Imports {
 			p, _ := strconv.Unquote(imp.Path.Value)
 			g.imports = append(g.imports, p)
@@ -96,8 +104,22 @@ func readGoFiles(root string) ([]goFile, error) {
 	return out, err
 }
 
+// goRootContext is go/build's default context with GOROOT filled in. A test binary can run without knowing its
+// GOROOT (build.Default.GOROOT and runtime.GOROOT are empty), and go/build then finds no standard package at all, so
+// every standard import read as a violation (#30485); `go env GOROOT` names the toolchain running the tests.
+var goRootContext = sync.OnceValue(func() build.Context {
+	ctxt := build.Default
+	if ctxt.GOROOT == "" {
+		if out, err := exec.Command("go", "env", "GOROOT").Output(); err == nil {
+			ctxt.GOROOT = strings.TrimSpace(string(out))
+		}
+	}
+	return ctxt
+})
+
 func standardExtensionImportProblems(files []goFile) []string {
 	var problems []string
+	ctxt := goRootContext()
 	for _, file := range files {
 		if !under(file.pkg, "extensions") {
 			continue
@@ -113,7 +135,7 @@ func standardExtensionImportProblems(files []goFile) []string {
 				if strings.Contains(domain, ".") && !build.IsLocalImport(dep) {
 					continue
 				}
-				if pkg, err := build.Import(dep, "", build.FindOnly|build.IgnoreVendor); err == nil && pkg.Goroot {
+				if pkg, err := ctxt.Import(dep, "", build.FindOnly|build.IgnoreVendor); err == nil && pkg.Goroot {
 					continue
 				}
 			}
@@ -127,6 +149,74 @@ func standardExtensionImportProblems(files []goFile) []string {
 func TestStandardExtensionImports(t *testing.T) {
 	for _, problem := range standardExtensionImportProblems(serverGoFiles(t)) {
 		t.Error(problem)
+	}
+}
+
+// A successful build can still pull an omitted module in through an indirect host import.
+func TestTrimmedCommandsExcludeOptionalPackages(t *testing.T) {
+	github := []string{"extensions/github", "internal/modules/github", "internal/extmgr/githubport"}
+	lark := []string{"extensions/lark", "internal/modules/lark"}
+	engines := []string{"extensions/engines-extra", "internal/modules/engines-extra"}
+	mail := []string{"extensions/mail"}
+	imessage := []string{"extensions/imessage"}
+	history := []string{"extensions/knowledge-history", "internal/knowledgeuihost/historyadapt"}
+	computeruse := []string{"internal/modules/computer-use/nodebrowser"}
+	for tag, excluded := range map[string][]string{
+		"persona_without_github":            github,
+		"persona_without_engines_extra":     engines,
+		"persona_without_lark":              lark,
+		"persona_without_mail":              mail,
+		"persona_without_imessage":          imessage,
+		"persona_without_knowledge_history": history,
+		"persona_without_knowledge_ui":      history,
+		"persona_without_computer_use":      computeruse,
+		"persona_core_only":                 slices.Concat(engines, github, lark, mail, imessage, history, computeruse),
+	} {
+		t.Run(tag, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-tags", tag, "./cmd/...")
+			cmd.Dir = filepath.Join("..", "..")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("go list with %s: %v\n%s", tag, err, out)
+			}
+			for _, dep := range strings.Fields(string(out)) {
+				for _, pkg := range excluded {
+					if under(dep, modulePath+pkg) {
+						t.Errorf("%s includes %s: keep imports of %s behind its build tag", tag, dep, pkg)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A nested Go module is outside the server's ./... pattern. Check its full
+// test dependency graph offline as well as the direct imports in every build.
+func TestStandardExtensionsArePortable(t *testing.T) {
+	mods, err := filepath.Glob(filepath.Join("..", "..", "extensions", "*", "go.mod"))
+	if err != nil || len(mods) == 0 {
+		t.Fatalf("find standalone standard extensions: %v, %v", mods, err)
+	}
+	for _, mod := range mods {
+		dir := filepath.Dir(mod)
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			run := func(args ...string) string {
+				t.Helper()
+				cmd := exec.CommandContext(t.Context(), "go", args...)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
+				}
+				return string(out)
+			}
+			deps := run("list", "-mod=readonly", "-deps", "-test", "./...")
+			if strings.Contains(deps, modulePath+"internal/") {
+				t.Fatal("standalone extension depends on a private server package")
+			}
+			run("test", "-mod=readonly", "-count=1", "./...")
+		})
 	}
 }
 
@@ -197,10 +287,10 @@ type moduleManifest struct {
 // moduleImportProblems checks the modules under root/internal/modules: each directory but all has a module.json whose
 // id is its name, and every file in it (tests and every build constraint included) imports only the standard library,
 // third-party packages, internal/modapi and the other contract packages, the leaf libraries (testdata/libraries.txt),
-// its own packages, and the modules its manifest needs. A module it only wants may be left out of the build
-// (persona_without_<id>), so it is reached through the kernel, never imported. The known exceptions (services, from
-// testdata/module_services.txt) are "<module id> <core package>" for any file of the module and "<module id> (test)
-// <core package>" for its tests only; used says which were needed.
+// its own packages (including its standard extension), and the modules its manifest needs. A module it only wants
+// may be left out of the build (persona_without_<id>), so it is reached through the kernel, never imported.
+// The known exceptions in testdata/module_services.txt are "<module id> <core package>" for any file of the module
+// and "<module id> (test) <core package>" for its tests only. The used map records which were needed.
 // Task Workspace uses only modapi from Persona and shares no imports with other modules.
 func moduleImportProblems(t *testing.T, root string, files []goFile, contracts, libraries, services []string) (problems []string, checked int, used map[string]bool) {
 	used = map[string]bool{}
@@ -240,6 +330,10 @@ func moduleImportProblems(t *testing.T, root string, files []goFile, contracts, 
 					problems = append(problems, f.pkg+"/"+f.name+" imports "+rel+": task-workspace reaches Persona only through internal/modapi")
 				case own != taskWorkspaceDir && under(rel, taskWorkspaceDir):
 					problems = append(problems, f.pkg+"/"+f.name+" imports "+rel+": modules must not import task-workspace")
+				case inServer && under(rel, "extensions"):
+					if !under(rel, "extensions/"+id) {
+						problems = append(problems, f.pkg+"/"+f.name+" imports "+rel+": a module may reuse only its own standard extension")
+					}
 				case !inServer && !strings.Contains(strings.SplitN(imp, "/", 2)[0], "."): // the standard library
 				case !inServer && (slices.Contains(contracts, imp) || slices.Contains(libraries, imp)):
 				case !inServer && !strings.HasPrefix(imp, repoPath): // a third-party package: not Persona's core
@@ -375,6 +469,24 @@ _ "github.com/nwverse/persona/server/extensions/sample/other"
 	if p := standInProblems(files, []string{"internal/modapi"}, nil); len(p) != 1 || !strings.Contains(p[0], "voicetest") {
 		t.Fatalf("stand-in problems %q", p)
 	}
+
+	t.Run("a module can use only its own standard extension", func(t *testing.T) {
+		for _, tc := range []struct {
+			dep     string
+			allowed bool
+		}{
+			{"extensions/briefing/reader", true},
+			{"extensions/briefing-extra/reader", false},
+			{"extensions/voice/reader", false},
+			{"extensions/voice/internal/wire", false},
+		} {
+			file := goFile{pkg: "internal/modules/briefing", name: "read.go", imports: []string{modulePath + tc.dep}}
+			problems, _, _ := moduleImportProblems(t, root, []goFile{file}, []string{"extensions/voice/internal/wire"}, nil, nil)
+			if (len(problems) == 0) != tc.allowed {
+				t.Errorf("briefing importing %s, allowed=%t, problems=%q", tc.dep, tc.allowed, problems)
+			}
+		}
+	})
 
 	t.Run("task workspace stays independent", func(t *testing.T) {
 		write("internal/modules/personal-todos/module.json", `{"id":"personal-todos","needs":["task-workspace"]}`)

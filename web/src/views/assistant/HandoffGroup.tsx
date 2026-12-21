@@ -1,10 +1,10 @@
 import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 // Collapsible summary card and consecutive-run batching for multi-task hand-offs (#17766).
 // Loaded with task feed entries, keeping the grouping and its copy off the cold first screen.
-import { Fragment, memo, useContext, useId, useMemo, useState } from "react";
-import { feedItemManager, field, itemPlan, useFeed, type FeedItem, type PlanTask, type TaskPlan } from "../../lib/feed";
-import { interruption, isSupersededFailedStart, todoStatus, type Todo, type TodoAgent } from "../../lib/todos";
-import { supersededFailedStarts, supersededFailedStartTargets, type SupersededTarget } from "../../lib/todo-triage";
+import { Fragment, memo, useContext, useEffect, useId, useMemo, useState } from "react";
+import { feedItemManager, field, hasDeferredPlanTasks, itemPlan, useFeed, type FeedItem, type PlanTask, type TaskPlan } from "../../lib/feed";
+import { interruption, isCancelled, isSupersededFailedStart, todoStatus, type Todo, type TodoAgent } from "../../lib/todos";
+import { supersededFailedStarts, supersededFailedStartTargets, workTitleKey, type SupersededTarget } from "../../lib/todo-triage";
 import { stateOf } from "../../lib/format";
 import { stateCount } from "../../lib/state-labels";
 import { conversationManager, defaultManager, routedConversationManager } from "../../lib/manager-choice";
@@ -12,6 +12,7 @@ import { taskPlacementWait } from "../../lib/start-retry";
 import { taskSessionLookup, useStore, type State } from "../../lib/store";
 import { missingTodoState, type MissingTodoSync } from "../../lib/handoff-todo-sync";
 import { useStoreRows } from "../../lib/store-rows";
+import { lookUpTodo } from "../../lib/todo-lookup";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
@@ -67,6 +68,8 @@ type HandoffPlan = Pick<Handoff, "key" | "title" | "preset" | "presetDisplayName
   /** Legacy-hub confirmation: an explicit refetch finished, and when this id was first seen. */
   legacyRefetchDone?: boolean;
   firstSeenAt?: number;
+  /** The to-do's own read answered 404 (State.todoGone). */
+  deleted?: boolean;
   superseded?: boolean;
   coveredBy?: { id?: string; title?: string };
 };
@@ -113,8 +116,11 @@ export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | unde
       legacyElapsedMs: legacyElapsed,
     },
   }) : undefined;
-  const gone = missing === "gone";
-  const ended = !failure && (todo ? Boolean(todo.done_at) : gone);
+  // a caught-up list without the row does not prove it gone: the list keeps only the newest closed to-dos. The row's
+  // own read does (lib/todo-lookup.ts): it brings a closed row in, or answers 404 for a deleted one.
+  const deleted = !todo && Boolean(planned?.deleted);
+  const checking = !todo && !deleted && !failure && missing === "gone";
+  const ended = !failure && (todo ? Boolean(todo.done_at) : deleted);
   const waitingPrerequisites = !ended && !failure && Boolean(planned?.waitingPrerequisites);
   return [{
     key: todo ? `todo:${todo.id}` : (planned?.key ?? "task"),
@@ -124,6 +130,7 @@ export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | unde
     preset, presetDisplayName, manager, agentKind, launcher,
     failure: failure || undefined,
     ended: ended || undefined,
+    checking: checking || undefined,
     missingTodoId: !todo ? planned?.todoId : undefined,
     todoWriteSeq: planned?.todoWriteSeq,
     placementWait: !ended && !failure ? planned?.placementWait : undefined,
@@ -151,6 +158,7 @@ function legacyRefetch(state: State, id: string | undefined) {
   return {
     legacyRefetchDone: Boolean(id && state.todoRefetchDone[id]),
     firstSeenAt,
+    deleted: Boolean(id && state.todoGone[id]),
   };
 }
 
@@ -333,7 +341,8 @@ export function handoffLiveBucket(h: Handoff, s: State, superseded?: ReadonlySet
     if (h.todo && (superseded ?? supersededFailedStarts(s.todos, Date.now())).has(h.todo)) return "covered";
     return "failed";
   }
-  if (h.ended) return "done";
+  // a caught-up list holds every open to-do: one it lacks is closed or deleted, either way not running
+  if (h.ended || h.checking) return "done";
   if (todoItem?.done_at) return "done";
   if (h.waitingPrerequisites || (todoItem && resolveHandoffPrerequisites(todoItem, undefined, undefined, s.todos).waiting)) {
     return "waiting_prerequisites";
@@ -507,9 +516,36 @@ function DispatchGroup({ handoffs, groupKey }: { handoffs: Handoff[]; groupKey: 
   );
 }
 
+/** The retry covering plan task i, a start that failed before its to-do was written (#34869), so no to-do of it can
+ *  be superseded: a task of a later plan in the same conversation (or later in this one) for the same work, by title
+ *  as supersededFailedStartTargets matches it and continuing the same to-do when both continue one, started on a to-do
+ *  that has not itself failed to start or been cancelled. */
+function retriedFailedStart(plan: TaskPlan, i: number, plans: Record<string, TaskPlan>, todos: Todo[]): SupersededTarget | undefined {
+  const failed = plan.tasks[i];
+  const key = failed?.error ? workTitleKey(failed.title) : undefined;
+  if (!failed || !key) return undefined;
+  const from = Date.parse(plan.created_at ?? "");
+  const continued = failed.continues || failed.reuse_todo;
+  for (const p of Object.values(plans)) {
+    // an unknown order is not a retry: a failed start after a task that ran stays a failure
+    if (p.conversation !== plan.conversation || p.state !== "started" || (p.id !== plan.id && !(Date.parse(p.created_at ?? "") > from))) continue;
+    for (const [j, task] of p.tasks.entries()) {
+      if ((p.id === plan.id && j <= i) || task.error || workTitleKey(task.title) !== key) continue;
+      const retryContinues = task.continues || task.reuse_todo;
+      if (continued && retryContinues && retryContinues !== continued) continue;
+      const id = planTaskTodo(p, j, todos);
+      const todo = id ? todos.find((x) => x.id === id) : undefined;
+      if (!id || (todo && (todo.start_error || isCancelled(todo) || isSupersededFailedStart(todo)))) continue;
+      return { id, title: todo?.title || task.title };
+    }
+  }
+  return undefined;
+}
+
 function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: State, since?: string, supersededTargets?: ReadonlyMap<string, SupersededTarget>): Handoff[] {
   const targets = supersededTargets ?? supersededFailedStartTargets(state.todos, Date.now());
   return plan.tasks.flatMap((task, i) => {
+    if (task.permission_deferred) return [];
     if (task.covered_by) {
       const targetId = String(task.covered_by.todo_id ?? "").trim() || undefined;
       const targetTitle = task.covered_by.todo_title?.trim()
@@ -538,7 +574,7 @@ function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: St
     const id = planTaskTodo(plan, i, state.todos);
     const todo = id ? state.todos.find((x) => x.id === id) : undefined;
     const superseded = Boolean(id && !task.todo_id && Object.values(plans).some((p) => p.id !== plan.id && p.tasks.some((x) => x.todo_id === id)));
-    const coveredBy = todo ? targets.get(todo.id) : undefined;
+    const coveredBy = todo ? targets.get(todo.id) : !id ? retriedFailedStart(plan, i, plans, state.todos) : undefined;
     const prereq = resolveHandoffPrerequisites(todo, task, plan, state.todos);
     const placementWait = taskPlacementWait(task);
     const startingFromQueue = Boolean(task.queue?.claimed)
@@ -570,6 +606,12 @@ export function PlanHandoffs({ plan, since, groupKey }: { plan: TaskPlan; since?
 }
 
 function HandoffCards({ handoffs, groupKey, carriedOver }: { handoffs: Handoff[]; groupKey: string; carriedOver?: boolean }) {
+  // a task the caught-up list lacks reads its own row (lib/todo-lookup.ts), folded or not; here, not in the store, so
+  // the read stays off the first screen. A failed one is asked again once a list read has passed.
+  const checking = handoffs.flatMap((h) => (h.checking && h.missingTodoId ? [h.missingTodoId] : [])).join(" ");
+  useEffect(() => {
+    for (const id of checking.split(" ")) if (id) lookUpTodo(id);
+  }, [checking]);
   if (handoffs.length === 0) return null;
   if (carriedOver || handoffs.length >= HANDOFF_COLLAPSE_MIN) {
     return <HandoffGroup handoffs={handoffs} groupKey={groupKey} carriedOver={carriedOver} />;
@@ -595,7 +637,7 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
         seen.add(id);
         const todo = s.todos.find((x) => x.id === id);
         const legacy = legacyRefetch(s, id);
-        const gone = !todo && missingTodoState({
+        const checking = !todo && !legacy.deleted && missingTodoState({
           todoId: id,
           entryWriteSeq: item.todo_write_seq,
           sync: {
@@ -606,7 +648,7 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
         }) === "gone";
         out.push({
           key: id, todo: todo?.id, title: todo?.title ?? "", wake: "active",
-          taskStatus: todo && todoStatus(todo, lookup), ended: gone,
+          taskStatus: todo && todoStatus(todo, lookup), ended: !todo && legacy.deleted, checking: checking || undefined,
           missingTodoId: todo ? undefined : id, todoWriteSeq: item.todo_write_seq,
         });
         continue;
@@ -678,7 +720,7 @@ export const HandoffFeedRun = memo(function HandoffFeedRun({
       if (item.kind === "plan") {
         const shown = (item.ref ? plans[item.ref] : undefined) ?? itemPlan(item);
         if (!shown) continue;
-        if (shown.state !== "started") {
+        if (shown.state !== "started" || hasDeferredPlanTasks(shown)) {
           flush();
           out.push({ kind: "other", item });
         } else {

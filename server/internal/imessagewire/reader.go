@@ -6,9 +6,8 @@ import (
 )
 
 // The reader contract: the JSON shapes the Mac's iMessage reader answers with over the node's connector.* RPCs
-// (docs/architecture/core-and-modules.md "Provider seams"). The Mac program and the manager decode these same types,
-// so a reader built into the node and the official installed package answer byte-identical pages and status. The
-// module internal/modules/imessage aliases the types here and keeps its reading logic.
+// (docs/architecture/core-and-modules.md "Provider seams"). The manager decodes both built-in and
+// installed readers with these types. The built-in module checks the portable reader's JSON against this contract.
 
 // Method names of the reader's connector.* RPCs (the node's dispatch labels stay these literals).
 const (

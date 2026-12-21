@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
+import { isPidDead } from '../lib/acp.js'
 import { POLICY_DIR_NAME, readPolicy, syncPolicy } from '../lib/policy.js'
 import { createAgyRuntime } from '../lib/runtime.js'
+import { STALE_WORKING } from '../lib/work-progress.js'
 
 const RAW = '11111111-2222-4333-8444-555555555555'
 const FORK_ID = '22222222-3333-4444-8555-666666666666'
@@ -63,9 +65,9 @@ async function setupSession(t, {
 
   const db = new DatabaseSync(join(config, 'conversation_summaries.db'))
   db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
-  const setSummary = (status, count) => {
+  const setSummary = (status, count, modifiedAt = new Date().toISOString()) => {
     db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
-      .run(RAW, status, count, 'Stale working example', JSON.stringify([`file://${home}`]), new Date().toISOString())
+      .run(RAW, status, count, 'Stale working example', JSON.stringify([`file://${home}`]), modifiedAt)
   }
   setSummary(summaryStatus, stepCount)
 
@@ -75,11 +77,30 @@ async function setupSession(t, {
 
   const node = await startFakeNode(t)
   const policyRoot = join(config, POLICY_DIR_NAME)
-  const runtime = createAgyRuntime({ home, agyDir: config, agyBin: binary, policyRoot, socketPath: node.path, log: () => {}, ...runtimeOpts })
-  t.after(async () => { await runtime.stop(); db.close(); rmSync(home, { recursive: true, force: true }) })
-  runtime.start()
+  const logsOut = []
+  let runtime
+  const startRuntime = (extraOpts = {}) => {
+    runtime = createAgyRuntime({
+      home, agyDir: config, agyBin: binary, policyRoot, socketPath: node.path,
+      log: (line) => logsOut.push(line),
+      ...runtimeOpts,
+      ...extraOpts,
+    })
+    runtime.start()
+    return runtime
+  }
+  startRuntime()
+  t.after(async () => { await runtime?.stop(); db.close(); rmSync(home, { recursive: true, force: true }) })
   await node.ready
   await until('initial inventory', () => node.last('runtime.sessions')?.sessions.some((s) => s.session_id === SESSION), SLOW)
+
+  const restart = async (extraOpts = {}) => {
+    await runtime.stop()
+    const before = node.all('runtime.sessions').length
+    startRuntime(extraOpts)
+    await until('restarted inventory', () => node.all('runtime.sessions').length > before && node.last('runtime.sessions')?.sessions.some((s) => s.session_id === SESSION), SLOW)
+    return runtime
+  }
 
   const calls = () => readFileSync(join(home, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map(JSON.parse)
   const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
@@ -94,7 +115,11 @@ async function setupSession(t, {
     await until('the foreground releases without a result', () => row()?.status === 'idle' && row().turn_error, SLOW)
   }
 
-  return { node, runtime, home, config, policyRoot, db, setSummary, calls, row, stepCount }
+  return {
+    node, get runtime() { return runtime }, restart, home, config, policyRoot, db,
+    setSummary, calls, row, stepCount, logs: logsOut,
+    brainDir: join(config, 'brain', RAW),
+  }
 }
 
 test('prepareTranscript and readNativeError backfill unexported native errors under stale CASCADE_RUN_STATUS_RUNNING', async (t) => {
@@ -296,4 +321,361 @@ test('session.interrupt settles stale native-working summaries when no active tu
       SLOW,
     )
   }
+})
+
+test('persisted stale-working mark survives companion restart, unlocks modes and send, and unmasks on newer external steps', async (t) => {
+  const fx = await setupSession(t, {
+    snapshotExtra: {
+      promptQueue: [
+        { holdForCancel: true, export: true, stopReason: 'cancelled' },
+        { export: true, reply: 'Recovered after restart.', stopReason: 'end_turn' },
+      ],
+    },
+    runtimeOpts: { coldStartGateMs: 500 },
+  })
+  assert.equal(readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim(), String(fx.stepCount))
+
+  // Restart with fresh empty in-memory staleWorkingAt while conversation_summaries.db still holds RUNNING.
+  fx.logs.length = 0
+  await fx.restart()
+  assert.notEqual(fx.row()?.status, 'working', 'restarted companion keeps stale RUNNING masked')
+
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
+  assert.ok(fx.calls().some((c) => c.method === 'session/set_model' && c.params?.modelId === 'test-model'))
+  assert.equal(
+    fx.logs.some((line) => line.includes('external_native_working')),
+    false,
+    'cold-start gate must not treat persisted stale RUNNING as external_native_working',
+  )
+
+  // Genuine external progress (step_count advancing past the persisted mark) unmasks and blocks again.
+  fx.setSummary('CASCADE_RUN_STATUS_RUNNING', fx.stepCount + 1)
+  await assert.rejects(
+    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
+    /Antigravity session is busy/,
+  )
+  assert.equal(readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim(), '', 'unmask clears persisted stale mark')
+
+  // Re-mark via idle interrupt, restart again, and verify send with restart_worker recovers cleanly.
+  assert.equal((await fx.node.peer.call('session.interrupt', { session_id: SESSION }))?.settled, true)
+  await fx.restart()
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Resume after restart', restart_worker: true })
+  await until('recovered turn completes cleanly', () => fx.runtime.idle() && fx.row()?.last_text === 'Recovered after restart.', SLOW)
+})
+
+test('normal turn completion while DB stays RUNNING persists stale mark across restart while genuine new external steps still block', async (t) => {
+  const fx = await setupSession(t, {
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    summarySteps: 6,
+    snapshotExtra: {
+      promptQueue: [
+        { export: true, reply: 'Settled turn one.', stopReason: 'end_turn' },
+        { export: true, reply: 'Follow-up delivered.', stopReason: 'end_turn' },
+      ],
+    },
+  })
+
+  // Complete a real turn while conversation_summaries.db remains stuck at RUNNING (step_count=6).
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Finish cleanly' })
+  await until('first turn settled with completion receipt and stale mark', () =>
+    fx.runtime.idle() &&
+    existsSync(join(fx.brainDir, '.persona-turn-completion')) &&
+    readFileSync(join(fx.brainDir, '.persona-turn-completion'), 'utf8').trim() !== '' &&
+    existsSync(join(fx.brainDir, STALE_WORKING)) &&
+    readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim() === '6', SLOW)
+
+  // Companion restarts with empty in-memory staleWorkingAt while DB still holds RUNNING at step_count=6.
+  await fx.restart()
+  assert.equal(fx.row()?.status, 'done', 'persisted stale mark keeps completed turn done across restart')
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
+
+  // If external work advances step_count past the persisted mark, modes must reject as busy.
+  fx.setSummary('CASCADE_RUN_STATUS_RUNNING', 7)
+  await assert.rejects(
+    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
+    /Antigravity session is busy/,
+  )
+
+  // Re-mark via idle interrupt, restart again, and verify follow-up send succeeds.
+  assert.equal((await fx.node.peer.call('session.interrupt', { session_id: SESSION }))?.settled, true)
+  await fx.restart()
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Follow-up after restart', restart_worker: true })
+  await until('follow-up completed after stale RUNNING', () => fx.runtime.idle() && fx.row()?.last_text === 'Follow-up delivered.', SLOW)
+})
+
+test('dead crashed turn owner immediately unlocks stuck RUNNING on restart while a live child worker stays protected', async (t) => {
+  const fx = await setupSession(t, {
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    snapshotExtra: {
+      promptQueue: [{ export: true, reply: 'Recovered from crash.', stopReason: 'end_turn' }],
+    },
+  })
+  // Simulate a previous companion (999991) and its agy child (999992) killed mid-turn with fresh RUNNING in DB.
+  writeFileSync(join(fx.brainDir, STALE_WORKING), 'p:999991:999992\n')
+
+  // While child agy (999992) is still alive, the runtime must keep protecting the active external turn.
+  await fx.restart({ isPidDead: (pid) => pid === 999991 })
+  assert.equal(fx.row()?.status, 'working', 'live child agy process must stay working')
+  await assert.rejects(
+    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
+    /Antigravity session is busy/,
+  )
+  await assert.rejects(
+    fx.node.peer.call('session.send', { session_id: SESSION, text: 'Blocked', restart_worker: true }),
+    /Antigravity session is busy/,
+  )
+
+  // Once both old companion and child agy are dead, restart immediately promotes the owner record to a step mark.
+  await fx.restart({ isPidDead: (pid) => pid === 999991 || pid === 999992 })
+  assert.notEqual(fx.row()?.status, 'working', 'dead crashed owner immediately clears working without quiet wait')
+  assert.equal(readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim(), String(fx.stepCount))
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Recover now', restart_worker: true })
+  await until('crashed session recovers and finishes new turn', () => fx.runtime.idle() && fx.row()?.last_text === 'Recovered from crash.', SLOW)
+})
+
+test('abandoned quiet RUNNING without markers unlocks modes, send_now, and cold-start gate while fresh activity or task logs stay protected', async (t) => {
+  const fx = await setupSession(t, {
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_IDLE',
+    snapshotExtra: {
+      promptQueue: [
+        { holdForCancel: true, export: true, stopReason: 'cancelled' },
+        { export: true, reply: 'Sent from recovered queue.', stopReason: 'end_turn' },
+      ],
+    },
+    runtimeOpts: { coldStartGateMs: 500 },
+  })
+
+  // Queue a follow-up during an active turn with test-model already active so modes warm-loads ACP without invalidating resumeKey.
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Opening turn', model: 'test-model' })
+  await until('opening prompt active', () => fx.calls().some((c) => c.method === 'session/prompt'), SLOW)
+  assert.equal((await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Queued after crash', client_msg_id: 'q-after-crash' }))?.queued, true)
+  await until('queued message visible on row', () => fx.row()?.queued?.[0] === 'Queued after crash', SLOW)
+
+  // Simulate companion restart onto a pre-existing stuck DB with NO stale marker and NO completion receipt.
+  await fx.runtime.stop()
+  rmSync(join(fx.brainDir, STALE_WORKING), { force: true })
+  rmSync(join(fx.brainDir, '.persona-turn-completion'), { force: true })
+  const transcriptPath = join(fx.brainDir, '.system_generated', 'logs', 'transcript_full.jsonl')
+  const staleAt = new Date(Date.now() - 25 * 60_000)
+  utimesSync(transcriptPath, staleAt, staleAt)
+  fx.setSummary('CASCADE_RUN_STATUS_RUNNING', 5, staleAt.toISOString())
+
+  // Restart with a fresh active task log first: must stay protected as busy.
+  const tasksDir = join(fx.brainDir, '.system_generated', 'tasks')
+  mkdirSync(tasksDir, { recursive: true })
+  const taskLog = join(tasksDir, 'task-active.log')
+  writeFileSync(taskLog, 'still running\n')
+  await fx.restart()
+  assert.equal(fx.row()?.status, 'working', 'fresh task log keeps quiet RUNNING protected')
+  await assert.rejects(
+    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
+    /Antigravity session is busy/,
+  )
+  await assert.rejects(
+    fx.node.peer.call('session.queue.send_now', { session_id: SESSION }),
+    /Antigravity session is busy/,
+  )
+
+  // Age the task log past the quiet window: abandoned RUNNING self-heals across list, cold-start gate, modes, and send_now.
+  utimesSync(taskLog, staleAt, staleAt)
+  fx.logs.length = 0
+  await fx.restart()
+  assert.notEqual(fx.row()?.status, 'working', 'abandoned Persona-managed RUNNING self-heals out of working')
+  assert.deepEqual(fx.row()?.queued, ['Queued after crash'])
+
+  // Calling modes warm-loads the session into ACP; send_now immediately afterwards must still succeed.
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
+  assert.equal(
+    fx.logs.some((line) => line.includes('external_native_working')),
+    false,
+    'abandoned RUNNING must not block cold-start gate with external_native_working',
+  )
+  await fx.node.peer.call('session.queue.send_now', { session_id: SESSION })
+  await until('recovered queued message delivered after abandoned RUNNING', () =>
+    fx.runtime.idle() && fx.row()?.last_text === 'Sent from recovered queue.', SLOW)
+})
+
+test('mid-turn prompt failure persists stale-working mark so restart does not deadlock on stuck RUNNING', async (t) => {
+  const fx = await setupSession(t, {
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    snapshotExtra: {
+      promptQueue: [
+        { error: 'upstream failure' },
+        { export: true, reply: 'Recovered after failed turn.', stopReason: 'end_turn' },
+      ],
+    },
+  })
+
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Trigger failure' })
+  await until('failed turn settled with persisted stale mark', () =>
+    fx.runtime.idle() && fx.row()?.turn_error?.includes('upstream failure') &&
+    existsSync(join(fx.brainDir, STALE_WORKING)) &&
+    readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim() === String(fx.stepCount), SLOW)
+
+  await fx.restart()
+  assert.notEqual(fx.row()?.status, 'working')
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Retry after restart', restart_worker: true })
+  await until('retry succeeds after restart', () => fx.runtime.idle() && fx.row()?.last_text === 'Recovered after failed turn.', SLOW)
+})
+
+test('abandoned unowned native RUNNING skips cold-start gate and allows modes while fresh external RUNNING blocks', async (t) => {
+  const fx = await setupSession(t, {
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_RUNNING',
+    runtimeOpts: { coldStartGateMs: 500 },
+  })
+  // Fresh external RUNNING must block session.modes.
+  await assert.rejects(
+    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
+    /Antigravity session is busy/,
+  )
+
+  // Age both the transcript and summary past the quiet threshold without any Persona ownership markers.
+  const staleAt = new Date(Date.now() - 25 * 60_000)
+  const transcriptPath = join(fx.brainDir, '.system_generated', 'logs', 'transcript_full.jsonl')
+  utimesSync(transcriptPath, staleAt, staleAt)
+  fx.setSummary('CASCADE_RUN_STATUS_RUNNING', fx.stepCount, staleAt.toISOString())
+  fx.logs.length = 0
+  await fx.restart()
+
+  // Passive inventory preserves unowned native working status, while cold-start gate and explicit modes recover cleanly.
+  assert.equal(fx.row()?.status, 'working')
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
+  assert.equal(
+    fx.logs.some((line) => line.includes('external_native_working')),
+    false,
+    'abandoned unowned native RUNNING must not emit external_native_working in cold-start gate',
+  )
+})
+
+test('live crashed turn owner stays busy across quiet files past staleNativeWorkingMs, including EPERM fail-closed, until both pids exit', async (t) => {
+  const fx = await setupSession(t, {
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_IDLE',
+    snapshotExtra: {
+      promptQueue: [
+        { holdForCancel: true, export: true, stopReason: 'cancelled' },
+        { export: true, reply: 'Recovered after both pids died.', stopReason: 'end_turn' },
+      ],
+    },
+    runtimeOpts: { coldStartGateMs: 30 },
+  })
+
+  // Queue a follow-up before restart so session.queue.send_now exercises the busy gate.
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Opening turn', model: 'test-model' })
+  await until('opening prompt active', () => fx.calls().some((c) => c.method === 'session/prompt'), SLOW)
+  assert.equal((await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Queued during live owner', client_msg_id: 'q-live-owner' }))?.queued, true)
+  await until('queued message visible on row', () => fx.row()?.queued?.[0] === 'Queued during live owner', SLOW)
+
+  // Stop runtime, backdate DB, transcript, summary, and task log past staleNativeWorkingMs (default 16 min),
+  // and persist an owner record (p:<ownerPid>:<childPid>).
+  await fx.runtime.stop()
+  rmSync(join(fx.brainDir, '.persona-turn-completion'), { force: true })
+  const staleAt = new Date(Date.now() - 25 * 60_000)
+  const convDir = join(fx.config, 'conversations')
+  mkdirSync(convDir, { recursive: true })
+  const convDb = join(convDir, `${RAW}.db`)
+  writeFileSync(convDb, 'stub')
+  utimesSync(convDb, staleAt, staleAt)
+  const transcriptPath = join(fx.brainDir, '.system_generated', 'logs', 'transcript_full.jsonl')
+  utimesSync(transcriptPath, staleAt, staleAt)
+  const tasksDir = join(fx.brainDir, '.system_generated', 'tasks')
+  mkdirSync(tasksDir, { recursive: true })
+  const taskLog = join(tasksDir, 'task-quiet.log')
+  writeFileSync(taskLog, 'long running step\n')
+  utimesSync(taskLog, staleAt, staleAt)
+  fx.setSummary('CASCADE_RUN_STATUS_RUNNING', 5, staleAt.toISOString())
+  writeFileSync(join(fx.brainDir, STALE_WORKING), 'p:999991:999992\n')
+
+  const errCode = (code) => Object.assign(new Error(code), { code })
+  const killByState = (states) => (pid) => {
+    const state = states[pid]
+    if (state === 'alive') return true
+    throw errCode(state || 'ESRCH')
+  }
+
+  const protectedCases = [
+    ['dead companion with live child worker', { 999991: 'ESRCH', 999992: 'alive' }],
+    ['live companion with dead child worker', { 999991: 'alive', 999992: 'ESRCH' }],
+    ['EPERM fail-closed on companion with dead child', { 999991: 'EPERM', 999992: 'ESRCH' }],
+    ['dead companion with EPERM fail-closed on child', { 999991: 'ESRCH', 999992: 'EPERM' }],
+  ]
+
+  for (const [label, states] of protectedCases) {
+    fx.logs.length = 0
+    const killFn = killByState(states)
+    await fx.restart({ coldStartGateMs: 30, isPidDead: (pid) => isPidDead(pid, killFn) })
+    assert.equal(fx.row()?.status, 'working', `${label}: listSessions must keep working`)
+    await fx.node.peer.call('launchers.models', { refresh: true })
+    assert.ok(
+      fx.logs.some((line) => line.includes('"source":"external_native_working"')),
+      `${label}: coldStartBusy must report external_native_working`,
+    )
+    await assert.rejects(
+      fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
+      /Antigravity session is busy/,
+      `${label}: session.modes must stay blocked`,
+    )
+    await assert.rejects(
+      fx.node.peer.call('session.queue.send_now', { session_id: SESSION }),
+      /Antigravity session is busy/,
+      `${label}: session.queue.send_now must stay blocked`,
+    )
+    await assert.rejects(
+      fx.node.peer.call('session.fork', { session_id: SESSION }),
+      /Wait for the current turn to finish before branching/,
+      `${label}: session.fork must stay blocked`,
+    )
+    await assert.rejects(
+      fx.node.peer.call('session.rewind', {
+        session_id: SESSION,
+        prompt: 'Second prompt',
+        occurrence: 1,
+        prompts_after: 0,
+        restore: 'conversation',
+      }),
+      /Wait for the current turn to finish before rewinding/,
+      `${label}: session.rewind must stay blocked`,
+    )
+    await assert.rejects(
+      fx.node.peer.call('session.send', { session_id: SESSION, text: 'Blocked restart', restart_worker: true }),
+      /Antigravity session is busy/,
+      `${label}: session.send restart_worker must stay blocked`,
+    )
+    await assert.rejects(
+      fx.node.peer.call('session.send', { session_id: SESSION, text: 'Blocked policy', supervision_instructions: 'New policy.' }),
+      /Wait for the current turn to finish before changing supervision policy/,
+      `${label}: session.send policy change must stay blocked`,
+    )
+    assert.equal(
+      readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim(),
+      'p:999991:999992',
+      `${label}: owner marker must remain intact`,
+    )
+  }
+
+  // Once both owner and child exit (ESRCH), restart upgrades the owner marker to a step mark and unlocks recovery.
+  fx.logs.length = 0
+  const bothDead = killByState({ 999991: 'ESRCH', 999992: 'ESRCH' })
+  await fx.restart({ coldStartGateMs: 30, isPidDead: (pid) => isPidDead(pid, bothDead) })
+  assert.notEqual(fx.row()?.status, 'working', 'dead owner and child must clear working')
+  assert.equal(readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim(), '5', 'dead owner upgrades to step mark')
+  await fx.node.peer.call('launchers.models', { refresh: true })
+  assert.equal(
+    fx.logs.some((line) => line.includes('external_native_working')),
+    false,
+    'dead owner must not trigger external_native_working in coldStartBusy',
+  )
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
+  const forked = await fx.node.peer.call('session.fork', { session_id: SESSION })
+  assert.equal(forked.session_id, `agy-${FORK_ID}`)
+  await fx.node.peer.call('session.queue.send_now', { session_id: SESSION })
+  await until('queued message delivers after dead owner recovery', () =>
+    fx.runtime.idle() && fx.row()?.last_text === 'Recovered after both pids died.', SLOW)
 })

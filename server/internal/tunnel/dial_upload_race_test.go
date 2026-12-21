@@ -347,11 +347,12 @@ func TestUploadRejectsOversizedReplyLine(t *testing.T) {
 		_, _ = c.Write(bytes.Repeat([]byte("x"), maxHeaderBytes+4096))
 	}()
 
+	bin := fakeBinary(t, t.TempDir(), "v2") // before the connection and its deadline: a build on Windows
 	c := dialLocal(t, ln)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := Upload(ctx, c, fakeBinary(t, t.TempDir(), "v2"))
+	err := Upload(ctx, c, bin)
 	if err == nil || !strings.Contains(err.Error(), errLineTooLong.Error()) {
 		t.Fatalf("Upload err = %v, want %q", err, errLineTooLong.Error())
 	}

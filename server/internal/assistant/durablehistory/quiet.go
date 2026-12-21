@@ -8,7 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -209,7 +209,7 @@ func (c *Component) quietMarkDone(k searchKey, rev int64) {
 
 // quietComplete says whether h holds its conversation whole, from the start to the source's end, at revision rev.
 func quietComplete(h *db.ConversationHistory, rev int64) bool {
-	return h != nil && h.Revision == rev && h.TailSeq != nil && conversationlog.Covers(h.Coverage, 0, *h.TailSeq)
+	return h != nil && h.Revision == rev && h.TailSeq != nil && logread.Covers(h.Coverage, 0, *h.TailSeq)
 }
 
 // coveredFromStart is how far h holds its conversation from the start (Sync's cursor); -1 when it holds none of it.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/limitwait"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -146,7 +147,7 @@ func (s *Component) scheduledLimitRetryDue(ctx context.Context, w DelayedWait) (
 	// comes from a queued message hitting the same exhausted limit while the retry waited, and cancelling here would
 	// leave both the failed run and its conversation stopped after the reset.
 	if res.OK {
-		s.host.DecorateLimit(&res.Session)
+		limitwait.DecorateLimit(&res.Session)
 		movedOn := res.Session.Status == proto.StatusWorking ||
 			(!s.host.SameTurn(res.Session, retry.LimitTurn) && !usagelimit.RefusedWithoutWork(res.Session))
 		if movedOn {
@@ -182,7 +183,7 @@ func (s *Component) DispatchScheduledLimitRetry(ctx context.Context, cur Task, w
 	if w.Claim != "" {
 		d := &ScheduledRunDispatch{
 			TaskID: cur.ID, Kind: cur.Kind(), Repeat: cur.Repeat, Title: cur.Label(), Due: due.UTC(), StartedAt: startedAt.UTC(),
-			MachineID: cur.MachineID, SessionID: cur.SessionID, Space: cur.Space, Facts: cur.Facts, Report: cur.Report, PageID: cur.PageID,
+			MachineID: cur.MachineID, SessionID: cur.SessionID, Space: cur.Space, Push: cur.Push, DispatchPush: freezePushMode(cur.Push), Facts: cur.Facts, Report: cur.Report, PageID: cur.PageID,
 		}
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		marked, err := s.MarkScheduledRetryDispatching(pctx, w.ID, w.Claim, d)
@@ -304,7 +305,7 @@ func (s *Component) recoverScheduledLimitRetry(ctx context.Context, w DelayedWai
 		sc.Mu.Unlock()
 	}
 	if !streak {
-		// the lock screen does not name a task whose name says something sensitive (usage.go, scene 4)
+		// the lock screen does not name a task whose name says something sensitive (sceneuse, scene 4)
 		if s.host.ExitRedact(ctx, text, run.SessionID, space) {
 			name, _ = s.host.RedactedNotice(ctx, s.host.Lang(ctx), space)
 		}

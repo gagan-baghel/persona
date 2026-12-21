@@ -2,6 +2,8 @@ package nodeclient
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"log"
@@ -9,12 +11,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/procinfo"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
 )
 
@@ -24,9 +29,91 @@ func ReportQueuePath() string { return filepath.Join(identity.HomeDir(), "report
 // ReportSubmit is a local, report-only request. Older nodes reject an unknown
 // kind without running a tool. BoundReport is a private spool format, never a socket method.
 const (
-	ReportSubmit = "report.submit"
-	BoundReport  = "report.bound"
+	ReportSubmit       = "report.submit"
+	BoundReport        = "report.bound"
+	ReadonlyStopReport = "report.readonly_stop"
 )
+
+// BoundReportArgs replaces caller-supplied receipt fields with the node's own
+// binding and occurrence time.
+func BoundReportArgs(args json.RawMessage, op, todo string, at time.Time) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil || fields == nil {
+		return nil
+	}
+	for k := range fields {
+		if strings.EqualFold(k, "report_id") || strings.EqualFold(k, "reported_at") || strings.EqualFold(k, "report_todo_id") {
+			delete(fields, k)
+		}
+	}
+	if len(op) != 36 || !ValidSessionID(op) {
+		op = NewAttempt()
+	}
+	fields["report_id"], _ = json.Marshal(op)
+	fields["reported_at"], _ = json.Marshal(at.UTC())
+	if todo != "" {
+		fields["report_todo_id"], _ = json.Marshal(todo)
+	}
+	raw, _ := json.Marshal(fields)
+	return raw
+}
+
+func BoundReportTag(r Request, machine, key string) ([]byte, error) {
+	r.Input = nil
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte("persona-worker-report-v1\x00" + machine + "\x00"))
+	mac.Write(raw)
+	return mac.Sum(nil), nil
+}
+
+func ReportRefused() proto.ToolResult {
+	return proto.ErrorResult(proto.ToolErrorDeclined, "This report could not be accepted for the current worker session.", 0)
+}
+
+func VerifyBoundReportTag(input json.RawMessage, expected []byte) bool {
+	var tag []byte
+	return json.Unmarshal(input, &tag) == nil && hmac.Equal(expected, tag)
+}
+
+func BoundReportTodo(args json.RawMessage) (string, error) {
+	var binding struct {
+		Todo string `json:"report_todo_id"`
+	}
+	err := json.Unmarshal(args, &binding)
+	return binding.Todo, err
+}
+
+func CallBoundReport(ctx context.Context, r Request, session string, call func(context.Context, string, any, any) error) (proto.ToolResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	method := "mcp.call"
+	if r.Kind == ReadonlyStopReport {
+		method = assistantwire.NodeReadonlyStop
+	}
+	params := map[string]any{"name": r.Name, "args": r.Args, "session_id": session, "assistant": false, "guest": false}
+	var result proto.ToolResult
+	err := call(ctx, method, params, &result)
+	if ReadonlyStopUnsupported(r.Kind, err) {
+		return ReportRefused(), nil
+	}
+	return result, err
+}
+
+// ReadonlyStopUnsupported recognizes explicit replies from an older manager or hub.
+func ReadonlyStopUnsupported(kind string, err error) bool {
+	var reply *rpc.Error
+	if kind != ReadonlyStopReport || !errors.As(err, &reply) {
+		return false
+	}
+	return reply.Code == "method_not_found" ||
+		reply.Code == "unknown_method" ||
+		reply.Code == "" && (reply.Message == "unknown method agent.readonly_stop" ||
+			reply.Message == "no handler for agent.readonly_stop")
+}
 
 // DurableReportCall keeps a worker report until delivery is acknowledged or permanently refused.
 // Only stable pane/thread bindings can be replayed: raw claimed session IDs are not credentials.
@@ -37,7 +124,7 @@ func DurableReportCall(ctx context.Context, req any, send Dialer) ([]byte, error
 	}
 	var r Request
 	if json.Unmarshal(raw, &r) != nil || r.Name != "report_to_supervisor" || r.Assistant || r.Guest ||
-		r.ReadonlyReportToken != "" || r.A2AToken != "" || r.MCPScope != "" || r.ToolSet != "" || (r.Pane == "" && r.CodexThreadID == "") {
+		r.ReadonlyReportToken != "" || r.A2AToken != "" || (r.MCPScope != "" && r.MCPScope != MCPScopeAgyAgent) || r.ToolSet != "" || (r.Pane == "" && r.CodexThreadID == "") {
 		return send(ctx, req)
 	}
 	var args map[string]json.RawMessage
@@ -149,10 +236,16 @@ func sendStoredReport(ctx context.Context, r Request, path string, send Dialer) 
 		return line, err
 	}
 	if reportPermanentlyRefused(line, err) {
-		if err := deadLetterReport(path); err != nil {
-			log.Printf("worker report %s: could not move to dead-letter: %v", filepath.Base(path), err)
+		moved, dlErr := deadLetterReport(path)
+		if dlErr != nil {
+			log.Printf("worker report %s: could not move to dead-letter: %v", filepath.Base(path), dlErr)
+			return line, nil
 		}
-		return line, nil
+		recordDeadLetter(r, path, line, moved, true)
+		// Replace the bare hub rejection with an explicit not-delivered result and
+		// the correction path, so the worker never mistakes a dead-lettered
+		// report for one the supervisor received.
+		return permanentRefusalResult(line, r), nil
 	}
 	message := "Report saved in the local delivery queue. Delivery is unconfirmed. The node will retry with the same report ID."
 	if errors.Is(err, ErrNoNode) {
@@ -173,19 +266,22 @@ func reportPermanentlyRefused(line []byte, err error) bool {
 		res.ErrorKind != proto.ToolErrorUnavailable && res.ErrorKind != proto.ToolErrorRateLimited
 }
 
-func deadLetterReport(path string) error {
+// deadLetterReport moves one refused record into the dead-letter directory.
+// moved is false when a concurrent call already settled the record (the source
+// file is gone), so callers raise visibility exactly once per report.
+func deadLetterReport(path string) (moved bool, err error) {
 	dir := filepath.Join(filepath.Dir(path), "dead-letter")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Rename(path, filepath.Join(dir, filepath.Base(path))); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil // a concurrent call already settled the record
+			return false, nil // a concurrent call already settled the record
 		}
-		return err
+		return false, err
 	}
 	log.Printf("worker report %s: permanently refused, moved to dead-letter", filepath.Base(path))
-	return nil
+	return true, nil
 }
 
 // ReplayReports retries unsettled reports. Callers provide scoped delivery.
@@ -216,7 +312,7 @@ func ReplayReports(ctx context.Context, send Dialer) error {
 			return err
 		}
 		var req Request
-		if json.Unmarshal(raw, &req) != nil || req.Name != "report_to_supervisor" || req.Assistant || req.Guest || (req.Kind != "cli.call" && req.Kind != BoundReport) {
+		if json.Unmarshal(raw, &req) != nil || req.Name != "report_to_supervisor" || req.Assistant || req.Guest || (req.Kind != "cli.call" && req.Kind != BoundReport && req.Kind != ReadonlyStopReport) {
 			continue
 		}
 		var args struct {
@@ -246,9 +342,11 @@ func ReplayReports(ctx context.Context, send Dialer) error {
 				return err
 			}
 		} else if reportPermanentlyRefused(line, err) {
-			if err := deadLetterReport(report.path); err != nil {
-				return err
+			moved, dlErr := deadLetterReport(report.path)
+			if dlErr != nil {
+				return dlErr
 			}
+			recordDeadLetter(report.req, report.path, line, moved, false)
 		}
 	}
 	return nil

@@ -21,5 +21,11 @@
   "other_body": "「{topic}」の直下にある、サブトピックに分けられていないポイント",
   "topics_root": "ナレッジ",
   "topics_root_sub": "トピック別",
-  "topics_root_sub_tree": "トピック別・階層"
+  "topics_root_sub_tree": "トピック別・階層",
+  "ask_context_title": "トピック：{name}",
+  "ask_more": "…このトピックにはほかに {count} 件のポイントがあります。",
+  "md_reason": "理由：{text}",
+  "md_cause": "原因：{text}",
+  "md_sources": "出典 {names}",
+  "md_confirmed": "確認 {day}"
 }

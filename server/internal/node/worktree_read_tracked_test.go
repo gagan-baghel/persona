@@ -1,3 +1,5 @@
+//go:build !node_shard || node_extgate
+
 package node
 
 import (
@@ -13,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func TestWorktreeReadTrackedSecurityAndBounds(t *testing.T) {
@@ -189,11 +192,11 @@ func TestWorktreeReadTrackedSecurityAndBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = root.Close() }()
-		leafA, err := verifyNoSymlinkSegments(root, "docs/plan.md")
+		leafA, err := localws.VerifyNoSymlinkSegments(root, "docs/plan.md")
 		if err != nil {
 			t.Fatalf("verifyNoSymlinkSegments: %v", err)
 		}
-		if _, err := readBoundedTrackedFile(root, "big1.txt", "big1.txt", 1024, leafA); err == nil || !strings.Contains(err.Error(), "file identity changed") {
+		if _, err := localws.ReadBoundedTrackedFile(root, "big1.txt", "big1.txt", 1024, leafA); err == nil || !strings.Contains(err.Error(), "file identity changed") {
 			t.Fatalf("expected os.SameFile identity mismatch error, got %v", err)
 		}
 	})

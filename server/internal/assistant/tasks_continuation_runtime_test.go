@@ -17,14 +17,8 @@ import (
 
 func continuesArgsWithLauncher(from, launcher string) json.RawMessage {
 	task := map[string]any{
-		"title":         "Continue task",
-		"prompt":        "Previous Agent stopped; carry on the remaining work.",
-		"machine":       "box",
-		"cwd":           "/code/app",
-		"readonly":      true,
-		"permission":    "bypassPermissions",
-		"why":           "Repository lives on box",
-		"continues":     from,
+		"title": "Continue task", "prompt": "Previous Agent stopped; carry on the remaining work.", "machine": "box", "cwd": "/code/app",
+		"readonly": true, "permission": "bypassPermissions", "why": "Repository lives on box", "continues": from,
 		"continues_why": "Replacing previous Agent",
 	}
 	if launcher != "" {
@@ -88,24 +82,13 @@ func TestContinuationStopsAndReleasesNativeAgyRuntimeSession(t *testing.T) {
 			e.f.launcherList = companionLaunchers()
 			closeable := true
 			e.sessions("box", proto.Session{
-				SessionID:        agyID,
-				Agent:            "agy",
-				Launcher:         "agy",
-				SourceKind:       proto.SourceRuntime,
-				SourceInstanceID: "agy",
-				Status:           status,
+				SessionID: agyID, Agent: "agy", Launcher: "agy", SourceKind: proto.SourceRuntime, SourceInstanceID: "agy", Status: status,
 				Capabilities: &proto.SessionCapabilities{
-					Read:      true,
-					Send:      true,
-					Interrupt: true,
-					Close:     &closeable,
-					Terminal:  false,
+					Read: true, Send: true, Interrupt: true, Close: &closeable, Terminal: false,
 				},
 			})
 			putTodo(e.s, Todo{
-				ID:     "todo_agy",
-				Title:  "Native AGY continuation",
-				Origin: "m1",
+				ID: "todo_agy", Title: "Native AGY continuation", Origin: "m1",
 				Agents: []TodoAgent{{MachineID: "box", SessionID: agyID, Agent: "agy"}},
 			})
 			brief, err := e.s.ensureTaskBrief(context.Background(), todoNow(e.s, "todo_agy"))
@@ -180,12 +163,9 @@ func TestContinuationStopsAndReleasesOtherNonClaudeRuntimes(t *testing.T) {
 				e := newThreadEnv(t, nil)
 				closeable := true
 				e.sessions("box", proto.Session{
-					SessionID:        tc.sid,
-					Agent:            tc.agent,
-					SourceKind:       proto.SourceRuntime,
-					SourceInstanceID: tc.instance,
-					Status:           proto.StatusWorking,
-					Capabilities:     &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Close: &closeable},
+					SessionID: tc.sid, Agent: tc.agent, SourceKind: proto.SourceRuntime, SourceInstanceID: tc.instance,
+					Status:       proto.StatusWorking,
+					Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Close: &closeable},
 				})
 				putTodo(e.s, Todo{ID: "todo_rt", Title: "Runtime task", Origin: "m1",
 					Agents: []TodoAgent{{MachineID: "box", SessionID: tc.sid}}})
@@ -232,12 +212,9 @@ func TestContinuationStopsAndReleasesOtherNonClaudeRuntimes(t *testing.T) {
 				e := newThreadEnv(t, nil)
 				notCloseable := false
 				e.sessions("box", proto.Session{
-					SessionID:        tc.sid,
-					Agent:            tc.instance,
-					SourceKind:       proto.SourceRuntime,
-					SourceInstanceID: tc.instance,
-					Status:           tc.status,
-					Capabilities:     &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Close: &notCloseable},
+					SessionID: tc.sid, Agent: tc.instance, SourceKind: proto.SourceRuntime, SourceInstanceID: tc.instance,
+					Status:       tc.status,
+					Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Close: &notCloseable},
 				})
 				putTodo(e.s, Todo{ID: "todo_int", Title: "Interrupt-only task", Origin: "m1",
 					Agents: []TodoAgent{{MachineID: "box", SessionID: tc.sid}}})
@@ -389,11 +366,7 @@ func TestContinuationIdleReadOnlySession(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newThreadEnv(t, nil)
 			e.sessions("box", proto.Session{
-				SessionID:    sid,
-				Agent:        "claude",
-				SourceKind:   tc.source,
-				Status:       tc.status,
-				Capabilities: tc.capabilities,
+				SessionID: sid, Agent: "claude", SourceKind: tc.source, Status: tc.status, Capabilities: tc.capabilities,
 			})
 			putTodo(e.s, Todo{ID: todoID, Title: "Read-only predecessor", Origin: "m1",
 				Agents: []TodoAgent{{MachineID: "box", SessionID: sid, Agent: "claude"}}})
@@ -446,56 +419,35 @@ func TestContinuationRuntimeStopGuardsTerminalsAssistantsAndReadOnly(t *testing.
 		{
 			name: "terminal_backed_runtime_pi_in_pane",
 			row: proto.Session{
-				SessionID:    "pi-session-1",
-				Agent:        "pi",
-				SourceKind:   proto.SourceRuntime,
-				PaneID:       "w1:p1",
-				Status:       proto.StatusWorking,
+				SessionID: "pi-session-1", Agent: "pi", SourceKind: proto.SourceRuntime, PaneID: "w1:p1", Status: proto.StatusWorking,
 				Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Close: &closeTrue, Terminal: true},
 			},
-			stopErr:   &rpc.Error{Code: "no_terminal", Message: "this session belongs to another tool"},
-			wantFail:  true,
-			wantStops: 1,
+			stopErr: &rpc.Error{Code: "no_terminal", Message: "this session belongs to another tool"}, wantFail: true, wantStops: 1,
 		},
 		{
 			name: "herdr_pane_agy_keeps_terminal_via_stop",
 			row: proto.Session{
-				SessionID:    "agy-w1-p1",
-				Agent:        "agy",
-				PaneID:       "w1:p1",
-				Status:       proto.StatusIdle,
+				SessionID: "agy-w1-p1", Agent: "agy", PaneID: "w1:p1", Status: proto.StatusIdle,
 				Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Terminal: true},
 			},
-			stopErr:   nil,
-			wantFail:  false,
-			wantStops: 1,
+			stopErr: nil, wantFail: false, wantStops: 1,
 		},
 		{
 			name: "runtime_assistant_never_closed",
 			row: proto.Session{
-				SessionID:    "agy-33333333-4444-4555-8666-777777777777",
-				Agent:        "agy",
-				SourceKind:   proto.SourceRuntime,
-				Assistant:    true,
+				SessionID: "agy-33333333-4444-4555-8666-777777777777", Agent: "agy", SourceKind: proto.SourceRuntime, Assistant: true,
 				Status:       proto.StatusIdle,
 				Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Close: &closeTrue},
 			},
-			stopErr:   &rpc.Error{Code: "not_retirable", Message: "assistant conversations are not stopped"},
-			wantFail:  true,
-			wantStops: 1,
+			stopErr: &rpc.Error{Code: "not_retirable", Message: "assistant conversations are not stopped"}, wantFail: true, wantStops: 1,
 		},
 		{
 			name: "readonly_runtime_fails_closed",
 			row: proto.Session{
-				SessionID:    "dsh-readonly-1",
-				Agent:        "dsh",
-				SourceKind:   proto.SourceRuntime,
-				Status:       proto.StatusWorking,
+				SessionID: "dsh-readonly-1", Agent: "dsh", SourceKind: proto.SourceRuntime, Status: proto.StatusWorking,
 				Capabilities: &proto.SessionCapabilities{Read: true, Close: &closeFalse, Interrupt: false},
 			},
-			stopErr:   &rpc.Error{Code: "no_terminal", Message: "this session belongs to another tool"},
-			wantFail:  true,
-			wantStops: 1,
+			stopErr: &rpc.Error{Code: "no_terminal", Message: "this session belongs to another tool"}, wantFail: true, wantStops: 1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -547,10 +499,7 @@ func TestContinuationRuntimeStopGuardsTerminalsAssistantsAndReadOnly(t *testing.
 		)
 		e := newThreadEnv(t, nil)
 		row := proto.Session{
-			SessionID:    paneID,
-			Agent:        "agy",
-			PaneID:       "w1:p1",
-			Status:       proto.StatusIdle,
+			SessionID: paneID, Agent: "agy", PaneID: "w1:p1", Status: proto.StatusIdle,
 			Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Terminal: true},
 		}
 		row.SetAliases([]string{convID})

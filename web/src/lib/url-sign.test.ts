@@ -126,6 +126,11 @@ describe("url-sign", () => {
     await fetchWithAuth("/api/v1/machines/m1/file/download?path=%2Fa.txt");
     const lastInit = fetchSpy.mock.calls[1][1] as RequestInit;
     expect((lastInit.headers as Headers).get("Authorization")).toBe(`Bearer ${state.currentToken}`);
+    const range = authHeaders({ Range: "bytes=4-9", "X-Persona-Client-Protocol": "1" });
+    expect(range.get("Range")).toBe("bytes=4-9");
+    expect(range.get("X-Persona-Client")).toBe("web/1");
+    expect(range.get("X-Persona-Client-Protocol")).toBe("2");
+    expect(range.get("X-Persona-Min-Hub-Protocol")).toBe("1");
     expect(authHeaders().get("Authorization")).toBe(`Bearer ${state.currentToken}`);
   });
 

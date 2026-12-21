@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -70,6 +72,19 @@ func TestAgyPaneListUsesCurrentNativeTurnEvidence(t *testing.T) {
 	// Typing the same prompt again cannot reuse a Stop from the previous turn.
 	agyTestAppend(t, file, `{"step_index":2,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:02Z","content":"Read the example"}`+"\n")
 	assert(proto.StatusDone, false, "")
+
+	// A cancelled ERROR_MESSAGE clears stale tool activity and drops NativeTurnVerified on Working without a Stop hook.
+	agyTestAppend(t, file, `{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2025-01-01T00:00:03Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 60"}}]}`+"\n")
+	seed(proto.StatusWorking)
+	report("PreInvocation", map[string]any{"initialNumSteps": 3})
+	assert(proto.StatusWorking, true, "")
+	agyTestAppend(t, file, `{"step_index":4,"type":"ERROR_MESSAGE","source":"MODEL","status":"CANCELLED","created_at":"2025-01-01T00:00:04Z","error":"Cancelled"}`+"\n")
+	assert(proto.StatusWorking, false, "")
+	for _, row := range listSessions(t, n) {
+		if row.SessionID == agyTestRow && row.Activity != "" {
+			t.Fatalf("cancelled turn retained stale Activity %q", row.Activity)
+		}
+	}
 }
 
 func TestAgyPaneListMergesRuntimeRowTurnError(t *testing.T) {
@@ -170,20 +185,18 @@ func TestAgyPaneListReportsTranscriptErrorMessageAndClearsOnNextTurn(t *testing.
 
 	// Working panes suppress the trailing transcript error until the turn settles.
 	seed(proto.StatusWorking)
-	if working := paneRow(); working.TurnError != "" || working.TurnErrorKind != "" {
-		t.Fatalf("working pane row leaked transcript error: (%q, %q)", working.TurnError, working.TurnErrorKind)
+	if w := paneRow(); w.TurnError != "" || w.TurnErrorKind != "" {
+		t.Fatalf("working pane row leaked transcript error: (%q, %q)", w.TurnError, w.TurnErrorKind)
 	}
-
 	// Interrupted-stream and cancelled ERROR_MESSAGE steps are ignored, matching map.js.
 	agyTestAppend(t, file,
 		`{"step_index":3,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:03Z","content":"Retry"}`+"\n"+
 			`{"step_index":4,"type":"ERROR_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2025-01-01T00:00:04Z","error":"The stream was interrupted. Please continue the task you were working on."}`+"\n"+
 			`{"step_index":5,"type":"ERROR_MESSAGE","source":"MODEL","status":"CANCELLED","created_at":"2025-01-01T00:00:05Z","error":"Cancelled request"}`+"\n")
 	seed(proto.StatusDone)
-	if ignored := paneRow(); ignored.TurnError != "" || ignored.TurnErrorKind != "" {
-		t.Fatalf("interrupted/cancelled ERROR_MESSAGE set TurnError: (%q, %q)", ignored.TurnError, ignored.TurnErrorKind)
+	if ig := paneRow(); ig.TurnError != "" || ig.TurnErrorKind != "" {
+		t.Fatalf("interrupted/cancelled ERROR_MESSAGE set TurnError: (%q, %q)", ig.TurnError, ig.TurnErrorKind)
 	}
-
 	// Permanent auth errors classify as TurnErrorUser before any planner work (TurnErrorAfterWork=false).
 	agyTestAppend(t, file,
 		`{"step_index":6,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:06Z","content":"Try again"}`+"\n"+
@@ -208,41 +221,14 @@ func TestAgyPaneListReportsTranscriptErrorMessageAndClearsOnNextTurn(t *testing.
 }
 
 func TestClassifyAgyTurnErrorKindQuotaAndTransient(t *testing.T) {
-	cases := []struct {
-		name string
-		text string
-		want string
-	}{
-		{
-			name: "individual quota with RESOURCE_EXHAUSTED 429",
-			text: "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h30m.",
-			want: proto.TurnErrorUsageLimit,
-		},
-		{
-			name: "account budget exhausted with RESOURCE_EXHAUSTED 429",
-			text: "⚠ RESOURCE_EXHAUSTED (code 429): Account budget exhausted. Resets in 30m.",
-			want: proto.TurnErrorUsageLimit,
-		},
-		{
-			name: "third-party quota without warning icon",
-			text: "RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Resets in 48h.",
-			want: proto.TurnErrorUsageLimit,
-		},
-		{
-			name: "signed-out UNAUTHENTICATED status",
-			text: "⚠ UNAUTHENTICATED (code 401): Please sign in again.",
-			want: proto.TurnErrorUser,
-		},
-		{
-			name: "503 UNAVAILABLE remains transient",
-			text: "⚠ UNAVAILABLE (code 503): Slow down.",
-			want: proto.TurnErrorTransient,
-		},
-		{
-			name: "generic 429 rate limit remains transient",
-			text: "API Error: 429 Too Many Requests",
-			want: proto.TurnErrorTransient,
-		},
+	cases := []struct{ name, text, want string }{
+		{"individual quota with RESOURCE_EXHAUSTED 429", "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h30m.", proto.TurnErrorUsageLimit},
+		{"account budget exhausted with RESOURCE_EXHAUSTED 429", "⚠ RESOURCE_EXHAUSTED (code 429): Account budget exhausted. Resets in 30m.", proto.TurnErrorUsageLimit},
+		{"third-party quota without warning icon", "RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Resets in 48h.", proto.TurnErrorUsageLimit},
+		{"signed-out UNAUTHENTICATED status", "⚠ UNAUTHENTICATED (code 401): Please sign in again.", proto.TurnErrorUser},
+		{"503 UNAVAILABLE remains transient", "⚠ UNAVAILABLE (code 503): Slow down.", proto.TurnErrorTransient},
+		{"generic 429 rate limit remains transient", "API Error: 429 Too Many Requests", proto.TurnErrorTransient},
+		{"inline media budget is user", "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824", proto.TurnErrorUser},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,28 +237,31 @@ func TestClassifyAgyTurnErrorKindQuotaAndTransient(t *testing.T) {
 			}
 		})
 	}
-
-	// End-to-end pane list check: a transcript ERROR_MESSAGE carrying RESOURCE_EXHAUSTED (code 429) must classify
-	// as TurnErrorUsageLimit rather than TurnErrorTransient.
-	n, f, home := herdrNode(t)
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
-	a := agyTestAgent(agyTestPane, home, agyTestID)
-	a["agent_status"] = proto.StatusDone
-	seedAgents(t, n, f, a)
-	agyTestFile(t, n.agyDataRoot(), agyTestID,
-		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:00Z","content":"Run tests"}`+"\n"+
-			`{"step_index":1,"type":"ERROR_MESSAGE","source":"MODEL","status":"DONE","created_at":"2025-01-01T00:00:01Z","error":"⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h30m."}`+"\n")
-	var found bool
-	for _, row := range listSessions(t, n) {
-		if row.SessionID != agyTestRow {
-			continue
+	// End-to-end pane list checks:
+	// - quota 429 -> usage_limit; mediaresolve after tool work -> user + media_budget_exceeded + afterWork.
+	checkPane := func(lines, wantKind, wantCode string, wantAfterWork bool) {
+		t.Helper()
+		n, f, home := herdrNode(t)
+		t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+		a := agyTestAgent(agyTestPane, home, agyTestID)
+		a["agent_status"] = proto.StatusDone
+		seedAgents(t, n, f, a)
+		agyTestFile(t, n.agyDataRoot(), agyTestID, lines)
+		for _, row := range listSessions(t, n) {
+			if row.SessionID == agyTestRow {
+				if row.TurnErrorKind != wantKind || row.TurnErrorCode != wantCode || row.TurnErrorAfterWork != wantAfterWork {
+					t.Fatalf("pane row = (%q, %q, afterWork=%v, err=%q), want (%q, %q, %v)", row.TurnErrorKind, row.TurnErrorCode, row.TurnErrorAfterWork, row.TurnError, wantKind, wantCode, wantAfterWork)
+				}
+				return
+			}
 		}
-		found = true
-		if row.TurnErrorKind != proto.TurnErrorUsageLimit {
-			t.Fatalf("pane row TurnErrorKind = %q (err=%q), want %q", row.TurnErrorKind, row.TurnError, proto.TurnErrorUsageLimit)
-		}
-	}
-	if !found {
 		t.Fatal("missing AGY pane row")
 	}
+	checkPane(`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:00Z","content":"Run tests"}`+"\n"+
+		`{"step_index":1,"type":"ERROR_MESSAGE","source":"MODEL","status":"DONE","created_at":"2025-01-01T00:00:01Z","error":"⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h30m."}`+"\n", proto.TurnErrorUsageLimit, "", false)
+	checkPane(`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:00Z","content":"Inspect clips"}`+"\n"+
+		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2025-01-01T00:00:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"ffprobe clip.mov"}}]}`+"\n"+
+		`{"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2025-01-01T00:00:02Z","content":"duration=8.2s"}`+"\n"+
+		`{"step_index":3,"type":"ERROR_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2025-01-01T00:00:03Z","error":"resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824"}`+"\n",
+		proto.TurnErrorUser, proto.TurnErrorMediaBudgetExceeded, true)
 }

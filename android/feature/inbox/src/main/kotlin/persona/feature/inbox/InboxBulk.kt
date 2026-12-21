@@ -20,7 +20,14 @@ internal fun bulkTargets(groups: List<InboxGroup>, records: Map<String, InboxRec
 internal fun InboxRecord.doneTarget(): InboxDoneTarget = InboxDoneTarget(item.id, item.version, manager)
 
 /** The current view in words, for saying what Clean up all covers; null for the whole inbox. */
-internal fun bulkScope(res: Resources, section: String, sourceLabel: String?, kindLabel: String?, query: String): String? =
+internal fun bulkScope(
+    res: Resources,
+    section: String,
+    sourceLabel: String?,
+    kindLabel: String?,
+    query: String,
+    folderLabel: String? = null,
+): String? =
     listOfNotNull(
         when (section) {
             "action" -> res.getString(R.string.inbox_bay_needs_you); "fyi" -> res.getString(R.string.inbox_group_fyi)
@@ -28,6 +35,7 @@ internal fun bulkScope(res: Resources, section: String, sourceLabel: String?, ki
         },
         sourceLabel?.takeIf { it.isNotBlank() },
         kindLabel?.takeIf { it.isNotBlank() },
+        folderLabel?.takeIf { it.isNotBlank() },
         query.trim().takeIf { it.isNotEmpty() }?.let { res.getString(R.string.inbox_bulk_search, it) },
     ).joinToString(" · ").ifEmpty { null }
 

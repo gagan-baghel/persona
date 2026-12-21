@@ -6,7 +6,7 @@ vi.hoisted(() => {
 });
 
 import { markThumbFailed, Slots, thumbFailed, thumbSrc } from "./file-thumbs";
-import { thumbable } from "./files";
+import { thumbable } from "./file-panels";
 
 describe("which files get a thumbnail", () => {
   it("pictures, PDFs, videos and documents, as iOS asks", () => {

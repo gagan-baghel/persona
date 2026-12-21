@@ -83,24 +83,26 @@ func (c *Component) readChannelKeyInput(ctx context.Context, in proto.ChannelCon
 }
 
 // readChannelReference is reference's value for channel's key, asked of its provider now, and that provider's
-// extension. Errors are in the asker's words (the provider's *extmgr.SecretError among them).
+// extension. Errors are in the asker's words (the provider's *SecretResolutionError among them).
 func (c *Component) readChannelReference(ctx context.Context, reference, channel string) (value, provider string, err error) {
 	if _, ok := extension.ReferenceScheme(reference); !ok {
 		return "", "", i18n.Err("hub-extension_secrets.not_reference")
 	}
-	if c.host.SecretRefs() == nil {
+	refs := c.host.SecretRefs()
+	if refs == nil {
 		return "", "", noSecretProvider(reference)
 	}
-	p, ok := c.host.SecretRefs().SecretProviderOf(reference)
+	p, ok := refs.SecretProviderOf(reference)
 	if !ok {
 		return "", "", noSecretProvider(reference)
 	}
-	v, err := c.host.SecretRefs().ChannelSecret(ctx, reference, channel)
+	v, err := refs.ChannelSecret(ctx, reference, channel)
 	if err != nil {
 		return "", "", err
 	}
 	if v = strings.TrimSpace(v); v == "" || looksLikeReference(v) {
-		return "", "", i18n.Err("hub-extension_secrets.not_found", i18n.Args{"provider": p.Name})
+		message := i18n.Err("hub-extension_secrets.not_found", i18n.Args{"provider": p.Name})
+		return "", "", NewSecretResolutionError("not_found", 0, message, message)
 	}
 	return v, p.Extension, nil
 }
@@ -234,7 +236,7 @@ func (s *Component) channelKeyReference(c StoredChannel) (string, bool) {
 // may ask them) and, read, replaces the value the channel keeps, its fingerprint and rotated_at; differs says the value
 // is another one, and only then do the computers pull again (the channel's revision moves on). A failure changes
 // nothing: the value kept goes on working. Errors: errChannelNotFound, errChannelKeyManual, errChannelRevision (the
-// channel's key changed meanwhile, or revision is not the catalog's), the provider's (*extmgr.SecretError) or words.
+// channel's key changed meanwhile, or revision is not the catalog's), the provider's (*SecretResolutionError) or words.
 func (s *Component) rotateChannelKey(ctx context.Context, name string, revision *int64) (differs bool, err error) {
 	catalog, err := s.ReadChannelCatalog(ctx)
 	if err != nil {
@@ -270,7 +272,8 @@ func (s *Component) rotateChannelKey(ctx context.Context, name string, revision 
 	if j < 0 {
 		return false, errChannelNotFound
 	}
-	if got, ok := s.channelKeyReference(r.catalog[j]); !ok || got != ref {
+	// Two rotations can resolve the same reference concurrently, even without a catalog revision.
+	if got, ok := s.channelKeyReference(r.catalog[j]); !ok || got != ref || r.catalog[j].KeySealed != catalog[i].KeySealed {
 		return false, ErrChannelRevision
 	}
 	c := r.catalog[j]

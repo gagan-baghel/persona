@@ -31,7 +31,7 @@ class HubRestartTest {
     @Test fun theSocketUrlCarriesTheResumePoint() {
         Fixture().use { fixture ->
             val base = "https://hub.example:8443/".toHttpUrl()
-            val socket = "https://hub.example:8443/api/v1/ws?features=sessions_list%2Csessions_hierarchy%2Cextension_ui_stream_v1%2Capproval_mirrors%2Cpersona_contracts_v1%2Ctool_views%2Ccounts_view%2Cws_snapshot_pages_v1%2Cui_placements_v1%2Csession_live"
+            val socket = "https://hub.example:8443/api/v1/ws?features=sessions_list%2Csessions_hierarchy%2Cextension_ui_stream_v1%2Capproval_mirrors%2Cpersona_contracts_v1%2Ctool_views%2Ccounts_view%2Cws_snapshot_pages_v1%2Cui_placements_v1%2Csession_live%2Ctodo_send_state"
             assertEquals(socket, (fixture.connection.socketUrl(base, null).toString()).zhAny())
             assertEquals("$socket&event_stream=s%201&event_seq=42",
                 (fixture.connection.socketUrl(base, "s 1" to 42L).toString()).zhAny())
@@ -42,7 +42,7 @@ class HubRestartTest {
         Fixture().use { fixture ->
             fixture.hello = { """{"type":"hello","hub_id":"test-hub","event_stream":"s1","event_seq":5,"resumed":false}""" }
             val first = fixture.start()
-            assertEquals("sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,persona_contracts_v1,tool_views,counts_view,ws_snapshot_pages_v1,ui_placements_v1,session_live", first.request.url.queryParameter("features"))
+            assertEquals("sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,persona_contracts_v1,tool_views,counts_view,ws_snapshot_pages_v1,ui_placements_v1,session_live,todo_send_state", first.request.url.queryParameter("features"))
             assertNull(first.request.url.queryParameter("event_stream"))
             assertFalse(fixture.connection.resumed)
             assertEquals("s1" to 5L, (fixture.connection.resumePoint).zhAny())
@@ -548,6 +548,34 @@ class HubRestartTest {
             stuck.complete(Unit)
             fixture.pump(100)
             assertEquals(listOf("TodosEvent", "InboxEvent", "Hello"), got)
+        }
+        Unit
+    }
+
+    @Test fun aSocketThatStartsOverKeepsAnAcceptedReminderWhileDroppingStaleState() = runBlocking {
+        // #28878: a refetch on Online rebuilds the old socket's state, but no snapshot holds a reminder it already took.
+        Fixture().use { fixture ->
+            val first = fixture.start()
+            val stuck = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val got = mutableListOf<String>()
+            val watcher = CoroutineScope(StandardTestDispatcher(fixture.scheduler) + Job()).launch {
+                fixture.connection.events.collect { got += it::class.simpleName.orEmpty(); stuck.await() }
+            }
+            try {
+                fixture.scheduler.runCurrent()
+                first.receive("""{"event_seq":2,"type":"todos"}""")
+                first.receive("""{"event_seq":3,"type":"inbox"}""")
+                first.receive("""{"type":"notify","kind":"assistant","machine_id":"machine","session_id":"conversation","title":"Reminder","body":"Ready"}""")
+                first.receive("""{"event_seq":4,"type":"inbox"}""")
+                fixture.pump(100)
+                first.close(1001, "hub restarting")
+                fixture.pump(2_000)
+                fixture.awaitSocket(2)
+                assertFalse(fixture.connection.resumed)
+                stuck.complete(Unit)
+                fixture.pump(100)
+                assertEquals(listOf("TodosEvent", "InboxEvent", "NotifyEvent", "Hello"), got)
+            } finally { watcher.cancel() }
         }
         Unit
     }

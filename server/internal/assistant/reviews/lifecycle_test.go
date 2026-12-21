@@ -252,7 +252,10 @@ func TestWeeklyMarketLifecycle(test *testing.T) {
 		before := savedState(test, database)
 		client.admin(test, "DELETE", weeklyAdmin, "", 200)
 		checkUninstalled(test, database, dir, 1)
+		checkHistory()
+		client.rejectForeignRead(test)
 		client.handoff(test)
+		checkHistory()
 		reinstalled := weeklyRow(test, database, extension.SourceInstalled, false)
 		var retained struct {
 			Items []db.ExtensionStorageRetained `json:"items"`
@@ -386,5 +389,111 @@ func TestWeeklyMarketRollbackDuringCall(test *testing.T) {
 	checkWeekly(test, database.QueryRow(ctx, `SELECT (SELECT count(*) FROM appointment_call_receipts), (SELECT count(*) FROM urgent_calls)`).Scan(&receipts, &calls))
 	if receipts != 1 || calls != 1 || host.phone.rings.Load() != 1 || attempts.Load() < 2 {
 		test.Fatalf("receipts=%d calls=%d rings=%d attempts=%d", receipts, calls, host.phone.rings.Load(), attempts.Load())
+	}
+}
+
+func TestWeeklyPurgeRetainedOffline(test *testing.T) {
+	bundle := weeklyPackage(test)
+	for _, scenario := range []string{"immediate", "restart", "reinstall"} {
+		test.Run(scenario, func(test *testing.T) {
+			database := reviewDatabase(test)
+			dir := weeklyHome(test)
+			putLegacy(test, database, "modules", db.ModuleSwitch{Disabled: []string{WeeklyID}})
+			putLegacy(test, database, "weekly_review.review.2026-W40", assistantwire.WeeklyReview{
+				ID: "2026-W40", State: "ready", Version: 1, Title: "Saved review",
+			})
+			ca, offline := weeklyMarketServer(test, database, bundle, false)
+			var installed extension.Record
+			purge := func(test *testing.T, client *weeklyClient) {
+				test.Helper()
+				var retained struct {
+					Items []db.ExtensionStorageRetained
+				}
+				checkWeekly(test, json.Unmarshal(client.admin(test, "GET", weeklyAdmin+"storage/retained", "", 200), &retained))
+				if len(retained.Items) != 1 || !retained.Items[0].Generation.Equal(installed.InstalledAt) {
+					test.Fatalf("missing retired installation: %+v", retained.Items)
+				}
+				item := retained.Items[0]
+				body := fmt.Sprintf(`{"source":%q,"generation":%q}`, item.ID, item.Generation.Format(time.RFC3339Nano))
+				for _, want := range []bool{true, false} {
+					var result struct{ Purged bool }
+					checkWeekly(test, json.Unmarshal(client.admin(test, "POST", weeklyAdmin+"storage/purge", body, 200), &result))
+					if result.Purged != want {
+						test.Fatalf("purged=%t, want %t", result.Purged, want)
+					}
+				}
+				var clear bool
+				checkWeekly(test, database.QueryRow(test.Context(), `SELECT NOT EXISTS(SELECT FROM extension_storage_spaces WHERE extension_key=$1 AND retained)
+					AND NOT EXISTS(SELECT FROM extension_retained_settings WHERE extension_key=$1)
+					AND NOT EXISTS(SELECT FROM extension_import_sources WHERE extension_key=$1)
+					AND EXISTS(SELECT FROM settings WHERE key=$2 AND value='true')`, WeeklyID, weeklyMarker).Scan(&clear))
+				if !clear {
+					test.Fatal("retained state survived purge or migration marker lost")
+				}
+				if scenario == "reinstall" {
+					return
+				}
+				for _, root := range []string{"data", "backups"} {
+					if _, err := os.Stat(filepath.Join(dir, "extensions", root, WeeklyID)); !errors.Is(err, os.ErrNotExist) {
+						test.Fatalf("purge left %s: %v", root, err)
+					}
+				}
+				client.checkAlias(test, false)
+				checkWorker(test, dir, false)
+			}
+			if !test.Run("handoff", func(test *testing.T) {
+				client := startWeeklyAt(test, database, time.UTC, nil, dir, ca)
+				client.handoff(test)
+				installed = weeklyRow(test, database, extension.SourceInstalled, false)
+				if scenario != "reinstall" {
+					offline()
+				}
+				for _, root := range []string{"data", "backups"} {
+					path := filepath.Join(dir, "extensions", root, WeeklyID)
+					checkWeekly(test, os.MkdirAll(path, 0700))
+					checkWeekly(test, os.WriteFile(filepath.Join(path, "history"), []byte("saved"), 0600))
+				}
+				client.admin(test, "DELETE", weeklyAdmin, "", 200)
+				checkUninstalled(test, database, dir, 1)
+				switch scenario {
+				case "immediate":
+					purge(test, client)
+				case "reinstall":
+					client.handoff(test)
+					offline()
+					client.admin(test, "PUT", weeklyAdmin+"sandbox", `{"enabled":false}`, 200)
+					checkWeekly(test, client.Switch(test.Context(), assistantwire.ModuleSwitchUpdate{Module: WeeklyID, State: "enabled"}, "test"))
+					client.send(test, "PUT", weeklySettingsPath, custom, "full", 200)
+					live := weeklyRow(test, database, extension.SourceInstalled, true)
+					scope := weeklyScope(test, database, live)
+					for _, root := range []string{"data", "backups"} {
+						checkWeekly(test, os.WriteFile(filepath.Join(dir, "extensions", root, WeeklyID, "current"), []byte("live"), 0600))
+					}
+					purge(test, client)
+					if !reflect.DeepEqual(live, weeklyRow(test, database, extension.SourceInstalled, true)) || scope.Run != weeklyScope(test, database, live).Run {
+						test.Fatal("purge changed the new installation or restarted its worker")
+					}
+					var settings assistantwire.WeeklyReviewSettings
+					checkWeekly(test, json.Unmarshal(client.send(test, "GET", weeklySettingsPath, "", "answer", 200), &settings))
+					if settings.Time != "14:30" {
+						test.Fatal("purge lost the new preferences")
+					}
+					for _, root := range []string{"data", "backups"} {
+						b, err := os.ReadFile(filepath.Join(dir, "extensions", root, WeeklyID, "current"))
+						if err != nil || string(b) != "live" {
+							test.Fatal("purge changed new files", root, err)
+						}
+					}
+				}
+			}) || scenario != "restart" {
+				return
+			}
+			client := startWeeklyAt(test, database, time.UTC, nil, dir, "")
+			before := weeklyRow(test, database, extension.SourceBuiltin, false)
+			purge(test, client)
+			if !reflect.DeepEqual(before, weeklyRow(test, database, extension.SourceBuiltin, false)) {
+				test.Fatal("purge changed the disabled built-in")
+			}
+		})
 	}
 }

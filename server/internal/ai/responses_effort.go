@@ -56,7 +56,41 @@ func ResponsesRejectsOff(raw []byte, effort string) bool {
 		return false
 	}
 	problem := envelope.Error
-	message := strings.ToLower(problem.Message)
-	return problem.Param == "reasoning.effort" && (problem.Code == "unsupported_value" || problem.Code == "invalid_value") &&
-		strings.Contains(message, "none") && !strings.Contains(message, "ceiling")
+	return responsesOffRejectionDetail(problem.Code, problem.Param, problem.Message)
+}
+
+// responsesStreamRejectsOff checks a pre-text Responses SSE error/response.failed payload rejecting
+// reasoning.effort="none" so callers can retry once without the reasoning parameter.
+func responsesStreamRejectsOff(code, param, message, effort string) bool {
+	if !ChatNoThinking(effort) || isRecognizedErrorCode(code) {
+		return false
+	}
+	return responsesOffRejectionDetail(code, param, message)
+}
+
+func responsesOffRejectionDetail(code, param, message string) bool {
+	msg := strings.ToLower(strings.TrimSpace(message))
+	if msg == "" || strings.Contains(msg, "ceiling") {
+		return false
+	}
+	c := strings.ToLower(strings.TrimSpace(code))
+	if chatReasoningCeilingCode(c) {
+		return false
+	}
+	p := strings.ToLower(strings.TrimSpace(param))
+	if p == "reasoning.effort" {
+		return (c == "unsupported_value" || c == "invalid_value" || c == "invalid_request_error") && strings.Contains(msg, "none")
+	}
+	if p != "" {
+		return false
+	}
+	// Relays and SSE response.failed events often omit param ("reasoning.effort") and send a generic error code.
+	// Require an explicit unsupported-value rejection naming "none" alongside supported reasoning tiers or reasoning.
+	mentionsNone := strings.Contains(msg, "'none'") || strings.Contains(msg, `"none"`)
+	mentionsReasoning := strings.Contains(msg, "reasoning") ||
+		strings.Contains(msg, "'low'") || strings.Contains(msg, `"low"`) ||
+		strings.Contains(msg, "'medium'") || strings.Contains(msg, `"medium"`)
+	return mentionsNone && mentionsReasoning &&
+		(strings.Contains(msg, "unsupported value") || strings.Contains(msg, "invalid value") || c == "unsupported_value" || c == "invalid_value") &&
+		strings.Contains(msg, "not supported")
 }

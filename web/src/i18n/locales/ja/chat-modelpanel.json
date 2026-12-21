@@ -18,7 +18,7 @@
   "effort_model_fixed": "このモデルの思考レベルは変更できません。",
   "effort_terminal": "この Codex セッションには共有制御の接続がありません。実行元のターミナルで思考レベルを変更してください。",
   "switch_title": "このチャットの接続を切り替えますか？",
-  "switch_retained": "現在のエンジンは {engine} です。コンテキストを消去してもエンジンは変わりません。",
+  "switch_retained": "現在のエンジン：{engine}",
   "switch_current": "現在の接続：{name}",
   "switch_pending": "次のメッセージ（切り替え待ち）：{name}",
   "switch_next": "次のメッセージ：{name}",

@@ -701,8 +701,11 @@ final class TodoStore {
             return
         }
         guard !api.sameSettingsScope(as: placesRefused), listChanged || places == nil else { return }
+        // The task-workspace module route answers one manager's places; the legacy route is the hub's merged read.
+        // Use the module route only when the roster is read and there is one manager to ask (#34278).
+        let singleManager = managers.known() && managers.scope() == nil
         do {
-            let read = try await api.todoPlaces()
+            let read = try await api.todoPlaces(viaTaskWorkspaceModule: singleManager)
             guard generation == requested, !Task.isCancelled, read != places else { return }
             places = read
         } catch let error where TodoNotThere.matches(error) {
@@ -1185,7 +1188,8 @@ final class TodoStore {
             // No round to answer by (an ask from a newer manager the accept route cannot name): nothing went.
             throw APIError(status: 409, message: String(localized: "Already handled"), fields: ["code": TodoAskRefusal.stale])
         }
-        let work = try await api.acceptTodo(target, askedAt: round, option: a.option, response: a.response)
+        let work = try await api.acceptTodo(target, askedAt: round, option: a.option, response: a.response,
+                                            executionMode: a.executionMode, executionRevision: a.executionRevision)
         // it passed it while its Agent still runs something (#25811): the hub says so only then
         if let work {
             StillRunningNotice.show(work, title: byID[target]?.title ?? "", todoID: target, passed: true, group: AppModel.shared.hub?.group ?? "")

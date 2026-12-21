@@ -7,8 +7,8 @@ import { onOpenForward, type ForwardBatch, type ForwardChat, type ForwardPick } 
 import type { Item } from "../../lib/types";
 import { FORWARD_MOST, INCLUDE_KEY, messagePick, type MessagePick } from "../../lib/message-pick";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
-import { MessageActions } from "./MessageActions";
-import { PickBar, PickRow } from "./Picking";
+import { MessageActions } from "../shell/chat/MessageActions";
+import { PickBar, PickRow } from "../shell/chat/Picking";
 import { pickParts } from "./picking-parts";
 
 // Picking messages to forward at once (#3838): while the chat holds picks, each message with a Forward has a checkbox
@@ -18,7 +18,7 @@ import { pickParts } from "./picking-parts";
 const toast = vi.hoisted(() => vi.fn());
 const openShareImageMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast }));
-vi.mock("./share-image", () => ({ openShareImage: (...args: unknown[]) => openShareImageMock(...args) }));
+vi.mock("../shell/chat/share-image", () => ({ openShareImage: (...args: unknown[]) => openShareImageMock(...args) }));
 vi.hoisted(() => {
   window.matchMedia = ((query: string) => ({
     matches: false,

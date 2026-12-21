@@ -25,8 +25,9 @@ import { CommentBarOverlay } from "./CommentBarOverlay";
 import { useChatActions } from "./chat-actions";
 import { t } from "../../i18n";
 
-// Drawn only while an image is edited: its own chunk, fetched by the idle preload or the first edit (lib/lazy-page.ts).
-const ImageEditor = lazyPage(() => import("./ImageEditor").then((m) => m.ImageEditor), { idle: true });
+// Drawn only while an image is edited. Opening a viewer that offers Edit starts the fetch, so the editor is normally
+// ready without putting it on every cold app's idle tier. A failed preload is retried by the editor's first render.
+const ImageEditor = lazyPage(() => import("./ImageEditor").then((m) => m.ImageEditor));
 
 export interface ViewerImage {
   id: string;
@@ -117,6 +118,9 @@ export function ImageViewer({
   const [index, setIndex] = useState(() => Math.min(Math.max(start, 0), images.length - 1));
   const [view, setView] = useState<View>(IDENTITY);
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (attach) void ImageEditor.preload().catch(() => {});
+  }, [attach]);
   const [loadIssue, setLoadIssue] = useState<Record<string, "fallback" | "failed">>({});
   const chat = useChatActions();
   const [note, setNote] = useState<{ image: NonNullable<ViewerImage["image"]>; draftKey: string; number: number; anchor: CommentBarAnchor } | null>(null);
@@ -544,7 +548,14 @@ export function ImageViewer({
         />
       )}
       {editing && attach && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div role="status" data-editor-loading className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+              <Spinner size={20} />
+              <span className="sr-only">{t("common.loading")}</span>
+            </div>
+          }
+        >
           <ImageEditor
             src={cur.src}
             doneTitle={t("chat-imageviewer.add_to_composer")}

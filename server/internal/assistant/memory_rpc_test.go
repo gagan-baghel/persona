@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// assistant.memory (memory_rpc.go): an extension granted assistant.memory.read lists the assistant's own memory,
+// assistant.memory (memoryread): an extension granted assistant.memory.read lists the assistant's own memory,
 // never the health space's, with the frontmatter read and the text bounded.
 func TestExtensionMemoryListsTheAssistantsOwn(t *testing.T) {
 	s, f := conversationsService(t)
@@ -99,20 +99,5 @@ func TestExtensionMemoryBounds(t *testing.T) {
 	res = assistantwire.AssistantMemoryResult{}
 	if err := askConversations(t, s, assistantwire.MethodAssistantMemory, `{}`, &res); err != nil || res.Entries == nil || len(res.Entries) != 0 {
 		t.Fatalf("empty: %+v %v", res, err)
-	}
-}
-
-func TestMemoryFrontmatter(t *testing.T) {
-	for _, c := range []struct{ in, desc, typ string }{
-		{"---\ndescription: a\ntype: b\n---\nx", "a", "b"},
-		{"\xef\xbb\xbf---\r\ndescription: 'a: b'\r\n---\r\n", "a: b", ""}, // after a byte-order mark
-		{"---\nmetadata:\n  type: project\ndescription: d\n---", "d", "project"},
-		{"---\ndescription: never closed\n", "", ""},
-		{"text\n---\ndescription: not at the top\n---", "", ""},
-		{"", "", ""},
-	} {
-		if d, ty := memoryFrontmatter(c.in); d != c.desc || ty != c.typ {
-			t.Errorf("%q: %q %q, want %q %q", c.in, d, ty, c.desc, c.typ)
-		}
 	}
 }

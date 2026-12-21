@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
@@ -167,4 +168,47 @@ func (w waits) FoldDirection(d *modapi.BriefDirection) {
 		}
 	}
 	d.Waits, d.More = rows[:keep], len(rows)-keep
+}
+
+// DirectionIDs indexes the main conversation first, then each active supervisor in directory order.
+func DirectionIDs(main string, supervisors []string) ([]string, map[string]int) {
+	var ids []string
+	index := make(map[string]int, len(supervisors)+1)
+	for _, id := range append([]string{main}, supervisors...) {
+		if _, seen := index[id]; id != "" && !seen {
+			index[id] = len(ids)
+			ids = append(ids, id)
+		}
+	}
+	return ids, index
+}
+
+// WaitLine combines the board's elapsed time with the owner's local deadline.
+func WaitLine(l i18n.Lang, w modapi.BriefWait, elapsed string, loc *time.Location) string {
+	line := i18n.T(l, "assistant-briefing.wait_line", i18n.Args{"title": w.Title,
+		"kind": i18n.T(l, "assistant-briefing.wait_kind_"+w.Kind), "wait": elapsed})
+	if !w.Until.IsZero() {
+		line = i18n.T(l, "assistant-briefing.wait_until", i18n.Args{"line": line, "time": w.Until.In(loc).Format("2006-01-02 15:04")})
+	}
+	if w.Reason != "" && w.Kind != "private" {
+		line += " — " + w.Reason
+	}
+	return line
+}
+
+// FormatDisabledRoutines uses the same wait wording as the board. Legacy rows have no disable time.
+func FormatDisabledRoutines(l i18n.Lang, rows []modapi.BriefDisabledRoutine, elapsed func(time.Time) string) {
+	for i := range rows {
+		r := &rows[i]
+		args := i18n.Args{"title": r.Title, "direction": r.Direction}
+		if r.DisabledAt == nil {
+			r.Line = i18n.T(l, "assistant-briefing.disabled_unknown", args)
+		} else {
+			args["wait"] = elapsed(*r.DisabledAt)
+			r.Line = i18n.T(l, "assistant-briefing.disabled_line", args)
+		}
+	}
+	slices.SortFunc(rows, func(a, b modapi.BriefDisabledRoutine) int {
+		return cmp.Or(cmp.Compare(a.Direction, b.Direction), cmp.Compare(a.ID, b.ID))
+	})
 }

@@ -12,7 +12,6 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
@@ -35,7 +34,6 @@ func switchTestModule(t *testing.T, s *Service, id string, on bool) {
 
 func TestSecondOpinionBuildSurface(test *testing.T) {
 	service := newTestService(test, newFakeHub())
-	_, bundled := builtinext.LookupProgram("second-opinion")
 	if service.moduleKernel(test.Context()).Loaded("second-opinion") {
 		test.Fatal("legacy module still loaded")
 	}
@@ -45,8 +43,8 @@ func TestSecondOpinionBuildSurface(test *testing.T) {
 			count++
 		}
 	}
-	if bundled && count != 4 || !bundled && count != 0 {
-		test.Fatalf("bundled=%t, routes=%d", bundled, count)
+	if count != 4 {
+		test.Fatalf("reserved review routes=%d, want 4", count)
 	}
 }
 

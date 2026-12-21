@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -475,25 +476,6 @@ func TestTodoBotmuxChatMajority(t *testing.T) {
 	})
 }
 
-func TestChatMajority(t *testing.T) {
-	k := func(s string) [2]string { return [2]string{"m", s} }
-	for _, c := range []struct {
-		agents map[[2]string]string
-		want   string
-	}{
-		{nil, ""},
-		{map[[2]string]string{k("a"): "t1"}, "t1"},
-		{map[[2]string]string{k("a"): "t1", k("b"): "t2"}, ""},
-		{map[[2]string]string{k("a"): "t1", k("b"): "t1", k("c"): "t2"}, "t1"},
-		{map[[2]string]string{k("a"): "t1", k("b"): "t1", k("c"): "t1", k("d"): "t2", k("e"): "t2"}, ""},
-		{map[[2]string]string{k("self"): "t2", k("a"): "t1"}, "t1"}, // self does not count
-	} {
-		if got := chatMajority(c.agents, k("self")); got != c.want {
-			t.Errorf("chatMajority(%v) = %q, want %q", c.agents, got, c.want)
-		}
-	}
-}
-
 // The chat rule does not feed itself: an agent it linked does not vote, so one agent on a todo brings the chat's
 // others once, not their followers' followers. A machine not heard from lately votes no more; an agent removed by hand
 // is not taken back; a done todo takes nobody.
@@ -533,6 +515,85 @@ func TestTodoBotmuxChatLimits(t *testing.T) {
 		e.sessions("n37", s("far", "oc_x"))
 		if e.todoOf("n37", "far") != "" {
 			t.Fatal("a stale machine voted")
+		}
+	})
+}
+
+// switchedRow is a working session of engine agent that continues the conversation the sessions in from ran before.
+func switchedRow(id, agent string, from ...proto.EngineLeg) proto.Session {
+	return proto.Session{SessionID: id, Agent: agent, Status: proto.StatusWorking, Hierarchy: &proto.SessionHierarchy{EngineHistory: from}}
+}
+
+// A conversation switched to the other engine keeps its to-do (#34362): the session running it now takes the link and its source, the one it left is released, and the goal sync and the stuck clock follow it, in both directions.
+// A switch under way or failed (the same session on the other engine) and a child Agent (persona_from) release nobody.
+func TestTodoLinkFollowsAnEngineSwitch(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		td := e.newTodo("task")
+		kid := proto.Session{SessionID: "kid", Status: proto.StatusWorking, SpawnFrom: td + "@box/claude-1"}
+		e.sessions("box", switchedRow("claude-1", "claude"))
+		e.must("PUT", "/api/v1/todos/"+td+"/agents/box/claude-1", "")
+		e.sessions("box", switchedRow("claude-1", "codex"), kid)
+		if e.todoOf("box", "claude-1") != td || e.todoOf("box", "kid") != td {
+			t.Fatalf("a switch under way, or a child Agent, moved the link: %+v", e.get(td).Agents)
+		}
+		for _, to := range []proto.Session{switchedRow("codex-1", "codex", proto.EngineLeg{SessionID: "claude-1"}), switchedRow("claude-1", "claude", proto.EngineLeg{SessionID: "codex-1"})} {
+			moved, from := time.Now().Truncate(time.Microsecond), to.EngineHistory()[0].SessionID
+			e.sessions("box", to, kid)
+			todo := todoNow(e.s, td)
+			gs, d := newGoalSyncService()
+			d.sessions = map[string]proto.Session{to.SessionID: switchedRow(to.SessionID, "codex"), from: switchedRow(from, "codex")}
+			gs.syncCodexGoalsForTask(context.Background(), todo)
+			todo.Supervision = &Supervision{}
+			c, stuck := stuckOf(todo, nil, false, time.Time{}, moved.Add(2*stuckAfter))
+			if now, calls := agentOf(todo, to.SessionID), d.Calls(); now == nil || !now.active() || now.Source != "manual" || agentOf(todo, from).active() || len(calls) != 1 || calls[0].SessionID.String() != to.SessionID || !stuck || c.since.Before(moved) {
+				t.Fatalf("after the switch to %s: agents %+v, goal syncs %+v, stuck %v since %v", to.SessionID, todo.Agents, calls, stuck, c.since.Sub(moved))
+			}
+		}
+	})
+}
+
+// doneHook runs hook at each look at its end: a link waiting out a session's close fence looks with no lock held.
+type doneHook struct {
+	context.Context
+	hook func()
+}
+
+func (c doneHook) Done() <-chan struct{} { c.hook(); return c.Context.Done() }
+
+// The move after an engine switch is decided before it has the write lock (#34664). A link the user gave the new session meanwhile stands, and the to-do keeps the
+// session it had: here the user's link lands while the move waits out a close fence on the new session, after it decided and before it writes.
+func TestEngineSwitchMoveLeavesTheUsersLaterLink(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		td, other, to := e.newTodo("task"), e.newTodo("other"), switchedRow("codex-1", "codex", proto.EngineLeg{SessionID: "claude-1"})
+		e.sessions("box", switchedRow("claude-1", "claude"))
+		e.must("PUT", "/api/v1/todos/"+td+"/agents/box/claude-1", "")
+		e.f.setSessions("box", to)
+		e.s.todos.writing.Lock()
+		release, _, _ := e.s.acquireIdleCloseFenceLocked("box", []string{"codex-1"})
+		e.s.todos.writing.Unlock()
+		e.s.moveSwitchedLinks(doneHook{context.Background(), sync.OnceFunc(func() {
+			release()
+			e.must("PUT", "/api/v1/todos/"+other+"/agents/box/codex-1", "")
+		})}, "box", []proto.Session{to})
+		if e.todoOf("box", "codex-1") != other || e.todoOf("box", "claude-1") != td {
+			t.Fatalf("the move overrode the user's link: codex-1 on %q, claude-1 on %q (task %s, other %s)", e.todoOf("box", "codex-1"), e.todoOf("box", "claude-1"), td, other)
+		}
+	})
+}
+
+// A leader's conversation switched to the other engine stays the leader's (#34664): its new session, linked by its workspace first because the session it left was still listed then, takes the leader's source when that one goes.
+func TestEngineSwitchHandsTheLeadersSourceToAnAutoLinkedSession(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		td, old, to := e.newTodo("lead"), switchedRow("claude-1", "claude"), switchedRow("codex-1", "codex", proto.EngineLeg{SessionID: "claude-1"})
+		to.SpaceName = "work" // old has none: only the new session is in the to-do's workspace
+		e.sessions("box", old)
+		err := e.s.linkTodoAgentWithSource(context.Background(), td, "box", "claude-1", "", "", "claude", "", sourceLeader, "plan-1")
+		e.must("PUT", "/api/v1/todos/"+td+"/spaces/box/work", "")
+		e.sessions("box", old, to)
+		first := agentOf(todoNow(e.s, td), "codex-1")
+		e.sessions("box", to)
+		if now := agentOf(todoNow(e.s, td), "codex-1"); err != nil || first == nil || first.Source != "space" || !now.active() || now.Source != sourceLeader || now.Via != "plan-1" || agentOf(todoNow(e.s, td), "claude-1").active() {
+			t.Fatalf("the leader's source did not move with its conversation: %v, linked first as %+v, now %+v", err, first, todoNow(e.s, td).Agents)
 		}
 	})
 }

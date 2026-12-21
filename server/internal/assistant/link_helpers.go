@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -24,7 +25,7 @@ func (s *Service) openButton(ctx context.Context, machine, session string) botca
 // a link to it says; "" when the hub has no http(s) address for it.
 func (s *Service) openLink(ctx context.Context, machine, session string) (label, web string) {
 	st, _ := s.larkModule().StatusKept(ctx)
-	web = strings.TrimRight(strings.TrimSpace(st.PublicURL), "/")
+	web = outboundtext.WebBase(s.hello(ctx).PublicURL, st.PublicURL)
 	if session != "" {
 		web = sessionLink(web, machine, session, s.isAssistantConversation(ctx, machine, session))
 	}
@@ -79,61 +80,22 @@ func (s *Service) todoPageButton(ctx context.Context, id string) (botcard.Button
 	return botcard.PageBtn(i18n.T(s.botLang(ctx), "assistant-feishu_cards.link_todo"), u), u
 }
 
-// sameWebURL reports whether a and b refer to the same http(s) target after lowercasing scheme and host and ignoring
-// a trailing slash on the path (used to deduplicate external evidence links against the Persona to-do button).
-func sameWebURL(a, b string) bool {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	ua, errA := url.Parse(a)
-	ub, errB := url.Parse(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	norm := func(u *url.URL) string {
-		cp := *u
-		cp.Scheme = strings.ToLower(cp.Scheme)
-		cp.Host = strings.ToLower(cp.Host)
-		cp.Path = strings.TrimRight(cp.Path, "/")
-		cp.RawPath = strings.TrimRight(cp.RawPath, "/")
-		return cp.String()
-	}
-	return norm(ua) == norm(ub)
-}
-
 // linkNamer names a link's button by what it opens (botcard.RenderAnswerWith): a page of the hub's web app by the
 // page, a Feishu document as one, any other site by its name.
 func (s *Service) linkNamer(ctx context.Context) func(*url.URL) string {
 	st, _ := s.larkModule().StatusKept(ctx)
-	return linkNamer(s.botLang(ctx), st.PublicURL)
+	return outboundtext.LinkNamer(s.botLang(ctx), outboundtext.WebBase(s.hello(ctx).PublicURL, st.PublicURL))
 }
 
-// feishuDocLink: a Feishu (Lark) document, sheet, base or wiki page.
-func feishuDocLink(host, path string) bool {
-	if !strings.HasSuffix(host, ".feishu.cn") && !strings.HasSuffix(host, ".larksuite.com") && !strings.HasSuffix(host, ".larkoffice.com") {
-		return false
-	}
-	for _, p := range []string{"/docx/", "/docs/", "/wiki/", "/sheets/", "/base/", "/mindnotes/", "/slides/"} {
-		if strings.HasPrefix(path, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// webBase is the hub's web app (hub.json's public_url) without the trailing slash, "" when the hub does not say.
-// It only reads feishu.status (which carries the address whether the bot is on or not): unlike feishuStatus it
-// does not reconcile the bot's chat state, so the snapshot does not touch it.
+// webBase is the hub's web app (hub.json's public_url) without the trailing slash, "" when the hub does not say:
+// the hub's own, from its hello (#36081), else (an older hub) this manager's copy, read through feishu.status alone,
+// which carries it whether the bot is on or not and, unlike feishuStatus, does not reconcile the bot's chat state.
 func (s *Service) webBase(ctx context.Context) string {
-	var st FeishuStatus
-	if err := s.appCall(ctx, AppFeishu, FeishuStatusGet, map[string]any{}, &st); err != nil {
+	st := FeishuStatus{PublicURL: s.hello(ctx).PublicURL}
+	if st.PublicURL == "" && s.appCall(ctx, AppFeishu, FeishuStatusGet, map[string]any{}, &st) != nil {
 		return ""
 	}
-	return strings.TrimRight(strings.TrimSpace(st.PublicURL), "/")
+	return outboundtext.WebBase(st.PublicURL, "")
 }
 
 // sessionLink is a conversation's page in the web app at web; "" when web is.
@@ -156,29 +118,5 @@ func todoLink(web, id string) string {
 }
 
 func linkNamer(l i18n.Lang, web string) func(*url.URL) string {
-	host := ""
-	if w, err := url.Parse(strings.TrimSpace(web)); err == nil {
-		host = strings.ToLower(w.Host)
-	}
-	return func(u *url.URL) string {
-		if host != "" && strings.ToLower(u.Host) == host {
-			p := u.Path
-			switch {
-			case strings.HasPrefix(p, "/persona/") || strings.HasPrefix(p, "/s/"):
-				return i18n.T(l, "assistant-feishu_cards.link_conversation")
-			case strings.HasPrefix(p, "/todos/"):
-				return i18n.T(l, "assistant-feishu_cards.link_todo")
-			case p == "/inbox" || strings.HasPrefix(p, "/inbox/"):
-				return i18n.T(l, "assistant-feishu_cards.link_inbox")
-			case p == "/kb" || strings.HasPrefix(p, "/kb/"):
-				return i18n.T(l, "assistant-feishu_cards.link_knowledge")
-			}
-			return i18n.T(l, "assistant-feishu_cards.open_web")
-		}
-		site := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-		if feishuDocLink(site, u.Path) {
-			return i18n.T(l, "assistant-feishu_cards.link_feishu_doc")
-		}
-		return i18n.T(l, "assistant-feishu_cards.link_site", i18n.Args{"site": site})
-	}
+	return outboundtext.LinkNamer(l, web)
 }

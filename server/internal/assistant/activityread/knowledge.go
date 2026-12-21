@@ -136,7 +136,7 @@ func Meetings(store *kb.Store, from, to time.Time, limit int) ([]wire.ActivityMi
 	slices.SortStableFunc(recordings, func(left, right *kb.Recording) int { return right.StartedAt.Compare(left.StartedAt) })
 	var out []wire.ActivityMinutes
 	for _, recording := range recordings {
-		if !recording.IsMeeting() || recording.StartedAt.Before(from) || !recording.StartedAt.Before(to) || tagged(recording.Tagging) ||
+		if !recording.IsMeeting() || !recording.HasClock() || recording.StartedAt.Before(from) || !recording.StartedAt.Before(to) || tagged(recording.Tagging) ||
 			linked(store, recording.Items) || hiddenMeeting(store, recording.Meeting) || hiddenMeeting(store, recording.ImportedMeeting) {
 			continue
 		}
@@ -168,6 +168,9 @@ func Meetings(store *kb.Store, from, to time.Time, limit int) ([]wire.ActivityMi
 }
 
 func tagged(tags kb.Tagging) bool {
+	if slices.ContainsFunc(tags.SensitiveCategories, kbwire.IsSensitiveCategory) {
+		return true
+	}
 	return slices.ContainsFunc(tags.Tags, func(tag string) bool {
 		return kbwire.IsSensitiveCategory(tag) || strings.TrimSpace(tag) == "健康" // i18n-ignore: legacy archive tag
 	})

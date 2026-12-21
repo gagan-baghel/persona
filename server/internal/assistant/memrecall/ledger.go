@@ -83,7 +83,8 @@ type sessionSlot struct {
 	tier1Bytes int
 	turnQuery  string
 	turnCwd    string
-	elem       *list.Element // guarded by TurnRecallLedger.mu
+	fatigue    turnFatigueCooler // guarded by sessionSlot.mu
+	elem       *list.Element     // guarded by TurnRecallLedger.mu
 }
 
 // NewTurnRecallLedger returns a TurnRecallLedger capped at maxSessions (defaulting to
@@ -181,6 +182,7 @@ func (l *TurnRecallLedger) BeginTurnWithContext(session string, delivered *TurnD
 	slot.tier1Bytes = 0
 	slot.turnQuery = strings.TrimSpace(query)
 	slot.turnCwd = strings.TrimSpace(cwd)
+	beginTurnFatigue(session, slot)
 	return slot.turnGen
 }
 
@@ -247,9 +249,9 @@ func (l *TurnRecallLedger) SessionCount() int {
 	return len(l.slots)
 }
 
-func neverDelivered(_, _ string) bool { return false }
-func noopCommit(_, _ string)          {}
-func noopAddTier1(int)                {}
+func neverDeliveredSubjects(_, _ string, _ []string) bool { return false }
+func noopCommit(_, _ string)                              {}
+func noopAddTier1(int)                                    {}
 
 // SelectAndCommit runs selectFn under session's fine-grained mutex so concurrent
 // decisions_query calls atomically check already-delivered entries, reserve their
@@ -286,27 +288,71 @@ func (l *TurnRecallLedger) SelectAndCommitWithTier1(
 	if selectFn == nil {
 		return false
 	}
+	return l.selectAndCommitWithTier1Subjects(session, func(
+		delivered func(id, normText string, subjects []string) bool,
+		commit func(id, normText string),
+		tier1Used int,
+		addTier1Bytes func(n int),
+	) {
+		selectFn(func(id, normText string) bool {
+			return delivered(id, normText, nil)
+		}, commit, tier1Used, addTier1Bytes)
+	})
+}
+
+func (l *TurnRecallLedger) selectAndCommitWithSubjects(
+	session string,
+	selectFn func(delivered func(id, normText string, subjects []string) bool, commit func(id, normText string)),
+) bool {
+	if selectFn == nil {
+		return false
+	}
+	return l.selectAndCommitWithTier1Subjects(session, func(
+		delivered func(id, normText string, subjects []string) bool,
+		commit func(id, normText string),
+		_ int,
+		_ func(int),
+	) {
+		selectFn(delivered, commit)
+	})
+}
+
+func (l *TurnRecallLedger) selectAndCommitWithTier1Subjects(
+	session string,
+	selectFn func(
+		delivered func(id, normText string, subjects []string) bool,
+		commit func(id, normText string),
+		tier1Used int,
+		addTier1Bytes func(n int),
+	),
+) bool {
+	if selectFn == nil {
+		return false
+	}
 	session = strings.TrimSpace(session)
 	if l == nil || session == "" {
-		selectFn(neverDelivered, noopCommit, 0, noopAddTier1)
+		selectFn(neverDeliveredSubjects, noopCommit, 0, noopAddTier1)
 		return false
 	}
 	slot := l.lookupSlot(session)
 	if slot == nil {
-		selectFn(neverDelivered, noopCommit, 0, noopAddTier1)
+		selectFn(neverDeliveredSubjects, noopCommit, 0, noopAddTier1)
 		return false
 	}
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	if slot.turnGen == 0 {
-		selectFn(neverDelivered, noopCommit, 0, noopAddTier1)
+		selectFn(neverDeliveredSubjects, noopCommit, 0, noopAddTier1)
 		return false
 	}
-	delivered := func(id, normText string) bool {
+	delivered := func(id, normText string, subjects []string) bool {
 		if id = strings.TrimSpace(id); id != "" && slot.delivered[id] {
 			return true
 		}
 		if normText = strings.TrimSpace(normText); normText != "" && slot.normTexts[normText] {
+			return true
+		}
+		if turnFatigueSuppressed(slot, id, normText, subjects) {
 			return true
 		}
 		return false
@@ -318,6 +364,7 @@ func (l *TurnRecallLedger) SelectAndCommitWithTier1(
 		if normText = strings.TrimSpace(normText); normText != "" {
 			slot.normTexts[normText] = true
 		}
+		turnFatigueCommit(slot, id, normText)
 	}
 	addTier1 := func(n int) {
 		if n > 0 {

@@ -230,7 +230,7 @@ func TestRotateChannelKey(t *testing.T) {
 	vault.away = nil
 	delete(vault.values, vaultChannelRef)
 	vault.mu.Unlock()
-	if code, raw := launcherCall(t, mux, "POST", "/api/v1/execution/channels/gw/rotate-key", ""); code != 409 || !strings.Contains(raw, `"secret_code":"not_found"`) {
+	if code, raw := launcherCall(t, mux, "POST", "/api/v1/execution/channels/gw/rotate-key", ""); code != 409 || !strings.Contains(raw, `"secret_code":"not_found"`) || !strings.Contains(raw, `"kept":true`) {
 		t.Fatalf("gone = %d %s", code, raw)
 	}
 	if after := storedChannelNamed(t, s, "gw"); after.KeySealed != rotated.KeySealed || after.Updated != rotated.Updated {

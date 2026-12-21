@@ -47,28 +47,12 @@ func TestResolveInteractionSessionTitlePrioritizesRealTitles(t *testing.T) {
 	ft.s.todos.mu.Lock()
 	ft.s.todos.loaded = true
 	ft.s.todos.todos = map[string]*Todo{
-		"todo-1": {
-			ID:        "todo-1",
-			Title:     "Ship approval targeting",
-			Origin:    "dir-1",
-			CreatedAt: time.Now().UTC(),
-			UpdatedAt: time.Now().UTC(),
-			Agents:    []TodoAgent{{MachineID: "mac", SessionID: "agent-todo", LinkedAt: time.Now().UTC()}},
-		},
-		"todo-2": {
-			ID:        "todo-2",
-			Title:     "Audit release checklist",
-			CreatedAt: time.Now().UTC(),
-			UpdatedAt: time.Now().UTC(),
-			Agents:    []TodoAgent{{MachineID: "mac", SessionID: "agent-personal-todo", LinkedAt: time.Now().UTC()}},
-		},
+		"todo-1": {ID: "todo-1", Title: "Ship approval targeting", Origin: "dir-1", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), Agents: []TodoAgent{{MachineID: "mac", SessionID: "agent-todo", LinkedAt: time.Now().UTC()}}},
+		"todo-2": {ID: "todo-2", Title: "Audit release checklist", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), Agents: []TodoAgent{{MachineID: "mac", SessionID: "agent-personal-todo", LinkedAt: time.Now().UTC()}}},
 	}
-	ft.s.todos.activeBySession = map[[2]string]string{
-		{"mac", "agent-todo"}:          "todo-1",
-		{"mac", "agent-personal-todo"}: "todo-2",
-	}
+	ft.s.todos.activeBySession = map[[2]string]string{{"mac", "agent-todo"}: "todo-1", {"mac", "agent-personal-todo"}: "todo-2"}
 	ft.s.todos.mu.Unlock()
-	ft.s.fleetTakeSnapshot(ft.s.snapshot(ctx))
+	ft.s.fleetTakeSnapshot(ft.s.snapshotWithCards(ctx))
 
 	cases := []struct {
 		name string
@@ -267,40 +251,6 @@ func (u *unloadedAgentDirsSpy) CachedHiddenAgentDirs(string) ([]proto.HiddenAgen
 	return nil, "", false
 }
 
-type noIOHub struct {
-	Hub
-	calls atomic.Int64
-}
-
-func (h *noIOHub) Hello(ctx context.Context) (Hello, error) {
-	h.calls.Add(1)
-	if h.Hub == nil {
-		return Hello{}, nil
-	}
-	return h.Hub.Hello(ctx)
-}
-
-func (h *noIOHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	h.calls.Add(1)
-	if h.Hub == nil {
-		return nil, nil
-	}
-	return h.Hub.DeviceCall(ctx, p)
-}
-
-type noIOStore struct {
-	Store
-	calls atomic.Int64
-}
-
-func (st *noIOStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	st.calls.Add(1)
-	if st.Store == nil {
-		return false, nil
-	}
-	return st.Store.Setting(ctx, key, out)
-}
-
 func TestResolveInteractionSessionTitleNilHubAndZeroIOHotPath(t *testing.T) {
 	// Zero-value Service (s.hub == nil) must never panic in withTask or resolveInteractionSessionTitle.
 	bare := withKnowledge(&Service{})
@@ -314,8 +264,19 @@ func TestResolveInteractionSessionTitleNilHubAndZeroIOHotPath(t *testing.T) {
 
 	// withTask hot path must perform zero DB reads and zero hub RPCs while still resolving cached titles.
 	// Using a quiet Service with nil embedded Hub/Store ensures ANY accidental I/O fails immediately.
-	hubSpy := &noIOHub{}
-	storeSpy := &noIOStore{}
+	var hubCalls atomic.Int64
+	hubSpy := &hubOver{hello: func(context.Context) (Hello, error) {
+		hubCalls.Add(1)
+		return Hello{}, nil
+	}, deviceCall: func(context.Context, DeviceCall) (json.RawMessage, error) {
+		hubCalls.Add(1)
+		return nil, nil
+	}}
+	var storeReads atomic.Int64
+	storeSpy := &storeOver{setting: func(context.Context, string, any) (bool, error) {
+		storeReads.Add(1)
+		return false, nil
+	}}
 	devs := newFleetDevs()
 	devs.add("mac", "Mac")
 	devs.setSessions("mac", []proto.Session{{MachineID: "mac", SessionID: "dir-1", Cwd: "/home/u/.persona/assistant", Title: "Raw", Assistant: true}})
@@ -346,11 +307,11 @@ func TestResolveInteractionSessionTitleNilHubAndZeroIOHotPath(t *testing.T) {
 	if gotNoRec.SessionTitle != "Persona" {
 		t.Fatalf("withTask leader without record = %q, want Persona", gotNoRec.SessionTitle)
 	}
-	if hubSpy.calls.Load() != 0 {
-		t.Fatalf("withTask performed %d hub RPC calls, want 0", hubSpy.calls.Load())
+	if hubCalls.Load() != 0 {
+		t.Fatalf("withTask performed %d hub RPC calls, want 0", hubCalls.Load())
 	}
-	if storeSpy.calls.Load() != 0 {
-		t.Fatalf("withTask performed %d store reads, want 0", storeSpy.calls.Load())
+	if storeReads.Load() != 0 {
+		t.Fatalf("withTask performed %d store reads, want 0", storeReads.Load())
 	}
 
 	// Unloaded cachedAgentDirs must fail closed for non-assistant sessions without calling HiddenAgentDirs (zero DB).

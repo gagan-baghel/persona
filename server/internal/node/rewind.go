@@ -170,7 +170,7 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 		return nil, err
 	}
 	// Typing into the pane: one thing at a time (a message sent meanwhile would land in the panel).
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return nil, err
 	}
@@ -216,16 +216,14 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 		if o.Reason != "" {
 			params["reason"] = string(o.Reason)
 		}
-		if h.agent() == agyAgent && n.state != nil {
-			if st, ok := n.state.get(id); ok && st.Launcher != "" {
-				ch, err := n.agyChannelForRuntime(cctx, h, st.Launcher)
-				if err != nil {
-					return nil, err
-				}
-				if ch != nil {
-					params["channel"] = ch
-				}
+		launcher := ""
+		if n.state != nil {
+			if st, ok := n.state.get(id); ok {
+				launcher = st.Launcher
 			}
+		}
+		if err := n.applyAgySessionParams(cctx, h, id, launcher, params, false, true); err != nil {
+			return nil, err
 		}
 		n.invalidateRuntimeReadFlights(id)
 		defer n.invalidateRuntimeReadFlights(id)

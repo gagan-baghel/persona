@@ -16,7 +16,8 @@ import {
   type UIMapMarker, type UIMapRoute, type UIMapTravelMode,
 } from "../../lib/extension-ui";
 import { colorOf, hue } from "../../lib/extension-ui-v6";
-import { linkHref, openLink, opensInApp } from "../../lib/links";
+import { openLink, opensInApp } from "../../lib/links";
+import { linkHref } from "../../lib/link-more";
 import { useLinkManager } from "../../lib/manager-choice";
 import { cx, IconButton, Spinner } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
@@ -176,41 +177,7 @@ function ModeGlyph({
   if (mode !== "walking" && mode !== "transit" && mode !== "cycling") {
     return <Icon name="map" size={size} className={className} style={style} />;
   }
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-      style={style}
-    >
-      {mode === "walking" && (
-        <g>
-          <circle cx="12" cy="4" r="1.5" />
-          <path d="M13 8.5 9.5 12l2.5 2-1 6M13 8.5l3 3.5-2.5 2 2.5 6" />
-        </g>
-      )}
-      {mode === "transit" && (
-        <g>
-          <rect x="5" y="3" width="14" height="14" rx="3" />
-          <path d="M5 11h14M9 17l-2 4m10-4 2 4M8.5 14h.01M15.5 14h.01" />
-        </g>
-      )}
-      {mode === "cycling" && (
-        <g>
-          <circle cx="5.5" cy="17.5" r="3.5" />
-          <circle cx="18.5" cy="17.5" r="3.5" />
-          <path d="M15 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM12 17.5V14l-3-3 4-3 2 3h2" />
-        </g>
-      )}
-    </svg>
-  );
+  return <Icon name={mode === "walking" ? "footprints" : mode === "transit" ? "bus" : "bike"} size={size} className={className} style={style} />;
 }
 
 function modeLabel(mode?: UIMapTravelMode): string {

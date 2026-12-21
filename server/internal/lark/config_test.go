@@ -13,3 +13,14 @@ func TestMaxAccountMatchesTheContract(t *testing.T) {
 		t.Errorf("lark.MaxAccount = %d, extwire.LarkMaxAccount = %d: change both together", MaxAccount, extwire.LarkMaxAccount)
 	}
 }
+
+func TestLarkPreferValidated(t *testing.T) {
+	for prefer, ok := range map[string]bool{"": true, "web-gateway": true, "cli": true, "lark-cli": false, "Web Gateway": false} {
+		if err := (Config{Prefer: prefer}).Validate(); (err == nil) != ok {
+			t.Errorf("prefer %q: %v", prefer, err)
+		}
+	}
+	if (Config{CLI: &CLIConfig{}}).LegacyGatewayConfigured() || !(Config{Container: "lark-gateway"}).LegacyGatewayConfigured() {
+		t.Error("LegacyGatewayConfigured reads token / container only")
+	}
+}

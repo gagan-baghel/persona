@@ -8,14 +8,14 @@
 import { useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type MouseEvent } from "react";
 import { t } from "../../i18n";
 import { shownEffort, speedLabel, type PanelRow } from "../../lib/model-panel";
-import { localizeModelDescription, localizeModelName } from "../../lib/model-copy";
+import { localizeModelDescription, localizeModelName, withModelSource } from "../../lib/model-copy";
 import type { QuotaTone } from "../../lib/quota";
 import { effortTitle } from "../../lib/session-actions";
 import { agentName } from "../../lib/agent-kind";
 import { cx } from "../atoms";
 import { Icon, type IconName } from "../icons";
 import { RowPrice } from "./Price";
-import { ProviderMark } from "./ProviderMark";
+import { isDirectApiEngine, ProviderMark } from "./ProviderMark";
 import { SpeedMark } from "./SpeedMark";
 
 // the row's small square buttons, shown under the pointer, on keyboard focus and always without hover
@@ -48,6 +48,7 @@ export interface RowRouteTag {
 
 interface RowProps {
   row: PanelRow;
+  stack?: { label: string; open: boolean; toggle: () => void };
   /** The second line ("" for none) and whether it is the model's description (capped at about 30 characters). */
   second: string;
   describes?: boolean;
@@ -81,12 +82,12 @@ interface RowProps {
   onForget?: () => void;
 }
 
-export function Row({ row, second, describes, asButton, dense, showPrice, routeTag, blocked, customizable, flyoutOpen, starred, starRemoves, frozen, onPick, onStar, onCustomize, onCustomizeKey, onForget }: RowProps) {
+export function Row({ row, stack, second, describes, asButton, dense, showPrice, routeTag, blocked, customizable, flyoutOpen, starred, starRemoves, frozen, onPick, onStar, onCustomize, onCustomizeKey, onForget }: RowProps) {
   const { model, provider } = row;
   const saved = row.kind === "favorite" || row.kind === "recent";
   const displayName = localizeModelName(model.name, model.id);
   const name = row.kind === "typed" ? t("ui-modelpanel.use_typed", { id: model.id }) : row.preset ? row.preset.name : row.kind === "favorite" || row.kind === "recent" ? `${provider.name} · ${displayName}` : displayName;
-  const shownSecond = describes ? (localizeModelDescription(second) ?? second) : second;
+  const shownSecond = withModelSource(model.owner, describes ? (localizeModelDescription(second) ?? second) : second);
   // a typed ID's "Use “…”" and a preset (a setup of the profile's, not a copy of one's own) have no star
   const stars = row.kind !== "typed" && row.kind !== "preset";
   const effort = shownEffort(row.setup, model);
@@ -99,8 +100,8 @@ export function Row({ row, second, describes, asButton, dense, showPrice, routeT
       {speed !== "fast" && speedName}
     </span>
   );
-  const setupTitle = [agentName(provider.engine, provider.engineLabel), effort && effortTitle(effort), speedName].filter(Boolean).join(" · ");
-  const off = Boolean(model.unavailable) || Boolean(blocked) || Boolean(frozen);
+  const setupTitle = [isDirectApiEngine(provider.engine, provider.direct) ? t("ui-modelpanel.direct_api") : agentName(provider.engine, provider.engineLabel), effort && effortTitle(effort), speedName].filter(Boolean).join(" · ");
+  const off = Boolean(frozen) || (!stack && Boolean(model.unavailable || blocked));
   // the running model's row stays reachable while picks are off: its Customize still opens the flyout (effort, Fast), so it
   // is not announced as disabled (its pick is a no-op anyway, and Enter does nothing while blocked)
   const ariaOff = off && !(row.current && customizable && !frozen);
@@ -138,7 +139,7 @@ export function Row({ row, second, describes, asButton, dense, showPrice, routeT
     if (off && row.current && customizable && !frozen) onCustomizeKey(e.currentTarget);
     else if (!off) onPick();
   };
-  return (
+  const content = (
     <div
       role={asButton ? "button" : "option"}
       aria-selected={asButton ? undefined : row.current}
@@ -173,7 +174,7 @@ export function Row({ row, second, describes, asButton, dense, showPrice, routeT
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex size-[18px] shrink-0 items-center justify-center text-ink-2">
-          <ProviderMark engine={provider.engine} label={provider.engineLabel} size={16} />
+          <ProviderMark engine={provider.engine} label={provider.engineLabel} direct={provider.direct} size={16} />
         </span>
         <span ref={nameEl} title={row.kind === "typed" ? model.id : cut ? name : undefined} className={cx("min-w-0 truncate leading-5 font-medium", model.custom && stars && "font-mono")}>{name}</span>
         {row.latest && <span data-row-latest className="shrink-0 text-submeta leading-5 text-ink-3">{t("ui-modelpanel.latest")}</span>}
@@ -225,7 +226,7 @@ export function Row({ row, second, describes, asButton, dense, showPrice, routeT
           <RowButton icon="x" disabled={frozen} label={t("ui-modelpanel.forget", { id: model.id })} onClick={onForget} className={cx("text-ink-3 hover:text-ink-2", REVEAL)} />
         )}
         {/* its reference price in figures, input / output per one million tokens, in the room left (Price.tsx) */}
-        {showPrice && <RowPrice model={model} />}
+        {showPrice && !stack && <RowPrice model={model} />}
         {dense ? (
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
             {routeTag && (
@@ -257,7 +258,7 @@ export function Row({ row, second, describes, asButton, dense, showPrice, routeT
           </span>
         </div>
       )}
-      {!saved && shownSecond && (
+      {(!saved || model.owner) && shownSecond && (
         <div data-row-description title={shownSecond} className="min-w-0 truncate pt-px pl-[26px] text-[12px] leading-[1.4] text-ink-2">
           {shownSecond}
         </div>
@@ -272,4 +273,15 @@ export function Row({ row, second, describes, asButton, dense, showPrice, routeT
       )}
     </div>
   );
+  if (!stack) return content;
+  return <div className="flex min-w-0 shrink-0 items-center gap-1">
+    <div className="min-w-0 flex-1">{content}</div>
+    <button type="button" disabled={frozen} data-account-stack="" aria-expanded={stack.open}
+      aria-label={`${t("agy-profiles.accounts")} · ${stack.label}`}
+      className="flex min-h-11 min-w-0 max-w-1/3 items-center gap-1 rounded-control px-2 text-submeta text-accent-ink hover:bg-hover-2"
+      onClick={stack.toggle}>
+      <span className="truncate">{stack.label}</span>
+      <Icon name="chevron" size={12} className={cx("shrink-0", stack.open && "rotate-180")} />
+    </button>
+  </div>;
 }

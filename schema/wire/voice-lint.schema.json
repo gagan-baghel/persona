@@ -97,6 +97,37 @@
         "trailing_period"
       ]
     },
+    "VoiceLintObservationCode": {
+      "description": "Anonymous telemetry-only observation code classifying raw or redundant entity identifier presentation in outbound prose.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "REDUNDANT_URL_ID",
+        "RAW_INTERNAL_HANDLE",
+        "BARE_LABELED_ENTITY_ID",
+        "BARE_NUMERIC_ID",
+        "BARE_MR_REF",
+        "BUILD_VERSION_4PART"
+      ]
+    },
+    "VoiceLintObservation": {
+      "description": "Anonymous telemetry-only count for one entity presentation observation code; carries no raw matched identifier or prose.",
+      "type": "object",
+      "required": [
+        "code",
+        "count"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/VoiceLintObservationCode"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of occurrences of this observation code in the scanned text."
+        }
+      }
+    },
     "VoiceLintHardBlock": {
       "description": "One blocking integrity or fact warning requiring owner review and explicit acknowledgement before sending.",
       "type": "object",
@@ -169,6 +200,13 @@
             "$ref": "#/$defs/VoiceAutoFixCode"
           },
           "description": "Zero-semantic-risk mechanical formatting fixes already applied to the frozen draft before card presentation."
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VoiceLintObservation"
+          },
+          "description": "Anonymous server-side telemetry observations for outbound entity presentation; omitted from approval-card wire payloads."
         }
       }
     }

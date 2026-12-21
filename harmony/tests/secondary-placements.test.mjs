@@ -15,15 +15,16 @@ registerHooks({
 
 const {
   secondaryAction, secondaryActionKey, secondaryActions, secondaryPlacementLayout, secondaryPlacementPatch,
-  secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections, secondarySectionLabel,
+  secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections, secondarySectionLabel, showDirectionBadges,
 } = await import('../entry/src/main/ets/core/SecondaryPlacements.ts');
 const { placementMovePatch } = await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
 
 const owner = { kind: 'hub_public', hub_scope: 'example-hub', manager_id: 'example-manager' };
-const groups = ['inbox', 'tasks', 'agents', 'terminal', 'files'];
+const groups = ['sidebar', 'inbox', 'tasks', 'agents', 'terminal', 'files'];
 const windows = ['compact', 'regular'];
 const sections = groups.flatMap(secondaryPlacementSections);
 const nativeDefaults = [
+  ['sidebarConversations', 'core/navigation.sidebar-conversations', '', ''],
   ['inboxList', 'core/inbox.list-toolbar', 'filters search folders source-scopes history history-refresh selection-actions', ''],
   ['inboxDetail', 'core/inbox.detail-toolbar', 'create-todo hand-off detail-status reply-quote', ''],
   ['taskBoard', 'core/tasks.board-toolbar', 'board-find open-detail', ''],
@@ -45,6 +46,9 @@ function defaults(region, pinned, more) {
 }
 
 function windowDefaults(region, pinned, more, form) {
+  if (region === 'core/navigation.sidebar-conversations') {
+    return [['core/navigation.conversation-row-direction-badge', 'hidden']];
+  }
   if (form === 'regular' && region === 'core/agents.directory-actions') {
     return defaults(region, 'directory-filters directory-search directory-new-agent',
       'directory-grouping directory-new-in-group directory-group-actions');
@@ -86,6 +90,33 @@ test('every native secondary region has the shipped default positions in both wi
         assert.equal(rows.every(row => row.canEdit === Boolean(snapshot)), true);
         assert.equal(rows.every(row => !row.canRestore), true);
       }
+    }
+  }
+});
+
+test('direction icons require an accepted inline choice in the active window', () => {
+  const section = 'sidebarConversations';
+  const region_id = 'core/navigation.sidebar-conversations';
+  const id = 'core/navigation.conversation-row-direction-badge';
+  const webOnly = [{ scope: 'global', region_id, entries: [{ id, binding: { hosts: ['web'] }, visibility: 'pinned' }] }];
+  const upgraded = read([], webOnly);
+  for (const form of windows) {
+    const target = { scope: 'harmony:' + form, region_id, id };
+    const pin = { scope: target.scope, region_id, entries: [{ id, visibility: 'pinned' }] };
+    const enabled = read([pin]);
+    const oldHub = { ...enabled, recommendation: { digest: 'old', baseline: [] } };
+    for (const snapshot of [undefined, read(), upgraded, oldHub]) {
+      assert.equal(secondaryPlacementLayout(snapshot, form, section).visibility.get(id), 'hidden');
+      assert.equal(showDirectionBadges(snapshot, form, true), false);
+    }
+    assert.equal(secondaryPlacementRows(oldHub, form, 'ready', section)[0].canEdit, false);
+    const patch = secondaryPlacementPatch(upgraded, form, section, id, 'pinned');
+    assert.equal(patch.operations[0].op, 'adopt_recommendation');
+    assert.deepEqual(patch.operations.at(-1), { op: 'set_visibility', target, visibility: 'pinned' });
+    assert.equal(showDirectionBadges(enabled, form, false), false);
+    assert.equal(showDirectionBadges(read([{ ...pin, entries: [{ id, visibility: 'more' }] }]), form, true), false);
+    for (const current of windows) {
+      assert.equal(showDirectionBadges(enabled, current, true), current === form);
     }
   }
 });

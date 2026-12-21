@@ -11,7 +11,7 @@ Record the owner's needs_user choice or user_check Pass ("Pass"); main chat/supe
     },
     "option": {
       "type": "string",
-      "description": "exact option label"
+      "description": "exact option label; \"\" = said is their own answer (needs quote)"
     },
     "said": {
       "type": "string",

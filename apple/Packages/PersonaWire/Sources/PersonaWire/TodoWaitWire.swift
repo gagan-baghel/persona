@@ -516,6 +516,12 @@ public nonisolated struct TodoWaitWatch: Codable, Hashable, Sendable {
     public var command: String
     public var intervalS: Int
     public var timeoutS: Int
+    /// Independent stall bound in seconds, shorter than until; 0 means the hub default, -1 disables the max-wait
+    /// guard for this watch.
+    public var maxWaitS: Int?
+    /// Same output-hash limit in seconds before an unchanged-reading stall; 0 means the hub default, -1 disables the
+    /// no-change guard for this watch.
+    public var stallAfterS: Int?
     public var trigger: TodoWaitWatchTrigger
     public var exitCode: Int
     public var match: String?
@@ -524,12 +530,14 @@ public nonisolated struct TodoWaitWatch: Codable, Hashable, Sendable {
     /// The owner stopped checks for this parking round; older hubs omit it.
     public var stopped: Bool?
 
-    public init(parkAt: String = "", machine: String = "", command: String = "", intervalS: Int = 0, timeoutS: Int = 0, trigger: TodoWaitWatchTrigger = .unknown(""), exitCode: Int = 0, match: String? = nil, risk: TodoWaitWatchRisk = .unknown(""), observation: TodoWaitWatchObservation? = nil, stopped: Bool? = nil) {
+    public init(parkAt: String = "", machine: String = "", command: String = "", intervalS: Int = 0, timeoutS: Int = 0, maxWaitS: Int? = nil, stallAfterS: Int? = nil, trigger: TodoWaitWatchTrigger = .unknown(""), exitCode: Int = 0, match: String? = nil, risk: TodoWaitWatchRisk = .unknown(""), observation: TodoWaitWatchObservation? = nil, stopped: Bool? = nil) {
         self.parkAt = parkAt
         self.machine = machine
         self.command = command
         self.intervalS = intervalS
         self.timeoutS = timeoutS
+        self.maxWaitS = maxWaitS
+        self.stallAfterS = stallAfterS
         self.trigger = trigger
         self.exitCode = exitCode
         self.match = match
@@ -544,6 +552,8 @@ public nonisolated struct TodoWaitWatch: Codable, Hashable, Sendable {
         case command
         case intervalS = "interval_s"
         case timeoutS = "timeout_s"
+        case maxWaitS = "max_wait_s"
+        case stallAfterS = "stall_after_s"
         case trigger
         case exitCode = "exit_code"
         case match
@@ -559,6 +569,8 @@ public nonisolated struct TodoWaitWatch: Codable, Hashable, Sendable {
         self.command = try c.decode(String.self, forKey: .command)
         self.intervalS = try c.decode(Int.self, forKey: .intervalS)
         self.timeoutS = try c.decode(Int.self, forKey: .timeoutS)
+        self.maxWaitS = try c.decodeIfPresent(Int.self, forKey: .maxWaitS)
+        self.stallAfterS = try c.decodeIfPresent(Int.self, forKey: .stallAfterS)
         self.trigger = try c.decode(TodoWaitWatchTrigger.self, forKey: .trigger)
         self.exitCode = try c.decode(Int.self, forKey: .exitCode)
         self.match = try c.decodeIfPresent(String.self, forKey: .match)

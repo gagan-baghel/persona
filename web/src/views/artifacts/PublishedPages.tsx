@@ -576,7 +576,7 @@ export function PublishedPages({
           }
         >
           <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-ink-2">
+            <p className="text-meta leading-relaxed text-ink-2">
               {t("artifacts.sign_out_all_pages_dialog_body")}
             </p>
             {revokeAllError && (
@@ -612,7 +612,7 @@ export function PublishedPages({
           }
         >
           <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-ink-2">
+            <p className="text-meta leading-relaxed text-ink-2">
               {t("artifacts.permanent_delete_dialog_body", { title: deletingArtifact.title })}
             </p>
             {((deletingArtifact.state_key_count ?? 0) > 0 || (deletingArtifact.state_bytes ?? 0) > 0) && (
@@ -1200,7 +1200,7 @@ function ArtifactCard({
             }
           >
             <div className="flex flex-col gap-2.5">
-              <p className="text-sm leading-relaxed text-ink-2">
+              <p className="text-meta leading-relaxed text-ink-2">
                 {t("artifacts.restore_confirm_body", {
                   version: confirmRestoreVersion.version,
                   nextVersion: artifact.current_version + 1,
@@ -1594,7 +1594,7 @@ function UploadDraftDialog({
     >
       {step === "published" && published ? (
         <div className="flex flex-col gap-3">
-          <p className="text-sm font-medium text-green">
+          <p className="text-meta text-green">
             {isUpdate
               ? t("artifacts.version_published_success", { version: published.current_version })
               : t("artifacts.published_success")}
@@ -1922,7 +1922,7 @@ function ReviewDraftDialog({
     >
       {published ? (
         <div className="flex flex-col gap-3">
-          <p className="text-sm font-medium text-green">{t("artifacts.published_success")}</p>
+          <p className="text-meta text-green">{t("artifacts.published_success")}</p>
           {published.url && (
             <>
               <code className="block truncate rounded-control border border-line bg-inset px-3 py-2 font-mono text-xs text-ink">

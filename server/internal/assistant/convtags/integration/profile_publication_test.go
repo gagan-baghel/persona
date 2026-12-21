@@ -128,8 +128,10 @@ func TestConversationGroupsProfilePublication(t *testing.T) {
 	t.Run("equal reply does not renew an expired read", func(t *testing.T) {
 		s, observer, peer := publicationManager(t)
 		before := g.ObservedPair(t, observer)
-		first, late := holdProfileGET(t, s, false), holdProfileGET(t, s, false)
-		first()
+		// Concurrent scalar reads share a load. A paired read has its own
+		// SELECT, so it can publish while the scalar reply is still held.
+		first, late := holdProfileGET(t, s, true), holdProfileGET(t, s, false)
+		wantPlanningList(t, first(), 60, g.Main, g.Other)
 		digestHTTP(t, t.Context(), peer, http.MethodPut, 120, http.StatusOK)
 		// Both snapshots predate the peer's commit. Let the first publication's five-second lease expire.
 		select {
@@ -137,7 +139,7 @@ func TestConversationGroupsProfilePublication(t *testing.T) {
 		case <-t.Context().Done():
 			t.Fatal(t.Context().Err())
 		}
-		late()
+		wantDigestReply(t, late(), 120)
 		digestHTTP(t, t.Context(), s, http.MethodGet, 120, http.StatusOK)
 		outage(t, observer, 120)
 		if g.ObservedPair(t, observer) != before {

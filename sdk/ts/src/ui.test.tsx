@@ -1,7 +1,7 @@
 /** @jsxImportSource @persona/extension */
 import { describe, expect, test } from "bun:test";
 import {
-  Button, Code, Grid, Graph, Map as MapView, Progress, Section, Text, View, callback, createElement, mount, useEffect, useFetch, useInterval, useState,
+  Button, Code, Field, Grid, Graph, Map as MapView, Progress, Section, Text, View, callback, createElement, mount, useEffect, useFetch, useInterval, useState,
   type TimerAdapter, type Renderer, type UIEvent,
 } from "./ui.ts";
 
@@ -58,6 +58,28 @@ describe("server JSX reconciler", () => {
     expect(serialized).not.toContain("invoke"); expect(serialized).not.toContain("callbackBrand");
     await settle(); const last = session.current(); session.dispose(); set(8); await settle(); expect((last.view.sections[0].items[0] as { text: string }).text).toBe("3");
     expect(() => session.current()).toThrow("not mounted");
+  });
+
+  test("UI v18 preserves native form props without registering a copy callback", async () => {
+    const copy = { text: "Example", sensitive: true, clear_after_seconds: 30, toast: "Copied" };
+    const session = mount(
+      <View key="root" no_cache model={{ show: true }}>
+        <Section key="form" columns={2} collapsible collapsed={false}>
+          <Field key="field" name="enabled" kind="toggle" label="Show" bind="show" span="auto" />
+          <Button key="copy" title="Copy" visible={{ $expr: ["get", "show"] }} span="full" action={{ id: "copy", copy }} />
+          <Button key="open" title="Details" action={callback(() => {}, { push: { presentation: "sheet" } })} />
+        </Section>
+      </View>, allow,
+    );
+    const { view } = session.current();
+    expect(view).toMatchObject({ no_cache: true, model: { show: true } });
+    expect(view.sections[0]).toMatchObject({ columns: 2, collapsible: true, collapsed: false });
+    const [field, button, open] = view.sections[0].items;
+    expect(field).toMatchObject({ bind: "show", span: "auto" });
+    expect(button).toMatchObject({ span: "full", visible: { $expr: ["get", "show"] }, action: { id: "copy", copy } });
+    expect(open).toMatchObject({ action: { push: { presentation: "sheet" } } });
+    await expect(session.event(event(session, "copy"))).rejects.toThrow("unknown or stale callback");
+    session.dispose();
   });
 
   test("lowers Section layout/link props and Code navigate action while rejecting widget-only Progress style", async () => {

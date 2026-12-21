@@ -5,7 +5,6 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -116,36 +115,6 @@ func TestRelayCASQuotedHeadRetiresAndTenMessageReplay(t *testing.T) {
 	t.Logf("10 synthetic messages retired, durable queue=0, sends=10, transcript RPCs=%d, CAS writes=%d", reads, puts)
 }
 
-type relayRetireFaultStore struct {
-	*casTestStore
-	replaceOnRemoval bool
-	failRemoval      bool
-	failReceipt      bool
-	lostReply        bool
-}
-
-func (st *relayRetireFaultStore) CompareSettingRevision(ctx context.Context, key string, rev int64, v any) (int64, bool, error) {
-	if key == relayKey && st.replaceOnRemoval && len(v.(relayState).Queue["conv1"]) == 0 {
-		st.replaceOnRemoval = false
-		var fresh relayState
-		freshRev, _, err := st.casTestStore.SettingWithRevision(ctx, key, &fresh)
-		if err != nil {
-			return 0, false, err
-		}
-		fresh.Queue["conv1"][0].Quote.Text = "changed by competing writer"
-		if _, _, err = st.casTestStore.CompareSettingRevision(ctx, key, freshRev, fresh); err != nil {
-			return 0, false, err
-		}
-	}
-	if key == relayKey && st.failRemoval && len(v.(relayState).Queue["conv1"]) == 0 {
-		if st.lostReply {
-			_, _, _ = st.casTestStore.CompareSettingRevision(ctx, key, rev, v)
-		}
-		return 0, false, errors.New("synthetic retirement write failure")
-	}
-	return st.casTestStore.CompareSettingRevision(ctx, key, rev, v)
-}
-
 // echoLostReplies has every assistant.send land in the chat as the user's item (at seq; 0: the next one) and still
 // fail with context.DeadlineExceeded: the message went in, its reply was lost.
 func echoLostReplies(f *fakeHub, seq int) {
@@ -165,7 +134,16 @@ func echoLostReplies(f *fakeHub, seq int) {
 func TestRelayCASRetirementSaveFailureRecoversWithoutResend(t *testing.T) {
 	for _, lostReply := range []bool{false, true} {
 		t.Run(fmt.Sprint(lostReply), func(t *testing.T) {
-			st := &relayRetireFaultStore{casTestStore: newCASTestStore(), lostReply: lostReply}
+			st, failRemoval := newCASTestStore(), false
+			st.compare = func(_ context.Context, key string, rev int64, v any) error {
+				if key == relayKey && failRemoval && len(v.(relayState).Queue["conv1"]) == 0 {
+					if lostReply {
+						_, _, _ = st.compareSettingRevisionWithLease(nil, key, rev, v)
+					}
+					return errors.New("synthetic retirement write failure")
+				}
+				return nil
+			}
 			s, f := newQuietServiceOn(t, st)
 			t.Cleanup(func() { stopRelayTimer(s, "conv1") })
 			idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
@@ -183,7 +161,7 @@ func TestRelayCASRetirementSaveFailureRecoversWithoutResend(t *testing.T) {
 			}
 			tries := relayTries(f, "conv1")
 			echoLostReplies(f, 1)
-			st.failRemoval = true
+			failRemoval = true
 			drainRelayTest(t, s, idle)
 			stopRelayTimer(s, "conv1")
 			s.relays.mu.Lock()
@@ -201,7 +179,7 @@ func TestRelayCASRetirementSaveFailureRecoversWithoutResend(t *testing.T) {
 			if len(durable.Queue["conv1"]) != want {
 				t.Fatalf("failed removal durable queue=%d want %d", len(durable.Queue["conv1"]), want)
 			}
-			st.failRemoval = false
+			failRemoval = false
 			drainRelayTest(t, s, idle)
 			if s.queuedFor("conv1") != 0 {
 				t.Fatal("recovery did not retire head")
@@ -268,15 +246,14 @@ func TestRelayCASChangedHeadBacksOff(t *testing.T) {
 	}
 }
 
-func (st *relayRetireFaultStore) UpdateSetting(ctx context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
-	if st.failReceipt && strings.HasPrefix(key, "assistant.todo_outbox/") {
-		return nil, errors.New("synthetic receipt write failure")
-	}
-	return st.casTestStore.UpdateSetting(ctx, key, edit)
-}
-
 func TestRelayCASConfirmationFailureRetainsHead(t *testing.T) {
-	st := &relayRetireFaultStore{casTestStore: newCASTestStore()}
+	st, failReceipt := newCASTestStore(), false
+	st.update = func(key string) error {
+		if failReceipt && strings.HasPrefix(key, "assistant.todo_outbox/") {
+			return errors.New("synthetic receipt write failure")
+		}
+		return nil
+	}
 	s, f := newQuietServiceOn(t, st)
 	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
 	key := todoruntime.NewKey("synthetic-todo", "round", todoruntime.PRStatusWake())
@@ -293,7 +270,7 @@ func TestRelayCASConfirmationFailureRetainsHead(t *testing.T) {
 	idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 	tries := relayTries(f, "conv1")
 	echoLostReplies(f, 1)
-	st.failReceipt = true
+	failReceipt = true
 	drainRelayTest(t, s, idle)
 	stopRelayTimer(s, "conv1")
 	var durable relayState
@@ -301,7 +278,7 @@ func TestRelayCASConfirmationFailureRetainsHead(t *testing.T) {
 	if len(durable.Queue["conv1"]) != 1 || s.queuedFor("conv1") != 1 {
 		t.Fatal("failed confirmation deleted head")
 	}
-	st.failReceipt = false
+	failReceipt = false
 	s.relays.mu.Lock()
 	s.relays.st.Queue["conv1"][0].LookAfter = time.Time{}
 	s.relays.mu.Unlock()
@@ -316,12 +293,26 @@ func TestRelayCASConfirmationFailureRetainsHead(t *testing.T) {
 }
 
 func TestRelayCASConflictPreservesChangedGeneration(t *testing.T) {
-	st := &relayRetireFaultStore{casTestStore: newCASTestStore()}
+	st, replaceOnRemoval := newCASTestStore(), false
+	st.compare = func(ctx context.Context, key string, _ int64, v any) error {
+		if key == relayKey && replaceOnRemoval && len(v.(relayState).Queue["conv1"]) == 0 {
+			replaceOnRemoval = false
+			var fresh relayState
+			freshRev, _, err := st.SettingWithRevision(ctx, key, &fresh)
+			if err != nil {
+				return err
+			}
+			fresh.Queue["conv1"][0].Quote.Text = "changed by competing writer"
+			_, _, err = st.compareSettingRevisionWithLease(nil, key, freshRev, fresh)
+			return err
+		}
+		return nil
+	}
 	s, f := newQuietServiceOn(t, st)
 	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
 	s.queueRelay("conv1", relayMsg{OnceID: "stable-delivery", From: "source", Tool: "conversation_send", Text: "report", At: time.Now().UTC(), Quote: &relayRequest{}})
 	tries := relayTries(f, "conv1")
-	st.replaceOnRemoval = true
+	replaceOnRemoval = true
 	drainRelayTest(t, s, proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	stopRelayTimer(s, "conv1")
 	var durable relayState

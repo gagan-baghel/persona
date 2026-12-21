@@ -1,5 +1,9 @@
 package persona.feature.inbox
 
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.test.runTest
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -15,6 +19,8 @@ import java.io.File
 import persona.core.inbox.*
 
 /** Hand to AI remembers, per source, where an item was last handed (#2121): spec/fixtures/inbox/handoff_memory.json. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35])
 class InboxHandOffMemoryTest {
     private val fixture: JsonObject by lazy {
         val root = System.getProperty("persona.repo.root")?.let(::File) ?: generateSequence(File(".").canonicalFile) { it.parentFile }
@@ -36,16 +42,38 @@ class InboxHandOffMemoryTest {
         }
     }
 
-    @Test fun resolvingFollowsTheSharedCases() {
+    @Test fun sharedTargetsRestoreOrRequireExplicitSelection() = runTest {
+        val resources = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().resources
         for (case in fixture["resolve"]!!.jsonArray.map { it.jsonObject }) {
-            if (case["needs_new_chat"]?.jsonPrimitive?.boolean == true) continue // no New Chat target on Android
-            val listed = case["listed"]!!.jsonArray.map { it.jsonPrimitive.content }
-            val r = InboxHandOffMemory.resolve(case.text("remembered")) { it in listed }
+            val repository = HandOffBarTestRepository()
+            val paths = case["listed"]!!.jsonArray.map { it.jsonPrimitive.content }
+            repository.snapshot.value = repository.snapshot.value.copy(sessions = paths.map {
+                persona.core.domain.sort.AgentSession(persona.core.contracts.Session(
+                    it.substringBefore('/'), it.substringAfter('/'), status = "idle"))
+            })
+            val stored = case.text("remembered")
+            val key = checkNotNull(InboxHandOffMemory.key(repository.record))
+            val model = InboxHandOffBarModel(repository.record.item.id, repository, backgroundScope, resources)
+            model.preselect(entries = stored?.let { listOf(HandOffMemoryEntry(key, it)) }.orEmpty())
+            val state = model.state.value
             val name = case.text("name")
-            assertEquals(name, case.text("target"), r?.target)
-            assertEquals(name, case["last_time"]!!.jsonPrimitive.boolean, r?.lastTime ?: false)
-            assertEquals(name, case["gone"]!!.jsonPrimitive.boolean, r?.gone ?: false)
+            assertEquals(name, case["last_time"]!!.jsonPrimitive.boolean, state.lastTime)
+            // A missing or malformed remembered target must never silently route to Main.
+            if (case["gone"]!!.jsonPrimitive.boolean || stored != null && case.text("target") == null) {
+                assertEquals(name, true, state.lastGone)
+                model.queue("Check", false)
+                assertEquals(name, HandOffBarPhase.Idle, model.state.value.phase)
+            } else {
+                assertEquals(name, false, state.lastGone)
+                assertEquals(name, case.text("target"), state.target?.stored ?: stored)
+            }
         }
+    }
+
+    @Test fun targetMemoryIsScopedToTheManager() {
+        val record = handOffBarRecord()
+        assertEquals("mail|sender:sender@example.com", InboxHandOffMemory.key(record))
+        assertEquals("manager:work|mail|sender:sender@example.com", InboxHandOffMemory.key(record.copy(manager = "work")))
     }
 
     @Test fun oneEntryPerSourceLatestFirst() {

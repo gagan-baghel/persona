@@ -76,25 +76,36 @@ TEST_GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
 # internal/assistant's and internal/node's test binaries, about two minutes each on a hosted runner, for tests those
 # lanes already ran in full.
 if [ "$lane" = all ] || [ "$lane" = node ]; then
-  if [ -d server/internal/modules/office ]; then
-    ci_run 'Builds without the node modules' 900 bash -c 'cd server && go build -tags persona_core_only ./... && GOOS=windows go build -tags persona_core_only ./cmd/persona-node ./cmd/personad && for t in persona_without_office persona_without_screen_share persona_without_phone_extra persona_without_engines_extra; do GOOS=windows go build -tags "$t" ./cmd/persona-node ./cmd/personad && go test -tags "$t" -count=1 -timeout=6m ./internal/nodecmd/commandport/... ./internal/node/screenport/... ./internal/node/iphoneport/... ./internal/node/engineport/... ./cmd/persona-node/... && go test -tags "$t" -count=1 -timeout=8m -run "Builtin|IPhone|PortDial|Link|EnginesExtra" ./internal/node/ || exit 1; done'
-  fi
+  ci_run 'Builds without the node modules' 900 bash -c 'cd server && go build -tags persona_core_only ./... && GOOS=windows go build -tags persona_core_only ./cmd/persona-node ./cmd/personad && for t in persona_without_office persona_without_screen_share persona_without_phone_extra persona_without_engines_extra persona_without_computer_use; do GOOS=windows go build -tags "$t" ./cmd/persona-node ./cmd/personad && go test -tags "$t" -count=1 -timeout=6m ./internal/nodecmd/commandport/... ./internal/node/screenport/... ./internal/node/iphoneport/... ./internal/node/engineport/... ./internal/modules/all/node/... ./cmd/persona-node/... && go test -tags "$t" -count=1 -timeout=8m -run "Builtin|IPhone|PortDial|Link|EnginesExtra|Ego|ComputerUse" ./internal/node/ || exit 1; done && go test -tags persona_without_computer_use -count=1 -timeout=6m -run "TestComputerUseProgram" ./internal/modules/all/'
+  # The ego/cua -> computer-use ownership stays registered in every build (tag-free composition root), but the
+  # provider is compiled out under persona_without_computer_use; assert that presence is reported absent so extmgr
+  # gates the programs off instead of defaulting an unknown module to on. persona_core_only covers the same
+  # assertion through the core-other shard, which runs ./internal/modules/all with that tag.
   # Persona Core without its feature modules (docs/architecture/core-and-modules.md "The switch"): the core builds, and
   # the module list, the kernel and the assistant's tests of the briefing's paths (they skip what needs the module and
   # check the core without it) pass with the pilot left out; with every module left out they are the core lanes'. The
   # assistant runs a -run subset: its whole package takes about 9 minutes per tag, too long for this lane.
-  GOFLAGS="$TEST_GOFLAGS" ci_run 'Core-only and module-less builds' 900 bash -c 'cd server && for t in persona_without_briefing; do go test -tags "$t" -count=1 -timeout=6m ./internal/modapi/... ./extensions/briefing/... ./cmd/briefing/... ./internal/assistant/briefingadapt/... ./internal/assistant/kernel/... && go test -tags "$t" -count=1 -timeout=6m -run "Brief|Module|Setting|Routine|Facts|ScheduledConfiguration|NorthStar|Accept|Later|Golden" ./internal/assistant/ ./internal/assistant/convattention/ ./internal/assistant/webfonts/ || exit 1; done'
+  GOFLAGS="$TEST_GOFLAGS" ci_run 'Core-only and module-less builds' 900 bash -c 'cd server && for t in persona_without_briefing; do go test -tags "$t" -count=1 -timeout=6m ./internal/modapi/... github.com/nwverse/persona/server/extensions/briefing/... ./cmd/briefing/... ./internal/assistant/briefingadapt/... ./internal/assistant/kernel/... && go test -tags "$t" -count=1 -timeout=6m -run "Brief|Module|Setting|Routine|Facts|ScheduledConfiguration|NorthStar|Accept|Later|Golden" ./internal/assistant/ ./internal/assistant/convattention/ ./internal/assistant/webfonts/ || exit 1; done'
 fi
 if [ "$lane" = all ] || [ "$lane" = node ]; then
-  # Mail (docs/architecture/core-and-modules.md "Provider seams"): the extension manager reaches it through its port, so
-  # the core without it builds and the manager's mail, inbox, connector and settings tests pass (those of mail itself
-  # skip; TestManagerWithoutMail checks it is absent).
-  ci_run 'Builds without the mail module' 900 bash -c 'cd server && for t in persona_without_mail; do go test -tags "$t" -count=1 -timeout=6m ./internal/mailwire/... && go test -tags "$t" -count=1 -timeout=6m -run "Mail|Inbox|Connector|SelfSettings|Sent|Recall|Golden|SourceMove" ./internal/extmgr/ || exit 1; done'
+  # Mail metadata lives in the composition root, outside the module.json loop.
+  # Build this tag explicitly and check the standard program and the old client routes.
+  if [ -d server/extensions/mail ]; then
+    ci_run 'Builds without the mail module' 900 bash -ec 'cd server; t=persona_without_mail; go build -tags "$t" ./...; go test -tags "$t" -count=1 -timeout=6m ./internal/modules/all/... ./internal/mailwire/... ./internal/extmgr/mailhost/...; go test -tags "$t" -count=1 -timeout=6m -run "Mail|Inbox|Connector|SelfSettings|Sent|Recall|Golden|SourceMove" ./internal/extmgr/'
+  fi
   # Meeting recording (docs/architecture/core-and-modules.md "Recording"): left out, the server builds and the core's
   # tests of where it meets the module pass (the routes, capabilities and room tools are absent, the module's paths
   # skip); its own tests do not depend on the tags and run in the shards.
   if [ -d server/internal/modules/recording ]; then
     GOFLAGS="$TEST_GOFLAGS" ci_run 'Builds without the recording module' 900 bash -c 'cd server && for t in persona_without_recording; do go test -tags "$t" -count=1 -timeout=6m ./internal/recordinghost/... && go test -tags "$t" -count=1 -timeout=8m -run "Recording|Meeting|DayRecap|Evening|Minutes|Transcription|JustMe|Attendee|Bus|StartPath" ./internal/assistant/ ./internal/assistant/exttranscribe/ || exit 1; done'
+  fi
+  # Quick capture (#35361, docs/architecture/core-and-modules.md "The switch"): with the write module left out the
+  # server builds, the captureshost seam and the Core read plane (GET list, BriefLines, storage CHECK hooks) still
+  # pass and the module list drops captures; the root's Service/HTTP capture write cases skip because the seam has no
+  # provider, while the prompt/golden and briefing cases still run. The module's own engine tests are tag-free and run
+  # in the shards.
+  if [ -d server/internal/modules/captures ]; then
+    GOFLAGS="$TEST_GOFLAGS" ci_run 'Builds without the captures module' 900 bash -c 'cd server && t=persona_without_captures; go build -tags "$t" ./...; go test -tags "$t" -count=1 -timeout=6m ./internal/captureshost/... ./internal/assistant/captures/... ./internal/modules/all/... && go test -tags "$t" -count=1 -timeout=8m -run "Capture|Brief" ./internal/assistant/ || exit 1'
   fi
 fi
 if [ "$lane" = all ] || [ "$lane" = core-node ]; then
@@ -112,12 +123,10 @@ if [ "$lane" = all ] || [ "$lane" = core-node ]; then
     GOFLAGS="$TEST_GOFLAGS" ci_run 'Builds without the Lark module' 900 bash -c 'cd server && for t in persona_without_lark; do go test -tags "$t" -count=1 -timeout=6m ./internal/botport/... ./internal/botcard/... ./internal/larkhost/... ./internal/cliport/... ./internal/cliwire/... ./internal/assistant/kblark/... ./cmd/personad/... ./cmd/persona-manager/... && go test -tags "$t" -count=1 -timeout=8m -run "Lark|Feishu|Bot|Card|Connector|Inbox|Builtin|SelfSettings|Golden" ./internal/extmgr/ && go test -tags "$t" -count=1 -timeout=6m -run "Feishu|Bot|Card|Golden|KBLark" ./internal/assistant/ ./internal/assistant/convattention/ ./internal/assistant/secrets/ || exit 1; done'
   fi
 fi
-if [ "$lane" = all ] || [ "$lane" = core-node ]; then
-  if [ -d server/internal/modules/github ] || [ -d server/internal/modules/imessage ]; then
-    # The connector modules (docs/architecture/core-and-modules.md "Provider seams"): GitHub and iMessage reach the
-    # extension manager through their ports (iMessage's node side through the node's), so the core without either builds,
-    # the manager registers no such connector (the connector, inbox, sent and golden tests pass; those that need the
-    # module skip), the assistant's CI checks still run on githubwire and the node answers as one without Messages.
+if [ "$lane" = all ] || [ "$lane" = managers ]; then
+  if [ -d server/extensions/github ] || [ -d server/extensions/imessage ]; then
+    # Keep the managers lane's Messages check on the same dependency rules as the full archguard run.
+    ci_run 'Messages stays out of trimmed commands' 180 bash -ec 'cd server; go test -count=1 -run "^TestTrimmedCommandsExcludeOptionalPackages$/^(persona_without_imessage|persona_core_only)$" ./internal/archguard'
     GOFLAGS="$TEST_GOFLAGS" ci_run 'Builds without the connector modules' 900 bash -c 'cd server && for t in persona_without_github persona_without_imessage; do go test -tags "$t" -count=1 -timeout=6m ./internal/githubwire/... ./internal/imessagewire/... ./internal/connector/... ./cmd/persona-node/... && go test -tags "$t" -count=1 -timeout=6m -run "GitHub|IMessage|Connector|Inbox|Sent|Recall|Golden|Subscription|Market|Audit" ./internal/extmgr/ && go test -tags "$t" -count=1 -timeout=6m -run "TestCI|TestIMessage|Builtin|LocalConnector" ./internal/assistant/ ./internal/assistant/owndb/ ./internal/node/ || exit 1; done'
   fi
 fi

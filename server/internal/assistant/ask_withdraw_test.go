@@ -11,6 +11,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -401,7 +402,7 @@ func TestRestartInvalidationDeliversSafeContextForAskUserAndApproval(t *testing.
 		}
 		ft.s.record(ix)
 		// Simulate an older binary's journal entry that had no Summary field.
-		putApprovalJournal(t, ft, approvalJournalEntry{
+		putApprovalJournal(t, ft, approvaldurable.JournalEntry{
 			ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, UpdatedAt: time.Now().UTC(),
 		})
 

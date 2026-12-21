@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -24,6 +26,12 @@ import (
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/upgrade"
 )
+
+func cutoverRelease(hub, manager int64) func() (json.RawMessage, error) {
+	return func() (json.RawMessage, error) {
+		return fmt.Appendf(nil, `{"format":1,"hub_from_generation":%d,"manager_from_generation":%d}`, hub, manager), nil
+	}
+}
 
 func TestCutoverAllowsOnlyOneCandidateToCommit(t *testing.T) {
 	t.Parallel()
@@ -47,11 +55,11 @@ func TestCutoverAllowsOnlyOneCandidateToCommit(t *testing.T) {
 	if url == base {
 		t.Skip("controlled migration requires an isolated database")
 	}
-	d, err := db.Open(ctx, url, db.HubSet)
+	d, err := db.Open(ctx, url, db.ManagerSet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	track := db.HubMigrationTrack()
+	track := db.ManagerMigrationTrack()
 	var plan upgrade.CutoverPlan
 	err = selectTransition(ctx, &plan, d, track)
 	d.Close()
@@ -104,7 +112,7 @@ func TestCutoverAllowsOnlyOneCandidateToCommit(t *testing.T) {
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() {
-			errs <- state.ExecuteCutover(ctx, id, registry, generationTwo, []backup.Target{target}, archive, programs, nil, nil, t.Logf)
+			errs <- state.ExecuteCutover(ctx, id, registry, cutoverRelease(0, 1), generationTwo, []backup.Target{target}, archive, programs, nil, nil, t.Logf)
 		}()
 	}
 	first, second := <-errs, <-errs
@@ -203,7 +211,7 @@ func TestTwoDatabaseCutoverFailures(t *testing.T) {
 	}{
 		{name: "manager assertion after hub commit"},
 		{name: "second dump before commit permission", dumpFail: true},
-		{name: "completed backup with insufficient commit time", shortBudget: true},
+		{name: "insufficient commit time before backup", shortBudget: true},
 		{name: "candidate cannot write one target generation", badWindow: true},
 		{name: "Manager target generation missing a startup milestone", milestone: true},
 		{name: "unchanged Manager missing a startup milestone", milestone: true, hubOnly: true},
@@ -216,7 +224,7 @@ func TestTwoDatabaseCutoverFailures(t *testing.T) {
 			defer cancel()
 			hub, manager := db.HubMigrationTrack(), db.ManagerMigrationTrack()
 			var plan upgrade.CutoverPlan
-			var registry upgrade.Registry
+			registry := upgrade.HubMigrationRegistry()
 			targets := map[string]backup.Target{}
 			const unitID = "two-database-cutover"
 			for _, spec := range []struct {
@@ -250,6 +258,9 @@ func TestTwoDatabaseCutoverFailures(t *testing.T) {
 					t.Fatal(err)
 				}
 				targets[spec.track.String()] = target
+				if spec.track == hub {
+					continue
+				}
 				if err := registry.RegisterMigration(upgrade.NewMigrationUnit(db.ControlledMigration{
 					Track: spec.track, ID: unitID, FromGeneration: db.BaselineGeneration,
 					Transform: func(ctx context.Context, sql db.MigrationSQL) error {
@@ -257,10 +268,7 @@ func TestTwoDatabaseCutoverFailures(t *testing.T) {
 						return err
 					},
 					Assert: func(context.Context, db.MigrationSQL) error {
-						if spec.track == manager {
-							return managerFailed
-						}
-						return nil
+						return managerFailed
 					},
 				}, true)); err != nil {
 					t.Fatal(err)
@@ -325,7 +333,11 @@ func TestTwoDatabaseCutoverFailures(t *testing.T) {
 				}
 				return p
 			}
-			executeErr := state.ExecuteCutover(cutoverCtx, id, registry, compatibility, active, archive, []update.Swapped{program}, func(percent int) {
+			release := cutoverRelease(1, 1)
+			if tc.hubOnly {
+				release = cutoverRelease(1, 0)
+			}
+			executeErr := state.ExecuteCutover(cutoverCtx, id, registry, release, compatibility, active, archive, []update.Swapped{program}, func(percent int) {
 				completedDumps = append(completedDumps, percent)
 			}, func() { backupBeforeCommit = readCutoverBackup(t, destination) }, t.Logf)
 
@@ -346,8 +358,8 @@ func TestTwoDatabaseCutoverFailures(t *testing.T) {
 				if !errors.Is(executeErr, context.DeadlineExceeded) || cutoverCtx.Err() != nil || status.Phase() != upgrade.Quiesced() {
 					t.Fatalf("short budget returned %v at phase %s, want pre-commit failure with time remaining", executeErr, status.Phase())
 				}
-				if backupBeforeCommit != nil || !slices.Contains(completedDumps, 100) {
-					t.Fatalf("short budget must stop between a completed backup and commit, progress %v", completedDumps)
+				if backupBeforeCommit != nil || len(completedDumps) != 0 {
+					t.Fatalf("short budget must stop before backup, progress %v", completedDumps)
 				}
 				restored := false
 				err := state.RollbackPrograms(id.String(), func() error { restored = true; return nil })
@@ -368,6 +380,7 @@ func TestTwoDatabaseCutoverFailures(t *testing.T) {
 				if !errors.Is(executeErr, managerFailed) || status.Phase() != upgrade.CommitUnknown() {
 					t.Fatalf("manager failure returned %v at phase %s, want commit_unknown", executeErr, status.Phase())
 				}
+				assertCutoverFailure(t, state, manager.String()+"/"+unitID, destination, program.Prev)
 				hubGeneration++
 				if backupBeforeCommit == nil {
 					t.Fatal("no recovery backup before commit")
@@ -392,6 +405,11 @@ func TestTwoDatabaseCutoverFailures(t *testing.T) {
 				}
 				if !errors.Is(err, db.ErrUnsupportedGeneration) {
 					t.Fatalf("the previous Hub can open the committed database: %v", err)
+				}
+			}
+			if tc.dumpFail || tc.badWindow || tc.milestone {
+				if err := state.RollbackPrograms(id.String(), func() error { return nil }); err != nil {
+					t.Fatalf("pre-commit failure prevented rollback: %v", err)
 				}
 			}
 			assertCutoverGeneration(t, ctx, targets[hub.String()], hub, db.HubSet, hubGeneration)
@@ -427,9 +445,86 @@ func assertCutoverGeneration(t *testing.T, ctx context.Context, target backup.Ta
 	if got := ledger.Generation(track); got != want {
 		t.Errorf("%s generation = %d, want %d", track, got, want)
 	}
+	if track == db.HubMigrationTrack() {
+		_, retired := ledger.Receipt(track, db.RetireWebBundleReviews().ID)
+		if retired != (want > db.BaselineGeneration) {
+			t.Errorf("unexpected review retirement receipt: %t", retired)
+		}
+		return
+	}
 	wantTable := want > db.BaselineGeneration
 	var hasTable bool
 	if err := d.QueryRow(ctx, "SELECT to_regclass('upgrade_cutover_result') IS NOT NULL").Scan(&hasTable); err != nil || hasTable != wantTable {
 		t.Errorf("%s transformed table exists = %t, want %t (%v)", track, hasTable, wantTable, err)
+	}
+}
+
+func assertCutoverFailure(t *testing.T, state upgrade.InstallState, operation, destination, previous string) {
+	t.Helper()
+	raw, err := os.ReadFile(state.DiagnosticPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diagnostic struct {
+		Reason   string `json:"block_reason"`
+		Backup   string
+		Previous []string `json:"previous_programs"`
+	}
+	if err := json.Unmarshal(raw, &diagnostic); err != nil || !strings.Contains(diagnostic.Reason, operation) ||
+		diagnostic.Backup != destination || !slices.Contains(diagnostic.Previous, previous) {
+		t.Fatalf("incomplete recovery diagnostic: %s, %v", raw, err)
+	}
+}
+
+func TestSplitManagerRequiresDifferentPhysicalDatabase(t *testing.T) {
+	base := os.Getenv(dbtest.Env)
+	if base == "" {
+		t.Skip("requires a disposable PostgreSQL cluster")
+	}
+	ctx := t.Context()
+	raw, drop, err := dbtest.Own(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	if raw == base {
+		t.Skip("requires an isolated database")
+	}
+	hub, err := db.Open(ctx, raw, db.HubSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	conn, err := pgx.Connect(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(ctx, `CREATE SCHEMA alternate;
+		CREATE TABLE alternate.manager_moved(direction text, peer text);
+		INSERT INTO alternate.manager_moved VALUES ('in','fresh install')`)
+	if err := errors.Join(err, conn.Close(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", "alternate")
+	u.RawQuery = q.Encode()
+	manager, err := db.Attach(ctx, u.String(), db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	if err := upgrade.VerifySplitManager(ctx, hub, manager); err == nil {
+		t.Error("treated two schemas as independent databases")
+	}
+	var plan upgrade.CutoverPlan
+	if err := selectTransition(ctx, &plan, hub, db.HubMigrationTrack()); err != nil {
+		t.Fatal(err)
+	}
+	if err := selectTransition(ctx, &plan, manager, db.ManagerMigrationTrack()); err == nil || !strings.Contains(err.Error(), "one active database") {
+		t.Fatalf("selected the same database twice: %v", err)
 	}
 }

@@ -520,7 +520,7 @@ func TestLedgerTellsWritesOfTheUsersRulesFromHandWrittenOnes(t *testing.T) {
 		t.Errorf("by the user's rule: %v", through)
 	}
 	chatWrite(t, h, gh, "github_comment", `{"repo":"example-org/hand","number":3,"body":"x"}`)
-	if through := last(); through["kind"] != "rule" || through["user_rule"] != nil || len(through) != 2 {
+	if through := last(); through["kind"] != "rule" || through["user_rule"] != nil || !hasValidSentEventID(through) || len(through) != 3 {
 		t.Errorf("by a hand-written rule: %v", through)
 	}
 	chatWrite(t, h, gh, "github_comment", chatIssue13)

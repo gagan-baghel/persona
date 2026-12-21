@@ -24,8 +24,21 @@ class AssistantManagementGroupScopeTest {
             }
         override suspend fun endConversation(session: SessionKey) { calls += "$manager close ${session.machineId}/${session.sessionId}" }
         override suspend fun runTask(id: String) = SessionKey("pro", id).also { calls += "$manager run $id" }
-        override suspend fun tasks() = emptyList<ScheduledTask>()
-        override suspend fun saveTask(task: ScheduledTask) = task
+        override suspend fun tasks() = listOf(
+            ScheduledTask(id = "t1", title = "Daily", machineId = "pro", tags = listOf("work", "daily")),
+        ).also { calls += "$manager tasks" }
+        override suspend fun tasks(tag: String?) = listOf(
+            ScheduledTask(id = "t1", title = "Daily", machineId = "pro", tags = listOf("work", "daily")),
+        ).also { calls += "$manager tasks tag=$tag" }
+        override suspend fun saveTask(task: ScheduledTask) = task.also {
+            calls += "$manager saveTask ${task.id} exec=${task.executionMachineId} tags=${task.tags} patch=${task.tagsPatch}"
+        }
+        override suspend fun patchTask(id: String, patch: ScheduledTaskPatch) = ScheduledTask(
+            id = id,
+            title = patch.title ?: "Daily",
+            machineId = "pro",
+            tags = patch.tags ?: listOf("work"),
+        ).also { calls += "$manager patchTask $id tags=${patch.tags}" }
         override suspend fun deleteTask(id: String) = error("unused")
         override suspend fun freshTask(id: String) = error("unused")
         override suspend fun runs() = emptyList<Run>()
@@ -58,8 +71,48 @@ class AssistantManagementGroupScopeTest {
             EndAndPinReceipt(session.sessionId, pinned = true, changed = true, ended = true).also {
                 calls += "$manager endAndPin ${session.machineId}/${session.sessionId}"
             }
+        override suspend fun deliverQuietRelays(session: SessionKey): QuietRelayDeliveryResult {
+            calls += "$manager deliverRelays ${session.machineId}/${session.sessionId}"
+            return QuietRelayDeliveryResult.Admitted(2)
+        }
         override suspend fun submitConversationSwitch(session: SessionKey, request: ConversationSwitchRequest) {
             calls += "$manager switch ${session.machineId}/${session.sessionId} ${request.sourceMachineId}->${request.machineId} ${request.launcher}"
+        }
+        override suspend fun capabilityUsage(window: CapabilityWindow, scene: CapabilityScene): CapabilityUsage {
+            calls += "$manager capUsage ${window.wire} ${scene.wire}"
+            return CapabilityUsage(window = window, scene = scene, loadingScene = scene)
+        }
+        override suspend fun capabilityPinning(): CapabilityPinning {
+            calls += "$manager capPins"
+            return CapabilityPinning()
+        }
+        override suspend fun updateCapabilityPinning(update: CapabilityPinUpdate): CapabilityPinning {
+            calls += "$manager setCapPins"
+            return CapabilityPinning()
+        }
+        override suspend fun toolVisibility(): ToolVisibilityPolicies {
+            calls += "$manager toolVis"
+            return ToolVisibilityPolicies()
+        }
+        override suspend fun updateToolVisibility(policies: ToolVisibilityPolicies): ToolVisibilityPolicies {
+            calls += "$manager setToolVis"
+            return policies
+        }
+        override suspend fun toolSurface(): ToolSurfaceStatus {
+            calls += "$manager toolSurface"
+            return ToolSurfaceStatus(ToolSurfaceMode.LEGACY, ToolSurfaceMode.LEGACY, ToolSurfaceSource.DEFAULT)
+        }
+        override suspend fun updateToolSurface(mode: ToolSurfaceMode, expectedMode: ToolSurfaceMode): ToolSurfaceStatus {
+            calls += "$manager setToolSurface ${mode.wire}/${expectedMode.wire}"
+            return ToolSurfaceStatus(mode, mode, ToolSurfaceSource.SETTINGS)
+        }
+        override suspend fun managedMcpServers(): ManagedMcpServers {
+            calls += "$manager mcpList"
+            return ManagedMcpServers()
+        }
+        override suspend fun updateManagedMcpServer(update: McpServerUpdate): ManagedMcpServers {
+            calls += "$manager setMcp ${update.name}"
+            return ManagedMcpServers()
         }
     }
 
@@ -211,6 +264,97 @@ class AssistantManagementGroupScopeTest {
             assertEquals(listOf(ConversationPin("chat-1", "pro")), capturedRawPins)
         } finally {
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
+    @Test fun scheduledTaskTagsAndPatchesPassThroughGroupTranslationAndRoutedManagement() = runBlocking {
+        val calls = mutableListOf<String>()
+        val work = Management(calls).inGroup(GroupNames("g0a1b2c3d")).forManager("work")
+
+        val loaded = work.tasks("work").single()
+        assertEquals("pro~g0a1b2c3d", loaded.machineId)
+        assertEquals(listOf("work", "daily"), loaded.tags)
+
+        val saved = work.saveTask(
+            loaded.copy(executionMachineId = "pro~g0a1b2c3d", tags = emptyList(), tagsPatch = emptyList()),
+        )
+        assertEquals("pro~g0a1b2c3d", saved.executionMachineId)
+        assertEquals(emptyList<String>(), saved.tags)
+        assertEquals(emptyList<String>(), saved.tagsPatch)
+
+        val patched = work.patchTask("t1", ScheduledTaskPatch(tags = emptyList()))
+        assertEquals("pro~g0a1b2c3d", patched.machineId)
+        assertEquals(emptyList<String>(), patched.tags)
+
+        assertEquals(
+            listOf(
+                "work tasks tag=work",
+                "work saveTask t1 exec=pro tags=[] patch=[]",
+                "work patchTask t1 tags=[]",
+            ),
+            calls,
+        )
+
+        val routed = Class.forName("persona.android.di.RoutedAssistantManagement")
+        assertTrue(routed.declaredMethods.any { it.name == "tasks" && it.parameterCount == 2 })
+        assertTrue(routed.declaredMethods.any { it.name == "patchTask" })
+    }
+
+    @Test fun deliverQuietRelaysTranslatesGroupMachineAndForwardsThroughRoutedManagement() = runBlocking {
+        val calls = mutableListOf<String>()
+        val work = Management(calls).inGroup(GroupNames("g0a1b2c3d")).forManager("work")
+        val target = SessionKey("pro~g0a1b2c3d", "conv-quiet-1")
+        assertEquals(QuietRelayDeliveryResult.Admitted(2), work.deliverQuietRelays(target))
+        assertEquals(listOf("work deliverRelays pro/conv-quiet-1"), calls)
+
+        val routed = Class.forName("persona.android.di.RoutedAssistantManagement")
+        assertTrue(routed.declaredMethods.any { it.name == "deliverQuietRelays" })
+    }
+
+    @Test fun capabilitiesManagementPassesThroughGroupTranslationAndRoutedWrappers() = runBlocking {
+        val calls = mutableListOf<String>()
+        val work = Management(calls).inGroup(GroupNames("g0a1b2c3d")).forManager("work")
+        work.capabilityUsage(CapabilityWindow.DAYS_30, CapabilityScene.LEADER)
+        work.capabilityPinning()
+        work.updateCapabilityPinning(CapabilityPinUpdate.ResetAll)
+        work.toolVisibility()
+        work.updateToolVisibility(ToolVisibilityPolicies())
+        work.toolSurface()
+        work.updateToolSurface(ToolSurfaceMode.COMPACT, ToolSurfaceMode.LEGACY)
+        work.managedMcpServers()
+        work.updateManagedMcpServer(McpServerUpdate("fs", McpServerSource.CUSTOM, delete = true))
+
+        assertEquals(
+            listOf(
+                "work capUsage 30d leader",
+                "work capPins",
+                "work setCapPins",
+                "work toolVis",
+                "work setToolVis",
+                "work toolSurface",
+                "work setToolSurface compact/legacy",
+                "work mcpList",
+                "work setMcp fs",
+            ),
+            calls,
+        )
+
+        val expected = listOf(
+            "capabilityUsage",
+            "capabilityPinning",
+            "updateCapabilityPinning",
+            "toolVisibility",
+            "updateToolVisibility",
+            "toolSurface",
+            "updateToolSurface",
+            "managedMcpServers",
+            "updateManagedMcpServer",
+        )
+        for (wrapperName in listOf("persona.android.di.RoutedAssistantManagement", "persona.android.di.SelectedGroupAssistantSettings")) {
+            val clazz = Class.forName(wrapperName)
+            for (method in expected) {
+                assertTrue("$wrapperName must forward $method", clazz.declaredMethods.any { it.name == method })
+            }
         }
     }
 }

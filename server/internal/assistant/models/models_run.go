@@ -30,6 +30,52 @@ import (
 // modelRunTimeout bounds a run whose caller set no deadline.
 const modelRunTimeout = 2 * time.Minute
 
+const modelRunRefreshInterval = 30 * time.Minute
+
+func modelRunUnavailable(launcher string) error {
+	return i18n.Err("assistant-models.err_run_unavailable", i18n.Args{"launcher": launcher})
+}
+
+// refreshModelRunLauncher gives the next backoff attempt a fresh directory or model catalog (#31796). An agy model
+// read can start a sign-in (#18736), so failures on one launcher share a cooldown across all purposes.
+func (s *Component) refreshModelRunLauncher(ctx context.Context, machine, launcher string, models bool) {
+	if machine == "" || launcher == "" {
+		return
+	}
+	st := &s.models
+	st.ZshrcMu.Lock()
+	defer st.ZshrcMu.Unlock()
+	if st.ZshrcRefreshing {
+		return // the next failure can try again without spending the cooldown
+	}
+	now := time.Now()
+	if st.launcherRecoveryNow != nil {
+		now = st.launcherRecoveryNow()
+	}
+	key := [2]string{machine, launcher}
+	if at, ok := st.launcherRecoveryAt[key]; ok && now.Sub(at) < modelRunRefreshInterval {
+		return
+	}
+	for pair, at := range st.launcherRecoveryAt {
+		if now.Sub(at) >= modelRunRefreshInterval {
+			delete(st.launcherRecoveryAt, pair)
+		}
+	}
+	if st.launcherRecoveryAt == nil {
+		st.launcherRecoveryAt = map[[2]string]time.Time{}
+	}
+	st.launcherRecoveryAt[key] = now
+	if models {
+		s.startLauncherRefreshLocked(ctx, 70*time.Second, func(ctx context.Context) {
+			_, _ = s.AskLauncherModels(ctx, machine, launcher, true)
+		})
+		return
+	}
+	s.startLauncherRefreshLocked(ctx, LauncherSyncTimeout+5*time.Second, func(ctx context.Context) {
+		s.ZshrcLaunchers(ctx, true, machine)
+	})
+}
+
 // RunClient is the client of c, a launcher on c.ViaMachine (c.RunLauncher).
 func (s *Component) RunClient(c ai.Config) *ai.Client {
 	return ai.NewRun(c, func(ctx context.Context, r ai.Request) (ai.Reply, error) { return s.modelRun(ctx, c, r) })
@@ -48,6 +94,14 @@ func (s *Component) modelRun(ctx context.Context, c ai.Config, r ai.Request) (ai
 		ctx, cancel = context.WithTimeout(ctx, modelRunTimeout)
 		defer cancel()
 	}
+	if proto.IsAgyAccountLauncher(c.RunLauncher) {
+		return s.modelRunAgyAccounts(ctx, c, r)
+	}
+	return s.modelRunOnce(ctx, c, r)
+}
+
+// modelRunOnce is one model.run of r with c's launcher; ctx carries its deadline.
+func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request) (ai.Reply, error) {
 	p := proto.ModelRunParams{Launcher: c.RunLauncher, Model: c.Model, System: r.System, Prompt: runPrompt(r.Messages)}
 	if c.OrchestratorPlanner != "" || c.OrchestratorExecutor != "" {
 		p.Orchestrator = (&proto.OrchestratorConfig{
@@ -364,7 +418,14 @@ func (s *Component) ModelRunErr(ctx context.Context, c ai.Config, err error) err
 			paused: &ai.PausedError{Pause: ai.Pause{Reason: ai.ReasonBusy}},
 		}
 	case errors.As(err, &re) && re.Code == proto.CodeModelRunTimeout, errors.Is(err, context.DeadlineExceeded):
-		return fmt.Errorf("%s: %w", i18n.T(s.host.Lang(ctx), "assistant-models.err_run_timeout", args), context.DeadlineExceeded)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("%w (%w)", err, context.DeadlineExceeded) // keep the shared model.run timeout gate
+		}
+		return fmt.Errorf("%s: %w", i18n.T(s.host.Lang(ctx), "assistant-models.err_run_timeout", args), err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "unknown model id") {
+		s.refreshModelRunLauncher(ctx, c.ViaMachine, c.RunLauncher, true)
+		return fmt.Errorf("%s: %w", i18n.Localize(modelRunUnavailable(c.RunLauncher), s.host.Lang(ctx)), err)
 	}
 	// Claude Code and Codex fail a run that hit a usage limit or rate limit, with the CLI's line as the node's error
 	// (including from an un-updated node before CodeModelRunQuota / CodeModelRunRateLimit).

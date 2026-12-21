@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_tasks_panes_show_session">会話を表示</string>
+    <string name="agents_tasks_panes_hide_session">会話を隠す</string>
+    <string name="agents_tasks_panes_show_detail">詳細を表示</string>
+    <string name="agents_tasks_panes_hide_detail">詳細を隠す</string>
+    <string name="agents_tasks_panes_toggle_with_status">%1$s · %2$s</string>
+    <string name="agents_tasks_panes_session_label">会話</string>
+    <string name="agents_tasks_panes_subtasks">サブタスク</string>
+    <string name="agents_tasks_panes_empty">このタスクを進めている Agent はまだいません</string>
+    <string name="agents_tasks_panes_empty_body">タスクを Agent に任せると、ここでそのまま会話を確認できます。</string>
+    <string name="agents_tasks_panes_agent_show_here">右側で表示</string>
+    <string name="agents_tasks_panes_showing_here">表示中</string>
+    <string name="agents_tasks_panes_select_title">タスクを選択</string>
+    <string name="agents_tasks_panes_select_body">一覧からタスクを選ぶと、詳細と会話を確認できます。</string>
+</resources>

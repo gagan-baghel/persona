@@ -150,6 +150,107 @@ func (s *usageBackfillDirStore) PutUsageDirs(_ context.Context, _ string, dirs [
 	return nil
 }
 
+// usageBackfillZstMemStore supports PutUsageBackfillZst alongside legacy PutUsageBackfill.
+type usageBackfillZstMemStore struct {
+	*usageBackfillMemStore
+	zstPuts []usageBackfillPut
+}
+
+func (s *usageBackfillZstMemStore) PutUsageBackfillZst(_ context.Context, _ string, agents []string, buckets []proto.UsageBucket, through time.Time, done bool) (int, error) {
+	s.zstPuts = append(s.zstPuts, usageBackfillPut{agents, append([]proto.UsageBucket(nil), buckets...), through, done})
+	return len(buckets), nil
+}
+
+// Rolling-upgrade compatibility (#32513): when codex/traex already completed the pre-zst backfill, an older node
+// (without zst:true) stays done and never touches the :zst repair records, while a zst-capable node automatically runs
+// one repair pass for codex/traex and routes writes to PutUsageBackfillZst.
+func TestUsageBackfillZstStatusAndCompat(t *testing.T) {
+	now := time.Date(2026, 11, 17, 9, 30, 0, 0, time.UTC)
+	base := &usageBackfillMemStore{
+		memStore: newMemStore(),
+		record:   db.UsageBackfill{Done: now.Add(-time.Hour)},
+		records: map[string]db.UsageBackfill{
+			"codex": {Done: now.Add(-time.Hour)},
+			"traex": {Done: now.Add(-time.Hour)},
+			"pi":    {Done: now.Add(-time.Hour)},
+		},
+	}
+	st := &usageBackfillZstMemStore{usageBackfillMemStore: base}
+	d := New(Options{Hub: &fakeHost{}, Store: st})
+	first := now.Add(-usageHistoryKeep).Truncate(time.Hour).Add(time.Hour)
+	before := time.Date(2026, 11, 16, 7, 0, 0, 0, time.UTC)
+
+	// 1. Older node (no zst flag): every agent stays done; codex:zst is not triggered.
+	oldOut, err := d.usageBackfillStatus(context.Background(), "a", json.RawMessage(`{"agents":["claude","codex","traex","pi"]}`), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAgents := oldOut["agents"].(map[string]any)
+	for _, a := range []string{"claude", "codex", "traex", "pi"} {
+		if oldAgents[a].(map[string]any)["done"] != true {
+			t.Fatalf("older node %s = %v, want done", a, oldAgents[a])
+		}
+	}
+
+	// 2. Zst-capable node: claude and pi stay done; codex and traex trigger their :zst repair pass.
+	zstOut, err := d.usageBackfillStatus(context.Background(), "a", json.RawMessage(`{"agents":["claude","codex","traex","pi"],"zst":true}`), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zstAgents := zstOut["agents"].(map[string]any)
+	for _, a := range []string{"claude", "pi"} {
+		if zstAgents[a].(map[string]any)["done"] != true {
+			t.Fatalf("zst node %s = %v, want done", a, zstAgents[a])
+		}
+	}
+	for _, a := range []string{"codex", "traex"} {
+		got := zstAgents[a].(map[string]any)
+		if got["done"] != false || got["since"] != first.Unix() || got["before"] != before.Unix() {
+			t.Fatalf("zst node %s = %v, want full repair range", a, got)
+		}
+	}
+
+	// 3. Partial progress on codex:zst resumes from through + 1h; once done, stays done.
+	resume := time.Date(2026, 11, 5, 4, 0, 0, 0, time.UTC)
+	base.records["codex:zst"] = db.UsageBackfill{Through: resume}
+	base.records["traex:zst"] = db.UsageBackfill{Done: now}
+	zstOut2, err := d.usageBackfillStatus(context.Background(), "a", json.RawMessage(`{"agents":["codex","traex"],"zst":true}`), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zstAgents2 := zstOut2["agents"].(map[string]any)
+	if got := zstAgents2["codex"].(map[string]any); got["done"] != false || got["since"] != resume.Add(time.Hour).Unix() {
+		t.Fatalf("resumed codex:zst = %v", got)
+	}
+	if got := zstAgents2["traex"].(map[string]any); got["done"] != true {
+		t.Fatalf("done traex:zst = %v", got)
+	}
+
+	// 4. putUsageBackfill routes zst:true to PutUsageBackfillZst and omits zst for older nodes.
+	at := now.Add(-60 * 24 * time.Hour).Truncate(time.Hour).Unix()
+	zstParams, _ := json.Marshal(map[string]any{
+		"through": at, "done": true, "zst": true, "agents": []string{"codex"},
+		"buckets": []proto.UsageBucket{{Minute: at, Model: "gpt-6-codex", Agent: "codex", Output: 9, Requests: 1}},
+	})
+	if out, err := d.putUsageBackfill(context.Background(), "a", zstParams, now); err != nil || out["stored"] != 1 {
+		t.Fatalf("zst put = %v, %v", out, err)
+	}
+	if len(st.zstPuts) != 1 || len(base.puts) != 0 || st.zstPuts[0].agents[0] != "codex" {
+		t.Fatalf("zst routing: zstPuts=%+v legacyPuts=%+v", st.zstPuts, base.puts)
+	}
+
+	legacyParams, _ := json.Marshal(map[string]any{
+		"through": at, "done": true, "agents": []string{"codex"},
+		"buckets": []proto.UsageBucket{{Minute: at, Model: "gpt-6-codex", Agent: "codex", Output: 9, Requests: 1}},
+	})
+	if out, err := d.putUsageBackfill(context.Background(), "a", legacyParams, now); err != nil || out["stored"] != 1 {
+		t.Fatalf("legacy put = %v, %v", out, err)
+	}
+	if len(base.puts) != 1 || len(st.zstPuts) != 1 {
+		t.Fatalf("legacy routing: zstPuts=%+v legacyPuts=%+v", st.zstPuts, base.puts)
+	}
+}
+
 // A backfill names the directories its buckets started in (#16530): the resolutions are kept, a refused one left out.
 func TestUsageBackfillKeepsDirs(t *testing.T) {
 	now := time.Date(2026, 11, 17, 9, 30, 0, 0, time.UTC)

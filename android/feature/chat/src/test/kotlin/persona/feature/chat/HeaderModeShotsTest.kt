@@ -132,8 +132,8 @@ class HeaderModeShotsTest {
                 }
                 assertTrue("$scene: mode button", described(if (scene == "after-bypass") "权限模式：完全访问" else "权限模式：允许编辑"))
                 // the state is said once, in the header's title line; the line above the composer keeps only its facts
-                assertTrue(has("工作中"))
-                assertFalse("$scene: state said twice", has("正在工作"))
+                assertTrue(has("进行中"))
+                assertEquals("$scene: state said twice", 1, rule.onAllNodesWithText("进行中", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size)
                 assertEquals(scene == "after-facts", has("排队 2"))
                 save(scene, style, dark)
             }
@@ -172,7 +172,7 @@ class HeaderModeShotsTest {
                 assertTrue(has(if (into) "完全访问？" else "退出完全访问？"))
                 assertTrue("nothing sent before the answer", actions.asked.isEmpty())
                 save(scene, style, dark, rule.onNode(isDialog()).captureToImage().asAndroidBitmap())
-                rule.onNode(hasText(if (into) "完全访问" else "切到 计划模式") and hasAnyAncestor(isDialog())).performClick()
+                rule.onNode(hasText(if (into) "完全访问" else "切换至 计划模式") and hasAnyAncestor(isDialog())).performClick()
                 rule.waitForIdle()
                 assertEquals(listOf(ChatAction.Modes(permissionMode = if (into) "bypassPermissions" else "plan")), actions.asked)
             }

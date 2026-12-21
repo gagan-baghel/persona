@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -50,17 +51,17 @@ func TestMainHandoffAsksToSkipTheBackgroundRounds(t *testing.T) {
 // handoffItemsStore is a conversationHistoryStore with only stored items, for durable history Handoff.
 type handoffItemsStore struct {
 	conversationHistoryStore
-	rows []conversationlog.Item
+	rows []logwire.Item
 }
 
-func (h handoffItemsStore) ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error) {
+func (h handoffItemsStore) ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]logwire.Item, error) {
 	return h.rows, nil
 }
 
 // The handoff read from the hub's stored history leaves the background rounds out the same way the node does.
 func TestStoredHandoffCanLeaveTheBackgroundRoundsOut(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
-	var rows []conversationlog.Item
+	var rows []logwire.Item
 	for i, it := range []proto.Item{
 		{Role: "user", Kind: proto.KindText, Text: "plan the trip", ClientMsgID: "m1"},
 		{Role: "assistant", Kind: proto.KindText, Text: "Here is a plan."},
@@ -73,7 +74,7 @@ func TestStoredHandoffCanLeaveTheBackgroundRoundsOut(t *testing.T) {
 		{Role: "assistant", Kind: proto.KindText, Text: "Booked."},
 	} {
 		it.ID, it.Seq = fmt.Sprintf("i%d", i+1), i+1
-		row, err := conversationlog.Bound(it)
+		row, err := logread.Bound(it)
 		if err != nil || !row.Complete {
 			t.Fatalf("item %d: %+v %v", i, row, err)
 		}

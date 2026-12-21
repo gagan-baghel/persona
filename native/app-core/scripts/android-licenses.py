@@ -6,7 +6,7 @@ import json
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 def main():
@@ -24,7 +24,8 @@ def main():
     args.workspace = args.workspace.resolve()
     args.registry_src = args.registry_src.resolve()
     args.output = args.output.resolve()
-    lock = tomllib.loads((args.workspace / 'Cargo.lock').read_text())
+    # UTF-8 throughout, never the locale's encoding: a Windows code page cannot hold every notice (#32355).
+    lock = tomllib.loads((args.workspace / 'Cargo.lock').read_text(encoding='utf-8'))
     # Cargo tree names normal and build dependencies compiled for the selected target, not dev-only typegen packages.
     selected = set()
     for target in args.target or ('aarch64-linux-android', 'x86_64-linux-android'):
@@ -32,12 +33,13 @@ def main():
                    '-e', 'normal,build', '--prefix', 'none']
         if args.features:
             command += ['--features', args.features]
-        tree = subprocess.run(command, cwd=args.workspace, check=True, capture_output=True, text=True).stdout
+        tree = subprocess.run(command, cwd=args.workspace, check=True, capture_output=True, text=True,
+                              encoding='utf-8').stdout
         for line in tree.splitlines():
             fields = line.strip().split()
             if len(fields) >= 2 and fields[1].startswith('v'):
                 selected.add((fields[0], fields[1][1:].split(' ', 1)[0]))
-    upstream = json.loads((args.workspace / 'licenses/upstream-notices.json').read_text())
+    upstream = json.loads((args.workspace / 'licenses/upstream-notices.json').read_text(encoding='utf-8'))
     entries = []
     documents = []
     for package in lock['package']:
@@ -51,7 +53,7 @@ def main():
         source = next((root / identity for root in roots if (root / identity / 'Cargo.toml').is_file()), None)
         if source is None:
             raise ValueError('Public dependency is missing from the offline registry: ' + identity)
-        manifest = tomllib.loads((source / 'Cargo.toml').read_text())['package']
+        manifest = tomllib.loads((source / 'Cargo.toml').read_text(encoding='utf-8'))['package']
         files = [path for path in source.rglob('*') if path.is_file()
                  and path.name.upper().startswith(('LICENSE', 'COPYING', 'COPYRIGHT', 'NOTICE'))]
         notices = []
@@ -64,7 +66,7 @@ def main():
             if identity not in upstream:
                 raise ValueError('No license notice in the locked public dependency: ' + identity)
             retained = upstream[identity]
-            vcs = json.loads((source / '.cargo_vcs_info.json').read_text())
+            vcs = json.loads((source / '.cargo_vcs_info.json').read_text(encoding='utf-8'))
             if (retained['license'] != manifest.get('license') or retained['repository'] != manifest.get('repository')
                     or retained['git_commit'] != vcs['git']['sha1']):
                 raise ValueError('Upstream notice identity does not match the locked crate: ' + identity)
@@ -73,12 +75,13 @@ def main():
                 data = path.read_bytes()
                 if hashlib.sha256(data).hexdigest() != item['sha256']:
                     raise ValueError('Upstream notice checksum changed: ' + str(path))
-                relative = str(path.relative_to(args.workspace))
+                relative = path.relative_to(args.workspace).as_posix()
                 notices.append({'file': relative, 'sha256': item['sha256'], 'source_url': item['source_url']})
                 documents.append((identity, relative, data))
-        for path in sorted(files):
+        # POSIX names and order on every host (Windows would sort ignoring case and name them with backslashes).
+        for path in sorted(files, key=lambda found: PurePosixPath(found.as_posix())):
             data = path.read_bytes()
-            relative = str(path.relative_to(source))
+            relative = path.relative_to(source).as_posix()
             notices.append({'file': relative, 'sha256': hashlib.sha256(data).hexdigest()})
             documents.append((identity, relative, data))
         entries.append({'name': package['name'], 'version': package['version'],
@@ -92,12 +95,13 @@ def main():
               'locked-notices.json': json.dumps(entries, indent=2) + '\n'}
     if args.check:
         for name, content in result.items():
-            if not (args.output / name).is_file() or (args.output / name).read_text() != content:
+            if not (args.output / name).is_file() or (args.output / name).read_text(encoding='utf-8') != content:
                 raise ValueError('Out-of-date or missing core notice: ' + name)
     else:
         args.output.mkdir(parents=True, exist_ok=True)
         for name, content in result.items():
-            (args.output / name).write_text(content)
+            # newline='\n': the same bytes on every host, where Windows would otherwise write CRLF.
+            (args.output / name).write_text(content, encoding='utf-8', newline='\n')
     print(args.label + ' core licenses: %d locked registry packages, %d notice files' % (len(entries), len(documents)))
 
 

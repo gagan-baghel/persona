@@ -4,7 +4,22 @@ import (
 	"cmp"
 	"net/http"
 	"slices"
+	"strings"
 )
+
+// DeviceRequest checks a hub relay for a single device role. Answer-only
+// credentials may read, and extension credentials never count as devices.
+func DeviceRequest(req *http.Request) bool {
+	if len(req.Header.Values(RoleHeader)) != 1 || len(req.Header.Values(ExtensionHeader)) != 0 || len(req.Header.Values(DeviceIDHeader)) > 1 {
+		return false
+	}
+	device := strings.TrimSpace(req.Header.Get(DeviceIDHeader))
+	if strings.HasPrefix(device, "extension:") || strings.Contains(device, ",") {
+		return false
+	}
+	role := req.Header.Get(RoleHeader)
+	return role == "full" || role == "answer" && (req.Method == http.MethodGet || req.Method == http.MethodHead)
+}
 
 // CanonicalizeHeader returns a fresh http.Header with every key normalized via
 // http.CanonicalHeaderKey and every value slice cloned. When multiple raw keys

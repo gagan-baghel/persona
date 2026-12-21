@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -225,34 +226,7 @@ func (h *Hub) busReplayHeldStart(ctx context.Context, c *busConn, req devicewire
 }
 
 func classifyHeldStartNodeErr(err error, body []byte) devicewire.ReplayHeldStartReply {
-	if err == nil {
-		return devicewire.ReplayHeldStartReply{Outcome: devicewire.ReplayOutcomeUnclear}
-	}
-	if errors.Is(err, errOffline) {
-		return devicewire.ReplayHeldStartReply{Outcome: devicewire.ReplayOutcomeNotSent}
-	}
-	if errors.Is(err, rpc.ErrDropped) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, errManagerOffline) {
-		return devicewire.ReplayHeldStartReply{Outcome: devicewire.ReplayOutcomeUnclear}
-	}
-	var re *rpc.Error
-	if !errors.As(err, &re) {
-		return devicewire.ReplayHeldStartReply{Outcome: devicewire.ReplayOutcomeUnclear}
-	}
-	if re.Code == devicewire.CodeNodeClosed || re.Code == devicewire.CodeDeadline {
-		return devicewire.ReplayHeldStartReply{Outcome: devicewire.ReplayOutcomeUnclear}
-	}
-	var data struct {
-		Delivered string `json:"delivered"`
-	}
-	_ = json.Unmarshal(re.Data, &data)
-	if data.Delivered == sendUnknown {
-		return devicewire.ReplayHeldStartReply{Outcome: devicewire.ReplayOutcomeUnclear}
-	}
-	return devicewire.ReplayHeldStartReply{
-		Outcome: devicewire.ReplayOutcomeRefused,
-		Reason:  cmp.Or(heldStartErrorText(body), textfmt.Clip(textfmt.OneLine(cmp.Or(re.Message, re.Code)), 300)),
-	}
+	return clientop.ClassifyHeldStartNodeErr(err, body, errors.Is(err, errOffline), errors.Is(err, errManagerOffline), heldStartErrorText)
 }
 
 func heldStartErrorText(body []byte) string {
@@ -293,6 +267,7 @@ func (h *Hub) finalizeReconciledHeldStart(ctx context.Context, mid, sid string, 
 		Cwd:       cwd,
 		Agent:     agent,
 		Prompt:    nameFrom,
+		Started:   p.ResumeSessionID == "",
 	}); err != nil {
 		h.logf("held start reconcile: link todo %s for %s/%s failed: %v", p.TodoID, m.cfg.ID, sid, err)
 	}

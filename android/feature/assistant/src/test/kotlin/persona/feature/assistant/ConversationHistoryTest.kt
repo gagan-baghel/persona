@@ -122,7 +122,7 @@ class ConversationHistoryTest {
         rule.onNode(hasText(first.title) and hasClickAction()).performTouchInput { longClick() }
         // what it last said, as prose, and when, above the items
         rule.onNodeWithText("行程已经排好了：周五出发。").assertExists()
-        val labels = listOf("设为方向…", "重命名…", "归档", "拷贝会话 ID", "拷贝诊断", "结束…")
+        val labels = listOf("设为方向…", "重命名…", "归档", "复制会话 ID", "复制诊断信息", "结束…")
         val tops = labels.map { rule.onNode(hasText(it) and hasAnyAncestor(isDialog())).fetchSemanticsNode().boundsInRoot.top }
         assertEquals("iOS's order", tops.sorted(), tops)
         assertTrue("the preview is above the items",
@@ -132,7 +132,7 @@ class ConversationHistoryTest {
     @Test fun copyDiagnosticsCopiesTheStructure() {
         show()
         rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
-        rule.onNodeWithText("拷贝诊断").performClick()
+        rule.onNodeWithText("复制诊断信息").performClick()
         rule.waitForIdle()
         val clipboard = rule.activity.getSystemService(android.content.ClipboardManager::class.java)
         val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
@@ -143,8 +143,8 @@ class ConversationHistoryTest {
     @Test fun theMainConversationCopiesButIsNotRenamedOrArchived() {
         show()
         rule.onNodeWithTag("sidebar-header-main").performTouchInput { longClick() }
-        rule.onNodeWithText("拷贝会话 ID").assertExists()
-        rule.onNodeWithText("拷贝诊断").assertExists()
+        rule.onNodeWithText("复制会话 ID").assertExists()
+        rule.onNodeWithText("复制诊断信息").assertExists()
         rule.onAllNodesWithText("重命名…").assertCountEquals(0)
         rule.onAllNodesWithText("归档").assertCountEquals(0)
     }

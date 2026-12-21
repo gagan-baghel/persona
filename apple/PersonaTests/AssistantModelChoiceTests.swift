@@ -117,7 +117,7 @@ struct AssistantModelChoiceTests {
         func deps() -> AssistantModelPanelModel.Deps {
             .init(launchers: { _, _ in main }, supervise: { _, _ in superviseReads += 1; return supervise },
                   models: { _, _, _ in LauncherModels(agent: "claude", models: []) },
-                  keep: { _, _ in true }, drop: { _ in true })
+                  keep: { _, _, _ in .saved }, drop: { _ in true })
         }
         let mainPanel = AssistantModelPanelModel(key: key, machine: key.machineRef, deps: deps())
         await mainPanel.load()
@@ -931,6 +931,119 @@ struct AssistantModelChoiceTests {
         let main = AppModel.AssistantLauncherScope(machine: MachineRef(id: "box"), manager: "assistant", main: true)
         #expect(shared != main)
         #expect(Set([shared, main]).count == 2)
+    }
+
+    @Test func runtimeLauncherWithoutModelsOffersSynthesizedDefaultRowWithoutChangingNonRuntimeLaunchers() {
+        let runtimeLegacy = Launcher(name: "runtime", model: "默认", agent: "claude", assistant: true, source: "runtime")
+        let runtimeEmpty = Launcher(name: "runtime-nil", model: nil, agent: "claude", assistant: true, source: "dsh")
+        let runtimeConfigured = Launcher(name: "runtime-fixed", model: "claude-sonnet-5-5", agent: "claude", assistant: true, source: "runtime")
+        let nativeClaude = Launcher(name: "claude", model: "默认", agent: "claude", source: "builtin")
+        let managed = Launcher(name: "team-api", model: nil, agent: "claude", source: "persona")
+
+        #expect(AssistantModelChoice.isRuntimeLauncher(runtimeLegacy))
+        #expect(AssistantModelChoice.isRuntimeLauncher(runtimeEmpty))
+        #expect(!AssistantModelChoice.isRuntimeLauncher(nativeClaude))
+        #expect(!AssistantModelChoice.isRuntimeLauncher(managed))
+        #expect(!AssistantModelChoice.isRuntimeLauncher(Launcher(name: "zshrc-cli", source: "zshrc")))
+        #expect(!AssistantModelChoice.isRuntimeLauncher(Launcher(name: "path-cli", source: "path")))
+        #expect(!AssistantModelChoice.isRuntimeLauncher(Launcher(name: "old-hub", source: nil)))
+
+        // Loaded empty catalog on a runtime launcher without a configured model offers a selectable Default row even when unselected.
+        #expect(AssistantModelChoice.showsDefaultRow(
+            runtimeLegacy, models: [], configured: nil, listLoaded: true, selected: nil
+        ))
+        #expect(AssistantModelChoice.showsDefaultRow(
+            runtimeEmpty, models: [], configured: nil, listLoaded: true, selected: nil
+        ))
+
+        // While loading, or when the catalog already has concrete/default rows or a configured model, do not synthesize an extra row.
+        #expect(!AssistantModelChoice.showsDefaultRow(
+            runtimeLegacy, models: [], configured: nil, listLoaded: false, selected: nil
+        ))
+        let concrete = [AgentModel(id: "gemini-3-pro", name: "Gemini 3 Pro")]
+        #expect(!AssistantModelChoice.showsDefaultRow(
+            runtimeEmpty, models: concrete, configured: nil, listLoaded: true, selected: nil
+        ))
+        let withDefault = [AgentModel(id: "default", name: "Default", isDefault: true)]
+        #expect(!AssistantModelChoice.showsDefaultRow(
+            runtimeLegacy, models: withDefault, configured: nil, listLoaded: true, selected: ""
+        ))
+        let fallback = AssistantModelChoice.configuredFallback(runtimeConfigured, models: [], locked: nil)
+        #expect(fallback != nil)
+        #expect(!AssistantModelChoice.showsDefaultRow(
+            runtimeConfigured, models: [], configured: fallback, listLoaded: true, selected: nil
+        ))
+
+        // Non-runtime launchers keep existing behavior: no synthesized row unless currently selected.
+        #expect(!AssistantModelChoice.showsDefaultRow(
+            nativeClaude, models: [], configured: nil, listLoaded: true, selected: nil
+        ))
+        #expect(!AssistantModelChoice.showsDefaultRow(
+            managed, models: [], configured: nil, listLoaded: true, selected: nil
+        ))
+        #expect(AssistantModelChoice.showsDefaultRow(
+            nativeClaude, models: [], configured: nil, listLoaded: false, selected: ""
+        ))
+    }
+
+    @Test func reachableDefaultLauncherMatchesMissingCardRecoveryEligibility() throws {
+        let runtime = Launcher(name: "runtime", model: "默认", agent: "claude", assistant: true, source: "runtime")
+        let runtimeSupervised = Launcher(name: "runtime-sup", model: "默认", agent: "claude", assistant: true,
+                                         supervisionPolicy: true, source: "runtime")
+        let codex = Launcher(name: "codex-gw", model: "gpt-5.5", agent: "codex", source: "persona")
+        let claudeSession = try JSON.decoder.decode(Session.self, from: Data(
+            #"{"machine_id":"box","session_id":"main","launcher":"claude","agent":"claude","model":"opus","effort":"high"}"#.utf8))
+        let ownEffective = AssistantModelChoice.Effective(launcher: "claude", model: "opus", effort: "high", source: .own)
+
+        let runtimeDefault = response(launchers: [runtime, codex], default: def(launcher: "runtime", model: nil))
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: ownEffective, response: runtimeDefault, rule: .main,
+            canSwitch: true, supervisionRequired: false
+        ) == runtime)
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: ownEffective, response: runtimeDefault, rule: .main,
+            canSwitch: false, supervisionRequired: false
+        ) == runtime)
+
+        // Cross-engine default is reachable only when connection switching is enabled.
+        let codexDefault = response(launchers: [runtime, codex], default: def(launcher: "codex-gw", model: "gpt-5.5"))
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: ownEffective, response: codexDefault, rule: .main,
+            canSwitch: true, supervisionRequired: false
+        ) == codex)
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: ownEffective, response: codexDefault, rule: .main,
+            canSwitch: false, supervisionRequired: false
+        ) == nil)
+
+        // Saved picks, side conversations, unavailable/missing defaults, and supervision-incapable defaults do not offer this button.
+        let pickedEffective = AssistantModelChoice.Effective(launcher: "old-gw", model: "opus", effort: nil, source: .pick)
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: pickedEffective, response: runtimeDefault, rule: .main,
+            canSwitch: true, supervisionRequired: false
+        ) == nil)
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: ownEffective, response: runtimeDefault, rule: .own,
+            canSwitch: true, supervisionRequired: false
+        ) == nil)
+        let missingDefault = response(
+            launchers: [codex],
+            default: def(launcher: "runtime", model: nil),
+            unavailable: [UnavailableLauncher(name: "runtime", reason: "offline")]
+        )
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: ownEffective, response: missingDefault, rule: .main,
+            canSwitch: true, supervisionRequired: false
+        ) == nil)
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: ownEffective, response: runtimeDefault, rule: .assistant,
+            canSwitch: true, supervisionRequired: true
+        ) == nil)
+        let supervisedDefault = response(launchers: [runtimeSupervised], default: def(launcher: "runtime-sup", model: nil))
+        #expect(AssistantModelChoice.reachableDefaultLauncher(
+            session: claudeSession, effective: ownEffective, response: supervisedDefault, rule: .assistant,
+            canSwitch: true, supervisionRequired: true
+        ) == runtimeSupervised)
     }
 
     @Test func mainCatalogTransportUsesTheIndependentPurpose() async throws {

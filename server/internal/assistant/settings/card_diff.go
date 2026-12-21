@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 type CardDiff = assistantwire.CardDiff
@@ -14,6 +15,11 @@ type CardDiffLabels = assistantwire.CardDiffLabels
 type CardDiffGroup = assistantwire.CardDiffGroup
 type CandidateDiff = assistantwire.CandidateDiff
 type CardDiffField = assistantwire.CardDiffField
+
+// ShortApprovalID identifies an unnamed item without showing its full long identifier.
+func ShortApprovalID(id string) string {
+	return textfmt.Clip(id, 12)
+}
 
 func DiffLabel(l i18n.Lang, label string) string {
 	return i18n.T(l, "assistant-settings_diff."+label)

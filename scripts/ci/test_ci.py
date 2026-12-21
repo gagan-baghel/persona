@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -16,6 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import paths
 import required
 import run
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'test'))  # scripts/test/, for fake_exe
+import fake_exe  # noqa: E402
 
 # scripts/test/go_trimpath.sh --test's addition for the steps that only build and run test binaries (#26136).
 DWARF_OFF = "-gcflags=github.com/nwverse/persona/server/internal/assistant=-dwarf=false -ldflags=-w"
@@ -40,16 +46,38 @@ class TrustedSourceRootTests(unittest.TestCase):
                 "#!/bin/bash\nsource \"$(dirname \"$0\")/common.sh\"\nci_run Target 10 ci_python scripts/test/target.py\n")
             (implementation / "scripts/ci/guards.sh").chmod(0o755)
             environment = dict(os.environ, PERSONA_CI_SOURCE_ROOT=str(target))
-            result = subprocess.run(["bash", str(implementation / "scripts/ci/guards.sh")],
+            result = subprocess.run([host_bash.bash(), str(implementation / "scripts/ci/guards.sh")],
                                     cwd=implementation, env=environment, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("implementation-target=target", result.stdout)
             self.assertNotIn("target=implementation", result.stdout)
             environment.pop("PERSONA_CI_SOURCE_ROOT")
-            result = subprocess.run(["bash", str(implementation / "scripts/ci/guards.sh")],
+            result = subprocess.run([host_bash.bash(), str(implementation / "scripts/ci/guards.sh")],
                                     cwd=implementation, env=environment, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("implementation-target=implementation", result.stdout)
+
+    def test_source_root_takes_the_hosts_absolute_spellings_and_refuses_relative_ones(self):
+        # #33079: Windows' Python CI code sets and accepts C:\... and C:/... (Path.is_absolute()), so common.sh enters
+        # them through cygpath. Off Windows a drive spelling is relative and refused as before, like any relative root.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "target"
+            (root / "implementation/scripts/ci").mkdir(parents=True)
+            target.mkdir()
+            (root / "implementation/scripts/ci/common.sh").write_bytes(Path(__file__).with_name("common.sh").read_bytes())
+            probe = root / "implementation/scripts/ci/probe.sh"
+            probe.write_text('source "$(dirname "$0")/common.sh"\nprintf \'cwd=%s\\n\' "${PWD##*/}"\n')
+            drive = [str(target), target.as_posix()] if host_bash.WINDOWS else ["C:" + target.as_posix(), "c:\\target"]
+            for source_root, accepted in [*((spelling, host_bash.WINDOWS) for spelling in drive),
+                                          ("target", False), ("./target", False), ("C:target", False)]:
+                result = subprocess.run([host_bash.bash(), str(probe)], cwd=root, capture_output=True, text=True, timeout=30,
+                                        env=dict(os.environ, PERSONA_CI_SOURCE_ROOT=source_root))
+                if accepted:
+                    self.assertEqual((result.returncode, result.stdout), (0, "cwd=target\n"), (source_root, result.stderr))
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (2, ""), source_root)
+                    self.assertIn("PERSONA_CI_SOURCE_ROOT must be absolute", result.stderr, source_root)
 
 
 class PathTests(unittest.TestCase):
@@ -242,6 +270,134 @@ class PullRequestBaseTests(unittest.TestCase):
         self.assertTrue(json.loads(stale)["web"])
         self.assertIn(self.tip, self.git("rev-list", self.opened + "..HEAD").split())
 
+    def test_fast_guards_use_the_first_parent_for_paths_and_core_rules(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.load((root / ".github/workflows/pr-fast-guards.yml").read_text(), Loader=yaml.BaseLoader)
+        steps = workflow["jobs"]["static"]["steps"]
+        select = next(step["run"] for step in steps if step.get("id") == "paths")
+        metadata = next(step["run"] for step in steps if "Core label" in step.get("name", ""))
+        self.git("checkout", "-q", "main")
+        for name in ("scripts/ci/android-shards.py", "scripts/privacy_check.py", "config.example.json",
+                     "scripts/hooks/core-change-check.py", "scripts/test/core_paths.py",
+                     "scripts/test/module_classification.py", "schema/core-paths.txt",
+                     "schema/module-classification.txt", "android/settings.gradle.kts"):
+            target = self.repo / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / name, target)
+        base = self.commit("server/main.go", "package main", "the base adds the guards and server code")
+        runner = self.output_file.parent
+        # RUNNER_TEMP is spelled as on the workflow's POSIX runner: the step's `tar -x -C "$RUNNER_TEMP"` unquotes its
+        # argument, so a native Windows path's backslashes (\t, \NNN, ...) would become escapes (#33077).
+        env = dict(os.environ, GITHUB_WORKSPACE=str(self.repo), GITHUB_EVENT_PATH=str(self.event_file),
+                   GITHUB_ENV=str(runner / "env"), GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=runner.as_posix())
+        for path, expected, core in (
+            ("docs/guide.md", [], False),
+            ("docs/assistant/prompts.md", ["cross_cutting=true"], False),
+            ("docs/extensions/lark-migration-inventory.md", ["cross_cutting=true"], False),
+            ("harmony/entry/src/main/ets/core/KnowledgeMapOutline.ts", ["cross_cutting=true"], False),
+            ("scripts/ci/wire_types_baseline.json", ["cross_cutting=true"], False),
+            ("sdk/go/wire/wire_gen.go", ["cross_cutting=true"], True),
+            ("server/internal/db/migrations/CLAUDE.md", ["archguard=true", "cross_cutting=true", "migrations=true", "guides=true"], True),
+            ("schema/example.txt", ["archguard=true", "cross_cutting=true"], False),
+            ("schema/core-paths.txt", ["archguard=true", "cross_cutting=true"], True),
+        ):
+            self.git("checkout", "-q", "--detach", base)
+            head = self.commit(path, "guide", "edit a guide")
+            self.git("checkout", "-q", "--detach", base)
+            self.git("merge", "-q", "--no-ff", "-m", "synthetic merge", head)
+            self.output_file.write_text("")
+            env["PR_HEAD"] = head
+            subprocess.run([host_bash.bash(), "-c", select], cwd=self.repo, env=env, check=True, capture_output=True)
+            self.assertEqual(["base=" + base, *expected], self.output_file.read_text().splitlines())
+            for labels, body, has_meta in (([], None, False), ([{"name": "core-change"}], "TBD", False),
+                                           ([{"name": "core-change"}], "## Why this must change the core\nShared rules", True)):
+                self.event_file.write_text(json.dumps({"pull_request": {"labels": labels, "body": body}}))
+                result = subprocess.run([host_bash.bash(), "-e", "-c", metadata], cwd=self.repo, env=env,
+                                        capture_output=True, text=True, encoding="utf-8")
+                # Advisory only (#17195 / #33297): the workflow delegates to core-change-check.py's evaluate()
+                # and never fails on missing core-change label or rationale.
+                self.assertEqual(result.returncode, 0, (path, result.stdout, result.stderr))
+                if not core:
+                    self.assertIn("no tier-core path changed", result.stdout)
+                    self.assertNotIn("::notice::", result.stdout)
+                elif has_meta:
+                    self.assertIn("::notice::core-change-check: core change with label and reason.", result.stdout)
+                    self.assertIn(path, result.stdout)
+                else:
+                    self.assertIn("::notice::core-change-check: this PR changes Persona Core", result.stdout)
+                    self.assertIn("does not need a label to merge", result.stdout)
+                    self.assertIn(path, result.stdout)
+
+        # Single source of truth (#33297): if the base core-change-check.py evaluate() returns ok=False,
+        # the workflow step honors that policy decision and exits 1 with ::error::.
+        blocker = runner / "scripts/hooks/core-change-check.py"
+        blocker.write_text(
+            "from pathlib import Path\n"
+            "def read_files(p): return [n for n in Path(p).read_bytes().decode('utf-8').split('\\0') if n]\n"
+            "def evaluate(files, labels, body): return False, 'core-change-check: blocked by policy\\n  ' + ','.join(files)\n",
+            encoding="utf-8",
+        )
+        self.event_file.write_text(json.dumps({"pull_request": {"labels": [], "body": None}}))
+        blocked = subprocess.run([host_bash.bash(), "-e", "-c", metadata], cwd=self.repo, env=env,
+                                 capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(blocked.returncode, 1, (blocked.stdout, blocked.stderr))
+        self.assertIn("::error::core-change-check: blocked by policy", blocked.stdout)
+        self.assertIn("core-change-check: blocked by policy", blocked.stderr)
+
+    def test_android_release_compile_runs_only_for_android_changes_and_otherwise_fails_closed(self):
+        # #27133: the selection step of .github/workflows/android-release-compile.yml, run on synthetic merges.
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.load((root / ".github/workflows/android-release-compile.yml").read_text(), Loader=yaml.BaseLoader)
+        select = next(step["run"] for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "paths")
+        runner = self.output_file.parent
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
+        env.update(GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=str(runner), EVENT_NAME="pull_request")
+
+        def selected(event="pull_request"):
+            self.output_file.write_text("")
+            result = subprocess.run([host_bash.bash(), "-c", select], cwd=self.repo, env=dict(env, EVENT_NAME=event),
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return self.output_file.read_text().splitlines()
+
+        # setUp's merge: the PR changed a doc while main gained a Web change; neither is an Android input.
+        self.assertEqual(selected(), ["android=false"])
+        self.assertEqual(selected("workflow_dispatch"), ["android=true"])
+        # A file the lane sources runs before Gradle in every lane, so a break in it alone must not skip the compile.
+        lane = (root / "scripts/ci/android.sh").read_text(encoding="utf-8")
+        sourced = re.findall(r'^\s*(?:source|\.)\s+"\$ROOT/([^"]+)"', lane, re.M)
+        self.assertIn("scripts/ci/common.sh", sourced)
+        for path, expected in (
+            ("android/feature/assistant/src/main/kotlin/Settings.kt", "true"),
+            ("android/gradle.properties", "true"),
+            ("scripts/ci/android.sh", "true"),
+            *((path, "true") for path in sourced),
+            (".github/workflows/android-release-compile.yml", "true"),
+            # The Rust side of the core builds native libraries only; the Kotlin binding lives under android/.
+            ("native/app-core/crates/persona-core/src/lib.rs", "false"),
+            ("scripts/ci/android-shards.py", "false"),
+            ("web/src/App.tsx", "false"),
+        ):
+            with self.subTest(path=path):
+                self.git("checkout", "-q", "--detach", self.tip)
+                head = self.commit(path, "changed\n", "the PR's change")
+                self.git("checkout", "-q", "--detach", self.tip)
+                self.git("merge", "-q", "--no-ff", "-m", "synthetic merge", head)
+                self.assertEqual(selected(), ["android=" + expected])
+        # Moving a file out of android/ still changes an Android input.
+        self.git("checkout", "-q", "--detach", self.tip)
+        self.commit("android/app/Moved.kt", "moved\n", "an Android file")
+        base = self.git("rev-parse", "HEAD")
+        self.git("mv", "android/app/Moved.kt", "Moved.kt")
+        self.git("commit", "-q", "-m", "move it out")
+        head = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", base)
+        self.git("merge", "-q", "--no-ff", "-m", "synthetic merge", head)
+        self.assertEqual(selected(), ["android=true"])
+        # Not the two-parent synthetic merge: nothing was compared, so the compile runs.
+        self.git("checkout", "-q", "--detach", self.head)
+        self.assertEqual(selected(), ["android=true"])
+
     def test_event_base_sha_is_only_a_fallback(self):
         parents = (self.tip, self.head)
         self.assertEqual(paths.resolve_base(event=self.event, parents=parents), self.tip)
@@ -283,6 +439,20 @@ class ManualWorkflowTests(unittest.TestCase):
                 'scripts/ci/dist_budget_check.sh',
                 '.github/workflows/budget-check.yml',
             ]}},
+            # #27133: every PR, so the check can be required; PRs without Android changes skip the compile job.
+            'android-release-compile.yml': {'pull_request': ''},
+            # #35566: the formal upgrade proof is path-gated to the controlled cutover sources.
+            'upgrade-formal.yml': {'pull_request': {'paths': [
+                'server/internal/upgrade/**',
+                'server/internal/update/**',
+                'server/internal/hub/selfupdate*.go',
+                'server/internal/hubcli/**',
+                'server/internal/managerupdate/**',
+                'server/go.mod',
+                'server/go.sum',
+                'scripts/ci/upgrade_formal.sh',
+                '.github/workflows/upgrade-formal.yml',
+            ]}},
         }
         for workflow in workflows:
             with self.subTest(workflow=workflow.name):
@@ -293,6 +463,9 @@ class ManualWorkflowTests(unittest.TestCase):
                     self.assertEqual(set(triggers['pull_request']), {'types'})
                     self.assertCountEqual(triggers['pull_request']['types'],
                                           ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'])
+                elif workflow.name == 'pr-fast-guards.yml':
+                    self.assertEqual(triggers, {'pull_request': {'types': [
+                        'opened', 'synchronize', 'reopened', 'edited', 'labeled']}})
                 elif workflow.name == 'harmony-native.yml':
                     self.assertEqual(set(triggers), {'workflow_dispatch', 'pull_request'})
                     self.assertEqual(set(triggers['pull_request']), {'types'})
@@ -390,6 +563,7 @@ class ManualWorkflowTests(unittest.TestCase):
         self.assertEqual(job['name'], 'Core UI Governance')
         self.assertNotIn('if', job)
         checkout, check = job['steps']
+        self.assertIn("github.event_name == 'pull_request' && github.sha", checkout['with']['ref'])
         self.assertEqual(checkout['with']['fetch-depth'], '2')
         self.assertEqual(checkout['with']['filter'], 'blob:none')
         self.assertEqual(checkout['with']['sparse-checkout'], '/scripts/ci/')
@@ -397,10 +571,196 @@ class ManualWorkflowTests(unittest.TestCase):
         self.assertEqual(checkout['with']['persist-credentials'], 'false')
         self.assertNotIn('if', check)
         self.assertNotIn('continue-on-error', check)
+        self.assertNotIn('PR_BASE', check['env'])
+        self.assertEqual(check['env']['PR_HEAD'], '${{ github.event.pull_request.head.sha }}')
         self.assertEqual(check['env']['PERSONA_UI_FETCH_TYPESCRIPT'], '1')
         self.assertIn('"$base:scripts/ci"', check['run'])
+        self.assertIn('"$base:scripts/test"', check['run'])
+        self.assertIn('"$base:spec/ui-governance"', check['run'])
         self.assertIn('python3 -I -B "$RUNNER_TEMP/scripts/ci/changed_ratchets.py" --ui-only', check['run'])
-        self.assertNotRegex(check['run'], r'\b(?:npm|npx|node)\b')
+        self.assertIn('--base "$base" --head HEAD', check['run'])
+        self.assertNotRegex(check['run'], r'\b(?:PR_BASE|fetch|npm|npx|node)\b')
+
+    def test_android_release_compile_is_a_requireable_read_only_compile(self):
+        # #27133: the release APK's Kotlin compile on PRs, without what the release build needs beyond it.
+        path = Path(__file__).resolve().parents[2] / '.github/workflows/android-release-compile.yml'
+        text = path.read_text()
+        workflow = yaml.load(text, Loader=yaml.BaseLoader)
+        self.assertEqual(workflow['on'], {'pull_request': '', 'workflow_dispatch': ''})
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        self.assertEqual(workflow['concurrency']['cancel-in-progress'], 'true')
+        self.assertIn('github.event.pull_request.number', workflow['concurrency']['group'])
+        jobs = workflow['jobs']
+        self.assertEqual(set(jobs), {'changes', 'compile'})
+        changes, compile_job = jobs['changes'], jobs['compile']
+        self.assertNotIn('if', changes)
+        self.assertEqual(changes['outputs'], {'android': '${{ steps.paths.outputs.android }}'})
+        checkout = changes['steps'][0]['with']
+        self.assertEqual((checkout['ref'], checkout['fetch-depth'], checkout['filter'], checkout['persist-credentials']),
+                         ('${{ github.sha }}', '2', 'blob:none', 'false'))
+        # The required check: a stable name, skipped (which GitHub counts as passed) only on an explicit "false".
+        self.assertEqual(compile_job['name'], 'Android release Kotlin compile')
+        self.assertEqual(compile_job['needs'], 'changes')
+        self.assertEqual(compile_job['if'], "!cancelled() && needs.changes.outputs.android != 'false'")
+        steps = compile_job['steps']
+        self.assertEqual(steps[0]['uses'], 'actions/checkout@v4')
+        self.assertEqual(steps[0]['with'], {'persist-credentials': 'false'})
+        self.assertEqual([step['run'] for step in steps if 'run' in step],
+                         ["sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'",
+                          'scripts/ci/android.sh --lane compile-release'])
+        gradle = next(step for step in steps if step.get('uses') == 'gradle/actions/setup-gradle@v4')
+        self.assertEqual(gradle['with'], {'cache-read-only': 'true'})
+        # No signing material, protected environment, NDK, Rust or caches written from a PR.
+        for absent in ('secrets.', 'environment:', 'ndk;', 'rustup', 'cache/save', 'continue-on-error'):
+            self.assertNotIn(absent, text)
+
+    def test_fast_guards_use_read_only_merge_checkouts_and_scope_go(self):
+        path = Path(__file__).resolve().parents[2] / '.github/workflows/pr-fast-guards.yml'
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        self.assertEqual(workflow['concurrency']['cancel-in-progress'], 'true')
+        self.assertIn('github.event.pull_request.number', workflow['concurrency']['group'])
+        self.assertNotIn('pull_request.base.sha', path.read_text())
+        jobs = workflow['jobs']
+        for name, job in jobs.items():
+            checkouts = [step for step in job['steps'] if str(step.get('uses', '')).startswith('actions/checkout@')]
+            if name == 'archguard':
+                self.assertEqual(checkouts, [])
+                continue
+            self.assertEqual(len(checkouts), 1)
+            checkout = checkouts[0]['with']
+            self.assertEqual(checkout['ref'], '${{ github.sha }}')
+            self.assertEqual(checkout['fetch-depth'], '2')
+            self.assertEqual(checkout['persist-credentials'], 'false')
+        self.assertEqual(jobs['static']['if'], "github.event.pull_request.state == 'open'")
+        # static's formatting step runs the bare `gofmt`, so it pins to the module's Go.
+        go_setup = next(step for step in jobs['static']['steps'] if step.get('uses') == 'actions/setup-go@v5')
+        self.assertEqual(go_setup['with'], {'go-version-file': 'server/go.mod'})
+        self.assertEqual(jobs['archguard-checks']['needs'], 'static')
+        self.assertIn("needs.static.outputs.archguard == 'true'", jobs['archguard-checks']['if'])
+        self.assertIn(
+            'AGY turnfsm JSONL trace cross-check',
+            [step.get('name', '') for step in jobs['archguard-checks']['steps']],
+        )
+        self.assertEqual(jobs['cross-cutting-guards']['needs'], 'static')
+        self.assertIn("needs.static.outputs.cross_cutting == 'true'", jobs['cross-cutting-guards']['if'])
+        cross_checkout = next(
+            step for step in jobs['cross-cutting-guards']['steps'] if str(step.get('uses', '')).startswith('actions/checkout@')
+        )
+        self.assertIn('harmony/entry/src/main/ets/core', cross_checkout['with']['sparse-checkout'].splitlines())
+        self.assertEqual(jobs['archguard']['name'], 'Go archguard Delta Gate')
+        self.assertEqual(jobs['archguard']['needs'], ['static', 'archguard-checks', 'cross-cutting-guards'])
+        self.assertIn("!cancelled()", jobs['archguard']['if'])
+        self.assertNotIn("needs.static.result", jobs['archguard']['if'])
+        self.assertIn("needs.static.outputs.archguard == 'true'", jobs['archguard']['if'])
+        self.assertIn("needs.static.outputs.cross_cutting == 'true'", jobs['archguard']['if'])
+
+    def test_fast_guards_prefetch_missing_diff_blobs_in_one_batch(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.load((root / '.github/workflows/pr-fast-guards.yml').read_text(), Loader=yaml.BaseLoader)
+        steps = workflow['jobs']['static']['steps']
+        names = [step.get('name', '') for step in steps]
+        prefetch_index = names.index('Prefetch missing blobs for the merge diff')
+        privacy_index = names.index('Check privacy on the merge diff')
+        self.assertLess(prefetch_index, privacy_index)
+        prefetch = steps[prefetch_index]['run']
+
+        def git(repo, *args, data=None):
+            return subprocess.run(['git', '-C', str(repo), *args], input=data, capture_output=True,
+                                  check=True, timeout=30).stdout.decode('utf-8')
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base_dir = Path(temporary)
+            origin = base_dir / 'origin.git'
+            seed = base_dir / 'seed'
+            clone = base_dir / 'clone'
+            git(base_dir, 'init', '--bare', '-q', str(origin))
+            git(origin, 'config', 'uploadpack.allowFilter', 'true')
+            git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+
+            git(base_dir, 'init', '-q', str(seed))
+            git(seed, 'config', 'user.name', 'Test')
+            git(seed, 'config', 'user.email', 'test@example.com')
+            git(seed, 'checkout', '-q', '-b', 'main')
+
+            def write_file(rel, text):
+                target = seed / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding='utf-8')
+
+            write_file('scripts/privacy_check.py', '# sparse checked-out file\n')
+            write_file('pkg/mod.go', 'package pkg\n// base\n')
+            write_file('pkg/old.go', 'package pkg\n// deleted in pr\n')
+            write_file('unrelated/big.txt', 'untouched unrelated blob\n')
+            write_file('harmony/native/ssh/licenses/public-attribution.json', '{}\n')
+            write_file('sub/CLAUDE.md', '# nested guide\n')
+            git(seed, 'add', '-A')
+            git(seed, 'commit', '-q', '-m', 'base commit')
+            base_sha = git(seed, 'rev-parse', 'HEAD').strip()
+
+            git(seed, 'checkout', '-q', '-b', 'pr')
+            write_file('pkg/mod.go', 'package pkg\n// modified in pr\n')
+            write_file('pkg/new.go', 'package pkg\n// added in pr\n')
+            (seed / 'pkg/old.go').unlink()
+            git(seed, 'add', '-A')
+            git(seed, 'commit', '-q', '-m', 'pr commit')
+            pr_sha = git(seed, 'rev-parse', 'HEAD').strip()
+
+            git(seed, 'checkout', '-q', 'main')
+            git(seed, 'merge', '-q', '--no-ff', '-m', 'synthetic merge', pr_sha)
+            git(seed, 'remote', 'add', 'origin', origin.as_uri())
+            git(seed, 'push', '-q', 'origin', 'HEAD:refs/pull/1/merge')
+
+            def blob_oid(rev, rel):
+                return git(seed, 'rev-parse', f'{rev}:{rel}').strip()
+
+            expected_diff = {
+                blob_oid(base_sha, 'pkg/mod.go'),
+                blob_oid('HEAD', 'pkg/mod.go'),
+                blob_oid('HEAD', 'pkg/new.go'),
+                blob_oid(base_sha, 'pkg/old.go'),
+                blob_oid('HEAD', 'harmony/native/ssh/licenses/public-attribution.json'),
+            }
+            guide_oid = blob_oid('HEAD', 'sub/CLAUDE.md')
+            unrelated_oid = blob_oid('HEAD', 'unrelated/big.txt')
+
+            git(base_dir, 'init', '-q', str(clone))
+            git(clone, 'remote', 'add', 'origin', origin.as_uri())
+            git(clone, 'config', 'core.sparseCheckout', 'true')
+            (clone / '.git/info').mkdir(parents=True, exist_ok=True)
+            (clone / '.git/info/sparse-checkout').write_text('/scripts/privacy_check.py\n', encoding='utf-8')
+            git(clone, 'fetch', '-q', '--no-tags', '--filter=blob:none', '--depth=2',
+                'origin', '+refs/pull/1/merge:refs/remotes/pull/1/merge')
+            git(clone, 'checkout', '-q', '--force', 'refs/remotes/pull/1/merge')
+
+            def missing_from(oids):
+                listing = git(clone, 'rev-list', '--no-walk', '--objects', '--missing=print', '--stdin',
+                              data=('\n'.join(sorted(oids)) + '\n').encode('ascii'))
+                return {line[1:].split()[0] for line in listing.splitlines() if line.startswith('?')}
+
+            all_oids = expected_diff | {guide_oid, unrelated_oid}
+            self.assertEqual(missing_from(all_oids), all_oids)
+
+            env = dict(os.environ, GITHUB_WORKSPACE=str(clone), BASE=base_sha, GUIDES='')
+            res = subprocess.run([host_bash.bash(), '-e', '-c', prefetch], cwd=clone, env=env,
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
+            self.assertEqual(missing_from(expected_diff), set())
+            self.assertEqual(missing_from({guide_oid, unrelated_oid}), {guide_oid, unrelated_oid})
+
+            # With GUIDES=true, nested guide blobs are fetched too while unrelated repo blobs stay unfetched.
+            res_guides = subprocess.run([host_bash.bash(), '-e', '-c', prefetch], cwd=clone,
+                                        env=dict(env, GUIDES='true'), capture_output=True, text=True, timeout=30)
+            self.assertEqual(res_guides.returncode, 0, (res_guides.stdout, res_guides.stderr))
+            self.assertEqual(missing_from({guide_oid}), set())
+            self.assertEqual(missing_from({unrelated_oid}), {unrelated_oid})
+
+            # Once all required blobs are local, rerunning makes no network call even without origin.
+            git(clone, 'remote', 'remove', 'origin')
+            res_noop = subprocess.run([host_bash.bash(), '-e', '-c', prefetch], cwd=clone,
+                                      env=dict(env, GUIDES='true'), capture_output=True, text=True, timeout=30)
+            self.assertEqual(res_noop.returncode, 0, (res_noop.stdout, res_noop.stderr))
+            self.assertIn('Prefetch: 0/', res_noop.stdout)
 
     def test_standalone_scripts_checkout_can_merge_base_origin_main(self):
         root = Path(__file__).resolve().parents[2]
@@ -472,6 +832,18 @@ class ManualWorkflowTests(unittest.TestCase):
         release = yaml.load((root / '.github/workflows/release.yml').read_text(), Loader=yaml.BaseLoader)
         upload = next(step for step in release['jobs']['darwin-cli-sign']['steps']
                       if step.get('name') == 'Upload signed Darwin downloads')
+        # The step hashes with shasum, so its PATH keeps the directory the host's shasum is in (#33078): /usr/bin on
+        # macOS and Linux, /usr/bin/core_perl in Git for Windows. Only a login shell puts that one on PATH
+        # (/etc/profile.d), and shutil.which can't match a file without a PATHEXT extension, so Git Bash is asked, with
+        # an empty HOME so that none of the user's profile files run.
+        if host_bash.WINDOWS:
+            with tempfile.TemporaryDirectory() as home:
+                shasum = subprocess.run([host_bash.bash(), '-lc', 'command -v shasum'], env=dict(os.environ, HOME=home),
+                                        capture_output=True, text=True, timeout=20).stdout.strip()
+        else:
+            shasum = shutil.which('shasum')
+        self.assertTrue(shasum, 'the step hashes with shasum, which this computer does not have')
+        host_path = os.path.dirname(shasum) + ':/usr/bin:/bin'
 
         def exercise(existing):
             with tempfile.TemporaryDirectory() as directory:
@@ -485,9 +857,9 @@ class ManualWorkflowTests(unittest.TestCase):
                 remote.write_text(json.dumps(existing))
                 fake_bin = fixture / 'bin'
                 fake_bin.mkdir()
-                gh = fake_bin / 'gh'
-                # Absolute interpreter path: the step's PATH may omit python3.
-                gh.write_text('#!' + sys.executable + '''
+                # In this Python (fake_exe.PYTHON names it whole): the step's PATH may omit python3. fake_exe makes it a
+                # program Windows starts too (#32687).
+                fake_exe.write(fake_bin / 'gh', fake_exe.PYTHON + '''\
 import hashlib, json, os, re, sys
 from pathlib import Path
 root = Path(os.environ["FIXTURE"])
@@ -513,9 +885,8 @@ if args[:2] == ["release", "upload"]:
     raise SystemExit(0)
 raise SystemExit(2)
 ''')
-                gh.chmod(0o755)
-                result = subprocess.run(['bash', '-c', upload['run']], cwd=fixture,
-                                        env={'PATH': str(fake_bin) + ':/usr/bin:/bin', 'FIXTURE': str(fixture),
+                result = subprocess.run([host_bash.bash(), '-c', upload['run']], cwd=fixture,
+                                        env={'PATH': str(fake_bin) + ':' + host_path, 'FIXTURE': str(fixture),
                                              'GH_REPO': 'example/project', 'RELEASE_TAG': 'v1.2.3', 'GH_TOKEN': 'fixture'},
                                         capture_output=True, text=True, timeout=20)
                 attempts = (fixture / 'uploads.log').read_text().splitlines() if (fixture / 'uploads.log').exists() else []
@@ -709,7 +1080,7 @@ if [ "$1" = run ]; then exit "$FIXTURE_RUN_STATUS"; fi
                 environment = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                                    TMPDIR=str(fixtures), FIXTURE_DOCKER_CALLS=str(log),
                                    FIXTURE_RUN_STATUS=str(run_status), FIXTURE_READY_STATUS=str(ready_status))
-                result = subprocess.run(["bash", str(root / "server.sh"), "managers"], cwd=root,
+                result = subprocess.run([host_bash.bash(), str(root / "server.sh"), "managers"], cwd=root,
                                         env=environment, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, run_status or ready_status, result.stderr)
                 calls = [line.split() for line in log.read_text().splitlines()]
@@ -742,7 +1113,7 @@ class ServerShardBudgetTests(unittest.TestCase):
                 environment = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                                    TMPDIR=str(fixtures), FIXTURE_STEPS=str(log), GOFLAGS="-mod=readonly")
                 environment.pop("PERSONA_GO_TEST_DWARF", None)
-                result = subprocess.run(["bash", str(root / "server.sh"), lane], cwd=root,
+                result = subprocess.run([host_bash.bash(), str(root / "server.sh"), lane], cwd=root,
                                         env=environment, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 label = f"Server {shard} tests with Postgres" + (", core only" if core else "")
@@ -772,7 +1143,7 @@ ci_run_step() {
 }
 """)
             environment = dict(os.environ, GOFLAGS="-mod=readonly", FIXTURE_STEPS=str(log))
-            result = subprocess.run(["bash", str(root / "server.sh"), "build"], cwd=root, env=environment,
+            result = subprocess.run([host_bash.bash(), str(root / "server.sh"), "build"], cwd=root, env=environment,
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             steps = [line.split("|", 2) for line in log.read_text().splitlines()]
@@ -822,9 +1193,11 @@ class ServerTestGoFlagsTests(unittest.TestCase):
         docker.chmod(0o755)
         fixtures = self.root / "fixtures"
         fixtures.mkdir()
-        # The module directories the optional steps look for.
-        for module in ("office", "recording", "volc", "voice", "lark", "github", "imessage", "briefing", "mail"):
+        # The module and standard-extension directories the optional steps look for.
+        for module in ("recording", "voice", "lark"):
             (self.root / "server/internal/modules" / module).mkdir(parents=True)
+        for extension in ("github", "imessage"):
+            (self.root / "server/extensions" / extension).mkdir(parents=True)
         self.environment = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
                                 TMPDIR=str(fixtures), FIXTURE_STEPS=str(self.steps), GOFLAGS="-mod=readonly")
         self.environment.pop("PERSONA_GO_TEST_DWARF", None)
@@ -832,7 +1205,7 @@ class ServerTestGoFlagsTests(unittest.TestCase):
 
     def trace(self, lane="all", **env):
         self.steps.write_text("")
-        result = subprocess.run(["bash", str(self.root / "server.sh"), lane], cwd=self.root,
+        result = subprocess.run([host_bash.bash(), str(self.root / "server.sh"), lane], cwd=self.root,
                                 env=dict(self.environment, **env), capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         return [line.split("|", 2) for line in self.steps.read_text().splitlines()]
@@ -914,7 +1287,7 @@ ci_run_step() {
 
     def trace(self, *arguments):
         self.steps.write_text("")
-        result = subprocess.run(["bash", str(self.root / "server.sh"), *arguments], cwd=self.root,
+        result = subprocess.run([host_bash.bash(), str(self.root / "server.sh"), *arguments], cwd=self.root,
                                env=self.environment, capture_output=True, text=True, timeout=30)
         rows = [line.split("\t", 2) for line in self.steps.read_text().splitlines()]
         return result, rows
@@ -943,7 +1316,7 @@ ci_run_step() {
     def test_unknown_lanes_and_extra_arguments_show_compile_in_usage(self):
         for arguments in (("complie",), ("compile", "extra")):
             with self.subTest(arguments=arguments):
-                result = subprocess.run(["bash", str(self.root / "server.sh"), *arguments], cwd=self.root,
+                result = subprocess.run([host_bash.bash(), str(self.root / "server.sh"), *arguments], cwd=self.root,
                                         env=self.environment, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("Usage: scripts/ci/server.sh [all|compile|build|", result.stderr)
@@ -994,10 +1367,16 @@ class RunnerTests(unittest.TestCase):
     def test_posix_termination_uses_process_group_and_grace(self):
         process = mock.Mock(pid=321)
         process.wait.return_value = 0
-        with mock.patch.object(run, "WINDOWS", False), mock.patch.object(run.os, "killpg") as killpg:
+        with mock.patch.object(run, "WINDOWS", False), mock.patch.object(run.os, "killpg", create=True) as killpg:
             run.terminate(process)
         killpg.assert_called_once_with(321, run.signal.SIGTERM)
         self.assertEqual(process.wait.call_args, mock.call(timeout=5))
+
+    def test_posix_termination_test_works_when_os_lacks_killpg(self):
+        fake_os = types.SimpleNamespace()
+        with mock.patch.object(run, "os", fake_os):
+            self.test_posix_termination_uses_process_group_and_grace()
+        self.assertFalse(hasattr(fake_os, "killpg"))
 
 
 if __name__ == "__main__":

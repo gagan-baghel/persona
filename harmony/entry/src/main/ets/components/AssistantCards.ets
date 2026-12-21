@@ -1,3 +1,20 @@
+import {
+  askHasExecutionOffer,
+  computePlanStartReadiness,
+  ExecutionPermissionChoice,
+  isOwnerConfirmablePreview,
+  ownerConfirmModeForRow,
+  parseExecutionPermission,
+  parsePlanPermissionReview,
+  permissionBlockedReasonKey,
+  permissionDescriptionKey,
+  permissionModeKey,
+  permissionSourceKey,
+  previewToOffer,
+  previewToWireObject,
+  resolveExecutionChoice,
+  TaskPermissionPreview
+} from '../core/ExecutionPermission';
 import { directUserRequest, interactionIsDelegated, interactionPermissionSubject } from '../models/InteractionDecision';
 import { IconActions } from '../design/IconActions';
 import { PhoneOutlineIcon } from '../design/PhoneOutlineIcon';
@@ -25,6 +42,7 @@ import { AssistantViewCard } from './AssistantViewCard';
 import { AssistantBriefCard } from './AssistantBriefCard';
 import { CardDetailsFormat, CardDetailsSheet } from './CardDetailsSheet';
 import { CardLinksView } from './CardLinksView';
+import { parseRolePipelineStageKind } from '../models/TaskCoreWire';
 import { Disclosure, DisclosureChevron } from './Disclosure';
 import { VerifyDrawerSheet } from './VerifyDrawerSheet';
 import {
@@ -32,19 +50,34 @@ import {
   acceptanceRecheckReasonKey,
   parseAcceptanceRecheck
 } from '../core/AcceptVerifications';
+import {
+  parsePrerequisitePlanTaskRaw,
+  parsePrerequisiteTodoRaw,
+  resolveHandoffPrerequisites,
+  type HandoffPrerequisiteCopy,
+  type PrerequisitePlanTaskInput,
+  type PrerequisiteTodoInput
+} from '../core/HandoffPrerequisites';
 import type { CardDeliverableLink } from '../core/CardLinks';
 import { extractBriefRowDeliverables } from '../core/CardLinks';
 import type {
+  BlockedDecisionControlState,
   CardActionState,
   DecisionCardActions,
   ReplyDraftCardActions,
   WriteBackCardActions
 } from '../core/CardActions';
 import {
+  DecisionEvidenceRetryTracker,
+  changedDecisionEvidenceUrls,
+  decisionEvidenceShotsKey
+} from '../core/DecisionEvidenceState';
+import {
   blockedDecisionChoice,
   classifyRecordedDelivery,
   foldCardText,
   outwardSafeMarkdown,
+  resolveBlockedDecisionControls,
   resolveBlockedDecisionRound,
   resolveDecisionCardActions,
   resolveReplyDraftCardActions,
@@ -257,7 +290,11 @@ export struct AssistantCards {
   @Local private enlargedImageKey: string = '';
   private decisionImageOrder: string[] = [];
   private decisionImagesUnmounted: boolean = false;
+  private decisionImagesGeneration: number = 0;
   private loadingDecisionImageKeys: Set<string> = new Set<string>();
+  private loadingDecisionImageTokens: Map<string, number> = new Map<string, number>();
+  private decisionEvidenceTracker: DecisionEvidenceRetryTracker = new DecisionEvidenceRetryTracker();
+  private decisionShotsKeys: Map<string, string> = new Map<string, string>();
   private cachedSupersededTodos: readonly Record<string, Object>[] | undefined = undefined;
   private cachedSupersededViews: Record<string, Object> | undefined = undefined;
   private cachedSupersededAt: number = 0;
@@ -664,6 +701,32 @@ export struct AssistantCards {
     return '';
   }
 
+  private blockedControlsFor(entryId: string, todo: Record<string, Object>): BlockedDecisionControlState {
+    const ask = Wire.object(todo, 'ask');
+    const roundKey = this.feed.decisionRoundKey(entryId, Wire.text(ask, 'asked_at'));
+    const dismissAction = this.decisionActionsFor(todo, true).dismiss;
+    return resolveBlockedDecisionControls({
+      blocked: true,
+      canApprove: this.model.canApprove(),
+      busy: this.feed.decisionOutcome(roundKey) === 'busy',
+      sending: this.feed.decisionReplyState(roundKey) === 'sending',
+      hasDismiss: Boolean(dismissAction),
+      dismissDisabled: dismissAction?.disabled === true,
+      hasTerminal: this.hasBlockedTerminalTarget(todo)
+    });
+  }
+
+  // Canonical atomic handler name required by native_host_guard.py (matches Web #34432 DecisionRow.tsx).
+  private dismiss(entryId: string, todo: Record<string, Object>): void {
+    const controls = this.blockedControlsFor(entryId, todo);
+    if (!this.model.canApprove() || !controls.canDismiss) return;
+    const todoId = Wire.text(todo, 'id') || entryId;
+    const askedAt = Wire.text(Wire.object(todo, 'ask'), 'asked_at');
+    if (!todoId || !askedAt) return;
+    // Empty askId targets the blocked round; blockedRound=true records supervisor handoff.
+    void this.feed.dismissTodoDecision(todoId, askedAt, '', true).catch(() => {});
+  }
+
   private async resendBlockedDecision(todo: Record<string, Object>): Promise<boolean> {
     const id = Wire.text(todo, 'id');
     const ask = Wire.object(todo, 'ask');
@@ -897,7 +960,11 @@ export struct AssistantCards {
     this.decisionImageOrder = [];
     this.decisionImageFailed = {};
     this.decisionImageAttempt = {};
+    this.decisionImagesGeneration++;
     this.loadingDecisionImageKeys.clear();
+    this.loadingDecisionImageTokens.clear();
+    this.decisionEvidenceTracker.clearScope();
+    this.decisionShotsKeys.clear();
     this.enlargedImageKey = '';
     this.enlargedImageUrl = '';
     this.enlargedImageOpen = false;
@@ -911,8 +978,71 @@ export struct AssistantCards {
     this.decisionImageFailed = failNext;
   }
 
-  private async decodeDecisionImageBytes(cacheKey: string, bytes: ArrayBuffer, scope: string): Promise<void> {
-    if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope) return;
+  private isDecisionImageRequestCurrent(cacheKey: string, scope: string, loadGen: number, reqToken: number): boolean {
+    return !this.decisionImagesUnmounted &&
+      this.active &&
+      this.trayScope() === scope &&
+      this.decisionImagesGeneration === loadGen &&
+      this.loadingDecisionImageTokens.get(cacheKey) === reqToken;
+  }
+
+  private retireDecisionImageBaseKey(scope: string, baseKey: string): void {
+    this.decisionEvidenceTracker.resetForManualRetry(scope, baseKey);
+    const keyPrefix = baseKey + '#';
+    const dropLoading: string[] = [];
+    this.loadingDecisionImageKeys.forEach((k: string) => {
+      if (k.startsWith(keyPrefix)) dropLoading.push(k);
+    });
+    for (let i = 0; i < dropLoading.length; i++) {
+      this.loadingDecisionImageKeys.delete(dropLoading[i]);
+      this.loadingDecisionImageTokens.delete(dropLoading[i]);
+    }
+    const dropPixels: image.PixelMap[] = [];
+    const nextPixels: Record<string, image.PixelMap> = {};
+    let droppedPixel = false;
+    Object.keys(this.decisionImagePixels).forEach((k: string) => {
+      if (k.startsWith(keyPrefix)) {
+        dropPixels.push(this.decisionImagePixels[k]);
+        droppedPixel = true;
+      } else {
+        nextPixels[k] = this.decisionImagePixels[k];
+      }
+    });
+    if (droppedPixel) {
+      this.decisionImagePixels = nextPixels;
+      this.decisionImageOrder = this.decisionImageOrder.filter((k: string) => !k.startsWith(keyPrefix));
+      if (this.enlargedImageKey.startsWith(keyPrefix)) this.enlargedImageKey = '';
+      for (let i = 0; i < dropPixels.length; i++) {
+        try { dropPixels[i].release(); } catch (_) {}
+      }
+    }
+    const nextFail: Record<string, boolean> = {};
+    let droppedFail = false;
+    Object.keys(this.decisionImageFailed).forEach((k: string) => {
+      if (k.startsWith(keyPrefix)) {
+        droppedFail = true;
+      } else {
+        nextFail[k] = this.decisionImageFailed[k];
+      }
+    });
+    if (droppedFail) this.decisionImageFailed = nextFail;
+    if (this.decisionImageAttempt[baseKey] !== undefined) {
+      const nextAttempt: Record<string, number> = {};
+      Object.keys(this.decisionImageAttempt).forEach((k: string) => {
+        if (k !== baseKey) nextAttempt[k] = this.decisionImageAttempt[k];
+      });
+      this.decisionImageAttempt = nextAttempt;
+    }
+  }
+
+  private async decodeDecisionImageBytes(
+    cacheKey: string,
+    bytes: ArrayBuffer,
+    scope: string,
+    loadGen: number,
+    reqToken: number
+  ): Promise<void> {
+    if (!this.isDecisionImageRequestCurrent(cacheKey, scope, loadGen, reqToken)) return;
     if (!bytes || bytes.byteLength === 0) {
       this.markDecisionImageFailed(cacheKey, scope);
       return;
@@ -921,7 +1051,7 @@ export struct AssistantCards {
     let pixels: image.PixelMap | undefined = undefined;
     try {
       const info = await source.getImageInfo();
-      if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope) return;
+      if (!this.isDecisionImageRequestCurrent(cacheKey, scope, loadGen, reqToken)) return;
       const w = info.size.width;
       const h = info.size.height;
       if (!(w > 0 && h > 0) || w * h > 40000000) throw new Error('preview_unavailable');
@@ -929,7 +1059,7 @@ export struct AssistantCards {
       pixels = await source.createPixelMap({
         desiredSize: { width: Math.max(1, Math.round(w * factor)), height: Math.max(1, Math.round(h * factor)) }
       });
-      if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope) {
+      if (!this.isDecisionImageRequestCurrent(cacheKey, scope, loadGen, reqToken)) {
         try { pixels.release(); } catch (_) {}
         pixels = undefined;
         return;
@@ -983,44 +1113,109 @@ export struct AssistantCards {
 
   private ensureVisualShotLoaded(todoId: string, shot: VisualEvidenceScreenshot): void {
     if (!shot.imageUrl || this.decisionImagesUnmounted) return;
-    const attempt = this.decisionImageAttempt['vs:' + todoId + ':' + shot.imageUrl] || 0;
-    const cacheKey = 'vs:' + todoId + ':' + shot.imageUrl + '#' + String(attempt);
-    if (this.decisionImagePixels[cacheKey] || this.decisionImageFailed[cacheKey] || this.loadingDecisionImageKeys.has(cacheKey)) return;
-    this.loadingDecisionImageKeys.add(cacheKey);
+    const baseKey = 'vs:' + todoId + ':' + shot.imageUrl;
     const scope = this.trayScope();
-    void this.feed.fetchDecisionVisualImageBytes(todoId, shot.imageUrl).then(async (bytes: ArrayBuffer | undefined) => {
-      if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope) return;
-      if (bytes) {
-        await this.decodeDecisionImageBytes(cacheKey, bytes, scope);
-      } else {
+    const attempt = this.decisionImageAttempt[baseKey] || 0;
+    const cacheKey = baseKey + '#' + String(attempt);
+    if (this.decisionImagePixels[cacheKey] || this.loadingDecisionImageKeys.has(cacheKey)) return;
+    if (!this.decisionEvidenceTracker.shouldFetch(scope, baseKey)) return;
+    if (this.decisionImageFailed[cacheKey]) {
+      const cleanFail: Record<string, boolean> = {};
+      Object.keys(this.decisionImageFailed).forEach((k: string) => {
+        if (k !== cacheKey) cleanFail[k] = this.decisionImageFailed[k];
+      });
+      this.decisionImageFailed = cleanFail;
+    }
+    const loadGen = this.decisionImagesGeneration;
+    const reqToken = this.decisionEvidenceTracker.markLoading(scope, baseKey);
+    this.loadingDecisionImageKeys.add(cacheKey);
+    this.loadingDecisionImageTokens.set(cacheKey, reqToken);
+    void this.feed.fetchDecisionVisualImageResult(todoId, shot.imageUrl).then(async (res) => {
+      if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope || this.decisionImagesGeneration !== loadGen) {
+        this.decisionEvidenceTracker.cancelLoading(scope, baseKey, reqToken);
+        return;
+      }
+      if (res.bytes) {
+        await this.decodeDecisionImageBytes(cacheKey, res.bytes, scope, loadGen, reqToken);
+        if (!this.isDecisionImageRequestCurrent(cacheKey, scope, loadGen, reqToken)) {
+          this.decisionEvidenceTracker.cancelLoading(scope, baseKey, reqToken);
+          return;
+        }
+        if (this.decisionImagePixels[cacheKey]) {
+          this.decisionEvidenceTracker.markLoaded(scope, baseKey, reqToken);
+        } else if (this.decisionEvidenceTracker.markFailed(scope, baseKey, 0, true, Date.now(), reqToken)) {
+          this.markDecisionImageFailed(cacheKey, scope);
+        }
+      } else if (this.decisionEvidenceTracker.markFailed(scope, baseKey, res.status, res.permanent, Date.now(), reqToken)) {
         this.markDecisionImageFailed(cacheKey, scope);
       }
     }).catch(() => {
-      this.markDecisionImageFailed(cacheKey, scope);
+      if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope || this.decisionImagesGeneration !== loadGen) {
+        this.decisionEvidenceTracker.cancelLoading(scope, baseKey, reqToken);
+        return;
+      }
+      if (this.decisionEvidenceTracker.markFailed(scope, baseKey, 0, false, Date.now(), reqToken)) {
+        this.markDecisionImageFailed(cacheKey, scope);
+      }
     }).finally(() => {
-      this.loadingDecisionImageKeys.delete(cacheKey);
+      if (this.loadingDecisionImageTokens.get(cacheKey) === reqToken) {
+        this.loadingDecisionImageTokens.delete(cacheKey);
+        this.loadingDecisionImageKeys.delete(cacheKey);
+      }
     });
   }
 
   private ensureInlineImageLoaded(todoId: string, machineId: string, filePath: string): void {
     if (!machineId || !filePath || this.decisionImagesUnmounted) return;
-    const attemptKey = 'in:' + todoId + ':' + machineId + ':' + filePath;
-    const attempt = this.decisionImageAttempt[attemptKey] || 0;
-    const cacheKey = attemptKey + '#' + String(attempt);
-    if (this.decisionImagePixels[cacheKey] || this.decisionImageFailed[cacheKey] || this.loadingDecisionImageKeys.has(cacheKey)) return;
-    this.loadingDecisionImageKeys.add(cacheKey);
+    const baseKey = 'in:' + todoId + ':' + machineId + ':' + filePath;
     const scope = this.trayScope();
-    void this.feed.fetchDecisionMachineImageBytes(machineId, filePath).then(async (bytes: ArrayBuffer | undefined) => {
-      if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope) return;
-      if (bytes) {
-        await this.decodeDecisionImageBytes(cacheKey, bytes, scope);
-      } else {
+    const attempt = this.decisionImageAttempt[baseKey] || 0;
+    const cacheKey = baseKey + '#' + String(attempt);
+    if (this.decisionImagePixels[cacheKey] || this.loadingDecisionImageKeys.has(cacheKey)) return;
+    if (!this.decisionEvidenceTracker.shouldFetch(scope, baseKey)) return;
+    if (this.decisionImageFailed[cacheKey]) {
+      const cleanFail: Record<string, boolean> = {};
+      Object.keys(this.decisionImageFailed).forEach((k: string) => {
+        if (k !== cacheKey) cleanFail[k] = this.decisionImageFailed[k];
+      });
+      this.decisionImageFailed = cleanFail;
+    }
+    const loadGen = this.decisionImagesGeneration;
+    const reqToken = this.decisionEvidenceTracker.markLoading(scope, baseKey);
+    this.loadingDecisionImageKeys.add(cacheKey);
+    this.loadingDecisionImageTokens.set(cacheKey, reqToken);
+    void this.feed.fetchDecisionMachineImageResult(machineId, filePath).then(async (res) => {
+      if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope || this.decisionImagesGeneration !== loadGen) {
+        this.decisionEvidenceTracker.cancelLoading(scope, baseKey, reqToken);
+        return;
+      }
+      if (res.bytes) {
+        await this.decodeDecisionImageBytes(cacheKey, res.bytes, scope, loadGen, reqToken);
+        if (!this.isDecisionImageRequestCurrent(cacheKey, scope, loadGen, reqToken)) {
+          this.decisionEvidenceTracker.cancelLoading(scope, baseKey, reqToken);
+          return;
+        }
+        if (this.decisionImagePixels[cacheKey]) {
+          this.decisionEvidenceTracker.markLoaded(scope, baseKey, reqToken);
+        } else if (this.decisionEvidenceTracker.markFailed(scope, baseKey, 0, true, Date.now(), reqToken)) {
+          this.markDecisionImageFailed(cacheKey, scope);
+        }
+      } else if (this.decisionEvidenceTracker.markFailed(scope, baseKey, res.status, res.permanent, Date.now(), reqToken)) {
         this.markDecisionImageFailed(cacheKey, scope);
       }
     }).catch(() => {
-      this.markDecisionImageFailed(cacheKey, scope);
+      if (this.decisionImagesUnmounted || !this.active || this.trayScope() !== scope || this.decisionImagesGeneration !== loadGen) {
+        this.decisionEvidenceTracker.cancelLoading(scope, baseKey, reqToken);
+        return;
+      }
+      if (this.decisionEvidenceTracker.markFailed(scope, baseKey, 0, false, Date.now(), reqToken)) {
+        this.markDecisionImageFailed(cacheKey, scope);
+      }
     }).finally(() => {
-      this.loadingDecisionImageKeys.delete(cacheKey);
+      if (this.loadingDecisionImageTokens.get(cacheKey) === reqToken) {
+        this.loadingDecisionImageTokens.delete(cacheKey);
+        this.loadingDecisionImageKeys.delete(cacheKey);
+      }
     });
   }
 
@@ -1028,6 +1223,28 @@ export struct AssistantCards {
     const todoId = Wire.text(todo, 'id');
     if (!todoId || !this.active || this.decisionImagesUnmounted) return;
     const shots = this.visualScreenshotsFor(todoId, todo);
+    const scope = this.trayScope();
+    const scopeKey = scope + ':' + todoId;
+    const nextShotsKey = decisionEvidenceShotsKey(shots);
+    const prevShotsKey = this.decisionShotsKeys.get(scopeKey);
+    if (prevShotsKey !== nextShotsKey) {
+      if (prevShotsKey !== undefined) {
+        const changedUrls = changedDecisionEvidenceUrls(prevShotsKey, nextShotsKey);
+        for (let i = 0; i < changedUrls.length; i++) {
+          this.retireDecisionImageBaseKey(scope, 'vs:' + todoId + ':' + changedUrls[i]);
+        }
+      }
+      this.decisionShotsKeys.delete(scopeKey);
+      this.decisionShotsKeys.set(scopeKey, nextShotsKey);
+      while (this.decisionShotsKeys.size > 128) {
+        const dropKeys: string[] = [];
+        this.decisionShotsKeys.forEach((_val: string, k: string) => {
+          if (dropKeys.length === 0) dropKeys.push(k);
+        });
+        if (dropKeys.length === 0) break;
+        this.decisionShotsKeys.delete(dropKeys[0]);
+      }
+    }
     for (let i = 0; i < shots.length; i++) {
       if (shots[i].hasFetchableImage && shots[i].imageUrl) {
         this.ensureVisualShotLoaded(todoId, shots[i]);
@@ -1055,6 +1272,8 @@ export struct AssistantCards {
     const prevAttempt = this.decisionImageAttempt[baseKey] || 0;
     const prevCacheKey = baseKey + '#' + String(prevAttempt);
     this.loadingDecisionImageKeys.delete(prevCacheKey);
+    this.loadingDecisionImageTokens.delete(prevCacheKey);
+    this.decisionEvidenceTracker.resetForManualRetry(this.trayScope(), baseKey);
     const prevPixel = this.decisionImagePixels[prevCacheKey];
     if (prevPixel) {
       const nextPixels: Record<string, image.PixelMap> = {};
@@ -1374,9 +1593,60 @@ export struct AssistantCards {
       Wire.text(visible.data,'conversation')!==Wire.text(entry.data,'conversation')) return;
     if (action==='edit' && this.feed.planCanEdit(entry.id)) this.feed.editPlan(entry.id);
     if (action==='start' && this.feed.planCanStart(entry.id) && Wire.rows(entry.data,'tasks').length) {
-      this.feed.startPlan(entry.id,this.feed.rememberPlan(entry.id),undefined,JSON.stringify(entry.data));
+      if (this.feed.supportsPlanPermissionPreview && this.feed.supportsPlanPermissionPreview()) {
+        this.startReviewedPlan(entry.id, entry.data);
+      } else {
+        this.feed.startPlan(entry.id,this.feed.rememberPlan(entry.id),undefined,JSON.stringify(entry.data));
+      }
     }
     if (action==='dismiss' && this.feed.planCanDismiss(entry.id)) this.feed.dismissPlan(entry.id,JSON.stringify(entry.data));
+  }
+  private startReviewedPlan(pid: string, planData: Record<string, Object>): void {
+    if (this.feed.planPermissionLoading[pid] === true || !!this.feed.planPermissionErrors[pid]) return;
+    const review = this.planReviewFor(pid);
+    if (!review) return;
+    const tasks = Wire.rows(planData, 'tasks');
+    if (tasks.length === 0) return;
+    const readiness = computePlanStartReadiness(review, tasks.length, this.feed.planOwnerConfirmedFor(pid));
+    if (readiness.allBlocked) return;
+    const snapshot = review.permissions.map((entry: TaskPermissionPreview) => previewToWireObject(entry));
+    const edits = this.feed.planPermissionTaskEdits(pid);
+    const readyOnly = readiness.readyCount > 0 && readiness.blockedCount > 0;
+    void this.feed.startPlan(pid, this.feed.rememberPlan(pid), edits, JSON.stringify(planData), snapshot, readyOnly, readiness.confirmedIndices);
+  }
+  private trayPlanAllBlocked(entry: TaskTrayRow): boolean {
+    if (!(this.feed.supportsPlanPermissionPreview && this.feed.supportsPlanPermissionPreview())) return false;
+    const review = this.planReviewFor(entry.id);
+    if (review === null) return false;
+    return computePlanStartReadiness(review, Wire.rows(entry.data, 'tasks').length, this.feed.planOwnerConfirmedFor(entry.id)).allBlocked;
+  }
+  private trayPlanCanStart(entry: TaskTrayRow): boolean {
+    const tasks = Wire.rows(entry.data, 'tasks');
+    if (!this.feed.planCanStart(entry.id) || tasks.length === 0) return false;
+    if (!(this.feed.supportsPlanPermissionPreview && this.feed.supportsPlanPermissionPreview())) return true;
+    if (this.feed.planPermissionLoading[entry.id] === true || !!this.feed.planPermissionErrors[entry.id]) return false;
+    const review = this.planReviewFor(entry.id);
+    if (review === null) return false;
+    return !computePlanStartReadiness(review, tasks.length, this.feed.planOwnerConfirmedFor(entry.id)).allBlocked;
+  }
+  private trayPlanStartLabel(entry: TaskTrayRow): string {
+    const tasks = Wire.rows(entry.data, 'tasks');
+    if (this.feed.supportsPlanPermissionPreview && this.feed.supportsPlanPermissionPreview()) {
+      const review = this.planReviewFor(entry.id);
+      if (review !== null) {
+        const readiness = computePlanStartReadiness(review, tasks.length, this.feed.planOwnerConfirmedFor(entry.id));
+        if (readiness.readyCount > 0 && readiness.blockedCount > 0) {
+          return tr('perm_start_ready_only').replace('{n}', String(readiness.readyCount));
+        }
+      }
+    }
+    if (this.feed.planHasDeferredTasks(entry.id)) {
+      const deferredCount = tasks.filter((t: Record<string, Object>) =>
+        t['permission_deferred'] === true && !Wire.text(t, 'todo_id').trim()
+      ).length;
+      return tr('perm_resume_button').replace('{n}', String(deferredCount));
+    }
+    return tasks.length > 1 ? tr('tray_plan_start_many').replace('{count}', String(tasks.length)) : tr('tray_plan_start');
   }
   private rowState(entry:TaskTrayRow):string {
     if (entry.kind==='plan' || entry.kind==='message') return tr('assistant_feed_'+entry.kind);
@@ -1613,6 +1883,129 @@ export struct AssistantCards {
   @Computed get displayedPlanDispatchLines(): string[] {
     return this.item ? this.planDispatchLines(this.item) : [];
   }
+  private planIsPending(item: Record<string, Object>): boolean {
+    return this.feed.planIsPendingStart(this.planId(item));
+  }
+  private planReviewFor(pid: string) {
+    const raw = this.feed.planPermissionPreview(pid);
+    return Object.keys(raw).length > 0 ? parsePlanPermissionReview(raw) : null;
+  }
+  private planDeferredCount(item: Record<string, Object>): number {
+    return this.planTasks(item).filter((t: Record<string, Object>) =>
+      t['permission_deferred'] === true && !Wire.text(t, 'todo_id').trim()
+    ).length;
+  }
+  private planPipelineSummary(task: Record<string, Object>): string {
+    const rp = Wire.object(task, 'role_pipeline');
+    if (!Wire.bool(rp, 'enabled')) return '';
+    const stages = Wire.rows(rp, 'stages');
+    if (stages.length > 0) {
+      const parts: string[] = [];
+      for (let i = 0; i < stages.length; i++) {
+        const s = stages[i];
+        const rawKind = Wire.text(s, 'kind').trim().toLowerCase();
+        const role = Wire.text(s, 'role').trim();
+        if (rawKind) {
+          const parsed = parseRolePipelineStageKind(rawKind);
+          if (typeof parsed === 'string') {
+            parts.push(tr('workflow_kind_' + parsed));
+          } else if (role) {
+            parts.push(role);
+          } else if (parsed.unknown) {
+            parts.push(parsed.unknown);
+          }
+        } else if (role) {
+          parts.push(role);
+        }
+      }
+      if (parts.length > 0) return parts.join(' › ');
+    }
+    return [tr('workflow_kind_investigate'), tr('workflow_kind_implement'), tr('workflow_kind_review')].join(' › ');
+  }
+
+  private planTaskPreview(item: Record<string, Object>, index: number): TaskPermissionPreview | null {
+    const pid = this.planId(item);
+    const review = this.planReviewFor(pid);
+    if (!review || index < 0 || index >= review.permissions.length) return null;
+    const p = review.permissions[index];
+    if (!p.revision && !p.reason && !p.effective) return null;
+    return p;
+  }
+  private planTaskExecChoice(item: Record<string, Object>, index: number): ExecutionPermissionChoice | null {
+    const p = this.planTaskPreview(item, index);
+    if (!p) return null;
+    return resolveExecutionChoice(previewToOffer(p), this.machineLabel(p.machine), '');
+  }
+  private planReadinessFor(item: Record<string, Object>) {
+    const pid = this.planId(item);
+    const review = this.planReviewFor(pid);
+    return computePlanStartReadiness(review, this.planTasks(item).length, this.feed.planOwnerConfirmedFor(pid));
+  }
+  private planTaskOwnerConfirmed(item: Record<string, Object>, index: number): boolean {
+    const p = this.planTaskPreview(item, index);
+    if (!p || !isOwnerConfirmablePreview(p)) return false;
+    return this.feed.planOwnerConfirmedFor(this.planId(item))[String(index)] === p.revision;
+  }
+  private planTaskConfirmModeLabel(item: Record<string, Object>, index: number): string {
+    const p = this.planTaskPreview(item, index);
+    if (!p) return '';
+    const rawMode = ownerConfirmModeForRow(p);
+    const key = permissionModeKey(rawMode);
+    return key ? tr(key) : rawMode;
+  }
+  private planTaskMachineText(item: Record<string, Object>, index: number): string {
+    const p = this.planTaskPreview(item, index);
+    const machine = p ? (p.machine || '') : '';
+    return this.machineLabel(machine) || machine || tr('assistant_feed_machine');
+  }
+  private canConfirmPlanTask(item: Record<string, Object>): boolean {
+    const pid = this.planId(item);
+    return this.feed.planCanStart(pid) && this.feed.planPermissionLoading[pid] !== true && !this.feed.planPermissionErrors[pid];
+  }
+  private confirm(item: Record<string, Object>, index: number): void {
+    const p = this.planTaskPreview(item, index);
+    if (!p || !isOwnerConfirmablePreview(p) || !this.canConfirmPlanTask(item)) return;
+    const pid = this.planId(item);
+    this.feed.setPlanOwnerConfirmed(pid, index, p.revision);
+    if (this.planTasks(item).length === 1) {
+      this.startReviewedPlan(pid, this.plan(item));
+    }
+  }
+  private cancel(item: Record<string, Object>, index: number): void {
+    const pid = this.planId(item);
+    if (this.feed.planBusy(pid)) return;
+    this.feed.setPlanOwnerConfirmed(pid, index, '');
+  }
+  private planReadyCount(item: Record<string, Object>): number {
+    return this.planReadinessFor(item).readyCount;
+  }
+  private planBlockedCount(item: Record<string, Object>): number {
+    return this.planReadinessFor(item).blockedCount;
+  }
+  private planAllBlocked(item: Record<string, Object>): boolean {
+    return this.feed.supportsPlanPermissionPreview() && this.planReviewFor(this.planId(item)) !== null &&
+      this.planReadinessFor(item).allBlocked;
+  }
+  private planStartButtonLabel(item: Record<string, Object>): string {
+    const ready = this.planReadyCount(item);
+    const blocked = this.planBlockedCount(item);
+    if (this.feed.supportsPlanPermissionPreview() && this.planReviewFor(this.planId(item)) !== null && ready > 0 && blocked > 0) {
+      return tr('perm_start_ready_only').replace('{n}', String(ready));
+    }
+    if (this.feed.planHasDeferredTasks(this.planId(item))) {
+      return tr('perm_resume_button').replace('{n}', String(this.planDeferredCount(item)));
+    }
+    return tr('assistant_feed_start');
+  }
+  private optionExecChoice(opt: Record<string, Object>): ExecutionPermissionChoice | null {
+    const offer = parseExecutionPermission(Wire.object(opt, 'execution_permission'));
+    if (!offer) return null;
+    return resolveExecutionChoice(offer, this.machineLabel(offer.machine), '');
+  }
+  private optionExecBlocked(opt: Record<string, Object>): boolean {
+    const c = this.optionExecChoice(opt);
+    return c !== null && c.isBlocked;
+  }
   private planCardDraftTasks(item: Record<string, Object>): SecondOpinionDraftTask[] {
     return draftTasksFromRawPlanTasks(this.planTasks(item));
   }
@@ -1829,12 +2222,67 @@ export struct AssistantCards {
             .fontColor($r('sys.color.font_secondary'))
         }.width('100%')
         ForEach(this.planTasks(item), (task: Record<string, Object>, index: number) => {
-          this.plannedTask(task, index, this.planState(item) === 'started' ? this.planReceiptAt(item) : '')
-        }, (task: Record<string, Object>, index: number) => this.planTaskKey(task, index) + ':' + this.planState(item))
+          this.plannedTask(item, task, index, this.planState(item) === 'started' ? this.planReceiptAt(item) : '')
+        }, (task: Record<string, Object>, index: number) => this.planTaskKey(task, index) + ':' + this.planState(item) + ':' +
+          this.planTaskPrerequisiteText(item, task, this.planState(item) === 'started' ? this.planReceiptAt(item) : ''))
         if (this.planState(item) === 'started') {
           this.planSettledSection(item)
         }
-        if (this.planState(item) === 'open') {
+        if (this.planIsPending(item)) {
+          if (this.feed.supportsPlanPermissionPreview() && !Object.keys(this.feed.planPermissionPreview(this.planId(item))).length &&
+            !this.feed.planPermissionLoading[this.planId(item)] && !this.feed.planPermissionErrors[this.planId(item)]) {
+            Button(tr('perm_preview_retry'), { type: ButtonType.Capsule, buttonStyle: ButtonStyleMode.NORMAL })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .onClick(() => { void this.feed.previewPlanPermissions(this.planId(item)); })
+              .id('assistant.plan.perm.load')
+          }
+          if (this.feed.planPermissionLoading[this.planId(item)]) {
+            Row({ space: Tokens.gap }) {
+              LoadingProgress().width(Tokens.touch).height(Tokens.touch)
+              Text(tr('perm_preview_checking'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
+            }.width('100%')
+          } else if (this.feed.planPermissionChanged[this.planId(item)]) {
+            Row({ space: Tokens.gap }) {
+              Text(tr('perm_changed_notice'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.needs).layoutWeight(1)
+              Button(tr('perm_preview_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.link)
+                .onClick(() => { void this.feed.previewPlanPermissions(this.planId(item)); })
+            }.width('100%').id('assistant.plan.perm.changed')
+          } else if (this.feed.planPermissionErrors[this.planId(item)]) {
+            Row({ space: Tokens.gap }) {
+              Text(tr('perm_preview_failed'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.needs).layoutWeight(1)
+              Button(tr('perm_preview_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.link)
+                .onClick(() => { void this.feed.previewPlanPermissions(this.planId(item)); })
+            }.width('100%').id('assistant.plan.perm.error')
+          }
+          if (this.feed.planHasDeferredTasks(this.planId(item))) {
+            Text(tr('perm_deferred_heading').replace('{n}', String(this.planDeferredCount(item))))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.needs).width('100%')
+          }
           ComposeListItemV2({ contentItemV2: new ContentItemV2({ primaryText: tr('assistant_feed_remember') }),
             operateItemV2: new OperateItemV2({ checkbox: new OperateCheckV2({ isCheck: this.feed.rememberPlan(this.planId(item)),
               accessibilityText: tr('assistant_feed_remember'), onChange: (_checked: boolean) => this.feed.toggleRememberPlan(this.planId(item)) }) }) })
@@ -1846,10 +2294,30 @@ export struct AssistantCards {
               .attributeModifier(ButtonStyles.chrome).accessibilityText(tr('more')).enabled(this.feed.planCanDismiss(this.planId(item)))
               .bindMenu(this.planMenu(item)).id('assistant.plan.more')
             Blank().layoutWeight(1)
-            Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('assistant_feed_start')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('assistant_feed_start', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('assistant_feed_start')).bindTips(tr('assistant_feed_start')).id('assistant.plan.start')
-              .enabled(this.feed.planCanStart(this.planId(item)) && this.planTasks(item).length > 0)
-              .onClick(() => this.feed.startPlan(this.planId(item), this.feed.rememberPlan(this.planId(item)), undefined,
-                JSON.stringify(this.plan(item))))
+            if (this.planAllBlocked(item)) {
+              Text(tr('perm_all_blocked'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.danger).flexShrink(1)
+            }
+            Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('assistant_feed_start')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('assistant_feed_start', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(this.planStartButtonLabel(item)).bindTips(this.planStartButtonLabel(item)).id('assistant.plan.start')
+              .enabled(this.feed.planCanStart(this.planId(item)) && this.planTasks(item).length > 0 && !this.planAllBlocked(item) &&
+                !this.feed.planPermissionLoading[this.planId(item)] &&
+                (!this.feed.supportsPlanPermissionPreview() || this.planReviewFor(this.planId(item)) !== null))
+              .onClick(() => {
+                const pid = this.planId(item);
+                const review = this.planReviewFor(pid);
+                if (this.feed.supportsPlanPermissionPreview() && review) {
+                  const snapshot = review.permissions.map((p) => previewToWireObject(p));
+                  const edits = this.feed.planPermissionTaskEdits(pid);
+                  const readiness = this.planReadinessFor(item);
+                  const readyOnly = readiness.readyCount > 0 && readiness.blockedCount > 0;
+                  void this.feed.startPlan(pid, this.feed.rememberPlan(pid), edits, JSON.stringify(this.plan(item)), snapshot, readyOnly, readiness.confirmedIndices);
+                } else {
+                  void this.feed.startPlan(pid, this.feed.rememberPlan(pid), undefined, JSON.stringify(this.plan(item)));
+                }
+              })
           }.width('100%')
           if (Object.keys(Wire.object(this.plan(item), 'suggestion')).length > 0) {
             RuleSuggestionBar({
@@ -1912,6 +2380,8 @@ export struct AssistantCards {
       this.taskBriefSource(task).join('\u001f'),
       Wire.text(task, 'launcher'),
       Wire.text(task, 'todo_id'),
+      JSON.stringify(task['prerequisites']),
+      JSON.stringify(task['after']),
       JSON.stringify(task['resolved']),
       JSON.stringify(task['dispatch']),
       Wire.text(task, 'prompt'),
@@ -1919,7 +2389,45 @@ export struct AssistantCards {
     ].join('\u001e'));
   }
 
-  @Builder plannedTask(task: Record<string, Object>, index: number, receiptAt: string) {
+  private planTaskPrerequisiteText(item: Record<string, Object>, task: Record<string, Object>, receiptAt: string): string {
+    if (!receiptAt || Wire.bool(task, 'skipped') || Object.keys(Wire.object(task, 'covered_by')).length > 0) return '';
+    const todoId = Wire.text(task, 'todo_id');
+    const todoRaw: Record<string, Object> = todoId ? this.dispatchTodo(todoId) : Wire.payload([], []);
+    if (Object.keys(todoRaw).length > 0) {
+      if (receiptDispatchLink(todoRaw, receiptAt)) return '';
+      const agents = Wire.rows(todoRaw, 'agents');
+      for (const agent of agents) {
+        if (Wire.text(agent, 'machine_id') && Wire.text(agent, 'session_id') && !Wire.text(agent, 'start_error')) return '';
+      }
+    }
+    const siblings: PrerequisitePlanTaskInput[] = [];
+    for (const row of this.planTasks(item)) {
+      const parsed = parsePrerequisitePlanTaskRaw(row);
+      if (parsed) siblings.push(parsed);
+    }
+    const loadedTodos: PrerequisiteTodoInput[] = [];
+    for (const row of this.allFeedTodos()) {
+      const parsed = parsePrerequisiteTodoRaw(row);
+      if (parsed) loadedTodos.push(parsed);
+    }
+    const copy: HandoffPrerequisiteCopy = {
+      waitingStatus: tr('activity_waiting_prerequisites'),
+      waitingForTemplate: tr('activity_waiting_for_prerequisites'),
+      waitingForMoreTemplate: tr('activity_waiting_for_prerequisites_more'),
+      listSeparator: tr('activity_list_separator')
+    };
+    const result = resolveHandoffPrerequisites(
+      parsePrerequisiteTodoRaw(todoRaw),
+      parsePrerequisitePlanTaskRaw(task),
+      siblings,
+      loadedTodos,
+      copy
+    );
+    if (!result.waiting) return '';
+    return result.detailLine ? result.statusText + ' · ' + result.detailLine : result.statusText;
+  }
+
+  @Builder plannedTask(item: Record<string, Object>, task: Record<string, Object>, index: number, receiptAt: string) {
     Column({ space: Tokens.page }) {
       Text((index + 1).toString() + '. ' + Wire.text(task, 'title', tr('assistant_feed_task')))
         .fontSize(Tokens.typeSize('pageTitle', this.environment.isCompactSlab))
@@ -1929,6 +2437,14 @@ export struct AssistantCards {
         .fontWeight(FontWeight.Medium).fontColor(Colors.ink).width('100%')
       if (this.planDispatchLabel(task, receiptAt)) {
         DispatchBindingLine({ binding: this.planDispatchLabel(task, receiptAt), compact: this.environment.isCompactSlab })
+      }
+      if (this.planTaskPrerequisiteText(item, task, receiptAt)) {
+        Text(this.planTaskPrerequisiteText(item, task, receiptAt))
+          .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.secondary).width('100%')
+          .id('assistant.plan.task.prerequisites.' + String(index))
       }
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.gap), cross: LengthMetrics.vp(Tokens.gap) } }) {
         if (Wire.text(task, 'machine')) Text(this.machineLabel(Wire.text(task, 'machine')))
@@ -1952,11 +2468,127 @@ export struct AssistantCards {
           .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontColor($r('sys.color.font_secondary')).constraintSize({ maxWidth: '100%' })
       }.width('100%')
+      if (!Wire.bool(task, 'readonly') && this.planPipelineSummary(task)) {
+        Text(this.planPipelineSummary(task))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.secondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .id('assistant.plan.task.pipeline.' + String(index))
+      }
       if (Wire.text(task, 'why')) Text(Wire.text(task, 'why'))
         .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('secondary'))
         .maxFontScale(Tokens.typeMaxScale('secondary'))
         .fontColor($r('sys.color.font_secondary')).width('100%')
+      if (this.planTaskExecChoice(item, index)) {
+        Column({ space: Tokens.spaceXxs }) {
+          if (this.planTaskExecChoice(item, index)!.roleLabel) {
+            Text(tr('perm_role_label') + ' · ' + this.planTaskExecChoice(item, index)!.roleLabel)
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary).width('100%')
+          }
+          if (this.planTaskExecChoice(item, index)!.runtimeLine) {
+            Text(tr('perm_runtime_label') + ' · ' + this.planTaskExecChoice(item, index)!.runtimeLine)
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary).width('100%')
+          }
+          if (this.planTaskExecChoice(item, index)!.workspace) {
+            Text(tr('perm_workspace_label') + ' · ' + this.planTaskExecChoice(item, index)!.workspace)
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary).width('100%')
+          }
+          Text(tr('perm_tool_permission') + ' ' + (permissionModeKey(this.planTaskExecChoice(item, index)!.selectedMode) ? tr(permissionModeKey(this.planTaskExecChoice(item, index)!.selectedMode)) : this.planTaskExecChoice(item, index)!.selectedMode))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(this.planTaskExecChoice(item, index)!.isBlocked && !this.planTaskOwnerConfirmed(item, index) ? Colors.danger : Colors.ink)
+            .width('100%')
+          if (isOwnerConfirmablePreview(this.planTaskPreview(item, index))) {
+            if (this.planTaskOwnerConfirmed(item, index)) {
+              Row({ space: Tokens.spaceS }) {
+                Text(tr('perm_unverified_confirmed_status').replace('{mode}', this.planTaskConfirmModeLabel(item, index)))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary).layoutWeight(1)
+                Button(tr('undo'), { type: ButtonType.Capsule, buttonStyle: ButtonStyleMode.NORMAL })
+                  .id('plan.task.permission.confirm.undo')
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .enabled(!this.feed.planBusy(this.planId(item)))
+                  .onClick(() => this.cancel(item, index))
+              }.width('100%').alignItems(VerticalAlign.Center)
+            } else {
+              Column({ space: Tokens.spaceXs }) {
+                Text(tr('perm_reason_unverified').replace('{machine}', this.planTaskMachineText(item, index)))
+                  .id('plan.task.permission.blocked')
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.danger).width('100%')
+                Text(tr('perm_unverified_confirm_note'))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary).width('100%')
+                Button(tr('perm_unverified_confirm_action').replace('{mode}', this.planTaskConfirmModeLabel(item, index)), {
+                  type: ButtonType.Capsule,
+                  buttonStyle: ButtonStyleMode.EMPHASIZED
+                })
+                  .id('plan.task.permission.confirm')
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .enabled(this.canConfirmPlanTask(item))
+                  .onClick(() => this.confirm(item, index))
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }
+          } else if (this.planTaskExecChoice(item, index)!.isBlocked && permissionBlockedReasonKey(this.planTaskExecChoice(item, index)!.reason)) {
+            Text((this.planTaskExecChoice(item, index)!.reason || '').trim() === 'unverified'
+              ? tr('perm_reason_unverified').replace('{machine}', this.planTaskMachineText(item, index))
+              : tr(permissionBlockedReasonKey(this.planTaskExecChoice(item, index)!.reason)))
+              .id('plan.task.permission.blocked.detail')
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger).width('100%')
+          }
+          if (this.planTaskExecChoice(item, index)!.canAdjust) {
+            Row({ space: Tokens.spaceXs }) {
+              ForEach(this.planTaskExecChoice(item, index)!.allowedModes, (m: string) => {
+                Button(permissionModeKey(m) ? tr(permissionModeKey(m)) : m, {
+                  type: ButtonType.Capsule,
+                  buttonStyle: this.planTaskExecChoice(item, index)!.selectedMode === m ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL
+                })
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .onClick(() => {
+                    const eff = this.planTaskExecChoice(item, index)!.effectiveMode;
+                    this.feed.setPlanPermissionOverride(this.planId(item), index, m === eff ? '' : m);
+                  })
+              }, (m: string) => m)
+            }.width('100%')
+          } else if (this.planTaskExecChoice(item, index)!.isBlocked && this.planTaskExecChoice(item, index)!.canFallbackToDefault) {
+            Button(tr('perm_use_default_once'), { type: ButtonType.Capsule })
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .onClick(() => this.feed.setPlanPermissionOverride(this.planId(item), index, 'default'))
+          }
+        }.width('100%').padding(Tokens.spaceS).backgroundColor(Colors.surface).borderRadius(Tokens.radiusControl)
+      }
       if (this.taskGoal(task) || this.taskOutOfBounds(task).length || this.taskDoneWhen(task).length || this.taskBriefSource(task).length)
         Divider().strokeWidth(Tokens.hairline).color(Colors.divider)
       if (this.taskGoal(task)) Column({ space: Tokens.fine }) {
@@ -2892,14 +3524,22 @@ export struct AssistantCards {
                 .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
                 .minFontScale(Tokens.typeMinScale('caption'))
                 .maxFontScale(Tokens.typeMaxScale('caption'))
-                .enabled(
-                  this.model.canApprove() &&
-                  this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) !== 'busy' &&
-                  this.feed.decisionReplyState(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) !== 'sending'
-                )
+                .enabled(this.blockedControlsFor(entry.id, todo).canResend)
                 .onClick(() => { void this.resendBlockedDecision(todo); })
                 .accessibilityText(tr('w44c_resend_answer').replace('{answer}', this.blockedChoiceFor(todo)))
                 .id('tray.decision.blocked_resend.' + entry.id)
+              if (this.blockedControlsFor(entry.id, todo).showInlineDismiss) {
+                Button(tr('card_action_dismiss'), { type: ButtonType.Capsule })
+                  .attributeModifier(ButtonStyles.secondaryFor(this.environment.isCompactSlab))
+                  .constraintSize({ minHeight: Tokens.touch })
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .enabled(this.blockedControlsFor(entry.id, todo).canDismiss)
+                  .onClick(() => this.dismiss(entry.id, todo))
+                  .accessibilityText(tr('card_action_dismiss') + ': ' + this.blockedChoiceFor(todo))
+                  .id('tray.decision.blocked_dismiss.' + entry.id)
+              }
               if (this.hasBlockedTerminalTarget(todo)) {
                 Button(tr('screen_view_terminal'), { type: ButtonType.Capsule })
                   .attributeModifier(ButtonStyles.secondaryFor(this.environment.isCompactSlab))
@@ -2937,12 +3577,21 @@ export struct AssistantCards {
                 .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
                 .minFontScale(Tokens.typeMinScale('caption'))
                 .maxFontScale(Tokens.typeMaxScale('caption'))
-                .enabled(this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) !== 'busy')
+                .enabled(this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) !== 'busy' && !this.optionExecBlocked(opt))
                 .onClick(() => {
                   const ask = Wire.object(todo, 'ask');
                   const roundKey = this.feed.decisionRoundKey(entry.id, Wire.text(ask, 'asked_at'));
+                  const exec = this.optionExecChoice(opt);
                   if (this.feed.armDecisionOption(roundKey, idx)) {
-                    void this.feed.answerTodoDecision(entry.id, Wire.text(ask, 'asked_at'), Wire.text(opt, 'label'));
+                    void this.feed.answerTodoDecision(
+                      entry.id,
+                      Wire.text(ask, 'asked_at'),
+                      Wire.text(opt, 'label'),
+                      '',
+                      '',
+                      exec ? exec.selectedMode : '',
+                      exec ? exec.revision : ''
+                    );
                   }
                 })
                 .id('tray.decision.option.' + String(idx) + '.' + entry.id)
@@ -3354,7 +4003,7 @@ export struct AssistantCards {
               this.feed.openVerifyReturn(key, criteria.length > 0 ? criteria[0]['criterion'] : '');
             })
             .id('tray.verify.return.' + entry.id)
-          Button(tr('card_action_verify_pass'), { type: ButtonType.Capsule })
+          if (!askHasExecutionOffer(Wire.object(todo, 'ask'))) Button(tr('card_action_verify_pass'), { type: ButtonType.Capsule })
             .attributeModifier(ButtonStyles.primaryFor(this.environment.isCompactSlab))
             .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
             .minFontScale(Tokens.typeMinScale('caption'))
@@ -3628,10 +4277,19 @@ export struct AssistantCards {
   @Builder pinnedPlanActions(entry:TaskTrayRow, owner:string) {
     Column() {
       Divider().strokeWidth(Tokens.hairline).color(Colors.divider).padding({left:12,right:12})
+      if (this.trayPlanAllBlocked(entry)) {
+        Text(tr('perm_all_blocked'))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.danger)
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 6 })
+      }
       Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(8),cross:LengthMetrics.vp(8)}}) {
-        Button(Wire.rows(entry.data,'tasks').length>1 ? tr('tray_plan_start_many').replace('{count}',String(Wire.rows(entry.data,'tasks').length)) : tr('tray_plan_start'))
+        Button(this.trayPlanStartLabel(entry))
           .attributeModifier(ButtonStyles.primary).flexGrow(1).flexShrink(0).id('tray.plan.start')
-          .enabled(this.feed.planCanStart(entry.id) && Wire.rows(entry.data,'tasks').length>0)
+          .enabled(this.trayPlanCanStart(entry))
           .onClick(() => this.trayPlanAction(entry,owner,'start'))
         Row({space:8}) {
           Button(tr('tray_plan_edit')).attributeModifier(ButtonStyles.secondary).id('tray.plan.edit')
@@ -3866,8 +4524,8 @@ export struct AssistantCards {
   @Builder decisionArrow(next:boolean) {
     Button({type:ButtonType.Normal}) {
       Stack() {
-        PhoneOutlineIcon({name:'decisionChevron',color:Colors.systemControls && Colors.styleID==='glass' && !this.canMoveDecision(next) ?
-          $r('app.color.decision_pager_disabled') : Colors.ink})
+        PhoneOutlineIcon({name:'decisionChevron',color:this.canMoveDecision(next) ? Colors.ink :
+          (Colors.systemControls && Colors.styleID==='glass' ? $r('app.color.decision_pager_disabled') : Colors.secondary)})
           .rotate({angle:next ? -90 : 90}).scale({x:Math.min(this.environment.fontScale,Tokens.interfaceScaleFor(13)),
             y:Math.min(this.environment.fontScale,Tokens.interfaceScaleFor(13))})
       }.width(this.metric(28)).height(this.metric(28))

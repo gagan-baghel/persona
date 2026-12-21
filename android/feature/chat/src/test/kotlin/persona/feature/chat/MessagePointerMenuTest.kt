@@ -167,6 +167,7 @@ class MessagePointerMenuTest {
                             onNotice = { events += "notice:$it" }, onFork = { events += "fork:$it" },
                             rewind = RewindMenu(render.rewindBlock) { target, restore -> events += "rewind:${target.id}:$restore" },
                             onDelete = { events += "delete:${it.id}" },
+                            onSelectMessages = { events += "select:${it.id}" },
                             share = ShareCardSource("Claude", null, "space › tab"))
                     }
                 }
@@ -186,6 +187,7 @@ class MessagePointerMenuTest {
             val expected = messageActions(target, writes = true, forward = false, extras = extras)
             open(pointer, target)
             assertActionOrder(expected, target)
+            rule.onNodeWithText(label(MessageAction.SelectMessages, target)).assertDoesNotExist()
             for (action in expected) {
                 open(pointer, target)
                 rule.onNodeWithText(label(action, target)).performClick()
@@ -219,7 +221,8 @@ class MessagePointerMenuTest {
                         rule.waitForIdle()
                         assertEquals("rewind:${target.id}:${RewindRestore.CodeAndConversation}", events.last())
                     }
-                    MessageAction.RewindCode, MessageAction.Usage -> error("Only available as placed actions")
+                    MessageAction.RewindCode, MessageAction.Usage, MessageAction.SelectMessages ->
+                        error("Only available as placed actions")
                     MessageAction.Delete -> assertEquals("delete:${target.id}", events.last())
                 }
             }

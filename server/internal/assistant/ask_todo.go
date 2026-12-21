@@ -27,18 +27,12 @@ import (
 // one store. What the message needs (who asked, when, what) and whether it was told are kept in the assistant's settings
 // (askTodosKey), not on the to-do: no new column.
 
-// The book's names, kept in the root so its code and tests read as before (the component owns them now).
 const (
 	askAnswerTool  = "ask_answer"
 	askTitleRunes  = 200
 	askSnapshotMax = 8
 	askTodosKey    = askround.Key
-	askTodoKeep    = askround.Keep
-	askTodoMax     = askround.Max
-	askTodoPrefix  = askround.Prefix
 )
-
-var askClaimHold = askround.ClaimHold
 
 type askTodo = askround.AskTodo
 type askTodoBook = askround.AskTodoBook
@@ -64,13 +58,14 @@ func (s *Service) ownQuestionExpired(ix proto.Interaction) bool {
 
 // askExpired opens the to-do ask_user ix becomes now that its card expired (or finds the one it became already).
 func (s *Service) askExpired(ctx context.Context, ix proto.Interaction) (Todo, error) {
+	s.autopull.ObserveCard(ix, "expired", proto.Resolution{})
 	return s.questionTodo(ctx, ix, prompts.AskTodoNotes(s.lang(ctx), s.location(ctx), ix))
 }
 
 func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes string) (Todo, error) {
 	b := &s.askTodos
-	b.Making.Lock()
-	defer b.Making.Unlock()
+	b.LockCreation()
+	defer b.UnlockCreation()
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return Todo{}, err
 	}
@@ -181,20 +176,20 @@ func (s *Service) askTarget(ctx context.Context, a askTodo) (machine, to string,
 	var res struct {
 		OK bool `json:"ok"`
 	}
-	if err := s.call(ctx, a.MachineID, DeviceSessionGet, map[string]any{"session_id": a.SessionID}, &res); err != nil || res.OK {
-		return a.MachineID, a.SessionID, nil
+	if err := s.call(ctx, string(a.MachineID), DeviceSessionGet, map[string]any{"session_id": string(a.SessionID)}, &res); err != nil || res.OK {
+		return string(a.MachineID), string(a.SessionID), nil
 	}
 	if here := s.settings(ctx); here.Main != "" && here.MachineID != "" {
 		return here.MachineID, here.Main, nil
 	}
-	return "", "", fmt.Errorf("conversation %s is gone and there is no main conversation", short(a.SessionID))
+	return "", "", fmt.Errorf("conversation %s is gone and there is no main conversation", short(string(a.SessionID)))
 }
 
 // relayToAsker puts text into the conversation a came from: now, or queued behind its turn (the queue
 // conversation_send uses, kept across a restart), under the queue's label from. owner: text is the answer the owner
 // just gave on that card, which their presence in the conversation does not hold (relayMsg.Owner).
 func (s *Service) relayToAsker(ctx context.Context, a askTodo, from, text string, owner bool) error {
-	return s.relayToAskerMsg(ctx, a, relayMsg{From: a.TodoID, FromTitle: from, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: owner})
+	return s.relayToAskerMsg(ctx, a, relayMsg{From: string(a.TodoID), FromTitle: from, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: owner})
 }
 
 // tellAsker is relayToAsker under the to-do's own label.
@@ -277,8 +272,8 @@ func (s *Service) returnAskTodoAnswer(ctx context.Context, a askTodo, title stri
 	}
 	return askround.FinishAnswer(
 		func() { s.recordLateAnswer(a, choices, "", "") },
-		func() error { return s.closeAskTodo(ctx, a.TodoID, runs...) },
-		func() { s.settleAskClaim(ctx, a.TodoID, true) },
+		func() error { return s.closeAskTodo(ctx, string(a.TodoID), runs...) },
+		func() { s.settleAskClaim(ctx, string(a.TodoID), true) },
 	)
 }
 
@@ -358,7 +353,9 @@ func (s *Service) snapshotAsked(ctx context.Context) []prompts.SnapshotAsked {
 	b.Unlock()
 	return askround.SnapshotLines(list, s.location(ctx), time.Now(), askSnapshotMax,
 		func(id string) bool { t, ok := s.todoNow(id); return ok && t.DoneAt == nil },
-		func(a askTodo) bool { return s.userWroteSince(ctx, a.MachineID, a.SessionID, a.AskedAt) })
+		func(a askTodo) bool {
+			return s.userWroteSince(ctx, string(a.MachineID), string(a.SessionID), a.AskedAt)
+		})
 }
 
 // askerCloseHost is the asking conversation's own close's Host (#18759): the Service's book, to-do and relay calls,

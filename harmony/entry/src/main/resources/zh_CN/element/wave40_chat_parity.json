@@ -32,7 +32,9 @@
     { "name": "chat_undelivered_bg_refusal_compaction", "value": "正在压缩上下文，请稍后再试。" },
     { "name": "chat_undelivered_bg_refusal_outdated", "value": "请升级主机节点以支持停止后台任务并发送。" },
     { "name": "chat_undelivered_bg_refusal_question", "value": "请先回答待处理的提问。" },
+    { "name": "chat_undelivered_failed_default", "value": "无法发送此消息。" },
     { "name": "chat_undelivered_stop_bg_send", "value": "停止后台任务并发送" },
+    { "name": "chat_undelivered_waiting_default", "value": "等待发送。" },
     { "name": "chat_withdrawn_restored", "value": "在 {agent} 回复前已中断，消息已放回输入框。" },
     { "name": "model_fallback_terminal_step", "value": "要切回 {model}，请在 Claude Code 中输入 /model 并重新选择。这可能同时修改新建会话的默认模型。" },
     { "name": "outward_markdown_image", "value": "位于 {host} 的图片" }

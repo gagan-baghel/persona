@@ -99,7 +99,7 @@ type setupSuggestion struct {
 	ID      string `json:"id"`
 	Setting string `json:"setting"`
 	// Count is what the mechanism would have removed (setupCount); Minutes, for leaders, the time those rounds took.
-	// For supervisor_tier, Count is the settled acceptances its reviews were judged on (setupTierCount).
+	// For supervisor_tier, Count is the settled acceptances its reviews were judged on (availability.SetupTierCount).
 	Count   int    `json:"count"`
 	Minutes int    `json:"minutes,omitempty"`
 	Text    string `json:"text"`           // the whole line, in the bot's language
@@ -110,18 +110,6 @@ type setupSuggestion struct {
 type setupBlock struct {
 	Week        string
 	Suggestions []setupSuggestion
-}
-
-// lines are the block's lines as the model is given them.
-func (b *setupBlock) lines() []string {
-	if b == nil {
-		return nil
-	}
-	out := make([]string, 0, len(b.Suggestions))
-	for _, sg := range b.Suggestions {
-		out = append(out, sg.Text)
-	}
-	return out
 }
 
 // setupWeek names the week of now in loc: its ISO year and week (Monday first).
@@ -318,8 +306,8 @@ type setupState struct {
 // suggests: mechanism id is off and c reaches its threshold. tasks.trust and the standing authorizations are never
 // "on" as a whole: what is already granted is left out of their counts (setupCount). The triage's three actions are
 // counted only while the triage itself is on: without it nothing about a stopped turn is recorded, and they do
-// nothing. The supervisor's tier has no switch: it is named when a lower tier is known (c.lower, setupTierOf), enough
-// acceptances settled and few enough of them were reopened.
+// nothing. The supervisor's tier has no switch: it is named when a lower tier is known (c.lower, availability's
+// SupervisorTier), enough acceptances settled and few enough of them were reopened.
 func (st setupState) suggests(id string, c setupNumber) bool {
 	switch id {
 	case setupLeaders, setupSample:
@@ -463,7 +451,7 @@ func setupWord(l i18n.Lang, web, id string, c setupNumber) setupSuggestion {
 	case setupLeaders:
 		sg.Minutes = int(c.seconds/60 + 0.5)
 		args["minutes"] = sg.Minutes
-	case setupSupervisorTier: // the models under the names the owner's provider has for them (tierModelName)
+	case setupSupervisorTier: // the models as the owner's provider names them (availability's tierModelName)
 		args["reopened"], args["model"], args["lower"] = c.reopened, c.model, c.lower
 	}
 	sg.Text = i18n.T(l, "assistant-setup_suggest."+id, args)

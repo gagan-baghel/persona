@@ -97,7 +97,7 @@ class InjectedLineShotsTest {
     @Test fun sourcesZh() = sourceShots("zh", "例行巡检", "展开", "收起")
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h1600dp-xhdpi")
-    @Test fun sourcesJa() = sourceShots("ja", "定期チェック", "もっと見る", "折りたたむ")
+    @Test fun sourcesJa() = sourceShots("ja", "定期チェック", "展開", "折りたたむ")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h1200dp-xhdpi")
     @Test fun searchRevealsOnlyItsSourceAndPreservesManualFolding() {

@@ -346,7 +346,7 @@ class FilesControllerTest {
         commits = listOf(SessionGitCommit("aaa")))
 
     private fun TestScope.pulling(machine: FakeMachine) =
-        FilesController(machine, "macbook", cwd, this, describe = { it.message ?: "?" }, pulled = { if (it) "已拉取最新代码" else "已经是最新代码" })
+        FilesController(machine, "macbook", cwd, this, describe = { it.message ?: "?" }, pulled = { if (it) "已拉取最新代码" else "已是最新" })
 
     @Test fun aPullShowsTheStatusItReturns() = runTest {
         val machine = FakeMachine().apply { gitStatus = tracking; askedStatus = true }
@@ -382,7 +382,7 @@ class FilesControllerTest {
         runCurrent()
         files.pull()
         runCurrent()
-        assertEquals("已经是最新代码", files.state.value.pullMessage)
+        assertEquals("已是最新", files.state.value.pullMessage)
         assertFalse(files.state.value.pullFailed)
     }
 

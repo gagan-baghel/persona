@@ -1,11 +1,13 @@
 package hub
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth/healthstatus"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,6 +27,7 @@ type wsHello struct {
 	ExpiresAt         string                            `json:"expires_at,omitempty"`
 	Features          []string                          `json:"features"`
 	FP                string                            `json:"fp"`
+	FPNext            string                            `json:"fp_next,omitempty"`
 	HubID             string                            `json:"hub_id"`
 	HubName           string                            `json:"hub_name"`
 	ImageLimits       proto.ImageLimitsTable            `json:"image_limits"`
@@ -54,39 +57,36 @@ type wsStreamHello struct {
 	Resumed     bool   `json:"resumed"`
 }
 
-// healthCenter is the primary hub reported by a mesh member on GET /api/v1/health.
-type healthCenter struct {
-	HubID string `json:"hub_id"`
-}
-
 // health answers GET /api/v1/health, the one route without authentication.
 func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 	h.healthWithSource(w, r, h.sourceOf)
 }
 
 func (h *Hub) healthWithSource(w http.ResponseWriter, r *http.Request, sourceOf func(*http.Request) source) {
-	port, fp := h.tlsPin()
-	response := map[string]any{"ok": true, "hub_id": h.hubID(), "hub_name": h.hubName(), "tls_port": port, "fp": fp}
-	if center := h.centerID(); center != "" && center != h.hubID() {
-		response["center"] = healthCenter{HubID: center}
+	port, fp, fpNext := h.tlsPins()
+	healthstatus.Write(w, r, sourceOf(r) == sourcePublic, healthstatus.NewMetadata(
+		h.hubID(), h.hubName(), h.centerID(), port, fp, fpNext, h.version, h.features(), h.build, h.upd == nil || h.upd.isConfirmed(),
+	), h.authorizeHealthStatus, func(r *http.Request, proof, tok, manager string) bool {
+		return h.extensionProof(r, proof, tok, manager) == proofOK
+	}, h.managerCaller(assistantwire.AssistantID))
+}
+
+func (h *Hub) authorizeHealthStatus(ctx context.Context, tok string) (healthstatus.Principal, bool) {
+	p, ok := h.authenticate(ctx, tok)
+	switch p.Role {
+	case roleFull, roleAnswer, roleScoped, roleExtension:
+	case roleReadOnly:
+		ok = ok && h.readOnlyPrincipalAllowed(p.Kind)
+	default:
+		ok = false
 	}
-	if sourceOf(r) != sourcePublic {
-		response["version"], response["features"] = h.version, h.features()
-		response["channel"], response["build"] = h.build.Channel, h.build.Number
-		// The commit it was built from ("-dirty" after it with changes not committed; "" when the build did not say):
-		// a task is deployed only once this contains its PR's merge commit (assistant deploy_check.go, #3205).
-		response["commit"] = h.build.Commit
-		response["protocol"], response["min_app_build"] = proto.Protocol, proto.MinAppBuild
-		response["min_client_protocol"] = proto.MinClientProtocol
-		response["update"] = map[string]any{"confirmed": h.upd == nil || h.upd.isConfirmed()} // the watchdog waits for this
-	}
-	writeJSON(w, response)
+	return healthstatus.NewPrincipal(p.ID, p.Role == roleExtension, p.Manager), ok
 }
 
 // hello is the first message on every WebSocket. Fields added here must not reuse a key the iOS app decodes with a
 // different type (its LiveConnection Envelope), or the whole hello is dropped there (hub-changes.md 1.2).
 func (h *Hub) hello() wsHello {
-	port, fp := h.tlsPin()
+	port, fp, fpNext := h.tlsPins()
 	out := wsHello{
 		Type:          "hello",
 		ServerVersion: h.version,
@@ -107,6 +107,7 @@ func (h *Hub) hello() wsHello {
 		Endpoints:         h.endpointList(),
 		TLSPort:           port,
 		FP:                fp,
+		FPNext:            fpNext,
 		// The hubs of this hub's mesh group, itself included (docs/archive/operations/plan-hub-mesh.md 2.6): only after authentication.
 		Mesh: wsHelloMesh{Hubs: h.meshHubs()},
 		// Push grading switch (hub.ln_mode / push_grading): synced on hello and on switch toggles.
@@ -121,9 +122,7 @@ func (h *Hub) hello() wsHello {
 	if h.cfg == nil {
 		return out
 	}
-	if u := strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/"); u != "" {
-		out.PublicURL = u
-	}
+	out.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
 	if so := h.sandboxOrigin(); so != "" {
 		out.SandboxOrigin = so
 	}

@@ -14,10 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// lineHub is a hub that writes what it is told as the manager's bus connection does (BusHub.Tell: the rpc peer's
-// Notify), and keeps the values as they were handed over.
+// lineHub is a hub's Tell (tell) that writes what it is told as the manager's bus connection does (BusHub.Tell: the rpc
+// peer's Notify), and keeps the values as they were handed over.
 type lineHub struct {
-	Hub
+	Hub  Hub
 	peer *rpc.Peer
 
 	mu     sync.Mutex
@@ -30,7 +30,7 @@ func newLineHub(w io.Writer, keep bool) *lineHub {
 	return &lineHub{Hub: newFakeHub(), peer: rpc.New("m", w), keep: keep}
 }
 
-func (h *lineHub) Tell(event string, params any) error {
+func (h *lineHub) tell(event string, params any) error {
 	h.mu.Lock()
 	h.events = append(h.events, event)
 	if h.keep {
@@ -60,7 +60,7 @@ func toldFleet(tb testing.TB, rows int) (*Service, *fleetDevs, *lineHub, [2][]pr
 	h := newLineHub(io.Discard, false)
 	d := newFleetDevs()
 	d.add("mac", "Mac")
-	s := New(Options{Hub: h, Logf: func(string, ...any) {}, Devices: d})
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, tell: h.tell}, Logf: func(string, ...any) {}, Devices: d})
 	var lists [2][]proto.Session
 	for k := range lists {
 		lists[k] = make([]proto.Session, rows)

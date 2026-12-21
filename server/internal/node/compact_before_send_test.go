@@ -2,186 +2,138 @@ package node
 
 import (
 	"context"
-	"os"
+	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/compactliveness"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A send asking for compaction (#11137) compacts only a nearly full Agent Persona can compact; mid-turn it holds the
-// message for after the turn; anything else goes exactly as a plain send.
-func TestPlanCompaction(t *testing.T) {
-	for _, c := range []struct {
-		asked, compactable, busy, full bool
-		want                           compactPlan
-	}{
-		{false, true, false, true, compactNo}, // not asked: as before
-		{true, true, false, false, compactNo}, // not nearly full: as before
-		{true, true, true, false, compactNo},  // mid-turn, not nearly full: into the runtime's queue as before
-		{true, false, false, true, compactNo}, // a runtime Persona cannot compact: as before
-		{true, true, false, true, compactThenSend},
-		{true, true, true, true, compactHold},
-	} {
-		if got := planCompaction(c.asked, c.compactable, c.busy, c.full); got != c.want {
-			t.Errorf("planCompaction(%v, %v, %v, %v) = %v, want %v", c.asked, c.compactable, c.busy, c.full, got, c.want)
+const compactWorking = "• Working (3s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  gpt-6 xhigh · /tmp/proj\n"
+
+type compactTestHost struct {
+	bareHost
+	screen string
+	err    error
+}
+
+func (h *compactTestHost) Read(context.Context, host.PaneRef, host.ReadOpts) (string, error) {
+	return h.screen, h.err
+}
+
+func newCompactTestNode(screen string, err error) (*Node, *compactTestHost) {
+	h := &compactTestHost{bareHost: bareHost{kind: host.Herdr}, screen: screen, err: err}
+	a := host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle}
+	return &Node{hosts: host.NewRegistry(h), agents: map[string]host.Agent{"s1": a}, paths: map[string]string{}}, h
+}
+
+func TestCompactLivenessLiveScreenNotQuit(t *testing.T) {
+	for _, text := range []string{cxReady, compactWorking} {
+		n, _ := newCompactTestNode(text, nil)
+		delete(n.agents, "s1")
+		if compactliveness.NewTracker(1).Observe(n.compactLivenessObservation(t.Context(), "s1", "w1:p1", false)) {
+			t.Fatalf("live screen counted as exit: %q", text)
 		}
 	}
-	if !proto.ContextNearlyFull(428111, 475000) || proto.ContextNearlyFull(300000, 475000) || proto.ContextNearlyFull(428111, 0) ||
-		proto.ContextNearlyFull(0, 475000) {
-		t.Fatal("ContextNearlyFull")
-	}
 }
 
-// scripted is a probe answering reads in order, the last one for good.
-func scripted(reads ...compactProgress) func() compactProgress {
-	i := 0
-	return func() compactProgress {
-		p := reads[min(i, len(reads)-1)]
-		i++
-		return p
-	}
-}
-
-// waitCompaction goes by the runtime's own signals: done once the record is there and the Agent rests; failed, with
-// why, when it rests again without one, never begins, stops, or runs past the deadline.
-func TestWaitCompaction(t *testing.T) {
-	const poll, grace, deadline = time.Millisecond, 50 * time.Millisecond, 2 * time.Second
-	busy := compactProgress{busy: true, live: true}
-	rest := compactProgress{live: true}
-	done := compactProgress{compacted: true, live: true}
-	for _, c := range []struct {
-		name  string
-		reads []compactProgress
-		want  string // "" for success
-	}{
-		{"compacted", []compactProgress{rest, busy, busy, {compacted: true, busy: true, live: true}, done}, ""},
-		{"record as it rests", []compactProgress{busy, done}, ""},
-		{"rests without a record", []compactProgress{busy, rest}, "finished /compact without compacting"},
-		{"its error", []compactProgress{busy, {live: true, reason: "Error during compaction: prompt is too long"}},
-			"without compacting: Error during compaction: prompt is too long"},
-		{"never begins", []compactProgress{rest}, "did not start compacting within"},
-		// A Codex whose status lags its rollout: written to, never seen at work, then its record.
-		{"codex written to, then its record", []compactProgress{rest, {grew: true, live: true}, {grew: true, live: true}, {compacted: true, grew: true, live: true}}, ""},
-		{"refused at once", []compactProgress{{live: true, reason: "Error during compaction: Not enough messages to compact"}},
-			"did not compact: Error during compaction: Not enough messages"},
-		{"stops", []compactProgress{busy, {}}, "stopped while compacting"},
-		{"no record in time", []compactProgress{busy}, "no compaction record within"},
-		{"written to, no record in time", []compactProgress{{grew: true, live: true}}, "no compaction record within"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			d := deadline
-			if strings.Contains(c.name, "no record in time") {
-				d = 30 * time.Millisecond
-			}
-			if strings.HasPrefix(c.name, "written to") {
-				d = 3 * grace // past the grace: a transcript written to keeps it waiting for its record
-			}
-			err := waitCompaction(context.Background(), scripted(c.reads...), poll, grace, d)
-			switch {
-			case c.want == "" && err != nil:
-				t.Fatalf("failed: %v", err)
-			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
-				t.Fatalf("got %v, want %q", err, c.want)
-			}
-		})
-	}
-}
-
-// compactionSince finds the compaction a /compact wrote after the offset (Claude Code's compact_boundary, a Codex
-// rollout's compacted line or context_compacted event), not one from before it, and picks up the error of a failed
-// one.
-func TestCompactionSince(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, before, after string) (string, int64) {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(before+after), 0o600); err != nil {
-			t.Fatal(err)
+func TestCompactLivenessTerminalConfirmed(t *testing.T) {
+	transient := errors.New("socket busy")
+	for _, err := range []error{&herdr.Error{Code: "pane_not_found"}, host.ErrNotRunning, errTerminalFinished, transient} {
+		n, _ := newCompactTestNode("", err)
+		delete(n.agents, "s1")
+		obs := n.compactLivenessObservation(t.Context(), "s1", "w1:p1", false)
+		if gone := compactliveness.NewTracker(4).Observe(obs); gone != (err != transient) {
+			t.Fatalf("read error %v: gone = %v", err, gone)
 		}
-		return p, int64(len(before))
-	}
-	old := `{"type":"system","subtype":"compact_boundary","content":"Conversation compacted"}` + "\n"
-	user := `{"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>"}}` + "\n"
-	for _, c := range []struct {
-		name, before, after string
-		compacted           bool
-		reason              string
-	}{
-		{"claude", old, user + `{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual","preTokens":428111}}` + "\n", true, ""},
-		{"codex item", "", `{"timestamp":"2026-11-19T10:00:00Z","type":"compacted","payload":{"message":""}}` + "\n", true, ""},
-		{"codex event", "", `{"timestamp":"2026-11-19T10:00:00Z","type":"event_msg","payload":{"type":"context_compacted"}}` + "\n", true, ""},
-		{"one from before only", old, user, false, ""},
-		{"failed", old, user + `{"type":"user","message":{"content":"<local-command-stderr>Error during compaction: Error: prompt is too long</local-command-stderr>"}}` + "\n",
-			false, "Error during compaction: Error: prompt is too long</local-command-stderr>"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			p, off := write(strings.ReplaceAll(c.name, " ", "-")+".jsonl", c.before, c.after)
-			compacted, grew, reason := compactionSince(p, off)
-			if !grew {
-				t.Fatal("nothing read as written after the offset")
-			}
-			if compacted != c.compacted || !strings.HasPrefix(reason, strings.SplitN(c.reason, "<", 2)[0]) || (c.reason == "") != (reason == "") {
-				t.Fatalf("compactionSince = %v, %q", compacted, reason)
-			}
-		})
-	}
-	if compacted, grew, reason := compactionSince(filepath.Join(dir, "none"), 0); compacted || grew || reason != "" {
-		t.Fatal("a missing transcript")
-	}
-	p, off := write("quiet.jsonl", old, "")
-	if compacted, grew, _ := compactionSince(p, off); compacted || grew {
-		t.Fatal("nothing written after the offset")
 	}
 }
 
-// A reply after the /compact that sees far less than before counts as the compaction (Codex writes its token_count on
-// the next turn); a small drop does not.
-func TestContextShrank(t *testing.T) {
-	if !contextShrank(428111, 60000) || contextShrank(428111, 400000) || contextShrank(0, 1000) || contextShrank(428111, 0) {
-		t.Fatal("contextShrank")
-	}
-}
-
-// Before /compact goes into a Codex just resumed, its update offer (whose default, Update now, installs and quits
-// Codex) is skipped with Esc, any other dialog with numbered options is never taken for the input box, and a plain
-// input box is neither (#11316).
-func TestCodexStartupScreen(t *testing.T) {
-	read := func(name string) string {
-		b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", name))
-		if err != nil {
-			t.Fatal(err)
+func TestCompactTurnCollisionFromRollout(t *testing.T) {
+	for _, age := range []time.Duration{0, 2 * time.Minute} {
+		dir, at := t.TempDir(), time.Now().Add(-age)
+		start := `{"timestamp":"` + at.UTC().Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started","turn_id":"t1","turn_attribution":{"turn_trigger":"goal"}}}`
+		p := writeCodexTestRollout(t, dir, "s1", dir, "codex-tui", nil, at, start)
+		n := &Node{home: dir, paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
+		n.setPath("s1", p)
+		if n.compactRolloutFresh(t.Context(), "s1") != (age == 0) || n.compactTurnCollisionNow(t.Context(), "s1", "") != (age == 0) {
+			t.Fatalf("unexpected freshness or collision for open turn aged %s", age)
 		}
-		return string(b)
 	}
-	for _, c := range []struct {
-		name, text string
-		skip       bool
-		dialog     bool
-	}{
-		{"update offer 0.153", cxUpdateOffer, true, false},
-		{"update offer 0.169", cxUpdate0169, true, false},
-		{"other setup choice", strings.Replace(cxUpdate0169, "Update available", "Other setup", 1), false, true},
-		{"trust", cxTrust0153, false, true},
-		{"exec approval", read("codex-0.163.0-exec-approval-120.txt"), false, true},
-		{"ready", cxReady, false, false},
-		{"starting MCP", cxMCP, false, false},
-		{"loading", cxLoading, false, false},
-		{"empty box 0.163", read("codex-0.163.0-empty-120.txt"), false, false},
-		{"empty box 0.174", read("codex-0.174.0-empty-120.txt"), false, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			skip, dialog := codexStartupScreen(c.text)
-			if (skip != nil) != c.skip || (dialog != "") != c.dialog {
-				t.Fatalf("codexStartupScreen = %v, %q", skip, dialog)
-			}
-			if c.skip && (len(skip) != 1 || skip[0] != "escape") {
-				t.Fatalf("keys %v", skip)
-			}
-		})
+}
+
+func TestCompactLockedDefersActiveTurnWithoutTyping(t *testing.T) {
+	n, _ := newCompactTestNode(cxReady, nil)
+	setAgentStatus(n, "s1", proto.StatusWorking)
+	if err := n.compactLocked(t.Context(), "s1"); !errors.Is(err, errCompactTurnActive) {
+		t.Fatalf("compactLocked with an active turn = %v, want errCompactTurnActive", err)
 	}
-	if got := clipLine("a\n  b   c", 3); got != "a b…" {
-		t.Fatalf("clipLine = %q", got)
+}
+
+func TestClassifyCompactFailure(t *testing.T) {
+	if classifyCompactFailure(errCompactTurnActive) != compactFailureHoldTurn ||
+		classifyCompactFailure(errors.New("no compaction record within 10m0s")) != compactFailureOther {
+		t.Fatal("only a turn collision should defer delivery")
 	}
+}
+
+func TestWaitTurnEndUsesCollisionEvidence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, _ := newCompactTestNode("", nil) // Only the agent row knows the pane.
+		h := &readinessFrames{stateless: stateless{screenHost{bareHost: bareHost{kind: host.Herdr}}}, frames: []string{compactWorking, cxReady}}
+		n.hosts = host.NewRegistry(h)
+		start := time.Now()
+		if err := n.waitTurnEnd(t.Context(), "s1"); err != nil || time.Since(start) != compactPoll || len(h.reads) != 2 {
+			t.Fatalf("wait = %v in %s, want one poll between working and ready, reads %v", err, time.Since(start), h.reads)
+		}
+	})
+}
+
+func TestCodexComposerReadyConfirmedExitKeepsQuitClass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, _ := newCompactTestNode("", &herdr.Error{Code: "pane_not_found"})
+		done := make(chan error, 1)
+		go func() { done <- n.codexComposerReady(t.Context(), "s1") }()
+		synctest.Wait()
+		n.mu.Lock()
+		delete(n.agents, "s1")
+		n.mu.Unlock()
+		if err := <-done; !errors.As(err, new(*compactConfirmedQuitError)) || classifyCompactFailure(err) != compactFailureQuit {
+			t.Fatalf("expected a confirmed quit, got %T: %v", err, err)
+		}
+	})
+}
+
+func TestSendAfterTurnReleasesInputDuringRetryWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, h := newCompactTestNode("", nil)
+		p := filepath.Join(t.TempDir(), "s1.jsonl")
+		st := statFile(t, p, "")
+		n.setPath("s1", p)
+		n.metas = map[string]quickMeta{p: {mtime: st.ModTime(), contextTokens: 99000, contextWindow: 100000}}
+		done := make(chan time.Time, 1)
+		go func() { n.sendAfterTurn("s1", "held", nil, sendOpts{}); done <- time.Now() }()
+		synctest.Wait() // The attempt owns input while waiting for the composer.
+		if release, ok := n.execution().Writes().TryTake("s1"); ok {
+			release()
+			t.Error("attempt did not reserve input")
+		}
+		h.screen = cxReady
+		setAgentStatus(n, "s1", proto.StatusWorking)
+		retry := <-time.After(compactPoll)
+		synctest.Wait() // The collision has sent the holder back to waitTurnEnd.
+		release, ok := n.execution().Writes().TryTake("s1")
+		n.mu.Lock()
+		delete(n.agents, "s1")
+		n.mu.Unlock()
+		if end := <-done; !ok || !end.After(retry) {
+			t.Fatalf("input available = %t at %v, holder ended at %v", ok, retry, end)
+		}
+		release()
+	})
 }

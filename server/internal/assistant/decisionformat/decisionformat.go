@@ -713,7 +713,10 @@ func CloseOpenMarkdown(s string) string {
 
 // Clean normalizes line endings, trims each line, and collapses consecutive blank lines
 // to a single blank line so multi-paragraph decision text stays readable without flattening line breaks.
+// A model that double-escaped its JSON leaves literal \n and \r\n sequences in the text; outside Markdown code
+// they become real line breaks first, so a card shows the writer's lines instead of one run-on line.
 func Clean(s string) string {
+	s = restoreEscapedNewlines(s)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	lines := strings.Split(s, "\n")
@@ -735,6 +738,274 @@ func Clean(s string) string {
 		out = out[:len(out)-1]
 	}
 	return strings.Join(out, "\n")
+}
+
+// restoreEscapedNewlines turns the literal \n and \r\n a double-escaped JSON argument leaves in the text into real
+// line breaks. Markdown fences and inline code keep their backslashes, a code block's lines are never rewritten, and
+// a Windows path such as C:\new\test or foo\new\bar is a path rather than an escape and stays as written. The scanner
+// walks the text once, so a newline restored at a line start also lets a fence opened by the restored text be seen.
+func restoreEscapedNewlines(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s) + 16)
+	var fenceChar byte
+	fenceLen := 0
+	lineStart := true
+	inlineTicks := 0
+	for i := 0; i < len(s); {
+		if fenceLen > 0 {
+			if s[i] == '\n' {
+				out.WriteByte('\n')
+				i++
+				lineStart = true
+				continue
+			}
+			if lineStart {
+				if n, ok := markdownFenceCloseAt(s, i, fenceChar, fenceLen); ok {
+					out.WriteString(s[i : i+n])
+					i += n
+					fenceChar, fenceLen, lineStart = 0, 0, false
+					continue
+				}
+			}
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				out.WriteString(s[i:])
+				break
+			}
+			out.WriteString(s[i : i+nl])
+			i += nl
+			continue
+		}
+		if lineStart {
+			if ch, n, width, ok := markdownFenceOpenAt(s, i); ok {
+				out.WriteString(s[i : i+width])
+				i += width
+				fenceChar, fenceLen, lineStart = ch, n, false
+				continue
+			}
+		}
+		c := s[i]
+		switch {
+		case c == '\n':
+			out.WriteByte(c)
+			i++
+			lineStart, inlineTicks = true, 0
+		case c == '`':
+			j := i
+			for j < len(s) && s[j] == '`' {
+				j++
+			}
+			run := j - i
+			switch {
+			case inlineTicks == 0:
+				inlineTicks = run
+			case inlineTicks == run:
+				inlineTicks = 0
+			}
+			out.WriteString(s[i:j])
+			i = j
+			lineStart = false
+		case c == '\\' && inlineTicks == 0 && i+1 < len(s) && s[i+1] == 'r' && i+3 < len(s) &&
+			s[i+2] == '\\' && s[i+3] == 'n' && !pathBackslash(s, i):
+			out.WriteByte('\n')
+			i += 4
+			lineStart = true
+		case c == '\\' && inlineTicks == 0 && i+1 < len(s) && s[i+1] == 'n' && !looksLikeWindowsPath(s, i):
+			out.WriteByte('\n')
+			i += 2
+			lineStart = true
+		case c == '\\' && i+1 < len(s) && s[i+1] == '\\':
+			// An escaped backslash: the n after it is text, not an escape of its own.
+			out.WriteString(s[i : i+2])
+			i += 2
+			lineStart = false
+		case c == '\\' && i+1 < len(s):
+			// Any other escape (a path segment, an escaped backtick): both bytes are content, never a line break.
+			out.WriteString(s[i : i+2])
+			i += 2
+			lineStart = false
+		default:
+			out.WriteByte(c)
+			i++
+			lineStart = false
+		}
+	}
+	return out.String()
+}
+
+// looksLikeWindowsPath reports whether the backslash at s[i] belongs to a Windows path instead of escaping a
+// newline. A drive prefix (C:\) is always a path. A relative path (foo\new\bar) counts only when the escape follows
+// an ASCII path-segment character, the bytes after its n are a non-empty ASCII path segment, and the next separator is
+// not another newline escape; a token that already holds a non-escape backslash (foo\bar\new) is a path too.
+// Everything else -- a double-escaped paragraph break (\n\n), alpha\nbeta\ngamma, 甲\n乙 and Read:\nhttps://...
+// -- is an escaped newline, so space-free multi-line prose is never mistaken for a relative path.
+func looksLikeWindowsPath(s string, i int) bool {
+	if pathBackslash(s, i) {
+		return true
+	}
+	if i == 0 || !isPathSegmentByte(s[i-1]) {
+		return false
+	}
+	j := i + 2
+	for j < len(s) && isPathSegmentByte(s[j]) {
+		j++
+	}
+	if j == i+2 {
+		return false // \n\n: nothing path-like follows the escape
+	}
+	if j < len(s) && s[j] == '\\' {
+		return !isNewlineEscapeAt(s, j)
+	}
+	if j < len(s) && isSpaceByte(s[j]) {
+		// A path token that already has a separator keeps a word-like next segment (C:\new\next, foo\bar\new);
+		// a list marker such as "\n- done" is a new line.
+		if !isPathWordByte(s[i+2]) {
+			return false
+		}
+		return tokenHasPathSeparator(s, i)
+	}
+	return tokenHasPathSeparator(s, i)
+}
+
+// isPathSegmentByte is one byte of an ASCII path segment (a relative Windows path's component).
+func isPathSegmentByte(c byte) bool {
+	return isASCIILetter(c) || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+}
+
+func isSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+func isPathWordByte(c byte) bool {
+	return isASCIILetter(c) || (c >= '0' && c <= '9')
+}
+
+// isNewlineEscapeAt reports whether s[i] starts another literal \n or \r\n escape.
+func isNewlineEscapeAt(s string, i int) bool {
+	if i < 0 || i+1 >= len(s) || s[i] != '\\' {
+		return false
+	}
+	if s[i+1] == 'n' {
+		return true
+	}
+	return s[i+1] == 'r' && i+3 < len(s) && s[i+2] == '\\' && s[i+3] == 'n'
+}
+
+// tokenHasPathSeparator reports whether the path token before the escape already holds a backslash that is not
+// another newline escape (foo\bar\new), or a drive prefix (C:\new\next). It keeps those later \n segments.
+func tokenHasPathSeparator(s string, i int) bool {
+	for k := i - 1; k >= 0; k-- {
+		switch s[k] {
+		case ' ', '\t', '\n', '\r', '"', '\'', '`':
+			return false
+		case '\\':
+			if driveBackslash(s, k) || !isNewlineEscapeAt(s, k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pathBackslash reports whether s[i] is a backslash a drive letter or another backslash puts in a path.
+func pathBackslash(s string, i int) bool {
+	if i == 0 {
+		return false
+	}
+	return s[i-1] == '\\' || driveBackslash(s, i)
+}
+
+// driveBackslash reports whether s[i] starts a drive path (C:\). A colon marks a drive only after one ASCII letter
+// with a word boundary before it (C:\), not after a word (Steps:\n is a sentence, not a path).
+func driveBackslash(s string, i int) bool {
+	return i >= 2 && s[i-1] == ':' && drivePrefixAt(s, i-1)
+}
+
+// drivePrefixAt reports whether the colon at s[colon] follows one ASCII letter at a word boundary.
+func drivePrefixAt(s string, colon int) bool {
+	if colon < 1 || !isASCIILetter(s[colon-1]) {
+		return false
+	}
+	if colon == 1 {
+		return true
+	}
+	before := s[colon-2]
+	if before == 'n' && colon >= 3 && s[colon-3] == '\\' {
+		return true // the n closes an escaped newline right before the drive, so it is a boundary
+	}
+	return !isWordByte(before)
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isWordByte(c byte) bool {
+	return isASCIILetter(c) || (c >= '0' && c <= '9') || c == '_'
+}
+
+// markdownFenceOpenAt reads a fence opening at the start of a line, allowing up to three leading spaces. It returns
+// the fence character, its run length and how many bytes to copy through the end of the line (its info string is
+// not decision prose and is copied verbatim).
+func markdownFenceOpenAt(s string, i int) (ch byte, n, width int, ok bool) {
+	j := i
+	for j < len(s) && j-i < 3 && s[j] == ' ' {
+		j++
+	}
+	if j >= len(s) || (s[j] != '`' && s[j] != '~') {
+		return 0, 0, 0, false
+	}
+	ch = s[j]
+	k := j
+	for k < len(s) && s[k] == ch {
+		k++
+	}
+	n = k - j
+	if n < 3 {
+		return 0, 0, 0, false
+	}
+	if ch == '`' {
+		// A backtick fence's info string cannot contain a backtick (CommonMark).
+		for m := k; m < len(s) && s[m] != '\n'; m++ {
+			if s[m] == '`' {
+				return 0, 0, 0, false
+			}
+		}
+	}
+	end := strings.IndexByte(s[k:], '\n')
+	if end < 0 {
+		end = len(s)
+	} else {
+		end += k
+	}
+	return ch, n, end - i, true
+}
+
+// markdownFenceCloseAt reads a fence closing at the start of a line: the same character, at least as many times as
+// the opening fence, and nothing but spaces or tabs after it.
+func markdownFenceCloseAt(s string, i int, ch byte, minLen int) (width int, ok bool) {
+	j := i
+	for j < len(s) && j-i < 3 && s[j] == ' ' {
+		j++
+	}
+	k := j
+	for k < len(s) && s[k] == ch {
+		k++
+	}
+	if k-j < minLen {
+		return 0, false
+	}
+	m := k
+	for m < len(s) && (s[m] == ' ' || s[m] == '\t' || s[m] == '\r') {
+		m++
+	}
+	if m < len(s) && s[m] != '\n' {
+		return 0, false
+	}
+	return m - i, true
 }
 
 // MatchOption is the option an owner's reply names exactly, by its index in labels (-1: none). Letters name options in

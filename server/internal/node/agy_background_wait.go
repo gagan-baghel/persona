@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -75,16 +76,20 @@ func agyCommandProcesses(worker int, rows map[int]psRow) map[int]psRow {
 
 func (n *Node) setAgyBackgroundWait(s *proto.Session, conversation string, tasks agyBackgroundTasks, at time.Time) {
 	if s.Starting || (s.Status != proto.StatusDone && s.Status != proto.StatusIdle) ||
-		len(s.Background) == 0 || len(s.Background) >= maxRuntimeBackground {
+		len(s.Background) >= maxRuntimeBackground {
 		return
 	}
-	intentionalWait := false
-	for _, task := range s.Background {
-		kind, matched := tasks.finiteShells[task.ID]
+	hasShell, intentionalWait := false, false
+	for task := range s.BlockingBackground() {
+		kind, matched := tasks.FiniteShellKind(task.ID)
 		if !matched || task.Kind != proto.BackgroundTaskKindShell || task.StartedAt.IsZero() {
 			return
 		}
-		intentionalWait = intentionalWait || kind == procWait
+		hasShell = true
+		intentionalWait = intentionalWait || kind == agy.WaitKind
+	}
+	if !hasShell {
+		return
 	}
 	id := agyAgent + "-" + conversation
 	h := n.runtimes.ownerOf(id)
@@ -108,7 +113,7 @@ func (n *Node) setAgyBackgroundWait(s *proto.Session, conversation string, tasks
 	}
 	defer brain.Close()
 	var output time.Time
-	for _, task := range s.Background {
+	for task := range s.BlockingBackground() {
 		name, _ := strings.CutPrefix(string(task.ID), conversation+"/")
 		info, err := brain.Lstat(filepath.Join(".system_generated", "tasks", name+".log"))
 		if err != nil || !info.Mode().IsRegular() {

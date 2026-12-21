@@ -51,15 +51,7 @@ func decisionFullQuestion(a *acceptAsk) string {
 	return decisionformat.FullQuestion(a.Reason, a.Headline, a.EvidenceDetail)
 }
 
-func fullOptionLeadsToSlice(options []DecisionOption, full []string, idx int) string {
-	if idx >= 0 && idx < len(full) && full[idx] != "" {
-		return full[idx]
-	}
-	if idx >= 0 && idx < len(options) {
-		return options[idx].LeadsTo
-	}
-	return ""
-}
+var fullOptionLeadsToSlice = decisionformat.FullOptionLeadsToSlice
 
 func fullOptionLeadsTo(a *acceptAsk, idx int) string {
 	if a == nil {
@@ -69,30 +61,14 @@ func fullOptionLeadsTo(a *acceptAsk, idx int) string {
 }
 
 func hasOptionLeadsOverflow(a *acceptAsk) bool {
-	if a == nil {
-		return false
-	}
-	for _, f := range a.OptionLeadsFull {
-		if f != "" {
-			return true
-		}
-	}
-	return false
+	return a != nil && decisionformat.HasOptionLeadsOverflow(a.OptionLeadsFull)
 }
 
 func fullDecisionOptions(a *acceptAsk) []DecisionOption {
-	if a == nil || len(a.Options) == 0 {
+	if a == nil {
 		return nil
 	}
-	if !hasOptionLeadsOverflow(a) {
-		return a.Options
-	}
-	out := make([]DecisionOption, len(a.Options))
-	for i, o := range a.Options {
-		o.LeadsTo = fullOptionLeadsTo(a, i)
-		out[i] = o
-	}
-	return out
+	return decisionformat.FullDecisionOptions(a.Options, a.OptionLeadsFull)
 }
 
 func fullCostOfWaiting(a *acceptAsk) string {

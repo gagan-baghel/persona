@@ -16,22 +16,25 @@ import (
 // The mirror loop can take tens of seconds per external runner. Lane progress
 // must not depend on that loop, a command from an Agent, or another poll.
 func (c *Component) laneLoop(ctx context.Context) {
-	tick := time.NewTicker(5 * time.Second)
-	defer tick.Stop()
+	backoff := relaypriority.NewIdleBackoff(5*time.Second, 30*time.Second)
 	var after int64
 	for ctx.Err() == nil {
+		active := false
 		if _, ok := c.host.Store().(resourceDB); ok {
-			if err := c.sweepLanes(ctx, &after); err != nil && ctx.Err() == nil {
+			if n, err := c.sweepLanesCount(ctx, &after); err != nil && ctx.Err() == nil {
 				c.host.Logf("lane sweep: %v", err)
+			} else if n > 0 {
+				active = true
 			}
-			if err := c.deliverLaneNotices(ctx); err != nil && ctx.Err() == nil {
+			if n, err := c.deliverLaneNoticesCount(ctx); err != nil && ctx.Err() == nil {
 				c.host.Logf("lane notices: %v", err)
+			} else if n > 0 {
+				active = true
 			}
 		}
-		select {
-		case <-ctx.Done():
+		backoff.Next(active)
+		if !backoff.Wait(ctx, nil) {
 			return
-		case <-tick.C:
 		}
 	}
 }
@@ -39,6 +42,11 @@ func (c *Component) laneLoop(ctx context.Context) {
 // Probe outside the lease lock. A timeout is not evidence of exit. runLane
 // checks the observed lease again before acting on a positive result.
 func (c *Component) sweepLanes(ctx context.Context, after *int64) error {
+	_, err := c.sweepLanesCount(ctx, after)
+	return err
+}
+
+func (c *Component) sweepLanesCount(ctx context.Context, after *int64) (int, error) {
 	var active []rq.Lease
 	err := c.laneTransaction(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT l.body FROM resource_lanes d JOIN resource_leases l
@@ -50,7 +58,7 @@ func (c *Component) sweepLanes(ctx context.Context, after *int64) error {
 		return err
 	})
 	if err != nil || len(active) == 0 {
-		return err
+		return 0, err
 	}
 	exits := make([]string, len(active))
 	check, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -97,8 +105,8 @@ func (c *Component) sweepLanes(ctx context.Context, after *int64) error {
 	}
 	for id, ended := range changed {
 		if _, err := c.runLane(ctx, laneCommand{Lane: id, Action: "sweep"}, rq.Holder{}, ended); err != nil {
-			return err
+			return len(active), err
 		}
 	}
-	return nil
+	return len(active), nil
 }

@@ -39,5 +39,6 @@
   "direction_archive_confirm": "Confirm archive direction",
   "direction_archive_confirm_detail": "Archiving ends this direction first. Open tasks will try to return to the main chat's supervision.",
   "move_to_direction": "Move to direction…",
+  "direction_settings": "Direction…",
   "open_in_new_tab": "Open in new tab"
 }

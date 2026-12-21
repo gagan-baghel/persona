@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -9,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/herdr"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/herdrcore"
 	"github.com/nwverse/persona/server/internal/host"
@@ -18,8 +22,6 @@ import (
 
 // herdr-core as the machine's engine (hostherdrcore.go, engine.go), driven through the node's requests against a fake
 // herdr-core socket.
-
-const hcCwd = "/tmp/hcproj"
 
 // The claude terminals are live sessions, each named by its foreground claude's sessions/<pid>.json; other programs,
 // another machine's terminals and finished ones are not; places come from the Herdr app's labels and document.
@@ -200,25 +202,6 @@ func TestHerdrCoreOSC7501Metadata(t *testing.T) {
 			t.Fatalf("foreground %q: stale report in layout %+v, err %v", foreground, layout, err)
 		}
 	}
-}
-
-// hcSession is a node with one claude session in herdr-core terminal t1.
-func hcSession(t *testing.T) (*Node, *fakeHC) {
-	t.Helper()
-	return hcSessionWithPID(t, 4242)
-}
-
-func hcSessionWithPID(t *testing.T, pid int) (*Node, *fakeHC) {
-	t.Helper()
-	n, _, hc, home := hcNode(t)
-	writeTranscript(t, home, hcCwd, sidA, time.Now().Add(-time.Minute), `{"type":"custom-title","customTitle":"x"}`)
-	writeClaudePID(t, home, pid, sidA)
-	hc.setTerminals(hcTerminal("t1", "claude-code", "idle", pid, "claude", hcCwd, "", "", ""))
-	if m := byID(listSessions(t, n)); m[sidA].PaneID != "herdr-core:t1" {
-		t.Fatalf("not listed: %v", m)
-	}
-	hc.reset()
-	return n, hc
 }
 
 // A send reads the plain screen once (no colors: only a dialog refuses it, a draft cannot be told from the
@@ -464,7 +447,7 @@ func TestHerdrCoreOldCoreHasNoTerminalStream(t *testing.T) {
 	n, _ := hcSession(t)
 	watchHerdrCore(t, n.hosts.Get(host.HerdrCore).(host.Watcher))
 	// herdr can stream here (the default-binary cache terminal tests use): only herdr-core cannot.
-	observeSupport.set("", true)
+	observeSupport.Set("", true)
 	_, err := request(t, n, "terminal.watch", map[string]any{"session_id": sidA})
 	if err == nil || !strings.HasPrefix(err.Error(), "unsupported") {
 		t.Fatalf("terminal.watch = %v", err)
@@ -487,7 +470,7 @@ func TestHerdrCoreEventsKickARefresh(t *testing.T) {
 	}
 	kicked := func() bool {
 		select {
-		case <-sig.kick:
+		case <-sig.KickChan():
 			return true
 		case <-time.After(300 * time.Millisecond):
 			return false
@@ -511,14 +494,16 @@ func TestHerdrCoreEventsKickARefresh(t *testing.T) {
 		t.Fatal("missed events took no snapshot")
 	}
 	// A status into or out of blocked is a card's: urgent (#751); working → done is not.
-	sig.urgent.Store(false)
+	sig.ClearUrgent()
 	status := func(seq int, terminal, state string) bool {
 		hc.push("event", map[string]any{"type": "status", "terminal": terminal, "seq": seq,
 			"data": map[string]any{"status": map[string]any{"app": "claude-code", "state": state}}})
 		if !kicked() {
 			t.Fatalf("status %s took no snapshot", state)
 		}
-		return sig.urgent.Swap(false)
+		wasUrgent := sig.Urgent()
+		sig.ClearUrgent()
+		return wasUrgent
 	}
 	// t1 said a status (none) above; t2 is new.
 	if status(10, "t1", "working") || status(11, "t1", "done") || !status(12, "t1", "blocked") || status(13, "t1", "blocked") ||
@@ -558,7 +543,7 @@ func TestHerdrCoreAbsentOrGone(t *testing.T) {
 		logged = append(logged, fmt.Sprintf(format, args...))
 		mu.Unlock()
 	}}
-	n.hosts.Set(&herdrCoreHost{c: c})
+	n.hosts.Set(newHerdrCoreHost(c))
 	start := time.Now()
 	for range 3 {
 		if err := n.refreshHosts(context.Background()); err != nil {
@@ -598,49 +583,6 @@ func TestHerdrCoreSkipsANestedHerdr(t *testing.T) {
 }
 
 // herdr-core opens Windows PowerShell by default on Windows: its terminal is a shell to start in and to type into.
-func TestHerdrCoreWindowsPowerShellIsAShell(t *testing.T) {
-	for _, name := range []string{"powershell.exe", `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`, "pwsh.exe", "PowerShell.EXE", "zsh", "-bash"} {
-		if !hcShell(name) {
-			t.Errorf("hcShell(%q) = false", name)
-		}
-	}
-	for _, name := range []string{"claude.exe", "node", "cmd.exe", ""} {
-		if hcShell(name) {
-			t.Errorf("hcShell(%q) = true", name)
-		}
-	}
-	fg := herdrcore.Foreground{Pid: 1, Name: "powershell.exe", Argv: []string{`C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`, "-NoExit"}}
-	if !isShell(&fg) {
-		t.Errorf("isShell(%+v) = false", fg)
-	}
-}
-
-// On Windows herdr-core names the first program below the shell as in front: a start's claude runs three bash deep.
-// The nearest agent below it is found in the process table, and its terminal is claude's (#11214).
-func TestHerdrCoreAgentBelowTheReportedForeground(t *testing.T) {
-	procs := map[int]proc{
-		10: {cmd: "powershell.exe"},
-		20: {ppid: 10, cmd: "bash.exe"}, 21: {ppid: 20, cmd: "bash.exe"}, 22: {ppid: 21, cmd: "bash.exe"},
-		30: {ppid: 22, cmd: "claude.exe"}, 31: {ppid: 30, cmd: "claude.exe"}, 32: {ppid: 30, cmd: "bash.exe"},
-		40: {ppid: 10, cmd: "node.exe"},
-	}
-	children := procChildren(procs)
-	if got := agentBelow(procs, children, 20); got != 30 {
-		t.Errorf("agentBelow(20) = %d, want 30 (the nearest claude)", got)
-	}
-	if got := agentBelow(procs, children, 40); got != 0 {
-		t.Errorf("agentBelow(40) = %d, want none", got)
-	}
-	cycle := map[int]proc{1: {ppid: 2, cmd: "bash.exe"}, 2: {ppid: 1, cmd: "bash.exe"}}
-	if got := agentBelow(cycle, procChildren(cycle), 1); got != 0 {
-		t.Errorf("agentBelow in a cycle = %d", got)
-	}
-	tm := herdrcore.Terminal{Address: "t3", State: "live", Foreground: &herdrcore.Foreground{Pid: 30, Name: "claude.exe", Argv: []string{"claude.exe"}}}
-	if a := fromTerminal(tm); a.Agent != "claude" {
-		t.Errorf("claude.exe in front: agent %q", a.Agent)
-	}
-}
-
 // On Linux and macOS herdr-core reports the foreground process-group leader. A non-exec shell wrapper (e.g. a bash
 // script with an EXIT trap) or a launcher wrapper (e.g. node) hides the real agent beneath it (#18630), while an idle
 // interactive shell or nested classic herdr client must stay untouched.
@@ -748,23 +690,25 @@ func TestHerdrCoreWrapperForegroundOnUnix(t *testing.T) {
 // herdr-core pane and workspace, PaneProcesses returns claude's pid first, and Prompt succeeds (#18630).
 func TestHerdrCoreHostBindsWrappedClaudeSession(t *testing.T) {
 	n, _, hc, home := hcNode(t)
-	const (
-		shellPID   = 255517
-		wrapperPID = 260927
-		claudePID  = 261033
-	)
-	hch := &herdrCoreHost{
-		c: &herdrcore.Client{Socket: hc.sock},
-		listProcs: func(context.Context) (map[int]proc, error) {
-			return map[int]proc{
-				shellPID:   {cmd: "bash"},
-				wrapperPID: {ppid: shellPID, cmd: "bash"},
-				claudePID:  {ppid: wrapperPID, cmd: "claude"},
-			}, nil
-		},
+	const shellPID, wrapperPID, agentPID = 255517, 260927, 261033
+	wrapped := func(cmd string) *herdrCoreHost {
+		procs := map[int]proc{
+			shellPID: {cmd: "bash"}, wrapperPID: {ppid: shellPID, cmd: "bash"},
+			wrapperPID + 1: {ppid: wrapperPID, cmd: "bwrap"},
+			agentPID:       {ppid: wrapperPID + 1, cmd: cmd},
+		}
+		lister := func(context.Context) (map[int]hostproc.Proc, error) {
+			out := make(map[int]hostproc.Proc, len(procs))
+			for pid, p := range procs {
+				out[pid] = hostproc.NewProc(p.ppid, p.tty, p.cmd)
+			}
+			return out, nil
+		}
+		return herdr.NewCoreHost(&herdrcore.Client{Socket: hc.sock}, herdr.WithProcLister(lister))
 	}
+	hch := wrapped("claude")
 	n.hosts = host.NewRegistry(hch)
-	writeClaudePID(t, home, claudePID, sidA)
+	writeClaudePID(t, home, agentPID, sidA)
 	writeTranscript(t, home, hcCwd, sidA, time.Now().Add(-time.Minute), `{"type":"custom-title","customTitle":"Wrapped session"}`)
 	term := hcTerminal("t15", "claude-code", "done", wrapperPID, "bash", hcCwd, "S1", "T1", "proj / 1")
 	term["pid"] = shellPID
@@ -786,15 +730,15 @@ func TestHerdrCoreHostBindsWrappedClaudeSession(t *testing.T) {
 	if s.Host != host.HerdrCore || s.PaneID != "herdr-core:t15" || s.SpaceName != "proj" {
 		t.Errorf("wrapped session = host:%q pane:%q space:%q, want herdr-core / herdr-core:t15 / proj", s.Host, s.PaneID, s.SpaceName)
 	}
-	pids, err := hch.PaneProcesses(context.Background(), host.PaneRef{Kind: host.HerdrCore, ID: "t15"})
-	if err != nil {
-		t.Fatalf("PaneProcesses: %v", err)
-	}
-	if len(pids) == 0 || pids[0] != claudePID {
-		t.Errorf("PaneProcesses = %v, want first pid %d", pids, claudePID)
-	}
-	if err := hch.Prompt(context.Background(), host.PaneRef{Kind: host.HerdrCore, ID: "t15"}, "continue"); err != nil {
+	pane := host.PaneRef{Kind: host.HerdrCore, ID: "t15"}
+	if err := hch.Prompt(context.Background(), pane, "continue"); err != nil {
 		t.Errorf("Prompt on wrapped terminal failed: %v", err)
+	}
+	for _, cmd := range []string{"claude", "agy", "codex", "traex", "omp", "2.1.330"} {
+		pids, err := wrapped(cmd).PaneProcesses(context.Background(), pane)
+		if err != nil || len(pids) != 2 || pids[0] != agentPID || pids[1] != shellPID {
+			t.Errorf("%s: PaneProcesses = %v, %v, want [%d %d]", cmd, pids, err, agentPID, shellPID)
+		}
 	}
 }
 

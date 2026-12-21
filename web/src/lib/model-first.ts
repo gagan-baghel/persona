@@ -8,6 +8,7 @@ import { familyBlocks, type FamilyModelRef, type PanelBlock } from "./model-fami
 import type { ModelGroupRule } from "./model-group-rules";
 import {
   RECENT_MAX,
+  matchesQuery,
   panelSections,
   type PanelConfig,
   type PanelFavorite,
@@ -18,6 +19,7 @@ import {
   type PanelState,
 } from "./model-panel";
 import { isCurrentModel } from "./model-switch";
+import { isAgyAccount, modelKey, withAgyStacks } from "./agy-account-group";
 
 export type ModelFirstRecommendation = RecommendedPick & { launcher?: string };
 
@@ -48,12 +50,6 @@ export interface ModelFirstResult {
 }
 
 const isSyntheticDefault = (row: Pick<PanelRow, "model">) => Boolean(row.model.providerDefault) || row.model.id === "default";
-
-/** Canonical key used to deduplicate identical models offered across multiple pickable providers. */
-function canonicalModelKey(row: Pick<PanelRow, "model">): string {
-  const raw = row.model.variants?.base?.trim() || row.model.resolved?.trim() || row.model.id.trim();
-  return raw.toLowerCase();
-}
 
 function matchesRecommended(pick: ModelFirstRecommendation, row: PanelRow): boolean {
   if (isSyntheticDefault(row) || /^opusplan(?:\[1m\])?$/i.test(row.model.id)) return false;
@@ -115,10 +111,11 @@ export function modelFirstView({
   });
 
   const candidates: RankedCandidate[] = [];
+  const accounts: PanelRow[] = [];
   let seq = 0;
   for (const [providerIdx, p] of providers.entries()) {
     const blocked = Boolean(p.unavailable || p.locked);
-    if (blocked && state.current?.provider !== p.id) continue;
+    if (blocked && state.current?.provider !== p.id && !isAgyAccount(p.id)) continue;
     const sections = panelSections({
       providers: [p],
       state,
@@ -134,13 +131,14 @@ export function modelFirstView({
     const providerRows = sections.filter((s) => s.kind === "provider").flatMap((s) => s.rows).filter((r) => r.kind === "model");
     const hasConcrete = providerRows.some((r) => !isSyntheticDefault(r));
     for (const [rowIdx, row] of providerRows.entries()) {
+      if (isAgyAccount(p.id)) accounts.push(row);
       if (blocked && !row.current) continue;
       if (hasConcrete && isSyntheticDefault(row) && !row.current) continue;
       const routes = recommended.filter((rec) => matchesRecommended(rec, row));
       const recommendedRoute = routes.find((rec) => rec.effort === (row.setup.effort ?? "")) ?? routes[0];
       const isRec = Boolean(recommendedRoute);
       const spec = recommendedRoute?.spec;
-      if (spec?.model) {
+      if (spec?.model && !isAgyAccount(p.id)) {
         row.setup = { ...row.setup, runtime: spec.runtime, channel: spec.channel, model: spec.model, effort: spec.effort || undefined };
       }
       const sameEngine = Boolean(currentEngine && p.engine === currentEngine);
@@ -161,26 +159,29 @@ export function modelFirstView({
 
   const chosenByKey = new Map<string, RankedCandidate>();
   for (const cand of candidates) {
-    const k = canonicalModelKey(cand.row);
+    const k = (isAgyAccount(cand.row.provider.id) ? "agy\n" : "route\n") + modelKey(cand.row);
     const prev = chosenByKey.get(k);
     if (!prev || compareRank(cand.rank, prev.rank) < 0) {
       chosenByKey.set(k, { ...cand, order: prev ? Math.min(prev.order, cand.order) : cand.order });
     }
   }
 
-  const deduped = [...chosenByKey.values()]
+  const deduped = withAgyStacks([...chosenByKey.values()]
     .sort((a, b) => a.order - b.order)
-    .map((c) => c.row);
+    .map((c) => c.row), q, accounts);
 
   if (q) {
     const matched = deduped.filter((row) =>
-      matches([row.model.name, row.model.id, row.model.resolved, ...(row.model.aliases ?? []), row.model.description, row.provider.name], q),
+      matches([row.model.name, row.model.id, row.model.resolved, ...(row.model.aliases ?? []), row.model.description, row.provider.name,
+        ...(row.accounts ?? []).flatMap(account => [account.provider.name, account.provider.id, account.model.name,
+          account.model.id, account.model.resolved, account.model.description, ...(account.model.aliases ?? [])])], q),
     );
     const typed = cleanModelId(q);
     if (
       typed &&
       validModelId(typed) &&
-      !matched.some((row) => matches([row.model.name, row.model.id, row.model.resolved, ...(row.model.aliases ?? [])], q))
+      !matched.some(row => isAgyAccount(row.provider.id) || matchesQuery({ name: "" }, row.model, q)
+        || row.accounts?.some(account => matchesQuery({ name: "" }, account.model, q)))
     ) {
       const targetProvider =
         (currentEngine && pickableProviders.find((p) => p.engine === currentEngine && p.typable)) ??

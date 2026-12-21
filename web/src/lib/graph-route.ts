@@ -1,6 +1,6 @@
-// Settings › Labs "Graph cards that fit a phone" (#30400): the lines and labels of a top-to-bottom graph
-// while the trial is on. The shared slot layout (graph-layout.ts) still places every node; this only decides, in the
-// layer's own pixels, how each edge runs and where its label goes (views/extensions/ViewBody10.tsx draws exactly this):
+// The lines and labels of a graph drawn top to bottom without bands (#30400 began it as a Labs trial; #31932 made it
+// the default). The shared slot layout (graph-layout.ts) still places every node; this only decides, in the layer's own
+// pixels, how each edge runs and where its label goes (views/extensions/ViewBody10.tsx draws exactly this):
 // - an edge into the next row is the usual curve from its source's foot to its target's top; several edges into one
 //   node end at their own points along its top, ordered by where they come from, so they do not pile into one arrow;
 // - any other edge (one that skips rows, or goes back up) leaves its source downwards, turns in the row gap to a lane
@@ -9,7 +9,8 @@
 //   run longer lie further out;
 // - a label sits beside its own edge on the first spot that covers no node, fold control, line or other label (a
 //   little further out when a fold control is in the way); with no free spot at its full width it is shortened (an
-//   ellipsis), and with none at all it is left out of the drawing (the edge still reads it out).
+//   ellipsis), and with none at all it is left out of the drawing (the edge still reads it out). `placeLabels` is that
+//   rule on its own, for any polylines: the bands layout (graph-bands.ts) and the left-to-right curves use it too.
 // Pure and deterministic, so its geometry is checked without a browser (ViewBody10.labs.test.tsx).
 
 export type Pt = [number, number];
@@ -68,7 +69,7 @@ export function labelWidth(text: string, fontPx: number): number {
     const c = ch.codePointAt(0) ?? 0;
     em += c >= 0x2e80 ? 1 : ch === " " ? 0.3 : /[A-Z0-9mw@%&]/.test(ch) ? 0.68 : /[il.,:;'!|]/.test(ch) ? 0.32 : 0.58;
   }
-  return Math.ceil(em * fontPx) + 2 * LABEL_PAD;
+  return Math.ceil(em * fontPx) + 2 * LABEL_PAD + 3; // 3 px for the glyphs' own rounding: an exact fit still ends in an ellipsis
 }
 
 const dist = (a: Pt, b: Pt) => Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -114,7 +115,7 @@ export function segmentToBox(a: Pt, b: Pt, r: Box): number {
 }
 
 export const boxesMeet = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-const grow = (b: Box, by: number): Box => ({ x: b.x - by, y: b.y - by, w: b.w + 2 * by, h: b.h + 2 * by });
+export const grow = (b: Box, by: number): Box => ({ x: b.x - by, y: b.y - by, w: b.w + 2 * by, h: b.h + 2 * by });
 
 /** An orthogonal polyline with rounded corners: its path and the points it passes through (corners sampled). */
 function rounded(p: Pt[]): { d: string; points: Pt[] } {
@@ -224,17 +225,40 @@ export function routeGraph(g: RouteInput): Route {
   });
   const height = Math.max(g.height, ...edges.flatMap((e) => e.points.map((p) => p[1] + EDGE_PAD)));
 
-  // Labels: beside their own edge, clear of every node, fold control, line and label already placed.
   const blocked: Box[] = [...Object.keys(g.boxes).map((id) => grow(box(id), 2)), ...foldBoxes.map(([, b]) => b)];
+  const labels = placeLabels({ edges, blocked, width, height, labels: g.labels, fontPx: g.fontPx, labelH: g.labelH, labelMax: g.labelMax });
+  return { shift, width, height, edges, labels };
+}
+
+/** What `placeLabels` reads: the drawn edges (their points, about a few pixels apart at corners), what a label may not
+ *  cover (node boxes grown a little, fold controls, frame titles), the layer's size, the label texts by `from to`. */
+export interface LabelInput {
+  edges: { from: string; to: string; points: Pt[] }[];
+  blocked: Box[];
+  width: number;
+  height: number;
+  labels: Record<string, string | undefined>;
+  fontPx: number;
+  labelH: number;
+  labelMax: number;
+  /** A label may sit on its own line, centred on the middle of its longest straight stretch, before it looks beside it
+   *  (the bands layout's runs and channels are straight and leave room for it there). */
+  onLine?: boolean;
+}
+
+/** Labels: beside their own edge, clear of every blocked box, line and label already placed, in the edges' order. */
+export function placeLabels(g: LabelInput): RoutedLabel[] {
+  const { edges, width, height } = g;
+  const blocked = [...g.blocked];
   const segments = edges.flatMap((e, n) => e.points.slice(1).map((p, i) => {
     const q = e.points[i];
     return { n, p, q, box: { x: Math.min(p[0], q[0]), y: Math.min(p[1], q[1]), w: Math.abs(p[0] - q[0]), h: Math.abs(p[1] - q[1]) } };
   }));
   // A spot is free when it is on the layer, covers nothing, and no other line is nearer to it than its own edge `n`.
-  const free = (b: Box, n: number) => {
+  const free = (b: Box, n: number, own = false) => {
     if (b.x < 0 || b.y < 0 || b.x + b.w > width || b.y + b.h > height || blocked.some((o) => boxesMeet(b, o))) return false;
     const clear = grow(b, LINE_CLEAR);
-    if (segments.some(({ p, q, box: sb }) => boxesMeet(clear, grow(sb, 0.01)) && segmentHitsBox(p, q, clear))) return false;
+    if (segments.some(({ n: m, p, q, box: sb }) => !(own && m === n) && boxesMeet(clear, grow(sb, 0.01)) && segmentHitsBox(p, q, clear))) return false;
     const near = (mine: boolean) => Math.min(...segments.filter((sg) => (sg.n === n) === mine).map(({ p, q }) => segmentToBox(p, q, b)));
     return near(false) >= near(true);
   };
@@ -253,7 +277,23 @@ export function routeGraph(g: RouteInput): Route {
     const full = Math.min(labelWidth(text, g.fontPx), g.labelMax);
     let found: Box | null = null;
     let anchor: Pt = [0, 0];
+    // on its own line: the middle of its longest straight stretch, then the usual fractions of the way
+    const longest = e.points.slice(1).reduce<[Pt, Pt, number]>((best, p, i) => {
+      const len = dist(e.points[i], p);
+      return len > best[2] ? [e.points[i], p, len] : best;
+    }, [e.points[0], e.points[0], -1]);
+    const middles: Pt[] = [[(longest[0][0] + longest[1][0]) / 2, (longest[0][1] + longest[1][1]) / 2], ...ANCHORS.map((f) => along(e.points, f))];
     for (const w of [full, full * 0.75, full * 0.55, LABEL_MIN].filter((w, i, ws) => w <= full && ws.indexOf(w) === i)) {
+      if (g.onLine) {
+        for (const [ax, ay] of middles) {
+          const b = { x: ax - w / 2, y: ay - h / 2, w, h };
+          if (free(b, n, true)) {
+            [found, anchor] = [b, [ax, ay]];
+            break;
+          }
+        }
+        if (found) break;
+      }
       for (const d of LABEL_STEPS) {
         for (const f of ANCHORS) {
           const [ax, ay] = (anchor = along(e.points, f));
@@ -268,5 +308,20 @@ export function routeGraph(g: RouteInput): Route {
     const align = !found ? "left" : found.x >= anchor[0] ? "left" : found.x + found.w <= anchor[0] ? "right" : "center";
     labels.push({ from: e.from, to: e.to, text, box: found, truncated: !!found && found.w < full, align });
   });
-  return { shift, width, height, edges, labels };
+  return labels;
 }
+
+/** The points a cubic curve passes through (25 of them), for `placeLabels`. */
+export function cubicPoints(c: [Pt, Pt, Pt, Pt]): Pt[] {
+  const points: Pt[] = [];
+  for (let s = 0; s <= 24; s++) {
+    const t = s / 24;
+    const u = 1 - t;
+    const w = [u ** 3, 3 * u * u * t, 3 * u * t * t, t ** 3];
+    points.push([w.reduce((n, wi, i) => n + wi * c[i][0], 0), w.reduce((n, wi, i) => n + wi * c[i][1], 0)]);
+  }
+  return points;
+}
+
+/** An orthogonal polyline with rounded corners (`rounded` above, for other layouts). */
+export const roundedPath = (p: Pt[]): { d: string; points: Pt[] } => rounded(p);

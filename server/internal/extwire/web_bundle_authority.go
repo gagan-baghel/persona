@@ -53,6 +53,8 @@ type WebBundleStatus struct {
 	ActivationID          WebBundleActivationID `json:"activation_id"`
 	Entry                 string                `json:"entry"`
 	ExtensionName         string                `json:"extension_name,omitempty"`
+	ExtensionVersion      string                `json:"extension_version,omitempty"`
+	PackageDir            string                `json:"package_dir,omitempty"`
 	PageTitle             string                `json:"page_title,omitempty"`
 	Tier                  WebBundleTier         `json:"tier"`
 	State                 WebBundleAvailability `json:"state"`
@@ -63,6 +65,8 @@ type WebBundleStatus struct {
 	UpgradeActions        PageActionDiff        `json:"upgrade_actions,omitzero"`
 	StaticScanSummary     StaticScanSummary     `json:"static_scan_summary"`
 	ActionContract        PageActionContract    `json:"action_contract"`
+	AllowedQueries        []string              `json:"allowed_queries,omitempty"`
+	UpgradeQueries        PageActionDiff        `json:"upgrade_queries,omitzero"`
 	BackendArtifactDigest PageDigest            `json:"backend_artifact_digest,omitempty"`
 	Revoked               bool                  `json:"revoked,omitempty"`
 	Grant                 *WebBundleGrant       `json:"grant,omitempty"`
@@ -71,12 +75,18 @@ type WebBundleStatus struct {
 type WebBundleOperation string
 
 const (
-	WebBundleQuery     WebBundleOperation = "query"
-	WebBundleAuthorize WebBundleOperation = "authorize"
-	WebBundleRevoke    WebBundleOperation = "revoke"
-	WebBundleServe     WebBundleOperation = "serve"
-	WebBundleInvoke    WebBundleOperation = "invoke"
+	WebBundleQuery          WebBundleOperation = "query"
+	WebBundleAuthorize      WebBundleOperation = "authorize"
+	WebBundleRevoke         WebBundleOperation = "revoke"
+	WebBundleServe          WebBundleOperation = "serve"
+	WebBundleInvoke         WebBundleOperation = "invoke"
+	WebBundleDataQuery      WebBundleOperation = "data_query"
+	WebBundleConsumeCopyRef WebBundleOperation = "consume_copy_ref"
 )
+
+func (op WebBundleOperation) Runtime() bool {
+	return op == WebBundleServe || op == WebBundleInvoke || op == WebBundleDataQuery || op == WebBundleConsumeCopyRef
+}
 
 const webBundlePath = "/api/v1/extensions/{id}/-/web-bundles/{page}"
 
@@ -92,6 +102,10 @@ func WebBundleRoute(pattern string) WebBundleOperation {
 		return WebBundleServe
 	case "POST " + webBundleRuntimePath + "/actions/{action}":
 		return WebBundleInvoke
+	case "POST " + webBundleRuntimePath + "/queries/{query}":
+		return WebBundleDataQuery
+	case webBundleConsumeCopyRoute:
+		return WebBundleConsumeCopyRef
 	default:
 		return ""
 	}

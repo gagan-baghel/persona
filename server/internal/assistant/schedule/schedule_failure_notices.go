@@ -34,7 +34,7 @@ import (
 //   - A changed fingerprint alerts again, naming the previous fingerprint's run count and the total run count.
 //   - A genuinely completed success after an alerted failure sequence owes one recovery notice with the total.
 //   - Outcomes settle in run-start order, so an out-of-order watcher cannot announce a failure twice or a recovery
-//     before an earlier run ended. A watcher that hits the existing 30-minute bound is abandoned, never a success.
+//     before an earlier run ended. An abandoned watch never counts as a success.
 //   - Delivery is retried by a 10-second sweeper, one attempt per sweep, with capped exponential backoff and at most
 //     eight attempts. Pending outcomes and counters are persisted; a storage failure prefers another delivery over
 //     silence, so a crash can duplicate a notice rather than lose one.
@@ -447,13 +447,11 @@ func failureNoticeOutcomeAt(o FailureNoticeOutcome) time.Time {
 	return time.Time{}
 }
 
-// failureNoticeOutcomeAgeAt is when the watcher's 30-minute bound started, which is not the run-start order: a run
-// may start late (a catch-up, a long queue) with an Of far in the past.
-func failureNoticeOutcomeAgeAt(o FailureNoticeOutcome) time.Time {
-	if !o.RegisteredAt.IsZero() {
-		return o.RegisteredAt
-	}
-	return failureNoticeOutcomeAt(o)
+// A pending outcome can survive a restart. Give its watcher the full cap from actual start, since Of may be an old
+// due time. An earlier watch timeout explicitly settles the outcome as neutral.
+func failureNoticeWatchExpired(o FailureNoticeOutcome, now time.Time) bool {
+	start := cmp.Or(o.Run.At, o.RegisteredAt, o.Of)
+	return now.After(start.Add(runWatchCap))
 }
 
 // processReadyLocked applies the ready outcomes at the head of key's run-start order. A not-ready earlier run blocks
@@ -464,7 +462,7 @@ func (b *failureNoticeBook) processReadyLocked(key string, now time.Time) bool {
 	for len(outcomes) > 0 {
 		o := outcomes[0]
 		if !o.Ready {
-			if now.Sub(failureNoticeOutcomeAgeAt(o)) <= RunWatchTimeout {
+			if !failureNoticeWatchExpired(o, now) {
 				break
 			}
 			// Its watcher is gone. It is neither a success nor a failure; later runs may settle.
@@ -686,7 +684,7 @@ func (b *failureNoticeBook) pruneLocked(now time.Time) bool {
 	for key, outcomes := range b.Outcomes {
 		kept := outcomes[:0]
 		for _, o := range outcomes {
-			if !o.Ready && now.Sub(failureNoticeOutcomeAgeAt(o)) > RunWatchTimeout {
+			if !o.Ready && failureNoticeWatchExpired(o, now) {
 				b.markSettledLocked(o.Run.ID, now)
 				changed = true
 				continue

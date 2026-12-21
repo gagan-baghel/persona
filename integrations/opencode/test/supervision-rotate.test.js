@@ -203,3 +203,108 @@ test('an unreadable native-session map refuses assistant conversations instead o
   db.session('ses_disk', f.cwd, 'Disk conversation')
   await assert.rejects(f.send('ses_disk', 'hello', ''), (error) => error.code === 'assistant_supervision_runtime')
 })
+
+test('rotated native chains keep live seq monotonic past accumulated v2 DB offsets without history ping-pong', async (t) => {
+  const db = catalog()
+  const f = await fixture(t, { db })
+  const id = await f.start('POLICY_A')
+  await f.send(id, 'turn one', 'POLICY_A')
+  await f.settled(id)
+
+  // First native segment persisted with sparse v2 SQLite seq far ahead of liveSeq.
+  db.session(id, f.cwd, 'Rotated sparse')
+  db.message(id, 10, 'user', 'turn one')
+  db.message(id, 50, 'assistant', 'reply one')
+
+  // Rotate to second native segment under POLICY_B: live seq must advance past segment 1's DB toSeq (50).
+  const rotated = await f.send(id, 'turn two', 'POLICY_B')
+  await f.settled(id)
+  assert.equal(rotated.context_reset, true)
+  const native2 = f.companion.live.get(id).native
+  assert.notEqual(native2, id)
+
+  const afterTurn2 = await f.node.peer.call('session.items', { session_id: id, limit: 50 })
+  const turn2History = afterTurn2.history
+  assert.match(turn2History, new RegExp(`^opencode:${id}:${native2}:live:[0-9a-f]{8}$`))
+  const turn2User = afterTurn2.items.find((it) => it.role === 'user' && it.text === 'turn two')
+  assert.ok(turn2User && turn2User.seq > 50, `rotated turn 2 user seq ${turn2User?.seq} must exceed segment 1 DB toSeq 50`)
+
+  // Persist segment 2 in DB with sparse seq 40 (accumulated chain toSeq = 50 + 40 = 90) and send Turn 3.
+  db.session(native2, f.cwd, 'Rotated seg 2')
+  db.message(native2, 15, 'user', 'turn two')
+  db.message(native2, 40, 'assistant', 'reply two')
+
+  await f.send(id, 'turn three', 'POLICY_B')
+  await f.settled(id)
+
+  const afterTurn3 = await f.node.peer.call('session.items', { session_id: id, limit: 50 })
+  assert.equal(afterTurn3.history, turn2History, 'follow-up turn on rotated segment must keep history stable')
+  const turn3User = afterTurn3.items.find((it) => it.role === 'user' && it.text === 'turn three')
+  assert.ok(turn3User && turn3User.seq > 90, `turn 3 user seq ${turn3User?.seq} must exceed accumulated chain DB toSeq 90`)
+  assert.ok(afterTurn3.to_seq > afterTurn2.to_seq)
+})
+
+test('rotated chain tracks current-segment revert consistently without falsely resetting liveMode after follow-up sends', async (t) => {
+  const db = catalog()
+  const f = await fixture(t, { db })
+  const id = await f.start('POLICY_A')
+  await f.send(id, 'segment one input', 'POLICY_A')
+  await f.settled(id)
+
+  // Segment 1 has no revert.
+  db.session(id, f.cwd, 'Rotated revert chain')
+  db.message(id, 10, 'user', 'segment one input')
+  db.message(id, 20, 'assistant', 'segment one reply')
+
+  // Rotate to segment 2 under POLICY_B and persist segment 2.
+  const rotated = await f.send(id, 'segment two input', 'POLICY_B')
+  await f.settled(id)
+  assert.equal(rotated.context_reset, true)
+  const native2 = f.companion.live.get(id).native
+  assert.notEqual(native2, id)
+  db.session(native2, f.cwd, 'Segment two')
+  db.message(native2, 10, 'user', 'segment two input')
+  db.message(native2, 20, 'assistant', 'segment two reply')
+
+  // External revert happens on the current (second) segment while segment 1 stays un-reverted.
+  db.db.prepare('update session_v2 set revert = ? where id = ?').run('{"messageID":"seg2-rev1"}', native2)
+  const reverted = await f.node.peer.call('session.items', { session_id: id, limit: 50 })
+  assert.match(reverted.history, new RegExp(`^opencode:${id}:${native2}:r[0-9a-f]{8}$`))
+  assert.equal(reverted.to_seq, 40)
+  assert.equal(f.companion.live.get(id).liveMode, false)
+
+  // Send a follow-up turn without yet flushing it to SQLite (delayed flush window).
+  // Idle reads must NOT mistake the unchanged segment-2 revert for a new external revert.
+  await f.send(id, 'after revert live turn', 'POLICY_B')
+  await f.settled(id)
+  assert.equal(f.companion.live.get(id).liveMode, true)
+
+  const liveAfterSend = await f.node.peer.call('session.items', { session_id: id, limit: 50 })
+  assert.match(liveAfterSend.history, new RegExp(`^opencode:${id}:${native2}:r[0-9a-f]{8}:live:[0-9a-f]{8}$`))
+  assert.ok(
+    liveAfterSend.items.some((it) => it.role === 'user' && it.text === 'after revert live turn'),
+    'delayed-flush live turn must not be dropped by a false revert mismatch on a rotated chain',
+  )
+  assert.ok(liveAfterSend.to_seq > 40)
+
+  // Repeat idle read: still stays on the exact same live history without resetting liveMode.
+  const secondIdleRead = await f.node.peer.call('session.items', { session_id: id, limit: 50 })
+  assert.equal(secondIdleRead.history, liveAfterSend.history)
+  assert.equal(secondIdleRead.to_seq, liveAfterSend.to_seq)
+  assert.equal(f.companion.live.get(id).liveMode, true)
+
+  // Rotating again to segment 3 (not yet flushed, then flushed without revert) keeps the chain revert key stable.
+  const rotated3 = await f.send(id, 'segment three input', '')
+  await f.settled(id)
+  assert.equal(rotated3.context_reset, true)
+  const native3 = f.companion.live.get(id).native
+  assert.notEqual(native3, native2)
+  const seg3PreFlush = await f.node.peer.call('session.items', { session_id: id, limit: 50 })
+  assert.equal(f.companion.live.get(id).liveMode, true)
+  assert.ok(seg3PreFlush.items.some((it) => it.role === 'user' && it.text === 'segment three input'))
+
+  db.session(native3, f.cwd, 'Segment three')
+  const seg3PostRow = await f.node.peer.call('session.items', { session_id: id, limit: 50 })
+  assert.equal(seg3PostRow.history, seg3PreFlush.history)
+  assert.equal(f.companion.live.get(id).liveMode, true)
+})

@@ -89,14 +89,15 @@ func (d *DB) A2ACreate(ctx context.Context, r A2ARow) (*A2ARow, error) {
 		if state == "submitted" {
 			if meta.PriorityQueue && urgent {
 				// Under priority_queue, an urgent request may preempt an unsent normal submitted
-				// head atomically, while never violating the single-active-task invariant if a
-				// task is already working, waiting on input/auth, in flight, or itself urgent.
+				// head atomically, while never violating the single-running-task invariant if a
+				// task is already working, in flight, or itself urgent. Human input/auth waits
+				// are parked and do not occupy the target.
 				var blocked bool
 				if err := tx.QueryRow(ctx, `SELECT EXISTS (
 					SELECT 1 FROM a2a_tasks
 					WHERE target_machine=$1 AND target_session=$2
 					  AND (
-						state IN ('working','input_required','auth_required')
+						state = 'working'
 						OR (state = 'submitted' AND (
 							COALESCE((body->>'owner_authorized')::boolean, false)
 							OR COALESCE(body->>'priority', '') IN ('urgent', 'p0')
@@ -130,7 +131,7 @@ func (d *DB) A2ACreate(ctx context.Context, r A2ARow) (*A2ARow, error) {
 				if err := tx.QueryRow(ctx, `SELECT EXISTS (
 					SELECT 1 FROM a2a_tasks
 					WHERE target_machine=$1 AND target_session=$2
-					  AND state IN ('submitted','working','input_required','auth_required','queued')
+					  AND state IN ('submitted','working','queued')
 				)`, r.TargetMachine, r.TargetSession).Scan(&busy); err != nil {
 					return err
 				}
@@ -206,20 +207,41 @@ func (d *DB) A2AList(ctx context.Context, owner, machine, session, contextID, st
 	return out, rows.Err()
 }
 
-// A2AUpdate compares the revision observed by the caller. Claims and receipts share
+// A2AUpdate compares the revision observed by the caller and writes the persisted
+// state and next revision back to r. Claims and receipts share
 // that revision with task messages, so a cancel or report cannot erase a send in flight.
-// When a task reaches a terminal state and frees its target, the oldest queued task for
-// that target is promoted to submitted in the same transaction.
-func (d *DB) A2AUpdate(ctx context.Context, r A2ARow, statusAt time.Time, next *time.Time) (bool, error) {
-	if !a2aTerminalState(r.State) {
-		result, err := d.pool.Exec(ctx, `UPDATE a2a_tasks SET state=$3, body=$4, revision=revision+1, next_check=$5, status_at=$6, target_session=$7
-			WHERE id=$1 AND revision=$2`, r.ID, r.Revision, r.State, r.Body, next, statusAt, r.TargetSession)
-		return result.RowsAffected() == 1, err
-	}
+// Entering input/auth wait or a terminal state frees its target and promotes the oldest
+// queued task in the same transaction. A waiting task's answer requeues behind any newer
+// submitted/working task instead of interleaving two turns on the target.
+func (d *DB) A2AUpdate(ctx context.Context, r *A2ARow, statusAt time.Time, next *time.Time) (bool, error) {
 	var updated bool
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		if err := lockA2ATarget(ctx, tx, r.TargetMachine, r.TargetSession); err != nil {
 			return err
+		}
+		if r.State == "submitted" || r.State == "working" {
+			var previous string
+			err := tx.QueryRow(ctx, `SELECT state FROM a2a_tasks WHERE id=$1 AND revision=$2 FOR UPDATE`, r.ID, r.Revision).Scan(&previous)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if previous == "input_required" || previous == "auth_required" {
+				var busy bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (
+					SELECT 1 FROM a2a_tasks
+					WHERE target_machine=$1 AND target_session=$2 AND id<>$3
+					  AND state IN ('submitted','working')
+				)`, r.TargetMachine, r.TargetSession, r.ID).Scan(&busy); err != nil {
+					return err
+				}
+				if busy {
+					r.State = "queued"
+					next = nil
+				}
+			}
 		}
 		var targetMachine, targetSession string
 		err := tx.QueryRow(ctx, `UPDATE a2a_tasks SET state=$3, body=$4, revision=revision+1, next_check=$5, status_at=$6, target_session=$7
@@ -233,15 +255,22 @@ func (d *DB) A2AUpdate(ctx context.Context, r A2ARow, statusAt time.Time, next *
 			return err
 		}
 		updated = true
+		r.Revision++
+		if !a2aTerminalState(r.State) && r.State != "input_required" && r.State != "auth_required" {
+			return nil
+		}
 		_, err = tx.Exec(ctx, `UPDATE a2a_tasks
-			SET state='submitted', revision=revision+1, next_check=now(), status_at=now()
+			SET state = CASE
+				WHEN body -> 'events' -> -1 ->> 'state' = 'working' THEN 'working'
+				ELSE 'submitted'
+			END, revision=revision+1, next_check=now(), status_at=now()
 			WHERE id = (
 				SELECT id FROM a2a_tasks
 				WHERE target_machine=$1 AND target_session=$2 AND state='queued'
 				  AND NOT EXISTS (
 					SELECT 1 FROM a2a_tasks
 					WHERE target_machine=$1 AND target_session=$2
-					  AND state IN ('submitted','working','input_required','auth_required')
+					  AND state IN ('submitted','working')
 				  )
 				ORDER BY
 					CASE
@@ -349,4 +378,24 @@ func (d *DB) A2ADispatches(ctx context.Context, owner, machine, session string, 
 		out = append(out, *r)
 	}
 	return out, rows.Err()
+}
+
+// A2AParticipant preserves the owner and target halves of the participant
+// filter used by A2AList. No message body crosses this lookup.
+type A2AParticipant struct{ Owner, Machine, Session string }
+
+func (d *DB) A2AWaitingParticipants(ctx context.Context, refs []A2AParticipant) ([]A2AParticipant, error) {
+	owners, machines, sessions := make([]string, len(refs)), make([]string, len(refs)), make([]string, len(refs))
+	for i, r := range refs {
+		owners[i], machines[i], sessions[i] = r.Owner, r.Machine, r.Session
+	}
+	rows, err := d.pool.Query(ctx, `WITH waiting AS (
+ SELECT owner_key,target_machine,target_session FROM a2a_tasks WHERE state IN ('input_required','auth_required'))
+ SELECT r.* FROM unnest($1::text[],$2::text[],$3::text[]) AS r(owner,machine,session_id)
+ WHERE EXISTS (SELECT FROM waiting WHERE owner_key=r.owner)
+ OR EXISTS (SELECT FROM waiting WHERE (target_machine,target_session)=(r.machine,r.session_id))`, owners, machines, sessions)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[A2AParticipant])
 }

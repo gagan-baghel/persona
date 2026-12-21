@@ -131,7 +131,7 @@ class MachinesManagersShotsTest {
         rule.onNodeWithText("NAS").assertExists()
         gone("server", "MacBook", "家里")
         gone("最后同步于 3 小时前") // that line was the manager heading's, which is gone
-        rule.onNodeWithText("它的助手「家里」离线，助手回来后这台电脑会恢复在线。").assertExists()
+        rule.onNodeWithText("所属助手「家里」当前离线，待助手恢复在线后，这台电脑将重新上线。").assertExists()
         gone("助手暂时连不上，稍后再试")
         shoot("offline")
         // One manager: every computer is the default's, and the hub's words as before.
@@ -224,12 +224,12 @@ class MachinesManagersShotsTest {
             File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         // The row says whose it is now.
-        rule.onNode(hasText("移到…") and hasClickAction()).assertExists()
+        rule.onNode(hasText("移动到…") and hasClickAction()).assertExists()
         save("machines-move-row-glass-light", rule.onNodeWithTag("shot"))
         // The menu, open while the style and the scheme change under it.
-        rule.onNode(hasText("移到…") and hasClickAction()).performClick()
+        rule.onNode(hasText("移动到…") and hasClickAction()).performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("移到哪个助手").assertExists()
+        rule.onNodeWithText("选择目标助手").assertExists()
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d
             save("machines-move-${s.key}-${if (d) "dark" else "light"}", rule.onNode(isDialog()))
@@ -245,7 +245,7 @@ class MachinesManagersShotsTest {
         // One manager: no row at all.
         shown = ManagerRoster(listOf(roster.managers.first()), "assistant")
         rule.waitForIdle()
-        assertEquals(0, rule.onAllNodesWithText("移到…").fetchSemanticsNodes().size)
+        assertEquals(0, rule.onAllNodesWithText("移动到…").fetchSemanticsNodes().size)
     }
 
     @Test fun onlyThisHubsOwnComputersMove() {
@@ -271,7 +271,7 @@ class MachinesManagersShotsTest {
             }
         }
         rule.waitForIdle()
-        rule.onNode(hasText("移到…") and hasClickAction()).assertExists()
+        rule.onNode(hasText("移动到…") and hasClickAction()).assertExists()
         assertEquals(0, rule.onAllNodesWithText("重新连接").fetchSemanticsNodes().size)
         shown = ManagerRoster(listOf(roster.managers.first()), "assistant")
         rule.waitForIdle()

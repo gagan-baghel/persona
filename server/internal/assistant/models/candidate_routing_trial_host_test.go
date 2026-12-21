@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Four candidate-routing regressions (#17011), each on synthetic data, and a synthetic replay of fifteen dev
@@ -103,6 +104,51 @@ func TestHeadroomFallsBackToCapacity(t *testing.T) {
 	d.capacity = proto.CapacitySnapshot{}
 	if got := s.CandidateHeadroomAt(ctx, d.accounts, "m1", "gw-claude", "claude-opus-5-5", now); got.Known || got.Stale {
 		t.Fatalf("nothing known = %+v", got)
+	}
+}
+
+func TestCustomGatewayLauncherExcludesLocalSubscriptionHeadroom(t *testing.T) {
+	s, d := routingRigL2(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 26, 7, 35, 0, 0, time.UTC)
+	putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+		Name: "gw-codex", Agent: "codex", BaseURL: "https://gw.example/v1", Model: "m-codex",
+	}})
+	reset := now.Add(3 * 24 * time.Hour)
+	localCodex := proto.UsageAccount{
+		ID:         "local-codex",
+		Provider:   "codex",
+		Local:      true,
+		Origin:     "m1/source/codex-default",
+		MachineIDs: []wireids.MachineID{"m1"},
+		Machines:   []string{"m1"},
+		SampledAt:  now,
+		Windows: []proto.UsageWindow{
+			{Label: "7d", WindowMinutes: 10080, UsedPercent: 95, ResetsAt: &reset},
+		},
+	}
+	d.accounts = []proto.UsageAccount{localCodex}
+	// Production CapacitySnapshot folds local subscription accounts into Providers; unmatched custom gateways
+	// must NOT re-read that local subscription capacity either.
+	d.capacity = saturatedT5("codex", reset, false)
+	got := s.CandidateHeadroomAt(ctx, d.accounts, "m1", "gw-codex", "m-codex", now)
+	if got.Known || got.Stale {
+		t.Fatalf("custom-gateway launcher inherited local subscription headroom or capacity: %+v", got)
+	}
+
+	// Gateway-attributed accounts remain visible to unmatched custom gateways, while local-only rows stay excluded.
+	gwCodex := proto.UsageAccount{
+		ID:        "gw-pool-codex",
+		Provider:  "codex",
+		Sources:   []string{"gateway-usage"},
+		SampledAt: now,
+		Windows: []proto.UsageWindow{
+			{Label: "7d", WindowMinutes: 10080, UsedPercent: 10, ResetsAt: &reset},
+		},
+	}
+	gotWithGW := s.CandidateHeadroomAt(ctx, []proto.UsageAccount{localCodex, gwCodex}, "m1", "gw-codex", "m-codex", now)
+	if !gotWithGW.Known || gotWithGW.H <= 0 {
+		t.Fatalf("custom-gateway launcher failed to read gateway account headroom: %+v", gotWithGW)
 	}
 }
 

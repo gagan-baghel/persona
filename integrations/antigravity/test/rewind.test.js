@@ -63,7 +63,14 @@ async function fixture(t, extra = {}) {
     runtime.start()
     await until('restarted inventory', () => node.all('runtime.sessions').length > before)
   }
-  return { node, runtime, home, transcript, db, nativeFile, calls, rewind, restart }
+  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
+  const refresh = async (title, { active = false } = {}) => {
+    await node.peer.call('session.rename', { session_id: SESSION, title })
+    // An in-flight list can publish the new title with the previous turn still running.
+    await until('updated session listed', () => row()?.title === title && (active || row().status !== 'working'))
+    return row()
+  }
+  return { node, runtime, home, transcript, db, nativeFile, calls, rewind, restart, row, refresh, idle: () => runtime.idle() }
 }
 
 test('ACP updates during rewind cannot start autonomous work or restore the old tail', async (t) => {
@@ -102,7 +109,8 @@ test('the native fake answers port discovery and keeps serving the conversation'
 })
 
 test('native rewind preserves the prefix, resets watched history and persists through replacement exports', async (t) => {
-  const { node, transcript, rewind, calls, db } = await fixture(t)
+  const logs = []
+  const { node, transcript, rewind, calls, db } = await fixture(t, { runtimeOptions: { log: (line) => logs.push(String(line)) } })
   assert.equal(node.hello.caps.rewind, true)
   const initial = await node.peer.call('session.items', { session_id: SESSION })
   await node.peer.call('session.watch', { session_id: SESSION, since_seq: initial.to_seq })
@@ -112,6 +120,7 @@ test('native rewind preserves the prefix, resets watched history and persists th
   const page = await node.peer.call('session.items', { session_id: SESSION })
   assert.deepEqual(texts(page), ['Repeat', 'First answer'])
   assert.notEqual(page.history, initial.history)
+  assert.ok(logs.some((line) => line.startsWith('agy history rotate ') && /reason=structural-change/.test(line) && /field=cut/.test(line)), 'rewind rotation must log its cut trigger')
   await until('history reset pushed', () => node.all('session.items').some((batch) => batch.history === page.history))
   const result = await rewind({ occurrence: 1, prompts_after: 0 })
   assert.equal(result.prompt, 'Repeat')
@@ -826,19 +835,12 @@ test('full rewind to step 0 reports idle instead of unknown no_relevant_step imm
 })
 
 test('settled Persona ACP turn survives transient unspecified/empty summary_not_idle while staying fail-closed on active, unrecognized, and failed DB states', async (t) => {
-  const { node, runtime, transcript, db, restart } = await fixture(t, {
+  const { node, row, refresh, idle, transcript, db, restart } = await fixture(t, {
     promptPlan: [{ reply: 'Settled across reconciliation', export: true }],
   })
-  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
-  const refresh = async (title) => {
-    const before = node.all('runtime.sessions').length
-    await node.peer.call('session.rename', { session_id: SESSION, title })
-    await until('inventory refreshed', () => node.all('runtime.sessions').length > before)
-    return row()
-  }
 
   await node.peer.call('session.send', { session_id: SESSION, text: 'Run work' })
-  await until('Persona-owned ACP prompt settled', () => runtime.idle())
+  await until('Persona-owned ACP prompt settled', idle)
 
   // Transient empty and UNSPECIFIED summary statuses keep settled done in-memory and across restart,
   // including when step_count exceeds maxStep + 1 because agy counts internal non-exported steps.
@@ -864,7 +866,7 @@ test('settled Persona ACP turn survives transient unspecified/empty summary_not_
     ['CASCADE_RUN_STATUS_UNSPECIFIED', 1],
   ]) {
     db.prepare('UPDATE conversation_summaries SET status = ?, not_fully_idle = ? WHERE conversation_id = ?').run(active[0], active[1], RAW)
-    assert.equal((await refresh(`active-${active[0]}-${active[1]}`)).status, 'working')
+    assert.equal((await refresh(`active-${active[0]}-${active[1]}`, { active: true })).status, 'working')
   }
 
   // Locked summary DB must report unknown (never masked by listedTranscriptCache).
@@ -884,23 +886,17 @@ test('settled Persona ACP turn survives transient unspecified/empty summary_not_
 })
 
 test('settled tool-only Persona ACP turn recovers as idle across summary_behind and unspecified status without emitting turn_duration', async (t) => {
-  const { node, runtime, transcript, db, restart } = await fixture(t, {
-    promptPlan: [
+  const { node, row, refresh, idle, transcript, db, restart } = await fixture(t, {
+    // Each restart launches a new ACP process. Keep its remaining replies on disk.
+    promptQueue: [
       { toolStart: true, tool: true, export: true, calls: [{ name: 'run_command', args: { CommandLine: 'echo ok' } }], toolOutput: 'ok' },
       { toolStart: true, tool: true, export: true, calls: [{ name: 'run_command', args: { CommandLine: 'echo two' } }], toolOutput: 'two' },
       { error: 'Follow-up failed' },
     ],
   })
-  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
-  const refresh = async (title) => {
-    const before = node.all('runtime.sessions').length
-    await node.peer.call('session.rename', { session_id: SESSION, title })
-    await until('inventory refreshed', () => node.all('runtime.sessions').length > before)
-    return row()
-  }
 
   await node.peer.call('session.send', { session_id: SESSION, text: 'Run silent tool' })
-  await until('tool-only turn settled', () => runtime.idle())
+  await until('tool-only turn settled', idle)
   // Summary DB still lags at step_count = 4 while exported transcript has steps 4 (USER_INPUT), 5 (PLANNER_RESPONSE tool_call), 6 (GENERIC).
   await until('tool-only turn reports idle under summary_behind', () => row()?.status === 'idle')
   const page = await node.peer.call('session.items', { session_id: SESSION })
@@ -920,7 +916,7 @@ test('settled tool-only Persona ACP turn recovers as idle across summary_behind 
   // Even in-memory (without restart), a later external DONE GENERIC step cannot hijack or overwrite the settled tool-only turn.
   db.prepare('UPDATE conversation_summaries SET status = ? WHERE conversation_id = ?').run('CASCADE_RUN_STATUS_IDLE', RAW)
   await node.peer.call('session.send', { session_id: SESSION, text: 'Run second silent tool' })
-  await until('second tool-only turn settled', () => runtime.idle())
+  await until('second tool-only turn settled', idle)
   await until('second tool-only turn reports idle', () => row()?.status === 'idle')
   appendFileSync(transcript, JSON.stringify({ step_index: 11, type: 'GENERIC', status: 'DONE', created_at: later, content: 'External tool output' }) + '\n')
   assert.equal((await refresh('later-external-done-tool')).status, 'unknown')
@@ -929,40 +925,33 @@ test('settled tool-only Persona ACP turn recovers as idle across summary_behind 
 
   // A failed follow-up clears the marker and leaves the session unknown.
   await node.peer.call('session.send', { session_id: SESSION, text: 'Will fail' })
-  await until('failed follow-up settled', () => runtime.idle())
+  await until('failed follow-up settled', idle)
   await restart()
   assert.equal(row().status, 'unknown')
 })
 
 test('tool-only settled recovery refuses zero-result or failed tool turns and requires exact GENERIC count before binding', async (t) => {
-  const { node, runtime, transcript, restart } = await fixture(t, {
+  const { node, row, refresh, idle, transcript, restart } = await fixture(t, {
     promptPlan: [
       { toolStartOnly: true, export: true, calls: [{ name: 'run_command', args: { CommandLine: 'echo incomplete' } }], toolOutput: 'incomplete' },
       { toolStart: true, toolFailed: true, export: true, calls: [{ name: 'run_command', args: { CommandLine: 'false' } }], toolOutput: 'boom' },
       { toolStart: true },
     ],
   })
-  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
-  const refresh = async (title) => {
-    const before = node.all('runtime.sessions').length
-    await node.peer.call('session.rename', { session_id: SESSION, title })
-    await until('inventory refreshed', () => node.all('runtime.sessions').length > before)
-    return row()
-  }
 
   // Tool started without a completed tool_call_update (toolResults === 0 < liveToolsById.size === 1) must stay fail-closed.
   await node.peer.call('session.send', { session_id: SESSION, text: 'Incomplete tool' })
-  await until('incomplete tool turn settled', () => runtime.idle())
+  await until('incomplete tool turn settled', idle)
   assert.equal((await refresh('incomplete-tool')).status, 'unknown')
 
   // Tool ending with status 'failed' (GENERIC status ERROR, 0 DONE results) must stay fail-closed.
   await node.peer.call('session.send', { session_id: SESSION, text: 'Failed tool' })
-  await until('failed tool turn settled', () => runtime.idle())
+  await until('failed tool turn settled', idle)
   assert.equal((await refresh('failed-tool')).status, 'unknown')
 
   // Delayed export (persistedKey === '') for a 1-tool turn must reject 2 GENERIC steps (extra step from another turn).
   await node.peer.call('session.send', { session_id: SESSION, text: 'Delayed one-tool turn' })
-  await until('delayed tool turn settled', () => runtime.idle())
+  await until('delayed tool turn settled', idle)
   appendFileSync(transcript, [
     { step_index: 10, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: later, content: 'Delayed one-tool turn' },
     { step_index: 11, type: 'GENERIC', status: 'DONE', created_at: later, content: 'First tool output' },
@@ -974,25 +963,18 @@ test('tool-only settled recovery refuses zero-result or failed tool turns and re
 })
 
 test('autonomous wake clears pending unpersisted tool-only settled state so later GENERIC output stays unknown', async (t) => {
-  const { node, runtime, home, transcript } = await fixture(t, {
+  const { node, row, refresh, idle, home, transcript } = await fixture(t, {
     runtimeOptions: { exportPollMs: 40, autonomousIdleMs: 450, exportSettleTimeoutMs: 450 },
     promptPlan: [{ toolStart: true, wakeOnFile: 'trigger-wake' }],
   })
-  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
-  const refresh = async (title) => {
-    const before = node.all('runtime.sessions').length
-    await node.peer.call('session.rename', { session_id: SESSION, title })
-    await until('inventory refreshed', () => node.all('runtime.sessions').length > before)
-    return row()
-  }
 
   // Tool-only turn finishes before export arrives, leaving settledTurns with persistedKey === ''.
   await node.peer.call('session.send', { session_id: SESSION, text: 'Tool before wake' })
-  await until('tool turn settled', () => runtime.idle())
+  await until('tool turn settled', idle)
   // Trigger an autonomous wake; liveTurnForUpdate must clear settledTurns / TURN_COMPLETION / noCutChecks.
   writeFileSync(join(home, 'trigger-wake'), '')
-  await until('autonomous wake working', () => !runtime.idle() && row()?.status === 'working')
-  await until('autonomous wake retired on inactivity', () => runtime.idle() && row()?.status !== 'working')
+  await until('autonomous wake working', () => !idle() && row()?.status === 'working')
+  await until('autonomous wake retired on inactivity', () => idle() && row()?.status !== 'working')
 
   // Later export matching the old tool count cannot hijack the cleared settledTurns record.
   appendFileSync(transcript, [
@@ -1101,8 +1083,12 @@ test('committed_to_seq stays anchored during projected tail and clears monotonic
   )
   writeFileSync(nativeFile, JSON.stringify(snapshot))
   db.exec('UPDATE conversation_summaries SET step_count = 6')
-  await until('graduation rotates history', async () => (await node.peer.call('session.items', { session_id: SESSION })).history !== idle.history)
+  await until('graduation clears committed_to_seq', async () => {
+    const page = await node.peer.call('session.items', { session_id: SESSION })
+    return page.committed_to_seq === undefined && page.to_seq === 6
+  })
   const graduated = await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(graduated.history, idle.history)
   assert.equal(graduated.committed_to_seq, undefined)
   assert.ok(graduated.to_seq >= projected.committed_to_seq)
 
@@ -1174,10 +1160,11 @@ test('rewind by target_item_id aligns steps after an auto-refusal notice and cle
   writeFileSync(nativeFile, JSON.stringify(snap0))
   db.exec('UPDATE conversation_summaries SET step_count = 2')
 
+  const beforeNotice = await node.peer.call('session.items', { session_id: SESSION })
   await node.peer.call('session.modes', { session_id: SESSION, permission_mode: 'auto' })
   const withNotice = await node.peer.call('session.items', { session_id: SESSION })
   assert.ok(withNotice.items.some((item) => item.kind === 'notice'), 'auto-refusal notice must be present')
-  assert.ok(withNotice.history.includes(':auto-refusal:2'))
+  assert.equal(withNotice.history, beforeNotice.history, 'a transient auto-refusal notice must not rotate history')
 
   // Append two consecutive user turns after the notice (step 2 = Second, step 3 = Steered, step 4 = Third answer,
   // step 5 = Fourth, step 6 = Fourth answer) so an unshifted hit.seq match would hit step 3 instead of step 2!

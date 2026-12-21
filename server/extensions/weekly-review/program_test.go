@@ -61,6 +61,58 @@ func TestRunStopsWithStdinOpen(test *testing.T) {
 	must(test, child.Wait())
 }
 
+// wsaeaddrinuse is Winsock's WSAEADDRINUSE (10048). On Windows, Go's
+// syscall.EADDRINUSE is a synthetic APPLICATION_ERROR constant, whereas
+// AF_UNIX bind fails with Winsock's WSAEADDRINUSE.
+const wsaeaddrinuse = syscall.Errno(10048)
+
+func isAddrInUse(err error) bool {
+	return isAddrInUseForOS(runtime.GOOS, err)
+}
+
+func isAddrInUseForOS(goos string, err error) bool {
+	if goos == "windows" {
+		return errors.Is(err, wsaeaddrinuse)
+	}
+	return errors.Is(err, syscall.EADDRINUSE)
+}
+
+func TestIsAddrInUse(test *testing.T) {
+	wrapBind := func(errno error) error {
+		return &net.OpError{
+			Op:  "listen",
+			Net: "unix",
+			Err: os.NewSyscallError("bind", errno),
+		}
+	}
+	cases := []struct {
+		name string
+		goos string
+		err  error
+		want bool
+	}{
+		{name: "windows WSAEADDRINUSE", goos: "windows", err: wrapBind(wsaeaddrinuse), want: true},
+		{name: "windows synthetic EADDRINUSE", goos: "windows", err: wrapBind(syscall.EADDRINUSE), want: false},
+		{name: "windows other winsock errno", goos: "windows", err: wrapBind(syscall.Errno(10049)), want: false},
+		{name: "windows permission", goos: "windows", err: wrapBind(os.ErrPermission), want: false},
+		{name: "windows plain error", goos: "windows", err: errors.New("other bind error"), want: false},
+		{name: "windows nil", goos: "windows", err: nil, want: false},
+		{name: "linux EADDRINUSE", goos: "linux", err: wrapBind(syscall.EADDRINUSE), want: true},
+		{name: "darwin EADDRINUSE", goos: "darwin", err: wrapBind(syscall.EADDRINUSE), want: true},
+		{name: "linux WSAEADDRINUSE", goos: "linux", err: wrapBind(wsaeaddrinuse), want: false},
+		{name: "linux EACCES", goos: "linux", err: wrapBind(syscall.EACCES), want: false},
+		{name: "linux plain error", goos: "linux", err: errors.New("other bind error"), want: false},
+		{name: "linux nil", goos: "linux", err: nil, want: false},
+	}
+	for _, tc := range cases {
+		test.Run(tc.name, func(test *testing.T) {
+			if got := isAddrInUseForOS(tc.goos, tc.err); got != tc.want {
+				test.Fatalf("isAddrInUseForOS(%q, %v) = %v, want %v", tc.goos, tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunRefusesOccupiedSocket(test *testing.T) {
 	dir, err := os.MkdirTemp("", "weekly-")
 	must(test, err)
@@ -70,7 +122,7 @@ func TestRunRefusesOccupiedSocket(test *testing.T) {
 	must(test, err)
 	defer listener.Close()
 	test.Setenv("PERSONA_EXTENSION_SOCKET", socket)
-	if err := Run(test.Context(), ""); !errors.Is(err, syscall.EADDRINUSE) {
+	if err := Run(test.Context(), ""); !isAddrInUse(err) {
 		test.Fatalf("bind: %v", err)
 	}
 }

@@ -71,3 +71,20 @@ it("validates IDs, copies either login command, and waits for verified node stat
   expect(dialog().textContent).toContain("agy-profile-login.verify");
   expect(changed).toHaveBeenLastCalledWith({ profiles: [{ ...profile, signed_in: true }] });
 });
+
+it("ignores late addAgyProfile resolution after unmounting", async () => {
+  let resolveAdd!: (value: { profiles: (typeof profile)[] }) => void;
+  add.mockReturnValueOnce(new Promise((resolve) => { resolveAdd = resolve; }));
+  await act(async () => root.render(<AgyProfileWizard mid="box" onChange={changed} onClose={close} />));
+  const field = dialog().querySelector<HTMLInputElement>("[data-add-id]")!;
+  const next = dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "work");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => next.click());
+  expect(add).toHaveBeenCalledWith("box", { id: "work", display_name: undefined });
+  act(() => root.unmount());
+  await act(async () => resolveAdd({ profiles: [profile] }));
+  expect(changed).not.toHaveBeenCalled();
+});

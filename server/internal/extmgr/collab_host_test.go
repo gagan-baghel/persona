@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/collabport"
 )
 
 func collabSourceIDs(t *testing.T, mux http.Handler, tok string) []string {
@@ -110,6 +111,12 @@ func TestCollabSourceIsOffByDefaultAndAppearsOnceTurnedOn(t *testing.T) {
 
 	// A write needs one of the owner's own devices: a watch (answer role) cannot create groups.
 	watch := deviceToken("watch-collab", "answer")
+	if ids := collabSourceIDs(t, mux, watch); slices.Contains(ids, "collab") {
+		t.Fatal("collaboration listed for a restricted device")
+	}
+	if code, _ := call(t, mux, http.MethodGet, "/api/v1/messaging/collab/conversations/"+groupID+"/messages", watch, ""); code != http.StatusForbidden {
+		t.Fatalf("restricted history: %d", code)
+	}
 	if code, _ := call(t, mux, http.MethodPost, "/api/v1/collab/groups", watch, `{"name":"x"}`); code != http.StatusForbidden {
 		t.Fatalf("answer-role create: %d, want 403", code)
 	}
@@ -130,6 +137,9 @@ func TestCollabSourceIsOffByDefaultAndAppearsOnceTurnedOn(t *testing.T) {
 	// Turning it off hides the source again.
 	if code, _ := call(t, mux2, http.MethodPut, "/api/v1/settings/collab", tok, `{"enabled":false}`); code != http.StatusOK {
 		t.Fatalf("turning off: %d", code)
+	}
+	if code, _ := call(t, mux2, http.MethodPost, "/api/v1/messaging/collab/conversations/"+groupID+"/messages?first_party=collab", tok, `{"client_id":"late","text":"late message"}`); code != http.StatusNotFound {
+		t.Fatalf("stale built-in send: %d", code)
 	}
 	if ids := collabSourceIDs(t, mux2, tok); slices.Contains(ids, "collab") {
 		t.Fatalf("collab listed after turning off: %v", ids)
@@ -267,5 +277,35 @@ func TestCollabCreateGroupFailedSaveLeavesNothing(t *testing.T) {
 	_, out := call(t, h2.routes(), http.MethodGet, "/api/v1/collab/groups", tok, "")
 	if groups := out["groups"].([]any); len(groups) != 1 {
 		t.Fatalf("after a restart: %v", groups)
+	}
+}
+
+// When the concrete collab engine is absent from the build (no factory behind
+// collabport), turning the setting on still records the owner's choice and the
+// routes answer 503 collab_unavailable instead of panicking or importing the
+// engine. The settings GET/PUT and the off-by-default source list keep working.
+func TestCollabWithoutEngineFactoryDegrades(t *testing.T) {
+	prev := collabPortFactory
+	collabPortFactory = func() collabport.EngineFactory { return nil }
+	t.Cleanup(func() { collabPortFactory = prev })
+
+	h := newTestManager(t)
+	h.store = newMemStore()
+	mux := h.routes()
+	tok := deviceToken("phone-collab-none", roleFull)
+
+	if code, out := call(t, mux, http.MethodPut, "/api/v1/settings/collab", tok, `{"enabled":true}`); code != http.StatusOK || out["enabled"] != true {
+		t.Fatalf("turning on without engine: %d %v", code, out)
+	}
+	// The source is still advertised once the owner opted in; it is a source
+	// slot the (absent) engine would serve.
+	if ids := collabSourceIDs(t, mux, tok); !slices.Contains(ids, "collab") {
+		t.Fatalf("collab source missing while on with no engine: %v", ids)
+	}
+	// Every engine-backed route fails closed as unavailable.
+	for _, path := range []string{"/api/v1/collab/groups", "/api/v1/messaging/collab/conversations"} {
+		if code, _ := call(t, mux, http.MethodGet, path, tok, ""); code != http.StatusServiceUnavailable {
+			t.Fatalf("GET %s without engine: %d, want 503", path, code)
+		}
 	}
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UserNotifications
 @testable import Persona
 
 /// Settings › Notifications (`NotificationSettingsModel`) without the page: a read that fails stops the spinner and
@@ -73,6 +74,40 @@ import Testing
         fail = true
         await m.load()
         #expect(m.prefs == NotifyPrefs() && m.error == nil && !m.spinning)
+    }
+
+    /// The page's first card: never asked offers Turn On where the registrar can ask (iOS Settings has no switch for
+    /// Persona until then), turned off opens iOS Settings, allowed shows none, and nothing before the system answers.
+    @Test func thePermissionCardFollowsTheSystemsAnswer() {
+        for canAsk in [true, false] {
+            #expect(NotificationSettingsView.permissionCard(nil, canAsk: canAsk) == nil)
+            #expect(NotificationSettingsView.permissionCard(.denied, canAsk: canAsk) == .openSettings)
+            #expect(NotificationSettingsView.permissionCard(.authorized, canAsk: canAsk) == nil)
+            #expect(NotificationSettingsView.permissionCard(.provisional, canAsk: canAsk) == nil)
+            #expect(NotificationSettingsView.permissionCard(.ephemeral, canAsk: canAsk) == nil)
+        }
+        #expect(NotificationSettingsView.permissionCard(.notDetermined, canAsk: true) == .ask)
+        #expect(NotificationSettingsView.permissionCard(.notDetermined, canAsk: false) == nil, "demo, unpaired: no Turn On that does nothing")
+    }
+
+    /// Background Push goes by the system's answer this page read, not one kept since launch: never asked is not
+    /// turned on yet whatever was kept, and before the page has read it the kept health stands.
+    @Test func backgroundPushGoesByTheSystemsAnswerReadHere() {
+        let keptAllowed = NotificationSettingsView.shownHealth(PushHealth(notificationsAllowed: true), system: .notDetermined)
+        #expect(keptAllowed.status(group: "g", allowed: nil).level == .notAsked)
+        let keptOff = NotificationSettingsView.shownHealth(PushHealth(notificationsAllowed: false), system: .notDetermined)
+        #expect(keptOff.status(group: "g", allowed: nil).level == .notAsked)
+
+        let allowed = NotificationSettingsView.shownHealth(PushHealth(), system: .authorized)
+        #expect(allowed.notificationsAllowed == true)
+        #expect(allowed.status(group: "g", allowed: nil).level != .notAsked)
+
+        let denied = NotificationSettingsView.shownHealth(PushHealth(), system: .denied).status(group: "g", allowed: nil)
+        #expect(denied.level == .unavailable)
+        #expect(denied.reason == String(localized: "Notifications for Persona are off in Settings."))
+
+        let kept = PushHealth(notificationsAllowed: true, relay: .registered)
+        #expect(NotificationSettingsView.shownHealth(kept, system: nil) == kept)
     }
 
     // MARK: Saves in order (#1913)

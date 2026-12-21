@@ -13,6 +13,10 @@ struct RecordingsSection: View {
     var form: RecordingStartForm?
     /// Record (or the running recording) is in the page's bottom bar, under the thumb (#5522): the section keeps the options.
     var startAtBottom = false
+    /// Opens a hub-only Feishu meeting-bot recording on `RecordingsPage` (`KnowledgeDetailView`).
+    var onOpenBotRecording: ((_ id: String, _ name: String) -> Void)? = nil
+    /// Opens the Feishu meeting picker sheet hosted on `RecordingsPage`.
+    var onShowFeishuPicker: (() -> Void)? = nil
     #endif
     @State private var library = RecordingLibrary.shared
     @State private var transcription = RecordingTranscription.shared
@@ -23,6 +27,8 @@ struct RecordingsSection: View {
     #if os(iOS)
     /// The start's choices when the page has none to share (Knowledge › Recordings): the line under Record reads them too.
     @State private var ownForm = RecordingStartForm()
+    /// Feishu meeting bot join flow (`lark_meeting_join`).
+    @State private var larkJoin = LarkMeetingJoinModel.shared
     /// The speech service a hub-mode meeting's audio goes to, when the owner chose another extension's (#3862 phase 5):
     /// the line under Record names it. nil: the built-in one.
     @State private var transcriptionService: String?
@@ -52,20 +58,30 @@ struct RecordingsSection: View {
         // The hub's recording module (#15214): off, nothing here starts or renames a recording; what is listed stays.
         let recording = RecordingModule.allowance
         #if os(iOS)
-        // Meetings other devices record now, each with End (#22604), above everything that starts one here.
-        if recording.offersWrites { MeetingElsewhereSection() }
+        // Meetings other devices (or the Feishu meeting bot) record now, each with End (#22604), above everything that starts one here.
+        if recording.offersWrites { MeetingElsewhereSection(onOpenBotRecording: onOpenBotRecording) }
+        // Active Feishu meeting bot join status card (joining / joined / waiting / failed).
+        if recording.offersWrites {
+            LarkMeetingJoinStatusSection(
+                joinModel: larkJoin,
+                onOpenRecording: { id, name in onOpenBotRecording?(id, name) },
+                onRecordHere: { title in (form ?? ownForm).queuedFallback = .init(title: title) }
+            )
+        }
         // Today's calendar meetings, each a tap from starting (#8731 v2), above the quick start.
         if capture.state == .idle, recording.offersWrites { MeetingUpcomingSection(form: form ?? ownForm) }
         #endif
         Section {
             #if os(iOS)
-            RecordingCaptureControls(part: startAtBottom ? .options : .inline, sharedForm: form ?? ownForm, recording: recording)
+            RecordingCaptureControls(part: startAtBottom ? .options : .inline, sharedForm: form ?? ownForm,
+                                     recording: recording, onShowFeishuPicker: onShowFeishuPicker)
             #else
             RecordingCaptureControls()
             #endif
         } header: {
             #if os(iOS)
-            if capture.state == .idle, recording.offersWrites, !(form ?? ownForm).upcoming.isEmpty { Text("Quick Start") }
+            if capture.state == .idle, recording.offersWrites,
+               !(form ?? ownForm).upcoming.isEmpty || larkJoin.status != nil { Text("Quick Start") }
             #endif
         } footer: {
             // Read once, before a recording: not under the controls of one that runs.
@@ -352,6 +368,12 @@ struct RecordingStatusText: View {
     var upcomingAt = Date.now
     /// An Upcoming row's Start, for the page's start button to take (one place starts).
     var queued: MeetingCalendar.Candidate?
+    /// One-shot request from a failed Feishu meeting join to record on this device instead.
+    struct FallbackStart: Equatable {
+        var id = UUID()
+        var title: String
+    }
+    var queuedFallback: FallbackStart?
 
     /// Reads the calendar's meeting on now and today's still to come.
     func readCalendar() async {
@@ -380,10 +402,12 @@ struct RecordingCaptureControls: View {
     /// The hub's recording module (#15214), handed down by the page: off, nothing here starts a recording. One that
     /// already runs keeps its card, which opens it (and its Stop).
     var recording = RecordingAllowance.on
+    var onShowFeishuPicker: (() -> Void)? = nil
     @State private var ownForm = RecordingStartForm()
     private var form: RecordingStartForm { sharedForm ?? ownForm }
     @State private var speechSetup = MeetingSpeechSetup.shared
     @State private var speechSetupOpen = false
+    @State private var larkJoin = LarkMeetingJoinModel.shared
     #endif
     @State private var capture = RecordingCapture.shared
     @State private var library = RecordingLibrary.shared
@@ -423,6 +447,11 @@ struct RecordingCaptureControls: View {
                     try? await Task.sleep(for: .seconds(60))
                 }
             }
+            .onChange(of: form.queuedFallback) { _, fallback in
+                guard part == .inline, let fallback else { return }
+                form.queuedFallback = nil
+                record(fallbackTitle: fallback.title)
+            }
     }
 
     /// The page's bottom bar: Record and what the meeting will be called, or the running recording's card.
@@ -440,6 +469,12 @@ struct RecordingCaptureControls: View {
             guard let event else { return }
             form.queued = nil
             record(event: event)
+        }
+        // "Record on this device instead" from a failed Feishu meeting join.
+        .onChange(of: form.queuedFallback) { _, fallback in
+            guard let fallback else { return }
+            form.queuedFallback = nil
+            record(fallbackTitle: fallback.title)
         }
     }
     #endif
@@ -507,6 +542,9 @@ struct RecordingCaptureControls: View {
                     .accessibilityIdentifier("meeting-attendee")
                 }
             }
+        }
+        if form.pickedKind == .meeting, let showFeishuPicker = onShowFeishuPicker {
+            LarkMeetingJoinEntryRow(joinModel: larkJoin, disabled: busy, openPicker: showFeishuPicker)
         }
         transcriptionLine.disabled(busy)
     }
@@ -708,20 +746,22 @@ struct RecordingCaptureControls: View {
     // MARK: Starting
 
     /// Start Meeting: a meeting with the options shown, or a note when Note is picked; `event`, an Upcoming row's
-    /// meeting (#8731), names it. The picks are for this start only.
-    private func record(event: MeetingCalendar.Candidate? = nil) {
+    /// meeting (#8731), names it. `fallbackTitle` comes from "Record on this device instead" on a failed Feishu join.
+    /// The picks are for this start only.
+    private func record(event: MeetingCalendar.Candidate? = nil, fallbackTitle: String? = nil) {
         // The transcription mode (#3862 phase 5): the one picked here while the hub can transcribe, else the hub's default
         // (`device` while it can't).
         let picked = MeetingAttendees.offersHub(model) ? form.pickedTranscription : nil
         let conversation = MeetingAttendees.conversation(model)
-        let start = RecordingStart.make(form.pickedKind, offered: MeetingAttendees.offered(model), conversation: conversation,
+        let kind: RecordingKindChoice = fallbackTitle != nil ? .meeting : form.pickedKind
+        let start = RecordingStart.make(kind, offered: MeetingAttendees.offered(model), conversation: conversation,
                                         photos: MeetingAttendees.photos(model), liveView: MeetingAttendees.liveView(model),
                                         highlights: MeetingAttendees.highlights(model), notes: MeetingAttendees.notes(model),
                                         transcription: MeetingAttendees.startTranscription(model, picked: picked),
                                         role: conversation ? MeetingAttendees.invitedRole(model, invited: invited) : role,
                                         privateMark: form.pickedPrivate,
                                         attendee: chosenAttendee)
-        let title = form.pickedTitle
+        let title = fallbackTitle ?? form.pickedTitle
         form.pickedRole = nil; form.pickedAttendee = nil; form.pickedPrivate = false; form.pickedKind = .meeting
         form.pickedTranscription = nil; form.invited = nil; form.pickedTitle = ""
         switch start {
@@ -838,6 +878,11 @@ struct RecordingsPage: View {
     /// A meeting's thread asked for from outside (the minutes push, #3862 phase 6), pushed over this page.
     @State private var opener = MeetingPageOpener.shared
     @State private var openedMeeting: UUID?
+    /// A hub-only Feishu meeting-bot recording opened after Persona joins (or tapped in Recording Elsewhere).
+    @State private var openedBotRecording: KBEntry?
+    /// Feishu meeting bot join model & picker sheet presentation (hosted once at page level).
+    @State private var larkJoin = LarkMeetingJoinModel.shared
+    @State private var larkPickerOpen = false
     /// The next recording's choices, shared by the options in the list and Record in the bottom bar.
     @State private var form = RecordingStartForm()
     #endif
@@ -848,7 +893,16 @@ struct RecordingsPage: View {
         // On a phone the page's one main action sits under the thumb (#5522): Record, or the running recording's card,
         // in a bar at the bottom, as the live sheet's Pause and Stop (`RecordingLiveBar`); the options for the next
         // recording stay at the top of the list.
-        List { RecordingsSection(form: form, startAtBottom: true) }
+        List {
+            RecordingsSection(
+                form: form,
+                startAtBottom: true,
+                onOpenBotRecording: { id, name in
+                    openedBotRecording = KBEntry(kind: KBKind.recordings.rawValue, id: id, name: name, relevance: 0)
+                },
+                onShowFeishuPicker: { larkPickerOpen = true }
+            )
+        }
             .listStyle(.insetGrouped)
             .safeAreaInset(edge: .bottom, spacing: Theme.Space.flush) { RecordingsStartBar(form: form) }
         #else
@@ -874,8 +928,16 @@ struct RecordingsPage: View {
             #endif
             #if os(iOS)
             .recordingLiveSheet()
+            .sheet(isPresented: $larkPickerOpen) {
+                LarkMeetingJoinSheet(joinModel: larkJoin)
+            }
+            .modifier(LarkMeetingJoinLifecycle(joinModel: larkJoin) { id, name in
+                openedBotRecording = KBEntry(kind: KBKind.recordings.rawValue, id: id, name: name, relevance: 0)
+            })
             // Pushed over this list, not over the recording's page: its Open Minutes / Open Recording is the way there.
             .navigationDestination(item: $openedMeeting) { MeetingPage(id: $0, mode: .after, opensRecording: true) }
+            // Hub-only Feishu meeting-bot recording opened when Persona joins or from Recording Elsewhere.
+            .navigationDestination(item: $openedBotRecording) { KnowledgeDetailView(entry: $0) }
             // On appear too: a cold launch from the push asks before this page exists.
             .onChange(of: opener.serial, initial: true) {
                 if let id = opener.take() { openedMeeting = id }

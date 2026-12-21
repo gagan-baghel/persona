@@ -268,7 +268,11 @@ test('voice interrupt flushes queued PCM and end releases audio and clears later
   assert.equal(stream.sent.some((frame) => frame.type === 'interrupt'), true);
   assert.equal(audioHarness.renderers[0].flushCalls, 1);
 
+  // In-flight PCM from the cut reply is dropped until `clear` (or `reply{start}` / timeout) (#33206).
   stream.emitBinary(pcm(32, 0x66));
+  assert.equal(device.voiceAudio.playbackBytes, 0);
+  stream.emitText({type: 'clear'});
+  stream.emitBinary(pcm(32, 0x77));
   assert.equal(device.voiceAudio.playbackBytes, 32);
   await device.endVoice();
   assert.equal(device.voiceAudio.playbackBytes, 0);

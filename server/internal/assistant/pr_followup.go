@@ -3,12 +3,12 @@ package assistant
 import (
 	"context"
 	"errors"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -132,7 +132,7 @@ func (s *Service) initialFollowupWatchState(ctx context.Context, prURL string) (
 		if _, ok := forge.(prStatusForge); !ok {
 			return repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonHostNotConnected
 		}
-		if g, ok := forge.(githubForge); ok && g.base == "https://api.github.com" && !s.githubAuthConfiguredLocally(ctx, g) {
+		if g, ok := forge.(githubForge); ok && g.base == "https://api.github.com" && s.githubAuthStatus(ctx).State == assistantwire.GitHubAuthMissing {
 			return repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonHostNotConnected
 		}
 		return repository.PRFollowupWatchActive, ""
@@ -148,26 +148,6 @@ func (s *Service) initialFollowupWatchState(ctx context.Context, prURL string) (
 		return repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonHostNotConnected
 	}
 	return repository.PRFollowupWatchActive, ""
-}
-
-// githubAuthConfiguredLocally reports whether production githubForge has any local credential source available
-// (connected GitHub connector, environment token, or official gh CLI) without making remote network calls.
-func (s *Service) githubAuthConfiguredLocally(ctx context.Context, g githubForge) bool {
-	if g.via != nil {
-		if st, ok := s.ext.(githubConnectorStatus); ok {
-			if st.GitHubConnected(ctx) {
-				return true
-			}
-		} else {
-			// Custom test githubGetter without status check: let the first sweep decide.
-			return true
-		}
-	}
-	if strings.TrimSpace(os.Getenv("GH_TOKEN")) != "" || strings.TrimSpace(os.Getenv("GITHUB_TOKEN")) != "" {
-		return true
-	}
-	cli, err := hasGitHubCLI(ctx)
-	return err != nil || cli
 }
 
 // createPRFollowups records the task's closure time and initial watch status so the first sweep can date any terminal
@@ -297,7 +277,7 @@ func (s *Service) sweepPRFollowups(ctx context.Context, now time.Time) {
 			if sub.WatchUpdatedAt != nil && (lastCheck == nil || sub.WatchUpdatedAt.After(*lastCheck)) {
 				lastCheck = sub.WatchUpdatedAt
 			}
-			if lastCheck != nil && now.Sub(*lastCheck) < followupRecheck {
+			if lastCheck != nil && now.Sub(*lastCheck) < sub.Recheck(followupRecheck) {
 				continue
 			}
 		}
@@ -306,6 +286,9 @@ func (s *Service) sweepPRFollowups(ctx context.Context, now time.Time) {
 		case followupTransient:
 			continue
 		case followupUnwatched:
+			if res.reason != sub.WatchReason { // once when it stops being watched or why changes, not on every poll (#36291)
+				s.logf("PR follow-up %s: not watched (%s)", sub.PRURL, res.reason)
+			}
 			if _, err := st.SavePRFollowupWatchStatus(ctx, sub.ID, repository.PRFollowupWatchHostNotConnected, res.reason, now); err != nil {
 				s.logf("PR follow-up %s: watch status not saved: %v", sub.PRURL, err)
 			}
@@ -359,7 +342,6 @@ func (s *Service) observeFollowupPR(ctx context.Context, url string, f prStatusF
 		if s.repoExt != nil && !s.providersListed() {
 			return followupObserveResult{outcome: followupTransient}
 		}
-		s.logf("PR follow-up %s: no code host reads it", url)
 		return followupObserveResult{outcome: followupUnwatched, reason: repository.PRFollowupReasonUnsupportedHost}
 	}
 	status, err := otherPRStatus(cctx, h, url)

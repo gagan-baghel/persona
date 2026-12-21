@@ -396,3 +396,41 @@ func TestConcurrentSetEnabledAddRemoveNoOrphanedRunners(t *testing.T) {
 	}
 	waitOn(t, finalStarted, "final connector start")
 }
+
+func TestStartOffAndWaitKeepsSlotUntilReaderExits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRegistry(nil)
+		stopping, release := make(chan struct{}), make(chan struct{})
+		old := &fake{id: "example", watch: func(ctx context.Context, _ func(Scope)) error {
+			<-ctx.Done()
+			close(stopping)
+			<-release
+			return nil
+		}}
+		if err := r.Add(old); err != nil {
+			t.Fatal(err)
+		}
+		r.Start(t.Context(), func(string, Scope) {}, t.Logf)
+		defer r.Stop()
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		synctest.Wait()
+		drained := make(chan struct{})
+		go func() { r.StartOffAndWait(old.ID()); close(drained) }()
+		<-stopping
+		synctest.Wait()
+		if r.Get(old.ID()) != old || r.Enabled(old.ID()) {
+			t.Fatal("the stopped reader must still occupy its slot")
+		}
+		select {
+		case <-drained:
+			t.Fatal("replacement admitted before Watch exited")
+		default:
+		}
+		unblock()
+		<-drained
+		if previous, err := r.Replace(&fake{id: old.ID()}); err != nil || previous != old || r.Enabled(old.ID()) {
+			t.Fatalf("replacement lost the disabled slot: %v", err)
+		}
+	})
+}

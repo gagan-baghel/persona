@@ -140,6 +140,23 @@
     <string name="assistant_made_direction_notice">方向にしました</string>
     <string name="assistant_ended_direction_notice">方向を終了しました</string>
     <string name="assistant_converted_to_pin_notice">ピン留めに切り替えました</string>
+    <string name="assistant_directions_only">方向のみ</string>
+    <string name="assistant_direction_membership_menu">方向設定…</string>
+    <string name="assistant_direction_membership_title">方向設定</string>
+    <string name="assistant_direction_assign_standalone">独立したチャット</string>
+    <string name="assistant_direction_assign_standalone_desc">方向にもせず、どの方向にも属さない通常のチャットとして扱います。</string>
+    <string name="assistant_direction_assign_filed">既存の方向にまとめる</string>
+    <string name="assistant_direction_assign_filed_desc">既存の方向の下に整理し、自動アーカイブを防ぎます。</string>
+    <string name="assistant_direction_assign_search">方向を絞り込む</string>
+    <string name="assistant_direction_assign_direction">独立した方向にする</string>
+    <string name="assistant_direction_assign_direction_desc">このチャットを方向にし、独自のタスクと関連セッションを追跡します。</string>
+    <string name="assistant_direction_assign_direction_confirm_detail">方向にすると、このチャットが始めたタスクを単独で追跡し、既定でピン留めされます。方向を終了せずにいつでもピン留めを外せます。</string>
+    <string name="assistant_direction_assign_active_title">現在の方向</string>
+    <string name="assistant_direction_assign_active_desc">配下のタスクと関連セッションを監督しています。ピン留めの有無は方向に影響しません。</string>
+    <string name="assistant_direction_assign_end_confirm_detail">このチャットは方向ではなくなります。進行中のタスクはメインチャットの監督への引き継ぎを試みます。終了や削除はされず、現在のピン留め状態も維持されます。</string>
+    <string name="assistant_direction_filed_notice">%1$s に移動しました</string>
+    <string name="assistant_direction_removed_notice">方向から外しました</string>
+    <string name="assistant_direction_none_available">進行中の方向はありません</string>
     <string name="assistant_archive_leader_title">この方向をアーカイブしますか？</string>
     <string name="assistant_archive_leader_text">「%1$s」をアーカイブすると、この方向も終了します。進行中のタスクはメインチャットのフォローアップに引き継がれ、終了や削除はされません。あとでアーカイブ解除しても自動では方向に戻りません。</string>
     <string name="assistant_leader_needs_you">対応待ち %1$d</string>
@@ -180,8 +197,9 @@
     <string name="assistant_source_mail">メール</string>
     <string name="assistant_needs_you_agent">エージェント</string>
     <string name="assistant_pair_first">先にハブをペアリングしてください</string>
-    <plurals name="assistant_show_all_recent">
-        <item quantity="other">すべてのチャット（%1$d）</item>
+    <string name="assistant_all_chats">すべてのチャット</string>
+    <plurals name="assistant_unarchived_chat_count">
+        <item quantity="other">未アーカイブのチャット %1$d 件</item>
     </plurals>
     <plurals name="assistant_needs_you_more">
         <item quantity="other">受信トレイにあと%1$d件</item>
@@ -359,4 +377,18 @@
     <string name="assistant_delete_confirm">会話を削除</string>
     <string name="assistant_deleted">削除しました</string>
     <string name="assistant_delete_unavailable">この会話は処理中または応答待ちのため、削除できません。</string>
+    <!-- Conversation knowledge-base project binding -->
+    <string name="assistant_conversation_project_title">プロジェクト</string>
+    <string name="assistant_conversation_project_menu">プロジェクト…</string>
+    <string name="assistant_conversation_project_explain">このチャットをナレッジベースのプロジェクトに入れます。ここから作るタスクと ToDo はそのプロジェクトに入ります。</string>
+    <string name="assistant_conversation_project_search">プロジェクトを検索</string>
+    <string name="assistant_conversation_project_loading">読み込み中…</string>
+    <string name="assistant_conversation_project_none">プロジェクトが見つかりません</string>
+    <string name="assistant_conversation_project_suggested">おすすめ</string>
+    <string name="assistant_conversation_project_current">現在</string>
+    <string name="assistant_conversation_project_remove">プロジェクトから外す</string>
+    <string name="assistant_conversation_project_saved">%1$s に入れました</string>
+    <string name="assistant_conversation_project_cleared">プロジェクトから外しました</string>
+    <string name="assistant_conversation_project_unsupported">この Persona サーバーはまだチャットのプロジェクト設定に対応していません。</string>
+    <string name="assistant_open_conversation_failed">新しいチャットを開始できませんでした。</string>
 </resources>

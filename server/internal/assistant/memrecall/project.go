@@ -102,12 +102,15 @@ func normalizeBareName(raw string) string {
 //   - When hasProjectScope is false: matchesProject is true iff a bare subject equals
 //     projectSlug or projectName exactly; entries with no project scope remain global
 //     (hasProjectScope == false) so decisions_query preserves them without exclusion.
-func EntryProjectMatch(subjects []string, projectSlug, projectName string) (hasProjectScope, matchesProject bool) {
+//   - Optional projectAliases are exact alternatives only when the unique
+//     project alias control is enabled.
+func EntryProjectMatch(subjects []string, projectSlug, projectName string, projectAliases ...string) (hasProjectScope, matchesProject bool) {
 	normSlug := NormalizeProject(projectSlug)
 	normName := normalizeBareName(projectName)
 	if normName == normSlug {
 		normName = ""
 	}
+	normAliases := normalizedEntryProjectAliases(projectAliases)
 
 	prefixMatched := false
 	bareMatched := false
@@ -122,7 +125,7 @@ func EntryProjectMatch(subjects []string, projectSlug, projectName string) (hasP
 				continue
 			}
 			hasProjectScope = true
-			if (normSlug != "" && scoped == normSlug) || (normName != "" && scoped == normName) {
+			if (normSlug != "" && scoped == normSlug) || (normName != "" && scoped == normName) || matchesEntryProjectAlias(scoped, normAliases) {
 				prefixMatched = true
 			}
 			continue
@@ -131,7 +134,7 @@ func EntryProjectMatch(subjects []string, projectSlug, projectName string) (hasP
 		if bare == "" {
 			continue
 		}
-		if (normSlug != "" && bare == normSlug) || (normName != "" && bare == normName) {
+		if (normSlug != "" && bare == normSlug) || (normName != "" && bare == normName) || matchesEntryProjectAlias(bare, normAliases) {
 			bareMatched = true
 		}
 	}
@@ -219,7 +222,18 @@ func ResolveProjectWithContext(explicitProject string, isLeader bool, boundSlug,
 		explicitTagSlug = NormalizeProject(tagNorm)
 	}
 
-	if queryNorm != "" || tagNorm != "" {
+	exactMatched := false
+	if projectAliasResolutionEnabled() {
+		if p, found, unique := resolveExactProjectAlias(queryNorm, tagNorm, ctx.catalog); found {
+			if !unique {
+				return "", ""
+			}
+			record(p)
+			exactMatched = true
+		}
+	}
+
+	if !exactMatched && (queryNorm != "" || tagNorm != "") {
 		for _, p := range ctx.catalog {
 			s := canonicalKnownSlug(p)
 			if s == "" {

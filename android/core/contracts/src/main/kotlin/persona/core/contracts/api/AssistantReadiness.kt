@@ -34,7 +34,7 @@ data class AssistantReadiness(
     /**
      * The step the card over the composer shows and the send button names: in `setup`, the first of computer / Claude
      * Code / model that is to do or a problem. A rate limit passes by itself and never blocks; "Try a message" never blocks; a step
-     * a newer hub adds counts through [next] (docs/assistant/onboarding.md 5 "General rules"). Null when nothing blocks sending.
+     * a newer hub adds counts through [next] (docs/assistant/onboarding.md 5 "Protocol"). Null when nothing blocks sending.
      */
     fun blockingStep(): ReadinessStep? {
         if (mode != SETUP) return null
@@ -133,6 +133,10 @@ interface HubCodedFailure {
     val status: Int?
     val code: String?
     val delivered: String? get() = null
+    val recorded: Boolean get() = false
+    val dialog: String? get() = null
+    val machineId: String? get() = null
+    val sessionId: String? get() = null
     val retryAfterSeconds: Long? get() = null
     val rawBody: String? get() = null
     val todoId: String? get() = null

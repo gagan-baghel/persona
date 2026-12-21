@@ -3,8 +3,11 @@ package assistant
 import (
 	"context"
 	"errors"
-	"strings"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
+	"github.com/nwverse/persona/server/internal/assistant/devicelist"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -14,16 +17,7 @@ import (
 
 // botAllowed says, in l, why the chat may not send to t now (nil: it may).
 func botAllowed(l i18n.Lang, f FeishuFeatures, t botTarget) error {
-	switch {
-	case t.Agent() && !f.Agents:
-		return errors.New(i18n.T(l, "assistant-feishu.agents_off"))
-	case !t.Agent() && !f.Main:
-		if f.Agents {
-			return errors.New(i18n.T(l, "assistant-feishu.main_off_agents_on"))
-		}
-		return errors.New(i18n.T(l, "assistant-feishu.chat_off"))
-	}
-	return nil
+	return botcard.BotAllowed(l, f.Main, f.Agents, t.Agent())
 }
 
 // resolvedTarget is a target as it is now: the machine and conversation, and what to call it.
@@ -49,34 +43,11 @@ func (s *Service) newChannelTarget(ctx context.Context, channelID string, m chan
 }
 
 func (s *Service) channelStartMachine(ctx context.Context, m channel.Message) string {
-	devices := s.devices(ctx)
-	if id := strings.TrimSpace(m.MachineID); id != "" {
-		if machine, found := machineNamed(devices, id); found && machine.Reachable {
-			return machine.ID
-		}
-	}
-	candidates := make(map[string]bool, len(m.CandidateMachines))
-	var unmeasured string
-	for _, raw := range m.CandidateMachines {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
-		}
-		machine, found := machineNamed(devices, id)
-		if !found || !machine.Reachable {
-			continue
-		}
-		candidates[machine.ID] = true
-		if _, managed, _ := s.machineFacts(machine.ID); !managed && unmeasured == "" {
-			unmeasured = machine.ID
-		}
-	}
-	if len(candidates) > 0 {
-		if machine, found := s.recommendMachine(ctx, "", func(d Device) bool { return candidates[d.ID] }); found {
-			return machine.ID
-		}
-	}
-	return unmeasured
+	admCfg := s.admissionSettings(ctx)
+	return devicelist.PickChannelStartMachine(s.devices(ctx), m.MachineID, m.CandidateMachines, machineNamed,
+		func(id string) bool { return len(admissionline.DedicatedCapabilitiesFor(admCfg, id, s.canonical)) > 0 },
+		func(id string) bool { _, managed, _ := s.machineFacts(id); return managed },
+		func(keep func(Device) bool) (Device, bool) { return s.recommendMachine(ctx, "", keep) })
 }
 
 func (s *Service) resolveBotTarget(ctx context.Context, t botTarget) (resolvedTarget, error) {
@@ -88,13 +59,10 @@ func (s *Service) resolveBotTarget(ctx context.Context, t botTarget) (resolvedTa
 			if errors.Is(err, errAgentStateUnknown) {
 				return resolvedTarget{}, errors.New(i18n.Localize(err, l))
 			}
-			return resolvedTarget{}, errors.New(i18n.T(l, "assistant-feishu.agent_not_found", i18n.Args{"id": short(t.SessionID)}))
+			return resolvedTarget{}, botcard.WrapUserError("agent_not_found", i18n.T(l, "assistant-feishu.agent_not_found", i18n.Args{"id": short(t.SessionID)}))
 		}
-		if sess.SourceKind != "" && (sess.Capabilities == nil || !sess.Capabilities.Send) {
-			return resolvedTarget{}, errors.New(i18n.T(l, "assistant-feishu.agent_read_only", i18n.Args{"reason": sess.ReadOnlyReason}))
-		}
-		if stoppedAgent(sess) { // read-only (#4754)
-			return resolvedTarget{}, errors.New(i18n.T(l, "assistant-feishu.agent_stopped"))
+		if err := devicelist.CheckAgentTarget(l, sess, stoppedAgent(sess)); err != nil {
+			return resolvedTarget{}, err
 		}
 		label, secondary := feishuSessionNames(sess, s.useHerdrTabName(ctx))
 		return resolvedTarget{machine: d.ID, machineName: d.Name, session: sess, label: label + " · " + d.Name, secondary: secondary}, nil
@@ -104,21 +72,25 @@ func (s *Service) resolveBotTarget(ctx context.Context, t botTarget) (resolvedTa
 		if t.Kind == targetMain {
 			sid = cfg.Main
 		}
-		machineID := t.MachineID
-		if machineID == "" && sid != "" {
-			machineID = s.directionMachine(ctx, cfg, sid)
+		explicit := t.MachineID
+		if explicit == "" && sid != "" {
+			explicit = s.directionMachine(ctx, cfg, sid)
 		}
-		if machineID == "" {
-			machineID = cfg.MachineID
-		}
-		d, ok := s.device(ctx, machineID)
-		if !ok {
-			return resolvedTarget{}, errors.New(i18n.T(l, "assistant-feishu.no_assistant_machine"))
+		d, err := devicelist.ResolveTargetMachine(ctx, explicit, cfg.MachineID, s.resolveDeviceForTarget)
+		if err != nil {
+			if errors.Is(err, botcard.ErrNoAssistantMachine) {
+				return resolvedTarget{}, botcard.WrapLocalizedError(botcard.ErrNoAssistantMachine, i18n.T(l, "assistant-feishu.no_assistant_machine"))
+			}
+			return resolvedTarget{}, err
 		}
 		r := resolvedTarget{machine: d.ID, machineName: d.Name, main: sid != "" && sid == cfg.Main}
 		if sid == "" {
 			if t.Kind == targetPersona && t.Space != "" && !s.schedule().TaskSpaceAllowed(ctx, t.Space) {
-				return resolvedTarget{}, errors.New(i18n.T(l, "assistant-schedule.unknown_space"))
+				return resolvedTarget{}, botcard.WrapUserError("unknown_space", i18n.T(l, "assistant-schedule.unknown_space"))
+			}
+			if t.Kind == targetPersona && t.Space != "" && t.MachineID == "" && len(cfg.MachineFallbacks) > 0 && !d.Online && !d.Reachable {
+				d = s.spaceRoute(cfg).Pick(ctx, t, d, time.Now(), s.spaceConversationDispatch(ctx, t.Space), s.models())
+				r.machine, r.machineName = d.ID, d.Name
 			}
 			r.isNew, r.main, r.label = true, t.Kind == targetMain, i18n.T(l, "assistant-feishu.new_chat")
 			if r.main {
@@ -145,4 +117,20 @@ func (s *Service) targetLabel(ctx context.Context, t botTarget) string {
 		return i18n.T(s.botLang(ctx), "assistant-feishu.new_chat_next")
 	}
 	return r.label
+}
+
+func (s *Service) spaceRoute(cfg Settings) devicelist.SpaceRoute {
+	return devicelist.NewSpaceRoute(cfg.MachineID, machineFallbacksOf(cfg), machineFallbackThreshold(cfg),
+		s.nodeOfflineSince, s.machineLink, s.physicalSameMachine, s.trackSpaceNode,
+		func(ctx context.Context, space string) bool {
+			_, ok := s.spaceTrack(ctx, space)
+			return ok && s.trackPolicy(ctx, space).strictness() == 0
+		}, s.resolveDeviceForTarget, func(ctx context.Context, machine, required string) string {
+			candidates := []string{required}
+			if required == "" {
+				candidates = s.models().MachineFallbackCandidates(ctx, machine, "", cfg.Launcher, limitFallbacksOf(cfg))
+			}
+			selected, _ := s.compatibleFallbackLauncher(ctx, machine, candidates, true)
+			return selected
+		})
 }

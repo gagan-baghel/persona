@@ -145,4 +145,41 @@ struct InboxHistoryRowsTests {
         #expect(InboxHistoryRows.rest(AssistantNotificationEntry(id: "run2", date: nil, title: "Backup", isRoutine: true),
                                       status: .failed) == nil)
     }
+
+    @Test func routineOutcomesRespectPhaseAndNeverMisclassifyUnresolvedAsDone() {
+        func phased(_ id: String, status: String? = nil, phase: String? = nil,
+                    originMachine: String? = nil, originSession: String? = nil) -> AssistantNotificationEntry {
+            let rec = AssistantNotification(id: id, kind: "routine_push", title: "Morning brief",
+                                            taskID: "task-morning", taskTitle: "Morning brief",
+                                            runStatus: status, runPhase: phase,
+                                            originMachineID: originMachine, originSessionID: originSession)
+            return AssistantNotificationsLogic.entries(from: [rec])[0]
+        }
+
+        // Server omits run_status on unresolved runs: must render neutral, never Done, and never fold.
+        let omittedStatus = phased("r_unresolved", status: nil, phase: nil, originMachine: "m1", originSession: "s_orig")
+        #expect(InboxHistoryRows.look(omittedStatus) == InboxHistoryLook(icon: Theme.Icon.schedule, tone: .quiet, status: nil))
+        #expect(InboxHistoryRows.foldKey(omittedStatus) == nil)
+        #expect(omittedStatus.destination == .sourceConversation(machineID: "m1", sessionID: "s_orig"))
+
+        // Explicit phases stay distinct; unknown future phase is treated as unconfirmed (caution), never done.
+        #expect(InboxHistoryRows.look(phased("r_acc", status: "ok", phase: "accepted")) ==
+            InboxHistoryLook(icon: Theme.Icon.schedule, tone: .quiet, status: .received))
+        #expect(InboxHistoryRows.look(phased("r_run", status: "ok", phase: "running")) ==
+            InboxHistoryLook(icon: Theme.Icon.schedule, tone: .working, status: .running))
+        #expect(InboxHistoryRows.look(phased("r_unc", status: "ok", phase: "unconfirmed")) ==
+            InboxHistoryLook(icon: Theme.Icon.schedule, tone: .caution, status: .unconfirmed))
+        #expect(InboxHistoryRows.look(phased("r_fut", status: "ok", phase: "queued_remote")) ==
+            InboxHistoryLook(icon: Theme.Icon.schedule, tone: .caution, status: .unconfirmed))
+        #expect(InboxHistoryRows.look(phased("r_ok", status: "ok", phase: "succeeded")) ==
+            InboxHistoryLook(icon: Theme.Icon.schedule, tone: .positive, status: .done))
+
+        // Unresolved rows must not fold with confirmed runs.
+        let items = InboxHistoryRows.items([
+            phased("r_a", status: nil, phase: nil),
+            phased("r_b", status: "ok", phase: "running"),
+            phased("r_c", status: "ok", phase: "succeeded"),
+        ])
+        #expect(shape(items) == ["r_a", "r_b", "r_c"])
+    }
 }

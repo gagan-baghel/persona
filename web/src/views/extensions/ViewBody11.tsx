@@ -8,20 +8,20 @@ import { ownerContext } from "../../lib/extension-owner";
 import { toneOf, type UIAction, type UIItem } from "../../lib/extension-ui";
 import { hue } from "../../lib/extension-ui-v6";
 import type { ScenePin } from "../../lib/extension-wire";
-import { literalAction } from "../../lib/extension-wire-bindable";
 import { cx, IconButton, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { useDark } from "../../ui/use-dark";
 import { useEscapeClose, useModalFocus } from "../../ui/overlay";
 import { glyphOf } from "./ViewBody6";
 import { ROW_ICON } from "./ViewBody";
-import { drawScene, sceneCamera, sceneGeometry, sceneProjection, type SceneCameraState } from "./scene-geometry";
+import { drawScene, sceneCamera, sceneGeometry, scenePosition, sceneProjection, type ProjectedPoint, type SceneCameraState } from "./scene-geometry";
 
 interface KeptCamera { camera: SceneCameraState; touched: boolean }
 const STORES = new Map<string, KeptCamera>();
 const STORE_CAP = 64;
 const TONE_HUE: Record<string, string> = { positive: "green", caution: "orange", danger: "red" };
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const validProjection = (point: ProjectedPoint) => Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.depth);
 const cameraStore = (scope: string, key: string): KeptCamera | undefined => {
   const id = `${scope}\u0000${key}`;
   const found = STORES.get(id);
@@ -55,10 +55,10 @@ function SceneView({ item, camera, interactive, busy, onPress, canPress, onCamer
   const canvas = useRef<HTMLCanvasElement>(null);
   const dark = useDark();
   const [size, setSize] = useState({ w: 800, h: interactive ? 450 : 200 });
-  const shapes = item.shapes ?? [];
+  const shapes = Array.isArray(item.shapes) ? item.shapes : [];
   const shapeKey = JSON.stringify(shapes);
-  const pins = item.pins ?? [];
-  const labels = item.labels ?? [];
+  const pins = useMemo(() => (item.pins ?? []).filter((pin) => pin && scenePosition(pin.at, pin.height)), [item.pins]);
+  const labels = useMemo(() => (item.labels ?? []).filter((label) => label && scenePosition(label.at, label.height)), [item.labels]);
   // State-only redraws reuse geometry when the shapes' content is unchanged.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const geometry = useMemo(() => sceneGeometry(shapes), [shapeKey]);
@@ -109,14 +109,20 @@ function SceneView({ item, camera, interactive, busy, onPress, canPress, onCamer
   }, [interactive, camera, onCamera]);
 
   const pinColor = (pin: ScenePin) => pin.color ? hue(pin.color) : pin.tone ? hue(TONE_HUE[toneOf(pin.tone)]) : undefined;
-  const placedPins = pins.map((pin) => ({ pin, at: project(pin.at[0], pin.at[1], pin.height ?? 0) }));
-  const minPinDepth = Math.min(...placedPins.map(({ at }) => at.depth));
+  const placedPins = pins.map((pin) => ({ pin, at: project(pin.at[0], pin.at[1], pin.height ?? 0) })).filter(({ at }) => validProjection(at));
+  const minPinDepth = placedPins.length ? Math.min(...placedPins.map(({ at }) => at.depth)) : 0;
   const controlButtons = interactive && (
     <div className="absolute right-3 bottom-3 z-[100] flex items-center gap-0.5 rounded-[12px] border border-line bg-surface p-1 shadow-card">
       <IconButton icon="minus" label={t("extensions-viewbody.graph_zoom_out")} size={32} onClick={() => zoom(0.8)} />
       <IconButton icon="plus" label={t("extensions-viewbody.graph_zoom_in")} size={32} onClick={() => zoom(1.25)} />
       <IconButton icon="fit" label={t("extensions-viewbody.scene_reset")} size={32} onClick={onReset} />
       {!full && <IconButton icon="expand" label={t("extensions-viewbody.graph_full_screen")} size={32} buttonRef={opener} onClick={onFull} />}
+    </div>
+  );
+
+  if (!geometry.faces.length) return (
+    <div role="status" data-scene-fallback className="rounded-card bg-inset px-4 py-6 text-center text-meta text-ink-3">
+      {item.alt}
     </div>
   );
 
@@ -169,12 +175,13 @@ function SceneView({ item, camera, interactive, busy, onPress, canPress, onCamer
         <canvas ref={canvas} data-scene-canvas="" aria-hidden="true" className="block h-full w-full" />
         {labels.map((label, i) => {
           const at = project(label.at[0], label.at[1], label.height ?? 0);
+          if (!validProjection(at)) return null;
           return <span key={i} aria-hidden="true" className="pointer-events-none absolute z-[1] -translate-x-1/2 -translate-y-1/2 rounded-full border border-line bg-surface px-2 py-0.5 text-submeta whitespace-nowrap text-ink-2 shadow-card" style={{ left: at.x, top: at.y }}>{label.text}</span>;
         })}
         {placedPins.map(({ pin, at }) => {
           const color = pinColor(pin);
           const glyph = glyphOf(pin.icon, ROW_ICON);
-          const action = interactive && pin.action ? literalAction(pin.action) : undefined;
+          const action = interactive && pin.action ? (pin.action as UIAction) : undefined;
           const label = [pin.label, pin.state].filter(Boolean).join(t("extensions-viewbody.read_sep"));
           const content = <>
             {busy === action?.id ? <Spinner size={12} /> : glyph ? <Icon name={glyph} size={13} style={color ? { color } : undefined} /> : <span aria-hidden="true" className="size-1.5 rounded-full" style={{ background: color ?? "var(--ink-3)" }} />}

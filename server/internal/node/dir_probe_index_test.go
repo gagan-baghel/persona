@@ -9,15 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func blockDirProbeFor(t *testing.T, n *Node, blockedDir string) func() {
 	t.Helper()
-	n.dirProbes.mu.Lock()
-	n.dirProbes.probeWait = 25 * time.Millisecond
-	n.dirProbes.listWait = 100 * time.Millisecond
-	n.dirProbes.mu.Unlock()
+	n.dirProbes.SetBudget(25*time.Millisecond, 100*time.Millisecond)
 
 	release := make(chan struct{})
 	var once sync.Once
@@ -33,22 +31,7 @@ func blockDirProbeFor(t *testing.T, n *Node, blockedDir string) func() {
 	}
 	unblock := func() {
 		once.Do(func() { close(release) })
-		for {
-			n.dirProbes.mu.Lock()
-			var waits []chan struct{}
-			for _, run := range n.dirProbes.runs {
-				if run != nil {
-					waits = append(waits, run.done)
-				}
-			}
-			n.dirProbes.mu.Unlock()
-			if len(waits) == 0 {
-				return
-			}
-			for _, ch := range waits {
-				<-ch
-			}
-		}
+		n.dirProbes.Wait()
 	}
 	t.Cleanup(func() {
 		unblock()
@@ -75,7 +58,7 @@ func TestClaudeDirWalksSkipBlockedConfigDirAndKeepHealthy(t *testing.T) {
 	}
 
 	n := &Node{home: home, dir: filepath.Join(home, ".persona"), cdirs: newClaudeDirs()}
-	n.cdirs.scan = func() map[int]procEnv { return nil }
+	n.cdirs.scan = func() map[int]procEnv { time.Sleep(localpath.ListWait); return nil } // sleep-ok: a process scan longer than the probe budget must not hide healthy directories
 	n.cdirs.scanChecked = func() (map[int]procEnv, bool) { return nil, true }
 	n.cdirs.mu.Lock()
 	n.cdirs.known = []string{blockedClaude}
@@ -153,7 +136,7 @@ func TestAgyUsagePathsSkipsBlockedExtraRootAndKeepsHealthy(t *testing.T) {
 
 	done := make(chan []string, 1)
 	go func() {
-		done <- (agyUsage{}).paths(n, time.Now().Add(-time.Hour))
+		done <- testSource(n, agyAgent).Paths(time.Now().Add(-time.Hour))
 	}()
 	select {
 	case got := <-done:

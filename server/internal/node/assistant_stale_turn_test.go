@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -32,8 +34,8 @@ func staleTurnNode(t *testing.T, status string, lines ...string) (*Node, *assist
 	p := &assistantProc{id: staleTurnID, agent: "claude", cmd: &exec.Cmd{}, exited: make(chan struct{}), busy: true,
 		born: time.Now().Add(-time.Hour)}
 	p.lastOut.Store(int64(10 * time.Minute)) // its last line 50 minutes ago
-	n.procs[staleTurnID] = p
-	since := time.Now().Add(-49 * time.Minute)
+	n.processes.Register(staleTurnID, "", p)
+	since := p.born.Add(time.Duration(p.lastOut.Load()))
 	runtime := claudeRuntimeTurn
 	claudeRuntimeTurn = func(_ *Node, q *assistantProc) (string, time.Time, bool) {
 		if q != p {
@@ -75,6 +77,41 @@ func TestAStaleTurnIsOverWhenClaudeCodeSaysIdle(t *testing.T) {
 	p.mu.Unlock()
 	if busy {
 		t.Fatal("the process is still busy")
+	}
+}
+
+func TestANewClaudeTurnGetsItsOwnStaleWindow(t *testing.T) {
+	previous := assistantStaleTurn
+	assistantStaleTurn = time.Minute
+	t.Cleanup(func() { assistantStaleTurn = previous })
+
+	cwd := t.TempDir()
+	n, p := staleTurnNode(t, "idle", fmt.Sprintf(`{"type":"system","cwd":%q}`, cwd), staleUser, staleEnded)
+	// Keep profile selection inside the fixture so the send can reuse the process without probing a launcher.
+	n.sessionScope = &nodeSessionScope{dir: cwd, claude: filepath.Join(n.home, ".claude")}
+	p.busy = false
+	p.cwd, p.launcher, p.mode = cwd, "claude", proto.ModeDefault
+	p.model.ConfigDir = n.sessionScope.claude
+	p.fingerprint = n.executionFingerprint(p.launcher, p.model)
+	n.state.put(p.id, sessionState{Launcher: p.launcher, Cwd: cwd})
+	stdin := &fakeClaudeIn{p: p}
+	p.stdin = stdin
+
+	const message = "a new question"
+	if _, err := n.assistantSend(t.Context(), p.id, cwd, p.launcher, message, nil, p.mode, ""); err != nil {
+		t.Fatal(err)
+	}
+	if lines := stdin.userLines(); len(lines) != 1 || lines[0].text != message {
+		t.Fatalf("stdin got %+v, want one message %q", lines, message)
+	}
+	if got := rowStatus(t, n, p.id); got != proto.StatusWorking || len(p.written) != 1 {
+		t.Fatalf("just sent: status %q, %d messages held, want working with one message held", got, len(p.written))
+	}
+
+	// Advance the silence interval without producing output or waiting on the wall clock.
+	p.lastOut.Add(-int64(assistantStaleTurn))
+	if got := rowStatus(t, n, p.id); got != proto.StatusDone || len(p.written) != 0 {
+		t.Fatalf("after the stale window: status %q, %d messages held, want done with no messages held", got, len(p.written))
 	}
 }
 
@@ -121,7 +158,7 @@ func TestAQuietTurnStaysWorkingUnlessItEnded(t *testing.T) {
 			p.compacting = true
 		}},
 		{name: "model recovery", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(n *Node, _ *assistantProc) {
-			n.recoveries = map[string]*assistantTurnRecovery{staleTurnID: {}}
+			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{staleTurnID: {}})
 		}},
 		{name: "exited", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(_ *Node, p *assistantProc) {
 			close(p.exited)

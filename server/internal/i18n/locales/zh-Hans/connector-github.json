@@ -1,9 +1,7 @@
 {
-  "access_denied": "在 GitHub 上取消了授权",
-  "choose_device": "先选「设备码登录」",
-  "code_expired": "验证码过期了，换了一个新的",
-  "device_hint": "在 GitHub 的验证页输入这个验证码并授权（授权页上显示的是「GitHub CLI」）；授权后这里会自动继续。",
-  "device_unreachable": "Persona 服务器连不上 github.com，未能登录 GitHub。请检查 Persona 服务器的网络；如果需要代理，可在 manager.json 配置 github.proxy 后重试。",
-  "no_device_code": "GitHub 没给验证码（{reason}）",
-  "not_authorized": "GitHub 没有授权（{reason}）"
+  "no_notifications": "收件箱收不到 GitHub 的通知",
+  "no_write": "评论和 review 发不了",
+  "private_checks": "私有仓库的 CI 失败和日志读不到",
+  "private_read": "私有仓库的 PR、issue、评论、代码搜索读不到",
+  "public_write": "评论和 review 只能发到公开仓库"
 }

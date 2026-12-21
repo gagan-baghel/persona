@@ -59,6 +59,27 @@ import persona.core.designsystem.ModelPillContent
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.WindowLayout
 import persona.core.moduleapi.LocalUIPlacementState
+import persona.core.moduleapi.SecondaryAction
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.UIPlacementFormFactor
+
+/** Bind and hide every optional conversation action, including the Android secondary surfaces. */
+internal fun hiddenConversationLayout(): UIPlacementEditorState {
+    val regions = listOf(
+        conversationHeader, MessageFooterAction.region, ComposerTool.region,
+        SecondaryPlacementRegion.SidebarConversations.region, SecondaryPlacementRegion.Delivery.region,
+    )
+    val host = UIPlacementBinding(hosts = listOf("android"))
+    val baseline = regions.map { region ->
+        UIPlacementBucket(UIPlacementScope("global"), region.id, entries = region.entries.map {
+            UIPlacementEntry(it, host, UIPlacementVisibility.Hidden)
+        })
+    }
+    return UIPlacementEditorState(
+        UIPlacementSnapshot(UIPlacementLayout(baseline = baseline), UIPlacementRecommendation(baseline = baseline)),
+        UIPlacementAccess.Ready,
+    )
+}
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "en-w400dp-h980dp-xhdpi")
@@ -85,6 +106,7 @@ class ChatPlacementUiTest {
     private var sent = 0
     private var dictated = 0
     private var forwarded: MessageTarget? = null
+    private var selected: MessageTarget? = null
 
     @Test fun defaultAndUnavailableLayoutsKeepTheSameNativeControls() {
         show()
@@ -130,6 +152,34 @@ class ChatPlacementUiTest {
         rule.onNodeWithText("1,200 tokens").assertExists()
     }
 
+    @Test fun selectMessagesFollowsMenuOrderAndCanBePinnedInOneWindow() {
+        val select = SecondaryAction.SelectMessages
+        val state = selectionLayout(select)
+        val snapshot = requireNotNull(state.snapshot)
+        val menuOrder = snapshot.layout.overrides.single().copy(order = listOf(select.id, MessageFooterAction.Copy.id))
+        fun apply(bucket: UIPlacementBucket) {
+            source.value = state.copy(snapshot = snapshot.copy(layout = snapshot.layout.copy(overrides = listOf(bucket))))
+        }
+        apply(menuOrder)
+        show()
+        rule.runOnIdle { menu.open(reply) }
+        val row = rule.onNodeWithText(words(R.string.chat_export_select_messages))
+        assertTrue(row.fetchSemanticsNode().boundsInRoot.top <
+            rule.onNodeWithText(words(R.string.chat_menu_copy)).fetchSemanticsNode().boundsInRoot.top)
+        row.performClick()
+        rule.runOnIdle {
+            assertEquals(reply, selected)
+            selected = null
+            apply(menuOrder.copy(entries = listOf(UIPlacementEntry(select.id, visibility = UIPlacementVisibility.Pinned))))
+        }
+        fun leftOf(action: String) = replyAction(action).fetchSemanticsNode().boundsInRoot.left
+        assertTrue(leftOf("selectmessages") < leftOf("copy"))
+        assertTrue(leftOf("copy") < leftOf("more"))
+        replyAction("selectmessages").performClick()
+        rule.runOnIdle { assertEquals(reply, selected); regular.value = true }
+        replyAction("selectmessages").assertDoesNotExist()
+    }
+
     @Test fun reorderedUsageKeepsTheNativeAmountAndOpensItsDetails() {
         val preview = snapshot()
         val footer = preview.layout.overrides.first()
@@ -164,6 +214,31 @@ class ChatPlacementUiTest {
         remove.assertDoesNotExist()
     }
 
+    @Test fun hiddenConversationSurfacesLeaveSendAndInterruptUsable() {
+        source.value = hiddenConversationLayout()
+        for (form in UIPlacementFormFactor.entries) {
+            val shell = ConversationShell(source.value, form)
+            assertTrue(ConversationHeaderAction.entries.all { shell.header.choice(it) == UIPlacementVisibility.Hidden })
+            assertTrue(MessageFooterAction.actions.all { shell.messages.choice(it) == UIPlacementVisibility.Hidden })
+            assertTrue(ComposerTool.entries.all { shell.composer.choice(it) == UIPlacementVisibility.Hidden })
+            assertEquals(UIPlacementVisibility.Hidden, shell.delivery.choice(SecondaryAction.StopBackgroundAndSend))
+            assertEquals(UIPlacementVisibility.Hidden, shell.sidebar.choice(SecondaryAction.ConversationDirectionMark))
+        }
+
+        show()
+        replyAction("copy").assertDoesNotExist()
+        withDescription(R.string.chat_composer_add).assertDoesNotExist()
+        assertSendAndInterrupt()
+    }
+
+    private fun assertSendAndInterrupt() {
+        rule.onNode(hasSetTextAction()).performTextInput("Send this draft")
+        withDescription(persona.core.designsystem.R.string.designsystem_send).performClick()
+        rule.runOnIdle { assertEquals(1, sent); working.value = true }
+        withDescription(persona.core.designsystem.R.string.designsystem_send_stop).performClick()
+        rule.runOnIdle { assertEquals(listOf(session), composer.stopped) }
+    }
+
     @Test fun composerMoreAndPinsRespectWindowScopeAndDoNotControlSendOrStop() {
         source.value = UIPlacementEditorState(snapshot(), UIPlacementAccess.Ready)
         show()
@@ -176,14 +251,8 @@ class ChatPlacementUiTest {
         rule.runOnIdle { assertEquals(1, dictated) }
 
         // Unknown placement IDs for essential controls have no render path, even with a claimed host binding.
-        rule.onNode(hasSetTextAction()).performTextInput("Send this draft")
-        withDescription(persona.core.designsystem.R.string.designsystem_send).performClick()
-        rule.runOnIdle { assertEquals(1, sent); working.value = true }
-        withDescription(persona.core.designsystem.R.string.designsystem_send_stop).performClick()
-        rule.runOnIdle {
-            assertEquals(listOf(session), composer.stopped)
-            regular.value = true
-        }
+        assertSendAndInterrupt()
+        rule.runOnIdle { regular.value = true }
         assertDefault()
     }
 
@@ -300,7 +369,7 @@ class ChatPlacementUiTest {
             reply, streaming = false, usage = usage)
         UserBubbleActionBar(message, menu)
         MessageMenuSheet(menu, writes = true, onQuote = {}, onEdit = {}, onContext = {}, onNotice = {},
-            onForward = { forwarded = it }, onFork = {})
+            onForward = { forwarded = it }, onFork = {}, onSelectMessages = { selected = it })
         ChatComposer(session, draft, working = working.value, sending = false, canClear = false, service = composer,
             onSend = { sent++; draft.value = androidx.compose.ui.text.input.TextFieldValue() }, onCommand = {}, onNotice = {},
             mentions = ComposerMentions(files = listOf("/notes.txt"), cwd = "/", sessions = emptyList(), except = session),

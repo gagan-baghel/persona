@@ -2,8 +2,10 @@ import type { AgentModel, LocalCLIDefault, OrchestratorConfig } from "./launcher
 import { cleanModelId, validModelId } from "./model-id";
 import { modelName } from "./launcher-models";
 import { effortTitle } from "./session-actions";
+import { isOrchestratorModelId } from "./orchestrator-model-id";
 
-const ORCHESTRATOR_MODEL_RE = /^gemini-(?:pro-)?orchestrator(?:-[a-z0-9-]+)?$/i;
+export { isOrchestratorModelId };
+
 const ROLE_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
 const EFFORT_SUFFIX_NAME_RE = /\s*\((?:low|medium|high|xhigh|max)\)\s*$/i;
 
@@ -18,11 +20,6 @@ export interface OrchestratorRoleFamily {
   baseId: string;
   name: string;
   variants: OrchestratorRoleVariant[];
-}
-
-export function isOrchestratorModelId(id: string | undefined | null): boolean {
-  const s = id?.trim() ?? "";
-  return s !== "" && ORCHESTRATOR_MODEL_RE.test(s);
 }
 
 export function isOrchestratorModelRow(

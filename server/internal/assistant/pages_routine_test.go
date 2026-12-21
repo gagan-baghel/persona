@@ -1123,7 +1123,7 @@ func TestPageRoutineRateLimitAndNoPush(t *testing.T) {
 		t.Fatalf("PrepareRun on active page: %v", skipErr)
 	}
 	expectedHeader := prompts.RenderPageRoutineRun(prompts.PageRoutineRun{
-		Language: string(s.Lang(ctx)), PageID: pageID, Title: "Queue Depth", Question: "Queue depth", Display: "number",
+		PageID: pageID, Title: "Queue Depth", Question: "Queue depth", Display: "number",
 	})
 	if header != expectedHeader || !strings.Contains(header, pageID) || !strings.Contains(header, "Queue Depth") || !strings.Contains(header, "Queue depth") || !strings.Contains(header, `{"value":`) {
 		t.Fatalf("unexpected run header: %s", header)

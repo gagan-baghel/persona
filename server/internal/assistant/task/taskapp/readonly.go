@@ -1,6 +1,7 @@
 package taskapp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -38,13 +39,13 @@ func CheckReadonlyReuse(id, continuesWhy string, askedMode *string, capability s
 
 // OwnerReadonlyApproval returns the time of an effective owner decision made after the read-only dispatch.
 // Product policy treats that recorded owner engagement as approval for the supervisor's explicit writable
-// continuation. Agent notes, outcomes, superseded decisions and earlier decisions do not qualify.
+// continuation. Scoped execution decisions are usable only through the matching scope and target check.
 func OwnerReadonlyApproval(rows []db.TodoDecisionRow, readonlyAt time.Time) (time.Time, bool) {
 	if readonlyAt.IsZero() {
 		return time.Time{}, false
 	}
 	for _, row := range rows {
-		if row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
+		if row.ExecutionMode != "" || row.SupersededBy != "" || !row.CreatedAt.UTC().After(readonlyAt) {
 			continue
 		}
 		switch row.Source {
@@ -113,4 +114,19 @@ func CheckPlanBrief(title string, goal, continuesWhy *string, continues bool, do
 	}
 	return "", fmt.Errorf("%s needs %s; nothing was planned. Add them and call task_plan again (a task that takes over from another "+
 		"gives continues and continues_why instead and keeps that task's brief)", kind, strings.Join(missing, " and "))
+}
+
+// ReadonlyContinuationMode applies only to fresh dispatch. A running sandbox never changes mode.
+func ReadonlyContinuationMode(stopped, independent, supervisorWithinCeiling, trusted bool) bool {
+	return stopped && independent && supervisorWithinCeiling && trusted
+}
+
+type auditedStartKey struct{}
+
+func WithAuditedStart(ctx context.Context, machine string) context.Context {
+	return context.WithValue(ctx, auditedStartKey{}, machine)
+}
+func AuditedStartMachine(ctx context.Context) string {
+	m, _ := ctx.Value(auditedStartKey{}).(string)
+	return m
 }

@@ -13,8 +13,10 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -31,15 +33,23 @@ class Hub:
         # PORT=0: the hub binds a free port itself and prints it. A port chosen here and handed over could be taken by
         # another suite of the shard in between, and the calls then reached that suite's hub with its own scenario.
         self.base = None
-        self.log = tempfile.NamedTemporaryFile(prefix="readiness-mock-", suffix=".log")
+        # delete=False: output() reads the log by name while the hub writes it, and Windows refuses to open a
+        # self-deleting NamedTemporaryFile a second time; stop() removes it (#32412).
+        self.log = tempfile.NamedTemporaryFile(prefix="readiness-mock-", suffix=".log", delete=False)
         clean = {k: v for k, v in os.environ.items() if not k.startswith("MOCK_")}
         self.process = subprocess.Popen(["python3", "-I", str(HERE / "mock_hub.py")],
                                         env=dict(clean, **env, PORT="0"), stdout=self.log, stderr=self.log)
+        try:
+            self.wait_ready()
+        except BaseException:
+            # The caller never gets this object, so nothing else would stop the hub.
+            self.stop()
+            raise
+
+    def wait_ready(self):
         for _ in range(100):
             if self.process.poll() is not None:
-                out = self.output()[-2000:]
-                self.log.close()
-                raise RuntimeError("mock hub exited: %s" % out)
+                raise RuntimeError("mock hub exited: %s" % self.output()[-2000:])
             if self.base is None:
                 found = re.search(r"^mock hub on 127\.0\.0\.1:(\d+)$", self.output(), re.M)
                 self.base = "http://127.0.0.1:%s" % found.group(1) if found else None
@@ -50,20 +60,15 @@ class Hub:
                 except (URLError, TimeoutError, ConnectionError):
                     pass
             time.sleep(0.1)
-        self.stop()
         raise RuntimeError("mock hub startup timed out")
 
     def output(self):
-        return Path(self.log.name).read_text(errors="replace")
+        return Path(self.log.name).read_text(encoding="utf-8", errors="replace")
 
     def stop(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=5)
+        mock_process.stop(self.process)
         self.log.close()
+        mock_process.remove_log(self.log.name)
 
     def call(self, method, path, body=None, lang=None):
         headers = {"Content-Type": "application/json"}
@@ -88,6 +93,32 @@ def blank(r):
     out = dict(r, checked_at="")
     out["steps"] = [dict(s, occurrence="") if "occurrence" in s else s for s in r["steps"]]
     return out
+
+
+class HubStartTests(unittest.TestCase):
+    def test_a_start_that_fails_stops_the_hub_and_removes_its_log(self):
+        # #32412: a start that raised after Popen left the hub running, since the caller never got the object.
+        started, logs = [], []
+        popen, named = subprocess.Popen, tempfile.NamedTemporaryFile
+
+        def record_popen(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            if "mock_hub.py" in str(process.args):  # not stop()'s taskkill on Windows
+                started.append(process)
+            return process
+
+        def record_log(*args, **kwargs):
+            logs.append(named(*args, **kwargs))
+            return logs[-1]
+
+        with mock.patch.object(subprocess, "Popen", record_popen), \
+                mock.patch.object(tempfile, "NamedTemporaryFile", record_log), \
+                mock.patch.object(Hub, "wait_ready", side_effect=RuntimeError("no port line")):
+            with self.assertRaisesRegex(RuntimeError, "no port line"):
+                Hub()
+        self.assertEqual(len(started), 1)
+        self.assertIsNotNone(started[0].returncode, "the hub outlived its failed start")
+        self.assertFalse(os.path.exists(logs[0].name), "the failed start left its log behind")
 
 
 class ScenarioGoldenTests(unittest.TestCase):

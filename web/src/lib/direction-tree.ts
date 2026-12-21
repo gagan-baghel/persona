@@ -12,6 +12,7 @@ import { api, ApiError } from "./api";
 import { readSidebarConversationTreeEnabled, subscribeSidebarConversationTree } from "./sidebar-conversation-tree";
 import { serverWaitReason, stateName, waitName, type WaitReason } from "./state-labels";
 import type { TodoWaitKind } from "./todo-wait-wire";
+import type { SpaceSupervisorProjection } from "./supervisor-projection-wire";
 import type { TodoResponsible } from "./todos";
 
 export const DIRECTION_TREE_PATH = "/assistant/directions/tree";
@@ -125,19 +126,57 @@ export interface Direction {
   sessions?: DirectionFiledSession[];
 }
 
+export type SpaceSupervisor = Omit<SpaceSupervisorProjection, "tasks" | "counts"> & { tasks: DirectionTask[]; counts: DirectionCounts };
+
 export interface DirectionTree {
+  space_supervisors?: SpaceSupervisor[];
   directions: Direction[];
   conversations?: Direction[];
 }
 
 /** The tree as the hub sent it, with anything missing or malformed made safe to draw. */
 export function normalizeTree(raw: unknown): DirectionTree {
-  const wire = raw as { directions?: unknown; conversations?: unknown } | null;
+  const wire = raw as { directions?: unknown; conversations?: unknown; space_supervisors?: unknown } | null;
   if (!Array.isArray(wire?.directions)) return { directions: [] };
   const directions = normalizeDirections(wire.directions);
   const reserved = new Set(directions.map((d) => d.id));
   const conversations = normalizeDirections(wire.conversations).filter((d) => !d.secretary && !d.external && !reserved.has(d.id));
-  return { directions, ...(conversations.length ? { conversations } : {}) };
+  const spaces = normalizeSpaceSupervisors(wire.space_supervisors);
+  return { directions, ...(conversations.length ? { conversations } : {}), ...(spaces.length ? { space_supervisors: spaces } : {}) };
+}
+
+/** Space rows keep their generated contract and never enter direction/sidebar helpers. */
+function normalizeSpaceSupervisors(raw: unknown): SpaceSupervisor[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((row): row is SpaceSupervisorProjection => Boolean(row) && row.scope === "space" && typeof row.id === "string" && Boolean(row.id) && typeof row.space_slug === "string" && Boolean(row.space_slug))
+    .map((row) => {
+      const normalized = normalizeDirections([row])[0];
+      // Private rows carry only state signals. Never draw accidental details from a newer peer.
+      return {
+        id: row.id,
+        scope: row.scope,
+        space_slug: row.space_slug,
+        ...(row.private === true ? { private: true } : {}),
+        name: row.private ? "" : normalized.name,
+        counts: normalized.counts,
+        running: normalized.running,
+        tasks: row.private ? [] : normalized.tasks ?? [],
+        ...(!row.private && row.progress ? { progress: normalizeSpaceProgress(row.progress) } : {}),
+      };
+    });
+}
+
+function normalizeSpaceProgress(raw: unknown): SpaceSupervisorProjection["progress"] {
+  if (!raw || typeof raw !== "object") return undefined;
+  const progress = raw as Partial<Record<keyof NonNullable<SpaceSupervisorProjection["progress"]>, unknown>>;
+  if (typeof progress.at !== "string") return undefined;
+  return {
+    at: progress.at,
+    ...(typeof progress.reached === "string" ? { reached: progress.reached } : {}),
+    ...(typeof progress.doing === "string" ? { doing: progress.doing } : {}),
+    ...(typeof progress.needs_you === "string" ? { needs_you: progress.needs_you } : {}),
+    ...(Array.isArray(progress.links) ? { links: progress.links.filter((link): link is string => typeof link === "string") } : {}),
+  };
 }
 
 function normalizeDirections(list: unknown): Direction[] {

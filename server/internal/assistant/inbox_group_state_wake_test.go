@@ -367,13 +367,13 @@ func TestInboxGroupStateWakeRepliedRejectsStaleLast(t *testing.T) {
 // inboxGroupStateWakeBlockingSessionHub holds one session lookup outside the fake's lock, so a test can deliver a new
 // source reply while an older no-draft sweep is deciding what to do.
 type inboxGroupStateWakeBlockingSessionHub struct {
-	Hub
+	Hub     Hub
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (h *inboxGroupStateWakeBlockingSessionHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *inboxGroupStateWakeBlockingSessionHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionGet {
 		h.once.Do(func() { close(h.entered) })
 		select {
@@ -402,7 +402,7 @@ func TestInboxGroupStateWakeOldSweepDoesNotSettleNewReply(t *testing.T) {
 	h.Service.inbox.mu.Unlock()
 
 	blocking := &inboxGroupStateWakeBlockingSessionHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
-	h.Service.hub = blocking
+	h.Service.hub = &hubOver{Hub: h.f, deviceCall: blocking.deviceCall}
 	swept := make(chan struct{})
 	go func() {
 		h.Service.sweepInboxAgents(ctx, InboxAgentConfig{Enabled: true}, time.Now())
@@ -444,13 +444,13 @@ func TestInboxGroupStateWakeOldSweepDoesNotSettleNewReply(t *testing.T) {
 // sweep asks for it after it has copied the turn (isWorkMachine, the timeout's words) and before it settles, so a test
 // can deliver a new source reply there; later hellos pass.
 type inboxGroupStateWakeBlockingHelloHub struct {
-	Hub
+	Hub     Hub
 	armed   atomic.Bool
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (h *inboxGroupStateWakeBlockingHelloHub) Hello(ctx context.Context) (Hello, error) {
+func (h *inboxGroupStateWakeBlockingHelloHub) hello(ctx context.Context) (Hello, error) {
 	if h.armed.CompareAndSwap(true, false) {
 		close(h.entered)
 		select {
@@ -488,7 +488,7 @@ func TestInboxGroupStateWakeOldTimeoutSweepDoesNotSettleNewReply(t *testing.T) {
 
 	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
 	blocking.armed.Store(true)
-	h.Service.hub = blocking
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	swept := make(chan struct{})
 	go func() {
 		h.Service.sweepInboxAgents(ctx, cfg, time.Now())

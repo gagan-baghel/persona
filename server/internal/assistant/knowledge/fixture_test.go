@@ -59,6 +59,11 @@ type fakeHub struct {
 	daySent  func(assistantwire.KBDayParams) (assistantwire.KBDayResult, error) // DaySent; nil: no recording module
 	// sentMarks: DaySent is the root's own (rootDayHub), the day with the owner's sends marked from the store's ledger.
 	sentMarks bool
+	// topicsOn is what TopicsNow answers (the topics are off unless a test turns them on).
+	topicsOn bool
+	// ownerLang is what OwnerLanguage answers once a test sets it (setOwnerLanguage); until then the hub's default.
+	ownerLang    i18n.Lang
+	ownerLangSet bool
 }
 
 var _ Host = (*fakeHub)(nil)
@@ -179,7 +184,22 @@ func (f *fakeHub) Connected() bool {
 func (f *fakeHub) EventPublisher() EventPublisher { return nil }
 
 func (f *fakeHub) Owner(ctx context.Context) string { return f.Hello(ctx).Owner }
-func (f *fakeHub) OwnerLanguage() i18n.Lang         { return i18n.Default }
+
+func (f *fakeHub) OwnerLanguage() i18n.Lang {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ownerLangSet {
+		return f.ownerLang
+	}
+	return i18n.Default
+}
+
+// setOwnerLanguage has OwnerLanguage answer l from now on, "" (no language) included.
+func (f *fakeHub) setOwnerLanguage(l i18n.Lang) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ownerLang, f.ownerLangSet = l, true
+}
 
 // SavedZone and SavedOwnerAliases cannot be read while the database is down (a kbStore that is), as the root reads
 // the saved settings from it.
@@ -230,8 +250,18 @@ func (f *fakeHub) setOwnerAliases(aliases ...string) {
 	f.mu.Unlock()
 }
 
-func (f *fakeHub) RequestCtxLang(ctx context.Context) i18n.Lang { return f.Lang(ctx) }
-func (f *fakeHub) TopicsNow() bool                              { return false }
+func (f *fakeHub) TopicsNow() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.topicsOn
+}
+
+// setTopics turns the topics on or off, as the assistant's setting does.
+func (f *fakeHub) setTopics(on bool) {
+	f.mu.Lock()
+	f.topicsOn = on
+	f.mu.Unlock()
+}
 func (f *fakeHub) ModuleSwitch() moduleswitch.Set {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -283,6 +313,11 @@ func (f *fakeHub) TaskLessonRoutes(func(http.ResponseWriter, *http.Request) *kb.
 // HistoryNotice pushes the notice through the fake base (Pushes), as the root pushes it with the import's card.
 func (f *fakeHub) HistoryNotice(ctx context.Context, title, body string) {
 	f.Push(ctx, assistantwire.Notification{Subtitle: "Persona", Title: title, Body: body})
+}
+
+func (f *fakeHub) OutageNotice(ctx context.Context, id, title, body string) error {
+	f.Push(ctx, assistantwire.Notification{ID: id, Title: title, Body: body})
+	return nil
 }
 
 // settingsDown: the saved settings cannot be read, the database (a kbStore) being down.

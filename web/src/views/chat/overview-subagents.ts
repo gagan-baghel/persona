@@ -145,12 +145,20 @@ export function collectOverviewSubagents(params: {
   const embedded = session.subagents ?? [];
   const embeddedById = new Map<string, string>();
   const embeddedSessionIds = new Set<string>();
+  const embeddedAgyUuids = new Set<string>();
+  const agyParent = parentAgent.agent === "agy" || parentAgent.agent === "agy2" || parentAgent.agent === "antigravity-desktop";
+  const agyEmbeddedUuidRe = /@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+  const agyStandaloneUuidRe = /^(?:agy2?|desktop-agy)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
   for (const entry of embedded) {
     const entrySid = entry.session_id || `${sid}@${entry.id}`;
     const k = rowKey(mid, entrySid);
     embeddedById.set(entry.id, k);
     embeddedById.set(entrySid, k);
     embeddedSessionIds.add(entrySid);
+    if (agyParent) {
+      const m = agyEmbeddedUuidRe.exec(entrySid);
+      if (m) embeddedAgyUuids.add(m[1].toLowerCase());
+    }
   }
 
   const out: OverviewSubagentItem[] = [];
@@ -189,7 +197,13 @@ export function collectOverviewSubagents(params: {
   }
 
   for (const child of standalone.values()) {
-    if (child.machine_id === mid && embeddedSessionIds.has(child.session_id)) continue;
+    if (child.machine_id === mid) {
+      if (embeddedSessionIds.has(child.session_id)) continue;
+      if (embeddedAgyUuids.size > 0) {
+        const m = agyStandaloneUuidRe.exec(child.session_id);
+        if (m && embeddedAgyUuids.has(m[1].toLowerCase())) continue;
+      }
+    }
     const status = standaloneSubagentStatus(child, interactions);
     const active = status === "running" || status === "needs_you";
     const childAgent = sessionAgent(child);

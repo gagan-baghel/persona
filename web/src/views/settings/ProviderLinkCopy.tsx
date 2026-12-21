@@ -46,16 +46,16 @@ export function ProviderLinkCopy({ provider, onClose }: { provider: LinkSource |
       }
     >
       <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1.5 text-[12.5px] leading-relaxed text-ink-2">
+        <div className="flex flex-col gap-1.5 text-meta leading-relaxed text-ink-2">
           <p>{t("settings-providerlink.intro", { name: provider ? providerTitle(provider) : "" })}</p>
           {built?.fit === "ids" && <p>{t("settings-providerlink.fit_ids")}</p>}
           {built?.fit === "none" && <p>{t("settings-providerlink.fit_none")}</p>}
-          <p className="text-[11.5px] text-ink-3">{t("settings-providerlink.paste")}</p>
+          <p className="text-submeta text-ink-3">{t("settings-providerlink.paste")}</p>
         </div>
         <div className="flex items-center gap-3 rounded-card bg-surface p-3 shadow-btn">
           <span className="min-w-0 flex-1">
-            <span className="block text-[13px] text-ink">{t("settings-providerlink.key_switch")}</span>
-            <span className="mt-0.5 block text-[11.5px] leading-relaxed text-ink-3">{t("settings-providerlink.key_switch_hint")}</span>
+            <span className="block text-meta text-ink">{t("settings-providerlink.key_switch")}</span>
+            <span className="mt-0.5 block text-submeta leading-relaxed text-ink-3">{t("settings-providerlink.key_switch_hint")}</span>
           </span>
           <Switch on={withKey} onChange={(on) => (on ? setWithKey(true) : forget())} label={t("settings-providerlink.key_switch")} />
         </div>
@@ -63,9 +63,9 @@ export function ProviderLinkCopy({ provider, onClose }: { provider: LinkSource |
           <>
             <div>
               <SecretField label="API Key" value={key} onChange={setKey} placeholder={t("settings-providerwizard.key_paste")} />
-              {keyBad && <p role="alert" className="mt-1 text-[11px] leading-relaxed text-red">{t("settings-providerlink.key_invalid")}</p>}
+              {keyBad && <p role="alert" className="mt-1 text-submeta leading-relaxed text-red">{t("settings-providerlink.key_invalid")}</p>}
             </div>
-            <p role="note" className="flex items-start gap-2 rounded-card bg-orange-tint px-3 py-2.5 text-[12px] leading-relaxed text-ink">
+            <p role="note" className="flex items-start gap-2 rounded-card bg-orange-tint px-3 py-2.5 text-meta leading-relaxed text-ink">
               <Icon name="warning" size={13} stroke={2.2} className="mt-0.5 shrink-0 text-orange" />
               <span className="min-w-0 flex-1">{t("settings-providerlink.key_warning")}</span>
             </p>

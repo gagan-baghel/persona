@@ -171,6 +171,31 @@ func TestIdlePassDoesNotBypassClosedTaskGrace(t *testing.T) {
 	}
 }
 
+func TestDoneCloseFailsClosedWhenActivityUnknown(t *testing.T) {
+	ctx := context.Background()
+	s, f := newTaskService(t)
+	startedTask(t, s, f)
+	old := time.Now().Add(-2 * time.Hour)
+	row := idleAgent(old)
+	row.Status, row.State, row.SessionID, row.Work = proto.StatusDone, proto.StateIdle, "activity-a", &proto.WorkState{Phase: proto.WorkDone}
+	f.setSessions("box", row)
+
+	st := newSettingsFaultStore()
+	st.failRead = taskActivityKey
+	s.setStore(func() Store { return st })
+	s.taskActivity.mu.Lock()
+	s.taskActivity.loaded, s.taskActivity.times = false, nil
+	s.taskActivity.mu.Unlock()
+	seen := idleSeen{{"box", "activity-a"}: old, idlePrimed("box"): time.Now()}
+
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f)
+
+	st.failRead = ""
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f, "activity-a")
+}
+
 func TestClosedTaskAgentWaitsForOwnerThenArchivesWithReason(t *testing.T) {
 	for _, accepted := range []bool{true, false} {
 		t.Run(map[bool]string{true: "completed", false: "cancelled"}[accepted], func(t *testing.T) {
@@ -255,6 +280,7 @@ func TestAcceptedPlannedTaskStaysClosedWhenOwnerChatsDirectly(t *testing.T) {
 		t.Fatal("fixture is not a planned task")
 	}
 	agentTurn(s, f, proto.StatusIdle, "READY", 0)
+	reportCleanFindings(t, s, todo)
 	reviewed := make(chan error, 1)
 	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": reviewAccepted, "note": "Disposable lifecycle probe", "checks": completeReviewChecks(todo)})
 	go func() {

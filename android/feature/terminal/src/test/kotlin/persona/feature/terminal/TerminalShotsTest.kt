@@ -49,14 +49,14 @@ class TerminalShotsTest {
     private fun out(): File = File(System.getProperty("persona.shots") ?: "build/i18n-shots").also { it.mkdirs() }
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h800dp-xhdpi")
-    @Test fun simplifiedChinese() = shots("zh", polling = "每秒读一次屏幕", offline = "连不上 hub，显示的是上次画面", settings = "显示设置", wrap = "自动换行")
+    @Test fun simplifiedChinese() = shots("zh", polling = "每秒读一次屏幕", offline = "连不上 Persona 服务器，显示的是上次画面", settings = "显示设置", wrap = "自动换行")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")
-    @Test fun english() = shots("en", polling = "Updates every second", offline = "Can't reach the hub; showing the last screen",
+    @Test fun english() = shots("en", polling = "Updates every second", offline = "Can't reach the Persona server; showing the last screen",
         settings = "Display settings", wrap = "Wrap lines")
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h800dp-xhdpi")
-    @Test fun japanese() = shots("ja", polling = "画面を毎秒読み込み中", offline = "ハブに接続できません。前回の画面を表示しています",
+    @Test fun japanese() = shots("ja", polling = "画面を毎秒読み込み中", offline = "Persona サーバーに接続できません。前回の画面を表示しています",
         settings = "表示設定", wrap = "自動折り返し")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")

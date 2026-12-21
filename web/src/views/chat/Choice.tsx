@@ -1,9 +1,10 @@
 // A question's option, as the question card and "Change answer" (Delegated.tsx) draw it.
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { optionDisplay } from "../../lib/tool-detail";
 import { cx, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { RecommendedTag } from "../../ui/RecommendedTag";
+import { cardLinkWords, mayHoldLinks } from "./card-links";
 
 export interface DigitHintProps {
   n: number;
@@ -70,6 +71,10 @@ export interface ChoiceProps {
   onChange?: (next: boolean) => void;
 }
 
+// The terminal dialog's look: an option's name, and its description under it (with or without links).
+const DIALOG_NAME = "block text-[13px] transition-colors";
+const DIALOG_DESC = "block text-[12px] leading-snug text-ink-3";
+
 export function Choice({
   on,
   multi,
@@ -91,6 +96,7 @@ export function Choice({
 }: ChoiceProps) {
   const shown = parseLabel ? parseLabel(label) : optionDisplay(label);
   const isRecommended = recommended ?? Boolean(shown.recommended);
+  const wordsId = useId();
   const handleClick = () => {
     if (disabled) return;
     onClick?.();
@@ -102,6 +108,42 @@ export function Choice({
       {pick && (renderRecommendedTag ? renderRecommendedTag("assistant") : <RecommendedTag assistant />)}
     </>
   );
+  // An option whose words may hold a web address: the button lies under its words instead of around them, so an address
+  // is a link of its own beside the button, never inside it. Pressing the words is pressing the button (they let
+  // presses through); pressing the link opens it and never picks the option; Tab reaches the link after the option.
+  if (mayHoldLinks(shown.text) || mayHoldLinks(desc)) {
+    const press = { type: "button" as const, "aria-pressed": on, "aria-labelledby": wordsId, disabled, onClick: handleClick, ...(marker ? { "data-tap-answer": "" } : {}) };
+    return row ? (
+      <div className={cx("relative flex w-full min-w-0", on && "text-surface", disabled && "opacity-45", className)}>
+        <button {...press} className={cx("touch-hit absolute inset-0 rounded-control transition-colors",
+          on ? "bg-ink" : cx("bg-field enabled:hover:bg-hover", (isRecommended || pick) && "ring-2 ring-inset ring-status-needs"))} />
+        <span id={wordsId} className="pointer-events-none relative flex min-h-11 w-full min-w-0 items-center gap-2.5 px-3 py-1.5 text-left">
+          {hint !== undefined && (renderHint ? renderHint(hint) : <DigitHint n={hint} />)}
+          {multi && <ChoiceMark on={on} multi inverse />}
+          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
+            <span className="min-w-0 text-meta font-semibold [overflow-wrap:anywhere]">{cardLinkWords(shown.text, { inverse: on })}{tags}</span>
+            {desc && <span className={cx("min-w-0 grow text-label [overflow-wrap:anywhere]", on ? "opacity-80" : "text-ink-2")}>{cardLinkWords(desc, { inverse: on })}</span>}
+          </span>
+          {sending && <Spinner />}
+        </span>
+      </div>
+    ) : (
+      <div className={cx("relative -mx-1.5 flex min-w-0", disabled && "opacity-40", className)}>
+        <button {...press} className="touch-hit absolute inset-0 rounded-control transition-colors duration-100 enabled:hover:bg-hover" />
+        <span id={wordsId} className="pointer-events-none relative flex min-w-0 items-start gap-2 px-1.5 py-1.5 text-left">
+          {hint !== undefined && (renderHint ? renderHint(hint) : <DigitHint n={hint} />)}
+          <ChoiceMark on={on} multi={multi} />
+          <span className="min-w-0">
+            <span className={cx(DIALOG_NAME, "[overflow-wrap:anywhere]", on ? "text-ink" : "text-ink-2")}>
+              {cardLinkWords(shown.text)}
+              {tags}
+            </span>
+            {desc && <span className={cx(DIALOG_DESC, "[overflow-wrap:anywhere]")}>{cardLinkWords(desc)}</span>}
+          </span>
+        </span>
+      </div>
+    );
+  }
   if (row) {
     return (
       <button type="button" aria-pressed={on} disabled={disabled} onClick={handleClick} {...(marker ? { "data-tap-answer": "" } : {})}
@@ -130,11 +172,11 @@ export function Choice({
       {hint !== undefined && (renderHint ? renderHint(hint) : <DigitHint n={hint} />)}
       <ChoiceMark on={on} multi={multi} />
       <span className="min-w-0">
-        <span className={cx("block text-[13px] transition-colors", on ? "text-ink" : "text-ink-2")}>
+        <span className={cx(DIALOG_NAME, on ? "text-ink" : "text-ink-2")}>
           {shown.text}
           {tags}
         </span>
-        {desc && <span className="block text-[12px] leading-snug text-ink-3">{desc}</span>}
+        {desc && <span className={DIALOG_DESC}>{desc}</span>}
       </span>
     </button>
   );

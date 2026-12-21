@@ -9,7 +9,7 @@ func (s Session) IsUnanswerableClaudeBg() bool {
 		(s.Capabilities != nil && (s.Capabilities.Terminal || s.Capabilities.Approve)) {
 		return false
 	}
-	if s.Starting || s.State == StateWorking || s.BackgroundWorking || s.BackgroundWaiting || len(s.Background) > 0 {
+	if s.Starting || s.State == StateWorking || s.BackgroundWorking || s.BackgroundWaiting || s.BlockingBackgroundCount() > 0 {
 		return false
 	}
 	for _, child := range s.Subagents {

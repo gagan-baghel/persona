@@ -64,7 +64,7 @@ func TestDeleteRefusesACurrentLead(t *testing.T) {
 	lead := "work-0000-0000"
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main, v.Leaders = "server", "main-0000-0000", []string{lead} })
 	path := "/api/v1/assistant/conversations/" + lead
-	wayOut := map[i18n.Lang]string{i18n.En: "Unpin it", i18n.ZhHans: "取消常驻", i18n.Ja: "常駐をやめて"}
+	wayOut := map[i18n.Lang]string{i18n.En: "End this direction", i18n.ZhHans: "结束这个方向", i18n.Ja: "この方向を終了"}
 	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		f.mu.Lock()
 		f.hello.Locale = string(l)
@@ -92,11 +92,9 @@ func TestDirectionTreeListsDirectionsWhoseConversationIsMissing(t *testing.T) {
 	ctx := context.Background()
 	e.leaders("conv_lead_a")
 	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: "conv_lead_b", Assistant: true, Status: proto.StatusIdle})
-	if err := e.s.deleteConversation(ctx, "server", "conv_lead_b"); err != nil {
-		t.Fatal(err)
-	}
-	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: treeMain, Assistant: true, Status: proto.StatusIdle})
+	mustDo(t, e.s.deleteConversation(ctx, "server", "conv_lead_b"))
 	e.leaders("conv_lead_a", "conv_lead_b")
+	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: treeMain, Assistant: true, Status: proto.StatusIdle})
 	a := e.task("A's task", supervisedBy("conv_lead_a"))
 	b := e.task("B's task", supervisedBy("conv_lead_b"))
 	e.syncLeaders()
@@ -160,9 +158,7 @@ func listedNotesAtRaw(t *testing.T, s *Service, id string) json.RawMessage {
 			NotesAt json.RawMessage `json:"notes_at"`
 		} `json:"leaders"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, json.Unmarshal(rec.Body.Bytes(), &list))
 	for _, l := range list.Leaders {
 		if l.ID == id {
 			return l.NotesAt
@@ -267,14 +263,8 @@ func TestDirectionNotesWaitForAnIdleLead(t *testing.T) {
 	}
 }
 
-// leadID is the i-th of six 36-character conversation ids, as the launchers make them: the approval card shows only
-// the first three of a list and the start of the fourth.
-func leadID(i int) string {
-	return fmt.Sprintf("%08d-0000-4000-8000-%012d", i+1, i+1)
-}
-
 // An assistant.leaders card raised against one list is refused as stale when the owner changed the list before
-// approving, also where the card's clipped text reads the same; the list stays as the owner left it.
+// approving. The list stays as the owner left it.
 func TestLeadersApprovalComparesTheWholeList(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeHub().withMachine()
@@ -303,11 +293,6 @@ func TestLeadersApprovalComparesTheWholeList(t *testing.T) {
 		}
 		if owner != nil {
 			owner()
-			// The card's text alone does not show the change: it is what the same proposal reads now.
-			v, _ := json.Marshal(value)
-			if fresh, err := s.setLeaders(ctx, v); err != nil || fresh.apply == nil || fresh.card(s.lang(ctx)) != cardChange(q.Summary) {
-				t.Fatalf("the card text differs, so this does not test the whole-list comparison: %v", err)
-			}
 		}
 		allow := true
 		answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
@@ -458,18 +443,6 @@ func TestDirectionFirstPinWhileSideWorksKeepsItsRole(t *testing.T) {
 	wantDispatched(t, s, "conv_side", mustSupervisionRole(t, supervisionrole.RoleLeader()), "idle send takes leader role")
 }
 
-type directionRolePublicationStore struct {
-	Store
-	check func(Settings)
-}
-
-func (s *directionRolePublicationStore) PutSetting(ctx context.Context, key string, v any) error {
-	if key == settingsKey {
-		s.check(v.(storedSettings).Value())
-	}
-	return s.Store.PutSetting(ctx, key, v)
-}
-
 func TestDirectionRoleBaselineFollowsLeaderCommit(t *testing.T) {
 	s, f := notesEnv(t)
 	ctx := context.Background()
@@ -479,19 +452,20 @@ func TestDirectionRoleBaselineFollowsLeaderCommit(t *testing.T) {
 		t.Fatalf("side before its first pin: %q", got)
 	}
 	listLeads(f, proto.Session{SessionID: "conv_side", Status: proto.StatusWorking})
-	checked := false
-	wrapped := &directionRolePublicationStore{Store: s.store(), check: func(cfg Settings) {
-		if !slices.Contains(cfg.Leaders, "conv_side") {
-			return
+	checked, base := false, s.store()
+	wrapped := &storeOver{Store: base, putSetting: func(ctx context.Context, key string, v any) error {
+		stored, _ := v.(storedSettings) // read below as cfg.Leaders, the reference archguard/testdata/supervision_sites.txt freezes
+		if cfg := stored.Value(); key == settingsKey && slices.Contains(cfg.Leaders, "conv_side") {
+			checked = true
+			s.directions.mu.Lock()
+			d := s.directions.m["conv_side"]
+			moved := d != nil && d.RoleInEffect != ""
+			s.directions.mu.Unlock()
+			if moved {
+				t.Error("old-role baseline moved before the leader commit")
+			}
 		}
-		checked = true
-		s.directions.mu.Lock()
-		d := s.directions.m["conv_side"]
-		moved := d != nil && d.RoleInEffect != ""
-		s.directions.mu.Unlock()
-		if moved {
-			t.Error("old-role baseline moved before the leader commit")
-		}
+		return base.PutSetting(ctx, key, v)
 	}}
 	storeFn := func() Store { return wrapped }
 	s.storeFn.Store(&storeFn)

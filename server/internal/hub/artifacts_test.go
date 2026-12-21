@@ -25,52 +25,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
-
-func TestArtifactsExactCSPHeadersPerNetworkLevel(t *testing.T) {
-	const sitePrefix = "https://pages.example.com/s/testtoken123456789012345678901234567890123/"
-	cdns := defaultArtifactCDNHosts()
-
-	wantOffline := "default-src 'none'; script-src " + sitePrefix + " 'unsafe-inline'; style-src " + sitePrefix + " 'unsafe-inline'; img-src " + sitePrefix + " data: blob:; font-src " + sitePrefix + " data:; media-src " + sitePrefix + " data: blob:; connect-src " + sitePrefix + "; form-action " + sitePrefix + "; frame-src 'none'; object-src 'none'; base-uri " + sitePrefix + "; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
-	if got := buildArtifactCSP(sitePrefix, artifactNetOffline, false, cdns, "'none'", false); got != wantOffline {
-		t.Fatalf("offline CSP mismatch:\ngot:  %s\nwant: %s", got, wantOffline)
-	}
-
-	cdnStr := strings.Join(cdns, " ")
-	wantStandard := "default-src 'none'; script-src " + sitePrefix + " 'unsafe-inline' " + cdnStr + "; style-src " + sitePrefix + " 'unsafe-inline' https://fonts.googleapis.com " + cdnStr + "; img-src " + sitePrefix + " data: blob: https:; font-src " + sitePrefix + " data: https://fonts.gstatic.com " + cdnStr + "; media-src " + sitePrefix + " data: blob: https:; connect-src " + sitePrefix + "; form-action " + sitePrefix + "; frame-src 'none'; object-src 'none'; base-uri " + sitePrefix + "; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
-	if got := buildArtifactCSP(sitePrefix, artifactNetStandard, false, cdns, "'none'", false); got != wantStandard {
-		t.Fatalf("standard CSP mismatch:\ngot:  %s\nwant: %s", got, wantStandard)
-	}
-
-	wantOpen := "default-src " + sitePrefix + " https: data: blob:; script-src " + sitePrefix + " 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src " + sitePrefix + " 'unsafe-inline' https: data:; img-src " + sitePrefix + " https: data: blob:; font-src " + sitePrefix + " https: data:; media-src " + sitePrefix + " https: data: blob:; connect-src " + sitePrefix + " https: wss:; form-action " + sitePrefix + " https:; frame-src https:; object-src 'none'; base-uri " + sitePrefix + "; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
-	if got := buildArtifactCSP(sitePrefix, artifactNetOpen, false, cdns, "'none'", false); got != wantOpen {
-		t.Fatalf("open CSP mismatch:\ngot:  %s\nwant: %s", got, wantOpen)
-	}
-
-	// Downloads toggle appends allow-downloads only when explicitly enabled.
-	withDL := buildArtifactCSP(sitePrefix, artifactNetStandard, true, cdns, "'none'", false)
-	if !strings.HasSuffix(withDL, " allow-downloads") {
-		t.Fatalf("expected allow-downloads suffix, got: %s", withDL)
-	}
-	// Pages have the publishing origin (page storage, #26565) but never navigate their opener's top window.
-	if !strings.Contains(withDL, "sandbox allow-scripts allow-same-origin ") || strings.Contains(withDL, "allow-top-navigation") {
-		t.Fatalf("CSP must include allow-same-origin and never allow-top-navigation: %s", withDL)
-	}
-
-	// Preview CSP restricts frame-ancestors to exact configured App origins and strips popups/downloads.
-	previewPrefix := "https://pages.example.com/p/prevtoken123456789012345678901234567890123/"
-	previewCSP := buildArtifactCSP(previewPrefix, artifactNetStandard, true, cdns, "https://app.example.com https://hub.example.com:8443", true)
-	if !strings.Contains(previewCSP, "frame-ancestors https://app.example.com https://hub.example.com:8443;") {
-		t.Fatalf("preview CSP missing exact frame-ancestors: %s", previewCSP)
-	}
-	if strings.Contains(previewCSP, "allow-downloads") || strings.Contains(previewCSP, "allow-popups") || !strings.HasSuffix(previewCSP, "sandbox allow-scripts allow-same-origin allow-forms allow-modals") {
-		t.Fatalf("preview CSP too permissive: %s", previewCSP)
-	}
-}
 
 func TestArtifactsEndToEndServingIsolationHKDFAndHumanOnly(t *testing.T) {
 	h, srv, store := newBusHub(t)
@@ -114,7 +74,7 @@ func TestArtifactsEndToEndServingIsolationHKDFAndHumanOnly(t *testing.T) {
 		req := httptest.NewRequest(method, "https://"+host+path, bytes.NewReader(body))
 		req.Host = host
 		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		}
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
@@ -363,80 +323,6 @@ func TestArtifactsEndToEndServingIsolationHKDFAndHumanOnly(t *testing.T) {
 	}
 }
 
-func TestArtifactsSecretScanAndBundleValidation(t *testing.T) {
-	// Secret-looking content detection produces masked warnings.
-	findings := scanArtifactSecrets([]artifactFileInput{
-		{Path: "index.html", ContentType: "text/html; charset=utf-8", Bytes: []byte("<html>\nconst k = 'ghp_1234567890abcdef1234567890abcdef1234';\n</html>")},
-		{Path: "key.txt", ContentType: "text/plain; charset=utf-8", Bytes: []byte("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQE...")},
-	})
-	if len(findings) < 2 {
-		t.Fatalf("expected >= 2 secret findings, got %+v", findings)
-	}
-	for _, f := range findings {
-		if strings.Contains(f.Snippet, "1234567890abcdef1234567890abcdef") {
-			t.Fatalf("secret snippet was not masked: %+v", f)
-		}
-	}
-
-	// Path traversal, disallowed extension, and credential filename must be rejected.
-	limits := defaultArtifactLimits()
-	for _, bad := range []artifactFileInput{
-		{Path: "../etc/passwd", Bytes: []byte("x")},
-		{Path: "script.sh", Bytes: []byte("#!/bin/sh")},
-		{Path: ".env", Bytes: []byte("SECRET=1")},
-		{Path: "nested/id_rsa", Bytes: []byte("key")},
-	} {
-		files := []artifactFileInput{
-			{Path: "index.html", Bytes: []byte("<html></html>")},
-			bad,
-		}
-		if _, _, err := validateArtifactFiles(files, limits, "path"); err == nil {
-			t.Errorf("expected validation error for bad file %q, got nil", bad.Path)
-		}
-	}
-
-	// Root-relative /assets/ path emits a non-blocking warning in path mode.
-	_, warnings, err := validateArtifactFiles([]artifactFileInput{
-		{Path: "index.html", Bytes: []byte(`<script src="/assets/index-abc.js"></script>`)},
-		{Path: "assets/index-abc.js", Bytes: []byte(`console.log(1)`)},
-	}, limits, "path")
-	if err != nil {
-		t.Fatalf("validateArtifactFiles valid: %v", err)
-	}
-	foundAbsWarn := false
-	for _, w := range warnings {
-		if w.Kind == "absolute_asset_path" {
-			foundAbsWarn = true
-		}
-	}
-	if !foundAbsWarn {
-		t.Fatalf("expected absolute_asset_path warning in path mode, got %+v", warnings)
-	}
-}
-
-func TestArtifactsRateLimitExcludesSubresources(t *testing.T) {
-	var lim artifactIngress
-	now := time.Unix(1700000000, 0)
-	limits := defaultArtifactLimits()
-	limits.RateLimitIPPerMin = 60
-	limits.RateLimitTokenPerMin = 120
-
-	// 50 asset requests must NOT exhaust the HTML page-open bucket.
-	for i := range 50 {
-		rel, ok := lim.enter("2001:db8:abcd:0012::"+fmt.Sprintf("%x", i+1), "tokhash", false, limits, now)
-		if !ok {
-			t.Fatalf("asset request %d unexpectedly rate-limited", i)
-		}
-		rel()
-	}
-	// HTML page open must still succeed immediately afterwards.
-	rel, ok := lim.enter("2001:db8:abcd:0012::99", "tokhash", true, limits, now)
-	if !ok {
-		t.Fatalf("HTML page open after 50 assets should not be rate-limited")
-	}
-	rel()
-}
-
 func TestArtifactsHumanOnlyRefusalsAllSixActionsAndBus(t *testing.T) {
 	h, srv, store := newBusHub(t)
 	ctx := t.Context()
@@ -503,7 +389,7 @@ func TestArtifactsHumanOnlyRefusalsAllSixActionsAndBus(t *testing.T) {
 		req := httptest.NewRequest(method, "https://app.example.com"+path, bytes.NewReader(body))
 		req.Host = "app.example.com"
 		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		}
 		if ct != "" {
 			req.Header.Set("Content-Type", ct)
@@ -703,8 +589,7 @@ func TestArtifactsInteractionResolveAutoUpdateBoundariesAndCrossOwner(t *testing
 		body, _ := json.Marshal(res)
 		req := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/interactions/"+ixID+"/resolve", bytes.NewReader(body))
 		req.Host = "app.example.com"
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		w := httptest.NewRecorder()
 		srv.Config.Handler.ServeHTTP(w, req)
 		return w
@@ -737,7 +622,7 @@ func TestArtifactsInteractionResolveAutoUpdateBoundariesAndCrossOwner(t *testing
 	// Cross-owner isolation: Owner B cannot read or mutate Owner A's artifact.
 	reqB := httptest.NewRequest(http.MethodGet, "https://app.example.com/api/v1/artifacts/"+resolvedOut.ArtifactID, nil)
 	reqB.Host = "app.example.com"
-	reqB.Header.Set("Authorization", "Bearer "+tokB)
+	reqB.Header = http.Header{"Authorization": {"Bearer " + tokB}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	wb := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(wb, reqB)
 	if wb.Code != http.StatusNotFound {
@@ -857,8 +742,7 @@ func TestArtifactsAdminTokenlessPauseForceOfflineAndLogMasking(t *testing.T) {
 	humanTok := artifactTestDevice(t, store, db.DeviceToken{Name: "web", Kind: "web", Role: roleFull})
 	draftReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts?title=SecretLinkSite", strings.NewReader("<!doctype html><html><body>Live</body></html>"))
 	draftReq.Host = "app.example.com"
-	draftReq.Header.Set("Authorization", "Bearer "+humanTok)
-	draftReq.Header.Set("Content-Type", "text/html")
+	draftReq.Header = http.Header{"Authorization": {"Bearer " + humanTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"text/html"}}
 	dw := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(dw, draftReq)
 	if dw.Code != http.StatusCreated {
@@ -880,8 +764,7 @@ func TestArtifactsAdminTokenlessPauseForceOfflineAndLogMasking(t *testing.T) {
 	})
 	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+dOut.Draft.DraftID+"/publish", bytes.NewReader(pubBody))
 	pubReq.Host = "app.example.com"
-	pubReq.Header.Set("Authorization", "Bearer "+humanTok)
-	pubReq.Header.Set("Content-Type", "application/json")
+	pubReq.Header = http.Header{"Authorization": {"Bearer " + humanTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	pw := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(pw, pubReq)
 	if pw.Code != http.StatusOK {
@@ -1004,7 +887,7 @@ func TestArtifactsQuotasAndZipBomb(t *testing.T) {
 	_ = zw.Close()
 
 	tight := ArtifactsLimitsConfig{MaxSiteBytes: 64 << 10, MaxFileBytes: 64 << 10, MaxFilesPerSite: 10}
-	if _, err := extractArtifactZip(zb.Bytes(), tight); err == nil {
+	if _, err := artifactrules.ExtractZip(zb.Bytes(), artifactBundleLimits(tight)); err == nil {
 		t.Fatalf("expected zip bomb / oversized entry error, got nil")
 	}
 
@@ -1032,8 +915,7 @@ func TestArtifactsQuotasAndZipBomb(t *testing.T) {
 	postDraft := func(html string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts?title=Q", strings.NewReader(html))
 		req.Host = "app.example.com"
-		req.Header.Set("Authorization", "Bearer "+humanTok)
-		req.Header.Set("Content-Type", "text/html")
+		req.Header = http.Header{"Authorization": {"Bearer " + humanTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"text/html"}}
 		w := httptest.NewRecorder()
 		srv.Config.Handler.ServeHTTP(w, req)
 		return w
@@ -1075,8 +957,7 @@ func TestArtifactsQuotasAndZipBomb(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+d.Draft.DraftID+"/publish", bytes.NewReader(body))
 		req.Host = "app.example.com"
-		req.Header.Set("Authorization", "Bearer "+humanTok)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + humanTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		pw := httptest.NewRecorder()
 		srv.Config.Handler.ServeHTTP(pw, req)
 		return pw
@@ -1105,8 +986,7 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	humanTok := artifactTestDevice(t, store, db.DeviceToken{Name: "web", Kind: "web", Role: roleFull})
 	draftReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts?title=MeshSite", strings.NewReader("<!doctype html><html><body>FromCenter</body></html>"))
 	draftReq.Host = "app.example.com"
-	draftReq.Header.Set("Authorization", "Bearer "+humanTok)
-	draftReq.Header.Set("Content-Type", "text/html")
+	draftReq.Header = http.Header{"Authorization": {"Bearer " + humanTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"text/html"}}
 	dw := httptest.NewRecorder()
 	centerSrv.Config.Handler.ServeHTTP(dw, draftReq)
 	if dw.Code != http.StatusCreated {
@@ -1128,8 +1008,7 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	})
 	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+dOut.Draft.DraftID+"/publish", bytes.NewReader(pubBody))
 	pubReq.Host = "app.example.com"
-	pubReq.Header.Set("Authorization", "Bearer "+humanTok)
-	pubReq.Header.Set("Content-Type", "application/json")
+	pubReq.Header = http.Header{"Authorization": {"Bearer " + humanTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	pw := httptest.NewRecorder()
 	centerSrv.Config.Handler.ServeHTTP(pw, pubReq)
 	if pw.Code != http.StatusOK {
@@ -1159,9 +1038,9 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	member.mesh.running = true
 	member.mesh.group = meshGroup{Center: "center-hub", Term: 1}
 	setAdmin(member, AdminConfig{Access: accessAny})
-	link := &peerLink{h: member, hubID: "center-hub", ctx: ctx}
+	link := &peerLink{H: member, HubID: "center-hub", Ctx: ctx}
 	member.setupPeerHTTP(link)
-	link.proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
+	link.Proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
 		rw := httptest.NewRecorder()
 		center.servePeerHTTP(rw, req)
 		return rw.Result(), nil
@@ -1187,8 +1066,7 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	delBody, _ := json.Marshal(map[string]any{"expected_revision": pOut.Artifact.Revision})
 	delReq := httptest.NewRequest(http.MethodDelete, "https://app.example.com/api/v1/artifacts/"+pOut.Artifact.ArtifactID, bytes.NewReader(delBody))
 	delReq.Host = "app.example.com"
-	delReq.Header.Set("Authorization", "Bearer "+humanTok)
-	delReq.Header.Set("Content-Type", "application/json")
+	delReq.Header = http.Header{"Authorization": {"Bearer " + humanTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	dw2 := httptest.NewRecorder()
 	centerSrv.Config.Handler.ServeHTTP(dw2, delReq)
 	if dw2.Code != http.StatusOK {
@@ -1271,7 +1149,7 @@ func TestArtifactsPermanentDeleteUniform404GCAndAudit(t *testing.T) {
 		req := httptest.NewRequest(method, "https://"+host+path, bytes.NewReader(body))
 		req.Host = host
 		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		}
 		if ct != "" {
 			req.Header.Set("Content-Type", ct)
@@ -1454,7 +1332,9 @@ func TestArtifactsPermanentDeleteUniform404GCAndAudit(t *testing.T) {
 		gotHdr := got.Header().Clone()
 		wantHdr := want.Header().Clone()
 		gotHdr.Del("X-Request-Id")
+		gotHdr.Del("X-Persona-Trace-Id")
 		wantHdr.Del("X-Request-Id")
+		wantHdr.Del("X-Persona-Trace-Id")
 		if fmt.Sprintf("%v", gotHdr) != fmt.Sprintf("%v", wantHdr) {
 			t.Fatalf("%s: header mismatch got=%v want=%v", label, gotHdr, wantHdr)
 		}
@@ -1668,8 +1548,7 @@ func TestArtifactsAdminPermanentDeleteAuditAndOwnerNotification(t *testing.T) {
 	draftReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts?title="+strings.ReplaceAll(pageTitle, " ", "%20"),
 		strings.NewReader("<!doctype html><html><body>AdminDeleteTest</body></html>"))
 	draftReq.Host = "app.example.com"
-	draftReq.Header.Set("Authorization", "Bearer "+tokA)
-	draftReq.Header.Set("Content-Type", "text/html")
+	draftReq.Header = http.Header{"Authorization": {"Bearer " + tokA}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"text/html"}}
 	dw := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(dw, draftReq)
 	if dw.Code != http.StatusCreated {
@@ -1691,8 +1570,7 @@ func TestArtifactsAdminPermanentDeleteAuditAndOwnerNotification(t *testing.T) {
 	})
 	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+dOut.Draft.DraftID+"/publish", bytes.NewReader(pubBody))
 	pubReq.Host = "app.example.com"
-	pubReq.Header.Set("Authorization", "Bearer "+tokA)
-	pubReq.Header.Set("Content-Type", "application/json")
+	pubReq.Header = http.Header{"Authorization": {"Bearer " + tokA}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	pw := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(pw, pubReq)
 	if pw.Code != http.StatusOK {
@@ -1837,11 +1715,11 @@ func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
 		MachineID:      "mac-solo",
 		ConversationID: "conv-solo",
 		Interactive:    true,
-		Title:          "Solo Page",
 		Files:          []assistantwire.ArtifactFileEntry{{Path: "index.html", SHA256: hHex, SizeBytes: int64(len(htmlBytes)), ContentType: "text/html; charset=utf-8"}},
+		Title:          strings.Repeat("页", 67), Summary: strings.Repeat("摘", 334), // 201 and 1002 bytes: each cap ends inside a character
 	})
-	if err != nil {
-		t.Fatalf("single-owner auto-bind draft submit failed: %v", err)
+	if err != nil || draftRes.Title != strings.Repeat("页", 66) || draftRes.Summary != strings.Repeat("摘", 333) {
+		t.Fatalf("single-owner auto-bind draft submit = (%d-byte title, %d-byte summary, %v), want both cut at a character", len(draftRes.Title), len(draftRes.Summary), err)
 	}
 	audits, err := store.ManagerOwnerBindingAudits(ctx, issuer, assistantwire.AssistantID)
 	if err != nil || len(audits) != 1 || audits[0].Administrator != db.ManagerBindingActorAuto {
@@ -1858,8 +1736,7 @@ func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
 	})
 	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+string(draftRes.DraftID)+"/publish", bytes.NewReader(pubBody))
 	pubReq.Host = "app.example.com"
-	pubReq.Header.Set("Authorization", "Bearer "+tokSolo)
-	pubReq.Header.Set("Content-Type", "application/json")
+	pubReq.Header = http.Header{"Authorization": {"Bearer " + tokSolo}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	pw := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(pw, pubReq)
 	if pw.Code != http.StatusOK {
@@ -1916,7 +1793,7 @@ func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
 
 	// 5. Interactive unpublish from originating conversation succeeds and immediately disables public URL.
 	unpubRes, err := h.busArtifactsUnpublish(ctx, mgrConn, assistantwire.ArtifactUnpublishParams{
-		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: true, Reason: "Owner asked to remove",
+		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: true, Reason: strings.Repeat("撤", 167), // 501 bytes
 	})
 	if err != nil || !unpubRes.Unpublished || unpubRes.Status != assistantwire.ArtifactStatusRevoked {
 		t.Fatalf("originating unpublish = (%+v, %v)", unpubRes, err)
@@ -2011,7 +1888,7 @@ func TestArtifactsAgentSessionEndToEndProvenanceAndAutoUpdateIsolation(t *testin
 	// GET /api/v1/artifact-drafts exposes stable provenance fields for Web & iOS.
 	reqDrafts := httptest.NewRequest(http.MethodGet, "https://app.example.com/api/v1/artifact-drafts", nil)
 	reqDrafts.Host = "app.example.com"
-	reqDrafts.Header.Set("Authorization", "Bearer "+ownerTok)
+	reqDrafts.Header = http.Header{"Authorization": {"Bearer " + ownerTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	wd := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(wd, reqDrafts)
 	if wd.Code != http.StatusOK {
@@ -2041,8 +1918,7 @@ func TestArtifactsAgentSessionEndToEndProvenanceAndAutoUpdateIsolation(t *testin
 	})
 	pubReq := httptest.NewRequest(http.MethodPost, "https://app.example.com/api/v1/artifact-drafts/"+string(sub.DraftID)+"/publish", bytes.NewReader(pubBody))
 	pubReq.Host = "app.example.com"
-	pubReq.Header.Set("Authorization", "Bearer "+ownerTok)
-	pubReq.Header.Set("Content-Type", "application/json")
+	pubReq.Header = http.Header{"Authorization": {"Bearer " + ownerTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	wp := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(wp, pubReq)
 	if wp.Code != http.StatusOK {
@@ -2240,7 +2116,7 @@ func TestArtifactsOwnerUploadNewVersionInPlace(t *testing.T) {
 		req := httptest.NewRequest(method, "https://"+host+path, bytes.NewReader(body))
 		req.Host = host
 		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		}
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
@@ -2326,12 +2202,12 @@ func TestArtifactsOwnerUploadNewVersionInPlace(t *testing.T) {
 		t.Fatalf("public site after v2 = %d %q", w.Code, w.Body.String())
 	}
 
-	// 3. Upload v3 in place via binary ZIP upload with target_artifact_id.
+	// 3. Upload v3 in place via binary ZIP upload with target_artifact_id, titled 67 CJK characters (201 bytes).
 	zipBytes := makeZip(map[string]string{
 		"index.html": "<!doctype html><html><body>Version 3 ZIP<script src=\"./app.js\"></script></body></html>",
 		"app.js":     "console.log('v3');",
 	})
-	d3 := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts?title=Release+Notes+v3&target_artifact_id="+artV1.Artifact.ArtifactID, tokA, "application/zip", zipBytes)
+	d3 := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts?title="+strings.Repeat("%E9%A1%B5", 67)+"&target_artifact_id="+artV1.Artifact.ArtifactID, tokA, "application/zip", zipBytes)
 	if d3.Code != http.StatusCreated {
 		t.Fatalf("v3 binary ZIP draft = %d %s", d3.Code, d3.Body.String())
 	}
@@ -2348,8 +2224,8 @@ func TestArtifactsOwnerUploadNewVersionInPlace(t *testing.T) {
 	}
 	var artV3 artifactSingleResponse
 	_ = json.Unmarshal(p3.Body.Bytes(), &artV3)
-	if artV3.Artifact.URL != origURL || artV3.Artifact.CurrentVersion != 3 {
-		t.Fatalf("v3 url=%q ver=%d, want %q v3", artV3.Artifact.URL, artV3.Artifact.CurrentVersion, origURL)
+	if artV3.Artifact.URL != origURL || artV3.Artifact.CurrentVersion != 3 || artV3.Artifact.Title != strings.Repeat("页", 66) {
+		t.Fatalf("v3 url=%q ver=%d title=%q, want %q v3 and 66 characters", artV3.Artifact.URL, artV3.Artifact.CurrentVersion, artV3.Artifact.Title, origURL)
 	}
 	if w := doReq("pages.example.com", http.MethodGet, sitePath+"app.js", "", "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "v3") {
 		t.Fatalf("public zip asset after v3 = %d %q", w.Code, w.Body.String())
@@ -2557,7 +2433,7 @@ func TestArtifactsUpdatePreservesExpiryAndSummaryAndDraftReuseAndRestoreActiveOn
 		req := httptest.NewRequest(method, "https://"+host+path, bytes.NewReader(body))
 		req.Host = host
 		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		}
 		if ct != "" {
 			req.Header.Set("Content-Type", ct)

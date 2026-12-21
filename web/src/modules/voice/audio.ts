@@ -94,7 +94,7 @@ export class BrowserVoiceAudio implements VoiceAudio {
     this.keepAwake.start();
   }
 
-  async start(o: { inputRate: number; muted: boolean; onFrame: (frame: Int16Array, rate: number) => void; onEvent: (e: VoiceAudioEvent) => void }): Promise<void> {
+  async start(o: { inputRate: number; muted: boolean; onFrame: (frame: Int16Array, rate: number, rms?: number) => void; onEvent: (e: VoiceAudioEvent) => void }): Promise<void> {
     this.onEvent = o.onEvent;
     this.muted = o.muted;
     this.rate = o.inputRate;
@@ -127,7 +127,7 @@ export class BrowserVoiceAudio implements VoiceAudio {
       this.pace.frame(performance.now(), this.capture.currentTime);
       this.inputLevel = this.muted ? 0 : e.data.level;
       // the rate the worklet made it at: a frame already on its way when a new rate was asked for is still the old one
-      o.onFrame(new Int16Array(e.data.pcm), e.data.rate);
+      o.onFrame(new Int16Array(e.data.pcm), e.data.rate, this.muted ? 0 : e.data.rms);
     };
     const source = this.capture.createMediaStreamSource(stream);
     // the microphone goes into the worklet and nowhere else: nothing of it is played back

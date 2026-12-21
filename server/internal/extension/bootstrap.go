@@ -2,13 +2,16 @@ package extension
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"time"
 )
 
 type BuiltinBootstrap func(context.Context, Store, Record, func() error) error
 
 func (registry *Registry) bootstrapBuiltins(ctx context.Context) {
-	for id, bootstrap := range registry.Bootstraps {
+	for _, id := range slices.Sorted(maps.Keys(registry.Bootstraps)) {
+		bootstrap := registry.Bootstraps[id]
 		provider := registry.SnapshotExact(id)
 		if provider == nil || !provider.Record.standardBuiltin {
 			continue
@@ -34,6 +37,23 @@ func (registry *Registry) bootstrapBuiltins(ctx context.Context) {
 	}
 }
 
+// ContributionProvider resolves one exact registry snapshot. Built-in state
+// follows a verified handoff even if the catalog is offline. A fresh provider
+// can serve the alias without acquiring the built-in's installation identity.
+func (r *Registry) ContributionProvider(ctx context.Context, p *Extension) bool {
+	if p == nil || p.Problem != "" || p.Full == nil || p.Full.ID != p.Record.ID {
+		return false
+	}
+	row := p.Record
+	if row.TrustedBuiltin() {
+		return true
+	}
+	return row.freshPackage() && p.Full.Version == row.Version && r.VerifyContribution != nil &&
+		r.VerifyContribution(ctx, p) == OfficialSigned()
+}
+
+// TrustedBuiltin is authority over built-in state. A fresh official provider
+// may serve a contribution but can never gain this authority by doing so.
 func (row Record) TrustedBuiltin() bool {
 	return row.ID == row.StorageKey() && !row.InstalledAt.IsZero() &&
 		(row.Source == SourceBuiltin && row.standardBuiltin || row.VerifiedBuiltinPredecessor())

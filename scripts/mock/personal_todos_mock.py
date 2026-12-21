@@ -272,14 +272,13 @@ def register(d):
         for item in state["items"]:
             day = _calendar_day(item)
             done = bool(item.get("done_at"))
-            if day is None or not start <= day < end or done and not show_done:
+            # a task with a schedule is not a personal to-do: the module's calendar leaves it out, as the list does
+            if day is None or item.get("schedule_only") or not start <= day < end or done and not show_done:
                 continue
             entry = {"id": item["id"], "title": item["title"], "day": day, "all_day": not item.get("due_at"),
                      "done": done, "reminding": bool(item.get("remind_at")) and not done and not item.get("reminded_at")}
             if item.get("due_at"):
                 entry["due_at"] = item["due_at"]
-            if item.get("schedule_only"):
-                entry["schedule_only"] = True
             entries.append(entry)
         entries.sort(key=lambda e: (e["day"], not e["all_day"], e.get("due_at", ""), e["id"]))
         zone = datetime.now().astimezone().tzname() or "UTC"

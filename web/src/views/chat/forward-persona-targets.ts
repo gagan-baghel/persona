@@ -23,7 +23,7 @@ export function personaTargetGroups(
   placement: PersonaChatSectionPlacement = DEFAULT_SIDEBAR_CONVERSATIONS,
 ): { groups: TargetGroup[]; rest: Session[] } {
   const groups: TargetGroup[] = [];
-  const directionSessions = order.directions.flatMap((d) => d.conversation ?? []);
+  const directionSessions = order.orthogonal ? [] : order.directions.flatMap((d) => d.conversation ?? []);
   const hasVisibleSubgroups =
     (placement.showPinnedSection && (directionSessions.length > 0 || order.pinned.length > 0)) ||
     (placement.showTagGroups && order.tagGroups.length > 0) ||
@@ -32,7 +32,9 @@ export function personaTargetGroups(
   for (const sectionId of placement.sectionOrder) {
     if (sectionId === NAV_CONVERSATION_PINNED_SECTION) {
       if (placement.showPinnedSection) {
-        groups.push({ id: "directions", title: t("sidebar.directions"), sessions: directionSessions });
+        if (!order.orthogonal) {
+          groups.push({ id: "directions", title: t("sidebar.directions"), sessions: directionSessions });
+        }
         if (order.pinned.length > 0) {
           groups.push({ id: "pinned", title: t("sidebar.pinned_section"), sessions: order.pinned });
         }
@@ -74,6 +76,7 @@ export function personaTargetGroups(
     ...order.plan.waiting,
     ...order.plan.recent,
     ...order.ungrouped,
+    ...order.directions.flatMap((d) => d.conversation ?? []),
   ];
   for (const chat of candidates) {
     const k = keyOf(chat);

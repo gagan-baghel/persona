@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // The bridge is written out once per version, and older versions go.
@@ -54,10 +55,8 @@ func TestPaseoBridgeIsWrittenOut(t *testing.T) {
 func TestPaseoBridgeJSRuntime(t *testing.T) {
 	t.Setenv("ELECTRON_RUN_AS_NODE", "1") // as under an Electron host, such as an editor's extension host
 	dir := t.TempDir()
-	fake := func(name, version string) string {
-		p := filepath.Join(dir, name)
-		_ = os.WriteFile(p, []byte(fmt.Sprintf("#!/bin/sh\nif [ \"$ELECTRON_RUN_AS_NODE\" != \"${WANT_ELECTRON:-}\" ]; then exit 3; fi\nprintf %s\n", version)), 0o755)
-		return p
+	fake := func(name, version string) string { // <name>.exe on Windows (#32726)
+		return fakeexe.Write(t, filepath.Join(dir, name), fmt.Sprintf("#!/bin/sh\nif [ \"$ELECTRON_RUN_AS_NODE\" != \"${WANT_ELECTRON:-}\" ]; then exit 3; fi\nprintf %s\n", version))
 	}
 	old := fake("node-old", "16.20.0")
 	t.Setenv("PERSONA_NODEJS", old)
@@ -411,9 +410,9 @@ func TestPaseoBridgeRunningButNotConnectedSaysSo(t *testing.T) {
 	}
 	defer n.runtimeHost.setPaseoBridge(false)
 	waitFor(t, "the bridge's line", func() bool {
-		n.runtimeHost.paseo.mu.Lock()
-		defer n.runtimeHost.paseo.mu.Unlock()
-		return len(n.runtimeHost.paseo.tail) == 1
+		n.runtimeHost.paseo().mu.Lock()
+		defer n.runtimeHost.paseo().mu.Unlock()
+		return len(n.runtimeHost.paseo().tail) == 1
 	})
 	if e := n.paseoEngine(context.Background()); !e.Available || e.Note != "" {
 		t.Fatalf("a bridge still starting: %+v", e)
@@ -424,9 +423,9 @@ func TestPaseoBridgeRunningButNotConnectedSaysSo(t *testing.T) {
 	if e := n.paseoEngine(context.Background()); !e.Available || e.Note != want {
 		t.Fatalf("a bridge that does not connect: %+v", e)
 	}
-	n.runtimeHost.paseo.mu.Lock()
-	n.runtimeHost.paseo.tail = nil // one that printed nothing
-	n.runtimeHost.paseo.mu.Unlock()
+	n.runtimeHost.paseo().mu.Lock()
+	n.runtimeHost.paseo().tail = nil // one that printed nothing
+	n.runtimeHost.paseo().mu.Unlock()
 	if e := n.paseoEngine(context.Background()); e.Note != i18n.T(i18n.Default, "node-engine.paseo_not_connected") {
 		t.Fatalf("a silent bridge: %+v", e)
 	}

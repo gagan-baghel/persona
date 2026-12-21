@@ -60,9 +60,7 @@ nonisolated enum ExtensionColumns {
     /// How many rows a section sets side by side when there is room: its `columns` (1–3), one when it says nothing.
     static func rowColumns(_ section: ExtensionSection) -> Int { min(max(section.columns ?? 1, 1), most) }
 
-    /// A section's components as blocks: with rows side by side (`columns` above one), each run of consecutive rows is
-    /// one block laid out by `ExtensionColumnsLayout`; every other component, and every row of a section without
-    /// `columns`, is a block of its own across the whole width. By index into the components.
+    /// Group consecutive single-column items. A full-width item starts its own row, even after a partial run.
     enum Block: Equatable, Sendable {
         case one(Int)
         case rows([Int])
@@ -71,16 +69,54 @@ nonisolated enum ExtensionColumns {
     static func blocks(_ items: [ExtensionComponent], columns: Int) -> [Block] {
         guard columns > 1 else { return items.indices.map { .one($0) } }
         var out: [Block] = []
-        for (i, c) in items.enumerated() {
-            guard case .row = c else { out.append(.one(i)); continue }
-            if case .rows(let run) = out.last { out[out.count - 1] = .rows(run + [i]) } else { out.append(.rows([i])) }
+        var run: [Int] = []
+        for (i, item) in items.enumerated() {
+            if item.takesOneColumn {
+                run.append(i)
+            } else {
+                if !run.isEmpty { out.append(.rows(run)); run = [] }
+                out.append(.one(i))
+            }
         }
+        if !run.isEmpty { out.append(.rows(run)) }
         return out
     }
 
     /// The width a list's row content has on a page `width` wide: the page's margin and the row's own on each side.
     /// Only to tell whether rows could sit side by side there; `ExtensionColumnsLayout` then counts its own width.
     static func listRowWidth(_ width: CGFloat) -> CGFloat { width - 2 * (Theme.Space.page + Theme.Space.l) }
+}
+
+nonisolated extension ExtensionComponent {
+    var takesOneColumn: Bool {
+        #if os(iOS)
+        if let span = layout.span { return span == .auto }
+        if case .field = self { return true }
+        #endif
+        if case .row = self { return true }
+        return false
+    }
+}
+
+@MainActor @Observable final class ExtensionSectionFolds {
+    private var overrides: [String: Bool] = [:]
+
+    func collapsed(_ section: ExtensionSection, at index: Int) -> Bool {
+        section.collapsible == true && (overrides[ExtensionViewStack.SectionEntry.id(section, index: index)] ?? (section.collapsed == true))
+    }
+
+    func toggle(_ section: ExtensionSection, at index: Int) {
+        overrides[ExtensionViewStack.SectionEntry.id(section, index: index)] = !collapsed(section, at: index)
+    }
+
+    func reconcile(_ sections: [ExtensionSection]) {
+        var next: [String: Bool] = [:]
+        for (index, section) in sections.enumerated() where section.collapsible == true {
+            let id = ExtensionViewStack.SectionEntry.id(section, index: index)
+            next[id] = overrides[id] ?? (section.collapsed == true)
+        }
+        if overrides != next { overrides = next }
+    }
 }
 
 extension EnvironmentValues {
@@ -171,24 +207,36 @@ struct ExtensionSectionHead: View {
     var section: ExtensionSection
     /// The title drawn: the section's, or the heading it stands in for (a launcher's section).
     var title: String?
+    var index = 0
+    var folds: ExtensionSectionFolds?
     var place: ExtensionSectionHeadPlace
     var model: (any ExtensionViewControlling)?
     @Binding var link: LinkTarget?
 
     /// The section draws something here beyond its plain title.
-    nonisolated static func wanted(_ s: ExtensionSection) -> Bool { s.icon?.isEmpty == false || s.link != nil }
+    nonisolated static func wanted(_ s: ExtensionSection) -> Bool { s.icon?.isEmpty == false || s.link != nil || s.collapsible == true }
 
     var body: some View {
         let row = HStack(spacing: Theme.Space.s) {
-            if let icon = section.icon, !icon.isEmpty {
-                ThemedIcon(ExtensionUIStyle.icon(icon))
-                    .foregroundStyle(ExtensionUIStyle.color(section.iconColor) ?? Color.secondary)
-                    .accessibilityHidden(true)
+            if section.collapsible == true, let folds {
+                let collapsed = folds.collapsed(section, at: index)
+                Button {
+                    folds.toggle(section, at: index)
+                } label: {
+                    HStack(spacing: Theme.Space.s) {
+                        heading
+                        ThemedIcon(collapsed ? Theme.Icon.disclosure : Theme.Icon.expand)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(collapsed ? String(localized: "Collapsed") : String(localized: "Expanded"))
+                .accessibilityIdentifier("plugin-ui-fold-" + (section.key ?? String(index)))
+            } else {
+                heading
             }
-            if let title, !title.isEmpty {
-                words(title)
-            }
-            Spacer(minLength: Theme.Space.s)
             if let l = section.link, let model {
                 ExtensionSectionLinkButton(sectionLink: l, key: section.key, font: linkFont, model: model, link: $link)
             }
@@ -196,6 +244,20 @@ struct ExtensionSectionHead: View {
         // A list's header keeps the list's own header font (and its words `SettingsHeading`'s): the icon and the link
         // take it too.
         row.fontIfSet(font)
+    }
+
+    @ViewBuilder private var heading: some View {
+        if let icon = section.icon, !icon.isEmpty {
+            ThemedIcon(ExtensionUIStyle.icon(icon))
+                .foregroundStyle(ExtensionUIStyle.color(section.iconColor) ?? Color.secondary)
+                .accessibilityHidden(true)
+        }
+        if let title, !title.isEmpty {
+            words(title)
+        } else if section.collapsible == true {
+            words(String(localized: "Section details"))
+        }
+        Spacer(minLength: Theme.Space.s)
     }
 
     @ViewBuilder private func words(_ title: String) -> some View {
@@ -265,6 +327,7 @@ struct ExtensionSectionItems: View {
     @Environment(\.assistantCardPinned) private var pinned
     var section: ExtensionSection
     var index: Int
+    var positions: [Int]? = nil
     var model: (any ExtensionViewControlling)?
     @Binding var link: LinkTarget?
 
@@ -272,7 +335,8 @@ struct ExtensionSectionItems: View {
         let items = section.items.enumerated().compactMap { j, item -> ExtensionParts.Item? in
             guard !ExtensionViewStack.leftOut(item, html: htmlContext != nil),
                   ExtensionVisibility.shows(item.visibility, model: v14Runtime?.model ?? visibilityModel) else { return nil }
-            return ExtensionParts.Item(id: ExtensionParts.Item.id(item, section: index, index: j), component: item, sectionIndex: index, itemIndex: j)
+            let position = positions?[j] ?? j
+            return ExtensionParts.Item(id: ExtensionParts.Item.id(item, section: index, index: position), component: item, sectionIndex: index, itemIndex: position)
         }
         let columns = ExtensionColumns.rowColumns(section)
         // The hub's open pinned card keeps its own look (#23000).
@@ -340,6 +404,8 @@ struct ExtensionPartsBlock: Identifiable {
 /// that spans taking a line of its own; each line as tall as its tallest card. Lines are the lazy stack's rows, so a
 /// long dashboard lays out only what is on screen.
 struct ExtensionColumnsGrid: View {
+    @State private var localFolds = ExtensionSectionFolds()
+    private var folds: ExtensionSectionFolds { (model as? ExtensionViewModel)?.sectionFolds ?? localFolds }
     var view: ExtensionView
     var model: any ExtensionViewControlling
     /// Cards to a line (2 or 3), from the page's width.
@@ -369,7 +435,7 @@ struct ExtensionColumnsGrid: View {
                 ForEach(lines) { entry in
                     ExtensionColumnsLayout(most: entry.line.full ? 1 : columns) {
                         ForEach(entry.cards) { card in
-                            ExtensionSectionCard(section: card.section, index: card.index, model: model, link: $link)
+                            ExtensionSectionCard(section: card.section, index: card.index, folds: folds, model: model, link: $link)
                         }
                     }
                     .transition(.opacity)
@@ -388,17 +454,20 @@ struct ExtensionColumnsGrid: View {
 struct ExtensionSectionCard: View {
     var section: ExtensionSection
     var index: Int
+    var folds: ExtensionSectionFolds
     var model: any ExtensionViewControlling
     @Binding var link: LinkTarget?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             if section.title?.isEmpty == false || ExtensionSectionHead.wanted(section) {
-                ExtensionSectionHead(section: section, title: section.title, place: .card, model: model, link: $link)
+                ExtensionSectionHead(section: section, title: section.title, index: index, folds: folds, place: .card, model: model, link: $link)
             }
-            ExtensionSectionItems(section: section, index: index, model: model, link: $link)
-            if let f = section.footer, !f.isEmpty {
-                Text(f).font(Theme.Font.label).foregroundStyle(.secondary)
+            if !folds.collapsed(section, at: index) {
+                ExtensionSectionItems(section: section, index: index, model: model, link: $link)
+                if let f = section.footer, !f.isEmpty {
+                    Text(f).font(Theme.Font.label).foregroundStyle(.secondary)
+                }
             }
         }
         // Its content at its own height, the card as tall as the line: offered the line's exact height, a stack hands

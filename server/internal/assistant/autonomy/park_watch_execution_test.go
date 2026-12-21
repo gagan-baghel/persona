@@ -14,38 +14,38 @@ func TestParseParkWatchRequester(t *testing.T) {
 		return ""
 	}
 	for _, tc := range []struct {
-		name                         string
-		waitM, waitS, recordedBy     string
-		wantM, wantS                 string
-		wantOK                       bool
+		name                     string
+		waitM, waitS, recordedBy string
+		wantM, wantS             string
+		wantOK                   bool
 	}{
 		{
-			name: "agent_wait_with_machine",
+			name:  "agent_wait_with_machine",
 			waitM: "box", waitS: "worker-1",
 			wantM: "box", wantS: "worker-1", wantOK: true,
 		},
 		{
-			name: "agent_wait_falls_back_to_agent_machine",
+			name:  "agent_wait_falls_back_to_agent_machine",
 			waitS: "worker-1",
 			wantM: "mac", wantS: "worker-1", wantOK: true,
 		},
 		{
-			name: "recorded_by_agent_prefix",
+			name:       "recorded_by_agent_prefix",
 			recordedBy: "agent:worker-1",
-			wantM: "mac", wantS: "worker-1", wantOK: true,
+			wantM:      "mac", wantS: "worker-1", wantOK: true,
 		},
 		{
-			name: "recorded_by_empty_agent_prefix_fails_closed",
+			name:       "recorded_by_empty_agent_prefix_fails_closed",
 			recordedBy: "agent:",
-			wantOK: false,
+			wantOK:     false,
 		},
 		{
-			name: "recorded_by_supervisor_session",
+			name:       "recorded_by_supervisor_session",
 			recordedBy: "conv1",
-			wantM: "", wantS: "conv1", wantOK: true,
+			wantM:      "", wantS: "conv1", wantOK: true,
 		},
 		{
-			name: "unattributed_watch_fails_closed",
+			name:   "unattributed_watch_fails_closed",
 			wantOK: false,
 		},
 	} {

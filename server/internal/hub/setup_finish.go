@@ -63,7 +63,7 @@ func (e *setupEnv) hubAnswers(ctx context.Context, cfg *Config) bool {
 		if err != nil {
 			return false
 		}
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+		req.Header = managerconf.CLIHubHeaders(req.URL.Path, cfg.Token)
 		resp, err := client.Do(req)
 		if err != nil {
 			return false

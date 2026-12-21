@@ -12,6 +12,11 @@ packages:
     exactVersion: 1.1.0 # pinned: a new SDK release is taken on purpose, not by the next package resolve
 targets:
   Persona:
+    # Changing the package graph alone can leave an incremental build using the previous
+    # canImport result. Tie the app's Swift compilation to the same opt-in as its SDK.
+    settings:
+      base:
+        OTHER_SWIFT_FLAGS: "$(inherited) -DPERSONA_META_WEARABLES"
     # The SDK streams the camera over the glasses' Wi-Fi hotspot: Meta's iOS guide and CameraAccess sample sign the app
     # with HotspotConfiguration and Wi-Fi information. Signed into the generated opt-in copy (scripts/persona_config.py
     # app_entitlements writes the same keys), so the tracked Persona.entitlements is not rewritten; the App ID needs

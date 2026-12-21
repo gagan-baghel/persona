@@ -99,7 +99,8 @@ func AliveMine(pid int) bool {
 	return err == nil && ev == uint32(windows.WAIT_TIMEOUT)
 }
 
-// OwnedByMe is false on Windows: FileInfo carries no owner, so checks that need one refuse.
+// OwnedByMe is false on Windows: FileInfo carries no owner, so checks that need one refuse. A check that a file is the
+// user's alone skips the owner there instead (PosixFileMode).
 func OwnedByMe(os.FileInfo) bool { return false }
 
 // CPUTime is the user plus kernel CPU time this process has used.

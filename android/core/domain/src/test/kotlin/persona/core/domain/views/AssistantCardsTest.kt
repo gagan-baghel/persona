@@ -13,6 +13,10 @@ class AssistantCardsTest {
         generateSequence(File(System.getProperty("persona.repo.root") ?: System.getProperty("user.dir")).absoluteFile) { it.parentFile }
             .map { File(it, "schema/extension/examples/assistant/$name.json") }.first { it.exists() }.readText()
 
+    private fun progressGolden(lang: String): String =
+        generateSequence(File(System.getProperty("persona.repo.root") ?: System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+            .map { File(it, "server/internal/assistant/ownerwords/progress/testdata/cards/progress_card.$lang.golden") }.first { it.exists() }.readText()
+
     @Test fun everySharedExampleReads() {
         for (name in listOf("decision", "compare", "progress", "progress-updated", "form", "chart", "html")) {
             assertNotNull(name, AssistantCards.parse(example(name)))
@@ -111,5 +115,49 @@ class AssistantCardsTest {
         assertTrue(AssistantOpen.target("https://example.com") is AssistantOpenTarget.Web)
         assertTrue(AssistantOpen.target("HTTPS://example.com/path") is AssistantOpenTarget.Web)
         assertEquals(AssistantOpenTarget.Task("t1"), AssistantOpen.target("PERSONA://TASK/t1"))
+    }
+
+    @Test fun progressCardGoldensAndRowMenuActionsParse() {
+        for (lang in listOf("en", "zh-Hans", "ja")) {
+            val card = AssistantCards.parse(progressGolden(lang))
+            assertNotNull("progress_card.$lang.golden", card)
+            val sort = card!!.actions.getValue("sort")
+            assertNull(sort.page)
+            assertTrue(sort.answers)
+            val apply = card.actions.getValue("apply")
+            assertEquals("confirm", apply.page)
+            assertTrue(apply.submit)
+            val confirmSection = card.root.sections.first { it.key == "confirm" }
+            assertEquals(5, confirmSection.items.size)
+        }
+
+        val withRecord = AssistantCards.parse(
+            """{"title":"How your matters stand","fallback":"Summary","sections":[{"key":"confirm","items":[
+                {"type":"loading","title":"Persona is sorting these 3; see the chat"},
+                {"type":"row","title":"Persona sorted 2","action":{"id":"open-rec","push":{"page":"sort_record"}}}]}],
+                "pages":{"sort_record":{"title":"Persona sorted","sections":[{"items":[
+                    {"type":"row","title":"Book a dentist appointment","subtitle":"Created task","action":{"id":"t1","open":"persona://task/todo_1"},
+                        "actions":[{"title":"Undo","action":{"id":"undo:r1","reply":"Undo Book a dentist appointment","confirm":"The task is closed."}}]},
+                    {"type":"row","title":"Skip this","subtitle":"Not a task",
+                        "actions":[{"title":"Undo","action":{"id":"undo:r2","reply":"Undo Skip this"}}]}]}]}}}"""
+        )!!
+        assertEquals("loading", withRecord.root.sections.single().items.first().type)
+        val undo1 = withRecord.actions.getValue("undo:r1")
+        assertEquals("sort_record", undo1.page)
+        assertEquals("Undo Book a dentist appointment", undo1.reply)
+        assertEquals("The task is closed.", undo1.confirm)
+        val undo2 = withRecord.actions.getValue("undo:r2")
+        assertEquals("sort_record", undo2.page)
+        assertEquals("Undo Skip this", undo2.reply)
+        assertNull(undo2.confirm)
+
+        // Duplicate action id in a row's menu is still rejected.
+        assertNull(
+            AssistantCards.parse(
+                """{"fallback":"f","sections":[{"items":[
+                    {"type":"row","title":"A","action":{"id":"dup","open":"persona://task/t1"},
+                        "actions":[{"title":"Undo","action":{"id":"dup","reply":"Undo"}}]}]}]}"""
+            )
+        )
     }
 }

@@ -21,6 +21,7 @@ export interface SessionStateInput {
   model?: string;
   explicit_model?: string;
   title?: string;
+  title_manual?: boolean;
   supervision_policy?: string;
   origin?: string;
   inbox_policy?: Record<string, unknown> | null;
@@ -124,6 +125,7 @@ export function createSessionStateStore(agyDir: string, identity: SessionIdentit
           typeof parsed.assistant !== "boolean" ||
           typeof parsed.deferred !== "boolean" ||
           OPTIONAL_STRING_KEYS.some((key) => parsed[key] !== undefined && typeof parsed[key] !== "string") ||
+          (parsed.title_manual !== undefined && typeof parsed.title_manual !== "boolean") ||
           (parsed.inbox_policy != null && !isPlainObject(parsed.inbox_policy)) ||
           (parsed.mode_info != null && !isPlainObject(parsed.mode_info))
         ) {

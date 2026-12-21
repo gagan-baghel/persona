@@ -1,7 +1,7 @@
 import Foundation
 import Observation
-#if os(iOS)
 import PersonaModuleAPI
+#if os(iOS)
 import UIKit
 #endif
 import PersonaWire
@@ -31,25 +31,77 @@ final class HubLink: Identifiable {
     @ObservationIgnored let agentsDisplay: AgentsDisplayStore
     /// The last good workspace snapshot for this group's @ menus; replaced, never accumulated, and dropped with the link.
     @ObservationIgnored let workspaceMentions = MentionWorkspaceCache()
-    #if os(iOS)
-    static var placementScope: AppleUIPlacementScope { UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone }
+    /// The group's manager roster as AppModel last read it (`GET /api/v1/managers`), gating task/module routes by the
+    /// target Manager's own advertised capability (#34278); nil before it is read or from a hub without one.
+    @ObservationIgnored var managerRoster: @MainActor () -> ManagerRoster? = { nil }
+    static var placementScope: AppleUIPlacementScope {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
+        #else
+        // The shared regular-width host uses the existing macos:regular contract.
+        .mac
+        #endif
+    }
 
-    @ObservationIgnored lazy var uiPlacements = UIPlacementReader(
-        scope: Self.placementScope, region: ConversationHeaderPlacement.region,
-        additionalRegions: [MessageFooterPlacement.region, ComposerActionPlacement.region,
-                            MessageProcessBlock.registration(on: Self.placementScope)]
-            + (Self.placementScope == .iPhone ? [PhoneTabPlacement.region] : [])
-            + SecondaryPlacementRegion.registrations(on: Self.placementScope)
-    )
+    @ObservationIgnored lazy var uiPlacements = Self.placementReader(for: Self.placementScope)
     private var placementsCredential: String?
+
+    static func placementReader(for placementScope: AppleUIPlacementScope) -> UIPlacementReader {
+        UIPlacementReader(
+            scope: placementScope, region: ConversationHeaderPlacement.region,
+            additionalRegions: [MessageProcessBlock.registration(on: placementScope)]
+                + (placementScope == .mac ? [] : [MessageFooterPlacement.region, ComposerActionPlacement.region, AgyAccountsPlacement.region])
+                + (placementScope == .iPhone ? [PhoneTabPlacement.region] : [])
+                + SecondaryPlacementRegion.registrations(on: placementScope)
+        )
+    }
 
     var uiPlacementProjection: UIPlacementProjection? {
         placementsCredential == config.token ? uiPlacements.projection : nil
     }
 
+    /// The governed background-activity fold leaf (`core/message.background-activity`) for this hub: `true` when the
+    /// managed entry is `hidden` (folded by default), `false` when `pinned` (expanded). Nil when the hub does not
+    /// send the entry, so callers fall back to `assistant.main_background_folded`.
+    var backgroundActivityFolded: Bool? {
+        MessageProcessLayout.foldsBackgroundActivity(uiPlacementProjection(in: MessageProcessBlock.regionID),
+                                                      on: Self.placementScope)
+    }
+
+    /// Re-reads placements after a canonical settings change so a profile-side fold toggle converges with the
+    /// governed leaf on the next projection.
+    func refreshBackgroundActivityPlacement() {
+        uiPlacements.recommendationChanged()
+    }
+
     func uiPlacementProjection(in region: UIPlacementRegionID) -> UIPlacementProjection? {
         guard placementsCredential == config.token else { return nil }
         return uiPlacements.currentProjection(in: region)
+    }
+
+    /// Region-narrow shell placement views so each SwiftUI host observes only the region it draws (P5).
+    var headerShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, header: uiPlacementProjection)
+    }
+
+    var messageShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, messages: uiPlacementProjection(in: MessageFooterPlacement.region.id))
+    }
+
+    var composerShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, composer: uiPlacementProjection(in: ComposerActionPlacement.region.id))
+    }
+
+    var sidebarShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, sidebar: uiPlacementProjection(in: SidebarConversationPlacement.region.id))
+    }
+
+    var phoneTabShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, phoneTabs: uiPlacementProjection(in: PhoneTabPlacement.region.id))
+    }
+
+    var agyAccountsShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, agyAccounts: uiPlacementProjection(in: AgyAccountsPlacement.region.id))
     }
 
     var messageProcessProjection: UIPlacementProjection? {
@@ -81,6 +133,7 @@ final class HubLink: Identifiable {
         return client
     }
 
+    #if os(iOS)
     private(set) var questionReads: ChatQuestionReads?
     @ObservationIgnored private var questionReadPairings: [QuestionReadPairing] = []
 
@@ -126,8 +179,8 @@ final class HubLink: Identifiable {
         live.usesSessionList = true
         #if os(iOS)
         live.usesExtensionUIStream = true
-        live.usesUIPlacements = true
         #endif
+        live.usesUIPlacements = true
     }
 
     /// The hub requests go to: the one the socket is on.
@@ -137,6 +190,12 @@ final class HubLink: Identifiable {
         c.requestRoute = { [weak live] in try await live?.waitForRoute() }
         c.extensionsAPI = hello.features.isEmpty ? Self.remembersExtensions(group) : features.contains("extensions")
         c.personaNaming = live.personaContracts
+        let helloRoutes = TaskRouteFeatures(features)
+        c.helloTaskRouteFeatures = helloRoutes
+        if let roster = managerRoster() {
+            let routes = roster.taskRouteFeatures(hello: helloRoutes)
+            TaskRouteCapabilities.apply(managers: routes.managers, defaultManager: routes.defaultManager, to: &c)
+        }
         c.sessionLookup = features.contains("sessions_lookup")
         c.agentSessionArchives = features.contains("agent_session_archives")
         c.sessionsSearch = features.contains("sessions_search")
@@ -201,26 +260,34 @@ final class HubLink: Identifiable {
         LarkSync.shared.displayChanged()
     }
 
+    /// Updates active socket and capability-gate pins in lockstep after an authenticated `wsHello` rotation.
+    func syncActivePins(from previous: ServerConfig, to pin: HubTLSPin?, next: HubTLSPin?) {
+        live.updateActivePins(pin, next: next)
+        if var cap = surfaceCapabilitiesConfig, cap == previous {
+            cap.spkiPin = pin
+            cap.spkiPinNext = next
+            surfaceCapabilitiesConfig = cap
+        }
+    }
+
     func received(_ hello: HubHello) {
         self.hello = hello
         if surfaceCapabilitiesConfig != config { surfaceCapabilitiesConfig = config }
         let f = Set(hello.features)
         let changed = f != features
         if changed { features = f }
-        #if os(iOS)
         receiveUIPlacementsHello(hello)
-        #endif
         // The sources are read again when the hub's features change (a source coming or going changes `messaging`), or
         // while none is known; not on every reconnect.
         if changed || messagingSources.isEmpty { Task { await refreshMessagingSources() } }
         let ext = f.contains("extensions")
         if !f.isEmpty, ext != Self.remembersExtensions(group) { UserDefaults.standard.set(ext, forKey: "hubExtensionsAPI." + group) }
         if !f.isEmpty { SideFold.remember(f.contains(SideFold.feature), group: group) }
+        if !f.isEmpty { TaskRouteCapabilities.remember(hello: f, group: group) }
         if !f.isEmpty { TodosV1.shared.heard(TodoFeatures(f), from: group) }
     }
 }
 
-#if os(iOS)
 extension APIClient {
     func requestUIPlacements(_ patch: UIPlacementPatch? = nil, hello: UIPlacementHello? = nil,
                              privateManager: UIPlacementManagerID? = nil) async throws -> Data {
@@ -234,7 +301,6 @@ extension APIClient {
         }
     }
 }
-#endif
 
 extension AppModel {
     #if os(iOS)
@@ -251,11 +317,15 @@ extension AppModel {
     #endif
 
     /// Sends the error reports kept on disk to `group`'s hub (the caller passes the hub-level one), or deletes them when its last hello has no
-    /// `error_reports` (#5621, docs/protocol/protocol.md "Error reports"). The watch and visionOS do not report yet.
+    /// `error_reports` (#5621, docs/protocol/protocol.md "Error reports"); starts or stops the Sentry SDK as the hello's
+    /// `telemetry_sdk` says (#35649). The watch and visionOS do not report yet.
     func flushErrorReports(_ group: String) {
         #if os(iOS)
         guard let link = link(group), !link.isDemo else { return }
         let features = link.features, api = link.api
+        #if canImport(Sentry)
+        SDKTelemetry.hubSaid(features: features, api: api) // the Sentry SDK runs while the hub offers it (#35649)
+        #endif
         Task.detached(priority: .utility) { _ = await ErrorReportSender.shared.flush(features: features, api: api) }
         #endif
     }
@@ -449,9 +519,12 @@ extension AppModel {
         // On an added address, a hello from another hub (the probe let through what it could not tell apart) changes
         // nothing: the paired hub keeps who it is.
         if paired, on != r.hubs[i].config, let known = r.hubs[i].hubID, !known.isEmpty, hello.hubID != known { return }
+        let previousConfig = r.hubs[i].config
+        let previousAddresses = r.hubs[i].addresses
         if paired {
             if let id = hello.hubID, !id.isEmpty { r.hubs[i].hubID = id }
             if let name = hello.hubName, !name.isEmpty { r.hubs[i].hubName = name }
+            r.hubs[i].applyPinRotation(fp: hello.fp, fpNext: hello.fpNext)
             // No mesh in its hello (a hub before the mesh, or one that left it): it lists nobody now. A mesh kept from
             // an earlier hello would show its old peers (and itself, under an old hub_id) as hubs of the group.
             if hello.mesh == nil { r.hubs[i].mesh = nil }
@@ -477,7 +550,10 @@ extension AppModel {
                         centerName: r.hubs[i].hubName,
                         memberID: prior?.hubID,
                         memberName: prior?.name,
-                        memberURL: on.url
+                        memberURL: on.url,
+                        memberTLSPort: prior?.tlsPort ?? (on.spkiPin != nil ? on.url.port : nil),
+                        memberFP: prior?.fp ?? on.spkiPin?.base64URL,
+                        memberFPNext: prior?.fpNext ?? on.spkiPinNext?.base64URL
                     )
                 }
             } else {
@@ -496,12 +572,25 @@ extension AppModel {
         guard regrouped != registry else { return }
         defer { relabelMachines() } // the hub may have a new name
         let groupsChanged = regrouped.groups != registry.groups || regrouped.hubs.map(\.group) != registry.hubs.map(\.group)
+        let pinsChanged = r.hubs[i].config.spkiPin != previousConfig.spkiPin
+            || r.hubs[i].config.spkiPinNext != previousConfig.spkiPinNext
+            || r.hubs[i].addresses != previousAddresses
         registry = regrouped
+        if pinsChanged {
+            if HubAddressInput.key(link.fallback.url) == HubAddressInput.key(r.hubs[i].config.url) {
+                link.fallback.spkiPin = r.hubs[i].config.spkiPin
+                link.fallback.spkiPinNext = r.hubs[i].config.spkiPinNext
+            }
+            if let on, let updated = r.hubs[i].configs.first(where: { HubAddressInput.key($0.url) == HubAddressInput.key(on.url) }) {
+                link.syncActivePins(from: on, to: updated.spkiPin, next: updated.spkiPinNext)
+            }
+        }
         saveRegistry(regrouped)
         guard groupsChanged else {
             // Same groups, a new address to try: the socket picks among them from its next attempt.
             for l in links where !l.isDemo { l.live.route = routePicker(l.group) }
             arrangeAddresses()
+            if pinsChanged { pushWatchConfigs() }
             return
         }
         // Groups merged or split: the groups that are gone take their lists with them (the group that stays lists
@@ -748,6 +837,9 @@ extension AppModel {
     func removeHub(_ id: String) {
         guard let hub = registry.hubs.first(where: { $0.id == id }) else { return }
         guard registry.members(hub.group).count > 1 else { removeGroup(hub.group); return }
+        #if os(iOS)
+        workoutReports.forgetGroups([hub.group], model: self, removing: hub)
+        #endif
         closeTunnels(id)
         updateHeldRetryReceipts { receipts in receipts.filter { $0.target.pairing != id } }
         var r = registry

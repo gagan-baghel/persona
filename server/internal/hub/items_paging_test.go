@@ -514,3 +514,44 @@ func TestSessionItemsInlineViewPageCarriesSettledContextAndNavigationWindow(t *t
 		}
 	})
 }
+
+func TestSessionItemsHotCacheLifecycle(t *testing.T) {
+	items := []proto.Item{{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "hello"}, {ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "world", Image: &proto.Image{Mime: "image/png", Data: "aGVsbG8="}}}
+	calls := 0
+	m := wireNode(t, func(raw json.RawMessage) any {
+		calls++
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		out := map[string]any{"items": items, "has_more": false, "history": "h1", "to_seq": 2}
+		if p["strict_read"] == true {
+			out["strict_read"] = true
+		}
+		return out
+	})
+	m.hub, m.sessions = &Hub{clients: map[*client]struct{}{}}, []proto.Session{{SessionID: "s1", Rev: 7}}
+	get := func(query string) (int, map[string]any) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/s1/items"+query, nil)
+		req.SetPathValue("sid", "s1")
+		w := httptest.NewRecorder()
+		m.hub.sessionItems(w, req, m)
+		var body map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		return w.Code, body
+	}
+	code, body := get("?turns=2&lazy_images=1")
+	_, body = get("?turns=2&lazy_images=1")
+	if img := body["items"].([]any)[1].(map[string]any)["image"].(map[string]any); code != 200 || calls != 1 || body["history"] != "h1" || img["data"] != "" && img["data"] != nil {
+		t.Fatalf("hot lazy read: code=%d calls=%d body=%v", code, calls, body)
+	}
+	if code, _ = get("?strict=1"); code != 200 || calls != 2 {
+		t.Fatalf("strict read: %d calls=%d", code, calls)
+	}
+	m.sessions[0].Rev = 8
+	if _, _ = get("?turns=2"); calls != 3 {
+		t.Fatalf("rev change must miss: calls=%d", calls)
+	}
+	m.onEvent("session.items", json.RawMessage(`{"session_id":"s1","history":"h1","from_seq":2,"to_seq":3,"items":[{"id":"a1b#0","seq":3,"role":"assistant","kind":"text","text":"pushed"}]}`))
+	if _, body := get("?turns=2"); calls != 3 || len(body["items"].([]any)) != 3 {
+		t.Fatalf("push write-through: calls=%d body=%v", calls, body)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func TestGitPROwnershipReadsNodeIdentityAndActualCheckout(t *testing.T) {
@@ -94,6 +95,7 @@ func TestGitPRForkBranchLookupFallsBackToForkOwner(t *testing.T) {
 	runPullGit(t, f.local, "config", "branch.fix/login.remote", "origin")
 	calls := fakePRGh(t, "")
 	path, _ := ghLookPath()
+	path = fakeexe.Script(path) // gh.fake beside gh.exe on Windows
 	script, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

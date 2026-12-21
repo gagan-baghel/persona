@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -48,7 +50,7 @@ func writeQuestionTranscript(t *testing.T, input json.RawMessage, id string, ans
 
 func questionHookInput(event string, input json.RawMessage, id, transcriptPath string) json.RawMessage {
 	raw, _ := json.Marshal(hookInput{HookEventName: event, SessionID: decidedSession, ToolName: "AskUserQuestion",
-		ToolUseID: id, ToolInput: input, TranscriptPath: transcriptPath})
+		ToolUseID: hookwire.ToolUseID(id), ToolInput: hookwire.Payload(input), TranscriptPath: transcriptPath})
 	return raw
 }
 
@@ -116,11 +118,11 @@ func TestClaudeQuestionResumeWithPairStillReadsTerminalResult(t *testing.T) {
 	path := writeQuestionTranscript(t, input, "toolu_paired", true)
 	pre := hookInput{HookEventName: "PreToolUse", SessionID: decidedSession, ToolName: "AskUserQuestion",
 		ToolUseID: "toolu_paired", ToolInput: input, TranscriptPath: path}
-	n.questions.before(pre, time.Now())
+	n.questions.Before(pre, time.Now())
 	permission := questionHookInput("PermissionRequest", input, "", path)
 	var in hookInput
 	_ = json.Unmarshal(permission, &in)
-	n.questions.pair(in, "a1", false, time.Now()) // replay restored Pre + Permission, but Post was lost
+	n.questions.Pair(in, "a1", false, time.Now()) // replay restored Pre + Permission, but Post was lost
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	out, err := n.handleHook(ctx, sockRequest{Input: permission, Attempt: "a1", Resume: true})
@@ -215,10 +217,9 @@ func TestClaudeQuestionResumedBeforeDelayedReplayUsesTranscript(t *testing.T) {
 	permission := questionHookInput("PermissionRequest", input, "", path)
 	postInput, _ := json.Marshal(map[string]any{"questions": questions, "answers": map[string]string{"Which?": "A"}})
 	post := questionHookInput("PostToolUse", postInput, "toolu_delayed", path)
-	sp := openSpool(filepath.Join(t.TempDir(), spoolFile))
+	sp := hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
 	for i, raw := range []json.RawMessage{pre, permission, post} {
-		if _, err := sp.add(spoolEntry{ID: string(rune('a' + i)), At: time.Now(), Kind: "hook",
-			Request: sockRequest{Kind: "hook", Input: raw, Attempt: "a1"}}); err != nil {
+		if _, err := sp.Add(hooks.NewEntry(string(rune('a'+i)), time.Now(), "hook", sockRequest{Kind: "hook", Input: raw, Attempt: "a1"})); err != nil {
 			t.Fatal(err)
 		}
 	}

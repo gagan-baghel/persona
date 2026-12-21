@@ -104,6 +104,32 @@ test("the protocol", async () => {
   expect((await call("manifest")).error.code).toBe("unknown_method");
 });
 
+test("Web bundle queries and data-only actions never fall through to render", async () => {
+  const { call } = harness({ ...prog(), ui: { ...prog().ui, page: {
+    render: () => { throw new Error("unexpected render"); },
+    query: ({ query, params, platform }) => ({ data: { query, params, platform } }),
+    action: ({ params, values }) => ({ data: values ? [params, values] : params ?? null }),
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  const params = { ids: [1, 2], enabled: false };
+  const request = { contribution: "page", params, platform: "ios" };
+  expect((await call("ui.query", { ...request, query: "list" })).result).toEqual({ data: { query: "list", params, platform: "ios" } });
+  expect((await call("ui.query", { ...request, contribution: "home" })).error.code).toBe("unknown_method");
+  expect((await call("ui.query", { ...request, contribution: "missing" })).error.code).toBe("no_contribution");
+  expect((await call("ui.action", { ...request, action: "update", values: { name: "ok" } })).result).toEqual({ data: [params, { name: "ok" }] });
+  expect((await call("ui.action", { ...request, action: "update", params: false })).result).toEqual({ data: false });
+});
+
+test("a host-only protected copy does not render the page again", async () => {
+  const protected_copy = { value: "example", clear_after_seconds: 10, label: "Code", toast: "Copied" };
+  const { call } = harness({ ...prog(), ui: { page: {
+    render: () => { throw new Error("unexpected render"); },
+    action: () => ({ protected_copy }),
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  expect((await call("ui.action", { contribution: "page", action: "copy" })).result).toEqual({ protected_copy });
+});
+
 test("a conversation is an action result, not a request to render or navigate again", async () => {
   const conversation = { scope: conversationScopeID("checklist"), object_ref: workspaceObjectRef("obj_7f2a") };
   const { call } = harness({ ...prog(), ui: { home: {

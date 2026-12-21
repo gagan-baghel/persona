@@ -21,6 +21,7 @@ type webBundlePageLineage struct {
 	PriorDigest extwire.PageDigest       `json:"prior_digest,omitempty"`
 	Diff        []extwire.PageFileChange `json:"diff"`
 	Actions     extwire.PageActionDiff   `json:"actions,omitzero"`
+	Queries     extwire.PageActionDiff   `json:"queries,omitzero"`
 }
 
 func nextWebBundleLineage(prior *Extension, signedBy string, sealed webBundleSnapshots) webBundleLineage {
@@ -73,9 +74,10 @@ func describeWebBundleChange(revision string, before, after *WebBundleSnapshot) 
 	for _, f := range diff.Removed {
 		out = append(out, extwire.PageFileChange{Path: f.Path, Before: extwire.PageDigest(f.Sha256)})
 	}
-	lineage := webBundlePageLineage{Revision: revision, Diff: out, Actions: extwire.PageActionDiff{
-		Added: diff.AddedActions, Removed: diff.RemovedActions,
-	}}
+	lineage := webBundlePageLineage{Revision: revision, Diff: out,
+		Actions: extwire.PageActionDiff{Added: diff.AddedActions, Removed: diff.RemovedActions},
+		Queries: extwire.PageActionDiff{Added: diff.AddedQueries, Removed: diff.RemovedQueries},
+	}
 	if before != nil {
 		lineage.PriorDigest = extwire.PageDigest(before.Digest())
 	}
@@ -115,6 +117,7 @@ func (p *Extension) WebBundleOwnerSnapshot(manager, page string, source Verified
 		Entry:       s.Entry(), BackendArtifactDigest: extwire.PageDigest(s.backend), UpgradeDiff: lineage.Diff, UpgradeActions: lineage.Actions,
 		Publisher:      MarketKeyID(p.Record.MarketKey),
 		ActionContract: extwire.NewPageActionContract(s.contract.AllowedActions).WithMetadata(s.contract.ActionMetadata),
+		AllowedQueries: s.AllowedQueries(), UpgradeQueries: lineage.Queries,
 	}
 	out.Files = make([]extwire.PageSnapshotFile, 0, len(s.contract.Files))
 	for _, f := range s.contract.Files {

@@ -2,27 +2,25 @@ package assistant
 
 import (
 	"context"
-	"slices"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistant/memorylab"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Lessons learned from accepted tasks (#12295, docs/assistant/todos.md "Lessons from accepted tasks"). With
-// assistant.task_lessons on (off by default), a supervised task the supervisor accepts after friction gets a short
-// retrospective in the background. Friction is a rework round, a criterion found not met, the owner's answer to one of
-// its questions, a scope change, or far more time than estimated. The Information processing model (kb.project, the
-// purpose that writes task outcomes) reads the task's story and answers up to three lessons of four kinds
-// (kb.LessonKinds). They go into the task's project memory.jsonl, under the ownership worker outcomes use
-// (projectsForTask). Every new Agent of the project gets the most repeated fresh ones after the project's own block
-// (renderProjectLessons). A smooth acceptance makes no model call. A lesson the project already has is taught again (its
-// count goes up) instead of being stored twice. The model skips recent deletions it recognizes, and the writer checks
-// the IDs and text of deleted versions it can read. A lesson not taught again for lessonFresh is no longer handed out.
+// assistant.task_lessons on (off by default), a supervised task accepted with friction gets a background retrospective.
+// Legacy friction is a rework round, an unmet criterion, an owner answer, a scope change, or a large estimate overrun.
+// With both memorylab task-loop switches on, an owner answer is sufficient; otherwise rework or needs_user must join
+// an unmet check, so scope or overrun alone cannot produce a lesson. The model (kb.project) reads the task's story and
+// answers up to three lessons of four kinds (kb.LessonKinds). They go into project memory.jsonl under worker outcome
+// ownership (projectsForTask). New Agents get repeated fresh lessons after the project block (renderProjectLessons).
+// A smooth acceptance makes no model call. Repeated lessons increase their count; deleted versions stay excluded.
 // Nothing here changes the supervisor's instructions or task_review.
 
 const (
@@ -37,7 +35,6 @@ const (
 	lessonsReplyMax     = 2000 // runes of the Agent's last reply
 	lessonsRequestMax   = 1500 // runes of the owner's request
 	lessonFieldMax      = 300  // runes of a note, an evidence or a scope change
-	lessonOverrun       = 2    // taking this many times the estimate is friction
 )
 
 // taskLessons is assistant.task_lessons in effect: off unless the owner turned it on.
@@ -48,16 +45,26 @@ func (s *Service) taskLessons(ctx context.Context) bool {
 
 // goLearnTaskLessons learns what task t, accepted at doneAt, taught, in the background (counted in tasks.outcomeRuns,
 // as its outcome is): the acceptance's answer never waits for it. t is the to-do as it was when it closed, with its
-// agents and ledger. Nothing while the switch is off or the task had no ledger.
+// agents and ledger. Lessons still require assistant.task_lessons; the gated task loop may record an outcome without it.
 func (s *Service) goLearnTaskLessons(ctx context.Context, t Todo, doneAt time.Time) {
-	if t.Supervision == nil || !s.taskLessons(ctx) {
+	if t.Supervision == nil {
+		return
+	}
+	lessons, loop := s.taskLessons(ctx), memorylab.TaskLoopEnabled(os.Getenv)
+	if !lessons && !loop {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
 	s.tasks.outcomeRuns.Add(1)
 	go func() {
 		defer s.tasks.outcomeRuns.Done()
-		s.learnTaskLessons(ctx, t, doneAt)
+		if loop {
+			reviews, _ := lessonReviews(*t.Supervision)
+			memorylab.RecordTaskOutcome(os.Getenv, t.ID, doneAt, lessonReviewData(reviews))
+		}
+		if lessons {
+			s.learnTaskLessons(ctx, t, doneAt)
+		}
 	}()
 }
 
@@ -124,56 +131,45 @@ func (s *Service) learnTaskLessons(ctx context.Context, t Todo, doneAt time.Time
 	}
 }
 
-// lessonReviews are the reviews of the stretch of work an acceptance closed, oldest first, the acceptance last: those
-// after the acceptance or cancellation before it (a continued to-do keeps its earlier reviews), at most
-// lessonsReviewsMost. since is when that earlier close was (zero: none).
-func lessonReviews(v Supervision) (list []TaskReview, since time.Time) {
-	start := 0
-	for i := len(v.Reviews) - 2; i >= 0; i-- { // the last one is the acceptance being recorded
-		if r := v.Reviews[i]; r.Verdict == reviewAccepted || r.Verdict == reviewCancelled {
-			start, since = i+1, r.At
-			break
+// lessonReviewData is the root-to-memorylab adapter for review evidence.
+func lessonReviewData(reviews []TaskReview) []memorylab.LessonReview {
+	if len(reviews) == 0 {
+		return nil
+	}
+	out := make([]memorylab.LessonReview, len(reviews))
+	for i, review := range reviews {
+		checks := make([]memorylab.LessonCheck, len(review.Checks))
+		for j, check := range review.Checks {
+			checks[j] = memorylab.NewLessonCheck(check.Met)
 		}
+		out[i] = memorylab.NewLessonReview(review.At, review.Verdict, checks)
 	}
-	list = v.Reviews[start:]
-	if len(list) > lessonsReviewsMost {
-		list = list[len(list)-lessonsReviewsMost:]
-	}
-	return list, since
+	return out
 }
 
-// briefChanged: ev changed what the task was to do or how long it was expected to take. An estimate change has an
-// event kind of its own (applyScope); a lesson still learns from it, since a revised estimate also hides an overrun.
-func briefChanged(ev BriefEvent) bool {
-	return ev.Kind == briefEventScope || ev.Kind == briefEventEstimate
-}
-
-// lessonFriction says, without a model, whether an accepted stretch of work has anything to learn from: a rework or a
-// question for the owner, a criterion a review found not met, an answer the owner gave, a scope or estimate change, or
-// taking lessonOverrun times the estimate. A task accepted at once and in time has none.
-func lessonFriction(reviews []TaskReview, brief *TaskBrief, since time.Time, answers int) bool {
-	if answers > 0 {
-		return true
-	}
-	for _, r := range reviews {
-		if r.Verdict == reviewRework || r.Verdict == reviewNeedsUser {
-			return true
-		}
-		if slices.ContainsFunc(r.Checks, func(c ReviewCheck) bool { return !c.Met }) {
-			return true
-		}
-	}
+func lessonBriefData(brief *TaskBrief) *memorylab.LessonBrief {
 	if brief == nil {
-		return false
+		return nil
 	}
-	if slices.ContainsFunc(brief.Log, func(ev BriefEvent) bool { return briefChanged(ev) && !ev.At.Before(since) }) {
-		return true
+	log := make([]memorylab.LessonBriefEvent, len(brief.Log))
+	for i, event := range brief.Log {
+		log[i] = memorylab.NewLessonBriefEvent(event.At, event.Kind)
 	}
-	return brief.ExpectNow > 0 && brief.ActualMinutes >= lessonOverrun*brief.ExpectNow
+	return memorylab.NewLessonBrief(brief.ExpectNow, brief.ActualMinutes, log)
 }
 
-// lessonAnswers are what the owner answered on to-do id since (its question cards, what they wrote on it or in its
-// chat thread), oldest first: background the work did not have. None without a store.
+// lessonReviews delegates the current work stretch's bounds to memorylab.
+func lessonReviews(v Supervision) ([]TaskReview, time.Time) {
+	start, since := memorylab.LessonReviewWindow(lessonReviewData(v.Reviews), lessonsReviewsMost)
+	return v.Reviews[start:], since
+}
+
+// lessonFriction keeps the old entry point while memorylab owns the decision.
+func lessonFriction(reviews []TaskReview, brief *TaskBrief, since time.Time, answers int) bool {
+	return memorylab.LessonEvidenceAllowed(os.Getenv, lessonReviewData(reviews), lessonBriefData(brief), since, answers)
+}
+
+// lessonAnswers reads decision rows; memorylab selects explicit owner answers.
 func (s *Service) lessonAnswers(ctx context.Context, id string, since time.Time) []prompts.TodoLessonsAnswer {
 	st := s.todoDB()
 	if st == nil {
@@ -183,20 +179,14 @@ func (s *Service) lessonAnswers(ctx context.Context, id string, since time.Time)
 	if err != nil {
 		return nil
 	}
-	var out []prompts.TodoLessonsAnswer
-	for _, d := range list {
-		switch d.Source {
-		case db.DecisionCard, db.DecisionManual, db.DecisionThread:
-		default:
-			continue
-		}
-		if d.CreatedAt.Before(since) || strings.TrimSpace(d.Choice) == "" {
-			continue
-		}
-		out = append(out, prompts.TodoLessonsAnswer{Question: clip(oneLine(d.Question), lessonFieldMax), Choice: clip(oneLine(d.Choice), lessonFieldMax)})
+	decisions := make([]memorylab.LessonDecision, len(list))
+	for i, decision := range list {
+		decisions[i] = memorylab.NewLessonDecision(decision.Source, decision.Question, decision.Choice, decision.CreatedAt)
 	}
-	if len(out) > lessonsCriteriaMost {
-		out = out[len(out)-lessonsCriteriaMost:]
+	selected := memorylab.OwnerLessonDecisions(decisions, since, lessonsCriteriaMost)
+	var out []prompts.TodoLessonsAnswer
+	for _, decision := range selected {
+		out = append(out, prompts.TodoLessonsAnswer{Question: clip(oneLine(decision.Question()), lessonFieldMax), Choice: clip(oneLine(decision.Choice()), lessonFieldMax)})
 	}
 	return out
 }
@@ -219,7 +209,7 @@ func lessonsInput(language string, t Todo, brief *TaskBrief, reviews []TaskRevie
 			criteria = brief.Criteria
 		}
 		for _, ev := range brief.Log {
-			if briefChanged(ev) && !ev.At.Before(since) && len(in.Changes) < lessonsCriteriaMost {
+			if memorylab.LessonBriefChanged(ev.Kind) && !ev.At.Before(since) && len(in.Changes) < lessonsCriteriaMost {
 				in.Changes = append(in.Changes, prompts.TodoLessonsChange{Change: clip(oneLine(ev.Change), lessonFieldMax), Why: clip(oneLine(ev.Why), lessonFieldMax)})
 			}
 		}

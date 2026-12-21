@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
+	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -21,50 +23,31 @@ type (
 	machineFacts = placementrank.MachineFacts
 )
 
-func known(v any) machineFact                    { return placementrank.KnownFact(v) }
-func unknown(reason string) machineFact          { return placementrank.UnknownFact(reason) }
-func explained(v any, reason string) machineFact { return placementrank.ExplainedFact(v, reason) }
+func known(v any) machineFact           { return placementrank.KnownFact(v) }
+func unknown(reason string) machineFact { return placementrank.UnknownFact(reason) }
 
-// machineSilentAfter: a node samples every proto.MetricEvery; with a link that looks up but nothing reported for this
-// long (18 samples), it is not answering (a half-open connection), whatever the link says.
-const machineSilentAfter = 3 * time.Minute
-
-// silentNode reports a machine whose link is up but whose node has sent no sample for machineSilentAfter, counted from
-// the later of its last sample and its current connection (a fresh reconnect is not silent yet), and for how long.
-// A machine that never sampled is not judged: there is nothing to compare with.
 func (s *Service) silentNode(d Device, sample *proto.MetricSample, now time.Time) (bool, time.Duration) {
 	if !d.Reachable || sample == nil {
 		return false, 0
 	}
-	last := time.Unix(sample.T, 0)
+	var connectedAt time.Time
 	if s.devs != nil {
-		if c := s.devs.ConnectedAt(d.ID); c.After(last) {
-			last = c
-		}
+		connectedAt = s.devs.ConnectedAt(d.ID)
 	}
-	silent := now.Sub(last)
-	return silent > machineSilentAfter, silent
+	return placementrank.SilentNode(d, sample, connectedAt, now)
 }
 
 func (s *Service) isHubMachine(ctx context.Context, d Device, m *proto.Machine) bool {
 	if d.Kind == "local" || (m != nil && m.Kind == "local") {
 		return true
 	}
-	if d.Kind == "" && (m == nil || m.Kind == "") {
-		if hubID := s.settings(ctx).MachineID; hubID != "" && s.canonical(d.ID) == s.canonical(hubID) {
-			return true
-		}
-	}
-	return false
+	return placementrank.IsHubMachine(d, m, s.settings(ctx).MachineID, s.canonical)
 }
 
 func machinePlatformOS(m *proto.Machine) string   { return placementrank.PlatformOS(m) }
 func machinePlatformArch(m *proto.Machine) string { return placementrank.PlatformArch(m) }
 
-type machineResourceSnapshot struct {
-	facts   machineFacts
-	summary assistantwire.MachineResourceSummary
-}
+type machineResourceSnapshot = placementrank.ResourceSnapshot
 
 func (s *Service) machineNowTime() time.Time {
 	if s.machineNow != nil {
@@ -85,11 +68,12 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 	if s.devs == nil {
 		return nil, false, 0, fmt.Errorf("machine resource manager unavailable")
 	}
+	admCfg := s.admissionSettings(ctx)
 	snaps := make([]machineResourceSnapshot, 0, len(listed.Devices))
 	for _, d := range listed.Devices {
 		m, sample, outdated := s.devs.MachineResources(d.ID)
 		now := s.machineNowTime()
-		row := placementrank.NewMachineFacts(d.ID, d.Name, s.secretFillFact(d))
+		row := placementrank.NewMachineFacts(d.ID, d.Name, s.secretFill().Fact(d))
 		sum := assistantwire.MachineResourceSummary{
 			ID:    wireids.MachineID(d.ID),
 			Name:  d.Name,
@@ -143,68 +127,7 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 			}
 		}
 		if sample != nil {
-			age := now.Sub(time.Unix(sample.T, 0)).Seconds()
-			if age < 0 {
-				row.SetSampleAgeSeconds(unknown("sample_clock_in_future"))
-				row.SetSampleUnknown("sample_clock_in_future")
-			} else {
-				ageVal := age
-				row.SetSampleAgeSeconds(known(ageVal))
-				sum.SampleAgeSeconds = &ageVal
-				reason := "sample_stale"
-				if age <= 30 && d.Reachable {
-					reason = "metric_not_reported"
-					if connected := s.devs.ConnectedAt(d.ID); !connected.IsZero() && sample.T <= connected.Unix() {
-						reason = "sample_before_current_connection"
-					}
-				} else if age <= 30 {
-					reason = "connection_not_available"
-				}
-				row.SetSampleUnknown(reason)
-				if reason == "metric_not_reported" {
-					if sample.CPU != nil {
-						v := *sample.CPU
-						row.SetCPUBusyPercent(known(v))
-						sum.CPUBusyPercent = &v
-					}
-					if sample.Load != nil {
-						v := *sample.Load
-						row.SetLoad(known(v))
-						sum.Load1M = &v
-					}
-					if sample.MemTotal > 0 && sample.MemUsed > 0 && sample.MemUsed <= sample.MemTotal {
-						avail, total := sample.MemTotal-sample.MemUsed, sample.MemTotal
-						row.SetMemoryAvailableBytes(known(avail))
-						sum.MemoryAvailableBytes = &avail
-						sum.MemoryTotalBytes = &total
-					} else {
-						row.SetMemoryAvailableBytes(unknown("memory_measurement_missing_or_ambiguous"))
-					}
-					if sample.SwapTotal > 0 && sample.SwapUsed >= 0 && sample.SwapUsed <= sample.SwapTotal {
-						row.SetSwap(known(map[string]int64{"used": sample.SwapUsed, "total": sample.SwapTotal}))
-					} else {
-						row.SetSwap(unknown("swap_measurement_missing_or_ambiguous"))
-					}
-					if sample.DiskTotal > 0 && sample.DiskUsed > 0 && sample.DiskUsed <= sample.DiskTotal {
-						free, total := sample.DiskTotal-sample.DiskUsed, sample.DiskTotal
-						row.SetDiskFreeBytes(known(free))
-						sum.DiskFreeBytes = &free
-						sum.DiskTotalBytes = &total
-					} else {
-						row.SetDiskFreeBytes(unknown("disk_measurement_missing_or_ambiguous"))
-					}
-					if sample.BatteryPercent != nil {
-						row.SetBatteryPercent(known(*sample.BatteryPercent))
-						if sample.BatteryCharging != nil {
-							row.SetBatteryCharging(known(*sample.BatteryCharging))
-						}
-					}
-					if sample.TempC != nil {
-						row.SetTempC(known(*sample.TempC))
-					}
-					sum.RxBytesPerSec, sum.TxBytesPerSec = row.SetNetworkRates(sample.NetRx, sample.NetTx)
-				}
-			}
+			placementrank.RecordResourceSample(&row, &sum, d, sample, s.devs.ConnectedAt(d.ID), now)
 		}
 		if d.Reachable {
 			if shown, ok := s.devs.Shown(d.ID); ok && !shown.Listed {
@@ -242,7 +165,9 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 			row.SetFailingLaunchers(known(failed))
 			sum.FailingLaunchers = names
 		}
-		snaps = append(snaps, machineResourceSnapshot{facts: row, summary: sum})
+		snaps = append(snaps, placementrank.NewResourceSnapshot(row, sum, d, m).
+			WithDedicatedCapabilities(admissionline.DedicatedCapabilitiesFor(admCfg, d.ID, s.canonical)).
+			WithCapabilityManifest(placementrank.CachedManifest(s.devs, d.ID)))
 	}
 	return snaps, listed.Complete, len(listed.Others), nil
 }
@@ -256,7 +181,7 @@ func (s *Service) machineHeadroom(machineID string) *assistantwire.MachinePlacem
 	return h
 }
 
-func (s *Service) evaluateMachineHeadroom(id string, facts admissionMachineFacts, summaryWorking *int, excludeSpaces bool) (*assistantwire.MachinePlacementHeadroom, *placementrank.CandidateScore) {
+func (s *Service) evaluateMachineHeadroom(id string, facts loadadmit.ResourceFacts, summaryWorking *int, excludeSpaces bool) (*assistantwire.MachinePlacementHeadroom, *placementrank.CandidateScore) {
 	s.admission.mu.Lock()
 	claims := s.admission.machineClaims[id]
 	s.admission.mu.Unlock()
@@ -264,58 +189,106 @@ func (s *Service) evaluateMachineHeadroom(id string, facts admissionMachineFacts
 	if !excludeSpaces {
 		fleetWorking, hasFleetWorking = s.workingSessions(id)
 	}
-	workingPtr := placementrank.ResolveWorkingCount(summaryWorking, fleetWorking, hasFleetWorking, facts.claudeProcs, excludeSpaces)
-	return placementrank.BuildHeadroomAndScore(id, facts.available, facts.memTotal, facts.diskFree, facts.diskTotal, facts.diskMount, workingPtr, claims, facts.cores, facts.load1)
+	workingPtr := placementrank.ResolveWorkingCount(summaryWorking, fleetWorking, hasFleetWorking, facts.ClaudeProcs(), excludeSpaces)
+	return placementrank.BuildHeadroomAndScore(id, facts.Available(), facts.MemTotal(), facts.DiskFree(), facts.DiskTotal(), facts.DiskMount(), workingPtr, claims, facts.Cores(), facts.Load1())
+}
+
+func (s *Service) machinePlacementReviewer(ctx context.Context, workload ...string) placementrank.ResourceReviewFunc {
+	cfg, now := s.admissionSettings(ctx), s.placementNow()
+	return func(id string, working *int, excludeSpaces bool) placementrank.ResourceReview {
+		facts, managed, why := s.machineFacts(id)
+		if !managed {
+			return placementrank.NewResourceReview(nil, nil, []placementrank.Hit{placementrank.NewHit("no_resources", nil)})
+		}
+		if why != nil {
+			return placementrank.NewResourceReview(nil, nil, []placementrank.Hit{placementrank.NewHit(why.Key, why.Args)})
+		}
+		h, score := s.evaluateMachineHeadroom(id, facts, working, excludeSpaces)
+		var exclusions []placementrank.Hit
+		if verdict, ok := s.currentPlacementMachineVerdict(id, now); ok && verdict.Level == placementMachineVerdictBlocked {
+			exclusions = append(exclusions, placementrank.NewHit("machine_blocked_by_scheduler", nil))
+		}
+		lim := s.limitsForAt(ctx, now, id, "", "", cfg)
+		if len(workload) > 0 {
+			lim.Workload = workload[0]
+		}
+		if !lim.MinMemoryExplicit {
+			lim.RaiseMinMemory(recommendMinMemoryBytes)
+		}
+		pl := newPlacement("auto", "report")
+		s.machineViolationWith(pl, id, lim, h.InFlightClaims)
+		score = placementrank.ApplyFreeSlots(h, score, s.dynamicSlots(id, facts, lim, h.InFlightClaims).Total())
+		for _, hit := range pl.candidate(id).Hits {
+			exclusions = append(exclusions, placementrank.NewHit(hit.Key, hit.Args))
+		}
+		if len(exclusions) > 0 {
+			score = nil
+		}
+		return placementrank.NewResourceReview(h, score, exclusions)
+	}
 }
 
 func (s *Service) machinePlacementRecommendations(ctx context.Context, snaps []machineResourceSnapshot, excludeSpaces bool) []assistantwire.MachinePlacementRecommendation {
-	cfg, now := s.admissionSettings(ctx), s.placementNow()
-	inputs := make([]placementrank.RecommendationInput, 0, len(snaps))
-	for _, snap := range snaps {
-		id := snap.facts.ID()
-		var h *assistantwire.MachinePlacementHeadroom
-		var score *placementrank.CandidateScore
-		var exclusions []placementrank.Hit
-		if snap.facts.State() != "online" {
-			exclusions = []placementrank.Hit{placementrank.NewHit(snap.facts.State(), nil)}
-		} else if facts, managed, why := s.machineFacts(id); !managed {
-			exclusions = []placementrank.Hit{placementrank.NewHit("no_resources", nil)}
-		} else if why != nil {
-			exclusions = []placementrank.Hit{placementrank.NewHit(why.Key, why.Args)}
-		} else {
-			h, score = s.evaluateMachineHeadroom(id, facts, snap.summary.WorkingAgents, excludeSpaces)
-			if verdict, ok := s.currentPlacementMachineVerdict(id, now); ok && verdict.Level == placementMachineVerdictBlocked {
-				exclusions = append(exclusions, placementrank.NewHit("machine_blocked_by_scheduler", nil))
-			}
-			lim := s.limitsForAt(ctx, now, id, "", "", cfg)
-			if !lim.minMemoryExplicit && lim.minMemory < recommendMinMemoryBytes {
-				lim.minMemory = recommendMinMemoryBytes
-			}
-			pl := newPlacement("auto", "report")
-			s.machineViolationWith(pl, id, lim, h.InFlightClaims)
-			for _, hit := range pl.candidate(id).Hits {
-				exclusions = append(exclusions, placementrank.NewHit(hit.Key, hit.Args))
-			}
-			if len(exclusions) > 0 {
-				score = nil
-			}
-		}
-		inputs = append(inputs, placementrank.NewRecommendationInput(id, snap.facts.Name(), snap.summary.IsHub, h, score, exclusions))
-	}
+	inputs := placementrank.ApplyGeneralDedicatedIsolation(snaps, placementrank.BuildRecommendationInputs(snaps, excludeSpaces, s.machinePlacementReviewer(ctx)))
 	return placementrank.BuildScopedRecommendations(inputs, s.lang(ctx), excludeSpaces)
 }
 
-// MachineResources is machineresources.Host: each snapshot's summary and the placement recommendations over them.
-func (s *Service) MachineResources(ctx context.Context, excludeSpaces bool) ([]assistantwire.MachineResourceSummary, []assistantwire.MachinePlacementRecommendation, bool, int, error) {
-	snaps, complete, excluded, err := s.collectMachineSnapshots(ctx, excludeSpaces)
+func (s *Service) dispatchPlacementRecommendations(ctx context.Context, snaps []machineResourceSnapshot, excludeSpaces bool, req assistantwire.PlacementRecommendRequest) assistantwire.PlacementRecommendResponse {
+	task := PlanTask{Launcher: req.Launcher, Tier: req.Tier, Host: req.Host, Pool: req.Pool, Cwd: req.Cwd}
+	if req.WorkspaceMode != "" {
+		task.Workspace = &TaskWorkspace{Mode: req.WorkspaceMode}
+	}
+	probe := &placement{ID: "placement-recommend"}
+	hooks := placementrank.NewDispatchHooks(s.canonical,
+		func(ctx context.Context, machine string) (string, error) {
+			return s.fallbackTaskLauncher(ctx, task, machine)
+		},
+		s.models().LauncherOn,
+		func(ctx context.Context, machine, launcher string) (string, bool) {
+			health, bad := s.models().LauncherUnusableNow(ctx, machine, launcher)
+			return health.Kind, bad
+		},
+		assistantWorkspace,
+		func(ctx context.Context, machine, dir string) string {
+			return s.taskDirectoryStatus(context.WithValue(ctx, placementKey{}, probe), machine, dir)
+		}).WithManifestObserve(func(machineID string, hits []placementrank.Hit) {
+		s.logf("placement manifest_would_exclude machine=%s reasons=%s", machineID, placementrank.FormatHits(hits))
+	})
+	if req.CheckCwd {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, placementrank.DispatchCwdProbeTimeout)
+		defer cancel()
+	}
+	return placementrank.BuildDispatchRecommendations(ctx, snaps, req, s.lang(ctx), excludeSpaces, s.machinePlacementReviewer(ctx, req.Workload), hooks)
+}
+
+// MachineResources is machineresources.Host's single read port for ordinary, dispatch and task-only projections.
+func (s *Service) MachineResources(ctx context.Context, query assistantwire.MachineResourcesQuery) (assistantwire.MachineResourcesResult, error) {
+	snaps, complete, excluded, err := s.collectMachineSnapshots(ctx, query.ExcludeSpaces)
 	if err != nil {
-		return nil, nil, false, 0, err
+		return assistantwire.MachineResourcesResult{}, err
+	}
+	if query.Capabilities {
+		return assistantwire.MachineResourcesResult{Capabilities: placementrank.BuildMachineCapabilitiesResponse(snaps, s.devs, s.machineNowTime())}, nil
+	}
+	if query.Recommendation != nil {
+		response := s.dispatchPlacementRecommendations(ctx, snaps, query.ExcludeSpaces, *query.Recommendation)
+		return assistantwire.MachineResourcesResult{Recommendation: response}, nil
 	}
 	machines := make([]assistantwire.MachineResourceSummary, 0, len(snaps))
 	for _, snap := range snaps {
-		machines = append(machines, snap.summary)
+		machines = append(machines, snap.Summary())
 	}
-	return machines, s.machinePlacementRecommendations(ctx, snaps, excludeSpaces), complete, excluded, nil
+	resources := assistantwire.MachineResourcesResponse{Complete: complete, ExcludedCount: excluded, Machines: machines}
+	if query.ForDispatch {
+		dispatch := s.dispatchPlacementRecommendations(ctx, snaps, query.ExcludeSpaces, assistantwire.PlacementRecommendRequest{})
+		return assistantwire.MachineResourcesResult{DispatchResources: assistantwire.DispatchMachineResourcesResponse{
+			Complete: complete, ExcludedCount: excluded, Machines: machines, Recommendations: dispatch.Recommendations,
+			AutoMachineID: dispatch.AutoMachineID, HubFallback: dispatch.HubFallback,
+		}}, nil
+	}
+	resources.Recommendations = s.machinePlacementRecommendations(ctx, snaps, query.ExcludeSpaces)
+	return assistantwire.MachineResourcesResult{Resources: resources}, nil
 }
 
 func (s *Service) toolMachinesList(ctx context.Context) (string, error) {
@@ -325,7 +298,7 @@ func (s *Service) toolMachinesList(ctx context.Context) (string, error) {
 	}
 	rows := make([]machineFacts, 0, len(snaps))
 	for _, snap := range snaps {
-		rows = append(rows, snap.facts)
+		rows = append(rows, snap.Facts())
 	}
 	recs := s.machinePlacementRecommendations(ctx, snaps, false)
 	out, err := json.Marshal(map[string]any{"machines": rows, "recommendations": recs, "complete": complete, "excluded_count": excluded})

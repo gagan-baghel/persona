@@ -108,7 +108,7 @@ function Elapsed({ since }: { since: number }) {
 /** Full turn status capsule loaded lazily off the first screen via TurnStatusCapsule. */
 export function TurnStatusCapsuleBody({
   mode, phase, label, tone = phase === "working" ? "warm" : "neutral", shimmer = true, meta, metaDivider = false, metaOpen = Boolean(meta),
-  disclosure, opens = false, open = false, onClick, title, liveGroup, breathSignal = 0, iconOverride, surfaceOverride, className,
+  metaYields = false, disclosure, trailing, opens = false, open = false, onClick, title, liveGroup, breathSignal = 0, iconOverride, surfaceOverride, className,
 }: TurnStatusCapsuleProps) {
   const storedIcon = useTurnLoadingIcon();
   const storedSurface = useTurnLoadingSurface();
@@ -160,7 +160,7 @@ export function TurnStatusCapsuleBody({
       </span>
       <TurnStatusVerb label={displayLabel} shimmer={shimmer} />
       {(meta !== undefined || timed || completed > 0) && (
-        <span className={cx("turn-slot-h", plain ? "ml-1.5" : "ml-2")} data-slot="meta" data-open={showMeta ? "true" : "false"} aria-hidden={!showMeta || undefined}>
+        <span className={cx("turn-slot-h", plain ? "ml-1.5" : "ml-2")} data-slot="meta" data-open={showMeta ? "true" : "false"} data-yield={metaYields ? "narrow" : undefined} aria-hidden={!showMeta || undefined}>
           <span className={cx("flex min-w-0 items-center overflow-hidden", plain ? "gap-1.5" : "gap-2")}>
             {metaDivider && (plain
               ? <span aria-hidden="true" className="turn-capsule-line h-[1lh] shrink-0 text-label text-ink-3">·</span>
@@ -177,6 +177,7 @@ export function TurnStatusCapsuleBody({
           <span className="flex min-w-0 items-center overflow-hidden">{disclosure}</span>
         </span>
       )}
+      {trailing}
     </>
   );
 

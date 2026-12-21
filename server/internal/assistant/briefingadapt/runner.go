@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
@@ -22,27 +21,15 @@ type Resolve func(context.Context) Call
 
 func Installed(extensions func() any) Resolve {
 	return func(ctx context.Context) Call {
-		host, ok := extensions().(interface {
-			BuiltinInstallation(context.Context, string) (extmgr.Installation, error)
-		})
-		if !ok {
-			return nil
-		}
-		slot, err := host.BuiltinInstallation(ctx, ID)
-		if err != nil || !slot.Enabled() {
+		slot, ok := extmgr.BindInstallation(ctx, extensions(), ID)
+		if !ok || !slot.OffersAPI(ID) {
 			return nil
 		}
 		return func(ctx context.Context, data json.RawMessage, result any) error {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			if _, err := slot.CallJSON(ctx, http.MethodPost, "/prepare", data, "", result); err != nil {
-				return err
-			}
-			current, err := host.BuiltinInstallation(ctx, ID)
-			if err != nil || !slot.SamePackage(current) || !current.Enabled() {
-				return extension.ErrSettingsMoved
-			}
-			return nil
+			_, err := slot.CallJSON(ctx, http.MethodPost, "/prepare", data, "", result)
+			return err
 		}
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -58,7 +59,6 @@ func (h storageIntegrationHost) MirrorSource(context.Context, string) (repositor
 func (h storageIntegrationHost) WriteRepositoryError(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), http.StatusBadRequest)
 }
-
 func TestMachineStoragePostgresAndGit(t *testing.T) {
 	base := os.Getenv(dbtest.Env)
 	if base == "" {
@@ -206,13 +206,13 @@ func TestMachineStoragePostgresAndGit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if stale := results(confirm(open.RepoMirrors[0]))[0]; stale.Removed || stale.SkipReason != "resource_changed" || storagePathMissing(mirror.Path) {
+	if stale := results(confirm(open.RepoMirrors[0]))[0]; stale.Removed || stale.SkipReason != "resource_changed" || localws.StoragePathMissing(mirror.Path) {
 		t.Fatalf("mirror configuration changed after preview: %+v", stale)
 	}
 	removedMirror := results(confirm(preview().RepoMirrors[0]))[0]
 	record, err := st.RepoMirror(ctx, "box", "web")
 	if !removedMirror.Removed || removedMirror.MirrorAction != repository.RepoMirrorDisabled || removedMirror.FreedBytes == nil ||
-		!storagePathMissing(mirror.Path) || err != nil || record == nil || record.Enabled {
+		!localws.StoragePathMissing(mirror.Path) || err != nil || record == nil || record.Enabled {
 		t.Fatalf("disable and release cache: result=%+v config=%+v err=%v", removedMirror, record, err)
 	}
 	setClosed(true, now.Add(time.Microsecond))

@@ -532,19 +532,6 @@ func TestExternalClearRetryUsesTheSameServerOwnedSession(t *testing.T) {
 	}
 }
 
-type externalReservationStore struct {
-	Store
-	afterHandoff func(context.Context)
-}
-
-func (st externalReservationStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	ok, err := st.Store.Setting(ctx, key, out)
-	if key == mainHandoffKey && err == nil {
-		st.afterHandoff(ctx)
-	}
-	return ok, err
-}
-
 func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	original := pickExternal(t, s, l, "vendor/model-one")
@@ -582,10 +569,12 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 	var arm, blocked atomic.Bool
 	waiting, releaseRetry := make(chan struct{}), make(chan struct{})
 	base := s.store()
-	wrapped := externalReservationStore{Store: base, afterHandoff: func(ctx context.Context) {
-		if ctx.Value(retryKey{}) == true && !blocked.Load() {
+	wrapped := &storeOver{Store: base, setting: func(ctx context.Context, key string, out any) (bool, error) {
+		ok, err := base.Setting(ctx, key, out)
+		if key == mainHandoffKey && err == nil && ctx.Value(retryKey{}) == true && !blocked.Load() {
 			arm.Store(true)
 		}
+		return ok, err
 	}}
 	s.setStore(func() Store {
 		if arm.CompareAndSwap(true, false) {
@@ -707,15 +696,6 @@ func TestExternalRelaysFailClosedBeforeTheOldOrdinaryConversationRuns(t *testing
 	}
 }
 
-type externalPickUnreadableStore struct{ Store }
-
-func (st externalPickUnreadableStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == models.ModelPicksKey {
-		return false, errors.New("example selection store unavailable")
-	}
-	return st.Store.Setting(ctx, key, out)
-}
-
 func TestExternalRelayUnreadablePickBookDoesNotUseTheOldConnection(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	pickExternal(t, s, l, "vendor/model-one")
@@ -725,7 +705,13 @@ func TestExternalRelayUnreadablePickBookDoesNotUseTheOldConnection(t *testing.T)
 		f.sessions["server"][i].MachineID = "server"
 	}
 	f.mu.Unlock()
-	again := newServiceOn(t, f, externalPickUnreadableStore{Store: s.store()})
+	base := s.store()
+	again := newServiceOn(t, f, &storeOver{Store: base, setting: func(ctx context.Context, key string, out any) (bool, error) {
+		if key == models.ModelPicksKey {
+			return false, errors.New("example selection store unavailable")
+		}
+		return base.Setting(ctx, key, out)
+	}})
 	out, err := again.toolConversationSend(t.Context(), "side", json.RawMessage(`{"id":"main","text":"sample relay"}`))
 	if err == nil || strings.Contains(out, "Sent") {
 		t.Fatalf("an unreadable external pick fell back during relay: %q %v", out, err)
@@ -796,7 +782,7 @@ func TestExternalAgentKindChecksNeverReadTheOrdinaryShell(t *testing.T) {
 						t.Fatal("the model metadata cache was not primed")
 					}
 					var ordinary atomic.Int32
-					s.hub = externalInventoryContextHub{Hub: f, list: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+					s.hub = externalInventoryContextHub(f, func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 						var params map[string]any
 						if err := json.Unmarshal(call.Params, &params); err != nil {
 							return nil, err
@@ -809,7 +795,7 @@ func TestExternalAgentKindChecksNeverReadTheOrdinaryShell(t *testing.T) {
 							<-ctx.Done()
 						}
 						return nil, errors.New("example login shell failed")
-					}}
+					})
 					ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 					defer cancel()
 					var params map[string]any
@@ -1005,16 +991,14 @@ func TestExternalColdInventoryFailsClosed(t *testing.T) {
 	}
 }
 
-type externalInventoryContextHub struct {
-	Hub
-	list func(context.Context, DeviceCall) (json.RawMessage, error)
-}
-
-func (h externalInventoryContextHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if p.Method == DeviceLaunchersList {
-		return h.list(ctx, p)
-	}
-	return h.Hub.DeviceCall(ctx, p)
+// externalInventoryContextHub is f with list answering launchers.list.
+func externalInventoryContextHub(f Hub, list func(context.Context, DeviceCall) (json.RawMessage, error)) *hubOver {
+	return &hubOver{Hub: f, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+		if p.Method == DeviceLaunchersList {
+			return list(ctx, p)
+		}
+		return f.DeviceCall(ctx, p)
+	}}
 }
 
 func TestExternalColdInventoryRefreshKeepsCallerContextAndBound(t *testing.T) {
@@ -1032,7 +1016,7 @@ func TestExternalColdInventoryRefreshKeepsCallerContextAndBound(t *testing.T) {
 			}
 			defer cancel()
 			calls := 0
-			s.hub = externalInventoryContextHub{Hub: f, list: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			s.hub = externalInventoryContextHub(f, func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 				calls++
 				if string(p.Params) != `{"refresh":true,"source":"external"}` {
 					return json.Marshal(models.LauncherListing{Source: proto.ExternalLauncherSource})
@@ -1050,7 +1034,7 @@ func TestExternalColdInventoryRefreshKeepsCallerContextAndBound(t *testing.T) {
 				cancel()
 				<-ctx.Done()
 				return nil, ctx.Err()
-			}}
+			})
 			requireExternalError(t, s.sendModel(parent, "server", "main", map[string]any{}, i18n.En), "target_not_found")
 			if calls != 2 {
 				t.Fatalf("canceled inventory calls=%d, want 2", calls)

@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,13 +24,13 @@ import (
 // taskExecutionUpgradeHub models the node's pre-write capability gate. An upgrade makes strict calls acceptable;
 // an attested inherited ordinary task can use the old protocol until then.
 type taskExecutionUpgradeHub struct {
-	Hub
+	Hub        Hub
 	compatible atomic.Bool
 	mu         sync.Mutex
 	strict     []DeviceCall
 }
 
-func (h *taskExecutionUpgradeHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+func (h *taskExecutionUpgradeHub) deviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	if call.Method != DeviceAssistantSend && call.Method != assistantwire.DeviceAssistantDirectory {
 		return h.Hub.DeviceCall(ctx, call)
 	}
@@ -91,7 +89,7 @@ func newTaskExecutionWaitFixture(t *testing.T, path, assistantConfig string) *ta
 	f := readyHub()
 	h := &taskExecutionUpgradeHub{Hub: f}
 	h.compatible.Store(true)
-	s := newTaskExecutionWaitService(t, f, h, assistantConfig)
+	s := newTaskExecutionWaitService(t, f, &hubOver{Hub: f, deviceCall: h.deviceCall}, assistantConfig)
 	task := schedule.Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: schedule.RepeatOnce, At: time.Now().Add(-time.Minute), Enabled: true}
 	want := map[string]any{"task_execution": true}
 	switch path {
@@ -175,7 +173,10 @@ func taskExecutionRunResult(t *testing.T, s *Service, task schedule.Task) <-chan
 func settleTaskExecutionBubble(t *testing.T, fx *taskExecutionWaitFixture, result taskExecutionResult) {
 	t.Helper()
 	if result.session.SessionID != "" {
-		fx.f.setSessions("server", proto.Session{SessionID: result.session.SessionID, Assistant: true, State: proto.StateNeedsYou})
+		prompt, _ := fx.f.lastSend(t)["text"].(string)
+		fx.f.setItems(proto.Item{ID: "execution-prompt", Role: "user", Kind: proto.KindText, Text: prompt},
+			proto.Item{ID: "execution-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}, turnDurationItem())
+		fx.f.setSessions("server", proto.Session{SessionID: result.session.SessionID, Assistant: true, Status: proto.StatusDone, State: proto.StateIdle})
 	}
 	<-time.After(2 * schedule.TurnPollInterval)
 	<-time.After(2 * schedule.RunRetryDelay)
@@ -233,11 +234,7 @@ func TestTaskExecutionCompatibilityWaitDispatchesOnce(t *testing.T) {
 				}
 
 				// End the synthetic turn, then cross the ordinary retry boundary to prove there is no duplicate execution.
-				fx.f.setSessions("server", proto.Session{SessionID: result.session.SessionID, Assistant: true, State: proto.StateNeedsYou})
-				<-time.After(2 * schedule.TurnPollInterval)
-				synctest.Wait()
-				<-time.After(2 * schedule.RunRetryDelay)
-				synctest.Wait()
+				settleTaskExecutionBubble(t, fx, result)
 				if fx.f.sent() != 1 || len(taskExecutionRuns(fx.s)) != 1 {
 					t.Fatalf("successful wait dispatched again: sends=%d runs=%+v", fx.f.sent(), taskExecutionRuns(fx.s))
 				}
@@ -404,7 +401,7 @@ func TestTaskExecutionActualLegacyFallbackRunHistory(t *testing.T) {
 			f := readyHub()
 			h := &taskExecutionUpgradeHub{Hub: f}
 			h.compatible.Store(resumed)
-			s := newTaskExecutionWaitService(t, f, h, "")
+			s := newTaskExecutionWaitService(t, f, &hubOver{Hub: f, deviceCall: h.deviceCall}, "")
 			setTasks(s, schedule.Task{ID: "job", Title: "Default task", Prompt: "Check files", Repeat: schedule.RepeatOnce, At: time.Now(), Enabled: true})
 			if resumed {
 				first, err := runNow(t, s, "job")
@@ -448,92 +445,6 @@ func TestTaskExecutionActualLegacyFallbackRunHistory(t *testing.T) {
 	}
 }
 
-func TestTaskExecutionCompatibilityManagerConfig(t *testing.T) {
-	t.Run("manager values reach the assistant configuration", func(t *testing.T) {
-		file := filepath.Join(t.TempDir(), ManagerFile)
-		raw := `{"assistant":{"task_execution_wait_seconds":45,"task_execution_legacy_fallback":false}}`
-		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		c, err := readOwnConfig(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		encoded, err := json.Marshal(c.Over(Hello{}).Assistant)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got map[string]any
-		if err := json.Unmarshal(encoded, &got); err != nil {
-			t.Fatal(err)
-		}
-		if got["task_execution_wait_seconds"] != float64(45) || got["task_execution_legacy_fallback"] != false {
-			t.Fatalf("manager.json scheduling policy was dropped: %s", encoded)
-		}
-	})
-
-	// The configuration contract is 0–3600 seconds, default 600; zero refuses immediately. Legacy fallback defaults on and is a boolean.
-	for _, value := range []string{"-1", "3601", "1.5", `"45"`} {
-		t.Run("invalid wait "+value, func(t *testing.T) {
-			file := filepath.Join(t.TempDir(), ManagerFile)
-			raw := `{"assistant":{"task_execution_wait_seconds":` + value + `}}`
-			if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := readOwnConfig(file); err == nil {
-				t.Fatalf("accepted task_execution_wait_seconds=%s", value)
-			}
-		})
-	}
-	t.Run("invalid fallback policy", func(t *testing.T) {
-		file := filepath.Join(t.TempDir(), ManagerFile)
-		if err := os.WriteFile(file, []byte(`{"assistant":{"task_execution_legacy_fallback":"sometimes"}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readOwnConfig(file); err == nil {
-			t.Fatal("accepted a non-boolean legacy fallback policy")
-		}
-	})
-}
-
-func TestNodeUpdateHandoffManagerConfig(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		value string
-		want  time.Duration
-	}{
-		{name: "configured", value: "45", want: 45 * time.Second},
-		{name: "natural idle only", value: "0", want: 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			file := filepath.Join(t.TempDir(), ManagerFile)
-			raw := `{"assistant":{"node_update_handoff_grace_seconds":` + tc.value + `}}`
-			if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			c, err := readOwnConfig(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := c.Over(Hello{}).Assistant.NodeUpdateHandoffGraceSeconds; got == nil || time.Duration(*got)*time.Second != tc.want {
-				t.Fatalf("node_update_handoff_grace_seconds %s did not reach the hello as %s", tc.value, tc.want) // bounds, default: nodeupdate's test
-			}
-		})
-	}
-	for _, value := range []string{"-1", "86401", "1.5", `"45"`} {
-		t.Run("invalid grace "+value, func(t *testing.T) {
-			file := filepath.Join(t.TempDir(), ManagerFile)
-			raw := `{"assistant":{"node_update_handoff_grace_seconds":` + value + `}}`
-			if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := readOwnConfig(file); err == nil {
-				t.Fatalf("accepted node_update_handoff_grace_seconds=%s", value)
-			}
-		})
-	}
-}
-
 func taskExecutionRuns(s *Service) []schedule.ScheduleRun {
 	_, runs := scheduleState(s)
 	return runs
@@ -557,4 +468,33 @@ func taskExecutionRunHistory(t *testing.T, s *Service) []map[string]any {
 		return body.States
 	}
 	return body.Runs
+}
+
+// A scheduled task's conversation that waits for the user (a terminal dialog, an approval card) is busy: the next run
+// is skipped, not sent into it. The node's own list has no unified state; the manager's has.
+func TestSessionBusyWhileItWaitsForTheUser(t *testing.T) {
+	ft := newFleetTestNoStore(t)
+	s := ft.s
+	now := time.Now().UTC()
+	ft.sessions("mac",
+		proto.Session{SessionID: "dialog", Status: proto.StatusBlocked, UpdatedAt: now},
+		proto.Session{SessionID: "card", Status: proto.StatusDone, UpdatedAt: now},
+		proto.Session{SessionID: "done", Status: proto.StatusDone, UpdatedAt: now})
+	wctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_, _ = s.waitInteraction(wctx, proto.Interaction{ID: "ix_card", MachineID: "mac", SessionID: "card",
+			Kind: proto.IxPermission, OutwardWrite: true, Summary: "Bash: rm -rf build", ExpiresAt: now.Add(time.Minute)})
+	}()
+	waitFor(t, "the approval card", func() bool { _, ok := s.pendingIx("ix_card"); return ok })
+	ctx := context.Background()
+	if !s.schedule().SessionBusy(ctx, "mac", "dialog") {
+		t.Error("held by a terminal dialog: busy")
+	}
+	if !s.schedule().SessionBusy(ctx, "mac", "card") {
+		t.Error("waiting on an approval card: busy")
+	}
+	if s.schedule().SessionBusy(ctx, "mac", "done") {
+		t.Error("a finished turn is not busy")
+	}
 }

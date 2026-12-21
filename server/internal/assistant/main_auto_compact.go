@@ -2,49 +2,79 @@ package assistant
 
 import (
 	"context"
+	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autocompact"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Automatic idle compaction for the main conversation (#14686): policy, transcript-load
-// evaluation, and per-session state live in internal/assistant/maincompact; this file wires
-// Service settings, session reads, relay preemption, and node RPCs to maincompact.Book.
+// Automatic idle compaction for the main conversation and the direction leads (#14686): the policy, the
+// transcript-load evaluation and the per-session book live in internal/assistant/maincompact, and
+// internal/assistant/autocompact runs it. This file reads the settings for it (the policy, each conversation's role,
+// the conversations to track on a machine), answers its Host, and holds what other files call.
 
-type mainAutoCompactHost struct {
-	s *Service
+// autoCompact is automatic compaction over the Service's book. The component holds no state of its own, so it is made
+// at each call.
+func (s *Service) autoCompact() *autocompact.Component {
+	return autocompact.New(&autoCompactHost{s}, &s.mainAutoCompact)
 }
 
-var _ maincompact.Host = mainAutoCompactHost{}
+// autoCompactHost is autocompact's Host, the Service in a field.
+type autoCompactHost struct{ s *Service }
 
-func (h mainAutoCompactHost) ReadSession(ctx context.Context, ref maincompact.Ref) (proto.Session, bool) {
-	return h.s.readMainSession(ctx, ref.Machine(), ref.Session())
+var _ autocompact.Host = (*autoCompactHost)(nil)
+
+func (h *autoCompactHost) Call(ctx context.Context, device, method string, params, out any) error {
+	return h.s.call(ctx, device, method, params, out)
+}
+func (h *autoCompactHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
+
+// Settings reads the settings once: the policy, and compactRole on them for a conversation.
+func (h *autoCompactHost) Settings(ctx context.Context) autocompact.View {
+	cfg := h.s.settings(ctx)
+	return autocompact.NewView(mainAutoCompactPolicyOf(cfg), func(machine, sid string) string {
+		return h.s.compactRole(ctx, cfg, machine, sid)
+	})
 }
 
-func (h mainAutoCompactHost) SessionIdle(ref maincompact.Ref, sess proto.Session, policy maincompact.Policy, ignoreQueuedRelays bool) bool {
-	return h.s.mainAutoCompactSessionIdle(ref.Machine(), sess, policy, ignoreQueuedRelays)
+func (h *autoCompactHost) ReadSession(ctx context.Context, machine, sid string) (proto.Session, bool) {
+	return h.s.readMainSession(ctx, machine, sid)
 }
-
-func (h mainAutoCompactHost) ProbeItems(ctx context.Context, ref maincompact.Ref, limit int) ([]proto.Item, error) {
-	pctx, cancel := context.WithTimeout(ctx, maincompact.DefaultProbeTimeout)
-	defer cancel()
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
-	params := map[string]any{"session_id": ref.Session(), "limit": limit, "lazy_images": true}
-	if err := h.s.call(pctx, ref.Machine(), DeviceSessionItems, params, &res); err != nil {
-		return nil, err
-	}
-	return res.Items, nil
+func (h *autoCompactHost) BackgroundRunning(sess proto.Session) bool { return backgroundRunning(sess) }
+func (h *autoCompactHost) HasNonPreemptibleQueuedRelay(id string) bool {
+	return h.s.hasNonPreemptibleQueuedRelay(id)
 }
-
-func (h mainAutoCompactHost) Compact(ctx context.Context, ref maincompact.Ref) error {
-	return h.s.call(ctx, ref.Machine(), DeviceAssistantCompact, map[string]any{"session_id": ref.Session(), "compact_origin": "auto"}, nil)
+func (h *autoCompactHost) QueuedFor(id string) int { return h.s.queuedFor(id) }
+func (h *autoCompactHost) MeetingTurnNow(machine, session string) bool {
+	return h.s.meetingTurnNow(machine, session)
 }
+func (h *autoCompactHost) PendingQuestions() []proto.Interaction    { return h.s.pendingQuestions() }
+func (h *autoCompactHost) FleetOn() bool                            { return h.s.fleetOn() }
+func (h *autoCompactHost) PendingInteractions() []proto.Interaction { return h.s.pendingInteractions() }
+func (h *autoCompactHost) SettleDelay(ctx context.Context) time.Duration {
+	return h.s.settleDelay(ctx)
+}
+func (h *autoCompactHost) SchedulePendingSupervision() { h.s.schedulePendingSupervision() }
 
-func (h mainAutoCompactHost) Logf(format string, args ...any) {
-	h.s.logf(format, args...)
+// The names service.go, start.go and the root's tests call (the component's NoteInput, NoteTurnEnded, Schedule and
+// TurnSettled).
+
+func (s *Service) noteMainAutoCompactInput(machine, sid string) {
+	s.autoCompact().NoteInput(machine, sid)
+}
+func (s *Service) noteMainAutoCompactTurnEnded(ctx context.Context, machine, sid string) {
+	s.autoCompact().NoteTurnEnded(ctx, machine, sid)
+}
+func (s *Service) scheduleMainAutoCompact(ctx context.Context, settled func(context.Context, string, string), machine, sid string) {
+	s.autoCompact().Schedule(ctx, settled, machine, sid)
+}
+func (s *Service) mainAutoCompactTurnSettled(ctx context.Context, machine, sid string) {
+	s.autoCompact().TurnSettled(ctx, machine, sid)
 }
 
 func mainAutoCompactPolicyOf(cfg Settings) maincompact.Policy {
@@ -56,52 +86,53 @@ func isMainSession(cfg Settings, machine, sid string) bool {
 	return sid != "" && cfg.Main == sid && machine != "" && cfg.mainRouteMachine() == machine
 }
 
-// noteMainAutoCompactInput records that new input was accepted for (machine, sid) so a settled idle check
-// racing an in-flight user or relayed send does not interrupt it.
-func (s *Service) noteMainAutoCompactInput(machine, sid string) {
-	if machine == "" || sid == "" {
-		return
+// Only registered public space conversations on their own machine share the policy.
+func (s *Service) compactSpaces(ctx context.Context, machine, sid string) []string {
+	rows, ok := s.spaceCatalog(ctx)
+	if !ok {
+		return nil
 	}
-	cfg := s.settings(context.Background())
-	if !isMainSession(cfg, machine, sid) {
-		return
-	}
-	s.mainAutoCompact.NoteInput(maincompact.NewRef(machine, sid))
+	return autocompact.Spaces(rows, sid, func(m string) bool { return s.sameMachine(machine, m) }, func(slug string) bool {
+		e, ok := s.spaceTrack(ctx, slug)
+		return ok && !e.Config.SpacePrivacy
+	}, func(slug string) bool {
+		return s.trackPolicy(ctx, slug).DenyMainRead
+	})
 }
 
-// noteMainAutoCompactTurnEnded records that a main-conversation turn finished so settled and delayed-export
-// idle checks know when the turn ended.
-func (s *Service) noteMainAutoCompactTurnEnded(ctx context.Context, machine, sid string) {
-	cfg := s.settings(ctx)
-	if !isMainSession(cfg, machine, sid) {
-		return
+func (s *Service) compactRole(ctx context.Context, cfg Settings, machine, sid string) string {
+	if sid == "" || machine == "" {
+		return ""
 	}
-	s.mainAutoCompact.NoteTurnEnded(maincompact.NewRef(machine, sid))
+	if isMainSession(cfg, machine, sid) {
+		return "main"
+	}
+	leader := slices.Contains(cfg.Leaders, sid)
+	if leader && s.directionMachine(ctx, cfg, sid) == machine {
+		return "leader"
+	}
+	if sid != cfg.Main && !leader && len(s.compactSpaces(ctx, machine, sid)) != 0 {
+		return "space"
+	}
+	return ""
 }
 
-// mainAutoCompactSessions observes session-list updates for the main conversation: tracking compaction completions,
-// native context drops, and delayed token/rev exports arriving shortly after a turn ends.
 func (s *Service) mainAutoCompactSessions(ctx context.Context, machine string, list []proto.Session) {
 	cfg := s.settings(ctx)
-	if cfg.Main == "" || machine == "" || cfg.mainRouteMachine() != machine {
+	if machine == "" {
 		return
 	}
-	compactionFinished, scheduleDelayed := s.mainAutoCompact.ObserveSessions(maincompact.NewRef(machine, cfg.Main), list)
-	if compactionFinished {
-		s.schedulePendingSupervision()
+	leaders := cfg.Leaders
+	sids := slices.DeleteFunc(s.compactSpaces(ctx, machine, ""), func(id string) bool { return id == cfg.Main || slices.Contains(leaders, id) })
+	if isMainSession(cfg, machine, cfg.Main) {
+		sids = append(sids, cfg.Main)
 	}
-	if scheduleDelayed {
-		s.scheduleMainAutoCompact(context.WithoutCancel(ctx), s.mainAutoCompactDelayedSettled, machine, cfg.Main)
+	for _, id := range leaders {
+		if id != "" && id != cfg.Main && s.directionMachine(ctx, cfg, id) == machine {
+			sids = append(sids, id)
+		}
 	}
-}
-
-// scheduleMainAutoCompact schedules settled for machine's session sid. With assistant.main_auto_compact_turn_end
-// off (the default), it matches s.afterSettle exactly. When enabled, it caps the wait at turnEndDelay so an
-// over-threshold main conversation compacts shortly after turn end instead of waiting a full DoneDelayMS window.
-func (s *Service) scheduleMainAutoCompact(ctx context.Context, settled func(context.Context, string, string), machine, sid string) {
-	s.mainAutoCompact.Schedule(s.settleDelay(ctx), s.mainAutoCompactTurnEnd(ctx), func() {
-		settled(ctx, machine, sid)
-	})
+	s.autoCompact().ObserveSessions(ctx, machine, sids, list)
 }
 
 func (s *Service) mainAutoCompactInFlight(machine, sid string) bool {
@@ -117,11 +148,6 @@ func isMainAutoCompactPreemptibleRelay(msg relayMsg, queued bool) bool {
 	return maincompact.PreemptibleRelay(meta, queued, superviseTool, noticeTool, askAnswerTool)
 }
 
-func (s *Service) mainAutoCompactDelayedSettled(ctx context.Context, machine, sid string) {
-	s.mainAutoCompact.ClearDelayedScheduled(maincompact.NewRef(machine, sid))
-	s.mainAutoCompactTurnSettled(ctx, machine, sid)
-}
-
 // maybeCompactMainBeforeRelay checks whether an unattended wake to the main conversation should wait behind
 // automatic compaction when assistant.main_auto_compact_turn_end is enabled. It returns the fallback retry delay,
 // whether the caller should hold delivery while compaction runs, and whether compaction is tracked in-flight on
@@ -130,29 +156,7 @@ func (s *Service) maybeCompactMainBeforeRelay(ctx context.Context, machine, sid 
 	if machine == "" || sid == "" || !isMainAutoCompactPreemptibleRelay(msg, queued) {
 		return 0, false, false
 	}
-	cfg := s.settings(ctx)
-	if !mainAutoCompactTurnEndOf(cfg) || !idleAutoCompactOf(cfg) || !isMainSession(cfg, machine, sid) {
-		return 0, false, false
-	}
-	hold, tracked := s.tryMainAutoCompact(ctx, machine, sid, true)
-	if !hold {
-		return 0, false, false
-	}
-	return s.mainAutoCompact.RelayWait(), true, tracked
-}
-
-// mainAutoCompactTurnSettled evaluates whether the idle main conversation exceeds compaction thresholds and,
-// if so, silently invokes assistant.compact on its node.
-func (s *Service) mainAutoCompactTurnSettled(ctx context.Context, machine, sid string) {
-	_, _ = s.tryMainAutoCompact(ctx, machine, sid, false)
-}
-
-func (s *Service) tryMainAutoCompact(ctx context.Context, machine, sid string, ignoreQueuedRelays bool) (hold, tracked bool) {
-	cfg := s.settings(ctx)
-	if !idleAutoCompactOf(cfg) || !isMainSession(cfg, machine, sid) {
-		return false, false
-	}
-	return s.mainAutoCompact.TryCompact(ctx, mainAutoCompactHost{s: s}, maincompact.NewRef(machine, sid), mainAutoCompactPolicyOf(cfg), ignoreQueuedRelays)
+	return s.autoCompact().BeforeRelay(ctx, machine, sid)
 }
 
 func (s *Service) readMainSession(ctx context.Context, machine, sid string) (proto.Session, bool) {
@@ -160,48 +164,6 @@ func (s *Service) readMainSession(ctx context.Context, machine, sid string) (pro
 		return sess, true
 	}
 	return s.session(ctx, machine, sid)
-}
-
-func (s *Service) mainAutoCompactSessionIdle(machine string, sess proto.Session, policy maincompact.Policy, ignoreQueuedRelays bool) bool {
-	if !maincompact.SessionRowIdle(sess, backgroundRunning(sess)) {
-		return false
-	}
-	if !ignoreQueuedRelays {
-		if policy.TurnEnd() {
-			if s.hasNonPreemptibleQueuedRelay(sess.SessionID) {
-				return false
-			}
-		} else if s.queuedFor(sess.SessionID) > 0 {
-			return false
-		}
-	}
-	return !s.meetingTurnNow(machine, sess.SessionID) && !s.hasPendingMainInteraction(machine, sess.SessionID)
-}
-
-func (s *Service) hasPendingMainInteraction(machine, sid string) bool {
-	matches := func(ix proto.Interaction) bool {
-		if ix.SessionID == sid && (ix.MachineID == "" || ix.MachineID == machine) {
-			return true
-		}
-		foldedMachine := ix.FoldedUnderMachineID
-		if foldedMachine == "" {
-			foldedMachine = ix.MachineID
-		}
-		return ix.FoldedUnder == sid && (foldedMachine == "" || foldedMachine == machine)
-	}
-	for _, ix := range s.pendingQuestions() {
-		if matches(ix) {
-			return true
-		}
-	}
-	if s.fleetOn() {
-		for _, ix := range s.pendingInteractions() {
-			if matches(ix) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func validMainAutoCompactTokens(n int) bool { return maincompact.ValidTokens(n) }
@@ -218,4 +180,33 @@ func mainAutoCompactTurnEndOf(v Settings) bool {
 
 func (s *Service) mainAutoCompactTurnEnd(ctx context.Context) bool {
 	return mainAutoCompactTurnEndOf(s.settings(ctx))
+}
+
+func (h *autoCompactHost) AuditWaits(ctx context.Context, machine, sid, summary string) {
+	s := h.s
+	cfg := s.settings(ctx)
+	role := s.compactRole(ctx, cfg, machine, sid)
+	if !autoSupervisionOf(cfg) || (role != "main" && role != "leader") || s.ensureTodosLoaded(ctx) != nil {
+		return
+	}
+	todos, hidden := s.recoveryTodos(ctx, sid, cfg.Main == sid, Todo{}, false)
+	if hidden == nil {
+		return
+	}
+	waits := truth.Read(ctx, waitHost{s, todos, machine, sid, nil, hidden, nil})
+	autocompact.Correct(ctx, s.store(), waits, machine, sid, summary, string(s.lang(ctx)), func(key, text string) error {
+		_, err := s.queueRelayDurable(sid, relayMsg{OnceID: key, From: "compact_audit", FromTitle: "Persona", Tool: "compact_audit", Text: text, At: time.Now().UTC()})
+		return err
+	})
+}
+
+func (h *autoCompactHost) AuditConversation(ctx context.Context, machine, sid string) (*db.LogicalConversation, error) {
+	st, ok := h.s.store().(logicalhistory.LogicalConversationStore)
+	if !ok {
+		return nil, db.ErrConversationDeleted
+	}
+	return h.s.physicalLogicalConversation(ctx, st, machine, sid)
+}
+func (h *autoCompactHost) AuditRead(ctx context.Context, machine, method string, params, out any) error {
+	return h.s.physicalHistoryCall(withLiveHistoryRead(ctx), machine, method, params, out)
 }

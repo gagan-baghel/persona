@@ -25,6 +25,14 @@ export interface MeetingAudio {
 
 const WORKLET = `class PersonaMeeting extends AudioWorkletProcessor { process(inputs) { if (inputs[0]?.[0]) this.port.postMessage(inputs[0][0]); return true; } } registerProcessor('persona-meeting', PersonaMeeting)`;
 
+/** What the recording context outputs instead of exact silence: 2^-26 (about -156 dBFS), under half a step of a 24-bit
+ *  converter (2^-24), so it rounds to nothing on the way to the speaker, but above zero. Chromium moves a context whose
+ *  output has been all zero for 30 seconds off the audio device to a timer-driven fake sink (its "silent sink
+ *  suspender"); in a headless Chrome on macOS that sink ran at about a quarter of real time, so the worklet made a
+ *  quarter of the frames (docs/lessons/voice.md; the same fix as modules/voice/audio.ts). The meeting's worklet writes
+ *  no output, so without this the context looks silent and loses most of the meeting's sound. */
+export const KEEP_AWAKE_LEVEL = 2 ** -26;
+
 /** Opens what source records. Call it inside the click: it asks for the share before anything is awaited. */
 export async function openMeetingAudio(source: MeetingSource): Promise<MeetingAudio> {
   const sharing =
@@ -43,6 +51,7 @@ export async function openMeetingAudio(source: MeetingSource): Promise<MeetingAu
   let context: AudioContext | null = null;
   let workletNode: AudioWorkletNode | null = null;
   let mixNode: GainNode | null = null;
+  let keepAwakeNode: ConstantSourceNode | null = null;
   let sourceNodes: MediaStreamAudioSourceNode[] = [];
   let started = false;
   let paused = false;
@@ -101,6 +110,20 @@ export async function openMeetingAudio(source: MeetingSource): Promise<MeetingAu
     for (const src of sources) {
       try {
         src.disconnect();
+      } catch {
+        // node may already be disconnected
+      }
+    }
+    const awake = keepAwakeNode;
+    keepAwakeNode = null;
+    if (awake) {
+      try {
+        awake.stop();
+      } catch {
+        // the context is already closed, or the source was already stopped
+      }
+      try {
+        awake.disconnect();
       } catch {
         // node may already be disconnected
       }
@@ -218,6 +241,27 @@ export async function openMeetingAudio(source: MeetingSource): Promise<MeetingAu
       try {
         const ctx = new AudioContext();
         context = ctx;
+        // From the moment the context exists: it must never render 30 seconds of exact zeros, or Chromium moves it to
+        // its slow fake sink and the worklet makes a quarter of the frames (KEEP_AWAKE_LEVEL). Degrade safely when an
+        // environment lacks ConstantSourceNode so recording still starts.
+        if (typeof ctx.createConstantSource === "function") {
+          let awake: ConstantSourceNode | null = null;
+          try {
+            awake = ctx.createConstantSource();
+            awake.offset.value = KEEP_AWAKE_LEVEL;
+            awake.connect(ctx.destination);
+            awake.start();
+            keepAwakeNode = awake;
+          } catch {
+            if (awake) {
+              try {
+                awake.disconnect();
+              } catch {
+                // node may not have connected
+              }
+            }
+          }
+        }
         const mix = ctx.createGain();
         mixNode = mix;
         const micSource = ctx.createMediaStreamSource(mic);

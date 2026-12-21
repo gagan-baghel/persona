@@ -1,21 +1,16 @@
 import { useCallback, useSyncExternalStore } from "react";
-import type { UILabId } from "./labs-catalog";
-import { sameManager } from "./manager-choice";
-import { useStore } from "./store";
+import { channelChoice, localUILabChoice, uiLabStorageKey as key, type UILabId } from "./labs-catalog";
+import { sameManager, shownManager } from "./manager-choice";
+import { getState, subscribe, useStore } from "./store";
 
-// Keep old-manager preferences in the lazy feature and Settings chunks.
-const key = (id: UILabId) => `persona.labs.${id}`;
-
-export function localUILabEnabled(id: UILabId) {
-  try { return localStorage.getItem(key(id)) === "1"; }
-  catch { return false; }
-}
-
-export function writeLocalUILab(id: UILabId, enabled: boolean) {
+export function writeLocalUILab(id: UILabId, enabled: boolean | null) {
+  // The sidebar trials store an explicit opt-out separately from a reset: their unset default is on.
+  const explicitOff = id === "sidebar_keep_place" || id === "sidebar_derived_click_popover";
+  const value = enabled ? "1" : explicitOff && enabled === false ? "0" : null;
   try {
-    if (enabled) localStorage.setItem(key(id), "1");
-    else localStorage.removeItem(key(id));
-    if (localStorage.getItem(key(id)) !== (enabled ? "1" : null)) return false;
+    if (value === null) localStorage.removeItem(key(id));
+    else localStorage.setItem(key(id), value);
+    if (localStorage.getItem(key(id)) !== value) return false;
   } catch {
     return false;
   }
@@ -35,9 +30,49 @@ export function subscribeLocalUILab(id: UILabId, changed: () => void) {
   };
 }
 
+// A choice saved on the manager wins, then this browser's own, then the manager's feature channel.
 export function useUILab(id: UILabId, manager?: string) {
   const saved = useStore(({ assistant }) => sameManager(assistant?.manager, manager) ? assistant?.[id] : undefined);
+  const channel = useStore(({ assistant }) => sameManager(assistant?.manager, manager) ? channelChoice(assistant, id) : undefined);
   const subscribe = useCallback((changed: () => void) => subscribeLocalUILab(id, changed), [id]);
-  const local = useSyncExternalStore(subscribe, () => localUILabEnabled(id), () => false);
-  return saved ?? local;
+  const local = useSyncExternalStore(subscribe, () => localUILabChoice(id), () => null);
+  return saved ?? local ?? channel ?? false;
+}
+
+/**
+ * The derived-sidebar row click keeps opening its popover by default; the new
+ * `sidebar_derived_click_popover` lab only adds an explicit opt-out. The manager's saved choice wins, then this
+ * browser's, and an unset choice is on. Older managers omit the field entirely, so the browser choice still applies.
+ */
+export function useSidebarDerivedClickPopover(manager?: string): boolean {
+  const saved = useStore(({ assistant }) => sameManager(assistant?.manager, manager) ? assistant?.sidebar_derived_click_popover : undefined);
+  const subscribe = useCallback((changed: () => void) => subscribeLocalUILab("sidebar_derived_click_popover", changed), []);
+  const local = useSyncExternalStore(subscribe, () => localUILabChoice("sidebar_derived_click_popover"), () => null);
+  if (saved !== undefined) return saved ?? local ?? true;
+  return local ?? true;
+}
+
+// Some features read their preference outside React, including sidebar navigation.
+export function uiLabPreference(id: UILabId) {
+  const read = () => {
+    const { assistant } = getState();
+    const shown = sameManager(assistant?.manager, shownManager());
+    return (shown ? assistant?.[id] : undefined) ?? localUILabChoice(id) ?? (shown ? channelChoice(assistant, id) : undefined) ?? false;
+  };
+  return {
+    read,
+    writeLocal: (on: boolean | null) => writeLocalUILab(id, on),
+    subscribe(changed: () => void) {
+      let previous = read();
+      const refresh = () => {
+        const next = read();
+        if (previous === next) return;
+        previous = next;
+        changed();
+      };
+      const stopHub = subscribe(refresh);
+      const stopLocal = subscribeLocalUILab(id, refresh);
+      return () => { stopHub(); stopLocal(); };
+    },
+  };
 }

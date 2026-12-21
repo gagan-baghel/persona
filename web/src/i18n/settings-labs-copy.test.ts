@@ -59,6 +59,12 @@ describe("Settings › Labs copy", () => {
     expect(Object.keys(zhHans).sort()).toEqual(enKeys);
   });
 
+  it.each(Object.entries(locales))("%s counts only the supported switches in the workspace summary and shortcut", (_language, copy) => {
+    expect(copy.collaboration_workspace_status).toContain("{count}");
+    expect(copy.collaboration_workspace_status).toContain("{total}");
+    expect(copy.collaboration_workspace_enable_all).not.toMatch(/three|3|三项|3つ/i);
+  });
+
   it.each(Object.entries(locales))("%s drops the graduated Settings preview card copy", (_language, copy) => {
     expect(Object.keys(copy).some(key => key.startsWith("settings_v2_"))).toBe(false);
   });

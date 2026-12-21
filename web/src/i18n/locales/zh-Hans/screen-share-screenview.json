@@ -35,5 +35,10 @@
   "desktop_unsupported": "这台电脑的 VNC 服务器要求的登录方式本页面不支持。请在其上允许 VNC 密码、VeNCrypt 或免密登录。",
   "desktop_connection_lost": "连接已断开：这台电脑的 VNC 服务器无响应，或网络中断。",
   "desktop_signin_title": "登录这台电脑的 VNC",
-  "desktop_signin_hint": "使用 {name} 上设置的 VNC 密码（如有要求，再填账户）。它们只发送给那台电脑，不会保存。"
+  "desktop_signin_hint": "使用 {name} 上设置的 VNC 密码（如有要求，再填账户）。它们只发送给那台电脑，不会保存。",
+  "tab_title": "{name} · {kind}",
+  "tab_title_state": "{name} · {kind} · {state}",
+  "tab_vnc": "屏幕(VNC)",
+  "tab_video": "屏幕(视频)",
+  "tab_disconnected": "已断开"
 }

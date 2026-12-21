@@ -105,7 +105,7 @@ func TestUpdateInventoryProducerIncludesStartingAssistantKeysAndSpare(t *testing
 			p := &assistantProc{cmd: &exec.Cmd{Process: &os.Process{Pid: 123}}, exited: make(chan struct{})}
 			switch name {
 			case "key":
-				n.akeys = map[string]*assistantProc{"key": p}
+				n.processes.Register("", "key", p)
 			case "spare":
 				n.spare = p
 			case "resident":

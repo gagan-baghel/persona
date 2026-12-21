@@ -130,3 +130,42 @@ test "the Mac message layout shows the protected reply with no placement control
     expect(!element("placement-core/message.answer-body").exists)
     expectCall("app.editSecondaryPlacement", count: 0)
 }
+
+test "the direction badge has only Show and Hide in Conversation Rows" {
+    set(secondaryLayout: [["id": "core/navigation.sidebar-conversations", "title": "Layout.ConversationRows",
+         "status": "ready", "feedback": "", "hasOverride": false, "available": true,
+         "actions": [["id": "core/navigation.conversation-row-direction-badge", "visibility": "hidden",
+                      "allowsMore": false, "available": true, "unavailableReason": "", "status": "ready"]]]])
+    scroll(300)
+    tap("layout-region-core/navigation.sidebar-conversations")
+    scroll(300)
+    expect(element("direction-badge-preview").exists)
+    expect(element("direction-badge-preview-hidden").exists)
+    expect(element("direction-badge-preview-shown").exists)
+    expect(!element("placement-unavailable-core/navigation.conversation-row-direction-badge").exists)
+    select("placement-core/navigation.conversation-row-direction-badge", 0)
+    advance(20)
+    expectCall("app.editSecondaryPlacement", args: ["core/navigation.sidebar-conversations", "core/navigation.conversation-row-direction-badge", "pinned"], count: 1)
+    set(secondaryLayout: [["id": "core/navigation.sidebar-conversations", "title": "Layout.ConversationRows",
+         "status": "ready", "feedback": "", "hasOverride": true, "available": true,
+         "actions": [["id": "core/navigation.conversation-row-direction-badge", "visibility": "pinned",
+                      "allowsMore": false, "available": true, "unavailableReason": "", "status": "ready"]]]])
+    select("placement-core/navigation.conversation-row-direction-badge", 1)
+    advance(20)
+    expectCall("app.editSecondaryPlacement", args: ["core/navigation.sidebar-conversations", "core/navigation.conversation-row-direction-badge", "hidden"], count: 1)
+}
+
+test "the direction badge disables controls and explains the prerequisite when orthogonal pins are unavailable" {
+    set(secondaryLayout: [["id": "core/navigation.sidebar-conversations", "title": "Layout.ConversationRows",
+         "status": "ready", "feedback": "", "hasOverride": true, "available": false,
+         "actions": [["id": "core/navigation.conversation-row-direction-badge", "visibility": "hidden",
+                      "allowsMore": false, "available": false,
+                      "unavailableReason": "Layout.DirectionBadgeUnavailable", "status": "ready"]]]])
+    scroll(300)
+    tap("layout-region-core/navigation.sidebar-conversations")
+    scroll(300)
+    expect(element("placement-core/navigation.conversation-row-direction-badge").disabled)
+    expect(element("restore-core/navigation.sidebar-conversations").disabled)
+    expect(element("placement-unavailable-core/navigation.conversation-row-direction-badge").exists)
+    expect(element("direction-badge-preview").exists)
+}

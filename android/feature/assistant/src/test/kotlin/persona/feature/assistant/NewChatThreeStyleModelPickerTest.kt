@@ -2,7 +2,6 @@ package persona.feature.assistant
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -15,7 +14,6 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.navigation3.runtime.NavKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -141,7 +139,7 @@ class NewChatThreeStyleModelPickerTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag("model-pill")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("model-pill").performClick()
 
-        // Wait for Team API -> Sonnet 4.5 to load, open its Customize page, set effort to Max (index 3), return and pick it.
+        // Wait for Team API -> Sonnet 4.5 to load, open its Customize page, pick Max effort, return and pick it.
         val sonnetRow = hasText("Sonnet 4.5") and hasAnyAncestor(isDialog())
         rule.waitUntil(10_000) { rule.onAllNodes(sonnetRow, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
 
@@ -149,12 +147,15 @@ class NewChatThreeStyleModelPickerTest {
         val customizeButtons = rule.onAllNodes(hasContentDescription("Customize") and hasClickAction() and hasAnyAncestor(isDialog()))
         val count = customizeButtons.fetchSemanticsNodes().size
         customizeButtons[count - 1].performClick()
+        val maxOption = hasText("Max") and hasClickAction() and hasAnyAncestor(isDialog())
         rule.waitUntil(10_000) {
-            rule.onAllNodes(hasContentDescription("Thinking effort") and hasAnyAncestor(isDialog()))
+            rule.onAllNodes(maxOption).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNode(maxOption).performClick()
+        rule.waitUntil(10_000) {
+            rule.onAllNodes(hasText("Thinking effort · Max") and hasAnyAncestor(isDialog()))
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNode(hasContentDescription("Thinking effort") and hasAnyAncestor(isDialog()))
-            .performSemanticsAction(SemanticsActions.SetProgress) { check(it(3f)) }
         rule.onNode(hasContentDescription("Back") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
 
         rule.waitUntil(10_000) { rule.onAllNodes(sonnetRow, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }

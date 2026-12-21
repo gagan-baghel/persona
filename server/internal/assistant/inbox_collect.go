@@ -2,14 +2,20 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxage"
+	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // larkRequestAccount sets a Feishu item's OLAccount for the lark.account the hub runs with now.
@@ -115,6 +121,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		// mergeRounds): those things are applied; the failure is noted below either way.
 		changed = append(changed, s.collectSource(ctx, src)...)
 	}
+	syncExtRuleVis(ctx, s)
 	b.mu.Lock()
 	readsChanged := false
 	if !r.Replay {
@@ -126,7 +133,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		for _, src := range r.Sources {
 			for _, thing := range src.Things {
 				for _, it := range b.items {
-					if it.open() && it.Source == src.ID && it.Connector != nil && it.Connector.Thread == thing.Thread && it.Last == thing.Last {
+					if it.open() && it.Source == src.ID && it.Connector != nil && it.Connector.Thread == thing.Thread && it.holdsLast(thing.Last) {
 						batch.only[it.ID] = true
 					}
 				}
@@ -145,11 +152,30 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	for _, it := range changed {
 		b.roundWrite(it)
 	}
+	for it := range batch.silent {
+		b.roundWrite(it)
+	}
 	changed = append(changed, b.roundMuted(b.applyMutes(now, batch.only))...)
 	if !r.Replay {
 		// Normal merge maintenance may change rows outside an explicit recovery's selection.
 		changed = b.correlateReleases(changed, now)
 		changed = b.followMerged(append(changed, b.releaseMembers()...), now)
+	}
+	// Settle alias-only writes before unlocking so rollback preserves owner actions during routing.
+	// Rows also in changed can still be updated after routing and settle with the rest of the round.
+	if len(batch.silent) > 0 {
+		changedItems := make(map[*InboxItem]bool, len(changed))
+		for _, it := range changed {
+			changedItems[it] = true
+		}
+		for it := range batch.silent {
+			if changedItems[it] {
+				continue
+			}
+			if w := batch.writes[it.ID]; w != nil && w.it == it && w.applied == nil {
+				b.settle(w)
+			}
+		}
 	}
 	b.mu.Unlock()
 	s.prepareExternalInbox(ctx, changed)
@@ -171,6 +197,14 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	b.applyRuledPolicies(changed)
 	b.settleRound()
 	ws := b.roundSaved(changed)
+	for _, it := range changed {
+		delete(batch.silent, it)
+	}
+	var silent []*InboxItem
+	for it := range batch.silent {
+		silent = append(silent, it)
+	}
+	ws = append(ws, b.roundSaved(silent)...)
 	var replayIDs []string
 	var replayMoves []inboxMove
 	for id := range batch.only {
@@ -181,7 +215,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	}
 	b.batch = nil
 	b.mu.Unlock()
-	failed := s.saveInboxUndo(ctx, changed, s.undoWrites(ws, "what the round changed"))
+	failed := s.saveInboxRows(ctx, changed, silent, nil, s.undoWrites(ws, "what the round changed"), nil, r.Replay)
 	if r.Replay && len(failed) > 0 {
 		return fmt.Errorf("Inbox replay could not save %d item(s); inspect retained items before retrying", len(failed))
 	}
@@ -195,7 +229,29 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	}
 	// Provider details already fetched for these Inbox moves can refresh task-bound criterion evidence without a
 	// model turn, an Agent delivery or another GitHub request. Do this only for newly collected events, not replay.
-	s.observeCriterionInboxEvents(ctx, s.savedInboxItems(changed, failed))
+	saved := s.savedInboxItems(changed, failed)
+	s.observeCriterionInboxEvents(ctx, saved)
+	var oncallInputs []assistantwire.UrgentCallOncallInput
+	var oncallCandidates []connectorwire.OncallSourceCandidate
+	for _, it := range saved {
+		if it == nil || it.Connector == nil {
+			continue
+		}
+		if it.Connector.OncallCandidate != nil {
+			oncallCandidates = append(oncallCandidates, *it.Connector.OncallCandidate)
+		}
+		if it.Connector.Oncall != nil {
+			oncallInputs = append(oncallInputs, urgentcall.NewOncallInput(it.ID, it.Source, it.Title, it.Summary, it.Preview, it.Connector.Oncall,
+				it.Connector.OwnerAssigned, it.Connector.Oncall.Mentioned,
+				it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != ""))
+		}
+	}
+	if len(oncallCandidates) > 0 {
+		s.urgentcall().RecordOncallCandidates(ctx, oncallCandidates)
+	}
+	if len(oncallInputs) > 0 {
+		s.urgentcall().ObserveOncallInbox(ctx, oncallInputs, now)
+	}
 	s.ageOutInboxNoise(ctx, now)
 	s.handoffLarkMentions(ctx)
 	if st := s.inboxDB(); st != nil {
@@ -235,6 +291,16 @@ func (s *Service) savedInboxItems(items []*InboxItem, failed map[string]bool) []
 		}
 	}
 	return out
+}
+
+func (s *Service) inboxItemHandled(itemKey string) bool {
+	if itemKey == "" {
+		return false
+	}
+	s.inbox.mu.Lock()
+	it := s.inbox.items[itemKey]
+	s.inbox.mu.Unlock()
+	return it == nil || it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != ""
 }
 
 func (it *InboxItem) noiseCanAgeOut(cutoff time.Time) bool {
@@ -412,4 +478,62 @@ func (s *Service) collectSource(ctx context.Context, src assistantwire.InboxSour
 		changed = append(changed, s.settleConnector(ctx, src.ID)...)
 	}
 	return changed
+}
+
+type inboxRunHost struct{ s *Service }
+
+func (h inboxRunHost) Store() inboxrun.KV      { return h.s.Store() }
+func (h inboxRunHost) Logf(f string, a ...any) { h.s.logf(f, a...) }
+func (h inboxRunHost) ApplyRound(ctx context.Context, r assistantwire.InboxRound) error {
+	return h.s.InboxCollected(ctx, r)
+}
+func (h inboxRunHost) Exists(source, thread, last string) bool {
+	h.s.inbox.mu.Lock()
+	defer h.s.inbox.mu.Unlock()
+	return h.s.inbox.items[connectorInboxItemID(source, thread, last)] != nil
+}
+func (h inboxRunHost) Done(ctx context.Context, id string) error {
+	_, err := h.s.setInboxDone(ctx, id, true, false)
+	return err
+}
+
+func (s *Service) inboxRunSettings() []ownSetting {
+	cfg := ownSetting{Setting: inboxrun.AutomationEntry(inboxrun.ConfigKey, []string{"get", "set"}),
+		get: func(ctx context.Context) (string, error) { return inboxrun.ConfigJSON(ctx, s.Store()) },
+		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+			c, err := inboxrun.PrepareConfig(raw)
+			if err != nil {
+				return nil, err
+			}
+			return &ownChange{decisionClass: proto.DecisionInPerson, cardText: func(l i18n.Lang) string {
+				return i18n.T(l, "assistant-settings_tool.inbox_run_change", i18n.Args{"summary": inboxrun.CardSummary(c)})
+			}, apply: func(ctx context.Context) (string, error) {
+				if err := inboxrun.SavePrepared(ctx, s.Store(), c); err != nil {
+					return "", err
+				}
+				s.settingsChanged(ctx)
+				return "Inbox automation registration saved.", nil
+			}}, nil
+		}}
+	audit := ownSetting{Setting: inboxrun.AutomationEntry(inboxrun.AuditKey, []string{"get"}),
+		get: func(ctx context.Context) (string, error) { return inboxrun.AuditJSON(ctx, s.Store(), 50) }}
+	return []ownSetting{cfg, audit}
+}
+
+func (s *Service) CreateAutomationCard(ctx context.Context, raw json.RawMessage) (string, error) {
+	o, _, err := s.lookupManagedOwnSetting(ctx, inboxrun.ConfigKey)
+	if err != nil {
+		return "", err
+	}
+	ch, err := s.prepareOwnSettingAction(ctx, o, "set", raw)
+	if err != nil {
+		return "", err
+	}
+	l := s.lang(ctx)
+	p := ch.card(l)
+	card, op := s.buildOwnSettingCardOp(ctx, ToolCall{}, o, "set", raw, ch, l, p, ch.effectiveDigest(o.Key, "set", p), false, p, settingCardTitle(o, l), ch.decisionClass, inboxrun.CardPrefix+randomHex(8))
+	return card.ID, s.publishDetachedPreparedCard(ctx, card, op, card.CreatedAt)
+}
+func (s *Service) AutomationCardOutcome(ctx context.Context, id string) (string, *proto.Resolution, error) {
+	return s.fleetStore().InteractionOutcome(ctx, id)
 }

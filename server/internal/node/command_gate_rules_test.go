@@ -249,7 +249,7 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 			{"usr_bin_rm_f_caught_by_abs_prefix", `/usr/bin/rm -f foo.txt`, "deny-bin-rm-f", proto.CommandGateActionDeny},
 			{"bare_rm_rf_caught_by_abs_exec", `rm -rf x`, "deny-bin-rm", proto.CommandGateActionDeny},
 			{"rel_rm_caught_by_abs_exec", `./rm -rf x`, "deny-bin-rm", proto.CommandGateActionDeny},
-			{"symlink_alias_caught_by_abs_exec", aliasLink + ` -rf x`, "deny-bin-rm", proto.CommandGateActionDeny},
+			{"symlink_alias_caught_by_abs_exec", filepath.ToSlash(aliasLink) + ` -rf x`, "deny-bin-rm", proto.CommandGateActionDeny},
 			{"bare_git_caught_by_abs_prefix", `git push --force origin main`, "deny-usr-git-force", proto.CommandGateActionDeny},
 			{"usr_bin_git_caught_by_abs_prefix", `/usr/bin/git push --force origin main`, "deny-usr-git-force", proto.CommandGateActionDeny},
 			{"dynamic_slashed_exec_conservative", `/usr/bin/"$CMD" -rf x`, "deny-bin-rm", proto.CommandGateActionConfirm},
@@ -388,7 +388,7 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 			{"usr_bin_rm", `/usr/bin/rm -rf /tmp/a`, proto.CommandGateActionDeny},
 			{"dd_in_compound", `echo ok && dd if=/dev/zero of=/tmp/img bs=1M count=1`, proto.CommandGateActionDeny},
 			{"sudo_mkfs", `sudo /sbin/mkfs -t ext4 /dev/loop0`, proto.CommandGateActionDeny},
-			{"symlink_shred", aliasShred + ` -u /tmp/secret`, proto.CommandGateActionDeny},
+			{"symlink_shred", filepath.ToSlash(aliasShred) + ` -u /tmp/secret`, proto.CommandGateActionDeny},
 			{"unparsed_fallback_dd", `if then; dd if=/dev/zero "unclosed`, proto.CommandGateActionConfirm},
 			{"dynamic_exec_matching_prefix_sh", `sh"$X" -u /tmp/secret`, proto.CommandGateActionConfirm},
 			{"dynamic_exec_contradicting_all", `mycli-"$X" status`, ""},
@@ -497,7 +497,7 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 					" 2>&1",
 					" > /dev/null",
 					" > /dev/null 2>&1",
-					" < " + safeIn,
+					" < " + filepath.ToSlash(safeIn),
 				} {
 					got, ok := matchCommandGateRules(rs.rules, commandGateRuleRequest{
 						rawCommand:     rs.cmd + okSuffix,
@@ -520,7 +520,7 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 					" <> /tmp/out.txt",
 					" &> /tmp/out.txt",
 					" &>> /tmp/out.txt",
-					" > " + sshLink,
+					" > " + filepath.ToSlash(sshLink),
 					" < ~/.ssh/authorized_keys",
 				} {
 					if got, ok := matchCommandGateRules(rs.rules, commandGateRuleRequest{
@@ -540,8 +540,16 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 		broadGlobRules := []proto.CommandGateRule{
 			{Name: "allow-broad", Executable: "git", PathGlob: filepath.ToSlash(base) + "/**", Action: proto.CommandGateActionAllow},
 		}
+		// A target from / is a POSIX path on every host, not one under cwd (#32708); /dev/null stays a discard.
+		for target, want := range map[string]bool{"/etc/profile": false, "/dev/stderr": false, "/work/out.log": false, "/dev/null": true, "/dev//null": true} {
+			got, ok := matchCommandGateRules(broadGlobRules, commandGateRuleRequest{rawCommand: "git status > " + target, cwd: allowedDir, home: home,
+				permissionMode: proto.ModeDefault, allowEligible: true})
+			if ok != want {
+				t.Fatalf("path_glob allow of a write to %q: got (%+v, %v), want match %v", target, got, ok, want)
+			}
+		}
 		if got, ok := matchCommandGateRules(broadGlobRules, commandGateRuleRequest{
-			rawCommand:     "git status > " + filepath.Join(allowedDir, "ok.log"),
+			rawCommand:     "git status > " + filepath.ToSlash(filepath.Join(allowedDir, "ok.log")),
 			cwd:            allowedDir,
 			home:           home,
 			permissionMode: proto.ModeDefault,
@@ -556,7 +564,7 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 			filepath.Join(allowedDir, ".env"),
 		} {
 			if got, ok := matchCommandGateRules(broadGlobRules, commandGateRuleRequest{
-				rawCommand:     "git status > " + sensTarget,
+				rawCommand:     "git status > " + filepath.ToSlash(sensTarget),
 				cwd:            allowedDir,
 				home:           home,
 				permissionMode: proto.ModeDefault,
@@ -600,7 +608,7 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 		}{
 			{"bare_alias_in_ambient_PATH_prefix", ambientWithAlias, `del -f /tmp/x`, "deny-bin-rm-f", proto.CommandGateActionDeny},
 			{"bare_alias_in_ambient_PATH_exec", ambientWithAlias, `del -rf /tmp/x`, "deny-bin-rm", proto.CommandGateActionDeny},
-			{"path_qualified_alias", "", delLink + ` -f /tmp/x`, "deny-bin-rm-f", proto.CommandGateActionDeny},
+			{"path_qualified_alias", "", filepath.ToSlash(delLink) + ` -f /tmp/x`, "deny-bin-rm-f", proto.CommandGateActionDeny},
 			{"inline_PATH_override", "", `PATH=` + aliasDir + ` del -f /tmp/x`, "deny-bin-rm-f", proto.CommandGateActionDeny},
 			{"inline_PATH_prepend_ambient", "", `PATH=` + aliasDir + `:$PATH del -rf /tmp/x`, "deny-bin-rm", proto.CommandGateActionDeny},
 			{"export_PATH_override", "", `export PATH=` + aliasDir + `:$PATH; del -f /tmp/x`, "deny-bin-rm-f", proto.CommandGateActionDeny},
@@ -730,6 +738,11 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 			{Name: "deny-prod-glob", PathGlob: "/prod/**", Action: proto.CommandGateActionDeny},
 			{Name: "deny-force-re", Regex: `--force\b`, Action: proto.CommandGateActionDeny},
 		}
+		for _, cmd := range []string{"echo x > /prod/app.yaml", `echo x >> /prod//"$F"`} { // parsed: a POSIX path on every host (#32708)
+			if got, ok := matchCommandGateRules(rules, commandGateRuleRequest{rawCommand: cmd, cwd: "/tmp", permissionMode: proto.ModeBypass}); !ok || got.rule.Name != "deny-prod-glob" {
+				t.Fatalf("expected path_glob deny on %q, got (%+v, %v)", cmd, got, ok)
+			}
+		}
 		if got, ok := matchCommandGateRules(rules, commandGateRuleRequest{
 			rawCommand:     `if then; deploy /prod/app.yaml "unclosed`,
 			cwd:            "/tmp",
@@ -805,23 +818,23 @@ func TestCommandGateRulesPathGlobRedirsAndSymlinkSafety(t *testing.T) {
 		cmd     string
 		wantAct proto.CommandGateAction
 	}{
-		{"output_redir", "echo x > " + filepath.Join(prodDir, "config"), proto.CommandGateActionDeny},
-		{"append_redir", "echo x >> " + filepath.Join(prodDir, "config"), proto.CommandGateActionDeny},
-		{"input_redir", "cat < " + filepath.Join(prodDir, "secret"), proto.CommandGateActionDeny},
+		{"output_redir", "echo x > " + filepath.ToSlash(filepath.Join(prodDir, "config")), proto.CommandGateActionDeny},
+		{"append_redir", "echo x >> " + filepath.ToSlash(filepath.Join(prodDir, "config")), proto.CommandGateActionDeny},
+		{"input_redir", "cat < " + filepath.ToSlash(filepath.Join(prodDir, "secret")), proto.CommandGateActionDeny},
 		{"relative_redir", "echo x > ../prod/config", proto.CommandGateActionDeny},
-		{"symlink_existing_redir", "cat < " + filepath.Join(prodLinkInTmp, "run.sh"), proto.CommandGateActionDeny},
-		{"symlink_nonexistent_leaf_redir", "echo x > " + filepath.Join(prodLinkInTmp, "new-config.yaml"), proto.CommandGateActionDeny},
+		{"symlink_existing_redir", "cat < " + filepath.ToSlash(filepath.Join(prodLinkInTmp, "run.sh")), proto.CommandGateActionDeny},
+		{"symlink_nonexistent_leaf_redir", "echo x > " + filepath.ToSlash(filepath.Join(prodLinkInTmp, "new-config.yaml")), proto.CommandGateActionDeny},
 		{"dangling_symlink_bare_redir", "echo x > dangling-prod", proto.CommandGateActionDeny},
 		{"bare_symlink_arg_into_prod", "cat secret-link", proto.CommandGateActionDeny},
-		{"const_var_redir", "OUT=" + filepath.Join(prodDir, "config") + `; echo x > "$OUT"`, proto.CommandGateActionDeny},
-		{"static_prefix_dynamic_leaf_redir", "echo x > " + filepath.Join(prodDir, "") + `/"$FILE"`, proto.CommandGateActionDeny},
-		{"compound_redir", "echo ok && echo x > " + filepath.Join(prodDir, "config"), proto.CommandGateActionDeny},
+		{"const_var_redir", "OUT=" + filepath.ToSlash(filepath.Join(prodDir, "config")) + `; echo x > "$OUT"`, proto.CommandGateActionDeny},
+		{"static_prefix_dynamic_leaf_redir", "echo x > " + filepath.ToSlash(prodDir) + `/"$FILE"`, proto.CommandGateActionDeny},
+		{"compound_redir", "echo ok && echo x > " + filepath.ToSlash(filepath.Join(prodDir, "config")), proto.CommandGateActionDeny},
 		{"pure_dynamic_redir_conservative", `echo x > "$OUT"`, proto.CommandGateActionConfirm},
-		{"prefixed_dynamic_redir_conservative", "echo x > " + filepath.Join(tmpWork, "") + `/"$OUT"`, proto.CommandGateActionConfirm},
+		{"prefixed_dynamic_redir_conservative", "echo x > " + filepath.ToSlash(tmpWork) + `/"$OUT"`, proto.CommandGateActionConfirm},
 		{"dynamic_path_arg_conservative", `cat "$FILE"`, proto.CommandGateActionConfirm},
 		{"dynamic_flag_value_path_arg_conservative", `cat --file="$FILE"`, proto.CommandGateActionConfirm},
-		{"prefixed_dynamic_path_arg_conservative", "cat " + filepath.Join(tmpWork, "") + `/"$FILE"`, proto.CommandGateActionConfirm},
-		{"benign_redir_outside_prod", "echo x > " + filepath.Join(tmpWork, "safe.txt"), ""},
+		{"prefixed_dynamic_path_arg_conservative", "cat " + filepath.ToSlash(tmpWork) + `/"$FILE"`, proto.CommandGateActionConfirm},
+		{"benign_redir_outside_prod", "echo x > " + filepath.ToSlash(filepath.Join(tmpWork, "safe.txt")), ""},
 	}
 	for _, tc := range redirCases {
 		t.Run("redir/"+tc.name, func(t *testing.T) {
@@ -848,7 +861,7 @@ func TestCommandGateRulesPathGlobRedirsAndSymlinkSafety(t *testing.T) {
 		{Name: "allow-in-dir", PathGlob: filepath.ToSlash(allowedDir) + "/**", Action: proto.CommandGateActionAllow},
 	}
 	if got, ok := matchCommandGateRules(allowRules, commandGateRuleRequest{
-		rawCommand:     "mycli status > " + filepath.Join(allowedDir, "out.log"),
+		rawCommand:     "mycli status > " + filepath.ToSlash(filepath.Join(allowedDir, "out.log")),
 		cwd:            allowedDir,
 		permissionMode: proto.ModeDefault,
 		allowEligible:  true,
@@ -861,15 +874,15 @@ func TestCommandGateRulesPathGlobRedirsAndSymlinkSafety(t *testing.T) {
 		cmd  string
 	}{
 		{"symlink_cwd_escape", escapeLink, "mycli status"},
-		{"symlink_script_escape", prodDir, filepath.Join(escapeLink, "run.sh")},
-		{"cwd_inside_but_runs_outside_script", allowedDir, "bash " + outsideScript},
+		{"symlink_script_escape", prodDir, filepath.ToSlash(filepath.Join(escapeLink, "run.sh"))},
+		{"cwd_inside_but_runs_outside_script", allowedDir, "bash " + filepath.ToSlash(outsideScript)},
 		{"cwd_inside_but_outside_path_arg", allowedDir, "cat ../prod/run.sh"},
 		{"cwd_inside_but_bare_symlink_arg", allowedDir, "cat secret"},
 		{"cwd_inside_but_bare_symlink_flag_value", allowedDir, "cat --file=secret"},
 		{"cwd_inside_but_bare_symlink_script", allowedDir, "node script.js"},
 		{"cwd_inside_but_dangling_symlink_redir", allowedDir, "echo x > dangling-out"},
-		{"cwd_inside_but_outside_redir", allowedDir, "echo x > " + filepath.Join(prodDir, "pwn")},
-		{"cwd_inside_but_symlink_redir_escape", allowedDir, "echo x > " + filepath.Join(escapeLink, "newfile")},
+		{"cwd_inside_but_outside_redir", allowedDir, "echo x > " + filepath.ToSlash(filepath.Join(prodDir, "pwn"))},
+		{"cwd_inside_but_symlink_redir_escape", allowedDir, "echo x > " + filepath.ToSlash(filepath.Join(escapeLink, "newfile"))},
 		{"cwd_inside_but_dynamic_redir", allowedDir, `echo x > "$OUT"`},
 		{"cwd_inside_but_dynamic_exec", allowedDir, `"$CMD" status`},
 	} {

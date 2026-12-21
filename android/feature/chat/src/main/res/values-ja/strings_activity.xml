@@ -10,9 +10,9 @@
     <string name="chat_activity_looping_spoken">ループ中、%1$s</string>
     <string name="chat_activity_tap_to_view">%1$s、タップして表示</string>
     <string name="chat_activity_list_separator">"、"</string>
-    <string name="chat_activity_cron">スケジュール%1$s</string>
-    <string name="chat_activity_next_wakeup">次回の起動%1$s（%2$s）</string>
-    <string name="chat_activity_running_round">この回を実行中</string>
+    <string name="chat_activity_cron">Cron %1$s</string>
+    <string name="chat_activity_next_wakeup">次回起動：%1$s（%2$s）</string>
+    <string name="chat_activity_running_round">このラウンドを実行中</string>
     <string name="chat_activity_hours_minutes_left">あと%1$d時間%2$d分</string>
     <string name="chat_activity_stop">ループを停止</string>
     <string name="chat_activity_stop_title">このループを停止しますか？</string>
@@ -22,7 +22,7 @@
     <string name="chat_activity_title_both">ループとバックグラウンドタスク</string>
     <string name="chat_activity_background_first">%1$s · %2$s</string>
     <string name="chat_activity_view_output">出力を表示</string>
-    <string name="chat_activity_seconds">%1$d秒</string>
+    <string name="chat_activity_seconds">%1$d 秒</string>
     <string name="chat_activity_minutes_seconds">%1$d分%2$d秒</string>
     <string name="chat_activity_hours_minutes">%1$d時間%2$d分</string>
     <string name="chat_activity_expand">展開</string>

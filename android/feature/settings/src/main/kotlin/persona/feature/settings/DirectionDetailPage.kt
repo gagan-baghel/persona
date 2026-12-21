@@ -44,6 +44,8 @@ import persona.core.contracts.api.ExternalSourcesApi
 import persona.core.contracts.api.ExternalTodoInfo
 import persona.core.contracts.api.isDirectionNotFound
 import persona.core.contracts.api.isDirectionSessionsUnsupported
+import persona.core.contracts.generated.TodoListSection
+import persona.core.contracts.generated.TodoPhase
 import persona.core.contracts.api.isDirectionWriteForbidden
 import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.FeedbackNotice
@@ -517,14 +519,14 @@ private fun resolveActiveTasks(
 }
 
 private fun badgeForTodo(todo: ExternalTodoInfo): DirectionTaskBadge {
-    val section = todo.view?.section?.trim()?.lowercase()
-    val phase = todo.view?.phase?.trim()?.lowercase()
+    val section = todo.view?.section?.trim()?.lowercase()?.let { TodoListSection.of(it) }
+    val phase = todo.view?.phase?.trim()?.lowercase()?.let { TodoPhase.of(it) }
     return when {
-        section == "needs_you" || phase == "needs_you" -> DirectionTaskBadge.NeedsYou
-        section == "just_finished" || phase == "ready" -> DirectionTaskBadge.Review
-        section == "waiting" || section == "can_wait" || phase == "waiting" -> DirectionTaskBadge.Waiting
-        section == "working" || phase == "working" -> DirectionTaskBadge.Working
-        section == "todo" || phase == "todo" -> DirectionTaskBadge.Planned
+        section == TodoListSection.NeedsYou || phase == TodoPhase.NeedsYou -> DirectionTaskBadge.NeedsYou
+        section == TodoListSection.JustFinished || phase == TodoPhase.Ready -> DirectionTaskBadge.Review
+        section == TodoListSection.Waiting || section == TodoListSection.CanWait || phase == TodoPhase.Waiting -> DirectionTaskBadge.Waiting
+        section == TodoListSection.Working || phase == TodoPhase.Working -> DirectionTaskBadge.Working
+        section == TodoListSection.Todo || phase == TodoPhase.Todo -> DirectionTaskBadge.Planned
         else -> DirectionTaskBadge.Working
     }
 }

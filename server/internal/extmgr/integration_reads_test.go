@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botport"
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/mailwire"
@@ -30,10 +31,10 @@ func (m integrationMail) ListAccounts() ([]mailwire.MailAccount, error) {
 }
 
 func TestIntegrationServiceRegistrationsDoNotReadMailAccounts(t *testing.T) {
-	needsMailModule(t)
-	h := newTestManager(t)
+	h := newTestManagerWithModules(t, moduleswitch.Set{})
 	reads := 0
 	h.mail = integrationMail{accounts: []mailwire.MailAccount{{Status: "ok"}}, onRead: func() { reads++ }}
+	registerMailFixture(t, h)
 	services := h.IntegrationServiceRegistrations(t.Context())
 	if reads != 0 {
 		t.Fatalf("registration lookup read mail accounts %d times", reads)
@@ -51,10 +52,10 @@ func TestIntegrationServiceRegistrationsDoNotReadMailAccounts(t *testing.T) {
 }
 
 func TestIntegrationMailAccountErrorPreservesSources(t *testing.T) {
-	needsMailModule(t)
 	h := New(Options{Dir: t.TempDir()})
 	h.bots.loaded = true
 	h.mail = integrationMail{accounts: []mailwire.MailAccount{{Status: "ok"}, {Status: "error"}}}
+	registerMailFixture(t, h)
 	close(h.started)
 	for _, service := range h.IntegrationServices(t.Context()) {
 		if service.ID == "mail" && service.ExternalSources && service.Availability == integrationUnavailable(assistantwire.IntegrationReasonRuntimeError) {
@@ -68,7 +69,6 @@ func TestIntegrationServiceReadsFollowProviderSwitches(t *testing.T) {
 	if !botport.InBuild() {
 		t.Skip("Lark is outside this build")
 	}
-	needsMailModule(t)
 	for _, tt := range []struct {
 		name     string
 		off      []string
@@ -89,6 +89,7 @@ func TestIntegrationServiceReadsFollowProviderSwitches(t *testing.T) {
 				mail.err = errors.New("provider diagnostic")
 			}
 			h.mail = mail
+			registerMailFixture(t, h)
 			close(h.started)
 			services := h.IntegrationServices(t.Context())
 			if len(services) != 2 || services[0].ModuleFeature != "module.lark" || services[0].Availability.State != tt.wantLark ||
@@ -324,8 +325,61 @@ func (identifiedCatalogConnector) ExtensionIdentity() (connector.ExtensionIdenti
 	return connector.ExtensionIdentity{Extension: "example-provider", Source: extension.SourceHubJSON}, true
 }
 
+func TestCapabilityCatalogStandardModuleConnectors(t *testing.T) {
+	h := newTestManagerWithModules(t, moduleswitch.Set{})
+	h.store = newExtensionStore()
+	startTestExtensions(t, h)
+	installForTest(t, h, notesPackage(t, "1.0.0"))
+	for _, id := range []string{"github", mailID} {
+		if _, compiled := builtinext.LookupProgram(id); compiled {
+			checkModuleConnectorCatalog(t, h, id, extension.SourceBuiltin)
+		}
+	}
+	if row := capabilityExtensionAt(t, h, "example-notes"); row.Origin != assistantwire.IntegrationOriginInstalledExtension {
+		t.Fatalf("ordinary connector extension lost its catalog entry: %+v", row)
+	}
+}
+
+// The connector keeps its settings address. Only a built-in program shares
+// that card. A separately installed package keeps its own extension entry.
+func checkModuleConnectorCatalog(t *testing.T, h *Manager, id, source string) {
+	t.Helper()
+	connectors, err := h.CapabilityConnectors(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	extensions, err := h.CapabilityExtensions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cards, packages int
+	for _, row := range connectors {
+		if row.ID.String() == id {
+			cards++
+			if !row.Builtin || row.Module.String() != id || row.OwnerExtension != "" {
+				t.Fatalf("%s connector lost its module address: %+v", source, row)
+			}
+		}
+	}
+	for _, row := range extensions {
+		if row.ID.String() == id {
+			packages++
+			if row.Origin != assistantwire.IntegrationOriginInstalledExtension || row.Dormant {
+				t.Fatalf("unexpected %s extension projection: %+v", source, row)
+			}
+		}
+	}
+	wantPackages := 0
+	if source == extension.SourceInstalled {
+		wantPackages = 1
+	}
+	if cards != 1 || packages != wantPackages {
+		t.Fatalf("%s (%s): got %d connector and %d extension entries, want 1 and %d", id, source, cards, packages, wantPackages)
+	}
+}
+
 func TestCapabilityCatalogGitHubProvenance(t *testing.T) {
-	h := newTestManager(t)
+	h := newTestManagerWithModules(t, moduleswitch.Set{})
 	startTestExtensions(t, h)
 	readGitHub := func() assistantwire.IntegrationConnectorRead {
 		t.Helper()
@@ -341,7 +395,8 @@ func TestCapabilityCatalogGitHubProvenance(t *testing.T) {
 		t.Fatal("GitHub connector is absent")
 		return assistantwire.IntegrationConnectorRead{}
 	}
-	if h.githubConnector() != nil {
+	_, compiled := builtinext.LookupProgram("github")
+	if compiled {
 		if row := readGitHub(); !row.Builtin || row.OwnerExtension != "" || row.Module != "github" {
 			t.Fatalf("built-in GitHub was not recognized: %+v", row)
 		}
@@ -351,5 +406,8 @@ func TestCapabilityCatalogGitHubProvenance(t *testing.T) {
 	}
 	if row := readGitHub(); row.OwnerExtension != "example-provider" || row.Module != "" || row.Builtin {
 		t.Fatalf("the live extension registration was mistaken for the built-in: %+v", row)
+	}
+	if compiled {
+		capabilityExtensionAt(t, h, "github")
 	}
 }

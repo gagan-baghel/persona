@@ -28,7 +28,8 @@ describe("FileGlyph", () => {
 
   it("uses distinct inline glyphs and reuses each glyph across its extensions", () => {
     const groups = [
-      ["app.py", "app.PY"], ["main.go"], ["app.ts", "app.tsx"], ["app.js", "app.jsx"],
+      // the languages share file-code (the icon library: a language is said by the file's name, not by letters drawn)
+      ["app.py", "app.PY", "main.go", "app.ts", "app.tsx", "app.js", "app.jsx"],
       ["README.md", "README.markdown"], ["script.sh", "script.bash", "script.zsh"], ["seed.sql"],
       ["data.json", "data.jsonl", "data.yml", "data.yaml", "data.toml", "data.xml"],
       ["Package.swift", "index.html"], ["notes.txt", "notes.docx"], ["table.csv", "table.xlsx"],

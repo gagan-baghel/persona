@@ -89,13 +89,13 @@ export function PaneActions({
   return <>
     {showInlineSplits && splits.map((it, i) => (
       <span key={it.key} data-ui-placement={TERMINAL_PANE_ACTIONS} className="inline-flex shrink-0 items-center">
-        {/* ui-placement-ok: projected core/terminal.pane-actions split trigger */}
+        {/* projected core/terminal.pane-actions split trigger */}
         <IconButton icon={i === 0 ? "sidebar" : "layers"} label={it.label} disabled={busy} onClick={() => void Promise.resolve(it.onSelect()).catch((e) => toast(errorText(e), "error"))} />
       </span>
     ))}
     {combinedItems.length > 0 && (
       <span data-ui-placement={paneActionsVis !== "hidden" ? TERMINAL_PANE_ACTIONS : undefined} className="inline-flex shrink-0 items-center">
-        {/* ui-placement-ok: projected core/terminal.pane-actions and terminal overflow menu trigger */}
+        {/* projected core/terminal.pane-actions and terminal overflow menu trigger */}
         <IconButton icon="more" label={t("session-terminalpanel.pane_actions")} active={Boolean(anchor)} disabled={busy}
           onClick={(e) => {
             e.currentTarget.focus();
@@ -112,7 +112,7 @@ export function PaneActions({
       </span>
     )}
     {anchor && (
-      // ui-placement-ok: dropdown menu for projected terminal and pane actions
+      // dropdown menu for projected terminal and pane actions
       <Menu anchor={anchor} align="right" focusScoped onClose={() => setAnchor(null)} items={combinedItems} />
     )}
   </>;

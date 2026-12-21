@@ -37,18 +37,16 @@ import (
 //   - Inputs go on numbered above what the runner already wrote (runnerInputs, keyed by the runner name), so nothing
 //     the handover replays reaches the app-server twice.
 
-// Runtime names of runner-hosted app-server conversations (runnerProcess.runtime, the runner's metadata).
-const (
-	runnerRuntimeCodex = "codex"
-	runnerRuntimeTraex = traexAgent
-)
+// Runtime name of a runner-hosted Codex app-server conversation (runnerProcess.runtime, the runner's metadata).
+const runnerRuntimeCodex = "codex"
 
 // codexHandoverVersion is the version of codexHandover; a node refuses adapter state of a version it does not know.
 const codexHandoverVersion = 1
 
 func init() {
 	runnerRuntimes[runnerRuntimeCodex] = codexRunner{agent: runnerRuntimeCodex}
-	runnerRuntimes[runnerRuntimeTraex] = codexRunner{agent: runnerRuntimeTraex}
+	// traex: hand over old live sessions only; assistant_start.go and assistant_codex_spawn.go still refuse new starts.
+	runnerRuntimes[traexAgent] = codexRunner{agent: traexAgent}
 }
 
 // codexPendingAsk is one request of the app-server's own (an approval, a question) the node has not answered yet.
@@ -258,7 +256,7 @@ func runnerEntrySession(e sessionhost.Hosted) string {
 	return string(e.Conv)
 }
 
-// codexRunner hands a runner-hosted app-server conversation (Codex, or the TRAE CLI) over.
+// codexRunner hands a runner-hosted Codex app-server conversation over.
 type codexRunner struct {
 	agent string
 }
@@ -271,7 +269,7 @@ func (r codexRunner) spawn(n *Node, id, cwd, launcher string, resume, spare bool
 	return n.spawnAssistantAppServer(r.agent, id, cwd, launcher, resume, spare, mode, options...)
 }
 
-func (r codexRunner) handOff(_ string, p *assistantProc, cursor uint64, gp *gateProxy) ([]byte, error) {
+func (r codexRunner) handOff(_ string, p *assistantProc, cursor uint64, gp runnerLeases) ([]byte, error) {
 	c := p.cx
 	if c == nil || p.runner == nil {
 		return nil, errors.New("not an app-server conversation")
@@ -369,7 +367,7 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 	}
 	rec.Model.SupervisionRole = rec.SupervisionRole
 	p := &assistantProc{runner: runner, id: id, agent: r.agent, launcher: rec.Launcher, cwd: rec.Cwd, cmd: cmd, stdin: runner,
-		exited: make(chan struct{}), exitDone: make(chan struct{}), stderrDone: make(chan struct{}), born: rec.Born, lastActive: rec.LastActive,
+		exited: make(chan struct{}), exitDone: make(chan struct{}), stderrDone: make(chan struct{}), born: rec.Born, lastActive: rec.LastActive, parentTextAt: rec.ParentTextAt,
 		mode: rec.Mode, effort: rec.Effort, canBypass: rec.CanBypass, model: rec.Model, fingerprint: rec.Fingerprint, procKey: rec.ProcKey,
 		instructions: rec.Instructions, catalogDigest: rec.CatalogDigest, personaMCPOnly: rec.PersonaMCPOnly, categories: sessionCategoriesState{value: rec.Categories, known: rec.CategoriesSet},
 		writeLaunchPolicy: rec.WritePolicy,
@@ -401,7 +399,7 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 		n.pathsAt[id] = time.Now()
 		n.mu.Unlock()
 	}
-	p.owner.Store(n)
+	n.bindOwner(p)
 	liveAssistants.Store(p, struct{}{})
 	go n.watchCodexStderr(p, r.agent, h.Key, runner.stderr)
 	go c.read(runner.stdout)

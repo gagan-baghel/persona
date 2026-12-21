@@ -5,19 +5,79 @@ import PersonalTodos
 import SwiftUI
 import TasksKernel
 
+/// Resolved top-level state for the Tasks surface on iOS (`tasks-kernel` GA, #31885).
+/// Core Tasks is the default on supporting managers; older hubs show read-only upgrade guidance
+/// and unknown capabilities strictly forbid blind writes (no fallback to the legacy writable To-dos shell).
+nonisolated enum TasksKernelState: Equatable, Sendable {
+    /// Target manager capability is not yet loaded or could not be confirmed: read-only, zero blind writes.
+    case capabilityUnknown
+    /// Target manager is online and omits `tasks_contracts_v1` (or transport unavailable): read-only upgrade notice.
+    case upgradeRequired
+    /// Target manager is offline: read-only offline notice, zero writes.
+    case assistantOffline
+    /// Target manager supports `tasks_contracts_v1` (`readOnly` or `readWrite`): Core Tasks active (plus Personal To-dos if enabled).
+    case active
+}
+
 /// Pure routing, formatting, and presentation helpers for TasksKernel & PersonalTodos (P4: no per-body allocations).
 nonisolated enum TasksKernelRouting {
-    /// Decides whether the TasksKernel UI should handle this Hub/manager scope or smoothly fall back to legacy `TodosView`.
-    /// Falls back to legacy when the Hub does not advertise `tasks_contracts_v1` and Personal To-dos is not available.
-    static func shouldFallbackToLegacy(core: TaskReadAccess, personal: TaskModuleAccess) -> Bool {
-        if core.canRead || core == .offline { return false }
-        if personal == .available { return false }
-        return core == .unavailable
+    /// Resolves the GA Tasks surface state from transport availability and manager capabilities.
+    static func resolveState(
+        hasTransport: Bool,
+        core: TaskReadAccess,
+        personal: TaskModuleAccess
+    ) -> TasksKernelState {
+        guard hasTransport else { return .upgradeRequired }
+        switch core {
+        case .readWrite, .readOnly:
+            return .active
+        case .offline:
+            return .assistantOffline
+        case .unavailable:
+            return personal == .available ? .active : .upgradeRequired
+        case .unannounced:
+            return personal == .available ? .active : .capabilityUnknown
+        }
     }
 
-    /// Whether the Hub's hello features already rule out `tasks_contracts_v1` before the roster request returns.
-    static func helloLacksContracts(_ features: Set<String>) -> Bool {
-        !features.isEmpty && !features.contains("tasks_contracts_v1") && !features.contains("module.personal-todos")
+    /// Resolves which split surface renders on an active Tasks Kernel session.
+    /// Collapses single-home to Core Tasks whenever `module.personal-todos` is off unless explicit setup was requested (calendar).
+    static func resolveSurface(
+        requested: TasksKernelSurface,
+        allowsPersonalSetup: Bool,
+        coreAccess: TaskReadAccess,
+        hasPersonalStore: Bool
+    ) -> TasksKernelSurface {
+        switch requested {
+        case .personal:
+            if hasPersonalStore { return .personal }
+            if allowsPersonalSetup && coreAccess.canRead { return .personal }
+            return .core
+        case .core:
+            if !coreAccess.canRead && hasPersonalStore { return .personal }
+            return .core
+        }
+    }
+
+    enum DetailRoute: Equatable {
+        case core(CoreTaskDetailRoute)
+        case personal(PersonalTodoDetailRoute)
+    }
+
+    /// A detail ID belongs to the requested side even when the workspace is showing the other list.
+    @MainActor static func detailRoute(
+        for request: TodosSurfaceRequest, manager: TaskManagerID?,
+        hasCoreStore: Bool, hasPersonalStore: Bool
+    ) -> DetailRoute? {
+        guard let id = request.detail else { return nil }
+        switch request.surface {
+        case .core:
+            guard let manager, hasCoreStore else { return nil }
+            return .core(CoreTaskDetailRoute(address: TaskAddress(manager: manager, id: TaskID(id))))
+        case .personal:
+            guard hasPersonalStore else { return nil }
+            return .personal(PersonalTodoDetailRoute(itemID: PersonalTodoID(rawValue: id)))
+        }
     }
 
     /// Whether the Core Tasks page offers the List / Board switch for Task Workspace.

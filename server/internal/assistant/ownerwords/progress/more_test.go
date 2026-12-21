@@ -26,7 +26,7 @@ func TestAQuietRunEnds(t *testing.T) {
 	w.task("todo_login", "Fix the login page", []string{"agent-1"}, "fix the redirect")
 	w.sessions("agent-1")
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	s := w.started()
@@ -41,7 +41,7 @@ func TestAQuietRunEnds(t *testing.T) {
 	if _, err := w.p.Read(t.Context(), call(s), modapi.OwnerWordsProgressRead{Task: "todo_login"}); !errors.Is(err, modapi.ErrOwnerWordsProgressNotRun) {
 		t.Errorf("a read after the run lapsed: %v", err)
 	}
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor("the next run", func() bool { return len(w.host.Conversations()) == 2 })
@@ -56,7 +56,7 @@ func TestARunNeedsTheLease(t *testing.T) {
 	w.task("todo_login", "Fix the login page", nil, "fix it")
 	w.st.SetBusy(true)
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	progress.Settle(w.p)
@@ -64,7 +64,7 @@ func TestARunNeedsTheLease(t *testing.T) {
 		t.Fatal("a run went on without the lease")
 	}
 	w.st.SetBusy(false)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.started()
@@ -76,13 +76,13 @@ func TestAFailedStartEndsTheRun(t *testing.T) {
 	w.task("todo_login", "Fix the login page", nil, "fix it")
 	w.host.StartErr = errors.New("the assistant's computer is offline")
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor("the card's last drawing", func() bool {
 		return len(w.host.Cards()) == 1 && strings.Contains(firstText(w.card()), "stopped early")
 	})
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err) // the lease is free again: another run may start
 	}
 }
@@ -117,7 +117,7 @@ func TestPromptGoldens(t *testing.T) {
 			var system string
 			w.readingModel(`{"lines":[]}`)
 			w.run(2 * time.Hour)
-			if _, err := w.p.Start(t.Context()); err != nil {
+			if _, err := w.p.Start(t.Context(), nil); err != nil {
 				t.Fatal(err)
 			}
 			s := w.started()

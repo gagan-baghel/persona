@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,8 +15,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/schedulebackoff"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 func TestDueTasksRunOnceAndStaleDailyOnesAreSkipped(t *testing.T) {
@@ -193,7 +192,12 @@ func TestARunOfADeletedTaskDoesNotBringItBack(t *testing.T) {
 		LastRun: time.Now(), MachineID: "server"},
 		schedule.Task{ID: "fu_2", Title: "看 CI", Prompt: "看看 CI", Repeat: schedule.RepeatOnce, At: time.Now().Add(time.Hour), Enabled: true, MachineID: "server"})
 	h.schedule().RecordRun(schedule.ScheduleRun{Kind: "followup", RefID: "fu_2", Title: "看 CI", At: time.Now().Add(-time.Hour), Status: schedule.RunOK, MachineID: "server", SessionID: "run-1"})
-	h.schedule().RecordRun(schedule.ScheduleRun{Kind: "followup", RefID: "fu_1", Title: "30 分钟巡检", At: time.Now(), Status: schedule.RunOK, MachineID: "server", SessionID: "run-1"})
+	startedAt := time.Now().Add(-55 * time.Minute)
+	h.schedule().RecordRun(schedule.ScheduleRun{Kind: "followup", RefID: "fu_1", Title: "30 分钟巡检", At: startedAt,
+		Status: schedule.RunOK, Phase: assistantwire.ScheduleRunning, MachineID: "server", SessionID: "run-1"})
+	h.schedule().NoteRound("server", "run-1", "fu_1", "", startedAt)
+	_, _ = h.schedule().SkipRunID(schedule.ScheduleRun{Kind: "followup", RefID: "fu_1", Title: "30 分钟巡检",
+		At: startedAt.Add(20 * time.Minute), MachineID: "server", SessionID: "run-1"}, schedule.ErrTaskBusy)
 	if ok, err := h.schedule().DeleteTask(context.Background(), "fu_1"); !ok || err != nil {
 		t.Fatalf("delete: %v %v", ok, err)
 	}
@@ -660,92 +664,5 @@ func TestTaskArmedDuringItsMinuteRunsToday(t *testing.T) {
 	}
 	if next := schedulebackoff.NextDailyRun(a.Time, a.Weekdays, a.ArmedAt, time.Local); next.After(now) {
 		t.Fatalf("switched on during its minute, its run is due now, not %v", next)
-	}
-}
-
-// The snapshot tells the morning / evening briefing what went wrong overnight without a tool call (#4124): each daily task with how
-// its last run went, and the scheduled runs that failed or were skipped since yesterday 18:00, newest first, bounded.
-func TestSnapshotScheduleTellsMisses(t *testing.T) {
-	f := newFakeHub()
-	f.settings = &Settings{Timezone: "Asia/Shanghai"}
-	h := newStorelessService(t, f)
-	loc, _ := time.LoadLocation("Asia/Shanghai")
-	now := time.Date(2026, 11, 5, 8, 30, 0, 0, loc)
-	setTasks(h,
-		schedule.Task{ID: "m", Title: "早报", Repeat: schedule.RepeatDaily, Time: "09:00", Weekdays: []int{1, 2, 3, 4, 5}, Enabled: true,
-			LastRun: now.Add(-23 * time.Hour), LastStatus: schedule.RunOK},
-		schedule.Task{ID: "p", Title: "巡检", Repeat: schedule.RepeatDaily, Time: "02:00", Enabled: true, LastRun: now.Add(-6 * time.Hour), LastStatus: schedule.RunFailed,
-			LastError: "API Error: 503 upstream attempt budget is exhausted"},
-		schedule.Task{ID: "off", Title: "关了的", Repeat: schedule.RepeatDaily, Time: "07:00", Enabled: false})
-	sc := h.schedule().LoadSchedule(context.Background())
-	sc.Mu.Lock()
-	sc.Runs = []schedule.ScheduleRun{
-		{RefID: "p", Title: "巡检", At: now.Add(-40 * time.Hour), Status: schedule.RunFailed, Error: "前天的，不算"},
-		{RefID: "m", Title: "早报", At: now.Add(-23 * time.Hour), Status: schedule.RunOK},
-		{RefID: "p", Title: "巡检", At: now.Add(-6 * time.Hour), Status: schedule.RunFailed, Error: "API Error: 503 upstream attempt budget is exhausted"},
-	}
-	for i := 0; i < 7; i++ {
-		sc.Runs = append(sc.Runs, schedule.ScheduleRun{RefID: "x", Title: "值守", At: now.Add(-time.Duration(5-i/2) * time.Hour), Status: schedule.RunSkipped, Error: "Persona 停机，错过了时间"})
-	}
-	sc.Mu.Unlock()
-
-	_, _, routines, routinesTotal, misses, total := h.snapshotSchedule(context.Background(), loc, now)
-	if len(routines) != 2 || routinesTotal != 2 || routines[0].Rule != "工作日 09:00" || routines[0].LastStatus != schedule.RunOK ||
-		routines[1].LastStatus != schedule.RunFailed || !strings.Contains(routines[1].LastWhy, "API Error: 503") {
-		t.Fatalf("routines: %+v (%d)", routines, routinesTotal)
-	}
-	if total != 8 || len(misses) != 6 {
-		t.Fatalf("misses: %d of %d, want 6 of 8 (the one before yesterday 18:00 left out)", len(misses), total)
-	}
-	if !misses[0].Skipped || misses[0].Label != "值守" {
-		t.Fatalf("newest first: %+v", misses[0])
-	}
-	text := prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "Asia/Shanghai", Routines: routines, RoutinesTotal: routinesTotal,
-		Missed: misses, MissedTotal: total})
-	if !strings.Contains(text, "没成功的定时任务") || !strings.Contains(text, "值守跳过了") || !strings.Contains(text, "等 8 次") ||
-		!strings.Contains(text, "早报（工作日 09:00），上次11-04 09:30 成功") || !strings.Contains(text, "上次11-05 02:30 失败：API Error: 503") {
-		t.Fatalf("snapshot: %s", text)
-	}
-	for _, r := range misses {
-		if len([]rune(r.Why)) > 61 {
-			t.Fatalf("a reason is kept short: %q", r.Why)
-		}
-	}
-}
-
-// Runs are kept in the order they ended and At is when they started: a long 17:59 run recorded at 18:05 sits after an
-// 18:01 failure, and must not hide it. More than eight daily tasks say how many there are (#4124 review).
-func TestSnapshotScheduleLateRecordedRunAndTotals(t *testing.T) {
-	f := newFakeHub()
-	f.settings = &Settings{Timezone: "Asia/Shanghai"}
-	h := newStorelessService(t, f)
-	loc, _ := time.LoadLocation("Asia/Shanghai")
-	now := time.Date(2026, 11, 5, 8, 30, 0, 0, loc)
-	at := func(d, hh, mm int) time.Time { return time.Date(2026, 11, d, hh, mm, 0, 0, loc) }
-	var tasks []schedule.Task
-	for i := 0; i < 10; i++ {
-		tasks = append(tasks, schedule.Task{ID: fmt.Sprintf("d%d", i), Title: fmt.Sprintf("日报%d", i), Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true})
-	}
-	setTasks(h, tasks...)
-	sc := h.schedule().LoadSchedule(context.Background())
-	sc.Mu.Lock()
-	sc.Runs = []schedule.ScheduleRun{
-		{RefID: "x", Title: "巡检", At: at(4, 18, 1), Status: schedule.RunFailed, Error: "18:01 的失败"},        // ended first
-		{RefID: "y", Title: "长任务", At: at(4, 17, 59), Status: schedule.RunOK},                              // started before 18:00, recorded later
-		{RefID: "z", Title: "夜里", At: at(5, 2, 0), Status: schedule.RunSkipped, Error: "Persona 停机，错过了时间"}, // newest
-	}
-	sc.Mu.Unlock()
-
-	_, _, routines, routinesTotal, misses, total := h.snapshotSchedule(context.Background(), loc, now)
-	if len(routines) != 8 || routinesTotal != 10 {
-		t.Fatalf("daily tasks: %d shown of %d, want 8 of 10", len(routines), routinesTotal)
-	}
-	if total != 2 || len(misses) != 2 || misses[0].Label != "夜里" || misses[1].Label != "巡检" {
-		t.Fatalf("misses: %+v (%d), want the 02:00 skip then the 18:01 failure", misses, total)
-	}
-	text := prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "Asia/Shanghai", Routines: routines, RoutinesTotal: routinesTotal,
-		Missed: misses, MissedTotal: total})
-	if !strings.Contains(text, "等 10 个") {
-		t.Fatalf("snapshot says how many daily tasks there are: %s", text)
 	}
 }

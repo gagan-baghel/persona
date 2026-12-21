@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import type { SceneShape } from "../../lib/extension-wire";
-import { sceneBounds, sceneCamera, sceneFaces, sceneProjection } from "./scene-geometry";
+import { describe, expect, it, vi } from "vitest";
+import type { ScenePin, SceneShape } from "../../lib/extension-wire";
+import { drawScene, sceneBounds, sceneCamera, sceneFaces, sceneGeometry, sceneProjection } from "./scene-geometry";
 
 const scene = JSON.parse(readFileSync("../schema/extension/examples/View.v11-scene-flat.json", "utf8")).sections[0].items[0];
 
@@ -74,5 +74,75 @@ describe("UI 11 scene geometry", () => {
     expect(one(cx, cy, h)).toMatchObject({ x: 400, y: 225 });
     expect(two(cx, cy, h)).toMatchObject({ x: 400, y: 225 });
     expect(two(bounds.maxX, cy, h).x - 400).toBeCloseTo(2 * (one(bounds.maxX, cy, h).x - 400));
+  });
+
+  it("uses finite camera defaults when any camera field is non-finite", () => {
+    for (const camera of [{ yaw: NaN }, { yaw: Infinity }, { pitch: NaN }, { zoom: -Infinity }]) {
+      const resolved = sceneCamera(camera);
+      expect(Number.isFinite(resolved.yaw)).toBe(true);
+      expect(Number.isFinite(resolved.pitch)).toBe(true);
+      expect(Number.isFinite(resolved.zoom)).toBe(true);
+    }
+    expect(sceneCamera({ yaw: Infinity, pitch: NaN, zoom: Infinity })).toEqual({ yaw: 225, pitch: 35, zoom: 1 });
+  });
+
+  it("drops malformed and non-finite shapes without discarding a valid neighbour", () => {
+    const good: SceneShape = { kind: "box", center: [0, 0], size: [1, 1], bottom: 0, top: 1 };
+    const malformed = [
+      null,
+      { ...good, center: null },
+      { ...good, size: [1, Infinity] },
+      { ...good, bottom: NaN },
+      { kind: "cylinder", center: [0, 0], radius: -1, bottom: 0, top: 1 },
+      { kind: "prism", points: [], bottom: 0, top: 1, material: "metal" },
+      { kind: "prism", points: [[0, 0], [1, 0]], bottom: 0, top: 1 },
+      { kind: "prism", points: [[0, 0], [1, 0], null], bottom: 0, top: 1 },
+      { kind: "prism", points: [[0, 0], [1, 0], [1e400, 1]], bottom: 0, top: 1 },
+    ] as unknown as SceneShape[];
+    expect(() => sceneGeometry(malformed)).not.toThrow();
+    expect(sceneGeometry(malformed).faces).toEqual([]);
+    expect(Object.values(sceneBounds(malformed)).every(Number.isFinite)).toBe(true);
+    const mixed = sceneGeometry([good, ...malformed]);
+    expect(mixed.faces).toHaveLength(5);
+    expect(mixed.faces.every((face) => face.points.every((p) => [p.x, p.y, p.h].every(Number.isFinite)))).toBe(true);
+    expect(sceneFaces([{ kind: "prism", points: [], bottom: 0, top: 1, material: "metal" }])).toEqual([]);
+    const extreme = sceneBounds([
+      { kind: "box", center: [-1e308, 0], size: [1, 1], bottom: 0, top: 1 },
+      { kind: "box", center: [1e308, 0], size: [1, 1], bottom: 0, top: 1 },
+    ]);
+    expect(Number.isFinite(extreme.maxX - extreme.minX)).toBe(true);
+  });
+
+  it("never gives Canvas non-finite geometry, rejects invalid colors and bounds texture work to the viewport", () => {
+    const gradient = { addColorStop: vi.fn() };
+    const linear = vi.fn(() => gradient), radial = vi.fn(() => gradient);
+    let drawCalls = 0;
+    const context = new Proxy({}, {
+      get: (target, key) => {
+        if (key === "createLinearGradient") return linear;
+        if (key === "createRadialGradient") return radial;
+        if (!(key in target)) (target as Record<PropertyKey, unknown>)[key] = vi.fn(() => { drawCalls++; });
+        return (target as Record<PropertyKey, unknown>)[key];
+      },
+      set: (target, key, value) => { (target as Record<PropertyKey, unknown>)[key] = value; return true; },
+    }) as CanvasRenderingContext2D;
+    const bounds = { minX: -1, maxX: 1, minY: -1, maxY: 1, minH: 0, maxH: 1 };
+    const huge = 1e12;
+    expect(() => drawScene(context, 800, 450, {
+      bounds,
+      faces: [
+        { points: [], material: "metal", top: true },
+        { points: [{ x: Infinity, y: 0, h: 0 }, { x: 0, y: 0, h: 0 }, { x: 0, y: 1, h: 0 }], material: "metal", top: true },
+        { points: [{ x: 0, y: 0, h: 0 }, { x: 1, y: 0, h: 0 }, { x: 0, y: 1, h: 0 }], material: "matte", color: 123 as unknown as string, top: true },
+        { points: [{ x: -huge, y: -huge, h: 0 }, { x: huge, y: -huge, h: 0 }, { x: huge, y: huge, h: 0 }, { x: -huge, y: huge, h: 0 }], material: "tile", top: true },
+      ],
+    }, [
+      { id: "bad", at: [Infinity, 0], label: "bad", light: { on: true } },
+      { id: "ok", at: [0, 0], label: "ok", light: { on: true } },
+    ] as ScenePin[], { yaw: 225, pitch: 35, zoom: Infinity }, false)).not.toThrow();
+    expect(linear).not.toHaveBeenCalled();
+    expect(radial).toHaveBeenCalledTimes(1);
+    expect(radial.mock.calls[0].every(Number.isFinite)).toBe(true);
+    expect(drawCalls).toBeLessThan(250);
   });
 });

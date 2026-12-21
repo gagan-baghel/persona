@@ -206,6 +206,18 @@ func ShadowedAssistantKeys(machine string, rows []proto.Session, primaryHost str
 	return hidden
 }
 
+// CloneHiddenKeys returns a shallow mutable copy of src, or nil when src is empty.
+func CloneHiddenKeys(src map[[2]string]bool) map[[2]string]bool {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[[2]string]bool, len(src))
+	for k := range src {
+		out[k] = true
+	}
+	return out
+}
+
 // MergeHiddenKeys merges src into dst, allocating dst only when src is non-empty.
 func MergeHiddenKeys(dst, src map[[2]string]bool) map[[2]string]bool {
 	if len(src) == 0 {
@@ -233,35 +245,4 @@ func ExplicitOwner(sid, mainID, mainMachine, bgID, bgMachine, primaryHost, dirMa
 	default:
 		return dirMachine
 	}
-}
-
-// ConversationSpaceIDs collects distinct non-empty session IDs from initial IDs and
-// a logical conversation's root and segments, preserving first-seen order.
-func ConversationSpaceIDs(c *db.LogicalConversation, initial ...string) []string {
-	capHint := len(initial)
-	if c != nil {
-		capHint += 1 + len(c.Segments)
-	}
-	ids := make([]string, 0, capHint)
-	seen := make(map[string]struct{}, capHint)
-	add := func(id string) {
-		if id == "" {
-			return
-		}
-		if _, dup := seen[id]; dup {
-			return
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	for _, id := range initial {
-		add(id)
-	}
-	if c != nil {
-		add(c.SessionID)
-		for _, seg := range c.Segments {
-			add(seg.SessionID)
-		}
-	}
-	return ids
 }

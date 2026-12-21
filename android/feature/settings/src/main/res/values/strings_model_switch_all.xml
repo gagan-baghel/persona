@@ -16,6 +16,11 @@
     <string name="settings_switch_all_effort">Thinking level</string>
     <string name="settings_switch_all_keep_effort">Keep each one\'s level</string>
     <string name="settings_switch_all_options">Also</string>
+    <string name="settings_switch_all_include_background">Also switch background processing models</string>
+    <string name="settings_switch_all_include_background_hint">Off by default: background processing calls run frequently, and switching them to a sign-in subscription launcher can trigger rate limits or risk controls.</string>
+    <string name="settings_switch_all_legacy_background_warning">This older version cannot keep background processing models unchanged. Applying will switch them too.</string>
+    <string name="settings_switch_all_legacy_background_confirm">I understand and want to switch background processing models too.</string>
+    <string name="settings_switch_all_background_kept_badge">Kept by default</string>
     <string name="settings_switch_all_include_overrides">Also switch uses that set their own model</string>
     <string name="settings_switch_all_include_tiers">Also switch the active profile\'s Agent presets</string>
     <string name="settings_switch_all_replace_balanced_tiers">Also replace balanced pools</string>
@@ -45,6 +50,10 @@
     <plurals name="settings_switch_all_conversations">
         <item quantity="one">%1$d conversation will follow the defaults</item>
         <item quantity="other">%1$d conversations will follow the defaults</item>
+    </plurals>
+    <plurals name="settings_switch_all_background_skipped">
+        <item quantity="one">Background processing kept unchanged (%1$d)</item>
+        <item quantity="other">Background processing kept unchanged (%1$d)</item>
     </plurals>
     <plurals name="settings_switch_all_skipped">
         <item quantity="one">%1$d left as it is</item>

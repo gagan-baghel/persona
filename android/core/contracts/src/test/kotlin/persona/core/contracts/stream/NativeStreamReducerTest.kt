@@ -13,6 +13,20 @@ class NativeStreamReducerTest {
     private fun delta(ops: String, base: String = "1", version: String = "2") =
         """{"protocol":1,"session":"session-a","epoch":"epoch-a","base_version":$base,"version":$version,"operations":[$ops]}"""
 
+    @Test fun v18SectionPatchPreservesLocalActionsAndFalseFoldFlag() {
+        val reducer = NativeStreamReducer()
+        val items = """{"type":"field","key":"input","name":"title","label":"Title","kind":"text","bind":"preview","span":"auto"},
+            {"type":"button","key":"copy","title":"Copy","action":{"id":"local","copy":{"text":"sample","clear_after_seconds":5}}},
+            {"type":"button","key":"open","title":"Details","span":"full","action":{"id":"open","push":{"presentation":"sheet"}}}"""
+        assertTrue(reducer.snapshot(snapshot(items)) is NativeStreamUpdate.Applied)
+        val section = """{"key":"section","collapsible":true,"collapsed":false,"columns":2,"items":[$items]}"""
+        assertTrue(reducer.delta(delta("""{"op":"replace","key":"section","section":$section}""")) is NativeStreamUpdate.Applied)
+        val tree = requireNotNull(reducer.tree)
+        assertEquals(Json.parseToJsonElement(section), tree.nodes["section"])
+        assertEquals(false, tree.view.sections.single().collapsed)
+        assertFalse(tree.callback("copy", "local", "press"))
+    }
+
     @Test fun keyedMarkdownDetailRetainsNativeTextAndNavigation() {
         val text = snapshot("""{"type":"markdown","key":"detail-note","text":"**Sample item**\n\nA synthetic note."},{"type":"button","key":"detail-edit","title":"Edit","action":{"id":"edit","push":{"state":"edit-state","title":"Edit"}}}""")
         NativeStreamSchema.parse(text, "UIStreamSnapshot")

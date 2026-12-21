@@ -75,22 +75,27 @@ export function getDesktopHtmlSandbox(): Partial<DesktopHtmlSandbox> | undefined
 }
 
 /** Strict CSP for Tier 1 / Lane 2B opaque-origin `srcdoc` frames: zero external network or subresources. */
-export const NATIVE_SANDBOX_CSP = [
-  "default-src 'none'",
-  "script-src 'unsafe-inline'",
-  "style-src 'unsafe-inline'",
-  "img-src data: blob:",
-  "font-src data:",
-  "media-src 'none'",
-  "connect-src 'none'",
-  "frame-src 'none'",
-  "child-src 'none'",
-  "worker-src 'none'",
-  "object-src 'none'",
-  "manifest-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-].join("; ");
+export function nativeSandboxCsp(allowSealedBlobs: boolean): string {
+  const blob = allowSealedBlobs ? " blob:" : "";
+  return [
+    "default-src 'none'",
+    `script-src 'unsafe-inline'${blob}`,
+    `style-src 'unsafe-inline'${blob}`,
+    "img-src data: blob:",
+    `font-src data:${blob}`,
+    "media-src 'none'",
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "child-src 'none'",
+    "worker-src 'none'",
+    "object-src 'none'",
+    "manifest-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
+export const NATIVE_SANDBOX_CSP = nativeSandboxCsp(false);
 
 export interface NativeSandboxDocumentOptions {
   /** User/assistant HTML payload (static or interactive, or empty when streaming via morphdom). */
@@ -109,7 +114,7 @@ export interface NativeSandboxDocumentOptions {
   detachedDesktop?: boolean;
 }
 
-function escapeInlineJson(value: unknown): string {
+export function escapeInlineJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
 }
 

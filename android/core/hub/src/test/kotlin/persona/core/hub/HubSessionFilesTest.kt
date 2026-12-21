@@ -266,6 +266,45 @@ class HubSessionFilesTest {
         val _ = dir.deleteRecursively()
     }
 
+    @Test fun downloadReplacesAFileAlreadyAtTheTargetAndKeepsItWhenCutShort(): Unit = runBlocking {
+        // Opening a file again downloads it over the copy already there. `File.renameTo` refused that on Windows (#32437).
+        var bytes = ByteArray(300_000) { (it % 251).toByte() }
+        var sendBeforeFailing = -1 // bytes sent before the connection breaks; -1 sends the whole body
+        val api = HubSessionFiles({ error("buffered request used for a download") }, stream = { path ->
+            val body = if (sendBeforeFailing < 0) bytes.toResponseBody() else object : okio.ForwardingSource(
+                okio.Buffer().write(bytes, 0, sendBeforeFailing),
+            ) {
+                override fun read(sink: okio.Buffer, byteCount: Long): Long =
+                    super.read(sink, byteCount).also { if (it < 0) throw IOException("connection reset") }
+            }.buffer().asResponseBody(contentLength = bytes.size.toLong())
+            Response.Builder().request(Request.Builder().url("https://example.com$path").build()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("response").body(body).build()
+        })
+        val dir = kotlin.io.path.createTempDirectory("dl-replace").toFile()
+        val into = java.io.File(dir, "song.mp3")
+        // Longer than the new copy, so writing over it in place instead of replacing it would leave its tail.
+        into.writeBytes(ByteArray(400_000) { 7 })
+
+        assertEquals(300_000L, api.download("m", "/w", "song.mp3", into))
+        assertArrayEquals(bytes, into.readBytes())
+        assertEquals(listOf("song.mp3"), dir.list()!!.toList())
+
+        val first = bytes
+        bytes = ByteArray(200_000) { (it % 13).toByte() }
+        assertEquals(200_000L, api.download("m", "/w", "song.mp3", into))
+        assertArrayEquals(bytes, into.readBytes())
+
+        // A download cut short never replaces the complete file already there, and leaves no part file behind.
+        val complete = bytes
+        bytes = first
+        sendBeforeFailing = 1_000
+        try { val _ = api.download("m", "/w", "song.mp3", into); fail("Expected the broken download to fail") }
+        catch (_: IOException) {}
+        assertArrayEquals(complete, into.readBytes())
+        assertEquals(listOf("song.mp3"), dir.list()!!.toList())
+        val _ = dir.deleteRecursively()
+    }
+
     @Test fun downloadStreamsWithExtendedTimeoutByteProgressAndCleanCancellation(): Unit = runBlocking {
         assertTrue(HubSessionFiles.DOWNLOAD_TIMEOUT_SECONDS >= 120L)
         val streamCalls = mutableListOf<Pair<String, Long>>()

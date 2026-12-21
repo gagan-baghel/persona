@@ -8,7 +8,9 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 const sent = vi.hoisted(() => ({ calls: [] as unknown[], finish: (_: unknown) => {} }));
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn((_path: string, init: { json: unknown }) => {
     sent.calls.push(init.json);
     return new Promise((done) => { sent.finish = done; });

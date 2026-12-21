@@ -5,7 +5,8 @@ import { defaultManager, useKnownDefault } from "../lib/manager-choice";
 import { openNewAgent } from "../lib/new-agent";
 import { getState, useStore } from "../lib/store";
 import type { Machine } from "../lib/types";
-import { useWorkspaceCatalog, workspaceTarget, type HostWorkspace, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { useWorkspaceCatalog, type HostWorkspace, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { workspaceTarget } from "../lib/workspace-catalog-more";
 import type { WorkspaceTarget } from "../lib/workspace-target";
 import { createdWorkspace, creationSession, repositoryDraft, samePlacement, sourceKey, unsupportedWorktreeParent,
   type CreationDraft, type CreationSnapshot, type RepositoryDraft } from "../lib/worktree-creation";
@@ -72,7 +73,7 @@ function NewWorktreeLoader(props: NewWorktreeProps) {
   const current = loaded?.request === request ? loaded : undefined;
   return current?.session ? <NewWorktreeOwner {...props} session={current.session} /> :
     <Dialog open title={t("worktree.dialog_title")} onClose={onClose} footer={<Button onClick={onClose}>{t("common.cancel")}</Button>}>
-      {current?.error ? <p role="alert" className="text-sm text-red">{current.error}</p> : <p role="status" className="flex gap-2 text-sm text-ink-3"><Spinner />{WORKTREE_COPY.reading}</p>}
+      {current?.error ? <p role="alert" className="text-meta text-red">{current.error}</p> : <p role="status" className="flex gap-2 text-meta text-ink-3"><Spinner />{WORKTREE_COPY.reading}</p>}
     </Dialog>;
 }
 
@@ -389,14 +390,14 @@ function Composer({
         <Button tone="primary" busy={sending} disabled={!validOwner || offline || (!info && !intent) || Boolean(read.error && !intent) || Boolean(parentMismatch || unsupportedParent)} onClick={submit}>
           {t(locked ? "worktree-composer.check_result" : "worktree-composer.create")}</Button>}
     </>}>
-    {!validOwner ? <Notice error>{t("worktree.owner_changed")}</Notice> : intent?.created && actual ? <div className="flex flex-col gap-3 text-sm">
+    {!validOwner ? <Notice error>{t("worktree.owner_changed")}</Notice> : intent?.created && actual ? <div className="flex flex-col gap-3 text-meta">
       <p className="font-medium text-ink">{actual.label}</p>
       <p className="break-all font-mono text-ink-2">{intent.created.path}</p>
       <p className="break-all text-ink-2">{intent.created.branch}</p>
       <p className="text-ink-3">{t("worktree-composer.created_help")}</p>
       {!agentOnly && <Button disabled={launched.current} onClick={startAgent}>{t("worktree-composer.start_agent")}</Button>}
       <Button tone="quiet" onClick={() => { if (!captureScope(source)) return; notified.current = ""; launched.current = false; session.fresh(); }}>{t("worktree-composer.create_another")}</Button>
-    </div> : <form className="flex flex-col gap-3 text-sm text-ink-2" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+    </div> : <form className="flex flex-col gap-3 text-meta text-ink-2" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <fieldset disabled={locked || !validOwner} className="flex min-w-0 flex-col gap-3">
         <div className="grid grid-cols-2 gap-3">
           <Select label={t("worktree-composer.machine")} value={source.mid} onChange={(v) => { const choice = choices.find((c) => c.target.machineId === v); if (choice) selectSource(choice.target); }}>
@@ -502,7 +503,7 @@ const sameTargetIdentity = (a: WorktreeTarget, b: WorktreeTarget): boolean =>
   && a.owner === b.owner && a.manager === b.manager;
 const freezeTarget = (target: WorktreeTarget): WorktreeTarget => Object.freeze({ ...target });
 const control = "min-h-9 w-full min-w-0 rounded-control bg-field px-3 py-2 text-sm text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]";
-function Notice({ error, children }: { error?: boolean; children: ReactNode }) { return <p role={error ? "alert" : "status"} className={cx("break-words text-sm", error ? "text-red" : "text-ink-3")}>{children}</p>; }
+function Notice({ error, children }: { error?: boolean; children: ReactNode }) { return <p role={error ? "alert" : "status"} className={cx("break-words text-meta", error ? "text-red" : "text-ink-3")}>{children}</p>; }
 function Select({ label, value, onChange, children, hint }: { label: string; value: string; onChange: (value: string) => void; children: ReactNode; hint?: string }) {
   const id = useId();
   return <div className="min-w-0"><label className="mb-1 block text-xs font-medium text-ink-2" htmlFor={id}>{label}</label>

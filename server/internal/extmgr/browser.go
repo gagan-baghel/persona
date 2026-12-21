@@ -77,7 +77,11 @@ func (h *Manager) browserOf(m *Machine) *proto.Browser {
 	m.mu.Lock()
 	darwin, last := m.info.OS == "darwin", m.browser
 	m.mu.Unlock()
-	if !s.On || !darwin {
+	// The ego program moved into the computer-use module (W8-2a): with that module switched off (or trimmed from the
+	// hub build), the hub exposes no browser entry. A full hub can still manage a trimmed node (persona_core_only /
+	// persona_without_computer_use): such a node's node.info lists builtin_programs without ego, so hide the entry too.
+	// An empty list is a legacy node that did not advertise programs and keeps the old call-based path.
+	if !s.On || !darwin || !h.programModuleOn(egoExtensionID) || !h.nodeAdvertisesBuiltin(m, egoExtensionID) {
 		return nil
 	}
 	b := proto.Browser{}
@@ -212,7 +216,16 @@ func (h *Manager) postBrowserJob(w http.ResponseWriter, r *http.Request, m *Mach
 // Tool diagnostics below are model instructions and raw runtime output, not client interface copy.
 
 func (h *Manager) browserTools() []proto.Tool {
-	if s := h.machineExtension(egoExtensionID); !s.On || len(s.Machines) == 0 {
+	if !h.programModuleOn(egoExtensionID) {
+		return nil
+	}
+	s := h.machineExtension(egoExtensionID)
+	if !s.On || len(s.Machines) == 0 {
+		return nil
+	}
+	// Hide the tool surface when every configured Mac is a trimmed node that omits ego; one capable or legacy Mac keeps
+	// the tools (the per-machine browserOf still narrows the state and calls).
+	if !h.builtinProgramAvailableOnConfigured(egoExtensionID, s.Machines) {
 		return nil
 	}
 	return []proto.Tool{mcpTool("browser_run"), mcpTool("browser_look"), mcpTool("browser_fetch_download")}

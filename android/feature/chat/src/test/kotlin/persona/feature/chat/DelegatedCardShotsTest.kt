@@ -195,7 +195,7 @@ class DelegatedCardShotsTest {
                 ChatSessionInfoSheet(row, machine, chrome, onDismiss = {})
             }
         }
-        waitFor("the answered question") { driver in it && "Model" in it }
+        waitFor("the answered question") { driver in it && "Answered by" in it }
         save("info", style, dark, rule.onNode(isDialog()).captureToImage().asAndroidBitmap())
     }
 

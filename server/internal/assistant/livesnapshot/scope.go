@@ -11,12 +11,25 @@ import (
 func Scope(snap prompts.Snapshot, scope string) prompts.Snapshot {
 	mine := func(o prompts.SnapshotOwner) bool { return owns(scope, o) }
 	snap.Scoped = scope != ""
+	if snap.Scoped || snap.NoOverview {
+		snap.NoOverview, snap.OpenTodosTotal = true, 0
+		snap.NoPhone, snap.Apps = true, nil
+		snap.KB, snap.Routines, snap.RoutinesTotal = "", nil, 0
+		snap.Needs, snap.Unread, snap.Awaiting, snap.Waiting = nil, nil, nil, nil
+		snap.Done, snap.Muted, snap.Working = nil, nil, nil
+	}
 	// Count unstarted tasks even when active work fills all the detail slots. The same
 	// IDs must stay out of the index or their titles and links would still use the budget.
 	skipIndex := map[string]bool{}
 	var unstarted int
+	// A long-running task can close today. Rank history by close time, after ownership and before the detail cap.
+	var closed []prompts.SnapshotTask
 	snap.Tasks, _ = firstOf(snap.Tasks, TaskLimit, func(t prompts.SnapshotTask) bool {
 		if !mine(t.Owner) {
+			return false
+		}
+		if t.ClosedAt != nil {
+			closed = append(closed, t)
 			return false
 		}
 		if !t.Unstarted {
@@ -26,6 +39,8 @@ func Scope(snap prompts.Snapshot, scope string) prompts.Snapshot {
 		unstarted++
 		return unstarted <= unstartedLimit
 	})
+	slices.SortStableFunc(closed, func(a, b prompts.SnapshotTask) int { return b.ClosedAt.Compare(*a.ClosedAt) })
+	snap.Tasks = append(snap.Tasks, closed[:min(len(closed), closedLimit, TaskLimit-len(snap.Tasks))]...)
 	for _, t := range snap.Tasks {
 		delete(skipIndex, t.ID)
 	}
@@ -52,6 +67,12 @@ func Scope(snap prompts.Snapshot, scope string) prompts.Snapshot {
 	return snap
 }
 
+// Background keeps the task roster for supervision but leaves the owner's unread chats and Start cards to main.
+func Background(snap prompts.Snapshot) prompts.Snapshot {
+	snap.Plans, snap.PlansTotal, snap.Chats, snap.NoOverview = nil, 0, nil, true
+	return snap
+}
+
 // owns reports whether a conversation scoped to scope lists what o owns. A personal to-do has neither an origin nor a
 // supervisor, so only an unscoped snapshot ("") lists it.
 func owns(scope string, o prompts.SnapshotOwner) bool {
@@ -74,6 +95,7 @@ func Direct(snap prompts.Snapshot, scope string, scoped bool) prompts.Snapshot {
 const (
 	TaskLimit      = 12  // detailed task rows
 	OpenTodoLimit  = 100 // compact index rows
+	closedLimit    = 2   // most recent completions and cancellations combined
 	unstartedLimit = 3   // unstarted tasks within the detail limit
 	approvalLimit  = 10  // oldest tasks waiting for approval
 	acceptLimit    = 8   // oldest tasks waiting to be verified
@@ -101,4 +123,28 @@ func MarkAskedBy(asked []prompts.SnapshotAsked, machine, self string) []prompts.
 		out[i].Mine = self != "" && out[i].Asker == self && out[i].AskerMachine == machine
 	}
 	return out
+}
+
+// Visible applies the current privacy policy to a shared snapshot before either
+// prompt profile selects rows. A policy change can outlive the source read.
+func Visible(s prompts.Snapshot, hidden map[string]bool, privateSpace func(string) bool) prompts.Snapshot {
+	s.MatterHealth = nil // only AddRadar can project this inventory
+	if len(hidden) == 0 && privateSpace == nil {
+		return s
+	}
+	visible := func(o prompts.SnapshotOwner) bool { return visibleOwner(hidden, o) }
+	s.Tasks, _ = firstOf(s.Tasks, len(s.Tasks), func(t prompts.SnapshotTask) bool { return visible(t.Owner) })
+	s.OpenTodos, _ = firstOf(s.OpenTodos, len(s.OpenTodos), func(t prompts.SnapshotOpenTodo) bool { return visible(t.Owner) })
+	s.Approvals, _ = firstOf(s.Approvals, len(s.Approvals), func(a prompts.SnapshotApproval) bool { return visible(a.Owner) })
+	s.Unaccepted, _ = firstOf(s.Unaccepted, len(s.Unaccepted), func(a prompts.SnapshotAccept) bool { return visible(a.Owner) })
+	s.Asked, _ = firstOf(s.Asked, len(s.Asked), func(a prompts.SnapshotAsked) bool { return !hidden[a.Asker] })
+	s.Plans, _ = firstOf(s.Plans, len(s.Plans), func(p prompts.SnapshotPlan) bool {
+		return !slices.ContainsFunc(p.Supervisors, func(id string) bool { return hidden[id] })
+	})
+	if privateSpace != nil {
+		for _, rows := range []*[]prompts.SnapshotAgent{&s.Needs, &s.Unread, &s.Awaiting, &s.Waiting, &s.Done, &s.Muted, &s.Working} {
+			*rows, _ = firstOf(*rows, len(*rows), func(a prompts.SnapshotAgent) bool { return a.Space == "" || !privateSpace(a.Space) })
+		}
+	}
+	return s
 }

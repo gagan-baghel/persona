@@ -12,6 +12,8 @@ struct NotificationSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var page: NotificationSettingsModel?
     @State private var system: UNAuthorizationStatus?
+    /// Turn On's request in flight, until the system's answer is read: the button can't be tapped twice.
+    @State private var asking = false
     #if os(iOS)
     @State private var activitiesAllowed = ActivityAuthorizationInfo().areActivitiesEnabled
     #endif
@@ -25,6 +27,18 @@ struct NotificationSettingsView: View {
     /// `-openIslandSettings YES` / `-openUrgentCallSettings YES` (DEBUG): the page opened for screenshots.
     @State private var debugPage: DebugPage?
     private enum DebugPage: Hashable { case island, urgentCalls }
+
+    /// What the page's first card offers about the system's permission.
+    enum PermissionCard: Equatable { case ask, openSettings }
+
+    /// The first card for the system's answer `status` (nil: not read yet). Never asked: Turn On, which shows the
+    /// system's prompt, when this device can ask (`canAsk`); iOS Settings has no switch for Persona until it has asked.
+    /// Turned off: Persona's page in iOS Settings. Allowed: none.
+    static func permissionCard(_ status: UNAuthorizationStatus?, canAsk: @autoclosure () -> Bool) -> PermissionCard? {
+        guard let status else { return nil }
+        guard let allowed = status.allowsNotifications else { return canAsk() ? .ask : nil }
+        return allowed ? nil : .openSettings
+    }
 
     #if os(iOS)
     /// Urgent calls need LiveCommunicationKit, whose Mac build lacks symbols the iPhone app uses (#9948).
@@ -49,19 +63,7 @@ struct NotificationSettingsView: View {
                 }
             }
 
-            if systemOff {
-                Section {
-                    Label {
-                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                            Text("Notifications are off").font(Theme.Font.heading)
-                            Text("The settings below take effect only after you allow Persona to send notifications in Settings.").font(Theme.Font.caption).foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        ThemedIcon(Theme.Icon.muted).foregroundStyle(Theme.caution)
-                    }
-                    openSystemSettings
-                }
-            }
+            if let card = shownPermissionCard { permissionSection(card) }
 
             // Whether any of what follows can reach this device while Persona is closed (#5998).
             BackgroundPushSection(status: pushStatus)
@@ -157,7 +159,7 @@ struct NotificationSettingsView: View {
             // The hub's switch, for every device (#8157): after this device's own rows.
             if let on = lowDistraction?.enabled { lowDistractionSection(on) }
 
-            systemSettingsSection
+            if showsSystemSettings { systemSettingsSection }
 
             // Extension alert categories (#13402): the last section, after push grading. It holds for every device
             // and appears only with the hub feature and a non-empty list; the model hides itself otherwise.
@@ -200,7 +202,7 @@ struct NotificationSettingsView: View {
         #endif
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task {
-                system = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                await readSystem()
                 await page?.reloadIfNeeded()
                 await refreshPush()
             }
@@ -219,25 +221,105 @@ struct NotificationSettingsView: View {
         #endif
     }
 
-    /// Allowed for a while (App Clips): iOS only.
-    private static func ephemeral(_ status: UNAuthorizationStatus) -> Bool {
-        status == .ephemeral
-    }
-
-    /// Notifications are not allowed for the app (the system's switch): the page says so first.
-    private var systemOff: Bool {
-        guard let system else { return false }
-        return system != .authorized && system != .provisional && !Self.ephemeral(system)
-    }
-
-    /// Background push at the hub this page's settings go to (#5998).
-    private var pushStatus: PushStatus {
-        var health = PushHealthStore.shared.health
+    /// The first card on this page, if any (`permissionCard`): only a permission never asked reads whether this device
+    /// can ask.
+    private var shownPermissionCard: PermissionCard? {
         #if DEBUG
-        // `-showPushHealth refused | moved | unreachable | relay | direct | failed | unknown | unchecked`: a sample, for screenshots.
-        if let sample = UserDefaults.standard.string(forKey: "showPushHealth") { health = .sample(sample, group: model.hub?.group ?? "") }
+        // `-showPushAsk YES` (as for `PushPermissionAskNotice`): Turn On whatever this device answered, and Background
+        // Push as never asked (`pushStatus`), for screenshots.
+        if UserDefaults.standard.bool(forKey: "showPushAsk") { return .ask }
         #endif
-        return health.status(group: model.hub?.group ?? "", allowed: system.map { _ in !systemOff })
+        return Self.permissionCard(system, canAsk: PushRegistrar.System.live.paired())
+    }
+
+    /// Never asked: what notifications are for, with Turn On. Turned off: the settings below wait for iOS Settings.
+    @ViewBuilder private func permissionSection(_ card: PermissionCard) -> some View {
+        switch card {
+        case .ask:
+            Section {
+                Label {
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Text("Notifications aren't turned on yet").font(Theme.Font.heading)
+                        Text("Turn on notifications so Persona can tell you when something needs you, even while the app is closed.").font(Theme.Font.caption).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    ThemedIcon(Theme.Icon.notifications).foregroundStyle(Theme.accent)
+                }
+                Button { turnOn() } label: {
+                    Label("Turn On Notifications", systemImage: Theme.Icon.notifications).lineLimit(1)
+                }
+                .disabled(asking)
+                .accessibilityIdentifier("notify.turnOn")
+            }
+        case .openSettings:
+            Section {
+                Label {
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Text("Notifications are off").font(Theme.Font.heading)
+                        Text("The settings below take effect only after you allow Persona to send notifications in Settings.").font(Theme.Font.caption).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    ThemedIcon(Theme.Icon.muted).foregroundStyle(Theme.caution)
+                }
+                openSystemSettings
+            }
+        }
+    }
+
+    /// Turn On: the system's prompt through Persona's registrar (`PushRegistrar.requestPermission`), which registers
+    /// for pushes if it is allowed; the registration's answer brings the route, so the page reads only the system's
+    /// answer and the hub's prefs, not the route.
+    private func turnOn() {
+        guard !asking else { return }
+        Haptics.tap()
+        asking = true
+        Task {
+            await PushRegistrar.shared.requestPermission()?.value
+            await readSystem()
+            asking = false
+            await page?.reloadIfNeeded()
+        }
+    }
+
+    /// The system's answer for Persona's notifications: on opening, on coming back from iOS Settings and after Turn On.
+    private func readSystem() async {
+        system = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    /// The kept push health with the system's answer this page read (`system`) in place of the one kept since launch,
+    /// so Background Push never contradicts the card above it; nil (not read yet): the kept health as it is.
+    static func shownHealth(_ kept: PushHealth, system: UNAuthorizationStatus?) -> PushHealth {
+        guard let system else { return kept }
+        var health = kept
+        health.notificationsAllowed = system.allowsNotifications
+        return health
+    }
+
+    /// Background push at the hub this page's settings go to (#5998), with the system's answer read here
+    /// (`shownHealth`).
+    private var pushStatus: PushStatus {
+        var health = Self.shownHealth(PushHealthStore.shared.health, system: system)
+        #if DEBUG
+        // `-showPushHealth refused | moved | unreachable | relay | direct | failed | unknown | unchecked`: a sample,
+        // for screenshots, with notifications allowed whatever this device answered. Else `-showPushAsk YES`: never
+        // asked, as the Turn On card above says.
+        if let sample = UserDefaults.standard.string(forKey: "showPushHealth") {
+            health = .sample(sample, group: model.hub?.group ?? "")
+        } else if UserDefaults.standard.bool(forKey: "showPushAsk") {
+            health.notificationsAllowed = nil
+        }
+        #endif
+        return health.status(group: model.hub?.group ?? "", allowed: nil)
+    }
+
+    /// The bottom link to iOS Settings, except while the permission was never asked: iOS Settings has no notification
+    /// options for Persona until it has asked.
+    private var showsSystemSettings: Bool {
+        #if DEBUG
+        // `-showPushAsk YES`: hidden too, so screenshots of the Turn On card show the never-asked page.
+        if UserDefaults.standard.bool(forKey: "showPushAsk") { return false }
+        #endif
+        return system != .notDetermined
     }
 
     private var systemSettingsSection: some View {
@@ -397,14 +479,15 @@ struct NotificationSettingsView: View {
     /// The prefs as the page shows them: the hub's last answer with the changes still waiting (nil until read).
     private var prefs: NotifyPrefs? { page?.prefs }
 
-    /// Background Push's route at this page's hub, read again (#1859).
+    /// Background Push's route at this page's hub, read again (#1859) when there is a registration to read
+    /// (`PushRegistrar.refreshRoute`).
     private func refreshPush() async {
         guard let api = model.api, let group = model.hub?.group, !model.isDemo else { return }
         await PushRegistrar.shared.refreshRoute(group: group) { try await api.deviceTokens(timeout: 15) }
     }
 
     private func load() async {
-        system = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        await readSystem()
         if page == nil {
             let api = { [model] in model.api }
             page = NotificationSettingsModel(deps: .init(

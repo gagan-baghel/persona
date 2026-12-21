@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -169,7 +171,7 @@ func TestOrcaUpdateInventoryRefusesWhatItCannotCover(t *testing.T) {
 				procs.err = errors.New("process table unavailable")
 			case "foreign-orca-runtime":
 				n.runtimeHost = &RuntimeHost{}
-				n.runtimeHost.orca.instance = "bridge-instance"
+				n.runtimeHost.orca().instance = "bridge-instance"
 				n.runtimes.conns[1] = &runtimeConn{ready: true, hello: runtimeHello{Runtime: orcaRuntimeID, Instance: "another-instance"}}
 			case "orca-known-without-orca-host":
 				n.hosts = host.NewRegistry(&inventoryHost{bareHost: bareHost{kind: host.Herdr}})
@@ -191,7 +193,7 @@ func TestOrcaUpdateInventoryCoversTheOrcaBridge(t *testing.T) {
 	n, target, o, _, _ := orcaUpdateFixture(t)
 	o.SetWorktrees(orcarttest.Worktree("repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x"))
 	n.runtimeHost = &RuntimeHost{}
-	n.runtimeHost.orca.instance = "bridge-instance"
+	n.runtimeHost.orca().instance = "bridge-instance"
 	n.runtimes.conns[1] = &runtimeConn{ready: true, hello: runtimeHello{Runtime: orcaRuntimeID, Instance: "bridge-instance"}}
 	n.runtimes.known["chat-session"] = knownSession{runtime: orcaRuntimeID}
 	out, err := n.collectUpdateInventory(context.Background(), target, emptyUpdateCensus)

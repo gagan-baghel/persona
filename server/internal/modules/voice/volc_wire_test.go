@@ -62,7 +62,7 @@ func TestVolcProviderFromTheKey(t *testing.T) {
 // its own (another provider's voice is not passed on), the instructions and flat function tools. A typed line is a
 // user item; something to speak about now also ends the user's turn; a function's result is a tool item by call_id.
 func TestVolcWireFrames(t *testing.T) {
-	w := volcWire{}
+	w := &volcWire{}
 	tools := []toolDecl{{Type: "function", Name: "delegate_task", Description: "d", Parameters: json.RawMessage(`{"type":"object"}`)}}
 	raw, _ := json.Marshal(w.start(session{Model: volcModel, Voice: "marin", Instructions: "be brief", InputRate: 16000, Tools: tools}))
 	var start struct {
@@ -129,11 +129,118 @@ func TestVolcWireFrames(t *testing.T) {
 	}
 }
 
+// Seeduplex reads session.create's instructions as a YAML double-quoted string: one backslash, as in a Windows path,
+// fails the session with 55000000 "yaml: line 44: did not find expected hexdecimal number". The dialect sends each
+// backslash in the instructions doubled so the model reads the text as written; tools' descriptions are not changed.
+func TestVolcWireInstructionsBackslashes(t *testing.T) {
+	w := &volcWire{}
+	var start struct {
+		Session struct {
+			Instructions string     `json:"instructions"`
+			Tools        []toolDecl `json:"tools"`
+		} `json:"session"`
+	}
+	send := func(s session) {
+		t.Helper()
+		raw, err := json.Marshal(w.start(s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(session{Instructions: "files in C:\\Users\\demo\\notes.md, a tab \\t stays"})
+	if want := `files in C:\\Users\\demo\\notes.md, a tab \\t stays`; start.Session.Instructions != want {
+		t.Fatalf("instructions = %q, want %q", start.Session.Instructions, want)
+	}
+	send(session{Instructions: "be brief"})
+	if start.Session.Instructions != "be brief" {
+		t.Fatalf("instructions = %q", start.Session.Instructions)
+	}
+	send(session{Instructions: "be brief", Tools: []toolDecl{{Type: "function", Name: "delegate_task",
+		Description: `read C:\Users\demo`, Parameters: json.RawMessage(`{"type":"object"}`)}}})
+	if len(start.Session.Tools) != 1 || start.Session.Tools[0].Description != `read C:\Users\demo` {
+		t.Fatalf("tools = %+v", start.Session.Tools)
+	}
+}
+
+// The frames a real key sent on 2026-12-16: each transcription delta is the whole caption so far (it replaces the
+// previous one), the completed frame's final text is in "text", and a turn ends with response.output_audio.done.
+func TestVolcWireRealFrames(t *testing.T) {
+	w := &volcWire{}
+	check := func(raw string, want ...event) {
+		t.Helper()
+		got := w.decode([]byte(raw))
+		if len(got) != len(want) {
+			t.Fatalf("%s: decoded %d events, want %d: %+v", raw, len(got), len(want), got)
+		}
+		for i, wn := range want {
+			g := got[i]
+			if g.kind != wn.kind || g.text != wn.text || g.replace != wn.replace || g.final != wn.final || g.id != wn.id {
+				t.Errorf("%s: event %d = %+v, want %+v", raw, i, g, wn)
+			}
+		}
+	}
+	check(`{"type":"conversation.item.input_audio_transcription.delta","delta":"你好请"}`, // i18n-ignore: a real-key frame
+		event{kind: evUser, text: "你好请", replace: true}) // i18n-ignore: a real-key frame
+	check(`{"type":"conversation.item.input_audio_transcription.completed","text":"你好。","item_id":"1"}`, // i18n-ignore: a real-key frame
+		event{kind: evUser, text: "你好。", replace: true, final: true}) // i18n-ignore: a real-key frame
+	check(`{"type":"response.output_audio.done","response_id":"r1"}`,
+		event{kind: evTurnEnd, id: "r1"})
+	w = &volcWire{}
+	// A normal turn ends at output_audio.done; the response.done after it adds nothing.
+	check(`{"type":"response.output_audio.started","response_id":"r1"}`, event{kind: evReply, id: "r1"})
+	check(`{"type":"response.output_audio.done","response_id":"r1"}`, event{kind: evTurnEnd, id: "r1"})
+	check(`{"type":"response.done","response":{"usage":{"total_tokens":1}}}`)
+	// Without output_audio.done, response.done means the user cut the reply off.
+	check(`{"type":"response.output_audio.started","response_id":"r1"}`, event{kind: evReply, id: "r1"})
+	check(`{"type":"response.done","response":{"usage":{"total_tokens":1}}}`,
+		event{kind: evInterrupted, id: "r1"}, event{kind: evTurnEnd, id: "r1"})
+	check(`{"type":"response.output_audio.started","response_id":"r2"}`, event{kind: evReply, id: "r2"})
+	// start() drops the previous session's state.
+	w.start(session{})
+	check(`{"type":"response.done","response":{"usage":{"total_tokens":1}}}`)
+}
+
+// A late response.done belongs to the turn whose output_audio.done came before it, so it never cuts off the reply that
+// started since (#33749 review).
+func TestVolcWireStaleResponseDone(t *testing.T) {
+	check := func(w *volcWire, raw string, want ...event) {
+		t.Helper()
+		got := w.decode([]byte(raw))
+		if len(got) != len(want) {
+			t.Fatalf("%s: decoded %d events, want %d: %+v", raw, len(got), len(want), got)
+		}
+		for i, wn := range want {
+			g := got[i]
+			if g.kind != wn.kind || g.id != wn.id {
+				t.Errorf("%s: event %d = %+v, want %+v", raw, i, g, wn)
+			}
+		}
+	}
+	w := &volcWire{}
+	check(w, `{"type":"response.output_audio.started","response_id":"r1"}`, event{kind: evReply, id: "r1"})
+	check(w, `{"type":"response.output_audio.done","response_id":"r1"}`, event{kind: evTurnEnd, id: "r1"})
+	check(w, `{"type":"response.output_audio.started","response_id":"r2"}`, event{kind: evReply, id: "r2"})
+	check(w, `{"type":"response.done","response":{"usage":{"total_tokens":1}}}`)
+	check(w, `{"type":"response.output_audio.done","response_id":"r2"}`, event{kind: evTurnEnd, id: "r2"})
+	check(w, `{"type":"response.done","response":{"usage":{"total_tokens":1}}}`)
+	// Two response.done frames: the first pays r1's debt, the second cuts off r2.
+	w = &volcWire{}
+	check(w, `{"type":"response.output_audio.started","response_id":"r1"}`, event{kind: evReply, id: "r1"})
+	check(w, `{"type":"response.output_audio.done","response_id":"r1"}`, event{kind: evTurnEnd, id: "r1"})
+	check(w, `{"type":"response.output_audio.started","response_id":"r2"}`, event{kind: evReply, id: "r2"})
+	check(w, `{"type":"response.done","response":{"usage":{"total_tokens":1}}}`)
+	check(w, `{"type":"response.done","response":{"usage":{"total_tokens":1}}}`,
+		event{kind: evInterrupted, id: "r2"}, event{kind: evTurnEnd, id: "r2"})
+}
+
 // What the dialect makes of the recorded frames (testdata/volc): the session starts at 24 kHz, the user's words come as
 // a caption and then a final line, the model's reply begins, says its words and plays PCM16, and ends; a function call
 // comes as a delegation and its call; a reply cut off by the user drops what is not played; an error keeps its code.
 func TestVolcWireDecodesRecordedFrames(t *testing.T) {
-	w := volcWire{}
+	w := &volcWire{}
 	var got []event
 	for _, f := range append(volcFrames(t, "turn"), volcFrames(t, "others")...) {
 		raw, _ := json.Marshal(f)

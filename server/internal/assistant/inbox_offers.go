@@ -1,11 +1,11 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
-	"slices"
+	"net/url"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxoffer/inboxofferadapt"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -69,40 +69,32 @@ func suggestionOffers(g *InboxSuggestion) assistantwire.InboxSuggestionOffers {
 	return inboxofferadapt.Suggestion(g.Kind, g.Handback)
 }
 
-// inboxHandoffOffers are GET /api/v1/inbox/{id}'s handoff for the user's own devices, using only this manager's devices
-// and settings. The live Agent and Persona conversation lists are ranked independently.
-func (s *Service) inboxHandoffOffers(ctx context.Context, item *InboxItem, lang i18n.Lang, allConversations bool) *assistantwire.InboxHandoffOffers {
+// The Inbox detail and the worker both evaluate the owning manager's current view.
+func (s *Service) handoffView(ctx context.Context, cfg Settings) inboxreconcile.HandoffView {
+	return inboxreconcile.NewHandoffView(s.devs, s.archivedSet, s.guestOf, func(machine string) func(*proto.Session) bool {
+		background := s.backgroundMatcher(ctx, machine)
+		return func(row *proto.Session) bool {
+			return row.SessionID == cfg.Main || row.SessionID == cfg.BackgroundSupervisor || background.matches(row) ||
+				spaceOf(*row) != "" || s.isInboxModelCall(ctx, machine, row.SessionID, row.Origin)
+		}
+	})
+}
+
+func (s *Service) inboxHandoffOffers(ctx context.Context, item *InboxItem, lang i18n.Lang, query url.Values) (*assistantwire.InboxHandoffOffers, inboxreconcile.UnavailableChats) {
 	var exclude *SessionRef
 	if item.Agent != nil {
 		exclude = &SessionRef{MachineID: item.Agent.MachineID, SessionID: item.Agent.SessionID}
 	}
-	h := s.handoffTargets(ctx, s.settings(ctx), exclude)
-	out := h.Offers(string(lang), allConversations)
-	return &out
+	all := query.Get("handoff_conversations") == "all"
+	h, unavailable := s.collectHandoffTargets(ctx, s.settings(ctx), exclude, all && query.Get("handoff_resume") == "1")
+	out := h.Offers(string(lang), all)
+	return &out, unavailable
 }
 
-func (s *Service) handoffTargets(ctx context.Context, cfg Settings, exclude *SessionRef) inboxofferadapt.Handoff {
+func (s *Service) collectHandoffTargets(ctx context.Context, cfg Settings, exclude *SessionRef, picker bool) (inboxofferadapt.Handoff, inboxreconcile.UnavailableChats) {
 	var h inboxofferadapt.Handoff
-	if s.devs != nil {
-		archived, archiveKnown := s.archivedSet()
-		for _, d := range s.devs.List() {
-			if !d.Online {
-				continue
-			}
-			background := s.backgroundMatcher(ctx, d.ID)
-			sessions := s.deletionRows(ctx, d.ID, s.decorated(d.ID), false)
-			sessions = slices.DeleteFunc(sessions, func(row proto.Session) bool {
-				if !row.Assistant {
-					return false
-				}
-				_, isArchived := archived[row.SessionID]
-				processing := exclude != nil && exclude.SessionID == row.SessionID && s.sameMachine(exclude.MachineID, d.ID)
-				return !d.Reachable || !archiveKnown || isArchived || processing ||
-					row.SessionID == cfg.Main || row.SessionID == cfg.BackgroundSupervisor || background.matches(&row) ||
-					spaceOf(row) != "" || s.isGuest(ctx, d.ID, row.SessionID) || s.isInboxModelCall(ctx, d.ID, row.SessionID, row.Origin)
-			})
-			h.Computer(cmp.Or(d.Name, d.ID), d.Online, sessions)
-		}
-	}
-	return h
+	unavailable := s.handoffView(ctx, cfg).Targets(ctx, &h, exclude, picker, s.sameMachine, s.hiddenByDirectory, s.isGuest, func(id string) []proto.Session {
+		return s.deletionRows(ctx, id, s.decorated(id), false)
+	})
+	return h, unavailable
 }

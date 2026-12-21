@@ -157,6 +157,10 @@
       "value": "更新 hub 机器上的 Persona 后，就能在这里查看和管理它正在帮你盯的事。"
     },
     {
+      "name": "assistant_watches_match_kinds",
+      "value": "事件类型：{value}"
+    },
+    {
       "name": "assistant_watches_match_from",
       "value": "发件人：{value}"
     },

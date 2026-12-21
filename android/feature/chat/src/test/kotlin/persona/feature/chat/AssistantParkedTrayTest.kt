@@ -95,14 +95,12 @@ class AssistantParkedTrayTest {
     fun setUp() {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         rule.activity.getSharedPreferences("persona-appearance", Context.MODE_PRIVATE).edit().clear().commit()
-        rule.activity.getSharedPreferences(RunningTrayModeStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @After
     fun tearDown() {
         scope.cancel()
         rule.activity.getSharedPreferences("persona-appearance", Context.MODE_PRIVATE).edit().clear().commit()
-        rule.activity.getSharedPreferences(RunningTrayModeStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     private fun hostFor(
@@ -449,8 +447,8 @@ class AssistantParkedTrayTest {
         }
         rule.waitForIdle()
 
-        // "\u6401\u7f6e" = Parked; "12\u67088\u65e5 00:06 \u81ea\u52a8\u590d\u67e5" = Auto-recheck Dec 8, 00:06
-        rule.onAllNodes(hasText("\u6401\u7f6e") and hasAnyAncestor(hasTestTag("assistant-entry-parked")), useUnmergedTree = true)
+        // "\u6682\u7f13" = Parked; "12\u67088\u65e5 00:06 \u81ea\u52a8\u590d\u67e5" = Auto-recheck Dec 8, 00:06
+        rule.onAllNodes(hasText("\u6682\u7f13") and hasAnyAncestor(hasTestTag("assistant-entry-parked")), useUnmergedTree = true)
             .assertCountEquals(1)
         rule.onNodeWithText("12\u67088\u65e5 00:06 \u81ea\u52a8\u590d\u67e5", substring = true, useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("\u542b 1 \u9879\u5b50\u4efb\u52a1", useUnmergedTree = true).assertIsDisplayed()
@@ -498,7 +496,7 @@ class AssistantParkedTrayTest {
         rule.waitForIdle()
 
         // "\u4fdd\u7559" = Parked; "12\u67088\u65e5 00:06 \u306b\u81ea\u52d5\u78ba\u8a8d" = Auto-recheck Dec 8, 00:06
-        rule.onAllNodes(hasText("\u4fdd\u7559\u4e2d") and hasAnyAncestor(hasTestTag("assistant-entry-parked")), useUnmergedTree = true)
+        rule.onAllNodes(hasText("\u4fdd\u7559") and hasAnyAncestor(hasTestTag("assistant-entry-parked")), useUnmergedTree = true)
             .assertCountEquals(1)
         rule.onNodeWithText("12\u67088\u65e5 00:06 \u306b\u81ea\u52d5\u78ba\u8a8d", substring = true, useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("\u30b5\u30d6\u30bf\u30b9\u30af 1 \u4ef6", useUnmergedTree = true).assertIsDisplayed()
@@ -804,7 +802,7 @@ class AssistantParkedTrayTest {
         rule.onNodeWithTag("assistant-parked-watch-stop-t-watch-err").performClick()
         rule.waitForIdle()
         rule.onNodeWithText(
-            "This hub does not support watch controls yet. Update the hub and try again.",
+            "This Persona server does not support watch controls yet. Update the Persona server and try again.",
             useUnmergedTree = true,
         ).assertIsDisplayed()
 

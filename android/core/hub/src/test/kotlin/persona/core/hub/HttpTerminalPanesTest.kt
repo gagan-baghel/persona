@@ -206,4 +206,86 @@ class HttpTerminalPanesTest {
         assertEquals(409, gitErr.status)
         assertEquals("detached_head", gitErr.code)
     }
+
+    @Test fun openInFolderPostsCwdWithoutNewSpaceAndPropagatesNodeOutdated() = withHub { server, panes ->
+        assertTrue(panes.opensInFolder("desk"))
+        assertTrue(runCatching { panes.openInFolder("desk", "   ") }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(0, server.requestCount)
+
+        server.enqueue(MockResponse().setBody("""{"pane":"w1:p9","terminal":"pane:w1:p9","tab_id":"w1:t3"}"""))
+        val opened = panes.openInFolder("desk~g12345678", "/Users/me/proj/src", workspaceId = "w1")
+        assertEquals("pane:w1:p9", opened.terminal)
+        server.takeRequest().let {
+            assertEquals("POST", it.method)
+            assertEquals("/api/v1/machines/desk/panes", it.path)
+            assertEquals(
+                Json.parseToJsonElement("""{"cwd":"/Users/me/proj/src","workspace_id":"w1"}"""),
+                Json.parseToJsonElement(it.body.readUtf8()),
+            )
+        }
+
+        // Without workspace_id: still omits new_space so nodes advertising only pane_cwd work.
+        server.enqueue(MockResponse().setBody("""{"pane":"w1:p10","terminal":"pane:w1:p10","tab_id":"w1:t4"}"""))
+        panes.openInFolder("desk", "/Users/me/proj")
+        server.takeRequest().let {
+            assertEquals(
+                Json.parseToJsonElement("""{"cwd":"/Users/me/proj"}"""),
+                Json.parseToJsonElement(it.body.readUtf8()),
+            )
+        }
+
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"update node","code":"node_outdated"}"""))
+        val outdated = runCatching { panes.openInFolder("desk", "/Users/me/proj") }.exceptionOrNull() as HubFailure
+        assertEquals(409, outdated.status)
+        assertEquals("node_outdated", outdated.code)
+    }
+
+    @Test fun openHomeShellPostsHomeAndReuseAndMapsOutdatedAndForbidden() = runBlocking {
+        MockWebServer().use { server ->
+            val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+            val panes = HttpTerminalPanes(
+                available = flowOf(true),
+                homeSpaceAvailable = flowOf(true),
+                writable = { true },
+                paneHomeSpace = { true },
+            ) { path, method, body, _ ->
+                http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
+            }
+            assertTrue(panes.supportsHomeSpace("desk"))
+
+            // 1. reuse = true (default) with secondary hub namespace stripped
+            server.enqueue(MockResponse().setBody("""{"pane":"w9:p1","terminal":"pane:w9:p1","tab_id":"w9:t1"}"""))
+            val reused = panes.openHomeShell("desk~g01234567", reuse = true)
+            assertEquals(NewPaneTab("w9:p1", "pane:w9:p1", "w9:t1"), reused)
+            server.takeRequest().let {
+                assertEquals("POST", it.method)
+                assertEquals("/api/v1/machines/desk/panes", it.path)
+                val json = Json.parseToJsonElement(it.body.readUtf8())
+                assertEquals(Json.parseToJsonElement("""{"home":true,"reuse":true}"""), json)
+            }
+
+            // 2. reuse = false ("+" new terminal)
+            server.enqueue(MockResponse().setBody("""{"pane":"w9:p2","terminal":"pane:w9:p2","tab_id":"w9:t2"}"""))
+            val created = panes.openHomeShell("desk", reuse = false)
+            assertEquals("pane:w9:p2", created.terminal)
+            server.takeRequest().let {
+                assertEquals("POST", it.method)
+                assertEquals("/api/v1/machines/desk/panes", it.path)
+                assertEquals(Json.parseToJsonElement("""{"home":true,"reuse":false}"""), Json.parseToJsonElement(it.body.readUtf8()))
+            }
+
+            // 3. 409 node_outdated maps cleanly to HomeShellFailureKind.NodeOutdated
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"node too old","code":"node_outdated"}"""))
+            val outdatedErr = runCatching { panes.openHomeShell("desk", reuse = true) }.exceptionOrNull() as HubFailure
+            assertEquals(409, outdatedErr.status)
+            assertEquals("node_outdated", outdatedErr.code)
+            assertEquals(HomeShellFailureKind.NodeOutdated, HomeShellFailureKind.from(outdatedErr))
+
+            // 4. 403 maps to HomeShellFailureKind.Forbidden
+            server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"full device required","code":"read_only"}"""))
+            val forbiddenErr = runCatching { panes.openHomeShell("desk", reuse = true) }.exceptionOrNull() as HubFailure
+            assertEquals(403, forbiddenErr.status)
+            assertEquals(HomeShellFailureKind.Forbidden, HomeShellFailureKind.from(forbiddenErr))
+        }
+    }
 }

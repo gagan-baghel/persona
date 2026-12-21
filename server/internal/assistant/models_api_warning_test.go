@@ -45,7 +45,7 @@ func TestClaudeAPIWarningSettingsApprovalAndReceipt(t *testing.T) {
 	s, _, _ := modelService(t)
 	putModelGroupProviders(t, s, "https://api.anthropic.com")
 	setModel(t, s, "kb", ModelBinding{Provider: "launcher.old-provider"})
-	p, err := s.prepareModelGroupProviderLocked(context.Background(), "kb", "launcher.new-provider")
+	p, err := s.setModelGroupProvider(t.Context(), "kb", json.RawMessage(`"launcher.new-provider"`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestClaudeAPIWarningSettingsApprovalAndReceipt(t *testing.T) {
 	if !strings.Contains(card, "account") || !strings.Contains(card, "OAuth") {
 		t.Fatal(card)
 	}
-	readback, err := s.applyModelGroupProvider(context.Background(), "kb", "launcher.new-provider", p.purpose.Revision, i18n.En, card)
+	readback, err := p.apply(t.Context())
 	if err != nil || !strings.Contains(readback, `"api_warning"`) || !strings.Contains(readback, "OAuth") {
 		t.Fatalf("%s %v", readback, err)
 	}

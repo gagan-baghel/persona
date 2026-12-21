@@ -1,3 +1,5 @@
+//go:build !node_shard || node_extgate
+
 package node
 
 import (
@@ -24,9 +26,7 @@ func TestGateBindsALiteralDollarBodyButNotAnExpandedOne(t *testing.T) {
 		return proto.Resolution{Allow: boolp(true)}, nil
 	}, notifyOK)
 	n := h.n
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL)}}, time.Now()
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL)}}, time.Now())
 	t.Cleanup(func() { n.gates().close() })
 	base, release, err := n.gates().open("ex", "")
 	if err != nil {
@@ -105,7 +105,7 @@ func TestGateBodyNumbersCompareByExactValue(t *testing.T) {
 	pending := func() int {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return len(p.grants)
+		return len(p.grants.Pending())
 	}
 	for _, c := range []struct {
 		name, confirmed string
@@ -145,30 +145,9 @@ func TestGateBodyNumbersCompareByExactValue(t *testing.T) {
 			}
 		}
 		p.mu.Lock()
-		p.grants = nil
+		p.grants.Clear()
 		p.mu.Unlock()
 	})
-}
-
-// gateJSONNumbersEqual's table: the exact decimal value decides, sign of zero aside, and an exponent past the bound is
-// never equal, even to itself.
-func TestGateJSONNumbersEqual(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		want bool
-	}{
-		{"1", "1.0", true}, {"100", "1e2", true}, {"100", "1E+2", true}, {"0", "-0.0", true}, {"0", "0e-5", true},
-		{"-1", "1", false}, {"0.5", "5e-1", true}, {"123.4500", "1.2345e2", true}, {"9007199254740992", "9007199254740993", false},
-		{"1e1000", "1e1000", true}, {"1e1001", "1e1001", false}, {"1e-1001", "0", false}, {"1e99999999999999999999", "1", false},
-		{"12e999", "1.2e1000", true},
-	} {
-		if got := gateJSONNumbersEqual(c.a, c.b); got != c.want {
-			t.Errorf("%s == %s: %v, want %v", c.a, c.b, got, c.want)
-		}
-		if got := gateJSONNumbersEqual(c.b, c.a); got != c.want {
-			t.Errorf("%s == %s: %v, want %v", c.b, c.a, got, c.want)
-		}
-	}
 }
 
 // bodyLiteral follows what the shell does with the body's word: wrappers and flags around a literal body keep it
@@ -197,12 +176,12 @@ func TestGateBodyLiteralFollowsTheShell(t *testing.T) {
 		{`ex POST /conversations/X/messages '{"text":"no dollar"}'`, false}, // nothing to prove: bound as before
 	} {
 		v := classifyLark(c.cmd, gates, t.TempDir(), nil)
-		if len(v.calls) != 1 {
-			t.Errorf("%s: %d calls (deny %q)", c.cmd, len(v.calls), v.deny)
+		if len(v.Calls) != 1 {
+			t.Errorf("%s: %d calls (deny %q)", c.cmd, len(v.Calls), v.Deny)
 			continue
 		}
-		if got := v.calls[0].bodyLiteral; got != c.literal {
-			t.Errorf("%s: bodyLiteral %v, want %v (body %q)", c.cmd, got, c.literal, v.calls[0].Body)
+		if got := v.Calls[0].BodyLiteral; got != c.literal {
+			t.Errorf("%s: bodyLiteral %v, want %v (body %q)", c.cmd, got, c.literal, v.Calls[0].Body)
 		}
 	}
 }

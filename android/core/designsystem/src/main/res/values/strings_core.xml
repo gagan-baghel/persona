@@ -493,7 +493,13 @@
     <string name="designsystem_core_hub_too_old">The hub is too old; some features won’t work</string>
     <string name="designsystem_core_hub_updating">Hub updating: %1$s</string>
     <string name="designsystem_core_hub_auto_on">The hub updates itself when idle</string>
+    <string name="designsystem_core_hub_upgrade_blocked">Hub %1$s update is blocked: review details before updating</string>
     <string name="designsystem_core_hub_auto_paused">Auto-update paused for hub %1$s: some apps need an update</string>
+    <string name="designsystem_core_hub_client_compat_warning">Hub %1$s requires updating some apps first</string>
+    <plurals name="designsystem_core_hub_client_compat_warning_count">
+        <item quantity="one">Hub %2$s requires updating %1$d app first</item>
+        <item quantity="other">Hub %2$s requires updating %1$d apps first</item>
+    </plurals>
     <string name="designsystem_core_hub_available">Hub version %1$s is available</string>
     <string name="designsystem_core_hub_new_image">A new hub image %1$s is available</string>
     <string name="designsystem_core_not_measured">Not measured</string>
@@ -606,7 +612,8 @@
         <item quantity="one">%2$d/%1$d agent done</item>
         <item quantity="other">%2$d/%1$d agents done</item>
     </plurals>
-    <string name="designsystem_core_always_scope_commands">All commands in this conversation</string>
+    <string name="designsystem_core_always_scope_commands">Always allow covers every shell command in this conversation, not only the command shown here — including later commands that change or delete files.</string>
+    <string name="designsystem_work_denied">Declined</string>
     <string name="designsystem_core_always_scope_read_directory">All reads in this directory in this conversation</string>
     <string name="designsystem_core_always_scope_edit_directory">All file edits in this directory in this conversation</string>
     <string name="designsystem_core_always_scope_tool">All %1$s calls in this conversation</string>
@@ -615,4 +622,21 @@
     <string name="designsystem_core_api_conversation_invalid_label">Invalid conversation</string>
     <string name="designsystem_core_api_images_too_large">This conversation has too many or too large pictures.</string>
     <string name="designsystem_core_api_context_too_long">This conversation has grown beyond the model’s context limit.</string>
+    <string name="designsystem_core_archive_source_not_recorded">Not recorded</string>
+    <string name="designsystem_core_archive_source_user">Archived manually</string>
+    <string name="designsystem_core_archive_source_user_close">Closed and archived manually</string>
+    <string name="designsystem_core_archive_source_user_force">Force-archived manually</string>
+    <string name="designsystem_core_archive_source_space_close">Archived when the space closed</string>
+    <string name="designsystem_core_archive_source_assistant">Archived by the assistant</string>
+    <string name="designsystem_core_archive_source_idle_extension">Archived by extension “%1$s”</string>
+    <string name="designsystem_core_archive_source_idle">Archived while idle</string>
+    <string name="designsystem_core_archive_source_auto_closed">Automatically archived after closing</string>
+    <string name="designsystem_core_archive_source_task_retired">Automatically archived after the task finished</string>
+    <string name="designsystem_core_archive_source_auto_active">Automatically restored on new activity</string>
+    <string name="designsystem_core_archive_client_web">Web</string>
+    <string name="designsystem_core_archive_source_label">Archive source</string>
+    <string name="designsystem_core_archive_reason_label">Archive reason</string>
+    <string name="designsystem_core_archived_badge">Archived</string>
+    <string name="designsystem_core_archive_restore">Restore</string>
+    <string name="designsystem_core_archive_restored">Restored</string>
 </resources>

@@ -298,6 +298,9 @@ To get a silence on purpose, the owner's notes told the model to say nothing and
 
 ## Recommended constants (`docs/assistant/voice.md` 4.5 / 4.9)
 
+**Suggested constants** in the voice design and `gate.go` refer to the Recommendation column. The Design column
+records the original values.
+
 | Constant | Design | Recommendation | Basis |
 | --- | --- | --- | --- |
 | Silence after the user's sentence before sending content that may speak | 1.2 s | **Keep 1.2 s**. Use PCM energy from the App, not user captions. | The model responds 0.9–1.0 s after the user finishes. By 1.2 s it is either already responding (wait for it to finish), or will not respond. Captions arrive as whole sentences 1.2–1.4 s after speech ends, with no increments (those require a negotiated extension), so waiting for them is too late. `say` sent during user speech is swallowed; this gate prevents lost content. |
@@ -605,7 +608,7 @@ page, updated 2026-12-04, and its "must read" page), without a key: its tests re
   the socket (else error 55000001); 10 minutes without interaction ends the session (45000003); audio in 20 ms packets at real-time
   pace (faster or slower is an error); `input_audio_mute.commit` / `input_audio_unmute.commit` around a microphone that stops sending.
 - **Assumed, to check on a real key**:
-  1. A typed line (`conversation.item.create` alone) gets an answer; if not, the dialect adds `input_audio_buffer.commit` as `say` does.
+  1. A typed line (`conversation.item.create` alone) gets an answer; if not, the dialect adds `input_audio_buffer.commit` as `say` does. Checked 2026-12-16: no answer, with or without `input_audio_buffer.commit`.
   2. The up to 3 s of audio buffered before `ready` (voice.md 1.2, sent faster than real time) is taken; if the service refuses it,
      the dialect paces it.
   3. The four `*_jupiter_bigtts` voices are accepted for this model.
@@ -619,6 +622,24 @@ page, updated 2026-12-04, and its "must read" page), without a key: its tests re
   4. On the hub machine, `journalctl --user -u personad -o cat | grep "plugin voice"` for the call's lines: the upstream `volc`, no
      `error` codes (note any with its code and the step), never the key.
   5. Record the outcome of each assumption above here, and replace `testdata/volc` with the frames the call logged if they differ.
+- **Real-key check, 2026-12-16 (partial)**: `session.create` opens a session. A single backslash in `session.instructions` (as in a
+  Windows path) fails it with 55000000 "yaml: line 44: did not find expected hexdecimal number"; the dialect now sends each backslash
+  doubled. A backslash in a tool's `description` and in a mid-session `conversation.item.create` text is accepted unchanged. Text with
+  `input_audio_buffer.commit` alone gets only `input_audio_buffer.committed` back and no reply; whether answering needs audio is still
+  to check.
+- **Real-key check, 2026-12-16 (frames)**: the frames of a real call. A normal turn sends
+  `response.output_audio.started{response_id}`, text and audio deltas, `response.output_text.done{response_id}`,
+  `response.output_audio.done{response_id}`, then about 1.5 s later `response.done` with no response id (`response` holds
+  only `usage`). A turn the user interrupts goes from `started` and deltas straight to `response.done`, with no
+  `output_audio.done`, no `output_text.done` and never `response.canceled` / `response.cancelled`. A tool call comes as
+  `response.function_call_arguments.done{items:[{call_id,name,arguments}]}`, then the service waits; about 0.3 s after
+  Persona's tool item (`items:[{call_id,role:"tool",content:[input_text]}]`) it speaks the result, so that form works.
+  A typed line gets no answer: 7 `conversation.item.create` forms tried (Persona's `text()` among them), with or
+  without `input_audio_buffer.commit`; `commit` alone gets an empty `response.done`. User caption deltas are the whole
+  caption so far (a snapshot, punctuation changing), not increments. `response.create` fails with 45000000 "unknown
+  event" and disconnects (never send it). The Windows path in `session.instructions` failing with 55000000 is fixed in
+  #33702 (backslashes doubled). A late `response.done` is matched to the turn whose `output_audio.done` came before it,
+  not to the reply under way.
 
 ## The official package lags the module (#28665, 2026-12-10)
 
@@ -811,3 +832,34 @@ box and building the stage taught:
 - **Building for `generic/platform=iOS Simulator` links x86_64 too**, and the Rust core's simulator slice
   (`build-apple.sh --simulator`) is arm64 only: the app compiles, then fails to link with "Undefined symbols for
   architecture x86_64". Build for a simulator's id (`-destination id=<udid>`), as `scripts/app/sim.sh` does.
+
+## A listen-only second session (#33626, 2026-12-16)
+
+Measured on the live-dialect service of the earlier rows before hybrid listening was built (`docs/assistant/voice.md`
+5.13 "Listening"); these are that day's model's behaviour, so a new model is measured again before it goes on the
+`avatar_listen_models` list.
+
+- **It can stay silent.** A session that hears only the user, with `output_modalities: ["text"]`, one function tool
+  (`avatar_motion`), strict instructions and no answer to its calls: 19 sessions, 27 minutes of the user's audio, 265
+  calls, no audio and no text. Asked a direct question in the audio, it did not answer.
+- **Never answer its calls.** An answer does not make it speak, but makes it call again and again: with a commentary
+  after each call, one session called 55 times in a minute, half of them while nobody spoke; with a thinking, about twice
+  as often as unanswered. Left unanswered, 109 open delegations in one session caused no error, no drop and no extra
+  call (about 47 ms more latency by the end).
+- **`tool_choice` is refused** (`required`, `auto` or a named function: `unknown_parameter`), and with it the whole
+  `session.start`.
+- **When it reacts**: once per utterance, 0.6–1.0 s after the user stops (P50 0.83 s), never inside an utterance (long
+  sentences with 160–280 ms pauses got none), and ahead of a talking session's first audio in 24 of 24 turns (P50 323 ms
+  earlier). Nods while the user speaks need the local voice activity, not this session.
+- **A quiet character still reacts to every utterance**, only with smaller motions: the avatar service gates it. The
+  quiet one also put `look_down` on the gaze channel 4 times in 24: the service corrects the channel.
+- **Billing** is its wall-clock time (1.00×): on the measured material a call went from 86.5 to 146.5 billed seconds a
+  minute (+69%).
+- **End to end through `personad voice`** (`TestListenRealServiceE2E`, a Chinese and a Japanese call, each once with
+  the setting on and once off, three times over): on, one listener per call, started in 0.4–2.7 s, one motion per
+  sentence 0.57–1.0 s after its end, ahead of the call's own speech every time, no audio or text from it, and it was
+  sent nothing but `session.start`, the app's audio (zeros while the model spoke) and `session.close`; off, no listener
+  was dialed, and the call's own replies came as soon as with it on.
+- **The call's own dial teaches the listener's.** `dialTLS` tries the address the last handshake reached first, so on a
+  host whose first address only takes TCP the listener's connect does not spend the 4 s that one costs the call's first
+  session.

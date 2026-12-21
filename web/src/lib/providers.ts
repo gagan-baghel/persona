@@ -24,6 +24,8 @@ export const EFFORT_LEVELS = EFFORT_IDS;
 
 /** proto.ProviderModel. */
 export interface ProviderModel extends ReportedMeta {
+  /** Owner reported by the gateway, for display only. */
+  owned_by?: string;
   id: string;
   name?: string;
   context_window?: number;
@@ -622,7 +624,9 @@ export function providerBody(f: ProviderForm, old: ProviderView | null, clearLeg
     display_name: f.display_name.trim(),
     kind: f.kind,
     ...(f.kind !== "api" && f.agent && f.agent !== "claude" ? { agent: f.agent } : {}),
-    api: api ? f.api : "messages",
+    // Engine launchers do not show the protocol picker, so map the runtime to
+    // its wire protocol here: Codex speaks Responses; the others use Messages.
+    api: api ? f.api : f.agent === "codex" ? "responses" : "messages",
     base_url: f.base_url.trim(),
     model: f.model.trim(),
     small_model: api ? "" : f.small_model.trim(),

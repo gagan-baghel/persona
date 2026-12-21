@@ -4,5 +4,7 @@
   "groups_too_many": "You can keep at most {max} groups.",
   "group_name_empty": "A group needs a name.",
   "group_exists": "There is already a group with that name.",
-  "no_group": "That group no longer exists."
+  "no_group": "That group no longer exists.",
+  "organize_no_model": "No model is set for Sorting yet. Choose one in Model settings, then try again.",
+  "organize_failed": "Couldn't organize the chats: the model gave no usable answer. Nothing was changed."
 }

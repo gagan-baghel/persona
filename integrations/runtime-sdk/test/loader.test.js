@@ -346,3 +346,71 @@ test('a valid offer after a receipt rollback switches and writes its receipt', a
   await loader.stop()
   await until('every runtime disconnected', () => n.peers.size === 0)
 })
+
+test('stop() waits for an in-flight update to finish stopping the late-started version', async (t) => {
+  const { n, host, loader } = await setup(t)
+  const v2 = packageOf('v2')
+  let releaseV2
+  let v2Entering = false
+  const v2Gate = new Promise((resolve) => { releaseV2 = resolve })
+  host.beforeStart = (version) => {
+    if (version !== 'v2') return
+    v2Entering = true
+    return v2Gate
+  }
+  n.offerUpdates = false
+  n.offer = v2
+  await loader.start()
+  await n.ready
+
+  void loader.offer(v2)
+  await until('v2 entering start', () => v2Entering, 5000)
+
+  let stopSettled = false
+  const stopping = loader.stop().then(() => { stopSettled = true })
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(stopSettled, false, 'stop() must wait while v2 is still starting')
+
+  releaseV2()
+  await stopping
+  assert.equal(loader.running, undefined)
+  assert.ok(host.stops.includes('v2'), 'v2 must be stopped before stop() resolves')
+  await until('every runtime disconnected', () => n.peers.size === 0)
+})
+
+test('stop() immediately wakes a long idleEveryMs busy-wait and allows a later start() to update', async (t) => {
+  const n = await startFakeNode(t)
+  const root = shippedRoot('v1')
+  const store = mkdtempSync(join(tmpdir(), 'jrt-store-'))
+  const host = { socket: n.path, starts: [], stops: [], instances: [], busy: () => true }
+  const logs = []
+  const loader = createLoader({
+    name: NAME, patterns: PATTERNS, root, entry: 'impl/plugin.js', store,
+    context: host, log: (m) => logs.push(m), idleEveryMs: 60_000,
+  })
+  t.after(async () => {
+    await loader.stop()
+    for (const rt of host.instances) rt.stop()
+    rmSync(root, { recursive: true, force: true })
+    rmSync(store, { recursive: true, force: true })
+  })
+  const v2 = packageOf('v2')
+  n.offerUpdates = false
+  n.offer = v2
+  await loader.start()
+  await n.ready
+
+  void loader.offer(v2)
+  await until('update waiting on busy card', () => logs.some((l) => /once no card waits on the phone/.test(l)), 5000)
+
+  const startedStop = Date.now()
+  await loader.stop()
+  assert.ok(Date.now() - startedStop < 2000, 'stop() must wake idleEveryMs timer immediately')
+
+  host.busy = () => false
+  const hellos = n.hellos
+  await loader.start()
+  await until('v1 reconnected', () => n.hellos > hellos, 5000)
+  await loader.offer(v2)
+  await until('switch to v2 after restart', () => n.hello?.version === 'v2', 5000)
+})

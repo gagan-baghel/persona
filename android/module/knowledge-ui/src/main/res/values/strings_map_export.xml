@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Knowledge map topic tree Markdown export strings (aligned with web #30754). -->
+<resources>
+    <string name="knowledge_ui_map_export_download">Download Markdown</string>
+    <string name="knowledge_ui_map_export_copy">Copy Markdown</string>
+    <string name="knowledge_ui_map_export_saving">Saving…</string>
+    <string name="knowledge_ui_map_export_copied">Copied the topic tree as Markdown</string>
+    <string name="knowledge_ui_map_export_saved">Saved %1$s</string>
+    <string name="knowledge_ui_map_export_save_failed">Couldn’t save Markdown. Try again.</string>
+    <string name="knowledge_ui_map_export_no_picker">No file picker is available on this device.</string>
+    <string name="knowledge_ui_map_export_md_reason">reason: %1$s</string>
+    <string name="knowledge_ui_map_export_md_cause">cause: %1$s</string>
+    <string name="knowledge_ui_map_export_md_sources">from %1$s</string>
+    <string name="knowledge_ui_map_export_md_confirmed">confirmed %1$s</string>
+</resources>

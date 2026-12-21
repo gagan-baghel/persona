@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -78,18 +79,13 @@ func TestTaskPlanParentPreviewAndExplicitSelection(t *testing.T) {
 	s, f, database, matched := repositoryDuplicateService(t, issue)
 	ctx := t.Context()
 	f.setSessions("server", proto.Session{SessionID: "conv1", Assistant: true}, proto.Session{SessionID: "other", Assistant: true})
-	if _, err := s.sessions(ctx, "server"); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.sessions(ctx, "server")
+	mustDo(t, err)
 	root, err := s.createTodo(ctx, "Parser project", "", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": matched.ID, "part_of": root.ID})
 	foreign, err := s.createTodo(ctx, matched.Title, "", "other", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	addRepositoryDuplicateLinks(t, s, foreign.ID, issue)
 	s.todos.mu.Lock()
 	s.todos.activeBySession[[2]string{"server", "conv1"}] = matched.ID
@@ -162,7 +158,61 @@ func TestTaskPlanParentPreviewAndExplicitSelection(t *testing.T) {
 	}
 }
 
-type failedParentPreviewFeedStore struct{ *db.DB }
+type parentBriefStore struct {
+	records.BriefStore
+	headers map[string]db.TaskBriefHeader
+	queries [][]string
+}
+
+func (b *parentBriefStore) TaskBriefWindow(context.Context, time.Time) ([]db.TaskBriefRow, map[string]db.TaskBriefHeader, []db.TaskBriefTodoRow, error) {
+	return nil, b.headers, nil, nil
+}
+
+func (b *parentBriefStore) TaskBriefsByID(_ context.Context, ids []string) ([]db.TaskBriefRow, error) {
+	b.queries = append(b.queries, ids)
+	var rows []db.TaskBriefRow
+	for _, id := range ids {
+		rows = append(rows, db.TaskBriefRow{ID: id})
+	}
+	return rows, nil
+}
+
+func TestFindPlanParentsBatchesColdBriefs(t *testing.T) {
+	s, _, _ := briefService(t, "Check parser coverage")
+	mustDo(t, s.ensureTodosLoaded(t.Context()))
+	store := &parentBriefStore{headers: map[string]db.TaskBriefHeader{}}
+	closed := time.Now().Add(-30 * 24 * time.Hour)
+	s.todos.mu.Lock()
+	s.tbriefs.mu.Lock()
+	s.tbriefs.init()
+	for i := range 300 {
+		id := fmt.Sprintf("m%d", i)
+		s.todos.todos[id] = &Todo{ID: id, Title: "Archived work", Origin: "conv1", DoneAt: &closed}
+		s.tbriefs.links[id] = taskBriefLink{Brief: id}
+		store.headers[id] = db.TaskBriefHeader{Conversations: []string{"conv1"}}
+	}
+	store.headers["m0"] = db.TaskBriefHeader{Conversations: []string{"other"}}
+	_, history, _, err := records.LoadBriefs(t.Context(), store, func(r db.TaskBriefRow) *taskBrief {
+		if r.ID == "m2" {
+			return nil
+		}
+		return &taskBrief{rec: briefRecord{ID: r.ID, Request: &BriefRequest{Conversation: "conv1", MessageID: r.ID}}}
+	})
+	s.tbriefs.history = history
+	s.tbriefs.mu.Unlock()
+	s.todos.mu.Unlock()
+	mustDo(t, err)
+	result := make([]assistantwire.ParentPreview, 1)
+	mustDo(t, s.findPlanParents(t.Context(), "server", "conv1", []PlanTask{{Title: "Check parser coverage"}}, []map[string]bool{{}}, false, result))
+	if len(store.queries) != 1 || len(store.queries[0]) != 299 || slices.Contains(store.queries[0], "m0") {
+		t.Fatalf("unexpected brief queries: %v", store.queries)
+	}
+	if got := result[0].ParentCandidates; !result[0].ConfirmParent || len(got) != 1 || got[0].TodoID != "m1" || got[0].SuggestedPartOf != "m1" {
+		t.Fatalf("wrong parent: %+v", result)
+	}
+}
+
+type failedParentPreviewFeedStore struct{}
 
 func (failedParentPreviewFeedStore) FeedConversations(context.Context, []string, []string) (map[string][]string, error) {
 	return nil, errors.New("test parent preview feed read failure")
@@ -170,11 +220,9 @@ func (failedParentPreviewFeedStore) FeedConversations(context.Context, []string,
 
 func TestTaskPlanParentPreviewFailsClosedOnReadError(t *testing.T) {
 	database := taskRecoveryDatabase(t)
-	s, f := newQuietServiceOn(t, failedParentPreviewFeedStore{database})
+	s, f := newQuietServiceOn(t, overrideDB(database, failedParentPreviewFeedStore{}))
 	todo, err := s.createTodo(t.Context(), "Repair the parser", "Existing work", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	s.todos.mu.Lock()
 	s.todos.activeBySession[[2]string{"server", "conv1"}] = todo.ID
 	s.todos.mu.Unlock()
@@ -223,7 +271,12 @@ func TestTaskPlanRepositoryRejectsUnsafeURLsBeforePlanning(t *testing.T) {
 
 func TestTaskPlanRepositoryRechecksUnsafeURLAtStart(t *testing.T) {
 	s, f, database, _ := repositoryDuplicateService(t)
-	if got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false})); isErr {
+	if got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "prompt": "https://github.com/example/project/issues/17?private_token=test-only"})); !isErr ||
+		!strings.Contains(got, "unsafe repository") || strings.Contains(got, "test-only") {
+		t.Fatalf("auto-startable plan admitted or echoed an unsafe URL: %q (isErr=%v)", got, isErr)
+	}
+	assertRepositoryDuplicateNoDispatch(t, s, f, database, 0, 1)
+	if got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "owner_step": ownerStepOutward})); isErr {
 		t.Fatal(got)
 	}
 	rows, err := database.TaskPlans(t.Context(), "conv1")
@@ -275,10 +328,14 @@ func TestTaskPlanRepositoryDuplicateUsesOnlySavedOpenLinks(t *testing.T) {
 			}
 			s.todos.mu.Unlock()
 			got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "prompt": tc.prompt}))
-			if isErr {
-				t.Fatalf("refused unrelated or closed work: %s", got)
+			if isErr || !strings.Contains(got, "without asking") {
+				t.Fatalf("refused or failed to auto-start unrelated or closed work: %s (isErr=%v)", got, isErr)
 			}
-			assertRepositoryDuplicateNoDispatch(t, s, f, database, 1, 1)
+			assertTaskPlanAudited(t, s, planID(t, got))
+			waitFor(t, "auto-started unrelated work", func() bool { return len(f.started()) == 1 })
+			if saved, err := database.TaskPlans(t.Context(), "conv1"); err != nil || len(saved) != 1 || todoCount(s) != 2 {
+				t.Fatalf("unexpected auto-start state: plans=%d todos=%d err=%v", len(saved), todoCount(s), err)
+			}
 			// Admission reads must not import a link from notes or legacy metadata.
 			set, err := repositorystore.New(database).TodoRepositories(t.Context(), todo.ID)
 			if err != nil || tc.saved == "" && len(set.Repositories) != 0 {
@@ -292,9 +349,7 @@ func TestTaskPlanRepositoryDuplicateDistinctReasonsPersist(t *testing.T) {
 	const link = "https://github.com/example/project/issues/17"
 	s, f, database, todo := repositoryDuplicateService(t, link)
 	other, err := s.createTodo(t.Context(), "Document the parser", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	addRepositoryDuplicateLinks(t, s, other.ID, link)
 	valid := []TaskDistinctFrom{
 		{TodoID: todo.ID, Reason: "This task documents the public interface; the existing task repairs parsing."},
@@ -320,7 +375,7 @@ func TestTaskPlanRepositoryDuplicateDistinctReasonsPersist(t *testing.T) {
 		})
 	}
 	got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{
-		"readonly": false, "prompt": link, "distinct_from": valid,
+		"readonly": false, "owner_step": ownerStepOutward, "prompt": link, "distinct_from": valid,
 	}))
 	if isErr {
 		t.Fatal(got)
@@ -343,9 +398,7 @@ func TestTaskPlanRepositoryDuplicateDistinctReasonsPersist(t *testing.T) {
 	}
 	waitFor(t, "distinct worker start", func() bool { return len(f.started()) == 1 })
 	restarted, _ := newQuietServiceOn(t, database)
-	if err := restarted.ensureTodosLoaded(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, restarted.ensureTodosLoaded(t.Context()))
 	brief, ok := restarted.briefOfTodo(started.Tasks[0].TodoID)
 	if !ok || !slices.Equal(brief.DistinctFrom, valid) {
 		t.Fatalf("stored brief lost distinct-work reasons after restart: %+v", brief)
@@ -382,7 +435,7 @@ func TestTaskPlanRepositoryDuplicateRechecksWaitingCards(t *testing.T) {
 				prompt = "Unrelated work"
 				addRepositoryDuplicateLinks(t, s, todo.ID, link)
 			}
-			got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "prompt": prompt}))
+			got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "owner_step": ownerStepOutward, "prompt": prompt}))
 			if isErr {
 				t.Fatal(got)
 			}
@@ -454,7 +507,5 @@ func TestTaskPlanRepositoryDuplicateLeaderCannotBypass(t *testing.T) {
 	if err != nil || len(tasks) != 1 || len(tasks[0].DistinctFrom) != 1 {
 		t.Fatal("leader schema lost the explicit distinction", tasks, err)
 	}
-	if err := s.checkPlanRepositoryDuplicates(t.Context(), tasks); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.checkPlanRepositoryDuplicates(t.Context(), tasks))
 }

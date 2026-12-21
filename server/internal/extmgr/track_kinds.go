@@ -32,11 +32,10 @@ func (h *Manager) domainTrackKinds() []domainTrackKind {
 	}
 	var out []domainTrackKind
 	for _, p := range h.extensions.reg.List() {
-		if !p.Record.Enabled || p.Manifest == nil {
-			continue
-		}
-		for _, item := range p.Manifest.TrackKinds() {
-			out = append(out, domainTrackKind{TrackKindItem: item, Extension: p.Record.ID})
+		if p.Record.Enabled && p.Manifest != nil {
+			for _, item := range p.Manifest.TrackKinds() {
+				out = append(out, domainTrackKind{TrackKindItem: item, Extension: p.Record.ID})
+			}
 		}
 	}
 	return out

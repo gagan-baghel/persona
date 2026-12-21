@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && (!node_shard || node_runtime)
 
 package node
 
@@ -69,7 +69,7 @@ func TestRuntimePipeOnlyThisAccount(t *testing.T) {
 // handover directory and closes its listener cleanly, and the replacement RuntimeHost reclaims the
 // exact same pipe name so surviving companion runtimes can reconnect.
 func TestRuntimePipeHandoverCleanRebuild(t *testing.T) {
-	root := t.TempDir()
+	root := shortTempDir(t) // its runtime socket, <root>\run\sock\runtime.sock, stays under 108 bytes (#32723)
 	sockDir := PrivateSocketDir(root)
 	if err := EnsurePrivateDir(sockDir); err != nil {
 		t.Fatal(err)

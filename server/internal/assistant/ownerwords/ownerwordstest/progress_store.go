@@ -102,13 +102,12 @@ func (s *Store) SuggestedOwnerUtterances(_ context.Context, since time.Time, lim
 	return out[:min(len(out), limit)], nil
 }
 
-// WriteProgress records a run's write as one transaction: db.ErrUtteranceMissing for a line not in the queue, and then
-// nothing.
+// WriteProgress records a run's write as one transaction: a missing or detached line refuses the entire write.
 func (s *Store) WriteProgress(_ context.Context, x db.ProgressWrite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range x.Responses {
-		if !slices.ContainsFunc(s.rows, func(row db.OwnerUtteranceRow) bool { return row.ID == r.UtteranceID }) {
+		if s.words().links[r.UtteranceID].TaskID != x.TaskID || !slices.ContainsFunc(s.rows, func(row db.OwnerUtteranceRow) bool { return row.ID == r.UtteranceID }) {
 			return db.ErrUtteranceMissing
 		}
 	}
@@ -214,10 +213,10 @@ func (s *Store) UnseeTaskWordsTask(_ context.Context, task string) error {
 
 // Ask keeps an ask_user card in session, asked at at, with the owner's answers (question → answer; nil: not answered),
 // for Interactions.
-func (s *Store) Ask(session string, at time.Time, answers map[string]string, questions ...string) {
+func (s *Store) Ask(machine, session string, at time.Time, answers map[string]string, questions ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ix := proto.Interaction{ID: "ix_" + strconv.Itoa(len(s.asks)+1), SessionID: session, Kind: proto.IxQuestion, ToolName: "ask_user", CreatedAt: at}
+	ix := proto.Interaction{ID: "ix_" + strconv.Itoa(len(s.asks)+1), MachineID: machine, SessionID: session, Kind: proto.IxQuestion, ToolName: "ask_user", CreatedAt: at}
 	for _, q := range questions {
 		ix.Questions = append(ix.Questions, proto.Question{Question: q})
 	}
@@ -229,12 +228,12 @@ func (s *Store) Ask(session string, at time.Time, answers map[string]string, que
 }
 
 // Interactions are the cards Ask kept in session, newest first.
-func (s *Store) Interactions(_ context.Context, _, session string, limit int) ([]db.InteractionRecord, error) {
+func (s *Store) Interactions(_ context.Context, machine, session string, limit int) ([]db.InteractionRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []db.InteractionRecord
 	for i := len(s.asks) - 1; i >= 0 && len(out) < limit; i-- {
-		if s.asks[i].Interaction.SessionID == session {
+		if ix := s.asks[i].Interaction; ix.SessionID == session && (machine == "" || machine == ix.MachineID) {
 			out = append(out, s.asks[i])
 		}
 	}

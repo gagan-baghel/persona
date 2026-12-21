@@ -1,0 +1,22 @@
+<resources>
+    <string name="inbox_collab_chat_empty">暂无消息</string>
+    <string name="inbox_collab_chat_member">成员</string>
+    <string name="inbox_collab_chat_you">你</string>
+    <string name="inbox_collab_chat_unconfirmed">本轮暂未看到 Agent 回复。重试前请先核对执行情况。</string>
+    <string name="inbox_collab_chat_system">系统</string>
+    <string name="inbox_collab_chat_late">接管后收到的回复</string>
+    <string name="inbox_collab_chat_relay">待转发的草稿</string>
+    <string name="inbox_collab_chat_other">其他消息</string>
+    <string name="inbox_collab_chat_summary">主席总结</string>
+    <string name="inbox_collab_chat_handoff">交接</string>
+    <string name="inbox_collab_chat_placeholder">发消息到群</string>
+    <string name="inbox_collab_chat_hint">不 @ 成员时，Agent 不会自动回复。</string>
+    <string name="inbox_collab_chat_mention">提及群成员</string>
+    <string name="inbox_collab_chat_more">更多消息操作</string>
+    <string name="inbox_collab_chat_handle">\@%1$s</string>
+    <plurals name="inbox_collab_chat_selected">
+        <item quantity="other">已选 %1$d 位成员</item>
+    </plurals>
+    <string name="inbox_collab_chat_remove">取消提及%1$s</string>
+    <string name="inbox_collab_chat_done">完成</string>
+</resources>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="chat_tray_entry_needs_you">要你处理</string>
+    <string name="chat_tray_entry_needs_you">需要你</string>
     <string name="chat_tray_entry_running">进行中</string>
     <string name="chat_tray_entry_finished">已完成</string>
     <plurals name="chat_tray_items">
@@ -15,11 +15,11 @@
     <string name="chat_tray_background">后台记录</string>
     <string name="chat_tray_no_progress">没有进行中的任务</string>
     <string name="chat_tray_agent_detail">%1$s · %2$s</string>
-    <string name="chat_tray_working">工作中</string>
+    <string name="chat_tray_working">进行中</string>
     <string name="chat_tray_waiting">等待中</string>
-    <string name="chat_tray_background_tasks_running">后台任务 %1$d 个在跑</string>
-    <string name="chat_tray_subagents_running">子 Agent %1$d 个在跑</string>
-    <string name="chat_tray_background_running">工作中（后台）</string>
+    <string name="chat_tray_background_tasks_running">有 %1$d 个后台任务正在运行</string>
+    <string name="chat_tray_subagents_running">有 %1$d 个子 Agent 正在运行</string>
+    <string name="chat_tray_background_running">进行中（后台）</string>
     <string name="chat_tray_background_workflow">后台 workflow</string>
     <string name="chat_tray_workflow_more">还有 %1$d 个</string>
     <string name="chat_tray_expanded">已展开</string>
@@ -30,7 +30,7 @@
         <item quantity="other">%1$d / %2$d 步</item>
     </plurals>
     <string name="chat_tray_draft_changed">草稿已更新，请查看最新版本再发送。</string>
-    <string name="chat_tray_caught_up">都处理完了</string>
+    <string name="chat_tray_caught_up">已全部处理</string>
     <string name="chat_tray_accept">接受</string>
     <string name="chat_tray_pass">通过</string>
     <string name="chat_tray_ready_to_verify">待验收</string>
@@ -43,40 +43,37 @@
     <string name="chat_tray_stopped_state">已停下</string>
     <string name="chat_tray_supervisor_review">督办验收中</string>
     <string name="chat_tray_supervisor_handling">督办处理中</string>
-    <string name="chat_tray_stopped">停下了，还没完成</string>
-    <string name="chat_tray_stopped_reason">停下了，还没完成 · %1$s</string>
+    <string name="chat_tray_stopped">已停止，尚未完成</string>
+    <string name="chat_tray_stopped_reason">已停止，尚未完成 · %1$s</string>
     <string name="chat_tray_pr_number">PR #%1$s</string>
     <string name="chat_tray_done">已完成</string>
-    <string name="chat_tray_finished_empty">最近 24 小时没有完成的任务</string>
+    <string name="chat_tray_finished_empty">最近 24 小时暂无已完成的任务</string>
     <string name="chat_tray_finished_done">完成</string>
+    <string name="chat_tray_finished_clear_seen">清空已看</string>
+    <string name="chat_tray_finished_cleared_seen">已看任务已从「已完成」移除</string>
+    <string name="chat_tray_finished_remove">从已完成中移除「%1$s」</string>
+    <string name="chat_tray_finished_removed">已从已完成中移除「%1$s」，任务仍保留在待办中</string>
+    <string name="chat_tray_finished_undo">撤销</string>
     <string name="chat_tray_accepted">已验收</string>
     <string name="chat_tray_in_progress">进行中</string>
     <string name="chat_tasks_dismiss_draft">不处理</string>
-    <string name="chat_tasks_draft_dismissed">已选择不处理，草稿没有发送</string>
+    <string name="chat_tasks_draft_dismissed">已设为不处理，草稿未发送</string>
     <string name="chat_tasks_undo_draft">撤销</string>
     <!-- Over a task's card above Persona's composer: how many more its tasks ask (iOS TaskQuestions). -->
     <plurals name="chat_stack_more">
         <item quantity="other">还有 %1$d 件</item>
     </plurals>
-    <string name="chat_tray_held_entry">被拦推送</string>
-    <string name="chat_tray_held_title">今天被拦下的推送</string>
-    <string name="chat_tray_held_explanation">P1 等你看，P2 静默并默认折叠。</string>
-    <string name="chat_tray_held_p1">P1 · 等你看（%1$d）</string>
+    <string name="chat_tray_held_entry">已拦截推送</string>
+    <string name="chat_tray_held_title">今日已拦截的推送</string>
+    <string name="chat_tray_held_explanation">P1 推送等待你查阅，P2 推送已静默处理并默认折叠。</string>
+    <string name="chat_tray_held_p1">P1 · 待查阅（%1$d）</string>
     <string name="chat_tray_held_p2">P2 · 静默（%1$d）</string>
-    <string name="chat_tray_held_empty">今天没有被拦下的推送。</string>
-    <string name="chat_tray_held_untitled">没有摘要</string>
-    <string name="chat_tray_held_reason_p1">留给简报</string>
-    <string name="chat_tray_held_reason_p2">静默记录</string>
-    <string name="chat_tray_held_reason_dedup">同一件事在过去 12 小时内已经推过</string>
-    <string name="chat_tray_held_load_failed">没能读到被拦推送。检查连接后重试。</string>
-    <string name="chat_tray_mode_overview">总览</string>
-    <string name="chat_tray_mode_details">明细</string>
-    <string name="chat_tray_overview_summary_both">推进中 %1$d 件事 · 等外部 %2$d 项</string>
-    <string name="chat_tray_overview_summary_active">推进中 %1$d 件事</string>
-    <string name="chat_tray_overview_summary_external">等外部 %1$d 项</string>
-    <string name="chat_tray_overview_external_group">等外部 / 无需操心（%1$d 项）</string>
-    <string name="chat_tray_overview_item_toggle">展开或收起拆解步骤</string>
-    <string name="chat_tray_overview_progress">%1$d / %2$d</string>
+    <string name="chat_tray_held_empty">今日暂无被拦截的推送。</string>
+    <string name="chat_tray_held_untitled">无摘要</string>
+    <string name="chat_tray_held_reason_p1">已归入简报</string>
+    <string name="chat_tray_held_reason_p2">静默处理</string>
+    <string name="chat_tray_held_reason_dedup">过去 12 小时内已发送过相关提醒</string>
+    <string name="chat_tray_held_load_failed">无法加载已拦截的推送，请检查网络连接后重试。</string>
     <string name="chat_tray_overview_after">等待前置：%1$s</string>
     <string name="chat_tray_overview_pr_conflicts">PR 存在合并冲突</string>
     <string name="chat_tray_overview_pr_changes_requested">PR 等待修改</string>
@@ -84,15 +81,26 @@
     <string name="chat_tray_overview_pr_in_review">PR 等待评审</string>
     <string name="chat_tray_overview_pr_checks_pending">PR 检查运行中</string>
     <string name="chat_tray_overview_pr_waiting_merge">PR 等待合并</string>
-    <string name="chat_tray_overview_external_wait">等待外部进展</string>
+    <string name="chat_tray_overview_external_wait">等外部进展</string>
     <string name="chat_tray_overview_open_agent">查看 Agent</string>
     <string name="chat_tray_overview_open_agent_desc">打开对应 Agent 详情页</string>
-    <string name="chat_tray_overview_standalone_agents">独立运行中的 Agent</string>
+    <string name="chat_tray_subtask_open_agent">打开「%1$s」的 Agent 对话</string>
     <string name="chat_tray_queued">排队中</string>
-    <string name="chat_tray_overview_summary_queued">排队中 %1$d 项</string>
     <string name="chat_tray_overview_queued_group">排队中（%1$d 项）</string>
     <string name="chat_tray_queued_after">排队中 · 等待前置：%1$s</string>
-    <string name="chat_tray_entry_parked">搁置</string>
+    <string name="chat_tray_progress_steps">第 %1$d/%2$d 步</string>
+    <string name="chat_tray_progress_subtasks">子任务 %1$d/%2$d</string>
+    <string name="chat_tray_progress_done">已完成 %1$d/%2$d</string>
+    <string name="chat_tray_active_step">正在推进：%1$s</string>
+    <string name="chat_tray_row_original">原文</string>
+    <string name="chat_tray_row_show_full">展开全文</string>
+    <string name="chat_tray_row_show_less">收起</string>
+    <string name="chat_tray_plan_status_done">已完成</string>
+    <string name="chat_tray_plan_status_in_progress">进行中</string>
+    <string name="chat_tray_plan_status_pending">待开始</string>
+    <string name="chat_tray_plan_status_skipped">已跳过</string>
+    <string name="chat_tray_plan_status_failed">已失败</string>
+    <string name="chat_tray_entry_parked">暂缓</string>
     <string name="chat_tray_parked_empty">暂无搁置的任务</string>
     <string name="chat_tray_not_started">未开始 · %1$d</string>
     <plurals name="chat_tray_parked_subtasks">
@@ -100,7 +108,7 @@
     </plurals>
     <string name="chat_tray_parked_details">详情</string>
     <string name="chat_tray_parked_hide_details">收起</string>
-    <string name="chat_tray_parked_follow_up_due">该跟进了</string>
+    <string name="chat_tray_parked_follow_up_due">需要跟进</string>
     <string name="chat_tray_parked_wake_when">满足后继续：%1$s</string>
     <string name="chat_tray_parked_recheck">下次复查 %1$s</string>
     <string name="chat_tray_parked_resets">%1$s 恢复</string>
@@ -128,14 +136,14 @@
     <string name="chat_tray_parked_watch_hash">输出指纹：%1$s</string>
     <string name="chat_tray_parked_watch_failures">连续失败：%1$d</string>
     <string name="chat_tray_parked_watch_check">立即检查</string>
-    <string name="chat_tray_parked_watch_stop">停止观察</string>
+    <string name="chat_tray_parked_watch_stop">停止监视</string>
     <string name="chat_tray_parked_watch_checking">正在请求检查…</string>
     <string name="chat_tray_parked_watch_stopping">正在停止…</string>
     <string name="chat_tray_parked_watch_queued">已请求检查</string>
-    <string name="chat_tray_parked_watch_stopped">已停止观察</string>
+    <string name="chat_tray_parked_watch_stopped">已停止监视</string>
     <string name="chat_tray_parked_watch_command_details">检查命令详情</string>
     <string name="chat_tray_parked_watch_hide_command">收起命令</string>
-    <string name="chat_tray_parked_watch_unsupported">当前中枢版本暂不支持观察控制，请更新中枢后重试。</string>
+    <string name="chat_tray_parked_watch_unsupported">当前 Persona 服务器暂不支持监视控制，请更新 Persona 服务器后重试。</string>
     <string name="chat_tray_parked_age_just_now">不到 1 分钟</string>
     <plurals name="chat_tray_parked_age_minutes">
         <item quantity="other">%1$d 分钟</item>
@@ -147,4 +155,12 @@
         <item quantity="other">%1$d 天</item>
     </plurals>
     <string name="chat_tray_parked_waiting_age">已等 %1$s</string>
+    <string name="chat_tray_hint_needs">等待你回复的问题和审批，点击展开</string>
+    <string name="chat_tray_hint_needs_empty">当前没有等待你处理的事项</string>
+    <string name="chat_tray_hint_running">正在进行中的任务和 Agent，点击查看进度</string>
+    <string name="chat_tray_hint_running_empty">当前没有进行中的任务</string>
+    <string name="chat_tray_hint_parked">正在等待后续进展的任务，点击查看</string>
+    <string name="chat_tray_hint_finished">最近完成的工作，点击查看</string>
+    <string name="chat_tray_hint_held">开启推送分级后被拦截的 P1 / P2 推送，点击查看</string>
+    <string name="chat_tray_hint_to_decide">这段对话中待确认的问题和审批，点击展开</string>
 </resources>

@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { credentialOwner, onCredentialChange, subscribeCredentialOwner } from "./api";
 import { useShownManager } from "./manager-choice";
-import { resolveCollaborationRole, type RoleIdentity } from "./collaboration-roles";
+import { resolveCollaborationRole, type RoleIdentity } from "./collaboration-role-reads";
 import type { ModelRoles } from "./model-profiles";
 
 const catalogs = new Map<string, ModelRoles | null>();

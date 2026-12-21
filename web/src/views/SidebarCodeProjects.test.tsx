@@ -21,7 +21,7 @@ import { CODE_PROJECTS_LABS_KEY } from "../lib/code-projects-preferences";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
 import type { Route } from "../lib/router";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { checkedGrouping, chooseGroupingFromMenu, offeredGroupings } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

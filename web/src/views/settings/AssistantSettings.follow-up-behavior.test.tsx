@@ -147,3 +147,18 @@ it("hides the row when talking to an older hub that omits interject_background",
   await render();
   expect(selector()).toBeNull();
 });
+
+it.each([
+  ["en", "Assistant", "Agents"],
+  ["zh-Hans", "助手", "Agent"],
+  ["ja", "アシスタント", "エージェント"],
+] as const)("explains unified Assistant and Agents follow-up behavior in %s across legacy and v2 settings", async (lang, assistantWord, agentWord) => {
+  await initI18n(lang);
+  for (const v2 of [false, true]) {
+    await render(v2);
+    const footer = t("settings-assistantsettings.follow_up_behavior_footer");
+    expect(footer).toContain(assistantWord);
+    expect(footer).toContain(agentWord);
+    expect(host.textContent).toContain(footer);
+  }
+});

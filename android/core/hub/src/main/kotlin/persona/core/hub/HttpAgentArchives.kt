@@ -25,11 +25,12 @@ class HttpAgentArchives(
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
     override val supported get() = available()
 
-    private suspend fun request(method: String, segments: List<String>): String {
+    private suspend fun request(method: String, segments: List<String>, query: Map<String, String> = emptyMap()): String {
         if (!isCurrent()) throw CancellationException("Pairing changed")
         check(supported) { "Agent session archives unavailable" }
         val url = base.newBuilder().apply {
             (listOf("api", "v1", "sessions") + segments).forEach(::addPathSegment)
+            query.forEach { (key, value) -> addQueryParameter(key, value) }
         }.build()
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
             .method(method, if (method == "GET") null else "{}".toRequestBody("application/json".toMediaType())).build()
@@ -40,8 +41,11 @@ class HttpAgentArchives(
         }
     }
 
-    override suspend fun list() = JsonCodec.decodeFromString(
-        SessionsResponse.serializer(), request("GET", listOf("archived")),
+    override suspend fun list() = list(null)
+
+    override suspend fun list(machineId: String?) = JsonCodec.decodeFromString(
+        SessionsResponse.serializer(),
+        request("GET", listOf("archived"), machineId?.takeIf(String::isNotBlank)?.let { mapOf("machine_id" to it) }.orEmpty()),
     ).sessions
 
     private suspend fun write(key: SessionKey, action: String) {

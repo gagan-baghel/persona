@@ -66,6 +66,7 @@ internal class AssistHubBridge(
     private val onSnapshot: (AssistHubSnapshot) -> Unit,
     private val onModelChoice: (DigitalAssistantModelChoice) -> Unit = {},
     private val onSelection: (AssistOverlaySelection) -> Unit = {},
+    private val onRecentModels: (List<DigitalAssistantModelChoice>) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val app: PersonaApp? = appContext as? PersonaApp
@@ -77,6 +78,7 @@ internal class AssistHubBridge(
     private var observeJob: Job? = null
     private var modelChoiceJob: Job? = null
     private var selectionJob: Job? = null
+    private var recentModelsJob: Job? = null
 
     fun wakeHub() {
         val _ = runCatching { entryPoint?.assistConnections()?.wake() }
@@ -105,14 +107,26 @@ internal class AssistHubBridge(
         entryPoint?.assistModelRuntime()?.saveSelection(selection)
     }
 
-    suspend fun loadModelCatalog(refresh: Boolean = false): DigitalAssistantModelCatalog {
+    fun currentRecentModels(): List<DigitalAssistantModelChoice> =
+        entryPoint?.assistModelRuntime()?.recentModels?.value.orEmpty()
+
+    fun recordRecentModel(choice: DigitalAssistantModelChoice) {
+        entryPoint?.assistModelRuntime()?.recordRecentModel(choice)
+    }
+
+    suspend fun loadModelCatalog(refresh: Boolean = false): DigitalAssistantModelCatalog =
+        loadOverlayModelCatalog(refresh).catalog
+
+    suspend fun loadOverlayModelCatalog(refresh: Boolean = false): AssistOverlayModelCatalogPayload {
         val runtime = entryPoint?.assistModelRuntime()
-            ?: return DigitalAssistantModelCatalog(
-                loading = false,
-                hubAvailable = false,
-                error = context.getString(R.string.app_assist_hub_unpaired_title),
+            ?: return AssistOverlayModelCatalogPayload(
+                catalog = DigitalAssistantModelCatalog(
+                    loading = false,
+                    hubAvailable = false,
+                    error = context.getString(R.string.app_assist_hub_unpaired_title),
+                ),
             )
-        return runtime.loadCatalog(refresh)
+        return runtime.loadOverlayCatalog(refresh)
     }
 
     fun start() {
@@ -131,6 +145,15 @@ internal class AssistHubBridge(
                 onSelection(selectionFlow.value)
                 selectionJob = scope.launch {
                     selectionFlow.collect { selection -> onSelection(selection) }
+                }
+            }
+        }
+        if (recentModelsJob?.isActive != true) {
+            val recentFlow = entryPoint?.assistModelRuntime()?.recentModels
+            if (recentFlow != null) {
+                onRecentModels(recentFlow.value)
+                recentModelsJob = scope.launch {
+                    recentFlow.collect { recent -> onRecentModels(recent) }
                 }
             }
         }
@@ -276,6 +299,8 @@ internal class AssistHubBridge(
         modelChoiceJob = null
         selectionJob?.cancel()
         selectionJob = null
+        recentModelsJob?.cancel()
+        recentModelsJob = null
     }
 
     /**

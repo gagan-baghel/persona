@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -54,17 +56,16 @@ func TestReportOnlyAfterSessionStartWithSourceKeepsReporting(t *testing.T) {
 	for _, source := range []string{"startup", "resume"} {
 		t.Run(source, func(t *testing.T) {
 			n, _ := testNode(t)
-			n.hooks = &hookTurns{}
+			n.hooks = newHookTurns()
 			rec := hookHub(t, n)
 			puts := recordPuts(n.state)
 			report := func(event, reply string) {
-				in := map[string]any{"hook_event_name": event, "session_id": reportSession, "cwd": "/work/project",
-					"transcript_path": "/work/t.jsonl"}
+				in := hookInput{HookEventName: event, SessionID: reportSession, Cwd: "/work/project", TranscriptPath: "/work/t.jsonl"}
 				if event == "SessionStart" {
-					in["source"] = source
+					in.Source = source
 				}
 				if reply != "" {
-					in["last_assistant_message"] = reply
+					in.LastAssistantMessage = reply
 				}
 				b, _ := json.Marshal(in)
 				if out, _ := n.handleHook(context.Background(), sockRequest{Kind: "hook", Pane: "p_1", ReportOnly: true, Input: b}); out != nil {
@@ -73,11 +74,11 @@ func TestReportOnlyAfterSessionStartWithSourceKeepsReporting(t *testing.T) {
 			}
 			report("SessionStart", "")
 			report("UserPromptSubmit", "")
-			if tr, _ := n.hooks.get(reportSession); !tr.open() {
+			if tr, _ := n.hooks.Get(reportSession); !tr.Open() {
 				t.Fatalf("the prompt after SessionStart(%s) did not open a turn: %+v", source, tr)
 			}
 			report("Stop", "all done")
-			if tr, _ := n.hooks.get(reportSession); tr.open() || !tr.stopped {
+			if tr, _ := n.hooks.Get(reportSession); tr.Open() || !tr.Stopped() {
 				t.Fatalf("the Stop did not close the turn: %+v", tr)
 			}
 			waitFor(t, "three reports", func() bool { return len(rec.all()) == 3 })
@@ -418,8 +419,8 @@ func TestUltracodeStateLoadsFromTheHub(t *testing.T) {
 // its stored observation is read in again: what is written next is the stored one, its Since, LostAt and
 // LostDismissed kept, not the empty one read in before.
 func TestUltracodeStoredObservationSurvivesALateLoad(t *testing.T) {
-	defer func(d []time.Duration) { replayRetryAfter = d }(replayRetryAfter)
-	replayRetryAfter = []time.Duration{10 * time.Millisecond}
+	defer func(d []time.Duration) { hooks.ReplayRetryAfter = d }(hooks.ReplayRetryAfter)
+	hooks.ReplayRetryAfter = []time.Duration{10 * time.Millisecond}
 	old := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
 	boundary := old.Add(time.Hour)
 	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
@@ -742,8 +743,10 @@ func TestUltracodeRequestBackToTheCurrentValueCancelsTheQueue(t *testing.T) {
 // botmux takes messages only: the switch is refused at once, and a switch queued before (an older node) ends with a
 // note and a pause instead of being tried again on every list.
 func TestBotmuxRefusesUltracode(t *testing.T) {
-	n, f, _, home := bmxNode(t)
-	f.rows = []map[string]any{bmxRow(sidA, "claude-code", "alive", "idle", false, "a")}
+	n, stub, _, home := bmxBridgeNode(t)
+	stub.mu.Lock()
+	stub.agents = []host.Agent{bmxAgent(sidA, "claude", proto.StatusIdle)}
+	stub.mu.Unlock()
 	writeTranscript(t, home, bmxCwd, sidA, time.Now().Add(-time.Minute), `{"type":"user","message":{"role":"user","content":"hi"}}`)
 	s := byID(listSessions(t, n))[sidA]
 	if s.PaneID == "" {
@@ -765,13 +768,13 @@ func TestBotmuxRefusesUltracode(t *testing.T) {
 	if pending != nil || note != ultracodeScreenlessNote || !retry.After(time.Now()) {
 		t.Fatalf("pending %v note %q retry %v", pending, note, retry)
 	}
-	if got := f.sent(); len(got) != 0 {
-		t.Fatalf("sent to botmux: %v", got)
+	if got := stub.promptTexts(); len(got) != 0 {
+		t.Fatalf("sent to botmux before a send: %v", got)
 	}
 	if err := n.send(context.Background(), sidA, "继续", nil, sendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.sent(); len(got) != 1 || got[0]["instruction"] != "继续" {
+	if got := stub.promptTexts(); len(got) != 1 || got[0] != "继续" {
 		t.Fatalf("sent: %v", got)
 	}
 }
@@ -816,10 +819,8 @@ func TestSendsWaitingForAStartKeepTheirOrder(t *testing.T) {
 	var mu sync.Mutex
 	var order []int
 	var wg sync.WaitGroup
-	tail := func() chan struct{} {
-		n.sendOrder.mu.Lock()
-		defer n.sendOrder.mu.Unlock()
-		return n.sendOrder.tail[sidA]
+	tail := func() <-chan struct{} {
+		return n.execution().Waiting(sidA)
 	}
 	gone, giveUp := context.WithCancel(context.Background())
 	defer giveUp()
@@ -1106,49 +1107,6 @@ func TestUltracodeRetryDecidesAgainOnceItHasTheInput(t *testing.T) {
 	}
 }
 
-// One in line for the input leaves the line only once it has the input lock, so the next one cannot race it for the
-// lock and go first.
-func TestInputTurnLeavesTheLineOnlyWithTheLock(t *testing.T) {
-	n, _ := testNode(t)
-	tail := func() chan struct{} {
-		n.sendOrder.mu.Lock()
-		defer n.sendOrder.mu.Unlock()
-		return n.sendOrder.tail[sidA]
-	}
-	unlock0, err := n.inputTurn(context.Background(), sidA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got1 := make(chan func(), 1)
-	go func() {
-		unlock, err := n.inputTurn(context.Background(), sidA)
-		if err != nil {
-			t.Error(err)
-		}
-		got1 <- unlock
-	}()
-	var second chan struct{}
-	for wait := time.Now().Add(2 * time.Second); second == nil && time.Now().Before(wait); time.Sleep(time.Millisecond) {
-		second = tail()
-	}
-	if second == nil {
-		t.Fatal("the second is not in line while the first has the input: it left before it had the lock")
-	}
-	select {
-	case <-second:
-		t.Fatal("the second left the line while the first still had the input")
-	case <-time.After(100 * time.Millisecond):
-	}
-	unlock0()
-	unlock1 := <-got1
-	select {
-	case <-second:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the second did not leave the line with the input")
-	}
-	unlock1()
-}
-
 // Messages sent while a start runs in the background go in after its first prompt, in the order they were sent.
 func TestSendsDuringAnAsyncStartGoInInOrder(t *testing.T) {
 	withSubmitGrace(t, 50*time.Millisecond)
@@ -1167,10 +1125,8 @@ func TestSendsDuringAnAsyncStartGoInInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tail := func() chan struct{} {
-		n.sendOrder.mu.Lock()
-		defer n.sendOrder.mu.Unlock()
-		return n.sendOrder.tail[s.SessionID]
+	tail := func() <-chan struct{} {
+		return n.execution().Waiting(s.SessionID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

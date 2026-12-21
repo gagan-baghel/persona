@@ -359,15 +359,15 @@ func TestCombineAndDataSplitFrameValidation(t *testing.T) {
 
 		// Valid part 0 arrives.
 		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("good"),
-			Headers: []Header{{"type", "event"}, {"message_id", "e1"}, {"sum", "2"}, {"seq", "0"}}}, noopWrite)
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "0"}}}, noopWrite)
 		// Malformed split frames with missing or non-numeric seq must be ignored, not overwrite seq 0.
 		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("BAD1"),
-			Headers: []Header{{"type", "event"}, {"message_id", "e1"}, {"sum", "2"}}}, noopWrite)
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}}}, noopWrite)
 		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("BAD2"),
-			Headers: []Header{{"type", "event"}, {"message_id", "e1"}, {"sum", "2"}, {"seq", "abc"}}}, noopWrite)
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "abc"}}}, noopWrite)
 		// Valid part 1 arrives and assembles with the original part 0.
 		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("-tail"),
-			Headers: []Header{{"type", "event"}, {"message_id", "e1"}, {"sum", "2"}, {"seq", "1"}}}, noopWrite)
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "1"}}}, noopWrite)
 
 		if len(delivered) != 1 || delivered[0] != "good-tail" {
 			t.Fatalf("delivered = %v, want [good-tail]", delivered)
@@ -386,10 +386,10 @@ func TestCombineAndDataSplitFrameValidation(t *testing.T) {
 
 		for _, sum := range []string{"abc", "0", "-1"} {
 			c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("bad"),
-				Headers: []Header{{"type", "event"}, {"message_id", "m"}, {"sum", sum}, {"seq", "0"}}}, noopWrite)
+				Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "m"}, {Key: "sum", Value: sum}, {Key: "seq", Value: "0"}}}, noopWrite)
 		}
 		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("ignored"),
-			Headers: []Header{{"type", "other"}, {"message_id", "u1"}, {"sum", "2"}, {"seq", "0"}}}, noopWrite)
+			Headers: []Header{{Key: "type", Value: "other"}, {Key: "message_id", Value: "u1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "0"}}}, noopWrite)
 
 		if len(delivered) != 0 {
 			t.Fatalf("unexpected deliveries: %v", delivered)
@@ -482,7 +482,7 @@ func TestCardCallbackTransportProof(t *testing.T) {
 					return
 				}
 				defer ws.CloseNow()
-				frame := Frame{Service: 9, Method: frameData, Headers: []Header{{"type", "card"}}, Payload: []byte("{}")}
+				frame := Frame{Service: 9, Method: frameData, Headers: []Header{{Key: "type", Value: "card"}}, Payload: []byte("{}")}
 				if err := ws.Write(ctx, websocket.MessageBinary, frame.Marshal()); err != nil {
 					t.Error(err)
 					return
@@ -570,7 +570,7 @@ func TestConnPingTickSweepsAbandonedParts(t *testing.T) {
 
 	// One half of a split event; the other half is never sent.
 	f.send(ws, &Frame{SeqID: 1, Service: 9, Method: frameData, Payload: []byte("first"),
-		Headers: []Header{{"type", "event"}, {"message_id", "z"}, {"sum", "2"}, {"seq", "0"}}})
+		Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "z"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "0"}}})
 	waitFor(t, func() bool { return partsLen(conn) == 1 }, "the first part to be stored")
 
 	// A ping tick that happens strictly AFTER the partial was stored spares it while the clock is

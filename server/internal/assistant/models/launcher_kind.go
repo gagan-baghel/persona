@@ -121,3 +121,29 @@ func (c *Component) readLauncherAgent(ctx context.Context, machine, name string)
 	}
 	return ""
 }
+
+// LauncherRuntimeSource reports the runtime source of launcher name on machine when it is a
+// runtime-sourced connection (RuntimeSource), or "" for native, managed, external, or unknown launchers.
+func (c *Component) LauncherRuntimeSource(ctx context.Context, machine, name string) string {
+	if name == "" || proto.IsExternalLauncher(name) {
+		return ""
+	}
+	if _, managed := c.ManagedNamed(ctx, name); managed {
+		return ""
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	picker, err := c.PickerLaunchers(cctx, machine)
+	if err != nil {
+		return ""
+	}
+	for _, l := range picker {
+		if l.Name == name {
+			if RuntimeSource(l.Source) {
+				return l.Source
+			}
+			return ""
+		}
+	}
+	return ""
+}

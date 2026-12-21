@@ -229,11 +229,15 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
         override suspend fun send(
             session: SessionKey, text: String, clientMessageId: String, clearDraft: String?, launcher: String?, model: String?,
             via: String?, images: List<persona.core.contracts.ImagePayload>,
+        ) = send(session, text, clientMessageId, clearDraft, launcher, model, via, images, null)
+        override suspend fun send(
+            session: SessionKey, text: String, clientMessageId: String, clearDraft: String?, launcher: String?, model: String?,
+            via: String?, images: List<persona.core.contracts.ImagePayload>, steer: Boolean?,
         ) {
             gate.withLock {
                 val group = groupOf(session.machineId) ?: throw IllegalStateException(AppText.get(R.string.app_error_pair_first))
                 checkNotNull(group.data) { AppText.get(R.string.app_error_pair_first) }.messages.send(
-                    GroupKeys.rawKey(session), text, clientMessageId, clearDraft, launcher, model, via, images)
+                    GroupKeys.rawKey(session), text, clientMessageId, clearDraft, launcher, model, via, images, steer)
             }
         }
         override suspend fun sendApplyingSwitch(session: SessionKey, text: String, clientMessageId: String) {
@@ -331,14 +335,24 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
      * Replaces every pairing with [credentials] (already verified and encrypted by the pairing flow); [access] is the
      * Cloudflare Access service token the pairing was made with.
      */
-    suspend fun pair(credentials: HubCredentials, access: HubAccess? = null) = gate.withLock {
-        addLocked(credentials, access = access, replaceAll = true)
+    suspend fun pair(
+        credentials: HubCredentials,
+        access: HubAccess? = null,
+        hubName: String? = null,
+        mesh: List<MeshHub>? = null,
+    ) = gate.withLock {
+        addLocked(credentials, hubName = hubName, access = access, mesh = mesh, replaceAll = true)
         app.pairings.clear()
     }
 
     /** Adds a hub next to the existing ones: into the group its mesh puts it in, else as a new group. */
-    suspend fun addHub(credentials: HubCredentials, access: HubAccess? = null): String? = gate.withLock {
-        addLocked(credentials, access = access).also { app.pairings.clear() }
+    suspend fun addHub(
+        credentials: HubCredentials,
+        access: HubAccess? = null,
+        hubName: String? = null,
+        mesh: List<MeshHub>? = null,
+    ): String? = gate.withLock {
+        addLocked(credentials, hubName = hubName, access = access, mesh = mesh).also { app.pairings.clear() }
     }
 
     private suspend fun pairLegacyLocked(pairing: Pairing) {
@@ -352,7 +366,11 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
     }
 
     private suspend fun addLocked(
-        credentials: HubCredentials, hubName: String? = null, access: HubAccess? = null, replaceAll: Boolean = false,
+        credentials: HubCredentials,
+        hubName: String? = null,
+        access: HubAccess? = null,
+        mesh: List<MeshHub>? = null,
+        replaceAll: Boolean = false,
     ): String? {
         require(credentials.hubAddress.isNotBlank() && credentials.deviceToken.isNotBlank())
         val saved = try {
@@ -378,7 +396,15 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
             .distinctBy { endpointKey(it.url) }.map { it.url }
         if (replaceAll) cleanupLocked()
         val stored = dataStore.storeHub(credentials.copy(candidateAddresses = addresses), access, overrides)
-        val change = dataStore.change { it.addPairedHub(StoredScope.of(stored), hubName, System.currentTimeMillis()) }
+        val now = System.currentTimeMillis()
+        val change = dataStore.change { doc ->
+            val added = doc.addPairedHub(StoredScope.of(stored), hubName, now)
+            if (mesh.isNullOrEmpty()) added
+            else {
+                val learned = added.document.learn(credentials.hubId, hubName, mesh, now)
+                RegistryChange(learned.document, erasures(doc, learned.document), learned.group ?: added.group)
+            }
+        }
         lastRevoked = false
         applyLocked(change.document, change.erase)
         return change.group

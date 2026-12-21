@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -44,7 +43,7 @@ func (s *Service) conversationModelSource(ctx context.Context, machine, id strin
 	switch {
 	case id == cfg.Main && machine == cfg.mainRouteMachine():
 		return source
-	case slices.Contains(cfg.Leaders, id) && s.sameMachine(machine, s.directionMachine(ctx, cfg, id)):
+	case s.supervisionRoleOf(ctx, id).IsLeader() && s.sameMachine(machine, s.directionMachine(ctx, cfg, id)):
 		source.Role = "leader"
 		return source
 	case s.isBackgroundCallerOn(ctx, machine, id):

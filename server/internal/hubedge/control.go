@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"time"
 )
@@ -29,6 +30,7 @@ type Options struct {
 	AdmitSwitch func(Msg) error
 	// ClaimActivationRollback fences commit before a failed activation can stop the candidate.
 	ClaimActivationRollback func(build int64, controlled bool) error
+	ExecEdge                func(binary string, listeners []*os.File) error
 
 	// Budgets (zero: the defaults), for the tests.
 	HoldMax, StandbyWait, ReleaseWait, ActivateWait, ConfirmWait time.Duration
@@ -52,14 +54,15 @@ var ErrBusy = errors.New("hubedge: the hub became busy before handover")
 // JSON-lines messages on the control socket and private slot pipes.
 const (
 	// slot -> edge
-	MsgRegister  = "register"  // external slot registers over the control socket (Slot, Standby, Version, Build, PID)
-	MsgHello     = "hello"     // first thing: Proto, Version, Build, PID
-	MsgStandby   = "standby"   // a standby slot checked itself (config, database) and waits for activate
-	MsgReady     = "ready"     // listening on its sockets: the route may move to it
-	MsgFailed    = "failed"    // could not start (Reason); it exits
-	MsgSwitch    = "switch"    // the active slot asks to be replaced by Binary (Kind update or rollback)
-	MsgConfirmed = "confirmed" // the update this slot is the result of is confirmed (selfupdate.go confirm)
-	MsgIdle      = "idle"      // reply to ask_idle: Seq, OK (true when still idle, false when busy)
+	MsgRegister    = "register"  // external slot registers over the control socket (Slot, Standby, Version, Build, PID)
+	MsgHello       = "hello"     // first thing: Proto, Version, Build, PID
+	MsgStandby     = "standby"   // a standby slot checked itself (config, database) and waits for activate
+	MsgReady       = "ready"     // listening on its sockets: the route may move to it
+	MsgFailed      = "failed"    // could not start (Reason); it exits
+	MsgSwitch      = "switch"    // the active slot asks to be replaced by Binary (Kind update or rollback)
+	MsgConfirmed   = "confirmed" // the update this slot is the result of is confirmed (selfupdate.go confirm)
+	MsgRefreshEdge = "refresh_edge"
+	MsgIdle        = "idle" // reply to ask_idle: Seq, OK (true when still idle, false when busy)
 
 	// edge -> slot
 	MsgRegistered   = "registered"    // reply to register: Proto, Slot, Standby, Sockets, OK, Reason
@@ -85,33 +88,37 @@ const (
 
 // Msg is every message; T says which, the rest is what that one carries.
 type Msg struct {
-	T             string            `json:"t"`
-	Proto         int               `json:"proto,omitempty"`
-	Version       string            `json:"version,omitempty"`
-	Build         int64             `json:"build,omitempty"`
-	PID           int               `json:"pid,omitempty"`
-	Slot          string            `json:"slot,omitempty"`
-	TargetSlot    string            `json:"target_slot,omitempty"`
-	Standby       bool              `json:"standby,omitempty"`
-	Sockets       map[string]string `json:"sockets,omitempty"`
-	StandbySlots  map[string]string `json:"standby_slots,omitempty"`
-	ExternalSlots bool              `json:"external_slots,omitempty"`
-	Held          bool              `json:"held,omitempty"`
-	Binary        string            `json:"binary,omitempty"`
-	Prev          string            `json:"prev,omitempty"` // the binary to go back to when Binary fails while taking over
-	Kind          string            `json:"kind,omitempty"`
-	Expect        int64             `json:"expect,omitempty"` // the build Binary must say it is (0: any)
-	Phase         string            `json:"phase,omitempty"`
-	Edge          string            `json:"edge,omitempty"`          // status: the edge's own version (Version and Build are the serving slot's)
-	EdgeReplaced  bool              `json:"edge_replaced,omitempty"` // the file at the resident edge's startup path was replaced
-	RecoveryGate  bool              `json:"recovery_gate,omitempty"` // status: the resident Edge enforces the install journal
-	Controlled    bool              `json:"controlled,omitempty"`    // activation includes a stopped database backup
-	CutoverProto  int               `json:"cutover_proto,omitempty"` // status: controlled activation contract, zero for older Edges
-	Idle          bool              `json:"idle,omitempty"`          // switch: recheck with the requesting slot right before release
-	Busy          bool              `json:"busy,omitempty"`          // switch_failed: aborted because the requesting slot answered busy
-	Seq           int64             `json:"seq,omitempty"`           // ask_idle / idle correlation number
-	OK            bool              `json:"ok,omitempty"`
-	Reason        string            `json:"reason,omitempty"`
+	T                    string            `json:"t"`
+	Proto                int               `json:"proto,omitempty"`
+	Version              string            `json:"version,omitempty"`
+	Build                int64             `json:"build,omitempty"`
+	PID                  int               `json:"pid,omitempty"`
+	Slot                 string            `json:"slot,omitempty"`
+	TargetSlot           string            `json:"target_slot,omitempty"`
+	Standby              bool              `json:"standby,omitempty"`
+	Sockets              map[string]string `json:"sockets,omitempty"`
+	StandbySlots         map[string]string `json:"standby_slots,omitempty"`
+	ExternalSlots        bool              `json:"external_slots,omitempty"`
+	Held                 bool              `json:"held,omitempty"`
+	Binary               string            `json:"binary,omitempty"`
+	Prev                 string            `json:"prev,omitempty"` // the binary to go back to when Binary fails while taking over
+	Kind                 string            `json:"kind,omitempty"`
+	AllowClientIncompat  bool              `json:"allow_client_incompat,omitempty"` // switch (KindDeploy): pass --allow-client-incompat to Edge admission
+	Expect               int64             `json:"expect,omitempty"`                // the build Binary must say it is (0: any)
+	Phase                string            `json:"phase,omitempty"`
+	Edge                 string            `json:"edge,omitempty"`          // status: the edge's own version (Version and Build are the serving slot's)
+	EdgeReplaced         bool              `json:"edge_replaced,omitempty"` // the file at the resident edge's startup path was replaced
+	NativeIdle           bool              `json:"native_idle,omitempty"`   // planned release checks native tasks as well as the session list
+	EdgeRefresh          bool              `json:"edge_refresh,omitempty"`
+	RecoveryGate         bool              `json:"recovery_gate,omitempty"`          // status: the resident Edge enforces the install journal
+	ClientCompatOverride bool              `json:"client_compat_override,omitempty"` // status: the resident Edge honors AllowClientIncompat on deploy switches
+	Controlled           bool              `json:"controlled,omitempty"`             // activation includes a stopped database backup
+	CutoverProto         int               `json:"cutover_proto,omitempty"`          // status: controlled activation contract, zero for older Edges
+	Idle                 bool              `json:"idle,omitempty"`                   // switch: recheck with the requesting slot right before release
+	Busy                 bool              `json:"busy,omitempty"`                   // switch_failed: aborted because the requesting slot answered busy
+	Seq                  int64             `json:"seq,omitempty"`                    // ask_idle / idle correlation number
+	OK                   bool              `json:"ok,omitempty"`
+	Reason               string            `json:"reason,omitempty"`
 }
 
 // lineWriter writes messages whole, one per line, from any goroutine.
@@ -219,7 +226,12 @@ func SwitchSlot(control, targetSlot string, within time.Duration, progress func(
 
 // Switch reports progress until completion or timeout. An admitted switch outlives its caller.
 func Switch(control, binary, prev string, within time.Duration, progress func(phase string)) (Msg, error) {
-	return command(control, Msg{T: MsgSwitch, Binary: binary, Prev: prev, Kind: KindDeploy}, within, progress)
+	return SwitchDeploy(control, binary, prev, false, within, progress)
+}
+
+// SwitchDeploy reports progress until completion or timeout, forwarding allowClientIncompat to Edge deploy admission.
+func SwitchDeploy(control, binary, prev string, allowClientIncompat bool, within time.Duration, progress func(phase string)) (Msg, error) {
+	return command(control, Msg{T: MsgSwitch, Binary: binary, Prev: prev, Kind: KindDeploy, AllowClientIncompat: allowClientIncompat}, within, progress)
 }
 
 func command(control string, m Msg, within time.Duration, progress func(string)) (Msg, error) {

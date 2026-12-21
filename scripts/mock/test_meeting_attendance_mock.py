@@ -12,6 +12,7 @@ import unittest
 import uuid
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 
 def start(env):
@@ -39,12 +40,7 @@ def start(env):
         raise RuntimeError("mock hub startup timed out")
 
     def stop():
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
+        mock_process.stop(process)
         log.close()
     return base, stop
 

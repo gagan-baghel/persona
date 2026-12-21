@@ -103,8 +103,8 @@ def main():
     sys.modules[spec.name] = base
     spec.loader.exec_module(base)
     samples = Path(__file__).resolve().parents[2] / "schema/extension/examples/assistant"
-    initial = json.loads((samples / "progress.json").read_text())
-    updated = json.loads((samples / "progress-updated.json").read_text())
+    initial = json.loads((samples / "progress.json").read_text(encoding="utf-8"))
+    updated = json.loads((samples / "progress-updated.json").read_text(encoding="utf-8"))
     conversation = base.ASK1
     now = base.ago()
     original = {"id": "view_progress", "conversation": conversation, "version": 1, "view": initial,
@@ -249,7 +249,7 @@ def main():
     base.PORT = server.server_port
     base.ENDPOINTS.append(base.endpoint("127.0.0.1", server.server_port, "http", "lan"))
     if args.port_file:
-        args.port_file.write_text(str(server.server_port))
+        args.port_file.write_text(str(server.server_port), encoding="utf-8")
 
     def stop(*_):
         raise KeyboardInterrupt

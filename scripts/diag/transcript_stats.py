@@ -29,7 +29,7 @@ def collect(dirs):
     nfiles = nlines = 0
     for path in files(sorted(set(dirs))):
         nfiles += 1
-        with open(path, errors="replace") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
             for i, line in enumerate(f, 1):
                 nlines += 1
                 try:
@@ -73,7 +73,7 @@ def collect(dirs):
 
 
 def read_snapshot(path):
-    with open(path, encoding="utf-8") as stream:
+    with open(path, encoding="utf-8-sig") as stream:
         snapshot = json.load(stream)
 
     def count(value):

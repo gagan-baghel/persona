@@ -1,10 +1,6 @@
 package writers
 
-// Test helpers the knowledge base's own tests have under the same names (internal/kb/*_test.go).
-
-import (
-	"time"
-)
+import "time"
 
 const (
 	recID  = "0f8fad5b-d9cb-469f-a165-70867728950e"

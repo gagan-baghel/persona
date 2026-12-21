@@ -334,24 +334,43 @@ func (n *Node) beginUltracodeProcess(id string, resume, own bool, now time.Time)
 
 func (n *Node) ultracodeHook(req sockRequest, in hookInput) {
 	if req.Resume || in.AgentID != "" || in.HookEventName != "SessionStart" ||
-		(in.Source != "startup" && in.Source != "resume") || !validID(in.SessionID) {
+		(in.Source != "startup" && in.Source != "resume") || !validID(string(in.SessionID)) {
 		return
 	}
 	n.rememberTranscript(in)
-	if n.isAssistantSession(in.SessionID) {
+	if n.isAssistantSession(string(in.SessionID)) {
 		return
 	}
-	n.beginUltracodeProcess(in.SessionID, in.Source == "resume", false, time.Now())
+	n.beginUltracodeProcess(string(in.SessionID), in.Source == "resume", false, time.Now())
 }
 
 // ultracodeRow fills a Claude row's ultracode fields and runs a queued switch once its turn is over. Only a running
 // row reads its transcript: an offline one shows what was last seen of its process, and no version of the past. pass
 // is the list's (codexListPass; nil: each lookup made again).
 func (n *Node) ultracodeRow(s *proto.Session, pass *codexListPass) {
-	if s.Agent != "claude" || n.isAssistantSessionIn(s.SessionID, pass) {
+	if s.Agent != "claude" {
 		return
 	}
 	running := s.PaneID != "" && s.Status != proto.StatusOffline
+	if !running && s.Ultracode == nil && s.UltracodeNote == "" && !s.UltracodePending && s.UltracodeLostAt == nil {
+		// An offline row with no in-memory or stored ultracode state leaves all fields zero and triggers no work.
+		// Check this before isAssistantSessionIn so offline Claude sessions do not stat transcript paths every list pass.
+		n.mu.Lock()
+		u := n.modes[s.SessionID].Ultracode
+		hasMem := u != nil && (u.ultracodeRecord != (ultracodeRecord{}) || u.note != "" || u.pending != nil || u.dirty)
+		n.mu.Unlock()
+		if !hasMem {
+			if n.state == nil || n.state.isLoading() {
+				return
+			}
+			if _, stored := n.state.ultracode(s.SessionID); !stored {
+				return
+			}
+		}
+	}
+	if n.isAssistantSessionIn(s.SessionID, pass) {
+		return
+	}
 	var m quickMeta
 	if running {
 		m = n.ultracodeMetaIn(s.SessionID, pass)
@@ -396,7 +415,10 @@ func (n *Node) ultracodeRow(s *proto.Session, pass *codexListPass) {
 // typed the switch already, or put the next try off (backoff), which the list's look from before does not know.
 func (n *Node) retryUltracode(id, pane string) {
 	// Pushed only when the list changed: a switch still waiting (backoff) is not news every few seconds.
-	defer func() { n.publish(n.sessionList(context.Background(), false)) }()
+	defer func() {
+		list, incomplete := n.sessionListWithCompleteness(context.Background(), false)
+		n.publish(list, incomplete)
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	settled := func() {
@@ -419,29 +441,6 @@ func (n *Node) retryUltracode(id, pane string) {
 		return
 	}
 	_ = n.applyPendingUltracode(ctx, id, pane)
-}
-
-func writeUltracodeKey(w *keyWriter, s *proto.Session) {
-	if s.Ultracode == nil && s.UltracodeNote == "" && !s.UltracodePending && s.UltracodeLostAt == nil {
-		return
-	}
-	w.b.WriteString("ultracode:")
-	switch {
-	case s.Ultracode == nil:
-		w.str("unknown", '/')
-	case *s.Ultracode:
-		w.str("on", '/')
-	default:
-		w.str("off", '/')
-	}
-	w.quote(s.UltracodeNote, '/')
-	if s.UltracodePending {
-		w.b.WriteByte('p')
-	}
-	if s.UltracodeLostAt != nil {
-		w.int(s.UltracodeLostAt.UnixNano(), '/')
-	}
-	w.b.WriteByte('\n')
 }
 
 // setUltracode queues a busy agent's request; a resting agent takes it now. A request that has to wait (a turn at
@@ -648,7 +647,7 @@ func (n *Node) applyUltracode(ctx context.Context, id, pane string) (typed bool,
 		}
 		return true, uncertain(err)
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	var value *bool
 	var rejected bool
 	for range 15 {

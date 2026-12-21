@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,30 +21,6 @@ func fakeWorkerOutcomeTimers(s *Service) *outcomeTimers {
 	return c
 }
 
-type workerMemoryFeedStore struct {
-	*trackRegistryStore
-	mu   sync.Mutex
-	feed map[string][]string
-}
-
-func (st *workerMemoryFeedStore) setFeed(feed map[string][]string) {
-	st.mu.Lock()
-	st.feed = feed
-	st.mu.Unlock()
-}
-
-func (st *workerMemoryFeedStore) FeedConversations(_ context.Context, refs, _ []string) (map[string][]string, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	out := map[string][]string{}
-	for _, ref := range refs {
-		if convs := st.feed[ref]; len(convs) > 0 {
-			out[ref] = append([]string(nil), convs...)
-		}
-	}
-	return out, nil
-}
-
 // Worker memory (memory.jsonl) is shared project knowledge outside any sensitive track (Refs #12216, item 9):
 // outcomes from a health-space or sensitive to-do (its origin, supervisor, any run link, feed history, worker
 // directory, or a track that denies kb_write) must not call the outcome model or append to memory.jsonl.
@@ -57,13 +32,11 @@ func TestWorkerMemoryRespectsHealthAndKBWritePolicy(t *testing.T) {
 	newPolicyEnv := func(t *testing.T, feed map[string][]string) (*Service, *fakeHub, *kb.Engine) {
 		t.Helper()
 		f := newFakeHub().withMachine()
-		st := &workerMemoryFeedStore{
-			trackRegistryStore: &trackRegistryStore{
-				memStore: &memStore{},
-				rows: []db.Track{
-					{Slug: "qa-finance", Kind: trackKindSpace, Template: trackTemplateSpace, DefaultCategories: []string{categoryFinance}},
-					{Slug: "qa-no-kb", Kind: trackKindSpace, Template: trackTemplateSpace, ConfigOverride: kbDenyOverride},
-				},
+		st := &trackRegistryStore{
+			memStore: &memStore{},
+			rows: []db.Track{
+				{Slug: "qa-finance", Kind: trackKindSpace, Template: trackTemplateSpace, DefaultCategories: []string{categoryFinance}},
+				{Slug: "qa-no-kb", Kind: trackKindSpace, Template: trackTemplateSpace, ConfigOverride: kbDenyOverride},
 			},
 			feed: feed,
 		}
@@ -298,15 +271,13 @@ func TestWorkerMemoryWaitsForUntoldVerdict(t *testing.T) {
 func TestWorkerMemoryCustomKBWriteTrackFailsClosedOnUnlistedAndDelete(t *testing.T) {
 	kbDenyOverride := json.RawMessage(`{"usage":[{"scene":"kb_write","category":"*","rule":"deny"}]}`)
 
-	newEnv := func(t *testing.T, feed map[string][]string) (*Service, *fakeHub, *kb.Engine, *workerMemoryFeedStore, *outcomeTimers) {
+	newEnv := func(t *testing.T, feed map[string][]string) (*Service, *fakeHub, *kb.Engine, *trackRegistryStore, *outcomeTimers) {
 		t.Helper()
 		f := newFakeHub().withMachine()
-		st := &workerMemoryFeedStore{
-			trackRegistryStore: &trackRegistryStore{
-				memStore: &memStore{},
-				rows: []db.Track{
-					{Slug: "qa-no-kb", Kind: trackKindSpace, Template: trackTemplateSpace, ConfigOverride: kbDenyOverride},
-				},
+		st := &trackRegistryStore{
+			memStore: &memStore{},
+			rows: []db.Track{
+				{Slug: "qa-no-kb", Kind: trackKindSpace, Template: trackTemplateSpace, ConfigOverride: kbDenyOverride},
 			},
 			feed: feed,
 		}
@@ -458,11 +429,11 @@ func TestWorkerMemoryCustomKBWriteTrackFailsClosedOnUnlistedAndDelete(t *testing
 	for _, tc := range []struct {
 		name       string
 		wantRehold bool
-		mutate     func(t *testing.T, s *Service, f *fakeHub, st *workerMemoryFeedStore, todo Todo)
+		mutate     func(t *testing.T, s *Service, f *fakeHub, st *trackRegistryStore, todo Todo)
 	}{
 		{
 			name: "retry writer re-checks when todo deleted before write",
-			mutate: func(t *testing.T, s *Service, _ *fakeHub, _ *workerMemoryFeedStore, todo Todo) {
+			mutate: func(t *testing.T, s *Service, _ *fakeHub, _ *trackRegistryStore, todo Todo) {
 				if err := s.deleteTodo(context.Background(), todo.ID); err != nil {
 					t.Fatalf("deleteTodo: %v", err)
 				}
@@ -471,7 +442,7 @@ func TestWorkerMemoryCustomKBWriteTrackFailsClosedOnUnlistedAndDelete(t *testing
 		{
 			name:       "retry writer re-checks when conversation becomes unlisted before write",
 			wantRehold: true,
-			mutate: func(_ *testing.T, _ *Service, f *fakeHub, _ *workerMemoryFeedStore, _ Todo) {
+			mutate: func(_ *testing.T, _ *Service, f *fakeHub, _ *trackRegistryStore, _ Todo) {
 				f.setSessions("server",
 					proto.Session{MachineID: "server", SessionID: "conv1", Title: "Persona", Assistant: true},
 				)
@@ -479,8 +450,10 @@ func TestWorkerMemoryCustomKBWriteTrackFailsClosedOnUnlistedAndDelete(t *testing
 		},
 		{
 			name: "retry writer re-checks when kb_write-deny feed added before write",
-			mutate: func(_ *testing.T, _ *Service, _ *fakeHub, st *workerMemoryFeedStore, todo Todo) {
-				st.setFeed(map[string][]string{todo.ID: {"nokb_known"}})
+			mutate: func(_ *testing.T, _ *Service, _ *fakeHub, st *trackRegistryStore, todo Todo) {
+				st.fmu.Lock()
+				st.feed = map[string][]string{todo.ID: {"nokb_known"}}
+				st.fmu.Unlock()
 			},
 		},
 	} {

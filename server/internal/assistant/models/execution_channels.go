@@ -63,7 +63,8 @@ const maxChannelEndpoints = 8
 const execChannelFresh = 5 * time.Second
 
 // ChannelAliasName is a launcher name a channel keeps for one of its runtimes or direct APIs, with that alias's
-// default model and effort: the name older clients and `personad launch <name>` know it by.
+// default model, effort and launch settings: the name older clients and `personad launch <name>` know it by, and
+// what the alias starts with (docs/assistant/execution-spec.md "Runtime settings").
 type ChannelAliasName struct {
 	// Runtime is the runtime; empty for a direct API.
 	Runtime string `json:"runtime,omitempty"`
@@ -75,18 +76,39 @@ type ChannelAliasName struct {
 	Model string `json:"model,omitempty"`
 	// Effort is the alias's default effort; empty: the model's.
 	Effort string `json:"effort,omitempty"`
-	// SmallModel, CompactWindow and Args are the launch tuning of the launcher folded into this slot (Claude Code's
-	// small model and auto-compact window, a runtime's extra arguments such as Codex's): the alias carries them on, so
-	// folding a launcher into a channel, or an older computer reading the alias, starts the runtime as before. They
-	// tune the launch only; every runtime that speaks a channel protocol runs on it with or without them.
-	SmallModel    string   `json:"small_model,omitempty"`
-	CompactWindow int      `json:"compact_window,omitempty"`
-	Args          []string `json:"args,omitempty"`
+	// SmallModel, CompactWindow and Args are launch tuning (Claude Code's small model and auto-compact window, a
+	// runtime's extra arguments such as Codex's), and so are SubagentModel, SubagentForce, the model of each Claude
+	// Code tier, MaxContext and DisableOneMillionSuffix (proto.ManagedLauncher's fields of the same names). The owner
+	// sets them in the channel's runtime settings, or they come from the launcher folded into this slot; the alias
+	// carries them on, so an older computer reading the alias starts the runtime as configured. They tune the launch
+	// only; every runtime that speaks a channel protocol runs on it with or without them.
+	SmallModel              string   `json:"small_model,omitempty"`
+	CompactWindow           int      `json:"compact_window,omitempty"`
+	Args                    []string `json:"args,omitempty"`
+	SubagentModel           string   `json:"subagent_model,omitempty"`
+	SubagentForce           bool     `json:"subagent_force,omitempty"`
+	OpusModel               string   `json:"opus_model,omitempty"`
+	SonnetModel             string   `json:"sonnet_model,omitempty"`
+	HaikuModel              string   `json:"haiku_model,omitempty"`
+	FableModel              string   `json:"fable_model,omitempty"`
+	MaxContext              int      `json:"max_context,omitempty"`
+	DisableOneMillionSuffix bool     `json:"disable_one_million_suffix,omitempty"`
 }
 
 // tuned says n carries launch tuning of its own.
 func (n ChannelAliasName) tuned() bool {
-	return n.SmallModel != "" || n.CompactWindow != 0 || len(n.Args) > 0
+	return n.SmallModel != "" || n.CompactWindow != 0 || len(n.Args) > 0 || n.SubagentModel != "" || n.SubagentForce ||
+		n.OpusModel != "" || n.SonnetModel != "" || n.HaikuModel != "" || n.FableModel != "" || n.MaxContext != 0 ||
+		n.DisableOneMillionSuffix
+}
+
+// withTuningOf is n with o's launch tuning in place of its own.
+func (n ChannelAliasName) withTuningOf(o ChannelAliasName) ChannelAliasName {
+	n.SmallModel, n.CompactWindow, n.Args = o.SmallModel, o.CompactWindow, slices.Clone(o.Args)
+	n.SubagentModel, n.SubagentForce, n.MaxContext = o.SubagentModel, o.SubagentForce, o.MaxContext
+	n.OpusModel, n.SonnetModel, n.HaikuModel, n.FableModel = o.OpusModel, o.SonnetModel, o.HaikuModel, o.FableModel
+	n.DisableOneMillionSuffix = o.DisableOneMillionSuffix
+	return n
 }
 
 // sameSlot: n and o name the same runtime or the same direct API.
@@ -145,6 +167,9 @@ type StoredChannel struct {
 	DiscoveredModels []proto.ChannelModel `json:"discovered_models,omitempty"`
 	// DiscoveryManual records field ownership even when a manual value equals the upstream value.
 	DiscoveryManual map[string][]string `json:"discovery_manual,omitempty"`
+	// DiscoveryRemoved are the canonical ids of discovered models the owner took out of Models: a refresh leaves them
+	// out until a save lists one again (removedByOwner), and forgets one the upstream no longer lists.
+	DiscoveryRemoved []string `json:"discovery_removed,omitempty"`
 	// Name is the channel's name.
 	Name string `json:"name"`
 	// DisplayName is how people read it.
@@ -235,9 +260,13 @@ func (c StoredChannel) runtimeProtocol(rc proto.RuntimeCapability) (proto.WirePr
 // A name without launch tuning of its own (an older client's binding) keeps the tuning of the slot's name there.
 func (c *StoredChannel) KeepAliasName(n ChannelAliasName) {
 	if i := slices.IndexFunc(c.AliasNames, n.sameSlot); i >= 0 && !n.tuned() {
-		old := c.AliasNames[i]
-		n.SmallModel, n.CompactWindow, n.Args = old.SmallModel, old.CompactWindow, slices.Clone(old.Args)
+		n = n.withTuningOf(c.AliasNames[i])
 	}
+	c.setAliasName(n)
+}
+
+// setAliasName records n, as it is, as the channel's entry for its slot: the one there goes, n comes last.
+func (c *StoredChannel) setAliasName(n ChannelAliasName) {
 	c.AliasNames = slices.DeleteFunc(slices.Clone(c.AliasNames), n.sameSlot)
 	c.AliasNames = append(c.AliasNames, n)
 }
@@ -366,7 +395,9 @@ func (c StoredChannel) View(caps map[string]proto.RuntimeCapability) proto.Chann
 	for _, r := range c.Runs(caps) {
 		v.Aliases = append(v.Aliases, proto.LauncherAlias{Launcher: r.Name,
 			Spec: proto.ExecutionSpec{Runtime: r.Runtime, Channel: c.Name, Model: r.Model, Effort: r.Effort}})
+		v.RuntimeSettings = append(v.RuntimeSettings, runtimeSettingsOf(r))
 	}
+	v.RemovedModels = c.removedModels()
 	return v
 }
 
@@ -396,7 +427,7 @@ func (c StoredChannel) providerModelsFor(protocol proto.WireProtocol) []proto.Pr
 				continue
 			}
 		}
-		pm := proto.ProviderModel{ID: m.Canonical, Name: m.Name, ContextWindow: m.ContextWindow,
+		pm := proto.ProviderModel{ID: m.Canonical, Name: m.Name, OwnedBy: m.OwnedBy, ContextWindow: m.ContextWindow,
 			MaxOutputTokens: m.MaxOutputTokens}
 		if m.EffortWire != nil && m.EffortWire.Via == proto.EffortNone {
 			pm.NoEffort = true
@@ -410,7 +441,7 @@ func (c StoredChannel) providerModelsFor(protocol proto.WireProtocol) []proto.Pr
 		out = append(out, pm)
 		if w, ok := suffixWire(m, matched); ok {
 			for _, e := range m.Efforts {
-				out = append(out, proto.ProviderModel{ID: w.WireModel(m.Canonical, e), ContextWindow: m.ContextWindow,
+				out = append(out, proto.ProviderModel{ID: w.WireModel(m.Canonical, e), OwnedBy: m.OwnedBy, ContextWindow: m.ContextWindow,
 					MaxOutputTokens: m.MaxOutputTokens, NoEffort: true})
 			}
 		}
@@ -429,7 +460,9 @@ func (c StoredChannel) Alias(r ChannelRun) StoredLauncher {
 	l.ManagedLauncher = proto.ManagedLauncher{Agent: agent, API: r.API, Name: r.Name, BaseURL: r.BaseURL,
 		Model: r.Model, Effort: r.Effort, Auth: c.Auth, Proxy: c.Proxy, NoProxy: c.NoProxy, Delivery: c.Delivery,
 		Channel: c.Name, Models: c.providerModelsFor(r.Protocol), SmallModel: r.SmallModel, CompactWindow: r.CompactWindow,
-		Args: slices.Clone(r.Args)}
+		Args: slices.Clone(r.Args), SubagentModel: r.SubagentModel, SubagentForce: r.SubagentForce, OpusModel: r.OpusModel,
+		SonnetModel: r.SonnetModel, HaikuModel: r.HaikuModel, FableModel: r.FableModel, MaxContext: r.MaxContext,
+		DisableOneMillionSuffix: r.DisableOneMillionSuffix}
 	if r.API != "" {
 		l.Kind = "api"
 	}
@@ -473,6 +506,7 @@ func (c *Component) RuntimeCaps(ctx context.Context) map[string]proto.RuntimeCap
 	caps := MergeRuntimeCaps(BuiltinRuntimeCaps(), c.executionSettings(ctx).Runtimes)
 	b.Mu.Lock()
 	b.caps, b.capsAt = caps, time.Now()
+	b.gen++
 	b.Mu.Unlock()
 	return caps
 }
@@ -504,12 +538,30 @@ type execChannelBook struct {
 	// caps are the runtime declarations read at capsAt (runtimeCaps); never written to by a reader.
 	caps   map[string]proto.RuntimeCapability
 	capsAt time.Time
+	gen    uint64
 }
 
 func (b *execChannelBook) Set(list []StoredChannel) {
 	b.Mu.Lock()
 	b.List, b.At = slices.Clone(list), time.Now()
+	b.gen++
 	b.Mu.Unlock()
+}
+
+func (b *execChannelBook) invalidate() {
+	b.Mu.Lock()
+	b.At = time.Time{}
+	b.List = nil
+	b.gen++
+	b.Mu.Unlock()
+}
+
+func (b *execChannelBook) freshGen() (uint64, bool) {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	fresh := !b.At.IsZero() && time.Since(b.At) < execChannelFresh &&
+		b.caps != nil && time.Since(b.capsAt) < execChannelFresh
+	return b.gen, fresh
 }
 
 // channelCatalog is the managed channels for a read; false when they could not be read.
@@ -762,7 +814,7 @@ func checkChannel(in proto.ChannelConfig) error {
 	case len(in.Models) > maxChannelModels:
 		return bad("models")
 	case in.ModelPolicy != nil && (!in.ModelPolicy.Mode.Valid() ||
-		in.ModelPolicy.Mode == proto.ModelPolicyFixed && len(in.Models) == 0 && (in.ModelPolicy.Discover == nil || in.ModelPolicy.Discover.Refresh != "save") ||
+		in.ModelPolicy.Mode == proto.ModelPolicyFixed && len(in.Models) == 0 && !discoverOnSave(in.ModelPolicy) ||
 		!validModelDiscover(in.ModelPolicy.Discover, in.Endpoints)):
 		return bad("model_policy")
 	}
@@ -841,7 +893,9 @@ func (c *StoredChannel) foldLauncher(l StoredLauncher, slot proto.ChannelReplace
 		return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": l.Name, "channel": c.Name})
 	}
 	n := ChannelAliasName{Name: l.Name, Model: l.Model, Effort: l.Effort, SmallModel: l.SmallModel,
-		CompactWindow: l.CompactWindow, Args: slices.Clone(l.Args)}
+		CompactWindow: l.CompactWindow, Args: slices.Clone(l.Args), SubagentModel: l.SubagentModel,
+		SubagentForce: l.SubagentForce, OpusModel: l.OpusModel, SonnetModel: l.SonnetModel, HaikuModel: l.HaikuModel,
+		FableModel: l.FableModel, MaxContext: l.MaxContext, DisableOneMillionSuffix: l.DisableOneMillionSuffix}
 	var p proto.WireProtocol
 	switch {
 	case slot.API != "":
@@ -911,12 +965,28 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	if i < 0 && len(r.catalog) >= maxChannels {
 		return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": in.Name, "field": "channels"})
 	}
+	var storedModels []proto.ChannelModel
+	if i >= 0 {
+		storedModels = r.catalog[i].Models
+	}
+	// Reported ownership belongs to discovery, even when an older editor omits it.
+	owners := make(map[string]string, len(storedModels))
+	for _, m := range storedModels {
+		owners[m.Canonical] = m.OwnedBy
+	}
+	in.Models = slices.Clone(in.Models)
+	for i, m := range in.Models {
+		in.Models[i].OwnedBy = owners[m.Canonical]
+	}
+	if err := checkModelEdits(in.Name, in.Models, storedModels); err != nil {
+		return err
+	}
 	c := StoredChannel{Name: in.Name, DisplayName: in.DisplayName, BaseURL: in.BaseURL, Auth: in.Auth, Proxy: in.Proxy,
 		NoProxy: in.NoProxy, Share: in.Share, ScopeMachines: in.ScopeMachines, Delivery: in.Delivery,
 		Endpoints: in.Endpoints, Models: in.Models, ModelPolicy: in.ModelPolicy, Quota: in.Quota, Created: now, Updated: now}
 	if c.ModelPolicy != nil {
 		policy := *c.ModelPolicy
-		policy.DiscoveredAt = time.Time{}
+		policy.DiscoveredAt, policy.LastDiscovery = time.Time{}, nil
 		c.ModelPolicy = &policy
 	}
 	if i >= 0 {
@@ -926,6 +996,7 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 		c.Extension = cloneChannelExtensionBinding(old.Extension)
 		c.DiscoveredModels = old.DiscoveredModels
 		c.DiscoveryManual = old.DiscoveryManual
+		c.DiscoveryRemoved = removedByOwner(old, in.Models)
 		if c.ModelPolicy == nil && old.ModelPolicy != nil {
 			policy := *old.ModelPolicy
 			if old.ModelPolicy.Discover != nil {
@@ -936,9 +1007,9 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 		}
 		if c.ModelPolicy != nil {
 			policy := *c.ModelPolicy
-			policy.DiscoveredAt = time.Time{} // read-only: a client cannot forge a successful discovery
+			policy.DiscoveredAt, policy.LastDiscovery = time.Time{}, nil // read-only: a client cannot forge a discovery
 			if old.ModelPolicy != nil {
-				policy.DiscoveredAt = old.ModelPolicy.DiscoveredAt
+				policy.DiscoveredAt, policy.LastDiscovery = old.ModelPolicy.DiscoveredAt, old.ModelPolicy.LastDiscovery
 			}
 			c.ModelPolicy = &policy
 		}
@@ -991,6 +1062,10 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 		c.Auth, c.Proxy, c.NoProxy = cmp.Or(c.Auth, l.Auth), cmp.Or(c.Proxy, l.Proxy), cmp.Or(c.NoProxy, l.NoProxy)
 		c.Delivery = cmp.Or(c.Delivery, l.Delivery)
 	}
+	// The runtime settings the save names come last: what the owner set wins over a launcher folded in by the same save.
+	if err := c.applyRuntimeSettings(in.RuntimeSettings, caps); err != nil {
+		return err
+	}
 	if err := checkChannelRuns(c, r, caps, in.ReplaceLaunchers); err != nil {
 		return err
 	}
@@ -1004,7 +1079,10 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 		}
 	}
 	c.Share, c.Delivery = cmp.Or(c.Share, ShareAll), cmp.Or(c.Delivery, proto.DeliveryOnDemand)
-	if c.ModelPolicy != nil && c.ModelPolicy.Discover != nil && c.ModelPolicy.Discover.Refresh == "save" {
+	if c.hourlyDiscovery() && c.Extension != nil && c.Extension.Mode == proto.ChannelExtensionLive {
+		return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": c.Name, "field": "model_policy"})
+	}
+	if discoverOnSave(c.ModelPolicy) {
 		// Slow upstream IO must not hold up conversation picks or unrelated catalog readers. Recheck both
 		// channels and launchers after reacquiring the lock; a concurrent edit wins over this stale save.
 		s.models.Mu.Unlock()
@@ -1052,8 +1130,9 @@ func trimChannelConfig(in proto.ChannelConfig) proto.ChannelConfig {
 		b.Runtime, b.Alias, b.API = strings.TrimSpace(b.Runtime), strings.TrimSpace(b.Alias), strings.TrimSpace(b.API)
 		b.BaseURL, b.Model, b.Effort = strings.TrimSpace(b.BaseURL), strings.TrimSpace(b.Model), strings.TrimSpace(b.Effort)
 	}
-	in.Aliases = nil // read-only
+	in.Aliases, in.RemovedModels = nil, nil // read-only
 	in.ExtensionSource = nil
+	in.RuntimeSettings = trimRuntimeSettings(in.RuntimeSettings)
 	if len(in.ReplaceSlots) > 0 {
 		slots := make(map[string]proto.ChannelReplaceSlot, len(in.ReplaceSlots))
 		for k, v := range in.ReplaceSlots {

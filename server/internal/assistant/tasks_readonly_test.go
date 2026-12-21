@@ -193,11 +193,8 @@ func TestReadonlyTaskDispatchBoundary(t *testing.T) {
 
 func TestReadonlyTaskResolveStartFailureDoesNotSavePlan(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
+	var err error
 	s, f := newTaskServiceOn(t, database)
 	f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}}
 	if err := s.models().PutSetting(ctx, models.LaunchersManagedKey, []models.StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{
@@ -266,11 +263,7 @@ func TestReadonlyTaskUnsupportedLauncherReportsFailure(t *testing.T) {
 
 func TestReadonlyTaskPlanPersistsAcrossRestart(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	s, _ := newTaskServiceOn(t, database)
 	read := readonlyTestTask("bypassPermissions")
 	edit := readonlyTestTask("bypassPermissions")
@@ -411,11 +404,7 @@ func TestReadonlyPlanExitDoesNotSuppressOtherApprovals(t *testing.T) {
 
 func TestReadonlyTaskExitPlanModeAfterRestart(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	for _, reuse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reuse=%v", reuse), func(t *testing.T) {
 			s, _ := newTaskServiceOn(t, database)
@@ -663,66 +652,54 @@ func TestReadonlyTaskPlanRefusesLaunchersWithoutReadonly(t *testing.T) {
 	}
 }
 
-// Claude Code's, Codex's and Cursor's launchers take a read-only task: Claude with Allow all and the
-// constraint in its first message, Codex and Cursor in their plan mode.
 func TestReadonlyTaskPlanStartsClaudeAndCodex(t *testing.T) {
 	for _, tc := range []struct{ launcher, mode string }{{"claude", "bypassPermissions"}, {"codex", "plan"}, {"cursor", "plan"}} {
-		t.Run(tc.launcher, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s, f := readonlyTaskService(t)
-				f.launcherList = readonlyEngineLaunchers()
-				task := readonlyTestTask("")
-				task.Launcher = tc.launcher
-				if _, err := s.toolTaskPlan(context.Background(), "readonly-chat", readonlyTaskArgs(t, task)); err != nil {
-					t.Fatal(err)
-				}
-				synctest.Wait()
-				p := readonlyFeedPlan(t, s, "readonly-chat")
-				if got := p.Tasks[0]; p.State != planStarted || got.Launcher != tc.launcher || got.Permission != tc.mode || got.Error != "" {
-					t.Fatalf("read-only %s plan = %+v", tc.launcher, p)
-				}
-				f.mu.Lock()
-				defer f.mu.Unlock()
-				if len(f.starts) != 1 || f.starts[0]["launcher"] != tc.launcher || f.starts[0]["permission_mode"] != tc.mode {
-					t.Fatalf("read-only %s start = %v", tc.launcher, f.starts)
-				}
-			})
-		})
+		checkEnginePlan(t, tc.launcher, true, "", tc.mode)
 	}
 }
 
-// A writable task starts on every engine as before, pi, cursor and agy included.
 func TestWritableTaskPlanStartsEveryEngine(t *testing.T) {
 	for _, launcher := range []string{"claude", "codex", "pi", "cursor", "agy"} {
-		t.Run(launcher, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s, f := readonlyTaskService(t)
-				f.launcherList = readonlyEngineLaunchers()
-				ctx := context.Background()
-				task := readonlyTestTask("")
-				task.Launcher, task.Readonly = launcher, false
-				if _, err := s.toolTaskPlan(ctx, "writable-chat", readonlyTaskArgs(t, task)); err != nil {
-					t.Fatal(err)
-				}
-				p := readonlyFeedPlan(t, s, "writable-chat")
-				if p.State != planOpen || p.Tasks[0].Launcher != launcher {
-					t.Fatalf("writable %s plan = %+v", launcher, p)
-				}
-				if _, err := s.startPlan(ctx, p.ID, nil, false); err != nil {
+		checkEnginePlan(t, launcher, false, "", "")
+	}
+	checkEnginePlan(t, "claude", false, "workspace", "acceptEdits")
+}
+
+func checkEnginePlan(t *testing.T, launcher string, readonly bool, capability, want string) {
+	t.Run(launcher+capability, func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s, f := readonlyTaskService(t)
+			f.launcherList = readonlyEngineLaunchers()
+			task := readonlyTestTask("")
+			task.Launcher, task.Readonly, task.Capability = launcher, readonly, capability
+			chat := "writable-chat"
+			if readonly {
+				chat = "readonly-chat"
+			}
+			if _, err := s.toolTaskPlan(t.Context(), chat, readonlyTaskArgs(t, task)); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			p := readonlyFeedPlan(t, s, chat)
+			if got := p.Tasks[0]; got.Launcher != launcher || want != "" && got.Permission != want || readonly && p.State != planStarted || !readonly && p.State != planOpen {
+				t.Fatalf("unexpected plan: %+v", p)
+			}
+			if !readonly {
+				if _, err := s.startPlan(t.Context(), p.ID, nil, false); err != nil {
 					t.Fatal(err)
 				}
 				synctest.Wait()
-				if p = readonlyFeedPlan(t, s, "writable-chat"); p.Tasks[0].Error != "" || p.Tasks[0].ErrorCode != "" {
-					t.Fatalf("writable %s task did not start: %+v", launcher, p.Tasks[0])
-				}
-				f.mu.Lock()
-				defer f.mu.Unlock()
-				if len(f.starts) != 1 || f.starts[0]["launcher"] != launcher {
-					t.Fatalf("writable %s start = %v", launcher, f.starts)
-				}
-			})
+			}
+			if got := readonlyFeedPlan(t, s, chat).Tasks[0]; got.Error != "" || got.ErrorCode != "" {
+				t.Fatalf("start failed: %+v", got)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.starts) != 1 || f.starts[0]["launcher"] != launcher || want != "" && f.starts[0]["permission_mode"] != want {
+				t.Fatalf("unexpected launch: %v", f.starts)
+			}
 		})
-	}
+	})
 }
 
 // A read-only task that reaches its start on one of them (a plan saved before #8316, a card edited to one) is refused

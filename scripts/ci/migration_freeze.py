@@ -10,7 +10,11 @@ picked by hand (NNNN_<name>.sql) collided when two lines of work took the same o
 stopped at 0561: a numbered file outside the frozen set (NUMBERED) fails, whatever the base, and
 one in it passes even against a base from before it merged.
 
-The frozen files are the .sql files directly under server/internal/db/migrations/hub and
+Controlled SQL and generation fixtures are byte-for-byte immutable. A step's track, ID, predecessor
+and cutoff stay fixed, and each track's catalog may only grow at the end. New ordinary SQL must
+sort after every cutoff already published on its track, including steps added since the branch forked.
+
+The ordinary files are the .sql files directly under server/internal/db/migrations/hub and
 server/internal/db/migrations/manager at the merge base of HEAD and the base ref. The base ref
 is --base, else CI_BASE_SHA, else the clone's default branch: origin/HEAD if it points at a
 commit, else origin/main, else origin/master. Those files are compared with the index and the
@@ -37,6 +41,19 @@ import sys
 MIGRATION_DIRS = ("server/internal/db/migrations/hub", "server/internal/db/migrations/manager")
 MIGRATIONS = "server/internal/db/migrations/"
 MIGRATION_PATH = re.compile(r"^server/internal/db/migrations/(hub|manager)/[^/]+\.sql$")
+DB = "server/internal/db/"
+CATALOG = DB + "migration_step_catalog.go"
+GENERATIONS = DB + "testdata/generations/"
+STEP_PATH = re.compile(r"^server/internal/db/step_(hub|manager)_[^/]+(?<!_test)\.go$")
+CONTROLLED_PATH = re.compile(r"^server/internal/db/migrations/(hub|manager)/controlled/[^/]+\.sql$")
+
+# Each per-step constructor declares its frozen fields first. Match the literal return, so
+# shifting a field into an expression cannot silently remove it from the comparison.
+STEP_HEADER = re.compile(
+    r'^func (\w+)\(\) ControlledMigration \{\s+return ControlledMigration\{\s+'
+    r'Track:\s*(Hub|Manager)MigrationTrack\(\),\s+ID:\s*("[^"]+"),\s+'
+    r'FromGeneration:\s*([0-9]+),\s+CutoffVersion:\s*([0-9]+),', re.M)
+TRACK_ENTRIES = re.compile(r'case (Hub|Manager)MigrationTrack\(\):\s+return \[\]ControlledMigration\{([^}]*)\}')
 NUMBERED_NAME = re.compile(r"^([0-9]{4})_")
 VERSIONED_NAME = re.compile(r"^([0-9]{4}|[0-9]{14})_")
 TIMESTAMPED = re.compile(r"^([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})_[a-z0-9_]+\.sql$")
@@ -157,13 +174,43 @@ def normalize_sql(text):
     return "".join(out)
 
 
+def catalog_entries(source):
+    return {track: [call.strip() for call in body.split(",") if call.strip()]
+            for track, body in TRACK_ENTRIES.findall(source)}
+
+
+def new_step_problems(base, view):
+    """Check new declarations now, before they become the next comparison base."""
+    catalog = catalog_entries(view.get(CATALOG, ""))
+    for path in view.keys() - base.keys():
+        if not STEP_PATH.match(path):
+            continue
+        header = STEP_HEADER.search(view[path])
+        if not header:
+            yield f"migration freeze: {path} must declare Track, ID, FromGeneration and CutoffVersion as literals"
+        elif header[1] + "()" not in catalog.get(header[2], []):
+            yield f"migration freeze: register {path} on the {header[2]} track in {CATALOG}"
+
+
+def unchanged(path, before, after):
+    if MIGRATION_PATH.match(path):
+        return normalize_sql(before) == normalize_sql(after)
+    if path == CATALOG:
+        old, new = catalog_entries(before), catalog_entries(after)
+        return all(new.get(track, [])[:len(steps)] == steps for track, steps in old.items())
+    if STEP_PATH.match(path):
+        old, new = STEP_HEADER.search(before), STEP_HEADER.search(after)
+        return old is not None and new is not None and old.groups() == new.groups()
+    return before == after
+
+
 def frozen_changes(base, current):
     """Paths in base that current deleted, renamed or edited. Extra files in current are new."""
     found = []
     for path in sorted(base):
         if path not in current:
             found.append((path, "deleted"))
-        elif normalize_sql(base[path]) != normalize_sql(current[path]):
+        elif not unchanged(path, base[path], current[path]):
             found.append((path, "edited"))
     return found
 
@@ -178,12 +225,35 @@ def changes_against(base, views):
     return [(path, kinds[path]) for path in sorted(kinds)]
 
 
+def sealed_cutoffs(base):
+    """Only published steps seal a prefix. A new step can ship with its own prerequisites."""
+    cutoffs = {}
+    for path, source in base.items():
+        if not STEP_PATH.match(path):
+            continue
+        header = STEP_HEADER.search(source)
+        if not header:
+            raise FreezeError(f"migration freeze: cannot read the published cutoff in {path}")
+        track = header[2].lower()
+        cutoffs[track] = max(cutoffs.get(track, 0), int(header[5]))
+    return cutoffs
+
+
 def addition_problems(base, views, now, frozen=NUMBERED):
-    """(path, problem) for each new path (in a view, not on the base), once: a numbered file outside the frozen set, or
-    a name that is not a timestamp a migration written now may have. problem is None for a numbered file."""
+    """Report each new ordinary migration with a sealed version or invalid name once."""
+    cutoffs = sealed_cutoffs(base)
     found = []
     for path in sorted({path for view in views for path in view if path not in base}):
+        ordinary = MIGRATION_PATH.match(path)
+        if not ordinary:
+            continue
         name = path.rsplit("/", 1)[-1]
+        track = ordinary[1]
+        cutoff = cutoffs.get(track)
+        version = VERSIONED_NAME.match(name)
+        if cutoff and version and int(version[1]) <= cutoff:
+            found.append((path, f"must be newer than the sealed {track} cutoff {cutoff}"))
+            continue
         if NUMBERED_NAME.match(name):
             if path[len(MIGRATIONS):] not in frozen:
                 found.append((path, None))
@@ -198,6 +268,8 @@ def colliding(files):
     """Paths another file of their set shares a version with."""
     by_version = {}
     for path in files:
+        if not MIGRATION_PATH.match(path):
+            continue
         folder, name = path.rsplit("/", 1)
         match = VERSIONED_NAME.match(name)
         if match:
@@ -233,16 +305,15 @@ def _default_ref(root):
     return None
 
 
-def resolve_base_commit(root, base=None, env=None):
-    """The commit whose migrations are already on the base branch (merge-base of HEAD and the ref)."""
+def resolve_base_tip(root, base=None, env=None):
+    """Resolve the published branch once for both the history and cutoff checks."""
     env = os.environ if env is None else env
     ref = base or env.get("CI_BASE_SHA") or _default_ref(root)
     if not ref:
         raise FreezeError(
             "migration freeze: no base commit (set CI_BASE_SHA, pass --base, or fetch origin: "
             "origin/HEAD, else origin/main)")
-    sha = _git(root, ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]).stdout.decode().strip()
-    return _git(root, ["merge-base", "HEAD", sha]).stdout.decode().strip()
+    return _git(root, ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]).stdout.decode().strip()
 
 
 def _blobs(root, specs):
@@ -273,12 +344,13 @@ def _blobs(root, specs):
             raise FreezeError("migration freeze: unexpected git cat-file header: " + header)
         blob = data[pos:pos + size]
         pos += size + 1
-        found[spec] = blob.decode("utf-8", "backslashreplace")
+        found[spec] = blob.decode("utf-8", "surrogateescape")
     return found
 
 
 def _matching(names):
-    return [name for name in names if MIGRATION_PATH.match(name)]
+    return [name for name in names if MIGRATION_PATH.match(name) or CONTROLLED_PATH.match(name)
+            or name.startswith(GENERATIONS) or name == CATALOG or STEP_PATH.match(name)]
 
 
 def _named_blobs(root, names, spec_for):
@@ -294,28 +366,21 @@ def _named_blobs(root, names, spec_for):
 
 
 def tree_migrations(root, commit):
-    raw = _git(root, ["ls-tree", "-r", "-z", "--name-only", commit, "--", *MIGRATION_DIRS]).stdout
+    raw = _git(root, ["ls-tree", "-r", "-z", "--name-only", commit, "--", DB]).stdout
     names = _matching(raw.decode("utf-8", "surrogateescape").split("\0"))
     return _named_blobs(root, names, lambda name: "{0}:{1}".format(commit, name))
 
 
 def index_migrations(root):
-    raw = _git(root, ["ls-files", "-z", "--", *MIGRATION_DIRS]).stdout
+    raw = _git(root, ["ls-files", "-z", "--", DB]).stdout
     names = _matching(raw.decode("utf-8", "surrogateescape").split("\0"))
     return _named_blobs(root, names, lambda name: ":" + name)
 
 
 def worktree_migrations(root):
-    found = {}
-    for directory in MIGRATION_DIRS:
-        folder = Path(root) / directory
-        if not folder.is_dir():
-            continue
-        for path in folder.iterdir():
-            rel = directory + "/" + path.name
-            if path.is_file() and MIGRATION_PATH.match(rel):
-                found[rel] = path.read_text(encoding="utf-8", errors="backslashreplace")
-    return found
+    root = Path(root)
+    names = _matching(p.relative_to(root).as_posix() for p in (root / DB).rglob("*") if p.is_file())
+    return {name: (root / name).read_bytes().decode("utf-8", "surrogateescape") for name in names}
 
 
 def describe(path, kind):
@@ -336,13 +401,16 @@ def check(root, base=None, env=None, now=None):
     """Return (commit, frozen count, violation lines). Raises FreezeError when the base cannot be resolved."""
     root = Path(root)
     now = datetime.now(timezone.utc) if now is None else now
-    commit = resolve_base_commit(root, base, env)
+    tip = resolve_base_tip(root, base, env)
+    commit = _git(root, ["merge-base", "HEAD", tip]).stdout.decode().strip()
     base_files = tree_migrations(root, commit)
     views = [index_migrations(root), worktree_migrations(root)]
     renamable = colliding(base_files)
     violations = [describe(path, kind) for path, kind in changes_against(base_files, views)
                   if not (kind == "deleted" and path in renamable)]
-    violations += [describe_addition(path, problem) for path, problem in addition_problems(base_files, views, now)]
+    published = base_files if tip == commit else tree_migrations(root, tip)
+    violations += [describe_addition(path, problem) for path, problem in addition_problems(published, views, now)]
+    violations += sorted({line for view in views for line in new_step_problems(base_files, view)})
     return commit, len(base_files), violations
 
 

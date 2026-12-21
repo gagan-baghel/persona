@@ -23,19 +23,12 @@ const (
 	cursorDefaultPermissionModeField   = "cursor_default_permission_mode"
 )
 
-var cursorDefaultPermissionModes = proto.PermissionModeSetOf(
-	proto.ModeDefault,
-	"acceptEdits",
-	proto.ModePlan,
-	proto.ModeBypass,
-)
-
 func normalizeCursorDefaultPermissionMode(mode string) (string, error) {
 	mode = strings.TrimSpace(mode)
 	if mode == "" {
 		return proto.ModeBypass, nil
 	}
-	if !cursorDefaultPermissionModes.Has(mode) {
+	if !PermissionModeSupported("cursor", 0, mode) {
 		return "", fmt.Errorf("unsupported Cursor permission mode: %s", mode)
 	}
 	return mode, nil
@@ -53,7 +46,7 @@ func (c *Component) CursorDefaultPermissionMode(ctx context.Context) string {
 	if err != nil {
 		return proto.ModeBypass
 	}
-	if mode := strings.TrimSpace(saved["cursor"]); cursorDefaultPermissionModes.Has(mode) {
+	if mode := strings.TrimSpace(saved["cursor"]); mode != "" && PermissionModeSupported("cursor", 0, mode) {
 		return mode
 	}
 	return proto.ModeBypass

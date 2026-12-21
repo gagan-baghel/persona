@@ -1,6 +1,10 @@
 package assistantwire
 
-import "github.com/nwverse/persona/server/internal/proto"
+import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
 // A2ASessionPeer is one discoverable A2A peer session as the a2a_sessions tool returns it.
 // It is the wire/contract shape shared by the assistant root discovery projection and the
@@ -16,6 +20,9 @@ type A2ASessionPeer struct {
 	// Space is the peer conversation's Space slug (empty for ordinary/main conversations),
 	// used by the default Space scope of a2a_sessions.
 	Space string `json:"space,omitempty"`
+	// UpdatedAt and MachineOffline are local ordering hints for a2adirectory and never go on the wire.
+	UpdatedAt      time.Time `json:"-"`
+	MachineOffline bool      `json:"-"`
 }
 
 // A2ASessionStatus is a peer session's status as its node reports it (proto.Session's status: herdr's agent states,

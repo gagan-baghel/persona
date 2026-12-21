@@ -3,10 +3,11 @@
 // among them, where they are by default unless named; the edits (move, drop, hide, widen) and what an arrangement
 // writes (lib/overview-edit.ts).
 import { describe, expect, it } from "vitest";
-import { ALWAYS_SHOWN, arrangeOverview, entryKey, halvesPaired, keepSections, overviewRuns, readOverview, SECTIONS, type ArrangedCard, type OverviewEntry } from "./overview-cards";
+import { ALWAYS_SHOWN, halvesPaired, keepSections, overviewRuns, readOverview, SECTIONS, type ArrangedCard, type OverviewEntry } from "./overview-cards";
+import { arrangeOverview, entryKey } from "./overview-card-more";
 import { changeEntry, dropEntry, entriesOf, moveEntry, OVERVIEW_MOST, written } from "./overview-edit";
 
-const card = (extension: string, id: string) => ({ extension, id, title: id });
+const card = (extension: string, id: string) => ({ extension, id, title: id, placement: "overview_card" });
 // the hub's order: by extension, then the manifest's
 const HUB = [card("example-gateway", "today"), card("example-quota", "left"), card("example-today", "needs"), card("example-today", "agenda")];
 const keys = (list: { key: string }[]) => list.map((c) => c.key);
@@ -24,6 +25,24 @@ describe("arrangeCards", () => {
     expect(keys(out)).toEqual(["example-gateway/today", "example-quota/left", "example-today/needs", "example-today/agenda"]);
     expect(out.every((c) => !c.hidden && c.span === "half")).toBe(true);
     expect(out[0].card).toBe(HUB[0]);
+  });
+
+  it("keeps new Core cards hidden with no prefs, cards-only hubs, section edits and explicit Reset", () => {
+    const optional = { extension: "example", id: "optional" };
+    const reserved = { extension: "-pages", id: "future", placement: "overview_card" };
+    const chosen = { extension: "-pages", id: "g_0123456789abcdef", placement: "overview_card" };
+    const catalog = [HUB[0], optional, reserved, chosen];
+    for (const prefs of [readOverview(undefined), [HUB[0]], [section("tokens")], keepSections([optional], [])]) {
+      const cards = arrangeCards(catalog, prefs);
+      expect(cards.find((c) => c.card === optional)?.hidden).toBe(true);
+      expect(cards.find((c) => c.card === reserved)?.hidden).toBe(true);
+      expect(cards.find((c) => c.card === chosen)?.hidden).toBe(false);
+    }
+    const edited = arrangeOverview(catalog, [HUB[0]]);
+    const next = written(edited, changeEntry(entriesOf(edited), entryKey(optional), { hidden: false, span: "full" }), [HUB[0]]);
+    expect(next.some((e) => "section" in e)).toBe(false);
+    expect(arrangeCards(catalog, next).find((c) => c.card === optional)).toMatchObject({ hidden: false, span: "full" });
+    expect(arrangeCards(catalog, [{ ...chosen, hidden: true }]).find((c) => c.card === chosen)?.hidden).toBe(true);
   });
 
   it("the named cards in their place, hidden and wide as chosen; the others after them in the hub's order", () => {

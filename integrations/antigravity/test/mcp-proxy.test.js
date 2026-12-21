@@ -23,7 +23,7 @@ function storedVersion(marker) {
 }
 
 /** The proxy in front of the fake server, with a call(method, params) that resolves to the response. */
-function proxied(t, tools, { proxy = PROXY, proxyArgs = [] } = {}) {
+function proxied(t, tools, { proxy = PROXY, proxyArgs = [], nodeArgs = [] } = {}) {
   const args = []
   if (tools) {
     const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-proxy-'))
@@ -31,7 +31,9 @@ function proxied(t, tools, { proxy = PROXY, proxyArgs = [] } = {}) {
     args.push(join(dir, 'tools.json'))
     writeFileSync(args[0], JSON.stringify(tools))
   }
-  const proc = spawn(process.execPath, [proxy, ...proxyArgs, process.execPath, FAKE, ...args], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const proc = spawn(process.execPath, [...nodeArgs, proxy, ...proxyArgs, process.execPath, FAKE, ...args], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
   t.after(() => proc.kill())
   const waiting = new Map()
   createInterface({ input: proc.stdout }).on('line', (line) => {
@@ -82,6 +84,67 @@ describe('MCP proxy (#7333)', { timeout: 15_000 }, () => {
     assert.deepEqual(late.result, fresh.result)
     const routed = await call('tools/call', { name: 'persona_call', arguments: args })
     assert.deepEqual(JSON.parse(routed.result.content[0].text), { name: 'persona_call', args })
+  })
+
+  it('retires a cached proxy without writing its exit into the replacement receipt', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    writeFileSync(receipt, '')
+    const { call, proc } = proxied(t, null, { proxyArgs: ['--receipt', receipt] })
+    await call('tools/list', {})
+    assert.equal(readFileSync(receipt, 'utf8'), proc.pid + '\n')
+    const exited = once(proc, 'exit')
+    rmSync(receipt)
+    writeFileSync(receipt, 'replacement\n')
+    await exited
+    assert.equal(readFileSync(receipt, 'utf8'), 'replacement\n')
+  })
+
+  it('discovers tools and retires the proxy when file watcher capacity is exhausted', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    writeFileSync(receipt, '')
+    // Fail only the proxy's watch call. Exhausting the host limit would disrupt unrelated tests and processes.
+    const noWatchCapacity = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      fs.watch = () => { throw Object.assign(new Error('no watch instances available'), { code: 'EMFILE' }) }
+      syncBuiltinESMExports()
+    `
+    const { call, proc } = proxied(t, null, {
+      proxyArgs: ['--receipt', receipt],
+      nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(noWatchCapacity)],
+    })
+    const exited = once(proc, 'exit')
+    const listed = await Promise.race([
+      call('tools/list', {}),
+      exited.then(([code, signal]) => assert.fail(`proxy exited before listing tools (${code ?? signal})`)),
+    ])
+    assert.ok(listed.result.tools.length > 0)
+    assert.equal(readFileSync(receipt, 'utf8'), proc.pid + '\n')
+
+    rmSync(receipt)
+    writeFileSync(receipt, 'replacement\n')
+    assert.deepEqual(await exited, [0, null])
+    assert.equal(readFileSync(receipt, 'utf8'), 'replacement\n')
+  })
+
+  it('exits at once when its receipt is already gone, so agy starts a fresh proxy on the next preload (#34063)', async (t) => {
+    // agy starts the proxy for a resume the companion already gave up on (its 30 s ACP timeout) and whose receipt it
+    // removed. A proxy left running without a receipt is reused by agy for every later resume of the session and never
+    // confirms one, so each of them failed with discovery_unconfirmed.
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    const { proc } = proxied(t, null, { proxyArgs: ['--receipt', receipt] })
+    const [code] = await Promise.race([
+      once(proc, 'exit'),
+      new Promise((resolve) => setTimeout(() => resolve(['still running']), 3_000).unref()),
+    ])
+    assert.equal(code, 1)
+    assert.equal(existsSync(receipt), false, 'the proxy never creates the receipt the companion owns')
   })
 
   it('keeps a fresh empty catalog and its receipt when an older compact reply arrives late', async (t) => {
@@ -823,5 +886,42 @@ describe('MCP proxy oversized tool-result head+tail guard (#26422)', { timeout: 
     const bigSearch = JSON.stringify({ tools: [{ name: 'x', description: 'y'.repeat(12000), inputSchema: {} }], more: 0 })
     const searchRes = await call('tools/call', { name: 'persona_tools_search', arguments: { raw_text: bigSearch } })
     assert.equal(searchRes.result.content[0].text, bigSearch)
+  })
+})
+
+describe('MCP proxy lowers a read budget above its result cap (#31561)', { timeout: 15_000 }, () => {
+  it('sends a max_bytes the guard would not cut again and says so before the result', async (t) => {
+    const inputSchema = { type: 'object', properties: { id: { type: 'string' }, max_bytes: { type: 'integer' } } }
+    const tools = [
+      { name: 'conversation_read', description: 'Read a conversation', inputSchema },
+      { name: 'todo_create', description: 'Add a to-do', inputSchema },
+      { name: 'persona_tool_call', description: 'Invoke a deferred tool', inputSchema: { type: 'object', properties: {} } },
+    ]
+    const { call } = proxied(t, tools)
+    await call('tools/list', {})
+    const note = '[max_bytes 35000 lowered to 9000: this runtime keeps at most 9600 bytes of a tool result.]\n'
+    const echoed = (res) => {
+      const text = res.result.content[0].text
+      assert.ok(text.startsWith(note), `the note is not first: ${text}`)
+      return JSON.parse(text.slice(note.length))
+    }
+
+    const direct = await call('tools/call', { name: 'conversation_read', arguments: { id: 'c1', max_bytes: 35000 } })
+    assert.deepEqual(echoed(direct), { name: 'conversation_read', args: { id: 'c1', max_bytes: 9000 } })
+
+    const folded = await call('tools/call', {
+      name: 'persona_tool_call',
+      arguments: { name: 'conversation_read', arguments: { id: 'c1', max_bytes: 35000, turns: 10 } },
+    })
+    assert.deepEqual(echoed(folded), {
+      name: 'persona_tool_call',
+      args: { name: 'conversation_read', arguments: { id: 'c1', max_bytes: 9000, turns: 10 } },
+    })
+
+    // A budget the guard keeps, and a max_bytes on a tool that does not size its own result, pass unchanged.
+    const within = await call('tools/call', { name: 'conversation_read', arguments: { id: 'c1', max_bytes: 9000 } })
+    assert.deepEqual(JSON.parse(within.result.content[0].text), { name: 'conversation_read', args: { id: 'c1', max_bytes: 9000 } })
+    const other = await call('tools/call', { name: 'todo_create', arguments: { id: 'c1', max_bytes: 35000 } })
+    assert.deepEqual(JSON.parse(other.result.content[0].text), { name: 'todo_create', args: { id: 'c1', max_bytes: 35000 } })
   })
 })

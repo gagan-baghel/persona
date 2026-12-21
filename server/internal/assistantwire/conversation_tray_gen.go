@@ -11,7 +11,7 @@ type ConversationTray struct {
 	Rev int `json:"rev"`
 	// When the manager sorted the tray, in Unix milliseconds: only to say how old a kept tray is, never a reason to draw
 	// it differently.
-	AsOf    int                     `json:"as_of"`
+	AsOf    int64                   `json:"as_of"`
 	Entries ConversationTrayEntries `json:"entries"`
 }
 

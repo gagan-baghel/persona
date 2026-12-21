@@ -25,6 +25,8 @@ struct HubUpdateDeps {
         var target: String?
         var partition: HubUpdatePresentation.AffectedClientPartition
         var summary: String
+        var selfLockWarning: String?
+        var affectsInitiatingClient: Bool { selfLockWarning != nil }
         var id: String { token }
 
         init(status: HubUpdateStatus, token: String, now: Bool, target: String?) {
@@ -38,10 +40,12 @@ struct HubUpdateDeps {
                 newlyIncompatible: upgrade?.newlyIncompatibleCount ?? 0,
                 previouslyIncompatible: upgrade?.previouslyIncompatibleCount ?? 0
             )
+            self.selfLockWarning = HubUpdatePresentation.initiatingClientLockoutWarning(for: status)
         }
     }
 
     private(set) var status: HubUpdateStatus?
+    private(set) var latestNotes: String?
     private(set) var affectedClientsPartition = HubUpdatePresentation.AffectedClientPartition(visible: [], collapsed: [])
     private(set) var riskBanner: HubUpdatePresentation.UpgradeRiskBanner?
     private(set) var history: [HubUpdateRecord] = []
@@ -58,6 +62,7 @@ struct HubUpdateDeps {
     private var cancelInFlight = false
     @ObservationIgnored private let deps: HubUpdateDeps
     @ObservationIgnored private var checkSeq = 0
+    @ObservationIgnored private var checkTask: Task<HubUpdateStatus, Error>?
     /// A status applied while a request is in flight takes precedence over its reply.
     @ObservationIgnored private var statusRevision = 0
     /// Monotonic tag for history writes: a slower, earlier GET must not overwrite a newer reload's snapshot.
@@ -110,6 +115,7 @@ struct HubUpdateDeps {
         let needsAuthorizedDetails = fromEvent && next.hasClientCompatWarning && next.upgrade?.affectedClients.isEmpty == true
         statusRevision += 1
         status = next
+        latestNotes = HubUpdatePresentation.releaseNotes(for: next)
         affectedClientsPartition = HubUpdatePresentation.partitionAffectedClients(next.upgrade?.affectedClients ?? [])
         riskBanner = HubUpdatePresentation.upgradeRiskBanner(for: next)
         if next.isHardBlocked || !next.hasClientCompatWarning {
@@ -130,23 +136,35 @@ struct HubUpdateDeps {
     func check(preview: Bool = false, expectedSource: String? = nil) async {
         guard !savingSource, let api = deps.api() else { return }
         let expectedSource = expectedSource ?? status.map { $0.source ?? "release" }
-        checkSeq += 1
+        supersedeCheck()
         let seq = checkSeq
         checking = true
-        defer { if checkSeq == seq { checking = false } }
+        let task = Task { try await api.checkHubUpdate(preview: preview) }
+        checkTask = task
+        defer {
+            if checkSeq == seq {
+                checkTask = nil
+                checking = false
+            }
+        }
         do {
-            let next = try await api.checkHubUpdate(preview: preview)
+            let next = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            try Task.checkCancellation()
             guard checkSeq == seq else { return }
             if let expectedSource, (status?.source ?? "release") != expectedSource || (next.source ?? "release") != expectedSource { return }
             if status?.working == true && !next.working { return }
             apply(next)
         } catch {
-            if checkSeq == seq && (expectedSource == nil || expectedSource == (status?.source ?? "release")) { deps.report(error) }
+            if !error.isCancellation && checkSeq == seq && (expectedSource == nil || expectedSource == (status?.source ?? "release")) {
+                deps.report(error)
+            }
         }
     }
 
-    private func supersedeCheck() {
+    fileprivate func supersedeCheck() {
         checkSeq += 1
+        checkTask?.cancel()
+        checkTask = nil
         checking = false
     }
 
@@ -241,11 +259,13 @@ struct HubUpdateDeps {
     func setSource(_ next: HubUpdateSource) async {
         guard !savingSource, let api = deps.api() else { return }
         supersedeCheck()
+        let seq = checkSeq
         savingSource = true
         let updated: HubUpdateStatus
         do {
             defer { savingSource = false }
             updated = try await api.setHubUpdate(source: next)
+            guard seq == checkSeq else { return }
             apply(updated)
         } catch {
             deps.report(error)
@@ -329,7 +349,18 @@ enum HubUpdatePresentation {
         var title: String
         var message: String
         var autoPausedMessage: String?
+        var selfLockWarning: String? = nil
+        var notes: String? = nil
         var checks: [UpgradeCheckRow]
+    }
+
+    static func releaseNotes(for status: HubUpdateStatus) -> String? {
+        trimmedNonEmpty(status.latest?.notes)
+    }
+
+    static func initiatingClientLockoutWarning(for status: HubUpdateStatus) -> String? {
+        guard status.affectsInitiatingClient else { return nil }
+        return String(localized: "This device will disconnect after the upgrade and can't roll back. Update the Persona app on this device first.")
     }
 
     static func showsSourcePicker(_ status: HubUpdateStatus) -> Bool {
@@ -432,7 +463,14 @@ enum HubUpdatePresentation {
                 ?? (isRecovery
                     ? String(localized: "The Persona server has an unfinished update that needs recovery on the server machine before another update can start.")
                     : String(localized: "This update can't be installed right now. Resolve the blocking checks below and try again."))
-            return UpgradeRiskBanner(kind: .hardBlock, title: title, message: message, autoPausedMessage: nil, checks: checks)
+            return UpgradeRiskBanner(
+                kind: .hardBlock,
+                title: title,
+                message: message,
+                autoPausedMessage: nil,
+                notes: releaseNotes(for: status),
+                checks: checks
+            )
         }
         guard status.hasClientCompatWarning else { return nil }
         let newly = status.upgrade?.newlyIncompatibleCount ?? 0
@@ -446,6 +484,7 @@ enum HubUpdatePresentation {
             title: String(localized: "Some Devices Need an App Update"),
             message: message,
             autoPausedMessage: autoPaused,
+            selfLockWarning: initiatingClientLockoutWarning(for: status),
             checks: []
         )
     }
@@ -769,6 +808,7 @@ struct HubSettingsPage: View {
         }
         // Before the version was read, pulling down reads it again (a check needs a hub that answered).
         .refreshable { if model.status == nil { await model.load() } else { await model.check() } }
+        .onDisappear { model.supersedeCheck() }
         .onChange(of: app.hubUpdate) { _, s in
             if let s, s != model.status { model.apply(s, fromEvent: true) }
         }
@@ -857,7 +897,14 @@ struct HubSettingsPage: View {
                             .lineLimit(2)
                             .accessibilityIdentifier("hub.latestMeta")
                     }
-                    if let notes = l.notes, !notes.isEmpty { Text(notes).font(Theme.Font.secondary).foregroundStyle(.secondary) }
+                    if let notes = model.latestNotes {
+                        Text(notes)
+                            .font(Theme.Font.secondary)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("hub.latestNotes")
+                    }
                     if l.bad {
                         Label("This version failed to start last time and was rolled back; auto-update won't install it again.", systemImage: Theme.Icon.error)
                             .font(Theme.Font.secondary).foregroundStyle(Theme.caution)
@@ -934,6 +981,15 @@ struct HubSettingsPage: View {
                 }
                 .padding(.top, Theme.Space.xxs)
             }
+            if let notes = banner.notes {
+                Text(notes)
+                    .font(Theme.Font.secondary)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.top, Theme.Space.xxs)
+                    .accessibilityIdentifier("hub.upgrade.hardBlockNotes")
+            }
         }
         .padding(.vertical, Theme.Space.xxs)
         .accessibilityIdentifier("hub.upgrade.hardBlock")
@@ -942,6 +998,24 @@ struct HubSettingsPage: View {
     @ViewBuilder private func clientCompatWarningBlock(_ banner: HubUpdatePresentation.UpgradeRiskBanner,
                                                        partition: HubUpdatePresentation.AffectedClientPartition) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            if let selfLockWarning = banner.selfLockWarning {
+                HStack(alignment: .top, spacing: Theme.Space.s) {
+                    ThemedIcon(Theme.Icon.critical)
+                        .foregroundStyle(Theme.danger)
+                        .padding(.top, Theme.Space.xxs)
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text("This Device Will Disconnect")
+                            .font(Theme.Font.secondaryStrong)
+                            .foregroundStyle(Theme.danger)
+                        Text(selfLockWarning)
+                            .font(Theme.Font.secondary)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("hub.upgrade.selfLockWarning")
+            }
             HStack(alignment: .top, spacing: Theme.Space.s) {
                 ThemedIcon(Theme.Icon.error)
                     .foregroundStyle(Theme.caution)
@@ -1333,6 +1407,28 @@ private struct HubClientCompatConfirmSheet: View {
         let partition = confirmation.partition
         NavigationStack {
             SettingsForm {
+                if let selfLockWarning = confirmation.selfLockWarning {
+                    Section {
+                        HStack(alignment: .top, spacing: Theme.Space.s) {
+                            ThemedIcon(Theme.Icon.critical)
+                                .foregroundStyle(Theme.danger)
+                                .padding(.top, Theme.Space.xxs)
+                            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                                Text("This Device Will Disconnect")
+                                    .font(Theme.Font.bodyStrong)
+                                    .foregroundStyle(Theme.danger)
+                                Text(selfLockWarning)
+                                    .font(Theme.Font.secondary)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, Theme.Space.xxs)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("hub.compatConfirm.selfLockWarning")
+                    }
+                }
+
                 Section {
                     HStack(alignment: .top, spacing: Theme.Space.s) {
                         ThemedIcon(Theme.Icon.errorFilled)
@@ -1412,6 +1508,13 @@ private struct HubClientCompatConfirmSheet: View {
 /// Auto-update is on (once), a newer version when auto-update is off, an update under way, one that went back, or that the
 /// hub or the app is too old. No dialog; a tap opens the hub page.
 struct HubNoticeRow: View {
+    enum ActionKind: Equatable {
+        case none
+        case autoOn
+        case review
+        case update
+    }
+
     @Environment(AppModel.self) private var model
     @State private var page = false
 
@@ -1419,11 +1522,11 @@ struct HubNoticeRow: View {
         if let notice = model.hubNotice {
             HStack(spacing: Theme.Space.s) {
                 Group {
-                    if case .updating = notice { ProgressView().controlSize(.mini) } else { ThemedIcon(symbol(notice)) }
+                    if case .updating = notice { ProgressView().controlSize(.mini) } else { ThemedIcon(Self.symbol(notice)) }
                 }
-                .foregroundStyle(tint(notice))
+                .foregroundStyle(Self.tint(notice))
                 .scaledFrame(width: Theme.Size.iconS)
-                Text(text(notice)).foregroundStyle(.secondary).lineLimit(2)
+                Text(Self.text(notice)).foregroundStyle(.secondary).lineLimit(2)
                 Spacer(minLength: Theme.Space.s)
                 actions(notice).buttonStyle(.borderless) // in a list row: each button takes only its own taps
             }
@@ -1440,40 +1543,76 @@ struct HubNoticeRow: View {
         SheetClose { page = false }
     }
 
-    private func text(_ n: HubNotice) -> String {
+    static func text(_ n: HubNotice) -> String {
         switch n {
         case .appTooOld: String(localized: "This app is too old for this hub. Update it in TestFlight")
         case .hubTooOld: String(localized: "The hub is out of date; some features won't work")
         case .updating(let what): String(localized: "Hub updating: \(what)")
         case .rolledBack(let why, _): why
         case .autoOn: String(localized: "The hub updates itself when idle")
+        case .upgradeBlocked(let v, _):
+            v.isEmpty
+                ? String(localized: "Persona server update blocked")
+                : String(localized: "Persona server update blocked: \(v)")
+        case .clientCompatPaused(let v, _, let count):
+            if count == 1 {
+                String(localized: "Auto-update to \(v) paused: 1 older app needs an update")
+            } else if count > 1 {
+                String(localized: "Auto-update to \(v) paused: \(count) older apps need an update")
+            } else {
+                String(localized: "Auto-update to \(v) paused: older apps need an update first")
+            }
+        case .clientCompatWarning(let v, _, let count):
+            if count == 1 {
+                String(localized: "Update 1 older app before upgrading to \(v)")
+            } else if count > 1 {
+                String(localized: "Update \(count) older apps before upgrading to \(v)")
+            } else {
+                String(localized: "Update older apps before upgrading to \(v)")
+            }
         case .available(let v, _): String(localized: "Hub update available: \(v)")
         case .newImage(let v): String(localized: "New hub image: \(v)")
         }
     }
 
-    private func symbol(_ n: HubNotice) -> String {
+    static func isWarning(_ n: HubNotice) -> Bool {
         switch n {
-        case .appTooOld, .hubTooOld, .rolledBack: Theme.Icon.error
-        default: Theme.Icon.hubUpdate
+        case .appTooOld, .hubTooOld, .rolledBack, .upgradeBlocked, .clientCompatPaused, .clientCompatWarning:
+            true
+        case .updating, .autoOn, .available, .newImage:
+            false
         }
     }
 
-    private func tint(_ n: HubNotice) -> Color {
+    static func symbol(_ n: HubNotice) -> String {
+        isWarning(n) ? Theme.Icon.error : Theme.Icon.hubUpdate
+    }
+
+    static func tint(_ n: HubNotice) -> Color {
+        isWarning(n) ? Theme.caution : Theme.accent
+    }
+
+    static func actionKind(_ n: HubNotice) -> ActionKind {
         switch n {
-        case .appTooOld, .hubTooOld, .rolledBack: Theme.caution
-        default: Theme.accent
+        case .autoOn: .autoOn
+        case .upgradeBlocked, .clientCompatPaused, .clientCompatWarning: .review
+        case .available: .update
+        case .rolledBack, .hubTooOld, .newImage, .appTooOld, .updating: .none
         }
     }
 
     @ViewBuilder private func actions(_ n: HubNotice) -> some View {
-        switch n {
+        switch Self.actionKind(n) {
         case .autoOn:
             Button(String(localized: "action.turnOff", defaultValue: "Turn Off")) { Task { await HubUpdateModel().setAuto(false) } }.lineLimit(1).accessibilityIdentifier("hubNotice.autoOff")
             Button("OK [Recordings Section de32e2]") { Task { await HubUpdateModel().noticeSeen() } }.lineLimit(1).accessibilityIdentifier("hubNotice.seen")
-        case .available:
-            Button("Update [Hub Update Views 3055a0]") {
-                if model.hubUpdate?.hasClientCompatWarning == true {
+        case .review, .update:
+            let isReview = Self.actionKind(n) == .review
+            let title = isReview
+                ? String(localized: "Review [Hub Update Views]")
+                : String(localized: "Update [Hub Update Views 3055a0]")
+            Button(title) {
+                if isReview || model.hubUpdate?.hasClientCompatWarning == true || model.hubUpdate?.isHardBlocked == true {
                     page = true
                 } else {
                     Task {
@@ -1481,12 +1620,13 @@ struct HubNoticeRow: View {
                         if !started { page = true }
                     }
                 }
-            }.lineLimit(1).accessibilityIdentifier("hubNotice.update")
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .accessibilityIdentifier(isReview ? "hubNotice.review" : "hubNotice.update")
             dismiss(n)
-        case .rolledBack, .hubTooOld, .newImage: // a Docker hub's new image: the page has the command to run
+        case .none:
             dismiss(n)
-        case .appTooOld, .updating:
-            EmptyView()
         }
     }
 

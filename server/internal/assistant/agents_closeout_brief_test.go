@@ -291,7 +291,7 @@ func TestGoldenAssistantSnapshotCloseout(t *testing.T) {
 		report = append(report, assistantwire.SessionWork{MachineID: "server", SessionID: sid, Work: w})
 	}
 	s.fleetTakeSnapshot(Snapshot{Work: &WorkReport{On: true, Sessions: report}})
-	res := s.Context(context.Background(), ContextParams{SessionID: "side-session"})
+	res := s.Context(context.Background(), ContextParams{SessionID: "side-session", Cwd: "/code/demo"})
 	head := regexp.MustCompile(`^- 现在：\d{4}-\d\d-\d\d 周[日一二三四五六] \d\d:\d\d（([^）]+)）\n`)
 	m := head.FindStringSubmatch(res.Text)
 	if m == nil {

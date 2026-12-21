@@ -19,7 +19,7 @@ vi.hoisted(() => {
 import { connect, reset } from "../lib/store";
 import type { Session } from "../lib/types";
 import { SESSION_LIST_STYLE } from "../ui/list-metrics";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class FakeSocket {

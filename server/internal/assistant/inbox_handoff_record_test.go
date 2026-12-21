@@ -92,7 +92,7 @@ func TestInboxRecordOfferedConversationCanWriteBack(t *testing.T) {
 	h.Service.devs = d
 	machine, _ := h.Service.fleetMachine("server")
 	d.setSessions(machine.ID, []proto.Session{{SessionID: "side-chat", Cwd: machine.assistantCwd(), Title: "Project notes", Status: proto.StatusIdle}})
-	offers := h.Service.inboxHandoffOffers(t.Context(), it, "en", false)
+	offers, _ := h.Service.inboxHandoffOffers(t.Context(), it, "en", nil)
 	if len(offers.Conversations) != 1 {
 		t.Fatalf("expected an existing conversation, got %+v", offers.Conversations)
 	}

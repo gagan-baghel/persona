@@ -27,6 +27,9 @@ internal fun InboxItemRow(record: InboxRecord, repository: InboxRepository, navi
     onMute: (InboxMuteOption) -> Unit = {},
     onRule: (InboxMuteOption) -> Unit = {},
     selection: InboxRowSelection? = null,
+    activeFolder: String = "",
+    foldersVisible: Boolean = false,
+    onMoveFolder: (() -> Unit)? = null,
 ) {
     val item = record.item
     val summary = item.summary?.takeIf { it.isNotBlank() }
@@ -48,9 +51,16 @@ internal fun InboxItemRow(record: InboxRecord, repository: InboxRepository, navi
     val rowTags = listOfNotNull(threadState?.let { stringResource(inboxThreadStateLabelRes(it)) })
     val doneLabel = stringResource(if (effectiveDone) R.string.inbox_move_back else R.string.inbox_done)
     val handOffLabel = stringResource(R.string.inbox_hand_to_ai)
+    val moveFolderLabel = item.folder?.takeIf { it.isNotEmpty() }
+        ?.let { stringResource(R.string.inbox_folders_move_from, it) }
+        ?: stringResource(R.string.inbox_folders_move_menu)
+    val folderBadgePath = item.folder?.takeIf { rowFolderBadge(it, activeFolder, foldersVisible) != null }
     if (menu) JActionSheet(title = item.title, onDismiss = { menu = false }, actions = buildList {
         add(JAction(doneLabel, doneIcon(effectiveDone), enabled = !busy, onClick = onDone))
         if (!record.isAssistantRow) add(JAction(handOffLabel, PhIcons.Robot, onClick = onHandOff))
+        onMoveFolder?.let { move ->
+            add(JAction(moveFolderLabel, PersonaIcons.folder, enabled = !busy, onClick = move))
+        }
         // What the item can be muted by, the name with each (iOS `rowMenu`): its repository, chat or sender; then a rule for each.
         addAll(muteAndRuleActions(res, record, onMute, onRule))
     })
@@ -100,6 +110,7 @@ internal fun InboxItemRow(record: InboxRecord, repository: InboxRepository, navi
                     ?: record.localStatus?.let { InboxLocalStatus(it) }
                 // Meta carries a recognized shared state; without one, the old mark still has its own place below it.
                 if (nowText == null) oldMark?.let { EventRowMark(it) }
+                folderBadgePath?.let { InboxRowFolderBadge(it) }
                 taskProgress?.let { InboxRowTaskProgressLine(it) }
                 if (!effectiveDone && LocalMailAccess.current.offersReply(record)) AgentDraftCard(record, composers, navigator, repository = repository)
             })

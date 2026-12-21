@@ -39,5 +39,6 @@
   "direction_archive_confirm": "确认归档方向",
   "direction_archive_confirm_detail": "归档会先结束该方向，进行中的任务会尝试交回主对话跟进。",
   "move_to_direction": "移到方向…",
+  "direction_settings": "方向归属…",
   "open_in_new_tab": "在新标签页打开"
 }

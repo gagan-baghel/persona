@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_integ_v2_conflict_title">別の場所で変更されました</string>
+    <string name="settings_integ_v2_conflict_channel_body">このチャンネルの設定は別の端末で更新されたため、まだ保存されていません。下書きは保持されています。</string>
+    <string name="settings_integ_v2_conflict_extension_body">この拡張機能の設定は別の端末で更新されたため、まだ保存されていません。下書きは保持されています。</string>
+    <string name="settings_integ_v2_conflict_latest_loaded">最新の設定を読み込みました。下書きは保持されています。変更を適用するか、最新の設定を使えます。</string>
+    <string name="settings_integ_v2_conflict_reload_keep">再読み込み（下書き保持）</string>
+    <string name="settings_integ_v2_conflict_apply_mine">自分の変更を適用</string>
+    <string name="settings_integ_v2_conflict_use_latest">下書きを破棄して最新を使う</string>
+    <string name="settings_integ_v2_conflict_draft_badge">下書き保持中</string>
+    <string name="settings_integ_v2_projection_degraded">一部の連携ソースを読み込めませんでした。更新または再試行してください。</string>
+    <string name="settings_integ_v2_projection_scope_error">連携の所属アシスタントを確認できませんでした。再試行してください。</string>
+    <string name="settings_integ_v2_projection_load_failed">連携一覧を読み込めませんでした。</string>
+    <string name="settings_integ_v2_state_available">利用可能</string>
+    <string name="settings_integ_v2_state_module_off">モジュールオフ</string>
+    <string name="settings_integ_v2_state_needs_setup">設定が必要</string>
+    <string name="settings_integ_v2_state_disabled">無効</string>
+    <string name="settings_integ_v2_state_read_only">読み取り専用</string>
+    <string name="settings_integ_v2_state_unavailable">利用不可</string>
+    <string name="settings_integ_v2_reason_not_connected">未接続</string>
+    <string name="settings_integ_v2_reason_runtime_error">動作エラー</string>
+    <string name="settings_integ_v2_reason_read_failed">状態を読み込めません</string>
+    <string name="settings_integ_v2_reason_managed_elsewhere">別の場所で管理</string>
+    <string name="settings_integ_v2_reason_rate_limited">レート制限中</string>
+    <string name="settings_integ_v2_reason_incompatible">非対応</string>
+    <string name="settings_integ_v2_reason_not_configured">未設定</string>
+    <string name="settings_integ_v2_reason_signed_out">サインアウト中</string>
+    <string name="settings_integ_v2_reason_no_permission">権限が必要</string>
+    <string name="settings_integ_v2_sub_alert_summary">%1$d 件の購読アラート · %2$s</string>
+    <string name="settings_integ_v2_sub_alert_count">%1$d 件の購読アラート</string>
+    <string name="settings_integ_v2_rel_ambiguous_owner">複数の連携に重複して所属しています</string>
+    <string name="settings_integ_v2_rel_owner_missing">所有元の連携が見つかりません</string>
+    <string name="settings_integ_v2_rel_owner_unavailable">所有元の連携が利用できません</string>
+    <string name="settings_integ_v2_rel_owner_conflict">連携の所有関係が競合しています</string>
+    <string name="settings_integ_v2_channel_applied">変更を最新の設定に適用しました</string>
+    <string name="settings_integ_v2_channel_discarded">最新のチャンネル設定を読み込みました</string>
+    <string name="settings_integ_v2_extension_discarded">最新の拡張機能設定を読み込みました</string>
+</resources>

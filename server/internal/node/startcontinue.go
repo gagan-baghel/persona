@@ -50,7 +50,7 @@ func (n *Node) startContinue(ctx context.Context, id, choice string) (*proto.Ses
 		return nil, err
 	}
 	// One answer at a time per tab, and none while another request takes the tab for a start of its own (start.keys).
-	unlock := n.typing.lock(workAgentPaneLockPrefix + pane)
+	unlock := n.execution().Writes().Take(workAgentPaneLockPrefix + pane)
 	defer unlock()
 	if again, _ := n.starts.failed(id); again != failed { // an answer before this one started it again
 		return nil, errStartNotWaiting
@@ -91,7 +91,7 @@ func (n *Node) startAnswer(ctx context.Context, pane, line, choice string) (type
 	if err != nil {
 		return false, err
 	}
-	unlock := n.typing.lock(workAgentPaneLockPrefix + pane)
+	unlock := n.execution().Writes().Take(workAgentPaneLockPrefix + pane)
 	defer unlock()
 	typed, err = n.typeAnswer(ctx, pane, line, ask, c)
 	if err != nil {

@@ -10,6 +10,7 @@
 // - GET /api/v1/recordings merges track-saved recordings, each row carrying `space`
 //   (server/internal/modules/recording/kb_recordings.go, recordingwire.RecordingState)
 import { api, enc } from "./api";
+import { defaultManager, MANAGER_HEADER } from "./manager-choice";
 import { taskBody, type Task } from "./routines";
 
 // ── Quick capture (#13530) ──────────────────────────────────────────────────
@@ -139,16 +140,91 @@ export interface AttentionState {
   focus?: AttentionFocus | null;
 }
 
+/** assistantwire.AttentionDecayPolicyMode: suggest-only advice or active folding. */
+export type AttentionDecayMode = "suggest" | "apply";
+
+/** assistantwire.AttentionDecayPolicyAction values accepted for apply-mode delivery. */
+export type AttentionDecayDelivery = "held" | "silent";
+
+/** assistantwire.AttentionDecayPolicyAction reported per category. */
+export type AttentionDecayAction = "none" | "suggest" | "held" | "silent";
+
+/** assistantwire.AttentionDecaySourceKey: fixed producer category. */
+export type AttentionDecaySourceKey = "assistant" | "schedule";
+
+/** assistantwire.NotificationKind: fixed persisted reminder kind. */
+export type AttentionDecayKind = "notify_user" | "routine_push";
+
+/** One fixed producer category in the outcome window (attentionmode.decayCategory). */
+export interface AttentionDecayCategory {
+  source_key: AttentionDecaySourceKey | string;
+  kind: AttentionDecayKind | string;
+  presented: number;
+  acted: number;
+  dismissed: number;
+  timeout: number;
+  resolved: number;
+  ignore_rate: number | null;
+  restored: boolean;
+  restored_at?: string;
+  action: AttentionDecayAction | string;
+}
+
+/** GET /assistant/attention's optional decay state (attentionmode.decayState). */
+export interface AttentionDecayState {
+  available: boolean;
+  recording: boolean;
+  enabled: boolean;
+  mode: AttentionDecayMode | string;
+  delivery: AttentionDecayDelivery | string;
+  min_resolved: number;
+  ignore_threshold: number;
+  categories: AttentionDecayCategory[];
+}
+
+export interface AttentionDecayRestoreInput {
+  source_key: AttentionDecaySourceKey | string;
+  kind: AttentionDecayKind | string;
+}
+
+/** PUT /assistant/attention's optional decay patch (attentionmode.decayUpdate). */
+export interface AttentionDecayUpdate {
+  enabled?: boolean;
+  recording?: boolean;
+  mode?: AttentionDecayMode;
+  delivery?: AttentionDecayDelivery;
+  restore?: AttentionDecayRestoreInput;
+}
+
+/** Optional credential and assistant fence pinned onto attention reads/writes to prevent cross-context leakage. */
+export interface AttentionAuthContext {
+  token?: string;
+  tokenOwner?: string;
+  manager?: string;
+  isAuthContextCurrent?: () => boolean;
+}
+
+function attentionHeaders(manager: string | undefined): Record<string, string> | undefined {
+  return manager && manager !== defaultManager() ? { [MANAGER_HEADER]: manager } : undefined;
+}
+
 /** GET /assistant/attention's answer. `can_write` is false for a scoped client that may only read. */
 export interface AttentionReply {
   attention: AttentionState;
   modes?: string[];
   can_write?: boolean;
   max_minutes?: number;
+  decay?: AttentionDecayState;
 }
 
-export async function getAttention(signal?: AbortSignal): Promise<AttentionReply> {
-  return api<AttentionReply>("/assistant/attention", { signal });
+export async function getAttention(signal?: AbortSignal, auth?: AttentionAuthContext): Promise<AttentionReply> {
+  return api<AttentionReply>("/assistant/attention", {
+    signal,
+    headers: attentionHeaders(auth?.manager),
+    token: auth?.token,
+    tokenOwner: auth?.tokenOwner,
+    isAuthContextCurrent: auth?.isAuthContextCurrent,
+  });
 }
 
 export interface SetAttentionInput {
@@ -167,6 +243,21 @@ export async function setAttention(input: SetAttentionInput): Promise<AttentionR
     if (input.focus) body.focus = input.focus;
   }
   return api<AttentionReply>("/assistant/attention", { method: "PUT", json: body });
+}
+
+/** PUT /assistant/attention with only `decay`, leaving the current attention mode untouched. */
+export async function updateAttentionDecay(
+  decay: AttentionDecayUpdate,
+  auth?: AttentionAuthContext,
+): Promise<AttentionReply> {
+  return api<AttentionReply>("/assistant/attention", {
+    method: "PUT",
+    json: { decay },
+    headers: attentionHeaders(auth?.manager),
+    token: auth?.token,
+    tokenOwner: auth?.tokenOwner,
+    isAuthContextCurrent: auth?.isAuthContextCurrent,
+  });
 }
 
 /** Mirrors the server's Effective(): a timed mode is active only while its `until` is still in the future. */

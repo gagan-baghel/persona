@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -35,25 +36,25 @@ func TestHealthLayerSeamAbsentNoops(t *testing.T) {
 // With a layer the seams hand each call through, returning its items, recording its workout and its report prompt.
 func TestHealthLayerSeamDelegates(t *testing.T) {
 	s := newServiceOn(t, newFakeHub(), &memStore{})
-	layer := &fakeHealthLayer{
-		items:    []string{"water", "strength"},
-		report:   assistantwire.StrengthReportPrompt{Prompt: "assembled", Start: time.Now()},
-		reportOK: true,
+	layer := &platformtest.HealthLayer{
+		ItemIDs:  []string{"water", "strength"},
+		Report:   assistantwire.StrengthReportPrompt{Prompt: "assembled", Start: time.Now()},
+		ReportOK: true,
 	}
 	s.healthMod = layer
 	ctx := context.Background()
 
 	items, present, err := s.healthItems(ctx)
-	if !present || err != nil || !slices.Equal(items, layer.items) || layer.itemsCalls != 1 {
-		t.Fatalf("present healthItems: items=%v present=%v err=%v calls=%d", items, present, err, layer.itemsCalls)
+	if !present || err != nil || !slices.Equal(items, layer.ItemIDs) || layer.ItemsCalls != 1 {
+		t.Fatalf("present healthItems: items=%v present=%v err=%v calls=%d", items, present, err, layer.ItemsCalls)
 	}
 	w := assistantwire.StrengthWorkout{ID: "w1"}
-	if err := s.healthWorkoutReceived(ctx, w); err != nil || len(layer.received) != 1 || layer.received[0].ID != "w1" {
-		t.Fatalf("healthWorkoutReceived delegation: err=%v received=%v", err, layer.received)
+	if err := s.healthWorkoutReceived(ctx, w); err != nil || len(layer.Received) != 1 || layer.Received[0].ID != "w1" {
+		t.Fatalf("healthWorkoutReceived delegation: err=%v received=%v", err, layer.Received)
 	}
 	p, ok, err := s.healthWorkoutReport(ctx, "w1", "en")
-	if !ok || err != nil || p.Prompt != "assembled" || len(layer.reportIDs) != 1 || layer.reportIDs[0] != "w1" {
-		t.Fatalf("healthWorkoutReport delegation: p=%+v ok=%v err=%v ids=%v", p, ok, err, layer.reportIDs)
+	if !ok || err != nil || p.Prompt != "assembled" || len(layer.ReportIDs) != 1 || layer.ReportIDs[0] != "w1" {
+		t.Fatalf("healthWorkoutReport delegation: p=%+v ok=%v err=%v ids=%v", p, ok, err, layer.ReportIDs)
 	}
 }
 
@@ -62,7 +63,7 @@ func TestHealthLayerSeamDelegates(t *testing.T) {
 func TestHealthLayerSeamSurfacesErrors(t *testing.T) {
 	s := newServiceOn(t, newFakeHub(), &memStore{})
 	boom := errors.New("synthetic layer failure")
-	s.healthMod = &fakeHealthLayer{itemsErr: boom, recvErr: boom, reportErr: boom}
+	s.healthMod = &platformtest.HealthLayer{ItemsErr: boom, ReceiveErr: boom, ReportErr: boom}
 	ctx := context.Background()
 
 	if _, _, err := s.healthItems(ctx); !errors.Is(err, boom) {
@@ -76,7 +77,7 @@ func TestHealthLayerSeamSurfacesErrors(t *testing.T) {
 	}
 }
 
-// The health space's prompt advertises the module's tools only while a layer supplies items: without one it mentions
+// The health space's prompt advertises the module's tools only while a layer supplies ItemIDs: without one it mentions
 // neither health_intake nor health_strength, deterministically in every build.
 func TestHealthClaudeMDItemFlagsFollowSeam(t *testing.T) {
 	s := newServiceOn(t, healthHub(), &memStore{})
@@ -87,13 +88,13 @@ func TestHealthClaudeMDItemFlagsFollowSeam(t *testing.T) {
 		t.Fatal("absent layer advertised a Health module tool in the health space prompt")
 	}
 
-	s.healthMod = &fakeHealthLayer{items: []string{"water", "strength"}}
+	s.healthMod = &platformtest.HealthLayer{ItemIDs: []string{"water", "strength"}}
 	got := s.healthPrompt(ctx, "server").Render()
 	if !strings.Contains(got, "`health_intake`") || !strings.Contains(got, "`health_strength`") {
 		t.Fatalf("present layer's tools missing from the health space prompt: %s", got)
 	}
 
-	s.healthMod = &fakeHealthLayer{itemsErr: errors.New("read failed")}
+	s.healthMod = &platformtest.HealthLayer{ItemsErr: errors.New("read failed")}
 	if got := s.healthPrompt(ctx, "server").Render(); strings.Contains(got, "`health_intake`") || strings.Contains(got, "`health_strength`") {
 		t.Fatal("an Items read failure left the module's tools in the health space prompt")
 	}

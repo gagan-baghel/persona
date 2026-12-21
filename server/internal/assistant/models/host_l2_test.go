@@ -9,12 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The host's parts and the root's test helpers that the models' launcher health, launcher list cache and candidate
@@ -28,7 +26,7 @@ import (
 // stand-in.
 
 // rootHostL2 is the nil Host with the root's answers (models_wire.go's modelsHost) to what these tests reach and
-// serviceHost leaves to the nil Host: the settle delay, which start failures are the connection's and how long a
+// serviceHost leaves to the nil Host: the settle delay and how long a
 // start waits for a launcher list. It wraps the stand-in setDevsT5 gives the nil Host (deviceSessionsHostT5, the
 // root's nodeSessionsWhere), so a host has both whichever of withRootHostL2 and setDevsT5 a test calls first.
 // serviceHost's own methods come first, so these answer only where it has none.
@@ -36,6 +34,9 @@ type rootHostL2 struct {
 	Host
 	h *serviceHost
 }
+
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (rootHostL2) PhysicalDeviceLayer() DeviceLayer { return nil }
 
 // withRootHostL2 gives f's nil Host the root's answers (rootHostL2) once, before the test runs anything on it. It
 // wraps what already stands in for the nil Host (deviceSessionsHostT5 when setDevsT5 ran first). On a nil Host it
@@ -50,14 +51,6 @@ func withRootHostL2(f *serviceHost) {
 	default:
 		f.serviceHostStub.Host = rootHostL2{Host: inner, h: f}
 	}
-}
-
-// TransientStartErr is the root's transientStartErr (tasks_start.go): a start that failed on the connection, not on
-// the launcher (the node's link closed, the machine offline, its terminal not ready yet).
-func (r rootHostL2) TransientStartErr(err error) bool {
-	var re *rpc.Error
-	return errors.Is(err, rpc.ErrClosed) || errors.Is(err, apierr.ErrOffline) ||
-		errors.As(err, &re) && (re.Message == rpc.ErrClosed.Error() || re.Code == proto.CodeTerminalNotReady)
 }
 
 // AgentStartListTimeout is the root's agentStartListTimeout (tools.go): how long a start waits for its machine's
@@ -158,8 +151,8 @@ func checkHooksOnL2(f *serviceHost) *checkHooksL2 {
 // launchers.list with the root fake hub's gate (fakeHub.launcherGate: when set, each answer waits until it closes or
 // the call gives up), a machine's list for a start in its engine host when the call names one
 // (fakeHub.hostLaunchers), and a test's own answer to every launchers.list in the hub's place (onLaunchersList, the
-// root's concurrentLauncherHub). A test makes it the component's host (useHostL2) before it runs anything on the
-// component.
+// root's hubOver deviceCall in TestLauncherListCacheServesStaleWhileRefreshing). A test makes it the component's host
+// (useHostL2) before it runs anything on the component.
 type hostL2 struct {
 	*serviceHost
 	gate            chan struct{}

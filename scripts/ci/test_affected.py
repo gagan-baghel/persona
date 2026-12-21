@@ -5,9 +5,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -348,7 +352,7 @@ else:
     def run_affected(self, **extra):
         env = dict(os.environ, PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"],
                    TMPDIR=str(self.root), CALLS=str(self.calls), FULL_RAN=str(self.full_ran), **extra)
-        return subprocess.run(["bash", str(self.root / "scripts/ci/affected.sh")], cwd=self.root, env=env,
+        return subprocess.run([host_bash.bash(), str(self.root / "scripts/ci/affected.sh")], cwd=self.root, env=env,
                               capture_output=True, text=True, timeout=30)
 
     def assert_full(self, result, message):

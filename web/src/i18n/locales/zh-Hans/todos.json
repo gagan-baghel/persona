@@ -226,5 +226,7 @@
   "bulk_select": "选择",
   "detail_origin_label": "来源对话：{title}",
   "detail_origin_fallback": "来源对话",
-  "covered_by_task_line": "由「{title}」承接"
+  "covered_by_task_line": "由「{title}」承接",
+  "pr_auth_missing_badge": "缺 GitHub 认证",
+  "pr_auth_missing_hint": "Hub 当前缺少 GitHub 认证，无法读取 PR 状态（已合入的 PR 也会暂被拦截）。"
 }

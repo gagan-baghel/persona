@@ -78,20 +78,23 @@ test('session snapshots keep cached pinned_conversations for offline display whi
     main: 'chat-main',
     leaders: ['dir-1'],
     pinned_conversations: [{ conversation_id: 'chat-pin', machine_id: 'studio' }],
-    conversation_pins_supported: true
+    conversation_pins_supported: true,
+    conversation_pins_orthogonal: true
   });
   const encoded = encodeSessionSnapshot([row('a')], [], [], undefined, sidebar);
   const rawStored = JSON.parse(encoded);
   const storedSidebar = JSON.parse(rawStored.sidebarConfig);
   assert.deepEqual(storedSidebar.pinned_conversations, [{ conversation_id: 'chat-pin', machine_id: 'studio' }]);
   assert.equal(Object.hasOwn(storedSidebar, 'conversation_pins_supported'), false);
+  assert.equal(Object.hasOwn(storedSidebar, 'conversation_pins_orthogonal'), false);
 
-  // Even a legacy/hand-crafted snapshot carrying conversation_pins_supported: true is sanitized on decode.
+  // Even a legacy/hand-crafted snapshot carrying capability flags is sanitized on decode.
   const forged = JSON.stringify({ sessions: [], conversations: [], heldActions: [], sidebarConfig: sidebar });
   const decoded = decodeSessionSnapshot(forged);
   const decodedSidebar = JSON.parse(decoded.sidebarConfig);
   assert.deepEqual(decodedSidebar.pinned_conversations, [{ conversation_id: 'chat-pin', machine_id: 'studio' }]);
   assert.equal(Object.hasOwn(decodedSidebar, 'conversation_pins_supported'), false);
+  assert.equal(Object.hasOwn(decodedSidebar, 'conversation_pins_orthogonal'), false);
 });
 
 test('the Agents list says it is loading, or why it cannot load, before any list has arrived', () => {

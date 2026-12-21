@@ -8,8 +8,8 @@ struct SecretRunToolDetail: View {
     var call: ToolCall
     @Environment(\.loadFullText) private var loadFullText
     @Environment(\.rowMemoScope) private var memoScope
-    /// The result read from its whole text, once fetched (`SecretRunResult.Reading.whole`), with its item's id.
-    @State private var whole: (id: String, result: SecretRunResult)?
+    /// The result read from its whole text, once fetched (`SecretRunResult.Reading.whole`), with its scoped revision.
+    @State private var whole: (key: String, result: SecretRunResult)?
 
     /// Results read from their whole text, by chat and item: reopening the row or scrolling back to it does not fetch
     /// them again.
@@ -22,10 +22,11 @@ struct SecretRunToolDetail: View {
             case .parsed(let parsed):
                 SecretRunDetail(request: request, result: parsed)
             case .whole(let id):
-                if let read = (whole?.id == id ? whole?.result : nil) ?? Self.wholes[RowMemo.key(memoScope, id)] {
+                let key = RowMemo.renderKey(memoScope, result)
+                if let read = (whole?.key == key ? whole?.result : nil) ?? Self.wholes[key] {
                     SecretRunDetail(request: request, result: read)
                 } else {
-                    raw(request, result).task(id: id) { await readWhole(id) }
+                    raw(request, result).task(id: key) { await readWhole(id, key: key) }
                 }
             case .raw:
                 raw(request, result)
@@ -43,12 +44,12 @@ struct SecretRunToolDetail: View {
         }
     }
 
-    private func readWhole(_ id: String) async {
+    private func readWhole(_ id: String, key: String) async {
         // A boundary with a fallback: a whole text that does not load or parse leaves the raw result, which offers it.
         guard let loadFullText, let text = try? await loadFullText(id), let read = SecretRunResult.parse(text) else { return }
         if Self.wholes.count >= 32 { Self.wholes.removeAll() }
-        Self.wholes[RowMemo.key(memoScope, id)] = read
-        whole = (id, read)
+        Self.wholes[key] = read
+        whole = (key, read)
     }
 }
 

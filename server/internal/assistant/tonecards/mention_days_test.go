@@ -38,7 +38,6 @@ func (h *styleHub) Owner(context.Context) string                                
 func (h *styleHub) OwnerLanguage() i18n.Lang                                          { return i18n.Default }
 func (h *styleHub) SavedZone(context.Context) (*time.Location, bool)                  { return time.UTC, true }
 func (h *styleHub) SavedOwnerAliases(context.Context) ([]string, bool)                { return nil, true }
-func (h *styleHub) RequestCtxLang(context.Context) i18n.Lang                          { return i18n.Default }
 func (h *styleHub) TopicsNow() bool                                                   { return false }
 func (h *styleHub) ModuleSwitch() moduleswitch.Set                                    { return moduleswitch.Set{} }
 func (h *styleHub) PurposeModel(string) *ai.Client                                    { return ai.New(ai.Config{}) }
@@ -63,6 +62,7 @@ func (h *styleHub) RecordingWait(time.Duration)                                 
 func (h *styleHub) TranscriptionReadyCached() bool                                       { return false }
 func (h *styleHub) TaskLessonRoutes(func(http.ResponseWriter, *http.Request) *kb.Engine) {}
 func (h *styleHub) HistoryNotice(context.Context, string, string)                        {}
+func (h *styleHub) OutageNotice(context.Context, string, string, string) error           { return nil }
 
 func (h *styleHub) ConversationVisibilityExcluded(context.Context, ownerstyle.Target, []*kb.Chat, map[string]bool, *assistantwire.InboxVisibilityConfig) bool {
 	return false

@@ -18,6 +18,7 @@ import { inputClass, SectionTitle } from "../../views/assistant/parts";
 import { INTAKE_KINDS, INTAKE_MIN, INTAKE_MAX, newDraft, parseAmount, type IntakeDraft, type IntakeEntry, type IntakeKind } from "./intake";
 import type { WebItem } from "./items";
 import { StrengthHomeCard } from "./HealthStrength";
+import type { StrengthDashboardOptions } from "./HealthStrengthDashboard";
 import { StaleIntakeScopeError, useHealthIntake, type HealthIntake, type Ring } from "./useHealthIntake";
 import type { HealthItems } from "./useHealthItems";
 
@@ -37,7 +38,9 @@ export function HealthToday({ items }: { items?: TodayItems }) {
   return <HealthTodayCards items={items} intake={useHealthIntake()} />;
 }
 
-export function HealthTodayCards({ items, intake, workspace }: { items?: TodayItems; intake: HealthIntake; workspace?: boolean }) {
+export function HealthTodayCards({ items, intake, workspace, compact, dashboard }: {
+  items?: TodayItems; intake: HealthIntake; workspace?: boolean; compact?: boolean; dashboard?: StrengthDashboardOptions;
+}) {
   const [ask, setAsk] = useState<IntakeKind | null>(null);
   const [text, setText] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -93,21 +96,21 @@ export function HealthTodayCards({ items, intake, workspace }: { items?: TodayIt
   };
 
   return (
-    <section className="mb-7" data-testid="health-today">
-      <SectionTitle>{t("health.today_title")}</SectionTitle>
+    <section className={compact ? "mb-3" : "mb-7"} data-testid="health-today">
+      {!compact && <SectionTitle>{t("health.today_title")}</SectionTitle>}
       {kinds ? (
         <div className="flex flex-col gap-2">
           {runsOf(kinds).map((run, i) => run === "strength" ? (
-            <StrengthHomeCard key="strength" />
+            <StrengthHomeCard key="strength" dashboard={dashboard} />
           ) : intake.rings ? (
-            <div key={`rings-${i}`} className={workspace ? "health-ring-grid" : "grid grid-cols-2 gap-2"}>
+            <div key={`rings-${i}`} className={compact ? "health-intake-list" : workspace ? "health-ring-grid" : "grid grid-cols-2 gap-2"}>
               {run.map((kind) => kind === "water" ? (
-                <RingCard key={kind} kind="water" ring={intake.rings!.water}>
+                <RingCard key={kind} kind="water" ring={intake.rings!.water} compact={compact}>
                   <Button tone="primary" onClick={() => void record(newDraft("water"))}>{t("health.today_drank")}</Button>
                   <Button onClick={() => open("water")}>{t("health.today_other")}</Button>
                 </RingCard>
               ) : (
-                <RingCard key={kind} kind="protein" ring={intake.rings!.protein}>
+                <RingCard key={kind} kind="protein" ring={intake.rings!.protein} compact={compact}>
                   <Button tone="primary" onClick={() => open("protein")}>{t("health.today_grams")}</Button>
                 </RingCard>
               ))}
@@ -157,10 +160,10 @@ export function HealthTodayCards({ items, intake, workspace }: { items?: TodayIt
 }
 
 /** The phone's entry to the same dashboard, with no extra fetch or locally derived training counts. */
-export function HealthSummary({ intake, items, open, onOpen }: { intake: HealthIntake; items: HealthItems; open: boolean; onOpen: () => void }) {
+export function HealthSummary({ intake, items, open, onOpen, strength }: { intake: HealthIntake; items: HealthItems; open: boolean; onOpen: () => void; strength?: string | null }) {
   const kinds: readonly WebItem[] | null = items.enabled ? items.shown : INTAKE_KINDS;
   const parts = intake.enabled ? kinds?.flatMap<{ kind: WebItem; text: string }>((kind) => {
-    if (kind === "strength") return [{ kind, text: t("health.strength_title") }];
+    if (kind === "strength") return [{ kind, text: strength || t("health.strength_title") }];
     const ring = intake.rings?.[kind];
     if (!ring) return [];
     const title = t(kind === "water" ? "health.today_water" : "health.today_protein");
@@ -204,19 +207,34 @@ function Status({ error, retry }: { error: string; retry: () => void }) {
 }
 
 /** One ring with its goal under it and its buttons. */
-function RingCard({ kind, ring, children }: { kind: IntakeKind; ring: Ring; children: React.ReactNode }) {
+function RingCard({ kind, ring, children, compact }: { kind: IntakeKind; ring: Ring; children: React.ReactNode; compact?: boolean }) {
   const unit = unitOf(kind);
   const title = kind === "water" ? t("health.today_water") : t("health.today_protein");
   const percent = Math.round(ring.ratio * 100);
+  const path = healthIntakePath(kind);
+  const open = (event: React.MouseEvent) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    navigate(path);
+  };
+  if (compact) {
+    return (
+      <div className="health-intake-row" data-testid={`health-today-${kind}`}>
+        <a href={BASE + path} onClick={open} className="health-intake-link" data-testid={`health-today-${kind}-open`}>
+          <span className="font-medium">{title}</span>
+          <span className="text-meta text-ink-2">
+            {t("health.dashboard_intake_amount", { amount: num(ring.today), goal: num(ring.goal), unit })}
+          </span>
+        </a>
+        <div className="health-intake-actions">{children}</div>
+      </div>
+    );
+  }
   return (
     <div className="flex min-w-0 flex-col items-center rounded-card bg-surface pb-3 shadow-card" data-testid={`health-today-${kind}`}>
       <a
-        href={BASE + healthIntakePath(kind)}
-        onClick={(e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-          e.preventDefault();
-          navigate(healthIntakePath(kind));
-        }}
+        href={BASE + path}
+        onClick={open}
         data-testid={`health-today-${kind}-open`}
         className="min-w-0 max-w-full rounded-card transition-colors hover:bg-hover"
       >

@@ -110,6 +110,8 @@ type rawAskArgs struct {
 	WhyOwner      string           `json:"why_owner"`
 	DecisionScope string           `json:"decision_scope"`
 	ContextView   json.RawMessage  `json:"context_view"`
+	PriorDecision string           `json:"prior_decision"`
+	NewContext    string           `json:"new_context"`
 	Questions     []rawAskQuestion `json:"questions"`
 }
 
@@ -153,19 +155,27 @@ func AskUserRedirect(raw []byte, taskHasDecisionEvidence bool) string {
 	if !RedirectAskUser(strings.TrimSpace(a.TodoID), a.WhyOwner, a.DecisionScope, text.String(), a.ContextView, taskHasDecisionEvidence) {
 		return ""
 	}
-	return TaskReviewSkeleton(a.TodoID, headline, recommend, options)
+	return TaskReviewSkeleton(a.TodoID, headline, recommend, a.PriorDecision, a.NewContext, options)
 }
 
 // TaskReviewSkeleton returns an actionable, English task_review replacement. Values copied
-// from the rejected question are JSON-escaped; placeholders mark fields the caller must finish.
+// from the rejected question are JSON-escaped; placeholders mark fields the caller must finish,
+// including the decision brief task_review(needs_user) requires (prior_decision, new_context).
 // The visual_evidence entry shows the supported shape without inventing a readable path.
-func TaskReviewSkeleton(todoID, headline, recommend string, options []string) string {
+func TaskReviewSkeleton(todoID, headline, recommend, priorDecision, newContext string, options []string) string {
 	todoID, headline, recommend = strings.TrimSpace(todoID), strings.TrimSpace(headline), strings.TrimSpace(recommend)
+	priorDecision, newContext = strings.TrimSpace(priorDecision), strings.TrimSpace(newContext)
 	if headline == "" {
 		headline = "<one sentence: what the owner should verify or decide>"
 	}
 	if recommend == "" {
 		recommend = "<recommended option label>"
+	}
+	if priorDecision == "" {
+		priorDecision = "<the owner's earlier decision on this and its date, or none>"
+	}
+	if newContext == "" {
+		newContext = "<what changed since, or why that decision does not cover this>"
 	}
 	type option struct {
 		Label   string `json:"label"`
@@ -191,6 +201,8 @@ func TaskReviewSkeleton(todoID, headline, recommend string, options []string) st
 		"headline":        headline,
 		"reason":          headline,
 		"recommend":       recommend,
+		"prior_decision":  priorDecision,
+		"new_context":     newContext,
 		"options":         opts,
 		"cost_of_waiting": "<one sentence: what remains blocked while the owner decides>",
 		"visual_evidence": map[string]any{"screenshots": []map[string]string{{

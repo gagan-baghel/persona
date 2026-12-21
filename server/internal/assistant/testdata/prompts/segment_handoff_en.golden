@@ -1,5 +1,5 @@
 <persona-context kind="context" title="Conversation continuity" url="">
-This is a new execution session of the same conversation. Use the following as background and continue with the current message.
+This is a new execution session of the same conversation. Use the following as background and continue with the current message. Verify unsupported user waits with todo_list and agents_list before treating them as blocked.
 Some history is unavailable.
 Previous session (agy): 11111111-2222-3333-4444-555555555555. Consult it only for details missing from the summary. Transcript: /example/session.jsonl
 Earlier work

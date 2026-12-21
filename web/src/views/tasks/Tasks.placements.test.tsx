@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
@@ -16,6 +16,7 @@ import {
 const placementsState = vi.hoisted(() => ({
   value: undefined as PublicPlacements | undefined,
   narrow: false,
+  tabbed: false,
 }));
 
 vi.hoisted(() => {
@@ -46,14 +47,37 @@ vi.mock("../../lib/viewport", async (original) => ({
   useMedia: () => placementsState.narrow,
 }));
 
+vi.mock("../../lib/ui-lab-preferences", async (original) => ({
+  ...(await original<typeof import("../../lib/ui-lab-preferences")>()),
+  useUILab: (name: string) => name === "task_detail_tabs" && placementsState.tabbed,
+}));
+
+vi.mock("../../core/TasksSlots", async (original) => ({
+  ...(await original<typeof import("../../core/TasksSlots")>()),
+  TaskDetailSlot: function TestContribution() {
+    const setTools = useTaskDetailHeaderBridge()?.setTools;
+    useEffect(() => {
+      const item = { icon: "branch", onSelect: vi.fn() };
+      setTools?.([
+        { ...item, placementId: "core/tasks.split", label: "Split task" },
+        { ...item, placementId: "core/tasks.unknown", label: "Unregistered tool" },
+      ] as TaskDetailTool[]);
+      return () => setTools?.([]);
+    }, [setTools]);
+    return null;
+  },
+}));
+
 vi.mock("../../features/tasks/lazy-task-dialog", () => ({
   HandoverDialog: Object.assign(() => null, { preload: () => Promise.resolve() }),
 }));
 
 import { clearTaskCache, taskID, taskManagerID, type TaskDetailsResponse } from "../../features/tasks";
+import { taskDetailHeaderTools, useTaskDetailHeaderBridge, type TaskDetailTool } from "./TaskDetailHeaderContext";
 import { initI18n, t } from "../../i18n";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { setRoster } from "../../lib/managers";
+import { getState, patchAssistant } from "../../lib/store";
 import TaskDeliverables from "../assistant/TaskDeliverables";
 import { TaskWatchInfo } from "../assistant/TaskWatchInfo";
 import { TaskDetailView } from "./TaskDetailView";
@@ -73,6 +97,7 @@ import {
   TASKS_OPEN_DELIVERABLES,
   TASKS_QUIET,
   TASKS_REFRESH,
+  TASKS_ROLE_PIPELINE,
   TASKS_WATCH_INFO,
 } from "./tasks-detail-toolbar-placements";
 
@@ -110,6 +135,7 @@ const defaultDetailBucket: UIPlacementBucket = {
     webEntry(TASKS_OPEN_DELIVERABLES, "pinned"),
     webEntry(TASKS_HANDOFF, "pinned"),
     webEntry(TASKS_WATCH_INFO, "pinned"),
+    webEntry(TASKS_ROLE_PIPELINE, "hidden"),
   ],
 };
 
@@ -166,10 +192,51 @@ describe("Tasks board & detail toolbar projections", () => {
     });
   });
 
+  const released = [
+    "core/tasks.split", "core/tasks.merge", "core/tasks.parent", "core/tasks.subtask", "core/tasks.trace",
+    "core/tasks.add-gate", "core/tasks.add-decision", "core/tasks.external-run",
+  ];
+
+  it("allows only registered single tools, and projects them with the built-in tab actions", () => {
+    const item = { label: "Split", icon: "branch", onSelect: vi.fn() };
+    const tools = taskDetailHeaderTools([
+      { ...item, key: "unknown" },
+      { ...item, placementId: "core/tasks.refresh" },
+      { ...item, placementId: "core/tasks.unknown" },
+      { ...item, placementId: "core/tasks.split" },
+      { ...item, placementId: "core/tasks.split", children: [item] },
+    ] as TaskDetailTool[]);
+    expect([...tools.values()]).toEqual([{ ...item, key: "split" }]);
+
+    const snapshot = makeSnapshot();
+    snapshot.effective = [{
+      scope: uIPlacementScope("web:regular"),
+      region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+      entries: released.map(id => webEntry(id, id === "core/tasks.add-decision" ? "pinned" : "hidden")),
+    }];
+    const regular = projectTasksDetailToolbar(snapshot, "regular");
+    expect(regular.pinnedHeader).toContain("core/tasks.add-decision");
+    expect(regular.moreHeader.filter(id => released.includes(id))).toEqual([]);
+    expect([...regular.pinnedHeader, ...regular.moreHeader].filter(id => tools.has(id))).toEqual([]);
+    expect(projectTasksDetailToolbar(snapshot, "compact").moreHeader.slice(0, released.length)).toEqual(released);
+  });
+
+  it("keeps core/tasks.role-pipeline hidden until an override makes it visible", () => {
+    const hidden = projectTasksDetailToolbar(undefined, "regular");
+    expect(hidden.visibility[TASKS_ROLE_PIPELINE]).toBe("hidden");
+    expect([...hidden.pinnedHeader, ...hidden.moreHeader]).not.toContain(TASKS_ROLE_PIPELINE);
+    const shown = projectTasksDetailToolbar(makeSnapshot([{
+      scope: uIPlacementScope("web:regular"),
+      region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+      entries: [webEntry(TASKS_ROLE_PIPELINE, "more")],
+    }]), "regular");
+    expect(shown.moreHeader).toContain(TASKS_ROLE_PIPELINE);
+  });
+
   it("projects core/tasks.detail-toolbar defaults, pins, hides, and reorders", () => {
     const bundled = projectTasksDetailToolbar(undefined, "regular");
     expect(bundled.pinnedHeader).toEqual([TASKS_HANDOFF]);
-    expect(bundled.moreHeader).toEqual([TASKS_DONE_CHECK, TASKS_QUIET, TASKS_REFRESH, TASKS_DELETE]);
+    expect(bundled.moreHeader).toEqual([...released, TASKS_DONE_CHECK, TASKS_QUIET, TASKS_REFRESH, TASKS_DELETE]);
     expect(bundled.showDeliverables).toBe(true);
     expect(bundled.showWatchInfo).toBe(true);
 
@@ -189,7 +256,7 @@ describe("Tasks board & detail toolbar projections", () => {
 
     const projected = projectTasksDetailToolbar(snap, "regular");
     expect(projected.pinnedHeader).toEqual([TASKS_DONE_CHECK, TASKS_REFRESH]);
-    expect(projected.moreHeader).toEqual([TASKS_QUIET, TASKS_DELETE, TASKS_HANDOFF]);
+    expect(projected.moreHeader).toEqual([...released, TASKS_QUIET, TASKS_DELETE, TASKS_HANDOFF]);
     expect(projected.showDeliverables).toBe(false);
     expect(projected.showWatchInfo).toBe(false);
   });
@@ -206,6 +273,7 @@ describe("Tasks runtime placement wiring", () => {
     setRoster({ default: "assistant", managers: [{ id: "assistant", name: "Home", online: true, tasks_contracts_v1: true }] });
     placementsState.value = undefined;
     placementsState.narrow = false;
+    placementsState.tabbed = false;
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -264,7 +332,7 @@ describe("Tasks runtime placement wiring", () => {
     expect(host.querySelector(`[data-ui-placement="${TASKS_BOARD_FIND}"]`)).toBeNull();
   });
 
-  it("pins done-check and refresh in TaskDetailView while tucking handoff and keeping Done + More protected", async () => {
+  function stubTaskDetail() {
     vi.stubGlobal("fetch", vi.fn(async (input: string) => {
       const url = new URL(input, location.origin);
       if (url.pathname === "/api/v1/tasks/todo_p53") {
@@ -295,7 +363,45 @@ describe("Tasks runtime placement wiring", () => {
       }
       return Response.json({});
     }));
+  }
 
+  it("keeps released tab actions in More until adopted and filters contributions at the header", async () => {
+    stubTaskDetail();
+    placementsState.tabbed = true;
+    const renderDetail = () => act(() => root.render(<TaskDetailView taskId="todo_p53" manager="assistant" canWrite />));
+    const menuLabels = () => [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent?.trim());
+    const gate = t("tasks-core.add_prerequisite");
+    const decision = t("tasks-core.decision_add");
+    const external = t("tasks-core.external_run_edit");
+    renderDetail();
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="task-detail-more-menu"] button')!.click());
+    await flush();
+    expect(menuLabels().slice(0, 4)).toEqual(["Split task", gate, decision, external]);
+    expect(menuLabels()).not.toContain("Unregistered tool");
+
+    placementsState.value = makeSnapshot();
+    placementsState.value.effective = [{
+      scope: uIPlacementScope("web:regular"),
+      region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+      entries: [
+        webEntry("core/tasks.split", "hidden"),
+        webEntry("core/tasks.add-gate", "hidden"),
+        webEntry("core/tasks.add-decision", "pinned"),
+        webEntry("core/tasks.external-run", "hidden"),
+      ],
+    }];
+    renderDetail();
+    await flush();
+    expect(host.querySelector('[data-ui-placement="core/tasks.add-decision"] button')).not.toBeNull();
+    expect(menuLabels()).toContain(t("tasks-core.refresh"));
+    for (const label of ["Split task", "Unregistered tool", gate, decision, external]) {
+      expect(menuLabels()).not.toContain(label);
+    }
+  });
+
+  it("pins done-check and refresh in TaskDetailView while tucking handoff and keeping Done + More protected", async () => {
+    stubTaskDetail();
     placementsState.value = makeSnapshot([
       {
         scope: uIPlacementScope("web:regular"),
@@ -324,6 +430,53 @@ describe("Tasks runtime placement wiring", () => {
     act(() => moreWrap!.querySelector("button")!.click());
     await flush();
     expect(document.body.textContent).toContain(t("tasks-core.action_hand_over"));
+  });
+
+  it.each(["more", "pinned"] as const)("shows the role-pipeline action in task detail when its placement is %s", async (visibility) => {
+    stubTaskDetail();
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    act(() => patchAssistant({ collaboration_roles: true }));
+    placementsState.value = makeSnapshot([{
+      scope: uIPlacementScope("web:regular"),
+      region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+      entries: [webEntry(TASKS_ROLE_PIPELINE, visibility)],
+    }]);
+    act(() => root.render(<TaskDetailView taskId="todo_p53" manager="assistant" canWrite />));
+    await flush();
+    const bar = host.querySelector<HTMLElement>('[data-testid="task-detail-sticky-actions"]')!;
+    if (visibility === "pinned") {
+      const pinned = bar.querySelector<HTMLElement>(`[data-ui-placement="${TASKS_ROLE_PIPELINE}"]`);
+      expect(pinned).not.toBeNull();
+      await act(async () => pinned!.querySelector<HTMLButtonElement>("button")!.click());
+      await flush();
+    } else {
+      expect(bar.querySelector(`[data-ui-placement="${TASKS_ROLE_PIPELINE}"]`)).toBeNull();
+      await act(async () => bar.querySelector<HTMLButtonElement>('[data-testid="task-detail-more-menu"] button')!.click());
+      await flush();
+      const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(t("assistant-taskpanel.start_role_pipeline")));
+      expect(item).toBeDefined();
+      await act(async () => item!.click());
+      await flush();
+    }
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain(t("role-pipeline.start_title"));
+    expect(dialog?.textContent).toContain(t("role-pipeline.start_hint"));
+    act(() => patchAssistant({ collaboration_roles: false }));
+  });
+
+  it("hides the role-pipeline action in task detail by default", async () => {
+    stubTaskDetail();
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    act(() => patchAssistant({ collaboration_roles: true }));
+    act(() => root.render(<TaskDetailView taskId="todo_p53" manager="assistant" canWrite />));
+    await flush();
+    const bar = host.querySelector<HTMLElement>('[data-testid="task-detail-sticky-actions"]')!;
+    expect(bar.querySelector(`[data-ui-placement="${TASKS_ROLE_PIPELINE}"]`)).toBeNull();
+    act(() => bar.querySelector<HTMLButtonElement>('[data-testid="task-detail-more-menu"] button')!.click());
+    await flush();
+    const labels = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "");
+    expect(labels.some((label) => label.includes(t("assistant-taskpanel.start_role_pipeline")))).toBe(false);
+    act(() => patchAssistant({ collaboration_roles: false }));
   });
 
   it("governs TaskDeliverables and TaskWatchInfo via core/tasks.open-deliverables and core/tasks.watch-info", async () => {

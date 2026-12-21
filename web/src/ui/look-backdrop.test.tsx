@@ -364,6 +364,7 @@ const DOM_GLOBALS = [
   "MutationObserver",
   "getComputedStyle",
   "localStorage",
+  "location",
   "addEventListener",
   "removeEventListener",
   "requestAnimationFrame",
@@ -377,7 +378,7 @@ let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
 let closePanel: typeof import("../lib/panel").closePanel;
 let openPanel: typeof import("../lib/panel").openPanel;
-let SidePanel: typeof import("../views/SidePanel").SidePanel;
+let SidePanel: typeof import("../views/shell/overlays/SidePanel").SidePanel;
 let Dialog: typeof import("./atoms").Dialog;
 let applyLook: typeof import("./look").applyLook;
 let setSurfaceStyle: typeof import("./look").setSurfaceStyle;
@@ -437,7 +438,7 @@ beforeAll(async () => {
   ({ act } = await import("react"));
   ({ createRoot } = await import("react-dom/client"));
   ({ closePanel, openPanel } = await import("../lib/panel"));
-  ({ SidePanel } = await import("../views/SidePanel"));
+  ({ SidePanel } = await import("../views/shell/overlays/SidePanel"));
   ({ Dialog } = await import("./atoms"));
   ({ applyLook, setSurfaceStyle } = await import("./look"));
 }, 30_000);
@@ -529,11 +530,9 @@ function renderShellWithOverlays() {
                     <h1 data-probe="aside-title" data-chat-title="">Panel Chat</h1>
                   </header>
                   <div data-subagent-panel="m1/sub1">
-                    <header data-probe="subagent-header">
-                      <div data-probe="subagent-top-row">
-                        <button type="button" data-probe="subagent-close">Close</button>
-                      </div>
-                      <div data-probe="subagent-second-row" />
+                    <header data-probe="subagent-header" className="h-14">
+                      <h2>Subagent</h2>
+                      <button type="button" data-probe="subagent-close">Close</button>
                     </header>
                   </div>
                   <div data-probe="aside-composer" className="backdrop-blur-md" />
@@ -816,7 +815,6 @@ describe("compiled CSS Frosted Glass rules (#17761, #17793, #24677)", () => {
     const asideTitle = host.querySelector('[data-probe="aside-title"]')!;
     const separator = host.querySelector('[data-probe="sidebar-separator"]')!;
     const subagentHeader = host.querySelector('[data-probe="subagent-header"]')!;
-    const subagentTopRow = host.querySelector('[data-probe="subagent-top-row"]')!;
     const subagentClose = host.querySelector('[data-probe="subagent-close"]')!;
 
     expect(resolvePropCascade(terminalHeader, "height", cssRules, wide)).toBe("45px");
@@ -832,9 +830,10 @@ describe("compiled CSS Frosted Glass rules (#17761, #17793, #24677)", () => {
     expect(resolvePropCascade(separator, "-webkit-app-region", cssRules, wide)).toBe("no-drag");
     expect(resolvePropCascade(separator, "app-region", cssRules, wide)).toBe("no-drag");
 
-    expect(resolvePropCascade(subagentTopRow, "-webkit-app-region", cssRules, wide)).toBe("drag");
+    // The subagent header is the chat's single h-14 row (#31154), so the shared windowed header rules size and drag it.
+    expect(resolvePropCascade(subagentHeader, "height", cssRules, wide)).toBe("45px");
+    expect(resolvePropCascade(subagentHeader, "-webkit-app-region", cssRules, wide)).toBe("drag");
     expect(resolvePropCascade(subagentClose, "-webkit-app-region", cssRules, wide)).toBe("no-drag");
-    expect(resolvePropCascade(subagentHeader, "height", cssRules, wide)).toBeNull();
   });
 
   it("applies high-contrast sidebar typography tokens across Default and Frosted Glass (light/dark) and restores solid ink under reduced transparency", () => {

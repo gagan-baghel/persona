@@ -41,7 +41,7 @@ registerHooks({
     if (specifier === './ClientModel' && context.parentURL?.endsWith('/TodoWorkspace.ets')) {
       return { url: 'parity-stub:client', shortCircuit: true };
     }
-    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ClientLocale' || specifier === '../core/SupervisionFleet')) {
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ClientLocale' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor')) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -488,7 +488,7 @@ test('Wave 23B: Markdown monotonic heading scale across 0.85x-3.20x, Flex table 
   assert.match(capsule, /ButtonStyles\.barTouchRegion\(Tokens\.controlCompact\)/);
   assert.match(capsule, /margin\(\{\s*top:\s*3,\s*bottom:\s*3\s*\}\)/);
 
-  const conv = readEts('components/Conversation.ets');
+  const conv = readEts('components/Conversation.ets') + '\n' + readEts('components/ConversationInteractionHost.ets');
   assert.match(conv, /Math\.min\(300,\s*Math\.max\(220,\s*Math\.round\(this\.availableWidth \* 0\.68\)\)\)/);
   assert.match(conv, /ButtonStyles\.barTouchRegion\(Tokens\.controlCompact\)/);
 

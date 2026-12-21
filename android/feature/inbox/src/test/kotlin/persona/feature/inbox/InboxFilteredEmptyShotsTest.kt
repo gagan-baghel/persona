@@ -161,14 +161,14 @@ class InboxFilteredEmptyShotsTest {
     @Test fun emptyTextFollowsCapabilityAndStoredSources() {
         val cases = listOf(
             EmptySourceCase(setOf("modules", "lark", "module.lark", "module.mail"), LarkFeatures.All, MailAccess.Live,
-                InboxStoredSources(lark = false, mail = false), "Once the hub has Lark"),
+                InboxStoredSources(lark = false, mail = false), "Once the Persona server has Lark"),
             EmptySourceCase(setOf("modules"), LarkFeatures.None, MailAccess.StoredOnly,
                 InboxStoredSources(lark = true, mail = false), "new Lark messages that need you show up here."),
             EmptySourceCase(setOf("modules"), LarkFeatures.None, MailAccess.StoredOnly,
                 InboxStoredSources(lark = false, mail = true), "mail that needs you shows up here."),
             EmptySourceCase(setOf("modules"), LarkFeatures.None, MailAccess.StoredOnly,
                 InboxStoredSources(lark = false, mail = false), "New items that need you will show up here."),
-            EmptySourceCase(setOf("modules"), LarkFeatures.None, MailAccess.StoredOnly, null, "Once the hub has Lark"),
+            EmptySourceCase(setOf("modules"), LarkFeatures.None, MailAccess.StoredOnly, null, "Once the Persona server has Lark"),
         )
         var current by mutableStateOf(cases.first())
         rule.setContent {
@@ -213,7 +213,7 @@ class InboxFilteredEmptyShotsTest {
             dark = d
             rule.waitForIdle()
             rule.onNodeWithText("New items that need you will show up here.").assertExists()
-            gone("Once the hub has Lark")
+            gone("Once the Persona server has Lark")
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
             File(dir, "empty-no-sources-$suffix-${s.key}-${if (d) "dark" else "light"}.png").outputStream().use {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)

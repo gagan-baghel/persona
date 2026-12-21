@@ -344,7 +344,8 @@ internal data class SidebarChatsFoldSummary(
 }
 
 internal fun sidebarChatsFoldSummary(groups: ConversationGroups): SidebarChatsFoldSummary {
-    val listed = (groups.directions + groups.pinned + groups.recent.ifEmpty { groups.others })
+    val grouped = groups.sidebarGroups.flatMap { it.items }
+    val listed = (groups.directions + groups.pinned + grouped + groups.recent.ifEmpty { if (grouped.isEmpty()) groups.others else emptyList() })
         .filterNot { groups.main != null && it.key == groups.main.key }
         .distinctBy { it.key }
     val leaderNeedsYou = groups.directions.sumOf { groups.counts[it.sessionId]?.needsYou ?: 0 }

@@ -73,3 +73,26 @@ func TestValidateExplicitPatterns(t *testing.T) {
 		}
 	}
 }
+
+// A supervisor's park names an outside actor and an observable object (#29639), unless it links a card the owner has
+// and has not answered (#29829): that card is the wait itself.
+func TestAdmissionRefusesOwnerAndUnobservedWaitsExceptAHeldOwnerCard(t *testing.T) {
+	for _, tc := range []struct {
+		nextActor                string
+		externalObject, ownerHas bool
+		want                     string
+	}{
+		{"external", true, false, ""},
+		{"owner", false, true, ""},
+		{"owner", false, false, "evidence.next_actor must be external"},
+		{"owner", true, false, "evidence.next_actor must be external"},
+		{"internal", true, false, "evidence.next_actor must be external"},
+		{"", false, false, "evidence.next_actor must be external"},
+		{"external", false, false, "no observable external object"},
+	} {
+		err := Admission(tc.nextActor, tc.externalObject, tc.ownerHas)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("Admission(%q, object=%v, ownerHasCard=%v) = %v, want %q", tc.nextActor, tc.externalObject, tc.ownerHas, err, tc.want)
+		}
+	}
+}

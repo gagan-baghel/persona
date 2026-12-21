@@ -35,6 +35,39 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("an extension page's last view", () => {
+  const sensitive = { id: "copy", copy: { text: "private-clipboard", sensitive: true } };
+  const thread = { side: "new", line: 1, comments: [] };
+  it.each([
+    { type: "scene", pins: [{ id: "pin", at: [0, 0], label: "Pin", action: sensitive }] },
+    { type: "code", threads: [{ ...thread, reply: sensitive }] },
+    { type: "diff", threads: [{ ...thread, resolve: sensitive }] },
+    { type: "comment_thread", reply: sensitive },
+  ])("evicts the page without writing a sensitive $type copy even without no_cache", (item) => {
+    const current = key({ version: 18 });
+    expect(cache.keepView(current, view("old-view", { state: "old-tab" }), undefined, true)).toBe(true);
+    const write = vi.spyOn(localStorage, "setItem");
+    expect(cache.keepView(current, { sections: [{ items: [item] }], state: "private-tab" }, undefined, true)).toBe(false);
+    expect(JSON.stringify(write.mock.calls)).not.toContain("private-");
+    expect(JSON.stringify([...stored.values()])).not.toMatch(/private-|old-/);
+    expect(cache.readKeptState(current)).toBeNull();
+  });
+
+  it("drops a sensitive copy cached by an older client before rendering it", () => {
+    expect(cache.keepView(key(), view())).toBe(true);
+    const entry = kept().find((name) => name.includes(":ext-view:"))!;
+    stored.set(entry, JSON.stringify({ sections: [{ items: [{ type: "comment_thread", reply: sensitive }] }] }));
+    expect(cache.readKeptView(page, [8], "m-1")).toBeNull();
+    expect(stored.has(entry)).toBe(false);
+  });
+
+  it("keeps ordinary clipboard actions", () => {
+    const current = key({ version: 18 });
+    const action = { id: "copy", copy: { text: "Public link", sensitive: false } };
+    const ordinary = { sections: [{ items: [{ type: "button", title: "Copy", action }] }] };
+    expect(cache.keepView(current, ordinary)).toBe(true);
+    expect(cache.readKeptView(page, [18], current.manager)?.view).toEqual(ordinary);
+  });
+
   it("makes no storage writes for a protected first draw and can remember a later ordinary draw", () => {
     const write = vi.spyOn(localStorage, "setItem");
     expect(cache.keepView(key(), view("protected", { no_cache: true, state: "private" }), undefined, true)).toBe(false);

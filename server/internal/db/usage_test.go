@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -349,6 +350,122 @@ func TestUsageByAgent(t *testing.T) {
 	}
 	if UsageBackfillRecord("claude") != "" || UsageBackfillRecord("traex") != "traex" || UsageBackfillRecord("opencode") != "opencode" {
 		t.Fatal("records")
+	}
+}
+
+// Existing databases that already finished codex/traex backfill before .jsonl.zst support automatically repair missing
+// hours via PutUsageBackfillZst while preserving legacy agent=” rows and existing same-hour rows, remaining idempotent
+// on replay, and keeping legacy records synced on fresh installs for safe rollback (#32513).
+func TestUsageBackfillZstRepairAndIdempotency(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	now := time.Now().Truncate(time.Hour)
+	base := now.Add(-15 * 24 * time.Hour) // isolated hours no other test uses
+	h1, h2, h3, h4, h5 := base, base.Add(time.Hour), base.Add(2*time.Hour), base.Add(3*time.Hour), base.Add(4*time.Hour)
+	mk := func(at time.Time, agent, dir string, out int64) proto.UsageBucket {
+		return proto.UsageBucket{Minute: at.Unix(), Model: "gpt-6-codex", Launcher: "", Agent: agent, Dir: dir, CacheRead: 10, Output: out, Requests: 1}
+	}
+
+	// Pre-populate existing-user state:
+	// - h1 has legacy agent='' usage (must never be doubled or overwritten)
+	// - h2 has existing rolled-up hour row for codex plus claude
+	// - h3 has existing 10-minute rolled row for codex
+	// - h4 has claude only (missing codex from .jsonl.zst)
+	// - h5 is empty (missing codex and traex from .jsonl.zst)
+	if err := d.PutUsage(ctx, "zst-repair", []proto.UsageBucket{
+		mk(h1.Add(5*time.Minute), "", "", 10),
+		mk(h2.Add(5*time.Minute), "codex", "", 20),
+		mk(h2.Add(6*time.Minute), "claude", "~/app", 5),
+		mk(h4.Add(5*time.Minute), "claude", "~/app", 7),
+	}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RollupUsage(ctx, now.Add(-27*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RollupUsageHours(ctx, now.Add(-7*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// Put a 10-minute (step=600) codex row in h3 via minute insert + minute rollup only.
+	if err := d.PutUsage(ctx, "zst-repair", []proto.UsageBucket{mk(h3.Add(5*time.Minute), "codex", "~/app", 30)}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RollupUsage(ctx, now.Add(-27*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// Mark legacy codex and traex backfill records already done.
+	if _, err := d.PutUsageBackfill(ctx, "zst-repair", []string{"codex", "traex"}, nil, h5, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy records are done, while :zst repair records are not yet done.
+	if b, err := d.UsageBackfill(ctx, "zst-repair", UsageBackfillRecordFor("codex", false)); err != nil || b.Done.IsZero() {
+		t.Fatalf("legacy codex record = %+v, %v, want done", b, err)
+	}
+	if b, err := d.UsageBackfill(ctx, "zst-repair", UsageBackfillRecordFor("codex", true)); err != nil || !b.Done.IsZero() {
+		t.Fatalf("codex:zst before repair = %+v, %v, want not done", b, err)
+	}
+
+	// Mixed partial hour h2: existing DB has partial codex usage (Output=20, dir=""); repair sends BOTH a larger
+	// same-model bucket (Output=220, dir="~/app") AND a different-model/different-dir bucket (Output=200, dir="~/other")
+	// in the same hour h2. Because machine_usage stores aggregated buckets without per-session keys, the whole hour
+	// must stay untouched (no bucket-summing, no doubling, no overwrite of existing data).
+	h2OtherModel := proto.UsageBucket{Minute: h2.Unix(), Model: "gpt-6-mini", Launcher: "", Agent: "codex", Dir: "~/other", CacheRead: 50, Output: 200, Requests: 3}
+	sent := []proto.UsageBucket{
+		mk(h1, "codex", "~/app", 100), // skipped: legacy agent='' exists
+		mk(h2, "codex", "~/app", 220), // skipped: existing step=3600 codex row exists in h2
+		h2OtherModel,                  // skipped: same mixed hour h2 already has codex rows
+		mk(h3, "codex", "~/app", 300), // skipped: existing step=600 codex row exists in h3
+		mk(h4, "codex", "~/app", 40),  // inserted beside claude
+		mk(h5, "codex", "~/app", 50),  // inserted into empty hour
+		mk(h5, "traex", "~/app", 60),  // inserted into empty hour
+	}
+	stored, err := d.PutUsageBackfillZst(ctx, "zst-repair", []string{"codex", "traex"}, sent, h5, true)
+	if err != nil || stored != 3 {
+		t.Fatalf("zst repair stored %d, %v, want 3 (h4 codex, h5 codex, h5 traex)", stored, err)
+	}
+
+	// Replay the exact same repair request: strictly idempotent, 0 hours added.
+	if again, err := d.PutUsageBackfillZst(ctx, "zst-repair", []string{"codex", "traex"}, sent, h5, true); err != nil || again != 0 {
+		t.Fatalf("zst replay stored %d, %v, want 0", again, err)
+	}
+
+	spans, err := d.UsageSpans(ctx, []time.Time{h1, h2, h3, h4, h5, h5.Add(time.Hour)}, UsageByAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []UsageSpan{
+		{Span: 0, Agent: "", CacheRead: 10, Output: 10, Requests: 1},
+		{Span: 1, Agent: "claude", CacheRead: 10, Output: 5, Requests: 1},
+		{Span: 1, Agent: "codex", CacheRead: 10, Output: 20, Requests: 1},
+		{Span: 2, Agent: "codex", CacheRead: 10, Output: 30, Requests: 1},
+		{Span: 3, Agent: "claude", CacheRead: 10, Output: 7, Requests: 1},
+		{Span: 3, Agent: "codex", CacheRead: 10, Output: 40, Requests: 1},
+		{Span: 4, Agent: "codex", CacheRead: 10, Output: 50, Requests: 1},
+		{Span: 4, Agent: "traex", CacheRead: 10, Output: 60, Requests: 1},
+	}
+	if !slices.Equal(spans, want) {
+		t.Fatalf("spans after zst repair:\ngot =%+v\nwant=%+v", spans, want)
+	}
+	// Verify :zst progress records advanced accurately.
+	codexZst, err := d.UsageBackfill(ctx, "zst-repair", UsageBackfillRecordFor("codex", true))
+	if err != nil || codexZst.Done.IsZero() || !codexZst.Through.Equal(h5) || codexZst.Hours != 2 {
+		t.Fatalf("codex:zst record = %+v, %v", codexZst, err)
+	}
+	traexZst, err := d.UsageBackfill(ctx, "zst-repair", UsageBackfillRecordFor("traex", true))
+	if err != nil || traexZst.Done.IsZero() || !traexZst.Through.Equal(h5) || traexZst.Hours != 1 {
+		t.Fatalf("traex:zst record = %+v, %v", traexZst, err)
+	}
+
+	// Fresh machine: PutUsageBackfillZst also syncs legacy "codex" done_at so a rollback to an older node does not rescan.
+	if stored, err := d.PutUsageBackfillZst(ctx, "zst-fresh", []string{"codex"}, []proto.UsageBucket{mk(h5, "codex", "~/app", 12)}, h5, true); err != nil || stored != 1 {
+		t.Fatalf("fresh zst stored %d, %v", stored, err)
+	}
+	if legacy, err := d.UsageBackfill(ctx, "zst-fresh", UsageBackfillRecordFor("codex", false)); err != nil || legacy.Done.IsZero() || !legacy.Through.Equal(h5) {
+		t.Fatalf("fresh legacy sync = %+v, %v, want done at h5", legacy, err)
+	}
+	if UsageBackfillRecordFor("claude", true) != "" || UsageBackfillRecordFor("codex", true) != "codex:zst" ||
+		UsageBackfillRecordFor("traex", true) != "traex:zst" || UsageBackfillRecordFor("pi", true) != "pi" {
+		t.Fatal("UsageBackfillRecordFor")
 	}
 }
 

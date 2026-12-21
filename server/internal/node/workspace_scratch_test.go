@@ -60,19 +60,17 @@ func TestScratchWorkspaceDryRunCreateAndSafeReuse(t *testing.T) {
 	if !created.Created || created.Reused || created.Path != preview.Path {
 		t.Fatalf("created=%+v, want path=%s created=true", created, preview.Path)
 	}
-	st, err := os.Stat(created.Path)
-	if err != nil || !st.IsDir() {
+	if st, err := os.Stat(created.Path); err != nil || !st.IsDir() {
 		t.Fatalf("created dir stat: %v", err)
-	}
-	if perm := st.Mode().Perm(); perm != 0o700 {
-		t.Fatalf("created dir mode = %o, want 0700", perm)
+	} else if !permIs(st, 0o700) {
+		t.Fatalf("created dir mode = %o, want 0700", st.Mode().Perm())
 	}
 	// Directory itself stays empty (metadata lives beside it under .persona-managed).
 	if entries, err := os.ReadDir(created.Path); err != nil || len(entries) != 0 {
 		t.Fatalf("new scratch dir should be empty, got entries=%v err=%v", entries, err)
 	}
 	receiptPath := filepath.Join(state, scratchDirName, scratchMetaDirName, "todo_alpha123.json")
-	if rst, err := os.Stat(receiptPath); err != nil || rst.Mode().Perm() != 0o600 {
+	if rst, err := os.Stat(receiptPath); err != nil || !permIs(rst, 0o600) {
 		t.Fatalf("receipt stat=%v err=%v, want 0600 file", rst, err)
 	}
 

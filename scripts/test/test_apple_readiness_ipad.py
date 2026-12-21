@@ -7,11 +7,16 @@ here run from this file (load_tests).
 """
 import json
 import os
+from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 import test_apple_readiness as readiness
 from test_apple_readiness import FAKE_CLEANUP_SIMCTL, NEW, PHONE, REGULAR_SUITE, REGULAR_UDID, ROOT, SCRIPT
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 AppleReadinessTests = readiness.AppleReadinessTests  # the cases below build fresh fixtures of it
 
@@ -38,7 +43,7 @@ REGULAR_SIM_NAME="owned regular"
 cleanup_device "$SIM" "$SIM_NAME" "$SIM_STARTED"
 cleanup_device "$REGULAR_SIM" "$REGULAR_SIM_NAME" "$REGULAR_SIM_STARTED"
 '''
-        result = subprocess.run(["bash", "-c", shell], cwd=ROOT, text=True, capture_output=True, timeout=10,
+        result = subprocess.run([host_bash.bash(), "-c", shell], cwd=ROOT, text=True, capture_output=True, timeout=10,
                                 env=dict(os.environ, PATH=str(self.fixture.bin) + os.pathsep + os.environ["PATH"], FAKE=str(self.root)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = (self.root / "cleanup-calls").read_text().splitlines()
@@ -142,7 +147,7 @@ exit 65
         for name in ('ios-readiness.xcresult', 'ios-regular-readiness.xcresult'):
             (self.output / name).mkdir()
             (self.output / name / 'tests.json').write_text(name)
-        result = subprocess.run(['bash', '-c', shell, '--', str(ROOT), str(self.output), str(self.root / 'artifacts')],
+        result = subprocess.run([host_bash.bash(), '-c', shell, '--', str(ROOT), str(self.output), str(self.root / 'artifacts')],
                                 cwd=ROOT, env=dict(os.environ, PATH=str(self.fixture.bin) + os.pathsep + os.environ['PATH']),
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 65, result.stdout + result.stderr)

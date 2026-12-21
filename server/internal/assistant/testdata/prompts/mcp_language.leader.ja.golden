@@ -1,7 +1,7 @@
 [
   {
     "name": "task_plan",
-    "description": "Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.\n\nHand part of your own task to workers: each task you give this starts a new coding agent on a computer, beneath the task you lead, at once, with no card for the user to start it. You get this tool only because your task was handed out as a leader task. Workers belong to this task only: you cannot pick another to-do (todo_id is refused, and every task sets role=worker), a worker cannot hand work on, and at most 8 workers of this task run at a time. A worker that changes files takes the default permission mode unless you set one; a task that only reads sets readonly true and gets the read-only constraint in its first message. Claude-family launchers always start in bypassPermissions mode; Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the worker where you run. What a worker reports, and when it stops, stalls or waits for review, reaches you as a message that starts with \"Persona · supervision\"; your own reports still go to whoever handed your task to you. You supervise each worker: give it done_when, and review it with task_review when its supervision message comes. Returns at once, with each worker's to-do; it does not confirm the agent started.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.\n\nHand part of your own task to workers. Only delegated leaders have this tool. Each subtask requests a new coding Agent immediately, without a user start card. Set role=worker and omit todo_id (refused). Workers cannot delegate. Run at most 8 workers per task at once. Writable tasks use the default mode unless specified. Set readonly true for read-only work to constrain the first message. The caller's ceiling and runtime support limit permissions. Presets only select launcher, model, effort and speed. They never raise permissions. Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the worker where you run. What a worker reports, and when it stops, stalls or waits for review, reaches you as a message that starts with \"Persona · supervision\"; your own reports still go to whoever handed your task to you. You supervise each worker: give it done_when, and review it with task_review when its supervision message comes. Returns at once, with each worker's to-do; it does not confirm the agent started.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -23,6 +23,35 @@
             ],
             "additionalProperties": false,
             "properties": {
+              "read_scopes": {
+                "type": "object",
+                "description": "New worker MCP reads only. Use connector:id, ext:id or group:id. No DMs or local scripts.",
+                "properties": {
+                  "sources": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "tools": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "chat_scope": {
+                    "type": "object",
+                    "properties": {
+                      "allowed_chats": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "title": {
                 "type": "string",
                 "description": "the worker's task in a short line"
@@ -174,7 +203,7 @@
   },
   {
     "name": "task_review",
-    "description": "Review only your direct task_plan workers. accepted closes after evidence checks: exactly one check per done_when, all met=true with nonblank evidence; missing/duplicate/unknown/unmet criteria are refused before writes. cancelled closes task and Agent; no checks required. rework states gaps in note/checks: repeated_error/low_roi_edge/omitted kind cap at 2 stalled rounds; external_input/substantive_new cap at 10 total. Prefer accepting met criteria over low-value churn. needs_user supplies reason/recommend to your supervisor, never directly to the owner. Confirm findings before closing. 計画や提案なら、実装用の子タスクを作るか、判断カードでオーナーに確認。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Review your direct task_plan workers. accepted requires one met check with evidence per criterion. cancelled closes task and Agent. rework states gaps in note/checks, capped at 10 total. Accept met criteria over low-value churn. needs_user routes approval waits with reason/recommend to your supervisor. Confirm findings before closing. 計画や提案なら、実装用の子タスクを作るか、判断カードでオーナーに確認。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -270,7 +299,7 @@
                   },
                   "owner_drop_decision_id": {
                     "type": "string",
-                    "description": "Owner's manual 'Drop investigation finding \u003cid\u003e?' decision with reason."
+                    "description": "Owner's manual 'Drop investigation finding \u003cid\u003e?' or 'Drop investigation findings \u003cid\u003e, \u003cid\u003e?' decision with reason."
                   }
                 }
               }
@@ -285,7 +314,11 @@
             "repeated_error",
             "low_roi_edge"
           ],
-          "description": "rework, optional: external_input (external review/conflict/owner input; skips 2-round stalled cap), substantive_new (prior gap fixed, new defect found; resets stalled cap), repeated_error/low_roi_edge (default when omitted; cap 2 stalled, 10 total)"
+          "description": "external_input for external inputs or owner scope changes; substantive_new for progress, resets stalled count; other kinds or omission count toward stalled cap."
+        },
+        "quality_defect": {
+          "type": "boolean",
+          "description": "With substantive_new, mark a new defect against existing criteria or introduced by the worker. Counts for model escalation."
         },
         "note": {
           "type": "string",

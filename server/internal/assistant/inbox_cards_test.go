@@ -358,8 +358,8 @@ func TestMessageCardOfAnItemFiledWhileAnotherReplyIsOutSendsNothing(t *testing.T
 		r, _ := h.Service.inbox.replies.LoadOrStore(it.ID, &inboxReply{})
 		other := r.(*inboxReply)
 		reached := make(chan struct{})
-		other.beforeLock = sync.OnceFunc(func() { close(reached) })
-		other.mu.Lock() // the other reply is out
+		other.SetBeforeLock(sync.OnceFunc(func() { close(reached) }))
+		other.Lock() // the other reply is out
 		sent := make(chan error, 1)
 		go func() {
 			send := func() (InboxItem, error) {
@@ -378,7 +378,7 @@ func TestMessageCardOfAnItemFiledWhileAnotherReplyIsOutSendsNothing(t *testing.T
 		h.Service.inbox.mu.Lock()
 		it.done(time.Now(), by)
 		h.Service.inbox.mu.Unlock()
-		other.mu.Unlock()
+		other.Unlock()
 		if err := <-sent; !errors.Is(err, errInboxItemDone) {
 			t.Fatalf("filed by %s: 发送 = %v", by, err)
 		}
@@ -446,8 +446,7 @@ func cardLockCount(h *inboxHub) int {
 	return h.Service.inbox.cardSends.len()
 }
 
-// A card's "Send" lock is let go once its send is over: the long-running assistant keeps none for the cards it
-// sent.
+// A card's "Send" lock is let go once its send is over: the long-running assistant keeps none for the cards it sent.
 func TestCardSendLockReleased(t *testing.T) {
 	h, rc, _ := cardHub(t)
 	draft(t, h, "在修了")

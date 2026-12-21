@@ -11,8 +11,8 @@ import { loadPages } from "../../lib/lazy-page";
 import { getContexts } from "../../lib/links";
 import { applyCompleteSessions } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { Composer } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import type { PlanMode } from "./PermissionPicker";
 import { composerField, composerFieldText } from "./composer-test-field";
 import { t } from "../../i18n";
@@ -403,7 +403,7 @@ describe("the round button (#5324)", () => {
 
   it("places Voice before Stop and Queue when the agent is working", () => {
     localStorage.setItem(`draft:${KEY}`, "and also this");
-    render({ working: true, deliveryMode: "queue", onStop: () => {}, action: { icon: "voice", name: "Voice", label: "voice", primary: true, onClick: () => {}, attributes: { "data-testid": "composer-voice" } } });
+    render({ working: true, deliveryMode: "queue", onStop: () => {}, action: { placementId: "module/voice/call", icon: "voice", name: "Voice", label: "voice", primary: true, onClick: () => {}, attributes: { "data-testid": "composer-voice" } } });
     expect(send()!.getAttribute("aria-label")).toBe(t("chat-composer.queue"));
     expect(send()!.title).toBe(t("chat-composer.queue_hint"));
     expect(stops()).toHaveLength(1);

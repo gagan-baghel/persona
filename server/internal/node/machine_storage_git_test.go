@@ -11,10 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 // nodeStoreRequest is sharedStoreRequest with the plan n resolves, as the Manager sends it back: n's home as n spells
@@ -22,19 +23,17 @@ import (
 func nodeStoreRequest(t *testing.T, n *Node, upstream, name, branch string) taskworkspace.Request {
 	t.Helper()
 	req := sharedStoreRequest(t, n.home, upstream, name, branch)
-	own := n.resolveWorkspacePlan(req.Plan.Source).Plan
+	own := n.localWorkspace().ResolveWorkspacePlan(req.Plan.Source).Plan
 	if own == nil {
 		t.Fatalf("node did not resolve %s's plan", name)
 	}
 	req.Plan = *own
 	return req
 }
-
 func gitStorageReport(t *testing.T, n *Node) proto.MachineGitStorageReport {
 	t.Helper()
 	return repoMirrorCall[proto.MachineGitStorageReport](t, n, proto.MethodMachineGitStorage, struct{}{})
 }
-
 func TestMachineGitStorageInventoryOwnsAndCountsStoresOnce(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, _, first := reclaimWorkspace(t, repository.LayoutRoot, upstream)
@@ -55,7 +54,6 @@ func TestMachineGitStorageInventoryOwnsAndCountsStoresOnce(t *testing.T) {
 	mirror := repoMirrorCall[repository.MirrorInfo](t, n, repository.MethodRepoMirrorEnsure, repository.MirrorEnsureRequest{
 		RepoID: "web", Identity: testRepoIdentity(t, "web"), CloneURL: upstream,
 	})
-
 	report := gitStorageReport(t, n)
 	if report.Partial || len(report.ManagedWorktrees) != 3 || len(report.ObjectStores) != 2 || len(report.RepoMirrors) != 1 {
 		t.Fatalf("inventory: %+v", report)
@@ -89,8 +87,8 @@ func TestMachineGitStorageInventoryOwnsAndCountsStoresOnce(t *testing.T) {
 			t.Fatalf("checkout: %+v", checkout)
 		}
 	}
-	wantCheckoutBytes, _ := storageSize(t.Context(), first.Repositories[0].Path)
-	secondBytes, _ := storageSize(t.Context(), second.Repositories[0].Path)
+	wantCheckoutBytes, _ := localws.StorageSize(t.Context(), first.Repositories[0].Path)
+	secondBytes, _ := localws.StorageSize(t.Context(), second.Repositories[0].Path)
 	if wantCheckoutBytes+secondBytes != report.CheckoutBytes {
 		t.Fatalf("checkout total = %d, want %d", report.CheckoutBytes, wantCheckoutBytes+secondBytes)
 	}
@@ -106,7 +104,6 @@ func TestMachineGitStorageInventoryOwnsAndCountsStoresOnce(t *testing.T) {
 	workspaceGit(t, first.Repositories[0].Path, "status", "--porcelain")
 	workspaceGit(t, second.Repositories[0].Path, "status", "--porcelain")
 }
-
 func previewNodeStorage(t *testing.T, n *Node, req taskworkspace.Request, items ...repository.StorageTarget) []repository.StorageTarget {
 	t.Helper()
 	req.Reclaim = &taskworkspace.ReclaimRequest{Targets: items}
@@ -128,13 +125,12 @@ func previewNodeStorage(t *testing.T, n *Node, req taskworkspace.Request, items 
 	}
 	return targets
 }
-
 func TestMachineStorageSelectedReclaimOnlyRemovesConfirmedSafeMembers(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, req, ready := reclaimWorkspace(t, repository.LayoutContainer, upstream, workspaceRemote(t, "main"))
 	first, second := ready.Repositories[0], ready.Repositories[1]
-	j := workspaceJournal{Record: ready}
-	targets := previewNodeStorage(t, n, req, checkoutStorageTarget(&j, &first), checkoutStorageTarget(&j, &second))
+	j := ready
+	targets := previewNodeStorage(t, n, req, localws.CheckoutStorageTarget(&j, &first), localws.CheckoutStorageTarget(&j, &second))
 	outside := filepath.Join(ready.Plan.RootPath, "notes.txt")
 	if err := os.WriteFile(outside, []byte("Keep notes outside the checkouts\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -143,14 +139,14 @@ func TestMachineStorageSelectedReclaimOnlyRemovesConfirmedSafeMembers(t *testing
 	refused := workspaceCall(t, n, taskworkspace.ReclaimSelectedMethod, req)
 	if len(refused.StorageRemovals) != 2 || slices.ContainsFunc(refused.StorageRemovals, func(removal repository.StorageRemoval) bool {
 		return removal.Removed || removal.SkipReason != "dirty_files"
-	}) || storagePathMissing(first.Path) || storagePathMissing(second.Path) || storagePathMissing(outside) {
+	}) || localws.StoragePathMissing(first.Path) || localws.StoragePathMissing(second.Path) || localws.StoragePathMissing(outside) {
 		t.Fatalf("container with files outside the checkouts: %+v", refused)
 	}
 	if err := os.Remove(outside); err != nil {
 		t.Fatal(err)
 	}
 	req.Reclaim.Attempt++
-	targets = previewNodeStorage(t, n, req, checkoutStorageTarget(&j, &first), checkoutStorageTarget(&j, &second))
+	targets = previewNodeStorage(t, n, req, localws.CheckoutStorageTarget(&j, &first), localws.CheckoutStorageTarget(&j, &second))
 	newRequest := nodeStoreRequest(t, n, upstream, "after_preview", "")
 	newCheckout := workspaceCall(t, n, "prepare", newRequest).Repositories[0].Path
 	sharedLink := filepath.Join(n.home, "linked-file")
@@ -168,25 +164,24 @@ func TestMachineStorageSelectedReclaimOnlyRemovesConfirmedSafeMembers(t *testing
 		got.StorageRemovals[1].Removed || got.StorageRemovals[1].SkipReason != "dirty_files" {
 		t.Fatalf("partial reclaim: %+v", got)
 	}
-	if !storagePathMissing(first.Path) || storagePathMissing(second.Path) || storagePathMissing(newCheckout) || storagePathMissing(sharedLink) {
+	if !localws.StoragePathMissing(first.Path) || localws.StoragePathMissing(second.Path) || localws.StoragePathMissing(newCheckout) || localws.StoragePathMissing(sharedLink) {
 		t.Fatal("reclaim changed a path outside the eligible selection")
 	}
 	if branch := workspaceGit(t, first.CommonDir, "rev-parse", "refs/heads/"+first.TaskBranch); branch == "" {
 		t.Fatal("retained branch disappeared")
 	}
 	workspaceGit(t, second.Path, "restore", "file.txt")
-	req.Reclaim.Targets = previewNodeStorage(t, n, req, checkoutStorageTarget(&j, &second))
+	req.Reclaim.Targets = previewNodeStorage(t, n, req, localws.CheckoutStorageTarget(&j, &second))
 	req.Reclaim.Attempt++
 	got = workspaceCall(t, n, taskworkspace.ReclaimSelectedMethod, req)
 	if got.State != "removed" || !got.StorageRemovals[0].Removed || !got.StorageRemovals[0].ContainerRemoved ||
-		got.StorageRemovals[0].ContainerFreedBytes == nil || !storagePathMissing(req.Plan.RootPath) {
+		got.StorageRemovals[0].ContainerFreedBytes == nil || !localws.StoragePathMissing(req.Plan.RootPath) {
 		t.Fatalf("partial reclaim retry: %+v", got)
 	}
-	if storagePathMissing(newCheckout) {
+	if localws.StoragePathMissing(newCheckout) {
 		t.Fatal("retry widened to a later checkout")
 	}
 }
-
 func TestMachineStorageRemovesEmptyWorkspaceAndLegacyPrivateStore(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, req, ready := reclaimWorkspace(t, repository.LayoutContainer)
@@ -203,7 +198,7 @@ func TestMachineStorageRemovesEmptyWorkspaceAndLegacyPrivateStore(t *testing.T) 
 	}
 	req.Reclaim.Targets = []repository.StorageTarget{report.ManagedWorktrees[0].StorageTarget}
 	if got := workspaceCall(t, n, taskworkspace.ReclaimPreviewMethod, req); len(got.StoragePreview) != 1 ||
-		got.StoragePreview[0].SkipReason != "dirty_files" || storagePathMissing(note) {
+		got.StoragePreview[0].SkipReason != "dirty_files" || localws.StoragePathMissing(note) {
 		t.Fatalf("container with notes: %+v", got)
 	}
 	if err := os.Remove(note); err != nil {
@@ -212,10 +207,9 @@ func TestMachineStorageRemovesEmptyWorkspaceAndLegacyPrivateStore(t *testing.T) 
 	report = gitStorageReport(t, n)
 	req.Reclaim.Targets = previewNodeStorage(t, n, req, report.ManagedWorktrees[0].StorageTarget)
 	if got := workspaceCall(t, n, taskworkspace.ReclaimSelectedMethod, req); got.State != "removed" ||
-		len(got.StorageRemovals) != 1 || got.StorageRemovals[0].FreedBytes == nil || !storagePathMissing(ready.Plan.RootPath) {
+		len(got.StorageRemovals) != 1 || got.StorageRemovals[0].FreedBytes == nil || !localws.StoragePathMissing(ready.Plan.RootPath) {
 		t.Fatalf("remove empty workspace: %+v", got)
 	}
-
 	legacy := sharedStoreRequest(t, n.home, upstream, "legacy_empty", "")
 	seedLegacyWorkspace(t, n, legacy, nil)
 	prepared := workspaceCall(t, n, "prepare", legacy)
@@ -239,12 +233,11 @@ func TestMachineStorageRemovesEmptyWorkspaceAndLegacyPrivateStore(t *testing.T) 
 	legacy.Reclaim.Targets = previewNodeStorage(t, n, legacy, report.ObjectStores[0].StorageTarget)
 	legacy.Reclaim.Attempt++
 	got := workspaceCall(t, n, taskworkspace.ReclaimSelectedMethod, legacy)
-	if len(got.StorageRemovals) != 1 || !got.StorageRemovals[0].Removed || !storagePathMissing(common) ||
+	if len(got.StorageRemovals) != 1 || !got.StorageRemovals[0].Removed || !localws.StoragePathMissing(common) ||
 		slices.Contains(got.Cleanup.RetainedPaths, common) {
 		t.Fatalf("remove orphaned private store: %+v", got)
 	}
 }
-
 func TestMachineStorageMirrorConfirmationRechecksGit(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, _, _ := reclaimWorkspace(t, repository.LayoutContainer)
@@ -254,7 +247,7 @@ func TestMachineStorageMirrorConfirmationRechecksGit(t *testing.T) {
 	linked := filepath.Join(n.home, "linked-to-mirror")
 	workspaceGit(t, info.Path, "worktree", "add", "--detach", linked, "HEAD")
 	if got := repoMirrorCall[repository.MirrorRemoveResponse](t, n, repository.MethodRepoMirrorRemoveConfirmed, target); got.Removed ||
-		got.SkipReason != "registered_worktrees" || storagePathMissing(linked) {
+		got.SkipReason != "registered_worktrees" || localws.StoragePathMissing(linked) {
 		t.Fatalf("mirror acquired a linked checkout after preview: %+v", got)
 	}
 	workspaceGit(t, info.Path, "worktree", "remove", linked)
@@ -263,18 +256,17 @@ func TestMachineStorageMirrorConfirmationRechecksGit(t *testing.T) {
 	req.Force = true
 	repoMirrorCall[repository.MirrorInfo](t, n, repository.MethodRepoMirrorEnsure, req)
 	if got := repoMirrorCall[repository.MirrorRemoveResponse](t, n, repository.MethodRepoMirrorRemoveConfirmed, target); got.Removed ||
-		got.SkipReason != "resource_changed" || storagePathMissing(info.Path) {
+		got.SkipReason != "resource_changed" || localws.StoragePathMissing(info.Path) {
 		t.Fatalf("mirror changed after preview: %+v", got)
 	}
 }
-
 func TestMachineStorageSelectedReclaimRejectsReplacementAndNewHead(t *testing.T) {
 	for _, change := range []string{"path", "head", "process"} {
 		t.Run(change, func(t *testing.T) {
 			n, _, req, ready := reclaimWorkspace(t, repository.LayoutRoot, workspaceRemote(t, "trunk"))
 			r := ready.Repositories[0]
 			original := r.Path
-			target := checkoutStorageTarget(&workspaceJournal{Record: ready}, &r)
+			target := localws.CheckoutStorageTarget(&ready, &r)
 			req.Reclaim.Targets = previewNodeStorage(t, n, req, target)
 			want := "resource_changed"
 			switch change {
@@ -302,17 +294,16 @@ func TestMachineStorageSelectedReclaimRejectsReplacementAndNewHead(t *testing.T)
 			}
 			got := workspaceCall(t, n, taskworkspace.ReclaimSelectedMethod, req)
 			if len(got.StorageRemovals) != 1 || got.StorageRemovals[0].Removed || got.StorageRemovals[0].SkipReason != want ||
-				storagePathMissing(r.Path) || storagePathMissing(original) {
+				localws.StoragePathMissing(r.Path) || localws.StoragePathMissing(original) {
 				t.Fatalf("changed target: %+v, want %s", got, want)
 			}
 		})
 	}
 }
-
 func TestMachineStorageRemovesOnlyEmptyOwnedStores(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, _, _ := reclaimWorkspace(t, repository.LayoutRoot, upstream)
-	control, err := n.workspaceControlDir("task-workspaces")
+	control, err := n.localWorkspace().ControlDir("task-workspaces")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,11 +333,10 @@ func TestMachineStorageRemovesOnlyEmptyOwnedStores(t *testing.T) {
 	report = gitStorageReport(t, n)
 	at = slices.IndexFunc(report.ObjectStores, func(r repository.StorageResource) bool { return r.Path == common })
 	third := repoMirrorCall[repository.StorageRemoval](t, n, repository.MethodReclaimSharedStore, report.ObjectStores[at].StorageTarget)
-	if !third.Removed || third.FreedBytes == nil || !storagePathMissing(common) {
+	if !third.Removed || third.FreedBytes == nil || !localws.StoragePathMissing(common) {
 		t.Fatalf("empty shared store: %+v", third)
 	}
 }
-
 func TestMachineStorageInventoryReportsTruncation(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -362,11 +352,10 @@ func TestMachineStorageInventoryReportsTruncation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, partial := storageSize(ctx, n.dir); !partial {
+	if _, partial := localws.StorageSize(ctx, n.dir); !partial {
 		t.Fatal("a cancelled scan reported a complete size")
 	}
 }
-
 func TestMachineStorageLegacyWorktreePruneOnlyRemovesMetadata(t *testing.T) {
 	home, repo := workspaceTemp(t), workspaceRemote(t, "trunk")
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -381,7 +370,7 @@ func TestMachineStorageLegacyWorktreePruneOnlyRemovesMetadata(t *testing.T) {
 	req := proto.StorageCleanupParams{Targets: []string{proto.StorageTargetGitWorktreesPrune}, DryRun: true}
 	probe := repoMirrorCall[proto.StorageCleanupResult](t, n, proto.MethodMachineStorageCleanup, req)
 	if len(probe.Items) != 1 || probe.Items[0].Status != proto.StorageCleanupPreview ||
-		storagePathMissing(filepath.Join(repo, ".git", "worktrees", "stale")) {
+		localws.StoragePathMissing(filepath.Join(repo, ".git", "worktrees", "stale")) {
 		t.Fatalf("old preview pruned metadata: %+v", probe)
 	}
 	newPath := filepath.Join(root, "after-preview")
@@ -389,8 +378,8 @@ func TestMachineStorageLegacyWorktreePruneOnlyRemovesMetadata(t *testing.T) {
 	req.DryRun, req.Confirm = false, true
 	got := repoMirrorCall[proto.StorageCleanupResult](t, n, proto.MethodMachineStorageCleanup, req)
 	if len(got.Items) != 1 || got.Items[0].Status != proto.StorageCleanupCleaned ||
-		!storagePathMissing(filepath.Join(repo, ".git", "worktrees", "stale")) ||
-		storagePathMissing(filepath.Join(live, "file.txt")) || storagePathMissing(filepath.Join(newPath, "file.txt")) {
+		!localws.StoragePathMissing(filepath.Join(repo, ".git", "worktrees", "stale")) ||
+		localws.StoragePathMissing(filepath.Join(live, "file.txt")) || localws.StoragePathMissing(filepath.Join(newPath, "file.txt")) {
 		t.Fatalf("old prune touched a live checkout or kept stale metadata: %+v", got)
 	}
 }

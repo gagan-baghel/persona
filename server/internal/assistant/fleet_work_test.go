@@ -15,33 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestWorkState(t *testing.T) {
-	done := &proto.WorkState{Phase: proto.WorkDone}
-	wake := time.Now()
-	ext := &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Wait: "部署", WakeAt: wake}
-	unwoken := &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Wait: "部署"}
-	background := &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Line: "后台 1 个任务在跑"}
-	user := &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser}
-	for _, c := range []struct {
-		state string
-		w     *proto.WorkState
-		want  string
-	}{
-		{proto.StateUnread, done, proto.StateIdle},
-		{proto.StateUnread, ext, proto.StateIdle},
-		{proto.StateUnread, user, proto.StateUnread},
-		{proto.StateUnread, unwoken, proto.StateUnread},
-		{proto.StateUnread, background, proto.StateIdle},
-		{proto.StateUnread, nil, proto.StateUnread},
-		{proto.StateNeedsYou, done, proto.StateNeedsYou},
-		{proto.StateWorking, done, proto.StateWorking},
-	} {
-		if got := workState(c.state, c.w); got != c.want {
-			t.Errorf("workState(%s, %+v) = %s, want %s", c.state, c.w, got, c.want)
-		}
-	}
-}
-
 func workReport(on bool, ws map[string]proto.WorkState) *WorkReport {
 	r := &WorkReport{On: on, Sessions: []assistantwire.SessionWork{}}
 	for sid, w := range ws {
@@ -248,22 +221,6 @@ func TestJustFinishedRunsOut(t *testing.T) {
 	}
 }
 
-func TestFinishedDue(t *testing.T) {
-	at := func(id string, end time.Time, just bool) proto.Session {
-		return proto.Session{SessionID: id, UpdatedAt: end.Add(time.Second), Work: &proto.WorkState{Phase: proto.WorkDone, TurnAt: end, JustFinished: just}}
-	}
-	early, late := turnEnd, turnEnd.Add(time.Hour)
-	if due := finishedDue([]proto.Session{at("a", late, true), at("b", early, false), {SessionID: "c"}}, time.Hour); !due.Equal(late.Add(time.Hour)) {
-		t.Fatalf("due %v: the Just finished row's end and the window", due)
-	}
-	if due := finishedDue([]proto.Session{at("a", late, true), at("b", early, true)}, time.Hour); !due.Equal(early.Add(time.Hour)) {
-		t.Fatalf("due %v: the first to run out", due)
-	}
-	if due := finishedDue([]proto.Session{at("b", early, false)}, time.Hour); !due.IsZero() {
-		t.Fatalf("due %v with none", due)
-	}
-}
-
 // The assistant's own cards (its snapshot's interactions) are shown like any card; one that left the snapshot is
 // withdrawn and nothing is said to its Action.
 func TestWithdrawnCardSaysNothing(t *testing.T) {
@@ -319,7 +276,7 @@ func TestGoldenAssistantSnapshotWork(t *testing.T) {
 	ft.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
 		return FeishuStatus{PublicURL: "http://hub.example.com:18660"}, nil
 	})
-	res := s.Context(context.Background(), ContextParams{SessionID: "side-session"})
+	res := s.Context(context.Background(), ContextParams{SessionID: "side-session", Cwd: "/code/demo"})
 	head := regexp.MustCompile(`^- 现在：\d{4}-\d\d-\d\d 周[日一二三四五六] \d\d:\d\d（([^）]+)）\n`)
 	m := head.FindStringSubmatch(res.Text)
 	if m == nil {

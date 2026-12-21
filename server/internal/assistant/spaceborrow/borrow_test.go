@@ -346,6 +346,16 @@ func TestApprovedBorrowIsCappedMarkedAndAsksEveryTime(t *testing.T) {
 	}
 }
 
+// A borrowed read pages with offset like conversation_read (#31561).
+func TestBorrowedReadPagesWithOffset(t *testing.T) {
+	t.Parallel()
+	_, b := newHost(t, "main-ok")
+	text, handled, err := b.Read(context.Background(), "main-ok", args(t, map[string]any{Arg: "health", "offset": 5}))
+	if !handled || err != nil || !strings.Contains(text, "[PAGE: showing bytes 5-") || !strings.Contains(text, "this is the end") {
+		t.Fatalf("handled=%v err=%v:\n%s", handled, err, text)
+	}
+}
+
 func borrowID(text string) string {
 	_, rest, _ := strings.Cut(text, `id="`)
 	id, _, _ := strings.Cut(rest, `"`)

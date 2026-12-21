@@ -119,8 +119,8 @@ type (
 // ReadJSON is optional for a connector whose catalog comes from its ReadTools (docs/extensions/subscriptions.md
 // "Existing connectors"). CallCatalog calls CallJSON first: a read tool answers subscriptions with JSON, a list of
 // items with stable ids that they can follow item by item, while the models keep the text Call gives them. ok is
-// false for a tool without a JSON answer, and CallCatalog calls Call instead. It is not a capability: nothing else
-// asks for it.
+// false for a tool without a JSON answer, and CallCatalog calls Call instead. A connector can also opt into a versioned
+// host read by returning ok for its exact name without adding a tool to the model catalog.
 type ReadJSON interface {
 	CallJSON(ctx context.Context, name string, args json.RawMessage) (out json.RawMessage, ok bool, err error)
 }

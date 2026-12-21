@@ -14,6 +14,7 @@ nonisolated struct ExtensionV14ItemLocation: Equatable, Hashable, Sendable {
 /// Mutations via `control_bar` and `Action.set` run strictly locally in `< 1 ms` with zero Hub roundtrip.
 @MainActor @Observable
 final class ExtensionV14Runtime {
+    let sectionFolds = ExtensionSectionFolds()
     private(set) var model: [String: JSONValue]
     private(set) var bindings: ExtensionV14BindingMap
     var readOnly: Bool
@@ -66,6 +67,12 @@ final class ExtensionV14Runtime {
         let after = next?.additionalProperties ?? [:]
         for key in before.keys where after[key] == nil { model.removeValue(forKey: key) }
         for (key, value) in after where before[key] != value { model[key] = value }
+    }
+
+    func resetFieldBindings(_ keys: [String], to snapshot: ExtensionDataModel?) {
+        for key in keys where model[key] != snapshot?.additionalProperties[key] {
+            model[key] = snapshot?.additionalProperties[key]
+        }
     }
 
     /// Updates a single key in `View.model` locally (used by `control_bar`). Rejects prototype keys and budget overflows.

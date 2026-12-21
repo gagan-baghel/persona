@@ -5,6 +5,8 @@
   "copy_failed": "无法复制图片",
   "copy_image": "复制图片",
   "copy_redacted_text": "复制同款脱敏文本",
+  "copy_requires_secure_context": "复制图片需要 HTTPS 或 localhost，请改用「下载 PNG」",
+  "copy_unsupported": "当前浏览器不支持直接复制图片，请改用「下载 PNG」",
   "download": "下载 PNG",
   "download_n": "下载 {count} 张",
   "failed": "无法生成图片",

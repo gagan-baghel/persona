@@ -9,6 +9,7 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 GROUP_SYSTEM = "你是用户（称呼：你）的私人助理，替用户把一个会话里新来的消息归到「事件」里，让用户一件事看一行。"
 GROUP_USER = ("会话：chat:F1\n要归类的新消息：m1060、m1061\n\n10:05 丙：周四下午可以吗？ (m1060)\n10:06 丁：接口改了 (m1061)\n\n"
@@ -39,11 +40,7 @@ class MockModelTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def post(self, path, body):

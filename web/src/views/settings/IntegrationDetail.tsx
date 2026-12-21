@@ -35,7 +35,7 @@ import { countsOf, useSubscriptionSummary } from "../../lib/subscriptions";
 import { ChannelBindingBlock, ChannelLink, ChannelStateInline } from "./integrations/ChannelControls";
 import { AuthGroup, SignInDialog } from "./ExtensionAuth";
 import { ExtensionInfoAccess } from "./ExtensionInfoAccess";
-import { PackMemberRow, UninstallDialog, useInstalledNames } from "./integrations/ExtensionPack";
+import { PackMemberRow, TurnOffWarnings, UninstallDialog, useInstalledNames } from "./integrations/ExtensionPack";
 import { Permissions, SandboxGroup, StopImpliedEventsDialog } from "./integrations/ExtensionAccess";
 import {
   FieldRow, hasLauncherField, hasModelField, SecretDialog, SecretProviderGroups, useFormLaunchers, useFormModelCatalogs, type FieldProps,
@@ -893,6 +893,8 @@ function ExtensionCapabilityResource({
   const [removing, setRemoving] = useState(false);
   const [dependents, setDependents] = useState<Dependent[] | null>(null);
   const [packOff, setPackOff] = useState(false);
+  // Turning off an extension the hub says something depends on (turn_off_warnings: the Lark bot's tokens) asks first.
+  const [confirmOff, setConfirmOff] = useState(false);
   const [confirmStopImpliedEvents, setConfirmStopImpliedEvents] = useState(false);
   const [stoppingImpliedEvents, setStoppingImpliedEvents] = useState(false);
   const stoppingImpliedEventsRef = useRef(false);
@@ -993,11 +995,13 @@ function ExtensionCapabilityResource({
       const next = await mutate("management", (client) => setExtensionEnabled(id, on, cascade, client));
       setDependents(null);
       setPackOff(false);
+      setConfirmOff(false);
       toast(t(on ? "settings-extensions.enabled_name" : "settings-extensions.disabled_name", { name: next.name }), "ok");
     } catch (error) {
       if (isAbort(error)) return;
       const deps = dependentError(error);
       setPackOff(false);
+      setConfirmOff(false);
       if (!on && deps) setDependents(deps);
       else toast(t(on ? "settings-extensions.enable_failed" : "settings-extensions.disable_failed", { error: errorText(error) }), "error");
     }
@@ -1224,7 +1228,8 @@ function ExtensionCapabilityResource({
   const heroControl = showLifecycle && p ? (
     <Switch
       on={p.enabled ?? true}
-      onChange={(on) => (!on && p.pack_members_follow && p.pack_on?.length ? setPackOff(true) : void toggle(on))}
+      onChange={(on) => (!on && p.pack_members_follow && p.pack_on?.length ? setPackOff(true)
+        : !on && p.turn_off_warnings?.length ? setConfirmOff(true) : void toggle(on))}
       disabled={blocked || !editableLifecycle}
       label={t("settings-extensions.enable")}
       title={offline ? t("settings-extensions.manager_offline") : editableLifecycle ? enableFooter(p, memberNames) : undefined}
@@ -2032,6 +2037,7 @@ function ExtensionCapabilityResource({
           name={p.name}
           version={p.version}
           pack={p.extension_pack}
+          turnOffWarnings={p.turn_off_warnings}
           client={binding.client}
           onClose={() => setRemoving(false)}
           onDone={exit}
@@ -2054,6 +2060,22 @@ function ExtensionCapabilityResource({
               names: (p.pack_on ?? []).map((m) => m.name || m.id).join(t("settings-extensionmarket.list_separator")),
             })}
           </p>
+          <TurnOffWarnings warnings={p.turn_off_warnings} />
+        </Dialog>
+      )}
+      {confirmOff && p && !packOff && !dependents && (
+        <Dialog
+          open
+          title={t("settings-extensions.disable_title", { name: p.name })}
+          onClose={() => !toggling && setConfirmOff(false)}
+          footer={
+            <>
+              <Button tone="quiet" disabled={toggling} onClick={() => setConfirmOff(false)}>{t("common.cancel")}</Button>
+              <Button tone="danger" busy={toggling} onClick={() => void toggle(false)}>{t("settings-extensions.disable")}</Button>
+            </>
+          }
+        >
+          <TurnOffWarnings warnings={p.turn_off_warnings} first />
         </Dialog>
       )}
       {dependents && p && (

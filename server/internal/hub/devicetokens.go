@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
@@ -24,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func init() {
@@ -79,6 +81,7 @@ const (
 
 // principal is who a request comes from. Only the master token has an empty ID.
 type principal struct {
+	signed      *signedClient // only for a verified single-resource URL
 	ID          string
 	Name        string
 	Role        string
@@ -201,6 +204,9 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 		return p, ok, nil
 	}
 	if h.store == nil {
+		if strings.HasPrefix(tok, "jd_") || strings.HasPrefix(tok, "jp_") || strings.HasPrefix(tok, "jx_") {
+			return principal{}, false, errors.New("token store unavailable")
+		}
 		return principal{}, false, nil
 	}
 	if strings.HasPrefix(tok, "jx_") { // a code pairing another hub (peer_pair.go)
@@ -297,10 +303,10 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 }
 
 func (h *Hub) touchDeviceToken(id string) {
-	if !h.quiesce.begin() {
+	store, tokens := h.store, &h.devtok
+	if store == nil || !h.quiesce.begin() {
 		return
 	}
-	tokens := &h.devtok
 	tokens.mu.Lock()
 	if tokens.isRevoked(id) || time.Since(tokens.touched[id]) <= 5*time.Minute {
 		tokens.mu.Unlock()
@@ -329,7 +335,7 @@ func (h *Hub) touchDeviceToken(id string) {
 		defer h.quiesce.end()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = h.store.TouchDeviceToken(ctx, id)
+		_ = store.TouchDeviceToken(ctx, id)
 	}()
 }
 
@@ -442,6 +448,10 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 		switch kind {
 		case "link":
 			machine, role = req.Machine, roleLink
+			if h.isMachineRevoked(wireids.MachineID(machine), "") {
+				writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+				return
+			}
 			if mc := h.knownEntry(machine); mc == nil || mc.Kind != kindLink { // hub.json's, or one its manager keeps (devices_relay.go)
 				writeErr(w, http.StatusBadRequest, fmt.Errorf("no machine %q of kind link", machine))
 				return
@@ -487,6 +497,10 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 		} else {
 			err = h.store.CreateDeviceToken(r.Context(), dt, hashToken(tok))
 		}
+		if errors.Is(err, db.ErrMachineRevoked) {
+			writeErrCode(w, http.StatusForbidden, "machine_revoked", err)
+			return
+		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -513,6 +527,12 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 		writeJSON(w, resp)
 	})
 	api.HandleFunc("GET /api/v1/auth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		// A protocol-rejected device may only learn its own credential id so it can sign out.
+		// Returning the full list here would expose every device on the account during recovery.
+		if compat.RecoverySelfList(r.Context()) {
+			writeJSON(w, map[string]string{"current": principalOf(r.Context()).ID})
+			return
+		}
 		list := []db.DeviceToken{}
 		if h.store != nil {
 			var err error

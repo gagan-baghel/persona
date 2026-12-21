@@ -99,14 +99,19 @@ type InboxSuggestion struct {
 	ReplyPublicationFailed bool `json:"reply_publication_failed,omitempty"`
 	// OnDemand identifies model text returned by /draft. ReplyPublicationPending remains true in the first persisted
 	// row and is cleared only by a separate successful commit, so a restart in the publication gap fails closed.
-	OnDemand                bool `json:"on_demand,omitempty"`
-	ReplyPublicationPending bool `json:"reply_publication_pending,omitempty"`
+	OnDemand                 bool   `json:"on_demand,omitempty"`
+	PublishedByExtension     string `json:"published_by_extension,omitempty"`
+	PublishedByExtensionName string `json:"published_by_extension_name,omitempty"`
+	ReplyPublicationPending  bool   `json:"reply_publication_pending,omitempty"`
 	// ReplyPolicy binds an accepted reply suggestion to the compiled upstream policy snapshot; persisted, not listed.
 	ReplyPolicy *InboxReplyPolicySnapshot `json:"reply_policy,omitempty"`
 	// LintReport holds deterministic outbound voice-gate diagnostics for reply suggestions when non-empty.
 	LintReport          *proto.VoiceLintReport `json:"lint_report,omitempty"`
 	TelemetryLintReport *proto.VoiceLintReport `json:"telemetry_lint_report,omitempty"` // raw diagnostics; persisted, never listed
+	ComposeAnnotated    bool                   `json:"compose_annotated,omitempty"`     // UI compose hints on LintReport; persisted, never listed
 	ToneCard            proto.ToneCardRef      `json:"tone_card,omitzero"`              // the card its text was written with (#28985); persisted, never listed
+	DraftSeq            int64                  `json:"draft_seq,omitempty"`             // send-fact sequence watermark at draft creation; persisted, never listed
+	DraftSeqKnown       bool                   `json:"draft_seq_known,omitempty"`       // distinguishes captured zero watermark on empty DB from legacy unknown draft; persisted, never listed
 	// InboxSuggestionOffers are the card's buttons (actions, inbox_offers.go, #19151): listed only, written by listed().
 	assistantwire.InboxSuggestionOffers
 }

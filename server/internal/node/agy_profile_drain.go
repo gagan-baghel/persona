@@ -7,7 +7,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/profile"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const agyProfileDrainKind = "agy.profile_drain"
@@ -111,31 +113,15 @@ func (n *Node) drainAgyProfile(id string) error {
 	if n.runtimes == nil {
 		return nil
 	}
+	var peers []*rpc.Peer
 	for _, host := range n.runtimes.ready() {
-		if !n.isBuiltinAgyRuntime(host) && !host.localAgyRuntime() {
-			continue
-		}
-		var reply struct {
-			Drained bool `json:"drained"`
-		}
-		if host.peer == nil || host.peer.Call(ctx, "runtime.profile_drain", map[string]string{"id": agyProfilePrefix + id}, &reply) != nil || !reply.Drained {
-			return errors.New("agy-profile: could not stop Antigravity profile workers")
+		if n.isBuiltinAgyRuntime(host) || host.localAgyRuntime() {
+			peers = append(peers, host.peer)
 		}
 	}
-	return nil
+	return profile.DrainPeers(ctx, peers, agyProfilePrefix+id)
 }
 
 func (pool *agyModelRunPool) stopProfile(id string) {
-	pool.mu.Lock()
-	var workers []*agyWarmWorker
-	for key, slot := range pool.slots {
-		if key.launcherKey == agyProfileScope(id) {
-			workers = append(workers, slot.worker)
-			pool.dropSlotLocked(key, slot)
-		}
-	}
-	pool.mu.Unlock()
-	for _, worker := range workers {
-		worker.destroy()
-	}
+	pool.StopProfile(agyProfileScope(id))
 }

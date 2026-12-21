@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// followDevs is fleetDevs whose Follow a test answers (follow nil: nil) and counts.
+// followDevs is the computers' Follow, which a test answers (follow nil: nil) and counts.
 type followDevs struct {
-	*fleetDevs
 	mu     sync.Mutex
 	follow func(ctx context.Context, on bool) error
 	asked  int
@@ -37,9 +36,10 @@ func (d *followDevs) askedTimes() int {
 
 func newFollowTest(t *testing.T) (*Service, *followDevs) {
 	t.Helper()
-	d := &followDevs{fleetDevs: newFleetDevs()}
-	d.add("mac", "Mac")
-	return New(Options{Hub: newFakeHub(), Logf: t.Logf, Devices: d}), d
+	d, devs := &followDevs{}, overDevs(newFleetDevs())
+	devs.follow = d.Follow
+	devs.add("mac", "Mac")
+	return New(Options{Hub: newFakeHub(), Logf: t.Logf, Devices: devs}), d
 }
 
 // A session.follow the devices did not take stays wanted (a reconnect's watch brings the items, and they are the

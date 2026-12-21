@@ -11,7 +11,7 @@ import { parseUsageAlert, SIDEBAR_USAGE_ALERT_KEY, SIDEBAR_USAGE_KEY, sidebarUsa
 import { setUsageAlertAt } from "../lib/sidebar-usage-settings";
 import { remainingTone } from "../lib/usage-windows";
 import type { UsageAccount } from "../lib/usage-windows";
-import { SidePanel } from "./SidePanel";
+import { SidePanel } from "./shell/overlays/SidePanel";
 import { SidebarUsage } from "./UsageBars";
 import { SidebarUsageRow } from "./settings/LookSettings";
 import { UsageSettingsRow } from "./settings/UsageSettingsRow";

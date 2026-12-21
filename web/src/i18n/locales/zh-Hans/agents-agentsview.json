@@ -23,5 +23,7 @@
   "no_detail": "暂无更多详情",
   "composer_placeholder": "向此 Agent 发送消息（Enter 发送，Shift+Enter 换行）",
   "send": "发送",
-  "restore": "恢复"
+  "restore": "恢复",
+  "attachment": "附件",
+  "open_image": "打开 {name}"
 }

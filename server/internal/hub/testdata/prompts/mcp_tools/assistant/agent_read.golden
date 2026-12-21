@@ -1,6 +1,6 @@
 {
   "name": "agent_read",
-  "description": "Read an agent's recent conversation (from agents_list). Keeps the newest tail; `turns` defaults to 2 (max 10). Use `mode=final_only` or `summary` for conclusions/links.",
+  "description": "Read an agent's recent conversation (from agents_list; `turns` default 2, max 10). Keeps the newest; if cut, page by `offset`. Use `mode=final_only` or `summary` for conclusions/links.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -28,13 +28,13 @@
       },
       "include_tools": {
         "type": "boolean",
-        "default": false,
         "description": "Show tool calls/errors."
       },
       "max_bytes": {
-        "type": "integer",
-        "default": 9000,
-        "description": "256–40000 UTF-8 bytes."
+        "type": "integer"
+      },
+      "offset": {
+        "type": "integer"
       }
     }
   }

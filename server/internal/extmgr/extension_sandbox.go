@@ -210,6 +210,9 @@ func (ps *extensions) egress() (*egress.Proxy, error) {
 			}
 		}
 		px := &egress.Proxy{HubAddr: hubAddr, Logf: ps.logf}
+		if ps.h != nil && ps.h.cfg != nil {
+			px.DoH = func() string { return strings.TrimSpace(ps.h.cfg.ExtensionEgress.DoH) }
+		}
 		if ps.stats != nil { // the admin UI's counts (extension_metrics.go)
 			stats := ps.stats
 			px.OnDecision = func(ext, _ string, allowed bool) {
@@ -428,6 +431,12 @@ func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *h
 			MemoryMB: limits.MemoryMB, CPUPercent: limits.CPUPercent, OOMScoreAdj: s.OOMScoreAdj, Scope: sup.Scope, Env: os.Environ()}
 		if runtime.GOOS == "darwin" {
 			plan.ProxyURL = proxyURL
+			// Checked again at every start, so a path changed since (a link moved, a folder made writable) is caught.
+			grants, err := ps.sandboxGrants(p.Record.ID, p.Record.StorageKey())
+			if err != nil {
+				return "", nil, nil, err
+			}
+			plan.Grants = grants
 			name, a, env := sandbox.Darwin(plan)
 			return name, a, env, nil
 		}

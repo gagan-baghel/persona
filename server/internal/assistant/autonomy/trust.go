@@ -102,6 +102,7 @@ func (c CallerContext) WithOwnerConversation(v bool) CallerContext {
 
 // TrustDecision is the fail-closed outcome of EvaluateCaller.
 type TrustDecision struct {
+	policy    string
 	allowed   bool
 	role      assistantwire.AutonomousCallerRole
 	reason    string
@@ -110,7 +111,9 @@ type TrustDecision struct {
 }
 
 // Allowed reports whether the caller belongs to a trusted internal session chain under autonomous mode.
-func (d TrustDecision) Allowed() bool { return d.allowed }
+func (d TrustDecision) Allowed() bool {
+	return d.allowed && settings.IsAutonomousOrchestration(d.policy)
+}
 
 // Role returns the verified internal caller role when Allowed is true.
 func (d TrustDecision) Role() assistantwire.AutonomousCallerRole { return d.role }
@@ -137,6 +140,12 @@ func (d TrustDecision) SessionID() string { return d.sessionID }
 //     conversation, and an ordinary owner-opened app conversation. Every taint check above runs first, so a
 //     trusted role never outweighs one.
 func EvaluateCaller(c CallerContext) TrustDecision {
+	if !settings.IsAutonomousOrchestration(c.policy) {
+		return TrustDecision{policy: c.policy, reason: "policy_not_autonomous", machineID: c.machineID, sessionID: c.sessionID}
+	}
+	return EvaluateCallerTrust(c)
+}
+func verifyCaller(c CallerContext) TrustDecision {
 	deny := func(reason string) TrustDecision {
 		return TrustDecision{
 			allowed:   false,
@@ -145,9 +154,7 @@ func EvaluateCaller(c CallerContext) TrustDecision {
 			sessionID: c.sessionID,
 		}
 	}
-	if !settings.IsAutonomousOrchestration(c.policy) {
-		return deny("policy_not_autonomous")
-	}
+
 	if c.unauthenticated || c.machineID == "" || c.sessionID == "" {
 		return deny("unauthenticated_caller")
 	}

@@ -23,10 +23,10 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// The assistant's kb tools (tools_apps.go): that kb_get applies the component's bounds on what it hands the model
+// The assistant's kb tools (kbtools): that kb_get applies the component's bounds on what it hands the model
 // (#7316; what FoldPeople and FitKBGet themselves answer is tested in internal/assistant/knowledge, kb_get_fit_test.go),
-// and what the tools say of the project tree, a project's review state and sensitive documents. What the knowledge
-// base does underneath is the component's (#22701).
+// and what the tools say of a project's review state and sensitive documents (of the project tree: kbtools's own
+// tests). What the knowledge base does underneath is the component's (#22701).
 
 func peopleIDs(n int) []string {
 	ids := make([]string, n)
@@ -226,35 +226,6 @@ func TestGoldenKBGetLines(t *testing.T) {
 		Path: "/home/me/.persona/data/chats/lark-sample"}))
 }
 
-// kb_update says where a project now sits in the tree and how to undo the change, and kb_get lists its children: the
-// tools hand on what ProjectTreeSaved and ProjectTreeText say (the tree is the component's,
-// TestKBProjectTreeHTTPAndTools there).
-func TestKBProjectTreeTools(t *testing.T) {
-	s := newKBService(t, newFakeHub())
-	tool := func(name, raw string) string {
-		t.Helper()
-		out, err := runTool(s, "example", name, json.RawMessage(raw))
-		if err != nil {
-			t.Fatalf("%s %s: %v", name, raw, err)
-		}
-		return out
-	}
-	for _, name := range []string{"Garden app", "Seeds"} {
-		tool("kb_update", `{"kind":"projects","id":"`+name+`","goal":"x"}`)
-	}
-	out := tool("kb_update", `{"kind":"projects","id":"Seeds","parent":"Garden app"}`)
-	if !strings.Contains(out, "Saved projects/seeds.") || !strings.Contains(out, "Now under Garden app (garden-app), level 2.") ||
-		!strings.Contains(out, `To undo, if the user asks: kb_update {"id":"seeds","kind":"projects","parent":""}`) {
-		t.Fatalf("kb_update said: %s", out)
-	}
-	if out := tool("kb_update", `{"kind":"projects","id":"seeds","milestone":{"title":"Beta out","target":"2026-12-15"}}`); !strings.Contains(out, "Beta out [open]") || !strings.Contains(out, `"milestones":[]`) {
-		t.Fatalf("milestone said: %s", out)
-	}
-	if got := tool("kb_get", `{"kind":"projects","id":"garden-app"}`); !strings.Contains(got, "- child: seeds · Seeds [active]") {
-		t.Fatalf("kb_get: %s", got)
-	}
-}
-
 func TestKBToolsHideOperationReplayMetadata(t *testing.T) {
 	service := newKBService(t, newFakeHub())
 	store := kbEng(t, service).Store
@@ -360,8 +331,8 @@ func TestKBProjectFreshnessTools(t *testing.T) {
 		t.Fatalf("refresh = %d", n)
 	}
 	callTool("kb_update", `{"kind":"projects","id":"garden","summary":"Owner summary","log":"Newer evidence"}`)
-	for _, name := range []string{"kb_list", "kb_get"} {
-		out := callTool(name, `{"kind":"projects","id":"garden"}`)
+	for name, args := range map[string]string{"kb_list": `{"kind":"projects","include_provenance":true}`, "kb_get": `{"kind":"projects","id":"garden"}`} {
+		out := callTool(name, args)
 		for _, want := range []string{`"needs_review":true`, `"review_reason":"summary_edited"`, `"timeline_through":`, `"review_by":"persona"`, `"uncovered_evidence_count":1`} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s is missing %s: %s", name, want, out)

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -5,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/compat"
 	"net"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,7 +27,7 @@ func TestGuestProcessFlags(t *testing.T) {
 	n, _ := testNode(t)
 	bin := writeFakeMCPBin(t, t.TempDir(), "example-agent", "Usage: example-agent mcp-server --control")
 	t.Setenv("PERSONA_EXAMPLE_AGENT", bin)
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour)
+	n.setPolicy(proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour))
 	n.state.put("guest-1", sessionState{Launcher: "claude", Guest: []string{"lark_agent_reply"}})
 
 	servers := func(mcpJSON string) map[string]map[string]any {
@@ -143,7 +145,7 @@ func TestGuestRefusesOtherRuntimes(t *testing.T) {
 		t.Fatalf("err = %v, want errGuestAgent", err)
 	}
 	n.mu.Lock()
-	procs := len(n.procs)
+	procs := n.processes.Count()
 	n.mu.Unlock()
 	if procs != 0 {
 		t.Fatal("a process started")
@@ -233,7 +235,7 @@ func TestGuestRelayTellsTheHub(t *testing.T) {
 	fh := withFakeHub(t, n)
 	n.state.put("guest-1", sessionState{Launcher: "claude", Guest: []string{"lark_agent_reply"}})
 	n.mu.Lock()
-	n.procs["guest-1"] = &assistantProc{id: "guest-1", cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, exited: make(chan struct{})}
+	n.processes.Register("guest-1", "", &assistantProc{id: "guest-1", cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, exited: make(chan struct{})})
 	n.mu.Unlock()
 	sockDir, err := os.MkdirTemp("/tmp", "pgrelay-")
 	if err != nil {
@@ -280,7 +282,7 @@ func TestGuestRelayTellsTheHub(t *testing.T) {
 	relay(map[string]any{"kind": "mcp.tools", "assistant": true, "session_id": "guest-1"})
 	relay(map[string]any{"kind": "mcp.call", "assistant": true, "session_id": "guest-1", "name": "lark_agent_reply"})
 	n.mu.Lock()
-	delete(n.procs, "guest-1")
+	n.processes.Forget("guest-1", "", n.processes.Session("guest-1"))
 	n.mu.Unlock()
 	relay(map[string]any{"kind": "mcp.tools", "assistant": true, "session_id": "other", "guest": true})
 	relay(map[string]any{"kind": "mcp.call", "assistant": true, "session_id": "ordinary", "name": "kb_search"})
@@ -920,12 +922,12 @@ func TestMeetingRoomTwelveToolsLocalGates(t *testing.T) {
 	// so n.mcpSession verifies assistant=true by unix peer PID lineage.
 	n.stopAssistant(roomID)
 	n.mu.Lock()
-	n.procs[roomID] = &assistantProc{id: roomID, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, exited: make(chan struct{})}
+	n.processes.Register(roomID, "", &assistantProc{id: roomID, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, exited: make(chan struct{})})
 	n.mu.Unlock()
 	t.Cleanup(func() {
 		n.mu.Lock()
-		delete(n.procs, roomID)
-		delete(n.procs, badGuestID)
+		n.processes.Forget(roomID, "", n.processes.Session(roomID))
+		n.processes.Forget(badGuestID, "", n.processes.Session(badGuestID))
 		n.mu.Unlock()
 	})
 	sockDir, err := os.MkdirTemp("/tmp", "pmtg12-")
@@ -1006,8 +1008,8 @@ func TestMeetingRoomTwelveToolsLocalGates(t *testing.T) {
 	// Ordinary guest with 12 tools (even with verified assistant PID lineage) must be denied at both mcp.tools
 	// and mcp.call by checkGuestToolsForKind without relaying to hub.
 	n.mu.Lock()
-	delete(n.procs, roomID)
-	n.procs[badGuestID] = &assistantProc{id: badGuestID, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, exited: make(chan struct{})}
+	n.processes.Forget(roomID, "", n.processes.Session(roomID))
+	n.processes.Register(badGuestID, "", &assistantProc{id: badGuestID, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, exited: make(chan struct{})})
 	n.mu.Unlock()
 	badList := relay(map[string]any{"kind": "mcp.tools", "assistant": true, "session_id": badGuestID})
 	if badTools, _ := badList["tools"].([]any); len(badTools) != 0 {
@@ -1024,7 +1026,7 @@ func TestMeetingRoomTwelveToolsLocalGates(t *testing.T) {
 		t.Fatalf("12-tool ordinary guest relayed %d requests to hub, want 0", relayedAfterBad-relayedBeforeBad)
 	}
 	n.mu.Lock()
-	delete(n.procs, badGuestID)
+	n.processes.Forget(badGuestID, "", n.processes.Session(badGuestID))
 	n.mu.Unlock()
 
 	// 3. Mode / effort gate (modes.go: updateModes).
@@ -1051,7 +1053,7 @@ func TestMeetingRoomTwelveToolsLocalGates(t *testing.T) {
 		t.Fatalf("cold assistantCompact on 12-tool meeting room failed: %v", err)
 	}
 	n.mu.Lock()
-	compactedProc := n.procs[roomID]
+	compactedProc := n.processes.Session(roomID)
 	n.mu.Unlock()
 	if compactedProc == nil {
 		t.Fatal("cold assistantCompact did not start Claude for 12-tool meeting room")

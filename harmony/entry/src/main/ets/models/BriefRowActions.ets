@@ -40,8 +40,15 @@ export interface BriefRoute {
 }
 
 export function briefRowPath(manager: string, id: string, action: BriefAction): string {
-  const base = action === 'handled' ? '/api/v1/later/' : '/api/v1/todos/';
-  const suffix = action === 'handled' ? '/handled' : action === 'accept' ? '/accept' : '';
+  if (action === 'handled') {
+    const suffix = '/handled';
+    return '/api/v1/later/' + encodeURIComponent(id) + suffix + (manager ? '?manager=' + encodeURIComponent(manager) : '');
+  }
+  // Wave 1 (#34278): the accept action shares one unbranched handler at the /tasks twin (S1).
+  // 'complete' still reads the wide legacy detail ({todo} with ask/read_only/can_write) and PATCHes
+  // the wide envelope, so it stays on /todos until the PR-2 list/detail field projection lands.
+  const base = action === 'accept' ? '/api/v1/tasks/' : '/api/v1/todos/';
+  const suffix = action === 'accept' ? '/accept' : '';
   return base + encodeURIComponent(id) + suffix + (manager ? '?manager=' + encodeURIComponent(manager) : '');
 }
 

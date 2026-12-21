@@ -17,10 +17,19 @@ import persona.core.inbox.*
  * list never takes is dropped once its stack lets go of the list ([clear]), so a later entry still opens on Needs you.
  * A list moved beside an item it opened goes back to the choice it had when that page closes ([closed]).
  */
+/** One explicit request to open the Inbox on its History tab, optionally landing on [focus]. */
+data class InboxHistoryRequest(val focus: String?, val token: Long)
+
 @Stable
 class InboxLanding {
     var pending by mutableStateOf<InboxBar.Landing?>(null)
         private set
+
+    /** Pending deep-link request to open Inbox › History (and optionally land on a record). */
+    var pendingHistory by mutableStateOf<InboxHistoryRequest?>(null)
+        private set
+
+    private var historyToken = 0L
 
     /** The page [pending] was set for beside the list ([landBeside]); null for an opening from outside the Inbox. */
     internal var pendingPage: NavKey? = null
@@ -91,12 +100,35 @@ class InboxLanding {
 
     /**
      * The Inbox entered afresh (a widget, a quick action, a link to it) while a list of it may still sit under other
-     * pages: that list opens as on entry, on Needs you, rather than on the choice it was left on.
+     * pages: that list opens as on entry, on Needs you, rather than on the choice it was left on (or History).
      */
-    fun enter() { pending = ENTERED; pendingPage = null; returns.clear(); restore = null; overEntry = false }
+    fun enter() {
+        pending = ENTERED
+        pendingHistory = null
+        pendingPage = null
+        returns.clear()
+        restore = null
+        overEntry = false
+    }
+
+    /** Opens the Inbox on its History tab (`/notifications`, `/notifications/<id>`, `/inbox?view=history[&focus=<id>]`). */
+    fun openHistory(focus: String? = null) {
+        pending = null
+        pendingPage = null
+        overEntry = false
+        val cleanFocus = focus?.trim()?.takeIf { it.isNotEmpty() }
+        pendingHistory = InboxHistoryRequest(cleanFocus, ++historyToken)
+    }
 
     /** The stack no longer holds an Inbox list: nothing will take what is pending or put back. */
-    fun clear() { pending = null; pendingPage = null; returns.clear(); restore = null; overEntry = false }
+    fun clear() {
+        pending = null
+        pendingHistory = null
+        pendingPage = null
+        returns.clear()
+        restore = null
+        overEntry = false
+    }
 
     /** The landing not yet taken, once. The caller reads [overEntry] first; this clears it. */
     fun take(): InboxBar.Landing? {
@@ -106,6 +138,9 @@ class InboxLanding {
         overEntry = false
         return value
     }
+
+    /** The History open request not yet taken, once. */
+    fun takeHistory(): InboxHistoryRequest? = pendingHistory.also { pendingHistory = null }
 
     /** The choice to put back, once. */
     internal fun takeRestore(): InboxBar.State? = restore.also { restore = null }

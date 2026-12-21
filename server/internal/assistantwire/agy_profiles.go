@@ -18,8 +18,8 @@ type AgyProfileView struct {
 	ID                   proto.AgyProfileID `json:"id,omitempty"`
 	DisplayName          string             `json:"display_name,omitempty"`
 	Launcher             string             `json:"launcher,omitempty"`
-	Enabled              *bool              `json:"enabled,omitempty"`
-	SignedIn             *bool              `json:"signed_in,omitempty"`
+	Enabled              proto.OptionalBool `json:"enabled,omitzero"`
+	SignedIn             proto.OptionalBool `json:"signed_in,omitzero"`
 	DuplicateOf          string             `json:"duplicate_of,omitempty"`
 	ActiveSessions       *int               `json:"active_sessions,omitempty"`
 	IsolationMode        string             `json:"isolation_mode,omitempty"`
@@ -38,7 +38,7 @@ type AgyProfiles struct {
 type AgyProfileChange struct {
 	ID                 proto.AgyProfileID `json:"id,omitempty"`
 	DisplayName        *string            `json:"display_name,omitempty"`
-	Enabled            *bool              `json:"enabled,omitempty"`
+	Enabled            proto.OptionalBool `json:"enabled,omitzero"`
 	PoolMode           AgyPoolMode        `json:"pool_mode,omitempty"`
 	ConfirmNonIsolated bool               `json:"confirm_non_isolated,omitempty"`
 }

@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "description": "Shared first-run scenario preset cases. Preview must be byte-stable and read-only; apply writes only the returned diff. The modules setting is deliberately outside the whitelist.",
+  "cases": [
+    {
+      "name": "lightweight daily",
+      "preset": "daily",
+      "enabled": true,
+      "before": [
+        {"key": "assistant.task_workspace_preference", "value": {"kind": "text", "text": "prefer-existing"}},
+        {"key": "assistant.auto_supervision_mode", "value": {"kind": "text", "text": "all"}},
+        {"key": "assistant.autopull_idle_directions", "value": {"kind": "boolean", "boolean": true}}
+      ],
+      "expected": [
+        {"key": "assistant.auto_supervision_mode", "before": {"kind": "text", "text": "all"}, "after": {"kind": "text", "text": "outcomes"}},
+        {"key": "assistant.autopull_idle_directions", "before": {"kind": "boolean", "boolean": true}, "after": {"kind": "boolean", "boolean": false}}
+      ]
+    },
+    {
+      "name": "development collaboration",
+      "preset": "development",
+      "enabled": true,
+      "before": [
+        {"key": "assistant.task_workspace_preference", "value": {"kind": "text", "text": "prefer-existing"}},
+        {"key": "assistant.auto_supervision_mode", "value": {"kind": "text", "text": "outcomes"}},
+        {"key": "assistant.autopull_idle_directions", "value": {"kind": "boolean", "boolean": false}}
+      ],
+      "expected": [
+        {"key": "assistant.task_workspace_preference", "before": {"kind": "text", "text": "prefer-existing"}, "after": {"kind": "text", "text": "prefer-new"}}
+      ]
+    },
+    {
+      "name": "multiple computers",
+      "preset": "multi_machine",
+      "enabled": true,
+      "before": [
+        {"key": "assistant.task_workspace_preference", "value": {"kind": "text", "text": "prefer-new"}},
+        {"key": "assistant.auto_supervision_mode", "value": {"kind": "text", "text": "off"}},
+        {"key": "assistant.autopull_idle_directions", "value": {"kind": "boolean", "boolean": false}}
+      ],
+      "expected": [
+        {"key": "assistant.auto_supervision_mode", "before": {"kind": "text", "text": "off"}, "after": {"kind": "text", "text": "all"}}
+      ]
+    },
+    {
+      "name": "minimal read only",
+      "preset": "read_only",
+      "enabled": true,
+      "before": [
+        {"key": "assistant.readonly_mode", "value": {"kind": "text", "text": "prompt"}},
+        {"key": "assistant.task_workspace_preference", "value": {"kind": "text", "text": "prefer-new"}},
+        {"key": "assistant.auto_supervision_mode", "value": {"kind": "text", "text": "all"}},
+        {"key": "assistant.autopull_idle_directions", "value": {"kind": "boolean", "boolean": true}}
+      ],
+      "expected": [
+        {"key": "assistant.readonly_mode", "before": {"kind": "text", "text": "prompt"}, "after": {"kind": "text", "text": "sandbox"}},
+        {"key": "assistant.task_workspace_preference", "before": {"kind": "text", "text": "prefer-new"}, "after": {"kind": "text", "text": "prefer-existing"}},
+        {"key": "assistant.auto_supervision_mode", "before": {"kind": "text", "text": "all"}, "after": {"kind": "text", "text": "off"}},
+        {"key": "assistant.autopull_idle_directions", "before": {"kind": "boolean", "boolean": true}, "after": {"kind": "boolean", "boolean": false}}
+      ]
+    },
+    {
+      "name": "unchanged values have empty diff",
+      "preset": "daily",
+      "enabled": true,
+      "before": [
+        {"key": "assistant.task_workspace_preference", "value": {"kind": "text", "text": "prefer-existing"}},
+        {"key": "assistant.auto_supervision_mode", "value": {"kind": "text", "text": "outcomes"}},
+        {"key": "assistant.autopull_idle_directions", "value": {"kind": "boolean", "boolean": false}}
+      ],
+      "expected": []
+    },
+    {
+      "name": "module key is rejected",
+      "preset": "daily",
+      "enabled": true,
+      "request_changes": [
+        {"key": "modules", "value": {"kind": "boolean", "boolean": true}}
+      ],
+      "expected_error": "invalid"
+    },
+    {
+      "name": "disabled feature writes nothing",
+      "preset": "daily",
+      "enabled": false,
+      "expected_error": "unavailable"
+    }
+  ]
+}

@@ -437,8 +437,7 @@ func (mh *testHub) do(t *testing.T, method, path, token, body string) (int, []by
 	t.Helper()
 	req, err := http.NewRequest(method, mh.srv.URL+path, strings.NewReader(body))
 	meshNoError(t, err)
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	resp, err := insecureClient.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
@@ -520,7 +519,7 @@ func dialApp(t *testing.T, mh *testHub, token string) *app {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(mh.srv.URL, "https")+"/api/v1/ws",
-		&websocket.DialOptions{HTTPClient: insecureClient, HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+		&websocket.DialOptions{HTTPClient: insecureClient, HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 	if err != nil {
 		t.Fatalf("app dial: %v", err)
 	}
@@ -627,7 +626,7 @@ func TestMeshDuplicateLink(t *testing.T) {
 	b := startTestHub(t, hubB, "Office", nil, nil)
 	pairHubs(t, a, b)
 	kept := a.h.peerLinkTo(hubB)
-	meshEqual(t, "preferred dialer", kept.dialer, hubA)
+	meshEqual(t, "preferred dialer", kept.Dialer, hubA)
 	row, _ := b.h.pairedWith(hubA)
 	token, err := b.h.openKey(row.Token)
 	meshNoError(t, err)
@@ -640,7 +639,7 @@ func TestMeshDuplicateLink(t *testing.T) {
 		t.Fatal("the second link was served")
 	}
 	time.Sleep(200 * time.Millisecond)
-	if a.h.peerLinkTo(hubB) != kept || b.h.peerLinkTo(hubA) == nil || b.h.peerLinkTo(hubA).dialer != hubA {
+	if a.h.peerLinkTo(hubB) != kept || b.h.peerLinkTo(hubA) == nil || b.h.peerLinkTo(hubA).Dialer != hubA {
 		t.Fatal("the link the smaller hub_id dialed did not stay")
 	}
 }

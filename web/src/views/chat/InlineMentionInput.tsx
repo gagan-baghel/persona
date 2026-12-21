@@ -6,7 +6,8 @@ import {
 } from "../../lib/inline-mentions";
 import { composing } from "../../lib/send-history";
 import { COMPOSITION_TAIL_MS } from "../../lib/ime";
-import { contextTextLabel, type ContextRef } from "../../lib/links";
+import { type ContextRef } from "../../lib/links";
+import { contextTextLabel } from "../../lib/link-more";
 import { Icon } from "../../ui/icons";
 import { referenceIcon } from "./reference-icon";
 import "./inline-reference.css";
@@ -26,6 +27,8 @@ export interface InlineMentionInputProps extends Pick<HTMLAttributes<HTMLElement
   | "aria-controls" | "aria-haspopup" | "aria-autocomplete" | "aria-activedescendant"> {
   inputRef: Ref<InlineMentionInputHandle>;
   value: InlineDocument;
+  /** Changes when the field switches to another conversation: cancels any in-flight IME state and repaints cleanly. */
+  resetKey?: string;
   label: string;
   placeholder: string;
   disabled?: boolean;
@@ -111,13 +114,14 @@ function preview(ref: ContextRef): string {
 }
 
 /** The browser owns draft text and composition nodes. React only renders icons in the atomic spans we create. */
-export function InlineMentionInput({ inputRef, label, placeholder, value, onChange, onSelectionChange, onFocus, onBlur,
+export function InlineMentionInput({ inputRef, label, placeholder, value, resetKey, onChange, onSelectionChange, onFocus, onBlur,
   onKeyDown, onPaste, onCompositionStart, onCompositionEnd, disabled, readOnly, composerInput, className, style,
   "aria-controls": ariaControls, "aria-haspopup": ariaHasPopup,
   "aria-autocomplete": ariaAutocomplete, "aria-activedescendant": ariaActiveDescendant,
 }: InlineMentionInputProps) {
   const root = useRef<HTMLDivElement>(null);
   const current = useRef<InlineDocument>([]);
+  const lastResetKey = useRef(resetKey);
   const composingNow = useRef(false);
   const composedAt = useRef(-Infinity);
   const deferred = useRef<InlineDocument | null>(null);
@@ -183,18 +187,35 @@ export function InlineMentionInput({ inputRef, label, placeholder, value, onChan
     setPortals(marks);
   };
   const sync = (doc: InlineDocument) => {
+    const max = editorText(doc).length;
     const [start, end] = selection();
     paint(doc);
-    setSelectionRange(start, end);
+    setSelectionRange(Math.min(start, max), Math.min(end, max));
   };
   useLayoutEffect(() => {
+    const switched = resetKey !== undefined && lastResetKey.current !== resetKey;
+    lastResetKey.current = resetKey;
+    if (switched) {
+      composingNow.current = false;
+      setInComposition(false);
+      composedAt.current = -Infinity;
+      deferred.current = null;
+      paint(value);
+      const end = editorText(value).length;
+      selected.current = [end, end];
+      if (root.current && root.current.ownerDocument.activeElement === root.current) {
+        placeSelection(root.current, selected.current);
+        showCaret();
+      }
+      return;
+    }
     if (current.current === value || writeInlineDraft(current.current) === writeInlineDraft(value)) {
       deferred.current = null;
       return;
     }
     if (composingNow.current) deferred.current = value;
     else sync(value);
-  }, [value]);
+  }, [value, resetKey]);
   useLayoutEffect(() => {
     const el = root.current!;
     const changed = () => {

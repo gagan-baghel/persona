@@ -43,10 +43,8 @@ func TestFleetUpTellsEveryListAgain(t *testing.T) {
 	if len(got) != 2*len(ids) {
 		t.Fatalf("after a reconnect told %d lists, want %d", len(got), 2*len(ids))
 	}
-	for i, id := range ids {
-		if !bytes.Equal(got[len(ids)+i], got[i]) {
-			t.Fatalf("%s told again as\n%s\nnot\n%s", id, got[len(ids)+i], got[i])
-		}
+	if !slices.EqualFunc(got[:len(ids)], got[len(ids):], func(a, b rpc.Marshaled) bool { return bytes.Equal(a, b) }) {
+		t.Fatal("a reconnect changed the bytes or order of the lists")
 	}
 }
 
@@ -56,7 +54,7 @@ func TestFleetSessionsPatchTold(t *testing.T) {
 	const machine, other = "box00", "box01"
 	whole, patch := assistantwire.EventFleetSessions, assistantwire.EventFleetSessionsPatch
 	count := func() int { return h.toldOf(whole) + h.toldOf(patch) }
-	last := func(want string, total int) rpc.Marshaled {
+	last := func(want string, total int) assistantwire.FleetSessionsPatch {
 		t.Helper()
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -72,13 +70,11 @@ func TestFleetSessionsPatchTold(t *testing.T) {
 		if n != total || event != want {
 			t.Fatalf("told %d list events ending with %q, want %d ending with %q", n, event, total, want)
 		}
-		return payload
-	}
-	decodePatch := func(payload rpc.Marshaled) assistantwire.FleetSessionsPatch {
-		t.Helper()
 		var p assistantwire.FleetSessionsPatch
-		if err := json.Unmarshal(payload, &p); err != nil {
-			t.Fatal(err)
+		if event == patch {
+			if err := json.Unmarshal(payload, &p); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return p
 	}
@@ -97,7 +93,7 @@ func TestFleetSessionsPatchTold(t *testing.T) {
 		s.publishSessions(id)
 	}
 	update(machine, 1)
-	if p := decodePatch(last(patch, 3)); p.MachineID != machine || p.Base == nil || *p.Base != 0 || len(p.Rows) != 1 {
+	if p := last(patch, 3); p.MachineID != machine || p.Base == nil || *p.Base != 0 || len(p.Rows) != 1 {
 		t.Fatalf("first patch: %+v", p)
 	}
 	s.publishSessions(machine)
@@ -106,7 +102,7 @@ func TestFleetSessionsPatchTold(t *testing.T) {
 	}
 
 	update(machine, 2)
-	if p := decodePatch(last(patch, 4)); p.Base == nil || *p.Base != 1 || p.Order == nil {
+	if p := last(patch, 4); p.Base == nil || *p.Base != 1 || p.Order == nil {
 		t.Fatalf("removal after one patch: %+v", p)
 	}
 	// A resync causes an immediate whole list despite identical bytes, and is scoped to the named machine.
@@ -117,15 +113,15 @@ func TestFleetSessionsPatchTold(t *testing.T) {
 	update(other, 1)
 	last(patch, 6)
 	update(machine, 1)
-	if p := decodePatch(last(patch, 7)); p.Base == nil || *p.Base != 0 {
+	if p := last(patch, 7); p.Base == nil || *p.Base != 0 {
 		t.Fatalf("first patch after resync: %+v", p)
 	}
 
 	// onHello runs before the new bus peer becomes writable. Simulate a publish that beats FleetUp to the peer.
 	b := NewBusHub(BusOptions{})
 	b.svc, b.ctx = s, t.Context()
-	b.client.OnConnecting()
-	if err := b.onHello(json.RawMessage(`{"sessions_patch":true}`)); err != nil {
+	_, hello := b.client.OnConnecting()
+	if err := hello(json.RawMessage(`{"sessions_patch":true}`)); err != nil {
 		t.Fatal(err)
 	}
 	s.publishSessions(machine)
@@ -141,31 +137,29 @@ func TestFleetSessionsPatchTold(t *testing.T) {
 	}); err != nil || count() != 9 {
 		t.Fatalf("a resync from another connection affected this stream: %v, %d events", err, count())
 	}
-}
-
-type fleetPatchFailHub struct {
-	*lineHub
-	fail bool
-}
-
-func (h *fleetPatchFailHub) Tell(event string, params any) error {
-	if event == assistantwire.EventFleetSessionsPatch && h.fail {
-		h.fail = false
-		return errors.New("write failed")
-	}
-	return h.lineHub.Tell(event, params)
+	d.mu.Lock()
+	d.machines[machine].generation = new(byte)
+	d.mu.Unlock()
+	s.publishSessions(machine)
+	last(whole, 10)
 }
 
 func TestFleetSessionsPatchFailedWriteStartsWhole(t *testing.T) {
 	_, d, h, _, lists := sentFleet(t, 1, 12)
 	h.Hub.(*fakeHub).setHello(func(p *Hello) { p.SessionsPatch = true })
-	failing := &fleetPatchFailHub{lineHub: h, fail: true}
-	s := New(Options{Hub: failing, Logf: func(string, ...any) {}, Devices: d})
+	fail := true // the next sessions patch written fails
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, tell: func(event string, params any) error {
+		if event == assistantwire.EventFleetSessionsPatch && fail {
+			fail = false
+			return errors.New("write failed")
+		}
+		return h.tell(event, params)
+	}}, Logf: func(string, ...any) {}, Devices: d})
 	s.publishSessions("box00")
 	d.setSessions("box00", slices.Clone(lists["box00"][1]))
 	s.publishSessions("box00")
 	s.publishSessions("box00")
-	if failing.fail || h.toldOf(assistantwire.EventFleetSessions) != 2 || h.toldOf(assistantwire.EventFleetSessionsPatch) != 0 {
+	if fail || h.toldOf(assistantwire.EventFleetSessions) != 2 || h.toldOf(assistantwire.EventFleetSessionsPatch) != 0 {
 		t.Fatal("the same list after a failed patch write must be sent whole")
 	}
 }

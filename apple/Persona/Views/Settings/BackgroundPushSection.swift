@@ -32,7 +32,7 @@ struct BackgroundPushSection: View {
         switch status.level {
         case .available: Theme.Icon.successFilled
         case .lastFailed, .unavailable: Theme.Icon.errorFilled
-        case .unknown: Theme.Icon.infoFilled
+        case .unknown, .notAsked: Theme.Icon.infoFilled
         }
     }
 
@@ -41,7 +41,7 @@ struct BackgroundPushSection: View {
         case .available: Theme.positive
         case .lastFailed: Theme.caution
         case .unavailable: Theme.danger
-        case .unknown: .secondary
+        case .unknown, .notAsked: .secondary
         }
     }
 }

@@ -163,6 +163,7 @@ private fun SettingsContent(
         services.hubAddress?.let { stringResource(R.string.settings_update_source, it) },
     ).joinToString("\n").ifEmpty { null }
     val updateIncompatibility = when (updateStatus.result) {
+        AppUpdateState.Result.NoApk -> R.string.settings_update_no_apk_detail
         AppUpdateState.Result.PackageMismatch -> R.string.settings_update_package_mismatch_detail
         AppUpdateState.Result.SignatureMismatch -> R.string.settings_update_signature_mismatch_detail
         else -> null
@@ -238,7 +239,15 @@ private fun SettingsContent(
         hubUpdateStatus = try { hubUpdates.status() }
         catch (error: CancellationException) { throw error } catch (_: Exception) { hubUpdateStatus }
     }
-    LaunchedEffect(hubUpdates) { hubUpdates?.events?.collect { hubUpdateStatus = it } }
+    LaunchedEffect(hubUpdates) {
+        hubUpdates?.pushes?.collect { push ->
+            hubUpdateStatus = if (push.redacted && hubUpdateStatus != null) {
+                hubUpdateStatus!!.mergingRedactedEvent(push.status)
+            } else {
+                push.status
+            }
+        }
+    }
     LaunchedEffect(connectorsService, page, connection, larkChats, mailAccess, assistant.id) {
         if (connectorsService == null || page != "connectors" || connection != ConnectionState.Online) return@LaunchedEffect
         try {
@@ -616,6 +625,9 @@ private fun SettingsPageContent(
                 onUpgrade = onNavigate?.let { navigate -> { market, ext -> navigate(persona.core.navigation.ExtensionCatalogRoute(market, ext, manager = extensionManager)) } },
                 trust = services.extensionTrust.takeUnless { services.demo },
                 models = services.models.takeUnless { services.demo },
+                launcherModels = services.agentCreation.takeUnless { services.demo }?.let { creation ->
+                    { machineId, launcher -> creation.launcherModels(machineId, launcher) }
+                },
                 onModel = onNavigate?.let { navigate -> { id, owner -> navigate(persona.core.navigation.ModelPurposeRoute(id, owner)) } }) }
             ?: ExtensionsPage(mine.extensions.takeUnless { services.demo }, back,
                 onExtension = { id, manager -> onNavigate?.invoke(persona.core.navigation.ExtensionRoute(id, manager = manager)) ?: run { extension = id; extensionManager = manager } },
@@ -653,20 +665,28 @@ private fun SettingsPageContent(
                     deviceFeedback()
                 })
         }
-        "agent-settings" -> JListPage(title = stringResource(R.string.settings_home_agents), onBack = back) {
-            val entries = listOf(SettingsPage.ClaudeCode to R.string.settings_row_claude, SettingsPage.Codex to R.string.settings_row_codex,
-                SettingsPage.Agy to R.string.settings_row_agy, SettingsPage.Triage to R.string.settings_triage_title)
-            itemsIndexed(entries) { index, (destination, title) -> JGroupItem(GroupPosition.of(index, entries.size)) {
-                JRow(stringResource(title), onClick = { open(destination) })
-            } }
-            val displaySettings = services.agentsDisplay.takeUnless { services.demo }
-            if (displaySettings != null) item("herdr-tab-name") {
-                AgentHerdrTabNameSetting(displaySettings)
+        "agent-settings" -> {
+            val styleStore = LocalAppStyleStore.current
+            val homeTerminalAvailable by (services.homeTerminalAvailable
+                ?: remember { kotlinx.coroutines.flow.flowOf(true) }).collectAsState(initial = services.homeTerminalAvailable == null)
+            JListPage(title = stringResource(R.string.settings_home_agents), onBack = back) {
+                val entries = listOf(SettingsPage.ClaudeCode to R.string.settings_row_claude, SettingsPage.Codex to R.string.settings_row_codex,
+                    SettingsPage.Agy to R.string.settings_row_agy, SettingsPage.Triage to R.string.settings_triage_title)
+                itemsIndexed(entries) { index, (destination, title) -> JGroupItem(GroupPosition.of(index, entries.size)) {
+                    JRow(stringResource(title), onClick = { open(destination) })
+                } }
+                val displaySettings = services.agentsDisplay.takeUnless { services.demo }
+                if (displaySettings != null) item("herdr-tab-name") {
+                    AgentHerdrTabNameSetting(displaySettings)
+                }
+                if (displaySettings != null) item("hide-agent-introduced-unread") {
+                    AgentQuietIntroducedUnreadSetting(displaySettings)
+                }
+                if (styleStore != null && !services.demo && homeTerminalAvailable) item("put-in-terminal") {
+                    PutInTerminalSetting(styleStore)
+                }
+                services.readSettings?.takeUnless { services.demo }?.let { preferences -> item("manual-read") { ManualReadSection(preferences) } }
             }
-            if (displaySettings != null) item("hide-agent-introduced-unread") {
-                AgentQuietIntroducedUnreadSetting(displaySettings)
-            }
-            services.readSettings?.takeUnless { services.demo }?.let { preferences -> item("manual-read") { ManualReadSection(preferences) } }
         }
         "desktops" -> DesktopsPage(deviceController, services.desktops.takeUnless { services.demo }, paired && services.deviceSettings != null, back)
         "storage" -> StoragePage(back, services.clearCacheFiles, footer = deviceFeedback)
@@ -727,6 +747,12 @@ private fun SettingsPageContent(
             hubOps = rememberHubOpsApi(services),
             hubIdentity = services.hubIdentity ?: services.hubAddress,
             readSettings = services.readSettings.takeUnless { services.demo },
+        )
+        "sharing-links" -> SharingSiteSettingsPage(
+            api = services.sharingSite.takeUnless { services.demo },
+            onBack = back,
+            online = connection == ConnectionState.Online,
+            hubIdentity = services.hubIdentity ?: services.hubAddress,
         )
         "hubs" -> tunnelPage?.takeIf { services.tunnels != null }?.let { opened ->
             if (opened.startsWith("access:")) HubAccessPage(services.tunnels!!, opened.substringAfter(':'), onBack = { tunnelPage = null })
@@ -808,7 +834,13 @@ private fun SettingsPageContent(
         "translate" -> TranslationSettingsPage(services.translation.takeUnless { services.demo }, services.models.takeUnless { services.demo },
             services.connectors.takeUnless { services.demo }, onBack = back, pickingAtStart = TranslationPreview.take(),
             onModel = { onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute("translate")) ?: run { purposeManager = null; purpose = "translate"; page = "models" } })
-        "standing-authorizations" -> StandingAuthorizationsPage(mine.standing.takeUnless { services.demo }, machines, back)
+        "standing-authorizations" -> StandingAuthorizationsPage(
+            source = mine.standing.takeUnless { services.demo },
+            machines = machines,
+            onBack = back,
+            models = mine.models.takeUnless { services.demo },
+            assistantManagement = mine.assistantManagement.takeUnless { services.demo },
+        )
         "triage" -> TriageSettingsPage(mine.triage.takeUnless { services.demo }, mine.models.takeUnless { services.demo }, onBack = back,
             onModel = { onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute("agent.triage", owner)) ?: run {
                 purposeManager = owner; purpose = "agent.triage"; page = "models" } })

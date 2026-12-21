@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createInterface } from 'node:readline'
@@ -224,7 +225,7 @@ input.on('line', (line) => {
     if (snapshot.confirmFirstMcp && !loaded.has(req.params.sessionId)) {
       const args = req.params.mcpServers?.[0]?.args ?? []
       // Stand in for the initial proxy. Later resumes intentionally leave their receipt empty.
-      if (args[1] === '--receipt') writeFileSync(args[2], `${process.pid}\n`)
+      if (args[1] === '--receipt') writeFileSync(join(process.env.PERSONA_AGY_RECEIPT_DIR, args[2]), `${process.pid}\n`)
     }
     loaded.add(req.params.sessionId)
     if (snapshot.resumeDefaults) {
@@ -307,7 +308,7 @@ input.on('line', (line) => {
           if (plan.reply && plan.truncateReply) {
             const { head, tail } = plan.truncateReply
             const omitted = Buffer.byteLength(plan.reply) - Buffer.byteLength(head) - Buffer.byteLength(tail)
-            content = `${head}<truncated ${omitted} bytes>${tail}`
+            content = `${head}\n<truncated ${omitted} bytes>\n${tail}`
             extra.truncated_fields = ['content']
           }
           append('PLANNER_RESPONSE', { content, thinking: plan.thinking, tool_calls: plan.calls, ...extra })

@@ -575,7 +575,7 @@ def update(root, base=None, env=None):
     rendered = render(planned)
     current = path.read_text(encoding="utf-8")
     if current != rendered:
-        path.write_text(rendered)
+        path.write_text(rendered, encoding="utf-8")
         print("sleep ratchet: lowered the baseline to {0} file(s)".format(len(planned)))
     else:
         print("sleep ratchet: baseline already matches ({0} file(s))".format(len(planned)))

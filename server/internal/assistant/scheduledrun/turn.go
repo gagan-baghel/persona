@@ -104,6 +104,12 @@ const untrackedTurnErrorGrace = time.Minute
 
 // Wait waits until the sent turn is over. ended is false when ctx ends; ran says the turn was observed working.
 func (w TurnWatcher) Wait(ctx context.Context, machine, sid string, onReady func()) (ended, ran bool) {
+	return w.WaitExtending(ctx, machine, sid, onReady, nil)
+}
+
+// WaitExtending lets the owner replace an expired window while keeping the same turn evidence across windows.
+// extend returns nil when the watch is over.
+func (w TurnWatcher) WaitExtending(ctx context.Context, machine, sid string, onReady func(), extend func() context.Context) (ended, ran bool) {
 	before, beforeOK := w.baseline.lastItemID, w.baseline.ok
 	beforeError, beforeErrorSet := w.baseline.turnErrorHash, w.baseline.turnErrorSet
 	var untrackedErrorDeadline time.Time
@@ -144,8 +150,19 @@ func (w TurnWatcher) Wait(ctx context.Context, machine, sid string, onReady func
 	for {
 		select {
 		case <-ctx.Done():
-			return false, ran
 		case <-time.After(w.poll):
+		}
+		if ctx.Err() != nil {
+			if extend == nil {
+				return false, ran
+			}
+			ctx = extend()
+			if ctx == nil {
+				return false, ran
+			}
+			idle, preIdleID = 0, ""
+			needsYou.Reset()
+			continue
 		}
 		c, ok := w.host.Session(ctx, machine, sid)
 		if !ok {

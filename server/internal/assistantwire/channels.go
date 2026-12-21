@@ -81,6 +81,10 @@ const (
 	// The manager and node both use this distinct method, so an older peer cannot
 	// silently ignore the guard. The hub claims the client_msg_id before forwarding.
 	DeviceAssistantAnswerAgain = "assistant.answer_again"
+	// DeviceAssistantResumeTurn is the manager-only, fence-checked cold resume of an owner turn.
+	DeviceAssistantResumeTurn = "assistant.turn_resume"
+	// DeviceAssistantResumeCheck is the node's pre-write fence check back to the manager.
+	DeviceAssistantResumeCheck = "assistant.turn_resume_check"
 	CodeAnswerAgainChanged     = "assistant_answer_again_changed"
 
 	// AppFeishu is the Feishu bot's transport (the open platform, as the paired owner's bot).
@@ -260,6 +264,7 @@ type ChannelStartPayload struct {
 	Origin                  string                   `json:"origin,omitempty"`
 	OriginKnown             bool                     `json:"origin_known,omitempty"`
 	IsMain                  bool                     `json:"is_main,omitempty"`
+	IsLeader                bool                     `json:"is_leader,omitempty"`
 	MainCompactWindow       int                      `json:"main_compact_window,omitempty"`
 	FollowsSetting          bool                     `json:"follows_setting,omitempty"`
 	Public                  bool                     `json:"public,omitempty"`

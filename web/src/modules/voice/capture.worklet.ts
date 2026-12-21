@@ -8,11 +8,13 @@ import { frameSamples, meterLevel, Resampler, rms } from "./resample";
 /** Messages the page sends: mute, or a new input rate (`ready` named another one). */
 export type CaptureCommand = { type: "mute"; on: boolean } | { type: "rate"; rate: number };
 /** What it posts: one frame (PCM16, the machine's byte order: the page writes it little-endian), the rate it was made at
- *  (a frame posted before a `rate` command arrived is still at the old one) and its level 0…1. */
+ *  (a frame posted before a `rate` command arrived is still at the old one), its level 0…1 for the orb, and its RMS
+ *  (0…1 of full scale, 0 while muted) for local barge-in (barge-in.ts). */
 export interface CaptureFrame {
   pcm: ArrayBuffer;
   rate: number;
   level: number;
+  rms: number;
 }
 
 // The worklet scope's globals, typed here: the DOM library does not describe them.
@@ -49,7 +51,8 @@ class VoiceCapture extends scope.AudioWorkletProcessor {
       input = this.silence;
     }
     for (const frame of this.resampler.push(input)) {
-      const out: CaptureFrame = { pcm: frame.buffer as ArrayBuffer, rate: this.resampler.to, level: this.muted ? 0 : meterLevel(rms(frame)) };
+      const value = this.muted ? 0 : rms(frame);
+      const out: CaptureFrame = { pcm: frame.buffer as ArrayBuffer, rate: this.resampler.to, level: meterLevel(value), rms: value };
       this.port.postMessage(out, [out.pcm]);
     }
     return true;

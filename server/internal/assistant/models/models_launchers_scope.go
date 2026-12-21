@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,14 +128,15 @@ func (c *Component) inScopeList(ids []string, machine string) bool {
 // Trust (a computer waiting to be confirmed) is the caller's.
 func (c *Component) ScopeReason(l StoredLauncher, machine string) string {
 	switch l.Share {
-	case "", ShareAll:
-		return ""
 	case ShareNone:
 		return "err_scope_none"
 	case ShareSelected:
 		if !c.inScopeList(l.ScopeMachines, machine) {
 			return "err_scope_machine"
 		}
+	}
+	if c.deliveredBaseFor(l, machine).Loopback != "" {
+		return "err_scope_loopback" // only a loopback address that computer cannot reach (models_launchers_baseurl.go)
 	}
 	return ""
 }
@@ -146,6 +148,9 @@ func (c *Component) scopeText(ctx context.Context, lang i18n.Lang, key string, l
 		name = d.Name
 	}
 	args := i18n.Args{"provider": cmp.Or(l.DisplayName, l.Name), "machine": name}
+	if key == "err_scope_loopback" {
+		args["url"] = shownBase(c.deliveredBaseFor(l, machine).Loopback)
+	}
 	for _, m := range more {
 		for k, v := range m {
 			args[k] = v
@@ -340,6 +345,10 @@ func (c *Component) AgentsDefault(ctx context.Context, machine string) map[strin
 
 // openFor is the provider with its secrets for machine: that computer's own key over the provider's.
 func (c *Component) openFor(ctx context.Context, l StoredLauncher, keys []MachineKey, machine string) (proto.ManagedLauncher, error) {
+	l, err := resolveLauncherFamilyAliases(l)
+	if err != nil {
+		return l.ManagedLauncher, err
+	}
 	m, err := c.OpenStoredLauncher(l)
 	if err != nil {
 		return m, err
@@ -349,6 +358,7 @@ func (c *Component) openFor(ctx context.Context, l StoredLauncher, keys []Machin
 	if m.APIKey, err = c.OpenManagedKey(ctx, l, c.keySealedFor(l, keys, machine), machine); err != nil {
 		return m, err
 	}
+	c.deliveredBaseFor(l, machine).apply(&m)
 	m.Rev = l.SavedRev()
 	return m, nil
 }
@@ -363,14 +373,25 @@ func (c *Component) keySealedFor(l StoredLauncher, keys []MachineKey, machine st
 func (c *Component) NodeLaunchersFor(ctx context.Context, stored []StoredLauncher, keys []MachineKey, machine string) (catalog, legacy []proto.ManagedLauncher, err error) {
 	catalog, legacy = []proto.ManagedLauncher{}, []proto.ManagedLauncher{}
 	for _, l := range stored {
-		if l.Kind == "api" && !MessagesAPI(l.API) {
+		if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) {
 			continue
 		}
-		if c.ScopeReason(l, machine) != "" {
+		resolved, e := resolveLauncherFamilyAliases(l)
+		if e != nil {
+			err = e
+			continue
+		}
+		l = resolved
+		if key := c.ScopeReason(l, machine); key != "" {
+			if key == "err_scope_loopback" {
+				c.host.Logf("launchers: %s is not given to %s: its only address there, %s, is loopback (set its remote_base_url)",
+					l.Name, machine, shownBase(c.deliveredBaseFor(l, machine).Loopback))
+			}
 			continue
 		}
 		pub := l.ManagedLauncher
 		pub.BaseURL, pub.Rev, pub.ProcRev = pub.LaunchBaseURL(), l.SavedRev(), l.ProcRevFor(c.keySealedFor(l, keys, machine))
+		c.deliveredBaseFor(l, machine).apply(&pub)
 		catalog = append(catalog, pub.Public())
 		if l.SkipsOwnService() {
 			if st, ok := c.OwnServiceCached(machine, l.AgentType()); ok && st.Known && st.Own {
@@ -402,7 +423,7 @@ func IsUnknownMethod(err error) bool {
 func (c *Component) giveNodeLaunchers(ctx context.Context, machine string, stored []StoredLauncher, keys []MachineKey) {
 	catalog, legacy, err := c.NodeLaunchersFor(ctx, stored, keys, machine)
 	if err != nil {
-		c.host.Logf("launchers: %s: a provider's secrets do not open: %v", machine, err)
+		c.host.Logf("launchers: %s: prepare provider configuration: %v", machine, err)
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -433,7 +454,7 @@ func (c *Component) PullLauncher(ctx context.Context, machine string, params jso
 		return nil, err
 	}
 	i := slices.IndexFunc(stored, func(l StoredLauncher) bool { return l.Name == p.Name })
-	if i < 0 || (stored[i].Kind == "api" && !MessagesAPI(stored[i].API)) {
+	if i < 0 || stored[i].Kind == proto.KindFallback || (stored[i].Kind == "api" && !MessagesAPI(stored[i].API)) {
 		return nil, &rpc.Error{Code: proto.CodeLauncherOutOfScope, Message: i18n.T(lang, "assistant-models_launchers.err_pull_unknown", i18n.Args{"provider": p.Name})}
 	}
 	l := stored[i]
@@ -476,6 +497,10 @@ type scopeInput struct {
 	MachineKeys   map[string]*string `json:"machine_keys"` // machine → key; "" (or null) removes it
 	// MachineKeyReferences: machine → a reference in place of its key (launcher_secrets.go); "" (or null) removes it.
 	MachineKeyReferences map[string]*string `json:"machine_key_references"`
+	// RemoteBaseURL is the Base URL computers other than the hub's own get (models_launchers_baseurl.go); "" removes
+	// it. MachineBaseURLs: machine → its own Base URL over both; "" (or null) removes it.
+	RemoteBaseURL   *string            `json:"remote_base_url"`
+	MachineBaseURLs map[string]*string `json:"machine_base_urls"`
 }
 
 var errScopeEmpty = i18n.Err("assistant-models_launchers.err_scope_empty")
@@ -491,7 +516,22 @@ func (c *Component) checkScope(ctx context.Context, in scopeInput) error {
 	if in.OwnService != nil && *in.OwnService != proto.OwnServiceSkip && *in.OwnService != proto.OwnServiceUse {
 		return i18n.Err("assistant-models_launchers.err_own_service_value")
 	}
+	if in.RemoteBaseURL != nil && strings.TrimSpace(*in.RemoteBaseURL) != "" {
+		if err := checkGateway(*in.RemoteBaseURL); err != nil {
+			return err
+		}
+	}
+	for _, base := range in.MachineBaseURLs {
+		if base != nil && strings.TrimSpace(*base) != "" {
+			if err := checkGateway(*base); err != nil {
+				return err
+			}
+		}
+	}
 	named := []string{}
+	for m := range in.MachineBaseURLs {
+		named = append(named, m)
+	}
 	if in.ScopeMachines != nil {
 		named = append(named, *in.ScopeMachines...)
 	}
@@ -547,6 +587,29 @@ func (in scopeInput) applyScope(l *StoredLauncher, isNew, assigned bool) error {
 	}
 	if in.OwnService != nil {
 		l.OwnService = *in.OwnService
+	}
+	if in.RemoteBaseURL != nil {
+		l.RemoteBaseURL = strings.TrimRight(strings.TrimSpace(*in.RemoteBaseURL), "/")
+	}
+	if len(in.MachineBaseURLs) > 0 {
+		l.MachineBaseURLs = maps.Clone(l.MachineBaseURLs) // l may share the stored record's map
+	}
+	for m, base := range in.MachineBaseURLs {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if base == nil || strings.TrimSpace(*base) == "" {
+			delete(l.MachineBaseURLs, m)
+			continue
+		}
+		if l.MachineBaseURLs == nil {
+			l.MachineBaseURLs = map[string]string{}
+		}
+		l.MachineBaseURLs[m] = strings.TrimRight(strings.TrimSpace(*base), "/")
+	}
+	if len(l.MachineBaseURLs) == 0 {
+		l.MachineBaseURLs = nil
 	}
 	if l.Share == ShareSelected && len(l.ScopeMachines) == 0 {
 		return errScopeEmpty

@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/utterance/utteranceadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/chatsearch"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -29,11 +29,11 @@ func queue(t *testing.T) (ownerwords.Words, *ownerwordstest.Store) {
 	return ownerwords.New(ownerwordstest.Host{Database: st, Log: t.Logf}), st
 }
 
-// indexRows is what the chat search index keeps of a page (aisearch.IndexRows: chatsearch.IndexText).
+// indexRows is what the chat search index keeps of a page (aisearch.IndexRows: searchtext.IndexText).
 func indexRows(items []proto.Item) []db.SearchItemRow {
 	var rows []db.SearchItemRow
 	for _, it := range items {
-		if text, ok := chatsearch.IndexText(it); ok {
+		if text, ok := searchtext.IndexText(it); ok {
 			rows = append(rows, db.SearchItemRow{Seq: it.Seq, ItemID: it.ID, Role: it.Role, TS: it.TS, Body: text})
 		}
 	}
@@ -433,5 +433,43 @@ func TestStoredNamesAreTheTables(t *testing.T) {
 		if c[0] != c[1] {
 			t.Errorf("the port names %q where the table stores %q", c[0], c[1])
 		}
+	}
+}
+
+// The source may be deleted between reading the window and writing the line.
+type backfillWriteFailure struct {
+	*ownerwordstest.Store
+	err error
+}
+
+func (s backfillWriteFailure) PutOwnerUtterance(ctx context.Context, r db.OwnerUtteranceRow) (bool, error) {
+	if r.SessionID == "gone" {
+		return false, s.err
+	}
+	return s.Store.PutOwnerUtterance(ctx, r)
+}
+
+func TestBackfillDeletionDuringWrite(t *testing.T) {
+	at := time.Now().UTC()
+	st := backfillWriteFailure{Store: &ownerwordstest.Store{Lines: []db.SearchHitRow{
+		{MachineID: "hub", SessionID: "gone", ItemID: "first", Role: "user", TS: at, Body: "Private reminder."},
+		{MachineID: "hub", SessionID: "kept", ItemID: "second", Role: "user", TS: at, Body: "Plan the trip."},
+	}}}
+	var out bytes.Buffer
+	run := func() error {
+		out.Reset()
+		return ownerwords.Backfill(t.Context(), st, at, at.Add(time.Minute), false, 2, &out)
+	}
+	st.err = errors.New("store unavailable")
+	if err := run(); !errors.Is(err, st.err) {
+		t.Fatalf("unexpected store error: %v", err)
+	}
+	st.err = db.ErrConversationDeleted
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if got := reportRow(out.String(), "total"); !slices.Equal(got, []string{"2", "1", "1", "0", "1", "0"}) ||
+		strings.Contains(out.String(), "Private reminder") || !strings.Contains(out.String(), "Plan the trip.") {
+		t.Fatalf("unexpected report after deletion: %s", out.String())
 	}
 }

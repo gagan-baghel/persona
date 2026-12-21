@@ -30,7 +30,7 @@ vi.mock("../../lib/store", async (orig) => {
     onHubEvent: () => () => {},
   };
 });
-vi.mock("../../views/chat/ChatView", () => ({ ChatView: () => null }));
+vi.mock("../../views/shell/chat/ChatView", () => ({ ChatView: () => null }));
 
 import { HealthWorkspace as Health } from "./HealthWorkspace";
 import { closePanel, getPanel, type Panel } from "../../lib/panel";

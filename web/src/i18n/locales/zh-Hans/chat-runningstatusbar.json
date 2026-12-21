@@ -23,6 +23,7 @@
   "more_waits_other": "还有 {count} 个",
   "background_subtasks": "后台子任务仍在运行，模型用量持续消耗中…",
   "retrying": "正在重试（{attempt}/{max}）· {reason}…",
+  "retrying_count": "正在重试（第 {n} 次）· {reason}…",
   "every_minutes": "每 {count} 分钟",
   "every_hours": "每 {count} 小时",
   "hourly": "每小时",

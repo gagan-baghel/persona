@@ -69,6 +69,38 @@ describe("a Persona conversation's sidebar menu (iOS AssistantSidebar)", () => {
     expect(items.find((i) => i.key === "archive")).toMatchObject({ confirm: "确认归档方向", inline: true });
   });
 
+  it("consolidates to Pin/Unpin + divider + unified Direction… for both ordinary chats and directions in orthogonal mode (#32533)", () => {
+    const onManage = vi.fn();
+    const ordinary = conversationMenuItems(conv(), {
+      main: false,
+      canPin: true,
+      orthogonalPins: true,
+      onManageDirection: onManage,
+    });
+    expect(ordinary.map((i) => i.label)).toEqual(["在新标签页打开", "置顶", "方向归属…", "重命名…", "归档", "复制会话 ID", "结束…"]);
+    expect(ordinary.find((i) => i.key === "pin")).toMatchObject({ accel: "p" });
+    expect(ordinary.find((i) => i.key === "pin")?.confirm).toBeUndefined();
+    expect(ordinary.find((i) => i.key === "move-to-direction")).toMatchObject({ label: "方向归属…", divider: true, keepOpen: true });
+    expect(ordinary.find((i) => i.key === "leader")).toBeUndefined();
+    expect(ordinary.find((i) => i.key === "convert-to-pin")).toBeUndefined();
+
+    const direction = conversationMenuItems(conv({ status: "offline" }), {
+      main: false,
+      leader: true,
+      pinned: true,
+      canPin: true,
+      canConvertToPin: false,
+      orthogonalPins: true,
+      onManageDirection: onManage,
+    });
+    expect(direction.map((i) => i.label)).toEqual(["在新标签页打开", "取消置顶", "方向归属…", "重命名…", "归档…", "复制会话 ID"]);
+    expect(direction.find((i) => i.key === "pin")).toMatchObject({ accel: "p" });
+    expect(direction.find((i) => i.key === "pin")?.confirm).toBeUndefined();
+    expect(direction.find((i) => i.key === "move-to-direction")).toMatchObject({ label: "方向归属…", divider: true, keepOpen: true });
+    expect(direction.find((i) => i.key === "convert-to-pin")).toBeUndefined();
+    expect(direction.find((i) => i.key === "leader")).toBeUndefined();
+  });
+
   it("gives the main conversation only 复制会话 ID and 结束… (no ordinary pin)", () => {
     expect(conversationMenuItems(conv(), { main: true, canPin: true }).map((i) => i.key)).toEqual(["open-tab", "copy", "end"]);
   });

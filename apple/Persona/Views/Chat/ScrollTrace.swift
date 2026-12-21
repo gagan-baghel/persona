@@ -20,19 +20,34 @@ final class ScrollTrace: NSObject {
     private var lines: [String] = []
     private var lastLine = ""
     private var lastFlush: CFTimeInterval = 0
+    private var owner: ObjectIdentifier?
+    private var link: CADisplayLink?
     private var started = false
     /// The app's Documents.
     private let url = URL.documentsDirectory.appending(path: "scroll-trace.txt")
 
-    func start(list: @escaping () -> TracedScroll?, state: @escaping () -> String) {
+    func start(owner: ObjectIdentifier, list: @escaping () -> TracedScroll?, state: @escaping () -> String) {
+        self.owner = owner
         self.list = list
         self.state = state
-        guard !started else { return }
-        started = true
-        Self.keepEarlier(url)
-        try? Data().write(to: url)
+        guard link == nil else { return }
+        if !started {
+            started = true
+            Self.keepEarlier(url)
+            try? Data().write(to: url)
+        }
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop(owner: ObjectIdentifier) {
+        guard self.owner == owner else { return }
+        link?.invalidate()
+        link = nil
+        self.owner = nil
+        list = { nil }
+        state = { "" }
     }
 
     /// The traces of the launches before this one stay beside it, `.1` the one just before, up to 16: a UI test run

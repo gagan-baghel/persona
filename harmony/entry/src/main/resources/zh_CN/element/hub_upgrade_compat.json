@@ -18,7 +18,7 @@
     },
     {
       "name": "hub_compat_guidance_dialog_body",
-      "value": "1. 安装最新版鸿蒙 Persona 应用。\n2. 或在浏览器中打开你的 Hub，继续管理更新与恢复。\n3. 如果已将 Hub 回退至兼容版本，可点击重新检测连接。"
+      "value": "1. 前往华为应用市场或你的鸿蒙发布渠道（如 Persona GitHub Releases）下载并安装最新版 Persona 应用。\n2. 或在浏览器中打开你的 Hub，继续管理更新与恢复。\n3. 如果已将 Hub 回退至兼容版本，可点击「重新检测」。"
     },
     {
       "name": "hub_compat_recheck",
@@ -91,6 +91,14 @@
     {
       "name": "hub_upgrade_confirm_consequence",
       "value": "如果现在升级 Hub，这些设备需要更新应用才能继续使用 Persona。"
+    },
+    {
+      "name": "hub_upgrade_confirm_self_lockout_title",
+      "value": "当前设备将被断开且无法回滚"
+    },
+    {
+      "name": "hub_upgrade_confirm_self_lockout_body",
+      "value": "当前设备上的应用同样不兼容新版 Hub。如果现在继续升级，本设备将立即断开连接，且无法通过本应用回滚 Hub，需先更新应用或在浏览器打开 Hub 页面进行恢复。"
     },
     {
       "name": "hub_upgrade_update_apps_first",

@@ -30,13 +30,13 @@ func (s *Service) loadToolPlan(ctx context.Context, self string, tools []proto.T
 	loadAll := cfg.LoadAllTools != nil && *cfg.LoadAllTools
 	deferring = deferring && !loadAll
 	opts := []toolfold.Option{
-		toolfold.WithDeferring(deferring), toolfold.WithLeader(deferring && s.isLeader(ctx, self)),
+		toolfold.WithDeferring(deferring), toolfold.WithLeader(deferring && s.supervisionRoleOf(ctx, self).IsLeader()),
 		toolfold.WithPageRoutine(deferring && s.isPageRoutineSession(ctx, self)), toolfold.WithGuide(guide),
 		toolfold.WithCleanRound(cleanRound), toolfold.WithTaskKernel(true),
 	}
 	if folding {
-		opts = append(opts, toolfold.WithFolding(true), toolfold.WithLoadAll(loadAll), toolfold.WithSizes(foldadapt.Sizes(tools)),
-			toolfold.WithSensitivity(s.capabilitySensitivity()), s.fleet.telemetry.PinOption(ctx, scene))
+		opts = append(opts, toolfold.WithFolding(true), toolfold.WithLoadAll(loadAll), toolfold.WithSizes(foldadapt.BudgetSizes(tools, scene, folding, loadAll)),
+			toolfold.WithSensitivity(s.capabilitySensitivity()), s.fleet.telemetry.PinOption(ctx, scene), toolfold.WithSupervising((&supervisionPolicyHost{s}).OwnsOpenSupervision(ctx, self)))
 	}
 	plan := toolfold.Decide(toolfold.NewInput(scene, foldadapt.Names(tools), opts...))
 	return foldadapt.ApplyMarks(tools, plan), plan.Fold()
@@ -67,6 +67,23 @@ func (s *Service) toolFoldingScene(ctx context.Context, machine, session string,
 		}
 	}
 	return toolfold.ResolveScene(guest, assistant, s.isAsideModelCall(ctx, machine, session, ""), toolSetOf(ctx), role, s.agentCallerSpace(ctx, machine, session), foldadapt.Names(tools))
+}
+
+// toolListingSource is the conversation an mcp.tools discovery for session lists, with the context its list was made
+// in. A side chat lists its source's tools (sessionMCPToolsVisible), so it also takes its source's scene, loading pins
+// and marks: its tools/list is then its source's byte for byte, and its first request reads the source's prompt cache
+// (#33555). Only the listing moves: calls keep the side's own scene (toolVisibilityRefusal) and go through the aside
+// policy as before. The compact surface stays off for a side, since its adapters' call check reads the side's scene.
+// Any other caller, and a side whose source cannot be resolved (its list is empty then), lists as itself.
+func (s *Service) toolListingSource(ctx context.Context, machine, session string, assistant bool) (context.Context, string, bool) {
+	if !assistant {
+		return ctx, session, false
+	}
+	parent, side, err := s.asideAuthority(ctx, machine, session, "")
+	if err != nil || !side {
+		return ctx, session, false
+	}
+	return context.WithValue(context.WithValue(ctx, toolSetKey{}, ""), asideCallerKey{}, asideCallerRef{session: session, source: parent}), parent, true
 }
 
 // ToolFoldingOn applies the default-on resolution: an unset switch folds; an explicit false is the rollback.

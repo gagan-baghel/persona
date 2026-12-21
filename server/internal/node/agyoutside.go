@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/agyinput"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -134,7 +135,7 @@ func (n *Node) agyOutsideReachable(conversation string) bool {
 func agyOutsideLS(ctx context.Context, conversation string) (agyLS, bool) {
 	h, ok := agyOutsideHolders(ctx)[conversation]
 	if !ok {
-		return agyLS{}, false
+		return agyinput.LS{}, false
 	}
 	for _, l := range agyListeners(ctx, h.pid) {
 		if l.pid != h.pid {
@@ -142,10 +143,10 @@ func agyOutsideLS(ctx context.Context, conversation string) (agyLS, bool) {
 		}
 		addr := net.JoinHostPort(l.addr, strconv.Itoa(l.port))
 		if loopbackAddress(addr) && agyLSHealthy(ctx, addr) {
-			return agyLS{addr: addr, token: h.token}, true
+			return agyinput.NewLS(addr, h.token), true
 		}
 	}
-	return agyLS{}, false
+	return agyinput.LS{}, false
 }
 
 // agyOutsideCall sends a message to, or interrupts, a conversation an agy in a terminal no engine runs has open (above).
@@ -162,7 +163,7 @@ func (n *Node) agyOutsideCall(ctx context.Context, method, id string, params jso
 		return nil, nil, false
 	}
 	if method == "session.send" {
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		defer unlock()
 	}
 	ctx, cancel := context.WithTimeout(ctx, agyInputSendWait)
@@ -183,7 +184,7 @@ func (n *Node) agyOutsideCall(ctx context.Context, method, id string, params jso
 		return nil, echoUnconfirmed(), true
 	}
 	if method == "session.interrupt" {
-		err := agyOutsideError(ls.cancelCascadeInvocation(ctx, conversation))
+		err := agyOutsideError(ls.CancelCascadeInvocation(ctx, conversation))
 		return okResult(err), err, true
 	}
 	var opts sendOpts
@@ -197,7 +198,22 @@ func (n *Node) agyOutsideCall(ctx context.Context, method, id string, params jso
 			}
 			text = attachImages(text, paths)
 		}
-		return agyOutsideError(ls.sendCascadeMessage(ctx, conversation, text))
+		// A terminal outside the companion only exposes cancel and send.
+		if opts.Steer && !n.steerBlocked(id) {
+			root := n.agyRootKnownFor(conversation)
+			status, _, err := agySummaryStatusFn(ctx, root, conversation)
+			if err == nil && (status == "CASCADE_RUN_STATUS_RUNNING" || status == "RUNNING") {
+				err := interruptForSteer(ctx, func(ctx context.Context) (bool, error) {
+					return false, ls.CancelCascadeInvocation(ctx, conversation)
+				}, func(ctx context.Context) bool {
+					return agySummaryIdle(ctx, root, conversation)
+				})
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return agyOutsideError(ls.SendCascadeMessage(ctx, conversation, text))
 	}
 	after := echoAfter{seq: n.runtimes.lastPushed(id), in: echoInRuntime} // the companion's row shows agy's line
 	if err := n.sendWithEcho(id, opts.ClientMsgID, msg.Text, len(msg.Images), after, msg.Source, nil, send); err != nil {

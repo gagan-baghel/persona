@@ -75,8 +75,17 @@ type extensionExecutor interface {
 
 // PutExtensionPlan changes all records and their requested secret deletions atomically.
 func (d *DB) PutExtensionPlan(ctx context.Context, records []extension.Record) error {
+	return d.putExtensionPlan(ctx, records, nil)
+}
+
+func extensionLockOrder(records []extension.Record) []extension.Record {
 	ordered := slices.Clone(records)
 	slices.SortFunc(ordered, func(a, b extension.Record) int { return strings.Compare(a.StorageKey(), b.StorageKey()) })
+	return ordered
+}
+
+func (d *DB) putExtensionPlan(ctx context.Context, records []extension.Record, before func(pgx.Tx) error) error {
+	ordered := extensionLockOrder(records)
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -86,6 +95,11 @@ func (d *DB) PutExtensionPlan(ctx context.Context, records []extension.Record) e
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 	}()
+	if before != nil {
+		if err := before(tx); err != nil {
+			return err
+		}
+	}
 	for _, record := range ordered {
 		if err = putExtension(ctx, tx, record); err != nil {
 			return err

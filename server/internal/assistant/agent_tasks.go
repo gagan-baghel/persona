@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -23,18 +24,15 @@ func (s *Service) agentTasks(ctx context.Context) bool {
 	return v != nil && *v
 }
 
-// liveSideSupervisor reports whether id is a live, unarchived assistant side conversation (a space's included) that can
-// supervise the work it dispatches (not main, a leader, the background supervisor, a task-leader agent ref, an Inbox
-// handling conversation, a side chat, a reporting conversation, a guest, or a runtime without supervision_policy). An unreadable
-// origin book does not establish side-supervision eligibility.
-func (s *Service) liveSideSupervisor(ctx context.Context, id string) bool {
-	if id == "" || s.isMain(ctx, id) || s.isLeader(ctx, id) || s.isBackground(ctx, id) || s.isLeaderRef(id) {
+// ordinarySideEligible is the full ordinary-side supervision chain: not main/leader/background or
+// a task-leader ref, and not a reporter, archived, Inbox, aside, guest, deleted/unlive row, or a
+// runtime without supervision_policy. An unreadable origin book fails closed. New decisions (the
+// #33509 origin-restore gate) use this non-frozen core; liveSideSupervisor stays the frozen name.
+func (s *Service) ordinarySideEligible(ctx context.Context, id string) bool {
+	if id == "" || s.isLeaderRef(id) || s.supervisionRoleOf(ctx, id) != supervisionrole.RoleSide() {
 		return false
 	}
-	if _, reports := s.reporterOf(ctx, id); reports {
-		return false
-	}
-	if s.isArchived(id) {
+	if _, reports := s.reporterOf(ctx, id); reports || s.isArchived(id) {
 		return false
 	}
 	cfg := s.settings(ctx)
@@ -50,16 +48,18 @@ func (s *Service) liveSideSupervisor(ctx context.Context, id string) bool {
 		return false // a side chat never supervises anything (aside_policy.go)
 	}
 	c, ok := s.session(ctx, machine, id)
-	if !ok || !c.Assistant || c.IsDeleted() || c.Archived {
-		return false
-	}
-	if runtimeSessionLacksSupervisionPolicy(c) {
+	if !ok || !c.Assistant || c.IsDeleted() || c.Archived || runtimeSessionLacksSupervisionPolicy(c) {
 		return false
 	}
 	if _, guest, err := s.guestOf(ctx, machine, id); err != nil || guest {
 		return false
 	}
 	return true
+}
+
+// liveSideSupervisor reports ordinary-side eligibility through the frozen predicate name.
+func (s *Service) liveSideSupervisor(ctx context.Context, id string) bool {
+	return s.ordinarySideEligible(ctx, id)
 }
 
 // agentTaskSupervisor is the conversation that supervises the task of an agent conversation started ("" for an app's
@@ -69,7 +69,10 @@ func (s *Service) agentTaskSupervisor(ctx context.Context, conversation string) 
 	if !s.agentTasks(ctx) {
 		return "", false
 	}
-	if s.supervises(ctx, conversation) || s.liveSideSupervisor(ctx, conversation) {
+	if s.liveSideSupervisor(ctx, conversation) {
+		return s.spacePlanOwner(ctx, conversation), true
+	}
+	if s.supervises(ctx, conversation) {
 		return conversation, true
 	}
 	main := s.settings(ctx).Main
@@ -166,7 +169,7 @@ func (s *Service) assistantsConversation(ctx context.Context, machine string, c 
 	if cfg := s.settings(ctx); c.SessionID != "" &&
 		(c.SessionID == cfg.Main && s.sameMachine(machine, cfg.mainRouteMachine()) ||
 			c.SessionID == cfg.BackgroundSupervisor && s.sameMachine(machine, cfg.BackgroundSupervisorMachineID) ||
-			s.isLeader(ctx, c.SessionID) && s.sameMachine(machine, s.directionMachine(ctx, cfg, c.SessionID))) {
+			s.supervisionRoleOf(ctx, c.SessionID).IsLeader() && s.sameMachine(machine, s.directionMachine(ctx, cfg, c.SessionID))) {
 		return true
 	}
 	return s.originNoted(ctx, machine, c.SessionID)

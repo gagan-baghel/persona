@@ -3,25 +3,32 @@
 // controls, the selected node's ring; drag and wheel pan, pinch and Ctrl/Cmd + wheel and the buttons zoom (25%–200%),
 // Fit, and a Full screen overlay with the same canvas. A chunk of its own, loaded with the first view that has a
 // graph (ViewBody.tsx), never the first screen or the idle preload. The layout is lib/graph-layout.ts, the shared
-// rules in slots; this file only multiplies by the web's node pitch and draws.
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+// rules in slots; a `layered` graph with groups is placed in bands (lib/graph-bands.ts, #31932), the others multiply
+// the slots by the web's node pitch. A walkthrough's steps dim what they are not about and fly the camera to theirs
+// (lib/graph-camera.ts); the steps list, the phone's sheet: GraphPanels.tsx; what only this chunk styles: ViewBody10.css.
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { layOutGraph } from "../../lib/graph-layout";
-import { routeGraph, type Box } from "../../lib/graph-route";
+import { bandGraph } from "../../lib/graph-bands";
+import { around, farFlight, fitView, fly, freeArea, FLY_MS, GLIDE_MS, inSight, reducedMotion, transformOf as cssTransform, type Cover } from "../../lib/graph-camera";
+import { cubicPoints, grow, placeLabels, routeGraph, type Box, type RoutedLabel } from "../../lib/graph-route";
 import { toneOf, type UIAction, type UIItem, type UIGraphNode } from "../../lib/extension-ui";
 import { hue } from "../../lib/extension-ui-v6";
-import { linkHref, openLink, opensInApp } from "../../lib/links";
+import { openLink, opensInApp } from "../../lib/links";
+import { linkHref } from "../../lib/link-more";
 import { useLinkManager } from "../../lib/manager-choice";
 import { formatDuration } from "../../lib/turns";
 import { ownerContext } from "../../lib/extension-owner";
 import { useCloseOnBack } from "../../lib/back-close";
 import { useGraphNarrowLab } from "../../lib/labs";
-import { Button, cx, EASE, IconButton, Spinner } from "../../ui/atoms";
+import { cx, EASE, IconButton, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { useEscapeClose, useModalFocus } from "../../ui/overlay";
 import { Badge, gaugePercent, glyphOf } from "./ViewBody6";
 import { ROW_ICON } from "./ViewBody";
+import { GraphSheet, GraphSteps, stepTitle, type Detent } from "./GraphPanels";
+import "./ViewBody10.css";
 
 // The web's node pitch, at the standard text size; the whole of it follows the page's text-size choice
 // (--text-scale, small 12/13 and large 14/13, styles.css), as every font does — the graph's node is a size of the
@@ -42,6 +49,16 @@ const CAPTION = 28;
 const MIN_ZOOM = 0.25;
 const MIN_STILL_ZOOM = 0.01;
 const MAX_ZOOM = 2;
+// The opening view and Fit go up to 125%: a small graph on a large screen fills more of it (a still preview stays at
+// most 100%); a step's camera never zooms past max(100%, the whole graph's fit).
+const OPEN_MAX = 1.25;
+// Double click on the canvas zooms in this much about the pointer; a drag let go faster than INERTIA_MIN px/ms glides
+// on, slowing by INERTIA_DECAY per ms.
+const DOUBLE_ZOOM = 1.6;
+const INERTIA_MIN = 0.3;
+const INERTIA_DECAY = 0.994;
+// The inspector floating over a wide canvas covers this much of its trailing side (its width and its margins).
+const FLOAT_COVER = 344;
 const STEP = 1.25;
 const FOLD_SIZE = 24;
 const FOLD_CLEARANCE = 4;
@@ -55,12 +72,17 @@ const NARROW_INSET = 4;
 const NARROW_FIT_FLOOR = 0.5;
 const NARROW_MAX_SHARE = 0.7;
 const PREVIEW_H = 200;
+// A card's preview at most this tall (the drawing's proportions at the card's width, from PREVIEW_H).
+const CARD_MAX_H = 320;
 const ARROW = 6;
 // A narrow canvas's node pitch (each client's own token, DESIGN_SYSTEM.md's graph): a node two thirds as wide, so two
 // of them side by side fit a phone near full size, with a title of about a dozen characters a line, and a thinner
 // margin around the layer.
 const NARROW_NODE_W = 152;
 const NARROW_PITCH_X = 180;
+// Left to right the narrow node keeps the usual 48 px gap to its children: a fold control sits in that gap, and a
+// 28 px one would hold it under 24 px on screen below 100% (#31932).
+const NARROW_PITCH_RIGHT = 200;
 const NARROW_MARGIN = 16;
 // The lab draws a top-to-bottom graph's lines and labels through lib/graph-route.ts; a graph with edge labels gets this
 // much more row gap for them. LABEL_H is a label's box height (text-submeta on one line), before the text size.
@@ -105,7 +127,6 @@ const clockAt = (seconds: number, step: number): string => {
   if (step >= 86400) return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   return step < 60 ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}` : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 };
-const reducedMotion = (): boolean => typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 interface CanvasView { x: number; y: number; zoom: number }
 
@@ -187,7 +208,13 @@ interface NodeProps {
   onInspect: (id: string) => void;
   /** The view's `selected` node or the control room's pick: drawn with the accent's ring, and read as the current one. */
   selected?: boolean;
+  /** In the current step: the accent's border and glow (ViewBody10.css). */
   highlighted?: boolean;
+  /** A step is on and this node is not in it: it steps back. */
+  dim?: boolean;
+  /** The pointer is over this node or its outline row. */
+  hover?: boolean;
+  onHover?: (id: string | null) => void;
   /** True when the previous committed render of this canvas drew this node differently (or not at all). */
   fade: boolean;
   /** The graph-card lab: the title wraps to two lines instead of one. */
@@ -201,7 +228,7 @@ interface NodeProps {
  *  focus included). A node without an action is a focusable group, so Tab reaches it too and a screen reader reads
  *  its whole label. The node being pressed stays enabled (as the row's own button, ViewBody's ItemButton): disabling
  *  it would blur it mid-action and the browser would drop the keyboard focus to the page. */
-const GraphNode = memo(function GraphNode({ node: n, parentTitle, id, x, y, w, h, still, busy, pressable, onPress, onReveal, rich, onInspect, selected, highlighted, fade, wrap, fold }: NodeProps) {
+const GraphNode = memo(function GraphNode({ node: n, parentTitle, id, x, y, w, h, still, busy, pressable, onPress, onReveal, rich, onInspect, selected, highlighted, dim, hover, onHover, fade, wrap, fold }: NodeProps) {
   const color = nodeColor(n);
   const glyph = glyphOf(n.icon, ROW_ICON);
   const label = nodeLabel(n, parentTitle);
@@ -240,13 +267,23 @@ const GraphNode = memo(function GraphNode({ node: n, parentTitle, id, x, y, w, h
   const common = {
     "data-graph-node": id,
     "data-graph-step-node": highlighted || undefined,
+    "data-graph-hover": hover || undefined,
     "aria-label": label,
     title: label,
     "aria-current": selected ? ("true" as const) : undefined,
   } as const;
-  const stepOutline = highlighted && "outline-2 outline-dashed outline-accent-ink";
+  // a node without an action is picked by a press (its inspector shows its readings and what it joins)
+  const pick = !still && !act && !rich;
   return (
-    <div role="listitem" data-graph-at={id} className="absolute" style={{ left: x, top: y, width: w, height: h }}>
+    <div
+      role="listitem"
+      data-graph-at={id}
+      data-graph-dim={dim || undefined}
+      className="absolute"
+      style={{ left: x, top: y, width: w, height: h }}
+      onPointerEnter={onHover && (() => onHover(id))}
+      onPointerLeave={onHover && (() => onHover(null))}
+    >
       {inspect || act ? (
         <button
           type="button"
@@ -258,7 +295,6 @@ const GraphNode = memo(function GraphNode({ node: n, parentTitle, id, x, y, w, h
           className={cx(
             "group flex h-full w-full items-center overflow-hidden rounded-card border border-line bg-surface pl-2.5 pr-2 text-left shadow-card",
             "transition-colors duration-300 enabled:hover:bg-hover focus-visible:z-10 disabled:opacity-60",
-            stepOutline,
           )}
           style={anim}
         >
@@ -270,10 +306,13 @@ const GraphNode = memo(function GraphNode({ node: n, parentTitle, id, x, y, w, h
           role="group"
           tabIndex={still ? -1 : 0}
           onFocus={() => onReveal(id)}
-          className={cx(
-            "flex h-full w-full items-center overflow-hidden rounded-card border border-line bg-surface pl-2.5 pr-2 shadow-card transition-colors duration-300 focus-visible:outline-2 focus-visible:outline-accent",
-            stepOutline,
-          )}
+          onClick={pick ? () => onInspect(id) : undefined}
+          onKeyDown={pick ? (e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            onInspect(id);
+          } : undefined}
+          className="flex h-full w-full items-center overflow-hidden rounded-card border border-line bg-surface pl-2.5 pr-2 shadow-card transition-colors duration-300 focus-visible:outline-2 focus-visible:outline-accent"
           style={anim}
         >
           {body}
@@ -389,21 +428,26 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
   const savedFolds = useMemo(() => personFolds ?? new Set(item.folded ?? []), [personFolds, item.folded]);
   const [fullOpen, setFull] = useState(false);
   const full = !readOnly && fullOpen;
-  // Settings › Labs "Graph cards that fit a phone": off, nothing below reads it and the graph is drawn as before. On,
-  // the width the inline canvas was given decides whether this is a narrow card (measured while Full screen is
-  // closed, so opening it never turns the graph around), and a narrow card is a still preview like a compact one.
+  // The width the inline canvas was given (measured while Full screen is closed, so opening it never turns the graph
+  // around): below NARROW_W it draws the narrow node (#31932). Settings › Labs "Graph cards that fit a phone" adds,
+  // while it is on, a narrow card that is a still preview like a compact one, laid out top to bottom when the view
+  // sets no direction, its titles on two lines.
   const lab = useGraphNarrowLab();
   const arrowBase = `graph-arrow-${useId().replace(/[^\w-]/g, "")}-`;
   const [boxW, setBoxW] = useState(0);
-  const narrow = lab && !readOnly && boxW > 0 && boxW < NARROW_W;
+  const narrowBox = !readOnly && boxW > 0 && boxW < NARROW_W;
+  const narrow = lab && narrowBox;
   // Compact previews and read-only evidence fit the drawing without registering canvas interactions.
   const still = Boolean(readOnly || ((compact || narrow) && !full));
-  const [stepIndex, setStepIndex] = useState(0);
+  // The walkthrough opens on the whole graph (-1); a step dims what it is not about and brings its own forward.
+  const [stepIndex, setStepIndex] = useState(-1);
   const stepCount = readOnly ? 0 : (item.steps?.length ?? 0);
-  const activeStepIndex = Math.min(stepIndex, Math.max(0, stepCount - 1));
-  const activeStep = stepCount ? item.steps?.[activeStepIndex] : undefined;
+  const activeStepIndex = Math.min(stepIndex, stepCount - 1);
+  const activeStep = stepCount && activeStepIndex >= 0 ? item.steps?.[activeStepIndex] : undefined;
   const stepNodes = new Set(activeStep?.nodes);
   const stepEdges = new Set(activeStep?.edges?.map(({ from, to }) => edgeKey(from, to)));
+  // The node under the pointer, on the canvas or in the outline: each shows it on the other.
+  const [hoverId, setHoverId] = useState<string | null>(null);
   // A step can point inside a folded branch. Open its ancestor paths for this step without saving the change.
   const stepAncestors = useMemo(() => {
     const ancestors = new Set<string>();
@@ -430,19 +474,19 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     [savedFolds, stepAncestors],
   );
   const stage = useRef<HTMLDivElement>(null);
-  // The lab measures the canvas's outer box: the same full-width block whether it holds the page's canvas, a card's
-  // preview or Full screen's placeholder, so the switch between them never changes what it measures.
+  // The canvas's outer box is measured: the same full-width block whether it holds the page's canvas, a card's preview
+  // or Full screen's placeholder, so the switch between them never changes what it measures.
   const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    if (!lab || !boxEl) return;
+    if (!boxEl) return;
     const read = () => setBoxW(boxEl.clientWidth);
     read();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(read);
     ro.observe(boxEl);
     return () => ro.disconnect();
-  }, [lab, boxEl]);
-  const box = lab ? setBoxEl : undefined;
+  }, [boxEl]);
+  const box = setBoxEl;
   const layer = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   // The control that opened Full screen: the page's Full screen button, or the compact preview button. Both are
@@ -483,17 +527,20 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-text-size"] });
     return () => mo.disconnect();
   }, []);
-  const baseW = narrow ? NARROW_NODE_W : NODE_W;
-  const margin = narrow ? NARROW_MARGIN : MARGIN;
+  const baseW = narrowBox ? NARROW_NODE_W : NODE_W;
+  const margin = narrowBox ? NARROW_MARGIN : MARGIN;
   const nodeW = baseW * textScale;
   const nodeH = NODE_H * textScale;
-  // A narrow card lays out a graph that sets no direction top to bottom; one that sets it keeps it.
+  // The lab's narrow card lays out a graph that sets no direction top to bottom; one that sets it keeps it.
   const direction = item.direction ?? (narrow ? "down" : undefined);
   const down = direction === "down";
   const hasLabels = item.edges?.some((edge) => edge.label);
   // Horizontal annotations need room in the node gap. Vertical annotations sit to the side of the edge.
-  const pitchX = ((narrow ? NARROW_PITCH_X : PITCH_X) + (hasLabels && !down ? baseW / 2 : 0)) * textScale;
-  const routed = lab && down;
+  const pitchX = ((narrowBox ? (down ? NARROW_PITCH_X : NARROW_PITCH_RIGHT) : PITCH_X) + (hasLabels && !down ? baseW / 2 : 0)) * textScale;
+  // A `layered` graph whose nodes have groups is placed in bands (lib/graph-bands.ts); any other top-to-bottom graph
+  // runs its lines and labels through lib/graph-route.ts; left to right, the usual curves.
+  const banded = (item.layout ?? "tree") === "layered" && (item.nodes ?? []).some((n) => n.group);
+  const routed = down && !banded;
   const pitchY = (PITCH_Y + (routed && hasLabels ? ROUTE_LABEL_ROOM : 0)) * textScale;
 
   // The layout follows from the nodes, edges and folds alone, so a redraw that changes only states keeps every node
@@ -509,7 +556,40 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
   );
   const byId = useMemo(() => Object.fromEntries((item.nodes ?? []).map((n) => [n.id, n])), [item.nodes]);
   const edgesByKey = useMemo(() => new Map(item.edges?.map((edge) => [edgeKey(edge.from, edge.to), edge])), [item.edges]);
-  const foldGap = down ? pitchY - nodeH : pitchX - nodeW;
+  const labelOf = useMemo(
+    () => Object.fromEntries(laid.edges.map(([f, to]) => [`${f} ${to}`, edgesByKey.get(edgeKey(f, to))?.label])),
+    [laid, edgesByKey],
+  );
+  // The fold controls' largest sizes (they counter the zoom, bounded by the gap they sit in), for the lines and labels
+  // to keep clear of; none on a still preview or where a step has opened the branch.
+  // Where a pointer can hover, an open fold control shows only while its node is under it or focused
+  // (ViewBody10.css), so only the folded ones (+N) keep their room; on a touch screen every one does.
+  const hoverable = useMedia("(hover: hover)");
+  const foldSizes = useCallback((gap: number) => {
+    const out: Record<string, [number, number]> = {};
+    const foldScale = Math.min(MAX_FOLD_SCALE, Math.max(1, (gap - FOLD_CLEARANCE) / FOLD_SIZE));
+    for (const id of laid.order) {
+      const hidden = laid.folds[id];
+      if (still || hidden === undefined || stepAncestors.has(id) || (hoverable && !folds.has(id))) continue;
+      const w = folds.has(id) && hidden >= 100 ? Math.max(FOLD_SIZE, 14 + String(hidden).length * 7) : FOLD_SIZE;
+      out[id] = [w * foldScale, FOLD_SIZE * foldScale];
+    }
+    return out;
+  }, [laid, still, stepAncestors, folds, hoverable]);
+  const bands = useMemo(() => {
+    if (!banded || !laid.order.length) return null;
+    const index = new Map((item.nodes ?? []).map((n, i) => [n.id, i]));
+    return bandGraph({
+      nodes: [...laid.order].sort((a, b) => index.get(a)! - index.get(b)!).map((id) => {
+        const [x, y] = laid.at[id];
+        return { id, group: byId[id]?.group ?? "", layer: down ? y : x, slot: down ? x : y };
+      }),
+      edges: laid.edges, labels: labelOf, down, nodeW, nodeH, scale: textScale,
+      folds: foldSizes(down ? (hasLabels ? 56 : 32) * textScale : (hasLabels ? 64 : 56) * textScale),
+      fontPx: LABEL_FONT * textScale, labelH: LABEL_H * textScale, labelMax: nodeW,
+    });
+  }, [banded, laid, item.nodes, byId, labelOf, down, nodeW, nodeH, textScale, foldSizes, hasLabels]);
+  const foldGap = bands ? bands.foldGap : down ? pitchY - nodeH : pitchX - nodeW;
   const baseLh = (laid.size[1] - 1) * pitchY + nodeH + 2 * margin;
   // The lab's top-to-bottom lines and labels (lib/graph-route.ts): lanes outside the nodes may widen (and, under the last
   // row, lengthen) the layer and move every node right by `shift`.
@@ -517,29 +597,21 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     if (!routed) return null;
     const boxes: Record<string, Box> = {};
     const depth: Record<string, number> = {};
-    const folded: Record<string, [number, number]> = {};
-    const foldScale = Math.min(MAX_FOLD_SCALE, Math.max(1, (foldGap - FOLD_CLEARANCE) / FOLD_SIZE));
     for (const id of laid.order) {
       const p = laid.at[id];
       if (!p) continue;
       boxes[id] = { x: p[0] * pitchX + margin, y: p[1] * pitchY + margin, w: nodeW, h: nodeH };
       depth[id] = p[1];
-      const hidden = laid.folds[id];
-      if (!still && hidden !== undefined && !stepAncestors.has(id)) {
-        const w = folds.has(id) && hidden >= 100 ? Math.max(FOLD_SIZE, 14 + String(hidden).length * 7) : FOLD_SIZE;
-        folded[id] = [w * foldScale, FOLD_SIZE * foldScale];
-      }
     }
     return routeGraph({
-      boxes, depth, edges: laid.edges, folds: folded, gap: foldGap,
-      labels: Object.fromEntries(laid.edges.map(([f, to]) => [`${f} ${to}`, edgesByKey.get(edgeKey(f, to))?.label])),
+      boxes, depth, edges: laid.edges, folds: foldSizes(foldGap), gap: foldGap, labels: labelOf,
       width: (laid.size[0] - 1) * pitchX + nodeW + 2 * margin, height: baseLh,
       fontPx: LABEL_FONT * textScale, labelH: LABEL_H * textScale, labelMax: nodeW,
     });
-  }, [routed, laid, pitchX, pitchY, margin, nodeW, nodeH, foldGap, baseLh, still, stepAncestors, folds, edgesByKey, textScale]);
+  }, [routed, laid, pitchX, pitchY, margin, nodeW, nodeH, foldGap, baseLh, foldSizes, labelOf, textScale]);
   const shift = route?.shift ?? 0;
-  const lw = route?.width ?? (laid.size[0] - 1) * pitchX + nodeW + 2 * margin;
-  const lh = route?.height ?? baseLh;
+  const lw = bands?.width ?? route?.width ?? (laid.size[0] - 1) * pitchX + nodeW + 2 * margin;
+  const lh = bands?.height ?? route?.height ?? baseLh;
 
   // The parent each node is read "under": the first edge that names it as a child, in the view's order.
   const parentTitle = useMemo(() => {
@@ -548,11 +620,13 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     return out;
   }, [laid, byId]);
 
-  /** The node's place in the layer: slots × the web's pitch, plus the layer's margin. */
+  /** The node's place in the layer: its band's box, or slots × the web's pitch plus the layer's margin. */
   const at = useCallback((id: string): [number, number] => {
+    const b = bands?.boxes[id];
+    if (b) return [b.x, b.y];
     const p = laid.at[id];
     return p ? [p[0] * pitchX + margin + shift, p[1] * pitchY + margin] : [0, 0];
-  }, [laid, pitchX, pitchY, margin, shift]);
+  }, [bands, laid, pitchX, pitchY, margin, shift]);
   const sel = item.selected && Object.hasOwn(laid.at, item.selected) ? item.selected : undefined;
 
   // ── the control room: the outline, the in-place inspector and the timeline (a page or Full screen, never still) ──
@@ -565,12 +639,24 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
   const outlineRef = useRef<HTMLDivElement>(null);
   const inspectorRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
-  const focusCleanupRef = useRef<(() => void) | null>(null);
   const [trackW, setTrackW] = useState(600);
+  // A phone's Full screen draws the canvas whole with a sheet over its foot (GraphPanels.tsx); a wide screen puts the
+  // walkthrough down the leading side above the outline.
+  const narrowScreen = useMedia("(max-width: 767px)");
+  const wideScreen = useMedia("(min-width: 768px)");
+  const sheetLayout = full && narrowScreen;
+  const inSheet = sheetLayout;
+  const [detent, setDetent] = useState<Detent>("peek");
+  const [sheetH, setSheetH] = useState(0);
   // A pick whose node a redraw took away or folded out of sight is no pick; otherwise the view's `selected` stays current.
   const activeId = selectedNodeId && Object.hasOwn(laid.at, selectedNodeId) && byId[selectedNodeId] ? selectedNodeId : null;
   const activeSelectedId = activeId ?? sel;
   const activeInspectorNode = inspectorOpen && activeId ? byId[activeId] : undefined;
+
+  // On a phone a picked node's details open the sheet halfway.
+  useEffect(() => {
+    if (sheetLayout && activeInspectorNode) setDetent((d) => (d === "peek" ? "half" : d));
+  }, [sheetLayout, activeInspectorNode]);
 
   const closeInspector = useCallback(() => {
     const hadFocusInside = typeof document !== "undefined" && !!inspectorRef.current?.contains(document.activeElement);
@@ -593,52 +679,70 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     else setFull(false);
   });
 
-  useEffect(() => () => focusCleanupRef.current?.(), []);
+  // The camera's flight in progress (a new gesture ends it where the transform already is) and what floats over the
+  // stage: the inspector over a wide canvas (its trailing side), the phone's sheet (its foot).
+  const flight = useRef<() => void>(() => {});
+  const sheetCover = useRef(0);
+  useEffect(() => () => flight.current(), []);
+  const onSheetCover = useCallback((px: number) => {
+    sheetCover.current = px;
+    setSheetH(px);
+  }, []);
+  useEffect(() => {
+    if (sheetLayout) return;
+    sheetCover.current = 0;
+    setSheetH(0);
+  }, [sheetLayout]);
+  const cover = useCallback((): Cover => {
+    const out: Cover = {};
+    const ins = inspectorRef.current;
+    if (ins?.isConnected && typeof getComputedStyle === "function" && getComputedStyle(ins).position === "absolute") out.right = FLOAT_COVER;
+    if (sheetCover.current) out.bottom = sheetCover.current;
+    return out;
+  }, []);
 
-  /** Centres the stage on a node (clamped like a pan), briefly easing there unless reduced motion asks otherwise. */
+  /** Puts the layer at `next`: at once, or flying there for `ms` (a zoom dip of `dip` on a long way). `touch` counts it
+   *  as the person moving the canvas, so a redraw keeps it instead of taking the opening view again. */
+  const place = useCallback((next: CanvasView, ms = 0, dip = 0, touch = true) => {
+    const pane = layer.current;
+    if (!pane) return;
+    flight.current();
+    const from = view.current;
+    view.current = next;
+    if (ms) flight.current = fly(pane, from, next, ms, dip);
+    else {
+      pane.style.transform = cssTransform(next);
+      flight.current = () => {};
+    }
+    pane.style.setProperty("--graph-fold-scale", String(graphFoldScale(next.zoom, foldGap)));
+    if (touch) moved.current = true;
+    if (still) return; // a still preview never writes the store: the page's kept view stays whatever a card did
+    const s = readStore();
+    s.view = next;
+    s.moved = moved.current;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- readStore closes over keyed/scoped only through the store's own id
+  }, [foldGap, still, keyed, scoped]);
+
+  /** Brings a node into sight (outline, inspector, timeline): flies to centre it, unless it is already in sight. */
   const focusNode = useCallback((id: string) => {
     const area = stage.current;
-    const pane = layer.current;
-    if (!area || !pane) return;
+    if (!area || !layer.current) return;
     const w = area.clientWidth;
     const h = area.clientHeight;
     if (!w || !h) return;
     const v = view.current;
     const [nx, ny] = at(id);
+    const free = freeArea(w, h, cover());
+    if (inSight({ x: nx, y: ny, w: nodeW, h: nodeH }, v, free, 12)) return;
     const cw = lw * v.zoom;
     const ch = lh * v.zoom;
     const next: CanvasView = {
       zoom: v.zoom,
-      x: cw <= w ? (w - cw) / 2 : clamp(w / 2 - (nx + nodeW / 2) * v.zoom, INSET - cw, w - INSET),
-      y: ch <= h ? (h - ch) / 2 : clamp(h / 2 - (ny + nodeH / 2) * v.zoom, INSET - ch, h - INSET),
+      x: cw <= free.w ? free.x + (free.w - cw) / 2 : clamp(free.x + free.w / 2 - (nx + nodeW / 2) * v.zoom, INSET - cw, w - INSET),
+      y: ch <= free.h ? free.y + (free.h - ch) / 2 : clamp(free.y + free.h / 2 - (ny + nodeH / 2) * v.zoom, INSET - ch, h - INSET),
     };
-    focusCleanupRef.current?.();
-    if (!reducedMotion()) {
-      pane.style.transition = `transform 200ms ${EASE}`;
-      let timer = 0;
-      const clear = () => {
-        window.clearTimeout(timer);
-        area.removeEventListener("pointerdown", clear, true);
-        area.removeEventListener("wheel", clear, true);
-        pane.style.transition = "";
-        if (focusCleanupRef.current === clear) focusCleanupRef.current = null;
-      };
-      area.addEventListener("pointerdown", clear, { once: true, capture: true });
-      area.addEventListener("wheel", clear, { once: true, capture: true });
-      timer = window.setTimeout(clear, 240);
-      focusCleanupRef.current = clear;
-    }
-    view.current = next;
-    pane.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.zoom})`;
-    pane.style.setProperty("--graph-fold-scale", String(graphFoldScale(next.zoom, foldGap)));
-    moved.current = true;
-    if (!still) {
-      const s = readStore();
-      s.view = next;
-      s.moved = true;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- readStore closes over keyed/scoped only through the store's own id
-  }, [at, nodeW, nodeH, lw, lh, foldGap, still, keyed, scoped]);
+    place(next, FLY_MS, farFlight(v, next, w, h) ? 0.08 : 0);
+  }, [at, nodeW, nodeH, lw, lh, cover, place]);
 
   const inspect = useCallback((id: string) => {
     setSelectedNodeId(id);
@@ -678,22 +782,21 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       if (kept.moved) view.current = kept.view;
     }
 
-    const apply = (v: CanvasView) => {
-      view.current = v;
-      pane.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.zoom})`;
-      pane.style.setProperty("--graph-fold-scale", String(graphFoldScale(v.zoom, foldGap)));
-      if (still) return; // a still preview never writes the store: the page's kept view stays whatever a card did
-      const s = readStore();
-      s.view = v;
-      s.moved = moved.current;
-    };
+    // the callers say whether it is the person's move (moved.current); `ms` glides there (the zoom buttons, Fit)
+    const apply = (v: CanvasView, ms = 0) => place(v, ms, 0, false);
 
-    // Keep some of the drawing in reach on each axis; a drawing that fits an axis stays centred on it.
+    // Keep some of the drawing in reach on each axis; a drawing that fits an axis stays centred on it (in the part of
+    // the stage nothing floats over).
     const clampPan = (v: CanvasView): CanvasView => {
       const { w, h } = size();
+      const free = freeArea(w, h, cover());
       const cw = lw * v.zoom;
       const ch = lh * v.zoom;
-      return { zoom: v.zoom, x: cw <= w ? (w - cw) / 2 : clamp(v.x, INSET - cw, w - INSET), y: ch <= h ? (h - ch) / 2 : clamp(v.y, INSET - ch, h - INSET) };
+      return {
+        zoom: v.zoom,
+        x: cw <= free.w ? free.x + (free.w - cw) / 2 : clamp(v.x, INSET - cw, w - INSET),
+        y: ch <= free.h ? free.y + (free.h - ch) / 2 : clamp(v.y, INSET - ch, h - INSET),
+      };
     };
 
     const panBy = (dx: number, dy: number) => {
@@ -702,21 +805,23 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       apply(clampPan({ x: v.x + dx, y: v.y + dy, zoom: v.zoom }));
     };
 
-    const zoomAt = (factor: number, cx: number, cy: number) => {
+    const zoomAt = (factor: number, cx: number, cy: number, ms = 0) => {
       const v = view.current;
       const zoom = clamp(v.zoom * factor, still ? MIN_STILL_ZOOM : MIN_ZOOM, MAX_ZOOM);
       if (zoom === v.zoom) return;
       const ratio = zoom / v.zoom;
       moved.current = true;
-      apply(clampPan({ x: cx - (cx - v.x) * ratio, y: cy - (cy - v.y) * ratio, zoom }));
+      apply(clampPan({ x: cx - (cx - v.x) * ratio, y: cy - (cy - v.y) * ratio, zoom }), ms);
     };
 
     // It opens at a readable scale: when the drawing has to shrink under 65% to fit, it holds at least 75% (so a
     // wide fan-out is legible instead of a speck) and centres on what needs the person — the selected node, else the
-    // first node that is running, needs them or is in progress — and otherwise at the fitted scale held to 50%–100%.
+    // first node that is running, needs them or is in progress — and otherwise at the fitted scale held to 50%–125%.
     const open = () => {
-      const { w, h } = size();
-      if (!w || !h) return;
+      const { w: sw, h: sh } = size();
+      if (!sw || !sh) return;
+      const free = freeArea(sw, sh, cover());
+      const [w, h] = [free.w, free.h];
       const fit = Math.min((w - 2 * INSET) / lw, (h - 2 * INSET) / lh);
       // the graph-card lab on a narrow screen: the whole shape when it stays readable, centred, never pinned to a node
       if (narrow && fit >= NARROW_FIT_FLOOR) {
@@ -724,7 +829,7 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
         apply({ x: (w - lw * zoom) / 2, y: (h - lh * zoom) / 2, zoom });
         return;
       }
-      const zoom = fit < 0.65 ? clamp(Math.max(fit, 0.75), MIN_ZOOM, MAX_ZOOM) : clamp(fit, 0.5, 1);
+      const zoom = fit < 0.65 ? clamp(Math.max(fit, 0.75), MIN_ZOOM, MAX_ZOOM) : clamp(fit, 0.5, OPEN_MAX);
       const focusId = sel ?? (fit < 0.65
         ? laid.order.find((id) => {
             const n = byId[id];
@@ -735,25 +840,24 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       const origin = focusId
         ? (() => {
             const [sx, sy] = at(focusId);
-            return { x: w / 2 - (sx + nodeW / 2) * zoom, y: h / 2 - (sy + nodeH / 2) * zoom };
+            return { x: free.x + w / 2 - (sx + nodeW / 2) * zoom, y: free.y + h / 2 - (sy + nodeH / 2) * zoom };
           })()
         : (() => {
             const [rx, ry] = laid.order.length ? at(laid.order[0]) : [margin, margin];
-            return { x: INSET - rx * zoom, y: INSET - ry * zoom };
+            return { x: free.x + INSET - rx * zoom, y: free.y + INSET - ry * zoom };
           })();
       apply(clampPan({ ...origin, zoom }));
     };
 
-    // Fit shows everything: the page and Full screen down to 25%, a still preview with no floor above 1%, centred.
+    // Fit shows everything: the page and Full screen from 25% to 125%, a still preview from 1% to 100%, centred.
     // It counts as the person moving the canvas: without it, the next redraw's settled() would see the key untouched
     // and take the opening view again, throwing the person's fit away — on a live graph, one poll later.
-    const fit = (floor = MIN_ZOOM) => {
+    const fit = (floor = MIN_ZOOM, ms = 0) => {
       const { w, h } = size();
       if (!w || !h) return;
       const inset = narrow && still ? NARROW_INSET : INSET;
-      const zoom = clamp(Math.min((w - 2 * inset) / lw, (h - 2 * inset) / lh), floor, 1);
       if (!still) moved.current = true;
-      apply({ x: (w - lw * zoom) / 2, y: (h - lh * zoom) / 2, zoom });
+      apply(fitView({ x: 0, y: 0, w: lw, h: lh }, freeArea(w, h, still ? {} : cover()), inset, floor, still ? 1 : OPEN_MAX), ms);
     };
 
     const settled = () => {
@@ -778,8 +882,38 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       swallow = null;
     };
 
+    // A drag let go while still moving glides on and slows (not under Reduce Motion); any new gesture or flight stops
+    // it. Its speed is the last moves' (px per ms), forgotten when the pointer rested before it was let go.
+    let glide = 0;
+    let velocity = { x: 0, y: 0, at: 0 };
+    const stopGlide = () => {
+      if (glide) cancelAnimationFrame(glide);
+      glide = 0;
+    };
+    const coast = () => {
+      if (reducedMotion() || typeof requestAnimationFrame !== "function") return;
+      let { x: vx, y: vy } = velocity;
+      if (performance.now() - velocity.at > 80 || Math.hypot(vx, vy) < INERTIA_MIN) return;
+      let last = performance.now();
+      const tick = (now: number) => {
+        const dt = Math.min(32, now - last);
+        last = now;
+        const k = INERTIA_DECAY ** dt;
+        vx *= k;
+        vy *= k;
+        if (Math.hypot(vx, vy) < 0.02) {
+          glide = 0;
+          return;
+        }
+        panBy(vx * dt, vy * dt);
+        glide = requestAnimationFrame(tick);
+      };
+      glide = requestAnimationFrame(tick);
+    };
+
     const wheel = (e: WheelEvent) => {
       e.preventDefault(); // the canvas is a pan surface: the wheel never scrolls the page past it
+      stopGlide();
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? area.clientHeight : 1;
       if (e.ctrlKey || e.metaKey) {
         const p = local(e);
@@ -808,6 +942,8 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     };
     const down = (e: PointerEvent) => {
       if (e.button !== 0 || points.size >= 2) return;
+      stopGlide();
+      velocity = { x: 0, y: 0, at: 0 };
       // a fresh press on the control whose leftover this canvas still carries takes the leftover off first: its
       // gesture is over, and the press that begins now is this control's own press (swallowed only if it pans)
       if (swallow && (e.target as Element | null)?.closest("button, a, input, select, textarea") === swallow.el) dropSwallow();
@@ -840,9 +976,17 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
         zoomAt(after.d / before.d, before.cx, before.cy);
       }
       panBy(after.cx - before.cx, after.cy - before.cy);
+      if (after.d === 0) {
+        const now = performance.now();
+        const dt = Math.max(1, now - (velocity.at || now - 16));
+        const k = Math.min(1, dt / 50); // the newest move weighs more, the older ones fade
+        velocity = { x: velocity.x * (1 - k) + ((after.cx - before.cx) / dt) * k, y: velocity.y * (1 - k) + ((after.cy - before.cy) / dt) * k, at: now };
+      }
     };
     const end = (e: PointerEvent) => {
+      const dragged = points.has(e.pointerId) && points.size === 1 && area.hasPointerCapture?.(e.pointerId);
       points.delete(e.pointerId);
+      if (dragged && e.type === "pointerup") coast();
       // the gesture is over: what its click swallows (dispatched right after pointerup in the same task) is settled,
       // so the leftover listener comes off in the next task — never left to eat the next real tap
       if (swallow) setTimeout(dropSwallow, 0);
@@ -859,9 +1003,16 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       else if (e.key === "0") (e.preventDefault(), fit());
     };
 
+    // Double click on the canvas itself (not a node or a control) zooms in about the pointer.
+    const doubleClick = (e: MouseEvent) => {
+      if ((e.target as Element | null)?.closest("button, a, input, [data-graph-node], [data-graph-fold]")) return;
+      const p = local(e as PointerEvent);
+      zoomAt(DOUBLE_ZOOM, p.x, p.y, GLIDE_MS);
+    };
+
     controls.current = {
-      zoom: (factor: number) => zoomAt(factor, area.clientWidth / 2, area.clientHeight / 2),
-      fit: () => fit(),
+      zoom: (factor: number) => zoomAt(factor, area.clientWidth / 2, area.clientHeight / 2, GLIDE_MS),
+      fit: () => fit(MIN_ZOOM, GLIDE_MS),
     };
     settled();
     const resized = () => settled();
@@ -879,9 +1030,11 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       document.addEventListener("pointercancel", end);
       area.addEventListener("lostpointercapture", end);
       area.addEventListener("keydown", key);
+      area.addEventListener("dblclick", doubleClick);
     }
     return () => {
       observer?.disconnect();
+      stopGlide();
       controls.current = null;
       dropSwallow(); // a leftover swallow never outlives this bind: a rebind's first tap must press
       if (!still) {
@@ -892,11 +1045,12 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
         document.removeEventListener("pointercancel", end);
         area.removeEventListener("lostpointercapture", end);
         area.removeEventListener("keydown", key);
+        area.removeEventListener("dblclick", doubleClick);
       }
     };
     // laid changes when the view is drawn again or a fold is toggled; the person's view survives it in `view`.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readStore closes over keyed/scoped only through the store's own id
-  }, [laid, still, full, storeKey, keyed, at, sel, byId, nodeW, nodeH, lw, lh, foldGap, narrow]);
+  }, [laid, still, full, storeKey, keyed, at, sel, byId, nodeW, nodeH, lw, lh, foldGap, narrow, place, cover]);
 
   // A node the keyboard focuses is panned into view. It does not count as the person moving the canvas (an untouched
   // key still re-fits), but the shift itself is kept: without it, the next redraw of an untouched key would take the
@@ -918,6 +1072,7 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     const dx = sx < 12 ? 12 - sx : sx + nw > w - 12 - (down ? 0 : reach) ? w - 12 - (down ? 0 : reach) - nw - sx : 0;
     const dy = sy < 12 ? 12 - sy : sy + nh > h - 12 - (down ? reach : 0) ? h - 12 - (down ? reach : 0) - nh - sy : 0;
     if (dx || dy) {
+      flight.current();
       const next = { x: v.x + dx, y: v.y + dy, zoom: v.zoom };
       view.current = next;
       pane.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.zoom})`;
@@ -929,6 +1084,37 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readStore closes over keyed/scoped only through the store's own id
   }, [at, nodeW, nodeH, foldGap, down, still, keyed, scoped]);
+
+  // A step brings its own nodes into sight: the camera flies to them (FLY_MS) unless they are already in sight, its
+  // zoom held between the whole graph's fit and max(100%, that fit) — on a phone at least 80%, so they stay readable.
+  // The whole graph again (-1) flies back to the fit. Reduce Motion jumps (lib/graph-camera.ts).
+  const stepSeen = useRef(activeStepIndex);
+  useEffect(() => {
+    if (stepSeen.current === activeStepIndex) return;
+    stepSeen.current = activeStepIndex;
+    const area = stage.current;
+    if (still || !area) return;
+    const w = area.clientWidth;
+    const h = area.clientHeight;
+    if (!w || !h) return;
+    const free = freeArea(w, h, cover());
+    const whole = fitView({ x: 0, y: 0, w: lw, h: lh }, free, INSET, MIN_ZOOM, OPEN_MAX);
+    const v = view.current;
+    if (!activeStep) {
+      place(whole, FLY_MS, farFlight(v, whole, w, h) ? 0.08 : 0);
+      return;
+    }
+    const ids = [...(activeStep.nodes ?? []), ...(activeStep.edges ?? []).flatMap(({ from, to }) => [from, to])].filter((id) => Object.hasOwn(laid.at, id));
+    const target = around(ids.map((id) => {
+      const [x, y] = at(id);
+      return { x, y, w: nodeW, h: nodeH };
+    }));
+    if (!target || inSight(target, v, free, 24)) return;
+    const floor = Math.max(whole.zoom, sheetCover.current ? 0.8 : 0);
+    const next = fitView(target, free, 48, Math.min(floor, Math.max(1, whole.zoom)), Math.max(1, whole.zoom));
+    place(next, FLY_MS, farFlight(v, next, w, h) ? (sheetCover.current ? 0.12 : 0.08) : 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the step alone moves the camera; the rest is read as it is then
+  }, [activeStepIndex]);
 
   const toggle = useCallback((id: string) => {
     const next = new Set(savedFolds);
@@ -948,13 +1134,24 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     for (const id of laid.order) out.set(id, drawSig(byId[id] as UIGraphNode, parentTitle[id]));
     return out;
   }, [laid, byId, parentTitle]);
-  const fadeOf = (id: string): boolean => {
-    const was = memRef.current.get(id);
-    return was === undefined || was !== sigs.get(id);
-  };
+  // Which nodes fade in: those the previous committed render drew differently (or not at all). Kept for as long as the
+  // signatures stay the same, so a render that changes nothing they read (the canvas measuring its box right after it
+  // mounts, a hover) does not take the fade away halfway.
+  const fading = useMemo(() => {
+    const out = new Set<string>();
+    for (const [id, sig] of sigs) {
+      const was = memRef.current.get(id);
+      if (was === undefined || was !== sig) out.add(id);
+    }
+    return out;
+  }, [sigs]);
+  const fadeOf = (id: string): boolean => fading.has(id);
   useLayoutEffect(() => {
     memRef.current = sigs;
   }, [sigs]);
+  // A step dims what it is not about; the picked node (or the one under the pointer) brings its own edges forward.
+  const dimming = Boolean(activeStep);
+  const nearId = hoverId ?? activeSelectedId ?? null;
   const nodes = (
     // the canvas reads as a list of its visible nodes in reading order; each listitem wraps its node and its own fold
     <div role="list" className="absolute top-0 left-0">
@@ -985,6 +1182,9 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
             onInspect={inspect}
             selected={id === activeSelectedId}
             highlighted={stepNodes.has(id)}
+            dim={dimming && !stepNodes.has(id)}
+            hover={hoverId === id}
+            onHover={still ? undefined : setHoverId}
             fade={fadeOf(id)}
             wrap={lab}
             fold={needsFold ? <FoldControl id={id} w={nodeW} h={nodeH} gap={foldGap} down={down} folded={folded} hidden={hidden} onToggle={toggle} /> : undefined}
@@ -993,6 +1193,21 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       })}
     </div>
   );
+
+  // The group frames: a band's own (one per group), else one around each run of a group's members the slots put side
+  // by side; each with its title's box, which the labels keep off.
+  const frameBoxes = useMemo(() => {
+    if (bands) return bands.frames.map((f) => ({ group: f.group, x: f.x, y: f.y, w: f.w, h: f.h, title: f.title }));
+    return laid.frames.map((f) => {
+      const xs = f.members.map((m) => at(m)[0]);
+      const ys = f.members.map((m) => at(m)[1]);
+      const x = Math.min(...xs) - FRAME_PAD;
+      const y = Math.min(...ys) - CAPTION;
+      const w = Math.max(...xs) + nodeW - Math.min(...xs) + 2 * FRAME_PAD;
+      const h = Math.max(...ys) + nodeH - Math.min(...ys) + FRAME_PAD + CAPTION;
+      return { group: f.group, x, y, w, h, title: { x: x + 12, y: y + 6, w: Math.min(w - 24, f.group.length * LABEL_FONT * textScale), h: LABEL_H * textScale } };
+    });
+  }, [bands, laid, at, nodeW, nodeH, textScale]);
 
   const edgeDrawing = laid.edges.map(([from, to], i) => {
     const key = edgeKey(from, to);
@@ -1003,35 +1218,61 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       ? [fx + nodeW / 2, fy + nodeH, tx + nodeW / 2, ty]
       : [fx + nodeW, fy + nodeH / 2, tx, ty + nodeH / 2];
     const k = Math.max(24, down ? (ey - sy) / 2 : (ex - sx) / 2);
-    const path = route ? route.edges[i].d : down ? `M${sx} ${sy} C${sx} ${sy + k}, ${ex} ${ey - k}, ${ex} ${ey}` : `M${sx} ${sy} C${sx + k} ${sy}, ${ex - k} ${ey}, ${ex} ${ey}`;
-    return { key, edge, from, to, path, x: (sx + ex) / 2, y: (sy + ey) / 2 };
+    const path = bands ? bands.edges[i].d : route ? route.edges[i].d : down ? `M${sx} ${sy} C${sx} ${sy + k}, ${ex} ${ey - k}, ${ex} ${ey}` : `M${sx} ${sy} C${sx + k} ${sy}, ${ex - k} ${ey}, ${ex} ${ey}`;
+    const control: [[number, number], [number, number], [number, number], [number, number]] = down
+      ? [[sx, sy], [sx, sy + k], [ex, ey - k], [ex, ey]]
+      : [[sx, sy], [sx + k, sy], [ex - k, ey], [ex, ey]];
+    return { key, edge, from, to, path, control };
   });
-  const annotated = Boolean(stepCount || item.edges?.some((edge) => edge.label || edge.tone));
+  // The labels: where the bands or the router put them; on the curves, beside their own curve by the same rule
+  // (lib/graph-route.ts placeLabels), clear of the nodes, the fold controls and the frames' titles.
+  const curveLabels = useMemo((): RoutedLabel[] => {
+    if (bands || route || !laid.edges.some(([f, to]) => labelOf[`${f} ${to}`])) return [];
+    const blocked: Box[] = [...frameBoxes.map((f) => grow(f.title, 2))];
+    for (const id of laid.order) {
+      const [x, y] = at(id);
+      blocked.push(grow({ x, y, w: nodeW, h: nodeH }, 2));
+    }
+    for (const [id, [w, h]] of Object.entries(foldSizes(foldGap))) {
+      const [x, y] = at(id);
+      blocked.push(down ? { x: x + nodeW / 2 - w / 2, y: y + nodeH + foldGap / 2 - h / 2, w, h } : { x: x + nodeW + foldGap / 2 - w / 2, y: y + nodeH / 2 - h / 2, w, h });
+    }
+    return placeLabels({
+      edges: edgeDrawing.map(({ from, to, control }) => ({ from, to, points: cubicPoints(control) })), blocked,
+      width: lw, height: lh, labels: labelOf, fontPx: LABEL_FONT * textScale, labelH: LABEL_H * textScale, labelMax: nodeW,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- edgeDrawing follows from laid and at
+  }, [bands, route, laid, labelOf, frameBoxes, at, nodeW, nodeH, foldSizes, foldGap, down, lw, lh, textScale]);
+  const labels = bands?.labels ?? route?.labels ?? curveLabels;
+  const touches = (from: string, to: string) => nearId !== null && (from === nearId || to === nearId);
+
   const edgeLayer = (
     <svg aria-hidden className="absolute top-0 left-0 text-ink-3" width={lw} height={lh} viewBox={`0 0 ${lw} ${lh}`}>
-      {lab && (
-        <defs>
-          {ARROW_FILLS.map(([name, fill]) => (
-            <marker key={name} id={arrowBase + name} viewBox={`0 0 ${ARROW} ${ARROW}`} refX={ARROW} refY={ARROW / 2} markerWidth={ARROW} markerHeight={ARROW} markerUnits="userSpaceOnUse" orient="auto">
-              <path d={`M0 0L${ARROW} ${ARROW / 2}L0 ${ARROW}Z`} fill={fill} />
-            </marker>
-          ))}
-        </defs>
-      )}
+      <defs>
+        {ARROW_FILLS.map(([name, fill]) => (
+          <marker key={name} id={arrowBase + name} viewBox={`0 0 ${ARROW} ${ARROW}`} refX={ARROW} refY={ARROW / 2} markerWidth={ARROW} markerHeight={ARROW} markerUnits="userSpaceOnUse" orient="auto">
+            <path d={`M0 0L${ARROW} ${ARROW / 2}L0 ${ARROW}Z`} fill={fill} />
+          </marker>
+        ))}
+      </defs>
       {edgeDrawing.map(({ key, edge, from, to, path }) => {
         const highlighted = stepEdges.has(key);
         const tone = toneOf(edge?.tone);
         return (
           <path
-            key={key}
+            // a step's edge is drawn anew on each step, so it draws itself in again
+            key={highlighted ? `${key}\u0000${activeStepIndex}` : key}
             data-graph-edge={`${from} ${to}`}
             data-graph-step-edge={highlighted || undefined}
+            data-graph-draw={highlighted || undefined}
+            data-graph-dim={dimming && !highlighted ? "" : undefined}
+            data-graph-near={touches(from, to) || undefined}
+            pathLength={highlighted ? 1 : undefined}
             d={path}
             fill="none"
             stroke={EDGE_COLOR[tone] ?? (highlighted ? "var(--accent-ink)" : "currentColor")}
-            strokeWidth={highlighted ? 3 : 1}
-            strokeDasharray={highlighted ? "6 3" : undefined}
-            markerEnd={lab ? `url(#${arrowBase}${EDGE_COLOR[tone] ? tone : highlighted ? "step" : "plain"})` : undefined}
+            strokeWidth={highlighted ? 2.25 : 1}
+            markerEnd={`url(#${arrowBase}${EDGE_COLOR[tone] ? tone : highlighted ? "step" : "plain"})`}
           />
         );
       })}
@@ -1054,54 +1295,42 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       )}
     >
       <div ref={layer} data-graph-layer="" className="absolute top-0 left-0 origin-top-left" style={{ width: lw, height: lh }}>
-        {!annotated && edgeLayer}
-        {/* a group's frame: a quiet fill behind its members with its title above */}
-        {laid.frames.map((f, i) => {
-          const xs = f.members.map((m) => at(m)[0]);
-          const ys = f.members.map((m) => at(m)[1]);
-          const x = Math.min(...xs) - FRAME_PAD;
-          const y = Math.min(...ys) - CAPTION;
-          const w = Math.max(...xs) + nodeW - Math.min(...xs) + 2 * FRAME_PAD;
-          const h = Math.max(...ys) + nodeH - Math.min(...ys) + FRAME_PAD + CAPTION;
+        {/* a group's frame: a quiet fill behind its members with its title in its top corner */}
+        {frameBoxes.map((f, i) => {
+          const inStep = !dimming || laid.order.some((id) => byId[id]?.group === f.group && stepNodes.has(id));
           return (
-            <div key={i} data-graph-frame={f.group} className="absolute rounded-card bg-inset" style={{ left: x, top: y, width: w, height: h }}>
+            <div key={i} data-graph-frame={f.group} data-graph-dim={inStep ? undefined : ""} className="absolute rounded-card bg-inset" style={{ left: f.x, top: f.y, width: f.w, height: f.h }}>
               {/* the frame's title reads out (a group is part of the drawing, not decoration); the fill behind the
                   members is the div itself, clipped to the frame's box */}
-              <span className="absolute top-1.5 left-3 text-submeta text-ink-3">{f.group}</span>
+              <span className={cx("absolute top-1.5 left-3 text-submeta", bands ? "font-medium text-ink-2" : "text-ink-3")}>{f.group}</span>
             </div>
           );
         })}
-        {/* Keep annotations and selected edges readable over a group's fill. */}
-        {annotated && edgeLayer}
-        {route && route.labels.map(({ from, to, text, box: spot, align }) => (
-          // the lab's label: on the spot the router found beside its own edge, one line, cut with an ellipsis when the
-          // spot is narrower than the text; with no spot at all it only reads out
-          <span
-            key={edgeKey(from, to)}
-            data-graph-edge-label={`${from} ${to}`}
-            data-graph-label-hidden={spot ? undefined : ""}
-            className={cx(
-              "pointer-events-none absolute truncate rounded-control bg-surface px-1 text-submeta text-ink-2",
-              align === "right" ? "text-right" : align === "center" ? "text-center" : "text-left", !spot && "sr-only",
-            )}
-            style={spot ? { left: spot.x, top: spot.y, width: spot.w, height: spot.h, lineHeight: `${spot.h}px` } : undefined}
-          >
-            <span className="sr-only">{t("extensions-viewbody.graph_edge_between", { from: byId[from]?.title ?? from, to: byId[to]?.title ?? to })} </span>{text}
-          </span>
-        ))}
-        {!route && edgeDrawing.map(({ key, edge, from, to, x, y }) => edge?.label && (
-          <span
-            key={key}
-            data-graph-edge-label={`${from} ${to}`}
-            className={cx(
-              "pointer-events-none absolute rounded-control bg-surface px-1 text-center text-submeta leading-tight break-words text-ink-2",
-              down ? "-translate-y-1/2" : "-translate-x-1/2 -translate-y-full",
-            )}
-            style={{ left: down ? x + FOLD_SIZE : x, top: down ? y : y - FOLD_SIZE, maxWidth: nodeW / 2 }}
-          >
-            <span className="sr-only">{t("extensions-viewbody.graph_edge_between", { from: byId[from]?.title ?? from, to: byId[to]?.title ?? to })} </span>{edge.label}
-          </span>
-        ))}
+        {/* the edges over the frames, so a line across a group stays readable */}
+        {edgeLayer}
+        {labels.map(({ from, to, text, box: spot, align }) => {
+          // on the spot found beside its own edge, one line, cut with an ellipsis when the spot is narrower than the
+          // text; with no spot at all it only reads out
+          const highlighted = stepEdges.has(edgeKey(from, to));
+          return (
+            <span
+              key={edgeKey(from, to)}
+              data-graph-edge-label={`${from} ${to}`}
+              data-graph-label-hidden={spot ? undefined : ""}
+              data-graph-dim={dimming && !highlighted ? "" : undefined}
+              data-graph-near={touches(from, to) || undefined}
+              title={spot ? text : undefined}
+              className={cx(
+                "pointer-events-none absolute truncate rounded-full bg-surface px-1 text-submeta shadow-hairline",
+                highlighted ? "text-accent-ink" : "text-ink-2",
+                align === "right" ? "text-right" : align === "center" ? "text-center" : "text-left", !spot && "sr-only",
+              )}
+              style={spot ? { left: spot.x, top: spot.y, width: spot.w, height: spot.h, lineHeight: `${spot.h - 2}px` } : undefined}
+            >
+              <span className="sr-only">{t("extensions-viewbody.graph_edge_between", { from: byId[from]?.title ?? from, to: byId[to]?.title ?? to })} </span>{text}
+            </span>
+          );
+        })}
         {activeSelectedId && (() => {
           const [x, y] = at(activeSelectedId);
           return <span aria-hidden data-graph-selected="" className="pointer-events-none absolute z-[1] rounded-[calc(var(--radius-card)+2px)] shadow-[0_0_0_2px_var(--accent)]" style={{ left: x - 2, top: y - 2, width: nodeW + 4, height: nodeH + 4 }} />;
@@ -1111,11 +1340,39 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     </div>
   );
 
-  // ── the outline: the reading order as a navigable list, with j / k / arrows / Enter / Escape ──
+  // ── the outline: the visible nodes as a navigable list, with j / k / arrows / Enter / Escape ──
+  // A banded graph lists each group once (its members in reading order, no indent: in a layered graph the depth of the
+  // first visit says nothing); any other graph keeps the reading order, a tree indented by depth with guides.
+  const outlineRows = useMemo(() => {
+    const rows: { id: string; group?: string; depth: number }[] = [];
+    if (bands) {
+      const done = new Set<string>();
+      for (const id of laid.order) {
+        const g = byId[id]?.group;
+        if (!g) rows.push({ id, depth: 0 });
+        else if (!done.has(g)) {
+          done.add(g);
+          laid.order.filter((m) => byId[m]?.group === g).forEach((m, i) => rows.push({ id: m, group: i === 0 ? g : undefined, depth: 0 }));
+        }
+      }
+      return rows;
+    }
+    const tree = (item.layout ?? "tree") === "tree";
+    laid.order.forEach((id, i) => {
+      const g = byId[id]?.group;
+      const previous = i > 0 ? byId[laid.order[i - 1]] : undefined;
+      rows.push({ id, group: g && g !== previous?.group ? g : undefined, depth: tree ? Math.min(laid.depth[id] ?? 0, 6) : 0 });
+    });
+    return rows;
+  }, [bands, laid, byId, item.layout]);
+  const outlineOrder = useMemo(() => outlineRows.map((r) => r.id), [outlineRows]);
+  // A pick from the outline: a node with readings, or one without an action, opens its inspector.
+  const opensInspector = (n: UIGraphNode | undefined) => !!n && (isRichNode(n) || !n.action);
+
   const outlineKey = (e: React.KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || target?.closest?.("input, textarea, select, [contenteditable='true']")) return;
-    const order = laid.order;
+    const order = outlineOrder;
     if (!order.length) return;
     // Walk from the row the person is on when they are on one, else from the pick (so j / k after a focus starts where
     // the focus is, not where an older selection was — the e2e focuses the first row before pressing).
@@ -1124,7 +1381,7 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     const pick = (id: string) => {
       setSelectedNodeId(id);
       focusNode(id);
-      if (isRichNode(byId[id])) setInspectorOpen(true);
+      if (opensInspector(byId[id])) setInspectorOpen(true);
       const row = [...(outlineRef.current?.querySelectorAll<HTMLElement>("[data-graph-outline-node]") ?? [])].find((el) => el.dataset.graphOutlineNode === id);
       row?.focus();
     };
@@ -1146,7 +1403,7 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
       if (!cur) return;
       e.preventDefault();
       setSelectedNodeId(targetId);
-      if (isRichNode(cur)) setInspectorOpen(true);
+      if (opensInspector(cur)) setInspectorOpen(true);
       if (cur.links?.length) {
         if (full && opensInApp(cur.links[0].url)) setFull(false);
         openLink(cur.links[0].url, cur.links[0].title, linkManager);
@@ -1156,62 +1413,72 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     }
   };
 
-  const outline = (
-    <aside
-      data-graph-outline-pane=""
-      className="hidden w-[208px] shrink-0 flex-col border-r border-line bg-surface md:flex md:h-full @min-[60rem]:w-[260px] @min-[80rem]:w-[300px]"
-    >
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
-        <span className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">{t("extensions-viewbody.graph_outline")}</span>
-        <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{laid.order.length}</span>
-        <button
-          type="button"
-          data-graph-outline-toggle=""
-          aria-expanded={true}
-          aria-label={t("extensions-viewbody.graph_outline")}
-          title={t("extensions-viewbody.graph_outline")}
-          onClick={() => setOutlineOpen(false)}
-          className="touch-hit flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-        >
-          <Icon name="chevronLeft" size={13} />
-        </button>
-      </div>
-      <div ref={outlineRef} data-graph-outline="" tabIndex={0} onKeyDown={outlineKey} className="min-h-0 flex-1 overflow-y-auto py-1 outline-none focus-visible:outline-2 focus-visible:outline-accent">
-        {laid.order.map((id, i) => {
-          const n = byId[id] as UIGraphNode;
-          const previous = i > 0 ? byId[laid.order[i - 1]] : undefined;
-          const group = n.group && n.group !== previous?.group ? n.group : undefined;
-          const color = nodeColor(n);
-          return (
-            <div key={id}>
-              {group && <div className="px-3 pt-2 pb-0.5 text-submeta font-medium text-ink-3">{group}</div>}
-              <button
-                type="button"
-                data-graph-outline-node={id}
-                onClick={() => {
-                  focusNode(id);
-                  setSelectedNodeId(id);
-                  if (isRichNode(n)) setInspectorOpen(true);
-                  else if (n.action && (canPress ? canPress(n.action) : true)) onPress(n.action);
-                }}
-                className={cx(
-                  "flex w-full items-center gap-1.5 py-1 pr-2 text-left transition-colors hover:bg-hover",
-                  id === activeSelectedId && "bg-hover",
-                )}
-                style={{ paddingLeft: 12 + Math.min(laid.depth[id] ?? 0, 4) * 10 }}
-              >
-                <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ background: color ?? "var(--ink-3)" }} />
-                <span className={cx("min-w-0 flex-1 truncate text-submeta text-ink", id === activeSelectedId && "font-medium")} title={n.title}>{n.title}</span>
-                {n.badge && <Badge badge={n.badge} />}
-              </button>
-            </div>
-          );
-        })}
-      </div>
-    </aside>
+  const outlineList = (
+    <div ref={outlineRef} data-graph-outline="" tabIndex={0} onKeyDown={outlineKey} className="min-h-0 flex-1 overflow-y-auto py-1 outline-none focus-visible:outline-2 focus-visible:outline-accent">
+      {outlineRows.map(({ id, group, depth }) => {
+        const n = byId[id] as UIGraphNode;
+        const color = nodeColor(n);
+        return (
+          <div key={id}>
+            {group && <div className="graph-outline-group">{group}</div>}
+            <button
+              type="button"
+              data-graph-outline-node={id}
+              data-graph-hover={hoverId === id || undefined}
+              onPointerEnter={() => setHoverId(id)}
+              onPointerLeave={() => setHoverId(null)}
+              onClick={() => {
+                focusNode(id);
+                setSelectedNodeId(id);
+                if (opensInspector(n)) setInspectorOpen(true);
+                else if (n.action && (canPress ? canPress(n.action) : true)) onPress(n.action);
+              }}
+              className={cx(
+                "relative flex w-full items-center gap-1.5 py-1 pr-2 text-left transition-colors hover:bg-hover",
+                id === activeSelectedId && "bg-hover",
+              )}
+              style={{ paddingLeft: 12 + depth * 12 }}
+            >
+              {Array.from({ length: depth }, (_, k) => <span key={k} aria-hidden className="graph-outline-guide" style={{ left: 14 + k * 12 }} />)}
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ background: color ?? "var(--ink-3)" }} />
+              <span className={cx("min-w-0 flex-1 truncate text-submeta text-ink", id === activeSelectedId && "font-medium")} title={n.title}>{n.title}</span>
+              {n.badge && <Badge badge={n.badge} />}
+              {stepNodes.has(id) && <span aria-hidden className="graph-outline-dot" />}
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+  const outlineHead = (
+    <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
+      <span className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">{t("extensions-viewbody.graph_outline")}</span>
+      <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{laid.order.length}</span>
+      <button
+        type="button"
+        data-graph-outline-toggle=""
+        aria-expanded={true}
+        aria-label={t("extensions-viewbody.graph_outline")}
+        title={t("extensions-viewbody.graph_outline")}
+        onClick={() => setOutlineOpen(false)}
+        className="touch-hit flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+      >
+        <Icon name="chevronLeft" size={13} />
+      </button>
+    </div>
   );
 
-  // ── the in-place inspector: the picked node's readings, summary, links and action ──
+  // ── the in-place inspector: the picked node's readings, summary, links and action; what it joins (each a way to
+  // that node) and the steps it is in; its fold. Over a wide canvas it floats on the trailing side (ViewBody10.css),
+  // below a narrow page's canvas it stacks, in a phone's Full screen it is the sheet's content. ──
+  const inspectorId = activeInspectorNode ? activeId! : null;
+  const joins = inspectorId ? laid.edges.filter(([f, to]) => f === inspectorId || to === inspectorId) : [];
+  const inSteps = inspectorId ? (item.steps ?? []).map((st, i) => (st.nodes?.includes(inspectorId) ? i : -1)).filter((i) => i >= 0) : [];
+  const goTo = (id: string) => {
+    setSelectedNodeId(id);
+    setInspectorOpen(opensInspector(byId[id]));
+    focusNode(id);
+  };
   const inspector = activeInspectorNode && (
     <aside
       ref={inspectorRef}
@@ -1223,11 +1490,12 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
         e.stopPropagation();
         closeInspector();
       }}
-      className="flex max-h-56 shrink-0 flex-col overflow-y-auto border-t border-line bg-surface md:h-full md:max-h-full md:w-[284px] md:border-t-0 md:border-l"
+      className={inSheet ? "flex flex-col" : "graph-inspector-pane flex max-h-56 shrink-0 flex-col overflow-y-auto border-t border-line bg-surface md:h-full md:max-h-full md:w-[284px] md:border-t-0 md:border-l"}
     >
-      <div className="sticky top-0 flex items-start gap-1.5 border-b border-line bg-surface px-3 py-2">
+      <div className={cx("flex items-start gap-1.5 bg-surface py-2", inSheet ? "px-1" : "sticky top-0 border-b border-line px-3")}>
         <span aria-hidden className="mt-1.5 size-1.5 shrink-0 rounded-full" style={{ background: nodeColor(activeInspectorNode) ?? "var(--ink-3)" }} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {activeInspectorNode.group && <span className="graph-inspector-caption">{activeInspectorNode.group}</span>}
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="min-w-0 flex-1 text-meta font-semibold break-words text-ink">{activeInspectorNode.title}</span>
             {activeInspectorNode.badge && <Badge badge={activeInspectorNode.badge} />}
@@ -1245,6 +1513,7 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
           <Icon name="x" size={13} />
         </button>
       </div>
+      <div key={inspectorId} className="graph-inspector-body">
       {(activeInspectorNode.facts?.length || activeInspectorNode.started_at !== undefined) && (
         <div className="grid grid-cols-2 gap-1.5 px-3 py-2">
           {activeInspectorNode.facts?.map((f, i) => {
@@ -1315,6 +1584,60 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
           </button>
         </div>
       )}
+      {joins.length > 0 && (
+        <div className="graph-connections" role="group" aria-label={t("extensions-viewbody.graph_connections")}>
+          {joins.map(([f, to]) => {
+            const other = f === inspectorId ? to : f;
+            const label = edgesByKey.get(edgeKey(f, to))?.label;
+            const title = byId[other]?.title ?? other;
+            return (
+              <button
+                key={`${f}\u0000${to}`}
+                type="button"
+                data-graph-inspector-edge={`${f} ${to}`}
+                aria-label={[t(f === inspectorId ? "extensions-viewbody.graph_to" : "extensions-viewbody.graph_from", { title }), label].filter(Boolean).join(t("extensions-viewbody.read_sep"))}
+                onClick={() => goTo(other)}
+                onPointerEnter={() => setHoverId(other)}
+                onPointerLeave={() => setHoverId(null)}
+                className="graph-connection"
+              >
+                <Icon name={f === inspectorId ? "arrowDown" : "arrowUp"} size={12} className="shrink-0" />
+                <span className="graph-connection-title">{title}</span>
+                {label && <span className="graph-connection-label">{label}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {(inSteps.length > 0 || laid.folds[inspectorId!] !== undefined) && (
+        <div className="graph-inspector-steps">
+          {inSteps.length > 0 && <span className="graph-inspector-caption">{t("extensions-viewbody.graph_steps")}</span>}
+          {inSteps.map((i) => (
+            <button
+              key={i}
+              type="button"
+              data-graph-inspector-step={i}
+              aria-label={stepTitle(item.steps![i].title, i)}
+              aria-current={i === activeStepIndex ? "step" : undefined}
+              onClick={() => setStepIndex(i)}
+              className={cx("graph-step-chip", i === activeStepIndex && "graph-step-chip-on")}
+            >
+              {i + 1}
+            </button>
+          ))}
+          {laid.folds[inspectorId!] !== undefined && !still && !stepAncestors.has(inspectorId!) && (
+            <button
+              type="button"
+              data-graph-inspector-fold=""
+              onClick={() => toggle(inspectorId!)}
+              className="ml-auto flex items-center gap-1 rounded-control px-1.5 py-1 text-submeta font-medium text-accent-ink transition-colors hover:bg-hover"
+            >
+              {folds.has(inspectorId!) ? t("extensions-viewbody.graph_show_hidden", { count: laid.folds[inspectorId!] }) : t("extensions-viewbody.graph_fold")}
+            </button>
+          )}
+        </div>
+      )}
+      </div>
     </aside>
   );
 
@@ -1397,63 +1720,101 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     </div>
   );
 
-  const buttons = (
+  const zoomOut = () => controls.current?.zoom(1 / STEP);
+  const zoomIn = () => controls.current?.zoom(STEP);
+  const fitAll = () => controls.current?.fit();
+  const buttons = sheetLayout ? (
+    // a phone's Full screen: one above the other, riding the sheet's top edge
+    <div className="graph-zoom-stack" style={{ bottom: sheetH + 12 }}>
+      <IconButton icon="plus" label={t("extensions-viewbody.graph_zoom_in")} size={40} onClick={zoomIn} />
+      <IconButton icon="minus" label={t("extensions-viewbody.graph_zoom_out")} size={40} onClick={zoomOut} />
+      <IconButton icon="fit" label={t("extensions-viewbody.graph_fit")} size={40} onClick={fitAll} />
+    </div>
+  ) : (
     <div className="absolute right-3 bottom-3 z-[2] flex items-center gap-0.5 rounded-[12px] border border-line bg-surface/90 p-1 shadow-card backdrop-blur">
-      <IconButton icon="minus" label={t("extensions-viewbody.graph_zoom_out")} size={32} onClick={() => controls.current?.zoom(1 / STEP)} />
-      <IconButton icon="plus" label={t("extensions-viewbody.graph_zoom_in")} size={32} onClick={() => controls.current?.zoom(STEP)} />
-      <IconButton icon="fit" label={t("extensions-viewbody.graph_fit")} size={32} onClick={() => controls.current?.fit()} />
+      <IconButton icon="minus" label={t("extensions-viewbody.graph_zoom_out")} size={32} onClick={zoomOut} />
+      <IconButton icon="plus" label={t("extensions-viewbody.graph_zoom_in")} size={32} onClick={zoomIn} />
+      <IconButton icon="fit" label={t("extensions-viewbody.graph_fit")} size={32} onClick={fitAll} />
       {!full && <IconButton icon="expand" label={t("extensions-viewbody.graph_full_screen")} size={32} buttonRef={opener} onClick={() => setFull(true)} />}
     </div>
   );
 
-  const stepControls = activeStep && (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2" data-graph-steps="">
-      <div className="min-w-0 flex-1 break-words" role="status" aria-atomic="true">
-        <p className="text-meta font-medium text-ink">{activeStep.title}</p>
-        {activeStep.detail && <p className="text-submeta whitespace-pre-wrap text-ink-2">{activeStep.detail}</p>}
-        <span className="sr-only">
-          {[
-            ...activeStep.nodes?.map((id) => byId[id]?.title) ?? [],
-            ...activeStep.edges?.map(({ from, to }) => t("extensions-viewbody.graph_edge_between", {
-              from: byId[from]?.title ?? from, to: byId[to]?.title ?? to,
-            })) ?? [],
-          ].join(t("extensions-viewbody.read_sep"))}
-        </span>
-      </div>
-      <div className="flex flex-wrap gap-1">
-        <Button size="sm" className="touch-hit" tone="quiet" disabled={activeStepIndex === 0} onClick={() => setStepIndex(activeStepIndex - 1)}>
-          {t("extensions-viewbody.graph_step_previous")}
-        </Button>
-        <Button size="sm" className="touch-hit" tone="quiet" disabled={activeStepIndex === stepCount - 1} onClick={() => setStepIndex(activeStepIndex + 1)}>
-          {t("extensions-viewbody.graph_step_next")}
-        </Button>
-        <Button size="sm" className="touch-hit" tone="quiet" disabled={activeStepIndex === 0} onClick={() => setStepIndex(0)}>
-          {t("extensions-viewbody.graph_step_reset")}
-        </Button>
-      </div>
-    </div>
+  // The walkthrough: down the leading side above the outline on a wide screen, one row above a narrow page's canvas,
+  // the head of a phone's sheet. A screen reader hears the step, its nodes and its edges when it changes.
+  const steps = item.steps ?? [];
+  const stepStatus = activeStep
+    ? [
+        stepTitle(activeStep.title, activeStepIndex),
+        activeStep.detail,
+        ...activeStep.nodes?.map((id) => byId[id]?.title) ?? [],
+        ...activeStep.edges?.map(({ from, to }) => t("extensions-viewbody.graph_edge_between", { from: byId[from]?.title ?? from, to: byId[to]?.title ?? to })) ?? [],
+      ].filter(Boolean).join(t("extensions-viewbody.read_sep"))
+    : t("extensions-viewbody.graph_overview");
+  const pickStep = (i: number) => setStepIndex(Math.max(-1, Math.min(stepCount - 1, i)));
+  const outlineShown = outlineOpen && laid.order.length >= 2;
+  const panelSteps = stepCount > 0 && wideScreen && outlineShown;
+  const stepsBar = stepCount > 0 && !panelSteps && !sheetLayout && (
+    <GraphSteps steps={steps} index={activeStepIndex} onPick={pickStep} variant="bar" status={stepStatus} />
   );
 
-  // The page and Full screen share the control room: the outline | canvas | inspector workspace above the timeline.
-  // When an open timeline sits below the page canvas, the upper workspace yields part of the viewport height so the
-  // outline, canvas, inspector and timeline all fit above the fold on a desktop screen without scrolling.
+  const outline = (
+    <aside
+      data-graph-outline-pane=""
+      className="hidden w-[208px] shrink-0 flex-col border-r border-line bg-surface md:flex md:h-full @min-[60rem]:w-[260px] @min-[80rem]:w-[300px]"
+    >
+      {panelSteps && <GraphSteps steps={steps} index={activeStepIndex} onPick={pickStep} variant="panel" status={stepStatus} />}
+      {outlineHead}
+      {outlineList}
+    </aside>
+  );
+
+  // The page and Full screen share the control room: the outline | canvas workspace above the timeline, the inspector
+  // floating over a wide canvas (stacked under a narrow one). When an open timeline sits below the page canvas, the
+  // upper workspace yields part of the viewport height so the outline, canvas and timeline fit above the fold.
   const canvasBandClass = full ? "min-h-[180px] md:h-full" : timedNodes.length > 0 && timelineOpen ? "graph-canvas-timed" : "graph-canvas";
-  const room = (
+  const escapeInspector = (e: React.KeyboardEvent) => {
+    if (e.key !== "Escape" || !activeInspectorNode) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeInspector();
+  };
+  const room = sheetLayout ? (
+    // a phone's Full screen: the canvas fills it; the sheet holds the walkthrough, every node and a node's details
+    <div className="@container relative h-full w-full overflow-hidden rounded-card border border-line bg-surface" onKeyDown={escapeInspector}>
+      <div className="absolute inset-0">{canvas}</div>
+      {buttons}
+      <GraphSheet detent={detent} onDetent={setDetent} onCover={onSheetCover}>
+        {activeInspectorNode ? inspector : (
+          <>
+            {stepCount > 0 && <GraphSteps steps={steps} index={activeStepIndex} onPick={pickStep} variant="sheet" status={stepStatus} open={detent !== "peek"} />}
+            {stepCount === 0 && (
+              <div className="graph-steps-head">
+                <span className="graph-steps-now">{t("extensions-viewbody.graph_outline")}</span>
+                <span className="graph-panel-count">{laid.order.length}</span>
+              </div>
+            )}
+            {detent !== "peek" && laid.order.length >= 2 && (
+              <>
+                <div className="graph-outline-group">{t("extensions-viewbody.graph_all_nodes")}</div>
+                {outlineList}
+              </>
+            )}
+            {detent !== "peek" && timeline}
+          </>
+        )}
+      </GraphSheet>
+    </div>
+  ) : (
     <div
       className={cx(
         "@container",
         full ? "flex h-full min-h-0 w-full flex-col overflow-hidden rounded-card border border-line bg-surface" : "graph-shell relative flex w-full flex-col",
       )}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape" || !activeInspectorNode) return;
-        e.preventDefault();
-        e.stopPropagation();
-        closeInspector();
-      }}
+      onKeyDown={escapeInspector}
     >
-      {stepControls}
-      <div className={cx("flex w-full flex-col md:flex-row", full ? "min-h-0 flex-1" : timedNodes.length > 0 && timelineOpen ? "md:graph-canvas-timed" : "md:graph-canvas")}>
-        {outlineOpen && laid.order.length >= 2 && <div className="contents">{outline}</div>}
+      {stepsBar}
+      <div className={cx("relative flex w-full flex-col md:flex-row", full ? "min-h-0 flex-1" : timedNodes.length > 0 && timelineOpen ? "md:graph-canvas-timed" : "md:graph-canvas")}>
+        {outlineShown && <div className="contents">{outline}</div>}
         {/* on the inline page the band keeps its own height in the stacked (column) layout; in Full screen flex-1 shares the modal */}
         <div className={cx("relative min-w-0 w-full flex-1", !full && "max-md:flex-none", canvasBandClass)}>
           {canvas}
@@ -1487,7 +1848,9 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
     const zoom = Math.min(1, (w - 2 * NARROW_INSET) / lw, (most - 2 * NARROW_INSET) / lh);
     return Math.round(clamp(lh * zoom + 2 * NARROW_INSET, PREVIEW_H, most));
   })();
-  const previewSize = previewH ? { height: previewH } : undefined;
+  // Any other card's preview takes the drawing's own proportions at the card's width, from 200 to 320 px tall.
+  const cardH = !narrow && boxW > 0 ? Math.round(clamp(((boxW - 32) * lh) / lw, PREVIEW_H, CARD_MAX_H)) : undefined;
+  const previewSize = previewH ? { height: previewH } : cardH ? { height: cardH } : undefined;
 
   if (readOnly) {
     return (
@@ -1527,7 +1890,6 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
   if (compact || narrow) {
     return (
       <div ref={box} className="px-4 py-3" data-graph-narrow={narrow || undefined}>
-        {stepControls}
         <button
           type="button"
           ref={opener}
@@ -1535,13 +1897,34 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
           title={t("extensions-viewbody.graph_full_screen")}
           onClick={() => setFull(true)}
           // the narrow preview keeps the nodes' own start alignment (a button would centre their text)
-          className={cx(previewH ? "block text-left" : "graph-preview block", "w-full cursor-zoom-in overflow-hidden rounded-card")}
+          className={cx(previewH ? "block text-left" : "graph-preview block", "relative w-full cursor-zoom-in overflow-hidden rounded-card")}
           style={previewSize}
         >
           {canvas}
+          {/* how many steps the walkthrough has, and that it opens: the walkthrough itself is in Full screen */}
+          {stepCount > 0 && (
+            <span aria-hidden className="graph-preview-chip">
+              <Icon name="play" size={10} />
+              {t("extensions-viewbody.graph_steps_count", { count: stepCount })}
+            </span>
+          )}
+          <span aria-hidden className="graph-preview-open"><Icon name="expand" size={13} /></span>
         </button>
       </div>
     );
   }
-  return lab ? <div ref={box} className="w-full">{room}</div> : room;
+  return <div ref={box} className="w-full">{room}</div>;
+}
+
+/** A media query's answer, kept current. */
+function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (changed) => {
+      const m = typeof window !== "undefined" ? window.matchMedia?.(query) : undefined;
+      m?.addEventListener?.("change", changed);
+      return () => m?.removeEventListener?.("change", changed);
+    },
+    () => typeof window !== "undefined" && !!window.matchMedia?.(query).matches,
+    () => false,
+  );
 }

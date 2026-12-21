@@ -34,39 +34,77 @@ internal data class ModuleItem(val action: ModuleMenuAction) : AssistantMenuEntr
  * meaning). Glass draws the icons; Brief and Board keep the words alone.
  */
 internal enum class AssistantMenuItem(val icon: PhIcon, @StringRes val label: Int) : AssistantMenuEntry {
+    Share(PersonaIcons.share, R.string.assistant_share),
     ConnectionDetails(PersonaIcons.offline, R.string.assistant_connection_details), Knowledge(PersonaIcons.knowledge, R.string.assistant_info_knowledge),
     Details(PersonaIcons.person, R.string.assistant_details),
-    BackToMain(PersonaIcons.home, R.string.assistant_back_to_main), CopyDirectory(PersonaIcons.folder, R.string.assistant_copy_directory),
+    BackToMain(PersonaIcons.home, R.string.assistant_back_to_main),
+    Project(PersonaIcons.folder, R.string.assistant_conversation_project_menu),
+    CopyDirectory(PersonaIcons.folder, R.string.assistant_copy_directory),
     CopyInfo(PersonaIcons.copy, R.string.assistant_copy_info), CopySessionId(PersonaIcons.id, R.string.assistant_copy_session_id),
     CopyDiagnostics(PersonaIcons.diagnostics, R.string.assistant_copy_diagnostics), Compact(PersonaIcons.compactContext, R.string.assistant_compact),
     // Clear context takes the web's mark for it (#5095): the icon set has no meaning of iOS's eraser.
     ClearContext(PersonaIcons.retry, R.string.assistant_clear_context),
     NewMain(PersonaIcons.newConversation, R.string.assistant_new_main), SessionInfo(PersonaIcons.info, R.string.assistant_info_session),
     Interrupt(PersonaIcons.interrupt, R.string.assistant_interrupt),
+    Developer(PersonaIcons.agents, R.string.assistant_developer),
     Delete(PersonaIcons.delete, R.string.assistant_delete_menu),
 }
 
 /**
- * The title menu's items in iOS's order and sections (#4339 C18): while the hub is out of reach Connection details,
- * then Knowledge, Details (the assistant's own page, iOS's profile), the modules' actions ([modules], in Modules.kt's order)
- * and Back to main chat (off the main conversation); the copies (the directory and the info always, the
- * session ID and diagnostics with a conversation open); Compact context, the main conversation's Clear context (#5100,
- * between them as on the web) and New main chat; Session
- * info and, while it works, Interrupt; and permanent Delete… as a final destructive section on eligible non-main
- * conversations when the hub advertises `assistant_conversation_delete`. The per-conversation launcher and model are #5055's
- * pill and panel, not menu items, and the menu's heading names them ([AssistantCopyText.menuTitle]); Screen is not done:
- * Android has no live screen. Each list is one section; a rule goes above every section after the first.
+ * The developer-only items folded under the title menu's single **Developer** submenu (DESIGN_SYSTEM.md §4.9):
+ * Session info, Compact context, Copy directory, Copy info, Copy session ID, and Copy diagnostics.
  */
-internal fun assistantMenu(offline: Boolean, modules: List<ModuleMenuAction>, main: SessionKey?, active: SessionKey?, compact: Boolean,
-                           newMain: Boolean, working: Boolean, clear: Boolean = false, knowledge: Boolean = true,
-                           delete: Boolean = false, sessionInfo: Boolean = true): List<List<AssistantMenuEntry>> = listOf(
-    listOfNotNull(AssistantMenuItem.ConnectionDetails.takeIf { offline }, AssistantMenuItem.Knowledge.takeIf { knowledge }, AssistantMenuItem.Details) +
-        modules.map(::ModuleItem) + listOfNotNull(AssistantMenuItem.BackToMain.takeIf { main != null && main != active }),
-    listOfNotNull(AssistantMenuItem.CopyDirectory, AssistantMenuItem.CopyInfo,
-        AssistantMenuItem.CopySessionId.takeIf { active != null }, AssistantMenuItem.CopyDiagnostics.takeIf { active != null }),
-    listOfNotNull(AssistantMenuItem.Compact.takeIf { compact }, AssistantMenuItem.ClearContext.takeIf { clear },
-        AssistantMenuItem.NewMain.takeIf { newMain }),
-    listOfNotNull(AssistantMenuItem.SessionInfo.takeIf { active != null && sessionInfo }, AssistantMenuItem.Interrupt.takeIf { active != null && working }),
+internal fun assistantDeveloperMenu(
+    active: SessionKey?,
+    compact: Boolean,
+    sessionInfo: Boolean = true,
+): List<AssistantMenuItem> = listOfNotNull(
+    AssistantMenuItem.SessionInfo.takeIf { active != null && sessionInfo },
+    AssistantMenuItem.Compact.takeIf { compact },
+    AssistantMenuItem.CopyDirectory,
+    AssistantMenuItem.CopyInfo,
+    AssistantMenuItem.CopySessionId.takeIf { active != null },
+    AssistantMenuItem.CopyDiagnostics.takeIf { active != null },
+)
+
+/**
+ * The title menu's items in cross-client order and sections (#4339 C18, #26515, #26554): Share conversation first when
+ * available, Connection details while the hub is out of reach, Knowledge, Details (the assistant's own page), the
+ * modules' actions ([modules], in Modules.kt's order) and Back to main chat (off the main conversation); Clear context
+ * (#5100) and New main chat; Interrupt while it works; one Developer submenu holding Session info, Compact context and
+ * the copy actions; and permanent Delete… as a final destructive section on eligible non-main conversations.
+ * Each list is one section; a rule goes above every section after the first.
+ */
+internal fun assistantMenu(
+    offline: Boolean,
+    modules: List<ModuleMenuAction>,
+    main: SessionKey?,
+    active: SessionKey?,
+    compact: Boolean,
+    newMain: Boolean,
+    working: Boolean,
+    clear: Boolean = false,
+    knowledge: Boolean = true,
+    delete: Boolean = false,
+    sessionInfo: Boolean = true,
+    share: Boolean = false,
+    project: Boolean = false,
+): List<List<AssistantMenuEntry>> = listOf(
+    listOfNotNull(
+        AssistantMenuItem.Share.takeIf { share && active != null },
+        AssistantMenuItem.ConnectionDetails.takeIf { offline },
+        AssistantMenuItem.Knowledge.takeIf { knowledge },
+        AssistantMenuItem.Details,
+    ) + modules.map(::ModuleItem) + listOfNotNull(
+        AssistantMenuItem.BackToMain.takeIf { main != null && main != active },
+        AssistantMenuItem.Project.takeIf { project && active != null && (main == null || active != main) },
+    ),
+    listOfNotNull(
+        AssistantMenuItem.ClearContext.takeIf { clear },
+        AssistantMenuItem.NewMain.takeIf { newMain },
+    ),
+    listOfNotNull(AssistantMenuItem.Interrupt.takeIf { active != null && working }),
+    listOfNotNull(AssistantMenuItem.Developer.takeIf { assistantDeveloperMenu(active, compact, sessionInfo).isNotEmpty() }),
     listOfNotNull(AssistantMenuItem.Delete.takeIf { active != null && delete && (main == null || active != main) }),
 ).filter { it.isNotEmpty() }
 
@@ -195,7 +233,12 @@ internal fun AssistantTitleMenu(
     onConnectionDetails: () -> Unit,
     canDelete: Boolean = false,
     onDelete: ((Session) -> Unit)? = null,
+    canProject: Boolean = false,
+    onProject: (() -> Unit)? = null,
     showSessionInfo: Boolean = true,
+    onShare: (() -> Unit)? = null,
+    shareEnabled: Boolean = true,
+    onDeveloper: (() -> Unit)? = null,
     extraActions: List<JAction> = emptyList(),
 ) {
     val resources = androidx.compose.ui.platform.LocalResources.current
@@ -206,65 +249,125 @@ internal fun AssistantTitleMenu(
     val newMainBusy = mainConversation.newMainBusy
     val copyText = AssistantCopyText(shown, active, onMain, menuConfig, assistantMachine, machines)
     val interrupt = composerService.takeIf { !demo }
-    val sections = assistantMenu(offline = connection != null && connection != ConnectionState.Online,
-        modules = moduleActions, main = snapshot.mainSession, active = active, compact = active != null && mainActions.compact,
-        newMain = onMain && mainActions.newMain, working = interrupt != null && persona.core.domain.lines.isLiveStatus(shown?.status),
+    val sections = assistantMenu(
+        offline = connection != null && connection != ConnectionState.Online,
+        modules = moduleActions,
+        main = snapshot.mainSession,
+        active = active,
+        compact = active != null && mainActions.compact,
+        newMain = onMain && mainActions.newMain,
+        working = interrupt != null && persona.core.domain.lines.isLiveStatus(shown?.status),
         clear = onMain && mainActions.clear,
         knowledge = onKnowledge != null,
-        delete = canDelete && shown != null && onDelete != null, sessionInfo = showSessionInfo)
-        fun rawAction(item: AssistantMenuItem, separator: Boolean): JAction = when (item) {
-            AssistantMenuItem.ConnectionDetails -> JAction(resources.getString(item.label), separatorBefore = separator,
-                onClick = onConnectionDetails)
-            AssistantMenuItem.Knowledge -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
-                onKnowledge?.invoke()
-            })
-            // iOS's Details opens Persona's profile: here the assistant's own page, its settings.
-            AssistantMenuItem.Details -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
-                onDetails()
-            })
-            // In place of the home page's Home (#4339 C11), as iOS's menu has it: off the main conversation only.
-            AssistantMenuItem.BackToMain -> JAction(resources.getString(item.label), PersonaIcons.home,
-                separatorBefore = separator, onClick = { snapshot.mainSession?.let(onOpenConversation) })
-            AssistantMenuItem.CopyDirectory -> JAction(resources.getString(item.label), separatorBefore = separator,
-                onClick = { copy(copyText.cwd, resources.getString(R.string.assistant_directory_copied)) })
-            AssistantMenuItem.CopyInfo -> JAction(resources.getString(item.label), separatorBefore = separator,
-                onClick = { copy(copyText.info(resources), resources.getString(R.string.assistant_info_copied)) })
-            AssistantMenuItem.CopySessionId -> JAction(resources.getString(item.label), separatorBefore = separator,
-                onClick = { active?.let(onCopyId) })
-            AssistantMenuItem.CopyDiagnostics -> JAction(resources.getString(item.label), separatorBefore = separator,
-                onClick = { active?.let { key -> onCopyDiagnostics(shown ?: Session(machineId = key.machineId, sessionId = key.sessionId)) } })
-            AssistantMenuItem.Compact -> JAction(resources.getString(item.label), separatorBefore = separator,
+        delete = canDelete && shown != null && onDelete != null,
+        sessionInfo = showSessionInfo,
+        share = onShare != null,
+        project = canProject && onProject != null,
+    )
+    fun rawAction(item: AssistantMenuItem, separator: Boolean): JAction = when (item) {
+        AssistantMenuItem.Share -> JAction(resources.getString(item.label), enabled = shareEnabled, separatorBefore = separator,
+            onClick = { onShare?.invoke() })
+        AssistantMenuItem.ConnectionDetails -> JAction(resources.getString(item.label), separatorBefore = separator,
+            onClick = onConnectionDetails)
+        AssistantMenuItem.Knowledge -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
+            onKnowledge?.invoke()
+        })
+        // iOS's Details opens Persona's profile: here the assistant's own page, its settings.
+        AssistantMenuItem.Details -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
+            onDetails()
+        })
+        // In place of the home page's Home (#4339 C11), as iOS's menu has it: off the main conversation only.
+        AssistantMenuItem.BackToMain -> JAction(resources.getString(item.label), PersonaIcons.home,
+            separatorBefore = separator, onClick = { snapshot.mainSession?.let(onOpenConversation) })
+        AssistantMenuItem.Project -> JAction(resources.getString(item.label), PersonaIcons.folder,
+            separatorBefore = separator, onClick = { onProject?.invoke() })
+        AssistantMenuItem.CopyDirectory -> JAction(resources.getString(item.label), separatorBefore = separator,
+            onClick = { copy(copyText.cwd, resources.getString(R.string.assistant_directory_copied)) })
+        AssistantMenuItem.CopyInfo -> JAction(resources.getString(item.label), separatorBefore = separator,
+            onClick = { copy(copyText.info(resources), resources.getString(R.string.assistant_info_copied)) })
+        AssistantMenuItem.CopySessionId -> JAction(resources.getString(item.label), separatorBefore = separator,
+            onClick = { active?.let(onCopyId) })
+        AssistantMenuItem.CopyDiagnostics -> JAction(resources.getString(item.label), separatorBefore = separator,
+            onClick = { active?.let { key -> onCopyDiagnostics(shown ?: Session(machineId = key.machineId, sessionId = key.sessionId)) } })
+        AssistantMenuItem.Compact -> JAction(resources.getString(item.label), separatorBefore = separator,
+            enabled = !compacting && compaction.line != CompactionLine.Running, onClick = onCompact)
+        AssistantMenuItem.ClearContext -> JAction(resources.getString(item.label), separatorBefore = separator,
+            enabled = !clearBusy, onClick = onClear)
+        AssistantMenuItem.NewMain -> JAction(resources.getString(item.label), separatorBefore = separator,
+            enabled = !newMainBusy, onClick = { mainConversation.newMainOpen = true })
+        AssistantMenuItem.SessionInfo -> JAction(resources.getString(item.label), separatorBefore = separator,
+            onClick = { onInfo(AssistantInfo.Session) })
+        AssistantMenuItem.Interrupt -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
+            val key = active
+            if (interrupt != null && key != null) scope.launch {
+                try { interrupt.interrupt(key); onNotice(resources.getString(persona.feature.chat.R.string.chat_composer_interrupt_requested)) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { onNotice(resources.getString(persona.feature.chat.R.string.chat_composer_interrupt_unknown)) }
+            }
+        })
+        AssistantMenuItem.Developer -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
+            onDeveloper?.invoke()
+        })
+        AssistantMenuItem.Delete -> JAction(resources.getString(item.label), destructive = true, separatorBefore = separator, onClick = {
+            if (shown != null && onDelete != null) onDelete(shown)
+        })
+    }
+    // A module's action (Modules.kt) carries its own words, icon and click.
+    fun entryAction(item: AssistantMenuEntry, separator: Boolean): JAction = when (item) {
+        is ModuleItem -> JAction(item.action.label, separatorBefore = separator, onClick = item.action.onClick)
+        is AssistantMenuItem -> rawAction(item, separator)
+    }
+    fun action(item: AssistantMenuEntry, separator: Boolean): JAction = entryAction(item, separator)
+        .copy(icon = item.icon)
+    // iOS's heading: which conversation and what it runs on ("Main chat · claude · Opus 4.5").
+    val placed = extraActions.mapIndexed { index, item -> item.copy(separatorBefore = index == 0) }
+    JActionSheet(title = copyText.menuTitle(resources, assistantName, hubGroup), onDismiss = onDismiss,
+        actions = sections.flatMapIndexed { index, items ->
+            val group = items.mapIndexed { i, item -> action(item, separator = index > 0 && i == 0) }
+            if (index == 0) group + placed else group
+        })
+}
+
+/** Submenu sheet holding developer-only items folded out of [AssistantTitleMenu] (DESIGN_SYSTEM.md §4.9). */
+@Composable
+internal fun AssistantDeveloperMenu(
+    active: SessionKey?,
+    onMain: Boolean,
+    snapshot: AssistantSnapshot,
+    assistantMachine: String,
+    machines: List<Machine>,
+    menuConfig: AssistantConfig?,
+    mainActions: MainActions,
+    mainConversation: MainConversationController,
+    copy: CopyAction,
+    showSessionInfo: Boolean,
+    onDismiss: () -> Unit,
+    onInfo: (AssistantInfo) -> Unit,
+    onCopyId: (SessionKey) -> Unit,
+    onCopyDiagnostics: (Session) -> Unit,
+    onCompact: () -> Unit,
+) {
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    val shown = active?.let { key -> snapshot.conversations.firstOrNull { it.key == key } }
+    val compacting = mainConversation.compacting
+    val compaction = mainConversation.compaction
+    val copyText = AssistantCopyText(shown, active, onMain, menuConfig, assistantMachine, machines)
+    val items = assistantDeveloperMenu(active = active, compact = active != null && mainActions.compact, sessionInfo = showSessionInfo)
+    val actions = items.map { item ->
+        when (item) {
+            AssistantMenuItem.SessionInfo -> JAction(resources.getString(item.label), item.icon, onClick = { onInfo(AssistantInfo.Session) })
+            AssistantMenuItem.Compact -> JAction(resources.getString(item.label), item.icon,
                 enabled = !compacting && compaction.line != CompactionLine.Running, onClick = onCompact)
-            AssistantMenuItem.ClearContext -> JAction(resources.getString(item.label), separatorBefore = separator,
-                enabled = !clearBusy, onClick = onClear)
-            AssistantMenuItem.NewMain -> JAction(resources.getString(item.label), separatorBefore = separator,
-                enabled = !newMainBusy, onClick = { mainConversation.newMainOpen = true })
-            AssistantMenuItem.SessionInfo -> JAction(resources.getString(item.label), separatorBefore = separator,
-                onClick = { onInfo(AssistantInfo.Session) })
-            AssistantMenuItem.Interrupt -> JAction(resources.getString(item.label), separatorBefore = separator, onClick = {
-                val key = active
-                if (interrupt != null && key != null) scope.launch {
-                    try { interrupt.interrupt(key); onNotice(resources.getString(persona.feature.chat.R.string.chat_composer_interrupt_requested)) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { onNotice(resources.getString(persona.feature.chat.R.string.chat_composer_interrupt_unknown)) }
-                }
-            })
-            AssistantMenuItem.Delete -> JAction(resources.getString(item.label), destructive = true, separatorBefore = separator, onClick = {
-                if (shown != null && onDelete != null) onDelete(shown)
-            })
+            AssistantMenuItem.CopyDirectory -> JAction(resources.getString(item.label), item.icon,
+                onClick = { copy(copyText.cwd, resources.getString(R.string.assistant_directory_copied)) })
+            AssistantMenuItem.CopyInfo -> JAction(resources.getString(item.label), item.icon,
+                onClick = { copy(copyText.info(resources), resources.getString(R.string.assistant_info_copied)) })
+            AssistantMenuItem.CopySessionId -> JAction(resources.getString(item.label), item.icon,
+                onClick = { active?.let(onCopyId) })
+            AssistantMenuItem.CopyDiagnostics -> JAction(resources.getString(item.label), item.icon,
+                onClick = { active?.let { key -> onCopyDiagnostics(shown ?: Session(machineId = key.machineId, sessionId = key.sessionId)) } })
+            else -> JAction(resources.getString(item.label), item.icon, onClick = {})
         }
-        // A module's action (Modules.kt) carries its own words, icon and click.
-        fun entryAction(item: AssistantMenuEntry, separator: Boolean): JAction = when (item) {
-            is ModuleItem -> JAction(item.action.label, separatorBefore = separator, onClick = item.action.onClick)
-            is AssistantMenuItem -> rawAction(item, separator)
-        }
-        fun action(item: AssistantMenuEntry, separator: Boolean): JAction = entryAction(item, separator)
-            .copy(icon = item.icon)
-        // iOS's heading: which conversation and what it runs on ("Main chat · claude · Opus 4.5").
-        val placed = extraActions.mapIndexed { index, item -> item.copy(separatorBefore = index == 0) }
-        JActionSheet(title = copyText.menuTitle(resources, assistantName, hubGroup), onDismiss = onDismiss,
-            actions = sections.flatMapIndexed { index, items ->
-                val group = items.mapIndexed { i, item -> action(item, separator = index > 0 && i == 0) }
-                if (index == 0) group + placed else group
-            })
+    }
+    JActionSheet(title = stringResource(R.string.assistant_developer), onDismiss = onDismiss, actions = actions)
 }

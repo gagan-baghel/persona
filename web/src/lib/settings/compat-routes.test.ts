@@ -5,10 +5,10 @@ import { resolveSettingsV2Route, SETTINGS_CATEGORY_GROUPS } from "./compat-route
 const resolve = (path: string) => resolveSettingsV2Route(new URL(path, "https://example.invalid"));
 
 describe("Settings v2 destinations", () => {
-  it("keeps the eighteen canonical categories in sidebar order", () => {
+  it("keeps the nineteen canonical categories in sidebar order", () => {
     expect(SETTINGS_CATEGORY_GROUPS).toEqual({
       preferences: ["general", "appearance", "interface-layout", "notifications", "shortcuts"],
-      intelligence: ["assistant", "memory", "knowledge", "automation", "safety"],
+      intelligence: ["assistant", "memory", "knowledge", "automation", "safety", "background-ai"],
       capabilities: ["models", "agents", "repositories", "skills", "integrations"],
       system: ["devices", "hub", "labs"],
     });
@@ -66,6 +66,10 @@ describe("Settings v2 destinations", () => {
 
   it.each([
     ["/settings?tab=general#theme", { category: "appearance", anchor: "theme" }],
+    ["/settings/appearance#sidebar-keep-place", { category: "appearance", anchor: "sidebar-keep-place" }],
+    ["/settings#sidebar-keep-place", { category: "appearance", anchor: "sidebar-keep-place" }],
+    ["/settings/agents#highlights", { category: "agents", anchor: "highlights" }],
+    ["/settings#highlights", { category: "agents", anchor: "highlights" }],
     ["/settings#about-persona", { category: "general", anchor: "about-persona" }],
     ["/settings?tab=general#about-persona", { category: "general", anchor: "about-persona" }],
     ["/settings?tab=system&safe_ui=1#about-persona", { category: "general", anchor: "about-persona" }],
@@ -94,6 +98,7 @@ describe("Settings v2 destinations", () => {
     ["/settings?tab=persona#workspace-cleanup-retention", { category: "automation", anchor: "workspace-cleanup-retention" }],
     ["/settings?tab=persona#supervision-digest", { category: "automation", anchor: "supervision-digest" }],
     ["/settings?tab=notifications#system", { category: "notifications", anchor: "system" }],
+    ["/settings?tab=notifications#attention-decay", { category: "notifications", anchor: "attention-decay" }],
     ["/settings?tab=notifications#extension-alerts", { category: "notifications", anchor: "extension-alerts" }],
     ["/settings?tab=system#system", { category: "hub", anchor: "system" }],
     ["/settings?tab=messaging#messages-sources", { category: "notifications", anchor: "messages-sources" }],

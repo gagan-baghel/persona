@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
+
 	"testing"
 	"time"
 
@@ -157,21 +157,27 @@ func (*vanishedPaneReadHost) Read(context.Context, host.PaneRef, host.ReadOpts) 
 	return "", herdrPaneError(&herdr.Error{Code: "pane_not_found"})
 }
 
+// A screen_unreadable says why the read failed: its class in read_error, its error in the node's log (#36072).
 func TestCheckPaneRefusesVanishedPane(t *testing.T) {
-	n := &Node{hosts: host.NewRegistry(&vanishedPaneReadHost{bareHost{kind: host.Herdr}})}
+	var logs bytes.Buffer
+	n := &Node{hosts: host.NewRegistry(&vanishedPaneReadHost{bareHost{kind: host.Herdr}}), logger: log.New(&logs, "", 0)}
 	for _, tc := range []struct {
 		readBox bool
 		reason  string
+		class   any
 	}{
 		{reason: "terminal_finished"},
-		{readBox: true, reason: "screen_unreadable"},
+		{readBox: true, reason: "screen_unreadable", class: "terminal_finished"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			err := n.checkPaneFor(t.Context(), "w1:p1", "claude", sendOpts{readBox: tc.readBox})
-			if code, data := refusalOf(t, err); code != notDelivered || data["reason"] != tc.reason || data["delivered"] != deliveredNone {
+			if code, data := refusalOf(t, err); code != notDelivered || data["reason"] != tc.reason || data["read_error"] != tc.class || data["delivered"] != deliveredNone {
 				t.Fatalf("pane check = %v, data = %v, want %s", err, data, tc.reason)
 			}
 		})
+	}
+	if got := logs.String(); !strings.Contains(got, "w1:p1 refused: screen unreadable (herdr host, terminal_finished): ") || !strings.Contains(got, "pane_not_found") {
+		t.Fatalf("node log %q lacks the read's error", got)
 	}
 }
 
@@ -204,39 +210,19 @@ func TestCheckPaneWaitsOutWhatWasJustTyped(t *testing.T) {
 	typed := screenFixture(t, "claude-2.1.312-typed-162.ansi") // the box shows "fix the flaky test"
 	f := &fakePane{screens: []string{typed, screenFixture(t, "claude-2.1.312-empty-162.ansi")}, clearAfter: 3}
 	n := &Node{hosts: herdrHosts(f.serve(t))}
-	n.typing.typed("w1:p1", "fix the flaky test\nand the second line of the message")
+	n.execution().Input().Typed("w1:p1", "fix the flaky test\nand the second line of the message")
 	if err := n.checkPane(context.Background(), "w1:p1", "claude", ""); err != nil {
 		t.Fatalf("our own message taken for a draft: %v", err)
 	}
 	// Someone else's draft in another pane is still a draft.
 	g := &fakePane{screens: []string{typed}}
 	m := &Node{hosts: herdrHosts(g.serve(t))}
-	m.typing.typed("w1:p2", "fix the flaky test")
+	m.execution().Input().Typed("w1:p2", "fix the flaky test")
 	if code, _ := refusalOf(t, m.checkPane(context.Background(), "w1:p1", "claude", "")); code != "input_draft" {
 		t.Fatalf("a draft in another pane: %s", code)
 	}
-	if !n.typing.ours("w1:p1", "[Pasted text #1 +500 lines] ") || n.typing.ours("w1:p9", "fix") {
+	if !n.ourInput("w1:p1", "[Pasted text #1 +500 lines] ") || n.ourInput("w1:p9", "fix") {
 		t.Fatal("paste placeholder / unknown pane")
-	}
-}
-
-func TestSendsToOneSessionTakeTurns(t *testing.T) {
-	var l typingLocks
-	unlock := l.lock("s1")
-	other := l.lock("s2") // another session does not wait
-	other()
-	got := make(chan struct{})
-	go func() { defer l.lock("s1")(); close(got) }()
-	select {
-	case <-got:
-		t.Fatal("a second send to the session did not wait")
-	case <-time.After(50 * time.Millisecond):
-	}
-	unlock()
-	select {
-	case <-got:
-	case <-time.After(time.Second):
-		t.Fatal("the second send never ran")
 	}
 }
 
@@ -255,42 +241,6 @@ func TestCheckPaneRefusesDialog(t *testing.T) {
 	codex := &fakePane{screens: []string{"Allow command?\n\n› 1. Yes, proceed\n  2. No, and tell Codex what to do differently\n"}}
 	if code, _ := refusalOf(t, (&Node{hosts: herdrHosts(codex.serve(t))}).checkPane(context.Background(), "w1:p1", "codex", "")); code != "dialog_open" {
 		t.Fatal(code)
-	}
-}
-
-func TestSentLogOnce(t *testing.T) {
-	var l sentLog
-	var typed atomic.Int32
-	deliver := func() error { typed.Add(1); return nil }
-	if err := l.once("m1", deliver); err != nil || l.once("m1", deliver) != nil || typed.Load() != 1 {
-		t.Fatalf("a delivered message is typed once, got %d", typed.Load())
-	}
-	// Refused: nothing typed, so the retry runs.
-	refuse := func() error { return refusal("input_draft", "x", nil) }
-	_ = l.once("m2", refuse)
-	if err := l.once("m2", deliver); err != nil || typed.Load() != 2 {
-		t.Fatalf("retry after a refusal: %v %d", err, typed.Load())
-	}
-	// Failed while typing: it may be there, the retry reports the same instead of typing again.
-	_ = l.once("m3", func() error { return uncertain(errors.New("socket closed")) })
-	if err := l.once("m3", deliver); err == nil || typed.Load() != 2 {
-		t.Fatalf("retry after an uncertain send: %v %d", err, typed.Load())
-	}
-	// A retry while the first is still typing waits for it.
-	release := make(chan struct{})
-	go func() { _ = l.once("m4", func() error { <-release; typed.Add(1); return nil }) }()
-	time.Sleep(20 * time.Millisecond)
-	done := make(chan error)
-	go func() { done <- l.once("m4", deliver) }()
-	close(release)
-	if err := <-done; err != nil || typed.Load() != 3 {
-		t.Fatalf("concurrent retry: %v %d", err, typed.Load())
-	}
-	// No id: every call sends.
-	_ = l.once("", deliver)
-	_ = l.once("", deliver)
-	if typed.Load() != 5 {
-		t.Fatal(typed.Load())
 	}
 }
 

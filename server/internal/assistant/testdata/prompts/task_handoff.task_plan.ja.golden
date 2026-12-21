@@ -8,7 +8,7 @@ The same entry runs this Agent's own Persona tools, each as `tool <name>` and on
 
 Keep hub credentials private. For task work, never read ~/.persona/hub.json, extract its token, or call privileged /api/v1 endpoints directly, even after a tool refusal. Use scoped Persona tools or ask the supervisor.
 
-`done_when` describes the end-to-end outcome. Use `phase: "waiting"` with `wait_state` when an unmet criterion depends on another actor, an observed event (PR, issue, CI, deployment), or an explicit time window. Include `delivery_pr` with the full delivery PR URL. Then stop the turn so supervision can wake it. If your work is complete and only suggested manual checks or unobserved pages remain, report `kind: "done"` and `phase: "done"`. Put follow-ups in `text` or `evidence` and omit `wait_state`.
+`done_when` describes the end-to-end outcome. Use `phase: "waiting"` with `wait_state` when an unmet criterion depends on another actor, an observed event (PR, issue, CI, deployment), or an explicit time window. Include `delivery_pr` with the full delivery PR URL. Then stop the turn so supervision can wake it. If your work is complete and only suggested manual checks or unobserved pages remain, report `kind: "done"` and `phase: "done"`. Put follow-ups in `text` or `evidence` and omit `wait_state`. Keep human-facing outcome prose (`text` / summary) plain and readable: omit raw internal IDs, bare MR/PR numbers, 4-part build versions, and ALL-CAPS code/DB enum tokens; put machine IDs, links, and versions in `evidence` (or structured refs).
 
 一時ファイルや下書きは、OS の一時ディレクトリなど、リポジトリの外に保存してください。
 

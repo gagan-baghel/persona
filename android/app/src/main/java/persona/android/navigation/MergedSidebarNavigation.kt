@@ -18,7 +18,7 @@ internal fun mergedVisibleRoot(
 
 internal fun isMergedAgentPick(key: NavKey): Boolean = when (key) {
     is ChatRoute -> key.kind != ConversationKind.Assistant
-    is SpaceRoute, is MachineSpacesRoute, is MachineDetailRoute, TerminalPanesRoute -> true
+    is SpaceRoute, is MachineSpacesRoute, is MachineDetailRoute, TerminalPanesRoute, is HomeTerminalRoute -> true
     else -> false
 }
 

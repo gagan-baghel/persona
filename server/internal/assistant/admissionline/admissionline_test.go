@@ -143,12 +143,26 @@ func TestFreeDisk(t *testing.T) {
 		return proto.DiskSpace{Mount: mount, Holds: []string{holds}, Free: freeGiB * gib, Total: totalGiB * gib}
 	}
 
-	// Unset limit or older node reporting no disks skips the line.
+	// Unset limit (0) skips the line even when disks are empty or low.
 	if key, args := FreeDisk([]proto.DiskSpace{disk("/", proto.DiskHoldsSystem, 1, 100)}, 0); key != "" || args != nil {
 		t.Fatalf("limit=0 must skip, got key=%q args=%v", key, args)
 	}
-	if key, args := FreeDisk(nil, 50*gib); key != "" || args != nil {
-		t.Fatalf("nil disks must skip, got key=%q args=%v", key, args)
+	if key, args := FreeDisk(nil, 0); key != "" || args != nil {
+		t.Fatalf("limit=0 with nil disks must skip, got key=%q args=%v", key, args)
+	}
+
+	// With a positive limit, nil/empty disks or disks with Total <= 0 refuse fail-closed with FreeDiskUnknownKey.
+	for _, empty := range [][]proto.DiskSpace{nil, {}, {{Mount: "/proc", Free: 0, Total: 0}}} {
+		key, args := FreeDisk(empty, 50*gib)
+		if key != FreeDiskUnknownKey || args["limit"] != "50.0 GiB" {
+			t.Fatalf("missing/invalid disks %v must refuse fail-closed, got key=%q args=%v", empty, key, args)
+		}
+		for _, lang := range []i18n.Lang{"en", "zh-Hans", "ja"} {
+			got := i18n.T(lang, key, args)
+			if got == "" || strings.ContainsAny(got, "{}") || !strings.Contains(got, "50.0 GiB") {
+				t.Fatalf("locale %s rendered unexpanded or missing limit for unknown disk: %q", lang, got)
+			}
+		}
 	}
 
 	// Exactly at the line passes; total <= 0 is ignored.

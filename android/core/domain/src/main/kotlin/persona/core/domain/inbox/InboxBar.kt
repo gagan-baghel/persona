@@ -48,7 +48,7 @@ object InboxBar {
         val picked = choice(chosen)
         val rows = groups.associate { it.id to it.count }
         fun count(id: String) = rows[id] ?: 0
-        val narrowed = settings.source.isNotEmpty() || settings.kind.isNotEmpty()
+        val narrowed = settings.source.isNotEmpty() || settings.kind.isNotEmpty() || settings.folder.isNotEmpty()
         val searching = settings.query.isNotEmpty()
         val done = count(DONE) > 0 || (!narrowed && !searching && (doneDays ?: 0) > 0)
         val choices = buildList {

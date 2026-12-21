@@ -247,6 +247,149 @@ function commandImpact(words: readonly string[]): ApprovalImpact | undefined {
   return 'unknown';
 }
 
+const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
+  'ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'egrep', 'fgrep', 'pwd',
+  'stat', 'file', 'du', 'df', 'tree', 'diff', 'cmp', 'comm', 'uniq', 'cut', 'tr',
+  'nl', 'column', 'fold', 'rev', 'paste', 'expand', 'unexpand', 'od', 'hexdump',
+  'xxd', 'strings', 'shasum', 'sha256sum', 'sha512sum', 'md5', 'md5sum', 'cksum',
+  'readlink', 'realpath', 'basename', 'dirname', 'which', 'whereis', 'type',
+  'id', 'whoami', 'uname', 'uptime', 'date', 'hostname', 'printenv', 'jq'
+]);
+
+const DESTRUCTIVE_DISK_COMMANDS: ReadonlySet<string> = new Set([
+  'dd', 'mkfs', 'fdisk', 'diskutil', 'parted', 'wipefs'
+]);
+
+function unquoteRedirectTarget(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (c === '\'' || c === '"') {
+      const end = raw.indexOf(c, i + 1);
+      if (end === -1) return raw;
+      out += raw.slice(i + 1, end);
+      i = end;
+    } else if (c === '\\' && i + 1 < raw.length) {
+      out += raw[i + 1];
+      i++;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+/**
+ * Quote-aware scan of output redirections. Returns true when any unquoted redirect's complete
+ * target word (after quote/escape removal) is not `/dev/null` or an fd descriptor (`&1`/`&2`).
+ * Input redirections (`<`), heredocs, force-clobber (`>|`), and suffixed tricks fail closed.
+ */
+function hasUnsafeRedirect(source: string): boolean {
+  let quote: string = '';
+  for (let i = 0; i < source.length;) {
+    const c = source[i];
+    if (quote) {
+      if (c === '\\') { i += 2; continue; }
+      if (c === quote) quote = '';
+      i++;
+      continue;
+    }
+    if (c === '\'' || c === '"') { quote = c; i++; continue; }
+    if (c === '\\') { i += 2; continue; }
+    if (c === '<') return true;
+    if (c !== '>') { i++; continue; }
+    let j = i + 1;
+    if (source[j] === '>') j++;
+    if (source[j] === '|') return true;
+    while (j < source.length && (source[j] === ' ' || source[j] === '\t')) j++;
+    let raw = '';
+    let targetQuote: string = '';
+    while (j < source.length) {
+      const ch = source[j];
+      if (targetQuote) {
+        if (ch === '\\') { raw += ch + (source[j + 1] ?? ''); j += 2; continue; }
+        if (ch === targetQuote) { targetQuote = ''; j++; continue; }
+        raw += ch; j++; continue;
+      }
+      if (ch === '\'' || ch === '"') { targetQuote = ch; j++; continue; }
+      if (ch === '\\') { raw += ch + (source[j + 1] ?? ''); j += 2; continue; }
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === ';' || ch === '|' || ch === '<' || ch === '>') break;
+      raw += ch; j++;
+    }
+    const target = unquoteRedirectTarget(raw);
+    if (target !== '/dev/null' && target !== '&1' && target !== '&2') return true;
+    i = j;
+  }
+  return false;
+}
+
+/**
+ * Tokenizes literal shell commands for plain-language action summaries, allowing home-relative `~` paths
+ * and output-to-null/descriptor redirects (`2>/dev/null`, `>/dev/null`, `&>/dev/null`, `2>&1`) while keeping
+ * real-file redirects and substitutions on the conservative unknown path. Policy risk classification keeps
+ * using the stricter `literalShellCommands`.
+ */
+export function literalActionCommands(source: string): string[][] | undefined {
+  if (hasUnsafeRedirect(source)) return undefined;
+  const tokenPattern = /[ \t]+|&&|\|\||[;|\n]|(?:\d+&?|&)?>{1,2}\s*(?:\/dev\/null|&[12])(?=$|[\s;|&<>])|(?:[\w~./:@%,+=*-]+|'[^']*'|"[^"\\$`]*"|\\[\w-])+/gy;
+  const benignRedirectPattern = /^(?:\d+&?|&)?>{1,2}\s*(?:\/dev\/null|&[12])$/;
+  const commands: string[][] = [];
+  let words: string[] = [];
+  let offset = 0;
+  let match = tokenPattern.exec(source);
+  while (match !== null) {
+    const token = match[0];
+    if (match.index !== offset) return undefined;
+    offset += token.length;
+    if (/^[ \t]/.test(token) || benignRedirectPattern.test(token)) {
+      match = tokenPattern.exec(source);
+      continue;
+    }
+    if (/^[;&|\n]/.test(token)) {
+      if (words.length === 0) return undefined;
+      commands.push(words);
+      words = [];
+    } else {
+      const cleaned = token.replace(
+        /'([^']*)'|"([^"]*)"|\\([\w-])/g,
+        (_full: string, single: string, dbl: string, escaped: string): string => {
+          if (single !== undefined) return single;
+          if (dbl !== undefined) return dbl;
+          return escaped !== undefined ? escaped : '';
+        }
+      );
+      words.push(cleaned);
+    }
+    match = tokenPattern.exec(source);
+  }
+  if (offset !== source.length || (words.length === 0 && !source.endsWith(';'))) return undefined;
+  if (words.length > 0) commands.push(words);
+  return commands;
+}
+
+/**
+ * Sentence-case a joined list of translated action phrases: only the first phrase keeps its leading capital;
+ * later ordinary phrases drop it ("Inspect local files and display text."). Acronyms and CamelCase brands
+ * ("MCP", "GitHub") keep their first letter; CJK scripts have no letter case so this is a no-op for them.
+ */
+export function sentenceCaseActions(labels: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let i = 0; i < labels.length; i++) {
+    const label = labels[i];
+    if (i === 0 || !label) {
+      result.push(label);
+      continue;
+    }
+    const firstWord = label.split(/\s+/)[0] || label;
+    if (/^[A-Z0-9]+$/.test(firstWord) || /[a-z][A-Z]/.test(firstWord)) {
+      result.push(label);
+    } else {
+      result.push(label.charAt(0).toLowerCase() + label.slice(1));
+    }
+  }
+  return result;
+}
+
 /**
  * Splits a shell command string into literal argv word arrays when no substitution or redirection is used.
  */
@@ -378,6 +521,31 @@ export function approvalImpact(raw: Object | undefined | null): ApprovalImpact |
   return 'unknown';
 }
 
+function gitWritesOutput(flags: readonly string[]): boolean {
+  for (let i = 0; i < flags.length; i++) {
+    const f = flags[i];
+    if (/^--output=.+/.test(f) || (f === '--output' && i + 1 < flags.length)) return true;
+  }
+  return false;
+}
+
+function findAction(args: readonly string[]): ActionEntry {
+  for (const a of args) {
+    if (a === '-exec' || a === '-execdir' || a === '-ok' || a === '-okdir') return UNKNOWN_ACTION;
+    if (a === '-delete') return effect('delete_files', 'irreversible');
+    if (a === '-fprint' || a === '-fprint0' || a === '-fprintf' || a === '-fls') return effect('write_files', 'local_change');
+  }
+  return LOCAL_READ;
+}
+
+function sortAction(args: readonly string[]): ActionEntry {
+  for (const a of args) {
+    if (/^--compress-program(?:=|$)/.test(a)) return UNKNOWN_ACTION;
+    if (/^(?:-o|--output(?:=|$))/.test(a)) return effect('write_files', 'local_change');
+  }
+  return LOCAL_READ;
+}
+
 function gitAction(args: readonly string[]): ActionEntry {
   let index = 0;
   while (args[index] === '-C' && args[index + 1]) index += 2;
@@ -395,10 +563,34 @@ function gitAction(args: readonly string[]): ActionEntry {
     case 'checkout':
     case 'switch':
       return effect('git_checkout', flags.includes('--force') || flags.includes('-f') || flags.includes('--') ? 'irreversible' : 'local_change');
-    case 'status':
+    case 'clean':
+      return flags.some((f: string) => f === '--force' || /^-[a-zA-Z]*f/.test(f))
+        ? effect('delete_files', 'irreversible')
+        : effect('git_read', 'local_read');
     case 'diff':
     case 'log':
-    case 'show': return effect('git_read', 'local_read');
+    case 'show':
+    case 'blame':
+    case 'shortlog':
+      return gitWritesOutput(flags) ? effect('write_files', 'local_change') : effect('git_read', 'local_read');
+    case 'status':
+    case 'rev-parse':
+    case 'describe':
+    case 'ls-files': return effect('git_read', 'local_read');
+    case 'branch':
+      if (flags.length === 0 || flags.every((f: string) => /^(?:-[arvl]|--all|--remotes|--list|--show-current|--contains|--no-contains|--merged|--no-merged|--sort=.*|--format=.*|-v+)$/.test(f))) {
+        return effect('git_read', 'local_read');
+      }
+      return flags.some((f: string) => f === '-D' || f === '-d' || f === '--delete')
+        ? effect('delete_files', 'irreversible')
+        : effect('git_edit', 'local_change');
+    case 'tag':
+      if (flags.every((f: string) => /^(?:-l|--list|-n\d*|--contains|--no-contains|--merged|--no-merged|--sort=.*|--format=.*)$/.test(f))) {
+        return effect('git_read', 'local_read');
+      }
+      return flags.some((f: string) => f === '-d' || f === '--delete')
+        ? effect('delete_files', 'irreversible')
+        : effect('git_edit', 'local_change');
     case 'add':
     case 'commit':
     case 'merge': return effect('git_edit', 'local_change');
@@ -414,7 +606,8 @@ function shellAction(words: readonly string[]): ActionEntry {
   const action = args[1] || '';
 
   if (name === 'git') return gitAction(args);
-  if (['rm', 'rmdir', 'unlink'].includes(name)) return effect('delete_files', 'irreversible');
+  if (['rm', 'rmdir', 'unlink', 'shred', 'srm'].includes(name)) return effect('delete_files', 'irreversible');
+  if (DESTRUCTIVE_DISK_COMMANDS.has(name) || name.startsWith('mkfs.')) return effect('irreversible', 'irreversible');
   if (name === 'mv') return effect('move_files', 'local_change');
   if (['chmod', 'chown', 'chgrp'].includes(name)) return effect('file_access', 'local_change');
   if (['ssh', 'scp', 'sftp', 'rsync'].includes(name)) return effect('remote_command', 'external');
@@ -473,7 +666,11 @@ function shellAction(words: readonly string[]): ActionEntry {
     return UNKNOWN_ACTION;
   }
   if (['mail', 'mailx', 'sendmail'].includes(name)) return effect('send', 'send');
-  if (['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'pwd'].includes(name)) return LOCAL_READ;
+  if (name === 'find') return findAction(args);
+  if (name === 'sort') return sortAction(args);
+  if (READ_ONLY_COMMANDS.has(name)) return LOCAL_READ;
+  if (name === 'env' && args.length === 0) return LOCAL_READ;
+  if (name === 'command' && (verb === '-v' || verb === '-V')) return LOCAL_READ;
   if (['mkdir', 'touch', 'cp'].includes(name)) return effect('write_files', 'local_change');
   if (name === 'echo' || name === 'printf') return effect('display_text', 'local_read');
   if (name === 'cd') return effect('change_directory', 'local_read');
@@ -487,8 +684,11 @@ function commandActions(ix: Record<string, Object>): ActionEntry[] {
   const wrapped = Array.isArray(command) && command.length === 3 &&
     SHELLS.includes(programBasename(command[0])) && /^-l?c$/.test(command[1]);
   const source = typeof command === 'string' ? command : wrapped ? (command as string[])[2] : undefined;
-  const commands = source === undefined ? [command as string[]] : literalShellCommands(source.trim());
+  const commands = source === undefined ? [command as string[]] : literalActionCommands(source.trim());
   if (!commands || commands.length === 0) return [UNKNOWN_ACTION];
+  const hasRemoteFetch = commands.some((words: string[]) => words.length > 0 && ['curl', 'wget'].includes(programBasename(words[0])));
+  const hasShellExec = commands.some((words: string[]) => words.length > 0 && SHELLS.includes(programBasename(words[0])));
+  if (hasRemoteFetch && hasShellExec) return [effect('remote_command', 'irreversible')];
   const actions = commands.map(shellAction);
   return actions.length > 1 ? actions.filter((a: ActionEntry) => a.verb !== 'change_directory') : actions;
 }
@@ -559,13 +759,14 @@ export function approvalAction(raw: Object | undefined | null): ApprovalActionSu
 }
 
 function formatActionList(phrases: readonly string[], localeTag: string): string {
-  if (phrases.length === 0) return '';
-  if (phrases.length === 1) return phrases[0];
+  const cased = sentenceCaseActions(phrases);
+  if (cased.length === 0) return '';
+  if (cased.length === 1) return cased[0];
   const locale = supportedInterfaceLocale(localeTag || 'en');
-  if (locale === 'zh-Hans') return phrases.join('、');
-  if (locale === 'ja') return phrases.join('・');
-  if (phrases.length === 2) return phrases[0] + ' and ' + phrases[1];
-  return phrases.slice(0, -1).join(', ') + ', and ' + phrases[phrases.length - 1];
+  if (locale === 'zh-Hans') return cased.join('、');
+  if (locale === 'ja') return cased.join('・');
+  if (cased.length === 2) return cased[0] + ' and ' + cased[1];
+  return cased.slice(0, -1).join(', ') + ', and ' + cased[cased.length - 1];
 }
 
 /** Formats the static one-sentence plain-language summary for display inside the permission card. */

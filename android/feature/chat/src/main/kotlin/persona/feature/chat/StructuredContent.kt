@@ -142,16 +142,13 @@ internal fun MessageTrailing(presentation: MessagePresentation, item: Item, user
     }
     if (cut) FullTextButton(item, onFullText) else ReadingContent { ReaderEntry(readerText) }
     if (streaming) StreamingCursor()
-    // An answer's documents as cards with their first page (iOS #1543), the rest as chips.
+    // An answer's pictures as thumbnails and other files folded past one (#25541 / #25663).
     if (user) FileChips(model.files, alignEnd = true)
-    else {
-        FileChips(
-            preparedImages.bottomFiles.filterNot(FileThumbnails::isDocument),
-            alignEnd = false,
-            onOpenImage = preparedImages.gallery?.let { it::openLocalPath },
-        )
-        DocumentCards(preparedImages.bottomFiles.filter(FileThumbnails::isDocument))
-    }
+    else ReplyFileRows(
+        paths = preparedImages.bottomFiles,
+        itemId = item.id,
+        onOpenImage = preparedImages.gallery?.let { it::openLocalPath },
+    )
     if (!user) PortBadges(text, ports)
 }
 

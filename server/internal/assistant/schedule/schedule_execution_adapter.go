@@ -4,7 +4,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -35,12 +37,17 @@ func (c *Component) finishFailure(result taskAttemptResult) (proto.Session, erro
 func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool, transientAttempt int, dispatch *scheduledDispatchTracker) taskAttemptResult {
 	policy := taskExecutionPolicyOf(c.host.Hello(context.Background()))
 	ctx := devicewire.WithTaskExecutionWait(devicewire.WithTaskExecutionEvidence(dispatch.ctx))
+	workload := quotaroute.WorkloadBackgroundRoutine
+	if manual {
+		workload = quotaroute.WorkloadInteractiveMain
+	}
+	ctx = models.WithGuardrailWorkload(ctx, workload)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute+policy.wait)
 	defer cancel()
 	loc := c.host.Location(ctx)
 	knowledgeDir, kb := c.host.TaskKnowledge(ctx)
 	run := ScheduleRun{Kind: t.Kind(), RefID: t.ID, Title: t.Label(), Due: due.UTC(), At: time.Now().UTC(), Manual: manual, Status: RunOK,
-		Retried: retried, Of: now.UTC(), transientAttempt: transientAttempt}
+		Retried: retried, Of: now.UTC(), transientAttempt: transientAttempt, SpaceAtRun: new(t.Space)}
 	if t.Repeat == RepeatOnce {
 		run.TodoID = t.TodoID
 	}
@@ -51,23 +58,39 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		return taskAttemptResult{err: c.SkipRun(run, ErrTaskBusy), handled: true}
 	}
 	defer c.sched.End(t.ID)
+	dispatched := t
 	fallback, fallbackFrom := t.fallback, t.fallbackFrom
 	t, model, err := c.taskRunSnapshot(ctx, t, fallback)
+	// Capture dispatch-time NoticeOrigin before launcher fallback clears t.SessionID so a main-targeted task
+	// keeps its fail-open veto even when the fallback executes in a fresh conversation.
+	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
+	run.NoticeOriginSet = true
 	if fallback != nil {
 		// A launcher fallback rerun goes into a new conversation for this round, with no grant: the task's own
 		// conversation, launcher and grant stay for its next runs (schedule_launcher_fallback.go).
 		t.SessionID, t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunGrantBasis = "", "", "", "", ""
 		run.fallbackFrom = fallbackFrom
 	}
-	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
-	run.NoticeOriginSet = true
-	run.Kind, run.Title = t.Kind(), t.Label()
+	run.Push = freezePushMode(t.Push)
+	run.Briefing = t.Facts || t.Report
+	run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
 	if t.TodoID != "" && t.Repeat != RepeatOnce {
 		run.TodoProgress = &ScheduleTodoAssessment{TodoID: t.TodoID, State: "pending"}
 	}
 	if err != nil {
 		// Task/model admission precedes normal fact preparation; its failure still needs this run's fixed facts.
 		return taskAttemptResult{task: t, run: run, err: err, prepareFactsOnFail: true}
+	}
+	if block := c.taskGuardrailBlock(ctx, t, model, manual); block != nil {
+		if t.Repeat == RepeatOnce && !manual {
+			if holdErr := c.holdGuardrailOneOff(ctx, dispatched, block.GuardrailRetryAt()); holdErr == nil {
+				return taskAttemptResult{task: t, run: run, handled: true}
+			} else {
+				c.host.Logf("task %s: hold a guardrail-blocked one-off: %v", t.ID, holdErr)
+			}
+		}
+		c.skipGuardrailRun(run, block.QuotaNote)
+		return taskAttemptResult{task: t, run: run, handled: true}
 	}
 	briefingSnapshot := t
 	if t.PageID != "" {
@@ -102,11 +125,23 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		// (e.g. PATCH /api/v1/model-config/purposes/task.<id>) made by the pre-check apply to this run.
 		refreshed, refreshedModel, err := c.taskRunSnapshot(ctx, t, nil)
 		if err != nil {
+			if refreshed.Space != t.Space { // the old label and the new admission error have different scopes
+				run.SpaceAtRun = nil
+			}
 			return taskAttemptResult{task: t, run: run, err: err, prepareFactsOnFail: true}
 		}
 		pageHeader := t.PageHeader
 		t, model = refreshed, refreshedModel
-		run.Kind, run.Title = t.Kind(), t.Label()
+		if block := c.taskGuardrailBlock(ctx, t, model, manual); block != nil {
+			run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
+			c.skipGuardrailRun(run, block.QuotaNote)
+			return taskAttemptResult{task: t, run: run, handled: true}
+		}
+		run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
+		run.NoticeOriginSet = true
+		run.Push = freezePushMode(t.Push)
+		run.Briefing = t.Facts || t.Report
+		run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
 		if t.PageID != "" {
 			t.SessionID = ""
 			t.Push = PushAsked
@@ -175,15 +210,14 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		t.kbDir = knowledgeDir // the hint names where the knowledge base is, not the default
 	}
 	t.WakeText = c.TaskWakeText(ctx, t) // what answered in the chat it waited on (schedule_wake_on.go)
-	t, trainingDay := c.host.WorkoutPromptNow(ctx, t)
-	if trainingDay != "" {
-		if ref, ok := c.host.TrainingChat(ctx, trainingDay); ok {
-			t.MachineID, t.SessionID = ref.MachineID, ref.SessionID
-		}
-	}
+	t, workout, err := c.host.PrepareWorkoutRun(ctx, t)
+	defer workout.Release()
 	// Allocate before delivery so even identical consecutive prompts can be distinguished.
 	run.ID = "run_" + randomHex(12)
 	t.promptRunID = run.ID
+	if err != nil {
+		return taskAttemptResult{task: t, run: run, err: err}
+	}
 	isolateScheduledConversation(&t, c.mayBeMainNow(ctx))
 	c.host.RetargetFormerMainTask(ctx, &t, &run)
 	// Told it may end as nothing to report only where that can hold: not a briefing or a dashboard routine, and not in
@@ -193,12 +227,19 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	// context leaves out the live snapshot (schedule_grant.go cleanRound): only such a round may use the grant. Not a
 	// retry: it goes on in the round's conversation, which has its earlier work, and its plans ask.
 	clean := t.SessionID == "" && !retried && t.GrantEligible() && t.LiveGrant(t.RunGrantBasis) != nil
-	if fallback != nil {
+	if fallback != nil && !workout.UsesOngoingChat() {
 		t.SessionID = ""
 	}
 	if t.SessionID != "" {
-		sourceCwd, sourceOK := c.TaskSourceCwd(ctx, t)
-		if m, ok := c.host.Device(ctx, t.MachineID); ok && m.Online && sourceOK {
+		sourceCwd, sourceOK := c.taskSourceCwd(ctx, t, workout.UsesOngoingChat())
+		if workout.UsesOngoingChat() && !sourceOK {
+			return taskAttemptResult{task: t, run: run, err: apierr.ErrOffline}
+		}
+		m, known := c.host.Device(ctx, t.MachineID)
+		if workout.UsesOngoingChat() && !known {
+			m.ID = t.MachineID // a logical chat can outlive the computer where it started
+		}
+		if sourceOK && (workout.UsesOngoingChat() || known && m.Online) {
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
 			// conversation's launcher like a message from the phone does. On the task's category launcher (Agents
 			// then) it moved the main conversation onto another one (plain claude, not logged in there) for good (#1518).
@@ -211,7 +252,19 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 			}
 			unsent := err != nil // model preparation has not sent the task's message
 			if err == nil {
-				c.NoteRound(m.ID, t.SessionID, t.ID, t.RunGrantBasis, time.Now(), briefingSnapshot) // before it is sent: its turn may plan at once (schedule_grant.go)
+				// A runtime may accept a follow-up as steering for the owner's turn.
+				// A spent in-memory hold admits a durable wait, not permission to steer.
+				// Recheck after preparation, including retries restored after a restart.
+				if !manual && t.Repeat == RepeatOnce && dispatch.busyDeferrable {
+					if row, ok := c.host.Session(ctx, m.ID, t.SessionID); ok && sessionWorking(row) {
+						if err := dispatch.check(ctx); err != nil {
+							return taskAttemptResult{err: err, handled: true}
+						}
+						dispatch.markBusy(ErrTaskBusy, m.ID, t.SessionID)
+						return taskAttemptResult{err: errScheduledBusyDeferred, handled: true}
+					}
+				}
+				c.noteRunRound(m.ID, t.SessionID, t.ID, t.RunGrantBasis, run.ID, time.Now(), briefingSnapshot) // before sending, so the turn may plan at once
 				c.host.ClearConversationOriginDevice(t.SessionID)
 				dispatch.baseline = c.scheduledRunBaseline(ctx, t.MachineID, t.SessionID)
 				if err = dispatch.check(ctx); err != nil {
@@ -240,8 +293,12 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 				startRun(&m)
 				return taskAttemptResult{sess: proto.Session{MachineID: t.MachineID, SessionID: t.SessionID}, handled: true}
 			}
-			if !unsent {
-				return taskAttemptResult{task: t, run: run, err: err, unknown: sourceSendUnknown(err)}
+			mayReplace := unsent
+			if workout.UsesOngoingChat() {
+				mayReplace = ongoingWorkoutUnavailable(err, t.SessionID)
+			}
+			if !mayReplace {
+				return taskAttemptResult{task: t, run: run, err: err, unknown: !unsent && sourceSendUnknown(err)}
 			}
 			c.host.Logf("task %s into %s refused before delivery: %v; using its own conversation", t.ID, t.SessionID, err)
 		}
@@ -249,6 +306,18 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	}
 	machine := c.TaskMachine(ctx, t)
 	binding := model.effective
+	if t.SessionID == "" && t.Tier == "" && model.override == (assistantwire.ModelBinding{}) {
+		// Recover only an inherited default at dispatch, never an explicit task model or a source conversation.
+		resolved, err := c.recoverUnlistedTaskDefault(ctx, machine, binding)
+		if err != nil {
+			return taskAttemptResult{task: t, run: run, err: err}
+		}
+		if resolved != binding {
+			// A substitute is temporary and must not use the grant or legacy compatibility of the usual route.
+			clean, legacyExecution, t.RunGrantBasis = false, false, ""
+		}
+		binding = resolved
+	}
 	if machine != "" && machine == c.host.SettingsMachineID(ctx) && t.SessionID == "" && t.Tier == "" && model.override == (assistantwire.ModelBinding{}) {
 		// Recover only an inherited launcher at dispatch, not when reading settings or continuing a source chat.
 		resolved, err := c.recoverTaskLauncher(ctx, machine, binding)
@@ -269,11 +338,13 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	c.host.Logf("task %s resolved execution: retried=%t launcher=%q model=%q effort=%q task_model=%t task_effort=%t", t.ID, retried,
 		ex.Launcher, ex.Model, ex.Effort, model.override.Model != "", model.override.Effort != "")
 	here, launcher := ex.MachineID, ex.Launcher
+	t.SpaceTargetWorkdir = ex.SpaceTargetWorkdir
 	ex.LegacyCompatible = legacyExecution && !proto.IsExternalLauncher(launcher)
 	t.PermissionMode = ex.PermissionMode
 	run.Conversation = "new"
-	// With default directories, prepare once per run so the canonical node directory is part of compatibility.
-	if t.Cwd == "" {
+	// Prepare once per run so the canonical node directory is part of compatibility. Space tasks always start in
+	// the Space directory, including when they also carry a separate target work folder.
+	if t.Space != "" || t.Cwd == "" {
 		ex.Cwd, err = c.host.PrepareSpace(ctx, here, t.Space)
 		if err != nil {
 			return taskAttemptResult{task: t, run: run, err: err}
@@ -307,12 +378,12 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 			// Older snapshots without provenance may have started with explicit choices.
 			resumed.LegacyCompatible = ex.LegacyCompatible && (t.RunExecution == nil || t.RunExecution.LegacyCompatible) &&
 				c.host.TaskOwnOrigin(ctx, t) && !c.MayBeMain(ctx, t.RunSessionID)
-			params := TaskResumeParams(t, TaskPrompt(t, due, now, loc, manual, kb, true), resumed)
+			params := TaskResumeParamsFor(t, TaskPrompt(t, due, now, loc, manual, kb, true), resumed, c.followupCompact(ctx, t.RunMachineID, t.RunSessionID))
 			params["once_id"] = scheduledDispatchOnceID(dispatch, t, due, now)
-			err := c.host.Models().FinishModel(ctx, "task."+t.ID, params, assistantwire.ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort})
+			err := c.host.Models().FinishModel(ctx, "task."+t.ID, params, scheduledrun.ResumeBinding(ctx, c.host.Models(), t.RunMachineID, t.RunSessionID, ex.Launcher, assistantwire.ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort}, model.override))
 			preparationFailed := err != nil // no task text has been sent while building the model parameters
 			if err == nil {
-				c.NoteRound(m.ID, t.RunSessionID, t.ID, t.RunGrantBasis, time.Now(), briefingSnapshot)
+				c.noteRunRound(m.ID, t.RunSessionID, t.ID, t.RunGrantBasis, run.ID, time.Now(), briefingSnapshot)
 				dispatch.baseline = c.scheduledRunBaseline(ctx, t.RunMachineID, t.RunSessionID)
 				if err = c.resumeOwn(ctx, m.ID, t.RunSessionID, params, t.PromptSelections, dispatch); err != nil {
 					c.EndRound(m.ID, t.RunSessionID, t.ID)
@@ -359,12 +430,10 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	run.MachineID, run.SessionID = sess.MachineID, sess.SessionID
 	c.host.Logf("task %s ran %s after its time (new conversation %s, kept for the next runs)", t.ID, lateness(due, time.Now()), textfmt.Short(sess.SessionID))
 	if fallback == nil {
-		c.AdoptConversation(t.ID, sess.MachineID, sess.SessionID, sess.Launcher, ex)
+		c.AdoptConversation(t.ID, t.Visitor, sess.MachineID, sess.SessionID, sess.Launcher, ex)
 	}
-	if trainingDay != "" {
-		c.host.KeepTrainingChat(ctx, trainingDay, assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, run.ConversationReason == "source_unavailable")
-	}
-	c.host.TitleFixed(sess.MachineID, sess.SessionID, time.Now(), c.host.TitleTask(), t.Label()) // "MMDD | scheduled | task name", the same for every run in it
+	workout.Keep(assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, run.ConversationReason == "source_unavailable")
+	c.host.TitleFixed(sess.MachineID, sess.SessionID, time.Now(), t.Label()) // "MMDD | scheduled | task name", the same for every run in it
 	var m *assistantwire.Device
 	if d, ok := c.host.Device(ctx, sess.MachineID); ok {
 		m = &d

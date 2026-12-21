@@ -10,7 +10,7 @@ vi.hoisted(() => {
 });
 
 import { LiveClockContext } from "./chat-context";
-import { RunningStatusView } from "./RunningStatusBar";
+import { RunningStatusView } from "../shell/chat/RunningStatusBar";
 import { turnCapsule } from "./TurnStatusCapsule";
 import { WorkGroup, type WorkProps } from "./WorkGroup";
 

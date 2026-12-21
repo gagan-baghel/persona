@@ -30,11 +30,11 @@ export function AgentRow({ s }: { s: Session }) {
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-[13px] font-medium text-ink">{title}</span>
+            <span className="truncate text-meta font-medium text-ink">{title}</span>
             {meta && <span className="hidden shrink-0 font-mono text-[11px] text-ink-3 sm:inline">{meta}</span>}
           </span>
           {(preview || meta) && (
-            <span className="mt-0.5 block truncate text-[12px] text-ink-3">
+            <span className="mt-0.5 block truncate text-label text-ink-3">
               {meta && <span className="font-mono text-[11px] sm:hidden">{meta}{preview ? " · " : ""}</span>}
               {preview}
             </span>

@@ -1,9 +1,10 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -44,15 +45,6 @@ var larkReadFallbackWrites = []struct {
 	{"exit status in a path", `for d in AAA; do lark-cli api GET /open-apis/docx/v1/documents/$d$?/raw_content; done`, 1},
 }
 
-func TestLarkReadFallbackBypass(t *testing.T) {
-	for _, tc := range larkReadFallbackReads {
-		t.Run("read/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, 0) })
-	}
-	for _, tc := range larkReadFallbackWrites {
-		t.Run("write/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.bypassCards) })
-	}
-}
-
 // Outside bypassPermissions the gate lets the reads run (or leaves a loop to the conversation's own permission mode)
 // without a Lark card, and still asks about every write.
 func TestLarkReadFallbackDefaultMode(t *testing.T) {
@@ -64,9 +56,9 @@ func TestLarkReadFallbackDefaultMode(t *testing.T) {
 		cwd := t.TempDir()
 		p, c, _ := newFakeCodex(t, n, cwd)
 		p.id, c.threadID = testThread, testThread
-		n.procs[testThread] = p
-		n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-		n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+		n.processes.Register(testThread, "", p)
+		n.setPolicy(olCfg(), time.Now().Add(time.Hour))
+		n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 		n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 		n.noteModes(testThread, "default", "")
 		fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
@@ -88,42 +80,5 @@ func TestLarkReadFallbackDefaultMode(t *testing.T) {
 	}
 	for _, tc := range larkReadFallbackWrites {
 		t.Run("write/"+tc.name, func(t *testing.T) { check(t, tc.command, true) })
-	}
-}
-
-func TestLarkCLINamedRead(t *testing.T) {
-	for _, tc := range []struct {
-		words string
-		read  bool
-	}{
-		{"calendar +agenda", true}, {"docs +fetch", true}, {"docs +search", true}, {"drive +search", true},
-		{"im +chat-messages-list", true}, {"im +messages-mget", true}, {"im +chat-search", true},
-		{"task +get-my-tasks", true}, {"calendar events list", true}, {"im chats get", true},
-		{"contact users batch_get", true}, {"im messages search", true},
-
-		{"im +messages-send", false}, {"im +messages-reply", false}, {"im +reactions-create", false},
-		{"docs +create", false}, {"docs +update", false}, {"calendar +create", false}, {"calendar +freebusy", false},
-		{"drive +download", false}, {"drive +upload", false}, {"im messages create", false},
-		{"calendar events delete", false}, {"im chats patch", false}, {"im +search-replace", false},
-		{"+agenda", false}, {"calendar", false}, {"calendar +", false}, {"im +messages-get extra", false},
-		{"calendar +agenda list", false}, {"im list", false},
-	} {
-		t.Run(tc.words, func(t *testing.T) {
-			if got := larkCLINamedRead(strings.Fields(tc.words)); got != tc.read {
-				t.Fatalf("larkCLINamedRead(%q) = %v, want %v", tc.words, got, tc.read)
-			}
-		})
-	}
-}
-
-// What lark-cli reports wins over the name: a command it calls a write stays one.
-func TestLarkCLIReportedRiskWinsOverName(t *testing.T) {
-	v := classifyLark(`lark-cli calendar +agenda --start 2026-11-16`, nil, "", func([]string) string { return "write" })
-	if len(v.calls) != 1 || v.calls[0].Risk != "write" || !v.cliWrite {
-		t.Fatalf("verdict = %+v", v)
-	}
-	v = classifyLark(`lark-cli calendar +agenda --start 2026-11-16`, nil, "", func([]string) string { return "" })
-	if len(v.calls) != 1 || v.calls[0].Risk != "read" || v.cliWrite {
-		t.Fatalf("verdict = %+v", v)
 	}
 }

@@ -42,7 +42,7 @@ func TestWeeklyCutoverCompetingWriters(test *testing.T) {
 		test.Fatalf("new lease: %v, %v", next, err)
 	}
 	second.SetWriterLease(next)
-	stale, current := weeklyRegistry(test, first, true), weeklyRegistry(test, second, true)
+	stale, current := weeklyRegistry(test, first), weeklyRegistry(test, second)
 	finished := make(chan error, 1)
 	go func() { finished <- stale.Load(ctx) }()
 	if err := current.Load(ctx); err != nil {
@@ -66,7 +66,7 @@ func TestWeeklyCutoverCompetingWriters(test *testing.T) {
 func TestWeeklyReviewArchiveWorksWithoutAnyModules(test *testing.T) {
 	database := reviewDatabase(test)
 	client := &weeklyClient{mux: http.NewServeMux()}
-	bindArchive(func(pattern string, fn http.HandlerFunc) { client.mux.HandleFunc(pattern, fn) }, func() platform.Store { return database })
+	BindWeekly(func() WeeklyCompat { return WeeklyCompat{} }, func(pattern string, fn http.HandlerFunc) { client.mux.HandleFunc(pattern, fn) }, func() platform.Store { return database })
 	var list assistantwire.WeeklyReviewList
 	if json.Unmarshal(client.send(test, "GET", collection, "", "answer", 200), &list) != nil || list.Reviews == nil || len(list.Reviews) != 0 {
 		test.Fatal("empty archive must be a list")
@@ -75,7 +75,7 @@ func TestWeeklyReviewArchiveWorksWithoutAnyModules(test *testing.T) {
 	putLegacy(test, database, "weekly_review.review.2026-W40", review)
 	for _, migrated := range []bool{false, true} {
 		if migrated {
-			installedWeekly(test, database, true, true)
+			installedWeekly(test, database, true)
 			putLegacy(test, database, "weekly_review.review.2026-W40", json.RawMessage(`null`))
 		}
 		client.rejectForeignRead(test)

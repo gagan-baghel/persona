@@ -114,7 +114,7 @@ class AssistantSettingsNarrowTitlesTest {
                 "About me, scheduled tasks and settings",
                 "Memory kept in every chat",
                 "Notify only in the main chat",
-                "Follow-up messages",
+                "Follow-up messages while replying",
                 "Show scheduled task chats",
                 "Suggest the next message",
             )

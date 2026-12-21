@@ -40,12 +40,12 @@ registerHooks({
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
       if ([
         '../core/BackgroundActivity', '../core/ChatForwardWire', '../core/ChatSendFeedback',
-        '../core/DictationLanguage', '../core/Markdown', '../core/PhoneInterfaceStyle',
+        '../core/DictationLanguage', '../core/HubDictationWire', '../core/UnreadQuietRules', '../core/Markdown', '../core/PhoneInterfaceStyle',
         './Wire', './ClientBootstrap', './AgentAttention', './SessionArchive', './SessionRelations', './AssistantView', './DemoRepository', './NavigationContext',
-        './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility',
+        './ChatDraftStore', './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility',
         './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/WorkPresentation', '../core/Domain', '../core/HubModules',
         '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent',
-        '../core/SessionSnapshot', '../core/HubAccess', '../core/HubCompat', '../core/TranscriptCache', '../core/XiaoYiActions', '../core/MessageImageGallery', '../core/ConversationPlan', '../core/AgentEvents', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins'
+        '../core/SessionSnapshot', '../core/HubAccess', '../core/HubCompat', '../core/TranscriptCache', '../core/FeedCacheSync', '../core/XiaoYiActions', '../core/MessageImageGallery', '../core/ConversationPlan', '../core/AgentEvents', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/InterjectionPlacement', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary', '../core/RuntimeMemoryBudget'
       ].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
@@ -305,6 +305,7 @@ test('NativeLiveView.setForeground ends active non-demo LiveView on background w
   liveState.started = 0;
   liveState.stopped = 0;
   const lv = new NativeLiveView();
+  await lv.setEnabled(true);
   t.after(() => lv.stopNow());
   const ok = await lv.publishSample('working', 1_700_000_000_000);
   assert.equal(ok, true);
@@ -460,8 +461,10 @@ test('UI files wire module guards, keep lark extension visible, skip disabled ch
   assert.match(index, /if \(this\.model\.todosPageVisible\(\)\) this\.spaceRow\('todo'\)/);
   assert.match(index, /if \(this\.model\.inboxPageVisible\(\)\) this\.railSpaceButton\('inbox'\)/);
   assert.match(index, /if \(this\.model\.todosPageVisible\(\)\) this\.railSpaceButton\('todo'\)/);
-  assert.match(index, /if \(dest === 'todos'\) \{ this\.openSpace\(this\.model\.todosPageVisible\(\) \? 'todo' : 'persona'\); return; \}/);
-  assert.match(index, /if \(dest === 'inbox'\) \{ this\.openSpace\(this\.model\.inboxPageVisible\(\) \? 'inbox' : 'persona'\); return; \}/);
+  const indexHelpers = readFileSync(new URL('../entry/src/main/ets/pages/IndexRouteHelpers.ets', import.meta.url), 'utf8');
+  assert.match(index, /dispatchXiaoYiRoute\(/);
+  assert.match(indexHelpers, /if \(dest === 'todos'\) \{ host\.openSpace\(model\.todosPageVisible\(\) \? 'todo' : 'persona'\); return; \}/);
+  assert.match(indexHelpers, /if \(dest === 'inbox'\) \{ host\.openSpace\(model\.inboxPageVisible\(\) \? 'inbox' : 'persona'\); return; \}/);
   assert.match(index, /if \(this\.model\.mailModuleAllowed\(\)\) MenuItem\(\{content:tr\('mail_compose'\)\}\)/);
 
   // InboxWorkspace.ets & InboxWorkspacePage.ets mail module guard keeps stored items readable & blocks openMailCompose

@@ -33,16 +33,58 @@ class UpgradeCutoverDrillTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             drill.parse_args(scenario + ["--to-bin", "candidate"])
 
-    def test_client_overlay_changes_only_the_minimum(self):
-        source = drill.ROOT / "server/internal/proto/proto.go"
-        original = source.read_text()
+    def test_bridge_notes_give_both_languages_the_rehearsed_command(self):
+        notes = drill.bridge_notes("v1.2.3")
+        self.assertTrue(notes.startswith("Using a version older than v1.2.3?"))
+        self.assertIn("当前版本低于 v1.2.3", notes)  # i18n-ignore
+        self.assertTrue(notes.endswith("bridge=https://github.com/nwverse/persona/releases/download/v1.2.3 && "
+                                       + drill.INSTALL_COMMAND))
+        self.assertNotRegex(notes, r"(?i)generation|cutoff|preflight|postgres|schema|vX\.Y\.Z|<!--")
+
+    def test_history_rejects_binary_substitution(self):
+        args = ["--scenario", "history"]
+        self.assertEqual(drill.parse_args(args).scenario, "history")
+        for flag in ("--from-bin", "--to-bin"):
+            with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                drill.parse_args(args + [flag, "unstamped"])
+
+    def test_go_exit_zero_is_insufficient_for_the_release_gate(self):
+        success = "--- PASS: suite (1s)\n    --- PASS: suite/chain (1s)\nPASS\n"
+        drill.require_go_pass(success, ["suite", "suite/chain"])
+        for bad in ("", "PASS\n", success.replace("/chain", "/other"), success.replace("PASS:", "SKIP:"),
+                    "--- SKIP: another (0s)\n" + success, success + "FAIL\n"):
+            with self.subTest(bad=bad), self.assertRaises(drill.DrillError):
+                drill.require_go_pass(bad, ["suite", "suite/chain"])
+
+    def test_client_overlay_only_replaces_protocol_declarations(self):
+        source = drill.ROOT / "server/internal/proto/features_protocol.go"
         with tempfile.TemporaryDirectory() as directory:
             replacements = drill.read_json(drill.overlay(Path(directory), client=True))["Replace"]
-            self.assertEqual(list(replacements), [str(source)])
-            candidate = Path(replacements[str(source)]).read_text()
-            self.assertIn("MinClientProtocol = 0", original)
-            self.assertEqual(candidate, original.replace("MinClientProtocol = 0", "MinClientProtocol = 2"))
-            self.assertEqual(source.read_text(), original)
+            self.assertTrue(source.is_file())
+            self.assertEqual(replacements, {str(source): str(drill.FIXTURE / "protocol.go")})
+
+    def test_controlled_overlay_keeps_the_real_step_and_planner(self):
+        internal = drill.ROOT / "server/internal"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            replacements = drill.read_json(drill.overlay(root))["Replace"]
+            policy = root / "hub-preflight.json"
+            self.assertEqual(drill.read_json(policy), drill.POLICY)
+            expected = {
+                "upgrade/hub-preflight.json": policy,
+                "upgrade/hub_registry.go": drill.FIXTURE / "migration.go",
+                "db/migration_window.go": drill.FIXTURE / "window.go",
+                "db/migration_step_catalog.go": drill.FIXTURE / "steps.go",
+            }
+            for name in expected:
+                self.assertTrue((internal / name).is_file(), name)
+            expected["hub/cutover_drill_packages.go"] = drill.FIXTURE / "packages.go"
+            for track in ("hub", "manager"):
+                base = f"db/migrations/{track}/"
+                expected[base + "20990101000000_upgrade_drill_layout.sql"] = drill.FIXTURE / "target.sql"
+                expected[base + "20990101000001_drill_tail.sql"] = drill.FIXTURE / "tail.sql"
+            self.assertEqual({str(Path(k).relative_to(internal)): Path(v) for k, v in replacements.items()}, expected)
+            self.assertTrue(all(path.is_file() for path in expected.values()))
 
     def test_verified_release_must_match_compiled_candidate(self):
         declaration = {"protocol": 1, "min_app_build": 0, "min_client_protocol": 2, "hub_preflight": {"format": 1}}
@@ -105,6 +147,15 @@ class UpgradeCutoverDrillTest(unittest.TestCase):
                         self.assertEqual(json.load(response), {})
                     with server.origin_lock:
                         self.assertEqual(server.origin_requests, count)
+
+    def test_confirmation_retry_can_refresh_layers_but_cannot_rewrite_or_duplicate_history(self):
+        row = {"to_build": 2, "source": "web-dev", "result": "updated", "ended": "t1",
+               "layers": [{"layer": "hub", "state": "confirming"}]}
+        retry = dict(row, layers=[{"layer": "hub", "state": "not_needed"}])
+        before = drill.confirmation_history([row], 2)
+        self.assertEqual(drill.confirmation_history([{"to_build": 1}, retry], 2), before)
+        for changed in ([row, retry], [dict(retry, ended="t2")], [dict(retry, result="failed")], []):
+            self.assertNotEqual(drill.confirmation_history(changed, 2), before)
 
     def test_web_cleanup_blocker_releases_detached_directory_after_failure(self):
         with tempfile.TemporaryDirectory() as directory:

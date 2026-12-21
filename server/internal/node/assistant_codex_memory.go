@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
@@ -58,7 +59,9 @@ func readsOnlyMemory(command, cwd, dir string) bool {
 	return touched
 }
 
-// allUnder: there are paths, and each (relative ones from cwd) is inside dir.
+// allUnder: there are paths, and each (relative ones from cwd) is inside dir. filepath.Rel answers in the system's
+// own separator: on Windows a path outside dir comes back as ..\x, which a "../" test took for one inside it and so
+// accepted Codex's edits anywhere on the memory's drive unasked (#32626).
 func allUnder(paths []string, cwd, dir string) bool {
 	if dir == "" || len(paths) == 0 {
 		return false
@@ -69,7 +72,7 @@ func allUnder(paths []string, cwd, dir string) bool {
 			p = filepath.Join(cwd, p)
 		}
 		rel, err := filepath.Rel(dir, realPath(filepath.Clean(p)))
-		if err != nil || rel == ".." || strings.HasPrefix(rel, "../") || rel == "." {
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 			return false
 		}
 	}
@@ -84,18 +87,7 @@ func realPath(p string) string {
 }
 
 func realPathIn(p string, pass *codexListPass) string {
-	rest := ""
-	for q := p; ; {
-		if real, err := pass.evalSymlinks(q); err == nil {
-			return filepath.Join(real, rest)
-		}
-		parent := filepath.Dir(q)
-		if parent == q {
-			return p
-		}
-		rest = filepath.Join(filepath.Base(q), rest)
-		q = parent
-	}
+	return localpath.ResolveExisting(p, pass.evalSymlinks)
 }
 
 // codexMemoryPrompt tells Codex about the assistant's memory: the same directory and format as Claude Code's

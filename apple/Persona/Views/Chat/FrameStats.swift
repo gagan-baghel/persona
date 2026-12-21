@@ -18,6 +18,7 @@ final class FrameStats: NSObject {
     private var passStart: CFTimeInterval?
     private var observers: [CFRunLoopObserver] = []
 
+    private var layoutAtStart: [String: Int] = [:]
     private var bodiesAtStart: [String: Int] = [:]
     private var pushAtStart = (passes: 0, ms: 0.0)
     /// The streamed reply's visible length at the last frame, and the frames where it grew: (when, characters added).
@@ -27,6 +28,7 @@ final class FrameStats: NSObject {
 
     func start() {
         MainThreadWatchdog.shared.reset()
+        layoutAtStart = ChatBaseline.snapshot()
         bodiesAtStart = PerfCount.bodies
         pushAtStart = (PerfCount.passes, PerfCount.totalMS)
         deltas = []
@@ -99,6 +101,10 @@ final class FrameStats: NSObject {
         let lensGapMax: Double = lensGaps.max() ?? 0
         let result: [String: Any] = [
             "label": label,
+            "chat_layout": ChatBaseline.snapshot().reduce(into: [String: Int]()) { result, item in
+                let delta = item.value - layoutAtStart[item.key, default: 0]
+                if delta > 0 { result[item.key] = delta }
+            },
             "frames": deltas.count,
             "seconds": total,
             "hitches": late.count,

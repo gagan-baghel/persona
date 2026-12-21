@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 )
 
 // A segment keeps its spec: the runtime and channel beside the model and effort, as prepared and as a later pick sets
@@ -19,7 +19,7 @@ func TestLogicalSegmentKeepsItsSpec(t *testing.T) {
 	if err := d.BeginConversationSwitch(ctx, "m", "root", op); err != nil {
 		t.Fatal(err)
 	}
-	var target conversationlog.Segment
+	var target logwire.Segment
 	target.ID, target.MachineID, target.SessionID, target.Engine, target.SourceHistory = "second", "m", "next", "codex", "h2"
 	target.Launcher, target.Model, target.Effort = "gw-codex", "gpt-x", "high"
 	if err := d.PrepareConversationSegment(ctx, "m", "root", op.OperationID, target, SegmentRoute{Runtime: "codex", Channel: "gw"}, 10); err != nil {

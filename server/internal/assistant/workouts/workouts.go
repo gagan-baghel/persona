@@ -163,7 +163,7 @@ func (c *Component) acceptWorkout(ctx context.Context, v WorkoutReport) error {
 // (YYYY-MM-DD) for the training chat; t unchanged and "" when t is no workout report in the Health space or the module
 // gives none.
 func (c *Component) PromptNow(ctx context.Context, t schedule.Task) (schedule.Task, string) {
-	if t.WorkoutID == "" || t.Space != identity.SpaceHealth {
+	if !t.HealthWorkoutReport() {
 		return t, ""
 	}
 	p, ok, err := c.host.HealthWorkoutReport(ctx, t.WorkoutID, answerlang.Of(c.host.Hello(ctx).Locale))

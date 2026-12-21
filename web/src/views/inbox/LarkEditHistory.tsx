@@ -22,10 +22,10 @@ export function LarkEditHistoryDialog({ message, display, renderParts, onClose }
         <ol className="-mx-1 max-h-[60vh] divide-y divide-line overflow-y-auto">
           {versions.map((v, i) => (
             <li key={i} className="px-1 py-2.5">
-              <p className="mb-1 flex items-center gap-2 text-[11px] text-ink-3 tabular-nums">
+              <p className="mb-1 flex items-center gap-2 text-submeta text-ink-3 tabular-nums">
                 <span>{shortTime(v.edited_at)}</span>
                 {v.olk !== undefined && v.olk !== null && (
-                  <span className="inline-flex items-center gap-1 rounded-[4px] bg-field px-1 text-[10.5px] whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1 rounded-[4px] bg-field px-1 text-submeta whitespace-nowrap">
                     <Icon name="lock" size={10} />{t("inbox-larkthread.edit_version_encrypted")}
                   </span>
                 )}
@@ -35,7 +35,7 @@ export function LarkEditHistoryDialog({ message, display, renderParts, onClose }
           ))}
         </ol>
       ) : (
-        <p className="py-4 text-center text-[12.5px] text-ink-3">{t("inbox-larkthread.edit_history_hidden")}</p>
+        <p className="py-4 text-center text-meta text-ink-3">{t("inbox-larkthread.edit_history_hidden")}</p>
       )}
     </Dialog>
   );

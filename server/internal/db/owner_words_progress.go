@@ -223,8 +223,8 @@ type ProgressWrite struct {
 	Progress  *TaskProgressRow
 }
 
-// WriteProgress records w in one transaction. A line that is gone (the queue's retention, a deleted conversation) is
-// ErrUtteranceMissing, and nothing is written.
+// WriteProgress records w in one transaction. If a line was deleted, expired
+// or moved to another task since the run began, the whole write is refused.
 func (d *DB) WriteProgress(ctx context.Context, w ProgressWrite) error {
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		for _, r := range w.Responses {
@@ -232,12 +232,17 @@ func (d *DB) WriteProgress(ctx context.Context, w ProgressWrite) error {
 			if len(basis) == 0 {
 				basis = json.RawMessage(`{}`)
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO utterance_responses (utterance_id, summary, kind, basis, run_id, model, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)
+			tag, err := tx.Exec(ctx, `INSERT INTO utterance_responses (utterance_id, summary, kind, basis, run_id, model, updated_at)
+				SELECT utterance_id, $2, $3, $4, $5, $6, $7 FROM task_workspace_utterances
+				WHERE utterance_id = $1 AND task_id = $8 FOR SHARE
 				ON CONFLICT (utterance_id) DO UPDATE SET summary = EXCLUDED.summary, kind = EXCLUDED.kind, basis = EXCLUDED.basis,
 					run_id = EXCLUDED.run_id, model = EXCLUDED.model, updated_at = EXCLUDED.updated_at`,
-				r.UtteranceID, r.Summary, r.Kind, basis, r.RunID, r.Model, r.UpdatedAt.UTC()); err != nil {
+				r.UtteranceID, r.Summary, r.Kind, basis, r.RunID, r.Model, r.UpdatedAt.UTC(), w.TaskID)
+			if err != nil {
 				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return ErrUtteranceMissing
 			}
 		}
 		if p := w.Progress; p != nil {

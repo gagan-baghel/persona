@@ -289,8 +289,8 @@ func TestEchoMatchesWithAutomaticPromptContext(t *testing.T) {
 					log.match("s", echoInTranscript, items)
 					sameTags(t, log.tag("s", echoInTranscript, items), map[string]string{"line#0": "sent"})
 				}
-				history := mapAgySteps([]agyStep{{Type: "USER_INPUT", Content: raw, key: "line", seq: 1}}, now, nil)
-				if len(history.items) != 1 || history.items[0].Text != user {
+				history := mapAgySteps([]agyStep{*newAgyStep().SetType("USER_INPUT").SetContent(raw).SetKey("line").SetSeq(1)}, now, nil)
+				if len(history.Items()) != 1 || history.Items()[0].Text != user {
 					t.Errorf("Antigravity history did not emit only %q", user)
 				}
 			})
@@ -320,8 +320,8 @@ func TestEchoKeepsUserContextInMatching(t *testing.T) {
 func TestAgyAutomaticHandoffKeepsCompactText(t *testing.T) {
 	const user = "/compact notes"
 	raw := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Earlier work", Text: user})
-	history := mapAgySteps([]agyStep{{Type: "USER_INPUT", Content: raw, key: "line", seq: 1}}, time.Now(), nil)
-	if len(history.items) != 1 || history.items[0].Kind != proto.KindText || history.items[0].Text != user {
+	history := mapAgySteps([]agyStep{*newAgyStep().SetType("USER_INPUT").SetContent(raw).SetKey("line").SetSeq(1)}, time.Now(), nil)
+	if len(history.Items()) != 1 || history.Items()[0].Kind != proto.KindText || history.Items()[0].Text != user {
 		t.Fatalf("expected a user message containing %q", user)
 	}
 }
@@ -712,7 +712,12 @@ func TestHeldEchoStatus(t *testing.T) {
 			case "accepted":
 				r.Accepted = true
 			case "active":
-				n.sends.sent = map[string]*sendRecord{"m1": {at: now, done: make(chan struct{})}}
+				started, release := make(chan struct{}), make(chan struct{})
+				defer close(release)
+				go func() {
+					_ = n.execution().Deliveries().Once("m1", func() error { close(started); <-release; return nil })
+				}()
+				<-started
 			case "partial":
 				file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 				if err != nil {
@@ -812,7 +817,7 @@ func TestHeldEchoGuardedSendReplacesOnlyUnseenAttempt(t *testing.T) {
 				t.Fatalf("status %v, error %v", out, err)
 			}
 			if name == "agent started a turn while the retry waited" {
-				unlock := sync.OnceFunc(n.typing.lock(sidA))
+				unlock := sync.OnceFunc(n.execution().Writes().Take(sidA))
 				defer unlock()
 				done := make(chan error, 1)
 				go func() {
@@ -820,7 +825,7 @@ func TestHeldEchoGuardedSendReplacesOnlyUnseenAttempt(t *testing.T) {
 					done <- err
 				}()
 				waitFor(t, "the retry to wait for input", func() bool {
-					_, canRetry := n.sends.completed("m1")
+					_, canRetry := n.execution().Deliveries().Completed("m1")
 					return !canRetry
 				})
 				n.mu.Lock()

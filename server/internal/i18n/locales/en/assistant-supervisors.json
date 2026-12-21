@@ -1,0 +1,7 @@
+{
+  "private": "Private space",
+  "invalid": "Choose an active conversation in this space that does not already supervise another space or direction.",
+  "scope": "Choose direction, space, or all.",
+  "ended": "The space supervisor’s term ended. Main now supervises “{title}”.",
+  "warning": "The supervisor for {space} could not be transferred. Check its assignment."
+}

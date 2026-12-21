@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -41,7 +43,7 @@ func staleCodexNode(t *testing.T, quiet time.Duration) (*Node, *assistantProc, *
 		},
 	}
 	p.cx = c
-	n.procs[p.id] = p
+	n.processes.Register(p.id, "", p)
 	return n, p, c
 }
 
@@ -162,7 +164,7 @@ func newStaleCodexPipe(t *testing.T, n *Node, cwd string, quiet time.Duration) (
 	c.threadID, c.turnID = testThread, "turn-1"
 	c.mu.Unlock()
 	n.mu.Lock()
-	n.procs[p.id] = p
+	n.processes.Register(p.id, "", p)
 	n.mu.Unlock()
 	return p, c, server
 }
@@ -331,7 +333,7 @@ func TestCodexStaleTurnPipeReconcilesMissedCompletion(t *testing.T) {
 	c.turnID = "turn-1"
 	c.mu.Unlock()
 	n.mu.Lock()
-	n.procs[p.id] = p
+	n.processes.Register(p.id, "", p)
 	n.mu.Unlock()
 
 	server.mu.Lock()
@@ -389,7 +391,7 @@ func TestCodexStaleTurnPipeActiveRepliesKeepTheProcessWithoutResettingQuiet(t *t
 	c.turnID = "turn-wedged"
 	c.mu.Unlock()
 	n.mu.Lock()
-	n.procs[p.id] = p
+	n.processes.Register(p.id, "", p)
 	n.mu.Unlock()
 
 	server.mu.Lock()
@@ -497,7 +499,7 @@ func TestCodexStaleTurnRejectsUnsafeRecycleEvidence(t *testing.T) {
 				wantLists = 1
 			}
 			if listCalls.Load() != wantLists || interruptCalls.Load() != 0 || p.stopped.Load() ||
-				n.procs[p.id] != p || !p.busy || conn.turn() != "turn-1" {
+				n.processes.Session(p.id) != p || !p.busy || conn.turn() != "turn-1" {
 				t.Fatalf("unsafe evidence changed original turn: lists=%d want=%d destructive=%d stopped=%t busy=%t turn=%q",
 					listCalls.Load(), wantLists, interruptCalls.Load(), p.stopped.Load(), p.busy, conn.turn())
 			}
@@ -517,11 +519,11 @@ func TestCodexStaleTurnRecycleChecksOriginalProcess(t *testing.T) {
 	list := nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/list")
 	replacement := &assistantProc{id: p.id}
 	n.mu.Lock()
-	n.procs[p.id] = replacement
+	n.processes.Register(p.id, "", replacement)
 	n.mu.Unlock()
 	conn.receive(codexMessage{ID: list.ID, Result: json.RawMessage(`{"data":[]}`)})
 	awaitCodexTaskSync(t, done)
-	if n.procs[p.id] != replacement || p.stopped.Load() || replacement.stopped.Load() {
+	if n.processes.Session(p.id) != replacement || p.stopped.Load() || replacement.stopped.Load() {
 		t.Fatal("watchdog stopped a process after the original was replaced")
 	}
 }

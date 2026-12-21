@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -105,7 +106,7 @@ func (h *Manager) channelSendPiece(ctx context.Context, id string, p channel.Sen
 	if errors.Is(err, errCannotSend) {
 		return out, &rpc.Error{Code: assistantwire.CodeCannotSend, Message: err.Error()}
 	}
-	if err == nil && ok {
+	if err == nil && ok && pc.item.Kind == channel.KindMention {
 		h.recordMentionSent(ctx, pc, p, out, card) // a mention channel answers as the owner (#28305)
 	}
 	return out, err
@@ -135,6 +136,18 @@ func (h *Manager) extensionChannelCall(extensionID, method string, params json.R
 	}
 	switch method {
 	case channel.MReceive:
+		if id == guestdm.Channel && guestdm.HasGuestMarker(params) {
+			var envelope struct {
+				Message json.RawMessage `json:"message"`
+			}
+			if err := json.Unmarshal(params, &envelope); err != nil {
+				return nil, err
+			}
+			handled, err := h.receiveLarkxDM(context.Background(), envelope.Message)
+			if handled {
+				return struct{}{}, err
+			}
+		}
 		var in channel.ReceiveParams
 		if err := json.Unmarshal(params, &in); err != nil {
 			return nil, err
@@ -234,4 +247,37 @@ func (h *Manager) claimOfflineNote(key string) bool {
 		b.seen = b.seen[len(b.seen)-botSeenKeep:]
 	}
 	return true
+}
+
+type larkxDMManagerHost struct{ h *Manager }
+
+func (h larkxDMManagerHost) ConfigRaw() json.RawMessage {
+	m := h.h
+	if m.extensions == nil || m.extensions.reg == nil {
+		return nil
+	}
+	p := m.extensions.reg.Get(guestdm.Channel)
+	if p == nil || p.Manifest == nil {
+		return nil
+	}
+	return m.extensions.reg.Config(p)
+}
+
+func (h larkxDMManagerHost) Audit(action, reason string, fields map[string]any) {
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	if reason != "" {
+		fields["reason"] = reason
+	}
+	h.h.audit(context.Background(), guestdm.Channel, "larkx_dm_"+action, "", fields)
+}
+
+func (h larkxDMManagerHost) CallAssistant(ctx context.Context, turn assistantwire.LarkxDMGuestTurn) error {
+	return h.h.callAssistantWaitingCtx(ctx, assistantwire.MethodLarkxDMGuest, turn, nil,
+		time.Now().Add(20*time.Second), 20*time.Second)
+}
+
+func (h *Manager) receiveLarkxDM(ctx context.Context, raw json.RawMessage) (bool, error) {
+	return h.guestDM.Receive(ctx, larkxDMManagerHost{h: h}, raw)
 }

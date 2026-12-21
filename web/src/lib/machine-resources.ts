@@ -26,6 +26,22 @@ export interface MachineResource {
 export interface PlacementExclusion {
   key: string;
   reason: string;
+  args?: Record<string, unknown>;
+}
+
+/** Key resource readings used by the hub to rank and explain a placement candidate. */
+export interface MachinePlacementHeadroom {
+  memory_available_bytes?: number;
+  memory_total_bytes?: number;
+  disk_free_bytes?: number;
+  disk_total_bytes?: number;
+  disk_mount?: string;
+  working_agents?: number;
+  in_flight_claims?: number;
+  cores?: number;
+  load_1m?: number;
+  load_per_core?: number;
+  slot_ratio?: number;
 }
 
 /** One computer's place in the hub's ranking: eligible ones carry their rank (1 first), the others their reasons. */
@@ -36,13 +52,43 @@ export interface PlacementRecommendation {
   rank?: number;
   is_hub?: boolean;
   summary: string;
-  headroom?: { working_agents?: number; load_per_core?: number; memory_available_bytes?: number; memory_total_bytes?: number } | null;
+  headroom?: MachinePlacementHeadroom | null;
   exclusions?: PlacementExclusion[];
 }
 
 export interface MachineResources {
+  complete?: boolean;
+  excluded_count?: number;
   machines: MachineResource[];
   recommendations?: PlacementRecommendation[];
+}
+
+/** Read-only task-aware placement recommendation input (POST /api/v1/assistant/placement/recommend). */
+export interface PlacementRecommendRequest {
+  plan_id?: string;
+  task_index?: number;
+  os?: string;
+  capabilities?: string[];
+  require_hub?: boolean;
+  candidate_machines?: string[];
+  launcher?: string;
+  tier?: string;
+  host?: string;
+  pool?: string;
+  cwd?: string;
+  workspace_mode?: string;
+  check_cwd?: boolean;
+}
+
+/** Ranked, read-only placement recommendation answer (POST /api/v1/assistant/placement/recommend). */
+export interface PlacementRecommendResponse {
+  auto_machine_id: string;
+  auto_machine_name: string;
+  auto_reason: string;
+  hub_fallback: boolean;
+  pinned_local: boolean;
+  pinned_reason: string;
+  recommendations: PlacementRecommendation[];
 }
 
 /** The hub's answer, read now and every 30 s while the page is in front; null until it comes and from a hub without

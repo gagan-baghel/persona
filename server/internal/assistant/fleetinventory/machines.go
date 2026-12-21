@@ -51,7 +51,12 @@ func ProjectMachines(out []devices.Summary, rows []db.LogicalConversation, summa
 			if source, ok := summary(out[i].ID); ok && source.Online {
 				continue
 			}
-			_, out[i].Online = OnlineTarget(rows, out[i].ID, summary)
+			if target, live := OnlineTarget(rows, out[i].ID, summary); live {
+				out[i].Online = true
+				if tm, ok := summary(target); ok {
+					out[i].Reachable = tm.Reachable
+				}
+			}
 		}
 	}
 	for i := range rows {
@@ -70,18 +75,44 @@ func ProjectMachines(out []devices.Summary, rows []db.LogicalConversation, summa
 	return out
 }
 
+// ResolvePhysicalSummary returns the physical summary for machine, setting its canonical ID
+// and inheriting online/reachability from a live logical target when the physical host is offline.
+func ResolvePhysicalSummary(machine string, canonical func(string) string, summary func(string) (devices.Summary, bool), liveTarget func(string) (string, bool)) (devices.Summary, bool) {
+	m, ok := summary(machine)
+	if !ok {
+		return devices.Summary{}, false
+	}
+	m.ID = canonical(machine)
+	if !m.Online {
+		if target, live := liveTarget(machine); live {
+			m.Online = true
+			if tm, found := summary(target); found {
+				m.Reachable = tm.Reachable
+			}
+		}
+	}
+	return m, true
+}
+
+// ActiveMachine returns the physical machine hosting the first active segment for a logical root.
+func ActiveMachine(rows []db.LogicalConversation, machine string) (string, bool) {
+	for i := range rows {
+		if rows[i].MachineID == machine {
+			if active, ok := rows[i].Active(); ok {
+				return active.MachineID, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ProjectedSummary returns the physical summary of the first active segment for a root,
 // using the root ID in the returned copy.
 func ProjectedSummary(rows []db.LogicalConversation, machine string, summary func(string) (devices.Summary, bool)) (devices.Summary, bool) {
-	for i := range rows {
-		c := &rows[i]
-		if c.MachineID == machine {
-			if active, ok := c.Active(); ok {
-				m, found := summary(active.MachineID)
-				m.ID = machine
-				return m, found
-			}
-		}
+	if active, ok := ActiveMachine(rows, machine); ok {
+		m, found := summary(active)
+		m.ID = machine
+		return m, found
 	}
 	return devices.Summary{}, false
 }

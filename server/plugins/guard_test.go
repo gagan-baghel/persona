@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	repo    = "github.com/nwverse/persona"
-	module  = repo + "/server"
-	sdk     = repo + "/sdk/go"
-	plugins = module + "/plugins" // holds the plugins; no package of its own
+	repo       = "github.com/nwverse/persona"
+	module     = repo + "/server"
+	sdk        = repo + "/sdk/go"
+	plugins    = module + "/plugins"    // holds the plugins; no package of its own
+	extensions = module + "/extensions" // holds in-repo standalone standard extension modules
 )
 
 // within says the import path p is path or a package under it.
@@ -119,9 +120,9 @@ func unbuilt(path string, d fs.DirEntry) bool {
 
 // imports are what every .go file under dir (a plugin's, a program's or the SDK's) imports, by file: tests, testdata
 // and every build constraint included (a _darwin.go or a `//go:build public` file counts as much as any). Such a
-// directory's files are its own: a link in it is an error (WalkDir does not follow one, and a package could hide behind
-// it). A file whose imports cannot be read (a template, a broken fixture) is noted and left: it cannot be built, so
-// it imports nothing.
+// directory's files are its own. WalkDir does not follow links, so a link could hide a package. Allow only the SDK's
+// local guide link. A file whose imports cannot be read (a template, a broken fixture) cannot be built, so it
+// imports nothing.
 func imports(t *testing.T, dir string) map[string][]string {
 	t.Helper()
 	out := map[string][]string{}
@@ -135,6 +136,13 @@ func imports(t *testing.T, dir string) map[string][]string {
 		}
 		name, _ := filepath.Rel("..", path) // as the other guard names files: from server/
 		if d.Type()&fs.ModeSymlink != 0 {
+			if filepath.ToSlash(name) == "../sdk/go/AGENTS.md" {
+				target, linkErr := os.Readlink(path)
+				guide, statErr := os.Lstat(filepath.Join(dir, "CLAUDE.md"))
+				if linkErr == nil && target == "CLAUDE.md" && statErr == nil && guide.Mode().IsRegular() {
+					return nil
+				}
+			}
 			t.Errorf("%s is a symbolic link: the files of a plugin, its program and the SDK are their own", name)
 			return nil
 		}
@@ -458,10 +466,14 @@ func listDeps(t *testing.T, tests bool, dirs ...string) ([]pkg, error) {
 
 // The SDK is what a plugin may use of this repository, let through by its path: so it is read like a plugin, every
 // file whatever its build constraints, and imports nothing of this repository but itself (no server package, so no
-// plugin either), with no link in it. And the SDK is the only code of this repository a build takes from outside
-// server/: the server's go.mod puts no other local directory, nor a version of this repository's code, in place of a
-// module, and a workspace in the repository (an editor's, say) uses only the server and the SDK.
-// So all code in a build of the server is the server's (held by these guards), the SDK's or a published module's.
+// plugin either). The SDK is the only code of this repository a build takes from outside
+// server/: the server's go.mod puts no other local directory outside server/, nor a version of this repository's code,
+// in place of a module, and a workspace in the repository (an editor's, say) uses only the server and the SDK.
+// An in-repo standard extension module directly under server/extensions/<id> may be replaced 1:1 by ./extensions/<id>
+// in server/go.mod so same-source modules build offline, provided its own go.mod and every .go file in it satisfy the
+// same isolation rules as a plugin (no symlinks, no server/plugins/internal/sibling-extension imports, no nested
+// sub-modules). So all code in a build of the server is the server's (held by these guards), an audited in-repo
+// extension module's, the SDK's or a published module's.
 func TestTheSDKStandsAlone(t *testing.T) {
 	for file, imps := range imports(t, "../../sdk/go") {
 		for _, p := range imps {
@@ -495,14 +507,128 @@ func TestTheSDKStandsAlone(t *testing.T) {
 	if err := json.Unmarshal(out, &mod); err != nil {
 		t.Fatal(err)
 	}
+	serverRoot := resolved(t, "..")
 	for _, r := range mod.Replace {
 		if r.Old.Path == sdk && r.New.Path == "../sdk/go" && r.New.Version == "" {
 			continue // the SDK, read by this test
+		}
+		if matched, problems := validateServerExtensionReplace(goBin, serverRoot, r.Old.Path, r.New.Path, r.New.Version); matched {
+			for _, problem := range problems {
+				t.Errorf("go.mod replaces %s with %s: %s", r.Old.Path, r.New.Path, problem)
+			}
+			continue
 		}
 		if why := badReplace(r.Old.Path, r.New.Path, r.New.Version); why != "" {
 			t.Errorf("go.mod replaces %s with %s: %s", r.Old.Path, strings.TrimSpace(r.New.Path+" "+r.New.Version), why)
 		}
 	}
+}
+
+// validateServerExtensionReplace reports whether a replace entry in server/go.mod matches an exact 1:1 in-repo
+// standard extension module (github.com/nwverse/persona/server/extensions/<id> => ./extensions/<id>) and audits that
+// extension module's go.mod and Go sources. Entries that do not match the exact 1:1 pattern return matched=false so
+// the caller falls through to badReplace.
+func validateServerExtensionReplace(goBin, serverRoot, oldPath, newPath, newVersion string) (matched bool, problems []string) {
+	if newVersion != "" {
+		return false, nil
+	}
+	id, ok := strings.CutPrefix(oldPath, extensions+"/")
+	if !ok || id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return false, nil
+	}
+	if newPath != "./extensions/"+id {
+		return false, nil
+	}
+	extParent := filepath.Join(serverRoot, "extensions")
+	if info, err := os.Lstat(extParent); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return true, []string{"server/extensions is not a real directory"}
+	}
+	dir := filepath.Join(extParent, id)
+	if info, err := os.Lstat(dir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return true, []string{fmt.Sprintf("extensions/%s is not a real directory", id)}
+	}
+	realExtParent, err := filepath.EvalSymlinks(extParent)
+	if err != nil {
+		return true, []string{fmt.Sprintf("resolve server/extensions: %v", err)}
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil || !inside(realDir, realExtParent) {
+		return true, []string{fmt.Sprintf("extensions/%s escapes server/extensions", id)}
+	}
+	gomod := filepath.Join(dir, "go.mod")
+	if info, err := os.Lstat(gomod); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return true, []string{fmt.Sprintf("extensions/%s has no regular go.mod file", id)}
+	}
+	out, err := exec.Command(goBin, "mod", "edit", "-json", gomod).Output()
+	if err != nil {
+		return true, []string{fmt.Sprintf("extensions/%s go mod edit -json: %v", id, err)}
+	}
+	var mod struct {
+		Module  struct{ Path string }
+		Require []struct{ Path string }
+		Replace []struct {
+			Old, New struct{ Path, Version string }
+		}
+	}
+	if err := json.Unmarshal(out, &mod); err != nil {
+		return true, []string{fmt.Sprintf("extensions/%s parse go.mod: %v", id, err)}
+	}
+	if mod.Module.Path != oldPath {
+		problems = append(problems, fmt.Sprintf("extensions/%s/go.mod declares module %q, want %q", id, mod.Module.Path, oldPath))
+	}
+	for _, r := range mod.Require {
+		if within(r.Path, repo) && !within(r.Path, sdk) {
+			problems = append(problems, fmt.Sprintf("extensions/%s requires %s: an extension module may use only the SDK from this repository", id, r.Path))
+		}
+	}
+	for _, r := range mod.Replace {
+		if r.Old.Path == sdk && r.New.Path == "../../../sdk/go" && r.New.Version == "" {
+			continue // the SDK, from its directory in this repository
+		}
+		if why := badReplace(r.Old.Path, r.New.Path, r.New.Version); why != "" {
+			problems = append(problems, fmt.Sprintf("extensions/%s replaces %s with %s: %s", id, r.Old.Path,
+				strings.TrimSpace(r.New.Path+" "+r.New.Version), why))
+		}
+	}
+	fset := token.NewFileSet()
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if unbuilt(path, d) {
+			return nil
+		}
+		rel, _ := filepath.Rel(serverRoot, path)
+		rel = filepath.ToSlash(rel)
+		if d.Type()&os.ModeSymlink != 0 {
+			problems = append(problems, fmt.Sprintf("%s is a symbolic link: an extension module's files are its own", rel))
+			return nil
+		}
+		if d.IsDir() {
+			if path != dir && moduleFile(filepath.Join(path, "go.mod")) {
+				problems = append(problems, fmt.Sprintf("%s holds a nested go.mod inside extensions/%s", rel, id))
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		imps, parseErr := parse(fset, path)
+		if parseErr != nil {
+			return nil // cannot be built, so it imports nothing
+		}
+		for _, imp := range imps {
+			if !own(imp, oldPath) {
+				problems = append(problems, fmt.Sprintf("%s imports %s: an extension module may import only stdlib, third-party modules, the SDK, or itself", rel, imp))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		problems = append(problems, fmt.Sprintf("walk extensions/%s: %v", id, err))
+	}
+	return true, problems
 }
 
 // badReplace says why a replace (other than the SDK's own) would bring code past these guards, "" if it does not: a
@@ -785,4 +911,155 @@ func holdsCode(dir string) bool {
 		return nil
 	})
 	return found
+}
+
+// TestServerExtensionReplaceGuard verifies that server/go.mod directory replacements are accepted only for verified
+// 1:1 in-repo standard extension modules and that aliases, traversals, symlinks, nested sub-modules and forbidden
+// imports are all rejected.
+func TestServerExtensionReplaceGuard(t *testing.T) {
+	goBin := goBinOrSkip(t)
+	writeFile := func(t *testing.T, root, rel, body string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newValidRoot := func(t *testing.T, id string) string {
+		t.Helper()
+		root := t.TempDir()
+		writeFile(t, root, "extensions/"+id+"/go.mod",
+			"module "+extensions+"/"+id+"\n\ngo 1.25.0\n\nrequire "+sdk+" v0.0.0\n\nreplace "+sdk+" => ../../../sdk/go\n")
+		writeFile(t, root, "extensions/"+id+"/pkg.go",
+			"package "+id+"\n\nimport (\n\t_ \"fmt\"\n\t_ \""+sdk+"/wire\"\n\t_ \""+extensions+"/"+id+"/sub\"\n)\n")
+		writeFile(t, root, "extensions/"+id+"/sub/sub.go", "package sub\n")
+		return root
+	}
+
+	t.Run("valid 1:1 in-repo extension module passes", func(t *testing.T) {
+		root := newValidRoot(t, "sample")
+		matched, problems := validateServerExtensionReplace(goBin, root, extensions+"/sample", "./extensions/sample", "")
+		if !matched || len(problems) != 0 {
+			t.Fatalf("matched=%v problems=%q, want matched=true and no problems", matched, problems)
+		}
+	})
+
+	t.Run("non-matching replacements fall through to badReplace", func(t *testing.T) {
+		root := newValidRoot(t, "sample")
+		for _, tc := range []struct {
+			name, oldPath, newPath, newVersion string
+		}{
+			{"foreign alias to extension dir", "example.com/foo", "./extensions/sample", ""},
+			{"mismatched extension alias", extensions + "/other", "./extensions/sample", ""},
+			{"subpath inside extensions", extensions + "/sample/sub", "./extensions/sample/sub", ""},
+			{"parent traversal", extensions + "/..", "./extensions/..", ""},
+			{"non-extension local dir", module + "/internal/hub", "./internal/hub", ""},
+			{"plugins local dir", plugins + "/sample", "./plugins/sample", ""},
+			{"versioned repo replace", "example.com/foo", extensions + "/sample", "v0.1.0"},
+		} {
+			matched, problems := validateServerExtensionReplace(goBin, root, tc.oldPath, tc.newPath, tc.newVersion)
+			if matched || len(problems) != 0 {
+				t.Errorf("%s: matched=%v problems=%q, want matched=false", tc.name, matched, problems)
+			}
+			if why := badReplace(tc.oldPath, tc.newPath, tc.newVersion); why == "" {
+				t.Errorf("%s: badReplace unexpectedly allowed it", tc.name)
+			}
+		}
+	})
+
+	t.Run("rejects missing go.mod", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "extensions/sample/pkg.go", "package sample\n")
+		matched, problems := validateServerExtensionReplace(goBin, root, extensions+"/sample", "./extensions/sample", "")
+		if !matched || len(problems) == 0 {
+			t.Fatalf("expected missing go.mod failure, got matched=%v problems=%q", matched, problems)
+		}
+	})
+
+	t.Run("rejects mismatched module path in go.mod", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "extensions/sample/go.mod", "module example.com/wrong\n\ngo 1.25.0\n")
+		matched, problems := validateServerExtensionReplace(goBin, root, extensions+"/sample", "./extensions/sample", "")
+		if !matched || len(problems) == 0 {
+			t.Fatalf("expected module path mismatch failure, got matched=%v problems=%q", matched, problems)
+		}
+	})
+
+	t.Run("rejects forbidden repo require in extension go.mod", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "extensions/sample/go.mod",
+			"module "+extensions+"/sample\n\ngo 1.25.0\n\nrequire "+module+" v0.0.0\n")
+		matched, problems := validateServerExtensionReplace(goBin, root, extensions+"/sample", "./extensions/sample", "")
+		if !matched || len(problems) == 0 {
+			t.Fatalf("expected forbidden require failure, got matched=%v problems=%q", matched, problems)
+		}
+	})
+
+	t.Run("rejects arbitrary sdk directory replace in extension go.mod", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, "extensions/sample/go.mod",
+			"module "+extensions+"/sample\n\ngo 1.25.0\n\nreplace "+sdk+" => ../evil\n")
+		matched, problems := validateServerExtensionReplace(goBin, root, extensions+"/sample", "./extensions/sample", "")
+		if !matched || len(problems) == 0 {
+			t.Fatalf("expected evil sdk replace failure, got matched=%v problems=%q", matched, problems)
+		}
+	})
+
+	t.Run("rejects forbidden imports in extension sources and tests", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, file, imp string
+		}{
+			{"internal import under windows tag", "extensions/sample/win_windows.go", module + "/internal/hub"},
+			{"plugins import in test file", "extensions/sample/sample_test.go", plugins + "/other"},
+			{"sibling extension import", "extensions/sample/sib.go", extensions + "/other"},
+		} {
+			root := newValidRoot(t, "sample")
+			writeFile(t, root, tc.file, "package sample\n\nimport _ "+strconv.Quote(tc.imp)+"\n")
+			matched, problems := validateServerExtensionReplace(goBin, root, extensions+"/sample", "./extensions/sample", "")
+			if !matched || len(problems) == 0 {
+				t.Errorf("%s: expected forbidden import failure, got matched=%v problems=%q", tc.name, matched, problems)
+			}
+		}
+	})
+
+	t.Run("rejects nested go.mod inside extension", func(t *testing.T) {
+		root := newValidRoot(t, "sample")
+		writeFile(t, root, "extensions/sample/sub/go.mod", "module example.com/hidden\n\ngo 1.25.0\n")
+		matched, problems := validateServerExtensionReplace(goBin, root, extensions+"/sample", "./extensions/sample", "")
+		if !matched || len(problems) == 0 {
+			t.Fatalf("expected nested go.mod failure, got matched=%v problems=%q", matched, problems)
+		}
+	})
+
+	if runtime.GOOS != "windows" {
+		t.Run("rejects symlink inside extension or symlinked extension dir", func(t *testing.T) {
+			root := newValidRoot(t, "sample")
+			outside := t.TempDir()
+			writeFile(t, outside, "evil.go", "package sample\n")
+			if err := os.Symlink(filepath.Join(outside, "evil.go"), filepath.Join(root, "extensions", "sample", "link.go")); err != nil {
+				t.Fatal(err)
+			}
+			matched, problems := validateServerExtensionReplace(goBin, root, extensions+"/sample", "./extensions/sample", "")
+			if !matched || len(problems) == 0 {
+				t.Fatalf("expected file symlink failure, got matched=%v problems=%q", matched, problems)
+			}
+
+			root2 := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root2, "extensions"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "real")
+			writeFile(t, target, "go.mod", "module "+extensions+"/sample\n\ngo 1.25.0\n")
+			if err := os.Symlink(target, filepath.Join(root2, "extensions", "sample")); err != nil {
+				t.Fatal(err)
+			}
+			matched, problems = validateServerExtensionReplace(goBin, root2, extensions+"/sample", "./extensions/sample", "")
+			if !matched || len(problems) == 0 {
+				t.Fatalf("expected dir symlink failure, got matched=%v problems=%q", matched, problems)
+			}
+		})
+	}
 }

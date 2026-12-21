@@ -285,7 +285,7 @@ func review10BlockingKBStartLegacy(t *testing.T, mutate func(*inboxHub, *InboxIt
 	it.ReplyClassifiedOf, it.ReplyPolicyRev = replyPolicyContentVersion(it), "test-v1"
 	h.Service.inbox.items[it.ID] = it
 	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
-	h.Service.hub = blocking
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	var configReads atomic.Int32
 	h.in.configHook = func() {
 		if configReads.Add(1) == 2 {
@@ -356,7 +356,7 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHelloLegacySchema(t *tes
 	h.Service.inbox.mu.Unlock()
 	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
 	blocking.armed.Store(true)
-	h.Service.hub = blocking
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	before := len(h.f.sentToAgents())
 	done := make(chan struct{})
 	go func() {
@@ -678,7 +678,7 @@ func review10BlockingKBStart(t *testing.T, mutate func(*inboxHub, *InboxItem)) {
 	}
 	h.Service.inbox.items[it.ID] = it
 	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
-	h.Service.hub = blocking
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	var configReads atomic.Int32
 	h.in.configHook = func() {
 		if configReads.Add(1) == 2 {
@@ -746,7 +746,7 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHello(t *testing.T) {
 	h.Service.inbox.mu.Unlock()
 	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
 	blocking.armed.Store(true)
-	h.Service.hub = blocking
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	before := len(h.f.sentToAgents())
 	done := make(chan struct{})
 	go func() {

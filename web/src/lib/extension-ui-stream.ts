@@ -311,7 +311,8 @@ type Slot = { key: string; action: Action; event: "press" | "change" | "submit" 
 export function nativeStreamSlots(s: UIStreamSnapshot): Slot[] {
   const out: Slot[] = [];
   // Event slots belong to native surfaces; Action.submit only controls value collection.
-  const add = (k: string, a: Action | undefined, event: Slot["event"] = "press") => { if (a) out.push({ key: k, action: a, event }); };
+  // UI v18 local copy actions never trigger stream RPC callbacks.
+  const add = (k: string, a: Action | undefined, event: Slot["event"] = "press") => { if (a && !a.copy) out.push({ key: k, action: a, event }); };
   for (const top of [s.view.search, s.view.filter, s.view.tabs]) add(s.root_key, top?.action, "change");
   for (const b of s.view.review?.buttons ?? []) add(s.root_key, b.action, "submit");
   add(s.root_key, s.view.review?.discard);

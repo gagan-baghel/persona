@@ -1,14 +1,5 @@
-// Package reviewgate holds the pure acceptance-gate rule that lets a space conversation which dispatched and
-// consumed a read-only research task close it with a bare task_review accepted, without forcing an owner-only
-// user_check card.
-//
-// The rule is deliberately narrow and is the space dispatcher-consumed path:
-// the reviewing conversation must be the task's Origin (the party that dispatched it), it must be a space
-// conversation (a delegated workbench whose cards settle on its custody chain and do not notify the owner by
-// design), the task must be read-only/result-only, and the review must record the evidence it verified. The
-// owner's main conversation and ordinary chats keep the visible-result delivery proof in
-// supervise_owner_result.go (#15566/#17728); active owner decisions, personal-verification state, Inbox groups,
-// owner-returned criteria and PR/deploy delivery gates are enforced by the surrounding review flow.
+// Package reviewgate checks evidence for read-only results consumed within a space.
+// The caller enforces ledger authority, group delivery, owner decisions and work settlement.
 //
 //persona:layer library
 package reviewgate
@@ -25,7 +16,7 @@ func CanCloseSpaceConsumedReadonly(reviewerIsOrigin, reviewerInSpace, readonly, 
 	return reviewerIsOrigin && reviewerInSpace && readonly && hasReviewEvidence
 }
 
-// CanCloseSpaceReadonlyResult is the full read-only-result gate the root owner-result check evaluates from its gathered facts:
+// CanCloseSpaceReadonlyResult checks the original dispatcher's evidence:
 // the reviewing conversation is a non-empty space track, it is the task's Origin, the assignment is read-only, and
 // the conclusion carries a non-empty reason or note as the verified evidence. Main and ordinary chats fail the space
 // part and keep the visible-result delivery proof in the root flow (#15566/#17728).
@@ -35,4 +26,27 @@ func CanCloseSpaceReadonlyResult(space string, inSpace, reviewerIsOrigin, readon
 	}
 	hasEvidence := strings.TrimSpace(reason) != "" || strings.TrimSpace(note) != ""
 	return CanCloseSpaceConsumedReadonly(reviewerIsOrigin, true, readonly, hasEvidence)
+}
+
+// CanCloseSpaceGovernedReadonlyResult preserves the dispatcher's gate and extends it to the
+// active space supervisor only while it supervises this task from the same known space.
+// Adoption never overrides an explicit request to deliver the result to the owner.
+func CanCloseSpaceGovernedReadonlyResult(
+	reviewerSpace string, reviewerInSpace, reviewerIsOrigin bool,
+	reviewerIsSpaceSupervisor, reviewerSupervisesTask bool,
+	originSpace string, originSpaceKnown, readonly, explicitHumanAudience bool,
+	reason, note string,
+) bool {
+	space := strings.TrimSpace(reviewerSpace)
+	if !reviewerInSpace || space == "" || !readonly {
+		return false
+	}
+	if strings.TrimSpace(reason) == "" && strings.TrimSpace(note) == "" {
+		return false
+	}
+	if reviewerIsOrigin {
+		return true
+	}
+	return !explicitHumanAudience && reviewerIsSpaceSupervisor && reviewerSupervisesTask &&
+		originSpaceKnown && strings.TrimSpace(originSpace) == space
 }

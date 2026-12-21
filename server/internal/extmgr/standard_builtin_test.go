@@ -15,10 +15,12 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/builtinext"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr/storage"
 	"github.com/nwverse/persona/server/internal/extmgr/testdata/standard"
+	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
@@ -75,6 +77,72 @@ func TestStandardBuiltinDefaults(t *testing.T) {
 	}
 	if installed := registry.Get(standardID); installed == nil || installed.Record.Enabled || !registry.CanHandoffBuiltin(standardID) {
 		t.Fatal("a standard built-in should start disabled and allow official handoff")
+	}
+}
+
+func TestStandardBuiltinKeepsPreexistingMarketInstall(t *testing.T) {
+	standards := builtinext.StandardExtensions(moduleswitch.Set{})
+	for _, id := range []string{githubwire.ID, mailID} {
+		t.Run(id, func(t *testing.T) {
+			i := slices.IndexFunc(standards, func(desc builtinext.StandardExtension) bool { return desc.Module == id })
+			if i < 0 {
+				t.Skip("the standard built-in is absent from this build")
+			}
+			h := newTestManager(t)
+			off := slices.DeleteFunc(h.modules().IDs(), func(module string) bool { return module == id })
+			h.SyncModules(moduleswitch.Off(off...))
+			store := newExtensionStore()
+			h.store = store
+			h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h)
+			h.extensions.reg = extension.NewRegistry(h.extensions.root, store, nil, h.build.Number)
+			h.extensions.reg.TriageRulesExempt = func(m *extension.Manifest, _ extension.Source, official bool) bool {
+				return official && githubHandoff(m)
+			}
+			key := newMarketKey(t)
+			useOfficialMarket(t, "github:example/plugins", key.text)
+			manifest, err := extension.Parse(standards[i].Manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest.Runtime.Command = extension.Command{Path: id} // signedProvider writes the program as <id>
+			raw, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Install into an empty registry to reproduce a package installed before the built-in was available.
+			installed := signedProvider(t, h, key, id, "0.5.7", raw)
+			market, ok := h.moduleMarket(t.Context(), extension.FromMarket(installed.Record.Origin))
+			if !ok || installed.Record.VerifiedProvenance(market) != extension.OfficialSigned() || installed.Record.BuiltinPredecessor {
+				t.Fatal("expected an independent installation verified by the official market")
+			}
+
+			h.connectors = connector.NewRegistry(nil)
+			h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h)
+			h.extensions.sandboxes.noDefault = true
+			h.attachExtensions(t.Context())
+			if hp := h.extensions.get(id); hp != nil {
+				t.Cleanup(hp.stop)
+			}
+			t.Cleanup(func() { h.connectors.RemoveAndWait(id) })
+			got := h.extensions.reg.SnapshotExact(id)
+			if got == nil {
+				t.Fatal("installation missing after startup")
+			}
+			if got.Record.Source != extension.SourceInstalled || got.Record.Version != installed.Record.Version ||
+				!got.Record.Enabled || got.Problem != "" {
+				t.Fatalf("loaded %s %s with enabled=%v and problem %q, want the enabled market installation",
+					got.Record.Source, got.Record.Version, got.Record.Enabled, got.Problem)
+			}
+			if got.Record.BuiltinPredecessor || !got.Record.InstalledAt.Equal(installed.Record.InstalledAt) {
+				t.Fatal("startup turned the independent installation into a built-in successor")
+			}
+			if _, err := h.extensions.reg.Rollback(t.Context(), id, "owner"); !errors.Is(err, extension.ErrNoRollback) {
+				t.Fatalf("independent package acquired a rollback target: %v", err)
+			}
+			if id == githubwire.ID {
+				checkModuleConnectorCatalog(t, h, id, extension.SourceInstalled)
+			}
+		})
 	}
 }
 
@@ -308,6 +376,22 @@ func TestStandardBuiltinLifecycle(t *testing.T) {
 		storageExpectCode(t, err, extension.CodePermissionDenied)
 	}
 	check(extension.SourceBuiltin, "1.0.0:fresh", "before", "before")
+	t.Run("ProcessGeneration", func(t *testing.T) {
+		proc := manager.extensions.get(standardID).proc
+		release := proc.Hold()
+		defer release()
+		before, ok := BindInstallation(t.Context(), manager, standardID)
+		if !ok || !before.Current(t.Context()) {
+			t.Fatal("running installation did not bind")
+		}
+		generation := proc.Generation()
+		proc.Restart()
+		waitLong(t, "replacement process", func() bool { return proc.Generation() > generation })
+		after, ok := BindInstallation(t.Context(), manager, standardID)
+		if !ok || !after.Current(t.Context()) || !before.SamePackage(after) || before.Current(t.Context()) {
+			t.Fatal("restart must invalidate only the original binding")
+		}
+	})
 	if os.Getenv(dbtest.Env) != "" {
 		t.Run("PostgresRunFence", func(t *testing.T) {
 			replacement := newTestManagerWithModules(t, moduleswitch.Set{})

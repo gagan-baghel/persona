@@ -1,5 +1,8 @@
 Example ownerがソースで返信しました（original reply）。
 
-現在の状態を確認し、解決済みなら inbox_suggest で conclusion（outcome done）。相手待ちなら recap と follow だけを渡します（kind はなし。follow に待つ相手、次の手順、再確認時刻を示す）。新たな提案は不要です。
+現在の状態を確認し、次のいずれかで inbox_suggest を呼びます：
+- 完全に解決済み（会話も後続対応も完了、または personal_todo_list / task_list で既に追跡中）：conclusion（outcome done）を提出します。
+- 相手や外部の進展待ち（Example ownerやアシスタントに追加の対応は不要）：recap と follow だけを渡します（kind はなし。follow に待つ相手、次の手順、再確認時刻を示す。重複する返信案は作らない）。
+- 今すぐの返信は不要でも、Example ownerやアシスタントに外部対応や後続作業が残っている：done にせず、まず読み取り専用の personal_todo_list / task_list で重複がないか確認したうえで、todo（関連リンクがあれば添付）や handoff / agent を提出します（既存の未確認の非返信提案がそのまま有効なら recap のみで維持できます）。Example ownerの返信後に相手から新たな返答が届いて改めて返信が必要な場合は、その新着メッセージに通常どおり対応してください。
 
 このターンで Agent の起動、送信、他人に見える操作の直接実行はできません。調査は読み取り専用ツールだけで行い、提案はExample ownerが確認した後にプログラムが実行します。

@@ -38,7 +38,7 @@ export function AgentFilterMenu({ anchor, filters, onChange, facets, count, chat
 
   const menuItems = (): MenuItem[] => {
     const back: MenuItem =
-      // ui-placement-ok: submenu back navigation inside projected filter menu
+      // submenu back navigation inside projected filter menu
       { key: "back", label: t("sidebar.back"), keepOpen: true, onSelect: () => setPage("root") };
     if (showFilters && page === "scope") {
       return [
@@ -52,7 +52,7 @@ export function AgentFilterMenu({ anchor, filters, onChange, facets, count, chat
           keepOpen: true,
           onSelect: () => onChange({ ...filters, scope: sc.key as SearchScope }),
         })),
-        // ui-placement-ok: projected core/agents.directory-filters search-as-code option
+        // projected core/agents.directory-filters search-as-code option
         {
           key: "search-as-code",
           label: t("lib-agent-filter.search_as_code"),
@@ -69,7 +69,7 @@ export function AgentFilterMenu({ anchor, filters, onChange, facets, count, chat
       const set = (next: string[]) => onChange({ ...filters, [page]: next });
       return [
         back,
-        // ui-placement-ok: projected core/agents.directory-filters facet clear option
+        // projected core/agents.directory-filters facet clear option
         { key: "__all__", label: t("lib-agent-filter.all"), divider: true, checked: selected.length === 0, keepOpen: true, onSelect: () => set([]) },
         ...options.map((o) => ({
           key: o.id,
@@ -96,9 +96,9 @@ export function AgentFilterMenu({ anchor, filters, onChange, facets, count, chat
     return [
       ...(showFilters
         ? [
-            // ui-placement-ok: projected core/agents.directory-filters scope submenu
+            // projected core/agents.directory-filters scope submenu
             { key: "scope", label: t("lib-agent-filter.search_in"), hint: t(activeScope.labelKey), submenu: true, onSelect: () => setPage("scope") },
-            // ui-placement-ok: projected core/agents.directory-filters pinned toggle
+            // projected core/agents.directory-filters pinned toggle
             {
               key: "pinned",
               label: t("lib-agent-filter.filter_pinned"),
@@ -112,13 +112,13 @@ export function AgentFilterMenu({ anchor, filters, onChange, facets, count, chat
         : []),
       ...(showStyle
         ? [
-            // ui-placement-ok: projected core/agents.directory-style view toggle
+            // projected core/agents.directory-style view toggle
             { key: "chat-list", label: t("lib-agent-filter.chat_list_view"), divider: showFilters, checked: chatList, onSelect: onToggleChatList },
           ]
         : []),
       ...(showFilters && count > 0
         ? [
-            // ui-placement-ok: projected core/agents.directory-filters reset action
+            // projected core/agents.directory-filters reset action
             { key: "reset", label: t("lib-agent-filter.reset_filters"), divider: true, onSelect: () => onChange(resetOf(filters)) },
           ]
         : []),
@@ -126,7 +126,7 @@ export function AgentFilterMenu({ anchor, filters, onChange, facets, count, chat
   };
 
   return (
-    // ui-placement-ok: menu for projected core/agents.directory-filters and directory-style
+    // menu for projected core/agents.directory-filters and directory-style
     <Menu anchor={anchor} onClose={onClose} beforeBackClose={beforeBackClose} align="right" width={220} header={t("lib-agent-filter.filter")} items={menuItems()} />
   );
 }

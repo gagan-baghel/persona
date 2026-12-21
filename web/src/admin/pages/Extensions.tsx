@@ -252,7 +252,7 @@ function ExtensionRow({
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <span className="truncate text-[13.5px] font-medium text-ink">{p.name}</span>
-              {p.version && <span className="font-mono text-[11.5px] text-ink-3">{p.version}</span>}
+              {p.version && <span className="font-mono text-submeta text-ink-3">{p.version}</span>}
               {p.attached?.version && <Tag tone="red">{t("admin-logic.ext_program_version", { version: p.attached.version })}</Tag>}
               <Tag tone={p.source === "installed" ? "accent" : "gray"}>{extensionSourceLabel(p.source)}</Tag>
               {sig && (
@@ -261,7 +261,7 @@ function ExtensionRow({
                 </Tag>
               )}
             </span>
-            <span className="mt-1 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
+            <span className="mt-1 flex min-w-0 items-center gap-1.5 text-submeta text-ink-3">
               <Dot tone={st.tone} pulse={p.status === "starting"} />
               <span className="whitespace-nowrap">{st.label}</span>
               {p.description && (
@@ -312,15 +312,15 @@ function ExtensionRow({
           </button>
         </div>
       </div>
-      {p.error && <p className="mt-2 ml-12 text-[12px] leading-relaxed text-red">{p.error}</p>}
+      {p.error && <p className="mt-2 ml-12 text-label leading-relaxed text-red">{p.error}</p>}
       {p.needs_setup && p.needs_setup.length > 0 && (
-        <p className="mt-2 ml-12 text-[12px] leading-relaxed text-orange">{t("admin-pages-extensions.needs_setup", { items: p.needs_setup.join(t("admin-pages-extensions.list_sep")) })}</p>
+        <p className="mt-2 ml-12 text-label leading-relaxed text-orange">{t("admin-pages-extensions.needs_setup", { items: p.needs_setup.join(t("admin-pages-extensions.list_sep")) })}</p>
       )}
       <Collapse open={open} lazy>
         <div className="mt-3 ml-12 grid min-w-0 gap-3 pr-px pb-px">
           {p.permissions.length > 0 && <Permissions lines={p.permissions} title={t("admin-pages-extensions.can")} />}
           <NetworkBlock p={p} onChanged={onChanged} linked={linked} />
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[12px]">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-label">
             {extensionRunNote(p) && <Meta label={t("admin-pages-extensions.now")}>{extensionRunNote(p)}</Meta>}
             {contributes.length > 0 && <Meta label={t("admin-pages-extensions.provides")}>{contributes.map(([point, ids]) => t("admin-pages-extensions.provides_item", { point: pointLabel(point), ids: ids.join(t("admin-pages-extensions.list_sep")) })).join(t("admin-pages-extensions.group_sep"))}</Meta>}
             {rollbackTargetVersion(p) && <Meta label={t("admin-pages-extensions.previous_version")} mono>{rollbackTargetVersion(p)}</Meta>}
@@ -339,7 +339,7 @@ function ExtensionRow({
             {p.read_only && <Meta label={t("admin-pages-extensions.changes")}>{t("admin-pages-extensions.changes_hub_json")}</Meta>}
           </dl>
           {p.warnings?.map((w) => (
-            <p key={w} className="flex items-start gap-1.5 text-[12px] leading-relaxed text-orange">
+            <p key={w} className="flex items-start gap-1.5 text-label leading-relaxed text-orange">
               <AdminIcon name="alert" size={13} className="mt-0.5 shrink-0" />
               {w}
             </p>
@@ -355,7 +355,7 @@ function Meta({ label, children, mono }: { label: string; children: React.ReactN
   return (
     <>
       <dt className="whitespace-nowrap text-ink-3">{label}</dt>
-      <dd className={cx("min-w-0 break-all text-ink-2", mono && "font-mono text-[11.5px]")}>{children}</dd>
+      <dd className={cx("min-w-0 break-all text-ink-2", mono && "font-mono text-submeta")}>{children}</dd>
     </>
   );
 }
@@ -481,33 +481,33 @@ function InstallDialog({ open, upgrade, uploadMost, onClose, onDone }: { open: b
       ) : (
         <div className="grid gap-3">
           {upgrade && (
-            <p className="text-[12.5px] leading-relaxed text-ink-2">
+            <p className="text-tree-row leading-relaxed text-ink-2">
               {tRich("admin-pages-extensions.upgrade_intro", { version: <span className="font-mono text-ink">{upgrade.version}</span> })}
             </p>
           )}
           <Segmented value={way} options={WAYS} onChange={(w) => (setWay(w), setError(""))} label={t("admin-pages-extensions.where_from")} />
           {way === "upload" ? (
             <div>
-              <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("admin-pages-extensions.package")}</span>
+              <span className="mb-1 block text-label font-medium text-ink-2">{t("admin-pages-extensions.package")}</span>
               <div className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2.5 shadow-hairline">
                 <Button onClick={() => input.current?.click()}>
                   <AdminIcon name="upload" size={13} />
                   {t("admin-pages-extensions.choose_file")}
                 </Button>
-                <span className={cx("min-w-0 flex-1 truncate text-[12.5px]", file ? "text-ink" : "text-ink-3")}>{file ? `${file.name} · ${bytes(file.size)}` : t("admin-pages-extensions.no_file")}</span>
+                <span className={cx("min-w-0 flex-1 truncate text-tree-row", file ? "text-ink" : "text-ink-3")}>{file ? `${file.name} · ${bytes(file.size)}` : t("admin-pages-extensions.no_file")}</span>
                 <input ref={input} type="file" accept=".tar.gz,.tgz,.zip,application/gzip,application/zip" hidden onChange={(e) => (setFile(e.target.files?.[0] ?? null), (e.target.value = ""))} />
               </div>
-              <span className={cx("mt-1 block text-[11.5px] leading-relaxed", fileProblem ? "text-red" : "text-ink-3")}>
+              <span className={cx("mt-1 block text-submeta leading-relaxed", fileProblem ? "text-red" : "text-ink-3")}>
                 {fileProblem || t("admin-pages-extensions.upload_hint", { mb: Math.floor(uploadMost / (1 << 20)) || 200 })}
               </span>
             </div>
           ) : (
             <Field key={way} label={WAY_FIELD[way].label} value={value} onChange={setValue} placeholder={WAY_FIELD[way].placeholder} mono autoFocus error={value.trim() ? typed : ""} hint={WAY_FIELD[way].hint} />
           )}
-          {error && <p className="text-[12.5px] leading-relaxed text-red">{error}</p>}
+          {error && <p className="text-tree-row leading-relaxed text-red">{error}</p>}
         </div>
       )}
-      {preview && error && <p className="mt-3 text-[12.5px] leading-relaxed text-red">{error}</p>}
+      {preview && error && <p className="mt-3 text-tree-row leading-relaxed text-red">{error}</p>}
     </Dialog>
   );
 }
@@ -549,10 +549,10 @@ function RollBackDialog({ extension, onClose, onDone }: { extension: AdminExtens
         </>
       }
     >
-      <p className="text-[12.5px] leading-relaxed text-ink-2">
+      <p className="text-tree-row leading-relaxed text-ink-2">
         {tRich("admin-pages-extensions.roll_back_detail", { from: <span className="font-mono text-ink">{extension?.version}</span>, to: <span className="font-mono text-ink">{target}</span> })}
       </p>
-      {error && <p className="mt-2 text-[12.5px] text-red">{error}</p>}
+      {error && <p className="mt-2 text-tree-row text-red">{error}</p>}
     </Dialog>
   );
 }
@@ -597,24 +597,24 @@ function UninstallDialog({ extension, onClose, onDone }: { extension: AdminExten
       }
     >
       {warnings ? <div role="status">
-        <p className="text-[12.5px] leading-relaxed text-ink-2">{t("settings-extensionmarket.uninstalled_warnings")}</p>
+        <p className="text-tree-row leading-relaxed text-ink-2">{t("settings-extensionmarket.uninstalled_warnings")}</p>
         <ul className="mt-3 space-y-2">
-          {warnings.map((warning, index) => <li key={index} className="rounded-control bg-orange-tint px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap break-all text-orange">{warning}</li>)}
+          {warnings.map((warning, index) => <li key={index} className="rounded-control bg-orange-tint px-3 py-2 text-tree-row leading-relaxed whitespace-pre-wrap break-all text-orange">{warning}</li>)}
         </ul>
       </div> : <>
-      <p className="text-[12.5px] leading-relaxed text-ink-2">
+      <p className="text-tree-row leading-relaxed text-ink-2">
         {t("admin-pages-extensions.uninstall_detail")}
       </p>
       <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-control bg-inset px-3 py-2.5 shadow-hairline">
         <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} className="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)]" />
         <span className="min-w-0">
-          <span className="block text-[12.5px] font-medium text-ink">{t("admin-pages-extensions.keep_data")}</span>
-          <span className="mt-0.5 block text-[11.5px] leading-relaxed text-ink-3">
+          <span className="block text-tree-row font-medium text-ink">{t("admin-pages-extensions.keep_data")}</span>
+          <span className="mt-0.5 block text-submeta leading-relaxed text-ink-3">
             {tRich("admin-pages-extensions.keep_data_detail", { path: <span className="font-mono break-all">~/.persona/extensions/data/{extension?.id}/</span> })}
           </span>
         </span>
       </label>
-      {error && <p className="mt-2 text-[12.5px] text-red">{error}</p>}
+      {error && <p className="mt-2 text-tree-row text-red">{error}</p>}
       </>}
     </Dialog>
   );

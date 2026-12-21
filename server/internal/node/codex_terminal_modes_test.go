@@ -1,8 +1,9 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,21 +15,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // Model and effort of a Codex on the terminal route (codex_terminal_modes.go), against a fake herdr whose Codex answers
 // a typed /model the way Codex 0.169 does: thread_settings_applied in its rollout, or its refusal on the screen.
-
-// cxModelsCache is the Codex home's models_cache.json in these tests: gpt-a takes low to high, gpt-b low, medium and
-// max (low its default), gpt-c no level at all.
-const cxModelsCache = `{"models":[
-{"slug":"gpt-a","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]},
-{"slug":"gpt-b","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"max"}]},
-{"slug":"gpt-c","supported_reasoning_levels":[]}]}`
 
 // cxTerminalNode is codexNode's Codex on the terminal route, its session started by Codex version, running model at
 // effort (its rollout's turn_context), with cxModelsCache in its home and an empty box on the screen.
@@ -48,18 +44,6 @@ func cxTerminalNode(t *testing.T, status, version, model, effort string) (*Node,
 	}
 	f.setScreen(cxPane, cxEmpty)
 	return n, f, path
-}
-
-// cxSettingsLine is the thread_settings_applied Codex writes when it applies model and effort ("" effort: null).
-func cxSettingsLine(model, effort string) string {
-	var e any
-	if effort != "" {
-		e = effort
-	}
-	b, _ := json.Marshal(map[string]any{"timestamp": time.Now().UTC().Format(time.RFC3339Nano), "type": "event_msg",
-		"payload": map[string]any{"type": "thread_settings_applied", "thread_id": cxID,
-			"thread_settings": map[string]any{"model": model, "reasoning_effort": e, "approval_policy": "on-request"}}})
-	return string(b)
 }
 
 // cxModelAnswers makes the Codex in cxPane, running model, take a typed /model as Codex 0.169 does: the settings it
@@ -482,59 +466,8 @@ func TestCodexTerminalModesRefused(t *testing.T) {
 	})
 }
 
-func TestCodexModelArgsCommand(t *testing.T) {
-	for _, c := range []struct{ model, effort, want string }{
-		{"gpt-6.2-astra", "high", "/model gpt-6.2-astra --reasoning=high"},
-		{"", "ultra", "/model --reasoning=ultra"},
-		{"acme/gpt-5-pro", "", "/model acme/gpt-5-pro"},
-		{"gpt-5.1", "none", "/model gpt-5.1 --reasoning=none"}, // a model's own level beyond Codex's settings list
-	} {
-		if got, err := codexModelArgsCommand(c.model, c.effort); err != nil || got != c.want {
-			t.Errorf("%q %q: %q %v", c.model, c.effort, got, err)
-		}
-	}
-	for _, c := range [][2]string{{"", ""}, {"gpt x", ""}, {"--reasoning=high", ""}, {"gpt-a", "x-high"}, {"gpt-a", "High"}, {"gpt-a", "high --speed=fast"}} {
-		if got, err := codexModelArgsCommand(c[0], c[1]); err == nil {
-			t.Errorf("%q %q made %q", c[0], c[1], got)
-		}
-	}
-}
-
 // Codex's refusals as 0.169 to 0.171 print them, each only when it is new on the screen (one more copy than before
 // counts), at the start of its line and about what was typed.
-func TestCodexModelArgsOutcome(t *testing.T) {
-	box := "\n› Ask Codex to do anything\n\n  GPT-6.2-Astra medium · ~/project\n"
-	for _, c := range []struct {
-		name, before, after, model, effort string
-		code, words                        string
-	}{
-		{"model", box, "■ Model 'gpt-9' is unavailable. Use /model to see available models." + box, "gpt-9", "", proto.CodeModesCodexRefused, "Model 'gpt-9' is unavailable. Use /model to see available models."},
-		{"level", box, "■ Reasoning level 'ultra' is unavailable for gpt-6.2-sol. Available: low, medium." + box, "gpt-6.2-sol", "ultra", proto.CodeModesCodexRefused, "Reasoning level 'ultra' is unavailable for gpt-6.2-sol. Available: low, medium."},
-		{"account list", box, "■ Your ChatGPT model list doesn't include `gpt-9`. Check the spelling or use /model to choose another model." + box, "gpt-9", "", proto.CodeModesCodexRefused, "Your ChatGPT model list doesn't include `gpt-9`. Check the spelling or use /model to choose another model."},
-		{"reserve", box, "■ Model arguments are unavailable while using Reserve. Use /model to adjust effort." + box, "", "high", proto.CodeModesCodexRefused, "Model arguments are unavailable while using Reserve. Use /model to adjust effort."},
-		{"starting", box, "■ Session is still starting; try /model again in a moment." + box, "", "high", "", "Session is still starting; try /model again in a moment."},
-		{"changed", box, "• Model changed to gpt-6.2-astra high for this session only" + box, "", "high", "", ""},
-		{"an earlier answer", "■ Model 'gpt-9' is unavailable. Use /model to see available models." + box, "■ Model 'gpt-9' is unavailable. Use /model to see available models." + box, "gpt-9", "", "", ""},
-		{"busy", box, "■ '/model' is disabled while a task is in progress." + box, "", "high", proto.CodeModesCodexRefused, "'/model' is disabled while a task is in progress."},
-		{"the same answer again", "■ Model 'gpt-9' is unavailable. Use /model to see available models." + box, "■ Model 'gpt-9' is unavailable. Use /model to see available models.\n\n■ Model 'gpt-9' is unavailable. Use /model to see available models." + box, "gpt-9", "", proto.CodeModesCodexRefused, "Model 'gpt-9' is unavailable. Use /model to see available models."},
-		{"quoted mid-line", box, "• The tool said: Unexpected argument 'x'. Use '--reasoning=<level>' or '--speed=<tier>'." + box, "", "high", "", ""},
-		{"another model", box, "■ Model 'gpt-8' is unavailable. Use /model to see available models." + box, "gpt-9", "", "", ""},
-	} {
-		err := codexTerminalOutcome(c.before, c.after, codexTerminalSettings{model: c.model, effort: c.effort})
-		var starting codexStarting
-		switch {
-		case c.words == "" && err != nil:
-			t.Errorf("%s: %v", c.name, err)
-		case c.words != "" && (err == nil || err.Error() != c.words):
-			t.Errorf("%s: %v", c.name, err)
-		case c.code != "" && refusalCode(err) != c.code:
-			t.Errorf("%s: code %q", c.name, refusalCode(err))
-		case c.words != "" && c.code == "" && !errors.As(err, &starting):
-			t.Errorf("%s: not a retry: %v", c.name, err)
-		}
-	}
-}
-
 // Only Codex's record written after the typing counts, and only with the values typed; a level alone matches whatever
 // model, a model alone whatever level.
 func TestCodexSettingsRecorded(t *testing.T) {
@@ -560,25 +493,13 @@ func TestCodexSettingsRecorded(t *testing.T) {
 	}
 }
 
-func TestCodexHomeOf(t *testing.T) {
-	home := filepath.Join("/tmp", "h", ".codex")
-	if got := codexHomeOf(filepath.Join(home, "sessions", "2026", "11", "21", "rollout-x.jsonl")); got != home {
-		t.Errorf("home %q", got)
-	}
-	if got := codexHomeOf(filepath.Join(home, "archived_sessions", "rollout-x.jsonl")); got != "" {
-		t.Errorf("an archived rollout's home %q", got)
-	}
-}
-
 // resetCodexVersionTestHooks resets the process-lookup and binary-version test seams and cache between tests.
 func resetCodexVersionTestHooks(t *testing.T) {
 	t.Helper()
 	oldExec, oldArgv, oldRun := codexProcessExecPath, codexProcessArgv, codexRunVersion
 	oldTimeout, oldRetry := codexBinaryVersionTimeout, codexBinaryVersionRetry
 	clearCache := func() {
-		codexBinaryVersions.Lock()
-		codexBinaryVersions.byPath = map[string]codexBinaryVersionEntry{}
-		codexBinaryVersions.Unlock()
+		codexdiscovery.ResetBinaryVersionCache()
 	}
 	clearCache()
 	t.Cleanup(func() {
@@ -595,6 +516,9 @@ func writeFakeCodexBin(t *testing.T, path, body string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if strings.HasPrefix(body, "#!") {
+		return fakeexe.Write(t, path, body) // <path>.exe on Windows (#32726)
 	}
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)

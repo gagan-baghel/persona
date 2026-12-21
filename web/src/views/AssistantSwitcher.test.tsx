@@ -33,7 +33,7 @@ import { connect, flushPushes, getState, reset } from "../lib/store";
 import type { Interaction, Session } from "../lib/types";
 import { loadPages } from "../lib/lazy-page";
 import { AssistantSwitcher } from "./AssistantSwitcher";
-import type { NavPage } from "./Sidebar";
+import type { NavPage } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // New assistant and the install code are lazy dialogs: their chunk is loaded before the clicks that open them
@@ -456,13 +456,14 @@ describe("the sidebar's assistant switcher", () => {
     expect(rows().some((r) => r.textContent === "新建助手")).toBe(false);
   });
 
-  it("fades an offline assistant's whole row, which can still be picked", async () => {
+  it("fades only the avatar of an offline assistant, which can still be picked", async () => {
     await render();
     await open();
-    expect(row("家里").className).toContain("opacity-55");
-    expect(row("家里").querySelector("[data-assistant-avatar]")?.className).not.toContain("opacity");
-    expect(row("工作").className).not.toContain("opacity-55");
-    expect(row("测试").className).not.toContain("opacity-55"); // installing: its own line says so
+    expect(row("家里").className).not.toContain("opacity-55");
+    expect(row("家里").className).toContain("text-ink-2");
+    expect(row("家里").querySelector("[data-assistant-avatar]")?.className).toContain("opacity-55");
+    expect(row("工作").querySelector("[data-assistant-avatar]")?.className).not.toContain("opacity-55");
+    expect(row("测试").querySelector("[data-assistant-avatar]")?.className).not.toContain("opacity-55"); // installing: its own line says so
     await choose("家里");
     expect(shownManager()).toBe("m-2");
   });

@@ -10,7 +10,7 @@ import (
 // ValidateImagePathSyntax enforces strict syntactic path hygiene before any path is stored or
 // read: no NUL/control characters, no URL schemes, no home-directory "~" expansion, no ".."
 // traversal segments across "/" or "\", and only supported raster image extensions
-// (.png, .jpg, .jpeg, .webp, .gif). It is pure and performs no filesystem access.
+// (.png, .jpg, .jpeg, .webp, .gif, .bmp). It is pure and performs no filesystem access.
 func ValidateImagePathSyntax(raw string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
@@ -42,9 +42,9 @@ func ValidateImagePathSyntax(raw string) (string, error) {
 		}
 	}
 	switch strings.ToLower(path.Ext(p)) {
-	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
 	default:
-		return "", errors.New("path must reference a PNG, JPEG, WebP, or GIF image")
+		return "", errors.New("path must reference a PNG, JPEG, WebP, GIF, or BMP image")
 	}
 	return p, nil
 }

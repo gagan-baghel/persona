@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -296,6 +298,7 @@ func TestAgyCompanionHostAwayIsRefused(t *testing.T) {
 }
 
 func TestAgyShellLauncherUsesDefaultHostAndRefusesCompanion(t *testing.T) {
+	skipPOSIXOnWindows(t, "shell launchers: scripts on PATH found by #! and the executable bit")
 	n, f, home := herdrNode(t)
 	fakeAgyModels(t, home)
 	wrapper := filepath.Join(home, "bin", "agy-wrapper")
@@ -365,6 +368,72 @@ func TestAgyShellLauncherUsesDefaultHostAndRefusesCompanion(t *testing.T) {
 	params["launcher"], params["host"] = "agy-managed", proto.HostAgy
 	if res, err := nodeCall(t, n, "session.start", params); err != nil || !strings.Contains(string(res), "agy-managed-session") {
 		t.Fatalf("managed companion start = %s, %v", res, err)
+	}
+}
+
+// A second Antigravity companion (an external companion.mjs with a runtime id and launcher of its own, a second agy
+// account) runs terminal-less agy sessions too: a start naming host agy with its launcher goes to it while the built-in
+// companion is connected, not launcher_incompatible (#32589). A runtime running agy that is no companion (Antigravity
+// Desktop declares no companion_source) is still refused there, and the built-in companion takes no foreign start.
+func TestAgyCompanionHostTakesExternalCompanionLauncher(t *testing.T) {
+	n, f, home := herdrNode(t)
+	fakeAgyModels(t, home)
+	n.logger = log.New(io.Discard, "", 0)
+	path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
+		t.Fatal(err)
+	}
+	dial := func(runtime, launcher, source, session string) *fakeRuntime {
+		hello := assistantRuntimeHello()
+		hello["runtime"], hello["agent"], hello["launcher"] = runtime, agyAgent, launcher
+		hello["launchers"] = []map[string]any{{"name": launcher, "agent": agyAgent}}
+		if source != "" {
+			hello["companion_source"] = source
+		}
+		rt := dialRuntime(t, n, hello)
+		rt.mu.Lock()
+		rt.answer = func(method string, _ json.RawMessage) (any, error) {
+			if method == "session.start" {
+				return map[string]any{"session": proto.Session{SessionID: session, Cwd: home, Status: proto.StatusIdle}}, nil
+			}
+			return map[string]any{"ok": true}, nil
+		}
+		rt.mu.Unlock()
+		return rt
+	}
+	builtin := dial(agyAgent, agyAgent, "builtin", "agy-builtin-session")
+	external := dial("agy-c", "agy-c", "external", "agy-c-session")
+	desktop := dial("agy-desktop", "agy-desktop", "", "agy-desktop-session")
+	if !n.agyRuntimeConnected() {
+		t.Fatal("the built-in companion is not connected")
+	}
+	start := func(launcher string) (json.RawMessage, error) {
+		return nodeCall(t, n, "session.start", map[string]any{"cwd": home, "launcher": launcher, "host": proto.HostAgy, "workspace_id": "w1"})
+	}
+	if res, err := start("agy-c"); err != nil || !strings.Contains(string(res), "agy-c-session") {
+		t.Fatalf("host agy with the external companion's launcher = %s, %v", res, err)
+	}
+	if starts := external.got("session.start"); len(starts) != 1 {
+		t.Fatalf("external companion starts = %s", starts)
+	}
+	if res, err := start(agyAgent); err != nil || !strings.Contains(string(res), "agy-builtin-session") {
+		t.Fatalf("host agy with the built-in launcher = %s, %v", res, err)
+	}
+	_, err := start("agy-desktop")
+	code, data := refusalOf(t, err)
+	if code != proto.CodeLauncherIncompatible || data["reason"] != "agy_companion_launcher_unsupported" || data["delivered"] != deliveredNone {
+		t.Fatalf("host agy with a non-companion runtime's launcher: %v, data %v", err, data)
+	}
+	if starts := desktop.got("session.start"); len(starts) != 0 {
+		t.Fatalf("a non-companion runtime took a host agy start: %s", starts)
+	}
+	if starts := builtin.got("session.start"); len(starts) != 1 {
+		t.Fatalf("built-in companion starts = %s, want only its own launcher's", starts)
+	}
+	if len(f.trace("tab.create")) != 0 || len(f.trace("pane.send_input")) != 0 {
+		t.Fatal("a host agy start reached the terminal")
 	}
 }
 

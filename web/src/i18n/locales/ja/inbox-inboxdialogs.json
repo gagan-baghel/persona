@@ -40,7 +40,5 @@
   "target_persona_sub": "Persona と新しいチャットを始める",
   "target_new_agent": "新規エージェント…",
   "target_new_agent_sub": "コンピュータ、フォルダ、モデルを選びます",
-  "last_time": "前回",
-  "last_gone": "前回のエージェントは終了済みのため、メインチャットへ送ります。",
-  "last_conversation_gone": "前回のチャットが利用できないため、メインチャットを選びました。"
+  "last_time": "前回"
 }

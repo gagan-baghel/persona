@@ -63,11 +63,11 @@ func (s *Service) rotateMainIfIdle(ctx context.Context, now time.Time, history *
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	watch := s.conversationsOut.watchRotation(ref.SessionID)
+	watch := s.conversationGuard.watchRotation(ref.SessionID)
 	if watch == nil {
 		return "", nil
 	}
-	defer s.conversationsOut.endRotation(watch)
+	defer s.conversationGuard.endRotation(watch)
 	row, ok := s.idleRotationSession(ctx, ref, now, policy.minutes)
 	if !ok {
 		return "", nil
@@ -95,7 +95,7 @@ func (s *Service) rotateMainIfIdle(ctx context.Context, now time.Time, history *
 	if err != nil || old == "" {
 		return old, err
 	}
-	s.conversationsOut.endRotation(watch) // delivery can proceed once the durable cutover is complete
+	s.conversationGuard.endRotation(watch) // delivery can proceed once the durable cutover is complete
 	finish, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), historyTimeout)
 	defer cancelFinish()
 	s.renameFormerMain(finish, ref.MachineID, old, prepared.handoff.Until)
@@ -175,7 +175,7 @@ func (s *Service) idleRotationSession(ctx context.Context, ref SessionRef, now t
 	}
 	if compacting || last.IsZero() || now.Sub(last) < time.Duration(minutes)*time.Minute ||
 		s.queuedFor(ref.SessionID) > 0 || s.meetingTurnNow(ref.MachineID, ref.SessionID) ||
-		s.hasPendingMainInteraction(ref.MachineID, ref.SessionID) {
+		s.autoCompact().HasPendingInteraction(ref.MachineID, ref.SessionID) {
 		return row, false
 	}
 	return row, true

@@ -28,12 +28,15 @@ import {
   type ModelProfiles as Profiles,
 } from "../../lib/model-profiles";
 import { namedLauncher, namesFromProviders, providerIdNote, providerTitle, type Named } from "../../lib/provider-names";
+import {
+  evaluateProfileBlocked, evaluateTierBlocked, providerToLauncherName, type LauncherFleetSummary,
+} from "../../lib/launcher-fleet-health";
 import { effortTitle } from "../../lib/session-actions";
 import { onHubEvent } from "../../lib/store";
 import { t } from "../../i18n";
-import { Button, Dialog, Loading, toast } from "../../ui/atoms";
+import { Button, Dialog, Loading, Pill, toast } from "../../ui/atoms";
 import { suggestProfileId, validateNewProfile } from "./model-profile-create";
-import { Group, Pill, Row, settingsInputClass } from "./SettingsParts";
+import { Group, Row, settingsInputClass } from "./SettingsParts";
 import { formatOrchestratorSummary, isOrchestratorModelId } from "../../lib/orchestrator-models";
 
 // Load the interactive profile editor only when the user chooses Edit, keeping Settings' initial chunk light.
@@ -262,6 +265,7 @@ export function ModelProfiles({
   manager,
   providers,
   purposes,
+  fleetHealth,
   rolesSupported = false,
   onChanged,
   onJump,
@@ -270,6 +274,7 @@ export function ModelProfiles({
   manager?: string;
   providers?: ModelProvider[];
   purposes?: ModelPurpose[];
+  fleetHealth?: ReadonlyMap<string, LauncherFleetSummary>;
   rolesSupported?: boolean;
   onChanged: () => void;
   onJump?: (target: string) => void;
@@ -286,6 +291,7 @@ export function ModelProfiles({
       context={context}
       providers={providers}
       purposes={purposes}
+      fleetHealth={fleetHealth}
       rolesSupported={rolesSupported}
       onChanged={onChanged}
       onJump={onJump}
@@ -300,6 +306,7 @@ function ModelProfilesForOwner({
   context,
   providers,
   purposes,
+  fleetHealth,
   rolesSupported,
   onChanged,
   onJump,
@@ -310,6 +317,7 @@ function ModelProfilesForOwner({
   context: string;
   providers?: ModelProvider[];
   purposes?: ModelPurpose[];
+  fleetHealth?: ReadonlyMap<string, LauncherFleetSummary>;
   rolesSupported: boolean;
   onChanged: () => void;
   onJump?: (target: string) => void;
@@ -1106,20 +1114,33 @@ function ModelProfilesForOwner({
           </Button>
         </Row>
       ) : (
-        profiles.map((p) => (
-          <Row key={p.id} label={p.name} hint={p.description} onClick={() => { setSelected(p.id); setEditing(false); setConfirmingApply(false); setConfirmingDelete(false); clearErrors(); }}>
-            {p.active && <Pill>{t("settings-modelprofiles.active")}</Pill>}
-            {!p.active && p.trial && (
-              <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">
-                {t("settings-modelprofiles.trial_summary", {
-                  days: p.trial.days,
-                  dispatches: p.trial.dispatches,
-                  would_switch: p.trial.would_switch,
-                })}
-              </span>
-            )}
-          </Row>
-        ))
+        profiles.map((p) => {
+          const healthState = fleetHealth ? evaluateProfileBlocked(p, fleetHealth) : "ok";
+          return (
+            <Row key={p.id} label={p.name} hint={p.description} onClick={() => { setSelected(p.id); setEditing(false); setConfirmingApply(false); setConfirmingDelete(false); clearErrors(); }}>
+              {healthState === "all_blocked" && (
+                <Pill tone="red" size="sm" data-profile-health="blocked">
+                  {t("settings-modelprofiles.channel_unavailable")}
+                </Pill>
+              )}
+              {healthState === "some_blocked" && (
+                <Pill tone="orange" size="sm" data-profile-health="partial">
+                  {t("settings-modelprofiles.some_channels_unavailable")}
+                </Pill>
+              )}
+              {p.active && <Pill>{t("settings-modelprofiles.active")}</Pill>}
+              {!p.active && p.trial && (
+                <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">
+                  {t("settings-modelprofiles.trial_summary", {
+                    days: p.trial.days,
+                    dispatches: p.trial.dispatches,
+                    would_switch: p.trial.would_switch,
+                  })}
+                </span>
+              )}
+            </Row>
+          );
+        })
       )}
       {data?.active && (
         <Row
@@ -1268,7 +1289,7 @@ function ModelProfilesForOwner({
           )}
           {!profile.active && profile.trial && (
             <div data-testid="model-profile-trial" className="mb-4 rounded-control bg-inset px-3 py-2 text-label">
-              <p className="font-medium text-ink">
+              <p className="text-ink">
                 {t("settings-modelprofiles.trial_summary", {
                   days: profile.trial.days,
                   dispatches: profile.trial.dispatches,
@@ -1306,6 +1327,9 @@ function ModelProfilesForOwner({
                 const multiCandidates = x.candidates && x.candidates.length > 1 ? x.candidates : null;
                 const tr = profile.tiers_resolved?.[name];
                 const label = rolesSupported ? `@${x.display_name || name}` : name;
+                const tierBlocked = fleetHealth
+                  ? evaluateTierBlocked(x.candidates, x.launcher || x.channel || providerToLauncherName(tr?.provider), fleetHealth)
+                  : false;
                 const renderCandidate = (c: { launcher: string; model?: string; effort?: string; orchestrator?: { planner?: string; executor?: string }; speed?: string }, isPrimary = false) => {
                   const l = namedLauncher(c.launcher, names);
                   const id = providerIdNote(l);
@@ -1332,6 +1356,11 @@ function ModelProfilesForOwner({
                       <>
                         <div className="flex min-w-0 flex-wrap items-baseline gap-2">
                           <span className="min-w-0 break-words font-mono text-ink">{label}</span>
+                          {tierBlocked && (
+                            <Pill tone="red" size="sm" data-tier-health="blocked">
+                              {t("settings-modelprofiles.channel_unavailable")}
+                            </Pill>
+                          )}
                           {x.aliases && x.aliases.length > 0 && (
                             <span data-testid="model-profile-tier-aliases" className="text-submeta text-ink-3">
                               {t("settings-modelprofiles.tier_aliases_inline", { aliases: x.aliases.join(", ") })}
@@ -1349,8 +1378,13 @@ function ModelProfilesForOwner({
                       </>
                     ) : (
                       <>
-                        <div className="flex min-w-0 items-baseline gap-2">
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-2">
                           <span className="min-w-0 break-words font-mono text-ink">{label}</span>
+                          {tierBlocked && (
+                            <Pill tone="red" size="sm" data-tier-health="blocked">
+                              {t("settings-modelprofiles.channel_unavailable")}
+                            </Pill>
+                          )}
                           <span className="min-w-0 [overflow-wrap:anywhere] text-ink-3">
                             {renderCandidate(x, true)}
                           </span>

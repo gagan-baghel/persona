@@ -42,11 +42,11 @@ export function AgentsPage({ route, onToggleSidebar, onNewAgent }: { route: Rout
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-page/85 px-3 backdrop-blur-md sm:px-4">
         <h1 className="hidden min-w-0 flex-1 truncate text-[14px] font-semibold text-ink lg:block">{t("agentspage.title")}</h1>
         <ShellHeaderSlots page="agents" onToggleSidebar={onToggleSidebar} endWide end={<>
-          {/* ui-placement-ok: host-protected navigation to personal agents */}
+          {/* host-protected navigation to personal agents */}
           <Button tone="quiet" icon="chat" onClick={() => navigate({ name: "agents" })}>{t("sidebar.personal_agents")}</Button>
           {dirPlacements.showSearch && (
             <span data-ui-placement={AGENTS_DIR_SEARCH} className="inline-flex shrink-0 items-center">
-              {/* ui-placement-ok: projected core/agents.directory-search action */}
+              {/* projected core/agents.directory-search action */}
               <IconButton icon="search" label={t("sidebar.search_sessions")} onClick={() => openPalette("jump")} />
             </span>
           )}

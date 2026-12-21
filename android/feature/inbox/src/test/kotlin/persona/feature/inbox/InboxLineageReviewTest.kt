@@ -54,7 +54,7 @@ class InboxLineageReviewTest {
         assertEquals("child", write.first.hubItemId)
         assertTrue("the child's own app id, not the parent's", write.first.item.id != current.item.id)
         assertEquals(null, write.second)
-        assertEquals("已标为不是同一件事", feedback.notices.single().message)
+        assertEquals("已标记为不同事项", feedback.notices.single().message)
     }
 
     @Test fun aRefusedUnlinkKeepsTheRowsAndReportsTheExistingFailure() {

@@ -44,8 +44,22 @@ const (
 	Refused   = "refused"
 )
 
+// Refusal reasons for a fresh segment. They are both the item's Code and the suffix of its localized message in
+// assistant-conversation_segments; "busy" remains the reason for the database contention and ordinary turn queue.
+const (
+	ReasonNeedsYou         = "needs_you"
+	ReasonPendingSwitch    = "pending_switch"
+	ReasonUnknown          = "unknown"
+	ReasonBlocked          = "blocked"
+	ReasonStateUnavailable = "state_unavailable"
+)
+
 // ConversationSwitchItem is one conversation's switch in a batch: its before-image, its target and how it went.
 type ConversationSwitchItem struct {
+	// Version is local to the saved item. Older records start at zero.
+	Version        uint64                       `json:"item_version,omitempty"`
+	ListedPick     bool                         `json:"listed_pick,omitempty"`
+	ResetPick      bool                         `json:"reset_pick,omitempty"`
 	Machine        string                       `json:"machine"`
 	ConversationID string                       `json:"conversation_id"`
 	ExpectedEpoch  int64                        `json:"expected_epoch"`
@@ -114,39 +128,60 @@ type ConversationSwitchReport struct {
 
 type conversationSwitchBook struct {
 	mu        sync.Mutex
+	writes    uint64
+	starting  map[string]bool
 	scheduled bool
 	idle      bool
 	// due: when a usage-limit fallback next needs a look though nothing is under way (its restore); zero: none.
-	due       time.Time
-	autoFresh segmentrotate.Book
+	due                 time.Time
+	autoFresh           segmentrotate.Book
+	machineFallbackRate machineFallbackRateLimiter
 }
 
-// settle records what state leaves to do, with b.mu held: idle when no item is under way and no fallback has its
-// continuation to hand over, and when a fallback's restore is due.
-func (b *conversationSwitchBook) settle(state ConversationSwitchState) {
-	b.idle = conversationSwitchStateIdle(state) && !limitFallbackPending(state)
-	b.due = limitFallbackDue(state)
+// Cover the gap from observing no receipt to starting the operation. A
+// competing pass skips this start without waiting or blocking other items.
+func (b *conversationSwitchBook) tryStart(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.starting[id] {
+		return false
+	}
+	if b.starting == nil {
+		b.starting = make(map[string]bool)
+	}
+	b.starting[id] = true
+	return true
 }
 
-// The book's own steps for the automatic batches outside it (the usage-limit fallback, limit_fallback.go; the
-// cross-machine failover, machine_fallback.go; the idle fresh_segment rotation, internal/assistant/autofresh; an
-// existing Lark /agent conversation's runtime change, internal/assistant/larkagentmodel): each holds the book while it
-// reads the state, adds a batch of its own and saves it, as executeConversationSwitches does.
-
-// Lock holds the book (Unlock lets it go).
-func (c *Component) Lock() { c.conversationSwitches.mu.Lock() }
-
-// Unlock lets the book go.
-func (c *Component) Unlock() { c.conversationSwitches.mu.Unlock() }
-
-// Settle records what state leaves to do, with the book held (conversationSwitchBook.settle).
-func (c *Component) Settle(state ConversationSwitchState) {
-	c.conversationSwitches.settle(state)
+func (b *conversationSwitchBook) finishStart(id string) {
+	b.mu.Lock()
+	delete(b.starting, id)
+	b.mu.Unlock()
 }
 
-// NoteBatch says, with the book held, that a batch was saved: the book is not idle, so the next
-// wake runs it even before the book settles.
-func (c *Component) NoteBatch() { c.conversationSwitches.idle = false }
+func (b *conversationSwitchBook) revision() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.writes
+}
+
+// remember caches only scheduling hints. A slow read cannot put newer work to
+// sleep. Overlapping commits may return out of order, so let the next wake read
+// the durable state if another write finished during this one.
+func (b *conversationSwitchBook) remember(start uint64, state ConversationSwitchState, wrote bool) {
+	idle := conversationSwitchStateIdle(state) && !limitFallbackPending(state)
+	due := limitFallbackDue(state)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.writes == start {
+		b.idle, b.due = idle, due
+	} else if wrote {
+		b.idle = false
+	}
+	if wrote {
+		b.writes++
+	}
+}
 
 // Rotations is the idle fresh_segment rotation's book: its cooldowns and backoffs, its clock and its policy
 // override.
@@ -183,24 +218,54 @@ type conversationSwitchConfirm func(string) (bool, string, error)
 // the body of POST /api/v1/assistant/conversations/{id}/switch, what a batch item asks for, and the target a
 // direction clear records. The switch store keeps it, marshalled, as the operation's Request (db.ConversationSwitch).
 type LogicalSwitchRequest struct {
-	OperationID   string `json:"operation_id"`
-	ExpectedEpoch int64  `json:"expected_epoch"`
-	MachineID     string `json:"machine_id"`
+	ExpectedPickRevision *int64 `json:"-"`
+	OperationID          string `json:"operation_id"`
+	ExpectedEpoch        int64  `json:"expected_epoch"`
+	MachineID            string `json:"machine_id"`
 	// Runtime, Channel, Model and Effort are the spec the target segment runs (docs/assistant/execution-spec.md
 	// "Execution identity"); Launcher is the alias that runs it, filled from the spec, or, from a caller that names
 	// only a launcher, the one the spec is read from (specSwitchRequest).
-	Runtime            string `json:"runtime,omitempty"`
-	Channel            string `json:"channel,omitempty"`
-	Launcher           string `json:"launcher"`
-	Model              string `json:"model,omitempty"`
-	Effort             string `json:"effort,omitempty"`
-	PermissionMode     string `json:"permission_mode,omitempty"`
-	ConfigDir          string `json:"config_dir,omitempty"`
-	AllowOfflineSource bool   `json:"allow_offline_source,omitempty"`
-	AutoFreshSegment   bool   `json:"auto_fresh_segment,omitempty"` // manager-owned receipt metadata
+	Runtime            string                     `json:"runtime,omitempty"`
+	Channel            string                     `json:"channel,omitempty"`
+	Launcher           string                     `json:"launcher"`
+	Model              string                     `json:"model,omitempty"`
+	Effort             string                     `json:"effort,omitempty"`
+	PermissionMode     string                     `json:"permission_mode,omitempty"`
+	ConfigDir          string                     `json:"config_dir,omitempty"`
+	AllowOfflineSource bool                       `json:"allow_offline_source,omitempty"`
+	FreshSegment       bool                       `json:"fresh_segment,omitempty"`
+	Carry              assistantwire.SegmentCarry `json:"carry,omitempty"`              // Explicit in-place rotation only. Older switches always hand off.
+	AutoFreshSegment   bool                       `json:"auto_fresh_segment,omitempty"` // manager-owned receipt metadata
+	// Manager-owned evidence for rechecking an offline handoff after a restart.
+	MachineFallback *ConversationSwitchMachineFallback `json:"machine_fallback,omitempty"`
 	// FollowsDefault: a handoff of a conversation that follows the defaults onto their other kind of agent
 	// (follow_handoff.go). Manager-owned: the target segment then gets no model of its own.
 	FollowsDefault bool `json:"follows_default,omitempty"`
+}
+
+// NeedsFreshSegmentExecution reports whether a fresh_segment request relies on server-first resolution
+// of the conversation's current execution (omitting machine_id or launcher/runtime/channel).
+func (r LogicalSwitchRequest) NeedsFreshSegmentExecution() bool {
+	return r.FreshSegment && (r.MachineID == "" || (r.Launcher == "" && r.Runtime == "" && r.Channel == ""))
+}
+
+// ApplyFreshSegmentExecution fills omitted target execution fields from the conversation's current execution.
+func (r *LogicalSwitchRequest) ApplyFreshSegmentExecution(cur models.ConversationExecution) {
+	if r.MachineID == "" {
+		r.MachineID = cur.Machine
+	}
+	if r.Launcher == "" && r.Runtime == "" && r.Channel == "" {
+		r.Runtime, r.Channel, r.Launcher = cur.Runtime, cur.Channel, cur.Launcher
+	}
+	if r.Model == "" {
+		r.Model = cur.Model
+	}
+	if r.Effort == "" {
+		r.Effort = cur.Effort
+	}
+	if r.PermissionMode == "" {
+		r.PermissionMode = cur.PermissionMode
+	}
 }
 
 func (a *ConversationsSwitchArgs) validate(status bool) error {
@@ -250,25 +315,56 @@ func (a *ConversationsSwitchArgs) validate(status bool) error {
 	return nil
 }
 
+// normalizeMachines turns a machine id, display name or ssh alias in either machine field into the stable id the
+// execution declarations and session lookups use. Unknown names fail before any target spec is projected, with the
+// machines the caller could have named.
+func (c *Component) normalizeMachines(ctx context.Context, a *ConversationsSwitchArgs) error {
+	devices := c.host.DeviceList(ctx)
+	if len(devices) == 0 {
+		// Standalone and test hosts have no inventory to validate against. Keep an id (or a name the caller's
+		// resolver may still understand) instead of rejecting every explicit machine.
+		return nil
+	}
+	for _, value := range []*string{&a.Machine, &a.TargetMachine} {
+		if *value == "" {
+			continue
+		}
+		d, matches, err := assistantwire.ResolveMachine(devices, *value)
+		if err != nil {
+			args := i18n.Args{"machine": *value}
+			key := "assistant-conversation_segments.unknown_machine"
+			candidates := assistantwire.MachineCandidates(devices)
+			if errors.Is(err, assistantwire.ErrAmbiguousMachine) {
+				key = "assistant-conversation_segments.ambiguous_machine"
+				candidates = assistantwire.MachineCandidates(matches)
+			}
+			args["machines"] = strings.Join(candidates, ", ")
+			return fmt.Errorf("%w: %w", errConversationSwitchInvalid, i18n.Err(key, args))
+		}
+		*value = d.ID
+	}
+	return nil
+}
+
 // Load reads the book's saved state; found says whether there was any.
 func (c *Component) Load(ctx context.Context) (ConversationSwitchState, bool, error) {
 	var state ConversationSwitchState
-	if c.host.Store() == nil {
+	store := c.host.Store()
+	if store == nil {
 		return state, false, errors.New("no database")
 	}
-	found, err := c.host.Store().Setting(ctx, conversationSwitchesKey, &state)
+	found, err := store.Setting(ctx, conversationSwitchesKey, &state)
 	return state, found, err
 }
 
-// Save writes the book's state.
-func (c *Component) Save(ctx context.Context, state ConversationSwitchState) error {
-	return c.host.Models().PutSetting(ctx, conversationSwitchesKey, state)
+func (item ConversationSwitchItem) pending() bool {
+	return item.Outcome == Queued || item.Outcome == Switching || item.Outcome == Ready
 }
 
 // ItemsSettled says no item of items is ready, queued or switching.
 func ItemsSettled(items []ConversationSwitchItem) bool {
 	for _, item := range items {
-		if item.Outcome == Queued || item.Outcome == Switching || item.Outcome == Ready {
+		if item.pending() {
 			return false
 		}
 	}
@@ -288,7 +384,7 @@ func conversationSwitchStateIdle(state ConversationSwitchState) bool {
 func Pending(state ConversationSwitchState, machine, id string) bool {
 	for _, batch := range state.Batches {
 		for _, item := range batch.Items {
-			if item.Machine == machine && item.ConversationID == id && (item.Outcome == Queued || item.Outcome == Switching || item.Outcome == Ready) {
+			if item.Machine == machine && item.ConversationID == id && item.pending() {
 				return true
 			}
 		}
@@ -299,7 +395,11 @@ func Pending(state ConversationSwitchState, machine, id string) bool {
 // PlanItem plans conversation id on machine's switch to target, refused with its reason when it cannot switch:
 // freshSegment asks for a new segment even when the execution stays; require, for a restore, is the execution the
 // conversation must still run.
-func (s *Component) PlanItem(ctx context.Context, state ConversationSwitchState, st ports.LogicalSwitchStore, machine, id string, target models.ConversationExecution, freshSegment bool, require *models.ConversationExecution, resolve Resolver) ConversationSwitchItem {
+func (s *Component) PlanItem(ctx context.Context, state ConversationSwitchState, _ ports.LogicalSwitchStore, machine, id string, target models.ConversationExecution, freshSegment bool, require *models.ConversationExecution, resolve Resolver) ConversationSwitchItem {
+	return s.planItem(ctx, state, s.host.ConversationSwitch(), machine, id, target, freshSegment, require, resolve)
+}
+
+func (s *Component) planItem(ctx context.Context, state ConversationSwitchState, switches ConversationSwitch, machine, id string, target models.ConversationExecution, freshSegment bool, require *models.ConversationExecution, resolve Resolver) ConversationSwitchItem {
 	item := ConversationSwitchItem{Machine: machine, ConversationID: id, Target: target, FreshSegment: freshSegment}
 	refuse := func(reason string) ConversationSwitchItem {
 		item.Outcome, item.Reason = Refused, reason
@@ -316,44 +416,70 @@ func (s *Component) PlanItem(ctx context.Context, state ConversationSwitchState,
 	if Pending(state, machine, id) {
 		return refuse("another batch switch is already queued or running")
 	}
-	if !row.Assistant || row.PaneID != "" || row.IsDeleted() {
+	if !row.Assistant || row.PaneID != "" || row.IsDeleted() || (item.FreshSegment && row.Archived) {
 		return refuse("not an available Assistant conversation")
 	}
-	c, err := st.LogicalConversation(ctx, machine, id)
+	source, err := switches.Inspect(ctx, item.operation(), row)
 	if err != nil {
 		return refuse(err.Error())
 	}
-	item.ExpectedEpoch = 1
-	if c != nil {
-		if c.Deleted || c.MachineID != machine || c.SessionID != id {
-			return refuse("not a public Assistant conversation")
-		}
-		item.ExpectedEpoch = c.Epoch
-	}
-	item.Before = s.host.ExecutionNow(machine, row, c)
+	item.ExpectedEpoch, item.Before = source.epoch, source.execution
 	item.Target.Machine = cmp.Or(item.Target.Machine, item.Before.Machine)
 	if require == nil {
 		// advanceLogicalConversation inherits the source permission mode when omitted;
 		// record that same effective mode so restore_batch_id's fence matches the prepared segment.
 		item.Target.PermissionMode = cmp.Or(item.Target.PermissionMode, item.Before.PermissionMode)
 	}
-	if c != nil && c.Switch != nil {
+	if source.pending.id != "" {
 		return refuse("another logical switch is still running")
 	}
 	if require != nil && !s.host.Models().SameExecutionNow(ctx, item.Before, *require) {
-		return refuse("the conversation changed independently; its newer settings were left untouched")
+		return refuse(errChanged.Error())
 	}
-	if s.host.ConversationSwitchBusy(machine, id, row) {
-		if freshSegment {
-			item.Outcome, item.Code = Refused, assistantwire.CodeConversationBusy
-			item.Reason = s.host.Refusal(ctx, "busy").Error()
-		} else {
-			item.Outcome = Queued
-		}
-	} else {
-		item.Outcome = Ready
+	outcome, reason := s.readiness(&item, row)
+	item.Outcome = outcome
+	if item.Outcome == Refused {
+		item.Code, item.Reason = reason, s.host.Refusal(ctx, reason).Error()
 	}
 	return item
+}
+
+// An explicit fresh segment can wait for the current turn, but cannot outlive
+// a pending decision. Recheck the same constraints when the queue wakes. The second return is the precise refusal
+// reason (also the item's code), empty for ready and queued outcomes. With no pending decision, switch or blockage an
+// offline source is fine: the new segment does not resume or depend on its old process, just like the non-fresh path.
+func (s *Component) readiness(item *ConversationSwitchItem, row proto.Session) (outcome, reason string) {
+	blocked, needsYou := s.host.ConversationSwitchBlocked(item.Machine, item.ConversationID, row, item.FreshSegment)
+	if item.FreshSegment {
+		switch {
+		case row.State == proto.StateNeedsYou || needsYou:
+			return Refused, ReasonNeedsYou
+		case row.PendingSwitchValue() != nil:
+			return Refused, ReasonPendingSwitch
+		case row.State == proto.StateUnknown:
+			return Refused, ReasonUnknown
+		case blocked:
+			return Refused, ReasonBlocked
+		}
+		if row.State == proto.StateOffline && row.Status == proto.StatusWorking {
+			// StateOffline is the unified connection/session state; the last working status can be stale after the
+			// link drops. It must not queue a fresh handoff forever, and a new segment does not resume that process.
+			return Ready, ""
+		}
+		if row.Status == proto.StatusWorking || row.State == proto.StateWorking {
+			return Queued, ""
+		}
+		switch row.Status {
+		case proto.StatusOffline, proto.StatusIdle, proto.StatusDone:
+			return Ready, ""
+		default:
+			return Refused, ReasonStateUnavailable
+		}
+	}
+	if blocked || row.Status == proto.StatusWorking {
+		return Queued, ""
+	}
+	return Ready, ""
 }
 
 func checkConversationSwitchUnique(items []ConversationSwitchItem) error {
@@ -371,8 +497,8 @@ func checkConversationSwitchUnique(items []ConversationSwitchItem) error {
 // Plan is read-only. In particular, preview neither
 // reconciles old batches nor validates a target by starting a node operation.
 func (c *Component) Plan(ctx context.Context, state ConversationSwitchState, a ConversationsSwitchArgs, resolve Resolver) ([]ConversationSwitchItem, error) {
-	st, ok := c.host.Store().(ports.LogicalSwitchStore)
-	if !ok {
+	switches := c.host.ConversationSwitch()
+	if switches == nil {
 		return nil, c.host.Refusal(ctx, "unavailable")
 	}
 	if a.RestoreBatchID == "" {
@@ -388,7 +514,7 @@ func (c *Component) Plan(ctx context.Context, state ConversationSwitchState, a C
 		}
 		items := make([]ConversationSwitchItem, 0, len(a.ConversationIDs))
 		for _, id := range a.ConversationIDs {
-			items = append(items, c.PlanItem(ctx, state, st, a.Machine, id, target, a.FreshSegment, nil, resolve))
+			items = append(items, c.planItem(ctx, state, switches, a.Machine, id, target, a.FreshSegment, nil, resolve))
 		}
 		return items, checkConversationSwitchUnique(items)
 	}
@@ -405,7 +531,7 @@ func (c *Component) Plan(ctx context.Context, state ConversationSwitchState, a C
 	items := make([]ConversationSwitchItem, 0, len(original.Items))
 	for _, old := range original.Items {
 		if old.Outcome == Switching && a.cancelUnfinished {
-			items = append(items, c.planConversationSwitchCancel(ctx, st, old, resolve))
+			items = append(items, c.planConversationSwitchCancel(ctx, switches, old, resolve))
 			continue
 		}
 		if old.Outcome != Switched {
@@ -416,7 +542,7 @@ func (c *Component) Plan(ctx context.Context, state ConversationSwitchState, a C
 		if require.PermissionMode == "" {
 			require.PermissionMode = old.Before.PermissionMode
 		}
-		items = append(items, c.PlanItem(ctx, state, st, old.Machine, old.ConversationID, old.Before, old.FreshSegment || a.FreshSegment, &require, resolve))
+		items = append(items, c.planItem(ctx, state, switches, old.Machine, old.ConversationID, old.Before, old.FreshSegment || a.FreshSegment, &require, resolve))
 	}
 	return items, checkConversationSwitchUnique(items)
 }
@@ -425,33 +551,26 @@ func (c *Component) Plan(ctx context.Context, state ConversationSwitchState, a C
 // read-only. Only a switch that has not activated its target can be cancelled, and only while the conversation is
 // still at old's epoch on its saved before-image; anything else is refused as before, and an activated switch is
 // restored once it settles.
-func (s *Component) planConversationSwitchCancel(ctx context.Context, st ports.LogicalSwitchStore, old ConversationSwitchItem, resolve Resolver) ConversationSwitchItem {
+func (s *Component) planConversationSwitchCancel(ctx context.Context, switches ConversationSwitch, old ConversationSwitchItem, resolve Resolver) ConversationSwitchItem {
 	item := ConversationSwitchItem{Machine: old.Machine, ConversationID: old.ConversationID, ExpectedEpoch: old.ExpectedEpoch, Before: old.Before, Target: old.Before, OperationID: old.OperationID}
 	refuse := func(reason string) ConversationSwitchItem {
 		// The same shape as any other unfinished item restore_batch_id refuses.
 		return ConversationSwitchItem{Machine: old.Machine, ConversationID: old.ConversationID, Before: old.Target, Target: old.Before, Outcome: Refused, Reason: reason}
 	}
-	op, err := st.ConversationSwitch(ctx, old.Machine, old.ConversationID, old.OperationID)
-	if err != nil {
-		return refuse(err.Error())
-	}
-	c, err := st.LogicalConversation(ctx, old.Machine, old.ConversationID)
-	if err != nil {
-		return refuse(err.Error())
-	}
-	if op == nil || op.Phase != "preparing" && op.Phase != "prepared" && op.Phase != "in_doubt" || op.ExpectedEpoch != old.ExpectedEpoch ||
-		c == nil || c.Epoch != old.ExpectedEpoch || c.Switch == nil || c.Switch.OperationID != old.OperationID {
-		return refuse("the original batch item has not completed a switch")
-	}
-	if active, ok := c.Active(); !ok || active.ID != op.SourceSegment {
-		return refuse("the original batch item has not completed a switch")
-	}
+	key := old.operation()
 	row, err := resolve(ctx, old.Machine, old.ConversationID)
 	if err != nil {
 		return refuse(err.Error())
 	}
-	if !s.host.Models().SameExecutionNow(ctx, s.host.ExecutionNow(old.Machine, row, c), old.Before) {
-		return refuse("the conversation changed independently; its newer settings were left untouched")
+	source, err := switches.Inspect(ctx, key, row)
+	if err != nil {
+		return refuse(err.Error())
+	}
+	if !source.canCancel(key) {
+		return refuse("the original batch item has not completed a switch")
+	}
+	if !s.host.Models().SameExecutionNow(ctx, source.execution, old.Before) {
+		return refuse(errChanged.Error())
 	}
 	item.Outcome, item.Cancel = Ready, true
 	return item
@@ -461,31 +580,21 @@ func (s *Component) planConversationSwitchCancel(ctx context.Context, st ports.L
 // operation, or finds that an earlier pass of this batch did before a crash lost the outcome. The cancel shares the
 // conversation's row lock with activation and is fenced by its epoch, so a switch that activated meanwhile is left
 // to finish and this item is refused. A lock held for a moment is retried on the next pass.
-func (c *Component) runConversationSwitchCancel(ctx context.Context, st ports.LogicalSwitchStore, batchID string, item *ConversationSwitchItem) bool {
+func (c *Component) runConversationSwitchCancel(ctx context.Context, switches ConversationSwitch, batchID string, item *ConversationSwitchItem) bool {
 	if item.Outcome != Queued && item.Outcome != Ready {
 		return false
 	}
 	reason := "cancelled by restore batch " + batchID + "; the conversation kept its original settings"
-	cancelled, err := st.CancelConversationSwitch(ctx, item.Machine, item.ConversationID, item.OperationID, item.ExpectedEpoch, reason)
-	if errors.Is(err, db.ErrConversationSwitchBusy) {
-		return false
-	}
-	if err == nil && !cancelled {
-		op, opErr := st.ConversationSwitch(ctx, item.Machine, item.ConversationID, item.OperationID)
-		if opErr != nil {
-			c.host.Logf("conversations_switch %s: cancel check: %v", item.OperationID, opErr)
-			return false
-		}
-		cancelled = op != nil && op.Phase == "rejected" && op.Error == reason
-	}
+	receipt, err := switches.CancelBeforeActivation(ctx, item.operation(), reason)
 	switch {
 	case err != nil:
 		item.Outcome, item.Phase, item.Reason, item.OperationID = Refused, "rejected", err.Error(), ""
-	case !cancelled:
+	case receipt.phase == "":
+		return false
+	case receipt.phase != "accepted":
 		item.Outcome, item.Phase, item.Reason, item.OperationID = Refused, "rejected", "the switch went ahead before it could be cancelled; restore the batch again once it finishes", ""
 	default:
 		item.Outcome, item.Phase, item.Reason = Switched, "accepted", "the unfinished switch was cancelled; the conversation kept its original settings"
-		c.host.AfterLogicalSwitchCancel(ctx, st, item.Machine, item.ConversationID)
 	}
 	return true
 }
@@ -533,111 +642,30 @@ func SummaryMeta(raw json.RawMessage) (proto.HandoffSummarySource, string) {
 	return meta.SummarySource, meta.SummaryFallback
 }
 
-// RecordSummary puts a handoff's summary source and fallback on the item of operation operationID, while the book
-// has an item under way.
-func (c *Component) RecordSummary(ctx context.Context, machine, id, operationID string, source proto.HandoffSummarySource, fallback string) {
-	if operationID == "" || (source == "" && fallback == "") || c.host.Store() == nil {
-		return
-	}
-	c.conversationSwitches.mu.Lock()
-	defer c.conversationSwitches.mu.Unlock()
-	if c.conversationSwitches.idle {
-		return
-	}
-	state, found, err := c.Load(ctx)
-	if err != nil || !found {
-		return
-	}
-	changed := false
-	for bi := range state.Batches {
-		for ii := range state.Batches[bi].Items {
-			item := &state.Batches[bi].Items[ii]
-			if item.Machine == machine && item.ConversationID == id && item.OperationID == operationID {
-				if item.SummarySource != source || item.SummaryFallback != fallback {
-					item.SummarySource, item.SummaryFallback = source, fallback
-					changed = true
-				}
-			}
-		}
-	}
-	if changed {
-		if err := c.Save(ctx, state); err != nil {
-			c.host.Logf("conversations_switch %s: record summary metadata: %v", operationID, err)
-		}
-	}
-}
-
-func (s *Component) reconcileConversationSwitchItem(ctx context.Context, st ports.LogicalSwitchStore, firstTurn bool, item *ConversationSwitchItem) (bool, error) {
-	op, err := st.ConversationSwitch(ctx, item.Machine, item.ConversationID, item.OperationID)
-	if err != nil {
-		return false, err
-	}
-	if op == nil {
-		if item.Outcome == Switching {
-			item.Outcome, item.Phase = Queued, ""
-			return true, nil
-		}
-		return false, nil
-	}
-	changed := false
-	if item.Phase != op.Phase {
-		item.Phase = op.Phase
+// record projects a session receipt without advancing the underlying operation.
+func (item *ConversationSwitchItem) record(r Receipt) bool {
+	changed := item.Outcome != Switching || item.Phase != r.phase || item.Level != r.level
+	item.Outcome, item.Phase, item.Level = Switching, r.phase, r.level
+	if r.summary != "" || r.fallback != "" {
+		item.SummarySource, item.SummaryFallback = r.summary, r.fallback
 		changed = true
 	}
-	if item.SummarySource == "" && item.SummaryFallback == "" {
-		if handoff, _, herr := st.ConversationPreparation(ctx, item.Machine, item.ConversationID, item.OperationID); herr == nil && len(handoff) > 0 {
-			if source, fallback := SummaryMeta(handoff); source != "" || fallback != "" {
-				item.SummarySource, item.SummaryFallback = source, fallback
-				changed = true
-			}
+	if item.BlockedInput != nil || r.blocked != nil {
+		item.BlockedInput, item.Reason = r.blocked, ""
+		if r.blocked != nil {
+			item.Reason = "blocked_input: " + r.blocked.ClientMsgID + ": " + r.blocked.BlockedReason
 		}
+		changed = true
 	}
-	switch op.Phase {
+	switch r.phase {
 	case "accepted":
-		if item.Outcome != Switched {
-			item.Outcome, item.Phase, item.Reason = Switched, "accepted", ""
-			return true, nil
-		}
+		item.Outcome, item.Reason = Switched, ""
+		return true
 	case "rejected":
-		if item.Outcome != Refused {
-			item.Outcome, item.Phase = Refused, "rejected"
-			item.Reason = cmp.Or(op.Error, "the logical switch was rejected")
-			return true, nil
-		}
-	case "active":
-		c, err := st.LogicalConversation(ctx, item.Machine, item.ConversationID)
-		if err != nil {
-			return changed, err
-		}
-		blocked := s.host.BlockedInput(ctx, st, c)
-		if blocked != nil {
-			item.BlockedInput = blocked
-			item.Reason = "blocked_input: " + blocked.ClientMsgID + ": " + blocked.BlockedReason
-			return true, nil
-		}
-		if item.BlockedInput != nil {
-			item.BlockedInput, item.Reason = nil, ""
-			return true, nil
-		}
-		if firstTurn {
-			// Its first input carries the summary (drainLogicalInput) and settles it as accepted or rejected.
-			return changed, nil
-		}
-		// The no-input check and acceptance share one database lock. A real
-		// input arriving concurrently therefore either keeps the original
-		// delivery/rollback protocol or is queued after acceptance, never lost
-		// between two separate checks.
-		accepted, err := st.AcceptIdleConversationSwitch(ctx, item.Machine, item.ConversationID, item.OperationID, item.ExpectedEpoch)
-		if err != nil {
-			return changed, err
-		}
-		if accepted {
-			item.Outcome, item.Phase, item.Reason = Switched, "accepted", ""
-			s.host.LogicalChanged()
-			return true, nil
-		}
+		item.Outcome, item.Reason = Refused, cmp.Or(r.reason, "the logical switch was rejected")
+		return true
 	}
-	return changed, nil
+	return changed
 }
 
 func conversationSwitchBusyError(err error) bool {
@@ -645,52 +673,48 @@ func conversationSwitchBusyError(err error) bool {
 	return errors.As(err, &re) && re.Code == assistantwire.CodeConversationBusy
 }
 
-func (s *Component) agyFallbackStillAllowed(ctx context.Context, machine string, target models.ConversationExecution, row proto.Session) (allowed, known bool) {
-	if !proto.IsAgyAccountLauncher(target.Launcher) {
-		return s.host.Models().LimitFallbackStillAllowed(ctx, target.Launcher), true
-	}
-	if target.Machine != "" && target.Machine != machine {
-		return false, true
-	}
-	return s.host.Models().AgyFallbackStillAllowed(ctx, machine, target.Launcher, row)
-}
-
-func (s *Component) runConversationSwitchItem(ctx context.Context, st ports.LogicalSwitchStore, state *ConversationSwitchState, batch *ConversationSwitchBatch, item *ConversationSwitchItem) bool {
+func (s *Component) runConversationSwitchItem(ctx context.Context, switches ConversationSwitch, state *ConversationSwitchState, batch *ConversationSwitchBatch, item *ConversationSwitchItem) bool {
 	if item.Cancel {
-		return s.runConversationSwitchCancel(ctx, st, batch.ID, item)
+		return s.runConversationSwitchCancel(ctx, switches, batch.ID, item)
 	}
-	if item.Outcome == Switching {
-		changed, err := s.reconcileConversationSwitchItem(ctx, st, batch.FirstTurn, item)
-		if err != nil {
-			s.host.Logf("conversations_switch %s: reconcile: %v", item.OperationID, err)
+	if !item.pending() {
+		return false
+	}
+	if item.Outcome != Switching {
+		if !s.conversationSwitches.tryStart(item.OperationID) {
 			return false
+		}
+		defer s.conversationSwitches.finishStart(item.OperationID)
+	}
+	// An operation can be durable before the settings write. Always recover it
+	// before rechecking admission or starting another switch.
+	key := item.operation()
+	receipt, err := switches.Observe(ctx, key)
+	if err != nil {
+		s.host.Logf("conversations_switch %s: operation read: %v", item.OperationID, err)
+		return false
+	}
+	if receipt.phase != "" {
+		changed := item.record(receipt)
+		if receipt.phase == "active" && receipt.blocked == nil && !batch.FirstTurn {
+			accepted, err := switches.AcceptIdle(ctx, key)
+			if err != nil {
+				s.host.Logf("conversations_switch %s: idle acceptance: %v", item.OperationID, err)
+			} else if accepted.phase != "" {
+				changed = item.record(accepted) || changed
+			}
 		}
 		if changed {
 			s.host.HistoryWake()
 		}
 		return changed
 	}
-	if item.Outcome != Queued && item.Outcome != Ready {
-		return false
-	}
-	// A crash can happen after BeginConversationSwitch and before the settings
-	// write. Seeing the stored operation turns this back into reconciliation,
-	// never a second logical operation.
-	op, err := st.ConversationSwitch(ctx, item.Machine, item.ConversationID, item.OperationID)
-	if err != nil {
-		s.host.Logf("conversations_switch %s: operation read: %v", item.OperationID, err)
-		return false
-	}
-	if op != nil {
-		item.Outcome, item.Phase = Switching, op.Phase
-		_, reconcileErr := s.reconcileConversationSwitchItem(ctx, st, batch.FirstTurn, item)
-		if reconcileErr != nil {
-			s.host.Logf("conversations_switch %s: replay reconcile: %v", item.OperationID, reconcileErr)
-		}
+	if item.Outcome == Switching {
+		item.Outcome, item.Phase = Queued, ""
 		return true
 	}
 	// Reconcile an operation already begun even if the reset passed before its batch was saved.
-	if fb := batch.Fallback; fb != nil && !time.Now().Before(batch.limitFallbackDeadline()) {
+	if fb := batch.Fallback; fb != nil && !time.Now().Before(fb.Deadline(batch.CreatedAt)) {
 		item.Outcome, item.Phase = Refused, "rejected"
 		item.Reason = "the usage limit reset before the switch could start"
 		if !fb.FailedTurnAt.IsZero() {
@@ -699,82 +723,80 @@ func (s *Component) runConversationSwitchItem(ctx context.Context, st ports.Logi
 		return true
 	}
 	automaticRestore := batch.RestoreOf != "" && batch.FirstTurn
-	machineFallback := batch.MachineFallback != nil
+	mf := batch.MachineFallback
 	row, known := s.host.Session(ctx, item.Machine, item.ConversationID)
 	if !known || !row.Assistant || row.PaneID != "" || row.IsDeleted() {
 		// Disconnected nodes can lose their cached row before their next snapshot. An explicit deletion is final.
 		if automaticRestore && !row.IsDeleted() && s.host.LimitRestoreNodeOffline(ctx, item.Machine) {
 			return false
 		}
-		if machineFallback && !row.IsDeleted() && s.host.MachinePhysicallyOffline(ctx, item.Machine) && s.host.FailoverEligibleOffline(ctx, item.Machine, item.ConversationID) {
-			row = proto.Session{
-				MachineID:      item.Machine,
-				SessionID:      item.ConversationID,
-				Assistant:      true,
-				Launcher:       item.Before.Launcher,
-				Model:          item.Before.Model,
-				Effort:         item.Before.Effort,
-				PermissionMode: item.Before.PermissionMode,
-			}
-			known = true
+		if mf != nil && !known && !row.IsDeleted() {
+			row = offlineRow(key.ref, item.Before)
 		} else {
 			item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the conversation is no longer available"
 			return true
 		}
 	}
-	if fb := batch.Fallback; fb != nil && !fb.FailedTurnAt.IsZero() &&
-		!s.host.GatewayFallbackStillStopped(ctx, item.Machine, item.ConversationID, row, fb.FailedTurnAt) {
-		item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the conversation is no longer stopped on this model or gateway failure"
-		return true
-	}
-	c, err := st.LogicalConversation(ctx, item.Machine, item.ConversationID)
+	source, err := switches.Inspect(ctx, key, row)
 	if err != nil {
-		s.host.Logf("conversations_switch %s: epoch read: %v", item.OperationID, err)
+		if errors.Is(err, db.ErrConversationEpoch) || errors.Is(err, errUnavailable) {
+			item.Outcome, item.Phase, item.Reason = Refused, "rejected", err.Error()
+			return true
+		}
+		s.host.Logf("conversations_switch %s: inspect: %v", item.OperationID, err)
 		return false
 	}
-	epoch := int64(1)
-	if c != nil {
-		epoch = c.Epoch
-	}
-	current := s.host.ExecutionNow(item.Machine, row, c)
-	if epoch != item.ExpectedEpoch || !s.host.Models().SameExecutionNow(ctx, current, item.Before) || (automaticRestore && !limitFallbackOwnsEpoch(state, batch.RestoreOf, epoch)) {
-		item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the conversation changed independently; its newer settings were left untouched"
+	fb := batch.Fallback
+	if fb != nil && fb.PickRevision != 0 && source.pick.Revision+1 != fb.PickRevision ||
+		automaticRestore && !source.ownsFallback(ctx, s.host.Models(), state, batch.RestoreOf) {
+		item.Outcome, item.Phase, item.Reason = Refused, "rejected", errChanged.Error()
 		return true
 	}
-	permission := item.Target.PermissionMode
-	if batch.RestoreOf != "" && permission == "" {
-		permission = "default"
+	if row.Archived && strings.HasPrefix(item.OperationID, "fb_sw_") {
+		item.Outcome, item.Phase = Refused, "rejected"
+		return true
 	}
-	target := item.Target
-	target.PermissionMode = permission
-	if batch.Fallback != nil && proto.IsAgyAccountLauncher(current.Launcher) {
-		allowed, known := s.agyFallbackStillAllowed(ctx, current.Machine, target, row)
-		if !known {
-			return false
+	if af := batch.AutoFresh; af != nil {
+		if !s.host.AutoFresh().Valid(ctx, *state, *item, *af) {
+			item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the conversation is no longer eligible for automatic rotation"
+			return true
 		}
-		if !allowed {
-			item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the Antigravity account fallback is no longer enabled"
+	} else if item.FreshSegment {
+		if row.Archived || source.pending.id != "" {
+			item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the conversation is no longer available for a fresh segment"
+			return true
+		}
+		outcome, reason := s.readiness(item, row)
+		switch outcome {
+		case Queued:
+			return false
+		case Refused:
+			item.Outcome, item.Phase, item.Code, item.Reason = Refused, "rejected", reason, s.host.Refusal(ctx, reason).Error()
 			return true
 		}
 	}
-	if level := s.host.Models().ExecDecl(ctx).ClassifySwitch(current, target); !item.FreshSegment && level != models.SwitchHandoff {
-		if done, handoff := s.runConversationSwitchInPlace(ctx, item, level, row.Agent); !handoff {
-			return done
+	if fb != nil {
+		valid, held := s.host.LimitFallbackStatus(ctx, *item, row, *fb)
+		if !valid {
+			item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the stopped turn or backup launcher is no longer eligible"
+			return true
+		}
+		allowed, known := s.host.Models().LimitFallbackStillAllowed(ctx, item.Before, item.Target, row)
+		if known && !allowed {
+			item.Outcome, item.Phase, item.Reason = Refused, "rejected", "the backup launcher is no longer enabled"
+			return true
+		}
+		if !known || held {
+			return false
 		}
 	}
-	item.Level = models.SwitchHandoff
-	opReply, err := s.host.BeginLogicalSwitch(ctx, item.Machine, item.ConversationID, LogicalSwitchRequest{
-		OperationID: item.OperationID, ExpectedEpoch: item.ExpectedEpoch, MachineID: item.Target.Machine,
-		Runtime: item.Target.Runtime, Channel: item.Target.Channel, Launcher: item.Target.Launcher, Model: item.Target.Model, Effort: item.Target.Effort, PermissionMode: permission,
-		AllowOfflineSource: machineFallback,
-		AutoFreshSegment:   batch.AutoFresh != nil,
-	})
+	receipt, err = switches.Apply(ctx, item.conditional(batch, source, s.host.Models().ExecDecl(ctx)))
 	// The row can still be cached when the original launcher's live check finds its link down.
 	// Keep this automatic return's durable operation and recheck its epoch and settings on the next pass.
 	if automaticRestore && err != nil && s.host.LinkDown(err) {
 		return false
 	}
-	if conversationSwitchBusyError(err) {
+	if conversationSwitchBusyError(err) || errors.Is(err, db.ErrConversationSwitchBusy) {
 		if item.FreshSegment {
 			item.Outcome, item.Phase, item.Code, item.Reason = Refused, "rejected", assistantwire.CodeConversationBusy, err.Error()
 			return true
@@ -786,42 +808,7 @@ func (s *Component) runConversationSwitchItem(ctx context.Context, st ports.Logi
 		item.Outcome, item.Phase, item.Reason = Refused, "rejected", err.Error()
 		return true
 	}
-	phase := "preparing"
-	if m, ok := opReply.(map[string]any); ok {
-		if p, _ := m["phase"].(string); p != "" {
-			phase = p
-		}
-	}
-	item.Outcome, item.Phase, item.Reason = Switching, phase, ""
-	s.host.LogicalChanged()
-	s.host.HistoryWake()
-	return true
-}
-
-// runConversationSwitchInPlace switches item without a new segment (classifySwitch: live or resume): its target goes
-// on the conversation as its pick does, so the next turn runs on it in the same session and epoch, and the computer
-// switches the running process or restarts it on the same session. No summary is made, so it is switched at once.
-func (c *Component) runConversationSwitchInPlace(ctx context.Context, item *ConversationSwitchItem, level proto.SwitchLevel, agent string) (done, handoff bool) {
-	_, err := c.host.Models().PickModelWithSource(ctx, item.ConversationID, item.Machine, proto.ModelPick{
-		Runtime: item.Target.Runtime, Channel: item.Target.Channel, Launcher: item.Target.Launcher,
-		Model: item.Target.Model, Effort: item.Target.Effort,
-	}, c.host.Lang(ctx), assistantwire.ModelPickSourceSwitch)
-	if conversationSwitchBusyError(err) {
-		item.Outcome, item.Phase = Queued, ""
-		return false, false
-	}
-	var refusal interface{ RefusalCode() string }
-	if agent == "agy" && level == models.SwitchResume && errors.As(err, &refusal) && refusal.RefusalCode() == "explicit_switch_required" {
-		return false, true
-	}
-	if err != nil {
-		item.Outcome, item.Phase, item.Reason = Refused, "rejected", err.Error()
-		return true, false
-	}
-	item.Outcome, item.Phase, item.Reason, item.Level = Switched, "accepted", "", level
-	c.host.LogicalChanged()
-	c.host.HistoryWake()
-	return true, false
+	return item.record(receipt)
 }
 
 // EpochAfter is the conversation's epoch once item switched: a handoff begins a new segment, a live switch or a
@@ -833,38 +820,13 @@ func (item ConversationSwitchItem) EpochAfter() int64 {
 	return item.ExpectedEpoch + 1
 }
 
-// RunLocked moves every batch of state on, then the root's automatic batches (Host.FallbacksLocked), with the book
-// held. It says whether state changed.
-func (c *Component) RunLocked(ctx context.Context, state *ConversationSwitchState) bool {
-	if len(state.Batches) == 0 {
-		return false
-	}
-	st, ok := c.host.Store().(ports.LogicalSwitchStore)
-	if !ok {
-		return false
-	}
-	changed := false
-	for bi := range state.Batches {
-		batch := &state.Batches[bi]
-		for ii := range batch.Items {
-			if c.runConversationSwitchItem(ctx, st, state, batch, &batch.Items[ii]) {
-				changed = true
-			}
-		}
-	}
-	if c.host.FallbacksLocked(ctx, state, time.Now()) {
-		changed = true
-	}
-	return changed
-}
-
 func conversationSwitchReportNote(batchID string, preview, settled bool, items []ConversationSwitchItem) string {
 	if preview {
 		return ""
 	}
 	if !settled {
 		if batchID != "" {
-			return fmt.Sprintf("Switch is still in progress (settled: false). Poll conversations_switch with batch_id %q until settled is true before confirming completion.", batchID)
+			return fmt.Sprintf("Switch is still in progress (settled: false). If this conversation is queued, finish this turn. Check batch_id %q for settled: true before confirming completion.", batchID)
 		}
 		return "Switch is still in progress (settled: false). Switching or queued items are not complete yet."
 	}
@@ -892,6 +854,7 @@ func newConversationSwitchReport(batchID, restoreOf string, preview bool, items 
 	copy(out, items)
 	if !preview {
 		for i := range out {
+			out[i].Version = 0
 			if out[i].Phase != "" {
 				continue
 			}
@@ -924,8 +887,6 @@ func conversationSwitchPreviewReport(items []ConversationSwitchItem, restore str
 
 func (c *Component) previewConversationSwitches(ctx context.Context, a ConversationsSwitchArgs, resolve Resolver) (ConversationSwitchReport, error) {
 	a.cancelUnfinished = true
-	c.conversationSwitches.mu.Lock()
-	defer c.conversationSwitches.mu.Unlock()
 	state, _, err := c.Load(ctx)
 	if err != nil {
 		return ConversationSwitchReport{}, err
@@ -939,20 +900,14 @@ func (c *Component) previewConversationSwitches(ctx context.Context, a Conversat
 
 func (c *Component) executeConversationSwitches(ctx context.Context, a ConversationsSwitchArgs, space string, resolve Resolver, confirm conversationSwitchConfirm) (ConversationSwitchReport, string, error) {
 	a.cancelUnfinished = true
-	var allowed map[string]bool
+	var approvedState ConversationSwitchState
+	var allowed map[string]ConversationSwitchItem
 	if confirm != nil {
-		c.conversationSwitches.mu.Lock()
-		state, _, err := c.Load(ctx)
-		if err == nil {
-			if c.RunLocked(ctx, &state) {
-				err = c.Save(ctx, state)
-			}
+		state, err := c.Refresh(ctx)
+		if err != nil {
+			return ConversationSwitchReport{}, "", err
 		}
-		var items []ConversationSwitchItem
-		if err == nil {
-			items, err = c.Plan(ctx, state, a, resolve)
-		}
-		c.conversationSwitches.mu.Unlock()
+		items, err := c.Plan(ctx, state, a, resolve)
 		if err != nil {
 			return ConversationSwitchReport{}, "", err
 		}
@@ -966,25 +921,19 @@ func (c *Component) executeConversationSwitches(ctx context.Context, a Conversat
 			}
 			return ConversationSwitchReport{}, outcome, err
 		}
-		// allowed: what was confirmed for each actionable conversation, a cancel (true) or a switch (false).
-		allowed = map[string]bool{}
+		// Replanning can change the destination or inherited permission under the same conversation ID.
+		approvedState = state
+		allowed = make(map[string]ConversationSwitchItem, len(items))
 		for _, item := range items {
 			if item.Outcome != Refused {
-				allowed[item.Machine+"\x00"+item.ConversationID] = item.Cancel
+				allowed[item.Machine+"\x00"+item.ConversationID] = item
 			}
 		}
 	}
 
-	c.conversationSwitches.mu.Lock()
-	defer c.conversationSwitches.mu.Unlock()
-	state, _, err := c.Load(ctx)
+	state, err := c.Refresh(ctx)
 	if err != nil {
 		return ConversationSwitchReport{}, "", err
-	}
-	if c.RunLocked(ctx, &state) {
-		if err := c.Save(ctx, state); err != nil {
-			return ConversationSwitchReport{}, "", err
-		}
 	}
 	items, err := c.Plan(ctx, state, a, resolve)
 	if err != nil {
@@ -995,11 +944,12 @@ func (c *Component) executeConversationSwitches(ctx context.Context, a Conversat
 			if items[i].Outcome == Refused {
 				continue
 			}
-			cancel, ok := allowed[items[i].Machine+"\x00"+items[i].ConversationID]
+			approved, ok := allowed[items[i].Machine+"\x00"+items[i].ConversationID]
 			if !ok {
 				items[i].Outcome, items[i].OperationID, items[i].Cancel = Refused, "", false
 				items[i].Reason = "the item became eligible while confirmation was open; preview and confirm it again"
-			} else if cancel != items[i].Cancel {
+			} else if approved.Cancel != items[i].Cancel || approved.OperationID != items[i].OperationID ||
+				approved.ExpectedEpoch != items[i].ExpectedEpoch || approved.Target != items[i].Target || approved.Before != items[i].Before {
 				// A switch that activated (or settled) while confirmation was open is not cancelled, nor switched back unasked.
 				items[i].Outcome, items[i].OperationID, items[i].Cancel = Refused, "", false
 				items[i].Reason = "the switch moved on while confirmation was open; preview and confirm it again"
@@ -1022,41 +972,31 @@ func (c *Component) executeConversationSwitches(ctx context.Context, a Conversat
 			item.Outcome = Queued
 		}
 	}
-	state.Batches = append(state.Batches, batch)
 	// The before-images and operation IDs are durable before the first node or
 	// logical-segment mutation. This is the crash-recovery boundary.
-	if err := c.Save(ctx, state); err != nil {
+	if allowed != nil && !admissionCheck(approvedState, batch)(state) {
+		return ConversationSwitchReport{}, "", db.ErrConversationSwitchBusy
+	}
+	if err := c.Submit(ctx, &state, batch); err != nil {
 		return ConversationSwitchReport{}, "", err
 	}
-	c.conversationSwitches.idle = false
-	if c.RunLocked(ctx, &state) {
-		if err := c.Save(ctx, state); err != nil {
-			return ConversationSwitchReport{}, "", err
-		}
+	if err := c.Advance(ctx, &state); err != nil {
+		return ConversationSwitchReport{}, "", err
 	}
-	c.conversationSwitches.settle(state)
-	return makeConversationSwitchReport(state.Batches[len(state.Batches)-1], false), "", nil
+	saved := state.batch(batch.ID)
+	if saved == nil {
+		return ConversationSwitchReport{}, "", errConversationSwitchBatchNotFound
+	}
+	return makeConversationSwitchReport(*saved, false), "", nil
 }
 
 func (c *Component) conversationSwitchStatus(ctx context.Context, id string, space *string) (ConversationSwitchReport, error) {
-	c.conversationSwitches.mu.Lock()
-	defer c.conversationSwitches.mu.Unlock()
-	state, found, err := c.Load(ctx)
+	state, err := c.Refresh(ctx)
 	if err != nil {
 		return ConversationSwitchReport{}, err
 	}
-	if c.RunLocked(ctx, &state) {
-		if err := c.Save(ctx, state); err != nil {
-			return ConversationSwitchReport{}, err
-		}
-	}
-	c.conversationSwitches.settle(state)
-	if found {
-		for _, batch := range state.Batches {
-			if batch.ID == id && (space == nil || batch.Space == *space) {
-				return makeConversationSwitchReport(batch, false), nil
-			}
-		}
+	if batch := state.batch(id); batch != nil && (space == nil || batch.Space == *space) {
+		return makeConversationSwitchReport(*batch, false), nil
 	}
 	return ConversationSwitchReport{}, errConversationSwitchBatchNotFound
 }
@@ -1080,20 +1020,9 @@ func (c *Component) Wake() {
 			book.scheduled = false
 			book.mu.Unlock()
 		}()
-		book.mu.Lock()
-		defer book.mu.Unlock()
-		state, _, err := c.Load(ctx)
-		if err != nil {
-			c.host.Logf("conversations_switch: load: %v", err)
-			return
+		if _, err := c.Refresh(ctx); err != nil {
+			c.host.Logf("conversations_switch: refresh: %v", err)
 		}
-		if c.RunLocked(ctx, &state) {
-			if err := c.Save(ctx, state); err != nil {
-				c.host.Logf("conversations_switch: save: %v", err)
-				return
-			}
-		}
-		book.settle(state)
 	}()
 }
 
@@ -1128,6 +1057,10 @@ func (c *Component) Routes() {
 		}
 		if err := a.validate(false); err != nil {
 			apierr.Write(w, 400, err)
+			return
+		}
+		if err := c.normalizeMachines(r.Context(), &a); err != nil {
+			writeConversationSwitchError(w, err)
 			return
 		}
 		explicitMachine := a.Machine
@@ -1199,24 +1132,22 @@ func (c *Component) Tool(ctx context.Context, machine, self string, raw json.Raw
 		encoded, _ := json.MarshalIndent(report, "", "  ")
 		return string(encoded), nil
 	}
+	if err := c.normalizeMachines(ctx, &a); err != nil {
+		return "", err
+	}
 	explicitMachine := a.Machine
 	defaultMachine := cmp.Or(explicitMachine, c.host.MachineID(ctx))
 	a.Machine = defaultMachine
 	resolve := func(ctx context.Context, targetMachine, id string) (proto.Session, error) {
-		if explicitMachine == "" && (targetMachine == "" || targetMachine == defaultMachine) {
-			row, err := c.host.AccessibleConversation(ctx, self, id)
-			if err != nil {
-				return proto.Session{}, err
-			}
-			row.MachineID = cmp.Or(row.MachineID, defaultMachine)
-			return row, nil
-		}
 		target := cmp.Or(targetMachine, defaultMachine)
+		if explicitMachine == "" && target == defaultMachine {
+			target = ""
+		}
 		row, err := c.host.AccessibleConversationOnMachine(ctx, target, self, id)
 		if err != nil {
 			return proto.Session{}, err
 		}
-		row.MachineID = cmp.Or(row.MachineID, target)
+		row.MachineID = cmp.Or(row.MachineID, target, defaultMachine)
 		return row, nil
 	}
 	if a.Preview {

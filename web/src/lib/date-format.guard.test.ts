@@ -4,7 +4,7 @@
 // toLocale*String. A file panel's hover time said "2026/12/5 22:00:00" in Chinese to every reader because it named
 // "zh-CN" (#23634); others followed the browser's language instead of the one chosen in Persona.
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const SRC = join(__dirname, "..");
@@ -18,7 +18,8 @@ function sources(dir: string): string[] {
 }
 
 // Read once, while the file is collected (lib/busy-motion.test.ts says why).
-const SOURCES = sources(SRC).map((file) => ({ file: relative(SRC, file), lines: readFileSync(file, "utf8").split("\n") }));
+// Named with "/" on every OS, as the list below is written (#32505).
+const SOURCES = sources(SRC).map((file) => ({ file: relative(SRC, file).split(sep).join("/"), lines: readFileSync(file, "utf8").split("\n") }));
 
 /** A date-only or time-only browser format; `toLocaleDateString("sv")` is the YYYY-MM-DD day key, not shown text. */
 const DATE_ONLY = /\.toLocale(Date|Time)String\((?!\s*["']sv["'])/;

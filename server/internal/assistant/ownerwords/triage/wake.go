@@ -28,9 +28,9 @@ type Waker interface {
 }
 
 // Waking a task's supervisor (#29394, docs/assistant/owner-utterances.md "Triage"): when a round attaches a line to an
-// open task that waits on the owner (waiting_kind owner_decision or owner_action), the task's supervisor is told what
-// the owner said, when and where (Waker.WakeSupervisor, a supervision message). It changes nothing on the task: the
-// supervisor decides whether the words answer what it waits for.
+// open task that waits on the owner (waiting_kind owner_decision or owner_action, or an owner ask open on it:
+// waitsOnOwner), the task's supervisor is told what the owner said, when and where (Waker.WakeSupervisor, a supervision
+// message). It changes nothing on the task: the supervisor decides whether the words answer what it waits for.
 //
 //   - Only a round's attaches: a window run and a dry run tell nobody.
 //   - Only new lines: not one written before the loop saw the triage turned on (the backlog that sorts then), not one
@@ -127,23 +127,34 @@ func (t *Triage) flush(ctx context.Context) {
 	}
 	t.waking.mu.Lock()
 	defer t.waking.mu.Unlock()
-	for d, lines := range t.waking.leadHeld {
-		if t.now().Sub(t.waking.led[d]) >= wakeEvery {
-			delete(t.waking.leadHeld, d)
-			t.tellLeader(ctx, d, lines)
-		}
-	}
-	if len(t.waking.held) == 0 {
+	if len(t.waking.leadHeld)+len(t.waking.held) == 0 {
 		return
 	}
 	st := t.store()
+	if st == nil {
+		return
+	}
+	for d, lines := range t.waking.leadHeld {
+		if t.now().Sub(t.waking.led[d]) >= wakeEvery {
+			delete(t.waking.leadHeld, d)
+			live, err := retained(ctx, st, "", lines, func(l standingLine) int64 { return l.row.ID })
+			if err != nil {
+				t.host.Logf("assistant: owner words triage: check held instructions: %v", err)
+			} else if len(live) != 0 {
+				t.tellLeader(ctx, d, live)
+			}
+		}
+	}
 	for task, lines := range t.waking.held {
 		if t.now().Sub(t.waking.told[task]) < wakeEvery {
 			continue
 		}
 		delete(t.waking.held, task)
-		if st != nil {
-			t.tell(ctx, st, task, lines)
+		live, err := retained(ctx, st, task, lines, func(l db.OwnerUtteranceRow) int64 { return l.ID })
+		if err != nil {
+			t.host.Logf("assistant: owner words triage: check held lines: %v", err)
+		} else if len(live) != 0 {
+			t.tell(ctx, st, task, live)
 		}
 	}
 }
@@ -226,7 +237,8 @@ func oneLine(text string, most int) string {
 }
 
 // waitsOnOwner is what open task waits on of the owner (db.WaitingKindOwnerDecision or db.WaitingKindOwnerAction), ""
-// for nothing (or a task it cannot read).
+// for nothing (or a task it cannot read): its waiting_kind, else the owner's decision while an owner ask is open on it,
+// marked or not (#33400): execution state waiting_owner or, where none is recorded, a pending needs_user review.
 func (t *Triage) waitsOnOwner(ctx context.Context, st Store, task string) string {
 	todo, err := withTimeout(ctx, func(ctx context.Context) (*db.TodoRow, error) { return st.GetTodo(ctx, task) })
 	if err != nil || todo == nil || todo.DoneAt != nil {
@@ -234,6 +246,10 @@ func (t *Triage) waitsOnOwner(ctx context.Context, st Store, task string) string
 	}
 	if todo.WaitingKind == db.WaitingKindOwnerDecision || todo.WaitingKind == db.WaitingKindOwnerAction {
 		return todo.WaitingKind
+	}
+	s, err := withTimeout(ctx, func(ctx context.Context) (db.TodoStateRow, error) { return st.ReadTodoState(ctx, task) })
+	if err == nil && (s.State.ExecutionState == "waiting_owner" || s.State.ExecutionState == "" && s.SupervisionState == "needs_user") {
+		return db.WaitingKindOwnerDecision
 	}
 	return ""
 }

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -12,21 +14,8 @@ import (
 
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
-	"github.com/nwverse/persona/server/internal/workspacenaming"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
-
-func sharedStoreRequest(t *testing.T, home, upstream, name, branch string) taskworkspace.Request {
-	t.Helper()
-	plan := workspacePlan(t, home, repository.LayoutRoot, upstream)
-	plan.Source.TodoID = "todo_" + name
-	plan.Source.Repositories.TodoID = plan.Source.TodoID
-	plan.Source.TaskBranch = branch
-	resolved := workspacenaming.Resolve(plan.Source, plan.Node)
-	if resolved.Plan == nil {
-		t.Fatal(resolved)
-	}
-	return taskworkspace.Request{WorkspaceID: "ws_" + name, OperationID: "op_" + name, Plan: *resolved.Plan}
-}
 
 func TestBackendWorkspaceSharesStoreAcrossConcurrentTasks(t *testing.T) {
 	for _, separateNodes := range []bool{false, true} {
@@ -42,10 +31,10 @@ func TestBackendWorkspaceSharesStoreAcrossConcurrentTasks(t *testing.T) {
 				fetches.Add(1)
 				return nil
 			}
-			n := &Node{home: home, dir: dir, repoMirrors: repoMirrorManager{beforeFetch: countFetch}}
+			n := &Node{home: home, dir: dir, workspaceState: localws.MirrorState(nil, countFetch)}
 			other := n
 			if separateNodes {
-				other = &Node{home: home, dir: dir, repoMirrors: repoMirrorManager{beforeFetch: countFetch}}
+				other = &Node{home: home, dir: dir, workspaceState: localws.MirrorState(nil, countFetch)}
 			}
 			nodes := []*Node{n, other}
 			reqs := []taskworkspace.Request{
@@ -86,7 +75,7 @@ func TestBackendWorkspaceSharesStoreAcrossConcurrentTasks(t *testing.T) {
 			if got := strings.TrimSpace(workspaceGit(t, wantStore, "config", "remote.origin.fetch")); got != "+refs/heads/*:refs/remotes/origin/*" {
 				t.Fatalf("tracking refspec = %q", got)
 			}
-			if err := n.guardBackendDeletion(wantStore); err == nil {
+			if err := n.localWorkspace().GuardBackendDeletion(wantStore); err == nil {
 				t.Fatal("generic workspace deletion could target the shared store")
 			}
 		})
@@ -164,9 +153,7 @@ func TestBackendWorkspaceAdoptionPinsExistingCheckoutUnderNewOperation(t *testin
 
 func TestBackendWorkspaceMirrorFailureRecordsUpstreamSeed(t *testing.T) {
 	home, upstream := workspaceTemp(t), workspaceRemote(t, "trunk")
-	n := &Node{home: home, dir: filepath.Join(home, ".persona"), repoMirrors: repoMirrorManager{
-		beforeFetch: func(context.Context, string) error { return errors.New("mirror unavailable") },
-	}}
+	n := &Node{home: home, dir: filepath.Join(home, ".persona"), workspaceState: localws.MirrorState(nil, func(context.Context, string) error { return errors.New("mirror unavailable") })}
 	req := sharedStoreRequest(t, home, upstream, "fallback", "")
 	req.MirrorRepos = []string{"web"}
 	result := workspaceCall(t, n, "prepare", req)
@@ -193,7 +180,7 @@ func TestBackendWorkspaceKeepsLegacyPrivateCommonDir(t *testing.T) {
 	r := &journal.Repositories[0]
 	// Older Nodes wrote neither seed provenance nor an explicit origin.
 	r.SeedKind, r.SeedSource = "", ""
-	if err := workspaceWrite(receipt, &journal); err != nil {
+	if err := localws.WriteReceipt(receipt, &journal); err != nil {
 		t.Fatal(err)
 	}
 	common := filepath.Join(filepath.Dir(receipt), "git", taskworkspace.Hash("web")+".git")
@@ -246,35 +233,4 @@ func TestBackendWorkspaceLeavesSharedTemporaryPacksAlone(t *testing.T) {
 	if got, err := os.ReadFile(pack); err != nil || string(got) != "receiving" {
 		t.Fatalf("another task's pack changed: %q, %v", got, err)
 	}
-}
-
-// seedLegacyWorkspace writes the pre-shared-store layout before preparation.
-func seedLegacyWorkspace(t *testing.T, n *Node, req taskworkspace.Request, identities map[string]string) string {
-	t.Helper()
-	storage := filepath.Join(n.dir, "task-workspaces", taskworkspace.Hash(req.WorkspaceID))
-	if err := os.MkdirAll(storage, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if identities == nil {
-		identities = make(map[string]string)
-	}
-	j := workspaceJournal{
-		Record: taskworkspace.Record{
-			SchemaVersion: 1, Plan: req.Plan, State: "preparing", WorkspaceID: req.WorkspaceID,
-			OperationID: req.OperationID, InputDigest: taskworkspace.InputKey(req.Plan),
-		},
-		Identities: identities,
-	}
-	for i, repo := range req.Plan.Repositories {
-		j.Repositories = append(j.Repositories, taskworkspace.Instance{
-			RepoID: repo.RepoID, Input: req.Plan.Source.Repositories.Repositories[i],
-			RelativePath: repo.RelativePath, Path: repo.AbsolutePath, TaskBranch: repo.TaskBranch, State: "pending",
-			CommonDir: filepath.Join(storage, "git", taskworkspace.Hash(repo.RepoID)+".git"),
-		})
-	}
-	receipt := filepath.Join(storage, "receipt.json")
-	if err := workspaceWrite(receipt, &j); err != nil {
-		t.Fatal(err)
-	}
-	return receipt
 }

@@ -393,7 +393,7 @@ class RepositoryTests(unittest.TestCase):
 
     def test_committed_kotlin_matches_the_generator(self):
         self.assertEqual(self.KOTLIN.read_text(), gen.render_kotlin(self.catalog, "persona.core.designsystem"),
-                         f"Tokens.kt is stale: run python3 scripts/assets/gen_tokens.py --kotlin {self.KOTLIN.relative_to(gen.ROOT)}")
+                         f"Tokens.kt is stale: run python3 scripts/assets/gen_tokens.py --kotlin {self.KOTLIN.relative_to(gen.ROOT).as_posix()}")
 
     def test_repository_tokens_pass_the_check(self):
         output = io.StringIO()

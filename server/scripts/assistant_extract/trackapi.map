@@ -1,0 +1,65 @@
+# The tracks and track kinds API's mappings (internal/assistant/trackapi, #7891, #13472; docs/assistant/health.md
+# "Tracks and kinds"): the lists of the tracks and the kinds, a track's or a kind's creation and change, a space's
+# supervisor (PUT and DELETE, through supervisionstore), and a new track's rhythms, which become its scheduled tasks
+# once. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set tracks_api.go,track_rhythms.go -field zztrackapi \
+#     -to internal/assistant/trackapi \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/trackapi.map rewrite
+# It runs without -tests: the root's tests run the routes through a whole Service (the registry, the kinds, the
+# schedule, the supervisors) and stay with the root's names.
+# The rewrite moves both files (git mv; the root then gets a new tracks_api.go, below), turns s.store, s.logf and
+# s.location into the base's Store, Logf and Location, the Service members below into Host methods and the kinds' and
+# the registry's rules into Host calls, and exports what the rest of the package uses. Then the hand edits, which the
+# move's commit lists:
+# - service.go and space_context.go come back from the commit before the move: service.go keeps calling
+#   s.trackRoutes(), and space_context.go keeps reading trackTitleMax. The Service gains no field.
+# - The generated zztrackapi_wire.go becomes the root's tracks_api.go, so the root keeps the file's name: the forwarder
+#   trackRoutes, which makes the component once, binds its routes and then the tracks' other routes
+#   (trackSpaceMDRoutes, trackConversationRoutes, trackMessageRoutes, which the tool had made Host methods);
+#   trackTitleMax and trackRhythmCreatedBy under their old names, aliases of the component's TitleMax and
+#   RhythmCreatedBy; wireTrack, a forwarder to the component's WireTrack, for custody_ledger_test.go; trackRow, moved
+#   from capture_sort.go and widened to every field the component reads, and kindRow, a registered track and a kind
+#   as the components read them (track_registry.go's trackEntry and track_kinds.go's kindEntry, as they are); and the
+#   adapter trackAPIHost with the Service in a field.
+# - In the component, trackEntry is the Track interface and kindEntry the Kind interface: their fields become their
+#   methods, nil slices left nil (WireTrack still answers [] for none, and a change still writes the track's own
+#   categories as they are). kindOf(s.trackKinds(ctx), slug) becomes Host.Kind(ctx, slug), so kindOf stays the root's.
+#   wireKind and checkTrackText become methods, since they read the kinds' warnings and the icon rule through the Host.
+#   The Routes doc says the root binds the tracks' other routes after them.
+# - trackapi/host.go (the package doc, the layer, a Host that names the base's Store, Logf and Location rather than
+#   embedding platform.Base, Track, Kind, Component and New) is by hand, as is trackapi/shared.go, the copy of the
+#   root's randomHex that names the root file it copies.
+# - trackapi/tracks_api_test.go tests the routes and the rhythms on a fake Host.
+# - docs/assistant/health.md names the package's track_rhythms.go.
+#
+# What stays in the root, and why: tracks_api.go, the side described above, whose name other text cites; the registry
+# and the kinds' rules (track_registry.go, track_kinds.go), which the rest of the root reads; the route tests, which run
+# through the whole Service. The debt: the forwarder trackRoutes, and trackTitleMax, trackRhythmCreatedBy and wireTrack
+# under their old names, until service.go, space_context.go and the root's tests use the component's.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host defaultTrackDir DefaultTrackDir
+host handle Handle
+host prepareTrackSoon PrepareTrackSoon
+host schedule Schedule
+host supervisors Supervisors
+host trackEntryOf Track
+host trackKinds Kinds
+host tracks Tracks
+host tracksChanged TracksChanged
+
+# Root objects: the Host, and the component's own copy of the root's randomHex.
+ident effectiveTrackConfig c.host.EffectiveTrackConfig
+ident kindWarnings c.host.KindWarnings
+ident normalCategories c.host.NormalCategories
+ident normalKindConfig c.host.NormalKindConfig
+ident spacesWriter c.host.SpacesWriter
+ident validKindSlug c.host.ValidKindSlug
+ident validTrackIcon c.host.ValidTrackIcon
+ident randomHex randomHex
+
+# The exported names of what the rest of the package uses.
+export trackRoutes Routes
+export trackTitleMax TitleMax
+export trackRhythmCreatedBy RhythmCreatedBy
+export wireTrack WireTrack

@@ -90,3 +90,44 @@ func TestAssistantTurnQueueKeepsDestinationOrder(t *testing.T) {
 		t.Fatalf("inbox bookkeeping held up another turn: %+v %v", claim, err)
 	}
 }
+
+func TestAssistantTurnQueueRecordingStripsHandoffImages(t *testing.T) {
+	ctx := t.Context()
+	d := open(t)
+	turn := AssistantTurn{
+		ID:        "9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+		DeviceID:  "test-device",
+		Digest:    "with-images",
+		TargetKey: "main",
+		Input:     json.RawMessage(`{"handoff":{"item":"x","text":"secret","images":[{"mime":"image/png","data":"AAAA"}],"mark_done":true}}`),
+	}
+	if _, err := d.EnqueueAssistantTurn(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := d.ClaimAssistantTurn(ctx)
+	if err != nil || claim == nil {
+		t.Fatalf("claim %+v %v", claim, err)
+	}
+	if err := d.SettleAssistantTurn(ctx, *claim, "recording", json.RawMessage(`{"session":{"session_id":"main"}}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	row, err := d.AssistantTurn(ctx, turn.ID)
+	if err != nil || row == nil || row.State != "recording" {
+		t.Fatalf("recording row %+v %v", row, err)
+	}
+	var parsed struct {
+		Handoff map[string]any `json:"handoff"`
+	}
+	if err := json.Unmarshal(row.Input, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasText := parsed.Handoff["text"]; hasText {
+		t.Fatalf("recording input kept handoff.text: %s", row.Input)
+	}
+	if _, hasImages := parsed.Handoff["images"]; hasImages {
+		t.Fatalf("recording input kept handoff.images: %s", row.Input)
+	}
+	if parsed.Handoff["item"] != "x" || parsed.Handoff["mark_done"] != true {
+		t.Fatalf("recording input dropped bookkeeping metadata: %s", row.Input)
+	}
+}

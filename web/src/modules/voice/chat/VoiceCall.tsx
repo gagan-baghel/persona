@@ -9,7 +9,7 @@ import { t } from "../../../i18n";
 import { navigate } from "../../../lib/router";
 import { CAPTIONS_SHOWN } from "../captions";
 import { useVoiceCall, useVoiceSnapshot, voiceCalls, type VoiceOwner } from "../calls";
-import { endNote, unavailableNote } from "../notes";
+import { endNote, extensionSettings, unavailableNote } from "../notes";
 import { refreshVoiceNow } from "../support";
 import { SpeechSetupOffer } from "../../../components/SpeechSetupOffer";
 import { setUpCallsSpeech } from "../../../lib/speech-setup";
@@ -29,7 +29,27 @@ export function VoiceUnavailableDialog({ open, why, onClose }: { open: boolean; 
   const titleId = useId();
   if (offer) {
     return (
-      <Dialog open={open} onClose={onClose} width={480} labelledBy={titleId} footer={<Button tone="quiet" onClick={onClose}>{t("voice.close")}</Button>}>
+      <Dialog
+        open={open}
+        onClose={onClose}
+        width={480}
+        labelledBy={titleId}
+        footer={
+          <>
+            <Button
+              tone="quiet"
+              testId="speech-setup-other-service"
+              onClick={() => {
+                onClose();
+                navigate(extensionSettings());
+              }}
+            >
+              {t("speech-setup.other_service")}
+            </Button>
+            <Button tone="quiet" onClick={onClose}>{t("voice.close")}</Button>
+          </>
+        }
+      >
         <SpeechSetupOffer offer={offer} titleId={titleId} post={setUpCallsSpeech} onDone={() => {
           void refreshVoiceNow();
           onClose();

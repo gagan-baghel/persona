@@ -344,7 +344,7 @@ func TestLiveDialectTools(t *testing.T) {
 	a.until(ofType("ready"))
 	start := up.next("session.start")["session"].(map[string]any)
 	tools, _ := start["tools"].([]any)
-	if len(tools) != 4 || tools[0].(map[string]any)["name"] != "search_knowledge" {
+	if len(tools) != len(toolNames) || tools[0].(map[string]any)["name"] != "search_knowledge" { // #33179: the read-only tools too
 		t.Fatalf("tools: %v", start["tools"])
 	}
 	a.until(func(f map[string]any) bool {

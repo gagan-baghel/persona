@@ -22,6 +22,7 @@ type memOwnerDropStore struct {
 	todoStore
 	decMu     sync.Mutex
 	decisions []db.TodoDecisionRow
+	autoDone  bool // AutoDoneTodo closes the row itself once guard passes (false: todoStore's)
 }
 
 func (st *memOwnerDropStore) InsertTodoDecision(_ context.Context, row db.TodoDecisionRow) (bool, error) {
@@ -32,6 +33,18 @@ func (st *memOwnerDropStore) InsertTodoDecision(_ context.Context, row db.TodoDe
 }
 
 func (st *memOwnerDropStore) AppendFeed(context.Context, db.FeedRow) error { return nil }
+
+func (st *memOwnerDropStore) AutoDoneTodo(ctx context.Context, id, reason string, at, workSince time.Time, guard func() error, runs ...*db.TodoRun) (*db.TodoRow, bool, error) {
+	if !st.autoDone {
+		return st.todoStore.AutoDoneTodo(ctx, id, reason, at, workSince, guard, runs...)
+	}
+	if guard != nil {
+		if err := guard(); err != nil {
+			return nil, false, err
+		}
+	}
+	return &db.TodoRow{ID: id, DoneAt: &at, DoneBy: db.DoneByAuto, DoneReason: reason, UpdatedAt: at}, true, nil
+}
 
 func (*memOwnerDropStore) AutoSeeTodo(context.Context, string, time.Time, *time.Time, time.Time) (*db.TodoRow, bool, error) {
 	return nil, false, nil
@@ -117,7 +130,7 @@ func TestTaskScopeInvestigationDeadlockBreakAndEstimateDueGuard(t *testing.T) {
 		logBefore := briefLogLen(s, todo.ID)
 		pendingBefore := *todo.Supervision.PendingSince
 
-		// 1. Reproduce 3-way deadlock preconditions:
+		// 1. Reproduce stale-report guard preconditions:
 		// (i) Direct accepted closure is refused while stale P0 finding is undisposed.
 		if _, err := reviewErr(s, todo.ID, map[string]any{
 			"verdict": reviewAccepted,
@@ -126,14 +139,7 @@ func TestTaskScopeInvestigationDeadlockBreakAndEstimateDueGuard(t *testing.T) {
 		}); err == nil {
 			t.Fatal("undisposed stale P0 finding did not block accepted closure")
 		}
-		// (ii) Recording done_evidence fails because p0Finding.Next is not yet in done_when.
-		if _, err := confirmTestFindings(s, todo.ID, report.Version, findingDisposition{
-			ID:   p0Finding.ID,
-			Done: "Removed plaintext token and rotated secret.",
-		}); err == nil || !strings.Contains(err.Error(), "task_scope") {
-			t.Fatalf("expected done_evidence to require task_scope done_when alignment, got: %v", err)
-		}
-		// (iii) Empty or blank dispositions CANNOT clear stale status on a non-empty stale report.
+		// (ii) Empty or blank dispositions CANNOT clear stale status on a non-empty stale report.
 		if _, err := confirmTestFindings(s, todo.ID, report.Version); err == nil {
 			t.Fatal("empty dispositions cleared stale investigation findings")
 		}

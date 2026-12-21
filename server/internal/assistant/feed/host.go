@@ -3,7 +3,8 @@
 // cursor that continues it, the clear floor it stops at), the cards from before the window that still ask something of
 // the owner, and, for an extension's token, the assistant's conversations it is shown, whether it may read a feed at
 // all, and which of the feed's items, the plans they name, their digests' rows and the task cards worked out from them
-// it is shown, failing closed. It moved out of the root package as one component (docs/server/architecture.md "The
+// it is shown, failing closed; and the cards' history (GET /api/v1/interactions/history) with what an extension's
+// token is shown of the cards. It moved out of the root package as one component (docs/server/architecture.md "The
 // assistant root package"): it reaches the rest of the assistant only through its Host, and the root reaches it only
 // through its exported names.
 //
@@ -40,8 +41,9 @@ type Host interface {
 	// ExtensionHidesConversation says whether the extension reading in ctx is not shown conversation c, by its
 	// categories as a whole.
 	ExtensionHidesConversation(ctx context.Context, c proto.Session) bool
-	// ExtensionHidesInteraction says whether an extension's token is barred from seeing or acting on rec.
-	ExtensionHidesInteraction(ctx context.Context, rec db.InteractionRecord) bool
+	// InteractionStore is the store the cards' history is read from, nil when the manager keeps none, and machine as
+	// the fleet names it (an id another computer absorbed is that computer's), else as given.
+	InteractionStore(machine string) (InteractionStore, string)
 	// IsAssistantRow says whether c runs in one of the manager's assistant directories, or a meeting room.
 	IsAssistantRow(c proto.Session) bool
 	// IsLogicalOfflineRow says whether row is an offline logical conversation's placeholder, with no directory or
@@ -77,8 +79,15 @@ type Host interface {
 	TodosHidden(ctx context.Context, ids []string) map[string]bool
 }
 
-// Component is the feed's pages and its scope for an extension's token. It holds no state of its own: everything it
-// reads is the Host's.
+// InteractionStore is a store of the cards and how each ended (db.DB): the newest of a computer's, or of one of its
+// conversations', up to limit. One that also pages them back by time (interactionPager) answers the history's since,
+// before and kind.
+type InteractionStore interface {
+	Interactions(ctx context.Context, machine, session string, limit int) ([]db.InteractionRecord, error)
+}
+
+// Component is the feed's pages, the cards' history and their scope for an extension's token. It holds no state of
+// its own: everything it reads is the Host's.
 type Component struct {
 	host Host
 }

@@ -217,4 +217,34 @@ describe("buildValidatedSettings", () => {
     const maxCheck = buildValidatedSettings(null, tooMany);
     expect(maxCheck.issues.some((i) => i.code === "max_windows")).toBe(true);
   });
+
+  it("supports per-machine min_free_disk_bytes=0 opt-out, keeps window 0 rejected, and preserves dedicated_capabilities", () => {
+    const base: AdmissionSettings = {
+      revision: 4,
+      min_free_disk_bytes: 50 * BYTES_PER_GIB,
+      machines: {
+        "small-box": { min_free_disk_bytes: 0 },
+        "gpu-box": { dedicated_capabilities: ["gpu", "release-signing"] },
+      },
+    };
+    const draft = settingsToDraft(base);
+    expect(draft.machines["small-box"]?.minFreeDiskGiB).toBe("0");
+
+    // Round-trip keeps per-machine 0 opt-out and untouched dedicated_capabilities.
+    const { settings, issues } = buildValidatedSettings(base, draft);
+    expect(issues).toEqual([]);
+    expect(settings.min_free_disk_bytes).toBe(50 * BYTES_PER_GIB);
+    expect(settings.machines?.["small-box"]?.min_free_disk_bytes).toBe(0);
+    expect(settings.machines?.["gpu-box"]?.dedicated_capabilities).toEqual(["gpu", "release-signing"]);
+
+    // Negative per-machine disk floor and 0 inside a window are still rejected.
+    draft.machines["small-box"].minFreeDiskGiB = "-1";
+    draft.machines["small-box"].windows = [
+      createWindowDraft({ name: "day", start: "09:00", end: "18:00", minFreeDiskGiB: "0" }),
+    ];
+    const invalid = buildValidatedSettings(base, draft);
+    expect(
+      invalid.issues.filter((i) => i.code === "positive" && i.field === "min_free_disk_bytes"),
+    ).toHaveLength(2);
+  });
 });

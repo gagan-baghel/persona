@@ -1,0 +1,20 @@
+{
+  "hub_title": "Persona 服务器连接",
+  "hub_hint": "请核对服务器地址，并确认服务器正在运行。",
+  "model_launcher_title": "Assistant 模型和启动器",
+  "model_launcher_hint": "请打开模型设置，检查为 Assistant 选择的模型。",
+  "channel_title": "通道",
+  "channel_hint": "请打开通道设置，检查你想使用的服务。",
+  "connector_title": "连接器",
+  "connector_hint": "请打开连接器设置，检查你想使用的账号。",
+  "notification_permission_title": "通知权限",
+  "notification_permission_hint": "请打开这台设备的通知设置，检查是否允许 Persona 发送通知。",
+  "push_title": "通知送达",
+  "push_hint": "请在设备上打开 Persona，检查通知设置。",
+  "device_pairing_title": "电脑配对",
+  "device_pairing_hint": "请打开设备设置，添加或确认 Assistant 要使用的电脑。",
+  "ok": "没有发现设置问题。",
+  "needs_attention": "这项设置可能需要检查。",
+  "unverified": "目前信息不足，暂时无法确认。",
+  "broken": "发现一项设置问题。"
+}

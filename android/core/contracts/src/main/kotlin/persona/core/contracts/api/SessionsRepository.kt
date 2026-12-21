@@ -60,6 +60,13 @@ interface SessionsRepository {
     /** Aggregate metadata for a visible group; never downloads its session rows. */
     suspend fun listCounts(filter: SessionListFilter): SessionListCounts = throw SessionListsUnsupported()
 
+    /** Ranked Agent search across hubs advertising [SESSIONS_SEARCH_FEATURE]; null when unsupported. */
+    suspend fun searchAgentSessions(
+        query: String,
+        limit: Int = 50,
+        includeArchived: Boolean = false,
+    ): AgentSearchResult? = null
+
     /**
      * A session the hub just created (an async start answers with it while the agent is still starting): listed at
      * once, so its chat has metadata before the next `sessions` push. A session already listed is left as it is.

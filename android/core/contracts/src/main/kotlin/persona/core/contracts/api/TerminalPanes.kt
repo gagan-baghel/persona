@@ -2,8 +2,15 @@ package persona.core.contracts.api
 
 import persona.core.contracts.SessionKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+
+/** Hub hello capability announcing opening a new terminal tab in a folder (`POST /api/v1/machines/{mid}/panes` with `cwd`). */
+const val PANE_CWD_FEATURE = "pane_cwd"
+
+/** Hub hello capability announcing each computer's personal home terminal space (`POST /api/v1/machines/{mid}/panes {home, reuse}`). */
+const val PANE_HOME_SPACE_FEATURE = "pane_home_space"
 
 /**
  * The terminal browser (docs/integrations/terminal.md "Standalone terminal"): a machine's terminal hosts with their workspaces, tabs and panes,
@@ -14,11 +21,20 @@ interface TerminalPanes {
     /** Whether a paired hub lists panes (feature `terminal_panes`): the Terminal entry shows only then. */
     val available: Flow<Boolean>
 
+    /** Whether a paired hub offers each computer's home terminal space (feature `pane_home_space`). */
+    val homeSpaceAvailable: Flow<Boolean> get() = flowOf(false)
+
     /** Whether the hub of [machineId] lists panes; machines of a hub without the feature are not asked. */
     fun lists(machineId: String): Boolean = true
 
     /** Whether the hub offers `new_space`; an unknown feature list offers it. */
     fun opensNewSpaces(machineId: String): Boolean = true
+
+    /** Whether the hub of [machineId] supports opening a new terminal tab in a folder (`pane_cwd`). */
+    fun opensInFolder(machineId: String): Boolean = false
+
+    /** Whether the hub of [machineId] supports opening or reusing a shell in the computer's home space (`pane_home_space`). */
+    fun supportsHomeSpace(machineId: String): Boolean = false
 
     /** Whether this device can perform mutating terminal actions on [machineId]'s hub (full device, not read-only). */
     fun canWrite(machineId: String): Boolean = true
@@ -31,6 +47,25 @@ interface TerminalPanes {
      * yet, `{kind, cwd: "~", new_space: true}` opens one in the home directory instead.
      */
     suspend fun newTab(machineId: String, workspaceId: String, kind: String? = null, cwd: String? = null): NewPaneTab
+
+    /**
+     * `POST /api/v1/machines/{mid}/panes {cwd, workspace_id?}` (docs/integrations/terminal.md "Standalone terminal"):
+     * opens a shell tab in [cwd], using [workspaceId] when supplied or the host's first workspace otherwise.
+     */
+    suspend fun openInFolder(machineId: String, cwd: String, workspaceId: String? = null): NewPaneTab =
+        newTab(machineId, workspaceId.orEmpty(), kind = null, cwd = cwd)
+
+    /**
+     * `POST /api/v1/machines/{mid}/panes {home: true, reuse, cwd?, kind?}` (docs/integrations/terminal.md "Home space"):
+     * opens or reuses a plain shell in the computer's home space (My terminals). Only call when [supportsHomeSpace] is true.
+     * Older nodes without `pane_home_space` return `409 node_outdated` ([HomeShellFailureKind.NodeOutdated]).
+     */
+    suspend fun openHomeShell(
+        machineId: String,
+        reuse: Boolean = true,
+        cwd: String? = null,
+        kind: String? = null,
+    ): NewPaneTab = error("Home terminal space is unavailable")
 
     /** User-confirmed close of one pane, including a plain terminal. */
     suspend fun close(machineId: String, pane: String): Unit = error("Closing panes is unavailable")
@@ -91,6 +126,8 @@ data class PaneAbilities(
     val git: Boolean = false,
     /** "Run agent here" starts an agent in one of its plain shell panes (`panes/agent`). */
     @SerialName("run_here") val runHere: Boolean = false,
+    /** The node keeps this computer's home space (My terminals) on this host (`panes.home`). Requires explicit announcement. */
+    @SerialName("home_space") val homeSpace: Boolean = false,
 )
 
 /** One terminal host (herdr, herdr-core, Orca…) of the machine and what it can do with a pane. */
@@ -115,6 +152,52 @@ data class PaneHost(
     val abilities: PaneAbilities? = null,
 )
 
+/**
+ * Closed-set role of a terminal workspace (`server/internal/proto/panes.go` `PaneSpaceRole`, #24420).
+ * Unknown wire values decode as [Unknown] and are treated as ordinary workspaces for forward compatibility.
+ */
+enum class PaneSpaceRole {
+    Ordinary,
+    Home,
+    Unknown;
+
+    companion object {
+        const val WIRE_HOME = "home"
+
+        fun of(raw: String?): PaneSpaceRole = when (raw?.trim()) {
+            null, "" -> Ordinary
+            WIRE_HOME -> Home
+            else -> Unknown
+        }
+    }
+}
+
+/**
+ * Typed classification of a failed `POST /api/v1/machines/{mid}/panes {home: true}` request
+ * (aligned with Web `openFailure` and iOS `HomeTerminalView`).
+ */
+enum class HomeShellFailureKind {
+    /** `409 node_outdated`: the computer's Persona node does not support the home space yet. */
+    NodeOutdated,
+    /** `403`: this device does not have full access to open terminals. */
+    Forbidden,
+    /** Any other hub, network, or engine refusal. */
+    Other;
+
+    companion object {
+        const val CODE_NODE_OUTDATED = "node_outdated"
+
+        fun from(error: Throwable): HomeShellFailureKind {
+            val coded = hubCodedFailure(error) ?: return Other
+            return when {
+                coded.status == 409 && coded.code == CODE_NODE_OUTDATED -> NodeOutdated
+                coded.status == 403 -> Forbidden
+                else -> Other
+            }
+        }
+    }
+}
+
 @Serializable
 data class PaneSpace(
     val id: String,
@@ -122,7 +205,12 @@ data class PaneSpace(
     val number: Int? = null,
     val cwd: String? = null,
     val branch: String? = null,
-)
+    /** Wire role (`"home"` for the computer's My terminals home space; absent for ordinary workspaces). */
+    val role: String? = null,
+) {
+    val spaceRole: PaneSpaceRole get() = PaneSpaceRole.of(role)
+    val isHome: Boolean get() = spaceRole == PaneSpaceRole.Home
+}
 
 @Serializable
 data class PaneTab(

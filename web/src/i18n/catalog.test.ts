@@ -8,7 +8,7 @@
 // `i18n-ignore` in a comment.
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import ts from "typescript";
 import { catalogFiles } from "../../i18n-catalogs";
 import { describe, expect, it } from "vitest";
@@ -277,6 +277,10 @@ describe("catalogs", () => {
     }
   });
 
+  it("names Inbox correctly in Simplified Chinese", () => {
+    expect(source["settings-ui-layout"].scene_inbox).toBe("收件箱");
+  });
+
   it("keeps Persona untranslated", () => {
     for (const [ns, cat] of Object.entries(source)) {
       for (const [k, v] of Object.entries(cat)) {
@@ -328,7 +332,8 @@ describe("client and admin catalogs", () => {
 describe("code", () => {
   // The independent viewers are real resource consumers too, but never import the authenticated translator.
   const files = [...sourceFiles(SRC), ...sourceFiles(join(SRC, "..", "public-share")), ...sourceFiles(join(SRC, "..", "public-review"))];
-  const scans = new Map(files.map((f) => [relative(SRC, f), scan(f)]));
+  // named with "/" on every OS, like the baseline's keys and the admin/ prefix (#32505)
+  const scans = new Map(files.map((f) => [relative(SRC, f).split(sep).join("/"), scan(f)]));
   const sourceCatalog = CATALOGS[SOURCE_LANG];
   const texts = ({ key, vars }: Scan["keys"][number]) => {
     const dot = key.indexOf(".");

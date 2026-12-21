@@ -173,6 +173,8 @@ export interface ExtensionUpgrade {
   skipped_by?: string;
   /** The new version's ID when it changes the extension's ID (`id` stays the installed one): its market lists it under this. */
   rename_to?: string;
+  /** The market it was installed from, when that market no longer lists it and `market` (the official one) does: the move waits for the owner's confirmation. */
+  moved_from?: string;
 }
 
 /** What happened last with an extension's upgrade. */
@@ -318,6 +320,9 @@ export interface HubExtensionDetail extends HubExtension {
   pack_off?: string[];
   /** The installed members that are on: the ones switching the pack off switches off, named in its confirmation. */
   pack_on?: { id: string; name: string }[];
+  /** What turning it off or uninstalling it takes away besides its own entries, in the hub's words (e.g. the Lark bot's tokens); the
+   * confirmations show them. A hub from before leaves it out. */
+  turn_off_warnings?: string[];
   /** A secret provider's: the settings that hold its references, and its Always rules for hand-offs. */
   secret_users?: SecretUser[];
   handoff_rules?: HandoffRule[];
@@ -537,6 +542,8 @@ export function pointText(name: string): string {
 /** The detail's line under the name: state · version · source. */
 /** The "Upgrade" group's line for a newer version: what happens to it (the App's ExtensionText.upgradeDetail). */
 export function upgradeDetail(u: ExtensionUpgrade): string {
+  // A move to the official market is confirmed for its new source, whatever else changed (#36381).
+  if (u.moved_from && (u.state === "needs_permission" || u.state === "off")) return u.detail || t("lib-extensions.upgrade_moved");
   switch (u.state) {
     // A rename is confirmed for the ID change, not for permissions (#2511).
     case "needs_permission": return u.rename_to ? u.detail || t("lib-extension-market.rename_detail", { from: u.id, to: u.rename_to }) : morePermissions(u.added_permissions ?? []);

@@ -17,6 +17,9 @@ func (h *Manager) decodeUIActionResult(origin *extension.Manifest, params extens
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return extension.ActionResult{}, nil, err
 	}
+	if result.ProtectedCopy != nil {
+		return extension.ActionResult{}, nil, pageError("invalid")
+	}
 	if result.Conversation != nil {
 		installed := h.extensions.reg.SnapshotExact(origin.ID)
 		if installed == nil || installed.Manifest != origin {
@@ -53,6 +56,14 @@ func (h *Manager) pageResult(s *pageSession, raw json.RawMessage) (json.RawMessa
 	}
 	if err := checkPushes(s.manifest, s.item, nil, result.Push); err != nil {
 		return nil, err
+	}
+	if result.Push != nil && result.Push.Presentation != "" && s.params.UIVersion < 18 {
+		var fields, push map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &fields)
+		_ = json.Unmarshal(fields["push"], &push)
+		delete(push, "presentation")
+		fields["push"], _ = json.Marshal(push)
+		raw, _ = json.Marshal(fields)
 	}
 	if result.OpenURL != "" {
 		target, err := url.Parse(result.OpenURL)

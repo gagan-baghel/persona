@@ -78,8 +78,8 @@ nonisolated enum InboxHistoryKind: String, CaseIterable, Identifiable, Sendable 
 /// What a History line looks like (the redesign's P2): its tile (the record's kind and outcome in one color: success
 /// green, failure red, a reminder blue, anything else gray) and the outcome word its second line starts with.
 nonisolated struct InboxHistoryLook: Equatable, Sendable {
-    enum Tone: Equatable, Sendable { case positive, danger, info, quiet }
-    enum Status: Equatable, Sendable { case done, failed, skipped, held }
+    enum Tone: Equatable, Sendable { case positive, working, caution, danger, info, quiet }
+    enum Status: Equatable, Sendable { case done, received, running, unconfirmed, failed, skipped, held }
 
     var icon: String
     var tone: Tone
@@ -176,10 +176,29 @@ nonisolated enum InboxHistoryRows {
         guard entry.isRoutine else {
             return InboxHistoryLook(icon: Theme.Icon.notification, tone: .info, status: nil)
         }
+        if let rawPhase = entry.record?.runPhase?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPhase.isEmpty {
+            switch ScheduledRunPhase.resolve(phase: rawPhase, status: entry.record?.runStatus) {
+            case .succeeded:
+                return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .positive, status: .done)
+            case .accepted:
+                return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .quiet, status: .received)
+            case .running:
+                return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .working, status: .running)
+            case .unconfirmed, .unknown:
+                return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .caution, status: .unconfirmed)
+            case .failed:
+                return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .danger, status: .failed)
+            case .skipped:
+                return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .quiet, status: .skipped)
+            case .legacyRan:
+                return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .quiet, status: nil)
+            }
+        }
         switch entry.record?.runStatus {
+        case "ok": return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .positive, status: .done)
         case "failed": return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .danger, status: .failed)
         case "skipped": return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .quiet, status: .skipped)
-        default: return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .positive, status: .done)
+        default: return InboxHistoryLook(icon: Theme.Icon.schedule, tone: .quiet, status: nil)
         }
     }
 }

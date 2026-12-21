@@ -26,6 +26,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import backup_restore_drill as drill  # noqa: E402
+import file_modes  # noqa: E402
 
 DRILL = HERE / "backup_restore_drill.py"
 
@@ -57,13 +58,24 @@ if args[0] == "version":
     print("amd64"); sys.exit(0)
 if args[:2] == ["network", "create"]:
     mark("network"); sys.exit(0)
+if mode == "offline":
+    sys.stderr.write("private daemon error\n"); sys.exit(1)
 if args[:2] == ["network", "rm"]:
     mark("network", False); sys.exit(0)
-if args[:2] == ["network", "inspect"]:
-    sys.exit(0 if flag("network") else 1)
-if args[:2] == ["container", "inspect"]:
-    sys.exit(0 if flag("container-" + args[2]) else 1)
+if args[:2] in (["network", "ls"], ["container", "ls"]):
+    name = args[args.index("--filter") + 1]
+    assert name.startswith("name=") and "--quiet" in args
+    if args[0] == "container":
+        assert "--all" in args
+        exists = flag("container-" + name[5:])
+    else:
+        exists = flag("network")
+    if exists:
+        print("resource-id")
+    sys.exit(0)
 if args[0] == "rm":
+    if mode == "stuck" or not flag("container-" + args[-1]):
+        sys.exit(1)
     mark("container-" + args[-1], False); sys.exit(0)
 if args[0] == "run":
     if mode == "fail-run":
@@ -248,7 +260,7 @@ class ReportPublicationTest(Fixture):
         code, output = self.run_with_report(target)
         self.assertEqual(code, 0, output)
         self.assertEqual(json.loads(target.read_text()), {"run": "fixture", "verdict": "PASS"})
-        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        file_modes.assert_mode(self, target, 0o600)
         self.assertEqual(set(self.tmp.iterdir()), initial_paths | {target})
 
     def test_a_report_published_during_the_write_is_kept(self):
@@ -412,6 +424,44 @@ class ProcessTest(Fixture):
                     os.kill(int(pid_file.read_text()), 0)
                     time.sleep(0.1)
 
+    def test_unreachable_docker_cannot_turn_cleanup_into_a_pass(self):
+        args = drill.parse_args(self.argv("offline"), self.environment)
+        instance = drill.Drill(args, self.environment)
+        instance.containers.append(instance.postgres)
+        instance.network_created = True
+        with patch.object(instance, "phase"):
+            report = instance.run()
+        self.assertEqual(report["verdict"], "FAIL")
+        self.assertEqual(report["failed_phase"], "cleanup")
+        self.assertFalse(report["cleanup"]["ok"])
+        self.assertEqual(report["cleanup"]["containers"], "unverified")
+        self.assertEqual(report["cleanup"]["network"], "unverified")
+        self.assertNotIn("private daemon error", json.dumps(report))
+
+    def test_unverified_client_is_retried_after_docker_recovers(self):
+        args = drill.parse_args(self.argv("offline"), self.environment)
+        instance = drill.Drill(args, self.environment)
+        instance.root = self.work
+        with self.assertRaises(drill.DrillError):
+            instance.personad("client", "backup", "verify")
+        self.assertEqual(len(instance.containers), 1)
+        args.docker = shlex.split(self.docker("normal"))
+        self.assertTrue(instance.cleanup()["ok"])
+        self.assertEqual([call[-1] for call in self.calls() if call[0] == "rm"], instance.containers * 2)
+
+    def test_stopped_container_blocks_cleanup_even_when_network_is_removed(self):
+        args = drill.parse_args(self.argv("stuck"), self.environment)
+        instance = drill.Drill(args, self.environment)
+        instance.containers.append(instance.postgres)
+        instance.network_created = True
+        (self.state / ("container-" + instance.postgres)).touch()
+        (self.state / "network").touch()
+        result = instance.cleanup()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["containers"], "left behind")
+        self.assertEqual(result["network"], "removed")
+        self.assertFalse((self.state / "network").exists())
+
     def test_a_hung_step_times_out_and_everything_is_removed(self):
         args = drill.parse_args(self.argv("hang-ready", "--step-timeout", "2"), self.environment)
         started = time.monotonic()
@@ -501,11 +551,11 @@ class RealDrillTest(unittest.TestCase):
         self.assertEqual(report["cleanup"]["ok"], True, report["cleanup"])
         leftovers = subprocess.run([*shlex.split(self.docker), "ps", "--all", "--quiet", "--filter",
                                     "label=" + drill.LABEL + "=" + report["run"]], capture_output=True, text=True,
-                                   timeout=60).stdout.strip()
+                                   timeout=60, check=True).stdout.strip()
         self.assertEqual(leftovers, "", "containers left behind")
         networks = subprocess.run([*shlex.split(self.docker), "network", "ls", "--quiet", "--filter",
                                    "label=" + drill.LABEL + "=" + report["run"]], capture_output=True, text=True,
-                                  timeout=60).stdout.strip()
+                                  timeout=60, check=True).stdout.strip()
         self.assertEqual(networks, "", "network left behind")
         raw = json.dumps(report) + result.stdout
         self.assertIsNone(drill.URL_PATTERN.search(raw))

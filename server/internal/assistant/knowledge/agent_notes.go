@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func (c *Component) AppendAgentNotes(ctx context.Context, m assistantwire.Device, cwd string, named []string, budget int, lookup time.Duration, prompt string) string {
+func (c *Component) AppendAgentNotes(ctx context.Context, m assistantwire.Device, cwd, project string, named []string, budget int, lookup time.Duration, prompt string) string {
 	var repo proto.RepositoryIdentity
 	if cwd != "" {
 		probe, cancel := context.WithTimeout(ctx, lookup)
@@ -21,7 +21,7 @@ func (c *Component) AppendAgentNotes(ctx context.Context, m assistantwire.Device
 		}
 		cancel()
 	}
-	full, index, omitted := kb.AgentNotesForDispatch(ctx, c.Dir(), repo.Origin, cwd, m.Home, m.HomeReal, named, budget)
+	full, index, omitted := kb.AgentNotesForDispatch(ctx, c.Dir(), repo.Origin, cwd, m.Home, m.HomeReal, project, named, budget)
 	if len(full)+len(index) == 0 {
 		return prompt
 	}

@@ -1,4 +1,4 @@
-package assistant
+package assistant_test
 
-// The assistant's tests run with the built-in modules, as the manager does (internal/manager links them).
+// Link built-in modules from the external test package so persona_without_<id> tags share assistant's build cache.
 import _ "github.com/nwverse/persona/server/internal/modules/all"

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 // Meetings recorded on another device (docs/web/web.md "Meetings", Recorded elsewhere): the page asks the hub with
 // `now=1` and shows each meeting but its own recording, with its device, name and Open; an older hub's answer without
-// `now` shows nothing; and the confirm says which device records what before recording here too.
+// `now` shows nothing; and the confirm says which device records what before recording here too. A meeting the Feishu
+// meeting bot records reads as Persona taking notes in the Feishu meeting, not as a device.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../../i18n";
 import { ApiError } from "../../../lib/api";
 import { deviceName, ElsewhereConfirm, ElsewhereRows, useRecordingsElsewhere, type RecordingNow } from "./Elsewhere";
 import { MEETINGS_CHANNEL } from "./meeting-parts";
@@ -168,7 +170,18 @@ describe("meetings recorded on another device", () => {
     hub.answer = { now: [larkRow] };
     const el = await draw();
     const rowText = el.querySelector('[data-testid="meeting-elsewhere"]')?.textContent ?? "";
-    expect(rowText).toContain(lark);
+    // the bot is Persona in the online meeting, not a device of the owner's that records
+    expect(rowText).toContain(t("recording.meet_now_lark"));
+    expect(rowText).not.toContain(t("recording.meet_now_on", { device: lark }));
     expect(rowText).toContain("Team standup");
+  });
+
+  it("asks before recording here in the bot's words while it takes notes in a Feishu meeting", async () => {
+    const bot: RecordingNow = { id: "rec-lark", name: "Team standup", device: "lark", started_at: new Date().toISOString() };
+    await act(async () => root.render(<ElsewhereConfirm other={bot} onClose={() => {}} onStart={() => {}} />));
+    const dialog = document.body.textContent ?? "";
+    expect(dialog).toContain(t("recording.meet_now_lark_confirm_title"));
+    expect(dialog).toContain(t("recording.meet_now_lark_confirm_body", { name: "Team standup" }));
+    expect(dialog).not.toContain(t("recording.meet_now_confirm_title", { device: deviceName("lark") }));
   });
 });

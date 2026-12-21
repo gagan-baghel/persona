@@ -1,0 +1,5 @@
+{
+  "offline": "Claude Code 会话已停止，或其终端已不可用。",
+  "busy": "Claude Code 正在工作，本轮结束后会切换模型。",
+  "separate_request": "请单独提交排队切换模型或取消排队的请求。"
+}

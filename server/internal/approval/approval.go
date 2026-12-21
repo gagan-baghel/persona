@@ -6,7 +6,9 @@ package approval
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -25,6 +27,21 @@ var ErrNotApplied = errors.New("the operation was not applied")
 // releases any owner-side handle without applying; it is optional for direct
 // in-process operations and used by the hub's retained settings handle.
 type Operation struct {
+	// LayoutRestore is a revision-bound inverse for the separately stored public layout.
+	LayoutRestore json.RawMessage `json:"-"`
+	// ScopedSwitch is populated only by the single-extension switch setter.
+	ScopedSwitch func() (key, installation, revision string, enabled, request bool) `json:"-"`
+
+	ExtensionConfig interface {
+		Snapshot() (string, string, json.RawMessage, json.RawMessage)
+		Commit(context.Context) (string, error)
+	} `json:"-"`
+
+	// OwnerOnly disables autonomous cardless approval for this prepared operation
+	// (e.g. when the caller already determined autonomous execution is ineligible
+	// and skipped autonomous-only privacy screening). Never serialized.
+	OwnerOnly bool `json:"-"`
+
 	// Replacement identifies equivalent proposals within a conversation. A new
 	// operation replaces an older one only after that older card is Clarifying.
 	Replacement string
@@ -33,10 +50,21 @@ type Operation struct {
 	// Denied and Unanswered preserve each tool's existing non-approval result.
 	Denied     string
 	Unanswered string
+	// InitialWait, when positive, caps a clarifiable card's initial blocking window
+	// before detaching into waiting state without shortening ix.ExpiresAt for one-shot fallback.
+	InitialWait time.Duration
 	// Durable is an optional versioned, credential-free operation descriptor that
 	// lets a manager-owned prepared card survive restarts via a deterministic
 	// family executor. Closures above are never serialized.
 	Durable *Durable
+}
+
+// InitialWaitOr returns InitialWait when positive and smaller than def, else def.
+func (o Operation) InitialWaitOr(def time.Duration) time.Duration {
+	if o.InitialWait > 0 && o.InitialWait < def {
+		return o.InitialWait
+	}
+	return def
 }
 
 // Outcome is what the original tool call returns. Clarifying is non-final: the

@@ -22,13 +22,15 @@ import (
 const (
 	entityGraphSettingKey = "entities.graph"
 	entityGraphStateKey   = "entities.graph.state"
+	graphWriteAttempts    = 32
 )
 
 var (
 	// ErrNotFound is a write that names a resource or a link the graph does not have: the routes answer it with 404,
 	// and the bus's entities.session_links with not_found.
-	ErrNotFound    = errors.New("entity not found")
-	errEntityCycle = errors.New("parent link would create a cycle")
+	ErrNotFound      = errors.New("entity not found")
+	errEntityCycle   = errors.New("parent link would create a cycle")
+	errGraphConflict = errors.New("entity graph update kept conflicting")
 )
 
 type entityGraphDoc struct {
@@ -40,53 +42,75 @@ type entityGraphState struct {
 	Revision int64 `json:"revision"`
 }
 
-func (c *Component) readEntityGraph(ctx context.Context) (entityGraphDoc, entityGraphState, error) {
-	doc := entityGraphDoc{
-		Resources: []proto.ResourceEntity{},
-		Links:     []proto.EntityLink{},
-	}
-	var stState entityGraphState
-	st := c.host.Store()
-	if st == nil {
-		return doc, stState, nil
-	}
-	if _, err := st.Setting(ctx, entityGraphSettingKey, &doc); err != nil {
-		return doc, stState, err
-	}
-	if _, err := st.Setting(ctx, entityGraphStateKey, &stState); err != nil {
-		return doc, stState, err
-	}
-	if doc.Resources == nil {
-		doc.Resources = []proto.ResourceEntity{}
-	}
-	if doc.Links == nil {
-		doc.Links = []proto.EntityLink{}
-	}
-	return doc, stState, nil
+type graphStore interface {
+	SettingsWithRevisions(context.Context, map[string]any) (map[string]int64, error)
+	CompareSettingsRevisions(context.Context, map[string]int64, map[string]any) (map[string]int64, bool, error)
 }
 
-func (c *Component) writeEntityGraph(ctx context.Context, doc entityGraphDoc, rev int64) error {
+// The public revision belongs to the graph. Each settings row has its own
+// concurrency token, even when a write leaves the JSON unchanged.
+type graphSnapshot struct {
+	doc       entityGraphDoc
+	state     entityGraphState
+	store     graphStore
+	revisions map[string]int64
+}
+
+func (g *graphSnapshot) settings() map[string]any {
+	return map[string]any{entityGraphSettingKey: &g.doc, entityGraphStateKey: &g.state}
+}
+
+func (c *Component) readEntityGraph(ctx context.Context) (graphSnapshot, error) {
+	var g graphSnapshot
 	st := c.host.Store()
 	if st == nil {
-		return errors.New("settings store is unavailable")
+		return g, nil
 	}
-	slices.SortFunc(doc.Resources, func(a, b proto.ResourceEntity) int { return cmp.Compare(a.ID, b.ID) })
-	slices.SortFunc(doc.Links, func(a, b proto.EntityLink) int { return cmp.Compare(a.ID, b.ID) })
-	values := map[string]any{
-		entityGraphSettingKey: doc,
-		entityGraphStateKey:   entityGraphState{Revision: rev},
+	store, ok := st.(graphStore)
+	if !ok {
+		return g, errors.New("settings store cannot read and commit graph revisions")
 	}
-	if batch, ok := st.(interface {
-		PutSettings(context.Context, map[string]any) error
-	}); ok {
-		return batch.PutSettings(ctx, values)
+	g.store = store
+	revisions, err := store.SettingsWithRevisions(ctx, g.settings())
+	if err != nil {
+		return graphSnapshot{}, err
 	}
-	for k, v := range values {
-		if err := st.PutSetting(ctx, k, v); err != nil {
-			return err
+	if g.doc.Resources == nil {
+		g.doc.Resources = []proto.ResourceEntity{}
+	}
+	if g.doc.Links == nil {
+		g.doc.Links = []proto.EntityLink{}
+	}
+	g.revisions = revisions
+	return g, nil
+}
+
+// updateEntityGraph replays the edit against a fresh snapshot only after a
+// definite conflict. A store error may mean the commit outcome is unknown.
+func (c *Component) updateEntityGraph(ctx context.Context, edit func(*entityGraphDoc) error) (int64, error) {
+	for range graphWriteAttempts {
+		g, err := c.readEntityGraph(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if g.store == nil {
+			return 0, errors.New("settings store is unavailable")
+		}
+		if err := edit(&g.doc); err != nil {
+			return 0, err
+		}
+		slices.SortFunc(g.doc.Resources, func(a, b proto.ResourceEntity) int { return cmp.Compare(a.ID, b.ID) })
+		slices.SortFunc(g.doc.Links, func(a, b proto.EntityLink) int { return cmp.Compare(a.ID, b.ID) })
+		g.state.Revision++
+		_, saved, err := g.store.CompareSettingsRevisions(ctx, g.revisions, g.settings())
+		if err != nil {
+			return 0, err
+		}
+		if saved {
+			return g.state.Revision, nil
 		}
 	}
-	return nil
+	return 0, errGraphConflict
 }
 
 func parseResourceEntityKind(raw proto.ResourceEntityKind) (proto.ResourceEntityKind, error) {
@@ -117,18 +141,12 @@ func parseEntityLinkRelation(raw proto.EntityLinkRelation) (proto.EntityLinkRela
 	}
 }
 
-func (c *Component) listEntityResources(ctx context.Context, kind, uri, query string) (proto.EntityResourcesView, error) {
-	c.host.Models().LockModels()
-	defer c.host.Models().UnlockModels()
-	doc, st, err := c.readEntityGraph(ctx)
-	if err != nil {
-		return proto.EntityResourcesView{}, err
-	}
+func (g graphSnapshot) listEntityResources(kind, uri, query string) proto.EntityResourcesView {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	uri = strings.TrimSpace(uri)
 	q := strings.ToLower(strings.TrimSpace(query))
-	out := make([]proto.ResourceEntity, 0, len(doc.Resources))
-	for _, r := range doc.Resources {
+	out := make([]proto.ResourceEntity, 0, len(g.doc.Resources))
+	for _, r := range g.doc.Resources {
 		if kind != "" && string(r.Kind) != kind {
 			continue
 		}
@@ -142,12 +160,10 @@ func (c *Component) listEntityResources(ctx context.Context, kind, uri, query st
 		}
 		out = append(out, r)
 	}
-	return proto.EntityResourcesView{Revision: st.Revision, Resources: out}, nil
+	return proto.EntityResourcesView{Revision: g.state.Revision, Resources: out}
 }
 
 func (c *Component) upsertEntityResource(ctx context.Context, in proto.ResourceEntity) (proto.ResourceEntity, int64, error) {
-	c.host.Models().LockModels()
-	defer c.host.Models().UnlockModels()
 	id, err := proto.ValidateEntitySlug(string(in.ID))
 	if err != nil {
 		return proto.ResourceEntity{}, 0, err
@@ -169,33 +185,24 @@ func (c *Component) upsertEntityResource(ctx context.Context, in proto.ResourceE
 		return proto.ResourceEntity{}, 0, fmt.Errorf("unsupported resource status %q: use open, draft, merged, closed or done", in.Status)
 	}
 	in.Summary = strings.TrimSpace(in.Summary)
-	in.Updated = time.Now().UTC()
-
-	doc, st, err := c.readEntityGraph(ctx)
-	if err != nil {
-		return proto.ResourceEntity{}, 0, err
-	}
-	replaced := false
-	for i := range doc.Resources {
-		if doc.Resources[i].ID == in.ID {
-			doc.Resources[i] = in
-			replaced = true
-			break
+	rev, err := c.updateEntityGraph(ctx, func(doc *entityGraphDoc) error {
+		in.Updated = time.Now().UTC()
+		for i, r := range doc.Resources {
+			if r.ID == in.ID {
+				doc.Resources[i] = in
+				return nil
+			}
 		}
-	}
-	if !replaced {
 		doc.Resources = append(doc.Resources, in)
-	}
-	rev := st.Revision + 1
-	if err := c.writeEntityGraph(ctx, doc, rev); err != nil {
+		return nil
+	})
+	if err != nil {
 		return proto.ResourceEntity{}, 0, err
 	}
 	return in, rev, nil
 }
 
 func (c *Component) deleteEntityResource(ctx context.Context, rawID string) (int64, error) {
-	c.host.Models().LockModels()
-	defer c.host.Models().UnlockModels()
 	id, err := proto.ValidateEntitySlug(rawID)
 	if err != nil {
 		return 0, err
@@ -203,36 +210,17 @@ func (c *Component) deleteEntityResource(ctx context.Context, rawID string) (int
 	resID := proto.ResourceEntityID(id)
 	resRef := proto.ResourceEntityRef(resID)
 
-	doc, st, err := c.readEntityGraph(ctx)
-	if err != nil {
-		return 0, err
-	}
-	found := false
-	nextRes := make([]proto.ResourceEntity, 0, len(doc.Resources))
-	for _, r := range doc.Resources {
-		if r.ID == resID {
-			found = true
-			continue
+	return c.updateEntityGraph(ctx, func(doc *entityGraphDoc) error {
+		n := len(doc.Resources)
+		doc.Resources = slices.DeleteFunc(doc.Resources, func(r proto.ResourceEntity) bool { return r.ID == resID })
+		if len(doc.Resources) == n {
+			return ErrNotFound
 		}
-		nextRes = append(nextRes, r)
-	}
-	if !found {
-		return 0, ErrNotFound
-	}
-	nextLinks := make([]proto.EntityLink, 0, len(doc.Links))
-	for _, l := range doc.Links {
-		if l.From == resRef || l.To == resRef {
-			continue
-		}
-		nextLinks = append(nextLinks, l)
-	}
-	doc.Resources = nextRes
-	doc.Links = nextLinks
-	rev := st.Revision + 1
-	if err := c.writeEntityGraph(ctx, doc, rev); err != nil {
-		return 0, err
-	}
-	return rev, nil
+		doc.Links = slices.DeleteFunc(doc.Links, func(l proto.EntityLink) bool {
+			return l.From == resRef || l.To == resRef
+		})
+		return nil
+	})
 }
 
 func parentLinkCreatesCycle(links []proto.EntityLink, cand proto.EntityLink) bool {
@@ -267,9 +255,7 @@ func parentLinkCreatesCycle(links []proto.EntityLink, cand proto.EntityLink) boo
 }
 
 func (c *Component) listEntityLinks(ctx context.Context, node, from, to, relation string) (proto.EntityLinksView, error) {
-	c.host.Models().LockModels()
-	defer c.host.Models().UnlockModels()
-	doc, st, err := c.readEntityGraph(ctx)
+	g, err := c.readEntityGraph(ctx)
 	if err != nil {
 		return proto.EntityLinksView{}, err
 	}
@@ -278,14 +264,14 @@ func (c *Component) listEntityLinks(ctx context.Context, node, from, to, relatio
 	to = strings.TrimSpace(to)
 	relation = strings.ToLower(strings.TrimSpace(relation))
 
-	links := make([]proto.EntityLink, 0, len(doc.Links))
+	links := make([]proto.EntityLink, 0, len(g.doc.Links))
 	wantedRes := map[proto.ResourceEntityID]bool{}
 	noteRef := func(ref proto.EntityRef) {
 		if rest, ok := strings.CutPrefix(string(ref), "resource:"); ok {
 			wantedRes[proto.ResourceEntityID(rest)] = true
 		}
 	}
-	for _, l := range doc.Links {
+	for _, l := range g.doc.Links {
 		if node != "" && string(l.From) != node && string(l.To) != node {
 			continue
 		}
@@ -303,13 +289,13 @@ func (c *Component) listEntityLinks(ctx context.Context, node, from, to, relatio
 		noteRef(l.To)
 	}
 	res := make([]proto.ResourceEntity, 0, len(wantedRes))
-	for _, r := range doc.Resources {
+	for _, r := range g.doc.Resources {
 		if wantedRes[r.ID] {
 			res = append(res, r)
 		}
 	}
 	return proto.EntityLinksView{
-		Revision:  st.Revision,
+		Revision:  g.state.Revision,
 		Links:     links,
 		Resources: res,
 	}, nil
@@ -361,76 +347,48 @@ func (doc entityGraphDoc) checkLink(link proto.EntityLink) error {
 }
 
 func (c *Component) upsertEntityLink(ctx context.Context, in proto.EntityLink) (proto.EntityLink, int64, error) {
-	c.host.Models().LockModels()
-	defer c.host.Models().UnlockModels()
 	in, err := checkEntityLink(in)
 	if err != nil {
 		return proto.EntityLink{}, 0, err
 	}
-	now := time.Now().UTC()
-	in.Updated = now
-
-	doc, st, err := c.readEntityGraph(ctx)
-	if err != nil {
-		return proto.EntityLink{}, 0, err
-	}
-	if err := doc.checkLink(in); err != nil {
-		return proto.EntityLink{}, 0, err
-	}
-	replaced := false
-	for i := range doc.Links {
-		if doc.Links[i].ID == in.ID {
-			if doc.Links[i].Created.IsZero() {
-				in.Created = now
-			} else {
-				in.Created = doc.Links[i].Created
-			}
-			doc.Links[i] = in
-			replaced = true
-			break
+	rev, err := c.updateEntityGraph(ctx, func(doc *entityGraphDoc) error {
+		if err := doc.checkLink(in); err != nil {
+			return err
 		}
-	}
-	if !replaced {
-		in.Created = now
+		in.Updated = time.Now().UTC()
+		in.Created = in.Updated
+		for i, link := range doc.Links {
+			if link.ID == in.ID {
+				if !link.Created.IsZero() {
+					in.Created = link.Created
+				}
+				doc.Links[i] = in
+				return nil
+			}
+		}
 		doc.Links = append(doc.Links, in)
-	}
-	rev := st.Revision + 1
-	if err := c.writeEntityGraph(ctx, doc, rev); err != nil {
+		return nil
+	})
+	if err != nil {
 		return proto.EntityLink{}, 0, err
 	}
 	return in, rev, nil
 }
 
 func (c *Component) deleteEntityLink(ctx context.Context, rawID string) (int64, error) {
-	c.host.Models().LockModels()
-	defer c.host.Models().UnlockModels()
 	id, err := proto.ValidateEntitySlug(rawID)
 	if err != nil {
 		return 0, err
 	}
 	linkID := proto.EntityLinkID(id)
-	doc, st, err := c.readEntityGraph(ctx)
-	if err != nil {
-		return 0, err
-	}
-	found := false
-	next := make([]proto.EntityLink, 0, len(doc.Links))
-	for _, l := range doc.Links {
-		if l.ID == linkID {
-			found = true
-			continue
+	return c.updateEntityGraph(ctx, func(doc *entityGraphDoc) error {
+		n := len(doc.Links)
+		doc.Links = slices.DeleteFunc(doc.Links, func(l proto.EntityLink) bool { return l.ID == linkID })
+		if len(doc.Links) == n {
+			return ErrNotFound
 		}
-		next = append(next, l)
-	}
-	if !found {
-		return 0, ErrNotFound
-	}
-	doc.Links = next
-	rev := st.Revision + 1
-	if err := c.writeEntityGraph(ctx, doc, rev); err != nil {
-		return 0, err
-	}
-	return rev, nil
+		return nil
+	})
 }
 
 func newAutoEntityLinkID() proto.EntityLinkID {
@@ -469,21 +427,18 @@ func (c *Component) AttachStartLinks(ctx context.Context, sessRef proto.EntityRe
 		links = append(links, link)
 	}
 
-	c.host.Models().LockModels()
-	defer c.host.Models().UnlockModels()
-	doc, st, err := c.readEntityGraph(ctx)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	for i := range links {
-		if err := doc.checkLink(links[i]); err != nil {
-			return nil, err
+	_, err = c.updateEntityGraph(ctx, func(doc *entityGraphDoc) error {
+		now := time.Now().UTC()
+		for i := range links {
+			if err := doc.checkLink(links[i]); err != nil {
+				return err
+			}
+			links[i].Created, links[i].Updated = now, now
+			doc.Links = append(doc.Links, links[i])
 		}
-		links[i].Created, links[i].Updated = now, now
-		doc.Links = append(doc.Links, links[i])
-	}
-	if err := c.writeEntityGraph(ctx, doc, st.Revision+1); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return links, nil
@@ -574,7 +529,7 @@ func (c *Component) Routes() {
 		switch {
 		case errors.Is(err, ErrNotFound):
 			apierr.Write(w, http.StatusNotFound, err)
-		case errors.Is(err, errEntityCycle):
+		case errors.Is(err, errEntityCycle), errors.Is(err, errGraphConflict):
 			apierr.Write(w, http.StatusConflict, err)
 		default:
 			apierr.Write(w, http.StatusBadRequest, err)
@@ -583,18 +538,14 @@ func (c *Component) Routes() {
 
 	c.host.Handle("GET /api/v1/entities/resources", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		v, err := c.listEntityResources(r.Context(), q.Get("kind"), q.Get("uri"), q.Get("q"))
+		g, err := c.readEntityGraph(r.Context())
 		if err != nil {
 			apierr.Write(w, http.StatusInternalServerError, err)
 			return
 		}
+		v := g.listEntityResources(q.Get("kind"), q.Get("uri"), q.Get("q"))
 		if !requestrole.Full(r) {
-			all, err := c.listEntityLinks(r.Context(), "", "", "", "")
-			if err != nil {
-				apierr.Write(w, http.StatusInternalServerError, err)
-				return
-			}
-			v = withoutHiddenSessionResources(v, all.Links, c.hiddenSessionRef(c.host.ExtensionReader(r)))
+			v = withoutHiddenSessionResources(v, g.doc.Links, c.hiddenSessionRef(c.host.ExtensionReader(r)))
 		}
 		apierr.WriteJSON(w, v)
 	})

@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"runtime"
-	"sync"
-	"time"
 	"unsafe"
 
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
+	cdx "github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 )
 
 // The Codex App's bus on Windows (codex_desktop.go): the App's main process (ChatGPT.exe, package OpenAI.Codex) serves
@@ -21,48 +23,49 @@ import (
 // codexDesktopPipe is the App's bus. A variable for tests: none of them may reach the user's App.
 var codexDesktopPipe = `\\.\pipe\codex-ipc`
 
-// codexDesktopAvailable: the App runs in this session (its pipe is there) and keeps its sidebar in home (its
-// .codex-global-state.sqlite or .codex-global-state.json). The pipe is one per session whatever the home, so the
-// state file is what ties it to one.
-func codexDesktopAvailable(home string) bool {
-	if home == "" || !codexPipeUp(codexDesktopPipe) {
-		return false
-	}
-	return codexGlobalStateExists(home)
+// Bridge the node-owned, test-redirectable pipe vars into the engine seams at call time.
+func init() {
+	cdx.CodexPipeName = func() string { return codexDesktopPipe }
+	cdx.CodexPipeUp = func(name string) bool { return codexPipeUp(name) }
 }
 
-func codexDesktopBusAvailable(home string) bool { return codexDesktopAvailable(home) }
+func codexDesktopAvailable(home string) bool    { return cdx.CodexDesktopAvailable(home) }
+func codexDesktopBusAvailable(home string) bool { return cdx.CodexDesktopBusAvailable(home) }
 
-// codexPipeUp says whether the named pipe exists, from the pipe namespace's listing: opening it (os.Stat does, through
-// CreateFile) would take one of the App's free instances for a moment, or connect to it. Kept a few seconds, as the
-// session list asks once per App thread every second.
-func codexPipeUp(name string) bool {
-	codexPipeSeen.Lock()
-	defer codexPipeSeen.Unlock()
-	if codexPipeSeen.name == name && time.Since(codexPipeSeen.at) < codexPipeTTL {
-		return codexPipeSeen.up
+func runningCodexDesktopCLI(home string) string {
+	user, err := os.UserHomeDir()
+	if err != nil || !codexQueueDefaultHome(home, user) || !codexGlobalStateExists(home) {
+		return ""
 	}
-	p, err := windows.UTF16PtrFromString(name)
-	up := false
-	if err == nil {
-		var d windows.Win32finddata
-		if h, err := windows.FindFirstFile(p, &d); err == nil {
-			windows.FindClose(h)
-			up = true
+	handler := assocString("codex", assocStrAppID)
+	if handler == "" {
+		return ""
+	}
+	for _, p := range scanCodexProcesses() {
+		if !p.desktop || p.endpoint != "" || (p.home != "" && !codexQueueDefaultHome(p.home, user)) {
+			continue
+		}
+		if exe, err := processExecPath(p.pid); err == nil {
+			if cli := codexdesktop.BundledCLI(handler, uint32(p.pid), exe); cli != "" {
+				return cli
+			}
 		}
 	}
-	codexPipeSeen.name, codexPipeSeen.at, codexPipeSeen.up = name, time.Now(), up
-	return up
+	return ""
 }
 
-const codexPipeTTL = 2 * time.Second
-
-var codexPipeSeen struct {
-	sync.Mutex
-	name string
-	at   time.Time
-	up   bool
+var codexDesktopQueueCLI = func(home string) string {
+	cli := runningCodexDesktopCLI(home)
+	if cli != "" {
+		if _, err := codexQueueHelp(context.Background(), cli, home); err == nil {
+			return cli
+		}
+	}
+	return ""
 }
+
+var codexPipeSeen codexdesktop.PipeProbe
+var codexPipeUp = codexPipeSeen.Up
 
 func dialCodexDesktopBus(ctx context.Context, _ string) (net.Conn, error) {
 	return winio.DialPipeContext(ctx, codexDesktopPipe)

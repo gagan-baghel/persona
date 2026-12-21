@@ -376,6 +376,16 @@ data class TodoWaitWatch(
     val command: String,
     @SerialName("interval_s") val intervalS: Int,
     @SerialName("timeout_s") val timeoutS: Int,
+    /**
+     * Independent stall bound in seconds, shorter than until; 0 means the hub default, -1 disables the max-wait guard
+     * for this watch.
+     */
+    @SerialName("max_wait_s") val maxWaitS: Int? = null,
+    /**
+     * Same output-hash limit in seconds before an unchanged-reading stall; 0 means the hub default, -1 disables the
+     * no-change guard for this watch.
+     */
+    @SerialName("stall_after_s") val stallAfterS: Int? = null,
     val trigger: TodoWaitWatchTrigger,
     @SerialName("exit_code") val exitCode: Int,
     val match: String? = null,

@@ -12,8 +12,8 @@ import (
 
 const (
 	todoAnswersPerManager = 4
-	todoAnswersMaxSize    = 16 << 20
-	todoAnswerMaxSize     = 8 << 20
+	todoAnswersMaxSize    = 64 << 20 // full notes/review lists can exceed 8 MiB; oldest-entry eviction still bounds memory
+	todoAnswerMaxSize     = 32 << 20
 )
 
 type todoAnswerShape struct {
@@ -41,11 +41,12 @@ type todoAnswers struct {
 }
 
 type todoAnswer struct {
-	tag    string
-	header http.Header
-	body   []byte // immutable after insertion, including while it is being merged
-	size   int
-	order  uint64
+	tag     string
+	header  http.Header
+	body    []byte // immutable after insertion, including while it is being merged
+	scanned *scannedAnswer
+	size    int
+	order   uint64
 }
 
 func (c *todoAnswers) generation() uint64 {
@@ -60,7 +61,9 @@ func (c *todoAnswers) get(id string, shape todoAnswerShape) todoAnswer {
 	return c.byManager[id][shape]
 }
 
-func (c *todoAnswers) keep(shape todoAnswerShape, gen uint64, a listAnswer) {
+// keep retains a tagged answer and returns the body, header and scan the cache keeps. The current merge then reuses
+// that one scan, and a later 304 for the same tag reuses it too. An answer that cannot be kept is returned unchanged.
+func (c *todoAnswers) keep(shape todoAnswerShape, gen uint64, a listAnswer) listAnswer {
 	tag := a.header.Get("ETag")
 	size := len(a.body) + len(tag) + len(a.id) + len(shape.path) + len(shape.query) +
 		len(shape.role) + len(shape.extension) + len(shape.lang)
@@ -70,15 +73,26 @@ func (c *todoAnswers) keep(shape todoAnswerShape, gen uint64, a listAnswer) {
 			size += len(value)
 		}
 	}
+	retain := isTodoManagerTag(tag) && len(a.body) != 0 && size <= todoAnswerMaxSize
+	var body []byte
+	var header http.Header
+	var scanned *scannedAnswer
+	if retain {
+		body = bytes.Clone(a.body)
+		header = a.header.Clone()
+		s, use := scanAnswer(body, "todos")
+		scanned = &scannedAnswer{s: s, use: use}
+		size += 64 * (cap(s.items) + cap(s.members)) // the retained scan's slice headers
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if gen != c.gen {
-		return
+		return a
 	}
 	c.drop(a.id, shape)
-	if !isTodoManagerTag(tag) || len(a.body) == 0 || size > todoAnswerMaxSize {
-		return
+	if !retain || size > todoAnswerMaxSize {
+		return a
 	}
 	if entries := c.byManager[a.id]; len(entries) >= todoAnswersPerManager {
 		oldest, _ := oldestTodoAnswer(entries)
@@ -94,8 +108,10 @@ func (c *todoAnswers) keep(shape todoAnswerShape, gen uint64, a listAnswer) {
 		c.byManager[a.id] = make(map[todoAnswerShape]todoAnswer)
 	}
 	c.sequence++
-	c.byManager[a.id][shape] = todoAnswer{tag: tag, header: a.header.Clone(), body: bytes.Clone(a.body), size: size, order: c.sequence}
+	c.byManager[a.id][shape] = todoAnswer{tag: tag, header: header, body: body, scanned: scanned, size: size, order: c.sequence}
 	c.size += size
+	a.body, a.header, a.scanned = body, header, scanned
+	return a
 }
 
 func oldestTodoAnswer(entries map[todoAnswerShape]todoAnswer) (todoAnswerShape, uint64) {
@@ -174,7 +190,7 @@ func (h *Hub) askTodoList(w http.ResponseWriter, r *http.Request, id string, sha
 	if !bw.busDecodeFailed && bw.status == http.StatusNotModified && tag != "" {
 		if kept := c.get(id, shape); kept.tag == tag {
 			// The tag confirms the bytes. Headers, including the revision, come from this reply.
-			return listAnswer{id: id, status: http.StatusOK, header: bw.header, body: kept.body}, true
+			return listAnswer{id: id, status: http.StatusOK, header: bw.header, body: kept.body, scanned: kept.scanned}, true
 		}
 		// The entry was evicted or replaced while the request was on the wire.
 		r = withBody(r, nil)
@@ -187,7 +203,7 @@ func (h *Hub) askTodoList(w http.ResponseWriter, r *http.Request, id string, sha
 	}
 	a := bw.listAnswer(id)
 	if shape.path != "" && a.status == http.StatusOK {
-		c.keep(shape, gen, a)
+		a = c.keep(shape, gen, a)
 	}
 	return a, true
 }

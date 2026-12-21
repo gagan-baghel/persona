@@ -46,7 +46,7 @@
     <string name="inbox_task_confirmed_notice">「%1$s」との関連付けを確定しました</string>
     <string name="inbox_task_progress_waiting_on_you">あなたの対応待ち</string>
     <string name="inbox_task_progress_stuck">停滞中</string>
-    <string name="inbox_task_progress_done_for_review">確認待ち</string>
+    <string name="inbox_task_progress_done_for_review">レビュー待ち</string>
     <string name="inbox_task_progress_working">作業中</string>
     <string name="inbox_task_phase_done">完了</string>
     <string name="inbox_task_phase_cancelled">キャンセル済み</string>
@@ -100,7 +100,7 @@
     <string name="inbox_task_phase_active">進行中</string>
     <string name="inbox_task_phase_needs_you">要対応</string>
     <string name="inbox_task_phase_waiting">待機中</string>
-    <string name="inbox_task_phase_pending_review">確認待ち</string>
+    <string name="inbox_task_phase_pending_review">レビュー待ち</string>
     <string name="inbox_todo_add_title">ToDoに追加</string>
     <string name="inbox_todo_field_title">タイトル</string>
     <string name="inbox_todo_due_label">期限</string>
@@ -113,6 +113,6 @@
     <string name="inbox_todo_section_placeholder">任意：セクション名を入力…</string>
     <string name="inbox_todo_section_too_long">セクション名は 64 文字以内で入力してください</string>
     <string name="inbox_todo_submit_add">追加</string>
-    <string name="inbox_todo_added_notice">ToDoに追加しました</string>
+    <string name="inbox_todo_added_notice">ToDo に追加済み</string>
     <string name="inbox_todo_skipped_notice">この項目はすでに対応済みです</string>
 </resources>

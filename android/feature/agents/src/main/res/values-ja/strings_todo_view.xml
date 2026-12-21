@@ -4,10 +4,10 @@
     <string name="agents_todos_section_can_wait">後で答えてよいもの</string>
     <string name="agents_todos_section_waiting_external">待機中</string>
     <string name="agents_todos_section_todo">ToDo</string>
-    <string name="agents_todos_section_someday">いつか</string>
+    <string name="agents_todos_section_someday">いつかやる</string>
 
     <string name="agents_todo_view_inactive">動きなし</string>
-    <string name="agents_todo_view_needs_start">開始待ち</string>
+    <string name="agents_todo_view_needs_start">開始できます</string>
     <string name="agents_todo_view_steps">ステップ %1$d/%2$d</string>
     <plurals name="agents_todo_view_asks">
         <item quantity="other">%1$d件の確認</item>
@@ -16,7 +16,7 @@
     <!-- TodoLineKey ローカライズ文言（spec/fixtures/todo-view/README.md） -->
     <string name="agents_todo_view_line_agent_generic">エージェント</string>
     <string name="agents_todo_view_line_persona_name">Persona</string>
-    <string name="agents_todo_view_line_failed_start">起動できませんでした</string>
+    <string name="agents_todo_view_line_failed_start">開始失敗</string>
     <string name="agents_todo_view_line_agent_asks_text">%1$s：%2$s</string>
     <string name="agents_todo_view_line_agent_asks_plain">%1$sがあなたを待っています</string>
     <string name="agents_todo_view_line_ask_plan">プランの承認待ち</string>
@@ -39,12 +39,12 @@
     <string name="agents_todo_view_line_background">%1$sがバックグラウンドで作業中</string>
     <string name="agents_todo_view_line_parked_default">保留中</string>
     <string name="agents_todo_view_line_finished_run">%1$sが完了しました</string>
-    <string name="agents_todo_view_line_finished">完了しました</string>
+    <string name="agents_todo_view_line_finished">完了</string>
     <string name="agents_todo_view_line_check_and_tick">確認してチェック</string>
     <string name="agents_todo_view_line_deployed">公開済み</string>
     <string name="agents_todo_view_line_pr_open">マージ待ち</string>
     <string name="agents_todo_view_line_usage_limit_run">%1$sが利用上限に達しました</string>
-    <string name="agents_todo_view_line_usage_limit">利用上限に達しました</string>
+    <string name="agents_todo_view_line_usage_limit">使用量の上限</string>
     <string name="agents_todo_view_line_run_waits_agent">%1$sがほかのエージェントを待っています</string>
     <string name="agents_todo_view_line_run_waits_external">%1$sが外部の出来事を待っています</string>
     <string name="agents_todo_view_line_finished_at">%1$sに完了</string>
@@ -54,8 +54,8 @@
     <string name="agents_todo_view_line_canceled">キャンセル済み</string>
     <string name="agents_todo_view_line_reported">報告済み</string>
     <string name="agents_todo_view_line_superseded">関連するToDoで完了しました</string>
-    <string name="agents_todo_view_line_since">%1$sから</string>
-    <string name="agents_todo_view_line_until">%1$sまで</string>
+    <string name="agents_todo_view_line_since">%1$s 以降</string>
+    <string name="agents_todo_view_line_until">%1$s まで</string>
     <string name="agents_todo_view_line_from">%1$sから</string>
     <string name="agents_todo_view_line_back">%1$sに再開</string>
 </resources>

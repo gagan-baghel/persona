@@ -118,9 +118,10 @@ registerHooks({
     if (specifier === '@kit.ArkTS') return { url: 'rtp-stub:arkts', shortCircuit: true };
     if (specifier === '../platform/HubTransport') return { url: 'rtp-stub:transport', shortCircuit: true };
     if (specifier === '../platform/LocalStore') return { url: 'rtp-stub:local-store', shortCircuit: true };
+    if (specifier === './TaskRouteCompat') return { url: new URL('./TaskRouteCompat.ets', context.parentURL).href, shortCircuit: true };
     if (specifier === './MutationStore') return { url: 'rtp-stub:client-boundary', shortCircuit: true };
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/SessionSnapshot', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubCompat', '../core/HubModules', '../core/Markdown', '../core/ChatForwardWire', '../core/PhoneInterfaceStyle', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', './ReplyTranslationStore'].includes(specifier)) {
+      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/SessionSnapshot', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/FeedCacheSync', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', '../core/HubDictationWire', '../core/UnreadQuietRules', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubCompat', '../core/HubModules', '../core/Markdown', '../core/ChatForwardWire', '../core/PhoneInterfaceStyle', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/InterjectionPlacement', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary', '../core/RuntimeMemoryBudget', './ReplyTranslationStore'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
       }
@@ -454,6 +455,7 @@ test('#21232 HubTransport hello constants, HubCompat evaluation, and ClientModel
   assert.equal(evaluateHubCompat({}, 100), 'hubTooOld');
   assert.equal(evaluateHubCompat({ protocol: 0 }, 100), 'hubTooOld');
   assert.equal(evaluateHubCompat({ protocol: 1, min_app_build: 120 }, 100), 'appTooOld');
+  assert.equal(evaluateHubCompat({ protocol: 1, min_app_build: 120 }, 0), 'appTooOld');
   assert.equal(evaluateHubCompat({ protocol: 2, min_app_build: 100 }, 100), 'ok');
 
   globalThis.rtpAppBuild = 100;
@@ -631,7 +633,8 @@ test('#21829 neutral queued tones, source hygiene, Surpass-iOS Read Aloud transl
   assert.match(footer, /chat\.translate\.read\./);
   assert.match(conv, /onReadTranslation:.*this\.readAloudTranslation/);
   assert.match(conv, /ttsLocaleForTarget/);
-  assert.match(conv, /chat_undelivered_queued_default/);
+  assert.match(conv + '\n' + readEts('components/ConversationInteractionHost.ets'), /formatHeldStatusLine/);
+  assert.match(readEts('core/HeldMessagePresentation.ts'), /chat_undelivered_queued_default/);
   assert.match(footer, /!\s*\/?\^?\[a-z0-9_\]\+\$\/\.test\(trimmed\)/);
   assert.match(footer, /entry\.error && !entry\.visible/);
 

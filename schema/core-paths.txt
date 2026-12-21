@@ -69,6 +69,7 @@ headless apple/Packages/PersonaTerminalVT
 headless apple/Packages/PersonaKit
 headless apple/Packages/TasksKernel/Sources/TasksKernel
 headless apple/Packages/PersonaNavigationSchedules
+headless web/src/core/ui-contracts
 headless web/src/lib/configuration
 # web/src/lib is one flat directory of ~1,160 files mixing protocol/store code with React hooks and presentation helpers.
 # Only the data, protocol and state-derivation files are listed, one by one (no prefix globs: `task*`, `model*`, `node*`
@@ -131,6 +132,7 @@ core server/internal/hub/extensions_link.go
 guard server/internal/archguard
 guard web/src/core/module-boundary.lint.test.ts
 guard web/eslint.modules.config.mjs
+guard web/shell-imports.baseline.json
 guard android/module-guard-baseline.txt
 guard scripts/test/test_module_*.py
 guard scripts/test/module_classification.py
@@ -142,6 +144,13 @@ guard scripts/test/test_core_references_no_module.py
 guard scripts/ci/module-e2e.py
 guard scripts/ci/core-only-smoke.py
 guard scripts/ci/web_module_boundary_ratchet.py
+guard scripts/ci/changed_ratchets.py
+guard scripts/ci/ui_governance
+guard scripts/ci/ui_placement_parity.py
+guard scripts/ci/ui_placement_ratchet.py
+guard scripts/ci/ui_placement_baseline.json
+guard spec/ui-governance
+guard .github/workflows/ui-governance.yml
 guard scripts/hooks/merge-pr.sh
 guard scripts/hooks/core-change-check.py
 guard scripts/hooks/codeowners.py

@@ -64,7 +64,7 @@ import PersonaWire
         #expect(c.canPick && c.sent == nil && c.title == "默认" && c.detail == "claude-opus-5-5")
         #expect(c.choices.map(\.id) == ["opus", "haiku", "gateway/glm-5.3"])
         c.picked = "gateway/glm-5.3"
-        #expect(c.sent == "gateway/glm-5.3" && c.title == "glm-5.3" && c.detail == "gateway/glm-5.3")
+        #expect(c.sent == "gateway/glm-5.3" && c.title == "GLM 5.3" && c.detail == "gateway/glm-5.3")
         c.picked = "opus"
         #expect(c.detail == "opus → claude-opus-5-5")
         c.picked = "default" // the default entry picked by id is still no model

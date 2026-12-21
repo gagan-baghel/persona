@@ -21,8 +21,8 @@ import { useTodoRead } from "../lib/todo-owner-needs";
 import type { Todo } from "../lib/todos";
 import type { AssistantInfo, Session } from "../lib/types";
 import { initI18n, t } from "../i18n";
-import { NavGrid, Sidebar, SidebarRail, useNavPages, type NavPage } from "./Sidebar";
-import { PagesTally } from "./SidebarRail";
+import { NavGrid, Sidebar, SidebarRail, useNavPages, type NavPage } from "./shell/navigation/Sidebar";
+import { PagesTally } from "./shell/navigation/SidebarRail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -148,7 +148,7 @@ describe("the sidebar's To-dos badge (#11085)", () => {
       { id: "assistant", name: "Built-in", online: true, builtin: true, hidden: true },
     ] });
     Object.assign(getState(), {
-      assistant: { manager: "work", machine_id: "computer", conversations: [], todos_v2: true } satisfies AssistantInfo,
+      assistant: { manager: "work", machine_id: "computer", conversations: [] } satisfies AssistantInfo,
     });
     await refreshTodos();
     expect(getState().boardsByManager).toBeUndefined();

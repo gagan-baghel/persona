@@ -23,7 +23,7 @@ func (h *blockedWaterBus) NotifyRequest(ctx context.Context, _ NotifyRequest) (N
 	h.once.Do(func() { close(h.entered) })
 	select {
 	case <-h.release:
-		return NotifyResult{OK: true, Devices: new(0), Reason: "filtered"}, nil
+		return NotifyResult{OK: true, Devices: deviceCount(0), Reason: "filtered"}, nil
 	case <-ctx.Done():
 		return NotifyResult{}, ctx.Err()
 	}

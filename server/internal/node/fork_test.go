@@ -174,7 +174,7 @@ func TestForkShortIsListed(t *testing.T) {
 // Forking at the end of a turn still being written is refused: the copy could end on a tool call without a result.
 func TestForkRefusesARunningTurn(t *testing.T) {
 	n, dir, id := forkFixture(t)
-	n.procs[id] = &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})}
+	n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})})
 	before, _ := os.ReadDir(dir)
 	if _, err := n.fork(context.Background(), id, "a4#0"); err == nil || !strings.Contains(err.Error(), "还没做完") {
 		t.Fatalf("a running turn forked: %v", err)

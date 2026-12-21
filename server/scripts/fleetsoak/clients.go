@@ -6,12 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/hubclient"
 )
 
 // The soak's apps: connections to the hub's WebSocket that subscribe to a few sessions and read what the hub pushes,
@@ -46,7 +46,7 @@ func (a *appClients) run(ctx context.Context, hub, token string, n int, sessions
 }
 
 func (a *appClients) one(ctx context.Context, url, token string, sessions [][2]string) {
-	c, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+	c, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: hubclient.Headers(token)})
 	if err != nil {
 		return
 	}

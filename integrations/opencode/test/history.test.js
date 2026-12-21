@@ -1,4 +1,5 @@
-// #24036: driver.listHistory for the opencode companion and the in-process plugin host.
+// #24036: driver.listHistory for the opencode companion and the in-process plugin host, and the cached session list it
+// falls back to when opencode.db cannot be read.
 // Every database is an in-memory synthetic SQLite catalog; no real opencode data or home directory is read.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -381,3 +382,220 @@ test('opencode companion history reports complete:false when schema detection qu
   const res = await n.peer.call('sessions.history', { since: new Date(NOW - DAY).toISOString(), limit: 50 })
   assert.equal(res.complete, false, 'schema detection query error must not report complete:true')
 })
+
+// ---- the session list across failed database reads ----
+
+const BUSY = 'SQLITE_BUSY: database is locked'
+const LIST_CACHE = 3000
+const wideWindow = () => ({ since: new Date(NOW - DAY).toISOString(), until: new Date(NOW + DAY).toISOString(), limit: 50 })
+const idsOf = (rows) => rows.map((r) => r.session_id).sort()
+
+/** A catalog whose handle and open fail on demand, on a clock the test moves. reads counts the list queries tried. */
+function flakyDb(cat) {
+  const db = { clock: NOW, queryError: '', openError: '', reads: 0, now: () => db.clock }
+  db.openDb = async () => {
+    if (db.openError) throw new Error(db.openError)
+    const inner = await cat.openDb()
+    return {
+      all(sql, ...p) {
+        if (/time_archived is null order by/.test(sql)) db.reads++
+        if (db.queryError) throw new Error(db.queryError)
+        return inner.all(sql, ...p)
+      },
+      close() { inner.close() },
+    }
+  }
+  return db
+}
+
+/** The rows of a list pushed now, once the fake node has them. */
+async function listNow(n, runtime) {
+  const before = n.all('runtime.sessions').length
+  await runtime.listNow()
+  await until('the session list', () => n.all('runtime.sessions').length > before)
+  return n.last('runtime.sessions').sessions
+}
+
+async function startHost(t, deps) {
+  const n = await startFakeNode(t)
+  const host = createOpencodeHost({ pid: 4243, log: () => {}, ...deps }, {
+    socketPath: n.path, retryMs: 20, pushDelayMs: 5, home: '/synthetic/home',
+  })
+  t.after(() => host.stop())
+  const ctx = {
+    location: { directory: '/work/app' },
+    session: {},
+    permission: {},
+    model: { list: async () => [] },
+    event: {
+      async *subscribe({ signal }) {
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+      },
+    },
+  }
+  host.register(ctx)
+  await n.ready
+  return { n, host, ctx }
+}
+
+for (const [schema, catalog] of [['1.x', fakeV1Catalog], ['2.x', fakeV2Catalog]]) {
+  test(`opencode companion keeps the last ${schema} session list when a read of opencode.db fails`, async (t) => {
+    const cat = catalog()
+    cat.session('disk_1')
+    cat.session('disk_2')
+    const db = flakyDb(cat)
+    const { n, companion } = await startCompanion(t, { openDb: db.openDb, now: db.now })
+    const list = async () => idsOf(await listNow(n, companion.runtime))
+    assert.deepEqual(await list(), ['disk_1', 'disk_2'])
+
+    db.queryError = BUSY
+    db.clock += LIST_CACHE
+    assert.deepEqual(await list(), ['disk_1', 'disk_2'], 'a busy database must not empty the list')
+    const tried = db.reads
+    assert.deepEqual(await list(), ['disk_1', 'disk_2'])
+    assert.equal(db.reads, tried, 'a failed read is not tried again within the cache window')
+
+    const history = await n.peer.call('sessions.history', wideWindow())
+    assert.equal(history.complete, false)
+    assert.deepEqual(idsOf(history.rows), ['disk_1', 'disk_2'], 'history falls back to the kept list')
+
+    // Closing a session invalidates the cache: the failed read after it keeps the others without bringing it back.
+    await n.peer.call('session.close', { session_id: 'disk_2' })
+    assert.deepEqual(await list(), ['disk_1'])
+    assert.ok(db.reads > tried, 'an invalidated cache is read again at once')
+
+    db.queryError = ''
+    cat.session('disk_3')
+    db.clock += LIST_CACHE
+    assert.deepEqual(await list(), ['disk_1', 'disk_3'], 'a recovered database is read after the cache window')
+
+    // A session archived in opencode stays gone once a read has seen it.
+    cat.db.exec(`update ${schema === '1.x' ? 'session' : 'session_v2'} set time_archived = 1 where id = 'disk_3'`)
+    db.clock += LIST_CACHE
+    assert.deepEqual(await list(), ['disk_1'])
+    db.queryError = BUSY
+    db.clock += LIST_CACHE
+    assert.deepEqual(await list(), ['disk_1'])
+  })
+}
+
+test('opencode companion keeps the last session list while a closed opencode.db cannot be reopened or its schema read', async (t) => {
+  const cat = fakeV1Catalog()
+  cat.session('disk_1')
+  const db = flakyDb(cat)
+  const { n, companion } = await startCompanion(t, { openDb: db.openDb, now: db.now })
+  const list = async () => idsOf(await listNow(n, companion.runtime))
+  assert.deepEqual(await list(), ['disk_1'])
+
+  db.queryError = 'database is closed'
+  db.clock += LIST_CACHE
+  assert.deepEqual(await list(), ['disk_1'])
+  db.openError = 'unable to open database file'
+  db.clock += LIST_CACHE
+  assert.deepEqual(await list(), ['disk_1'], 'a failed reopen keeps the list')
+  const history = await n.peer.call('sessions.history', wideWindow())
+  assert.equal(history.complete, false)
+  assert.deepEqual(idsOf(history.rows), ['disk_1'], 'history falls back to the kept list while the database cannot be opened')
+
+  db.openError = ''
+  db.queryError = BUSY // the new handle fails on sqlite_master, before the schema is known
+  db.clock += LIST_CACHE
+  assert.deepEqual(await list(), ['disk_1'], 'a failed schema read keeps the list')
+
+  db.queryError = ''
+  cat.session('disk_2')
+  db.clock += LIST_CACHE
+  assert.deepEqual(await list(), ['disk_1', 'disk_2'])
+})
+
+test('opencode companion history falls back without the native sessions a conversation moved on from', async (t) => {
+  const cat = fakeV1Catalog()
+  cat.session('disk_1')
+  cat.session('rotated_native')
+  const db = flakyDb(cat)
+  const absorbed = new Map()
+  const { n, companion } = await startCompanion(t, {
+    openDb: db.openDb, now: db.now, assistant: false, policyStore: { absorbed: () => absorbed, stop: async () => {} },
+  })
+  assert.deepEqual(idsOf(await listNow(n, companion.runtime)), ['disk_1', 'rotated_native'])
+
+  absorbed.set('rotated_native', 'disk_1')
+  db.queryError = BUSY
+  const history = await n.peer.call('sessions.history', wideWindow())
+  assert.equal(history.complete, false)
+  assert.deepEqual(idsOf(history.rows), ['disk_1'])
+})
+
+test('opencode plugin host keeps the last session list when a read of opencode.db fails', async (t) => {
+  const cat = fakeV2Catalog()
+  cat.session('v2_1')
+  cat.session('v2_2')
+  cat.db.prepare('insert into session_message values (?,?,?,?,?,?,?)').run('m1', 'v2_1', 'assistant', 7, NOW, NOW,
+    JSON.stringify({ content: [{ type: 'text', text: 'All done.' }], time: { created: NOW, completed: NOW } }))
+  const db = flakyDb(cat)
+  const { n, host, ctx } = await startHost(t, { openDb: db.openDb, now: db.now })
+  const rows = () => listNow(n, host.runtime)
+  const list = async () => idsOf(await rows())
+  const before = await rows()
+  assert.deepEqual(idsOf(before), ['v2_1', 'v2_2'])
+  assert.equal(before.find((r) => r.session_id === 'v2_1').rev, 7)
+
+  db.queryError = BUSY
+  db.clock += LIST_CACHE
+  assert.deepEqual(await rows(), before, 'a busy database must not empty the list or reset its rows')
+  const tried = db.reads
+  assert.deepEqual(await list(), ['v2_1', 'v2_2'])
+  assert.equal(db.reads, tried, 'a failed read is not tried again within the cache window')
+
+  const history = await n.peer.call('sessions.history', wideWindow())
+  assert.equal(history.complete, false)
+  assert.deepEqual(idsOf(history.rows), ['v2_1', 'v2_2'])
+
+  // Deleting a session invalidates the cache: the failed read after it keeps the others without bringing it back.
+  await host.onEvent(ctx, { id: 'e1', type: 'session.deleted', data: { sessionID: 'v2_2' } })
+  assert.deepEqual(await list(), ['v2_1'])
+  assert.ok(db.reads > tried, 'an invalidated cache is read again at once')
+  assert.deepEqual(idsOf((await n.peer.call('sessions.history', wideWindow())).rows), ['v2_1'])
+
+  db.queryError = ''
+  cat.db.exec("delete from session_v2 where id = 'v2_2'")
+  cat.session('v2_3')
+  db.clock += LIST_CACHE
+  assert.deepEqual(await list(), ['v2_1', 'v2_3'], 'a recovered database is read after the cache window')
+})
+
+for (const [label, start] of [
+  ['companion', async (t, deps) => {
+    const { n, companion } = await startCompanion(t, deps)
+    return { n, runtime: companion.runtime }
+  }],
+  ['plugin host', async (t, deps) => {
+    const { n, host } = await startHost(t, deps)
+    return { n, runtime: host.runtime }
+  }],
+]) {
+  test(`opencode ${label} lists nothing when opencode.db is not there`, async (t) => {
+    const MISSING = 'opencode database not found: /synthetic/opencode.db'
+    const cat = fakeV2Catalog()
+    cat.session('v2_1')
+    const db = flakyDb(cat)
+    db.openError = MISSING
+    const { n, runtime } = await start(t, { openDb: db.openDb, now: db.now })
+    assert.deepEqual(await listNow(n, runtime), [], 'no database, no sessions')
+
+    db.openError = ''
+    db.clock += 60_000 // a missing database is looked for again after a minute
+    assert.deepEqual(idsOf(await listNow(n, runtime)), ['v2_1'])
+
+    // Removed later: the rows read before are not kept for a database that is gone.
+    db.queryError = 'database is closed'
+    db.openError = MISSING
+    db.clock += LIST_CACHE
+    await listNow(n, runtime)
+    db.clock += LIST_CACHE
+    assert.deepEqual(await listNow(n, runtime), [])
+    const history = await n.peer.call('sessions.history', wideWindow())
+    assert.equal(history.complete, false)
+    assert.deepEqual(history.rows, [])
+  })
+}

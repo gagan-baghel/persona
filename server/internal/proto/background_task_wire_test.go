@@ -104,7 +104,7 @@ func TestBackgroundTaskJSONRoundTripAndOmitEmpty(t *testing.T) {
 		}
 		for _, omitted := range []string{
 			"description", "command", "output_file", "expires_at",
-			"run_id", "status", "ended_at", "exit_code", "moved_from_foreground",
+			"run_id", "status", "ended_at", "exit_code", "moved_from_foreground", "daemon",
 		} {
 			if _, ok := fields[omitted]; ok {
 				t.Errorf("optional field %q should be omitted: %s", omitted, raw)
@@ -141,7 +141,7 @@ func TestBackgroundTaskJSONRoundTripAndOmitEmpty(t *testing.T) {
 		}
 		var sess Session
 		sess.SessionID = "s1"
-		sess.Background = []BackgroundTask{running}
+		sess.Background = []BackgroundTask{running, {ID: "service", Kind: BackgroundTaskKindShell, Daemon: true, StartedAt: started}}
 		sess.SetBackgroundEnded([]BackgroundTask{done})
 
 		wireBytes, ok := appendSession(nil, &sess)
@@ -150,6 +150,9 @@ func TestBackgroundTaskJSONRoundTripAndOmitEmpty(t *testing.T) {
 		}
 		if !backgroundWireCurrent {
 			t.Fatal("backgroundWireCurrent is false; update backgroundWireLayout in session_wire.go")
+		}
+		if bytes.Count(wireBytes, []byte(`"daemon":`)) != 1 || !bytes.Contains(wireBytes, []byte(`"daemon":true`)) {
+			t.Fatalf("only the service should carry the daemon flag: %s", wireBytes)
 		}
 		var decoded Session
 		if err := json.Unmarshal(wireBytes, &decoded); err != nil {

@@ -250,7 +250,8 @@ neither rules nor examples renders nothing. One rendered block holds at most 600
 ## Where the card goes
 
 **Conversations: the `style_instructions` slot.** Every send to an assistant conversation passes one choke point
-(`putSupervisionInstructions` in `server/internal/assistant/supervision_instructions.go`: sends, starts, warm starts,
+(`PutInstructions` in `server/internal/assistant/task/supervisionpolicy`, which the root's `putSupervisionInstructions`
+forwards to: sends, starts, warm starts,
 `answer_again`, logical switches and the compaction refresh). There the manager classifies the conversation, resolves
 its place and sets the node parameter `style_instructions` to the rendered block. Owner-facing places are
 `{surface, audience: owner, channel: app, conversation: <session id>}` in the owner's language. The parameter is left
@@ -527,7 +528,7 @@ it had before and compares the hashes with ones the same test wrote on the code 
 | Storage | `server/internal/assistant/tonecardstore` |
 | Component (cache, plan, commit, `style.*`, the HTTP route) | `server/internal/assistant/tonecards` |
 | Guardrail | `server/internal/prompts/tone_card.go`, `server/internal/prompts/tone/card.md` |
-| Conversation slot and snapshot section | `server/internal/assistant/supervision_instructions.go`, `server/internal/assistant/context.go` |
+| Conversation slot and snapshot section | `server/internal/assistant/task/supervisionpolicy`, `server/internal/assistant/context.go` |
 | Node | `server/internal/node/model_config.go` (`systemLayer`), flag `assistant_style_instructions` in `server/internal/nodeproto/nodeproto.go` |
 | Outward drafting | `server/internal/assistant/ownerstyle` |
 | Scopes | `server/internal/extwire/style_scopes.go` |

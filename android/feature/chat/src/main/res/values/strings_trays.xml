@@ -51,6 +51,11 @@
     <string name="chat_tray_done">Completed</string>
     <string name="chat_tray_finished_empty">Nothing finished in the last 24 hours</string>
     <string name="chat_tray_finished_done">Done</string>
+    <string name="chat_tray_finished_clear_seen">Clear seen</string>
+    <string name="chat_tray_finished_cleared_seen">Seen tasks cleared from Finished</string>
+    <string name="chat_tray_finished_remove">Remove \"%1$s\" from Finished</string>
+    <string name="chat_tray_finished_removed">Removed \"%1$s\" from Finished. The task is kept in To-dos.</string>
+    <string name="chat_tray_finished_undo">Undo</string>
     <string name="chat_tray_accepted">Accepted</string>
     <string name="chat_tray_in_progress">In progress</string>
     <string name="chat_tasks_dismiss_draft">Don\'t handle</string>
@@ -72,14 +77,6 @@
     <string name="chat_tray_held_reason_p2">Kept silent</string>
     <string name="chat_tray_held_reason_dedup">A related push already alerted in the last 12 hours</string>
     <string name="chat_tray_held_load_failed">Couldn\'t load held pushes. Check the connection and retry.</string>
-    <string name="chat_tray_mode_overview">Overview</string>
-    <string name="chat_tray_mode_details">Details</string>
-    <string name="chat_tray_overview_summary_both">In progress: %1$d · Waiting external: %2$d</string>
-    <string name="chat_tray_overview_summary_active">In progress: %1$d</string>
-    <string name="chat_tray_overview_summary_external">Waiting external: %1$d</string>
-    <string name="chat_tray_overview_external_group">Waiting external / hands-off (%1$d)</string>
-    <string name="chat_tray_overview_item_toggle">Show or hide steps</string>
-    <string name="chat_tray_overview_progress">%1$d / %2$d</string>
     <string name="chat_tray_overview_after">Waiting on %1$s</string>
     <string name="chat_tray_overview_pr_conflicts">PR has merge conflicts</string>
     <string name="chat_tray_overview_pr_changes_requested">PR changes requested</string>
@@ -90,11 +87,22 @@
     <string name="chat_tray_overview_external_wait">Waiting on external update</string>
     <string name="chat_tray_overview_open_agent">Agent</string>
     <string name="chat_tray_overview_open_agent_desc">Open agent details</string>
-    <string name="chat_tray_overview_standalone_agents">Standalone agents</string>
+    <string name="chat_tray_subtask_open_agent">Open agent for %1$s</string>
     <string name="chat_tray_queued">Queued</string>
-    <string name="chat_tray_overview_summary_queued">Queued: %1$d</string>
     <string name="chat_tray_overview_queued_group">Queued (%1$d)</string>
     <string name="chat_tray_queued_after">Queued · Waiting on %1$s</string>
+    <string name="chat_tray_progress_steps">Step %1$d/%2$d</string>
+    <string name="chat_tray_progress_subtasks">Subtasks %1$d/%2$d</string>
+    <string name="chat_tray_progress_done">%1$d/%2$d done</string>
+    <string name="chat_tray_active_step">Working on %1$s</string>
+    <string name="chat_tray_row_original">Original</string>
+    <string name="chat_tray_row_show_full">Show full text</string>
+    <string name="chat_tray_row_show_less">Show less</string>
+    <string name="chat_tray_plan_status_done">Done</string>
+    <string name="chat_tray_plan_status_in_progress">In progress</string>
+    <string name="chat_tray_plan_status_pending">Pending</string>
+    <string name="chat_tray_plan_status_skipped">Skipped</string>
+    <string name="chat_tray_plan_status_failed">Failed</string>
     <string name="chat_tray_entry_parked">Parked</string>
     <string name="chat_tray_parked_empty">No tasks parked</string>
     <string name="chat_tray_not_started">Not started · %1$d</string>
@@ -139,7 +147,7 @@
     <string name="chat_tray_parked_watch_stopped">Watch stopped</string>
     <string name="chat_tray_parked_watch_command_details">Command details</string>
     <string name="chat_tray_parked_watch_hide_command">Hide command</string>
-    <string name="chat_tray_parked_watch_unsupported">This hub does not support watch controls yet. Update the hub and try again.</string>
+    <string name="chat_tray_parked_watch_unsupported">This Persona server does not support watch controls yet. Update the Persona server and try again.</string>
     <string name="chat_tray_parked_age_just_now">less than a minute</string>
     <plurals name="chat_tray_parked_age_minutes">
         <item quantity="one">%1$d min</item>
@@ -154,4 +162,12 @@
         <item quantity="other">%1$d days</item>
     </plurals>
     <string name="chat_tray_parked_waiting_age">Waiting %1$s</string>
+    <string name="chat_tray_hint_needs">Questions and approvals waiting for you — tap to open</string>
+    <string name="chat_tray_hint_needs_empty">Nothing waiting for your answer right now</string>
+    <string name="chat_tray_hint_running">Agents and tasks currently working — tap to view progress</string>
+    <string name="chat_tray_hint_running_empty">Nothing in progress right now</string>
+    <string name="chat_tray_hint_parked">Paused tasks waiting for a later step — tap to view</string>
+    <string name="chat_tray_hint_finished">Recently completed work — tap to view</string>
+    <string name="chat_tray_hint_held">P1 and P2 pushes held while push grading is on — tap to view</string>
+    <string name="chat_tray_hint_to_decide">Pending questions and approvals in this chat — tap to open</string>
 </resources>

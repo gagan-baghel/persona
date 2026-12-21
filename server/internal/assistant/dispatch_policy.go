@@ -152,7 +152,7 @@ func (s *Service) dispatchConversationClass(ctx context.Context, machine, sid st
 	if cfg.Main != "" && cfg.Main == sid {
 		return dispatchClassMain
 	}
-	if slices.Contains(cfg.Leaders, sid) {
+	if s.supervisionRoleOf(ctx, sid).IsLeader() {
 		return dispatchClassLeader
 	}
 	if s.isBackgroundSession(ctx, sid) {

@@ -21,6 +21,7 @@ import (
 
 func TestAutomaticPlanCardFirstSnapshotIsDispatched(t *testing.T) {
 	s, f := newQuietService(t)
+	seedVerifiedOwnerTurn(t, s, f, s.mainMachine(t.Context()), "conv1", "Fix login crash")
 	s.mainPlansWait = false
 	f.mu.Lock()
 	f.zshrc = map[string][]proto.Launcher{"box": {{Name: "codex", Agent: "codex", Source: "zshrc"}}}
@@ -106,6 +107,7 @@ func TestDispatchedPlanCardRefreshesAnOlderItemInPlace(t *testing.T) {
 
 func TestStartDispatchedPlanReturnsExistingHandoff(t *testing.T) {
 	s, f := newQuietService(t)
+	seedVerifiedOwnerTurn(t, s, f, s.mainMachine(t.Context()), "conv1", "Fix login crash")
 	s.mainPlansWait = false
 	result, err := s.toolTaskPlan(t.Context(), "conv1", planArgs(false))
 	if err != nil || !strings.Contains(result, "automatic start initiated") {

@@ -74,12 +74,31 @@ What `release.sh` does:
    really is `production`.
 6. `scripts/release/entitlements.py check`: in the archive (plus the exported ipa with `NO_UPLOAD=1`), every bundle carries its target's keychain groups, and the group name in Info.plist is among them; see "entitlements" below. It also fails when any binary in the app links CallKit; see "No CallKit" below.
 7. `scripts/release/check_mac_imports.py` checks the archived iPhone executable's strong imports against MacOSX.sdk TBD exports, preferring each framework's `System/iOSSupport` copy. An iPhone app on an Apple silicon Mac must not bind a symbol the Mac lacks: dyld otherwise ends its launch before app code. Weak imports pass; libraries with neither a Mac nor an iOS-support stub are outside this comparison. Run it by hand with `python3 scripts/release/check_mac_imports.py <path to Persona.app>/Persona`; findings are printed, a clean check prints nothing.
-8. `git tag -f testflight/<build number>`.
+8. `scripts/release/upload_symbols.py` uploads the archive's dSYMs to a Sentry-compatible backend when the releasing machine's environment names one (see "Debug symbols"); not with `NO_UPLOAD=1`, and a failed upload is reported without stopping the release.
+9. `git tag -f testflight/<build number>`.
 
 A build shows up in TestFlight about 10–30 minutes after archiving. `asc_testflight.py wait [minutes] [build number]` checks every 30 seconds until
 `processingState=VALID`, then writes the default What to Test and adds it to the `Internal` group; `INVALID` / `FAILED` exits with an error
 (the reason is on the build page in App Store Connect). **Pass the build number release.sh printed**: a just-uploaded build can't be found yet, and without the build number
 "the latest build" is the previous one (long since VALID), so What to Test gets written to the old build (hit on 2026-10-25).
+
+## Debug symbols
+
+iOS crash reports carry instruction addresses and image UUIDs (#34818); the backend that receives them through the error-reports extension turns them into function names and lines only with the matching debug symbols. `scripts/release/upload_symbols.py <xcarchive>` sends an archive's `dSYMs/` there with `sentry-cli debug-files upload --wait`, so any backend that speaks sentry-cli's debug-files API works (#34878).
+
+- **Configured only on the releasing machine**, never in the repository: `PERSONA_SYMBOLS_URL` (the backend's address), `PERSONA_SYMBOLS_ORG`, `PERSONA_SYMBOLS_PROJECT`, and `PERSONA_SYMBOLS_TOKEN` or `PERSONA_SYMBOLS_TOKEN_FILE` (a 0600 file holding a token allowed to upload debug files); `PERSONA_SYMBOLS_CLI` picks a `sentry-cli` other than the one on `PATH`.
+- The token, address, organization and project reach `sentry-cli` through its environment (`SENTRY_*`), never its arguments; the script prints neither the address nor the token: a failed upload's last lines from `sentry-cli` lose every value the configuration gives (the token, the address, its user information, its host with and without the port, and the addresses the host resolves to), matched as those values, not by a pattern.
+- Not configured, no `sentry-cli`, or no dSYMs in the archive: one line saying so, exit 0. A failed upload exits 1; `release.sh` prints a warning and goes on, so TestFlight never waits for symbols.
+- Another release script (an unattended one with its own archive) runs the same command after its archive.
+- **The web app's source maps** (`scripts/release/upload_sourcemaps.py <maps> web/dist`), so the frames of the web app's
+  errors and profiles read as its source: `scripts/deploy/deploy.sh` and `scripts/release/publish.sh` build the web
+  client with `PERSONA_WEB_SOURCEMAPS` naming a temporary directory, where the build writes each script as served and
+  its map (never into `web/dist` or a binary, and the directory is removed afterwards), then upload them with
+  `sentry-cli releases new` and `sentry-cli sourcemaps upload --url-prefix ~/assets` under the release the page reports,
+  `persona-web@<hash>` (the hash of the entry script that the built web app's `index.html` loads). Same
+  `PERSONA_SYMBOLS_URL`, `_ORG`, token and `_CLI` as above, and `PERSONA_WEB_SYMBOLS_PROJECT`, the project the web
+  app's SDK sends to; the same rules for printing.
+  Not configured: one line, and the deploy or release goes on; a failed upload is one warning.
 
 ## Unattended default-branch releases
 
@@ -435,6 +454,15 @@ curl -fsSL <publish.site_url>/install.sh | sh   # install to ~/.persona/bin/pers
   `cd server && go test -tags releasecheck -count=1 -run '^TestDistBudget$' -v ./internal/runtimepkg`, prints the
   measured size and stops the release when the packages outgrow the budget. The budget only goes down, except by a
   deliberate raise in its own change. `scripts/release/build_hub_release.py` runs the same command after its tests.
+- **Release-policy ledger gate.** Before any build, `publish.sh` runs `cd server && go run ./cmd/personad release policy-check`
+  (the `cli-web-release` workflow runs the same command as an explicit step). It validates the append-only
+  `server/internal/upgrade/testdata/release-ledger.json` evidence (canonical snapshot SHA-256 per verified tag; older tags are
+  explicitly `missing_evidence`, never invented), requires the current compiled policy to match the HEAD projection, and runs
+  a deterministic directed-graph BFS proving every evidence-complete release reaches HEAD through legal edges that never raise
+  the client floor and the database floor/cutover in the same step. The coupled release-PR chain additionally validates the
+  immutable `--plan`; the ledger gate is the plan-free baseline every build path shares. The CI install harness
+  `scripts/ci/core-install.py` builds `v0.0.0-ci-*` packages and is not a release path, so it intentionally does not run the
+  gate.
 - Build four platforms (linux / darwin × amd64 / arm64), with `-tags "$(cat server/build-tags.txt)" -trimpath -s -w`, embedding `channel=release`, build number (UTC `YYYYMMDDHHMM`) and `updateURL`
   (a non-empty environment `PERSONA_UPDATE_URL`, then the config's `publish.update_url` as written, e.g. a GitHub repository's `releases/latest/download`, else `<publish.site_url>/dl`; the script notes when the binaries look somewhere other than the site it publishes to; a hub's `hub.json` `update.url` replaces it at run time, `docs/operations/hub-update.md` ("Update source")). `install.sh` is rendered from that same update base, so its downloads and the binaries' update checks cannot silently select different feeds. For GitHub's moving Latest base, the installer reads `latest.json` once and pins `SHA256SUMS` and every archive to that version's immutable tag:
   - **Web bundled into the binary** (`server/internal/hub/webdist`, `go:embed`): the hub uses it when the hub machine has no `~/.persona/web`; otherwise it still uses the directory.

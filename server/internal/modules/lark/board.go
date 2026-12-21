@@ -172,7 +172,7 @@ func (s core) standingBoardCommand(ctx context.Context) bool {
 }
 
 // boardPut writes the board as it is now: edits ref in place, or sends a new board (and remembers it) when there is
-// none, its edit period is over, or the edit fails for any reason that is not a passing one (botcard.Transient): it
+// none, its edit period is over, or the edit fails for a permanent reason other than content audit: it
 // was deleted or withdrawn, the period is over (Feishu's 230031: messages can be edited within 14 days of sending,
 // open.feishu.cn "Update sent message card"), it is not a card (a refused card goes out as rich text), or Feishu does not
 // take it for another reason; a board that cannot be edited must not stay the board for good. edited is whether it was
@@ -188,6 +188,15 @@ func (s core) boardPut(ctx context.Context, ref *botBoardRef, quiet bool) (edite
 			return false, nil
 		}
 		err := s.botUpdateCard(ctx, ref.MessageID, card)
+		if botcard.SensitiveContentRejected(err) {
+			// The content was refused, not the edit target. Replacing the board would
+			// push a fresh notice every time unrelated rows change.
+			safe, _ := sensitiveFallbackCard(s.botLang(ctx), s.sensitiveAppLink(ctx))
+			err = s.botUpdateCard(ctx, ref.MessageID, safe)
+			if err != nil {
+				return false, err
+			}
+		}
 		if err == nil {
 			p.written.id, p.written.rows = ref.MessageID, rows
 			return true, nil

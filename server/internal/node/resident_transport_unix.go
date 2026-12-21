@@ -275,14 +275,22 @@ func (f *ResidentFiles) Close() {
 	}
 }
 
-// handoverEnv replaces both tickets. The attach ticket is the same for all
-// receivers, including those that only understand bare optional descriptors.
+// handoverEnv replaces both tickets and strips hub-configured extra_path
+// directories from PATH so exec restarts do not bake transient node.configure
+// entries into the replacement image's base PATH. The attach ticket is the same
+// for all receivers, including those that only understand bare optional descriptors.
 func (f *ResidentFiles) handoverEnv(env []string, fds [4]int) []string {
 	clean := make([]string, 0, len(env)+2)
 	for _, entry := range env {
-		if !strings.HasPrefix(entry, residentHandoverEnv+"=") && !strings.HasPrefix(entry, residentSocketsEnv+"=") {
-			clean = append(clean, entry)
+		if strings.HasPrefix(entry, residentHandoverEnv+"=") || strings.HasPrefix(entry, residentSocketsEnv+"=") {
+			continue
 		}
+		if p, ok := strings.CutPrefix(entry, "PATH="); ok {
+			if base, resident := withoutExtraPath(p); resident {
+				entry = "PATH=" + base
+			}
+		}
+		clean = append(clean, entry)
 	}
 	clean = append(clean, fmt.Sprintf("%s=%d:%d:%d", residentHandoverEnv, os.Getpid(), fds[0], fds[1]))
 	if fds[2] != 0 || fds[3] != 0 {

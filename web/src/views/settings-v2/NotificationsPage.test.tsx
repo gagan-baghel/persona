@@ -337,7 +337,7 @@ describe("Settings v2 NotificationsPage", () => {
   it("wires Hub group collaboration and Feishu roundtable template controls with search jump, template validation, and permission gating", async () => {
     await initI18n("zh-Hans");
     let collab = { enabled: false, writable: true };
-    let lark = { enabled: false, template_group_id: "", topics: 0 };
+    let lark = { enabled: false, template_group_id: "", topics: 0, requests: [], bindings: [] };
     const puts: { url: string; body: unknown }[] = [];
 
     vi.stubGlobal(
@@ -354,7 +354,7 @@ describe("Settings v2 NotificationsPage", () => {
         if (url.includes("/settings/collab/lark")) {
           if (method === "PUT" && body) {
             puts.push({ url, body });
-            lark = { ...lark, ...(body as typeof lark) };
+            lark = { ...lark, ...(body as typeof lark), enabled: body.enable_requests === true };
           }
           return json(lark);
         }
@@ -431,7 +431,7 @@ describe("Settings v2 NotificationsPage", () => {
 
     await act(async () => larkSwitch.click());
     await flush();
-    expect(puts.at(-1)?.body).toEqual({ enabled: true, template_group_id: "grp_panel" });
+    expect(puts.at(-1)?.body).toEqual({ enable_requests: true, template_group_id: "grp_panel" });
     expect(larkSwitch.getAttribute("aria-checked")).toBe("true");
 
     // Hub read-only permission (writable: false) disables both switches and template selector
@@ -481,7 +481,7 @@ describe("Settings v2 NotificationsPage", () => {
 
   it("mounts ExtensionAlertSettings in Settings v2 when announced, reaches it via search, aligns 1:1 TOC, and honors credential & read-only fences", async () => {
     await initI18n("zh-Hans");
-    setToken("token-owner-a");
+    setToken("user-a");
     Object.assign(getState(), {
       features: [EXTENSION_NOTIFY_CATEGORIES_FEATURE],
       readOnlySession: false,
@@ -572,7 +572,7 @@ describe("Settings v2 NotificationsPage", () => {
     categories = [
       { extension: "brief", extension_name: "Daily briefing", id: "morning", title: "Morning briefing", enabled: true, can_disable: true },
     ];
-    await act(async () => setToken("token-owner-b"));
+    await act(async () => setToken("user-b"));
     await flush();
     expect(host.querySelector('[role="switch"][aria-label="Water reminders"]')).toBeNull();
     expect(host.querySelector('[role="switch"][aria-label="Morning briefing"]')).not.toBeNull();
@@ -591,5 +591,112 @@ describe("Settings v2 NotificationsPage", () => {
     await act(async () => vi.dynamicImportSettled());
     await flush();
     expect(host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Morning briefing"]')?.disabled).toBe(true);
+  });
+
+  it("mounts AttentionDecaySettings in Settings v2 when hub supports decay, aligns 1:1 TOC, reaches via search, and restores a category", async () => {
+    await initI18n("zh-Hans");
+    setToken("decay");
+    let decayState = {
+      available: true,
+      recording: true,
+      enabled: true,
+      mode: "apply",
+      delivery: "held",
+      min_resolved: 4,
+      ignore_threshold: 0.8,
+      categories: [
+        {
+          source_key: "assistant",
+          kind: "notify_user",
+          presented: 4,
+          acted: 0,
+          dismissed: 3,
+          timeout: 1,
+          resolved: 4,
+          ignore_rate: 1,
+          restored: false,
+          action: "held",
+        },
+      ],
+    };
+    const puts: { url: string; body: unknown }[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        if (url.includes("/devices/") && url.includes("/prefs")) {
+          return json({ input: true, done: "long", quiet: { enabled: false, start: "23:00", end: "07:00" } });
+        }
+        if (url.includes("/push/ln-mode")) return json({ enabled: false });
+        if (url.includes("/api/v1/messaging")) return json({ sources: [] });
+        if (url.includes("/assistant/attention")) {
+          if (method === "PUT" && body && typeof body === "object" && "decay" in body) {
+            puts.push({ url, body });
+            const patch = (body as { decay: { restore?: { source_key: string; kind: string } } }).decay;
+            if (patch.restore) {
+              decayState = {
+                ...decayState,
+                categories: decayState.categories.map((c) =>
+                  c.source_key === patch.restore?.source_key && c.kind === patch.restore?.kind
+                    ? { ...c, restored: true, action: "none" }
+                    : c,
+                ),
+              };
+            }
+          }
+          return json({ attention: { mode: "normal" }, can_write: true, decay: decayState });
+        }
+        return json({});
+      }),
+    );
+
+    history.replaceState(null, "", "/settings");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+
+    // Search direct jump to notifications#attention-decay
+    const search = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, t("settings-notifications.decay_title"));
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const result = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")]
+      .find((b) => b.textContent?.includes(t("settings-notifications.decay_title")));
+    expect(result).toBeDefined();
+    await act(async () => result!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    expect(location.search + location.hash).toBe("?tab=notifications#attention-decay");
+    const decayGroup = host.querySelector<HTMLElement>('[data-settings-group="attention-decay"]')!;
+    expect(decayGroup).not.toBeNull();
+
+    // 1:1 right-rail TOC includes Auto-quiet reminders alongside the 4 base cards
+    const rail = host.querySelector('[data-settings-toc="rail"]')!;
+    const tocItems = [...rail.querySelectorAll("button")].map((b) => b.textContent?.trim());
+    expect(tocItems).toEqual([
+      t("settings-v2.section_notify_browser"),
+      t("settings-v2.section_notify_sound_quiet"),
+      t("settings-v2.section_notify_agents"),
+      t("settings-notifications.decay_title"),
+      t("settings-v2.section_notify_messages"),
+    ]);
+
+    // One-click restore works inside NotificationsPage
+    const restore = decayGroup.querySelector<HTMLButtonElement>('[data-testid="attention-decay-restore-assistant-notify_user"]')!;
+    expect(restore).not.toBeNull();
+    await act(async () => restore.click());
+    await flush();
+    expect(puts).toHaveLength(1);
+    expect(puts[0].body).toEqual({ decay: { restore: { source_key: "assistant", kind: "notify_user" } } });
+    expect(decayGroup.querySelector('[data-testid="attention-decay-restore-assistant-notify_user"]')).toBeNull();
   });
 });

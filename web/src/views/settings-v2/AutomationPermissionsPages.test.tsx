@@ -37,9 +37,11 @@ import { SettingsV2Shell } from "./SettingsV2Shell";
 let host: HTMLDivElement;
 let appShell: HTMLDivElement;
 let root: Root;
+let authAnswer: (() => Response | Promise<Response>) | undefined;
+let authReads: { headers: Record<string, string>; signal: AbortSignal | null }[];
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 const flush = async (times = 10) => {
   for (let i = 0; i < times; i++) {
@@ -162,7 +164,10 @@ const modelConfigPayload = {
 
 function installApiMock(
   onPut?: (url: string, body: Record<string, unknown>) => unknown,
-  { inboxTwinEnabled = true, profile = fullAssistantProfile } = {},
+  { inboxTwinEnabled = true, profile = fullAssistantProfile }: {
+    inboxTwinEnabled?: boolean;
+    profile?: Partial<typeof fullAssistantProfile> & { agent_cards_to_owner?: boolean };
+  } = {},
 ) {
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const raw = String(input);
@@ -192,6 +197,10 @@ function installApiMock(
     if (path.endsWith("/assistant/outbound-messages")) return json({ identity: "bot", privacy: "rules_and_model" });
     if (path.endsWith("/assistant/standing-authorizations")) return json({ revision: 2, authorizations: [] });
     if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }] });
+    if (path.endsWith("/connectors/github/auth")) {
+      authReads.push({ headers: Object.fromEntries(new Headers(init?.headers).entries()), signal: init?.signal ?? null });
+      return authAnswer?.() ?? json({ source: "device", machines: [] });
+    }
     return json({});
   });
   vi.stubGlobal("fetch", fetcher);
@@ -204,6 +213,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   mediaState.phone = false;
+  authAnswer = undefined;
+  authReads = [];
   localStorage.clear();
   connectModuleHub(getState, subscribe);
   forgetModuleSwitches();
@@ -240,7 +251,6 @@ afterEach(async () => {
 describe.each([false, true])("Settings v2 reply search (narrow screen: %s)", (phone) => {
   it.each([
     ["follow-up-behavior", "automation", "settings-assistantsettings.follow_up_behavior"],
-    ["relay-replies", "automation", "settings-assistantsettings.relay_replies"],
     ["owner-reply-approval", "safety", "settings-assistantsettings.owner_approval_title"],
     ["triage-reply-reminder", "automation", "settings-triagesettings.reply_reminder"],
   ])("shows the category and scrolls to %s on %s", async (anchor, category, labelKey) => {
@@ -347,25 +357,6 @@ describe("Settings v2 prerequisites", () => {
       expect(hint.hasAttribute("data-compact-hint")).toBe(false);
     }
     expect(row("background-folded").textContent).toContain(t("settings-assistantsettings.background_folded_footer"));
-  });
-
-  it("indents routine replies next to their parent and keeps the saved choice when folding is off", async () => {
-    installApiMock();
-    await open();
-    const child = toggle("relay-replies");
-    expect(row("background-folded").nextElementSibling).toBe(row("relay-replies"));
-    expect(row("relay-replies").classList.contains("pl-7")).toBe(true);
-
-    await act(async () => toggle("background-folded").click());
-    expect(child.disabled).toBe(false);
-    expect(child.getAttribute("aria-checked")).toBe("true");
-    expect(child.classList.contains("opacity-60")).toBe(true);
-    expect(description(child)?.textContent).toBe(t("settings-assistantsettings.relay_replies_inactive_hint"));
-
-    await act(async () => toggle("background-folded").click());
-    expect(child.classList.contains("opacity-60")).toBe(false);
-    expect(child.getAttribute("aria-checked")).toBe("true");
-    expect(description(child)?.textContent).toBe(t("settings-assistantsettings.relay_replies_footer"));
   });
 
   it("updates the Inbox sync hint when AI twin changes without changing the sync choice", async () => {
@@ -1007,6 +998,77 @@ describe("Settings v2 AutomationPage", () => {
 });
 
 describe("Settings v2 PermissionsPage", () => {
+  const routing = '[data-settings-group="agent-approval-routing"]';
+  const picker = () => host.querySelector<HTMLSelectElement>(routing + " select")!;
+  const choose = async (scope: string) => {
+    await act(async () => {
+      picker().value = scope;
+      picker().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+  };
+  const openSettings = async (url = "/settings?tab=safety") => {
+    history.replaceState(null, "", url);
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+  };
+
+  it("keeps the old automation anchor as a shortcut to the same manager's approval setting", async () => {
+    installApiMock();
+    await openSettings("/settings?tab=automation&manager=assistant#agent-card-supervision");
+    const shortcut = host.querySelector<HTMLButtonElement>('button[data-settings-row="agent-card-supervision"]')!;
+    expect(shortcut.textContent).toContain(t("settings-agent-approval-routing.title"));
+    expect(shortcut.querySelector("select")).toBeNull();
+    await act(async () => shortcut.click());
+    expect(location.search).toBe("?tab=safety&manager=assistant");
+    expect(location.hash).toBe("#agent-approval-routing");
+  });
+
+  it("keeps approval routing separate from tool permissions and confirms each scope", async () => {
+    const puts: Record<string, unknown>[] = [];
+    installApiMock((_url, body) => { puts.push(body); });
+    await openSettings();
+    expect([...picker().options].map((item) => item.value)).toEqual(["main_only", "supervised", "all", "off"]);
+    expect(picker().value).toBe("main_only");
+    expect(host.querySelector(routing)?.textContent).toContain(t("chat-delegate.answered_title"));
+    expect(host.querySelector('[data-settings-toc="rail"]')?.textContent).toContain(t("settings-agent-approval-routing.title"));
+    const sequence = ["supervised", "all", "off", "main_only"];
+    for (const scope of sequence) {
+      await choose(scope);
+      expect(picker().value).toBe(scope);
+      expect(host.querySelector(routing)?.textContent).toContain(t(`settings-agent-approval-routing.hint_${scope}`));
+    }
+    expect(puts).toEqual(sequence.map((agent_card_supervision) => ({ agent_card_supervision })));
+  });
+
+  it("retains the previous routing if a different manager or scope answers", async () => {
+    installApiMock((_url, body) => body.agent_card_supervision === "all"
+      ? { manager: "different", agent_card_supervision: "all" } : fullAssistantProfile);
+    await openSettings();
+    for (const scope of ["all", "off"]) {
+      await choose(scope);
+      expect(picker().value).toBe("main_only");
+    }
+  });
+
+  it("uses only the old owner switch on legacy hubs", async () => {
+    const puts: Record<string, unknown>[] = [];
+    installApiMock((_url, body) => { puts.push(body); }, { profile: { manager: "assistant", agent_cards_to_owner: false } });
+    await openSettings();
+    expect([...picker().options].map((item) => item.value)).toEqual(["all", "off"]);
+    await choose("off");
+    expect(picker().value).toBe("off");
+    await choose("all");
+    expect(puts).toEqual([{ agent_cards_to_owner: true }, { agent_cards_to_owner: false }]);
+  });
+
+  it("omits the setting when the hub doesn't report routing support", async () => {
+    installApiMock(undefined, { profile: { manager: "assistant" } });
+    await openSettings();
+    expect(host.querySelector(routing)).toBeNull();
+  });
+
   it("renders SafetyApprovals, protection routing, LocalApproval, exact approval replies, lazy OutboundMessages, and lazy StandingAuthorizations with 1:1 TOC", async () => {
     const puts: Record<string, unknown>[] = [];
     installApiMock((_url, body) => {
@@ -1110,5 +1172,154 @@ describe("Settings v2 PermissionsPage", () => {
     await flush();
     expect(puts).toContainEqual({ approval_inline_preview: false });
     expect(host.querySelector('[data-settings-row="approval-inline-preview-max-chars"]')).toBeNull();
+  });
+
+  it("renders github_auth_status next to delivery_gate across missing, error, ready, and absent states on AutomationPage", async () => {
+    // 1. Absent github_auth_status degrades silently.
+    installApiMock(undefined, { profile: { ...fullAssistantProfile, delivery_gate: "merged" } });
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-status"]')).toBeNull();
+
+    // 2. Missing state with delivery_gate="merged" shows the warning and its authentication action.
+    installApiMock(undefined, {
+      profile: {
+        ...fullAssistantProfile,
+        delivery_gate: "merged",
+        github_auth_status: { state: "missing", reason: "no token" },
+      } as typeof fullAssistantProfile,
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+
+    const warn = host.querySelector('[data-testid="delivery-gate-github-auth-warning"]');
+    expect(warn).not.toBeNull();
+    expect(warn?.getAttribute("data-github-auth-state")).toBe("missing");
+    expect(warn?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_missing"));
+
+    // Switching delivery_gate to off clears the blocking warning.
+    const gateSelect = host.querySelector<HTMLSelectElement>('[data-settings-row="delivery-gate"] select')!;
+    await act(async () => {
+      gateSelect.value = "off";
+      gateSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+
+    // 3. Error state with active delivery_gate shows the error and opens the GitHub connector.
+    installApiMock(undefined, {
+      profile: {
+        ...fullAssistantProfile,
+        delivery_gate: "live",
+        github_auth_status: { state: "error", reason: "401 unauthorized" },
+      } as typeof fullAssistantProfile,
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+
+    const errWarn = host.querySelector('[data-testid="delivery-gate-github-auth-warning"]');
+    expect(errWarn).not.toBeNull();
+    expect(errWarn?.getAttribute("data-github-auth-state")).toBe("error");
+    expect(errWarn?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_error"));
+
+    const repoBtn = host.querySelector<HTMLButtonElement>('[data-testid="delivery-gate-open-repositories"]')!;
+    expect(repoBtn.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_open_connector"));
+    await act(async () => repoBtn.click());
+    await flush();
+    expect(location.search).toBe("?tab=integrations&integration=builtin%3Agithub");
+
+    // 4. Ready state renders green ready indicator.
+    installApiMock(undefined, {
+      profile: {
+        ...fullAssistantProfile,
+        delivery_gate: "merged",
+        github_auth_status: { state: "ready" },
+      } as typeof fullAssistantProfile,
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+    const ready = host.querySelector('[data-testid="delivery-gate-github-auth-status"]');
+    expect(ready).not.toBeNull();
+    expect(ready?.getAttribute("data-github-auth-state")).toBe("ready");
+    expect(ready?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_ready"));
+  });
+
+  it("falls back to connector auth for older hubs and prefers github_auth_status", async () => {
+    authAnswer = () => json({ source: "device", machines: [], scopes: ["repo"], scopes_known: true, missing: [] });
+    installApiMock(undefined, { profile: { ...fullAssistantProfile, delivery_gate: "merged" } });
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-status"]')).not.toBeNull();
+    expect(authReads).toHaveLength(1);
+    expect(authReads[0].headers["x-persona-manager"]).toBe("assistant");
+
+    authReads = [];
+    authAnswer = () => { throw new Error("must not read"); };
+    installApiMock(undefined, {
+      profile: { ...fullAssistantProfile, delivery_gate: "merged", github_auth_status: { state: "missing" } } as typeof fullAssistantProfile,
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')?.getAttribute("data-github-auth-state")).toBe("missing");
+    expect(authReads).toHaveLength(0);
+  });
+
+  it("silently degrades when connector auth cannot be read", async () => {
+    for (const fail of [() => json({ error: "missing" }, 404), () => { throw new Error("offline"); }]) {
+      authAnswer = fail;
+      installApiMock(undefined, { profile: { ...fullAssistantProfile, delivery_gate: "merged" } });
+      act(() => root.unmount());
+      root = createRoot(host);
+      history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+      await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+      await flush();
+      expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+      expect(host.querySelector('[data-testid="delivery-gate-github-auth-status"]')).toBeNull();
+    }
+  });
+
+  it("aborts and ignores a stale connector auth answer", async () => {
+    let resolveAuth!: (value: Response) => void;
+    authAnswer = () => new Promise<Response>((resolve) => { resolveAuth = resolve; });
+    installApiMock(undefined, { profile: { ...fullAssistantProfile, delivery_gate: "merged" } });
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+    expect(authReads).toHaveLength(1);
+    const staleSignal = authReads[0].signal;
+
+    authAnswer = undefined;
+    installApiMock(undefined, {
+      profile: { ...fullAssistantProfile, delivery_gate: "merged", github_auth_status: { state: "ready" } } as typeof fullAssistantProfile,
+    });
+    act(() => root.unmount());
+    expect(staleSignal?.aborted).toBe(true);
+    root = createRoot(host);
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+    await act(async () => resolveAuth(json({ source: "device", machines: [], scopes_known: true, missing: [{ scope: "repo", affects: [] }] })));
+    await flush();
+
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-status"]')?.getAttribute("data-github-auth-state")).toBe("ready");
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+    expect(authReads).toHaveLength(1);
   });
 });

@@ -18,12 +18,8 @@ import {
 
 import {
   buildLabsSeenPayload,
-  buildTasksKernelTogglePayload,
   isConfigurationConflict,
-  isTasksKernelSupported,
-  LAB_ID_TASKS_KERNEL,
-  managerHeader,
-  resolveTasksKernelEnabled
+  managerHeader
 } from '../entry/src/main/ets/core/LabsSettings.ts';
 
 import {
@@ -39,7 +35,6 @@ import {
   buildCoreTasksListRequest,
   buildCoreTasksRevisionRequest,
   CAPABILITY_TASKS_CONTRACTS,
-  CAPABILITY_TASKS_WRITE_ROUTES,
   CORE_TASKS_SPLIT_TABS,
   CORE_TASKS_TAB_FILTERS,
   coreTaskPhaseLabelKey,
@@ -56,7 +51,6 @@ import {
   parseCoreTasksListResponse,
   resolveTasksCapability,
   shouldContinueCoreTaskPaging,
-  shouldShowCoreTasksSwitcher,
   TASK_REVISION_HEADER
 } from '../entry/src/main/ets/core/TasksKernel.ts';
 
@@ -185,6 +179,25 @@ function makeTodoRow(id, fields = {}) {
   };
 }
 
+// Mirror server/internal/assistantwire.TaskWritten: the bare /tasks/{id} PATCH ack omits
+// due_at/due_date/remind_at/priority/project. The wide fields only exist on /todos {todo}.
+function narrowTaskWritten(row) {
+  const out = {
+    id: row.id,
+    manager: row.manager || 'work',
+    title: row.title,
+    notes: row.notes || '',
+    created_at: row.created_at || '2026-12-04T10:00:00Z',
+    updated_at: row.updated_at
+  };
+  if (row.done_at) out.done_at = row.done_at;
+  if (row.reopened_at) out.reopened_at = row.reopened_at;
+  if (row.seen_at) out.seen_at = row.seen_at;
+  out.quiet = !!row.quiet;
+  if (row.external_run !== undefined) out.external_run = row.external_run;
+  return structuredClone(out);
+}
+
 function makeWorkspaceHarness(todos = [], opts = {}) {
   const state = {
     manager: opts.manager || 'work',
@@ -219,15 +232,17 @@ function makeWorkspaceHarness(todos = [], opts = {}) {
         state.todos.unshift(created);
         return { todo: structuredClone(created) };
       }
-      if (bare.startsWith('/api/v1/todos/') && method === 'PATCH') {
+      if ((bare.startsWith('/api/v1/todos/') || bare.startsWith('/api/v1/tasks/')) && method === 'PATCH') {
         const id = decodeURIComponent(bare.split('/')[4]);
         const idx = state.todos.findIndex((t) => t.id === id);
         const cur = idx >= 0 ? state.todos[idx] : makeTodoRow(id);
         const updated = { ...cur, ...body, updated_at: '2026-12-05T08:01:00Z' };
         if (idx >= 0) state.todos[idx] = updated;
         if (opts.minimalWriteReply) {
-          return { todo: { id: updated.id, manager: updated.manager, title: updated.title, updated_at: updated.updated_at } };
+          const minimal = { id: updated.id, manager: updated.manager, title: updated.title, updated_at: updated.updated_at };
+          return bare.startsWith('/api/v1/tasks/') ? { task: minimal } : { todo: minimal };
         }
+        if (bare.startsWith('/api/v1/tasks/')) return { task: narrowTaskWritten(updated) };
         return { todo: structuredClone(updated) };
       }
       if (bare === '/api/v1/assistant/directions/tree' && method === 'GET') {
@@ -248,6 +263,7 @@ function makeWorkspaceHarness(todos = [], opts = {}) {
     knowledge: [],
     todosV2: opts.todosV2 ?? false,
     features: opts.features || [],
+    managers: [],
     profile: { id: state.group, manager: state.manager },
     repo: () => repo,
     scope: () => state.scope,
@@ -526,89 +542,49 @@ test('Creating a personal to-do while scopeFilter=work triggers Show All recover
   ws.close();
 });
 
-// ── 3. tasks_kernel Labs toggle: default-off, optimistic locking, manager header, WS & UI ──
+// ── 3. Labs and Core Tasks graduation ──
 
-test('LabsSettings tasks_kernel helpers enforce default-off, X-Persona-Manager, expected_tasks_kernel & conflict detection', () => {
-  assert.equal(LAB_ID_TASKS_KERNEL, 'tasks_kernel');
-  assert.equal(isTasksKernelSupported(undefined), false);
-  assert.equal(isTasksKernelSupported({}), false);
-  assert.equal(isTasksKernelSupported({ todos_v2: true }), false);
-  assert.equal(isTasksKernelSupported({ tasks_kernel: false }), true);
-  assert.equal(isTasksKernelSupported({ tasks_kernel: true }), true);
-
-  assert.equal(resolveTasksKernelEnabled(undefined), false);
-  assert.equal(resolveTasksKernelEnabled({}), false);
-  assert.equal(resolveTasksKernelEnabled({ tasks_kernel: false }), false);
-  assert.equal(resolveTasksKernelEnabled({ tasks_kernel: true }), true);
-
-  assert.deepEqual(buildTasksKernelTogglePayload(true, false), {
-    tasks_kernel: true,
-    expected_tasks_kernel: false
-  });
-  assert.deepEqual(buildTasksKernelTogglePayload(false, true), {
-    tasks_kernel: false,
-    expected_tasks_kernel: true
-  });
+test('Labs preserves manager scope and conflict detection for remaining controls', () => {
   assert.deepEqual(managerHeader('mgr-secondary'), { 'X-Persona-Manager': 'mgr-secondary' });
   assert.deepEqual(managerHeader(''), {});
   assert.equal(isConfigurationConflict(409, ''), true);
   assert.equal(isConfigurationConflict(200, 'configuration_conflict'), true);
   assert.equal(isConfigurationConflict(500, 'internal_error'), false);
-  assert.deepEqual(buildLabsSeenPayload(['todos_v2', LAB_ID_TASKS_KERNEL]), {
-    labs_seen: ['todos_v2', 'tasks_kernel']
-  });
+  assert.deepEqual(buildLabsSeenPayload(['timeline_highlights']), { labs_seen: ['timeline_highlights'] });
+});
+
+test('Core Tasks has no Labs row, reset action, seen marker, or assistant write path', () => {
+  for (const file of ['components/LabsSettingsPage.ets', 'models/ClientModel.ets', 'core/LabsSettings.ts']) {
+    const source = readFileSync(new URL('../entry/src/main/ets/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /tasks_kernel|setTasksKernel|toggleTasksKernel|tasksKernelConflict/i, file);
+  }
 });
 
 // ── 4. TasksKernel capability negotiation, request builders & ETag/304/Revision parsing ──
 
-test('TasksKernel capability negotiation & switcher visibility require both tasks_kernel=true and tasks_contracts_v1', () => {
-  // Default off -> switcher never shown even when hub advertises tasks_contracts_v1
-  assert.equal(shouldShowCoreTasksSwitcher({
-    features: [CAPABILITY_TASKS_CONTRACTS, CAPABILITY_TASKS_WRITE_ROUTES],
-    assistantTasksKernel: false
-  }), false);
-
-  // Enabled but hub omits tasks_contracts_v1 -> switcher not shown
-  assert.equal(shouldShowCoreTasksSwitcher({
-    features: [],
-    assistantTasksKernel: true,
-    roster: [{ id: 'main', online: true, tasks_contracts_v1: false }]
-  }), false);
-
-  // Enabled AND hub advertises tasks_contracts_v1 -> switcher shown
-  assert.equal(shouldShowCoreTasksSwitcher({
-    features: [CAPABILITY_TASKS_CONTRACTS],
-    assistantTasksKernel: true
-  }), true);
-
-  // Enabled AND target manager advertises tasks_contracts_v1 -> switcher shown
-  assert.equal(shouldShowCoreTasksSwitcher({
-    features: [],
-    assistantTasksKernel: true,
-    roster: [
-      { id: 'main', online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true },
-      { id: 'old', online: true, tasks_contracts_v1: false }
-    ],
+test('Core Tasks reads and writes follow the target Manager’s advertised routes', () => {
+  const input = {
+    features: [CAPABILITY_TASKS_CONTRACTS, 'tasks_write_routes_v1'],
     defaultManager: 'main',
-    targetManager: 'main'
-  }), true);
-
-  // Multi-manager without targetManager requires every online manager to support contracts
-  const multiCap = resolveTasksCapability({
     roster: [
-      { id: 'main', online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true },
-      { id: 'old', online: true, tasks_contracts_v1: false, tasks_write_routes_v1: false }
+      { id: 'main', online: true, tasks_contracts_v1: true },
+      { id: 'work', online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true },
+      { id: 'old', online: true },
+      { id: 'offline', online: false, tasks_contracts_v1: true, tasks_write_routes_v1: true },
+      { id: 'write-only', online: true, tasks_write_routes_v1: true }
     ]
-  });
-  assert.deepEqual(multiCap, { canRead: false, canWrite: false, known: true });
-
-  const singleCap = resolveTasksCapability({
-    roster: [{ id: 'main', online: true, tasks_contracts_v1: true, tasks_write_routes_v1: false }],
-    targetManager: 'main',
-    defaultManager: 'main',
-    assistantTasksKernel: true
-  });
-  assert.deepEqual(singleCap, { canRead: true, canWrite: false, known: true });
+  };
+  const capability = targetManager => resolveTasksCapability({ ...input, targetManager });
+  assert.deepEqual(capability('main'), { canRead: true, canWrite: false });
+  assert.deepEqual(capability('work'), { canRead: true, canWrite: true });
+  for (const id of ['old', 'offline', 'write-only', 'missing']) {
+    assert.deepEqual(capability(id), { canRead: false, canWrite: false }, id);
+  }
+  assert.deepEqual(resolveTasksCapability({ ...input, targetManager: 'work', roster: [] }),
+    { canRead: false, canWrite: false });
+  assert.deepEqual(resolveTasksCapability({ features: input.features }), { canRead: true, canWrite: false });
+  assert.equal(resolveTasksCapability({ roster: input.roster }).canRead, false);
+  assert.equal(resolveTasksCapability({ roster: input.roster.slice(0, 2) }).canRead, true);
 });
 
 test('TasksKernel request builders, ETag/304/X-Persona-Tasks-Revision parsing & isolation from /todos', () => {
@@ -731,10 +707,8 @@ test('TasksKernel request builders, ETag/304/X-Persona-Tasks-Revision parsing & 
 
 // ── 5. Static UI, Design System, 4-Morph, A11y & Isolation invariants ────────
 
-test('CoreTasksView.ets, LabsSettingsPage.ets, ClientModel.ets & TodoWorkspacePage.ets satisfy design-system, 4-Morph, a11y, and isolation checks', () => {
+test('CoreTasksView.ets and TodoWorkspacePage.ets satisfy design-system, 4-Morph, a11y, and isolation checks', () => {
   const coreTasksSrc = readFileSync(new URL('../entry/src/main/ets/components/CoreTasksView.ets', import.meta.url), 'utf8');
-  const labsPageSrc = readFileSync(new URL('../entry/src/main/ets/components/LabsSettingsPage.ets', import.meta.url), 'utf8');
-  const clientModelSrc = readFileSync(new URL('../entry/src/main/ets/models/ClientModel.ets', import.meta.url), 'utf8');
   const todoPageSrc = readFileSync(new URL('../entry/src/main/ets/components/TodoWorkspacePage.ets', import.meta.url), 'utf8');
   const tasksKernelSrc = readFileSync(new URL('../entry/src/main/ets/core/TasksKernel.ts', import.meta.url), 'utf8');
 
@@ -752,16 +726,6 @@ test('CoreTasksView.ets, LabsSettingsPage.ets, ClientModel.ets & TodoWorkspacePa
   assert.equal(/\/api\/v1\/todos/.test(coreTasksSrc), false, 'CoreTasksView.ets must never request /api/v1/todos');
   assert.equal(/\/api\/v1\/todos/.test(tasksKernelSrc), false, 'TasksKernel.ts must never request /api/v1/todos');
   assert.equal(/task-workspace\/board/.test(coreTasksSrc), false, 'CoreTasksView.ets must never request board');
-
-  // LabsSettingsPage.ets: Hub update needed badge + tasks_kernel toggle
-  assert.match(labsPageSrc, /settings\.labs\.tasks_kernel/);
-  assert.match(labsPageSrc, /labs_hub_update_needed/);
-  assert.match(labsPageSrc, /this\.model\.tasksKernelConflict/);
-
-  // ClientModel.ets: expected_tasks_kernel, X-Persona-Manager, assistant_settings refresh
-  assert.match(clientModelSrc, /buildTasksKernelTogglePayload/);
-  assert.match(clientModelSrc, /managerHeaderMap\(manager\)/);
-  assert.match(clientModelSrc, /tasksKernelConflict/);
 
   // TodoWorkspacePage.ets: switcher gated by coreTasksSwitcherEnabled() + Show All banner + scope filter + route/create isolation
   assert.match(todoPageSrc, /coreTasksSwitcherEnabled\(\)/);
@@ -783,26 +747,12 @@ test('CoreTasksView.ets, LabsSettingsPage.ets, ClientModel.ets & TodoWorkspacePa
   assert.match(coreTasksSrc, /runTaskMutation\([\s\S]*?catch\s*\(err\)\s*\{[\s\S]*?owner\.owns\(gen,\s*scope\)[\s\S]*?finally\s*\{[\s\S]*?owner\.owns\(gen,\s*scope\)/);
 });
 
-test('DemoRepository enforces tasks_kernel default-off, expected_tasks_kernel conflict checks, and /api/v1/tasks ETag/304 flow', async () => {
+test('DemoRepository advertises GA Core Tasks and serves /api/v1/tasks with ETag/304 immediately', async () => {
   const demo = new DemoRepository();
-  assert.equal(demo.tasksKernelEnabled(), false);
-
-  const initial = await demo.call('/api/v1/assistant', 'GET', {}, '', undefined, false, undefined, false, undefined, { 'X-Persona-Manager': 'demo' });
-  assert.equal(initial.tasks_kernel, false);
-
-  await assert.rejects(
-    () => demo.call('/api/v1/tasks', 'GET'),
-    (err) => err.status === 409 && err.code === 'tasks_contracts_unavailable'
-  );
-
-  await assert.rejects(
-    () => demo.call('/api/v1/assistant', 'PUT', { tasks_kernel: true, expected_tasks_kernel: true }),
-    (err) => err.status === 409 && err.code === 'configuration_conflict'
-  );
-
-  const enabled = await demo.call('/api/v1/assistant', 'PUT', { tasks_kernel: true, expected_tasks_kernel: false }, '', undefined, false, undefined, false, undefined, { 'X-Persona-Manager': 'demo' });
-  assert.equal(enabled.tasks_kernel, true);
-  assert.equal(demo.tasksKernelEnabled(), true);
+  assert.equal((await demo.call('/api/v1/assistant')).tasks_kernel, true);
+  const { managers } = await demo.call('/api/v1/managers');
+  assert.deepEqual(resolveTasksCapability({ roster: managers, targetManager: 'demo' }),
+    { canRead: true, canWrite: true });
 
   const list200 = await demo.callWithHeaders('/api/v1/tasks?filter=active', 'GET', {}, '', { 'X-Persona-Manager': 'demo' }, true);
   assert.equal(list200.status, 200);
@@ -826,10 +776,7 @@ test('DemoRepository enforces tasks_kernel default-off, expected_tasks_kernel co
 test('Demo Personal To-dos simulate the scoped contract and create one independently readable Core Task', async () => {
   const demo = new DemoRepository(), manager = 'demo';
   const list = buildPersonalTodoItemsRequest(manager);
-  await assert.rejects(() => demo.callPersonalTodo(list), (error) => error.status === 404);
-  assert.ok(!demo.roster().features.includes('module.personal-todos'));
-  await demo.call('/api/v1/assistant', 'PUT', { tasks_kernel: true, expected_tasks_kernel: false });
-  assert.ok(demo.roster().features.includes('module.personal-todos'));
+  assert.ok((await demo.call('/api/v1/managers')).managers[0].module_features.includes('module.personal-todos'));
   await assert.rejects(() => demo.callPersonalTodo(buildPersonalTodoItemsRequest('other')), (error) => error.status === 403);
 
   const created = parsePersonalTodoItemResponse(await demo.callPersonalTodo(buildPersonalTodoItemsRequest(manager, 'POST', {

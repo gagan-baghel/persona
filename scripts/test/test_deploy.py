@@ -3,8 +3,12 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,7 +19,7 @@ class HubDeployAdmissionTest(unittest.TestCase):
         source = (ROOT / "scripts/deploy/deploy.sh").read_text()
         guard = "hub_program_recovery_guard=" + source.split("hub_program_recovery_guard=", 1)[1].split("\n# Run the candidate", 1)[0] + "\n"
         check = "check_hub_upgrade() {" + source.split("check_hub_upgrade() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-        hub_steps = "hub_plat=$(machine_platform" + source.split('"$HUB")\n      hub_plat=$(machine_platform', 1)[1].split(
+        hub_steps = source.split('"$HUB")\n', 1)[1].split(
             '\n      for p in persona-hub', 1
         )[0]
         for verdict, code, marker in (("direct_start", 0, ""), ("requires_controlled_update", 1, ""),
@@ -52,7 +56,7 @@ exit {code}
                 sh = r'''set -euo pipefail
 t=hub
 PERSONA_HUB_SSH=mock
-machine_platform() { echo linux-amd64; }
+hub_plat=linux-amd64
 ssh() {
     if [ "${@: -1}" = "bash -s" ]; then
         cat >/dev/null
@@ -67,7 +71,7 @@ install_bin() {
 }
 ''' + guard + check + hub_steps
                 result = subprocess.run(
-                    ["bash", "-c", sh], cwd=work, text=True, capture_output=True, timeout=10,
+                    [host_bash.bash(), "-c", sh], cwd=work, text=True, capture_output=True, timeout=10,
                     env=dict(os.environ, PERSONA_HOME=str(state), TRACE=str(trace), TMPDIR=temporary),
                 )
                 self.assertEqual(result.returncode, 1 if marker else code, result.stderr)

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -19,68 +21,10 @@ import (
 // herdr calls it takes to find them. They pin today's behaviour ahead of the terminal-host abstraction, so they go
 // through the node's requests (herdrfake_test.go has the few adapters that reach inside).
 
-const (
-	sidA = "0d000000-0000-4000-8000-00000000000a"
-	sidB = "0d000000-0000-4000-8000-00000000000b"
-	sidC = "0d000000-0000-4000-8000-00000000000c"
-
-	// a compatible CLI thread ids (placeholders).
-	thread1 = "0f000000-0000-4000-8000-000000000001"
-	thread2 = "0f000000-0000-4000-8000-000000000002"
-	thread3 = "0f000000-0000-4000-8000-000000000003"
-)
-
-func byID(list []proto.Session) map[string]proto.Session {
-	m := map[string]proto.Session{}
-	for _, s := range list {
-		m[s.SessionID] = s
-	}
-	return m
-}
-
-func ids(list []proto.Session) []string {
-	var out []string
-	for _, s := range list {
-		out = append(out, s.SessionID)
-	}
-	sort.Strings(out)
-	return out
-}
-
 func sorted(trace []string) []string {
 	out := append([]string(nil), trace...)
 	sort.Strings(out)
 	return out
-}
-
-// writeTranscript writes ~/.claude/projects/<cwd as claude names it>/<id>.jsonl with lines, modified at mtime.
-func writeTranscript(t *testing.T, home, cwd, id string, mtime time.Time, lines ...string) string {
-	t.Helper()
-	dir := filepath.Join(home, ".claude", "projects", nonAlnum.ReplaceAllString(cwd, "-"))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(dir, id+".jsonl")
-	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(p, mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-// writeTraexOwner writes the thread-writer lock naming the pid that writes thread.
-func writeTraexOwner(t *testing.T, home, thread string, pid int) {
-	t.Helper()
-	dir := filepath.Join(home, ".trae", "cli", "thread-writer-locks")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(map[string]any{"pid": pid})
-	if err := os.WriteFile(filepath.Join(dir, thread+".owner.json"), b, 0o644); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func processInfo(pid int) map[string]any {
@@ -560,72 +504,68 @@ func TestHerdrActiveClaudeRetainedWhenAgentFlaps(t *testing.T) {
 	n, f, home := herdrNode(t)
 	cwd := "/tmp/repo"
 	// Write live session file so liveClaudes sees the session's process alive.
-	pid := os.Getpid()
-	dir := filepath.Join(home, ".claude", "sessions")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTraexOwnerHelper$")
+	child.Args[0] = "example-channel"
+	child.Env = []string{"PERSONA_TRAEX_OWNER_HELPER=1", "HERDR_PANE_ID=w1:p1"}
+	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	procFile := filepath.Join(dir, strconv.Itoa(pid)+".json")
-	procBody, _ := json.Marshal(map[string]any{"pid": pid, "sessionId": sidA, "cwd": cwd, "kind": "interactive", "entrypoint": "cli"})
-	if err := os.WriteFile(procFile, procBody, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(procFile)
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	pid := child.Process.Pid
+	procFile := filepath.Join(home, ".claude", "sessions", strconv.Itoa(pid)+".json")
+	_, start, _ := strings.Cut(procStartMark(pid), ":")
+	procBody, _ := json.Marshal(map[string]any{"pid": pid, "sessionId": sidA, "cwd": cwd, "kind": "interactive",
+		"entrypoint": "cli", "status": "busy", "procStart": start})
+	writeFile(t, procFile, string(procBody))
 
 	writeTranscript(t, home, cwd, sidA, time.Now(),
 		`{"type":"custom-title","customTitle":"fixing bug","sessionId":"`+sidA+`"}`,
 		`{"type":"user","timestamp":"2026-11-04T12:46:00Z","cwd":"`+cwd+`","message":{"role":"user","content":"run tests"}}`,
+		`{"type":"queue-operation","operation":"enqueue","content":"next prompt"}`,
 		strings.Repeat(" ", 4096))
 
-	// Snapshot 1: Herdr sees the Claude agent in pane w1:p1.
-	f.reply("session.snapshot", snapshot(
-		[]any{map[string]any{"workspace_id": "w1", "label": "repo", "number": 1}},
-		[]any{map[string]any{"tab_id": "w1:t1", "workspace_id": "w1", "label": "task", "number": 1}},
-		[]any{claudeAgent(sidA, proto.StatusWorking, "w1:p1", "w1:t1", "w1", cwd, "fixing bug")},
-		[]any{map[string]any{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": cwd, "terminal_title": "fixing bug"}},
-	))
-	list1 := listSessions(t, n)
-	m1 := byID(list1)
-	s1, ok := m1[sidA]
-	if !ok || s1.Status != proto.StatusWorking || s1.Agent != "claude" || s1.PaneID != "w1:p1" {
-		t.Fatalf("snapshot 1: unexpected session %+v", s1)
+	check := func(title, want, pane string, agents ...any) proto.Session {
+		t.Helper()
+		f.reset()
+		f.reply("session.snapshot", snapshot(
+			[]any{map[string]any{"workspace_id": "w1", "label": "repo", "number": 1}},
+			[]any{map[string]any{"tab_id": "w1:t1", "workspace_id": "w1", "label": "task", "number": 1}},
+			agents, []any{map[string]any{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": cwd, "terminal_title": title}},
+		))
+		s := byID(listSessions(t, n))[sidA]
+		if s.Status != want || s.Agent != "claude" || s.PaneID != pane {
+			t.Fatalf("%s: want %s in %q, got %+v", title, want, pane, s)
+		}
+		if want == proto.StatusWorking && pane != "" && (len(s.Queued) != 1 || s.Queued[0] != "next prompt") {
+			t.Fatalf("%s: queued prompts = %q", title, s.Queued)
+		}
+		return s
 	}
+	report := func(id, status string) any { return claudeAgent(id, status, "w1:p1", "w1:t1", "w1", cwd, "fixing bug") }
+	// Snapshot 1: Herdr sees the Claude agent in pane w1:p1.
+	check("fixing bug", proto.StatusWorking, "w1:p1", report(sidA, proto.StatusWorking))
 
 	// Snapshot 2: Herdr foreground process flapped to a child process (agent=None).
 	// agents is empty, but panes still has w1:p1.
-	f.reset()
-	f.reply("session.snapshot", snapshot(
-		[]any{map[string]any{"workspace_id": "w1", "label": "repo", "number": 1}},
-		[]any{map[string]any{"tab_id": "w1:t1", "workspace_id": "w1", "label": "task", "number": 1}},
-		[]any{},
-		[]any{map[string]any{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": cwd, "terminal_title": "cat test.go"}},
-	))
-	list2 := listSessions(t, n)
-	m2 := byID(list2)
-	s2, ok := m2[sidA]
-	if !ok {
-		t.Fatalf("snapshot 2: session lost from list: %+v", list2)
+	check("cat test.go", proto.StatusWorking, "w1:p1")
+	check("no pane evidence", proto.StatusUnknown, "w1:p1", report(sidA, proto.StatusUnknown))
+	paneEnvOfPID = cachedPaneEnv // herdrNode masks the environment and restores the reader at cleanup.
+	check("unknown", proto.StatusWorking, "w1:p1", report(sidA, proto.StatusUnknown))
+	check("offline", proto.StatusWorking, "w1:p1", report(sidA, proto.StatusOffline))
+	s := check("stale binding", proto.StatusWorking, "", report(sidB, proto.StatusUnknown))
+	if s.SourceKind != proto.SourceClaudeTerminal || s.ReadOnlyReason != proto.ReadOnlyClaudeUnbound ||
+		s.Capabilities == nil || !s.Capabilities.Read || s.Capabilities.Send || s.Capabilities.Terminal || n.isOutsideListed(sidA) {
+		t.Fatalf("unconfirmed pane must remain read-only: %+v", s.Capabilities)
 	}
-	if s2.Status != proto.StatusWorking || s2.Agent != "claude" || s2.PaneID != "w1:p1" {
-		t.Fatalf("snapshot 2: session fell through or degraded: %+v", s2)
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
 	}
+	_ = child.Wait()
+	check("stale registry", proto.StatusOffline, "")
 
 	// Snapshot 3: Claude process exited (proc file removed).
-	_ = os.Remove(procFile)
-	f.reset()
-	f.reply("session.snapshot", snapshot(
-		[]any{map[string]any{"workspace_id": "w1", "label": "repo", "number": 1}},
-		[]any{map[string]any{"tab_id": "w1:t1", "workspace_id": "w1", "label": "task", "number": 1}},
-		[]any{},
-		[]any{map[string]any{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": cwd, "terminal_title": "zsh"}},
-	))
-	list3 := listSessions(t, n)
-	m3 := byID(list3)
-	s3, ok := m3[sidA]
-	if !ok {
-		t.Fatalf("snapshot 3: offline session missing from list: %+v", list3)
+	if err := os.Remove(procFile); err != nil {
+		t.Fatal(err)
 	}
-	if s3.Status != proto.StatusOffline || s3.Agent != "claude" || s3.PaneID != "" {
-		t.Fatalf("snapshot 3: session should be offline without pane: %+v", s3)
-	}
+	check("zsh", proto.StatusOffline, "")
 }

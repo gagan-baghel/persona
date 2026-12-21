@@ -10,9 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -20,17 +23,58 @@ import (
 // SetupBackoffMax caps exponential retry backoff for setup-class relay failures (e.g. launcher_missing, claude_missing).
 const SetupBackoffMax = time.Hour
 
+// ToolSetupBackoffMax caps the retry backoff of a tool-setup failure (RelayToolSetupCodes). These usually clear without
+// the owner, so a message waits at most this long after the tools load again.
+const ToolSetupBackoffMax = 10 * time.Minute
+
+// An external writer can outlive many relay drains. Bound the wait after it releases the thread.
+const writerBackoffMax = 5 * time.Minute
+
+// ToolSetupNoticeAfter is how many consecutive tool-setup failures of one conversation are retried quietly before the
+// owner is told that its messages are held.
+const ToolSetupNoticeAfter = 3
+
 // Startup refusals can affect the very first direct send. FailureNotNow queues
 // that send as well as retrying a queued relay, even when it is not an interjection.
 func retryableStartup(code string) bool {
 	return code == assistantwire.CodeCodexWriterBusy || code == assistantwire.CodeAssistantStartFailed
 }
 
+// WithWriterRefusal also recognizes older nodes on relay paths that bypass logical sends.
+// A bare invalid request must still take the permanent RPC error path.
+func WithWriterRefusal(err error) error {
+	var busErr CodedCarrier
+	if errors.As(err, &busErr) {
+		return err // The bus already classified the failure. Its message can quote another error.
+	}
+	normalized := callerror.WithStartupDelivery(err)
+	if code, _ := ErrorCode(normalized); code == assistantwire.CodeCodexWriterBusy {
+		return normalized
+	}
+	return err
+}
+
+// UsesSetupBackoff shares the conversation's retry timer for a confirmed writer refusal.
+// Keep FailureNotNow so the first send queues and an earlier uncertain attempt still gets reconciled.
+func UsesSetupBackoff(failure int, err error) bool {
+	if failure != FailureNotNow {
+		return failure == FailureSetup
+	}
+	code, _ := ErrorCode(err)
+	return code == assistantwire.CodeCodexWriterBusy && callerror.Delivered(err) == "none"
+}
+
+// CodeSteerTimeout is the node refusal raised when an interrupt was issued but its settlement was not observed within
+// the wait; the message was never written (refusal carries delivered:"none").
+const CodeSteerTimeout = "steer_timeout"
+
 // RelayBusyCodes are refusals from a conversation that cannot take a message now and will later.
 var RelayBusyCodes = []string{
 	assistantwire.CodeConversationBusy, "adapter_busy", assistantwire.CodeConversationCompacting,
 	"runtime_away", "assistant_control_failed", "adapter_timeout", "adapter_unavailable",
 	"adapter_revision_mismatch", "handover", "node_restarting", devicewire.CodeDeadline,
+	// It must retry at the turn boundary, not be dropped for good.
+	CodeSteerTimeout,
 }
 
 // RelayAdapterSetupCodes are external launcher adapter refusals resolved by fixing the connection setup.
@@ -47,10 +91,90 @@ var RelaySetupCodes = append([]string{
 	proto.CodeClaudeMissing, proto.CodeLauncherMissing, assistantwire.CodeNoDevice,
 	proto.CodeNodeOutdated, proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService,
 	assistantwire.CodeLauncherOtherKind, "assistant_launcher_profile_switch", "assistant_model_unresolved",
+	proto.CodeAgyNotLoggedIn, "agy_signin_timeout",
 }, RelayAdapterSetupCodes...)
 
+// RelayToolSetupCodes are refusals from a runtime that could not load Persona's tools for the conversation and so took
+// no prompt (delivered "none"): Antigravity's MCP preload timing out on session/resume (#31628). A prompt without the
+// tools is never sent instead. They are retried as setup failures, with ToolSetupBackoffMax and ToolSetupNoticeAfter.
+var RelayToolSetupCodes = []string{proto.CodeAgyMCPUnavailable}
+
+// ToolSetupCode reports whether code is a tool-setup refusal (RelayToolSetupCodes).
+func ToolSetupCode(code string) bool { return slices.Contains(RelayToolSetupCodes, code) }
+
+// SetupBackoffMaxFor bounds the retry delay for conditions that can clear without the owner.
+func SetupBackoffMaxFor(code string, maxCap time.Duration) time.Duration {
+	if code == assistantwire.CodeCodexWriterBusy {
+		return min(maxCap, writerBackoffMax)
+	}
+	if ToolSetupCode(code) {
+		return min(maxCap, ToolSetupBackoffMax)
+	}
+	return maxCap
+}
+
+const codeAssistantAuthRequired = "assistant_auth_required"
+
+func isAuthSetupCode(code string) bool {
+	return proto.IsAgySignInRefusal(code) || code == codeAssistantAuthRequired
+}
+
+// SetupNoticeDue reports whether the owner is told of a setup failure with code at its fails-th consecutive failure:
+// suppressed for an active writer and usage_limit (handled by usage-limit reporting), immediate for
+// other launcher/auth setup failures, and from the ToolSetupNoticeAfter-th on for tools that did not load (#31628).
+// Telling stays once per conversation and code (MarkSetupNotice).
+func SetupNoticeDue(code string, fails int) bool {
+	if code == proto.TurnErrorUsageLimit || code == assistantwire.CodeCodexWriterBusy {
+		return false
+	}
+	return !ToolSetupCode(code) || fails >= ToolSetupNoticeAfter
+}
+
+var unavailableSignInRe = lazyre.New(`(?i)\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b|flowName=GlifWebSignIn|/auth_success_gemini\b`)
+
+// UnavailableSetupCode classifies an uncoded or generic "internal" pre-execution runtime refusal
+// that will not recover by retrying every relayRetryGap (unknown model / model-route rejection,
+// expired sign-in / auth failure, or exhausted usage limit), returning a non-empty synthetic setup
+// code for exponential backoff and deduplicated SetupHeldNotice tracking.
+func UnavailableSetupCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	low := strings.ToLower(text)
+	if strings.Contains(low, "model_not_found") {
+		return "assistant_model_unresolved"
+	}
+	f := startfailure.Classify(startfailure.ObserveLauncher(text))
+	switch {
+	case f.Is(startfailure.KindModelRoute()):
+		return "assistant_model_unresolved"
+	case f.Is(startfailure.KindSignedOut()), f.Is(startfailure.KindAuth()):
+		return codeAssistantAuthRequired
+	case f.Is(startfailure.KindUsageLimit()):
+		return proto.TurnErrorUsageLimit
+	}
+	if unavailableSignInRe.MatchString(text) {
+		return codeAssistantAuthRequired
+	}
+	return ""
+}
+
+// SetupErrorCode returns err's explicit RPC/bus code, falling back to UnavailableSetupCode when the
+// failure carries no code or generic "internal".
+func SetupErrorCode(err error) string {
+	code, _ := ErrorCode(err)
+	if code == "" || code == "internal" {
+		if derived := UnavailableSetupCode(err); derived != "" {
+			return derived
+		}
+	}
+	return code
+}
+
 // PermanentRPCError reports whether err is a permanent downstream RPC failure (archived thread, missing rollout,
-// or JSON-RPC -32600 Invalid Request) that should back off exponentially and stop after the retry cap.
+// JSON-RPC -32600 Invalid Request, or the node's code-less invalid-session answer) that should back off
+// exponentially and stop after the retry cap.
 func PermanentRPCError(err error) (code string, permanent bool) {
 	if err == nil {
 		return "", false
@@ -58,6 +182,14 @@ func PermanentRPCError(err error) (code string, permanent bool) {
 	var re *rpc.Error
 	if errors.As(err, &re) && re.Code == assistantwire.CodeCodexWriterBusy {
 		return "", false // A legacy writer conflict also carries the generic -32600 code.
+	}
+	if re != nil && re.Code == "" && strings.HasPrefix(re.Message, `invalid session id "`) {
+		// The node's assistant.send refuses an id it cannot route (neither a Claude session, nor a runtime assistant
+		// session it knows, nor a strict runtime session) with this plain text and no code, current and older nodes
+		// alike (#33164). Without a code the class is "not now", which retried every relayRetryGap forever. It is not
+		// proof on the first answer that the conversation is gone (an Antigravity companion id can be missing from the
+		// node's rows for a while, stopErrSaysSessionGone), so it takes the capped backoff rather than FailureGone.
+		return "session_invalid", true
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
@@ -176,13 +308,19 @@ func (t *SetupTracker) Conversations() []string {
 }
 
 // ClearMatching removes tracked setup-failure entries for which match(conv, machine) is true and returns
-// the sorted conversation IDs cleared along with their recorded machine IDs (parallel slice).
-func (t *SetupTracker) ClearMatching(match func(conv, machine string) bool) (convs, machines []string) {
+// the sorted conversation IDs cleared along with their recorded machine IDs (parallel slice). named is the one
+// conversation a change was about, or "" for a broad change (a profile, the machines or a machine's launchers read
+// again). A broad change cannot establish that a thread writer has exited or the runtime can load its tools.
+// Recurring fleet updates would reset their delay and retry at once (#34104). Keep the bounded timer instead.
+func (t *SetupTracker) ClearMatching(named string, match func(conv, machine string) bool) (convs, machines []string) {
 	if len(t.entries) == 0 {
 		return nil, nil
 	}
-	for conv := range t.entries {
-		if match(conv, t.entries[conv].machine) {
+	for conv, e := range t.entries {
+		if conv != named && (ToolSetupCode(e.code) || e.code == assistantwire.CodeCodexWriterBusy) {
+			continue
+		}
+		if match(conv, e.machine) {
 			convs = append(convs, conv)
 		}
 	}
@@ -236,10 +374,16 @@ func ExtractMissingLauncher(err error, code string) string {
 			Launcher string `json:"launcher"`
 		}
 		if json.Unmarshal(re.Data, &d) == nil {
+			if proto.IsAgySignInRefusal(code) {
+				return proto.SignInLauncher(d.Launcher, "Antigravity")
+			}
 			if l := strings.TrimSpace(d.Launcher); l != "" {
 				return l
 			}
 		}
+	}
+	if proto.IsAgySignInRefusal(code) {
+		return "Antigravity"
 	}
 	if err != nil {
 		msg := err.Error()
@@ -287,7 +431,23 @@ func ExtractMissingLauncher(err error, code string) string {
 func SetupHeldNotice(lang i18n.Lang, machine, conv, convName, code, launcher string) assistantwire.Notification {
 	title := i18n.T(lang, "assistant-conversations.relay_setup_held_title")
 	body := i18n.T(lang, "assistant-conversations.relay_setup_held_generic", i18n.Args{"conversation": convName})
-	if strings.TrimSpace(launcher) != "" {
+	if ToolSetupCode(code) {
+		// The launcher is there; its tools did not load. Nothing for the owner to fix first: delivery resumes by itself.
+		title = i18n.T(lang, "assistant-conversations.relay_tools_held_title")
+		body = i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": convName})
+	} else if isAuthSetupCode(code) {
+		title = i18n.T(lang, "assistant-conversations.relay_auth_held_title")
+		if trimmed := proto.SignInLauncher(launcher); trimmed != "" {
+			body = i18n.T(lang, "assistant-conversations.relay_auth_held_launcher", i18n.Args{
+				"conversation": convName,
+				"launcher":     trimmed,
+			})
+		} else if proto.IsAgySignInRefusal(code) {
+			body = i18n.T(lang, "assistant-conversations.relay_auth_held_generic", i18n.Args{"conversation": convName})
+		} else {
+			body = i18n.T(lang, "assistant-conversations.relay_auth_held_any", i18n.Args{"conversation": convName})
+		}
+	} else if strings.TrimSpace(launcher) != "" {
 		body = i18n.T(lang, "assistant-conversations.relay_setup_held_launcher", i18n.Args{
 			"conversation": convName,
 			"launcher":     strings.TrimSpace(launcher),

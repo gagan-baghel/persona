@@ -17,7 +17,7 @@ vi.mock("./ConversationRowMenu", async (load) => {
   fetched.count++;
   return load();
 });
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

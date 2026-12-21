@@ -62,7 +62,7 @@ func TestTranscriptionProblemKindReachesThePhone(t *testing.T) {
 			}
 			waitFor(t, "the problem kept", func() bool { return h.transcription(meetingRec)["problem"] == tc.problem })
 			h.stopRuns()
-			r := newHubRun(h.s.Recordings, h.engine(), meetingRec) // as after a restart: from meeting.json
+			r := newHubRun(h.s.Recordings, transcriptionOf(h.engine()), meetingRec) // as after a restart: from meeting.json
 			if r == nil {
 				t.Fatal("no run")
 			}

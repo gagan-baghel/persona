@@ -159,7 +159,7 @@ class ModelRecoveryTest {
         rule.setContent { PersonaTheme(reduceMotion = true) { ModelFallbackCard(session(switched.copy(recoveryReturning = true)), actions = null) } }
         rule.onNodeWithText("fallback-model に切り替えました（利用枠を使い切りました）").assertExists()
         rule.onNodeWithText("primary-model が再び利用可能になりました。次のメッセージで元に戻ります").assertExists()
-        assertEquals("原因：モデルが拒否しました", recoveryExhaustedLines(exhausted.copy(recoveryReset = null), resources).single())
+        assertEquals("原因：モデルがリクエストを拒否しました", recoveryExhaustedLines(exhausted.copy(recoveryReset = null), resources).single())
     }
 
     @Config(qualifiers = "zh")
@@ -168,6 +168,6 @@ class ModelRecoveryTest {
         rule.setContent { PersonaTheme(reduceMotion = true) { ModelFallbackCard(session(returning), actions = null) } }
         rule.onNodeWithText("已改用 fallback-model（额度已用尽）").assertExists()
         rule.onNodeWithText("primary-model 已恢复，下一条消息会切回").assertExists()
-        assertEquals("原因：模型拒绝了请求", recoveryExhaustedLines(exhausted.copy(recoveryReset = null), resources).single())
+        assertEquals("原因：模型拒绝了此请求", recoveryExhaustedLines(exhausted.copy(recoveryReset = null), resources).single())
     }
 }

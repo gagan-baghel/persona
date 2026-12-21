@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import persona.android.PersonaApp
 import persona.android.R
@@ -30,6 +31,7 @@ import persona.core.contracts.api.DigitalAssistantModelOption
 import persona.core.contracts.api.DigitalAssistantModelSettings
 import persona.core.contracts.api.LauncherModels
 import persona.core.domain.lines.ModelChanges
+import persona.core.domain.models.ModelVariantGroups
 import persona.core.domain.models.OrchestratorModelLogic
 import persona.feature.chat.ChatWiringSource
 
@@ -92,17 +94,58 @@ internal class AssistModelPreferences(private val prefs: SharedPreferences) {
         prefs.edit().remove(selectionKeyFor(hubScope)).apply()
     }
 
+    fun readRecentModels(hubScope: String): List<DigitalAssistantModelChoice> {
+        val raw = prefs.getString(recentKeyFor(hubScope), null) ?: return emptyList()
+        return decodeRecentModels(raw)
+    }
+
+    fun recordRecentModel(hubScope: String, choice: DigitalAssistantModelChoice): List<DigitalAssistantModelChoice> {
+        if (choice.isDefault) return readRecentModels(hubScope)
+        val updated = pushAssistRecentModel(readRecentModels(hubScope), choice)
+        prefs.edit().putString(recentKeyFor(hubScope), encodeRecentModels(updated)).apply()
+        return updated
+    }
+
     private fun keyFor(hubScope: String): String =
         "$KEY_PREFIX${hubScope.trim().ifEmpty { DEFAULT_SCOPE }}"
 
     private fun selectionKeyFor(hubScope: String): String =
         "$SELECTION_KEY_PREFIX${hubScope.trim().ifEmpty { DEFAULT_SCOPE }}"
 
+    private fun recentKeyFor(hubScope: String): String =
+        "$RECENT_KEY_PREFIX${hubScope.trim().ifEmpty { DEFAULT_SCOPE }}"
+
     companion object {
         private const val PREFS_NAME = "persona_assist_model_prefs"
         private const val KEY_PREFIX = "overlay_model:"
         private const val SELECTION_KEY_PREFIX = "overlay_selection:"
+        private const val RECENT_KEY_PREFIX = "overlay_recent_models:"
         private const val DEFAULT_SCOPE = "default"
+
+        internal fun encodeRecentModels(choices: List<DigitalAssistantModelChoice>): String =
+            JSONArray().apply {
+                choices.take(MAX_ASSIST_RECENT_MODELS).forEach { choice ->
+                    if (choice.pick != null) {
+                        put(JSONObject(encodeChoice(choice)))
+                    }
+                }
+            }.toString()
+
+        internal fun decodeRecentModels(raw: String): List<DigitalAssistantModelChoice> {
+            if (raw.isBlank()) return emptyList()
+            val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+            val out = mutableListOf<DigitalAssistantModelChoice>()
+            val seen = HashSet<String>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i)?.toString()?.let(::decodeChoice) ?: continue
+                val key = assistRecentDedupeKey(item) ?: continue
+                if (seen.add(key)) {
+                    out += item
+                    if (out.size >= MAX_ASSIST_RECENT_MODELS) break
+                }
+            }
+            return out
+        }
 
         internal fun encodeChoice(choice: DigitalAssistantModelChoice): String {
             val pick = choice.pick ?: return ""
@@ -208,16 +251,35 @@ internal fun formatCompactAssistEffort(effort: String): String = when (effort.tr
  * - Appends compact effort (`· XHigh` / `· High` / `· Med` / `· Low`) when `pick.effort` is set
  *   and not already present in the label.
  */
-internal fun formatCompactAssistModelLabel(choice: DigitalAssistantModelChoice): String {
+internal fun pushAssistRecentModel(
+    existing: List<DigitalAssistantModelChoice>,
+    choice: DigitalAssistantModelChoice,
+    limit: Int = MAX_ASSIST_RECENT_MODELS,
+): List<DigitalAssistantModelChoice> {
+    val newKey = assistRecentDedupeKey(choice) ?: return existing.take(limit)
+    val filtered = existing.filter { assistRecentDedupeKey(it) != newKey }
+    return (listOf(choice) + filtered).take(limit)
+}
+
+internal fun formatCompactAssistModelLabel(
+    choice: DigitalAssistantModelChoice,
+    effortLabel: ((String) -> String)? = null,
+): String {
     val raw = choice.modelLabel.trim()
         .ifBlank { choice.pick?.model?.trim().orEmpty() }
         .ifBlank { choice.launcherLabel.trim() }
         .ifBlank { choice.pick?.launcher?.trim().orEmpty() }
     if (raw.isEmpty()) return ""
 
+    val effort = choice.pick?.effort?.trim().orEmpty()
     val looksLikeRawId = !raw.contains(' ') && (raw.contains('-') || raw.contains('/') || raw.contains('@'))
+    val effectiveRaw = if (effortLabel != null && effort.isNotEmpty() && looksLikeRawId) {
+        ModelVariantGroups.effortVariantBase(raw, effort) ?: raw
+    } else {
+        raw
+    }
     var label = if (looksLikeRawId) {
-        val cleaned = ModelChanges.bareModel(raw).replace(RAW_PREVIEW_DATE_SUFFIX, "")
+        val cleaned = ModelChanges.bareModel(effectiveRaw).replace(RAW_PREVIEW_DATE_SUFFIX, "")
         val fromDomain = ModelChanges.replyModelName(cleaned)
         if (fromDomain.contains('-') && !fromDomain.contains(' ')) {
             formatKebabModelId(fromDomain)
@@ -232,15 +294,22 @@ internal fun formatCompactAssistModelLabel(choice: DigitalAssistantModelChoice):
         label = label.replaceFirst(Regex("""^claude\s+""", RegexOption.IGNORE_CASE), "")
     }
 
-    val effort = choice.pick?.effort?.trim().orEmpty()
     if (effort.isNotEmpty()) {
-        val formattedEffort = formatCompactAssistEffort(effort)
-        val lower = label.lowercase()
-        val hasEffort = lower.contains(effort.lowercase()) ||
-            lower.contains(formattedEffort.lowercase()) ||
-            (effort.equals("medium", ignoreCase = true) && lower.contains("med"))
-        if (!hasEffort) {
-            label = "$label · $formattedEffort"
+        if (effortLabel != null) {
+            label = ModelVariantGroups.withoutEffortQualifier(label)
+            val localizedEffort = effortLabel(effort).trim()
+            if (localizedEffort.isNotEmpty()) {
+                label = "$label · $localizedEffort"
+            }
+        } else {
+            val formattedEffort = formatCompactAssistEffort(effort)
+            val lower = label.lowercase()
+            val hasEffort = lower.contains(effort.lowercase()) ||
+                lower.contains(formattedEffort.lowercase()) ||
+                (effort.equals("medium", ignoreCase = true) && lower.contains("med"))
+            if (!hasEffort) {
+                label = "$label · $formattedEffort"
+            }
         }
     }
     return label.trim()
@@ -397,6 +466,8 @@ class AssistModelRuntime @Inject constructor(
     override val choice: StateFlow<DigitalAssistantModelChoice> = mutableChoice.asStateFlow()
     private val mutableSelection = MutableStateFlow(store.readSelection(activeScope.value))
     internal val selection: StateFlow<AssistOverlaySelection> = mutableSelection.asStateFlow()
+    private val mutableRecentModels = MutableStateFlow(store.readRecentModels(activeScope.value))
+    internal val recentModels: StateFlow<List<DigitalAssistantModelChoice>> = mutableRecentModels.asStateFlow()
 
     init {
         app.scope.launch {
@@ -405,6 +476,7 @@ class AssistModelRuntime @Inject constructor(
                 activeScope.value = scopeId
                 mutableChoice.value = store.read(scopeId)
                 mutableSelection.value = store.readSelection(scopeId)
+                mutableRecentModels.value = store.readRecentModels(scopeId)
             }
         }
     }
@@ -413,6 +485,12 @@ class AssistModelRuntime @Inject constructor(
         val scopeId = currentScopeId()
         store.writeSelection(scopeId, selection)
         mutableSelection.value = selection
+    }
+
+    internal fun recordRecentModel(choice: DigitalAssistantModelChoice) {
+        if (choice.isDefault) return
+        val scopeId = currentScopeId()
+        mutableRecentModels.value = store.recordRecentModel(scopeId, choice)
     }
 
     override fun selectDefault() {
@@ -430,38 +508,50 @@ class AssistModelRuntime @Inject constructor(
         }
         store.write(scopeId, choice)
         mutableChoice.value = choice
+        mutableRecentModels.value = store.recordRecentModel(scopeId, choice)
     }
 
-    override suspend fun loadCatalog(refresh: Boolean): DigitalAssistantModelCatalog {
+    override suspend fun loadCatalog(refresh: Boolean): DigitalAssistantModelCatalog =
+        loadOverlayCatalog(refresh).catalog
+
+    internal suspend fun loadOverlayCatalog(refresh: Boolean = false): AssistOverlayModelCatalogPayload {
         val session = services.session.value
-            ?: return DigitalAssistantModelCatalog(
-                loading = false,
-                hubAvailable = false,
-                error = app.getString(R.string.app_assist_hub_unpaired_title),
+            ?: return AssistOverlayModelCatalogPayload(
+                catalog = DigitalAssistantModelCatalog(
+                    loading = false,
+                    hubAvailable = false,
+                    error = app.getString(R.string.app_assist_hub_unpaired_title),
+                ),
             )
         if (session.demo != null) {
-            return DigitalAssistantModelCatalog(
-                loading = false,
-                hubAvailable = false,
+            return AssistOverlayModelCatalogPayload(
+                catalog = DigitalAssistantModelCatalog(
+                    loading = false,
+                    hubAvailable = false,
+                ),
             )
         }
         val activeBinding = wiring.current.value?.takeIf { it.scope.path == session.identity }
         val connState = (activeBinding?.connection ?: session.connection).state.value
         if (activeBinding == null || connState != ConnectionState.Online) {
-            return DigitalAssistantModelCatalog(
-                loading = false,
-                hubAvailable = false,
-                error = app.getString(R.string.app_assist_hub_offline_title),
+            return AssistOverlayModelCatalogPayload(
+                catalog = DigitalAssistantModelCatalog(
+                    loading = false,
+                    hubAvailable = false,
+                    error = app.getString(R.string.app_assist_hub_offline_title),
+                ),
             )
         }
         val management = activeBinding.assistantManagement
         return try {
             val machineId = resolveAssistantMachineId(session, management)
-                ?: return DigitalAssistantModelCatalog(
-                    loading = false,
-                    hubAvailable = true,
-                    groups = emptyList(),
-                    error = app.getString(R.string.app_assist_model_load_failed),
+                ?: return AssistOverlayModelCatalogPayload(
+                    catalog = DigitalAssistantModelCatalog(
+                        loading = false,
+                        hubAvailable = true,
+                        groups = emptyList(),
+                        error = app.getString(R.string.app_assist_model_load_failed),
+                    ),
                 )
             val launchers = management.assistantLauncherList(machineId, refresh).launchers
             val modelsByLauncher = coroutineScope {
@@ -484,17 +574,23 @@ class AssistModelRuntime @Inject constructor(
                 error = null,
                 hubAvailable = true,
             )
+            val effortSpecs = buildAssistModelEffortCatalog(launchers, modelsByLauncher)
             upgradePersistedChoiceEffort(catalog)
-            catalog
+            AssistOverlayModelCatalogPayload(
+                catalog = catalog,
+                effortSpecs = effortSpecs,
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            DigitalAssistantModelCatalog(
-                loading = false,
-                groups = emptyList(),
-                error = error.message?.takeIf(String::isNotBlank)
-                    ?: app.getString(R.string.app_assist_model_load_failed),
-                hubAvailable = true,
+            AssistOverlayModelCatalogPayload(
+                catalog = DigitalAssistantModelCatalog(
+                    loading = false,
+                    groups = emptyList(),
+                    error = error.message?.takeIf(String::isNotBlank)
+                        ?: app.getString(R.string.app_assist_model_load_failed),
+                    hubAvailable = true,
+                ),
             )
         }
     }

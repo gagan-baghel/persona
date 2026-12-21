@@ -5,7 +5,7 @@
 import { legacyEngineSwitch } from "./engine-switch";
 import { cleanModelRef, modelDisplayName, sameModelId } from "./model-display";
 import { resolveAgyEffortVariant, splitAgyEffortVariant } from "./model-variant-groups";
-import { isOrchestratorModelId } from "./orchestrator-models";
+import { isOrchestratorModelId } from "./orchestrator-model-id";
 import type { ChatLine, ChatLinesOptions, Segment } from "./turns";
 import type { Item, Session } from "./types";
 

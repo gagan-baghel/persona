@@ -1,7 +1,6 @@
 package node
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -36,9 +38,9 @@ func errNotFound(path string) error {
 }
 
 func (n *Node) entry(path, cwd string) (editEntry, error) {
-	shown := strings.TrimSpace(path)
-	if s := strings.TrimRight(shown, "/"); s != "" {
-		shown = s
+	shown, ok := nodekit.ExactPathTrimSlash(path)
+	if !ok {
+		return editEntry{}, errors.New("empty path")
 	}
 	abs := n.expandPath(shown, cwd)
 	if abs == "" {
@@ -71,40 +73,13 @@ func (n *Node) entry(path, cwd string) (editEntry, error) {
 	return editEntry{shown: shown, real: real, info: info}, nil
 }
 
-// checkName refuses what cannot be one file's name in a folder.
-func checkName(name string) error {
-	if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
-		return fmt.Errorf("%q can't be a file's name", name)
-	}
-	if runtime.GOOS == "windows" {
-		if strings.ContainsAny(name, `\:`) || strings.TrimRight(name, ". ") != name || isWindowsReservedName(name) {
-			return fmt.Errorf("%q can't be a file's name", name)
-		}
-	}
-	return nil
-}
+// checkName forwards to the workspace path-name guard (W8-1a, #33387).
+func checkName(name string) error { return workspace.CheckName(name) }
 
-// inFolder is the path of name beside shown, as the app writes paths ("~/a/b" + "c" = "~/a/c").
-func inFolder(dir, name string) string {
-	switch {
-	case dir == "":
-		return name
-	case strings.HasSuffix(dir, "/"):
-		return dir + name
-	}
-	return dir + "/" + name
-}
+// inFolder forwards to workspace.InFolder.
+func inFolder(dir, name string) string { return workspace.InFolder(dir, name) }
 
-func folderOf(shown string) string {
-	i := strings.LastIndex(shown, "/")
-	switch {
-	case i < 0:
-		return ""
-	case i == 0:
-		return "/"
-	}
-	return shown[:i]
-}
+func folderOf(shown string) string { return workspace.FolderOf(shown) }
 
 // explainRename words the errors a rename across folders gives.
 func explainRename(shown string, err error) error {
@@ -151,55 +126,15 @@ func (n *Node) renameFile(path, cwd, name string) (map[string]any, error) {
 
 // isSameOrSubdir reports whether dir is parent or a descendant of parent under separator sep.
 func isSameOrSubdir(dir, parent string, sep byte) bool {
-	if parent == "" {
-		return false
-	}
-	if dir == parent {
-		return true
-	}
-	if parent[len(parent)-1] == sep {
-		return strings.HasPrefix(dir, parent)
-	}
-	return strings.HasPrefix(dir, parent+string(sep))
+	return workspace.IsSameOrSubdir(dir, parent, sep)
 }
 
-// sameRealDir reports whether two existing directory paths refer to the same directory (including
-// case-mismatched paths on case-insensitive filesystems, Windows long paths, and mount/symlink aliases).
-func sameRealDir(a, b string) bool {
-	if a == b {
-		return true
-	}
-	ai, err := os.Stat(longPath(a))
-	if err != nil {
-		return false
-	}
-	bi, err := os.Stat(longPath(b))
-	if err != nil {
-		return false
-	}
-	return os.SameFile(ai, bi)
-}
+// sameRealDir forwards to workspace.SameRealDir.
+func sameRealDir(a, b string) bool { return workspace.SameRealDir(a, b) }
 
-// dirIsSameOrSubdir reports whether dir is parent or a descendant of parent, combining lexical
-// containment with an ancestor walk using os.SameFile so case-mismatched paths on case-insensitive
-// filesystems (and mount aliases) cannot bypass self-move or self-copy guards.
+// dirIsSameOrSubdir forwards to workspace.DirIsSameOrSubdir.
 func dirIsSameOrSubdir(dir, parent string, parentInfo os.FileInfo) bool {
-	if isSameOrSubdir(dir, parent, filepath.Separator) {
-		return true
-	}
-	if parentInfo == nil || dir == "" {
-		return false
-	}
-	for cur := filepath.Clean(dir); ; {
-		if st, err := os.Stat(longPath(cur)); err == nil && os.SameFile(parentInfo, st) {
-			return true
-		}
-		next := filepath.Dir(cur)
-		if next == cur {
-			return false
-		}
-		cur = next
-	}
+	return workspace.DirIsSameOrSubdir(dir, parent, parentInfo)
 }
 
 // moveFiles moves paths into dir. Without a conflict policy a taken name refuses the whole move before anything
@@ -218,10 +153,7 @@ func (n *Node) moveFiles(paths []string, cwd, dir, conflict string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	shownDir := strings.TrimSpace(dir)
-	if s := strings.TrimRight(shownDir, "/"); s != "" {
-		shownDir = s
-	}
+	shownDir := nodekit.TrimTrailingSlashKeepSpace(dir)
 	entries := make([]editEntry, 0, len(paths))
 	names := map[string]bool{}
 	for _, p := range paths {
@@ -314,30 +246,6 @@ func (n *Node) moveOne(e editEntry, realDir, name, conflict string) (string, err
 // trashID is what file.restore needs to put a trashed file back: its name in the trash, the real path it had and
 // the path as the app knew it. Restoring checks the place again like any write, so a made-up id can do nothing a
 // move could not.
-type trashID struct {
-	Name  string `json:"n"`
-	Real  string `json:"r"`
-	Shown string `json:"s"`
-}
-
-func (t trashID) encode() string {
-	b, _ := json.Marshal(t)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func decodeTrashID(s string) (trashID, error) {
-	var t trashID
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err == nil {
-		err = json.Unmarshal(b, &t)
-	}
-	if err != nil || checkName(t.Name) != nil || !filepath.IsAbs(t.Real) || filepath.Clean(t.Real) != t.Real ||
-		filepath.Dir(t.Real) == t.Real || checkName(filepath.Base(t.Real)) != nil {
-		return trashID{}, fmt.Errorf("bad trash_id")
-	}
-	return t, nil
-}
-
 // verifyTrashDirs refuses symlinked or non-directory trash components below the trash base so a remote
 // client cannot redirect file.trash, file.restore, or machine.storage.purge into a protected directory
 // by symlinking ~/.Trash, ~/.local/share/Trash/files, or an XDG_DATA_HOME path.
@@ -424,7 +332,7 @@ func homeSubChain(target, home string) (string, []string, bool) {
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
-		return h, splitPath(rel), true
+		return h, localpath.SplitPath(rel), true
 	}
 	return "", nil, false
 }

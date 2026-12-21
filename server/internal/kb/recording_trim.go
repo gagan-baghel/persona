@@ -32,7 +32,7 @@ var ErrTranscriptExpired = recordingwire.ErrTranscriptExpired
 
 // hasMinutes: recording id has minutes that can be read.
 func (s *Store) hasMinutes(id string) bool {
-	_, err := s.ReadMinutes(id)
+	_, err := s.storedMinutes(id)
 	return err == nil
 }
 
@@ -45,6 +45,7 @@ func (s *Store) trimRecording(r *Recording, now time.Time) (changed, photos, art
 		return false, false, false, ErrReadOnly
 	}
 	defer s.recordingAudio().AudioClosed(recordingwire.ID(r.ID)) // once recFilesMu is let go (audioRec.mu comes before it)
+	defer s.audioRangeClosed(string(r.ID))                       // the Core range store's open chunk handle, same ordering
 	zone := s.Zone()
 	s.recFilesMu.Lock()
 	defer s.recFilesMu.Unlock()
@@ -60,6 +61,7 @@ func (s *Store) trimRecording(r *Recording, now time.Time) (changed, photos, art
 	// The photos and artifacts the minutes keep stay; before the sweep, which leaves attachments/ to this. The audio
 	// goes with them: writes from now on are refused.
 	s.recordingAudio().AudioDropped(recordingwire.ID(r.ID), ErrTranscriptExpired)
+	s.audioRangeDropped(string(r.ID), ErrTranscriptExpired)
 	keptPhotos, photos, keepPhotoFiles, err := s.trimPhotosBookLocked(r, zone)
 	changed = changed || keptPhotos
 	if err != nil {

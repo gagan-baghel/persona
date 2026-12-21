@@ -85,7 +85,7 @@ registerHooks({
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
       const realTargets = [
         './Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore',
-        './HubRepository', './MutationStore', './Compatibility', './InteractionDecision',
+        './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility', './InteractionDecision',
         './AgentAttention', './SessionArchive', './SessionRelations',
         '../platform/IndexedArchiveStore', '../platform/HubTransport', '../platform/LocalStore',
         '../platform/LocalAiBridge', '../platform/ConfidentialVault', '../platform/AssetStoreUtil', '../platform/CredentialVault'

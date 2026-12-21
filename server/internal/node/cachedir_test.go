@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// cacheEnv points the user cache folder (or, with cache false, none at all) and the temp folder at fresh folders,
-// and forgets the per-process temp folders made so far.
+// cacheEnv points the user cache folder (or, with cache false, none at all) and the temp folder at fresh folders.
 func cacheEnv(t *testing.T, cache bool) (cacheDir, tmp string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -37,19 +37,12 @@ func cacheEnv(t *testing.T, cache bool) (cacheDir, tmp string) {
 			t.Skip("this system has a user cache folder without HOME")
 		}
 	}
-	reset := func() {
-		processTempMu.Lock()
-		clear(processTempDirs)
-		processTempMu.Unlock()
-	}
-	reset()
-	t.Cleanup(reset)
 	return cacheDir, tmp
 }
 
 func TestPrivateCacheDirIsTheUsersOwn(t *testing.T) {
 	cache, _ := cacheEnv(t, true)
-	dir, err := privateCacheDir("things")
+	dir, err := localpath.PrivateCacheDir("things")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,14 +64,14 @@ func TestPrivateCacheDirRefusesAnOpenFolder(t *testing.T) {
 	if err := os.Chmod(open, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if dir, err := privateCacheDir("things"); err == nil {
+	if dir, err := localpath.PrivateCacheDir("things"); err == nil {
 		t.Fatalf("used %s, which others can write to", dir)
 	}
 	elsewhere := t.TempDir()
 	if err := os.Symlink(elsewhere, filepath.Join(cache, "persona", "linked")); err != nil {
 		t.Fatal(err)
 	}
-	if dir, err := privateCacheDir("linked"); err == nil {
+	if dir, err := localpath.PrivateCacheDir("linked"); err == nil {
 		t.Fatalf("used %s through a symlink", dir)
 	}
 }
@@ -94,7 +87,7 @@ func TestPrivateCacheDirFallbackIsThisProcesss(t *testing.T) {
 	if err := os.Chmod(planted, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	dir, err := privateCacheDir("things")
+	dir, err := localpath.PrivateCacheDir("things")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +97,7 @@ func TestPrivateCacheDirFallbackIsThisProcesss(t *testing.T) {
 	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %v (%v), want 0700", st.Mode(), err)
 	}
-	if again, err := privateCacheDir("things"); err != nil || again != dir {
+	if again, err := localpath.PrivateCacheDir("things"); err != nil || again != dir {
 		t.Fatalf("second call %s (%v), want the same %s", again, err, dir)
 	}
 }
@@ -199,7 +192,7 @@ func TestFileCachesWithoutUserCacheAreThisProcesss(t *testing.T) {
 		t.Fatalf("blob %+v, %v", blob, err)
 	}
 	for name, path := range map[string]string{"convert": pdf.Path, "blobs": blob.Path} {
-		if dir, err := privateCacheDir(name); err != nil || filepath.Dir(path) != dir {
+		if dir, err := localpath.PrivateCacheDir(name); err != nil || filepath.Dir(path) != dir {
 			t.Fatalf("%s at %s, want in this process's %s (%v)", name, path, dir, err)
 		}
 	}
@@ -282,64 +275,5 @@ func TestFileCacheHitsKeepADownloadGoing(t *testing.T) {
 		if _, err := n.readFileChunk(proto.FileChunkRequest{Path: path, Length: 4, Revision: revs[name]}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-	}
-}
-
-// The preview browser's profile keeps the dev app's sign-ins: without a user cache folder it is this process's own
-// folder, never the fixed persona/preview-browser in the shared temp folder that another local user could make first.
-func TestPreviewProfileWithoutUserCacheIsThisProcesss(t *testing.T) {
-	_, tmp := cacheEnv(t, false)
-	shared := filepath.Join(tmp, "persona", "preview-browser")
-	if err := os.MkdirAll(shared, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{filepath.Dir(shared), shared} {
-		if err := os.Chmod(dir, 0o777); err != nil {
-			t.Fatal(err)
-		}
-	}
-	dir, err := previewProfileDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dir == shared || filepath.Dir(dir) != tmp || !strings.HasPrefix(filepath.Base(dir), "persona-preview-browser-") {
-		t.Fatalf("profile at %s, want a folder of this process's own in %s", dir, tmp)
-	}
-	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
-		t.Fatalf("profile folder %v (%v), want 0700", st, err)
-	}
-}
-
-// With a user cache folder the profile stays at <user cache>/persona/preview-browser (sign-ins kept from before), and
-// a symlink planted there stops the browser from starting rather than writing the profile through it.
-func TestPreviewProfileInTheUserCacheRefusesASymlink(t *testing.T) {
-	cache, _ := cacheEnv(t, true)
-	want := filepath.Join(cache, "persona", "preview-browser")
-	if dir, err := previewProfileDir(); err != nil || dir != want {
-		t.Fatalf("profile at %s (%v), want %s", dir, err, want)
-	}
-	if err := os.RemoveAll(want); err != nil {
-		t.Fatal(err)
-	}
-	theirs := t.TempDir()
-	if err := os.Symlink(theirs, want); err != nil {
-		t.Fatal(err)
-	}
-	if dir, err := previewProfileDir(); err == nil {
-		t.Fatalf("profile at %s through a symlink", dir)
-	}
-	bin := filepath.Join(t.TempDir(), "my-chrome")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch \"$0.ran\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(previewBrowserEnv, bin)
-	if _, err := startPreviewBrowser(context.Background()); err == nil || !strings.Contains(err.Error(), "profile folder") {
-		t.Fatalf("started with the profile behind a symlink: %v", err)
-	}
-	if _, err := os.Stat(bin + ".ran"); err == nil {
-		t.Fatal("ran the browser with the profile behind a symlink")
-	}
-	if ents, err := os.ReadDir(theirs); err != nil || len(ents) != 0 {
-		t.Fatalf("wrote into the symlink's target: %v (%v)", ents, err)
 	}
 }

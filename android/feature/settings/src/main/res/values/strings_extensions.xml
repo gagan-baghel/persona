@@ -1,6 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Settings › Extensions and the extensions' pages (English is the fallback, docs/protocol/i18n.md); values-zh and values-ja hold the same keys. -->
 <resources>
+    <string name="settings_bundle_official">Signed by Persona</string>
+    <string name="settings_bundle_signed">Signed by %1$s</string>
+    <string name="settings_bundle_unsigned">Unverified publisher</string>
+    <string name="settings_bundle_standard">Standard view</string>
+    <string name="settings_bundle_stop">Stop and revoke access</string>
+    <string name="settings_bundle_review">Allow this interactive page?</string>
+    <string name="settings_bundle_stopped">Access revoked</string>
+    <string name="settings_bundle_static">This page runs offline. It can’t read extension data or run actions. Only open it if you trust its source.</string>
+    <string name="settings_bundle_risk">This page can read data from the extension and request actions when you tap. Only allow it if you trust its source.</string>
+    <string name="settings_bundle_queries">Can read</string>
+    <string name="settings_bundle_actions">Can request</string>
+    <string name="settings_bundle_biometric">Requires biometrics</string>
+    <string name="settings_bundle_biometric_or_confirm">Requires biometrics, or your confirmation if unavailable</string>
+    <string name="settings_bundle_verify">Verify your identity</string>
+    <string name="settings_bundle_biometric_unavailable">This action requires biometrics. Check your device settings.</string>
+    <string name="settings_bundle_biometric_cancelled">Verification canceled. The action didn’t run.</string>
+    <string name="settings_bundle_biometric_failed">Couldn’t verify your identity. Try again.</string>
+    <string name="settings_bundle_files">Page files</string>
+    <string name="settings_bundle_allow">Allow and open</string>
+    <string name="settings_bundle_confirm">Allow this action?</string>
+    <string name="settings_bundle_action">%1$s wants to run “%2$s”.</string>
+    <string name="settings_bundle_continue">Allow once</string>
+    <string name="settings_bundle_failed">The interactive page couldn’t open safely.</string>
+    <string name="settings_bundle_revoke_failed">The page stopped on this device, but the Persona server couldn’t revoke access. Try again.</string>
+    <string name="settings_ext_copy_failed">Couldn’t copy to the clipboard</string>
+    <string name="settings_ext_section">Section</string>
     <string name="settings_ext_dep_ok">Met</string>
     <string name="settings_ext_dep_missing">Not installed</string>
     <string name="settings_ext_dep_disabled">Turn it on first</string>
@@ -466,4 +492,44 @@
     <string name="settings_ext_entry_remove_body">The entry and its saved secret are deleted when you save.</string>
     <string name="settings_ext_entry_remove_confirm">Remove entry</string>
     <string name="settings_ext_model_title">Model</string>
+    <string name="settings_ext_client_ios">iPhone and iPad</string>
+    <string name="settings_ext_client_mac">Mac</string>
+    <string name="settings_ext_client_android">Android</string>
+    <string name="settings_ext_client_web">Web</string>
+    <string name="settings_ext_client_only">%1$s only</string>
+    <string name="settings_ext_client_unavailable">Open the extension’s pages on a supported device. You can still manage it here.</string>
+    <string name="settings_ext_view_unsupported_client">This extension view isn’t available on this device.</string>
+    <string name="settings_ext_upload_unavailable">This page can\'t take files here</string>
+    <string name="settings_ext_upload_wrong_type">%1$s isn\'t one of the types this page takes (%2$s)</string>
+    <string name="settings_ext_upload_too_large">%1$s is larger than %2$s</string>
+    <string name="settings_ext_upload_failed">Couldn\'t upload: %1$s</string>
+    <string name="settings_ext_uploading">Uploading %1$s… %2$d%%</string>
+    <string name="settings_ext_upload_bytes_single">%1$s / %2$s</string>
+    <string name="settings_ext_upload_bytes_multi">File %1$d of %2$d · %3$s / %4$s</string>
+    <string name="settings_ext_upload_no_picker">No file picker is available on this device</string>
+    <string name="settings_ext_upload_unreadable">Couldn\'t read the selected file</string>
+    <plurals name="settings_ext_upload_too_many">
+        <item quantity="one">Choose at most %1$d file</item>
+        <item quantity="other">Choose at most %1$d files</item>
+    </plurals>
+    <string name="settings_ext_list_restore_defaults">Restore defaults</string>
+    <string name="settings_ext_model_use_launcher_default">Use launcher default</string>
+    <string name="settings_ext_model_pick_launcher_first">Choose a launcher first</string>
+    <string name="settings_ext_model_custom_option">Custom model ID</string>
+    <string name="settings_ext_model_custom_placeholder">Enter model ID</string>
+    <string name="settings_ext_model_use_custom">Use custom ID</string>
+    <string name="settings_ext_model_loading">Loading models…</string>
+    <string name="settings_ext_model_load_failed">Could not load models for “%1$s”. Saved value is kept.</string>
+    <string name="settings_ext_model_unavailable_option">%1$s (unavailable)</string>
+    <string name="settings_ext_model_not_offered_warning">Model “%1$s” is not offered by “%2$s”. Choose an available model or clear it to use the launcher default.</string>
+    <string name="settings_ext_model_launcher_missing_warning">Launcher “%1$s” was not found. Pick an available launcher.</string>
+    <string name="settings_ext_model_without_launcher_warning">A model is set without a launcher. Choose a launcher so this model can be verified.</string>
+    <string name="settings_ext_model_locked_warning">“%1$s” fixes its own model, so this model override will not take effect.</string>
+    <string name="settings_ext_effort_use_default">Use model/launcher default</string>
+    <string name="settings_ext_effort_default_named">Use model/launcher default · %1$s</string>
+    <string name="settings_ext_effort_row_default">Default</string>
+    <string name="settings_ext_effort_row_default_named">Default · %1$s</string>
+    <string name="settings_ext_effort_unsupported_option">%1$s (unsupported)</string>
+    <string name="settings_ext_effort_not_supported_warning">Reasoning effort “%1$s” is not supported by this model.</string>
+    <string name="settings_ext_effort_model_no_levels">This model does not take a reasoning effort setting.</string>
 </resources>

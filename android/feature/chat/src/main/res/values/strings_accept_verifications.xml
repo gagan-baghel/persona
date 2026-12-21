@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_accept_all_button">Accept all %1$d</string>
+    <plurals name="chat_accept_all_title">
+        <item quantity="one">Accept %1$d task?</item>
+        <item quantity="other">Accept %1$d tasks?</item>
+    </plurals>
+    <string name="chat_accept_all_message">Only finished tasks waiting for your check are accepted. Decisions, questions, and approvals stay here for you to handle one by one.</string>
+    <string name="chat_accept_all_confirm">Accept all</string>
+    <plurals name="chat_accept_all_done">
+        <item quantity="one">Accepted %1$d task</item>
+        <item quantity="other">Accepted %1$d tasks</item>
+    </plurals>
+    <string name="chat_accept_all_partial">Accepted %1$d · %2$d left to review one by one</string>
+    <string name="chat_accept_all_active">Accepted %1$d · %2$d still have an Agent running; accept them one by one</string>
+    <string name="chat_accept_all_none">No tasks were accepted · %1$d left to review one by one</string>
+    <string name="chat_accept_all_unsupported">Accept all needs a Persona server update. You can still accept tasks one by one.</string>
+    <string name="chat_accept_all_failed">Couldn\'t accept tasks. Try again or accept them one by one.</string>
+    <string name="chat_accept_all_dismiss_feedback">Dismiss feedback</string>
+</resources>

@@ -1,6 +1,6 @@
 # Agents and computers
 
-For placement, use `machines_list` and check when resources were last measured. Confirm the checkout path independently of the repository URL.
+Omit `machine` in `task_plan` for automatic placement unless the task needs a specific computer. When choosing a computer manually, use `machines_list` and check when resources were last measured. Confirm the checkout path independently of the repository URL.
 
 Find the exact machine and session with `agents_list`. Use `agent_read` for the relevant turns. Interrupt or change the launcher only for the requested Agent. Preview bulk switches and follow the confirmation procedure.
 

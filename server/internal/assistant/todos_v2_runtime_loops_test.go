@@ -24,8 +24,7 @@ type memRuntimeLoopStore struct {
 
 func newMemRuntimeLoopStore() *memRuntimeLoopStore {
 	return &memRuntimeLoopStore{
-		memBlockerStore: newMemBlockerStore(),
-		plans:           make(map[string]db.TaskPlanRow),
+		memBlockerStore: newMemBlockerStore(), plans: make(map[string]db.TaskPlanRow),
 	}
 }
 
@@ -148,9 +147,7 @@ func TestTodosV2RuntimeLoopsPRStatusEventAndBlockedByPREndToEnd(t *testing.T) {
 
 	now := time.Now().UTC()
 	if err := s.applyPRStatus(ctx, todoNow(s, upstream.ID), TodoPRStatus{
-		URL:       prURL1,
-		State:     "merged",
-		CheckedAt: now,
+		URL: prURL1, State: "merged", CheckedAt: now,
 	}); err != nil {
 		t.Fatalf("applyPRStatus: %v", err)
 	}
@@ -177,13 +174,8 @@ func TestTodosV2RuntimeLoopsPRStatusEventAndBlockedByPREndToEnd(t *testing.T) {
 	planArgs, _ := json.Marshal(map[string]any{
 		"tasks": []map[string]any{
 			{
-				"title":         "Deploy after external PR 88",
-				"prompt":        "Run post-merge deployment checks",
-				"role":          "worker",
-				"readonly":      true,
-				"machine":       "mac",
-				"cwd":           "/work/app",
-				"blocked_by_pr": []string{prURL2},
+				"title": "Deploy after external PR 88", "prompt": "Run post-merge deployment checks", "role": "worker", "readonly": true,
+				"machine": "mac", "cwd": "/work/app", "blocked_by_pr": []string{prURL2},
 			},
 		},
 	})
@@ -276,11 +268,7 @@ func TestTodosV2RuntimeLoopsBlockedByPRValidation(t *testing.T) {
 	planBadArgs, _ := json.Marshal(map[string]any{
 		"tasks": []map[string]any{
 			{
-				"title":         "Too many PR blockers",
-				"prompt":        "Do work",
-				"role":          "worker",
-				"machine":       "mac",
-				"cwd":           "/work/app",
+				"title": "Too many PR blockers", "prompt": "Do work", "role": "worker", "machine": "mac", "cwd": "/work/app",
 				"blocked_by_pr": tooMany,
 			},
 		},
@@ -306,11 +294,7 @@ func TestTodosV2RuntimeLoopsReconcileWithSavedOptOut(t *testing.T) {
 
 	task := setupSupervisedRecoveryTask(t, s, f, "Flag-off task", "s-off-loop", "assistant", []string{"Done."})
 	if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
-		ID:        "blk_off_1",
-		TodoID:    task.ID,
-		Kind:      todoBlockerKindPRMerged,
-		TargetRef: prURL,
-		State:     db.TodoBlockerStateActive,
+		ID: "blk_off_1", TodoID: task.ID, Kind: todoBlockerKindPRMerged, TargetRef: prURL, State: db.TodoBlockerStateActive,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -322,9 +306,7 @@ func TestTodosV2RuntimeLoopsReconcileWithSavedOptOut(t *testing.T) {
 
 	s.setTaskStageOn(ctx, task.ID, "review", "", "", false, prURL)
 	if err := s.applyPRStatus(ctx, todoNow(s, task.ID), TodoPRStatus{
-		URL:       prURL,
-		State:     "merged",
-		CheckedAt: time.Now().UTC(),
+		URL: prURL, State: "merged", CheckedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("applyPRStatus: %v", err)
 	}

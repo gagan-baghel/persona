@@ -13,6 +13,13 @@ func init() {
 	Routes = append(Routes, RoutePinConversation, RouteUnpinConversation, RouteEndAndPinDirection)
 }
 
+// ConversationPinCapabilities are read-only profile fields. Both rely on the same
+// hub-attested routes. The manager supplies their semantics.
+type ConversationPinCapabilities struct {
+	ConversationPinsSupported  bool `json:"conversation_pins_supported"`
+	ConversationPinsOrthogonal bool `json:"conversation_pins_orthogonal"`
+}
+
 type ConversationPin struct {
 	ConversationID wireids.ConversationID `json:"conversation_id"`
 	MachineID      wireids.MachineID      `json:"machine_id"`

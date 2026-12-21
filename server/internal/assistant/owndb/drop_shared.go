@@ -48,7 +48,7 @@ func DropShared(ctx context.Context, home, shared string, yes bool, out io.Write
 	if err != nil {
 		return err
 	}
-	if b, err := theirs.Identity(ctx); err != nil || a == b {
+	if b, err := theirs.Identity(ctx); err != nil || db.SamePhysicalDatabase(a, b) {
 		return errors.New("the hub's database is the manager's own (or cannot be told apart): nothing dropped")
 	}
 	if err := requireSharedCleanupBaseline(ctx, mine, db.ManagerMigrationTrack()); err != nil {

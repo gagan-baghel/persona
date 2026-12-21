@@ -1,3 +1,4 @@
+import { EntryPreferences } from "../src/entry-preferences.js";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
@@ -109,6 +110,8 @@ export const shell = { openExternal: async () => {} };`,
 function makeDeps(hubUrl: string) {
   const hub = parseHubAddress(hubUrl);
   return {
+    entries: new EntryPreferences("darwin", { update: async () => {} }),
+    shortcutChanged: () => {},
     hub: () => hub,
     hasMainWindow: () => false,
     connectionFailed: () => false,
@@ -124,6 +127,7 @@ const SETUP_CHANNELS = [
   "desktop:link-command",
   "desktop:setup-login-get",
   "desktop:setup-login-set",
+  "desktop:setup-shortcut-set",
 ] as const;
 
 test("retired setup window cleanup does not remove a replacement setup window's IPC handlers", async (t) => {
@@ -176,4 +180,24 @@ test("setup IPC authorization returns false instead of throwing when the window 
   assert.deepEqual(await loginGet({ sender: webContents, senderFrame: mainFrame }), { enabled: false });
 
   cleanup();
+});
+
+test("only the active local settings frame can change a registered shortcut and redraw its menu", async t => {
+  const { state, installSetupIPC } = await loadSetupIPCWithStubs(t);
+  const { win, webContents } = createFakeSetupWindow();
+  const deps = makeDeps("https://hub.example/");
+  const changed: string[] = [];
+  const cleanup = installSetupIPC(win as unknown as BrowserWindow, { ...deps, shortcutChanged: surface => changed.push(surface) });
+  t.after(cleanup);
+  const set = state.ipcMain.handlers.get("desktop:setup-shortcut-set")!;
+  const event = { sender: webContents, senderFrame: webContents.mainFrame };
+  await assert.rejects(set({ ...event, senderFrame: {} }, "trayCall", true));
+  await assert.rejects(set(event, "island", true));
+  await assert.rejects(set(event, "trayCall", "true"));
+  assert.deepEqual(changed, []);
+  assert.equal(deps.entries.enabled("trayCall"), false);
+  await set(event, "trayCall", true);
+  await set(event, "locateInSidebar", true);
+  assert.equal(deps.entries.enabled("trayCall"), true);
+  assert.deepEqual(changed, ["tray", "view"]);
 });

@@ -14,5 +14,6 @@
   "reauth_title": "Larkの同期にもう一度許可が必要です",
   "reauth_body_one": "毎日の同期を続けるには、{count}日以内に{label}をもう一度認可してください",
   "reauth_body_other": "毎日の同期を続けるには、{count}日以内に{label}をもう一度認可してください",
-  "account_n": "アカウント {n}"
+  "account_n": "アカウント {n}",
+  "tokens_from_extension": "このアプリのトークンは拡張機能から取得しているため、App Secret が必要なこの手順は使えません。代わりに開発者コンソールでアプリに Persona の戻り先アドレスを追加するか、ボットを App Secret に戻してください。"
 }

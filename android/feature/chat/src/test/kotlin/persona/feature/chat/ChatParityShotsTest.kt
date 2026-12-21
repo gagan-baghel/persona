@@ -151,7 +151,7 @@ class ChatParityShotsTest {
         rule.onNodeWithTag("ask-user-detail", useUnmergedTree = true).assertExists()
         // …and not the result again in the model's words (iOS hides an answered ask_user's result).
         rule.onNodeWithText("The user answered", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        rule.onNodeWithText("Step 2/3", substring = true, useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("第 2/3 步", substring = true, useUnmergedTree = true).assertExists()
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d
             rule.waitForIdle()
@@ -244,18 +244,18 @@ class ChatParityShotsTest {
         rule.waitForIdle()
         assertTrue("分支到新聊天" !in sheet())
         menu.close()
-        block = "工作中"
+        block = "进行中"
         menu.open(MessageTarget("u1", "跑一下测试", user = true))
         rule.waitForIdle()
-        assertTrue(sheet().contains("回退到这里（工作中）"))
+        assertTrue(sheet().contains("回退到这里（进行中）"))
         menu.close()
         block = null
         menu.open(MessageTarget("u1", "跑一下测试", user = true))
         rule.waitForIdle()
         rule.onNodeWithText("回退到这里").performClick()
         rule.waitForIdle()
-        assertTrue(sheet().containsAll(listOf("只回退对话", "回退代码和对话")))
-        rule.onNodeWithText("只回退对话").performClick()
+        assertTrue(sheet().containsAll(listOf("仅回退对话", "回退代码和对话")))
+        rule.onNodeWithText("仅回退对话").performClick()
         rule.waitForIdle()
         assertEquals("u1" to RewindRestore.Conversation, rewound)
         // Where the node puts no files back (a runtime's session, a Codex thread; #6294): the conversation only.
@@ -265,8 +265,8 @@ class ChatParityShotsTest {
         rule.onNodeWithText("回退到这里").performClick()
         rule.waitForIdle()
         val choices = sheet()
-        assertTrue(choices.toString(), "只回退对话" in choices && "回退代码和对话" !in choices)
-        rule.onNodeWithText("只回退对话").performClick()
+        assertTrue(choices.toString(), "仅回退对话" in choices && "回退代码和对话" !in choices)
+        rule.onNodeWithText("仅回退对话").performClick()
         rule.waitForIdle()
         assertEquals("u2" to RewindRestore.Conversation, rewound)
     }

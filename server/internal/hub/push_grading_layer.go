@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/push/rules"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 )
 
 // Extension push grading layer helpers and read-only preview (docs/server/server.md "Push grading", issue #14380).
@@ -49,7 +51,7 @@ type gradingLayerKey struct {
 }
 
 func normalizeGradingManager(manager string) string {
-	return cmp.Or(strings.TrimSpace(manager), assistantwire.AssistantID)
+	return rules.NormalizeManager(manager)
 }
 
 type pushGradingPreviewNotification struct {
@@ -182,12 +184,12 @@ func decodePushGradingPreviewRequest(raw []byte) (pushGradingPreviewRequest, err
 	if err := checkUniqueObjectKeys(raw); err != nil {
 		return pushGradingPreviewRequest{}, err
 	}
-	obj, err := decodePushGradingObject(raw, "notification", "layer")
+	obj, err := pushburst.DecodeGradingObject(raw, "notification", "layer")
 	if err != nil {
 		return pushGradingPreviewRequest{}, err
 	}
 	rawNotif, ok := obj["notification"]
-	if !ok || pushGradingNull(rawNotif) {
+	if !ok || pushburst.GradingNull(rawNotif) {
 		return pushGradingPreviewRequest{}, errors.New("notification is required")
 	}
 	var req pushGradingPreviewRequest
@@ -204,14 +206,14 @@ func decodePushGradingPreviewRequest(raw []byte) (pushGradingPreviewRequest, err
 		return pushGradingPreviewRequest{}, err
 	}
 	if rawLayer, hasLayer := obj["layer"]; hasLayer {
-		if pushGradingNull(rawLayer) {
+		if pushburst.GradingNull(rawLayer) {
 			req.DropLayer = true
 		} else {
 			cfg, err := parsePushGradingConfig(rawLayer)
 			if err != nil {
 				return pushGradingPreviewRequest{}, err
 			}
-			if err := cfg.validate(true); err != nil {
+			if err := cfg.Validate(true); err != nil {
 				return pushGradingPreviewRequest{}, err
 			}
 			req.Draft = &cfg

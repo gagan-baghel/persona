@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 usage() {
   printf '%s\n' \
-    'Usage: scripts/ci/android.sh [--lane full|lint-build-test-0|test-1] [--profile]' \
+    'Usage: scripts/ci/android.sh [--lane full|lint-build-test-0|test-1|compile-release] [--profile]' \
     '       scripts/ci/android.sh --help' \
     'Requires Bash, Python 3, timeout (or gtimeout), JAVA_HOME pointing to JDK 21,' \
     'and ANDROID_HOME (or ANDROID_SDK_ROOT) pointing to an installed Android SDK.' \
@@ -26,6 +26,8 @@ usage() {
     'runs core, feature shard 1, platform and app tests. Together the two lanes run every' \
     'included module once using its all-variant test lifecycle task (release unit tests included).' \
     'Lane 0 also runs the production Android hub client against disposable core-only and full hubs.' \
+    'compile-release compiles only the Kotlin the release APK compiles (:app:compileReleaseKotlin and the' \
+    'modules it depends on), as the PR-time check does (#27133): no NDK, Rust, lint, tests or signing.' \
     '--profile writes Gradle timing reports to android/build/reports/profile/.' \
     'No instrumentation/device tests or release signing.' \
     'ANDROID_CI_TIMEOUT_SECONDS: timeout per check (default 3600; kill grace 30s).' \
@@ -53,7 +55,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 case $LANE in
-  full|lint-build-test-0|test-1) ;;
+  full|lint-build-test-0|test-1|compile-release) ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -107,24 +109,37 @@ export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK"
 # API 37 is distributed as android-37.0, unlike older platforms' android-<API>.
 [[ -f $SDK/platforms/android-$COMPILE_SDK.0/android.jar || -f $SDK/platforms/android-$COMPILE_SDK/android.jar ]] || fail "Install SDK platform android-$COMPILE_SDK.0"
 [[ -d $SDK/build-tools/$BUILD_TOOLS ]] || fail "Install SDK build-tools $BUILD_TOOLS"
-[[ -d $SDK/ndk/29.0.14206865 ]] || fail 'Install NDK 29.0.14206865 for the Android shared core'
-rustup target list --installed --toolchain 1.98.0 | grep -Fx aarch64-linux-android >/dev/null ||
-  rustup target add --toolchain 1.98.0 aarch64-linux-android || fail 'Cannot install the arm64 Android Rust target'
-rustup target list --installed --toolchain 1.98.0 | grep -Fx x86_64-linux-android >/dev/null ||
-  rustup target add --toolchain 1.98.0 x86_64-linux-android || fail 'Cannot install the x86_64 Android Rust target'
+# The Kotlin compile reads no native library: only the lanes that build the APK or run tests need the NDK and Rust.
+if [[ $LANE != compile-release ]]; then
+  [[ -d $SDK/ndk/29.0.14206865 ]] || fail 'Install NDK 29.0.14206865 for the Android shared core'
+  rustup target list --installed --toolchain 1.98.0 | grep -Fx aarch64-linux-android >/dev/null ||
+    rustup target add --toolchain 1.98.0 aarch64-linux-android || fail 'Cannot install the arm64 Android Rust target'
+  rustup target list --installed --toolchain 1.98.0 | grep -Fx x86_64-linux-android >/dev/null ||
+    rustup target add --toolchain 1.98.0 x86_64-linux-android || fail 'Cannot install the x86_64 Android Rust target'
+fi
 [[ -f $ROOT/android/gradlew && -f $ROOT/android/gradle/wrapper/gradle-wrapper.jar ]] || fail 'The Gradle wrapper is missing'
 # :core:rustcore's tests load a host build of the shared Rust core (native/app-core).
 source "$ROOT/scripts/ci/common.sh"
-ci_rust_toolchain || fail 'Install rustup (https://rustup.rs) for the shared Rust core'
+if [[ $LANE != compile-release ]]; then
+  ci_rust_toolchain || fail 'Install rustup (https://rustup.rs) for the shared Rust core'
+fi
 cd "$ROOT"
 
-# Capture the generator's status before reading its output; process substitution
-# would hide parse failures and could accidentally invoke Gradle's default tasks.
-TASK_LINES=$(python3 -B "$ROOT/scripts/ci/android-shards.py" --lane "$LANE") || fail 'Cannot enumerate Android CI tasks'
-TASKS=()
-while IFS= read -r task; do
-  [[ -z $task ]] || TASKS+=("$task")
-done <<< "$TASK_LINES"
+# The release APK's Kotlin, as :app:assembleRelease compiles it (scripts/release/android_release_worker.py), without
+# its release unit tests: the release build does not pass persona.releaseUnitTests either.
+RELEASE_UNIT_TESTS=(-Ppersona.releaseUnitTests=true)
+if [[ $LANE == compile-release ]]; then
+  TASKS=(:app:compileReleaseKotlin)
+  RELEASE_UNIT_TESTS=()
+else
+  # Capture the generator's status before reading its output; process substitution
+  # would hide parse failures and could accidentally invoke Gradle's default tasks.
+  TASK_LINES=$(python3 -B "$ROOT/scripts/ci/android-shards.py" --lane "$LANE") || fail 'Cannot enumerate Android CI tasks'
+  TASKS=()
+  while IFS= read -r task; do
+    [[ -z $task ]] || TASKS+=("$task")
+  done <<< "$TASK_LINES"
+fi
 
 FAILED=()
 run_check() {
@@ -200,7 +215,7 @@ if [[ ${#TASKS[@]} -gt 0 ]]; then
     -PpersonaGoogleOAuthScheme=persona.oauth.unset \
     -PpersonaRepoRoot="$ROOT" \
     -PpersonaBuildCommit="$BUILD_COMMIT" \
-    -Ppersona.releaseUnitTests=true \
+    ${RELEASE_UNIT_TESTS[@]+"${RELEASE_UNIT_TESTS[@]}"} \
     ${PROFILE[@]+"${PROFILE[@]}"} "${TASKS[@]}"
 else
   printf 'Android CI: no modules in lane %s; no Gradle default tasks invoked\n' "$LANE"

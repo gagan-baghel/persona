@@ -46,6 +46,7 @@ class AssistActivity : ComponentActivity() {
             onSnapshot = { snapshot -> controller.onHubUpdate(snapshot) },
             onModelChoice = { choice -> controller.onModelChoiceUpdated(choice) },
             onSelection = { selection -> controller.onSelectionUpdated(selection) },
+            onRecentModels = { recent -> controller.onRecentModelsUpdated(recent) },
         )
         controller = createOverlayController(
             uiContext = this,
@@ -99,6 +100,8 @@ class AssistActivity : ComponentActivity() {
                     onSelectNewConversation = controller::selectNewConversation,
                     onSelectDefaultModel = controller::selectDefaultModel,
                     onSelectModel = controller::selectModel,
+                    onSelectModelKeepOpen = controller::selectModelKeepingPickerOpen,
+                    onSelectModelEffort = controller::selectModelEffort,
                     onRetryWithDefaultMain = controller::retryWithDefaultMain,
                     onUnlock = ::requestUnlock,
                     onSend = controller::send,

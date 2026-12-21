@@ -44,8 +44,8 @@ export function Relationships(props: Props) {
                 className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2.5 transition-colors hover:bg-hover">
                 <Tile entry={x} size={30} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium text-ink" title={x.name}>{x.name}</span>
-                  {x.one_line && <span className="block truncate text-[12px] text-ink-3">{x.one_line}</span>}
+                  <span className="block truncate text-meta font-medium text-ink" title={x.name}>{x.name}</span>
+                  {x.one_line && <span className="block truncate text-label text-ink-3">{x.one_line}</span>}
                 </span>
                 {x.importance && <TonePill tone={importanceTone(x.importance)} strong>{importanceLabel(x.importance)}</TonePill>}
                 <Icon name="chevronRight" size={12} stroke={2.2} className="shrink-0 text-ink-3" />
@@ -184,7 +184,7 @@ function RemovalDialog({ intent, open, auth, current, onRefreshed, onClose, onCo
     {(phase === "confirm" || phase === "retry-write") && <Button tone="danger" onClick={() => void remove()}>{t(phase === "confirm" ? "knowledge-relationships.remove" : "knowledge-relationships.retry_remove")}</Button>}
     {(phase === "read-error" || phase === "unconfirmed") && <Button onClick={retryRead}>{t("knowledge-relationships.retry_read")}</Button>}
   </>}>
-    <div className="space-y-3 break-words text-sm leading-relaxed text-ink-2">
+    <div className="space-y-3 break-words text-meta leading-relaxed text-ink-2">
       <p>{t("knowledge-relationships.confirm", { first: intent.ends[0].name, second: intent.ends[1].name })}</p>
       <p>{t("knowledge-relationships.keep")}</p>
       <div className="rounded-control bg-field p-3">

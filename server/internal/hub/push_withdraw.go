@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -96,24 +97,29 @@ func newWithdrawals() withdrawals {
 // registered for one). It returns the push devices it was handed to and the ones that could take it before their
 // settings decided (sendFromTo), or the grading reason it was held (both counts 0).
 func (p *Pusher) sendCard(manager string, policy pushPolicy, build localized, id string, wants func(NotifyPrefs) bool, rule quietRule, only func(Device) bool) (selected, reachable int, heldReason string) {
-	selected, reachable, heldReason, _ = p.sendCardTracked(manager, policy, build, id, wants, rule, only, false, nil)
+	selected, reachable, heldReason, _, burstRes := p.sendCardTracked(manager, policy, build, id, wants, rule, only, false, nil)
+	p.settleBurst(burstRes, heldReason == "" && selected > 0)
 	return selected, reachable, heldReason
 }
 
-func (p *Pusher) sendCardTracked(manager string, policy pushPolicy, build localized, id string, wants func(NotifyPrefs) bool, rule quietRule, only func(Device) bool, waitLive bool, onZero func(string, assistantwire.PushDeliveryFailed)) (selected, reachable int, heldReason string, tracker *pushDeliveryTracker) {
+func (p *Pusher) sendCardTracked(manager string, policy pushPolicy, build localized, id string, wants func(NotifyPrefs) bool, rule quietRule, only func(Device) bool, waitLive bool, onZero func(string, assistantwire.PushDeliveryFailed)) (selected, reachable int, heldReason string, tracker *pushDeliveryTracker, burstRes pushburst.Reservation) {
 	if p == nil {
-		return 0, 0, "", nil
+		return 0, 0, "", nil, pushburst.Reservation{}
 	}
 	policy.manager = manager
+	if policy.cardID == "" {
+		policy.cardID = id
+	}
 	if policy.level != assistantwire.LevelP0 || p.filteringFor(manager) {
 		// Extract before applyPushGrading's mode check too: enabling push grading between checks must not hold a source-less card.
 		// An immersive block, owner base config, or extension grading layer may inspect the session in focus, which it knows by the source.
 		policy = pushPolicyWithSource(policy, build(i18n.Default))
 	}
-	allow, reason, pushID, effectiveLevel := p.applyPushGradingMeta(policy)
+	allow, reason, pushID, effectiveLevel, res := p.applyPushGradingBurst(policy)
 	if !allow {
-		return 0, 0, reason, nil
+		return 0, 0, reason, nil, pushburst.Reservation{}
 	}
+	burstRes = res
 	rule = p.hushRule(rule) // quiet mode: without a sound on every device (push_attention.go)
 	meta := pushTrackMeta{
 		pushID:         pushID,
@@ -131,7 +137,7 @@ func (p *Pusher) sendCardTracked(manager string, policy pushPolicy, build locali
 			p.cardPushedTo(id, d.DeviceID)
 		}
 	})
-	return selected, reachable, "", tracker
+	return selected, reachable, "", tracker, burstRes
 }
 
 // cardCollapseID is the apns-collapse-id of manager's card id: the card id for the assistant the hub starts (and a card
@@ -196,6 +202,7 @@ func (p *Pusher) withdraw(id string, occurrence ...time.Time) {
 	if p == nil {
 		return
 	}
+	p.burst.ClearCard(id)
 	w := &p.withdrawals
 	now := p.now()
 	w.mu.Lock()

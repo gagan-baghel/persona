@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
@@ -454,15 +455,17 @@ type Message struct {
 	TopicID     string   `json:"topic_id,omitempty"`
 	Context     string   `json:"context,omitempty"`
 	Owner       *bool    `json:"owner,omitempty"`
-	Images      []Blob   `json:"images,omitempty"`
-	Files       []Blob   `json:"files,omitempty"`
-	Quote       string   `json:"quote,omitempty"`
-	Forward     string   `json:"forward,omitempty"`
-	ReplyTo     string   `json:"reply_to,omitempty"`
-	Thread      string   `json:"thread,omitempty"` // the chat app's thread, an opaque key (Capabilities.Threads)
-	DefaultTags []string `json:"default_tags,omitempty"`
-	Tier        string   `json:"tier,omitempty"`
-	Unsupported []string `json:"unsupported,omitempty"`
+	// Guest is an opt-in private-DM visitor descriptor. The manager verifies it; it is not owner authority.
+	Guest       *wire.ChannelGuestIdentity `json:"guest,omitempty"`
+	Images      []Blob                     `json:"images,omitempty"`
+	Files       []Blob                     `json:"files,omitempty"`
+	Quote       string                     `json:"quote,omitempty"`
+	Forward     string                     `json:"forward,omitempty"`
+	ReplyTo     string                     `json:"reply_to,omitempty"`
+	Thread      string                     `json:"thread,omitempty"` // the chat app's thread, an opaque key (Capabilities.Threads)
+	DefaultTags []string                   `json:"default_tags,omitempty"`
+	Tier        string                     `json:"tier,omitempty"`
+	Unsupported []string                   `json:"unsupported,omitempty"`
 
 	MachineID         string   `json:"machine_id,omitempty"`
 	CandidateMachines []string `json:"candidate_machines,omitempty"`

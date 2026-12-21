@@ -19,7 +19,10 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-const webBundleActionWindow = 10 * time.Second
+const (
+	webBundleActionWindow = 10 * time.Second
+	webBundleQueryWindow  = 5 * time.Second
+)
 
 func (h *Manager) webBundleRuntime(w http.ResponseWriter, r *http.Request, op extwire.WebBundleOperation) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -32,10 +35,28 @@ func (h *Manager) webBundleRuntime(w http.ResponseWriter, r *http.Request, op ex
 		writeWebBundleError(w, r, errBusOffline)
 		return
 	}
-	var request extwire.WebBundleActionRequest
-	invoke := op == extwire.WebBundleInvoke
-	if invoke && !readWebBundleAction(w, r, &request) {
-		return
+	var action extwire.WebBundleActionRequest
+	var query extwire.WebBundleDataQueryRequest
+	var instance extwire.WebBundleInstance
+	switch op {
+	case extwire.WebBundleInvoke:
+		if !readWebBundleRequest(w, r, &action, &action.WebBundleInstance, extwire.WebBundleActionBytesMost, "web_bundle_invalid_action") {
+			return
+		}
+		if !action.UserGesture {
+			writeExtensionResponseError(w, r, http.StatusForbidden, "web_bundle_gesture_required", i18n.Err("web-bundle.gesture_required"))
+			return
+		}
+		instance = action.WebBundleInstance
+	case extwire.WebBundleDataQuery:
+		if !readWebBundleRequest(w, r, &query, &query.WebBundleInstance, extwire.WebBundleQueryRequestBytesMost, "web_bundle_invalid_query") {
+			return
+		}
+		instance = query.WebBundleInstance
+	case extwire.WebBundleConsumeCopyRef:
+		if !readWebBundleRequest(w, r, &instance, &instance, 4096, "web_bundle_invalid_request") {
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), uiTimeout)
 	defer cancel()
@@ -46,8 +67,8 @@ func (h *Manager) webBundleRuntime(w http.ResponseWriter, r *http.Request, op ex
 	}
 	use := reply.Use
 	if use == nil || string(use.Identity.ExtensionID) != r.PathValue("id") || string(use.Identity.PageID) != r.PathValue("page") ||
-		invoke && request.WebBundleInstance != use.WebBundleInstance ||
-		!invoke && string(use.Digest) != r.URL.Query().Get("digest") {
+		op != extwire.WebBundleServe && instance != use.WebBundleInstance ||
+		op == extwire.WebBundleServe && string(use.Digest) != r.URL.Query().Get("digest") {
 		writeWebBundleError(w, r, webBundleStale())
 		return
 	}
@@ -58,8 +79,15 @@ func (h *Manager) webBundleRuntime(w http.ResponseWriter, r *http.Request, op ex
 	}
 	defer lease.Close()
 	bundle := p.ActiveWebBundle(r.PathValue("page"))
-	if invoke {
-		h.webBundleAction(w, r, request, p, bundle, lease)
+	switch op {
+	case extwire.WebBundleInvoke:
+		h.webBundleAction(w, r, action, p, bundle, lease)
+		return
+	case extwire.WebBundleDataQuery:
+		h.webBundleDataQuery(w, r, query, p, bundle, lease)
+		return
+	case extwire.WebBundleConsumeCopyRef:
+		h.consumeWebBundleCopy(w, r, lease)
 		return
 	}
 	encoded, err := bundle.Payload(use.WebBundleInstance).Encode()
@@ -77,18 +105,14 @@ func (h *Manager) webBundleRuntime(w http.ResponseWriter, r *http.Request, op ex
 
 func webBundleStale() error { return &rpc.Error{Code: extwire.CodeWebBundleStale} }
 
-func readWebBundleAction(w http.ResponseWriter, r *http.Request, in *extwire.WebBundleActionRequest) bool {
-	body := http.MaxBytesReader(w, r.Body, extwire.WebBundleActionBytesMost)
+func readWebBundleRequest(w http.ResponseWriter, r *http.Request, in any, instance *extwire.WebBundleInstance, limit int64, code string) bool {
+	body := http.MaxBytesReader(w, r.Body, limit)
 	defer body.Close()
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
-	if dec.Decode(in) != nil || dec.Decode(new(any)) != io.EOF || !in.Digest.Valid() ||
-		in.PageRevision == "" || in.ActivationID == "" || in.GrantID == "" {
-		writeExtensionResponseError(w, r, http.StatusBadRequest, "web_bundle_invalid_action", i18n.Err("web-bundle.invalid_request"))
-		return false
-	}
-	if !in.UserGesture {
-		writeExtensionResponseError(w, r, http.StatusForbidden, "web_bundle_gesture_required", i18n.Err("web-bundle.gesture_required"))
+	if dec.Decode(in) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || !instance.Digest.Valid() ||
+		instance.PageRevision == "" || instance.ActivationID == "" || instance.GrantID == "" {
+		writeExtensionResponseError(w, r, http.StatusBadRequest, code, i18n.Err("web-bundle.invalid_request"))
 		return false
 	}
 	return true
@@ -102,54 +126,117 @@ func (h *Manager) webBundleAction(w http.ResponseWriter, r *http.Request, in ext
 		writeExtensionResponseError(w, r, http.StatusForbidden, "web_bundle_action_forbidden", i18n.Err("web-bundle.action_forbidden"))
 		return
 	}
-	if (meta.Confirm || meta.Destructive) && !in.Confirmed {
+	biometric := in.Confirmed && in.VerificationMethod == extwire.WebBundleBiometric
+	ownerConfirmed := in.Confirmed && in.VerificationMethod == extwire.WebBundleOwnerConfirm
+	if meta.Verify == wire.WebBundleVerificationBiometric && !biometric {
+		writeExtensionResponseError(w, r, http.StatusForbidden, "web_bundle_biometric_required", i18n.Err("web-bundle.biometric_required"))
+		return
+	}
+	if (meta.Confirm || meta.Destructive) && !in.Confirmed || meta.Verify == wire.WebBundleVerificationBiometricOrConfirm && !biometric && !ownerConfirmed {
 		writeExtensionResponseError(w, r, http.StatusForbidden, "web_bundle_confirmation_required", i18n.Err("web-bundle.confirmation_required"))
 		return
 	}
-	id, page := p.Record.ID, r.PathValue("page")
-	hp := h.extensions.runtimeAt(id)
-	if hp == nil || hp.proc == nil || !hp.recordUpdatedAt.Equal(p.Record.UpdatedAt) {
-		writeWebBundleError(w, r, errNoExtension)
+	if !in.VerificationMethod.Valid() || meta.Verify != "" && !meta.Verify.Valid() {
+		writeExtensionResponseError(w, r, http.StatusBadRequest, "web_bundle_invalid_action", i18n.Err("web-bundle.invalid_request"))
 		return
 	}
-	if !hp.webBundleActions.allow(page) {
+	hp, params := h.webBundleBackend(w, r, p, bundle, lease, extwire.WebBundleInvoke)
+	if hp == nil {
+		return
+	}
+	params.Action, params.Values, params.Params = action, in.Payload, in.Params
+	var result struct {
+		ProtectedCopy json.RawMessage     `json:"protected_copy"`
+		Toast         string              `json:"toast"`
+		Data          wire.WebBundleValue `json:"data"`
+		View          struct {
+			State extwire.WebBundlePageState `json:"state"`
+		} `json:"view"`
+	}
+	err := hp.proc.Call(lease.Context(), extwire.MethodUIAction, params, &result)
+	if err == nil && result.ProtectedCopy != nil {
+		h.protectWebBundleCopy(w, r, lease, result.ProtectedCopy)
+		return
+	}
+	reply := extwire.WebBundleActionResponse{Toast: result.Toast, State: result.View.State, Data: result.Data}
+	writeWebBundleReply(w, r, lease, extwire.WebBundleInvoke, reply, err != nil)
+}
+
+func (h *Manager) webBundleDataQuery(w http.ResponseWriter, r *http.Request, in extwire.WebBundleDataQueryRequest,
+	p *extension.Extension, bundle *extension.WebBundleSnapshot, lease *WebBundleLease) {
+	query := r.PathValue("query")
+	if bundle.Tier() != wire.WebBundleTierPrivileged || !bundle.AllowsQuery(query) {
+		writeExtensionResponseError(w, r, http.StatusForbidden, "web_bundle_query_forbidden", i18n.Err("web-bundle.query_forbidden"))
+		return
+	}
+	hp, page := h.webBundleBackend(w, r, p, bundle, lease, extwire.WebBundleDataQuery)
+	if hp == nil {
+		return
+	}
+	result, err := buswire.Call(lease.Context(), hp.proc, extwire.UIQueryMethod, wire.UIQueryParams{
+		Contribution: page.Contribution, Query: query, Params: in.Params, Placement: page.Placement, Size: page.Size,
+		UIVersion: page.UIVersion, Platform: page.Platform, ViewerDeviceID: page.ViewerDeviceID, Locale: page.Locale,
+	})
+	writeWebBundleReply(w, r, lease, extwire.WebBundleDataQuery, result, err != nil || len(result.Data) == 0)
+}
+
+func (h *Manager) webBundleBackend(w http.ResponseWriter, r *http.Request, p *extension.Extension, bundle *extension.WebBundleSnapshot,
+	lease *WebBundleLease, op extwire.WebBundleOperation) (*hubExtension, extension.UIParams) {
+	page := r.PathValue("page")
+	hp := h.extensions.runtimeAt(p.Record.ID)
+	if hp == nil || hp.proc == nil || !hp.recordUpdatedAt.Equal(p.Record.UpdatedAt) {
+		writeWebBundleError(w, r, errNoExtension)
+		return nil, extension.UIParams{}
+	}
+	if op == extwire.WebBundleDataQuery {
+		if !hp.webBundleQueries.allow(page) {
+			w.Header().Set("Retry-After", strconv.Itoa(int(webBundleQueryWindow/time.Second)))
+			writeExtensionResponseError(w, r, http.StatusTooManyRequests, "web_bundle_query_rate_limited", i18n.Err("web-bundle.query_rate_limited"))
+			return nil, extension.UIParams{}
+		}
+	} else if !hp.webBundleActions.allow(page) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(webBundleActionWindow/time.Second)))
 		writeExtensionResponseError(w, r, http.StatusTooManyRequests, "web_bundle_action_rate_limited", i18n.Err("web-bundle.action_rate_limited"))
-		return
+		return nil, extension.UIParams{}
 	}
 	if !p.WebBundleBackendMatches(bundle, runtime.GOOS+"-"+runtime.GOARCH) {
 		writeWebBundleError(w, r, webBundleStale())
+		return nil, extension.UIParams{}
+	}
+	if err := lease.Check(); err != nil {
+		writeWebBundleError(w, r, err)
+		return nil, extension.UIParams{}
+	}
+	items := p.Manifest.WebBundleItems()
+	item := items[slices.IndexFunc(items, func(u extension.UIItem) bool { return u.ID == page })]
+	slot, _ := extension.Slot(item.Placement)
+	return hp, extension.UIParams{Contribution: page, Placement: item.Placement, Size: slot.Size,
+		UIVersion: extension.UIVersion, Platform: cmp.Or(requestUIPlatform(r, ""), wire.PlatformWeb),
+		ViewerDeviceID: viewerDeviceID(r.Context()), Locale: string(h.requestLang(r))}
+}
+
+func writeWebBundleReply(w http.ResponseWriter, r *http.Request, lease *WebBundleLease, op extwire.WebBundleOperation, reply any, failed bool) {
+	if lease.Context().Err() != nil {
+		writeWebBundleError(w, r, webBundleStale())
+		return
+	}
+	limit := extwire.WebBundleActionBytesMost
+	if op == extwire.WebBundleDataQuery {
+		limit = extwire.WebBundleQueryResponseBytesMost
+	}
+	encoded, err := json.Marshal(reply)
+	if failed || err != nil || len(encoded) > limit {
+		if op == extwire.WebBundleDataQuery {
+			writeExtensionResponseError(w, r, http.StatusBadGateway, "web_bundle_query_failed", i18n.Err("web-bundle.query_failed"))
+		} else {
+			writeExtensionResponseError(w, r, http.StatusBadGateway, "web_bundle_action_failed", i18n.Err("web-bundle.action_failed"))
+		}
 		return
 	}
 	if err := lease.Check(); err != nil {
 		writeWebBundleError(w, r, err)
 		return
 	}
-	var result struct {
-		Toast string `json:"toast"`
-		View  struct {
-			State extwire.WebBundlePageState `json:"state"`
-		} `json:"view"`
-	}
-	items := p.Manifest.WebBundleItems()
-	item := items[slices.IndexFunc(items, func(u extension.UIItem) bool { return u.ID == page })]
-	slot, _ := extension.Slot(item.Placement)
-	params := extension.UIParams{Contribution: page, Action: action, Values: in.Payload, Placement: item.Placement, Size: slot.Size,
-		UIVersion: extension.UIVersion, Platform: cmp.Or(requestUIPlatform(r, ""), wire.PlatformWeb),
-		ViewerDeviceID: viewerDeviceID(r.Context()), Locale: string(h.requestLang(r))}
-	if err := hp.proc.Call(lease.Context(), extwire.MethodUIAction, params, &result); err != nil {
-		if lease.Context().Err() != nil {
-			writeWebBundleError(w, r, webBundleStale())
-			return
-		}
-		writeExtensionResponseError(w, r, http.StatusBadGateway, "web_bundle_action_failed", i18n.Err("web-bundle.action_failed"))
-		return
-	}
-	reply := extwire.WebBundleActionResponse{Toast: result.Toast, State: result.View.State}
-	encoded, _ := json.Marshal(reply)
-	if len(encoded) > extwire.WebBundleActionBytesMost {
-		writeExtensionResponseError(w, r, http.StatusBadGateway, "web_bundle_action_failed", i18n.Err("web-bundle.action_failed"))
-		return
-	}
-	writeJSON(w, reply)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(encoded)
 }

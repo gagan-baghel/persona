@@ -93,7 +93,7 @@ func readPrivateJSON(path string, target any) error {
 	if err != nil {
 		return err
 	}
-	if !lstat.Mode().IsRegular() || !osproc.OwnedByMe(lstat) || lstat.Mode().Perm()&0o077 != 0 || lstat.Size() > maxRecord {
+	if !lstat.Mode().IsRegular() || !privateToMe(lstat) || lstat.Size() > maxRecord {
 		return errors.New("maintenance input must be a private regular file owned by this user, at most 1 MiB")
 	}
 	file, err := os.Open(path)
@@ -105,7 +105,7 @@ func readPrivateJSON(path string, target any) error {
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(lstat, st) || !st.Mode().IsRegular() || !osproc.OwnedByMe(st) || st.Mode().Perm()&0o077 != 0 || st.Size() > maxRecord {
+	if !os.SameFile(lstat, st) || !st.Mode().IsRegular() || !privateToMe(st) || st.Size() > maxRecord {
 		return errors.New("maintenance input must be a private regular file owned by this user, at most 1 MiB")
 	}
 	decode := json.NewDecoder(io.LimitReader(file, maxRecord+1))
@@ -118,4 +118,10 @@ func readPrivateJSON(path string, target any) error {
 		return errors.New("maintenance input must contain exactly one JSON value")
 	}
 	return nil
+}
+
+// privateToMe says st belongs to this user and no one else may read it. Windows reports neither (osproc.PosixFileMode):
+// there the input is as private as the folder the caller keeps it in.
+func privateToMe(st os.FileInfo) bool {
+	return !osproc.PosixFileMode || osproc.OwnedByMe(st) && st.Mode().Perm()&0o077 == 0
 }

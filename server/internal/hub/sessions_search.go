@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 	"github.com/nwverse/persona/server/internal/sessionsearch"
 )
@@ -23,21 +24,9 @@ func (h *Hub) runtimeSearchContext(r *http.Request, opts sessionlist.Options) (*
 	for _, m := range machines {
 		hubs[m.HubID] = true
 	}
+	multipleHubs := len(hubs) > 1
 	for _, m := range machines {
-		name := m.Name
-		if name == "" {
-			name = m.ID
-		}
-		if len(hubs) > 1 {
-			label := m.HubName
-			if label == "" {
-				label = m.HubID
-			}
-			if label != "" {
-				name = label + " · " + name
-			}
-		}
-		ctx.MachineNames[m.ID] = name
+		ctx.MachineNames[m.ID] = sessioncache.MachineDisplayName(m.Name, m.ID, m.HubName, m.HubID, multipleHubs)
 	}
 	var pins Pins
 	if sessionlist.SearchNeedsPins(opts.Search) && h.store != nil {
@@ -50,7 +39,7 @@ func (h *Hub) runtimeSearchContext(r *http.Request, opts sessionlist.Options) (*
 	for _, key := range pins.Sessions {
 		for _, m := range machines {
 			if sid, ok := strings.CutPrefix(key, m.ID+"/"); ok {
-				ctx.Pinned[runtimeListID(m.ID, sid)] = true
+				ctx.Pinned[sessionlist.ListID(m.ID, sid)] = true
 			}
 		}
 	}
@@ -62,7 +51,7 @@ func (h *Hub) runtimeSearchContext(r *http.Request, opts sessionlist.Options) (*
 				mid = ix.FoldedUnderMachineID
 			}
 		}
-		ctx.Errors[runtimeListID(mid, sid)] = true
+		ctx.Errors[sessionlist.ListID(mid, sid)] = true
 	}
 	return ctx, nil
 }

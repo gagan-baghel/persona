@@ -19,5 +19,7 @@
   "retry_now": "Retry now",
   "show_details": "{state}, show connection details",
   "not_done_hub": "Can't reach the Persona server. That didn't go through",
-  "not_done_network": "No network. That didn't go through"
+  "not_done_network": "No network. That didn't go through",
+  "compat_app_too_old": "Refresh required · Reload",
+  "compat_hub_too_old": "Persona server is too old · Update"
 }

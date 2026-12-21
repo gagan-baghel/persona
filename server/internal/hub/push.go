@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -82,6 +83,7 @@ type Pusher struct {
 	// onZeroAccepted runs asynchronously when an alert push targeted at least one APNs/relay device, finished with
 	// zero devices accepting, and no live WebSocket or Web Push delivery took it.
 	onZeroAccepted func(manager string, ev assistantwire.PushDeliveryFailed)
+	drQuarantined  func() bool
 
 	// sends counts the APNs and relay posts still on their way (sendBuiltWith, sendLiveActivity): each runs in its own
 	// goroutine and logs when it ends, so whoever closes what they post to (a test's fake APNs) waits for them first.
@@ -106,8 +108,10 @@ type Pusher struct {
 	todoPushes todoPushBook
 	// notifyCooldowns: atomic keyless notify_user reservations and delivered ten-minute cooldowns
 	// (push_todo_dedup.go), bounded independently of the twelve-hour structured-key rule.
-	notifyCooldowns notifyCooldownBook
-	saveMu          sync.Mutex // one device row write at a time, always the latest state (register, setPrefsBy, renewal, forget, maintenance)
+	notifyCooldowns pushburst.CooldownBook
+	// burst bounds bursts of distinct ordinary alert pushes and repeated pushes for one pending card.
+	burst  pushburst.Limiter
+	saveMu sync.Mutex // one device row write at a time, always the latest state (register, setPrefsBy, renewal, forget, maintenance)
 	// storeTimeout bounds each device row write, which never runs under mu; tests shorten it.
 	storeTimeout time.Duration
 	// prefsEdit holds one change of a device's settings from its read to its write (editPrefs); taken before saveMu

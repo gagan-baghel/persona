@@ -12,6 +12,39 @@ import (
 // outside the explicit profile keep set are protected in node.configure keep_sessions.
 const MaxExtraLogicalKeep = 64
 
+// ExplicitKeep retains each session once. Include direction leads before pins so
+// toggling a lead's pin leaves the node's ordered keep list unchanged.
+func ExplicitKeep(main []assistantwire.SessionRef, tasks []assistantwire.TaskView, links []assistantwire.TodoLink,
+	background assistantwire.SessionRef, pins []assistantwire.ConversationPin, groups ...[]assistantwire.SessionRef) []assistantwire.SessionRef {
+	out := []assistantwire.SessionRef{}
+	seen := make(map[assistantwire.SessionRef]bool)
+	add := func(ref assistantwire.SessionRef) {
+		if ref.MachineID != "" && ref.SessionID != "" && !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
+	for _, ref := range main {
+		add(ref)
+	}
+	for _, task := range tasks {
+		add(assistantwire.SessionRef{MachineID: task.RunMachineID, SessionID: task.RunSessionID})
+	}
+	for _, link := range links {
+		add(assistantwire.SessionRef{MachineID: link.MachineID, SessionID: link.SessionID})
+	}
+	add(background)
+	for _, group := range groups {
+		for _, ref := range group {
+			add(ref)
+		}
+	}
+	for _, pin := range pins {
+		add(assistantwire.SessionRef{MachineID: string(pin.MachineID), SessionID: string(pin.ConversationID)})
+	}
+	return out
+}
+
 // ResolveKeep maps explicit profile keep references through active logical conversation segments
 // and appends up to MaxExtraLogicalKeep additional unarchived, non-deleted logical conversations
 // ordered newest-first. Deleted logical conversations are omitted; references without a logical

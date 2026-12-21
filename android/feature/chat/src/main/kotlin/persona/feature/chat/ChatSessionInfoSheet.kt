@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -15,10 +16,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import persona.core.contracts.DelegatedAnswer
 import persona.core.contracts.Machine
+import persona.core.contracts.ModelNames
 import persona.core.contracts.Session
 import persona.core.contracts.SessionInfo
+import persona.core.contracts.StandingAuthorization
+import persona.core.contracts.archiveReason
+import persona.core.contracts.localizedArchiveLabel
 import persona.core.contracts.parseTime
 import persona.core.designsystem.*
+import persona.core.designsystem.R as DesignR
+import persona.core.domain.answer.AgentCommunicationGrants
 import persona.core.domain.sort.isBotmux
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
@@ -33,16 +40,42 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /** Token counts use the same format in every language. */
 internal fun formatTokens(count: Long, resources: Resources): String = tokenCount(count).resolve(resources)
+
+/** Unified context usage meter (#26575 #6): `"Context 31.8K"` or `"Context 31.8K · 6%"` when the window is known. */
+internal fun formatContextMeter(res: Resources, tokens: Long, window: Long?): String {
+    val count = formatTokens(tokens, res)
+    if (window != null && window > 0) {
+        val pct = (tokens.toDouble() / window * 100).roundToLong().toInt().coerceIn(0, 100)
+        return res.getString(R.string.chat_context_meter_share, count, pct)
+    }
+    return res.getString(R.string.chat_context_meter, count)
+}
+
+/** Picked model for Session info (#26575 #7): friendly name with exact ID in parentheses, or raw ID when identical. */
+internal fun pickedModelText(session: Session): String? {
+    val pickedId = session.modelPick?.model?.takeIf(String::isNotBlank)
+        ?: session.requestedModel?.takeIf(String::isNotBlank)
+        ?: return null
+    val friendly = ModelNames.display(pickedId)
+    return if (friendly.isNotEmpty() && friendly != pickedId) "$friendly ($pickedId)" else pickedId
+}
+
+/** Launcher with channel when a channel was explicitly picked (#26575 #7). */
+internal fun launcherWithChannel(launcher: String?, channel: String?): String? =
+    listOfNotNull(launcher?.takeIf(String::isNotBlank), channel?.takeIf(String::isNotBlank))
+        .joinToString(" · ")
+        .takeIf(String::isNotEmpty)
 
 /**
  * One fact of "Session info"; a null value reads as —. [copy] names what tapping it copies. [note]: a line under it (why a
  * Codex is reached through its terminal); [usage]: the share of the model's window left, as a bar under it.
  */
 internal data class SessionInfoRow(val label: String, val value: String?, val copy: String? = null, val onClick: (() -> Unit)? = null,
-    val note: String? = null, val usage: ContextUsage? = null)
+    val note: String? = null, val usage: ContextUsage? = null, val multiline: Boolean = false)
 internal data class SessionInfoSection(val title: String, val rows: List<SessionInfoRow>)
 
 /**
@@ -106,15 +139,30 @@ internal fun sessionInfoSections(
     val branch = res.getString(R.string.chat_info_branch)
     val resume = res.getString(R.string.chat_info_resume_command)
     val mode = info.permissionMode.orSession(session.permissionMode)
+    val isArchived = session.isArchivedAgent || (info.archived == true && !session.assistant)
+    val archiveSource = info.archiveSource ?: session.archiveSource
+    val archiveReason = archiveSource.archiveReason(info.readOnlyReason ?: session.readOnlyReason, isArchived)
     return buildList {
+        if (isArchived || archiveSource != null) {
+            add(SessionInfoSection(res.getString(persona.core.designsystem.R.string.designsystem_core_archived_badge), listOfNotNull(
+                SessionInfoRow(res.getString(persona.core.designsystem.R.string.designsystem_core_archive_source_label),
+                    archiveSource.localizedArchiveLabel().resolve(res)),
+                archiveReason?.let { reason ->
+                    SessionInfoRow(res.getString(persona.core.designsystem.R.string.designsystem_core_archive_reason_label), reason)
+                },
+            )))
+        }
         session.todo?.let { todo ->
             add(SessionInfoSection(res.getString(R.string.chat_info_todo_section), listOf(
                 SessionInfoRow(res.getString(R.string.chat_info_todo), todo.title, copy = todo.id, onClick = onOpenTodo?.let { { it(todo.id) } })
             )))
         }
+        val answeredByLabel = res.getString(R.string.chat_info_answered_by)
+        val answeredById = info.model.orSession(session.model)
         add(SessionInfoSection(res.getString(R.string.chat_info_run_section), listOfNotNull(
-            SessionInfoRow(res.getString(R.string.chat_info_model), info.model.orSession(session.model)),
-            SessionInfoRow(res.getString(R.string.chat_info_launcher), info.launcher.orSession(session.launcher)),
+            pickedModelText(session)?.let { SessionInfoRow(res.getString(R.string.chat_info_picked_model), it, multiline = true) },
+            SessionInfoRow(res.getString(R.string.chat_info_launcher), launcherWithChannel(info.launcher.orSession(session.launcher), session.modelPick?.channel)),
+            SessionInfoRow(answeredByLabel, answeredById, copy = answeredById?.let { answeredByLabel }),
             runtimeStatus(res, session)?.let { SessionInfoRow(res.getString(R.string.chat_info_runtime), it) },
             SessionInfoRow(if (session.isClaude) "Claude Code" else session.agentLabel, info.version.orSession(null)),
             // How Persona reaches this Codex (docs/integrations/codex.md, "Sessions on the daemon"): its app-server, or the terminal and why.
@@ -129,17 +177,27 @@ internal fun sessionInfoSections(
                 SessionModes.listedOption(mode?.takeIf { it in listed } ?: "default").title(res)
             } ?: SessionModes.modeLabel(mode, res)),
             SessionInfoRow(res.getString(R.string.chat_info_effort), SessionModes.effortLabel(info.effort.orSession(session.effort), res)),
+            session.contextWindow?.takeIf { it > 0 }?.let { window ->
+                SessionInfoRow(res.getString(R.string.chat_info_context_window), res.getString(R.string.chat_info_tokens, formatTokens(window, res)))
+            },
             // #582: on / off / unknown, as the node last saw it
             SessionInfoRow(Ultracode.NAME, Ultracode.infoWord(session, res)).takeIf { Ultracode.infoShown(session, features) },
         )))
         // Counts nobody gives (#8261, `usage_unknown`: a runtime's session with no transcript here) are left out, not zeros.
         val counted = !info.usageUnknown
         add(SessionInfoSection(res.getString(R.string.chat_info_usage_section), buildList {
-            if (counted) add(SessionInfoRow(res.getString(R.string.chat_info_context), res.getString(R.string.chat_info_tokens, formatTokens(info.contextTokens, res))))
-            // The share of the window, live from the session list; none while the window is unknown.
-            ContextUsage.of(session)?.let { usage ->
-                add(SessionInfoRow(res.getString(R.string.chat_info_context_left), res.getString(R.string.chat_info_context_left_value, usage.left),
-                    usage = usage))
+            val contextUsage = ContextUsage.of(if (counted) info.contextTokens else session.contextTokens, session.contextWindow)
+                ?: ContextUsage.of(session)
+            if (contextUsage != null) {
+                add(
+                    SessionInfoRow(
+                        formatContextMeter(res, contextUsage.tokens, contextUsage.window),
+                        res.getString(R.string.chat_info_context_left_value, contextUsage.left),
+                        usage = contextUsage,
+                    ),
+                )
+            } else if (counted) {
+                add(SessionInfoRow(res.getString(R.string.chat_info_context), formatContextMeter(res, info.contextTokens, null)))
             }
             if (counted && info.compactions > 0) add(SessionInfoRow(res.getString(R.string.chat_info_compactions),
                 res.getQuantityString(R.plurals.chat_info_compaction_count, info.compactions, info.compactions)))
@@ -210,6 +268,8 @@ internal fun ChatSessionInfoSheet(
         if (session.isBotmux) BotmuxModeRow(Modifier.padding(top = Tokens.Space.m))
         // The questions the assistant answered for this agent; its own conversations have none.
         if (!session.assistant) DelegatedHistorySection(session, state)
+        // Scoped communication grants bound strictly to this exact Agent session (machine_id + session_id).
+        if (!session.assistant) AgentCommunicationGrantsSection(session, machine, state)
         val loaded = info
         when {
             loaded != null -> sessionInfoSections(res, session, loaded, onOpenTodo = onOpenTodo,
@@ -226,6 +286,7 @@ internal fun ChatSessionInfoSheet(
                             trailing = { JIcon(PhIcons.Copy, stringResource(R.string.chat_info_copy_item, copy), tint = PersonaTheme.palette.ink2) }, onClick = {
                                 copyText(value, res.getString(R.string.chat_info_copied_item, copy))
                             })
+                        else if (row.multiline) JRow(row.label, subtitle = value, subtitleLines = 3)
                         else JRow(row.label, value = value)
                         row.note?.let {
                             Text(it, Modifier.padding(start = rowPadding, end = rowPadding, bottom = Tokens.Space.m),
@@ -304,5 +365,104 @@ internal fun DelegatedHistorySection(session: Session, state: ChatChromeState) {
             // A history row may not name its manager: the session's then, as iOS's history fills it in.
             center.reanswer(answer.id, answers, answer.interaction.manager ?: session.manager)
         }
+    }
+}
+
+/**
+ * Session Info's active Agent communication grants bound strictly to this exact [Session] (`machine_id` + `session_id`).
+ * Renders nothing (zero placeholder) for Assistant conversations, older hubs, or sessions without matching grants.
+ */
+@Composable
+internal fun AgentCommunicationGrantsSection(
+    session: Session,
+    machine: Machine?,
+    state: ChatChromeState,
+) {
+    val scope = rememberCoroutineScope()
+    val feedback = LocalAppFeedback.current
+    var grants by remember(session.key) { mutableStateOf<List<StandingAuthorization>>(emptyList()) }
+    var reloadNonce by remember(session.key) { mutableIntStateOf(0) }
+    var confirming by remember(session.key) { mutableStateOf<StandingAuthorization?>(null) }
+    var revokingId by remember(session.key) { mutableStateOf<String?>(null) }
+    var revokeError by remember(session.key) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(session.key, reloadNonce) {
+        try {
+            val all = state.standingAuthorizations(session)?.authorizations.orEmpty()
+            grants = AgentCommunicationGrants.forSession(
+                grants = all,
+                machineId = session.machineId,
+                sessionId = session.sessionId,
+                includeExpired = true,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Older hubs or restricted devices degrade silently without showing a blank section.
+            if (grants.isEmpty()) grants = emptyList()
+        }
+    }
+
+    if (grants.isEmpty()) return
+
+    val failureText = stringResource(DesignR.string.designsystem_agent_comm_revoke_failed)
+    val revokedToast = stringResource(DesignR.string.designsystem_agent_comm_revoked_toast)
+    Column(Modifier.fillMaxWidth()) {
+        JSectionHeader(
+            title = stringResource(DesignR.string.designsystem_agent_comm_section_title),
+            count = grants.size,
+            modifier = Modifier.testTag("session-info-agent-comm-header"),
+        )
+        grants.forEachIndexed { index, grant ->
+            if (index > 0) Spacer(Modifier.height(Tokens.Space.s))
+            AgentCommunicationGrantCard(
+                grant = grant,
+                machineDisplayName = machine?.displayName,
+                busy = revokingId != null,
+                revoking = revokingId == grant.id,
+                onRevokeClick = {
+                    if (revokingId == null) {
+                        revokeError = null
+                        confirming = grant
+                    }
+                },
+            )
+        }
+    }
+
+    confirming?.let { target ->
+        AgentCommunicationRevokeDialog(
+            grant = target,
+            machineDisplayName = machine?.displayName,
+            busy = revokingId == target.id,
+            errorText = revokeError,
+            onDismiss = {
+                if (revokingId == null) {
+                    confirming = null
+                    revokeError = null
+                }
+            },
+            onConfirm = {
+                if (revokingId != null) return@AgentCommunicationRevokeDialog
+                revokingId = target.id
+                revokeError = null
+                scope.launch {
+                    try {
+                        state.revokeStandingAuthorization(session, target.id)
+                        grants = grants.filterNot { it.id == target.id }
+                        confirming = null
+                        revokeError = null
+                        feedback?.notice(revokedToast, FeedbackStyle.Success)
+                        reloadNonce++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        revokeError = failureText
+                    } finally {
+                        revokingId = null
+                    }
+                }
+            },
+        )
     }
 }

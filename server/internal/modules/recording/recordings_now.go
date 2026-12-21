@@ -3,7 +3,6 @@ package recording
 import (
 	"time"
 
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -25,17 +24,21 @@ type recordingNow struct {
 	StartedAt time.Time `json:"started_at"`
 }
 
+type currentMeetingReader interface {
+	RecordingStates() ([]recordingwire.RecordingState, []string)
+	MeetingRead(rawID string) (recordingwire.Meeting, recordingwire.Recording, error)
+}
+
 // recordingsNow is the meetings recorded at now, newest first: of kind meeting, with no end, not trimmed, started
 // within feedStale, and with their audio socket open or their last upload under nowQuiet old.
-func (s *Recordings) recordingsNow(e *kb.Engine, now time.Time) []recordingNow {
+func (s *Recordings) recordingsNow(reader currentMeetingReader, now time.Time) []recordingNow {
 	out := []recordingNow{}
-	w := writersOf(e)
-	kept, _ := w.RecordingStates() // newest first
+	kept, _ := reader.RecordingStates() // newest first
 	for _, st := range kept {
 		if st.Complete || st.TrimmedAt != nil || now.Sub(st.StartedAt) > feedStale {
 			continue
 		}
-		_, rec, err := w.MeetingRead(string(st.ID))
+		_, rec, err := reader.MeetingRead(string(st.ID))
 		if err != nil || rec.Kind != recordingwire.RecordingMeeting || rec.EndedAt != nil || rec.Trimmed() {
 			continue
 		}

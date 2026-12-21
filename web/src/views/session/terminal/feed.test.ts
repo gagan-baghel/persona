@@ -161,6 +161,21 @@ describe("the side panel's terminal when the hub link drops", () => {
     expect(hub.sent).toHaveLength(1);
   });
 
+  it("starts watching when asked and keeps that choice to itself (the workspace's Terminal tab, #30419)", async () => {
+    feed = new TerminalFeed("m1", "s1", { watch: true });
+    await feed.mount(document.createElement("div"), document.createElement("div"));
+    expect(feed.snapshot().wants).toBe(false);
+    feed.setWants(true);
+    expect(feed.snapshot().wants).toBe(true);
+    expect(localStorage.getItem("persona.terminal.watch")).toBeNull();
+    feed.setWants(false);
+    expect(localStorage.getItem("persona.terminal.watch")).toBeNull();
+    feed.dispose();
+    // any other terminal still takes control as remembered
+    feed = new TerminalFeed("m1", "s1");
+    expect(feed.snapshot().wants).toBe(true);
+  });
+
   it("restores a polling page's view-only presence when the hub reconnects", async () => {
     vi.stubGlobal("location", new URL("https://hub.example.com"));
     feed = new TerminalFeed("m1", "s1");

@@ -12,7 +12,7 @@ import { setComposerImages } from "../../lib/composer-images";
 import { sendDraft } from "../../lib/drafts";
 import { noEdits, noHistory, record, type EditState, type ImageEdits } from "../../lib/image-edit";
 import { loadPages } from "../../lib/lazy-page";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 import type { RenderEditedResult } from "./image-editor-shared";
 import { t } from "../../i18n";
 

@@ -2,13 +2,14 @@
 <resources>
     <string name="agents_tasks_kernel_title">タスク</string>
     <string name="agents_tasks_kernel_detail_title">タスク</string>
-    <string name="agents_tasks_kernel_personal_title">個人 To-do</string>
-    <string name="agents_tasks_kernel_personal_detail_title">個人 To-do</string>
+    <string name="agents_tasks_kernel_personal_title">個人ToDo</string>
+    <string name="agents_tasks_kernel_personal_detail_title">個人ToDo</string>
+    <string name="agents_tasks_kernel_workspace_title">ワークスペース</string>
 
     <string name="agents_tasks_kernel_upgrade_title">タスクを使うにはアシスタントを更新してください</string>
-    <string name="agents_tasks_kernel_upgrade_body">このアシスタントまたはハブは現在のタスク契約に対応していません。ここでタスクを表示・管理するにはハブとアシスタントを更新してください。</string>
+    <string name="agents_tasks_kernel_upgrade_body">このアシスタントまたは Persona サーバーは現在のタスク契約に対応していません。ここでタスクを表示・管理するには Persona サーバーとアシスタントを更新してください。</string>
     <string name="agents_tasks_kernel_checking_capabilities">アシスタントの機能を確認中…</string>
-    <string name="agents_tasks_kernel_offline_title">アシスタントはオフラインです</string>
+    <string name="agents_tasks_kernel_offline_title">アシスタントがオフラインです</string>
     <string name="agents_tasks_kernel_offline_body">タスクを表示・更新するにはこのアシスタントを再接続してください。</string>
     <string name="agents_tasks_kernel_readonly_notice">このアシスタントはタスクの閲覧のみ対応しています。作成や編集を行うには更新してください。</string>
 
@@ -27,22 +28,22 @@
     <string name="agents_tasks_kernel_phase_cancelled">キャンセル</string>
     <string name="agents_tasks_kernel_phase_idle">待機</string>
 
-    <string name="agents_tasks_kernel_idle_not_started">未開始</string>
+    <string name="agents_tasks_kernel_idle_not_started">未着手</string>
     <string name="agents_tasks_kernel_idle_queued">順番待ち</string>
     <string name="agents_tasks_kernel_idle_start_failed">開始に失敗</string>
-    <string name="agents_tasks_kernel_idle_finished">終了</string>
+    <string name="agents_tasks_kernel_idle_finished">完了</string>
     <string name="agents_tasks_kernel_idle_stopped">停止</string>
-    <string name="agents_tasks_kernel_idle_computer_offline">PC がオフライン</string>
+    <string name="agents_tasks_kernel_idle_computer_offline">コンピューターがオフライン</string>
 
-    <string name="agents_tasks_kernel_blocked_by_single">「%1$s」待ち</string>
-    <string name="agents_tasks_kernel_blocked_by_more">「%1$s」ほか %2$d 件待ち</string>
-    <string name="agents_tasks_kernel_wait_user">あなたの返答待ち</string>
-    <string name="agents_tasks_kernel_wait_dependency">ブロッカー待ち</string>
+    <string name="agents_tasks_kernel_blocked_by_single">「%1$s」にブロックされています</string>
+    <string name="agents_tasks_kernel_blocked_by_more">「%1$s」ほか %2$d 件にブロックされています</string>
+    <string name="agents_tasks_kernel_wait_user">あなたの回答待ち</string>
+    <string name="agents_tasks_kernel_wait_dependency">前提の完了待ち</string>
     <string name="agents_tasks_kernel_wait_date">予定時刻待ち</string>
     <string name="agents_tasks_kernel_wait_external">外部チェック待ち</string>
     <string name="agents_tasks_kernel_wait_agent">Agent 待ち</string>
     <string name="agents_tasks_kernel_wait_usage_limit">利用上限の回復待ち</string>
-    <string name="agents_tasks_kernel_wait_parked">保留中</string>
+    <string name="agents_tasks_kernel_wait_parked">保留</string>
 
     <string name="agents_tasks_kernel_search_placeholder">タスクを検索…</string>
     <string name="agents_tasks_kernel_search_loaded_only">読み込み済みの %1$d 件から絞り込み中</string>
@@ -63,12 +64,12 @@
     <string name="agents_tasks_kernel_loading">読み込み中…</string>
     <string name="agents_tasks_kernel_detail_loading">詳細を読み込み中…</string>
     <string name="agents_tasks_kernel_load_failed_title">読み込めませんでした</string>
-    <string name="agents_tasks_kernel_load_failed_body">接続を確認してもう一度お試しください。</string>
+    <string name="agents_tasks_kernel_load_failed_body">接続を確認して再試行してください。</string>
     <string name="agents_tasks_kernel_detail_load_failed">詳細を読み込めませんでした</string>
     <string name="agents_tasks_kernel_go_back">戻る</string>
     <string name="agents_tasks_kernel_action_failed">操作に失敗しました。もう一度お試しください。</string>
 
-    <string name="agents_tasks_kernel_new_task">新しいタスク</string>
+    <string name="agents_tasks_kernel_new_task">新規タスク</string>
     <string name="agents_tasks_kernel_edit_task">タスクを編集</string>
     <string name="agents_tasks_kernel_field_title">タイトル</string>
     <string name="agents_tasks_kernel_field_title_placeholder">何を進めますか？</string>
@@ -101,21 +102,21 @@
     <string name="agents_tasks_kernel_retry_action">再試行</string>
     <string name="agents_tasks_kernel_waiting_on_you">確認待ち</string>
     <string name="agents_tasks_kernel_accept_action">承認する</string>
-    <string name="agents_tasks_kernel_accept_decide_yourself">お任せする</string>
-    <string name="agents_tasks_kernel_accept_explain_first">先に説明して</string>
+    <string name="agents_tasks_kernel_accept_decide_yourself">任せる</string>
+    <string name="agents_tasks_kernel_accept_explain_first">まず説明して</string>
 
-    <string name="agents_tasks_kernel_blocked_by_title">依存している項目</string>
-    <string name="agents_tasks_kernel_blocks_title">ブロックしている項目</string>
+    <string name="agents_tasks_kernel_blocked_by_title">ブロック元</string>
+    <string name="agents_tasks_kernel_blocks_title">ブロック中</string>
     <string name="agents_tasks_kernel_blocks_hint">このタスクの完了待ち</string>
-    <string name="agents_tasks_kernel_add_blocker">ブロッカーを追加</string>
+    <string name="agents_tasks_kernel_add_blocker">ブロック元を追加</string>
     <string name="agents_tasks_kernel_remove_blocker">ブロッカーを削除</string>
-    <string name="agents_tasks_kernel_mark_blocker_done">ブロッカーを完了</string>
+    <string name="agents_tasks_kernel_mark_blocker_done">完了にする</string>
     <string name="agents_tasks_kernel_deleted_task">削除されたタスク</string>
     <string name="agents_tasks_kernel_blocker_status_open">進行中</string>
-    <string name="agents_tasks_kernel_pr_blocker_hint">Pull Request</string>
-    <string name="agents_tasks_kernel_manual_blocker_hint">手動待機</string>
+    <string name="agents_tasks_kernel_pr_blocker_hint">マージ後に開始</string>
+    <string name="agents_tasks_kernel_manual_blocker_hint">あなたが完了にします</string>
     <string name="agents_tasks_kernel_blocker_kind_task">タスク</string>
-    <string name="agents_tasks_kernel_blocker_kind_pr">PR リンク</string>
+    <string name="agents_tasks_kernel_blocker_kind_pr">プルリクエスト</string>
     <string name="agents_tasks_kernel_blocker_kind_manual">手動</string>
     <string name="agents_tasks_kernel_blocker_search_placeholder">タイトルでタスクを検索…</string>
     <string name="agents_tasks_kernel_blocker_no_tasks">一致する進行中のタスクが見つかりません。</string>
@@ -159,11 +160,11 @@
     <string name="agents_tasks_kernel_unmuted_toast">ミュートを解除しました</string>
     <string name="agents_tasks_kernel_completed_toast">完了にしました</string>
     <string name="agents_tasks_kernel_reopened_toast">タスクを再開しました</string>
-    <string name="agents_tasks_kernel_retried_toast">再試行をリクエストしました</string>
+    <string name="agents_tasks_kernel_retried_toast">再試行を依頼しました</string>
     <string name="agents_tasks_kernel_accepted_toast">返答を送信しました</string>
-    <string name="agents_tasks_kernel_blocker_added_toast">ブロッカーを追加しました</string>
+    <string name="agents_tasks_kernel_blocker_added_toast">ブロック元を追加しました</string>
     <string name="agents_tasks_kernel_blocker_done_toast">ブロッカーを完了にしました</string>
-    <string name="agents_tasks_kernel_blocker_removed_toast">ブロッカーを削除しました</string>
+    <string name="agents_tasks_kernel_blocker_removed_toast">ブロック元を削除しました</string>
     <string name="agents_tasks_kernel_deleted_toast">削除しました</string>
 
     <string name="agents_tasks_kernel_view_list">リスト</string>
@@ -174,11 +175,11 @@
     <string name="agents_tasks_kernel_calendar_previous">前の期間</string>
     <string name="agents_tasks_kernel_calendar_next">次の期間</string>
     <string name="agents_tasks_kernel_calendar_today">今日</string>
-    <string name="agents_tasks_kernel_calendar_show_done">完了済みを表示</string>
+    <string name="agents_tasks_kernel_calendar_show_done">完了を表示</string>
     <string name="agents_tasks_kernel_calendar_all_day">終日</string>
     <string name="agents_tasks_kernel_calendar_reminder">リマインダー</string>
     <string name="agents_tasks_kernel_calendar_empty_title">予定はありません</string>
-    <string name="agents_tasks_kernel_calendar_empty_body">この期間に期限のある To-do がここに表示されます。</string>
+    <string name="agents_tasks_kernel_calendar_empty_body">この期間に期限のあるToDo がここに表示されます。</string>
 
     <string name="agents_tasks_kernel_due_overdue">期限切れ</string>
     <string name="agents_tasks_kernel_due_today">今日が期限</string>
@@ -187,14 +188,14 @@
     <string name="agents_tasks_kernel_due_on">期限 %1$s</string>
     <string name="agents_tasks_kernel_set_due_date">期限を設定</string>
     <string name="agents_tasks_kernel_clear_due">期限をクリア</string>
-    <string name="agents_tasks_kernel_due_date_label">期限日</string>
-    <string name="agents_tasks_kernel_due_time_label">期限時刻</string>
+    <string name="agents_tasks_kernel_due_date_label">期限</string>
+    <string name="agents_tasks_kernel_due_time_label">期限の時刻</string>
     <string name="agents_tasks_kernel_due_quick_today">今日</string>
     <string name="agents_tasks_kernel_due_quick_tomorrow">明日</string>
     <string name="agents_tasks_kernel_due_quick_next_week">来週</string>
     <string name="agents_tasks_kernel_due_pick_date">日付を選択</string>
     <string name="agents_tasks_kernel_due_pick_time">時刻を選択</string>
-    <string name="agents_tasks_kernel_due_pick_time_title">期限時刻</string>
+    <string name="agents_tasks_kernel_due_pick_time_title">期限の時刻</string>
     <string name="agents_tasks_kernel_due_clear_time">終日</string>
     <string name="agents_tasks_kernel_due_summary_all_day">%1$s・終日</string>
 
@@ -230,19 +231,19 @@
     <string name="agents_tasks_kernel_add_step_action">追加</string>
     <string name="agents_tasks_kernel_remove_step">ステップを削除</string>
 
-    <string name="agents_tasks_kernel_personal_new">新しい個人 To-do</string>
-    <string name="agents_tasks_kernel_personal_edit">個人 To-do を編集</string>
+    <string name="agents_tasks_kernel_personal_new">新しい個人ToDo</string>
+    <string name="agents_tasks_kernel_personal_edit">個人ToDo を編集</string>
     <string name="agents_tasks_kernel_personal_title_placeholder">覚えておきたいことを入力</string>
-    <string name="agents_tasks_kernel_personal_search_placeholder">個人 To-do を検索…</string>
+    <string name="agents_tasks_kernel_personal_search_placeholder">個人ToDo を検索…</string>
     <string name="agents_tasks_kernel_personal_search_empty_body">別のキーワードを試すか検索をクリアしてください。</string>
-    <string name="agents_tasks_kernel_personal_empty_active_title">進行中の個人 To-do はありません</string>
+    <string name="agents_tasks_kernel_personal_empty_active_title">進行中の個人ToDo はありません</string>
     <string name="agents_tasks_kernel_personal_empty_active_body">自分のリマインダーを記録し、必要に応じてアシスタントに委任・引き継ぎできます。</string>
     <string name="agents_tasks_kernel_personal_empty_someday_title">「いつかやる」は空です</string>
     <string name="agents_tasks_kernel_personal_empty_someday_body">先送りにした項目は復元するまでここに保管されます。</string>
     <string name="agents_tasks_kernel_personal_empty_done_title">完了した項目はありません</string>
-    <string name="agents_tasks_kernel_personal_empty_done_body">チェックを入れた個人 To-do がここに表示されます。</string>
-    <string name="agents_tasks_kernel_personal_delete_title">個人 To-do を削除</string>
-    <string name="agents_tasks_kernel_personal_delete_body">この個人 To-do を完全に削除します。</string>
+    <string name="agents_tasks_kernel_personal_empty_done_body">チェックを入れた個人ToDo がここに表示されます。</string>
+    <string name="agents_tasks_kernel_personal_delete_title">個人ToDo を削除</string>
+    <string name="agents_tasks_kernel_personal_delete_body">この個人ToDo を完全に削除します。</string>
 
     <string name="agents_tasks_kernel_mark_someday">いつかやるへ移動</string>
     <string name="agents_tasks_kernel_clear_someday">進行中へ戻す</string>
@@ -287,15 +288,15 @@
     <string name="agents_tasks_kernel_start_detail_computer">コンピュータ</string>
     <string name="agents_tasks_kernel_start_detail_launcher">ランチャー</string>
     <string name="agents_tasks_kernel_start_detail_folder">フォルダ</string>
-    <string name="agents_tasks_kernel_start_retry_action">起動を再試行</string>
+    <string name="agents_tasks_kernel_start_retry_action">開始を再試行</string>
 
     <string name="agents_tasks_kernel_brief_title">ブリーフ</string>
     <string name="agents_tasks_kernel_brief_goal">目標</string>
     <string name="agents_tasks_kernel_brief_expect">目安 %1$d 分</string>
     <string name="agents_tasks_kernel_brief_reconstructed">復元済み</string>
     <string name="agents_tasks_kernel_brief_context">元の依頼</string>
-    <string name="agents_tasks_kernel_brief_reason">背景・理由</string>
-    <string name="agents_tasks_kernel_brief_constraints">対象外・制約</string>
+    <string name="agents_tasks_kernel_brief_reason">理由</string>
+    <string name="agents_tasks_kernel_brief_constraints">対象外</string>
     <string name="agents_tasks_kernel_brief_handover">引き継ぎメモ</string>
     <string name="agents_tasks_kernel_brief_scope_criteria">完了条件</string>
 
@@ -312,7 +313,7 @@
     <string name="agents_tasks_kernel_result_kind_file">ファイル</string>
     <string name="agents_tasks_kernel_result_kind_link">リンク</string>
     <string name="agents_tasks_kernel_result_kind_booking">予約</string>
-    <string name="agents_tasks_kernel_result_kind_other">成果</string>
+    <string name="agents_tasks_kernel_result_kind_other">結果</string>
     <string name="agents_tasks_kernel_change_state_open">オープン</string>
     <string name="agents_tasks_kernel_change_state_draft">ドラフト</string>
     <string name="agents_tasks_kernel_change_state_merged">マージ済み</string>
@@ -336,13 +337,13 @@
     <string name="agents_tasks_kernel_round_entry_run">実行</string>
     <string name="agents_tasks_kernel_round_entry_run_started">実行開始</string>
     <string name="agents_tasks_kernel_round_entry_run_ended">実行終了</string>
-    <string name="agents_tasks_kernel_round_entry_run_failed">実行失敗</string>
+    <string name="agents_tasks_kernel_round_entry_run_failed">実行に失敗</string>
     <string name="agents_tasks_kernel_round_entry_interrupted">中断</string>
     <string name="agents_tasks_kernel_round_entry_ask">質問</string>
     <string name="agents_tasks_kernel_round_entry_decision">決定</string>
-    <string name="agents_tasks_kernel_round_entry_result">成果</string>
+    <string name="agents_tasks_kernel_round_entry_result">結果</string>
     <string name="agents_tasks_kernel_round_entry_closed">完了</string>
-    <string name="agents_tasks_kernel_round_entry_scope">スコープ変更</string>
+    <string name="agents_tasks_kernel_round_entry_scope">対象範囲</string>
     <string name="agents_tasks_kernel_round_entry_review">レビュー</string>
     <string name="agents_tasks_kernel_round_entry_parked">保留</string>
     <string name="agents_tasks_kernel_round_entry_report">報告</string>
@@ -399,17 +400,17 @@
     <string name="agents_tasks_kernel_image_failed_short">失敗</string>
 
     <string name="agents_tasks_kernel_ask_not_what_i_asked">依頼と違う</string>
-    <string name="agents_tasks_kernel_ask_decline">却下</string>
+    <string name="agents_tasks_kernel_ask_decline">拒否</string>
     <string name="agents_tasks_kernel_ask_decide_later">後で決める</string>
-    <string name="agents_tasks_kernel_ask_reply_placeholder">自分の言葉で回答を入力…</string>
+    <string name="agents_tasks_kernel_ask_reply_placeholder">回答を入力…</string>
     <string name="agents_tasks_kernel_ask_send">送信</string>
-    <string name="agents_tasks_kernel_ask_dismissed_label">この判断は保留中です</string>
-    <string name="agents_tasks_kernel_ask_undo_dismiss">元に戻す</string>
+    <string name="agents_tasks_kernel_ask_dismissed_label">この判断は無視されました</string>
+    <string name="agents_tasks_kernel_ask_undo_dismiss">無視を取り消す</string>
     <string name="agents_tasks_kernel_ask_pending_toast">回答を記録しました。エージェントへ送信中です</string>
     <string name="agents_tasks_kernel_ask_recorded_toast">回答を記録しました</string>
     <string name="agents_tasks_kernel_ask_declined_toast">リクエストを却下しました</string>
     <string name="agents_tasks_kernel_ask_undone_toast">判断項目を復元しました</string>
-    <string name="agents_tasks_kernel_ask_dismissed_toast">後で決めるに設定しました</string>
+    <string name="agents_tasks_kernel_ask_dismissed_toast">この判断は無視されました</string>
     <string name="agents_tasks_kernel_dismiss_unsupported">この Persona サーバーのバージョンでは判断の保留に対応していません。</string>
     <string name="agents_tasks_kernel_undo_action">元に戻す</string>
     <string name="agents_tasks_kernel_discard_title">変更を破棄しますか？</string>
@@ -422,8 +423,8 @@
     <string name="agents_tasks_kernel_decision_revise_title">決定を改定</string>
     <string name="agents_tasks_kernel_decision_revise_action">改定</string>
     <string name="agents_tasks_kernel_decision_save_action">記録</string>
-    <string name="agents_tasks_kernel_decision_question_label">項目</string>
-    <string name="agents_tasks_kernel_decision_question_placeholder">何を決めたか</string>
+    <string name="agents_tasks_kernel_decision_question_label">質問</string>
+    <string name="agents_tasks_kernel_decision_question_placeholder">決めた項目</string>
     <string name="agents_tasks_kernel_decision_choice_label">決定内容</string>
     <string name="agents_tasks_kernel_decision_choice_placeholder">選んだ方針</string>
     <string name="agents_tasks_kernel_decision_reason_label">理由（任意）</string>
@@ -501,7 +502,7 @@
     <string name="agents_tasks_kernel_agent_unlink_action">解除</string>
     <string name="agents_tasks_kernel_agent_unlink_title">このタスクとエージェントの連携を解除しますか？</string>
     <string name="agents_tasks_kernel_agent_unlink_body">「%1$s」はこのタスクの履歴セッションに移動されます。</string>
-    <string name="agents_tasks_kernel_agent_unlinked_toast">エージェントの関連付けを解除しました</string>
+    <string name="agents_tasks_kernel_agent_unlinked_toast">Agent の関連付けを解除しました</string>
     <string name="agents_tasks_kernel_agent_released_tag">解除済み</string>
     <string name="agents_tasks_kernel_agent_active_tag">進行中</string>
     <string name="agents_tasks_kernel_agent_err_not_listed">このセッションは現在コンピューター側で見つかりません。しばらくしてから再試行してください。</string>

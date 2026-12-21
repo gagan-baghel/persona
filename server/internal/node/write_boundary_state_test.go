@@ -17,15 +17,12 @@ import (
 // tightens. A conversation whose hook does not say so is left as before.
 func TestWriteBoundaryAppliesToAProtectedConversationWithoutItsState(t *testing.T) {
 	n, _ := runtimeNode(t)
-	n.mu.Lock()
-	n.larkCfg = proto.AssistantLark{WriteBoundary: proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce}}
-	n.larkCfgAt = time.Now()
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{WriteBoundary: proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce}}, n.policy.Snapshot().FetchedAt())
+	n.setPolicy(n.policyConfig(), time.Now())
 	assistantDir := n.assistantDirOf(".persona/assistant")
 	cwd := t.TempDir()
 	hook := func(tool string, input map[string]any) json.RawMessage {
-		b, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input,
-			"session_id": "wb-unknown-state", "cwd": cwd})
+		b, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", ToolName: tool, ToolInput: hookFixturePayload(input), SessionID: "wb-unknown-state", Cwd: cwd})
 		return b
 	}
 	// answer is the hook's answer: its permissionDecision, "continue" for {"continue":true}, "" for nothing.

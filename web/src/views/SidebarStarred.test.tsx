@@ -12,7 +12,7 @@ vi.mock("../lib/starred", () => ({ startStarred: vi.fn() }));
 import { getState, reset } from "../lib/store";
 import { setStarredEnabled, setStarredSummary, starredEnabled } from "../lib/starred-summary";
 import { initI18n } from "../i18n";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

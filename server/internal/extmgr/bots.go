@@ -48,6 +48,13 @@ type FeishuBotConfig struct {
 	AppID     string `json:"app_id,omitempty"`
 	AppSecret string `json:"app_secret,omitempty"`
 	Domain    string `json:"domain,omitempty"` // feishu (default) | lark | the open platform's URL
+	// TokenSource is "secret" (the default) or "extension": the app's tokens come from TokenProvider, an installed
+	// lark_token_providers contribution ("<extension>/<contribution>"), and AppSecret is ignored (bots_tokens.go).
+	TokenSource   string `json:"token_source,omitempty"`
+	TokenProvider string `json:"token_provider,omitempty"`
+	// tokenSourceInvalid: the file's token_source was neither value; checkTokenSource then made it an extension with
+	// none chosen, and the bot view says the file is wrong.
+	tokenSourceInvalid bool
 }
 
 // FeishuBotSettings is what the app set, in settings (botSettingsKey).
@@ -56,6 +63,11 @@ type FeishuBotSettings struct {
 	AppID     string `json:"app_id,omitempty"`
 	SecretEnc string `json:"secret_enc,omitempty"` // sealed with secret.key (secretkey.go sealKey)
 	Domain    string `json:"domain,omitempty"`
+	// TokenSource is "" or "secret" (the app secret above) or "extension": an installed lark_token_providers
+	// contribution, TokenProvider ("<extension>/<contribution>"), supplies the app's tokens and no secret is kept
+	// (bots_tokens.go).
+	TokenSource   string `json:"token_source,omitempty"`
+	TokenProvider string `json:"token_provider,omitempty"`
 	// LarkCLIProfile is the app's optional profile choice. An empty value keeps
 	// the automatic manager rule; manager.json lark.cli.profile still wins.
 	LarkCLIProfile string      `json:"larkcli_profile,omitempty"`
@@ -90,6 +102,11 @@ type FeishuBotSettings struct {
 	GroupAccess *botGroupAccess `json:"group_access,omitempty"`
 	// GuestSources are the non-owner @bot messages the hub took (bots_guest.go): each may get one reply.
 	GuestSources []botGuestSource `json:"guest_sources,omitempty"`
+	// MeetingJoinGen is the joining generation of the bot's meetings (meetingwire.Binding.Gen): one more every time
+	// joining meetings is turned on or off or is for another owner, kept in that same write (saveBotSettingsLocked).
+	// A wait, a join or a booking carries the generation it was made under, so none made before can join after it: a
+	// restart, a failed write of the waits or a clock set back included.
+	MeetingJoinGen uint64 `json:"meeting_join_gen,omitempty"`
 }
 
 // BotFeatures are the parts that can be switched on one by one: kept here with the credentials, acted on by the
@@ -207,6 +224,10 @@ type botHub struct {
 	seenEvents    []string             // schema-2.0 event ids taken lately (meetings), memory only
 	// meetingOffLogged records whether an ignored meeting invite has already been logged while features.meetings is off.
 	meetingOffLogged bool
+	// keptJoins and keptGen are whom the bot joined meetings for ("" while joining is off) and the joining generation,
+	// as last read or written: a save that changes whom starts a new generation (saveBotSettingsLocked).
+	keptJoins string
+	keptGen   uint64
 	// msgChat is the chat of the messages the bot may use, seen or sent lately (message id -> chat id): what a reply's
 	// parent is checked against (checkReplyParent), memory only.
 	msgChat idRing
@@ -247,6 +268,10 @@ type botHub struct {
 	// meeting is the meeting session service provided by the lark module (larkmeeting_host.go).
 	meetingMu sync.Mutex
 	meeting   botport.MeetingService
+	// tokenStatus is the last answer of the extension that supplies the app's tokens, if one does (bots_tokens.go).
+	tokenStatus botTokenStatus
+	// tokenCalls replaces the provider calls of that extension (tests); nil: the installed extensions'.
+	tokenCalls larkTokenCalls
 }
 
 func (b *botHub) clock() time.Time {
@@ -293,6 +318,7 @@ func (h *Manager) loadBotsLocked(ctx context.Context) error {
 		}
 	}
 	b.set, b.loaded, b.loadErr = next, true, nil
+	b.keptJoins, b.keptGen = meetingJoinsFor(next), next.MeetingJoinGen
 	if b.base != nil {
 		h.restartBotLocked()
 		if h.cfg.Lark.CLI != nil {
@@ -319,31 +345,58 @@ func (h *Manager) saveBotSettingsLocked() error {
 	}
 	// A committed owner no longer needs setup guidance. Restore it on a rejected write so callers such as
 	// manual redemption can roll back their own owner/code transaction without losing the previous diagnosis.
-	previousConfigure := h.bots.set.Configure
+	previousConfigure, previousGen := h.bots.set.Configure, h.bots.set.MeetingJoinGen
 	if h.bots.set.Owner != nil {
 		h.bots.set.Configure = nil
 	}
+	// Joining meetings turned on or off, or for another owner: a new joining generation, kept in this same write, so
+	// nothing waiting or under way from before ever joins. A write that fails puts it back, whatever the caller rolls
+	// back itself: the generation is only ever one that was kept (nobody sees it meanwhile: h.bots.mu is held).
+	joins := meetingJoinsFor(h.bots.set)
+	if joins != h.bots.keptJoins && h.bots.set.MeetingJoinGen <= h.bots.keptGen {
+		h.bots.set.MeetingJoinGen = h.bots.keptGen + 1
+	}
 	if h.store == nil {
+		h.bots.keptJoins, h.bots.keptGen = joins, h.bots.set.MeetingJoinGen
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := h.store.PutSetting(ctx, botSettingsKey, h.bots.set); err != nil {
 		h.logf("bots: save settings: %v", err)
-		h.bots.set.Configure = previousConfigure
+		h.bots.set.Configure, h.bots.set.MeetingJoinGen = previousConfigure, previousGen
 		return err
 	}
+	h.bots.keptJoins, h.bots.keptGen = joins, h.bots.set.MeetingJoinGen
 	return nil
 }
 
+// meetingJoinsFor is whom the bot joins meetings for under set: the paired owner while joining meetings is on, "" while
+// it is off.
+func meetingJoinsFor(set FeishuBotSettings) string {
+	if !set.Enabled || set.Owner == nil || !set.Features.Meetings {
+		return ""
+	}
+	return "owner:" + set.Owner.OpenID
+}
+
 // botCredentialsLocked: the app's id, secret and domain, from the app's settings, else hub.json (h.bots.mu held).
+//
+// When an extension supplies the app's tokens (botTokenProviderLocked) the secret is "": none is read, even one left
+// in hub.json.
 func (h *Manager) botCredentialsLocked() (appID, secret, domain string, fromConfig bool, err error) {
 	s := h.bots.set
+	if s.AppID != "" && s.TokenSource == botTokenSourceExtension {
+		return s.AppID, "", s.Domain, false, nil
+	}
 	if s.AppID != "" && s.SecretEnc != "" {
 		secret, err = h.openKey(s.SecretEnc)
 		return s.AppID, secret, s.Domain, false, err
 	}
 	c := h.cfg.Bots.Feishu
+	if c.AppID != "" && c.TokenSource == botTokenSourceExtension {
+		return c.AppID, "", c.Domain, true, nil
+	}
 	if c.AppID != "" && c.AppSecret != "" {
 		return c.AppID, c.AppSecret, c.Domain, true, nil
 	}
@@ -398,7 +451,11 @@ func (h *Manager) restartBotLocked() {
 		b.api = nil
 		return
 	}
-	b.api = botport.New(appID, secret, domain)
+	if provider, ok := h.botTokenProviderLocked(); ok {
+		b.api = botport.NewWithTokens(appID, h.botTokenSource(provider, appID, domain), domain, nil)
+	} else {
+		b.api = botport.New(appID, secret, domain)
+	}
 	b.conn = botport.NewConn(b.api, h.botEventHandler(b.api), h.logf)
 	ctx, cancel := context.WithCancel(b.base)
 	b.stop = cancel
@@ -499,7 +556,7 @@ type feishuBotView struct {
 	Enabled     bool          `json:"enabled"`
 	AppID       string        `json:"app_id"`
 	Domain      string        `json:"domain"`
-	HasSecret   bool          `json:"has_secret"`
+	HasSecret   bool          `json:"has_secret"`  // the credentials are ready: Configured, under its old name (bots_tokens.go)
 	FromConfig  bool          `json:"from_config"` // the credentials are manager.json's
 	Features    BotFeatures   `json:"features"`
 	Connected   bool          `json:"connected"`
@@ -520,6 +577,7 @@ type feishuBotView struct {
 	Target  string                      `json:"target,omitempty"`
 	Agents  []assistantwire.FeishuAgent `json:"agents,omitempty"`
 	LarkCLI *larkCLIBotView             `json:"larkcli,omitempty"`
+	botTokenFields
 }
 
 type botOwnerView struct {
@@ -538,10 +596,15 @@ func (h *Manager) botView(ctx context.Context) feishuBotView {
 	loadErr := h.loadBotsLocked(ctx)
 	s := b.set
 	appID, _, domain, fromConfig, _ := h.botCredentialsLocked()
-	v := feishuBotView{Enabled: s.Enabled, AppID: appID, Domain: botcard.ResolveDomain(domain), HasSecret: appID != "",
+	provider, fromExtension := h.botTokenProviderLocked()
+	// botCredentialsLocked names an app only with a secret or with tokens from an extension.
+	secretStored := appID != "" && !fromExtension
+	configured := botConfigured(appID, secretStored, fromExtension)
+	v := feishuBotView{Enabled: s.Enabled, AppID: appID, Domain: botcard.ResolveDomain(domain), HasSecret: configured,
 		FromConfig: fromConfig, Features: s.Features, BotName: b.info.Name, NudgeAfter: s.nudgeAfter(),
 		SourceReportDelayMinutes: s.sourceReportDelayMinutes(), SourceReportFullReply: s.SourceReportFullReply,
 		Handoff: s.handoffView()}
+	v.Configured, v.SecretStored = configured, secretStored
 	if loadErr != nil {
 		v.Error = i18n.Localize(loadErr, h.botLang(ctx))
 	} else if b.conn != nil {
@@ -563,8 +626,13 @@ func (h *Manager) botView(ctx context.Context) feishuBotView {
 		v.TopicChats = append(v.TopicChats, botChatView{ChatID: c.ChatID, Name: c.Name, AddedAt: c.At.Unix(), Home: c.ChatID == s.homeChat(), RequireOwnerMention: c.RequireOwnerMention, TodoMode: c.TodoMode.Effective(), Space: c.Space})
 	}
 	botAppID := appID
+	// manager.json still holds an app secret the extension mode ignores, whichever of the two chose the extension.
+	configSecret := fromExtension && h.cfg.Bots.Feishu.AppSecret != ""
+	// The app is manager.json's and its token_source there is not valid: no extension is chosen (checkTokenSource).
+	configInvalid := fromExtension && fromConfig && h.cfg.Bots.Feishu.tokenSourceInvalid
 	b.mu.Unlock()
-	v.LarkCLI = h.larkCLIView(ctx, botAppID)
+	h.botTokenView(ctx, &v, provider, fromExtension, domain, configSecret, configInvalid)
+	v.LarkCLI = h.larkCLIView(ctx, botAppID, fromExtension)
 	if chat, err := h.feishuChatView(ctx); err == nil {
 		v.Target, v.Agents = chat.Target, chat.Agents
 	}
@@ -613,6 +681,7 @@ func (h *Manager) botRoutes(api *http.ServeMux) {
 		}
 		writeJSON(w, h.botView(r.Context()))
 	})
+	h.botTokenRoutes(api)
 	api.HandleFunc("PUT /api/v1/bots/feishu", func(w http.ResponseWriter, r *http.Request) {
 		if err := h.loadBotSettings(r.Context()); err != nil {
 			writeErr(w, http.StatusServiceUnavailable, err)
@@ -851,6 +920,11 @@ func (h *Manager) unpairBot(ctx context.Context) error {
 		h.auditBot(ctx, botRecord{action: auditBotUnpaired})
 	}
 	_ = h.notifyAssistant(assistantwire.EventFeishuOwner, assistantwire.FeishuOwner{})
+	if had {
+		h.larkMeeting().ForgetOwner(ctx) // the joins the owner picked go with them, quietly
+		h.revokeMeetings(ctx)            // and the bookings, at once and for good
+	}
+	h.sendReport() // without an owner the bot joins no meeting (lark_meeting_join)
 	return nil
 }
 
@@ -896,6 +970,7 @@ func (h *Manager) applyBotUpdate(ctx context.Context, enabled *bool, appID, secr
 // applyBotUpdateWithReceipt returns the exact committed credentials and pairing lifecycle before post-save work.
 // Credential updates require the binding gate; a caller already holding it must not acquire it again.
 func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, appID, secret, domain *string, features *botFeatureUpdate, preserveRegistration bool) (botConfigureReceipt, error) {
+	ownerLeft := false // the app changed under a paired owner: their kept meeting joins go
 	b := &h.bots
 	b.mu.Lock()
 	if err := h.loadBotsLocked(ctx); err != nil {
@@ -906,6 +981,24 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 	b.mu.Unlock()
 	reconnect := false
 	creds, credsChanged := false, false
+	if appID != nil || secret != nil || domain != nil {
+		id, dom := next.AppID, next.Domain
+		if appID != nil {
+			id = strings.TrimSpace(*appID)
+		}
+		if domain != nil {
+			dom = strings.TrimSpace(*domain)
+		}
+		newSecret := secret != nil && strings.TrimSpace(*secret) != ""
+		if next.TokenSource == botTokenSourceExtension && !newSecret && id != "" {
+			// An extension supplies the tokens: only an app secret switches back (bots_tokens.go). Saving the same app
+			// leaves it as it is; another app or domain needs the token source chosen again for it.
+			if id != next.AppID || botcard.ResolveDomain(dom) != botcard.ResolveDomain(next.Domain) {
+				return botConfigureReceipt{}, i18n.Err("hub-bots.token_source_choose_again")
+			}
+			appID, secret, domain = nil, nil, nil
+		}
+	}
 	if appID != nil || secret != nil || domain != nil {
 		id, dom := next.AppID, next.Domain
 		if appID != nil {
@@ -928,6 +1021,10 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 			plain = strings.TrimSpace(*secret)
 		}
 		credsChanged = id != next.AppID || dom != next.Domain || (id != "" && plain != prev)
+		if next.TokenSource == botTokenSourceExtension {
+			credsChanged = true // a secret entered, or the app cleared: the token source changes either way
+		}
+		next.TokenSource, next.TokenProvider = "", ""
 		if id == "" {
 			// Cleared: back to hub.json's, if any.
 			next.AppID, next.SecretEnc, next.Domain = "", "", ""
@@ -989,10 +1086,12 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 			records = append(records, botRecord{auditBotCredentials, d})
 		}
 		if next.AppID != cur.AppID {
+			ownerLeft = ownerLeft || cur.Owner != nil
 			cur.Owner, cur.Pairing, cur.TopicChats, cur.AISources, cur.Handoff, cur.GroupAccess, cur.GuestSources = nil, nil, nil, nil, nil, nil, nil
 		}
 		h.clearBotConfigureOnChangeLocked(next)
 		cur.AppID, cur.SecretEnc, cur.Domain = next.AppID, next.SecretEnc, next.Domain
+		cur.TokenSource, cur.TokenProvider = next.TokenSource, next.TokenProvider
 	}
 	if enabled != nil && *enabled != cur.Enabled {
 		cur.Enabled = *enabled
@@ -1013,12 +1112,25 @@ func (h *Manager) applyBotUpdateWithReceipt(ctx context.Context, enabled *bool, 
 		b.mu.Unlock()
 		return botConfigureReceipt{}, errBotSettingsSave
 	}
+	joinsOn := func(set FeishuBotSettings) bool { return set.Enabled && set.Owner != nil && set.Features.Meetings }
+	joiningOff := joinsOn(previous) && !joinsOn(*cur)
 	receipt := h.botConfigureReceiptLocked()
 
 	b.mu.Unlock()
 	h.auditBot(ctx, records...)
 	if reconnect {
 		h.restartBot()
+	}
+	switch {
+	case ownerLeft:
+		h.larkMeeting().ForgetOwner(ctx)
+	case joiningOff:
+		h.larkMeeting().StopWaits(ctx) // a wait kept now would join once joining is on again; meetings it is in go on
+	}
+	if ownerLeft || joiningOff {
+		h.revokeMeetings(ctx) // the bookings go at once and for good: turned on again, none comes back
+	} else if joinsOn(*cur) && !joinsOn(previous) && h.opts.MCPToolsChanged != nil {
+		h.opts.MCPToolsChanged() // the assistant's meeting tools come with joining (meetings_tools.go)
 	}
 	if creds {
 		syncCtx := h.ctx

@@ -167,6 +167,20 @@ func TestTaskOfferFiltersAndClientTiers(t *testing.T) {
 	if got := manager.discover(t.Context(), query); len(got) != 1 || got[0].ClientTier != extwire.OfferDeclarative || !slices.Equal(got[0].Contributes["ui"], []string{"compact"}) {
 		t.Fatalf("fallback: %+v", got)
 	}
+	for _, test := range []struct {
+		client, caps string
+		custom       bool
+	}{{"ios", "web_bundle", true}, {"desktop", "none", false}, {"", "none", false}, {"android", "web_bundle", false}} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/-/discover?kind=web_bundle&client="+test.client, nil)
+		req.Header.Set(extwire.HeaderRole, roleFull)
+		req.Header.Set(extwire.HeaderUICapabilities, test.caps)
+		reply := httptest.NewRecorder()
+		manager.discoverExtensions(reply, req.WithContext(withPrincipal(req.Context(), principalFrom(req))))
+		var result extwire.TaskOffers
+		if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil || (len(result.Offers) == 1) != test.custom {
+			t.Errorf("%s %s: got %d %s", test.client, test.caps, reply.Code, reply.Body)
+		}
+	}
 	for _, excluded := range []offerQuery{{client: "ios", kind: "web_bundle"}, {client: "android", kind: "ui"}, {category: "channels", kind: "tool"}, {kind: "tool", zeroConfig: &zero}, {state: "installed"}} {
 		if got := manager.discover(t.Context(), excluded); len(got) != 0 {
 			t.Errorf("%+v returned %+v", excluded, got)

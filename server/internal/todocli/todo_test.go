@@ -7,13 +7,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/clitext"
+	"github.com/nwverse/persona/server/internal/hubclient"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 const testToken = "fixture-device-credential"
@@ -50,17 +54,22 @@ func TestListResolveAndShow(t *testing.T) {
 		if r.Method != "GET" {
 			t.Error("unexpected write")
 		}
-		if r.URL.Path != todosPath && r.URL.Query().Get("manager") != "other" {
+		// The list twin is manager-less; every owner-scoped detail/rounds call carries the resolved manager.
+		if r.URL.Path != todosPath && r.URL.Path != tasksPath && r.URL.Query().Get("manager") != "other" {
 			t.Error("lost manager")
 		}
-		switch r.URL.Path {
-		case todosPath:
+		switch {
+		case r.URL.Path == tasksPath || strings.HasPrefix(r.URL.Path, tasksPath+"/"):
+			// An N-1 hub without the Tasks twin answers the net/http fallback 404;
+			// the CLI must strictly fall back to /todos and its timeline.
+			http.NotFound(w, r)
+		case r.URL.Path == todosPath:
 			io.WriteString(w, rows)
-		case todosPath + "/todo_ab1":
+		case r.URL.Path == todosPath+"/todo_ab1":
 			io.WriteString(w, `{"todo":{"id":"todo_ab1","title":"Garden","notes":"Full\nnotes"},"rounds_total":3,"rounds":[{"id":"old"}]}`)
-		case todosPath + "/todo_ab1/decisions":
+		case r.URL.Path == todosPath+"/todo_ab1/decisions":
 			io.WriteString(w, `{"decisions":[{"question":"Where?","choice":"Outside","reason":"Light"}]}`)
-		case todosPath + "/todo_ab1/timeline":
+		case r.URL.Path == todosPath+"/todo_ab1/timeline":
 			if r.URL.Query().Get("limit") != "1" {
 				t.Error("wrong timeline limit")
 			}
@@ -97,15 +106,57 @@ func TestListResolveAndShow(t *testing.T) {
 	}
 }
 
+// TestNoteStampReadsTheUserZone: a note's stamp is in the user's zone as the Persona server reports it for the to-do's
+// manager, and in labelled UTC while the server does not know it or cannot answer, never in this computer's zone.
+func TestNoteStampReadsTheUserZone(t *testing.T) {
+	now := time.Date(2026, 12, 13, 14, 6, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       string
+	}{
+		{"user zone", `{"timezone":"Asia/Tokyo"}`, http.StatusOK, "[2026-12-13 23:06] "},
+		{"zone not known", `{}`, http.StatusOK, "[2026-12-13 14:06 UTC] "},
+		{"zone not valid", `{"timezone":"Not/AZone"}`, http.StatusOK, "[2026-12-13 14:06 UTC] "},
+		{"server unavailable", `{"error":"unavailable"}`, http.StatusServiceUnavailable, "[2026-12-13 14:06 UTC] "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != assistantPath || r.URL.Query().Get("manager") != "other" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			})
+			base, err := hubclient.BaseURL(os.Getenv("PERSONA_TODO_HUB"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := hubclient.New(base, testToken, i18n.En, 5*time.Second)
+			if got := noteStamp(t.Context(), c, url.Values{"manager": {"other"}}, now); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBindingsAndWrites(t *testing.T) {
 	requests := make(chan string, 10)
 	setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, tasksPath) {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Method == "GET" && r.URL.Path == todosPath {
 			io.WriteString(w, rows)
 			return
 		}
 		if r.URL.Query().Get("manager") != "assistant" {
 			t.Error("wrong manager")
+		}
+		if r.Method == "GET" && r.URL.Path == assistantPath {
+			io.WriteString(w, `{"timezone":"Asia/Tokyo"}`)
+			return
 		}
 		if r.Method != "GET" {
 			body, _ := io.ReadAll(r.Body)

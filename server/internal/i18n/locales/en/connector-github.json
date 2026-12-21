@@ -1,9 +1,7 @@
 {
-  "access_denied": "Authorization was canceled on GitHub",
-  "choose_device": "Choose “Device code” first",
-  "code_expired": "The code expired, so here is a new one",
-  "device_hint": "Enter this code on GitHub's verification page and authorize it (the authorization page shows “GitHub CLI”). Sign-in continues here on its own once you do.",
-  "device_unreachable": "The Persona server couldn't reach github.com to sign in to GitHub. Check the Persona server's network connection. If it needs a proxy, configure github.proxy in manager.json, then retry.",
-  "no_device_code": "GitHub didn't return a code ({reason})",
-  "not_authorized": "GitHub didn't authorize the sign-in ({reason})"
+  "no_notifications": "GitHub notifications won’t appear in your Inbox",
+  "no_write": "You can’t post comments or reviews",
+  "private_checks": "You can’t see failed checks or logs in private repositories",
+  "private_read": "You can’t read pull requests, issues or comments, or search code in private repositories",
+  "public_write": "You can post comments and reviews only in public repositories"
 }

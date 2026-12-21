@@ -16,8 +16,8 @@
     <string name="designsystem_core_fleet_plan_waiting">计划等你审批</string>
     <string name="designsystem_core_fleet_plan_detail">计划：%1$s</string>
     <string name="designsystem_core_fleet_question_waiting">在问你</string>
-    <string name="designsystem_core_fleet_item_working">工作中</string>
-    <string name="designsystem_core_fleet_item_done">做完了</string>
+    <string name="designsystem_core_fleet_item_working">进行中</string>
+    <string name="designsystem_core_fleet_item_done">已完成</string>
     <string name="designsystem_core_fleet_screen_waiting">终端等你处理</string>
     <string name="designsystem_core_parenthesized">%1$s（%2$s）</string>
     <string name="designsystem_core_fleet_one_permission">有个授权等你</string>
@@ -79,13 +79,13 @@
     <string name="designsystem_core_api_bad_request">请求被拒绝：参数或上下文有问题</string>
     <string name="designsystem_core_api_unavailable">模型服务暂时不可用</string>
     <string name="designsystem_core_api_failed">模型请求失败</string>
-    <string name="designsystem_core_task_needs_you">等你</string>
+    <string name="designsystem_core_task_needs_you">需要你</string>
     <string name="designsystem_core_task_interrupted">中断了</string>
-    <string name="designsystem_core_task_working">在做</string>
+    <string name="designsystem_core_task_working">进行中</string>
     <string name="designsystem_core_task_starting">正在开</string>
-    <string name="designsystem_core_task_unread">做完了</string>
+    <string name="designsystem_core_task_unread">已完成</string>
     <string name="designsystem_core_task_stopped">停着</string>
-    <string name="designsystem_core_task_done">完成</string>
+    <string name="designsystem_core_task_done">已完成</string>
     <string name="designsystem_core_task_failed">没开起来</string>
     <string name="designsystem_core_subtask">子任务</string>
     <string name="designsystem_core_draft_placeholder_left">草稿里还有没填的「%1$s」</string>
@@ -93,10 +93,10 @@
     <string name="designsystem_core_state_needs_you">需要你</string>
     <string name="designsystem_core_state_unread">完成未看</string>
     <string name="designsystem_core_state_awaiting_reply">待你回复</string>
-    <string name="designsystem_core_state_working">工作中</string>
+    <string name="designsystem_core_state_working">进行中</string>
     <string name="designsystem_core_state_background_waiting">后台等待中</string>
     <string name="designsystem_core_state_just_finished">刚做完待看</string>
-    <string name="designsystem_core_state_working_background">工作中（后台）</string>
+    <string name="designsystem_core_state_working_background">进行中（后台）</string>
     <string name="designsystem_core_state_waiting">待唤醒</string>
     <string name="designsystem_core_state_muted">已屏蔽</string>
     <string name="designsystem_core_state_idle">已看</string>
@@ -129,14 +129,14 @@
     </plurals>
     <string name="designsystem_core_list_separator">，</string>
     <string name="designsystem_core_repo_other">其他</string>
-    <string name="designsystem_core_direction_doing">在做</string>
-    <string name="designsystem_core_direction_needs_you">等你</string>
+    <string name="designsystem_core_direction_doing">进行中</string>
+    <string name="designsystem_core_direction_needs_you">需要你</string>
     <string name="designsystem_core_direction_stuck">卡住</string>
     <string name="designsystem_core_direction_review">待验收</string>
     <string name="designsystem_core_direction_planned">未开始</string>
     <string name="designsystem_core_direction_secretary">书记官</string>
     <string name="designsystem_core_direction_untitled">对话</string>
-    <string name="designsystem_core_direction_count_needs_you">等你 %1$d</string>
+    <string name="designsystem_core_direction_count_needs_you">待处理 %1$d</string>
     <string name="designsystem_core_inbox_action">需要你</string>
     <string name="designsystem_core_inbox_fyi">知悉即可</string>
     <string name="designsystem_core_inbox_noise">已折叠</string>
@@ -463,7 +463,12 @@
     <string name="designsystem_core_hub_too_old">hub 版本太旧，部分功能用不了</string>
     <string name="designsystem_core_hub_updating">hub 正在更新：%1$s</string>
     <string name="designsystem_core_hub_auto_on">hub 会在空闲时自动更新</string>
+    <string name="designsystem_core_hub_upgrade_blocked">hub %1$s 更新受阻：请先查看阻断详情</string>
     <string name="designsystem_core_hub_auto_paused">hub %1$s 自动更新已暂停：部分设备需要先更新 App</string>
+    <string name="designsystem_core_hub_client_compat_warning">升级 hub %1$s 前，部分设备需要先更新 App</string>
+    <plurals name="designsystem_core_hub_client_compat_warning_count">
+        <item quantity="other">升级 hub %2$s 前，有 %1$d 台设备需要先更新 App</item>
+    </plurals>
     <string name="designsystem_core_hub_available">hub 有新版本 %1$s</string>
     <string name="designsystem_core_hub_new_image">hub 有新镜像 %1$s</string>
     <string name="designsystem_core_not_measured">未实测</string>
@@ -573,7 +578,8 @@
     <plurals name="designsystem_core_workflow_agents_done">
         <item quantity="other">%2$d/%1$d 个 agent 完成</item>
     </plurals>
-    <string name="designsystem_core_always_scope_commands">这段对话里的所有命令</string>
+    <string name="designsystem_core_always_scope_commands">选择「总是允许」后，本对话中的所有命令都属于授权范围，而不只是当前这一条，包括之后会修改或删除文件的命令。</string>
+    <string name="designsystem_work_denied">未批准</string>
     <string name="designsystem_core_always_scope_read_directory">这段对话中，这个目录里的所有读取操作</string>
     <string name="designsystem_core_always_scope_edit_directory">这段对话中，这个目录里的所有文件编辑</string>
     <string name="designsystem_core_always_scope_tool">这段对话里的所有「%1$s」调用</string>
@@ -582,4 +588,21 @@
     <string name="designsystem_core_api_conversation_invalid_label">已失效</string>
     <string name="designsystem_core_api_images_too_large">该对话中的图片数量过多或体积过大，超出了模型限制。</string>
     <string name="designsystem_core_api_context_too_long">这个对话已经超出模型的上下文长度上限。</string>
+    <string name="designsystem_core_archive_source_not_recorded">未记录</string>
+    <string name="designsystem_core_archive_source_user">手动归档</string>
+    <string name="designsystem_core_archive_source_user_close">手动关闭并归档</string>
+    <string name="designsystem_core_archive_source_user_force">手动强制归档</string>
+    <string name="designsystem_core_archive_source_space_close">关闭空间时归档</string>
+    <string name="designsystem_core_archive_source_assistant">由助手归档</string>
+    <string name="designsystem_core_archive_source_idle_extension">由扩展「%1$s」归档</string>
+    <string name="designsystem_core_archive_source_idle">空闲时归档</string>
+    <string name="designsystem_core_archive_source_auto_closed">关闭后自动归档</string>
+    <string name="designsystem_core_archive_source_task_retired">关联任务完成后自动归档</string>
+    <string name="designsystem_core_archive_source_auto_active">因出现新活动自动恢复</string>
+    <string name="designsystem_core_archive_client_web">网页端</string>
+    <string name="designsystem_core_archive_source_label">归档来源</string>
+    <string name="designsystem_core_archive_reason_label">归档原因</string>
+    <string name="designsystem_core_archived_badge">已归档</string>
+    <string name="designsystem_core_archive_restore">恢复</string>
+    <string name="designsystem_core_archive_restored">已恢复</string>
 </resources>

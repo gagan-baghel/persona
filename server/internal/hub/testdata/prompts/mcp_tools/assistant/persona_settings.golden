@@ -22,24 +22,28 @@
         "type": "string",
         "description": "key from list"
       },
+      "grant_scope": {
+        "type": "boolean",
+        "description": "仅引导模式：分阶段首次切扩展开关时，请允此对话 24h 内再切同键 ≤8 次；后续省略"
+      },
       "scope": {
         "type": "string",
         "enum": [
           "device"
         ],
-        "description": "浏览器或桌面应用的本地设置。"
+        "description": "浏览器/桌面本地设置"
       },
       "target": {
         "type": "string",
-        "description": "从设备设置列表中选定的目标 ID。"
+        "description": "设备列表目标 ID"
       },
       "category": {
         "type": "string",
-        "description": "仅用于 list：使用列表中显示的分类名。省略时搜索所有分类。"
+        "description": "list 分类名，省略查全类"
       },
       "query": {
         "type": "string",
-        "description": "仅用于 list：按设置的键、名称或说明搜索。结果过多时可增加关键词。"
+        "description": "list 按键/名/说明搜索"
       },
       "value": {
         "type": [
@@ -51,7 +55,7 @@
           "array",
           "null"
         ],
-        "description": "new value, provider ID, or item"
+        "description": "value, provider ID, or item"
       },
       "id": {
         "type": "string",
@@ -95,7 +99,7 @@
           },
           "additionalProperties": false
         },
-        "description": "atomic batch changes in one card"
+        "description": "atomic batch (one card)"
       },
       "reason": {
         "type": "string"

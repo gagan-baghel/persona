@@ -5,9 +5,11 @@ import test from 'node:test';
 
 registerHooks({
   resolve(specifier,context,next) {
-    if (specifier === './Wire' && context.parentURL?.endsWith('AssistantRecentChats.ets'))
-      return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
-    if ((specifier === '../core/PhoneDate' || specifier === '../core/ConversationOrder' || specifier === '../core/ConversationPins') && context.parentURL?.endsWith('AssistantRecentChats.ets'))
+    if ((specifier === './Wire' || specifier === './AssistantRecentChats') &&
+      (context.parentURL?.endsWith('AssistantRecentChats.ets') || context.parentURL?.endsWith('OrthogonalSidebarChats.ets')))
+      return {url:new URL(specifier + '.ets',context.parentURL).href,shortCircuit:true};
+    if ((specifier === '../core/PhoneDate' || specifier === '../core/ConversationOrder' || specifier === '../core/ConversationPins') &&
+      (context.parentURL?.endsWith('AssistantRecentChats.ets') || context.parentURL?.endsWith('OrthogonalSidebarChats.ets')))
       return {url:new URL(specifier + '.ts',context.parentURL).href,shortCircuit:true};
     return next(specifier,context);
   },
@@ -19,6 +21,7 @@ registerHooks({
 });
 const {ResourceRow}=await import('../entry/src/main/ets/models/Wire.ets');
 const {allAssistantChatGroups,allChatDetail,assistantChatTitleParts,assistantChatSource,assistantSidebarChats,sidebarConversationLabel,ScheduledChatOrigins,SidebarTaskHistory}=await import('../entry/src/main/ets/models/AssistantRecentChats.ets');
+const {orthogonalSidebarChats,orthogonalAllAssistantChatGroups}=await import('../entry/src/main/ets/models/OrthogonalSidebarChats.ets');
 const chat=(id,extra={})=>ResourceRow.from({session_id:id,machine_id:'computer',manager:'assistant',title:id,...extra},'conversation');
 const ids=rows=>rows.map(row=>row.id);
 
@@ -191,4 +194,48 @@ test('All Chats entry points and headings share the server total while source ch
     assert.equal(total.length, 1);
     assert.equal(total[0].value.match(/\{count\}/g)?.length, 1);
   }
+});
+
+test('orthogonalSidebarChats unifies sidebar to 2 sections (Pinned + Recent) and orthogonalAllAssistantChatGroups adds Directions filter', () => {
+  const rows = [
+    chat('home'),
+    chat('lead-pinned', { updated_at: '2026-11-22T09:00:00Z' }),
+    chat('lead-recent', { updated_at: '2026-11-22T11:00:00Z', origin: 'task' }),
+    chat('pin-ordinary', { updated_at: '2026-11-22T08:00:00Z' }),
+    chat('mine', { updated_at: '2026-11-22T10:00:00Z' }),
+    chat('background')
+  ];
+  const history = new ScheduledChatOrigins([], []);
+  const orthoPrefs = {
+    main: 'home',
+    leaders: ['lead-pinned', 'lead-recent'],
+    background_supervisor: 'background',
+    recent_task_chats: false,
+    conversation_pins_supported: true,
+    conversation_pins_orthogonal: true,
+    pinned_conversations: [
+      { conversation_id: 'lead-pinned', machine_id: 'computer' },
+      { conversation_id: 'pin-ordinary', machine_id: 'computer' },
+      { conversation_id: 'home', machine_id: 'computer' },
+      { conversation_id: 'background', machine_id: 'computer' }
+    ]
+  };
+  const ortho = orthogonalSidebarChats(rows, 'home', 'computer', orthoPrefs, history, 'group', 'assistant');
+  assert.deepEqual(ids(ortho.directions), [], 'orthogonal mode must omit standalone Directions section');
+  assert.deepEqual(ids(ortho.pinned), ['lead-pinned', 'pin-ordinary']);
+  assert.deepEqual(ids(ortho.recent), ['lead-recent', 'mine']);
+
+  // Legacy mode without conversation_pins_orthogonal preserves 3-section sidebar.
+  const legacy = orthogonalSidebarChats(rows, 'home', 'computer', { ...orthoPrefs, conversation_pins_orthogonal: false }, history, 'group', 'assistant');
+  assert.deepEqual(ids(legacy.directions), ['lead-pinned', 'lead-recent']);
+  assert.deepEqual(ids(legacy.pinned), ['pin-ordinary']);
+  assert.deepEqual(ids(legacy.recent), ['mine']);
+
+  // All Chats filter groups include 'directions' only when orthogonal is enabled.
+  const orthoGroups = orthogonalAllAssistantChatGroups(rows, 'home', 'computer', 'group', 'assistant', true, history, [], ['lead-pinned', 'lead-recent'], true);
+  const dirGroup = orthoGroups.find(g => g.id === 'directions');
+  assert.ok(dirGroup);
+  assert.deepEqual(ids(dirGroup.rows), ['lead-recent', 'lead-pinned']);
+  const legacyGroups = orthogonalAllAssistantChatGroups(rows, 'home', 'computer', 'group', 'assistant', true, history, [], ['lead-pinned', 'lead-recent'], false);
+  assert.equal(legacyGroups.some(g => g.id === 'directions'), false);
 });

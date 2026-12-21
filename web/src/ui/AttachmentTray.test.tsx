@@ -51,6 +51,25 @@ describe("AttachmentTray", () => {
     expect(onRemove).toHaveBeenCalledWith("a");
   });
 
+  it("does not open a long picture's tile, so it is never marked up (#35218)", () => {
+    const onOpen = vi.fn();
+    act(() => root.render(
+      <AttachmentTray
+        attachments={[{ id: "long", name: "capture.png", url: "blob:long", parts: 6, openable: false }, { id: "a", name: "a.png", url: "blob:a" }]}
+        onOpen={onOpen}
+        onRemove={() => {}}
+      />,
+    ));
+    const tile = host.querySelector<HTMLElement>('[data-attachment-id="long"]')!;
+    expect(button("编辑 capture.png")).toBeNull();
+    expect([...tile.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["移除 capture.png"]);
+    act(() => tile.querySelector("img")?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(tile.querySelector("[data-attachment-parts-label]")?.textContent).toBe("已切成 6 张");
+    act(() => button("编辑 a.png").click());
+    expect(onOpen).toHaveBeenCalledWith("a");
+  });
+
   it("keeps a read-only picture opener's label and omits remove", () => {
     const onOpen = vi.fn();
     act(() => root.render(<AttachmentTray attachments={[{ id: "a", name: "a.png", url: "blob:a" }]} onOpen={onOpen} openLabel={(name) => `View ${name}`} />));

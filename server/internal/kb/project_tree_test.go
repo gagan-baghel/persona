@@ -131,10 +131,10 @@ func TestParentSurvivesAutomaticWritesAndDedupe(t *testing.T) {
 	}
 	setParent(t, e, "seeds", "garden")
 	setParent(t, e, "watering", "garden")
-	if err := e.mergeProjects("garden", "seeds", "auto", false); err == nil {
+	if err := e.mergeProjects("garden", "seeds", "auto", false, false); err == nil {
 		t.Error("automatic merge of a parent and its child")
 	}
-	if err := e.mergeProjects("watering", "seeds", "auto", false); err == nil {
+	if err := e.mergeProjects("watering", "seeds", "auto", false, false); err == nil {
 		t.Error("automatic merge of two siblings")
 	}
 	all := e.Store.Projects()

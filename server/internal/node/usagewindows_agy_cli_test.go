@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/agentexec/agy/usagedir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -33,79 +35,6 @@ func agyWindowSummary(windows []proto.UsageWindow) []string {
 		out = append(out, w.Label+"|"+w.Model+"|"+strconv.FormatFloat(w.UsedPercent, 'f', 3, 64)+"|"+reset)
 	}
 	return out
-}
-
-func TestParseAgyUsageCLI(t *testing.T) {
-	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
-	windows, result := parseAgyUsageCLI([]byte(agyUsageCLISample), nil, true, now)
-	if result != agyUsageCLIRead {
-		t.Fatalf("result = %v", result)
-	}
-	got := strings.Join(agyWindowSummary(windows), "\n")
-	for _, want := range []string{
-		"5h|Gemini Models|22.644|2026-12-04T09:04:48Z",
-		"7d|Gemini Models|80.614|2026-12-08T06:04:48Z",
-		// An epoch-zero reset_time is an open window, not an elapsed one.
-		"5h|Claude and GPT models|0.000|open",
-		"7d|Claude and GPT models|0.000|open",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q in\n%s", want, got)
-		}
-	}
-	if len(windows) != 4 {
-		t.Errorf("got %d windows:\n%s", len(windows), got)
-	}
-
-	cases := []struct {
-		name   string
-		stdout string
-		stderr string
-		exited bool
-		want   agyUsageCLIResult
-		lines  []string
-	}{
-		{name: "shell startup output before the JSON line", stdout: "welcome to zsh\n" + agyUsageCLISample + "\n", exited: true,
-			want: agyUsageCLIRead, lines: []string{"5h|Gemini Models|22.644|2026-12-04T09:04:48Z", "5h|Claude and GPT models|0.000|open",
-				"7d|Gemini Models|80.614|2026-12-08T06:04:48Z", "7d|Claude and GPT models|0.000|open"}},
-		{name: "top-level buckets, camelCase spellings, skipped buckets", exited: true, want: agyUsageCLIRead,
-			stdout: `{"status":"SUCCESS","command":{"name":"usage","data":{"buckets":[` +
-				`{"id":"a-5h","remaining_fraction":0.5},` +
-				`{"bucketId":"b","window":"weekly","remainingFraction":0.25,"resetTime":"2026-12-09T00:00:00Z","modelId":"m"},` +
-				`{"id":"c-5h","window":"5h","remaining_fraction":0.5,"disabled":true},` +
-				`{"id":"d-5h","window":"5h"},` +
-				`{"id":"e-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2026-12-04T07:00:00Z"},` +
-				`{"id":"credits","remaining_fraction":0.5}]}}}`,
-			lines: []string{"5h||50.000|open", "7d|m|75.000|2026-12-09T00:00:00Z"}},
-		{name: "empty groups read as no windows", stdout: `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}`,
-			exited: true, want: agyUsageCLIRead},
-		{name: "empty bucket list", stdout: `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G","buckets":[]}]}}}`,
-			exited: true, want: agyUsageCLIRead},
-		{name: "non-array buckets", stdout: `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G","buckets":null}]}}}`,
-			exited: true, want: agyUsageCLIFailed},
-		{name: "invalid JSON from a successful exit", stdout: `{"status":"SUCCESS","command":`, exited: true, want: agyUsageCLIFailed},
-		{name: "another command's answer", stdout: `{"status":"SUCCESS","command":{"name":"version","data":{}}}`, exited: true,
-			want: agyUsageCLIFailed},
-		{name: "an error status", stdout: `{"status":"ERROR","command":{"name":"usage","data":{"groups":[]}}}`, exited: true,
-			want: agyUsageCLIFailed},
-		{name: "a usage answer with a failed exit", stdout: `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}`,
-			exited: false, want: agyUsageCLIFailed},
-		{name: "agy 1.5.20", stderr: `error: unexpected argument "usage" found` + "\n", exited: false, want: agyUsageCLIUnsupported},
-		{name: "unknown command printed with a zero exit", stdout: "Error: unknown command \"usage\" for \"agy\"\n", exited: true,
-			want: agyUsageCLIUnsupported},
-		{name: "failed exit without a usage answer", stdout: "not json", exited: false, want: agyUsageCLIUnsupported},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			windows, result := parseAgyUsageCLI([]byte(tc.stdout), []byte(tc.stderr), tc.exited, now)
-			if result != tc.want {
-				t.Fatalf("result = %v, want %v", result, tc.want)
-			}
-			if got := agyWindowSummary(windows); strings.Join(got, ",") != strings.Join(tc.lines, ",") {
-				t.Errorf("windows = %q, want %q", got, tc.lines)
-			}
-		})
-	}
 }
 
 func TestProbeAgyWrapperUsageCLIProcess(t *testing.T) {
@@ -429,40 +358,6 @@ func TestProbeAgyWrapperUsageInvalidatesIdentityOnEmptyOrFailure(t *testing.T) {
 	})
 }
 
-func TestParseAgyUsageCLICandidateIsolationAndMultiline(t *testing.T) {
-	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
-
-	t.Run("trailing error-status JSON line does not leak into usage envelope", func(t *testing.T) {
-		stdout := `{"command":{"name":"usage","data":{"buckets":[{"id":"a-5h","window":"5h","remaining_fraction":0.5}]}}}` + "\n" +
-			`{"status":"ERROR","event":"telemetry"}` + "\n"
-		windows, result := parseAgyUsageCLI([]byte(stdout), nil, true, now)
-		if result != agyUsageCLIRead {
-			t.Fatalf("result = %v, want %v", result, agyUsageCLIRead)
-		}
-		if got := agyWindowSummary(windows); len(got) != 1 || got[0] != "5h||50.000|open" {
-			t.Fatalf("windows = %q, want [5h||50.000|open]", got)
-		}
-	})
-
-	t.Run("shell banner before pretty-printed multiline JSON", func(t *testing.T) {
-		stdout := "welcome to zsh\n{\n  \"status\": \"SUCCESS\",\n  \"command\": {\n    \"name\": \"usage\",\n    \"data\": {\n      \"buckets\": [\n        {\"id\": \"a-5h\", \"window\": \"5h\", \"remaining_fraction\": 0.25}\n      ]\n    }\n  }\n}\ngoodbye\n"
-		windows, result := parseAgyUsageCLI([]byte(stdout), nil, true, now)
-		if result != agyUsageCLIRead {
-			t.Fatalf("result = %v, want %v", result, agyUsageCLIRead)
-		}
-		if got := agyWindowSummary(windows); len(got) != 1 || got[0] != "5h||75.000|open" {
-			t.Fatalf("windows = %q, want [5h||75.000|open]", got)
-		}
-	})
-
-	t.Run("multiline JSON with same-line trailing garbage stays rejected", func(t *testing.T) {
-		stdout := "welcome to zsh\n{\n  \"status\": \"SUCCESS\",\n  \"command\": {\n    \"name\": \"usage\",\n    \"data\": {\"buckets\": []}\n  }\n}garbage\n"
-		if _, result := parseAgyUsageCLI([]byte(stdout), nil, true, now); result != agyUsageCLIFailed {
-			t.Fatalf("result = %v, want %v", result, agyUsageCLIFailed)
-		}
-	})
-}
-
 func TestProbeAgyWrapperUsageCLITruncatedOutputNotMarkedUnsupported(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
@@ -482,34 +377,46 @@ dd if=/dev/zero bs=1024 count=1050 2>/dev/null | tr '\0' 'x'
 	}
 }
 
-func TestCachedAgyUserStatusRefreshesOnBackwardClockStep(t *testing.T) {
-	oldProbe := agyLocalUserStatus
-	t.Cleanup(func() {
-		agyLocalUserStatus = oldProbe
-		invalidateAgyIdentityCache()
-	})
-	invalidateAgyIdentityCache()
+// The monotonic-clock TTL cache state machine that backs
+// TestCachedAgyUserStatusRefreshesOnBackwardClockStep moved to
+// agentexec/usagequota/orchestrator (IdentityCache) with a fake loader in
+// identity_cache_rules_test.go (W10-1b4, #33387); the root global cache stays
+// for the Node-coupled agy suites below and delegates its freshness edge to
+// usagequota.Fresh.
 
-	calls := 0
-	agyLocalUserStatus = func() (agyUserIdentity, bool) {
-		calls++
-		return agyUserIdentity{
-			name:       "owner@example.com",
-			plan:       "Pro",
-			accountKey: agyAccountKey("owner@example.com"),
-		}, true
+// A usage-only read relinks the token agy replaced; an agy refusing --gemini_dir is read on its source, then only there.
+func TestProbeAgyWrapperUsageCLIReadsOnTheUsageOnlyDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture and links")
 	}
-
-	t0 := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	if _, ok := cachedAgyUserStatus(t0); !ok || calls != 1 {
-		t.Fatalf("initial probe: ok=%v calls=%d", ok, calls)
-	}
-	// Normal forward read within TTL hits cache.
-	if _, ok := cachedAgyUserStatus(t0.Add(time.Minute)); !ok || calls != 1 {
-		t.Fatalf("forward within TTL: ok=%v calls=%d, want cached (1 call)", ok, calls)
-	}
-	// Backward wall-clock jump must not serve a future-stamped entry indefinitely.
-	if _, ok := cachedAgyUserStatus(t0.Add(-time.Minute)); !ok || calls != 2 {
-		t.Fatalf("backward clock jump: ok=%v calls=%d, want re-probe (2 calls)", ok, calls)
+	oldNow := agyUsageNow
+	t.Cleanup(func() { agyUsageNow = oldNow; agyWrapperState.reset() })
+	agyWrapperState.reset()
+	agyUsageNow = func() time.Time { return time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC) }
+	dir, source := t.TempDir(), filepath.Join(t.TempDir(), ".gemini")
+	token, calls := filepath.Join(source, "antigravity-cli", agy.LegacyTokenFile), filepath.Join(dir, "calls")
+	writeFile(t, token, `{"token":{"expiry":"2026-12-04T09:00:00Z"}}`)
+	t.Setenv("AGY_TEST_CALLS", calls)
+	launcher := agyUsageLauncher{name: "agy-work", usageRoot: filepath.Join(dir, "agy-usage"), gemini: source,
+		path: writeExecutable(t, filepath.Join(dir, "agy-work"), `#!/bin/sh
+echo "$1" >> "$AGY_TEST_CALLS"
+if [ "$1" = --gemini_dir ]; then
+  [ -n "$AGY_TEST_REFUSE" ] && exit 2
+  rm "$2/antigravity-cli/antigravity-oauth-token" && echo renewed > "$2/antigravity-cli/antigravity-oauth-token"
+fi
+echo '`+agyUsageCLISample+`'
+`)}
+	for _, want := range []string{"--gemini_dir", "--gemini_dir usage", "usage"} {
+		if want == "--gemini_dir usage" {
+			t.Setenv("AGY_TEST_REFUSE", "1")
+		}
+		account, result := probeAgyWrapperUsageCLI(t.Context(), launcher)
+		got, _ := os.ReadFile(calls)
+		link, err := os.Readlink(filepath.Join(usagedir.Path(launcher.usageRoot, source), "antigravity-cli", agy.LegacyTokenFile))
+		if result != agyUsageCLIRead || len(account.Windows) == 0 || strings.Join(strings.Fields(string(got)), " ") != want ||
+			err != nil || link != token {
+			t.Fatalf("%s: result %v, calls %q, token link %q (%v)", want, result, got, link, err)
+		}
+		_ = os.Remove(calls)
 	}
 }

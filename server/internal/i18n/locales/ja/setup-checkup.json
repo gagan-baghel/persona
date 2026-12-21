@@ -1,0 +1,20 @@
+{
+  "hub_title": "Persona サーバーへの接続",
+  "hub_hint": "サーバーのアドレスを確認し、サーバーが起動していることを確かめてください。",
+  "model_launcher_title": "Assistant のモデルとランチャー",
+  "model_launcher_hint": "モデル設定を開き、Assistant に選んだモデルを確認してください。",
+  "channel_title": "チャンネル",
+  "channel_hint": "チャンネル設定を開き、使いたいサービスを確認してください。",
+  "connector_title": "コネクター",
+  "connector_hint": "コネクター設定を開き、使いたいアカウントを確認してください。",
+  "notification_permission_title": "通知の許可",
+  "notification_permission_hint": "この端末の通知設定を開き、Persona の通知が許可されているか確認してください。",
+  "push_title": "通知の配信",
+  "push_hint": "端末で Persona を開き、通知設定を確認してください。",
+  "device_pairing_title": "パソコンのペアリング",
+  "device_pairing_hint": "デバイス設定を開き、Assistant で使うパソコンを追加または確認してください。",
+  "ok": "設定の問題は報告されていません。",
+  "needs_attention": "この設定は確認が必要な場合があります。",
+  "unverified": "確認に必要な情報がまだありません。",
+  "broken": "設定の問題が報告されています。"
+}

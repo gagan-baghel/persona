@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
@@ -94,17 +95,16 @@ func TestKBSelectionTidyPrunesEmptySources(t *testing.T) {
 	}
 }
 
-// The checkpoint/consent facts builder is the third history-side construction site: it marks facts chat-domain so
-// unknown kinds use the shared group normalization, and carries the bot flag.
+// History facts share group normalization, bot flags and filing across the importer and checkpoint.
 func TestConsentChatFactsUnifiedDomain(t *testing.T) {
-	f := consentChatFacts("imchat", "x", "", false, false, false, false, "")
+	f := kb.HistoryChatFacts("imchat", connectorwire.HistoryChat{ID: "x"})
 	if !f.ChatDomain {
 		t.Fatal("consent facts must be chat-domain")
 	}
 	if f.EffectiveKind() != kb.RuleGroup || !f.Selected() {
 		t.Fatalf("empty kind consent facts: effective=%q selected=%v", f.EffectiveKind(), f.Selected())
 	}
-	bot := consentChatFacts("imchat", "b", "dm", true, false, false, false, "filed-source")
+	bot := kb.HistoryChatFacts("imchat", connectorwire.HistoryChat{ID: "b", Kind: "dm", Bot: true, Source: "filed-source"})
 	if !bot.Bot || bot.Source != "filed-source" {
 		t.Fatalf("bot/filing not carried: %+v", bot)
 	}

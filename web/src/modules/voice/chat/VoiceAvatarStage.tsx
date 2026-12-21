@@ -14,7 +14,7 @@
 // without one it is not shown.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { useChatStageHost } from "../../../core/ChatSlots";
+import { useChatStageHost } from "../../../ui/chat-stage";
 import { t } from "../../../i18n";
 import { cx } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
@@ -24,6 +24,7 @@ import { useVoiceSnapshot } from "../calls";
 import type { VoiceConversation, VoiceSnapshot } from "../conversation";
 import { AvatarPicture, useElementSize } from "./AvatarPoster";
 import { stageHosts, useAvatarView } from "./avatar-view";
+import { watchStageCover } from "../../../ui/chat-stage-cover";
 
 function usePageVisible(): boolean {
   const [visible, setVisible] = useState(() =>
@@ -57,6 +58,9 @@ export function VoiceAvatarStage({ call, phase, statusText }: {
 }) {
   const snap = useVoiceSnapshot(call);
   const stage = useChatStageHost();
+  // While the stage can draw into the page's cover, the page hides what is under it once it holds anything (styles.css).
+  const coverLayer = stageHosts(stage).cover;
+  useLayoutEffect(() => watchStageCover(coverLayer), [coverLayer]);
   const { host, visible: chatVisible, syncScroll } = stage;
   const pageVisible = usePageVisible();
   const view = useAvatarView(call, snap);

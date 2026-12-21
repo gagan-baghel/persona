@@ -4,10 +4,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "scripts/ci/desktop-release-gate.sh"
@@ -26,7 +30,7 @@ class DesktopReleaseGateTests(unittest.TestCase):
             output, summary = Path(directory, "output"), Path(directory, "summary")
             env = {"PATH": os.environ["PATH"], "RELEASE_TAG": tag, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
             env.update({f"HAS_{name}": "true" for name in present})
-            result = subprocess.run(["bash", str(GATE)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+            result = subprocess.run([host_bash.bash(), str(GATE)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             values = dict(line.split("=", 1) for line in output.read_text().splitlines())
             return values, summary.read_text()
@@ -107,7 +111,7 @@ class DesktopReleaseGateTests(unittest.TestCase):
 
 class DesktopPackageScriptTests(unittest.TestCase):
     def package(self, **env):
-        return subprocess.run(["bash", str(PACKAGE), "win"], cwd=ROOT, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, check=False)
+        return subprocess.run([host_bash.bash(), str(PACKAGE), "win"], cwd=ROOT, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, check=False)
 
     def test_a_release_build_refuses_to_fall_back_to_unsigned(self):
         result = self.package(PERSONA_DESKTOP_REQUIRE_SIGNING="1")
@@ -267,7 +271,7 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
                     expected[path.name] = f"Developer ID signed {program} {architecture}".encode()
                     path.write_bytes(expected[path.name])
                     Path(str(path) + ".gz").write_bytes(gzip.compress(b"stale ad-hoc bytes"))
-            result = subprocess.run(["bash", "-eu", "-o", "pipefail", "-c", compress], cwd=root,
+            result = subprocess.run([host_bash.bash(), "-eu", "-o", "pipefail", "-c", compress], cwd=root,
                                     capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             for name, contents in expected.items():
@@ -280,8 +284,7 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(self.jobs["desktop-win"]["if"], "needs.desktop-gate.outputs.win == 'true'")
         metadata = next(step for step in self.jobs["publish"]["steps"] if step.get("uses") == "docker/metadata-action@v5")
         self.assertEqual(metadata["with"]["flavor"], "latest=false")
-        self.assertIn("type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}",
-                      metadata["with"]["tags"])
+        self.assertNotIn("type=raw,value=latest", metadata["with"]["tags"])
         create = next(step for step in self.jobs["publish"]["steps"] if step.get("name") == "Create GitHub Release")
         self.assertIn('if [[ "$RELEASE_TAG" == *-* ]]; then', create["run"])
         self.assertIn("args+=(--prerelease)", create["run"])
@@ -349,14 +352,15 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         publish = self.jobs["publish"]
         self.assertEqual(publish["outputs"]["release_pr"], "${{ steps.create-release.outputs.release_pr }}")
         create = next(step for step in publish["steps"] if step.get("id") == "create-release")
-        self.assertIn("find-release-pr", create["run"])
+        self.assertIn("find-release-pr", self.jobs["authorize"]["steps"][-1]["run"])
         self.assertIn('--notes "release-pr: $release_pr_number"', create["run"])
-        self.assertLess(create["run"].index("find-release-pr"), create["run"].index('gh release create "$RELEASE_TAG"'))
+        self.assertEqual(create["env"]["release_pr_number"], "${{ needs.authorize.outputs.release_pr_number }}")
 
         cli_sign = self.jobs["darwin-cli-sign"]
         owner = next(step for step in cli_sign["steps"] if step.get("id") == "owner")
         self.assertEqual(owner["env"]["PUBLISH_RELEASE_PR"], "${{ needs.publish.outputs.release_pr }}")
-        self.assertLess(owner["run"].index("PUBLISH_RELEASE_PR"), owner["run"].index("gh release view"))
+        self.assertIn("release_body(read_body", create["run"])
+        self.assertNotIn("gh release view", owner["run"])
         cleanup = next(step for step in cli_sign["steps"] if "Clean up temporary signing keychain" == step.get("name"))
         self.assertEqual(cleanup["if"], "always()")
 

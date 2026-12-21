@@ -1,6 +1,7 @@
 package persona.feature.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,8 +22,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import persona.core.contracts.ModelNames
 import persona.core.contracts.ModelPick
 import persona.core.contracts.Session
 import persona.core.contracts.api.AssistantManagement
@@ -37,14 +43,19 @@ import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JGroupItem
+import persona.core.designsystem.JIcon
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSheet
 import persona.core.designsystem.JTextButton
+import persona.core.designsystem.ModelCopy
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.R as DesignR
 import persona.core.designsystem.Tokens
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.operationFeedback
+import persona.core.designsystem.rowPadding
 import persona.core.domain.models.ExecutionRules
+import persona.core.domain.models.ModelPanel
 import persona.core.domain.models.RecommendedPick
 
 /**
@@ -83,11 +94,11 @@ fun SimpleModelSheet(
             runtime = current.runtime?.takeIf(String::isNotBlank) ?: alias?.runtime,
             channel = current.channel?.takeIf(String::isNotBlank) ?: alias?.channel,
             model = current.model?.takeIf(String::isNotBlank) ?: alias?.model,
-            effort = current.effort?.takeIf(String::isNotBlank) ?: alias?.effort,
+            effort = ModelPanel.normalizeEffort(current.effort) ?: ModelPanel.normalizeEffort(alias?.effort),
         ).cleaned()
     }
     var model by remember(startSpec) { mutableStateOf(startSpec.model ?: picks.firstOrNull()?.model.orEmpty()) }
-    var effort by remember(startSpec) { mutableStateOf(startSpec.effort.orEmpty()) }
+    var effort by remember(startSpec) { mutableStateOf(ModelPanel.normalizeEffort(startSpec.effort).orEmpty()) }
     var advanced by remember { mutableStateOf(false) }
     var route by remember(startSpec) { mutableStateOf(startSpec) }
     var busy by remember { mutableStateOf(false) }
@@ -114,6 +125,9 @@ fun SimpleModelSheet(
     }
     val efforts = buildList {
         val list = ExecutionRules.pickEfforts(picks, model)
+            .map { ModelPanel.normalizeEffort(it).orEmpty() }
+            .distinct()
+        if (list.isNotEmpty() && "" !in list) add("")
         if (effort.isNotEmpty() && effort !in list) add(effort)
         addAll(list)
     }
@@ -157,10 +171,39 @@ fun SimpleModelSheet(
             spec
         }
         val pick = ExecutionRules.pickOfSpec(finalSpec, resolvedLauncher, current.launcher)
+        val startEffort = ModelPanel.normalizeEffort(startSpec.effort)
+        val targetModelId = finalSpec.model.orEmpty()
+        val droppedEffortNotice = if (
+            isRunningSession(keptSession) &&
+            startEffort != null &&
+            targetModelId.isNotEmpty() &&
+            !ModelPanel.sameLauncherModel(targetModelId, startSpec.model) &&
+            ModelPanel.normalizeEffort(finalSpec.effort) == null
+        ) {
+            val supported = ExecutionRules.pickEfforts(picks, targetModelId)
+                .mapNotNull(ModelPanel::normalizeEffort)
+                .ifEmpty {
+                    catalog.channels.asSequence()
+                        .flatMap { it.models.asSequence() }
+                        .firstOrNull { it.canonical == targetModelId }
+                        ?.efforts.orEmpty()
+                        .mapNotNull(ModelPanel::normalizeEffort)
+                }
+            if (startEffort !in supported) {
+                res.getString(
+                    DesignR.string.designsystem_modelpanel_effort_not_kept,
+                    executionModelLabel(res, catalog, targetModelId),
+                    SessionModes.effortLabel(startEffort, res) ?: startEffort,
+                )
+            } else null
+        } else null
         busy = true
         scope.launch {
             try {
-                if (onApply(pick)) onDismiss()
+                if (onApply(pick)) {
+                    droppedEffortNotice?.let(onNotice)
+                    onDismiss()
+                }
             } finally {
                 busy = false
             }
@@ -217,8 +260,8 @@ fun SimpleModelSheet(
                         )
                     }
                     JGroupItem(GroupPosition.of(1, 2)) {
-                        val effortText = effort.takeIf(String::isNotBlank)?.let { SessionModes.effortLabel(it, res) ?: it }
-                            ?: stringResource(R.string.chat_execution_automatic)
+                        val effortText = ModelPanel.normalizeEffort(effort)?.let { SessionModes.effortLabel(it, res) ?: it }
+                            ?: stringResource(DesignR.string.designsystem_modelpanel_effort_default)
                         JRow(
                             title = stringResource(R.string.chat_execution_effort),
                             value = effortText,
@@ -331,24 +374,81 @@ fun SimpleModelSheet(
     }
 
     if (pickingModel) {
-        JActionSheet(
-            actions = models.map { id ->
-                JAction(executionModelLabel(res, catalog, id), checked = id == model) {
-                    model = id
-                    val nextEfforts = ExecutionRules.pickEfforts(picks, id)
-                    if (effort !in nextEfforts) effort = nextEfforts.firstOrNull().orEmpty()
-                }
-            },
+        JSheet(
             onDismiss = { pickingModel = false },
             title = stringResource(R.string.chat_execution_model),
-        )
+            scrollable = true,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                models.forEachIndexed { index, id ->
+                    val checked = id == model
+                    val label = executionModelLabel(res, catalog, id)
+                    val channelModel = catalog.channels.asSequence()
+                        .flatMap { it.models.asSequence() }
+                        .firstOrNull { it.canonical == id }
+                    val supportedEfforts = ExecutionRules.pickEfforts(picks, id)
+                        .mapNotNull(ModelPanel::normalizeEffort)
+                        .distinct()
+                        .ifEmpty { channelModel?.efforts.orEmpty().mapNotNull(ModelPanel::normalizeEffort) }
+                    val description = ModelCopy.rowDescription(
+                        id = id,
+                        name = channelModel?.name.orEmpty(),
+                        description = null,
+                        contextSize = ModelNames.contextSize(id).ifEmpty {
+                            ModelNames.withoutContextQualifier(channelModel?.name.orEmpty()).second
+                        },
+                        efforts = supportedEfforts,
+                        providerDefault = id.isEmpty(),
+                        runs = null,
+                        runsFromSettings = false,
+                        effortLabel = { SessionModes.effortLabel(it, res) ?: it },
+                        res = res,
+                    )
+                    JGroupItem(GroupPosition.of(index, models.size)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Button) {
+                                    val prevEffort = ModelPanel.normalizeEffort(effort)
+                                    model = id
+                                    val nextEfforts = ExecutionRules.pickEfforts(picks, id)
+                                        .mapNotNull(ModelPanel::normalizeEffort)
+                                        .distinct()
+                                    if (prevEffort != null && prevEffort !in nextEfforts) {
+                                        effort = ""
+                                    }
+                                    pickingModel = false
+                                }
+                                .semantics { selected = checked }
+                                .padding(horizontal = rowPadding, vertical = Tokens.Space.m),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+                                Text(label, style = PersonaTheme.type.body, color = palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                description?.takeIf(String::isNotBlank)?.let { desc ->
+                                    Text(desc, style = PersonaTheme.type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (id.isNotBlank()) {
+                                    Text(id, style = PersonaTheme.type.codeSmall, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (checked) {
+                                JIcon(PersonaIcons.done, stringResource(DesignR.string.designsystem_selected), tint = palette.ink)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     if (pickingEffort) {
-        val automatic = stringResource(R.string.chat_execution_automatic)
+        val defaultEffortLabel = stringResource(DesignR.string.designsystem_modelpanel_effort_default)
         JActionSheet(
             actions = efforts.map { level ->
-                val label = level.takeIf(String::isNotBlank)?.let { SessionModes.effortLabel(it, res) ?: it } ?: automatic
-                JAction(label, checked = level == effort) { effort = level }
+                val normalized = ModelPanel.normalizeEffort(level).orEmpty()
+                val label = normalized.takeIf(String::isNotBlank)?.let { SessionModes.effortLabel(it, res) ?: it } ?: defaultEffortLabel
+                JAction(label, checked = normalized == effort) { effort = normalized }
             },
             onDismiss = { pickingEffort = false },
             title = stringResource(R.string.chat_execution_effort),

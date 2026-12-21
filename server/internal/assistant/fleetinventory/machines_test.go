@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 )
@@ -46,9 +46,9 @@ func TestProjectMachines(t *testing.T) {
 	physical := map[string]devices.Summary{offline.ID: offline, online.ID: online}
 	summary := func(id string) (devices.Summary, bool) { m, ok := physical[id]; return m, ok }
 	conversation := func(root, host, state string) db.LogicalConversation {
-		var segment conversationlog.Segment
+		var segment logwire.Segment
 		segment.MachineID, segment.State = host, state
-		return db.LogicalConversation{MachineID: root, Segments: []conversationlog.Segment{segment}}
+		return db.LogicalConversation{MachineID: root, Segments: []logwire.Segment{segment}}
 	}
 	rows := []db.LogicalConversation{
 		conversation("laptop", "mac", "active"),
@@ -66,5 +66,15 @@ func TestProjectMachines(t *testing.T) {
 	}
 	if got, ok := fleetinventory.ProjectedSummary(rows, "root", summary); ok || got.ID != "root" {
 		t.Fatalf("single-root summary must use the first active segment, got %+v, %t", got, ok)
+	}
+	if active, ok := fleetinventory.ActiveMachine(rows, "laptop"); !ok || active != "mac" {
+		t.Fatalf("ActiveMachine(laptop) = (%q, %t), want (mac, true)", active, ok)
+	}
+	if active, ok := fleetinventory.ActiveMachine(rows, "retired"); ok || active != "" {
+		t.Fatalf("ActiveMachine(retired) = (%q, %t), want (\"\", false)", active, ok)
+	}
+	got, ok := fleetinventory.ResolvePhysicalSummary("laptop", func(id string) string { return id }, summary, func(string) (string, bool) { return "mac", true })
+	if !ok || !got.Online || got.ID != "laptop" {
+		t.Fatalf("ResolvePhysicalSummary(laptop) = (%+v, %t), want online laptop", got, ok)
 	}
 }

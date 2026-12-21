@@ -50,6 +50,7 @@ type ReconcileOutcome struct {
 	recheck   []string
 	gone      []string
 	replaced  map[string]bool
+	skip      map[string]bool
 }
 
 // EachCompleted calls f, in order, for each native question its rollout facts settled.
@@ -64,6 +65,13 @@ func (o ReconcileOutcome) EachCompleted(f func(id string, out Outcome)) {
 func (o ReconcileOutcome) EachChanged(f func(id string, sourceUnknown, terminalOnly, setTerminal bool)) {
 	for _, c := range o.changed {
 		f(c.id, c.sourceUnknown, c.terminalOnly, c.setTerminal)
+	}
+}
+
+// EachSkipChange reports cards whose skip action changed for the same occurrence.
+func (o ReconcileOutcome) EachSkipChange(f func(id string, canSkip bool)) {
+	for id, canSkip := range o.skip {
+		f(id, canSkip)
 	}
 }
 
@@ -96,14 +104,18 @@ func ReconcileExisting(
 	listed map[string]proto.Interaction,
 	sameOccurrence func(a, b proto.Interaction) bool,
 ) ReconcileOutcome {
-	out := ReconcileOutcome{replaced: map[string]bool{}}
+	out := ReconcileOutcome{replaced: map[string]bool{}, skip: map[string]bool{}}
 	for _, pd := range existing {
 		if !pd.codex || pd.ix.MachineID != machine {
 			continue
 		}
-		if nativeEvidence && pd.ix.IsNativeCodexQuestion() {
-			next, present := listed[pd.id]
-			same := present && sameOccurrence(pd.ix, next)
+		next, present := listed[pd.id]
+		same := present && sameOccurrence(pd.ix, next)
+		native := pd.ix.IsNativeCodexQuestion()
+		if native && same && pd.ix.CanCancel != next.CanCancel {
+			out.skip[pd.id] = next.CanCancel
+		}
+		if nativeEvidence && native {
 			if res, complete := EvaluateResult(pd.ix, pd.intent, facts); complete {
 				out.completed = append(out.completed, completion{id: pd.id, outcome: res})
 				if same {
@@ -130,11 +142,11 @@ func ReconcileExisting(
 				continue
 			}
 		}
-		if next, ok := listed[pd.id]; ok && sameOccurrence(pd.ix, next) {
+		if same {
 			delete(listed, pd.id)
 			continue
 		}
-		if _, ok := listed[pd.id]; ok {
+		if present {
 			out.replaced[pd.id] = true
 		} else if pd.delivery.IsQueued() {
 			out.recheck = append(out.recheck, pd.id)
@@ -145,8 +157,7 @@ func ReconcileExisting(
 	return out
 }
 
-// TrackAnnounced prunes history, records the diff's gone cards, and computes which added cards stay quiet (no
-// re-ring).
+// TrackAnnounced initializes and prunes history, records the diff's gone cards, and reports which added cards stay quiet.
 func TrackAnnounced(
 	now time.Time,
 	ttl, askedAgain time.Duration,
@@ -155,7 +166,13 @@ func TrackAnnounced(
 	added []proto.Interaction,
 	recs map[string]*db.InteractionRecord,
 	sameOccurrence func(a, b proto.Interaction) bool,
-) map[string]bool {
+) (map[string]bool, map[string]time.Time, map[string]time.Time) {
+	if announced == nil {
+		announced = map[string]time.Time{}
+	}
+	if ended == nil {
+		ended = map[string]time.Time{}
+	}
 	quiet := map[string]bool{}
 	PruneHistory(now, ttl, announced, ended, answered)
 	for _, id := range diff.gone {
@@ -173,7 +190,7 @@ func TrackAnnounced(
 		}
 		announced[ix.ID] = now
 	}
-	return quiet
+	return quiet, announced, ended
 }
 
 // PublishHooks delivers side effects for added interactions after unlocking the manager map.
@@ -239,14 +256,16 @@ func RecordLoader(store any, runCtx func() context.Context, timeout time.Duratio
 // BuildListed normalizes node-reported cards into a keyed map before taking the fleet lock.
 func BuildListed(
 	machine string,
-	items []proto.Interaction,
+	payload proto.CodexInteractions,
+	store any,
 	isReserved func(proto.Interaction) bool,
 	onReserved func(proto.Interaction),
 	enrich func(proto.Interaction, bool) proto.Interaction,
 ) map[string]proto.Interaction {
 	listed := map[string]proto.Interaction{}
-	for _, ix := range items {
-		ix = StripNodeOwnedFields(ix)
+	_, canStoreSkip := store.(SkipHistory)
+	for _, ix := range payload.Interactions {
+		ix = allowSkip(StripNodeOwnedFields(ix), payload, canStoreSkip)
 		input := proto.IsCommandInputCard(ix)
 		if isReserved(ix) && !input {
 			onReserved(ix)

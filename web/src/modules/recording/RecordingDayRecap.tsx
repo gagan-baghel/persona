@@ -127,21 +127,21 @@ export function RecordingDayRecap({ detail, rec, auth, current, refresh, onSaved
           {ask && <Button tone="secondary" disabled={disabled || state === "pending"} onClick={() => void run()}>{t(ask)}</Button>}
         </div>
       } />
-      {rec.trimmedAt && <p data-recap-kept className="mb-2 px-1 text-[12.5px] leading-relaxed text-ink-3">
+      {rec.trimmedAt && <p data-recap-kept className="mb-2 px-1 text-tree-row leading-relaxed text-ink-3">
         {minutesDays === 0 ? t("recording.recap_kept_forever") : keptUntil ? t("recording.recap_kept_until", { date: keptUntil }) : t("recording.recap_transcript_expired")}
       </p>}
-      {!rec.trimmedAt && state === "pending" && <p role="status" className="mb-2 flex items-center gap-2 px-1 text-[12.5px] leading-relaxed text-ink-3">
+      {!rec.trimmedAt && state === "pending" && <p role="status" className="mb-2 flex items-center gap-2 px-1 text-tree-row leading-relaxed text-ink-3">
         <Spinner />{t(recap ? "recording.recap_updating" : "recording.recap_writing")}
       </p>}
-      {!rec.trimmedAt && state === "failed" && <p role="status" className="mb-2 px-1 text-[12.5px] leading-relaxed text-ink-3">{t("recording.recap_failed")}</p>}
-      {failed && <p role="status" data-recap-parts-failed className="mb-2 flex flex-wrap items-baseline gap-x-1.5 px-1 text-[12.5px] leading-relaxed text-ink-3">
+      {!rec.trimmedAt && state === "failed" && <p role="status" className="mb-2 px-1 text-tree-row leading-relaxed text-ink-3">{t("recording.recap_failed")}</p>}
+      {failed && <p role="status" data-recap-parts-failed className="mb-2 flex flex-wrap items-baseline gap-x-1.5 px-1 text-tree-row leading-relaxed text-ink-3">
         {t("recording.recap_parts_failed")}
         <span aria-hidden>·</span>
         <button type="button" disabled={busy} onClick={pollNow} className="rounded-control font-medium text-accent-ink hover:underline disabled:text-ink-3 disabled:no-underline">
           {t("recording.recap_retry")}
         </button>
       </p>}
-      {!written.length && !state && !rec.trimmedAt && <p className="px-1 text-[12.5px] leading-relaxed text-ink-3">
+      {!written.length && !state && !rec.trimmedAt && <p className="px-1 text-tree-row leading-relaxed text-ink-3">
         {t(spoken ? "recording.recap_absent" : "recording.recap_no_text")}
       </p>}
       {needsRefresh && !busy && <div className="mb-2 px-1">
@@ -152,7 +152,7 @@ export function RecordingDayRecap({ detail, rec, auth, current, refresh, onSaved
           {summaries.length > 0 && <div className="space-y-1.5">
             {summaries.map((summary, i) => <p key={i} className="break-words text-[14px] leading-relaxed text-ink">{summary}</p>)}
           </div>}
-          <div className={summaries.length ? "mt-1.5 space-y-1 text-[12.5px] leading-relaxed" : "space-y-1 text-[12.5px] leading-relaxed"}>
+          <div className={summaries.length ? "mt-1.5 space-y-1 text-tree-row leading-relaxed" : "space-y-1 text-tree-row leading-relaxed"}>
             <p data-recap-covers className="text-ink-2">{covers}</p>
             <Gaps gaps={gaps} rec={rec} />
             {written.some((p) => p.detail.recap!.partial) && <p className="text-ink-3">{t("recording.recap_partial")}</p>}
@@ -161,7 +161,7 @@ export function RecordingDayRecap({ detail, rec, auth, current, refresh, onSaved
         {recapGroups(entries, rec.startedAt, rec.tz).map((group, i) => (
           <div key={i} className="px-4 py-3.5">
             {/* A quiet label: the part of the day divides the entries, which are the content. */}
-            <h3 className="mb-1.5 text-[12px] font-medium text-ink-3">{t(group.part ? PART_TITLE[group.part] : "recording.recap_timeline")}</h3>
+            <h3 className="mb-1.5 text-label font-medium text-ink-3">{t(group.part ? PART_TITLE[group.part] : "recording.recap_timeline")}</h3>
             <ol className="divide-y divide-line">
               {group.entries.map((entry, j) => <Entry key={j} entry={entry} range={range(entry.from, entry.to)} time={time(entry.source)} onOpen={onOpen} />)}
             </ol>
@@ -265,7 +265,7 @@ function PartTime({ part, at, onOpen }: { part: DayPartView; at: number; onOpen:
       href={href({ name: "kb", kind: "recordings", id: detail.id })}
       aria-label={t("recording.recap_part_jump", { time: clock, part: part.part })}
       onClick={(ev) => onPlainClick(ev, () => onOpen(entryFromDetail(undefined, detail)))}
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-control text-[11.5px] text-accent-ink tabular-nums hover:bg-hover"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-control text-submeta text-accent-ink tabular-nums hover:bg-hover"
     >
       <Icon name="clock" size={12} />{clock}
       <span className="text-ink-3">· {t("recording.recap_part", { part: part.part })}</span>
@@ -295,16 +295,16 @@ function Entry({ entry, range, time, onOpen }: { entry: DayRecapEntry; range: st
     <li data-recap-entry={meeting ? "meeting" : "outside"} className="py-2.5 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <h4 className="min-w-0 break-words text-[13px] font-semibold leading-relaxed text-ink">{entry.title}</h4>
+          <h4 className="min-w-0 break-words text-meta font-semibold leading-relaxed text-ink">{entry.title}</h4>
           {meeting && <TonePill tone="accent">{t("recording.recap_meeting")}</TonePill>}
         </div>
-        <span className="shrink-0 whitespace-nowrap text-[11.5px] text-ink-3 tabular-nums">{range}</span>
+        <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3 tabular-nums">{range}</span>
       </div>
       {ref && isKind(ref.kind) && (
         <a
           href={href({ name: "kb", kind: ref.kind, id: ref.id })}
           onClick={(ev) => onPlainClick(ev, () => onOpen({ kind: ref.kind, id: ref.id, name, relevance: 0 }))}
-          className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-control text-[12px] font-medium text-accent-ink hover:underline"
+          className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-control text-label font-medium text-accent-ink hover:underline"
         >
           <KBIcon name={KIND_ICON[ref.kind]} size={12} stroke={2} className="shrink-0" />
           <span className="truncate">{name}</span>

@@ -30,6 +30,16 @@ class HttpModelConfiguration internal constructor(
         throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
     }
 
+    override suspend fun inheritanceCatalog(): ModelCatalog = try {
+        JsonCodec.decodeFromString<ModelCatalog>(call(path() + "?view=inheritance", "GET"))
+    } catch (failure: HubFailure) {
+        when (failure.status) {
+            404 -> throw ModelConfigurationUnsupported()
+            400, 405, 501 -> catalog()
+            else -> throw failure
+        }
+    }
+
     /**
      * Only the inheritance catalog carries `switch_all` and `overrides_revision` (docs/assistant/model-config.md "Switch
      * all models"); the plain one this screen lists never does, so without this Switch all models never shows (#30205).
@@ -121,6 +131,22 @@ class HttpModelConfiguration internal constructor(
     } catch (failure: HubFailure) {
         when (failure.status) {
             409 -> ModelSwitchAllOutcome.Conflict
+            404 -> throw ModelConfigurationUnsupported()
+            else -> throw failure
+        }
+    }
+
+    override suspend fun resetOverrides(
+        request: persona.core.contracts.generated.ModelOverrideResetRequest,
+    ): ModelOverrideResetOutcome = try {
+        val body = JsonCodec.encodeToJsonElement(
+            persona.core.contracts.generated.ModelOverrideResetRequest.serializer(),
+            request,
+        ) as JsonObject
+        ModelOverrideResetOutcome.Done(JsonCodec.decodeFromString(call(path() + "/overrides/reset", "POST", body)))
+    } catch (failure: HubFailure) {
+        when (failure.status) {
+            409 -> ModelOverrideResetOutcome.Conflict
             404 -> throw ModelConfigurationUnsupported()
             else -> throw failure
         }

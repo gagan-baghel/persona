@@ -27,7 +27,7 @@ SAMPLES = {
         "scripts/test/test_module_flags.py",
     ],
     "panel": [
-        "web/src/views/chat/ChatView.tsx", "web/src/main.tsx", "web/src/App.tsx", "web/src/lib/use-hub.ts",
+        "web/src/views/shell/chat/ChatView.tsx", "web/src/main.tsx", "web/src/App.tsx", "web/src/lib/use-hub.ts",
         "web/src/core/ModulePage.tsx", "web/src/ui/Button.tsx",
         # web/src/lib files that serve one page, menu, popover or browser preference are panel (review of #14928)
         "web/src/lib/model-panel.ts", "web/src/lib/session-panel.ts", "web/src/lib/node-palette.ts",
@@ -114,6 +114,9 @@ class CorePathsTests(unittest.TestCase):
         for f in mods:
             if f.startswith("server/internal/modules/all/") or f.count("/") < 4 and f.startswith("web/src/modules/"):
                 continue  # the composition roots and the module list, which are core
+            if f in ("server/internal/modules/CLAUDE.md", "server/internal/modules/AGENTS.md"):
+                self.assertTrue(cp.is_core(f), f)  # These rules apply to every server module.
+                continue
             self.assertFalse(cp.is_core(f), f)
             self.assertFalse(cp.is_panel(f), f)
 
@@ -187,7 +190,7 @@ class CorePathsTests(unittest.TestCase):
 
     def test_core_files_keeps_order(self):
         self.assertEqual(cp.core_files(["docs/a.md", "server/go.mod", "web/src/modules/lark/a.ts", "apple/modules.yml",
-                                        "web/src/views/chat/ChatView.tsx"]),
+                                        "web/src/views/shell/chat/ChatView.tsx"]),
                          ["server/go.mod", "apple/modules.yml"])
 
     def test_test_only_rule(self):

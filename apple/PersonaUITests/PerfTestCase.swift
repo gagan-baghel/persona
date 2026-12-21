@@ -29,7 +29,7 @@ class PerfTestCase: XCTestCase {
     }
 
     override func tearDown() {
-        if let app, (testRun?.totalFailureCount ?? 0) > 0 {
+        if let app, !app.launchArguments.contains("-composerBaseline"), (testRun?.totalFailureCount ?? 0) > 0 {
             let s = XCTAttachment(screenshot: app.screenshot())
             s.name = "failure"
             s.lifetime = .keepAlways
@@ -84,6 +84,7 @@ class PerfTestCase: XCTestCase {
     /// and attaches every iteration as `frames.json`; `scripts/app/perf_report.py` reads both.
     @MainActor func measureFrames(_ metrics: [XCTMetric], assertMainThreadBudget: Bool = false, _ block: () -> Void) {
         let name = testName
+        let priorCount = (mock("frames?name=" + name)["runs"] as? [Any])?.count ?? 0
         mock("frames_label?name=" + name)
         measure(metrics: metrics, options: options) {
             darwinPost("com.persona.perf.frames.start")
@@ -92,7 +93,8 @@ class PerfTestCase: XCTestCase {
             darwinPost("com.persona.perf.frames.stop")
         }
         sleep(1)
-        let runs = (mock("frames?name=" + name)["runs"] as? [[String: Any]]) ?? []
+        let received = (mock("frames?name=" + name)["runs"] as? [[String: Any]]) ?? []
+        let runs = Array(received.dropFirst(priorCount))
         if let data = try? JSONSerialization.data(withJSONObject: runs, options: [.prettyPrinted, .sortedKeys]) {
             let a = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
             a.name = "frames.json"

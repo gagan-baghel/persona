@@ -1,0 +1,109 @@
+# Released extension capabilities, grouped by declaration file. Remove retired names.
+# New capabilities go in two_domain.txt with both production consumers.
+schema/extension/activity.schema.json rpc:program.activity.read
+schema/extension/appointments.schema.json rpc:program.appointments.availability rpc:program.appointments.book rpc:program.appointments.cancel rpc:program.appointments.finish rpc:program.appointments.ring rpc:program.appointments.status
+schema/extension/assistant.schema.json rpc:hub.assistant.gate_rules rpc:program.assistant.conversations rpc:program.assistant.entries.list rpc:program.assistant.entries.withdraw rpc:program.assistant.entries.write rpc:program.assistant.event
+schema/extension/assistant.schema.json rpc:program.assistant.memory rpc:program.assistant.memory_deliveries.list rpc:program.assistant.messages rpc:program.assistant.rulebooks.list rpc:program.assistant.session_places
+schema/extension/assistant_data.schema.json rpc:program.assistant.data_status
+schema/extension/browser.schema.json rpc:program.browser.machines rpc:program.browser.run
+schema/extension/channel.schema.json rpc:hub.channel.edit rpc:hub.channel.send rpc:hub.channel.typing rpc:program.channel.receive rpc:program.channel.status
+schema/extension/cloud.schema.json rpc:hub.cloud.action rpc:hub.cloud.instance rpc:hub.cloud.instances rpc:hub.cloud.snapshots
+schema/extension/code_intelligence.schema.json rpc:hub.code_intel.definition rpc:hub.code_intel.hover rpc:hub.code_intel.implementation rpc:hub.code_intel.references rpc:hub.code_intel.status rpc:hub.code_intel.symbols
+schema/extension/connector.schema.json ConnectorCapability.actions ConnectorCapability.archive ConnectorCapability.catalog ConnectorCapability.chats ConnectorCapability.events ConnectorCapability.fallback
+schema/extension/connector.schema.json ConnectorCapability.group ConnectorCapability.history ConnectorCapability.history_anchors ConnectorCapability.history_local_anchors ConnectorCapability.inbox ConnectorCapability.inbox_visibility
+schema/extension/connector.schema.json ConnectorCapability.items ConnectorCapability.login ConnectorCapability.machines ConnectorCapability.meta ConnectorCapability.options ConnectorCapability.outbound_send
+schema/extension/connector.schema.json ConnectorCapability.recall ConnectorCapability.settle ConnectorCapability.snapshot ConnectorCapability.status ConnectorCapability.threads ConnectorCapability.tools
+schema/extension/connector.schema.json rpc:hub.connector.actions.describe rpc:hub.connector.actions.do rpc:hub.connector.actions.list rpc:hub.connector.archive.changes rpc:hub.connector.archive.history rpc:hub.connector.archive.media
+schema/extension/connector.schema.json rpc:hub.connector.auth.get rpc:hub.connector.auth.set rpc:hub.connector.catalog.call rpc:hub.connector.catalog.list rpc:hub.connector.group.append rpc:hub.connector.group.fallback
+schema/extension/connector.schema.json rpc:hub.connector.group.tool rpc:hub.connector.history.anchors rpc:hub.connector.history.chats rpc:hub.connector.inbox.collect rpc:hub.connector.inbox.reply rpc:hub.connector.inbox.settle
+schema/extension/connector.schema.json rpc:hub.connector.items.doc_title rpc:hub.connector.items.list rpc:hub.connector.login.step rpc:hub.connector.logout rpc:hub.connector.machines.online rpc:hub.connector.manifest
+schema/extension/connector.schema.json rpc:hub.connector.options.get rpc:hub.connector.options.set rpc:hub.connector.outbound.prepare rpc:hub.connector.outbound.send rpc:hub.connector.recall rpc:hub.connector.recall.can
+schema/extension/connector.schema.json rpc:hub.connector.recall.do rpc:hub.connector.snapshot.get rpc:hub.connector.status rpc:hub.connector.thread.media rpc:hub.connector.thread.page rpc:hub.connector.tools.call
+schema/extension/connector.schema.json rpc:hub.connector.tools.list rpc:program.connector.archive.chats rpc:program.connector.credentials.gh_token rpc:program.connector.items.put rpc:program.connector.posts.comments rpc:program.connector.posts.pending
+schema/extension/connector.schema.json rpc:program.connector.posts.put rpc:program.connector.secrets.delete rpc:program.connector.secrets.load rpc:program.connector.secrets.save rpc:program.sent.record
+schema/extension/device_relay.schema.json rpc:program.device.relay.call rpc:program.device.relay.cancel rpc:program.device.relay.devices
+schema/extension/inbox_scope.schema.json rpc:hub.inbox_scope.channels rpc:hub.inbox_scope.list
+schema/extension/kb.schema.json rpc:program.kb.ack_recording_audio rpc:program.kb.day rpc:program.kb.get rpc:program.kb.import_checkpoint rpc:program.kb.list rpc:program.kb.owner
+schema/extension/kb.schema.json rpc:program.kb.put_doc rpc:program.kb.put_recording rpc:program.kb.put_speaker_turns rpc:program.kb.read_recording_audio rpc:program.kb.recent rpc:program.kb.regenerate_recap
+schema/extension/kb.schema.json rpc:program.kb.search rpc:program.kb.sent_markers rpc:program.kb.update
+schema/extension/machines.schema.json rpc:program.machines.pair_link rpc:program.machines.status rpc:program.machines.usage_snapshot
+schema/extension/manifest.schema.json BrowserPermission.sites ChannelCapabilities.asks ChannelCapabilities.files_in ChannelCapabilities.format ChannelCapabilities.images_in ChannelCapabilities.images_out
+schema/extension/manifest.schema.json ChannelCapabilities.max_text ChannelCapabilities.progress ChannelCapabilities.push ChannelCapabilities.reply_only ChannelCapabilities.threads ChannelCapabilities.typing
+schema/extension/manifest.schema.json ChannelCapabilities.voice_in CodeIntelCapability.call_hierarchy CodeIntelCapability.definition CodeIntelCapability.hover CodeIntelCapability.implementation CodeIntelCapability.references
+schema/extension/manifest.schema.json CodeIntelCapability.symbols CodeIntelCapability.workspace_symbols Contributes.agent_filters Contributes.agent_sources Contributes.api Contributes.assistant
+schema/extension/manifest.schema.json Contributes.auth_relay Contributes.browser Contributes.channel Contributes.cloud_hosts Contributes.code_intelligence Contributes.computer
+schema/extension/manifest.schema.json Contributes.connectors Contributes.disk_offload Contributes.error_reports Contributes.events Contributes.inbox_scopes Contributes.iphone
+schema/extension/manifest.schema.json Contributes.lark_token_providers Contributes.looks Contributes.mcp_servers Contributes.mcp_tools Contributes.meeting_audio Contributes.memory_sources
+schema/extension/manifest.schema.json Contributes.messaging Contributes.model_channels Contributes.notification_categories Contributes.prompt_sections Contributes.prompts Contributes.providers
+schema/extension/manifest.schema.json Contributes.quota Contributes.repository_providers Contributes.routine_facts Contributes.schedules Contributes.secret_providers Contributes.shortcuts
+schema/extension/manifest.schema.json Contributes.skills Contributes.speech Contributes.text_lookup Contributes.themes Contributes.track_kinds Contributes.transcription
+schema/extension/manifest.schema.json Contributes.triage_templates Contributes.tunnels Contributes.ui Contributes.usage Contributes.voice Contributes.web_shells
+schema/extension/manifest.schema.json Contributes.web_surfaces NodePermissions.files NodePermissions.macos_privacy NodePermissions.network Permissions.agent_runtimes Permissions.auth_relay
+schema/extension/manifest.schema.json Permissions.browser Permissions.error_reports Permissions.gh_login Permissions.hub Permissions.hub_api Permissions.launcher_keys
+schema/extension/manifest.schema.json Permissions.meeting_audio Permissions.network Permissions.routine_facts Permissions.secrets Permissions.storage Permissions.usage_gateways
+schema/extension/manifest.schema.json RepositoryCapability.pr_status SecretsPermission.keys StoragePermission.blobs StoragePermission.keys StoragePermission.patterns StoragePermission.queues
+schema/extension/mcp_tools.schema.json rpc:hub.mcp_tools.call rpc:hub.mcp_tools.describe rpc:hub.mcp_tools.do rpc:program.review.run
+schema/extension/memory.schema.json rpc:hub.memory.entries
+schema/extension/messaging.schema.json MessagingCapability.accounts MessagingCapability.attachment_replies MessagingCapability.attachments MessagingCapability.chat_pins MessagingCapability.doc_comments MessagingCapability.documents
+schema/extension/messaging.schema.json MessagingCapability.edit_history MessagingCapability.mentions MessagingCapability.pinned MessagingCapability.posts MessagingCapability.profiles MessagingCapability.reactions
+schema/extension/messaging.schema.json MessagingCapability.read MessagingCapability.read_only MessagingCapability.read_receipts MessagingCapability.send MessagingCapability.threads MessagingCapability.topics
+schema/extension/messaging.schema.json MessagingCapability.translation MessagingCapability.url_previews
+schema/extension/model_channel.schema.json rpc:hub.model_channel.describe
+schema/extension/models.schema.json rpc:program.model.complete
+schema/extension/offload.schema.json rpc:hub.offload.cancel rpc:hub.offload.inventory rpc:hub.offload.job rpc:hub.offload.run
+schema/extension/protocol.schema.json HubCapability.appointment_calls HubCapability.appointments HubCapability.assistant_session_places HubCapability.inbox_group HubCapability.inbox_group_state HubCapability.memory_applicability
+schema/extension/protocol.schema.json HubCapability.memory_applicability_reincluded HubCapability.model_cache_system HubCapability.model_candidate_effort HubCapability.release_entities HubCapability.style_cards HubCapability.tool_images
+schema/extension/protocol.schema.json HubCapability.tool_views rpc:hub.lark_tokens.endpoint rpc:hub.lark_tokens.tenant rpc:hub.lark_tokens.user rpc:hub.ui.query
+schema/extension/repository.schema.json rpc:hub.repo.check rpc:hub.repo.describe rpc:hub.repo.link rpc:hub.repo.parse rpc:hub.repo.pr_status
+schema/extension/routine.schema.json rpc:hub.routine_facts.collect
+schema/extension/schedule.schema.json rpc:hub.schedule.run
+schema/extension/secrets.schema.json rpc:program.secrets.delete rpc:program.secrets.get rpc:program.secrets.list rpc:program.secrets.put
+schema/extension/storage.schema.json rpc:program.storage.blob.create rpc:program.storage.blob.delete rpc:program.storage.blob.finish rpc:program.storage.blob.read rpc:program.storage.blob.write rpc:program.storage.get
+schema/extension/storage.schema.json rpc:program.storage.list rpc:program.storage.queue.ack rpc:program.storage.queue.claim rpc:program.storage.queue.enqueue rpc:program.storage.queue.forget rpc:program.storage.queue.list
+schema/extension/storage.schema.json rpc:program.storage.queue.renew rpc:program.storage.queue.retry rpc:program.storage.request rpc:program.storage.transaction
+schema/extension/stream.schema.json UIStreamCapability.components UIStreamCapability.protocol
+schema/extension/style.schema.json rpc:program.style.current rpc:program.style.proposal rpc:program.style.propose rpc:program.style.resolve
+schema/extension/transcription.schema.json rpc:program.transcription.audio rpc:program.transcription.cancel rpc:program.transcription.finish rpc:program.transcription.start
+sdk/go/ext/appointments.go sdk:ext.Hub.AppointmentsAvailability sdk:ext.Hub.AppointmentsBook sdk:ext.Hub.AppointmentsCancel sdk:ext.Hub.AppointmentsFinish sdk:ext.Hub.AppointmentsRing sdk:ext.Hub.AppointmentsStatus
+sdk/go/ext/auth.go sdk:ext.Auth.Logout sdk:ext.Auth.Status sdk:ext.Auth.Step sdk:ext.AuthWithParams.Auth sdk:ext.AuthWithParams.StepParams sdk:ext.Hub.AuthChanged
+sdk/go/ext/calls.go sdk:ext.Hub.APIBroadcast sdk:ext.Hub.ActivityRead sdk:ext.Hub.ArchivedChats sdk:ext.Hub.AssistantConversations sdk:ext.Hub.AssistantDataStatus sdk:ext.Hub.AssistantEvent
+sdk/go/ext/calls.go sdk:ext.Hub.AssistantMemory sdk:ext.Hub.AssistantMessages sdk:ext.Hub.AssistantSessionPlaces sdk:ext.Hub.BrowserMachines sdk:ext.Hub.BrowserRun sdk:ext.Hub.ChannelReceive
+sdk/go/ext/calls.go sdk:ext.Hub.ChannelStatus sdk:ext.Hub.ConnectorChanged sdk:ext.Hub.DeleteSecret sdk:ext.Hub.DeviceRelayCall sdk:ext.Hub.DeviceRelayCancel sdk:ext.Hub.DeviceRelayDevices
+sdk/go/ext/calls.go sdk:ext.Hub.GhToken sdk:ext.Hub.KBAckRecordingAudio sdk:ext.Hub.KBDay sdk:ext.Hub.KBGet sdk:ext.Hub.KBImportCheckpoint sdk:ext.Hub.KBList
+sdk/go/ext/calls.go sdk:ext.Hub.KBOwner sdk:ext.Hub.KBPutDoc sdk:ext.Hub.KBPutRecording sdk:ext.Hub.KBPutSpeakerTurns sdk:ext.Hub.KBReadRecordingAudio sdk:ext.Hub.KBRecent
+sdk/go/ext/calls.go sdk:ext.Hub.KBRegenerateRecap sdk:ext.Hub.KBSearch sdk:ext.Hub.KBSentMarkers sdk:ext.Hub.KBUpdate sdk:ext.Hub.LoadSecret sdk:ext.Hub.MachineUsageSnapshot
+sdk/go/ext/calls.go sdk:ext.Hub.MachinesPairLink sdk:ext.Hub.MachinesStatus sdk:ext.Hub.ModelComplete sdk:ext.Hub.PendingPosts sdk:ext.Hub.PutComments sdk:ext.Hub.PutItems
+sdk/go/ext/calls.go sdk:ext.Hub.PutPosts sdk:ext.Hub.RecordSent sdk:ext.Hub.RunReview sdk:ext.Hub.SaveSecret
+sdk/go/ext/ext.go sdk:ext.Hub.Badge sdk:ext.Hub.Busy sdk:ext.Hub.Call sdk:ext.Hub.Invalidate sdk:ext.Hub.Notify sdk:ext.Program.HTTP
+sdk/go/ext/ext.go sdk:ext.Program.ID sdk:ext.Program.InboxScopes sdk:ext.Program.Init sdk:ext.Program.Manifest sdk:ext.Program.ModelChannels sdk:ext.Program.Namespaces
+sdk/go/ext/ext.go sdk:ext.Program.RoutineFacts sdk:ext.Program.Schedules sdk:ext.Program.Shortcuts sdk:ext.Program.UI sdk:ext.Program.Version
+sdk/go/ext/ext.go sdk:ext.Init.Config sdk:ext.Init.Info sdk:ext.Init.On
+sdk/go/ext/hub_http.go sdk:ext.Hub.HTTPClient sdk:ext.Hub.RuntimeInfo sdk:ext.HubHTTPClient.CreateDirection sdk:ext.HubHTTPClient.CreateTodo sdk:ext.HubHTTPClient.DeleteTodoExternalRun sdk:ext.HubHTTPClient.GetDecision
+sdk/go/ext/hub_http.go sdk:ext.HubHTTPClient.GetTodo sdk:ext.HubHTTPClient.ListLeaders sdk:ext.HubHTTPClient.ListTodos sdk:ext.HubHTTPClient.PutTodoExternalRun sdk:ext.HubHTTPClient.RaiseDecision sdk:ext.HubHTTPClient.RecordTodoOutcome
+sdk/go/ext/hub_http.go sdk:ext.HubHTTPClient.ReportDirectionProgress sdk:ext.HubHTTPClient.SendNotify sdk:ext.HubHTTPClient.SendOccurrence sdk:ext.HubHTTPClient.UpdateTodo sdk:ext.HubHTTPClient.WithdrawDecision
+sdk/go/ext/hub_http.go sdk:ext.Init.HubHTTPClient
+sdk/go/ext/messaging.go sdk:ext.Hub.MessagingChanged sdk:ext.MessagingAccountsProvider.Accounts sdk:ext.MessagingChatOpener.OpenChat sdk:ext.MessagingIdentityProvider.Me sdk:ext.MessagingMediaProvider.ServeMedia sdk:ext.MessagingMembersProvider.Members
+sdk/go/ext/messaging.go sdk:ext.MessagingPinnedProvider.Pinned sdk:ext.MessagingProfileProvider.Profile sdk:ext.MessagingProvider.Conversations sdk:ext.MessagingProvider.Messages sdk:ext.MessagingProvider.Status sdk:ext.MessagingReadReporter.MarkRead
+sdk/go/ext/messaging.go sdk:ext.MessagingSender.Send
+sdk/go/ext/model_channel.go sdk:ext.Hub.ModelChannelChanged
+sdk/go/ext/secrets.go sdk:ext.Hub.Secrets sdk:ext.Secrets.Delete sdk:ext.Secrets.Get sdk:ext.Secrets.List sdk:ext.Secrets.Put sdk:ext.Secrets.PutIfAbsent
+sdk/go/ext/source_todos.go sdk:ext.HubHTTPClient.CreateSourceTodo sdk:ext.HubHTTPClient.GetTodoConfirmation sdk:ext.HubHTTPClient.RequestTodoConfirmation
+sdk/go/ext/storage.go sdk:ext.Hub.StorageBlobCreate sdk:ext.Hub.StorageBlobDelete sdk:ext.Hub.StorageBlobFinish sdk:ext.Hub.StorageBlobRead sdk:ext.Hub.StorageBlobWrite sdk:ext.Hub.StorageGet
+sdk/go/ext/storage.go sdk:ext.Hub.StorageList sdk:ext.Hub.StorageQueueAck sdk:ext.Hub.StorageQueueClaim sdk:ext.Hub.StorageQueueEnqueue sdk:ext.Hub.StorageQueueForget sdk:ext.Hub.StorageQueueList
+sdk/go/ext/storage.go sdk:ext.Hub.StorageQueueRenew sdk:ext.Hub.StorageQueueRetry sdk:ext.Hub.StorageRequest sdk:ext.Hub.StorageTransaction
+sdk/go/ext/transcription.go sdk:ext.Hub.TranscriptionAudio sdk:ext.Hub.TranscriptionCancel sdk:ext.Hub.TranscriptionFinish sdk:ext.Hub.TranscriptionStart sdk:ext.Transcribe
+sdk/go/mailwire/service.go sdk:mailwire.Archive.Cursor sdk:mailwire.Archive.GetMessage sdk:mailwire.Archive.ReadFolder sdk:mailwire.Records.MailAccounts sdk:mailwire.Records.ReplaceMailAccounts
+server/internal/extension/scopes.go scope:activity.read: scope:device.relay: scope:extensions.call:
+server/internal/extension/scopes.go scope:activity.read:agent_conclusions scope:activity.read:chat_days scope:activity.read:meeting_minutes scope:activity.read:owner_activity scope:activity.read:owner_agent_words scope:activity.read:owner_words
+server/internal/extension/scopes.go scope:activity.read:project_activity scope:agents.archive_idle scope:agents.attention scope:agents.control scope:agents.permission_mode scope:agents.read
+server/internal/extension/scopes.go scope:appointments.call scope:appointments.manage scope:appointments.read scope:assistant.ask scope:assistant.dispatch_policy scope:assistant.entries.read
+server/internal/extension/scopes.go scope:assistant.entries.write scope:assistant.events scope:assistant.memory.read scope:assistant.read scope:assistant.start_defaults scope:bots.feishu.handoff
+server/internal/extension/scopes.go scope:bots.feishu.identity scope:browser.run scope:conversations.quiet_write scope:decisions.raise scope:dispatch.guard scope:health.archive.read
+server/internal/extension/scopes.go scope:inbox.read scope:inbox.write scope:kb.ack_recording_audio scope:kb.import_status scope:kb.put_speaker_turns scope:kb.read
+server/internal/extension/scopes.go scope:kb.read_recording_audio scope:kb.regenerate_recap scope:kb.write scope:lark.messages.read scope:launchers.read scope:leaders.read
+server/internal/extension/scopes.go scope:leaders.write scope:machines.pair scope:machines.read scope:machines.usage.read scope:market.refresh_own scope:models
+server/internal/extension/scopes.go scope:notify scope:push.grading scope:review.run scope:sent.read scope:spaces scope:speech.provide
+server/internal/extension/scopes.go scope:style.read scope:style.write scope:tasks.plan scope:tasks.schedule scope:todos.read scope:todos.write
+server/internal/extension/scopes.go scope:transcription
+server/internal/extmgr/extensions.go rpc:program.cli.call rpc:program.gateway.http rpc:program.gateway.launchers rpc:program.gateway.open rpc:program.hub.context rpc:program.nodes.call
+server/internal/extmgr/extensions.go rpc:program.notify.compat rpc:program.quota.http rpc:program.usage.gateway_accounts rpc:program.usage.http

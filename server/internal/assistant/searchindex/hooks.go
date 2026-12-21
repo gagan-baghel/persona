@@ -2,6 +2,7 @@ package searchindex
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -41,7 +42,11 @@ func (c *Component) SweepIndex(ctx context.Context) time.Duration { return c.sea
 // ReadIntoIndex reads conversation cs after cur into store, as a sweep does, and says how far it read and whether it
 // reached the end.
 func (c *Component) ReadIntoIndex(ctx context.Context, store searchStore, cs proto.Session, cur searchCursor, backfill bool) (searchCursor, bool, error) {
-	return c.searchRead(ctx, store, cs, cur, backfill)
+	next, done, err := c.searchRead(ctx, store, cs, cur, backfill)
+	if errors.Is(err, errSearchYielded) || errors.Is(err, errSearchBudget) {
+		return next, false, nil
+	}
+	return next, done, err
 }
 
 // AnswerQuery is the search for q with the route's default limit, before the answer's deletion check.
@@ -89,14 +94,6 @@ func (c *Component) RetryIndexAt(machine, session string, at time.Time) {
 	defer c.search.mu.Unlock()
 	c.search.init()
 	c.search.retry[searchKey{machine, session}] = at
-}
-
-// RetryIndexOf is when machine's conversation session is read again after a failed read; false when it does not wait.
-func (c *Component) RetryIndexOf(machine, session string) (time.Time, bool) {
-	c.search.mu.Lock()
-	defer c.search.mu.Unlock()
-	at, ok := c.search.retry[searchKey{machine, session}]
-	return at, ok
 }
 
 // ClearIndexRetries lets every conversation whose read failed be read again at the next sweep.

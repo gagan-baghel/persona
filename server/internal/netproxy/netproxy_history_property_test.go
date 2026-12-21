@@ -49,18 +49,16 @@ func TestNetproxyHistory(t *testing.T) {
 	})
 	t.Run("NETPROXY-ENVIRONMENT", func(t *testing.T) { // b203d210510b
 		clearProxyEnv(t)
-		t.Setenv("https_proxy", "http://lower.example:81")
 		t.Setenv("HTTP_PROXY", "http://plain.example:82")
 		rng := rand.New(rand.NewPCG(0x5486fd2784814ed9, 1))
 		for i := 0; i < 12; i++ {
 			upper := i%2 == 0
-			https := "lower.example:81"
+			https, upperProxy := "lower.example:81", ""
 			if upper {
 				https = "upper.example:83"
-				t.Setenv("HTTPS_PROXY", "http://"+https)
-			} else {
-				t.Setenv("HTTPS_PROXY", "")
+				upperProxy = "http://" + https
 			}
+			setProxyVar(t, "HTTPS_PROXY", upperProxy, "http://lower.example:81")
 			rule := []string{".example.test,192.0.2.0/24", "*", "site.example.test:8443"}[i%3]
 			t.Setenv("NO_PROXY", rule)
 			for _, override := range []string{"", "http://explicit.example:84"} {

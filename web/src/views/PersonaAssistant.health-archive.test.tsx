@@ -12,7 +12,7 @@ import { getState, reset, upsertSession } from "../lib/store";
 import type { Session } from "../lib/types";
 import { registerModule, resetModulesForTest } from "../core/module-host";
 import { setModuleSwitchedOff } from "../core/module-switch";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -22,7 +22,7 @@ vi.hoisted(() => {
     IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } },
   });
 });
-vi.mock("./chat/ChatView", () => ({
+vi.mock("./shell/chat/ChatView", () => ({
   ChatView: (p: { mid: string; sid: string; landAt?: string }) => <div data-chat={`${p.mid}/${p.sid}`} data-at={p.landAt ?? ""} />,
 }));
 vi.mock("./assistant/Readiness", () => ({

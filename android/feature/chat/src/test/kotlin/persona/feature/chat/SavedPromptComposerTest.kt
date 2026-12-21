@@ -114,10 +114,10 @@ class SavedPromptComposerTest {
         val stale = compose.onNodeWithContentDescription("Fill draft with Review").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         compose.runOnIdle {
             AssistantManagerChoice.pick("personal")
-            stale()
+            val _ = stale()
             assertEquals("", state.value.text)
             AssistantManagerChoice.pick("work")
-            stale()
+            val _ = stale()
             assertEquals("", state.value.text)
         }
     }

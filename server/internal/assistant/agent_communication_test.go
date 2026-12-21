@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -306,26 +305,13 @@ func TestAgentCommunicationCannotIssueItsOwnGrant(t *testing.T) {
 	}
 }
 
-// communicationAuditBoundaryStore advances authorization state after persistence,
-// exercising the exact boundary between recording an attempt and contacting transport.
-type communicationAuditBoundaryStore struct {
-	*outboundMemoryStore
-	afterRecord func() error
-}
-
-func (st *communicationAuditBoundaryStore) RecordSentAsUser(ctx context.Context, row db.SentAsUser) (int64, error) {
-	id, err := st.outboundMemoryStore.RecordSentAsUser(ctx, row)
-	if err == nil {
-		err = st.afterRecord()
-	}
-	return id, err
-}
-
 func TestAgentCommunicationRechecksAfterAudit(t *testing.T) {
 	for _, change := range []string{"expired", "revoked", "disabled"} {
 		t.Run(change, func(t *testing.T) {
 			h, st, c, g := communicationFixture(t)
-			boundary := &communicationAuditBoundaryStore{outboundMemoryStore: st, afterRecord: func() error {
+			// The store advances authorization state after persistence, exercising the exact boundary between
+			// recording an attempt and contacting transport.
+			st.afterRecord = func() error {
 				switch change {
 				case "expired":
 					g.Messages.Delegation.ExpiresAt = time.Now().Add(-time.Second)
@@ -335,8 +321,8 @@ func TestAgentCommunicationRechecksAfterAudit(t *testing.T) {
 				default:
 					return st.PutSetting(t.Context(), agentCommunicationKey, false)
 				}
-			}}
-			h.Service.setStore(func() Store { return boundary })
+			}
+			h.Service.setStore(func() Store { return st })
 			_, err := communicationSend(t, h, "oc_example_dm", "audit-boundary-"+change)
 			if err == nil || !strings.Contains(err.Error(), change) || len(c.sentList()) != 0 {
 				t.Fatalf("authorization %s after audit: err=%v sent=%d", change, err, len(c.sentList()))

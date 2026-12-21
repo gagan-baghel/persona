@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -84,7 +83,7 @@ func TestModesLauncher(t *testing.T) {
 }
 
 // The user's message that carries out a launcher switch (apply_switch) goes to the node's session.send with the flag;
-// the hub waits for it longer than the node can take (switchSendWait).
+// the hub waits for it longer than the node can take (clientop.SendWait).
 func TestSendMessagePassesApplySwitch(t *testing.T) {
 	h := newTestHub(t)
 	var got map[string]any
@@ -98,25 +97,7 @@ func TestSendMessagePassesApplySwitch(t *testing.T) {
 	if w.Code != http.StatusOK || got["apply_switch"] != true || got["text"] != "hello" {
 		t.Fatalf("%d %s; node got %v", w.Code, w.Body, got)
 	}
-	if switchSendWait < 8*time.Minute {
-		t.Errorf("the hub waits %v, less than the node's checks (1 min), handoff and switch to the other engine (5½ min) with a margin", switchSendWait)
-	}
-	for _, tc := range []struct {
-		p    map[string]any
-		s    proto.Session
-		want time.Duration
-	}{
-		{map[string]any{"text": "hi"}, proto.Session{Status: proto.StatusIdle}, 90 * time.Second},
-		{map[string]any{"text": "hi"}, proto.Session{Status: proto.StatusOffline}, 5 * time.Minute},
-		{map[string]any{"text": "continue"}, proto.Session{Agent: "claude", Status: proto.StatusIdle, PaneID: "p1"}, proto.LauncherRefreshSendWait},
-		{map[string]any{"text": "continue"}, proto.Session{Agent: "codex", Status: proto.StatusIdle, PaneID: "p1"}, 90 * time.Second},
-		// a switch picked a moment ago, not on the cached row yet: the request says so
-		{map[string]any{"text": "hi", "apply_switch": true}, proto.Session{Status: proto.StatusIdle}, switchSendWait},
-	} {
-		if got := sendWait(tc.p, tc.s); got != tc.want {
-			t.Errorf("sendWait(%v, %s) = %v, want %v", tc.p, tc.s.Status, got, tc.want)
-		}
-	}
+
 }
 
 // A node without engine_switch (#5054) refuses a pick of the other engine's launcher in its own words, which read as if

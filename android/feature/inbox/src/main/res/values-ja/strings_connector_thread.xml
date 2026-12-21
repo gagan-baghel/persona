@@ -3,8 +3,8 @@
     <!-- Inbox › a connector's conversation (ConnectorThread.kt) -->
     <string name="inbox_connector_thread_failed">この会話を読み込めません：%1$s</string>
     <string name="inbox_connector_older">以前のメッセージを読み込む</string>
-    <string name="inbox_connector_older_failed">以前のメッセージを読み込めません：%1$s</string>
-    <string name="inbox_connector_empty">まだメッセージはありません</string>
+    <string name="inbox_connector_older_failed">以前のメッセージを読み込めませんでした：%1$s</string>
+    <string name="inbox_connector_empty">メッセージはまだありません</string>
     <string name="inbox_connector_read_only">この会話はここでは閲覧のみで、返信できません</string>
     <string name="inbox_connector_quote_jump">引用されたメッセージへ移動：%1$s</string>
     <string name="inbox_connector_quote_not_found">引用されたメッセージは最近のページにありません</string>
@@ -20,7 +20,7 @@
     <string name="inbox_connector_sent">送信しました</string>
     <string name="inbox_connector_sent_note">送信しました：%1$s</string>
     <string name="inbox_connector_declined">送信されませんでした（未承認）：%1$s</string>
-    <string name="inbox_connector_failed">送信できません：%1$s</string>
+    <string name="inbox_connector_failed">送信できませんでした：%1$s</string>
     <string name="inbox_connector_media_image">画像</string>
     <string name="inbox_connector_media_sticker">スタンプ</string>
     <string name="inbox_connector_media_video">動画</string>

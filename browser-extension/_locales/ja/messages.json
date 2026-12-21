@@ -47,6 +47,12 @@
   "errorSessionExpired": {
     "message": "サインインが失効または取り消されました。Persona拡張アイコンから再度サインインしてください。"
   },
+  "errorUpdateExtension": {
+    "message": "Persona のブラウザ拡張機能を更新してください。"
+  },
+  "errorUpdateServer": {
+    "message": "Persona サーバーを更新してください。"
+  },
   "errorSendFailed": {
     "message": "送信できませんでした：$REASON$",
     "placeholders": {
@@ -125,19 +131,19 @@
     "message": "テキスト選択時にボタンを表示"
   },
   "popupToggleSelectionHint": {
-    "message": "オフにしても右クリックメニューからいつでも送信できます。"
+    "message": "オンにすると選択したテキストの横にボタンが表示されます。オフでもポップアップからコメントできます。"
   },
   "popupUrlRulesModeLabel": {
-    "message": "「Persona に質問」ボタンの表示範囲"
+    "message": "ページツールを使うサイト"
   },
   "popupUrlRulesModeBlacklist": {
-    "message": "ブロックしたサイト以外のすべてのページ"
+    "message": "ブロックしたサイト以外"
   },
   "popupUrlRulesModeWhitelist": {
-    "message": "許可したサイトでのみ表示"
+    "message": "許可したサイトのみ"
   },
   "popupUrlRulesListLabel": {
-    "message": "1 行につき 1 件のドメインまたはワイルドカード"
+    "message": "ドメインまたはワイルドカードを 1 行に 1 件"
   },
   "popupUrlRulesHint": {
     "message": "例: example.com、*.example.com/*、https://news.site.org/article/*。連携中の Persona アドレスは常にブロックされます。Persona Web には独自の選択コメントがあり、2 つの吹き出しが重なるのを防ぐためです。"
@@ -162,6 +168,14 @@
   },
   "popupSignOutAnyway": {
     "message": "ローカルのみ解除"
+  },
+  "popupSignOutUpgrade": {
+    "message": "$UPDATE$ローカルでサインアウトした後、「設定 › デバイス」からこのサインインを取り消せます。",
+    "placeholders": {
+      "update": {
+        "content": "$1"
+      }
+    }
   },
   "popupSignOutRevokeFailed": {
     "message": "Personaに接続できず認証を取り消せませんでした（$REASON$）。ローカルで解除した後、「設定 › デバイス」から取り消せます。",
@@ -205,7 +219,7 @@
     "message": "現在のサイトでオフ"
   },
   "commandTogglePersona": {
-    "message": "このサイトで Persona をオン/オフ"
+    "message": "選択ボタンの表示を切り替える"
   },
   "commandAnnotatePage": {
     "message": "このページの要素を選択して注釈"
@@ -214,7 +228,7 @@
     "message": "このページの要素を選択"
   },
   "popupPickElementCtaHint": {
-    "message": "ホバーで強調、矢印キーで DOM ツリーを移動してメモを追加"
+    "message": "要素や範囲を選んでメモを追加できます。"
   },
   "popupPickElementReloadRetry": {
     "message": "ページを再読み込みして再試行"
@@ -226,13 +240,13 @@
     "message": "このサイトでは Persona がオフになっています。"
   },
   "popupPickElementDisabledHint": {
-    "message": "先に下の「要素ピッカーと注釈」をオンにしてください。"
+    "message": "「ページツールとショートカット」で要素ピッカーをオンにしてください。"
   },
   "popupPickElementNoTab": {
     "message": "アクティブな Web ページが見つかりません。"
   },
   "popupPickElementUnsupportedPage": {
-    "message": "通常の http(s) の Web ページでお試しください。"
+    "message": "通常のウェブページでお試しください。"
   },
   "annotationBlockedSiteToast": {
     "message": "このサイトでは Persona がオフです"
@@ -244,10 +258,10 @@
     "message": "要素ピッカーと注釈"
   },
   "popupToggleAnnotateHint": {
-    "message": "オフにするとピッカーの入口を消し、このプロファイルではショートカットも無視します。"
+    "message": "オンにするとここやコメント欄から要素を選べます。オフにすると選択を終了し、ピッカーを非表示にします。"
   },
   "popupInPageHotkeysHint": {
-    "message": "Dia などのブラウザがショートカットを配信しない場合に、上のキーを Web ページ上でも検出します。実際の割り当てに追従し、初期値はピッカーが ⌘/Ctrl+Shift+E です。サイトと衝突する場合はオフにしてください。"
+    "message": "選択ボタンの表示を切り替えたり、有効なピッカーを起動したりできます。オフにすると両方のキー操作を無視します。"
   },
   "popoverPickElement": {
     "message": "代わりに要素を選択"
@@ -268,7 +282,7 @@
     "message": "ブラウザがコマンドを未割り当てでも、Persona は Web ページ上でこのキーを直接検出します。グローバルに割り当てるには「ショートカットを変更」をクリック。"
   },
   "popupShortcutHint": {
-    "message": "chrome://extensions/shortcuts を開きます。Mac では Ctrl の代わりに ⌘ を使います。"
+    "message": "ブラウザで未設定の場合はページ上で上記のキーを使えます。Mac では Ctrl の代わりに ⌘ を使います。"
   },
   "annotationInspectHint": {
     "message": "クリックで要素を選択 · ↑ 親 ↓ 子 ← → 兄弟 · Shift+クリックで複数選択 · Enter で注釈"
@@ -392,5 +406,17 @@
   },
   "errorSendUncertain": {
     "message": "送信を確認できませんでした。再試行すると、送信先を変更せず同じ送信を確認します。"
+  },
+  "popupCommentSelection": {
+    "message": "選択したテキストにコメント"
+  },
+  "popupPageTools": {
+    "message": "ページツールとショートカット"
+  },
+  "popupToggleContextMenus": {
+    "message": "右クリックメニュー"
+  },
+  "popupToggleContextMenusHint": {
+    "message": "選択範囲へのコメントとサイトごとの無効化をメニューに追加します。オフにすると両方とも消えます。"
   }
 }

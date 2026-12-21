@@ -24,11 +24,11 @@ const MethodSessionsSearch = "sessions.search"
 var SessionsSearchMethod = buswire.Method[SessionsSearchParams, SessionsSearchReply]{Name: MethodSessionsSearch}
 
 // SessionsSearchParams is one content search of this node's own Agent sessions. Query is required and at most 200
-// runes (chatsearch.Words' own limit); Project and Harness narrow the search to sessions under one working
+// runes (searchtext.Words' own limit); Project and Harness narrow the search to sessions under one working
 // directory or one kind of Agent ("claude", "codex" or "codex_app"); Since narrows it to sessions whose newest
 // activity is no older than that time (a zero Since, left out, narrows nothing). IncludeTools additionally indexes tool names and redacted tool input/output
 // (never raw, see proto.RedactArgs); without it only the user's and the assistant's words are searched
-// (chatsearch.IndexText). Limit bounds how many sessions are returned (default 20, maximum 50) and BudgetMS bounds
+// (searchtext.IndexText). Limit bounds how many sessions are returned (default 20, maximum 50) and BudgetMS bounds
 // how long the node spends scanning before it answers partial (default 2500, maximum 5000).
 type SessionsSearchParams struct {
 	Query        string    `json:"query"`
@@ -83,7 +83,7 @@ const SearchHitTool SearchHitRole = "tool"
 // what session.items uses to land on the item; both are empty/0 for Segment "older" (a hit in a continued Codex
 // thread's earlier rollout file, which session.items cannot open directly: it opens a thread at its newest file,
 // docs/plans/plan-session-search.md "A continued Codex thread is one session"). Segment is otherwise "" for an
-// ordinary visible item. Snippet and Ranges come from chatsearch.Snippet, already redacted
+// ordinary visible item. Snippet and Ranges come from searchtext.Snippet, already redacted
 // (transcript.SanitizeShareText) and clipped; Ranges are UTF-16 offsets into Snippet, as the apps count them.
 type SearchHit struct {
 	ItemID  SearchItemID  `json:"item_id,omitempty"`

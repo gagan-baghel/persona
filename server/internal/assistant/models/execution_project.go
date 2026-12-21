@@ -143,7 +143,7 @@ func (c *Component) ProjectPick(ctx context.Context, sid, machine string, in pro
 	if runtime == "" && p.Launcher != "" {
 		runtime = c.LauncherAgent(WithUnhidden(ctx, p.Launcher), on, p.Launcher)
 	}
-	p.Spec.Model, p.Spec.Effort = c.normalizeAgyVariantOn(ctx, on, p.Launcher, runtime, p.Spec.Model, p.Spec.Effort, false)
+	p.Spec.Model, p.Spec.Effort = c.normalizeAgyVariantOn(ctx, on, p.Launcher, runtime, p.Spec.Model, p.Spec.Effort)
 	in.Launcher, in.Runtime, in.Channel, in.Model, in.Effort = p.Launcher, p.Spec.Runtime, p.Spec.Channel, p.Spec.Model, p.Spec.Effort
 	return in, nil
 }
@@ -166,7 +166,18 @@ func (c *Component) ProjectSwitchSpec(ctx context.Context, machine, launcher str
 		runtime = c.LauncherAgent(WithUnhidden(ctx, got.Launcher), machine, got.Launcher)
 	}
 	got.Spec.Effort = SanitizeSwitchEffort(runtime, got.Spec.Effort)
-	got.Spec.Model, got.Spec.Effort = c.normalizeAgyVariantOn(ctx, machine, got.Launcher, runtime, got.Spec.Model, got.Spec.Effort, true)
+	if isAgyRuntime(runtime) && got.Spec.Effort != "" && !ValidPickEffort(got.Spec.Effort) {
+		return launcher, spec, i18n.Err("assistant-models.err_effort_unsupported")
+	}
+	match, rows := c.agyVariantOn(ctx, machine, got.Launcher, runtime, got.Spec.Model, got.Spec.Effort, true)
+	switch {
+	case match.Matched:
+		got.Spec.Model, got.Spec.Effort = match.ConcreteModel, match.WireEffort
+	case match.EffortUnsupported:
+		return launcher, spec, i18n.Err("assistant-models.err_effort_unsupported")
+	case len(rows) > 0:
+		return launcher, spec, c.modelNotOfferedError(ctx, machine, got.Launcher, got.Spec.Model, availableAgentModelIDs(rows))
+	}
 	return got.Launcher, got.Spec, nil
 }
 
@@ -250,7 +261,7 @@ func (c *Component) WithExecTurn(ctx context.Context, p map[string]any, pick Mod
 	spec := proto.ExecutionSpec{Runtime: pick.Runtime, Channel: pick.Channel, Model: pick.Model, Effort: effort}
 	var out execOut
 	var ok bool
-	if spec.Runtime == "claude" && claudePickAlias(spec.Model) != "" && pick.MachineID != "" {
+	if pick.MachineID != "" && (spec.Runtime == "agy" || spec.Runtime == "claude" && claudePickAlias(spec.Model) != "") {
 		out, ok = c.ExecDecl(WithLauncherPurpose(ctx, "assistant")).ExecTurnOn(spec, pick.MachineID)
 	} else {
 		out, ok = c.execDeclStored(ctx).ExecTurnOf(spec)
@@ -424,7 +435,7 @@ func (c *Component) ProjectStartSpec(ctx context.Context, machine string, params
 	if err != nil {
 		return err
 	}
-	pick.Spec.Model, pick.Spec.Effort = c.normalizeAgyVariantOn(ctx, machine, pick.Launcher, pick.Spec.Runtime, pick.Spec.Model, pick.Spec.Effort, false)
+	pick.Spec.Model, pick.Spec.Effort = c.normalizeAgyVariantOn(ctx, machine, pick.Launcher, pick.Spec.Runtime, pick.Spec.Model, pick.Spec.Effort)
 	if reqLauncher, _ := params["require_launcher"].(bool); reqLauncher && launcher != "" {
 		if a, ok := d.Alias(launcher); ok && a.Spec.Runtime == pick.Spec.Runtime && a.Spec.Channel == pick.Spec.Channel {
 			pick.Launcher = launcher
@@ -455,7 +466,7 @@ func (c *Component) ProjectConversationStart(ctx context.Context, machine string
 	if err != nil {
 		return p, err
 	}
-	pick.Spec.Model, pick.Spec.Effort = c.normalizeAgyVariantOn(ctx, machine, pick.Launcher, pick.Spec.Runtime, pick.Spec.Model, pick.Spec.Effort, false)
+	pick.Spec.Model, pick.Spec.Effort = c.normalizeAgyVariantOn(ctx, machine, pick.Launcher, pick.Spec.Runtime, pick.Spec.Model, pick.Spec.Effort)
 	p.Launcher, p.Runtime, p.Channel = pick.Launcher, pick.Spec.Runtime, pick.Spec.Channel
 	p.Model, p.Effort = pick.Spec.Model, pick.Spec.Effort
 	p.RequireLauncher = true

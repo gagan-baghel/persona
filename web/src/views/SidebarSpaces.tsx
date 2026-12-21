@@ -11,7 +11,7 @@ import { Collapse, cx, Menu, SidebarFoldChevron, type MenuItem } from "../ui/ato
 import { Icon } from "../ui/icons";
 import { conversationTitle } from "./assistant/conversations";
 import { CURRENT_ROW, GroupCount, Section, type GoFn, type RegFn } from "./SidebarParts";
-import { NavRow, SessionRow } from "./SidebarRows";
+import { NavRow, SessionRow } from "./shell/navigation/SidebarRows";
 import { useSpaceConversations } from "./spaces/conversations";
 
 import { NAV_SIDEBAR_SPACES, type SidebarSpacesVariant } from "./sidebar-placements";
@@ -64,7 +64,7 @@ export function SidebarSpaces({ route, reg, hover, activeKey, go, onNavigate, va
     ];
     return (
       <div data-ui-placement={NAV_SIDEBAR_SPACES} data-ui-variant={variant} className="my-1 flex items-center">
-        {/* ui-placement-ok: renders compact sidebar-spaces trigger */}
+        {/* renders compact sidebar-spaces trigger */}
         <button
           type="button"
           data-sidebar-spaces-trigger

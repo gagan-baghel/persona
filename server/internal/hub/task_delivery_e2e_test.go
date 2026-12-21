@@ -53,18 +53,18 @@ func TestTaskDeliveryTrackingOverTheBus(t *testing.T) {
 	_ = os.WriteFile(key, []byte("k"), 0o600)
 	setManagerJSON(t, h, "inbox", map[string]any{"triage_ai": ai.Config{BaseURL: judge.URL, APIKeyFile: key, Model: "m"}})
 
-	n := newAssistantNode(t, h)
+	n, now := newAssistantNode(t, h), time.Now().UTC()
 	n.m.info.Home = "/home/me"
-	now := time.Now().UTC()
 	editSessions(n.m, func([]proto.Session) []proto.Session {
 		return []proto.Session{{SessionID: "main-1", Cwd: convDir, Title: "Persona", UpdatedAt: now},
 			{SessionID: "side-2", Cwd: convDir, Title: "Side chat", UpdatedAt: now.Add(-time.Minute)}}
 	})
-	n.known["main-1"], n.known["side-2"] = true, true
+	n.known["main-1"], n.known["side-2"], n.items = true, true, []proto.Item{{Role: "user", Kind: proto.KindText, Text: "Verify side delivery"}}
 	taskNode := connectTaskNode(t, h, "box")
 	taskNode.nextID = "agent-old-1"
-	// Leave the legacy switch off: a live side chat supervises its own dispatched work, never a new background stream.
 	if err := store.PutSetting(ctx, "assistant", assistant.Settings{MachineID: "server", Main: "main-1", Timezone: "Asia/Shanghai"}); err != nil {
+		t.Fatal(err)
+	} else if err := store.PutSetting(ctx, "assistant.origins", map[string]any{"side-2": map[string]any{"machine_id": "server", "origin": "user", "by": "start", "at": now}}); err != nil {
 		t.Fatal(err)
 	}
 	app := dialTestApp(t, h, srv)

@@ -48,6 +48,21 @@
     { "name": "phone_chat_pin_role_conflict", "value": "このチャットは現在ピン留めできません。" },
     { "name": "phone_chat_pin_archived", "value": "アーカイブを解除してからピン留めしてください。" },
     { "name": "phone_chat_not_a_direction", "value": "このチャットはすでにディレクションではありません。" },
-    { "name": "phone_chat_pins_unavailable", "value": "通常のチャットピン留めを使うにはハブを更新してください。" }
+    { "name": "phone_chat_pins_unavailable", "value": "通常のチャットピン留めを使うにはハブを更新してください。" },
+    { "name": "phone_all_chats_directions_only", "value": "方向のみ" },
+    { "name": "phone_chat_direction_settings", "value": "方向設定…" },
+    { "name": "phone_chat_direction_title", "value": "方向設定" },
+    { "name": "phone_chat_direction_standalone", "value": "独立したチャット" },
+    { "name": "phone_chat_direction_standalone_desc", "value": "方向にもせず、どの方向にも属さない通常のチャットとして扱います。" },
+    { "name": "phone_chat_direction_file_under", "value": "既存の方向にまとめる" },
+    { "name": "phone_chat_direction_file_under_desc", "value": "既存の方向の下に整理し、自動アーカイブを防ぎます。" },
+    { "name": "phone_chat_direction_search", "value": "方向を絞り込む" },
+    { "name": "phone_chat_direction_promote", "value": "独立した方向にする" },
+    { "name": "phone_chat_direction_promote_desc", "value": "このチャットを方向にし、独自のタスクと関連セッションを追跡します。" },
+    { "name": "phone_chat_direction_promote_confirm", "value": "方向にすると、このチャットが始めたタスクを単独で追跡し、既定でピン留めされます。方向を終了せずにいつでもピン留めを外せます。" },
+    { "name": "phone_chat_direction_active_title", "value": "現在の方向" },
+    { "name": "phone_chat_direction_active_desc", "value": "配下のタスクと関連セッションを監督しています。ピン留めの有無は方向に影響しません。" },
+    { "name": "phone_chat_direction_end_confirm", "value": "このチャットは方向ではなくなります。進行中のタスクはメインチャットの監督への引き継ぎを試みます。終了や削除はされず、現在のピン留め状態も維持されます。" },
+    { "name": "phone_chat_direction_none_available", "value": "進行中の方向はありません" }
   ]
 }

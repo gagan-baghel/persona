@@ -75,7 +75,7 @@ func (n *Node) ompOfflineCalls(ctx context.Context, method, id string, params js
 	case "session.send": // resumed in herdr, then the message goes there (ompresume.go)
 		// One resume at a time: a second send (a quick double tap, two phones) waits for the first and goes to the omp
 		// it started, rather than opening a second tab with another omp on the same session file.
-		release := n.recovery.lock(id)
+		release := n.execution().Recovery().Take(id)
 		defer release()
 		if r, owner, ok := n.runtimes.rowOf(id); ok && owner != nil && r.Status != proto.StatusOffline {
 			res, err, _ := n.runtimeHandle(ctx, owner, "session.send", params)

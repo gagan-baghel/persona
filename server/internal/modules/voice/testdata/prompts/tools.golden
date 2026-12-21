@@ -2,7 +2,7 @@
   {
     "type": "function",
     "name": "search_knowledge",
-    "description": "搜索用户的知识库（聊天记录归档、人、群、项目、文档、会议的摘要、录过的会的纪要）。返回匹配的行，按时间从新到旧。关键词用空格分开，每个词都要命中；用人名、项目名、群名这类具体的词。问以前开过的会（定了什么、谁做什么、还有什么没定）时给 kind=recordings，用会的标题或会上说过的词找。",
+    "description": "搜索用户的知识库（聊天记录归档、人、群、项目、文档、会议的摘要、录过的会的纪要）。按匹配程度从高到低返回条目，每条是 kind/id、名字和几行命中的内容，要看全文用 kb_get。关键词用空格分开；用人名、项目名、群名这类具体的词。问以前开过的会（定了什么、谁做什么、还有什么没定）时给 kind=recordings，用会的标题或会上说过的词找。",
     "parameters": {
       "type": "object",
       "required": [
@@ -32,6 +32,61 @@
   },
   {
     "type": "function",
+    "name": "kb_get",
+    "description": "Read one knowledge base entry in full (a person, project, group chat, document, meeting, recorded meeting or topic) by the kind and id a search_knowledge result names (\"kind/id\" before its name). Use it right after search_knowledge when the matching lines are not enough to answer. Only reads; nothing is changed or sent.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "projects",
+            "chats",
+            "people",
+            "docs",
+            "meetings",
+            "events",
+            "recordings",
+            "topics"
+          ],
+          "description": "The entry's kind, as the search result names it"
+        },
+        "id": {
+          "type": "string",
+          "description": "The entry's id, as the search result names it"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "name": "todo_list",
+    "description": "List the user's open to-dos, newest first: title, state and due time when set. Use it when the user asks what is on their list, what is due or what is still open, then answer in your own words. Only reads; to add, change or finish a to-do, hand it over with delegate_task.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Optional words a to-do's title should contain; omit for all open to-dos"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "name": "schedule_list",
+    "description": "List what Persona has scheduled for the user: upcoming follow-ups and reminders, soonest first, with when each runs. Use it when the user asks what is coming up or what Persona will remind them of. It is not the user's calendar: for meetings and events in the calendar, hand it over with delegate_task. Only reads.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "type": "function",
     "name": "list_agents",
     "description": "列出用户各台电脑上的编程 Agent（Claude Code / Codex）：在哪台机器、标题、状态（需要你处理 / 工作中 / 完成未看 / 空闲）、最后说的话。",
     "parameters": {
@@ -42,7 +97,7 @@
   {
     "type": "function",
     "name": "send_to_agent",
-    "description": "给某个 Agent 发一条消息（相当于用户在它的输入框里打字并回车）。只在用户明确要求时用；说清楚了发给谁、发什么就直接发，不复述、不等确认，拿不准发给哪个 Agent 就先问一句。machine_id 和 session_id 来自 list_agents。",
+    "description": "给某个 Agent 发一条消息（相当于用户在它的输入框里打字并回车）。活明显归某个 Agent（它的代码、仓库、电脑）就用，不必等用户点名；发给谁、发什么清楚了就直接发，不复述、不等确认，拿不准发给哪个 Agent 就先问一句。machine_id 和 session_id 来自 list_agents。",
     "parameters": {
       "type": "object",
       "required": [

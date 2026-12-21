@@ -532,7 +532,7 @@ func TestAssistantHostWidthOnlyShrinks(t *testing.T) {
 		t.Log("notice: " + n)
 	}
 	for _, f := range v.failures {
-		t.Error(f)
+		t.Error(guardDiagnostic(t.Name(), f, "Narrow the component Host interface"))
 	}
 }
 

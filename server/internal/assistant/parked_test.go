@@ -42,13 +42,13 @@ func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 		{"a waiting_on that is none of them", func(a map[string]any) { a["waiting_on"] = "later" }, "waiting_on ("},
 		{"an owner decision is not a park", func(a map[string]any) { a["waiting_on"] = parkOwnerPriority }, "owner_priority is an owner decision: use needs_user"},
 		{"an until that is no time", func(a map[string]any) { a["until"] = "soon" }, `until "soon": give a duration`},
-		{"an until past 30 days", func(a map[string]any) { a["until"] = "31d" }, "must be between 1 minute and 30 days"},
-		{"an until that passed", func(a map[string]any) { a["until"] = "2020-01-01T00:00:00Z" }, "must be between 1 minute and 30 days"},
+		{"an until past 14 days", func(a map[string]any) { a["until"] = "31d" }, "park_deadline_exceeded"},
+		{"an until that passed", func(a map[string]any) { a["until"] = "2020-01-01T00:00:00Z" }, "must be between 1 minute and 14 days"},
 	} {
 		args := waitingPark()
 		tc.drop(args)
 		_, err := reviewErr(s, todo.ID, args)
-		if err == nil || !strings.Contains(err.Error(), "parked is refused") || !strings.Contains(err.Error(), tc.want) {
+		if err == nil || !strings.Contains(err.Error(), tc.want) || (tc.want != "park_deadline_exceeded" && !strings.Contains(err.Error(), "parked is refused")) {
 			t.Errorf("%s: err = %v, want it to name %q", tc.name, err, tc.want)
 		}
 		if v := todoNow(s, todo.ID).Supervision; v.State != "" || len(v.Reviews) != 0 {
@@ -73,6 +73,60 @@ func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 	}
 	if v := todoNow(s, todo.ID).Supervision; v.State != "" || len(v.Reviews) != 0 {
 		t.Fatalf("another conversation's park changed the ledger: %+v", v)
+	}
+}
+
+func TestTaskReviewParkUnlistedHistory(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	f.setSessions("box")
+	id := todo.Agents[0].SessionID
+	f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
+		return map[string]any{"session_id": id, "stop_cause": proto.StopTaskCompleted}, nil
+	})
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err == nil || !strings.Contains(err.Error(), "cannot confirm") {
+		t.Fatalf("old info passed: %v", err)
+	}
+	f.answerNode("session.info", func(_ string, raw json.RawMessage) (any, error) {
+		if !strings.Contains(string(raw), `"check_stopped":true`) {
+			t.Error("missing stop request")
+		}
+		return map[string]any{"session_id": id, "confirmed_stopped": true}, nil
+	})
+	if s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("missing transcript settled a turn")
+	}
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatal(err)
+	}
+	cur := todoNow(s, todo.ID)
+	if cur.Supervision.parking() == nil || !cur.Agents[0].active() || len(s.stuckWatch(t.Context(), time.Now().Add(2*time.Hour), nil)) != 0 {
+		t.Fatal("park did not retain its Agent and silence the stuck watch")
+	}
+	if _, ok := allStoppedSignal(cur, []Todo{cur}, nil, time.Now().Add(time.Hour)); ok {
+		t.Fatal("parked task escalated")
+	}
+}
+
+func TestArchivedTurnStillNeedsNativeEnd(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	f.setSessions("box")
+	id := todo.Agents[0].SessionID
+	row := proto.Session{SessionID: id, Agent: "codex", SourceKind: "codex_history", Status: proto.StatusOffline, Rev: 14, UpdatedAt: time.Now(), Capabilities: &proto.SessionCapabilities{Read: true}}
+	f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
+		return map[string]any{"session_id": id, "confirmed_stopped": true, "stopped_history": row}, nil
+	})
+	f.setItems(proto.Item{Role: "assistant", Kind: proto.KindText, Text: "waiting for review"})
+	if s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("open history was judged")
+	}
+	row.Rev++
+	f.setItems(proto.Item{ID: "end", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "turn"}, TS: time.Now()})
+	if !s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("verified archive still holds settlement")
+	}
+	rows := s.stoppedHistory(t.Context(), todo, nil, nil)
+	if holders := taskSettleHolders(todo, rows, s.roundProofs(t.Context(), todo, rows).ProvenSet(rows), nil); holders != "" {
+		t.Fatal(holders)
 	}
 }
 
@@ -838,5 +892,28 @@ func exerciseParkRestoreTimeline(t *testing.T, s *Service, f *fakeHub, todo Todo
 	}
 	if due, ok := parkedDueSignal(cur, original.Until); !ok || due.Kind != sigParkedDue || due.Key != parkDueKey(original) {
 		t.Fatalf("original 22:40 reminder missing: %+v", due)
+	}
+}
+
+func TestMatterReviewActiveDropsUnwokenParksPastUntil(t *testing.T) {
+	now := time.Now().UTC()
+	at, until := now.Add(-72*time.Hour), now.Add(-48*time.Hour)
+	for _, tc := range []struct {
+		name       string
+		r          TaskReview
+		wantActive bool
+	}{
+		{"handoff_park", TaskReview{Verdict: reviewParked, WaitingOn: parkSomeoneElse, Reason: "waiting on receiver", At: at, Until: until, Handoff: &taskHandoff{ID: "h1"}}, false},
+		{"todo_handoff_park", TaskReview{Verdict: reviewParked, WaitingOn: parkTodoHandoff, Reason: "waiting on receiver", At: at, Until: until, Handoff: &taskHandoff{ID: "h2"}}, false},
+		{"todo_wait_park", TaskReview{Verdict: reviewParked, WaitingOn: parkExternalEvent, Reason: "release", At: at, Until: until, By: todoWaitReviewBy}, false},
+		{"due_resends_exhausted_undelivered", TaskReview{Verdict: reviewParked, WaitingOn: parkExternalEvent, Reason: "release", At: at, Until: until, DueAt: until, DueResends: maxParkedDueResends}, false},
+		{"plain_due_not_yet_sent", TaskReview{Verdict: reviewParked, WaitingOn: parkExternalEvent, Reason: "release", At: at, Until: until}, true},
+	} {
+		for _, later := range []time.Duration{0, 30 * 24 * time.Hour} {
+			todo := Todo{ID: "t1", Supervision: &Supervision{Supervisor: "lead", State: reviewParked, Reviews: []TaskReview{tc.r}}}
+			if got := (&Service{}).matterReviewActive(todo, now.Add(later)); got != tc.wantActive {
+				t.Errorf("%s +%v: matterReviewActive=%v, want %v", tc.name, later, got, tc.wantActive)
+			}
+		}
 	}
 }

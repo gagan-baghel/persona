@@ -1,6 +1,7 @@
 import type { TaskStartRecovery } from './TaskStartRecovery';
 import { ClientModel } from './ClientModel';
 import { HubRepository, segment } from './HubRepository';
+import { taskAckRow } from './TaskRouteCompat';
 import { HttpFailure } from '../platform/HubTransport';
 import { todoDetailPatchAccepted } from './PhoneTodoDetailEditor';
 import { ResourceRow, Wire } from './Wire';
@@ -69,23 +70,34 @@ import type {
   ExternalEntityLike
 } from '../core/InboxSuggestionErrors';
 import type { CoreTasksSplitTab, TasksKernelManagerEntry } from '../core/TasksKernel';
+import {
+  parseActiveTodoBlockers,
+  parsePrerequisiteEntries,
+  type PrerequisiteTodoInput,
+  type TodoPrerequisiteBlocker,
+  type TodoPrerequisiteEntry
+} from '../core/HandoffPrerequisites';
+
+export function taskManagerEntries(client: ClientModel): TasksKernelManagerEntry[] {
+  return client.managers.map((row: ResourceRow): TasksKernelManagerEntry => {
+    const data = row.data();
+    return {
+      id: row.id,
+      online: Wire.bool(data, 'online', row.state === 'online'),
+      tasks_contracts_v1: Wire.bool(data, 'tasks_contracts_v1'),
+      tasks_write_routes_v1: Wire.bool(data, 'tasks_write_routes_v1'),
+      tasks_search_v1: Wire.bool(data, 'tasks_search_v1'),
+      module_features: Wire.has(data, 'module_features') ? Wire.strings(data, 'module_features') : undefined
+    };
+  });
+}
 
 export function todoWorkspaceSource(client: ClientModel, manager: string = ''): PersonalTodosSource {
-  if (client.tasksKernel !== true) return 'legacy';
   return resolvePersonalTodosSource({
     features: client.features,
-    assistantTasksKernel: client.tasksKernel,
     defaultManager: client.rosterDefaultId,
     targetManager: manager || client.profile.manager || client.rosterDefaultId,
-    roster: client.managers.map((row: ResourceRow): TasksKernelManagerEntry => {
-      const data = row.data();
-      return {
-        id: row.id,
-        online: row.state === 'online' || Wire.bool(data, 'online', true),
-        tasks_contracts_v1: Wire.has(data, 'tasks_contracts_v1') ? Wire.bool(data, 'tasks_contracts_v1') : undefined,
-        module_features: Wire.has(data, 'module_features') ? Wire.strings(data, 'module_features') : undefined
-      };
-    })
+    roster: taskManagerEntries(client)
   });
 }
 
@@ -196,6 +208,16 @@ function itemWrite(owner: TodoDetachedOwner, method: 'POST' | 'PATCH' | 'DELETE'
     return method === 'POST' ? buildPersonalTodoItemsRequest(owner.managerId, method, body)
       : buildPersonalTodoItemRequest(owner.managerId, id, method, body);
   }
+  // All non-personal item writes stay on the wide /todos prefix. The /tasks/{id} twins share
+  // the handler but answer with the narrow assistantwire.TaskWritten / TaskWriteOK envelope,
+  // which omits due_at/due_date/remind_at/priority/project (and agents/spaces). reschedule()
+  // and updateInlineDetail() validate those fields against the acknowledgement, so routing
+  // them to /tasks reports server-accepted writes as request_updated / todo_detail_unsupported.
+  // DELETE's {ok:true} ack is likewise narrower than the wide todo reply. Move these to /tasks
+  // only after TaskWritten carries the wide fields (or the caller re-reads the wide row).
+  // POST create stays on /todos as well: POST /tasks forces item_type=task and its {task} ack
+  // drops the wide create classification. The repository's strict route-signature retry still
+  // covers N-1 Hubs for callers that use the canonical /tasks sub-resource routes.
   return { path: '/api/v1/todos' + (id ? '/' + pathPart(id) : '') + managerQuery(owner.managerId), method, body };
 }
 
@@ -417,7 +439,7 @@ function parseTodoWait(raw: Record<string, Object>): ParsedTodoWait | undefined 
   return { wait: wait, unknownKind: unknownKind };
 }
 
-export class TodoWorkspaceItem {
+export class TodoWorkspaceItem implements PrerequisiteTodoInput {
   id: string = '';
   title: string = '';
   notes: string = '';
@@ -425,6 +447,12 @@ export class TodoWorkspaceItem {
   origin: string = '';
   planId: string = '';
   doneAt: string = '';
+  cancelledAt: string = '';
+  after: string[] = [];
+  prerequisiteBlockers: string[] = [];
+  hasPrerequisiteBlockers: boolean = false;
+  prerequisites: TodoPrerequisiteEntry[] = [];
+  activeBlockers: TodoPrerequisiteBlocker[] = [];
   dueAt: string = '';
   dueDate: string = '';
   due: number = Number.NaN;
@@ -485,6 +513,12 @@ export class TodoWorkspaceItem {
     this.origin = Wire.text(data, 'origin');
     this.planId = Wire.text(data, 'plan_id');
     this.doneAt = Wire.text(data, 'done_at');
+    this.cancelledAt = Wire.text(data, 'cancelled_at');
+    this.after = Wire.strings(data, 'after');
+    this.hasPrerequisiteBlockers = Array.isArray(data['prerequisite_blockers']);
+    this.prerequisiteBlockers = Wire.strings(data, 'prerequisite_blockers');
+    this.prerequisites = parsePrerequisiteEntries(data['prerequisites']);
+    this.activeBlockers = parseActiveTodoBlockers(data['active_blockers']);
     this.dueAt=Wire.text(data,'due_at'); this.dueDate=Wire.text(data,'due_date');
     this.due=Date.parse(this.dueAt); this.dueBy=this.due;
     if (!Number.isFinite(this.due) && /^\d{4}-\d{2}-\d{2}$/.test(this.dueDate)) {
@@ -1924,7 +1958,13 @@ export class TodoWorkspace {
   }
 
   private itemWriteData(result: Record<string, Object>, owner: TodoOwnerSnapshot, id: string = ''): Record<string, Object> {
-    if (owner.source !== 'personal_todos') return Wire.object(result, 'todo');
+    if (owner.source !== 'personal_todos') {
+      // itemWrite keeps ack-validated item writes on the wide /todos prefix, which answers
+      // {"todo":…}. Accept {"task": TaskWritten} too so a canonical /tasks twin reply (or a
+      // future path change) still unwraps; callers that validate due/remind/priority/project
+      // require the wide row and must not be pointed at the narrow envelope.
+      return taskAckRow(result) || Wire.object(result, 'todo');
+    }
     try { return personalTodoData(parsePersonalTodoItemResponse(result, id)); }
     catch (_) { return {}; }
   }
@@ -2145,11 +2185,14 @@ export class TodoWorkspace {
         return !!row && this.supportsSeen() && (mark ? this.seenPlacement(row).section==='just_done' &&
           (opened || phoneTodoSeenCanFile(row)) : Wire.text(row.data(),'seen_at')===previousStamp);
       };
-      const path='/api/v1/todos/'+pathPart(todo.id)+'/seen'+managerQuery(change.manager);
+      // Wave 1 (#34278): seen is dual-registered at /tasks/{id}/seen (Core write API); carry the
+      // owning manager explicitly. The /tasks ack is {"task":…} while legacy answers {"todo":…}.
+      const path='/api/v1/tasks/'+pathPart(todo.id)+'/seen'+managerQuery(change.manager);
       const result=await this.write({ path, method: mark ? 'PUT' : 'DELETE' },todo,!opened,admit);
       const row=current();
       if (!result || !row || !this.owns(owner,opened)) return false;
-      const ack=Wire.object(result,'todo'),stamp=Wire.text(ack,'seen_at');
+      const ack = taskAckRow(result) || {};
+      const stamp = Wire.text(ack,'seen_at');
       if (Wire.text(ack,'id')!==todo.id || Wire.text(ack,'manager',change.manager)!==change.manager ||
         (mark ? !Number.isFinite(Date.parse(stamp)) : !!stamp)) { this.error='request_updated'; return false; }
       // The acknowledgement can omit list-only fields such as the open ask.
@@ -2319,7 +2362,7 @@ export class TodoWorkspace {
     const machine = session.machine || Wire.text(session.data(), 'machine_id');
     const sessionId = session.session || Wire.text(session.data(), 'session_id') || session.id;
     if (!this.eligibleMachine(machine) || !machine || !sessionId) { this.error = 'todo_agent_unavailable'; return false; }
-    const path = '/api/v1/todos/' + pathPart(todo.id) + '/agents/' + pathPart(machine) + '/' + pathPart(sessionId) + managerQuery(todo.manager || this.managerId);
+    const path = '/api/v1/tasks/' + pathPart(todo.id) + '/agents/' + pathPart(machine) + '/' + pathPart(sessionId) + managerQuery(todo.manager || this.managerId);
     const result = await this.write({ path, method: 'PUT' }, todo);
     if (!result || !this.owns(owner)) return false;
     const data = session.data();
@@ -2337,7 +2380,7 @@ export class TodoWorkspace {
     if (this.rejectGoneTarget(todo)) return false;
     const owner = this.capture(todo);
     if (!owner || !agent.isActive()) { this.error = 'request_updated'; return false; }
-    const path = '/api/v1/todos/' + pathPart(todo.id) + '/agents/' + pathPart(agent.machineId) + '/' + pathPart(agent.sessionId) + managerQuery(todo.manager || this.managerId);
+    const path = '/api/v1/tasks/' + pathPart(todo.id) + '/agents/' + pathPart(agent.machineId) + '/' + pathPart(agent.sessionId) + managerQuery(todo.manager || this.managerId);
     const result = await this.write({ path, method: 'DELETE' }, todo);
     if (!result || !this.owns(owner)) return false;
     const now = new Date().toISOString();
@@ -2359,7 +2402,7 @@ export class TodoWorkspace {
     if (!owner) { this.error = 'offline'; return false; }
     if (todo.isDone()) { this.error = 'request_updated'; return false; }
     if (!this.eligibleMachine(choice.machineId) || !choice.space) { this.error = 'todo_project_unavailable'; return false; }
-    const path = '/api/v1/todos/' + pathPart(todo.id) + '/spaces/' + pathPart(choice.machineId) + '/' + pathPart(choice.space) + managerQuery(todo.manager || this.managerId);
+    const path = '/api/v1/tasks/' + pathPart(todo.id) + '/spaces/' + pathPart(choice.machineId) + '/' + pathPart(choice.space) + managerQuery(todo.manager || this.managerId);
     const result = await this.write({ path, method: 'PUT' }, todo);
     if (!result || !this.owns(owner)) return false;
     const spaces = todo.spaces.filter((item: TodoWorkspaceSpace) => !(item.machineId === choice.machineId && item.space === choice.space))
@@ -2376,7 +2419,7 @@ export class TodoWorkspace {
     if (!owner || !todo.spaces.some((item: TodoWorkspaceSpace) => item.machineId === space.machineId && item.space === space.space)) {
       this.error = 'request_updated'; return false;
     }
-    const path = '/api/v1/todos/' + pathPart(todo.id) + '/spaces/' + pathPart(space.machineId) + '/' + pathPart(space.space) + managerQuery(todo.manager || this.managerId);
+    const path = '/api/v1/tasks/' + pathPart(todo.id) + '/spaces/' + pathPart(space.machineId) + '/' + pathPart(space.space) + managerQuery(todo.manager || this.managerId);
     const result = await this.write({ path, method: 'DELETE' }, todo);
     if (!result || !this.owns(owner)) return false;
     const spaces = todo.spaces.filter((item: TodoWorkspaceSpace) => !(item.machineId === space.machineId && item.space === space.space))

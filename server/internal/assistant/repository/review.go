@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
@@ -53,6 +54,29 @@ func (r ReviewStatus) Merged() bool { return r.State == ReviewMerged }
 // host's link parser recognizes it; otherwise the raw strings are compared.
 func SamePR(a, b string) bool {
 	return a == b || CanonicalPR(a) == CanonicalPR(b)
+}
+
+// githubPullLinkRe is the root package's ciPRURL pattern, kept identical so the
+// moved helper preserves its exact pre-move behavior.
+var githubPullLinkRe = lazyre.New(`https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)\b`)
+
+// otherReviewLinkRe matches a merge-request address the way the report parser
+// does (GitLab-style /merge_requests/ paths on any host).
+var otherReviewLinkRe = lazyre.New(`https?://[^/\s<>"()]+/(?:[^/\s<>"()]+/)+merge_requests/\d+\b`)
+
+// OtherReviewLink preserves the root package's former otherReviewLink exactly:
+// a canonical github.com /pull URL is owned by the GitHub gate and answers
+// false; a bare merge-request address, or any link the task parser reads as a
+// pull request, answers true.
+func OtherReviewLink(link string) bool {
+	if link == "" || githubPullLinkRe.MatchString(link) {
+		return false
+	}
+	if otherReviewLinkRe.FindString(link) == link {
+		return true
+	}
+	_, parsed, err := ParseTaskLink(link)
+	return err == nil && parsed.Kind == "pull_request"
 }
 
 // CanonicalPR returns the canonical pull-request URL when raw parses as one, else raw unchanged.
@@ -116,6 +140,24 @@ func LinkedDeliveryRefs(repos []TaskRepository, prKey func(string) string) (prs 
 		}
 	}
 	return prs, issues, referencePRs
+}
+
+// ExcludedPRKeys are the keys of the PRs a task does not deliver: those it saves as references, and those its link
+// receipts (seen) say it saved once and has since removed. A removed PR must not come back through an older record.
+func ExcludedPRKeys(repos []TaskRepository, seen []string, prKey func(string) string) map[string]bool {
+	_, _, excluded := LinkedDeliveryRefs(repos, prKey)
+	saved := map[string]bool{}
+	for _, row := range repos {
+		for _, link := range row.Links {
+			saved[prKey(link.CanonicalURL)] = true
+		}
+	}
+	for _, raw := range seen {
+		if key := prKey(raw); key != "" && !saved[key] {
+			excluded[key] = true
+		}
+	}
+	return excluded
 }
 
 // ReviewReader is the extensions' repo.pr_status (extmgr.Manager), for providers whose contribution declares the

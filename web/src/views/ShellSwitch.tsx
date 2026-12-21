@@ -7,7 +7,7 @@
 import type { MouseEvent, ReactNode } from "react";
 import { href, onLinkClick, type Route } from "../lib/router";
 import { useScopedCounts } from "../lib/current-assistant";
-import { heldOnlyNeeds } from "../lib/attention";
+import { heldOnlyNeeds } from "../lib/attention-reads";
 import { othersWaiting } from "../lib/sessions";
 import { supervisorHeldOnly } from "../lib/supervisor-held";
 import { useStore } from "../lib/store";

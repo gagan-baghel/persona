@@ -51,7 +51,8 @@ class WorkerNamesTest {
             listOf(scheme to "pair") +
                 (if (scheme == "persona") listOf(scheme to "password-login") else emptyList()) +
                 listOf(scheme to "open") +
-                (if (scheme == "persona") listOf(scheme to "provider") else emptyList())
+                (if (scheme == "persona") listOf("session", "task", "kb", "settings", "extension", "provider")
+                    .map { host -> scheme to host } else emptyList())
         }, routes)
         // persona://open/<path>[?query] is the canonical app link. No path restriction may exclude a route-table page.
         val openData = app.getElementsByTagName("data").let { nodes ->

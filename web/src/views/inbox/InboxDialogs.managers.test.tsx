@@ -58,6 +58,7 @@ beforeEach(() => {
     if (String(url).endsWith("/handoff/queue")) return new Response(null, { status: 404 });
     const main = mains[header ?? "assistant"];
     const body = url.endsWith("/assistant/conversations") ? { session: { machine_id: "mac", session_id: "s-new" } }
+      : url.startsWith("/api/v1/sessions?") ? { sessions: [existingAgent] }
       : url.endsWith("/assistant") ? { machine_id: "mac", conversations: [], ...(main ? { main } : {}) }
       : url.endsWith("/handoff") ? { item: item("assistant"), session: { machine_id: "mac", session_id: main ?? "s-new" } }
       : url.includes("/inbox?") ? { items: [item("assistant")] }
@@ -73,7 +74,7 @@ afterEach(() => {
   queue.reset();
   act(() => root.unmount());
   host.remove();
-  Object.assign(getState(), { machines: [], sessions: {} });
+  Object.assign(getState(), { machines: [], sessions: {}, assistant: undefined });
   localStorage.clear();
   resetManagerChoice();
   resetInboxForTests();
@@ -84,6 +85,7 @@ const pick = (label: string) => {
   const radio = [...document.body.querySelectorAll('[role="radio"]')].find((b) => b.textContent?.includes(label)) as HTMLButtonElement;
   act(() => radio.click());
 };
+const moreChats = () => act(() => [...document.querySelectorAll("button")].find((b) => b.textContent?.includes(t("inbox-quick.more_conversations")))!.click());
 const doneBox = () => document.body.querySelector('input[type="checkbox"]') as HTMLInputElement;
 const toggleDone = () => act(() => doneBox().click());
 const send = async (done: (c: Call) => boolean) => {
@@ -112,6 +114,82 @@ const answerWith = (match: (url: string) => boolean, reply: () => { status: numb
 const olderHub = () => answerWith((url) => url.endsWith("/handoff"), () => ({ status: 404, body: { error: "not found" } }));
 
 describe("Hand to AI: Persona's main conversation", () => {
+  it("explains unavailable pins and archived message matches without changing the destination", async () => {
+    const owner = item("assistant");
+    const old = getState().features;
+    Object.assign(getState(), { features: ["assistant_search"] });
+    const rows = ["archived", "stopped", "read_only"].map((reason, i) => ({ machine_id: "mac", session_id: reason, title: "Note " + i, reason }));
+    Object.assign(getState(), { assistant: { leaders: ["stopped", "read_only"] } });
+    answerWith((url) => url.includes("handoff_conversations=all"), () => ({
+      status: 200, body: { ...owner, handoff: { conversations: [] }, handoff_unavailable: rows },
+    }));
+    answerWith((url) => url.includes("/assistant/search?"), () => ({
+      status: 200, body: { results: [{ ...rows[0], archived: true, hits: [{ snippet: "December", ranges: [[0, 8]] }] }] },
+    }));
+    const onClose = vi.fn();
+    try {
+      await act(async () => root.render(<HandOffDialog item={owner} onClose={onClose} />));
+      const blocked = () => [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]:disabled')];
+      expect(blocked().map((b) => b.textContent)).toEqual(["Note 1已停止", "Note 2只读"]);
+      act(() => blocked().forEach((b) => b.click()));
+      expect(document.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toContain("主对话");
+      moreChats();
+      const input = document.querySelector<HTMLInputElement>("input[placeholder]")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "December");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await vi.waitFor(() => expect(blocked()[0]?.textContent).toBe("Note 0已归档December"));
+      act(() => {
+        blocked()[0].click();
+        blocked()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(blocked()[0].getAttribute("aria-checked")).toBe("false");
+      expect(onClose).not.toHaveBeenCalled();
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(getState(), { features: old });
+    }
+  });
+
+  it("searches the item's own history and only changes the selected radio", async () => {
+    chooseManager("m-1");
+    const owner = item("assistant");
+    const chat = { machine_id: "mac", session_id: "resting", title: "Project notes" };
+    const old = getState().features;
+    Object.assign(getState(), { features: ["assistant_search"] });
+    answerWith((url) => url.includes("handoff_conversations=all"), () => ({
+      status: 200, body: { ...owner, handoff: { conversations: [chat] } },
+    }));
+    answerWith((url) => url.includes("/assistant/search?"), () => ({
+      status: 200, body: { results: [{ ...chat, hits: [{ snippet: "meeting notes", ranges: [[0, 7]] }] }] },
+    }));
+    const onClose = vi.fn();
+    try {
+      await act(async () => root.render(<HandOffDialog item={owner} onClose={onClose} />));
+      const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(() => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const ask = document.querySelector("textarea")!;
+      type(ask, "Read this first");
+      moreChats();
+      type(document.querySelector<HTMLInputElement>('input[placeholder]')!, "meeting");
+      await vi.waitFor(() => expect(document.body.textContent).toContain("meeting notes"));
+      expect(calls.find((c) => c.url.includes("/assistant/search?"))?.header).toBe("assistant");
+      expect(document.querySelectorAll('[role="radio"]')).toHaveLength(1);
+      pick("Project notes");
+      expect(document.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toContain("Project notes");
+      expect(ask.value).toBe("Read this first");
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(getState(), { features: old });
+    }
+  });
+
   it("is picked by default and checked, without marking the item done", () => {
     act(() => root.render(<HandOffDialog item={item("assistant")} onClose={() => {}} />));
     const radios = [...document.body.querySelectorAll('[role="radio"]')];
@@ -314,7 +392,7 @@ describe("Hand to AI: a new conversation", () => {
     act(() => root.render(<HandOffDialog item={item("m-1")} onClose={() => {}} />));
     pick("Persona（新对话）");
     await send((c) => c.url.endsWith("/assistant/conversations"));
-    expect(calls[0]).toMatchObject({ url: "/api/v1/inbox/lark:f1:1", header: "m-1" });
+    expect(calls[0]).toMatchObject({ url: "/api/v1/inbox/lark:f1:1?handoff_conversations=all&handoff_resume=1", header: "m-1" });
     expect(started().header).toBe("m-1");
     await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith({ name: "persona", sid: "s-new" }));
     expect(chosenManager()).toBeNull();

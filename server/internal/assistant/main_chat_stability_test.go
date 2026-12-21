@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -48,7 +48,7 @@ func TestObserveReadSourceSkipsUnchangedAndToleratesSwitchBusy(t *testing.T) {
 		MachineID: "server",
 		SessionID: "single-chat",
 		History:   "logical-h1",
-		Segments:  []conversationlog.Segment{seg},
+		Segments:  []logwire.Segment{seg},
 	}
 
 	makeStore := func(observeErr error) *errObserveLogicalStore {
@@ -160,7 +160,7 @@ func TestRetiredFrozenSegmentServesDurableHistoryWithoutLiveRead(t *testing.T) {
 		MachineID: "server",
 		SessionID: "retired-chat",
 		History:   "logical-h1",
-		Segments:  []conversationlog.Segment{seg1, seg2},
+		Segments:  []logwire.Segment{seg1, seg2},
 	}
 
 	histStore := newMemHistoryStore()
@@ -239,7 +239,7 @@ func TestBeginLogicalSwitchRefusesUnhealthyTargetLauncher(t *testing.T) {
 		Store: newMemHistoryStore(),
 		conv: &db.LogicalConversation{
 			MachineID: "server", SessionID: "switch-chat", Epoch: 1, History: "logical-switch", Revision: 1,
-			Segments: []conversationlog.Segment{seg},
+			Segments: []logwire.Segment{seg},
 		},
 	}
 	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
@@ -295,122 +295,67 @@ func TestBeginLogicalSwitchRefusesUnhealthyTargetLauncher(t *testing.T) {
 	}
 }
 
+// A permanent RPC failure backs off exponentially and is retired at relayPermanentMaxRetries instead of being retried
+// every relayRetryGap forever; the main conversation then hears of it. Both cases: an archived Codex thread (its
+// sender is told) and a node's code-less `invalid session id "<id>"` (#33164; the card answer moves there). Which
+// errors are permanent is supervisequeue's TestPermanentRPCError.
 func TestRelayPermanentRPCErrorBackoffAndCap(t *testing.T) {
-	cases := []struct {
-		err      error
-		wantCode string
-		wantPerm bool
+	gap, capRetries := relayRetryGap, relayPermanentMaxRetries
+	relayRetryGap, relayPermanentMaxRetries = time.Hour, 3 // no hold timer fires: each try below is one explicit drain
+	t.Cleanup(func() { relayRetryGap, relayPermanentMaxRetries = gap, capRetries })
+	at := time.Now().UTC()
+	for _, tc := range []struct {
+		name, to string
+		refusal  error
+		msg      relayMsg
 	}{
-		{errors.New("codex: session abc is archived. Run `codex unarchive abc` to unarchive it first. (-32600)"), "conversation_archived", true},
-		{errors.New("codex: no rollout found for thread id 019d (-32600)"), "rollout_missing", true},
-		{errors.New("codex: Invalid Request (-32600)"), "permanent_rpc_error", true},
-		{errors.New("temporary network reset"), "", false},
-	}
-	for _, tc := range cases {
-		code, perm := relayPermanentRPCError(tc.err)
-		if code != tc.wantCode || perm != tc.wantPerm {
-			t.Fatalf("relayPermanentRPCError(%q) = (%q, %v), want (%q, %v)", tc.err, code, perm, tc.wantCode, tc.wantPerm)
-		}
-	}
-
-	gap := relayRetryGap
-	capRetries := relayPermanentMaxRetries
-	relayRetryGap = 10 * time.Second
-	relayPermanentMaxRetries = 3
-	t.Cleanup(func() {
-		relayRetryGap = gap
-		relayPermanentMaxRetries = capRetries
-	})
-
-	s, f := newQuietService(t)
-	f.mu.Lock()
-	f.known["conv1"] = true
-	f.known["target1"] = true
-	f.mu.Unlock()
-
-	sender := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	target := proto.Session{SessionID: "target1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	f.setSessions("server", sender, target)
-
-	var attempts atomic.Int32
-	archivedErr := errors.New("codex: session 11111111-2222-3333-4444-555555555555 is archived. Run `codex unarchive 11111111-2222-3333-4444-555555555555` to unarchive it first. (-32600)")
-	f.mu.Lock()
-	f.onAssistantSend = func(f *fakeHub, p map[string]any) {
-		f.failAssistant = nil
-		if p["session_id"] == "target1" {
-			attempts.Add(1)
-			f.failAssistant = archivedErr
-		}
-	}
-	f.mu.Unlock()
-
-	msg := relayMsg{From: "conv1", FromTitle: "Main", Tool: "conversation_send", Text: "hello archived", At: time.Now().UTC()}
-	s.queueRelay("target1", msg)
-	msgID := relayMsgID("target1", msg)
-	ageFailure := func(age time.Duration) {
-		past := time.Now().Add(-age)
-		s.relays.mu.Lock()
-		s.relays.failedAt["target1"] = past
-		if per := s.relays.msgFailedAt["target1"]; per != nil {
-			per[msgID] = past
-		}
-		s.relays.mu.Unlock()
-	}
-
-	// Attempt 1: fails with archived error, stays queued with 1x backoff (10s).
-	drainSettled(t, s, target)
-	if got := attempts.Load(); got != 1 {
-		t.Fatalf("after attempt 1: attempts=%d, want 1", got)
-	}
-	if got := s.queuedFor("target1"); got != 1 {
-		t.Fatalf("after attempt 1: queued=%d, want 1", got)
-	}
-	s.relays.mu.Lock()
-	backoff1 := s.relays.msgBackoff["target1"][msgID]
-	s.relays.mu.Unlock()
-	if backoff1 != 10*time.Second {
-		t.Fatalf("attempt 1 backoff = %s, want 10s", backoff1)
-	}
-	// Immediate re-drain must be held by 1x backoff.
-	drainSettled(t, s, target)
-	if got := attempts.Load(); got != 1 {
-		t.Fatalf("early drain bypassed 1x backoff: attempts=%d, want 1", got)
-	}
-
-	// Advance past 1x backoff (11s > 10s) for attempt 2 (sets 2x backoff = 20s).
-	ageFailure(11 * time.Second)
-	drainSettled(t, s, target)
-	if got := attempts.Load(); got != 2 {
-		t.Fatalf("after attempt 2: attempts=%d, want 2", got)
-	}
-	if got := s.queuedFor("target1"); got != 1 {
-		t.Fatalf("after attempt 2: queued=%d, want 1", got)
-	}
-	s.relays.mu.Lock()
-	backoff2 := s.relays.msgBackoff["target1"][msgID]
-	s.relays.mu.Unlock()
-	if backoff2 != 20*time.Second {
-		t.Fatalf("attempt 2 backoff = %s, want 20s", backoff2)
-	}
-	// At 15s (> 10s base gap, < 20s 2x backoff), re-drain must still be held!
-	ageFailure(15 * time.Second)
-	drainSettled(t, s, target)
-	if got := attempts.Load(); got != 2 {
-		t.Fatalf("drain at 15s bypassed 2x (20s) exponential backoff: attempts=%d, want 2", got)
-	}
-
-	// Advance past 2x backoff (21s > 20s) for attempt 3 -> permanently retired and sender notified.
-	ageFailure(21 * time.Second)
-	drainSettled(t, s, target)
-	if got := attempts.Load(); got != 3 {
-		t.Fatalf("after attempt 3: attempts=%d, want 3", got)
-	}
-	if got := s.queuedFor("target1"); got != 0 {
-		t.Fatalf("after attempt 3 (max cap): queued=%d, want 0 (retired)", got)
-	}
-	// Confirm no further retries fire.
-	drainSettled(t, s, target)
-	if got := attempts.Load(); got != 3 {
-		t.Fatalf("expected retries to stop permanently at 3, got %d", got)
+		{"archived thread", "target1", errors.New("codex: session 11111111-2222-3333-4444-555555555555 is archived. Run `codex unarchive 11111111-2222-3333-4444-555555555555` to unarchive it first. (-32600)"),
+			relayMsg{From: "conv1", FromTitle: "Main", Tool: "conversation_send", Text: "hello archived", At: at}},
+		{"code-less invalid session id", "agy-1a2b3c4d", &rpc.Error{Message: `invalid session id "agy-1a2b3c4d"`},
+			relayMsg{From: "todo_1", FromTitle: "Todo", Tool: askAnswerTool, Text: "the owner chose A", At: at, Owner: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newQuietService(t)
+			f.mu.Lock()
+			f.known[tc.to] = true
+			f.mu.Unlock()
+			main := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+			target := proto.Session{SessionID: tc.to, MachineID: "server", Assistant: true, Title: "Research", Status: proto.StatusIdle}
+			f.setSessions("server", main, target)
+			t.Cleanup(func() { s.stopping.Store(true); stopRelayTimer(s, tc.to); stopRelayTimer(s, main.SessionID) })
+			tries := relayTries(f, tc.to)
+			refuseSendsTo(f, tc.to, tc.refusal)
+			s.queueRelay(tc.to, tc.msg)
+			msgID := relayMsgID(tc.to, tc.msg)
+			// drain drains the target with its last failure age ago (0: as it is) and checks tries, queue and backoff.
+			drain := func(age time.Duration, wantTries, wantQueued int, wantBackoff time.Duration) {
+				t.Helper()
+				s.relays.mu.Lock()
+				if past := time.Now().Add(-age); age > 0 {
+					s.relays.failedAt[tc.to] = past
+					if per := s.relays.msgFailedAt[tc.to]; per != nil {
+						per[msgID] = past
+					}
+				}
+				s.relays.mu.Unlock()
+				drainSettled(t, s, target)
+				s.relays.mu.Lock()
+				backoff := s.relays.msgBackoff[tc.to][msgID]
+				s.relays.mu.Unlock()
+				if n, q := len(triesOf(f, tries)), s.queuedFor(tc.to); n != wantTries || q != wantQueued || q > 0 && backoff != wantBackoff {
+					t.Fatalf("drain %s after the last failure: %d tries, %d queued, backoff %s; want %d, %d, %s", age, n, q, backoff, wantTries, wantQueued, wantBackoff)
+				}
+			}
+			drain(0, 1, 1, time.Hour)
+			drain(0, 1, 1, time.Hour) // held by the 1x backoff
+			drain(61*time.Minute, 2, 1, 2*time.Hour)
+			drain(90*time.Minute, 2, 1, 2*time.Hour) // past the plain gap, inside the doubled backoff
+			drain(121*time.Minute, 3, 0, 0)          // the cap: retired
+			waitFor(t, "the main conversation to hear of it", func() bool { return f.sentTo(main.SessionID) == 1 })
+			if got := f.sentTexts(main.SessionID)[0]; !strings.Contains(got, tc.msg.Text) {
+				t.Fatalf("the main conversation got %q, want it to carry %q", got, tc.msg.Text)
+			}
+			drain(10*time.Hour, 3, 0, 0) // no try after the cap
+		})
 	}
 }

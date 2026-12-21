@@ -63,7 +63,7 @@ vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "persona" }) }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { initI18n } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -447,16 +447,17 @@ describe("in-place bubble editing (#18238)", () => {
     });
   });
 
-  it("supports ↑ quick edit on an offline Assistant conversation, and disables Edit/Rewind when busy, starting, waiting, or queued (#22457)", async () => {
-    const offlineAssistant: Session = {
-      ...captured.session,
-      assistant: true,
-      status: "offline",
-      state: "offline",
-      view: { phase: "idle", reason: { kind: "not_running" }, rank: 42 },
-      capabilities: { read: true, send: true, rewind: true, rewind_code: false, edit_in_place: true },
-    };
-    captured.session = offlineAssistant;
+  const offlineAssistant = (): Session => ({
+    ...captured.session,
+    assistant: true,
+    status: "offline",
+    state: "offline",
+    view: { phase: "idle", reason: { kind: "not_running" }, rank: 42 },
+    capabilities: { read: true, send: true, rewind: true, rewind_code: false, edit_in_place: true },
+  });
+
+  it("supports ↑ quick edit on an offline Assistant conversation (#22457)", async () => {
+    captured.session = offlineAssistant();
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
     await flush();
 
@@ -467,33 +468,40 @@ describe("in-place bubble editing (#18238)", () => {
     expect(editTextarea()?.value).toBe("Add dinner spots");
     act(() => buttonByText("取消")!.click());
     await flush();
+  });
 
-    const checkBlocked = async (patch: Partial<Session>, expectedHint: string) => {
-      captured.session = { ...offlineAssistant, ...patch };
-      act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
-      await flush();
-      const bubble = host.querySelectorAll("[data-user-bubble]")[0]!;
-      act(() => void bubble.querySelector("[data-hit-target]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-      await flush();
-      const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-      const editItem = items.find((el) => el.textContent?.includes("编辑") && !el.textContent?.includes("编辑并重发"));
-      const rewindItem = items.find((el) => el.textContent?.includes("回退到这里"));
-      expect(editItem?.disabled).toBe(true);
-      expect(editItem?.textContent).toContain(expectedHint);
-      expect(rewindItem?.disabled).toBe(true);
-      expect(rewindItem?.textContent).toContain(expectedHint);
-      act(() => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
-      await flush();
-    };
+  // One case per state: each re-render and menu round takes a few flushes, about 0.6 s on Windows, where every 0 ms
+  // timer waits for the system's ~15 ms tick; the eight rounds in one case took it past the 5 s limit there (#32593).
+  it.each<[string, Partial<Session>, string]>([
+    ["busy", { state: "working", status: "working", view: { phase: "working", reason: { kind: "turn" }, rank: 30 } }, "进行中"],
+    ["starting", { starting: true }, "进行中"],
+    ["waiting on a terminal dialog", { state: "needs_you", status: "blocked", view: { phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 11 } }, "需要你"],
+    ["holding a pending interaction", { pending_interactions: 1 }, "需要你"],
+    ["holding a queued message", { queued: ["queued next"] }, "排队中"],
+    ["holding pending input", { pending_input: true }, "排队中"],
+    ["holding an undelivered message", { undelivered: [{ id: "u9", text: "queued", state: "waiting", reason: "queued", at: "2026-12-04T00:00:00Z" }] }, "排队中"],
+    ["switching", { switching: true }, "切换中"],
+  ])("disables Edit and Rewind to here when an offline Assistant conversation turns %s (#22457)", async (_, patch, expectedHint) => {
+    const offline = offlineAssistant();
+    captured.session = offline;
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
 
-    await checkBlocked({ state: "working", status: "working", view: { phase: "working", reason: { kind: "turn" }, rank: 30 } }, "进行中");
-    await checkBlocked({ starting: true }, "进行中");
-    await checkBlocked({ state: "needs_you", status: "blocked", view: { phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 11 } }, "需要你");
-    await checkBlocked({ pending_interactions: 1 }, "需要你");
-    await checkBlocked({ queued: ["queued next"] }, "排队中");
-    await checkBlocked({ pending_input: true }, "排队中");
-    await checkBlocked({ undelivered: [{ id: "u9", text: "queued", state: "waiting", reason: "queued", at: "2026-12-04T00:00:00Z" }] }, "排队中");
-    await checkBlocked({ switching: true }, "切换中");
+    captured.session = { ...offline, ...patch };
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    const bubble = host.querySelectorAll("[data-user-bubble]")[0]!;
+    act(() => void bubble.querySelector("[data-hit-target]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await flush();
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    const editItem = items.find((el) => el.textContent?.includes("编辑") && !el.textContent?.includes("编辑并重发"));
+    const rewindItem = items.find((el) => el.textContent?.includes("回退到这里"));
+    expect(editItem?.disabled).toBe(true);
+    expect(editItem?.textContent).toContain(expectedHint);
+    expect(rewindItem?.disabled).toBe(true);
+    expect(rewindItem?.textContent).toContain(expectedHint);
+    act(() => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await flush();
   });
 
   it("keeps Edit and Rewind to here disabled with Not running on an offline regular Agent session (#22457)", async () => {

@@ -13,9 +13,8 @@ import (
 const assistantShellPATHMarker = "# Persona managed command path, after the Claude shell snapshot."
 
 // persistAssistantShellPATH runs only in the managed Assistant's SessionStart hook.
-// Claude evaluates its hook env file after restoring the Bash shell snapshot;
-// inherited PATH alone therefore cannot keep the node's CLI shim first.
-// Persist only the directory, never the lease or the rest of the environment.
+// Claude sources its hook env file after restoring the Bash shell snapshot.
+// Persist only the directory for command gates and connectors.
 //
 // Claude runs this hook on every resume, and older versions appended the block on
 // each run. The file becomes part of every Bash command's argv, so unbounded copies
@@ -26,10 +25,13 @@ func persistAssistantShellPATH(input []byte, getenv func(string) string) error {
 	var event struct {
 		Event string `json:"hook_event_name"`
 	}
-	if json.Unmarshal(input, &event) != nil || event.Event != "SessionStart" || runtime.GOOS == "windows" || getenv("PERSONA_ASSISTANT") != "1" || getenv("PERSONA_LARK_CLI_GATE") == "" {
+	if json.Unmarshal(input, &event) != nil || event.Event != "SessionStart" || runtime.GOOS == "windows" || getenv("PERSONA_ASSISTANT") != "1" {
 		return nil
 	}
 	bin, envFile := getenv("PERSONA_ASSISTANT_BIN"), getenv("CLAUDE_ENV_FILE")
+	if bin == "" || envFile == "" {
+		return nil
+	}
 	if !filepath.IsAbs(bin) || !filepath.IsAbs(envFile) {
 		return errors.New("managed Assistant shell environment is unavailable")
 	}

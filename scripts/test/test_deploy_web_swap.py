@@ -8,14 +8,18 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SWAP = ROOT / 'scripts/deploy/web-swap.sh'
 DEPLOY = ROOT / 'scripts/deploy/deploy.sh'
-BASH = shutil.which('bash') or '/bin/bash'
+BASH = host_bash.bash_path() or '/bin/bash'
 
 
 def tarball(files):

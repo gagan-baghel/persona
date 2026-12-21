@@ -99,15 +99,12 @@ func TestRecoverTaskStartsAfterRestart(t *testing.T) {
 
 // stopOnRecoveryPush ends Run after the durable failure and receipt have reached the ordinary notification path,
 // before the other service loops have work to do.
-type stopOnRecoveryPush struct {
-	*fakeHub
-	cancel context.CancelFunc
-}
-
-func (h stopOnRecoveryPush) NotifyRequest(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
-	res, err := h.fakeHub.NotifyRequest(ctx, p)
-	h.cancel()
-	return res, err
+func stopOnRecoveryPush(hub Hub, cancel context.CancelFunc) *hubOver {
+	return &hubOver{Hub: hub, notifyRequest: func(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
+		res, err := hub.NotifyRequest(ctx, p)
+		cancel()
+		return res, err
+	}}
 }
 
 func TestRunRecoversTaskStarts(t *testing.T) {
@@ -124,7 +121,7 @@ func TestRunRecoversTaskStarts(t *testing.T) {
 	hub := newFakeHub()
 	hub.sessions["box"] = nil
 	hub.settings = &Settings{Timezone: "Asia/Shanghai"}
-	restarted := newServiceOnOpts(t, hub, database, Options{Hub: stopOnRecoveryPush{fakeHub: hub, cancel: cancel}})
+	restarted := newServiceOnOpts(t, hub, database, Options{Hub: stopOnRecoveryPush(hub, cancel)})
 	restarted.Run(ctx)
 	if ctx.Err() != context.Canceled {
 		t.Fatalf("Run did not report the interrupted start before its deadline: %v", ctx.Err())

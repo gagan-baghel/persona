@@ -2,7 +2,7 @@
 <resources>
     <string name="designsystem_more">更多</string>
     <string name="designsystem_status_needs_you">需要你</string>
-    <string name="designsystem_status_working">工作中</string>
+    <string name="designsystem_status_working">进行中</string>
     <string name="designsystem_status_unread">完成未看</string>
     <string name="designsystem_status_idle">已看</string>
     <string name="designsystem_status_offline">未运行</string>
@@ -22,8 +22,8 @@
     <string name="designsystem_glass_reduced">减少透明</string>
     <string name="designsystem_persona_idle">空闲</string>
     <string name="designsystem_persona_thinking">思考中</string>
-    <string name="designsystem_persona_working">工作中</string>
-    <string name="designsystem_persona_needs_you">等你处理</string>
+    <string name="designsystem_persona_working">进行中</string>
+    <string name="designsystem_persona_needs_you">需要你</string>
     <string name="designsystem_persona_offline">离线</string>
     <string name="designsystem_persona_button_state">Persona，%1$s</string>
     <string name="designsystem_face_mochi">团子</string>
@@ -86,11 +86,11 @@
     <plurals name="designsystem_line_needs_you_count">
         <item quantity="other">等你处理 %1$d 件</item>
     </plurals>
-    <string name="designsystem_line_needs_you_about">等你处理：%1$s</string>
-    <string name="designsystem_line_needs_you">等你处理</string>
+    <string name="designsystem_line_needs_you_about">需要你：%1$s</string>
+    <string name="designsystem_line_needs_you">需要你</string>
     <string name="designsystem_line_stopping">已发出中断，等电脑确认</string>
-    <string name="designsystem_line_working_on">正在工作：%1$s</string>
-    <string name="designsystem_line_working">正在工作</string>
+    <string name="designsystem_line_working_on">进行中：%1$s</string>
+    <string name="designsystem_line_working">进行中</string>
     <string name="designsystem_line_waiting">等待下一次任务</string>
     <string name="designsystem_feedback_verify">核对</string>
     <string name="designsystem_feedback_pair_again">重新配对</string>
@@ -191,6 +191,7 @@
     <string name="designsystem_attachment_remove">移除这张</string>
     <string name="designsystem_attachment_edit">编辑</string>
     <string name="designsystem_brand_lark">飞书</string>
+    <string name="designsystem_brand_github">GitHub</string>
     <!-- An agent's mark (#6390): the agent, and the client it runs in. -->
     <string name="designsystem_agent_mark_cli">%1$s（命令行版）</string>
     <string name="designsystem_agent_mark_desktop">%1$s（桌面版）</string>
@@ -199,7 +200,7 @@
     <string name="designsystem_plan_spoken">计划，第 %1$d 步，共 %2$d 步，%3$s</string>
     <string name="designsystem_count_spoken">%1$s，%2$d</string>
     <string name="designsystem_plan_all_done">全部完成</string>
-    <string name="designsystem_plan_step">Step %1$d/%2$d</string>
+    <string name="designsystem_plan_step">第 %1$d/%2$d 步</string>
     <string name="designsystem_plan_item_done">已完成</string>
     <string name="designsystem_plan_item_active">进行中</string>
     <string name="designsystem_plan_item_pending">待办</string>
@@ -267,6 +268,7 @@
     <string name="designsystem_model_search">搜索名称或 ID</string>
     <string name="designsystem_model_refresh_failed">没有刷新：%1$s</string>
     <string name="designsystem_model_default">默认</string>
+    <string name="designsystem_model_current_default">当前默认</string>
     <string name="designsystem_model_unlisted">当前配置，列表里没有</string>
     <string name="designsystem_model_all">全部模型</string>
     <string name="designsystem_model_results">搜索结果</string>
@@ -389,7 +391,7 @@
     <string name="designsystem_stepper_minus">减少</string>
     <string name="designsystem_stepper_plus">增加</string>
     <string name="designsystem_copy_too_large">文本过大无法复制，请使用分享</string>
-    <string name="designsystem_copied">已拷贝</string>
+    <string name="designsystem_copied">已复制</string>
     <string name="designsystem_shortcuts_title">键盘快捷键</string>
     <string name="designsystem_shortcuts_send">发送消息</string>
     <string name="designsystem_shortcuts_send_keys">Ctrl 或 ⌘ + Return</string>

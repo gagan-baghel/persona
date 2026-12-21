@@ -12,6 +12,7 @@ import { stampedHeaders } from "./manager-choice";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import { extRoot } from "./extension-api";
 import { colorOf } from "./extension-ui-colors";
+import { KNOWN_ITEMS } from "./extension-ui-known-items";
 import { imageLoadable, isImagePath } from "./extension-ui-v6";
 import { readV6 } from "./extension-ui-v6-read";
 import { isHttps, isObject, readAction, readPush } from "./extension-ui-read";
@@ -22,19 +23,21 @@ import type { Comment, Hunk, Thread, TreeEntry } from "./code-view";
 import type { UIColor, UIImageSource, UIRowAction, UIRowControl, UISpark, UITile } from "./extension-ui-v6";
 import { HEALTH_INTAKE_UI } from "./health-intake-ui";
 import { SUBSCRIPTIONS_UI } from "./subscriptions-ui";
-import type { BindableBoolean, GraphEdge, GraphStep, SceneCamera, SceneLabel, ScenePin, SceneShape, TableComponent } from "./extension-wire";
+import type { BindableBoolean, BindableString, ComponentSpan, CopyAction, GraphEdge, GraphStep, PushPresentation, SceneCamera, SceneLabel, ScenePin, SceneShape, TableComponent } from "./extension-wire";
 import type { UITone } from "./extension-ui-slots";
-import { TONES, toneOf } from "./extension-ui-presentation";
-import { isExprCall } from "./view-expr";
+import { TONES, toneOf } from "./extension-tone";
+import { isExprCall, isForbiddenProtoKey } from "./view-expr";
 
 export * from "./extension-ui-slots";
-export * from "./extension-ui-presentation";
+// the views' presentation helpers load with the views (extension-ui-presentation.ts); only the tones are read here
+export { TONES, toneOf } from "./extension-tone";
 
 /**
- * The UI version the web advertises for HTTP extension views, including v17 chart annotations, dual axes and missing
- * points, v16 header thumbnails, v15 visibility, graph annotations and steps, and sortable tables with cell styles.
+ * The UI version the web advertises for extension views, including v18 local form bindings, local copy actions,
+ * multi-column form fields with component spans, collapsible sections and sheet navigation, plus v17 chart
+ * annotations, dual axes and missing points, v16 header thumbnails, v15 visibility and sortable tables.
  */
-export const UI_VERSION = 17;
+export const UI_VERSION = 18;
 
 export interface UIAction {
   id: string;
@@ -46,10 +49,14 @@ export interface UIAction {
   open?: string;
   /** UI version 3: open another page of the extension on top of this one, without asking the extension first. */
   push?: UIPush;
-  /** UI version 4: values the action carries, sent with the fields' and the component's (these win on a name). */
-  values?: Record<string, string>;
+  /** UI version 4/14: literal or $expr values, evaluated with the current model only when dispatching. */
+  values?: Record<string, BindableString>;
   /** UI version 14: local DataModel mutation map (zero Hub roundtrip). */
   set?: Record<string, unknown>;
+  /** Ask the user for files first (the page's UIPlace.upload), upload them, and send the action with them. */
+  upload?: boolean;
+  /** UI version 18: local clipboard copy action (never triggers an RPC). */
+  copy?: CopyAction;
 }
 
 /** A page pushed on the navigation stack (docs/extensions/extensions.md "Page navigation"): drawn with this state, by this ui (the same one
@@ -58,6 +65,8 @@ export interface UIPush {
   state?: string;
   title?: string;
   ui?: string;
+  /** UI version 18: present as a full page (default) or a side/bottom sheet. */
+  presentation?: PushPresentation;
 }
 
 export interface UIChoice {
@@ -69,6 +78,8 @@ export interface UIChoice {
 export interface UIItem {
   type: "text" | "metric" | "progress" | "row" | "button" | "link" | "field" | "divider" | "chart" | "stat_grid" | "segmented" | "graph" | "map" | string;
   visible?: BindableBoolean;
+  /** UI version 18: space in a multi-column section ("auto" takes one column, "full" starts and spans a whole row). */
+  span?: ComponentSpan;
   text?: string;
   /** text: body | secondary | caption | code */
   style?: string;
@@ -86,6 +97,8 @@ export interface UIItem {
   url?: string;
   /** field, segmented */
   name?: string;
+  /** UI version 18: field local View.model binding key (never on secret fields). */
+  bind?: string;
   /** field: text | secret | number | toggle | choice; chart: bar | line */
   kind?: "text" | "secret" | "number" | "toggle" | "choice" | "bar" | "line" | string;
   choices?: UIChoice[];
@@ -429,8 +442,12 @@ export interface UISection {
   icon_color?: UIColor;
   /** UI version 8: a link beside the title */
   link?: UISectionLink;
-  /** UI version 8: how many rows sit side by side on a wide screen (2 or 3; absent, one) */
+  /** UI version 8: how many rows or fields (UI v18) sit side by side on a wide screen (2 or 3; absent, one) */
   columns?: number;
+  /** UI version 18: allow local expand/collapse of this section. */
+  collapsible?: boolean;
+  /** UI version 18: initial collapsed state when collapsible is true (default expanded). */
+  collapsed?: boolean;
 }
 
 /** A link beside a section's title (UI version 8): pressed, it does its action like a row's. */
@@ -572,9 +589,12 @@ export const renderUI = (extension: string, ui: string, context?: UIContext, sta
 /** A press of a button (or a row): the action's id, the view's state, and the fields' values when it submits. */
 export const actUI = (extension: string, ui: string, action: string, opts: {
   context?: UIContext; state?: string; values?: Record<string, string>; manager?: string; client?: ScopedAssistantClient;
+  /** The finished uploads of an action with upload (lib/extension-upload.ts). */
+  uploads?: string[];
 } = {}) =>
   requestUI<UIActionResult>(uiPath(extension, ui), {
     context: uiContext(opts.context), ...(opts.state ? { state: opts.state } : {}), action, ...(opts.values ? { values: opts.values } : {}),
+    ...(opts.uploads?.length ? { uploads: opts.uploads } : {}),
   }, opts.manager, opts.client).then((r) => ({
     ...r,
     view: r.view ? readView(r.view) : undefined,
@@ -706,11 +726,17 @@ export interface UIPage {
   ui: string;
   state?: string;
   title?: string;
+  presentation?: PushPresentation;
 }
 
 /** The stack after a push from the top page of `ui`. */
 export function pushPage(stack: readonly UIPage[], push: UIPush, ui: string): UIPage[] {
-  const page: UIPage = { ui: push.ui || ui, ...(push.state !== undefined ? { state: push.state } : {}), ...(push.title ? { title: push.title } : {}) };
+  const page: UIPage = {
+    ui: push.ui || ui,
+    ...(push.state !== undefined ? { state: push.state } : {}),
+    ...(push.title ? { title: push.title } : {}),
+    ...(push.presentation ? { presentation: push.presentation } : {}),
+  };
   const out = [...stack, page];
   return out.length > MAX_STACK ? [...out.slice(0, MAX_STACK - 1), page] : out;
 }
@@ -764,16 +790,7 @@ export function extensionSettingsIntent(url: string, extension: string): Extensi
 // ── reading what the hub sent (UI version 2) ─────────────
 
 /** The item types the web draws; any other is skipped (an extension newer than the web). */
-export const KNOWN_ITEMS: readonly string[] = [
-  "text", "metric", "progress", "row", "button", "link", "field", "divider", "chart", "stat_grid", "segmented",
-  "markdown", "table", "empty", "loading", // UI version 3
-  "header", "breadcrumb", "file_tree", "code", "diff", "comment_thread", "composer", // UI version 4
-  "image", "grid", "carousel", // UI version 6
-  "graph", // UI version 10
-  "scene", // UI version 11
-  "map", // UI version 12
-  "cell_strip", "matrix_grid", "diagram", "formula", "control_bar", // UI version 14
-];
+export { KNOWN_ITEMS } from "./extension-ui-known-items";
 
 /** An item the web can draw: a known type with what it needs to be drawn at all (a chart with points, a grid with stats). */
 function drawable(it: unknown): it is UIItem {
@@ -927,11 +944,15 @@ export function readView(raw: unknown, opts: { html?: boolean } = {}): UIView {
   return view;
 }
 
-/** A section's fields of UI version 8 (views/extensions/ViewBody8.tsx draws them): its span, icon and icon color, link, and columns. */
+/** A section's fields of UI version 8 & 18: span, icon and icon color, link, columns, and collapsible fold state. */
 function readSection8(s: Record<string, unknown>): Partial<UISection> {
   const out: Partial<UISection> = {};
   for (const k of ["span", "icon", "icon_color"]) if (typeof s[k] === "string" && s[k]) (out as Record<string, unknown>)[k] = s[k];
   if (typeof s.columns === "number" && s.columns > 1) out.columns = Math.min(3, Math.floor(s.columns));
+  if (s.collapsible === true) {
+    out.collapsible = true;
+    if (typeof s.collapsed === "boolean") out.collapsed = s.collapsed;
+  }
   const l = s.link;
   if (isObject(l) && typeof l.title === "string" && l.title && readAction(l.action)) out.link = { title: l.title, action: readAction(l.action)! };
   return out;
@@ -1161,16 +1182,17 @@ function readThumbnail(raw: unknown): UIItem["thumbnail"] {
 function readChart17(out: UIItem, raw: Record<string, unknown>): void {
   const supported = out.kind === "bar" || out.kind === "line" || out.kind === "area";
   out.series = (out.series ?? []).map((series) => {
-    const copy = { ...series, points: series.points.map((point) => ({ ...point })) };
+    const copy = { ...series };
     if (supported && (series.kind === "bar" || series.kind === "line" || series.kind === "area")) copy.kind = series.kind;
     else delete copy.kind;
     if (supported && (series.axis === "left" || series.axis === "right")) copy.axis = series.axis;
     else delete copy.axis;
-    copy.points = copy.points.map((point) => {
-      if (supported && point.missing === true && point.value === undefined) point.value = 0;
-      if (supported && typeof point.missing === "boolean") return point;
-      delete point.missing;
-      return point;
+    copy.points = series.points.map((point) => {
+      const p = { ...point };
+      if (supported && p.missing === true && p.value === undefined) p.value = 0;
+      if (supported && typeof p.missing === "boolean") return p;
+      delete p.missing;
+      return p;
     });
     return copy;
   });
@@ -1213,13 +1235,24 @@ function readChart17(out: UIItem, raw: Record<string, unknown>): void {
 /** An item with its actions read; an empty's button (`action: {title, action}`) under `button`. */
 function readItem(it: UIItem): UIItem {
   const raw = it as unknown as Record<string, unknown>;
+  const span = raw.span === "auto" || raw.span === "full" ? raw.span : undefined;
   if (it.type === "empty") {
     const b = raw.button ?? raw.action;
     const out: UIItem = { ...it, action: undefined, button: undefined };
+    if (span) out.span = span;
+    else delete out.span;
     if (isObject(b) && typeof b.title === "string" && readAction(b.action)) out.button = { title: b.title, action: readAction(b.action)! };
     return out;
   }
   const out: UIItem = { ...it };
+  if (span) out.span = span;
+  else delete out.span;
+  if (it.type === "field") {
+    const bind = typeof raw.bind === "string" ? raw.bind : "";
+    const bindLen = Array.from(bind).length;
+    if (it.kind !== "secret" && bindLen >= 1 && bindLen <= 64 && !isForbiddenProtoKey(bind)) out.bind = bind;
+    else delete out.bind;
+  }
   if (it.type === "chart") readChart17(out, raw);
   if (it.type === "header") {
     // UI version 16: header.thumbnail is mutually exclusive with header.avatar.

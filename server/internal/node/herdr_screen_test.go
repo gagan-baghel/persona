@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -13,52 +15,6 @@ import (
 // Characterization tests of the TUI driving (session.modes: permission mode, effort) and the screen reads
 // (session.screen, session.screen.before, the suggestion shown in the list) against herdr: the keys pressed and the
 // reads made, in order.
-
-// footerScreens are the empty-box fixture with its footer showing each permission mode.
-func footerScreens(t *testing.T) map[string]string {
-	t.Helper()
-	base := screenFixture(t, "claude-2.1.312-empty-162.txt")
-	const auto = "⏵⏵ auto mode on"
-	if !strings.Contains(base, auto) {
-		t.Fatal("fixture footer changed")
-	}
-	return map[string]string{
-		"default":     strings.Replace(base, auto, "? for shortcuts", 1),
-		"acceptEdits": strings.Replace(base, auto, "⏵⏵ accept edits on", 1),
-		"plan":        strings.Replace(base, auto, "⏸ plan mode on", 1),
-		"auto":        base,
-	}
-}
-
-// cycleModes makes shift+tab on pane walk default → acceptEdits → plan → auto → default (no bypass in the cycle).
-func cycleModes(t *testing.T, f *fakeHerdr, pane, from string) {
-	screens := footerScreens(t)
-	order := []string{"default", "acceptEdits", "plan", "auto"}
-	var mu sync.Mutex
-	at := 0
-	for i, m := range order {
-		if m == from {
-			at = i
-		}
-	}
-	f.setScreen(pane, screens[order[at]])
-	f.after(func(c herdrCall) {
-		if !isKeys("shift+tab")(c) || str(c.Params["pane_id"]) != pane {
-			return
-		}
-		mu.Lock()
-		at = (at + 1) % len(order)
-		s := screens[order[at]]
-		mu.Unlock()
-		f.setScreen(pane, s)
-	})
-}
-
-func setModes(t *testing.T, n *Node, id, mode, effort string) error {
-	t.Helper()
-	_, err := request(t, n, "session.modes", map[string]any{"session_id": id, "permission_mode": mode, "effort": effort})
-	return err
-}
 
 func TestHerdrTUISetModePressesShiftTabUntilTheFooterShowsIt(t *testing.T) {
 	n, f, _ := herdrNode(t)
@@ -102,21 +58,11 @@ func TestHerdrTUISetModeGivesUpOnBypass(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	var want []string
-	for range 6 { // len(tuiModeCycle) + 1
+	for range 6 { // a full TUI mode cycle plus one extra shift+tab
 		want = append(want, readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"))
 	}
 	assertTrace(t, f.trace(), want)
 }
-
-const (
-	listPicker = "\n Effort\n\n   low\n ❯ medium\n   high\n\n Enter to set as default · s for this session only · Esc to cancel\n"
-	slider     = "\n Effort  low ──●──── max\n\n ←/→ to adjust · Enter to confirm · Esc to cancel\n"
-
-	slider330Body = "\n  Effort\n\n  Faster                             Smarter\n" +
-		"  ────────────────────▲─────────────────────\n  low     medium     high     xhigh      max\n\n"
-	slider330Save  = slider330Body + "  ←/→ to adjust · s to use this session only · Enter to save · Esc to cancel\n"
-	slider330Enter = slider330Body + "  ←/→ to adjust · Enter to use this session only · Esc to cancel\n"
-)
 
 func effortSent(pane string, rights int) []string {
 	keys := []string{"left", "left", "left", "left", "left", "left"}
@@ -183,7 +129,8 @@ func TestHerdrTUISetEffortWithThe330Slider(t *testing.T) {
 	}
 }
 
-// A draft in the box: refused after one read. A picker that never opens: 15 reads, then esc.
+// A draft in the box: refused after one read. A picker that never opens: 15 reads, then esc, then the screen is watched
+// for a picker that comes up late (#34199): only reads, nothing more pressed while none shows.
 func TestHerdrTUISetEffortRefusesADraftAndEscapesWithoutAPicker(t *testing.T) {
 	n, f, _ := herdrNode(t)
 	seedAgents(t, n, f,
@@ -205,7 +152,17 @@ func TestHerdrTUISetEffortRefusesADraftAndEscapesWithoutAPicker(t *testing.T) {
 	for range 15 {
 		want = append(want, readVisible("w1:p2"))
 	}
-	assertTrace(t, f.trace(), append(want, sendKeys("w1:p2", "esc")))
+	want = append(want, sendKeys("w1:p2", "esc"))
+	got := f.trace()
+	if len(got) <= len(want) {
+		t.Fatalf("no watch for a late picker: %v", got)
+	}
+	assertTrace(t, got[:len(want)], want)
+	for _, c := range got[len(want):] {
+		if c != readVisible("w1:p2") {
+			t.Fatalf("while watching for a late picker: %s", c)
+		}
+	}
 }
 
 // The grey next-message suggestion Claude Code shows after a turn is not a draft: the effort changes over it (#1434).
@@ -271,18 +228,23 @@ func TestHerdrTUIDrivingShowsBlockedAsIdle(t *testing.T) {
 	}
 }
 
-// While the agent works or waits on a dialog the effort is queued, not typed: the node only refreshes herdr's snapshot
-// and never touches the pane. Codex and compatible variants sessions and unknown modes are refused without a herdr call.
+// While the agent works or waits on a dialog the effort is queued, not typed: the node refreshes herdr's snapshot, and
+// for a blocked agent reads its screen (a /effort picker left open would be closed, #34199) but presses nothing. Without
+// queueing, a working agent is refused as busy and a blocked one as the dialog it waits on, never as working. Codex and
+// compatible variants sessions and unknown modes are refused without a herdr call.
 func TestHerdrModesRefusals(t *testing.T) {
 	n, f, home := herdrNode(t)
 	writeRollout(t, home, sidC, "/tmp/x", time.Now(), time.Now())
 	seedAgents(t, n, f,
 		claudeAgent(sidA, proto.StatusWorking, "w1:p1", "w1:t1", "w1", "/tmp/e", ""),
 		claudeAgent(sidB, proto.StatusBlocked, "w1:p2", "w1:t2", "w1", "/tmp/e", ""))
+	if err := setModes(t, n, sidA, "", "high"); err == nil || !strings.Contains(err.Error(), "Agent 正在工作") {
+		t.Errorf("working: legacy busy refusal = %v", err)
+	}
+	if code, _ := refusalOf(t, setModes(t, n, sidB, "", "high")); code != "dialog_open" {
+		t.Errorf("blocked: refusal %q, want dialog_open", code)
+	}
 	for _, id := range []string{sidA, sidB} {
-		if err := setModes(t, n, id, "", "high"); err == nil || !strings.Contains(err.Error(), "Agent 正在工作") {
-			t.Errorf("%s: legacy busy refusal = %v", id, err)
-		}
 		if got := n.switches().effortChange(id).target; got != "" {
 			t.Errorf("%s: legacy request queued %q", id, got)
 		}
@@ -297,7 +259,8 @@ func TestHerdrModesRefusals(t *testing.T) {
 	if err := setModes(t, n, sidA, "sideways", ""); err == nil {
 		t.Error("unknown mode")
 	}
-	assertTrace(t, f.trace(), []string{call("session.snapshot", nil), call("session.snapshot", nil)})
+	assertTrace(t, f.trace(), []string{readVisible("w1:p2"), readVisible("w1:p2"),
+		call("session.snapshot", nil), call("session.snapshot", nil), readVisible("w1:p2")})
 	for _, id := range []string{sidA, sidB} {
 		if got := n.switches().effortChange(id).target; got != "high" {
 			t.Errorf("%s: pending effort %q", id, got)

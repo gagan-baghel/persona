@@ -95,7 +95,7 @@ func TestPlacementAuditBlockedThenSuccessKeepsAppendOnlyHistory(t *testing.T) {
 		`{"machine":"linux-idle","version":1}`); rec.Code != http.StatusOK {
 		t.Fatalf("successful assignment = %d %s", rec.Code, rec.Body.String())
 	}
-	waitFor(t, "successful assignment starts", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0 })
+	waitFor(t, "successful assignment starts", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0 })
 	if after := readAudit(e.s); len(after) != 2 {
 		t.Fatalf("successful assignment erased blocked audit: %#v", after)
 	}
@@ -129,7 +129,7 @@ func TestPlacementGuardrailFlexibleHealthRerouteCannotBypassBlocked(t *testing.T
 	if err == nil || !strings.Contains(err.Error(), "machine_blocked_by_scheduler") {
 		t.Fatalf("flexible health reroute bypassed blocked verdict: err=%v", err)
 	}
-	if starts := taskStartMachines(e.f.fakeHub); len(starts) != 0 {
+	if starts := taskStartMachines(e.f.Hub.(*fakeHub)); len(starts) != 0 {
 		t.Fatalf("blocked flexible request started on another machine: %v", starts)
 	}
 	if got := len(e.s.placementSched.audit); got != 1 {
@@ -299,7 +299,7 @@ func TestTaskPlanOwnerStartBlockedReturnsHTTP422AndForce(t *testing.T) {
 	if out["code"] != "machine_blocked_by_scheduler" || out["reason"] != "maintenance window" {
 		t.Fatalf("owner start error = %#v", out)
 	}
-	if starts := taskStartMachines(e.f.fakeHub); len(starts) != 0 {
+	if starts := taskStartMachines(e.f.Hub.(*fakeHub)); len(starts) != 0 {
 		t.Fatalf("blocked owner start created sessions: %v", starts)
 	}
 	rec = e.doReq(http.MethodPost, "/api/v1/task-plans/"+planID+"/start", roleFull, "",
@@ -307,5 +307,5 @@ func TestTaskPlanOwnerStartBlockedReturnsHTTP422AndForce(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("forced owner start = %d %s", rec.Code, rec.Body.String())
 	}
-	waitFor(t, "forced owner start session", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0 })
+	waitFor(t, "forced owner start session", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0 })
 }

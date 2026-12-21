@@ -27,29 +27,33 @@ func (h *applyBindingHost) AdmissionLauncherGroups(context.Context) ([]LauncherG
 
 func TestApplyModelBindingInheritsModelWithExplicitEffort(t *testing.T) {
 	for _, tc := range []struct {
-		name, launcher, model, effort, wantModel, wantEffort string
-		catalog                                              bool
+		name, machine, launcher, model, effort, wantModel, wantEffort string
+		catalog                                                       bool
 	}{
-		{"cold agy variant", "agy", "gemini-test-neon-xhigh", "low", "gemini-test-neon-low", "", false},
-		{"catalog agy variant", "agy", "gemini-test-neon-xhigh", "low", "gemini-test-neon-low", "", true},
-		{"ordinary claude model", "claude", "claude-test-opus", "low", "claude-test-opus", "low", false},
-		{"non-agy suffix stays literal", "claude", "gemini-test-neon-xhigh", "low", "gemini-test-neon-xhigh", "low", false},
-		{"agy non-variant", "agy", "gemini-test-pro", "low", "gemini-test-pro", "low", false},
-		{"catalog lone suffix", "agy", "solo-max", "low", "solo-max", "low", true},
-		{"catalog missing effort variant", "agy", "gemini-test-neon-xhigh", "ultra", "gemini-test-neon-xhigh", "ultra", true},
+		{"cold agy variant", "server", "agy", "gemini-test-neon-xhigh", "low", "gemini-test-neon-low", "", false},
+		{"cold agy variant without machine_id", "", "agy", "gemini-test-neon-xhigh", "low", "gemini-test-neon-low", "", false},
+		{"catalog agy variant", "server", "agy", "gemini-test-neon-xhigh", "low", "gemini-test-neon-low", "", true},
+		{"ordinary claude model", "server", "claude", "claude-test-opus", "low", "claude-test-opus", "low", false},
+		{"non-agy suffix stays literal", "server", "claude", "gemini-test-neon-xhigh", "low", "gemini-test-neon-xhigh", "low", false},
+		{"agy non-variant", "server", "agy", "gemini-test-pro", "low", "gemini-test-pro", "low", false},
+		{"catalog lone suffix", "server", "agy", "solo-max", "low", "solo-max", "low", true},
+		{"catalog missing effort variant", "server", "agy", "gemini-test-neon-xhigh", "ultra", "gemini-test-neon-xhigh", "ultra", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := New(newApplyBindingHost(t))
 			ctx := t.Context()
 			if tc.catalog {
-				seedAgyVariantCatalog(t, c, "server", tc.launcher)
+				seedAgyVariantCatalog(t, c, tc.machine, tc.launcher)
 			}
 			if err := c.SaveModelRecord(ctx, "assistant", 0, assistantwire.ModelBinding{
 				Provider: LauncherProvider(tc.launcher), Model: tc.model, Effort: "xhigh",
 			}); err != nil {
 				t.Fatal(err)
 			}
-			params := map[string]any{"machine_id": "server", "launcher": tc.launcher, "effort": tc.effort}
+			params := map[string]any{"launcher": tc.launcher, "effort": tc.effort}
+			if tc.machine != "" {
+				params["machine_id"] = tc.machine
+			}
 			if err := c.ApplyModelBinding(ctx, "assistant", params, false); err != nil {
 				t.Fatal(err)
 			}

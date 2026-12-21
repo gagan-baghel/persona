@@ -465,7 +465,10 @@ private fun resourceOf(key: CoreText.Key): Int = when (key) {
     CoreText.Key.HubTooOld -> R.string.designsystem_core_hub_too_old
     CoreText.Key.HubUpdating -> R.string.designsystem_core_hub_updating
     CoreText.Key.HubAutoOn -> R.string.designsystem_core_hub_auto_on
+    CoreText.Key.HubUpgradeBlocked -> R.string.designsystem_core_hub_upgrade_blocked
     CoreText.Key.HubAutoPaused -> R.string.designsystem_core_hub_auto_paused
+    CoreText.Key.HubClientCompatWarning -> R.string.designsystem_core_hub_client_compat_warning
+    CoreText.Key.HubClientCompatWarningCount -> -R.plurals.designsystem_core_hub_client_compat_warning_count
     CoreText.Key.HubAvailable -> R.string.designsystem_core_hub_available
     CoreText.Key.HubNewImage -> R.string.designsystem_core_hub_new_image
     CoreText.Key.NotMeasured -> R.string.designsystem_core_not_measured
@@ -569,5 +572,22 @@ private fun resourceOf(key: CoreText.Key): Int = when (key) {
     CoreText.Key.WorkflowKilled -> R.string.designsystem_core_workflow_killed
     CoreText.Key.WorkflowStalled -> R.string.designsystem_core_workflow_stalled
     CoreText.Key.WorkflowAgentsDone -> -R.plurals.designsystem_core_workflow_agents_done
+    CoreText.Key.ArchiveSourceNotRecorded -> R.string.designsystem_core_archive_source_not_recorded
+    CoreText.Key.ArchiveSourceUser -> R.string.designsystem_core_archive_source_user
+    CoreText.Key.ArchiveSourceUserClose -> R.string.designsystem_core_archive_source_user_close
+    CoreText.Key.ArchiveSourceUserForce -> R.string.designsystem_core_archive_source_user_force
+    CoreText.Key.ArchiveSourceSpaceClose -> R.string.designsystem_core_archive_source_space_close
+    CoreText.Key.ArchiveSourceAssistant -> R.string.designsystem_core_archive_source_assistant
+    CoreText.Key.ArchiveSourceIdleExtension -> R.string.designsystem_core_archive_source_idle_extension
+    CoreText.Key.ArchiveSourceIdle -> R.string.designsystem_core_archive_source_idle
+    CoreText.Key.ArchiveSourceAutoClosed -> R.string.designsystem_core_archive_source_auto_closed
+    CoreText.Key.ArchiveSourceTaskRetired -> R.string.designsystem_core_archive_source_task_retired
+    CoreText.Key.ArchiveSourceAutoActive -> R.string.designsystem_core_archive_source_auto_active
+    CoreText.Key.ArchiveClientWeb -> R.string.designsystem_core_archive_client_web
+    CoreText.Key.ArchiveSourceLabel -> R.string.designsystem_core_archive_source_label
+    CoreText.Key.ArchiveReasonLabel -> R.string.designsystem_core_archive_reason_label
+    CoreText.Key.ArchivedBadge -> R.string.designsystem_core_archived_badge
+    CoreText.Key.ArchiveRestore -> R.string.designsystem_core_archive_restore
+    CoreText.Key.ArchiveRestored -> R.string.designsystem_core_archive_restored
     CoreText.Key.Verbatim, CoreText.Key.Joined -> error("no resource")
 }

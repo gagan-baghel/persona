@@ -45,7 +45,8 @@ func newQuietFixture(t *testing.T, s *Service, f *fakeHub, change func(*schedule
 	working := proto.Session{SessionID: task.RunSessionID, MachineID: "server", Assistant: true, Status: proto.StatusWorking, Rev: 6, UpdatedAt: now}
 	f.setSessions("server", working)
 	return &quietFixture{s: s, f: f, task: task,
-		prompt: proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Check CI on main", Source: schedule.TaskMessageSource(task), TS: now},
+		prompt: proto.Item{ID: "u1", Role: "user", Kind: proto.KindText,
+			Text: schedule.TaskPrompt(task, now, now, time.UTC, false, false, true), Source: schedule.TaskMessageSource(task), TS: now},
 		done: proto.Session{SessionID: task.RunSessionID, MachineID: "server", Assistant: true, Status: proto.StatusDone,
 			LastText: "CI on main passed.", Rev: 7, UpdatedAt: now.Add(time.Minute)},
 	}
@@ -56,7 +57,7 @@ func quietUse(id, tool string) proto.Item {
 }
 
 func quietResult(id string, failed bool) proto.Item {
-	return proto.Item{ID: "res-" + id, Role: "user", Kind: proto.KindToolResult, ToolUseID: id, Text: "{}", IsError: failed}
+	return proto.Item{ID: "res-" + id, Role: "user", Kind: proto.KindToolResult, ToolUseID: id, Text: `{"quiet":true}`, IsError: failed}
 }
 
 func quietReply(text string) proto.Item {
@@ -289,24 +290,33 @@ func TestScheduleRunQuietWatcherRecordsTheRun(t *testing.T) {
 		quiet           bool
 		turnError, want string
 		relayOn         bool
+		closedState     string
 		kept            int // messages the main conversation keeps for the run
 	}{
-		{"quiet", "", true, "", "quiet", true, 0},
-		{"normal", "", false, "", "ok", false, 0},
-		{"normal, relayed", "", false, "", "ok", true, 1},
-		{"normal, autonomous", settings.OrchestrationAutonomous, false, "", "ok", false, 1},
-		{"failed after the call", "", true, "authentication failed", schedule.RunFailed, true, 1}, // not transient; only its failure notice
+		{"quiet", "", true, "", "quiet", true, "", 0},
+		{"normal", "", false, "", "ok", false, "", 0},
+		{"normal, relayed", "", false, "", "ok", true, "", 1},
+		{"normal, autonomous", settings.OrchestrationAutonomous, false, "", "ok", false, "", 1},
+		{"failed after the call", "", true, "authentication failed", schedule.RunFailed, true, "", 1}, // not transient; only its failure notice
+		{"failed after acceptance", "", true, "authentication failed", schedule.RunFailed, true, reviewAccepted, 1},
+		{"failed after cancellation", "", true, "authentication failed", schedule.RunFailed, true, reviewCancelled, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFakeHub().withMachine()
 				s := New(Options{Hub: f, Logf: testLogf(t)})
+				endWatchers(t)
 				setSettings(t, s, func(v *Settings) {
 					v.Main, v.OrchestrationPolicy, v.ScheduleConclusionRelay = "main-1", c.policy, map[bool]*bool{true: new(true)}[c.relayOn]
 				})
 				s.schedule().SetTurnPoll(time.Second)
 				s.runRetry = time.Minute
-				x := newQuietFixture(t, s, f, nil)
+				x := newQuietFixture(t, s, f, func(task *schedule.Task) {
+					if c.closedState != "" {
+						task.TodoID = "closed"
+						putTodo(s, Todo{ID: task.TodoID, DoneAt: new(time.Now()), Supervision: &Supervision{Supervisor: "previous", State: c.closedState}})
+					}
+				})
 				if c.quiet {
 					if err := x.callQuiet(t, "CI on main passed"); err != nil {
 						t.Fatal(err)
@@ -324,7 +334,7 @@ func TestScheduleRunQuietWatcherRecordsTheRun(t *testing.T) {
 				synctest.Wait()
 				<-time.After(2 * s.schedule().TurnPoll())
 				synctest.Wait()
-				items := []proto.Item{quietReply("CI on main passed.")}
+				items := []proto.Item{quietReply("CI on main passed."), turnDurationItem()}
 				if c.quiet {
 					items = append([]proto.Item{quietUse("q1", schedule.ScheduleRunQuietTool), quietResult("q1", false)}, items...)
 				}
@@ -346,6 +356,9 @@ func TestScheduleRunQuietWatcherRecordsTheRun(t *testing.T) {
 				}
 				if status != c.want || got.Quiet && got.Summary != "CI on main passed" {
 					t.Fatalf("recorded %s (%+v), want %s", status, got, c.want)
+				}
+				if len(s.relays.st.Later["previous"]) != 0 {
+					t.Fatal("a closed task received the failure in addition to the main conversation")
 				}
 				if kept := s.relays.st.Later["main-1"]; len(kept) != c.kept || c.kept > 0 && !strings.Contains(kept[0].Text, "task=rt_ci") {
 					t.Fatalf("the main conversation kept %+v, want %d", kept, c.kept)

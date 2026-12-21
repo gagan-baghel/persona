@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -65,7 +67,7 @@ func TestAssistantSendOverlapsContextAndAcknowledgedModes(t *testing.T) {
 	cliWait(t, "acknowledged mode", func() bool {
 		f.n.mu.Lock()
 		var p *assistantProc
-		for _, candidate := range f.n.procs {
+		for _, candidate := range f.n.processes.Active() {
 			p = candidate
 		}
 		f.n.mu.Unlock()
@@ -192,7 +194,7 @@ while IFS= read -r line; do
 done
 `)
 	n, terminal, home, cwd := guideNode(t, true)
-	n.akeys = map[string]*assistantProc{}
+
 	n.logger = log.New(os.Stderr, "", 0)
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
@@ -243,8 +245,8 @@ done
 	}
 	t.Cleanup(func() {
 		n.mu.Lock()
-		ids := make([]string, 0, len(n.procs))
-		for id := range n.procs {
+		ids := make([]string, 0, n.processes.Count())
+		for id := range n.processes.Active() {
 			ids = append(ids, id)
 		}
 		n.mu.Unlock()

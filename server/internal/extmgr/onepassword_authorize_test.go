@@ -54,7 +54,7 @@ func TestParseOpAuthorizeAnswerRequiresStateAndTreatsNewStateForwardCompatibly(t
 }
 
 func TestOnePasswordCheckAgainGets35SecondsOnlyForItself(t *testing.T) {
-	if got := uiActionCallBudget(onepasswordExtensionID, onepasswordConnectionUI, onepasswordCheckAgain); got != 35*time.Second {
+	if got := uiActionCallBudget(onepasswordExtensionID, onepasswordConnectionUI, onepasswordCheckAgain, nil); got != 35*time.Second {
 		t.Fatalf("Check again budget = %s, want 35s", got)
 	}
 	for _, tc := range []struct{ id, ui, action string }{
@@ -62,7 +62,7 @@ func TestOnePasswordCheckAgainGets35SecondsOnlyForItself(t *testing.T) {
 		{onepasswordExtensionID, "vaults", onepasswordCheckAgain},
 		{"example-other", onepasswordConnectionUI, onepasswordCheckAgain},
 	} {
-		if got := uiActionCallBudget(tc.id, tc.ui, tc.action); got != uiTimeout {
+		if got := uiActionCallBudget(tc.id, tc.ui, tc.action, nil); got != uiTimeout {
 			t.Errorf("%s/%s/%s budget = %s, want ordinary %s", tc.id, tc.ui, tc.action, got, uiTimeout)
 		}
 	}

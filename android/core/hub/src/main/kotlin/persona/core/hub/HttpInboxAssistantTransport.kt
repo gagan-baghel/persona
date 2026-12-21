@@ -1,9 +1,14 @@
 package persona.core.hub
 
+import persona.core.contracts.InboxFolderMove
+import persona.core.contracts.InboxFolderSettingsPatch
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.MessagingOutboundRequest
+import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.SessionsResponse
 
+import persona.core.contracts.api.AgentArchives
 import persona.core.contracts.api.InboxAssistantTransport
 import persona.core.contracts.api.InboxBulkAction
 import persona.core.contracts.api.InboxDoneTarget
@@ -140,6 +145,33 @@ class HttpInboxAssistantTransport private constructor(
         return listOf(roster.defaultId) + roster.managers.filter { it.online && it.id != roster.defaultId }.map { it.id }.sorted()
     }
     override suspend fun item(itemId: String) = json(url("api", "v1", "inbox", itemId))
+
+    /** Pin every read and receipt to the item's manager, even if the sidebar switches during Undo. */
+    suspend fun handOffPage(id: String, manager: String) = json(url("api", "v1", "inbox", id).newBuilder()
+        .addQueryParameter("handoff_conversations", "all").addQueryParameter("handoff_resume", "1").build().pinned(manager))
+
+    suspend fun archivedHandOffAgents(manager: String, features: Set<String>): List<Session> {
+        if (AgentArchives.FEATURE !in features) return emptyList()
+        val page = json(url("api", "v1", "sessions", "archived").pinned(manager))
+        return JsonCodec.decodeFromJsonElement<SessionsResponse>(page).sessions.filter { it.isArchivedAgent }
+    }
+
+    suspend fun handOffAgent(key: SessionKey, manager: String): Session? {
+        val page = json(url("api", "v1", "sessions").newBuilder()
+            .addQueryParameter("summary", "0").addQueryParameter("limit", "1")
+            .addQueryParameter("machine_id", key.machineId).addQueryParameter("session_id", key.sessionId).build().pinned(manager))
+        return JsonCodec.decodeFromJsonElement<SessionsResponse>(page).sessions.singleOrNull { it.key == key }
+    }
+
+    suspend fun handOffSearch(query: String, manager: String): persona.core.contracts.api.AssistantSearchAnswer =
+        JsonCodec.decodeFromJsonElement(json(url("api", "v1", "assistant", "search").newBuilder()
+            .addQueryParameter("q", query.trim().take(200)).addQueryParameter("limit", "50").build().pinned(manager)))
+
+    suspend fun queueHandOff(id: String, manager: String, body: JsonObject) =
+        json(url("api", "v1", "inbox", id, "handoff", "queue").pinned(manager), body)
+
+    suspend fun handOffReceipt(operation: String, manager: String) =
+        json(url("api", "v1", "assistant", "turns", operation).pinned(manager))
     override suspend fun doneHistory(manager: String?, before: String?, beforeId: String?, limit: Int) =
         json(url("api", "v1", "inbox", "done").newBuilder().addQueryParameter("sources", "all").addQueryParameter("limit", limit.toString())
             .apply { if (before != null) { addQueryParameter("before", before); beforeId?.let { addQueryParameter("before_id", it) } } }
@@ -510,6 +542,25 @@ class HttpInboxAssistantTransport private constructor(
     override suspend fun removeInboxPolicy(id: String) {
         require(id.isNotBlank())
         json(url("api", "v1", "inbox", "policies", id), method = "DELETE")
+    }
+
+    override suspend fun inboxFolders(sources: String?): JsonObject = json(
+        url("api", "v1", "inbox", "folders").newBuilder().apply {
+            sources?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("sources", it) }
+        }.build(),
+    )
+
+    override suspend fun updateInboxFolders(patch: InboxFolderSettingsPatch, sources: String?): JsonObject = json(
+        url("api", "v1", "inbox", "folders").newBuilder().apply {
+            sources?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("sources", it) }
+        }.build(),
+        body = patch.toWireJson(),
+        method = "PUT",
+    )
+
+    override suspend fun moveInboxItemFolder(itemId: String, move: InboxFolderMove): JsonObject {
+        require(itemId.isNotBlank())
+        return json(url("api", "v1", "inbox", itemId, "folder"), body = move.toWireJson(), method = "PUT")
     }
 
     override suspend fun larkChatPins(feedId: String, accountId: String?, cursor: String?) = json(

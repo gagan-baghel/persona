@@ -33,7 +33,7 @@ func notFoundReason(err error) string {
 // not_found send as "the session is gone" and withdraws its card, which a missing file alone must not do.
 func TestReadsOfAnUnknownSessionAreNotFound(t *testing.T) {
 	home := t.TempDir()
-	n := &Node{home: home, paths: map[string]string{}, files: map[string]*transcript.File{}, procs: map[string]*assistantProc{},
+	n := &Node{home: home, paths: map[string]string{}, files: map[string]*transcript.File{},
 		agents: map[string]host.Agent{}, state: &stateFile{Sessions: map[string]sessionState{}}}
 	const unknown = "99999999-2222-3333-4444-555555555555"
 	const words = "transcript for session " + unknown + " not found"

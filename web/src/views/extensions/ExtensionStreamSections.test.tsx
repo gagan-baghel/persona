@@ -200,6 +200,20 @@ describe("explicit available native renderer guard", () => {
     await act(async () => { [...host.querySelectorAll("button")].find((b) => b.textContent === "Run")!.click(); });
     expect(sent.filter((r) => r.request === "event")).toMatchObject([{ interaction: { key: "button", action: "same", event: "press", value: {} } }]);
   });
+  it("evaluates original Action.values with the displayed model and current bound drafts", async () => {
+    const initial = structuredClone(snapshot);
+    initial.view.model = { batch: 32 };
+    initial.view.sections[0].items = [
+      { type: "field", key: "batch", kind: "number", label: "Batch", name: "batch_field", bind: "batch", value: "32" },
+      { type: "button", key: "run-reactive", title: "Run reactive", action: { id: "run-reactive", submit: true, values: { selected_batch: { $expr: ["fmt", "B={0}", ["get", "batch"]] }, mode: "full" } } },
+    ];
+    const { host, sent } = await mount(undefined, initial);
+    await type(host.querySelector("input")!, "256");
+    await act(async () => { [...host.querySelectorAll("button")].find((b) => b.textContent === "Run reactive")!.click(); });
+    const events = sent.filter((r) => r.request === "event");
+    expect(events).toMatchObject([{ interaction: { value: { batch_field: "256", selected_batch: "B=256", mode: "full" } } }]);
+    expect(JSON.stringify(events)).not.toContain("$expr");
+  });
   it("requires caller-native confirmation and never sends from stale confirmed versions", async () => {
     let answer!: (yes: boolean) => void;
     const { session, host, sent } = await mount(async () => new Promise<boolean>((r) => { answer = r; }));

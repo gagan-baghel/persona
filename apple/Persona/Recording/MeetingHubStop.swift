@@ -125,12 +125,17 @@ nonisolated enum MeetingGuardPush {
 @MainActor @Observable final class MeetingElsewhere {
     static let shared = MeetingElsewhere()
 
+    nonisolated static let botDevice = "lark"
+
     nonisolated struct Row: Identifiable, Equatable, Sendable {
         var id: UUID
         var name: String
-        /// `phone`, `watch` or `computer` (an open set: anything else reads as a phone).
+        /// `phone`, `watch`, `computer`, or `lark` (the Feishu meeting bot, not a device; anything else reads as a phone).
         var device: String
         var startedAt: Date?
+
+        /// True when Persona's Feishu meeting bot is recording this meeting rather than one of the owner's devices.
+        var isBot: Bool { device == MeetingElsewhere.botDevice }
     }
 
     /// What the hub answered an End: it told the recorder (`stopping`), or it ended the meeting itself (`ended`).
@@ -222,9 +227,26 @@ nonisolated enum MeetingGuardPush {
         }
     }
 
-    /// The device's name on its row.
+    /// The device's name on its row (`lark` reads as the Feishu meeting bot, never a phone).
     nonisolated static func device(_ device: String) -> String {
         RecordingDeviceLabel.title(for: device)
+    }
+
+    /// Section title: uses "Recording Elsewhere" when Persona's Feishu meeting bot is among the rows so the bot is
+    /// never labeled as another device.
+    nonisolated static func sectionTitle(for rows: [Row]) -> String {
+        if rows.contains(where: \.isBot) {
+            return String(localized: "Recording Elsewhere [Meeting Elsewhere]")
+        }
+        return String(localized: "Recording on Other Devices")
+    }
+
+    /// Confirmation message when ending a row from the Meetings page.
+    nonisolated static func endMessage(for row: Row) -> String {
+        if row.isBot {
+            return String(localized: "Persona leaves the Feishu meeting, and the minutes are written.")
+        }
+        return String(localized: "It stops recording on that device, and the minutes are written.")
     }
 
     #if DEBUG

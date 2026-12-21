@@ -108,7 +108,7 @@ func sortWorld(t *testing.T) (w *world, key string, lines map[string]int64) {
 		put(fmt.Sprintf("u%d", i+2), fmt.Sprintf("that one %d", i+2), "unsure")
 	}
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.started()
@@ -269,11 +269,12 @@ func TestWhatTheMainChatSettlesAndUndo(t *testing.T) {
 		t.Errorf("the asked item is not asked in the new sort: %+v", again["Book a dentist appointment"])
 	}
 	got = w.sortItems()
-	w.st.Ask("main-1", time.Now().Add(-2*time.Hour), map[string]string{q: "Yes"}, q) // before the sort: not this sort's answer
+	w.st.Ask("mac-hub", "main-1", time.Now().Add(-2*time.Hour), map[string]string{q: "Yes"}, q) // before the sort
+	w.st.Ask("other", "main-1", time.Now(), map[string]string{q: "Yes"}, q)                     // same name on another machine
 	if out := apply(modapi.OwnerWordsSortStep{Item: id("Book a dentist appointment"), Do: "create", Question: q, Why: "you said yes"}); !strings.Contains(out, "no ask_user card") {
 		t.Errorf("an answer from before the sort created a task: %s", out)
 	}
-	w.st.Ask("main-1", time.Now(), map[string]string{q: "Yes"}, q)
+	w.st.Ask("mac-hub", "main-1", time.Now(), map[string]string{q: "Yes"}, q)
 	if out := apply(modapi.OwnerWordsSortStep{Item: id("Book a dentist appointment"), Do: "create", Question: q, Title: "Dentist", Why: "you said yes"}); !strings.Contains(out, "created \"Dentist\"") {
 		t.Fatalf("create on the owner's answer: %s", out)
 	}
@@ -375,5 +376,80 @@ func TestTheHandOffInEachLanguage(t *testing.T) {
 				t.Errorf("%s differs (UPDATE_GOLDEN=1 rewrites it):\n%s", path, got)
 			}
 		})
+	}
+}
+
+// The same session id on another computer is not the conversation the owner chose.
+func TestOwnerWordsSortAuthority(t *testing.T) {
+	w, key, _ := sortWorld(t)
+	if r := w.tap(key, "sort"); r.Code != http.StatusOK {
+		t.Fatal(r.Code)
+	}
+	ctx := t.Context()
+	other := modapi.ToolCall{Machine: "other", Session: main.Session}
+	if text, err := w.p.SortItems(ctx, other); text != "" || !errors.Is(err, modapi.ErrOwnerWordsNotSorting) {
+		t.Errorf("another computer read the sort (bytes=%d, err=%v)", len(text), err)
+	}
+	step := modapi.OwnerWordsSortStep{Item: "i1", Do: modapi.OwnerWordsSortKeep, Why: "Keep this task"}
+	if _, err := w.p.SortApply(ctx, other, modapi.OwnerWordsSortApply{Items: []modapi.OwnerWordsSortStep{step}}); !errors.Is(err, modapi.ErrOwnerWordsNotSorting) {
+		t.Errorf("another computer settled the sort: %v", err)
+	}
+	if _, err := w.p.SortDone(ctx, other); !errors.Is(err, modapi.ErrOwnerWordsNotSorting) {
+		t.Errorf("another computer ended the sort: %v", err)
+	}
+	if got := w.sortItems()["Rename the repo"]; got["settled"] != nil {
+		t.Error("a refused sort changed the task")
+	}
+	w.cancel()
+	w.waitFor("progress shutdown", func() bool { return !progress.Running(w.p) })
+	if text, err := w.p.SortItems(ctx, main); text != "" || !errors.Is(err, modapi.ErrOwnerWordsProgressUnavailable) {
+		t.Errorf("stale tool read after shutdown (bytes=%d, err=%v)", len(text), err)
+	}
+	if r := w.tap(key, "sort"); r.Code != http.StatusServiceUnavailable {
+		t.Errorf("stale card after shutdown: %d", r.Code)
+	}
+
+	// Changing the main chat revokes the old chat without transferring
+	// its previously authorized batch to the new one.
+	w.host.Main = [2]string{"mac-hub", "replacement"}
+	w.run(time.Hour)
+	for _, caller := range []modapi.ToolCall{main, {Machine: "mac-hub", Session: "replacement"}} {
+		if text, err := w.p.SortItems(ctx, caller); text != "" || !errors.Is(err, modapi.ErrOwnerWordsNotSorting) {
+			t.Errorf("sort after main chat replacement (bytes=%d, err=%v)", len(text), err)
+		}
+	}
+}
+
+func TestOwnerWordsSortForgetsDeletedLines(t *testing.T) {
+	w, key, _ := sortWorld(t)
+	if r := w.tap(key, "sort"); r.Code != http.StatusOK {
+		t.Fatal(r.Code)
+	}
+	ctx := t.Context()
+	if err := w.st.DropOwnerUtterances(ctx, "mac-hub", "main-1"); err != nil {
+		t.Fatal(err)
+	}
+	text, err := w.p.SortItems(ctx, main)
+	if err != nil || !strings.Contains(text, "Rename the repo") || strings.Contains(text, "logout") || strings.Contains(text, "dentist") {
+		t.Errorf("sort did not respect source deletion: %s, %v", text, err)
+	}
+}
+
+func TestOwnerWordsProgressForgetsDeletedLines(t *testing.T) {
+	w := newWorld(t)
+	w.task("todo_test", "Check the result", []string{"agent-1"}, "private instruction")
+	w.sessions("agent-1")
+	w.run(time.Hour)
+	ctx := t.Context()
+	if _, err := w.p.Start(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	caller := call(w.started())
+	if err := w.st.DropOwnerUtterances(ctx, "mac-1", "agent-1"); err != nil {
+		t.Fatal(err)
+	}
+	text, err := w.p.Read(ctx, caller, modapi.OwnerWordsProgressRead{Task: "todo_test"})
+	if text != "" || !errors.Is(err, db.ErrUtteranceMissing) {
+		t.Errorf("the active run returned a deleted line: %v", err)
 	}
 }

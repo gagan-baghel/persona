@@ -3,6 +3,7 @@
   "disabled": "このアシスタントのナレッジは無効です。",
   "read_only": "ナレッジベースは読み取り専用です。変更できません。",
   "source_settings_forbidden": "プロジェクトの参照元の設定を変更できるのは所有者だけです。",
+  "refresh_forbidden": "プロジェクトの要約を今すぐ書き直すよう依頼できるのは所有者だけです。",
   "unknown_kind": "不明な種類です。projects、chats、people、docs、meetings、events、recordings、topics のいずれかで検索してください。",
   "parent_self": "プロジェクトを自分自身の下に置くことはできません。",
   "parent_cycle": "そのプロジェクトはすでにこのプロジェクトの下にあるため、その下には置けません。",

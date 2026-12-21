@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -71,7 +72,7 @@ func (n *Node) convertFile(ctx context.Context, p proto.FileConvertRequest) (*pr
 		return nil, fmt.Errorf("file is too big to convert (%d bytes)", st.Size())
 	}
 	// converted copies are kept, named by the file and its version, so opening it again is instant
-	dir, err := privateCacheDir("convert")
+	dir, err := localpath.PrivateCacheDir("convert")
 	if err != nil {
 		return nil, fmt.Errorf("conversion cache: %w", err)
 	}

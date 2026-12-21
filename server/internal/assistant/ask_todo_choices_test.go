@@ -16,17 +16,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Read the public payload rather than implementation-only fields, so the same regressions compile on the base.
+// Read the public payload through the real ask wire type, so the same regressions compile on the base and new
+// wire fields (ask_conversation, #1617) are asserted without a parallel anonymous shape.
 type expiredQuestionView struct {
 	Todo
-	Ask *struct {
-		Outcome   string           `json:"outcome"`
-		Question  string           `json:"question"`
-		AskedAt   time.Time        `json:"asked_at"`
-		Questions []proto.Question `json:"questions"`
-		Recommend string           `json:"recommend"`
-		Options   []DecisionOption `json:"options"`
-	} `json:"ask"`
+	Ask *todoAsk `json:"ask"`
 }
 
 func expiredQuestionPayload(e *askTodoEnv, id string) expiredQuestionView {
@@ -65,8 +59,14 @@ func TestExpiredQuestionNeedsYouAndOriginalChoiceReturnsOnce(t *testing.T) {
 	if view.Ask == nil || view.Ask.Outcome != outcomeDecide || view.Ask.Question != ix.Questions[0].Question {
 		t.Fatalf("expired owner question must have an answerable ask, not Not started: %+v", view)
 	}
-	if view.Origin != "" || len(view.Agents) != 0 || view.Supervision != nil {
-		t.Fatalf("a question must not become an Agent task: %+v", view.Todo)
+	if view.Origin != "" || len(view.Agents) != 0 || view.Supervision != nil || view.Ask.AskConversation != "c1x1x1" {
+		t.Fatalf("a question stays no-origin and names its asking conversation (#1617): %+v ask=%+v", view.Todo, view.Ask)
+	}
+	if b := e.doAs(roleExtension, "GET", "/api/v1/todos", "").Body.String(); strings.Contains(b, "ask_conversation") {
+		t.Fatal("extension list must not receive the owner session hint")
+	}
+	if b := e.doAs(roleExtension, "GET", "/api/v1/todos/"+todo.ID, "").Body.String(); strings.Contains(b, "ask_conversation") {
+		t.Fatal("extension detail must not receive the owner session hint")
 	}
 	if len(view.Ask.Questions) != 1 || len(view.Ask.Questions[0].Options) != 2 ||
 		view.Ask.Questions[0].Options[1].Label != "Wait" || view.Ask.Questions[0].Options[1].Description != "until the review is in" {
@@ -482,7 +482,7 @@ func TestExpiredQuestionAskCarriesItsDeadline(t *testing.T) {
 				// handled (DueAt) and reserved for its default, as askTodoDue leaves it; then the default could not be sent
 				e.s.askTodos.Lock()
 				for i := range e.s.askTodos.List() {
-					if e.s.askTodos.List()[i].TodoID == todo.ID {
+					if string(e.s.askTodos.List()[i].TodoID) == todo.ID {
 						e.s.askTodos.List()[i].DueAt, e.s.askTodos.List()[i].ByDefault = time.Now().UTC(), true
 					}
 				}

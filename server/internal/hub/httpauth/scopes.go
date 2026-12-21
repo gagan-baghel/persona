@@ -76,6 +76,7 @@ var readOnlyRoutes = map[string]string{
 	"GET /api/v1/assistant/availability":            "",
 	"GET /api/v1/assistant/attention":               "",
 	"GET /api/v1/assistant/conversations/{id}/feed": "",
+	assistantwire.RouteConversationSwarm:            "",
 	"GET /api/v1/assistant/directions/tree":         "",
 	"GET /api/v1/assistant/directions/{id}":         "",
 	assistantwire.RouteHandoffLatency:               "",
@@ -95,6 +96,7 @@ var readOnlyRoutes = map[string]string{
 	assistantwire.RouteTaskDetail:        "",
 	assistantwire.RouteTaskRevision:      "",
 	assistantwire.RouteTaskTimeline:      "",
+	assistantwire.RouteTaskRounds:        "",
 	assistantwire.RouteTaskListDecisions: "",
 
 	// B. Core views — inbox
@@ -105,6 +107,7 @@ var readOnlyRoutes = map[string]string{
 	// B. Core views — sessions
 	"GET /api/v1/sessions":                                       "",
 	"GET /api/v1/sessions/{mid}/{sid}/info":                      "",
+	"GET /api/v1/sessions/{mid}/{sid}/swarm":                     "",
 	"GET /api/v1/sessions/{mid}/{sid}/items":                     "",
 	"GET /api/v1/sessions/{mid}/{sid}/items/{iid}/full":          "",
 	"GET /api/v1/sessions/{mid}/{sid}/items/{iid}/image":         "",

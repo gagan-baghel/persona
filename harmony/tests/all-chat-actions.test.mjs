@@ -122,3 +122,30 @@ test('a missing manager route hides only filing; ordinary not-found refusals and
   assert.equal(s.model.isDirection(s.target(3)),true);
   assert.equal(s.model.notice,'phone_chat_pins_unavailable');
 });
+test('orthogonal pins mode allows pinning directions without ending supervision, retires convert-to-pin, and tracks filing',async()=>{
+  const s=await setup((path,body)=>path.endsWith('/direction')?{changed:true,direction:body.direction,previous:null}:{ok:true},
+    ['direction_sessions'],{conversation_pins_orthogonal:true});
+  const ordinary=s.target(2), lead=s.target(3);
+  assert.equal(s.model.supportsOrthogonalPins(),true);
+  // Active direction can be pinned and unpinned without ending supervision.
+  assert.equal(s.model.canPinConversation(lead),true);
+  assert.equal(s.model.canEndDirectionAndPin(lead),false);
+  assert.equal(await s.model.pinConversation(lead),true);
+  assert.equal(s.model.isPinnedConversation(lead),true);
+  assert.equal(s.model.isDirection(lead),true);
+  assert.equal(s.model.canUnpinConversation(lead),true);
+  assert.equal(await s.model.unpinConversation(lead),true);
+  assert.equal(s.model.isPinnedConversation(lead),false);
+  assert.equal(s.model.isDirection(lead),true);
+  // Legacy Move submenu is suppressed in orthogonal mode while unified sheet choices remain available.
+  assert.equal(s.model.legacyMoveChoices(ordinary).length,0);
+  assert.equal(s.model.choices(ordinary).length,1);
+  await s.model.file(ordinary,s.model.choices(ordinary)[0]);
+  assert.equal(s.model.filedDirectionId(ordinary),'lead');
+  await s.model.file(ordinary,undefined);
+  assert.equal(s.model.filedDirectionId(ordinary),'');
+  // Promoting ordinary chat to direction pins it by default in orthogonal mode.
+  assert.equal(await s.model.makeDirection(ordinary),true);
+  assert.equal(s.model.isDirection(ordinary),true);
+  assert.equal(s.model.isPinnedConversation(ordinary),true);
+});

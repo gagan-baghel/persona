@@ -7,7 +7,7 @@ import { resetDirectionNames } from "../lib/direction-names";
 import type { Direction, DirectionTree } from "../lib/direction-tree";
 import { refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { SidebarConversationTreeRow } from "./settings/LookSettings";
 
 vi.hoisted(() => {

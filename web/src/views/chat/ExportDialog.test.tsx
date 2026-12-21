@@ -46,7 +46,7 @@ vi.mock("../../lib/api", async (original) => {
 });
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn(), copyText: vi.fn(async () => true) }));
 import { copyText, toast } from "../../ui/atoms";
-import { ExportDialog, type ExportTarget } from "./ExportDialog";
+import { ExportDialog, type ExportTarget } from "../shell/chat/ExportDialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

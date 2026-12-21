@@ -56,5 +56,15 @@
   "ext_error_title": "この会話を読み込めませんでした",
   "ext_retry": "再試行",
   "ext_action_unavailable": "この画面ではまだこの操作を利用できません。下書きは保持されます。",
-  "ext_action_failed": "現在は操作を完了できませんでした。下書きは保持されています。もう一度お試しください。"
+  "ext_action_failed": "現在は操作を完了できませんでした。下書きは保持されています。もう一度お試しください。",
+  "workspace": "ワークスペース",
+  "screen_reconnecting": "再接続しています。それまで前回の画面を表示します",
+  "tab_tasks": "タスク",
+  "tab_overview": "概要",
+  "new_tab": "新しいタブ",
+  "new_tab_open": "新しいタブを開く",
+  "new_tab_heading": "開くものを選ぶ",
+  "new_tab_no_agent": "この会話がタスクを Agent に渡すと、その Agent のチャットやファイルもここで開けます。",
+  "pick_agent": "これらのタブに表示する Agent を選ぶ",
+  "agent_needs_you": "対応を待っている Agent があります"
 }

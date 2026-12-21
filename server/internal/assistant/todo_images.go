@@ -150,8 +150,7 @@ func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.Hand
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-todos.images_forbidden"))
 			return
 		}
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		img, err := s.todoImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))
@@ -186,28 +185,23 @@ func (s *Service) decisionImageContent(ctx context.Context, todoID, imageID stri
 	if !ok || atErr != nil || indexErr != nil || index < 0 {
 		return db.TodoImage{}, db.ErrTodoImageNotFound
 	}
-	for _, round := range s.acceptanceRoundsOf(ctx, false, map[string]bool{todoID: true}, false) {
+	// Privacy gate precedes the direct committed-byte read (the accepted ask leaves the open-round scan).
+	if policyAsk, ok := s.askCopy(todoID); ok && policyAsk.AskedAt.Equal(at) && s.askPolicyBlocked(ctx, task, &policyAsk) {
+		return db.TodoImage{}, db.ErrTodoImageNotFound
+	}
+	if data := visualevidence.ReadCommittedImage(ctx, s.store(), todoID, at, index); len(data) > 0 {
+		mime, _, _ := botcard.DetectImageMIME(data)
+		return db.TodoImage{Mime: mime, Data: data}, nil
+	}
+	for _, round := range s.acceptanceRoundsOf(ctx, true, map[string]bool{todoID: true}, false) {
 		ask := &round.ask
 		if round.todo != todoID || !decideAsk(ask) || !ask.AskedAt.Equal(at) ||
 			ask.VisualEvidence == nil || index >= len(ask.VisualEvidence.Screenshots) || s.askPolicyBlocked(ctx, task, ask) {
 			continue
 		}
-		if st, ok := s.store().(interface {
-			DecisionImageContent(context.Context, string, string, int) (db.DecisionImage, error)
-		}); ok {
-			if im, storedErr := st.DecisionImageContent(ctx, todoID, at.Format(time.RFC3339Nano), index); storedErr == nil {
-				if mime, _, valid := botcard.DetectImageMIME(im.Data); valid {
-					return db.TodoImage{Mime: mime, Name: im.Name, Data: im.Data}, nil
-				}
-			} else if !errors.Is(storedErr, db.ErrTodoImageNotFound) {
-				return db.TodoImage{}, storedErr
-			}
-		}
-		// Legacy asks without committed bytes keep one best-effort source read. New decisions
-		// always have a row for successfully preflighted bytes and never depend on /tmp here.
+		// Legacy asks without committed bytes keep one best-effort source read.
 		readCtx, cancel := context.WithTimeout(ctx, visualEvidencePerImageTimeout)
-		shot := ask.VisualEvidence.Screenshots[index]
-		_, data, _, err := s.readVisualScreenshotBytes(readCtx, task, shot)
+		_, data, _, err := s.readVisualScreenshotBytes(readCtx, task, ask.VisualEvidence.Screenshots[index])
 		cancel()
 		if mime, _, valid := botcard.DetectImageMIME(data); err == nil && valid {
 			return db.TodoImage{Mime: mime, Data: data}, nil

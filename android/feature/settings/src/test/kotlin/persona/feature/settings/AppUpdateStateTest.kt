@@ -74,7 +74,7 @@ class AppUpdateStateTest {
         val model = saved.state(api)
         model.check(manual = true)
         assertEquals(AppUpdateState.Result.NoApk, model.state.value.result)
-        assertEquals(R.string.settings_update_no_apk, model.state.value.message)
+        assertEquals(R.string.settings_update_no_apk_detail, model.state.value.message)
         assertNull(model.state.value.latest)
         val restored = saved.state(api)
         assertEquals(AppUpdateState.Result.NoApk, restored.state.value.result)

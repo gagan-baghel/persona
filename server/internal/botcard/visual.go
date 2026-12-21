@@ -16,7 +16,9 @@ const (
 )
 
 // DetectImageMIME inspects magic bytes (never trusting file extensions or headers) and accepts only
-// PNG, JPEG, WebP, and GIF images suitable for Feishu Card JSON 2.0 img components.
+// PNG, JPEG, WebP, GIF and BMP images suitable for image evidence. BMP is accepted for local
+// evidence admission and the private image endpoint; Feishu upload keeps its own format support
+// and degrades fail-open when it rejects the bytes.
 func DetectImageMIME(data []byte) (mimeType, ext string, ok bool) {
 	switch {
 	case len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
@@ -27,6 +29,8 @@ func DetectImageMIME(data []byte) (mimeType, ext string, ok bool) {
 		return "image/gif", ".gif", true
 	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
 		return "image/webp", ".webp", true
+	case len(data) >= 2 && data[0] == 'B' && data[1] == 'M':
+		return "image/bmp", ".bmp", true
 	default:
 		return "", "", false
 	}

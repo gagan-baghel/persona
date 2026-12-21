@@ -212,10 +212,44 @@ func TestTransientErrorKeepsPermanentCauses(t *testing.T) {
 		"API Error: 413 request_too_large: request body exceeds 32MB",
 		"API Error: an image in the conversation could not be processed and was removed.",
 		"API Error: 400 At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels",
+		"resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824",
+		"API Error: 503 upstream: resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824",
 		sealed, "API Error: 503 upstream: " + sealed, strings.ToUpper(sealed),
 	} {
 		if TransientError(text) {
 			t.Errorf("TransientError(%q) = true, want false", text)
 		}
+	}
+}
+
+func TestMediaBudgetExceededClassification(t *testing.T) {
+	const raw = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824"
+	if got := TurnErrorCode(raw); got != proto.TurnErrorMediaBudgetExceeded {
+		t.Fatalf("TurnErrorCode = %q, want %q", got, proto.TurnErrorMediaBudgetExceeded)
+	}
+	if !UserTurnError(proto.TurnErrorMediaBudgetExceeded) {
+		t.Fatal("UserTurnError(media_budget_exceeded) = false, want true")
+	}
+	row := proto.Session{
+		TurnError:     raw,
+		TurnErrorKind: proto.TurnErrorTransient, // even if an older runtime mislabels kind, server treats it as non-transient
+		TurnErrorCode: proto.TurnErrorMediaBudgetExceeded,
+	}
+	if TurnErrorTransient(row) {
+		t.Fatal("TurnErrorTransient(media_budget_exceeded) = true, want false")
+	}
+	if !PermanentUserError(raw) {
+		t.Fatal("PermanentUserError(media_budget_exceeded) = false, want true")
+	}
+}
+
+func TestContextStalledRequiresRuntimeEvidence(t *testing.T) {
+	row := proto.Session{TurnError: "API error (attempt 1): request failed: stream idle timeout (10m0s): context deadline exceeded"}
+	if SessionTurnErrorCode(row) == proto.TurnErrorContextStalled {
+		t.Fatal("a single timeout stalled the conversation")
+	}
+	row.TurnErrorCode, row.TurnErrorKind = proto.TurnErrorContextStalled, proto.TurnErrorUser
+	if SessionTurnErrorCode(row) != proto.TurnErrorContextStalled || TurnErrorTransient(row) {
+		t.Fatal("a stalled conversation must keep its recovery code and stop automatic retries")
 	}
 }

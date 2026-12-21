@@ -2,9 +2,12 @@ package upgrade
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -59,4 +62,36 @@ func (s InstallState) RequireManagerDatabase(ctx context.Context, url string, sh
 	default:
 		return err
 	}
+}
+
+// A standalone Manager has no Hub CLI. Its read-only probe attests only to
+// the checked range, never to a list of steps or permission to run them.
+type managerChainProof struct {
+	Format  int            `json:"format"`
+	Checked bool           `json:"checked_chain"`
+	Manager databaseChange `json:"manager"`
+}
+
+func (p CutoverPlan) WriteManagerChainProof(out io.Writer) error {
+	if !p.ManagerChain() {
+		return ErrInstallTransition
+	}
+	return json.NewEncoder(out).Encode(managerChainProof{preflightFormat, true, p.changeFor(db.ManagerMigrationTrack().String())})
+}
+
+// VerifyManagerChain runs the staged Manager's read-only check. An unsupported
+// command, including exit 2, cannot fall back to a generation-only check.
+func (p CutoverPlan) VerifyManagerChain(ctx context.Context, binary, dir string) error {
+	cmd := exec.CommandContext(ctx, binary, "manager", "update", "check-chain", "--dir", dir)
+	var out candidateOutput
+	cmd.Stdout, cmd.WaitDelay = &out, time.Second
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	var proof managerChainProof
+	if decodePreflight(out.buffer.Bytes(), &proof) != nil || proof.Format != preflightFormat ||
+		!proof.Checked || proof.Manager != p.changeFor(db.ManagerMigrationTrack().String()) {
+		return errors.New("candidate did not verify the Manager migration range")
+	}
+	return nil
 }

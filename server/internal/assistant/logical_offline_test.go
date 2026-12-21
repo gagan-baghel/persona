@@ -32,7 +32,7 @@ func TestLogicalOfflinePlaceholderSurvivesDecorationAndTools(t *testing.T) {
 	physical := newFleetDevs()
 	physical.add("server", "Computer")
 	physical.setSessions("server", []proto.Session{{SessionID: "main-chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Rev: 100}})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 	listed, err := s.toolConversationsList(ctx, "main-chat", []byte(`{}`))
 	if err != nil {
@@ -71,7 +71,7 @@ func TestLogicalOfflinePlaceholderSessionGetKeepsAssistantForRestore(t *testing.
 		{SessionID: "main-chat", Cwd: "/home/u/.persona/assistant", Rev: 100},
 		{SessionID: "ordinary", Cwd: "/home/u/project", Assistant: true, Rev: 100},
 	})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 	placeholder, known := s.nodeSession("server", "side-chat")
 	if !known || !placeholder.LogicalPlaceholder || !placeholder.Assistant {
@@ -99,7 +99,7 @@ func TestLogicalOfflinePlaceholderSessionGetKeepsAssistantForRestore(t *testing.
 		OperationID: "restore-availability-check", Outcome: convswitch.Ready,
 	}
 	batch := convswitch.ConversationSwitchBatch{RestoreOf: "earlier-fallback", FirstTurn: true}
-	if changed := s.convswitch().RunSwitchItem(ctx, d, &convswitch.ConversationSwitchState{}, &batch, &item); !changed ||
+	if changed := s.convswitch().RunSwitchItem(ctx, &convswitch.ConversationSwitchState{}, &batch, &item); !changed ||
 		item.Outcome != convswitch.Refused || item.Reason != "the conversation changed independently; its newer settings were left untouched" {
 		t.Errorf("restore did not reach the epoch fence after the availability check: %+v, changed=%v", item, changed)
 	}

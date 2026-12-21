@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -18,25 +20,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The transcript an interactive Claude Code writes reads as what claude -p prints: one init as a turn starts (also a
-// turn it starts on its own), one message_start per message with its usage, the text a block at a time, the result at
-// turn_duration (is_error after an API error), at an interruption, and nothing for a subagent's lines.
 func TestTUITranslatorReadsATranscriptAsStreamJSON(t *testing.T) {
 	rows := []string{
-		`{"type":"permission-mode"}`,
-		`{"type":"user","version":"2.1.325","message":{"role":"user","content":"<persona-context>x</persona-context>\n\nhi"}}`,
-		`{"type":"assistant","version":"2.1.325","message":{"id":"m1","model":"claude-haiku","content":[{"type":"thinking","thinking":""}],"usage":{"input_tokens":2,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}`,
-		`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello"}]}}`,
-		`{"type":"assistant","isSidechain":true,"message":{"id":"s1","content":[{"type":"text","text":"sub"}]}}`,
-		`{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}`,
-		`{"type":"system","subtype":"turn_duration","durationMs":10}`,
-		`{"type":"system","subtype":"turn_duration","durationMs":10}`,
-		`{"type":"user","message":{"content":"<task-notification>done</task-notification>"}}`,
-		`{"type":"assistant","isApiErrorMessage":true,"message":{"id":"m2","content":[{"type":"text","text":"API Error: 429"}]}}`,
-		`{"type":"system","subtype":"turn_duration"}`,
-		`{"type":"user","message":{"content":"again"}}`,
-		`{"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":1234}}`,
-		`{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}`,
+		`{"type":"permission-mode"}`, `{"type":"user","version":"2.1.325","message":{"role":"user","content":"<persona-context>x</persona-context>\n\nhi"}}`,
+		`{"type":"assistant","version":"2.1.325","message":{"id":"m1","model":"claude-haiku","content":[{"type":"thinking","thinking":""}],"usage":{"input_tokens":2,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}`, `{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello"}]}}`, `{"type":"assistant","isSidechain":true,"message":{"id":"s1","content":[{"type":"text","text":"sub"}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}`, `{"type":"system","subtype":"turn_duration","durationMs":10}`, `{"type":"system","subtype":"turn_duration","durationMs":10}`,
+		`{"type":"user","message":{"content":"<task-notification>done</task-notification>"}}`, `{"type":"assistant","isApiErrorMessage":true,"message":{"id":"m2","content":[{"type":"text","text":"API Error: 429"}]}}`, `{"type":"system","subtype":"turn_duration"}`,
+		`{"type":"user","message":{"content":"again"}}`, `{"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":1234}}`, `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}`,
 	}
 	tr := newTUITranslator()
 	var got []string
@@ -49,17 +39,12 @@ func TestTUITranslatorReadsATranscriptAsStreamJSON(t *testing.T) {
 	want := []string{
 		`{"claude_code_version":"2.1.325","subtype":"init","type":"system"}`,
 		`{"event":{"message":{"model":"claude-haiku","usage":{"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"input_tokens":2}},"type":"message_start"},"type":"stream_event"}`,
-		`{"event":{"delta":{"text":"Hello","type":"text_delta"},"type":"content_block_delta"},"type":"stream_event"}`,
-		`{"event":{"type":"message_stop"},"type":"stream_event"}`,
-		`{"is_error":false,"result":"Hello","subtype":"success","type":"result"}`,
-		`{"claude_code_version":"2.1.325","subtype":"init","type":"system"}`,
+		`{"event":{"delta":{"text":"Hello","type":"text_delta"},"type":"content_block_delta"},"type":"stream_event"}`, `{"event":{"type":"message_stop"},"type":"stream_event"}`,
+		`{"is_error":false,"result":"Hello","subtype":"success","type":"result"}`, `{"claude_code_version":"2.1.325","subtype":"init","type":"system"}`,
 		`{"event":{"message":{"model":"","usage":{"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"input_tokens":0}},"type":"message_start"},"type":"stream_event"}`,
-		`{"event":{"delta":{"text":"API Error: 429","type":"text_delta"},"type":"content_block_delta"},"type":"stream_event"}`,
-		`{"event":{"type":"message_stop"},"type":"stream_event"}`,
-		`{"is_error":true,"result":"API Error: 429","subtype":"error_during_execution","type":"result"}`,
-		`{"claude_code_version":"2.1.325","subtype":"init","type":"system"}`,
-		`{"compact_metadata":{"post_tokens":1234},"subtype":"compact_boundary","type":"system"}`,
-		`{"is_error":false,"result":"Request interrupted by user","subtype":"success","type":"result"}`,
+		`{"event":{"delta":{"text":"API Error: 429","type":"text_delta"},"type":"content_block_delta"},"type":"stream_event"}`, `{"event":{"type":"message_stop"},"type":"stream_event"}`,
+		`{"is_error":true,"result":"API Error: 429","subtype":"error_during_execution","type":"result"}`, `{"claude_code_version":"2.1.325","subtype":"init","type":"system"}`,
+		`{"compact_metadata":{"post_tokens":1234},"subtype":"compact_boundary","type":"system"}`, `{"is_error":false,"result":"Request interrupted by user","subtype":"success","type":"result"}`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -69,27 +54,51 @@ func TestTUITranslatorReadsATranscriptAsStreamJSON(t *testing.T) {
 	}
 }
 
-// An interactive start goes without claude -p's flags and takes its permission mode and effort as flags.
-func TestTUIArgsDropPrintFlagsAndCarryTheStartModes(t *testing.T) {
-	print := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--include-partial-messages", "--append-system-prompt", "be kind", "--settings", "{}", "--session-id", "s1"}
-	full := withStartModes(print, "acceptEdits", "high")
-	got := tuiArgs(full)
-	want := []string{"--append-system-prompt", "be kind", "--settings", "{}", "--session-id", "s1",
-		"--permission-mode", "acceptEdits", "--effort", "high"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("tui args %q", got)
+func TestTUIIdleWaitsForMainThreadAPIRequest(t *testing.T) {
+	tr := newTUITranslator()
+	feed := func(rows ...string) []map[string]any {
+		var out []map[string]any
+		for _, s := range rows {
+			out = append(out, tr.row([]byte(s))...)
+		}
+		return out
 	}
-	if !slices.Contains(full, "-p") || !slices.Contains(full, "--effort") {
-		t.Fatalf("the print-mode fallback lost its flags or modes: %q", full)
+	idle := func(want int) {
+		t.Helper()
+		if ev := tr.idle(); len(ev) != want {
+			t.Fatalf("idle events %v, want %d", ev, want)
+		}
 	}
-	if got := withStartModes([]string{"--permission-mode", "bypassPermissions"}, "bypassPermissions", effortAuto); len(got) != 2 {
-		t.Fatalf("a mode already given or auto effort was added again: %q", got)
+	feed(`{"type":"api-request","timestamp":"2026-12-15T00:00:00Z","querySource":"repl_main_thread"}`,
+		`{"type":"user","message":{"content":"hi"}}`)
+	idle(0) // the first request can be written before its user row
+	feed(`{"type":"api-request","timestamp":"2026-12-15T00:00:02Z","querySource":"repl_main_thread"}`)
+	idle(0)
+	feed(`{"type":"assistant","timestamp":"2026-12-15T00:00:01Z","message":{"id":"a","content":[{"type":"text","text":"old"}]}}`)
+	idle(0) // request B still waits behind request A's older answer
+	out := feed(`{"type":"assistant","timestamp":"2026-12-15T00:00:03Z","message":{"id":"b","content":[{"type":"text","text":"answer"}]}}`,
+		`{"type":"system","subtype":"turn_duration"}`)
+	if last := out[len(out)-1]; last["type"] != "result" || last["result"] != "answer" {
+		t.Fatalf("the real answer did not settle: %v", out)
 	}
+	feed(`{"type":"user","message":{"content":"empty"}}`, `{"type":"api-request","querySource":"repl_main_thread"}`)
+	idle(0)
+	if out = feed(`{"type":"system","subtype":"turn_duration"}`); out[0]["result"] != "" {
+		t.Fatalf("a real empty turn did not settle: %v", out)
+	}
+	feed(`{"type":"user","message":{"content":"/compact"}}`, `{"type":"api-request","querySource":"sdk"}`)
+	idle(1) // local commands still settle, and background requests do not block them
+	feed(`{"type":"api-request","querySource":"repl_main_thread"}`, `{"type":"user","message":{"content":"stale"}}`)
+	idle(0)
+	feed(`{"type":"user","isMeta":true,"message":{"content":"<command-name>/compact</command-name>"}}`,
+		`{"type":"user","message":{"content":"/compact"}}`)
+	idle(1) // a later local command is not wedged by the previous turn's stale request
+	feed(`{"type":"api-request","timestamp":"2026-12-15T00:00:06Z","querySource":"repl_main_thread"}`,
+		`{"type":"user","timestamp":"2026-12-15T00:00:05Z","message":{"content":"<command-name>/review</command-name>"}}`)
+	idle(0) // the command's own newer request is not stale
 }
 
-// An interactive process takes its permission mode and effort at start only: another one restarts it, as
-// bypassPermissions does for claude -p. One whose bridge fell back to claude -p takes control requests again.
+// Mode and effort are fixed at start; a fallen-back process accepts control requests again.
 func TestTUIProcessRestartsForModeAndEffort(t *testing.T) {
 	p := &assistantProc{agent: "claude", tui: true, mode: "bypassPermissions", effort: "high", canBypass: true}
 	if p.needsRestartFor("bypassPermissions") || p.needsRestartFor("") {
@@ -110,8 +119,7 @@ func TestTUIProcessRestartsForModeAndEffort(t *testing.T) {
 	}
 }
 
-// fakeTUIBridge makes n's own binary a script that records its spec and argv, says the interactive start fell back, and
-// then answers each message as claude -p would.
+// fakeTUIBridge records the spec, reports a missing tmux, then answers print-mode messages.
 func fakeTUIBridge(t *testing.T, n *Node) (specFile string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -127,19 +135,7 @@ func fakeTUIBridge(t *testing.T, n *Node) (specFile string) {
 	return specFile
 }
 
-func resetTUICooldown(t *testing.T) {
-	t.Helper()
-	reset := func() {
-		tuiCooldown.Lock()
-		tuiCooldown.until, tuiCooldown.reason = time.Time{}, ""
-		tuiCooldown.Unlock()
-	}
-	reset()
-	t.Cleanup(reset)
-}
-
-// With claude_interactive a conversation starts through the bridge, which gets both commands; its fallback to
-// claude -p is visible in the execution report and holds the next starts in print mode for a while.
+// claude_interactive starts through the bridge; its fallback appears in the execution report and cooldown.
 func TestInteractiveStartGoesThroughTheBridgeAndItsFallbackIsVisible(t *testing.T) {
 	fakeClaudeHome(t, fakeClaudeSignedIn+"read line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
 	resetTUICooldown(t)
@@ -202,8 +198,7 @@ func TestPrintModeStartNeverRunsTheBridge(t *testing.T) {
 	}
 }
 
-// A bridge whose interactive Claude Code cannot start (here: no tmux on PATH) says why first, then hands what it was
-// sent to the print-mode command and is that command from then on: its output, its exit status.
+// A failed interactive start explains itself, then hands input to print mode and inherits its output and status.
 func TestBridgeFallsBackToPrintModeVisibly(t *testing.T) {
 	dir := t.TempDir()
 	printer := filepath.Join(dir, "print")
@@ -232,8 +227,7 @@ func TestBridgeFallsBackToPrintModeVisibly(t *testing.T) {
 	}
 }
 
-// What is typed for a message: its texts, an image as a file Claude Code can read, and no mode switch from its first
-// character.
+// A message contributes its texts and image files without treating its first character as a mode switch.
 func TestTUIMessageText(t *testing.T) {
 	dir := t.TempDir()
 	text, err := tuiMessageText([]map[string]any{
@@ -253,21 +247,20 @@ func TestTUIMessageText(t *testing.T) {
 }
 
 // Background work is read off the mode line, so the node keeps a process whose shell still runs.
-func TestBackgroundTasksFromTheScreen(t *testing.T) {
-	plain := "  ◐ Bash: sleep 40\n  ⏵⏵ bypass permissions on · 1 shell · ← 2 agents\n"
-	if got := backgroundTasks(plain); !slices.Equal(got, []string{"Bash: sleep 40"}) {
-		t.Fatalf("tasks %q", got)
-	}
-	if got := backgroundTasks("  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"); len(got) != 0 {
-		t.Fatalf("tasks on an idle screen %q", got)
-	}
-	if !tuiSpinnerRe.MatchString("· Zesting…\n") || tuiSpinnerRe.MatchString("✻ Brewed for 4s · done 2:14 AM\n") {
-		t.Fatal("spinner")
+func TestTUIInitializeReportsUnchangedBackgroundTasks(t *testing.T) {
+	const screen = "bypass permissions on · 1 shell"
+	var out bytes.Buffer
+	b := &tuiBridge{out: &tuiOut{w: &out}, tr: newTUITranslator()}
+	b.screenState(screen)
+	out.Reset()
+	b.control(context.Background(), []byte(`{"type":"control_request","request_id":"r","request":{"subtype":"initialize"}}`), true)
+	b.screenState(screen)
+	if !bytes.Contains(out.Bytes(), []byte(`"subtype":"background_tasks_changed"`)) {
+		t.Fatalf("initialize did not re-emit the unchanged snapshot: %s", out.Bytes())
 	}
 }
 
-// The /compact a compaction writes has a plain string for content (assistant_compact.go, assistant_reap.go); it is
-// typed like any message, never dropped, and a line that is no user message is refused.
+// Compact writes /compact as a plain string or text block; non-user and malformed lines are refused.
 func TestTUIUserContentTakesStringAndBlocks(t *testing.T) {
 	for _, line := range []string{
 		`{"type":"user","message":{"role":"user","content":"/compact"}}`,
@@ -288,9 +281,7 @@ func TestTUIUserContentTakesStringAndBlocks(t *testing.T) {
 	}
 }
 
-// A message the bridge cannot type (here: an image that is no base64) fails its turn with why, and the messages already
-// waiting behind it fail with it rather than reach Claude Code out of order. One that cannot be typed while a turn
-// runs fails that turn as it ends.
+// An untypeable message fails its turn and the messages behind it; one found during a turn fails that turn at its end.
 func TestUndeliveredMessagesFailTheirTurn(t *testing.T) {
 	var out, errb bytes.Buffer
 	b := &tuiBridge{out: &tuiOut{w: &out}, stderr: &errb, dir: t.TempDir(), tr: newTUITranslator()}
@@ -360,18 +351,14 @@ func TestUndeliveredMessagesFailTheirTurn(t *testing.T) {
 	<-done
 }
 
-// A control request that comes while interactive Claude Code starts is answered there and never reaches the print-mode
-// command the bridge falls back to; the messages that came meanwhile do.
+// Control requests during startup are answered by the bridge; only queued messages reach the print-mode fallback.
 func TestFallbackForwardsOnlyMessages(t *testing.T) {
 	dir := t.TempDir()
 	printer := filepath.Join(dir, "print")
 	if err := os.WriteFile(printer, []byte("#!/bin/sh\nwhile IFS= read -r l; do printf 'got %s\\n' \"$l\"; done\nexit 7\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// a tmux whose server (-D) exits a second after it starts, so the start fails after the lines below came in, and
-	// whose other commands fail at once, as with no server listening. Had they taken a second too, each newSession retry
-	// would cost one, and once the server is gone its select picks the exit or another retry by chance: under load the
-	// start ran past the 10 s this test waits for it.
+	// This tmux -D exits after 1s and other commands fail at once; slower failures made retries race the 10s wait.
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\n[ \"$1\" = -D ] && /bin/sleep 1\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -393,8 +380,7 @@ func TestFallbackForwardsOnlyMessages(t *testing.T) {
 	}
 }
 
-// A compaction that starts a stopped conversation starts it as a send would: through the bridge while the hub says
-// claude_interactive (assistant.model), not in print mode.
+// Compacting a stopped conversation starts through the bridge when claude_interactive is set, not print mode.
 func TestCompactingAStoppedConversationKeepsInteractive(t *testing.T) {
 	fakeClaudeHome(t, fakeClaudeSignedIn+"read line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
 	resetTUICooldown(t)
@@ -433,8 +419,7 @@ func TestCompactingAStoppedConversationKeepsInteractive(t *testing.T) {
 	}
 }
 
-// A fallback whose claude -p prints nothing and exits failed to start, as claude -p without the bridge would: the
-// bridge's notice is no start, so the send is refused instead of taken.
+// A print-mode fallback that prints nothing and exits is a failed start, so the send is refused.
 func TestFallbackThatDiesIsAFailedStart(t *testing.T) {
 	fakeClaudeHome(t, fakeClaudeSignedIn+"read line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
 	resetTUICooldown(t)
@@ -474,13 +459,11 @@ func TestFallbackThatCannotRunSaysNothing(t *testing.T) {
 	}
 }
 
-// tuiTestOut collects what a bridge prints, from its own writes and from the print-mode command's: a bytes.Buffer is
-// filled by exec's copy through ReadFrom, which writes over what the bridge emits meanwhile (os.Stdout, a file, is not).
+// tuiTestOut synchronizes writes from the bridge and exec's output copy.
 type tuiTestOut struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
-	// once the output holds closeAt, closer is closed: the bridge's stdin, so the print-mode stand-in ends once it
-	// answered, and not before (a bridge whose stdin ends before its start failed has nothing to hand over)
+	// Close the print-mode stdin only after its answer, not while startup may still fail.
 	closeAt string
 	closer  io.Closer
 }
@@ -504,8 +487,7 @@ func (o *tuiTestOut) String() string {
 
 func (o *tuiTestOut) Len() int { return len(o.String()) }
 
-// An assistant's interactive start is often longer than the 16 KB tmux takes for a new session's command (its system
-// prompt and tool rules): tmux refused it ("command too long") and every interactive start fell back to claude -p.
+// A start command over tmux's 16 KB limit must still run in tmux instead of falling back.
 func TestALongInteractiveCommandStartsInTmux(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
@@ -529,8 +511,7 @@ func TestALongInteractiveCommandStartsInTmux(t *testing.T) {
 	})
 }
 
-// A tmux that refuses to start says why only on its own output: that is the reason the start fails with, the one the
-// node's log and the conversation's execution report show, not an empty "exited (status 1)".
+// A tmux start failure reports its own output in the node log and execution report.
 func TestATmuxThatRefusesToStartSaysWhy(t *testing.T) {
 	dir := t.TempDir()
 	fake := "#!/bin/sh\ncase \"$1\" in\n-D) echo 'tmux: unknown option -- D' >&2; exit 1;;\n" +
@@ -547,21 +528,7 @@ func TestATmuxThatRefusesToStartSaysWhy(t *testing.T) {
 	}
 }
 
-// The pane's script runs the command word for word, whatever its arguments hold.
-func TestTUIScriptQuotesEveryArgument(t *testing.T) {
-	args := []string{"printf", `%s|`, "it's", `$HOME`, "a b", "`id`", "", "line\nbreak"}
-	out, err := exec.Command("/bin/sh", "-c", tuiScript(args, "", false)).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "it's|$HOME|a b|`id`||line\nbreak|"; string(out) != want {
-		t.Fatalf("got %q, want %q", out, want)
-	}
-}
-
-// A message that picks no model (the hub's own: a supervision message, a relay, a digest) runs the conversation on what
-// it ran; claude_interactive is the manager's switch, not a model pick, and stays with it. It was dropped with the
-// pick, so a conversation such messages start (a background supervisor's) never ran interactive Claude Code.
+// A message with no model pick keeps the conversation's launcher and claude_interactive switch.
 func TestAMessageWithNoModelPickKeepsInteractive(t *testing.T) {
 	fakeClaudeHome(t, "while read line; do echo '{\"type\":\"system\",\"subtype\":\"init\"}'; done\n")
 	resetTUICooldown(t)
@@ -588,11 +555,7 @@ func TestAMessageWithNoModelPickKeepsInteractive(t *testing.T) {
 	}
 }
 
-// Interactive Claude Code and what it runs (its MCP server, its hooks) descend from the bridge, the process the node
-// runs for the conversation, as claude -p's do: that is how the node takes the assistant's MCP server for the
-// assistant's (mcpAssistantOf). Under a tmux server that ran as a daemon of its own they descended from no process the
-// node runs, and the main conversation got an Agent's four tools. Also when the bridge's server is slow to listen:
-// new-session then started a daemon of its own, and the bridge's server exited (1 start in 4 without the delay).
+// Claude and its MCP server/hooks must descend from the bridge so mcpAssistantOf sees them, even with a slow tmux server.
 func TestInteractiveClaudeCodeDescendsFromTheBridge(t *testing.T) {
 	real, err := exec.LookPath("tmux")
 	if err != nil {
@@ -608,7 +571,7 @@ func TestInteractiveClaudeCodeDescendsFromTheBridge(t *testing.T) {
 	}
 	n := codexTestNode(t)
 	n.mu.Lock()
-	n.procs["main-chat"] = &assistantProc{id: "main-chat", cmd: &exec.Cmd{Process: self}}
+	n.processes.Register("main-chat", "", &assistantProc{id: "main-chat", cmd: &exec.Cmd{Process: self}})
 	n.mu.Unlock()
 	for _, path := range []string{os.Getenv("PATH"), slow + string(os.PathListSeparator) + os.Getenv("PATH")} {
 		t.Setenv("PATH", path)
@@ -636,9 +599,7 @@ func TestInteractiveClaudeCodeDescendsFromTheBridge(t *testing.T) {
 	}
 }
 
-// Interactive Claude Code gets the PWD claude -p gets, not the folder as tmux was told it: Claude Code takes its
-// working directory from PWD, and the folder written another way (a symlinked home) became a second working directory
-// of the conversation.
+// The pane gets claude -p's PWD, not the symlinked folder tmux was told to use.
 func TestTheInteractivePaneGetsThePrintModePWD(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
@@ -676,8 +637,7 @@ func TestTheInteractivePaneGetsThePrintModePWD(t *testing.T) {
 	}
 }
 
-// The print-mode command a bridge falls back to gets the environment claude -p gets from the node, PWD included
-// (none here): not the folder as written, which exec adds for a command with no environment of its own.
+// The fallback gets the node's claude -p environment (PWD here), not exec's folder-derived PWD.
 func TestFallbackGetsThePrintModePWD(t *testing.T) {
 	dir := t.TempDir()
 	real := t.TempDir()

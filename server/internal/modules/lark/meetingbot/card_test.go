@@ -225,6 +225,7 @@ func TestLiveCardSendOnJoinThrottledUpdatesAndFinalTransform(t *testing.T) {
 				Kind:          recordingwire.CaptureKindLark,
 				CardMessageID: persistedID,
 				CardChatID:    "oc_owner_dm",
+				Owner:         "ou_owner",
 			},
 		},
 	}
@@ -309,6 +310,7 @@ func TestLiveCardRestartRecoveryReusesPersistedCardID(t *testing.T) {
 			PageToken:     "tok_prev",
 			CardMessageID: "om_persisted_before_restart",
 			CardChatID:    "oc_owner_dm",
+			Owner:         "ou_owner",
 		},
 	}
 
@@ -365,12 +367,13 @@ func TestLiveCardRestartRecoveryReusesPersistedCardID(t *testing.T) {
 				Kind:          recordingwire.CaptureKindLark,
 				CardMessageID: "om_persisted_before_restart",
 				CardChatID:    "oc_owner_dm",
+				Owner:         "ou_owner",
 			},
 		},
 	}, recordingwire.Minutes{
 		Version:   1,
 		Title:     "Incident Review",
-		Decisions: []recordingwire.MinutesItem{{Text: "Add automated circuit breaker"}},
+		Decisions: []recordingwire.MinutesPoint{{Text: "Add automated circuit breaker"}},
 	})
 	if !handled {
 		t.Fatal("restarted Service.OnMinutesReady returned false")
@@ -487,12 +490,13 @@ func TestLiveCardFailureDegradationRateLimitAndSensitiveFallback(t *testing.T) {
 			Capture: &recordingwire.MeetingCapture{
 				Kind:          recordingwire.CaptureKindLark,
 				CardMessageID: recordingwire.CaptureCardID(cardID),
+				Owner:         "ou_owner",
 			},
 		},
 	}, recordingwire.Minutes{
 		Version:   1,
 		Title:     "audit-trigger@example.com",
-		Decisions: []recordingwire.MinutesItem{{Text: "Contact audit-trigger@example.com"}},
+		Decisions: []recordingwire.MinutesPoint{{Text: "Contact audit-trigger@example.com"}},
 	})
 	if !handled {
 		t.Fatal("OnMinutesReady should return true even when first attempt is rate limited")
@@ -545,6 +549,7 @@ func TestLiveCardStopsUpdatingWhenMessageGone(t *testing.T) {
 			Capture: &recordingwire.MeetingCapture{
 				Kind:          recordingwire.CaptureKindLark,
 				CardMessageID: "om_deleted_card",
+				Owner:         "ou_owner",
 			},
 		},
 	}

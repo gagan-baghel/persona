@@ -61,7 +61,7 @@ func migrateWebBundleGrants(t *testing.T, withConsent bool) {
 	}
 	unit := RetireWebBundleReviews()
 	for range 2 {
-		if receipt, err := ApplyControlledMigration(ctx, database, unit); err != nil || receipt.Generation != 2 {
+		if receipt, err := ApplyControlledMigration(ctx, database, unit, nil); err != nil || receipt.Generation != 2 {
 			t.Fatalf("review retirement: %+v, %v", receipt, err)
 		}
 	}

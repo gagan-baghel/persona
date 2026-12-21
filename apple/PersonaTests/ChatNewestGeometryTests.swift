@@ -11,7 +11,7 @@ import UIKit
         list.contentInset = UIEdgeInsets(top: 10, left: 0, bottom: 100, right: 0)
         list.contentOffset = CGPoint(x: 0, y: offset)
         let pin = ChatPin()
-        pin.list = list
+        pin.attach(list, owner: ObjectIdentifier(list))
         return (pin, list)
     }
 

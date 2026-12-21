@@ -4,7 +4,7 @@
 // writers keep exactly what the rules already on main keep as the owner's words, and nothing else.
 //
 //   - A user line of a Persona conversation, when the chat search index reads it and keeps it as the owner's words
-//     (chatsearch.IndexText: not another session's, not Persona's own message to the model, not one it delivered for
+//     (searchtext.IndexText: not another session's, not Persona's own message to the model, not one it delivered for
 //     someone else), and the weekly review would read it too (source.NotOwnerWords: no command, nothing injected). The
 //     index's conversations leave out the health space.
 //   - A message the owner's own app sent an Agent, when the manager's owner-input record keeps it (the hub's app route

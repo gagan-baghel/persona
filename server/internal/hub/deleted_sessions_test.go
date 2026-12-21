@@ -13,7 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 func TestDeleteSessionUnanswerableClaudeBg(t *testing.T) {
@@ -226,7 +226,7 @@ func TestAgyDeleteFollowsConversation(t *testing.T) {
 	reused := pane // same name and workspace, different conversation
 	reused.SetAliases([]string{"agy-conversation-d"})
 	reused.UpdatedAt = own.UpdatedAt
-	m, _ = historyNode(t, restarted, machine, nodeHistory(historyRows(t, sessionhistory.SourceRuntime, own, reused)))
+	m, _ = historyNode(t, restarted, machine, nodeHistory(historyRows(t, historywire.SourceRuntime, own, reused)))
 	editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{own, reused} })
 	restarted.bus.idents = &memIdents{}
 	after := httptest.NewServer(restarted.routes())

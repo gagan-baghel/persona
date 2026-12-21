@@ -7,7 +7,24 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/extension"
 )
+
+func TestPageResultFitsSheetPresentation(t *testing.T) {
+	manager := &Manager{}
+	session := &pageSession{item: extension.UIItem{Placement: "nav_page"}}
+	const raw = `{"push":{"presentation":"sheet","title":"","state":"detail"},"pop":false}`
+	for _, version := range []int{17, 18} {
+		session.params.UIVersion = version
+		result, err := manager.pageResult(session, json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(result, []byte(`"presentation"`)) != (version >= 18) || !bytes.Contains(result, []byte(`"title":""`)) || !bytes.Contains(result, []byte(`"pop":false`)) {
+			t.Fatalf("v%d: %s", version, result)
+		}
+	}
+}
 
 func TestPagePresentationResultsAndReplayRetainNativePresence(t *testing.T) {
 	h, process, _ := pageProcessManager(t)

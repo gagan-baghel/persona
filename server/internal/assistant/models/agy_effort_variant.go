@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -66,90 +67,82 @@ func (c *Component) launcherIsAgy(ctx context.Context, machine, launcher, runtim
 	return false
 }
 
-// normalizeAgyVariantOn folds an explicit effort level into a concrete Antigravity effort-variant model ID so callers
-// never persist or dispatch a misaligned pair such as model="...-medium" + effort="xhigh".
-//
-// When assistant-purpose cached catalog rows are present for (machine, launcher), only models belonging to a real
-// variant group are rewritten so lone models whose IDs happen to end in an effort word (for example "solo-max") stay
-// untouched. With clampUnsupported=true (cross-engine switches), an effort missing from the variant group clamps into
-// the catalog's supported levels for that family. When the catalog is cold/empty, only models already carrying a
-// recognized effort suffix are resolved via proto.ResolveEffortVariantModel.
-func (c *Component) normalizeAgyVariantOn(ctx context.Context, machine, launcher, runtime, model, effort string, clampUnsupported bool) (string, string) {
-	model = strings.TrimSpace(model)
-	effort = strings.TrimSpace(effort)
-	if model == "" || effort == "" || strings.EqualFold(effort, "auto") || proto.IsOrchestratorModelID(model) {
-		return model, effort
-	}
-	if !c.launcherIsAgy(ctx, machine, launcher, runtime) {
-		return model, effort
-	}
-	eff := strings.ToLower(effort)
-	if !slices.Contains(proto.EffortLevels, eff) {
-		return model, effort
-	}
-
-	modelCore := proto.TrimModelWindow(model)
-	window := model[len(modelCore):]
-	resolvedSuffix, hasSuffix := proto.ResolveEffortVariantModel(model, eff)
-	base := modelCore
-	if hasSuffix {
-		if splitBase, _, ok := SplitEffortSuffix(strings.ToLower(modelCore)); ok {
-			base = modelCore[:len(splitBase)]
+// ResolveLauncherModelEffort checks the node's current list. A missing ACP
+// model warrants one fresh probe. An unsupported effort is already conclusive.
+func (c *Component) ResolveLauncherModelEffort(ctx context.Context, machine, launcher, model, effort string, opts proto.CatalogResolveOptions) (proto.CatalogModelMatch, proto.LauncherModels, error) {
+	for refresh := false; ; refresh = true {
+		res, err := c.AskLauncherModels(ctx, machine, launcher, refresh)
+		if err != nil || res.Locked != "" {
+			return proto.CatalogModelMatch{}, res, err
 		}
-	}
-
-	var rows []proto.AgentModel
-	if machine != "" && launcher != "" {
-		rows = c.cachedLauncherModelRows(WithLauncherPurpose(ctx, "assistant"), machine, launcher)
-	}
-	if len(rows) > 0 {
-		variants := map[string]string{}
-		for _, row := range rows {
-			id := strings.TrimSpace(row.ID)
-			if row.Custom || id == "" || proto.IsOrchestratorModelID(id) {
-				continue
-			}
-			idCore := proto.TrimModelWindow(id)
-			rb, rl, ok := SplitEffortSuffix(strings.ToLower(idCore))
-			if !ok || !slices.Contains(proto.EffortLevels, rl) || !strings.EqualFold(rb, base) {
-				continue
-			}
-			if _, exists := variants[rl]; !exists {
-				variants[rl] = id
-			}
-		}
-		isVariantGroup := len(variants) > 1 || (!hasSuffix && len(variants) >= 1)
-		if !isVariantGroup {
-			return model, effort
-		}
-		targetLevel := eff
-		if _, ok := variants[targetLevel]; !ok {
-			if !clampUnsupported {
-				return model, effort
-			}
-			supported := make([]string, 0, len(variants))
-			for _, lvl := range proto.EffortLevels {
-				if _, ok := variants[lvl]; ok {
-					supported = append(supported, lvl)
+		if model == "" {
+			// An effort-only task follows the launcher's default.
+			for _, row := range res.Models {
+				if row.Default && !row.Custom {
+					model = row.ID
+					break
 				}
 			}
-			if len(supported) == 0 {
-				return model, effort
-			}
-			targetLevel = clampEffort(eff, supported)
 		}
-		target := variants[targetLevel]
-		if target == "" {
-			return model, effort
+		opts.AllowAliasMatch = opts.AllowAliasMatch && res.Agent != "agy"
+		match := proto.ResolveCatalogModelEffort(res.Models, model, effort, opts)
+		if res.Agent != "agy" || refresh || model == "" || match.Matched || match.EffortUnsupported {
+			return match, res, nil
 		}
-		if window != "" && !strings.HasSuffix(strings.ToLower(target), proto.OneMillionSuffix) {
-			target += window
-		}
-		return target, ""
 	}
+}
 
-	if hasSuffix {
-		return resolvedSuffix, ""
+// agyVariantOn projects from the assistant catalog, warming it on a cold
+// lookup. Switches also need the offered rows to explain a rejected target.
+func (c *Component) agyVariantOn(ctx context.Context, machine, launcher, runtime, model, effort string, clamp bool) (proto.CatalogModelMatch, []proto.AgentModel) {
+	if model == "" || !c.launcherIsAgy(ctx, machine, launcher, runtime) {
+		return proto.CatalogModelMatch{}, nil
+	}
+	return c.agyVariantCatalog(ctx, machine, launcher, model, effort, clamp)
+}
+
+func (c *Component) agyVariantCatalog(ctx context.Context, machine, launcher, model, effort string, clamp bool) (proto.CatalogModelMatch, []proto.AgentModel) {
+	ctx = WithLauncherPurpose(ctx, "assistant")
+	opts := proto.CatalogResolveOptions{AllowDefaultEffort: true, ClampUnsupported: clamp}
+	rows := c.cachedLauncherModelRows(ctx, machine, launcher)
+	if len(rows) > 0 {
+		match := proto.ResolveCatalogModelEffort(rows, model, effort, opts)
+		if match.Matched || match.EffortUnsupported || !clamp {
+			return match, rows
+		}
+	}
+	if machine != "" && launcher != "" {
+		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		match, res, err := c.ResolveLauncherModelEffort(probe, machine, launcher, model, effort, opts)
+		if err == nil && res.Locked == "" {
+			return match, res.Models
+		}
+	}
+	return proto.CatalogModelMatch{}, nil
+}
+
+func (c *Component) normalizeAgyVariantOn(ctx context.Context, machine, launcher, runtime, model, effort string) (string, string) {
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+	if model == "" || !c.launcherIsAgy(ctx, machine, launcher, runtime) {
+		return model, effort
+	}
+	match, rows := c.agyVariantCatalog(ctx, machine, launcher, model, effort, false)
+	if match.Matched {
+		return match.ConcreteModel, match.WireEffort
+	}
+	// Cold-catalog fallback matching the node's agyRuntimeModelEffort: with no model rows available, an inherited
+	// Antigravity variant ID that already carries a recognized effort suffix folds to the requested effort's
+	// sibling variant (gemini-neon-xhigh + low -> gemini-neon-low) and drops the separate effort. When the effort
+	// already matches the suffix the pair is aligned and stays as carried, so a configured xhigh/xhigh binding keeps
+	// its explicit effort (the pre-#32231 caller only rewrote when the model id changed). A warm catalog that has no
+	// matching row keeps the pair literal (including lone IDs ending in an effort word such as solo-max), as do
+	// non-agy runtimes.
+	if len(rows) == 0 {
+		if folded, ok := proto.ResolveEffortVariantModel(model, effort); ok && folded != model {
+			return folded, ""
+		}
 	}
 	return model, effort
 }
@@ -222,7 +215,7 @@ func (c *Component) ResolveSegmentModeUpdate(ctx context.Context, machine, launc
 	if baseModel == "" {
 		return reqModel, reqEffort
 	}
-	nextModel, nextEffort := c.normalizeAgyVariantOn(ctx, machine, launcher, cmp.Or(engine, launcher), baseModel, effort, false)
+	nextModel, nextEffort := c.normalizeAgyVariantOn(ctx, machine, launcher, cmp.Or(engine, launcher), baseModel, effort)
 	if nextModel == baseModel && nextEffort == effort {
 		return reqModel, reqEffort
 	}

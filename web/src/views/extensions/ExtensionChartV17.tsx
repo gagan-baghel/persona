@@ -5,29 +5,19 @@ import {
   annotationText, areaCurves, axisModel, axisOf, drawSeries, hasAxisContent, kindOf, layoutAreas, layoutBars,
   layoutReferenceLabels, lineCurves, usesRightAxis, valueRuns, type ChartAxis,
 } from "../../lib/extension-chart-v17";
-import { dotsFit, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
+import { barPath, dotsFit, glide, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
 import {
   chartToneColor, compactNumber, edgeLabels, labelWidth, linear, pointText, seriesColors, thinLabels,
 } from "../../lib/extension-ui-presentation";
 import type { UIItem } from "../../lib/extension-ui";
 import { t } from "../../i18n";
-import { EASE } from "../../ui/atoms";
-import { ChartFrame, LABEL_H, plotHeight } from "./ChartFrame";
-import { GLIDE_MS, reducedMotion, useTween } from "../../ui/motion";
+import { ChartFrame, ChartSeriesTable, LABEL_H, plotHeight } from "./ChartFrame";
+import { useTween } from "../../ui/motion";
 import { useWidth } from "../../lib/use-width";
 import { dragAxis } from "../../lib/drawer";
 
 const FONT = 10.5;
 const TOP = 6;
-const glide = (transform: string): React.CSSProperties => ({ transform, transition: reducedMotion() ? undefined : `transform ${GLIDE_MS}ms ${EASE}` });
-
-function barPath(x: number, w: number, base: number, end: number, r: number, round: boolean): string {
-  const h = Math.abs(end - base);
-  const rr = round ? Math.min(r, w / 2, h) : 0;
-  if (end <= base) return `M${x},${base}V${end + rr}Q${x},${end} ${x + rr},${end}H${x + w - rr}Q${x + w},${end} ${x + w},${end + rr}V${base}Z`;
-  return `M${x},${base}V${end - rr}Q${x},${end} ${x + rr},${end}H${x + w - rr}Q${x + w},${end} ${x + w},${end - rr}V${base}Z`;
-}
-
 /** The annotations spoken with the chart and carried by its screen-reader table. */
 function referenceSummary(item: UIItem): string {
   const amount = (value: number, side: ChartAxis) => {
@@ -328,33 +318,23 @@ export function ExtensionChartV17({ item, compact }: { item: UIItem; compact?: b
             </g>}
 
             {shown.map((i) => {
-              const w = labelWidth(labels[i], FONT);
+              const text = annotationText(labels[i], plotW - 12, FONT);
+              const w = labelWidth(text, FONT);
               const local = xs[i] - plotX;
               const anchor = local - w / 2 < 0 ? "start" : local + w / 2 > plotW ? "end" : "middle";
               const tx = anchor === "start" ? plotX : anchor === "end" ? plotRight : xs[i];
               const dim = hover !== null && hover !== i;
-              return <text key={i} x={tx} y={full + 13} textAnchor={anchor} fontSize={FONT} fill="var(--ink-3)" opacity={dim ? 0.55 : 1} className="tabular-nums">{labels[i]}</text>;
+              return <text key={i} x={tx} y={full + 13} textAnchor={anchor} fontSize={FONT} fill="var(--ink-3)" opacity={dim ? 0.55 : 1} className="tabular-nums">{text}</text>;
             })}
             <rect ref={hitRef} data-chart-hit x={plotX} y={0} width={plotW} height={totalH} fill="transparent" onPointerMove={move} onPointerDown={down} onPointerLeave={leave} onPointerCancel={cancel} style={{ touchAction: "pan-y" }} />
           </svg>
         )}
         {width === 0 && <div style={{ height: totalH }} />}
         {hover !== null && width > 0 && <Tip item={item} at={hover} x={xs[hover] - plotX} plotX={plotX} plotW={plotW} colors={colors} />}
-        <div className="sr-only"><SeriesTable item={item} /></div>
+        <div className="sr-only"><ChartSeriesTable item={item} caption={referenceSummary(item)} /></div>
       </div>
     </ChartFrame>
   );
-}
-
-function SeriesTable({ item }: { item: UIItem }) {
-  const series = item.series ?? [];
-  const labels = (series[0]?.points ?? []).map((p) => p.label);
-  const references = referenceSummary(item);
-  return <table>
-    {references && <caption>{references}</caption>}
-    <thead><tr><th scope="col">{item.title || t("extensions-extensionchart.label")}</th>{series.map((s, k) => <th key={k} scope="col">{s.name || (axisOf(s) === "right" ? item.right_unit : item.unit) || t("extensions-extensionchart.value")}</th>)}</tr></thead>
-    <tbody>{labels.map((label, i) => <tr key={i}><th scope="row">{label}</th>{series.map((s, k) => <td key={k}>{s.points[i] ? pointText(s.points[i], axisOf(s) === "right" ? item.right_unit : item.unit) : ""}</td>)}</tr>)}</tbody>
-  </table>;
 }
 
 const tipClass = "pointer-events-none absolute left-0 top-0 z-10 min-w-[96px] max-w-full overflow-hidden rounded-control border border-tooltip-border bg-tooltip-bg px-2 py-1.5 text-submeta leading-tight whitespace-nowrap text-tooltip-fg shadow-raised";

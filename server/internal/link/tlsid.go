@@ -8,6 +8,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -23,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -232,21 +234,209 @@ func publishPrivate(path string, data []byte, replace, durable bool) error {
 	return os.Link(f.Name(), path)
 }
 
-// Pinned creates an HTTP/1.1 client that authenticates the hub by its SPKI hash.
-func Pinned(fp string) *http.Client { return tlsClient(pinnedTLSConfig(fp), directDial(nil), nil) }
-
-func pinnedTLSConfig(fp string) *tls.Config {
+// decodePin decodes a canonical 43-character unpadded base64url SHA-256 SPKI pin.
+func decodePin(fp string) ([sha256.Size]byte, bool) {
 	var want [sha256.Size]byte
 	encoding := base64.RawURLEncoding.Strict()
-	valid := len(fp) == encoding.EncodedLen(len(want))
-	if valid {
-		n, err := encoding.Decode(want[:], []byte(fp))
-		valid = err == nil && n == len(want)
+	if len(fp) != encoding.EncodedLen(len(want)) {
+		return want, false
+	}
+	n, err := encoding.Decode(want[:], []byte(fp))
+	return want, err == nil && n == len(want)
+}
+
+// ValidPin reports whether fp is a canonical 43-character unpadded base64url SHA-256 SPKI pin.
+func ValidPin(fp string) bool {
+	_, ok := decodePin(fp)
+	return ok
+}
+
+// MatchPin verifies cert's SPKI SHA-256 digest against any valid non-empty pin in pins using constant-time comparison.
+func MatchPin(cert *x509.Certificate, pins ...string) bool {
+	if cert == nil {
+		return false
+	}
+	got := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	matched := 0
+	for _, raw := range pins {
+		if raw == "" {
+			continue
+		}
+		want, ok := decodePin(raw)
+		if !ok {
+			continue
+		}
+		matched |= subtle.ConstantTimeCompare(got[:], want[:])
+	}
+	return matched == 1
+}
+
+// ApplyPinAnnouncement applies an authenticated (fp, fp_next) announcement from a hub or mesh peer.
+// It accepts announcedFP only when it matches curFP (updating fp_next) or curFPNext (promoting curFPNext -> fp).
+// Unknown announcedFP values are strictly rejected to prevent MITM pin downgrade or hijacking.
+// When curFP is a canonical SPKI pin, malformed announcedFP or non-empty malformed announcedFPNext leaves state unchanged.
+func ApplyPinAnnouncement(curFP, curFPNext, announcedFP, announcedFPNext string) (fp, fpNext string, changed bool) {
+	curFP = strings.TrimSpace(curFP)
+	curFPNext = strings.TrimSpace(curFPNext)
+	announcedFP = strings.TrimSpace(announcedFP)
+	announcedFPNext = strings.TrimSpace(announcedFPNext)
+	if curFP == "" || announcedFP == "" {
+		return curFP, curFPNext, false
+	}
+	if ValidPin(curFP) {
+		if !ValidPin(announcedFP) {
+			return curFP, curFPNext, false
+		}
+		if announcedFPNext != "" && !ValidPin(announcedFPNext) {
+			return curFP, curFPNext, false
+		}
+	}
+	if announcedFPNext == announcedFP {
+		announcedFPNext = ""
+	}
+	if subtle.ConstantTimeCompare([]byte(announcedFP), []byte(curFP)) == 1 {
+		return curFP, announcedFPNext, announcedFPNext != curFPNext
+	}
+	if curFPNext != "" && subtle.ConstantTimeCompare([]byte(announcedFP), []byte(curFPNext)) == 1 {
+		return curFPNext, announcedFPNext, true
+	}
+	return curFP, curFPNext, false
+}
+
+// PinContinues reports whether an incoming active pin newFP is authorized by an existing pairing's
+// (oldFP, oldFPNext). Unlike PinsIntersect, it is strictly unidirectional: an incoming {fp: unknown, fp_next: oldFP}
+// can never satisfy continuity against oldFP.
+func PinContinues(oldFP, oldFPNext, newFP string) bool {
+	oldFP = strings.TrimSpace(oldFP)
+	oldFPNext = strings.TrimSpace(oldFPNext)
+	newFP = strings.TrimSpace(newFP)
+	if oldFP == "" {
+		return newFP == ""
+	}
+	if newFP == "" {
+		return false
+	}
+	if len(oldFP) == len(newFP) && subtle.ConstantTimeCompare([]byte(oldFP), []byte(newFP)) == 1 {
+		return true
+	}
+	if oldFPNext != "" && len(oldFPNext) == len(newFP) && subtle.ConstantTimeCompare([]byte(oldFPNext), []byte(newFP)) == 1 {
+		return true
+	}
+	return false
+}
+
+// PinsIntersect reports whether the non-empty pin sets {a1, a2} and {b1, b2} share a pin (or are both empty).
+func PinsIntersect(a1, a2, b1, b2 string) bool {
+	var as, bs []string
+	for _, p := range []string{strings.TrimSpace(a1), strings.TrimSpace(a2)} {
+		if p != "" {
+			as = append(as, p)
+		}
+	}
+	for _, p := range []string{strings.TrimSpace(b1), strings.TrimSpace(b2)} {
+		if p != "" {
+			bs = append(bs, p)
+		}
+	}
+	if len(as) == 0 && len(bs) == 0 {
+		return true
+	}
+	if len(as) == 0 || len(bs) == 0 {
+		return false
+	}
+	matched := 0
+	for _, a := range as {
+		for _, b := range bs {
+			if len(a) == len(b) {
+				matched |= subtle.ConstantTimeCompare([]byte(a), []byte(b))
+			}
+		}
+	}
+	return matched == 1
+}
+
+// Pinned creates an HTTP/1.1 client that authenticates the hub by its SPKI hash(es).
+func Pinned(fp string, fpNext ...string) *http.Client {
+	pins := append([]string{fp}, fpNext...)
+	return tlsClient(PinnedTLSConfig(pins...), directDial(nil), nil)
+}
+
+// PinnedLive creates an HTTP/1.1 client whose TLS handshake verifies the hub leaf SPKI against a
+// live (fp, fp_next) pin pair, together with an apply function that validates authenticated
+// announcements via ApplyPinAnnouncement, updates the live pins, closes idle pooled connections
+// when the active pin promotes, and reports the updated (fp, fpNext, changed).
+func PinnedLive(fp, fpNext string) (client *http.Client, apply func(announcedFP, announcedFPNext string) (newFP, newFPNext string, changed bool)) {
+	fp = strings.TrimSpace(fp)
+	fpNext = strings.TrimSpace(fpNext)
+	if fpNext == fp || (ValidPin(fp) && fpNext != "" && !ValidPin(fpNext)) {
+		fpNext = ""
+	}
+	var pins livePins
+	pins.set(fp, fpNext)
+	client = tlsClient(livePinnedTLSConfig(pins.get), directDial(nil), nil)
+	var applyMu sync.Mutex
+	apply = func(announcedFP, announcedFPNext string) (string, string, bool) {
+		applyMu.Lock()
+		defer applyMu.Unlock()
+		curFP, curFPNext := pins.get()
+		nextFP, nextFPNext, changed := ApplyPinAnnouncement(curFP, curFPNext, announcedFP, announcedFPNext)
+		if !changed {
+			return curFP, curFPNext, false
+		}
+		pins.set(nextFP, nextFPNext)
+		pinRemoved := nextFP != curFP || (curFPNext != "" && curFPNext != nextFP && curFPNext != nextFPNext)
+		if pinRemoved {
+			client.CloseIdleConnections()
+		}
+		return nextFP, nextFPNext, true
+	}
+	return client, apply
+}
+
+// PinnedTLSConfig returns a TLS config verifying the server leaf SPKI against any valid non-empty pin in pins.
+func PinnedTLSConfig(pins ...string) *tls.Config {
+	var wants [][sha256.Size]byte
+	for _, raw := range pins {
+		if raw == "" {
+			continue
+		}
+		if want, ok := decodePin(raw); ok {
+			wants = append(wants, want)
+		}
 	}
 	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
-		InsecureSkipVerify: true, // the pin below is the check
+		InsecureSkipVerify: true, // the pin check below authenticates the peer
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			if !valid || len(cs.PeerCertificates) == 0 || sha256.Sum256(cs.PeerCertificates[0].RawSubjectPublicKeyInfo) != want {
+			if len(wants) == 0 || len(cs.PeerCertificates) == 0 {
+				return errPin
+			}
+			got := sha256.Sum256(cs.PeerCertificates[0].RawSubjectPublicKeyInfo)
+			matched := 0
+			for _, want := range wants {
+				matched |= subtle.ConstantTimeCompare(got[:], want[:])
+			}
+			if matched != 1 {
+				return errPin
+			}
+			return nil
+		}}
+}
+
+func pinnedTLSConfig(pins ...string) *tls.Config {
+	return PinnedTLSConfig(pins...)
+}
+
+// livePinnedTLSConfig evaluates the live active/staged pins on each TLS handshake so long-lived links
+// can open new streams seamlessly across SPKI rotation commits without reconnecting.
+func livePinnedTLSConfig(get func() (fp, fpNext string)) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
+		InsecureSkipVerify: true, // the pin check below authenticates the peer
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errPin
+			}
+			fp, fpNext := get()
+			if !MatchPin(cs.PeerCertificates[0], fp, fpNext) {
 				return errPin
 			}
 			return nil
@@ -316,14 +506,32 @@ func tlsClient(cfg *tls.Config, dial func(context.Context, string, string) (net.
 	}
 }
 
+// testDial, when set, opens every TCP connection Link makes to the hub, a proxy or an entry hub (UseDialerForTesting).
+var testDial atomic.Pointer[func(context.Context, string, string) (net.Conn, error)]
+
+// UseDialerForTesting temporarily replaces how Link opens its TCP connections to the hub, an outbound proxy or an
+// entry hub: tests put the computer on a network that reaches only some of them, under the names a hub advertises.
+func UseDialerForTesting(dial func(ctx context.Context, network, addr string) (net.Conn, error)) (restore func()) {
+	old := testDial.Swap(&dial)
+	return func() { testDial.Store(old) }
+}
+
+// tcpDial opens one TCP connection of Link's.
+func tcpDial() func(context.Context, string, string) (net.Conn, error) {
+	if hook := testDial.Load(); hook != nil {
+		return *hook
+	}
+	return (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+}
+
 // directDial dials the hub straight; onConn sees each new connection.
 func directDial(onConn func(net.Conn)) func(context.Context, string, string) (net.Conn, error) {
-	d := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+	dial := tcpDial()
 	if onConn == nil {
-		return d.DialContext
+		return dial
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		raw, err := d.DialContext(ctx, network, addr)
+		raw, err := dial(ctx, network, addr)
 		if err == nil {
 			onConn(raw)
 		}
@@ -334,14 +542,28 @@ func directDial(onConn func(net.Conn)) func(context.Context, string, string) (ne
 // hubTLSConfig gives a configured pin precedence over system trust.
 func hubTLSConfig(c *Config) *tls.Config {
 	if c.FP != "" {
-		return pinnedTLSConfig(c.FP)
+		return PinnedTLSConfig(c.FP, c.FPNext)
+	}
+	return systemTLSConfig()
+}
+
+func hubTLSConfigLive(c *Config, pins *livePins) *tls.Config {
+	if c.FP != "" {
+		if pins != nil {
+			return livePinnedTLSConfig(pins.get)
+		}
+		return PinnedTLSConfig(c.FP, c.FPNext)
 	}
 	return systemTLSConfig()
 }
 
 // hubClient applies the same hub identity check on direct and CONNECT routes.
 func hubClient(c *Config, p *url.URL, onConn func(net.Conn)) *http.Client {
-	cfg := hubTLSConfig(c)
+	return hubClientLive(c, p, onConn, nil)
+}
+
+func hubClientLive(c *Config, p *url.URL, onConn func(net.Conn), pins *livePins) *http.Client {
+	cfg := hubTLSConfigLive(c, pins)
 	if p != nil {
 		return tlsClient(cfg, proxyDial(p, onConn), nil)
 	}
@@ -375,7 +597,7 @@ func diagnosticDial(ctx context.Context, url string, options *websocket.DialOpti
 		return websocket.Dial(ctx, url, options)
 	}
 	switch kind {
-	case "lan", "ipv6", "ipv4", "name", KindSSH, KindProxy:
+	case "lan", "ipv6", "ipv4", "name", KindSSH, KindProxy, KindEntry:
 	default:
 		kind = "other"
 	}
@@ -492,7 +714,6 @@ func tracedHandshake(ctx context.Context, c *tls.Conn) error {
 
 // proxyDial verifies an HTTPS proxy separately from the inner hub connection.
 func proxyDial(p *url.URL, onConn func(net.Conn)) func(context.Context, string, string) (net.Conn, error) {
-	d := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
 	defaultPort := "80"
 	var secure *tls.Config // an https proxy's check; its session cache spares each stream a full handshake
 	if p.Scheme == "https" {
@@ -506,16 +727,23 @@ func proxyDial(p *url.URL, onConn func(net.Conn)) func(context.Context, string, 
 		password, _ := p.User.Password()
 		authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(p.User.Username()+":"+password))
 	}
+	return connectDial(at, secure, authorization, false, onConn)
+}
+
+// connectDial reaches at, checks it with secure when set, and asks it for a CONNECT to the address the transport
+// dials. entry: at is an entry hub, not the computer's outbound proxy (hopError).
+func connectDial(at string, secure *tls.Config, authorization string, entry bool, onConn func(net.Conn)) func(context.Context, string, string) (net.Conn, error) {
+	dial := tcpDial()
 	return func(ctx context.Context, _, addr string) (net.Conn, error) {
-		raw, err := d.DialContext(ctx, "tcp", at)
+		raw, err := dial(ctx, "tcp", at)
 		if err != nil {
-			return nil, &proxyError{key: "link-errors.proxy_unreachable", cause: err}
+			return nil, hopError(entry, "unreachable", err)
 		}
 		// Canceling the dial closes the outer socket, including a stalled CONNECT handshake.
 		stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-		conn, err := connectThrough(ctx, raw, authorization, secure, addr)
+		conn, err := connectThrough(ctx, raw, authorization, secure, addr, entry)
 		if !stop() {
-			return nil, &proxyError{key: "link-errors.proxy_unreachable", cause: ctx.Err()}
+			return nil, hopError(entry, "unreachable", ctx.Err())
 		}
 		if err != nil {
 			_ = raw.Close()
@@ -528,23 +756,49 @@ func proxyDial(p *url.URL, onConn func(net.Conn)) func(context.Context, string, 
 	}
 }
 
+// hopError is a failure of the CONNECT hop, worded for the computer's outbound proxy or for an entry hub (entry).
+func hopError(entry bool, what string, cause error) *proxyError {
+	if entry {
+		return &proxyError{key: "link-errors.entry_" + what, cause: cause}
+	}
+	return &proxyError{key: "link-errors.proxy_" + what, cause: cause}
+}
+
+// refusedError is a CONNECT answered with another status than 200. An entry hub's answers say which hop failed: 429
+// is its limit on tunnels from one network, 502 and 503 that it cannot reach the hub (or is full).
+func refusedError(entry bool, status int) *proxyError {
+	if !entry {
+		return &proxyError{key: "link-errors.proxy_rejected", status: status}
+	}
+	switch status {
+	case http.StatusTooManyRequests:
+		return &proxyError{key: "link-errors.entry_busy", status: status}
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return &proxyError{key: "link-errors.entry_no_hub", status: status}
+	}
+	return &proxyError{key: "link-errors.entry_rejected", status: status}
+}
+
 // connectThrough completes proxy TLS and HTTP CONNECT under the outer socket deadline.
-func connectThrough(ctx context.Context, raw net.Conn, authorization string, secure *tls.Config, addr string) (net.Conn, error) {
+func connectThrough(ctx context.Context, raw net.Conn, authorization string, secure *tls.Config, addr string, entry bool) (net.Conn, error) {
 	_ = raw.SetDeadline(time.Now().Add(dialTimeout))
 	conn := raw
 	if secure != nil {
 		t := tls.Client(raw, secure)
 		if err := t.HandshakeContext(ctx); err != nil {
-			key := "link-errors.proxy_tls_handshake" // not TLS at all (an http:// proxy given as https://), say
+			what := "tls_handshake" // not TLS at all (an http:// proxy given as https://), say
 			var cv *tls.CertificateVerificationError
 			var ne net.Error
 			switch {
+			case errors.Is(err, errPin):
+				// An entry hub's key is not the one the hub named. Not errPin: that would say the hub is someone else.
+				return nil, hopError(entry, "tls_failed", nil)
 			case errors.As(err, &cv):
-				key = "link-errors.proxy_tls_failed"
+				what = "tls_failed"
 			case errors.As(err, &ne) && ne.Timeout():
-				key = "link-errors.proxy_unreachable"
+				what = "unreachable"
 			}
-			return nil, &proxyError{key: key, cause: err}
+			return nil, hopError(entry, what, err)
 		}
 		conn = t
 	}
@@ -553,19 +807,23 @@ func connectThrough(ctx context.Context, raw net.Conn, authorization string, sec
 		req.Header.Set("Proxy-Authorization", authorization)
 	}
 	if err := req.Write(conn); err != nil {
-		return nil, &proxyError{key: "link-errors.proxy_connect_failed", cause: err}
+		return nil, hopError(entry, "connect_failed", err)
 	}
 	br := bufio.NewReader(io.LimitReader(conn, 16<<10))
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
-		return nil, &proxyError{key: "link-errors.proxy_connect_failed", cause: err}
+		return nil, hopError(entry, "connect_failed", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &proxyError{key: "link-errors.proxy_rejected", status: resp.StatusCode}
+		refused := refusedError(entry, resp.StatusCode)
+		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 && refused.key == "link-errors.entry_busy" {
+			refused.retry = time.Duration(min(s, 60)) * time.Second // a relay holds the link no longer than the longest backoff
+		}
+		return nil, refused
 	}
 	// The hub's TLS starts with this side's hello: a proxy that already sent tunnel bytes is not one to trust.
 	if br.Buffered() != 0 {
-		return nil, &proxyError{key: "link-errors.proxy_connect_failed"}
+		return nil, hopError(entry, "connect_failed", nil)
 	}
 	_ = raw.SetDeadline(time.Time{})
 	return conn, nil

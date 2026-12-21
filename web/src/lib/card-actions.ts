@@ -33,6 +33,16 @@ export function cardOffer(card: unknown, key: PendingCardActionKey, fallback: bo
   return listed.has(key) ? { offered: true, disabled: listed.get(key) === true } : { offered: false, disabled: false };
 }
 
+/** The raw action the hub listed for `key` (its `target` destination included), or undefined when not listed. */
+export function cardAction(card: unknown, key: PendingCardActionKey): { key: string; disabled?: boolean; target?: string } | undefined {
+  if (!card || typeof card !== "object") return undefined;
+  const actions = (card as { actions?: unknown }).actions;
+  if (!Array.isArray(actions)) return undefined;
+  return actions.find((a) => a && typeof a === "object" && (a as { key?: unknown }).key === key) as
+    | { key: string; disabled?: boolean; target?: string }
+    | undefined;
+}
+
 /** Whether a card carries the hub's declaration at all (`card`), so a caller can tell a declared "none" from an old hub. */
 export function declaresActions(card: unknown): boolean {
   return declared(card) !== undefined;

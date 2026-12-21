@@ -8,6 +8,21 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// Admission is the evidence half of a supervisor's park gate (#29639): someone outside takes the next step
+// (next_actor external) and the park names an observable object (ExternalObject). A linked owner card that the owner
+// has and nobody has answered yet (#29829, ownerHasCard) is the wait itself and needs neither; the caller verifies it.
+func Admission(nextActor string, externalObject, ownerHasCard bool) error {
+	switch {
+	case ownerHasCard:
+		return nil
+	case !strings.EqualFold(nextActor, "external"):
+		return errors.New("parked is refused: evidence.next_actor must be external; use needs_user for owner action or rework for internal work")
+	case !externalObject:
+		return errors.New("parked is refused: no observable external object; name a source URL, sent contact, PR/deploy/event binding or runnable watch, not only a target label and clock")
+	}
+	return nil
+}
+
 // ExternalObject reports whether a structurally validated park names something observable beyond its own target and
 // clock. Other kinds have their required contact/URL/watch checked by the root's evidence validator.
 func ExternalObject(kind, sourceURL string, otherBinding bool) bool {
@@ -20,6 +35,23 @@ func ExternalObject(kind, sourceURL string, otherBinding bool) bool {
 		}
 	}
 	return strings.TrimSpace(sourceURL) != "" || otherBinding
+}
+
+// StallBoundMax is the largest accepted per-watch stall bound (30 days), matching the park until ceiling.
+const StallBoundMax = 30 * 24 * 60 * 60
+
+// ValidateStallTiming checks the optional max_wait_s / stall_after_s bounds. Zero means "use the
+// setting default" and -1 disables that detector for this watch; positive values are seconds.
+func ValidateStallTiming(maxWaitS, stallAfterS int) error {
+	for name, v := range map[string]int{"max_wait_s": maxWaitS, "stall_after_s": stallAfterS} {
+		if v == 0 || v == -1 {
+			continue
+		}
+		if v < 60 || v > StallBoundMax {
+			return fmt.Errorf("watch %s must be -1 (off), 0 (default), or between 60 and %d seconds", name, StallBoundMax)
+		}
+	}
+	return nil
 }
 
 // Validate applies wire limits and trigger semantics to a stored watch condition. Stored matches stay literal:

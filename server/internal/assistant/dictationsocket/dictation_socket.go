@@ -16,7 +16,12 @@ import (
 const dictationFrameLimit = 64 << 10
 const dictationAudioLimit = 5 * 60 * 16000 * 2
 
-var dictationStopWait = 3 * time.Second // how long a stop waits for the job's last text: a var so tests can compress it
+// dictationStopWait is how long a stop waits for the job's last text (a var so tests can compress it). A service that
+// transcribes whole utterances (an OpenAI-compatible Whisper server) sends the words spoken just before the stop only
+// once the stop reaches it, one HTTP round trip later: a held mic let go mid-sentence lost them at 3 s. A client that
+// wants its answer sooner keeps its own, shorter wait (the web's), and a client that falls back to on-device words
+// (the iPhone's) loses nothing by waiting.
+var dictationStopWait = 8 * time.Second
 
 type dictationMessage struct {
 	Type string `json:"type"`

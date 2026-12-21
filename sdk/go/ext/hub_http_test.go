@@ -112,6 +112,9 @@ func TestHubHTTPDecisionsRoutes(t *testing.T) {
 	var gotBody map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Persona-Client-Protocol") != "2" || r.Header.Get("X-Persona-Min-Hub-Protocol") != "1" {
+			t.Error("missing SDK protocol declaration")
+		}
 		gotAuth = r.Header.Get("Authorization")
 		gotMethod = r.Method
 		gotPath = r.URL.EscapedPath()

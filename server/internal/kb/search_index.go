@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -47,7 +48,7 @@ import (
 const (
 	// SearchIndexDir is the index's directory in the data dir. Worked out from the files, so a copy of the data dir
 	// can leave it out (the history import's backups do).
-	SearchIndexDir   = ".search"
+	SearchIndexDir   = kbwire.SearchIndexDir
 	indexManifest    = "manifest.json"
 	indexFormat      = 3
 	indexLogMagic    = "PKBLOG1\n"
@@ -141,6 +142,9 @@ type searchIndex struct {
 	// purge: files were deleted on purpose (a source forgotten, retention): the next update drops their entries
 	// at once instead of within the hour.
 	purge atomic.Bool
+	// content remembers recent files' content digests and the stat that produced them, so a metadata-only rewrite
+	// can avoid tokenization and a new index entry. Only UpdateSearchIndex accesses it, under update.
+	content map[string]indexedContent
 	// hook is nil but in a test, which sets it before the store is used: it is called at the moments named below
 	// (name: the file of the archive the moment is about, if one), for the test to do there what another process or
 	// goroutine can do at such a moment and no test could otherwise time.

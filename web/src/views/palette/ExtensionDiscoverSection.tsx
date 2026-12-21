@@ -157,7 +157,7 @@ export const ExtensionOfferResultRow = forwardRef<
         manager={manager ?? ""}
         iconSize={14}
         className={cx(
-          "flex size-7 shrink-0 items-center justify-center rounded-[7px]",
+          "flex size-7 shrink-0 items-center justify-center rounded-tile",
           ready ? "bg-accent-tint text-accent-ink" : "bg-inset text-ink-3 shadow-hairline",
         )}
       />

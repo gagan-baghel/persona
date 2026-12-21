@@ -15,7 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -300,7 +300,7 @@ func TestFeedTailPendingContinuationAndClear(t *testing.T) {
 	op := db.ConversationSwitch{OperationID: "clear-tail-op", ExpectedEpoch: 1, SourceSegment: "tail-source",
 		Request: json.RawMessage(`{"direction_clear":{}}`)}
 	must(t, database.BeginConversationSwitch(ctx, machine, chat, op))
-	var target conversationlog.Segment
+	var target logwire.Segment
 	target.ID = "tail-target"
 	target.MachineID = machine
 	target.SessionID = "tail-target-session"

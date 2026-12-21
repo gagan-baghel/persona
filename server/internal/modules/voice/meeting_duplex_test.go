@@ -698,7 +698,7 @@ func TestContinuousMeetingLiveContextUpdateIsSilent(t *testing.T) {
 			w    wire
 		}{
 			{"codex", codexWire{}},
-			{"volc", volcWire{}},
+			{"volc", &volcWire{}},
 			{"live", liveWire{}},
 		} {
 			if _, ok := tc.w.(quietContextWire); ok {

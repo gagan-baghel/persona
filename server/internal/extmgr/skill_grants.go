@@ -20,6 +20,12 @@ import (
 // skillGranted says, for skill s of p named name on the computers, whether the name is one the host grants (reserved)
 // and whether this skill is granted it. specOf is the markets' spec by id (marketSpec), asked only for a reserved name.
 func skillGranted(p *extension.Extension, s extension.SkillItem, name string, specOf func(id string) (string, bool)) (reserved, granted bool) {
+	reserved, matches := matchesSkillGrant(p, s, name)
+	return reserved, matches && officialPackage(p.Record, specOf)
+}
+
+// matchesSkillGrant checks the package and program names independently of the installation's provenance.
+func matchesSkillGrant(p *extension.Extension, s extension.SkillItem, name string) (reserved, matches bool) {
 	skill, ext, programs, ok := assistantskills.SkillGrant(name)
 	if !ok {
 		return false, false
@@ -32,7 +38,7 @@ func skillGranted(p *extension.Extension, s extension.SkillItem, name string, sp
 			return true, false
 		}
 	}
-	return true, officialPackage(p.Record, specOf)
+	return true, true
 }
 
 // assistantGrant is skillGranted for the assistant's skills (plugins.assistant, every message). The markets can be

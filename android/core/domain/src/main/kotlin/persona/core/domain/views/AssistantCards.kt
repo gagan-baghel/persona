@@ -300,6 +300,12 @@ object AssistantCards {
                     for (entry in v) if (entry is JsonObject && !validateObjectExprs(entry)) return false
                 }
                 "action" -> if (v is JsonObject && !collectActionValues(v, boundActionValues)) return false
+                "actions" -> if (v is JsonArray) {
+                    for (entry in v) {
+                        val a = (entry as? JsonObject)?.get("action") as? JsonObject ?: continue
+                        if (!collectActionValues(a, boundActionValues)) return false
+                    }
+                }
                 "button" -> ((v as? JsonObject)?.get("action") as? JsonObject)?.let { a ->
                     if (!collectActionValues(a, boundActionValues)) return false
                 }
@@ -466,13 +472,16 @@ object AssistantCards {
         return p.isString && p.content in allowed
     }
 
-    /** Every action a page declares: rows', buttons', segmented controls', an empty state's, the search, filter and "Load more". */
+    /** Every action a page declares: rows' (and their menu actions), buttons', segmented controls', an empty state's, the search, filter and "Load more". */
     private fun actionsOf(page: WireView): List<ExtensionAction> = buildList {
         page.search?.action?.let(::add)
         page.filter?.action?.let(::add)
         for (section in page.sections) {
             for (item in section.items) when (item) {
-                is ExtensionRowComponent -> item.action?.let(::add)
+                is ExtensionRowComponent -> {
+                    item.action?.let(::add)
+                    item.actions?.forEach { add(it.action) }
+                }
                 is ExtensionButtonComponent -> add(item.action)
                 is ExtensionSegmentedComponent -> add(item.action)
                 is ExtensionEmptyComponent -> item.button?.action?.let(::add)
@@ -552,6 +561,8 @@ sealed interface AssistantOpenTarget {
     data class Task(val id: String) : AssistantOpenTarget
     data class Knowledge(val path: String) : AssistantOpenTarget
     data class File(val machine: String, val path: String) : AssistantOpenTarget
+    data class Terminal(val machine: String) : AssistantOpenTarget
+    data class ExtensionTerminal(val extension: String, val target: String) : AssistantOpenTarget
 }
 
 object AssistantOpen {
@@ -559,10 +570,25 @@ object AssistantOpen {
     const val MaxUrlLength = 4096
     /** Schema cap on HTML bridge `persona.open` URLs (`AssistantHTMLActionInput.url`). */
     const val HtmlMaxUrlLength = 2048
+    private val extIdPattern = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
+
+    private fun validTerminalSegment(s: String): Boolean =
+        s.isNotEmpty() && s.length <= 128 && s != "." && s != ".." &&
+            s.none { it.isISOControl() || it.isWhitespace() || it == '/' || it == '\\' || it == '?' || it == '#' }
+
+    /** Terminal targets always require explicit owner confirmation before navigation. */
+    fun requiresConfirmation(value: String?): Boolean {
+        if (value == null) return false
+        return when (target(value)) {
+            is AssistantOpenTarget.Terminal, is AssistantOpenTarget.ExtensionTerminal -> true
+            else -> false
+        }
+    }
 
     /**
      * [value] as a target, or null: https without credentials, or `persona://`
-     * `session/<machine>/<session>`, `task/<id>`, `kb/<relative path>`, `file/<machine>/<absolute path>` with each
+     * `session/<machine>/<session>`, `task/<id>`, `kb/<relative path>`, `file/<machine>/<absolute path>`,
+     * `terminal/<machine_id>`, or `ext-terminal/<ext_id>/<target_id>` with each
      * segment escaped once and nothing else. Never anything to hand to another app.
      */
     fun target(value: String): AssistantOpenTarget? {
@@ -587,6 +613,9 @@ object AssistantOpen {
             "task" -> if (decoded.size == 1) AssistantOpenTarget.Task(decoded[0]) else null
             "kb" -> if (decoded.none { it == "." || it == ".." }) AssistantOpenTarget.Knowledge(decoded.joinToString("/")) else null
             "file" -> if (decoded.size == 2 && !decoded[0].contains('/') && decoded[1].startsWith("/")) AssistantOpenTarget.File(decoded[0], decoded[1]) else null
+            "terminal" -> if (decoded.size == 1 && validTerminalSegment(decoded[0])) AssistantOpenTarget.Terminal(decoded[0]) else null
+            "ext-terminal" -> if (decoded.size == 2 && extIdPattern.matches(decoded[0]) && validTerminalSegment(decoded[1]))
+                AssistantOpenTarget.ExtensionTerminal(decoded[0], decoded[1]) else null
             else -> null
         }
     }

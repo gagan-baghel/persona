@@ -9,12 +9,14 @@ import { anchorOf, jumpToComment, onJumpToComment, rangeFor, readElementBounds, 
 import { textQuote, type TextAnchor } from "../../lib/comments";
 import { addQuote, cancelNote, getQuotes, removeQuote, setCommentImages, setNote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
 import { focusComposer } from "../../lib/card-keys";
+import { selectionAutofocusLab } from "../../lib/labs";
 import { dataSaverEnabled } from "../../lib/lazy-page";
 import { useLinkManager, useShownManager } from "../../lib/manager-choice";
 import { modelPurpose } from "../../lib/model-config";
 import { focusKind } from "../../lib/shortcuts";
 import { hasFinePointer } from "../../lib/viewport";
 import { cx } from "../../ui/atoms";
+import { isContextKey } from "../../ui/menu-model";
 import { scrollBehavior } from "../../ui/stream/motion";
 import type { CommentBarAnchor, CommentBarBounds } from "./CommentBar";
 import { CommentBarOverlay, preloadCommentBar } from "./CommentBarOverlay";
@@ -22,7 +24,7 @@ import { NumberDot } from "./CommentNumber";
 import { useChatActions } from "./chat-actions";
 import { currentLanguage, t } from "../../i18n";
 import { composing } from "../../lib/send-history";
-import { whenComposer } from "../../lib/links";
+import { whenComposer } from "../../lib/link-more";
 import type { DraftQuote } from "../../lib/drafts";
 
 interface Box {
@@ -45,6 +47,28 @@ interface PinEdit {
   rect: CommentBarAnchor | null;
   originalBody: string;
   originalImages?: readonly CommentImage[];
+}
+
+// Settings › Labs "Menu for selected words" (#31799): off by default, in this browser only. The Labs page
+// (lib/labs-selection-menu.ts) writes the key, a test holds the two equal. Read at each right click, so turning it on or
+// off applies to the next one; off, the browser keeps its own menu over the words.
+export const SELECTION_MENU_LAB_KEY = "persona.labs.selection_menu";
+
+function selectionMenuLab(): boolean {
+  try {
+    return localStorage.getItem(SELECTION_MENU_LAB_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** A right click, or a Mac's Control-click: the press that asks for a context menu. */
+function contextPress(e: PointerEvent): boolean {
+  return e.button === 2 || (e.button === 0 && e.ctrlKey && navigator.platform.includes("Mac"));
+}
+
+function pointIn(range: Range, x: number, y: number): boolean {
+  return [...range.getClientRects()].some((r) => x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2);
 }
 
 const DOT = 16;
@@ -96,6 +120,12 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   const draftNoteRef = useRef("");
   const barInputRef = useRef<HTMLTextAreaElement>(null);
   const dragging = useRef(false);
+  // The menu over the selected words (#31799): where it opens, while it is open; and the words selected when the right
+  // button went down, before a Mac selects the word under the pointer for its own menu.
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const menuOpen = useRef(false);
+  menuOpen.current = Boolean(menuAt);
+  const pressed = useRef<{ words: Range | null; at: number } | null>(null);
 
   const linkManager = useLinkManager();
   const shownManager = useShownManager();
@@ -141,6 +171,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   }, [scroller]);
 
   const closeDraft = useCallback(() => {
+    setMenuAt(null);
     draftNoteRef.current = "";
     draftRef.current = null;
     setDraft(null);
@@ -240,11 +271,11 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     }
   }, [scroller, closeDraft]);
 
-  const read = useCallback(() => {
+  const read = useCallback((focused = false) => {
     const el = scroller.current;
     const sel = document.getSelection();
     // Keep the bar open while the user is typing in it, has an unsaved note/image, or is editing an existing pin; only re-measure on scroll/resize.
-    if (draftRef.current?.focused || (draftRef.current && (draftNoteRef.current !== "" || Boolean(draftRef.current.quote.id))) || editingPinRef.current) {
+    if (draftRef.current?.focused || (draftRef.current && (draftNoteRef.current !== "" || Boolean(draftRef.current.quote.id))) || editingPinRef.current || menuOpen.current) {
       reposition();
       return;
     }
@@ -265,11 +296,11 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
       anchor: anchorOf(range),
       range: range.cloneRange(),
       rect,
-      focused: false,
+      focused,
       quote: {},
     };
     setDraft((prev) =>
-      prev && prev.text === next.text && sameAnchor(prev.rect, next.rect) && sameRange(prev.range, next.range) ? prev : next,
+      !focused && prev && prev.text === next.text && sameAnchor(prev.rect, next.rect) && sameRange(prev.range, next.range) ? prev : next,
     );
   }, [can, scroller, reposition]);
 
@@ -298,21 +329,36 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
 
   useEffect(() => {
     let frame = 0;
+    let mouseDrag: number | undefined;
     const soon = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(read);
+      frame = requestAnimationFrame(() => read());
     };
     const down = (e: PointerEvent) => {
+      if (e.target instanceof Node && scroller.current?.contains(e.target) && contextPress(e)) {
+        // not the start of a drag, and not a click away from the bar: it may ask for the menu over these words
+        const selection = document.getSelection();
+        const live = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+        pressed.current = { words: live && scroller.current.contains(live.commonAncestorContainer) ? live.cloneRange() : null, at: Date.now() };
+        return;
+      }
       if (e.target instanceof Node && scroller.current?.contains(e.target)) {
         dragging.current = true;
+        mouseDrag = e.button === 0 && e.pointerType === "mouse" ? e.pointerId : undefined;
         if (can && e.button === 0 && !dataSaverEnabled()) void preloadCommentBar().catch(() => {});
         if (!draftRef.current?.focused && draftNoteRef.current === "") setDraft(null);
       }
     };
-    const up = () => {
+    const up = (e: PointerEvent) => {
       if (!dragging.current) return;
       dragging.current = false;
-      soon();
+      const released = e.type === "pointerup" && e.button === 0 && mouseDrag !== undefined && e.pointerId === mouseDrag;
+      mouseDrag = undefined;
+      if (released && hasFinePointer() && selectionAutofocusLab()) {
+        // Capture these words now. A later selectionchange may already be a keyboard adjustment.
+        cancelAnimationFrame(frame);
+        read(true);
+      } else soon();
     };
     const el = scroller.current;
     document.addEventListener("selectionchange", soon);
@@ -345,6 +391,72 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     window.addEventListener("keydown", press);
     return () => window.removeEventListener("keydown", press);
   }, [draft]);
+
+  // The menu over the selected words (#31799, a Labs trial): a right click on the words the bar is open for, or Shift+F10
+  // / the menu key while they are selected, opens it instead of the browser's; Shift + right click keeps the browser's
+  // (the desktop app has none). Only where the bar is: a selection it does not stand on keeps the browser's menu. Caught
+  // on the way down to the message, so the whole-message menu (MessageActions) never opens over the bar.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    // the words the bar is open for when they are no longer the selection: a note is being written for them
+    const draftWords = () => {
+      const cur = draftRef.current;
+      if (!cur || !(cur.focused || draftNoteRef.current !== "" || cur.quote.id)) return null;
+      return (cur.anchor ? rangeFor(el, cur.anchor) : null) ?? cur.range;
+    };
+    const liveWords = () => {
+      const selection = document.getSelection();
+      const live = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+      return live && el.contains(live.commonAncestorContainer) ? live : null;
+    };
+    const open = (at: { x: number; y: number }) => {
+      if (!draftRef.current) return false;
+      setMenuAt(at);
+      return true;
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      const press = pressed.current;
+      pressed.current = null;
+      if (!selectionMenuLab() || (e.shiftKey && !window.personaDesktop)) return;
+      // From the keyboard the event has no place (0,0 in Chrome and Firefox, ui/menu-model.ts menuAtFromContext): under
+      // the end of the words. From the pointer, the words selected as the button went down, never the word a Mac
+      // selected under it since.
+      const keyboard = e.clientX === 0 && e.clientY === 0;
+      const recent = press && Date.now() - press.at < 2000 ? press : null;
+      if (!keyboard && !recent) return; // a touch screen's long press: its own menus, not this one
+      const words = (keyboard ? liveWords() : recent!.words) ?? draftWords();
+      if (!words) return;
+      const rects = words.getClientRects();
+      const end = rects.length ? rects[rects.length - 1] : words.getBoundingClientRect();
+      const at = keyboard ? { x: end.right, y: end.bottom } : { x: e.clientX, y: e.clientY };
+      if (!keyboard && !pointIn(words, at.x, at.y)) return;
+      if (!open(at)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = draftRef.current;
+      const selection = document.getSelection();
+      if (recent?.words && cur && !cur.focused && selection && !(selection.rangeCount && sameRange(selection.getRangeAt(0), recent.words))) {
+        selection.removeAllRanges();
+        selection.addRange(recent.words);
+      }
+    };
+    // a browser that sends no contextmenu for these keys
+    const onKey = (e: KeyboardEvent) => {
+      if (!isContextKey(e) || !selectionMenuLab() || focusKind(e.target) !== "page") return;
+      const words = liveWords() ?? draftWords();
+      if (!words) return;
+      const rects = words.getClientRects();
+      const end = rects.length ? rects[rects.length - 1] : words.getBoundingClientRect();
+      if (open({ x: end.right, y: end.bottom })) e.preventDefault();
+    };
+    el.addEventListener("contextmenu", onContextMenu, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      el.removeEventListener("contextmenu", onContextMenu, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [scroller]);
 
   const selectionQuoteId = useCallback(
     (cur: SelectionDraft, note: string) => {
@@ -697,6 +809,8 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
           onCancel={cancelDraft}
           onDismiss={keepDraft}
           onYield={keepDraft}
+          menuAt={menuAt}
+          onMenuClose={() => setMenuAt(null)}
           ariaLabel={t("chat-comments.note_label", { n: selectionNumber })}
         />
       )}

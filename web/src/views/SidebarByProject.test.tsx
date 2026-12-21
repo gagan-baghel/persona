@@ -17,7 +17,7 @@ import { SESSIONS_AGENTS_ONLY_FEATURE } from "../lib/runtime-list";
 import { SESSIONS_CATALOG_FEATURE } from "../lib/session-groups";
 import { listPair } from "../lib/session-list";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class FakeSocket {

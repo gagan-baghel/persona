@@ -34,6 +34,11 @@ class MergedTerminalPanesRoutingTest {
             return NewPaneTab("p1", "pane:p1")
         }
 
+        override suspend fun openHomeShell(machineId: String, reuse: Boolean, cwd: String?, kind: String?): NewPaneTab {
+            calls += "openHome:$machineId:$reuse:$cwd:$kind"
+            return NewPaneTab("w9:p1", "pane:w9:p1", "w9:t1")
+        }
+
         override suspend fun close(machineId: String, pane: String) {
             calls += "close:$machineId:$pane"
         }
@@ -82,7 +87,9 @@ class MergedTerminalPanesRoutingTest {
         val secondaryGroup = "g01234567"
         val routed = routedTerminalPanes(
             available = flowOf(true),
+            homeSpaceAvailable = flowOf(true),
             lists = { it != "unknown~gabcdef01" },
+            supportsHomeSpace = { it == "desk" || it == "work~$secondaryGroup" },
             canWrite = { it != "ro~$secondaryGroup" },
             onPanesRead = { id, resp -> remembered += id to resp },
             use = { ns, block ->
@@ -95,15 +102,20 @@ class MergedTerminalPanesRoutingTest {
         assertTrue(routed.canWrite("desk"))
         assertFalse(routed.canWrite("ro~$secondaryGroup"))
         assertFalse(routed.lists("unknown~gabcdef01"))
+        assertTrue(routed.supportsHomeSpace("desk"))
+        assertTrue(routed.supportsHomeSpace("work~$secondaryGroup"))
+        assertFalse(routed.supportsHomeSpace("legacy~gabcdef01"))
 
         // Primary hub calls
         routed.panes("desk")
+        assertEquals(NewPaneTab("w9:p1", "pane:w9:p1", "w9:t1"), routed.openHomeShell("desk", reuse = true))
         assertEquals(PaneSplitResult("w1:p9", "pane:w1:p9"), routed.splitPane("desk", "w1:p1", PaneSplitDirection.Right))
         assertEquals(PaneAgentResult("sess-7"), routed.runAgentInPane("desk", "w1:p1", "claude"))
 
         // Secondary hub calls: namespace "g01234567", stripped machine id "work"
         val secondaryMachine = "work~$secondaryGroup"
         routed.panes(secondaryMachine)
+        assertEquals(NewPaneTab("w9:p1", "pane:w9:p1", "w9:t1"), routed.openHomeShell(secondaryMachine, reuse = false, cwd = "~", kind = "herdr"))
         assertEquals(PaneSplitResult("w1:p9", "pane:w1:p9"), routed.splitPane(secondaryMachine, "w1:p2", PaneSplitDirection.Down))
         assertEquals(PaneAgentResult("sess-7"), routed.runAgentInPane(secondaryMachine, "w1:p2", "codex"))
         assertEquals(
@@ -114,16 +126,17 @@ class MergedTerminalPanesRoutingTest {
         routed.renameTab(secondaryMachine, "w1:t2", "deploy", kind = "orca")
 
         assertEquals(
-            listOf(null, null, null, secondaryGroup, secondaryGroup, secondaryGroup, secondaryGroup, secondaryGroup, secondaryGroup),
+            listOf(null, null, null, null, secondaryGroup, secondaryGroup, secondaryGroup, secondaryGroup, secondaryGroup, secondaryGroup, secondaryGroup),
             namespaces,
         )
         assertEquals(
-            listOf("panes:desk", "split:desk:w1:p1:right", "agent:desk:w1:p1:claude"),
+            listOf("panes:desk", "openHome:desk:true:null:null", "split:desk:w1:p1:right", "agent:desk:w1:p1:claude"),
             primary.calls,
         )
         assertEquals(
             listOf(
                 "panes:work",
+                "openHome:work:false:~:herdr",
                 "split:work:w1:p2:down",
                 "agent:work:w1:p2:codex",
                 "git:work:push:w1:p2:null:orca",

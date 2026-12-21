@@ -17,7 +17,7 @@
     <string name="agents_compare_stopped">停止</string>
     <string name="agents_compare_stopped_retry">始まる前に止まりました。再試行で今すぐ始めます。</string>
     <string name="agents_compare_stopped_gone">始まる前にアプリが再起動したため、タスクの内容はもうここにありません。新しいエージェントからもう一度始めてください。</string>
-    <string name="agents_compare_uncertain">起動したかどうかハブが判断できませんでした。開いて決めてください。</string>
+    <string name="agents_compare_uncertain">起動したかどうか Persona サーバーが判断できませんでした。開いて決めてください。</string>
     <plurals name="agents_compare_changes">
         <item quantity="other">%1$d ファイル · +%2$d −%3$d</item>
     </plurals>
@@ -49,11 +49,11 @@
     <string name="agents_compare_review_title">ブランチの変更</string>
     <string name="agents_compare_review_base">%1$s との比較</string>
     <string name="agents_compare_review_empty">このブランチにはまだファイルの変更がありません。</string>
-    <string name="agents_compare_review_unsupported">このハブはブランチ変更レビューにまだ対応していません。</string>
+    <string name="agents_compare_review_unsupported">この Persona サーバーはブランチ変更レビューにまだ対応していません。</string>
     <string name="agents_compare_review_truncated">一部の差分のみ表示しています。すべて確認するにはセッションを開いてください。</string>
     <string name="agents_compare_review_binary">バイナリ</string>
-    <string name="agents_compare_review_generated">自動生成</string>
-    <string name="agents_compare_review_too_big">大きすぎます</string>
+    <string name="agents_compare_review_generated">生成ファイル</string>
+    <string name="agents_compare_review_too_big">サイズ超過</string>
     <string name="agents_compare_review_refused">読み取り不可</string>
     <string name="agents_compare_review_hunk_omitted">このファイルのパッチは省略されています。</string>
     <string name="agents_compare_review_status_added">追加</string>
@@ -65,11 +65,11 @@
     <string name="agents_compare_review_collapse">差分を隠す</string>
 
     <string name="agents_compare_uncertain_title">起動状態が未確認です</string>
-    <string name="agents_compare_uncertain_body">実行 %1$d が起動したかハブから確認できませんでした。二重起動せずに受付状況を確認するか、Agents で確認してください。</string>
+    <string name="agents_compare_uncertain_body">実行 %1$d が起動したか Persona サーバーから確認できませんでした。二重起動せずに受付状況を確認するか、Agents で確認してください。</string>
     <string name="agents_compare_uncertain_check">状態を確認</string>
     <string name="agents_compare_uncertain_checking">確認中…</string>
-    <string name="agents_compare_uncertain_still_pending">ハブでまだ起動中です。しばらくしてからもう一度確認してください。</string>
-    <string name="agents_compare_uncertain_still_unknown">ハブからまだ確認できませんでした。オンライン時に再度お試しください。</string>
+    <string name="agents_compare_uncertain_still_pending">Persona サーバーでまだ起動中です。しばらくしてからもう一度確認してください。</string>
+    <string name="agents_compare_uncertain_still_unknown">Persona サーバーからまだ確認できませんでした。オンライン時に再度お試しください。</string>
     <string name="agents_compare_uncertain_dismiss">閉じる</string>
 
     <string name="agents_new_runs_label">実行回数</string>

@@ -8,6 +8,7 @@
     <string name="chat_session_review_busy">Agent が実行中、起動中、または別の回答を待っています</string>
     <string name="chat_session_review_running">レビューはすでに実行中です</string>
     <string name="chat_session_review_no_change">レビューする変更はありません</string>
+    <string name="chat_session_review_not_git">Git リポジトリが必要です</string>
     <string name="chat_session_review_checking">レビューできるか確認しています…</string>
     <string name="chat_session_review_starting">レビューを開始しています…</string>
     <string name="chat_session_review_requested">レビューをリクエストしました</string>
@@ -28,7 +29,7 @@
     <plurals name="chat_auto_review_blocking">
         <item quantity="other">ブロッカーが %1$d 件残っています</item>
     </plurals>
-    <string name="chat_auto_review_blocking_generic">ブロッカーあり</string>
+    <string name="chat_auto_review_blocking_generic">ブロッキング懸念あり</string>
     <string name="chat_auto_review_rework_cap">やり直し上限に到達</string>
     <string name="chat_auto_review_timed_out">タイムアウト</string>
     <string name="chat_auto_review_budget_exceeded">予算超過</string>

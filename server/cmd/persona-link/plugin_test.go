@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -96,5 +97,15 @@ func TestStatusShowsTheLastPluginCheck(t *testing.T) {
 	}
 	if len(*ran) != 0 {
 		t.Fatalf("status ran %v", *ran)
+	}
+}
+
+// No check yet: nothing to read, and nothing waited for.
+func TestStatusWithoutAPluginCheckDoesNotWait(t *testing.T) {
+	f, _ := pluginEnv(t)
+	waits := 0
+	f.env.sleep = func(time.Duration) { waits++ }
+	if st := f.env.savedPluginStatus(); st != nil || waits != 0 {
+		t.Fatalf("status %+v after %d waits, want none after none", st, waits)
 	}
 }

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { MenuItem } from "../ui/menu-model";
-import { groupAgentMenu, groupAssistantMenu, listAgentMenu } from "./agent-menu-layout";
+import { groupAgentMenu, groupAssistantMenu, groupMainSidebarMenu, listAgentMenu } from "./agent-menu-layout";
 import { CONVERSATION_TASKS } from "./chat/conversation-header-placements";
 
 const action = (key: string): MenuItem => ({ key, label: key, onSelect: () => {} });
@@ -40,20 +40,23 @@ it("keeps a panel's own Delete separate from deleting the Agent chat", () => {
 
 it("lays a Persona conversation's menu out with Share first and the developer items in one submenu, every item once", () => {
   // the order the chat builds them in (ChatView `own`, AssistantChat useAssistantMenu)
-  const built = ["profile", "kb", "main", "archive", "compact", "copyinfo", "stop", "search", "export", "info", "rename", "sid", "cwd", "resume", "extension-thing", "share"];
+  const built = ["profile", "kb", "main", "archive", "new-segment", "compact", "copyinfo", "stop", "search", "export", "info", "rename", "sid", "cwd", "resume", "conversation-project", "extension-thing", "share"];
   const items = groupAssistantMenu(built.map(action));
-  expect(keys(items)).toEqual(["share", "kb", "profile", "search", "extension-thing", "main", "rename", "export", "stop", "developer", "archive"]);
-  expect(items.filter((item) => item.divider).map((item) => item.key)).toEqual(["rename", "developer", "archive"]);
+  expect(keys(items)).toEqual(["share", "kb", "profile", "search", "conversation-project", "main", "context", "rename", "export", "stop", "developer", "archive"]);
+  expect(items.filter((item) => item.divider).map((item) => item.key)).toEqual(["context", "rename", "developer", "archive"]);
+  const context = items.find((item) => item.key === "context")!.children as MenuItem[];
+  expect(keys(context)).toEqual(["compact", "new-segment"]);
   const developer = items.find((item) => item.key === "developer")!.children as MenuItem[];
-  expect(keys(developer)).toEqual(["info", "compact", "cwd", "copyinfo", "sid", "resume"]);
+  expect(keys(developer)).toEqual(["info", "cwd", "copyinfo", "sid", "resume"]);
   expect(developer.some((item) => item.divider)).toBe(false);
   // the main conversation: no way back, no Archive, its context section whole
   const main = groupAssistantMenu(["profile", "kb", "compact", "clear", "newmain", "copyinfo", "background-activity", "info", "sid", "cwd", "share", CONVERSATION_TASKS].map(action));
-  expect(keys(main)).toEqual(["share", "kb", "profile", "background-activity", CONVERSATION_TASKS, "clear", "newmain", "developer"]);
-  expect(main.filter((item) => item.divider).map((item) => item.key)).toEqual(["clear", "developer"]);
+  expect(keys(main)).toEqual(["share", "kb", "profile", "background-activity", CONVERSATION_TASKS, "context", "developer"]);
+  expect(keys(main.find((item) => item.key === "context")!.children as MenuItem[])).toEqual(["compact", "clear", "newmain"]);
+  expect(main.filter((item) => item.divider).map((item) => item.key)).toEqual(["context", "developer"]);
   // Ask on the side… heads the context section
   const side = groupAssistantMenu(["profile", "kb", "side-chat", "compact", "copyinfo", "info"].map(action));
-  expect(keys(side)).toEqual(["kb", "profile", "side-chat", "developer"]);
+  expect(keys(side)).toEqual(["kb", "profile", "side-chat", "context", "developer"]);
   expect(groupAssistantMenu([])).toEqual([]);
 });
 
@@ -91,4 +94,45 @@ it("lays an Agent's sections out the same in More and in a task panel's full lis
   expect(listed.find((it) => it.key === "stop")).toMatchObject({ hint: "Esc" });
   expect(listed.find((it) => it.key === "archive")).toMatchObject({ disabled: true, detail: "busy" });
   expect(listAgentMenu([])).toEqual([]);
+});
+
+it("groups only offered context controls and keeps copy actions separate during the main chat trial", () => {
+  const items = groupAssistantMenu(["compact", "newmain", "sid", "copyinfo", "cwd"].map(action), {
+    priorMains: [action("prior-1"), action("prior-2")],
+  });
+  expect(keys(items)).toEqual(["context", "developer"]);
+  expect(rows(items[0].children as MenuItem[])).toEqual(["compact", "newmain", "prior-1", "prior-2"]);
+  expect(rows(items[1].children as MenuItem[])).toEqual(["cwd", "copyinfo", "sid"]);
+});
+
+it("keeps pinned sidebar controls outside the trial submenus and preserves the final action", () => {
+  const items = groupMainSidebarMenu(
+    ["clear", "compact", "copy", "end"].map(action), new Set(["clear"]), [action("prior")],
+  );
+  expect(keys(items)).toEqual(["clear", "context", "developer", "end"]);
+  expect(rows(items[1].children as MenuItem[])).toEqual(["compact", "prior"]);
+  expect(rows(items[2].children as MenuItem[])).toEqual(["copy"]);
+});
+
+it("rejects unregistered fixed actions in each menu while keeping data-driven children", () => {
+  const unknown = [action("new-tool"), action("node-copy-new"), action("core/conversation.future")];
+  expect(groupAgentMenu(unknown, unknown)).toEqual([]);
+  expect(listAgentMenu(unknown, unknown)).toEqual([]);
+  expect(groupAssistantMenu(unknown)).toEqual([]);
+  const picker = { ...action("session-review-with"), children: [action("runtime-reviewer")] };
+  const menu = listAgentMenu([picker, ...unknown]);
+  expect(rows(menu)).toEqual([picker.key]);
+  expect(menu.find((item) => item.key === picker.key)?.children).toEqual(picker.children);
+});
+
+it("keeps Auto Rename beside Rename… while the top level has room, else first under More's organize section (#32843)", () => {
+  const roomy = groupAgentMenu(["seen", "rename", "auto-rename", "pin", "files", "mute", "close"].map(action));
+  expect(keys(roomy)).toEqual(["seen", "rename", "auto-rename", "pin", "more", "close"]);
+
+  // a browser's Open in new tab, Back to chat and Interrupt fill the top level: it steps under More, as on the iPhone
+  const full = groupAgentMenu(["open-tab", "back-to-chat", "stop", "seen", "rename", "auto-rename", "pin", "files", "mute", "close"].map(action));
+  expect(keys(full)).toEqual(["open-tab", "back-to-chat", "stop", "seen", "rename", "pin", "more", "close"]);
+  const more = full.find((it) => it.key === "more")!.children as MenuItem[];
+  const organize = more.findIndex((it) => it.heading && it.key === "section:agentmenus.section_organize");
+  expect(more[organize + 1]?.key).toBe("auto-rename");
 });

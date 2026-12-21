@@ -3,6 +3,7 @@ package supervisequeue_test
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,7 @@ func TestSetupTrackerFakeClockAndClear(t *testing.T) {
 	}
 
 	tr.Record("conv-b", "box-2", proto.CodeClaudeMissing, 30*time.Second, time.Hour, now)
-	convs, machines := tr.ClearMatching(func(_, machine string) bool { return machine == "box-1" })
+	convs, machines := tr.ClearMatching("", func(_, machine string) bool { return machine == "box-1" })
 	if len(convs) != 1 || convs[0] != "conv-a" || machines[0] != "box-1" {
 		t.Fatalf("ClearMatching(box-1) = (%v, %v)", convs, machines)
 	}
@@ -199,5 +200,229 @@ func TestSetupHeldNoticeLocalesAndDedup(t *testing.T) {
 	}
 	if notified, cleared := supervisequeue.ClearSetupNotice(notified, "conv-old"); !cleared || notified != nil {
 		t.Fatalf("ClearSetupNotice: cleared=%v notified=%v", cleared, notified)
+	}
+}
+
+// Tools that did not load (#31628) are retried the way the relay drain does (recordSetupFailureLocked): a backoff capped
+// at ToolSetupBackoffMax, quiet at first, the owner told once at the ToolSetupNoticeAfter-th failure in a row, and a
+// delivery clearing both the backoff and the notice. A missing launcher keeps its hour cap and is told at once.
+func TestToolSetupFailureRetriesQuietlyThenTellsOnce(t *testing.T) {
+	const code, conv, base = "agy_mcp_unavailable", "side1", 30 * time.Second
+	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	maxCap := supervisequeue.SetupBackoffMaxFor(code, supervisequeue.SetupBackoffMax)
+	if maxCap != supervisequeue.ToolSetupBackoffMax {
+		t.Fatalf("tool-setup backoff cap %v, want %v", maxCap, supervisequeue.ToolSetupBackoffMax)
+	}
+	if got := supervisequeue.SetupBackoffMaxFor(proto.CodeLauncherMissing, supervisequeue.SetupBackoffMax); got != supervisequeue.SetupBackoffMax {
+		t.Fatalf("launcher_missing backoff cap %v, want %v", got, supervisequeue.SetupBackoffMax)
+	}
+	if !supervisequeue.SetupNoticeDue(proto.CodeLauncherMissing, 1) {
+		t.Fatal("a missing launcher is told at its first failure")
+	}
+	var tr supervisequeue.SetupTracker
+	var notified map[string][]string
+	toldAt := 0
+	for i, want := range []time.Duration{base, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute} {
+		if got := tr.Record(conv, "box", code, base, maxCap, now); got != want {
+			t.Fatalf("failure %d: backoff %v, want %v", i+1, got, want)
+		}
+		if tr.Remaining(conv, now.Add(want)) != 0 {
+			t.Fatalf("failure %d: still held after its backoff", i+1)
+		}
+		now = now.Add(want)
+		if !supervisequeue.SetupNoticeDue(code, tr.Fails(conv)) {
+			continue
+		}
+		var newly bool
+		if notified, newly = supervisequeue.MarkSetupNotice(notified, conv, code); newly {
+			if toldAt != 0 {
+				t.Fatalf("told again at failure %d", i+1)
+			}
+			toldAt = i + 1
+		}
+	}
+	if toldAt != supervisequeue.ToolSetupNoticeAfter {
+		t.Fatalf("told at failure %d, want %d", toldAt, supervisequeue.ToolSetupNoticeAfter)
+	}
+	// The message goes in: the drain clears the backoff and the notice, so a later failure starts quiet again.
+	tr.Clear(conv)
+	notified, cleared := supervisequeue.ClearSetupNotice(notified, conv)
+	if !cleared || tr.Fails(conv) != 0 || supervisequeue.SetupNoticeRecorded(notified, conv, code) {
+		t.Fatalf("after delivery: cleared %v, %d failures, notice recorded %v", cleared, tr.Fails(conv),
+			supervisequeue.SetupNoticeRecorded(notified, conv, code))
+	}
+	if tr.Record(conv, "box", code, base, maxCap, now); supervisequeue.SetupNoticeDue(code, tr.Fails(conv)) {
+		t.Fatal("the first failure after a delivery told the owner")
+	}
+}
+
+func TestClassifyUncodedUnavailableSetupRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantCode    string
+		wantClass   int
+		wantNotTake bool
+	}{
+		{
+			name:        "uncoded unknown model id",
+			err:         &rpc.Error{Message: "Unknown model ID: gemini-4-neon-xhigh"},
+			wantCode:    "assistant_model_unresolved",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal model_not_found",
+			err:         &rpc.Error{Code: "internal", Message: "model_not_found"},
+			wantCode:    "assistant_model_unresolved",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "uncoded sign-in required",
+			err:         &rpc.Error{Message: "agy models failed (exit code 1); stderr: ...&authuser: sign-in required"},
+			wantCode:    "assistant_auth_required",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal please sign in",
+			err:         &rpc.Error{Code: "internal", Message: "Please sign in with your Google account"},
+			wantCode:    "assistant_auth_required",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "explicit agy_signin_timeout code",
+			err:         &rpc.Error{Code: "agy_signin_timeout", Message: "agy models did not answer within 15s (sign-in may have expired)"},
+			wantCode:    "agy_signin_timeout",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal signed out",
+			err:         &rpc.Error{Code: "internal", Message: "Account signed out; authenticate again"},
+			wantCode:    "assistant_auth_required",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal sign in required without hyphen",
+			err:         &rpc.Error{Code: "internal", Message: "Google sign in required before running"},
+			wantCode:    "assistant_auth_required",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal invalid_grant",
+			err:         &rpc.Error{Code: "internal", Message: "oauth2: invalid_grant (Token has been expired or revoked.)"},
+			wantCode:    "assistant_auth_required",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal invalid refresh token",
+			err:         &rpc.Error{Code: "internal", Message: "invalid refresh token"},
+			wantCode:    "assistant_auth_required",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal individual quota reached",
+			err:         &rpc.Error{Code: "internal", Message: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h10m55s."},
+			wantCode:    proto.TurnErrorUsageLimit,
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "generic internal error stays FailureNotNow",
+			err:         &rpc.Error{Code: "internal", Message: "temporary bridge EOF"},
+			wantCode:    "internal",
+			wantClass:   supervisequeue.FailureNotNow,
+			wantNotTake: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rawCode, coded := supervisequeue.ErrorCode(tc.err)
+			if gotCode := supervisequeue.SetupErrorCode(tc.err); gotCode != tc.wantCode {
+				t.Fatalf("SetupErrorCode = %q, want %q", gotCode, tc.wantCode)
+			}
+			gotClass := supervisequeue.ClassifyRelayFailure(tc.err, rawCode, coded, "switching", "machine_offline", "node_closed")
+			if gotClass != tc.wantClass {
+				t.Fatalf("ClassifyRelayFailure = %d, want %d", gotClass, tc.wantClass)
+			}
+			if gotNotTake := supervisequeue.SendNotTaken(tc.err, gotClass, rawCode, "machine_offline"); gotNotTake != tc.wantNotTake {
+				t.Fatalf("SendNotTaken = %v, want %v", gotNotTake, tc.wantNotTake)
+			}
+			if gotClass != supervisequeue.FailureSetup {
+				return
+			}
+			var tr supervisequeue.SetupTracker
+			now := time.Date(2026, 12, 17, 10, 55, 0, 0, time.UTC)
+			const base = 30 * time.Second
+			if d1 := tr.Record("conv-1", "box", tc.wantCode, base, supervisequeue.SetupBackoffMaxFor(tc.wantCode, supervisequeue.SetupBackoffMax), now); d1 != base {
+				t.Fatalf("1st backoff = %v, want %v", d1, base)
+			}
+			if d2 := tr.Record("conv-1", "box", tc.wantCode, base, supervisequeue.SetupBackoffMaxFor(tc.wantCode, supervisequeue.SetupBackoffMax), now.Add(base)); d2 != time.Minute {
+				t.Fatalf("2nd backoff = %v, want 1m", d2)
+			}
+			if gotNotice := supervisequeue.SetupNoticeDue(tc.wantCode, 1); tc.wantCode == proto.TurnErrorUsageLimit {
+				if gotNotice {
+					t.Fatalf("SetupNoticeDue(%q, 1) = true, want false so usage limits do not trigger launcher-failure notices", tc.wantCode)
+				}
+				return
+			} else if !gotNotice {
+				t.Fatalf("SetupNoticeDue(%q, 1) = false, want true", tc.wantCode)
+			}
+			var notified map[string][]string
+			var added bool
+			if notified, added = supervisequeue.MarkSetupNotice(notified, "conv-1", tc.wantCode); !added {
+				t.Fatal("expected MarkSetupNotice to record first notice")
+			}
+			if _, again := supervisequeue.MarkSetupNotice(notified, "conv-1", tc.wantCode); again {
+				t.Fatal("expected MarkSetupNotice to deduplicate repeated notice")
+			}
+			notice := supervisequeue.SetupHeldNotice(i18n.En, "box", "conv-1", "Main", tc.wantCode, "")
+			if !strings.Contains(notice.Body, "Main") || notice.RelatedKey != "relay.setup.conv-1."+tc.wantCode {
+				t.Fatalf("unexpected SetupHeldNotice: %+v", notice)
+			}
+			if tc.wantCode == "assistant_auth_required" {
+				if !strings.Contains(notice.Title, "sign-in") || strings.Contains(notice.Body, "Antigravity") {
+					t.Fatalf("auth setup generic notice must be provider-neutral sign-in copy, got (%q, %q)", notice.Title, notice.Body)
+				}
+				namedNotice := supervisequeue.SetupHeldNotice(i18n.En, "box", "conv-1", "Main", tc.wantCode, "claude")
+				if !strings.Contains(namedNotice.Body, "claude") || strings.Contains(namedNotice.Body, "Antigravity") {
+					t.Fatalf("auth setup named notice = %q, want launcher name", namedNotice.Body)
+				}
+			}
+		})
+	}
+}
+
+// A broad resume (a profile, the machines or a machine's launchers read again; resumeSetupRelays without a conversation)
+// releases launcher and runtime setup holds, but leaves a tool-setup refusal its own backoff: clearing it restarted the
+// backoff at 30 s and retried at once, so changes arriving every 30 s or faster kept such a conversation from ever
+// backing off (#34104). A resume that names the conversation (its model picked again) still releases it.
+func TestBroadResumeKeepsToolSetupBackoff(t *testing.T) {
+	const base = 30 * time.Second
+	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	var tr supervisequeue.SetupTracker
+	tool := supervisequeue.SetupBackoffMaxFor(proto.CodeAgyMCPUnavailable, supervisequeue.SetupBackoffMax)
+	for range 3 {
+		tr.Record("agy-chat", "box", proto.CodeAgyMCPUnavailable, base, tool, now)
+	}
+	tr.Record("claude-chat", "box", proto.CodeLauncherMissing, base, supervisequeue.SetupBackoffMax, now)
+	every := func(string, string) bool { return true }
+	for _, named := range []string{"", "claude-chat"} {
+		if convs, _ := tr.ClearMatching(named, every); slices.Contains(convs, "agy-chat") {
+			t.Fatalf("ClearMatching(%q) released the tool-setup hold: %v", named, convs)
+		}
+	}
+	if tr.Fails("agy-chat") != 3 || tr.Remaining("agy-chat", now) != 2*time.Minute || tr.Fails("claude-chat") != 0 {
+		t.Fatalf("after broad resumes: agy %d failures, %v left; claude %d failures", tr.Fails("agy-chat"),
+			tr.Remaining("agy-chat", now), tr.Fails("claude-chat"))
+	}
+	if convs, machines := tr.ClearMatching("agy-chat", func(conv, _ string) bool { return conv == "agy-chat" }); !slices.Equal(convs, []string{"agy-chat"}) || machines[0] != "box" || tr.Len() != 0 {
+		t.Fatalf("a resume naming the conversation = (%v, %v), %d left", convs, machines, tr.Len())
 	}
 }

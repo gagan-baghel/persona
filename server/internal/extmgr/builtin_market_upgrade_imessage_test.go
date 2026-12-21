@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 
@@ -13,6 +14,31 @@ import (
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// Validate the packaged Manager and Node together against the host policy.
+func TestIMessageDarwinNodeManifest(t *testing.T) {
+	raw, err := os.ReadFile("../../extensions/imessage/manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := extension.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !archivedReaderHandoff(m, json.RawMessage(`{"machines":["mac"]}`)) ||
+		archivedReaderHandoff(m, json.RawMessage(`{"machines":["mac","other"]}`)) {
+		t.Fatal("reader does not meet the single-Mac handoff policy")
+	}
+	n := m.NodeProgram()
+	if n.KeepRunning != extension.KeepLease || len(n.Env) != 0 || len(n.Args) != 0 {
+		t.Fatalf("unexpected reader launch settings: %+v", n)
+	}
+	for _, platform := range []string{"darwin-arm64", "darwin-amd64"} {
+		if cmd, ok := n.Command.For(platform); !ok || cmd != "node/imessage-node-"+platform {
+			t.Fatalf("%s command = %q", platform, cmd)
+		}
+	}
+}
 
 func TestBuiltinMarketUpgradeIMessageReaderContract(t *testing.T) {
 	needsIMessageModule(t)
@@ -61,6 +87,7 @@ func TestBuiltinMarketUpgradeIMessageReaderContract(t *testing.T) {
 		{"wrong picker OS", func(manifest *extension.Manifest) {
 			manifest.Configuration = bytes.Replace(manifest.Configuration, []byte(`"darwin"`), []byte(`"linux"`), 1)
 		}},
+		{"unleased reader", func(manifest *extension.Manifest) { manifest.Node.KeepRunning = "always" }},
 		{"hub HTTP", func(manifest *extension.Manifest) { manifest.Runtime.HTTP = true }},
 		{"full hub", func(manifest *extension.Manifest) { manifest.Permissions = extension.Permissions{HubAPI: true} }},
 		{"more scopes", func(manifest *extension.Manifest) {
@@ -233,10 +260,13 @@ func TestIMessageArchiveFollowsSelectedReader(t *testing.T) {
 			if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, before, admitted); err != nil {
 				t.Fatal(err)
 			}
-			selectMac(next)
-			if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveEnd, before, admitted); err != nil {
-				t.Fatalf("lost a previously admitted commit: %v", err)
+			config := json.RawMessage(`{"machines":[]}`)
+			if next != "" {
+				config = mustIMessageMachinesJSON(t, next)
 			}
+			switchWithIMessageCommit(t, h, before, admitted, func() error {
+				return h.extensions.reg.SetConfig(ctx, imessagewire.ID, config, "test")
+			})
 			reject := func(generation string) {
 				t.Helper()
 				token := randomHex(16)
@@ -362,6 +392,7 @@ func TestIMessageHandoffArchiveFence(t *testing.T) {
 	})
 	startTestExtensions(t, h)
 	setUpBuiltinIMessageRow(t, h, []string{"mac"}, true)
+	waitConnectorOK(t, h, imessagewire.ID)
 	read := func() (assistantwire.ChangesResult, error) {
 		params := json.RawMessage(`{"id":"imessage","cursor":"17","fence_version":1}`)
 		raw, _, err := h.AppCall(ctx, assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: assistantwire.ConnectorsChanges, Params: params})

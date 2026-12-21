@@ -144,3 +144,30 @@ func TestObservedTotalDoesNotReadOrBroadcastUntilRequested(t *testing.T) {
 		t.Fatalf("counts %v", counts)
 	}
 }
+
+// #31841: a conversation the assistant opens with conversation_new (origin "spawned", naming the conversation that
+// opened it) is one of the user's chats: the total counts it, and its arrival is published at once. The Web reads the
+// assistant again when a published total is above the chats it holds, which is how such a conversation reaches its
+// sidebar and forward picker without a reload.
+func TestSpawnedConversationCountsAndIsPublished(t *testing.T) {
+	var p sidebar.Publisher
+	rows := []proto.Session{chat("main"), chat("opener")}
+	var counts []int
+	publish := func() {
+		p.Publish("manager", func() []proto.Session { return rows }, func(e assistantwire.SidebarEvent) {
+			counts = append(counts, e.Sidebar.UnarchivedChatCount)
+		})
+	}
+	publish()
+	spawned := chat("spawned")
+	spawned.Origin, spawned.OriginRef = "spawned", "opener"
+	rows = append(rows, spawned)
+	publish()
+	if want := []int{2, 3}; !reflect.DeepEqual(counts, want) {
+		t.Fatalf("counts %v, want %v: a conversation_new conversation must count and be published", counts, want)
+	}
+	listed := sidebar.Append(nil, rows, "machine", "", false, func(proto.Session) (string, bool) { return "", true })
+	if len(listed) != 3 || listed[2].SessionID != "spawned" || listed[2].Origin != "spawned" {
+		t.Fatalf("the assistant view must list it: %+v", listed)
+	}
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_todo_calendar_mode_year">Year</string>
+    <string name="agents_todo_calendar_previous_year">Previous year</string>
+    <string name="agents_todo_calendar_next_year">Next year</string>
+    <string name="agents_todo_calendar_day_level_single">Single Day</string>
+    <string name="agents_todo_calendar_day_level_multi">Multi-Day</string>
+    <string name="agents_todo_calendar_day_level_menu">Day layout</string>
+    <string name="agents_todo_calendar_month_style_stacked">Stacked</string>
+    <string name="agents_todo_calendar_month_style_compact">Compact</string>
+    <string name="agents_todo_calendar_month_style_list">List</string>
+    <string name="agents_todo_calendar_month_style_menu">Month style</string>
+    <string name="agents_todo_calendar_back_to">Back to %1$s</string>
+    <string name="agents_todo_calendar_and_more">and %1$d more</string>
+    <string name="agents_todo_calendar_n_more">%1$d more</string>
+    <string name="agents_todo_calendar_show_less">Show less</string>
+    <string name="agents_todo_calendar_overdue">Overdue</string>
+    <string name="agents_todo_calendar_new_todo_preview">New To-Do</string>
+    <string name="agents_todo_calendar_overlap_title">Overlapping to-dos</string>
+    <string name="agents_todo_calendar_add_at_hour">New To-Do at %1$s</string>
+    <string name="agents_todo_calendar_tick_not_done">Not done</string>
+    <string name="agents_todo_calendar_tick_done">Done</string>
+</resources>

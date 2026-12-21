@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -59,7 +58,7 @@ func PrepareExtensionInstructions(mode, fullInstructions string, blocks []assist
 		claudeText: fullInstructions,
 		agentsText: fullInstructions,
 	}
-	if !settings.IsExtensionInstructionsIndexed(mode) || len(blocks) == 0 {
+	if !IsExtensionInstructionsIndexed(mode) || len(blocks) == 0 {
 		return res
 	}
 

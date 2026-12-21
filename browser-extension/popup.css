@@ -293,40 +293,26 @@ body {
   transition: transform 0.06s ease, background 0.15s ease;
 }
 
-.pick-element-cta:hover:not(.is-off) {
+.pick-element-cta:hover {
   background: color-mix(in srgb, var(--ext-accent) 16%, var(--ext-surface));
 }
 
-.pick-element-cta:active:not(.is-off) {
+.pick-element-cta:active {
   transform: scale(0.99);
 }
 
-/* Off state stays clickable (aria-disabled, not the native disabled property)
-   so the click can explain which switch to enable; use a help cursor. */
-.pick-element-cta.is-off,
-.pick-element-cta[aria-disabled="true"] {
-  opacity: 0.55;
-  border-style: dashed;
+#page-tools summary {
   cursor: pointer;
 }
 
-.pick-element-cta.is-off:hover {
-  opacity: 0.8;
+#page-tools[open] summary {
+  margin-bottom: 10px;
 }
 
+#page-tools summary:focus-visible,
 .pick-element-cta:focus-visible {
   outline: var(--ext-focus);
   outline-offset: 2px;
-}
-
-@keyframes persona-row-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ext-accent-ink) 55%, transparent); }
-  100% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--ext-accent-ink) 0%, transparent); }
-}
-
-.toggle-row.row-attention {
-  border-radius: var(--ext-radius-control);
-  animation: persona-row-pulse 0.9s ease-out 2;
 }
 
 .pick-element-icon {
@@ -391,23 +377,6 @@ body {
   border-color: var(--ext-danger);
 }
 
-.hotkey-fallback-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding-top: 2px;
-  cursor: pointer;
-}
-
-.hotkey-fallback-row .toggle-input {
-  margin-top: 2px;
-}
-
-.hotkey-fallback-row .toggle-hint {
-  font-size: 11px;
-  line-height: 1.4;
-}
-
 .shortcuts-card {
   display: flex;
   flex-direction: column;
@@ -416,13 +385,6 @@ body {
   border: var(--ext-border);
   border-radius: var(--ext-radius-card);
   background: var(--ext-inset);
-}
-
-.shortcuts-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 
 .shortcuts-edit-btn {
@@ -598,8 +560,7 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .pick-element-cta { transition: none; }
-  .pick-element-cta:active:not(.is-off) { transform: none; }
-  .toggle-row.row-attention { outline: var(--ext-focus); animation: none; }
+  .pick-element-cta:active { transform: none; }
 }
 
 [hidden] {

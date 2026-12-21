@@ -84,14 +84,15 @@ func sealedLooking(sql string) []string {
 }
 
 // reseal is the rotation's step (internal/assistant resealWith) in small, for these tests.
-func reseal(next []byte, olds ...[]byte) func(string) (string, ResealOutcome, error) {
-	return func(v string) (string, ResealOutcome, error) {
-		if _, err := secretkey.OpenWith(next, v); err == nil {
+func reseal(next []byte, olds ...[]byte) ResealFunc {
+	return func(value SealedValue) (string, ResealOutcome, error) {
+		v := value.Sealed
+		if _, err := secretkey.OpenWithAAD(next, v, value.AAD); err == nil {
 			return v, ResealKept, nil
 		}
 		for _, k := range olds {
-			if p, err := secretkey.OpenWith(k, v); err == nil {
-				s, err := secretkey.SealWith(next, p)
+			if p, err := secretkey.OpenWithAAD(k, v, value.AAD); err == nil {
+				s, err := secretkey.SealWithAAD(next, p, value.AAD)
 				return s, ResealDone, err
 			}
 		}

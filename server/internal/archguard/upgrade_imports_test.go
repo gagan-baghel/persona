@@ -31,6 +31,11 @@ func TestUpgradeImportsStayAtInstallationEntryPoints(t *testing.T) {
 		if file.pkg == "internal/hub" && (strings.HasPrefix(file.name, "selfupdate_") || file.name == "selfupdate.go" || file.name == "hub_edge.go") {
 			continue
 		}
+		// Hub Stage 2 U1 converged the self-update installation/upgrade-check rules into the existing
+		// hub/updateprogram package; it is the same installation entry-point cluster, not a new importer.
+		if file.pkg == "internal/hub/updateprogram" {
+			continue
+		}
 		for _, imp := range file.imports {
 			if rel, ok := strings.CutPrefix(imp, modulePath); ok && under(rel, upgrade) {
 				t.Errorf("%s/%s imports %s: register upgrade checks and migrations at an installation entry point", file.pkg, file.name, rel)

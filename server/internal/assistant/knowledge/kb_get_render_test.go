@@ -193,3 +193,115 @@ func TestRenderKBGetSectionsAndCompactView(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordingCompleteness(t *testing.T) {
+	e := newWindowTestEngine(t)
+	for _, doc := range []*kb.Item{{Kind: kb.KindDoc, ID: "shared", URL: "https://example.org/shared", BodyState: "pending_sync"}, {Kind: kb.KindDoc, ID: "hidden", URL: "https://example.org/shared", Sensitive: true, Content: "private"}} {
+		if err := e.Store.PutItem(doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &kb.Detail{Paused: "module_off", Meta: []byte(`{"complete":true,"segments":1}`), Minutes: []byte(`{"markdown":"Notes","partial":true,"materials_truncated":true,"references":[{"url":"https://example.org/shared"}]}`), Recap: []byte(`{"gaps":[{"from":1,"to":2,"reason":"paused"}]}`)}
+	got := RecordingInfo(e, d, false)
+	for _, want := range []string{`"paused":"module_off"`, `"partial":true`, `"materials_truncated":true`, `"minutes":{"body_state":"truncated"}`, `"reason":"paused"`, `"shared":"pending_sync"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %s in %s", want, got)
+		}
+	}
+	if strings.Contains(got, "hidden") {
+		t.Fatal(got)
+	}
+}
+
+func TestRecordingCompletenessPrecedence(t *testing.T) {
+	e := newWindowTestEngine(t)
+	d := &kb.Detail{Meta: []byte(`{"trimmed_at":"2026-01-01T00:00:00Z","transcription":{"mode":"hub","gaps":[[1,2]]}}`), Minutes: []byte(`{}`)}
+	got := RecordingInfo(e, d, false)
+	if !strings.HasPrefix(got, `{"body_state":"not_found"`) || !strings.Contains(got, `"transcription_gaps":[[1,2]]`) || !strings.Contains(got, `"minutes":{"body_state":"no_minutes"}`) {
+		t.Fatal(got)
+	}
+	d.Meta = []byte(`{"minutes_state":"failed"}`)
+	d.Minutes = []byte(`{"markdown":"outdated"}`)
+	if got := RecordingInfo(e, d, false); !strings.Contains(got, `"minutes":{"body_state":"no_minutes"}`) {
+		t.Fatal(got)
+	}
+}
+
+func TestRecordingFormatterSharesDocumentSnapshot(t *testing.T) {
+	e := newWindowTestEngine(t)
+	doc := &kb.Item{Kind: kb.KindDoc, ID: "one", Title: "Agenda", URL: "https://example.org/document", BodyState: "pending_sync"}
+	if err := e.Store.PutItem(doc); err != nil {
+		t.Fatal(err)
+	}
+	format := RecordingFormatter(e, false)
+	detail := &kb.Detail{Minutes: []byte(`{"markdown":"Notes","references":[{"url":"https://example.org/document"}]}`)}
+	first := format(detail)
+	if !strings.Contains(first, `"one":"pending_sync"`) {
+		t.Fatal(first)
+	}
+	doc.Content, doc.BodyState = "Published", "complete"
+	if err := e.Store.PutItem(doc); err != nil {
+		t.Fatal(err)
+	}
+	if other := format(detail); other != first {
+		t.Fatal("the same response read two different document snapshots")
+	}
+	if fresh := RecordingInfo(e, detail, false); !strings.Contains(fresh, `"one":"complete"`) {
+		t.Fatal(fresh)
+	}
+}
+
+func TestRenderKBGetChatIncludesOwnerReactionReferences(t *testing.T) {
+	e := newWindowTestEngine(t)
+	d := &kb.Detail{
+		Kind:   kb.KindChat,
+		ID:     "lark-123",
+		Path:   "/tmp/kb/chats/lark-123",
+		Meta:   []byte(`{"id":"lark-123","name":"Design Group","reaction_refs":[{"message_id":"m1","at":"2026-12-19T04:23:00Z","sender":"Alice","snippet":"Protocol notes","reactions":["THUMBSUP"]}]}`),
+		Recent: "## 2026-12-19\n- 04:23 Alice: Protocol notes\n  [Reactions] THUMBSUP (mine)\n",
+	}
+	out := RenderKBGet(e, kb.KindChat, d, "all", 0, 0, time.UTC, i18n.Default, "", nil, nil, nil)
+	if !strings.Contains(out, "References (owner reactions):\n- 2026-12-19 04:23 [THUMBSUP] Alice: Protocol notes\n") {
+		t.Fatalf("missing References section in kb_get chat output:\n%s", out)
+	}
+	if strings.Contains(out, `"reaction_refs"`) {
+		t.Fatalf("expected raw reaction_refs JSON folded out of meta.json in all view:\n%s", out)
+	}
+	if strings.Index(out, "References (owner reactions):") > strings.Index(out, "Messages, last 7 days:") {
+		t.Fatalf("expected References section before recent messages:\n%s", out)
+	}
+
+	// Compact view folds raw reaction_refs JSON out of meta.json and renders the References block.
+	compact := RenderKBGet(e, kb.KindChat, d, "compact", 0, 0, time.UTC, i18n.Default, "", nil, nil, nil)
+	if !strings.Contains(compact, "References (owner reactions):\n- 2026-12-19 04:23 [THUMBSUP] Alice: Protocol notes\n") {
+		t.Fatalf("missing References section in compact view:\n%s", compact)
+	}
+	if strings.Contains(compact, `"reaction_refs"`) {
+		t.Fatalf("expected raw reaction_refs JSON folded out of meta.json in compact view:\n%s", compact)
+	}
+
+	// Nil loc must not panic.
+	if nilLocOut := RenderKBGet(e, kb.KindChat, d, "all", 0, 0, nil, i18n.Default, "", nil, nil, nil); !strings.Contains(nilLocOut, "References (owner reactions):") {
+		t.Fatalf("nil loc render failed:\n%s", nilLocOut)
+	}
+
+	// Outward/restricted readers must not receive reaction_refs in meta.json or the References block.
+	for _, sec := range []string{"all", "meta", "compact"} {
+		outward := RenderKBGetOutward(e, kb.KindChat, d, sec, 0, 0, 0, time.UTC, i18n.Default, "", nil, nil, nil)
+		if strings.Contains(outward, "reaction_refs") || strings.Contains(outward, "References (owner reactions):") || strings.Contains(outward, "Protocol notes") && sec != "all" {
+			t.Fatalf("outward reader leaked owner reaction_refs in section %q:\n%s", sec, outward)
+		}
+	}
+
+	plain := &kb.Detail{
+		Kind:   kb.KindChat,
+		ID:     "lark-456",
+		Path:   "/tmp/kb/chats/lark-456",
+		Meta:   []byte(`{"id":"lark-456","name":"Plain Group"}`),
+		Recent: "## 2026-12-19\n- 04:23 Bob: Hi\n",
+	}
+	plainOut := RenderKBGet(e, kb.KindChat, plain, "all", 0, 0, time.UTC, i18n.Default, "", nil, nil, nil)
+	if strings.Contains(plainOut, "References (owner reactions):") {
+		t.Fatalf("plain chat should not render References section:\n%s", plainOut)
+	}
+}

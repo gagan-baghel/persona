@@ -15,8 +15,12 @@ export function RepositoryMark({ provider, size = 14, className = "" }: { provid
       style={{ width: size, height: size, mask, WebkitMask: mask }} />;
   }
   if (provider === "gitlab") {
-    return <img src={gitlabMark} alt="" aria-hidden data-repository-mark="gitlab" width={size} height={size}
-      className={`shrink-0 ${className}`} style={{ width: size, height: size }} />;
+    // in the same box as the icons beside it, at the share a square mark takes (AgentMark's `fit`, 0.88–0.92: a square
+    // mark drawn edge to edge looks bigger than a round one or a line icon)
+    const px = Math.round(size * 0.92);
+    return <span aria-hidden data-repository-mark="gitlab" className={`inline-flex shrink-0 items-center justify-center ${className}`} style={{ width: size, height: size }}>
+      <img src={gitlabMark} alt="" width={px} height={px} style={{ width: px, height: px }} />
+    </span>;
   }
   if (provider.startsWith("ext:")) {
     return <span aria-hidden data-repository-mark="extension" className={`inline-flex shrink-0 text-ink-2 ${className}`}>

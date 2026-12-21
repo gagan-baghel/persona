@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -127,10 +129,6 @@ func TestAgyRemoteCLIListedBesideAgy(t *testing.T) {
 	}
 }
 
-func builtinAgyRemoteRow() proto.Launcher {
-	return proto.Launcher{Name: agyRemoteCLILauncher, Agent: agyAgent, Source: "zshrc", DisplayName: agyRemoteCLIDisplayName, RemoteAgent: true}
-}
-
 func setLauncherList(t *testing.T, list []proto.Launcher) {
 	t.Helper()
 	launcherCache.Lock()
@@ -147,6 +145,7 @@ func setLauncherList(t *testing.T, list []proto.Launcher) {
 // A launcher of the user's own that has the name (a Claude function, an agy alias, a script) is listed instead of the
 // built-in row and runs as the shell defines it, with no flag added.
 func TestAgyRemoteCLIUserLauncherKeepsItsName(t *testing.T) {
+	skipPOSIXOnWindows(t, "launchers listed by bash and zsh login shells")
 	const defs = `
 _claude_launchers() { printf '%-26s%-40s%s\n' agy-remote-cli https://example.com helper-model; }
 `
@@ -239,14 +238,14 @@ func TestAgyRemoteLauncherRefusesModelRun(t *testing.T) {
 		if got := n.launcherAgent(t.Context(), name); got != agyAgent {
 			t.Fatalf("launcherAgent(%s) = %q, want agy", name, got)
 		}
-		_, err := n.modelRunAgy(t.Context(), proto.ModelRunParams{Launcher: name}, false, nil)
+		_, err := n.RunAgyModel(t.Context(), proto.ModelRunParams{Launcher: name}, false, nil)
 		if err == nil || !strings.Contains(err.Error(), "remote agents") {
 			t.Fatalf("%s: model run = %v, want a pane-only refusal", name, err)
 		}
 	}
 	// The probe (launcher page, model checks) reads the built-in row as agy, never a Claude it cannot find. Last: a probe
 	// may refresh the launcher list.
-	if d := n.launcherProbeCached(t.Context(), agyRemoteCLILauncher); d.Agent != agyAgent {
+	if d, _ := n.launcherProbeCached(t.Context(), agyRemoteCLILauncher); d.Agent != agyAgent {
 		t.Fatalf("probe = %+v, want agy", d)
 	}
 }
@@ -284,6 +283,7 @@ func TestFixedAgyArgsRemoteProject(t *testing.T) {
 // A wrapper script and an alias that run agy on remote agents in a named project are listed as agy launchers and start
 // with their own words, marked RemoteAgent; a bad project is no launcher. One named like the built-in row is the user's.
 func TestAgyRemoteWrappersAndAliases(t *testing.T) {
+	skipPOSIXOnWindows(t, "agy wrapper scripts on PATH and zsh aliases")
 	bin := t.TempDir()
 	writeScript(t, filepath.Join(bin, "agy-research"), `#!/bin/sh
 exec agy --remote-agent --project research-1 "$@"

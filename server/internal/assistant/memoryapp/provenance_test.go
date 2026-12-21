@@ -63,3 +63,17 @@ func TestProvenanceTailNamesDedupAndLanguages(t *testing.T) {
 		t.Fatalf("ja tail = %q", got)
 	}
 }
+
+func TestProvenanceBoundsDisplayOnly(t *testing.T) {
+	var places []proto.AssistantEntryPlace
+	for _, slug := range []string{"one", "two", "two", "three", "four", "five", "six"} {
+		places = append(places, qaPlace(proto.AssistantEntryPlaceProject, slug))
+	}
+	w := qaWhere("unstated", places, nil)
+	if got := ProvenanceTail(w, CurrentPlace(SystemPersona, "", "", "main"), true, "en"); got != " (from: one, two, three, four, five)" {
+		t.Fatal(got)
+	}
+	if got := ProvenanceTail(w, CurrentPlace(SystemPersona, "", "six", "id"), false, "en"); got != "" {
+		t.Fatal(got)
+	}
+}

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_mode_follow_resolved">跟随启动器（%1$s）</string>
+    <string name="agents_new_permission_mode_resolved">将以「%1$s」启动。%2$s</string>
+    <string name="agents_new_permission_mode_hint">权限模式可在对话中随时切换，但「完全访问」仅可在启动时选择。</string>
+    <string name="agents_include_hidden_sessions">包含已隐藏的会话</string>
+    <string name="agents_showing_hidden_sessions">已包含隐藏会话</string>
+    <string name="agents_hidden_temporary_note">仅临时查看，隐藏规则保持不变。</string>
+    <string name="agents_hidden_badge">已隐藏</string>
+    <string name="agents_dir_no_messages">暂无消息</string>
+    <plurals name="agents_dir_pending_approvals">
+        <item quantity="other">%1$d 项待审批</item>
+    </plurals>
+</resources>

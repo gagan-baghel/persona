@@ -67,7 +67,7 @@ func TestARunListsByCursorsOnly(t *testing.T) {
 	}
 	w.base.SetSessions("mac-1", list...)
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	d := brief(t, w.started().Text)
@@ -166,7 +166,7 @@ func TestProgressWithTriageOff(t *testing.T) {
 				MachineID: "mac-hub", SessionID: "main-1", ItemID: "pending", Text: "Plan the trip.", Source: db.UtteranceSourceOwnerApp})
 			w.run(2 * time.Hour)
 			if trigger == "manual" {
-				if got, err := w.p.Start(ctx); err != nil || !got.Started {
+				if got, err := w.p.Start(ctx, nil); err != nil || !got.Started {
 					t.Fatalf("Start = %+v, %v", got, err)
 				}
 			} else {
@@ -192,7 +192,7 @@ func TestProgressWithTriageOff(t *testing.T) {
 func TestNothingRunsWithoutTheLoop(t *testing.T) {
 	w := newWorld(t)
 	w.task("todo_login", "Fix the login page", nil, "fix it")
-	if _, err := w.p.Start(t.Context()); !errors.Is(err, modapi.ErrOwnerWordsProgressUnavailable) {
+	if _, err := w.p.Start(t.Context(), nil); !errors.Is(err, modapi.ErrOwnerWordsProgressUnavailable) {
 		t.Fatalf("start without the loop: %v", err)
 	}
 	w.p.Presence(time.Now(), modapi.OwnerPresenceOnline)
@@ -224,7 +224,7 @@ func TestAWholeRun(t *testing.T) {
 	w.transcript("agent-2", proto.Item{ID: "d1", Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "The docs are written."})
 	w.readingModel(`{"lines":[{"id":"1","what_happened":"fixed","quote":"Fixed the redirect","suggested_kind":"answered"}],"task":{"digest":"fixed, asks to merge","suggested_state":"waiting_on_you"}}`)
 	w.run(2 * time.Hour)
-	if out, err := w.p.Start(t.Context()); err != nil || !out.Started {
+	if out, err := w.p.Start(t.Context(), nil); err != nil || !out.Started {
 		t.Fatalf("start: %+v %v", out, err)
 	}
 	w.waitFor("the card", func() bool { return len(w.host.Cards()) > 0 })
@@ -235,7 +235,7 @@ func TestAWholeRun(t *testing.T) {
 	if !strings.Contains(s.Text, "has asked how their matters are going") || s.Title != "Progress summary" {
 		t.Errorf("the brief: %q\n%s", s.Title, s.Text)
 	}
-	if out, _ := w.p.Start(t.Context()); out.Started || out.Tasks != 2 {
+	if out, _ := w.p.Start(t.Context(), nil); out.Started || out.Tasks != 2 {
 		t.Errorf("a second ask while it runs: %+v", out)
 	}
 	ctx := t.Context()
@@ -333,7 +333,7 @@ func TestAWholeRun(t *testing.T) {
 	w.mu.Unlock()
 	w.base.SetSessions("mac-1", proto.Session{MachineID: "mac-1", SessionID: "agent-1", Rev: 200, UpdatedAt: time.Now().UTC()},
 		proto.Session{MachineID: "mac-1", SessionID: "agent-2", Rev: 101, UpdatedAt: time.Now().UTC()})
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor("the second run", func() bool { return len(w.host.Conversations()) == 2 })
@@ -401,7 +401,7 @@ func TestTheReadBudget(t *testing.T) {
 	}
 	w.sessions(sessions...)
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	s := w.started()
@@ -438,7 +438,7 @@ func TestTheCardsConfirmPage(t *testing.T) {
 		ItemID: "u1", Text: "and the logout too", Source: db.UtteranceSourceOwnerApp})
 	w.st.SetTriage(unsure, "unsure")
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.started()
@@ -536,7 +536,7 @@ func TestASuggestedTaskIsCreatedOnlyWhenTheOwnerAddsIt(t *testing.T) {
 	lunch := put("s3", "lunch at noon", "suggest:Lunch")
 	later := put("s4", "look at flights in March", "suggest:Book March flights")
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.started()

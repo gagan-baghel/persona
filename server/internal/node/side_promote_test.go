@@ -77,11 +77,11 @@ func TestAsidePromotionRefusesBusyAndWrongKind(t *testing.T) {
 	if _, err := n.promoteSide(t.Context(), id, false); rpcCode(err) != "side_unsupported" {
 		t.Fatalf("Agent route accepted an Assistant side: %v", err)
 	}
-	n.procs[id] = &assistantProc{id: id, busy: true}
+	n.processes.Register(id, "", &assistantProc{id: id, busy: true})
 	if _, err := n.promoteSide(t.Context(), id, true); rpcCode(err) != "conversation_busy" {
 		t.Fatalf("busy promotion: %v", err)
 	}
-	delete(n.procs, id)
+	n.processes.Forget(id, "", n.processes.Session(id))
 	st, _ := n.state.get(id)
 	if st.Origin != originAside || st.SideOf != parent {
 		t.Fatalf("refusal changed origin/link: %+v", st)

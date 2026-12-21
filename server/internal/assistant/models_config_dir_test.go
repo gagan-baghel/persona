@@ -9,76 +9,101 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/startops"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A new conversation starts in the chosen profile unless it names its own, is a guest's or runs on another agent; a
 // node too old for config_dir starts it as before.
 func TestNewConversationStartsInTheMainChatsProfile(t *testing.T) {
+	const legacy = models.AssistantConfigDirLegacy
 	for _, tc := range []struct {
-		name  string
-		p     StartParams
-		older bool
-		want  any // nil: not sent
+		name    string
+		p       StartParams
+		setting string
+		older   bool
+		want    []any // config_dir of each call, including refusals
 	}{
-		{"chosen", StartParams{Text: "hello", Untitled: true}, false, models.AssistantConfigDirLegacy},
-		{"own", StartParams{Text: "hello", Untitled: true, ConfigDir: "~/.config/claude-assistant"}, false, "~/.config/claude-assistant"},
-		{"guest", StartParams{Text: "hello", Untitled: true, GuestTools: []string{}}, false, nil},
-		{"codex", StartParams{Text: "hello", Untitled: true, Launcher: "codex"}, false, nil},
-		{"older node", StartParams{Text: "hello", Untitled: true}, true, nil},
-		// A purpose that inherits from Agents, not the main chat, starts there too: an extension's /agent (#10859).
-		{"lark.agent", StartParams{Text: "hello", Untitled: true, Purpose: "lark.agent"}, false, models.AssistantConfigDirLegacy},
-		{"lark.agent guest", StartParams{Text: "hello", Untitled: true, Purpose: "lark.agent", GuestTools: []string{}}, false, nil},
-		// The Inbox AI twin acts on what strangers sent: it stays in Persona's own profile, away from the user's setup.
-		{"inbox.agent", StartParams{Text: "hello", Untitled: true, Purpose: models.PurposeAgent, Origin: OriginInbox}, false, nil},
+		{"not chosen", StartParams{}, "", false, []any{nil}},
+		{"chosen", StartParams{}, legacy, false, []any{legacy}},
+		{"own", StartParams{ConfigDir: "~/.config/claude-assistant"}, legacy, false, []any{"~/.config/claude-assistant"}},
+		{"guest", StartParams{GuestTools: []string{}}, legacy, false, []any{nil}},
+		{"codex", StartParams{Launcher: "codex"}, legacy, false, []any{nil}},
+		{"explicit non-Claude", StartParams{Launcher: "codex", ConfigDir: legacy}, legacy, false, []any{legacy}},
+		{"older node", StartParams{}, legacy, true, []any{legacy, nil}},
+		{"codex the hub cannot tell", StartParams{Launcher: "codex-work"}, legacy, false, []any{legacy, nil}},
+		// An extension's /agent inherits from Agents but uses the main chat's profile.
+		{"lark.agent", StartParams{Purpose: "lark.agent"}, legacy, false, []any{legacy}},
+		{"lark.agent guest", StartParams{Purpose: "lark.agent", GuestTools: []string{}}, legacy, false, []any{nil}},
+		// The Inbox AI twin must stay out of the user's profile.
+		{"inbox.agent", StartParams{Purpose: models.PurposeAgent, Origin: OriginInbox}, legacy, false, []any{nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeHub().withMachine()
 			f.settings = &Settings{MachineID: "server"}
 			f.refuseConfigDir = tc.older
+			if tc.p.Launcher == "codex-work" {
+				f.launcherList = nil
+			}
 			s := newTestService(t, f)
-			setModel(t, s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
-			if _, err := s.Start(context.Background(), tc.p); err != nil {
-				t.Fatal(err)
+			if tc.setting != "" {
+				setModel(t, s, "assistant", ModelBinding{ConfigDir: tc.setting})
 			}
-			if len(f.sends) != 1 {
-				t.Fatalf("%d starts", len(f.sends))
+			tc.p.Text, tc.p.Untitled = "hello", true
+			_, err := s.Start(t.Context(), tc.p)
+			refused := tc.p.Launcher == "codex" && tc.p.ConfigDir != ""
+			if (err != nil) != refused || refused && len(f.sends) != 0 {
+				t.Fatalf("start err %v, sends %v", err, f.sends)
 			}
-			if got := f.sends[0]["config_dir"]; got != tc.want {
-				t.Fatalf("config_dir = %v, want %v", got, tc.want)
+			var asked []any
+			for _, p := range profileCalls(t, f, DeviceAssistantSend) {
+				asked = append(asked, p["config_dir"])
+			}
+			if !slices.Equal(asked, tc.want) || !refused && (len(f.sends) != 1 || tc.p.Launcher != "" && f.sends[0]["launcher"] != tc.p.Launcher) {
+				t.Fatalf("asked in %v, want %v, started as %v", asked, tc.want, f.sends)
 			}
 		})
 	}
-	// A launcher whose agent the hub cannot tell (the machine's list did not come) is asked for in the profile: the node
-	// refuses one before starting anything for another agent than Claude Code, and the start goes again without it, as
-	// on a node too old for one (#6884).
-	t.Run("codex the hub cannot tell", func(t *testing.T) {
-		f := newFakeHub().withMachine()
-		f.settings = &Settings{MachineID: "server"}
-		f.launcherList = nil
-		var asked []any // config_dir of every assistant.send, refused or not (written under f.mu)
-		f.onAssistantSend = func(_ *fakeHub, p map[string]any) { asked = append(asked, p["config_dir"]) }
-		s := newTestService(t, f)
-		setModel(t, s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
-		if _, err := s.Start(context.Background(), StartParams{Text: "hello", Untitled: true, Launcher: "codex-work"}); err != nil {
-			t.Fatal(err)
+}
+
+func profileCalls(t *testing.T, f *fakeHub, method string) []map[string]any {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var calls []map[string]any
+	for _, c := range f.calls {
+		if c.Method == method {
+			var params map[string]any
+			if err := json.Unmarshal(c.Params, &params); err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, params)
 		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if want := []any{models.AssistantConfigDirLegacy, nil}; !slices.Equal(asked, want) || len(f.sends) != 1 || f.sends[0]["launcher"] != "codex-work" {
-			t.Fatalf("asked the node in %v, started as %v", asked, f.sends)
+	}
+	return calls
+}
+
+func TestNewConversationLostProfileReply(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.failAssistant = &rpc.Error{Code: proto.CodeNodeOutdated, Data: json.RawMessage(`{"delivered":"unknown","retryable":true}`)}
+	s := newServiceOn(t, f, struct {
+		*memStore
+		*startops.MemStore
+	}{&memStore{}, startops.NewMemStore(nil, 1)})
+	setModel(t, s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
+	req := assistantwire.HTTPRequest{Method: "POST", Path: "/api/v1/assistant/conversations", Body: []byte(`{"prompt":"hello"}`),
+		Header: map[string][]string{startops.OpIDHeader: {"33333333-3333-4333-8333-333333333333"}}}
+	for range 2 {
+		res, err := serveHTTP(t.Context(), s, req, nil)
+		if err != nil || res.Status != 409 {
+			t.Fatalf("response %v, err %v", res, err)
 		}
-	})
-	t.Run("not chosen", func(t *testing.T) {
-		f := newFakeHub().withMachine()
-		f.settings = &Settings{MachineID: "server"}
-		s := newTestService(t, f)
-		if _, err := s.Start(context.Background(), StartParams{Text: "hello", Untitled: true}); err != nil {
-			t.Fatal(err)
-		}
-		if got, set := f.sends[0]["config_dir"]; set {
-			t.Fatalf("Persona's own profile is the node's default, nothing to send: %v", got)
-		}
-	})
+	}
+	if calls := profileCalls(t, f, DeviceAssistantSend); len(calls) != 1 || calls[0]["config_dir"] != models.AssistantConfigDirLegacy {
+		t.Fatalf("unexpected dispatches %v", calls)
+	}
 }
 
 // The spare process waits for the next new conversation, which adopts it only in the same profile
@@ -91,21 +116,9 @@ func TestWarmSpareStartsInTheMainChatsProfile(t *testing.T) {
 		s := newTestService(t, f)
 		setModel(t, s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
 		s.warm("")
-		var warms []map[string]any
-		f.mu.Lock()
-		for _, c := range f.calls {
-			if c.Method == DeviceAssistantWarm {
-				var p map[string]any
-				_ = json.Unmarshal(c.Params, &p)
-				warms = append(warms, p)
-			}
-		}
-		f.mu.Unlock()
-		if len(warms) == 0 {
-			t.Fatalf("older=%v: not warmed", older)
-		}
-		last := warms[len(warms)-1]
-		if want := any(models.AssistantConfigDirLegacy); older && last["config_dir"] != nil || !older && last["config_dir"] != want {
+		warms := profileCalls(t, f, DeviceAssistantWarm)
+		if len(warms) == 0 || warms[0]["config_dir"] != models.AssistantConfigDirLegacy ||
+			older && (len(warms) != 2 || warms[1]["config_dir"] != nil) || !older && len(warms) != 1 {
 			t.Fatalf("older=%v: warmed %v", older, warms)
 		}
 	}
@@ -120,25 +133,16 @@ func TestWarmSpareOnALauncherTheHubCannotTell(t *testing.T) {
 	s := newTestService(t, f)
 	setModel(t, s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
 	s.warm("")
-	var warms []any // config_dir of every assistant.warm, refused or not
-	f.mu.Lock()
-	for _, c := range f.calls {
-		if c.Method == DeviceAssistantWarm {
-			var p map[string]any
-			_ = json.Unmarshal(c.Params, &p)
-			warms = append(warms, p["config_dir"])
-		}
+	var warms []any
+	for _, p := range profileCalls(t, f, DeviceAssistantWarm) {
+		warms = append(warms, p["config_dir"])
 	}
-	f.mu.Unlock()
 	if want := []any{models.AssistantConfigDirLegacy, nil}; !slices.Equal(warms, want) {
 		t.Fatalf("warmed in %v, want %v", warms, want)
 	}
 }
 
-// After /clear the next main conversation starts on the carried pick, in the main chat's profile (startMain, startOn).
-// The spare is warmed for that start as it runs: the same launcher, fingerprint and profile, or the start never adopts
-// it (node/assistant_spare.go). A carried Codex pick has no profile to warm in; a node too old for config_dir gets
-// both without it.
+// After /clear the spare must match the carried launcher's profile and fingerprint for the start to adopt it.
 func TestWarmSpareForACarriedPickStartsInTheMainChatsProfile(t *testing.T) {
 	for _, tc := range []struct {
 		pick  string
@@ -160,18 +164,11 @@ func TestWarmSpareForACarriedPickStartsInTheMainChatsProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.warm("")
-		var warm map[string]any
-		f.mu.Lock()
-		for _, c := range f.calls {
-			if c.Method == DeviceAssistantWarm {
-				warm = nil
-				_ = json.Unmarshal(c.Params, &warm)
-			}
-		}
-		f.mu.Unlock()
-		if warm == nil {
+		warms := profileCalls(t, f, DeviceAssistantWarm)
+		if len(warms) == 0 {
 			t.Fatalf("%s older=%v: not warmed", tc.pick, tc.older)
 		}
+		warm := warms[len(warms)-1]
 		if code, sess := startConv(t, s, `{"prompt":"hi","main":true}`); code != 200 {
 			t.Fatalf("%s older=%v: start %d %+v", tc.pick, tc.older, code, sess)
 		}

@@ -180,7 +180,7 @@ def _wrap_minutes_markdown(orig_markdown):
         if not kept:
             return orig_markdown(m, body, lang, ov)
         try:
-            start = datetime.fromisoformat(str(body.get("started_at")).replace("Z", "+00:00")).astimezone()
+            start = datetime.fromisoformat(str(body.get("started_at")).replace("Z", "+00:00")).astimezone(HUB.MINUTES_ZONE)
         except (TypeError, ValueError):
             start = None
         clock = lambda sec: "[" + ((start + timedelta(microseconds=math.trunc(sec * 1_000_000 if isinstance(sec, (int, float)) else 0)))

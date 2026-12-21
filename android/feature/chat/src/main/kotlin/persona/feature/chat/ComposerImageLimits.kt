@@ -33,7 +33,7 @@ fun composerVideoRoom(attachments: List<ComposerAttachment>): Int =
 
 /** Remaining inline picture slots in a message by count alone; videos and ordinary files do not count toward pictures. */
 fun composerPhotoRoom(attachments: List<ComposerAttachment>, limits: ImageLimits): Int =
-    limits.roomLeft(attachments.count { it.image && it.uploadState != DraftUploadState.Invalid })
+    limits.roomLeft(attachments.filter { it.image && it.uploadState != DraftUploadState.Invalid }.sumOf { it.pictureCount })
 
 /** Remaining slots for a media picker that picks both pictures and videos (including file slots pictures can spill into). */
 fun composerMediaPickerRoom(attachments: List<ComposerAttachment>, limits: ImageLimits, canSpill: Boolean): Int =
@@ -52,6 +52,8 @@ fun composerCanAddPhoto(attachments: List<ComposerAttachment>, limits: ImageLimi
 data class PhotoCandidate(
     val attachment: ComposerAttachment,
     val scaledBytes: Long? = attachment.scaledBytes ?: attachment.size,
+    /** Set for a long picture (#35106): it is sliced into the room left once the ordinary pictures are in. */
+    val long: LongPhoto? = null,
 )
 
 /**
@@ -64,6 +66,13 @@ internal fun heldPhotoBytes(attachment: ComposerAttachment, limits: ImageLimits)
     attachment.scaledBytes?.takeIf { it > 0L }
         ?: attachment.size?.takeIf { it > 0L }
         ?: limits.imageBytes
+
+/** The base64 lengths a held photo takes in the body: one per slice of a long picture (their total shared out evenly). */
+internal fun heldPictureBase64(attachment: ComposerAttachment, limits: ImageLimits): List<Long> {
+    val count = attachment.pictureCount
+    val total = heldPhotoBytes(attachment, limits)
+    return if (count <= 1) listOf(ImageLimits.base64Bytes(total)) else List(count) { ImageLimits.base64Bytes((total + count - 1) / count) }
+}
 
 private fun candidatePhotoBytes(candidate: PhotoCandidate, limits: ImageLimits): Long =
     candidate.scaledBytes?.takeIf { it > 0L }
@@ -119,6 +128,8 @@ data class ComposerPhotoPlan(
     val spilledByBytes: Int = 0,
     val refusedByCount: Int = 0,
     val refusedByBytes: Int = 0,
+    /** Long pictures of which only the first slices fit (#35106): the user is told how many of how many go. */
+    val partialSlices: List<LongImageSlices> = emptyList(),
 ) {
     /** Every attachment that joins the composer (inline photos plus overflow file attachments). */
     val added: List<ComposerAttachment> get() = acceptedPhotos + spilledFiles
@@ -141,6 +152,7 @@ data class ComposerPhotoPlan(
             if (spilledByBytes > 0) resources.getString(R.string.chat_composer_file_limit)
             else resources.getString(R.string.chat_composer_photos_too_large)
         )
+        partialSlices.forEach { add(resources.getString(R.string.chat_composer_long_image_partial, it.kept, it.total)) }
     }
 }
 
@@ -160,7 +172,7 @@ fun planComposerPhotos(
 ): ComposerPhotoPlan {
     val heldBase64 = existing.asSequence()
         .filter { it.image && it.uploadState != DraftUploadState.Invalid }
-        .map { ImageLimits.base64Bytes(heldPhotoBytes(it, limits)) }
+        .flatMap { heldPictureBase64(it, limits) }
         .toMutableList()
     var fileSlots = composerFileRoom(existing)
     val acceptedIndexed = mutableListOf<Pair<Int, ComposerAttachment>>()
@@ -170,13 +182,15 @@ fun planComposerPhotos(
     var spilledBytes = 0
     var refusedCount = 0
     var refusedBytes = 0
+    val partial = mutableListOf<LongImageSlices>()
 
     val validCandidates = mutableListOf<IndexedValue<PhotoCandidate>>()
+    val longCandidates = mutableListOf<IndexedValue<PhotoCandidate>>()
     incoming.forEachIndexed { index, candidate ->
-        if (candidate.attachment.uploadState == DraftUploadState.Invalid) {
-            acceptedIndexed += index to candidate.attachment
-        } else {
-            validCandidates += IndexedValue(index, candidate)
+        when {
+            candidate.attachment.uploadState == DraftUploadState.Invalid -> acceptedIndexed += index to candidate.attachment
+            candidate.long != null -> longCandidates += IndexedValue(index, candidate)
+            else -> validCandidates += IndexedValue(index, candidate)
         }
     }
 
@@ -185,9 +199,8 @@ fun planComposerPhotos(
             .thenBy { it.index }
     )
 
-    for ((index, candidate) in ordered) {
+    fun admit(index: Int, candidate: PhotoCandidate, effectiveBytes: Long) {
         val attachment = candidate.attachment
-        val effectiveBytes = candidatePhotoBytes(candidate, limits)
         val knownScaled = candidate.scaledBytes?.takeIf { it > 0L } ?: attachment.scaledBytes?.takeIf { it > 0L }
         val nextBase64 = ImageLimits.base64Bytes(effectiveBytes)
         when (val room = limits.room(heldBase64, nextBase64)) {
@@ -203,7 +216,7 @@ fun planComposerPhotos(
             ImageLimits.Room.Count, ImageLimits.Room.Bytes -> {
                 val withinFileCap = attachment.size == null || attachment.size <= MAX_COMPOSER_FILE_BYTES
                 if (canSpill && fileSlots > 0 && withinFileCap) {
-                    spilledIndexed += index to attachment.copy(image = false, video = false, scaledBytes = null)
+                    spilledIndexed += index to attachment.copy(image = false, video = false, scaledBytes = null, slices = null)
                     fileSlots--
                     if (room == ImageLimits.Room.Count) spilledCount++ else spilledBytes++
                 } else {
@@ -213,6 +226,31 @@ fun planComposerPhotos(
             }
         }
     }
+
+    for ((index, candidate) in ordered) admit(index, candidate, candidatePhotoBytes(candidate, limits))
+    // Long pictures after the ordinary ones, in pick order: each is sliced into the room left (#35106), trading JPEG
+    // quality, then width, then its last slices for room. One that cannot fit even a slice goes as any picture that
+    // does not fit: at the size of its smallest slice, it spills to a file or is refused with the usual notice.
+    for ((index, candidate) in longCandidates) {
+        val (countRoom, byteRoom) = pictureRoom(heldBase64, limits)
+        val plan = checkNotNull(candidate.long).plan(countRoom, byteRoom)
+        val slices = plan?.slices
+        val single = plan?.single
+        if (single != null) {
+            // One piece is an ordinary picture, held at the bytes of that piece; its plan stays with it so the upload
+            // sends exactly that piece, however the room changes before it goes (#35244).
+            admit(index, candidate.copy(attachment = candidate.attachment.copy(slices = single), scaledBytes = plan.minBytes), plan.minBytes)
+            continue
+        }
+        if (plan == null || slices == null) {
+            admit(index, candidate, plan?.minBytes?.takeIf { it > 0L } ?: candidatePhotoBytes(candidate, limits))
+            continue
+        }
+        val total = plan.bytes.sum()
+        acceptedIndexed += index to candidate.attachment.copy(image = true, video = false, size = total, scaledBytes = total, slices = slices)
+        heldBase64 += plan.bytes.map(ImageLimits::base64Bytes)
+        if (slices.partial) partial += slices
+    }
     return ComposerPhotoPlan(
         acceptedPhotos = acceptedIndexed.sortedBy { it.first }.map { it.second },
         spilledFiles = spilledIndexed.sortedBy { it.first }.map { it.second },
@@ -221,6 +259,7 @@ fun planComposerPhotos(
         spilledByBytes = spilledBytes,
         refusedByCount = refusedCount,
         refusedByBytes = refusedBytes,
+        partialSlices = partial,
     )
 }
 

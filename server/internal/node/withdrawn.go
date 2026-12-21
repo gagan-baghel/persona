@@ -159,7 +159,7 @@ func (n *Node) lookOnce(id, pane string) bool {
 		n.withdrawn(id, f, line, at, "", pane, false)
 		return true
 	}
-	unlock, free := n.typing.tryLock(id)
+	unlock, free := n.execution().Writes().TryTake(id)
 	if !free {
 		return false // a send is typing into the session: its own words may be in the box
 	}
@@ -213,7 +213,7 @@ func (n *Node) withdrawn(id string, f *transcript.File, line string, at time.Tim
 	}
 	n.forgetMeta(n.transcriptPath(id)) // the session list's quick read: the turn is over
 	if n.events != nil {
-		n.events.poke(true)
+		n.events.Poke(true)
 	}
 	n.logf("session %s: Claude took back its newest message before answering it (%s)", id,
 		map[bool]string{true: "seen in the terminal", false: "as recorded"}[seen])

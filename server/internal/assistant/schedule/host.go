@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/routinecheck"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -82,9 +83,7 @@ type Host interface {
 	IsStopping() bool
 	// KeepNoticeLater is Service.keepNoticeLater (2 uses).
 	KeepNoticeLater(to string, src string, title string, text string) (int, bool)
-	// KeepTrainingChat is Tell Health's KeepTrainingChat (assistant/healthtell).
-	KeepTrainingChat(ctx context.Context, day string, ref assistantwire.SessionRef, replace bool)
-	// KeepWorkoutReceipt is the workout uploads' KeepReceipt (assistant/workouts) (2 uses).
+	// KeepWorkoutReceipt must succeed before deletion or pruning can remove the upload's deduplication key.
 	KeepWorkoutReceipt(ctx context.Context, t Task) error
 	// KnownMain is Service.knownMain (4 uses).
 	KnownMain(ctx context.Context) (string, bool)
@@ -123,6 +122,9 @@ type Host interface {
 	OwnerHold(now time.Time) func(Task, time.Time) time.Duration
 	// PrepareSpace is Service.prepareSpace (3 uses).
 	PrepareSpace(ctx context.Context, machine string, space string) (string, error)
+	// PrepareWorkoutRun assembles the report and selects the training chat for its local start day.
+	// Without a fresh report it returns the original task and an empty day.
+	PrepareWorkoutRun(ctx context.Context, t Task) (Task, WorkoutRouting, error)
 	// PublishSessions is Service.publishSessions (1 uses).
 	PublishSessions(machine string)
 	// QuietRow is Service.quietRow (1 uses).
@@ -159,8 +161,8 @@ type Host interface {
 	SnapshotOld()
 	// SpaceCwd is Service.spaceCwd (4 uses).
 	SpaceCwd(ctx context.Context, d assistantwire.Device, space string) string
-	// SpaceTracked is Service.spaceTracked (1 uses).
-	SpaceTracked(ctx context.Context, space string) bool
+	// CheckSpaceTaskCwd validates a Space task's optional target directory on machine (1 uses).
+	CheckSpaceTaskCwd(ctx context.Context, machine string, space string, cwd string) error
 	// StartTaskConversation is Service.startTaskConversation (1 uses).
 	StartTaskConversation(ctx context.Context, t Task, text string, ex TaskExecution, newSessionID string) (proto.Session, error)
 	// StoreInstalled is Service.storeInstalled (1 uses).
@@ -168,10 +170,8 @@ type Host interface {
 	TaskKnowledge(ctx context.Context) (dir string, enabled bool)
 	// TaskOwnOrigin is Service.taskOwnOrigin (1 uses).
 	TaskOwnOrigin(ctx context.Context, t Task) bool
-	// TitleFixed is Service.titleFixed (1 uses).
-	TitleFixed(machine string, id string, started time.Time, kind string, topic string)
-	// TrainingChat is Tell Health's TrainingChat (assistant/healthtell).
-	TrainingChat(ctx context.Context, day string) (assistantwire.SessionRef, bool)
+	// TitleFixed names a new scheduled conversation after its task.
+	TitleFixed(machine, id string, started time.Time, topic string)
 	// TransientTriageOn is Service.transientTriageOn (1 uses).
 	TransientTriageOn(ctx context.Context) bool
 	// UserOpened is Service.userOpened (1 uses).
@@ -186,45 +186,25 @@ type Host interface {
 	WaitPreparedCard(ctx context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error)
 	// WorkEntry is Service.workEntry (2 uses).
 	WorkEntry(k [2]string) (db.SessionWork, bool)
-	// WorkoutPromptNow is the workout uploads' PromptNow (assistant/workouts) (1 uses).
-	WorkoutPromptNow(ctx context.Context, t Task) (Task, string)
 	// The root's rules and shared constants the schedule asks for (schedule.map's c.host ident lines).
 	// AgentState is the state a session row shows (fleet.go).
 	AgentState(sess proto.Session, seenAt time.Time) string
-	// DecorateLimit: fills in a usage limit the session's turn error names (limitwait).
-	DecorateLimit(sess *proto.Session)
-	// LimitContinueAt is when work stopped by a usage limit that resets at reset goes on (limitwait).
-	LimitContinueAt(reset, now time.Time) time.Time
 	// ListScopeIncludes: scope lists raw (conversations.go).
 	ListScopeIncludes(scope spaceprofile.ListScope, raw string) bool
-	// LogicalDeliveryState is a logical conversation's delivery state (logical_undelivered.go).
-	LogicalDeliveryState(row proto.Session) string
 	// NewGuestSessionID is a new conversation id the assistant picks itself (guest.go).
 	NewGuestSessionID() string
 	// NextFanoutSlot is the next time sender may wake a conversation (conversation_fanout.go).
 	NextFanoutSlot(actual map[string]time.Time, waits []DelayedWait, sender, excludeID string, beforeAt, now time.Time) time.Time
-	// ProviderRecoveryAt is when a provider's outage named in a turn error is over (limitwait).
-	ProviderRecoveryAt(raw, decorated proto.Session, text string, anchor, now time.Time) (time.Time, bool)
 	// SameTurn: c is still at the turn that began at turnAt (agents_work.go).
 	SameTurn(c proto.Session, turnAt time.Time) bool
 	// SendUnknown: err leaves unknown whether a send went out (tools.go).
 	SendUnknown(err error) bool
-	// SessionTurnErrorCode is the code of c's turn error (fleet.go).
-	SessionTurnErrorCode(c proto.Session) string
-	// SignedOut: c's runtime is signed out (fleet.go).
-	SignedOut(c proto.Session) bool
 	// StateWithBackground: sess's state with its background work (fleet.go).
 	StateWithBackground(host string, sess proto.Session) (string, bool)
-	// TurnErrorCode is the code of a turn error text (fleet.go).
-	TurnErrorCode(text string) string
-	// TurnErrorTransient: c's turn error is a transient one (agents_work_turns.go).
-	TurnErrorTransient(c proto.Session) bool
 	// WithTaskViewMemo is ctx with a memo of the task views (devices_list_cache.go).
 	WithTaskViewMemo(ctx context.Context) context.Context
 	// SettingCardWait is how long a settings card waits for the owner (settings_tool.go).
 	SettingCardWait() time.Duration
-	// TitleTask is the title kind of a scheduled run's conversation (titles.go).
-	TitleTask() string
 	// ErrNotReady is why a run whose inputs were not ready was skipped (schedule_ready.go).
 	ErrNotReady() error
 }
@@ -258,7 +238,7 @@ type Component struct {
 	wakeOns                  wakeOnBook   // schedule_wake_on.go: the chats follow-ups wait on for a reply
 	quietRuns                QuietRunBook // scheduled runs with nothing to report (schedule_quiet.go)
 	// conclusions are the runs whose conclusion the main conversation got (schedule_conclusion_relay.go).
-	conclusions conclusionRelayBook
+	conclusions scheduledrun.ConclusionBook
 	// escalated are the runs whose failure went to the main conversation and the Inbox (schedule_launcher_fallback.go).
 	escalated fallbackBook
 	// retryNow is the clock a due retry checks the task's time against (retryStillDue; nil: time.Now, tests set it).
@@ -268,6 +248,10 @@ type Component struct {
 	failureNoticeNow func() time.Time
 	// turnPoll is how often a run's watcher reads its turn (0: TurnPollInterval; tests shorten it).
 	turnPoll time.Duration
+	// These durations override scheduled watch timing in tests.
+	watchStep  time.Duration
+	watchCap   time.Duration
+	watchQuiet time.Duration
 
 	// Busy-defer edge machinery (schedule_busy_defer.go): busyWaiters holds the early-wake channels of durable
 	// busy-deferred dispatches keyed by machine NUL conversation; busyHeld tracks the RunDue pre-dispatch holds for

@@ -91,7 +91,7 @@ internal fun AgentsOverlaysHost(
     historySessionState: MutableState<String?>, allRequestsState: MutableState<Boolean>,
     requestDetailState: MutableState<Interaction?>, model: AgentsViewModel, navigator: Navigator, metadata: AgentsMetadata,
     creationModel: NewAgentViewModel?, onMachineSelected: (String) -> Unit,
-    groups: List<persona.core.contracts.api.HubGroupInfo>, terminalPanes: Boolean, sidebar: AgentsSidebarLayout?,
+    groups: List<persona.core.contracts.api.HubGroupInfo>, terminalPanes: Boolean, homeTerminal: Boolean, sidebar: AgentsSidebarLayout?,
     page: AgentsPageState, connection: ConnectionState, assistant: persona.core.contracts.api.CurrentAssistant,
     archives: AgentArchivesState?, todos: List<persona.core.contracts.Todo>, everyRequest: List<Interaction>,
     everySession: List<Session>, everyMachine: List<Machine>, requests: List<Interaction>,
@@ -117,7 +117,7 @@ internal fun AgentsOverlaysHost(
     var allRequests by allRequestsState
     var requestDetail by requestDetailState
     if (menu) AgentsListSettingsMenu(overlays.menu, showArchivesState, searchVisibleState, allRequestsState, model,
-        navigator, onMachineSelected, terminalPanes, sidebar, page, archives, groupings, homeChrome, requestsInMenu,
+        navigator, onMachineSelected, terminalPanes, homeTerminal, sidebar, page, archives, groupings, homeChrome, requestsInMenu,
         onNewAgent = {
             creationModel?.startIn(null)
             newAgent = true
@@ -135,7 +135,11 @@ internal fun AgentsOverlaysHost(
         AgentArchivesScreen(archives, names, onBack = { showArchives = false }, onOpen = { archivePreview = it })
         archivePreview?.let { session -> JFullScreen({ archivePreview = null }) {
             persona.feature.chat.ChatDestination(ChatRoute(session.machineId, session.sessionId), navigator,
-                historyReadOnly = true, historySession = session, onHistoryBack = { archivePreview = null })
+                historyReadOnly = true, historySession = session, onHistoryBack = { archivePreview = null },
+                archives = archives.api, onArchivedRestored = {
+                    archivePreview = null
+                    archives.refresh()
+                })
         } }
     }
     if (historyMachine != null && historySession != null) {
@@ -298,7 +302,12 @@ internal fun AgentsOverlaysHost(
     requestDetail?.let { selected ->
         // Every group's requests: a notification's card may belong to a group the list is not showing (#4808).
         val current = everyRequest.firstOrNull { it.id == selected.id && it.sessionKey == selected.sessionKey }
-        val request = current ?: selected.copy(answerDelivery = null)
+        val request = current ?: selected.copy(
+            answerDelivery = null,
+            answerQueuedAt = null,
+            answerWaitReason = null,
+            canInterruptAnswer = null,
+        )
         // Answered here: the sheet goes once the answer is delivered, and the page's notice says what was answered.
         val openedWith = remember(selected.id, selected.sessionKey) { delivery[selected.id] }
         val openedPending = remember(selected.id, selected.sessionKey) { current != null }
@@ -317,6 +326,7 @@ internal fun AgentsOverlaysHost(
                 navigator.navigate(TerminalRoute(request.machineId, request.sessionId))
             }), machine = machine,
             blockedReason = session?.takeIf { !it.canAnswerInteraction(request) }?.let { approveBlocked },
-            terminalHelp = session?.canTerminal != false, refusal = commandInputErrors[request.id]?.notice(resources, request))
+            terminalHelp = session?.canTerminal != false, refusal = commandInputErrors[request.id]?.notice(resources, request),
+            onInterrupt = model::interruptQueuedAnswer)
     }
 }

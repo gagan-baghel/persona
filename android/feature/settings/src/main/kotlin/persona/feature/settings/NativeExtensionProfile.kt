@@ -3,6 +3,8 @@ package persona.feature.settings
 import java.math.BigDecimal
 import kotlinx.serialization.json.*
 import persona.core.contracts.api.ExtensionViewAction
+import persona.core.contracts.api.ExtensionViewItem
+import persona.core.contracts.api.ExtensionViewSection
 import persona.core.contracts.stream.*
 
 /** Field-level renderer support is checked before commit, independently of the negotiated wire component tags. */
@@ -17,7 +19,7 @@ internal object NativeExtensionProfile {
             when (value) {
                 is JsonObject -> {
                     val type = value["type"]?.jsonPrimitive?.content
-                    val isAction = "id" in value && value.keys.all { it in setOf("id", "confirm", "submit", "reply", "open", "pop", "push", "values") }
+                    val isAction = "id" in value && value.keys.all { it in setOf("id", "confirm", "submit", "reply", "open", "pop", "push", "values", "copy") }
                     if (type != null && type !in NativeExtensionStreamAdapter.Components) gaps.add("$path.type")
                     // UI version 8: a section's icon colour is drawn (a row's, a metric's and a tile's are not yet)
                     val section = path == "view.sections[]"
@@ -72,7 +74,10 @@ internal object NativeExtensionProfile {
                         if ("action" in it) gaps.add("$path.crumbs.last.action")
                     }
                     if ("refresh_after" in value && value["refresh_after"] != JsonPrimitive(0)) gaps.add("$path.refresh_after")
-                    value.forEach { (key, child) -> if (!(isAction && key == "values")) visit(child, "$path.$key") }
+                    value.forEach { (key, child) ->
+                        if (path == "view" && key == "model" || isAction && key in setOf("values", "copy")) return@forEach
+                        visit(child, "$path.$key")
+                    }
                 }
                 is JsonArray -> value.forEach { visit(it, "$path[]") }
                 else -> Unit
@@ -124,48 +129,47 @@ internal fun nativeStreamValues(state: NativeStreamState, key: String, action: E
  * Mirrors the native list's fixed recipes, never row heights or section ordinals as callback identities. [columns] is
  * how many columns of cards the page drew (UI version 8): a columns view's grid is one item per row of cards.
  */
-internal fun nativeDiffIndex(tree: NativeStreamTree, path: String, columns: Int = 1): Pair<String, Int>? {
-    val view = tree.viewRaw()
-    val sections = view.getValue("sections").jsonArray.map { it.jsonObject }
-    val shown = persona.core.contracts.JsonCodec.decodeFromJsonElement(persona.core.contracts.api.ExtensionView.serializer(), view)
-    fun diff(node: JsonObject) = node["type"] == JsonPrimitive("diff") && node["path"] == JsonPrimitive(path)
+internal fun nativeDiffIndex(state: ExtensionViewState, path: String, columns: Int = 1, local: NativeExtensionLocal? = null): Pair<String, Int>? {
+    val view = state.view ?: return null
+    val sections = view.sections.filter { state.isVisible(it.visible) }
+    fun folded(section: ExtensionViewSection): Boolean {
+        if (section.collapsible != true) return false
+        val initial = section.collapsed == true
+        return local?.slot(section.key.orEmpty(), "section-fold") { initial }?.value ?: initial
+    }
+    fun diff(item: ExtensionViewItem) = item.type == "diff" && item.path == path
     var index = 0
-    if ((view["tabs"] as? JsonObject)?.get("items")?.jsonArray?.size?.let { it >= 2 } == true) index++
-    if (sections.any { s -> s.getValue("items").jsonArray.any { it.jsonObject["type"] == JsonPrimitive("diff") } }) index++
-    if ("search" in view || "filter" in view) index++
-    if (ExtensionColumns.grid(shown, columns)) {
-        ExtensionColumns.rows(shown.sections, columns).forEach { row ->
-            row.firstNotNullOfOrNull { s -> sections[s].getValue("items").jsonArray.map { it.jsonObject }.firstOrNull(::diff) }
-                ?.let { return it.getValue("key").jsonPrimitive.content to index }
+    if (view.tabs?.let { it.items.size >= 2 && it.name.isNotEmpty() } == true) index++
+    if (reviewing(view)) index++
+    if (view.search != null || view.filter != null) index++
+    if (ExtensionColumns.grid(view, columns)) {
+        ExtensionColumns.rows(sections, columns).forEach { row ->
+            row.firstNotNullOfOrNull { position ->
+                val section = sections[position]
+                if (folded(section)) null else state.visibleItems(section).firstOrNull(::diff)?.key
+            }?.let { return it to index }
             index++
         }
         return null
     }
-    val split = view["layout"] == JsonPrimitive("split")
-    if (split && sections.any { it["pane"] == JsonPrimitive("side") }) index++
-    sections.forEachIndexed { s, section ->
-        if (split && section["pane"] == JsonPrimitive("side")) return@forEachIndexed
-        val drawn = shown.sections.getOrNull(s)
-        if (section["title"]?.jsonPrimitive?.content?.isNotBlank() == true || drawn?.let(ExtensionColumns::head) == true || s > 0) index++
-        val items = section.getValue("items").jsonArray.map { it.jsonObject }
-        var i = 0
-        while (i < items.size) {
-            val start = i
-            if (nativeGrouped(items[i])) while (i < items.size && nativeGrouped(items[i])) i++ else i++
-            // UI version 8: rows side by side are one block of lines
-            if (drawn?.let(ExtensionColumns::sideBySide) == true && nativeGrouped(items[start])) { index++; continue }
-            for (node in items.subList(start, i)) {
-                if (diff(node)) return node.getValue("key").jsonPrimitive.content to index
-                index++
-            }
+    val split = view.layout == "split"
+    if (split && sections.any { it.pane == "side" }) index++
+    sections.forEachIndexed { position, section ->
+        if (split && section.pane == "side") return@forEachIndexed
+        if (!section.title.isNullOrBlank() || ExtensionColumns.head(section) || position > 0) index++
+        if (folded(section)) return@forEachIndexed
+        val items = state.visibleItems(section)
+        var start = 0
+        while (start < items.size) {
+            val end = if (ExtensionColumns.sideBySide(section)) ExtensionColumns.runEnd(section, items, start) else start + 1
+            items.subList(start, end).firstOrNull(::diff)?.key?.let { return it to index }
+            index++
+            start = end
         }
-        if ("more" in section) index++
-        if (section["footer"]?.jsonPrimitive?.content?.isNotBlank() == true) index++
+        if (section.more != null) index++
+        if (!section.footer.isNullOrBlank()) index++
     }
     return null
 }
-
-private fun nativeGrouped(node: JsonObject): Boolean = ExtensionViewText.grouped(persona.core.contracts.api.ExtensionViewItem(
-    type = node["type"]?.jsonPrimitive?.content.orEmpty(), kind = node["kind"]?.jsonPrimitive?.contentOrNull))
 
 internal fun NativeStreamTree.viewRaw() = raw.getValue("view").jsonObject

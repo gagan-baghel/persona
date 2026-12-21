@@ -1,0 +1,60 @@
+{
+  "name": "OpenAI 兼容语音",
+  "description": "使用任意 OpenAI 兼容或本地语音服务（如 Whisper、Speaches、Kokoro 或 OpenAI）进行会议转写、语音输入与回答朗读。填入服务地址即可开始使用。",
+  "configuration": {
+    "stt_url": {
+      "title": "语音转写服务地址",
+      "description": "基础地址（如 http://127.0.0.1:8000/v1 或 https://api.openai.com/v1），或完整的 /audio/transcriptions 接口地址。"
+    },
+    "stt_model": {
+      "title": "转写模型",
+      "description": "发送给转写接口的模型名称（如 whisper-1 或本地 Whisper 模型 ID）。"
+    },
+    "tts_url": {
+      "title": "语音合成服务地址",
+      "description": "可选。留空时沿用上面的转写服务地址并请求 /audio/speech。"
+    },
+    "tts_model": {
+      "title": "合成模型",
+      "description": "发送给语音合成接口的模型名称。"
+    },
+    "tts_voice": {
+      "title": "音色",
+      "description": "发送给语音合成接口的音色名称（如 alloy、nova 或本地音色 ID）。"
+    },
+    "tts_sample_rate": {
+      "title": "合成采样率（Hz）",
+      "description": "语音合成服务返回的 PCM 采样率。OpenAI 与大多数兼容服务为 24000 Hz。"
+    },
+    "read_answers": {
+      "title": "朗读会议回答",
+      "description": "会议设成「参与者」时，用此语音服务朗读 Persona 的回答；关闭或出错时改用设备自带声音。"
+    },
+    "advanced": {
+      "title": "高级",
+      "properties": {
+        "language": {
+          "title": "语言提示",
+          "description": "可选 ISO 语言代码（如 en、zh、ja）。留空可保留中英混合语音的自动识别。"
+        },
+        "vad_silence_ms": {
+          "title": "停顿切分时长（毫秒）",
+          "description": "实时语音中检测到多长静音后切分一句话。"
+        },
+        "live_window_s": {
+          "title": "单句最长窗口（秒）",
+          "description": "实时转写单次请求发送的最长音频时长，超过后自动切分。"
+        }
+      }
+    }
+  },
+  "secrets": {
+    "key": {
+      "title": "API Key",
+      "description": "可选，作为 Authorization: Bearer 令牌发送。不需要鉴权的本地服务可留空。"
+    }
+  },
+  "ui": {
+    "status": "连接与测试"
+  }
+}

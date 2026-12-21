@@ -26,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import persona.core.contracts.InboxFolders
 import persona.core.contracts.api.InboxParentRef
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.parseTime
@@ -44,6 +45,8 @@ import persona.core.designsystem.JTextButton
 import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
+import persona.core.designsystem.currentAssistant
+import persona.core.designsystem.currentLocale
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.inbox.*
 
@@ -194,20 +197,47 @@ internal fun InboxSameMatterMenu(
     record: InboxRecord,
     onLinked: () -> Unit,
     externalSources: persona.core.contracts.api.ExternalSourcesApi? = null,
+    onFolderMoved: () -> Unit = {},
 ) {
     var menu by remember(record.item.id) { mutableStateOf(false) }
     var showSame by remember(record.item.id) { mutableStateOf(false) }
+    var showMoveFolder by remember(record.item.id) { mutableStateOf(false) }
     var showConnectSource by remember(record.item.id) { mutableStateOf(false) }
     val snapshot by repository.snapshot.collectAsStateWithLifecycle()
+    val locale = currentLocale
+    val foldersController = remember(repository) { InboxFoldersController(repository) }
+    val folderOwner = currentAssistant().listOwner()
+    LaunchedEffect(repository, folderOwner.id, snapshot.contentSource) {
+        foldersController.load(folderOwner.id, contentSource = snapshot.contentSource)
+    }
+    LaunchedEffect(folderOwner.id, snapshot.contentSource) { showMoveFolder = false }
+    val knownFolders = remember(snapshot.records, foldersController.folders, locale) {
+        InboxFolders.knownFolders(snapshot.records.map { it.item.folderFields }, foldersController.folders, locale)
+    }
+    val moveFolderLabel = record.item.folder?.takeIf { it.isNotEmpty() }
+        ?.let { stringResource(R.string.inbox_folders_move_from, it) }
+        ?: stringResource(R.string.inbox_folders_move_menu)
     val externalRef = record.event.externalPath.firstOrNull()
     val extApi = rememberInboxExternalSourcesApi(externalSources, record.manager)
     JIconButton(PersonaIcons.more, stringResource(R.string.inbox_more), onClick = { menu = true })
     if (menu) JActionSheet(title = record.item.title, onDismiss = { menu = false }, actions = buildList {
+        if (foldersController.supported) {
+            add(JAction(moveFolderLabel, PersonaIcons.folder, onClick = { showMoveFolder = true }))
+        }
         add(JAction(stringResource(R.string.inbox_line_same), PersonaIcons.link, onClick = { showSame = true }))
         if (externalRef != null && extApi != null) {
             add(JAction(stringResource(R.string.inbox_ext_src_connect), PersonaIcons.goal, onClick = { showConnectSource = true }))
         }
     })
+    if (showMoveFolder) {
+        InboxMoveFolderSheet(
+            record = record,
+            knownFolders = knownFolders,
+            controller = foldersController,
+            onDismiss = { showMoveFolder = false },
+            onMoved = { onFolderMoved() },
+        )
+    }
     if (showSame) InboxSameMatterSheet(repository, record, initialTree = null,
         onDismiss = { showSame = false }, onLinked = { onLinked() })
     if (showConnectSource && externalRef != null && extApi != null) {

@@ -3,7 +3,7 @@
 // how-to, like the machines page's empty state; and the empty state those pages show.
 import { useMemo, useState } from "react";
 import { t } from "../../i18n";
-import { canAddComputer } from "../../lib/add-computer";
+import { canAddComputer } from "../../lib/computer-reads";
 import { readinessChanged } from "../../lib/readiness";
 import { useStore } from "../../lib/store";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
@@ -50,23 +50,23 @@ export function NoComputers({ body, onAdd }: { body: string; onAdd: () => void }
   const moreMenu = useMenu();
   const action = addVis === "pinned" ? (
     <span data-ui-placement={DEVICES_ADD_COMPUTER} className="inline-flex">
-      {/* ui-placement-ok: projected add-computer action */}
+      {/* projected add-computer action */}
       <Button tone="primary" icon="plus" onClick={onAdd}>
         {t("machines.add")}
       </Button>
     </span>
   ) : addVis === "more" ? (
     <span data-ui-placement={DEVICES_ADD_COMPUTER} className="inline-flex">
-      {/* ui-placement-ok: overflow menu trigger for tucked add-computer action */}
+      {/* overflow menu trigger for tucked add-computer action */}
       <IconButton icon="more" label={t("machines.add")} active={Boolean(moreMenu.anchor)} onClick={moreMenu.open} />
       {moreMenu.anchor && (
-        /* ui-placement-ok: overflow menu for projected add-computer action */
+        /* overflow menu for projected add-computer action */
         <Menu
           anchor={moreMenu.anchor}
           onClose={moreMenu.close}
           align="right"
           items={[
-            // ui-placement-ok: overflow row for projected add-computer action
+            // overflow row for projected add-computer action
             { key: "add-computer", label: t("machines.add"), icon: "plus", onSelect: onAdd },
           ]}
         />

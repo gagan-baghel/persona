@@ -34,6 +34,47 @@ func TestSealOpenAcrossBoxes(t *testing.T) {
 	}
 }
 
+func TestBoundSecretNeedsExistingKeyAndContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret.key")
+	box := NewWithFallback(path)
+	if _, err := box.ExistingKey(); err == nil {
+		t.Fatal("missing key was provisioned by a managed secret call")
+	}
+	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.ExistingKey(); err == nil {
+		t.Fatal("invalid key accepted")
+	}
+	old, err := Fresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteKeys(PrevPath(path), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteKeys(path, bytes.Repeat([]byte{7}, Size)); err != nil {
+		t.Fatal(err)
+	}
+	aad := []byte("fixture-context")
+	sealed, err := SealWithAAD(old, "fixture", aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := box.OpenWithAAD(sealed, aad); err != nil || value != "fixture" {
+		t.Fatal("previous key could not open bound secret")
+	}
+	if _, err := box.Open(sealed); err == nil {
+		t.Fatal("a legacy field opened a managed secret")
+	}
+	if _, err := box.OpenWithAAD(sealed, []byte("different")); err == nil {
+		t.Fatal("changed context was accepted")
+	}
+	if _, err := box.OpenWithAAD("", aad); err == nil {
+		t.Fatal("empty ciphertext was accepted")
+	}
+}
+
 // A key in a directory not made yet (a manager's own, before anything else wrote there) is made with it.
 func TestKeyInANewDirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "managers", "assistant", "secret.key")

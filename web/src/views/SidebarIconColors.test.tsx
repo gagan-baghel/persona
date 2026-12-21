@@ -25,7 +25,7 @@ import { setSidebarCollapsed } from "../lib/layout";
 import { setPageShown } from "../lib/sidebar-pages";
 import { BUILTIN_PAGE_COLORS, setSidebarIconMode } from "../lib/sidebar-icons";
 import { reset } from "../lib/store";
-import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./Sidebar";
+import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./shell/navigation/Sidebar";
 // the health module, when this run has it (the core-only lane, #13932, runs with no module)
 const HEALTH = MODULES.some((m) => m.id === "health");
 

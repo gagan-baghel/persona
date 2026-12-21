@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { apiTaskTwin } from "./task-twin";
 import { directionTitle, leaderDirections, type DirectionTree } from "./direction-tree";
 import { currentHeaders } from "./manager-choice";
 import type { Todo } from "./todos";
@@ -44,9 +44,21 @@ export interface TodoReorganizeRequest {
   transfer_supervision: boolean;
 }
 
-/** Wire response body for `POST /api/v1/todos/reorganize` (#14704). */
+/**
+ * One reorganized row in the task-workspace twin's receipt (`WorkspaceReorganizedTask`). The module route projects
+ * only these four fields; callers must not read the rest of a full `Todo` from it. The legacy `/todos/reorganize`
+ * reply happens to carry full `Todo[]`, but this type is the narrowed common contract the UI consumes.
+ */
+export interface ReorganizedTaskSummary {
+  id: string;
+  title: string;
+  part_of: string;
+  direction_id: string;
+}
+
+/** Wire response body for `POST /api/v1/modules/task-workspace/reorganize` (and the legacy `/todos/reorganize`). */
 export interface TodoReorganizeResponse {
-  updated: Todo[];
+  updated: ReorganizedTaskSummary[];
   transferred_ids?: string[];
 }
 
@@ -169,12 +181,20 @@ export function reorganizeDirectionOptions(
 }
 
 /**
- * Calls `POST /api/v1/todos/reorganize` with multi-manager headers.
+ * Calls the task-workspace `POST /reorganize` twin first with multi-manager headers. The module receipt carries only
+ * `{ id, title, part_of, direction_id }` per row; every current caller uses exactly those fields plus
+ * `updated.length` / `transferred_ids` (verified against BatchReorganizeBar, TodoParentPicker, TodoDirectionPicker
+ * and their tests), so the narrowed contract is safe. Only a strict pre-handler route absence replays once at the
+ * legacy `POST /todos/reorganize`; a genuine handler refusal is never replayed.
  */
 export async function reorganizeTodos(req: TodoReorganizeRequest): Promise<TodoReorganizeResponse> {
-  return api<TodoReorganizeResponse>("/todos/reorganize", {
-    method: "POST",
-    headers: currentHeaders(),
-    json: req,
-  });
+  return apiTaskTwin<TodoReorganizeResponse>(
+    "/modules/task-workspace/reorganize",
+    "/todos/reorganize",
+    {
+      method: "POST",
+      headers: currentHeaders(),
+      json: req,
+    },
+  );
 }

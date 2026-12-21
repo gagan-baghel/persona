@@ -22,7 +22,8 @@ import type { BatchDomainItemMeta, BatchSelectionState } from '../core/BatchSele
 import { BatchSelectionBar } from './BatchSelectionBar';
 import type { BatchActionDescriptor } from './BatchSelectionBar';
 import { PhoneGroupingGlyph } from './PhoneGroupingGlyph';
-import { agentBrand, agentBrandColor } from '../design/AgentBrand';
+import { agentBrand, agentBrandColor, agentBrandGlyph } from '../design/AgentBrand';
+import { resolveAgentRowBrand, resolveDriverDisplayTitle } from '../core/DriverDescriptor';
 import { IconActions } from '../design/IconActions';
 import { util } from '@kit.ArkTS';
 import { ClientModel } from '../models/ClientModel';
@@ -139,6 +140,7 @@ class AgentRowPresentation {
   @Trace recentContent: string = '';
   @Trace provider: string = '';
   @Trace brand: string = '';
+  @Trace brandGlyph: string = '';
   @Trace status: string = '';
   /** The visible avatar mark from the effective five-phase view; empty for quiet or muted rows. */
   @Trace tone: string = '';
@@ -267,8 +269,7 @@ export struct AgentListPage {
   @Event onOpenTodo: (row: ResourceRow) => void = () => {};
   @Event onRepositoryOpen: (kind:string,key:string) => void = () => {};
   @Event onRepositoryChanged: (tree:ProjectWorktree,change:WorktreeChange) => void = () => {};
-  @Event onSearchMode: (editing: boolean) => void = () => {};
-  @Event onOpenHubUpdate: () => void = () => {};
+  @Event onSearchMode: (editing: boolean) => void = (_editing: boolean) => {};
   @Param dismissSearchRevision: number = 0;
   @Param closeSpaceDismissRevision: number = 0;
   @Param keyboardCommand: string = '';
@@ -733,17 +734,11 @@ export struct AgentListPage {
       const data = Wire.parse(row.raw);
       presentation.raw = row.raw; presentation.data = data;
       presentation.lastText = Wire.text(data, 'last_text');
-      const agent = (Wire.text(data, 'agent') || Wire.text(data, 'agent_type')).toLowerCase();
-      const label = Wire.text(data, 'agent_label') || Wire.text(data, 'launcher');
-      const sourceKind = Wire.text(data, 'source_kind').toLowerCase();
-      const known = agent || label.toLowerCase();
-      presentation.brand = sourceKind === 'codex_app_server' || sourceKind === 'codex_history' ||
-        known.includes('codex') || known.includes('openai') ? 'codex' :
-        (known.includes('claude') ? 'claude' : '');
-      presentation.provider = label || (presentation.brand === 'codex' ? 'Codex' : presentation.brand === 'claude' ? 'Claude' : agent);
+      const resolvedBrand = resolveAgentRowBrand(data);
+      presentation.brand = resolvedBrand.brand;
+      presentation.provider = resolvedBrand.provider;
+      presentation.brandGlyph = resolvedBrand.glyph;
       presentation.rawStatus = Wire.text(data, 'status');
-      // The source kind wins over the agent field; only a record with no agent, label or source kind defaults to Claude.
-      if (!presentation.brand && !known && !sourceKind) presentation.brand = 'claude';
       presentation.updatedAt = Date.parse(Wire.text(data, 'updated_at'));
       presentation.worktree = Wire.text(data, 'worktree');
       presentation.repositoryRoot = Wire.text(data, 'repo_root');
@@ -2494,8 +2489,10 @@ export struct AgentListPage {
                 Image($r('app.media.project_agent_openai')).width(18).height(18).objectFit(ImageFit.Contain).fillColor(Colors.ink)
               } else if (binding.presentation.brand === 'claude') {
                 Image($r('app.media.project_agent_claude')).width(18).height(18).objectFit(ImageFit.Contain)
+              } else if (agentBrand(binding.presentation.brand)) {
+                Image(agentBrand(binding.presentation.brand)).width(18).height(18).objectFit(ImageFit.Contain).fillColor(agentBrandColor(binding.presentation.brand))
               } else if (binding.presentation.provider) {
-                Text(binding.presentation.provider.slice(0, 1).toUpperCase()).fontSize('16vp').minFontScale(1).maxFontScale(1).fontWeight(binding.presentation.status === 'agent_group_unread' && !binding.presentation.muted ? FontWeight.Bold : FontWeight.Medium).fontColor(Colors.ink)
+                Text(binding.presentation.brandGlyph || agentBrandGlyph(binding.presentation.provider)).fontSize('16vp').minFontScale(1).maxFontScale(1).fontWeight(binding.presentation.status === 'agent_group_unread' && !binding.presentation.muted ? FontWeight.Bold : FontWeight.Medium).fontColor(Colors.ink)
               } else SymbolGlyph(Symbols.agent).fontSize('17vp').fontColor([this.rowStatusColor(binding.presentation)])
             }.width(36).height(36).backgroundColor(Colors.subtle).borderRadius(Tokens.radiusCapsule).opacity(binding.presentation.muted ? Tokens.mutedOpacity : 1)
             if (binding.presentation.tone === 'needs_you' && this.active && !this.environment.reduceMotion) {
@@ -2680,7 +2677,12 @@ export struct AgentListPage {
 
   private rowPlace(presentation: AgentRowPresentation): string {
     const parts: string[] = [];
-    if (presentation.provider) parts.push(presentation.brand === 'claude' ? 'Claude' : presentation.brand === 'codex' ? 'Codex' : presentation.provider);
+    if (presentation.provider) {
+      parts.push(resolveDriverDisplayTitle({
+        agent: presentation.brand || presentation.provider,
+        agentLabel: presentation.provider
+      }, 'compact'));
+    }
     if (this.mixedMachines && this.workspace.groupingMode !== 'machine' && presentation.metadata[1]) parts.push(presentation.metadata[1]);
     const folder = presentation.spaceName || (presentation.worktree || presentation.cwd || presentation.repositoryRoot).split(/[\\/]/).filter((part: string) => !!part).pop();
     if (folder && !parts.includes(folder)) parts.push(folder);
@@ -2846,6 +2848,7 @@ export struct AgentListPage {
     const known = this.workspace.quickCountsKnown();
     // A core can return only the two pane-source counts. A missing status still has a usable filter.
     return QUICK_FILTERS.filter((key: string) => !known || key === 'all' || key === this.workspace.quickFilter ||
+      (key === 'unread' && this.workspace.agentIntroducedUnreadCount > 0) ||
       typeof counts[key] !== 'number' || Wire.number(counts,key) > 0);
   }
   private quickHeight(): number { return PhoneStyle.formSize(44,57.7,this.environment.fontScale); }
@@ -3299,8 +3302,8 @@ export struct AgentListPage {
           }, (key: string) => key)
         }
         .listDirection(Axis.Horizontal).alignListItem(ListItemAlign.Center).scrollBar(BarState.Off)
-        .contentStartOffset(Tokens.spaceXs).contentEndOffset(this.isCompact ? Tokens.spaceXs : Tokens.spaceS)
-        .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(Tokens.spaceS) }).edgeEffect(EdgeEffect.None)
+        .contentStartOffset(Tokens.spaceXs).contentEndOffset(Tokens.spaceM)
+        .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(Tokens.spaceL) }).edgeEffect(EdgeEffect.None)
         .layoutWeight(1).height(this.quickHeight())
         .onSizeChange((_:SizeOptions,size:SizeOptions) => { this.quickViewportWidth = Number(size.width); })
         .id('agents.quick')
@@ -3320,6 +3323,7 @@ export struct AgentListPage {
           }
           .constraintSize({ minHeight: Tokens.controlBar })
           .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
+          .margin({ left: Tokens.spaceXs })
           .backgroundColor(this.batchSelection.active ? Colors.action : Color.Transparent)
           .accessibilityText(tr('batch_select_toggle'))
           .onClick(() => this.toggleAgentBatchMode())
@@ -3374,8 +3378,10 @@ export struct AgentListPage {
               Image($r('app.media.project_agent_claude')).width(20).height(20).objectFit(ImageFit.Contain)
             } else if (binding.presentation.brand === 'codex') {
               Image($r('app.media.project_agent_openai')).width(20).height(20).objectFit(ImageFit.Contain).fillColor(Colors.ink)
+            } else if (agentBrand(binding.presentation.brand)) {
+              Image(agentBrand(binding.presentation.brand)).width(20).height(20).objectFit(ImageFit.Contain).fillColor(agentBrandColor(binding.presentation.brand))
             } else if (this.rowTitle(binding) || binding.presentation.provider) {
-              Text((this.rowTitle(binding) || binding.presentation.provider).trim().slice(0, 1).toUpperCase())
+              Text(binding.presentation.brandGlyph || agentBrandGlyph(this.rowTitle(binding) || binding.presentation.provider))
                 .fontSize('15vp').minFontScale(1).maxFontScale(1).fontWeight(FontWeight.Bold).fontColor(Colors.ink).maxLines(1)
             } else {
               SymbolGlyph(Symbols.agent).fontSize('18vp').fontColor([Colors.secondary])
@@ -3528,7 +3534,7 @@ export struct AgentListPage {
           }
         }
         ForEach(this.railBindings, (rowBinding: BoundAgentRow) => this.railAvatar(rowBinding), (rowBinding: BoundAgentRow) => rowBinding.key + ':' + (this.dropTargetAgentKey === rowBinding.bound.value.key() ? 'd' : '0'))
-      }.cachedCount(5)
+      }.cachedCount(this.model.listCachedCount('agents', this.environment.activePaneCount))
       .width('100%')
       .height('100%')
       .alignListItem(ListItemAlign.Center)
@@ -3646,110 +3652,10 @@ export struct AgentListPage {
             }
           })
         }.id('agents.empty')
-      }.cachedCount(5).width('100%').height('100%').onSizeChange((_:SizeOptions,size:SizeOptions)=>{this.listWidth=Number(size.width);}).padding({ left: this.floatingStatusCards ? 0 : 12, right: this.floatingStatusCards ? 0 : 12, bottom: this.batchSelection.active ? 132 : Tokens.listTail }).backgroundColor(Colors.grouped)
+      }.cachedCount(this.model.listCachedCount('agents', this.environment.activePaneCount)).width('100%').height('100%').onSizeChange((_:SizeOptions,size:SizeOptions)=>{this.listWidth=Number(size.width);}).padding({ left: this.floatingStatusCards ? 0 : 12, right: this.floatingStatusCards ? 0 : 12, bottom: this.batchSelection.active ? 132 : Tokens.listTail }).backgroundColor(Colors.grouped)
         .onScrollStart(() => { this.listMoving = true; })
         .onScrollStop(() => this.finishListScroll())
         .onTouch((event: TouchEvent) => this.trackPull(event)).id('agents.list.'+this.workspace.groupingMode)
-    }
-  }
-
-  private showAppTooOldGuidance(): void {
-    const detail = this.model.hubCompatDetail || tr('hub_compat_app_too_old');
-    const message = detail + '\n\n' + tr('hub_compat_guidance_dialog_body');
-    this.getUIContext().showAlertDialog({
-      title: tr('hub_compat_guidance_dialog_title'),
-      message: message,
-      primaryButton: { value: tr('hub_compat_recheck'), action: () => { void this.model.recheckHubCompatibility(); } },
-      secondaryButton: { value: tr('confirm'), action: () => {} }
-    });
-  }
-
-  @Builder hubCompatBanner() {
-    if (this.model.hubCompat === 'appTooOld') {
-      Column({ space: Tokens.spaceXs }) {
-        Row({ space: Tokens.spaceS }) {
-          SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill'))
-            .fontSize('15vp')
-            .fontColor([Colors.danger])
-            .accessibilityLevel('no')
-          Text(tr('hub_compat_app_too_old_title'))
-            .fontSize(Tokens.typeSize('label', this.isCompact))
-            .minFontScale(Tokens.typeMinScale('label'))
-            .maxFontScale(Tokens.typeMaxScale('label'))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Colors.danger)
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .id('agents.hub_compat.title')
-          Button(tr('hub_compat_open_guidance'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-            .constraintSize({ minHeight: Tokens.controlBar })
-            .fontSize(Tokens.typeSize('label', this.isCompact))
-            .minFontScale(Tokens.typeMinScale('label'))
-            .maxFontScale(Tokens.typeMaxScale('label'))
-            .fontColor(Colors.link)
-            .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-            .onClick(() => { Haptics.tap(); this.showAppTooOldGuidance(); })
-            .id('agents.hub_compat.guide')
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-        Text(this.model.hubCompatDetail || tr('hub_compat_app_too_old'))
-          .fontSize(Tokens.typeSize('secondary', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('secondary'))
-          .maxFontScale(Tokens.typeMaxScale('secondary'))
-          .fontColor(Colors.ink)
-          .width('100%')
-          .id('agents.hub_compat.message')
-        Text(tr('hub_compat_app_too_old_guidance'))
-          .fontSize(Tokens.typeSize('caption', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('caption'))
-          .maxFontScale(Tokens.typeMaxScale('caption'))
-          .fontColor(Colors.secondary)
-          .width('100%')
-          .id('agents.hub_compat.guidance')
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding({ left: Tokens.page, right: Tokens.inset, top: Tokens.spaceS, bottom: Tokens.spaceS })
-      .backgroundColor(Colors.dangerWash)
-      .border({ width: { bottom: PhoneStyle.surfaceEdgeWidth(0.5) }, color: Colors.danger })
-      .id('agents.hub_compat.banner')
-    } else {
-      Row({ space: Tokens.spaceS }) {
-        SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill'))
-          .fontSize('15vp')
-          .fontColor([Colors.working])
-          .accessibilityLevel('no')
-        Text(this.model.hubCompatDetail || tr('hub_compat_hub_too_old'))
-          .fontSize(Tokens.typeSize('secondary', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('secondary'))
-          .maxFontScale(Tokens.typeMaxScale('secondary'))
-          .fontColor(Colors.ink)
-          .layoutWeight(1)
-          .id('agents.hub_compat.message')
-        Button(tr('hub_compat_update_hub'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .constraintSize({ minHeight: Tokens.controlBar })
-          .fontSize(Tokens.typeSize('label', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('label'))
-          .maxFontScale(Tokens.typeMaxScale('label'))
-          .fontColor(Colors.link)
-          .onClick(() => { Haptics.tap(); this.onOpenHubUpdate(); })
-          .id('agents.hub_compat.update')
-        Button(tr('hub_compat_dismiss'), { buttonStyle: ButtonStyleMode.TEXTUAL })
-          .constraintSize({ minHeight: Tokens.controlBar })
-          .fontSize(Tokens.typeSize('label', this.isCompact))
-          .minFontScale(Tokens.typeMinScale('label'))
-          .maxFontScale(Tokens.typeMaxScale('label'))
-          .fontColor(Colors.secondary)
-          .onClick(() => { Haptics.tap(); this.model.dismissHubCompatNotice(); })
-          .id('agents.hub_compat.dismiss')
-      }
-      .width('100%')
-      .padding({ left: Tokens.page, right: Tokens.inset, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
-      .backgroundColor(Colors.workingWash)
-      .alignItems(VerticalAlign.Center)
-      .id('agents.hub_compat.banner')
     }
   }
 
@@ -3757,7 +3663,6 @@ export struct AgentListPage {
     Stack({ alignContent: Alignment.Bottom }) {
     Column() {
       if (!this.externalSearchControls) this.filters()
-      if (!this.externalSearchControls && this.model.showHubCompatBanner()) this.hubCompatBanner()
       if (!this.rail && this.model.directoryUnavailableHubs.length > 0) {
         ForEach(this.model.directoryUnavailableHubs, (hubErr: ResourceRow) => {
           Text(formatDirectoryHubErrorRow({ profileId: hubErr.id, hubName: hubErr.title, reasonKey: hubErr.detail }, this.model.profiles.length, tr))

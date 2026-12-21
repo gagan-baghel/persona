@@ -15,6 +15,12 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS / "mock"))
+import mock_process  # noqa: E402
+sys.path.insert(0, str(SCRIPTS))
+import host_bash  # noqa: E402
+sys.path.insert(0, str(SCRIPTS / "test"))
+import repository_symlinks  # noqa: E402
 ALIASES = {
     "sim.sh": "app/sim.sh", "android.sh": "app/android.sh", "ui-test.sh": "app/ui-test.sh",
     "deploy.sh": "deploy/deploy.sh", "publish.sh": "release/publish.sh",
@@ -27,11 +33,12 @@ class ScriptLayoutTests(unittest.TestCase):
     def test_top_level_contains_only_shared_tools_and_generic_relocation_entries(self):
         files = {p.name for p in SCRIPTS.iterdir() if p.is_file()}
         self.assertEqual(files, {"README.md", "persona_config.py", "persona_identity.py", "privacy_check.py",
-                                 "heavy_slot.py", "compatibility-identifiers.json", "jarvis_config.py",
+                                 "heavy_slot.py", "host_bash.py", "compatibility-identifiers.json", "jarvis_config.py",
                                  "spacepro-auto-pair.sh", *ALIASES})
         directories = {p.name for p in SCRIPTS.iterdir() if p.is_dir() and p.name != "__pycache__"}
         self.assertEqual(directories, {"app", "assets", "ci", "deploy", "diag", "gen", "hooks", "i18n", "migrate", "mock", "operations", "release", "test"})
-        self.assertEqual(os.readlink(SCRIPTS / "jarvis_config.py"), "persona_config.py")
+        # Read through git where a Windows checkout holds the symlink as a plain file (#32941).
+        self.assertEqual(repository_symlinks.readlink(SCRIPTS / "jarvis_config.py"), "persona_config.py")
 
     def test_compatibility_entries_preserve_arguments_environment_stdin_and_exit(self):
         for alias, target in ALIASES.items():
@@ -65,9 +72,10 @@ class ScriptLayoutTests(unittest.TestCase):
                     ast.parse(path.read_text(), filename=str(path), feature_version=(3, 9))
                 elif path.suffix == ".sh" or path.parent.name == "hooks":
                     shell = "zsh" if path.read_text().splitlines()[0].endswith("zsh") else "bash"
-                    if not shutil.which(shell):
+                    program = shutil.which(shell) if shell == "zsh" else host_bash.available() and host_bash.bash()
+                    if not program:
                         continue
-                    result = subprocess.run([shell, "-n", str(path)], capture_output=True, text=True, timeout=10)
+                    result = subprocess.run([program, "-n", str(path)], capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_annotations_run_on_the_macs_own_python(self):
@@ -140,10 +148,13 @@ class ScriptLayoutTests(unittest.TestCase):
                     self.assertEqual(result.stdout.strip(), "1234567890")
 
     def test_runtime_cli_has_one_canonical_entry(self):
-        self.assertEqual(os.readlink(SCRIPTS / 'app' / (('jar' + 'vis') + 'ctl.py')), 'personactl.py')
+        self.assertEqual(repository_symlinks.readlink(SCRIPTS / 'app' / (('jar' + 'vis') + 'ctl.py')), 'personactl.py')
         for name in ("personactl.py", ('jar' + 'vis') + 'ctl.py'):
             with self.subTest(entry=name):
-                result = subprocess.run([sys.executable, "-I", str(SCRIPTS / "app" / name), "--help"],
+                entry = SCRIPTS / "app" / name
+                if repository_symlinks.is_stand_in(entry):  # git's plain-file stand-in runs nothing: start its target
+                    entry = entry.parent / repository_symlinks.readlink(entry)
+                result = subprocess.run([sys.executable, "-I", str(entry), "--help"],
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("usage:", result.stdout)
@@ -184,13 +195,17 @@ class ScriptLayoutTests(unittest.TestCase):
                     with urlopen(f"http://127.0.0.1:{control}/scenario?name=offline", timeout=10) as response:
                         self.assertEqual(json.load(response)["scenario"], "offline")
                 finally:
-                    # Kill only this isolated process group, including a child that may still be starting.
-                    import signal
-                    try:
-                        os.killpg(child.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    child.wait(timeout=10)
+                    # Kill only this isolated process group (on Windows, which has no killpg, its process tree),
+                    # including a child that may still be starting.
+                    if mock_process.WINDOWS:
+                        mock_process.stop(child, timeout=10)
+                    else:
+                        import signal
+                        try:
+                            os.killpg(child.pid, signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                        child.wait(timeout=10)
 
 
 if __name__ == "__main__":

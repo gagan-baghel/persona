@@ -38,7 +38,7 @@ vi.mock("../../lib/extension-ui", async (original) => ({
 
 import { ExtensionUI } from "./ExtensionView";
 import { getToken, setPairedToken } from "../../lib/api";
-import { keepView, readKeptView } from "../../lib/extension-view-cache";
+import { keepView, NATIVE_UI_VERSION, readKeptView } from "../../lib/extension-view-cache";
 import { feedCacheScope, scopedKey } from "../../lib/feed-cache";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { loadPages } from "../../lib/lazy-page";
@@ -177,7 +177,7 @@ describe("an extension page on reload", () => {
 
   it("never draws a last view of a UI version the page is not drawn with now", async () => {
     // drawn over the socket; this hub draws over HTTP only
-    keepView({ ...page, version: 7, manager: "m-1" }, view("native drawing"));
+    keepView({ ...page, version: NATIVE_UI_VERSION, manager: "m-1", native: true }, view("native drawing"));
     act(() => setRosterDefault("m-1"));
     await mount();
     expect(kept()?.textContent).toContain("native drawing"); // before the hello it may be either
@@ -371,7 +371,7 @@ describe("an extension page on reload", () => {
       },
       sections: [{ items: [{ type: "text", text: "Native cached item" }] }],
     };
-    keepView({ ...page, version: 7, manager: "m-1" }, nativeBoard);
+    keepView({ ...page, version: NATIVE_UI_VERSION, manager: "m-1", native: true }, nativeBoard);
     await mount();
     const cached = kept()!;
     expect(cached).not.toBeNull();

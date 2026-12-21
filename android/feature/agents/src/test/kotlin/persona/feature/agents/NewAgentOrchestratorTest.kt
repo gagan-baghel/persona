@@ -94,12 +94,19 @@ class NewAgentOrchestratorTest {
             advanceUntilIdle()
             assertEquals(0, service.starts)
 
-            // Valid planner: switching to non-Orchestrator model before launch clears stale orchestrator
+            // Valid planner: switching to non-Orchestrator concrete default pins that model and clears stale orchestrator
             form.orchestrator(OrchestratorConfig(planner = "claude-4"))
             assertEquals(OrchestratorConfig(planner = "claude-4"), form.state.value.orchestrator)
             form.pickModel("gemini-4-neon")
+            assertEquals("gemini-4-neon", form.state.value.model)
+            assertEquals("gemini-4-neon", form.state.value.sentModel)
             assertFalse(form.state.value.isOrchestratorActive)
             assertNull(form.state.value.orchestrator)
+            // Clearing back to follow-default keeps non-Orchestrator default with null sentModel
+            form.pickModel("")
+            assertEquals("", form.state.value.model)
+            assertNull(form.state.value.sentModel)
+            assertFalse(form.state.value.isOrchestratorActive)
 
             // Switching back to Orchestrator starts with orchestrator roles and no effort
             form.pickModel("gemini-pro-orchestrator")

@@ -276,7 +276,7 @@ func TestUIVersion14DowngradeNestedComponents(t *testing.T) {
 
 	// 2. Native stream protocol 1 (native=true even at ui_version=14) must also strip all nested v14 payloads.
 	vNative := buildView()
-	if _, err := fit(&vNative, slot, 14, nil, true); err != nil {
+	if _, err := fit(&vNative, slot, 14, "", nil, true); err != nil {
 		t.Fatalf("native protocol-1 fit failed: %v", err)
 	}
 	encodedNative, err := json.Marshal(&vNative)

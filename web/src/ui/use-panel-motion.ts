@@ -1,6 +1,6 @@
 // A panel that opens and closes with ui/panel-motion.ts, as React state: what it shows stays drawn while it goes (and
 // takes nothing from the focus or the pointer then), and a panel that takes room beside the page is first drawn over it,
-// so nothing on the page is laid out before it moves. Imported by the panels' own lazy parts only (views/SidePanel.tsx,
+// so nothing on the page is laid out before it moves. Imported by the panels' own lazy parts only (views/shell/overlays/SidePanel.tsx,
 // views/chat/SessionOverview.tsx), never by the first screen.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { canMove, panelMotion, type PanelMotion } from "./panel-motion";

@@ -1,8 +1,8 @@
 // Group access for the built-in Lark bot (#16848): who besides the owner may @ the bot in a group, and what a guest may use.
 // Shown in Chat & Delivery under the topic groups, only when the bot is paired and the hub has the route.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
-import { errorText } from "../../../lib/api";
+import { errorText, onCredentialChange } from "../../../lib/api";
 import type { FeishuBotStatus } from "../../../lib/feishu-bot";
 import type { ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
 import {
@@ -16,6 +16,18 @@ import { IntegrationReadProblem } from "./detailModel";
 
 type ErrorScope = "main" | "groups" | "people" | "requests" | "tools" | "blocked";
 type Save = (change: (p: GroupAccessPolicy) => GroupAccessPolicy, scope?: ErrorScope) => Promise<boolean>;
+type PendingGroupSave = {
+  pairedAt: number | undefined;
+  promise: Promise<GroupAccess>;
+  scope: ErrorScope;
+};
+
+const pendingSaves = new Map<string, PendingGroupSave>();
+onCredentialChange(() => pendingSaves.clear());
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
+}
 
 export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBotStatus; saving: boolean; client: ScopedAssistantClient }) {
   const [access, setAccess] = useState<GroupAccess | null>(null);
@@ -26,74 +38,192 @@ export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBo
   const [retrying, setRetrying] = useState(false);
   const paired = !!status.owner;
   const pairedAt = status.owner?.paired_at;
+  const life = useRef({
+    live: false,
+    scopeSeq: 0,
+    reqSeq: 0,
+    busy: false,
+    client,
+    paired,
+    pairedAt,
+  });
 
   useEffect(() => {
-    if (!paired) {
+    const l = life.current;
+    l.live = true;
+    const scopeChanged = l.client !== client || l.paired !== paired || l.pairedAt !== pairedAt;
+    if (scopeChanged || !paired) {
+      l.client = client;
+      l.paired = paired;
+      l.pairedAt = pairedAt;
+      l.scopeSeq += 1;
+      l.reqSeq += 1;
+      l.busy = false;
       setAccess(null);
+      setBusy(false);
       setError("");
       setErrorScope("main");
       setRetrying(false);
-      return;
     }
-    let live = true;
-    void groupAccess(client, attempt > 0).then(
-      (next) => {
-        if (live) {
+    if (!paired) {
+      return () => {
+        l.live = false;
+        l.reqSeq += 1;
+        l.busy = false;
+      };
+    }
+    const scopeSeq = l.scopeSeq;
+    const reqSeq = ++l.reqSeq;
+    const currentRead = () => l.live && l.scopeSeq === scopeSeq && l.reqSeq === reqSeq;
+    const runRead = (fresh: boolean, abortRetries = 2, keepError = false, clearBusy = false) => {
+      void groupAccess(client, fresh).then(
+        (next) => {
+          if (!currentRead()) return;
           setAccess(next);
-          setError("");
+          if (!keepError) {
+            setError("");
+            setErrorScope("main");
+          }
+          if (clearBusy) {
+            l.busy = false;
+            setBusy(false);
+          }
+          setRetrying(false);
+        },
+        (e) => {
+          if (!currentRead()) return;
+          if (isAbortError(e) && abortRetries > 0) {
+            runRead(true, abortRetries - 1, keepError, clearBusy);
+            return;
+          }
+          const msg = t("settings-feishubot.group_access_load_failed", { error: errorText(e) });
+          setError(msg);
           setErrorScope("main");
-        }
-      },
-      (e) => {
-        if (live) {
-          setError(t("settings-feishubot.group_access_load_failed", { error: errorText(e) }));
-          setErrorScope("main");
-        }
-      },
-    ).finally(() => { if (live) setRetrying(false); });
+          if (keepError) toast(msg, "error");
+          if (clearBusy) {
+            l.busy = false;
+            setBusy(false);
+          }
+          setRetrying(false);
+        },
+      );
+    };
+
+    const pending = pendingSaves.get(client.key);
+    if (pending) {
+      if (pending.pairedAt === pairedAt) {
+        l.busy = true;
+        setBusy(true);
+        void pending.promise.then(
+          (next) => {
+            if (!currentRead()) return;
+            l.busy = false;
+            setBusy(false);
+            setAccess(next);
+            setError("");
+            setErrorScope("main");
+            setRetrying(false);
+          },
+          (e) => {
+            if (!currentRead()) return;
+            const msg = isGroupAccessConflict(e)
+              ? t("settings-feishubot.group_access_conflict")
+              : t("settings-feishubot.group_access_save_failed", { error: errorText(e) });
+            setError(msg);
+            setErrorScope("main");
+            toast(msg, "error");
+            runRead(true, 2, true, true);
+          },
+        );
+      } else {
+        l.busy = false;
+        setBusy(false);
+        void pending.promise.then(() => undefined, () => undefined).then(() => {
+          if (currentRead()) runRead(true);
+        });
+      }
+    } else {
+      l.busy = false;
+      setBusy(false);
+      runRead(attempt > 0);
+    }
+
     return () => {
-      live = false;
+      l.live = false;
+      l.reqSeq += 1;
+      l.busy = false;
     };
   }, [client, paired, pairedAt, attempt]);
 
-  const reload = useCallback(async () => {
-    try {
-      setAccess(await groupAccess(client, true));
-    } catch (e) {
-      const msg = t("settings-feishubot.group_access_load_failed", { error: errorText(e) });
-      setError(msg);
-      setErrorScope("main");
-      toast(msg, "error");
+  const reload = useCallback(async (scopeSeq: number, targetClient: ScopedAssistantClient) => {
+    const l = life.current;
+    const reqSeq = ++l.reqSeq;
+    const currentReload = () => l.live && l.scopeSeq === scopeSeq && l.reqSeq === reqSeq;
+    for (let tries = 0; tries < 3; tries += 1) {
+      try {
+        const next = await groupAccess(targetClient, true);
+        if (currentReload()) setAccess(next);
+        return;
+      } catch (e) {
+        if (!currentReload()) return;
+        if (isAbortError(e) && tries < 2) continue;
+        const msg = t("settings-feishubot.group_access_load_failed", { error: errorText(e) });
+        setError(msg);
+        setErrorScope("main");
+        toast(msg, "error");
+        return;
+      }
     }
-  }, [client]);
+  }, []);
 
   // Every change is read-modify-write of the whole policy at the revision on screen; a stale revision reloads once.
   const save: Save = async (change, scope = "main") => {
-    if (!access || busy) return false;
+    const l = life.current;
+    const key = client.key;
+    if (!access || l.busy || pendingSaves.has(key) || !l.live || l.client !== client || l.paired !== paired || l.pairedAt !== pairedAt) {
+      return false;
+    }
+    const scopeSeq = l.scopeSeq;
+    const reqSeq = ++l.reqSeq;
+    const targetClient = client;
+    const stillCurrent = () => l.live && l.scopeSeq === scopeSeq;
+    l.busy = true;
     setBusy(true);
+    let entry: PendingGroupSave | undefined;
     try {
-      const next = await updateGroupAccess(access.revision, usableTools(change(access.policy), access.available_tools), client);
+      const promise = updateGroupAccess(access.revision, usableTools(change(access.policy), access.available_tools), targetClient);
+      entry = { pairedAt, promise, scope };
+      pendingSaves.set(key, entry);
+      const next = await promise;
+      if (pendingSaves.get(key) === entry) pendingSaves.delete(key);
+      if (!stillCurrent() || l.reqSeq !== reqSeq) return false;
       setAccess(next);
       setError("");
       setErrorScope("main");
       return true;
     } catch (e) {
+      if (entry && pendingSaves.get(key) === entry) pendingSaves.delete(key);
+      if (!stillCurrent()) return false;
       const msg = isGroupAccessConflict(e)
         ? t("settings-feishubot.group_access_conflict")
         : t("settings-feishubot.group_access_save_failed", { error: errorText(e) });
       setError(msg);
       setErrorScope(scope);
       toast(msg, "error");
-      if (isGroupAccessConflict(e)) await reload();
+      if (isGroupAccessConflict(e)) await reload(scopeSeq, targetClient);
       return false;
     } finally {
-      setBusy(false);
+      if (entry && pendingSaves.get(key) === entry) pendingSaves.delete(key);
+      if (stillCurrent()) {
+        l.busy = false;
+        setBusy(false);
+      }
     }
   };
 
   if (!paired || !access?.paired) {
     return paired && error ? (
-      <IntegrationReadProblem title={t("settings-feishubot.group_access_title")} text={error} busy={retrying} retry={() => {
+      <IntegrationReadProblem title={t("settings-feishubot.group_access_title")} text={error} busy={retrying || busy} retry={() => {
         setRetrying(true);
         setAttempt((next) => next + 1);
       }} />

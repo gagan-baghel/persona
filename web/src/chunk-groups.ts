@@ -51,6 +51,8 @@ export interface ChunkPlan {
   standalone: ReadonlySet<string>;
   /** The lazy Mermaid package entry. Its dynamically imported diagram types stay independent. */
   mermaid?: string;
+  /** Readable chunk names for modules shared by several lazy chunks (module ids: forward slashes on every platform). */
+  named?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Each module's group under `plan` in one graph: "entry-shared", "entry-first", "app-first", "idle-<n>",
@@ -77,6 +79,10 @@ export function groupOf(plan: ChunkPlan, graph: ModuleGraph): Map<string, string
   [...plan.idle].sort().forEach((root, i) => {
     for (const id of closure(graph, [root], before)) if (!out.has(id)) out.set(id, `idle-${i}`);
   });
+
+  for (const [group, ids] of Object.entries(plan.named ?? {})) {
+    for (const id of ids) if (graph.getModuleInfo(id) && !out.has(id)) out.set(id, group);
+  }
 
   const mermaid = plan.mermaid;
   if (mermaid) {

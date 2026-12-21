@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/testhome"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
@@ -18,6 +20,13 @@ import (
 // are: nothing here may write the default ~/.persona. Each test gets the root package's five minutes, so a test that
 // moved here from the root still fails by name when it hangs.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == knowledgeuihost.ModuleID {
+		run, ok := builtinext.LookupProgram(knowledgeuihost.ModuleID)
+		if !ok || run(context.Background(), "test") != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	testkit.LimitEachTest(5 * time.Minute) // a hung test fails by name, not the run at -timeout (#24464)
 	os.Exit(testhome.Main(func() int { return dbtest.Main(m) }))
 }

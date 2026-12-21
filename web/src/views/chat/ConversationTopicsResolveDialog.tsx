@@ -36,7 +36,7 @@ export default function ConversationTopicsResolveDialog({ open, onClose, topicTi
       }
     >
       <div data-testid="topics-resolve-dialog" className="flex flex-col gap-2">
-        <p className="text-sm font-medium text-ink">{topicTitle}</p>
+        <p className="text-meta font-medium text-ink">{topicTitle}</p>
         <label className="flex flex-col gap-1 text-xs text-ink-2">
           <span>{t("conversation-topics.resolve_note_label")}</span>
           <textarea

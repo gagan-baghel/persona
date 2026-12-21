@@ -13,48 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestSpoolKeepsOrderBoundsAndPersists(t *testing.T) {
-	defer func(n, b int) { spoolMost, spoolBytesMost = n, b }(spoolMost, spoolBytesMost)
-	spoolMost = 3
-	path := filepath.Join(t.TempDir(), spoolFile)
-	sp := openSpool(path)
-	for i := range 5 {
-		dropped, err := sp.add(spoolEntry{ID: string(rune('a' + i)), At: time.Now(), Kind: "hook"})
-		if want := min(1, max(0, i-2)); err != nil || dropped != want {
-			t.Fatalf("add %d: dropped %d %v", i, dropped, err)
-		}
-	}
-	var ids []string
-	for _, e := range openSpool(path).load() { // a new process reads what the last one kept
-		ids = append(ids, e.ID)
-	}
-	if strings.Join(ids, "") != "cde" {
-		t.Fatalf("kept %v, want the 3 newest in order", ids)
-	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("spool file: %v %v", fi, err)
-	}
-	spoolBytesMost = 400
-	big := sockRequest{Kind: "hook", Input: json.RawMessage(`"` + strings.Repeat("x", 150) + `"`)}
-	_, _ = sp.add(spoolEntry{ID: "f", Kind: "hook", Request: big})
-	_, _ = sp.add(spoolEntry{ID: "g", Kind: "hook", Request: big})
-	if got := sp.load(); len(got) == 0 || got[len(got)-1].ID != "g" {
-		t.Fatalf("by size: %+v", got)
-	}
-	for _, e := range sp.load() {
-		_ = sp.remove(e.ID)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("an empty spool leaves no file: %v", err)
-	}
-}
-
 func hookReq(event, tool string, mod func(*sockRequest)) sockRequest {
-	b, _ := json.Marshal(map[string]any{"hook_event_name": event, "session_id": reportSession, "tool_name": tool, "cwd": "/work/project"})
+	b, _ := json.Marshal(hookInput{HookEventName: event, SessionID: reportSession, ToolName: tool, Cwd: "/work/project"})
 	r := sockRequest{Kind: "hook", Input: b, Pane: "w1:p1", Attempt: "att-" + event + tool}
 	if mod != nil {
 		mod(&r)
@@ -63,8 +28,8 @@ func hookReq(event, tool string, mod func(*sockRequest)) sockRequest {
 }
 
 func TestStandbyAnswers(t *testing.T) {
-	path := filepath.Join(t.TempDir(), spoolFile)
-	sb := newStandby(openSpool(path), t.Logf)
+	path := filepath.Join(t.TempDir(), hooks.SpoolFile)
+	sb := newStandby(hooks.OpenSpool(path), t.Logf)
 	now := time.Now()
 	sb.now = func() time.Time { return now }
 	sb.healthy = now
@@ -125,7 +90,7 @@ func TestStandbyAnswers(t *testing.T) {
 	}
 
 	var kept []string
-	for _, e := range sb.sp.load() {
+	for _, e := range sb.sp.Load() {
 		var in hookInput
 		_ = json.Unmarshal(e.Request.Input, &in)
 		kept = append(kept, e.Kind+":"+in.HookEventName+in.ToolName)
@@ -156,7 +121,7 @@ func TestStandbyOnTheSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tr.Close()
-	sb := newStandby(openSpool(SpoolPath()), t.Logf)
+	sb := newStandby(hooks.OpenSpool(hooks.SpoolPath()), t.Logf)
 	rh := NewRuntimeHost("test", config.DataDir, config.RuntimePath)
 	_, stop := tr.sockets.startLocal(ctx, config, rh, sb, t.Logf)
 	defer stop()
@@ -170,7 +135,7 @@ func TestStandbyOnTheSocket(t *testing.T) {
 	if out := nodeclient.Hook(ctx, hookReq("Stop", "", nil).Input, "w1:p1"); out != nil {
 		t.Fatalf("a Stop printed %s", out)
 	}
-	if n := len(openSpool(SpoolPath()).load()); n != 2 {
+	if n := len(hooks.OpenSpool(hooks.SpoolPath()).Load()); n != 2 {
 		t.Fatalf("spooled %d, want the notification and the Stop", n)
 	}
 
@@ -234,17 +199,17 @@ func TestReplayHandsTheManagerWhatStandbyTookInOrderOnce(t *testing.T) {
 	n.logger = log.New(io.Discard, "", 0)
 	n.panes = map[string]string{}
 	rec := newReplayHub(t, n)
-	sp := openSpool(filepath.Join(t.TempDir(), spoolFile))
+	sp := hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
 	at := time.Now().Add(-time.Minute)
 	add := func(kind string, req sockRequest, at time.Time) {
-		if _, err := sp.add(spoolEntry{ID: newUUID(), At: at, Kind: kind, Request: req}); err != nil {
+		if _, err := sp.Add(hooks.NewEntry(newUUID(), at, kind, req)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	add("hook", hookReq("UserPromptSubmit", "", nil), at)
 	add("notify", sockRequest{Kind: "notify", Input: json.RawMessage(`{"title":"tests passed"}`)}, at)
 	add("hook", hookReq("Stop", "", nil), at)
-	add("hook", hookReq("Stop", "", nil), time.Now().Add(-spoolMaxAge-time.Hour)) // too old: dropped
+	add("hook", hookReq("Stop", "", nil), time.Now().Add(-hooks.SpoolMaxAge-time.Hour)) // too old: dropped
 
 	n.replayed, n.stateReady = make(chan struct{}), make(chan struct{})
 	close(n.stateReady)
@@ -271,7 +236,7 @@ func TestReplayHandsTheManagerWhatStandbyTookInOrderOnce(t *testing.T) {
 			t.Fatalf("spool ids %v: each once, never empty", ids)
 		}
 	}
-	if left := sp.load(); len(left) != 0 {
+	if left := sp.Load(); len(left) != 0 {
 		t.Fatalf("left in the spool: %+v", left)
 	}
 	n.replayed = make(chan struct{})
@@ -283,36 +248,6 @@ func TestReplayHandsTheManagerWhatStandbyTookInOrderOnce(t *testing.T) {
 	rec.mu.Unlock()
 }
 
-// Standby appends to the spool, and a replay takes what it handed over out of the file spoolRemoveEvery entries at a
-// time and once at the end: neither rewrites the whole file for every entry.
-func TestSpoolWritesInBatches(t *testing.T) {
-	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
-	n.panes = map[string]string{}
-	rec := newReplayHub(t, n)
-	sp := openSpool(filepath.Join(t.TempDir(), spoolFile))
-	const kept = 150
-	for range kept {
-		if _, err := sp.add(spoolEntry{ID: newUUID(), At: time.Now(), Kind: "hook", Request: hookReq("Stop", "", nil)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if sp.rewrites != 1 {
-		t.Fatalf("filling the spool rewrote it %d times, want 1 (the first add makes the file, the rest append)", sp.rewrites)
-	}
-	sp.rewrites = 0
-	n.replayed, n.stateReady = make(chan struct{}), make(chan struct{})
-	close(n.stateReady)
-	n.replaySpool(context.Background(), sp)
-	if want := (kept + spoolRemoveEvery - 1) / spoolRemoveEvery; sp.rewrites != want {
-		t.Fatalf("the replay rewrote the spool %d times, want %d", sp.rewrites, want)
-	}
-	if left := sp.load(); len(left) != 0 {
-		t.Fatalf("%d left in the spool", len(left))
-	}
-	waitFor(t, "the replay to arrive", func() bool { rec.mu.Lock(); defer rec.mu.Unlock(); return len(rec.got) == kept })
-}
-
 // A replay cut short (the connection ended) still takes out what it handed over before it returns: the next one sends
 // none of it again, and has the rest in order.
 func TestReplayCutShortTakesOutWhatItHandedOver(t *testing.T) {
@@ -320,11 +255,11 @@ func TestReplayCutShortTakesOutWhatItHandedOver(t *testing.T) {
 	n.logger = log.New(io.Discard, "", 0)
 	n.panes = map[string]string{}
 	rec := newReplayHub(t, n)
-	sp := openSpool(filepath.Join(t.TempDir(), spoolFile))
+	sp := hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
 	var ids []string
 	for range 200 {
-		e := spoolEntry{ID: newUUID(), At: time.Now(), Kind: "hook", Request: hookReq("Stop", "", nil)}
-		if _, err := sp.add(e); err != nil {
+		e := hooks.NewEntry(newUUID(), time.Now(), "hook", hookReq("Stop", "", nil))
+		if _, err := sp.Add(e); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, e.ID)
@@ -333,7 +268,7 @@ func TestReplayCutShortTakesOutWhatItHandedOver(t *testing.T) {
 	defer cancel()
 	rec.mu.Lock()
 	rec.onGot = func(count int) {
-		if count == spoolRemoveEvery+6 {
+		if count == hooks.SpoolRemoveEvery+6 {
 			cancel()
 		}
 	}
@@ -341,7 +276,7 @@ func TestReplayCutShortTakesOutWhatItHandedOver(t *testing.T) {
 	n.replayed, n.stateReady = make(chan struct{}), make(chan struct{})
 	close(n.stateReady)
 	n.replaySpool(ctx, sp)
-	left := sp.load()
+	left := sp.Load()
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if len(left) == 0 || len(left) > len(ids)-len(rec.got) {
@@ -353,72 +288,6 @@ func TestReplayCutShortTakesOutWhatItHandedOver(t *testing.T) {
 		}
 		if rec.ids[e.ID] > 0 {
 			t.Fatalf("%s is still kept, though the manager got it", e.ID)
-		}
-	}
-}
-
-// A torn last line (a crash in an append) makes the next add rewrite the file, which leaves the torn line out.
-func TestSpoolAddAfterATornLine(t *testing.T) {
-	path := filepath.Join(t.TempDir(), spoolFile)
-	sp := openSpool(path)
-	if _, err := sp.add(spoolEntry{ID: "a", Kind: "hook"}); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = f.WriteString(`{"id":"b","ki`)
-	_ = f.Close()
-	if _, err := sp.add(spoolEntry{ID: "c", Kind: "hook"}); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(path)
-	if lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"); len(lines) != 2 || !strings.Contains(lines[0], `"a"`) || !strings.Contains(lines[1], `"c"`) {
-		t.Fatalf("spool file %q, want the entries a and c, one per line", b)
-	}
-}
-
-func TestSpoolFaults(t *testing.T) {
-	// 1. Truncated lines and invalid JSON
-	dir := t.TempDir()
-	path := filepath.Join(dir, spoolFile)
-	corruptContent := strings.Join([]string{
-		`{"id":"e1","kind":"notify"}`,
-		`{"id":"e2", truncated`,
-		`not-even-json`,
-		`{"id":"e3","kind":"notify"}`,
-	}, "\n")
-	if err := os.WriteFile(path, []byte(corruptContent), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var logs []string
-	sp := openSpool(path)
-	sp.logf = func(format string, args ...any) {
-		logs = append(logs, strings.TrimSpace(format))
-	}
-	entries, _, err := sp.loadLocked()
-	if err != nil {
-		t.Fatalf("loadLocked: %v", err)
-	}
-	if len(entries) != 2 || entries[0].ID != "e1" || entries[1].ID != "e3" {
-		t.Fatalf("entries = %+v, want e1 and e3", entries)
-	}
-	if len(logs) == 0 {
-		t.Fatal("expected bad lines to be logged")
-	}
-
-	// 2. Unreadable / permission denied file
-	if os.Getuid() != 0 { // skip if running as root
-		unreadable := filepath.Join(dir, "unreadable.jsonl")
-		if err := os.WriteFile(unreadable, []byte(`{"id":"e1"}`), 0o000); err != nil {
-			t.Fatal(err)
-		}
-		spUnreadable := openSpool(unreadable)
-		_, _, err = spUnreadable.loadLocked()
-		if err == nil {
-			t.Fatal("expected permission error on unreadable file, got nil")
 		}
 	}
 }

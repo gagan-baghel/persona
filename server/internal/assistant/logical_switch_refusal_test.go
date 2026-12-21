@@ -14,66 +14,51 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// switchRaceStore is a logical store whose epoch lock can lose to a switch: races times, the switch activates (the
-// epoch moves on) between a send's read and its lock; busy, the switch holds the lock for every send.
-type switchRaceStore struct {
-	*logicalHistoryMemStore
+// switchRace is how a logical store's epoch lock loses to a switch: races times, the switch activates (the epoch
+// moves on) between a send's read and its lock; busy, the switch holds the lock for every send.
+type switchRace struct {
 	races int
 	busy  bool
 	locks int
 }
 
-func (st *switchRaceStore) race() error {
-	st.lmu.Lock()
-	defer st.lmu.Unlock()
-	st.locks++
-	if st.busy {
-		return db.ErrConversationSwitchBusy
-	}
-	if st.races > 0 {
-		st.races--
-		st.logical[0].Epoch++
-		return db.ErrConversationEpoch
-	}
-	return nil
-}
-
-func (st *switchRaceStore) AcquireConversationLease(ctx context.Context, req db.ConversationLeaseRequest) (*db.ConversationLease, *db.LogicalConversation, error) {
-	if err := st.race(); err != nil {
-		return nil, nil, err
-	}
-	return st.logicalHistoryMemStore.AcquireConversationLease(ctx, req)
-}
-
-func (st *switchRaceStore) CheckConversationEpoch(ctx context.Context, machine, session string, epoch int64) (*db.LogicalConversation, error) {
-	if err := st.race(); err != nil {
-		return nil, err
-	}
-	return st.logicalHistoryMemStore.CheckConversationEpoch(ctx, machine, session, epoch)
-}
-
-func switchRaceFixture(t *testing.T, op *db.ConversationSwitch) (*Service, *fakeHub, *switchRaceStore) {
+func switchRaceFixture(t *testing.T, op *db.ConversationSwitch) (*Service, *fakeHub, *switchRace) {
 	t.Helper()
 	seg := placeholderSegment("seg-1", 1, "server", "switch-chat", "codex", "active")
 	seg.Launcher, seg.SourceHistory = "fake-source", "h-switch-1"
-	st := &switchRaceStore{logicalHistoryMemStore: newLogicalHistoryMemStore(db.LogicalConversation{
+	st := newLogicalHistoryMemStore(db.LogicalConversation{
 		MachineID: "server", SessionID: "switch-chat", Epoch: 1, History: "logical-switch", Revision: 1,
-		Segments: []conversationlog.Segment{seg}, Switch: op,
-	})}
+		Segments: []logwire.Segment{seg}, Switch: op,
+	})
+	race := &switchRace{}
+	st.epochRace = func() error {
+		st.lmu.Lock()
+		defer st.lmu.Unlock()
+		race.locks++
+		if race.busy {
+			return db.ErrConversationSwitchBusy
+		}
+		if race.races > 0 {
+			race.races--
+			st.logical[0].Epoch++
+			return db.ErrConversationEpoch
+		}
+		return nil
+	}
 	s, f := newQuietServiceOn(t, st)
 	f.mu.Lock()
 	f.known["switch-chat"] = true
 	f.mu.Unlock()
 	f.setSessions("server", proto.Session{SessionID: "switch-chat", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Rev: 1})
 	f.answerNode("assistant.segment.restore", func(string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil })
-	return s, f, st
+	return s, f, race
 }
 
 func switchRaceSend(t *testing.T, s *Service) (json.RawMessage, error) {

@@ -23,10 +23,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The schedule's side of the root package (#23799): what the scheduler reads of the rest of the assistant, as
-// methods whose words the schedule can name on its own. Each is a read of a book the root keeps (the fleet's cards,
-// the manager's questions, the settings, the pages, the plan tasks' trust, the sends a person made) or a write the root
-// does for it (a notice kept for a supervisor, a push recorded in the notification log).
+// The scheduler reaches the rest of the assistant through its Host (#23799). The root pairs data from sibling
+// components, such as a workout report and the Health conversation for the day the workout started.
 
 // schedule is the Service's schedule component (internal/assistant/schedule). A Service gets it at its first use, a
 // Service a test builds as a literal too, with the empty books the Service's own fields had before the move (#23799).
@@ -38,7 +36,8 @@ func (s *Service) schedule() *schedule.Component {
 	c.SetParkWake(s.listParkWakeOns, s.applyParkWakeOn)
 	c.SetFleetAutonomy(
 		func(ctx context.Context, callerMachine, callerSession, targetMachine string) bool {
-			return s.internalFleetAutonomyCallerOK(ctx, callerMachine, callerSession) && s.confirmedFleetMachine(ctx, targetMachine)
+			_, historyOK := s.fleetStore().(resolvedInteractionInserter)
+			return historyOK && s.trustedInternalCaller(ctx, callerMachine, callerSession) && s.confirmedFleetMachine(ctx, targetMachine)
 		},
 		func(ctx context.Context, machine, session, toolName, op, setting, summary string, before, after json.RawMessage, restoreTool string, restoreArgs json.RawMessage, save func(context.Context) error) error {
 			return s.auditFleetAutonomy(ctx, machine, session, toolName, op, setting, summary, before, after, restoreTool, restoreArgs, proto.DecisionDirection, save)
@@ -99,7 +98,7 @@ func (h scheduleHost) DefaultPermissionMode(ctx context.Context) string {
 }
 
 func (h scheduleHost) DirectionClearInProgress(ctx context.Context, machine string, id string) bool {
-	return h.s.directionClearInProgress(ctx, machine, id)
+	return h.s.logicalHistory().DirectionClearInProgress(ctx, machine, id)
 }
 
 func (h scheduleHost) DirectionTaskPrompt(ctx context.Context, t schedule.Task, due time.Time, now time.Time, loc *time.Location, manual bool, kb bool) string {
@@ -148,18 +147,30 @@ func (h scheduleHost) KeepNoticeLater(to string, src string, title string, text 
 	return h.s.keepNoticeLater(to, src, title, text)
 }
 
-func (h scheduleHost) KeepTrainingChat(ctx context.Context, day string, ref SessionRef, replace bool) {
-	h.s.healthTell().KeepTrainingChat(ctx, day, ref, replace)
-}
-
 func (h scheduleHost) KeepWorkoutReceipt(ctx context.Context, t schedule.Task) error {
 	return h.s.workouts().KeepReceipt(ctx, t)
 }
 
 func (h scheduleHost) KnownMain(ctx context.Context) (string, bool) { return h.s.knownMain(ctx) }
 
+func (h scheduleHost) SchedulesPaused(ctx context.Context) bool {
+	v, _ := h.s.settingsLastGood(ctx)
+	return schedulesPausedOf(v)
+}
+
 func (h scheduleHost) LastTurnItems(ctx context.Context, machine string, sid string) ([]proto.Item, bool) {
 	return h.s.lastTurnItems(ctx, machine, sid)
+}
+
+func (h scheduleHost) PageRoutineRunEvidence(ctx context.Context, task schedule.Task, run schedule.ScheduleRun) (string, db.AssistantPageWriter, time.Time, int64) {
+	run.MachineID = h.s.canonical(run.MachineID)
+	task.RunMachineID = h.s.canonical(task.RunMachineID)
+	return h.s.schedule().PageRoutineRunEvidence(ctx, task, run)
+}
+
+func (h scheduleHost) PageRoutineRunStore() schedule.PageRoutineRunStore {
+	store, _ := h.s.viewsComp().PageStore()
+	return store
 }
 
 func (h scheduleHost) LoadWork(ctx context.Context) bool { return h.s.loadWork(ctx) }
@@ -208,11 +219,17 @@ func (h scheduleHost) OwnQuestionOut(machine string, id string) bool {
 
 func (h scheduleHost) OwnerHold(now time.Time) func(schedule.Task, time.Time) time.Duration {
 	present := h.s.ownersPresent(now)
-	return func(task schedule.Task, due time.Time) time.Duration { return runHold(present, task, due, now) }
+	limits := h.s.relays.timings()
+	return func(task schedule.Task, due time.Time) time.Duration { return limits.runHold(present, task, due, now) }
 }
 
 func (h scheduleHost) PrepareSpace(ctx context.Context, machine string, space string) (string, error) {
 	return h.s.prepareSpace(ctx, machine, space)
+}
+
+func (h scheduleHost) PrepareWorkoutRun(ctx context.Context, t schedule.Task) (schedule.Task, schedule.WorkoutRouting, error) {
+	t, day := h.s.workouts().PromptNow(ctx, t)
+	return h.s.healthTell().RouteWorkout(ctx, t, day)
 }
 
 func (h scheduleHost) PublishSessions(machine string) { h.s.publishSessions(machine) }
@@ -241,9 +258,17 @@ func (h scheduleHost) ScheduleConclusionRelay(ctx context.Context) (string, *boo
 	v, _ := h.s.settingsLastGood(ctx) // not settings: its hello would ask the nodes after every run
 	return v.OrchestrationPolicy, v.ScheduleConclusionRelay
 }
+func (h scheduleHost) MainBackgroundToNotifications(ctx context.Context) bool {
+	v, _ := h.s.settingsLastGood(ctx)
+	return v.mainBackgroundToNotifications()
+}
 
 func (h scheduleHost) ConversationLink(ctx context.Context, machine, sid string) (string, string) {
 	return h.s.openLink(ctx, machine, sid)
+}
+
+func (h scheduleHost) KeepConclusionLater(to, src, title, text, onceID string) (int, bool) {
+	return h.s.keepRelayLater(to, relayMsg{From: src, FromTitle: title, Tool: src, Text: text, OnceID: onceID, At: time.Now().UTC()})
 }
 
 func (h scheduleHost) ScheduleLauncherFallback(ctx context.Context) (string, *bool) {
@@ -300,12 +325,17 @@ func (h scheduleHost) SpaceCwd(ctx context.Context, d Device, space string) stri
 	return h.s.spaceCwd(ctx, d, space)
 }
 
-func (h scheduleHost) SpaceTracked(ctx context.Context, space string) bool {
-	return h.s.spaceTracked(ctx, space)
+func (h scheduleHost) CheckSpaceTaskCwd(ctx context.Context, machine, space, cwd string) error {
+	return h.s.checkSpaceTaskCwd(ctx, machine, space, cwd)
 }
 
 func (h scheduleHost) StartTaskConversation(ctx context.Context, t schedule.Task, text string, ex schedule.TaskExecution, newSessionID string) (proto.Session, error) {
 	return h.s.startTaskConversation(ctx, t, text, ex, newSessionID)
+}
+
+// PageRoutineRunRecorded finalizes a pending startup grant after the initial durable run record exists.
+func (h scheduleHost) PageRoutineRunRecorded(ctx context.Context, routine, runID, machine, session string) {
+	h.s.pageRoutineRunRecorded(ctx, routine, runID, machine, session)
 }
 
 func (h scheduleHost) StoreInstalled() bool { return h.s.storeInstalled() }
@@ -321,12 +351,8 @@ func (h scheduleHost) TaskOwnOrigin(ctx context.Context, t schedule.Task) bool {
 	return h.s.taskOwnOrigin(ctx, t)
 }
 
-func (h scheduleHost) TitleFixed(machine string, id string, started time.Time, kind string, topic string) {
-	h.s.titleFixed(machine, id, started, kind, topic)
-}
-
-func (h scheduleHost) TrainingChat(ctx context.Context, day string) (SessionRef, bool) {
-	return h.s.healthTell().TrainingChat(ctx, day)
+func (h scheduleHost) TitleFixed(machine, id string, started time.Time, topic string) {
+	h.s.titleFixed(machine, id, started, titleTask, topic)
 }
 
 func (h scheduleHost) TransientTriageOn(ctx context.Context) bool { return h.s.transientTriageOn(ctx) }
@@ -351,43 +377,26 @@ func (h scheduleHost) WaitPreparedCard(ctx context.Context, ix proto.Interaction
 
 func (h scheduleHost) WorkEntry(k [2]string) (db.SessionWork, bool) { return h.s.workEntry(k) }
 
-func (h scheduleHost) WorkoutPromptNow(ctx context.Context, t schedule.Task) (schedule.Task, string) {
-	return h.s.workouts().PromptNow(ctx, t)
-}
-
 // The root's rules and shared constants the schedule asks for (schedule.map's c.host ident lines).
 func (scheduleHost) AgentState(sess proto.Session, seenAt time.Time) string {
 	return agentState(sess, seenAt)
 }
-func (scheduleHost) DecorateLimit(sess *proto.Session) { decorateLimit(sess) }
-func (scheduleHost) LimitContinueAt(reset, now time.Time) time.Time {
-	return limitContinueAt(reset, now)
-}
 func (scheduleHost) ListScopeIncludes(scope spaceprofile.ListScope, raw string) bool {
 	return listScopeIncludes(scope, raw)
 }
-func (scheduleHost) LogicalDeliveryState(row proto.Session) string { return logicalDeliveryState(row) }
-func (scheduleHost) NewGuestSessionID() string                     { return newGuestSessionID() }
+func (scheduleHost) NewGuestSessionID() string { return newGuestSessionID() }
 func (scheduleHost) NextFanoutSlot(actual map[string]time.Time, waits []schedule.DelayedWait, sender, excludeID string, beforeAt, now time.Time) time.Time {
 	return nextFanoutSlot(actual, waits, sender, excludeID, beforeAt, now)
 }
-func (scheduleHost) ProviderRecoveryAt(raw, decorated proto.Session, text string, anchor, now time.Time) (time.Time, bool) {
-	return providerRecoveryAt(raw, decorated, text, anchor, now)
-}
 func (scheduleHost) SameTurn(c proto.Session, turnAt time.Time) bool { return sameTurn(c, turnAt) }
 func (scheduleHost) SendUnknown(err error) bool                      { return sendUnknown(err) }
-func (scheduleHost) SessionTurnErrorCode(c proto.Session) string     { return sessionTurnErrorCode(c) }
-func (scheduleHost) SignedOut(c proto.Session) bool                  { return signedOut(c) }
 func (scheduleHost) StateWithBackground(host string, sess proto.Session) (string, bool) {
 	return stateWithBackground(host, sess)
 }
-func (scheduleHost) TurnErrorCode(text string) string        { return turnErrorCode(text) }
-func (scheduleHost) TurnErrorTransient(c proto.Session) bool { return turnErrorTransient(c) }
 func (scheduleHost) WithTaskViewMemo(ctx context.Context) context.Context {
 	return withTaskViewMemo(ctx)
 }
 func (scheduleHost) SettingCardWait() time.Duration { return settingCardWait }
-func (scheduleHost) TitleTask() string              { return titleTask }
 func (scheduleHost) ErrNotReady() error             { return errNotReady }
 
 // managerCardsOf is how many cards the fleet holds for machine's session id; only is false when one of them is not a
@@ -488,7 +497,7 @@ func (s *Service) knownMain(ctx context.Context) (string, bool) {
 func taskStartParams(t schedule.Task, text string, ex schedule.TaskExecution) startParams {
 	return startParams{modelSource: modelhttp.Source{Role: "routine", Todo: t.TodoID, Routine: t.ID}, Text: text, Source: schedule.TaskMessageSource(t), PermissionMode: t.PermissionMode,
 		Purpose: "task." + t.ID, Space: t.Space, Origin: OriginTask, OriginRef: t.ID, MachineID: ex.MachineID, Cwd: ex.Cwd,
-		TaskExecution: true, LegacyTaskExecution: ex.LegacyCompatible, PromptSelections: t.PromptSelections,
+		TaskExecution: true, LegacyTaskExecution: ex.LegacyCompatible, PromptSelections: t.PromptSelections, Visitor: t.Visitor,
 		TaskModel: &ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort, PermissionMode: ex.PermissionMode}}
 }
 
@@ -526,27 +535,23 @@ func (s *Service) startTaskConversation(ctx context.Context, t schedule.Task, te
 	if err != nil {
 		return sess, err
 	}
+	// A briefing can create its native thread before sending any input.
+	if sess.Agent == "codex" {
+		s.agentNaming().NameCodexTask(sess, t.Label(), t.Title != "", s.cachedSpaceBlocked(runSpace(sess)))
+	}
 	return s.seedTaskConversationPick(ctx, sess, t, ex), nil
 }
 
-// seedTaskConversationPick gives a new task conversation the task's own model as its initial model pick when the task
-// pins launcher / model / effort (a saved task model record) or runs a tier. The composer on every client reads the
-// conversation pick first, so it shows the model the task actually runs; a manual reply typed in the chat keeps it
-// through the normal pick path. The scheduled run itself still sends its explicit task binding on every round and is
-// unaffected by this pick. A task without its own binding keeps the #9296 rule (origin "task" follows Main chat),
-// and an existing pick is never overwritten (e.g. a reconciled start or an owner choice).
+// Seed a new task chat from what actually ran so the composer and manual replies agree.
+// The task's scheduled rounds keep their explicit binding. Never overwrite an existing pick.
 func (s *Service) seedTaskConversationPick(ctx context.Context, sess proto.Session, t schedule.Task, ex schedule.TaskExecution) proto.Session {
 	if sess.SessionID == "" || sess.MachineID == "" || sess.Launcher == "" || ex.Launcher == "" {
 		return sess
 	}
-	explicit := t.Tier != ""
-	if !explicit {
-		record, err := s.models().ModelRecord(ctx, "task."+t.ID)
-		if err != nil {
-			s.logf("task %s: read its model record before seeding the conversation pick: %v", t.ID, err)
-			return sess
-		}
-		explicit = record.Binding != (ModelBinding{})
+	explicit, err := s.schedule().HasOwnModel(ctx, t)
+	if err != nil {
+		s.logf("task %s: read its model record before seeding the conversation pick: %v", t.ID, err)
+		return sess
 	}
 	if !explicit {
 		return sess
@@ -621,12 +626,6 @@ func (s *Service) transientTriageOn(ctx context.Context) bool {
 	return s.triageSwitches(ctx).transientOn()
 }
 
-// spaceTracked: space is a space the tracks know.
-func (s *Service) spaceTracked(ctx context.Context, space string) bool {
-	_, ok := s.spaceTrack(ctx, space)
-	return ok
-}
-
 // exitRedact: text, leaving the assistant from conversation sid in space, must not show on the lock screen.
 func (s *Service) exitRedact(ctx context.Context, text, sid, space string) bool {
 	return s.exitPolicy(ctx, text, sid, space).Redact
@@ -652,10 +651,12 @@ func (s *Service) keepNoticeLater(to, src, title, text string) (int, bool) {
 	})
 }
 
-// pushRoutine pushes n, a scheduled task's notice from the card source src, and records it in the notification log
-// when the hub took it: the task, its run and the run's status, and its space (spaceKnown: told, not guessed).
+// pushRoutine sends and records the scheduled task's notice with its run and space.
 func (s *Service) pushRoutine(ctx context.Context, src string, n Notification, taskID, taskTitle, runID string,
 	runStatus assistantwire.NotificationRunStatus, space string, spaceKnown bool) error {
+	if n.RelatedKey == "" {
+		n.RelatedKey = "schedule:" + taskID + ":" + src + ":" + runID
+	}
 	res, err := s.pushResult(withCard(ctx, src), n)
 	if err == nil {
 		s.recordNotification(ctx, notificationEntry{

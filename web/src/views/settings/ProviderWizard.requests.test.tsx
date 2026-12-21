@@ -32,6 +32,7 @@ const a: ProviderView = { name: "provider-a", base_url: "https://a.example.com",
 const b: ProviderView = { name: "provider-b", base_url: "https://b.example.com", has_key: true, auth: "bearer" };
 let calls: Call[];
 let pending: Pending[];
+let deferSaves = false;
 let host: HTMLDivElement;
 let root: Root;
 let saved: () => void;
@@ -129,6 +130,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   calls = [];
   pending = [];
+  deferSaves = false;
   saved = vi.fn();
   Object.assign(getState(), { features: ["builtin_presets"] });
   resetReadiness();
@@ -136,6 +138,9 @@ beforeEach(() => {
     const call = { method: init?.method ?? "GET", path: String(url).split("?")[0]!, body: init?.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
     if (/\/launchers\/(discover|test)$/.test(call.path)) {
+      return new Promise<Response>((resolve, reject) => pending.push({ ...call, resolve: (value, status) => resolve(json(value, status)), reject }));
+    }
+    if (deferSaves && /\/launchers(?:\/[^/]+)?$/.test(call.path) && (call.method === "POST" || call.method === "PUT")) {
       return new Promise<Response>((resolve, reject) => pending.push({ ...call, resolve: (value, status) => resolve(json(value, status)), reject }));
     }
     return Promise.resolve(json(call.path.endsWith("/presets") ? { presets: [{ id: "example/preset", plugin: "example", name: "Synthetic provider", kind: "launcher", base_url: "https://preset.example.com", model: "preset-model" }] } : {}));
@@ -320,6 +325,46 @@ it.each(["discover", "test"] as const)("keeps the latest %s request's busy/resul
     click("settings-providerwizard.next");
     expect((await save()).body).toMatchObject({ model: "latest-model", models: [{ id: "latest-model" }] });
   }
+});
+
+describe("save dismissal", () => {
+  it.each(["cancel", "escape", "backdrop", "close button"] as const)("locks %s while a provider save is pending", async (how) => {
+    const editing = { ...a, model: "model-a", models: [{ id: "model-a" }] };
+    await draw(editing);
+    deferSaves = true;
+    click("common.save");
+    expect(pending).toHaveLength(1);
+    if (how === "cancel") {
+      expect(button("common.cancel").disabled).toBe(true);
+      click("common.cancel");
+    } else if (how === "escape") {
+      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    } else if (how === "backdrop") {
+      await act(async () => document.querySelector("[role=dialog]")!.parentElement!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    } else {
+      await act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="${t("ui-atoms.close")}"]`)!.click());
+    }
+    await flush();
+    expect(document.querySelector('[role="dialog"][aria-modal="true"]')).not.toBeNull();
+    expect(saved).not.toHaveBeenCalled();
+    await resolve(pending[0]!, { launcher: editing });
+    expect(saved).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
+  });
+
+  it("keeps the form and a clear error after a failed save, then allows closing", async () => {
+    const editing = { ...a, model: "model-a", models: [{ id: "model-a" }] };
+    await draw(editing);
+    deferSaves = true;
+    click("common.save");
+    await settle(pending[0]!, "http error");
+    expect(text()).toContain("Retired request failed");
+    expect(urlInput().value).toBe(a.base_url);
+    expect(document.querySelector('[role="dialog"][aria-modal="true"]')).not.toBeNull();
+    expect(button("common.cancel").disabled).toBe(false);
+    click("common.cancel");
+    expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
+  });
 });
 
 describe("connection test ownership", () => {

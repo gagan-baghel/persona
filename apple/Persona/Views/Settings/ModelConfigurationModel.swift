@@ -42,6 +42,8 @@ nonisolated enum ModelSettingsOwner: Equatable, Sendable {
 
     private(set) var purposes: [ModelPurpose] = []
     private(set) var providers: [ModelProvider] = []
+    private(set) var switchAllSupported = false
+    private(set) var overridesRevision: String? = nil
     private(set) var purpose: ModelPurpose?
     private(set) var loaded = false
     private(set) var loading = false
@@ -586,13 +588,16 @@ nonisolated enum ModelSettingsOwner: Equatable, Sendable {
                 accept(result)
                 loadedPurposeID = purposeID
             } else {
-                let result = try await api.modelConfiguration()
+                let result = try await api.modelConfiguration(view: "inheritance")
                 // A hub that lists the background supervisor's use is not asked for it again (#5806); one from before
                 // answers for it by its id only, and its row goes after the catalog as before.
                 var apart: ModelPurposeDetail?
                 if Self.asksApart(result.purposes) { apart = try? await api.modelPurpose(Self.supervise) }
                 purposes = Self.listing(result.purposes, apart: apart?.purpose)
                 providers = result.providers
+                let rev = Self.trim(result.overridesRevision)
+                overridesRevision = rev
+                switchAllSupported = result.switchAll == true && rev != nil
                 if !purposes.isEmpty && categories.isEmpty {
                     error = String(localized: "This hub doesn't support model configuration by category yet. Update the server first.")
                     return

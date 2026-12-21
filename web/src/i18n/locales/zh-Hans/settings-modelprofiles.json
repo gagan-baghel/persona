@@ -156,5 +156,7 @@
   "apply_pinned_notice": "以下用途已单独固定，切换方案时保持不变：{names}",
   "err_orchestrator_model": "「{where}」选择的模型需要支持分别指定规划模型与执行模型。",
   "err_orchestrator_role": "「{where}」的规划或执行模型「{model}」无效，或又包含一层分工。",
-  "search_profile_words": "模型方案 模型预设 模型档位启动预设"
+  "search_profile_words": "模型方案 模型预设 模型档位启动预设",
+  "channel_unavailable": "通道不可用",
+  "some_channels_unavailable": "部分预设不可用"
 }

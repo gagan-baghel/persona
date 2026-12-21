@@ -143,7 +143,7 @@ func (c *extensionClient) stream(ctx context.Context, path string, w io.Writer) 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	req.Header = managerconf.CLIHubHeaders(req.URL.Path, c.cfg.Token)
 	res, err := (&http.Client{Transport: &http.Transport{Proxy: nil, DialContext: managerconf.CLIDial}}).Do(req)
 	if err != nil {
 		return err

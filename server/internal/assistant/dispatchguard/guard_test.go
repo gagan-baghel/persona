@@ -67,6 +67,12 @@ func TestPromptTodoIDsUniqueAndBounded(t *testing.T) {
 func TestExecutingWithBackgroundWait(t *testing.T) {
 	wait := proto.Session{Status: proto.StatusIdle, BackgroundWaiting: true,
 		Background: []proto.BackgroundTask{{Kind: proto.BackgroundTaskKindShell}}}
+	daemon := proto.BackgroundTask{Kind: "monitor", Daemon: true}
+	only := proto.Session{Background: []proto.BackgroundTask{daemon}, BackgroundWaiting: true}
+	if Executing(only) || WaitingOnShell(only) {
+		t.Fatal("a daemon alone blocked parking or counted as waiting")
+	}
+	wait.Background = append(wait.Background, daemon)
 	projected := wait
 	projected.State, projected.BackgroundWorking = proto.StateWorking, true
 	if Executing(wait) || Executing(projected) {

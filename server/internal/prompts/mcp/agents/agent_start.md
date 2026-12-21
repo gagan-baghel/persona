@@ -1,16 +1,16 @@
-Start a development Agent with a directory and first prompt. Check machines_list. Returns the session ID. A failed launcher check may move the Agent and its home-relative path. The receipt names the machine. Claude-family launchers and Paseo Auto Accept use bypassPermissions. TRAE CLI takes model and effort overrides. Omp takes no effort.
+Start a dev Agent with cwd and prompt; returns session ID and machine. Launcher failure may relocate Agent and ~/ path. Caller ceiling and runtime limit permissions. Presets only pick launcher/model/effort/speed, never raise permissions.
 
-Send to the existing Agent, or replace it via task_plan `continues`. Separate work needs distinct_from. `todo_id` links a supervised task. A unique accessible `todo_…` in the prompt does the same.
+Reuse the Agent or replace via task_plan `continues`. Separate work needs distinct_from. Link supervised work by todo_id or one accessible todo_… in the prompt.
 
 {{if .CollaborationRoles}}Choose a worker role handle in `tier`, or omit it to use the default role. Persona tries its ordered fallbacks on the selected computer. Set `model`, `effort` or `speed` only for an explicit user request.{{else}}Pick `runtime`/`channel` with optional model, effort, speed, capability or `tier` shortcut; Persona resolves against that computer's catalog and refuses mismatches with alternatives.{{end}}
 
-For parallel work, worktree.branch has the machine engine create a visible checkout; never ask the Agent to run git worktree add. Existing branches are checked out, new ones start at the workspace HEAD, one checked out elsewhere is refused.
+Parallel work uses worktree.branch from workspace HEAD or a free branch. Never run git worktree add. Busy branches fail.
 
-Claude Code only: `secret_env` maps variable names to secret references (`op://vault/item/field`), never values. Values under 16 bytes are refused: put non-secrets (account names) in the prompt. The owner approves first. Only this Agent gets them, and the receipt lists grant status. Tell it the names, never ask it to print values.
+Claude Code: secret_env maps names to owner-approved references (op://vault/item/field), never values. Only this Agent gets them. Check receipt and never print them. Values under 16 bytes fail.
 
-Give `ultracode: true` for a large task spanning many files or needing several review angles. Claude Code runs substantial steps as a multi-agent workflow: slower and costlier; off for small work. Never write "ultracode" into the prompt instead. Requires Claude Code 2.1.284+ on a current node; otherwise it starts without it and says so. After confirmation, agents_list shows `ultracode=on`. If organization policy keeps the conversation read-only, the call is refused: do not retry.{{template "shared/mcp_language" .}}
+For large tasks set ultracode: true (costlier multi-agent work), never in the prompt. Requires Claude Code 2.1.284+ and node support. Check receipt or agents_list for fallback. Respect org readonly. Do not retry refusals.
 
-`wait_seconds` observes up to 50 seconds after dispatch and appends `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, with known input/session ids. It never answers questions, accepts tasks, resends or cancels work; normal supervision/`task_review` applies. Older nodes may time out instead of returning an unrelated reply.
+wait_seconds observes ≤50s after dispatch; inline observation JSON has known input/session IDs and completed (this input's reply), question (pending interaction_id), timeout/cancelled/unavailable/interrupted/failed. Never answers questions, accepts tasks, resends, or cancels. Normal task_review supervision applies. Older nodes time out (no unrelated reply).{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -20,6 +20,7 @@ Give `ultracode: true` for a large task spanning many files or needing several r
     "prompt"
   ],
   "properties": {
+    "read_scopes": {{template "shared/read_scopes_schema" .}},
     "distinct_from": {
       "type": "array",
       "items": {
@@ -108,6 +109,9 @@ Give `ultracode: true` for a large task spanning many files or needing several r
         }
       }
     },
+{{if .CollaborationRoles}}
+    "role_pipeline": {"type": "object", "description": "enabled, stages[{role,prompt}]"},
+{{end}}
     "tier": {
       "type": "string",
       "description": "{{if .CollaborationRoles}}{{if eq .Lang "ja"}}派遣する協力ロールのハンドル。省略すると既定のロールを使う。{{else if eq .Lang "en"}}Worker collaboration role handle. Omit to use the default role.{{else}}派发角色的句柄，省略时使用默认角色。{{end}}{{else}}preset shortcut; explicit launcher/model/effort/speed override{{end}}"

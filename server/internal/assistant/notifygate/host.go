@@ -2,9 +2,11 @@
 // may ring the phone when push grading is off (an owner decision, an owner-subscribed scheduled or watch task, a
 // one-time owner_quote verified against the owner's own recent words, an uncapped P0), the same gate under push
 // grading and attention mode for phone_notify, the conversations whose scheduled tasks are internal, the gate
-// arguments the phone's phone_notify schema gains and the answer a held phone_notify gives. It moved out of the root
-// package as one component (docs/server/architecture.md "The assistant root package"): it reaches the rest of the
-// assistant only through its Host, and the root reaches it only through its exported names.
+// arguments the phone's phone_notify schema gains and the answer a held phone_notify gives. It also holds what the
+// gate reads of the owner's quiet: the hub's low-distraction switch (push_quiet.go) and a track's push_cap
+// (track_attention.go), which the root applies to every push. It moved out of the root package as one component
+// (docs/server/architecture.md "The assistant root package"): it reaches the rest of the assistant only through its
+// Host, and the root reaches it only through its exported names.
 //
 //persona:layer application
 package notifygate
@@ -24,13 +26,10 @@ import (
 type Host interface {
 	platform.Base
 
-	// AnyTrackCapped says whether some track that is not archived caps its pushes below P0, so a call's track needs
-	// looking up at all.
-	AnyTrackCapped(ctx context.Context) bool
 	// AttentionNow is the owner's attention mode now.
 	AttentionNow(ctx context.Context) assistantwire.Attention
-	// CappedLevel is a push of kind at level held to a track's push_cap limit ("" for none).
-	CappedLevel(kind, level, limit string) string
+	// ConversationSpace is the space conversation id runs in ("" the assistant's own), and whether it could be told.
+	ConversationSpace(ctx context.Context, id string) (space string, known bool)
 	// InboxOrigin says whether conversation id on machine was opened for the Inbox's AI twin; known is false only
 	// while the conversations' origins cannot be read.
 	InboxOrigin(ctx context.Context, machine, id string) (inbox, known bool)
@@ -50,13 +49,15 @@ type Host interface {
 	// TaskOrigin is the scheduled task conversation session was opened for, when it was recorded on machine (or
 	// either machine is unknown); "" otherwise and while the origins cannot be read.
 	TaskOrigin(machine, session string) string
-	// TrackPushCap is the push_cap of the track conversation sid runs in; "" when it has none or cannot be told.
-	TrackPushCap(ctx context.Context, sid string) string
+	// Tracks are the registered tracks, archived ones included.
+	Tracks(ctx context.Context) []Track
 }
 
 // Component is the gate. It holds no state of its own, so the root makes one on each use.
 type Component struct {
 	host Host
+	// quiet is the low-distraction switch's override for tests, which the root's Service holds.
+	quiet *Quiet
 	// scheduledCard and ownerAskedCard are the card sources of a notice that rings as owner-subscribed: from a
 	// scheduled or watch task, and verified by an owner quote (the root's card_layers.go).
 	scheduledCard, ownerAskedCard string
@@ -64,9 +65,10 @@ type Component struct {
 	runLead time.Duration
 }
 
-// New is the gate on h. scheduledCard and ownerAskedCard are the card sources a notice the gate lets ring as
+// New is the gate on h. quiet is the low-distraction switch's override for tests, which must not be nil (the root
+// hands its Service's). scheduledCard and ownerAskedCard are the card sources a notice the gate lets ring as
 // owner-subscribed carries, from a scheduled or watch task and from a verified owner quote; runLead is how far a
 // recorded scheduled run may start after now and still count as the conversation's current round.
-func New(h Host, scheduledCard, ownerAskedCard string, runLead time.Duration) *Component {
-	return &Component{host: h, scheduledCard: scheduledCard, ownerAskedCard: ownerAskedCard, runLead: runLead}
+func New(h Host, quiet *Quiet, scheduledCard, ownerAskedCard string, runLead time.Duration) *Component {
+	return &Component{host: h, quiet: quiet, scheduledCard: scheduledCard, ownerAskedCard: ownerAskedCard, runLead: runLead}
 }

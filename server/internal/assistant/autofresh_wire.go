@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autofresh"
@@ -12,18 +11,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The idle fresh_segment rotation's side of the root package (internal/assistant/autofresh): the component on each use
-// and its Host, the policy it runs under, read from the owner's saved settings and the manager's own config
-// (auto_fresh_segment_settings.go, the ownconfig package), and the root's name for the loop service_run.go starts.
-
-// autoFresh is the idle fresh_segment rotation (internal/assistant/autofresh). It holds no state (its book is the
-// conversation switch book's Rotations), so each use makes it on the Service, a Service a test builds as a literal
-// too, and the Service gains no field.
+// Idle rotation and failed compactions share the switch book's Rotations.
+// The component can be rebuilt on each use, even on a Service created by a test.
 func (s *Service) autoFresh() *autofresh.Component { return autofresh.New(autofreshHost{s, s}) }
 
 // autoFreshSegmentLoop is the rotation's minute loop, which service_run.go starts.
@@ -78,11 +72,11 @@ func (h autofreshHost) ConversationSwitchBusy(machine string, id string, row pro
 func (h autofreshHost) Convswitch() *convswitch.Component { return h.s.convswitch() }
 
 func (h autofreshHost) ExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) models.ConversationExecution {
-	return conversationExecutionNow(machine, row, c)
+	return models.ExecutionNow(machine, row, c)
 }
 
 func (h autofreshHost) HasPendingMainInteraction(machine string, sid string) bool {
-	return h.s.hasPendingMainInteraction(machine, sid)
+	return h.s.autoCompact().HasPendingInteraction(machine, sid)
 }
 
 func (autofreshHost) HistoryTimeout() time.Duration { return historyTimeout }
@@ -93,8 +87,8 @@ func (h autofreshHost) IsGuest(ctx context.Context, machine string, session stri
 
 func (h autofreshHost) IsStopping() bool { return h.s.isStopping() }
 
-func (h autofreshHost) IsZeroTurnPreparedSegment(ctx context.Context, c *db.LogicalConversation, seg conversationlog.Segment) bool {
-	return h.s.isZeroTurnPreparedSegment(ctx, c, seg)
+func (h autofreshHost) IsZeroTurnPreparedSegment(ctx context.Context, c *db.LogicalConversation, seg logwire.Segment) bool {
+	return h.s.logicalHistory().IsZeroTurnPreparedSegment(ctx, c, seg)
 }
 
 func (h autofreshHost) LogicalHistory() *logicalhistory.Component { return h.s.logicalHistory() }
@@ -114,7 +108,7 @@ func (h autofreshHost) QueuedFor(id string) int { return h.s.queuedFor(id) }
 // Roles reads the main conversation, its route's machine and the leaders from the settings.
 func (h autofreshHost) Roles(ctx context.Context) autofresh.Roles {
 	cfg := h.s.settings(ctx)
-	return autofresh.NewRoles(cfg.Main, cfg.mainRouteMachine(), cfg.Leaders)
+	return autofresh.NewRoles(cfg.Main, cfg.mainRouteMachine(), h.s.supervisors(ctx).ActiveIDs(ctx))
 }
 
 // Rotates reads the policy from the settings as they are now, without the tests' override autoFreshSegmentPolicy
@@ -122,7 +116,7 @@ func (h autofreshHost) Roles(ctx context.Context) autofresh.Roles {
 func (h autofreshHost) Rotates(ctx context.Context, machine string, sid string) bool {
 	v := h.s.settings(ctx)
 	policy, err := h.s.autoFreshSegmentPolicyFor(v.AutoFreshSegment)
-	return err == nil && policy.Enabled() && policy.AllowsSession(sid, isMainSession(v, machine, sid), slices.Contains(v.Leaders, sid))
+	return err == nil && policy.Enabled() && policy.AllowsSession(sid, isMainSession(v, machine, sid), h.s.supervisionRoleOf(ctx, sid).IsLeader())
 }
 
 func (h autofreshHost) SegmentsEnabled(ctx context.Context) bool { return h.s.segmentsEnabled(ctx) }

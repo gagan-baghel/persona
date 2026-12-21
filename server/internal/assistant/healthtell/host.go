@@ -48,7 +48,7 @@ type Host interface {
 	// confirmed in Health.
 	TellUnconfirmed(ctx context.Context)
 	// TrainingChatOpen is whether machine's conversation session is still there and is the Health space's.
-	TrainingChatOpen(ctx context.Context, machine, session string) bool
+	TrainingChatOpen(ctx context.Context, machine, session string, ongoing bool) bool
 	// UserSpoke notes that the user talks in the conversation ref again.
 	UserSpoke(ctx context.Context, ref assistantwire.SessionRef)
 }
@@ -58,12 +58,17 @@ type Host interface {
 type Component struct {
 	host Host
 
-	healthTells    wake       // wakes the delivery loop when a sentence comes in
+	healthTells wake // wakes the delivery loop when a sentence comes in
+	// mainChatLock is a one-token semaphore serializing main-chat selection, delivery and adoption. A channel lets
+	// waiters stop as soon as their context ends, unlike a blocking Mutex.Lock.
+	mainChatLock   chan struct{}
 	trainingChatMu sync.Mutex // KeepTrainingChat's read and write of the training chat, one at a time
 }
 
 // New is Tell Health on h.
-func New(h Host) *Component { return &Component{host: h, healthTells: make(wake, 1)} }
+func New(h Host) *Component {
+	return &Component{host: h, healthTells: make(wake, 1), mainChatLock: make(chan struct{}, 1)}
+}
 
 // wake wakes the delivery loop: buffered, so a kick never waits and the kicks that come while a round runs fold into
 // one (the quick captures' Work, internal/assistant/captures, which they keep).

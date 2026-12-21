@@ -11,8 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
@@ -29,11 +32,10 @@ func TestLarkCLIRequiresArgumentSeparator(t *testing.T) {
 	checkLarkCLIFailure(t, context.Background(), []string{"docs", "list"}, 2, "lark-cli: Expected -- before arguments.\n")
 }
 
-func TestLarkCLIRequiresManagedSession(t *testing.T) {
+func TestLarkCLIInvalidLease(t *testing.T) {
 	const wantStderr = "lark-cli: The Persona wrapper needs an active Persona-managed session." +
 		" In a standalone script or unmanaged terminal, run the original lark-cli binary directly.\n"
 	for _, tc := range []struct{ name, gate string }{
-		{name: "missing"},
 		{name: "malformed URL", gate: "http://127.0.0.1:1234/%zz"},
 		{name: "non-loopback", gate: "http://example.test:1234/approval"},
 		{name: "wrong scheme", gate: "https://127.0.0.1:1234/approval"},
@@ -42,11 +44,6 @@ func TestLarkCLIRequiresManagedSession(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PERSONA_LARK_CLI_GATE", tc.gate)
-			if tc.gate == "" {
-				if err := os.Unsetenv("PERSONA_LARK_CLI_GATE"); err != nil {
-					t.Fatal(err)
-				}
-			}
 			checkLarkCLIFailure(t, context.Background(), []string{"--", "docs", "list"}, 1, wantStderr)
 		})
 	}
@@ -167,8 +164,131 @@ func TestLarkCLIPrintArgs(t *testing.T) {
 	if os.Getenv("PERSONA_TEST_LARK_CLI_PROCESS") != "1" {
 		return
 	}
+	if os.Getenv("LARKSUITE_CLI_PROFILE") != "work" {
+		t.Fatal("profile was not pinned")
+	}
 	if err := json.NewEncoder(os.Stdout).Encode(flag.Args()); err != nil {
 		t.Fatal(err)
 	}
 	os.Exit(0)
+}
+
+func TestRunLarkCLIReadonly(t *testing.T) {
+	t.Setenv("PERSONA_LOCALE", "en")
+	t.Setenv("LARKSUITE_CLI_PROFILE", "outside")
+	t.Setenv("PERSONA_LARK_CLI_GATE", "")
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	t.Setenv("PERSONA_TEST_LARK_CLI_PROCESS", "1")
+	args := []string{"--", "docs", "search", "--query", "literal $value"}
+	var out, stderr bytes.Buffer
+	run := func() int {
+		out.Reset()
+		stderr.Reset()
+		return RunLarkCLI(t.Context(), args, nil, &out, &stderr)
+	}
+	if run() != 1 || !strings.Contains(stderr.String(), "personad") {
+		t.Fatalf("offline: %s", stderr.String())
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd, _ := os.Getwd()
+	ln := listenPowerShellHook(t)
+	for _, reply := range []nodeproto.CLIApproval{
+		{Reason: "Denied by policy.", Bin: bin},
+		{Allow: true, Bin: "relative"},
+		{Allow: true, Bin: bin, Prefix: []string{"-test.run=^TestLarkCLIPrintArgs$", "--", "--profile", "work"}},
+	} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c, err := ln.Accept()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer c.Close()
+			var req Request
+			var in nodeproto.CLIInvocation
+			if json.NewDecoder(c).Decode(&req) != nil || req.Kind != LarkCLIReadonlyKind || json.Unmarshal(req.Input, &in) != nil || in.Cwd != cwd || !slices.Equal(in.Args, args[1:]) {
+				t.Error("unexpected socket request")
+			}
+			_ = json.NewEncoder(c).Encode(reply)
+		}()
+		code := run()
+		<-done
+		if !reply.Allow {
+			if code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), reply.Reason) || !strings.Contains(stderr.String(), "downloads") {
+				t.Fatalf("denied: %d %q %q", code, out.String(), stderr.String())
+			}
+		} else if reply.Bin != bin {
+			if code != 1 || !strings.Contains(stderr.String(), "personad") {
+				t.Fatalf("relative executable: %d %q", code, stderr.String())
+			}
+		} else if code != 0 || out.String() != "[\"--profile\",\"work\",\"docs\",\"search\",\"--query\",\"literal $value\"]\n" {
+			t.Fatalf("approved: %d %q %q", code, out.String(), stderr.String())
+		}
+	}
+}
+
+func TestLarkCLIEnvDefaultProfile(t *testing.T) {
+	for _, key := range []string{"LARKSUITE_CLI_PROFILE", "LARK_CLI_PROFILE", "LARKSUITE_CLI_CONFIG_DIR", "LARK_CLI_CONFIG", "FEISHU_CLI_PROFILE"} {
+		t.Setenv(key, "untrusted-profile")
+	}
+	for _, entry := range LarkCLIEnv("example", nil) {
+		if strings.HasSuffix(entry, "=untrusted-profile") {
+			t.Fatal("inherited an account override")
+		}
+	}
+}
+
+func TestLarkCLIReadonlyOldNode(t *testing.T) {
+	t.Setenv("PERSONA_LARK_CLI_GATE", "")
+	t.Setenv("PERSONA_LOCALE", "")
+	t.Setenv("LC_ALL", "ja_JP.UTF-8")
+	ln := listenPowerShellHook(t)
+	for _, raw := range []string{`{"error":"unknown kind"}`, `{"allow":false,"reason":" "}`, `{"error":"unavailable","allow":true,"bin":"/example"}`} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c, err := ln.Accept()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer c.Close()
+			var req Request
+			if json.NewDecoder(c).Decode(&req) != nil || req.Locale != "ja" {
+				t.Error("missing terminal locale")
+			}
+			_, _ = io.WriteString(c, raw+"\n")
+		}()
+		checkLarkCLIFailure(t, t.Context(), []string{"--", "--help"}, 1, "lark-cli: "+i18n.T(i18n.Ja, "node-larkgate.readonly_offline")+"\n")
+		<-done
+	}
+}
+
+func TestLarkCLIReadonlyCancellation(t *testing.T) {
+	t.Setenv("PERSONA_LARK_CLI_GATE", "")
+	ln := listenPowerShellHook(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- RunLarkCLI(ctx, []string{"--", "--help"}, nil, io.Discard, io.Discard) }()
+	_ = ln.SetDeadline(time.Now().Add(5 * time.Second))
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	cancel()
+	select {
+	case exit := <-done:
+		if exit != 1 {
+			t.Fatalf("exit %d", exit)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("socket stayed open after cancellation")
+	}
 }

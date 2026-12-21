@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -34,6 +36,8 @@ func TestClassifyTransientErrorText(t *testing.T) {
 		{"permanent 401 missing api key", "API Error: 401 missing api key", ""},
 		{"permanent 401 revoked", "API Error: 401 token revoked", ""},
 		{"permanent 401 not logged in", "Not logged in (401) - Please run /login", ""},
+		{"permanent bare invalid argument", "INVALID_ARGUMENT", ""},
+		{"permanent 400 invalid argument", "400 INVALID_ARGUMENT: messages: text content blocks must be non-empty", ""},
 		{"transient 429", "API Error: 429 Too Many Requests", "429"},
 		{"transient rate limit text", "rate_limit exceeded, slow down", "429"},
 		{"permanent 429 quota exhausted", "API Error: 429 quota_exhausted", ""},
@@ -168,9 +172,8 @@ type transientTestHost struct {
 	sendOnceIDs []string
 	onSend      func(attempt int, params map[string]any) error
 	items       []proto.Item
+	readTurn    func(context.Context) bool
 	pushes      []assistantwire.Notification
-	authCodeFn  func(proto.Session) string
-	textCodeFn  func(string) string
 	sendUnknown func(error) bool
 }
 
@@ -182,14 +185,20 @@ func newTransientHarness(t *testing.T, taskID string, runCtx context.Context, se
 		base.SetSessions("mac", sessions...)
 	}
 	mh := &busyModelsHost{store: base.MemStore(), taskID: taskID}
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	watchCtx, stopWatchers := context.WithCancel(runCtx)
 	h := &transientTestHost{
 		t:      t,
 		base:   base,
 		models: models.New(mh),
-		runCtx: runCtx,
+		runCtx: watchCtx,
 	}
 	c := NewWithFeatures(h, nil, nil, h.PushRoutine)
 	c.sched.Loaded = true
+	// Cleanup is outside the bubble, so it can only cancel as a backstop. Each test also waits inside its bubble.
+	t.Cleanup(stopWatchers)
 	c.setTransientRandForTest(func(int64) int64 { return 0 })
 	return c, h, base
 }
@@ -241,11 +250,44 @@ func (h *transientTestHost) ClearConversationOriginDevice(string)         {}
 func (h *transientTestHost) DirectionClearInProgress(context.Context, string, string) bool {
 	return false
 }
-func (h *transientTestHost) DirectionTaskPrompt(context.Context, Task, time.Time, time.Time, *time.Location, bool, bool) string {
-	return "scheduled transient test prompt"
+func (h *transientTestHost) DirectionTaskPrompt(_ context.Context, t Task, due, now time.Time, loc *time.Location, manual, kb bool) string {
+	return TaskPrompt(t, due, now, loc, manual, kb, false)
 }
 func (h *transientTestHost) SendModel(context.Context, string, string, map[string]any, i18n.Lang) error {
 	return nil
+}
+
+func (h *transientTestHost) StartTaskConversation(ctx context.Context, task Task, text string, ex TaskExecution, newSessionID string) (proto.Session, error) {
+	machine := ex.MachineID
+	if machine == "" {
+		machine = task.RunMachineID
+	}
+	if machine == "" {
+		machine = "mac"
+	}
+	sid := task.RunSessionID
+	if sid == "" {
+		sid = task.LastSessionID
+	}
+	if task.FreshEachRun || sid == "" {
+		sid = newSessionID
+	}
+	if sid == "" {
+		h.mu.Lock()
+		sid = fmt.Sprintf("session-%d", len(h.sendTimes)+1)
+		h.mu.Unlock()
+	}
+	params := map[string]any{"session_id": sid, "text": text, "message_source": TaskMessageSource(task)}
+	err := h.Call(ctx, machine, assistantwire.DeviceAssistantSend, params, nil)
+	sess := proto.Session{MachineID: machine, SessionID: sid, Assistant: true, Status: proto.StatusWorking, State: proto.StateWorking}
+	if err == nil {
+		h.mu.Lock()
+		h.items = append(h.items, proto.Item{ID: fmt.Sprintf("task-prompt-%d", len(h.sendTimes)), Role: "user", Kind: proto.KindText,
+			Text: prompts.MessageSourceText(text, TaskMessageSource(task)), TS: time.Now().UTC()})
+		h.mu.Unlock()
+		h.base.SetSessions(machine, sess)
+	}
+	return sess, err
 }
 func (h *transientTestHost) ValidateTaskSelections(context.Context, string, string, map[string]any, bool) error {
 	return nil
@@ -255,20 +297,35 @@ func (h *transientTestHost) ObserveStoreWriteErr(error)                         
 func (h *transientTestHost) Muted(string, string) bool                               { return false }
 func (h *transientTestHost) ExitRedact(context.Context, string, string, string) bool { return false }
 func (h *transientTestHost) WaitKey(string, string, proto.Session) string            { return "wait-key" }
-func (h *transientTestHost) RunRetry() time.Duration                                 { return 0 }
-func (h *transientTestHost) LoadWork(context.Context) bool                           { return true }
-func (h *transientTestHost) ErrNotReady() error                                      { return nil }
+func (h *transientTestHost) WebBase(ctx context.Context) string                      { return h.base.WebBase(ctx) }
+func (h *transientTestHost) AppCall(ctx context.Context, app, method string, params, out any) error {
+	return h.base.AppCall(ctx, app, method, params, out)
+}
+func (h *transientTestHost) RunRetry() time.Duration       { return 0 }
+func (h *transientTestHost) LoadWork(context.Context) bool { return true }
+func (h *transientTestHost) ErrNotReady() error            { return nil }
 func (h *transientTestHost) ScheduleFailureTarget(context.Context, Task) (string, bool) {
 	return "", false
 }
 func (h *transientTestHost) GateRun(context.Context, Task) error                         { return nil }
 func (h *transientTestHost) RetargetFormerMainTask(context.Context, *Task, *ScheduleRun) {}
-func (h *transientTestHost) WorkoutPromptNow(_ context.Context, t Task) (Task, string)   { return t, "" }
-func (h *transientTestHost) SettingsMachineID(context.Context) string                    { return "mac" }
+func (h *transientTestHost) PrepareWorkoutRun(_ context.Context, t Task) (Task, WorkoutRouting, error) {
+	return t, WorkoutRouting{}, nil
+}
+func (h *transientTestHost) SettingsMachineID(context.Context) string { return "mac" }
+func (h *transientTestHost) MachineFallbackScheduleMachine(_ context.Context, machine string, _ time.Time) string {
+	if machine == "" {
+		return "mac"
+	}
+	return machine
+}
+func (h *transientTestHost) PrepareSpace(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (h *transientTestHost) TitleFixed(string, string, time.Time, string) {}
 func (h *transientTestHost) WorkEntry([2]string) (db.SessionWork, bool) {
 	return db.SessionWork{}, false
 }
-func (h *transientTestHost) TurnErrorTransient(proto.Session) bool  { return false }
 func (h *transientTestHost) TransientTriageOn(context.Context) bool { return false }
 func (h *transientTestHost) QuietRow(proto.Session) func(proto.Session) bool {
 	return func(proto.Session) bool { return false }
@@ -277,45 +334,21 @@ func (h *transientTestHost) QuietRowAt(int64, time.Time) func(proto.Session) boo
 	return func(proto.Session) bool { return false }
 }
 func (h *transientTestHost) SameTurn(proto.Session, time.Time) bool { return false }
-func (h *transientTestHost) DecorateLimit(*proto.Session)           {}
-func (h *transientTestHost) ProviderRecoveryAt(proto.Session, proto.Session, string, time.Time, time.Time) (time.Time, bool) {
-	return time.Time{}, false
-}
 func (h *transientTestHost) StateWithBackground(_ string, c proto.Session) (string, bool) {
 	return c.State, true
 }
-func (h *transientTestHost) SignedOut(proto.Session) bool                   { return false }
 func (h *transientTestHost) AgentState(c proto.Session, _ time.Time) string { return c.State }
-func (h *transientTestHost) LogicalDeliveryState(c proto.Session) string    { return c.State }
 func (h *transientTestHost) ManagerCardsOf(string, string) (int, bool)      { return 0, false }
-func (h *transientTestHost) SessionTurnErrorCode(c proto.Session) string {
-	if h.authCodeFn != nil {
-		return h.authCodeFn(c)
-	}
-	return c.TurnErrorCode
-}
-func (h *transientTestHost) TurnErrorCode(text string) string {
-	if h.textCodeFn != nil {
-		return h.textCodeFn(text)
-	}
-	if ClassifyTransientErrorText(text) == "401" || containsAnyFold(text, []string{"invalid api key"}) {
-		return proto.TurnErrorAuthFailed
-	}
-	if containsAnyFold(text, []string{"not logged in"}) {
-		return proto.TurnErrorNotLoggedIn
-	}
-	if containsAnyFold(text, []string{"model_not_found"}) {
-		return proto.TurnErrorModelRoute
-	}
-	return ""
-}
 func (h *transientTestHost) SendUnknown(err error) bool {
 	if h.sendUnknown != nil {
 		return h.sendUnknown(err)
 	}
 	return err != nil && !errors.Is(err, rpc.ErrNotSent)
 }
-func (h *transientTestHost) LastTurnItems(context.Context, string, string) ([]proto.Item, bool) {
+func (h *transientTestHost) LastTurnItems(ctx context.Context, _, _ string) ([]proto.Item, bool) {
+	if h.readTurn != nil && !h.readTurn(ctx) {
+		return nil, false
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.items) == 0 {
@@ -331,6 +364,48 @@ func (h *transientTestHost) PushRoutine(_ context.Context, _ string, n assistant
 	h.mu.Unlock()
 	return nil
 }
+func (h *transientTestHost) recordSentPrompt(before []proto.Item, attempt int, params map[string]any) {
+	text, _ := params["text"].(string)
+	source, _ := params["message_source"].(*proto.MessageSource)
+	prompt := proto.Item{ID: fmt.Sprintf("sent-%d", attempt+1), Role: "user", Kind: proto.KindText,
+		Text: prompts.MessageSourceText(text, source), TS: time.Now().UTC()}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	unchanged := len(before) == len(h.items)
+	if unchanged {
+		for i := range before {
+			if before[i].ID != h.items[i].ID {
+				unchanged = false
+				break
+			}
+		}
+	}
+	if unchanged {
+		return // the callback produced no turn yet; keep lagging-input attribution under the test's control
+	}
+	for _, it := range h.items {
+		if it.Role == "user" && it.Text == prompt.Text {
+			return // a callback that already recorded the exact sent prompt must not duplicate it
+		}
+	}
+	at := 0
+	if len(before) > 0 && len(h.items) >= len(before) {
+		prefix := true
+		for i := range before {
+			if before[i].ID != h.items[i].ID {
+				prefix = false
+				break
+			}
+		}
+		if prefix {
+			at = len(before) // the callback appended this turn's output to the retained history
+		}
+	}
+	h.items = append(h.items, proto.Item{})
+	copy(h.items[at+1:], h.items[at:])
+	h.items[at] = prompt
+}
+
 func (h *transientTestHost) Call(_ context.Context, _ string, method string, params any, out any) error {
 	switch method {
 	case assistantwire.DeviceSessionItems:
@@ -343,6 +418,15 @@ func (h *transientTestHost) Call(_ context.Context, _ string, method string, par
 			_ = json.Unmarshal(b, out)
 		}
 		return nil
+	case assistantwire.DeviceLaunchersList:
+		raw, _ := json.Marshal(map[string]any{"launchers": []proto.Launcher{{Name: "claude", Agent: "claude", Source: "zshrc", BuiltinCompanion: true, Assistant: true}}})
+		return json.Unmarshal(raw, out)
+	case assistantwire.DeviceLaunchersModels:
+		raw, _ := json.Marshal(proto.LauncherModels{Agent: "claude", Models: []proto.AgentModel{{ID: "test-model", Efforts: []string{"low"}}}})
+		return json.Unmarshal(raw, out)
+	case assistantwire.DeviceLaunchersModelCheck:
+		raw, _ := json.Marshal(map[string]any{"agent": "claude"})
+		return json.Unmarshal(raw, out)
 	case assistantwire.DeviceAssistantSend:
 		pm, _ := params.(map[string]any)
 		h.mu.Lock()
@@ -352,13 +436,17 @@ func (h *transientTestHost) Call(_ context.Context, _ string, method string, par
 			h.sendOnceIDs = append(h.sendOnceIDs, onceID)
 		}
 		onSend := h.onSend
+		before := append([]proto.Item(nil), h.items...)
 		var err error
 		if attempt < len(h.sendErrs) {
 			err = h.sendErrs[attempt]
 		}
 		h.mu.Unlock()
 		if onSend != nil {
-			return onSend(attempt, pm)
+			err = onSend(attempt, pm)
+		}
+		if err == nil || h.SendUnknown(err) {
+			h.recordSentPrompt(before, attempt, pm)
 		}
 		return err
 	default:
@@ -439,7 +527,7 @@ func TestPreDeliveryTransientRetrySucceedsTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				runCtx, cancel := context.WithCancel(context.Background())
-				defer cancel()
+				defer func() { cancel(); synctest.Wait() }()
 				sess := proto.Session{MachineID: "mac", SessionID: "chat-1", Status: proto.StatusDone, State: proto.StateIdle, Assistant: true}
 				c, h, _ := newTransientHarness(t, "job", runCtx, sess)
 				c.SetTurnPoll(time.Second)
@@ -499,7 +587,7 @@ func TestPreDeliveryTransientRetryExhaustionNotifiesOnce(t *testing.T) {
 		t.Run(repeat, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				runCtx, cancel := context.WithCancel(context.Background())
-				defer cancel()
+				defer func() { cancel(); synctest.Wait() }()
 				sess := proto.Session{MachineID: "mac", SessionID: "chat-1", Status: proto.StatusDone, State: proto.StateIdle, Assistant: true}
 				c, h, _ := newTransientHarness(t, "job", runCtx, sess)
 				c.SetTransientRetryPolicy(3, 0, 5*time.Second, 15*time.Second, time.Minute, 5*time.Minute)
@@ -567,7 +655,7 @@ func TestPreDeliveryNonRetryableAndUnknownNeverRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				runCtx, cancel := context.WithCancel(context.Background())
-				defer cancel()
+				defer func() { cancel(); synctest.Wait() }()
 				sess := proto.Session{MachineID: "mac", SessionID: "chat-1", Status: proto.StatusDone, State: proto.StateIdle, Assistant: true}
 				c, h, _ := newTransientHarness(t, "job", runCtx, sess)
 				c.SetTransientRetryPolicy(3, 0, 5*time.Second, 60*time.Second, time.Minute, 5*time.Minute)
@@ -673,7 +761,7 @@ func TestPreDeliveryTransientRetryCancelledByTaskChange(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				runCtx, cancel := context.WithCancel(context.Background())
-				defer cancel()
+				defer func() { cancel(); synctest.Wait() }()
 				sess := proto.Session{MachineID: "mac", SessionID: "chat-1", Status: proto.StatusDone, State: proto.StateIdle, Assistant: true}
 				c, h, _ := newTransientHarness(t, "job", runCtx, sess)
 				c.SetTransientRetryPolicy(3, 0, 10*time.Second, 60*time.Second, time.Minute, 5*time.Minute)
@@ -728,7 +816,7 @@ func TestWatchScheduledRunTransientRetrySucceedsTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				runCtx, cancel := context.WithCancel(context.Background())
-				defer cancel()
+				defer func() { cancel(); synctest.Wait() }()
 				now := time.Now().UTC()
 				sess := proto.Session{
 					MachineID: "mac", SessionID: "chat-1", Assistant: true,
@@ -853,7 +941,7 @@ func TestWatchScheduledRunTransientRetryExhaustedReportsOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				runCtx, cancel := context.WithCancel(context.Background())
-				defer cancel()
+				defer func() { cancel(); synctest.Wait() }()
 				now := time.Now().UTC()
 				sess := proto.Session{
 					MachineID: "mac", SessionID: "chat-1", Assistant: true,
@@ -983,7 +1071,7 @@ func TestWatchScheduledRunNonRetryableAndAlreadyNotifiedNeverRetry(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				runCtx, cancel := context.WithCancel(context.Background())
-				defer cancel()
+				defer func() { cancel(); synctest.Wait() }()
 				now := time.Now().UTC()
 				sess := proto.Session{
 					MachineID: "mac", SessionID: "chat-1", Assistant: true,
@@ -1045,6 +1133,88 @@ func TestWatchScheduledRunNonRetryableAndAlreadyNotifiedNeverRetry(t *testing.T)
 			})
 		})
 	}
+}
+
+func TestWatchScheduledRunDoesNotReplayLateNotifiedFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			poll        = 100 * time.Millisecond
+			watchWindow = 500 * time.Millisecond
+			errText     = "API Error: 503 Service Unavailable"
+		)
+		runCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		now := time.Now().UTC()
+		sess := proto.Session{
+			MachineID: "mac", SessionID: "chat-1", Assistant: true,
+			Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now,
+		}
+		c, h, base := newTransientHarness(t, "job", runCtx, sess)
+		c.SetTurnPoll(poll)
+		c.SetTransientRetryPolicy(3, 3, 5*time.Second, 30*time.Second, 10*time.Second, 30*time.Second)
+		task := Task{
+			ID: "job", Title: "Routine", Prompt: "Check status", Repeat: RepeatInterval,
+			EveryMinutes: 60, Enabled: true, MachineID: "mac", SessionID: "chat-1", LastRun: now,
+		}
+		run := ScheduleRun{
+			ID: "run_0", Kind: "routine", RefID: task.ID, Title: task.Title,
+			Due: now, At: now, Of: now, Status: RunOK, Phase: assistantwire.ScheduleRunning,
+			MachineID: "mac", SessionID: "chat-1",
+		}
+		c.sched.Tasks, c.sched.Runs = []Task{task}, []ScheduleRun{run}
+
+		deadline := now.Add(watchWindow)
+		var readSpannedDeadline bool
+		h.readTurn = func(ctx context.Context) bool {
+			started := time.Now()
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(watchWindow):
+				readSpannedDeadline = readSpannedDeadline || started.Before(deadline) && time.Now().After(deadline)
+				return true
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.WatchScheduledRun(run, task, assistantwire.Device{ID: "mac", Name: "mac", Online: true},
+				ScheduledRunWatch{Timeout: watchWindow})
+		}()
+		synctest.Wait()
+		<-time.After(poll)
+		synctest.Wait()
+
+		h.setItems(
+			proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: task.Prompt,
+				Source: &proto.MessageSource{Kind: proto.SourcePatrol, ScheduleRunID: run.ID}},
+			proto.Item{ID: "tu1", Role: "assistant", Kind: proto.KindToolUse, ToolName: "notify_user", ToolUseID: "c1"},
+			proto.Item{ID: "tr1", Role: "user", Kind: proto.KindToolResult, ToolUseID: "c1", Text: "sent"},
+			proto.Item{ID: "e1", Role: "assistant", Kind: proto.KindText, Text: errText},
+		)
+		sess.Status, sess.State = proto.StatusDone, proto.StateIdle
+		sess.TurnError, sess.TurnErrorKind, sess.TurnErrorCode = errText, proto.TurnErrorTransient, proto.TurnErrorUpstreamUnavailable
+		sess.UpdatedAt = time.Now().UTC()
+		base.SetSessions("mac", sess)
+		<-time.After(RunRetryDelay + time.Second)
+		synctest.Wait()
+
+		if sends, _ := h.sendRecords(); len(sends) != 0 {
+			t.Fatalf("failed turn was replayed %d times", len(sends))
+		}
+		select {
+		case <-done:
+		default:
+			t.Fatal("watcher did not finish")
+		}
+		if !readSpannedDeadline {
+			t.Fatal("no transcript read completed across the watch deadline")
+		}
+		_, runs := scheduleState(c)
+		if len(runs) != 1 || runs[0].Phase != assistantwire.ScheduleFailed || runs[0].Error != errText {
+			t.Fatalf("runs = %+v, want one failed run with the 503 error", runs)
+		}
+	})
 }
 
 func TestWatchScheduledRunTransientRetryContextCancelExitsImmediately(t *testing.T) {
@@ -1111,7 +1281,7 @@ func TestWatchScheduledRunDefaultPolicyRescuesTransient401Once(t *testing.T) {
 	t.Run("transient 401 retries once and recovers", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			runCtx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			defer func() { cancel(); synctest.Wait() }()
 			now := time.Now().UTC()
 			sess := proto.Session{
 				MachineID: "mac", SessionID: "chat-1", Assistant: true,
@@ -1191,7 +1361,7 @@ func TestWatchScheduledRunDefaultPolicyRescuesTransient401Once(t *testing.T) {
 	t.Run("persistent 401 arms backoff on second failure", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			runCtx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			defer func() { cancel(); synctest.Wait() }()
 			now := time.Now().UTC()
 			sess := proto.Session{
 				MachineID: "mac", SessionID: "chat-1", Assistant: true,
@@ -1263,7 +1433,7 @@ func TestWatchScheduledRunDefaultPolicyRescuesTransient401Once(t *testing.T) {
 	t.Run("permanent 401 arms backoff immediately without retry", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			runCtx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			defer func() { cancel(); synctest.Wait() }()
 			now := time.Now().UTC()
 			sess := proto.Session{
 				MachineID: "mac", SessionID: "chat-1", Assistant: true,

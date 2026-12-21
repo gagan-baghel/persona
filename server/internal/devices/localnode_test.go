@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // The hub's computer's node runs as the persona-node beside the manager's program when it is the same build, else as
@@ -16,6 +20,7 @@ import (
 // personad of its build is there. PERSONA_SPLIT_PROGRAMS=0 keeps the program. What was passed over is said once until
 // it changes, and a connection given up while asking says nothing.
 func TestLocalNodeProgram(t *testing.T) {
+	t.Setenv("PERSONA_NODE_BINARIES", t.TempDir())
 	dir := t.TempDir()
 	manager, personad, node := filepath.Join(dir, "persona-manager"), filepath.Join(dir, "personad"), filepath.Join(dir, "persona-node")
 	write := func(p string) {
@@ -111,4 +116,49 @@ func TestLocalNodeProgram(t *testing.T) {
 	if cmd.Path != node || strings.Join(cmd.Args[1:], " ") != "node --stdio" {
 		t.Fatalf("explicit node executable: %v", cmd.Args)
 	}
+}
+
+func TestLocalNodePublishedPackage(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PERSONA_HOME", root)
+	t.Setenv("PERSONA_NODE_BINARIES", "")
+	t.Setenv("PERSONA_SPLIT_PROGRAMS", "1")
+	bin := filepath.Join(root, "bin")
+	manager, personad := filepath.Join(bin, "persona-manager"), filepath.Join(bin, "personad")
+	const build = "v1\nchannel release, build 42"
+	self := updatetest.VersionedProgram(t, "personad", "", "", build)
+	copyFile(t, self, manager)
+	copyFile(t, self, personad)
+	staged := t.TempDir()
+	name := update.PackageName("persona-node", runtime.GOOS+"-"+runtime.GOARCH)
+	publish := func(version string) {
+		t.Helper()
+		copyFile(t, updatetest.VersionedProgram(t, "persona-node", "", "", version), filepath.Join(staged, name))
+		if err := update.PublishPackages(staged, nodeBinaryDir(), update.Build{Version: "v1"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	machine := &Machine{d: New(Options{}), cfg: MachineConfig{Kind: "local"}}
+	check := func(self, want string) {
+		t.Helper()
+		if got := machine.localNode(t.Context(), self, nil); got != want {
+			t.Fatalf("local node for %s = %q, want %q", self, got, want)
+		}
+	}
+	publish("v1\nchannel release, build 41")
+	check(manager, personad)
+	publish(build)
+	packaged := filepath.Join(bin, "nodes", name)
+	check(manager, packaged)
+	check(personad, packaged)
+	machine.d.opts.Edition = nodeproto.EditionCore
+	check(manager, personad)
+	machine.d.opts.Edition = nodeproto.EditionFull
+	beside := filepath.Join(bin, "persona-node")
+	copyFile(t, updatetest.VersionedProgram(t, "persona-node", "", "", "old"), beside)
+	check(manager, packaged)
+	copyFile(t, packaged, beside)
+	check(manager, beside)
+	t.Setenv("PERSONA_SPLIT_PROGRAMS", "0")
+	check(manager, manager)
 }

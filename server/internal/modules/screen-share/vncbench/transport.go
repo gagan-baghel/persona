@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // target is where to reach the VNC server: straight at its address, or through a hub's port relay the way the app
@@ -63,8 +63,7 @@ func (t target) dial(ctx context.Context) (net.Conn, error) {
 		} else {
 			u.Scheme = "ws"
 		}
-		h := http.Header{}
-		h.Set("Authorization", "Bearer "+t.Token)
+		h := ext.HubHeaders(t.Token)
 		c, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: h})
 		if err != nil {
 			return nil, fmt.Errorf("hub relay: %w", err)

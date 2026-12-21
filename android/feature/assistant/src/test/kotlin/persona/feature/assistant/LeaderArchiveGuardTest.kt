@@ -193,11 +193,12 @@ class LeaderArchiveGuardTest {
 
     @Test fun leaderRowInSearchResultsHasNoSwipeRowMarkEvenWhenDirectionsFilteredOut() {
         val archived = mutableListOf<Session>()
+        val directionName = "增长方向"
         val snapshot = AssistantSnapshot(
             mainSession = main.key,
             conversations = listOf(main, lead, chat),
             leaders = listOf(lead.sessionId),
-            directionNames = mapOf(lead.sessionId to "增长方向"),
+            directionNames = mapOf(lead.sessionId to directionName),
         )
         // A message-body search query does not match lead's title/lastText, so groups.directions is empty, yet
         // groups.leaderIds retains lead.sessionId for server-returned search rows (`found != null`).
@@ -219,10 +220,11 @@ class LeaderArchiveGuardTest {
                 }
             }
         }
-        rule.onAllNodes(hasSwipeRowMark() and hasAnyDescendant(hasText("增长会话"))).assertCountEquals(0)
+        val leaderRow = rule.onNode(hasText(directionName) and hasClickAction()).assertExists()
+        rule.onAllNodes(hasSwipeRowMark() and hasAnyDescendant(hasText(directionName))).assertCountEquals(0)
         rule.onAllNodes(hasSwipeRowMark() and hasAnyDescendant(hasText("周末安排"))).assertCountEquals(1)
 
-        rule.onNode(hasText("增长会话") and hasClickAction()).performTouchInput { swipeLeft() }
+        leaderRow.performTouchInput { swipeLeft() }
         rule.waitForIdle()
         assertEquals(emptyList<Session>(), archived)
 

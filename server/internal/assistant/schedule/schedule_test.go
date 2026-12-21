@@ -225,3 +225,14 @@ func TestTaskEditsCannotCreateModelOverrides(t *testing.T) {
 		t.Fatalf("task edit created a hidden model override: %+v", task)
 	}
 }
+
+func TestRoutineCheckReadPipeline(t *testing.T) {
+	for line, want := range map[string]bool{"gh pr checks 42 | grep ready": true, "gh pr checks 42 | sh": false, "gh pr checks 42 | head | wc": false, "rm file": false, "cat .env": false, "docker ps > file": false} {
+		var check RoutineCheck
+		check.Command = line
+		got, err := new(Component).ApproveRoutineCheck(t.Context(), "machine", "session", &check)
+		if got != want || want != (err == nil) {
+			t.Fatalf("%s: %v %v", line, got, err)
+		}
+	}
+}

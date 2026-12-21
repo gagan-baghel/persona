@@ -1,31 +1,21 @@
 package writers
 
 import (
-	"cmp"
-	"fmt"
-	"math"
-	"slices"
-	"strings"
 	"time"
-	"unicode"
+
+	"github.com/nwverse/persona/server/extensions/recording/minutesalgo"
 )
 
-// A long meeting's minutes are its parts' notes merged by one more call, and the merged answer is all the minutes
-// keep. A model that runs out of room (the card's topics, its answer) can end normally with only the meeting's first
-// part in it, and a part's own answer can stop well before the part's end (#28751). The checks here keep every stretch
-// of the meeting that its notes say something about in the minutes.
+// A long meeting's minutes are its parts' notes merged by one more call. The
+// coverage and tail algorithms moved to the recording extension's minutesalgo
+// package (Wave B2-3b, Tracking #34719); this file keeps the writers' JSON/wire
+// types and signatures as thin mapping delegates.
 
 const (
-	// minutesCoverWindow is the stretch of a meeting (seconds from its start) the merged minutes must cite something
-	// of whenever a part's answer does (coverParts).
-	minutesCoverWindow = 5 * 60
-	// A part's answer that cites nothing of its last minutesPartTailSeconds or more, holding at least
-	// 1/minutesPartTailShare of the part's text, is asked again for those lines (partTail).
-	minutesPartTailSeconds = 10 * 60
-	minutesPartTailShare   = 4
-	// minutesSameText: a decision, action or open question kept back from a part is left out when the merged answer has
-	// one in the same section this close in wording (sameText).
-	minutesSameText = 0.6
+	minutesCoverWindow     = minutesalgo.CoverWindow
+	minutesPartTailSeconds = minutesalgo.PartTailSeconds
+	minutesPartTailShare   = minutesalgo.PartTailShare
+	minutesSameText        = minutesalgo.SameTextThreshold
 )
 
 // partAnswer is a part of a long meeting's transcript with its answer.
@@ -34,480 +24,419 @@ type partAnswer struct {
 	ans   minutesAnswer
 }
 
-// lineTimes is when each line, photo and shared artifact of lines is, by its number.
-type lineTimes struct{ line, photo, artifact map[int]float64 }
+// lineTimes is when each line, photo and shared artifact of lines is, by its
+// number. The maps live in the extension's pure Times value; this wrapper keeps
+// the writers' citation model signatures.
+type lineTimes struct{ t minutesalgo.Times }
 
 func timesOf(lines []minutesLine) lineTimes {
-	t := lineTimes{line: map[int]float64{}, photo: map[int]float64{}, artifact: map[int]float64{}}
-	for _, l := range lines {
-		switch {
-		case l.Photo > 0:
-			t.photo[l.Photo] = l.At
-		case l.Artifact > 0:
-			t.artifact[l.Artifact] = l.At
-		default:
-			t.line[l.N] = l.At
-		}
-	}
-	return t
+	return lineTimes{t: minutesalgo.TimesOf(toExtLines(lines))}
 }
 
-// at is when what an item cites is, as buildMinutes resolves it (a photo, else a line, else an artifact).
+// at is when what an item cites is, as buildMinutes resolves it (a photo, else a
+// line, else an artifact).
 func (t lineTimes) at(line modelLine, photo modelPhoto, artifact modelArtifact) (float64, bool) {
-	if sec, ok := t.photo[int(photo)]; ok && photo > 0 {
-		return sec, true
-	}
-	if sec, ok := t.line[int(line)]; ok {
-		return sec, true
-	}
-	if sec, ok := t.artifact[artifact.n]; ok && artifact.n > 0 {
-		return sec, true
-	}
-	return 0, false
+	return t.t.At(int(line), int(photo), artifact.n)
 }
 
-// cited is when each item of a cites something of t, debates included; latest is the last of them (-1 none).
+// cited is when each item of a cites something of t, debates included; latest is
+// the last of them (-1 none).
 func (t lineTimes) cited(a minutesAnswer) (times []float64, latest float64) {
-	latest = -1
-	add := func(sec float64, ok bool) {
-		if ok {
-			times = append(times, sec)
-			latest = max(latest, sec)
-		}
-	}
-	for _, tp := range a.Topics {
-		for _, x := range tp.Points {
-			add(t.at(x.Line, x.Photo, x.Artifact))
-		}
-		for _, x := range tp.Decisions {
-			add(t.at(x.Line, x.Photo, x.Artifact))
-		}
-	}
-	for _, x := range a.Points {
-		add(t.at(x.Line, x.Photo, x.Artifact))
-	}
-	for _, x := range a.Decisions {
-		add(t.at(x.Line, x.Photo, x.Artifact))
-	}
-	for _, x := range a.Actions {
-		add(t.at(x.Line, x.Photo, x.Artifact))
-	}
-	for _, x := range a.Open {
-		add(t.at(x.Line, x.Photo, x.Artifact))
-	}
-	for _, d := range a.Debates {
-		for _, p := range d.Positions {
-			add(t.at(p.Line, 0, modelArtifact{}))
-		}
-		if o := d.Outcome.val; o != nil {
-			add(t.at(o.Line, 0, modelArtifact{}))
-		}
-	}
-	return times, latest
+	return t.t.Cited(toExtAnswer(a))
 }
 
-// partTail is the lines of a part after the last one its answer a cites, when they last minutesPartTailSeconds or more
-// and hold at least 1/minutesPartTailShare of the part's text; nil otherwise. A model that stopped there is asked
-// again for them.
+// partTail is the lines of a part after the last one its answer cites.
 func partTail(lines []minutesLine, a minutesAnswer) []minutesLine {
-	if len(lines) < 2 {
-		return nil
-	}
-	_, latest := timesOf(lines).cited(a)
-	if latest < 0 {
-		return nil // nothing cited at all: the answer is what it is
-	}
-	i := slices.IndexFunc(lines, func(l minutesLine) bool { return l.At > latest })
-	if i < 1 || lines[len(lines)-1].At-lines[i].At < minutesPartTailSeconds {
-		return nil
-	}
-	all, tail := 0, 0
-	for j, l := range lines {
-		w := minutesLineWeight(l)
-		all += w
-		if j >= i {
-			tail += w
-		}
-	}
-	if tail*minutesPartTailShare < all {
-		return nil
-	}
-	return lines[i:]
+	return fromExtLines(minutesalgo.PartTail(toExtLines(lines), toExtAnswer(a)))
 }
 
-// coverGap is a stretch of the meeting the merged answer left out and coverParts kept the parts' items of.
+// coverGap is a stretch of the meeting the merged answer left out and coverParts
+// kept the parts' items of.
 type coverGap struct {
 	from, to float64 // seconds from the start: the first and last item kept
 	items    int
 }
 
-// coverParts adds to merged, the merging call's answer, the parts' own items in each minutesCoverWindow of the meeting
-// the parts cite something in and merged cites nothing in (counting only what it cites of read, the lines the notes
-// carried), and those the merging call never read (the per-part cap left them out), with the lines they cite added to
-// read. A point the merged answer has in about the same words stays out. A point or decision joins the merged topic titled as its part's
-// topic, else a topic of their own while the summary card has room for one (minutesTopics titles of topics that keep
-// an item, as buildOverview counts them; in the group of the merged topic closest in time when the merged topics are
-// grouped), else the titled topic closest in time; one from a part answered in the old shape (no topics) joins the
-// closest one. A decision or open question the merged answer has in about the same words is left out (sameText), and
-// so is an action for the same person or for nobody named; the same task for two people is two actions. The items
-// keep their part's words and marks.
+func toExtGap(g coverGap) minutesalgo.Gap {
+	return minutesalgo.Gap{From: g.from, To: g.to, Items: g.items}
+}
+
+func fromExtGaps(gaps []minutesalgo.Gap) []coverGap {
+	if gaps == nil {
+		return nil
+	}
+	out := make([]coverGap, len(gaps))
+	for i, g := range gaps {
+		out[i] = coverGap{from: g.From, to: g.To, items: g.Items}
+	}
+	return out
+}
+
+// coverParts adds to merged the parts' own items in the bare stretches, with the
+// lines they cite added to read. The algorithm is minutesalgo.CoverParts.
 func coverParts(merged minutesAnswer, read []minutesLine, parts []partAnswer) (minutesAnswer, []minutesLine, []coverGap) {
-	read = slices.Clip(read) // what it adds never lands in the caller's array
-	readTimes := timesOf(read)
-	mergedAt, _ := readTimes.cited(merged)
-	covered := map[int]bool{}
-	for _, sec := range mergedAt {
-		covered[coverSlot(sec)] = true
+	ep := make([]minutesalgo.Part, len(parts))
+	for i, p := range parts {
+		ep[i] = minutesalgo.Part{Lines: toExtLines(p.lines), Answer: toExtAnswer(p.ans)}
 	}
-	// due: an item at sec citing these is to be kept from its part when its stretch is bare, or when the merging call
-	// never read it (the per-part cap left out every note citing it), so nothing in the merged answer can stand for it.
-	noted := timesOf(read)
-	due := func(sec float64, line modelLine, photo modelPhoto, artifact modelArtifact) bool {
-		if !covered[coverSlot(sec)] {
-			return true
-		}
-		_, seen := noted.at(line, photo, artifact)
-		return !seen
-	}
-
-	// The merged answer's topics with when their items kept are, so a kept item can join the closest one.
-	type topicAt struct {
-		title, group string
-		at           []float64
-	}
-	var topics []topicAt
-	for _, tp := range merged.Topics {
-		t := topicAt{title: cardLine(string(tp.Title), minutesTopicRunes), group: cardLine(string(tp.Group), minutesGroupRunes)}
-		for _, x := range tp.Points {
-			if sec, ok := readTimes.at(x.Line, x.Photo, x.Artifact); ok {
-				t.at = append(t.at, sec)
-			}
-		}
-		for _, x := range tp.Decisions {
-			if sec, ok := readTimes.at(x.Line, x.Photo, x.Artifact); ok {
-				t.at = append(t.at, sec)
-			}
-		}
-		topics = append(topics, t)
-	}
-	// counted is the titles (any case) of the topics that keep an item; grouped: every such topic names a group.
-	counted, grouped := map[string]bool{}, false
-	for _, t := range topics {
-		if len(t.at) == 0 {
-			continue
-		}
-		if len(counted) == 0 {
-			grouped = true
-		}
-		counted[strings.ToLower(t.title)] = true
-		grouped = grouped && t.group != ""
-	}
-	room := minutesTopics - len(counted)
-	// closest is the titled topic keeping an item closest in time to sec (-1 none).
-	closest := func(sec float64) int {
-		best, gap := -1, math.Inf(1)
-		for i, t := range topics {
-			if t.title == "" {
-				continue
-			}
-			for _, a := range t.at {
-				if d := math.Abs(a - sec); d < gap {
-					best, gap = i, d
-				}
-			}
-		}
-		return best
-	}
-	joinAt := func(i int, sec float64) int {
-		// An empty merged topic taken up: grouped as its neighbour, found before sec makes it its own closest.
-		if grouped && topics[i].group == "" {
-			if j := closest(sec); j >= 0 && j != i {
-				topics[i].group = topics[j].group
-				merged.Topics[i].Group = modelText(topics[j].group)
-			}
-		}
-		topics[i].at = append(topics[i].at, sec)
-		return i
-	}
-	// topicFor is the index in merged.Topics a point or decision at sec from a part's topic titled title joins (-1: none,
-	// it stays outside topics).
-	topicFor := func(title, icon string, sec float64) int {
-		if title != "" && len(merged.Topics) > 0 {
-			key := strings.ToLower(title)
-			if counted[key] || room > 0 {
-				if i := slices.IndexFunc(topics, func(t topicAt) bool { return strings.EqualFold(t.title, title) }); i >= 0 {
-					if !counted[key] {
-						counted[key] = true
-						room--
-					}
-					return joinAt(i, sec)
-				}
-			}
-			if room > 0 {
-				room--
-				counted[key] = true
-				group := ""
-				if j := closest(sec); grouped && j >= 0 {
-					group = topics[j].group
-				}
-				merged.Topics = append(merged.Topics, answerTopic{Title: modelText(title), Group: modelText(group), Icon: modelText(icon)})
-				topics = append(topics, topicAt{title: title, group: group, at: []float64{sec}})
-				return len(topics) - 1
-			}
-		}
-		if i := closest(sec); i >= 0 {
-			return joinAt(i, sec)
-		}
-		return -1
-	}
-	type citation struct {
-		line     modelLine
-		photo    modelPhoto
-		artifact modelArtifact
-	}
-	var keptAt []float64
-	var kept []citation
-	keep := func(sec float64, line modelLine, photo modelPhoto, artifact modelArtifact) {
-		keptAt = append(keptAt, sec)
-		kept = append(kept, citation{line, photo, artifact})
-	}
-	sameAs := func(texts []string, text string) bool {
-		return slices.ContainsFunc(texts, func(t string) bool { return sameText(t, text) >= minutesSameText })
-	}
-	var pointTexts, decisionTexts, openTexts []string
-	for _, tp := range merged.Topics {
-		for _, x := range tp.Points {
-			pointTexts = append(pointTexts, x.Text)
-		}
-		for _, x := range tp.Decisions {
-			decisionTexts = append(decisionTexts, x.Text)
-		}
-	}
-	for _, x := range merged.Points {
-		pointTexts = append(pointTexts, x.Text)
-	}
-	for _, x := range merged.Decisions {
-		decisionTexts = append(decisionTexts, x.Text)
-	}
-	for _, x := range merged.Open {
-		openTexts = append(openTexts, x.Text)
-	}
-	actions := slices.Clone(merged.Actions)
-	sameAction := func(x answerAction) bool {
-		return slices.ContainsFunc(actions, func(y answerAction) bool {
-			a, b := plainLine(x.Who), plainLine(y.Who)
-			return (a == "" || b == "" || strings.EqualFold(a, b)) && sameText(x.What, y.What) >= minutesSameText
-		})
-	}
-	addPoint := func(x answerPoint, title, icon string, sec float64) {
-		if !due(sec, x.Line, x.Photo, x.Artifact) || sameAs(pointTexts, x.Text) {
-			return
-		}
-		pointTexts = append(pointTexts, x.Text)
-		if i := topicFor(title, icon, sec); i >= 0 {
-			merged.Topics[i].Points = append(merged.Topics[i].Points, x)
-		} else {
-			merged.Points = append(merged.Points, x)
-		}
-		keep(sec, x.Line, x.Photo, x.Artifact)
-	}
-	addDecision := func(x answerItem, title, icon string, sec float64) {
-		if !due(sec, x.Line, x.Photo, x.Artifact) || sameAs(decisionTexts, x.Text) {
-			return
-		}
-		decisionTexts = append(decisionTexts, x.Text)
-		if i := topicFor(title, icon, sec); i >= 0 {
-			merged.Topics[i].Decisions = append(merged.Topics[i].Decisions, x)
-		} else {
-			merged.Decisions = append(merged.Decisions, x)
-		}
-		keep(sec, x.Line, x.Photo, x.Artifact)
-	}
-	for _, p := range parts {
-		pt := timesOf(p.lines) // an item counts only when it cites its own part
-		for _, tp := range p.ans.Topics {
-			title, icon := cardLine(string(tp.Title), minutesTopicRunes), string(tp.Icon)
-			for _, x := range tp.Points {
-				if sec, ok := pt.at(x.Line, x.Photo, x.Artifact); ok {
-					addPoint(x, title, icon, sec)
-				}
-			}
-			for _, x := range tp.Decisions {
-				if sec, ok := pt.at(x.Line, x.Photo, x.Artifact); ok {
-					addDecision(x, title, icon, sec)
-				}
-			}
-		}
-		for _, x := range p.ans.Points {
-			if sec, ok := pt.at(x.Line, x.Photo, x.Artifact); ok {
-				addPoint(x, "", "", sec)
-			}
-		}
-		for _, x := range p.ans.Decisions {
-			if sec, ok := pt.at(x.Line, x.Photo, x.Artifact); ok {
-				addDecision(x, "", "", sec)
-			}
-		}
-		for _, x := range p.ans.Actions {
-			if sec, ok := pt.at(x.Line, x.Photo, x.Artifact); ok && due(sec, x.Line, x.Photo, x.Artifact) && !sameAction(x) {
-				actions = append(actions, x)
-				merged.Actions = append(merged.Actions, x)
-				keep(sec, x.Line, x.Photo, x.Artifact)
-			}
-		}
-		for _, x := range p.ans.Open {
-			if sec, ok := pt.at(x.Line, x.Photo, x.Artifact); ok && due(sec, x.Line, x.Photo, x.Artifact) && !sameAs(openTexts, x.Text) {
-				openTexts = append(openTexts, x.Text)
-				merged.Open = append(merged.Open, x)
-				keep(sec, x.Line, x.Photo, x.Artifact)
-			}
-		}
-	}
-	if len(kept) == 0 {
-		return merged, read, nil
-	}
-	// The stretches for the log: the kept items in time order, neighbouring windows together.
-	slices.Sort(keptAt)
-	var gaps []coverGap
-	for _, sec := range keptAt {
-		if n := len(gaps); n > 0 && coverSlot(sec) <= coverSlot(gaps[n-1].to)+1 {
-			gaps[n-1].to = sec
-			gaps[n-1].items++
-			continue
-		}
-		gaps = append(gaps, coverGap{from: sec, to: sec, items: 1})
-	}
-	// The lines, photos and artifacts the kept items cite become readable too (only theirs: a merged item citing a line
-	// no note cites still goes).
-	var all []minutesLine
-	for _, p := range parts {
-		all = append(all, p.lines...)
-	}
-	for _, c := range kept {
-		for _, l := range all {
-			var have bool
-			switch {
-			case l.Photo > 0:
-				if l.Photo != int(c.photo) {
-					continue
-				}
-				_, have = readTimes.photo[l.Photo]
-				readTimes.photo[l.Photo] = l.At
-			case l.Artifact > 0:
-				if l.Artifact != c.artifact.n {
-					continue
-				}
-				_, have = readTimes.artifact[l.Artifact]
-				readTimes.artifact[l.Artifact] = l.At
-			default:
-				if l.N != int(c.line) {
-					continue
-				}
-				_, have = readTimes.line[l.N]
-				readTimes.line[l.N] = l.At
-			}
-			if !have {
-				read = append(read, l)
-			}
-		}
-	}
-	slices.SortStableFunc(read, func(a, b minutesLine) int { return cmp.Compare(a.At, b.At) })
-	return merged, read, gaps
+	out, outRead, gaps := minutesalgo.CoverParts(toExtAnswer(merged), toExtLines(read), ep)
+	return fromExtAnswer(out), fromExtLines(outRead), fromExtGaps(gaps)
 }
 
-// joinParts is the parts' answers as one, for when the merging call's answer can't be used: their topics (one titled
-// as an earlier one joins it when the card is made), points, decisions, actions and open questions in the parts'
-// order, the first title, and the lines they read. It has no headline or conclusions, which only a merge writes.
+// joinParts is the parts' answers as one for the fallback when the merge is unusable.
 func joinParts(parts []partAnswer) (minutesAnswer, []minutesLine) {
-	var a minutesAnswer
-	var read []minutesLine
-	for _, p := range parts {
-		read = append(read, p.lines...)
-		x := p.ans
-		a.Title = cmp.Or(a.Title, x.Title)
-		a.Where = cmp.Or(a.Where, x.Where)
-		for _, n := range x.Attendees {
-			if !slices.Contains(a.Attendees, n) {
-				a.Attendees = append(a.Attendees, n)
-			}
-		}
-		a.Topics = append(a.Topics, x.Topics...)
-		a.Points = append(a.Points, x.Points...)
-		a.Decisions = append(a.Decisions, x.Decisions...)
-		a.Actions = append(a.Actions, x.Actions...)
-		a.Open = append(a.Open, x.Open...)
-		a.Debates = append(a.Debates, x.Debates...)
+	ep := make([]minutesalgo.Part, len(parts))
+	for i, p := range parts {
+		ep[i] = minutesalgo.Part{Lines: toExtLines(p.lines), Answer: toExtAnswer(p.ans)}
 	}
-	return a, read
+	a, read := minutesalgo.JoinParts(ep)
+	return fromExtAnswer(a), fromExtLines(read)
 }
 
-func coverSlot(sec float64) int { return int(sec / minutesCoverWindow) }
+func coverSlot(sec float64) int { return minutesalgo.CoverSlot(sec) }
 
 // gapsText is gaps for the log: "HH:MM–HH:MM (n items)" each, in the user's zone.
 func gapsText(gaps []coverGap, start time.Time, zone *time.Location) string {
-	var out []string
-	for _, g := range gaps {
-		out = append(out, fmt.Sprintf("%s–%s (%d)", start.Add(time.Duration(g.from*float64(time.Second))).In(zone).Format("15:04"),
-			start.Add(time.Duration(g.to*float64(time.Second))).In(zone).Format("15:04"), g.items))
+	eg := make([]minutesalgo.Gap, len(gaps))
+	for i, g := range gaps {
+		eg[i] = toExtGap(g)
 	}
-	return strings.Join(out, ", ")
+	return minutesalgo.GapsText(eg, start, zone)
 }
 
-// sameText is how alike a and b are in wording, from 0 to 1: the share of their pairs of adjacent letters they have in
-// common (Dice), marks, spaces and punctuation left out, any case; 0 when they don't give the same figures (a deadline
-// moved, another target), which never make the same item.
-func sameText(a, b string) float64 {
-	if !slices.Equal(figuresOf(a), figuresOf(b)) {
-		return 0
-	}
-	pairs := func(s string) map[[2]rune]int {
-		var rs []rune
-		for _, r := range strings.ToLower(stripMarks(s)) {
-			if unicode.IsLetter(r) || unicode.IsDigit(r) {
-				rs = append(rs, r)
-			}
-		}
-		m := map[[2]rune]int{}
-		for i := 0; i+1 < len(rs); i++ {
-			m[[2]rune{rs[i], rs[i+1]}]++
-		}
-		return m
-	}
-	pa, pb := pairs(a), pairs(b)
-	na, nb, both := 0, 0, 0
-	for k, n := range pa {
-		na += n
-		both += min(n, pb[k])
-	}
-	for _, n := range pb {
-		nb += n
-	}
-	if na+nb == 0 {
-		return 0
-	}
-	return 2 * float64(both) / float64(na+nb)
-}
+// sameText is the Dice bigram wording similarity, with the figures guard.
+func sameText(a, b string) float64 { return minutesalgo.SameText(a, b) }
 
 // figuresOf is the runs of digits in s, in order.
-func figuresOf(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsDigit(r) })
-}
+func figuresOf(s string) []string { return minutesalgo.FiguresOf(s) }
 
-// spreadN is n of s spread evenly over it, the first and the last included, in s's order; all of s when it has at most
-// n. A cap that keeps only the first n leaves a meeting's latest items out first.
-func spreadN[T any](s []T, n int) []T {
-	if len(s) <= n {
-		return s
-	}
-	if n <= 0 {
+// spreadN spreads n of s evenly over it, first and last included.
+func spreadN[T any](s []T, n int) []T { return minutesalgo.SpreadN(s, n) }
+
+// ---- writers <-> minutesalgo strong value mapping ----
+
+func toExtLines(lines []minutesLine) []minutesalgo.Line {
+	if lines == nil {
 		return nil
 	}
-	if n == 1 {
-		return s[:1]
+	out := make([]minutesalgo.Line, len(lines))
+	for i, l := range lines {
+		out[i] = toExtLine(l)
 	}
-	out := make([]T, 0, n)
-	for i := range n {
-		out = append(out, s[i*(len(s)-1)/(n-1)])
+	return out
+}
+
+func toExtLine(l minutesLine) minutesalgo.Line {
+	return minutesalgo.Line{
+		N:                l.N,
+		Photo:            l.Photo,
+		Artifact:         l.Artifact,
+		At:               l.At,
+		End:              l.End,
+		Text:             l.Text,
+		Speaker:          string(l.Speaker),
+		Unsure:           l.Unsure,
+		Persona:          l.Persona,
+		UnreliableTiming: l.UnreliableTiming,
+	}
+}
+
+func fromExtLines(lines []minutesalgo.Line) []minutesLine {
+	if lines == nil {
+		return nil
+	}
+	out := make([]minutesLine, len(lines))
+	for i, l := range lines {
+		out[i] = minutesLine{
+			N:                l.N,
+			Photo:            l.Photo,
+			Artifact:         l.Artifact,
+			At:               l.At,
+			End:              l.End,
+			Text:             l.Text,
+			Speaker:          SpeakerID(l.Speaker),
+			Unsure:           l.Unsure,
+			Persona:          l.Persona,
+			UnreliableTiming: l.UnreliableTiming,
+		}
+	}
+	return out
+}
+
+func toExtCitation(line modelLine, photo modelPhoto, artifact modelArtifact) minutesalgo.Citation {
+	return minutesalgo.Citation{Line: int(line), Photo: int(photo), Artifact: artifact.n}
+}
+
+func toExtAnswer(a minutesAnswer) minutesalgo.Answer {
+	return minutesalgo.Answer{
+		Title:       a.Title,
+		Where:       a.Where,
+		Attendees:   a.Attendees,
+		Headline:    string(a.Headline),
+		Conclusions: toExtConclusions(a.Conclusions),
+		Topics:      toExtTopics(a.Topics),
+		Points:      toExtPoints(a.Points),
+		Decisions:   toExtItems(a.Decisions),
+		Actions:     toExtActions(a.Actions),
+		Open:        toExtItems(a.Open),
+		Debates:     toExtDebates(a.Debates),
+	}
+}
+
+func fromExtAnswer(a minutesalgo.Answer) minutesAnswer {
+	return minutesAnswer{
+		Title:       a.Title,
+		Where:       a.Where,
+		Attendees:   a.Attendees,
+		Headline:    modelText(a.Headline),
+		Conclusions: fromExtConclusions(a.Conclusions),
+		Topics:      fromExtTopics(a.Topics),
+		Points:      fromExtPoints(a.Points),
+		Decisions:   fromExtItems(a.Decisions),
+		Actions:     fromExtActions(a.Actions),
+		Open:        fromExtItems(a.Open),
+		Debates:     fromExtDebates(a.Debates),
+	}
+}
+
+func toExtTopics(in answerTopics) []minutesalgo.Topic {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.Topic, len(in))
+	for i, t := range in {
+		out[i] = minutesalgo.Topic{
+			Title:     string(t.Title),
+			Group:     string(t.Group),
+			Icon:      string(t.Icon),
+			Points:    toExtPoints(t.Points),
+			Decisions: toExtItems(t.Decisions),
+		}
+	}
+	return out
+}
+
+func fromExtTopics(in []minutesalgo.Topic) answerTopics {
+	if in == nil {
+		return nil
+	}
+	out := make(answerTopics, len(in))
+	for i, t := range in {
+		out[i] = answerTopic{
+			Title:     modelText(t.Title),
+			Group:     modelText(t.Group),
+			Icon:      modelText(t.Icon),
+			Points:    fromExtPoints(t.Points),
+			Decisions: fromExtItems(t.Decisions),
+		}
+	}
+	return out
+}
+
+func toExtPoints(in []answerPoint) []minutesalgo.Point {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.Point, len(in))
+	for i, x := range in {
+		out[i] = minutesalgo.Point{
+			Text:     x.Text,
+			Who:      x.Who,
+			Citation: toExtCitation(x.Line, x.Photo, x.Artifact),
+		}
+	}
+	return out
+}
+
+func fromExtPoints(in []minutesalgo.Point) []answerPoint {
+	if in == nil {
+		return nil
+	}
+	out := make([]answerPoint, len(in))
+	for i, x := range in {
+		out[i] = answerPoint{
+			Text:     x.Text,
+			Who:      x.Who,
+			Line:     modelLine(x.Line),
+			Photo:    modelPhoto(x.Photo),
+			Artifact: modelArtifact{n: x.Artifact},
+		}
+	}
+	return out
+}
+
+func toExtItems(in []answerItem) []minutesalgo.Item {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.Item, len(in))
+	for i, x := range in {
+		out[i] = minutesalgo.Item{Text: x.Text, Citation: toExtCitation(x.Line, x.Photo, x.Artifact)}
+	}
+	return out
+}
+
+func fromExtItems(in []minutesalgo.Item) []answerItem {
+	if in == nil {
+		return nil
+	}
+	out := make([]answerItem, len(in))
+	for i, x := range in {
+		out[i] = answerItem{
+			Text:     x.Text,
+			Line:     modelLine(x.Line),
+			Photo:    modelPhoto(x.Photo),
+			Artifact: modelArtifact{n: x.Artifact},
+		}
+	}
+	return out
+}
+
+func toExtActions(in []answerAction) []minutesalgo.Action {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.Action, len(in))
+	for i, x := range in {
+		out[i] = minutesalgo.Action{
+			Who:      x.Who,
+			What:     x.What,
+			By:       x.By,
+			DueDate:  x.DueDate,
+			Citation: toExtCitation(x.Line, x.Photo, x.Artifact),
+		}
+	}
+	return out
+}
+
+func fromExtActions(in []minutesalgo.Action) []answerAction {
+	if in == nil {
+		return nil
+	}
+	out := make([]answerAction, len(in))
+	for i, x := range in {
+		out[i] = answerAction{
+			Who:      x.Who,
+			What:     x.What,
+			By:       x.By,
+			DueDate:  x.DueDate,
+			Line:     modelLine(x.Line),
+			Photo:    modelPhoto(x.Photo),
+			Artifact: modelArtifact{n: x.Artifact},
+		}
+	}
+	return out
+}
+
+func toExtConclusions(in modelList[answerConclusion]) []minutesalgo.Conclusion {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.Conclusion, len(in))
+	for i, c := range in {
+		out[i] = minutesalgo.Conclusion{Text: string(c.Text), Citation: toExtCitation(c.Line, c.Photo, c.Artifact)}
+	}
+	return out
+}
+
+func fromExtConclusions(in []minutesalgo.Conclusion) modelList[answerConclusion] {
+	if in == nil {
+		return nil
+	}
+	out := make(modelList[answerConclusion], len(in))
+	for i, c := range in {
+		out[i] = answerConclusion{
+			Text:     modelText(c.Text),
+			Line:     modelLine(c.Line),
+			Photo:    modelPhoto(c.Photo),
+			Artifact: modelArtifact{n: c.Artifact},
+		}
+	}
+	return out
+}
+
+func toExtDebates(in modelList[answerDebate]) []minutesalgo.Debate {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.Debate, len(in))
+	for i, d := range in {
+		ed := minutesalgo.Debate{
+			Question:  string(d.Question),
+			Topic:     string(d.Topic),
+			Status:    minutesalgo.DebateStatus(d.Status),
+			Positions: toExtDebatePositions(d.Positions),
+		}
+		if o := d.Outcome.val; o != nil {
+			ed.Outcome = &minutesalgo.DebateOutcome{Text: string(o.Text), Line: int(o.Line)}
+		}
+		out[i] = ed
+	}
+	return out
+}
+
+func toExtDebatePositions(in modelList[answerDebatePosition]) []minutesalgo.DebatePosition {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.DebatePosition, len(in))
+	for i, p := range in {
+		ep := minutesalgo.DebatePosition{
+			Stance: string(p.Stance),
+			Line:   int(p.Line),
+			Who:    string(p.Who),
+			Holder: string(p.Holder),
+		}
+		if p.Also != nil {
+			ep.Also = make([]minutesalgo.DebateAlso, len(p.Also))
+			for j, a := range p.Also {
+				ep.Also[j] = minutesalgo.DebateAlso{Line: int(a.Line), Holder: string(a.Holder)}
+			}
+		}
+		out[i] = ep
+	}
+	return out
+}
+
+func fromExtDebates(in []minutesalgo.Debate) modelList[answerDebate] {
+	if in == nil {
+		return nil
+	}
+	out := make(modelList[answerDebate], len(in))
+	for i, d := range in {
+		wd := answerDebate{
+			Question:  modelText(d.Question),
+			Topic:     modelText(d.Topic),
+			Status:    modelText(d.Status),
+			Positions: fromExtDebatePositions(d.Positions),
+		}
+		if d.Outcome != nil {
+			wd.Outcome = modelDebateOutcome{val: &answerDebateOutcome{Text: modelText(d.Outcome.Text), Line: modelLine(d.Outcome.Line)}}
+		}
+		out[i] = wd
+	}
+	return out
+}
+
+func fromExtDebatePositions(in []minutesalgo.DebatePosition) modelList[answerDebatePosition] {
+	if in == nil {
+		return nil
+	}
+	out := make(modelList[answerDebatePosition], len(in))
+	for i, p := range in {
+		wp := answerDebatePosition{
+			Stance: modelText(p.Stance),
+			Line:   modelLine(p.Line),
+			Who:    modelText(p.Who),
+			Holder: modelText(p.Holder),
+		}
+		if p.Also != nil {
+			wp.Also = make(modelList[answerDebateAlso], len(p.Also))
+			for j, a := range p.Also {
+				wp.Also[j] = answerDebateAlso{Line: modelLine(a.Line), Holder: modelText(a.Holder)}
+			}
+		}
+		out[i] = wp
 	}
 	return out
 }

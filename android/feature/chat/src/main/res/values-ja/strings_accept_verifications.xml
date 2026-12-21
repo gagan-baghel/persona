@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_accept_all_button">すべて承認 %1$d</string>
+    <plurals name="chat_accept_all_title">
+        <item quantity="other">%1$d 件のタスクを承認しますか？</item>
+    </plurals>
+    <string name="chat_accept_all_message">完了して確認待ちのタスクだけを承認します。判断・質問・承認依頼はここに残り、1 件ずつ対応します。</string>
+    <string name="chat_accept_all_confirm">すべて承認</string>
+    <plurals name="chat_accept_all_done">
+        <item quantity="other">%1$d 件を承認しました</item>
+    </plurals>
+    <string name="chat_accept_all_partial">%1$d 件を承認 · 残り %2$d 件は 1 件ずつ確認してください</string>
+    <string name="chat_accept_all_active">%1$d 件を承認 · 残り %2$d 件は Agent がまだ動いているため、1 件ずつ承認してください</string>
+    <string name="chat_accept_all_none">承認されたタスクはありません · 残り %1$d 件は 1 件ずつ確認してください</string>
+    <string name="chat_accept_all_unsupported">「すべて承認」には Persona サーバーの更新が必要です。タスクは引き続き 1 件ずつ承認できます。</string>
+    <string name="chat_accept_all_failed">タスクを承認できませんでした。もう一度試すか、1 件ずつ承認してください。</string>
+    <string name="chat_accept_all_dismiss_feedback">通知を閉じる</string>
+</resources>

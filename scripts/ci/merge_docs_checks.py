@@ -42,7 +42,7 @@ def changes_docs(paths):
 
 
 def git(cwd, *args, check=True):
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=check, timeout=300)
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, encoding="utf-8", check=check, timeout=300)
 
 
 def run_checks(tree, only=None):
@@ -51,7 +51,10 @@ def run_checks(tree, only=None):
     for name, script in CHECKS:
         if (only is not None and name not in only) or not (tree / script[0]).is_file():
             continue
-        r = subprocess.run([sys.executable, "-I", *script], cwd=tree, capture_output=True, text=True, timeout=TIMEOUT)
+        # UTF-8 mode, so the check prints UTF-8 to this pipe as it is read here: -I ignores PYTHONUTF8, and without it
+        # Windows Python writes a pipe in the ANSI code page (#32430).
+        r = subprocess.run([sys.executable, "-I", "-X", "utf8", *script], cwd=tree, capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=TIMEOUT)
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-12:])
         results[name] = (r.returncode == 0, tail)
     return results

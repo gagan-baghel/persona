@@ -169,10 +169,10 @@ class ChatDetailsTest {
     @Test fun thePlanSheetSaysHowFarAlong() {
         val plan = listOf(TodoEntry("读代码", "completed", null), TodoEntry("改重试", "in_progress", "正在改重试"),
             TodoEntry("跑测试", "pending", null))
-        assertEquals("第 2 步，共 3 步", planStepText(res, plan))
-        assertEquals("第 2 步，共 3 步 · 改重试", planSummary(res, plan))
+        assertEquals("第 2 / 3 步", planStepText(res, plan))
+        assertEquals("第 2 / 3 步 · 改重试", planSummary(res, plan))
         // Nothing in progress: the next step to do.
-        assertEquals("第 3 步，共 3 步 · 跑测试", planSummary(res, plan.map { if (it.status == "in_progress") it.copy(status = "completed") else it }))
+        assertEquals("第 3 / 3 步 · 跑测试", planSummary(res, plan.map { if (it.status == "in_progress") it.copy(status = "completed") else it }))
         val done = plan.map { it.copy(status = "completed") }
         assertEquals("3 步全部完成", planStepText(res, done))
         assertEquals("3 步全部完成", planSummary(res, done))
@@ -455,19 +455,19 @@ class ChatDetailsTest {
 
     @Test fun glassPlanPillOpensTheWholePlan() {
         page(AppStyle.Glass, planned, session(), expanded = setOf("w-u1"))
-        waitFor("the plan pill") { "第 2 步，共 3 步" in it }
-        rule.onNodeWithContentDescription("第 2 步，共 3 步").performClick()
+        waitFor("the plan pill") { "第 2 / 3 步" in it }
+        rule.onNodeWithContentDescription("第 2 / 3 步").performClick()
         val sheet = waitFor("the plan sheet") { "计划" in it }
-        assertTrue(sheet.toString(), "第 2 步，共 3 步 · 改重试" in sheet)
+        assertTrue(sheet.toString(), "第 2 / 3 步 · 改重试" in sheet)
     }
 
     @Test fun glassPlanPillShowsWhenWorkLineIsCollapsedAndHidesTopTaskBar() {
         page(AppStyle.Glass, planned, session(), expanded = emptySet())
-        val shown = waitFor("the collapsed glass plan pill") { "第 2 步，共 3 步" in it }
+        val shown = waitFor("the collapsed glass plan pill") { "第 2 / 3 步" in it }
         assertFalse("Glass agent chat should not render the top TaskProgressBar", shown.any { "已完成" in it && "进行中" in it })
-        rule.onNodeWithContentDescription("第 2 步，共 3 步").performClick()
+        rule.onNodeWithContentDescription("第 2 / 3 步").performClick()
         val sheet = waitFor("the plan sheet") { "计划" in it }
-        assertTrue(sheet.toString(), "第 2 步，共 3 步 · 改重试" in sheet)
+        assertTrue(sheet.toString(), "第 2 / 3 步 · 改重试" in sheet)
     }
 
     @Test fun latestChatPlanReadsFoldedTodoSnapshotAndSkipsFailedTodoWrite() {
@@ -493,10 +493,10 @@ class ChatDetailsTest {
 
     @Test fun briefPlanPillOpensThePlanSheetAndHidesTopTaskBar() {
         page(AppStyle.Brief, planned, session(), expanded = emptySet())
-        val shown = waitFor("the collapsed brief plan pill") { "第 2 步，共 3 步" in it }
+        val shown = waitFor("the collapsed brief plan pill") { "第 2 / 3 步" in it }
         assertFalse("Brief agent chat should not render the top TaskProgressBar", shown.any { "已完成" in it && "进行中" in it })
-        rule.onNodeWithContentDescription("第 2 步，共 3 步").performClick()
+        rule.onNodeWithContentDescription("第 2 / 3 步").performClick()
         val sheet = waitFor("the plan sheet") { "计划" in it }
-        assertTrue(sheet.toString(), "第 2 步，共 3 步 · 改重试" in sheet)
+        assertTrue(sheet.toString(), "第 2 / 3 步 · 改重试" in sheet)
     }
 }

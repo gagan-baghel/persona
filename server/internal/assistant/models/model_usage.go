@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/spendcap"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -32,20 +34,32 @@ func (c *Component) ModelUsageStore() modelUsageStore {
 // (shutdown, an abandoned request; as kbCountedModel does) is neither.
 func (s *Component) CountedClient(purpose, operation, provider string, c ai.Config) *ai.Client {
 	return s.countedClientWithHealth(purpose, operation, provider, c,
-		PurposeHealthKey{Purpose: purpose, Provider: provider, Model: c.Model}, false, 0, false)
+		PurposeHealthKey{Purpose: purpose, Provider: provider, Model: c.Model}, false, 0, false, false, 0)
 }
 
-func (s *Component) countedClientWithHealth(purpose, operation, provider string, c ai.Config, healthKey PurposeHealthKey, isProbe bool, probeToken uint64, degradedPassthrough bool) *ai.Client {
+// countedClientWithHealth is CountedClient on circuit healthKey; shared are circuits the call counts in as well
+// (recordShared: Sorting's, for one of its operations), as their probe when it holds it.
+func (s *Component) countedClientWithHealth(purpose, operation, provider string, c ai.Config, healthKey PurposeHealthKey, isProbe bool, probeToken uint64, degradedPassthrough bool, terminalProbe bool, terminalToken uint64, shared ...sharedCircuit) *ai.Client {
 	route := "api"
 	if c.RunLauncher != "" {
 		route = "cli"
 	} else if c.ViaMachine != "" {
 		route = "api_via_node"
 	}
+	terminalKey := terminalCooldownKey{Provider: healthKey.Provider, Model: healthKey.Model}
 	client := s.AiClient(c)
-	if isProbe {
+	if purpose != "" {
+		client = client.WithSpendSource("purpose:" + purpose)
+	}
+	if isProbe || terminalProbe || slices.ContainsFunc(shared, func(sh sharedCircuit) bool { return sh.probe }) {
 		client = client.WithPanicCleanup(func() {
-			s.purposeHealth.ReleaseProbe(healthKey, probeToken)
+			if isProbe {
+				s.purposeHealth.ReleaseProbe(healthKey, probeToken)
+			}
+			if terminalProbe {
+				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
+			}
+			s.purposeHealth.releaseShared(shared)
 		})
 	}
 	return client.WithCallResult(func(reply ai.Reply, err error, shortBudget bool) {
@@ -54,10 +68,14 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 		var cliRateLimit *modelRateLimitError
 		cliRan := errors.As(err, &cliQuota) || errors.As(err, &cliRateLimit)
 		paused, _ := modelPaused(err)
-		if u == (ai.Usage{}) && ((paused && !cliRan) || ai.IsNotConfigured(err) || errors.Is(err, context.Canceled)) {
+		if u == (ai.Usage{}) && ((paused && !cliRan) || ai.IsNotConfigured(err) || spendcap.IsExceeded(err) || errors.Is(err, context.Canceled)) {
 			if isProbe {
 				s.purposeHealth.ReleaseProbe(healthKey, probeToken)
 			}
+			if terminalProbe {
+				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
+			}
+			s.purposeHealth.releaseShared(shared)
 			return
 		}
 		// Best-effort calls with a short timeout budget (< ai.MinNormalTimeoutBudget) have a
@@ -68,18 +86,26 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			if isProbe {
 				s.purposeHealth.ReleaseProbe(healthKey, probeToken)
 			}
+			if terminalProbe {
+				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
+			}
+			s.purposeHealth.releaseShared(shared)
 		} else {
 			s.purposeHealth.Record(healthKey, err, isProbe, probeToken, degradedPassthrough, s.host.Logf)
+			for _, sh := range shared { // Sorting's window, for one of its operations' calls (triage_circuit.go)
+				s.purposeHealth.recordShared(sh, err, s.host.Logf)
+			}
+			s.recordTerminalOutcome(terminalKey, terminalProbe, terminalToken, err)
 		}
-		result := "ok"
+		result, level := "ok", "INFO" // the line states its level: an error report takes only ERROR (errreport.lineLevel)
 		if bestEffortTimeout {
-			result = "timeout_fallback"
+			result, level = "timeout_fallback", "WARN" // the planned give-up above, not a failure
 		} else if err != nil {
-			result = "error"
+			result, level = "error", "ERROR"
 		}
 		model := cmp.Or(reply.Model, c.Model)
-		s.host.Logf("model_usage purpose=%q operation=%q route=%s provider=%q model=%q result=%s usage_reported=%t input_tokens=%d output_tokens=%d cache_read_input_tokens=%d cache_creation_input_tokens=%d%s",
-			purpose, operation, route, provider, model, result, u != (ai.Usage{}),
+		s.host.Logf("%s model_usage purpose=%s operation=%s route=%s provider=%s model=%s result=%s usage_reported=%t input_tokens=%d output_tokens=%d cache_read_input_tokens=%d cache_creation_input_tokens=%d%s",
+			level, textfmt.LogIdent(purpose), textfmt.LogIdent(operation), route, textfmt.LogIdent(provider), textfmt.LogIdent(model), result, u != (ai.Usage{}),
 			u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens, modelUsageError(err))
 		if bestEffortTimeout && u == (ai.Usage{}) {
 			return
@@ -95,11 +121,59 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 		s.host.StartEventWrite(func() {
 			ctx, cancel := context.WithTimeout(s.host.RunCtx(), db.BackgroundWriteTimeout)
 			defer cancel()
-			if err := st.AddModelCall(ctx, at, call); err != nil {
+			if err := db.AddModelCallBatched(ctx, st, at, call); err != nil {
 				s.host.Logf("model_usage: count: %v", err)
 			}
 		})
 	})
+}
+
+// recordTerminalOutcome feeds a finished call into the cross-purpose (provider, model) terminal cooldown. A
+// deterministic model-unavailable answer opens the cooldown immediately; the single half-open probe closes it on
+// success or re-opens it on failure. Caller cancellations and expected request outcomes never touch the book.
+func (s *Component) recordTerminalOutcome(key terminalCooldownKey, isProbe bool, token uint64, err error) {
+	if key.Provider == "" || key.Model == "" {
+		return
+	}
+	if err == nil {
+		if isProbe {
+			s.terminalCooldown.RecordProbe(key, token, true)
+		}
+		return
+	}
+	if errors.Is(err, context.Canceled) || ai.IsNotConfigured(err) || ai.IsImageInputUnsupported(err) {
+		if isProbe {
+			s.terminalCooldown.ReleaseProbe(key, token)
+		}
+		return
+	}
+	if ai.IsModelUnavailable(err) {
+		if isProbe {
+			s.terminalCooldown.RecordProbe(key, token, false)
+			return
+		}
+		cfg := s.terminalCooldownSnapshot(context.Background())
+		if !cfg.Enabled || !terminalCooldownTriggerAllowed(err, cfg.Match) {
+			// The switch is off or the wording is below the strict bar: keep the classifier result for every
+			// other caller but do not open the model-wide cooldown.
+			s.host.Logf("terminal_cooldown skip trigger provider=%q model=%q match=%s enabled=%t reason=%q",
+				key.Provider, key.Model, cfg.Match, cfg.Enabled, terminalCooldownReason(err))
+			return
+		}
+		startedPeriod := s.terminalCooldown.Trip(key)
+		s.host.Logf("terminal_cooldown trip provider=%q model=%q cooldown=%s match=%s", key.Provider, key.Model, cfg.Duration, cfg.Match)
+		if startedPeriod && cfg.Notify {
+			// The call-result hook has no request context; notifications are detached best-effort delivery and
+			// must not depend on the finished call's lifetime.
+			s.notifyTerminalCooldown(context.Background(), key, cfg.Duration, err)
+		}
+		return
+	}
+	// A half-open probe that failed for another reason (5xx, transport) cannot stay in flight: mirror the purpose
+	// circuit and re-open for another term so callers do not keep landing on a stuck probing state.
+	if isProbe {
+		s.terminalCooldown.RecordProbe(key, token, false)
+	}
 }
 
 // modelUsageError is a failed call's reason as the model_usage line ends with it: ` error="…"`, the error's words on

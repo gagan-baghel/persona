@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Per-reply answering model label, detail sheet, context meter, and Session info model chain (#26575 / #26534). -->
+<resources>
+    <string name="chat_reply_switched">Switched to %1$s</string>
+    <string name="chat_reply_off">Answered by %1$s (you picked %2$s)</string>
+    <string name="chat_reply_model_aria">%1$s. Show model details</string>
+    <string name="chat_reply_model_details">Details</string>
+    <string name="chat_reply_model_title">Model</string>
+    <string name="chat_reply_model_answered">Answered by</string>
+    <string name="chat_reply_model_picked">You picked</string>
+    <string name="chat_reply_model_copy">Copy model name</string>
+    <string name="chat_reply_model_copied">Copied model name</string>
+    <string name="chat_reply_model_off_note">Your provider answered with a different model than the one you picked. This happens when a gateway re-routes a request or falls back to another model.</string>
+    <string name="chat_context_meter">Context %1$s</string>
+    <string name="chat_context_meter_share">Context %1$s · %2$d%%</string>
+    <string name="chat_info_picked_model">Picked model</string>
+    <string name="chat_info_answered_by">Answered by</string>
+    <string name="chat_info_context_window">Context window</string>
+</resources>

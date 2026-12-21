@@ -628,8 +628,8 @@ func (j *trJob) captionPast(s *trSession, w *trWin, clock int64) bool {
 }
 
 // captionText is caption session s's captions of window w; those of the windows before it are forgotten, but for the
-// caption being written (one of w may still grow).
-func (j *trJob) captionText(s *trSession, w *trWin) string {
+// caption being written (one of w may still grow). Track the last item and the text before it at this cut.
+func (j *trJob) captionText(s *trSession, w *trWin) (text string, tail *trItem, before string) {
 	var b strings.Builder
 	keep := s.items[:0]
 	for _, it := range s.items {
@@ -643,6 +643,16 @@ func (j *trJob) captionText(s *trSession, w *trWin) string {
 				to = min(it.parts[k+1].from, len(rs))
 			}
 			if p.from < to {
+				// Suppress a late completion only if this very item was covered.
+				// A repeat that began after the emitted text still needs its prefix.
+				if it == j.prevItem && k == 1 && p.from > 0 && it.parts[0].window == w.n-1 && j.prevWin == w.n-1 {
+					if !j.prevUsed {
+						p.from = 0
+					} else if len(j.prev) > 0 && trSameCaption(string(rs[:to]), j.prev[len(j.prev)-1]) {
+						continue
+					}
+				}
+				tail, before = it, b.String()
 				b.WriteString(string(rs[p.from:to]))
 			}
 		}
@@ -652,7 +662,7 @@ func (j *trJob) captionText(s *trSession, w *trWin) string {
 	}
 	clear(s.items[len(keep):])
 	s.items = keep
-	return b.String()
+	return b.String(), tail, before
 }
 
 // settled: s has had window w's audio, and enough after it to have answered for it.
@@ -786,9 +796,10 @@ func (j *trJob) finalizeOne(w *trWin) bool {
 			cands = append(cands, cand{s, sl})
 		}
 	}
-	capText := ""
+	var capText, before string
+	var tail *trItem
 	if caption != nil {
-		capText = j.captionText(caption, w)
+		capText, tail, before = j.captionText(caption, w)
 	}
 	texts := make([]string, len(cands))
 	pieces := make([][]string, len(cands))
@@ -820,6 +831,17 @@ func (j *trJob) finalizeOne(w *trWin) bool {
 	}
 	sentences := spreadSentences(out, speech, trSeconds(w.from), trSeconds(w.to))
 	j.emit(sentences)
+	j.prevWin, j.prevItem = -1, nil
+	if pick >= 0 && len(out) > 0 && !j.over && tail != nil {
+		// Did the captions before the tail account for all but the last sentence, or all of them?
+		prior, last := strings.Join(out[:len(out)-1], ""), out[len(out)-1]
+		prefix := string(trNorm(capText[len(before):]))
+		j.prevUsed = (before == prior || trSameCaption(before, prior)) &&
+			prefix != "" && strings.HasPrefix(string(trNorm(last)), prefix)
+		if j.prevUsed || trSameCaption(before, prior+last) {
+			j.prevWin, j.prevItem = w.n, tail
+		}
+	}
 	var dist []string
 	for i, c := range cands {
 		d := fmt.Sprintf("session %d: %d characters", c.s.no, runeLen(texts[i]))

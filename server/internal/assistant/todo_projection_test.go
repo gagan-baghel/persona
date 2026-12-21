@@ -126,11 +126,7 @@ func TestProjectionReadsTheManagersWords(t *testing.T) {
 	}
 	parked, accepted, needsUser, pending := base("parked"), base("accepted"), base("needs_user"), base("pending")
 	parked.Supervision = ledger(reviewParked, TaskReview{
-		At:        *ago(2),
-		Verdict:   reviewParked,
-		Reason:    "The venue answers by mail",
-		Until:     now.Add(time.Hour),
-		WaitingOn: parkSomeoneElse,
+		At: *ago(2), Verdict: reviewParked, Reason: "The venue answers by mail", Until: now.Add(time.Hour), WaitingOn: parkSomeoneElse,
 	})
 	parked.Supervision.Parked = parked.Supervision.parked()
 	accepted.Supervision = ledger(reviewAccepted, TaskReview{At: *ago(2), Verdict: reviewAccepted})
@@ -550,8 +546,7 @@ func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 		e.s.fleet.interactions = map[string]*pending{}
 	}
 	e.s.fleet.interactions["ix_compat_held"] = &pending{ix: proto.Interaction{
-		ID: "ix_compat_held", MachineID: "mac", SessionID: "s-held",
-		Kind: proto.IxQuestion, ToolName: "AskUserQuestion", Delegating: true,
+		ID: "ix_compat_held", MachineID: "mac", SessionID: "s-held", Kind: proto.IxQuestion, ToolName: "AskUserQuestion", Delegating: true,
 		CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
 	}}
 	e.s.fleet.mu.Unlock()
@@ -655,15 +650,8 @@ func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 		e.s.accept.asks = map[string]*acceptAsk{}
 	}
 	e.s.accept.asks[idCanWait] = &acceptAsk{
-		Conclusion:  true,
-		Outcome:     outcomeDecide,
-		Reason:      "Pick later",
-		Recommend:   "Option A",
-		Options:     canWaitOptions,
-		AskedAt:     recent,
-		Deadline:    deadline,
-		Reversible:  true,
-		ForBriefing: true,
+		Conclusion: true, Outcome: outcomeDecide, Reason: "Pick later", Recommend: "Option A", Options: canWaitOptions, AskedAt: recent,
+		Deadline: deadline, Reversible: true, ForBriefing: true,
 	}
 	e.s.accept.mu.Unlock()
 
@@ -737,8 +725,7 @@ func TestTodosWireBackwardCompatibilityContract(t *testing.T) {
 	doneAt := now.Add(-5 * time.Minute)
 
 	e.sessions("server", proto.Session{
-		SessionID: "s-wire", Title: "Wire run", Status: proto.StatusIdle,
-		State: proto.StateIdle, StateSince: asked, UpdatedAt: asked,
+		SessionID: "s-wire", Title: "Wire run", Status: proto.StatusIdle, State: proto.StateIdle, StateSince: asked, UpdatedAt: asked,
 	})
 
 	openRow := e.create("Rich open task")
@@ -750,13 +737,9 @@ func TestTodosWireBackwardCompatibilityContract(t *testing.T) {
 	td.SeenAt = &seen
 	td.RestoredAt = &restored
 	td.Supervision = &Supervision{
-		Supervisor: "conv_main",
-		State:      reviewNeedsUser,
+		Supervisor: "conv_main", State: reviewNeedsUser,
 		Reviews: []TaskReview{{
-			At:        asked,
-			Verdict:   reviewNeedsUser,
-			Reason:    "Ship now?",
-			Recommend: "Yes",
+			At: asked, Verdict: reviewNeedsUser, Reason: "Ship now?", Recommend: "Yes",
 		}},
 		UpdatedAt: asked,
 	}
@@ -767,11 +750,7 @@ func TestTodosWireBackwardCompatibilityContract(t *testing.T) {
 		e.s.accept.asks = map[string]*acceptAsk{}
 	}
 	e.s.accept.asks[openRow.ID] = &acceptAsk{
-		Conclusion: true,
-		Outcome:    outcomeDecide,
-		Reason:     "Ship now?",
-		Recommend:  "Yes",
-		AskedAt:    asked,
+		Conclusion: true, Outcome: outcomeDecide, Reason: "Ship now?", Recommend: "Yes", AskedAt: asked,
 	}
 	e.s.accept.mu.Unlock()
 

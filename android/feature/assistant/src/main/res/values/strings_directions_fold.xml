@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_directions_show_more">Show %1$d more</string>
+    <string name="assistant_directions_show_less">Show less</string>
+    <string name="assistant_directions_folded_chats">Folded chats: %1$s</string>
+    <string name="assistant_directions_list_separator">", "</string>
+</resources>

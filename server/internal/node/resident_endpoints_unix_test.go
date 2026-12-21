@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -96,6 +97,10 @@ func TestResidentEndpointsSurviveManagerChanges(t *testing.T) {
 		if err := peer.Call(ctx, "ping", nil, nil); err != nil {
 			t.Fatal(err)
 		}
+		// A manager's first call on a connection is node.info; its answer releases the stop-loss sync barrier.
+		if err := peer.Call(ctx, "node.info", map[string]any{}, nil); err != nil {
+			t.Fatal(err)
+		}
 		return c
 	}
 	nextRequest := func(_ context.Context, method string, _ json.RawMessage) (any, error) {
@@ -166,7 +171,7 @@ func TestResidentEndpointsSurviveManagerChanges(t *testing.T) {
 		}
 		checkEndpoints()
 	}
-	if len(openSpool(SpoolPath()).load()) != 0 || effects.Load() != 1 {
+	if len(hooks.OpenSpool(hooks.SpoolPath()).Load()) != 0 || effects.Load() != 1 {
 		t.Fatalf("replay left spool entries or repeated a side effect (calls: %d)", effects.Load())
 	}
 	select {

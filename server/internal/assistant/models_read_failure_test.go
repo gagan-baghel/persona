@@ -67,16 +67,6 @@ func providerPushes(f *fakeHub) []DeviceCall {
 	return result
 }
 
-// Keep alias discovery on the real service-to-device call path, without contacting a node.
-type providerReadHub struct{ Hub }
-
-func (h providerReadHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
-	if call.Method == assistantwire.DeviceLaunchersZshrc {
-		return json.Marshal(map[string]any{"aliases": importAliases})
-	}
-	return h.Hub.DeviceCall(ctx, call)
-}
-
 // Both API and runnable providers are seeded through the real handlers. Every secret is synthetic.
 // Only the launcher has custom headers: direct API providers reject that unsupported setting.
 func providerReadFixture(t *testing.T) (*Service, *fakeHub, *providerReadFaults) {
@@ -84,7 +74,14 @@ func providerReadFixture(t *testing.T) (*Service, *fakeHub, *providerReadFaults)
 	f := newFakeHub().withMachine()
 	f.ownModels = true
 	st := &downStore{memStore: &memStore{}}
-	s := withSettings(t, f, New(Options{Hub: providerReadHub{f}, Store: func() Store { return st }, Logf: testLogf(t)}))
+	// Keep alias discovery on the real service-to-device call path, without contacting a node.
+	hub := &hubOver{Hub: f, deviceCall: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+		if call.Method == assistantwire.DeviceLaunchersZshrc {
+			return json.Marshal(map[string]any{"aliases": importAliases})
+		}
+		return f.DeviceCall(ctx, call)
+	}}
+	s := withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)}))
 	for _, body := range []string{
 		`{"name":"old_api","kind":"api","api":"responses","base_url":"https://api.example.com/v1","model":"original","api_key":"synthetic-api-key"}`,
 		`{"name":"old_launcher","base_url":"https://gw.example.com","model":"original","api_key":"sk-test-import-a","headers":"X-Test: synthetic-launcher-header","env":"X_TEST_TOKEN=synthetic-env","args":["--verbose"],"effort":"high"}`,

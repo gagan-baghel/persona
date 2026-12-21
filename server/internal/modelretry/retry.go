@@ -108,7 +108,16 @@ var gatewayFailureWords = []string{
 
 var transientNetworkWords = []string{
 	"socket hang up", "econnreset", "connection reset", "connection closed", "connection lost", "network error",
-	"fetch failed", "stream disconnected", "stream error",
+	"fetch failed", "stream disconnected", "stream error", "cut off mid-stream", "cut off mid stream",
+	"response ended prematurely", "stream ended unexpectedly", "unexpected eof", "premature close",
+}
+
+// upstreamStreamWords are response-stream interruptions after a request reached the model gateway. They are kept
+// separate from local network failures: a closed response stream can be how a gateway reports a rejected upstream
+// translation, and replaying the identical request may fail the same way.
+var upstreamStreamWords = []string{
+	"connection closed", "cut off mid-stream", "cut off mid stream", "response ended prematurely",
+	"stream ended unexpectedly", "unexpected eof", "premature close",
 }
 
 var localNetworkFailureWords = []string{
@@ -153,6 +162,7 @@ var permanentWords = []string{
 	"invalid_request", "invalid request", "model_not_found", "model not found", "model does not exist",
 	"context length", "context window", "context_length", "prompt is too long", "too many tokens",
 	"usage limit", "usage_limit", "quota_exhausted", "insufficient_quota",
+	"spending_cap_exceeded", "spending cap exceeded",
 	"interrupted by user", "aborted by user", "user aborted", "request was aborted", "cancelled", "canceled",
 	"tool loop", "repeated tool", "user decision required",
 }
@@ -201,22 +211,29 @@ func gatewayFailure(text string) bool {
 	return hasStatusCode(text, timeoutStatusCodes) || containsMarker(text, gatewayFailureWords)
 }
 
-// UpstreamServerError recognizes an upstream 5xx or gateway/capacity outage
-// (including explicit account-pool exhaustion), distinct from 4xx client/auth
-// failures, 429 rate limits, subscription usage limits, and local socket timeouts.
+func upstreamStreamFailure(text string) bool {
+	return containsMarker(text, upstreamStreamWords)
+}
+
+// UpstreamServerError recognizes an upstream 5xx, a response stream cut off after the request reached the gateway,
+// or a gateway/capacity outage (including explicit account-pool exhaustion), distinct from 4xx client/auth failures,
+// 429 rate limits, subscription usage limits, and local socket timeouts.
 func UpstreamServerError(text string) bool {
-	return AccountExhausted(text) || !Permanent(text) && !RateLimited(text) && upstreamFailure(text)
+	return AccountExhausted(text) || !Permanent(text) && !RateLimited(text) &&
+		(upstreamFailure(text) || upstreamStreamFailure(text))
 }
 
 // GatewayOrUpstreamFailure also recognizes timeouts and failed connections to
 // the gateway, which need not carry a server response.
 func GatewayOrUpstreamFailure(text string) bool {
-	return AccountExhausted(text) || !Permanent(text) && !RateLimited(text) && (upstreamFailure(text) || gatewayFailure(text))
+	return AccountExhausted(text) || !Permanent(text) && !RateLimited(text) &&
+		(upstreamFailure(text) || upstreamStreamFailure(text) || gatewayFailure(text))
 }
 
 // Permanent recognizes explicit evidence that continuation cannot fix.
 func Permanent(text string) bool {
-	return hasStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) || containsMarker(text, permanentWords)
+	return hasStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) ||
+		assistantwire.InlineMediaBudgetErrorText(text) || containsMarker(text, permanentWords)
 }
 
 const MaxDelay = 30 * time.Minute

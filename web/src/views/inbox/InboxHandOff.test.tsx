@@ -12,11 +12,54 @@ import { handOffSourceKey, rememberHandOff } from "../../lib/handoff-memory";
 import type { InboxItem } from "../../lib/inbox";
 import { resetTypedAsksForTests } from "../../lib/inbox-handoff";
 import { resetManagerChoice, settleRosterDefault } from "../../lib/manager-choice";
+import { getState } from "../../lib/store";
 import { InboxDetail } from "./InboxDetail";
-import { handOffs } from "./handoff-send";
-import { HandOffToasts } from "./InboxHandOff";
+import { HANDOFF_IMAGES_FEATURE, handOffs } from "./handoff-send";
+import { HandOffToasts, InboxHandOffBar } from "./InboxHandOff";
 import { resetKBChatsForTests } from "./InboxKBChat";
+import { INBOX_DETAIL_TOOLBAR_REGION, INBOX_HANDOFF_IMAGES } from "./inbox-detail-toolbar-placements";
+import { getComposerImages, setComposerImages } from "../../lib/composer-images";
+import { clearConversationDeletions, rememberConversationDeleted } from "../../lib/conversation-deleted";
+import { HANDOFF_PRESETS } from "../../lib/inbox-page";
+import type { PublicPlacements } from "../../lib/ui-placements-client";
+import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../../lib/ui-placements-wire";
 
+const uiHoisted = vi.hoisted(() => ({
+  placements: undefined as PublicPlacements | undefined,
+  pendingPicker: null as Promise<void> | null,
+  openNewAgent: vi.fn(),
+  toast: vi.fn(),
+}));
+
+vi.mock("../../lib/ui-placements-client", async (original) => ({
+  ...(await original<typeof import("../../lib/ui-placements-client")>()),
+  usePublicUIPlacements: () => uiHoisted.placements,
+}));
+vi.mock("../chat/ComposerOverlays", () => ({
+  addPickedFiles: async (
+    entries: { file: File; preparingId?: string }[],
+    _target: unknown,
+    hooks: {
+      attachPreparing: (id: string, image: { name: string; mime: string; data: string }, original: File) => boolean;
+      startPreparing: (file: File) => { id: string } | null;
+    },
+  ) => {
+    if (uiHoisted.pendingPicker) await uiHoisted.pendingPicker;
+    for (const entry of entries) {
+      const id = entry.preparingId ?? hooks.startPreparing(entry.file)?.id;
+      if (id) hooks.attachPreparing(id, { name: entry.file.name, mime: entry.file.type || "image/png", data: btoa(entry.file.name) }, entry.file);
+    }
+  },
+}));
+vi.mock("../../lib/image-scale", () => ({ fitPicture: vi.fn() }));
+vi.mock("../../lib/new-agent", async (original) => ({
+  ...(await original<typeof import("../../lib/new-agent")>()),
+  openNewAgent: (...args: unknown[]) => uiHoisted.openNewAgent(...args),
+}));
+vi.mock("../../ui/atoms", async (original) => ({
+  ...(await original<typeof import("../../ui/atoms")>()),
+  toast: (...args: unknown[]) => uiHoisted.toast(...args),
+}));
 vi.mock("../../lib/extension-slots", () => ({ useInboxItemPlace: () => undefined }));
 vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: false }), hubTranslation: () => undefined }));
 vi.mock("./ConnectorThread", async (original) => ({ ...(await original<typeof import("./ConnectorThread")>()), ConnectorBody: () => null }));
@@ -68,6 +111,14 @@ beforeEach(async () => {
   resetKBChatsForTests();
   resetTypedAsksForTests();
   handOffs.reset();
+  uiHoisted.placements = undefined;
+  uiHoisted.pendingPicker = null;
+  uiHoisted.openNewAgent.mockReset();
+  uiHoisted.toast.mockReset();
+  clearConversationDeletions();
+  setComposerImages("inbox-handoff:gh:o/r#7", []);
+  setComposerImages("inbox-handoff:gh:o/r#8", []);
+  Object.assign(getState(), { assistant: undefined, features: [] });
   localStorage.clear();
   setToken("synthetic-owner-a");
   page = { ...item, context: "Can you check the dates?", handoff };
@@ -99,11 +150,17 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   handOffs.reset();
+  setComposerImages("inbox-handoff:gh:o/r#7", []);
+  setComposerImages("inbox-handoff:gh:o/r#8", []);
+  clearConversationDeletions();
+  Object.assign(getState(), { features: [], machines: [], sessions: {} });
   vi.useRealTimers();
   vi.unstubAllGlobals();
   resetManagerChoice();
   history.replaceState(null, "", "/");
 });
+
+const moreChats = () => act(() => [...document.querySelectorAll("button")].find((b) => b.textContent?.includes(t("inbox-quick.more_conversations")))!.click());
 
 const draw = async () => {
   await act(async () => root.render(<><InboxDetail item={item} loaded /><HandOffToasts /></>));
@@ -200,6 +257,97 @@ describe("the item's hand-off bar", () => {
     expect(String(handOffPosts()[0]?.body.text).trim().endsWith(t("lib-inbox-page.handoff_research"))).toBe(true);
   });
 
+  it("disables unavailable pins and history matches for both click and keyboard", async () => {
+    const reasons = ["archived", "stopped", "read_only"];
+    const unavailable = reasons.map((reason, i) => ({ machine_id: "studio", session_id: reason, title: "Notes " + i, reason }));
+    overflowPage = { ...item, handoff, handoff_unavailable: unavailable };
+    Object.assign(getState(), { assistant: { leaders: ["stopped", "archived"] } });
+    await draw();
+    typeAsk("Keep this");
+    const trigger = host.querySelector<HTMLButtonElement>("[data-handoff-target]")!;
+    await act(async () => trigger.click());
+    await flush();
+    const blocked = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:disabled')];
+    expect(blocked().map((b) => b.textContent)).toEqual(["Notes 1Stopped", "Notes 0Archived"]);
+    moreChats();
+    const input = document.querySelector<HTMLInputElement>("[data-menu-search] input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Notes");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(blocked().map((b) => b.textContent)).toEqual(["Notes 1Stopped", "Notes 0Archived", "Notes 2Read-only"]);
+    act(() => blocked().forEach((b) => b.click()));
+    press("ArrowDown", input);
+    press("Enter", input);
+    expect(trigger.textContent).toContain("Main chat");
+    expect(field().value).toBe("Keep this");
+    expect(handOffs.snapshot()).toHaveLength(0);
+    expect(posts).toHaveLength(0);
+  });
+
+  it("finds resting chats beyond a single live offer, without sending or losing the draft", async () => {
+    const chat = (id: string) => ({ machine_id: "studio", session_id: id, title: id, active_at: "2026-12-01T00:00:00Z" });
+    const conversations = ["Live", "Recent", "Older", "Pin A", "Pin B", "Lead", "Quiet"].map(chat);
+    page = { ...item, handoff: { ...handoff, conversations: [conversations[0]], more_conversations: 0 } };
+    overflowPage = { ...item, handoff: { ...handoff, conversations, more_conversations: 0 } };
+    const world = getState();
+    const previous = { assistant: world.assistant, features: world.features, machines: world.machines, sessions: world.sessions };
+    Object.assign(world, { assistant: { machine_id: "studio", leaders: ["Lead"], pinned_conversations: ["Pin B", "Lead", "Missing", "Pin A"].map((conversation_id) => ({ conversation_id, machine_id: "studio" })) }, features: ["assistant_search"],
+      machines: [{ id: "m1", online: true, name: "Laptop" }], sessions: { m1: [{ ...handoff.targets[0], status: "idle" }] } });
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const search = vi.fn();
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith("/assistant/search")) {
+        search(url.searchParams.get("q"));
+        const hits = [{ snippet: "Meet on Tuesday", ranges: [[8, 15]] }];
+        return Response.json({ results: [
+          { ...chat("Quiet"), hits }, { ...chat("Missing"), hits },
+          { ...chat("Older"), machine_id: "elsewhere", hits }, { ...chat("Recent"), archived: true, hits },
+        ] });
+      }
+      return original(input, init);
+    });
+    try {
+      await draw();
+      typeAsk("Keep my instructions");
+      const trigger = host.querySelector<HTMLButtonElement>("[data-handoff-target]")!;
+      const radios = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+      const labels = () => radios().map((el) => el.textContent);
+      const path = location.href;
+      await act(async () => trigger.click());
+      await flush();
+      expect(labels().slice(0, 7)).toEqual(["Main chat", "New chat", "Lead", "Pin B", "Pin A", "Live", "Recent"]);
+      expect(labels().join(" ")).toContain("Weather app");
+      moreChats();
+      const input = document.querySelector<HTMLInputElement>("[data-menu-search] input")!;
+      const type = (value: string) => act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      type("olDer");
+      expect(labels()).toEqual(["Older"]);
+      type("Tuesday");
+      await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+      expect(search).toHaveBeenCalledExactlyOnceWith("Tuesday");
+      expect(labels()).toEqual(["RecentMeet on TuesdayArchived", "QuietMeet on Tuesday"]);
+      expect(radios()[0].disabled).toBe(true);
+      act(() => radios()[1].click());
+      expect(trigger.textContent).toContain("Quiet");
+      expect(location.href).toBe(path);
+      expect(field().value).toBe("Keep my instructions");
+      expect(handOffs.snapshot()).toHaveLength(0);
+      expect(posts).toHaveLength(0);
+      press("Enter", field(), { ctrlKey: true });
+      expect(handOffs.snapshot()[0]?.target).toMatchObject({ kind: "conversation", machine_id: "studio", session_id: "Quiet" });
+      act(() => toastButton("Undo").click());
+      expect(field().value).toBe("Keep my instructions");
+      expect(posts).toHaveLength(0);
+    } finally {
+      Object.assign(world, previous);
+    }
+  });
+
   it("preselects the last conversation even when it is outside the manager's preview", async () => {
     const remembered = { machine_id: "studio", session_id: "notes", title: "Project notes", active_at: "2026-11-30T00:00:00Z" };
     const conversations = [3, 2, 1].map((n) => ({ ...remembered, session_id: `project-${n}`, title: `Project ${n}` }));
@@ -214,11 +362,12 @@ describe("the item's hand-off bar", () => {
     expect(host.querySelector('[data-testid="handoff-last-gone"]')).toBeNull();
   });
 
-  it("explains the Main chat fallback when the manager omits a remembered conversation", async () => {
+  it("requires a new choice when the manager omits a remembered conversation", async () => {
     rememberHandOff(handOffSourceKey(item.source, item.mutes)!, "conversation:studio/gone");
     await draw();
-    expect(host.querySelector("[data-handoff-target]")?.getAttribute("aria-label")).toBe("Hand to: Main chat");
-    expect(host.querySelector('[data-testid="handoff-last-gone"]')?.textContent).toBe(t("inbox-inboxdialogs.last_conversation_gone"));
+    expect(host.querySelector("[data-handoff-target]")?.getAttribute("aria-label")).toBe("Hand to: Choose a destination");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(t("inbox-quick.conversation_unavailable"));
+    expect(chip("background")?.disabled).toBe(true);
   });
 
   it("offers Draft reply as the manager says", async () => {
@@ -267,5 +416,207 @@ describe("the page's single keys", () => {
     // the menu is open: the keys wait
     press("b");
     expect(toast()).toBeNull();
+  });
+});
+
+function placementsWith(ids: string[]): PublicPlacements {
+  const baseline = {
+    scope: uIPlacementScope("global"),
+    region_id: uIPlacementRegionID(INBOX_DETAIL_TOOLBAR_REGION),
+    entries: [INBOX_HANDOFF_IMAGES].map((id) => ({
+      id: uIPlacementID(id),
+      visibility: "hidden" as const,
+      binding: { hosts: ["web"] },
+    })),
+  };
+  const overrides = (["web:regular", "web:compact"] as const).map((scope) => ({
+    scope: uIPlacementScope(scope),
+    region_id: uIPlacementRegionID(INBOX_DETAIL_TOOLBAR_REGION),
+    entries: ids.map((id) => ({ id: uIPlacementID(id), visibility: "pinned" as const, binding: { hosts: ["web"] } })),
+  }));
+  return {
+    layout: {
+      owner: { kind: "hub_public", hub_scope: "hub-1", manager_id: uIPlacementManagerID("default") },
+      revision: uIPlacementRevision("rev-1"),
+      baseline: [baseline],
+      overrides,
+    },
+    recommendation: { digest: "d1", baseline: [baseline] },
+  };
+}
+
+describe("hand-off bar images", () => {
+  let nextUrl = 0;
+  let revoked: string[];
+
+  beforeEach(() => {
+    nextUrl = 0;
+    revoked = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:handoff-${++nextUrl}`);
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation((u) => { revoked.push(u); });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const makeFile = (name: string) => new File(["png"], name, { type: "image/png" });
+  const attachBtn = () => host.querySelector<HTMLButtonElement>("[data-handoff-attach]");
+  const fileInput = () => host.querySelector<HTMLInputElement>("[data-handoff-file-input]")!;
+  const imageSendBtn = () => host.querySelector<HTMLButtonElement>("[data-handoff-image-send]");
+  const trayImgs = () => [...host.querySelectorAll<HTMLImageElement>("[data-handoff-composer] img")];
+
+  const pickFiles = async (files: File[]) => {
+    const input = fileInput();
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await flush();
+  };
+
+  it("gates both attach and image-only send buttons on inbox_handoff_images and core/inbox.handoff-images", async () => {
+    uiHoisted.placements = placementsWith([INBOX_HANDOFF_IMAGES]);
+    await draw();
+    expect(attachBtn()).toBeNull();
+    expect(imageSendBtn()).toBeNull();
+
+    getState().features = [HANDOFF_IMAGES_FEATURE];
+    uiHoisted.placements = undefined;
+    await draw();
+    expect(attachBtn()).toBeNull();
+    expect(imageSendBtn()).toBeNull();
+
+    uiHoisted.placements = placementsWith([INBOX_HANDOFF_IMAGES]);
+    await draw();
+    expect(attachBtn()?.getAttribute("data-ui-placement")).toBe(INBOX_HANDOFF_IMAGES);
+    expect(imageSendBtn()).toBeNull();
+    await pickFiles([makeFile("a.png")]);
+    expect(trayImgs()).toHaveLength(1);
+    expect(imageSendBtn()?.getAttribute("data-ui-placement")).toBe(INBOX_HANDOFF_IMAGES);
+
+    // Pasting while a hand-off is actively sending must not swallow the paste event.
+    let finish!: () => void;
+    handoffResponse = new Promise((resolve) => { finish = resolve; });
+    act(() => imageSendBtn()!.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await flush();
+    const pasteWhileSending = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteWhileSending, "clipboardData", { value: { files: [makeFile("b.png")], items: [] } });
+    act(() => { field().dispatchEvent(pasteWhileSending); });
+    expect(pasteWhileSending.defaultPrevented).toBe(false);
+    await act(async () => { finish(); });
+    await flush();
+  });
+
+  it("supports file picker, paste, drop, Undo without revoking blob URL early, and image-only send", async () => {
+    getState().features = [HANDOFF_IMAGES_FEATURE];
+    uiHoisted.placements = placementsWith([INBOX_HANDOFF_IMAGES]);
+    await draw();
+
+    await pickFiles([makeFile("pick.png")]);
+    const pasteEv = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEv, "clipboardData", { value: { files: [makeFile("paste.png")], items: [] } });
+    await act(async () => { field().dispatchEvent(pasteEv); });
+    await flush();
+
+    const composer = host.querySelector<HTMLElement>("[data-handoff-composer]")!;
+    const dropEv = new Event("drop", { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(dropEv, "dataTransfer", { value: { files: [makeFile("drop.png")], types: ["Files"] } });
+    await act(async () => { composer.dispatchEvent(dropEv); });
+    await flush();
+    expect(trayImgs()).toHaveLength(3);
+
+    const readyUrls = getComposerImages("inbox-handoff:gh:o/r#7").map((a) => a.url);
+    revoked.length = 0;
+
+    // Send image-only via Cmd+Enter, then Undo must restore without revoking ready blob URLs.
+    press("Enter", field(), { metaKey: true });
+    expect(trayImgs()).toHaveLength(0);
+    expect(toast()?.textContent).toContain(t("inbox-quick.images_label_other", { count: 3 }));
+    expect(revoked.filter((u) => readyUrls.includes(u))).toEqual([]);
+
+    act(() => toastButton(t("lib-inbox.undo")).click());
+    expect(trayImgs()).toHaveLength(3);
+    expect(revoked.filter((u) => readyUrls.includes(u))).toEqual([]);
+
+    // Preset chip does NOT attach staged images.
+    act(() => chip("background")!.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await flush();
+    expect(handOffPosts()).toHaveLength(1);
+    expect(handOffPosts()[0].body.images).toBeUndefined();
+    expect(trayImgs()).toHaveLength(3);
+
+    // Click image-only send button and let it deliver.
+    act(() => imageSendBtn()!.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await flush();
+    expect(handOffPosts()).toHaveLength(2);
+    expect(handOffPosts()[1].body.images).toEqual([
+      { mime: "image/png", data: btoa("pick.png") },
+      { mime: "image/png", data: btoa("paste.png") },
+      { mime: "image/png", data: btoa("drop.png") },
+    ]);
+    expect(String(handOffPosts()[1].body.text)).not.toContain(HANDOFF_PRESETS[0]);
+    expect(revoked.filter((u) => readyUrls.includes(u))).toEqual(readyUrls);
+  });
+
+  it("isolates drafts per item, resets dragging without unmounting, and ignores matching conversation deletions", async () => {
+    getState().features = [HANDOFF_IMAGES_FEATURE];
+    uiHoisted.placements = placementsWith([INBOX_HANDOFF_IMAGES]);
+    const itemB: InboxItem = { ...item, id: "gh:o/r#8", title: "Other" };
+    const ref = { current: null as HTMLTextAreaElement | null };
+
+    await act(async () => root.render(<InboxHandOffBar item={item} page={undefined} handOff field={ref} />));
+    await pickFiles([makeFile("only-a.png")]);
+    expect(trayImgs()).toHaveLength(1);
+
+    const composer = host.querySelector<HTMLElement>("[data-handoff-composer]")!;
+    const dragOver = new Event("dragover", { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(dragOver, "dataTransfer", { value: { types: ["Files"] } });
+    act(() => { composer.dispatchEvent(dragOver); });
+    expect(composer.className).toContain("bg-accent-tint");
+
+    // Re-render in place (no unmount) with itemB.
+    await act(async () => root.render(<InboxHandOffBar item={itemB} page={undefined} handOff field={ref} />));
+    expect(trayImgs()).toHaveLength(0);
+    expect(host.querySelector<HTMLElement>("[data-handoff-composer]")!.className).not.toContain("bg-accent-tint");
+
+    // Deleting conversation gh:o/r#7 must NOT clear inbox-handoff:gh:o/r#7.
+    act(() => rememberConversationDeleted("gh:o", "r#7"));
+    await act(async () => root.render(<InboxHandOffBar item={item} page={undefined} handOff field={ref} />));
+    expect(trayImgs()).toHaveLength(1);
+  });
+
+  it("disables send and toasts preparing_images while scaling, and clears images only on newAgent onStarted", async () => {
+    getState().features = [HANDOFF_IMAGES_FEATURE];
+    getState().machines = [{ id: "m1", name: "Laptop", online: true } as never];
+    uiHoisted.placements = placementsWith([INBOX_HANDOFF_IMAGES]);
+    let release!: () => void;
+    uiHoisted.pendingPicker = new Promise<void>((r) => { release = r; });
+
+    await draw();
+    await pickFiles([makeFile("slow.png")]);
+    expect(imageSendBtn()?.disabled).toBe(true);
+    press("Enter", field(), { metaKey: true });
+    expect(uiHoisted.toast).toHaveBeenCalledWith(t("chat-comments.preparing_images"), "info");
+
+    uiHoisted.pendingPicker = null;
+    release();
+    await flush();
+    expect(imageSendBtn()?.disabled).toBe(false);
+
+    // Trigger New agent from destination menu: images stay until onStarted runs.
+    const trigger = host.querySelector<HTMLButtonElement>("[data-handoff-target]")!;
+    await act(async () => trigger.click());
+    await flush();
+    const newAgentBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.includes(t("inbox-inboxdialogs.target_new_agent")))!;
+    await act(async () => newAgentBtn.click());
+    await flush();
+    expect(uiHoisted.openNewAgent).toHaveBeenCalledOnce();
+    const preset = uiHoisted.openNewAgent.mock.calls[0][0] as { images?: unknown; onStarted: (s: unknown) => void };
+    expect(preset.images).toEqual([{ name: "slow.png", mime: "image/png", data: btoa("slow.png") }]);
+    expect(trayImgs()).toHaveLength(1);
+    act(() => preset.onStarted({ machine_id: "m1", session_id: "s-new", title: "Fresh", cwd: "/tmp" }));
+    expect(trayImgs()).toHaveLength(0);
   });
 });

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -19,35 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-const runtimeCompactTestID = "agy-11111111-2222-3333-4444-555555555555"
-
-func runtimeCompactFixture(t *testing.T) (*Node, *fakeRuntime, func(string, int64, string)) {
-	t.Helper()
-	n, hub := runtimeNode(t)
-	hub.mu.Lock()
-	hub.answer = func(method string, _ json.RawMessage) (any, error, bool) {
-		return map[string]string{"text": "- Example snapshot"}, nil, method == "assistant.context"
-	}
-	hub.mu.Unlock()
-	hello := assistantRuntimeHello()
-	hello["runtime"], hello["name"], hello["launcher"] = "agy", "Antigravity", "agy"
-	host := dialRuntime(t, n, hello)
-	cwd := filepath.Join(n.home, ".persona", "assistant")
-	push := func(status string, rev int64, turnError string) {
-		t.Helper()
-		row := proto.Session{SessionID: runtimeCompactTestID, Cwd: cwd, Status: status, Rev: rev, TurnError: turnError}
-		if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{row}}); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "runtime row updated", func() bool {
-			got, _, ok := n.runtimes.rowOf(runtimeCompactTestID)
-			return ok && got.Status == status && got.Rev == rev && got.TurnError == turnError
-		})
-	}
-	push(proto.StatusIdle, 1, "")
-	return n, host, push
-}
 
 func TestAssistantRuntimeCompaction(t *testing.T) {
 	for _, test := range []struct {
@@ -106,7 +79,7 @@ func TestRuntimeCompactionSettlementKeepsInFlightRowClassified(t *testing.T) {
 	if !ok {
 		t.Fatal("missing runtime owner")
 	}
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	compact, err := n.startRuntimeCompactionLocked(t.Context(), host, id, true, true, false)
 	unlock()
 	if err != nil {
@@ -448,7 +421,7 @@ func TestSilentRuntimeCompactionSettledByEventDespiteUnknownStatus(t *testing.T)
 	if !ok {
 		t.Fatal("missing runtime owner")
 	}
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	compaction, err := n.startRuntimeCompactionLocked(t.Context(), rtHost, id, true, true, false)
 	unlock()
 	if err != nil {
@@ -463,7 +436,7 @@ func TestSilentRuntimeCompactionSettledByEventDespiteUnknownStatus(t *testing.T)
 	case <-time.After(5 * time.Second):
 		t.Fatal("silent compaction did not unblock on session.compaction.settled")
 	}
-	if failure := compaction.failureMessage(); failure != "" {
+	if failure := compaction.result(); failure != nil {
 		t.Fatalf("unexpected failure message: %q", failure)
 	}
 	if n.runtimes.compacting(id) {
@@ -754,7 +727,7 @@ func TestAssistantRuntimeCompactionKeepsSilentStatus(t *testing.T) {
 	if !ok {
 		t.Fatal("missing runtime owner")
 	}
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	compaction, err := n.startRuntimeCompactionLocked(t.Context(), host, id, true, true, false)
 	unlock()
 	if err != nil {

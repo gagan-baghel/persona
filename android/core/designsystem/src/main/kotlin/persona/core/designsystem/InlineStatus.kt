@@ -33,7 +33,7 @@ fun inboxNowIcon(key: String?): InboxNowIcon = when (key) {
  * A short status set inside a card or above the composer, up to [maxLines] lines (three by default): a spinner while
  * [tone] is busy, a mark otherwise, on a neutral surface (the chat's "Starting", a machine's "Redeploy" line). [action]
  * sits at the end, for one small button that acts on it. An explicit [icon] replaces the tone's default spinner or mark
- * without changing its colors.
+ * without changing its colors. A loading indicator chosen in Settings › Appearance (#32656) replaces the busy spinner.
  */
 @Composable
 fun JInlineStatus(
@@ -45,6 +45,7 @@ fun JInlineStatus(
     action: (@Composable () -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
+    val loading = currentTurnLoadingStyle().icon
     val (fill, ink) = when (tone) {
         InlineTone.Busy -> palette.statusSurface to palette.ink2
         InlineTone.Caution -> palette.statusSurface to palette.cautionText
@@ -58,6 +59,7 @@ fun JInlineStatus(
     ) {
         when {
             icon != null -> JIcon(icon, null, size = Tokens.Space.l, tint = ink)
+            tone == InlineTone.Busy && loading != TurnLoadingIcon.Auto -> TurnLoadingMark(loading, working = false)
             tone == InlineTone.Busy -> JSpinner(Modifier.size(14.dp), color = ink, stroke = 1.8.dp)
             tone == InlineTone.Caution -> JIcon(PhIcons.Warning, null, size = 16.dp, tint = palette.caution)
             tone == InlineTone.Failed -> JIcon(PhIcons.WarningCircle, null, size = 16.dp, tint = palette.danger.dot)

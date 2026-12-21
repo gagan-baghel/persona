@@ -1,4 +1,5 @@
 {
+  "page_limit": "The Web page {path} is too large or contains too many files.",
   "cross_bundle": "The Web page file {path} refers to a path outside its page folder.",
   "external_url": "The Web page file {path} links to an external resource. Use files from this page instead.",
   "unsupported_asset": "The Web page file {path} has unsupported or unsafe contents.",

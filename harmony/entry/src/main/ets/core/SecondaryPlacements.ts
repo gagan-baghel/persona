@@ -6,8 +6,8 @@ import type { UIPlacementRead } from './UIPlacementsLegacyCompat';
 import type { UIPlacementEditorStatus } from './UIPlacementReads';
 import type { UIPlacementID, UIPlacementOp, UIPlacementPatch, UIPlacementVisibility } from '../models/UIPlacementsWire';
 
-export type SecondaryPlacementGroup = 'inbox' | 'tasks' | 'agents' | 'terminal' | 'files';
-export type SecondaryPlacementSection = 'inboxList' | 'inboxDetail' | 'taskBoard' | 'taskDetail' |
+export type SecondaryPlacementGroup = 'sidebar' | 'inbox' | 'tasks' | 'agents' | 'terminal' | 'files';
+export type SecondaryPlacementSection = 'sidebarConversations' | 'inboxList' | 'inboxDetail' | 'taskBoard' | 'taskDetail' |
   'agentDirectory' | 'agentRow' | 'worktree' | 'agentHistory' | 'terminal' | 'filePreview' | 'fileBrowser' | 'workspaceTabs';
 
 interface SecondaryOption extends UIPlacementOption {
@@ -37,6 +37,9 @@ function region(section: SecondaryPlacementSection, group: SecondaryPlacementGro
 // Bundled positions keep the native arrangement before a Hub accepts the catalog binding.
 // The Manager recommendation supplies the live binding inventory and accepted edits.
 const regions: SecondaryRegion[] = [
+  region('sidebarConversations', 'sidebar', 'core/navigation.sidebar-conversations', 'conversation_layout_conversation_list', [
+    option('core/navigation.conversation-row-direction-badge', 'conversation_layout_direction_badge', 'hidden'),
+  ]),
   region('inboxList', 'inbox', 'core/inbox.list-toolbar', 'conversation_layout_inbox_list', [
     option('core/inbox.filters', 'agent_filter_button'),
     option('core/inbox.search', 'search'),
@@ -157,6 +160,12 @@ export function secondaryPlacementLayout(read: UIPlacementRead | undefined, form
   section: SecondaryPlacementSection): NativePlacementActions {
   const value = regionFor(section);
   return nativePlacementActions(read, value.region, formFactor, optionsFor(value, formFactor), false);
+}
+
+export function showDirectionBadges(read: UIPlacementRead | undefined, formFactor: UIPlacementFormFactor,
+  orthogonalPins: boolean): boolean {
+  return orthogonalPins && secondaryPlacementLayout(read, formFactor, 'sidebarConversations')
+    .visibility.get('core/navigation.conversation-row-direction-badge') === 'pinned';
 }
 
 export function secondaryPlacementRows(read: UIPlacementRead | undefined, formFactor: UIPlacementFormFactor,

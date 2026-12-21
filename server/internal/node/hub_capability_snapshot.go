@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 // hubCapabilitySnapshotFile is the node-local cache of the hub feature snapshot
@@ -75,5 +78,28 @@ func (n *Node) persistHubPersonaContracts(supported bool) {
 	}
 	if err := writeFileAtomic(hubCapabilitySnapshotPath(n.dir), raw); err != nil {
 		n.logf("write hub capability snapshot: %v", err)
+	}
+}
+
+// hubSupportsPersonaContracts snapshots the hub capability for one process start.
+// Until the authenticated hub's configuration arrives, keep the legacy MCP alias.
+func (n *Node) hubSupportsPersonaContracts() bool { return n.hubPersonaContracts.Load() }
+
+// A full handshake from a pre-feature hub restores both MCP names.
+// Partial configuration without a feature list leaves the policy alone.
+func (n *Node) applyHubCapabilities(features *[]string) {
+	contracts := features != nil && slices.Contains(*features, nodeproto.PersonaContracts)
+	n.hubPersonaContracts.Store(contracts)
+	n.hubMCPWait.Store(features != nil && slices.Contains(*features, nodeproto.MCPWait))
+	// Remember the confirmed snapshot for the next process replacement's startup
+	// mcp.json write at the HUP boundary; the cache only seeds New and this
+	// configure is the authoritative refresh, including an empty feature list.
+	n.persistHubPersonaContracts(contracts)
+	// Node startup wrote the dual legacy mcp.json before the handshake. Once the capability snapshot is
+	// known, narrow (or restore) just that shared file so a herdr resume or the Paseo bridge that reads it
+	// before the next startOnce sees the same namespace policy as the --allowedTools lists. A write
+	// failure is logged and never blocks applying the configuration.
+	if err := n.writeAgentMCPConfig(); err != nil {
+		n.logf("write agent mcp config after hub features: %v", err)
 	}
 }

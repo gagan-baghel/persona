@@ -65,12 +65,34 @@ data class TerminalUiState(
     val fit: TerminalSize? = null,
     /** The hub fitted this terminal to the phone before: "Read-only" can take it again although nothing streams. */
     val fittable: Boolean = false,
+    /** Terminal canvas theme: dark (default), light, or follow the app's appearance. */
+    val themeMode: TerminalThemeMode = TerminalThemeMode.DEFAULT,
+    /** Terminal cursor shape: block, underline, or bar. */
+    val cursorStyle: TerminalCursorStyle = TerminalCursorStyle.DEFAULT,
+    /** Whether the terminal cursor blinks while attached (automatically paused under Reduce Motion). */
+    val cursorBlink: Boolean = false,
+    /** Whether touch taps and drags forward mouse clicks/scroll wheel to the driven program. */
+    val mouseReporting: Boolean = true,
+    /** Device-local saved command macros (never uploaded to the hub). */
+    val savedCommands: List<String> = SavedCommands.SHELL_DEFAULTS,
 ) {
     /** The phone drives the pane at its own size (or is about to): keys go straight into the stream. */
     val driving: Boolean get() = control == TerminalControl.Active && online
 
     /** The terminal has the phone's size while the phone reads its screen; keys go through `/keys`. */
     val fitted: Boolean get() = control == TerminalControl.Fitted && online
+
+    /**
+     * True when the terminal is offline, held by another program, or in streaming read-only mode where
+     * macro execution and line-box sending should stay disabled until the user takes control.
+     * Legacy non-streaming hubs (`streaming == false`) have no take-over control, so a stored `drive = false`
+     * preference never locks them out.
+     */
+    val isReadOnly: Boolean
+        get() = !online ||
+            control == TerminalControl.Busy ||
+            note == TerminalNote.TakenOver ||
+            (streaming && !driving)
 }
 
 class TerminalViewModel internal constructor(
@@ -97,7 +119,17 @@ class TerminalViewModel internal constructor(
         },
     ))
 
-    private val _state = MutableStateFlow(TerminalUiState(fontSize = preferences.fontSize, drive = preferences.drive))
+    private val _state = MutableStateFlow(
+        TerminalUiState(
+            fontSize = preferences.fontSize,
+            drive = preferences.drive,
+            themeMode = preferences.themeMode,
+            cursorStyle = preferences.cursorStyle,
+            cursorBlink = preferences.cursorBlink,
+            mouseReporting = preferences.mouseReporting,
+            savedCommands = SavedCommands.resolve(preferences.savedCommands),
+        ),
+    )
     val state = _state.asStateFlow()
     private val _notices = MutableSharedFlow<TerminalNotice>(extraBufferCapacity = 4)
     /** One-off messages for the shell's feedback (a key that did not go out); the page's notice is the stream's state. */
@@ -253,6 +285,108 @@ class TerminalViewModel internal constructor(
         preferences.fontSize = size
         _state.update { it.copy(fontSize = size) }
     }
+
+    fun setThemeMode(mode: TerminalThemeMode) {
+        if (mode == _state.value.themeMode) return
+        preferences.themeMode = mode
+        _state.update { it.copy(themeMode = mode) }
+    }
+
+    fun setCursorStyle(style: TerminalCursorStyle) {
+        if (style == _state.value.cursorStyle) return
+        preferences.cursorStyle = style
+        _state.update { it.copy(cursorStyle = style) }
+    }
+
+    fun setCursorBlink(blink: Boolean) {
+        if (blink == _state.value.cursorBlink) return
+        preferences.cursorBlink = blink
+        _state.update { it.copy(cursorBlink = blink) }
+    }
+
+    fun setMouseReporting(enabled: Boolean) {
+        if (enabled == _state.value.mouseReporting) return
+        preferences.mouseReporting = enabled
+        _state.update { it.copy(mouseReporting = enabled) }
+    }
+
+    fun addSavedCommand(raw: String) {
+        val next = SavedCommands.add(_state.value.savedCommands, raw) ?: return
+        preferences.savedCommands = next
+        _state.update { it.copy(savedCommands = next) }
+    }
+
+    fun updateSavedCommand(index: Int, raw: String) {
+        val next = SavedCommands.update(_state.value.savedCommands, index, raw) ?: return
+        preferences.savedCommands = next
+        _state.update { it.copy(savedCommands = next) }
+    }
+
+    fun removeSavedCommand(index: Int) {
+        val next = SavedCommands.remove(_state.value.savedCommands, index)
+        preferences.savedCommands = next
+        _state.update { it.copy(savedCommands = next) }
+    }
+
+    fun moveSavedCommand(index: Int, delta: Int) {
+        val next = SavedCommands.move(_state.value.savedCommands, index, delta)
+        if (next == _state.value.savedCommands) return
+        preferences.savedCommands = next
+        _state.update { it.copy(savedCommands = next) }
+    }
+
+    fun resetSavedCommands() {
+        preferences.savedCommands = null
+        _state.update { it.copy(savedCommands = SavedCommands.SHELL_DEFAULTS) }
+    }
+
+    /**
+     * Types a saved command macro into the terminal, optionally pressing Enter when [run] is true.
+     * Uses an unmodified Enter so sticky Ctrl/Alt/Shift modifiers never hijack or get consumed by macro execution.
+     * Refuses while read-only or offline so watching panes cannot be accidentally driven.
+     */
+    fun sendSavedCommand(rawCommand: String, run: Boolean): Boolean {
+        if (_state.value.isReadOnly || !canType()) return false
+        val sanitized = sanitizeCommandForTerminalPaste(rawCommand, multiline = false)
+        if (sanitized.isEmpty()) return false
+        val typed = pasteCommandWithoutEnter(sanitized, multiline = false)
+        if (typed && run) sendRawEnter()
+        return typed
+    }
+
+    /**
+     * Sends a prepared [TerminalLineBoxPayload] (single-line, multi-line, or masked secret) to the terminal.
+     * Respects read-only protection, wraps multi-line payloads atomically when driving, uses an unmodified Enter
+     * so sticky modifiers never interfere, and never logs secret text.
+     */
+    internal fun sendLineBox(payload: TerminalLineBoxPayload): Boolean {
+        if (_state.value.isReadOnly || !canType() || payload.text.isEmpty()) return false
+        val typed = if (payload.isSecret) {
+            if (canDrive()) {
+                if (!transport.input(key, payload.text)) {
+                    disconnectedInput()
+                    false
+                } else true
+            } else {
+                legacy(TerminalInputEvent.Text(payload.text))
+                true
+            }
+        } else if (payload.multiline) {
+            pasteCommandWithoutEnter(payload.text, multiline = true)
+        } else {
+            pasteCommandWithoutEnter(payload.text, multiline = false)
+        }
+        if (typed && payload.sendEnter) {
+            sendRawEnter()
+        }
+        return typed
+    }
+
+    /** Sends a plain Enter key without applying or consuming active sticky key-bar modifiers. */
+    private fun sendRawEnter() {
+        if (!canType()) return
+        emit(TerminalInputEvent.Key("enter"))
+    }
     fun modifier(key: TerminalModifiers.Key, action: String, quick: Boolean = false) {
         when (action) { "tap" -> modifiers.tap(key, quick); "hold" -> modifiers.hold(key); "release" -> modifiers.release(key) }
         publishModifiers()
@@ -267,6 +401,34 @@ class TerminalViewModel internal constructor(
         }
         modifiers.pressed(); publishModifiers()
     }
+
+    /**
+     * Types a prepared command from chat ("Put in terminal") without ever pressing Enter or applying sticky
+     * modifiers. Multi-line commands require an active stream ([canDrive]) so they are always sent atomically
+     * inside a single bracketed-paste sequence (`ESC[200~ … ESC[201~`).
+     */
+    fun pasteCommandWithoutEnter(rawText: String, multiline: Boolean): Boolean {
+        val sanitized = sanitizeCommandForTerminalPaste(rawText, multiline)
+        if (sanitized.isEmpty() || !canType()) return false
+        if (multiline || sanitized.any { it == '\n' || it == '\r' }) {
+            if (!canDrive()) return false
+            val payload = TerminalKeyBytes.text(sanitized)
+            if (!transport.input(key, payload)) {
+                disconnectedInput()
+                return false
+            }
+            return true
+        }
+        if (canDrive()) {
+            if (!transport.input(key, sanitized)) {
+                disconnectedInput()
+                return false
+            }
+            return true
+        }
+        legacy(TerminalInputEvent.Text(sanitized))
+        return true
+    }
     fun press(key: String) {
         if (!canType()) return
         // ⌃C is a key of its own (iOS, the old app): the modifiers that are on neither add to it nor get used up by it.
@@ -276,11 +438,11 @@ class TerminalViewModel internal constructor(
     }
     fun hardware(key: String) { if (canType()) emit(TerminalInputEvent.Key(key)) }
     fun wheel(lines: Int, at: TerminalCellPosition) {
-        if (lines != 0 && canDrive() && "terminal_scroll" in transport.features.value &&
+        if (_state.value.mouseReporting && lines != 0 && canDrive() && "terminal_scroll" in transport.features.value &&
             !transport.input(key, scroll = lines, at = at)) disconnectedInput()
     }
     fun click(at: TerminalCellPosition) {
-        if (canDrive() && "terminal_click" in transport.features.value && !transport.input(key, click = at)) disconnectedInput()
+        if (_state.value.mouseReporting && canDrive() && "terminal_click" in transport.features.value && !transport.input(key, click = at)) disconnectedInput()
     }
 
     /** What the "Select text" page shows: the rows kept while driving and the screen, as plain text. */

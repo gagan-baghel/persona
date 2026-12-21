@@ -22,19 +22,27 @@ type usageBackfillStore interface {
 	PutUsageBackfill(ctx context.Context, machine string, agents []string, buckets []proto.UsageBucket, through time.Time, done bool) (int, error)
 }
 
+// usageBackfillZstStore extends usageBackfillStore for nodes that decompress .jsonl.zst rollouts (#32513).
+type usageBackfillZstStore interface {
+	PutUsageBackfillZst(ctx context.Context, machine string, agents []string, buckets []proto.UsageBucket, through time.Time, done bool) (int, error)
+}
+
 // The manager's store keeps the usage, its history and the backfill: a change of their methods must not quietly
 // leave one of them out (they are found by type assertion).
 var (
-	_ usageStore         = (*db.DB)(nil)
-	_ usageBatchStore    = (*db.DB)(nil)
-	_ usageHistoryStore  = (*db.DB)(nil)
-	_ usageBackfillStore = (*db.DB)(nil)
+	_ usageStore            = (*db.DB)(nil)
+	_ usageBatchStore       = (*db.DB)(nil)
+	_ usageHistoryStore     = (*db.DB)(nil)
+	_ usageBackfillStore    = (*db.DB)(nil)
+	_ usageBackfillZstStore = (*db.DB)(nil)
 )
 
 // usageBackfillStatus answers a node's usage.backfill.status: done, or the hours to read, from where the history
 // begins (or the hour after the last one stored) to the start of the node's live window. A node that names the agents
 // it reads ({"agents": [...]}) gets each one's too (agents): Claude Code's is the machine's first record, which the
-// answer's own fields are (what an older node reads); every other agent has its own (db.UsageBackfillRecord).
+// answer's own fields are (what an older node reads); every other agent has its own (db.UsageBackfillRecord). A node
+// that also sends {"zst": true} checks the ":zst" repair record for zst-capable agents (codex, traex) so existing
+// databases that finished before zst decompression automatically run one idempotent pass.
 func (d *Devices) usageBackfillStatus(ctx context.Context, machine string, params json.RawMessage, now time.Time) (map[string]any, error) {
 	st, ok := d.opts.Store.(usageBackfillStore)
 	if !ok { // nowhere to keep the history
@@ -42,10 +50,13 @@ func (d *Devices) usageBackfillStatus(ctx context.Context, machine string, param
 	}
 	var p struct {
 		Agents []string `json:"agents"`
+		Zst    bool     `json:"zst"`
 	}
 	_ = json.Unmarshal(params, &p) // an older node sends {}
-	status := func(agent string) (map[string]any, error) {
-		b, err := st.UsageBackfill(ctx, machine, agent)
+	_, hasZstStore := d.opts.Store.(usageBackfillZstStore)
+	useZst := p.Zst && hasZstStore
+	status := func(agent string, zst bool) (map[string]any, error) {
+		b, err := st.UsageBackfill(ctx, machine, db.UsageBackfillRecordFor(agent, zst))
 		if err != nil {
 			return nil, err
 		}
@@ -55,13 +66,13 @@ func (d *Devices) usageBackfillStatus(ctx context.Context, machine string, param
 		}
 		return map[string]any{"done": false, "since": since.Unix(), "before": before.Unix()}, nil
 	}
-	out, err := status("")
+	out, err := status("", false)
 	if err != nil || len(p.Agents) == 0 {
 		return out, err
 	}
 	agents := map[string]any{}
 	for _, a := range p.Agents {
-		if agents[a], err = status(a); err != nil {
+		if agents[a], err = status(a, useZst); err != nil {
 			return nil, err
 		}
 	}
@@ -91,6 +102,8 @@ func (d *Devices) putUsageBackfill(ctx context.Context, machine string, params j
 		Agents []string `json:"agents"`
 		// Dirs: what the node resolved the buckets' directories to (usage_projects.go), kept first.
 		Dirs []proto.UsageDir `json:"dirs"`
+		// Zst: true when the node decompresses .jsonl.zst rollouts (#32513).
+		Zst bool `json:"zst"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, err
@@ -115,7 +128,19 @@ func (d *Devices) putUsageBackfill(ctx context.Context, machine string, params j
 	if p.Through > 0 {
 		through = time.Unix(p.Through, 0)
 	}
-	stored, err := st.PutUsageBackfill(ctx, machine, p.Agents, keep, through, p.Done)
+	var (
+		stored int
+		err    error
+	)
+	if p.Zst {
+		if zs, ok := d.opts.Store.(usageBackfillZstStore); ok {
+			stored, err = zs.PutUsageBackfillZst(ctx, machine, p.Agents, keep, through, p.Done)
+		} else {
+			stored, err = st.PutUsageBackfill(ctx, machine, p.Agents, keep, through, p.Done)
+		}
+	} else {
+		stored, err = st.PutUsageBackfill(ctx, machine, p.Agents, keep, through, p.Done)
+	}
 	if err != nil {
 		return nil, err
 	}

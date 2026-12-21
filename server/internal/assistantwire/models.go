@@ -56,7 +56,7 @@ const (
 	DeviceLaunchersZshrc      = "launchers.zshrc"       // {} → {aliases: [{alias, env, args, command, file}]}: the claude aliases of ~/.zshrc, ~/.bashrc and ~/.bash_aliases with their env (keys too)
 	DeviceLaunchersManaged    = "launchers.managed"     // {launchers: [proto.ManagedLauncher]} → {ok}: with their keys
 	DeviceLaunchersModels     = "launchers.models"      // {name, refresh, configured?, agent_type?, host?} → proto.LauncherModels
-	DeviceLaunchersModelCheck = "launchers.model.check" // {name, model, configured?} → {agent}
+	DeviceLaunchersModelCheck = "launchers.model.check" // {name, model, configured?, purpose?, orchestrator?, session_id?} → {agent, orchestrator_checked?}
 	DeviceLaunchersShow       = "launchers.show"        // {name} → {definition}
 	DeviceLaunchersCheck      = "launchers.check"       // {name} → proto.LauncherCheck
 	DeviceClaudeAuthStatus    = "claude.auth_status"    // {name, purpose?, config_dir?, conversation?} → proto.ClaudeAuthStatus (free: no model request)
@@ -224,6 +224,8 @@ var modelRoutes = []string{
 	RouteModelDirectionPinDelete,
 	"GET /api/v1/model-config/health",
 	"PUT /api/v1/model-config/purpose-fallbacks",
+	"GET /api/v1/model-config/terminal-cooldown",
+	"PUT /api/v1/model-config/terminal-cooldown",
 	"GET /api/v1/model-config/purposes/{id}",
 	"GET /api/v1/model-config/providers/{id}/models",
 	"PATCH /api/v1/model-config/purposes/{id}",

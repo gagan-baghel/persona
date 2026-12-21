@@ -75,23 +75,8 @@ func (e *Engine) PhotoImage(rawID string, n int) (string, []byte, error) {
 	st := e.Store
 	st.recFilesMu.RLock()
 	defer st.recFilesMu.RUnlock()
-	b, _, err := st.readPhotosLocked(string(r.ID))
-	if err != nil {
-		return "", nil, err
-	}
-	i := b.Index(n)
-	if i < 0 {
-		return "", nil, ErrPhotoNotFound
-	}
-	p := b.Photos[i]
-	data, err := os.ReadFile(st.path(KindRecording, string(r.ID), photosDir, p.FileName()))
-	if os.IsNotExist(err) {
-		return "", nil, ErrPhotoNotFound
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	return p.Mime, data, nil
+	mime, data, _, err := readLegacyMediaLocked(st, string(r.ID), kbdocLegacyPhotoKind, n)
+	return mime, data, err
 }
 
 // Re-exported from recordingwire.

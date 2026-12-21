@@ -12,12 +12,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentswitch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// agents_switch (agents_switch.go, #6008): many agents to another launcher at once, each as its state allows.
+// agents_switch (agentswitch/agents_switch.go, #6008): many agents to another launcher at once, each as its state allows.
+
+// The queue's settings key and a switch's key in it, which these tests read (agentswitch's test hooks).
+const switchQueueKey = agentswitch.SwitchQueueKeyForTest
+
+var switchKey = agentswitch.SwitchKeyForTest
 
 // callsFor are the node calls about session id, by method.
 func callsFor(f *fakeHub, id string) []string {
@@ -162,7 +168,7 @@ func TestAgentsSwitchConcurrentLoadAndList(t *testing.T) {
 		go func() {
 			defer done.Done()
 			<-start
-			s.loadSwitchQueue(context.Background())
+			s.agentSwitch().LoadQueueForTest(context.Background())
 		}()
 		go func() {
 			defer done.Done()
@@ -173,9 +179,8 @@ func TestAgentsSwitchConcurrentLoadAndList(t *testing.T) {
 		}()
 		close(start)
 		done.Wait()
-		s.switchQ.mu.Lock()
-		ready := s.switchQ.loaded && s.switchQ.items != nil && s.switchQ.running != nil && s.switchQ.retry != nil
-		s.switchQ.mu.Unlock()
+		loaded, items, running, retry := s.switchQ.QueueStateForTest()
+		ready := loaded && items != nil && running != nil && retry != nil
 		if !ready {
 			t.Fatal("concurrent listing lost the initialized queue")
 		}
@@ -288,7 +293,7 @@ func TestSwitchQueueListedReadsLoadedUnderItsLock(t *testing.T) {
 		s := withKnowledge(&Service{}) // no store: nothing to start, the flag is all there is
 		loaded := make(chan struct{})
 		go func() {
-			s.loadSwitchQueue(context.Background())
+			s.agentSwitch().LoadQueueForTest(context.Background())
 			close(loaded)
 		}()
 		s.switchQueueListed("mac")
@@ -333,9 +338,9 @@ func TestAgentsSwitchBackOntoTheLauncherAnAgentRunsOff(t *testing.T) {
 	}
 }
 
-func savedSwitchQueue(t *testing.T, st Store) map[string]queuedSwitch {
+func savedSwitchQueue(t *testing.T, st Store) map[string]agentswitch.QueuedSwitchForTest {
 	t.Helper()
-	var saved map[string]queuedSwitch
+	var saved map[string]agentswitch.QueuedSwitchForTest
 	if _, err := st.Setting(context.Background(), switchQueueKey, &saved); err != nil {
 		t.Fatalf("read saved switch queue: %v", err)
 	}
@@ -346,9 +351,8 @@ func waitSwitchIdle(t *testing.T, s *Service, machine, id string) {
 	t.Helper()
 	k := switchKey(machine, id)
 	waitFor(t, "in-flight queued switch to finish", func() bool {
-		s.switchQ.mu.Lock()
-		defer s.switchQ.mu.Unlock()
-		return !s.switchQ.running[k]
+		_, _, running, _ := s.switchQ.QueueStateForTest()
+		return !running[k]
 	})
 }
 
@@ -379,9 +383,9 @@ func holdFirstSwitch(t *testing.T, ft *fleetTest) (started <-chan struct{}, rele
 	t.Cleanup(release)
 	var calls atomic.Int32
 	inner := ft.s.hub
-	ft.s.hub = &firstToolsTimingHub{
+	ft.s.hub = &hubOver{
 		Hub: inner,
-		beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+		deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 			if p.Method == DeviceSessionSwitch && calls.Add(1) == 1 {
 				close(chStarted)
 				<-chRelease
@@ -390,18 +394,6 @@ func holdFirstSwitch(t *testing.T, ft *fleetTest) (started <-chan struct{}, rele
 		},
 	}
 	return chStarted, release
-}
-
-type hookSwitchQueueStore struct {
-	Store
-	onPut func(key string, value any)
-}
-
-func (h *hookSwitchQueueStore) PutSetting(ctx context.Context, key string, value any) error {
-	if h.onPut != nil && key == switchQueueKey {
-		h.onPut(key, value)
-	}
-	return h.Store.PutSetting(ctx, key, value)
 }
 
 // A newer agents_switch queued while an earlier queued switch is executing moveAgent must not be deleted
@@ -522,9 +514,8 @@ func TestRunQueuedSwitchPreservesNewerQueuedSwitch(t *testing.T) {
 		releaseFirst()
 		waitSwitchIdle(t, ft.s, "mac", id)
 
-		ft.s.switchQ.mu.Lock()
-		retryAt := ft.s.switchQ.retry[switchKey("mac", id)]
-		ft.s.switchQ.mu.Unlock()
+		_, _, _, retry := ft.s.switchQ.QueueStateForTest()
+		retryAt := retry[switchKey("mac", id)]
 		if !retryAt.IsZero() {
 			t.Fatalf("superseded busy switch set retry backoff %v for newer queued switch", retryAt)
 		}
@@ -559,10 +550,9 @@ func TestRunQueuedSwitchPreservesNewerQueuedSwitch(t *testing.T) {
 		// First attempt hits CodeSwitchBusy and records a 30s retry backoff.
 		ft.sessions("mac", agentRow(id, "sub", proto.StatusIdle))
 		waitFor(t, "busy attempt to record retry backoff", func() bool {
-			ft.s.switchQ.mu.Lock()
-			defer ft.s.switchQ.mu.Unlock()
+			_, _, running, retry := ft.s.switchQ.QueueStateForTest()
 			k := switchKey("mac", id)
-			return !ft.s.switchQ.running[k] && !ft.s.switchQ.retry[k].IsZero()
+			return !running[k] && !retry[k].IsZero()
 		})
 
 		// Queueing a replacement switch clears the stale retry backoff so it runs on the next idle list.
@@ -571,9 +561,8 @@ func TestRunQueuedSwitchPreservesNewerQueuedSwitch(t *testing.T) {
 		if _, err := batchSwitch(ft, map[string]any{"launcher": "backup", "agents": []map[string]any{{"machine": "mac", "session_id": id}}}); err != nil {
 			t.Fatal(err)
 		}
-		ft.s.switchQ.mu.Lock()
-		retryAt := ft.s.switchQ.retry[switchKey("mac", id)]
-		ft.s.switchQ.mu.Unlock()
+		_, _, _, retry := ft.s.switchQ.QueueStateForTest()
+		retryAt := retry[switchKey("mac", id)]
 		if !retryAt.IsZero() {
 			t.Fatalf("queueSwitch left stale retry backoff %v", retryAt)
 		}
@@ -605,9 +594,8 @@ func TestRunQueuedSwitchPreservesNewerQueuedSwitch(t *testing.T) {
 		if _, err := batchSwitch(ft, map[string]any{"launcher": "work", "agents": []map[string]any{{"machine": "mac", "session_id": id}}}); err != nil {
 			t.Fatal(err)
 		}
-		ft.s.switchQ.mu.Lock()
-		firstAt := ft.s.switchQ.items[k].At
-		ft.s.switchQ.mu.Unlock()
+		_, items, _, _ := ft.s.switchQ.QueueStateForTest()
+		firstAt := items[k].At
 
 		ft.sessions("mac", agentRow(id, "sub", proto.StatusIdle))
 		<-firstStarted
@@ -618,11 +606,7 @@ func TestRunQueuedSwitchPreservesNewerQueuedSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Force identical timestamps to prove seq alone distinguishes the replacement entry.
-		ft.s.switchQ.mu.Lock()
-		w2 := ft.s.switchQ.items[k]
-		w2.At = firstAt
-		ft.s.switchQ.items[k] = w2
-		ft.s.switchQ.mu.Unlock()
+		ft.s.switchQ.UpdateQueuedForTest(k, func(w2 *agentswitch.QueuedSwitchForTest) { w2.At = firstAt })
 
 		releaseFirst()
 		waitSwitchIdle(t, ft.s, "mac", id)
@@ -648,22 +632,17 @@ func TestRunQueuedSwitchPreservesNewerQueuedSwitch(t *testing.T) {
 		const id = "s1load0001"
 		k := switchKey("mac", id)
 		retryUntil := time.Now().Add(time.Minute)
-		ft.s.switchQ.mu.Lock()
-		ft.s.switchQ.items = map[string]queuedSwitch{k: {Machine: "mac", Session: id, Launcher: "work", From: "sub", At: time.Now().UTC(), seq: 1}}
-		ft.s.switchQ.running = map[string]bool{k: true}
-		ft.s.switchQ.retry = map[string]time.Time{k: retryUntil}
-		ft.s.switchQ.loaded = false
-		ft.s.switchQ.mu.Unlock()
+		queued := agentswitch.QueuedSwitchForTest{Machine: "mac", Session: id, Launcher: "work", From: "sub", At: time.Now().UTC()}.WithSeqForTest(1)
+		ft.s.switchQ.SeedQueueForTest(false, map[string]agentswitch.QueuedSwitchForTest{k: queued}, map[string]bool{k: true}, map[string]time.Time{k: retryUntil})
 
-		ft.s.loadSwitchQueue(context.Background())
+		ft.s.agentSwitch().LoadQueueForTest(context.Background())
 
-		ft.s.switchQ.mu.Lock()
-		defer ft.s.switchQ.mu.Unlock()
-		if !ft.s.switchQ.running[k] {
+		_, _, running, retry := ft.s.switchQ.QueueStateForTest()
+		if !running[k] {
 			t.Fatal("loadSwitchQueue wiped active q.running state")
 		}
-		if !ft.s.switchQ.retry[k].Equal(retryUntil) {
-			t.Fatalf("loadSwitchQueue wiped active q.retry state: got %v, want %v", ft.s.switchQ.retry[k], retryUntil)
+		if !retry[k].Equal(retryUntil) {
+			t.Fatalf("loadSwitchQueue wiped active q.retry state: got %v, want %v", retry[k], retryUntil)
 		}
 	})
 
@@ -675,30 +654,23 @@ func TestRunQueuedSwitchPreservesNewerQueuedSwitch(t *testing.T) {
 		release := func() { once.Do(func() { close(releaseFirstPut) }) }
 		t.Cleanup(release)
 		var puts atomic.Int32
-		st := &hookSwitchQueueStore{
-			Store: base,
-			onPut: func(string, any) {
-				if puts.Add(1) == 1 {
-					close(putEntered)
-					<-releaseFirstPut
-				}
-			},
-		}
+		st := &storeOver{Store: base, putSetting: func(ctx context.Context, key string, value any) error {
+			if key == switchQueueKey && puts.Add(1) == 1 {
+				close(putEntered)
+				<-releaseFirstPut
+			}
+			return base.PutSetting(ctx, key, value)
+		}}
 		ft, _ := switchRigOn(t, st)
 		const id = "s1save0001"
 		k := switchKey("mac", id)
-		ft.s.switchQ.mu.Lock()
-		ft.s.switchQ.loaded = true
-		ft.s.switchQ.items = map[string]queuedSwitch{}
-		ft.s.switchQ.running = map[string]bool{}
-		ft.s.switchQ.retry = map[string]time.Time{}
-		ft.s.switchQ.mu.Unlock()
+		ft.s.switchQ.SeedQueueForTest(true, map[string]agentswitch.QueuedSwitchForTest{}, map[string]bool{}, map[string]time.Time{})
 
 		// Start a slow saveSwitchQueue of the empty queue.
 		doneFirst := make(chan struct{})
 		go func() {
 			defer close(doneFirst)
-			ft.s.saveSwitchQueue(context.Background())
+			ft.s.agentSwitch().SaveQueueForTest(context.Background())
 		}()
 		<-putEntered
 
@@ -706,10 +678,8 @@ func TestRunQueuedSwitchPreservesNewerQueuedSwitch(t *testing.T) {
 		doneSecond := make(chan struct{})
 		go func() {
 			defer close(doneSecond)
-			ft.s.queueSwitch(context.Background(), &switchItem{
-				m: Device{ID: "mac", Name: "Mac"},
-				c: agentRow(id, "sub", proto.StatusWorking),
-			}, switchTarget{Launcher: "backup"}, "conv1")
+			ft.s.agentSwitch().QueueSwitchForTest(context.Background(), Device{ID: "mac", Name: "Mac"},
+				agentRow(id, "sub", proto.StatusWorking), "backup", "conv1")
 		}()
 		// Wait until queueSwitch has inserted the item into memory before releasing the first PutSetting.
 		waitFor(t, "concurrent queueSwitch to populate memory", func() bool {

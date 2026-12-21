@@ -7,6 +7,7 @@ package convtags
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -212,4 +213,27 @@ func nextColor(groups []assistantwire.ConversationGroup) string {
 		}
 	}
 	return colors[(len(groups)%len(colors)+1)%len(colors)]
+}
+
+// SetReply is the conversation_tags_set tool's answer to the model: what the write left on the chat named name (id),
+// whether it changed anything, whether the chat is the caller's own (self), and oneGroup, the note a dropped group tag
+// adds.
+func SetReply(name, id string, kept []string, changed, self bool, oneGroup string) string {
+	switch {
+	case len(kept) == 0:
+		if changed {
+			// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
+			return fmt.Sprintf("Cleared every tag of 「%s」.", name)
+		}
+		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
+		return fmt.Sprintf("「%s」 has no tags already.", name)
+	case !changed:
+		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
+		return fmt.Sprintf("「%s」 already carries exactly these tags: %s.%s", name, strings.Join(kept, ", "), oneGroup)
+	case self:
+		return fmt.Sprintf("Tagged this conversation with: %s.%s", strings.Join(kept, ", "), oneGroup)
+	default:
+		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
+		return fmt.Sprintf("Set the tags of 「%s」 (%s) to: %s.%s", name, id, strings.Join(kept, ", "), oneGroup)
+	}
 }

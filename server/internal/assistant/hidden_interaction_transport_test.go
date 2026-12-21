@@ -86,14 +86,14 @@ func TestHiddenDirectoryPendingCardTransportTransitions(t *testing.T) {
 	}
 }
 
-// stallingHub is the fake hub whose fleet.interaction writes wait for release, as a stalled hub connection would.
+// stallingHub is the fake hub's tell: fleet.interaction writes wait for release, as a stalled hub connection would.
 type stallingHub struct {
-	Hub
+	Hub     Hub
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (h *stallingHub) Tell(event string, params any) error {
+func (h *stallingHub) tell(event string, params any) error {
 	if event == assistantwire.EventFleetInteraction {
 		select {
 		case h.entered <- struct{}{}:
@@ -115,7 +115,7 @@ func TestHiddenDirectoryReplayStallDoesNotBlockCards(t *testing.T) {
 	ft.s.fleet.mu.Unlock()
 	dirs := useAgentDirs(ft.s)
 	hub := &stallingHub{Hub: ft.f, entered: make(chan struct{}, 1), release: make(chan struct{})}
-	ft.s.hub = hub
+	ft.s.hub = &hubOver{Hub: ft.f, tell: hub.tell}
 	released := false
 	defer func() {
 		if !released {

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/modules/recording/writers"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,7 +15,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
+	"github.com/nwverse/persona/server/internal/pushrefuse"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // All-day recordings and their daily recap (#4741; writers/recording_day.go, modules/recording/writers/day_recap.go): the phone's appends
@@ -141,32 +141,25 @@ func dayUpload(u recordingwire.RecordingUpload) bool {
 }
 
 // dayRecording is recording rawID when it is a day recording.
-func dayRecording(e *kb.Engine, rawID string) (*recordingwire.Recording, bool) {
-	id, ok := recordingwire.RecordingID(rawID)
+func dayRecording(read minutesReader, rawID string) (*recordingwire.Recording, bool) {
+	id, ok := recordingwire.ParseID(rawID)
 	if !ok {
 		return nil, false
 	}
-	r, ok := e.Store.Recording(id)
+	r, ok := read.Recording(id)
 	if !ok || r.Kind != recordingwire.RecordingDay {
 		return nil, false
 	}
 	return r, true
 }
 
-// dayRecapWritten pushes the day's recap (kb.Engine.DayRecapWritten of engine e, told once a day across the day's
-// parts, and again until it returns nil): to the phone, with a stable id per day, so it shows one however often it
-// is sent, a tap opening the main conversation; and the same text with the recording's web page to the Lark bot and
-// the channels with pushes on, with that id as their key (with the channel's id for a plugin channel: channelPushTo),
-// so a copy sent again lands once where they can tell (at least once). It goes only to the destinations not in
-// r.RecapPushTook (those that took it before, kept with the recording, a restart included: the phone by
-// dayPushPhone, the others by channel id), and returns those that took it now: once each was handed over or failed
-// (dayPushWait each), with nil only when every one took it or refused it for good (the hub refusing the notification,
-// a channel with nowhere to send it or that answered with a refusal of its own: sending it again would get the same).
-// The counts are the day's, all of its parts' recaps.
-func (s *Recordings) dayRecapWritten(ctx context.Context, e *kb.Engine, r recordingwire.Recording, d recordingwire.DayRecap) ([]string, error) {
+// dayRecapWritten pushes a stable daily recap and its configured copies, tracking completed destinations in RecapPushTook.
+// Only a definite phone release permits copies; held, queued, refused, or unknown outcomes leave them to the outbox.
+// The persisted release lets a retry finish an incomplete copy after a restart.
+func (s *Recordings) dayRecapWritten(ctx context.Context, otherRecaps recordingwire.OtherDayRecaps, r recordingwire.Recording, d recordingwire.DayRecap) ([]string, error) {
 	l := s.lang(ctx)
 	day := cmp.Or(r.Day, d.Day)
-	meetings, actions := dayRecapCounts(e, day, string(r.ID), d)
+	meetings, actions := dayRecapCounts(append(otherRecaps(day, r.ID), d))
 	title := i18n.T(l, "assistant-day-recap.ready_title")
 	body := i18n.T(l, "assistant-day-recap.ready_body", i18n.Args{"day": day, "meetings": meetings, "actions": actions})
 	set := s.settings(ctx)
@@ -194,28 +187,34 @@ func (s *Recordings) dayRecapWritten(ctx context.Context, e *kb.Engine, r record
 			took = append(took, to)
 		}
 	}
-	var wg sync.WaitGroup
-	if !before[dayPushPhone] {
-		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, dayPushWait)
-			defer cancel()
-			err := s.h.Notify(ctx, n) // kept in the outbox while the hub is away
-			refused := err != nil && s.h.Answered(err)
-			if refused {
-				s.logf("assistant: day recap push: the hub refused it: %v", err)
-				err = nil
-			}
-			if err == nil && !refused {
-				s.noteCard(ctx, cardDayRecap, n) // once: a push kept for later is tried again until taken
-			}
-			sent(dayPushPhone, err)
-		})
+	if !before[dayCopiesReleased] {
+		// Older managers marked the phone taken even for a hold, a queue entry or a refusal.
+		if before[dayPushPhone] {
+			return nil, nil
+		}
+		phoneCtx, cancel := context.WithTimeout(ctx, dayPushWait)
+		res, err := s.h.Notify(phoneCtx, n) // kept in the outbox while the hub is away
+		if err == nil && (res.Held || res.ReleasedForCopy()) {
+			s.noteCard(phoneCtx, cardDayRecap, n, res)
+		}
+		cancel()
+		if err != nil && !pushrefuse.Answered(err) {
+			return nil, fmt.Errorf("%s: %w", dayPushPhone, err)
+		}
+		if err != nil {
+			s.logf("assistant: day recap push: the hub refused it: %v", err)
+		}
+		if err != nil || !res.ReleasedForCopy() {
+			return nil, nil // the outbox owns queued delivery; no independent copy is due
+		}
+		took = append(took, dayPushPhone, dayCopiesReleased)
 	}
+	var wg sync.WaitGroup
 	if !before[channel.Feishu] {
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, dayPushWait)
 			defer cancel()
-			sent(channel.Feishu, s.feishuPushKeyed(ctx, "", "", title, body, id+"_")) // as minutesWritten: not as the main conversation's
+			sent(channel.Feishu, s.h.FeishuPushKeyed(ctx, "", "", title, body, id+"_")) // as minutesWritten: not as the main conversation's
 		})
 	}
 	wg.Go(func() {
@@ -224,7 +223,7 @@ func (s *Recordings) dayRecapWritten(ctx context.Context, e *kb.Engine, r record
 			sent("channels", err)
 		}
 		for ch, err := range out {
-			if s.h.PushRefused(err) { // not again (logged)
+			if pushrefuse.PushRefused(err) { // not again (logged)
 				err = nil
 			}
 			sent(ch, err)
@@ -234,30 +233,16 @@ func (s *Recordings) dayRecapWritten(ctx context.Context, e *kb.Engine, r record
 	return took, errors.Join(failed...)
 }
 
-// dayPushWait is how long the day's push waits for the phone's hand-over, and for the Lark bot's (the channels have
-// theirs, channelSendTimeout).
+// dayPushWait bounds the phone and Lark handovers; plugin channels use channelSendTimeout.
 const dayPushWait = 30 * time.Second
 
-// dayPushPhone is the phone among a day push's destinations (recordingwire.Recording.RecapPushTook): a built-in channel's id,
-// which no plugin channel can have; the others are channel ids.
-const dayPushPhone = channel.App
+const (
+	dayPushPhone      = channel.App
+	dayCopiesReleased = "app:copies_released" // persisted release; not a valid plugin channel ID
+)
 
-// dayRecapCounts are the meetings and the suggested to-dos of day, whose recording id's recap is d: across every part
-// of the day with a recap (one of e's day recordings of day), a meeting the hub knows of counted once whatever the
-// parts it is in. Only meetings the hub knows of count: an entry the model judged a meeting with nothing matching is
-// as often a one-to-one or a chat over lunch, and the push leads with this number (#5051).
-func dayRecapCounts(e *kb.Engine, day, id string, d recordingwire.DayRecap) (meetings, actions int) {
-	recaps := []recordingwire.DayRecap{d}
-	if e != nil {
-		for _, p := range e.DayRecordings(day) {
-			if string(p.ID) == id {
-				continue
-			}
-			if rc, err := e.ReadDayRecap(string(p.ID)); err == nil {
-				recaps = append(recaps, *rc)
-			}
-		}
-	}
+// dayRecapCounts totals actions and distinct meetings known to the hub.
+func dayRecapCounts(recaps []recordingwire.DayRecap) (meetings, actions int) {
 	known := map[[2]string]bool{}
 	for _, rc := range recaps {
 		for _, en := range rc.Timeline {
@@ -290,17 +275,17 @@ func (s *Recordings) kbOwnerLanguage() i18n.Lang { return s.lang(s.runCtx()) }
 // and notes that name the day and the clock time it was said in the recording's own zone. The knowledge base records
 // each with its action as that version has it (who, what and when it was said), so a recap written again meanwhile
 // gets it only on the same task said at the same time (writers.Writers.SetDayRecapTodos).
-func (s *Recordings) dayRecapTodos(ctx context.Context, e *kb.Engine, rec *recordingwire.Recording, version int, actions []string) ([]any, *recordingwire.DayRecap, error) {
+func (s *Recordings) dayRecapTodos(ctx context.Context, e *recordingRequest, rec *recordingwire.Recording, version int, actions []string) ([]any, *recordingwire.DayRecap, error) {
 	s.minutesMu.Lock()
 	defer s.minutesMu.Unlock()
-	rc, err := e.ReadDayRecap(string(rec.ID))
+	rc, err := writers.ReadRecapDoc(e.read.KBDoc(), recordingwire.ID(rec.ID))
 	if err != nil {
 		return nil, nil, err
 	}
 	if rc.Version != version {
 		return nil, nil, writers.ErrMinutesStale
 	}
-	note := s.dayRecapTodoNotes(ctx, e, rec, rc)
+	note := s.dayRecapTodoNotes(ctx, recordingwire.RecordingZone(rec, e.read.Zone()), rec, rc)
 	out, made, _, err := s.actionTodos(ctx, rc.Actions, actions, todosOfRecap, string(rec.ID), version, note)
 	var confirmed []recordingwire.MinutesAction // the actions made to-dos, as this version has them
 	for _, a := range rc.Actions {
@@ -311,30 +296,24 @@ func (s *Recordings) dayRecapTodos(ctx context.Context, e *kb.Engine, rec *recor
 	}
 	if err != nil {
 		if made != nil { // those made so far are recorded all the same, as minutesTodos records them
-			if _, serr := writersOf(e).SetDayRecapTodos(string(rec.ID), version, confirmed); serr != nil {
+			if _, serr := e.writers.SetDayRecapTodos(string(rec.ID), version, confirmed); serr != nil {
 				s.logf("assistant: recap to-dos of %s: %v", rec.ID, serr)
 			}
 		}
 		return out, nil, err
 	}
-	rc, err = writersOf(e).SetDayRecapTodos(string(rec.ID), version, confirmed)
+	rc, err = e.writers.SetDayRecapTodos(string(rec.ID), version, confirmed)
 	return out, rc, err
 }
 
 // dayRecapTodoNotes is what a to-do made of an action of recap rc of day recording rec says: the day, the clock time
 // it was said in the recording's zone, the deadline as said, the recording's page.
-func (s *Recordings) dayRecapTodoNotes(ctx context.Context, e *kb.Engine, rec *recordingwire.Recording, rc *recordingwire.DayRecap) func(recordingwire.MinutesAction) string {
-	loc, l, link := e.Store.RecordingZone(rec), s.lang(ctx), recordingLink(s.webBase(ctx), string(rec.ID))
+func (s *Recordings) dayRecapTodoNotes(ctx context.Context, loc *time.Location, rec *recordingwire.Recording, rc *recordingwire.DayRecap) func(recordingwire.MinutesAction) string {
+	l, link := s.lang(ctx), recordingLink(s.webBase(ctx), string(rec.ID))
 	day := cmp.Or(rc.Day, rec.Day)
 	return func(a recordingwire.MinutesAction) string {
 		clock := rec.StartedAt.Add(time.Duration(a.At * float64(time.Second))).In(loc).Format("15:04")
 		notes := i18n.T(l, "assistant-day-recap.todo_notes", i18n.Args{"day": day, "clock": clock})
-		if a.By != "" {
-			notes += "\n" + i18n.T(l, "assistant-minutes.todo_by", i18n.Args{"by": a.By})
-		}
-		if link != "" {
-			notes += "\n" + link
-		}
-		return notes
+		return actionNotes(l, notes, a.By, link)
 	}
 }

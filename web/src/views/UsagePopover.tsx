@@ -13,10 +13,9 @@ import { balanceEmpty, balanceText } from "../lib/usage-balance";
 import { useCloseOnBack } from "../lib/back-close";
 import { useUsageAlertAt } from "../lib/sidebar-usage";
 import { refreshUsageWindows } from "../lib/usage-refresh";
-import { queryAGYQuota } from "../lib/manual-quota";
-import { QuotaRecheckButton } from "../ui/QuotaRecheckButton";
+import { AGY_QUOTA_COOLDOWN_MS, checkAGYQuota, readUsageWindows } from "../lib/manual-quota";
 import { accountPace } from "../lib/usage-pace";
-import { groupByProvider, planNote, popoverResetLabel as resetLabel, providerTitle, remainingText, TIMELINE_CAP_MS, TIMELINE_TICKS_HOURS, timelinePosition, type PopoverAccount, type ProviderGroup } from "../lib/usage-popover";
+import { accountUseLine, groupByProvider, planNote, popoverResetLabel as resetLabel, providerTitle, remainingText, TIMELINE_CAP_MS, TIMELINE_TICKS_HOURS, timelinePosition, type PopoverAccount, type ProviderGroup } from "../lib/usage-popover";
 import {
   buildUsageTable,
   createUsageAliasStore,
@@ -37,6 +36,7 @@ import {
 } from "../lib/usage-popover-model";
 import { isWindowPaused, unifiedTimeline, type TimelineLane, type UnifiedTimelineRow } from "../lib/usage-timeline";
 import { canAliasUsageAccount, canonicalUsageProvider, isBalanceAccount, isPinnableUsageAccount, liveAccounts, protectReserve, remainingPercent, remainingTone, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageItems, setUsagePercentScale, sourceNames, togglePinnedUsageAccount, usageCanRefresh, usageWindowPinId, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, windowKey, type UnconnectedProvider, type UsageAccount, type UsagePercentScale, type UsageWindow } from "../lib/usage-windows";
+import { useMacTitlebarInset } from "../lib/mac-chrome";
 import { mediaMatches, NARROW } from "../lib/viewport";
 import { AgentMark } from "../ui/AgentMark";
 import { Collapse, cx, IconButton } from "../ui/atoms";
@@ -198,6 +198,8 @@ export interface UsagePopoverLayoutInput {
   viewMode?: UsageViewMode;
   /** Number of data columns in table view (window columns + optional Other). */
   tableColCount?: number;
+  /** Band at the window's top the popover never enters (the macOS titlebar, lib/mac-chrome.ts); taller content scrolls. */
+  topInset?: number;
 }
 
 export interface UsagePopoverLayout {
@@ -222,12 +224,14 @@ export function computeUsagePopoverLayout(input: UsagePopoverLayoutInput): Usage
   const anchor = input.anchorRect;
   const rawLeft = anchor ? Math.max(8, anchor.left) : POPOVER_EDGE_PX;
   const availW = Math.max(200, vw - POPOVER_EDGE_PX - rawLeft);
-  const viewportAvailH = Math.max(120, vh - POPOVER_EDGE_PX * 2);
+  // the top edge stays below the macOS titlebar: there the traffic lights cover the header and clicks drag the window
+  const topEdge = Math.max(POPOVER_EDGE_PX, (input.topInset ?? 0) + POPOVER_GAP_PX);
+  const viewportAvailH = Math.max(120, vh - topEdge - POPOVER_EDGE_PX);
 
   let availH = viewportAvailH;
   let bottom = POPOVER_EDGE_PX;
   if (anchor) {
-    const spaceAbove = anchor.top - POPOVER_GAP_PX - POPOVER_EDGE_PX;
+    const spaceAbove = anchor.top - POPOVER_GAP_PX - topEdge;
     if (spaceAbove >= 120) {
       availH = Math.min(viewportAvailH, spaceAbove);
       bottom = Math.max(POPOVER_EDGE_PX, vh - anchor.top + POPOVER_GAP_PX);
@@ -537,11 +541,20 @@ const detailsKey = (accounts: readonly UsageAccount[], samples = false) =>
     .sort()
     .join("\n");
 
+function hasAGYQuotaTarget(accounts: readonly UsageAccount[], unconnected: readonly UnconnectedProvider[]): boolean {
+  return accounts.some((a) => canonicalUsageProvider(a.provider) === "antigravity")
+    || unconnected.some((p) => canonicalUsageProvider(p.agent ?? "") === "antigravity" || canonicalUsageProvider(p.id) === "antigravity");
+}
+
 /** The dialog's account details and Refresh now (docs/server/usage-windows.md "Account details", "Refresh now").
  *  While it is open and an account has details, it asks the details route and names those accounts by the email and
  *  plan there; they stay in this dialog, for the credential they were read with, and never reach the shared store.
  *  `detailsUnavailable`: they were asked for and could not be read (the usual names are shown). */
-function useUsageDialogDetails(given: UsageAccount[], open: boolean) {
+function useUsageDialogDetails(
+  given: UsageAccount[],
+  open: boolean,
+  options: { refreshWindows: boolean; checkAGY: boolean },
+) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   // `ids`: the accounts the rows were read for. Once they change, an ID may now be another seat's (two seats that
   // share a reset second are numbered), so the usual names show until the new rows come.
@@ -555,6 +568,8 @@ function useUsageDialogDetails(given: UsageAccount[], open: boolean) {
   const fresh = useRef<string | null>(null);
   // The press in flight, for the credential it was made with: signing in elsewhere does not wait for it.
   const pending = useRef<{ owner: string; request: Promise<void> } | null>(null);
+  // Client-side 30s cooldown for native AGY quota checks so repeated global refreshes don't re-probe AGY.
+  const agyCooldownUntil = useRef<{ owner: string; until: number } | null>(null);
   useEffect(() => () => void (pending.current = null), []);
   useEffect(() => {
     if (!open) fresh.current = null;
@@ -578,25 +593,92 @@ function useUsageDialogDetails(given: UsageAccount[], open: boolean) {
   const refreshNow = () => {
     if (pending.current?.owner === owner) return pending.current.request;
     const mine = owner;
-    const request = refreshUsageWindows((r) => {
+    const runWindows = options.refreshWindows;
+    const agyCooling = agyCooldownUntil.current?.owner === mine && Date.now() < agyCooldownUntil.current.until;
+    const runAGY = options.checkAGY && !agyCooling;
+    const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
+
+    let request!: Promise<void>;
+    const run = async () => {
+      if (!runWindows) {
+        if (runAGY) {
+          await checkAGYQuota();
+          if (pending.current?.request !== request) return;
+          agyCooldownUntil.current = { owner: mine, until: Date.now() + AGY_QUOTA_COOLDOWN_MS };
+        }
+        await readUsageWindows(mine);
+        if (pending.current?.request !== request) return;
+        setRefresh({ owner: mine, status: "success" });
+        return;
+      }
+
+      const windowsPromise = refreshUsageWindows((r) => {
+        if (pending.current?.request !== request) return;
+        asking.current?.abort(); // an older details answer must not land over these
+        const accounts = r.accounts ?? [];
+        fresh.current = `${mine}\n${detailsKey(accounts, true)}`;
+        setReply({ owner: mine, ids: detailsKey(accounts), rows: r.details ?? null });
+      });
+
+      if (!runAGY) {
+        await windowsPromise;
+        if (pending.current?.request !== request) return;
+        setRefresh({ owner: mine, status: "success" });
+        return;
+      }
+
+      const [windowsOutcome, agyOutcome] = await Promise.allSettled([
+        windowsPromise,
+        checkAGYQuota(),
+      ]);
       if (pending.current?.request !== request) return;
-      asking.current?.abort(); // an older details answer must not land over these
-      const accounts = r.accounts ?? [];
-      fresh.current = `${mine}\n${detailsKey(accounts, true)}`;
-      setReply({ owner: mine, ids: detailsKey(accounts), rows: r.details ?? null });
-      setRefresh({ owner: mine, status: "success" });
-    });
-    pending.current = { owner: mine, request };
-    setRefresh({ owner: mine, status: "loading" });
-    return request
+
+      if (
+        (windowsOutcome.status === "rejected" && isAbort(windowsOutcome.reason))
+        || (agyOutcome.status === "rejected" && isAbort(agyOutcome.reason))
+      ) {
+        setRefresh(undefined);
+        return;
+      }
+
+      if (agyOutcome.status === "fulfilled") {
+        agyCooldownUntil.current = { owner: mine, until: Date.now() + AGY_QUOTA_COOLDOWN_MS };
+        try {
+          await readUsageWindows(mine);
+          if (pending.current?.request !== request) return;
+        } catch (err) {
+          if (pending.current?.request !== request) return;
+          if (isAbort(err)) {
+            setRefresh(undefined);
+            return;
+          }
+          // Non-AGY windows already refreshed; degrade gracefully if the post-AGY readback fails.
+          if (windowsOutcome.status !== "fulfilled") throw err;
+        }
+        setRefresh({ owner: mine, status: "success" });
+        return;
+      }
+
+      // AGY check failed; keep the global refresh successful if general windows refreshed.
+      if (windowsOutcome.status === "fulfilled") {
+        setRefresh({ owner: mine, status: "success" });
+        return;
+      }
+      throw windowsOutcome.reason;
+    };
+
+    request = run()
       .catch((e: unknown) => {
         if (pending.current?.request !== request) return;
         // Superseded (the user signed in elsewhere, the strip went away): nothing to report.
-        setRefresh(e instanceof DOMException && e.name === "AbortError" ? undefined : { owner: mine, status: "error" });
+        setRefresh(isAbort(e) ? undefined : { owner: mine, status: "error" });
       })
       .finally(() => {
         if (pending.current?.request === request) pending.current = null;
       });
+    pending.current = { owner: mine, request };
+    setRefresh({ owner: mine, status: "loading" });
+    return request;
   };
 
   const rows = reply?.owner === owner && reply.ids === key ? reply.rows : undefined;
@@ -668,7 +750,11 @@ export function UsagePopover({
       setTick(Date.now());
     } else if (phase === "open") setPhase("closing");
   }
-  const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, open);
+  const hasAGY = hasAGYQuotaTarget(given, unconnected);
+  const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, open, {
+    refreshWindows: given.length > 0 && refreshable,
+    checkAGY: hasAGY,
+  });
   useUsageAlertAt(); // the bars' tones follow the alert level (lib/sidebar-usage.ts)
   const dialogRef = useRef<HTMLDivElement>(null);
   const narrow = useMedia(NARROW_QUERY);
@@ -784,6 +870,7 @@ export function UsagePopover({
   const [ready, setReady] = useState(false);
   const [reflow, setReflow] = useState<"none" | "a" | "b">("none");
   const [scrollState, setScrollState] = useState({ scrollable: false, fadeTop: false, fadeBottom: false });
+  const topInset = useMacTitlebarInset();
   const [layout, setLayout] = useState<UsagePopoverLayout>(() => {
     const vp = readViewport();
     const rect = anchor?.getBoundingClientRect();
@@ -797,6 +884,7 @@ export function UsagePopover({
       providerCount: groups.length || 1,
       viewMode: effectiveViewMode,
       tableColCount,
+      topInset,
     });
   });
 
@@ -824,6 +912,7 @@ export function UsagePopover({
       providerCount: groups.length || 1,
       viewMode: effectiveViewMode,
       tableColCount,
+      topInset,
     });
     if (prevColsRef.current !== null && next.cols !== prevColsRef.current) {
       setReflow((r) => (r === "a" ? "b" : "a"));
@@ -831,7 +920,7 @@ export function UsagePopover({
     prevColsRef.current = next.cols;
     setLayout((cur) => (sameLayout(cur, next) ? cur : next));
     updateScrollEdges(next.availH);
-  }, [anchor, fitAnchor, groups.length, effectiveViewMode, tableColCount, updateScrollEdges]);
+  }, [anchor, fitAnchor, groups.length, effectiveViewMode, tableColCount, topInset, updateScrollEdges]);
 
   useLayoutEffect(() => {
     if (phase !== "open") {
@@ -938,7 +1027,7 @@ export function UsagePopover({
                   <div className="flex shrink-0 items-center gap-1">
                     {usagePlacement.headerActionOrder.map((id) => {
                       if (id === USAGE_REFRESH) {
-                        return refreshable ? (
+                        return refreshable || hasAGY ? (
                           <span key={id} data-usage-refresh data-ui-placement={id} className="shrink-0">
                             <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
                           </span>
@@ -975,14 +1064,26 @@ export function UsagePopover({
                 )}
               </header>
             ) : unconnected.length > 0 ? (
-              <header data-usage-header className="usage-popover-span usage-popover-header flex items-center justify-between gap-2 border-b border-line pb-2">
-                <div className="flex min-w-0 items-baseline gap-2">
-                  <h2 className="truncate text-meta font-semibold text-ink">{tr("usage.title")}</h2>
-                  <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">{tr("usage.unconnected_title")}</span>
+              <header data-usage-header className="usage-popover-span usage-popover-header flex flex-col gap-1 border-b border-line pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <h2 className="truncate text-meta font-semibold text-ink">{tr("usage.title")}</h2>
+                    <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">{tr("usage.unconnected_title")}</span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {usagePlacement.showRefresh && hasAGY && (
+                      <span data-usage-refresh data-ui-placement={USAGE_REFRESH} className="shrink-0">
+                        <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
+                      </span>
+                    )}
+                    {fitAnchor && onClose && (
+                      <IconButton icon="x" size={24} iconSize={13} label={tr("ui-atoms.close")} onClick={close} />
+                    )}
+                  </div>
                 </div>
-                {fitAnchor && onClose && (
-                  <IconButton icon="x" size={24} iconSize={13} label={tr("ui-atoms.close")} onClick={close} />
-                )}
+                <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" ? "text-orange" : "text-ink-3")}>
+                  {refreshText(refreshStatus)}
+                </p>
               </header>
             ) : null}
             {usagePlacement.showPinnedBar && pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
@@ -1211,6 +1312,7 @@ function ProviderCard({
             overlapWith={overlaps.get(a.id)}
             scale={scale}
             align={cardAlign}
+            usedAccounts={g.accounts.filter((x) => x.use).length}
           />
         </div>
       ))}
@@ -1260,7 +1362,11 @@ export function UsagePanel({
   );
   const unconnected = controlledUnconnected ?? loadedUnconnected;
 
-  const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, true);
+  const hasAGY = hasAGYQuotaTarget(given, unconnected);
+  const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, true, {
+    refreshWindows: given.length > 0 && refreshable,
+    checkAGY: hasAGY,
+  });
   useUsageAlertAt();
   const narrow = useMedia(NARROW_QUERY);
   const publicPlacements = usePublicUIPlacements();
@@ -1343,10 +1449,9 @@ export function UsagePanel({
       {(() => {
         const actions = (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-            {(accounts.some((a) => canonicalUsageProvider(a.provider) === "antigravity") || unconnected.some((p) => canonicalUsageProvider(p.agent ?? "") === "antigravity" || canonicalUsageProvider(p.id) === "antigravity")) && <QuotaRecheckButton onCheck={queryAGYQuota} />}
             {usagePlacement.headerActionOrder.map((id) => {
               if (id === USAGE_REFRESH) {
-                return accounts.length > 0 && refreshable ? (
+                return (accounts.length > 0 && refreshable) || hasAGY ? (
                   <span key={id} data-usage-refresh data-ui-placement={id} className="shrink-0">
                     <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
                   </span>
@@ -1599,6 +1704,7 @@ function AccountSection({
   overlapWith,
   scale = "remaining",
   align,
+  usedAccounts = 0,
 }: {
   a: PopoverAccount;
   onEditAlias: (a: PopoverAccount) => void;
@@ -1609,6 +1715,8 @@ function AccountSection({
   overlapWith?: string;
   scale?: UsagePercentScale;
   align: CardWindowAlign;
+  /** How many of the card's accounts the hub reported a use for (accountUseLine). */
+  usedAccounts?: number;
 }) {
   const [staleOverlapOpen, setStaleOverlapOpen] = useState(false);
   const name = a.alias ?? a.name;
@@ -1622,6 +1730,13 @@ function AccountSection({
   const showAge = !mergedHeader && Boolean(acctAge) && (Boolean(a.stale) || acctAge !== headerAge);
   const sections = groupAccountWindows(a);
   const collapseStaleOverlap = Boolean(a.stale && overlapWith);
+  const use = accountUseLine(a.use, usedAccounts, now);
+  const useLine = use && (
+    <div data-usage-account-use={use.state} className="flex min-w-0 items-center gap-1.5 text-submeta leading-snug text-ink-2">
+      <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", use.state === "active" ? "bg-green" : use.state === "cooling" ? "bg-orange" : "bg-ink-3")} />
+      <span className="min-w-0 truncate" title={use.text}>{use.text}</span>
+    </div>
+  );
 
   const renderBody = () => (
     <>
@@ -1747,6 +1862,7 @@ function AccountSection({
                 )}
               </span>
             </div>
+            {useLine}
             {problem && <div className="text-submeta leading-snug text-orange">{problem}</div>}
             {a.headline?.trim() && <div data-usage-headline className="text-submeta leading-snug text-ink-2">{a.headline.trim()}</div>}
             {a.notice?.trim() && <div data-usage-notice className="text-submeta leading-snug text-ink-3">{a.notice.trim()}</div>}
@@ -1757,7 +1873,7 @@ function AccountSection({
     );
   }
 
-  const hasSubMeta = from.length > 0 || showAge || Boolean(a.account_label || overlapWith || problem || a.headline?.trim() || a.notice?.trim());
+  const hasSubMeta = from.length > 0 || showAge || Boolean(useLine || a.account_label || overlapWith || problem || a.headline?.trim() || a.notice?.trim());
   return (
     <section
       aria-label={name}
@@ -1822,6 +1938,7 @@ function AccountSection({
               <span className="min-w-0 truncate">{tr("usage.overlap_hint", { name: overlapWith })}</span>
             </div>
           )}
+          {useLine}
           {problem && <div className="text-submeta leading-snug text-orange">{problem}</div>}
           {a.headline?.trim() && <div data-usage-headline className="text-submeta leading-snug text-ink-2">{a.headline.trim()}</div>}
           {a.notice?.trim() && <div data-usage-notice className="text-submeta leading-snug text-ink-3">{a.notice.trim()}</div>}

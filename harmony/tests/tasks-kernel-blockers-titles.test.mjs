@@ -294,7 +294,7 @@ test('Single-home routing keeps every to-do in Core Tasks while module.personal-
 
 // ── 5. Tri-locale copy cleanup, 4-locale parity & Harmony UI structural contracts ────────
 
-test('Tri-locale strings clean up gates and Off by default, and keep strict 4-locale parity with zero collisions', () => {
+test('Tri-locale strings drop retired Labs copy, use blocker wording, and keep strict 4-locale parity with zero collisions', () => {
   const locales = ['base', 'en_US', 'zh_CN', 'ja_JP'];
   const placeholdersOf = (text) => Array.from(new Set([...text.matchAll(/\{[^}]+\}/g)].map((m) => m[0]))).sort();
 
@@ -343,11 +343,11 @@ test('Tri-locale strings clean up gates and Off by default, and keep strict 4-lo
   assert.ok(maps.get('ja_JP').get('core_tasks_empty_select_body').includes('ブロック元'));
   assert.equal(maps.get('ja_JP').get('core_tasks_empty_select_body').includes('ゲート'), false);
 
-  // Copy cleanup: no outdated "Off by default" / "默认关闭" / "既定ではオフ" in labs_tasks_kernel_hint
-  assert.equal(/off by default/i.test(maps.get('base').get('labs_tasks_kernel_hint')), false);
-  assert.equal(/off by default/i.test(maps.get('en_US').get('labs_tasks_kernel_hint')), false);
-  assert.equal(maps.get('zh_CN').get('labs_tasks_kernel_hint').includes('默认关闭'), false);
-  assert.equal(maps.get('ja_JP').get('labs_tasks_kernel_hint').includes('既定ではオフ'), false);
+  for (const loc of locales) {
+    const settings = JSON.parse(readFileSync(path.join(RES_ROOT, loc, 'element/wave40_tasks_settings.json'), 'utf8'));
+    const keys = [...maps.get(loc).keys(), ...settings.string.map(entry => entry.name)];
+    assert.deepEqual(keys.filter(key => key.startsWith('labs_tasks_kernel_')), [], loc);
+  }
 });
 
 test('CoreTasksView.ets and TodoWorkspacePage.ets satisfy #26775 UI, routing, and design-system contracts', () => {

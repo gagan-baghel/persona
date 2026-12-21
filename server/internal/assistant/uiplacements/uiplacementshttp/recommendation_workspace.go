@@ -16,6 +16,7 @@ func globalFilePreviewBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/files.preview-port", pinned, "web", "harmony", "ios"),
 				hostedPlacement("core/files.archive-entry-download", pinned, "web", "harmony", "ios"),
 				hostedPlacement("core/files.archive-filter", pinned, "web", "harmony", "ios"),
+				hostedPlacement("core/files.preview-share", hidden, "android"),
 			},
 		},
 	}
@@ -38,6 +39,10 @@ func globalWorkspaceBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/files.copy-to", more, "web", "harmony", "ios"),
 				hostedPlacement("core/files.copy-path", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/files.delete", more, "web", "android", "harmony", "ios"),
+				hostedPlacement("core/files.open-terminal-here", hidden, "android"),
+				hostedPlacement("core/files.download-folder-zip", hidden, "android"),
+				hostedPlacement("core/files.compress", hidden, "android"),
+				hostedPlacement("core/files.browser-share", hidden, "android"),
 			},
 		},
 		{
@@ -46,9 +51,13 @@ func globalWorkspaceBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/files.workspace-browser", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/files.workspace-git", pinned, "web", "android", "harmony", "ios"),
 				web("core/files.workspace-changes", pinned),
-				hostedPlacement("core/files.workspace-review", pinned, "web", "ios"),
+				hostedPlacement("core/files.workspace-review", pinned, "web", "ios", "android"),
 				hostedPlacement("core/files.git-refresh", pinned, "web", "android", "harmony"),
 				hostedPlacement("core/files.git-history", pinned, "web", "android", "harmony", "ios"),
+				hostedPlacement("core/files.git-branches", hidden, "android"),
+				hostedPlacement("core/files.git-stashes", hidden, "android"),
+				hostedPlacement("core/files.git-push", hidden, "android"),
+				hostedPlacement("core/files.git-stage-all", hidden, "android"),
 				hostedPlacement("core/files.diff-scope", pinned, "web", "ios"),
 				web("core/files.diff-view", pinned),
 				hostedPlacement("core/files.review-commit", pinned, "web", "ios"),
@@ -62,12 +71,14 @@ func globalWorkspaceBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/terminal.history", pinned, "web", "harmony", "ios"),
 				hostedPlacement("core/terminal.rename-tab", more, "web", "harmony", "ios"),
 				hostedPlacement("core/terminal.close-tab", more, "web", "harmony", "ios"),
-				hostedPlacement("core/terminal.shortcuts", pinned, "web", "harmony", "ios"),
+				hostedPlacement("core/terminal.shortcuts", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/terminal.wrap", more, "web", "android", "ios"),
 				web("core/terminal.files", more),
 				hostedPlacement("core/terminal.settings", more, "web", "android", "ios"),
 				hostedPlacement("core/terminal.reconnect", more, "web", "ios"),
 				web("core/terminal.pane-actions", more),
+				hostedPlacement("core/terminal.find", hidden, "android"),
+				hostedPlacement("core/terminal.line-input", hidden, "android"),
 			},
 		},
 	}
@@ -80,6 +91,8 @@ func globalLinkPreviewBuckets() []assistantwire.UIPlacementBucket {
 			Entries: []assistantwire.UIPlacementEntry{
 				hostedPlacement("core/web-and-document-preview.copy-link", more, "web", "android", "ios"),
 				hostedPlacement("core/web-and-document-preview.open-tab", pinned, "web", "android", "ios"),
+				hostedPlacement("core/web-and-document-preview.open-app", hidden, "android"),
+				hostedPlacement("core/web-and-document-preview.share", hidden, "android"),
 			},
 		},
 	}
@@ -110,6 +123,9 @@ func nativeWorkspaceDefaults() []assistantwire.UIPlacementBucket {
 	androidFileBrowserDefaults := []assistantwire.UIPlacementEntry{
 		{ID: "core/files.copy-path", Visibility: more},
 	}
+	androidWorkspaceDefaults := []assistantwire.UIPlacementEntry{
+		{ID: "core/files.workspace-review", Visibility: hidden},
+	}
 	iosWorkspaceMenuDefaults := []assistantwire.UIPlacementEntry{
 		{ID: "core/files.workspace-browser", Visibility: more},
 		{ID: "core/files.workspace-git", Visibility: more},
@@ -125,6 +141,7 @@ func nativeWorkspaceDefaults() []assistantwire.UIPlacementBucket {
 	}
 	androidTerminalDefaults := []assistantwire.UIPlacementEntry{
 		{ID: "core/terminal.settings", Visibility: pinned},
+		{ID: "core/terminal.shortcuts", Visibility: hidden},
 	}
 	return []assistantwire.UIPlacementBucket{
 		{Scope: "harmony:compact", RegionID: "core/files.browser-toolbar", Entries: fileBrowserMenuDefaults},
@@ -145,6 +162,8 @@ func nativeWorkspaceDefaults() []assistantwire.UIPlacementBucket {
 			Scope: "harmony:regular", RegionID: "core/files.workspace-tabs",
 			Entries: []assistantwire.UIPlacementEntry{{ID: "core/files.git-refresh", Visibility: more}},
 		},
+		{Scope: "android:compact", RegionID: "core/files.workspace-tabs", Entries: androidWorkspaceDefaults},
+		{Scope: "android:regular", RegionID: "core/files.workspace-tabs", Entries: androidWorkspaceDefaults},
 		{Scope: "ios:compact", RegionID: "core/files.workspace-tabs", Entries: iosWorkspaceMenuDefaults},
 		{Scope: "ios:regular", RegionID: "core/files.workspace-tabs", Entries: iosWorkspaceMenuDefaults},
 		{Scope: "harmony:compact", RegionID: "core/terminal.history-and-pane-actions", Entries: harmonyTerminalDefaults},

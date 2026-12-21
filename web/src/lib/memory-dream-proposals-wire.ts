@@ -198,6 +198,70 @@ export interface MemoryDreamFewShotPair {
 }
 
 /**
+ * Whether the latest preference change has verified original-message quotes.
+ */
+export type MemoryDreamPreferenceEvidenceStatus = "verified" | "unavailable";
+export const MEMORY_DREAM_PREFERENCE_EVIDENCE_STATUSES: readonly MemoryDreamPreferenceEvidenceStatus[] = ["verified", "unavailable"];
+
+/** A MemoryDreamPreferenceEvidenceStatus this app does not know, kept as it came. */
+export interface UnknownMemoryDreamPreferenceEvidenceStatus {
+  unknown: string;
+}
+
+/** A raw MemoryDreamPreferenceEvidenceStatus: one this app knows, or UnknownMemoryDreamPreferenceEvidenceStatus with the raw value. */
+export function parseMemoryDreamPreferenceEvidenceStatus(raw: string): MemoryDreamPreferenceEvidenceStatus | UnknownMemoryDreamPreferenceEvidenceStatus {
+  const known = MEMORY_DREAM_PREFERENCE_EVIDENCE_STATUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryDreamPreferenceEvidenceStatus = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Current approval readiness derived from the proposal's recorded replay report.
+ */
+export type MemoryDreamRegressionGateStatus = "missing" | "stale" | "unverified" | "failed" | "ready";
+export const MEMORY_DREAM_REGRESSION_GATE_STATUSES: readonly MemoryDreamRegressionGateStatus[] = ["missing", "stale", "unverified", "failed", "ready"];
+
+/** A MemoryDreamRegressionGateStatus this app does not know, kept as it came. */
+export interface UnknownMemoryDreamRegressionGateStatus {
+  unknown: string;
+}
+
+/** A raw MemoryDreamRegressionGateStatus: one this app knows, or UnknownMemoryDreamRegressionGateStatus with the raw value. */
+export function parseMemoryDreamRegressionGateStatus(raw: string): MemoryDreamRegressionGateStatus | UnknownMemoryDreamRegressionGateStatus {
+  const known = MEMORY_DREAM_REGRESSION_GATE_STATUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryDreamRegressionGateStatus = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Original-message evidence status for the most recent preference run while source evidence is enabled.
+ */
+export interface MemoryDreamPreferenceEvidenceSummary {
+  status: MemoryDreamPreferenceEvidenceStatus;
+  run_id?: MemoryDreamOperationID;
+  source_message_count: number;
+}
+
+/**
+ * Body-free replay summary and current gate decision for one style proposal.
+ */
+export interface MemoryDreamRegressionSummary {
+  status: MemoryDreamRegressionGateStatus;
+  pass: number;
+  fail: number;
+  unverified: number;
+  executable: number;
+  hard_block: number;
+  required_executable: number;
+}
+
+/**
  * A human-confirmed proposal generated from classified owner edits.
  */
 export interface MemoryDreamProposal {
@@ -218,6 +282,8 @@ export interface MemoryDreamProposal {
   created_at: string;
   decided_at?: string;
   applied_run_id?: MemoryDreamOperationID;
+  /** Present only while the style regression gate is enabled and this is an entity style proposal. */
+  regression?: MemoryDreamRegressionSummary;
 }
 
 /**
@@ -240,6 +306,8 @@ export interface MemoryDreamRegressionCase {
 export interface MemoryDreamProposalsResponse {
   proposals: MemoryDreamProposal[];
   regression_count: number;
+  /** Present only while preference source evidence is enabled. */
+  preference_evidence?: MemoryDreamPreferenceEvidenceSummary;
 }
 
 /**

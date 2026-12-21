@@ -15,6 +15,7 @@ import persona.android.PersonaApp
 import persona.android.di.ConnectionRuntime
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.*
 import persona.core.data.*
 import persona.core.demo.DemoHub
 import persona.core.demo.fromAssets
@@ -83,6 +84,15 @@ class ShellSession(
     val personalTodosApi: PersonalTodosApi? = null,
     val assistantModulesApi: AssistantModulesApi? = null,
     val capabilitiesCatalogApi: CapabilitiesCatalogApi? = null,
+    val integrationsProjectionApi: IntegrationsProjectionApi? = null,
+    /** Terminal panes across every hub group (Open Terminal Here, #5832); null in demo mode. */
+    val panes: TerminalPanes? = null,
+    /** Selected hub group standing authorizations (for Core Task communication grants); null in demo mode. */
+    val standingAuthorizations: StandingAuthorizationsSource? = null,
+    /** Short-lived single-resource URL signer (`POST /api/v1/auth/url-sign`) for components without Authorization headers; null in demo mode. */
+    val urlSigner: HubUrlSigner? = null,
+    /** Selected hub group Web Publishing API (`/api/v1/artifacts*`); null in demo mode. */
+    val artifactsApi: ArtifactsApi? = null,
 ) {
     val agents = object : AgentsDependencies {
         override fun sessions() = this@ShellSession.sessions
@@ -100,6 +110,7 @@ class ShellSession(
         override fun coreTasksApi() = this@ShellSession.coreTasksApi
         override fun personalTodosApi() = this@ShellSession.personalTodosApi
         override fun assistantModulesApi() = this@ShellSession.assistantModulesApi
+        override fun standingAuthorizations() = this@ShellSession.standingAuthorizations
         override fun hubFeatures() = this@ShellSession.features
     }
 }
@@ -123,6 +134,7 @@ class AppServices @Inject constructor(
     private val hubUpdates: persona.core.contracts.api.HubUpdates,
     private val computers: ComputerPairing,
     private val privilegedShell: PrivilegedShellController,
+    private val standingAuthorizations: StandingAuthorizationsSource,
 ) {
     private val app = application as PersonaApp
     /** Terminal, files, chat actions and machine metrics of every hub group (docs/android/android.md "Multiple hubs"). */
@@ -161,7 +173,10 @@ class AppServices @Inject constructor(
                 if (app.hub.value !== hub) return@collectLatest
                 val socket = hub.connection
                 val knowledgeState = MutableStateFlow<KnowledgeRepository?>(null)
-                val knowledgeConnection = object : KnowledgeConnection { override val current = knowledgeState.asStateFlow() }
+                val knowledgeConnection = object : KnowledgeConnection {
+                    override val current = knowledgeState.asStateFlow()
+                    override val events = socket.events
+                }
                 fun current() = app.hub.value === hub
                 // Each carried module's part of this pairing (Modules.kt); its calls follow the live route with the pairing's
                 // pinned client and active route's token, like metrics.
@@ -229,7 +244,10 @@ class AppServices @Inject constructor(
                     countsViews = stack.countsViews, assistantManagement = stack.bindings.assistantManagement,
                     review = stack.bindings.review, coreTasksApi = stack.coreTasksApi,
                     personalTodosApi = stack.personalTodosApi, assistantModulesApi = stack.assistantModulesApi,
-                    capabilitiesCatalogApi = stack.capabilitiesCatalogApi)
+                    capabilitiesCatalogApi = stack.capabilitiesCatalogApi,
+                    integrationsProjectionApi = stack.integrationsProjectionApi, panes = shell.panes,
+                    standingAuthorizations = standingAuthorizations, urlSigner = HubUrlSigner(socket),
+                    artifactsApi = stack.artifactsApi)
                 try {
                     coroutineScope {
                         launch {
@@ -393,10 +411,38 @@ internal class OnlyWithRoute(private val delegate: KnowledgeRepository, private 
     override suspend fun detail(kind: KnowledgeKind, id: String) = routed { delegate }.detail(kind, id)
     override suspend fun search(query: String) = routed { delegate }.search(query)
     override suspend fun entry(kind: KnowledgeKind, id: String) = routed { delegate }.entry(kind, id)
+    override suspend fun entryWithQuery(kind: KnowledgeKind, id: String, query: String?) =
+        routed { delegate }.entryWithQuery(kind, id, query)
     override suspend fun update(kind: KnowledgeKind, id: String, update: KnowledgeUpdate) = routed { delegate }.update(kind, id, update)
+    override suspend fun updateEntry(kind: KnowledgeKind, id: String, update: KnowledgeUpdate) =
+        routed { delegate }.updateEntry(kind, id, update)
+    override suspend fun projectLessons(projectId: String) = routed { delegate }.projectLessons(projectId)
+    override suspend fun editProjectLesson(projectId: String, lessonId: String, text: String) =
+        routed { delegate }.editProjectLesson(projectId, lessonId, text)
+    override suspend fun deleteProjectLesson(projectId: String, lessonId: String) =
+        routed { delegate }.deleteProjectLesson(projectId, lessonId)
+    override suspend fun makeMinutes(id: String) = routed { delegate }.makeMinutes(id)
+    override suspend fun addMinutesTodos(id: String, version: Int, actions: List<String>) =
+        routed { delegate }.addMinutesTodos(id, version, actions)
     override suspend fun handOff(id: String, request: MeetingHandoffRequest) = routed { delegate }.handOff(id, request)
     override suspend fun topicsCurationEnabled() = routed { delegate }.topicsCurationEnabled()
     override suspend fun setTopicsCurationEnabled(enabled: Boolean) = routed { delegate }.setTopicsCurationEnabled(enabled)
+    override suspend fun liveMeetingRoom(id: String) = routed { delegate }.liveMeetingRoom(id)
+    override suspend fun setMeetingAttendance(id: String, role: MeetingAttendanceRole) = routed { delegate }.setMeetingAttendance(id, role)
+    override suspend fun putRecording(id: String, upload: RecordingUploadRequest) = routed { delegate }.putRecording(id, upload)
+    override suspend fun putRecordingAudio(id: String, atSeconds: Double, pcm16Bytes: ByteArray) =
+        routed { delegate }.putRecordingAudio(id, atSeconds, pcm16Bytes)
+    override suspend fun appendRecordingSegments(id: String, append: RecordingSegmentsAppendRequest) =
+        routed { delegate }.appendRecordingSegments(id, append)
+    override suspend fun recordingStates() = routed { delegate }.recordingStates()
+    override suspend fun deleteRecording(id: String) = routed { delegate }.deleteRecording(id)
+    override suspend fun stopRecording(id: String) = routed { delegate }.stopRecording(id)
+    override suspend fun recordingsNow() = routed { delegate }.recordingsNow()
+    override suspend fun larkUpcomingMeetings() = routed { delegate }.larkUpcomingMeetings()
+    override suspend fun larkCalendarGrant() = routed { delegate }.larkCalendarGrant()
+    override suspend fun joinLarkMeeting(request: LarkMeetingJoinRequest) = routed { delegate }.joinLarkMeeting(request)
+    override suspend fun larkMeetingJoinStatus(recordingId: LarkJoinRecordingID) = routed { delegate }.larkMeetingJoinStatus(recordingId)
+    override suspend fun configureFeishuMeetingPermissions() = routed { delegate }.configureFeishuMeetingPermissions()
 }
 
 @Module

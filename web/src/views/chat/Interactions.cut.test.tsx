@@ -84,6 +84,16 @@ describe("a waiting card cut off below the dock's box", () => {
     expect(cutBelow(false, { top: 40 }, 700)).toBe(false); // scrolled up past it: its row is not at the bottom edge
   });
 
+  it("marks the sticky question footer while more of the question is below it", () => {
+    draw([question]);
+    const footer = card(question.id).querySelector("[data-card-actions]")!;
+    expect(footer.querySelector("[data-question-overflow]")).toBeNull();
+    say(question.id, true);
+    expect(footer.querySelector("[data-question-overflow]")).not.toBeNull();
+    say(question.id, false);
+    expect(footer.querySelector("[data-question-overflow]")).toBeNull();
+  });
+
   it("says in its answer row what the row answers, its title and command, and nothing while it is in view", () => {
     draw([question, permission]);
     openAll();

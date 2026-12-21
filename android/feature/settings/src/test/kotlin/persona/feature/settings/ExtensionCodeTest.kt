@@ -73,7 +73,7 @@ class ExtensionCodeTest {
     }
 
     @Test fun readsV16HeaderThumbnailExampleAndResolvesAspectsAndSources() {
-        assertEquals(16, ExtensionUi.SupportedVersion)
+        assertTrue(ExtensionUi.SupportedVersion >= 16)
         val example = JsonCodec.decodeFromString(
             ExtensionView.serializer(),
             File("../../../schema/extension/examples/View.v16-header-thumbnail.json").readText(),

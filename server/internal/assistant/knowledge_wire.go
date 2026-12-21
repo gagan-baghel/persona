@@ -10,9 +10,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // knowledgeHost is the knowledge component's Host (internal/assistant/knowledge): the Service it forwards to, held in a
@@ -68,10 +70,6 @@ func (h knowledgeHost) SavedOwnerAliases(ctx context.Context) ([]string, bool) {
 	return v.OwnerAliases, ok
 }
 
-func (h knowledgeHost) RequestCtxLang(ctx context.Context) i18n.Lang {
-	return h.s.models().RequestCtxLang(ctx)
-}
-
 func (h knowledgeHost) TopicsNow() bool                   { return h.s.kbTopicsNow() }
 func (h knowledgeHost) ModuleSwitch() moduleswitch.Set    { return h.s.moduleSwitch }
 func (h knowledgeHost) PurposeModel(id string) *ai.Client { return h.s.models().PurposeModel(id) }
@@ -88,7 +86,11 @@ func (h knowledgeHost) InboxOfKBChat(ctx context.Context, c *kb.Chat) []knowledg
 	return h.s.inboxOfKBChat(ctx, c)
 }
 
-func (h knowledgeHost) AttendResume(e *kb.Engine) { h.s.attendResume(e) }
+func (h knowledgeHost) AttendResume(e *kb.Engine) {
+	if h.s.rec != nil && e != nil && !e.Store.ReadOnly() {
+		h.s.rec.AttendResume(e.RecordingProvider())
+	}
+}
 
 // DaySent is the knowledge base day p names, with the lines the user sent from Persona marked (kbsent): the core's,
 // with or without the knowledge history import's module.
@@ -96,21 +98,43 @@ func (h knowledgeHost) DaySent(ctx context.Context, e *kb.Engine, p assistantwir
 	return kbsent.Day(ctx, h.s.store(), dayStart, e, p)
 }
 
-func (h knowledgeHost) EveningClock() (int, int)        { return h.s.eveningClock() }
+func (h knowledgeHost) EveningClock() (int, int) {
+	ctx, cancel := context.WithTimeout(h.s.runCtx(), 5*time.Second)
+	defer cancel()
+	return h.s.schedule().EveningClock(ctx)
+}
 func (h knowledgeHost) FinalPasses(ctx context.Context) { h.s.finalPasses(ctx) }
-func (h knowledgeHost) HubSweep(e *kb.Engine)           { h.s.hubSweep(e) }
+func (h knowledgeHost) HubSweep(e *kb.Engine) {
+	if h.s.rec != nil {
+		h.s.rec.HubSweep(kb.RecordingCore(e))
+	}
+}
 
 func (h knowledgeHost) MeetingRoomsSweep(ctx context.Context, e *kb.Engine) {
-	h.s.meetingRoomsSweep(ctx, e)
+	if h.s.rec != nil && e != nil && !e.Store.ReadOnly() {
+		h.s.rec.RoomsSweep(ctx, e.RecordingProvider())
+	}
 }
 
 func (h knowledgeHost) MinutesDaysNow() int        { return h.s.minutesDaysNow() }
 func (h knowledgeHost) RecordingAudioDaysNow() int { return h.s.recordingAudioDaysNow() }
-func (h knowledgeHost) RecordingHook(e *kb.Engine) { h.s.recordingHook(e) }
-func (h knowledgeHost) RecordingOn() bool          { return h.s.recordingOn() }
+func (h knowledgeHost) RecordingHook(e *kb.Engine) {
+	if h.s.rec != nil {
+		e.HookRecording(h.s.rec.Hook)
+	}
+}
+func (h knowledgeHost) RecordingOn() bool { return h.s.recordingOn() }
 
 func (h knowledgeHost) RecordingRoutes(engine func(http.ResponseWriter, *http.Request) *kb.Engine) {
-	h.s.recordingRoutes(engine)
+	if h.s.rec != nil {
+		h.s.rec.Routes(func(w http.ResponseWriter, r *http.Request) recordingwire.SyncStore {
+			e := engine(w, r)
+			if e == nil {
+				return nil
+			}
+			return e
+		})
+	}
 }
 
 func (h knowledgeHost) RecordingTextDaysNow() int      { return h.s.recordingTextDaysNow() }
@@ -124,5 +148,32 @@ func (h knowledgeHost) TaskLessonRoutes(engine func(http.ResponseWriter, *http.R
 // HistoryNotice pushes the knowledge history import's notice to the owner (knowledgeuihost.Host's Notify), counted
 // as the import's card.
 func (h knowledgeHost) HistoryNotice(ctx context.Context, title, body string) {
-	h.s.push(withCard(ctx, cardKBHistory), Notification{Subtitle: "Persona", Title: title, Body: body})
+	// Keep the request visible in the notification log even when the hub
+	// holds the push or cannot accept it.
+	id := "ntf_" + randomHex(8)
+	res, err := h.s.pushResult(withCard(ctx, cardKBHistory), Notification{
+		ID: id, Subtitle: "Persona", Title: title, Body: body, Level: "P1", Link: deeplink.Knowledge(""),
+	})
+	var reason string
+	if err != nil {
+		reason = err.Error()
+	}
+	h.s.recordNotification(ctx, notificationEntry{id: id, kind: assistantwire.NotificationKindNotifyUser,
+		source: cardKBHistory, title: title, body: body, pushLevel: "P1", needsOwner: true,
+		held: res.Held, heldReason: res.Reason, deliveryFailed: err != nil, deliveryReason: reason})
+}
+
+func (h knowledgeHost) OutageNotice(ctx context.Context, id, title, body string) error {
+	cfg := h.s.settings(ctx)
+	res, err := h.s.pushResult(withCard(ctx, cardKBOutage), Notification{
+		ID: id, Subtitle: "Persona", DeviceID: cfg.MachineID, SessionID: cfg.Main,
+		Title: title, Body: body, Level: "P1", RelatedKey: "kb-outage:" + id,
+		Link: deeplink.Knowledge(""),
+	})
+	if err == nil {
+		h.s.recordNotification(ctx, notificationEntry{id: id, pushLevel: "P1", kind: assistantwire.NotificationKindNotifyUser,
+			source: cardKBOutage, title: title, body: body, machineID: cfg.MachineID, sessionID: cfg.Main,
+			held: res.Held, heldReason: res.Reason})
+	}
+	return err
 }

@@ -13,5 +13,9 @@
   "point_question": "未決",
   "point_plain": "ポイント",
   "deep_hint": "{levels} 階層です。このままでも使えますが、{suggested} 階層以内のほうが見やすくなります。",
-  "deep_crumb": "{path} の中"
+  "deep_crumb": "{path} の中",
+  "ask": "これについて聞く",
+  "ask_title": "このサブトピックのポイントを文脈として Persona のチャットに追加します",
+  "support_other": "{points}、出典 {count} 件",
+  "support_points_other": "{count} 件"
 }

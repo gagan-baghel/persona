@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -53,8 +54,9 @@ type fakeHub struct {
 	onPageSent     func(string, []proto.Item) // observes the after_seq response snapshot; called with mu held
 
 	cards      []proto.Interaction // GET /api/v1/interactions
-	interrupts []string            // the sessions POST …/interrupt stopped
-	offline    bool                // the machine is not connected
+	calls      map[string]map[string]any
+	interrupts []string // the sessions POST …/interrupt stopped
+	offline    bool     // the machine is not connected
 	// resolved are the cards POST /api/v1/interactions/{id}/resolve answered; onResolve answers one instead (status
 	// 0: take it; below 0: the connection drops with no answer).
 	resolved  []resolvedCard
@@ -120,6 +122,7 @@ type sentMsg struct {
 	Session, Text, ID string
 	ClearDraft        string
 	Dismiss           bool
+	OriginDevice      string
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -183,6 +186,17 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 	mux.HandleFunc("GET /api/v1/kb-search", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"hits": []map[string]string{{"path": "people/x.md", "line": "x likes " + r.URL.Query().Get("q")}}})
 	})
+	mux.HandleFunc("GET /api/v1/assistant/calls/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		h.mu.Lock()
+		call, ok := h.calls[id]
+		h.mu.Unlock()
+		if !ok {
+			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(call)
+	})
 	mux.HandleFunc("GET /api/v1/assistant", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -195,7 +209,7 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 		h.main = "main1"
 		h.sessions["main1"] = &fakeSession{id: "main1", assistant: true, status: "working"}
 		h.mu.Unlock()
-		h.take(sentMsg{Session: "main1", Text: in.Prompt})
+		h.take(sentMsg{Session: "main1", Text: in.Prompt, OriginDevice: r.Header.Get(extwire.HeaderVoiceOriginDevice)})
 		_ = json.NewEncoder(w).Encode(map[string]any{"session": map[string]any{"machine_id": "m", "session_id": "main1", "assistant": true}})
 	})
 	mux.HandleFunc("POST /api/v1/sessions/m/{sid}/messages", func(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +220,7 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 			DismissNotice bool   `json:"dismiss_notice"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		m := sentMsg{Session: r.PathValue("sid"), Text: in.Text, ID: in.ClientMsgID, ClearDraft: in.ClearDraft, Dismiss: in.DismissNotice}
+		m := sentMsg{Session: r.PathValue("sid"), Text: in.Text, ID: in.ClientMsgID, ClearDraft: in.ClearDraft, Dismiss: in.DismissNotice, OriginDevice: r.Header.Get(extwire.HeaderVoiceOriginDevice)}
 		h.mu.Lock()
 		delay, onSend, cut := h.delay, h.onSend, h.cut
 		h.mu.Unlock()

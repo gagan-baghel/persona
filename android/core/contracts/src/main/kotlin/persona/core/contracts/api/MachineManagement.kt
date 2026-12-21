@@ -7,6 +7,8 @@ import persona.core.contracts.CoreText
 import persona.core.contracts.Machine
 import persona.core.contracts.MachineLinkSwitch
 import persona.core.contracts.WireSerializer
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -90,6 +92,29 @@ interface MachineManagement {
     suspend fun setBotmux(machineId: String, on: Boolean): Boolean = throw UnsupportedOperationException("botmux switch")
 
     /**
+     * `GET /api/v1/machines/{id}/persona-session-filter` (with legacy fallback `GET /api/v1/machines/persona-session-filter`
+     * on 404/405, G20 #26746 / #26762). Null when the hub predates both routes (404/405 on both): no filter chip.
+     */
+    suspend fun personaSessionFilter(machineId: String, manager: String? = null): MachinePersonaSessionFilter? = null
+
+    /**
+     * `PUT /api/v1/machines/{id}/persona-session-filter {"on"}` (or legacy `PUT /api/v1/machines/persona-session-filter`
+     * when [scope] is [MachinePersonaSessionFilterScope.Hub] or the per-computer route answers 404/405).
+     */
+    suspend fun setPersonaSessionFilter(
+        machineId: String,
+        on: Boolean,
+        scope: MachinePersonaSessionFilterScope = MachinePersonaSessionFilterScope.Machine,
+        manager: String? = null,
+    ): MachinePersonaSessionFilter = throw UnsupportedOperationException("persona session filter")
+
+    /**
+     * Pushed invalidation stream for [machineId]'s Persona-only session filter (`persona_session_filter`, reconnect `hello`,
+     * and `sessions_list` count refresh hints). Empty when unavailable (demo mode or unit-test fakes).
+     */
+    fun personaSessionFilterChanges(machineId: String, manager: String? = null): Flow<PersonaSessionFilterSignal> = emptyFlow()
+
+    /**
      * `PUT /api/v1/machines/{id}/orca-chat-starts {"on"}`: "Start new Agents as Orca chats" (#17650), saved at once, also
      * while offline; returns the switch in force. The machine carries it ([Machine.orcaChatStarts]) where it applies.
      */
@@ -150,6 +175,31 @@ interface MachineManagement {
     /** `POST /api/v1/machines/{id}/browser/{action}`: install | cancel | open. */
     suspend fun browserJob(machineId: String, action: String): persona.core.contracts.MachineBrowser =
         throw UnsupportedOperationException("browser")
+
+    /** `GET /api/v1/machines/{id}/computer`: Cua Driver / LCU status on that Mac, asked of the node now. */
+    suspend fun computer(machineId: String): persona.core.contracts.MachineComputer =
+        throw UnsupportedOperationException("computer")
+
+    /** `PUT /api/v1/machines/{id}/computer`: whether the assistant may control that Mac. */
+    suspend fun setComputer(machineId: String, enabled: Boolean): persona.core.contracts.MachineComputer =
+        throw UnsupportedOperationException("computer")
+
+    /** `POST /api/v1/machines/{id}/computer/{action}`: install | grant | cancel. */
+    suspend fun computerJob(machineId: String, action: String): persona.core.contracts.MachineComputer =
+        throw UnsupportedOperationException("computer")
+
+    /** `GET /api/v1/machines/{id}/computer/apps`: persisted per-app computer-control approvals for this Mac. */
+    suspend fun computerApps(
+        machineId: String,
+        expectedManager: String? = null,
+    ): persona.core.contracts.ComputerAppsAnswer = throw UnsupportedOperationException("computer apps")
+
+    /** `DELETE /api/v1/machines/{id}/computer/apps/revoke/{bundle}` (or `.../apps/{bundle}` without an expected manager). */
+    suspend fun revokeComputerApp(
+        machineId: String,
+        bundleId: String,
+        expectedManager: String? = null,
+    ): persona.core.contracts.ComputerAppsAnswer = throw UnsupportedOperationException("computer apps")
 
     /** `GET /api/v1/usage/windows` of the selected hub: the subscription accounts and their windows (#2432). */
     suspend fun usageWindows(): List<UsageAccount> = emptyList()

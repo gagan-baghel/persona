@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_todo_calendar_show_device_events">端末のカレンダー予定を表示</string>
+    <string name="agents_todo_calendar_event_sheet_title">カレンダーの予定</string>
+    <string name="agents_todo_calendar_event_untitled">（無題の予定）</string>
+    <string name="agents_todo_calendar_event_location">場所</string>
+    <string name="agents_todo_calendar_event_calendar">カレンダー</string>
+    <string name="agents_todo_calendar_event_readonly_note">この端末のカレンダーから読み取り専用で表示しています。編集はカレンダーアプリで行ってください。Persona から書き戻すことはありません。</string>
+    <string name="agents_todo_calendar_event_open_in_calendar">カレンダーで開く</string>
+    <string name="agents_todo_calendar_event_open_failed">この端末でカレンダーアプリを開けませんでした。</string>
+    <string name="agents_todo_calendar_event_permission_needed">端末の予定を表示するには、システム設定でカレンダーへのアクセスを許可してください。</string>
+    <string name="agents_todo_calendar_event_open_settings">設定</string>
+    <string name="agents_todo_calendar_event_readonly_badge">カレンダー</string>
+</resources>

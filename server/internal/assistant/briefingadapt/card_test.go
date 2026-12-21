@@ -24,9 +24,7 @@ func TestBriefCardsKeepEveryOwnerWaitWithinPhysicalBudget(t *testing.T) {
 	}
 	f.Directions = []modapi.BriefDirection{d}
 	const header = "Model unavailable; these are the computed facts"
-	card, plain, _ := (&Runner{prompts: &fakePrompts{}}).briefCardWithHeader(f, "Morning briefing", "", header)
-	card.Buttons(botcard.Btn("Open", botcard.Default, map[string]any{"a": "open"}))
-	cards := splitBriefAnswerCards(card, plain, header)
+	cards, plain, _ := (&Runner{prompts: &fakePrompts{}}).RenderCards(f, "Morning briefing", "", header, "Open", "https://example.com/main")
 	if len(cards) < 2 {
 		t.Fatalf("the oversized fixture produced %d card, want continuations", len(cards))
 	}
@@ -219,5 +217,35 @@ func TestBriefCardUsesOverviewDigestPort(t *testing.T) {
 	card, _, _ = r.briefCardWithHeader(facts, "Morning brief", "", "")
 	if strings.Contains(card.JSON(), `"tag":"chart"`) {
 		t.Fatalf("chart kill switch ignored: %s", card.JSON())
+	}
+}
+
+func TestBriefPagesPreserveOversizedLineAndLocalFallback(t *testing.T) {
+	const title = "Daily briefing"
+	text := "First line\n\n" + strings.Repeat("☕ \"<>&", 8000) + "\nLast line"
+	card := botcard.NewCard(title, botcard.Orange, "Summary").Markdown(text)
+	before := card.JSON()
+	pages := splitBriefAnswerCards(card, "Phone summary")
+	if len(pages) < 2 || card.JSON() != before {
+		t.Fatal("expected continuations without modifying the logical card")
+	}
+	var joined strings.Builder
+	for i, page := range pages {
+		c := (*botcard.Card)(page.Card)
+		if len(c.JSON()) > botcard.MaxBytes || len(c.Body.Elements) > botcard.MaxElements {
+			t.Fatalf("page %d exceeds the card budget", i)
+		}
+		lines := []string{title}
+		for _, el := range c.Body.Elements {
+			part := el.(map[string]any)["content"].(string)
+			joined.WriteString(part)
+			lines = append(lines, part)
+		}
+		if page.Fallback != strings.Join(lines, "\n") {
+			t.Fatalf("page %d fallback includes different content", i)
+		}
+	}
+	if joined.String() != text {
+		t.Fatal("splitting changed the original Markdown")
 	}
 }

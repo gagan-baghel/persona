@@ -101,7 +101,7 @@ func TestSummarizeRecordingsPausedDoesNotCount(t *testing.T) {
 func untaggedItems(t *testing.T, e *Engine, n int) {
 	t.Helper()
 	for i := range n {
-		if err := e.Store.PutItem(&Item{Kind: KindDoc, ID: fmt.Sprintf("d%03d", i), Title: fmt.Sprintf("示例文档 %d", i)}); err != nil {
+		if err := e.Store.PutItem(&Item{Kind: KindDoc, Content: "Body", ID: fmt.Sprintf("d%03d", i), Title: fmt.Sprintf("示例文档 %d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}

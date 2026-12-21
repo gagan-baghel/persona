@@ -1,8 +1,9 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useShownManager } from "../../../lib/manager-choice";
 import { currentRoster, managerOf, onRoster } from "../../../lib/managers";
-import { useOverviewPrefs } from "../../../lib/overview-cards";
+import { useOverviewPrefs } from "../../../lib/overview-card-more";
 import { useSavedPromptRowSnapshot } from "../../../lib/saved-prompt-rows";
+import { useSidebarRowDisplay } from "../../../lib/sidebar-display";
 import { chosen, useSidebarPrefs } from "../../../lib/sidebar-pages";
 import {
   usePrivateUIPlacements,
@@ -37,6 +38,8 @@ export function useWorkbenchLayout(
   const privateSnapshot = usePrivateUIPlacements();
   const privateReadOnlyReason = usePrivateUIPlacementsReadOnly();
   const sidebarPrefs = useSidebarPrefs();
+  const rowDisplay = useSidebarRowDisplay();
+  const localDirectionBadge = readOnlyReason && effectiveScope.startsWith("web:") ? rowDisplay.directionBadge : undefined;
   const overviewPrefs = useOverviewPrefs();
   const roster = useSyncExternalStore(onRoster, currentRoster);
   const shownManagerId = useShownManager();
@@ -72,8 +75,8 @@ export function useWorkbenchLayout(
   const projectScope = useMemo(() => createWorkbenchProjection(displaySnapshot), [displaySnapshot]);
   const projected = projectScope(effectiveScope, formFactor);
   const projection = useMemo(
-    () => withNavigationPreferences(projected, overviewPrefs, sidebarNavModified),
-    [projected, overviewPrefs, sidebarNavModified],
+    () => withNavigationPreferences(projected, overviewPrefs, sidebarNavModified, localDirectionBadge),
+    [projected, overviewPrefs, sidebarNavModified, localDirectionBadge],
   );
   const { resolvedRegions, visibleRegions, regionsById, overviewModified } = projection;
   const activeResolved = projection.activeRegion(activeRegionId);

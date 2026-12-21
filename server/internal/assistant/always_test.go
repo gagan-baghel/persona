@@ -53,18 +53,6 @@ func (m *grantTestStore) RevokeAlways(_ context.Context, session, hash string) e
 	return nil
 }
 
-type grantTestHub struct {
-	Hub
-	reset func(DeviceCall) (json.RawMessage, error)
-}
-
-func (h *grantTestHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if p.Method == "assistant.permissions.reset" {
-		return h.reset(p)
-	}
-	return h.Hub.DeviceCall(ctx, p)
-}
-
 func TestAlwaysGrantRoutes(t *testing.T) {
 	for _, result := range []string{`{"ok":true,"restart_required":false}`, `{"ok":true,"restart_required":true}`, `{}`, "offline"} {
 		t.Run(result, func(t *testing.T) {
@@ -72,7 +60,10 @@ func TestAlwaysGrantRoutes(t *testing.T) {
 			st := &grantTestStore{fleetMem: ft.st}
 			ft.s.setStore(func() Store { return st })
 			resets := 0
-			setHub(ft.s, &grantTestHub{Hub: ft.f, reset: func(p DeviceCall) (json.RawMessage, error) {
+			setHub(ft.s, &hubOver{Hub: ft.f, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+				if p.Method != "assistant.permissions.reset" {
+					return ft.f.DeviceCall(ctx, p)
+				}
 				resets++
 				if ok, _ := st.AlwaysAllowed(context.Background(), "conv", []string{"tool:Bash"}); ok {
 					t.Fatal("reset before deletion")

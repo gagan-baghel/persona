@@ -95,6 +95,28 @@ internal fun assistantTopBarTitle(
     else -> assistantName
 }
 
+/**
+ * The conversation's own name for titling a share link (#27823):
+ * - Main chat: the main chat's shown name ([mainTitle]).
+ * - Pinned direction leader: the direction's shown name (`directionNames[sessionId]`).
+ * - Ordinary / other assistant conversation: its shown [conversationTitle] (formatting handoff/forward tags),
+ *   or empty when it falls back to the untitled placeholder ([ConversationWords.untitled]).
+ */
+internal fun assistantShareTitle(
+    active: SessionKey,
+    onMain: Boolean,
+    snapshot: AssistantSnapshot,
+    words: ConversationWords,
+    mainTitle: String,
+): String {
+    if (onMain) return mainTitle.trim()
+    val directionName = snapshot.directionNames[active.sessionId]?.trim()?.takeIf(String::isNotEmpty)
+    if (directionName != null) return directionName
+    val shown = snapshot.conversations.firstOrNull { it.key == active } ?: return ""
+    val conversationName = shown.conversationTitle(words).trim()
+    return if (conversationName.isEmpty() || conversationName == words.untitled) "" else conversationName
+}
+
 private const val PinnedBorderAlpha = 0.24f
 
 /**

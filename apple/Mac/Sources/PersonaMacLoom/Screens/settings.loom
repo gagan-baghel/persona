@@ -117,6 +117,26 @@ component ConversationTreePreview(expanded, selected) {
         .cornerRadius(7).accessibilityValue(selected ? l10n("Appearance.Selected") : "")
 }
 
+component DirectionBadgePreview(shown, selected) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 6) {
+            Text(shown ? l10n("Layout.Shown") : l10n("Layout.hidden")).font(.caption).bold().grow()
+            if selected { Image("checkmark").frame(width: 10, height: 10).color(.accent) }
+        }
+        HStack(spacing: 6) {
+            Image(shown ? "arrow.triangle.turn.up.right.diamond" : "pin").frame(width: 12, height: 12).color(.secondary)
+            Text(l10n("Layout.DirectionBadgePreviewPinned")).font(.caption).lineLimit(1).grow()
+        }
+        HStack(spacing: 6) {
+            Image(shown ? "arrow.triangle.turn.up.right.diamond" : "bubble.left").frame(width: 12, height: 12).color(.secondary)
+            Text(l10n("Layout.DirectionBadgePreviewRecent")).font(.caption).lineLimit(1).grow()
+        }
+        Spacer()
+    }.padding(8).fillWidth().frame(minHeight: 74).background(.surface).border(selected ? .accent : .clear, width: 1)
+        .cornerRadius(7).accessibilityValue(selected ? l10n("Appearance.Selected") : "")
+        .id(shown ? "direction-badge-preview-shown" : "direction-badge-preview-hidden")
+}
+
 ZStack {
     Page(title: l10n("Nav.Settings")) {
         if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
@@ -179,7 +199,7 @@ ZStack {
                     Row(title: l10n("Layout.MessageBlocks"))
                     Row(title: l10n("Layout.AssistantReply"), subtitle: l10n("Layout.AlwaysShown")).id("message-block-answer")
                 }
-                for region in slice(secondaryLayout, 0, 2) key region.id {
+                for region in slice(secondaryLayout, 0, 3) key region.id {
                     Card {
                         HStack(spacing: 10) {
                             Text(l10n(region.title)).grow()
@@ -189,17 +209,30 @@ ZStack {
                         }.padding(h: 14, v: 10)
                         if openLayoutRegion == region.id {
                             for action in slice(region.actions, 0, 2) key action.id {
+                                let actionUnavailable = action.available == false
                                 HStack(spacing: 10) {
                                     Text(l10n("Layout.Secondary.\(action.id)")).grow()
                                     if action.visibility == "default" {
                                         Text(l10n("Layout.Default")).font(.caption).color(.secondary)
                                     }
-                                    Segments(titles: [l10n("Layout.ShowPrompt"), l10n("Layout.MoveToMore"), l10n("Layout.Hide")],
-                                             selected: indexOf(placementChoices, action.visibility))
-                                        .onChange { emit("editSecondaryPlacement", region.id, action.id, placementChoices[newValue]) }
-                                        .disabled(action.status != "ready").accessibilityLabel(l10n("Layout.Secondary.\(action.id)"))
+                                    let choices = action.allowsMore == false ? ["pinned", "hidden"] : placementChoices
+                                    let titles = action.allowsMore == false ? [l10n("Layout.ShowPrompt"), l10n("Layout.Hide")]
+                                        : [l10n("Layout.ShowPrompt"), l10n("Layout.MoveToMore"), l10n("Layout.Hide")]
+                                    Segments(titles: titles, selected: indexOf(choices, action.visibility))
+                                        .onChange { emit("editSecondaryPlacement", region.id, action.id, choices[newValue]) }
+                                        .disabled(action.status != "ready" || actionUnavailable).accessibilityLabel(l10n("Layout.Secondary.\(action.id)"))
                                         .frame(width: 300).id("placement-\(action.id)")
                                 }.padding(h: 14, v: 8)
+                                if actionUnavailable && (action.unavailableReason ?? "") != "" {
+                                    Text(l10n(action.unavailableReason)).font(.caption).color(.secondary)
+                                        .padding(h: 14, bottom: 8).id("placement-unavailable-\(action.id)")
+                                }
+                                if action.id == "core/navigation.conversation-row-direction-badge" {
+                                    HStack(spacing: 10) {
+                                        DirectionBadgePreview(shown: false, selected: !actionUnavailable && action.visibility != "pinned")
+                                        DirectionBadgePreview(shown: true, selected: !actionUnavailable && action.visibility == "pinned")
+                                    }.padding(h: 14, bottom: 10).id("direction-badge-preview")
+                                }
                             }
                             if (region.status == "ready" ? region.feedback : region.status) != "" {
                                 Row(title: l10n("Layout.\(region.status == "ready" ? region.feedback : region.status)")).id("secondary-layout-status")
@@ -210,7 +243,7 @@ ZStack {
                                     SecondaryButton(title: l10n("Layout.Retry")).onTap { emit("editSecondaryPlacement", region.id, "", "retry") }
                                 }
                                 SecondaryButton(title: l10n("Layout.RestoreAll")).onTap { emit("editSecondaryPlacement", region.id, "", "restore") }
-                                    .disabled(region.status != "ready" || !region.hasOverride).id("restore-\(region.id)")
+                                    .disabled(region.status != "ready" || !region.hasOverride || region.available == false).id("restore-\(region.id)")
                             }.padding(h: 14, v: 8)
                         }
                     }

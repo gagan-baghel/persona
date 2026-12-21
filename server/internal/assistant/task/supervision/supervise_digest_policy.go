@@ -273,3 +273,51 @@ func (c *Component) MustWake(ctx context.Context, next []Notice) bool {
 	}
 	return false
 }
+
+// TriageBatch groups routine notices for a single sorting request.
+type TriageBatch []supervisionTriageItem
+
+// Add assigns consecutive numbers so each verdict maps to its stored signal.
+func (items *TriageBatch) Add(kind, title, detail string, minutes int, orphan string) {
+	*items = append(*items, supervisionTriageItem{len(*items) + 1, kind, title, detail, minutes, orphan})
+}
+
+// Decide defers notices without a usable verdict to the briefing.
+func (items TriageBatch) Decide(ctx context.Context, m Model, lang i18n.Lang) []supervisionTriageVerdict {
+	var reply struct {
+		Verdicts []supervisionTriageVerdict `json:"verdicts"`
+	}
+	ctx, cancel := context.WithTimeout(ctx, supervisionTriageTimeout)
+	defer cancel()
+	input, _ := json.Marshal(items)
+	err := m.JSON(ctx, prompts.RenderSupervisionTriage(answerlang.Of(string(lang))), string(input), &reply)
+	fallback := "assistant-briefing.supervision_triage_invalid"
+	if err != nil {
+		fallback = "assistant-briefing.supervision_triage_unavailable"
+	}
+	result := make([]supervisionTriageVerdict, len(items))
+	seen := make([]bool, len(items))
+	if err == nil {
+		for _, v := range reply.Verdicts {
+			i := v.Number - 1
+			if i < 0 || i >= len(items) {
+				continue
+			}
+			if seen[i] {
+				result[i] = supervisionTriageVerdict{}
+				continue
+			}
+			seen[i] = true
+			v.Reason = textfmt.Clip(textfmt.OneLine(v.Reason), 180)
+			if (v.Decision == supervisionWake || v.Decision == supervisionDefer) && v.Reason != "" {
+				result[i] = v
+			}
+		}
+	}
+	for i := range result {
+		if result[i].Decision == "" {
+			result[i] = supervisionTriageVerdict{i + 1, supervisionDefer, i18n.T(lang, fallback)}
+		}
+	}
+	return result
+}

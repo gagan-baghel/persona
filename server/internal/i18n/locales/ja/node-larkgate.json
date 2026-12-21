@@ -14,13 +14,14 @@
   "script_unknown": "このスクリプトには承認が必要なツールが含まれます。Persona は書き込みが行われるか判断できません。",
   "command_unknown": "このコマンドが書き込みを行うか、Persona は判断できません。",
   "refresh_unavailable": "最新の拡張機能の権限を読み込めないため、この操作をブロックしました。しばらくしてから再試行してください。",
-  "gateway_deny_credential": "アカウントの認証情報や秘密情報を保護するため、この操作をブロックしました。",
-  "gateway_deny_rule": "現在の権限ルールではこの操作は許可されていません。",
-  "gateway_deny_compound_write": "この書き込み操作は他のコマンドと組み合わされているためブロックしました。確認して承認できるよう、単独のコマンドとして実行してください。",
-  "gateway_approval_needed": "この操作を実行する前に、あなたの承認が必要です。",
+  "readonly_required": "Persona はこのコマンドが読み取り専用か確認できませんでした。",
+  "readonly_unavailable": "ノードの Lark CLI 設定を確認してください。",
+  "readonly_offline": "実行されませんでした。最新版の personad が動作しているか確認するか、別の端末で本来の lark-cli を実行してください。",
+  "readonly_hint": "読み取り専用コマンドは直接実行できます。書き込みやダウンロードには Persona 管理下のセッションで承認を求めるか、管理者に書き込み可能なタスクを依頼するか、別の端末で本来の lark-cli を実行してください。",
   "runtime_denied": "この Lark 操作は拒否されました。",
-  "shell_env_unavailable": "Lark の承認チェックを設定できなかったため、セッションを停止しました。",
+  "shell_env_unavailable": "アシスタントのコマンドを設定できなかったため、セッションを停止しました。",
   "custom_rule_denied": "このコマンドは設定済みのコマンドゲート規則によりブロックされました。",
   "custom_rule_confirm": "このコマンドは設定済みのコマンドゲート規則により承認が必要です。",
-  "custom_rule_allowed": "設定済みのコマンドゲート規則により許可されました。"
+  "custom_rule_allowed": "設定済みのコマンドゲート規則により許可されました。",
+  "scripted_readonly_query": "変数、コマンド置換、ループ、インラインスクリプト、許可されていないパイプラインで ol GET/HEAD クエリを組み立てないでください。完全なパスとクエリをリテラルで書いた 1 件の直接的な `ol GET <literal-path>` または `ol HEAD <literal-path>` に書き換えてください。日時の計算や出力の変換は別の手順で行うか、jq、head、grep などの読み取り専用フィルターだけにパイプしてください。"
 }

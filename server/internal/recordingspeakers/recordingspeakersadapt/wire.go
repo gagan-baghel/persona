@@ -81,15 +81,27 @@ func ImportTimeline(in recordingwire.SpeakerImportInput) (recordingwire.SpeakerI
 	quality, qualityWhy := extractQualityVerdict(verdict)
 
 	next, people, edits := extractWireRoster(roster)
+	turns := extractWireTurns(numRec.turns)
+	// Number and Pair preserve the raw turns' order, so the same positions expose each raw cluster's numbered
+	// speaker without reaching into the domain's private assignment table.
+	if len(turns) != len(in.RawTurns) {
+		return recordingwire.SpeakerImportOutput{}, fmt.Errorf("numbered speaker turns changed count: %d != %d", len(turns), len(in.RawTurns))
+	}
+	clusterToSpeaker := make(map[recordingwire.SpeakerClusterID]recordingwire.SpeakerID)
+	for i, raw := range in.RawTurns {
+		cluster := recordingwire.SpeakerClusterID(strings.TrimSpace(string(raw.Cluster)))
+		clusterToSpeaker[cluster] = turns[i].Speaker
+	}
 	return recordingwire.SpeakerImportOutput{
-		Turns:      extractWireTurns(numRec.turns),
-		Covered:    extractWireCovered(covered),
-		Next:       next,
-		People:     people,
-		Edits:      edits,
-		Stats:      extractWireStats(stats),
-		Quality:    quality,
-		QualityWhy: qualityWhy,
+		Turns:            turns,
+		Covered:          extractWireCovered(covered),
+		Next:             next,
+		People:           people,
+		Edits:            edits,
+		Stats:            extractWireStats(stats),
+		Quality:          quality,
+		QualityWhy:       qualityWhy,
+		ClusterToSpeaker: clusterToSpeaker,
 	}, nil
 }
 

@@ -26,6 +26,9 @@ final class AppModel {
     /// Every hub paired and the groups they form (HubStore, docs/protocol/multi-hub.md). Changed only through the group
     /// functions (HubLinks.swift), which save it (`saveRegistry`).
     var registry: HubRegistry
+    #if os(iOS)
+    @ObservationIgnored lazy var workoutReports = WorkoutReports.shared
+    #endif
     /// The keychain could not be read at launch (before the first unlock after boot): `registry` is empty because it is
     /// unknown, not because nothing is paired. Nothing is written until it reads (`retryRegistry`).
     @ObservationIgnored private(set) var registryUnreadable = false
@@ -721,12 +724,17 @@ final class AppModel {
         #endif
         return .standard
     }
+    /// Incremented whenever `visibleSession` changes, so late conversation-scoped responses stay silent after A -> B -> A switches.
+    @ObservationIgnored private var visibleSessionGeneration: UInt64 = 0
     /// Session whose chat is on screen; its completion pings are suppressed.
     var visibleSession: SessionKey? {
         didSet {
             if heldInList != visibleSession { heldInList = nil; heldJustFinished = false }
             // the recently opened conversations: the home screen menu's (#2191)
-            if visibleSession != oldValue { RecentChatsStore.shared.shown(visibleSession) }
+            if visibleSession != oldValue {
+                visibleSessionGeneration &+= 1
+                RecentChatsStore.shared.shown(visibleSession)
+            }
         }
     }
     /// The open agent that was Unread or Just finished: the Agents list keeps it in that section until
@@ -769,10 +777,12 @@ final class AppModel {
             if visualAnswersDensity != nextDensity { visualAnswersDensity = nextDensity }
             let nextIntelligentUI = assistantConfig?.intelligentUIV1 == true
             if intelligentUIV1Enabled != nextIntelligentUI { intelligentUIV1Enabled = nextIntelligentUI }
+            DeviceFeatureChannel.record(assistantConfig?.featureDecisions)
             saveSnapshot()
             #if os(iOS)
             if oldValue?.main != assistantConfig?.main || oldValue?.leaders != assistantConfig?.leaders
-                || oldValue?.pinnedConversations != assistantConfig?.pinnedConversations {
+                || oldValue?.pinnedConversations != assistantConfig?.pinnedConversations
+                || oldValue?.conversationPinsOrthogonal != assistantConfig?.conversationPinsOrthogonal {
                 HomeWidgetWriter.shared.schedule()
             }
             #endif
@@ -875,6 +885,8 @@ final class AppModel {
     var starterComposerFocus: UUID?
     @ObservationIgnored var homeQuickActionTask: Task<Void, Never>?
     #endif
+    /// The Persona page's one start at a time, typed or for a call (#31254 review B1, `AssistantStarts`).
+    let assistantStarts = AssistantStarts()
     @ObservationIgnored private var currentStore: SessionKey?
     var assistantCurrent: SessionKey? {
         get {
@@ -1021,7 +1033,16 @@ final class AppModel {
     nonisolated static let assistantLauncherRecheckInterval: TimeInterval = 10 * 60
     @ObservationIgnored private var lastAssistantLauncherSignature: AssistantLauncherSignature?
     @ObservationIgnored private var lastAssistantLauncherInvalidation: Date?
-    @ObservationIgnored private(set) var assistantLauncherCache: [AssistantLauncherScope: APIClient.LaunchersResponse] = [:]
+    @ObservationIgnored private(set) var assistantLauncherCache: [AssistantLauncherScope: APIClient.LaunchersResponse] = [:] {
+        didSet { if assistantLauncherCache.isEmpty { assistantLauncherCachedAt = [:] } }
+    }
+    /// When each answer in `assistantLauncherCache` came, for a caller that passes `assistantLaunchers(maxAge:)`.
+    @ObservationIgnored private var assistantLauncherCachedAt: [AssistantLauncherScope: Date] = [:]
+    /// The age past which the new conversation's model menu reads its launcher list again: the hub's own list cache lasts
+    /// as long, and a list read while a computer was slow can leave out a runtime it runs.
+    nonisolated static let assistantLaunchersFresh: TimeInterval = 60
+    /// The clock `assistantLauncherCachedAt` is read against (tests move it).
+    @ObservationIgnored var assistantLauncherClock: () -> Date = Date.init
     @ObservationIgnored private var assistantLauncherReads: [AssistantLauncherScope: Int] = [:]
     @ObservationIgnored private var assistantLauncherReadID = 0
     @ObservationIgnored let assistantStarterCache = AssistantStarterCache()
@@ -1050,7 +1071,7 @@ final class AppModel {
         // meet in the app's file: a draft one test leaves behind is not another's starting composer.
         if stateFolder != nil {
             let saved = (Self.savedDrafts(in: stateFolder), Self.savedContexts(in: stateFolder), Self.savedComments(in: stateFolder))
-            drafts = saved.0
+            draftStorage = saved.0
             composerContexts = saved.1
             composerComments = saved.2
             draftMarks = Self.marks(saved.0, saved.1, saved.2)
@@ -1147,14 +1168,28 @@ final class AppModel {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { @Sendable [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    #if DEBUG || PERF_SIGNPOST
+                    let boundary: StaticString = name == UIApplication.didEnterBackgroundNotification ? "Background flush" : "Termination flush"
+                    let flush = ChatBaseline.begin(boundary)
+                    #endif
                     self.flushSnapshot()
+                    self.flushDraftCaches()
                     self.flushChatCaches()
                     if self.stateFolder == nil { TodoStore.flushSharedCache() }
                     if name == UIApplication.didEnterBackgroundNotification {
-                        AppDelegate.inBackground("disk-caches", done: {}) { await CacheWrites.drain() }
+                        AppDelegate.inBackground("disk-caches", done: {}) {
+                            #if DEBUG || PERF_SIGNPOST
+                            let drain = ChatBaseline.begin("Cache drain")
+                            defer { ChatBaseline.end("Cache drain", drain) }
+                            #endif
+                            await CacheWrites.drain()
+                        }
                     }
                     #if os(iOS)
                     HomeWidgetWriter.shared.flush() // the widgets keep what the app last showed
+                    #endif
+                    #if DEBUG || PERF_SIGNPOST
+                    ChatBaseline.end(boundary, flush)
                     #endif
                 }
             }
@@ -1332,6 +1367,12 @@ final class AppModel {
         }
         agentsDisplay.onChange = { [weak self] in self?.syncHerdrTabNameGroups() }
         let link = HubLink(group: group, config: config, pins: pins, agentsDisplay: agentsDisplay)
+        // Task/module route gating uses each Manager's own roster capability once this group's roster is read; a kept
+        // roster from the last launch does not name requests yet, and another hub's freshness never stands in for it.
+        link.managerRoster = { [weak self] in
+            guard let self, self.rosterAnswered(for: group), let roster = self.managerRosters[group] else { return nil }
+            return roster
+        }
         link.live.onEvent = { [weak self, weak link] ev in
             guard let self, let link, self.link(group) === link else { return }
             self.handle(ev.stamped(group), group: group)
@@ -1436,7 +1477,7 @@ final class AppModel {
     /// both the route's health identity and the authenticated hello.
     func pair(_ link: PairingLink, ssh: SSHRoute? = nil, deviceID: String? = nil) async throws {
         guard link.usesMultiAddressPairing else {
-            try await pairLegacy(link.config, ssh: ssh, deviceID: deviceID)
+            try await pairLegacy(link.pairingPrimary, ssh: ssh, deviceID: deviceID)
             return
         }
         try await pairAcrossAddresses(link, ssh: ssh, deviceID: deviceID)
@@ -1454,7 +1495,12 @@ final class AppModel {
         var new = new
         let previous = registry.hubs.lazy.flatMap(\.configs).first { HubAddressInput.key($0.url) == HubAddressInput.key(new.url) }
         new.access = new.access ?? previous?.access
-        new.spkiPin = new.spkiPin ?? previous?.spkiPin
+        if let pin = new.spkiPin {
+            new.spkiPinNext = new.spkiPinNext ?? (pin == previous?.spkiPin ? previous?.spkiPinNext : nil)
+        } else {
+            new.spkiPin = previous?.spkiPin
+            new.spkiPinNext = previous?.spkiPinNext
+        }
         if let ssh, ssh.isUsable {
             let direct = ssh.always ? false : await HubRoute.healthProbe(.init(config: new))
             if !direct { try await tunnels.open(SSHTunnels.pairingID, route: ssh, hub: new.url) }
@@ -1489,6 +1535,7 @@ final class AppModel {
             if HubAddressInput.key(r.hubs[i].config.url) == HubAddressInput.key(new.url) {
                 r.hubs[i].config.access = new.access
                 r.hubs[i].config.spkiPin = new.spkiPin
+                r.hubs[i].config.spkiPinNext = new.spkiPinNext
             }
             group = r.hubs[i].group
             tunnels.adopt(SSHTunnels.pairingID, as: r.hubs[i].id)
@@ -1571,7 +1618,12 @@ final class AppModel {
             var candidate = candidate
             let saved = knownConfigs.first { HubAddressInput.key($0.url) == HubAddressInput.key(candidate.url) }
             candidate.config.access = candidate.config.access ?? saved?.access
-            candidate.config.spkiPin = candidate.config.spkiPin ?? saved?.spkiPin
+            if let pin = candidate.config.spkiPin {
+                candidate.config.spkiPinNext = candidate.config.spkiPinNext ?? (pin == saved?.spkiPin ? saved?.spkiPinNext : nil)
+            } else {
+                candidate.config.spkiPin = saved?.spkiPin
+                candidate.config.spkiPinNext = saved?.spkiPinNext
+            }
             return candidate
         }
         let primaryConfig = candidates[0].config
@@ -1717,7 +1769,10 @@ final class AppModel {
                 centerName: savedHubName,
                 memberID: winnerIdentity?.hubID,
                 memberName: winnerIdentity?.hubName,
-                memberURL: winner.config.url
+                memberURL: winner.config.url,
+                memberTLSPort: winner.config.spkiPin != nil ? winner.config.url.port : nil,
+                memberFP: winner.config.spkiPin?.base64URL,
+                memberFPNext: winner.config.spkiPinNext?.base64URL
             )
         } else {
             hello.mesh
@@ -1738,7 +1793,10 @@ final class AppModel {
                 $0.center && HubAddressInput.key($0.url) == HubAddressInput.key(r.hubs[i].config.url)
             }) {
                 r.hubs[i].config.access = direct.config.access ?? r.hubs[i].config.access
-                r.hubs[i].config.spkiPin = direct.config.spkiPin ?? r.hubs[i].config.spkiPin
+                if let pin = direct.config.spkiPin {
+                    r.hubs[i].config.spkiPin = pin
+                    r.hubs[i].config.spkiPinNext = direct.config.spkiPinNext
+                }
             }
             r.hubs[i].hubID = savedHubID
             if let savedHubName { r.hubs[i].hubName = savedHubName }
@@ -1950,6 +2008,7 @@ final class AppModel {
         registry = HubRegistry()
         syncCountsPairings()
         #if os(iOS)
+        workoutReports.forgetAll()
         refreshStarred(reset: true)
         refreshAssistantNotifications(reset: true)
         #endif
@@ -2194,6 +2253,7 @@ final class AppModel {
                 st.leaders = current.leaders
                 st.pinnedConversations = current.pinnedConversations
                 st.conversationPinsSupported = current.conversationPinsSupported
+                st.conversationPinsOrthogonal = current.conversationPinsOrthogonal
             }
             // Unchanged settings tell no reader (and write no snapshot): the tree's pushes used to read them again.
             if st != assistantConfig { assistantConfig = st }
@@ -2309,13 +2369,20 @@ final class AppModel {
     /// Whether the currently shown hub and manager support ordinary conversation pins (#31269).
     var conversationPinsSupported: Bool { assistantConfig?.conversationPinsSupported == true }
 
-    /// The hub's last acknowledged ordinary pinned conversations for the shown manager, excluding main,
-    /// background supervisor, and active directions.
+    /// Whether the currently shown hub and manager support orthogonal pins and directions (#32533):
+    /// conversation-backed direction leads share the Pinned list with ordinary chats and can be pinned or unpinned
+    /// without affecting direction supervision.
+    var conversationPinsOrthogonal: Bool {
+        assistantConfig?.conversationPinsSupported == true && assistantConfig?.conversationPinsOrthogonal == true
+    }
+
+    /// The hub's last acknowledged pinned conversations for the shown manager, excluding main and background supervisor
+    /// (and, on legacy non-orthogonal hubs, active directions).
     var savedPinnedConversations: [APIClient.AssistantState.ConversationPin] {
         guard conversationPinsSupported else { return [] }
         let main = assistantConfig?.main
         let background = assistantConfig?.backgroundSupervisor
-        let leaders = Set(savedAssistantLeaders)
+        let leaders = conversationPinsOrthogonal ? Set<String>() : Set(savedAssistantLeaders)
         var seen = Set<String>()
         return (assistantConfig?.pinnedConversations ?? []).filter { pin in
             let id = pin.conversationId
@@ -2323,11 +2390,12 @@ final class AppModel {
         }
     }
 
-    /// The shown manager's ordinary pinned conversations in newest-pinned-first order, with per-manager pending
-    /// optimistic mutations applied and role-mutually-exclusive with main, background supervisor, and directions.
+    /// The shown manager's pinned conversations in newest-pinned-first order, with per-manager pending optimistic
+    /// mutations applied. Main and background supervisor remain excluded; active directions are allowed when
+    /// `conversationPinsOrthogonal == true` and excluded on legacy hubs (#31269, #32533).
     var pinnedConversations: [APIClient.AssistantState.ConversationPin] {
         guard conversationPinsSupported else { return [] }
-        var excluded = Set(assistantLeaders)
+        var excluded = conversationPinsOrthogonal ? Set<String>() : Set(assistantLeaders)
         if let main = assistantConfig?.main, !main.isEmpty { excluded.insert(main) }
         if let background = assistantConfig?.backgroundSupervisor, !background.isEmpty { excluded.insert(background) }
         return conversationPinsPending.effectivePins(savedPinnedConversations, in: conversationOrderScope, excluding: excluded)
@@ -2343,16 +2411,24 @@ final class AppModel {
         !id.isEmpty && conversationPinsPending.isPending(id, in: conversationOrderScope)
     }
 
-    /// Pins an ordinary conversation for navigation without granting direction supervision (#31269).
+    private func resolvedPinMachineID(for id: String, override machineID: String? = nil) -> String {
+        if let machineID, !machineID.isEmpty { return machineID }
+        if let rowMachine = assistantConfig?.conversations.first(where: { $0.sessionID == id })?.machineID,
+           !rowMachine.isEmpty {
+            return rowMachine
+        }
+        return assistantConfig?.machineID ?? ""
+    }
+
+    /// Pins a conversation for navigation (#31269, #32533). When `conversationPinsOrthogonal == true`, active
+    /// conversation-backed direction leads can be pinned identically to ordinary chats without altering supervision.
     /// Applies optimistic state scoped to the selected manager and rolls back on failure.
     func pinConversation(_ id: String, machineID: String? = nil) async {
         guard let api, conversationPinsSupported, !id.isEmpty,
-              id != assistantConfig?.main, !isBackgroundSupervisor(id), !assistantLeaders.contains(id) else { return }
+              id != assistantConfig?.main, !isBackgroundSupervisor(id),
+              conversationPinsOrthogonal || !assistantLeaders.contains(id) else { return }
         let scope = conversationOrderScope
-        let resolvedMachine = machineID?.isEmpty == false ? machineID!
-            : (assistantConfig?.conversations.first { $0.sessionID == id }?.machineID.isEmpty == false
-                ? assistantConfig?.conversations.first { $0.sessionID == id }?.machineID ?? ""
-                : assistantConfig?.machineID ?? "")
+        let resolvedMachine = resolvedPinMachineID(for: id, override: machineID)
         let pin = APIClient.AssistantState.ConversationPin(conversationId: id, machineId: resolvedMachine)
         let token = conversationPinsPending.begin(.pin(pin), id: id, in: scope)
         Haptics.tap()
@@ -2439,21 +2515,56 @@ final class AppModel {
         return apiError.status == 409 || apiError.status == 410 || apiError.status == 404
     }
 
-    /// Makes conversation `id` a direction on the hub, or ends it (#4331): the hub's new list is read back, and an
-    /// error is shown as it is.
+    /// Makes conversation `id` a direction on the hub, or ends it (#4331, #32533): the hub's new list is read back,
+    /// and an error is shown as it is. In orthogonal mode, promoting a non-pinned chat defaults to pinning it
+    /// optimistically while ending a direction preserves its current pin state.
     func setDirectionLead(_ id: String, _ lead: Bool) async {
         guard let api else { return }
         let scope = conversationOrderScope
+        let orthogonal = conversationPinsOrthogonal
+        let shouldDefaultPin = lead && orthogonal && !id.isEmpty
+            && id != assistantConfig?.main && !isBackgroundSupervisor(id) && !isConversationPinned(id)
+        let optimisticPin = shouldDefaultPin
+            ? APIClient.AssistantState.ConversationPin(conversationId: id, machineId: resolvedPinMachineID(for: id))
+            : nil
+        let pinToken = optimisticPin.map { conversationPinsPending.begin(.pin($0), id: id, in: scope) }
         LeaderOrderArrange.shared.clearPending(in: scope)
         Haptics.tap()
         do {
             if lead { try await api.makeDirection(id) } else { try await api.endDirection(id) }
-            if lead { conversationPinsPending.clear(id: id, in: scope) }
-            assistantRoleSnapshotSequence &+= 1
-            await refreshAssistant()
-            toast = Toast(lead ? String(localized: "Direction Set [Conversation Pins]")
-                               : String(localized: "Direction Ended [Conversation Pins]"), style: .success)
-        } catch { show(error) }
+            if showsPage(of: api), var cfg = assistantConfig {
+                if lead {
+                    var leaders = cfg.leaders ?? []
+                    if !leaders.contains(id) { leaders.append(id) }
+                    cfg.leaders = leaders
+                    if let optimisticPin,
+                       !cfg.pinnedConversations.contains(where: { $0.conversationId == id }) {
+                        cfg.pinnedConversations.insert(optimisticPin, at: 0)
+                    }
+                } else {
+                    cfg.leaders?.removeAll { $0 == id }
+                }
+                assistantRoleSnapshotSequence &+= 1
+                assistantConfig = cfg
+            } else {
+                assistantRoleSnapshotSequence &+= 1
+            }
+            if let pinToken {
+                conversationPinsPending.finish(id: id, token: pinToken, in: scope)
+            } else if lead && !orthogonal {
+                conversationPinsPending.clear(id: id, in: scope)
+            }
+            if showsPage(of: api) {
+                await refreshAssistant()
+                toast = Toast(lead ? String(localized: "Direction Set [Conversation Pins]")
+                                   : String(localized: "Direction Ended [Conversation Pins]"), style: .success)
+            }
+        } catch {
+            if let pinToken {
+                conversationPinsPending.finish(id: id, token: pinToken, in: scope)
+            }
+            show(error)
+        }
     }
 
     func setSidebarConversationTreeEnabled(_ enabled: Bool) {
@@ -2503,7 +2614,7 @@ final class AppModel {
         if roleSnapshotBeforeTree == assistantRoleSnapshotSequence,
            ids != savedAssistantLeaders, var cfg = assistantConfig {
             let pinnedIDs = Set(cfg.pinnedConversations.map(\.conversationId))
-            if ids.contains(where: { pinnedIDs.contains($0) }) {
+            if !cfg.conversationPinsOrthogonal && ids.contains(where: { pinnedIDs.contains($0) }) {
                 if followLeaders { await refreshAssistant() }
                 return
             }
@@ -2578,18 +2689,7 @@ final class AppModel {
         do {
             if let main = assistantMain { // an ended one is resumed by the hub
                 assistantCurrent = main
-                let retryKey = DirectSendRetryKey(key: main, text: text, imageFingerprints: [])
-                let id = directSendID(for: retryKey)
-                let socket = socket(main.group)
-                do {
-                    try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
-                        try await api.send(main, text: text, clientMsgID: id.uuidString, opID: id)
-                    }
-                    directSendRetries.sent(retryKey)
-                } catch {
-                    if Self.directSendDidNotDeliver(error) { directSendRetries.sent(retryKey) }
-                    throw error
-                }
+                try await sendDirect(api, main, text: text)
             } else {
                 // Settings not read yet: whether it has a main conversation is unknown, and a plain one replaces none.
                 let makesMain = assistantConfig != nil
@@ -2699,6 +2799,8 @@ final class AppModel {
 
     /// Another device updated assistant settings or Labs switches: refresh if it targets the currently shown assistant.
     private func assistantSettingsChanged(manager: String?) {
+        // Always refresh hub recording capabilities/toggles regardless of the currently shown assistant manager.
+        RecordingSync.shared.assistantSettingsChanged()
         guard Self.assistantSettingsConcerns(eventManager: manager, shownManager: assistantManagerID,
                                              defaultManager: managerRoster?.defaultID,
                                              loadedManager: assistantConfig?.manager) else { return }
@@ -2708,9 +2810,37 @@ final class AppModel {
         Task { await refreshAssistant() }
     }
 
-    /// Whether the main conversation folds its background rounds (docs/apple/ios.md "Background rounds"): on until the
-    /// hub says off, an older hub and settings not read yet included.
-    var mainBackgroundFolded: Bool { assistantConfig?.backgroundFolded ?? true }
+    /// Resolves whether background activity folds from the governed placement leaf first and the legacy profile
+    /// setting as the fallback. An absent leaf (older hub or placements not loaded) and an absent legacy field both
+    /// default to folded.
+    nonisolated static func backgroundFolded(placement: Bool?, assistant: Bool?) -> Bool {
+        placement ?? assistant ?? true
+    }
+
+    /// Whether the main conversation folds its background rounds (docs/apple/ios.md "Background rounds"): consumes
+    /// the governed `core/message.background-activity` leaf for the session's hub when it is present, otherwise the
+    /// legacy `assistant.main_background_folded` value (on unless the hub says off, including an older hub).
+    func backgroundFolded(for group: String?) -> Bool {
+        let target = group.flatMap { link($0) } ?? hub
+        return Self.backgroundFolded(placement: target?.backgroundActivityFolded,
+                                     assistant: assistantConfig?.backgroundFolded)
+    }
+
+    /// Whether the main conversation folds its background rounds for the displayed hub group.
+    var mainBackgroundFolded: Bool { backgroundFolded(for: hubGroup) }
+
+    /// Whether `key`'s list reads ask a newer hub for server-side background folds (`fold_background=1`): the main
+    /// conversation or a direction leader in the default folded mode. Incremental `after_seq`, range reads and
+    /// export/full-log reads leave it off, and older hubs ignore it.
+    func requestsBackgroundFolds(_ key: SessionKey) -> Bool {
+        let configured = assistantConfig?.conversations.first(where: { $0.sessionID == key.sessionID })?.assistant
+        let mainID = assistantMain?.sessionID
+        let leaders = Set(assistantLeaders)
+        let isFoldConversation = (mainID.map { !$0.isEmpty && key.sessionID == $0 } ?? false) || leaders.contains(key.sessionID)
+        let assistant = session(key)?.assistant ?? configured ?? isFoldConversation
+        return ChatLines.foldsBackground(assistant: assistant, conversation: key.sessionID,
+                                         main: mainID, on: backgroundFolded(for: key.group), leaders: leaders)
+    }
 
     /// Settings › Assistant › Fold Background Rounds. Shown at once, put back if the hub says no.
     func setMainBackgroundFolded(_ on: Bool) async {
@@ -2718,18 +2848,20 @@ final class AppModel {
         let was = shown.mainBackgroundFolded
         shown.mainBackgroundFolded = on
         assistantConfig = shown
+        hub?.refreshBackgroundActivityPlacement()
         do {
             let st = try await api.setAssistant(mainBackgroundFolded: on)
             guard showsPage(of: api) else { return }
             assistantConfig?.mainBackgroundFolded = st.mainBackgroundFolded
+            hub?.refreshBackgroundActivityPlacement()
         } catch {
             if showsPage(of: api) { assistantConfig?.mainBackgroundFolded = was }
+            hub?.refreshBackgroundActivityPlacement()
             show(error)
         }
     }
 
-    /// Settings › Assistant › Follow-up Messages (#3278, #23266): whether a message sent while Persona is still replying
-    /// interrupts immediately (`true`) or queues until the reply finishes (`false`, default). Shown at once, put back if
+    /// Follow-ups in Assistant and Agents queue by default. Show a change immediately and roll it back if
     /// the hub refuses or does not confirm the write.
     func setInterjectBackground(_ on: Bool) async {
         guard let api, var shown = assistantConfig, shown.interjectBackground != nil, shown.interjectBackground != on else { return }
@@ -2979,16 +3111,14 @@ final class AppModel {
     }
 
     func interactions(for key: SessionKey) -> [Interaction] {
-        pendingInteractions.filter { ix in
-            if ix.sessionKey == key { return true }
-            // A folded child's card is shown on the parent (same-machine or cross-machine via `folded_under_machine_id`),
-            // and only when that parent row is in hand. A row of a side session's chat (`folded_side`, #7944) is shown
-            // in that side's chat too.
-            let matchesParent = ix.requestHomeKey == key
-            let matchesSide = ix.group == key.group && ix.machineID == key.machineID && ix.foldedSide == key.sessionID
-            guard matchesParent || matchesSide else { return false }
-            return session(key) != nil
-        }
+        pendingInteractions.filter { showsInteraction($0, in: key) }
+    }
+
+    private func showsInteraction(_ ix: Interaction, in key: SessionKey) -> Bool {
+        if ix.sessionKey == key { return true }
+        // Folded cards can also appear on their parent or in their side session.
+        let matchesSide = ix.group == key.group && ix.machineID == key.machineID && ix.foldedSide == key.sessionID
+        return (ix.requestHomeKey == key || matchesSide) && session(key) != nil
     }
 
     /// Folded children of an open session. One cell per parent, filled when the lists land: a view reads that cell,
@@ -3794,14 +3924,19 @@ final class AppModel {
         }
     }
 
-    /// Asks for everything after what the chat holds without holes (`covered`), or the last exchanges if nothing. Built
-    /// only to be sent: the moves of the session's rev heard so far count as read (`AgentSync.subscribing`).
+    /// Asks for everything after the chat's stable committed cursor (`stableCovered`), or the last exchanges if
+    /// nothing. Built only to be sent: the moves of the session's rev heard so far count as read
+    /// (`AgentSync.subscribing`).
     private func subscribeMessage(_ key: SessionKey) -> [String: Any] {
         AgentSync.shared.subscribing(key)
         var msg: [String: Any] = ["type": "subscribe", "machine_id": key.machineID, "session_id": key.sessionID, "lazy_images": true,
                                   "fold_work": true]
-        let covered = chat(key).covered
-        if covered > 0 { msg["since_seq"] = covered }
+        let store = chat(key)
+        let since = store.stableCovered
+        if since > 0 { msg["since_seq"] = since }
+        #if DEBUG && os(iOS)
+        ProductionContinuityShadow.shared.recordSubscribeCursor(since > 0 ? since : nil, for: store)
+        #endif
         return msg
     }
     /// The chat's store if one is in memory (never creates one: background sync writes to the disk cache instead).
@@ -3836,7 +3971,8 @@ final class AppModel {
     /// Native continuity through its adapter. DEBUG instrumentation is isolated here; Release executes the same
     /// ChatStore methods directly and never carries the shadow's types or launch switches.
     private func applyBatch(_ store: ChatStore, kind: NativeContinuityInput.Kind, items: [Item], span: ItemSpan,
-                            backlog: Bool = false, hasMore: Bool? = nil, moreAfter: Bool = false, fallback: Bool = false) -> ChatStore.Gap {
+                            backlog: Bool = false, hasMore: Bool? = nil, moreAfter: Bool = false,
+                            fallback: Bool = false, batchMore: Bool = false) -> ChatStore.Gap {
         guard store.acceptsClearBoundary(span) else { return .none }
         #if DEBUG
         let before = (count: store.items.count, resets: store.resets, history: store.history)
@@ -3850,12 +3986,14 @@ final class AppModel {
         applyClearBoundary(span, to: store)
         #if DEBUG
         let gap = store.apply(.batch(kind, items: items, span: span, backlog: backlog,
-                                     hasMore: hasMore, moreAfter: moreAfter, fallback: fallback)) ?? .none
+                                     hasMore: hasMore, moreAfter: moreAfter, fallback: fallback,
+                                     batchMore: batchMore)) ?? .none
         #else
-        let gap = store.apply(items, span: span, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter, fallback: fallback)
+        let gap = store.apply(items, span: span, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter,
+                              fallback: fallback, authoritativeTail: kind == .latest, batchMore: batchMore)
         #endif
         #if os(iOS)
-        if kind == .after, !moreAfter, case .none = gap { pendingSpeechBacklog.remove(store.key) }
+        if kind == .after, !moreAfter, !batchMore, case .none = gap { pendingSpeechBacklog.remove(store.key) }
         #endif
         return gap
     }
@@ -3888,8 +4026,8 @@ final class AppModel {
 
     /// An independent HTTP response can finish a core fill or leave its next-page effect outstanding. The shadow
     /// checks that actual effect rather than inferring native scheduling across an await or through the fill gate.
-    func applyPrefetch(_ store: ChatStore, items: [Item], span: ItemSpan, moreAfter: Bool) -> ChatStore.Gap {
-        applyBatch(store, kind: .after, items: items, span: span, moreAfter: moreAfter)
+    func applyPrefetch(_ store: ChatStore, items: [Item], span: ItemSpan, moreAfter: Bool, fallback: Bool = false) -> ChatStore.Gap {
+        applyBatch(store, kind: .after, items: items, span: span, moreAfter: moreAfter, fallback: fallback)
     }
 
     /// Per-session generation and bounded retry tracking for `GET /items` recovery (#22336).
@@ -3994,7 +4132,39 @@ final class AppModel {
             generation = itemsLoadGenerations[key, default: 0]
         }
         do {
-            let res = try await api.items(key, beforeSeq: nil)
+            let cached = chat(key)
+            let afterSeq = cached.stableCovered
+            if !cached.items.isEmpty, afterSeq > 0, !cached.hasFallbackItems, !cached.partial {
+                // A restored continuous window opens at once; sync only what arrived after its stable covered cursor.
+                #if DEBUG && os(iOS)
+                ProductionContinuityShadow.shared.recordAfterCursor(afterSeq, for: cached)
+                #endif
+                let response = try await api.items(key, afterSeq: afterSeq)
+                guard !Task.isCancelled, itemsLoadGenerations[key] == generation else { return }
+                if response.moreAfter != true {
+                    guard cached.acceptsClearBoundary(response.span) else { return }
+                    let isFallback = response.fallback == true
+                    let gap = applyBatch(cached, kind: .pushed, items: response.items, span: response.span,
+                                         backlog: true, moreAfter: false, fallback: isFallback)
+                    cached.applyTailBranches(response.tailBranches, authoritative: false)
+                    cached.setRetryingItems(false)
+                    if !isFallback {
+                        if itemsAutoRetryTasks[key]?.id == retryTaskID { itemsAutoRetryTasks[key] = nil }
+                        cancelItemsAutoRetry(key, invalidateGeneration: false)
+                    } else if cached.pageErrorKind != nil {
+                        scheduleItemsAutoRetry(key, generation: generation, replacing: retryTaskID)
+                    } else {
+                        cached.setAutoRetryPending(false)
+                        if let entry = itemsAutoRetryTasks[key], entry.id != retryTaskID {
+                            entry.task.cancel()
+                            itemsAutoRetryTasks[key] = nil
+                        }
+                    }
+                    settle(key, gap)
+                    return
+                }
+            }
+            let res = try await api.items(key, beforeSeq: nil, foldBackground: requestsBackgroundFolds(key))
             guard !Task.isCancelled, itemsLoadGenerations[key] == generation else { return }
             let store = chat(key)
             guard store.acceptsClearBoundary(res.span) else { return }
@@ -4051,7 +4221,7 @@ final class AppModel {
         guard let api = api(key.group) else { return }
         let store = chat(key)
         do {
-            let page = try await api.items(key, beforeSeq: nil)
+            let page = try await api.items(key, beforeSeq: nil, foldBackground: requestsBackgroundFolds(key))
             guard store.acceptsClearBoundary(page.span) else { return }
             let gap = applyBatch(store, kind: .latest, items: page.items, span: page.span, backlog: true, hasMore: page.hasMore, fallback: page.fallback == true)
             store.applyBranchOverlay(items: page.items, tailBranches: page.tailBranches)
@@ -4076,49 +4246,91 @@ final class AppModel {
         }
     }
 
-    /// Fetches what comes after the chat's `covered`, page by page, until it is whole; past 8 pages it starts over from
-    /// the latest page instead.
-    func fill(_ key: SessionKey, shouldApply: (@MainActor () -> Bool)? = nil) async {
-        guard shouldApply?() ?? true, let api = api(key.group), !filling.contains(key) else { return }
+    /// Fetches what comes after the chat's stable committed cursor (`stableCovered`), page by page, until it is whole;
+    /// past 8 pages it starts over from the latest page instead.
+    func fill(_ key: SessionKey, startingAfter: Int? = nil, shouldApply: (@MainActor () -> Bool)? = nil) async {
+        _ = await fillCheckingFallback(key, startingAfter: startingAfter, shouldApply: shouldApply)
+    }
+
+    /// Same as `fill`, returning `true` if any fetched page or follow-up reload was served as a degraded `fallback`.
+    func fillCheckingFallback(_ key: SessionKey, startingAfter: Int? = nil, shouldApply: (@MainActor () -> Bool)? = nil) async -> Bool {
+        guard shouldApply?() ?? true, let api = api(key.group), !filling.contains(key) else { return false }
         filling.insert(key)
         let store = chat(key)
         var completed = false
+        var sawFallback = false
         defer {
             filling.remove(key)
             #if DEBUG && os(iOS)
             ProductionContinuityShadow.shared.fillCompleted(completed, in: store)
             #endif
         }
+        var nextAfter = startingAfter ?? store.stableCovered
         for _ in 0..<8 {
-            guard shouldApply?() ?? true else { return }
+            guard shouldApply?() ?? true else { return sawFallback }
+            let afterSeq = nextAfter
+            #if DEBUG && os(iOS)
+            ProductionContinuityShadow.shared.recordAfterCursor(afterSeq, for: store)
+            #endif
             let response: APIClient.NewerResponse?
             do {
-                response = try await api.items(key, afterSeq: store.covered)
+                response = try await api.items(key, afterSeq: afterSeq)
             } catch {
                 #if DEBUG
-                ChatTrace.shared.note(key, "fill failed after covered=\(store.covered): \(ChatTrace.failure(error))")
+                ChatTrace.shared.note(key, "fill failed after seq=\(afterSeq): \(ChatTrace.failure(error))")
                 #endif
                 response = nil
             }
-            guard shouldApply?() ?? true else { return }
-            guard let r = response, store.acceptsClearBoundary(r.span) else { return }
-            let gap = applyBatch(store, kind: .after, items: r.items, span: r.span, moreAfter: r.moreAfter == true, fallback: r.fallback == true)
+            guard shouldApply?() ?? true else { return sawFallback }
+            guard let r = response, store.acceptsClearBoundary(r.span) else { return sawFallback }
+            let coveredBefore = store.covered
+            let moreAfter = r.moreAfter == true
+            let isFallback = r.fallback == true
+            if isFallback { sawFallback = true }
+            let contiguousMore = moreAfter && r.span.from.map { $0 <= coveredBefore } == true
+            let gap = applyBatch(store, kind: .after, items: r.items, span: r.span, moreAfter: moreAfter, fallback: isFallback)
             store.applyTailBranches(r.tailBranches, authoritative: false)
             switch gap {
-            case .none: completed = true; return
-            case .fill: continue
-            case .reload: await reload(key, shouldApply: shouldApply); completed = true; return
+            case .none: completed = true; return sawFallback
+            case .fill:
+                let progressed = store.covered > coveredBefore
+                    || r.span.to.map { $0 > coveredBefore || $0 > afterSeq } == true
+                guard progressed else { completed = true; return sawFallback }
+                if contiguousMore {
+                    if let to = r.span.to {
+                        if store.committedToSeq != nil {
+                            nextAfter = to > afterSeq ? to : store.stableCovered
+                        } else {
+                            nextAfter = max(to, store.stableCovered)
+                        }
+                    } else {
+                        nextAfter = store.stableCovered
+                    }
+                } else {
+                    nextAfter = store.stableCovered
+                }
+                continue
+            case .reload:
+                if await reloadCheckingFallback(key, shouldApply: shouldApply) { sawFallback = true }
+                completed = true
+                return sawFallback
             }
         }
-        await reload(key, shouldApply: shouldApply)
+        if await reloadCheckingFallback(key, shouldApply: shouldApply) { sawFallback = true }
         completed = true
+        return sawFallback
     }
 
     /// Starts the chat over from the latest page (the hole was too big, or the transcript was replaced).
     func reload(_ key: SessionKey, shouldApply: (@MainActor () -> Bool)? = nil) async {
+        _ = await reloadCheckingFallback(key, shouldApply: shouldApply)
+    }
+
+    /// Same as `reload`, returning `true` when the hub answered with a degraded `fallback` page.
+    func reloadCheckingFallback(_ key: SessionKey, shouldApply: (@MainActor () -> Bool)? = nil) async -> Bool {
         guard shouldApply?() ?? true, let api = api(key.group) else {
             if shouldApply?() ?? true { chat(key).clearPendingReload() }
-            return
+            return false
         }
         var applied = false
         #if DEBUG && os(iOS)
@@ -4132,10 +4344,10 @@ final class AppModel {
             #endif
         }
         do {
-            let page = try await api.items(key, beforeSeq: nil)
-            guard shouldApply?() ?? true else { return }
+            let page = try await api.items(key, beforeSeq: nil, foldBackground: requestsBackgroundFolds(key))
+            guard shouldApply?() ?? true else { return false }
             let targetStore = chat(key)
-            guard targetStore.acceptsClearBoundary(page.span) else { return }
+            guard targetStore.acceptsClearBoundary(page.span) else { return false }
             let isFallback = page.fallback == true
             replaceBatch(targetStore, items: page.items, hasMore: page.hasMore, span: page.span, fallback: isFallback)
             applied = true
@@ -4150,6 +4362,7 @@ final class AppModel {
             completed = true
             #endif
             ChatTrace.shared.note(key, "reload n=\(page.items.count) to=\(page.span.to.map(String.init) ?? "?") kept=\(chat(key).items.count - page.items.count)")
+            return isFallback
         } catch {
             #if DEBUG
             ChatTrace.shared.note(key, "reload failed: \(ChatTrace.failure(error))")
@@ -4170,6 +4383,7 @@ final class AppModel {
                     }
                 }
             }
+            return false
         }
     }
 
@@ -4205,6 +4419,54 @@ final class AppModel {
         }
     }
     @ObservationIgnored private var unfolding: [String: Task<[Item], Error>] = [:]
+    @ObservationIgnored private var backgroundFoldTasks: [String: Task<ExpandedBackgroundFold, Error>] = [:]
+
+    /// Lazily fetches one range page of a server-side background fold (`scope == "background"`) into the session-memory
+    /// cache keyed by `fold.id`, continuing from `continueFrom` (`more == true`). Never writes to the persistent cache.
+    @discardableResult
+    func expandBackgroundFold(_ key: SessionKey, _ fold: Item, continueFrom: Int? = nil) async -> ExpandedBackgroundFold? {
+        guard fold.fold?.isBackground == true, let api = api(key.group) else { return nil }
+        let store = chat(key)
+        if continueFrom == nil, let cached = store.loadedBackgroundFold(fold.id) { return cached }
+        let taskID = "\(key.path)/\(fold.id)/\(continueFrom ?? fold.seq)"
+        if let running = backgroundFoldTasks[taskID] {
+            _ = try? await running.value
+            return store.loadedBackgroundFold(fold.id)
+        }
+        let history = store.history
+        let includeEarlier = store.showingEarlierHistory && fold.seq <= (store.clearFloorSeq ?? 0)
+        let task = Task { try await api.backgroundFoldPage(key, fold: fold, continueFrom: continueFrom, includeBeforeClear: includeEarlier) }
+        backgroundFoldTasks[taskID] = task
+        if continueFrom == nil { store.setBackgroundFoldLoading(fold.id) }
+        defer { backgroundFoldTasks[taskID] = nil }
+        do {
+            let page = try await task.value
+            guard store.history == history, !includeEarlier || store.showingEarlierHistory else { return nil }
+            store.applyBackgroundFoldPage(fold.id, page: page, continuation: continueFrom != nil)
+            return store.loadedBackgroundFold(fold.id)
+        } catch {
+            if store.history == history { store.setBackgroundFoldFailed(fold.id, message: error.shown ?? error.localizedDescription) }
+            return nil
+        }
+    }
+
+    /// Expands an inner work fold (`scope != "background"`) inside an already-expanded server background fold using
+    /// its raw range (`from_seq..through_seq`, no `fold_background=1`), staying in session memory.
+    @discardableResult
+    func expandBackgroundInnerFold(_ key: SessionKey, parentID: String, fold: Item) async -> Bool {
+        guard fold.fold?.isBackground != true, let api = api(key.group) else { return false }
+        let store = chat(key)
+        guard store.loadedBackgroundFold(parentID) != nil else { return false }
+        let history = store.history
+        let includeEarlier = store.showingEarlierHistory && fold.foldStartSeq <= (store.clearFloorSeq ?? 0)
+        do {
+            let items = try await api.foldedWork(key, fold, includeBeforeClear: includeEarlier)
+            guard store.history == history, !includeEarlier || store.showingEarlierHistory else { return false }
+            return store.expandBackgroundFoldInner(parentID, fold: fold, items: items)
+        } catch {
+            return false
+        }
+    }
 
     /// The page before the oldest item; `turns` whole exchanges (the saved reading place's search asks for more).
     /// False when no page came (nothing older, already loading, or an error).
@@ -4223,7 +4485,7 @@ final class AppModel {
         #endif
         defer { store.isLoadingOlder = false }
         do {
-            let res = try await api.items(key, beforeSeq: first.seq, turns: turns)
+            let res = try await api.items(key, beforeSeq: first.seq, turns: turns, foldBackground: requestsBackgroundFolds(key))
             guard !Task.isCancelled, store.history == requestedHistory, store.acceptsClearBoundary(res.span) else { return false }
             if store.adoptableClearChange(res.span) {
                 applyClearBoundary(res.span, to: store)
@@ -4259,7 +4521,8 @@ final class AppModel {
         store.isLoadingOlder = true
         defer { store.isLoadingOlder = false }
         do {
-            let page = try await api.items(key, beforeSeq: before, turns: turns, includeBeforeClear: true)
+            let page = try await api.items(key, beforeSeq: before, turns: turns, includeBeforeClear: true,
+                                           foldBackground: requestsBackgroundFolds(key))
             guard !Task.isCancelled, store.history == history else { return false }
             if store.adoptableClearChange(page.span) {
                 applyClearBoundary(page.span, to: store)
@@ -4733,8 +4996,13 @@ final class AppModel {
         // WatchSync drops unchanged content; repeated calls still drive its freshness resend and the widget writer.
         summariesChanged()
         var effortSettled = false
+        var withdrawnSettled = false
         for (old, new) in olds {
             for session in new {
+                if let withdrawn = session.withdrawnQueuedIDs, !withdrawn.isEmpty,
+                   chats[session.key]?.settleWithdrawnQueued(withdrawn) == true {
+                    withdrawnSettled = true
+                }
                 if let effort = session.pendingEffort {
                     if effortRequests[session.key] == nil { updateOutboxEffort(session.key, to: effort) }
                     if session.effortChangeFailed == true, visibleSession == session.key,
@@ -4757,6 +5025,7 @@ final class AppModel {
             notifyTransitions(old: old, new: new)
             AgentSync.shared.sessions(new)
         }
+        if withdrawnSettled { saveOutbox() }
         if effortSettled { flushOutbox() }
         #if canImport(PersonaAgentSwitch)
         if observeAgentSwitch, !olds.isEmpty {
@@ -4927,7 +5196,10 @@ final class AppModel {
             agentSwitch.updateHubFeatures(group, features: Set(hello.features))
             if isHub { RecordingModule.tellSurfaces() } // the watch, the widgets and the control follow the recording module too (#15214)
             #if os(iOS)
-            if isHub { Task { await HealthIntakeSync.shared.refresh(model: self) } }
+            if isHub {
+                workoutReports.handleHello(model: self)
+                Task { await HealthIntakeSync.shared.refresh(model: self) }
+            }
             #endif
             refoldSides() // this hub may fold side sessions now, or no longer (#7944)
             if let link = link(group), !link.isDemo { hydrateSessionListAfterHello(link) }
@@ -5115,6 +5387,7 @@ final class AppModel {
                 api: api(group)
             )
         case .assistantSettings(let manager):
+            link(group)?.refreshBackgroundActivityPlacement()
             if isHub { assistantSettingsChanged(manager: manager) }
         case .modelProfile(let manager):
             if isHub, Self.assistantSettingsConcerns(eventManager: manager, shownManager: assistantManagerID,
@@ -5153,14 +5426,12 @@ final class AppModel {
             _ = data
             #endif
         case .uiPlacementsChanged(let event):
-            #if os(iOS)
             // This belongs to the connection's public owner, independently of the shown assistant.
             link(group)?.uiPlacements.invalidate(event)
+            #if os(iOS)
             if isHub, event.owner.managerId.rawValue == promptPlacementManager {
                 SavedPromptStore.shared.placements.invalidate(event)
             }
-            #else
-            _ = event
             #endif
         case .healthStrength:
             if isHub { healthIntakeRevision += 1 }
@@ -5210,6 +5481,7 @@ final class AppModel {
             if isHub {
                 ExtensionSlots.shared.received(plugin: plugin, id: id, badge: badge, group: group, manager: pushedBy(manager))
             }
+        case .webBundleRevoked: break // Delivered directly to pages on this connection.
         case .extensionInvalidate(let ext, let id):
             ExtensionUIRegistry.shared.invalidate(extension: ext, ui: id, group: group)
             if isHub, ext == textLookup.state.extensionID { textLookup.refresh() }
@@ -5241,14 +5513,14 @@ final class AppModel {
                 existingChat(SessionKey(group: receipt.key.group, machineID: machineID, sessionID: sessionID))?
                     .receiveSendReceipt(id, state: state)
             }
-        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback):
+        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback, let batchMore):
             guard !isDeletedConversation(key) else { break }
             if backlog { connection.caughtUp(Self.catchUpPart(key)) }
             let store = chat(key)
             guard store.acceptsClearBoundary(span) else { break }
             #if os(iOS)
             if backlog {
-                if moreAfter, isSubscribed(key), UIDevice.current.userInterfaceIdiom == .phone { pendingSpeechBacklog.insert(key) }
+                if moreAfter || batchMore, isSubscribed(key), UIDevice.current.userInterfaceIdiom == .phone { pendingSpeechBacklog.insert(key) }
                 else { pendingSpeechBacklog.remove(key) }
             }
             if let replySpeech, replySpeech.key == key {
@@ -5256,9 +5528,13 @@ final class AppModel {
             }
             #endif
             let hadTailBranches = !store.tailBranches.isEmpty
+            // Subscribe backlogs from the end (`backlog && span.from == nil`) are authoritative latest pages carrying
+            // the hub's `committed_to_seq` watermark (including explicit 0); routing them through `.latest` lets
+            // `ChatStore` prune replaced synthetic tails when `committed_to_seq == 0` reconnects without `since_seq`.
             let gap = applyBatch(store, kind: backlog && span.from == nil ? .latest : .pushed, items: items, span: span,
-                                 backlog: backlog, hasMore: hasMore, moreAfter: moreAfter, fallback: fallback)
-            if backlog && !fallback && !moreAfter {
+                                 backlog: backlog, hasMore: hasMore, moreAfter: moreAfter, fallback: fallback,
+                                 batchMore: batchMore)
+            if backlog && !fallback && !moreAfter && !batchMore {
                 cancelItemsAutoRetry(key, invalidateGeneration: false)
             }
             if let tailBranches { store.applyTailBranches(tailBranches, authoritative: true) }
@@ -5442,6 +5718,7 @@ final class AppModel {
         case .terminal: "terminal"
         case .fsChanged: "fs_changed"
         case .pluginBadge: "plugin_ui"
+        case .webBundleRevoked: "extensions.web_bundle_grant_revoked"
         case .extensionInvalidate: "extension_ui"
         case .meetingLive: "meeting_live"
         case .urgentCall: "urgent_call"
@@ -5705,14 +5982,56 @@ final class AppModel {
     }
 
     /// Unsent composer text per chat (also where an edited queued message lands); kept across launches.
-    var drafts: [SessionKey: String] = AppModel.savedDrafts() { didSet { saveDrafts(); markDrafts() } }
+    /// Backed by unobserved storage plus per-conversation `ComposerDraftState` cells so typing in one chat
+    /// never triggers full-dictionary observation or full `draftMarks` scans (#32101).
+    @ObservationIgnored private var draftStorage: [SessionKey: String] = AppModel.savedDrafts()
+    @ObservationIgnored private var draftCells: [SessionKey: ComposerDraftState] = [:]
+    #if DEBUG
+    @ObservationIgnored var fullDraftMarkScans = 0
+    #endif
+
+    var drafts: [SessionKey: String] {
+        get { draftStorage }
+        set {
+            draftStorage = newValue
+            for (key, cell) in draftCells {
+                cell.sync(newValue[key] ?? "")
+            }
+            saveDrafts()
+            markDrafts()
+        }
+    }
+
+    /// Per-conversation observable draft state; read by `Composer` boundary flags and editor leaves.
+    func draftState(_ key: SessionKey) -> ComposerDraftState {
+        if let cell = draftCells[key] { return cell }
+        let cell = ComposerDraftState(draftStorage[key] ?? "")
+        draftCells[key] = cell
+        return cell
+    }
+
+    /// Hot-path single-key draft mutation: syncs only `key`'s cell, updates `draftMarks` in O(1),
+    /// and coalesces disk persistence without scanning all drafts (#32101).
+    func setDraft(_ text: String, for key: SessionKey) {
+        let existing = draftStorage[key]
+        if text.isEmpty {
+            guard existing != nil else { return }
+            draftStorage.removeValue(forKey: key)
+        } else {
+            guard existing != text else { return }
+            draftStorage[key] = text
+        }
+        draftCells[key]?.sync(text)
+        updateDraftMark(for: key)
+        saveDrafts()
+    }
 
     /// A child's unsent text belongs to the parent page. A parent that already has a draft keeps it.
     func moveDraft(from: SessionKey, to: SessionKey) {
-        let text = drafts[from] ?? ""
-        guard !text.isEmpty, (drafts[to] ?? "").isEmpty else { return }
-        drafts[to] = text
-        drafts[from] = nil
+        let text = draftStorage[from] ?? ""
+        guard !text.isEmpty, (draftStorage[to] ?? "").isEmpty else { return }
+        setDraft(text, for: to)
+        setDraft("", for: from)
     }
     /// What each chat's composer holds besides its text (#2626): photos, videos and file uploads, in memory, as the
     /// text is in `drafts`. A composer built again keeps them: the whole tree is built again when iOS takes the app's
@@ -5756,15 +6075,28 @@ final class AppModel {
     /// A send the computer refused because its input box holds a draft (SendSafety.swift).
     var sendRefusal: SendRefusal?
 
+    /// Snapshot fields required by the runtime's queue edit guard: Codex always binds `expected_queue`, and any session
+    /// with `queued_unconfirmed` entries binds both `expected_queue` and `expected_unconfirmed` (#31848, #32222).
+    nonisolated static func queueEditGuard(for session: Session, ownQueue: [String]) -> (expectedQueue: [String]?, expectedUnconfirmed: [Int]?) {
+        let unconfirmed = session.unconfirmedQueuedIndexes
+        let expectedUnconfirmed = unconfirmed.isEmpty ? nil : unconfirmed
+        let expectedQueue = (session.isCodex || expectedUnconfirmed != nil) ? ownQueue : nil
+        return (expectedQueue, expectedUnconfirmed)
+    }
+
     /// Edit or delete one queued message: everything is pulled back out of claude and the others re-queued. One taken
     /// back to edit goes into the composer as it was written (#3022), not as the text Claude's queue keeps of it.
     func editQueued(_ key: SessionKey, index: Int, delete: Bool) async {
         guard allowSend(key), let api = api(key.group), let session = session(key), let queue = session.queued,
               queue.indices.contains(index), index < session.ownQueuedCount else { return }
+        let ownQueue = Array(queue.prefix(session.ownQueuedCount))
+        let guardSnapshot = Self.queueEditGuard(for: session, ownQueue: ownQueue)
         do {
             let response = try await api.editQueue(
-                key, keep: queue.indices.filter { $0 < session.ownQueuedCount && $0 != index },
-                expectedQueue: session.isCodex ? Array(queue.prefix(session.ownQueuedCount)) : nil
+                key,
+                keep: queue.indices.filter { $0 < session.ownQueuedCount && $0 != index },
+                expectedQueue: guardSnapshot.expectedQueue,
+                expectedUnconfirmed: guardSnapshot.expectedUnconfirmed
             )
             let pulled = response.queue
             let taken = pulled.indices.contains(index) ? pulled[index] : nil
@@ -5858,19 +6190,89 @@ final class AppModel {
 
     /// Moves a queued message one place up or down (#6088): the queue is pulled back and re-queued in the new order.
     func moveQueued(_ key: SessionKey, index: Int, by step: Int) async {
-        guard allowSend(key), let api = api(key.group), let session = session(key),
+        guard allowSend(key), let api = api(key.group), let session = session(key), let queue = session.queued,
               let keep = QueueOrder.moved(count: session.ownQueuedCount, index: index, by: step) else { return }
+        let ownQueue = Array(queue.prefix(session.ownQueuedCount))
+        let guardSnapshot = Self.queueEditGuard(for: session, ownQueue: ownQueue)
         do {
-            _ = try await api.editQueue(key, keep: keep)
+            _ = try await api.editQueue(
+                key,
+                keep: keep,
+                expectedQueue: guardSnapshot.expectedQueue,
+                expectedUnconfirmed: guardSnapshot.expectedUnconfirmed
+            )
             Haptics.tap()
         } catch {
             show(error)
         }
     }
 
+    /// Conversations with a `POST …/relays/deliver` request currently in flight (per-conversation double-submit guard).
+    private(set) var deliveringRelays: Set<SessionKey> = []
+
+    /// Whether the owner can promote kept quiet or deferred relays in `key` to delivery right now.
+    /// Matches Web (`QueuePanel.tsx`) and HarmonyOS (`RelayDelivery.ets`): assistant conversation,
+    /// owner-editable, online, not compacting, not demo, and at least one quiet or deferred relay waiting.
+    func canDeliverQueuedRelays(_ key: SessionKey) -> Bool {
+        guard !isDemo, isLive(key.group), let session = session(key) else { return false }
+        return Self.canDeliverQueuedRelays(session: session, compactionInFlight: compactionRequests[key] != nil)
+    }
+
+    nonisolated static func canDeliverQueuedRelays(session: Session, compactionInFlight: Bool = false) -> Bool {
+        guard session.assistant,
+              session.canSend,
+              session.archived != true,
+              session.deleted != true,
+              session.guest != true,
+              session.origin != "aside",
+              session.compaction?.state != .running,
+              !compactionInFlight,
+              let queued = session.queued,
+              session.ownQueuedCount < queued.count else { return false }
+        return queued.dropFirst(session.ownQueuedCount).contains { QueuedRelay($0)?.noWake == true }
+    }
+
+    /// Promotes kept quiet or deferred relays in an assistant conversation to delivery without manufacturing an owner
+    /// message (`POST /api/v1/assistant/conversations/{id}/relays/deliver`). Guarded per conversation against double
+    /// submission, leaves queued rows untouched until the hub projects the update, and suppresses late feedback after a
+    /// conversation switch.
+    func deliverQueuedRelays(_ key: SessionKey) async {
+        guard !deliveringRelays.contains(key), canDeliverQueuedRelays(key), let api = api(key.group) else { return }
+        let startedGeneration = visibleSessionGeneration
+        let startedVisible = visibleSession
+        deliveringRelays.insert(key)
+        defer { deliveringRelays.remove(key) }
+        let isSameConversation = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return self.visibleSession == key
+                && self.visibleSessionGeneration == startedGeneration
+                && startedVisible == key
+        }
+        do {
+            let reply = try await api.deliverQueuedRelays(key.sessionID)
+            guard isSameConversation() else { return }
+            if reply.queuedCount > 0 {
+                Haptics.success()
+                toast = Toast(String(localized: "Queued \(reply.queuedCount) messages for delivery. [Queue Strip]"), style: .success)
+            } else {
+                toast = Toast(String(localized: "No messages were waiting for delivery. [Queue Strip]"), style: .info)
+            }
+        } catch {
+            guard isSameConversation() else { return }
+            if (error as? APIError)?.code == DemoText.code {
+                toast = Toast(DemoText.notSent)
+                return
+            }
+            Haptics.error()
+            toast = Toast(String(localized: "Couldn't queue messages for delivery. Try again. [Queue Strip]"), style: .error)
+        }
+    }
+
     /// Gives the agent its queued messages now instead of at its next tool boundary (#6088).
+    /// Skips dispatching when every own queued entry is delivery-unconfirmed (#32222) so Send Now never triggers
+    /// `"Result unconfirmed"`; mixed queues dispatch to the runtime which skips unconfirmed entries.
     func sendQueuedNow(_ key: SessionKey) async {
-        guard allowSend(key), let api = api(key.group), (session(key)?.ownQueuedCount ?? 0) > 0 else { return }
+        guard allowSend(key), let api = api(key.group), session(key)?.hasSendableQueued == true else { return }
         do {
             try await api.sendQueuedNow(key)
             Haptics.success()
@@ -5884,6 +6286,33 @@ final class AppModel {
     var assistantLaunchers: [SessionKey: String] = [:]
     /// The model picked for the next message here, with assistantLaunchers (nil: the launcher's default).
     var assistantModels: [SessionKey: String] = [:]
+
+    /// An older hub omits this setting. Never borrow a different hub's or manager's preference.
+    func followUpPreference(for row: Session) -> Bool? {
+        let settings = row.group == (hub?.group ?? "") ? assistantConfig : heldAssistant(row.group)
+        guard !row.assistant || row.manager == nil || row.manager == settings?.manager else { return nil }
+        return settings?.interjectBackground
+    }
+
+    /// Check live guards before the first dispatch. The hub binds even an omitted steer to the operation ID.
+    func followUpSteer(_ key: SessionKey, text: String, choice: Bool? = nil) -> Bool? {
+        guard let row = latest(key), row.canSend, text != "/clear", text != "/compact",
+              let preference = followUpPreference(for: row) else { return nil }
+        if row.state == .needsYou || row.status == .blocked || row.pendingInteractions > 0 ||
+            row.pendingSwitch != nil || row.switching == true || row.bypassPending ||
+            row.compaction?.state == .running || compactionRequests[key] != nil || liveCompactionCells[key]?.value != nil ||
+            row.undelivered?.contains(where: \.isBackgroundBlocked) == true ||
+            interactions.values.contains(where: { showsInteraction($0, in: key) }) {
+            return false
+        }
+        guard row.state == .working, !row.backgroundWaiting, !row.backgroundWorking, row.ownQueuedCount == 0 else { return nil }
+        if row.assistant {
+            if row.guest == true || row.origin == "inbox" { return nil }
+            if let launcher = assistantLaunchers[key], launcher != row.launcher { return nil }
+            if let model = assistantModels[key], model != row.model && model != row.requestedModel { return nil }
+        }
+        return choice ?? preference
+    }
 
     /// Check at dispatch time too: capabilities can change while a menu or outbox bubble is on screen.
     func allowSend(_ key: SessionKey, forMessage: Bool = false) -> Bool {
@@ -5914,8 +6343,9 @@ final class AppModel {
         }
         var msg = PendingMessage(text: text, images: images)
         msg.via = via
-        // The composer says "queued" while the agent works: such a message is drawn in the queue strip (#1461).
-        if session(key)?.status.isActive == true { msg.queuedMode = true }
+        if via == nil { msg.steer = followUpSteer(key, text: text) }
+        // A steer stays in the transcript. Preserve the old queue prediction when the hub omits the setting.
+        if msg.steer == false || (msg.steer == nil && session(key)?.status.isActive == true) { msg.queuedMode = true }
         let store = chat(key)
         msg.requiredEffort = effortRequests[key] ?? latest(key)?.pendingEffort
             ?? store.pending.first(where: {
@@ -6060,17 +6490,40 @@ final class AppModel {
             }
         }
     }
-    private struct DirectSendRetryKey: Hashable {
-        var key: SessionKey
-        var text: String
-        var imageFingerprints: [String]
+    private enum DirectSendRetryKey: Hashable {
+        case message(SessionKey, String, [String])
+        case explicit(UUID)
     }
-    /// Failed direct sends (`askPersona`, `send`) whose delivery is uncertain keep their id on retry so the hub
-    /// deduplicates delivery; cleared once delivered or definitively refused without typing.
-    @ObservationIgnored private var directSendRetries = RetryIDs<DirectSendRetryKey>()
 
-    private func directSendID(for key: DirectSendRetryKey) -> UUID {
-        UUID(uuidString: directSendRetries.id(for: key)) ?? UUID()
+    private struct DirectSend {
+        let id: UUID
+        let delivery: FollowUpDelivery
+    }
+
+    /// Keep the operation through a lost reply, including when the caller supplied the ID.
+    @ObservationIgnored private var directSendRetries: [DirectSendRetryKey: DirectSend] = [:]
+
+    private func sendDirect(_ api: APIClient, _ key: SessionKey, text: String, images: [ImagePayload] = [],
+                            launcher: String? = nil, model: String? = nil, clientMsgID: UUID? = nil) async throws {
+        let retryKey = clientMsgID.map(DirectSendRetryKey.explicit) ?? .message(key, text, images.map {
+            DeviceCredentialTrade.fingerprint($0.mime + ":" + $0.data)
+        })
+        let op = directSendRetries[retryKey] ?? DirectSend(
+            id: clientMsgID ?? UUID(),
+            delivery: FollowUpDelivery(steer: followUpSteer(key, text: text), launcher: launcher, model: model)
+        )
+        directSendRetries[retryKey] = op
+        let socket = socket(key.group)
+        do {
+            try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
+                try await api.send(key, text: text, images: images, launcher: op.delivery.launcher, model: op.delivery.model,
+                                   clientMsgID: op.id.uuidString, opID: op.id, steer: op.delivery.steer)
+            }
+        } catch {
+            if Self.directSendDidNotDeliver(error) { directSendRetries[retryKey] = nil }
+            throw error
+        }
+        directSendRetries[retryKey] = nil
     }
 
     private nonisolated static func directSendDidNotDeliver(_ error: Error) -> Bool {
@@ -6086,19 +6539,12 @@ final class AppModel {
     func send(_ key: SessionKey, text: String, images: [ImagePayload] = [], haptic: Bool = true, clientMsgID: UUID? = nil) async -> Bool {
         guard allowSend(key), let api = api(key.group) else { return false }
         readiness.failure = nil // the refusal card goes with the next try
-        let retryKey = DirectSendRetryKey(key: key, text: text, imageFingerprints: images.map { DeviceCredentialTrade.fingerprint($0.mime + ":" + $0.data) })
-        let id = clientMsgID ?? directSendID(for: retryKey)
-        let socket = socket(key.group)
         do {
-            try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
-                try await api.send(key, text: text, images: images, launcher: assistantLaunchers[key], model: assistantModels[key],
-                                   clientMsgID: id.uuidString, opID: id)
-            }
-            if clientMsgID == nil { directSendRetries.sent(retryKey) }
+            try await sendDirect(api, key, text: text, images: images, launcher: assistantLaunchers[key],
+                                 model: assistantModels[key], clientMsgID: clientMsgID)
             if haptic { Haptics.tap() }
             return true
         } catch {
-            if clientMsgID == nil, Self.directSendDidNotDeliver(error) { directSendRetries.sent(retryKey) }
             show(error)
             return false
         }
@@ -6837,48 +7283,89 @@ final class AppModel {
 
     /// The main chat's picker data (`GET …/launchers?purpose=assistant`, #5033): the launchers that can run the
     /// assistant on this machine, the effective Main chat default (`default`, what the next message runs with no pick),
-    /// and the ones that can't with why. Cached until Model Settings change or a `refresh`.
+    /// and the ones that can't with why. Cached until Model Settings change or a `refresh`. With `maxAge`, an answer older
+    /// than that is read again, and the aged answer stays when that read fails.
     func assistantLaunchers(_ machine: MachineRef, refresh: Bool = false, using catalogAPI: APIClient? = nil, main: Bool = false,
-                            purpose: String = "assistant") async throws -> APIClient.LaunchersResponse {
+                            purpose: String = "assistant", maxAge: TimeInterval? = nil) async throws -> APIClient.LaunchersResponse {
         guard let client = (catalogAPI ?? api(machine.group))?.currentAssistantSettings() else {
             return APIClient.LaunchersResponse(launchers: [], default: nil, unavailable: nil)
         }
         let scope = AssistantLauncherScope(machine: machine, manager: client.managerID, main: main, purpose: purpose)
-        if !refresh, let cached = assistantLauncherCache[scope] { return cached }
+        let cached = assistantLauncherCache[scope]
+        if !refresh, let cached {
+            guard let maxAge else { return cached }
+            if let at = assistantLauncherCachedAt[scope], assistantLauncherClock().timeIntervalSince(at) < maxAge { return cached }
+        }
         let revision = assistantLauncherRequestRevision
         assistantLauncherReadID += 1
         let read = assistantLauncherReadID
         if assistantLauncherReads[scope] == nil && assistantLauncherReads.count >= 64 { assistantLauncherReads.removeAll() }
         assistantLauncherReads[scope] = read
-        var r = try await client.launcherList(machine: machine.id, purpose: purpose)
-        if main {
-            do {
-                let own = try await client.mainAssistantLaunchers(machine: machine.id)
-                r = AssistantModelChoice.mainCatalog(shared: r, own: own)
-            } catch let error as APIError where error.status == 404 {
-                // Older hubs have only the shared default; other failures keep the last good main binding.
+        var r: APIClient.LaunchersResponse
+        do {
+            r = try await client.launcherList(machine: machine.id, purpose: purpose)
+            if main {
+                do {
+                    let own = try await client.mainAssistantLaunchers(machine: machine.id)
+                    r = AssistantModelChoice.mainCatalog(shared: r, own: own)
+                } catch let error as APIError where error.status == 404 {
+                    // Older hubs have only the shared default; other failures keep the last good main binding.
+                }
             }
+        } catch {
+            // An aged answer from the same settings still beats none while the hub cannot answer either read.
+            if !refresh, let cached, revision == assistantLauncherRequestRevision { return cached }
+            throw error
         }
         guard revision == assistantLauncherRequestRevision, assistantLauncherReads[scope] == read else { return r }
         if assistantLauncherCache[scope] == nil && assistantLauncherCache.count >= 64 { assistantLauncherCache.removeAll() }
         assistantLauncherCache[scope] = r
+        assistantLauncherCachedAt[scope] = assistantLauncherClock()
         assistantLauncherRevision += 1
         return r
     }
 
     /// Keeps a launcher / model / effort pick for the assistant conversation `key` (#5033, PUT
     /// …/assistant/conversations/{id}/model): drawn at once, put back with the hub's words if it says no. The pick
-    /// holds from the next message, on every device.
+    /// holds from the next message, on every device. A pinned pick stays pinned when another model is picked.
+    /// When the conversation `canSwitch` and the hub asks for an explicit connection switch instead
+    /// (`explicit_switch_required`, delivered `none`), the pick is put back without an error and the answer is
+    /// `.handoffRequired`, so the caller confirms that switch.
     @discardableResult
-    func keepConversationModel(_ key: SessionKey, pick: ModelPick) async -> Bool {
-        guard let api = api(key.group) else { return false }
+    func keepConversationModel(_ key: SessionKey, pick: ModelPick, canSwitch: Bool = false) async -> ConversationModelKeep {
+        guard let api = api(key.group) else { return .failed }
         let before = session(key)?.modelPick
-        patchSession(key) { $0.modelPick = pick }
+        var next = pick
+        if before?.isPinned == true { next.pinned = true }
+        patchSession(key) { $0.modelPick = next }
         do {
             try await api.putConversationModel(machine: key.machineID, conversation: key.sessionID,
                                                 body: APIClient.ConversationModelBody(launcher: pick.launcher, model: pick.model,
                                                                                       effort: pick.effort, machineID: key.machineID,
                                                                                       runtime: pick.runtime, channel: pick.channel))
+            Haptics.success()
+            return .saved
+        } catch {
+            patchSession(key) { $0.modelPick = before }
+            let outcome = ConversationModelKeep.refused(error, canSwitch: canSwitch)
+            if outcome == .failed {
+                show(error)
+                Haptics.error()
+            }
+            return outcome
+        }
+    }
+
+    /// Pins or unpins a conversation's own model pick (`assistant_model_pick_pin`), sending `{"pinned"}` without
+    /// re-sending the model. Drawn optimistically and reverted if the hub refuses.
+    @discardableResult
+    func keepConversationModelPin(_ key: SessionKey, pinned: Bool) async -> Bool {
+        guard let api = api(key.group), let before = session(key)?.modelPick else { return false }
+        var next = before
+        next.pinned = pinned ? true : nil
+        patchSession(key) { $0.modelPick = next }
+        do {
+            try await api.putConversationModelPin(machine: key.machineID, conversation: key.sessionID, pinned: pinned)
             Haptics.success()
             return true
         } catch {
@@ -6911,6 +7398,11 @@ final class AppModel {
     /// keeps nothing and the app leaves the model row read-only.
     func keepsConversationModelPick(_ group: String) -> Bool {
         features(group).contains("assistant_model_pick")
+    }
+
+    /// Whether the connected hub lets a conversation's own model pick be pinned (`assistant_model_pick_pin`, #31884).
+    func pinsConversationModelPick(_ group: String) -> Bool {
+        features(group).contains("assistant_model_pick_pin")
     }
 
     /// Whether this hub remembers typed model IDs (`typed_models`), independently of conversation picks.
@@ -7080,10 +7572,10 @@ final class AppModel {
             try values.encode(machines, forKey: .machines)
             try values.encode(sessions.map { NativeSessionEnvelope(session: $0) }, forKey: .sessions)
             try values.encode(interactions, forKey: .interactions)
-            try values.encodeIfPresent(assistant, forKey: .assistant)
+            try values.encodeIfPresent(assistant?.strippingReadOnlyPinCapabilities(), forKey: .assistant)
             try values.encodeIfPresent(managers, forKey: .managers)
             try values.encodeIfPresent(defaultManager, forKey: .defaultManager)
-            try values.encodeIfPresent(picked, forKey: .picked)
+            try values.encodeIfPresent(picked?.strippingReadOnlyPinCapabilities(), forKey: .picked)
             try values.encodeIfPresent(pickedManager, forKey: .pickedManager)
         }
     }
@@ -7122,14 +7614,16 @@ final class AppModel {
             allMachines += snap.machines.map { var m = $0; m.group = g; return m }
             allSessions += snap.sessions.map { var s = $0; s.group = g; return s }
             allInteractions += snap.interactions.map { var i = $0; i.group = g; return i }
-            if let a = snap.assistant { assistantByGroup[g] = a }
+            if let a = snap.assistant { assistantByGroup[g] = a.strippingReadOnlyPinCapabilities() }
             // The roster and the current assistant's settings as they were: the pages start on the assistant picked
             // before, not on the default until the hub's roster is read again.
             if let managers = snap.managers, managerRosters[g] == nil {
                 managerRosters[g] = ManagerRoster(managers: managers, defaultID: snap.defaultManager)
                 rostersKept.insert(g)
             }
-            if let a = snap.picked, let m = snap.pickedManager { assistantByManager[Self.managerKey(g, m)] = a }
+            if let a = snap.picked, let m = snap.pickedManager {
+                assistantByManager[Self.managerKey(g, m)] = a.strippingReadOnlyPinCapabilities()
+            }
         }
         machines = allMachines
         sessionsByMachine = Dictionary(grouping: allSessions.filter { $0.deleted != true }, by: \.machineRef)
@@ -7190,6 +7684,10 @@ final class AppModel {
         healthReports = healthReports.filter { !gone.contains($0.key) }
         TodosV1.shared.forget(gone)
         TodoOutbox.forgetHubs(gone) // the To-dos list's writes on those hubs: never sent, and off the disk
+        #if os(iOS)
+        LarkMeetingJoinModel.shared.forget(groups: gone, in: stateFolder)
+        workoutReports.forgetGroups(gone, model: self)
+        #endif
         if let k = openChat, gone.contains(k.group) { openChat = nil }
         if let k = assistantCurrent, gone.contains(k.group) { assistantCurrent = nil }
         for g in gone {
@@ -7240,6 +7738,8 @@ final class AppModel {
         TodoStore.shared.reload()
         SavedPromptStore.shared.forget()
         #if os(iOS)
+        LarkMeetingJoinModel.shared.syncHubState()
+        workoutReports.handleHubChanged(model: self)
         refreshSavedPromptPlacements()
         #endif
         SavedPromptStore.shared.reload()
@@ -8025,6 +8525,7 @@ extension AppModel {
         // Every day's sync state reads the flag.
         if changed { RecordingDaySummaries.shared.refreshAll() }
         RecordingDaySync.shared.helloReceived(offered: offered)
+        RecordingDayAudioSync.shared.helloReceived()
     }
 }
 

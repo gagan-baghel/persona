@@ -1,11 +1,11 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/procinfo"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -233,7 +234,7 @@ func TestAgyTaskThatIsNotRunningIsNoCard(t *testing.T) {
 	})
 	t.Run("left by an earlier agy", func(t *testing.T) {
 		fx := newAgyInputFixture(t, agyTestSignIn)
-		started, ok := agyProcessStart(os.Getpid())
+		started, ok := procinfo.StartTime(os.Getpid())
 		if !ok {
 			t.Skip("this system does not tell when a process started")
 		}
@@ -340,7 +341,7 @@ func (fx *agyInputFixture) expireScans() {
 	fx.n.cx.input.mu.Lock()
 	defer fx.n.cx.input.mu.Unlock()
 	for k, sc := range fx.n.cx.input.scans {
-		sc.at = sc.at.Add(-agyInputScanKeep)
+		sc.SetAt(sc.At().Add(-agyInputScanKeep))
 		fx.n.cx.input.scans[k] = sc
 	}
 }
@@ -690,69 +691,6 @@ func TestReadAgyProcEnv(t *testing.T) {
 	}
 }
 
-func TestLoopbackAddress(t *testing.T) {
-	for addr, want := range map[string]bool{
-		"127.0.0.1:5387": true, "localhost:5387": true, "[::1]:5387": true, "127.0.0.2:80": true,
-		"192.0.2.10:5387": false, "ls.example.com:80": false, "127.0.0.1": false, "127.0.0.1:0": false, "localhost:x": false,
-	} {
-		if got := loopbackAddress(addr); got != want {
-			t.Errorf("loopbackAddress(%q) = %v, want %v", addr, got, want)
-		}
-	}
-}
-
-// A message file is read from its first bytes: a task's end from its sender and its first words, a restart notice
-// with its time; anything else says nothing.
-func TestReadAgyMessage(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, body string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	ended := write("e.json", `{"id":"e", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/task-52", "priority":"MESSAGE_PRIORITY_HIGH", "content":"Task id \"`+agyTestID+`/task-52\" finished with result:\nCommand exited with code 0.`+strings.Repeat("x", 8<<10)+`"}`)
-	if m, ok := readAgyMessage(ended, agyTestID); !ok || m.task != "task-52" || !m.restart.IsZero() {
-		t.Fatalf("end: %+v ok=%v", m, ok)
-	}
-	canceled := write("c1.json", `{"id":"c1", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/task-53", "priority":"MESSAGE_PRIORITY_HIGH", "content":"Task id \"`+agyTestID+`/task-53\" was canceled with result:\nTool execution was canceled\n"}`)
-	if m, ok := readAgyMessage(canceled, agyTestID); !ok || m.task != "task-53" || !m.restart.IsZero() {
-		t.Fatalf("canceled: %+v ok=%v", m, ok)
-	}
-	cancelled := write("c2.json", `{"id":"c2", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/task-54", "priority":"MESSAGE_PRIORITY_HIGH", "content":"Task id \"`+agyTestID+`/task-54\" was cancelled with result:\nTool execution was cancelled\n"}`)
-	if m, ok := readAgyMessage(cancelled, agyTestID); !ok || m.task != "task-54" || !m.restart.IsZero() {
-		t.Fatalf("cancelled: %+v ok=%v", m, ok)
-	}
-	for i, how := range []string{"failed", "was killed", "was stopped"} {
-		task := fmt.Sprintf("task-%d", 60+i)
-		p := write(task+".json", `{"id":"x", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/`+task+`", "content":"Task id \"`+agyTestID+`/`+task+`\" `+how+` with result:\nCommand exited with code 1."}`)
-		if m, ok := readAgyMessage(p, agyTestID); !ok || m.task != task {
-			t.Fatalf("%s: %+v ok=%v", how, m, ok)
-		}
-	}
-	restart := write("r.json", `{"id":"r", "recipient":"`+agyTestID+`", "sender":"system", "timestamp":"2026-11-24T06:15:30.537038Z", "content":"[Notice] All your subagents and background tasks have been stopped due to server restart."}`)
-	if m, ok := readAgyMessage(restart, agyTestID); !ok || m.task != "" || !m.restart.Equal(time.Date(2026, 11, 24, 6, 15, 30, 537038000, time.UTC)) {
-		t.Fatalf("restart: %+v ok=%v", m, ok)
-	}
-	user := write("u.json", `{"id":"u", "recipient":"`+agyTestID+`", "sender":"user", "content":"Task id is what?"}`)
-	other := write("o.json", `{"id":"o", "recipient":"`+agyTestID+`", "sender":"`+agyOtherTestID+`/task-1", "content":"Task id \"x\" finished"}`)
-	otherCanceled := write("oc.json", `{"id":"oc", "recipient":"`+agyTestID+`", "sender":"`+agyOtherTestID+`/task-2", "content":"Task id \"x\" was canceled with result:\nTool execution was canceled"}`)
-	stillRunning := write("s.json", `{"id":"s", "recipient":"`+agyTestID+`", "sender":"`+agyTestID+`/task-55", "content":"Task id \"`+agyTestID+`/task-55\" is still running:\nprevious step was canceled"}`)
-	for _, p := range []string{user, other, otherCanceled, stillRunning} {
-		if m, ok := readAgyMessage(p, agyTestID); !ok || m.task != "" || !m.restart.IsZero() {
-			t.Fatalf("%s: %+v ok=%v", p, m, ok)
-		}
-	}
-	empty := write("empty.json", "")
-	truncated := write("trunc.json", `{"id":"t","sender":"user"`)
-	for _, p := range []string{empty, truncated, filepath.Join(dir, "missing.json")} {
-		if _, ok := readAgyMessage(p, agyTestID); ok {
-			t.Fatalf("%s: expected ok=false", p)
-		}
-	}
-}
-
 func TestAgyInputMessagesRetriesIncompleteAndUnreadableFiles(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -827,71 +765,5 @@ func TestAgyInputMessagesRetriesIncompleteAndUnreadableFiles(t *testing.T) {
 	inputs.mu.Unlock()
 	if !cached {
 		t.Fatalf("settled.json should be cached in read map after complete read")
-	}
-}
-
-func TestAgyLinuxProcessStartAvoidsInt64Overflow(t *testing.T) {
-	boot := time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
-
-	if _, ok := agyLinuxProcessStart(boot, -1); ok {
-		t.Fatalf("negative ticks should fail")
-	}
-
-	for _, tc := range []struct {
-		name  string
-		ticks int64
-		want  time.Time
-	}{
-		{
-			name:  "zero_ticks",
-			ticks: 0,
-			want:  boot,
-		},
-		{
-			name:  "fractional_seconds",
-			ticks: 12345, // 123.45s
-			want:  boot.Add(123*time.Second + 450*time.Millisecond),
-		},
-		{
-			// Exceeds math.MaxInt64 / time.Second (9,223,372,036), which previously overflowed int64 nanoseconds.
-			name:  "over_1067_days_uptime",
-			ticks: 10_000_000_057, // 100,000,000.57s (~1,157.4 days)
-			want:  time.Unix(boot.Unix()+100_000_000, 570_000_000).UTC(),
-		},
-		{
-			name:  "ten_years_uptime",
-			ticks: 31_536_000_099, // 315,360,000.99s
-			want:  time.Unix(boot.Unix()+315_360_000, 990_000_000).UTC(),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := agyLinuxProcessStart(boot, tc.ticks)
-			if !ok {
-				t.Fatalf("agyLinuxProcessStart(%d) returned ok=false", tc.ticks)
-			}
-			if !got.Equal(tc.want) {
-				t.Fatalf("agyLinuxProcessStart(%d) = %v, want %v", tc.ticks, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestAgyInputShortReadAt(t *testing.T) {
-	const (
-		conv = "11111111-2222-4333-8444-555555555555"
-		task = "task-7"
-	)
-	step := fmt.Sprintf(`{"content":"task id: %s/%s\nTask Description: Run migrations\n"}`, conv, task)
-	if got := agyTaskCommandAt(bytes.NewReader([]byte(step)), int64(len(step)+32), conv, task); got != "Run migrations" {
-		t.Fatalf("agyTaskCommandAt(short ReadAt) = %q, want %q", got, "Run migrations")
-	}
-
-	logPath := filepath.Join(t.TempDir(), "task.log")
-	if err := os.WriteFile(logPath, []byte(agyTestSignIn), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	prompt, _, _, ok := agyLogPrompt(logPath, int64(len(agyTestSignIn)+32))
-	if !ok || prompt != "Enter the authorization code:" {
-		t.Fatalf("agyLogPrompt(short ReadAt) = (%q, ok=%v), want (%q, true)", prompt, ok, "Enter the authorization code:")
 	}
 }

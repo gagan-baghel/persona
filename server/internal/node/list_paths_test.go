@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -42,11 +43,11 @@ func TestListHomeAliasRefreshesAfterExpiry(t *testing.T) {
 		calls++
 		return realHome(path)
 	}
-	first, err := evalPathLinks(before)
+	first, err := localpath.EvalPathLinks(before)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := evalPathLinks(after)
+	second, err := localpath.EvalPathLinks(after)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,8 +419,8 @@ func TestListPassGuestDirCanFork(t *testing.T) {
 		}
 	}
 	// The clean walk stops at Alias. Only the resolved walk reaches First/Work.
-	for _, key := range []storedNameKey{{guestRoot, "Alias"}, {filepath.Dir(first), filepath.Base(first)}} {
-		if !pass.storedNames[key].exists {
+	for _, key := range []struct{ dir, part string }{{guestRoot, "Alias"}, {filepath.Dir(first), filepath.Base(first)}} {
+		if !pass.diskNames.Cached(key.dir, key.part) {
 			t.Errorf("list pass did not memoize %q in %q", key.part, key.dir)
 		}
 	}

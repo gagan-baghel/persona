@@ -302,3 +302,89 @@ func TestDirectionForTodoRejectsAmbiguousLeaderHistory(t *testing.T) {
 		t.Fatalf("ambiguous direction must leave the cwd fallback: %+v", got)
 	}
 }
+
+// A conversation put in a knowledge-base project hands its project down (#31854): todo_create without a project
+// inherits it, an explicit project still wins, the Tasks board's "By project" groups the to-do under it, and an
+// unbound conversation inherits nothing.
+func TestConversationProjectInheritedByTodoCreate(t *testing.T) {
+	projectStores(t, func(t *testing.T, e *todoEnv) {
+		if _, changed, err := e.s.archived.projects.Bind(t.Context(), convProjectHost{e.s}, "server", "conv1", "社区运营", titleByUser); err != nil || !changed {
+			t.Fatalf("bind: %v %v", changed, err)
+		}
+		if got := e.s.archived.projects.Project(t.Context(), e.s.store(), "conv1"); got != "社群运营" {
+			t.Fatalf("a merged project's name binds to the one it went into, got %q", got)
+		}
+
+		res, err := e.tool("todo_create", map[string]any{"title": "Draft the weekly post"})
+		if err != nil || !strings.Contains(res, "project 社群运营") {
+			t.Fatalf("inherited: %s %v", res, err)
+		}
+		res, err = e.tool("todo_create", map[string]any{"title": "Check the probe", "project": "诊断能力"})
+		if err != nil || !strings.Contains(res, "project 诊断能力") {
+			t.Fatalf("explicit project: %s %v", res, err)
+		}
+
+		list := readTodoBoardForTest(t, e)
+		if list.Board == nil {
+			t.Fatal("no board")
+		}
+		grouped := map[string]int{}
+		for _, g := range list.Board.ProjectGroups {
+			grouped[g.Project] += len(g.TodoIds)
+		}
+		if grouped["社群运营"] != 1 || grouped["诊断能力"] != 1 {
+			t.Fatalf("board project groups: %+v", list.Board.ProjectGroups)
+		}
+
+		if _, changed, err := e.s.archived.projects.Bind(t.Context(), convProjectHost{e.s}, "server", "conv1", "", titleByUser); err != nil || !changed {
+			t.Fatalf("unbind: %v %v", changed, err)
+		}
+		res, err = e.tool("todo_create", map[string]any{"title": "Water the plants"})
+		if err != nil || strings.Contains(res, "project ") {
+			t.Fatalf("an unbound conversation inherited a project: %s %v", res, err)
+		}
+	})
+}
+
+// conversation_tags_set binds and unbinds a conversation's project, alone or with its tags; conversations_list shows it.
+func TestConversationProjectTool(t *testing.T) {
+	e := projectEnv(t, nil)
+	e.f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	res, err := e.tool("conversation_tags_set", map[string]any{"id": "conv1", "project": "诊断能力"})
+	if err != nil || !strings.Contains(res, "project 诊断能力") {
+		t.Fatalf("bind: %s %v", res, err)
+	}
+	if res, err = e.tool("conversations_list", map[string]any{}); err != nil || !strings.Contains(res, "project: 诊断能力") {
+		t.Fatalf("list: %s %v", res, err)
+	}
+	if res, err = e.tool("conversation_tags_set", map[string]any{"id": "conv1", "tags": []string{"ops"}, "project": ""}); err != nil ||
+		!strings.Contains(res, "no project") || !strings.Contains(res, "ops") {
+		t.Fatalf("tags and unbind: %s %v", res, err)
+	}
+	if _, err = e.tool("conversation_tags_set", map[string]any{"id": "conv1"}); err == nil {
+		t.Fatal("neither tags nor project was accepted")
+	}
+}
+
+// A task_plan task that names no project goes in the planning conversation's project (#31854).
+func TestTaskPlanInheritsConversationProject(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeHub()
+		f.sessions["box"] = nil
+		f.ownModels = true
+		f.hello.KB = &KBSettings{}
+		s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}))
+		t.Cleanup(s.knowledge.End)
+		if _, err := kbEng(t, s).Apply(kb.KindProject, "诊断能力", kb.Update{Name: "诊断能力", Kind: "long"}); err != nil {
+			t.Fatal(err)
+		}
+		s.archived.projects.Install(map[string]string{"conv1": "诊断能力"})
+		if _, err := s.toolTaskPlan(context.Background(), "conv1", readonlyTaskArgs(t, readonlyTestTask(""))); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if todo := onlyTodo(s); todo.Project != "诊断能力" || todo.Origin != "conv1" {
+			t.Fatalf("task's todo = %+v", todo)
+		}
+	})
+}

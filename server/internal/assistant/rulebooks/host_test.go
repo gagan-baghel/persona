@@ -44,7 +44,7 @@ func (fakeHost) OwnerReader(context.Context, string, string) bool { return true 
 
 func (fakeHost) IsLeader(context.Context, string) bool { return false }
 
-func (fakeHost) DirectionProject(context.Context, string) string { return "" }
+func (fakeHost) DirectionProject(context.Context, string) (string, bool) { return "", false }
 
 func (fakeHost) EntriesReadAccess(string) (bool, bool) { return false, false }
 

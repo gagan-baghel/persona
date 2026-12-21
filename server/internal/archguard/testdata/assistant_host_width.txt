@@ -13,23 +13,27 @@
 #
 # python3 scripts/ci/lower_baselines.py --only assistant-host-width lowers the numbers and drops the line of an
 # interface that is gone. Nothing raises them, and nothing but a reviewed change adds a line.
-schedule              95   # embeds platform.Base, platform.Routes, platform.SessionLookup, platform.Request
+schedule              85   # embeds platform.Base, platform.Routes, platform.SessionLookup, platform.Request
 models                59   # embeds platform.Base, platform.Routes, platform.SessionLookup, platform.Request
 views                 52   # embeds platform.Base, platform.Routes, platform.SessionLookup
 knowledge             30   # embeds platform.Base
-topics                28   # embeds platform.Base, platform.Routes
+topics                27   # embeds platform.Base, platform.Routes
 webpublishadapt       27   # embeds nothing
 memorydream           25   # embeds platform.Base, platform.Routes
+agentswitch           22   # embeds nothing
 logicalhistory        22   # embeds platform.Base, platform.Routes
 convswitch            21   # embeds platform.Base, platform.Routes
+trackapi              20   # embeds nothing
+task/supervisionpolicy 20   # embeds nothing
 feed                  19   # embeds platform.Base
 approvaldurable       18   # embeds platform.Base
 autofresh             18   # embeds platform.Base
 externalsources       18   # embeds platform.Base, platform.Request
 urgentcall            17   # embeds platform.Base, platform.Routes
 sessionreview         16   # embeds platform.Base, platform.Routes
+machinehandoff        16   # embeds nothing
 availability          15   # embeds platform.Base, platform.Routes, platform.SessionLookup
-captures              15   # embeds platform.Routes
+captures              7    # embeds platform.Routes
 fleetlive             15   # embeds platform.Base
 rulebooks             15   # embeds platform.Base
 task/records          15   # embeds platform.Base
@@ -37,17 +41,25 @@ undelivered           15   # embeds platform.Base, platform.Routes
 platform.Base         16   # the shared base every component's Host embeds (internal/assistant/platform)
 secondopinionadapt    12   # embeds nothing
 platform.Store        14   # the assistant's durable state, the store interface the root once declared itself
+spaceclose            14   # embeds nothing
+autocompact           13   # embeds nothing
 secrets               13   # embeds platform.Base
 task/recovery         13   # embeds platform.Base
 task/workspace        13   # embeds platform.Base, platform.Routes
+entrysources          13   # embeds nothing
 agentnaming           12   # embeds platform.Base, platform.Routes, platform.SessionLookup
 larkagentmodel        12   # embeds platform.Base
 aside                 11   # embeds platform.Base, platform.Routes
-notifygate            11   # embeds platform.Base
+mcpdiscovery          11   # embeds nothing
+notifygate            10   # embeds platform.Base
 readiness             11   # embeds platform.Base, platform.Routes
 healthtell            10   # embeds platform.Base, platform.Routes
 durablehistory        9    # embeds platform.Base, platform.Routes
 pageroutine           9    # embeds platform.Base
+secretfill            9    # embeds platform.Base
+task/taskfiles        9    # embeds nothing
+infoaccess            9    # embeds nothing
+kbtools               8    # embeds nothing
 ownerwords/progress   8    # embeds triage.Host
 searchindex           8    # embeds platform.Base, platform.Routes
 suggestnext           8    # embeds platform.Base
@@ -59,7 +71,9 @@ missingreply          7    # embeds platform.Base, platform.SessionLookup
 spaceborrow           7    # embeds nothing
 spacereview           7    # embeds nothing
 skillimport           7    # embeds platform.Base
+entries               7    # embeds nothing
 attentionmode         6    # embeds platform.Routes
+nativearchive         6    # embeds nothing
 northstar             6    # embeds platform.Base, platform.Routes
 notifylog             6    # embeds platform.Base, platform.Routes
 ownerstyle            6    # embeds platform.Base, platform.Routes
@@ -68,10 +82,11 @@ authrelay             5    # embeds platform.Base
 convtags              5    # embeds nothing
 inboxtranslate        5    # embeds platform.Base, platform.Routes
 maincompact           5    # embeds nothing
+memoryread            5    # embeds nothing
 task/taskapp          5    # embeds platform.Base
 activityread          4    # embeds agentdays.Host
 commandgate           4    # embeds nothing
-entitylinks           4    # embeds platform.Base, platform.Routes
+entitylinks           3    # embeds platform.Base, platform.Routes
 inboxvisibility       4    # embeds platform.Base
 launcherlist          4    # embeds nothing
 ownerwords/source     4    # embeds platform.Base
@@ -79,6 +94,7 @@ ownerwords/triage     4    # embeds platform.Base
 promisecheck          4    # embeds nothing
 todo/categories       4    # embeds platform.Base, platform.Routes
 workouts              4    # embeds platform.Base, platform.Routes
+agentprefs            3    # embeds platform.Base, platform.Routes
 appointments          3    # embeds nothing
 attachments           3    # embeds platform.Base
 botmuxowner           3    # embeds platform.Base, platform.Routes
@@ -104,3 +120,4 @@ questionreads         1    # embeds platform.Base, platform.Routes
 askround              0    # embeds platform.Base
 savedplaces           0    # embeds platform.Base, platform.Routes
 settings              0    # embeds labsHost, tierHost, toolHost, approvalHost
+matter/truth          1    # embeds nothing

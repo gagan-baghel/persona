@@ -14,7 +14,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -33,9 +32,6 @@ type Host interface {
 	// and conversation lists decide it: an assistant conversation by its own categories, another session by the space
 	// it works in.
 	HidesSession(ctx context.Context, c proto.Session) bool
-	// Models is the assistant's models. The graph is read and written under their configuration's lock
-	// (LockModels), the one the settings tool's model entries hold too.
-	Models() *models.Component
 	// TodoWriter says whether r may change the graph: a full device, or an extension's token (the hub relays an
 	// extension's request only to the routes its granted scopes open).
 	TodoWriter(r *http.Request) bool

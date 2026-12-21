@@ -22,6 +22,7 @@ import { shortPath } from "../../lib/format";
 import { removeStoredValue, storedValue, storeValue } from "../../lib/compatibility";
 import { ACTIVE_WINDOWS, activeWindow, splitByActivity, windowStart, type ActiveWindow } from "../../lib/session-activity";
 import { useHeldOrder } from "../../lib/sidebar-engaged";
+import { useSidebarTimeSort, useStabilizedTimeOrder } from "../../lib/sidebar-time-sort";
 import { useFolded } from "../../lib/use-folded";
 import { nestUnderParents, type StableRowOrder } from "../../lib/side-sessions";
 import { sameValue } from "../../lib/stable-lines";
@@ -119,11 +120,11 @@ export interface PagedGrouping<T> {
 /** The complete list's quick filters on the paged list (`sessions_quick_filters`, #6662), in place of its state chips:
  *  what the chosen chip selects, what every read leaves out (hidden botmux), and the chips, drawn from the counts of
  *  the list without the chip (one read for every chip's number). The caller keeps the choice, the complete list's. */
-export interface PagedQuickFilters { select: ListFilters; exclude: ListFilters; bar: (counts: FilterCounts | undefined) => ReactNode; onCounts?: (counts: FilterCounts | undefined) => void; hideAgentIntroducedUnread?: boolean; onAgentIntroducedUnread?: (count: number | undefined) => void }
+export interface PagedQuickFilters { select: ListFilters; exclude: ListFilters; bar: (counts: FilterCounts | undefined) => ReactNode; onCounts?: (counts: FilterCounts | undefined) => void; hideAgentIntroducedUnread?: boolean; selectiveOnly?: boolean; onAgentIntroducedUnread?: (count: number | undefined) => void }
 
 const NONE: ListFilters = {};
 /** The keys a chip selects by: the scope its numbers are counted in leaves them out. */
-const CHIP_KEYS = ["state", "waiting", "pane_source", "agent_introduced"] as const;
+const CHIP_KEYS = ["state", "waiting", "pane_source", "agent_introduced", "background_unread"] as const;
 
 // The chosen "Active within" window, kept per list on this browser.
 const windowKey = (personal: boolean) => personal ? "persona.personalActiveWindow" : "persona.agentActiveWindow";
@@ -317,9 +318,45 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   // "Sort Agents by recent activity": the computers' and spaces' sections by their newest session, as far as the root's
   // newest page tells (the hub reads no group's time); the ones it has none of keep their order after them, and the
   // sessions on no space stay last. Its to-dos, projects and states keep their own orders there too.
+  const timeSort = useSidebarTimeSort();
   const byUpdate = Boolean(grouping?.byUpdate) && (dimension === "machine" || dimension === "group");
+  const rowTimeSort = grouping?.byUpdate && activeAt ? timeSort : "off";
+  const groupTimeSort = byUpdate && activeAt && placeOf ? timeSort : "off";
+  const stabilizeRows = rowTimeSort !== "off";
+  const stabilizeGroups = groupTimeSort !== "off";
+  const groupLatestAt = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!stabilizeGroups || !countedGroups || !placeOf || !activeAt) return map;
+    const rows = rootPage.rows.map((row) => ({ place: placeOf(row), ms: activeAt(row) }));
+    for (const g of countedGroups) {
+      if (g.rest) {
+        map.set(g.key, -1);
+        continue;
+      }
+      let latest = 0;
+      for (const row of rows) {
+        if (holdsPlace(g, dimension as GroupDimension, row.place) && row.ms > latest) latest = row.ms;
+      }
+      map.set(g.key, latest);
+    }
+    return map;
+  }, [stabilizeGroups, countedGroups, placeOf, activeAt, rootPage.rows, dimension]);
+  const stabilizedGroups = useStabilizedTimeOrder(
+    countedGroups ?? [],
+    (g) => g.key,
+    (g) => (g.rest ? 0 : (groupLatestAt.get(g.key) ?? 0)),
+    {
+      mode: groupTimeSort,
+      frozen: Boolean(grouping?.hold),
+    },
+  );
   const rankedGroups = useMemo(() => {
     if (!byUpdate || !countedGroups || !placeOf) return countedGroups;
+    if (stabilizeGroups) {
+      const rest = stabilizedGroups.filter((g) => g.rest);
+      const regular = stabilizedGroups.filter((g) => !g.rest);
+      return [...regular, ...rest];
+    }
     const places = rootPage.rows.map(placeOf);
     const rank = (g: SessionGroup) => {
       if (g.rest) return places.length + 1;
@@ -327,8 +364,8 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
       return at < 0 ? places.length : at;
     };
     return countedGroups.map((g) => ({ g, at: rank(g) })).sort((a, b) => a.at - b.at).map(({ g }) => g);
-  }, [byUpdate, countedGroups, placeOf, rootPage.rows, dimension]);
-  const heldGroups = useHeldOrder(rankedGroups ?? [], (g) => g.key, Boolean(grouping?.hold) && byUpdate);
+  }, [byUpdate, countedGroups, placeOf, stabilizeGroups, stabilizedGroups, rootPage.rows, dimension]);
+  const heldGroups = useHeldOrder(rankedGroups ?? [], (g) => g.key, Boolean(grouping?.hold) && byUpdate && !stabilizeGroups);
   const allGroups = rankedGroups ? (heldGroups as SessionGroup[]) : rankedGroups;
   // Merge any held seen rows' sections once before byComputer grouping and the empty-state check so switching
   // groupings or remounting never strands rows or hides the empty-state fallback (#12585, #19618).
@@ -386,8 +423,19 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
     () => excludeIdentities?.size ? page.rows.filter((row) => !excludeIdentities.has(identity(row))) : page.rows,
     [page.rows, excludeIdentities, identity],
   );
-  // held still while someone uses the sidebar under the activity order: a row updates in place, it does not move
-  const pageRows = useHeldOrder(visibleRows, identity, Boolean(grouping?.hold)) as T[];
+  // held still while someone uses the sidebar under the activity order: a row updates in place, it does not move.
+  // When opt-in stabilized time sorting is enabled under byUpdate, bucket & refresh cadence layer on top of hover hold.
+  const stabilizedVisibleRows = useStabilizedTimeOrder(
+    visibleRows,
+    identity,
+    (row) => activeAt?.(row) ?? 0,
+    {
+      mode: rowTimeSort,
+      frozen: Boolean(grouping?.hold),
+    },
+  );
+  const heldVisibleRows = useHeldOrder(visibleRows, identity, Boolean(grouping?.hold) && !stabilizeRows) as T[];
+  const pageRows = (stabilizeRows ? stabilizedVisibleRows : heldVisibleRows) as T[];
   const visiblePageTotal = Math.max(0, page.total - (page.rows.length - visibleRows.length));
   // Activity totals need their own newest-first transport groups: structural presentation can put an unrelated older
   // row between a recent side session and its parent, which must not end the transport's recent prefix (#11801).
@@ -492,18 +540,20 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   }, [list, getScrollElement, sections, hasMore, page.loadingMore, page.error, margin, totalSize]);
 
   const hideAgentIntroducedUnread = Boolean(quick?.hideAgentIntroducedUnread);
-  const adjusted = useMemo(() => (shownCounts ? boundedCounts(shownCounts, false, hideAgentIntroducedUnread) : undefined), [shownCounts, hideAgentIntroducedUnread]);
+  const selectiveOnly = Boolean(quick?.selectiveOnly);
+  const adjusted = useMemo(() => (shownCounts ? boundedCounts(shownCounts, false, hideAgentIntroducedUnread, selectiveOnly) : undefined), [shownCounts, hideAgentIntroducedUnread, selectiveOnly]);
+  const agentIntroducedUnread = shownCounts ? (selectiveOnly ? (shownCounts.background_unread ?? 0) : (shownCounts.agent_introduced_unread ?? 0)) : undefined;
   const stateTotals: Record<string, number> = adjusted ? { ...shownCounts!.state, needs_you: adjusted.needs, working: adjusted.working + adjusted.waiting, unread: adjusted.unread } : shownCounts?.state ?? {};
   // the quick filters' numbers, as the complete list counts them: Working without the ones waiting in the background,
   // and agents waiting only on supervisor-held cards counted Working instead of Needs you (lib/sessions.ts boundedCounts)
   const quickCounts = useMemo((): FilterCounts | undefined => adjusted ? {
     needs: adjusted.needs, unread: adjusted.unread, working: adjusted.working, bg_waiting: adjusted.waiting,
     feishu: shownCounts!.pane_source?.feishu ?? 0, terminal: shownCounts!.pane_source?.terminal ?? 0,
-  } : undefined, [shownCounts, adjusted]);
+    agent_introduced_unread: agentIntroducedUnread,
+  } : undefined, [shownCounts, adjusted, agentIntroducedUnread]);
   const onQuickCounts = quick?.onCounts;
   useEffect(() => { onQuickCounts?.(quickCounts); }, [onQuickCounts, quickCounts]);
   const onAgentIntroducedUnread = quick?.onAgentIntroducedUnread;
-  const agentIntroducedUnread = shownCounts ? (shownCounts.agent_introduced_unread ?? 0) : undefined;
   useEffect(() => { onAgentIntroducedUnread?.(agentIntroducedUnread); }, [onAgentIntroducedUnread, agentIntroducedUnread]);
   // the fixed group order: the menu lists a bounded number of them, and the picked one whatever its place
   const groups = useMemo(() => {
@@ -542,8 +592,8 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   };
   const chooseGroup = (key: string) => setPicked(key ? groups.find((g) => g.key === key) ?? null : null);
   // an open section reads the collection as the list above it does
-  const source: GroupedSource<T> = useMemo(() => ({ path, identity, compare, removeIdentity, event, summary: summaryMode, roots: rootsMode, crossMachineHierarchy: crossMachineMode, parentOf, rowOrder, excludeIdentities, hold: Boolean(grouping?.hold), noteRows }),
-    [path, identity, compare, removeIdentity, event, summaryMode, rootsMode, crossMachineMode, parentOf, rowOrder, excludeIdentities, grouping?.hold, noteRows]);
+  const source: GroupedSource<T> = useMemo(() => ({ path, identity, compare, removeIdentity, event, summary: summaryMode, roots: rootsMode, crossMachineHierarchy: crossMachineMode, parentOf, rowOrder, excludeIdentities, hold: Boolean(grouping?.hold), byUpdate: Boolean(grouping?.byUpdate), activeAt, noteRows }),
+    [path, identity, compare, removeIdentity, event, summaryMode, rootsMode, crossMachineMode, parentOf, rowOrder, excludeIdentities, grouping?.hold, grouping?.byUpdate, activeAt, noteRows]);
   const openRow = sections && isOpen && placeOf ? (rootPage.rows.find(isOpen) ?? openSession) : undefined;
   const autoMore = useRef(0);
   useEffect(() => {

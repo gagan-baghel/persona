@@ -52,7 +52,7 @@ export function SidebarFullscreenButton({ placementId, variant = "icon" }: { pla
 
   const labeled = variant === "icon-label";
   return (
-    // ui-placement-ok: renders the projected sidebar fullscreen action
+    // renders the projected sidebar fullscreen action
     <button
       type="button"
       data-sidebar-fullscreen-btn
@@ -79,7 +79,7 @@ function SidebarThemeLoaded({ mod, placementId }: { mod: typeof import("./theme"
   const label = t(theme === "light" ? "sidebar.theme_light" : theme === "dark" ? "sidebar.theme_dark" : "sidebar.theme_system");
   const title = `${t("sidebar.appearance")}: ${label}`;
   return (
-    // ui-placement-ok: renders the projected sidebar theme quick action
+    // renders the projected sidebar theme quick action
     <button type="button" data-sidebar-theme-btn data-ui-placement={placementId} data-ui-variant="icon-label" aria-label={title} title={title} onClick={() => toggleThemeMod(mod, theme)} className={cx(SIDEBAR_HEADER_BTN, "text-ink-2", SIDEBAR_HEADER_LABELED)}>
       <Icon name={theme === "light" ? "sun" : theme === "dark" ? "moon" : "monitor"} size={14} stroke={1.8} className="shrink-0" />
       <span data-sidebar-header-label className="max-w-16 truncate @max-[200px]:hidden">{label}</span>
@@ -98,7 +98,7 @@ export function SidebarThemeButton({ placementId }: { placementId: string }) {
   if (mod) return <SidebarThemeLoaded mod={mod} placementId={placementId} />;
   const label = t("sidebar.appearance");
   return (
-    // ui-placement-ok: renders the projected sidebar theme quick action
+    // renders the projected sidebar theme quick action
     <button type="button" data-sidebar-theme-btn data-ui-placement={placementId} data-ui-variant="icon-label" aria-label={label} title={label} onClick={() => void import("./theme").then((m) => { setMod(m); toggleThemeMod(m, m.themePreference()); })} className={cx(SIDEBAR_HEADER_BTN, "text-ink-2", SIDEBAR_HEADER_LABELED)}>
       <Icon name="monitor" size={14} stroke={1.8} className="shrink-0" />
       <span data-sidebar-header-label className="max-w-16 truncate @max-[200px]:hidden">{label}</span>

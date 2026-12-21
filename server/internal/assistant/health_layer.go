@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 
 	"github.com/nwverse/persona/sdk/go/wire"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -36,8 +36,8 @@ import (
 
 // healthRoutes makes the module's layer, unless the build has no module or the modules row switches it off (the port
 // asks the switch, moduleswitch, as every provider seam does), and registers its routes in the core's order.
-func (s *Service) healthRoutes() {
-	if l, ok := healthhost.New(s.moduleSwitch, healthHost{s}); ok {
+func (s *Service) healthRoutes(catalogDir string) {
+	if l, ok := healthhost.New(s.moduleSwitch, healthHost{s: s, catalogDir: catalogDir}); ok {
 		s.healthMod = l
 		l.Routes(s.handle)
 	}
@@ -106,9 +106,13 @@ func withHealth(caps []string, svc *Service) []string {
 }
 
 // healthHost is the core as the Health module reaches it (healthhost.Host).
-type healthHost struct{ s *Service }
+type healthHost struct {
+	s          *Service
+	catalogDir string // Options.HealthCatalogDir; the module reads it once, when it is made (health.New)
+}
 
 func (h healthHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
+func (h healthHost) CatalogDirectory() string        { return h.catalogDir }
 
 func (h healthHost) Settings() healthhost.Settings {
 	if st := h.s.store(); st != nil {
@@ -170,7 +174,7 @@ func (s *Service) healthStrengthAtlasView(v Settings) *bool {
 	if !s.healthOn() {
 		return nil
 	}
-	on := settings.BoolOn(v.HealthStrengthAtlas)
+	on := v.on(featurechannel.FeatureHealthStrengthAtlas())
 	return &on
 }
 
@@ -180,12 +184,10 @@ func (s *Service) healthStrengthAtlasChanged(ctx context.Context) {
 	}
 }
 
-func (h healthHost) CatalogDirectory() string { return h.s.healthCatalogDir }
-
 func (h healthHost) RunCtx() context.Context { return h.s.runCtx() }
 
 func (h healthHost) StrengthAtlasEnabled(ctx context.Context) bool {
-	return settings.BoolOn(h.s.settings(ctx).HealthStrengthAtlas)
+	return h.s.settings(ctx).on(featurechannel.FeatureHealthStrengthAtlas())
 }
 
 func (h healthHost) StrengthStore() healthhost.StrengthStore {
@@ -204,7 +206,7 @@ func (h healthHost) CardShown(ctx context.Context, c assistantwire.StrengthCard)
 		h.s.logf("Health card: %v", err)
 		return
 	}
-	h.s.broadcastFeedItem(ctx, c.Conversation, FeedItem{ID: c.FeedID, Conversation: c.Conversation, At: c.At, Kind: views.FeedView, Ref: c.ID, Body: body})
+	h.s.broadcastFeedItem(ctx, c.Conversation, FeedItem{ID: c.FeedID, Conversation: c.Conversation, At: c.At, Kind: assistantwire.FeedView, Ref: c.ID, Body: body})
 }
 func (h healthHost) CardChanged(ctx context.Context, c assistantwire.StrengthCard) {
 	if c.CreatedAt.IsZero() {

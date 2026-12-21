@@ -137,9 +137,25 @@ describe("an address that is no page (web usability audit item 42)", () => {
   it("leaves every page's own address alone", () => {
     expect(parse("/")).toEqual({ name: "persona" });
     expect(parse("/overview")).toEqual({ name: "home" });
+    expect(parse("/notifications/record")).toEqual({ name: "inbox", view: "history", focus: "record" });
+    expect(parse("/plugin/example/page")).toEqual(parse("/extension/example/page"));
+    for (const [path, name] of [
+      ["/s/m/session", "session"], ["/t/m/space/slot", "tab"], ["/requests/request", "request"],
+      ["/lark-oauth", "lark-oauth"], ["/review-center", "review-center"], ["/tracks/new", "track-new"],
+      ["/starred", "starred"], ["/published", "published"], ["/artifacts/sign-in", "artifact-sign-in"],
+      ["/file", "file-open"], ["/space/m/work", "space"], ["/shell", "shell"], ["/compare/pair", "compare"],
+      ["/split", "split"], ["/extension/example/page", "extension"], ["/tasks", "tasks"],
+    ]) expect(parse(path).name, path).toBe(name);
     for (const path of ["/inbox", "/inbox/nope", "/messages", "/messages/oc_1", "/kb", "/kb/x/y", "/todos", "/settings", "/machines", "/machines/nope", "/a", "/a/nope", "/agents", "/agents/archived", "/history", ...(HEALTH ? ["/health"] : []), "/routines", "/assistant", "/terminal", "/subscriptions", "/workspace-board", "/plugin/x/y", "/persona/new", "/authorize-browser"]) {
       expect(parse(path).name, path).not.toBe("not-found");
     }
+  });
+
+  it("parses and serializes task report routes (#32747)", () => {
+    const route = parse("/report/t1/rpt_abc123", "manager=assistant");
+    expect(route).toEqual({ name: "report", todoId: "t1", reportId: "rpt_abc123", manager: "assistant" });
+    expect(routePath(route)).toBe("/report/t1/rpt_abc123?manager=assistant");
+    expect(parse("/report/t1/rpt_x")).toEqual({ name: "report", todoId: "t1", reportId: "rpt_x" });
   });
 
   it("parses authorize-browser from path or hash fragment (#19490)", async () => {

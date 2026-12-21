@@ -9,7 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/node/readonlyguard"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -38,61 +38,15 @@ func hookSettings(bin, dir string, assistant bool) map[string]any {
 }
 
 func hookSettingsForOS(goos, bin, dir string, assistant bool) map[string]any {
-	cmd := shellQuote(bin) + " hook"
-	if dir != "" {
-		cmd = rootAssign(dir, shellQuote) + cmd
-	}
-	hook := func(timeout int) map[string]any { return claudeNodeHook(goos, bin, dir, cmd, timeout) }
-	blocking := func(matcher string) map[string]any {
-		h := hook(86400)
-		return map[string]any{"matcher": matcher, "hooks": []any{h}}
-	}
-	notify := map[string]any{"hooks": []any{hook(10)}}
-	permission := hook(86400)
-	if args, ok := permission["args"].([]string); ok {
-		permission["args"] = append(args, nodeclient.ResultContextFlag)
-	} else {
-		permission["command"] = cmd + " " + nodeclient.ResultContextFlag
-	}
-	// Route every Bash call and mutating built-ins through PreToolUse for readonly pre-execution enforcement (Y1).
-	pre := []any{blocking("AskUserQuestion"), blocking("Bash"), blocking(readonlyguard.ToolMatcher)}
-	if goos == "darwin" {
-		quick := func(matcher, command string) map[string]any {
-			h := hook(60)
-			h["command"] = command
-			return map[string]any{"matcher": matcher, "hooks": []any{h}}
-		}
-		pre = append(pre, quick(cuaMCPMatcher, cmd))
-	}
-	settings := map[string]any{"hooks": map[string]any{
-		"PreToolUse":         pre,
-		"PostToolUse":        []any{notify},
-		"PostToolUseFailure": []any{notify},
-		"PermissionRequest":  []any{map[string]any{"matcher": "*", "hooks": []any{permission}}},
-		"Elicitation":        []any{blocking("*")},
-		"Notification":       []any{notify},
-		"Stop":               []any{notify},
-		"UserPromptSubmit":   []any{notify},
-		"SessionStart":       []any{notify},
-	}}
-	if goos == "windows" {
-		settings["env"] = map[string]any{claudePowerShellToolEnv: "1"}
-		settings["defaultShell"] = "powershell"
-	}
-	return settings
+	return secgate.HookSettingsForOS(goos, bin, dir, secgate.HookCmd(bin, dir, "hook", shellQuote, rootAssign), nodeclient.HomeFlag, nodeclient.ResultContextFlag, cuaMCPMatcher, claudePowerShellToolEnv)
 }
 
 func claudeNodeHook(goos, bin, dir, command string, timeout int) map[string]any {
-	h := map[string]any{"type": "command", "command": command, "timeout": timeout}
-	if goos == "windows" {
-		// Native hook argv keeps Git Bash from consuming the quotes around Windows paths.
-		args := []string{"hook"}
-		if dir != "" {
-			args = append(args, nodeclient.HomeFlag, dir)
-		}
-		h["command"], h["args"] = bin, args
-	}
-	return h
+	return secgate.ClaudeNodeHook(goos, bin, dir, command, nodeclient.HomeFlag, timeout)
+}
+
+func readonlyPreToolEntry(goos, bin, dir string) map[string]any {
+	return secgate.ReadonlyPreToolEntry(goos, bin, dir, secgate.HookCmd(bin, dir, "hook "+nodeclient.DispatchReadonlyFlag, shellQuote, rootAssign), nodeclient.HomeFlag, nodeclient.DispatchReadonlyFlag)
 }
 
 // displayHooks is the MessageDisplay hook of the Agents Persona starts, the live replies plugin's (hooksplugin.go,
@@ -225,4 +179,12 @@ func writeGeneratedFiles(dir string, files []generatedFile) error {
 	// The skills the agents Persona starts load, by version (agentplugin.go): the current one is written beside the
 	// previous, which sessions started before keep using.
 	return assistantskills.WritePlugin(filepath.Join(dir, agentPluginGroup))
+}
+
+// writeClaudeConfig writes the files the sessions Persona starts load (hooks, MCP, skills; generatedFiles).
+// The shared mcp.json follows the connection's current hub-capability snapshot: until the authenticated hub's
+// features arrive (and for an old hub that does not announce persona_contracts_v1) it keeps the dual legacy
+// registration, exactly as agentAllowedToolsWith reads the same snapshot for the Agent --allowedTools list.
+func (n *Node) writeClaudeConfig() error {
+	return writeGeneratedConfig(n.dir, n.bin, !n.hubSupportsPersonaContracts())
 }

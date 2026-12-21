@@ -5,7 +5,8 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -44,9 +45,9 @@ func TestNeedsLiveImageHydration(t *testing.T) {
 		codexSID   = "codex-11111111-2222-4333-8444-555555555555"
 	)
 
-	bound := func(t *testing.T, it proto.Item) conversationlog.Item {
+	bound := func(t *testing.T, it proto.Item) logwire.Item {
 		t.Helper()
-		row, err := conversationlog.Bound(it)
+		row, err := logread.Bound(it)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,9 +64,9 @@ func TestNeedsLiveImageHydration(t *testing.T) {
 
 	overflowImg := bound(t, proto.Item{
 		ID: "step-2#media0", Seq: 2, Role: "user", Kind: proto.KindImage,
-		Image: &proto.Image{Mime: "image/png", Data: strings.Repeat("a", conversationlog.MaxItemBytes)},
+		Image: &proto.Image{Mime: "image/png", Data: strings.Repeat("a", logwire.MaxItemBytes)},
 	})
-	if overflowImg.Complete || overflowImg.SourceBytes <= conversationlog.MaxItemBytes {
+	if overflowImg.Complete || overflowImg.SourceBytes <= logwire.MaxItemBytes {
 		t.Fatalf("precondition: overflow image row must exceed MaxItemBytes: complete=%v bytes=%d", overflowImg.Complete, overflowImg.SourceBytes)
 	}
 
@@ -109,25 +110,25 @@ func TestNeedsLiveImageHydration(t *testing.T) {
 		name       string
 		sid        string
 		lazyImages bool
-		row        conversationlog.Item
+		row        logwire.Item
 		maxBytes   int
 		want       bool
 	}{
-		{"agy cli lazy image without lazy_images hits postgres", agyCLI, false, lazyImg, conversationlog.MaxItemBytes, false},
-		{"agy desktop lazy image without lazy_images hits postgres", agyDesktop, false, lazyImg, conversationlog.MaxItemBytes, false},
-		{"agy remote lazy image without lazy_images hits postgres", agyRemote, false, lazyImg, conversationlog.MaxItemBytes, false},
-		{"claude lazy image without lazy_images bypasses postgres", claudeSID, false, lazyImg, conversationlog.MaxItemBytes, true},
-		{"codex lazy image without lazy_images bypasses postgres", codexSID, false, lazyImg, conversationlog.MaxItemBytes, true},
-		{"claude lazy image with lazy_images=true hits postgres", claudeSID, true, lazyImg, conversationlog.MaxItemBytes, false},
-		{"agy overflow skeleton image bypasses postgres", agyCLI, false, overflowImg, conversationlog.MaxItemBytes, true},
-		{"agy image with FullSize>0 bypasses postgres", agyCLI, false, truncatedImg, conversationlog.MaxItemBytes, true},
-		{"agy image with Fold!=nil bypasses postgres", agyCLI, false, foldedImg, conversationlog.MaxItemBytes, true},
-		{"agy non-image kind carrying lazy image bypasses postgres", agyCLI, false, textWithLazyImg, conversationlog.MaxItemBytes, true},
-		{"agy non-lazy empty image bypasses postgres", agyCLI, false, nonLazyEmptyImg, conversationlog.MaxItemBytes, true},
-		{"agy complete inline image hits postgres", agyCLI, false, completeInlineImg, conversationlog.MaxItemBytes, false},
-		{"agy incomplete row with non-empty image data bypasses postgres", agyCLI, false, lazyWithDataImg, conversationlog.MaxItemBytes, true},
+		{"agy cli lazy image without lazy_images hits postgres", agyCLI, false, lazyImg, logwire.MaxItemBytes, false},
+		{"agy desktop lazy image without lazy_images hits postgres", agyDesktop, false, lazyImg, logwire.MaxItemBytes, false},
+		{"agy remote lazy image without lazy_images hits postgres", agyRemote, false, lazyImg, logwire.MaxItemBytes, false},
+		{"claude lazy image without lazy_images bypasses postgres", claudeSID, false, lazyImg, logwire.MaxItemBytes, true},
+		{"codex lazy image without lazy_images bypasses postgres", codexSID, false, lazyImg, logwire.MaxItemBytes, true},
+		{"claude lazy image with lazy_images=true hits postgres", claudeSID, true, lazyImg, logwire.MaxItemBytes, false},
+		{"agy overflow skeleton image bypasses postgres", agyCLI, false, overflowImg, logwire.MaxItemBytes, true},
+		{"agy image with FullSize>0 bypasses postgres", agyCLI, false, truncatedImg, logwire.MaxItemBytes, true},
+		{"agy image with Fold!=nil bypasses postgres", agyCLI, false, foldedImg, logwire.MaxItemBytes, true},
+		{"agy non-image kind carrying lazy image bypasses postgres", agyCLI, false, textWithLazyImg, logwire.MaxItemBytes, true},
+		{"agy non-lazy empty image bypasses postgres", agyCLI, false, nonLazyEmptyImg, logwire.MaxItemBytes, true},
+		{"agy complete inline image hits postgres", agyCLI, false, completeInlineImg, logwire.MaxItemBytes, false},
+		{"agy incomplete row with non-empty image data bypasses postgres", agyCLI, false, lazyWithDataImg, logwire.MaxItemBytes, true},
 		{"agy fail-closed when maxItemBytes<=0", agyCLI, false, lazyImg, 0, true},
-		{"non-image incomplete row does not trigger image hydration bailout", agyCLI, false, incompleteNonImg, conversationlog.MaxItemBytes, false},
+		{"non-image incomplete row does not trigger image hydration bailout", agyCLI, false, incompleteNonImg, logwire.MaxItemBytes, false},
 	}
 
 	for _, tc := range cases {
@@ -140,7 +141,7 @@ func TestNeedsLiveImageHydration(t *testing.T) {
 	}
 
 	for _, badSourceBytes := range []int{0, -1} {
-		if !histguard.NeedsLiveImageHydration(agyCLI, false, false, badSourceBytes, conversationlog.MaxItemBytes, lazyImg.Item) {
+		if !histguard.NeedsLiveImageHydration(agyCLI, false, false, badSourceBytes, logwire.MaxItemBytes, lazyImg.Item) {
 			t.Fatalf("NeedsLiveImageHydration with sourceBytes=%d must fail closed to true", badSourceBytes)
 		}
 	}

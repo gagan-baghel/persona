@@ -1,6 +1,7 @@
 // Sharing uses a separate bounded transport: never put capability responses in application breadcrumbs or receipts.
+import { CLIENT_HTTP_HEADERS } from "../lib/early-contract";
 import { BASE } from "../lib/base";
-import { credentialOwner, getToken } from "../lib/api";
+import { credentialOwner, getToken, isAppTooOld, isCompatCode, noteClientCompatRefusal } from "../lib/api";
 import { currentLanguage } from "../i18n";
 import { uuid } from "../lib/format";
 import type { Acknowledgement, Catalog, CreatePolicy, MessagePage, OwnershipClaimResult, Preview, ShareMetadata, ShareTargetKind, SharingSite, UpdatePolicy } from "./types";
@@ -18,6 +19,7 @@ export class SharesClient {
   dispose() { this.controller.abort(); }
   valid() { return !this.controller.signal.aborted && this.owner === credentialOwner() && this.token === getToken() && this.current(); }
   private async request<T>(path: string, method = "GET", json?: unknown, hub = false): Promise<T> {
+    if (isAppTooOld()) throw new ShareError("app_too_old", 409);
     if ((!hub && !this.manager) || !this.valid()) throw new ShareError("scope_changed");
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -28,7 +30,7 @@ export class SharesClient {
       if (body && new TextEncoder().encode(body).length > 64 * 1024) throw new ShareError("request_limit");
       const res = await fetch(`${BASE}/api/v1${path}`, {
         method, body, signal: controller.signal, credentials: "omit", cache: "no-store", redirect: "error",
-        headers: { Authorization: `Bearer ${this.token}`, ...(hub ? {} : { "X-Persona-Manager": this.manager }), "Accept-Language": currentLanguage(), "Content-Type": "application/json", Accept: "application/json" },
+        headers: { ...CLIENT_HTTP_HEADERS, Authorization: `Bearer ${this.token}`, ...(hub ? {} : { "X-Persona-Manager": this.manager }), "Accept-Language": currentLanguage(), "Content-Type": "application/json", Accept: "application/json" },
       });
       if (!this.valid()) throw new ShareError("scope_changed");
       if (!res.headers.get("Content-Type")?.includes("application/json")) throw new ShareError("invalid_response", res.status);
@@ -47,7 +49,12 @@ export class SharesClient {
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
       let data: Record<string, unknown>;
       try { data = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new ShareError("invalid_response"); }
-      if (!res.ok) throw new ShareError(typeof data.code === "string" ? data.code : "request_failed", res.status);
+      if (!res.ok) {
+        if (res.status === 409 && isCompatCode(data.code)) {
+          noteClientCompatRefusal(data.code, typeof data.error === "string" ? data.error : "");
+        }
+        throw new ShareError(typeof data.code === "string" ? data.code : "request_failed", res.status);
+      }
       return data as T;
     } catch (e) {
       if (e instanceof ShareError) throw e;

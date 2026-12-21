@@ -1,4 +1,4 @@
-// The header every side panel draws (views/SidePanel.tsx). Kept out of SidePanel, which loads the panels, so a panel
+// The header every side panel draws (views/shell/overlays/SidePanel.tsx). Kept out of SidePanel, which loads the panels, so a panel
 // never imports the module that imports it.
 import { t } from "../i18n";
 import { useSidePanelHeader } from "../lib/panel";
@@ -15,6 +15,9 @@ export interface PanelHeaderTitleButton {
   buttonRef?: React.Ref<HTMLButtonElement>;
 }
 
+/** A panel title's words: the slim bar's title and, beside a Persona chat, the workspace's Agent picker (#30419). */
+export const PANEL_TITLE_TEXT = "text-[13.5px] leading-tight font-semibold text-ink";
+
 /** Shared title + subtitle slot for PanelHeader and BackHeader; renders a quiet interactive trigger when `titleButton` is provided. */
 export function PanelHeaderTitle({
   title,
@@ -28,7 +31,7 @@ export function PanelHeaderTitle({
   const content = (
     <>
       <span className="flex max-w-full min-w-0 items-center gap-1">
-        <span className="min-w-0 truncate text-[13.5px] leading-tight font-semibold text-ink">{title}</span>
+        <span className={cx("min-w-0 truncate", PANEL_TITLE_TEXT)}>{title}</span>
         {titleButton && (
           <Icon
             name="chevron"
@@ -91,8 +94,19 @@ export function PanelHeader({
   onBack?: () => void;
   onClose: () => void;
 }) {
-  const { back: contextBack, expandButton } = useSidePanelHeader();
+  const { back: contextBack, expandButton, compact, picker } = useSidePanelHeader();
   const back = onBack ?? contextBack;
+  // under the workspace's tabs (#30419): the tab names the panel and holds ⤢ and ×, so a 40px bar keeps Back, one line
+  // (what the panel shows: its subtitle, else its title; a title that opens a menu stays; beside a Persona chat, the picker
+  // of the Agent the tabs show) and the panel's own actions
+  if (compact) return (
+    <header data-panel-header="compact" className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3">
+      {back && <IconButton icon="arrowLeft" label={t("sidepanel.back")} onClick={back} />}
+      {leading}
+      {picker ?? <PanelHeaderTitle title={subtitle && !titleButton ? subtitle : title} titleButton={titleButton} />}
+      {actions}
+    </header>
+  );
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3">
       {back && <IconButton icon="arrowLeft" label={t("sidepanel.back")} onClick={back} />}

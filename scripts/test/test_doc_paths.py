@@ -77,6 +77,7 @@ GENERATED = {
     "android/spacepro/build/outputs/apk/release/spacepro-release-unsigned.apk",
     "android/local.properties",  # each machine's own SDK location (sdk.dir), git-ignored
     "web/dist",
+    "web/node_modules/typescript",  # installed by npm ci in web/, git-ignored
     "web/public/pake/THIRD_PARTY_NOTICES.txt",  # written by web/scripts/build-pake.mjs (THIRD_PARTY_NOTICES.md)
     "apple/Persona.xcodeproj",  # the kept compatibility symlink to the generated Persona.xcodeproj
 }
@@ -149,7 +150,7 @@ def nested_instructions(root=None):
     """The tracked CLAUDE.md files below the repository root (apple/CLAUDE.md), as paths from the root."""
     root = ROOT if root is None else Path(root)
     listed = subprocess.run(["git", "ls-files", "-z", "--", "*/CLAUDE.md"], cwd=root, check=True,
-                            capture_output=True, text=True).stdout
+                            capture_output=True, encoding="utf-8").stdout
     return sorted(name for name in listed.split("\0") if name and (root / name).is_file())
 
 
@@ -158,7 +159,7 @@ def agent_instructions(root=None):
     (#22564): Agents read them before acting, so a path they quote must exist like one in CLAUDE.md."""
     root = ROOT if root is None else Path(root)
     listed = subprocess.run(["git", "ls-files", "-z", "--", ".claude/agents/*.md", ".claude/skills/*/SKILL.md"], cwd=root,
-                            check=True, capture_output=True, text=True).stdout
+                            check=True, capture_output=True, encoding="utf-8").stdout
     return sorted(name for name in listed.split("\0") if name and (root / name).is_file())
 
 
@@ -180,7 +181,7 @@ def doc_files():
 def module_docs():
     # Tracked files only, so build output and node_modules under these directories are never scanned.
     listed = subprocess.run(["git", "ls-files", "-z", "--", *(f"{d}/*.md" for d in MODULE_DOC_DIRS)],
-                            cwd=ROOT, check=True, capture_output=True, text=True).stdout
+                            cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout
     return sorted(ROOT / name for name in listed.split("\0") if name)
 
 
@@ -229,7 +230,7 @@ def link_targets(text):
 def missing_links(doc):
     """Return doc:line: target for every relative link whose file is not on disk."""
     found = []
-    for number, path in link_targets(doc.read_text(errors="ignore")):
+    for number, path in link_targets(doc.read_text(encoding="utf-8", errors="ignore")):
         resolved = ROOT / path.lstrip("/") if path.startswith("/") else doc.parent / path
         if not resolved.exists():
             found.append(f"{doc.relative_to(ROOT).as_posix()}:{number}: {path}")
@@ -525,7 +526,7 @@ def generated_screenshot(path):
     pattern = (r'(?m)^\s*private\s+fun\s+out\(\)(?:\s*:\s*File)?\s*=\s*'
                r'File\(\s*System\.getProperty\("persona\.shots"\)\s*\?:\s*"'
                + re.escape(output) + r'"\s*\)')
-    return re.search(pattern, source.read_text()) is not None
+    return re.search(pattern, source.read_text(encoding="utf-8")) is not None
 
 
 def exists(path):
@@ -572,9 +573,9 @@ class DocPathTests(unittest.TestCase):
                 source = root / producer
                 source.parent.mkdir(parents=True)
                 source.write_text(f'// private fun out() = File(System.getProperty("persona.shots") ?: "{output}")\n'
-                                  'private fun out() = File(System.getProperty("persona.shots") ?: "build/other-shots")\n')
+                                  'private fun out() = File(System.getProperty("persona.shots") ?: "build/other-shots")\n', encoding="utf-8")
                 self.assertFalse(exists(path))
-                source.write_text(f'private fun out() = File(System.getProperty("persona.shots") ?: "{output}")\n')
+                source.write_text(f'private fun out() = File(System.getProperty("persona.shots") ?: "{output}")\n', encoding="utf-8")
                 self.assertTrue(exists(path))
                 source.unlink()
                 self.assertFalse(exists(path))
@@ -605,9 +606,9 @@ class DocPathTests(unittest.TestCase):
             root = Path(directory)
             with patch(__name__ + ".ROOT", root):
                 (root / "server/internal/devices").mkdir(parents=True)
-                (root / "server/internal/devices/tailcat_e2e_test.go").write_text("package devices\n")
+                (root / "server/internal/devices/tailcat_e2e_test.go").write_text("package devices\n", encoding="utf-8")
                 (root / "internal/hub").mkdir(parents=True)
-                (root / "internal/hub/tailcat_e2e_test.go").write_text("package hub\n")
+                (root / "internal/hub/tailcat_e2e_test.go").write_text("package hub\n", encoding="utf-8")
                 self.assertTrue(exists("internal/devices/tailcat_e2e_test.go"))
                 # Only server/ counts: a file at the repository root or a moved file does not satisfy the doc.
                 self.assertFalse(exists("internal/hub/tailcat_e2e_test.go"))
@@ -616,7 +617,7 @@ class DocPathTests(unittest.TestCase):
     def test_quoted_repository_paths_exist(self):
         missing = []
         for doc in doc_files():
-            for number, line in enumerate(doc.read_text(errors="ignore").splitlines(), 1):
+            for number, line in enumerate(doc.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
                 if "github.com/" in line:  # a path inside another project, quoted with its source
                     continue
                 missing += [f"{doc.relative_to(ROOT).as_posix()}:{number}: {path}" for path in quoted_paths(line)
@@ -632,10 +633,10 @@ class DocPathTests(unittest.TestCase):
             root = Path(directory)
             with patch(__name__ + ".ROOT", root):
                 (root / "spec/fixtures/wire").mkdir(parents=True)
-                (root / "spec/fixtures/wire/inbox.json").write_text("{}\n")
+                (root / "spec/fixtures/wire/inbox.json").write_text("{}\n", encoding="utf-8")
                 (root / "docs/protocol").mkdir(parents=True)
-                (root / "docs/protocol/protocol.md").write_text("# protocol\n")
-                (root / "spec/fixtures/wire/foo(1).md").write_text("# foo\n")
+                (root / "docs/protocol/protocol.md").write_text("# protocol\n", encoding="utf-8")
+                (root / "spec/fixtures/wire/foo(1).md").write_text("# foo\n", encoding="utf-8")
                 doc = root / "spec/fixtures/wire/README.md"
                 doc.write_text("\n".join([
                     "| [inbox.json](inbox.json) | [lark.json](lark.json) |",
@@ -653,7 +654,7 @@ class DocPathTests(unittest.TestCase):
                     "[inside the longer fence](long-missing.md)",
                     "````",
                     "[after the long fence](long-after-missing.md)",
-                ]) + "\n")
+                ]) + "\n", encoding="utf-8")
                 self.assertEqual(["spec/fixtures/wire/README.md:1: lark.json",
                                   "spec/fixtures/wire/README.md:2: ../../../docs/gone.md",
                                   "spec/fixtures/wire/README.md:5: bar(2).md",
@@ -662,7 +663,7 @@ class DocPathTests(unittest.TestCase):
 
     def test_tables_are_not_split_by_blank_lines(self):
         split = [f"{doc.relative_to(ROOT).as_posix()}:{number}" for doc in doc_files()
-                 for number in split_tables(doc.read_text(errors="ignore"))]
+                 for number in split_tables(doc.read_text(encoding="utf-8", errors="ignore"))]
         self.assertEqual([], split, "a blank line ends a table, so these rows render as plain text; remove the blank "
                                     "line, or give the rows a header and delimiter row of their own")
 
@@ -703,7 +704,7 @@ class DocPathTests(unittest.TestCase):
                          "docs/lessons/testing.md", "docs/archive/apple/old.md"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("# Guide\n")
+                path.write_text("# Guide\n", encoding="utf-8")
             with patch(__name__ + ".ROOT", root):
                 self.assertEqual(["docs/README.md", "docs/apple/ios.md", "docs/lessons/testing.md",
                                   "docs/server/hub/update.md"],
@@ -728,14 +729,14 @@ class DocPathTests(unittest.TestCase):
             # The index moved to docs/README.md: one doc per line under area subheadings, up to the next H2.
             (root / "docs/README.md").write_text("# Documentation\n\n## Docs index\n\n### Start\n\n"
                                                  "- `docs/README.md` navigation\n  - `docs/b.md` nested\n\n"
-                                                 "## Keeping this tree small\n\n- `docs/a.md` is not an entry here\n")
-            (root / "CLAUDE.md").write_text("# Rules\n\n## Docs index\n\nEvery doc is listed in `docs/README.md`.\n")
+                                                 "## Keeping this tree small\n\n- `docs/a.md` is not an entry here\n", encoding="utf-8")
+            (root / "CLAUDE.md").write_text("# Rules\n\n## Docs index\n\nEvery doc is listed in `docs/README.md`.\n", encoding="utf-8")
             self.assertEqual({"CLAUDE.md": [], "docs/README.md": ["- `docs/README.md` navigation",
                                                                  "  - `docs/b.md` nested"]}, docs_index(root))
             self.assertEqual(["docs/a.md"], unindexed_docs(root))
-            (root / "CLAUDE.md").write_text("# Rules\n\n## Layout\n\n- `docs/a.md`\n")
+            (root / "CLAUDE.md").write_text("# Rules\n\n## Layout\n\n- `docs/a.md`\n", encoding="utf-8")
             self.assertEqual(["docs/README.md"], list(docs_index(root)))
-            (root / "docs/README.md").write_text("# Documentation\n")
+            (root / "docs/README.md").write_text("# Documentation\n", encoding="utf-8")
             self.assertEqual({}, docs_index(root))
             self.assertEqual(["docs/README.md", "docs/a.md", "docs/b.md"], unindexed_docs(root))
 
@@ -746,7 +747,7 @@ class DocPathTests(unittest.TestCase):
                               "android/CLAUDE.md": "# Android\n", "apple/notes.md": "# Notes\n"})
             git_repository(root)
             (root / "server").mkdir()
-            (root / "server/CLAUDE.md").write_text("# Untracked\n")
+            (root / "server/CLAUDE.md").write_text("# Untracked\n", encoding="utf-8")
             with patch(__name__ + ".ROOT", root):
                 self.assertEqual(["android/CLAUDE.md", "apple/CLAUDE.md"], nested_instructions())
                 checked = [doc.relative_to(root).as_posix() for doc in doc_files()]
@@ -765,7 +766,7 @@ class DocPathTests(unittest.TestCase):
                 checked = [doc.relative_to(root).as_posix() for doc in doc_files()]
                 self.assertEqual(["CLAUDE.md", ".claude/agents/ui.md", ".claude/skills/ui/SKILL.md"], checked)
                 skill = root / ".claude/skills/ui/SKILL.md"
-                self.assertEqual(["docs/missing.md"], [p for p in quoted_paths(skill.read_text()) if not exists(p)])
+                self.assertEqual(["docs/missing.md"], [p for p in quoted_paths(skill.read_text(encoding="utf-8")) if not exists(p)])
                 # A path from the skill's own directory counts there, and only for files under .claude/.
                 write_tree(root, {".claude/skills/ui/scripts/check.py": "", "docs/scripts/check.py": ""})
                 self.assertTrue(skill_relative(skill, "scripts/check.py"))
@@ -791,7 +792,7 @@ class DocPathTests(unittest.TestCase):
             })
             git_repository(root)
             (root / "server").mkdir()
-            (root / "server/CLAUDE.md").write_text("<!-- moved-from: CLAUDE.md -->\n")
+            (root / "server/CLAUDE.md").write_text("<!-- moved-from: CLAUDE.md -->\n", encoding="utf-8")
             moves = DocMoves.read(root)
             # Prose, code blocks, archived records, other Markdown and untracked CLAUDE.md files take no sections.
             self.assertEqual(["docs/part.md", "docs/later.md"], moves.split_from("docs/big.md"))
@@ -929,7 +930,7 @@ class DocPathTests(unittest.TestCase):
 
     def test_archive_records_are_in_the_archive_table(self):
         archive = ROOT / "docs/archive"
-        rows = "\n".join(line for line in (archive / "README.md").read_text().splitlines() if line.startswith("|"))
+        rows = "\n".join(line for line in (archive / "README.md").read_text(encoding="utf-8").splitlines() if line.startswith("|"))
         records = sorted(p.relative_to(archive).as_posix() for p in archive.rglob("*.md") if p.name != "README.md")
         missing = [record for record in records if f"`{record}`" not in rows]
         self.assertEqual([], missing, "add these records to the table in docs/archive/README.md")

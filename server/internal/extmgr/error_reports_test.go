@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	pserve "github.com/nwverse/persona/server/internal/extension/serve"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 // serveErrorsExtensionForTest takes error reports and writes each delivery as a line of JSON to ERRORS_OUT.
@@ -118,6 +119,12 @@ func TestErrorReports(t *testing.T) {
 		{ID: "h1", Source: "hub", Kind: "log", Level: "error", Time: "2026-11-06T09:00:01Z", Message: "inbox: round failed: dial tcp 198.51.100.20:443: timeout"},
 		{ID: "h2", Source: "web", Kind: "log", Level: "error", Time: "2026-11-06T09:00:01Z", Message: "the hub cannot speak for an app"}}})
 	h.Event(extwire.EventErrorReports, hub)
+	node, _ := json.Marshal(map[string][]wire.ErrorReport{"reports": {
+		{ID: "n1", Source: "node", Kind: "log", Level: "error", Time: "2026-11-06T09:00:02Z", Message: "node: tmux on studio-mini failed: exit status 1"},
+		{ID: "n2", Source: "web", Kind: "log", Level: "error", Time: "2026-11-06T09:00:02Z", Message: "a node cannot speak for an app"}}})
+	if !h.NodeEvent("box1", nodeproto.EventErrorReports, node) {
+		t.Fatal("the manager does not take a node's error reports itself")
+	}
 
 	var got []wire.ErrorReportsDeliver
 	waitLong(t, "the deliveries", func() bool {
@@ -126,14 +133,14 @@ func TestErrorReports(t *testing.T) {
 		for _, d := range got {
 			n += len(d.Reports)
 		}
-		return n >= 3 // r1 to both contributions, h1 to all
+		return n >= 4 // r1 to both contributions, h1 and n1 to all
 	})
 	byContribution := map[string][]wire.ErrorReport{}
 	for _, d := range got {
 		byContribution[d.Contribution] = append(byContribution[d.Contribution], d.Reports...)
 	}
-	if len(byContribution["all"]) != 2 || len(byContribution["apps"]) != 1 || byContribution["apps"][0].ID != "r1" {
-		t.Fatalf("each contribution its sources; the hub may not say it is an app: %+v", byContribution)
+	if len(byContribution["all"]) != 3 || len(byContribution["apps"]) != 1 || byContribution["apps"][0].ID != "r1" {
+		t.Fatalf("each contribution its sources; neither the hub nor a node may say it is an app: %+v", byContribution)
 	}
 	var r wire.ErrorReport
 	for _, x := range byContribution["all"] {
@@ -154,6 +161,9 @@ func TestErrorReports(t *testing.T) {
 	for _, x := range byContribution["all"] {
 		if x.ID == "h1" && (strings.Contains(x.Message, "198.51.100") || x.Source != "hub") {
 			t.Fatalf("the hub's report, scrubbed: %+v", x)
+		}
+		if x.ID == "n1" && (strings.Contains(x.Message, "studio-mini") || x.Source != "node") {
+			t.Fatalf("the node's report, scrubbed: %+v", x)
 		}
 	}
 }

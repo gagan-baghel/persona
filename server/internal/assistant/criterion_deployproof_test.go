@@ -69,7 +69,7 @@ func TestCriterionDeployProofUsesCommitContainment(t *testing.T) {
 	}
 }
 
-func TestCriterionUnchangedDeploymentObservationRefreshesOnlyMatchingHead(t *testing.T) {
+func TestCriterionUnchangedDeploymentObservationWaitsForHeartbeat(t *testing.T) {
 	s, _, task := newSupervisedService(t)
 	ctx := context.Background()
 	const other = "dddddddddddddddddddddddddddddddddddddddd"
@@ -103,7 +103,7 @@ func TestCriterionUnchangedDeploymentObservationRefreshesOnlyMatchingHead(t *tes
 		t.Fatal(err)
 	}
 
-	wantServed := map[string]string{mergeSHA: observations[0].ObservedAt, other: repeated.ObservedAt}
+	wantServed := map[string]string{mergeSHA: observations[0].ObservedAt, other: observations[1].ObservedAt}
 	for _, row := range todoNow(s, task.ID).criterionObservations {
 		if row.ObservedAt != wantServed[row.HeadOid] {
 			t.Fatalf("served observation for %s has time %s, want %s", row.HeadOid, row.ObservedAt, wantServed[row.HeadOid])

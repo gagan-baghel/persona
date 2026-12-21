@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +11,9 @@ import unittest
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "test"))
+import fake_exe  # noqa: E402
+import file_modes  # noqa: E402
 spec = importlib.util.spec_from_file_location("traffic_report", HERE / "hub_traffic_report.py")
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
@@ -31,6 +35,23 @@ class TrafficReportTests(unittest.TestCase):
         self.assertEqual(data["unknown_platform_requests"], 0)
         self.assertEqual(list(report.rows(events, end, report.timestamp("2026-01-03T00:00:00Z"))), [])
 
+    def test_harmony_requests_stay_separate_from_unknown_platforms(self):
+        start, end = report.timestamp("2026-01-01T00:00:00Z"), report.timestamp("2026-01-02T00:00:00Z")
+        identity, other = "0123456789abcdef", "fedcba9876543210"
+        events = [
+            json.dumps({"MESSAGE": f"traffic minute=2026-01-01T01:00:00Z identity={device} platform={platform} "
+                        "source=app platform_basis=client-header source_basis=source-header route=unmatched "
+                        f"event=http action=started count={count} body_bytes=0 max_body_bytes=0 elapsed_ms=0"})
+            for device, platform, count in ((identity, "harmony", 7), (other, "android", 3), (other, "private", 2))
+        ]
+        totals, target = report.aggregate(report.rows(events, start, end), identity)
+        for scope, expected in ((totals, {"android": 3, "harmony": 7, "unknown": 2}), (target, {"harmony": 7})):
+            data = scope.report()
+            self.assertEqual({row["platform"]: row["count"] for row in data["hourly"]}, expected)
+            self.assertEqual(data["unknown_platform_requests"], expected.get("unknown", 0))
+            for value in (identity, other, "private"):
+                self.assertNotIn(value, json.dumps(data))
+
     def test_journal_skips_valid_json_that_is_not_a_record(self):
         start = report.timestamp("2026-01-01T00:00:00Z")
         end = report.timestamp("2026-01-02T00:00:00Z")
@@ -41,6 +62,13 @@ class TrafficReportTests(unittest.TestCase):
         totals, _ = report.aggregate(report.rows(lines, start, end))
         data = totals.report()
         self.assertEqual([(row["count"], row["body_bytes"]) for row in data["hourly"]], [(8, 16)])
+
+    def test_live_journal_deadline_interrupts_an_unfinished_line(self):
+        start = report.timestamp("2026-01-01T00:00:00Z")
+        end = report.timestamp("2026-01-02T00:00:00Z")
+        command = [sys.executable, "-c", "import threading; print('{', end='', flush=True); threading.Event().wait(5)"]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            report.aggregate_journal(command, start, end, None, timeout=0.3)
 
     def test_connection_overlap_and_redaction(self):
         start, end = report.timestamp("2026-01-01T00:00:00Z"), report.timestamp("2026-01-02T00:00:00Z")
@@ -118,12 +146,53 @@ class TrafficReportTests(unittest.TestCase):
         self.assertIn("disconnected_at IS NULL OR disconnected_at >= '2026-01-02T00:00:00Z'", sql)
         self.assertEqual(run.call_args.kwargs["timeout"], 30)
 
+    def empty_export(self, root):
+        (root / "journal.jsonl").write_text("")
+        (root / "connections.json").write_text("[]")
+        return [str(HERE / "hub_traffic_report.py"), "--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z",
+                "--journal-file", str(root / "journal.jsonl"), "--connections-file", str(root / "connections.json"),
+                "--output", str(root / "out.json")]
+
+    def test_failed_write_leaves_the_output_available_for_retry(self):
+        def fail_after_prefix(data, stream, **kwargs):
+            stream.write("{")
+            raise OSError("write failed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(sys, "argv", self.empty_export(root)):
+                inputs = set(root.iterdir())
+                with patch.object(report.json, "dump", fail_after_prefix), self.assertRaisesRegex(OSError, "write failed"):
+                    report.main()
+                self.assertEqual(set(root.iterdir()), inputs)
+                with patch("builtins.print"):
+                    report.main()
+                output = root / "out.json"
+                self.assertEqual(set(root.iterdir()), inputs | {output})
+                self.assertTrue(json.loads(output.read_text())["full_day"])
+                file_modes.assert_mode(self, output, 0o600)
+
+    def test_concurrent_report_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "out.json"
+            dump = json.dump
+
+            def publish_during_write(data, stream, **kwargs):
+                output.write_text("other report")
+                dump(data, stream, **kwargs)
+
+            with patch.object(sys, "argv", self.empty_export(root)):
+                inputs = set(root.iterdir())
+                with patch.object(report.json, "dump", publish_during_write), self.assertRaises(FileExistsError):
+                    report.main()
+                self.assertEqual(output.read_text(), "other report")
+                self.assertEqual(set(root.iterdir()), inputs | {output})
+
     def test_cli_and_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "journal.jsonl").write_text("")
-            (root / "connections.json").write_text("[]")
-            command = [sys.executable, "-I", str(HERE / "hub_traffic_report.py"), "--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z", "--journal-file", str(root / "journal.jsonl"), "--connections-file", str(root / "connections.json"), "--output", str(root / "out.json")]
+            command = [sys.executable, "-I", *self.empty_export(root)]
             run = subprocess.run(command, text=True, capture_output=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertTrue(json.loads((root / "out.json").read_text())["full_day"])
@@ -163,6 +232,25 @@ class TrafficReportTests(unittest.TestCase):
                 self.assertEqual((row["count"], row["body_bytes"], row["max_body_bytes"], totals["untagged_bucket_rows"]),
                                  expected)
                 self.assertEqual(totals["unknown_platform_requests"], expected[0])
+
+            # Exercise the same bytes through the live command, including the broken line.
+            fake_exe.write(root / "journalctl", '#!/bin/sh\ncat "$JOURNAL"\nexit "$STATUS"\n', mode=0o700)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], JOURNAL=str(root / "journal.jsonl"))
+            index = command.index("--journal-file")
+            command[index:index + 2] = ["--unit", "test.service"]
+            for status in ("0", "7"):
+                with self.subTest(status=status):
+                    destination = root / f"live-{status}.json"
+                    command[-1] = str(destination)
+                    run = subprocess.run(command, env=dict(env, STATUS=status), text=True, capture_output=True, timeout=10)
+                    self.assertNotIn(identity, run.stdout + run.stderr)
+                    if status == "0":
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        self.assertEqual(destination.read_text(), output)
+                    else:
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertIn("VERDICT: FAILED", run.stderr)
+                        self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":

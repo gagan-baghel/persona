@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"iter"
 	"net/http"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -121,8 +123,16 @@ func (h settingsHost) FleetAutonomyDevicePref(ctx context.Context, call assistan
 func (h settingsHost) ManagerSettings(ctx context.Context) iter.Seq[assistantwire.Setting] {
 	return func(yield func(assistantwire.Setting) bool) {
 		lang := h.Lang(ctx)
+		v, readable := h.s.settingsLastGood(ctx)
 		for _, s := range h.s.managedOwnSettings(ctx) {
-			if !yield(settings.LocalizeAgentKnowledgeSetting(s.Setting, lang)) {
+			entry := settings.LocalizeAgentKnowledgeSetting(s.Setting, lang)
+			if s.catalogValue != nil {
+				entry.Title = s.cardTitle(lang)
+				if readable {
+					entry.Value = s.catalogValue(v)
+				}
+			}
+			if !yield(entry) {
 				return
 			}
 		}
@@ -211,4 +221,30 @@ func (h settingsHost) ComputerTierLaunchers(ctx context.Context, refresh bool) [
 
 func (h settingsHost) TierPermissionModes(ctx context.Context, launcher string) []string {
 	return h.s.models().PermissionModesForLauncher(ctx, "", launcher, nil)
+}
+
+func (s *Service) turnResumeHost() turnresume.Host {
+	return turnresume.NewHost(s,
+		turnresume.WithReadOnlyPhysical(func(ctx context.Context, m, method string, p any) (json.RawMessage, error) {
+			return s.logicalPhysical(readOnlyPhysical(ctx), m, method, p)
+		}),
+		turnresume.WithSameMachine(s.physicalSameMachine),
+		turnresume.WithPhysicalLogicalConversation(s.physicalLogicalConversation),
+		turnresume.WithHistorySession(s.historySession),
+		turnresume.WithIsAssistantRow(s.isAssistantRow),
+		turnresume.WithAdoptOrdinary(s.adoptLogicalSwitchSource),
+		turnresume.WithLogicalChanged(s.logicalHistory().LogicalChanged),
+		turnresume.WithMainRoute(s.mainRouteForResume),
+		turnresume.WithDefaultLauncher(s.assistantDefaultLauncher),
+		turnresume.WithLauncherAgent(func(ctx context.Context, m, l string) string { return s.models().LauncherAgent(ctx, m, l) }),
+	)
+}
+
+func (s *Service) mainRouteForResume(ctx context.Context) (string, string) {
+	c := s.settings(ctx)
+	return c.Main, c.mainRouteMachine()
+}
+
+func (s *Service) turnResumeComponent() *turnresume.Component {
+	return turnresume.New(s.turnResumeHost())
 }

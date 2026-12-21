@@ -10,9 +10,12 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "scripts/deploy/deploy.sh"
-BASH = shutil.which("bash") or "/bin/bash"
+BASH = host_bash.bash_path() or "/bin/bash"
 DEPLOY_TIMEOUT = 120
 
 
@@ -192,6 +195,84 @@ class InstallProgramHardeningTests(unittest.TestCase):
                         self.assertEqual(prev.read_text(encoding="utf-8"), "#!/bin/sh\necho rollback\n")
 
 
+class CheckHubUpgradeClientCompatTests(unittest.TestCase):
+    """check_hub_upgrade passes the client-compat override through and explains a client_compat_warning block."""
+
+    def setUp(self):
+        self.source = DEPLOY.read_text(encoding="utf-8")
+        self.guard = (
+            "hub_program_recovery_guard="
+            + self.source.split("hub_program_recovery_guard=", 1)[1].split("\n# Run the candidate", 1)[0]
+            + "\n"
+        )
+        self.check = extract_function(self.source, "check_hub_upgrade")
+
+    def _run(self, tmp, verdict, code, allow=False, env_extra=None):
+        root = Path(tmp)
+        work = root / "server"
+        work.mkdir()
+        scripts = root / "scripts"
+        scripts.symlink_to(ROOT / "scripts", target_is_directory=True)
+        state = root / "state"
+        state.mkdir()
+        trace = root / "args.log"
+        candidate = root / "personad-candidate"
+        candidate.write_text(
+            f"#!/bin/sh\n"
+            f"printf '%s\\n' \"$*\" >> {shlex.quote(str(trace))}\n"
+            f"printf '%s\\n' {shlex.quote(verdict)}\n"
+            f"exit {code}\n",
+            encoding="utf-8",
+        )
+        candidate.chmod(0o755)
+        script = (
+            "set -eu\n"
+            "is_here() { return 0; }\n"
+            f"PERSONA_HOME={shlex.quote(str(state))}\n"
+            + ("allow_client_incompat=1\n" if allow else "allow_client_incompat=0\n")
+            + self.guard
+            + self.check
+            + f"check_hub_upgrade hub {shlex.quote(str(candidate))}\n"
+        )
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(root),
+            "PERSONA_HOME": str(state),
+            "TMPDIR": str(root),
+        }
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(
+            [BASH, "--noprofile", "--norc", "-c", script],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ), trace
+
+    def test_warning_blocks_without_flag_and_points_at_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, trace = self._run(tmp, "client_compat_warning", 1)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("client_compat_warning", result.stdout)
+            self.assertIn("--allow-client-incompat", result.stderr)
+            self.assertIn("PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1", result.stderr)
+            self.assertEqual(trace.read_text().splitlines(), ["upgrade check"])
+
+    def test_override_forwards_flag_and_allows_direct_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, trace = self._run(tmp, "direct_start", 0, allow=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(trace.read_text().splitlines(), ["upgrade check --allow-client-incompat"])
+
+    def test_other_verdicts_are_not_misreported_as_client_compat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _ = self._run(tmp, "unknown", 1)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("registered devices run apps too old", result.stderr)
+
+
 class LocalHubDeployTests(unittest.TestCase):
     """When is_here \"$HUB\" is true, deploy.sh runs all hub steps locally without invoking ssh."""
 
@@ -238,17 +319,26 @@ class LocalHubDeployTests(unittest.TestCase):
         fixture_binary = (
             "#!/bin/sh\n"
             f"printf 'bin:%s %s\\n' \"$(basename \"$0\")\" \"$*\" >> {shlex.quote(str(self.calls))}\n"
-            "if [ \"$1 $2\" = \"hub publish-packages\" ]; then mkdir -p \"$PERSONA_HOME/bin/nodes\" && cp \"$3\"/* \"$PERSONA_HOME/bin/nodes/\"; exit 0; fi\n"
+            'if [ "$1 $2" = "hub publish-packages" ]; then\n'
+            '  set -e\n'
+            '  nodes="$PERSONA_HOME/bin/nodes"\n'
+            '  mkdir -p "$nodes"\n'
+            '  cp "$3"/* "$nodes/"\n'
+            """  python3 -c 'import json,os,sys; print(json.dumps(os.listdir(sys.argv[1])))' "$3" > "$nodes/package-manifest.json"\n"""
+            '  exit 0\n'
+            'fi\n'
             "printf 'fixture-binary\\n'\n"
         )
         executable(
             self.commands / "go",
             f"#!{sys.executable}\n"
             f"BINARY = {fixture_binary!r}\n"
-            "import pathlib, sys\n"
+            "import os, pathlib, sys\n"
+            "if sys.argv[1] == 'env': print({'GOHOSTOS': 'linux', 'GOHOSTARCH': 'amd64'}[sys.argv[2]]); sys.exit(0)\n"
             "if sys.argv[1] == 'generate': sys.exit(0)\n"
             "if sys.argv[1] == 'build':\n"
             "    p = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+            f"    with open({str(self.calls)!r}, 'a') as log: print('build:', os.environ['GOOS'], os.environ['GOARCH'], p.name, file=log)\n"
             "    p.parent.mkdir(parents=True, exist_ok=True)\n"
             "    p.write_text(BINARY)\n"
             "    p.chmod(0o755)\n"
@@ -322,6 +412,89 @@ class LocalHubDeployTests(unittest.TestCase):
             "PERSONA_OPERATION_DEPLOY_LOCKED": "1",
         }
 
+    def deploy_platforms(self, *args, status=0, extra=()):
+        config = Path(self.env["PERSONA_CONFIG"])
+        data = json.loads(config.read_text())
+        data["machines"][0].update(os="linux", arch="amd64")
+        data["machines"] = data["machines"][:1] + [
+            {"id": "asleep", "os": "darwin", "arch": "arm64", "ssh": "offline.invalid"},
+            *extra,
+        ]
+        config.write_text(json.dumps(data))
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan", *args],
+            env=self.env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        return result.stderr
+
+    def builds(self):
+        return [line.split()[1:3] for line in self.calls.read_text().splitlines() if line.startswith("build:")]
+
+    def test_platform_subset_prunes_old_packages_and_overrides_environment(self):
+        nodes = self.state / "bin/nodes"
+        nodes.mkdir(parents=True)
+        for name in ("personad-windows-amd64.exe", "persona-node-windows-arm64",
+                     "persona-link-darwin-arm64", "persona-manager-linux-arm64"):
+            (nodes / name).write_text("old")
+            (nodes / (name + ".version")).write_text("old")
+        (nodes / "package-manifest.json").write_text("old")
+        (nodes / "unrelated").touch()
+        self.env["PERSONA_DEPLOY_PLATFORMS"] = "darwin-arm64"
+        err = self.deploy_platforms("--platforms", "linux-amd64", "local-hub")
+        self.assertIn("Redeploy cache contains only", err)
+        self.assertEqual(self.builds(), [["linux", "amd64"]] * 5)
+        packages = {p + "-linux-amd64" for p in ("personad", "persona-node", "persona-link", "persona-manager")}
+        self.assertEqual(set(json.loads((nodes / "package-manifest.json").read_text())), packages)
+        self.assertEqual({f.name for f in nodes.iterdir()}, packages | {"package-manifest.json", "unrelated"})
+
+    def test_platform_environment_deduplicates_and_includes_windows(self):
+        self.env["PERSONA_DEPLOY_PLATFORMS"] = "linux-amd64,windows-arm64,linux-amd64"
+        self.deploy_platforms("local-hub")
+        self.assertEqual(self.builds().count(["windows", "arm64"]), 2)
+        self.assertEqual(len(self.builds()), 7)
+        self.assertTrue((self.state / "bin/nodes/personad-windows-arm64.exe").is_file())
+
+    def test_host_platform(self):
+        self.deploy_platforms("--platforms=host", "local-hub")
+        self.assertEqual(self.builds(), [["linux", "amd64"]] * 5)
+
+    def test_auto_skips_unreachable_and_requires_a_reachable_target(self):
+        self.assertIn("no reachable targets", self.deploy_platforms("--platforms=auto", "asleep", status=2))
+        self.assertFalse(self.builds())
+        self.assertIn("asleep: unreachable, skipped", self.deploy_platforms("--platforms=auto"))
+        self.assertEqual(self.builds(), [["linux", "amd64"]] * 5)
+
+    def test_auto_uses_each_probed_platform_once(self):
+        executable(self.commands / "ssh", f"""#!{BASH}
+case "$*" in
+  *PERSONA_LIVE_PROBE_OK*) echo PERSONA_LIVE_STATUS=absent; echo PERSONA_LIVE_PROBE_OK=1 ;;
+  *"uname -s; uname -m"*) echo Linux; echo aarch64 ;;
+  *) cat >/dev/null ;;
+esac
+""")
+        machines = [{"id": name, "ssh": name} for name in ("first", "second")]
+        self.deploy_platforms("--platforms", "auto", "first", "second", "local-hub", extra=machines)
+        self.assertEqual(self.builds().count(["linux", "arm64"]), 4)
+        self.assertEqual(self.builds().count(["linux", "amd64"]), 5)
+        self.assertEqual(len(self.builds()), 9)
+
+    def test_invalid_or_excluded_platform_stops_before_build_or_install(self):
+        for value in ("linux-amd64,bogus", "linux-amd64,", "", "linux-amd64 darwin-arm64"):
+            with self.subTest(value=value):
+                err = self.deploy_platforms("--platforms=" + value, "local-hub", status=2)
+                self.assertIn("allowed: linux-amd64", err)
+        err = self.deploy_platforms("--platforms=darwin-arm64", "local-hub", status=2)
+        self.assertIn("requires linux-amd64", err)
+        self.assertFalse(self.builds())
+        self.assertFalse((self.state / "bin/personad").exists())
+
+    def test_subset_refuses_release_owned_package_directory(self):
+        (self.state / "bin").mkdir()
+        (self.state / "bin/nodes").symlink_to(self.base)
+        self.assertIn("release-managed", self.deploy_platforms("--platforms=host", "local-hub", status=2))
+        self.assertFalse(self.builds())
+
     def test_local_hub_web_deploy_runs_without_ssh(self):
         result = subprocess.run(
             [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "web"],
@@ -335,6 +508,117 @@ class LocalHubDeployTests(unittest.TestCase):
         self.assertEqual((self.state / "web/index.html").read_text(encoding="utf-8"), "local hub web")
         self.assertEqual((self.state / "web/.assets-own").read_text(encoding="utf-8").splitlines(), ["assets/app-v1.js"])
 
+    def test_allow_client_incompat_flag_is_forwarded_to_upgrade_check(self):
+        env = dict(self.env, PERSONA_ALLOW_DROP_LIVE_COMMITS="unknown:local-hub")
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "--allow-client-incompat", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        log_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("bin:personad upgrade check --allow-client-incompat", log_lines)
+
+        # Second deploy with unchanged units triggers blue-green hub switch and forwards the flag through hub-systemd.sh.
+        self.calls.write_text("", encoding="utf-8")
+        second = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "--allow-client-incompat", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + "\n" + second.stderr)
+        second_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("bin:personad upgrade check --allow-client-incompat", second_lines)
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and line.endswith(" --allow-client-incompat") for line in second_lines),
+            second_lines,
+        )
+
+    def test_allow_client_incompat_env_is_forwarded_to_upgrade_check(self):
+        base_env = dict(self.env, PERSONA_ALLOW_DROP_LIVE_COMMITS="unknown:local-hub")
+        env = dict(base_env, PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="1")
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        log_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("bin:personad upgrade check --allow-client-incompat", log_lines)
+
+        # Second deploy with unchanged units forwards the env override to hub switch; clearing it omits the flag.
+        self.calls.write_text("", encoding="utf-8")
+        second = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + "\n" + second.stderr)
+        second_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and line.endswith(" --allow-client-incompat") for line in second_lines),
+            second_lines,
+        )
+
+        self.calls.write_text("", encoding="utf-8")
+        third = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=base_env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(third.returncode, 0, third.stdout + "\n" + third.stderr)
+        third_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and "--allow-client-incompat" not in line for line in third_lines),
+            third_lines,
+        )
+
+    def test_remote_hub_ssh_forwards_allow_client_incompat_env(self):
+        # Verify the remote SSH hub-systemd.sh branch explicitly forwards PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1/0.
+        source = (ROOT / "scripts/deploy/deploy.sh").read_text(encoding="utf-8")
+        hop = source.split('      hub_admin_access\n', 1)[1].split('\n      hub_state', 1)[0]
+        for allow_val in ("0", "1"):
+            with self.subTest(allow_val=allow_val), tempfile.TemporaryDirectory() as tmp:
+                trace = Path(tmp) / "ssh.log"
+                script = (
+                    "set -euo pipefail\n"
+                    "t=remote-hub\n"
+                    "PERSONA_HUB_SSH=mock-host\n"
+                    f"allow_client_incompat={allow_val}\n"
+                    "is_here() { return 1; }\n"
+                    f"ssh() {{ cat >/dev/null; printf '%s\\n' \"$*\" >> {shlex.quote(str(trace))}; }}\n"
+                    + hop + "\n"
+                )
+                res = subprocess.run(
+                    [BASH, "-c", script],
+                    cwd=ROOT / "server",
+                    env=dict(os.environ, PERSONA_HOME=tmp),
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(
+                    trace.read_text(encoding="utf-8").splitlines(),
+                    [f"mock-host env PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT={allow_val} bash -s"],
+                )
+
+    def test_invalid_allow_client_incompat_env_is_rejected(self):
+        env = dict(self.env, PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="yes")
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT must be 0 or 1", result.stderr)
+
+    def test_help_documents_allow_client_incompat(self):
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--help"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--allow-client-incompat", result.stdout)
+        self.assertIn("PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1", result.stdout)
+
     def test_local_hub_full_deploy_runs_all_hub_steps_without_ssh(self):
         result = subprocess.run(
             [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan", "local-hub"],
@@ -345,6 +629,10 @@ class LocalHubDeployTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
         self.assertNotIn("unexpected ssh call", result.stderr)
+
+        self.assertEqual(len(self.builds()), 21)  # 20 packages plus the hub program
+        self.assertEqual({tuple(pair) for pair in self.builds()},
+                         {(system, arch) for system in ("linux", "darwin", "windows") for arch in ("amd64", "arm64")})
 
         for name in (
             "personad",
@@ -375,6 +663,52 @@ class LocalHubDeployTests(unittest.TestCase):
                 log_lines,
             )
 
+
+    def test_hub_deploy_relinks_the_manager_with_the_web_builds_script_index(self):
+        # The web build writes its script index where PERSONA_WEB_OFFSETS says (web/source-offsets.ts); each Go build
+        # notes whether the index is in the manager's embed directory while it runs.
+        index = self.repo / "server/internal/telemetry/webindex/data/offsets.json"
+        index.parent.mkdir(parents=True)
+        executable(
+            self.commands / "npm",
+            f"#!{sys.executable}\n"
+            "import os\n"
+            "from pathlib import Path\n"
+            "out = os.environ.get('PERSONA_WEB_OFFSETS', '')\n"
+            f"with open({str(self.calls)!r}, 'a') as log: print('npm: offsets', bool(out), file=log)\n"
+            "if out: Path(out).write_text('{\"files\": [], \"scripts\": {}}')\n"
+            "p = Path('dist')\n"
+            "(p / 'assets').mkdir(parents=True, exist_ok=True)\n"
+            "(p / 'index.html').write_text('local hub web')\n"
+            "(p / 'assets/app-v1.js').write_text('console.log(1)')\n",
+        )
+        go = self.commands / "go"
+        go.write_text(go.read_text().replace(
+            "p.name, file=log)", "p.name, os.path.exists('internal/telemetry/webindex/data/offsets.json'), file=log)"))
+        deploy = [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan"]
+
+        result = subprocess.run(deploy + ["local-hub"], env=self.env, capture_output=True, text=True,
+                                timeout=DEPLOY_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("npm: offsets True", lines)
+        builds = [line.split()[1:] for line in lines if line.startswith("build:")]
+        self.assertEqual(len(builds), 23)  # the 21 of a full deploy, then the hub platform's personad and manager again
+        self.assertEqual(sorted(builds[-2:]), [["darwin", "arm64", "persona-manager-darwin-arm64", "True"],
+                                               ["darwin", "arm64", "personad-darwin-arm64", "True"]])
+        self.assertEqual({b[3] for b in builds[:-2]}, {"False"})
+        self.assertFalse(index.exists(), "the index stays out of the checkout")
+        self.assertIn("relinked personad and persona-manager (darwin-arm64) with the web build's script index in",
+                      result.stdout + result.stderr)
+
+        # The web alone: no Go build, and no index asked for.
+        self.calls.write_text("", encoding="utf-8")
+        result = subprocess.run(deploy[:1] + [deploy[1], "web"], env=self.env, capture_output=True, text=True,
+                                timeout=DEPLOY_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("npm: offsets False", lines)
+        self.assertFalse([line for line in lines if line.startswith("build:")])
 
     @unittest.skipUnless(os.uname().sysname == "Darwin", "Darwin build signing runs on macOS")
     def test_local_hub_deploy_signs_staged_darwin_packages_and_hub_before_install(self):
@@ -539,6 +873,122 @@ class LocalHubDeployTests(unittest.TestCase):
         self.assertEqual(allowed.returncode, 0, allowed.stdout + "\n" + allowed.stderr)
         self.assertIn("allowing overwrite of uncontained live commit", allowed.stderr)
         self.assertNotEqual(live_bin.read_text(encoding="utf-8"), original)
+
+    def test_skip_web_updates_local_hub_without_building_or_touching_web(self):
+        existing_web = self.state / "web"
+        existing_web.mkdir(parents=True, exist_ok=True)
+        (existing_web / "index.html").write_text("existing web kept", encoding="utf-8")
+        # Make npm fail immediately if build_web is ever invoked.
+        executable(self.commands / "npm", f"#!{BASH}\necho 'npm should not run' >&2\nexit 88\n")
+
+        for mode, extra_args, extra_env in (
+            ("flag", ["--skip-web"], {}),
+            ("env", [], {"PERSONA_DEPLOY_SKIP_WEB": "1"}),
+        ):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.state / "bin", ignore_errors=True)
+                self.calls.write_text("", encoding="utf-8")
+                config = Path(self.env["PERSONA_CONFIG"])
+                data = json.loads(config.read_text(encoding="utf-8"))
+                data["machines"][0].update(os="linux", arch="amd64")
+                config.write_text(json.dumps(data), encoding="utf-8")
+                env = dict(self.env, **extra_env)
+                result = subprocess.run(
+                    [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan", "--platforms=host", *extra_args, "local-hub"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=DEPLOY_TIMEOUT,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+                self.assertIn("web: skipped (--skip-web)", result.stdout)
+                self.assertEqual((existing_web / "index.html").read_text(encoding="utf-8"), "existing web kept")
+                self.assertEqual(len(self.builds()), 5)  # 4 host packages plus staged persona-hub
+                for name in ("personad", "persona-hub", "persona-manager"):
+                    self.assertTrue((self.state / "bin" / name).is_file(), name)
+
+    def test_skip_web_refuses_web_target_and_invalid_env(self):
+        res_target = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--skip-web", "web"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(res_target.returncode, 2, res_target.stdout + "\n" + res_target.stderr)
+        self.assertIn("--skip-web cannot be used with the web target", res_target.stderr)
+
+        res_env = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "web"],
+            env=dict(self.env, PERSONA_DEPLOY_SKIP_WEB="maybe"),
+            capture_output=True,
+            text=True,
+            timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(res_env.returncode, 2, res_env.stdout + "\n" + res_env.stderr)
+        self.assertIn("PERSONA_DEPLOY_SKIP_WEB", res_env.stderr)
+
+    def test_go_jobs_validation_and_serial_mode(self):
+        for bad in ("0", "-2", "abc"):
+            with self.subTest(bad=bad):
+                res = subprocess.run(
+                    [BASH, str(self.repo / "scripts/deploy/deploy.sh"), f"--go-jobs={bad}", "local-hub"],
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                    timeout=DEPLOY_TIMEOUT,
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + "\n" + res.stderr)
+                self.assertIn("--go-jobs must be a positive integer", res.stderr)
+
+        config = Path(self.env["PERSONA_CONFIG"])
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["machines"][0].update(os="linux", arch="amd64")
+        config.write_text(json.dumps(data), encoding="utf-8")
+        res_serial = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan", "--platforms=host", "--skip-web", "--go-jobs", "1", "local-hub"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(res_serial.returncode, 0, res_serial.stdout + "\n" + res_serial.stderr)
+        self.assertEqual(len(self.builds()), 5)
+
+    def test_parallel_go_build_failure_reports_target_and_aborts_before_install(self):
+        config = Path(self.env["PERSONA_CONFIG"])
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["machines"][0].update(os="linux", arch="amd64")
+        config.write_text(json.dumps(data), encoding="utf-8")
+        executable(
+            self.commands / "go",
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "if sys.argv[1] == 'env': print({'GOHOSTOS': 'linux', 'GOHOSTARCH': 'amd64'}[sys.argv[2]]); sys.exit(0)\n"
+            "if sys.argv[1] == 'generate': sys.exit(0)\n"
+            "if sys.argv[1] == 'build':\n"
+            "    p = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
+            "    if p.name.startswith('persona-hub-'):\n"
+            "        print('simulated hub compile error', file=sys.stderr)\n"
+            "        sys.exit(7)\n"
+            "    p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    p.write_text('#!/bin/sh\\necho ok\\n')\n"
+            "    p.chmod(0o755)\n"
+            "    sys.exit(0)\n"
+            "sys.exit(2)\n",
+        )
+        res = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan", "--platforms=host", "--skip-web", "--go-jobs=5", "local-hub"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(res.returncode, 7, res.stdout + "\n" + res.stderr)
+        self.assertIn("go build failed (bin/persona-hub-linux-amd64)", res.stderr)
+        self.assertIn("simulated hub compile error", res.stderr)
+        self.assertFalse((self.state / "bin/personad").exists())
+        self.assertFalse((self.state / "bin/persona-hub").exists())
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,7 @@ import { machineWithHub } from "../../lib/mesh";
 import { getSession, useStore } from "../../lib/store";
 import type { AssistantInfo, Machine, Session } from "../../lib/types";
 import type { Workspace, WorkspaceList } from "../../lib/workspace-board";
-import { ComposerPanel, type AssistantMentions, type MentionRow } from "./ComposerPanel";
+import { ComposerPanel, type AssistantMentions, type MentionRow } from "../shell/chat/ComposerPanel";
 
 type PanelProps = Omit<ComponentProps<typeof ComposerPanel>, "assistant">;
 const NO_MACHINES: Machine[] = [];

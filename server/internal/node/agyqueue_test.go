@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -6,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,67 +15,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestParseAgyQueuedLines(t *testing.T) {
-	screen := strings.Join([]string{
-		"  Running unit tests...",
-		"I need (something to send immediately) in prose",
-		"Also run the linter... (alt+m to send immediately)",
-		"❯ And check git diff (Alt+M to send immediately)",
-		"• Fix foo(bar) (opt+m to send immediately)",
-		"  ▸ Check the screenshot... (alt+m to send immediately)",
-		"▹ Review the logs... (alt+m to send immediately)",
-		"▶ Update the notes... (alt+m to send immediately)",
-		"‣ Compare ▸ and ▹... (alt+m to send immediately)",
-		"────────────────────────────────────────",
-	}, "\n")
-	want := []string{
-		"Also run the linter...",
-		"And check git diff",
-		"Fix foo(bar)",
-		"Check the screenshot...",
-		"Review the logs...",
-		"Update the notes...",
-		"Compare ▸ and ▹...",
-	}
-	if got := parseAgyQueuedLines(screen); !slices.Equal(got, want) {
-		t.Fatalf("parseAgyQueuedLines() = %q, want %q", got, want)
-	}
-	if got := parseAgyQueuedLines(idleScreen); len(got) != 0 {
-		t.Fatalf("idle screen parsed queued lines %q, want none", got)
-	}
-}
-
-func TestAgyQueueDeduplicatesMarkedPreview(t *testing.T) {
-	const prompt = "Check the screenshot carefully"
-	previews := parseAgyQueuedLines("▸ Check the screenshot... (alt+m to send immediately)")
-	for _, tc := range []struct {
-		name string
-		text string
-	}{
-		{"without attachment", prompt},
-		{"with attachment", "<attached_images>\n/tmp/a.png\n</attached_images>\n" + prompt},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tracked := []*agyQueuedItem{{text: tc.text}}
-			if got := combineAgyQueued(tracked, previews); !slices.Equal(got, []string{tc.text}) {
-				t.Fatalf("combineAgyQueued() = %q, want [%q]", got, tc.text)
-			}
-		})
-	}
-}
-
-func TestAgyPreviewMatchesText(t *testing.T) {
-	if !agyPreviewMatchesText("Also run the linter...", "Also run the linter and report back") {
-		t.Fatal("expected ellipsis preview to match full prompt")
-	}
-	if !agyPreviewMatchesText("Check this screenshot…", "<attached_images>\n/tmp/a.png\n</attached_images>\nCheck this screenshot carefully") {
-		t.Fatal("expected preview to match prompt with attached_images block")
-	}
-	if agyPreviewMatchesText("Unrelated follow-up...", "Also run the linter") {
-		t.Fatal("unexpected match for unrelated text")
-	}
-}
 
 func TestAgyBusyQueueLifecycleAndClear(t *testing.T) {
 	defer func(d time.Duration) { agyQueuePollEvery = d }(agyQueuePollEvery)

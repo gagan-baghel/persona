@@ -1,15 +1,12 @@
 // Lazy By-to-do tree for todos_v2 (#15800), with goal folding for hubs without a board projection.
 
 import { t } from "../../i18n";
-import { splitAgentSessions, type AgentMutes } from "../../lib/agent-groups";
-import { activityOf, stateOf } from "../../lib/format";
+import { todoSessionOrder, splitAgentSessions, type AgentMutes } from "../../lib/agent-groups";
 import type { TodoBoardProjection, TodoBoardSidebarNode } from "../../lib/todo-board-wire";
 import {
   agentGroupLabel,
   buildTodoTree,
-  latestTreeActivity,
   nestAgents,
-  STALE_MS,
   staleTodoTreeBranch,
   worstTreeState,
   type LooseGroup,
@@ -27,36 +24,6 @@ import {
 import type { Machine, Session } from "../../lib/types";
 import { boardRowStatus, boardSectionToTriageSection } from "./board-row-status";
 import { repoGatePRLook } from "./repo-gate";
-
-function defaultSessionCompare(mutes: AgentMutes) {
-  const rank = (s: Session): number => {
-    const st = activityOf(s);
-    const waiting =
-      (st === "idle" || st === "unknown") &&
-      Boolean(s.loop || s.background?.length || s.subagents?.some((a) => a.running));
-    const isMuted =
-      mutes.sessions.includes(`${s.machine_id}/${s.session_id}`) ||
-      Boolean(s.space_name && mutes.spaces.includes(`${s.machine_id}/${s.space_name}`));
-    if (st === "needs_you") return 0;
-    if (isMuted && (st === "working" || st === "unread" || waiting)) return 4;
-    if (st === "unread") return 1;
-    if (st === "working") return 2;
-    if (waiting) return 3;
-    return 5;
-  };
-  const ts = (s: Session): number => {
-    const raw = (stateOf(s) === "working" ? s.state_since || s.updated_at : s.updated_at) ?? "";
-    return raw ? Date.parse(raw) || 0 : 0;
-  };
-  return (a: Session, b: Session): number => {
-    const rA = rank(a);
-    const rB = rank(b);
-    if (rA !== rB) return rA - rB;
-    const diff = ts(b) - ts(a);
-    if (diff !== 0) return diff;
-    return a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
-  };
-}
 
 function sidebarNodeState({ section, needs_you_count, active_count }: TodoBoardSidebarNode): TreeState {
   if (section === "needs_you" || needs_you_count > 0) return "needs_you";
@@ -111,7 +78,7 @@ export function consumeBoardSidebarTree(
     else sessionsByTodo.set(todoId, [s]);
   }
 
-  const byRank = compareSessions ?? defaultSessionCompare(mutes);
+  const byRank = compareSessions ?? todoSessionOrder(mutes);
   const assignedSessionKeys = new Set<string>();
   const treeTodos: TreeTodo[] = [];
 
@@ -158,7 +125,7 @@ export function consumeBoardSidebarTree(
     const folded =
       node.section !== "needs_you" &&
       node.needs_you_count === 0 &&
-      (status === "done" || (state === "done" && now - latestTreeActivity(nodeSessions) > STALE_MS));
+      (status === "done" || staleTodoTreeBranch(state, nodeSessions, now));
 
     treeTodos.push({
       key: `todo-tree:todo:${todo.id}`,

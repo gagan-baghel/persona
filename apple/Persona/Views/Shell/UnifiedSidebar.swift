@@ -26,6 +26,10 @@ import PersonaWire
     /// The Persona rows' search and dialogs (`AssistantSidebarUI`), shared by the head, the rows in the Agents list and
     /// the presenters around the column. Lazy: made when the column is first drawn (P3).
     @ObservationIgnored lazy var ui = AssistantSidebarUI()
+    /// The new conversation's page id beside this sidebar (`StarterCall.page`, #31254): one per window, kept here because
+    /// the page (`AssistantView`, the split's root) is drawn anew when the window's width crosses compact and regular and
+    /// the split becomes one stack, while a call from it is on its way (`StarterDialer.pageDisappeared`).
+    @ObservationIgnored lazy var starterPage = UUID()
     /// The Separate layout's Agents tab (#8596): the Persona tab's part, whose Pages heading gives the line the head's face
     /// stands on (`AssistantSidebarUI.rowsLeading`). The Agents tab has no Pages heading, and its own list's rows start at
     /// another inset on the iPad than on the open Duo, so it takes the Persona tab's line once that is measured.

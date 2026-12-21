@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,4 +81,107 @@ func TestAssistantConversationAndToolDiscoveryWithoutHostReadiness(t *testing.T)
 	if err != nil || json.Unmarshal(raw, &catalog) != nil || !slices.ContainsFunc(catalog.Tools, func(tool proto.Tool) bool { return tool.Name == "conversation_read" }) {
 		t.Fatal("core conversation tools unavailable")
 	}
+}
+
+type snapshotReadGate struct{}
+
+type snapshotHub struct {
+	conversationHub
+	delivered chan<- uint64
+}
+
+func (h snapshotHub) Hello(ctx context.Context) (assistant.Hello, error) {
+	if block, ok := ctx.Value(snapshotReadGate{}).(func()); ok {
+		block()
+	}
+	return h.conversationHub.Hello(ctx)
+}
+
+func (h snapshotHub) Snapshot(_ context.Context, snap assistant.Snapshot) (assistant.SnapshotResult, error) {
+	if h.delivered != nil {
+		h.delivered <- snap.Seq
+	}
+	return assistant.SnapshotResult{}, nil
+}
+
+func snapshotService(t testing.TB, delivered chan<- uint64) *assistant.Service {
+	t.Helper()
+	hub := snapshotHub{conversationHub{assistant.NewBusHub(assistant.BusOptions{})}, delivered}
+	store := &platformtest.MemStore{}
+	_, fleet := managerhost.New(devices.Options{}, func(err error) { t.Errorf("host construction: %v", err) })
+	s := assistant.New(assistant.Options{Hub: hub, Devices: fleet, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
+	s.Resync(t.Context()) // warm the Fleet cache so the next read is inside snapshot construction
+	return s
+}
+
+func TestSnapshotBuildDoesNotBlockFleetReconnect(t *testing.T) {
+	const publishers = 16
+	delivered := make(chan uint64, publishers+1)
+	s := snapshotService(t, delivered)
+	<-delivered
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	blocked := context.WithValue(ctx, snapshotReadGate{}, sync.OnceFunc(func() {
+		close(entered)
+		<-release
+	}))
+	var sends sync.WaitGroup
+	sends.Go(func() { s.Resync(blocked) })
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("snapshot did not reach the blocked read")
+	}
+	for range publishers - 1 {
+		sends.Go(func() { s.Resync(ctx) })
+	}
+	reconnected := make(chan struct{})
+	go func() {
+		s.FleetUp(ctx)
+		close(reconnected)
+	}()
+	select {
+	case <-reconnected:
+	case <-time.After(2 * time.Second):
+		t.Error("fleet reconnect waited for an unrelated snapshot read")
+	}
+	select {
+	case seq := <-delivered:
+		t.Errorf("snapshot %d overtook the blocked build", seq)
+	default:
+	}
+	unblock()
+	sends.Wait()
+	<-reconnected
+	for seq := uint64(2); seq <= publishers+1; seq++ {
+		if got := <-delivered; got != seq {
+			t.Fatalf("delivered snapshot %d, want %d", got, seq)
+		}
+	}
+}
+
+func BenchmarkFleetReconnectDuringSnapshotBuild(b *testing.B) {
+	s := snapshotService(b, nil)
+	var reconnect time.Duration
+	for b.Loop() {
+		entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		ctx := context.WithValue(b.Context(), snapshotReadGate{}, sync.OnceFunc(func() {
+			close(entered)
+			<-release
+		}))
+		go func() {
+			s.Resync(ctx)
+			close(done)
+		}()
+		<-entered
+		start := time.Now()
+		time.AfterFunc(time.Millisecond, func() { close(release) })
+		s.FleetUp(b.Context())
+		reconnect += time.Since(start)
+		<-done
+	}
+	b.ReportMetric(float64(reconnect.Nanoseconds())/float64(b.N), "reconnect-ns/op")
 }

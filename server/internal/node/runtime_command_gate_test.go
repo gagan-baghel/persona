@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -179,7 +181,7 @@ func TestRuntimeHelloAdvertisesAssistantCommandGate(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		go n.runtimeHost.serveConn(ctx, serverConn, "remote-daemon")
+		go n.runtimeHost.serveConn(ctx, serverConn, "remote-daemon", "")
 
 		peer := rpc.New("t", clientConn)
 		go func() { _ = peer.Serve(ctx, clientConn) }()
@@ -214,11 +216,13 @@ func TestRuntimeAssistantBashRoutesThroughLarkGateAndGrantsProxy(t *testing.T) {
 	assistantHub(hub)
 	cwd := prepareRuntimeAssistantEnvironment(t, n, true)
 	n.mu.Lock()
-	n.larkCfg.Gates[0].Env["EXAMPLE_BASE"] = api.URL
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "GET", Path: "/**", Action: "allow"},
-		{Method: "DELETE", Path: "/forbidden", Action: "deny"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_BASE"] = api.URL })
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: "GET", Path: "/**", Action: "allow"},
+			{Method: "DELETE", Path: "/forbidden", Action: "deny"},
+		}
+	})
 	n.mu.Unlock()
 
 	hello := assistantRuntimeHello()
@@ -906,11 +910,13 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 		hub.mu.Unlock()
 
 		n.mu.Lock()
-		n.larkCfg.Gates[0].Env["EXAMPLE_BASE"] = api.URL
-		n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-			{Method: "GET", Path: "/**", Action: "allow"},
-			{Method: "POST", Path: "/conversations/*/messages", Body: map[string]any{"text": "blocked"}, Action: "deny"},
-		}
+		n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_BASE"] = api.URL })
+		n.editPolicy(func(c *proto.AssistantLark) {
+			c.Gates[0].Rules = []proto.LarkRule{
+				{Method: "GET", Path: "/**", Action: "allow"},
+				{Method: "POST", Path: "/conversations/*/messages", Body: map[string]any{"text": "blocked"}, Action: "deny"},
+			}
+		})
 		n.mu.Unlock()
 
 		hello := assistantRuntimeHello()
@@ -1123,11 +1129,11 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 			other := proxiedGate(api.URL)
 			other.Command = "othercmd"
 			n.mu.Lock()
-			moved := n.larkCfg.Gates[0]
+			moved := n.policyConfig().Gates[0]
 			moved.Rules = append([]proto.LarkRule{
 				{Method: http.MethodPost, Path: "/conversations/*/messages", Body: map[string]any{"text": "hot-denied"}, Action: "deny"},
 			}, moved.Rules...)
-			n.larkCfg.Gates = []proto.CommandGate{other, moved}
+			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{other, moved} })
 			n.mu.Unlock()
 			allow := true
 			return proto.Resolution{Allow: &allow, EditedText: "hot-denied"}
@@ -1141,7 +1147,7 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 			t.Fatalf("hot-reloaded deny edit leaked original grant: %d", code)
 		}
 		n.mu.Lock()
-		n.larkCfg.Gates = []proto.CommandGate{n.larkCfg.Gates[1]}
+		n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{c.Gates[1]} })
 		n.mu.Unlock()
 
 		// Detached approval retry carrying ApprovalID + EditedText skips the unedited grant and rewrites cleanly.
@@ -1271,9 +1277,7 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 		g.Env = map[string]string{"RELAY_SOCKET": "/run/fake.sock"}
 		cfg := proto.AssistantLark{Gates: []proto.CommandGate{g}}
 		relayGates(&cfg)
-		n.mu.Lock()
-		n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
-		n.mu.Unlock()
+		n.setPolicy(cfg, time.Now().Add(time.Hour))
 
 		hello := assistantRuntimeHello()
 		hello["caps"].(map[string]any)["assistant_environment"] = true
@@ -1345,10 +1349,12 @@ func TestRuntimeAssistantLarkPendingAndDenyPropagation(t *testing.T) {
 	assistantHub(hub)
 	cwd := prepareRuntimeAssistantEnvironment(t, n, true)
 	n.mu.Lock()
-	n.larkCfg.Gates[0].Env["EXAMPLE_BASE"] = api.URL
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "DELETE", Path: "/forbidden", Action: "deny"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_BASE"] = api.URL })
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: "DELETE", Path: "/forbidden", Action: "deny"},
+		}
+	})
 	n.mu.Unlock()
 
 	hello := assistantRuntimeHello()

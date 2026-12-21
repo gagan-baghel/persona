@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { loadPages } from "../../lib/lazy-page";
 import { SHOWCASE } from "../../showcase/snapshots";
 import type { UIAction, UIActionResult } from "../../lib/extension-ui";
+import { evaluateActionValues } from "../../lib/view-expr";
 import { INERT, ViewSections } from "./ViewBody";
 import { ReviewBar, ReviewProvider, ReviewToolbar } from "./DiffReview";
 
@@ -35,7 +36,7 @@ function mount(sent: Sent[], answer: (a: UIAction, v?: Record<string, string>) =
   const r = createRoot(host);
   root = r;
   const view = SHOWCASE["code-review-v5"];
-  const act = (a: UIAction, v?: Record<string, string>) => void sent.push([a.id, { ...v, ...a.values }]);
+  const act = (a: UIAction, v?: Record<string, string>) => void sent.push([a.id, { ...v, ...evaluateActionValues(a.values, {}) }]);
   const fetch = async (a: UIAction, v?: Record<string, string>) => {
     sent.push([a.id, v]);
     return answer(a, v);

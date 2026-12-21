@@ -1,3 +1,5 @@
+//go:build !node_shard || node_extgate
+
 package node
 
 import (
@@ -11,23 +13,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // "New worktree…" against real temp Git repositories and a fake herdr (docs/integrations/terminal.md "New worktree").
-
-// setWorktreeSupport decides whether the fake herdr "has" the worktree command, for this test only.
-func setWorktreeSupport(t *testing.T, ok bool) {
-	t.Helper()
-	worktreeSupport.set("", ok)
-	t.Cleanup(func() { worktreeSupport.clear("") })
-}
-
-type worktreeFixture struct {
-	n    *Node
-	f    *fakeHerdr
-	home string
-	repo string // the repository of workspace w1
-}
 
 func TestAutomaticWorktreeNamesAlsoWorkWithHerdr(t *testing.T) {
 	w := worktreeNode(t)
@@ -52,62 +41,6 @@ func TestAutomaticWorktreeNamesAlsoWorkWithHerdr(t *testing.T) {
 	}
 }
 
-// worktreeNode is a node on a fake herdr whose workspace w1 is a real repository (branch main, one commit, a second
-// local branch "spare"). The fake's worktree.create does what herdr does: a real `git worktree add`.
-func worktreeNode(t *testing.T) worktreeFixture {
-	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_AUTHOR_NAME", "Sample Dev")
-	t.Setenv("GIT_AUTHOR_EMAIL", "dev@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "Sample Dev")
-	t.Setenv("GIT_COMMITTER_EMAIL", "dev@example.com")
-	setWorktreeSupport(t, true)
-	streamingHerdr()
-	n, f, home := herdrNode(t)
-	repo := mkdir(t, filepath.Join(home, "proj"))
-	runPullGit(t, repo, "init", "--initial-branch=main")
-	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("one\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runPullGit(t, repo, "add", "app.txt")
-	runPullGit(t, repo, "commit", "-m", "first")
-	runPullGit(t, repo, "branch", "spare")
-	f.reply("session.snapshot", snapshot(
-		[]any{map[string]any{"workspace_id": "w1", "label": "proj", "number": 1, "branch": "main"}},
-		[]any{map[string]any{"tab_id": "w1:t1", "workspace_id": "w1", "label": "1", "number": 1}},
-		nil, []any{map[string]any{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": repo}},
-	))
-	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj", "number": 1}}})
-	f.reply("pane.list", map[string]any{"panes": []any{map[string]any{"workspace_id": "w1", "pane_id": "w1:p1", "cwd": repo}}})
-	f.handle("worktree.create", func(p map[string]any) any {
-		path, branch := str(p["path"]), str(p["branch"])
-		args := []string{"worktree", "add", "-b", branch, "--", path}
-		if _, err := git(t.Context(), repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
-			args = []string{"worktree", "add", "--", path, branch}
-		} else if base := str(p["base"]); base != "" {
-			args = append(args, base)
-		}
-		if out, err := gitRun(t.Context(), repo, gitOpTimeout, args...); err != nil {
-			return herdrFail{Code: "worktree_create_failed", Message: "Preparing worktree\n" + out}
-		}
-		return map[string]any{
-			"workspace": map[string]any{"workspace_id": "w2", "label": "proj", "number": 2},
-			"tab":       map[string]any{"tab_id": "w2:t1"}, "root_pane": map[string]any{"pane_id": "w2:p1"},
-			"worktree": map[string]any{"path": path, "branch": branch},
-		}
-	})
-	f.handle("workspace.create", func(p map[string]any) any {
-		return map[string]any{
-			"workspace": map[string]any{"workspace_id": "w3", "label": str(p["label"]), "number": 3},
-			"tab":       map[string]any{"tab_id": "w3:t1"}, "root_pane": map[string]any{"pane_id": "w3:p1"},
-		}
-	})
-	listSessions(t, n)
-	f.reset()
-	return worktreeFixture{n: n, f: f, home: home, repo: repo}
-}
-
 // snapshotWorktreeHost deliberately exposes no directorySpaces capability, so these regressions exercise
 // the full-layout path used by the other terminal hosts.
 type snapshotWorktreeHost struct {
@@ -121,38 +54,6 @@ func snapshotWorktreeNode(t *testing.T) worktreeFixture {
 	h := w.n.hosts.Get(host.Herdr)
 	w.n.hosts.Set(&snapshotWorktreeHost{Host: h, Launcher: h.(host.Launcher)})
 	return w
-}
-
-func branchOf(t *testing.T, dir string) string { return runPullGit(t, dir, "branch", "--show-current") }
-
-// resolved is dir as git names it: its symlinks resolved (on macOS the temporary directories are under /var, a link
-// to /private/var, #2650).
-// sameOnDisk reports whether a and b name the same place, links resolved, as far as each exists: paths the node reports
-// as found on disk (/private/tmp on macOS) and those a test spelled (/tmp) compare equal, a missing tail lexically.
-func sameOnDisk(a, b string) bool {
-	canon := func(p string) string {
-		p = filepath.Clean(p)
-		rest := ""
-		for dir := p; ; dir = filepath.Dir(dir) {
-			if r, err := filepath.EvalSymlinks(dir); err == nil {
-				return filepath.Join(r, rest)
-			}
-			if parent := filepath.Dir(dir); parent == dir {
-				return p
-			}
-			rest = filepath.Join(filepath.Base(dir), rest)
-		}
-	}
-	return a != "" && b != "" && canon(a) == canon(b)
-}
-
-func resolved(t *testing.T, dir string) string {
-	t.Helper()
-	r, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 func TestWorktreePrepareReadsTheRepository(t *testing.T) {
@@ -226,8 +127,8 @@ func TestSpaceHoldingFallsBackToWorkspaceList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if space.workspace != "w1" {
-		t.Fatalf("spaceHolding from workspace.list = %q", space.workspace)
+	if space.Workspace != "w1" {
+		t.Fatalf("spaceHolding from workspace.list = %q", space.Workspace)
 	}
 	if got := w.f.trace("workspace.list"); len(got) != 1 {
 		t.Fatalf("workspace.list calls = %v", got)
@@ -280,8 +181,8 @@ func TestWorktreePrepareDoesNotGuessFromConflictingPaneDirectories(t *testing.T)
 	w.f.reset()
 
 	h := w.n.hosts.Get(host.Herdr)
-	if space, err := spaceHoldingDirectory(t.Context(), h, w.repo); space.workspace != "" || !errors.Is(err, errNoHoldingSpace) {
-		t.Fatalf("conflicting pane directories must not hold the source: %q, %v", space.workspace, err)
+	if space, err := spaceHoldingDirectory(t.Context(), h, w.repo); space.Workspace != "" || !errors.Is(err, errNoHoldingSpace) {
+		t.Fatalf("conflicting pane directories must not hold the source: %q, %v", space.Workspace, err)
 	}
 
 	res, err := request(t, w.n, "worktree.prepare", map[string]any{"cwd": w.repo})
@@ -592,7 +493,7 @@ func TestHerdrCoreTaskWorktreeFallsBackToGitAndStartsThere(t *testing.T) {
 	if err != nil || len(panes.Hosts) != 1 || !panes.Hosts[0].Worktree {
 		t.Fatalf("herdr-core does not advertise its worktree fallback: hosts=%+v err=%v", panes.Hosts, err)
 	}
-	if canWorktree(&launchHost{setHost: newSetHost(host.Tern)}) {
+	if localws.CanWorktree(&launchHost{setHost: newSetHost(host.Tern)}) {
 		t.Fatal("the herdr-core fallback enabled an unrelated launcher")
 	}
 	if got := branchOf(t, dest); got != "task/test" {
@@ -682,11 +583,11 @@ func TestPanesListAdvertisesWorktrees(t *testing.T) {
 	if err != nil || len(res.Hosts) != 1 || !res.Hosts[0].Worktree {
 		t.Fatalf("hosts = %+v %v", res.Hosts, err)
 	}
-	if !canWorktree(w.n.hosts.Get(host.Herdr)) {
+	if !localws.CanWorktree(w.n.hosts.Get(host.Herdr)) {
 		t.Error("herdr with worktree cannot")
 	}
 	setWorktreeSupport(t, false)
-	if !canWorktree(w.n.hosts.Get(host.Herdr)) {
+	if !localws.CanWorktree(w.n.hosts.Get(host.Herdr)) {
 		t.Error("an older herdr gets the git way")
 	}
 }
@@ -704,21 +605,6 @@ func TestWorktreeFromPaneDirectory(t *testing.T) {
 	}
 	if branchOf(t, dest) != "pane-source" {
 		t.Fatal("wrong branch")
-	}
-}
-
-// createdFromCwd: worktree.create went to herdr once, from the repository's own folder (--cwd) rather than a workspace,
-// and no plain workspace was opened: herdr's worktree workspace carries its repository (repo_key), so the sidebar files
-// it under that repository; a plain one carried only the repository's name as its label.
-func createdFromCwd(t *testing.T, w worktreeFixture, repo string) {
-	t.Helper()
-	calls := w.f.trace("worktree.create")
-	if len(calls) != 1 || len(w.f.trace("workspace.create")) != 0 {
-		t.Fatalf("must use herdr's worktree create and no plain workspace: worktree.create %v, workspace.create %d",
-			calls, len(w.f.trace("workspace.create")))
-	}
-	if !strings.Contains(calls[0], `"cwd":`) || !strings.Contains(calls[0], filepath.Base(repo)) || strings.Contains(calls[0], `"workspace_id"`) {
-		t.Fatalf("must name the requested repository's folder, not a workspace: %s", calls[0])
 	}
 }
 
@@ -934,35 +820,35 @@ func TestSpaceHoldingPaneCandidates(t *testing.T) {
 		return map[string]any{"panes": []any{map[string]any{"workspace_id": p["workspace_id"], "cwd": dir, "foreground_cwd": child}}}
 	})
 	got, err := spaceHoldingDirectory(t.Context(), h, filepath.Join(alias, "child"))
-	if err != nil || got.workspace != "w2" {
-		t.Fatalf("deep canonical match: %q, %v", got.workspace, err)
+	if err != nil || got.Workspace != "w2" {
+		t.Fatalf("deep canonical match: %q, %v", got.Workspace, err)
 	}
-	if got, err := spaceHoldingDirectory(t.Context(), h, w.repo); err != nil || got.workspace != "w1" {
-		t.Fatalf("pane cwd must beat deeper foreground directory: %q, %v", got.workspace, err)
+	if got, err := spaceHoldingDirectory(t.Context(), h, w.repo); err != nil || got.Workspace != "w1" {
+		t.Fatalf("pane cwd must beat deeper foreground directory: %q, %v", got.Workspace, err)
 	}
 	w.f.reply("pane.list", map[string]any{"panes": []any{map[string]any{"foreground_cwd": w.repo}}})
-	if got, err := spaceHoldingDirectory(t.Context(), h, w.repo); err != nil || got.workspace == "" {
-		t.Fatalf("foreground fallback: %q, %v", got.workspace, err)
+	if got, err := spaceHoldingDirectory(t.Context(), h, w.repo); err != nil || got.Workspace == "" {
+		t.Fatalf("foreground fallback: %q, %v", got.Workspace, err)
 	}
 	other := mkdir(t, filepath.Join(w.home, "foreground-other"))
 	w.f.reply("pane.list", map[string]any{"panes": []any{map[string]any{"cwd": w.repo, "foreground_cwd": other}}})
-	if got, err := spaceHoldingDirectory(t.Context(), h, other); got.workspace != "" || !errors.Is(err, errNoHoldingSpace) {
-		t.Fatalf("foreground directory must not override the workspace's stable source: %q, %v", got.workspace, err)
+	if got, err := spaceHoldingDirectory(t.Context(), h, other); got.Workspace != "" || !errors.Is(err, errNoHoldingSpace) {
+		t.Fatalf("foreground directory must not override the workspace's stable source: %q, %v", got.Workspace, err)
 	}
 	w.f.reply("pane.list", map[string]any{"panes": []any{}})
 	w.f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w3", "worktree": map[string]any{"repo_root": w.repo, "checkout_path": child}}}})
-	if got, err := spaceHoldingDirectory(t.Context(), h, child); err != nil || got.workspace != "w3" {
-		t.Fatalf("metadata: %q, %v", got.workspace, err)
+	if got, err := spaceHoldingDirectory(t.Context(), h, child); err != nil || got.Workspace != "w3" {
+		t.Fatalf("metadata: %q, %v", got.Workspace, err)
 	}
-	if got, err := spaceHoldingDirectory(t.Context(), h, w.repo); err != nil || got.workspace != "w3" {
-		t.Fatalf("a parent workspace holds its repository: %q, %v", got.workspace, err)
+	if got, err := spaceHoldingDirectory(t.Context(), h, w.repo); err != nil || got.Workspace != "w3" {
+		t.Fatalf("a parent workspace holds its repository: %q, %v", got.Workspace, err)
 	}
 	w.f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w3", "worktree": map[string]any{"repo_root": w.repo, "checkout_path": child, "is_linked_worktree": true}}}})
-	if got, err := spaceHoldingDirectory(t.Context(), h, w.repo); got.workspace != "" || !errors.Is(err, errNoHoldingSpace) {
-		t.Fatalf("a linked checkout must not hold its main repository: %q, %v", got.workspace, err)
+	if got, err := spaceHoldingDirectory(t.Context(), h, w.repo); got.Workspace != "" || !errors.Is(err, errNoHoldingSpace) {
+		t.Fatalf("a linked checkout must not hold its main repository: %q, %v", got.Workspace, err)
 	}
-	if got, err := spaceHoldingDirectory(t.Context(), h, child); err != nil || got.workspace != "w3" {
-		t.Fatalf("a linked workspace still holds its own checkout: %q, %v", got.workspace, err)
+	if got, err := spaceHoldingDirectory(t.Context(), h, child); err != nil || got.Workspace != "w3" {
+		t.Fatalf("a linked workspace still holds its own checkout: %q, %v", got.Workspace, err)
 	}
 }
 
@@ -1027,7 +913,7 @@ func TestSpaceHoldingNamedSessionDirectories(t *testing.T) {
 		f.reply("pane.list", map[string]any{"panes": []any{}})
 	}
 	fs.build.reply("pane.list", map[string]any{"panes": []any{map[string]any{"workspace_id": "w1", "cwd": dir}}})
-	if got, err := spaceHoldingDirectory(t.Context(), h, dir); err != nil || got.workspace != "@build:w1" {
-		t.Fatalf("named lookup: %q, %v", got.workspace, err)
+	if got, err := spaceHoldingDirectory(t.Context(), h, dir); err != nil || got.Workspace != "@build:w1" {
+		t.Fatalf("named lookup: %q, %v", got.Workspace, err)
 	}
 }

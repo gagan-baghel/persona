@@ -37,7 +37,7 @@
         <item quantity="other">未読のサイドセッション %1$d 件</item>
     </plurals>
     <string name="assistant_overview_unread_todo_subtitle">完了しました</string>
-    <string name="assistant_overview_active_agent_subtitle">実行中</string>
+    <string name="assistant_overview_active_agent_subtitle">作業中</string>
     <string name="assistant_overview_active_todo_steps">%1$d/%2$d ステップ完了</string>
     <string name="assistant_overview_active_todo_running">進行中</string>
     <string name="assistant_overview_arrange">整理</string>

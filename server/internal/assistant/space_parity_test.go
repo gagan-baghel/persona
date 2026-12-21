@@ -25,7 +25,7 @@ func TestSpaceContextCarriesReadOnlyStandingMemory(t *testing.T) {
 			t.Errorf("a space conversation's context carries another track's sensitive or unknown entry %q:\n%s", leak, text)
 		}
 	}
-	if want := s.spaceContext(ctx, "qa-plain"); !strings.HasPrefix(text, want) {
+	if want := s.spaceContext(ctx, "qa-plain", "qa-plain-1"); !strings.HasPrefix(text, want) {
 		t.Errorf("the space context no longer starts with its own short context:\n%s", text)
 	}
 

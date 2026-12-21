@@ -18,7 +18,7 @@
     <string name="agents_compare_stopped">Stopped</string>
     <string name="agents_compare_stopped_retry">It stopped before it started. Retry starts it now.</string>
     <string name="agents_compare_stopped_gone">The app restarted before it started, so the task is no longer here. Start it again from New agent.</string>
-    <string name="agents_compare_uncertain">The hub couldn’t say whether it started. Open it to decide.</string>
+    <string name="agents_compare_uncertain">The Persona server couldn’t say whether it started. Open it to decide.</string>
     <plurals name="agents_compare_changes">
         <item quantity="one">%1$d file · +%2$d −%3$d</item>
         <item quantity="other">%1$d files · +%2$d −%3$d</item>
@@ -52,7 +52,7 @@
     <string name="agents_compare_review_title">Branch changes</string>
     <string name="agents_compare_review_base">Compared with %1$s</string>
     <string name="agents_compare_review_empty">No file changes on this branch yet.</string>
-    <string name="agents_compare_review_unsupported">This hub does not support branch diff review yet.</string>
+    <string name="agents_compare_review_unsupported">This Persona server does not support branch diff review yet.</string>
     <string name="agents_compare_review_truncated">Showing a partial diff. Open the session to inspect everything.</string>
     <string name="agents_compare_review_binary">Binary</string>
     <string name="agents_compare_review_generated">Generated</string>
@@ -68,11 +68,11 @@
     <string name="agents_compare_review_collapse">Hide diff</string>
 
     <string name="agents_compare_uncertain_title">Unconfirmed start</string>
-    <string name="agents_compare_uncertain_body">The hub couldn’t confirm whether Run %1$d started. Check its receipt without starting a second copy, or inspect Agents.</string>
+    <string name="agents_compare_uncertain_body">The Persona server couldn’t confirm whether Run %1$d started. Check its receipt without starting a second copy, or inspect Agents.</string>
     <string name="agents_compare_uncertain_check">Check status</string>
     <string name="agents_compare_uncertain_checking">Checking…</string>
-    <string name="agents_compare_uncertain_still_pending">Still starting on the hub. Check again in a moment.</string>
-    <string name="agents_compare_uncertain_still_unknown">Couldn’t confirm with the hub yet. Try again when online.</string>
+    <string name="agents_compare_uncertain_still_pending">Still starting on the Persona server. Check again in a moment.</string>
+    <string name="agents_compare_uncertain_still_unknown">Couldn’t confirm with the Persona server yet. Try again when online.</string>
     <string name="agents_compare_uncertain_dismiss">Close</string>
 
     <string name="agents_new_runs_label">Runs</string>

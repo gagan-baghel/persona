@@ -122,10 +122,10 @@ class ComposerParityTest {
     @Test fun aLoopDraftSaysWhatItWillDo() {
         assertNull(loopHint("/looping", res))
         assertNull(loopHint("看下 /loop", res))
-        assertEquals(LoopHint("格式：/loop [间隔] 要做的事，如 /loop 10m 看下 CI；不写间隔由 Claude 自己定节奏", true), loopHint("/loop ", res))
-        assertEquals(LoopHint("每 10 分钟：还没写要做的事", true), loopHint("/loop 10m", res))
+        assertEquals(LoopHint("格式：/loop [间隔] 任务内容，例如 /loop 10m 检查 CI。若省略间隔，则由 Claude 自动决定执行节奏。", true), loopHint("/loop ", res))
+        assertEquals(LoopHint("每 10 分钟：尚未填写任务内容", true), loopHint("/loop 10m", res))
         assertEquals(LoopHint("每 2 小时重复：看下 CI", false), loopHint("/loop 2h 看下 CI", res))
-        assertEquals(LoopHint("由 Claude 自己定节奏重复：看下 CI", false), loopHint("/LOOP 看下 CI", res))
+        assertEquals(LoopHint("由 Claude 自动决定节奏重复：看下 CI", false), loopHint("/LOOP 看下 CI", res))
     }
 
     @Test fun otherSessionsLeaveOutTheAssistantAndThisOne() {

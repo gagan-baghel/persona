@@ -17,6 +17,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "mock"))
+import mock_process  # noqa: E402
 
 
 def free_port():
@@ -46,12 +48,7 @@ class Mock:
         raise RuntimeError("the mock hub did not start within 60 s")
 
     def close(self):
-        self.proc.terminate()
-        try:
-            self.proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait(timeout=10)
+        mock_process.stop(self.proc, timeout=10)
         self.home.cleanup()
 
     def call(self, method, path, body=None):

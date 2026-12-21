@@ -8,6 +8,15 @@
   border-block-end: 1px solid var(--line);
 }
 
+/* the right-hand workspace's Overview tab (#30419, D3): it fills the side panel's place for it */
+.session-overview[data-in-panel] {
+  flex: 1 1 auto;
+  max-block-size: none;
+  inline-size: auto;
+  border-block-end: 0;
+  border-inline-start: 0;
+}
+
 @container session (min-width: 47.5rem) {
   .session-workspace:has(> .session-overview) {
     flex-direction: row;

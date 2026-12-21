@@ -1,4 +1,4 @@
-import { hasPersonalTodosModule, shouldShowCoreTasksSwitcher, TASKS_MANAGER_HEADER } from './TasksKernel.ts';
+import { hasPersonalTodosModule, resolveTasksCapability, TASKS_MANAGER_HEADER } from './TasksKernel.ts';
 import type { TasksKernelCapabilityInput, TasksKernelPhase } from './TasksKernel.ts';
 import type { DueGroupsWireGroup } from './TodoDueBuckets.ts';
 
@@ -7,7 +7,7 @@ export const PERSONAL_TODOS_PATH: string = '/api/v1/modules/personal-todos';
 export type PersonalTodosSource = 'legacy' | 'core_tasks' | 'personal_todos';
 
 export function resolvePersonalTodosSource(input: TasksKernelCapabilityInput): PersonalTodosSource {
-  if (!shouldShowCoreTasksSwitcher(input)) return 'legacy';
+  if (!resolveTasksCapability(input).canRead) return 'legacy';
   return hasPersonalTodosModule(input) ? 'personal_todos' : 'core_tasks';
 }
 

@@ -28,7 +28,7 @@ export function AgyProfileBadge({ id, engine }: { id: string; engine?: string })
       data-profile-id={parsed.profileId}
       aria-label={label}
       className={cx(
-        "inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none",
+        "inline-flex items-center rounded-full px-1.5 py-0.5 text-submeta font-medium leading-none",
         parsed.isDefault ? "bg-ai-tint text-ai" : "bg-accent-tint text-accent-ink",
       )}
       title={parsed.isDefault ? t("agy-profiles.default_badge_tooltip") : t("agy-profiles.profile_badge_tooltip", { id: parsed.profileId })}

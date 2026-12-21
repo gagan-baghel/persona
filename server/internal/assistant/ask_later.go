@@ -5,39 +5,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistant/askround"
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ask_user without holding the turn (#4928, docs/assistant/assistant.md "Asking without holding the turn"). With
-// wait false the card goes up exactly as a waiting ask_user's does (the same interaction, push, channels, expiry and
-// deadline), the tool returns at once, and whatever ends the card is told to the asking conversation as one message
-// that quotes the questions: the owner's answers, that the card was closed unanswered, or that it expired (it then
-// becomes a to-do as any expired ask_user does, ask_todo.go, and the owner's later call takes that path).
-//
-// Nothing waits in memory for the answer, so what a manager needs to take it after a restart is kept in the
-// assistant's settings (askLaterKey): the card as raised, and, once it ended, the message, so a send that failed says
-// the same again. The card is resumable: a restart does not cancel it (db ExpireStaleInteractions), and the next
-// manager puts it back on the phone from the record (loadAskLater) without a second push. The owner writing in the
-// conversation does not take it back (withdrawAskUser): no turn is held behind it. Their words may have answered it
-// all the same, so that they wrote is kept (askLaterSpoke), and a card that then runs out unanswered makes no to-do
-// and takes no default: the conversation is told and asks again if it still needs the answer.
-
-// The book's names, kept in the root so its code and tests read as before (the component owns them now).
 const askLaterKey = askround.AskLaterKey
 const askLaterMax = askround.AskLaterMax
-
-var askLaterKeep = askround.AskLaterKeep
 
 type askLater = askround.AskLater
 
 // askLaterStart puts ix up without waiting for its answer: its record first (a card whose answer could reach nobody
-// after a restart is not raised), then the card. It returns what the tool says.
 func (s *Service) askLaterStart(ctx context.Context, ix proto.Interaction) (string, error) {
 	// Decision rights live in ToolInput; publication and restart use the same source classifier.
 	ix.Resumable = true // it outlives a manager restart and its node's connection: no call waits on it
@@ -68,13 +53,10 @@ func (s *Service) askLaterStart(ctx context.Context, ix proto.Interaction) (stri
 	s.questions.mu.Unlock()
 	s.publish(context.WithoutCancel(ctx))
 	s.logf("ask_user %s: asked without waiting (%s)", ix.ID, short(ix.SessionID))
-	return prompts.RenderQuestionAskedLater(prompts.QuestionAskedLater{ID: ix.ID,
-		Until: ix.ExpiresAt.In(s.location(ctx)).Format("01-02 15:04")}), nil
+	return prompts.RenderQuestionAskedLater(prompts.QuestionAskedLater{ID: ix.ID, Until: ix.ExpiresAt.In(s.location(ctx)).Format("01-02 15:04")}), nil
 }
 
 // loadAskLater puts the questions asked without waiting that the last manager left back among the questions out, once
-// (a failed read is tried again with the next snapshot): the snapshot reports them, so their cards are claimed again
-// (waitOwnedQuestion), or the end they came to meanwhile is replayed from the history.
 func (s *Service) loadAskLater(ctx context.Context) {
 	b := &s.askLaters
 	b.Lock()
@@ -90,6 +72,7 @@ func (s *Service) loadAskLater(ctx context.Context) {
 			s.questions.m = map[string]*question{}
 		}
 		if s.questions.m[a.Interaction.ID] == nil {
+			s.questions.cards.Restore(a.Interaction.ID, decisionbrief.AskIntent(a.Interaction))
 			s.questions.m[a.Interaction.ID] = &question{ix: a.Interaction, later: true}
 		}
 	}
@@ -106,8 +89,6 @@ func (s *Service) saveAskLaterLocked(ctx context.Context) error {
 }
 
 // askLaterSpoke notes that the owner wrote in session while its questions asked without waiting were up (UserSpoke).
-// The cards stay up and can still be answered; one that runs out unanswered after this is told as such
-// (renderAskLater), since what the owner wrote may have been the answer.
 func (s *Service) askLaterSpoke(ctx context.Context, session string) {
 	if session == "" {
 		return
@@ -127,7 +108,6 @@ func (s *Service) askLaterSpoke(ctx context.Context, session string) {
 }
 
 // askLaterSpokeOf: the owner wrote in the asking conversation while the question asked without waiting on card id
-// was up.
 func (s *Service) askLaterSpokeOf(id string) bool {
 	b := &s.askLaters
 	b.Lock()
@@ -136,8 +116,6 @@ func (s *Service) askLaterSpokeOf(id string) bool {
 }
 
 // askLaterEnded takes r, the end of q's card (a question asked without waiting), and tells the conversation that
-// asked, once: the question is out until the message went (or waits in the conversation's queue), so an end that could
-// not be told is handed over again (keepAnswer, askOnPhone) and says the same.
 func (s *Service) askLaterEnded(ctx context.Context, q *question, r proto.Resolution) error {
 	ix := q.ix
 	s.questions.mu.Lock()
@@ -155,6 +133,7 @@ func (s *Service) askLaterEnded(ctx context.Context, q *question, r proto.Resolu
 			status := endStatus(r)
 			if s.askLaterExpired(ix, r) {
 				status = "expired"
+				s.autopull.ObserveCard(ix, status, r)
 			}
 			s.questions.recordTerminalLocked(ix, status, "")
 			delete(s.questions.m, ix.ID)
@@ -172,14 +151,13 @@ func (s *Service) askLaterEnded(ctx context.Context, q *question, r proto.Resolu
 	if !ok {
 		return errors.New("the question's record can't be read or written")
 	}
-	a := askTodo{TodoID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID}
+	a := askTodo{TodoID: wireids.TodoID(ix.ID), MachineID: wireids.MachineID(ix.MachineID), SessionID: wireids.SessionID(ix.SessionID)}
 	title := "提问「" + clip(oneLine(questionLine(ix)), 40) + "」" // i18n-ignore: a label of the relay queue, as a task notice's
 	// The owner's answer goes in though they are talking in the conversation (relayMsg.Owner); a card that closed or
-	// ran out is the system's to tell and waits for them as any late answer does (relay_drain.go).
 	answered := len(r.Answers) > 0 && r.Outcome() == proto.OutcomeAnswered
-	msg := relayMsg{From: a.TodoID, FromTitle: title, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: answered}
+	msg := relayMsg{From: ix.ID, FromTitle: title, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: answered}
 	if answered {
-		msg.CardQuestion, msg.CardAnswer = askAnswerSummary(ix, r)
+		msg.CardQuestion, msg.CardAnswer = cardpolicy.AskAnswerSummary(ix, r)
 	}
 	if err := s.relayToAskerMsg(ctx, a, msg); err != nil {
 		if time.Since(ix.ExpiresAt) < askround.AskLaterKeep {
@@ -196,7 +174,6 @@ func (s *Service) askLaterEnded(ctx context.Context, q *question, r proto.Resolu
 }
 
 // askLaterMessage is the message for r, the end of ix's card: the one kept when the card ended before, else made now
-// and kept (an expiry makes its to-do here). false when the record can't be read or written.
 func (s *Service) askLaterMessage(ctx context.Context, ix proto.Interaction, r proto.Resolution) (string, bool) {
 	b := &s.askLaters
 	find := func() int {
@@ -268,7 +245,6 @@ func (s *Service) renderAskLater(ctx context.Context, ix proto.Interaction, r pr
 		// An internal timeout cannot manufacture an owner decision or take a default.
 	case s.askLaterExpired(ix, r) && s.askLaterSpokeOf(ix.ID):
 		// The owner wrote in the conversation while the card was up, which may have been their answer (a waiting
-		// question is taken back at that point): no to-do, and no default taken at a deadline.
 		m.Spoke = true
 		s.logf("ask_user %s: ran out unanswered after the user wrote in the conversation: no to-do", ix.ID)
 	case s.askLaterExpired(ix, r):
@@ -284,8 +260,6 @@ func (s *Service) renderAskLater(ctx context.Context, ix proto.Interaction, r pr
 }
 
 // askLaterExpired: r, the end of ix (asked without waiting), is its card expiring unanswered. As a waiting question's
-// (askExpiredResolution), and a bare dismiss once its time is up: a card whose time ran out while no manager was
-// there to expire it is cancelled by the next one (db ExpireStaleInteractions), which is an expiry all the same.
 func (s *Service) askLaterExpired(ix proto.Interaction, r proto.Resolution) bool {
 	if s.askExpiredResolution(ix, r) {
 		return true

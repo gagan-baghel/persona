@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/saved"
-	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -68,30 +67,6 @@ func (c *Component) PrepareHighlightParams(ctx context.Context, machine string, 
 		return raw
 	}
 	return encoded
-}
-
-func SegmentStarredItemIDs(seg conversationlog.Segment, starred []string) []string {
-	if len(starred) == 0 {
-		return nil
-	}
-	var out []string
-	for _, id := range starred {
-		segID, itemID, ok := proto.ParseSegmentItemID(id)
-		if seg.Ordinal <= 1 {
-			if !ok || segID == seg.ID {
-				if ok {
-					out = append(out, itemID)
-				} else {
-					out = append(out, id)
-				}
-			}
-			continue
-		}
-		if ok && segID == seg.ID && seg.ItemID(itemID) == id {
-			out = append(out, itemID)
-		}
-	}
-	return out
 }
 
 func (c *Component) pendingToolUseIDsForSession(machine, session string) []string {

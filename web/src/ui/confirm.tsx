@@ -88,7 +88,7 @@ export function ConfirmHost() {
       }
     >
       {req?.message && (
-        <p id={messageId} data-confirm-message className="whitespace-pre-line text-sm text-ink-2">
+        <p id={messageId} data-confirm-message className="text-meta leading-relaxed whitespace-pre-line text-ink-2">
           {req.message}
         </p>
       )}

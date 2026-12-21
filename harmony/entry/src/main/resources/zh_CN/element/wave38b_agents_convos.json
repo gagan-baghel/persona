@@ -48,6 +48,21 @@
     { "name": "phone_chat_pin_role_conflict", "value": "当前对话暂不能设为普通置顶。" },
     { "name": "phone_chat_pin_archived", "value": "请先恢复归档后再置顶这个对话。" },
     { "name": "phone_chat_not_a_direction", "value": "这个对话已不再是方向。" },
-    { "name": "phone_chat_pins_unavailable", "value": "请升级 Hub 后使用普通对话置顶。" }
+    { "name": "phone_chat_pins_unavailable", "value": "请升级 Hub 后使用普通对话置顶。" },
+    { "name": "phone_all_chats_directions_only", "value": "仅看方向" },
+    { "name": "phone_chat_direction_settings", "value": "方向归属…" },
+    { "name": "phone_chat_direction_title", "value": "方向归属" },
+    { "name": "phone_chat_direction_standalone", "value": "独立对话" },
+    { "name": "phone_chat_direction_standalone_desc", "value": "保持普通独立对话，不作为方向，也不归入任何方向。" },
+    { "name": "phone_chat_direction_file_under", "value": "归入已有方向" },
+    { "name": "phone_chat_direction_file_under_desc", "value": "将对话归入已有方向下整理，并防止被自动归档。" },
+    { "name": "phone_chat_direction_search", "value": "筛选方向" },
+    { "name": "phone_chat_direction_promote", "value": "设为独立方向" },
+    { "name": "phone_chat_direction_promote_desc", "value": "升级为独立方向，单独跟进它安排的任务与关联会话。" },
+    { "name": "phone_chat_direction_promote_confirm", "value": "设为方向后，这个对话会单独跟进它安排的任务并默认置顶；之后可随时取消置顶，不影响方向运行。" },
+    { "name": "phone_chat_direction_active_title", "value": "当前为独立方向" },
+    { "name": "phone_chat_direction_active_desc", "value": "正在独立跟进其下属任务与关联会话。置顶或取消置顶不会影响方向状态。" },
+    { "name": "phone_chat_direction_end_confirm", "value": "结束方向后，进行中的任务会尝试交回主对话跟进，对话与任务不会被关闭或删除，当前的置顶状态也会保持不变。" },
+    { "name": "phone_chat_direction_none_available", "value": "暂无进行中的方向" }
   ]
 }

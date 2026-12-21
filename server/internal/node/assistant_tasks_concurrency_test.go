@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -97,9 +99,9 @@ func TestPersistModesPreservesConcurrentCodexTasks(t *testing.T) {
 
 func TestCodexInFlightTaskInventorySurvivesAdoption(t *testing.T) {
 	old, next := assistantNode(t), assistantNode(t)
-	old.keeper = newAssistantKeeper()
-	next.keeper = old.keeper
-	next.akeys = map[string]*assistantProc{}
+	old.keeperState = newAssistantKeeper()
+	next.keeperState = old.keeper()
+
 	p, conn, _, oldHub := installCodexTaskFixture(t, old)
 	nextHub := map[string]sessionState{}
 	tasksHub(t, next, nextHub)
@@ -115,7 +117,7 @@ func TestCodexInFlightTaskInventorySurvivesAdoption(t *testing.T) {
 	conn.receive(codexMessage{ID: list.ID, Result: json.RawMessage(`{"data":[{"command":"handover terminal"}]}`)})
 	waitForTaskGoroutine(t, "sync.Mutex.Lock", "node.(*codexConn).commitTaskSync(")
 
-	adopted := next.keeper.adopt(next)
+	adopted := next.keeper().adopt(next)
 	if len(adopted) != 1 || adopted[0] != p {
 		t.Fatalf("adopted %v, want the original process", adopted)
 	}
@@ -214,8 +216,8 @@ func TestCodexStopLedgerSurvivesKeeperExitBeforeCleanReturns(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			old, next := codexTestNode(t), codexTestNode(t)
-			old.keeper = newAssistantKeeper()
-			next.keeper = old.keeper
+			old.keeperState = newAssistantKeeper()
+			next.keeperState = old.keeper()
 			next.home = old.home
 			p, conn, _, oldHub := installCodexTaskFixture(t, old)
 			requests := captureCodexTaskRequests(conn)
@@ -226,14 +228,14 @@ func TestCodexStopLedgerSurvivesKeeperExitBeforeCleanReturns(t *testing.T) {
 			old.detachReaped(p, p.id, conn.key, nil)
 			defer close(p.exited)
 
-			if adopted := next.keeper.adopt(next); len(adopted) != 0 {
+			if adopted := next.keeper().adopt(next); len(adopted) != 0 {
 				t.Fatalf("adopted already reaped process: %v", adopted)
 			}
 			want := []string(nil)
 			fh := withFakeHub(t, next)
 			if replacement {
 				want = []string{"replacement terminal"}
-				next.procs[p.id] = &assistantProc{id: p.id, tasks: want}
+				next.processes.Register(p.id, "", &assistantProc{id: p.id, tasks: want})
 			}
 			loaded := oldHub[p.id]
 			if replacement {

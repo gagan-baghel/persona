@@ -13,24 +13,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestLeaderListAllowsNonHubManagerComputerAndRejectsGuests(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
-	ctx := t.Context()
-
+// twoComputerEnv is directionEnv on a fresh store whose assistant spans the hub (server) and an online workstation
+// (box), with the sessions named known to the hub.
+func twoComputerEnv(t *testing.T, known ...string) *todoEventEnv {
+	e := directionEnv(t, &memStore{})
 	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
 	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
+	e.f.devices = []Device{{ID: "server", Name: "Hub", Online: true, Reachable: true}, {ID: "box", Name: "Workstation", Online: true, Reachable: true}}
+	for _, id := range known {
+		e.f.known[id] = true
 	}
-	e.f.known["lead-box"] = true
-	e.f.known["guest-box"] = true
-	e.f.mu.Unlock()
+	return e
+}
+
+func TestLeaderListAllowsNonHubManagerComputerAndRejectsGuests(t *testing.T) {
+	e := twoComputerEnv(t, "lead-box", "guest-box")
+	ctx := t.Context()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
@@ -101,19 +105,8 @@ func TestLeaderListAllowsNonHubManagerComputerAndRejectsGuests(t *testing.T) {
 }
 
 func TestAssistantViewAndConversationsListIncludeNonHubLeader(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
+	e := twoComputerEnv(t, "conv1", "lead-box-12345")
 	ctx := t.Context()
-
-	e.f.mu.Lock()
-	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
-	}
-	e.f.known["conv1"] = true
-	e.f.known["lead-box-12345"] = true
-	e.f.mu.Unlock()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
@@ -409,66 +402,42 @@ func TestConversationsSwitchExplicitTargetMachinePlan(t *testing.T) {
 	s.directionsSync(ctx)
 
 	// Validation rejects target_machine_id with restore_batch_id or batch_id.
-	invalidRestore := conversationsSwitchArgs{RestoreBatchID: "b1", TargetMachine: "box"}
-	if err := invalidRestore.validate(false); err == nil {
+	invalidRestore := convswitch.ConversationsSwitchArgs{RestoreBatchID: "b1", TargetMachine: "box"}
+	if err := convswitch.ValidateArgs(&invalidRestore, false); err == nil {
 		t.Fatal("validate accepted target_machine_id with restore_batch_id")
 	}
-	invalidStatus := conversationsSwitchArgs{BatchID: "b1", TargetMachine: "box"}
-	if err := invalidStatus.validate(true); err == nil {
+	invalidStatus := convswitch.ConversationsSwitchArgs{BatchID: "b1", TargetMachine: "box"}
+	if err := convswitch.ValidateArgs(&invalidStatus, true); err == nil {
 		t.Fatal("validate accepted target_machine_id with batch_id")
 	}
 
 	// Explicit target_machine_id via HTTP preview plans a cross-machine switch from server -> box.
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversation-switches",
-		bytes.NewBufferString(`{"conversation_ids":["lead-server"],"launcher":"claude","target_machine_id":"box","preview":true}`)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("HTTP preview explicit target: %d %s", rec.Code, rec.Body)
+	preview := func(body string) convswitch.ConversationSwitchReport {
+		t.Helper()
+		code, raw := conversationSwitchTestCall(t, s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", body)
+		return conversationSwitchTestDecode(t, code, raw)
 	}
-	var report conversationSwitchReport
-	if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Items) != 1 || report.Items[0].Outcome != conversationSwitchReady ||
+	report := preview(`{"conversation_ids":["lead-server"],"launcher":"claude","target_machine_id":"box","preview":true}`)
+	if len(report.Items) != 1 || report.Items[0].Outcome != convswitch.Ready ||
 		report.Items[0].Machine != "server" || report.Items[0].Before.Machine != "server" || report.Items[0].Target.Machine != "box" {
 		t.Fatalf("explicit target report = %+v", report)
 	}
-	summaryArgs := conversationsSwitchArgs{ConversationIDs: []string{"lead-server"}, Launcher: "claude", TargetMachine: "box"}
-	if summary := conversationSwitchSummary(report.Items, summaryArgs); !strings.Contains(summary, "→ box") {
+	summaryArgs := convswitch.ConversationsSwitchArgs{ConversationIDs: []string{"lead-server"}, Launcher: "claude", TargetMachine: "box"}
+	if summary := convswitch.SwitchSummary(report.Items, summaryArgs); !strings.Contains(summary, "→ box") {
 		t.Fatalf("conversationSwitchSummary missing target machine: %s", summary)
 	}
 
 	// Omitted machine_id and target_machine_id resolves a non-hub leader on box and keeps it on box by default.
-	rec = httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversation-switches",
-		bytes.NewBufferString(`{"conversation_ids":["lead-box"],"launcher":"claude","preview":true}`)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("HTTP preview non-hub leader: %d %s", rec.Code, rec.Body)
-	}
-	var sameReport conversationSwitchReport
-	if err := json.Unmarshal(rec.Body.Bytes(), &sameReport); err != nil {
-		t.Fatal(err)
-	}
-	if len(sameReport.Items) != 1 || sameReport.Items[0].Outcome != conversationSwitchReady ||
+	sameReport := preview(`{"conversation_ids":["lead-box"],"launcher":"claude","preview":true}`)
+	if len(sameReport.Items) != 1 || sameReport.Items[0].Outcome != convswitch.Ready ||
 		sameReport.Items[0].Machine != "box" || sameReport.Items[0].Before.Machine != "box" || sameReport.Items[0].Target.Machine != "box" {
 		t.Fatalf("non-hub default target report = %+v", sameReport)
 	}
 }
 
 func TestOrdinarySideConversationOnNonHubComputer(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
+	e := twoComputerEnv(t, "conv1", "side-box-12345")
 	ctx := t.Context()
-
-	e.f.mu.Lock()
-	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
-	}
-	e.f.known["conv1"] = true
-	e.f.known["side-box-12345"] = true
-	e.f.mu.Unlock()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
@@ -567,18 +536,8 @@ func TestOrdinarySideConversationOnNonHubComputer(t *testing.T) {
 }
 
 func TestConversationNewExplicitMachine(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
+	e := twoComputerEnv(t, "conv1")
 	ctx := t.Context()
-
-	e.f.mu.Lock()
-	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
-	}
-	e.f.known["conv1"] = true
-	e.f.mu.Unlock()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
@@ -620,19 +579,8 @@ func TestConversationNewExplicitMachine(t *testing.T) {
 }
 
 func TestSideHandoverLivenessOnNonHubComputer(t *testing.T) {
-	st := &memStore{}
-	e := directionEnv(t, st)
+	e := twoComputerEnv(t, "conv1", "side-box")
 	ctx := t.Context()
-
-	e.f.mu.Lock()
-	e.f.hello.Assistant.Machines = []string{"server", "box"}
-	e.f.devices = []Device{
-		{ID: "server", Name: "Hub", Online: true, Reachable: true},
-		{ID: "box", Name: "Workstation", Online: true, Reachable: true},
-	}
-	e.f.known["conv1"] = true
-	e.f.known["side-box"] = true
-	e.f.mu.Unlock()
 
 	e.f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
@@ -700,7 +648,6 @@ func TestSideHandoverLivenessOnNonHubComputer(t *testing.T) {
 	if got, ok := e.s.todoNow(todo.ID); !ok || got.Supervision == nil || got.Supervision.Supervisor != "conv1" {
 		t.Fatalf("idle non-hub side conversation past review timeout should hand over to main, got %+v", got.Supervision)
 	}
-
 	// 4. When box is online and side-box is gone from box's ready assistant inventory, open tasks hand over to main.
 	goneTodo := Todo{
 		ID:     "todo_remote_side_gone",
@@ -719,7 +666,8 @@ func TestSideHandoverLivenessOnNonHubComputer(t *testing.T) {
 		proto.Session{SessionID: "other-box", MachineID: "box", Assistant: true, Status: proto.StatusIdle, Title: "Other"},
 	)
 	e.s.handOverUnreviewed(ctx, now)
+	e.s.handOverUnreviewed(ctx, now.Add(superviseTick)) // two passes (#33509)
 	if got, ok := e.s.todoNow(goneTodo.ID); !ok || got.Supervision == nil || got.Supervision.Supervisor != "conv1" {
-		t.Fatalf("gone non-hub side conversation should hand over to main, got %+v", got.Supervision)
+		t.Fatalf("gone non-hub side conversation should hand over to main after two passes, got %+v", got.Supervision)
 	}
 }

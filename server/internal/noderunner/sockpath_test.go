@@ -169,6 +169,36 @@ func socketTempDir(t *testing.T) string {
 	return dir
 }
 
+// A mirror root this attempt made but cannot use is removed again; one it found already there is left alone.
+func TestClaimMirrorRemovesOnlyARootItMade(t *testing.T) {
+	base := t.TempDir()
+	refuse := func(string) bool { return false }
+	made := filepath.Join(base, "pr-made")
+	if ok, err := claimMirror(made, refuse); ok || err != nil {
+		t.Fatalf("refused root: ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Lstat(made); !os.IsNotExist(err) {
+		t.Fatalf("refused root left behind: %v", err)
+	}
+	found := filepath.Join(base, "pr-found")
+	if err := os.Mkdir(found, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := claimMirror(found, refuse); ok || err != nil {
+		t.Fatalf("refused existing root: ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Lstat(found); err != nil {
+		t.Fatalf("existing root removed: %v", err)
+	}
+	used := filepath.Join(base, "pr-used")
+	if ok, err := claimMirror(used, privateRoot); !ok || err != nil {
+		t.Fatalf("new private root: ok=%v err=%v", ok, err)
+	}
+	if !privateRoot(used) {
+		t.Fatal("claimed root is not private")
+	}
+}
+
 func TestSocketRootAtSystemLimit(t *testing.T) {
 	conv := "c"
 	root := "/" + strings.Repeat("d", maxSocketPath()-len("/c.sock.boot")-1)

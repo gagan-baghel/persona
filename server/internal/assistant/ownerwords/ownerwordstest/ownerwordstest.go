@@ -45,6 +45,9 @@ type Store struct {
 	Later     map[string][]db.SearchItemRow // how a line's conversation went on after its reply, by item (SearchLaterTurns)
 	Busy      bool
 	FailSorts int // the next FailSorts triage writes fail
+	// Execution and Supervision are each task's execution state (todos.execution_state) and supervision state
+	// (todo_supervision.state), by id.
+	Execution, Supervision map[string]string
 	// OnRenew answers a renewal of the background lease (nil: renewed); a test makes it say the lease was lost.
 	OnRenew       func() error
 	tw            *taskWords
@@ -239,4 +242,16 @@ func (h Host) Logf(format string, args ...any) {
 	if h.Log != nil {
 		h.Log(format, args...)
 	}
+}
+
+func (s *Store) RetainedOwnerUtterances(_ context.Context, ids []int64, task string) (map[int64]bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := map[int64]bool{}
+	for _, r := range s.rows {
+		if slices.Contains(ids, r.ID) && (task == "" || s.words().links[r.ID].TaskID == task) {
+			kept[r.ID] = true
+		}
+	}
+	return kept, nil
 }

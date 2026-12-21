@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -21,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -74,7 +76,7 @@ func (h viewsHost) BusyTaskRun(ctx context.Context, id string, err error) (proto
 	return h.s.pageRoutine().BusyRun(ctx, id, err)
 }
 
-func (h viewsHost) CanonicalMachine(machine string) string { return h.s.canonicalMachine(machine) }
+func (h viewsHost) CanonicalMachine(machine string) string { return h.s.canonical(machine) }
 
 func (h viewsHost) ConfirmOutboundOrErr(ctx context.Context, machine string, self string, targetMachine string, targetSession string, tool string, text string, summary string, args json.RawMessage, nothing string) error {
 	return h.s.confirmOutboundOrErr(ctx, machine, self, targetMachine, targetSession, tool, text, summary, args, nothing)
@@ -150,9 +152,13 @@ func (h viewsHost) PageRoutineDeleted(ctx context.Context, id string, routineID 
 	h.s.pageRoutine().Deleted(ctx, id, routineID)
 }
 
-func (h viewsHost) PageRoutineGrant(ctx context.Context, machine string, session string, id string, routinePage string, action string, pageID string, listing bool) (*db.AssistantPageRow, string, string, error) {
-	return h.s.pageRoutine().Grant(ctx, machine, session, id, routinePage, action, pageID, listing)
+func (h viewsHost) PageRoutineGrant(ctx context.Context, machine string, session string, id string, routinePage string, action string, pageID string, listing bool) (*db.AssistantPageRow, string, string, string, error) {
+	return h.s.pageRoutineGrant(ctx, machine, session, id, routinePage, action, pageID, listing)
 }
+
+// PageRoutineAccessChanged is an optional views-host port used by owner pause/resume actions. Keeping it optional
+// leaves lightweight views test hosts and other compositions unchanged.
+func (h viewsHost) PageRoutineAccessChanged(ctx context.Context) { h.s.pageRoutineAccessChanged(ctx) }
 
 func (h viewsHost) PageRoutineOf(ctx context.Context, machine string, session string) (string, string, bool, error) {
 	return h.s.pageRoutine().Of(ctx, machine, session)
@@ -299,13 +305,6 @@ func (s *Service) timelineImportanceFingerprint(ctx context.Context) (string, er
 	return s.models().ModelFingerprint(ctx, models.PurposeTimelineImportance)
 }
 
-func (s *Service) canonicalMachine(machine string) string {
-	if s.devs != nil {
-		return s.devs.Canonical(machine)
-	}
-	return machine
-}
-
 // viewActionRetryable reports whether a failed view-action send was refused before anything was typed and should stay
 // pending for retry, together with the localized waiting reason shown on the card.
 func viewActionRetryable(lang i18n.Lang, err error) (bool, string) {
@@ -348,7 +347,7 @@ const (
 
 func (s *Service) timelineHighlightsEnabled(ctx context.Context) bool {
 	v, _ := s.settingsLastGood(ctx)
-	return v.timelineHighlightsOn()
+	return v.on(featurechannel.FeatureTimelineHighlights())
 }
 
 func (s *Service) isTimelineImportanceEligible(ctx context.Context, machine, sid string) bool {
@@ -361,7 +360,7 @@ func (s *Service) isTimelineImportanceEligible(ctx context.Context, machine, sid
 	if sess, ok := s.session(ctx, machine, sid); ok {
 		return sess.Assistant && !sess.Starting
 	}
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, sid); err == nil && c != nil && !c.Deleted {
 			return true
 		}
@@ -381,7 +380,7 @@ type timelineLiveItemsReply struct {
 }
 
 func (s *Service) readTimelineImportanceItems(ctx context.Context, machine, sid, wantHistory string, wantTurns int, allowLiveFallback bool) (string, []proto.Item, bool) {
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, sid); err == nil && c != nil && !c.Deleted && len(logicalhistory.VisibleSegments(c)) > 0 {
 			if wantHistory != "" && c.History != wantHistory {
 				return "", nil, false
@@ -422,7 +421,7 @@ func (s *Service) readTimelineImportanceItems(ctx context.Context, machine, sid,
 	return res.History, res.Items, len(res.Items) > 0
 }
 
-func (s *Service) readLogicalTailItems(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, wantTurns int) ([]proto.Item, bool) {
+func (s *Service) readLogicalTailItems(ctx context.Context, st logicalhistory.LogicalConversationStore, c *db.LogicalConversation, wantTurns int) ([]proto.Item, bool) {
 	var chunks [][]proto.Item
 	var before *int
 	turnsSeen := 0
@@ -584,34 +583,25 @@ type highlightItemMetaStore interface {
 	ConversationItemMeta(ctx context.Context, machine, session, history string, ids []string) (map[string]db.ConversationItemSummary, error)
 }
 
-type highlightPlansStore interface {
-	TaskPlans(ctx context.Context, conversation string) ([]db.TaskPlanRow, error)
-}
-
 func (s *Service) openTaskPlansForSession(ctx context.Context, session string) []time.Time {
-	var plans []*TaskPlan
-	if pst, ok := s.store().(highlightPlansStore); ok {
-		if rows, err := pst.TaskPlans(ctx, session); err == nil {
-			plans = make([]*TaskPlan, 0, len(rows))
-			for _, row := range rows {
-				plans = append(plans, planFromRow(row))
-			}
-		}
-	} else {
-		s.tasks.mu.Lock()
-		for _, p := range s.tasks.plans {
-			if p != nil && p.Conversation == session {
-				cp := *p
-				cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-				plans = append(plans, &cp)
-			}
-		}
-		s.tasks.mu.Unlock()
-	}
-	var out []time.Time
+	plans, _ := s.conversationPlans(ctx, session)
+	out := make([]time.Time, 0, len(plans))
 	for _, p := range plans {
 		if s.planAwaitsOwnerStart(ctx, p) {
 			out = append(out, p.CreatedAt)
+		}
+	}
+	return out
+}
+
+// openPlanIDsForSession projects the owner-start-waiting plan ids for the background fold's active set, so a
+// task_plan receipt naming one stays protected. The machine argument matches the history callback shape.
+func (s *Service) openPlanIDsForSession(ctx context.Context, _ string, session string) []string {
+	plans, _ := s.conversationPlans(ctx, session)
+	out := make([]string, 0, len(plans))
+	for _, p := range plans {
+		if p != nil && p.ID != "" && s.planAwaitsOwnerStart(ctx, p) {
+			out = append(out, p.ID)
 		}
 	}
 	return out
@@ -639,7 +629,7 @@ func (s *Service) planAwaitsOwnerStart(ctx context.Context, p *TaskPlan) bool {
 	if len(active) == 0 {
 		return false
 	}
-	orchestrates := s.isLeader(ctx, p.Conversation) || (s.isMain(ctx, p.Conversation) && !s.mainPlansWait)
+	orchestrates := s.supervisionRoleOf(ctx, p.Conversation).IsLeader() || (s.isMain(ctx, p.Conversation) && !s.mainPlansWait)
 	if !orchestrates {
 		return true
 	}
@@ -664,7 +654,7 @@ func (s *Service) loadHighlightItemMeta(ctx context.Context, machine, session, h
 		return nil
 	}
 	// Resolve logical conversations across their visible segments if present.
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, session); err == nil && c != nil && len(logicalhistory.VisibleSegments(c)) > 0 {
 			return s.loadLogicalHighlightItemMeta(ctx, st, c, inputs, stars)
 		}
@@ -682,13 +672,7 @@ func (s *Service) loadLogicalHighlightItemMeta(ctx context.Context, st conversat
 		var segIDs []string
 		rawToPublic := map[string]string{}
 		for _, id := range ids {
-			segID, itemID, ok := proto.ParseSegmentItemID(id)
-			if seg.Ordinal <= 1 {
-				if !ok {
-					segIDs = append(segIDs, id)
-					rawToPublic[id] = id
-				}
-			} else if ok && segID == seg.ID && seg.ItemID(itemID) == id {
+			if itemID, ok := seg.SourceItemID(id); ok {
 				segIDs = append(segIDs, itemID)
 				rawToPublic[itemID] = id
 			}
@@ -698,7 +682,7 @@ func (s *Service) loadLogicalHighlightItemMeta(ctx context.Context, st conversat
 		}
 		found := loadPhysicalHighlightItemMeta(ctx, st, seg.MachineID, seg.SessionID, "", segIDs)
 		for rawID, summary := range found {
-			pubSeq, err := seg.Seq(summary.Seq)
+			pubSeq, err := logread.Seq(seg, summary.Seq)
 			if err != nil {
 				continue
 			}

@@ -52,7 +52,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line)
   record({ method: msg.method, params: msg.params })
   const c = cfg()
   if (msg.method === 'initialize') {
-    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { version: '1.5.20' }, authMethods: [] } })
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { version: c.agentVersion ?? '1.5.20' }, authMethods: [] } })
     return
   }
   if (msg.method === 'session/resume') {
@@ -207,6 +207,21 @@ describe('AgyAcpClient session load, preload recovery fencing, and usageCli abor
     assert.equal(pids().length, 1, 'preload recovery retry must not spawn a replacement child when activeChild is gone')
     assert.equal(calls().filter((c) => c.method === 'session/resume').length, 1, 'no retry session/resume should be sent to a new child')
     assert.equal(client.isSessionLoaded('s-retry-recycle'), false)
+  })
+
+  it("hands agy's reported version to the persona MCP server, whose proxy keeps the whole tool list for agy 1.5.26+", TIMEOUT, async (t) => {
+    for (const [agentVersion, servers] of [
+      ['1.5.29', [{ ...MCP_SERVERS[0], env: [{ name: 'PERSONA_AGY_VERSION', value: '1.5.29' }] }]],
+      ['', MCP_SERVERS],
+    ]) {
+      await t.test(agentVersion || '(not reported)', async (t) => {
+        const { dir, client, calls } = makeHarness(t, { agentVersion })
+        await client.ensureSessionLoaded('s-agy-version', dir, MCP_SERVERS)
+        const [resume] = calls().filter((c) => c.method === 'session/resume')
+        assert.deepEqual(resume.params.mcpServers, servers)
+        assert.deepEqual(MCP_SERVERS[0].env, [], "the caller's server list stays unchanged")
+      })
+    }
   })
 
   it('usageCli rejects immediately on an already-aborted signal without checking proxy or spawning a process', TIMEOUT, async (t) => {

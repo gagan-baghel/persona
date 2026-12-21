@@ -400,3 +400,37 @@ describe("direction tree", () => {
     expect(groupsByDirection(directionTreeNow())).toBe(true);
   });
 });
+
+describe("space supervisor projection compatibility", () => {
+  const row = {
+    id: "lead-space-1", name: "Travel", scope: "space", space_slug: "travel-space", running: true,
+    counts: { working: 2, needs_you: 1, stuck: 0, review: 0, planned: 3 },
+    tasks: [{ id: "task-space", title: "Book train", state: "planned", reason: "queued", agents: [{ machine_id: "computer-1", session_id: "worker-1", title: "Compare", state: "working" }] }],
+    progress: { doing: "Comparing routes", at: "2026-12-14T10:00:00Z" },
+  };
+
+  it("keeps spaces separate from all existing direction and conversation consumers", () => {
+    const tree = normalizeTree({ ...TREE, space_supervisors: [row] });
+    expect(tree.directions).toEqual(normalizeTree(TREE).directions);
+    expect(leaderDirections(tree).map((d) => d.id)).toEqual(["lead-a", "lead-b"]);
+    expect(conversationDirections(tree)).toEqual([]);
+    expect(tree.space_supervisors?.[0]).toMatchObject({ id: "lead-space-1", space_slug: "travel-space", scope: "space", counts: row.counts, running: true, progress: row.progress });
+    expect(tree.space_supervisors?.[0].tasks[0].state).toBe("queued");
+  });
+
+  it("accepts legacy absent/empty fields, rejects malformed rows and never guesses spaces from directions", () => {
+    expect(normalizeTree(TREE)).not.toHaveProperty("space_supervisors");
+    expect(normalizeTree({ ...TREE, space_supervisors: [] })).not.toHaveProperty("space_supervisors");
+    const tree = normalizeTree({ directions: [], space_supervisors: [null, {}, { ...row, scope: "direction" }, { ...row, id: "" }, { ...row, space_slug: 42 }, row] });
+    expect(tree.space_supervisors).toHaveLength(1);
+    expect(leaderDirections(tree)).toEqual([]);
+  });
+
+  it("drops private names, task titles, agents and progress while preserving authoritative counts/state", () => {
+    const tree = normalizeTree({ directions: [], space_supervisors: [{ ...row, private: true }] });
+    expect(tree.space_supervisors?.[0]).toMatchObject({ name: "", tasks: [], counts: row.counts, running: true });
+    expect(tree.space_supervisors?.[0].progress).toBeUndefined();
+    expect(JSON.stringify(tree)).not.toContain("Book train");
+    expect(JSON.stringify(tree)).not.toContain("Comparing routes");
+  });
+});

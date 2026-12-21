@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "memory.schema.json",
   "title": "Memory source protocol",
-  "description": "The memory_sources extension point's call (version 1, #13532; docs/extensions/extensions.md \"Memory sources\"): the manager reads a memory extension's entries one by one, read-only, so the hub's memory assembler lets each through by the scene it goes to (docs/assistant/health.md \"Memory by scene\"). Scene grading is the hub's alone: the program answers with every entry it would otherwise render into its own text outlets, never filtered by scene. Only the manager calls, each call bounded in time and size; every answer is re-checked: the page itself (entries, tagged, has_more, after) must hold to the schema or the whole answer counts as failed, while an entry that breaks a base rule (an unknown status included) is dropped alone and an invalid applicability dimension is ignored as that dimension alone. Errors are the base ErrorCode or MemoryErrorCode, with a one-line message for people. Plugin-side: only the hub and the program speak it.",
+  "description": "The memory_sources extension point's call (version 1, #13532; docs/extensions/extensions.md \"Memory sources\"): the manager reads a memory extension's entries one by one, read-only, so the hub's memory assembler lets each through by the scene it goes to (docs/assistant/health.md \"Memory by scene\"). Scene grading is the hub's alone: the program answers with every entry it would otherwise render into its own text outlets, unfiltered unless a scene is requested. Scene results are suggestions and the hub rechecks visibility. Only the manager calls, each call bounded in time and size; every answer is re-checked: the page itself (entries, tagged, has_more, after) must hold to the schema or the whole answer counts as failed, while an entry that breaks a base rule (an unknown status included) is dropped alone and an invalid applicability dimension is ignored as that dimension alone. Errors are the base ErrorCode or MemoryErrorCode, with a one-line message for people. Plugin-side: only the hub and the program speak it.",
   "x-side": "plugin",
   "x-methods": {
     "memory.entries": {"from": "hub", "params": "MemoryEntriesParams", "result": "MemoryEntriesResult"}
@@ -19,6 +19,11 @@
       "properties": {
         "contribution": {"$ref": "manifest.schema.json#/$defs/ID", "description": "The memory_sources item's id."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "At most this many entries on the page (the manager asks 200). Only a cap: the program ends a page early, with has_more and after, so the answer stays within 1 MB."},
+        "space": {"type": "string"},
+        "domain": {"type": "string", "enum": ["work", "life", "health", "general"]},
+        "query": {"type": "string"},
+        "projects": {"type": "array", "items": {"type": "string"}},
+        "layers": {"type": "array", "items": {"type": "string", "enum": ["interaction_rule", "domain_principle", "stance", "portrait", "fact"]}},
         "after": {"type": "string", "maxLength": 512, "description": "The previous page's after, to read on; empty for the first page."}
       },
       "required": ["contribution", "limit"]
@@ -31,7 +36,7 @@
         "tagged": {"type": "boolean"},
         "has_more": {"type": "boolean", "description": "Another page follows; ask again with after. When true, after must be set: true with an empty after counts as the end of the entries."},
         "after": {"type": "string", "maxLength": 512, "description": "Opaque: what to send as after for the next page; required in practice whenever has_more is true."},
-        "standing_bytes": {"type": "integer", "minimum": 0, "description": "The bytes of standing entries' text the program wants a standing channel to carry (its own setting, say). The hub keeps this budget apart from its own memory ledger's and takes the largest any page states; it caps it at 8192, or at the owner's choice of 8192, 16384 or 32768 bytes when larger (assistant.memory_extension_standing_bytes: 4096 by default, 8192, 16384 or 32768); left out or 0: that choice, 4096 by default. Entries past it are left out, the most important kept."}
+        "standing_bytes": {"type": "integer", "minimum": 0, "description": "The bytes of standing entries' text the program wants a standing channel to carry (its own setting, say). The hub keeps this budget apart from its own memory ledger's and takes the largest any page states; the rendered standing section is limited to 4096 bytes, including when this field is omitted or zero. Entries past it are left out, the most important kept."}
       },
       "required": ["entries", "tagged", "has_more"]
     },
@@ -48,6 +53,12 @@
         "standing": {"type": "boolean", "description": "The program kept it in every conversation (always in context). Only a standing entry goes to a standing channel (usage still decides); the others come in only by relevance (their subjects or text) in a recall, a hand-off or the Inbox."},
         "rank": {"type": "integer", "minimum": 0, "maximum": 1000, "description": "The program's order among entries alike in standing: higher first. Left out: 0."},
         "subjects": {"type": "array", "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 80}, "description": "The names whose mention brings the entry in (a person, a project, a place): what a task's or a message's words are matched with, besides its text."},
+        "layer": {"type": "string", "enum": ["interaction_rule", "domain_principle", "stance", "portrait", "fact"]},
+        "domain": {"type": "string", "enum": ["work", "life", "health", "general"]},
+        "source_ref": {"type": "string"},
+        "updated_at": {"type": "string", "description": "RFC 3339 timestamp.", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T"},
+        "speaker_verified": {"type": "boolean", "x-go-pointer": true},
+        "topic": {"type": "string"},
         "where": {"$ref": "#/$defs/MemoryWhere", "description": "Optional applicability location (where the entry's rule or fact holds): the wide-to-narrow line of system, space, project/workspace and task places, with the three-way mode limited / any / unstated. Left out: the extension states no location condition and the hub's current behavior is unchanged. A malformed block or an unknown enum is ignored as the where dimension alone; the entry, who and when are kept."},
         "who": {"$ref": "#/$defs/MemoryWho", "description": "Optional applicability actor (who is doing the work the entry is for): main conversation, direction supervisor, dispatched worker assistant or background processing, with the same three-way mode. Left out: no actor condition and current behavior unchanged. A malformed block or an unknown enum is ignored as the who dimension alone; the entry, where and when are kept."},
         "when": {"$ref": "#/$defs/MemoryWhen", "description": "Optional validity window (start and end, a date or an event that closes the window), with the same three-way mode. Left out: no time condition and current behavior unchanged. A malformed block, a bad date or an unknown enum is ignored as the when dimension alone; the entry, where and who are kept."}
@@ -116,6 +127,264 @@
         "end": {"$ref": "#/$defs/MemoryWhenEnd"}
       },
       "required": ["mode"]
+    },
+    "MemoryBriefSessionID": {
+      "type": "string", "x-id": "MemoryBriefSessionID", "minLength": 1, "maxLength": 128,
+      "description": "An opaque conversation or session coordinate for a brief request; never parsed by the extension protocol."
+    },
+    "MemoryTraceID": {
+      "type": "string", "x-id": "MemoryTraceID", "maxLength": 128,
+      "description": "An opaque trace identifier used to correlate a brief response with platform-side diagnostics."
+    },
+    "MemoryFrameID": {
+      "type": "string", "x-id": "MemoryFrameID", "maxLength": 128,
+      "description": "An opaque historical frame identifier."
+    },
+    "MemoryPositionID": {
+      "type": "string", "x-id": "MemoryPositionID", "maxLength": 128,
+      "description": "An opaque position identifier inside a conflict pair."
+    },
+    "MemoryRulerID": {
+      "type": "string", "x-id": "MemoryRulerID", "maxLength": 128,
+      "description": "An opaque paired-ruler identifier."
+    },
+    "MemoryBatchID": {
+      "type": "string", "x-id": "MemoryBatchID", "minLength": 8, "maxLength": 128,
+      "description": "A stable feedback batch identifier. Retries of the same batch reuse it."
+    },
+    "MemoryLedgerTargetID": {
+      "type": "string", "x-id": "MemoryLedgerTargetID", "maxLength": 128,
+      "description": "An opaque target of an explicit supersede event."
+    },
+    "MemoryTensionTrigger": {
+      "type": "string", "x-enum": "closed", "enum": ["topic_open", "topic_shift", "fork_reopen"],
+      "description": "Why the platform asked for a tension brief. The platform's trigger may be approximate."
+    },
+    "MemoryBriefDomain": {
+      "type": "string", "x-enum": "closed", "enum": ["work", "life", "health", "general"],
+      "description": "The domain of the current fork."
+    },
+    "MemoryKnownBodyState": {
+      "type": "string", "x-enum": "closed",
+      "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"],
+      "description": "A platform-supplied body state for one evidence reference."
+    },
+    "MemoryTensionBriefStatus": {
+      "type": "string", "x-enum": "closed", "enum": ["ok", "no_analogy", "shadow_empty", "degraded"],
+      "description": "The program's brief status. An unknown future value is retained on the wire and treated as unavailable by consumers, not as a valid analogy."
+    },
+    "MemoryFeedbackEventType": {
+      "type": "string", "x-enum": "closed", "enum": ["confirmed_decision", "explicit_supersede", "negative_transfer"],
+      "description": "The kind of one delayed ledger event."
+    },
+    "MemoryFeedbackActorRole": {
+      "type": "string", "x-enum": "closed", "enum": ["owner", "assistant", "system"],
+      "description": "The actor role asserted by the platform. Only internally derived, hub-verified provenance is meaningful."
+    },
+    "MemoryFeedbackOriginType": {
+      "type": "string", "x-enum": "closed", "enum": ["direct_user_turn", "assistant_summary", "auto_compact"],
+      "description": "The turn origin asserted by the platform."
+    },
+    "MemoryFeedbackTrigger": {
+      "type": "string", "x-enum": "closed", "enum": ["topic_close", "pre_compact", "explicit_confirm"],
+      "description": "The delayed delivery trigger."
+    },
+    "MemoryKnownEvidenceState": {
+      "type": "object",
+      "description": "A body-state snapshot the platform supplies for an evidence reference.",
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "maxLength": 160},
+        "body_state": {"$ref": "#/$defs/MemoryKnownBodyState"},
+        "stale_fetched_at": {"type": "string"}
+      },
+      "required": ["ref", "body_state"]
+    },
+    "MemoryTensionBriefParams": {
+      "type": "object",
+      "description": "memory.tension_brief: a read-only request for carefully gated historical analogies relevant to one current fork. The contribution id comes from the manifest item, not from caller-selected text. Unknown optional fields are ignored for forward compatibility.",
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ID", "description": "The memory_sources item's id."},
+        "session_id": {"$ref": "#/$defs/MemoryBriefSessionID"},
+        "trigger": {"$ref": "#/$defs/MemoryTensionTrigger"},
+        "domain": {"$ref": "#/$defs/MemoryBriefDomain"},
+        "space": {"type": "string", "maxLength": 128},
+        "is_owner_private_space": {"type": "boolean"},
+        "projects": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "current_fork": {"type": "string", "minLength": 4, "description": "The current question or fork, not an entire conversation transcript."},
+        "tension_poles": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
+        "hard_constraints": {"type": "array", "maxItems": 5, "items": {"type": "string"}},
+        "known_evidence_states": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/MemoryKnownEvidenceState"}},
+        "exclude_frame_ids": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/MemoryFrameID"}},
+        "max_bytes": {"type": "integer", "minimum": 512, "maximum": 1536, "description": "The program's serialized answer budget. The platform checks the final response bytes and does not promise which fields are trimmed first."},
+        "budget_ms": {"type": "integer", "minimum": 1, "maximum": 8000, "description": "The program-side work budget in milliseconds."}
+      },
+      "required": ["contribution", "domain", "current_fork"]
+    },
+    "MemoryConflictPair": {
+      "type": "object",
+      "properties": {
+        "position_a_id": {"$ref": "#/$defs/MemoryPositionID"},
+        "position_b_id": {"$ref": "#/$defs/MemoryPositionID"},
+        "claim_a": {"type": "string"},
+        "condition_a": {"type": "string"},
+        "at_a": {"type": "string"},
+        "claim_b": {"type": "string"},
+        "condition_b": {"type": "string"},
+        "at_b": {"type": "string"},
+        "can_ask_user": {"type": "boolean"}
+      },
+      "required": ["position_a_id", "position_b_id", "claim_a", "claim_b", "can_ask_user"]
+    },
+    "MemoryEvidenceGap": {
+      "type": "object",
+      "properties": {
+        "ref": {"type": "string"},
+        "body_state": {"$ref": "#/$defs/MemoryKnownBodyState"},
+        "note": {"type": "string"}
+      },
+      "required": ["ref", "body_state"]
+    },
+    "MemoryPairedRuler": {
+      "type": "object",
+      "description": "A derived ruler that may only be shown together with its gated analogy.",
+      "properties": {
+        "ruler_id": {"$ref": "#/$defs/MemoryRulerID"},
+        "principle": {"type": "string"},
+        "failure_boundary": {"type": "string"}
+      },
+      "required": ["ruler_id", "principle", "failure_boundary"]
+    },
+    "MemoryTensionBriefAnalogy": {
+      "type": "object",
+      "properties": {
+        "frame_id": {"$ref": "#/$defs/MemoryFrameID"},
+        "origin_domain": {"type": "string"},
+        "life_personal_only": {"type": "boolean"},
+        "origin_space": {"type": "string"},
+        "outcome": {"type": "string", "description": "Unknown, held or regretted; consumers treat unknown future values conservatively."},
+        "shared_structure": {"type": "string"},
+        "mismatch_risk": {"type": "string", "description": "Required non-empty warning about how the analogy may misapply."},
+        "do_not_transfer_if": {"type": "string"},
+        "source_refs": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 128},
+          "description": "Opaque generic source handles. At most three values, each at most 128 UTF-8 bytes. The platform parses and rechecks authorization later; no prefix is assumed here."},
+        "paired_ruler": {"$ref": "#/$defs/MemoryPairedRuler"}
+      },
+      "required": ["frame_id", "origin_domain", "outcome", "shared_structure", "mismatch_risk", "do_not_transfer_if", "source_refs"]
+    },
+    "MemoryTensionBriefResult": {
+      "type": "object",
+      "description": "A bounded tension brief. mode includes off and may carry unknown future values; consumers must degrade an unknown mode to no visible analogy. The platform checks the final serialized size against max_bytes rather than relying on a particular trim order.",
+      "properties": {
+        "schema_version": {"type": "string"},
+        "mode": {"type": "string", "description": "Known values include off, shadow and on. Unknown values are forward-compatible and produce no visible analogy."},
+        "status": {"$ref": "#/$defs/MemoryTensionBriefStatus"},
+        "no_analogy_reason": {"type": "string"},
+        "trace_id": {"$ref": "#/$defs/MemoryTraceID"},
+        "bytes": {"type": "integer", "minimum": 0},
+        "fork": {"type": "string"},
+        "conflict_pairs": {"type": "array", "items": {"$ref": "#/$defs/MemoryConflictPair"}},
+        "open_slots": {"type": "array", "items": {"type": "string"}},
+        "evidence_gaps": {"type": "array", "items": {"$ref": "#/$defs/MemoryEvidenceGap"}},
+        "analogies": {"type": "array", "items": {"$ref": "#/$defs/MemoryTensionBriefAnalogy"}},
+        "warnings": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["schema_version", "mode", "status", "trace_id", "bytes", "fork", "analogies"]
+    },
+    "MemoryFeedbackAuth": {
+      "type": "object",
+      "properties": {
+        "actor_role": {"$ref": "#/$defs/MemoryFeedbackActorRole"},
+        "origin_type": {"$ref": "#/$defs/MemoryFeedbackOriginType"},
+        "hub_verified": {"type": "boolean"}
+      },
+      "required": ["actor_role", "origin_type", "hub_verified"]
+    },
+    "MemoryConfirmedDecision": {
+      "type": "object",
+      "properties": {
+        "topic": {"type": "string"},
+        "proposition": {"type": "string"},
+        "condition": {"type": "string"},
+        "commitment": {"type": "string", "description": "hard_decision or conditional."},
+        "speech_act": {"type": "string"}
+      },
+      "required": ["topic", "proposition", "commitment"]
+    },
+    "MemoryExplicitSupersede": {
+      "type": "object",
+      "properties": {
+        "target_id": {"$ref": "#/$defs/MemoryLedgerTargetID"},
+        "basis": {"type": "string"},
+        "side_by_side_shown": {"type": "boolean"},
+        "new_proposition": {"type": "string"},
+        "new_condition": {"type": "string"}
+      },
+      "required": ["target_id", "basis", "new_proposition"]
+    },
+    "MemoryNegativeTransfer": {
+      "type": "object",
+      "properties": {
+        "frame_id": {"$ref": "#/$defs/MemoryFrameID"},
+        "target_tension": {"type": "string"},
+        "reason": {"type": "string"},
+        "break_condition": {"type": "string"},
+        "trace_id": {"$ref": "#/$defs/MemoryTraceID"}
+      },
+      "required": ["frame_id", "target_tension", "reason"]
+    },
+    "MemoryLedgerFeedbackEvent": {
+      "type": "object",
+      "properties": {
+        "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 256},
+        "event_type": {"$ref": "#/$defs/MemoryFeedbackEventType"},
+        "domain": {"type": "string"},
+        "origin_space": {"type": "string"},
+        "projects": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "recorded_at": {"type": "string", "description": "RFC 3339 timestamp."},
+        "source_ref": {"type": "string", "maxLength": 128},
+        "owner_quote": {"type": "string"},
+        "primed_by_frame_id": {"$ref": "#/$defs/MemoryFrameID"},
+        "confirmed_decision": {"$ref": "#/$defs/MemoryConfirmedDecision"},
+        "explicit_supersede": {"$ref": "#/$defs/MemoryExplicitSupersede"},
+        "negative_transfer": {"$ref": "#/$defs/MemoryNegativeTransfer"}
+      },
+      "required": ["idempotency_key", "event_type", "domain", "recorded_at"]
+    },
+    "MemoryLedgerFeedbackParams": {
+      "type": "object",
+      "description": "memory.ledger_feedback: a delayed batch of ledger events. The contribution and session coordinates are filled by the platform. Retries reuse the same batch and idempotency keys.",
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ID"},
+        "batch_id": {"$ref": "#/$defs/MemoryBatchID"},
+        "session_id": {"$ref": "#/$defs/MemoryBriefSessionID"},
+        "trigger": {"$ref": "#/$defs/MemoryFeedbackTrigger"},
+        "emitted_at": {"type": "string", "description": "RFC 3339 timestamp."},
+        "auth": {"$ref": "#/$defs/MemoryFeedbackAuth"},
+        "events": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/MemoryLedgerFeedbackEvent"}}
+      },
+      "required": ["contribution", "batch_id", "session_id", "trigger", "emitted_at", "auth", "events"]
+    },
+    "MemoryFeedbackRejection": {
+      "type": "object",
+      "properties": {
+        "idempotency_key": {"type": "string"},
+        "code": {"type": "string"},
+        "detail": {"type": "string"}
+      },
+      "required": ["idempotency_key", "code"]
+    },
+    "MemoryLedgerFeedbackResult": {
+      "type": "object",
+      "description": "A deterministic per-batch receipt. mode may be off or a future value; consumers treat unknown modes as not applied. applied_to_live is authoritative for whether live memory changed.",
+      "properties": {
+        "batch_id": {"$ref": "#/$defs/MemoryBatchID"},
+        "mode": {"type": "string"},
+        "applied_to_live": {"type": "boolean"},
+        "accepted": {"type": "integer", "minimum": 0},
+        "deduped": {"type": "integer", "minimum": 0},
+        "rejected": {"type": "array", "items": {"$ref": "#/$defs/MemoryFeedbackRejection"}}
+      },
+      "required": ["batch_id", "mode", "applied_to_live", "accepted", "deduped"]
     }
   }
 }

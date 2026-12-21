@@ -13,6 +13,7 @@ comments (the UI strings are checked by apple_l10n.py).
 
 import io
 import os
+from pathlib import PurePath
 import re
 import sys
 import tokenize
@@ -317,7 +318,7 @@ def check():
         with open(path, encoding="utf-8", errors="replace") as fh:
             found = problems(path, fh.read())
         for p in found:
-            print(f"{os.path.relpath(path, ROOT)}:{p}")
+            print(f"{PurePath(os.path.relpath(path, ROOT)).as_posix()}:{p}")
         bad += len(found)
     if bad:
         print(f"\n{bad} comment(s) under apple/ have Chinese / Japanese text outside 「…」: write them in English "

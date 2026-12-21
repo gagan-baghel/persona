@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -165,7 +166,7 @@ var (
 func ruleAction(question, choice string) (action string, yes, ok bool) {
 	question = strings.TrimSpace(question)
 	choice = strings.ToLower(strings.TrimSpace(ruleRecommendedSuffix.ReplaceAllString(strings.TrimSpace(choice), "")))
-	if m := standingRequest.FindStringSubmatch(question); len(m) > 0 {
+	if m := cardpolicy.StandingRequestSubmatch(question); len(m) > 0 {
 		action = ruleActionNames[strings.ToLower(m[1])]
 		switch {
 		case !slices.Contains(ruleActions, action):
@@ -347,7 +348,7 @@ func ruleMessageSendRuns(events []db.WorkEvent) map[string]*ruleMessageSendRun {
 // since a grant's quote is read to later agents as what the owner said.
 func ruleQuote(question, choice string) string {
 	question, choice = strings.TrimSpace(question), clip(oneLine(choice), 120)
-	if standingRequest.MatchString(question) {
+	if len(cardpolicy.StandingRequestSubmatch(question)) > 0 {
 		return clip(oneLine(question), 300) + " → " + choice
 	}
 	return choice
@@ -715,7 +716,7 @@ func (s *Service) ruleFor(ctx context.Context, id string, l i18n.Lang) *proto.Ru
 // Start and the owner started that kind ruleSuggestAfter times. p itself is not changed (the suggestion is never kept
 // with the plan). A plan of a space that confirms what leaves it gets none: it waits for Start whatever is trusted.
 func (s *Service) planWithSuggestion(ctx context.Context, p *TaskPlan, l i18n.Lang) *TaskPlan {
-	if p == nil || p.State != planOpen {
+	if p == nil || p.State != planOpen || p.directWorkerPlan() {
 		return p
 	}
 	for _, t := range p.Tasks {
@@ -943,6 +944,16 @@ func (s *Service) ruleGrant(ctx context.Context, c *ruleCandidate, l i18n.Lang) 
 			Conditions: ruleStandingConditions(c.action), Quote: c.quote,
 			Source: i18n.T(l, "assistant-rule_suggest.source", i18n.Args{"n": c.count}), Reversible: true}
 	}
+	var readIdentity func(machine, dir string) (proto.RepositoryIdentity, bool)
+	if c.messages == nil {
+		id, ok := readStandingIdentity(ctx, s, c.machineID, c.directory)
+		readIdentity = func(machine, dir string) (proto.RepositoryIdentity, bool) {
+			if machine == c.machineID && dir == c.directory {
+				return id, ok
+			}
+			return readStandingIdentity(ctx, s, machine, dir)
+		}
+	}
 	s.standingMu.Lock()
 	defer s.standingMu.Unlock()
 	before, err := s.standingAuthorizations(ctx)
@@ -957,7 +968,7 @@ func (s *Service) ruleGrant(ctx context.Context, c *ruleCandidate, l i18n.Lang) 
 		return StandingAuthorizations{}, errRuleSuggestionGone
 	}
 	in := StandingAuthorizations{Revision: before.Revision, Authorizations: append(slices.Clone(before.Authorizations), grant)}
-	after, err := prepareStandingChange(before, in, time.Now())
+	after, _, err := prepareStandingChangeWith(before, in, time.Now(), false, nil, readIdentity)
 	if err != nil {
 		return StandingAuthorizations{}, err
 	}

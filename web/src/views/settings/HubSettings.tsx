@@ -101,6 +101,7 @@ function HubUpdates() {
   const activeSource = useRef<string>("release");
   const revision = useRef(0);
   const checkSeq = useRef(0);
+  const checkRequest = useRef<AbortController | undefined>(undefined);
   const opened = useRef(false);
 
   const apply = useCallback((s: HubUpdateStatus, redacted = false) => {
@@ -181,6 +182,7 @@ function HubUpdates() {
     const offHello = onHubEvent("hello", (m) => !isResumed(m) && void load());
     return () => {
       checkSeq.current++;
+      checkRequest.current?.abort();
       refresh?.abort();
       off();
       offHello();
@@ -189,19 +191,26 @@ function HubUpdates() {
 
   const runCheck = useCallback(async (preview: boolean, expectedSource?: string) => {
     const seq = ++checkSeq.current;
+    checkRequest.current?.abort();
+    const request = new AbortController();
+    checkRequest.current = request;
+    const source = expectedSource ?? activeSource.current;
     setChecking(true);
     try {
-      const next = await checkHubUpdate(preview);
+      const next = await checkHubUpdate(preview, request.signal);
       if (checkSeq.current !== seq) return;
-      if (expectedSource && (activeSource.current !== expectedSource || (next.source ?? "release") !== expectedSource)) return;
+      if (activeSource.current !== source || (next.source ?? "release") !== source) return;
       if (last.current && updateWorking({ state: last.current }) && !updateWorking(next)) return;
       apply(next);
     } catch (e) {
-      if (checkSeq.current === seq && (!expectedSource || activeSource.current === expectedSource)) {
+      if (!request.signal.aborted && checkSeq.current === seq && activeSource.current === source) {
         toast(t("settings-hubsettings.check_failed", { error: errorText(e) }), "error");
       }
     } finally {
-      if (checkSeq.current === seq) setChecking(false);
+      if (checkSeq.current === seq) {
+        checkRequest.current = undefined;
+        setChecking(false);
+      }
     }
   }, [apply]);
 
@@ -273,6 +282,7 @@ function HubUpdates() {
       return;
     }
     checkSeq.current++;
+    checkRequest.current?.abort();
     setChecking(false);
     setStarting(true);
     try {
@@ -328,6 +338,7 @@ function HubUpdates() {
   const restore = async () => {
     if (hubUpgradeGateReason(status?.upgrade, { backupRestore: true })) return;
     checkSeq.current++;
+    checkRequest.current?.abort();
     setChecking(false);
     setStarting(true);
     try {
@@ -368,6 +379,7 @@ function HubUpdates() {
   };
   const setSource = async (nextSource: "release" | "beta" | "web-dev") => {
     const seq = ++checkSeq.current;
+    checkRequest.current?.abort();
     setChecking(false);
     setSavingSource(true);
     let updated: HubUpdateStatus | undefined;
@@ -441,6 +453,7 @@ function HubUpdates() {
   const upgradeGateReason = hubUpgradeGateReason(status.upgrade);
   const backupGateReason = hubUpgradeGateReason(status.upgrade, { backupRestore: true });
   const recoveryBlocked = isRecoveryBlocked(status.upgrade);
+  const checkUnavailable = !canCheck && !recoveryBlocked ? t("settings-hubsettings.check_unavailable") : undefined;
   const hardBlocked = isHardBlockedUpgrade(status.upgrade);
   const autoPausedForClients = isAutoUpdatePausedForClients(status) && !working;
   const showWebDevCompatHint = source === "web-dev" && !selectedBackup && view.kind === "newer" && !working && !status.upgrade?.risk && !(status.upgrade?.checks?.length);
@@ -488,13 +501,13 @@ function HubUpdates() {
         </>}
         {status.last_check && <Row label={t("settings-hubsettings.last_check")}>{ago(status.last_check)}</Row>}
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 px-4 py-2.5">
-          {!canCheck && (
+          {checkUnavailable && (
             <span className="mr-auto min-w-0 text-submeta leading-snug text-ink-3">
-              {t("settings-hubsettings.check_unavailable")}
+              {checkUnavailable}
             </span>
           )}
           <Button icon="retry" busy={checking} disabled={!canCheck || checking || working || savingSource}
-            title={!canCheck ? t("settings-hubsettings.check_unavailable") : undefined}
+            title={checkUnavailable}
             onClick={() => void check()}>
             {checking ? t("settings-hubsettings.checking") : t("settings-hubsettings.check")}
           </Button>
@@ -545,7 +558,7 @@ function HubUpdates() {
                 {releaseTime && <time dateTime={released} className="text-submeta text-ink-3">{t("settings-hubsettings.released", { time: releaseTime })}</time>}
               </div>
             )}
-            {candidate?.notes && <p className="text-label leading-relaxed break-words text-ink-2">{candidate.notes}</p>}
+            {candidate?.notes && <p className="text-label leading-relaxed whitespace-pre-line break-words text-ink-2">{candidate.notes}</p>}
             {warning && (
               <p className="flex items-start gap-1.5 text-label leading-snug text-orange">
                 <Icon name="info" size={13} className="mt-px shrink-0" />

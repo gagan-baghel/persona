@@ -289,34 +289,28 @@ func TestAutoArchiveLeavesASessionFiledUnderACurrentDirection(t *testing.T) {
 	}
 }
 
-// directionArchiveHookStore is the fleet's store with a hook run once, after the first save of the archive records: what
-// lands while a pass archives, after it took its candidates and before it writes the next one.
-type directionArchiveHookStore struct {
-	*fleetMem
-	mu        sync.Mutex
-	onArchive func()
-}
-
-func (st *directionArchiveHookStore) PutSetting(ctx context.Context, key string, v any) error {
-	if err := st.fleetMem.PutSetting(ctx, key, v); err != nil || key != agentArchivesKey {
-		return err
-	}
-	st.mu.Lock()
-	hook := st.onArchive
-	st.onArchive = nil
-	st.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	return nil
-}
-
 // A filing that lands while a pass archives keeps its session: two closed Agents are candidates, both are filed under a
 // current direction once the pass has written its first archive, and the second is looked at again before its write
 // and left.
 func TestAutoArchiveLooksAgainBeforeEachWrite(t *testing.T) {
 	mem := newFleetMem()
-	st := &directionArchiveHookStore{fleetMem: mem}
+	// st is the fleet's store with onArchive run once, after the first save of the archive records: what lands while a
+	// pass archives, after it took its candidates and before it writes the next one.
+	var mu sync.Mutex
+	var onArchive func()
+	st := &fleetOver{fleetMem: mem, putSetting: func(ctx context.Context, key string, v any) error {
+		if err := mem.PutSetting(ctx, key, v); err != nil || key != agentArchivesKey {
+			return err
+		}
+		mu.Lock()
+		hook := onArchive
+		onArchive = nil
+		mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		return nil
+	}}
 	ft := directionFilingFleetEnvOn(t, st, mem)
 	ctx := context.Background()
 	if err := ft.s.ensureTodosLoaded(ctx); err != nil {
@@ -330,7 +324,7 @@ func TestAutoArchiveLooksAgainBeforeEachWrite(t *testing.T) {
 		t.Fatalf("precondition: both are candidates: %v", got)
 	}
 	at := time.Now().UTC()
-	st.onArchive = func() { // the owner files both, as the book has it once that write is saved
+	onArchive = func() { // the owner files both, as the book has it once that write is saved
 		directionKeepBook(t, ft.s, map[string]directionFiling{
 			runtimeListID("box", "agent-x"): {Direction: "conv_lead_a", By: titleByUser, At: at, Title: "Agent agent-x"},
 			runtimeListID("box", "agent-y"): {Direction: "conv_lead_a", By: titleByUser, At: at, Title: "Agent agent-y"},

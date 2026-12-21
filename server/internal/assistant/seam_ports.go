@@ -1,10 +1,14 @@
 package assistant
 
 import (
+	"cmp"
+	"context"
 	"net/http"
 	"runtime/debug"
 
+	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
+	"github.com/nwverse/persona/server/internal/bgjobwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 )
 
@@ -42,4 +46,60 @@ type seamDefects struct{ s *Service }
 
 func (d seamDefects) Report(r *http.Request, err defect.Defect) {
 	d.s.logf("assistant: defect on %s: %v\n%s", r.Pattern, err, debug.Stack())
+}
+
+func (s *Service) JobStore() bgjob.Store {
+	st, _ := s.store().(bgjob.Store)
+	return st
+}
+func (s *Service) JobReady(ctx context.Context) bool {
+	return s.knowledge != nil && s.knowledge.Connected() && !s.hello(ctx).Assistant.Standby
+}
+func (s *Service) JobCaller(ctx context.Context) bgjobwire.Caller {
+	c, _ := ctx.Value(toolCallerKey{}).(toolCaller)
+	if c.machine == "" || c.conversation == "" {
+		return bgjobwire.Caller{}
+	}
+	role := s.supervisionRoleOf(ctx, c.conversation)
+	cfg := s.settings(ctx)
+	if role.IsMain() && !s.sameMachine(c.machine, cfg.mainRouteMachine()) {
+		return bgjobwire.Caller{}
+	}
+	if role.IsLeader() {
+		seat, ok := s.activeSupervisor(ctx, c.conversation)
+		if !ok || seat.MachineID != "" && !s.sameMachine(c.machine, seat.MachineID) {
+			return bgjobwire.Caller{}
+		}
+	}
+	background := role.IsBackground() && s.backgroundReviewerAvailable(ctx, cfg, c.conversation)
+	if role.IsBackground() && (!background || !s.sameMachine(c.machine, cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID))) {
+		return bgjobwire.Caller{}
+	}
+	r := s.callerRestrictions(ctx, s.canonical(c.machine), c.conversation)
+	return bgjobwire.Caller{Session: bgjobwire.SupervisorID(c.conversation), MainSpace: s.agentCallerSpace(ctx, c.machine, c.conversation) == "", Main: role.IsMain(), Leader: role.IsLeader(), Background: background,
+		Guest: r.guest || r.failed, Tainted: r.tainted || r.external || r.waking, Trusted: s.autonomousCaller(ctx, c.machine, c.conversation).Trusted()}
+}
+func (s *Service) JobRoute(ctx context.Context, id string) (main, parent string, private, toolAllowed bool) {
+	cfg := s.settings(ctx)
+	main = cfg.Main
+	if id == main {
+		return main, "", false, id != ""
+	}
+	parent = bgjob.Parent(s.supervisionChainAbove(ctx, id))
+	background := id == cfg.BackgroundSupervisor && s.backgroundReviewerAvailable(ctx, cfg, id)
+	seat, known := s.activeSupervisor(ctx, id)
+	known = known || background
+	private = !known || s.privateSeats(ctx, main)[id] || s.privateSupervisor(ctx, seat.Space)
+	machine := seat.MachineID
+	if background {
+		machine = cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID)
+	}
+	toolAllowed = !private && (background || seat.IsDirection() && seat.Space == "") && s.agentCallerSpace(ctx, machine, id) == ""
+	return main, parent, private, toolAllowed
+}
+func (s *Service) JobSignal(kind, to string, wake bgjobwire.Wake) bool {
+	return s.signalReplacing(nil, superviseSignal{Kind: kind, Key: "bgjob:" + string(wake.JobID), To: to, BgJob: &wake})
+}
+func (s *Service) JobLink(_ context.Context, web, id string) string {
+	return sessionLink(web, "", id, true)
 }

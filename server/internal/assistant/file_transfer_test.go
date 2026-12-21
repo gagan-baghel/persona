@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -104,14 +104,14 @@ func TestFileTransferLogicalConversationNodeRequest(t *testing.T) {
 	ft.d.machines["mac"].name = "Workstation"
 	conv := db.LogicalConversation{
 		MachineID: "retired-root", SessionID: "logical-chat", Epoch: 2, History: "logical:1",
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			placeholderSegment("seg-1", 1, "retired-root", "logical-chat", "", "retired"),
 			placeholderSegment("seg-2", 2, "mac", "active-seg", "", "active"),
 		},
 	}
 	st := &logicalRouteMemStore{fleetMem: ft.st, logical: newLogicalHistoryMemStore(conv), routes: map[string]*logicalRouteRecord{}}
 	ft.s.setStore(func() Store { return st })
-	ft.s.devs = &logicalDevices{s: ft.s, Devices: ft.d}
+	ft.s.devs = logicalTestDevices(ft.d, ft.s)
 	ft.s.originSet(t.Context(), "retired-root", "logical-chat", OriginUser, "", "")
 	ft.s.logicalChanged()
 	ft.f.devices = []Device{
@@ -120,11 +120,7 @@ func TestFileTransferLogicalConversationNodeRequest(t *testing.T) {
 		{ID: "peer", Name: "PeerBox", Online: true},
 	}
 	nodeCall := func(args string) proto.ToolResult {
-		raw, _ := json.Marshal(map[string]any{"session_id": "active-seg", "name": fileTransferTool, "assistant": true, "args": json.RawMessage(args)})
-		out, handled, err := ft.s.NodeRequest(t.Context(), "mac", "mcp.call", raw)
-		if err != nil || !handled {
-			t.Fatalf("NodeRequest failed: handled=%v err=%v", handled, err)
-		}
+		out := privacyRequest(t, ft.s, "mac", "mcp.call", map[string]any{"session_id": "active-seg", "name": fileTransferTool, "assistant": true, "args": json.RawMessage(args)})
 		res, ok := out.(proto.ToolResult)
 		if !ok {
 			t.Fatalf("unexpected result %T", out)

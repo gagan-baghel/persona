@@ -10,13 +10,13 @@
     <string name="assistant_watches_empty_body">チャットでPersonaに「Aliceからメールが来たら教えて」「このグループで請求の話題が出たら知らせて」のように伝えると、ここに表示されます。</string>
     <string name="assistant_watches_forbidden_title">フルアクセスが必要です</string>
     <string name="assistant_watches_forbidden_body">Personaが見守っている項目を表示・変更できるのは、フルアクセス権のある端末のみです。</string>
-    <string name="assistant_watches_unsupported_title">このハブではまだ利用できません</string>
-    <string name="assistant_watches_unsupported_body">ハブ端末のPersonaを更新すると、ここで見守りリストを確認・管理できます。</string>
+    <string name="assistant_watches_unsupported_title">この Persona サーバーではまだ利用できません</string>
+    <string name="assistant_watches_unsupported_body">Persona サーバーのコンピューターで Persona を更新すると、ここで見守りリストを確認・管理できます。</string>
     <string name="assistant_watches_load_failed_title">見守りリストを読み込めません</string>
     <string name="assistant_watches_refresh_failed">更新できませんでした：%1$s</string>
     <string name="assistant_watches_retry">再試行</string>
-    <string name="assistant_watches_unconnected_title">ハブに接続されていません</string>
-    <string name="assistant_watches_unconnected_body">ハブに接続すると、Personaが見守っている項目をここで確認・管理できます。</string>
+    <string name="assistant_watches_unconnected_title">Persona サーバーに接続されていません</string>
+    <string name="assistant_watches_unconnected_body">Persona サーバーに接続すると、Persona が見守っている項目をここで確認・管理できます。</string>
 
     <plurals name="assistant_watches_active_count">
         <item quantity="other">%1$d件有効</item>

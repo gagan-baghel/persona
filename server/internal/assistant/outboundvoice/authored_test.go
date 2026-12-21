@@ -326,3 +326,125 @@ func TestDraftsCarryTheirToneCards(t *testing.T) {
 		t.Fatal("ToneCardOf")
 	}
 }
+
+// StampSentAuthorship attaches anonymous entity-ID observations when a user_direct + inbox_reply send turns out to
+// have been made from a handed model draft (so StampSentVoiceMeta ran while LedgerAuthored still saw owner), keeps
+// owner-typed and bot-identity sends isolated, and is idempotent when observations are already present (#31751).
+func TestStampSentAuthorshipEntityObservations(t *testing.T) {
+	t.Run("user_direct_inbox_reply_handed_model_draft_attaches_observations", func(t *testing.T) {
+		draft := "Please check ticket 501410382 and MR 256 before rollout."
+		row := connectorwire.SentAsUser{
+			Connector:  "extim",
+			Text:       draft,
+			LetThrough: json.RawMessage(`{"kind":"user_direct","surface":"inbox_reply"}`),
+		}
+		// Simulate StampSentVoiceMeta running first before authorship knows about the handed model draft.
+		StampSentVoiceMeta(&row, "user", connectorwire.SentOriginDesktop, "node-1", connectorwire.VoiceTierA, nil, "")
+		if row.LintHits != nil {
+			t.Fatalf("expected nil LintHits while LedgerAuthored still reports owner, got %+v", row.LintHits)
+		}
+
+		// Now StampSentAuthorship flips Authored to model and attaches entity observations.
+		StampSentAuthorship(&row, "user", "user_direct", SurfaceInboxReply, draft, proto.ToneCardRef{}, draft)
+		if row.Authored != proto.SentAuthoredModel {
+			t.Fatalf("Authored = %q, want model", row.Authored)
+		}
+		if row.LintHits == nil || len(row.LintHits.Observations) != 2 {
+			t.Fatalf("expected 2 observation codes attached, got %+v", row.LintHits)
+		}
+		if row.LintHits.Observations[0].Code != proto.VoiceLintObservationCodeBARELABELEDENTITYID ||
+			row.LintHits.Observations[1].Code != proto.VoiceLintObservationCodeBAREMRREF {
+			t.Fatalf("unexpected observations: %+v", row.LintHits.Observations)
+		}
+	})
+
+	t.Run("user_direct_inbox_reply_edited_model_draft_preserves_existing_lint_meta", func(t *testing.T) {
+		draft := "Original draft without IDs."
+		sent := "Updated: check ticket 501410382 now."
+		row := connectorwire.SentAsUser{
+			Connector:  "extim",
+			Text:       sent,
+			LetThrough: json.RawMessage(`{"kind":"user_direct","surface":"inbox_reply"}`),
+			LintHits: &proto.VoiceLintReport{
+				Lang:      proto.VoiceLintLangEn,
+				SoftHints: []proto.VoiceLintSoftHint{{Code: "SOFT_TEST"}},
+			},
+		}
+		StampSentAuthorship(&row, "user", "user_direct", SurfaceInboxReply, sent, proto.ToneCardRef{}, draft)
+		if row.Authored != proto.SentAuthoredModelEdited {
+			t.Fatalf("Authored = %q, want model_edited", row.Authored)
+		}
+		if row.LintHits == nil || len(row.LintHits.SoftHints) != 1 || len(row.LintHits.Observations) != 1 ||
+			row.LintHits.Observations[0].Code != proto.VoiceLintObservationCodeBARELABELEDENTITYID {
+			t.Fatalf("expected preserved SoftHints + attached observation, got %+v", row.LintHits)
+		}
+	})
+
+	t.Run("user_direct_inbox_reply_clean_model_draft_keeps_lint_hits_nil", func(t *testing.T) {
+		draft := "Sounds good, I will review the release notes shortly."
+		row := connectorwire.SentAsUser{Connector: "extim", Text: draft}
+		StampSentAuthorship(&row, "user", "user_direct", SurfaceInboxReply, draft, proto.ToneCardRef{}, draft)
+		if row.Authored != proto.SentAuthoredModel || row.LintHits != nil {
+			t.Fatalf("clean model draft must leave LintHits nil: authored=%q hits=%+v", row.Authored, row.LintHits)
+		}
+	})
+
+	t.Run("owner_direct_send_clears_stale_observations_and_never_attaches", func(t *testing.T) {
+		row := connectorwire.SentAsUser{
+			Connector: "extim",
+			Text:      "Checking ticket 501410382 myself.",
+			LintHits: &proto.VoiceLintReport{
+				Lang: proto.VoiceLintLangEn,
+				Observations: []proto.VoiceLintObservation{
+					{Code: proto.VoiceLintObservationCodeBARELABELEDENTITYID, Count: 1},
+				},
+			},
+		}
+		StampSentAuthorship(&row, "user", "user_direct", SurfaceInboxReply, row.Text, proto.ToneCardRef{})
+		if row.Authored != proto.SentAuthoredOwner || row.LintHits != nil {
+			t.Fatalf("owner send must clear observations and collapse empty LintHits to nil: authored=%q hits=%+v", row.Authored, row.LintHits)
+		}
+	})
+
+	t.Run("bot_identity_send_never_attaches_observations", func(t *testing.T) {
+		text := "Checking ticket 501410382 and MR 256."
+		row := connectorwire.SentAsUser{
+			Connector: "larkcli",
+			Target:    json.RawMessage(`{"identity":"bot"}`),
+			Text:      text,
+		}
+		StampSentAuthorship(&row, "bot", "standing_authorization", "", text, proto.ToneCardRef{})
+		if row.Authored != proto.SentAuthoredModel || row.LintHits != nil {
+			t.Fatalf("bot identity must never attach observations: authored=%q hits=%+v", row.Authored, row.LintHits)
+		}
+	})
+
+	t.Run("empty_sent_falls_back_to_row_text_and_idempotent_with_stamp_sent_voice_meta", func(t *testing.T) {
+		row := connectorwire.SentAsUser{
+			Connector: "github",
+			Text:      "Follow up on PR #42 and ticket 501410382.",
+		}
+		StampSentVoiceMeta(&row, "user", connectorwire.SentOriginMain, "node-1", connectorwire.VoiceTierA, nil, "")
+		if row.LintHits == nil || len(row.LintHits.Observations) != 1 ||
+			row.LintHits.Observations[0].Code != proto.VoiceLintObservationCodeBARELABELEDENTITYID {
+			t.Fatalf("StampSentVoiceMeta should exempt PR #42 on github and flag ticket 501410382: %+v", row.LintHits)
+		}
+		// Subsequent StampSentAuthorship is idempotent and does not clobber existing observations.
+		StampSentAuthorship(&row, "user", "card", "", "", proto.ToneCardRef{})
+		if row.LintHits == nil || len(row.LintHits.Observations) != 1 ||
+			row.LintHits.Observations[0].Code != proto.VoiceLintObservationCodeBARELABELEDENTITYID {
+			t.Fatalf("expected idempotent observations after StampSentAuthorship, got %+v", row.LintHits)
+		}
+
+		// Fallback to row.Text when sent is empty and LintHits starts nil.
+		row2 := connectorwire.SentAsUser{
+			Connector: "extim",
+			Text:      "Check ticket 501410382.",
+		}
+		StampSentAuthorship(&row2, "user", "card", "", "", proto.ToneCardRef{})
+		if row2.LintHits == nil || len(row2.LintHits.Observations) != 1 ||
+			row2.LintHits.Observations[0].Code != proto.VoiceLintObservationCodeBARELABELEDENTITYID {
+			t.Fatalf("expected row.Text fallback observation, got %+v", row2.LintHits)
+		}
+	})
+}

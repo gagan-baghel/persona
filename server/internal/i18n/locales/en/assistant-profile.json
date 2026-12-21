@@ -1,9 +1,6 @@
 {
   "bad_labs_seen_id": "Use 1–64 lowercase letters, digits, hyphens or underscores for each experiment ID. Start with a letter or digit.",
   "too_many_labs_seen": "The seen list holds up to 64 Labs experiments.",
-  "integrations_v2_graduated": "Integrations & Extensions is now a standard feature and stays on.",
-  "settings_v2_graduated": "Settings v2 is now always enabled.",
-  "todos_v2_graduated": "The new To-dos layout is now standard and stays on.",
   "tasks_kernel_graduated": "Tasks are now a standard feature and stay on.",
   "bad_readonly_mode": "Read-only task protection must be sandbox or prompt.",
   "bad_extension_instructions_mode": "Extension instructions mode must be inline or indexed.",
@@ -42,5 +39,11 @@
   "bad_autopull_idle_directions": "autopull_idle_directions must be true or false.",
   "bad_autopull_replenish_idle_directions": "autopull_replenish_idle_directions must be true or false.",
   "bad_prioritize_owner_requests": "prioritize_owner_requests must be true or false.",
-  "bad_covered_by_task": "covered_by_task must be true or false."
+  "bad_covered_by_task": "covered_by_task must be true or false.",
+  "unknown_feature_channel": "The feature channel must be stable, beta or dev.",
+  "unknown_feature": "This assistant does not recognize the feature {id}.",
+  "feature_removed": "{id} is no longer a separate feature, so it can't be turned on or off.",
+  "feature_not_per_manager": "{id} can't be chosen for the whole assistant: it is chosen on each device or in the assistant's configuration.",
+  "feature_set_through_ui_labs": "Change {id} with its own Labs setting.",
+  "feature_set_twice": "The request sets {id} twice. Send it once."
 }

@@ -39,8 +39,8 @@ func (c *Component) StartPresetRoutes() {
 
 // MachinePresets are the Agent presets machine (an id) can start in host ("": its own launcher list): the profile in
 // use's tiers whose launcher it has (PickerTiers), each marked unavailable while its launcher's latest check says it
-// does not work. GET /api/v1/assistant/worker-presets lists them, and Agents read them before starting one (the root's
-// presetsOn: dispatch_read's overview, a2a_sessions).
+// does not work. GET /api/v1/assistant/worker-presets lists them, and Agents read them before starting one
+// (PresetsOn, agent_presets.go: dispatch_read's overview, a2a_sessions).
 func (c *Component) MachinePresets(ctx context.Context, machine, host string) ([]WorkerPreset, error) {
 	launchers, err := c.PickerLaunchersOn(ctx, machine, host)
 	if err != nil {
@@ -49,7 +49,7 @@ func (c *Component) MachinePresets(ctx context.Context, machine, host string) ([
 	_, tiers := c.PickerTiers(ctx, machine, launchers)
 	out := make([]WorkerPreset, 0, len(tiers))
 	for _, t := range tiers {
-		_, unavailable := c.LauncherUnusable(ctx, machine, t.Launcher)
+		_, unavailable := c.LauncherUnusableFor(ctx, machine, t.Launcher, cmp.Or(t.ResolvedModel, t.Model))
 		out = append(out, WorkerPreset{
 			Name: t.Name, Launcher: t.Launcher, Model: t.Model, ResolvedModel: t.ResolvedModel,
 			Effort: t.Effort, ResolvedEffort: t.ResolvedEffort, Speed: t.Speed, FallbackModels: t.FallbackModels,

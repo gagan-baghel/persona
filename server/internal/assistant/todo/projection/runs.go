@@ -315,7 +315,7 @@ func runReading(r run, now time.Time) runKind {
 
 // A generic blocked/external hint is not execution. Keep actual background and child work distinct from it.
 func runningBackground(s proto.Session) bool {
-	if s.BackgroundWorking || len(s.Background) > 0 || s.Children().Working > 0 {
+	if s.BackgroundWorking || s.BlockingBackgroundCount() > 0 || s.Children().Working > 0 {
 		return true
 	}
 	for _, a := range s.Subagents {

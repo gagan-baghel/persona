@@ -1,4 +1,10 @@
 {
   "local_objects_missing": "The local repository is missing Git objects for this commit. Fetch the missing objects from a trusted remote or use a full clone, then retry.",
+  "local_objects_missing_partial_filter": "Partial clone ({mode}) lacks local objects for {ref} (offline prep, not corruption). Batch-hydrate: {hydrate_cmd}; for full fetches: {unset_cmd}; then retry.",
+  "local_objects_missing_partial": "Partial clone ({mode}) lacks local objects for {ref} (offline prep, not corruption). Batch-hydrate: {hydrate_cmd}; then retry.",
+  "local_objects_missing_partial_manual_filter": "Partial clone ({mode}) at {repo} lacks local objects for {ref} (offline prep, not corruption). Batch-fetch missing objects for this commit from the promisor remote; for full fetches: {unset_cmd}; then retry.",
+  "local_objects_missing_partial_manual": "Partial clone ({mode}) at {repo} lacks local objects for {ref} (offline prep, not corruption). Batch-fetch missing objects for this commit from the promisor remote, then retry.",
+  "local_objects_missing_corrupt": "Local repository lacks objects for {ref} (partialclonefilter/promisor not configured; local object store may be corrupted or incomplete). Check with: git -C {repo} fsck, then repair or re-clone from a trusted remote and retry.",
+  "local_objects_missing_target_commit": "the target commit",
   "invalid": "The workspace could not be prepared. Check its status and available recovery actions."
 }

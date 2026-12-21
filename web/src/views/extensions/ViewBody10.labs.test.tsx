@@ -287,18 +287,21 @@ describe("Labs: graph cards that fit a phone", () => {
     localStorage.clear();
   });
 
-  it("off, a narrow page draws the same interactive canvas: left to right, one-line titles, no arrowheads", async () => {
+  it("off, a narrow page draws its interactive canvas: left to right, the narrow node, one-line titles, arrowheads", async () => {
+    // since #31932 every canvas ends its edges in arrowheads and a narrow one draws the narrow node; what the switch
+    // still adds is the narrow card (a still preview, top to bottom) and the two-line titles
     width(390);
     await mount(draw(FLOW));
     expect(host.querySelector("[data-graph-narrow]")).toBeNull();
     // the class list as it always was, in its order
     expect(stage().className.startsWith("relative h-full w-full touch-none overflow-hidden overscroll-none select-none rounded-card")).toBe(true);
-    expect(host.querySelector("marker")).toBeNull();
-    expect(host.querySelector("[data-graph-edge]")!.getAttribute("marker-end")).toBeNull();
+    expect(host.querySelectorAll("marker").length).toBe(5);
+    expect(host.querySelector("[data-graph-edge]")!.getAttribute("marker-end")).toMatch(/^url\(#graph-arrow-/);
     expect(host.querySelector('[data-graph-at="in"] .truncate')).not.toBeNull();
+    expect(host.querySelector('[data-graph-at="in"] .line-clamp-2')).toBeNull();
     expect(at("screen").x).toBeGreaterThan(at("in").x); // the default direction: children to the right
     expect(at("screen").y).toBe(at("in").y);
-    expect(at("in").w).toBe(224);
+    expect(at("in").w).toBe(152);
   });
 
   it("on, a narrow card is top to bottom with the narrow node, and a still preview the chat scrolls past", async () => {

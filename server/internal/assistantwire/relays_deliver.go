@@ -9,3 +9,6 @@ func init() { Routes = append(Routes, RouteConversationRelaysDeliver) }
 type RelaysDeliverReply struct {
 	QueuedCount int `json:"queued_count"`
 }
+
+// RelayOnceID identifies a retryable assistant.send independently of any client message.
+type RelayOnceID string

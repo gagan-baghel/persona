@@ -58,6 +58,10 @@ func smallColdWindow(t *testing.T) {
 
 func openColdScanFixture(t *testing.T, path string) *File {
 	t.Helper()
+	// Each fixture expects its own cold scan to run; drop the on-disk projection an earlier File in this test saved.
+	if store := diskStore(); store != nil {
+		store.DeleteRecord("cold-projections", path)
+	}
 	f := NewFile(path)
 	if _, err := f.Refresh(); err != nil || f.coldBase() <= 20 {
 		t.Fatalf("cold fixture: base=%d err=%v", f.coldBase(), err)
@@ -356,8 +360,13 @@ func TestColdInputScanOfAReplacedFileIsNotInstalled(t *testing.T) {
 	index := indexAsync(context.Background(), f, false)
 	gate.waitReached(t)
 
-	// The transcript is replaced (a new file under the same name) while the scan of the old one is held.
+	// The transcript is replaced (a new file under the same name) while the scan of the old one is held. The old file is
+	// moved aside first: Windows lets a file move while the held scan has it open (openTranscript shares delete), but
+	// os.Rename (MoveFileEx) cannot replace a file anybody has open.
 	next := coldScanFixture(t, filepath.Join(dir, "next.jsonl"), "new", 70)
+	if err := os.Rename(path, filepath.Join(dir, "retired.jsonl")); err != nil {
+		t.Fatalf("the held cold scan kept the transcript from moving: %v", err)
+	}
 	if err := os.Rename(next, path); err != nil {
 		t.Fatal(err)
 	}

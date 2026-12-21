@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_push_grading_section">Push grading</string>
-    <string name="settings_push_grading_loading">Checking push grading…</string>
-    <string name="settings_push_grading_load_failed">Couldn\'t load push grading</string>
+    <string name="settings_push_grading_section">Notify me only when needed</string>
+    <string name="settings_push_grading_loading">Checking notification rule…</string>
+    <string name="settings_push_grading_load_failed">Couldn\'t load the all-device notification rule</string>
     <string name="settings_push_grading_retry">Retry</string>
     <string name="settings_push_grading_refresh">Refresh</string>
-    <string name="settings_push_grading_unsupported">This hub doesn\'t support push grading yet. Update the hub to turn it on here.</string>
+    <string name="settings_push_grading_unsupported">Update your Persona server to use this notification rule.</string>
     <string name="settings_push_grading_held_entry">Held pushes</string>
     <string name="settings_push_grading_held_entry_hint">P1 and P2 pushes held while push grading is on</string>
     <string name="settings_push_grading_held_title">Held pushes today</string>
@@ -58,17 +58,17 @@
     <string name="settings_push_grading_task_prefs_saving">Saving…</string>
     <string name="settings_push_grading_task_prefs_saved">Saved</string>
     <string name="settings_push_grading_task_prefs_save_failed">Couldn\'t save preference</string>
-    <string name="settings_push_grading_auto_seen_label">Auto-clear unseen badge</string>
-    <string name="settings_push_grading_auto_seen_hint">Automatically clear unread badges for tasks completed autonomously.</string>
+    <string name="settings_push_grading_auto_seen_label">Clear the unread mark on tasks finished for you</string>
+    <string name="settings_push_grading_auto_seen_hint">Clear the unread mark when a task finishes without needing your input.</string>
     <string name="settings_push_grading_auto_seen_off">Off</string>
     <string name="settings_push_grading_auto_seen_subtasks">Subtasks only</string>
     <string name="settings_push_grading_auto_seen_all">All autonomous</string>
-    <string name="settings_push_grading_pending_review_label">Pending review quiet window</string>
-    <string name="settings_push_grading_pending_review_hint">How long finished tasks stay quiet in Working before escalating to Needs you.</string>
+    <string name="settings_push_grading_pending_review_label">Wait before asking you to review</string>
+    <string name="settings_push_grading_pending_review_hint">Finished tasks stay in Working for this long before moving to Needs you for review.</string>
     <string name="settings_push_grading_pending_review_off">Off (immediate)</string>
-    <string name="settings_push_grading_can_wait_label">Non-urgent decision deferral window</string>
-    <string name="settings_push_grading_can_wait_hint">How long low-priority decisions wait before escalating to Needs you.</string>
-    <string name="settings_push_grading_can_wait_off">Off (no escalation)</string>
+    <string name="settings_push_grading_can_wait_label">Delay reminders for decisions that can wait</string>
+    <string name="settings_push_grading_can_wait_hint">Wait this long before moving a decision that can wait to Needs you.</string>
+    <string name="settings_push_grading_can_wait_off">Off (keep in Can wait)</string>
     <string name="settings_push_grading_quiet_hours_label">Task quiet hours</string>
     <string name="settings_push_grading_quiet_hours_hint">Hold non-urgent reminders during this 24-hour window (overnight supported). Urgent alerts, approvals, and action cards always bypass quiet hours.</string>
     <string name="settings_push_grading_quiet_hours_off">Off</string>
@@ -77,8 +77,8 @@
     <string name="settings_push_grading_quiet_hours_save">Save</string>
     <string name="settings_push_grading_quiet_hours_clear">Clear</string>
     <string name="settings_push_grading_quiet_hours_invalid">Choose a valid 24-hour range (HH:MM–HH:MM) with distinct start and end times.</string>
-    <string name="settings_push_grading_digest_label">Digest batch window</string>
-    <string name="settings_push_grading_digest_hint">Group non-urgent updates into a single digest over this window instead of pinging one by one.</string>
+    <string name="settings_push_grading_digest_label">Group routine task updates</string>
+    <string name="settings_push_grading_digest_hint">Send routine updates together after this long.</string>
     <string name="settings_push_grading_digest_off">Off</string>
     <string name="settings_push_grading_fold_children_label">Fold non-urgent subtasks under parent goals</string>
     <string name="settings_push_grading_fold_children_hint">Keep routine subtasks tucked under their parent goal unless they need your attention.</string>

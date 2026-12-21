@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // workspaceRenameTimeout bounds workspace.rename, within the 20 s the hub gives space.rename and the 30 s of
@@ -210,7 +211,7 @@ func (n *Node) inspectRuntimeDeletion(ctx context.Context, h *runtimeConn, kind,
 	if err != nil {
 		return nil, 0, err
 	}
-	common, err := absGit(ctx, path, "--git-common-dir")
+	common, err := localws.AbsGit(ctx, path, "--git-common-dir")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -302,7 +303,7 @@ func (n *Node) runtimeWorktreeDelete(ctx context.Context, kind, id string, in wo
 	if err != nil {
 		return nil, err
 	}
-	if err := n.guardBackendDeletion(n.catalogDir(current.runtime.workspace.Cwd)); err != nil {
+	if err := n.localWorkspace().GuardBackendDeletion(n.catalogDir(current.runtime.workspace.Cwd)); err != nil {
 		return nil, err
 	}
 	if in.Preview {
@@ -380,7 +381,7 @@ func (n *Node) runtimeAgentWorktreeRemove(ctx context.Context, h *runtimeConn, s
 			flag = "-D"
 		}
 		if _, err := git(ctx, st.Root, "branch", flag, st.Branch); err != nil {
-			return res, refusal("worktree_failed", gitFailure(err), map[string]any{"removed": true})
+			return res, refusal("worktree_failed", localws.GitFailure(err), map[string]any{"removed": true})
 		}
 		res.BranchDeleted = true
 	}

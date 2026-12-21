@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
-import { api, errorText } from "../../lib/api";
+import { errorText } from "../../lib/api";
 import { formatDate, t } from "../../i18n";
+import { managerHeaderFor, stampedHeaders } from "../../lib/manager-choice";
+import { apiTaskTwin } from "../../lib/task-twin";
 import type { Todo } from "../../lib/todos";
 import type { TodoWaitWatch } from "../../lib/todo-wait-wire";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
@@ -37,7 +39,16 @@ export function TaskWatchInfo({ todo, watch, condition, until, expanded }: {
     setNoticeIdentity(identity);
     setBusy(action); setWatchError(""); setWatchNotice("");
     try {
-      await api(`/todos/${encodeURIComponent(todo.id)}/watch/${action}`, { method: "POST", body: JSON.stringify({ park_at: watch.park_at }) });
+      // Core twin first (#34278). The /tasks relay selects the manager from the request, not from a /todos owner
+      // stamp, so carry the row's manager explicitly; fall back to the legacy path's noted owner for rows that omit
+      // the field. The strict pre-handler-absence fallback never replays a handler 404 (an inactive/unknown watch is a
+      // business refusal).
+      const owner = todo.manager ?? managerHeaderFor(`/todos/${encodeURIComponent(todo.id)}`);
+      await apiTaskTwin(`/tasks/${encodeURIComponent(todo.id)}/watch/${action}`, `/todos/${encodeURIComponent(todo.id)}/watch/${action}`, {
+        method: "POST",
+        body: JSON.stringify({ park_at: watch.park_at }),
+        headers: stampedHeaders(owner),
+      });
       if (watchIdentity.current === identity) {
         if (action === "stop") setStoppedIdentity(identity);
         setWatchNotice(t(action === "check" ? "task-wait.watch_queued" : "task-wait.watch_stopped"));
@@ -60,9 +71,9 @@ export function TaskWatchInfo({ todo, watch, condition, until, expanded }: {
         {observation.hit && <> · {t("task-wait.watch_hit")}</>}
       </> : t("task-wait.watch_pending")}</p>
       {watchStopped ? <p role="status">{t("task-wait.watch_stopped")}</p> : <div className="flex flex-wrap gap-2" aria-busy={!!busy}>
-        {/* ui-placement-ok: runs an immediate check inside projected core/tasks.watch-info */}
+        {/* runs an immediate check inside projected core/tasks.watch-info */}
         <Button className="pointer-coarse:min-h-11" testId="watch-check" disabled={!!busy || !watch.park_at} onClick={() => void controlWatch("check")}>{t(busy === "check" ? "task-wait.watch_checking" : "task-wait.watch_check")}</Button>
-        {/* ui-placement-ok: stops the active watch inside projected core/tasks.watch-info */}
+        {/* stops the active watch inside projected core/tasks.watch-info */}
         <Button className="pointer-coarse:min-h-11" testId="watch-stop" disabled={!!busy || !watch.park_at} onClick={() => void controlWatch("stop")}>{t(busy === "stop" ? "task-wait.watch_stopping" : "task-wait.watch_stop")}</Button>
       </div>}
       {watchError && noticeIdentity === watchIdentity.current && <p role="alert" className="text-red">{watchError}</p>}

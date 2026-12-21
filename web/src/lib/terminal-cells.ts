@@ -413,7 +413,11 @@ export function runCss(s: CellStyle): Record<string, string> {
   const out: Record<string, string> = {};
   let fg = s.fg;
   if (s.bold && typeof fg === "number" && fg < 8) fg += 8;
-  const fgCss = fg === undefined ? "var(--tfg)" : colorCss(fg);
+  // On dark terminals --tc0 is a dark surface color (--line-strong, ~1.4:1 on --page); map bare ANSI black fg
+  // without an explicit background to --tc8 (--ink-3) so foreground text stays readable while black bg stays dark.
+  const bareBlackFg = !s.inverse && s.bg === undefined && fg === 0;
+  // --tc4 is the 3:1 role accent; --tc12 is its text-safe --accent-ink counterpart, including when dimmed.
+  const fgCss = fg === undefined ? "var(--tfg)" : bareBlackFg ? "var(--tc8)" : fg === 4 ? "var(--tc12)" : colorCss(fg);
   const bgCss = s.bg === undefined ? undefined : colorCss(s.bg);
   if (s.inverse) {
     out.color = bgCss ?? "var(--tbg)";
@@ -424,7 +428,13 @@ export function runCss(s: CellStyle): Record<string, string> {
   }
   if (s.bold) out.fontWeight = "700";
   if (s.italic) out.fontStyle = "italic";
-  if (s.dim) out.opacity = "0.55";
+  if (s.dim) {
+    if (!s.inverse && s.bg === undefined) {
+      out.color = fg === undefined || fg === 0 || fg === 8 ? "var(--tc8)" : `color-mix(in srgb, ${fgCss} 72%, var(--tc8))`;
+    } else {
+      out.opacity = "0.78";
+    }
+  }
   const lines = [s.underline && "underline", s.strike && "line-through"].filter(Boolean);
   if (lines.length) out.textDecoration = lines.join(" ");
   if (s.invisible) out.visibility = "hidden";

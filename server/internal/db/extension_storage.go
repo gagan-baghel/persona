@@ -20,7 +20,8 @@ const (
 )
 
 // One fixed transaction lock protects aggregate quotas across manager processes.
-// Every caller first holds its installation's plugins row. ExtensionStorage then
+// Live callers first hold their installation's plugins row. A purge of a
+// detached space takes only this lock and never locks a live installation. ExtensionStorage then
 // locks its own active space and takes this lock only right before its first
 // write, so read-only calls never wait for it. Restore and uninstall take it
 // before their space rows, but those are retained rows or the same installation's
@@ -68,7 +69,7 @@ func (database *DB) bootstrapBuiltin(ctx context.Context, row extension.Record, 
 		if err := database.checkWriterLeaseTx(ctx, tx, lease); err != nil {
 			return err
 		}
-		first, err := tx.Exec(ctx, `INSERT INTO settings(key,value) VALUES($1,'true') ON CONFLICT DO NOTHING`, marker)
+		first, err := tx.Exec(ctx, claimBuiltinSQL, marker, BuiltinPriorManagerKey, defaultOnMarker)
 		if err != nil {
 			return err
 		}
@@ -121,20 +122,56 @@ func (database *DB) bootstrapBuiltin(ctx context.Context, row extension.Record, 
 	return err
 }
 
-func (database *DB) UnbundledBuiltinStorage(ctx context.Context, id string) (json.RawMessage, *extension.StoragePermission, error) {
-	var data, grants json.RawMessage
-	err := database.QueryRow(ctx, `SELECT s.state, p.granted FROM plugins p JOIN extension_storage_spaces s
-		ON s.plugin=p.id AND s.installed_at=p.installed_at AND NOT s.retained
-		WHERE p.id=$1 AND COALESCE(NULLIF(p.public_id,''),p.id)=$1 AND p.source=$2`, id, extension.SourceBuiltin).Scan(&data, &grants)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, nil
-	}
+// VisitExtensionArchives is for host-owned read routes only. Never attach
+// a retired space to a runtime or infer its origin from the public ID.
+func (d *DB) VisitExtensionArchives(ctx context.Context, id, key string, generation *time.Time, visit func(json.RawMessage, *extension.StoragePermission) error) error {
+	// The retained fingerprint covers the exact market origin and signing
+	// key. Include earlier official keys so rotation preserves old links.
+	markets, err := d.pool.Query(ctx, `SELECT id,spec FROM plugin_markets WHERE EXISTS
+		(SELECT FROM extension_storage_spaces WHERE retained AND extension_key=$1)`, id)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	var permissions extension.Permissions
-	err = json.Unmarshal(grants, &permissions)
-	return data, permissions.Storage, err
+	var providers []string
+	var market, spec string
+	_, err = pgx.ForEachRow(markets, []any{&market, &spec}, func() error {
+		if extension.IsOfficialMarket(spec) {
+			for _, signer := range append([]string{extension.Official.SigningKey}, extension.Official.PreviousSigningKeys...) {
+				if signer != "" {
+					record := extension.Record{Origin: extension.MarketOrigin(market, id), MarketKey: signer}
+					providers = append(providers, record.DataProvider())
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	rows, err := d.pool.Query(ctx, `SELECT state, granted FROM (
+		SELECT s.state, p.granted, NULL::timestamptz AS retired_at FROM plugins p JOIN extension_storage_spaces s
+		ON s.plugin=p.id AND s.installed_at=p.installed_at AND NOT s.retained
+		WHERE p.id=$1 AND COALESCE(NULLIF(p.public_id,''),p.id)=$1
+		AND ((p.source=$3 AND $4::timestamptz IS NULL) OR (NOT p.enabled AND p.installed_at=$4))
+		UNION ALL
+		SELECT state, NULL, retired_at FROM extension_storage_spaces
+		WHERE retained AND plugin IS NULL AND extension_key=$1 AND retained_provider=ANY($5)
+		) archives WHERE state->'entries' ? $2 ORDER BY retired_at DESC NULLS FIRST`, id, key, extension.SourceBuiltin, generation, providers)
+	if err != nil {
+		return err
+	}
+	var data, grants json.RawMessage
+	_, err = pgx.ForEachRow(rows, []any{&data, &grants}, func() error {
+		if grants == nil {
+			return visit(data, &extension.StoragePermission{Keys: []string{key}, Blobs: true})
+		}
+		var permissions extension.Permissions
+		if err := json.Unmarshal(grants, &permissions); err != nil {
+			return err
+		}
+		return visit(data, permissions.Storage)
+	})
+	return err
 }
 
 func (database *DB) DormantBuiltinStorage(ctx context.Context, row extension.Record) (json.RawMessage, error) {
@@ -179,8 +216,14 @@ func storageOwner(ctx context.Context, tx pgx.Tx, scope extension.StorageScope) 
 		return extension.ErrStorageScope
 	}
 	var permission extension.Permissions
-	if json.Unmarshal(granted, &permission) != nil || permission.Storage == nil || scope.Granted == nil {
+	if json.Unmarshal(granted, &permission) != nil || scope.Granted == nil && scope.Secrets == nil {
 		return extension.ErrStorageDenied
+	}
+	if scope.Secrets != nil && (permission.Secrets == nil || !slices.Equal(permission.Secrets.Keys, scope.Secrets.Keys)) {
+		return extension.ErrStorageScope
+	}
+	if scope.Granted == nil {
+		return nil
 	}
 	want, _ := json.Marshal(scope.Granted)
 	have, _ := json.Marshal(permission.Storage)
@@ -194,7 +237,7 @@ func storageOwner(ctx context.Context, tx pgx.Tx, scope extension.StorageScope) 
 // New installations create empty private spaces; retained same-ID spaces are not
 // discovered or rebound by this method. It never falls back to in-memory state.
 func (d *DB) ExtensionStorage(ctx context.Context, scope extension.StorageScope, initial json.RawMessage, update StorageUpdate) (any, error) {
-	if scope.Plugin == "" || scope.PublicID == "" || scope.Run == "" || scope.InstalledAt.IsZero() || scope.Granted == nil || !json.Valid(initial) {
+	if scope.Plugin == "" || scope.PublicID == "" || scope.Run == "" || scope.InstalledAt.IsZero() || scope.Granted == nil && !scope.Start || !json.Valid(initial) {
 		return nil, extension.ErrStorageDenied
 	}
 	tx, err := d.pool.Begin(ctx)
@@ -252,47 +295,44 @@ func (d *DB) ExtensionStorage(ctx context.Context, scope extension.StorageScope,
 }
 
 type ExtensionStorageRetained struct {
-	ID        string    `json:"id"`
-	RetiredAt time.Time `json:"retired_at"`
-	Bytes     int       `json:"bytes"`
+	ID         string    `json:"id"`
+	RetiredAt  time.Time `json:"retired_at,omitzero"`
+	Generation time.Time `json:"generation"`
+	Bytes      int       `json:"bytes"`
 }
 
 // RetainedExtensionStorage is owner-only metadata. A retained opaque ID is not a
 // source capability; data remains inaccessible until an explicit owner restore.
 func (d *DB) RetainedExtensionStorage(ctx context.Context, scope extension.StorageScope) ([]ExtensionStorageRetained, error) {
-	if !scope.Owner || scope.PublicID == "" {
+	if !scope.Owner || !extension.ValidID(scope.PublicID) {
 		return nil, extension.ErrStorageDenied
 	}
-	tx, err := d.pool.Begin(ctx)
+	// Metadata belongs to the owner even when there is no running or installed
+	// provider. A detached space from an older manager has only its retirement
+	// timestamp. Never guess which installation owned it from the public ID.
+	rows, err := d.pool.Query(ctx, `SELECT id,retired_at,state_bytes,coalesce(retained_installed_at,retired_at)
+		FROM extension_storage_spaces WHERE retained AND plugin IS NULL AND retired_at IS NOT NULL AND extension_key=$1
+		UNION ALL
+		SELECT 'settings',NULL,0,installed_at FROM extension_retained_settings r WHERE extension_key=$1
+			AND NOT EXISTS (SELECT FROM extension_storage_spaces WHERE retained AND extension_key=$1 AND retained_installed_at=r.installed_at)
+		ORDER BY retired_at DESC,id LIMIT 32`, scope.PublicID)
 	if err != nil {
 		return nil, err
 	}
-	defer storageRollback(tx)
-	if err := storageOwner(ctx, tx, scope); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `SELECT id,retired_at,state_bytes FROM extension_storage_spaces WHERE retained AND extension_key=$1 ORDER BY retired_at DESC,id LIMIT 32`, scope.PublicID)
-	if err != nil {
-		return nil, err
-	}
+	defer rows.Close()
 	out := []ExtensionStorageRetained{}
 	for rows.Next() {
 		var row ExtensionStorageRetained
-		if err := rows.Scan(&row.ID, &row.RetiredAt, &row.Bytes); err != nil {
-			rows.Close()
+		var retired *time.Time
+		if err := rows.Scan(&row.ID, &retired, &row.Bytes, &row.Generation); err != nil {
 			return nil, err
+		}
+		if retired != nil {
+			row.RetiredAt = *retired
 		}
 		out = append(out, row)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	if err = extensionCommitResult(tx.Commit(ctx)); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // RestoreExtensionStorage rebinding is explicit, authenticated and transactional.
@@ -346,10 +386,13 @@ func (d *DB) RestoreExtensionStorage(ctx context.Context, scope extension.Storag
 		return extension.ErrStorageScope
 	}
 	var occupied, pristine bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM extension_storage_spaces WHERE plugin=$1), NOT EXISTS(SELECT 1 FROM extension_storage_spaces WHERE plugin=$1 AND state <> $2::jsonb)`, scope.Plugin, []byte(initial)).Scan(&occupied, &pristine); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM extension_storage_spaces WHERE plugin=$1),
+		NOT EXISTS(SELECT 1 FROM extension_storage_spaces WHERE plugin=$1 AND state <> $2::jsonb)
+		AND NOT EXISTS(SELECT 1 FROM extension_secrets WHERE plugin=$1)
+		AND NOT EXISTS(SELECT 1 FROM extension_retained_secrets WHERE space_id=$3 AND plugin<>$1)`, scope.Plugin, []byte(initial), source).Scan(&occupied, &pristine); err != nil {
 		return err
 	}
-	if occupied && !pristine {
+	if !pristine {
 		return extension.ErrStorageScope
 	}
 	if occupied {
@@ -364,14 +407,106 @@ func (d *DB) RestoreExtensionStorage(ctx context.Context, scope extension.Storag
 	if len(next) > extensionStorageDocumentMost || !json.Valid(next) {
 		return extension.ErrStorageQuota
 	}
-	_, err = tx.Exec(ctx, `UPDATE extension_storage_spaces SET plugin=$1,installed_at=$2,retained=false,retired_at=NULL,runtime=$3,state=$4,restore_request=$5,restore_fingerprint=$6,revision=revision+1 WHERE id=$7`, scope.Plugin, scope.InstalledAt, "", []byte(next), requestID, fingerprint, source)
+	if _, err = tx.Exec(ctx, `UPDATE extension_import_sources SET retained_installed_at=NULL WHERE extension_key=$1
+		AND retained_installed_at=(SELECT retained_installed_at FROM extension_storage_spaces WHERE id=$2)`, scope.PublicID, source); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE extension_storage_spaces SET plugin=$1,installed_at=$2,retained_installed_at=NULL,retained=false,retired_at=NULL,runtime=$3,state=$4,restore_request=$5,restore_fingerprint=$6,revision=revision+1 WHERE id=$7`, scope.Plugin, scope.InstalledAt, "", []byte(next), requestID, fingerprint, source)
 	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `WITH restored AS (
+		DELETE FROM extension_retained_secrets WHERE space_id=$1 RETURNING plugin,key_name,space_id,sealed,updated_at
+	) INSERT INTO extension_secrets(plugin,key_name,space_id,sealed,updated_at) SELECT * FROM restored`, source); err != nil {
 		return err
 	}
 	if err = checkStorageBudget(ctx, tx); err != nil {
 		return err
 	}
 	return extensionCommitResult(tx.Commit(ctx))
+}
+
+// PurgeRetainedSpace shares the restore/uninstall lock. It never locks a live
+// space or deletes a plugin. Only the retained settings row owns the on-disk
+// slot, and a compatible reinstall consumes that row in putExtension.
+func (d *DB) PurgeRetainedSpace(ctx context.Context, scope extension.StorageScope, source string, move func(string) error) (bool, error) {
+	id, generation := scope.PublicID, scope.InstalledAt
+	if !scope.Owner || !extension.ValidID(id) || generation.IsZero() || source == "" || len(source) > 80 {
+		return false, extension.ErrStorageDenied
+	}
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer storageRollback(tx)
+	if err := storageBudget(ctx, tx); err != nil {
+		return false, err
+	}
+
+	// "settings" is outside the storage ID domain (at least 20 bytes). It
+	// addresses an installation that has no associated business space.
+	if source != "settings" {
+		var installed *time.Time
+		err = tx.QueryRow(ctx, `DELETE FROM extension_storage_spaces WHERE id=$1 AND extension_key=$2
+			AND retained AND plugin IS NULL AND installed_at IS NULL AND coalesce(retained_installed_at,retired_at)=$3
+			RETURNING retained_installed_at`, source, id, generation).Scan(&installed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var exists bool
+			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM extension_storage_spaces WHERE id=$1)`, source).Scan(&exists); err != nil {
+				return false, err
+			}
+			if exists {
+				return false, extension.ErrStorageScope
+			}
+			return false, nil // Already purged.
+		}
+		if err != nil {
+			return false, err
+		}
+		if installed == nil {
+			// An older writer recorded no installation. Its settings are
+			// independently addressable, never inferred from the public ID.
+			return true, extensionCommitResult(tx.Commit(ctx))
+		}
+	}
+
+	var slot string
+	err = tx.QueryRow(ctx, `DELETE FROM extension_retained_settings WHERE extension_key=$1 AND installed_at=$2
+		AND NOT EXISTS(SELECT FROM extension_storage_spaces WHERE extension_key=$1 AND retained AND retained_installed_at=$2)
+		RETURNING storage_id`, id, generation).Scan(&slot)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if source == "settings" {
+			return false, nil
+		}
+	} else if err != nil {
+		return false, err
+	} else {
+		var occupied bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM plugins WHERE id=$1
+			AND NOT (source=$3 AND NOT enabled AND updated_at=installed_at
+				AND coalesce(nullif(public_id,''),id)=$2 AND installed_at<>$4
+				AND NOT EXISTS(SELECT FROM extension_storage_spaces WHERE plugin=$1)))`,
+			slot, id, extension.SourceBuiltin, generation).Scan(&occupied); err != nil {
+			return false, err
+		}
+		if !occupied {
+			if err := move(slot); err != nil {
+				return false, err
+			}
+		}
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM extension_import_sources WHERE extension_key=$1 AND retained_installed_at=$2`, id, generation); err != nil {
+		return false, err
+	}
+	return true, extensionCommitResult(tx.Commit(ctx))
+}
+
+// HasRetainedSettings resolves an interrupted filesystem move against the same
+// generation as the purge, even when a built-in now occupies the slot.
+func (d *DB) HasRetainedSettings(ctx context.Context, slot string, generation time.Time) (bool, error) {
+	var found bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM extension_retained_settings WHERE storage_id=$1 AND installed_at=$2)`, slot, generation).Scan(&found)
+	return found, err
 }
 
 func (d *DB) PurgeExtensionRetention(ctx context.Context, id string, install []extension.Record, move func(string) error) (bool, error) {
@@ -419,6 +554,14 @@ func (d *DB) PurgeExtensionRetention(ctx context.Context, id string, install []e
 		}
 	}
 	return found || removed.RowsAffected() != 0 || sources.RowsAffected() != 0, extensionCommitResult(tx.Commit(ctx))
+}
+
+// RetainedSlotExists reports whether extension_retained_settings still holds an
+// uninstalled generation for storage slot id.
+func (d *DB) RetainedSlotExists(ctx context.Context, id string) (bool, error) {
+	var exists bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM extension_retained_settings WHERE storage_id=$1 OR extension_key=$1)`, id).Scan(&exists)
+	return exists, err
 }
 
 func (d *DB) PrepareExtensionReinstall(ctx context.Context, candidate *extension.Record) error {
@@ -496,7 +639,15 @@ func (d *DB) uninstallExtension(ctx context.Context, row extension.Record, keepD
 			VALUES($1,$2,$3,$4,$5,coalesce($6::jsonb,'{}'::jsonb))`, row.StorageKey(), row.ID, row.InstalledAt, provider, row.Version, []byte(row.Config)); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE extension_storage_spaces SET plugin=NULL,installed_at=NULL,retained=true,retired_at=now(),runtime='',extension_key=$3,retained_provider=$4,retained_version=$5 WHERE plugin=$1 AND installed_at=$2`, row.StorageKey(), row.InstalledAt, row.ID, provider, row.Version); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE extension_import_sources SET retained_installed_at=$2
+			WHERE extension_key=$1 AND retained_installed_at IS NULL`, row.ID, row.InstalledAt); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE extension_storage_spaces SET plugin=NULL,retained_installed_at=installed_at,installed_at=NULL,retained=true,retired_at=now(),runtime='',extension_key=$3,retained_provider=$4,retained_version=$5 WHERE plugin=$1 AND installed_at=$2`, row.StorageKey(), row.InstalledAt, row.ID, provider, row.Version); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO extension_retained_secrets(plugin,key_name,space_id,sealed,updated_at)
+			SELECT plugin,key_name,space_id,sealed,updated_at FROM extension_secrets WHERE plugin=$1`, row.StorageKey()); err != nil {
 			return err
 		}
 	} else {

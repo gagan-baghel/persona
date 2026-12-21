@@ -29,7 +29,6 @@ import {
   parseCoreTaskSummary,
   parseProgressEntryCount,
   projectCoreTaskCriterion,
-  resolveCoreTasksTitleKey,
   resolveProgressNoNewKey,
   resolveSplitTodoSide,
   resolveTodoRowSplitSide
@@ -53,7 +52,6 @@ import {
 import {
   MAX_SKILL_IMPORT_ZIP_BYTES,
   ORCHESTRATION_POLICY_TIERS,
-  TASKS_KERNEL_DEFAULT,
   buildOrchestrationPolicyPayload,
   buildPromptSlimPayload,
   buildReadSettingsUpdatePayload,
@@ -61,13 +59,11 @@ import {
   buildSkillImportInstallPayload,
   buildSkillImportPreviewPayload,
   buildSkillImportRefOpPayload,
-  buildTasksKernelResetPayload,
   classifySkillSource,
   displayedOrchestrationPolicy,
   hasModelLedRetiredNotice,
   isAutonomousConfirmationRequiredError,
   isKnownOrchestrationPolicy,
-  isTasksKernelOptedOut,
   orchestrationPolicyDescKey,
   orchestrationPolicyTitleKey,
   orchestrationTierChangeNeeded,
@@ -248,7 +244,6 @@ test('TasksKernel decodes CoreTaskIdle, criteria (read-only expiry), handoff & p
   assert.equal(resolveTodoRowSplitSide({ kind: 'task' }), 'core_tasks');
   assert.equal(resolveTodoRowSplitSide({ kind: 'todo', itemType: 'personal' }), 'personal_todos');
   assert.equal(resolveTodoRowSplitSide({ kind: 'todo', hasActiveAgent: true }), 'core_tasks');
-  assert.equal(resolveCoreTasksTitleKey(true), 'core_tasks_tab_tasks');
   assert.equal(parseProgressEntryCount({ entry_count: 0 }), 0);
   assert.equal(parseProgressEntryCount({ entry_count: 4 }), 4);
   assert.equal(parseProgressEntryCount({}), undefined);
@@ -336,12 +331,7 @@ test('InboxSuggestionErrors formats external entity display and mail-thread grou
 
 // ── 3. Settings v2 Graduation, Repositories & Skills, Governance ─────────────────────────
 
-test('Tasks Kernel graduation defaults and Settings v2 modified tracking without settings_v2 opt-out', () => {
-  assert.equal(TASKS_KERNEL_DEFAULT, true);
-  assert.equal(isTasksKernelOptedOut({ tasks_kernel: false }), true);
-  assert.equal(isTasksKernelOptedOut({}), false);
-  assert.deepEqual(buildTasksKernelResetPayload(false), { tasks_kernel: true, expected_tasks_kernel: false });
-
+test('Settings v2 ignores retired opt-outs when tracking modified categories', () => {
   // Registry: Repositories & Skills added to Capabilities, saved_prompts in Skills, about_me in Memory
   const ctx = defaultPairedContext();
   const capIds = settingsV2CategoriesInGroup('capabilities', ctx).map((c) => c.id);
@@ -365,7 +355,6 @@ test('Tasks Kernel graduation defaults and Settings v2 modified tracking without
   const searchRepos = searchSettingsV2('git', ctx, (k) => k);
   assert.ok(searchRepos.categories.some((c) => c.id === 'repositories'));
 
-  // modifiedSettingsV2Categories ignores older-Hub settings_v2: false and marks 'labs' on tasks_kernel: false; marks 'automation' on non-guided policy
   const defaultMods = modifiedSettingsV2Categories(
     assistantSnapshotFromRecord({ settings_v2: false, tasks_kernel: true, orchestration_policy: 'guided', notes: '' }),
     {}
@@ -381,7 +370,7 @@ test('Tasks Kernel graduation defaults and Settings v2 modified tracking without
     }),
     {}
   );
-  assert.equal(customMods.has('labs'), true);
+  assert.equal(customMods.has('labs'), false);
   assert.equal(customMods.has('automation'), true);
   assert.equal(customMods.has('memory'), true);
 });

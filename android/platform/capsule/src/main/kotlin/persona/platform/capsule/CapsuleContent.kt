@@ -87,6 +87,9 @@ data class CapsuleContent(
 
 enum class CapsuleMode(val key: String, @StringRes val label: Int) {
     Off("off", R.string.capsule_mode_off), Active("active", R.string.capsule_mode_active), Always("always", R.string.capsule_mode_always);
+    fun canRun(permitted: Boolean, safePaused: Boolean) =
+        permitted && !safePaused && (this == Active || this == Always)
+
     companion object { fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: Off }
 }
 

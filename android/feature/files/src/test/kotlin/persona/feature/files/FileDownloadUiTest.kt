@@ -39,6 +39,7 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -52,6 +53,9 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
+import persona.core.contracts.UIPlacementAccess
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.api.SessionDirectory
 import persona.core.contracts.api.SessionFileContent
 import persona.core.contracts.api.SessionFileEntry
@@ -60,11 +64,21 @@ import persona.core.contracts.api.SessionGitDiff
 import persona.core.contracts.api.SessionGitLog
 import persona.core.contracts.api.SessionGitShow
 import persona.core.contracts.api.SessionGitStatus
+import persona.core.contracts.generated.UIPlacementBinding
+import persona.core.contracts.generated.UIPlacementBucket
+import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementRecommendation
+import persona.core.contracts.generated.UIPlacementRevision
+import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementVisibility.Hidden
 import persona.core.designsystem.AppFeedback
 import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.PersonaTheme
+import persona.core.moduleapi.LocalUIPlacementState
+import persona.core.moduleapi.SecondaryAction.FilePreviewShare
 import persona.core.navigation.ChatRoute
 import java.io.File
 import java.io.OutputStream
@@ -347,6 +361,29 @@ class FileDownloadUiTest {
         rule.onNodeWithTag("files-download-progress").assertDoesNotExist()
         assertTrue(mediaProvider.updates.isEmpty())
         assertTrue(toasts.shown.isEmpty())
+    }
+
+    @Config(sdk = [35], qualifiers = "zh-w400dp-h800dp-xhdpi")
+    @Test
+    fun hidingPreviewShareAlsoRemovesTheLongPressShortcutAndKeepsSaveActions() {
+        val baseline = listOf(UIPlacementBucket(UIPlacementScope("global"), FilePreviewShare.surface.region.id,
+            entries = listOf(UIPlacementEntry(FilePreviewShare.id, UIPlacementBinding(hosts = listOf("android")), Hidden))))
+        val placements = MutableStateFlow(UIPlacementEditorState(UIPlacementSnapshot(
+            UIPlacementLayout(revision = UIPlacementRevision("accepted"), baseline = baseline),
+            UIPlacementRecommendation("current", baseline),
+        ), UIPlacementAccess.Ready))
+        rule.setContent {
+            CompositionLocalProvider(LocalUIPlacementState provides placements, LocalAppFeedback provides toasts) {
+                PersonaTheme(darkTheme = false, reduceMotion = true) {
+                    SessionFilesScreen(ChatRoute("mac", "s1"), machine.root, machine, onBackToChat = {}, onInsertPath = {},
+                        initialPath = "${machine.root}/slides.pptx")
+                }
+            }
+        }
+        rule.onNodeWithTag("files-preview-download").performTouchInput { longClick() }
+        rule.onNodeWithText("保存到下载").assertExists()
+        rule.onNodeWithText("另存为…").assertExists()
+        rule.onNodeWithText("分享").assertDoesNotExist()
     }
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h800dp-xhdpi")

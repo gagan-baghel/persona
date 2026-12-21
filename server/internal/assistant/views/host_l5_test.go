@@ -398,7 +398,7 @@ func (h *pagesHostL5) MainChat(context.Context) (string, string) { return "serve
 // ZoneName is the root's zoneName on the settings pagesTestService saves: UTC.
 func (h *pagesHostL5) ZoneName(context.Context) string { return "UTC" }
 
-// CanonicalMachine is the root's canonicalMachine without a device layer: the machine as named.
+// CanonicalMachine keeps the supplied ID when there is no device layer.
 func (h *pagesHostL5) CanonicalMachine(machine string) string { return machine }
 
 // The rest of a tap's delivery (pages_actions.go's PageTapParams and sendPageTap) is the root's send path:

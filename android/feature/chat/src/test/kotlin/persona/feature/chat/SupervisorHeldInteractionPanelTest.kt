@@ -164,6 +164,8 @@ class SupervisorHeldInteractionPanelTest {
         val sent = show(escalated)
         rule.onAllNodesWithTag("interaction-supervisor-held").assertCountEquals(0)
         rule.onNodeWithText("Allow").performClick()
+        // Unrecognized or dangerous Bash command opens proportional confirmation before submitting (#26541).
+        rule.onNodeWithTag("permission-confirm-submit").performClick()
         assertEquals(listOf(Resolution(allow = true)), sent)
     }
 

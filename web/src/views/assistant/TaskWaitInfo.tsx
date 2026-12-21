@@ -2,7 +2,7 @@ import { Suspense, useId, useState } from "react";
 import { lazyPage } from "../../lib/lazy-page";
 import { formatDate, t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
-import { waitSummary } from "../../lib/state-labels";
+import { waitSummary } from "../../lib/state-label-more";
 import { parseTodoWaitPRBlocker } from "../../lib/todo-wait-wire";
 import { taskWait } from "../../lib/task-wait-info";
 import { waitSource } from "../../lib/task-wait";
@@ -115,14 +115,14 @@ function RecordedWaitInfo({ todo, merges: legacyMerges, expanded }: { todo: Todo
       {isExpanded ? (
         <>
           <span className={cx("min-w-0 break-words", info.overdue ? "text-red" : "text-ink-2")}>{targetLine}</span>
-          <span data-wait-age className={cx("min-w-0 shrink-0 break-words tabular-nums", info.overdue ? "text-red/85" : "text-ink-3")} title={info.since ? new Date(info.since).toISOString() : undefined}>{age}</span>
+          <span data-wait-age className={cx("min-w-0 shrink-0 break-words tabular-nums", info.overdue ? "text-red" : "text-ink-3")} title={info.since ? new Date(info.since).toISOString() : undefined}>{age}</span>
           {info.overdue && <span data-wait-due className="font-medium text-red">{t("task-wait.follow_up_due")}</span>}
         </>
       ) : (
         <div className="flex min-w-0 flex-1 items-center gap-x-1.5">
           <span className={cx(route ? "inline-flex min-w-0 items-center whitespace-pre" : "min-w-0 truncate", info.overdue ? "text-red" : "text-ink-2")}>{targetLine}</span>
           <span aria-hidden="true" className={cx("shrink-0", info.overdue ? "text-red/60" : "text-ink-3/70")}>·</span>
-          <span data-wait-age className={cx("shrink-0 whitespace-nowrap tabular-nums", info.overdue ? "text-red/85" : "text-ink-3")} title={info.since ? new Date(info.since).toISOString() : undefined}>{age}</span>
+          <span data-wait-age className={cx("shrink-0 whitespace-nowrap tabular-nums", info.overdue ? "text-red" : "text-ink-3")} title={info.since ? new Date(info.since).toISOString() : undefined}>{age}</span>
           {info.overdue && <>
             <span aria-hidden="true" className="shrink-0 text-red/60">·</span>
             <span data-wait-due className="shrink-0 whitespace-nowrap font-medium text-red">{t("task-wait.follow_up_due")}</span>
@@ -169,11 +169,11 @@ function RecordedWaitInfo({ todo, merges: legacyMerges, expanded }: { todo: Todo
         });
       }}>{t("task-wait.copy_draft")}</Button>
     </>}>
-      <p className="mb-3 text-sm text-ink-2">{t("task-wait.draft_note")}</p>
+      <p className="mb-3 text-meta text-ink-2">{t("task-wait.draft_note")}</p>
       <label htmlFor={draftId} className="mb-1 block text-xs text-ink-2">{t("task-wait.message")}</label>
       <textarea id={draftId} value={draft} rows={5} onChange={(event) => setDraft(event.target.value)}
         className="w-full resize-y rounded-control border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-accent" />
-      {contact && contactURL && <a data-reminder-source href={contactURL} target="_blank" rel="noreferrer noopener" className="touch-hit mt-3 inline-block text-sm text-accent-ink hover:underline">{t("task-wait.open_channel", { channel: contact.channel })}</a>}
+      {contact && contactURL && <a data-reminder-source href={contactURL} target="_blank" rel="noreferrer noopener" className="touch-hit mt-3 inline-block text-meta text-accent-ink hover:underline">{t("task-wait.open_channel", { channel: contact.channel })}</a>}
     </Dialog>}
   </div>;
 }

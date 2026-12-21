@@ -47,7 +47,7 @@ def check(root, base, head, out=print):
             path.write_bytes(git(root, "show", head + ":" + name))
         for offset in range(0, len(files), 100):
             batch = files[offset:offset + 100]
-            result = subprocess.run([gofmt, "-l", *batch], cwd=temp, capture_output=True, text=True, timeout=60)
+            result = subprocess.run([gofmt, "-l", *batch], cwd=temp, capture_output=True, encoding="utf-8", timeout=60)
             lines += ["merge gofmt: needs formatting (run gofmt -w): " + n for n in result.stdout.splitlines()]
             lines += ["merge gofmt: " + e for e in result.stderr.splitlines()]
     if not lines:

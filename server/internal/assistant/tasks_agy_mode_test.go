@@ -612,18 +612,6 @@ func TestStartDefaultsAgyModeNotStoredAndRetryBehavior(t *testing.T) {
 	}
 }
 
-type failingAgyMetaStore struct {
-	*profileTaskStore
-	failKey string
-}
-
-func (st *failingAgyMetaStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == st.failKey {
-		return false, errors.New("simulated store outage")
-	}
-	return st.profileTaskStore.Setting(ctx, key, out)
-}
-
 // Negative security guardrails:
 // 1. origin:inbox conversations NEVER get agy_mode (neither via start_defaults nor explicit task_plan/startPlan/startTaskAgent/agent_start/sendParamsOwn).
 // 2. Guest conversations NEVER get agy_mode.
@@ -793,10 +781,7 @@ func TestAgyModeSecurityGuardrails(t *testing.T) {
 				f.zshrc = map[string][]proto.Launcher{
 					"box": {{Name: "agy", Source: proto.HostAgy, Agent: "agy", BuiltinCompanion: true}},
 				}
-				st := &failingAgyMetaStore{
-					profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}},
-					failKey:          failKey,
-				}
+				st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}, failKey: failKey}
 				s := newServiceOn(t, f, st)
 				stubStartDefaults(s, func(StartFacts) (StartDefaults, bool) {
 					return StartDefaults{AgyMode: "boost", By: "Policy"}, true

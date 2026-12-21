@@ -319,9 +319,16 @@ struct ExtensionDiagramView: View {
     }
 
     private var aspectRatio: CGFloat {
-        switch component.aspect {
+        Self.resolvedAspectRatio(aspect: component.aspect, viewBox: viewBox)
+    }
+
+    /// Pure aspect-ratio resolution shared by the renderer and unit tests. `landscape` is pinned to 4:3
+    /// to match the Android renderer; the default branch keeps deriving from the viewBox.
+    nonisolated static func resolvedAspectRatio(aspect: String?, viewBox: CGRect) -> CGFloat {
+        switch aspect {
         case "square": return 1.0
         case "portrait": return 0.75
+        case "landscape": return 4.0 / 3.0
         case "wide": return max(1.6, viewBox.width / max(1, viewBox.height))
         default: return max(0.5, min(6.0, viewBox.width / max(1, viewBox.height)))
         }
@@ -468,11 +475,28 @@ struct ExtensionDiagramView: View {
     }
 }
 
-/// Pure Swift allowlisted SVG path `d` parser (`M/m/L/l/H/h/V/v/C/c/Q/q/Z/z`) with bounded token count.
+/// Pure Swift allowlisted SVG path `d` parser (`M/m/L/l/H/h/V/v/C/c/Q/q/A/a/Z/z`) with bounded token count.
+/// `A`/`a` arcs use the SVG endpoint-to-center parameterization and are flattened to cubic Bézier segments.
 nonisolated enum SVGPathParser {
+    /// One cubic Bézier slice of a resolved elliptical arc.
+    struct ArcCubicSegment: Sendable {
+        let start: CGPoint
+        let control1: CGPoint
+        let control2: CGPoint
+        let end: CGPoint
+    }
+
+    /// Endpoint-to-center resolution of an `A`/`a` command (SVG 1.1 F.6).
+    struct ResolvedArc: Sendable {
+        let center: CGPoint
+        let radiusX: CGFloat
+        let radiusY: CGFloat
+        let segments: [ArcCubicSegment]
+    }
+
     static func parse(_ d: String) -> Path {
         var path = Path()
-        let tokens = tokenize(d)
+        var tokens = tokenize(d)
         var i = 0
         var cmd: Character = "M"
         var current = CGPoint.zero
@@ -482,6 +506,19 @@ nonisolated enum SVGPathParser {
             guard i < tokens.count, let v = Double(tokens[i]), v.isFinite else { return nil }
             i += 1
             return CGFloat(v)
+        }
+
+        /// Reads a single `0`/`1` arc flag. Flags may be glued to each other or to the following
+        /// coordinate in one token (`01`, `110`), so any leftover characters stay in the token stream.
+        func nextFlag() -> Bool? {
+            guard i < tokens.count, let first = tokens[i].first, first == "0" || first == "1" else { return nil }
+            let remainder = String(tokens[i].dropFirst())
+            if remainder.isEmpty {
+                i += 1
+            } else {
+                tokens[i] = remainder
+            }
+            return first == "1"
         }
 
         while i < tokens.count {
@@ -533,11 +570,159 @@ nonisolated enum SVGPathParser {
                 let end = cmd == "c" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.addCurve(to: end, control1: c1, control2: c2)
                 current = end
+            case "A", "a":
+                guard let rx = nextNum(), let ry = nextNum(),
+                      let xAxisRotation = nextNum(),
+                      let largeArc = nextFlag(), let sweep = nextFlag(),
+                      let x = nextNum(), let y = nextNum() else { return path }
+                let end = cmd == "a" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
+                let arc = resolveArc(start: current, end: end, rx: rx, ry: ry,
+                                    xAxisRotationDegrees: xAxisRotation,
+                                    largeArc: largeArc, sweep: sweep)
+                for segment in arc.segments {
+                    path.addCurve(to: segment.end, control1: segment.control1, control2: segment.control2)
+                }
+                current = end
             default:
                 i += 1
             }
         }
         return path
+    }
+
+    /// Standard SVG arc endpoint-to-center parameterization (SVG 1.1 F.6), flattened into cubic
+    /// Bézier segments of at most 90° using the kappa approximation. Radii are abs-normalized and
+    /// scaled up when the supplied radii cannot reach both endpoints; zero radii become a line.
+    static func resolveArc(
+        start: CGPoint,
+        end: CGPoint,
+        rx: CGFloat,
+        ry: CGFloat,
+        xAxisRotationDegrees: CGFloat,
+        largeArc: Bool,
+        sweep: Bool
+    ) -> ResolvedArc {
+        let x1 = Double(start.x), y1 = Double(start.y)
+        let x2 = Double(end.x), y2 = Double(end.y)
+
+        // Identical endpoints draw nothing (SVG 1.1 F.6.6).
+        guard start != end else {
+            return ResolvedArc(center: start, radiusX: 0, radiusY: 0, segments: [])
+        }
+
+        var radiusX = abs(Double(rx))
+        var radiusY = abs(Double(ry))
+
+        // A zero radius is rendered as a straight line to the endpoint.
+        if radiusX == 0 || radiusY == 0 {
+            let line = ArcCubicSegment(start: start, control1: start, control2: end, end: end)
+            return ResolvedArc(center: CGPoint(x: CGFloat((x1 + x2) / 2), y: CGFloat((y1 + y2) / 2)),
+                               radiusX: 0, radiusY: 0, segments: [line])
+        }
+
+        let phi = Double(xAxisRotationDegrees) * .pi / 180.0
+        let cosPhi = cos(phi), sinPhi = sin(phi)
+
+        // F.6.2: rotate the endpoint midpoint delta into the ellipse's local frame.
+        let deltaX = (x1 - x2) / 2.0
+        let deltaY = (y1 - y2) / 2.0
+        let x1Prime = cosPhi * deltaX + sinPhi * deltaY
+        let y1Prime = -sinPhi * deltaX + cosPhi * deltaY
+
+        // F.6.3: normalize radii when they are too small to connect the endpoints.
+        let lambda = x1Prime * x1Prime / (radiusX * radiusX) + y1Prime * y1Prime / (radiusY * radiusY)
+        if lambda > 1.0 {
+            let scale = sqrt(lambda)
+            radiusX *= scale
+            radiusY *= scale
+        }
+
+        // F.6.4: center in the rotated frame.
+        let radiusX2 = radiusX * radiusX
+        let radiusY2 = radiusY * radiusY
+        let numerator = radiusX2 * radiusY2 - radiusX2 * y1Prime * y1Prime - radiusY2 * x1Prime * x1Prime
+        let denominator = radiusX2 * y1Prime * y1Prime + radiusY2 * x1Prime * x1Prime
+        let coefficient = sqrt(max(0.0, numerator / denominator))
+        let centerSign: Double = (largeArc != sweep) ? 1.0 : -1.0
+        let centerXPrime = centerSign * coefficient * (radiusX * y1Prime / radiusY)
+        let centerYPrime = centerSign * coefficient * (-radiusY * x1Prime / radiusX)
+
+        // F.6.5: rotate the center back into user space.
+        let centerX = cosPhi * centerXPrime - sinPhi * centerYPrime + (x1 + x2) / 2.0
+        let centerY = sinPhi * centerXPrime + cosPhi * centerYPrime + (y1 + y2) / 2.0
+
+        func signedAngle(_ ux: Double, _ uy: Double, _ vx: Double, _ vy: Double) -> Double {
+            let dot = ux * vx + uy * vy
+            let magnitude = sqrt(ux * ux + uy * uy) * sqrt(vx * vx + vy * vy)
+            let angle = acos(max(-1.0, min(1.0, dot / magnitude)))
+            return (ux * vy - uy * vx) < 0 ? -angle : angle
+        }
+
+        // F.6.5: start angle and the signed sweep delta between the endpoint radii.
+        let startAngle = signedAngle(1.0, 0.0,
+                                     (x1Prime - centerXPrime) / radiusX,
+                                     (y1Prime - centerYPrime) / radiusY)
+        var sweepDelta = signedAngle(
+            (x1Prime - centerXPrime) / radiusX,
+            (y1Prime - centerYPrime) / radiusY,
+            (-x1Prime - centerXPrime) / radiusX,
+            (-y1Prime - centerYPrime) / radiusY
+        )
+        if !sweep, sweepDelta > 0 { sweepDelta -= 2.0 * .pi }
+        if sweep, sweepDelta < 0 { sweepDelta += 2.0 * .pi }
+
+        // Keep each cubic slice at or below 90° so the kappa fit stays accurate. The epsilon absorbs
+        // last-bit rounding so exact 90°/180°/270° sweeps do not ceil into an extra empty slice.
+        let quarterTurn = .pi / 2.0
+        let pieceCount = max(1, Int(ceil(abs(sweepDelta) / quarterTurn - 1e-9)))
+        let pieceDelta = sweepDelta / Double(pieceCount)
+
+        func ellipsePoint(at angle: Double) -> (x: Double, y: Double) {
+            let cosAngle = cos(angle), sinAngle = sin(angle)
+            return (centerX + radiusX * cosAngle * cosPhi - radiusY * sinAngle * sinPhi,
+                    centerY + radiusX * cosAngle * sinPhi + radiusY * sinAngle * cosPhi)
+        }
+
+        func ellipseDerivative(at angle: Double) -> (x: Double, y: Double) {
+            let cosAngle = cos(angle), sinAngle = sin(angle)
+            return (-radiusX * sinAngle * cosPhi - radiusY * cosAngle * sinPhi,
+                    -radiusX * sinAngle * sinPhi + radiusY * cosAngle * cosPhi)
+        }
+
+        var segments: [ArcCubicSegment] = []
+        segments.reserveCapacity(pieceCount)
+        for index in 0..<pieceCount {
+            let angle0 = startAngle + pieceDelta * Double(index)
+            let angle1 = angle0 + pieceDelta
+            let p0 = ellipsePoint(at: angle0)
+            let p3 = ellipsePoint(at: angle1)
+            let d0 = ellipseDerivative(at: angle0)
+            let d1 = ellipseDerivative(at: angle1)
+            let kappa = (4.0 / 3.0) * tan(pieceDelta / 4.0)
+            segments.append(ArcCubicSegment(
+                start: CGPoint(x: CGFloat(p0.x), y: CGFloat(p0.y)),
+                control1: CGPoint(x: CGFloat(p0.x + kappa * d0.x), y: CGFloat(p0.y + kappa * d0.y)),
+                control2: CGPoint(x: CGFloat(p3.x - kappa * d1.x), y: CGFloat(p3.y - kappa * d1.y)),
+                end: CGPoint(x: CGFloat(p3.x), y: CGFloat(p3.y))
+            ))
+        }
+
+        // Pin the outer endpoints to the exact path points for seam-free joins.
+        if !segments.isEmpty {
+            segments[0] = ArcCubicSegment(start: start,
+                                         control1: segments[0].control1,
+                                         control2: segments[0].control2,
+                                         end: segments[0].end)
+            let lastIndex = segments.count - 1
+            segments[lastIndex] = ArcCubicSegment(start: segments[lastIndex].start,
+                                                 control1: segments[lastIndex].control1,
+                                                 control2: segments[lastIndex].control2,
+                                                 end: end)
+        }
+
+        return ResolvedArc(center: CGPoint(x: CGFloat(centerX), y: CGFloat(centerY)),
+                           radiusX: CGFloat(radiusX), radiusY: CGFloat(radiusY),
+                           segments: segments)
     }
 
     private static func tokenize(_ s: String) -> [String] {

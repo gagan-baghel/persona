@@ -54,6 +54,7 @@ class SidebarPageSectionsTest {
                     onPage = { opened = it },
                     shadedPlace = null,
                     onSettings = { opened = "settings" },
+                    onPublishedPages = { opened = "published" },
                 )
                 LazyColumn {
                     sidebarPageSections(
@@ -86,6 +87,7 @@ class SidebarPageSectionsTest {
 
         // Expanding More reveals folded pages (including Settings) and dispatches clicks.
         rule.onNodeWithTag("sidebar-more-toggle").performClick()
+        rule.onNodeWithTag("sidebar-more-item-published").assertDoesNotExist()
         rule.onNodeWithTag("sidebar-more-item-routines").assertExists()
         rule.onNodeWithTag("sidebar-more-item-kb").assertExists()
         rule.onNodeWithTag("sidebar-more-item-health").assertExists()

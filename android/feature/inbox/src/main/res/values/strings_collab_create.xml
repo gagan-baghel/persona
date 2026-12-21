@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_collab_create_title">New group</string>
+    <string name="inbox_collab_create_name">Group name</string>
+    <string name="inbox_collab_create_topic">Topic (optional)</string>
+    <plurals name="inbox_collab_create_limit">
+        <item quantity="one">Use up to %1$d character.</item>
+        <item quantity="other">Use up to %1$d characters.</item>
+    </plurals>
+    <string name="inbox_collab_create_members">Members</string>
+    <string name="inbox_collab_create_hint">Choose at least one agent. A roundtable needs an architect as chair and one other speaker.</string>
+    <string name="inbox_collab_create_architect">Architect</string>
+    <string name="inbox_collab_create_implementer">Implementer</string>
+    <string name="inbox_collab_create_reviewer">Reviewer</string>
+    <string name="inbox_collab_create_verifier">Verifier</string>
+    <string name="inbox_collab_create_choose">Choose an agent</string>
+    <string name="inbox_collab_create_display">%1$s — %2$s</string>
+    <string name="inbox_collab_create_target">%1$s\n%2$s</string>
+    <string name="inbox_collab_create_unavailable_target">%1$s\n%2$s\nUnavailable. Choose another agent.</string>
+    <string name="inbox_collab_create_missing">Session no longer listed. Choose another agent.</string>
+    <string name="inbox_collab_create_changed">Some sessions have changed. Check the seats before creating the group.</string>
+    <string name="inbox_collab_create_submit">Create</string>
+    <string name="inbox_collab_create_busy">Creating…</string>
+    <string name="inbox_collab_create_refresh">Refresh agents</string>
+    <string name="inbox_collab_create_loading">Loading agents…</string>
+    <string name="inbox_collab_create_load_failed">Could not load agents. Check your connection and try again.</string>
+    <string name="inbox_collab_create_empty">Start a Persona chat or a coding agent, then refresh the list.</string>
+    <string name="inbox_collab_create_pick_for">Choose an agent for %1$s</string>
+    <string name="inbox_collab_create_search">Title or computer</string>
+    <string name="inbox_collab_create_no_match">No matches. Try another title or computer name.</string>
+    <string name="inbox_collab_create_persona">Persona chats</string>
+    <string name="inbox_collab_create_coding">Coding agents</string>
+    <string name="inbox_collab_create_taken">%1$s\nAlready selected as %2$s</string>
+    <string name="inbox_collab_create_unavailable">%1$s\nUnavailable</string>
+    <string name="inbox_collab_create_leave_empty">Leave seat empty</string>
+</resources>

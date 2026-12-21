@@ -47,7 +47,7 @@ class AssistantMenuShotsTest {
                 val copy = AssistantCopyText(row, main, main = true, config = null, assistantMachine = "", machines = emptyList())
                 // A module's action where the voice module puts "Voice chat" (Modules.kt), so the picture keeps every item.
                 val voice = persona.core.moduleapi.ModuleMenuAction("example.chat", "Voice chat", persona.core.designsystem.icons.PersonaIcons.voiceChannel) {}
-                val sections = assistantMenu(offline = true, modules = listOf(voice), main = main, active = main, compact = true, newMain = true, working = true)
+                val sections = assistantMenu(offline = true, modules = listOf(voice), main = main, active = main, compact = true, newMain = true, working = true, share = true)
                 JActionSheet(sections.flatMapIndexed { index, items ->
                     items.mapIndexed { i, item -> JAction(item.label(res), item.icon, separatorBefore = index > 0 && i == 0) {} }
                 }, onDismiss = {}, title = copy.menuTitle(res, "Persona"))
@@ -57,8 +57,9 @@ class AssistantMenuShotsTest {
             dark = d
             rule.waitForIdle()
             rule.onNodeWithText("Main chat · claude · Opus 4.5").assertExists()
-            rule.onNodeWithText("Compact context").assertExists()
+            rule.onNodeWithText("Share conversation").assertExists()
             rule.onNodeWithText("New main chat").assertExists()
+            rule.onNodeWithText("Developer").assertExists()
             val bitmap = rule.onNode(isDialog()).captureToImage().asAndroidBitmap()
             val out = File(System.getProperty("persona.shots") ?: "build/assistant-menu-shots").also { it.mkdirs() }
             File(out, "main-menu-glass-${if (d) "dark" else "light"}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }

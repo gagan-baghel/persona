@@ -47,8 +47,7 @@ func (n *Node) agySelfHealBlocked(id string, a host.Agent, now time.Time) string
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	status, notIdle, err := agySummaryStatusFn(ctx, n.agyRootKnownFor(conversation), conversation)
-	if err != nil || notIdle || status != "CASCADE_RUN_STATUS_IDLE" && status != "IDLE" && status != "DONE" {
+	if !agySummaryIdle(ctx, n.agyRootKnownFor(conversation), conversation) {
 		return ""
 	}
 	text, err := agyStatusScreenFn(n, ctx, a.PaneID)
@@ -74,6 +73,11 @@ func (n *Node) agySelfHealBlocked(id string, a host.Agent, now time.Time) string
 		return proto.StatusDone
 	}
 	return proto.StatusIdle
+}
+
+func agySummaryIdle(ctx context.Context, root, conversation string) bool {
+	status, notIdle, err := agySummaryStatusFn(ctx, root, conversation)
+	return err == nil && !notIdle && (status == "CASCADE_RUN_STATUS_IDLE" || status == "IDLE" || status == "DONE")
 }
 
 func readAgySummaryStatus(ctx context.Context, root, conversation string) (string, bool, error) {

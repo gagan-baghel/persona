@@ -210,8 +210,14 @@ func newSortID() string {
 // sortFor is the latest sort, when call comes from the conversation it went to and it is recent enough to answer;
 // otherwise ErrOwnerWordsNotSorting.
 func (p *Progress) sortFor(ctx context.Context, call modapi.ToolCall) (*sortNote, error) {
+	if p.loop.Load() == nil {
+		return nil, modapi.ErrOwnerWordsProgressUnavailable
+	}
+	if !p.mainCaller(ctx, call) {
+		return nil, modapi.ErrOwnerWordsNotSorting
+	}
 	s := p.loadState(ctx).Sort
-	if s == nil || s.Conversation == "" || string(call.Session) != s.Conversation || time.Since(s.Started) > sortKeep {
+	if s == nil || string(call.Machine) != s.Machine || string(call.Session) != s.Conversation || time.Since(s.Started) > sortKeep {
 		return nil, modapi.ErrOwnerWordsNotSorting
 	}
 	return s, nil
@@ -317,6 +323,9 @@ func (p *Progress) SortItems(ctx context.Context, call modapi.ToolCall) (string,
 		x := sortDataItem{ID: it.ID, Kind: it.Kind, Title: it.Title, Asked: it.Asked}
 		if it.Done != "" {
 			x.Settled = "by this sort"
+			if it.Kind != kindOpened {
+				x.Title = ""
+			}
 			data.Items = append(data.Items, x)
 			continue
 		}
@@ -326,6 +335,7 @@ func (p *Progress) SortItems(ctx context.Context, call modapi.ToolCall) (string,
 		}
 		if len(lines) == 0 && it.Kind != kindOpened {
 			x.Settled = "elsewhere"
+			x.Title = "" // a cached title can quote a deleted line
 		}
 		for _, l := range lines {
 			x.Lines = append(x.Lines, sortDataLine{Words: textfmt.Cut(l.Text, lineText), At: l.At.In(loc).Format("2006-01-02 15:04"),
@@ -345,7 +355,8 @@ func (p *Progress) SortItems(ctx context.Context, call modapi.ToolCall) (string,
 // SortApply answers workspace_sorting_apply: each step is checked and written on its own (one that does not hold says
 // why and changes nothing), then the card is drawn again. It answers a line a step.
 func (p *Progress) SortApply(ctx context.Context, call modapi.ToolCall, in modapi.OwnerWordsSortApply) (string, error) {
-	if _, err := p.sortFor(ctx, call); err != nil {
+	authorized, err := p.sortFor(ctx, call)
+	if err != nil {
 		return "", err
 	}
 	if len(in.Items) == 0 || len(in.Items) > sortMost {
@@ -359,7 +370,7 @@ func (p *Progress) SortApply(ctx context.Context, call modapi.ToolCall, in modap
 	defer p.drawing.Unlock()
 	note := p.loadState(ctx)
 	s := note.Sort
-	if s == nil || string(call.Session) != s.Conversation {
+	if s == nil || s.ID != authorized.ID || s.Machine != authorized.Machine || s.Conversation != authorized.Conversation {
 		return "", modapi.ErrOwnerWordsNotSorting
 	}
 	w, err := p.readSortLines(ctx, st)
@@ -432,7 +443,7 @@ func (a *sortRun) step(ctx context.Context, step modapi.OwnerWordsSortStep) (str
 	}
 	owner := false
 	if q := strings.TrimSpace(step.Question); q != "" {
-		ok, err := answered(ctx, a.st, a.s.Conversation, q, a.s.Started)
+		ok, err := answered(ctx, a.st, a.s, q)
 		if err != nil {
 			return "", err
 		}
@@ -483,18 +494,17 @@ func (a *sortRun) step(ctx context.Context, step modapi.OwnerWordsSortStep) (str
 // asksRead is how many of a conversation's latest cards answered reads to find a question the owner answered.
 const asksRead = 200
 
-// answered says whether the owner answered question on an ask_user card in conversation that was asked at or after
-// since: answered in an app by the owner (not by a supervisor, a default or a timeout), the question word for word.
-func answered(ctx context.Context, st Store, conversation, question string, since time.Time) (bool, error) {
+// answered checks for the owner's answer to this exact question in the sort's conversation since it began.
+func answered(ctx context.Context, st Store, s *sortNote, question string) (bool, error) {
 	recs, err := withTimeout(ctx, func(ctx context.Context) ([]db.InteractionRecord, error) {
-		return st.Interactions(ctx, "", conversation, asksRead)
+		return st.Interactions(ctx, s.Machine, s.Conversation, asksRead)
 	})
 	if err != nil {
 		return false, err
 	}
 	for _, r := range recs {
 		ix, res := r.Interaction, r.Resolution
-		if ix.ToolName != "ask_user" || ix.Kind != proto.IxQuestion || ix.CreatedAt.Before(since) || res == nil || res.Cancel ||
+		if ix.ToolName != "ask_user" || ix.Kind != proto.IxQuestion || ix.CreatedAt.Before(s.Started) || res == nil || res.Cancel ||
 			res.Dismiss || res.AnsweredBy != "" {
 			continue
 		}
@@ -748,7 +758,8 @@ func (p *Progress) undo(ctx context.Context, conversation, key, id string) error
 	gone := []sortEntry{e}
 	if e.Do == string(modapi.OwnerWordsSortCreate) {
 		views, err := withTimeout(ctx, func(ctx context.Context) (map[string]assistantwire.TodoSummary, error) {
-			return p.host.TaskViews(ctx, map[string]bool{e.Task: true})
+			v, _, err := p.host.TaskViews(ctx, map[string]bool{e.Task: true})
+			return v, err
 		})
 		if err != nil {
 			return err

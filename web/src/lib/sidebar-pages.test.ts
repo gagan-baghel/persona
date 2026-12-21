@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The sidebar's pages as arranged in Settings › General › Sidebar pages: the order, the list and More, the defaults for new pages.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adoptSidebarPrefs, arrangePages, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, inList, movePage, ordered, parsePrefs, resetSidebarPrefs, setPageGroup, setPageOrder, setPageShown, showTurnedOnPage, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
+import { adoptSidebarPrefs, arrangePages, arrangeSections, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, ordered, parsePrefs, resetSidebarPrefs, setPageGroup, setPageShown, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
+import { inList, movePage, setPageOrder, showTurnedOnPage } from "./sidebar-page-more";
 
 const NONE: SidebarPrefs = { order: [], shown: [], hidden: [] };
 const pages = (...ks: string[]) => ks.map((k) => ({ k }));
@@ -58,7 +59,7 @@ describe("inList", () => {
     const listed = inList([{ k: "home" }, { k: "inbox" }, { k: "todos" }, { k: "routines" }, { k: "kb" }, { k: "machines" }, { k: "p:plain/page" }, ...grouped, { k: "settings" }], NONE);
     expect(listed.has("home") && listed.has("inbox") && listed.has("todos")).toBe(true);
     // a page that is one by itself: Tasks and Personal To-dos in To-dos' place (#24893); without the mark they wait
-    const split = inList([{ k: "home" }, { k: "inbox" }, { k: "tasks", top: true }, { k: "personal-todos", top: true }, { k: "routines" }], NONE);
+    const split = inList([{ k: "home" }, { k: "inbox" }, { k: "tasks", top: true }, { k: "personal-todos", modulePage: true, top: true }, { k: "routines" }], NONE);
     expect([...split]).toEqual(["home", "inbox", "tasks", "personal-todos"]);
     expect([...inList([{ k: "tasks" }, { k: "personal-todos" }], NONE)]).toEqual([]);
     for (const k of ["routines", "kb", "machines", "p:plain/page", "settings"]) expect(listed.has(k), k).toBe(false);
@@ -91,6 +92,28 @@ describe("inList", () => {
 });
 
 describe("arrangePages", () => {
+  it("keeps an unchosen Core page out of every surface, even when ordered or marked top", () => {
+    const catalog = [{ k: "home" }, { k: "future", top: true }, { k: "optional" }, { k: "p:-pages/future" }, { k: "module", modulePage: true }, { k: "settings" }];
+    for (const prefs of [NONE, parsePrefs('{"order":["future","home"],"hidden":["inbox"]}')]) {
+      const plan = arrangePages(catalog, prefs);
+      expect(keys(plan.shown)).toEqual(["home"]);
+      expect(keys(plan.more)).toEqual(["module", "settings"]);
+      expect(plan.keys).toEqual(["home", "module", "settings"]);
+    }
+    adoptSidebarPrefs({ shown: ["optional"], hidden: ["future"] });
+    expect(keys(arrangePages(catalog, getSidebarPrefs()).more)).toEqual(["future", "module", "settings"]);
+    const masked = arrangeSections(catalog, getSidebarPrefs(), new Set(["optional", "settings", "future"]));
+    expect(masked.keys).toEqual(["home", "module", "settings"]);
+    expect(keys(masked.more)).toEqual(["module", "settings"]);
+    resetSidebarPrefs();
+    expect(arrangePages(catalog, getSidebarPrefs()).keys).toEqual(masked.keys);
+  });
+
+  it("accepts an explicit group placement from a legacy hub", () => {
+    const prefs = parsePrefs('{"assign":{"future":""}}');
+    expect(keys(arrangePages(pages("future"), prefs).shown)).toEqual(["future"]);
+  });
+
   it("ignores a legacy hide-More choice, keeping its pages under More and hiding More only when empty", () => {
     const prefs = parsePrefs(JSON.stringify({ order: [], shown: ["kb", "settings"], hidden: ["inbox", "health"], more: false }));
     const arranged = arrangePages(pages("home", "inbox", "health", "kb", "settings"), prefs);
@@ -100,7 +123,7 @@ describe("arrangePages", () => {
   });
 
   it("splits into the list and 更多, both in the user's order", () => {
-    const { shown, more } = arrangePages(pages("home", "inbox", "health", "kb", "settings"), { order: ["kb", "home"], shown: ["kb"], hidden: ["inbox"] });
+    const { shown, more } = arrangePages([...pages("home", "inbox"), { k: "health", modulePage: true }, ...pages("kb", "settings")], { order: ["kb", "home"], shown: ["kb"], hidden: ["inbox"] });
     expect(keys(shown)).toEqual(["kb", "home"]);
     expect(keys(more)).toEqual(["inbox", "health", "settings"]);
   });

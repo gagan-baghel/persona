@@ -149,6 +149,15 @@
     </plurals>
 
     <!-- Runs and failures -->
+    <string name="assistant_proactive_phase_accepted">Received</string>
+    <string name="assistant_proactive_phase_running">Running</string>
+    <string name="assistant_proactive_phase_unconfirmed">Result unconfirmed</string>
+    <string name="assistant_proactive_phase_succeeded">Completed</string>
+    <string name="assistant_proactive_phase_quiet">Nothing to report</string>
+    <string name="assistant_proactive_phase_owner_skipped">Skipped by you</string>
+    <string name="assistant_proactive_open_run_chat">Open this run\'s chat</string>
+    <string name="assistant_proactive_open_source_chat">Open original chat</string>
+    <string name="assistant_proactive_run_legacy_fallback">Used legacy task execution</string>
     <string name="assistant_proactive_outcome_ran">Ran</string>
     <string name="assistant_proactive_outcome_failed">Didn\'t run</string>
     <string name="assistant_proactive_outcome_skipped">Skipped</string>

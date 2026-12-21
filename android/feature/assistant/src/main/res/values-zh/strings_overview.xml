@@ -18,9 +18,9 @@
         <item quantity="other">%1$d 项进行中</item>
     </plurals>
     <string name="assistant_overview_open_main_chat">前往主对话</string>
-    <string name="assistant_overview_section_needs_you">要你处理</string>
+    <string name="assistant_overview_section_needs_you">需要你</string>
     <string name="assistant_overview_section_unread">未读</string>
-    <string name="assistant_overview_section_active">活跃</string>
+    <string name="assistant_overview_section_active">进行中</string>
     <string name="assistant_overview_section_extensions">扩展卡片</string>
     <string name="assistant_overview_see_all">查看全部</string>
     <string name="assistant_overview_empty_title">都已处理完毕</string>
@@ -37,7 +37,7 @@
         <item quantity="other">%1$d 个未读旁白会话</item>
     </plurals>
     <string name="assistant_overview_unread_todo_subtitle">刚刚完成</string>
-    <string name="assistant_overview_active_agent_subtitle">运行中</string>
+    <string name="assistant_overview_active_agent_subtitle">进行中</string>
     <string name="assistant_overview_active_todo_steps">已完成 %1$d/%2$d 步</string>
     <string name="assistant_overview_active_todo_running">进行中</string>
     <string name="assistant_overview_arrange">整理</string>

@@ -5,6 +5,8 @@
   "copy_failed": "Couldn't copy the image",
   "copy_image": "Copy image",
   "copy_redacted_text": "Copy redacted text",
+  "copy_requires_secure_context": "Copying images requires HTTPS or localhost — use Download PNG instead",
+  "copy_unsupported": "This browser can't copy images directly — use Download PNG instead",
   "download": "Download PNG",
   "download_n_one": "Download {count}",
   "download_n_other": "Download {count}",

@@ -370,7 +370,7 @@ class ModelConfigurationStateTest {
             .map { (group, purposes) -> group to purposes.map { it.id } }
         val expected = listOf(
             "Default models" to listOf("assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate"),
-            "Agents" to listOf("inbox.agent", "lark.agent", "review.code", "review.plan"),
+            "Agents" to listOf("inbox.agent", "lark.agent", "larkx.guest", "review.code", "review.plan"),
             "Main chat" to listOf("assistant.supervise", "meeting.room", "assistant.main"),
             "Processing" to listOf("meeting.minutes"),
             "Extensions" to listOf("extension.stored-example"),

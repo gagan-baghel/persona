@@ -188,7 +188,7 @@ class ParityInboxShotsTest {
                     assertTrue(rule.onAllNodesWithText("移除").fetchSemanticsNodes().isEmpty()) }
                 Shot.RuleEdit -> { rule.assertText("octo-example 的规则"); rule.assertText("移除"); rule.assertText("分身优先") }
                 Shot.Rules -> { rule.assertText("周末徒步群"); rule.assertText("GitHub · 发件人 · 始终需要你 · 分身优先"); rule.assertText("编辑") }
-                Shot.RulesEmpty -> rule.assertText("还没有规则")
+                Shot.RulesEmpty -> rule.assertText("暂无规则")
             }
             capture("parity-inbox-${next.name.lowercase()}-${s.name.lowercase()}-${if (d) "dark" else "light"}", window = next != Shot.Bubbles)
         }

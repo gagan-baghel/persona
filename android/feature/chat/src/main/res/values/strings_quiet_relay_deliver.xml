@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_queue_relayed_note_normal">Arrives when this chat is free</string>
+    <string name="chat_queue_relayed_note_deferred">Arrives with the next message or on schedule</string>
+    <string name="chat_queue_deliver_now">Deliver now</string>
+    <string name="chat_queue_deliver_now_busy">Queuing…</string>
+    <string name="chat_queue_deliver_now_description">Queue waiting messages from other chats for delivery now</string>
+    <plurals name="chat_queue_deliver_queued">
+        <item quantity="one">Queued %1$d message for delivery. Waiting for the Persona server.</item>
+        <item quantity="other">Queued %1$d messages for delivery. Waiting for the Persona server.</item>
+    </plurals>
+    <string name="chat_queue_deliver_empty">No waiting messages needed delivery.</string>
+    <string name="chat_queue_deliver_already_in_flight">Delivery is already in progress. Check the queue shortly.</string>
+    <string name="chat_queue_deliver_forbidden">Only a full-access device can deliver these messages.</string>
+    <string name="chat_queue_deliver_unsupported">This Persona server doesn’t support Deliver now yet. Update the server to use it.</string>
+    <string name="chat_queue_deliver_failed">Couldn’t queue messages for delivery. Try again.</string>
+</resources>

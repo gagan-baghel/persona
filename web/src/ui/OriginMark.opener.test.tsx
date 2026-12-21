@@ -21,7 +21,7 @@ import type { Item, Session } from "../lib/types";
 import { NO_WORKFLOW_CALLS } from "../lib/workflows";
 import { ChatContext } from "../views/chat/chat-context";
 import { SegmentView } from "../views/chat/SegmentView";
-import { SessionRow } from "../views/Sidebar";
+import { SessionRow } from "../views/shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "../views/SidebarRowHover";
 import { OriginMark } from "./ChannelMark";
 
@@ -101,7 +101,9 @@ describe("an extension's conversation is marked with the extension that opened i
     expect(image.className).toContain("opacity-0");
     expect(mark.querySelector(".shadow-hairline")).not.toBeNull();
     expect(named(mark)).toEqual(["来自 飞书 /agent", "来自 飞书 /agent"]);
+    expect(mark.querySelector(".shadow-hairline")?.classList).toContain("bg-[var(--extension-logo-backing)]");
     load(mark);
+    expect(image.classList).toContain("bg-[var(--extension-logo-backing)]");
     // then the icon alone, in the tile's size and corner, named after the extension
     expect(mark.querySelector(".shadow-hairline")).toBeNull();
     expect(named(mark)).toEqual(["来自 Chat Bridge", "来自 Chat Bridge"]);

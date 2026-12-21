@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The state column's text and AssistantStartOpState convert both ways for every state the CHECK constraint allows,
@@ -78,6 +79,9 @@ func TestAssistantStartOpsLifecycleAndLateFinishAfterRecovery(t *testing.T) {
 	for _, id := range []proto.StartOpID{late, forgotten, final} {
 		begin(id, "dev:phone")
 	}
+	if ok, err := d.BindAssistantStartTarget(ctx, final, "m1"); err != nil || !ok {
+		t.Fatalf("bind target = %v, %v", ok, err)
+	}
 	if err := d.FinishAssistantStartOp(ctx, final, AssistantStartOpUnknown, []byte(`{"status":502,"body":{"code":"send_in_doubt"}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +126,13 @@ func TestAssistantStartOpsLifecycleAndLateFinishAfterRecovery(t *testing.T) {
 	if op := read(final); op == nil || op.State != AssistantStartOpUnknown {
 		t.Fatalf("executor unknown changed: %+v", op)
 	}
-	if err := d.ReconcileAssistantStartOp(ctx, final, result); err != nil {
+	if err := d.ReconcileAssistantStartOp(ctx, final, "m2", result); err != nil {
+		t.Fatal(err)
+	}
+	if op := read(final); op.State != AssistantStartOpUnknown || op.TargetMachineID != "m1" {
+		t.Fatalf("wrong computer settled receipt: %+v", op)
+	}
+	if err := d.ReconcileAssistantStartOp(ctx, final, "m1", result); err != nil {
 		t.Fatal(err)
 	}
 	if op := read(final); op == nil || op.State != AssistantStartOpDone || string(op.Result) == "" {
@@ -211,5 +221,53 @@ func TestPendingAssistantStartOpsIndexed(t *testing.T) {
 	}
 	if plan := strings.Join(lines, "\n"); !strings.Contains(plan, "assistant_start_ops_pending_idx") {
 		t.Fatalf("RecoverAssistantStartOps does not use assistant_start_ops_pending_idx:\n%s", plan)
+	}
+}
+
+// Only one successful bind authorizes a send, even when two workers picked the same target.
+func TestAssistantStartTargetSingleAssignment(t *testing.T) {
+	ctx := t.Context()
+	d, err := Open(ctx, freshDatabase(t), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	claim := func(id proto.StartOpID) {
+		t.Helper()
+		row, claimed, err := d.BeginAssistantStartOp(ctx, AssistantStartOp{OpID: id, Caller: "phone", Digest: "digest"})
+		if err != nil || !claimed || row == nil || row.TargetMachineID != "" {
+			t.Fatalf("claim = %+v, %v, %v", row, claimed, err)
+		}
+	}
+	bind := func(id proto.StartOpID, target wireids.MachineID, want bool) {
+		t.Helper()
+		if ok, err := d.BindAssistantStartTarget(ctx, id, target); err != nil || ok != want {
+			t.Fatalf("bind %s to %q = %v, %v, want %v", id, target, ok, err, want)
+		}
+	}
+	bind("missing", "first", false)
+	claim("bound")
+	bind("bound", "", false)
+	bind("bound", "first", true)
+	bind("bound", "first", false)
+	bind("bound", "second", false)
+	claim("legacy")
+	claim("finished")
+	if err := d.FinishAssistantStartOp(ctx, "finished", AssistantStartOpFailed, nil); err != nil {
+		t.Fatal(err)
+	}
+	bind("finished", "first", false)
+	if err := d.RecoverAssistantStartOps(ctx); err != nil {
+		t.Fatal(err)
+	}
+	bind("legacy", "second", false)
+	if err := d.ReconcileAssistantStartOp(ctx, "legacy", "second", []byte(`{"status":200}`)); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[proto.StartOpID]wireids.MachineID{"bound": "first", "legacy": ""} {
+		row, err := d.AssistantStartOp(ctx, id)
+		if err != nil || row == nil || row.State != AssistantStartOpUnknown || row.TargetMachineID != want {
+			t.Fatalf("recovered %s = %+v, %v", id, row, err)
+		}
 	}
 }

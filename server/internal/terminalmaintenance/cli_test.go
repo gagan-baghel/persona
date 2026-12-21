@@ -8,12 +8,50 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
+// unsupportedObservation is readProcess's refusal where there is no process observer. Manager maintenance runs beside a
+// manager, and managers run on Linux and macOS only (docs/assistant/managers.md), so Windows has none, by design.
+const unsupportedObservation = "process observation is unsupported on this platform"
+
+// requireProcessObservation skips a test of the real process observer where readProcess refuses the platform, and
+// only on that refusal: any other error leaves the test to fail as before (#32717).
+func requireProcessObservation(t *testing.T) {
+	t.Helper()
+	if _, err := readProcess(context.Background(), os.Getpid()); err != nil && err.Error() == unsupportedObservation {
+		t.Skip("no process observer on this platform: manager maintenance runs on Linux and macOS only (#32717)")
+	}
+}
+
+// Windows has no process observer by design (#32717): readProcess, and so `manager maintenance prepare`, refuse the
+// platform instead of guessing, and prepare writes nothing.
+func TestProcessObservationRefusedOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the process observer runs here")
+	}
+	if _, err := readProcess(context.Background(), os.Getpid()); err == nil || err.Error() != unsupportedObservation {
+		t.Fatalf("readProcess: %v, want %q", err, unsupportedObservation)
+	}
+	r, _ := fixture(t, "codex")
+	r.PID = os.Getpid()
+	input := filepath.Join(r.Cwd, "record.json")
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, input, string(data))
+	var out bytes.Buffer
+	if err := Main(context.Background(), []string{"prepare", "--record", input}, &out); err == nil || err.Error() != unsupportedObservation || out.Len() != 0 {
+		t.Fatalf("prepare: %v, output %q; want %q and no output", err, out.String(), unsupportedObservation)
+	}
+}
+
 func TestCLIReadOnlyRoundTrip(t *testing.T) {
+	requireProcessObservation(t)
 	r, _ := fixture(t, "codex")
 	r.PID = os.Getpid()
 	input := filepath.Join(r.Cwd, "record.json")
@@ -134,6 +172,7 @@ func TestPrepareRejectsDuplicateAndExcessiveSettings(t *testing.T) {
 }
 
 func TestProcessObservationIsIndependentOfTimezone(t *testing.T) {
+	requireProcessObservation(t)
 	t.Setenv("TZ", "UTC")
 	first, err := readProcess(context.Background(), os.Getpid())
 	if err != nil {
@@ -161,6 +200,7 @@ func TestChangedHistoryPrefixAndTruncationRefuseRecipe(t *testing.T) {
 }
 
 func TestObservePreflightErrorsDoNotEmitZeroObservationJSON(t *testing.T) {
+	requireProcessObservation(t)
 	r, _ := fixture(t, "codex")
 	r.PID = os.Getpid()
 	recordPath := filepath.Join(r.Cwd, "record.json")

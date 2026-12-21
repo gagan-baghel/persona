@@ -36,7 +36,7 @@ func TestItemsOfStartingSession(t *testing.T) {
 	n.state.put(sessions["just started"], sessionState{Cwd: home + "/.persona/assistant", StartedAt: time.Now().UTC()})
 	n.state.put(sessions["waiting for its first message"], sessionState{Cwd: home + "/.persona/assistant", StartedAt: long, AwaitingFirstMessage: true})
 	n.agents[sessions["a live agent"]] = host.Agent{PaneID: "w1:p1"}
-	n.procs[sessions["a running assistant process"]] = &assistantProc{}
+	n.processes.Register(sessions["a running assistant process"], "", &assistantProc{})
 	if err := n.starts.add(sessions["a start under way"], &startRec{done: make(chan struct{})}); err != nil {
 		t.Fatal(err)
 	}

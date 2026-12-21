@@ -83,11 +83,13 @@ type Service struct {
 	archiveMu sync.Mutex
 }
 
-// New makes the module's layer on h.
-func New(h Host) *Service {
+// New makes the module's layer on h. freeBytes reads the space left on the filesystem holding a directory, false when
+// it cannot (the composition root hands it sysmon.AvailableBytes); the offline library checks it before a download.
+func New(h Host, freeBytes func(dir string) (int64, bool)) *Service {
 	s := &Service{h: h}
 	if dir := h.CatalogDirectory(); dir != "" {
 		s.catalog = newOfflineCatalog(dir)
+		s.catalog.freeBytes = freeBytes
 	}
 	return s
 }

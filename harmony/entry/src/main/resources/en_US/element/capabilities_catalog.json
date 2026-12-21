@@ -82,6 +82,8 @@
     { "name": "capabilities_module_briefing_desc", "value": "Summarizes your schedule, unread messages, and to-dos into a daily digest." },
     { "name": "capabilities_module_cache_monitor_title", "value": "Cache Diagnostics" },
     { "name": "capabilities_module_cache_monitor_desc", "value": "Inspect cache efficiency and resource usage across assistants to diagnose performance." },
+    { "name": "capabilities_module_computer_use_title", "value": "Computer Use" },
+    { "name": "capabilities_module_computer_use_desc", "value": "Let your assistant operate the browser and computer apps on your computers to get tasks done." },
     { "name": "capabilities_module_engines_extra_title", "value": "Extra Terminal Engines" },
     { "name": "capabilities_module_engines_extra_desc", "value": "Enable additional terminal and command-line collaboration engines on connected computers." },
     { "name": "capabilities_module_execution_pools_title", "value": "Execution Pools" },

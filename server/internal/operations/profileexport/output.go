@@ -20,6 +20,25 @@ func within(root, name string) bool {
 	return err == nil && filepath.IsLocal(relative)
 }
 
+// resolved is p as filepath.EvalSymlinks spells its nearest existing directory, followed by the missing rest as
+// written; "" stays "". Paths are compared in this spelling: on Windows one directory has several (its 8.3 short
+// name, any letter case), and EvalSymlinks gives each the same one (#32586).
+func resolved(p string) string {
+	if p == "" {
+		return p
+	}
+	rest := ""
+	for current := filepath.Clean(p); ; current = filepath.Dir(current) {
+		if real, err := filepath.EvalSymlinks(current); err == nil {
+			return filepath.Join(real, rest)
+		}
+		if filepath.Dir(current) == current {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(current), rest)
+	}
+}
+
 func destination(src source, output string) (string, error) {
 	if output == "" || slices.Contains(strings.FieldsFunc(output, func(char rune) bool { return char == '/' || char == '\\' }), "..") {
 		return "", errors.New("choose a new output path without parent traversal")
@@ -34,7 +53,8 @@ func destination(src source, output string) (string, error) {
 	}
 	name := filepath.Join(parent, filepath.Base(abs))
 	for _, root := range []string{src.home, src.kb, src.extensions, src.memory} {
-		if within(root, abs) || within(abs, root) || within(root, name) || within(name, root) {
+		real := resolved(root) // name is resolved too
+		if within(root, abs) || within(abs, root) || within(real, name) || within(name, real) {
 			return "", errors.New("output overlaps a profile source")
 		}
 	}

@@ -45,15 +45,34 @@ func TestMain(m *testing.M) {
 	for _, name := range proxyEnv {
 		_ = os.Unsetenv(name)
 	}
-	os.Exit(m.Run())
+	// Resolve the synthetic RFC 6761 test host directly to 127.0.0.1 so proxy tests never depend on external DNS.
+	baseDial := (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	restoreDial := UseDialerForTesting(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if host, port, err := net.SplitHostPort(addr); err == nil && host == proxyableTestHost {
+			addr = net.JoinHostPort("127.0.0.1", port)
+		}
+		return baseDial(ctx, network, addr)
+	})
+	code := m.Run()
+	restoreDial()
+	os.Exit(code)
 }
 
 type standInRun struct {
-	PID     int      `json:"pid"`
-	Args    []string `json:"args"`
-	Forward string   `json:"forward"`
-	Port    string   `json:"port"`
-	Dest    string   `json:"dest"`
+	PID      int      `json:"pid"`
+	Args     []string `json:"args"`
+	Forward  string   `json:"forward"`
+	Port     string   `json:"port"`
+	Dest     string   `json:"dest"`
+	BindBusy bool     `json:"bind_busy,omitempty"`
+}
+
+func isStandInBindBusy(err error) bool {
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "address already in use") || strings.Contains(low, "only one usage of each socket address")
 }
 
 func standInSSHMain(args []string) int {
@@ -84,11 +103,13 @@ func standInSSHMain(args []string) int {
 			}
 		}
 	}
-	if b, err := json.Marshal(rec); err == nil {
-		tmp := filepath.Join(dir, fmt.Sprintf(".run-%d-%d.tmp", time.Now().UnixNano(), rec.PID))
-		final := filepath.Join(dir, fmt.Sprintf("run-%020d-%d.json", time.Now().UnixNano(), rec.PID))
-		if os.WriteFile(tmp, b, 0o600) == nil {
-			_ = os.Rename(tmp, final)
+	writeRun := func() {
+		if b, err := json.Marshal(rec); err == nil {
+			tmp := filepath.Join(dir, fmt.Sprintf(".run-%d-%d.tmp", time.Now().UnixNano(), rec.PID))
+			final := filepath.Join(dir, fmt.Sprintf("run-%020d-%d.json", time.Now().UnixNano(), rec.PID))
+			if os.WriteFile(tmp, b, 0o600) == nil {
+				_ = os.Rename(tmp, final)
+			}
 		}
 	}
 	modeBytes, _ := os.ReadFile(filepath.Join(dir, "mode"))
@@ -97,27 +118,48 @@ func standInSSHMain(args []string) int {
 		mode = "forward"
 	}
 	switch mode {
+	case "bind_busy_once":
+		marker := filepath.Join(dir, "bind-busy-fired")
+		f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			rec.BindBusy = true
+			writeRun()
+			localAddr, _, _ := splitForwardSpec(rec.Forward)
+			fmt.Fprintf(os.Stderr, "bind [%s]: listen tcp %s: bind: address already in use\n", localAddr, localAddr)
+			return 255
+		}
 	case "late_forward":
+		writeRun()
 		<-time.After(9 * time.Second) // model SSH authentication before the local forward binds
 	case "auth_refused":
+		writeRun()
 		fmt.Fprintln(os.Stderr, "user@example.com: Permission denied (publickey).")
 		return 255
 	case "host_key":
+		writeRun()
 		fmt.Fprintln(os.Stderr, "Host key verification failed.")
 		return 255
 	case "ssh_unreachable":
+		writeRun()
 		fmt.Fprintln(os.Stderr, "ssh: connect to host example.com port 22: Operation timed out")
 		return 255
 	}
 	localAddr, targetAddr, ok := splitForwardSpec(rec.Forward)
 	if !ok {
+		writeRun()
 		fmt.Fprintf(os.Stderr, "Bad local forwarding specification '%s'\n", rec.Forward)
 		return 255
 	}
 	ln, err := net.Listen("tcp", localAddr)
 	if err != nil {
+		rec.BindBusy = isStandInBindBusy(err)
+		writeRun()
 		fmt.Fprintf(os.Stderr, "bind [%s]: %v\n", localAddr, err)
 		return 255
+	}
+	if mode != "late_forward" {
+		writeRun()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -143,6 +185,40 @@ func standInSSHMain(args []string) int {
 		default:
 			go pipeForwardConn(conn, targetAddr)
 		}
+	}
+}
+
+func TestFreeLoopbackAddrUsesDynamicRange(t *testing.T) {
+	seen := make(map[string]struct{}, 8)
+	for range 8 {
+		addr, err := freeLoopbackAddr()
+		requireNoError(t, err)
+		host, portRaw, err := net.SplitHostPort(addr)
+		requireNoError(t, err)
+		requireEqual(t, host, "127.0.0.1")
+		port, err := strconv.Atoi(portRaw)
+		requireNoError(t, err)
+		requireThat(t, port >= sshForwardPortMin && port <= sshForwardPortMax,
+			"freeLoopbackAddr port = %d, want in [%d, %d]", port, sshForwardPortMin, sshForwardPortMax)
+		seen[addr] = struct{}{}
+	}
+	requireThat(t, len(seen) > 1, "freeLoopbackAddr returned the same port on every probe: %v", seen)
+}
+
+func TestSSHTunnelRetriesLocalBindCollision(t *testing.T) {
+	ssh := newSSHHarness(t)
+	ssh.setMode("bind_busy_once")
+	hub := newSSHTestHub(t, "")
+	cfg := SSH{Server: "example.org", Target: hub.target}
+	_, err := TestSSH(t.Context(), cfg, hub.pairingLink(hub.pin), nil, ssh.bin)
+	requireNoError(t, err)
+	all := ssh.allRuns()
+	requireEqual(t, len(all), 2)
+	requireThat(t, all[0].BindBusy, "first attempt should record bind_busy")
+	requireThat(t, !all[1].BindBusy, "retry attempt should bind cleanly")
+	requireEqual(t, len(ssh.runs()), 1)
+	for _, run := range all {
+		requireThat(t, !osproc.AliveMine(run.PID), "SSH process %d still alive after TestSSH", run.PID)
 	}
 }
 
@@ -260,7 +336,7 @@ func (h *sshHarness) setMode(mode string) {
 	requireNoError(h.t, os.WriteFile(filepath.Join(h.dir, "mode"), []byte(mode+"\n"), 0o600))
 }
 
-func (h *sshHarness) runs() []standInRun {
+func (h *sshHarness) allRuns() []standInRun {
 	h.t.Helper()
 	entries, err := os.ReadDir(h.dir)
 	requireNoError(h.t, err)
@@ -276,6 +352,20 @@ func (h *sshHarness) runs() []standInRun {
 		}
 		var r standInRun
 		if json.Unmarshal(b, &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// runs returns stand-in SSH invocations that did not exit immediately on an OS
+// loopback bind collision (which withSSHTunnel retries transparently).
+func (h *sshHarness) runs() []standInRun {
+	h.t.Helper()
+	all := h.allRuns()
+	out := make([]standInRun, 0, len(all))
+	for _, r := range all {
+		if !r.BindBusy {
 			out = append(out, r)
 		}
 	}
@@ -328,7 +418,8 @@ func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 		links:   make(chan sshHubConn, 16),
 		streams: make(chan *websocket.Conn, 16),
 	}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cert, _ := selfSigned(t, "example.com", "127.0.0.1", "::1")
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case prefix + "/api/v1/health":
 			w.Header().Set("Content-Type", "application/json")
@@ -358,8 +449,12 @@ func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 			if h.beforeInitialWrites != nil {
 				h.beforeInitialWrites(connection)
 			}
-			sendJSON(t, c, `{"type":"endpoints","hub_name":"home"}`)
-			sendJSON(t, c, `{"type":"node","online":true}`)
+			if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"endpoints","hub_name":"home"}`)); err != nil {
+				return
+			}
+			if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"node","online":true}`)); err != nil {
+				return
+			}
 			hc := sshHubConn{hello: hello, conn: c, ended: make(chan struct{}), closeCode: make(chan websocket.StatusCode, 1)}
 			h.links <- hc
 			for {
@@ -383,6 +478,8 @@ func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 			http.NotFound(w, r)
 		}
 	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	tcpAddr := srv.Listener.Addr().(*net.TCPAddr)
 	h.srv = srv

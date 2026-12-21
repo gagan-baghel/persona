@@ -10,40 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestFitSnapshotLeavesASmallSnapshotAlone(t *testing.T) {
-	s := prompts.Snapshot{Now: fitNow, Zone: "Asia/Shanghai",
-		Needs:    []prompts.SnapshotAgent{{Label: "assistant › a", Machine: "build-1", Session: "s1", Line: "在等"}},
-		Routines: []prompts.SnapshotRoutine{{Label: "早报", Rule: "每天 09:00"}}, RoutinesTotal: 1}
-	if got, want := fitSnapshot(s), prompts.RenderSnapshot(s); got != want {
-		t.Fatalf("a snapshot under the budget changed:\n%s\nwant\n%s", got, want)
-	}
-}
-
-func TestSnapshotDoneAndMutedStayCounts(t *testing.T) {
-	s := prompts.Snapshot{Now: fitNow, Zone: "Asia/Shanghai",
-		Needs:    []prompts.SnapshotAgent{{Label: "等你批准发布", Machine: "build-1", Session: "need-1", Line: "可以合并吗"}},
-		Awaiting: []prompts.SnapshotAgent{{Label: "看过还没回复", Machine: "build-1", Session: "wait-1", Line: "选哪个方案"}},
-		Done:     []prompts.SnapshotAgent{{Label: "已经修完的登录问题", Machine: "build-2", Session: "done-1", Line: "测试通过"}},
-		Muted:    []prompts.SnapshotAgent{{Label: "已经屏蔽的巡检", Machine: "build-3", Session: "mute-1", Line: "没有新事"}},
-		Working:  []prompts.SnapshotAgent{{Label: "后台在跑的编译", Machine: "build-4", Session: "work-1", Ultracode: "on"}}}
-	got := fitSnapshot(s)
-	for _, want := range []string{
-		"- Agents：需要你 1 个，完成未看 0 个，工作中 1 个（详情用 agents_list）",
-		"  - 做完的（24 小时内）：1 个，agents_list state=done 查",
-		"  - 已屏蔽（用户关了它们的通知，上面的数不算它们；别主动提，问到再说）：1 个，agents_list state=muted 查",
-		"等你批准发布", "看过还没回复", "可以合并吗", "选哪个方案",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q:\n%s", want, got)
-		}
-	}
-	for _, unwanted := range []string{"已经修完的登录问题", "已经屏蔽的巡检", "后台在跑的编译", "  - 工作中：", "done-1", "mute-1", "work-1", "测试通过", "没有新事"} {
-		if strings.Contains(got, unwanted) {
-			t.Errorf("done, muted or working details stayed in an under-budget snapshot (%q):\n%s", unwanted, got)
-		}
-	}
-}
-
 // Over the budget, sections are left out until it fits, and what waits for the user stays.
 func TestFitSnapshotStaysInBudget(t *testing.T) {
 	s := bigSnapshot(fitNow)

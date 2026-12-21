@@ -229,5 +229,7 @@
   "bulk_select": "Select",
   "detail_origin_label": "From chat: {title}",
   "detail_origin_fallback": "Origin chat",
-  "covered_by_task_line": "Carried by \"{title}\""
+  "covered_by_task_line": "Carried by \"{title}\"",
+  "pr_auth_missing_badge": "Missing GitHub auth",
+  "pr_auth_missing_hint": "This Hub is missing GitHub authentication and can’t read PR status (even merged PRs are held)."
 }

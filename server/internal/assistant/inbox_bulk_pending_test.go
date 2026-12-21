@@ -73,7 +73,7 @@ func TestInboxBulkDoesNotAcknowledgePendingFiling(t *testing.T) {
 					mux := h.routes()
 					var once sync.Once
 					var competing map[string]any
-					probe := &filingProbeStore{inboxPutFailStore: st, before: func(string, []byte) {
+					st.before = func(string, []byte) {
 						once.Do(func() {
 							code, out := inboxCall(t, mux, "POST", second.path, body)
 							if code != 200 {
@@ -81,8 +81,7 @@ func TestInboxBulkDoesNotAcknowledgePendingFiling(t *testing.T) {
 							}
 							competing = out
 						})
-					}}
-					h.Service.setStore(func() Store { return probe })
+					}
 					code, out := inboxCall(t, mux, "POST", first.path, first.body)
 					wantCode := 200
 					if fail && !first.bulk {
@@ -153,7 +152,7 @@ func TestInboxBulkPendingFilingDoesNotBlockOtherSuccesses(t *testing.T) {
 			mux := h.routes()
 			second := make(chan map[string]any, 1)
 			var once sync.Once
-			probe := &filingProbeStore{inboxPutFailStore: st, before: func(string, []byte) {
+			st.before = func(string, []byte) {
 				once.Do(func() {
 					go func() {
 						code, out := inboxCall(t, mux, "POST", "/api/v1/inbox/bulk", `{"action":"dismiss","ids":["item","other"]}`)
@@ -164,8 +163,7 @@ func TestInboxBulkPendingFilingDoesNotBlockOtherSuccesses(t *testing.T) {
 					}()
 					waitForItem(t, h, other.ID, func(it *InboxItem) bool { return it.DoneBy == "dismissed" })
 				})
-			}}
-			h.Service.setStore(func() Store { return probe })
+			}
 			inboxCall(t, mux, "POST", "/api/v1/inbox/item/done", `{"done":true}`)
 			select {
 			case out := <-second:
@@ -215,7 +213,7 @@ func TestInboxBulkFilterIncludesPendingReopen(t *testing.T) {
 					var competing map[string]any
 					var body string
 					var late *InboxItem
-					probe := &filingProbeStore{inboxPutFailStore: st, before: func(string, []byte) {
+					st.before = func(string, []byte) {
 						once.Do(func() {
 							code, list := inboxCall(t, mux, "GET", "/api/v1/inbox?sources=all", "")
 							if code != 200 {
@@ -247,8 +245,7 @@ func TestInboxBulkFilterIncludesPendingReopen(t *testing.T) {
 								t.Errorf("competing filter status = %d", code)
 							}
 						})
-					}}
-					h.Service.setStore(func() Store { return probe })
+					}
 					path, firstBody := "/api/v1/inbox/item/done", `{"done":false}`
 					if bulk {
 						path, firstBody = "/api/v1/inbox/bulk", `{"action":"reopen","ids":["item"]}`

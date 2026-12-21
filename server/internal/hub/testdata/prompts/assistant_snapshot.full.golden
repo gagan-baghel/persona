@@ -2,6 +2,7 @@
 - 开放任务：共 0 件（完整列表用 task_list）
 - 模型档位：未设置（model_profiles_list 查看，model_profile_switch 切换）
 - 默认编程 Agent：Claude Code (claude)（launcher 留空即走这里）
+- Model allowances (per account: used %, reset time, time left; choose accounts and models from this before dispatching, never run a model just to check): no computer or gateway reported any (unknown, not unlimited)
 - 在线的电脑：服务器（server）、笔记本（laptop）；离线：台式机（desk）
 - Agents：需要你 1 个，完成未看 1 个，工作中 10 个（详情用 agents_list）
   - 需要你：修登录（server，session_id=aaaaaaaa，链接 http://hub.example.com:18660/s/server/aaaaaaaa-1111）
@@ -17,5 +18,4 @@
   - @我：发布群（3 条）：@我 周五灰度能不能提前到周四？这条预览很长很长很长很长很长很长很长很长很长很长…
   - 其他：2 个会话，lark_chats 查
 - 飞书日历今天还没结束的会（已经开完的不在这里）：09:30–10:00 评审；11:00–12:00 周会
-- 已安排的跟进：01-02 09:30 看 CI；01-02 09:30 巡检一下各台电脑上的 Agent 有没有卡住的，这句话会被截…（每 30 分钟）；01-02 09:30 x（每 2 小时）
-- 每天的定时任务：早报（每天 09:00）
+- 已安排的跟进：没有

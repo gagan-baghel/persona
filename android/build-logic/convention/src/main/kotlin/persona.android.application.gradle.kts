@@ -1,3 +1,4 @@
+import persona.buildlogic.addRobolectricShadows
 import persona.buildlogic.configureFilteredTestRuns
 import persona.buildlogic.configureReturnValueChecks
 
@@ -18,6 +19,8 @@ android {
         minSdk = libs.findVersion("minSdk").get().requiredVersion.toInt()
         targetSdk = libs.findVersion("targetSdk").get().requiredVersion.toInt()
     }
+    // The Robolectric shadows every Android module's tests share (persona/buildlogic/RobolectricShadows.kt).
+    addRobolectricShadows(sourceSets.getByName("test"))
     // CoreText in Simplified Chinese is opt-in per module: persona.coretext.zh.
     compileOptions {
         sourceCompatibility = JavaVersion.toVersion(libs.findVersion("jvm").get().requiredVersion)

@@ -42,6 +42,44 @@ struct HubUpdateTests {
         func release() { response.continuation.finish() }
     }
 
+    @Test func readsBackgroundCheckAndKeepsTheCandidateBlock() async throws {
+        let hub = FakeHub()
+        let id = String(repeating: "a", count: 32)
+        let pending = #"{"check_id":"\#(id)","check_stage":"downloading","candidate_version":"v2"}"#
+        let block = #"{"state":"available","can_update":false,"why_not":"Update requires attention","error":"Update requires attention","upgrade":{"epoch":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","revision":3,"risk":"hard_block"}}"#
+        let path = "/api/v1/hub/update/check"
+        hub.on("POST", path, json: pending)
+        hub.on("GET", "\(path)/\(id)", json: block)
+        let m = model(hub)
+        await m.check()
+        #expect(!m.checking && m.status?.isHardBlocked == true)
+        #expect(m.status?.error == "Update requires attention")
+        #expect(hub.sent("POST", path).map(\.query) == [["async": "1"]])
+        #expect(hub.sent("GET", "\(path)/\(id)").count == 1)
+    }
+
+    @Test func cancellingACheckStopsThePollWithoutReportingAnError() async {
+        let hub = FakeHub()
+        let id = String(repeating: "a", count: 32)
+        let path = "/api/v1/hub/update/check"
+        let firstPoll = HeldReply()
+        defer { firstPoll.release() }
+        hub.on("POST", path, json: #"{"check_id":"\#(id)","check_stage":"downloading"}"#)
+        hub.onAsync("GET", "\(path)/\(id)") { _ in
+            await firstPoll.hold()
+            return Data(Self.available.utf8)
+        }
+        let m = model(hub, report: { Issue.record("Unexpected error: \($0)") })
+        let check = Task { await m.check() }
+        await firstPoll.waitForRequest()
+        #expect(m.checking)
+        check.cancel()
+        firstPoll.release()
+        await check.value
+        #expect(!m.checking && m.status == nil)
+        #expect(hub.sent("GET", "\(path)/\(id)").count == 1)
+    }
+
     @Test func decodesTheStatus() throws {
         let s = try JSON.decoder.decode(HubUpdateStatus.self, from: Data(Self.available.utf8))
         #expect(s.installable && s.latest?.version == "v2-202611021700" && s.lastCheck != nil && s.channelTitle == "发布版")
@@ -783,11 +821,94 @@ struct HubUpdateTests {
         #expect(upgrade.checks.first?.code == "client_incompatible" && upgrade.checks.first?.nextStep == "update_client")
         #expect(try JSON.decoder.decode(HubUpdateStatus.self, from: JSON.encoder.encode(decoded)) == decoded)
 
-        // N-1 legacy payload omits upgrade/confirm_client_compat; future unknown risk decodes without failing.
+        // N-1 legacy payload omits upgrade/confirm_client_compat; future non-empty unknown risk decodes and fails closed.
         let legacy = try status(Self.available)
         #expect(legacy.upgrade == nil && legacy.confirmClientCompat == nil && !legacy.isHardBlocked && !legacy.hasClientCompatWarning)
-        let futureRisk = try status(#"{"version":"v1","build":1,"channel":"release","can_update":true,"state":"available","upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":"future_notice"}}"#)
-        #expect(futureRisk.upgrade?.risk == .unknown("future_notice") && !futureRisk.isHardBlocked && !futureRisk.hasClientCompatWarning)
+        let futureRisk = try status(#"{"version":"v1","build":1,"channel":"release","can_update":true,"state":"available","latest":{"version":"v2","build":2,"newer":true,"bad":false},"upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":"future_notice"}}"#)
+        #expect(futureRisk.upgrade?.risk == .unknown("future_notice") && futureRisk.isHardBlocked && !futureRisk.hasClientCompatWarning && !futureRisk.installable)
+    }
+
+    @Test func unknownUpgradeRiskFailsClosedWhileBlankAndMissingStayCompatible() async throws {
+        // Non-empty unknown risk fails closed as a hard block even when can_update is true and no checks are present.
+        let futureGate = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":"future_gate"}
+        }
+        """#)
+        #expect(futureGate.upgrade?.risk == .unknown("future_gate"))
+        #expect(futureGate.isHardBlocked && !futureGate.hasClientCompatWarning && !futureGate.installable)
+        #expect(HubUpdatePresentation.isUpdateDisabled(futureGate, savingSource: false))
+        #expect(HubNotice.of(futureGate, compat: .ok, dismissed: []) == .upgradeBlocked(version: "v2", build: 200))
+        let gateBanner = try #require(HubUpdatePresentation.upgradeRiskBanner(for: futureGate))
+        #expect(gateBanner.kind == .hardBlock)
+        #expect(gateBanner.title == String(localized: "Update Blocked"))
+        #expect(gateBanner.autoPausedMessage == nil)
+
+        // Updating while hard-blocked by an unknown risk does not send a start request.
+        let hub = FakeHub()
+        let m = model(hub)
+        m.apply(futureGate)
+        #expect(m.riskBanner?.kind == .hardBlock)
+        #expect(await m.update(now: false) == false)
+        #expect(hub.sent("POST", "/api/v1/hub/update").isEmpty)
+
+        // Padded warning strings are not exact `client_compat_warning` and fail closed too.
+        let paddedWarning = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":" client_compat_warning "}
+        }
+        """#)
+        #expect(paddedWarning.isHardBlocked && !paddedWarning.hasClientCompatWarning && !paddedWarning.installable)
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: paddedWarning)?.kind == .hardBlock)
+
+        // Empty, whitespace-only, and omitted risk values remain N-1 compatible (not hard-blocked).
+        for payload in [
+            #"{"version":"v1","build":100,"channel":"release","can_update":true,"state":"available","latest":{"version":"v2","build":200,"newer":true,"bad":false},"upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":1,"risk":""}}"#,
+            #"{"version":"v1","build":100,"channel":"release","can_update":true,"state":"available","latest":{"version":"v2","build":200,"newer":true,"bad":false},"upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":1,"risk":"  \t\n "}}"#,
+            #"{"version":"v1","build":100,"channel":"release","can_update":true,"state":"available","latest":{"version":"v2","build":200,"newer":true,"bad":false},"upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":1}}"#,
+            Self.available,
+        ] {
+            let compatible = try status(payload)
+            #expect(!compatible.isHardBlocked && !compatible.hasClientCompatWarning && compatible.installable)
+            #expect(!HubUpdatePresentation.isUpdateDisabled(compatible, savingSource: false))
+            #expect(HubUpdatePresentation.upgradeRiskBanner(for: compatible) == nil)
+        }
+
+        // Known client_compat_warning remains confirmable; hard_block and recovery_blocked stay hard-blocked.
+        let warning = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":2,"risk":"client_compat_warning","newly_incompatible_count":1}
+        }
+        """#)
+        #expect(!warning.isHardBlocked && warning.hasClientCompatWarning && warning.installable)
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: warning)?.kind == .clientCompatWarning)
+
+        let hardBlock = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":3,"risk":"hard_block"}
+        }
+        """#)
+        #expect(hardBlock.isHardBlocked && !hardBlock.hasClientCompatWarning && !hardBlock.installable)
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: hardBlock)?.kind == .hardBlock)
+
+        let recovery = try status(#"""
+        {
+          "version":"v1","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":4,"risk":"client_compat_warning","attempt":{"phase":"recovery_blocked"}}
+        }
+        """#)
+        #expect(recovery.isHardBlocked && !recovery.hasClientCompatWarning && !recovery.installable)
+        let recoveryBanner = try #require(HubUpdatePresentation.upgradeRiskBanner(for: recovery))
+        #expect(recoveryBanner.kind == .hardBlock && recoveryBanner.title == String(localized: "Hub Needs Recovery"))
     }
 
     @Test func hubCompatChecksMinClientProtocolBuildAndHubFloor() {
@@ -884,7 +1005,7 @@ struct HubUpdateTests {
         #expect(warningStatus.hasClientCompatWarning && !warningStatus.isHardBlocked && warningStatus.installable)
         let warningBanner = try #require(HubUpdatePresentation.upgradeRiskBanner(for: warningStatus))
         #expect(warningBanner.kind == .clientCompatWarning && warningBanner.autoPausedMessage != nil)
-        #expect(HubNotice.of(warningStatus, compat: .ok, dismissed: []) == .available(version: "v2.0.0", build: 200))
+        #expect(HubNotice.of(warningStatus, compat: .ok, dismissed: []) == .clientCompatPaused(version: "v2.0.0", build: 200, count: 1))
 
         let hub = FakeHub()
         var reported: [Error] = []
@@ -927,7 +1048,7 @@ struct HubUpdateTests {
         #expect(blockedModel.status?.isHardBlocked == true && blockedModel.status?.installable == false)
         #expect(blockedModel.riskBanner?.kind == .hardBlock)
         #expect(HubUpdatePresentation.isUpdateDisabled(try #require(blockedModel.status), savingSource: false))
-        #expect(HubNotice.of(blockedModel.status, compat: .ok, dismissed: []) == nil)
+        #expect(HubNotice.of(blockedModel.status, compat: .ok, dismissed: []) == .upgradeBlocked(version: "v2.0.0", build: 200))
         // Calling update again while hard-blocked does not even send a request.
         #expect(await blockedModel.update(now: false) == false)
         #expect(blockedHub.sent("POST", "/api/v1/hub/update").count == 1)
@@ -1140,5 +1261,256 @@ struct HubUpdateTests {
         live.ensureConnected()
         live.reconnectNow()
         #expect(socket.openCount == 1)
+    }
+
+    @Test func upgradeChecksDecodeInitiatingClientAndPopulateSelfLockWarning() async throws {
+        let selfLockPayload = #"""
+        {
+          "version":"v1.0.0","build":100,"channel":"release","can_update":true,"state":"available","busy":[],"auto":true,"auto_notice":false,"confirmed":true,
+          "latest":{"version":"v2.0.0","build":200,"notes":"  Bridge notes:\ncurl -fsSL https://example.com/install.sh | sh  ","newer":true,"bad":false},
+          "confirm_client_compat":"token-self-lock",
+          "upgrade":{
+            "epoch":"11111111111111111111111111111111","revision":2,"candidate_id":"22222222222222222222222222222222",
+            "risk":"client_compat_warning","newly_incompatible_count":1,"previously_incompatible_count":0,
+            "affected_clients":[
+              {"name":"This iPhone","platform":"ios","version":"1.2","build":"12","online":true,"previously_incompatible":false,"collapsed":false}
+            ],
+            "checks":[
+              {"category":"client","severity":"warning","code":"client_incompatible","affected":["initiating_client","active_clients"],"next_step":"update_client"}
+            ]
+          }
+        }
+        """#
+        let decoded = try status(selfLockPayload)
+        #expect(decoded.affectsInitiatingClient)
+        #expect(decoded.upgrade?.affectsInitiatingClient == true)
+        #expect(decoded.upgrade?.checks.first?.affected == ["initiating_client", "active_clients"])
+        #expect(decoded.upgrade?.checks.first?.affectsInitiatingClient == true)
+        let warning = try #require(HubUpdatePresentation.initiatingClientLockoutWarning(for: decoded))
+        #expect(warning == String(localized: "This device will disconnect after the upgrade and can't roll back. Update the Persona app on this device first."))
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: decoded)?.selfLockWarning == warning)
+        #expect(HubUpdatePresentation.releaseNotes(for: decoded) == "Bridge notes:\ncurl -fsSL https://example.com/install.sh | sh")
+
+        let hub = FakeHub()
+        hub.on("POST", "/api/v1/hub/update") { _ in
+            throw APIError(status: 409, message: "client compatibility confirmation required", rawBody: Data(selfLockPayload.utf8))
+        }
+        let m = model(hub)
+        m.apply(try status(Self.available))
+        #expect(await m.update(now: false) == false)
+        let pending = try #require(m.pendingClientCompat)
+        #expect(pending.affectsInitiatingClient)
+        #expect(pending.selfLockWarning == warning)
+        #expect(m.latestNotes == "Bridge notes:\ncurl -fsSL https://example.com/install.sh | sh")
+
+        // Redacted broadcast omitting `checks` for the same candidate keeps the authorized `initiating_client` check.
+        let redactedEvent = try status(#"""
+        {
+          "version":"v1.0.0","build":100,"channel":"release","can_update":true,"state":"available",
+          "latest":{"version":"v2.0.0","build":200,"newer":true,"bad":false},
+          "upgrade":{
+            "epoch":"11111111111111111111111111111111","revision":3,"candidate_id":"22222222222222222222222222222222",
+            "risk":"client_compat_warning","newly_incompatible_count":1,"previously_incompatible_count":0
+          }
+        }
+        """#)
+        let merged = decoded.mergingRedactedEvent(redactedEvent)
+        #expect(merged.affectsInitiatingClient)
+        #expect(merged.upgrade?.checks.first?.affected == ["initiating_client", "active_clients"])
+
+        // When only other clients are affected (no `initiating_client`), self-lockout warning stays nil.
+        let otherClientsOnly = try status(#"""
+        {
+          "version":"v1.0.0","build":100,"channel":"release","can_update":true,"state":"available",
+          "confirm_client_compat":"token-other",
+          "latest":{"version":"v2.0.0","build":200,"newer":true,"bad":false},
+          "upgrade":{
+            "epoch":"11111111111111111111111111111111","revision":2,"candidate_id":"22222222222222222222222222222222",
+            "risk":"client_compat_warning","newly_incompatible_count":1,"previously_incompatible_count":0,
+            "checks":[{"category":"client","severity":"warning","code":"client_incompatible","affected":["active_clients"],"next_step":"update_client"}]
+          }
+        }
+        """#)
+        #expect(!otherClientsOnly.affectsInitiatingClient)
+        #expect(HubUpdatePresentation.initiatingClientLockoutWarning(for: otherClientsOnly) == nil)
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: otherClientsOnly)?.selfLockWarning == nil)
+        let otherConfirm = HubUpdateModel.ClientCompatConfirmation(status: otherClientsOnly, token: "token-other", now: false, target: nil)
+        #expect(!otherConfirm.affectsInitiatingClient && otherConfirm.selfLockWarning == nil)
+    }
+
+    @Test func hardBlockBannerPreservesSelectableReleaseNotesAndTrimsBlankNotes() throws {
+        let bridgeBlocked = try status(#"""
+        {
+          "version":"v0.16.0","build":100,"channel":"release","can_update":false,"state":"available",
+          "error":"Bridge release required before upgrading further.",
+          "latest":{"version":"v0.22.0-bridge","build":220,"notes":"Install bridge first:\ncurl -fsSL https://example.com/bridge.sh | sh","newer":true,"bad":false},
+          "upgrade":{
+            "epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":3,"risk":"hard_block",
+            "checks":[{"category":"db","severity":"blocking","code":"database_incompatible","affected":["hub_database"],"next_step":"check_backup"}]
+          }
+        }
+        """#)
+        let banner = try #require(HubUpdatePresentation.upgradeRiskBanner(for: bridgeBlocked))
+        #expect(banner.kind == .hardBlock)
+        #expect(banner.notes == "Install bridge first:\ncurl -fsSL https://example.com/bridge.sh | sh")
+
+        let blankNotes = try status(#"""
+        {
+          "version":"v0.16.0","build":100,"channel":"release","can_update":false,"state":"available",
+          "latest":{"version":"v0.22.0-bridge","build":220,"notes":"  \n\t  ","newer":true,"bad":false},
+          "upgrade":{"epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":3,"risk":"hard_block"}
+        }
+        """#)
+        #expect(HubUpdatePresentation.releaseNotes(for: blankNotes) == nil)
+        #expect(HubUpdatePresentation.upgradeRiskBanner(for: blankNotes)?.notes == nil)
+    }
+
+    @Test func hubNoticeDistinguishesHardBlockClientCompatPausedAndManualWarning() throws {
+        let paused = try status(#"""
+        {
+          "version":"v1.0.0","build":100,"channel":"release","can_update":true,"state":"available","busy":[],"auto":true,"auto_notice":false,"confirmed":true,
+          "latest":{"version":"v2.0.0","build":200,"newer":true,"bad":false},
+          "upgrade":{
+            "epoch":"11111111111111111111111111111111","revision":2,"candidate_id":"22222222222222222222222222222222",
+            "risk":"client_compat_warning","newly_incompatible_count":2,"previously_incompatible_count":1
+          }
+        }
+        """#)
+        let pausedNotice = HubNotice.clientCompatPaused(version: "v2.0.0", build: 200, count: 2)
+        #expect(HubNotice.of(paused, compat: .ok, dismissed: []) == pausedNotice)
+        #expect(pausedNotice.dismissKey == "clientCompatPaused:v2.0.0:200:2")
+        #expect(HubNotice.of(paused, compat: .ok, dismissed: [try #require(pausedNotice.dismissKey)]) == nil)
+
+        // Increasing affected client count or switching to manual mode surfaces the updated notice.
+        var morePaused = paused
+        morePaused.upgrade?.newlyIncompatibleCount = 3
+        #expect(HubNotice.of(morePaused, compat: .ok, dismissed: [try #require(pausedNotice.dismissKey)])
+            == .clientCompatPaused(version: "v2.0.0", build: 200, count: 3))
+
+        var manualWarning = paused
+        manualWarning.auto = false
+        let manualNotice = HubNotice.clientCompatWarning(version: "v2.0.0", build: 200, count: 2)
+        #expect(HubNotice.of(manualWarning, compat: .ok, dismissed: [try #require(pausedNotice.dismissKey)]) == manualNotice)
+        #expect(manualNotice.dismissKey == "clientCompatWarning:v2.0.0:200:2")
+        #expect(HubNotice.of(manualWarning, compat: .ok, dismissed: [try #require(manualNotice.dismissKey)]) == nil)
+
+        // Held + auto + client_compat_warning stays clientCompatPaused rather than falling back to .available.
+        var heldPaused = paused
+        heldPaused.latest?.held = "held"
+        #expect(HubNotice.of(heldPaused, compat: .ok, dismissed: []) == pausedNotice)
+
+        // Count falls back from newlyIncompatibleCount -> previouslyIncompatibleCount -> affectedClients.count -> 0.
+        var prevOnly = paused
+        prevOnly.upgrade?.newlyIncompatibleCount = 0
+        prevOnly.upgrade?.previouslyIncompatibleCount = 1
+        #expect(HubNotice.of(prevOnly, compat: .ok, dismissed: []) == .clientCompatPaused(version: "v2.0.0", build: 200, count: 1))
+
+        var clientsOnly = prevOnly
+        clientsOnly.upgrade?.previouslyIncompatibleCount = 0
+        clientsOnly.upgrade?.affectedClients = [
+            .init(name: "Phone", platform: "ios", online: true),
+            .init(name: "Mac", platform: "macos", online: false),
+        ]
+        #expect(HubNotice.of(clientsOnly, compat: .ok, dismissed: []) == .clientCompatPaused(version: "v2.0.0", build: 200, count: 2))
+
+        var zeroCount = manualWarning
+        zeroCount.upgrade?.newlyIncompatibleCount = 0
+        zeroCount.upgrade?.previouslyIncompatibleCount = 0
+        zeroCount.upgrade?.affectedClients = []
+        #expect(HubNotice.of(zeroCount, compat: .ok, dismissed: []) == .clientCompatWarning(version: "v2.0.0", build: 200, count: 0))
+
+        // Non-installable client_compat_warning (without hard block) emits no notice.
+        var cannotUpdateWarning = paused
+        cannotUpdateWarning.canUpdate = false
+        #expect(!cannotUpdateWarning.installable && cannotUpdateWarning.hasClientCompatWarning)
+        #expect(HubNotice.of(cannotUpdateWarning, compat: .ok, dismissed: []) == nil)
+
+        // Hard block emits .upgradeBlocked even when can_update / installable is false, and dismissal tracks version/build.
+        let hardBlocked = try status(#"""
+        {
+          "version":"v1.0.0","build":100,"channel":"release","can_update":false,"state":"available","busy":[],"auto":true,"auto_notice":false,"confirmed":true,
+          "latest":{"version":"v2.0.0","build":200,"newer":true,"bad":false},
+          "upgrade":{"epoch":"11111111111111111111111111111111","revision":3,"risk":"hard_block"}
+        }
+        """#)
+        let blockedNotice = HubNotice.upgradeBlocked(version: "v2.0.0", build: 200)
+        #expect(!hardBlocked.installable && hardBlocked.isHardBlocked)
+        #expect(HubNotice.of(hardBlocked, compat: .ok, dismissed: []) == blockedNotice)
+        #expect(blockedNotice.dismissKey == "upgradeBlocked:v2.0.0:200")
+        #expect(HubNotice.of(hardBlocked, compat: .ok, dismissed: [try #require(blockedNotice.dismissKey)]) == nil)
+
+        var newerBlocked = hardBlocked
+        newerBlocked.latest?.version = "v2.0.1"
+        newerBlocked.latest?.build = 201
+        #expect(HubNotice.of(newerBlocked, compat: .ok, dismissed: [try #require(blockedNotice.dismissKey)])
+            == .upgradeBlocked(version: "v2.0.1", build: 201))
+
+        // Recovery lock also emits .upgradeBlocked even if upgrade.risk was client_compat_warning.
+        var recoveryBlocked = paused
+        recoveryBlocked.upgrade?.attempt = .init(phase: "recovery_blocked")
+        #expect(HubNotice.of(recoveryBlocked, compat: .ok, dismissed: []) == blockedNotice)
+
+        // Clearing the block or compat warning for the same build still surfaces .available.
+        var cleared = manualWarning
+        cleared.upgrade = nil
+        #expect(HubNotice.of(cleared, compat: .ok, dismissed: [
+            try #require(blockedNotice.dismissKey),
+            try #require(pausedNotice.dismissKey),
+            try #require(manualNotice.dismissKey),
+        ]) == .available(version: "v2.0.0", build: 200))
+
+        // Rolled back takes priority; dismissing rolledBack reveals the candidate notice beneath it.
+        var rolledBackBlocked = hardBlocked
+        rolledBackBlocked.state = "rolled_back"
+        rolledBackBlocked.error = "boot failed"
+        let rolledBackNotice = HubNotice.rolledBack("boot failed", build: 200)
+        #expect(HubNotice.of(rolledBackBlocked, compat: .ok, dismissed: []) == rolledBackNotice)
+        #expect(HubNotice.of(rolledBackBlocked, compat: .ok, dismissed: [try #require(rolledBackNotice.dismissKey)]) == blockedNotice)
+
+        // Bad candidates and hidden update notices suppress all three variants.
+        for base in [paused, manualWarning, hardBlocked] {
+            var bad = base
+            bad.latest?.bad = true
+            #expect(HubNotice.of(bad, compat: .ok, dismissed: []) == nil)
+
+            var hidden = base
+            hidden.hideUpdateNotice = true
+            #expect(HubNotice.of(hidden, compat: .ok, dismissed: []) == nil)
+        }
+
+        // Docker channel remains .newImage even if upgrade metadata is present.
+        var dockerBlocked = hardBlocked
+        dockerBlocked.channel = "docker"
+        #expect(HubNotice.of(dockerBlocked, compat: .ok, dismissed: []) == .newImage(version: "v2.0.0"))
+    }
+
+    @Test func hubNoticeRowPresentationUsesWarningStyleAndReviewActionForBlockedAndCompatNotices() {
+        let blocked = HubNotice.upgradeBlocked(version: "v2.0.0", build: 200)
+        let blockedEmpty = HubNotice.upgradeBlocked(version: "", build: 200)
+        let pausedZero = HubNotice.clientCompatPaused(version: "v2.0.0", build: 200, count: 0)
+        let pausedOne = HubNotice.clientCompatPaused(version: "v2.0.0", build: 200, count: 1)
+        let pausedMany = HubNotice.clientCompatPaused(version: "v2.0.0", build: 200, count: 3)
+        let warnZero = HubNotice.clientCompatWarning(version: "v2.0.0", build: 200, count: 0)
+        let warnOne = HubNotice.clientCompatWarning(version: "v2.0.0", build: 200, count: 1)
+        let warnMany = HubNotice.clientCompatWarning(version: "v2.0.0", build: 200, count: 3)
+        let available = HubNotice.available(version: "v2.0.0", build: 200)
+
+        for notice in [blocked, pausedOne, warnOne] {
+            #expect(HubNoticeRow.isWarning(notice))
+            #expect(HubNoticeRow.symbol(notice) == Theme.Icon.error)
+            #expect(HubNoticeRow.actionKind(notice) == .review)
+        }
+        #expect(!HubNoticeRow.isWarning(available))
+        #expect(HubNoticeRow.symbol(available) == Theme.Icon.hubUpdate)
+        #expect(HubNoticeRow.actionKind(available) == .update)
+
+        #expect(HubNoticeRow.text(blocked) == String(localized: "Persona server update blocked: \("v2.0.0")"))
+        #expect(HubNoticeRow.text(blockedEmpty) == String(localized: "Persona server update blocked"))
+        #expect(HubNoticeRow.text(pausedZero) == String(localized: "Auto-update to \("v2.0.0") paused: older apps need an update first"))
+        #expect(HubNoticeRow.text(pausedOne) == String(localized: "Auto-update to \("v2.0.0") paused: 1 older app needs an update"))
+        #expect(HubNoticeRow.text(pausedMany) == String(localized: "Auto-update to \("v2.0.0") paused: \(3) older apps need an update"))
+        #expect(HubNoticeRow.text(warnZero) == String(localized: "Update older apps before upgrading to \("v2.0.0")"))
+        #expect(HubNoticeRow.text(warnOne) == String(localized: "Update 1 older app before upgrading to \("v2.0.0")"))
+        #expect(HubNoticeRow.text(warnMany) == String(localized: "Update \(3) older apps before upgrading to \("v2.0.0")"))
     }
 }

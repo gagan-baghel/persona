@@ -215,11 +215,17 @@ type TodoWaitWatchObservation struct {
 // TodoWaitWatch: an admitted watch and its current observation. park_at is the latest review time and must be echoed
 // unchanged to watch/check and watch/stop; never derive it on a client.
 type TodoWaitWatch struct {
-	ParkAt      time.Time                 `json:"park_at"`
-	Machine     string                    `json:"machine"`
-	Command     string                    `json:"command"`
-	IntervalS   int                       `json:"interval_s"`
-	TimeoutS    int                       `json:"timeout_s"`
+	ParkAt    time.Time `json:"park_at"`
+	Machine   string    `json:"machine"`
+	Command   string    `json:"command"`
+	IntervalS int       `json:"interval_s"`
+	TimeoutS  int       `json:"timeout_s"`
+	// Independent stall bound in seconds, shorter than until; 0 means the hub default, -1 disables the max-wait guard
+	// for this watch.
+	MaxWaitS int `json:"max_wait_s,omitempty"`
+	// Same output-hash limit in seconds before an unchanged-reading stall; 0 means the hub default, -1 disables the
+	// no-change guard for this watch.
+	StallAfterS int                       `json:"stall_after_s,omitempty"`
 	Trigger     TodoWaitWatchTrigger      `json:"trigger"`
 	ExitCode    int                       `json:"exit_code"`
 	Match       string                    `json:"match,omitempty"`

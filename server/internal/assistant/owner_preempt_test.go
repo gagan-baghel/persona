@@ -23,14 +23,7 @@ func seeStatus(s *Service, f *fakeHub, id, status string) {
 }
 
 // ageRound makes conversation id's mark by older.
-func ageRound(s *Service, id string, by time.Duration) {
-	b := &s.preempt
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	m := b.rounds[id]
-	m.at = m.at.Add(-by)
-	b.rounds[id] = m
-}
+func ageRound(s *Service, id string, by time.Duration) { s.preempt.Age(id, by) }
 
 // scheduled is a scheduled follow-up's assistant.send to conversation id.
 func scheduled(t *testing.T, s *Service, id string) {

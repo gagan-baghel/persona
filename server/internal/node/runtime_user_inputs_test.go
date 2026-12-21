@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -549,17 +551,7 @@ func TestRuntimeUserInputsSingleflightCoalescesIsolatesCancelAndInvalidates(t *t
 			pendingKey: canonicalIDSetKey([]string{"p1", "p2"}),
 			starredKey: canonicalIDSetKey([]string{"a1#0", "x"}),
 		}
-		for {
-			n.runtimeUserInputsFlights.mu.Lock()
-			f := n.runtimeUserInputsFlights.flights[key]
-			waiters := 0
-			if f != nil {
-				waiters = f.waiters
-			}
-			n.runtimeUserInputsFlights.mu.Unlock()
-			if waiters == 3 {
-				break
-			}
+		for n.runtimeUserInputsFlights.fg.Waiters(key) != 3 {
 			runtime.Gosched()
 		}
 
@@ -638,17 +630,7 @@ func TestRuntimeUserInputsSingleflightCoalescesIsolatesCancelAndInvalidates(t *t
 		<-started
 		go func() { _, err := n.runtimeUserInputsFlights.do(ctx2, key, runBlocked); err2 <- err }()
 
-		for {
-			n.runtimeUserInputsFlights.mu.Lock()
-			f := n.runtimeUserInputsFlights.flights[key]
-			waiters := 0
-			if f != nil {
-				waiters = f.waiters
-			}
-			n.runtimeUserInputsFlights.mu.Unlock()
-			if waiters == 2 {
-				break
-			}
+		for n.runtimeUserInputsFlights.fg.Waiters(key) != 2 {
 			runtime.Gosched()
 		}
 
@@ -746,7 +728,7 @@ func TestRuntimeUserInputsSingleflightCoalescesIsolatesCancelAndInvalidates(t *t
 		})
 		hSend.hello.Caps.Send = true
 		hSend.hello.Caps.Interrupt = true
-		nSend := &Node{runtimes: newRuntimeRegistry()}
+		nSend := &Node{runtimes: newRuntimeRegistry(), state: newState()}
 		navParams := json.RawMessage(`{"session_id":"agy-sf-send","user_inputs":true,"meta_only":true,"highlights":true}`)
 
 		preOut := make(chan proto.UserInputIndex, 1)

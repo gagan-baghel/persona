@@ -1,6 +1,8 @@
 {
   "assistant_required": "Update the assistant before using this renamed extension's stored model or knowledge ownership. Existing settings are preserved.",
   "invalid": "Invalid extension identity transition.",
+  "no_builtin_rollback": "This version of Persona does not include the built-in extension to restore.",
+  "no_rollback": "There is no previous version to restore.",
   "node_required": "Update Persona on this computer before changing the extension identity. Its existing data is preserved.",
   "node_unreachable_one": "Can't reach {machines}. Connect it, or remove it from this extension's computers, before changing the extension identity. Existing data is preserved.",
   "node_unreachable_other": "Can't reach {machines}. Connect them, or remove them from this extension's computers, before changing the extension identity. Existing data is preserved.",

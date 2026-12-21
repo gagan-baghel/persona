@@ -1,3 +1,5 @@
+//go:build !node_shard || node_t3codebridge
+
 package node
 
 import (
@@ -37,12 +39,18 @@ func startT3CodeTitles(t *testing.T, f *fakeT3Code) *Node {
 	t.Helper()
 	useFakeT3Code(t, f)
 	n, _ := runtimeNode(t)
+	useT3CodeEngine(t, n)
+	waitFor(t, "T3 Code threads listed", func() bool { return listed(t, n)["t3code-thr-1"].SessionID != "" })
+	return n
+}
+
+// useT3CodeEngine makes T3 Code n's engine, its bridge stopped when the test ends.
+func useT3CodeEngine(t *testing.T, n *Node) {
+	t.Helper()
 	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
-	waitFor(t, "T3 Code threads listed", func() bool { return listed(t, n)["t3code-thr-1"].SessionID != "" })
-	return n
 }
 
 // startT3CodeThread starts a thread from Persona and answers its session.

@@ -17,7 +17,7 @@
     <string name="chat_rewind_block_working">作業中</string>
     <string name="chat_rewind_block_needs_you">回答待ち</string>
     <string name="chat_rewind_block_offline">停止中</string>
-    <string name="chat_rewind_hub_unsupported">このハブはまだ巻き戻しに対応していません。更新してください。</string>
+    <string name="chat_rewind_hub_unsupported">この Persona サーバーはまだ巻き戻しに対応していません。更新してください。</string>
     <string name="chat_rewind_needs_full_device">巻き戻しにはフルアクセスのデバイスが必要です。</string>
     <string name="chat_rewind_done_conversation">会話を巻き戻しました</string>
     <string name="chat_rewind_done_code_and_conversation">コードと会話を巻き戻しました</string>
@@ -31,7 +31,7 @@
     <string name="chat_computer_pill_opens">ステップを表示</string>
     <string name="chat_menu_star">スターを付ける</string>
     <string name="chat_menu_unstar">スターを外す</string>
-    <string name="chat_starred_saved">スター済み</string>
+    <string name="chat_starred_saved">お気に入り</string>
     <string name="chat_starred_saving">スター付きメッセージを保存中</string>
     <string name="chat_starred_removed">スターを外しました</string>
     <string name="chat_starred_undo">元に戻す</string>

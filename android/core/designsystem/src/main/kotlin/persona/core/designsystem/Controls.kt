@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.autofill.ContentDataType
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDataType
@@ -838,6 +839,7 @@ object JChipTokens {
     val iconSize = 15.dp
     val iconGap = 5.dp
     val countGap = 5.dp
+    const val secondaryAlpha = 0.8f
 }
 
 /**
@@ -877,6 +879,14 @@ fun JChip(
     countTone: Status? = null,
     /** Gives a standalone chip an opaque surface using its usual style colors. */
     opaque: Boolean = false,
+    /** Secondary inline detail beside [text] (e.g. a pluralized hidden count); stays single-line while [text] ellipsizes first. */
+    secondaryText: String? = null,
+    /** Whether the trailing × button accepts taps; false disables clicks while an action is in flight. */
+    removeEnabled: Boolean = true,
+    /** Replaces the trailing × with a compact spinner while the removal action is saving. */
+    removeBusy: Boolean = false,
+    /** Optional test tag for the trailing × button. */
+    removeTestTag: String? = null,
 ) {
     val palette = PersonaTheme.palette
     val style = PersonaTheme.style
@@ -927,15 +937,42 @@ fun JChip(
             Spacer(Modifier.width(JChipTokens.countGap))
             Text("$it", style = PersonaTheme.type.micro, color = if (selected && style != AppStyle.Board) ink else palette.ink3, maxLines = 1, softWrap = false)
         }
+        secondaryText?.let { detail ->
+            Spacer(Modifier.width(JChipTokens.countGap))
+            Text(
+                detail,
+                style = PersonaTheme.type.micro,
+                color = if (selected && style != AppStyle.Board) ink else ink.copy(alpha = JChipTokens.secondaryAlpha),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
         trailingIcon?.let {
             Spacer(Modifier.width(JChipTokens.iconGap))
             JIcon(it, null, size = JChipTokens.iconSize, tint = ink)
         }
         onRemove?.let { remove ->
             Spacer(Modifier.width(Tokens.Space.xs))
-            Box(Modifier.minimumInteractiveComponentSize().clip(CircleShape).clickable(role = Role.Button, onClick = remove)
-                .semantics { removeLabel?.let { contentDescription = it } }, contentAlignment = Alignment.Center) {
-                JIcon(persona.core.designsystem.icons.PersonaIcons.close, null, size = JChipTokens.iconSize, tint = ink)
+            val removeInteractive = removeEnabled && !removeBusy
+            Box(
+                Modifier
+                    .then(if (removeTestTag != null) Modifier.testTag(removeTestTag) else Modifier)
+                    .sizeIn(minWidth = Tokens.MinTouch.android, minHeight = Tokens.MinTouch.android)
+                    .clip(CircleShape)
+                    .clickable(enabled = removeInteractive, role = Role.Button, onClick = remove)
+                    .semantics { removeLabel?.let { contentDescription = it } },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (removeBusy) {
+                    JSpinner(Modifier.size(JChipTokens.iconSize), color = ink, stroke = SpinnerTokens.compactStroke)
+                } else {
+                    JIcon(
+                        persona.core.designsystem.icons.PersonaIcons.close,
+                        null,
+                        size = JChipTokens.iconSize,
+                        tint = if (removeEnabled) ink else palette.ink3,
+                    )
+                }
             }
         }
     }

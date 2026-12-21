@@ -32,7 +32,7 @@ Out of scope: source-specific browsing pages (`docs/extensions/feishu.md` ("Pers
 
 ## I. `Connector` interface
 
-Code lives in `server/internal/connector` (interfaces, `Registry`, generic `gate` and status), and the SPI in `server/internal/connectorwire`; the built-in GitHub and iMessage connectors are modules (`modules/github`, `modules/imessage`).
+Code lives in `server/internal/connector` (interfaces, `Registry`, generic `gate` and status), and the SPI in `server/internal/connectorwire`; GitHub uses `server/extensions/github` and Messages uses `server/extensions/imessage`.
 During migration, Lark, Moments and `mail` initially stay in `hub` behind adapters to avoid moving too much at once. `connector` depends on `kb` data types (`SourceChat`, `SourceMessage`, `Item`),
 not `hub`; hub owns the `Registry`.
 
@@ -246,7 +246,7 @@ remote plugins that only connect to the socket (`ssh -R`) still work. The plugin
 ### Third form: node as a local `connector` (data on Mac)
 
 Some data exists only on a computer (iMessage `chat.db`, future local notes, photos…), inaccessible to the hub. The node already connects to the hub over ssh with bidirectional RPC,
-so it reads local data while the hub registers a `connector` (`modules/imessage/remote.go`: an RPC-forwarding adapter).
+so it reads local data while the hub registers a `connector` through the standard Manager program (`server/extensions/imessage/manager.go`).
 
 New hub → node methods (old nodes return `unknown method`, treated as no local connectors):
 
@@ -279,7 +279,7 @@ One PR per step, with the same checks before merging:
 | --- | --- | --- |
 | M0 | Comparison tests and `connector-diff`; baseline from current master | Commit synthetic baseline; real comparison of current code against itself matches |
 | M1 ✓ | (#529) Add `Chats{ChatSources() []kb.Source}`, `Items{ItemSource()}` to `connector`; Lark `connector` (hub/lark_connector.go) wraps `larkSource`, `momentsSource`, `larkItems`; `kbSources()` / `kbCollectItems()` use Registry. Tools dispatch only to connectors that actually provide them (`Registry.Offers`), so `lark` does not `handle` `lark_*` before M4; `/api/v1/connectors` omits `lark` / `mail` before M6. **Departure from plan**: Lark event WebSocket is not wrapped as `connector` `Events`; it also pushes the App's Messages tab, refreshes personal Agents and starts /agent immediately, so remains in the hub. Original plan: add `connector` and `Registry`; Lark `connector` wraps `larkSource` + `momentsSource` + `larkItems` + event WebSocket; `kb.Engine.Sources` comes from `Registry` | Knowledge-base id prefixes unchanged; real comparison matches |
-| M2 ✓ | (#544) `Mail` `connector` (`extmgr/mail_connector.go`) implements `connector.Archive`; add optional `Poller` (`mail` 6 minutes), remove `kbMail`; only cursor-file location `changes` in the baseline. Original plan: `mail` implements `StreamSource` (UID cursor), remove shell `mailSource` and `kbMail` loop; move `mail-cursors.json` to `cursors/`, reading old file compatibly | Same `mail` batch produces identical conversations/lines; no cursor regression (no duplicate archive) |
+| M2 ✓ | (#544) Mail archive support (now `server/extensions/mail/program/archive.go`) implements `connector.Archive`; add optional `Poller` (`mail` 6 minutes), remove `kbMail`; only cursor-file location `changes` in the baseline. Original plan: `mail` implements `StreamSource` (UID cursor), remove shell `mailSource` and `kbMail` loop; move `mail-cursors.json` to `cursors/`, reading old file compatibly | Same `mail` batch produces identical conversations/lines; no cursor regression (no duplicate archive) |
 | M3 ✓ | (#548) Lark/mail items keep their own blocks and use hub-internal `ownInbox{collectInbox, replyInbox}` (hub/inbox_own.go, implemented by their connectors); `collectInbox` collects in `Registry` order, replace the `replyInbox` `switch` with ownership-based `connector` dispatch; add optional `connector.InboxReplier{ReplyItem}` (`Reply` signature unchanged, coordinated with terminal lane); queue each reply in the hub until archive completes. Original plan: wrap `collectLark` / `collectDocs` / `collectMoments` / `collectMail` as `Inbox`; replace the `replyInbox` `switch` with `Reply`; add `?sources=` | `Inbox` comparison matches; old Apps without `sources` see the same list |
 | M4 ✓ | (#557) Lark `connector` provides `lark_chats/messages/search` (assistant only); `mail` provides `mail_accounts/search/read` and gated `mail_send` (same card; optional `AgentTools`, `Validator`). Tool lists concatenate phone, Agent-exposed connectors, assistant-owned tools, assistant-only connectors; three goldens unchanged; `lark_agent_reply` remains in hub. Declined `mail` now gives the `model` the generic "The user declined mail_send." Original plan: register `lark_*`, `mail_*` from `Registry` and dispatch `callTool` by prefix | Three tool-list goldens byte-identical; `TestEveryMCPToolIsUsed` passes |
 | M5 ✓ | (#605) Since M4, `mail_send` is gated by `Registry.Call` through `connector_gate`; move decision + approval into `connector/gate.go` (`gate`). `connector:"lark"` rules in `connector_gate` govern assistant Lark writes; `action` is "method path" (`"POST /conversations/*/messages"`, `"CLI /im/+messages-send"`, `"*"`), `match` matches body. Hub combines these before old `lark_gate` (`connector.LarkRules`) and passes them to node through `assistant.lark`; node/protocol unchanged. Both original node/hub card types and text unchanged. Original plan: move `mail_send` approval and `lark_gate` rule reading into `connector/gate.go`, add `connector_gate` | Card text unchanged (code untouched, no screenshots needed); old `lark_gate` config works (unit tests) |
@@ -362,7 +362,7 @@ It shares the `connector` `threads` capability with Telegram (`docs/extensions/c
   - `Reply`: bottom composer; long-press "Quote reply" turns a `comment` into a Markdown quote (no @, to avoid notifying its `author`).
     Sending uses `github_comment` (accepts both `{chat, text}` and the assistant's `{repo, number, body}`). User sends `comment` directly, without gate/card (#1190); assistant calls remain gated.
   - "AI draft reply" and "Hand to AI" stay in the `Inbox` top bar. CI-failure notifications that are not PRs/issues still show hub-collected text.
-- **Data** (`server/internal/modules/github/thread.go`):
+- **Data** (`server/extensions/github/program/thread.go`):
   - Each read fetches `issue`, comments, events; PRs additionally fetch PR, reviews, inline comments; `open` PRs additionally fetch head-commit check runs. Each list capped at 5 pages × 100 entries.
   - Merge chronologically, paginate in memory; cursor is the oldest entry's id from the previous page.
 - **Cache**:
@@ -424,15 +424,17 @@ and `repo` is sufficient, so users need not generate another token.
 
 Hand to AI (#528, user 2026-11-03: "iMessage text can be given to AI, like Lark"): node `connector.changes` returns new messages incrementally by `ROWID` (first fetch starts 30 days back), `connector.search` supports assistant search;
 by default, expose only conversations with a contact-book member or in which I have spoken (exclude unsaved short-code senders such as codes, banks and delivery services). Redact verification codes in AI text, not in App-only viewing.
-Hub side (`modules/imessage/persona.go`): with "Share with Persona" enabled (hub setting `imessage.ai`, on by default), implement `Archive` (knowledge-base conversations `imessage-<conversation hash>`, people `imessage-<number hash>`),
+Hub side (`server/extensions/imessage/persona.go`): with "Share with Persona" enabled (hub setting `imessage.ai`, on by default), implement `Archive` (knowledge-base conversations `imessage-<conversation hash>`, people `imessage-<number hash>`),
 `Inbox` (check recent conversations every 2 minutes: unread enters `Inbox`, direct chats need you, groups are FYI; reading elsewhere or my reply completes it; "`Reply` in Messages" is an `sms:` link, Persona does not send),
 `ReadTools` (`imessage_chats` / `imessage_read` / `imessage_search`). Disabled means none are exposed; stored data is deleted separately: `DELETE /api/v1/imessage/data` (only while disabled) calls `kb.Engine.ForgetSource("imessage")`
 to remove conversations, people, project references and their timeline entries, cursors (projects marked for rewriting, summaries rebuilt from remaining data), then index rows and `Inbox` items. Deleted conversations under compression cannot be written back.
 
-Implemented (#449, `server/internal/modules/imessage`, node `connector.*` RPC in `docs/protocol/protocol.md`): merge conversations by person (multiple iMessage / SMS / RCS `chat`s for one number form one conversation; groups use `guid`),
+Implemented (#449, `server/extensions/imessage/reader`, node `connector.*` RPC in `docs/protocol/protocol.md`): merge conversations by person (multiple iMessage / SMS / RCS `chat`s for one number form one conversation; groups use `guid`),
 with hashed ids; contact matching uses the last 10 phone digits, then last 7 if unique. On missing permission, `connector.list` gives guidance by node execution `model`: ssh requires "Remote Login › Allow full disk access for remote users";
 launchd-resident node (`scripts/deploy/node-launchd.sh`) requires permission for `personad` itself (deployment replaces the binary, possibly requiring reauthorization; the helper step fixes this).
-Fixtures are `testdata/home` (synthetic `chat.db` and contacts, macOS 26 schemas; generated by `blobs.swift` + `make.py` in `testdata/gen`); real data is read only by `TestRealMessagesCounts`, printing counts.
+The built-in module uses the reader in `server/extensions/imessage/reader`. Its `testdata/home` contains synthetic
+Messages and Contacts databases generated by `blobs.swift` and `make.py` in `testdata/gen` from macOS 26 schemas.
+The opt-in `TestRealMessagesCounts` prints counts and timings only.
 
 - Read-only `open`: `sqlite3 -readonly -json` (macOS `/usr/bin/sqlite3`; `personad` cross-compiles with `CGO_ENABLED=0`, no SQLite driver;
   fetch `attributedBody` with `hex()`). No `immutable=1` (would miss new WAL messages). Do not copy or cache the whole database.
@@ -443,7 +445,7 @@ Fixtures are `testdata/home` (synthetic `chat.db` and contacts, macOS 26 schemas
   ("Existing behavior to watch" above). `date` cannot be the cursor: late old messages would be skipped. Phase one does not track edits/recalls (append-only archive, like Lark);
   later, if needed, inspect `changed` `date_edited` / `date_retracted` in the last 7 days each round.
 - **typedstream** (`attributedBody`): `NSArchiver` streamtyped format (starts `\x04\x0bstreamtyped`), containing `NSAttributedString`; its first `NSString` is the body.
-  Write a minimal decoder (`modules/imessage/typedstream.go`): read class chains and objects, extract first string (length prefix: one byte below 0x80;
+  Write a minimal decoder (`server/extensions/imessage/reader/typedstream.go`): read class chains and objects, extract first string (length prefix: one byte below 0x80;
   2 bytes after `0x81`, 4 after `0x82`, little-endian), plus `__kIMMentionConfirmedMention` (mentions) and links in attributes.
   Unparseable messages get one line `[无法解析的消息]` (unable to parse message) and a counter (shown in status); **never print or log raw data**.
 - Fixtures: a small Swift script on Mac (`NSArchiver` archiving `NSAttributedString`, synthetic body `示例消息` (example message)) generates blobs (plain text, long text, mentions, links, emoji),

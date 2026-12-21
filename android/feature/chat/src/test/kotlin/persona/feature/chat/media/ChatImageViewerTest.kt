@@ -24,8 +24,8 @@ class ChatImageViewerTest {
     private val picture = byteArrayOf(1, 2, 3)
 
     @Test fun actionsInOrderWithEditOnlyWhenTheChatTakesThePhoto() {
-        assertEquals(listOf("保存", "分享", "拷贝"), chatViewerActions(res, FakeMedia(), { false }, null).map { it.label })
-        assertEquals(listOf("保存", "编辑", "分享", "拷贝"), chatViewerActions(res, FakeMedia(), { false }, { null }).map { it.label })
+        assertEquals(listOf("保存", "分享", "复制"), chatViewerActions(res, FakeMedia(), { false }, null).map { it.label })
+        assertEquals(listOf("保存", "编辑", "分享", "复制"), chatViewerActions(res, FakeMedia(), { false }, { null }).map { it.label })
     }
 
     @Test fun noticesSayWhatHappened() = runTest {
@@ -33,12 +33,12 @@ class ChatImageViewerTest {
         val actions = chatViewerActions(res, media, { false }, null).associateBy { it.label }
         assertEquals("已保存到相册", actions.getValue("保存").onClick(0, picture))
         assertNull(actions.getValue("分享").onClick(1, picture)) // the share sheet is the answer
-        assertEquals("已拷贝图片", actions.getValue("拷贝").onClick(2, picture))
+        assertEquals("已复制图片", actions.getValue("复制").onClick(2, picture))
         assertEquals(listOf("save 3", "share 3", "copy 3"), media.calls)
         media.works = false
         assertEquals("保存失败", actions.getValue("保存").onClick(0, picture))
         assertEquals("分享失败", actions.getValue("分享").onClick(0, picture))
-        assertEquals("拷贝失败", actions.getValue("拷贝").onClick(0, picture))
+        assertEquals("复制失败", actions.getValue("复制").onClick(0, picture))
     }
 
     @Test fun editStopsAtHubPhotoLimitAndOtherwiseSaysWhatTheEditorSays() = runTest {

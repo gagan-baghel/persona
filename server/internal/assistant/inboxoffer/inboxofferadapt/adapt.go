@@ -147,7 +147,14 @@ func (w *actionWriter) add(a assistantwire.InboxSuggestionAction) { w.actions = 
 
 // Handoff is how an item can be handed off, as it is read from the computers' sessions: tell it each computer, then
 // ask for Offers. The zero Handoff knows no computer.
-type Handoff struct{ records []target }
+type Handoff struct {
+	records []target
+	resume  bool
+}
+
+// AllowResumableConversations includes offline conversations already checked for wake-on-send.
+// It never changes reachability for Agents or computers.
+func (h *Handoff) AllowResumableConversations() { h.resume = true }
 
 // target is one session as the apps get it, on a computer named machine that is online when online.
 type target struct {
@@ -183,7 +190,7 @@ func (h *Handoff) Targets(allConversations bool) assistantwire.InboxHandoffOffer
 	list := make([]inboxoffer.Candidate, len(records))
 	for i := range records {
 		r := &records[i]
-		list[i] = inboxoffer.NewCandidate(slot.NewSlot(i), r.reach(), r.standing(), activeOf(r.session.UpdatedAt))
+		list[i] = inboxoffer.NewCandidate(slot.NewSlot(i), r.reach(h.resume), r.standing(), activeOf(r.session.UpdatedAt))
 	}
 	candidates := inboxoffer.NewCandidates(list)
 	t := targetWriter{records: records, targets: []assistantwire.InboxHandoffAgent{}}
@@ -199,11 +206,13 @@ func (h *Handoff) Targets(allConversations bool) assistantwire.InboxHandoffOffer
 }
 
 // reach: a session the manager has no unified state for yet reads its node's status.
-func (r *target) reach() inboxoffer.Reach {
+func (r *target) reach(resume bool) inboxoffer.Reach {
 	s := &r.session
 	switch {
 	case !r.online:
 		return inboxoffer.ReachAway()
+	case resume && s.Assistant:
+		return inboxoffer.ReachLive()
 	case s.State == proto.StateOffline, s.State == "" && s.Status == proto.StatusOffline:
 		return inboxoffer.ReachOffline()
 	}

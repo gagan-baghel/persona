@@ -152,6 +152,23 @@ describe("the panel's providers", () => {
     expect(p.state.current?.provider).toBe("claude");
   });
 
+  it("keeps unavailable direct API providers on engine 'api' with direct: true instead of falling back to Claude Code", () => {
+    const reason = "Chat Completions direct API cannot start terminal Agents";
+    const p = panel({
+      unavailable: [
+        { name: "opencode-api", display_name: "opencode", kind: "api", agent: "", api: "chat", code: "api_protocol", reason },
+      ],
+    });
+    expect(provider(p, "opencode-api")).toEqual({
+      id: "opencode-api",
+      name: "opencode",
+      engine: "api",
+      direct: true,
+      models: null,
+      unavailable: reason,
+    });
+  });
+
   it("a launcher that fixes its own --model offers its Default row alone, with why, and no typed ID", () => {
     const locked = provider(panel(), "sonnetcc");
     expect(locked.models).toHaveLength(1);

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func TestSpaceWorkspaceSiblingIsolationReuseAndClaudeAccess(t *testing.T) {
@@ -155,7 +156,7 @@ func TestSpaceLaunchContextIgnoresForgedReceiptOutsideManagedTree(t *testing.T) 
 	if err := os.MkdirAll(filepath.Join(project, scratchMetaDirName), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fileID, err := workspaceFileID(project)
+	fileID, err := localws.FileID(project)
 	if err != nil {
 		t.Fatal(err)
 	}

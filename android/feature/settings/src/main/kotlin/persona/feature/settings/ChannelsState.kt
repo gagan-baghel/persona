@@ -6,7 +6,9 @@ import persona.core.contracts.api.BindPrompt
 import persona.core.contracts.api.ChannelCapabilities
 import persona.core.contracts.api.ChannelChange
 import persona.core.contracts.api.ChannelDetail
+import persona.core.contracts.api.ChannelFeature
 import persona.core.contracts.api.ChannelManagement
+import persona.core.contracts.api.ChannelSettingsMoved
 import persona.core.contracts.api.ChannelTarget
 import persona.core.contracts.api.HubChannel
 import persona.core.contracts.parseTime
@@ -118,6 +120,8 @@ internal object ChannelText {
         val path = url?.trim()?.trim('/') ?: return null
         return when {
             // The extension of the assistant whose channel it is ([manager]; null: the default's), not the default's copy.
+            path.startsWith("settings/extensions/") -> path.removePrefix("settings/extensions/").takeIf { it.matches(ExtensionId) }
+                ?.let { ExtensionRoute(it, manager = manager?.takeIf(String::isNotBlank)) }
             path.startsWith("settings/plugins/") -> path.removePrefix("settings/plugins/").takeIf { it.matches(ExtensionId) }
                 ?.let { ExtensionRoute(it, manager = manager?.takeIf(String::isNotBlank)) }
             path == "settings/model-config" -> SettingsPageRoute(SettingsPage.ModelConfig)
@@ -168,17 +172,23 @@ internal data class TargetOption(val target: ChannelTarget, val label: String?, 
  * "Send messages to"'s choices: the main conversation, a new one, then the conversations this channel's messages went to
  * lately, then the assistant's other ones (newest first, [limit] in all). [assistant] is in the hub's own ids.
  */
-internal fun targetOptions(detail: ChannelDetail, assistant: List<Session>, limit: Int = 20): List<TargetOption> {
-    val current = detail.channel.target
+internal fun targetOptions(
+    detail: ChannelDetail,
+    assistant: List<Session>,
+    limit: Int = 20,
+    selectedTarget: ChannelTarget? = detail.channel.target,
+): List<TargetOption> {
+    val current = selectedTarget ?: detail.channel.target
     fun isCurrent(machine: String, session: String) =
         current?.kind == "conversation" && current.machineId == machine && current.sessionId == session
     val recent = detail.conversations.filter { it.machineId.isNotBlank() && it.sessionId.isNotBlank() }
         .map { Triple(it.machineId, it.sessionId, it.title?.takeIf(String::isNotBlank)) }
     val others = assistant.filter { it.assistant }.sortedByDescending { it.updated }
         .map { Triple(it.machineId, it.sessionId, it.title.takeIf(String::isNotBlank) ?: it.lastText?.takeIf(String::isNotBlank)?.take(40)) }
-    // The current conversation is always a choice, even when it is neither recent nor listed (another machine's).
-    val chosen = current?.takeIf { it.kind == "conversation" && !it.machineId.isNullOrBlank() && !it.sessionId.isNullOrBlank() }
-        ?.let { listOf(Triple(it.machineId!!, it.sessionId!!, it.title?.takeIf(String::isNotBlank))) }.orEmpty()
+    // The effective conversation (and server conversation, when different) stays selectable even if neither recent nor listed.
+    val chosen = listOfNotNull(current, detail.channel.target)
+        .filter { it.kind == "conversation" && !it.machineId.isNullOrBlank() && !it.sessionId.isNullOrBlank() }
+        .map { Triple(it.machineId!!, it.sessionId!!, it.title?.takeIf(String::isNotBlank)) }
     val conversations = (chosen + recent + others)
         .groupBy { it.first to it.second }.values.map { same -> same.first().copy(third = same.firstNotNullOfOrNull { it.third }) }
         .take(limit)
@@ -230,10 +240,10 @@ internal data class BindState(
     val active: Boolean get() = prompt != null
     /** A code or QR code on screen, asked again by itself; never a step this app cannot draw (#4488). */
     val polled: Boolean get() = prompt?.let { !it.done && StepView.of(it).asksAgain } == true
-    /** Fields to fill in, at least one filled (the hub says which it still needs). */
+    /** Every field returned for this step is required. */
     val canSubmit: Boolean get() {
         val p = prompt ?: return false
-        return !sending && StepView.of(p) == StepView.Fields && p.fields.any { values[it.name].orEmpty().isNotBlank() }
+        return !sending && StepView.of(p) == StepView.Fields && p.fields.isNotEmpty() && p.fields.all { values[it.name].orEmpty().isNotBlank() }
     }
     /** How long to wait before asking the hub again, at least a second. */
     val pollMillis: Long get() = (prompt?.interval ?: 0).coerceAtLeast(MinPollSeconds) * 1000L
@@ -241,17 +251,35 @@ internal data class BindState(
     private companion object { const val MinPollSeconds = 1 }
 }
 
+/**
+ * Preserved unsaved channel edit after a concurrent modification (`409 settings_moved`).
+ * Keeps [pendingChange] intact while allowing the user to reload latest settings, apply their
+ * change against the newest revision, or discard the draft to adopt the latest settings.
+ */
+internal data class ChannelConflict(
+    val pendingChange: ChannelChange,
+    val pendingBusy: ChannelBusy,
+    val latestDetail: ChannelDetail? = null,
+    val currentRevision: String? = null,
+) {
+    val latestLoaded: Boolean get() = latestDetail != null
+}
+
 internal data class ChannelState(
     val detail: ChannelDetail? = null,
     val loading: Boolean = false,
     val busy: ChannelBusy? = null,
     val error: ResText? = null,
+    val conflict: ChannelConflict? = null,
     val bind: BindState = BindState(),
     /** Binding just finished, as whom (empty when the hub did not say): the page says so once. */
     val boundAs: String? = null,
 ) {
     val channel: HubChannel? get() = detail?.channel
     val editable: Boolean get() = channel?.let(ChannelText::editable) == true
+    val effectiveEnabled: Boolean get() = conflict?.pendingChange?.enabled ?: channel?.enabled ?: false
+    val effectiveTarget: ChannelTarget? get() = conflict?.pendingChange?.target ?: channel?.target
+    fun effectiveFeatureOn(feature: ChannelFeature): Boolean = conflict?.pendingChange?.features?.get(feature.id) ?: feature.on
 }
 
 /** Settings › Extensions › Channels › one: its switch, its binding, where its messages go, its features, a test message. */
@@ -264,7 +292,13 @@ internal class ChannelModel(private val api: ChannelManagement, private val id: 
         mutable.update { it.copy(loading = true) }
         try {
             val detail = api.channel(id)
-            mutable.update { it.copy(detail = detail, error = null) }
+            mutable.update { prev ->
+                val updatedConflict = prev.conflict?.copy(
+                    latestDetail = detail,
+                    currentRevision = detail.revision ?: prev.conflict.currentRevision,
+                )
+                prev.copy(detail = detail, conflict = updatedConflict, error = null)
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { mutable.update { it.copy(error = ChannelText.failure(error, if (it.detail == null) R.string.settings_src_read_failed else R.string.settings_src_channel_not_refreshed)) } }
         finally { mutable.update { it.copy(loading = false) } }
@@ -275,21 +309,149 @@ internal class ChannelModel(private val api: ChannelManagement, private val id: 
     suspend fun setFeature(feature: String, on: Boolean) = change(ChannelBusy.Feature, ChannelChange(features = mapOf(feature to on)))
 
     suspend fun setTarget(target: ChannelTarget): Boolean {
-        if (target == state.value.channel?.target?.copy(title = null)) return true
+        val currentTarget = state.value.effectiveTarget?.copy(title = null)
+        if (target == currentTarget && state.value.conflict?.pendingChange?.target == null) return true
         return change(ChannelBusy.Target, ChannelChange(target = target.copy(title = null)))
     }
 
     suspend fun unbind(): Boolean = busy(ChannelBusy.Unbind) {
         val detail = api.unbind(id)
-        mutable.update { it.copy(detail = detail, bind = BindState(), error = null) }
+        mutable.update { it.copy(detail = detail, conflict = null, bind = BindState(), error = null) }
     }
 
     /** A line to the bound owner: the caller says it went. */
     suspend fun test(): Boolean = busy(ChannelBusy.Test, verb = R.string.settings_src_channel_not_sent) { api.test(id) }
 
-    private suspend fun change(what: ChannelBusy, change: ChannelChange): Boolean = busy(what) {
-        val detail = api.update(id, change)
-        mutable.update { it.copy(detail = detail, error = null) }
+    /** Reloads the latest server channel settings while preserving the user's pending draft intact. */
+    suspend fun reloadKeepingDraft(): Boolean {
+        val existing = state.value.conflict ?: return false
+        return busy(existing.pendingBusy, verb = R.string.settings_src_channel_not_refreshed) {
+            val fresh = api.channel(id)
+            mutable.update { prev ->
+                prev.copy(
+                    detail = fresh,
+                    conflict = prev.conflict?.copy(
+                        latestDetail = fresh,
+                        currentRevision = fresh.revision ?: prev.conflict.currentRevision,
+                    ),
+                    error = null,
+                )
+            }
+        }
+    }
+
+    /** Re-submits the preserved channel draft against the latest server revision. */
+    suspend fun applyDraftToLatest(): Boolean {
+        val existing = state.value.conflict ?: return false
+        if (state.value.busy != null) return false
+        mutable.update { it.copy(busy = existing.pendingBusy, error = null) }
+        return try {
+            val latestRev = existing.latestDetail?.revision
+                ?: existing.currentRevision
+                ?: api.channel(id).also { fresh ->
+                    mutable.update { prev ->
+                        prev.copy(
+                            detail = fresh,
+                            conflict = prev.conflict?.copy(latestDetail = fresh, currentRevision = fresh.revision),
+                        )
+                    }
+                }.revision
+            val saved = api.update(id, existing.pendingChange.copy(expectedRevision = latestRev))
+            mutable.update { it.copy(detail = saved, conflict = null, error = null) }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (moved: ChannelSettingsMoved) {
+            mutable.update { prev ->
+                prev.copy(
+                    conflict = existing.copy(
+                        latestDetail = null,
+                        currentRevision = moved.currentRevision,
+                    ),
+                    error = null,
+                )
+            }
+            false
+        } catch (error: Exception) {
+            mutable.update { it.copy(error = ChannelText.failure(error, R.string.settings_src_channel_not_changed)) }
+            false
+        } finally {
+            mutable.update { it.copy(busy = null) }
+        }
+    }
+
+    /** Discards the preserved channel draft and adopts the latest server settings. */
+    suspend fun discardDraftAndReload(): Boolean {
+        val existing = state.value.conflict ?: return false
+        val alreadyLoaded = existing.latestDetail
+        if (alreadyLoaded != null) {
+            mutable.update { it.copy(detail = alreadyLoaded, conflict = null, error = null) }
+            return true
+        }
+        return busy(existing.pendingBusy, verb = R.string.settings_src_channel_not_refreshed) {
+            val fresh = api.channel(id)
+            mutable.update { it.copy(detail = fresh, conflict = null, error = null) }
+        }
+    }
+
+    private suspend fun change(what: ChannelBusy, change: ChannelChange): Boolean {
+        if (state.value.busy != null) return false
+        val existingConflict = state.value.conflict
+        if (existingConflict != null) {
+            // While an unresolved conflict is shown, further edits only accumulate in the local
+            // draft and wait for an explicit recovery action instead of blindly overwriting.
+            mutable.update { prev ->
+                val conflict = prev.conflict ?: return@update prev
+                prev.copy(
+                    conflict = conflict.copy(
+                        pendingChange = mergeChannelDraft(conflict.pendingChange, change),
+                        pendingBusy = what,
+                    ),
+                    error = null,
+                )
+            }
+            return false
+        }
+        val mergedDraft = change.copy(expectedRevision = null)
+        val expectedRev = state.value.detail?.revision
+        mutable.update { it.copy(busy = what, error = null) }
+        return try {
+            val detail = api.update(id, mergedDraft.copy(expectedRevision = expectedRev))
+            mutable.update { it.copy(detail = detail, conflict = null, error = null) }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (moved: ChannelSettingsMoved) {
+            mutable.update { prev ->
+                prev.copy(
+                    conflict = ChannelConflict(
+                        pendingChange = mergedDraft.copy(expectedRevision = null),
+                        pendingBusy = what,
+                        latestDetail = null,
+                        currentRevision = moved.currentRevision,
+                    ),
+                    error = null,
+                )
+            }
+            false
+        } catch (error: Exception) {
+            mutable.update { it.copy(error = ChannelText.failure(error, R.string.settings_src_channel_not_changed)) }
+            false
+        } finally {
+            mutable.update { it.copy(busy = null) }
+        }
+    }
+
+    private fun mergeChannelDraft(previous: ChannelChange?, next: ChannelChange): ChannelChange {
+        if (previous == null) return next.copy(expectedRevision = null)
+        return ChannelChange(
+            enabled = next.enabled ?: previous.enabled,
+            target = next.target ?: previous.target,
+            features = previous.features + next.features,
+            expectedRevision = null,
+            threadMode = next.threadMode ?: previous.threadMode,
+            threadIdleHours = next.threadIdleHours ?: previous.threadIdleHours,
+        )
     }
 
     private suspend fun busy(what: ChannelBusy, @StringRes verb: Int = R.string.settings_src_channel_not_changed, block: suspend () -> Unit): Boolean {

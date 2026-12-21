@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -30,7 +31,8 @@ import (
 
 // Decision is the gate's verdict on one notify_user or phone_notify call: its class, the card source the notice
 // carries, its level after the track's push_cap, why it is held (empty when it may ring), the owner quote to use up
-// once it went out, and whether the phone shows it hushed.
+// once it went out, and whether the phone shows it hushed. Decay carries optional ignore-history advice or the audit
+// of an applied downgrade; its JSON exclusion keeps the established decision representation byte-for-byte stable.
 type Decision struct {
 	GateClass       assistantwire.PushGateClass
 	CardSource      string
@@ -38,6 +40,7 @@ type Decision struct {
 	HeldReason      string
 	ConsumeQuoteKey string
 	Hush            bool
+	Decay           *assistantwire.AttentionDecayPolicyResult `json:"-"`
 }
 
 // IsInternalScheduleCaller reports whether session is an internal non-owner conversation (Inbox AI twin or
@@ -127,12 +130,12 @@ func (c *Component) ownerSubscribedScheduledTask(ctx context.Context, machine, s
 	return schedule.Task{}, false
 }
 
-// cappedNotifyLevel applies a track's push_cap (the root's track_attention.go) to a notify_user or phone_notify level.
+// cappedNotifyLevel applies a track's push_cap (track_attention.go) to a notify_user or phone_notify level.
 func (c *Component) cappedNotifyLevel(ctx context.Context, session, rawLevel string) string {
-	if session == "" || !c.host.AnyTrackCapped(ctx) {
+	if session == "" || !c.AnyTrackCapped(ctx) {
 		return rawLevel
 	}
-	return c.host.CappedLevel(assistantwire.NotifyPush, rawLevel, c.host.TrackPushCap(ctx, session))
+	return trackdispatch.CappedLevel(assistantwire.NotifyPush, rawLevel, c.trackPushCap(ctx, session))
 }
 
 func ownerQuoteToken(machine, session string, it proto.Item, norm string, zeroOcc int) string {
@@ -214,8 +217,11 @@ func (c *Component) Classify(ctx context.Context, machine, session, rawLevel, ow
 			HeldReason:  assistantwire.PushHeldDecisionGate,
 		}
 	}
-	// 1. Server-verified owner-subscribed scheduled or watch task (category 7).
-	if _, ok := c.ownerSubscribedScheduledTask(ctx, machine, session, now); ok || c.host.OwnerSubscribedExternalWatch(ctx, machine, session, now) {
+	// 1. Server-verified owner-subscribed scheduled or watch task (category 7): a schedule task/run, an external
+	// watch wake, or a real hit of a parked command/condition watch on the to-do this conversation belongs to.
+	if _, ok := c.ownerSubscribedScheduledTask(ctx, machine, session, now); ok ||
+		c.host.OwnerSubscribedExternalWatch(ctx, machine, session, now) ||
+		c.ownerSubscribedParkWatch(ctx, machine, session, now) {
 		return Decision{
 			GateClass:   assistantwire.PushGateSubscribed,
 			CardSource:  c.scheduledCard,
@@ -264,9 +270,9 @@ func (c *Component) EvaluatePhoneNotify(ctx context.Context, machine, session, s
 	attn := c.host.AttentionNow(ctx)
 	if !hello.QuietPush && !attn.Active() {
 		if decision.GateClass == assistantwire.PushGateSilent {
-			return false, decision.HeldReason, decision
+			return c.applyAttentionDecay(ctx, rawLevel, now, false, decision.HeldReason, decision)
 		}
-		return true, "", decision
+		return c.applyAttentionDecay(ctx, rawLevel, now, true, "", decision)
 	}
 
 	cfg := assistantwire.DefaultPushGradingEffective()
@@ -283,7 +289,7 @@ func (c *Component) EvaluatePhoneNotify(ctx context.Context, machine, session, s
 		Track: space, MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(session), IsMain: c.host.IsMain(ctx, session),
 	})
 	decision.CappedLevel, decision.Hush = result.Level, result.Hush
-	return result.Allow, result.HeldReason, decision
+	return c.applyAttentionDecay(ctx, rawLevel, now, result.Allow, result.HeldReason, decision)
 }
 
 // HeldText is what a phone_notify the gate held answers the model, in language l, for the held reason: the phone

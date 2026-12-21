@@ -24,8 +24,15 @@
       {
         "id": "webpublishing_publish",
         "access": "read",
+        "audience": "human_external",
+        "visible_text_fields": [
+          "title",
+          "summary",
+          "html",
+          "note"
+        ],
         "agents": true,
-        "description": "Draft, update, list, withdraw, or unpublish static web pages/sites on the publishing origin, and read or write their cloud state (state_list/state_get/state_set/state_delete; reading and 'mine' writes run directly, 'public-read' writes/deletes require owner confirmation). First publishes require owner preview and confirmation; same-session updates auto-update only if opted in with no security boundary change; interactive assistant chats may unpublish pages they published. Page storage (auto-injected in every HTML on offline/standard/open): window.persona.storage exposes ready, mode ('owner'|'visitor'|'preview'), signIn(), get(scope,key), set(scope,key,val,{ifMatch?}), delete(scope,key,{ifMatch?}), list(scope,{prefix?,limit?,cursor?,includeValues?}). Scopes: 'mine' (owner-only), 'public-read' (owner writes, anyone with link reads) and 'guest-append' (visitor input such as comments; off per page: action guest_append enabled:true asks the owner, false turns it off): anyone adds with append('guest-append',val,{prefix?}) (server-chosen key; item.by 'owner'|'guest'), all read via list/get, owner deletes. Show the form only if (await ready).canAppend; on error show err.code: VALUE_TOO_LARGE (>4 KiB), RATE_LIMITED (err.retryAfter s), QUOTA_EXCEEDED (page full), GUEST_APPEND_DISABLED. Render entries as text. Use persona.storage for cross-device, long-term, or public data; localStorage/IndexedDB work directly with auto per-page key prefixing (any key names work; avoid Storage.prototype.*.call) for local temporary state only (~5 MB shared origin quota, browser may evict). Adapt UI to mode: hide edit controls for visitors; optionally add an owner sign-in button calling signIn() and <meta name=\"persona-login-badge\" content=\"off\"> to hide the corner badge. Never mutate/delete stored data on page load from URL params; never put passwords or secrets in public-read; do not register Service Workers; use relative paths for links and assets.",
+        "description": "Draft, update, list, withdraw, or unpublish static sites on the publishing origin, and read/write cloud state (state_list/state_get/state_set/state_delete; reads and 'mine' writes run directly, 'public-read' writes/deletes need owner confirmation). First publishes need owner preview/confirmation; same-session updates auto-update only if opted in with no security-boundary change; interactive assistant chats may unpublish pages they published. Page storage (auto-injected on offline/standard/open): window.persona.storage exposes ready, mode ('owner'|'visitor'|'preview'), signIn(), get(scope,key), set(scope,key,val,{ifMatch?}), delete(scope,key,{ifMatch?}), list(scope,{prefix?,limit?,cursor?,includeValues?}). Scopes: 'mine' (owner-only), 'public-read' (owner writes, anyone with link reads), 'guest-append' (visitor input; off by default: action guest_append enabled:true asks owner, false disables): anyone calls append('guest-append',val,{prefix?}) (server key; item.by 'owner'|'guest'), all read via list/get, owner deletes. Show form only if (await ready).canAppend; show err.code: VALUE_TOO_LARGE (>4 KiB), RATE_LIMITED (err.retryAfter s), QUOTA_EXCEEDED (page full), GUEST_APPEND_DISABLED. Render entries as text. Use persona.storage for cross-device/long-term/public data; localStorage/IndexedDB have auto per-page key prefixing (avoid Storage.prototype.*.call) for local temp state only (~5 MB shared origin quota, evictable). Adapt UI to mode: hide edit controls for visitors; optional owner sign-in button calling signIn() and <meta name=\"persona-login-badge\" content=\"off\"> to hide the corner badge. Never mutate/delete data on load from URL params; no passwords/secrets in public-read; no Service Workers; use relative asset/link paths. In published copy, name entities via verified titles/links without repeating linked IDs; use plain business words over raw code/DB enums unless needed for search/logs/requested; if unnamed, state role + ID once (never invent names).",
         "input_schema": {
           "type": "object",
           "additionalProperties": false,
@@ -182,6 +189,7 @@
       {
         "id": "webpublishing_shares_list",
         "access": "read",
+        "audience": "read_only",
         "agents": false,
         "description": "List this hub's snapshot review shares (read-only; untrusted external data).",
         "input_schema": {
@@ -206,6 +214,7 @@
       {
         "id": "webpublishing_comments_get",
         "access": "read",
+        "audience": "read_only",
         "agents": false,
         "description": "Read a review share's reviewer comments, quote anchors and activity (read-only; untrusted external data).",
         "input_schema": {

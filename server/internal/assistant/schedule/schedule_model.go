@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // errTaskModelNeedsOwnConversation: a task that runs into the conversation it came from keeps that conversation's
@@ -18,6 +19,35 @@ var errTaskModelNeedsOwnConversation = errors.New("launcher / model / effort nee
 // hasTaskModel says whether a schedule tool set any of the task's own launcher, model or effort.
 func hasTaskModel(launcher, model, effort *string) bool {
 	return launcher != nil || model != nil || effort != nil
+}
+
+// HasOwnModel reports whether a task starts its own conversation with a dedicated model choice.
+func (c *Component) HasOwnModel(ctx context.Context, t Task) (bool, error) {
+	if t.Tier != "" {
+		return true, nil
+	}
+	record, err := c.host.Models().ModelRecord(ctx, "task."+t.ID)
+	return record.Binding != (assistantwire.ModelBinding{}), err
+}
+
+// FollowupKeepsModel covers task conversations created before pick seeding. The task identifies
+// the exception to following defaults. The session supplies what actually ran, even after a task edit.
+func (c *Component) FollowupKeepsModel(ctx context.Context, machine, sid string, msg *proto.MessageSource) (bool, error) {
+	if msg == nil || msg.Kind != proto.SourceFollowup || c.host.Models().FollowsDefaults(ctx, machine, sid) {
+		return false, nil
+	}
+	sc, err := c.LockedSchedule(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, task := range sc.Tasks {
+		if task.RunMachineID == machine && task.RunSessionID == sid {
+			sc.Mu.Unlock()
+			return c.HasOwnModel(ctx, task)
+		}
+	}
+	sc.Mu.Unlock()
+	return false, nil
 }
 
 // taskModel is a scheduled task's own launcher / model / effort from the schedule tools (schedule_routine,
@@ -34,24 +64,22 @@ func (c *Component) taskModel(ctx context.Context, taskID string, launcher, mode
 	}
 	ctx = models.WithSettingsMemo(ctx)
 	id := "task." + taskID
-	c.host.Models().LockModels()
-	defer c.host.Models().UnlockModels()
+	m := c.host.Models()
 	if save {
-		// An owner save takes the same model lock before changing the schedule.
-		// Recheck the current task after the tool's earlier schedule write.
-		sc, err := c.LockedSchedule(ctx)
+		// Snapshot the revision in the request memo. Provider discovery and
+		// validation below must leave the writer free while the node answers.
+		m.LockModels()
+		err := c.checkTaskModelWrite(ctx, taskID)
+		if err == nil {
+			_, err = m.ModelRecord(ctx, id)
+		}
+		m.UnlockModels()
 		if err != nil {
 			return assistantwire.ModelBinding{}, err
 		}
-		i := sc.IndexLocked(taskID)
-		selected := i >= 0 && sc.Tasks[i].PromptSelections
-		sc.Mu.Unlock()
-		if selected {
-			return assistantwire.ModelBinding{}, ErrTaskSelectionsOwner
-		}
 	}
-	providers := c.host.Models().ModelProviders(ctx)
-	p, err := c.host.Models().ModelPurpose(ctx, id, providers)
+	providers := m.ModelProviders(ctx)
+	p, err := m.ModelPurpose(ctx, id, providers)
 	if err != nil {
 		return assistantwire.ModelBinding{}, err
 	}
@@ -70,7 +98,7 @@ func (c *Component) taskModel(ctx context.Context, taskID string, launcher, mode
 	if err != nil {
 		return assistantwire.ModelBinding{}, err
 	}
-	base, _, err := c.host.Models().ModelBaseline(ctx, p)
+	base, _, err := m.ModelBaseline(ctx, p)
 	if err != nil {
 		return assistantwire.ModelBinding{}, err
 	}
@@ -86,14 +114,48 @@ func (c *Component) taskModel(ctx context.Context, taskID string, launcher, mode
 	}
 	effective := models.MergeModel(base, b)
 	if b != (assistantwire.ModelBinding{}) {
-		if err := c.host.Models().ValidateModel(ctx, p, effective, providers); err != nil {
+		if err := m.ValidateModel(ctx, p, effective, providers); err != nil {
 			return assistantwire.ModelBinding{}, err
+		}
+		if effective.Model != "" || effective.Effort != "" {
+			if err := c.preflightTaskModel(ctx, p.MachineID, effective); err != nil {
+				return assistantwire.ModelBinding{}, err
+			}
 		}
 	}
 	if !save {
 		return b, nil
 	}
-	return b, c.host.Models().SaveModelRecord(ctx, id, p.Revision, b)
+	m.LockModels()
+	defer m.UnlockModels()
+	if err := c.checkTaskModelWrite(ctx, taskID); err != nil {
+		return assistantwire.ModelBinding{}, err
+	}
+	return b, m.SaveModelRecord(ctx, id, p.Revision, b)
+}
+
+// The owner may have selected content or deleted the task during discovery.
+func (c *Component) checkTaskModelWrite(ctx context.Context, taskID string) error {
+	sc, err := c.LockedSchedule(ctx)
+	if err != nil {
+		return err
+	}
+	defer sc.Mu.Unlock()
+	i := sc.IndexLocked(taskID)
+	if i < 0 {
+		return errTaskEditGone
+	}
+	if sc.Tasks[i].PromptSelections {
+		return ErrTaskSelectionsOwner
+	}
+	return nil
+}
+
+func (c *Component) preflightTaskModel(ctx context.Context, machine string, b assistantwire.ModelBinding) error {
+	if d, ok := c.host.Device(ctx, machine); ok && d.Online {
+		return c.checkTaskModelCapabilities(ctx, machine, b)
+	}
+	return nil
 }
 
 // SetTaskModel writes the task's own model configuration from the schedule tools.

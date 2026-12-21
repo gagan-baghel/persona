@@ -117,7 +117,7 @@
     <string name="inbox_lark_pin_add_failed">Couldn\'t pin; try again</string>
     <string name="inbox_lark_pin_account_changed">The Lark account changed; open the chat again</string>
     <string name="inbox_lark_pin_unknown">Not confirmed yet; reload the pinned list to check</string>
-    <string name="inbox_lark_pin_upgrade">Update the hub to use pinned messages: open the hub in Settings and check for updates.</string>
+    <string name="inbox_lark_pin_upgrade">Update the Persona server to use pinned messages: open the Persona server in Settings and check for updates.</string>
     <string name="inbox_lark_pin_unavailable">The message is no longer available</string>
     <string name="inbox_lark_pin_message">Message</string>
     <string name="inbox_lark_pin_recalled_suffix">%1$s · Recalled</string>
@@ -178,7 +178,7 @@
     <string name="inbox_lark_doc_comments_reopen_failed">Couldn\'t reopen: %1$s</string>
     <string name="inbox_lark_doc_comments_load_failed">Couldn\'t read the comments.</string>
     <string name="inbox_lark_doc_comments_unsupported">this kind of document can\'t be commented on here</string>
-    <string name="inbox_lark_doc_comments_unreachable">can\'t reach the hub</string>
+    <string name="inbox_lark_doc_comments_unreachable">can\'t reach the Persona server</string>
     <string name="inbox_lark_doc_comments_unnamed">Lark user</string>
     <plurals name="inbox_lark_doc_comments_images">
         <item quantity="one">%d image</item>

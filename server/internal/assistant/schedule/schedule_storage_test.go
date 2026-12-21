@@ -13,13 +13,52 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
+func TestWorkoutReceiptPrecedesTaskRemoval(t *testing.T) {
+	for _, action := range []string{"delete", "prune"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			task := Task{ID: "workout-w", WorkoutID: "w", Repeat: RepeatOnce, LastRun: now.Add(-doneKeep - time.Hour)}
+			const receipt = "health.workout.receipt.w"
+			st := &scheduleWriteStore{Store: &platformtest.MemStore{}}
+			if err := st.PutSetting(ctx, TasksKey, []Task{task}); err != nil {
+				t.Fatal(err)
+			}
+			s := newServiceOnL4(t, newFakeHubL4(), st)
+			remove := func(wantRemoved bool) {
+				t.Helper()
+				if action == "prune" {
+					s.RunDue(ctx, now)
+				} else if removed, err := s.DeleteTask(ctx, task.ID); removed != wantRemoved || (err == nil) != wantRemoved {
+					t.Fatalf("delete returned %v, %v, want removed=%v", removed, err, wantRemoved)
+				}
+				if _, present := taskByID(s, task.ID); present == wantRemoved {
+					t.Fatalf("task present=%v, want removed=%v", present, wantRemoved)
+				}
+				assertScheduleStored(t, s, st)
+			}
+
+			st.failWrites(receipt)
+			remove(false) // The task still deduplicates a retried upload.
+			st.failWrites(TasksKey)
+			remove(false) // Even a failed schedule save must already have a receipt.
+			var kept bool
+			if _, err := st.Setting(ctx, receipt, &kept); err != nil || !kept {
+				t.Fatalf("receipt missing before schedule save: %v", err)
+			}
+			st.failWrites("")
+			remove(true)
+		})
+	}
+}
+
 func TestScheduleRuntimeWriteFailureRetainsOutcomes(t *testing.T) {
 	for _, key := range []string{TasksKey, RunsKey} {
 		t.Run(key, func(t *testing.T) {
 			s, _, st := scheduleStorageFixture(t)
 			now := time.Now().UTC()
 			st.failWrites(key)
-			s.AdoptConversation("daily", "server", "new-session", "claude")
+			s.AdoptConversation("daily", false, "server", "new-session", "claude")
 			r := ScheduleRun{RefID: "daily", Kind: "routine", SessionID: "new-session", Status: RunOK, At: now, Of: now}
 			r.ID = s.RecordRun(r)
 			if r.ID == "" {
@@ -75,7 +114,7 @@ func TestScheduleLateOutcomesPreserveOwnership(t *testing.T) {
 	if _, err := s.DeleteTask(t.Context(), "daily"); err != nil {
 		t.Fatal(err)
 	}
-	s.AdoptConversation("daily", "server", "late", "claude")
+	s.AdoptConversation("daily", false, "server", "late", "claude")
 	s.UpdateRun(r, RunFailed, "Old run failed")
 	if _, ok := taskByID(s, "daily"); ok {
 		t.Fatal("a late result or adoption resurrected a deleted task")

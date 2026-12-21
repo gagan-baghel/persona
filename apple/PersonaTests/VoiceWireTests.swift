@@ -195,9 +195,28 @@ struct VoiceWireTests {
     @Test func socketAddressFollowsTheHubSchemeAndPathPrefix() {
         var plain = APIClient(config: ServerConfig(url: URL(string: "http://hub.example.com:8080")!, token: "t0"))
         plain.extensionsAPI = true
+        plain.clientMetadata = RequestClientMetadata(platform: .iOS, surface: .app, version: "1.4+55")
         #expect(VoiceEndpoint.url(plain, extensionID: "voice").absoluteString == "ws://hub.example.com:8080/api/v1/extensions/voice/ws")
         let request = VoiceEndpoint.request(plain, extensionID: "voice")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer t0")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.4+55")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "55")
+
+        let avatarReq = VoiceAvatarEndpoint.request(plain, extensionID: "voice", token: "call-tok")
+        #expect(avatarReq.value(forHTTPHeaderField: "Authorization") == "Bearer t0")
+        #expect(avatarReq.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.4+55")
+        #expect(avatarReq.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(avatarReq.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
+        #expect(avatarReq.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "55")
+
+        let dictationReq = HubDictationEndpoint.request(plain)
+        #expect(dictationReq.value(forHTTPHeaderField: "Authorization") == "Bearer t0")
+        #expect(dictationReq.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.4+55")
+        #expect(dictationReq.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(dictationReq.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
+        #expect(dictationReq.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "55")
 
         var secure = APIClient(config: ServerConfig(url: URL(string: "https://hub.example.com/persona/")!, token: "t1"))
         secure.extensionsAPI = true
@@ -273,6 +292,48 @@ struct VoiceWireTests {
         uplink.push(.pcm(800, 8000), rate: 16000)
         #expect(sent.value.last == .pcm(800, 8000))
         #expect(levels.value.count == 2 && abs(levels.value[1] - 0.244) < 0.01)
+    }
+
+    @Test func muteSilencesUnsentSpeechAtFirstReadyAndOnReconnect() {
+        for reconnect in [false, true] {
+            let uplink = VoiceUplink()
+            let sent = VoiceBox<[Data]>([])
+            if reconnect {
+                uplink.open(rate: 16000) { sent.value.append($0) }
+                uplink.hold()
+            }
+            uplink.push(.pcm(320, 3000), rate: 16000)
+            uplink.isMuted = true
+            uplink.push(.pcm(480, 3000), rate: 24000) // a late buffer while muted
+            #expect(abs(uplink.heldSeconds - 0.04) < 0.0001)
+            uplink.open(rate: 24000) { sent.value.append($0) }
+            #expect(sent.value == [Data(count: 960 * 2)])
+            uplink.isMuted = false
+            uplink.push(.pcm(480, 4000), rate: 24000)
+            #expect(sent.value.last == .pcm(480, 4000))
+        }
+    }
+
+    @Test func unmutingBeforeReadyKeepsOnlyFreshSpeech() {
+        let uplink = VoiceUplink()
+        let sent = VoiceBox<Data>(Data())
+        uplink.push(.pcm(320, 3000), rate: 16000)
+        uplink.isMuted = true
+        uplink.isMuted = false
+        uplink.push(.pcm(320, 4000), rate: 16000)
+        uplink.open(rate: 24000) { sent.value.append($0) }
+        #expect(sent.value == Data(count: 480 * 2) + Data.pcm(480, 4000))
+    }
+
+    @Test func mutedSamplesDoNotRaiseTheFirstLevelAfterUnmuting() {
+        let uplink = VoiceUplink()
+        let levels = VoiceBox<[Float]>([])
+        uplink.onLevel { levels.value.append($0) }
+        uplink.isMuted = true
+        uplink.push(.pcm(640, 8000), rate: 16000)
+        uplink.isMuted = false
+        uplink.push(.pcm(800, 0), rate: 16000)
+        #expect(levels.value == [0])
     }
 
     @Test func heldAgainAfterHoldAndNothingAfterClose() {

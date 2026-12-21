@@ -4,5 +4,7 @@
   "groups_too_many": "最多只能保留 {max} 个分组。",
   "group_name_empty": "分组需要一个名字。",
   "group_exists": "已经有同名的分组了。",
-  "no_group": "这个分组已经不存在了。"
+  "no_group": "这个分组已经不存在了。",
+  "organize_no_model": "还没有设置「信息筛选」用的模型。先在模型设置里选一个，再试一次。",
+  "organize_failed": "没能整理：模型没有给出能用的结果。对话和分组都没有变。"
 }

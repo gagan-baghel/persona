@@ -1,9 +1,8 @@
-// Package agentwait holds the pure correlation rules for the bounded inline observation
-// that agent_send and task_plan run while waiting for a dispatched input's reply. The
-// polling loop and its node RPCs stay in the assistant root (they orchestrate Service
-// calls); the rules that decide whether a recent-exchanges page contains this exact
-// input's completed reply are here so they can be tested without a Service harness and
-// shared by every wait entry point.
+// Package agentwait is the bounded inline observation that agent_send, agent_start and task_plan run while waiting
+// for a dispatched input's reply. Wait (wait.go) is the loop: it reads the agent's session, its recent exchanges and
+// the pending questions through platform.Base until an outcome settles or the wait ends. The rules in this file decide
+// whether a recent-exchanges page holds this exact input's completed reply, which pending question the input raised
+// and when a read is due, so they can be tested without a Service harness and shared by every wait entry point.
 //
 //persona:layer library
 package agentwait
@@ -15,8 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // MaxWait is the clamp for a requested wait_seconds; it stays below the transport's normal
@@ -41,7 +42,7 @@ func WaitDuration(args json.RawMessage) (time.Duration, error) {
 // PollInterval is how often a wait re-reads the agent's recent exchanges.
 const PollInterval = time.Second
 
-// FinalReadBudget bounds the one extra read taken after the wait deadline when the last
+// FinalReadBudget bounds transcript reconciliation after the wait deadline when the last
 // regular poll did not settle an outcome: a reply landing in the final window must be
 // returned, not reported as a timeout.
 const FinalReadBudget = time.Second
@@ -127,42 +128,41 @@ func (g *PollGate) Record(machine, session string, now time.Time, c proto.Sessio
 }
 
 // RunLoop polls until pollOnce settles a terminal outcome, ctx is cancelled, or wait expires.
-// When wait expires while ctx is still alive without a decision, it runs one forced final read
-// bounded by FinalReadBudget. Returns "" when pollOnce decided, otherwise "cancelled" or "timeout".
+// When wait expires while ctx is still alive without a decision, it forces a final read. Only an unsettled
+// terminal snapshot needs further reads within FinalReadBudget. Returns "" when pollOnce decided, otherwise "cancelled" or "timeout".
 func RunLoop(ctx context.Context, wait, pollInterval time.Duration, pollOnce func(pollCtx context.Context, force bool) (decided, stop bool)) string {
+	// Session status and transcript pages are published independently. Both phases
+	// use the same decision rules, with forced reads while the last page catches up.
+	poll := func(window context.Context, interval time.Duration, force bool) bool {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for window.Err() == nil {
+			if decided, stop := pollOnce(window, force); decided || stop {
+				return decided
+			}
+			select {
+			case <-window.Done():
+			case <-ticker.C:
+			}
+		}
+		return false
+	}
 	wctx, cancel := context.WithTimeout(ctx, min(wait, MaxWait))
 	defer cancel()
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-	decided := false
-	for wctx.Err() == nil {
-		d, stop := pollOnce(wctx, false)
-		if d {
-			decided = true
-		}
-		if stop {
-			break
-		}
-		select {
-		case <-wctx.Done():
-		case <-ticker.C:
-		}
-	}
-	if !decided && ctx.Err() == nil && wctx.Err() != nil {
-		finalCtx, finalCancel := context.WithTimeout(context.WithoutCancel(ctx), FinalReadBudget)
-		defer finalCancel()
-		if d, _ := pollOnce(finalCtx, true); d {
-			decided = true
-		}
-	}
-	switch {
-	case decided:
+	if poll(wctx, pollInterval, false) {
 		return ""
-	case ctx.Err() != nil:
-		return "cancelled"
-	default:
-		return "timeout"
 	}
+	if ctx.Err() == nil && wctx.Err() != nil {
+		finalCtx, finish := context.WithTimeout(ctx, FinalReadBudget)
+		defer finish()
+		if poll(finalCtx, FinalReadBudget/5, true) {
+			return ""
+		}
+	}
+	if ctx.Err() != nil {
+		return "cancelled"
+	}
+	return "timeout"
 }
 
 // MatchQuestion returns the first non-private pending question or elicitation for machine/session
@@ -199,36 +199,82 @@ func FindInput(items []proto.Item, inputID string) (proto.Item, bool) {
 	return input, input.ID != ""
 }
 
-// Observe finds this exact input, then a non-narration assistant text reply after it and an
-// idle/done session snapshot strictly newer than that reply. A cached idle snapshot alone is
-// not completion; a later independent input makes attribution ambiguous. Interrupted/offline
-// sessions yield the interrupted state so the caller can report the stopped state. The return
-// values are the state ("completed"/"interrupted"), the clipped reply text and a detail string.
+// Observe accepts only the final reply to this input. A system turn marker need
+// not advance the session's last activity beyond the reply itself.
 func Observe(items []proto.Item, inputID string, c proto.Session) (state, reply, detail string, ok bool) {
-	seen := false
-	var replyItem proto.Item
-	for _, it := range items {
-		if !seen {
-			if it.Role == "user" && it.ClientMsgID == inputID {
-				seen = true
-			}
-			continue
-		}
-		if it.Role == "user" && it.Kind == proto.KindText && it.ClientMsgID != inputID {
-			return "", "", "", false
-		}
-		if it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration && strings.TrimSpace(it.Text) != "" {
-			replyItem = it
-		}
-	}
-	if !seen || replyItem.ID == "" || replyItem.TS.IsZero() || !c.UpdatedAt.After(replyItem.TS) {
+	if inputID == "" {
 		return "", "", "", false
 	}
+	seen, active, ended, hasEvidence := false, false, false, false
+	var replyItem proto.Item
+	var activityTS time.Time
+	noteActivity := func(it proto.Item) {
+		if (it.Role == "user" || it.Role == "assistant") && !it.TS.IsZero() && it.TS.After(activityTS) {
+			activityTS = it.TS
+		}
+	}
+	for _, it := range items {
+		switch {
+		case it.Role == "user" && it.ClientMsgID == inputID:
+			seen, replyItem, hasEvidence, activityTS, active, ended = true, proto.Item{}, false, it.TS, false, false
+		case !seen:
+			continue
+		case it.Role == "user" && it.Kind == proto.KindText:
+			return "", "", "", false
+		case it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration && strings.TrimSpace(it.Text) != "":
+			noteActivity(it)
+			if it.ID != "" && !it.TS.IsZero() {
+				hasEvidence = true
+			}
+			if it.IsError || it.ModelRefusal != nil || it.CodexHeartbeatQuiet ||
+				assistantwire.CutOff(it.Text) || (it.FullSize == 0 && transcript.ReplyPlaceholder(it.Text)) {
+				active = true
+				continue
+			}
+			replyItem, active, ended = it, false, false
+		case it.Kind == proto.KindVisualization, it.Kind == proto.KindRecap, it.Role == "system" && it.Kind == "model_change":
+			noteActivity(it)
+			continue
+		case it.Kind == "turn_duration":
+			ended = true
+		case it.Kind == proto.KindNotice && !it.IsError && it.ModelRefusal == nil &&
+			it.Text != transcript.InterruptedNotice && !strings.HasPrefix(it.Text, transcript.APIErrorPrefix) && !assistantwire.CutOff(it.Text) &&
+			!it.Wake && it.Task == nil && it.Injected == nil:
+			noteActivity(it)
+			continue
+		default:
+			noteActivity(it)
+			if it.Role == "assistant" && it.ID != "" && !it.TS.IsZero() {
+				hasEvidence = true
+			}
+			if it.Kind == proto.KindNotice && (it.IsError || it.ModelRefusal != nil || it.Text == transcript.InterruptedNotice ||
+				strings.HasPrefix(it.Text, transcript.APIErrorPrefix) || assistantwire.CutOff(it.Text)) {
+				// System notices do not advance Meta.LastActivity (observeActivity skips Role=="system"),
+				// so record turn failure/stop evidence without advancing activityTS beyond non-system items.
+				hasEvidence = true
+			}
+			active = true
+		}
+	}
 	switch c.Status {
-	case proto.StatusIdle, proto.StatusDone:
-		return "completed", textfmt.Clip(replyItem.Text, 40000), "", true
+	case proto.StatusDone, proto.StatusIdle:
+		if replyItem.ID == "" || replyItem.TS.IsZero() || active {
+			return "", "", "", false
+		}
+		fresh := !c.UpdatedAt.Before(replyItem.TS)
+		// Only an actual end marker can supersede a stale snapshot. Some runtimes
+		// otherwise infer an end from the very reply we are trying to confirm.
+		if !fresh && ended {
+			key, end := transcript.LastTurnEndForSession(c, items)
+			fresh = key != "" && !end.Before(replyItem.TS)
+		}
+		if fresh {
+			return "completed", textfmt.Clip(replyItem.Text, 40000), "", true
+		}
 	case proto.StatusInterrupted, proto.StatusOffline:
-		return "interrupted", "", "The agent stopped; its latest text is not confirmed as a completed reply.", true
+		if hasEvidence && !activityTS.IsZero() && !c.UpdatedAt.Before(activityTS) {
+			return "interrupted", "", "The agent stopped; its latest text is not confirmed as a completed reply.", true
+		}
 	}
 	return "", "", "", false
 }

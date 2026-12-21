@@ -3,87 +3,59 @@
 package assistant
 
 import (
-	"context"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// A scheduled task that pins its own launcher/model/effort starts a conversation whose initial model pick is the
-// task's resolved binding: every client composer then shows the model the task runs on, and a manual reply in that
-// chat keeps it. The scheduled round's own send still carries the task binding explicitly (#followup-composer-model).
 func TestTaskConversationSeedsItsModelPick(t *testing.T) {
-	s, f := pickFixture(t)
-	ctx := context.Background()
-	setModel(t, s, "task.fu_watch", ModelBinding{Provider: "launcher.gw", Model: "m1", Effort: "high"})
-
-	task := schedule.Task{ID: "fu_watch", Title: "watch", MachineID: "server"}
-	ex := schedule.TaskExecution{MachineID: "server", Launcher: "gw", Model: "m1", Effort: "high"}
-	sess, err := s.startTaskConversation(ctx, task, "run", ex, "")
-	if err != nil {
-		t.Fatalf("startTaskConversation: %v", err)
-	}
-	if sess.SessionID == "" {
-		t.Fatal("no session id")
-	}
-	if sess.ModelPick == nil || sess.ModelPick.Launcher != "gw" || sess.ModelPick.Model != "m1" || sess.ModelPick.Effort != "high" {
-		t.Fatalf("the new task conversation carries the task pick: %+v", sess.ModelPick)
-	}
-	if p := f.lastSend(t); p["launcher"] != "gw" || p["model"] != "m1" || p["effort"] != "high" {
-		t.Fatalf("the task's own start send uses the task binding: %v", p)
-	}
-
-	// The pick is durable and the session projection carries it.
-	stored, ok, err := s.models().ReadModelPick(ctx, "server", sess.SessionID)
-	if err != nil || !ok {
-		t.Fatalf("pick not persisted: ok=%v err=%v", ok, err)
-	}
-	if stored.Launcher != "gw" || stored.Model != "m1" || stored.Effort != "high" {
-		t.Fatalf("stored pick differs: %+v", stored)
-	}
-
-	// A manual reply without a model choice runs on the seeded pick.
-	f.setSessions("server", proto.Session{SessionID: sess.SessionID, Assistant: true, Launcher: "gw", Model: "m1", Effort: "high"})
-	if p, err := send(t, s, sess.SessionID, map[string]any{}); err != nil {
-		t.Fatalf("manual reply: %v", err)
-	} else if p["launcher"] != "gw" || p["model"] != "m1" || p["effort"] != "high" {
-		t.Fatalf("manual reply must keep the task's pick: %v", p)
-	}
+	t.Run("pinned", func(t *testing.T) { checkTaskConversationPick(t, true) })
+	t.Run("inherited", func(t *testing.T) { checkTaskConversationPick(t, false) })
 }
 
-// A task without its own model binding seeds no pick: the conversation keeps the #9296 rule and follows Main chat.
-func TestTaskConversationWithoutOwnModelKeepsFollowingDefault(t *testing.T) {
+// Only an explicit binding seeds a pick. Check the actual send, stored pick, projection and manual reply together.
+func checkTaskConversationPick(t *testing.T, pinned bool) {
+	t.Helper()
 	s, f := pickFixture(t)
-	ctx := context.Background()
-
-	task := schedule.Task{ID: "fu_plain", Title: "plain", MachineID: "server"}
+	ctx := t.Context()
+	task := schedule.Task{ID: "fu_watch", Title: "watch", MachineID: "server"}
 	ex := schedule.TaskExecution{MachineID: "server", Launcher: "gw"}
+	if pinned {
+		ex.Model, ex.Effort = "m1", "high"
+		setModel(t, s, "task."+task.ID, ModelBinding{Provider: "launcher.gw", Model: ex.Model, Effort: ex.Effort})
+	}
 	sess, err := s.startTaskConversation(ctx, task, "run", ex, "")
+	if err != nil || sess.SessionID == "" {
+		t.Fatalf("startTaskConversation: session %q, err %v", sess.SessionID, err)
+	}
+	stored, ok, err := s.models().ReadModelPick(ctx, "server", sess.SessionID)
+	if err != nil || ok != pinned || (sess.ModelPick != nil) != pinned {
+		t.Fatalf("pinned=%t: stored=%t projected=%+v err=%v", pinned, ok, sess.ModelPick, err)
+	}
+	if pinned && (stored.Launcher != ex.Launcher || stored.Model != ex.Model || stored.Effort != ex.Effort || *stored.ProtoPick() != *sess.ModelPick) {
+		t.Fatalf("stored=%+v projected=%+v", stored, sess.ModelPick)
+	}
+	start := f.lastSend(t)
+	f.setSessions("server", proto.Session{SessionID: sess.SessionID, Assistant: true, Launcher: ex.Launcher, Model: ex.Model, Effort: ex.Effort})
+	reply, err := send(t, s, sess.SessionID, map[string]any{})
 	if err != nil {
-		t.Fatalf("startTaskConversation: %v", err)
+		t.Fatal(err)
 	}
-	if sess.ModelPick != nil {
-		t.Fatalf("an inherited task must not get a seeded pick: %+v", sess.ModelPick)
-	}
-	if _, ok, _ := s.models().ReadModelPick(ctx, "server", sess.SessionID); ok {
-		t.Fatal("no pick should be persisted for an inherited task")
-	}
-
-	// A manual reply follows Main chat's binding (pickFixture sets assistant -> launcher.gw with no model).
-	f.setSessions("server", proto.Session{SessionID: sess.SessionID, Assistant: true, Launcher: "gw"})
-	if p, err := send(t, s, sess.SessionID, map[string]any{}); err != nil {
-		t.Fatalf("manual reply: %v", err)
-	} else if p["launcher"] != "gw" {
-		t.Fatalf("inherited task conversation follows the default launcher: %v", p)
+	for _, p := range []map[string]any{start, reply} {
+		if p["launcher"] != ex.Launcher || pinned && (p["model"] != ex.Model || p["effort"] != ex.Effort) {
+			t.Fatalf("unexpected binding: %v", p)
+		}
 	}
 }
 
 // An existing pick is never overwritten by seeding (a reconciled start or an owner's choice).
 func TestTaskConversationSeedDoesNotOverwritePick(t *testing.T) {
 	s, f := pickFixture(t)
-	ctx := context.Background()
-
+	ctx := t.Context()
 	task := schedule.Task{ID: "fu_keep", Title: "keep", MachineID: "server"}
 	ex := schedule.TaskExecution{MachineID: "server", Launcher: "gw", Model: "m1", Effort: "high"}
 	sess, err := s.startTaskConversation(ctx, task, "run", ex, "")
@@ -91,16 +63,42 @@ func TestTaskConversationSeedDoesNotOverwritePick(t *testing.T) {
 		t.Fatalf("startTaskConversation: %v", err)
 	}
 	f.setSessions("server", proto.Session{SessionID: sess.SessionID, Assistant: true, Launcher: "gw", Model: "m1"})
-	if r := putPick(t, s, sess.SessionID, `{"launcher":"claude","model":"opus"}`); r.Code != 200 {
+	if r := putPick(t, s, sess.SessionID, `{"launcher":"gw","model":"opus"}`); r.Code != 200 { // native claude would leave gw's profile
 		t.Fatalf("PUT owner pick: %d %s", r.Code, r.Body.String())
 	}
 	// A second seed attempt (e.g. a re-adopted start) must leave the owner's pick alone.
+	setModel(t, s, "task."+task.ID, ModelBinding{Provider: "launcher.gw", Model: "m1"})
 	s.seedTaskConversationPick(ctx, sess, task, ex)
 	stored, ok, err := s.models().ReadModelPick(ctx, "server", sess.SessionID)
-	if err != nil || !ok {
-		t.Fatalf("pick unreadable: ok=%v err=%v", ok, err)
+	if err != nil || !ok || stored.Launcher != "gw" || stored.Model != "opus" {
+		t.Fatalf("owner pick after seeding: %+v ok=%t err=%v", stored, ok, err)
 	}
-	if stored.Launcher != "claude" || stored.Model != "opus" {
-		t.Fatalf("owner pick was overwritten: %+v", stored)
+}
+
+// Conversations created before pick seeding keep their task's model on both attempts.
+func TestTaskConversationFollowupKeepsSourceModel(t *testing.T) {
+	for _, target := range []string{"claude", "cx"} {
+		t.Run(target, func(t *testing.T) {
+			s, f := pickFixture(t)
+			f.setSessions("server", proto.Session{SessionID: "chat", Assistant: true, Launcher: "claude", Model: "opus", Effort: "high"})
+			setModel(t, s, "task.parent", ModelBinding{Provider: "launcher.claude", Model: "opus", Effort: "high"})
+			setTasks(s, schedule.Task{ID: "parent", RunMachineID: "server", RunSessionID: "chat", RunLauncher: "claude"},
+				schedule.Task{ID: "next", MachineID: "server", SessionID: "chat", Repeat: schedule.RepeatOnce, Prompt: "continue",
+					PermissionMode: "plan", Enabled: true, At: time.Now().Add(-time.Minute)})
+			setModel(t, s, "assistant", ModelBinding{Provider: "launcher." + target, Model: "other", Effort: "medium"})
+			s.runRetry = 15 * time.Millisecond
+			f.failAssistant = rpc.ErrNotSent
+			var attempts atomic.Int32
+			f.onAssistantSend = func(_ *fakeHub, p map[string]any) {
+				attempts.Add(1)
+				if p["session_id"] != "chat" || p["launcher"] != "claude" || p["model"] != "opus" || p["effort"] != "high" || p["permission_mode"] != "plan" {
+					t.Errorf("follow-up changed its source binding or permissions: %v", p)
+				}
+			}
+			s.schedule().RunDue(t.Context(), time.Now())
+			if runs := waitRuns(t, s, 2); attempts.Load() != 2 || !runs[1].Retried {
+				t.Fatalf("want one send and one retry, got %d attempts, runs %+v", attempts.Load(), runs)
+			}
+		})
 	}
 }

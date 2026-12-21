@@ -60,6 +60,20 @@ func askTitle(ix proto.Interaction) string {
 	return path.Base(ix.Cwd)
 }
 
+// CanSubmitPermissionFields guards both the form and the live interaction at submission.
+// Older senders may name a password without setting Secret. Never collect part of a mixed form.
+func CanSubmitPermissionFields(ch string, ix proto.Interaction) bool {
+	if ch != Feishu || ix.Kind != proto.IxPermission || ix.Private || ix.Secret || len(ix.Fields) == 0 {
+		return false
+	}
+	for _, f := range ix.Fields {
+		if f.Secret || proto.SecretKey(f.Key) || proto.SecretKey(f.Label) {
+			return false
+		}
+	}
+	return true
+}
+
 // AskText is the text asking ix in l (it fills in a's options); false when it cannot be answered in a channel (the
 // text then says where).
 func AskText(l i18n.Lang, ix proto.Interaction, a *Ask) (string, bool) {

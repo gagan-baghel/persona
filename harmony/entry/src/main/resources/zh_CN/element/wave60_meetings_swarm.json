@@ -1,0 +1,264 @@
+{
+  "string": [
+    {
+      "name": "meetings_rules_section_title",
+      "value": "自动参会规则"
+    },
+    {
+      "name": "meetings_rules_summary",
+      "value": "所有规则默认关闭；已拒绝的会议绝不会加入"
+    },
+    {
+      "name": "meetings_rule_organizer",
+      "value": "我组织的会议"
+    },
+    {
+      "name": "meetings_rule_title",
+      "value": "标题包含关键词的会议"
+    },
+    {
+      "name": "meetings_rule_accepted",
+      "value": "我接受的每一场会议"
+    },
+    {
+      "name": "meetings_rule_keywords_placeholder",
+      "value": "标题关键词（逗号分隔，最多 20 个）"
+    },
+    {
+      "name": "meetings_rule_save_keywords",
+      "value": "保存关键词"
+    },
+    {
+      "name": "meetings_rule_exclude_placeholder",
+      "value": "排除标题词（逗号分隔）"
+    },
+    {
+      "name": "meetings_rule_save_exclusions",
+      "value": "保存排除词"
+    },
+    {
+      "name": "meetings_rule_skip_private",
+      "value": "跳过私密会议"
+    },
+    {
+      "name": "meetings_rule_skip_unanswered",
+      "value": "跳过未回复的会议"
+    },
+    {
+      "name": "meetings_rule_coming_up",
+      "value": "按规则自动预约"
+    },
+    {
+      "name": "meetings_rule_none_matched",
+      "value": "暂无即将开始的会议匹配当前启用规则"
+    },
+    {
+      "name": "meetings_rule_matched_label",
+      "value": "规则：{rule}"
+    },
+    {
+      "name": "meetings_rule_skip_once",
+      "value": "跳过本次"
+    },
+    {
+      "name": "meetings_validation_link_required",
+      "value": "请输入会议链接或会议号"
+    },
+    {
+      "name": "meetings_validation_start_required",
+      "value": "预约未来会议时请输入开始时间"
+    },
+    {
+      "name": "meetings_provider_settings_hint",
+      "value": "请在 Persona 的会议服务集成设置中开启对应权限后再重试"
+    },
+    {
+      "name": "meetings_rule_err_title_required",
+      "value": "开启此规则前请先添加至少一个标题关键词"
+    },
+    {
+      "name": "meetings_rule_err_too_many",
+      "value": "每组最多可添加 20 个关键词"
+    },
+    {
+      "name": "meetings_rule_err_too_long",
+      "value": "单个关键词长度不能超过 40 个字符"
+    },
+    {
+      "name": "meetings_rule_err_unsupported_kind",
+      "value": "该会议服务包含新版自动参会规则，当前版本暂不支持修改，请更新 Persona 后再调整。"
+    },
+    {
+      "name": "meetings_generic_failed",
+      "value": "会议操作未能完成，请重试。"
+    },
+    {
+      "name": "meetings_err_booking_changed",
+      "value": "该预约在服务端已变更，已刷新列表，请重试。"
+    },
+    {
+      "name": "meetings_err_booking_unconfirmed",
+      "value": "未能确认此次会议预约变更是否生效，请先核对已有预约后再重试。"
+    },
+    {
+      "name": "meetings_err_join_unconfirmed",
+      "value": "未能确认助手是否已发起入会，请先刷新或核对会议状态后再试。"
+    },
+    {
+      "name": "meetings_err_limit_reached",
+      "value": "已达到预约数量上限，请先取消其他预约后再新增。"
+    },
+    {
+      "name": "meetings_err_skip_limit_reached",
+      "value": "该重复会议已跳过的场次数量已达上限。如不再需要预约，可直接取消该系列预约。"
+    },
+    {
+      "name": "meetings_err_calendar_failed",
+      "value": "暂时无法读取日历服务，请稍后重试。"
+    },
+    {
+      "name": "meetings_err_grant_unavailable",
+      "value": "当前无法为该会议服务发起日历授权。"
+    },
+    {
+      "name": "meetings_err_invalid_request",
+      "value": "请检查会议链接、开始时间或密码后重试。"
+    },
+    {
+      "name": "meetings_err_unavailable",
+      "value": "会议服务暂时不可用，请稍后重试。"
+    },
+    {
+      "name": "meetings_state_selected",
+      "value": "已选中"
+    },
+    {
+      "name": "meetings_state_unselected",
+      "value": "未选中"
+    },
+    {
+      "name": "swarm_board_title",
+      "value": "Swarm 协作看板"
+    },
+    {
+      "name": "swarm_workers_tally",
+      "value": "{working}/{total} 运行中"
+    },
+    {
+      "name": "swarm_roster_heading",
+      "value": "成员"
+    },
+    {
+      "name": "swarm_messages_heading",
+      "value": "看板动态"
+    },
+    {
+      "name": "swarm_state_working",
+      "value": "运行中"
+    },
+    {
+      "name": "swarm_state_waiting",
+      "value": "等待中"
+    },
+    {
+      "name": "swarm_state_stopped",
+      "value": "已停止"
+    },
+    {
+      "name": "swarm_state_unknown",
+      "value": "未知"
+    },
+    {
+      "name": "swarm_load_failed",
+      "value": "无法刷新 Swarm 看板"
+    },
+    {
+      "name": "swarm_threads_heading",
+      "value": "任务线"
+    },
+    {
+      "name": "swarm_role_coordinator",
+      "value": "协调者"
+    },
+    {
+      "name": "swarm_truncated_notice",
+      "value": "仅显示最新消息"
+    },
+    {
+      "name": "swarm_fleet_active_tally",
+      "value": "{count} 个活跃 Swarm · {working}/{total} 工作者"
+    },
+    {
+      "name": "meetings_rule_title_pending",
+      "value": "未保存——添加关键词并点击保存以开启"
+    },
+    {
+      "name": "meetings_rule_cancel_edit",
+      "value": "取消"
+    },
+    {
+      "name": "meetings_booking_skip_this_occurrence",
+      "value": "跳过此场次"
+    },
+    {
+      "name": "meetings_rule_draft_conflicted",
+      "value": "规则已在其他端更新，请放弃草稿后编辑最新列表"
+    },
+    {
+      "name": "meetings_rule_discard_draft",
+      "value": "放弃草稿"
+    },
+    {
+      "name": "meetings_rule_err_invalid_quoting",
+      "value": "请检查关键词中的引号是否成对闭合后重试"
+    },
+    {
+      "name": "meetings_join_state_requested",
+      "value": "已请求加入"
+    },
+    {
+      "name": "meetings_join_typed_fallback_label",
+      "value": "会议链接"
+    },
+    {
+      "name": "meetings_rule_err_changed",
+      "value": "自动参会规则已在其他设备变更，已刷新最新设置，请核对后重试。"
+    },
+    {
+      "name": "meetings_cancel_late",
+      "value": "会议已经开始，Persona 没能取消：它已在会中。"
+    },
+    {
+      "name": "meetings_booking_passcode_repair_guidance",
+      "value": "输入密码可更新此预约；若已在其他设备取消，将重新预约此日程会议。"
+    },
+    {
+      "name": "meetings_join_unlock_other_providers",
+      "value": "继续操作其他会议"
+    },
+    {
+      "name": "meetings_booking_series_passcode_repair_guidance",
+      "value": "输入密码可更新此系列预约；若已在其他设备取消，将重新预约该系列（并合并其中的单次预约）。"
+    },
+    {
+      "name": "meetings_rule_save_exclusions_first",
+      "value": "启用更多自动参会规则前，请先保存或放弃排除词草稿"
+    },
+    {
+      "name": "meetings_upcoming_truncated",
+      "value": "部分即将开始的会议未能加载，请刷新以查看最新日程。"
+    },
+    {
+      "name": "meetings_booking_repair_passcode",
+      "value": "用密码重新预约"
+    },
+    {
+      "name": "meetings_booking_save_passcode",
+      "value": "确认重新预约"
+    },
+    {
+      "name": "meetings_err_booking_rebooked",
+      "value": "原预约已变更并已按新预约重新创建，请查看刷新后的预约列表。"
+    }
+  ]
+}

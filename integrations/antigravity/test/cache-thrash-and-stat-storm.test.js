@@ -668,9 +668,9 @@ test('active export keeps token calibration and task reports after the wake read
   const logDir = join(brainDir, '.system_generated', 'logs')
   mkdirSync(logDir, { recursive: true })
   const transcriptPath = join(logDir, 'transcript_full.jsonl')
-  writeFileSync(transcriptPath, JSON.stringify({
-    step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-02T10:00:00Z', content: 'seed',
-  }) + '\n')
+  const count = 19_140
+  writeFileSync(transcriptPath, makeSteps(count, 6720).map(step => JSON.stringify(step)).join('\n') + '\n')
+  assert.ok(statSync(transcriptPath).size > 64 * 1024 * 1024)
   const updatesFile = join(dir, 'updates.jsonl')
   writeFileSync(updatesFile, '')
   writeFileSync(join(dir, 'calls.jsonl'), '')
@@ -699,7 +699,7 @@ test('active export keeps token calibration and task reports after the wake read
 
   const pid = `agy-${rawId}`
   await node.peer.call('session.start', { cwd: dir, launcher: 'agy', prompt: 'run background check' })
-  await node.peer.call('session.watch', { session_id: pid, since_seq: 0 })
+  await node.peer.call('session.watch', { session_id: pid, since_seq: count })
 
   // Evict our active turn's transcript from transcriptCache via 128 tiny tier-4 entries so pollTurnExportDeltaSync runs.
   const releases = []
@@ -714,6 +714,7 @@ test('active export keeps token calibration and task reports after the wake read
   }
   assert.equal(hasCachedTranscript(transcriptPath), false, 'active transcript must be evicted so pollTurnExportDeltaSync is exercised')
 
+  const meter = installIoMeter(t, brainDir)
   const pushUpdate = (obj) => writeFileSync(updatesFile, `${JSON.stringify(obj)}\n`, { flag: 'a' })
   pushUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Initial live chunk.' } })
   await until('initial live event emitted', () => node.all('session.live').some((e) => e.session_id === pid && e.live?.tokens_down > 0), 5000)
@@ -721,10 +722,10 @@ test('active export keeps token calibration and task reports after the wake read
   // Append token-bearing reply + background report, then immediately trigger agent_message_chunk so syncLiveWake
   // consumes turn.exportCursor's "delta" into "unchanged" before turn.pollTimer fires.
   appendFileSync(transcriptPath, [
-    JSON.stringify({ step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-02T10:01:00Z', content: 'run background check' }),
-    JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-02T10:01:01Z', model: 'test-model', output_tokens: 777, content: 'Working on task.' }),
+    JSON.stringify({ step_index: count, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-02T10:01:00Z', content: 'run background check' }),
+    JSON.stringify({ step_index: count + 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-02T10:01:01Z', model: 'test-model', output_tokens: 777, content: 'Working on task.' }),
     JSON.stringify({
-      step_index: 3,
+      step_index: count + 2,
       type: 'SYSTEM_MESSAGE',
       status: 'DONE',
       created_at: '2026-12-02T10:01:02Z',
@@ -738,6 +739,14 @@ test('active export keeps token calibration and task reports after the wake read
     node.all('session.live').some((e) => e.session_id === pid && e.live?.tokens_down >= 777), 5000)
   const page = await node.peer.call('session.items', { session_id: pid, limit: 30 })
   assert.ok(page.items.some(item => item.wake), 'the background wake survives delta consumption')
+  for (const title of ['First refresh', 'Second refresh']) {
+    await node.peer.call('session.rename', { session_id: pid, title })
+    await until('list includes the active session', () => node.last('runtime.sessions')?.sessions.some(
+      row => row.session_id === pid && row.title === title))
+  }
+  t.diagnostic(`After eviction, read ${meter.stats.transcriptBytesRead} of ${statSync(transcriptPath).size} bytes`)
+  assert.ok(meter.stats.transcriptBytesRead < 1024 * 1024,
+    `live polls, page and list refreshes read ${meter.stats.transcriptBytesRead} bytes after eviction`)
 })
 
 test('P1-2: concurrent advanceRollingTailAsync and advanceListedIncAsync never resurrect closed/stopped entries or corrupt byte ledgers', async (t) => {

@@ -15,7 +15,26 @@ object GitReviewScope {
     const val BRANCH = "branch"
     const val COMMIT = "commit"
     const val TURN = "turn"
+    const val SESSION = "session"
     const val UNKNOWN = "unknown"
+}
+
+/** Strongly typed closed set of review scopes with explicit [UNKNOWN] fallback. */
+enum class GitReviewScopeKind(val wire: String) {
+    UNCOMMITTED(GitReviewScope.UNCOMMITTED),
+    BRANCH(GitReviewScope.BRANCH),
+    COMMIT(GitReviewScope.COMMIT),
+    TURN(GitReviewScope.TURN),
+    SESSION(GitReviewScope.SESSION),
+    UNKNOWN(GitReviewScope.UNKNOWN);
+
+    companion object {
+        fun fromWire(raw: String?): GitReviewScopeKind {
+            val normalized = raw?.trim().orEmpty()
+            if (normalized.isEmpty()) return UNKNOWN
+            return entries.firstOrNull { it != UNKNOWN && it.wire == normalized } ?: UNKNOWN
+        }
+    }
 }
 
 /** Closed file statuses emitted in `GitReviewFile.status` (`server/internal/proto/review.go`). */
@@ -64,6 +83,7 @@ data class GitReviewTarget(
     val hash: String = "",
     val short: String = "",
     val subject: String = "",
+    val ref: String = "",
     val working: Boolean = false,
 )
 
@@ -122,6 +142,7 @@ data class GitReview(
         GitReviewScope.BRANCH,
         GitReviewScope.COMMIT,
         GitReviewScope.TURN,
+        GitReviewScope.SESSION,
     )
     val scope: String = GitReviewScope.UNKNOWN,
     val session: String? = null,
@@ -132,6 +153,8 @@ data class GitReview(
     val files: List<GitReviewFile> = emptyList(),
     val truncated: Boolean = false,
 ) {
+    val scopeKind: GitReviewScopeKind get() = GitReviewScopeKind.fromWire(scope)
+
     fun totals(): GitReviewTotals = GitReviewTotals(
         files = files.size,
         added = files.sumOf { it.added },

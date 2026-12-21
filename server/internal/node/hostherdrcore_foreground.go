@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/herdrcore"
+	"github.com/nwverse/persona/server/internal/host"
 )
 
 // agentForegrounds puts the agent in front where herdr-core names a program above it. On Windows herdr-core reports
@@ -52,7 +53,7 @@ func shouldResolveAgentBelow(fg *herdrcore.Foreground, goos string) bool {
 	if fg == nil || fg.Pid <= 0 || nestedHerdr(fg) {
 		return false
 	}
-	if hcAgentProgram(fg.Name) != "" || len(fg.Argv) > 0 && hcAgentProgram(fg.Argv[0]) != "" {
+	if host.AgentProgram(fg.Name) != "" || len(fg.Argv) > 0 && host.AgentProgram(fg.Argv[0]) != "" {
 		return false
 	}
 	// On Unix, an interactive shell at its prompt may own backgrounded or stopped (& / Ctrl+Z) agents in other
@@ -132,7 +133,7 @@ func agentBelow(procs map[int]proc, children map[int][]int, pid int) int {
 		if strings.EqualFold(strings.TrimSuffix(filepath.Base(cmd), ".exe"), "herdr") {
 			continue
 		}
-		if hcAgentProgram(cmd) != "" {
+		if host.AgentProgram(cmd) != "" || host.ClaudeVersionName(cmd) {
 			return p
 		}
 		queue = append(queue, children[p]...)

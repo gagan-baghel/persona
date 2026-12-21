@@ -107,6 +107,7 @@ internal class VirtualChatReplies {
     }
 
     fun hasPlan(lineKey: String, item: Item): Boolean = plans[lineKey]?.itemId == item.id
+    fun tileCount(lineKey: String): Int = plans[lineKey]?.tiles?.size ?: 1
     fun fullText(item: Item): String? = expanded[item.id]
     fun showFullText(item: Item, text: String) { expanded[item.id] = text }
     fun body(lineKey: String): ReplyBody? = plans[lineKey]?.body
@@ -451,6 +452,12 @@ internal fun VirtualReplyTile(plan: ReplyTilePlan, tile: ReplyTile, layout: Virt
                         Column { MessageTrailing(body.presentation, body.item, false, body.streaming) { layout.showFullText(body.item, it) } }
                     }
                 }
+                val isLiveReply = body.streaming || LocalLiveAnswerId.current == body.item.id
+                if (!isLiveReply && !LocalInPicture.current) {
+                    LocalReplyModels.current[body.item.id]?.let { rm ->
+                        ReplyModelLabel(model = rm, anchorId = body.item.id)
+                    }
+                }
                 ReplyActionFooter(body.item, target, body.streaming, usage = LocalReplyUsage.current[body.item.id])
                 body.tiles.filter { it.section == ReplySection.ToolView }.forEach { ReplyToolView(body, it) }
             }
@@ -461,6 +468,12 @@ internal fun VirtualReplyTile(plan: ReplyTilePlan, tile: ReplyTile, layout: Virt
                     else MessageTrailing(body.presentation, body.item, false, body.streaming) { layout.showFullText(body.item, it) }
                 }
                 if (tile.section == ReplySection.Trailing) {
+                    val isLiveReply = body.streaming || LocalLiveAnswerId.current == body.item.id
+                    if (!isLiveReply && !LocalInPicture.current) {
+                        LocalReplyModels.current[body.item.id]?.let { rm ->
+                            ReplyModelLabel(model = rm, anchorId = body.item.id)
+                        }
+                    }
                     ReplyActionFooter(body.item, target, body.streaming, usage = LocalReplyUsage.current[body.item.id])
                 }
             }

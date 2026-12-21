@@ -401,16 +401,20 @@ class Drill:
         return self.processes.run([*self.args.docker, *arguments], label, stdin=stdin, check=check, timeout=timeout,
                                   cleanup=cleanup)
 
-    def removed(self, kind, name):
-        """Remove a container or network (best effort, never raising) and say whether it is gone."""
+    def remove_and_check(self, kind, name):
+        """A failed inspect cannot distinguish an absent resource from an unavailable daemon."""
         try:
             if kind == "container":
                 self.docker("rm", "--force", "--volumes", name, label="remove container", check=False, cleanup=True)
+                listing = ("container", "ls", "--all")
             else:
                 self.docker("network", "rm", name, label="remove network", check=False, cleanup=True)
-            return self.docker(kind, "inspect", name, label="inspect", check=False, cleanup=True).returncode != 0
+                listing = ("network", "ls")
+            # A --rm client may already be gone. Only a successful, empty listing confirms that.
+            result = self.docker(*listing, "--quiet", "--filter", "name=" + name, label="verify removal", cleanup=True)
+            return "left behind" if result.stdout.strip() else "removed"
         except (DrillError, OSError, KeyboardInterrupt):
-            return False
+            return "unverified"
 
     def psql(self, database, sql, label, read_only=True, check=True):
         """psql inside the server container over its loopback; read-only sessions refuse every write. Errors are
@@ -443,7 +447,7 @@ class Drill:
             return self.docker(*command, label=label)
         finally:
             # --rm removes it when it exits; after a timeout the client is gone but the container may run on.
-            if self.removed("container", name):
+            if self.remove_and_check("container", name) == "removed":
                 self.containers.remove(name)
 
     # -- phases
@@ -649,10 +653,10 @@ class Drill:
     def cleanup(self):
         result = {}
         self.processes.kill_all()
-        removed = [self.removed("container", name) for name in reversed(self.containers)]
-        result["containers"] = "removed" if all(removed) else "left behind"
+        states = [self.remove_and_check("container", name) for name in reversed(self.containers)]
+        result["containers"] = next((s for s in ("left behind", "unverified") if s in states), "removed")
         if self.network_created:
-            result["network"] = "removed" if self.removed("network", self.network) else "left behind"
+            result["network"] = self.remove_and_check("network", self.network)
         else:
             result["network"] = "not created"
         if self.root is not None:
@@ -660,7 +664,7 @@ class Drill:
             result["temporary_files"] = "removed" if not self.root.exists() else "left behind"
         else:
             result["temporary_files"] = "not created"
-        result["ok"] = "left behind" not in result.values()
+        result["ok"] = all(state in ("removed", "not created") for state in result.values())
         return result
 
     def run(self):
@@ -695,7 +699,7 @@ class Drill:
                                 "seconds": round(time.monotonic() - cleanup_started, 2)})
             self.report["cleanup"] = cleanup
             if verdict == "PASS" and not cleanup["ok"]:
-                verdict, error = "FAIL", "cleanup left resources behind"
+                verdict, error = "FAIL", "cleanup left resources behind or could not verify removal"
         self.report["verdict"] = verdict
         if error:
             self.report["error"] = redact(error, self.secrets, [self.root] if self.root else [])

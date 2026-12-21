@@ -92,7 +92,7 @@ func TestInboxReplayWriteFailureReturnsErrorAndStopsFollowup(t *testing.T) {
 		replayWriteFailureThing("chat:handoff", "new:handoff", "bot_handoff", connector.TierFYI),
 		replayWriteFailureThing("chat:action", "new:action", "mention", connector.TierAction),
 	}
-	h.st.writeFails(true)
+	inboxWriteFails(h.st, true)
 
 	err := h.Service.InboxCollected(ctx, replayWriteFailureRound(things...))
 	if err == nil {
@@ -182,7 +182,7 @@ func TestInboxNormalCollectionWriteFailureKeepsExistingReturnBehavior(t *testing
 	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
-	h.st.writeFails(true)
+	inboxWriteFails(h.st, true)
 	thing := replayWriteFailureThing("chat:poll", "message:poll", "group", connector.TierFYI)
 	round := replayWriteFailureRound(thing)
 	round.Replay = false

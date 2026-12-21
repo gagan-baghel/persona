@@ -6,10 +6,10 @@
     <string name="chat_running_speed_pill_a11y">生成速度：%1$s tok/s，点按查看详情。</string>
     <string name="chat_running_speed_sheet_title">生成速度</string>
     <string name="chat_running_speed_latest">实时速度</string>
-    <string name="chat_running_speed_latest_turn">上一轮速度</string>
-    <string name="chat_running_speed_average">平均速度</string>
+    <string name="chat_running_speed_latest_turn">最近一轮</string>
+    <string name="chat_running_speed_average">平均</string>
     <string name="chat_running_speed_output">本轮输出</string>
-    <string name="chat_running_speed_peak">峰值速度</string>
+    <string name="chat_running_speed_peak">峰值</string>
     <string name="chat_running_speed_duration">耗时</string>
     <string name="chat_running_speed_tokens">%1$s tok</string>
     <string name="chat_running_speed_recent_turns">最近几轮对比</string>

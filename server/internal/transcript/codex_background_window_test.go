@@ -74,6 +74,11 @@ func codexColdEqualsFull(t *testing.T, lines []string) {
 		if cold.base == 0 || starts[cold.base] {
 			continue
 		}
+		if cold.win != nil && cold.win.degraded {
+			// A boundary that cuts through a turn is allowed to repeat or omit parser state; exact background
+			// ownership is compared at real turn starts. Degraded boundaries have their own bounded tests.
+			continue
+		}
 		starts[cold.base] = true
 		from := cold.base + 1
 		var paged []proto.Item

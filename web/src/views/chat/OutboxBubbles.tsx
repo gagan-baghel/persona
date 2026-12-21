@@ -11,7 +11,7 @@ import { tagAttrs } from "../../lib/turns";
 import { toast } from "../../ui/atoms";
 import { UserBubble } from "./SegmentView";
 import { useChatActions } from "./chat-actions";
-import { matchesQueuedEntry } from "./queue-entries";
+import { matchesQueuedEntry } from "./queue-match";
 import { t } from "../../i18n";
 
 function matchesInboxHandoff(raw: string, entry: OutboxEntry): boolean {

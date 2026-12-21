@@ -155,6 +155,7 @@ func TestTaskPlanRememberCoversTheRepositoryAcrossWorktrees(t *testing.T) {
 	ctx := context.Background()
 	st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 	s, f := newTaskServiceOn(t, st)
+	seedInteractiveTurn(t, s, f, s.mainMachine(ctx), "side1", "修登录崩溃")
 	repoMachine(f, nil)
 	plan := func(cwd string, extra map[string]any) string {
 		t.Helper()
@@ -239,6 +240,7 @@ func TestTaskTrustRemembersTheRepositoryOfTheExistingWorkspaceThatRuns(t *testin
 	ctx := context.Background()
 	st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 	s, f := newTaskServiceOn(t, st)
+	seedInteractiveTurn(t, s, f, s.mainMachine(ctx), "side1", "修登录崩溃")
 	repoMachine(f, nil)
 
 	id, out := repoPlan(t, s, "/wt/app/fix-a", nil)
@@ -252,7 +254,7 @@ func TestTaskTrustRemembersTheRepositoryOfTheExistingWorkspaceThatRuns(t *testin
 	if p.Tasks[0].Repo != "/code/other" {
 		t.Fatalf("Start named repository %q for a task that runs in /wt/other/fix-b", p.Tasks[0].Repo)
 	}
-	waitFor(t, "the task's agent", func() bool { return fakeStarts(f) == 1 })
+	waitFor(t, "the task's agent", func() bool { return startCount(f) == 1 })
 	if got := storedTrust(t, st.memStore); !slices.Equal(got, []string{"box|/code/other|edit"}) {
 		t.Fatalf("tasks.trust = %v, want only the repository that runs (/code/other)", got)
 	}
@@ -296,7 +298,7 @@ func TestTaskTrustRemembersTheRepositoryOfTheCheckoutMade(t *testing.T) {
 			if _, err := s.startPlan(ctx, id, nil, true); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "the task's agent", func() bool { return fakeStarts(f) == 1 })
+			waitFor(t, "the task's agent", func() bool { return startCount(f) == 1 })
 			if got := storedTrust(t, st.memStore); !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("tasks.trust = %v, want only %s", got, tc.want)
 			}

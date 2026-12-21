@@ -67,6 +67,7 @@ func TestTaskAgentSettledWithLeftOverShells(t *testing.T) {
 		plain, onEarly bool // settled without a done report, and with one
 	}{
 		{"nothing left", bg(proto.StateUnread), true, true},
+		{"daemon only", bg(proto.StateUnread, proto.BackgroundTask{Kind: "shell", Daemon: true}), true, true},
 		{"stalled shell, downgraded", with(bg(proto.StateUnread, started), func(c *proto.Session) { c.BackgroundStalledSince = stalled }), true, true},
 		{"stalled shell, raw row", with(bg("", started), func(c *proto.Session) { c.BackgroundStalledSince = stalled }), true, true},
 		{"a running shell", bg(proto.StateWorking, started), false, false},

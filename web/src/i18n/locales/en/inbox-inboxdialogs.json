@@ -40,7 +40,5 @@
   "target_persona_sub": "Start a new chat with Persona",
   "target_new_agent": "New agent…",
   "target_new_agent_sub": "Pick a computer, folder and model",
-  "last_time": "Last time",
-  "last_gone": "Previous agent has ended; routing to main chat instead.",
-  "last_conversation_gone": "Previous chat is unavailable; main chat selected."
+  "last_time": "Last time"
 }

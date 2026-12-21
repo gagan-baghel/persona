@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -19,22 +21,22 @@ func withHubSwitchWindow(t *testing.T, d time.Duration) {
 }
 
 // awaitHubAsync runs awaitHub and hands back what it returned.
-func awaitHubAsync(ctx context.Context, rh *RuntimeHost) <-chan *Node {
-	got := make(chan *Node, 1)
+func awaitHubAsync(ctx context.Context, rh *RuntimeHost) <-chan runtimeEndpoint {
+	got := make(chan runtimeEndpoint, 1)
 	go func() { got <- rh.awaitHub(ctx) }()
 	return got
 }
 
 func hubDown(rh *RuntimeHost, at time.Time) {
 	rh.mu.Lock()
-	rh.node = nil
+	rh.hub.Snapshot().Release()
 	rh.hubGate.downLocked(at)
 	rh.mu.Unlock()
 }
 
 func hubUp(rh *RuntimeHost, n *Node) {
 	rh.mu.Lock()
-	rh.node = n
+	rh.hub.Bind(n)
 	rh.hubGate.upLocked()
 	rh.mu.Unlock()
 }
@@ -130,7 +132,7 @@ func TestRuntimeToolCallWaitsForTheNextHubConnection(t *testing.T) {
 	rh := sharedHost(t)
 	rt := dialRuntimeAt(t, rh.path, dshHello())
 	a, _ := runtimeNodeOn(t, rh)
-	rh.detach(a) // the hub went away: a planned restart
+	detachTestHub(rh, a) // the hub went away: a planned restart
 
 	type answer struct {
 		res proto.ToolResult
@@ -186,7 +188,7 @@ func TestRuntimeToolCallFailsAtOnceAfterTheWindow(t *testing.T) {
 	rh := sharedHost(t)
 	rt := dialRuntimeAt(t, rh.path, dshHello())
 	a, _ := runtimeNodeOn(t, rh)
-	rh.detach(a)
+	detachTestHub(rh, a)
 	rh.mu.Lock()
 	rh.hubGate.lost = time.Now().Add(-time.Second) // gone for longer than the window
 	rh.mu.Unlock()

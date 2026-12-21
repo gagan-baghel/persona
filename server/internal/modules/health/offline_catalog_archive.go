@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/sysmon"
 )
 
 type catalogRelease struct {
@@ -61,17 +60,27 @@ type catalogExercise struct {
 
 // The built-in key identifies a movement. Only reviewed upstream equivalents are mapped.
 var offlineExerciseIDs = map[string]string{
-	"machine_incline_chest_press":  "Leverage_Incline_Chest_Press",
-	"dumbbell_incline_bench_press": "Incline_Dumbbell_Press",
-	"barbell_incline_bench_press":  "Barbell_Incline_Bench_Press_-_Medium_Grip",
-	"barbell_bench_press":          "Barbell_Bench_Press_-_Medium_Grip",
-	"dumbbell_bench_press":         "Dumbbell_Bench_Press",
-	"machine_seated_triceps_dip":   "Dip_Machine",
-	"cable_triceps_pushdown":       "Triceps_Pushdown_-_Rope_Attachment",
-	"cable_lat_pulldown":           "Wide-Grip_Lat_Pulldown",
-	"cable_seated_row":             "Seated_Cable_Rows",
-	"machine_leg_press":            "Leg_Press",
-	"barbell_back_squat":           "Barbell_Squat",
+	"machine_incline_chest_press":       "Leverage_Incline_Chest_Press",
+	"dumbbell_incline_bench_press":      "Incline_Dumbbell_Press",
+	"barbell_incline_bench_press":       "Barbell_Incline_Bench_Press_-_Medium_Grip",
+	"barbell_bench_press":               "Barbell_Bench_Press_-_Medium_Grip",
+	"dumbbell_bench_press":              "Dumbbell_Bench_Press",
+	"barbell_close_grip_bench_press":    "Close-Grip_Barbell_Bench_Press",
+	"dumbbell_neutral_grip_bench_press": "Dumbbell_Bench_Press_with_Neutral_Grip",
+	"machine_seated_triceps_dip":        "Dip_Machine",
+	"cable_triceps_pushdown":            "Triceps_Pushdown_-_Rope_Attachment",
+	"cable_lat_pulldown":                "Wide-Grip_Lat_Pulldown",
+	"cable_close_grip_lat_pulldown":     "Close-Grip_Front_Lat_Pulldown",
+	"cable_underhand_lat_pulldown":      "Underhand_Cable_Pulldowns",
+	"cable_v_bar_lat_pulldown":          "V-Bar_Pulldown",
+	"cable_seated_row":                  "Seated_Cable_Rows",
+	"machine_leg_press":                 "Leg_Press",
+	"machine_seated_leg_curl":           "Seated_Leg_Curl",
+	"machine_hip_adduction":             "Thigh_Adductor",
+	"cable_single_arm_lateral_raise":    "Standing_Low-Pulley_Deltoid_Raise",
+	"dumbbell_lateral_raise":            "Side_Lateral_Raise",
+	"machine_chest_fly":                 "Butterfly",
+	"barbell_back_squat":                "Barbell_Squat",
 }
 
 type installedCatalog struct {
@@ -81,8 +90,8 @@ type installedCatalog struct {
 	images  map[string][sha256.Size]byte
 }
 
-func downloadCatalog(ctx context.Context, client *http.Client, release catalogRelease, file *os.File, root string, verifying func()) (*installedCatalog, error) {
-	if free, known := sysmon.AvailableBytes(root); known && free < release.downloadBytes+release.unpackedLimit {
+func downloadCatalog(ctx context.Context, client *http.Client, release catalogRelease, freeBytes func(string) (int64, bool), file *os.File, root string, verifying func()) (*installedCatalog, error) {
+	if free, known := freeBytes(root); known && free < release.downloadBytes+release.unpackedLimit {
 		return nil, errCatalogDisk
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, release.url, nil)
@@ -243,6 +252,11 @@ func readInstalledCatalog(root *os.Root, version string) (*installedCatalog, err
 	}
 	if json.Unmarshal(raw, &pack.matches) != nil || len(pack.matches) > catalogEntryLimit {
 		return nil, errCatalogPack
+	}
+	if version == freeExerciseDB.version {
+		// The pinned archive already contains these assets. Apply the current reviewed
+		// mappings after an upgrade without redownloading or rewriting the installed pack.
+		pack.matches = offlineExerciseIDs
 	}
 	return pack, nil
 }

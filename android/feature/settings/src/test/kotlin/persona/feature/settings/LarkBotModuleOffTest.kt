@@ -92,6 +92,8 @@ private class RecordingBot : FeishuBotSettings {
     private val status = FeishuBotStatus(enabled = true, appId = "cli_a1b2c3", hasSecret = true, connected = false, botName = "Example bot")
     override suspend fun status(): FeishuBotStatus { reads++; return status }
     override suspend fun update(update: FeishuBotUpdate): FeishuBotStatus { updates += update; return status }
+    override suspend fun setTokenSource(provider: String, appId: String?, domain: String?): FeishuBotStatus = status
+    override suspend fun testTokenSource(): FeishuBotStatus = status
 }
 
 private fun services(channels: ChannelManagement, bot: FeishuBotSettings? = null) = SettingsServices(

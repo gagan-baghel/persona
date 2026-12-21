@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentswitch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -127,11 +128,9 @@ func TestAgentsSwitchPastTheUsageLimitQuestion(t *testing.T) {
 func TestQueuedAgentsSwitchPastTheUsageLimitQuestion(t *testing.T) {
 	eachLimitQuestionCase(t, "s1limitq03", func(t *testing.T, ft *fleetTest, goes bool) {
 		k := switchKey("mac", "s1limitq03")
-		ft.s.switchQ.mu.Lock()
-		ft.s.switchQ.loaded = true
-		ft.s.switchQ.items = map[string]queuedSwitch{k: {Machine: "mac", Session: "s1limitq03", From: "sub", Launcher: "work", At: time.Now().UTC()}}
-		ft.s.switchQ.mu.Unlock()
-		ft.s.runSwitchQueue(context.Background(), "mac")
+		items := map[string]agentswitch.QueuedSwitchForTest{k: {Machine: "mac", Session: "s1limitq03", From: "sub", Launcher: "work", At: time.Now().UTC()}}
+		ft.s.switchQ.SeedQueueForTest(true, items, nil, nil) // nothing was carried out or tried: no store, no list ran the queue
+		ft.s.agentSwitch().RunQueueForTest(context.Background(), "mac")
 		if !goes {
 			if still := ft.s.queuedSwitchOf("mac", "s1limitq03") != ""; still || len(nodeCalls(ft.f)) != 0 {
 				t.Fatalf("not dropped: queued %v, calls %+v", still, nodeCalls(ft.f))

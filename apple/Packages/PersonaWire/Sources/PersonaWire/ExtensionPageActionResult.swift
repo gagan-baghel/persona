@@ -23,3 +23,24 @@ public nonisolated struct ExtensionPageActionResult: Decodable, Sendable {
         result = try ExtensionActionResult(from: decoder)
     }
 }
+
+public nonisolated extension ExtensionView {
+    /// Used at disk boundaries. Walk the encoded view, including nested pages and action menus.
+    var allowsPersistentCache: Bool {
+        guard noCache != true, let data = try? JSONEncoder().encode(self),
+              let payload = try? JSONDecoder().decode(JSONValue.self, from: data) else { return false }
+        return !payload.containsPrivateExtensionContent
+    }
+}
+
+nonisolated extension JSONValue {
+    var containsPrivateExtensionContent: Bool {
+        switch self {
+        case .object(let object):
+            return object["no_cache"] == .bool(true) || object["copy"]?["sensitive"] == .bool(true)
+                || object.values.contains(where: \.containsPrivateExtensionContent)
+        case .array(let array): return array.contains(where: \.containsPrivateExtensionContent)
+        default: return false
+        }
+    }
+}

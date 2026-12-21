@@ -1,4 +1,5 @@
 import PersonaKit
+import PersonaModuleAPI
 import PhotosUI
 import SwiftUI
 import PersonaWire
@@ -79,6 +80,11 @@ struct NewChatView: View {
     var forwardedImages: [UIImage] = []
     var nameHint: String? = nil
     var onlyGroup: String? = nil
+    var exhaustedAccount: AgyAccountChoice? = nil
+    #if os(iOS)
+    /// A hand-off follows the item's assistant even if another one is in front.
+    var inboxMachine: (@MainActor (Machine) -> Bool)? = nil
+    #endif
     /// An inbox hand-off follows the ordinary first message's outbox delivery. The message is nil when the local send
     /// rejected it; Codex keeps its existing start-accepted path and does not use this callback.
     var onFirstMessage: ((Session, PendingMessage?) -> Void)? = nil
@@ -94,6 +100,10 @@ struct NewChatView: View {
     /// (`DesktopStart.projectsFolder`), worked out when the computer or the launcher changes, not as the sheet draws.
     @State private var desktopProjects = ""
     @State private var launcher = ""
+    @State private var agyProfiles: AgyProfilesModel?
+    @State private var chosenAccount: AgyAccountChoice?
+    @State private var changedComputer = false
+    @State private var recoveringAccount = false
     @State private var unifiedModels = false
     @State private var defaultLauncher = ""
     /// Model Settings › New Agent's model: what runs with no pick when its launcher does.
@@ -175,7 +185,13 @@ struct NewChatView: View {
 
     /// `machineID` is what is remembered: the machine id, "group|id" for another group of hubs (`MachineRef.path`).
     private var ref: MachineRef { MachineRef(path: machineID) }
-    private var machine: Machine? { model.machine(ref) }
+    private var machine: Machine? {
+        let selected = model.machine(ref)
+        #if os(iOS)
+        if let inboxMachine, let selected, !inboxMachine(selected) { return nil }
+        #endif
+        return selected
+    }
     private var targetPreset: SpacePreset? { SpacePreset.destination(preset: preset, workspace: pickedWorkspace) }
 
     /// The launcher that will run: the one picked, or Model Settings'.
@@ -409,7 +425,23 @@ struct NewChatView: View {
     }
 
     /// First condition holding Start Chat back; nil when ready or actively starting.
-    private var startBlocker: NewAgentStart.StartBlocker? { NewAgentStart.startBlocker(readinessInput) }
+    private var startBlocker: NewAgentStart.StartBlocker? {
+        if let blocker = NewAgentStart.startBlocker(readinessInput) { return blocker }
+        guard needsAccount else { return nil }
+        return .init(kind: .launcherMissing, message: String(localized: "Choose an Antigravity account on this computer."))
+    }
+
+    private var excludedLauncher: String? {
+        exhaustedAccount?.machine == ref ? exhaustedAccount?.launcher : nil
+    }
+
+    private var needsAccount: Bool {
+        let useMachineDefault = launcher.isEmpty && unifiedModels && !AgyAccountChoice.matches(runLauncher)
+        let resolved = useMachineDefault ? model.launcherDefaults[ref]?.launcher ?? runLauncher : runLauncher
+        return AgyAccountChoice.requiresPick(on: ref, changedComputer: changedComputer, launcher: launcher,
+                                             resolved: resolved, choice: chosenAccount, exhausted: exhaustedAccount,
+                                             accounts: agyProfiles?.accounts)
+    }
 
     /// Nothing missing for Start Chat, and the machine's own launchers, directories, and preset models are ready.
     private var ready: Bool { !starting && startBlocker == nil }
@@ -589,22 +621,23 @@ struct NewChatView: View {
                             ThemedIcon(Theme.Icon.model).foregroundStyle(Theme.accent)
                             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                                 HStack(spacing: Theme.Space.sm) {
-                                    Text(launcher.isEmpty ? (unifiedModels ? defaultLabel : String(localized: "Choose Launcher")) : launcherTitle).font(Theme.Font.heading.monospaced()).lineLimit(1)
+                                    Text(needsAccount ? String(localized: "Choose an account") : (launcher.isEmpty ? (unifiedModels ? defaultLabel : String(localized: "Choose Launcher")) : launcherTitle))
+                                        .font(Theme.Font.heading.monospaced()).lineLimit(1)
                                     // A pick over the default is for this start only.
-                                    if unifiedModels, !launcher.isEmpty { Chip(text: String(localized: "Just Once")) }
+                                    if unifiedModels, !launcher.isEmpty, !needsAccount { Chip(text: String(localized: "Just Once")) }
                                 }
-                                if let l = launchers.first(where: { $0.name == launcher }), let m = l.model, !m.isEmpty {
+                                if !needsAccount, let l = launchers.first(where: { $0.name == launcher }), let m = l.model, !m.isEmpty {
                                     Text(m).font(Theme.Font.label).foregroundStyle(.secondary)
                                 }
                                 // Picked anyway (Try Anyway), or what Default runs: still said, the start is not held back.
-                                if let runBlock { LauncherBlockLine(block: runBlock) }
+                                if !needsAccount, let runBlock { LauncherBlockLine(block: runBlock) }
                             }
                             Spacer()
                             if loading { ProgressView().controlSize(.small) }
                         }
                     }
                     .accessibilityIdentifier("newChat.launcher")
-                    if startModelChoice.startAllowsModel || startModelChoice.showsLocked { modelRow }
+                    if !needsAccount && (startModelChoice.startAllowsModel || startModelChoice.showsLocked) { modelRow }
                     if isOrchestratorActive {
                         OrchestratorPickerSection(
                             value: Binding(
@@ -685,7 +718,9 @@ struct NewChatView: View {
                         .accessibilityIdentifier("newChat.prompt")
                         .id(Self.promptRow)
                     // A Codex or omp launcher takes no attachments: no menu, only those picked before to take out (#2321).
-                    NewAgentAttachmentRows(attachments: attachments, adds: !inlineFirst, photos: { showPhotos = true },
+                    NewAgentAttachmentRows(attachments: attachments, adds: !inlineFirst,
+                                           placement: model.link(ref.group)?.uiPlacementProjection(in: ComposerActionPlacement.region.id),
+                                           photos: { showPhotos = true },
                                            camera: CameraPicker.isAvailable ? { showCamera = true } : nil,
                                            files: { showFiles = true })
                 } header: { Text("First Message") } footer: {
@@ -879,6 +914,18 @@ struct NewChatView: View {
             }
             }
         }
+        .sheet(isPresented: $recoveringAccount) {
+            if let agyProfiles, agyProfiles.machine == ref {
+                NavigationStack {
+                    AgyAccountPicker(profiles: agyProfiles, selected: excludedLauncher,
+                                     excluding: excludedLauncher) { choice in
+                        pickAccount(choice)
+                        recoveringAccount = false
+                    }
+                    .toolbar { SheetClose { recoveringAccount = false } }
+                }
+            }
+        }
         .sheet(item: $childSource) { source in
             NewWorktreeSheet(group: SpaceGroup(id: source.key, machineID: source.machineID, spaceID: source.sourceID, group: source.group,
                                               name: source.title, index: source.index ?? 0, sessions: []), workspace: source) { made in
@@ -892,7 +939,19 @@ struct NewChatView: View {
     }
 
     private var launcherByHand: Binding<String> {
-        Binding(get: { launcher }, set: { clearPickedTier(); if launcher != $0 { orchestrator = nil }; launcher = $0 })
+        Binding(get: { launcher }, set: { next in
+            clearPickedTier()
+            if launcher != next { orchestrator = nil }
+            chosenAccount = nil
+            launcher = next
+        })
+    }
+
+    private func pickAccount(_ choice: AgyAccountChoice) {
+        guard choice.selected(on: ref, in: launchers) != nil, let agyProfiles, agyProfiles.machine == ref,
+              agyProfiles.accounts.canSelect(choice.launcher, excluding: excludedLauncher) else { return }
+        launcherByHand.wrappedValue = choice.launcher
+        chosenAccount = choice
     }
 
     private var modelByHand: Binding<String> {
@@ -926,6 +985,7 @@ struct NewChatView: View {
     /// Fills exactly the three ordinary start fields. `restoredModel` carries the model onto a new launcher's list.
     private func pickTier(_ tier: AgentPreset) {
         pickedTier = tier
+        if launcher != tier.launcher { chosenAccount = nil }
         launcher = tier.launcher
         let isOrch = OrchestratorModelLogic.isOrchestratorModelID(tier.model)
         let limited = StartModes.limited(launchers.first { $0.name == tier.launcher })
@@ -942,12 +1002,19 @@ struct NewChatView: View {
                        defaultBlock: unifiedModels ? launchers.first(where: { $0.name == defaultLauncher })?.block : nil,
                        // The provider wizard saves to the hub-level group: on another group's computer it would land elsewhere.
                        addsProvider: ref.group == (model.hub?.group ?? ""),
-                       unavailable: model.launcherUnavailable[ref] ?? [])
+                       unavailable: model.launcherUnavailable[ref] ?? [], profiles: agyProfiles,
+                       excludedLauncher: excludedLauncher, needsAccount: needsAccount, pickAccount: pickAccount)
+            .id(ref)
     }
 
     /// The machines offered: the current assistant's (`AppModel.scopedMachines`), and of them this hub's when a todo is
     /// handed over (`onlyGroup`).
-    private var machinesShown: [Machine] { Self.offered(model.scopedMachines(), onlyGroup: onlyGroup) }
+    private var machinesShown: [Machine] {
+        #if os(iOS)
+        if let inboxMachine { return Self.offered(model.machines.filter { inboxMachine($0) }, onlyGroup: onlyGroup) }
+        #endif
+        return Self.offered(model.scopedMachines(), onlyGroup: onlyGroup)
+    }
 
     /// Not one waiting to be confirmed (the hub refuses it, 409 machine_pending): it is not the user's yet.
     static func offered(_ machines: [Machine], onlyGroup: String?) -> [Machine] {
@@ -958,7 +1025,12 @@ struct NewChatView: View {
     private var machineOutsideGroup: Bool { onlyGroup.map { machine?.group != $0 } ?? false }
 
     /// The remembered machine is another assistant's than the one whose computers are offered.
-    private var machineOutsideScope: Bool { machine.map { !model.assistantScope.has($0.manager, group: $0.group) } ?? false }
+    private var machineOutsideScope: Bool {
+        #if os(iOS)
+        if inboxMachine != nil { return machine == nil }
+        #endif
+        return machine.map { !model.assistantScope.has($0.manager, group: $0.group) } ?? false
+    }
 
     /// The setups that started an Agent here before (#2134), one store for the app.
     private var recents: RecentSetupsStore { .shared }
@@ -995,6 +1067,7 @@ struct NewChatView: View {
         pickedWorkspace = nil
         cwd = fill.cwd
         cwdPicked = !fill.cwd.isEmpty
+        if launcher != fill.launcher { chosenAccount = nil }
         launcher = fill.launcher
         if let m = fill.mode { mode = m }
         if let e = fill.effort { effort = e }
@@ -1091,6 +1164,7 @@ struct NewChatView: View {
         if shownFor != id {
             if !shownFor.isEmpty { forgetLastMachine() }
             shownFor = id
+            agyProfiles = AgyProfilesModel(machine: ref)
         }
         guard !id.isEmpty, machine?.online == true else { loading = false; return }
         guard let api = model.api(ref.group) else {
@@ -1131,11 +1205,32 @@ struct NewChatView: View {
             let (ls, dirs) = try await (l, d)
             guard current() else { return }
             launchers = ls
+            agyProfiles?.setLaunchers(ls)
             tiers = model.launcherTiers[ref] ?? []
             profile = model.launcherTierProfile[ref]
             recent = dirs.recent ?? []
             let firstLoad = defaultsFor != machineID
             if firstLoad {
+                let folderKey = "cwd.\(id)"
+                let savedFolder = UserDefaults.standard.string(forKey: folderKey)
+                let sessions = model.sessionsByMachine[ref] ?? []
+                var unavailable = Set<String>()
+                var historyUnavailable = false
+                if targetPreset == nil, !cwdPicked, pendingFill == nil {
+                    // The node has already checked the recent directories. A
+                    // saved choice and session history have no such guarantee.
+                    let remembered = NewAgentStart.usableProjectFolder(savedFolder)
+                    let history = NewAgentStart.recentDirFolder(recent) == nil
+                        ? NewAgentStart.recentSessionFolder(sessions, machine: ref) : nil
+                    let candidates = Set([remembered, history].compactMap { $0 }).subtracting(recent.map(\.path))
+                    unavailable = await api.unavailableStartFolders(machine: ref.id, paths: Array(candidates))
+                    guard current(), defaultsFor != id else { return }
+                    if let history { historyUnavailable = unavailable.contains(history) }
+                    if let savedFolder, let remembered, unavailable.contains(remembered),
+                       UserDefaults.standard.string(forKey: folderKey) == savedFolder {
+                        UserDefaults.standard.removeObject(forKey: folderKey)
+                    }
+                }
                 defaultsFor = machineID
                 let saved = UserDefaults.standard.string(forKey: "launcher.\(machineID)")
                 mode = UserDefaults.standard.string(forKey: "mode.\(machineID)") ?? ""
@@ -1144,11 +1239,11 @@ struct NewChatView: View {
                 else { launcher = LauncherChoices.initial(saved: saved, in: ls) }
                 if let preset = targetPreset {
                     cwd = preset.cwd
-                } else if projectFolder?.machine.path != id || !cwdPicked {
+                } else if !cwdPicked {
                     cwd = NewAgentStart.defaultFolder(
-                        saved: UserDefaults.standard.string(forKey: "cwd.\(machineID)"),
+                        saved: savedFolder.flatMap { unavailable.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) ? nil : $0 },
                         recent: recent,
-                        sessions: model.sessionsByMachine[ref] ?? [],
+                        sessions: historyUnavailable ? [] : sessions,
                         machine: ref,
                         machineHome: machine?.home,
                         dirsPath: dirs.path
@@ -1156,6 +1251,7 @@ struct NewChatView: View {
                 }
             }
             if !ls.contains(where: { $0.name == launcher }), !(unifiedModels && launcher.isEmpty) {
+                chosenAccount = nil
                 launcher = unifiedModels ? "" : LauncherChoices.initial(saved: nil, in: ls)
             }
             // A card tapped for this machine wins over its saved defaults (#2134); without one, the model is the one its
@@ -1165,6 +1261,7 @@ struct NewChatView: View {
             } else if firstLoad, runEntry?.startsOmp != true {
                 restore(model: recents.model(machine: machineID, launcher: launcher))
             }
+            if firstLoad, excludedLauncher != nil { recoveringAccount = true }
         } catch {
             guard current(), !error.isCancellation else { return }
             // No answer at all (out of reach, timed out): said, not left as an empty sheet with a grey button.
@@ -1176,6 +1273,9 @@ struct NewChatView: View {
     /// saved defaults (applied again for the next machine), and its hub's New Agent model when the new machine is in
     /// another group of hubs.
     private func forgetLastMachine() {
+        changedComputer = true
+        chosenAccount = nil
+        recoveringAccount = false
         pickedWorkspace = nil
         recent = []
         launchers = []
@@ -1241,6 +1341,7 @@ struct NewChatView: View {
         } else if let c = modelChoice, c.canPick {
             NavigationLink {
                 LauncherModelPicker(choice: c, picked: modelByHand, refresh: { await loadModels(refresh: true) }, owner: runLauncher, offersTyping: true,
+                                    agyProfiles: agyProfiles,
                                     forget: { id in await modelList.forget(id, machine: ref, launcher: runLauncher, host: modelHost) },
                                     forgetError: modelList.forgetError,
                                     defaultFooter: c.configured.isEmpty ? String(localized: "No model chosen: runs with the launcher's own settings.")
@@ -1339,7 +1440,13 @@ struct NewChatView: View {
     }
 
     private func start() async {
-        guard !presetNeedsModels else { return }
+        #if os(iOS)
+        if inboxMachine != nil, machine == nil {
+            error = InboxHandOffRoute.unavailable.message
+            return
+        }
+        #endif
+        guard ready, defaultsFor == machineID else { return }
         guard let api = model.api(ref.group) else {
             error = String(localized: "Can't reach this computer's hub. Try again later.")
             return
@@ -1347,6 +1454,7 @@ struct NewChatView: View {
         starting = true
         error = nil
         defer { starting = false }
+        let startMachine = machineID
         let setup = recentSetup(agent: codex ? "codex" : startAgent)
         // In a worktree of its own (#6115): made first; a failure says why, and nothing starts.
         var dir = desktopScratch ? "" : cwd // the desktop app's scratch folder, which the computer picks (#5480)
@@ -1359,6 +1467,7 @@ struct NewChatView: View {
                 return
             }
         }
+        guard machineID == setup.machine, !needsAccount else { return }
         do {
             let p = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let name = tabName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1445,6 +1554,21 @@ struct NewChatView: View {
             }
             onStarted(s)
         } catch {
+            // A folder can disappear after the sheet opens. Keep the draft
+            // and require a new choice instead of resubmitting the same path.
+            if (error as? APIError)?.code == "directory_missing", preset == nil,
+               machineID == startMachine, cwd == dir, !dir.isEmpty {
+                let key = "cwd.\(startMachine)"
+                if UserDefaults.standard.string(forKey: key) == dir {
+                    UserDefaults.standard.removeObject(forKey: key)
+                }
+                pickedWorkspace = nil
+                pickedRecent = nil
+                recent.removeAll { $0.path == dir }
+                cwd = ""
+                cwdPicked = true
+                inWorktree = false
+            }
             if sendsUltracode, Ultracode.refused(error) {
                 // The hub won't start it with ultracode here (an old node, a CLI or engine that can't take it): asking
                 // again would get the same answer, so the switch goes off and Start Chat starts it without.
@@ -1534,6 +1658,7 @@ struct AgentPresetPicker: View {
 /// shows how to fix it instead of picking it, and the help's Try Anyway picks it after all. A provider the hub leaves out
 /// here (`unavailable`, #8109) comes after them, off with why.
 struct LauncherPicker: View {
+    @Environment(AppModel.self) private var app
     var launchers: [Launcher]
     @Binding var selection: String
     var allowDefault = false
@@ -1547,6 +1672,12 @@ struct LauncherPicker: View {
     var addsProvider = true
     /// The Persona-managed providers the hub leaves out on this computer, with why (#8109: their own-service rule).
     var unavailable: [UnavailableLauncher] = []
+    let profiles: AgyProfilesModel?
+    let excludedLauncher: String?
+    let needsAccount: Bool
+    let pickAccount: (AgyAccountChoice) -> Void
+    @State private var choosingAccount = false
+    @State private var pendingAccount: AgyAccountChoice?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     /// The grayed-out launcher whose help is open.
@@ -1581,8 +1712,13 @@ struct LauncherPicker: View {
                 }
                 .accessibilityIdentifier("launcherPicker.default")
             }
-            ForEach(LauncherChoices.shown(launchers, query: query)) { l in
-                if let block = l.block {
+            ForEach(AgyAccountChoice.products(LauncherChoices.shown(launchers, query: query))) { l in
+                if AgyAccountChoice.matches(l.name), let profiles {
+                    Button { choosingAccount = true } label: {
+                        AgyProductRow(profiles: profiles, selected: needsAccount ? nil : selection)
+                    }
+                    .accessibilityIdentifier("launcherPicker.agy")
+                } else if let block = l.block {
                     blockedRow(l, block)
                 } else {
                     Button {
@@ -1619,20 +1755,30 @@ struct LauncherPicker: View {
                     }
                 }
             }
-            if LauncherChoices.shown(launchers, query: query).contains(where: { $0.runtimeAgent == "agy" || $0.name == "agy" || $0.name.hasPrefix("agy@") }) && query.isEmpty {
-                Section {
-                    LabeledContent(String(localized: "Antigravity profile")) {
-                        Text(String(localized: "Each Antigravity launcher is bound to one profile. Antigravity's pool mode decides how it schedules sessions across profiles (explicit one-profile-per-session, auto fallback when the chosen profile hits a model usage limit, or pooled distributes fresh starts across one shared pool). Changing the pool mode never moves or shares the files already stored under a profile — it only changes which runtime pool the next session lands in."))
-                            .font(Theme.Font.label)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
         }
         .pageSearchable(text: $query, prompt: String(localized: "Function name or model"))
         .themedPage()
         .navigationTitle("Launcher")
+        .task(id: profiles?.machine) {
+            if launchers.contains(where: { AgyAccountChoice.matches($0.name) }) { await profiles?.load(app) }
+        }
+        .sheet(isPresented: $choosingAccount, onDismiss: {
+            guard let choice = pendingAccount else { return }
+            pendingAccount = nil
+            pickAccount(choice)
+            dismiss()
+        }) {
+            if let profiles {
+                NavigationStack {
+                    AgyAccountPicker(profiles: profiles, selected: needsAccount ? nil : selection,
+                                     excluding: excludedLauncher) { choice in
+                        pendingAccount = choice
+                        choosingAccount = false
+                    }
+                    .toolbar { SheetClose { choosingAccount = false } }
+                }
+            }
+        }
         .sheet(item: $help, onDismiss: {
             guard let name = pickAfterHelp else { return }
             pickAfterHelp = nil
@@ -1681,29 +1827,10 @@ struct LauncherPicker: View {
         HStack(spacing: Theme.Space.sm) {
             if allowDefault, l.name == selection { Chip(text: String(localized: "Just Once"), look: .tint(Theme.accent)) }
             if l.isCodex { Chip(text: "Codex", look: look) }
-            if l.runtimeAgent == "agy" || l.name == "agy" || l.name.hasPrefix("agy@") {
-                if let pid = l.profileID, !pid.isEmpty {
-                    Chip(text: String(localized: "Profile: \(pid)"), look: look)
-                    if let mode = l.isolationMode, !mode.isEmpty {
-                        Chip(text: mode.isolationModeLabel, look: .neutral)
-                    }
-                }
-            }
             if let m = l.model, !m.isEmpty { Chip(text: m, look: look) }
             if let host = l.baseURL.flatMap({ URL(string: $0)?.host() }) {
                 Text(host).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1)
             }
-        }
-    }
-}
-
-extension String {
-    /// Agy `isolation_mode` on a launcher: where its OAuth credentials live. Unknown values pass through verbatim.
-    nonisolated var isolationModeLabel: String {
-        switch lowercased() {
-        case "file": return String(localized: "File-isolated")
-        case "keychain": return String(localized: "Keychain-isolated")
-        default: return self
         }
     }
 }

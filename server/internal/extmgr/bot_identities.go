@@ -21,13 +21,8 @@ func (h *Manager) botIdentities() []extwire.BotIdentity {
 	h.bots.mu.Lock()
 	h.loadBotsLocked(ctx)
 	if h.bots.set.Enabled {
-		id := ""
-		s := h.bots.set
-		if s.AppID != "" && s.SecretEnc != "" {
-			id = s.AppID
-		} else if c := h.cfg.Bots.Feishu; c.AppID != "" && c.AppSecret != "" {
-			id = c.AppID
-		}
+		// The app with its secret or with tokens from an extension (bots_tokens.go), from the settings or hub.json.
+		id, _, _, _, _ := h.botCredentialsLocked()
 		if id != "" {
 			out = append(out, extwire.BotIdentity{Kind: "feishu", ID: id})
 		}

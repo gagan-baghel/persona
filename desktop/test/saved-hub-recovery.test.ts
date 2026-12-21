@@ -142,3 +142,11 @@ test("offline recovery keeps a second-instance deep link for the successful retr
   const ready = section(main, 'current.once("ready-to-show"', 'current.webContents.on("render-process-gone"');
   assert.match(ready, /navigateFromDeepLink\(pendingDeepLink\)/, "the existing ready-to-show path must deliver the queued link after Retry");
 });
+
+test("a deep link during startup cannot open Setup with uninitialized shortcut preferences", async () => {
+  const main = await source("main.ts");
+  const setup = section(main, "async function showSetup", "const setup = new BrowserWindow");
+  assert.match(setup, /if \(quitting \|\| !entries\) return;/);
+  const startup = section(main, "app.whenReady().then", "if (!mainWindow) await showSetup()");
+  assert.match(startup, /entries = new EntryPreferences\(process.platform, store\(\), saved\)/);
+});

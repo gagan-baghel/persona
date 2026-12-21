@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func (m *meetingFixture) stored(id string) recordingwire.Recording {
 // nowIDs are the meetings GET …?now=1 says record now.
 func (m *meetingFixture) nowIDs() []string {
 	var out []string
-	for _, r := range m.s.recordingsNow(m.engine(), time.Now()) {
+	for _, r := range m.s.recordingsNow(writersOf(m.engine()), time.Now()) {
 		out = append(out, r.ID)
 	}
 	return out
@@ -161,4 +162,33 @@ func TestStopRefusals(t *testing.T) {
 	if rec := h.stored(meetingRec); rec.Complete || rec.Stopped() {
 		t.Fatal("a refused stop changed the recording")
 	}
+}
+
+// A recording a capture kind holds before writing it (the meeting bot's join waiting for its meeting to start) is
+// stopped the way a meeting is: the kind ends its wait and the route answers ended; an id no kind holds stays 404.
+func TestStopEndsAWaitACaptureKindHolds(t *testing.T) {
+	h := newHubFixture(t)
+	waiting := "0b7e3c52-9d1a-4f60-8e2b-6c5d4a3b2f10"
+	var asked []string
+	h.s.Capture().RegisterWaitStopper(recordingwire.CaptureKindLark, func(_ context.Context, id string) bool {
+		asked = append(asked, id)
+		return id == waiting
+	})
+	if out := h.do("POST", stopPath(waiting), "", nil, http.StatusOK); out["state"] != "ended" {
+		t.Fatalf("stop of the waiting join: %v", out)
+	}
+	unknown := "99999999-9999-4999-8999-999999999999"
+	wantCode(t, h.do("POST", stopPath(unknown), "", nil, http.StatusNotFound), codeRecordingNotFound)
+	if len(asked) != 2 || asked[0] != waiting || asked[1] != unknown {
+		t.Fatalf("the capture kind was asked %v", asked)
+	}
+	// A recording that exists is stopped as before, without asking the capture kinds.
+	h.hubUpload(meetingRec, 1, nil)
+	if out := h.do("POST", stopPath(meetingRec), "", nil, http.StatusOK); out["state"] != "ended" || len(asked) != 2 {
+		t.Fatalf("stop of a recording: %v (asked %v)", out, asked)
+	}
+	// Only full credentials stop a wait too.
+	h.do("POST", stopPath(waiting), "answer", nil, http.StatusForbidden)
+	h.s.Capture().RegisterWaitStopper(recordingwire.CaptureKindLark, nil)
+	wantCode(t, h.do("POST", stopPath(waiting), "", nil, http.StatusNotFound), codeRecordingNotFound)
 }

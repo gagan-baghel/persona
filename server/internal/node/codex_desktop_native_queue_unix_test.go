@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_codex)
 
 package node
 
@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -76,34 +78,7 @@ done
 }
 
 func fakeCodexQueueFallbackCLI(t *testing.T, home, list, add, help string, exit int, diagnostic string) string {
-	t.Helper()
-	cli := filepath.Join(t.TempDir(), "codex")
-	script := `#!/bin/sh
-if [ "$1" = queue ]; then
-  if [ "$2" = --help ]; then
-    printf 'probe\n' >> "$CODEX_HOME/help-probes"
-    printf '%s' "$CODEX_HOME" > "$CODEX_HOME/help-home"
-    printf '%s\n' ` + shellQuote(help) + `
-    exit 0
-  fi
-  printf '%s' "$CODEX_HOME" > "$CODEX_HOME/cli-home"
-  printf '%s\n' "$@" > "$CODEX_HOME/cli-args"
-  printf '%s\n' ` + shellQuote(diagnostic) + `
-  exit ` + strconv.Itoa(exit) + `
-fi
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$CODEX_HOME/requests"
-  case "$line" in
-    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}';;
-    *'"method":"thread/queue/list"'*) printf '%s\n' ` + shellQuote(list) + `;;
-    *'"method":"thread/queue/add"'*) ` + add + `;;
-  esac
-done
-`
-	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return cli
+	return codexapptest.FallbackCLI(t, home, list, add, help, exit, diagnostic)
 }
 
 func withBundledCodexQueues(t *testing.T, paths ...string) {
@@ -169,7 +144,7 @@ func TestCodexNativeQueueUsesSourceHomeAndCLIFallback(t *testing.T) {
 				t.Fatalf("queue capability probe: %v", err)
 			}
 			ctx, queued := withSendQueued(context.WithValue(t.Context(), sendTraceKey{}, clientID))
-			if handled, err := n.sendCreatedCodexApp(ctx, id, "hello\nsecond line", nil); !handled || err != nil || !*queued {
+			if handled, err := n.sendCreatedCodexApp(ctx, id, "hello\nsecond line", nil, false); !handled || err != nil || !*queued {
 				t.Fatalf("handled=%t queued=%t err=%v", handled, *queued, err)
 			}
 			gotHome, err := os.ReadFile(filepath.Join(home, "help-home"))
@@ -437,14 +412,13 @@ func TestCodexDesktopHeldDeliveryFailureReplacesQueuedSuccess(t *testing.T) {
 			var write func(...string)
 			if timeout {
 				src.path, write = appRollout(t, turnStarted)
-				max := codexDesktopHoldMax
-				codexDesktopHoldMax = 0
-				t.Cleanup(func() { codexDesktopHoldMax = max })
+				max := codexdesktop.HoldMax
+				codexdesktop.HoldMax = 0
+				t.Cleanup(func() { codexdesktop.HoldMax = max })
 			}
 			thread := codexDesktopQueue.thread(src)
-			thread.held = []codexDesktopMessage{{text: "held", clientID: clientID}, {text: "also held", clientID: secondID}}
-			thread.waiting = true
-			if err := n.sends.once(clientID, func() error { return nil }); err != nil {
+			thread.SeedHeld([]codexdesktop.Message{codexdesktop.NewMessage("", "held", nil, clientID, ""), codexdesktop.NewMessage("", "also held", nil, secondID, "")}, true)
+			if err := n.execution().Deliveries().Once(clientID, func() error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			err := n.deliverHeldCodexDesktop(thread)
@@ -452,7 +426,7 @@ func TestCodexDesktopHeldDeliveryFailureReplacesQueuedSuccess(t *testing.T) {
 				t.Fatalf("held failure=%v", err)
 			}
 			for _, id := range []string{clientID, secondID} {
-				retryErr := n.sends.once(id, func() error { t.Fatal("held failure lost from original send receipt"); return nil })
+				retryErr := n.execution().Deliveries().Once(id, func() error { t.Fatal("held failure lost from original send receipt"); return nil })
 				if retryErr == nil || maybeDelivered(retryErr) == timeout {
 					t.Fatalf("held receipt for %s: %v", id, retryErr)
 				}
@@ -609,6 +583,29 @@ func TestCodexDesktopNativeQueueCapabilitiesAndControls(t *testing.T) {
 	caps := row.Capabilities
 	if caps == nil || !caps.Read || !caps.Send || caps.Interrupt || caps.Model != nil || caps.Takeover != nil || len(row.Efforts) != 0 || row.ReadOnlyReason != "" {
 		t.Fatalf("queue-only row advertised wrong capabilities: %+v, efforts=%v, reason=%q", caps, row.Efforts, row.ReadOnlyReason)
+	}
+
+	// An interrupted turn pauses Codex's native queue auto-drain (#34268): hide Send and refuse before enqueueing.
+	appendLines(t, path, event("turn_aborted"))
+	wantPaused := i18n.T(i18n.Default, codexDesktopQueuePausedKey)
+	if row = appChatRow(t, n); row.Capabilities.Send || row.ReadOnlyReason != wantPaused {
+		t.Fatalf("interrupted queue-only row = send:%v reason:%q, want false %q", row.Capabilities.Send, row.ReadOnlyReason, wantPaused)
+	}
+	if err := n.sendCodexDesktop(context.Background(), src, "blocked follow-up", nil); refusalCode(err) != "codex_read_only" || err.Error() != wantPaused {
+		t.Fatalf("interrupted send = %v, want paused refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "requests")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("interrupted send should not invoke queue CLI, stat err=%v", err)
+	}
+	prevLastTurn := codexHistoryLastTurn
+	codexHistoryLastTurn = func(_ context.Context, _ codexSource) (string, string, bool) { return "t1", "interrupted", true }
+	if err := n.sendCodexDesktop(context.Background(), codexSource{home: home, thread: appChat}, "rolloutless", nil); refusalCode(err) != "codex_read_only" || err.Error() != wantPaused {
+		t.Fatalf("rolloutless interrupted send = %v, want paused refusal", err)
+	}
+	codexHistoryLastTurn = prevLastTurn
+	appendLines(t, path, event("task_started"))
+	if row = appChatRow(t, n); !row.Capabilities.Send || row.ReadOnlyReason != "" {
+		t.Fatalf("resumed queue-only row = send:%v reason:%q, want true empty", row.Capabilities.Send, row.ReadOnlyReason)
 	}
 
 	// Bus-only controls still refuse cleanly with delivered: none.

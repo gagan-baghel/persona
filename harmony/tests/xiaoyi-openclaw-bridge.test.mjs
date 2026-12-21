@@ -194,6 +194,8 @@ function createMockHubServer({ recordingEnabled = true, rejectAuth = false, wate
         method: req.method,
         url: req.url,
         auth: req.headers.authorization,
+        protocol: req.headers['x-persona-client-protocol'],
+        minHub: req.headers['x-persona-min-hub-protocol'],
         manager: req.headers['x-persona-manager'] || '',
         body
       });
@@ -232,9 +234,11 @@ function createMockHubServer({ recordingEnabled = true, rejectAuth = false, wate
             { id: 'dec-1', kind: 'permission', status: 'open', summary: 'Run deploy script' }
           ]
         }));
-      } else if (req.url === '/api/v1/todos' && req.method === 'POST') {
+      } else if ((req.url === '/api/v1/todos' || req.url === '/api/v1/tasks') && req.method === 'POST') {
         const parsed = JSON.parse(body);
-        res.end(JSON.stringify({ todo: { id: 'todo-9', title: parsed.title } }));
+        // The Core twin answers {"task": …}; the legacy route answers {"todo": …}.
+        const record = { id: 'todo-9', title: parsed.title };
+        res.end(JSON.stringify(req.url === '/api/v1/tasks' ? { task: record } : { todo: record }));
       } else if (req.url === '/api/v1/assistant/health/intake?space=health' && req.method === 'GET') {
         res.end(JSON.stringify({
           items: waterEnabled ? ['water', 'protein'] : ['protein'],
@@ -488,6 +492,10 @@ test('handleOpenClawRpc handles bare JSON-RPC status, todos, water, agent task, 
       params: { message: { parts: [{ text: 'Log water 350 ml' }] } }
     }, hubClient, (f) => waterOut.push(f));
     assert.equal(waterOut[0].result.status.message.parts[0].text, 'Logged 350 ml. Today: 850 / 2000 ml.');
+    for (const req of hub.requests.filter((r) => r.url !== '/api/v1/health')) {
+      assert.equal(req.protocol, '2');
+      assert.equal(req.minHub, '1');
+    }
     const waterPost = hub.requests.find((r) => r.url.includes('/health/intake') && r.method === 'POST');
     assert.equal(waterPost.manager, '');
 

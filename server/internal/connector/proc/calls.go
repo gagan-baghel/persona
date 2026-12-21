@@ -47,7 +47,7 @@ func (c *Conn) call(ctx context.Context, method string, params, out any) error {
 // LoginStep needs the program running: a sign-in keeps its state (Telegram's code request) in it between steps.
 func (c *Conn) LoginStep(ctx context.Context, step string, values map[string]string) (connector.Prompt, error) {
 	var p connector.Prompt
-	if err := c.call(ctx, serve.MLoginStep, serve.LoginParams{Step: step, Values: values}, &p); err != nil {
+	if err := c.call(ctx, serve.MLoginStep, serve.LoginParams{Step: step, Values: values, CallbackURL: connectorwire.LoginCallbackURL(ctx)}, &p); err != nil {
 		if errors.Is(err, errNotRunning) {
 			return connector.Prompt{Step: step, Error: "先打开「同步 " + c.cfg.Name + "」再登录"}, nil
 		}
@@ -85,6 +85,9 @@ func (c *Conn) Logout(ctx context.Context) error {
 }
 
 func (c *Conn) Changes(ctx context.Context, cursor string, limit int) ([]connector.ChatBatch, string, bool, error) {
+	if c.cfg.Bridge != nil {
+		return c.cfg.Bridge.Changes(ctx, cursor, limit)
+	}
 	var out serve.ChangesResult
 	err := c.call(ctx, serve.MChanges, serve.ChangesParams{Cursor: cursor, Limit: limit}, &out)
 	if err != nil {
@@ -153,6 +156,13 @@ func (c *Conn) CallImages(ctx context.Context, name string, args json.RawMessage
 	return connector.ToolAnswer{Text: out.Text, Images: out.Images, Views: out.Views}, err
 }
 
+func (c *Conn) CallJSON(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, bool, error) {
+	if c.cfg.Bridge == nil {
+		return nil, false, nil
+	}
+	return c.cfg.Bridge.CallJSON(ctx, name, args)
+}
+
 // Actions answers from memory, as Tools.
 func (c *Conn) Actions() []proto.Tool {
 	c.mu.Lock()
@@ -168,6 +178,10 @@ func (c *Conn) Describe(ctx context.Context, name string, args json.RawMessage) 
 // DescribeWithApproval calls actions.describe, optionally advertising approvalProtocol when the hub gate has a matching
 // guarded auto-confirm policy for this call. Any unnegotiated auto_confirm grant is dropped.
 func (c *Conn) DescribeWithApproval(ctx context.Context, name string, args json.RawMessage, approvalProtocol string) (connector.Action, string, *connector.AutoConfirmGrant, error) {
+	if c.cfg.Bridge != nil {
+		act, summary, err := c.cfg.Bridge.Describe(ctx, name, args)
+		return act, summary, nil, err
+	}
 	var out serve.DescribeResult
 	err := c.call(ctx, serve.MDescribe, serve.CallParams{
 		Name:             name,
@@ -200,6 +214,9 @@ func (c *Conn) DoRef(ctx context.Context, name string, args json.RawMessage) (co
 // DoWithApproval sends actions.do with optional guarded auto-confirm approval fields (approval_mode and approval_token),
 // preserving exact raw args JSON and a fresh hub-generated request_id.
 func (c *Conn) DoWithApproval(ctx context.Context, name string, args json.RawMessage, approval connector.AutoConfirmApproval) (connector.DoResult, error) {
+	if c.cfg.Bridge != nil {
+		return c.cfg.Bridge.DoRef(ctx, name, args)
+	}
 	if (approval.Mode == "") != (approval.Token == "") {
 		return connector.DoResult{}, errors.New("actions.do requires approval_mode and approval_token together")
 	}

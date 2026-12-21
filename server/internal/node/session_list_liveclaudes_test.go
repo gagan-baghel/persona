@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -17,7 +19,7 @@ import (
 // Claude transcripts and unhooked live panes, while still discovering BypassAvailable on live Claude panes.
 func TestSessionListScansLiveClaudesOnceAcrossOfflineAndLiveRows(t *testing.T) {
 	n := transcriptListNode(t, 20)
-	n.hooks = &hookTurns{}
+	n.hooks = newHookTurns()
 
 	liveBypassID := listID(101)
 	livePlainID := listID(102)
@@ -67,7 +69,7 @@ func TestSessionListScansLiveClaudesOnceAcrossOfflineAndLiveRows(t *testing.T) {
 
 func TestDecorateOfflineRowDoesNotScanLiveClaudes(t *testing.T) {
 	n, _ := listNode(t)
-	n.hooks = &hookTurns{}
+	n.hooks = newHookTurns()
 
 	before := n.liveClaudeScans.Load()
 	row := proto.Session{SessionID: listID(200), Agent: "claude", Status: proto.StatusOffline}

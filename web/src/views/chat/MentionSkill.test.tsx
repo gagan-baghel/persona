@@ -14,8 +14,8 @@ import { inlineReferences } from "../../lib/inline-message";
 import { parseUserText } from "../../lib/turns";
 import { onModelPicker } from "../../lib/model-switch";
 import { onPermissionPicker } from "../../lib/permissions-command";
-import { Composer, type Outgoing } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import type { ComposerCommand } from "../../lib/extension-prompts";
 import { changeComposerField, composerField, composerFieldText } from "./composer-test-field";
 

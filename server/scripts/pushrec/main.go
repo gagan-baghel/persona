@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/hubclient"
 	"github.com/nwverse/persona/server/internal/identity"
 )
 
@@ -158,7 +159,7 @@ func (c *cutShort) Error() string { return c.err.Error() }
 // Its errors never quote the request, which holds the token, or a malformed message.
 func capture(ctx context.Context, url, token string, out io.Writer) (n, size int, err error) {
 	conn, resp, err := websocket.Dial(ctx, url,
-		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+		&websocket.DialOptions{HTTPHeader: hubclient.Headers(token)})
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			return 0, 0, fmt.Errorf("the hub at %s refused the token (HTTP %d): hub.json's token is not the running hub's; restart the hub or fix hub.json", url, resp.StatusCode)

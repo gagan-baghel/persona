@@ -31,6 +31,11 @@ def _sha256_file(path):
     return hasher.hexdigest()
 
 
+def hub_headers(cfg):
+    return {'Authorization': 'Bearer ' + cfg['token'], 'X-Persona-Client': 'node-release/1',
+            'X-Persona-Client-Protocol': '2', 'X-Persona-Min-Hub-Protocol': '1'}
+
+
 def relay(root, target, action, params=None, timeout=50):
     cfg = json.loads((root / 'hub.json').read_text())
     port = cfg.get('listen', ':18660').rsplit(':', 1)[1]
@@ -40,7 +45,7 @@ def relay(root, target, action, params=None, timeout=50):
     request = urllib.request.Request(
         f'http://127.0.0.1:{port}/api/v1/machines/{mid}/node-update/{action}',
         method='POST', data=json.dumps(payload).encode(),
-        headers={'Authorization': 'Bearer ' + cfg['token'], 'Content-Type': 'application/json'})
+        headers={**hub_headers(cfg), 'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         parsed = json.load(response)
     if not isinstance(parsed, dict):
@@ -52,7 +57,7 @@ def machine_inventory(root):
     cfg = json.loads((root / 'hub.json').read_text())
     port = cfg.get('listen', ':18660').rsplit(':', 1)[1]
     request = urllib.request.Request(f'http://127.0.0.1:{port}/api/v1/machines',
-                                    headers={'Authorization': 'Bearer ' + cfg['token']})
+                                    headers=hub_headers(cfg))
     with urllib.request.urlopen(request, timeout=30) as response:
         parsed = json.load(response)
     if not isinstance(parsed, dict) or 'machines' not in parsed:

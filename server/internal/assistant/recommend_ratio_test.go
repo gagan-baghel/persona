@@ -177,7 +177,7 @@ func TestRecommendMachineCountsClaimsAndBalancesBatchWithinTwoX(t *testing.T) {
 			t.Fatalf("task %d: expected recommendation", i)
 		}
 		lim := s.limitsFor(ctx, got.ID, "dir-batch", "", s.admissionSettings(ctx))
-		lim.directionCap = 20
+		lim.DirectionCap = 20
 		rel, violation := s.claimIfAllowed(ctx, got.ID, "dir-batch", lim)
 		if violation != nil {
 			t.Fatalf("task %d on %s: unexpected violation %v", i, got.ID, violation)
@@ -235,8 +235,8 @@ func TestPlacementFallbackUsesLowestSlotRatio(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.s.sweepPendingPlacement(ctx)
-	waitFor(t, "fallback starts on linux-heavy", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 })
-	if starts := taskStartMachines(e.f.fakeHub); starts[0] != "linux-heavy" {
+	waitFor(t, "fallback starts on linux-heavy", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 })
+	if starts := taskStartMachines(e.f.Hub.(*fakeHub)); starts[0] != "linux-heavy" {
 		t.Fatalf("fallback picked %v, want [linux-heavy]", starts)
 	}
 }
@@ -326,13 +326,13 @@ func TestPlacementFallbackTryHubRespectsHubMinMemory(t *testing.T) {
 	e := newPlacementTestEnv(t)
 	const gib = int64(1024 * 1024 * 1024)
 
-	for i := range e.f.devices {
-		if e.f.devices[i].ID != "hub-1" {
-			e.f.devices[i].Online = false
-			e.f.devices[i].Reachable = false
+	for i := range e.f.Hub.(*fakeHub).devices {
+		if e.f.Hub.(*fakeHub).devices[i].ID != "hub-1" {
+			e.f.Hub.(*fakeHub).devices[i].Online = false
+			e.f.Hub.(*fakeHub).devices[i].Reachable = false
 		}
 	}
-	e.f.hello.Assistant.MachineID = "hub-1"
+	e.f.Hub.(*fakeHub).hello.Assistant.MachineID = "hub-1"
 	hubMin := int64(2684354560) // 2.5 GiB
 	e.s.admission.cached.HubMinMemoryBytes = &hubMin
 	e.d.samples["hub-1"] = admissionSample(0.2, 8*gib, 5*gib, 0) // 3.0 GiB free
@@ -354,8 +354,8 @@ func TestPlacementFallbackTryHubRespectsHubMinMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.s.sweepPendingPlacement(ctx)
-	waitFor(t, "tryHub fallback starts on hub-1", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 })
-	if starts := taskStartMachines(e.f.fakeHub); starts[0] != "hub-1" {
+	waitFor(t, "tryHub fallback starts on hub-1", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 })
+	if starts := taskStartMachines(e.f.Hub.(*fakeHub)); starts[0] != "hub-1" {
 		t.Fatalf("tryHub fallback picked %v, want [hub-1]", starts)
 	}
 }

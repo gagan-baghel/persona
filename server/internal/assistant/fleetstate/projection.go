@@ -1,7 +1,6 @@
 package fleetstate
 
 import (
-	"slices"
 	"time"
 
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
@@ -30,6 +29,20 @@ func AgentState(sess proto.Session, seenAt time.Time) string {
 		return proto.StateUnread
 	case proto.StatusIdle:
 		return proto.StateIdle
+	case proto.StatusInterrupted:
+		// Older clients infer the restart remedy from interrupted/unknown
+		// when the node supplies no state. Keep that wire pair alongside
+		// the computed restart view. Unknown still blocks maintenance.
+		if sess.State == proto.StateNeedsYou {
+			return proto.StateNeedsYou
+		}
+		if sess.Starting || sess.State == proto.StateWorking || todoruntime.BackgroundRunning(sess) {
+			return proto.StateWorking
+		}
+		if sess.State == proto.StateOffline {
+			return proto.StateOffline
+		}
+		return proto.StateUnknown
 	case proto.StatusOffline:
 		return proto.StateOffline
 	}
@@ -42,7 +55,7 @@ func SeenFinishedTurn(updated, seen time.Time) bool {
 }
 
 // BackgroundState is a session's state once its background work counts (#2228): a Claude whose turn ended while its
-// background commands, subagents, Monitors or workflows still run is working (with BackgroundWorking set), not plainly
+// non-daemon commands, subagents, Monitors or workflows still run is working (with BackgroundWorking set), not plainly
 // "Unread" or "Idle" — they wake it with their results and can block process recycling until they end. Needs-you stays
 // first; a stopped one (offline) has nothing running. Callers that gate on foreground turns (scheduled runs, turn
 // watchers, finished pushes) check Status or !BackgroundWorking so background tasks do not suppress them.
@@ -74,12 +87,19 @@ func StalledAfterTurn(sess proto.Session) bool {
 
 // BackgroundStalledShellOnly (#16418): all the background work left is background commands, and the node found them
 // stalled (Session.BackgroundStalledSince: no CPU and no output past its grace, or their shells gone). No subagent,
-// workflow or Monitor runs: a Monitor wakes the agent by itself, and those are work whatever its shells do.
+// workflow or non-daemon Monitor runs: a Monitor wakes the agent by itself, and those are work whatever its shells do.
 func BackgroundStalledShellOnly(sess proto.Session) bool {
-	if sess.BackgroundStalledSince == 0 || len(sess.Background) == 0 || BackgroundIsWork(sess) {
+	if sess.BackgroundStalledSince == 0 || BackgroundIsWork(sess) {
 		return false
 	}
-	return !slices.ContainsFunc(sess.Background, func(t proto.BackgroundTask) bool { return t.Kind != proto.BackgroundTaskKindShell })
+	stalled := false
+	for t := range sess.BlockingBackground() {
+		if t.Kind != proto.BackgroundTaskKindShell {
+			return false
+		}
+		stalled = true
+	}
+	return stalled
 }
 
 // StateWithBackground is BackgroundState, and whether the background work is all that makes it working
@@ -107,7 +127,10 @@ func BackgroundIsWork(sess proto.Session) bool {
 			return true
 		}
 	}
-	return slices.ContainsFunc(sess.Background, func(t proto.BackgroundTask) bool {
-		return t.Kind == proto.BackgroundTaskKindAgent || t.Kind == proto.BackgroundTaskKindWorkflow
-	})
+	for t := range sess.BlockingBackground() {
+		if t.Kind == proto.BackgroundTaskKindAgent || t.Kind == proto.BackgroundTaskKindWorkflow {
+			return true
+		}
+	}
+	return false
 }

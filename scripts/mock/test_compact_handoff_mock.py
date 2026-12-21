@@ -14,6 +14,7 @@ import unittest
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, build_opener
+import mock_process
 
 # The mock is on loopback: a proxy from the environment must not get in the way.
 urlopen = build_opener(ProxyHandler({})).open
@@ -49,12 +50,7 @@ class CompactHandoffMockTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def get(self, path):

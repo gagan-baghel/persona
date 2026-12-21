@@ -247,7 +247,7 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
  * worktree action words, and shared sticky group controls (PR #3222: 3,605 B over its main baseline), and 1,536 B for
  * when each session was last active (#4236 added 1,081 B to ja: the sidebar row's age at its end, the paged list's
  * Active within menu and its folded Earlier group, their words), and 512 B for a Persona chat's queue actions (#4342
- * added 312 B: views/chat/QueueStrip.tsx's own and relayed rows, the photos a take-back brings back, the Persona Send now
+ * added 312 B: views/shell/chat/QueueStrip.tsx's own and relayed rows, the photos a take-back brings back, the Persona Send now
  * words and the relayed line), and 1,536 B for the refusal fallback (#2528 added 1,115 B to ja: the refusal notice
  * line, the fallback card above the composer with its way back to the configured model, lib/model-fallback.ts and
  * lib/refusal-public.ts, their words), and 640 B for holding earlier feed cards off the newest page until their page
@@ -434,7 +434,7 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // #7375: Export Conversation… in a chat's ⋯ adds 77 B to ja, measured in one environment against main at 47973bbb81 (ja
 // 480,562 B to 480,639 B; en 476,871 B to 476,941 B, zh-Hans 477,851 B to 477,922 B): the menu item, its word and the
 // import of its dialog. Reading the conversation, the Markdown and the dialog's words are a chunk of their own
-// (views/chat/ExportDialog.tsx, lib/chat-export.ts). That main measured 17 B over the 480,545 B budget in this
+// (views/shell/chat/ExportDialog.tsx, lib/chat-export.ts). That main measured 17 B over the 480,545 B budget in this
 // environment before the change; the budget moves to what this change measured, 480,639 B.
 // #7418: the budget stays where #7375 left it and the first screen gives back about 8.5 KB in each language, so the
 // next changes have room again (measured in one environment against main at 85cfde464d: ja 480,639 B to 471,693 B;
@@ -511,7 +511,7 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // when that page is not there (lib/start-page.ts). Its setting is in the Settings chunk. Main's room is kept on top.
 // #9071 groups add 590 B in each language, measured in one environment against main 2b81cbc72, which has the start page
 // (ja 481,286 B to 481,876 B; en 478,168 B to 478,758 B, zh-Hans 478,981 B to 479,571 B): the sidebar draws each group of
-// pages as its own folding section (lib/sidebar-pages.ts arrangeSections, views/Sidebar.tsx PageGroup), and the
+// pages as its own folding section (lib/sidebar-pages.ts arrangeSections, views/shell/navigation/Sidebar.tsx PageGroup), and the
 // arrangement goes to and from the hub with the start page (lib/start-page.ts). The editor is in the Settings chunk.
 // Main's room is kept on top.
 // #9132: a finished reply's Sources row is a chunk of its own (views/chat/TurnSources.tsx with lib/turn-sources.ts and
@@ -626,15 +626,15 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // en 479,417 B to 480,159 B, zh-Hans 480,166 B to 480,922 B): toasts held only by a mouse pointer and a sheet's focused
 // field kept in view above the keyboard (ui/atoms.tsx), Back closing the search palette and the composer's overlays
 // (lib/back-close.ts), the header on a gone tab's and an ambiguous link's page (App.tsx), a waiting card's field kept
-// unfolded and in sight with Android's keyboard (lib/viewport.ts, views/chat/ChatView.tsx), and the classes behind the
+// unfolded and in sight with Android's keyboard (lib/viewport.ts, views/shell/chat/ChatView.tsx), and the classes behind the
 // keyboard-aware palette and dock, the attachment ✕'s corner reach and Overview's task-card overlay (styles.css).
 // Where the toasts sit on a phone is a chunk of its own (ui/toast-lift.tsx) a narrow screen loads after the shell.
 // Main had 221 B of room, so the budget is this ja size plus those 221 B.
 // Preserve the backend workspace branch ceiling.
 // #11511: phone fixes add 272 B in ja, measured in one environment against main bb39eb7e10 (ja 482,369 B to 482,641 B;
 // en 479,515 B to 479,787 B, zh-Hans 480,246 B to 480,518 B): Conversation tasks in ⋯ on a phone and the chat's pills'
-// touch targets, with the Loading earlier row drawn over the top padding (views/chat/ChatView.tsx), and the Agents
-// page's scroll kept on Back with its title row's and By to-do rows' touch boxes (views/Sidebar.tsx,
+// touch targets, with the Loading earlier row drawn over the top padding (views/shell/chat/ChatView.tsx), and the Agents
+// page's scroll kept on Back with its title row's and By to-do rows' touch boxes (views/shell/navigation/Sidebar.tsx,
 // views/SidebarTree.tsx). Main had 157 B of room, so the budget is this ja size plus those 157 B (482,798 B).
 // #10822: Colored sidebar icons, an Appearance choice off by default: the choice's store and the built-in pages' colors
 // (lib/sidebar-icons.ts), read where the sidebar draws its pages, and the style a colored icon takes. 172 B in each
@@ -673,12 +673,12 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // #11801: stable structural sidebar ordering adds 343 B in ja against main 0009fe34d6 (ja 483,664 B to 484,007 B;
 // en 480,757 B to 481,104 B, zh-Hans 481,491 B to 481,816 B). Keep main's 199 B of room above the new ja size.
 // #8236: a conversationless direction stays visible and opens only its actual outside Agent, while a targetless one is
-// a non-link (lib/direction-names.ts, lib/direction-tree.ts, views/Sidebar.tsx and views/SidebarRows.tsx). This adds
+// a non-link (lib/direction-names.ts, lib/direction-tree.ts, views/shell/navigation/Sidebar.tsx and views/shell/navigation/SidebarRows.tsx). This adds
 // 285 B in each language, measured in one environment against main c04291e493 after merging it (ja 484,098 B to
 // 484,383 B; en 481,251 B to 481,536 B, zh-Hans 481,974 B to 482,259 B). Main had 108 B of room, so the budget is
 // main's 484,206 B ceiling plus those 285 B.
 // #13846: the module host serves the chat slots, Settings categories and card renderers (core/ChatSlots.tsx, the
-// served fields and the hub flag rule in core/module-host.ts, their places in views/chat/ChatView.tsx, Composer.tsx and
+// served fields and the hub flag rule in core/module-host.ts, their places in views/shell/chat/ChatView.tsx, Composer.tsx and
 // Interactions.tsx). 799 B in ja, measured in one environment against main 7be9a71cc (ja 484,445 B to 485,244 B; en
 // 481,786 B to 482,585 B, zh-Hans 482,421 B to 483,220 B). Main had 46 B of room, so the budget is main's 484,491 B
 // ceiling plus those 799 B. The web half of #13431 takes voice's first-screen parts off with the move into a module.
@@ -753,7 +753,24 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // measured ja plus the standard 10 B room: 488,528 -> 488,583 (+55).
 // Accounting only; the counting rule/generator are unchanged and #18108
 // still owns first-screen reclamation.
-export const FIRST_SCREEN_BUDGET = 488_583;
+// 2026-12-17 paired measurement at the same baseline 704dde913 (Node 24.24.0,
+// after the last merge): clean main builds en 487,103 B, ja 489,190 B,
+// zh-Hans 487,858 B, already 607 B over 488,583 from upstream growth; the
+// internal card-review aggregation branch builds en 487,577 B, ja 489,660 B,
+// zh-Hans 488,344 B. Move the ceiling to the branch's measured ja plus the
+// standard 10 B room: 488,583 -> 489,670 (+1,087). Accounting only; the
+// counting rule/generator are unchanged and #18108 still owns reclamation.
+// 2026-12-18 Wave7-1b driver descriptor consumption layer (Refs #33387, Node
+// 24.20.0): BUILTIN_DRIVER_DESCRIPTORS, resolveDriver and resolveTakeover stay
+// off the first screen in lazy driver-descriptor.ts, while the slim first-screen
+// runtime store (driver-store.ts, ~423 B br) and B-cluster / brand descriptor
+// hooks bring the rebased branch to en 488,501 B, ja 490,599 B, zh-Hans 489,253 B.
+// Move the ceiling to measured ja + standard 10 B room: 489,670 -> 490,609 (+939).
+// Accounting only; #18108 still owns reclamation.
+// The 6C-2A shell relocation is import/path-only and carries no budget change;
+// resolving this conflict keeps main's 490_609. The merged tree (Node 24.20.0)
+// measures en 486,944 / ja 489,042 / zh-Hans 487,696, under this ceiling.
+export const FIRST_SCREEN_BUDGET = 490_609;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;
@@ -1009,23 +1026,19 @@ export function firstScreenOverBudget(bytes: [string, number][], budget = FIRST_
 // copy live strictly in intent-loaded AssistantPlanCard/PlanEdit and lazy assistant-tasks locales), while lazy chunk
 // updates shifted shared chunk hashes imported by idle chunks, measuring 46,415 B (normal) and 46,565 B (core-only);
 // 31 B of room on top of the measured 46,565 B.
-// And +426 B of Windows-hosted minify/gzip drift (#24868): at the identical source a51c291197 with Node v24.22.3 and
-// the same 4,720 transformed modules, the Linux build measures 46,463 B (133 B room, rc 0) and the ubuntu full-CI
-// build at the pre-#24853 commit 4bffca94ab measured 46,508 B, while the windows-latest desktop release run 47728108382
-// measures 46,991 B and fails the old 46,596 ceiling; 742 of 804 shared chunk base names carry different content
-// hashes across the two platforms, so the excess is platform output drift, not idle-tier growth (#24853's CardReplyNote
-// lives in the first-screen/intent chat closure and the Linux idle count did not rise). Raise to the measured Windows
-// maximum plus the standard 31 B room: 46,991 + 31 = 47,022.
-// And +43 B of recurring Windows chunk-hash gzip drift (#25001): between the
-// #24873 merge (583c20f) and the v0.11.0-beta.1 source fef5ada the idle closure
-// sources (Palette, the extensions ViewBody/ViewSections/ExtensionChart,
-// ImageViewer/ImageEditor, this file, vite.config, lazy-page) had zero commits
-// and no new idle sites, yet the windows-latest beta.1 run 47753890678 measures
-// 47,034 B and fails 47,022 by 12 B as shared chunk hashes shifted across the
-// ~37 intervening main commits. Raise to the measured Windows maximum plus the
-// standard 31 B room: 47,034 + 31 = 47,065. The repeated same-day Windows-only
-// trips are tracked for a platform-aware budget in #25001.
-export const IDLE_TIER_BUDGET = 47_065;
+// And +426 B (#24868), then +43 B (#25001), for what looked like Windows-only gzip drift: the windows-latest desktop
+// release runs measured 46,991 B and 47,034 B where Linux measured about 46,500 B, so the budget went to the Windows
+// figure plus 31 B, 47,022 and then 47,065. It was not drift: vite.config.ts `src()` named the chunk plan's roots with
+// backslashes on Windows, which module ids never match, so manualChunks did not form modules-standalone there (#25293,
+// fixed by #25311). No platform-aware budget is needed.
+// And +155 B (163 B of idle growth) for extension side panel pages (#29519): the idle Palette's Go to lists each `side_panel` page as "<title>
+// in side panel" and opens it beside the current page (panel kind `extension`, lib/panel.ts). Main 8a96db733 sends
+// 47,026 B at idle and the same tree with #29519 47,189 B, in one Linux environment. 31 B of room on top: 47,189 + 31 = 47,220.
+// Then -69 B once a Windows build confirmed #25311 (#25313): main cfde5bee48 sends 47,120 B at idle on Windows 11 and
+// on Linux, both with Node v24.11.1, first screen identical too (main c5fb8c922f: 47,099 B on both, core-only 47,032 /
+// 47,042 B). Since #25311 the windows-desktop-release and Linux release runs on the same commit differ by at most 15 B
+// either way. 31 B of room on top: 47,120 + 31 = 47,151.
+export const IDLE_TIER_BUDGET = 47_151;
 
 const gzip = promisify(gzipCompress);
 

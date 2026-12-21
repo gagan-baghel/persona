@@ -8,7 +8,7 @@ import { t } from "../../i18n";
 import { closePanel } from "../../lib/panel";
 import type { UsageAccount } from "../../lib/usage-windows";
 import { useEscapeClose } from "../../ui/overlay";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { UsageSettingsRow } from "./UsageSettingsRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

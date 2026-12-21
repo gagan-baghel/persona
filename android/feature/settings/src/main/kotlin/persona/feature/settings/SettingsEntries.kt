@@ -80,6 +80,8 @@ data class SettingsServices(
     val connectors: ConnectorsManagement? = null,
     /** Settings › Hub version (the hub's version and its updating itself) on the paired hub; null in demo mode. */
     val hubUpdates: HubUpdates? = null,
+    /** Settings › Hub › Sharing links (`GET`/`PUT /api/v1/sharing/site`) on the selected hub; null in demo mode. */
+    val sharingSite: SharingSiteApi? = null,
     /** Settings › Managers (the hub's roster of managers and their install codes) on the paired hub; null in demo mode. */
     val managers: HubManagers? = null,
     /** Settings › Connectors › Records sent as you on the paired hub; null in demo mode. */
@@ -127,10 +129,16 @@ data class SettingsServices(
     val readSettings: persona.core.contracts.api.HubPreferences? = null,
     /** Pure `/api/v1/assistant/capabilities` catalog API (per-manager scoped); null in demo or older call sites. */
     val capabilitiesCatalog: CapabilitiesCatalogApi? = null,
+    /** Per-manager `/api/v1/assistant/integrations` projection API; null in demo or older call sites. */
+    val integrationsProjection: IntegrationsProjectionApi? = null,
     /** Per-manager built-in module switches (`GET`/`PUT /api/v1/assistant/modules`); null in demo or older call sites. */
     val assistantModules: AssistantModulesApi? = null,
     /** The public layout of the selected Hub group, shared with chat. */
     val uiPlacements: persona.core.contracts.UIPlacementEditor? = null,
+    /** Whether any paired hub announces `pane_home_space` (gates the Put in terminal preference); null defaults to shown. */
+    val homeTerminalAvailable: kotlinx.coroutines.flow.Flow<Boolean>? = null,
+    /** Agent creation API for machine-scoped launcher model catalog reads (`/api/v1/machines/{id}/launchers/{name}/models`). */
+    val agentCreation: AgentCreationService? = null,
 )
 
 fun EntryProviderScope<NavKey>.settingsEntries(navigator: Navigator, services: SettingsServices? = null) {

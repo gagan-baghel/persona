@@ -8,6 +8,9 @@ from pathlib import Path
 
 from pr_watch_common import VerificationError, WatchError, bounded, checked, run, test_or_fix, verification_env
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 
 def command_with_prefix(command, arguments):
     if isinstance(command, str):
@@ -253,7 +256,7 @@ def persona_checks(worktree, pr, timeout, config):
     if focused is not None:
         commands.extend(focused)
     for lane in watcher_lanes(selected, names, focused is not None):
-        commands.append(("CI " + lane, ["bash", "scripts/ci/" + lane + ".sh"]))
+        commands.append(("CI " + lane, [host_bash.bash(), "scripts/ci/" + lane + ".sh"]))
     if focused is None:
         scanner = Path(__file__).resolve().parents[2] / "scripts/privacy_check.py"
         commands.append(("Exact-head privacy scan", ["python3", "-I", str(scanner),
@@ -310,10 +313,10 @@ def extension_checks(worktree, pr, timeout):
     names = checked(["git", "diff", "--name-only", "--no-renames", base + "..." + head], cwd=worktree).splitlines()
     modules = extension_modules(worktree, names)
     if modules is None:
-        return [("extension repository CI", ["bash", "scripts/ci.sh"])]
+        return [("extension repository CI", [host_bash.bash(), "scripts/ci.sh"])]
     if not modules:
         # Documentation-only changes still have repository-wide doc/layout gates.
-        return [("extension repository CI", ["bash", "scripts/ci.sh"])]
+        return [("extension repository CI", [host_bash.bash(), "scripts/ci.sh"])]
     commands = []
     for module in modules:
         commands.extend([
@@ -323,7 +326,7 @@ def extension_checks(worktree, pr, timeout):
         ])
         if module.startswith("extensions/"):
             identifier = module.split("/", 1)[1]
-            commands.append((identifier + " package", ["bash", "scripts/package.sh", identifier]))
+            commands.append((identifier + " package", [host_bash.bash(), "scripts/package.sh", identifier]))
             if Path(worktree, module, "requirements.txt").is_file():
                 commands.append((identifier + " Python tests",
                                  ["python3", "-I", "-B", "-m", "unittest", "discover", "-s", module + "/tests"]))

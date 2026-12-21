@@ -78,7 +78,7 @@ class RefusedAnswerShotsTest {
             rule.waitForIdle()
             val allow = rule.onNode(hasText("Allow") and hasClickAction())
             if (state) {
-                rule.onNodeWithText("The hub didn't take this answer: $reason").assertExists()
+                rule.onNodeWithText("The Persona server didn't take this answer: $reason").assertExists()
                 rule.onNodeWithText("Result unconfirmed").assertDoesNotExist()
                 allow.assertIsEnabled()
             } else {

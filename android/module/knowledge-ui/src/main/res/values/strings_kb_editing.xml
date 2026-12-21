@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Confirmed facts -->
+    <string name="knowledge_ui_confirmed_facts_title">Confirmed facts</string>
+    <string name="knowledge_ui_confirmed_facts_add">Add</string>
+    <string name="knowledge_ui_confirmed_facts_edit">Edit</string>
+    <string name="knowledge_ui_confirmed_facts_empty">No confirmed facts yet.</string>
+    <string name="knowledge_ui_confirmed_facts_hint">Your corrections are preserved when Persona updates this entry.</string>
+    <string name="knowledge_ui_confirmed_facts_edit_hint">Add facts you want Persona to keep. To clear them, remove all text and save.</string>
+    <string name="knowledge_ui_confirmed_facts_save_failed">Could not save your confirmed facts. Your draft is kept. Retry saving: %1$s</string>
+    <string name="knowledge_ui_confirmed_facts_retry_save">Retry saving</string>
+    <string name="knowledge_ui_confirmed_facts_refreshing">Saved. Loading the latest entry…</string>
+    <string name="knowledge_ui_confirmed_facts_refresh_failed">Your confirmed facts were saved, but the latest entry could not be loaded. Retry refreshing: %1$s</string>
+    <string name="knowledge_ui_confirmed_facts_retry_refresh">Retry refresh</string>
+    <string name="knowledge_ui_confirmed_facts_entry_changed">The loaded entry does not match this page. Return to the list and open the entry again.</string>
+
+    <!-- Relationships -->
+    <string name="knowledge_ui_rel_action">Remove relationship</string>
+    <string name="knowledge_ui_rel_title">Remove relationship?</string>
+    <string name="knowledge_ui_rel_remove">Remove</string>
+    <string name="knowledge_ui_rel_retry_remove">Retry removal</string>
+    <string name="knowledge_ui_rel_retry_read">Retry verification</string>
+    <string name="knowledge_ui_rel_close">Close</string>
+    <string name="knowledge_ui_rel_confirm">Remove the relationship between “%1$s” and “%2$s”?</string>
+    <string name="knowledge_ui_rel_keep">Both entries are kept, including their content and confirmed facts.</string>
+    <string name="knowledge_ui_rel_exclude_title">Only this relationship</string>
+    <string name="knowledge_ui_rel_exclude">Persona won’t link “%1$s” and “%2$s” again on its own. Other relationships keep updating automatically.</string>
+    <string name="knowledge_ui_rel_lock_option">Also stop automatic changes to both lists</string>
+    <string name="knowledge_ui_rel_lock">“%1$s”: protect the entire %2$s list from automatic changes.</string>
+    <string name="knowledge_ui_rel_lock_hint">This affects every relationship in these two lists. Automatic updates will no longer add or remove other relationships in them.</string>
+    <string name="knowledge_ui_rel_list_people">people</string>
+    <string name="knowledge_ui_rel_list_chats">chats</string>
+    <string name="knowledge_ui_rel_list_projects">projects</string>
+    <string name="knowledge_ui_rel_list_items">linked items</string>
+    <string name="knowledge_ui_rel_list_locked">Locked</string>
+    <string name="knowledge_ui_rel_removing">Removing relationship…</string>
+    <string name="knowledge_ui_rel_reading">Checking both entries…</string>
+    <string name="knowledge_ui_rel_success">Relationship removed and protection confirmed on both entries.</string>
+    <string name="knowledge_ui_rel_success_excluded">Relationship removed. Persona won’t add it back on its own.</string>
+    <string name="knowledge_ui_rel_accepted_read_error">The Persona server accepted the request, but verification failed: %1$s. Retry verification to check both entries without sending another removal.</string>
+    <string name="knowledge_ui_rel_rejected_read_error">The removal request failed: %1$s. Some changes may have been saved. Verification also failed: %2$s. Retry verification before trying removal again.</string>
+    <string name="knowledge_ui_rel_partial">The removal request failed: %1$s. The latest entries do not confirm complete removal and protection. Some changes may have been saved. Retry removal to finish the same correction.</string>
+    <string name="knowledge_ui_rel_unconfirmed">The Persona server answered, but both entries do not confirm removal and protection. This Persona server may need an update. Retry verification or close and check the Persona server’s version before trying again.</string>
+    <string name="knowledge_ui_rel_pending">The correction between “%1$s” and “%2$s” is unfinished. Review it to complete removal or verify the result.</string>
+    <string name="knowledge_ui_rel_review">Review correction</string>
+    <string name="knowledge_ui_rel_removed_title">Removed by you</string>
+    <string name="knowledge_ui_rel_removed_hint">Persona won’t link these again on its own. Allow one again to let Persona decide.</string>
+    <string name="knowledge_ui_rel_allow">Allow again</string>
+    <string name="knowledge_ui_rel_allow_label">Allow “%1$s” again</string>
+    <string name="knowledge_ui_rel_allow_failed">Couldn’t allow it again: %1$s</string>
+    <string name="knowledge_ui_rel_allow_unconfirmed">The Persona server answered, but “%1$s” is still kept out. This Persona server may need an update.</string>
+
+    <!-- Project lessons -->
+    <string name="knowledge_ui_lessons_title">Lessons from finished tasks</string>
+    <plurals name="knowledge_ui_lessons_show_all">
+        <item quantity="one">Show %1$d lesson</item>
+        <item quantity="other">Show all %1$d</item>
+    </plurals>
+    <string name="knowledge_ui_lessons_footer_on">Learned when tasks of this project were accepted after corrections. New Agents of this project get the most repeated ones before they start. Edit one that is wrong; a deleted one is not learned again.</string>
+    <string name="knowledge_ui_lessons_footer_off">Learning from finished tasks is off (Settings › Persona): no new lessons are learned, and new Agents don’t get these. Edit or delete them here.</string>
+    <string name="knowledge_ui_lessons_kind_repeated_mistake">A mistake that came back</string>
+    <string name="knowledge_ui_lessons_kind_missing_context">Background you had to add</string>
+    <string name="knowledge_ui_lessons_kind_wasted_step">A step that wasted time</string>
+    <string name="knowledge_ui_lessons_kind_improvement">A better way to work</string>
+    <string name="knowledge_ui_lessons_stale">Not seen lately</string>
+    <plurals name="knowledge_ui_lessons_seen">
+        <item quantity="one">Seen %1$d time</item>
+        <item quantity="other">Seen %1$d times</item>
+    </plurals>
+    <string name="knowledge_ui_lessons_last_seen">last %1$s</string>
+    <string name="knowledge_ui_lessons_from">From: %1$s</string>
+    <string name="knowledge_ui_lessons_untitled_task">a finished task</string>
+    <string name="knowledge_ui_lessons_edited">Edited by you</string>
+    <string name="knowledge_ui_lessons_edit">Edit</string>
+    <string name="knowledge_ui_lessons_delete">Delete</string>
+    <string name="knowledge_ui_lessons_edit_title">Edit lesson</string>
+    <string name="knowledge_ui_lessons_edit_hint">Say it the way you want new Agents of this project to read it.</string>
+    <string name="knowledge_ui_lessons_too_long">Keep it within %1$d characters.</string>
+    <string name="knowledge_ui_lessons_save_failed">Couldn’t save: %1$s</string>
+    <string name="knowledge_ui_lessons_delete_title">Delete this lesson?</string>
+    <string name="knowledge_ui_lessons_delete_body">New Agents of this project stop getting it, and Persona won’t learn it again.</string>
+    <string name="knowledge_ui_lessons_delete_failed">Couldn’t delete: %1$s</string>
+    <string name="knowledge_ui_lessons_changed_elsewhere">This lesson changed on another device. Here is the latest.</string>
+
+    <!-- Project tree -->
+    <string name="knowledge_ui_tree_title">Project tree</string>
+    <string name="knowledge_ui_tree_parent">Parent project</string>
+    <string name="knowledge_ui_tree_top_level">Top level (no parent)</string>
+    <string name="knowledge_ui_tree_change">Change</string>
+    <string name="knowledge_ui_tree_move_to">Move to…</string>
+    <string name="knowledge_ui_tree_rename">Rename</string>
+    <string name="knowledge_ui_tree_rename_title">Rename project</string>
+    <string name="knowledge_ui_tree_rename_placeholder">Project name</string>
+    <string name="knowledge_ui_tree_locked">Placed by you</string>
+    <string name="knowledge_ui_tree_deep_hint">%1$d levels deep. That works, but %2$d levels or fewer are easier to read.</string>
+    <string name="knowledge_ui_tree_why_self">This project itself</string>
+    <string name="knowledge_ui_tree_why_below">Already under this project</string>
+    <string name="knowledge_ui_tree_why_here">Already here</string>
+    <string name="knowledge_ui_tree_warn_deep">Will be %1$d levels deep (suggested: %2$d or fewer)</string>
+    <string name="knowledge_ui_tree_children">Sub-projects</string>
+    <string name="knowledge_ui_tree_move_out">Move out</string>
+    <string name="knowledge_ui_tree_no_children">No sub-projects yet.</string>
+    <string name="knowledge_ui_tree_moved_under">Moved “%1$s” under “%2$s”</string>
+    <string name="knowledge_ui_tree_moved_top">Moved “%1$s” to the top level</string>
+    <string name="knowledge_ui_tree_move_failed">Couldn’t move it: %1$s</string>
+    <string name="knowledge_ui_tree_undo">Undo</string>
+    <string name="knowledge_ui_tree_milestones">Milestones</string>
+    <string name="knowledge_ui_tree_add_milestone">Add milestone</string>
+    <string name="knowledge_ui_tree_edit_milestone">Edit milestone</string>
+    <string name="knowledge_ui_tree_no_milestones">No milestones yet. Add one to track a target date and acceptance.</string>
+    <string name="knowledge_ui_tree_ms_title">Title</string>
+    <string name="knowledge_ui_tree_ms_title_placeholder">Milestone title</string>
+    <string name="knowledge_ui_tree_ms_target">Target date</string>
+    <string name="knowledge_ui_tree_ms_target_unset">No target date</string>
+    <string name="knowledge_ui_tree_ms_target_clear">Clear date</string>
+    <string name="knowledge_ui_tree_ms_state">Acceptance</string>
+    <string name="knowledge_ui_tree_ms_state_open">Open</string>
+    <string name="knowledge_ui_tree_ms_state_accepted">Accepted</string>
+    <string name="knowledge_ui_tree_ms_state_not_accepted">Not accepted</string>
+    <string name="knowledge_ui_tree_milestone_added">Milestone added</string>
+    <string name="knowledge_ui_tree_milestone_saved">Milestone saved</string>
+    <string name="knowledge_ui_tree_milestone_removed">Milestone removed</string>
+    <string name="knowledge_ui_tree_remove">Remove</string>
+
+    <!-- Detail search matches -->
+    <string name="knowledge_ui_matches_title">Search “%1$s”</string>
+    <string name="knowledge_ui_matches_in_name">“%1$s” is in the name or details.</string>
+    <string name="knowledge_ui_matches_chat_day">Chat history · %1$s</string>
+    <string name="knowledge_ui_matches_source_minutes">Minutes</string>
+    <string name="knowledge_ui_matches_source_recap">Day recap</string>
+    <string name="knowledge_ui_matches_message_line">%1$s: %2$s</string>
+    <plurals name="knowledge_ui_matches_show_all">
+        <item quantity="one">Show %1$d match</item>
+        <item quantity="other">Show all %1$d matches</item>
+    </plurals>
+
+    <!-- Chat In Inbox -->
+    <string name="knowledge_ui_inbox_title">In Inbox</string>
+    <plurals name="knowledge_ui_inbox_done">
+        <item quantity="one">%1$d done</item>
+        <item quantity="other">%1$d done</item>
+    </plurals>
+    <string name="knowledge_ui_inbox_open_item">Open in Inbox: %1$s</string>
+    <string name="knowledge_ui_inbox_tier_action">Action</string>
+    <string name="knowledge_ui_inbox_tier_working">Working</string>
+    <string name="knowledge_ui_inbox_tier_fyi">FYI</string>
+    <string name="knowledge_ui_inbox_tier_noise">Noise</string>
+    <string name="knowledge_ui_cancel">Cancel</string>
+</resources>

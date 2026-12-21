@@ -125,11 +125,15 @@ matching staged binaries are kept byte-identical so installed files and publishe
 signing failure or a candidate that fails the installed designated requirement stops the replacement in staging. Moving from
 ad-hoc signing to a certificate may need one final grant in System Settings.
 
-Release-channel Hub self-updates on macOS also preserve verified certificate-backed signatures when the release provides them;
-when an official release ships ad-hoc Darwin binaries, the Hub signs the staged Darwin binaries (and staged `nodes/` packages)
-with `node-signing.json` before swapping, and refuses to silently downgrade an already certificate-signed installation to
-ad-hoc if `node-signing.json` is absent. Similarly, resident-node startup signing (`SignInstalled`) leaves an already verified
-certificate-backed signature intact, matching `signedStage`.
+On macOS, a release-channel Hub update checks each staged replacement against the installed program's
+certificate-backed designated requirement, including the Hub, companion programs and staged Darwin node packages.
+The Hub keeps verified release signatures intact. If a signed replacement fails the installed requirement, the
+update stops in staging and the current installation keeps running. For an intentional signing identity change,
+plan a manual migration and a new grant.
+
+For ad-hoc Darwin binaries, the Hub signs the staged files with `node-signing.json` and applies the same check
+before swapping. Without that setting it refuses to downgrade a certificate-signed installation to ad-hoc.
+Resident-node startup signing (`SignInstalled`) continues to preserve verified certificate-backed signatures.
 
 Non-Darwin cross-built packages retain their build signatures. Self-published release packaging on a Mac gives
 ad-hoc binaries a readable identifier; official release signing is described below.

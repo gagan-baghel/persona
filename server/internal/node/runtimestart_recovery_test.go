@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -74,8 +76,7 @@ func TestEngineRuntimeStartCarriesTheNamedSession(t *testing.T) {
 	}
 }
 
-// A row a runtime says Persona started stays so (Paseo knows by the label on its agent, also after the node restarts in
-// the middle of a start); the rest are not, and a daemon's never are: its sessions are another machine's or user's.
+// Launch ownership can come from the runtime or the Node's start record, never from a daemon or a scheduler hint.
 func TestRuntimeRowsSayWhichSessionsPersonaStarted(t *testing.T) {
 	n, _ := runtimeNode(t)
 	host := dialRuntime(t, n, paseoEngineHello())
@@ -90,6 +91,13 @@ func TestRuntimeRowsSayWhichSessionsPersonaStarted(t *testing.T) {
 	daemon := &runtimeConn{daemon: "dmn", hello: runtimeHello{Runtime: "dmn"}}
 	if rows := normalizeRuntimeSessions(daemon, []proto.Session{{SessionID: "dmn.s1", StartedByPersona: true}}); rows[0].StartedByPersona {
 		t.Fatal("a daemon's session said Persona started it")
+	}
+	agy, companion, _ := runtimeCompactFixture(t)
+	const id = "agy-11111111-2222-4333-8444-555555555553"
+	agy.state.put(id, sessionState{Launcher: "agy", Cwd: "/project"})
+	pushAgyRow(t, agy, companion, proto.Session{SessionID: id, Status: proto.StatusDone, Hierarchy: &proto.SessionHierarchy{ScheduledRun: true}})
+	if row := listed(t, agy)[id]; !row.StartedByPersona || row.Hierarchy == nil || !row.Hierarchy.ScheduledRun || row.AgentIntroduced() {
+		t.Fatal("Node must restore launch ownership and preserve scheduler evidence independently of agent origin")
 	}
 }
 

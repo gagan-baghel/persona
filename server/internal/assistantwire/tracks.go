@@ -4,14 +4,21 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // trackRoutes are the assistant's tracks and track kinds (#13472, docs/assistant/health.md "Tracks and kinds"): only
 // a full-access client (the user in the app) creates or changes either.
 var trackRoutes = []string{
+	"DELETE /api/v1/assistant/spaces/{slug}/supervisor",
+	"PUT /api/v1/assistant/spaces/{slug}/supervisor",
 	"GET /api/v1/assistant/tracks",
 	"POST /api/v1/assistant/tracks",
 	"PUT /api/v1/assistant/tracks/{slug}",
+	"GET /api/v1/assistant/tracks/{slug}/anchors",
+	"PUT /api/v1/assistant/tracks/{slug}/anchors/{id}",
+	"DELETE /api/v1/assistant/tracks/{slug}/anchors/{id}",
 	"GET /api/v1/assistant/track-kinds",
 	"POST /api/v1/assistant/track-kinds",
 	"PUT /api/v1/assistant/track-kinds/{slug}",
@@ -26,6 +33,9 @@ const TrackKindSchema = 1
 // TrackKindConfig is what a track of a kind does, each field one of the options the assistant defines (a new option is
 // a code change; a new combination of options is a new kind, config only). Nothing branches on a kind's name.
 type TrackKindConfig struct {
+	Domain       string   `json:"domain,omitempty"`
+	Projects     []string `json:"projects,omitempty"`
+	SpacePrivacy bool     `json:"space_privacy,omitempty"`
 	// Schema is the config's version (TrackKindSchema).
 	Schema int `json:"schema"`
 	// Template is the instructions the track's conversations get: "assistant" (the main chat's), "space" (a short
@@ -166,21 +176,42 @@ type TrackSidebar struct {
 	Icon  string `json:"icon,omitempty"`
 }
 
+type TrackSupervisorState string
+
+const TrackSupervisorActive TrackSupervisorState = "active"
+
+func (s TrackSupervisorState) Valid() bool { return s == TrackSupervisorActive }
+
+// TrackSupervisor is the current read-only assignment.
+type TrackSupervisor struct {
+	ConversationID wireids.ConversationID `json:"conversation_id"`
+	Name           string                 `json:"name"`
+	State          TrackSupervisorState   `json:"state"`
+}
+
+func ActiveTrackSupervisor(id, name string) *TrackSupervisor {
+	if id == "" {
+		return nil
+	}
+	return &TrackSupervisor{ConversationID: wireids.ConversationID(id), Name: name, State: TrackSupervisorActive}
+}
+
 // Track is one track as the user's apps see it: its kind and its effective config (the kind's, with what the track
 // sets).
 type Track struct {
-	Slug              string          `json:"slug"`
-	Kind              string          `json:"kind"`
-	Title             string          `json:"title"`
-	Icon              string          `json:"icon"`
-	Description       string          `json:"description"`
-	DefaultCategories []string        `json:"default_categories"`
-	Template          string          `json:"template"`
-	Config            TrackKindConfig `json:"config"`
-	Builtin           bool            `json:"builtin"`
-	Archived          bool            `json:"archived"`
-	Revision          int64           `json:"revision"`
-	DispatchEditable  bool            `json:"dispatch_editable,omitempty"`
+	Supervisor        *TrackSupervisor `json:"supervisor,omitempty"`
+	Slug              string           `json:"slug"`
+	Kind              string           `json:"kind"`
+	Title             string           `json:"title"`
+	Icon              string           `json:"icon"`
+	Description       string           `json:"description"`
+	DefaultCategories []string         `json:"default_categories"`
+	Template          string           `json:"template"`
+	Config            TrackKindConfig  `json:"config"`
+	Builtin           bool             `json:"builtin"`
+	Archived          bool             `json:"archived"`
+	Revision          int64            `json:"revision"`
+	DispatchEditable  bool             `json:"dispatch_editable,omitempty"`
 }
 
 // Tracks is GET /api/v1/assistant/tracks: every track, the built-in ones and archived ones included.

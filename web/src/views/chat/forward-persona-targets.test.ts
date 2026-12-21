@@ -131,4 +131,41 @@ describe("personaTargetGroups (#31269)", () => {
     expect(rest.map((s) => s.session_id)).toEqual(["dir-1"]);
     expect(groups.some((g) => g.id === NAV_CONVERSATION_PINNED_SECTION || g.id === "pinned" || g.id === "directions")).toBe(false);
   });
+
+  it("merges Directions and Pinned into a single Pinned group in orthogonal mode and places unpinned directions in Recent (#32533)", () => {
+    const conversations = [
+      chat("main", 0),
+      chat("dir-pinned", 40),
+      chat("dir-unpinned", 2),
+      chat("pin-plain", 90),
+      chat("r1", 1),
+    ];
+    const assistant: AssistantInfo = {
+      machine_id: "hub",
+      main: "main",
+      leaders: ["dir-pinned", "dir-unpinned"],
+      pinned_conversations: [
+        { conversation_id: "dir-pinned", machine_id: "hub" },
+        { conversation_id: "pin-plain", machine_id: "hub" },
+      ],
+      conversation_pins_supported: true,
+      conversation_pins_orthogonal: true,
+      conversations,
+    };
+    const order = personaChatOrder({
+      assistant,
+      conversations,
+      preview: groupPreview(assistant),
+      recentCount: 5,
+      mutes: EMPTY_MUTES,
+      alwaysOpen: true,
+      sections: DEFAULT_SIDEBAR_CONVERSATIONS,
+    });
+    const { groups, rest } = personaTargetGroups(order, DEFAULT_SIDEBAR_CONVERSATIONS);
+
+    expect(groups.map((g) => g.id)).toEqual(["pinned", "waiting", "recent"]);
+    expect(groups.find((g) => g.id === "pinned")?.sessions.map((s) => s.session_id)).toEqual(["dir-pinned", "pin-plain"]);
+    expect(groups.find((g) => g.id === "recent")?.sessions.map((s) => s.session_id)).toEqual(["r1", "dir-unpinned"]);
+    expect(rest).toEqual([]);
+  });
 });

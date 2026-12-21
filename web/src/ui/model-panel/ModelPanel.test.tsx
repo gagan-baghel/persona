@@ -157,6 +157,26 @@ const key = (el: Element, k: string, init: KeyboardEventInit = {}) =>
   });
 const flyout = () => document.body.querySelector<HTMLElement>("[data-model-flyout]");
 const search = () => document.body.querySelector<HTMLInputElement>("[data-model-panel] input")!;
+
+it("expands a cooling product and keeps the account and model reasons separate", async () => {
+  const model = { id: "gemini", name: "Gemini", efforts: [] };
+  const work = { id: "agy@work", name: "Work", engine: "agy", models: [model] };
+  const cooling = { ...work, id: "agy", unavailable: "Cooling", unavailableUntil: new Date(Date.now() + 60_000).toISOString(),
+    models: [{ ...model, unavailable: t("ui-modelpanel.quota_pending") }] };
+  await open({ providers: [claude(), cooling, work], state: { current: { provider: "agy", model: "gemini" }, recommended: [] } });
+  const parent = launcher("agy");
+  expect(parent.disabled).toBe(false);
+  act(() => parent.click());
+  expect(parent.getAttribute("aria-expanded")).toBe("false");
+  act(() => parent.click());
+  expect(parent.getAttribute("aria-expanded")).toBe("true");
+  const account = document.querySelector('[data-agy-account="agy"]')!;
+  expect(account.textContent).toContain("Cooling");
+  expect(account.textContent).toContain(t("ui-modelpanel.quota_pending"));
+  act(() => document.querySelector<HTMLButtonElement>('[data-agy-account="agy@work"]')!.click());
+  expect(rows().some(item => item.dataset.panelRow === "model:agy@work\ngemini" && !item.hasAttribute("aria-disabled"))).toBe(true);
+});
+
 function type(el: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   act(() => {
@@ -741,6 +761,18 @@ describe("launcher-first acceptance #10249", () => {
     act(() => launcher("account-4").click());
     expect(search().value).toBe("");
     expect(launcher("account-4").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps the gateway and reported owner visible in search results", async () => {
+    await open({ providers: [claude({ name: "Team gateway", typable: false, models: [
+      { id: "vendor/model-a", name: "Example", owner: "north", efforts: [] },
+      { id: "vendor/model-b", name: "Example", owner: "south", efforts: [] },
+    ] })] });
+    type(search(), "NORTH");
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("north");
+    expect(rows()[0].textContent).toContain("Team gateway");
+    expect(rows()[0].textContent).toContain("vendor/model-a");
   });
 
   it("search waits for unread launcher lists before claiming there are no matches", async () => {

@@ -12,6 +12,7 @@ vi.mock("../../lib/store", async (orig) => {
   const real = await orig<typeof import("../../lib/store")>();
   return {
     ...real,
+    getState: () => ({ ...real.getState(), sessions: world.sessions, machines: world.machines }),
     useStore: <T,>(sel: (s: ReturnType<typeof real.getState>) => T) =>
       real.useStore((s) => sel({ ...s, sessions: world.sessions, machines: world.machines } as ReturnType<typeof real.getState>)),
   };
@@ -79,6 +80,7 @@ beforeEach(() => {
       if (hub.start >= 400) return answer(hub.start, { error: "refused" });
       return answer(200, { session: { machine_id: "mac", session_id: "s-new", ...(hub.startTitle ? { title: hub.startTitle } : {}) } });
     }
+    if (path.startsWith("/api/v1/sessions?")) return answer(200, { sessions: world.sessions.mac });
     if (path.includes("/inbox?")) return answer(200, { items: [item()] });
     if (path.includes("/inbox/")) return answer(200, item());
     return answer(200, {});
@@ -162,6 +164,7 @@ describe("durable Inbox handoff feedback", () => {
     let refuse: ((response: Response) => void) | undefined;
     fetcher.mockImplementation((url, init) => {
       const path = String(url);
+      if (path.includes("handoff_conversations=all")) return Promise.resolve(answer(200, page));
       if (path.endsWith("/handoff/queue")) {
         posts++;
         const input = JSON.parse(String(init?.body));
@@ -180,6 +183,7 @@ describe("durable Inbox handoff feedback", () => {
     } } as unknown as InboxItem;
     const onClose = vi.fn(() => root.render(<HandOffToasts />));
     act(() => root.render(<><HandOffDialog item={item()} page={page} onClose={onClose} /><HandOffToasts /></>));
+    await flush();
     pick("Planning");
     const button = sendButton();
     await act(async () => { button.click(); button.click(); });

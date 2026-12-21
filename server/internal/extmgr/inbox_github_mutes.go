@@ -3,39 +3,58 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"strconv"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/githubwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// ---- GitHub's muted repositories ----
-//
-// GitHub's settings page (and older apps) keep muted repositories in its options ("muted_repos"). They are the
-// inbox's mutes of source github, tag repo (the manager's): listed in its options from there, set through them into
-// there, and the ones kept in its options before are moved over once (githubMutes, when the manager connects).
-
+// GitHub options project Inbox mutes for display. Only older clients replace the list.
 const githubMutedRepos = "muted_repos"
 
-// githubMutes moves the repositories GitHub's options still mute into the inbox's mutes and empties them there.
+type repoMuteChange struct {
+	Repo  string `json:"repo"`
+	Muted *bool  `json:"muted"`
+}
+
+// A settings row has the repository name, not an Inbox item or mute ID.
+// Resolve only that row, so edits to other repositories cannot be lost.
+func (h *Manager) changeGitHubMute(ctx context.Context, repo string, muted bool) error {
+	if muted {
+		if err := checkGitHubMute(repo); err != nil {
+			return invalidConnectorPreference{err}
+		}
+		return h.setGitHubMutes(ctx, []string{repo}, true)
+	}
+	inbox := builtinSources{h}
+	mutes, err := inbox.Mutes(ctx, "github")
+	if err != nil {
+		return err
+	}
+	for _, m := range mutes {
+		if m.Tag == connector.TagRepo && strings.EqualFold(m.Name, repo) {
+			return inbox.Unmute(ctx, m.ID)
+		}
+	}
+	return nil
+}
+
+func checkGitHubMute(repo string) error {
+	if !githubwire.ValidRepo(repo) {
+		return i18n.ErrEnglish("inbox-errors.muted_repository", i18n.Args{"repo": strconv.Quote(repo)})
+	}
+	return nil
+}
+
 func (h *Manager) githubMutes(ctx context.Context) {
 	if _, ok := connector.As[connector.Options](h.connectorOf("github")); !ok {
 		return
 	}
-	edit := func(before json.RawMessage) (json.RawMessage, error) {
-		var opts map[string]json.RawMessage
-		var repos []string
-		if json.Unmarshal(before, &opts) != nil || json.Unmarshal(opts[githubMutedRepos], &repos) != nil || len(repos) == 0 {
-			return nil, nil
-		}
-		params := assistantwire.InboxRepoMutes{Source: "github", Set: true, Add: true, Repos: repos}
-		if _, err := buswire.Call(ctx, assistantCaller(h.callAssistant), assistantwire.InboxRepoMutesMethod, params); err != nil {
-			return nil, err
-		}
-		opts[githubMutedRepos] = json.RawMessage(`[]`)
-		return json.Marshal(opts)
-	}
-	if err := h.changeConnectorSettings(ctx, "github", connectorPatch{editOptions: edit}); err != nil {
+	if err := h.changeConnectorSettings(ctx, "github", connectorPatch{migrateMutes: true}); err != nil {
 		h.logf("inbox: github's muted repositories: %v", err)
 	}
 }
@@ -62,33 +81,36 @@ func (h *Manager) withGitHubMutes(ctx context.Context, raw json.RawMessage) json
 	return out
 }
 
-// setGitHubMutes takes the muted repositories out of options GitHub's page sets: they become the inbox's mutes (the
-// ones not listed any more are unmuted). It returns the options without them. Options that do not list them (no
-// muted_repos, or null) leave the mutes as they are, the inbox's and those still in GitHub's options: only a list,
-// even an empty one, sets them.
-func (h *Manager) setGitHubMutes(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+// splitGitHubMutes separates a legacy replacement from the connector options without
+// touching Inbox. An empty list clears mutes. Omission and null preserve both Inbox
+// mutes and any connector entries still awaiting migration.
+func splitGitHubMutes(raw, before json.RawMessage) (json.RawMessage, []string, error) {
 	var opts map[string]json.RawMessage
-	if json.Unmarshal(raw, &opts) != nil {
-		return raw, nil // the connector says what is wrong
+	if json.Unmarshal(raw, &opts) != nil || opts == nil {
+		return raw, nil, nil
 	}
-	field, ok := opts[githubMutedRepos]
 	var repos []string
-	if !ok || json.Unmarshal(field, &repos) != nil || repos == nil {
-		delete(opts, githubMutedRepos)
-		if o, ok := connector.As[connector.Options](h.connectorOf("github")); ok {
-			var cur map[string]json.RawMessage
-			if json.Unmarshal(o.Options(), &cur) == nil && cur[githubMutedRepos] != nil {
-				opts[githubMutedRepos] = cur[githubMutedRepos] // not moved to the inbox yet
+	if json.Unmarshal(opts[githubMutedRepos], &repos) == nil && repos != nil {
+		for _, repo := range repos {
+			if err := checkGitHubMute(repo); err != nil {
+				return nil, nil, err
 			}
 		}
-		out, _ := json.Marshal(opts)
-		return out, nil
+		opts[githubMutedRepos] = json.RawMessage(`[]`)
+	} else {
+		repos = nil
+		delete(opts, githubMutedRepos)
+		var cur map[string]json.RawMessage
+		if json.Unmarshal(before, &cur) == nil && cur[githubMutedRepos] != nil {
+			opts[githubMutedRepos] = cur[githubMutedRepos]
+		}
 	}
-	params := assistantwire.InboxRepoMutes{Source: "github", Set: true, Repos: repos}
-	if _, err := buswire.Call(ctx, assistantCaller(h.callAssistant), assistantwire.InboxRepoMutesMethod, params); err != nil {
-		return nil, err
-	}
-	opts[githubMutedRepos] = json.RawMessage(`[]`)
 	out, _ := json.Marshal(opts)
-	return out, nil
+	return out, repos, nil
+}
+
+func (h *Manager) setGitHubMutes(ctx context.Context, repos []string, add bool) error {
+	params := assistantwire.InboxRepoMutes{Source: "github", Set: true, Add: add, Repos: repos}
+	_, err := buswire.Call(ctx, assistantCaller(h.callAssistant), assistantwire.InboxRepoMutesMethod, params)
+	return err
 }

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_integ_v2_conflict_title">已在别处修改</string>
+    <string name="settings_integ_v2_conflict_channel_body">此频道设置已在其他设备更新，本次修改尚未保存，你的草稿已保留。</string>
+    <string name="settings_integ_v2_conflict_extension_body">此扩展设置已在其他设备更新，本次修改尚未保存，你的草稿已保留。</string>
+    <string name="settings_integ_v2_conflict_latest_loaded">已加载最新设置，你的草稿仍保留。可将修改应用到最新版本，或放弃草稿改用最新设置。</string>
+    <string name="settings_integ_v2_conflict_reload_keep">重新加载并保留草稿</string>
+    <string name="settings_integ_v2_conflict_apply_mine">应用我的修改</string>
+    <string name="settings_integ_v2_conflict_use_latest">放弃草稿改用最新</string>
+    <string name="settings_integ_v2_conflict_draft_badge">已保留草稿</string>
+    <string name="settings_integ_v2_projection_degraded">部分集成来源暂时无法读取，请下拉刷新或重试。</string>
+    <string name="settings_integ_v2_projection_scope_error">无法确认这些集成所属的助手，请重试加载。</string>
+    <string name="settings_integ_v2_projection_load_failed">暂时无法加载集成列表。</string>
+    <string name="settings_integ_v2_state_available">可用</string>
+    <string name="settings_integ_v2_state_module_off">模块已关闭</string>
+    <string name="settings_integ_v2_state_needs_setup">待配置</string>
+    <string name="settings_integ_v2_state_disabled">已停用</string>
+    <string name="settings_integ_v2_state_read_only">只读</string>
+    <string name="settings_integ_v2_state_unavailable">不可用</string>
+    <string name="settings_integ_v2_reason_not_connected">未连接</string>
+    <string name="settings_integ_v2_reason_runtime_error">运行异常</string>
+    <string name="settings_integ_v2_reason_read_failed">状态读取失败</string>
+    <string name="settings_integ_v2_reason_managed_elsewhere">由外部配置管理</string>
+    <string name="settings_integ_v2_reason_rate_limited">触发速率限制</string>
+    <string name="settings_integ_v2_reason_incompatible">不兼容</string>
+    <string name="settings_integ_v2_reason_not_configured">尚未配置</string>
+    <string name="settings_integ_v2_reason_signed_out">未登录</string>
+    <string name="settings_integ_v2_reason_no_permission">缺少权限</string>
+    <string name="settings_integ_v2_sub_alert_summary">%1$d 项订阅异常 · %2$s</string>
+    <string name="settings_integ_v2_sub_alert_count">%1$d 项订阅异常</string>
+    <string name="settings_integ_v2_rel_ambiguous_owner">存在多个归属集成</string>
+    <string name="settings_integ_v2_rel_owner_missing">所属集成缺失</string>
+    <string name="settings_integ_v2_rel_owner_unavailable">所属集成不可用</string>
+    <string name="settings_integ_v2_rel_owner_conflict">集成归属存在冲突</string>
+    <string name="settings_integ_v2_channel_applied">已将修改应用到最新设置</string>
+    <string name="settings_integ_v2_channel_discarded">已加载最新频道设置</string>
+    <string name="settings_integ_v2_extension_discarded">已加载最新扩展设置</string>
+</resources>

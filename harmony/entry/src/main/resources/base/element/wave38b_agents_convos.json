@@ -48,6 +48,21 @@
     { "name": "phone_chat_pin_role_conflict", "value": "This chat can't be pinned right now." },
     { "name": "phone_chat_pin_archived", "value": "Unarchive this chat before pinning it." },
     { "name": "phone_chat_not_a_direction", "value": "This chat is no longer a direction." },
-    { "name": "phone_chat_pins_unavailable", "value": "Update the hub to pin ordinary chats." }
+    { "name": "phone_chat_pins_unavailable", "value": "Update the hub to pin ordinary chats." },
+    { "name": "phone_all_chats_directions_only", "value": "Directions" },
+    { "name": "phone_chat_direction_settings", "value": "Direction…" },
+    { "name": "phone_chat_direction_title", "value": "Direction" },
+    { "name": "phone_chat_direction_standalone", "value": "Standalone chat" },
+    { "name": "phone_chat_direction_standalone_desc", "value": "Keep this chat on its own, neither a direction nor filed under one." },
+    { "name": "phone_chat_direction_file_under", "value": "File under a direction" },
+    { "name": "phone_chat_direction_file_under_desc", "value": "Organizes this chat under an existing direction and prevents auto-archiving." },
+    { "name": "phone_chat_direction_search", "value": "Filter directions" },
+    { "name": "phone_chat_direction_promote", "value": "Standalone direction" },
+    { "name": "phone_chat_direction_promote_desc", "value": "Promote this chat to supervise its own tasks and filed sessions." },
+    { "name": "phone_chat_direction_promote_confirm", "value": "As a direction, this chat tracks its own tasks and defaults to pinned. You can unpin it anytime without ending the direction." },
+    { "name": "phone_chat_direction_active_title", "value": "Active direction" },
+    { "name": "phone_chat_direction_active_desc", "value": "Supervises its own tasks and filed sessions. Pinning or unpinning never affects this direction." },
+    { "name": "phone_chat_direction_end_confirm", "value": "This chat stops being a direction. Open tasks will try to return to the main chat's supervision; nothing is closed or deleted, and its current pin state stays unchanged." },
+    { "name": "phone_chat_direction_none_available", "value": "No active directions" }
   ]
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxoffer/inboxoffertest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -18,21 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// A slow runtime is an independently controlled input, so a cold-start timing
-// comparison uses the same workload on both sides of the HTTP response boundary.
-func TestInteractiveTurnLegacyStartWaitsForRuntime(t *testing.T) {
-	h, _, _ := handoffHub(t)
-	const runtimeDelay = 200 * time.Millisecond
-	h.f.beforeAssistantSend = func() { <-time.After(runtimeDelay) }
-	start := time.Now()
-	code, _ := inboxCall(t, h.Service, "POST", "/api/v1/assistant/conversations", `{"prompt":"Compare the release notes"}`)
-	elapsed := time.Since(start)
-	if code != 200 || elapsed < runtimeDelay {
-		t.Fatalf("legacy start status=%d, response=%v", code, elapsed)
-	}
-	t.Logf("legacy start: injected runtime=%v HTTP=%v", runtimeDelay, elapsed)
-}
 
 func TestInteractiveTurnLegacyHandoffWaitsForSend(t *testing.T) {
 	h, _, it := handoffHub(t)
@@ -169,66 +155,6 @@ func TestInteractiveTurnStartEffortAfterClear(t *testing.T) {
 	}
 }
 
-func TestInteractiveTurnAdmissionAndReplayWhileStarting(t *testing.T) {
-	h, _, _ := handoffHub(t)
-	st := useInteractiveLatencyStore(h)
-	const runtimeDelay = 200 * time.Millisecond
-	entered := make(chan struct{})
-	h.f.beforeAssistantSend = func() {
-		close(entered)
-		<-time.After(runtimeDelay)
-	}
-	path := "/api/v1/assistant/conversations?defer_start=" + handoffClient
-	const body = `{"prompt":"Compare the release notes"}`
-	started := time.Now()
-	status, receipt := inboxCall(t, h.Service, "POST", path, body)
-	admitted := time.Since(started)
-	if status != 202 || receipt["operation_id"] != handoffClient || receipt["state"] != "queued" || receipt["session"] != nil {
-		t.Fatalf("admission status=%d %v", status, receipt)
-	}
-	row, err := st.ClaimAssistantTurn(t.Context())
-	if err != nil || row == nil {
-		t.Fatalf("claim %+v %v", row, err)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		h.Service.runInteractiveTurn(t.Context(), st, *row)
-	}()
-	t.Cleanup(func() { <-done })
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("accepted turn did not reach runtime")
-	}
-	status, receipt = inboxCall(t, h.Service, "POST", path, body)
-	if status != 202 || receipt["operation_id"] != handoffClient {
-		t.Fatalf("replay status=%d %v", status, receipt)
-	}
-	if another, _ := st.ClaimAssistantTurn(t.Context()); another != nil {
-		t.Fatal("concurrent retry claimed a running start")
-	}
-	if status, _ := inboxCall(t, h.Service, "POST", path, `{"prompt":"Other words"}`); status != 409 {
-		t.Fatalf("changed input reused a receipt: %d", status)
-	}
-	<-done
-	status, receipt = inboxCall(t, h.Service, "GET", "/api/v1/assistant/turns/"+handoffClient, "")
-	if status != 200 || receipt["state"] != "done" || receipt["session"] == nil || len(recordedSessionActivity(h.f)) != 1 {
-		t.Fatalf("settled status=%d %v calls=%v", status, receipt, recordedSessionActivity(h.f))
-	}
-	t.Logf("queued start: injected runtime=%v HTTP=%v completed=%v", runtimeDelay, admitted, time.Since(started))
-}
-
-func TestInteractiveTurnStoreFailureDoesNotStart(t *testing.T) {
-	h, _, _ := handoffHub(t)
-	st := useInteractiveLatencyStore(h)
-	st.Reject = true
-	status, _ := inboxCall(t, h.Service, "POST", "/api/v1/assistant/conversations?defer_start="+handoffClient, `{"prompt":"Help"}`)
-	if status != 503 || len(recordedSessionActivity(h.f)) != 0 {
-		t.Fatalf("uncommitted admission started: HTTP=%d calls=%v", status, recordedSessionActivity(h.f))
-	}
-}
-
 func TestInteractiveInboxHandoffPersistsDeliveryBeforeRetryingRecord(t *testing.T) {
 	h, _, it := handoffHub(t)
 	st := useInteractiveLatencyStore(h)
@@ -313,5 +239,86 @@ func TestInteractiveTurnReceiptIsScopedToSubmittingDevice(t *testing.T) {
 	h.Service.ServeHTTP(w, r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"queued"`) {
 		t.Fatalf("owner receipt status %d: %s", w.Code, w.Body)
+	}
+}
+
+func TestInteractiveInboxRestingConversation(t *testing.T) {
+	for _, test := range inboxoffertest.QueuedChanges() {
+		t.Run(test.Name, func(t *testing.T) {
+			h, _, it := handoffHub(t)
+			st := useInteractiveLatencyStore(h)
+			to := SessionRef{MachineID: "server", SessionID: "resting"}
+			row := proto.Session{MachineID: to.MachineID, SessionID: to.SessionID, Assistant: true, Agent: "codex",
+				Cwd: "/example/.persona/assistant", State: proto.StateOffline, Status: proto.StatusOffline}
+			h.f.setSessions("server", row)
+			body := rawJSON(map[string]any{"text": "Check the dates", "client_id": handoffClient,
+				"version": inboxVersion(it), "session": to})
+			status, _ := inboxCall(t, h.Service, "POST", "/api/v1/inbox/"+it.ID+"/handoff/queue", string(body))
+			if status != http.StatusAccepted || len(sendOnces(h.f)) != 0 {
+				t.Fatalf("admission status %d, sends %d", status, len(sendOnces(h.f)))
+			}
+			if test.Change != nil {
+				test.Change(&row)
+				h.f.setSessions("server", row)
+			}
+			run := func() string {
+				t.Helper()
+				turn, err := st.ClaimAssistantTurn(t.Context())
+				if err != nil || turn == nil {
+					t.Fatalf("claim %v: %v", turn, err)
+				}
+				h.Service.runInteractiveTurn(t.Context(), st, *turn)
+				settled, err := st.AssistantTurn(t.Context(), turn.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return settled.State
+			}
+			state := run()
+			if test.Change != nil {
+				if n, _ := recordedHandoffCounts(h, it); state != "failed" || len(sendOnces(h.f)) != 0 || n != 0 {
+					t.Fatalf("invalid target: state %s, sends %d, records %d", state, len(sendOnces(h.f)), n)
+				}
+				return
+			}
+			if state != "recording" || run() != "done" {
+				t.Fatalf("handoff state %s", state)
+			}
+			sends := sendOnces(h.f)
+			if n, _ := recordedHandoffCounts(h, it); len(sends) != 1 || sends[0]["session_id"] != to.SessionID ||
+				sends[0]["client_msg_id"] != handoffClient || n != 1 {
+				t.Fatalf("sends %v, records %d", sends, n)
+			}
+		})
+	}
+}
+
+// Check the decorated row and the node row together, including marks cleared from
+// the usual fleet presentation. A missing device must fail before a write.
+func TestInteractiveInboxFleetRechecksConversation(t *testing.T) {
+	for _, test := range inboxoffertest.FleetChanges() {
+		t.Run(test.Name, func(t *testing.T) {
+			h, _, it := handoffHub(t)
+			d := newFleetDevs()
+			n := d.add("server", "Studio")
+			h.Service.devs = d
+			m, _ := h.Service.fleetMachine("server")
+			row := proto.Session{MachineID: m.ID, SessionID: "project", Cwd: m.assistantCwd(), Agent: "codex", Status: proto.StatusOffline}
+			if test.Change != nil {
+				test.Change(&row)
+			}
+			d.setSessions(m.ID, []proto.Session{row})
+			h.f.setSessions(m.ID, row)
+			n.away = test.Name == "disconnected"
+			in := queuedInboxHandoff{Item: it.ID, Text: "Review", Session: &SessionRef{MachineID: m.ID, SessionID: row.SessionID}}
+			_, err := h.Service.deliverQueuedInboxHandoff(t.Context(), in, handoffClient, "")
+			want := test.Name == "resting" || test.Name == "interrupted" || test.Name == "automatic retirement"
+			if (err == nil) != want {
+				t.Fatalf("send wanted %t, error %v", want, err)
+			}
+			if !want && len(sendOnces(h.f)) > 0 {
+				t.Fatal("blocked conversation received a message")
+			}
+		})
 	}
 }

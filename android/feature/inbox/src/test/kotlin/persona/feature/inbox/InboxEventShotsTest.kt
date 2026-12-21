@@ -152,7 +152,7 @@ class InboxEventShotsTest {
             style = s; dark = d; shown = id; run++
             rule.waitForIdle()
             rule.onNodeWithText("看原文").assertExists()
-            if (name == "waiting") rule.onNodeWithText("处理链条").performClick()
+            if (name == "waiting") rule.onNodeWithText("处理时间线").performClick()
             capture("inbox-event-$name-${s.name.lowercase()}-${mode(d)}")
         }
     }

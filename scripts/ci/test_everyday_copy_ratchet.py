@@ -196,26 +196,26 @@ class RatchetTests(unittest.TestCase):
     def test_update_lowers_and_refuses_to_raise_or_add(self):
         root = tree({WEB: "export const Demo = () => <p>herdr</p>;"}, {WEB: 2, "web/src/Gone.tsx": 1})
         self.assertEqual(self.run_main(root, "--update")[0], 0)
-        self.assertEqual(json.loads((root / ratchet.BASELINE_REL).read_text()), {WEB: 1})
-        (root / "web/src/New.tsx").write_text("window.confirm('x');")
+        self.assertEqual(json.loads((root / ratchet.BASELINE_REL).read_text(encoding="utf-8")), {WEB: 1})
+        (root / "web/src/New.tsx").write_text("window.confirm('x');", encoding="utf-8")
         code, _, err = self.run_main(root, "--update")
         self.assertEqual(code, 1)
         self.assertIn("refusing to raise web/src/New.tsx", err)
-        self.assertEqual(json.loads((root / ratchet.BASELINE_REL).read_text()), {WEB: 1})
+        self.assertEqual(json.loads((root / ratchet.BASELINE_REL).read_text(encoding="utf-8")), {WEB: 1})
 
     def test_a_broken_or_missing_baseline_is_not_invented(self):
         root = tree({}, None)
         self.assertIn("baseline missing", ratchet.check(root, env={})[0])
         (root / ratchet.BASELINE_REL).parent.mkdir(parents=True, exist_ok=True)
-        (root / ratchet.BASELINE_REL).write_text("[]")
+        (root / ratchet.BASELINE_REL).write_text("[]", encoding="utf-8")
         self.assertEqual(self.run_main(root)[0], 2)
-        (root / ratchet.BASELINE_REL).write_text(json.dumps({ratchet.ALLOWLIST.copy().pop(): 1}))
+        (root / ratchet.BASELINE_REL).write_text(json.dumps({ratchet.ALLOWLIST.copy().pop(): 1}), encoding="utf-8")
         self.assertEqual(self.run_main(root)[0], 2)
 
     def test_a_changed_file_cannot_refill_room_below_its_baseline_with_a_base(self):
         root = tree({WEB: "export const Demo = () => <p>herdr</p>;"}, {WEB: 2})
         def git(*args):
-            return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
+            return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, encoding="utf-8").stdout.strip()
         git("init", "-q", "-b", "main")
         git("config", "user.email", "t@example.com")
         git("config", "user.name", "t")
@@ -223,7 +223,7 @@ class RatchetTests(unittest.TestCase):
         git("commit", "-q", "-m", "main")
         git("update-ref", "refs/remotes/origin/main", "HEAD")
         git("checkout", "-q", "-b", "change")
-        (root / WEB).write_text("export const Demo = () => <p>herdr Orca</p>;")
+        (root / WEB).write_text("export const Demo = () => <p>herdr Orca</p>;", encoding="utf-8")
         self.assertEqual(ratchet.check(root, env={}), [])  # the baseline alone still has room
         found = ratchet.check(root, base="origin/main", env={})
         self.assertEqual(len(found), 1)
@@ -232,7 +232,7 @@ class RatchetTests(unittest.TestCase):
     def test_manually_added_or_raised_baseline_entries_are_rejected_with_a_base(self):
         root = tree({WEB: "export const Demo = () => <p>plain</p>;"}, {})
         def git(*args):
-            return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
+            return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, encoding="utf-8").stdout.strip()
         git("init", "-q", "-b", "main")
         git("config", "user.email", "t@example.com")
         git("config", "user.name", "t")
@@ -240,8 +240,8 @@ class RatchetTests(unittest.TestCase):
         git("commit", "-q", "-m", "main")
         git("update-ref", "refs/remotes/origin/main", "HEAD")
         git("checkout", "-q", "-b", "change")
-        (root / WEB).write_text("export const Demo = () => <p>herdr</p>;")
-        (root / ratchet.BASELINE_REL).write_text(ratchet.render({WEB: 1}))
+        (root / WEB).write_text("export const Demo = () => <p>herdr</p>;", encoding="utf-8")
+        (root / ratchet.BASELINE_REL).write_text(ratchet.render({WEB: 1}), encoding="utf-8")
         self.assertEqual(ratchet.check(root, env={}), [])  # the new allowance hides the violation without a base
         label = git("rev-parse", "origin/main")[:12]
         self.assertEqual(ratchet.check(root, base="origin/main", env={}),

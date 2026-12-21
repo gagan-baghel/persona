@@ -36,5 +36,25 @@
     <string name="settings_feishu_bot_secret_filled">Filled in; tap Verify and save</string>
     <string name="settings_feishu_bot_unpairs">Saving another App ID ends the pairing; pair again on the bot\'s channel page.</string>
     <string name="settings_feishu_bot_step_sync_permissions">For knowledge sync, also approve these user scopes: offline_access, search:message, space:document:retrieve, drive:file:download, drive:drive.metadata:readonly, docx:document:readonly, docs:document.content:read, sheets:spreadsheet:read, base:table:read, base:record:retrieve, wiki:node:read, wiki:node:retrieve, wiki:space:retrieve, minutes:minutes.basic:read, minutes:minutes.transcript:export, search:docs:read, minutes:minutes.search:read, im:chat:read, im:chat.members:read, im:message:readonly, im:message.group_msg:get_as_user, im:message.p2p_msg:get_as_user, contact:user.base:readonly, contact:contact.base:readonly. Publish the permissions, get admin approval if required, then authorize again to add missing permissions. Sender-name repair retries automatically after authorization.</string>
+    <string name="settings_feishu_bot_token_source">Token source</string>
+    <string name="settings_feishu_bot_token_source_secret" translatable="false">App Secret</string>
+    <string name="settings_feishu_bot_token_source_extension">From an extension</string>
+    <string name="settings_feishu_bot_token_source_no_provider">To get this app\'s tokens from an extension instead of an App Secret, first install an extension that supplies Lark tokens.</string>
+    <string name="settings_feishu_bot_token_provider">Extension</string>
+    <string name="settings_feishu_bot_token_status">Last check</string>
+    <string name="settings_feishu_bot_token_status_ok">Worked %1$s</string>
+    <string name="settings_feishu_bot_token_status_failed">Failed %1$s</string>
+    <string name="settings_feishu_bot_token_status_none">Not checked yet</string>
+    <string name="settings_feishu_bot_token_test_switch">Test and switch</string>
+    <string name="settings_feishu_bot_token_test_again">Test again</string>
+    <string name="settings_feishu_bot_token_test_failed_with">Couldn\'t get a token from the extension: %1$s</string>
+    <string name="settings_feishu_bot_token_test_ok">The extension still works</string>
+    <string name="settings_feishu_bot_token_switched">Tokens now come from %1$s</string>
+    <string name="settings_feishu_bot_token_extension_note">Persona asks the extension for one token and checks the bot with it. Only if both work does it switch, and then it deletes the saved App Secret.</string>
+    <string name="settings_feishu_bot_token_config_secret_ignored">The Persona server\'s configuration still holds an App Secret for this app. It isn\'t used while tokens come from an extension, so you can remove it.</string>
+    <string name="settings_feishu_bot_token_back_to_secret">Enter the App Secret to switch back. The extension will no longer be asked for tokens.</string>
+    <string name="settings_feishu_bot_token_extension_secret_note">Tokens come from the extension, so no App Secret is stored on the Persona server.</string>
+    <string name="settings_feishu_bot_token_app_locked">While tokens come from an extension, the App ID and platform stay as they are. To use another app, switch back to its App Secret first.</string>
+    <string name="settings_feishu_bot_token_switch_unpairs">This is a different app from the one the bot uses now. Switching moves the bot to it and ends the current pairing.</string>
     <string name="settings_mail_module_off">Mail is turned off on the hub machine, so accounts can\'t be added or changed here. Mail already in your Inbox stays.</string>
 </resources>

@@ -13,7 +13,7 @@ import { registerModule, resetModulesForTest } from "../../core/module-host";
 import { setModuleSwitchedOff } from "../../core/module-switch";
 import { Markdown } from "../../ui/Markdown";
 import { forgetMarkdown } from "../../ui/markdown-cache";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { ReadOnlyChatView } from "../chat/ReadOnlyChatView";
 import { resetStalePullsForTests } from "../chat/useTranscript";
 import { FileView } from "../session/files/FileView";

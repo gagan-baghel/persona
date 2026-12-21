@@ -2,14 +2,13 @@ package entitylinks
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/entitylinks/entitylinkstest"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -19,11 +18,9 @@ import (
 type readerKey struct{}
 
 // fakeHost is the component's Host in its tests: the platform's fake (the store, the sessions each computer lists and
-// the routes the component serves), the models' lock, the sessions the reading extension is not shown, and whether a
-// request may write.
+// the routes the component serves), the sessions the reading extension is not shown, and whether a request may write.
 type fakeHost struct {
 	*platformtest.FakeBase
-	models   *models.Component
 	hidden   map[string]bool // session ids HidesSession hides
 	readOnly bool            // TodoWriter refuses every request
 	asked    []string        // the session ids HidesSession was asked about, "!" before one asked outside the reader's context
@@ -42,27 +39,28 @@ func (h *fakeHost) HidesSession(ctx context.Context, c proto.Session) bool {
 	return h.hidden[c.SessionID]
 }
 
-func (h *fakeHost) Models() *models.Component { return h.models }
-
 func (h *fakeHost) TodoWriter(*http.Request) bool { return !h.readOnly }
 
 // newFake is the component on a fake Host, with its routes served there.
 func newFake(t *testing.T) (*Component, *fakeHost) {
 	t.Helper()
-	h := &fakeHost{FakeBase: platformtest.NewBase(t), models: models.New(nil), hidden: map[string]bool{}}
+	h := &fakeHost{FakeBase: platformtest.NewBase(t), hidden: map[string]bool{}}
 	c := New(h)
 	c.Routes()
 	return c, h
 }
 
-// serve is r answered by the routes the component served on h, as the hub relays it.
-func (h *fakeHost) serve(r *http.Request) *httptest.ResponseRecorder {
+func (h *fakeHost) routes() http.Handler {
 	mux := http.NewServeMux()
 	for _, p := range h.Patterns() {
 		mux.HandleFunc(p, h.Route(p))
 	}
+	return mux
+}
+
+func (h *fakeHost) serve(r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, r)
+	h.routes().ServeHTTP(w, r)
 	return w
 }
 
@@ -126,63 +124,18 @@ func TestEntityWritesNeedAWriter(t *testing.T) {
 // full device reads all of it and asks nothing.
 func TestEntityReadsLeaveOutTheSessionsTheHostHides(t *testing.T) {
 	_, h := newFake(t)
-	h.SetSessions("box", proto.Session{MachineID: "box", SessionID: "open"}, proto.Session{MachineID: "box", SessionID: "secret"})
-	h.hidden["secret"] = true
-	for id, body := range map[string]string{
-		"rfc":    `{"kind":"doc","title":"RFC"}`,
-		"budget": `{"kind":"doc","title":"Budget"}`,
-		"loose":  `{"kind":"note","title":"Loose note"}`,
-	} {
-		if w := request(h, http.MethodPut, "/api/v1/entities/resources/"+id, body); w.Code != http.StatusOK {
-			t.Fatalf("PUT resource %s: %d %s", id, w.Code, w.Body.String())
-		}
-	}
-	for id, body := range map[string]string{
-		"l-open":   `{"from":"session:box/open","to":"resource:rfc","relation":"references"}`,
-		"l-secret": `{"from":"session:box/secret","to":"resource:budget","relation":"produced"}`,
-		"l-gone":   `{"from":"session:box/open","to":"session:box/unlisted","relation":"parent"}`,
-		"l-ext":    `{"from":"ext:board/card","to":"resource:rfc","relation":"relates"}`,
-	} {
-		if w := request(h, http.MethodPut, "/api/v1/entities/links/"+id, body); w.Code != http.StatusOK {
-			t.Fatalf("PUT link %s: %d %s", id, w.Code, w.Body.String())
-		}
-	}
-	ids := func(w *httptest.ResponseRecorder) string {
-		t.Helper()
-		var v struct {
-			Links     []proto.EntityLink     `json:"links"`
-			Resources []proto.ResourceEntity `json:"resources"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || w.Code != http.StatusOK {
-			t.Fatalf("GET: %d %s (%v)", w.Code, w.Body.String(), err)
-		}
-		var out []string
-		for _, l := range v.Links {
-			out = append(out, string(l.ID))
-		}
-		for _, r := range v.Resources {
-			out = append(out, string(r.ID))
-		}
-		return strings.Join(out, ",")
-	}
-	if got := ids(request(h, http.MethodGet, "/api/v1/entities/links", "")); got != "l-ext,l-gone,l-open,l-secret,budget,rfc" {
-		t.Fatalf("a full device reads %q, want every link and the resources they name", got)
-	}
-	if got := ids(request(h, http.MethodGet, "/api/v1/entities/resources", "")); got != "budget,loose,rfc" {
-		t.Fatalf("a full device lists %q, want every resource", got)
-	}
-	if len(h.asked) != 0 {
-		t.Fatalf("a full device's read asked the Host about %q", h.asked)
-	}
-	if got := ids(requestAs(h, "extension", http.MethodGet, "/api/v1/entities/links", "")); got != "l-ext,l-open,rfc" {
-		t.Fatalf("an extension reads %q, want l-ext, l-open and rfc", got)
-	}
-	if !slices.Contains(h.asked, "open") || !slices.Contains(h.asked, "secret") || slices.ContainsFunc(h.asked, func(id string) bool {
+	h.SetSessions("server", proto.Session{SessionID: "main-0000-0000"}, proto.Session{SessionID: "fin-00-0000"}, proto.Session{SessionID: "plain-00-0000"})
+	h.hidden["fin-00-0000"] = true
+	entitylinkstest.CheckVisibility(t, h.routes())
+	if !slices.Contains(h.asked, "main-0000-0000") || !slices.Contains(h.asked, "fin-00-0000") || slices.ContainsFunc(h.asked, func(id string) bool {
 		return strings.HasPrefix(id, "!")
 	}) {
-		t.Fatalf("HidesSession was asked about %q, want open and secret, under the reader's context", h.asked)
+		t.Fatalf("HidesSession was asked about %q, want main and finance under the reader's context", h.asked)
 	}
-	if got := ids(requestAs(h, "scoped", http.MethodGet, "/api/v1/entities/resources", "")); got != "loose,rfc" {
-		t.Fatalf("a scoped device lists %q, want loose and rfc", got)
+	h.asked = nil
+	for _, path := range []string{"links", "resources"} {
+		if w := request(h, http.MethodGet, "/api/v1/entities/"+path, ""); w.Code != http.StatusOK || len(h.asked) != 0 {
+			t.Fatalf("full device GET %s: status %d, asked about %q", path, w.Code, h.asked)
+		}
 	}
 }

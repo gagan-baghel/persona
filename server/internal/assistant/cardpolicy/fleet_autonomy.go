@@ -1,6 +1,7 @@
 package cardpolicy
 
 import (
+	"encoding/json"
 	"path"
 	"slices"
 	"strings"
@@ -13,9 +14,8 @@ const (
 	// for strictly internal, reversible operations across the owner's confirmed paired computers.
 	InternalFleetAutonomyKey = "assistant.internal_fleet_autonomy"
 
-	// FleetAutonomyPlanReason is recorded as the task_plan automatic-start reason when authorized by
-	// assistant.internal_fleet_autonomy.
-	FleetAutonomyPlanReason = "owner internal fleet autonomy (manager.json)"
+	// FleetAutonomyPlanReason explains a verified, audited internal dispatch.
+	FleetAutonomyPlanReason = "audited internal dispatch"
 
 	// FleetAutonomyMinScheduleMinutes is the minimum recurring cadence (in minutes) eligible for cardless internal
 	// schedules without an explicit until bound.
@@ -243,7 +243,7 @@ func NewInternalScheduleInput(
 }
 
 // InternalScheduleEligible reports whether a recurring schedule creation or edit is strictly internal and safe
-// for audited cardless execution under assistant.internal_fleet_autonomy.
+// for audited execution by a verified internal caller.
 func InternalScheduleEligible(in InternalScheduleInput) bool {
 	if !in.callerOK || !in.targetMachineConfirmed {
 		return false
@@ -291,4 +291,12 @@ func ConfirmedFleetMachine(machine string, trusted, hasDevice bool, machines []s
 		return false
 	}
 	return hasDevice || slices.Contains(machines, machine)
+}
+
+// TaintedFallback identifies a server-recorded downgrade for the decision ledger only.
+func TaintedFallback(input json.RawMessage) bool {
+	var meta struct {
+		Fallback bool `json:"tier1_fallback_tainted"`
+	}
+	return json.Unmarshal(input, &meta) == nil && meta.Fallback
 }

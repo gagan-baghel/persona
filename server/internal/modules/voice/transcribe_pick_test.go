@@ -39,6 +39,22 @@ func TestNormDistance(t *testing.T) {
 	}
 }
 
+// Whole captions pay for both extra ends. A growing hypothesis can have an
+// extra suffix, and a revised beginning can also have an extra prefix.
+func TestCaptionDistanceBoundaries(t *testing.T) {
+	const fragment, whole = "ab", "xabz"
+	a, b := []rune(fragment), []rune(whole)
+	if got := normDistance(fragment, whole); got != 0.5 || normDistance(whole, fragment) != got {
+		t.Fatalf("whole caption distance = %v", got)
+	}
+	if got := prefixDistance(a, b); got != 1 {
+		t.Fatalf("prefix distance = %d", got)
+	}
+	if got := infixDistance(a, b); got != 0 {
+		t.Fatalf("infix distance = %d", got)
+	}
+}
+
 func TestMedoid(t *testing.T) {
 	texts := []string{"abcdefghij", "abcdefghix", "zzzzzzzzzz", "abcdefghiy"}
 	if got := medoid(texts, []int{0, 1, 2, 3}, nil); got != 0 {

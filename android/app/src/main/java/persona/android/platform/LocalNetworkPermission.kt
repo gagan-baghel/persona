@@ -70,9 +70,9 @@ class LocalNetworkPermission @Inject constructor(private val application: Applic
         }
     }
 
-    // A LAN fallback must not gate pairing over an available public route.
+    // A LAN fallback must not gate pairing over an available public route (including public `via` members).
     internal suspend fun ensureAllowed(pairing: PairingRequest) =
-        ensure { missingForAddresses(HubPairingClient.addresses(pairing), allRoutes = true) }
+        ensure { missingForAddresses(HubPairingClient.addresses(pairing) + HubPairingClient.viaCandidates(pairing).map { it.url }, allRoutes = true) }
 
     internal suspend fun ensureAllowedAddress(address: String) = ensure { missingForAddresses(listOf(address)) }
 

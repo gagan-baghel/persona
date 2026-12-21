@@ -63,7 +63,7 @@ vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" })
 
 import { applyCompleteSessions, applyMachine, getSession, getState, refreshTodos, reset } from "../../lib/store";
 import { runtimeAgents, SESSIONS_LOOKUP_FEATURE } from "../../lib/runtime-list";
-import { whenComposer } from "../../lib/links";
+import { whenComposer } from "../../lib/link-more";
 import { closePanel, getPanel, openPanel } from "../../lib/panel";
 import { currentPlatform } from "../../lib/shortcuts";
 import { useShortcuts } from "../../lib/use-shortcuts";
@@ -77,7 +77,7 @@ import { resetManagerChoice } from "../../lib/manager-choice";
 import type { Interaction, Item, Machine, Session } from "../../lib/types";
 import type { Todo } from "../../lib/todos";
 import { t } from "../../i18n";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -101,11 +101,11 @@ let root: Root;
 let opened = "";
 let fetcher: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 // An agent's header loads its compare menu lazily (ChatView: import("../../lib/compare-runs")) and finished replies
-// load their bar lazily (MessageActions: import("./ReplyBar")), each drawing again when it arrives. Loaded here first,
+// load their bar lazily (MessageActions: import("../shell/chat/ReplyBar")), each drawing again when it arrives. Loaded here first,
 // neither arrives mid-test under a full parallel run and counts as a render caused by pushes or turn transitions.
 beforeAll(async () => {
   await import("../../lib/compare-runs");
-  await import("./ReplyBar");
+  await import("../shell/chat/ReplyBar");
 });
 
 beforeEach(() => {
@@ -164,7 +164,7 @@ it("shows and answers the linked task's current decision above the Agent compose
   const fallback = fetcher.getMockImplementation() as typeof fetch;
   fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
     const path = new URL(String(url), location.origin).pathname; // the list read carries closed_limit (#16680)
-    if (path.endsWith("/todos/task1/accept") && init?.method === "POST") {
+    if ((path.endsWith("/tasks/task1/accept") || path.endsWith("/todos/task1/accept")) && init?.method === "POST") {
       todos = [{ ...task, ask: undefined }];
       return Response.json({});
     }
@@ -189,7 +189,7 @@ it("shows and answers the linked task's current decision above the Agent compose
   const alternate = [...card()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Wait for verification");
   expect(alternate).toBeDefined();
   await act(async () => { alternate!.click(); });
-  const sends = posted("/todos/task1/accept");
+  const sends = posted("/tasks/task1/accept");
   expect(sends).toHaveLength(1);
   expect(JSON.parse((sends[0][1] as RequestInit).body as string)).toEqual({ asked_at: round, option: "Wait for verification" });
   await vi.waitFor(() => expect(card()).toBeNull());
@@ -207,7 +207,7 @@ it("offers no suggested reply while the linked task's decision waits above the c
   const fallback = fetcher.getMockImplementation() as typeof fetch;
   fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
     const path = new URL(String(url), location.origin).pathname;
-    if (path.endsWith("/todos/task1/accept") && init?.method === "POST") {
+    if ((path.endsWith("/tasks/task1/accept") || path.endsWith("/todos/task1/accept")) && init?.method === "POST") {
       todos = [{ ...task, ask: undefined }];
       return Response.json({});
     }
@@ -511,14 +511,20 @@ it("a turn starting or ending leaves earlier engine stretches untouched while ke
   expect(await measure("s2", switched, earlierItems)).toEqual(baseline);
   const earlierSections = [...host.querySelectorAll<HTMLElement>('[data-engine-stretch="prev"] section[data-segment]')];
   expect(earlierSections).toHaveLength(2);
-  expect(earlierSections.every((s) => s.classList.contains("seg-cv"))).toBe(true);
+  // Earlier stretches ride the same bidirectional virtualizer: their sections are real mounted rows (no
+  // content-visibility fallback), each with a stable segment identity for the height cache and anchors.
+  expect(earlierSections.every((s) => !s.classList.contains("seg-cv"))).toBe(true);
+  expect(earlierSections.every((s) => Boolean(s.dataset.segmentIdentity))).toBe(true);
 });
 
-it("finished exchanges before the last two skip drawing while off screen, from a guessed height", async () => {
-  serve(5);
+it("finished exchanges are mounted as virtual rows with a stable estimate, without content-visibility", async () => {
+  // Past VIRTUAL_TRANSCRIPT_MIN_ROWS exchanges the on-demand virtualizer takes over (short chats draw in flow).
+  serve(30);
   await open(<ChatView mid="mac" sid="s1" inPage />, row({ status: "idle", state: "idle" }));
+  await vi.waitFor(() => expect(host.querySelector("[data-virtual-transcript]")).not.toBeNull());
   const sections = [...host.querySelectorAll<HTMLElement>("section[data-segment]")];
-  expect(sections.map((s) => s.classList.contains("seg-cv"))).toEqual([true, true, true, false, false]);
+  expect(sections.length).toBeGreaterThan(0);
+  expect(sections.every((s) => !s.classList.contains("seg-cv"))).toBe(true);
   expect(sections[0].style.getPropertyValue("--seg-est")).toMatch(/^[1-9]\d*px$/);
 });
 
@@ -783,36 +789,48 @@ it("/workflows opens the Background tasks panel at the latest run instead of goi
   act(() => openPanel(null));
 });
 
-it.each(["list", "lookup"])("does not interrupt from an open Agent header after the %s revokes permission", async (source) => {
+it("does not interrupt from an open Agent header after the list revokes permission", async () => {
   const shown = row({ capabilities: { read: true, send: true, interrupt: true }, updated_at: "2026-01-01T00:00:00.123000000Z" });
   const revoked = { ...shown, capabilities: { ...shown.capabilities, interrupt: false }, updated_at: "2026-01-01T00:00:00.123000001Z" };
-  let exact = shown;
   const page = (session: Session) => Response.json({ sessions: [session], revision: "2", has_more: false, total: 1, remove: [] });
   const fallback = fetcher.getMockImplementation()!;
   fetcher.mockImplementation((url: string, init?: RequestInit) => {
-    if (url.includes("/sessions?") && url.includes("session_id=s1")) return Promise.resolve(page(exact));
     if (url.includes("/sessions?agents_only=1")) return Promise.resolve(page({ ...revoked, waiting: false }));
     return fallback(url, init);
   });
-  if (source === "lookup") applyCompleteSessions([shown], [], { features: [SESSIONS_LOOKUP_FEATURE] });
   await open(<ChatView mid="mac" sid="s1" inPage />, shown);
   act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
   const stop = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((r) => r.textContent?.includes(t("chat-chatview.interrupt")))!;
   expect(stop).toBeDefined();
-  if (source === "list") {
-    await act(async () => { await runtimeAgents.load(); });
-    expect(runtimeAgents.getSnapshot().rows[0].capabilities?.interrupt).toBe(false);
-  } else {
-    exact = revoked;
-  }
+  await act(async () => { await runtimeAgents.load(); });
+  expect(runtimeAgents.getSnapshot().rows[0].capabilities?.interrupt).toBe(false);
+  await act(async () => stop.click());
+  await settle();
+  expect(posted("/sessions/mac/s1/interrupt")).toHaveLength(0);
+});
+
+it("asks the hub to stop from an open Agent header after the lookup revoked permission, without re-reading the session", async () => {
+  const shown = row({ capabilities: { read: true, send: true, interrupt: true }, updated_at: "2026-01-01T00:00:00.123000000Z" });
+  const revoked = { ...shown, capabilities: { ...shown.capabilities, interrupt: false }, updated_at: "2026-01-01T00:00:00.123000001Z" };
+  const page = (session: Session) => Response.json({ sessions: [session], revision: "2", has_more: false, total: 1, remove: [] });
+  const fallback = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.includes("/sessions?") && url.includes("session_id=s1")) return Promise.resolve(page(revoked));
+    return fallback(url, init);
+  });
+  applyCompleteSessions([shown], [], { features: [SESSIONS_LOOKUP_FEATURE] });
+  await open(<ChatView mid="mac" sid="s1" inPage />, shown);
+  act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
+  const stop = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((r) => r.textContent?.includes(t("chat-chatview.interrupt")))!;
+  expect(stop).toBeDefined();
   expect(getSession("mac", "s1")?.capabilities?.interrupt).toBe(true);
   const reads = () => fetcher.mock.calls.filter(([url]) => String(url).includes("session_id=s1")).length;
   const before = reads();
   await act(async () => stop.click());
   await settle();
-  if (source === "lookup") await vi.waitFor(() => expect(reads()).toBe(before + 1), { timeout: 5_000 });
-  await settle();
-  expect(posted("/sessions/mac/s1/interrupt")).toHaveLength(0);
+  // The node/hub is authoritative about a revoked stop; the header does not spend a GET /sessions first.
+  expect(posted("/sessions/mac/s1/interrupt")).toHaveLength(1);
+  expect(reads()).toBe(before);
 });
 
 it("after the pushes, sending and stopping still go out", async () => {

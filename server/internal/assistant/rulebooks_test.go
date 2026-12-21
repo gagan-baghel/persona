@@ -47,7 +47,7 @@ func TestRulebookWriteWithdrawAndRead(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h := &entriesHub{fakeHub: e.f}
+	h := &entriesHub{Hub: e.f}
 	e.s.hub = h
 	agent := assistantwire.WithEntriesWriter(ctx, "example-extension", false)
 	owner := assistantwire.WithEntriesWriter(ctx, "example-extension", true)
@@ -197,7 +197,7 @@ func TestRulebookWriteStrictUnknownFields(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.s.hub = &entriesHub{fakeHub: e.f}
+	e.s.hub = &entriesHub{Hub: e.f}
 	agent := assistantwire.WithEntriesWriter(ctx, "example-extension", false)
 	const method = assistantwire.MethodAssistantEntriesWrite
 
@@ -248,7 +248,7 @@ func TestFactbookRPCWiring(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h := &entriesHub{fakeHub: e.f}
+	h := &entriesHub{Hub: e.f}
 	e.s.hub = h
 	agent := assistantwire.WithEntriesWriter(ctx, "example-extension", false)
 
@@ -299,7 +299,7 @@ func TestFactbookRPCWiring(t *testing.T) {
 	if wd.Entry.Supersedes != string(w.ID) || wd.Entry.Text != "corrected" || wd.Entry.By != "example-extension" {
 		t.Fatalf("withdrawal record: %+v", wd.Entry)
 	}
-	page, err := e.s.listEntries(ctx, proto.AssistantEntriesParams{Type: "fact", Tag: "factbook:example-facts", Limit: 50}, true)
+	page, err := e.s.entries().List(ctx, proto.AssistantEntriesParams{Type: "fact", Tag: "factbook:example-facts", Limit: 50}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestFactbookSettingsWiring(t *testing.T) {
 	database := todoTestDB(t)
 	e := newTodoEnv(t, database)
 	ctx := context.Background()
-	before, err := e.s.getFactbooks(ctx)
+	before, err := e.s.rulebooks().GetFactbooks(ctx)
 	if err != nil || !strings.Contains(before, "[]") {
 		t.Fatalf("get empty: %q %v", before, err)
 	}
@@ -329,7 +329,7 @@ func TestFactbookSettingsWiring(t *testing.T) {
 	if len(got) != 1 || got[0].Slug != "book-a" || !got[0].ExtensionSelfWrite || !slices.Equal(got[0].AllowedExtensions, []string{"ext-a"}) {
 		t.Fatalf("saved factbooks: %+v", got)
 	}
-	raw, err := e.s.getFactbooks(ctx)
+	raw, err := e.s.rulebooks().GetFactbooks(ctx)
 	if err != nil || !strings.Contains(raw, `"book-a"`) {
 		t.Fatalf("get after set: %q %v", raw, err)
 	}

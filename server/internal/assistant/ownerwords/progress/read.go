@@ -77,6 +77,23 @@ func (p *Progress) Read(ctx context.Context, call modapi.ToolCall, asked modapi.
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
+	// A correction, source deletion or retention pass can revoke a line
+	// between the brief and this read. Never send a stale brief to the model.
+	if len(l.lines) > 0 {
+		ids := make([]int64, len(l.lines))
+		for i, line := range l.lines {
+			ids[i] = line.ID
+		}
+		kept, err := withTimeout(ctx, func(ctx context.Context) (map[int64]bool, error) {
+			return p.store().RetainedOwnerUtterances(ctx, ids, l.task.ID)
+		})
+		if err != nil {
+			return "", err
+		}
+		if len(kept) != len(ids) {
+			return "", db.ErrUtteranceMissing
+		}
+	}
 	reads := p.readSessions(ctx, l)
 	cutTask(reads)
 	size := 0

@@ -322,3 +322,38 @@ object AssistantGovernanceBounds {
     const val REPOSITORY_ALIASES_MAX = 10
     const val REPOSITORY_ALIAS_MAX = 80
 }
+
+/**
+ * Auto-compaction and idle-release defaults and bounds matching server validation
+ * (`server/internal/assistant/{idle_compact_settings,main_compact_window}.go` and
+ * `server/internal/assistantwire/idle_compaction.go`).
+ */
+object AutoCompactBounds {
+    const val DEFAULT_MAIN_COMPACT_WINDOW = 400_000
+    const val MAIN_COMPACT_WINDOW_FOLLOW_LAUNCHER = 0
+    val MAIN_COMPACT_WINDOW = 100_000..10_000_000
+
+    const val DEFAULT_IDLE_AUTO_COMPACT = true
+    const val DEFAULT_IDLE_AUTO_COMPACT_MINUTES = 30
+    val IDLE_AUTO_COMPACT_MINUTES = 1..1_440
+    const val DEFAULT_IDLE_AUTO_COMPACT_TOKENS = 300_000
+    val IDLE_AUTO_COMPACT_TOKENS = 10_000..10_000_000
+
+    const val DEFAULT_AGY_IDLE_AUTO_COMPACT = true
+    const val DEFAULT_AGY_IDLE_AUTO_COMPACT_MINUTES = 10
+    val AGY_IDLE_AUTO_COMPACT_MINUTES = 1..1_440
+    const val DEFAULT_AGY_IDLE_AUTO_COMPACT_TOKENS = 200_000
+    val AGY_IDLE_AUTO_COMPACT_TOKENS = 10_000..10_000_000
+
+    const val DEFAULT_IDLE_RELEASE_MINUTES = 20
+    val IDLE_RELEASE_MINUTES = 5..55
+
+    fun isValidMainCompactWindow(value: Int): Boolean =
+        value == MAIN_COMPACT_WINDOW_FOLLOW_LAUNCHER || value in MAIN_COMPACT_WINDOW
+
+    fun isValidIdleMinutes(value: Int): Boolean = value in IDLE_AUTO_COMPACT_MINUTES
+    fun isValidIdleTokens(value: Int): Boolean = value in IDLE_AUTO_COMPACT_TOKENS
+    fun isValidAgyIdleMinutes(value: Int): Boolean = value in AGY_IDLE_AUTO_COMPACT_MINUTES
+    fun isValidAgyIdleTokens(value: Int): Boolean = value in AGY_IDLE_AUTO_COMPACT_TOKENS
+    fun isValidIdleReleaseMinutes(value: Int): Boolean = value in IDLE_RELEASE_MINUTES
+}

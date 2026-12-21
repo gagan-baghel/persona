@@ -254,10 +254,12 @@ func (o MachinePairOffer) WithRuntimeAliases(aliases ModelQueryList) MachinePair
 
 // UnhealthyPair marks one (optional runtime, channel) pair on a computer as actively failing (same source as
 // machines_list failing_launchers). When runtime is None, the entire channel is unhealthy on that computer.
+// By default a pair is hard-refused even under UnhealthyPolicyPrefer unless marked Deferrable.
 // The zero UnhealthyPair is unset; only NewUnhealthyPair makes one.
 type UnhealthyPair struct {
-	runtime opt.Option[RuntimeName]
-	channel ChannelName
+	runtime  opt.Option[RuntimeName]
+	channel  ChannelName
+	deferral UnhealthyDeferral
 }
 
 // NewUnhealthyPair builds a validated UnhealthyPair; an unset channel is invalid.
@@ -265,7 +267,13 @@ func NewUnhealthyPair(runtime opt.Option[RuntimeName], channel ChannelName) (out
 	if channel == (ChannelName{}) {
 		return out.Err(invalidOne("launch.unhealthy.no_channel", "channel"))
 	}
-	return out.Ok(UnhealthyPair{runtime: runtime, channel: channel})
+	return out.Ok(UnhealthyPair{runtime: runtime, channel: channel, deferral: UnhealthyDeferralHard()})
+}
+
+// Deferrable returns a copy of u that UnhealthyPolicyPrefer may fall back to when pinned or sole.
+func (u UnhealthyPair) Deferrable() UnhealthyPair {
+	u.deferral = UnhealthyDeferralAllowed()
+	return u
 }
 
 func (u UnhealthyPair) matches(r RuntimeName, c ChannelName) bool {
@@ -296,10 +304,12 @@ type MachineFact struct {
 	runtimes            RuntimeNameList
 	channels            ChannelNameList
 	notLoggedInChannels ChannelNameList
+	signedInStandIn     opt.Option[ChannelName]
 	pools               PoolNameList
 	pairOffers          MachinePairOfferList
 	unhealthyPairs      UnhealthyPairList
 	readonlyUnsupported LauncherAliasList
+	readonlyEnforced    RuntimeNameList
 }
 
 // MachineFactBuilder builds a MachineFact. The zero MachineFactBuilder is an incomplete builder that Build refuses.
@@ -354,6 +364,12 @@ func (b MachineFactBuilder) WithPairOffers(offers MachinePairOfferList) MachineF
 	return MachineFactBuilder{machineFactBuilder: m}
 }
 
+// WithSignedInStandIn supplies the New Agent pick for a signed-out default.
+func (b MachineFactBuilder) WithSignedInStandIn(ch ChannelName) MachineFactBuilder {
+	b.machineFactBuilder.signedInStandIn = opt.Some(ch)
+	return b
+}
+
 // WithUnhealthyPairs sets actively failing (runtime, channel) pairs on this computer so default candidate selection skips them.
 func (b MachineFactBuilder) WithUnhealthyPairs(unhealthy UnhealthyPairList) MachineFactBuilder {
 	m := b.machineFactBuilder
@@ -366,6 +382,12 @@ func (b MachineFactBuilder) WithReadonlyUnsupported(aliases LauncherAliasList) M
 	m := b.machineFactBuilder
 	m.readonlyUnsupported = aliases
 	return MachineFactBuilder{machineFactBuilder: m}
+}
+
+// WithReadonlyEnforced sets the runtimes whose companion on this computer enforces read-only isolation.
+func (b MachineFactBuilder) WithReadonlyEnforced(runtimes RuntimeNameList) MachineFactBuilder {
+	b.machineFactBuilder.readonlyEnforced = runtimes
+	return b
 }
 
 // Build validates and returns the MachineFact.
@@ -383,39 +405,23 @@ func (b MachineFactBuilder) Build() (out outcome.Of[MachineFact, Fail]) {
 }
 
 func (m MachineFact) hasRuntime(r RuntimeName) bool {
-	for _, x := range m.runtimes.runtimeNameList {
-		if x == r {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.runtimes.runtimeNameList, r)
+}
+
+func (m MachineFact) hasReadonlyEnforced(r RuntimeName) bool {
+	return slices.Contains(m.readonlyEnforced.runtimeNameList, r)
 }
 
 func (m MachineFact) hasChannel(c ChannelName) bool {
-	for _, x := range m.channels.channelNameList {
-		if x == c {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.channels.channelNameList, c)
 }
 
 func (m MachineFact) isNotLoggedIn(c ChannelName) bool {
-	for _, x := range m.notLoggedInChannels.channelNameList {
-		if x == c {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.notLoggedInChannels.channelNameList, c)
 }
 
 func (m MachineFact) inPool(p PoolName) bool {
-	for _, x := range m.pools.poolNameList {
-		if x == p {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.pools.poolNameList, p)
 }
 
 func (m MachineFact) findPairOffer(r RuntimeName, c ChannelName) (MachinePairOffer, bool) {
@@ -434,6 +440,19 @@ func (m MachineFact) isPairUnhealthy(r RuntimeName, c ChannelName) bool {
 		}
 	}
 	return false
+}
+
+func (m MachineFact) isPairDeferrable(r RuntimeName, c ChannelName) bool {
+	matched := false
+	for _, up := range m.unhealthyPairs.unhealthyPairList {
+		if up.matches(r, c) {
+			if up.deferral != UnhealthyDeferralAllowed() {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
 }
 
 // PresetDecl is one named tier preset shortcut (expands defaults without ever overriding explicit draft values).
@@ -610,14 +629,15 @@ func NewCallerAuthority(
 // defaults, and caller authority needed for pure, IO-free resolution and catalog projection.
 // The zero LaunchFacts is empty and has no caller authority.
 type LaunchFacts struct {
-	runtimes      RuntimeDeclList
-	channels      ChannelDeclList
-	launchers     LauncherBindingList
-	machines      MachineFactList
-	presets       PresetDeclList
-	spaceDefaults DefaultsLayer
-	modelDefaults DefaultsLayer
-	caller        CallerAuthority
+	runtimes        RuntimeDeclList
+	channels        ChannelDeclList
+	launchers       LauncherBindingList
+	machines        MachineFactList
+	presets         PresetDeclList
+	spaceDefaults   DefaultsLayer
+	modelDefaults   DefaultsLayer
+	caller          CallerAuthority
+	unhealthyPolicy UnhealthyPolicy
 }
 
 // LaunchFactsBuilder constructs a LaunchFacts snapshot. The zero LaunchFactsBuilder is an incomplete builder without caller authority.
@@ -632,6 +652,7 @@ func NewLaunchFactsBuilder() LaunchFactsBuilder {
 				outbound:       OutboundDenied(),
 				promptReadonly: PromptReadonlyDenied(),
 			},
+			unhealthyPolicy: UnhealthyPolicyRefuse(),
 		},
 	}
 }
@@ -675,6 +696,13 @@ func (b LaunchFactsBuilder) WithDefaults(spaceDefaults, modelDefaults DefaultsLa
 func (b LaunchFactsBuilder) WithCaller(caller CallerAuthority) LaunchFactsBuilder {
 	f := b.launchFactsBuilder
 	f.caller = caller
+	return LaunchFactsBuilder{launchFactsBuilder: f}
+}
+
+// WithUnhealthyPolicy controls whether non-login unhealthy pairs refuse or act as a preference only.
+func (b LaunchFactsBuilder) WithUnhealthyPolicy(policy UnhealthyPolicy) LaunchFactsBuilder {
+	f := b.launchFactsBuilder
+	f.unhealthyPolicy = policy
 	return LaunchFactsBuilder{launchFactsBuilder: f}
 }
 

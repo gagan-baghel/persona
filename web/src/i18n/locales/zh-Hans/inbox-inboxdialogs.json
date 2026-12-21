@@ -40,7 +40,5 @@
   "target_persona_sub": "与 Persona 开启一段新对话",
   "target_new_agent": "新建 Agent…",
   "target_new_agent_sub": "选择电脑、目录和模型",
-  "last_time": "上次",
-  "last_gone": "上次处理的 Agent 已结束，已改由主对话处理。",
-  "last_conversation_gone": "上次所选对话不可用，已改选主对话。"
+  "last_time": "上次"
 }

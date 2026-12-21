@@ -51,15 +51,12 @@ func (d *DB) CommitTodoAnswer(ctx context.Context, id string, decisions []TodoDe
 				return ErrConcernUnreported
 			}
 			for _, r := range decisions {
-				tag, err := tx.Exec(ctx, `INSERT INTO todo_decisions
-						(id, todo_id, question, choice, reason, source, source_machine, source_session, source_message, created_at)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-					ON CONFLICT (todo_id, source_message, question) WHERE source_message <> '' DO NOTHING`,
-					r.ID, r.TodoID, r.Question, r.Choice, r.Reason, r.Source, r.SourceMachine, r.SourceSession, r.SourceMessage, r.CreatedAt)
+				r.AskID, r.GrantsExecute = "", false
+				written, err := insertDecisionRow(ctx, tx, r, false)
 				if err != nil {
 					return err
 				}
-				if tag.RowsAffected() != 0 {
+				if written {
 					inserted = append(inserted, r)
 				}
 			}
@@ -70,13 +67,7 @@ func (d *DB) CommitTodoAnswer(ctx context.Context, id string, decisions []TodoDe
 			}
 			row = &cur
 		}
-		for i, key := range keys {
-			if _, err := tx.Exec(ctx, `INSERT INTO `+d.settingsTable()+` (key, value, updated_at) VALUES ($1, $2, now())
-				ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()`, key, raws[i]); err != nil {
-				return err
-			}
-		}
-		return nil
+		return putSettings(ctx, tx, d.settingsTable(), keys, raws)
 	})
 	if err != nil {
 		return nil, nil, err

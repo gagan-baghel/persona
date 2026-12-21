@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -54,26 +55,65 @@ class AssistantMenuTest {
     private val moduleAction = persona.core.moduleapi.ModuleMenuAction("example.chat", "Voice chat", PersonaIcons.voiceChannel) {}
 
     @Test fun theItemsComeInIosOrderAndSections() {
-        assertEquals(listOf(listOf(ConnectionDetails, Knowledge, Details, ModuleItem(moduleAction), BackToMain),
-            listOf(CopyDirectory, CopyInfo, CopySessionId, CopyDiagnostics), listOf(SessionInfo, Interrupt)),
-            assistantMenu(offline = true, modules = listOf(moduleAction), main = main, active = side, compact = false, newMain = false, working = true))
+        // Share comes first when available; developer-only items fold into one Developer submenu.
+        assertEquals(
+            listOf(
+                listOf(Share, ConnectionDetails, Knowledge, Details, ModuleItem(moduleAction), BackToMain),
+                listOf(Interrupt),
+                listOf(Developer),
+            ),
+            assistantMenu(
+                offline = true, modules = listOf(moduleAction), main = main, active = side,
+                compact = false, newMain = false, working = true, share = true,
+            ),
+        )
         // The main conversation: no way back to it, its own actions, nothing to interrupt while it rests.
-        assertEquals(listOf(listOf(Knowledge, Details), listOf(CopyDirectory, CopyInfo, CopySessionId, CopyDiagnostics),
-            listOf(Compact, NewMain), listOf(SessionInfo)),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = true, newMain = true, working = false))
-        // Clear context (#5100) between them, as the web's menu has it; alone when the hub offers only it.
-        assertEquals(listOf(Compact, ClearContext, NewMain),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = true, newMain = true, working = false, clear = true)[2])
-        assertEquals(listOf(ClearContext),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, clear = true)[2])
-        // A blank page copies what a new conversation would use, and has no session to show or stop.
-        assertEquals(listOf(listOf(Knowledge, Details, BackToMain), listOf(CopyDirectory, CopyInfo)),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = null, compact = false, newMain = false, working = true, delete = true))
+        assertEquals(
+            listOf(listOf(Knowledge, Details), listOf(NewMain), listOf(Developer)),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = true, newMain = true, working = false),
+        )
+        // Clear context (#5100) precedes New main chat; Compact context lives in Developer.
+        assertEquals(
+            listOf(ClearContext, NewMain),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = true, newMain = true, working = false, clear = true)[1],
+        )
+        assertEquals(
+            listOf(ClearContext),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, clear = true)[1],
+        )
+        // Developer submenu holds Session info, Compact context, Copy directory, Copy info, Copy session ID, Copy diagnostics.
+        assertEquals(
+            listOf(SessionInfo, Compact, CopyDirectory, CopyInfo, CopySessionId, CopyDiagnostics),
+            assistantDeveloperMenu(active = main, compact = true, sessionInfo = true),
+        )
+        // A blank page has no Share or session-only items in Developer.
+        assertEquals(
+            listOf(listOf(Knowledge, Details, BackToMain), listOf(Developer)),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = null, compact = false, newMain = false, working = true, delete = true, share = true),
+        )
+        assertEquals(listOf(CopyDirectory, CopyInfo), assistantDeveloperMenu(active = null, compact = false))
         // Permanent delete appears only in its own final section for an eligible non-main conversation, never on main.
-        assertEquals(listOf(Delete),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = side, compact = false, newMain = false, working = false, delete = true).last())
-        assertEquals(listOf(SessionInfo),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, delete = true).last())
+        assertEquals(
+            listOf(Delete),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = side, compact = false, newMain = false, working = false, delete = true).last(),
+        )
+        assertEquals(
+            listOf(Developer),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, delete = true).last(),
+        )
+        // Conversation project appears right after Back to main on eligible non-main conversations, never on main or blank.
+        assertEquals(
+            listOf(Knowledge, Details, BackToMain, Project),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = side, compact = false, newMain = false, working = false, project = true).first(),
+        )
+        assertEquals(
+            listOf(Knowledge, Details),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, project = true).first(),
+        )
+        assertEquals(
+            listOf(Knowledge, Details, BackToMain),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = null, compact = false, newMain = false, working = false, project = true).first(),
+        )
     }
 
     @Test fun copyInfoSaysWhichConversationWhereAndHowToGoOn() {
@@ -122,7 +162,7 @@ class AssistantMenuTest {
         assertEquals("Main chat · glm · Opus 4.5", title(mainRow, main, main = true))
         // A stored pick (#5055) names the launcher and the model its next message runs on, before either.
         val picked = mainRow.copy(modelPick = ModelPick("work", "work/deepseek-v4-flash", "high"))
-        assertEquals("Main chat · work · Deepseek V4 Flash", title(picked, main, main = true))
+        assertEquals("Main chat · work · DeepSeek V4 Flash", title(picked, main, main = true))
         // A pick of the launcher's default model keeps the model it runs now.
         assertEquals("Main chat · work · Opus 4.5", title(mainRow.copy(modelPick = ModelPick("work")), main, main = true))
         // The short names as the rows say them: a dated Claude id, a GPT id, an id with nothing to shorten.
@@ -162,19 +202,24 @@ class AssistantMenuTest {
         // iOS `AssistantTopBar.menuItems`: Theme.Icon.offline / knowledge / person / home / folder / copy / id / diagnostics /
         // compactContext / newConversation / info / interrupt. A module's action brings its own icon.
         val expected = mapOf(
+            Share to PersonaIcons.share,
             ConnectionDetails to PersonaIcons.offline, Knowledge to PersonaIcons.knowledge, Details to PersonaIcons.person,
-            BackToMain to PersonaIcons.home, CopyDirectory to PersonaIcons.folder,
+            BackToMain to PersonaIcons.home, Project to PersonaIcons.folder, CopyDirectory to PersonaIcons.folder,
             CopyInfo to PersonaIcons.copy, CopySessionId to PersonaIcons.id, CopyDiagnostics to PersonaIcons.diagnostics,
             Compact to PersonaIcons.compactContext, NewMain to PersonaIcons.newConversation, SessionInfo to PersonaIcons.info,
             // Clear context: the web's mark for it; the icon set has no meaning of iOS's eraser (only its pane /clear has one).
             ClearContext to PersonaIcons.retry,
             Interrupt to PersonaIcons.interrupt,
+            Developer to PersonaIcons.agents,
             Delete to PersonaIcons.delete,
         )
         assertEquals(AssistantMenuItem.entries.toSet(), expected.keys)
         for ((item, icon) in expected) assertSame(item.toString(), icon, item.icon)
-        // One meaning, one glyph: no two items borrow each other's.
-        assertEquals(expected.size, expected.values.map { it.name }.toSet().size)
+        // One meaning, one glyph within each menu surface (Project sits in the title menu, CopyDirectory inside Developer).
+        val developerItems = assistantDeveloperMenu(active = main, compact = true, sessionInfo = true).toSet()
+        val primaryItems = expected.keys - developerItems
+        assertEquals(primaryItems.size, primaryItems.map { expected.getValue(it).name }.toSet().size)
+        assertEquals(developerItems.size, developerItems.map { expected.getValue(it).name }.toSet().size)
     }
 
     private inner class Hub : AssistantRepository, MessageSender, MainConversationSender {
@@ -217,14 +262,24 @@ class AssistantMenuTest {
         menu()
         // iOS's heading: the conversation's title and the launcher it runs on
         rule.onNodeWithText("Trip plan · claude").assertExists()
-        for (item in listOf("Connection details", "Knowledge", "Details", "Back to main chat", "Copy directory", "Copy info",
-            "Copy session ID", "Copy diagnostics", "Session info", "Interrupt")) rule.onNodeWithText(item).assertExists()
+        for (item in listOf("Connection details", "Knowledge", "Details", "Back to main chat", "Interrupt", "Developer")) {
+            rule.onNodeWithText(item).assertExists()
+        }
         rule.onAllNodesWithText("Assistant settings").assertCountEquals(0)
+        // Developer items live inside the single Developer submenu.
+        rule.onNodeWithText("Copy directory").assertDoesNotExist()
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
+        for (item in listOf("Session info", "Copy directory", "Copy info", "Copy session ID", "Copy diagnostics")) {
+            rule.onNodeWithText(item).assertExists()
+        }
         rule.onNodeWithText("Copy directory").performClick()
         rule.waitForIdle()
         val clipboard = rule.activity.getSystemService(ClipboardManager::class.java)
         assertEquals("~/trips", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         menu()
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Copy info").performClick()
         rule.waitForIdle()
         val info = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
@@ -238,5 +293,132 @@ class AssistantMenuTest {
         rule.onNodeWithText("Connection details").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("connection-details").assertExists()
+    }
+
+    private class FakeAssistantShares : AgentShares {
+        override val targetKind: ShareTargetKind = ShareTargetKind.Assistant
+        override val connectedHubUrl: String = "https://persona.example.com"
+        override fun requireCurrent() = Unit
+        override suspend fun site() = SharingSite(
+            origin = "https://persona.example.com",
+            defaultOrigin = "https://persona.example.com",
+            source = SharingSite.SOURCE_DEFAULT,
+            ready = true,
+            http = false,
+            canEdit = true,
+        )
+        override suspend fun setSite(origin: String) = site()
+        override suspend fun claimConfirm() = ShareOwnershipClaim()
+        override suspend fun catalog(snapshotId: String?, cursor: String?) = ShareCatalog(
+            canShare = true,
+            snapshotId = "snap-asst",
+            snapshotVersion = "v1",
+            expiresAt = "2099-01-01T00:00:00Z",
+            complete = true,
+            totalMessages = 2,
+            canIncludeFuture = true,
+            messages = listOf(
+                ShareCatalogMessage("m1", "user", "Plan the trip in ~/dir", true),
+                ShareCatalogMessage("m2", "assistant", "Checked `render_markdown`.", true),
+            ),
+        )
+        override suspend fun preview(request: SharePreviewRequest) = error("unused")
+        override suspend fun previewPage(previewId: String, cursor: String) = error("unused")
+        override suspend fun create(request: ShareCreateRequest) = error("unused")
+        override suspend fun list() = ShareList(emptyList())
+        override suspend fun get(shareId: String) = error("unused")
+        override suspend fun issueLink(shareId: String) = error("unused")
+        override suspend fun messages(shareId: String, cursor: String?) = error("unused")
+        override suspend fun update(shareId: String, request: ShareUpdateRequest) = error("unused")
+        override suspend fun revoke(shareId: String, expectedRevision: Long) = error("unused")
+    }
+
+    @Test fun titleMenuShowsShareFirstAndOpensAgentShareSheetWithoutStandaloneTopBarButton() {
+        val hub = Hub()
+        val openedCalls = mutableListOf<Triple<SessionKey, String, ShareTargetKind>>()
+        val sharesProvider = object : AgentSharesProvider {
+            override fun forSession(session: SessionKey, manager: String): AgentShares =
+                forSession(session, manager, ShareTargetKind.Agent)
+
+            override fun forSession(session: SessionKey, manager: String, kind: ShareTargetKind): AgentShares {
+                openedCalls += Triple(session, manager, kind)
+                return FakeAssistantShares()
+            }
+        }
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                CompositionLocalProvider(LocalManagerRoster provides ManagerRoster(listOf(
+                    HubManager("assistant", "Helper", online = true, isDefault = true),
+                ), "assistant")) {
+                    AssistantScreen(
+                        navigator, hub, hub, hub::start,
+                        mainConversationSender = hub,
+                        requestedSession = side,
+                        connection = ConnectionState.Online,
+                        machines = listOf(Machine("mac", name = "MacBook", online = true)),
+                        agentShares = sharesProvider,
+                        chatContent = { Text("chat:${it.sessionId}") },
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        // Core UI Governance (#31232): no standalone Share button in the Persona top bar.
+        rule.onNodeWithContentDescription("Share conversation").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Share").assertDoesNotExist()
+
+        // Persona title menu lists Share conversation first, above Details, and tapping it opens AgentShareSheet.
+        rule.onNodeWithText("Persona").performClick()
+        rule.waitForIdle()
+        val shareTop = rule.onNodeWithText("Share conversation").assertExists().assertIsEnabled().getUnclippedBoundsInRoot().top
+        val detailsTop = rule.onNodeWithText("Details").assertExists().getUnclippedBoundsInRoot().top
+        assertTrue("Share conversation ($shareTop) must appear above Details ($detailsTop)", shareTop < detailsTop)
+
+        rule.onNodeWithText("Share conversation").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(Triple(side, "assistant", ShareTargetKind.Assistant)), openedCalls)
+        rule.onNodeWithTag("agent-share-sheet").assertExists()
+        rule.onNodeWithTag("agent-share-form").assertExists()
+        rule.onNodeWithText("Include work details").assertExists()
+    }
+
+    @Test fun titleMenuShareDisablesWhenOfflineAndHandlesAuthorityFailure() {
+        val hub = Hub()
+        val failingProvider = object : AgentSharesProvider {
+            override fun forSession(session: SessionKey, manager: String): AgentShares =
+                forSession(session, manager, ShareTargetKind.Agent)
+
+            override fun forSession(session: SessionKey, manager: String, kind: ShareTargetKind): AgentShares =
+                throw AgentShareFailure("authority_changed")
+        }
+        val online = androidx.compose.runtime.mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                CompositionLocalProvider(LocalManagerRoster provides ManagerRoster(listOf(
+                    HubManager("assistant", "Helper", online = true, isDefault = true),
+                ), "assistant")) {
+                    AssistantScreen(
+                        navigator, hub, hub, hub::start,
+                        hubOnline = online.value,
+                        mainConversationSender = hub,
+                        requestedSession = side,
+                        connection = if (online.value) ConnectionState.Online else ConnectionState.WaitingForNetwork,
+                        machines = listOf(Machine("mac", name = "MacBook", online = true)),
+                        agentShares = failingProvider,
+                        chatContent = { Text("chat:${it.sessionId}") },
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Persona").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Share conversation").assertExists().assertIsNotEnabled()
+
+        online.value = true
+        rule.waitForIdle()
+        rule.onNodeWithText("Share conversation").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("agent-share-sheet").assertDoesNotExist()
     }
 }

@@ -21,7 +21,7 @@ export function useOpened(open: boolean): boolean {
  * again (lazyPage does not keep a failed load). A stale chunk also says so, offering the reload (a toast), unless the
  * caller says why it failed itself (`ownNotice`: its onClose posts its own notice, through a channel it may inject).
  */
-export class OverlayBoundary extends Component<{ open: boolean; onClose: () => void; children: ReactNode; fallback?: ReactNode; ownNotice?: boolean }, { failed: boolean }> {
+export class OverlayBoundary extends Component<{ open: boolean; onClose: () => void; children: ReactNode; fallback?: ReactNode; ownNotice?: boolean; resetKey?: unknown }, { failed: boolean }> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
@@ -39,8 +39,10 @@ export class OverlayBoundary extends Component<{ open: boolean; onClose: () => v
     if (!this.props.fallback) this.props.onClose();
   }
 
-  componentDidUpdate(prev: { open: boolean }) {
-    if (this.state.failed && this.props.open && !prev.open) this.setState({ failed: false });
+  componentDidUpdate(prev: { open: boolean; resetKey?: unknown }) {
+    if (this.state.failed && ((this.props.open && !prev.open) || this.props.resetKey !== prev.resetKey)) {
+      this.setState({ failed: false });
+    }
   }
 
   render() {

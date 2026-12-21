@@ -1,0 +1,87 @@
+{
+  "preset": {
+    "$description": "Theme color presets the web adds to the app's five (web/src/ui/look.ts PRESET_COLORS, #32656): accent only, the bubble is a pale wash of it.",
+    "light": {
+      "indigo": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.30980392156862746,
+            0.3215686274509804,
+            0.8392156862745098
+          ],
+          "alpha": 1
+        },
+        "$description": "Web theme color indigo light accent: #4F52D6 (web/src/ui/look.ts)."
+      },
+      "rose": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.8235294117647058,
+            0.24705882352941178,
+            0.48627450980392156
+          ],
+          "alpha": 1
+        },
+        "$description": "Web theme color rose light accent: #D23F7C (web/src/ui/look.ts)."
+      },
+      "green": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.11372549019607843,
+            0.5215686274509804,
+            0.28627450980392155
+          ],
+          "alpha": 1
+        },
+        "$description": "Web theme color green light accent: #1D8549 (web/src/ui/look.ts)."
+      }
+    },
+    "dark": {
+      "indigo": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.43137254901960786,
+            0.4470588235294118,
+            0.9098039215686274
+          ],
+          "alpha": 1
+        },
+        "$description": "Web theme color indigo dark accent: #6E72E8 (web/src/ui/look.ts)."
+      },
+      "rose": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.8313725490196079,
+            0.3333333333333333,
+            0.5450980392156862
+          ],
+          "alpha": 1
+        },
+        "$description": "Web theme color rose dark accent: #D4558B (web/src/ui/look.ts)."
+      },
+      "green": {
+        "$type": "color",
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0.1843137254901961,
+            0.6039215686274509,
+            0.3607843137254902
+          ],
+          "alpha": 1
+        },
+        "$description": "Web theme color green dark accent: #2F9A5C (web/src/ui/look.ts)."
+      }
+    }
+  }
+}

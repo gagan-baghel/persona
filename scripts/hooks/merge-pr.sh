@@ -13,7 +13,13 @@
 # or adds assistant root package files or Service fields without allowance rows (scripts/ci/merge_assistant_root.py).
 # A PR that changes a doc also gets the docs checks on its merge (scripts/ci/merge_docs_checks.py, #23256).
 # The Go files it changes must be gofmt-formatted (scripts/ci/merge_gofmt.py).
+# Before merging, it also creates a detached temporary worktree at the latest fetched base, merges the PR head into it,
+# and builds and tests what the PR touches (scripts/ci/merge_verify.py; emergency opt-out: PERSONA_MERGE_SKIP_VERIFY=1).
 set -euo pipefail
+# The Python it starts (the gate scripts, the heredocs below, a fake gh in tests) prints, reads and writes UTF-8, as on
+# macOS and Linux, not Windows' ANSI code page, so a refused title is not garbled (#32853). `python3 -I` ignores this:
+# merge_docs_checks.py passes -X utf8 to the checks it runs that way.
+export PYTHONUTF8=1
 expect_head="${PR_WATCH_EXPECT_HEAD:-}"
 expect_base="${PR_WATCH_EXPECT_BASE:-}"
 if [ "${1:-}" = "--expect-head" ]; then
@@ -38,7 +44,7 @@ if [ -z "${PR_WATCH_MERGE_LOCKED:-}" ]; then
   # Not --path-format=absolute: git before 2.31 echoes that option back as a line of output.
   git_common="$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
   python3 - "$git_common/persona-pr-merge.lock" "$root/scripts/hooks/merge-pr.sh" "$@" <<'PY'
-import os, subprocess, sys, time
+import os, signal, subprocess, sys, time
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
 bash = "bash"
 if os.name == "nt":  # Windows Python has no fcntl: lock the file's first byte, trying again each second while held.
@@ -55,8 +61,16 @@ else:
     import fcntl
     fcntl.flock(fd, fcntl.LOCK_EX)
 with open(sys.argv[2], "rb") as source:
-    result = subprocess.run([bash, "-s", "--"] + sys.argv[3:], stdin=source, env=os.environ)
-raise SystemExit(result.returncode)
+    proc = subprocess.Popen([bash, "-s", "--"] + sys.argv[3:], stdin=source, env=os.environ)
+if os.name != "nt":
+    def _forward(signum, _frame):
+        try:
+            proc.send_signal(signum)
+        except OSError:
+            pass
+    signal.signal(signal.SIGTERM, _forward)
+    signal.signal(signal.SIGINT, _forward)
+raise SystemExit(proc.wait())
 PY
   exit "$?"
 fi
@@ -162,7 +176,8 @@ body = open(body_path, encoding="utf-8").read()
 lines = list(re.finditer(r"startup-preload: first screen[^\n]*?;\s*(-?[\d,]+) B left under FIRST_SCREEN_BUDGET \([A-Za-z0-9-]+\)[^\n]*", body))
 if not lines:
     raise SystemExit(0)
-source = subprocess.run(["git", "-C", root, "show", f"{head}:web/src/startup-preload.ts"], capture_output=True, text=True).stdout
+source = subprocess.run(["git", "-C", root, "show", f"{head}:web/src/startup-preload.ts"], capture_output=True,
+                        encoding="utf-8").stdout
 threshold = re.search(r"export const FIRST_SCREEN_LOW_ROOM = ([\d_]+);", source)
 if not threshold:
     raise SystemExit(0)
@@ -180,6 +195,42 @@ python3 "$root/scripts/ci/merge_wire_types.py" --root "$root" --base "$base_sha"
 # allowance rows (scripts/ci/merge_assistant_root.py counts the merge with the base's copy of the ratchet). Needs Go.
 python3 "$root/scripts/ci/merge_assistant_root.py" --root "$root" --base "$base_sha" --head "$head" \
   || { echo "merge-pr: #$pr not merged: fix the assistant root package failures above in the PR first" >&2; exit 1; }
+# Build and test what the PR touches on a detached temporary worktree merged onto the latest fetched base
+# (scripts/ci/merge_verify.py). Enabled by default; set PERSONA_MERGE_SKIP_VERIFY=1 only for an emergency bypass.
+# That bypass covers ONLY this build/test stage. The privacy, issue/text, changed-ratchets (including the full
+# Core UI Governance host/page/slot checks), docs, gofmt, wire-type and core gates above always run and refuse the
+# merge on failure; nothing in them reads PERSONA_MERGE_SKIP_VERIFY. The local trusted gate is authoritative even
+# when the remote Core UI Governance check is pending, red or absent.
+if [ "${PERSONA_MERGE_SKIP_VERIFY:-0}" = "1" ]; then
+  echo "merge-pr: WARNING: skipping pre-merge build/test verification for #$pr (PERSONA_MERGE_SKIP_VERIFY=1)" >&2
+else
+  verify_rc=0
+  python3 "$root/scripts/ci/merge_verify.py" --root "$root" --base "$base_sha" --head "$head" &
+  verify_pid=$!
+  trap 'kill -TERM "$verify_pid" 2>/dev/null || true; wait "$verify_pid" 2>/dev/null || true; rm -rf "$tmp"; exit 143' TERM
+  trap 'kill -INT "$verify_pid" 2>/dev/null || true; wait "$verify_pid" 2>/dev/null || true; rm -rf "$tmp"; exit 130' INT
+  wait "$verify_pid" || verify_rc=$?
+  trap - TERM INT
+  if [ "$verify_rc" -eq 1 ]; then
+    echo "merge-pr: #$pr not merged: pre-merge build/test verification failed on the latest $base (above). Fix in the PR first, or set PERSONA_MERGE_SKIP_VERIFY=1 for an emergency bypass." >&2
+    exit 3
+  elif [ "$verify_rc" -ne 0 ]; then
+    echo "merge-pr: #$pr not merged: pre-merge build/test verification could not complete (exit $verify_rc, above). Fix the environment/timeout or set PERSONA_MERGE_SKIP_VERIFY=1 for an emergency bypass." >&2
+    exit "$verify_rc"
+  fi
+  # Re-check the remote base tip after verification completes: if an out-of-lock merge moved the base branch while
+  # verification ran, exit 2 so callers retry against the new base rather than merging unverified.
+  live_base_line="$(git -C "$root" ls-remote origin "refs/heads/$base" 2>/dev/null || true)"
+  live_base_sha="${live_base_line%%[[:space:]]*}"
+  if [ -z "$live_base_sha" ]; then
+    echo "merge-pr: #$pr not merged: could not re-read origin/$base after pre-merge verification; retry." >&2
+    exit 2
+  fi
+  if [ "$live_base_sha" != "$base_sha" ]; then
+    echo "merge-pr: #$pr not merged: $base moved during pre-merge verification (${base_sha:0:10} -> ${live_base_sha:0:10}); retry against the new base." >&2
+    exit 2
+  fi
+fi
 # From outside the repository, by name: gh then only merges on GitHub. (--delete-branch inside a worktree also checks
 # out the base branch locally and fails when another worktree holds it; and it fails when GitHub already deleted the
 # branch on merge.) The branch is deleted here instead, if it is still there.

@@ -6,8 +6,7 @@ import (
 )
 
 // TestLegacyTablesPinned pins the tables moved verbatim from assistant/tool_loading.go. Adding or dropping a name
-// is a deliberate policy change; the root package's
-// TestCoreToolsPinned additionally pins the shared core list through its alias.
+// is a deliberate policy change.
 func TestLegacyTablesPinned(t *testing.T) {
 	wantCore := []string{
 		"agent_archive", "agent_interrupt", "agent_read", "agent_send", "agent_start", "agent_supervise", "agents_list",

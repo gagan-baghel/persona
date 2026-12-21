@@ -3,16 +3,17 @@ package persona.core.domain.navigation
 import persona.core.contracts.api.OVERVIEW_ENTRIES_MAX
 import persona.core.contracts.api.OverviewCardSpan
 import persona.core.contracts.api.OverviewEntry
+import persona.core.contracts.api.isDashboardOverviewCard
 
 /**
  * Built-in Overview sections on Android, using canonical protocol section ids (`docs/protocol/protocol.md`
  * "Navigation", `web/src/lib/overview-cards.ts`). Any other valid section ids saved by Web (`computers`,
  * `tokens`, `knowledge`, `persona`, etc.) are preserved untouched at their anchors when Android saves edits.
  */
-enum class OverviewSectionId(val wire: String) {
-    NeedsYou("needs_you"),
-    Unread("unread"),
-    Active("working");
+enum class OverviewSectionId(val wire: String, val shownByDefault: Boolean = false) {
+    NeedsYou("needs_you", shownByDefault = true),
+    Unread("unread", shownByDefault = true),
+    Active("working", shownByDefault = true);
 
     val key: String get() = OverviewEntry.sectionKey(wire)
 
@@ -69,7 +70,8 @@ sealed interface OverviewRun<out T> {
  * - Unknown sections (such as Web's right-column system sections) and absent cards are skipped when drawing.
  * - Unmentioned built-in sections are inserted right after their default predecessor (first section at index 0).
  * - Unmentioned extension cards are inserted right after the last placed card (or at the end when none were placed),
- *   shown and half-row by default.
+ *   half-row by default. Only legacy extension slots with no arrangement and explicitly added dashboards
+ *   start visible. New Core candidates remain available in the editor.
  */
 fun <T> arrangeOverview(
     cards: List<T>,
@@ -78,6 +80,7 @@ fun <T> arrangeOverview(
     idOf: (T) -> String,
     defaultSections: List<OverviewSectionId> = OverviewSectionId.defaultOrder,
     alwaysShown: Set<OverviewSectionId> = OverviewSectionId.alwaysShown,
+    isExtensionSlot: (T) -> Boolean = { false },
 ): List<ArrangedOverviewItem<T>> {
     val byKey = LinkedHashMap<String, Triple<T, String, String>>()
     for (card in cards) {
@@ -121,13 +124,16 @@ fun <T> arrangeOverview(
         placed.add(entry.key)
     }
 
+    // A cards-only hub cannot express section placement. Only local sections establish one here.
+    val hasSections = out.any { it is ArrangedOverviewItem.Section }
     defaultSections.forEachIndexed { index, section ->
         if (section.key !in placed) {
             val insertAt = if (index == 0) 0 else {
                 val prevIndex = out.indexOfFirst { it.key == defaultSections[index - 1].key }
                 if (prevIndex >= 0) prevIndex + 1 else out.size
             }
-            out.add(insertAt, ArrangedOverviewItem.Section(section = section, hidden = false))
+            val hidden = section !in alwaysShown && (hasSections || !section.shownByDefault)
+            out.add(insertAt, ArrangedOverviewItem.Section(section = section, hidden = hidden))
             placed.add(section.key)
         }
     }
@@ -136,6 +142,8 @@ fun <T> arrangeOverview(
     var insertCardAt = if (lastCardIndex < 0) out.size else lastCardIndex + 1
     for ((key, triple) in byKey) {
         if (key !in placed) {
+            val shown = isDashboardOverviewCard(triple.second, triple.third) ||
+                (prefs.isEmpty() && isExtensionSlot(triple.first) && !triple.second.startsWith("-"))
             out.add(
                 insertCardAt++,
                 ArrangedOverviewItem.Card(
@@ -143,7 +151,7 @@ fun <T> arrangeOverview(
                     extension = triple.second,
                     id = triple.third,
                     key = key,
-                    hidden = false,
+                    hidden = !shown,
                     span = OverviewCardSpan.Half,
                 ),
             )

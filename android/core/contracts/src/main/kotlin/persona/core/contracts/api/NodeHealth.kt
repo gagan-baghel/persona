@@ -63,6 +63,8 @@ data class UsageAccount(
     @SerialName("machine_launchers") val machineLaunchers: Map<String, List<String>> = emptyMap(),
     /** Why a gateway's numbers are old: error (it could not read this account just now), or rejected | unreachable | failed (its own last read failed). */
     @SerialName("problem") val problem: String? = null,
+    /** Optional readable account metadata, separate from the product/plan title and opaque account identity. */
+    @SerialName("account_label") val accountLabel: String? = null,
 )
 
 /** `GET /api/v1/usage/windows`. */

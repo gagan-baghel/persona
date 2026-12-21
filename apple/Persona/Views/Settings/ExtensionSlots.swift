@@ -20,6 +20,13 @@ import PersonaWire
     static let shared = ExtensionSlots(app: .shared)
 
     private var listedPages: [ExtensionUIPlace] = []
+    private var webPages: [String: WebBundleRoute] = [:]
+
+    func webPage(owner: String, ui: String, group: String, manager: String?) -> WebBundleRoute? {
+        guard let scope, scope.group == group, scope.manager == manager else { return nil }
+        return webPages[owner + "/" + ui]
+    }
+
     private var listedCards: [ExtensionUIPlace] = []
     private var cardModels: [String: ExtensionViewModel] = [:]
     private var loadedSource: Source?
@@ -60,6 +67,7 @@ import PersonaWire
         reloadGeneration += 1
         let generation = reloadGeneration
         if loadedSource != requested {
+            webPages = [:]
             listedPages = []
             listedCards = []
             cardModels = [:]
@@ -67,9 +75,18 @@ import PersonaWire
         }
         guard requested.slots == true, let api = deps.api(), let scope = requested.scope else { return }
         let pinned = deps.pinned(to: api)
-        guard let all = try? await api.manager(scope.manager).pluginUI(placement: nil),
+        guard let catalog = try? await api.manager(scope.manager).extensionCatalog(),
               generation == reloadGeneration, requested == source, !Task.isCancelled else { return }
 
+        let all = catalog.map(\.place)
+        var routes: [String: WebBundleRoute] = [:]
+        if api.extensionsAPI && ExtensionSlotCatalog.supported {
+            for item in catalog where item.bundle != nil && (item.place.placement == "nav_page" || item.place.isExtensionPage) {
+                let place = item.place
+                routes[place.scopedID] = WebBundleRoute(owner: place.owner, page: place.id, fallback: item.fallback)
+            }
+        }
+        if webPages != routes { webPages = routes }
         let pages = all.filter { $0.placement == "nav_page" }
         if pages != listedPages { listedPages = pages }
         // Reserved manager cards are only drawn on the web Overview.

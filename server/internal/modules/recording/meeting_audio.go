@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"math"
 	"net/http"
 	"strconv"
@@ -18,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
@@ -39,6 +38,7 @@ const (
 	codeTranscriptionFinal = "transcription_final"
 	codeHubTranscribes     = "hub_transcribes"
 	codeBadAudio           = "bad_audio"
+	codeNoDayAudio         = "no_day_audio"
 	codeHubFailed          = "hub_failed" // the hub's own failure (closed 1011)
 )
 
@@ -93,8 +93,9 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 	p := newPhoneSocket(s.runCtx(), c, &s.hubTr.wg)
 	defer p.wait()
 	id := r.PathValue("id")
-	aw, err := writersOf(e).AudioOpen(id)
-	if code := s.audioRefusal(ctx, e, err); code != "" {
+	store := transcriptionOf(e)
+	aw, err := store.writers.AudioOpen(id)
+	if code := s.audioRefusal(s.meetingWritable(ctx, e), err); code != "" {
 		if aw != nil {
 			_ = aw.Close()
 		}
@@ -103,11 +104,11 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer aw.Close()
 	rid, _ := recordingwire.RecordingID(id)
-	if _, rec, err := writersOf(e).MeetingRead(rid); err == nil && rec.Stopped() {
+	if _, rec, err := store.writers.MeetingRead(rid); err == nil && rec.Stopped() {
 		p.fail(codeRecordingStopped) // the hub ended it (meeting_stop.go)
 		return
 	}
-	run := s.hubRunFor(e, rid)
+	run := s.hubRunFor(store, rid)
 	if run == nil {
 		p.fail(codeTranscriptionFinal) // its live pass is over
 		return
@@ -153,7 +154,7 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 		tl = &t
 	}
 	from := aw.HeldTo()
-	held, _ := writersOf(e).AudioHeld(rid)
+	held, _ := store.writers.AudioHeld(rid)
 	gaps := recordingwire.GapsIn(held, 0, from)
 	if gaps == nil {
 		gaps = [][2]float64{}
@@ -247,7 +248,7 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 				at = float64(pos) / recordingwire.AudioRate
 			}
 			ended = true
-			s.audioEnd(e, run, p, aw, rid, at)
+			s.audioEnd(store.writers, run, p, aw, rid, at)
 			return
 		}
 	}
@@ -267,8 +268,8 @@ func seekSample(at float64) int64 {
 
 // audioEnd is the phone's end at recording second at on socket p: the recording's end is stored, the audio
 // acknowledged up to it, the job's last sentences sent as lines (within audioEndWait), then the socket closed 1000.
-func (s *Recordings) audioEnd(e *kb.Engine, run *hubRun, p audioPeer, aw *writers.AudioWriter, id string, at float64) {
-	if _, err := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+func (s *Recordings) audioEnd(w *writers.Writers, run *hubRun, p audioPeer, aw *writers.AudioWriter, id string, at float64) {
+	if _, err := w.TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		t.End = at
 		return nil
 	}); err != nil {
@@ -330,8 +331,7 @@ func (r *hubRun) finishLive(p audioPeer, end float64) {
 
 // audioRefusal is the code of the fatal error that refuses the socket for err (AudioOpen's), in the contract's order;
 // "" when it is taken. A knowledge base read-only in the settings takes kb_read_only's place.
-func (s *Recordings) audioRefusal(ctx context.Context, e *kb.Engine, err error) string {
-	writable := s.meetingWritable(ctx, e)
+func (s *Recordings) audioRefusal(writable bool, err error) string {
 	switch {
 	case errors.Is(err, recordingwire.ErrRecordingDeleted):
 		return codeRecordingDeleted
@@ -599,6 +599,45 @@ func (s *Recordings) audioPut(w http.ResponseWriter, r *http.Request) {
 		s.kickFinal() // no gap left: the final pass may start
 	}
 	apierr.WriteJSON(w, map[string]any{"gaps": gaps})
+}
+
+// audioComplete is POST /api/v1/recordings/{id}/audio/complete: an idempotent upload-complete marker for a day
+// recording's staged audio. The held spans and the staging deadline come back with the completion timestamps.
+func (s *Recordings) audioComplete(w http.ResponseWriter, r *http.Request) {
+	if !meetingCaller(w, r) {
+		return
+	}
+	e := s.meetingEngine(w, r)
+	if e == nil {
+		return
+	}
+	id := r.PathValue("id")
+	_, rec, ok := meetingRecording(w, e, id)
+	if !ok {
+		return
+	}
+	if rec.Kind != recordingwire.RecordingDay {
+		writeMeetingError(w, recordingwire.ErrNotHub)
+		return
+	}
+	if !s.meetingWritable(r.Context(), e) {
+		apierr.WriteCode(w, http.StatusForbidden, assistantwire.CodeKBReadOnly, i18n.Err("assistant-kb_routes.read_only"))
+		return
+	}
+	held, staging, err := writersOf(e).SealDayAudio(id)
+	if err != nil {
+		writeMeetingError(w, err)
+		return
+	}
+	if held == nil {
+		held = [][2]float64{}
+	}
+	apierr.WriteJSON(w, map[string]any{
+		"held":                  held,
+		"audio_upload_complete": true,
+		"audio_sealed_at":       staging.SealedAt.UTC().Format(time.RFC3339Nano),
+		"audio_until":           staging.Until.UTC().Format(time.RFC3339Nano),
+	})
 }
 
 // audioAt is PUT …/audio's at: a decimal number of seconds, 0 or more.

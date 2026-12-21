@@ -1,6 +1,6 @@
 {
   "agy_quota_reached": "{launcher} 已达到该模型的用量上限。",
-  "agy_switch_account": "切换其他账号继续",
+  "agy_switch_account": "切换账号继续",
   "agy_handoff_pending": "正在准备摘要，并将此对话交接给备选启动器。",
   "skills_route": "所选技能属于当前助手，请先取消任务转发再发送。",
   "share": "分享…",
@@ -56,11 +56,16 @@
   "link_todo": "关联到待办…",
   "attach": "实时接入",
   "files": "文件",
+  "workspace": "工作台",
   "review_changes": "评审改动",
   "interrupt": "中断",
   "session_overview": "会话概览",
   "session_info": "会话信息",
+  "expand_full_log": "展开完整日志",
+  "restore_default_fold": "恢复默认折叠",
   "rename": "重命名…",
+  "auto_rename": "自动命名",
+  "auto_renaming": "正在命名…",
   "rename_space": "重命名空间…",
   "unmute": "恢复通知",
   "mute": "屏蔽通知",
@@ -135,5 +140,6 @@
   "items_retrying": "重试中…",
   "screen": "屏幕",
   "share_button": "分享",
-  "locate_in_sidebar": "在侧栏定位当前对话"
+  "locate_in_sidebar": "在侧栏定位当前对话",
+  "updating": "更新中…"
 }

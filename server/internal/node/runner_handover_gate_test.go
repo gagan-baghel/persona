@@ -53,7 +53,7 @@ func TestRunnerHandoverGateAnnouncesSessionHost(t *testing.T) {
 			withHandoverReport(t, &sessionhost.Report{Update: "u-gate", Generation: 3, Outcome: sessionhost.OutcomeCommitted,
 				Before: 1, Reattached: 1, DigestBefore: "sha256:example", DigestAfter: "sha256:example", Missing: []sessionhost.ConvID{}})
 
-			n := &Node{keeper: newAssistantKeeper(), updater: gateTestUpdater(t)}
+			n := &Node{keeperState: newAssistantKeeper(), updater: gateTestUpdater(t)}
 			if ok, reason := n.updater.Capability(); !ok {
 				t.Fatalf("test updater cannot update: %s", reason)
 			}
@@ -88,7 +88,7 @@ func TestSessionHostNeedsAnUpdater(t *testing.T) {
 	t.Cleanup(func() { handoverPlatformSupported, runnerBreakaway = oldPlatform, oldBreakaway })
 	withHandoverReport(t, &sessionhost.Report{Update: "u-none", Generation: 1, Outcome: sessionhost.OutcomeCommitted})
 
-	for name, n := range map[string]*Node{"no updater": {keeper: newAssistantKeeper()}, "not resident": {}} {
+	for name, n := range map[string]*Node{"no updater": {keeperState: newAssistantKeeper()}, "not resident": {}} {
 		caps := n.capabilities()
 		if slices.Contains(caps, nodeproto.SessionHost) || slices.Contains(caps, nodeproto.NodeHotUpdate) ||
 			slices.Contains(caps, nodeproto.NodeRunner) {
@@ -109,7 +109,7 @@ func TestHandoverReportIsACopy(t *testing.T) {
 		Missing: []sessionhost.ConvID{"11111111-2222-3333-4444-555555555555"}}
 	withHandoverReport(t, kept)
 
-	n := &Node{keeper: newAssistantKeeper(), updater: gateTestUpdater(t)}
+	n := &Node{keeperState: newAssistantKeeper(), updater: gateTestUpdater(t)}
 	r := n.handoverReport()
 	if r == nil || r == kept || len(r.Missing) != 1 {
 		t.Fatalf("report %+v, want a copy of %+v", r, kept)

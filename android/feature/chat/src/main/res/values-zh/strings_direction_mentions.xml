@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_mention_directions">方向</string>
+    <string name="chat_mention_direction_as_context">作为上下文</string>
+    <string name="chat_mention_direction_context">方向：%1$s</string>
+    <string name="chat_mention_direction_last">最近回复：%1$s</string>
+    <string name="chat_mention_direction_untitled">新对话</string>
+    <string name="chat_quote_direction">引用方向 %1$s</string>
+</resources>

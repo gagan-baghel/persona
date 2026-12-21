@@ -4,36 +4,12 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// titleRunDevs is a node that answers every model.run at once and keeps the params it was sent.
-type titleRunDevs struct {
-	viaDevs
-	mu   sync.Mutex
-	runs []proto.ModelRunParams
-}
-
-func (d *titleRunDevs) CallNode(_ context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
-	if method != proto.MethodModelRun || id != "server" {
-		return nil, fmt.Errorf("unexpected %s on %s", method, id)
-	}
-	var p proto.ModelRunParams
-	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, err
-	}
-	d.mu.Lock()
-	d.runs = append(d.runs, p)
-	d.mu.Unlock()
-	return json.Marshal(proto.ModelRunAnswer{Text: "fix-login", Model: "m-run"})
-}
 
 // A to-do title made in the background waits 50 s on a launcher (a cold CLI), inside nameTodoLater's minute; on an API
 // connection, and where a caller waits (the retitle route), it keeps 15 s (#13443).
@@ -47,7 +23,7 @@ func TestLaterTodoTitleWaitsForACLIOnALauncher(t *testing.T) {
 		t.Fatalf("on an API connection: %s; want 15s", got)
 	}
 
-	devs := &titleRunDevs{}
+	devs := &viaDevs{run: true, text: "fix-login"} // a node that answers every model.run at once
 	s.devs = devs
 	model := fmt.Sprintf("m-todo-title-%d", time.Now().UnixNano()) // the launcher gates are process-wide
 	if r := modelRequest(s, "PATCH", "kb", fmt.Sprintf(`{"revision":0,"provider":"launcher.claude","model":%q}`, model)); r.Code != 200 {
@@ -61,8 +37,8 @@ func TestLaterTodoTitleWaitsForACLIOnALauncher(t *testing.T) {
 	if s.todoTitleFromModel(ctx, "fix the login crash") == "" {
 		t.Fatal("no title where a caller waits")
 	}
-	devs.mu.Lock()
-	defer devs.mu.Unlock()
+	devs.viaMu.Lock()
+	defer devs.viaMu.Unlock()
 	if len(devs.runs) != 2 {
 		t.Fatalf("%d runs; want 2", len(devs.runs))
 	}

@@ -1,0 +1,13 @@
+{
+  "title": "Project",
+  "menu": "Link project…",
+  "explain": "Put this chat in a knowledge-base project. New tasks and to-dos from it go into that project.",
+  "search": "Find a project",
+  "loading": "Loading…",
+  "none": "No projects found",
+  "suggested": "Suggested",
+  "current": "Current",
+  "remove": "Remove from project",
+  "saved": "Moved to {name}",
+  "cleared": "Removed from its project"
+}

@@ -7,11 +7,7 @@ struct SecondaryLayout<Action: SecondaryPlacementAction> {
     private let projection: UIPlacementProjection?
 
     init(_ link: HubLink?) {
-        #if os(iOS)
         projection = link?.uiPlacementProjection(in: Action.region.id)
-        #else
-        projection = nil
-        #endif
     }
 
     func choice(_ action: Action) -> UIPlacementVisibility? {

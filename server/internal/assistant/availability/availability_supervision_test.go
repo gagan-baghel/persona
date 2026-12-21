@@ -11,10 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// reviewRework is the verdict a task_review that sends a task back writes, as the recorded event carries it; the
-// root's supervise.go has it, beside the accepted one shared.go copies.
-const reviewRework = "rework"
-
 // The supervision read (#5086): acceptances, those settled, reopens within a day and rework rounds by the reviewer's
 // model and effort, and a supervisor conversation's day of output next to that day's acceptances.
 func TestSummarizeSupervision(t *testing.T) {

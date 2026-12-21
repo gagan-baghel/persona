@@ -146,6 +146,23 @@ describe("HtmlCard portal recovery actions and untitled fallback title", () => {
     expect(runButtons).toHaveLength(1);
   });
 
+  it("returns focus to the replacement fullscreen button after the portal closes", async () => {
+    hostMocks.claimSlot.mockReturnValue(null);
+    await act(async () => {
+      root.render(<HtmlCard {...baseProps} item={{ kind: "html", html: "<p>hello</p>" } as never} displayMode="inline" />);
+    });
+    const expand = () => host.querySelector<HTMLButtonElement>('[data-html-mode="fullscreen"]')!;
+    expand().focus();
+    await act(async () => expand().click());
+    const portal = document.body.querySelector<HTMLElement>('[data-card-display-portal="fullscreen"]')!;
+    expect(portal.contains(document.activeElement)).toBe(true);
+    await act(async () => {
+      portal.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector('[data-card-display-portal]')).toBeNull();
+    expect(document.activeElement).toBe(expand());
+  });
+
   it("uses the mode-neutral frame label for untitled cards in side_panel mode", async () => {
     hostMocks.claimSlot.mockReturnValue(null);
 

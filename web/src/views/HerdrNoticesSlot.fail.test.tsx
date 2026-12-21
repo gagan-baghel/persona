@@ -15,7 +15,7 @@ vi.mock("./agents/HerdrNotices", () => {
 });
 const reported = vi.hoisted(() => [] as string[]);
 vi.mock("../lib/error-hook", async (load) => ({ ...(await load<typeof import("../lib/error-hook")>()), reportBoundary: (_e: unknown, where: string) => reported.push(where) }));
-import { HerdrNotices } from "./Sidebar";
+import { HerdrNotices } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

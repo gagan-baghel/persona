@@ -65,6 +65,11 @@ export class ChatOutboxEntry {
 }
 
 /** Serialize complete read/modify/write transactions across all detail contexts sharing a database handle. */
+export interface OutboxTargetIdPair {
+  target: string;
+  id: string;
+}
+
 export class ChatDraftStore {
   private static queues: Map<LocalStore, Map<string, Promise<void>>> = new Map();
   private local: LocalStore;
@@ -107,17 +112,18 @@ export class ChatDraftStore {
       const same = (item: Record<string, Object>): boolean => Wire.text(item, 'target') === target && Wire.text(item, 'id') === id;
       if (action) snapshot['heldActions'] = actions.filter((item: Record<string, Object>) => !same(item)).concat([action]);
       else if (actions.some((item: Record<string, Object>) => same(item) && Wire.bool(item, 'deleted'))) return;
-      const sessions = Wire.rows(snapshot, 'sessions');
-      let saved = sessions.find((row: Record<string, Object>) => Wire.text(row, 'machine') === owner.machine &&
+      const listKey = owner.kind === 'conversation' ? 'conversations' : 'sessions';
+      const rows = Wire.rows(snapshot, listKey);
+      let saved = rows.find((row: Record<string, Object>) => Wire.text(row, 'machine') === owner.machine &&
         (Wire.text(row, 'session') || Wire.text(row, 'id')) === (owner.session || owner.id));
-      if (!saved && (held || (action && !Wire.bool(action, 'deleted')))) { saved = original; sessions.push(saved); }
+      if (!saved && (held || (action && !Wire.bool(action, 'deleted')))) { saved = original; rows.push(saved); }
       if (saved) {
         const data = Wire.parse(Wire.text(saved, 'raw', '{}')), entries = Wire.rows(data, 'undelivered');
         if (action && Wire.bool(action, 'deleted')) data['undelivered'] = entries.filter((item: Record<string, Object>) => Wire.text(item, 'id') !== id);
         else if (held && !entries.some((item: Record<string, Object>) => Wire.text(item, 'id') === id)) data['undelivered'] = entries.concat([held]);
         saved['raw'] = JSON.stringify(data);
       }
-      snapshot['sessions'] = sessions;
+      snapshot[listKey] = rows;
       await this.local.put(key, JSON.stringify(snapshot), epoch);
     });
   }
@@ -276,6 +282,30 @@ export class ChatDraftStore {
     return this.transaction(key, async (epoch: number): Promise<void> => {
       const entries = await this.entries(key), retained = entries.filter((entry: ChatOutboxEntry) => !ids.includes(entry.id));
       if (retained.length !== entries.length) { await this.index(key, retained, epoch); for (const entry of entries) if (ids.includes(entry.id)) { try { await this.local.remove(key + ':' + entry.id, epoch); } catch (_) {} } }
+    });
+  }
+
+  /** Target-scoped durable removal for externally withdrawn queued IDs (#32591). */
+  async discardEchoedForTargets(scope: string, pairs: readonly OutboxTargetIdPair[]): Promise<void> {
+    if (!pairs.length) return;
+    const key = 'outbox:' + scope;
+    const dropKeys = new Set<string>();
+    for (let i = 0; i < pairs.length; i++) {
+      dropKeys.add(JSON.stringify([pairs[i].target, pairs[i].id.trim().toLowerCase()]));
+    }
+    return this.transaction(key, async (epoch: number): Promise<void> => {
+      const entries = await this.entries(key);
+      const retained = entries.filter((entry: ChatOutboxEntry) => !dropKeys.has(JSON.stringify([entry.target, entry.id.trim().toLowerCase()])));
+      if (retained.length !== entries.length) {
+        const survivingIds = new Set<string>(retained.map((entry: ChatOutboxEntry) => entry.id));
+        await this.index(key, retained, epoch);
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (dropKeys.has(JSON.stringify([entry.target, entry.id.trim().toLowerCase()])) && !survivingIds.has(entry.id)) {
+            try { await this.local.remove(key + ':' + entry.id, epoch); } catch (_) {}
+          }
+        }
+      }
     });
   }
 }

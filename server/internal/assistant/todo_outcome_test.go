@@ -349,7 +349,7 @@ func TestProjectContextSummaryUsesLongProjectBudget(t *testing.T) {
 	if start < 0 || end < 0 || end <= start {
 		t.Fatalf("summary section = %q", got)
 	}
-	summary := strings.TrimSpace(got[start+len("Project summary:\n") : end])
+	_, summary, _ := strings.Cut(strings.TrimSpace(got[start+len("Project summary:\n"):end]), "\n")
 	if len([]rune(summary)) != projectSummaryLongRunes || !strings.HasSuffix(summary, "…") {
 		t.Fatalf("summary has %d runes, want %d with an ellipsis", len([]rune(summary)), projectSummaryLongRunes)
 	}
@@ -406,7 +406,7 @@ func TestOutcomeLogLineKeepsLinks(t *testing.T) {
 
 func TestTodoOutcomeAfterReopening(t *testing.T) {
 	ctx := context.Background()
-	store := &phaseOutcomeStore{ctxAwareLinkStore: newCtxAwareLinkStore()}
+	store := newCtxAwareLinkStore()
 	s := newServiceOn(t, newFakeHub(), store)
 	first := time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)
 	second := first.Add(time.Hour)

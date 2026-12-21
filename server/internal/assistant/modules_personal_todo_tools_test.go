@@ -21,10 +21,7 @@ func TestPersonalTodoToolsStayDeferred(t *testing.T) {
 		e.f.mu.Lock()
 		e.f.hello.Assistant.MachineID = "macbook"
 		e.f.mu.Unlock()
-		out, handled, err := e.s.NodeRequest(t.Context(), "macbook", "mcp.tools", json.RawMessage(`{"assistant":true,"session_id":"owner"}`))
-		if err != nil || !handled {
-			t.Fatalf("mcp.tools: handled %v, error %v", handled, err)
-		}
+		out := privacyRequest(t, e.s, "macbook", "mcp.tools", map[string]any{"assistant": true, "session_id": "owner"})
 		tools, ok := out.(map[string]any)["tools"].([]proto.Tool)
 		if !ok || !slices.ContainsFunc(tools, func(tool proto.Tool) bool { return tool.Name == "todo_list" }) {
 			t.Fatal("the assistant tool list is missing its legacy to-do tool")

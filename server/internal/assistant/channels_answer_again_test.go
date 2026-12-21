@@ -12,8 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// A turn reported over before its last words are in the transcript waits for them (the owner's 20:52 turn: tool
-// calls, then a long answer, shown as "no text answer").
+// A turn reported over before its last words are in the transcript waits for them (tool calls, then a long answer).
 func TestTurnOverBeforeItsWordsAreWrittenWaitsForThem(t *testing.T) {
 	s, h, sent, r, clock := endedRunHub(t)
 	s.checkChannelRun(r.ID)
@@ -114,5 +113,23 @@ func TestChannelRunAnswersAfterAnAbsorbedMessageAndCompaction(t *testing.T) {
 	s.checkChannelRun(r.ID)
 	if got := sentText(*sent); got != "All three machines are healthy." || len(s.channelRuns("examplechat")) != 0 {
 		t.Fatalf("sent %q, runs %+v", got, s.channelRuns("examplechat"))
+	}
+}
+
+// Held while the turn is still in a tool call, then read again after the hold: the settle wait starts afresh, not
+// with the mark from before the hold (#31662 review).
+func TestSettleWaitStartsAgainAfterAnInFlightWait(t *testing.T) {
+	s, h, sent, r, clock := endedRunHub(t)
+	s.checkChannelRun(r.ID)
+	at := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
+	h.items = append(h.items, proto.Item{ID: "a4", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Checking."},
+		proto.Item{ID: "t5", Seq: 5, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "tu2", TS: at},
+		proto.Item{ID: "r6", Seq: 6, Role: "user", Kind: proto.KindToolResult, ToolUseID: "tu2", TS: at})
+	clock(30 * time.Second)
+	s.checkChannelRun(r.ID)
+	clock(4 * time.Minute)
+	s.checkChannelRun(r.ID)
+	if len(*sent) != 0 || r.Asked() {
+		t.Fatalf("the settle wait from before the hold counted: sent %v, asked %v", *sent, r.Asked())
 	}
 }

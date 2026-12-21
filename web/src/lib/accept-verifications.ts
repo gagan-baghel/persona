@@ -1,8 +1,8 @@
 // Accept all in the main conversation's To verify tray (#21863). The hub decides what one press may accept
-// (POST /api/v1/todos/accept-verifications re-checks every item); this file only picks the rows the tray shows as plain
+// (POST /api/v1/tasks/accept-verifications re-checks every item); this file only picks the rows the tray shows as plain
 // verifications and names the round each one shows, so a round that changed since is not taken.
-import { api } from "./api";
 import { stampedHeaders } from "./manager-choice";
+import { apiTaskTwin } from "./task-twin";
 import { refreshTodos } from "./store";
 import { reviewState } from "./supervision";
 import { openAsk, personalVerificationAsk, type Todo } from "./todos";
@@ -60,7 +60,9 @@ export function acceptAllItems(rows: readonly { todo: Todo; asks?: readonly unkn
 /** Accepts items in the main conversation; each item's own result comes back, and the to-dos are read again. */
 export async function acceptVerifications(conversation: string, items: readonly AcceptVerificationItem[], manager?: string): Promise<AcceptVerificationsReply> {
   try {
-    return await api<AcceptVerificationsReply>("/todos/accept-verifications", {
+    // Core twin first (#34278): the same handler serves both prefixes. The explicit manager header keeps the
+    // non-default manager's batch on its owner on the /tasks relay (taskWriteRelay selects by request only).
+    return await apiTaskTwin<AcceptVerificationsReply>("/tasks/accept-verifications", "/todos/accept-verifications", {
       method: "POST",
       json: { conversation, items },
       headers: stampedHeaders(manager),

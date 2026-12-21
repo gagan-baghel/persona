@@ -1,3 +1,4 @@
+import { OAuthStep } from "./OAuthStep";
 // An extension's sign-in (#4507, docs/protocol/protocol.md): the "Sign in" group on its detail (state, "Sign in" / "Sign in again",
 // "Sign out") and the dialog of steps the extension's program asks for: fields to fill in, a device code (a link to open,
 // the code to enter, and the link's QR code for another phone), a QR code to scan, or loopback_oauth (automatic
@@ -316,9 +317,10 @@ function SignInFlow({ id, title, flows, onClose, onDone, client }: Parameters<ty
       }
     >
       {!prompt && busy && (
-        <p className="flex items-center gap-2 py-6 text-[12.5px] text-ink-3"><Spinner size={11} />{t("settings-extensionauth.starting")}</p>
+        <p className="flex items-center gap-2 py-6 text-meta text-ink-3"><Spinner size={11} />{t("settings-extensionauth.starting")}</p>
       )}
-      {prompt?.hint && <p className="mb-3 text-[12.5px] leading-relaxed text-ink-2">{prompt.hint}</p>}
+      {prompt?.hint && <p className="mb-3 text-meta leading-relaxed text-ink-2">{prompt.hint}</p>}
+      {prompt && view === "oauth2" && <OAuthStep prompt={prompt} />}
       {prompt && view === "device_code" && <DeviceCode p={prompt} />}
       {prompt && view === "loopback_oauth" && (
         <div className="flex flex-col gap-3">
@@ -341,7 +343,7 @@ function SignInFlow({ id, title, flows, onClose, onDone, client }: Parameters<ty
       )}
       {prompt && view === "qr_link" && (
         <div className="flex flex-col gap-3">
-          <p className="text-[12.5px] leading-relaxed text-ink-2">{t("settings-extensionauth.qr_link")}</p>
+          <p className="text-meta leading-relaxed text-ink-2">{t("settings-extensionauth.qr_link")}</p>
           <Link url={safeLink(prompt.url)} />
           <Waiting text={t("settings-extensionauth.waiting")} />
         </div>
@@ -354,7 +356,7 @@ function SignInFlow({ id, title, flows, onClose, onDone, client }: Parameters<ty
       {prompt && view === "fields" && (
         <div className="flex flex-col gap-3">
           {remoteFallback && (
-            <p className="rounded-control bg-inset px-3 py-1.5 text-xs leading-relaxed text-ink-2 shadow-hairline">
+            <p className="rounded-control bg-inset px-3 py-1.5 text-meta leading-relaxed text-ink-2 shadow-hairline">
               {t("settings-extensionauth.loopback_remote_hint")}
             </p>
           )}
@@ -370,7 +372,7 @@ function SignInFlow({ id, title, flows, onClose, onDone, client }: Parameters<ty
               const input = fieldInput(f);
               return (
                 <label key={f.name} className="flex flex-col gap-1">
-                  <span className="text-[12px] text-ink-2">{f.label}</span>
+                  <span className="text-label text-ink-2">{f.label}</span>
                   <input
                     value={values[f.name] ?? ""}
                     onChange={(e) => setValues((cur) => ({ ...cur, [f.name]: e.target.value }))}
@@ -393,7 +395,7 @@ function SignInFlow({ id, title, flows, onClose, onDone, client }: Parameters<ty
         </div>
       )}
       {(prompt?.error || failure) && (
-        <p role="alert" className="mt-2.5 text-[12px] leading-relaxed break-words text-red">{prompt?.error || failure}</p>
+        <p role="alert" className="mt-2.5 text-meta leading-relaxed break-words text-red">{prompt?.error || failure}</p>
       )}
     </Dialog>
   );
@@ -401,7 +403,7 @@ function SignInFlow({ id, title, flows, onClose, onDone, client }: Parameters<ty
 
 function Waiting({ text }: { text: string }) {
   return (
-    <p className="flex items-center gap-2 text-[12.5px] text-ink-3" aria-live="polite">
+    <p className="flex items-center gap-2 text-meta text-ink-3" aria-live="polite">
       <Spinner size={11} />
       {text}
     </p>
@@ -444,7 +446,7 @@ function DeviceCode({ p }: { p: AuthPrompt }) {
       {url && <OpenLink url={url} />}
       {p.user_code && (
         <div className="flex flex-col gap-1">
-          <span className="text-[12px] text-ink-3">{t("settings-extensionauth.code_label")}</span>
+          <span className="text-label text-ink-3">{t("settings-extensionauth.code_label")}</span>
           <div className="flex items-center gap-3">
             <span className="min-w-0 flex-1 truncate font-mono text-[26px] font-semibold tracking-[0.12em] text-ink select-all">{p.user_code}</span>
             <IconButton
@@ -458,7 +460,7 @@ function DeviceCode({ p }: { p: AuthPrompt }) {
       {!!p.qr?.rows?.length && (
         <div className="flex flex-col items-center gap-1.5 pt-1">
           <QRCode rows={p.qr.rows} size={152} label={t("settings-extensionauth.qr_label")} />
-          <span className="text-[11.5px] text-ink-3">{t("settings-extensionauth.qr_other_phone")}</span>
+          <span className="text-submeta text-ink-3">{t("settings-extensionauth.qr_other_phone")}</span>
         </div>
       )}
       <Waiting text={t("settings-extensionauth.waiting")} />

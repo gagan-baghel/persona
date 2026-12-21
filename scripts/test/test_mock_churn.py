@@ -14,7 +14,7 @@ class MockChurnIdentityTests(unittest.TestCase):
     def setUp(self):
         # Execute the actual churn function without starting unrelated screenshot services.
         source = ROOT / "scripts/mock/mock_hub.py"
-        tree = ast.parse(source.read_text(), filename=str(source))
+        tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "churn")
         self.frames = []
         self.interactions = [{"id": "fixture-base", "machine_id": "fixture-machine", "session_id": "fixture-session"}]

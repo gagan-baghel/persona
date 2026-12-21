@@ -109,6 +109,10 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
     private var levelSum: Float = 0
     private var levelCount = 0
     private var levelsOff = false
+    private var barge = VoiceBargeIn()
+    private var bargeArmedFlag = false
+    private var bargeSink: (@Sendable (Int) -> Void)?
+    private var bargeEpoch = 0
 
     /// What is sent at a time when held audio goes out: a tenth of a second.
     static let chunkSeconds = 0.1
@@ -133,7 +137,22 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
 
     var isMuted: Bool {
         get { lock.withLock { mutedFlag } }
-        set { lock.withLock { mutedFlag = newValue } }
+        set {
+            lock.withLock {
+                guard mutedFlag != newValue else { return }
+                mutedFlag = newValue
+                levelSum = 0
+                levelCount = 0
+                resetBarge()
+                // Mute speech still waiting for ready, even if we unmute before it arrives.
+                // Keep each piece's duration and rate for the normal reconnect replay.
+                if newValue {
+                    for i in held.indices {
+                        held[i].pcm = VoicePCM.silence(bytes: held[i].pcm.count)
+                    }
+                }
+            }
+        }
     }
 
     /// Whether pushes go out right now (false: held, or closed).
@@ -161,15 +180,49 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
         }
     }
 
+    /// Local barge-in is armed (#33179): the voice plays and the microphone cancels echo. Set by the main actor; a
+    /// change starts the stretch of voice again.
+    var bargeArmed: Bool {
+        get { lock.withLock { bargeArmedFlag } }
+        set {
+            lock.withLock {
+                guard bargeArmedFlag != newValue else { return }
+                bargeArmedFlag = newValue
+                resetBarge()
+            }
+        }
+    }
+
+    // Invalidate a cut already queued on the main actor as well as the stretch in progress.
+    private func resetBarge() {
+        bargeEpoch += 1
+        barge.reset()
+    }
+
+    func acceptsBargeIn(_ epoch: Int) -> Bool {
+        lock.withLock { !closed && !mutedFlag && bargeArmedFlag && bargeEpoch == epoch }
+    }
+
+    /// Called, on the audio thread, when the user has talked over the voice long enough while barge-in is armed
+    /// (`VoiceBargeIn`).
+    func onBargeIn(_ sink: @escaping @Sendable (Int) -> Void) {
+        lock.withLock { bargeSink = sink }
+    }
+
     /// One buffer from the microphone, PCM16 at `rate`. Any thread.
     func push(_ pcm: Data, rate: Int) {
         guard !pcm.isEmpty, rate > 0 else { return }
-        let level: Float? = lock.withLock {
-            guard !closed else { return nil }
+        let (level, cut): (Float?, Int?) = lock.withLock {
+            guard !closed else { return (nil, nil) }
+            let squares = VoicePCM.sumOfSquares(pcm)
+            let count = pcm.count / 2
             if !levelsOff {
-                levelSum += VoicePCM.sumOfSquares(pcm)
-                levelCount += pcm.count / 2
+                levelSum += squares
+                levelCount += count
             }
+            // The level the orb gets, per buffer, for local barge-in (#33179): nothing while muted.
+            let rms = mutedFlag || count == 0 ? 0 : min(1, (squares / Float(count)).squareRoot())
+            let cutIn = barge.push(rms: rms, seconds: Double(count) / Double(rate), armed: bargeArmedFlag && !mutedFlag) ? bargeEpoch : nil
             let out = mutedFlag ? VoicePCM.silence(bytes: pcm.count) : pcm
             if gated {
                 // Outside a span, or while the socket is away, the audio goes nowhere: never held for later.
@@ -179,13 +232,14 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
             } else {
                 hold(out, rate: rate)
             }
-            guard !levelsOff, levelCount >= max(1, rate / 20) else { return nil }
+            guard !levelsOff, levelCount >= max(1, rate / 20) else { return (nil, cutIn) }
             let value = mutedFlag ? 0 : min(1, (levelSum / Float(levelCount)).squareRoot())
             levelSum = 0
             levelCount = 0
-            return value
+            return (value, cutIn)
         }
         if let level { lock.withLock { levelSink }?(level) }
+        if let cut { lock.withLock { bargeSink }?(cut) }
     }
 
     /// Sends what is held (at `rate`), then everything pushed from now on, through `send`.
@@ -220,6 +274,9 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
         lock.withLock {
             sink = nil
             sinkRate = 0
+            // New playback must arm barge-in again, with no speech from the old socket.
+            bargeArmedFlag = false
+            resetBarge()
             // A span is the socket's: one that went away took it along.
             talking = false
         }
@@ -232,6 +289,7 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
             sink = nil
             held = []
             levelSink = nil
+            bargeSink = nil
             talking = false
         }
     }
@@ -253,5 +311,68 @@ nonisolated final class VoiceUplink: @unchecked Sendable {
                 total -= Double(drop) / Double(first.rate * 2)
             }
         }
+    }
+}
+
+/// Local barge-in (#33179): the user talking over the voice cuts it off on the phone at once, instead of waiting for the
+/// extension's energy rule or the model to notice (1–3 s there and back). It goes by each microphone buffer's level, on
+/// the extension's rules (server/internal/modules/voice/gate.go「Barging in」): a buffer has a voice in it when it is over
+/// `voiceRMS` (about -40 dBFS) and `floorMargin` times over the quietest the microphone has been lately (the lowest of
+/// each of the last `floorSeconds` seconds of audio); `minimum` of voice in a row (gaps between words up to `gap`, by
+/// the audio's own length) is the user cutting in. Armed only while the voice plays with echo cancellation on
+/// (`VoiceUplink.bargeArmed`): otherwise the voice's own sound in the microphone would cut itself off.
+nonisolated struct VoiceBargeIn {
+    static let voiceRMS: Float = 300 / 32768
+    static let floorMargin: Float = 2
+    static let floorSeconds = 6
+    static let minimum = 0.3
+    static let gap = 0.12
+    // Summing per-buffer seconds can put six 20 ms buffers just above 120 ms.
+    private static let tolerance = 1e-9
+
+    private var voiced = 0.0
+    private var silent = 0.0
+    private var lows: [Float] = []
+    private var second = 0.0
+
+    /// Takes a buffer of `seconds` at level `rms` (0…1 of full scale); `armed`: the voice plays and echo is cancelled.
+    /// True once the user has talked over it for `minimum`: the stretch then starts again.
+    mutating func push(rms: Float, seconds: Double, armed: Bool) -> Bool {
+        let hasVoice = isVoice(rms, seconds: seconds)
+        guard armed else {
+            reset()
+            return false
+        }
+        if hasVoice {
+            voiced += silent + seconds
+            silent = 0
+        } else if voiced > 0 {
+            silent += seconds
+            if silent > Self.gap + Self.tolerance { reset() }
+        }
+        guard voiced >= Self.minimum - Self.tolerance else { return false }
+        reset()
+        return true
+    }
+
+    /// Forgets the stretch under way.
+    mutating func reset() {
+        voiced = 0
+        silent = 0
+    }
+
+    private mutating func isVoice(_ rms: Float, seconds: Double) -> Bool {
+        let level = rms.isFinite && rms > 0 ? rms : 0
+        if lows.isEmpty || second >= 1 {
+            lows.append(level)
+            if lows.count > Self.floorSeconds { lows.removeFirst() }
+            second = 0
+        } else {
+            lows[lows.count - 1] = min(lows[lows.count - 1], level)
+        }
+        second += seconds
+        // No floor until `floorSeconds` of audio came: a call just begun has only the absolute level.
+        let floor = lows.count == Self.floorSeconds ? (lows.min() ?? 0) : 0
+        return level > Self.voiceRMS && level > Self.floorMargin * floor
     }
 }

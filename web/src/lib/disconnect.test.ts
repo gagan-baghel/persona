@@ -139,10 +139,11 @@ describe("signing out without the revoke", () => {
     expect(stored[UNREVOKED_KEY]).toBe("dev_browser");
   });
 
-  it("keeps nothing after a revoke that worked", () => {
+  it("keeps only a redacted reason after a successful revoke", () => {
     storeCredentials("jd_browser", "dev_browser");
     signOutHere();
-    expect(stored).toEqual({});
+    expect(Object.keys(stored)).toEqual(["persona.lastSignOut"]);
+    expect(JSON.parse(stored["persona.lastSignOut"])).toEqual({ reason: "user_logout", timestamp: expect.any(Number) });
   });
 
   it("clears the old account's native badge, notifications, and notch island before returning to sign-in", () => {

@@ -1,6 +1,9 @@
 package outboundscan
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestOutboundPrivacyNumericPIIRefinement(t *testing.T) {
 	for _, tc := range []struct {
@@ -59,6 +62,58 @@ func TestOutboundPrivacyNumericPIIRefinement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := HasSignal(tc.text); got != tc.want {
 				t.Fatalf("HasSignal(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCredentialKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want []string
+	}{
+		{name: "ops account pool and quota inspection", text: "Account pool quota inspection passed; pay-as-you-go billing metrics are within budget.", want: nil},
+		{name: "personal health note is not a credential", text: "Annual checkup lab results and medication schedule.", want: nil},
+		{name: "personal finance note is not a credential", text: "Reviewed personal mortgage rate and annual tax return.", want: nil},
+		// Obvious placeholders and template variables must NOT trigger false positives.
+		{name: "placeholder YOUR_API_KEY", text: "api_key=YOUR_API_KEY", want: nil},
+		{name: "placeholder angle bracket", text: `{"client_secret": "<redacted>"}`, want: nil},
+		{name: "placeholder env var expansion", text: `api_token: "${API_TOKEN}"`, want: nil},
+		{name: "placeholder bare env var", text: `access_token=$ACCESS_TOKEN`, want: nil},
+		{name: "placeholder masked stars", text: `password: "********"`, want: nil},
+		{name: "placeholder changeme", text: `db_password=changeme`, want: nil},
+		{name: "placeholder repeated x token", text: "Token " + "sk-" + "proj-xxxxxxxxxxxxxxxxxxxx", want: nil},
+		{name: "placeholder auth header", text: `Authorization: Bearer <token>`, want: nil},
+		// Case-sensitive vendor prefixes must NOT match wrong-case prose/identifiers.
+		{name: "lowercase akia is not AWS key", text: "Identifier akia0123456789abcdef in logs", want: nil},
+		{name: "lowercase aiza is not Google API key", text: "String aizasysynthetickey0123456789abcdef1234567 in docs", want: nil},
+		{name: "uppercase GHP_ is not GitHub PAT", text: "Symbol GHP_1234567890ABCDEFGHIJ in enum", want: nil},
+		// Genuine high-confidence credentials MUST trigger.
+		{name: "uppercase SK-PROJ still matches case-insensitive sk branch", text: "Exported " + "SK-" + "PROJ-SYNTHETIC0123456789ABCDEF", want: []string{"api_token"}},
+		{name: "PEM private key", text: "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIE...", want: []string{"private_key"}},
+		{name: "OpenAI-style API token", text: "Exported " + "sk-" + "proj-synthetic0123456789abcdef to shell", want: []string{"api_token"}},
+		{name: "GitHub PAT", text: "Token " + "github_" + "pat_1234567890abcdefghij", want: []string{"api_token"}},
+		{name: "AWS temporary key", text: "Key " + "AS" + "IA0123456789ABCDEF", want: []string{"api_token"}},
+		{name: "Google API key", text: "Key " + "AI" + "zaSySyntheticKey0123456789abcdef1234567", want: []string{"api_token"}},
+		{name: "GitLab PAT", text: "Token " + "glp" + "at-synthetic0123456789abc", want: []string{"api_token"}},
+		{name: "npm token", text: "Token " + "np" + "m_synthetic0123456789abcdefghijklmno", want: []string{"api_token"}},
+		{name: "Hugging Face token", text: "Token " + "h" + "f_synthetic0123456789abcdef", want: []string{"api_token"}},
+		{name: "Stripe restricted key", text: "Key " + "rk_" + "live_synthetic0123456789abc", want: []string{"api_token"}},
+		{name: "explicit password assignment", text: "password=synthetic_pass_12345", want: []string{"credential_assignment"}},
+		{name: "explicit api_key assignment", text: "api_key: synthetic_key_12345", want: []string{"credential_assignment"}},
+		{name: "JSON quoted client_secret", text: `{"client_secret": "synthetic_client_987654"}`, want: []string{"credential_assignment"}},
+		{name: "YAML quoted refresh_token", text: `'refresh_token': 'synthetic_refresh_987654'`, want: []string{"credential_assignment"}},
+		{name: "Authorization Bearer header", text: `Authorization: Bearer synthetic_bearer_token_987654`, want: []string{"credential_assignment"}},
+		{name: "multiple credential kinds in deterministic order", text: "-----BEGIN " + "OPENSSH PRIVATE KEY-----\napi_key=" + "sk-" + "proj-synthetic0123456789abcdef", want: []string{"private_key", "api_token", "credential_assignment"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CredentialKinds(tc.text)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("CredentialKinds(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+			if HasCredential(tc.text) != (len(tc.want) > 0) {
+				t.Fatalf("HasCredential(%q) = %v, want %v", tc.text, HasCredential(tc.text), len(tc.want) > 0)
 			}
 		})
 	}

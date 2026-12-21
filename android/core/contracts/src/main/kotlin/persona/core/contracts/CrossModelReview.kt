@@ -135,6 +135,7 @@ object SessionReviewStartResponseSerializer :
 data class SessionReviewStateResponse(
     val running: Boolean = false,
     @SerialName("has_changes") val hasChanges: Boolean = false,
+    @SerialName("not_git_repo") val notGitRepo: Boolean = false,
     @WireTime @SerialName("started_at") val startedAt: String? = null,
     @SerialName("default_launcher") val defaultLauncher: String? = null,
     @SerialName("default_model") val defaultModel: String? = null,

@@ -216,22 +216,41 @@ private fun BriefAcceptRow(row: BriefRow, host: AssistantTaskHost) {
         TodoCardLinks(row.links, row.evidenceLink)
         Text(briefMeta(row), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
         if (outcome != null) {
-            val text = when (outcome) {
+            val (text, color) = when (outcome) {
                 BriefOutcome.Taken -> stringResource(when (row.take) {
                     BriefTake.Accept, null -> R.string.chat_brief_accepted
                     BriefTake.GotIt -> R.string.chat_brief_noted
                     BriefTake.Recommendation -> R.string.chat_brief_recommendation_taken
-                })
-                BriefOutcome.Completed -> stringResource(R.string.chat_tray_done)
-                BriefOutcome.AlreadyHandled -> stringResource(R.string.chat_brief_already_handled)
-                BriefOutcome.HubTooOld -> stringResource(R.string.chat_brief_hub_too_old)
-                else -> ""
+                }) to PersonaTheme.palette.ink2
+                BriefOutcome.Pending -> stringResource(
+                    persona.core.designsystem.R.string.designsystem_recorded_answer_pending,
+                ) to PersonaTheme.palette.working.text
+                BriefOutcome.RecordedForSupervisor -> stringResource(
+                    persona.core.designsystem.R.string.designsystem_recorded_answer_supervisor,
+                ) to PersonaTheme.palette.ink2
+                BriefOutcome.RecordedRefused -> stringResource(
+                    persona.core.designsystem.R.string.designsystem_recorded_answer_refused,
+                ) to PersonaTheme.palette.needsYou.text
+                BriefOutcome.Completed -> stringResource(R.string.chat_tray_done) to PersonaTheme.palette.ink2
+                BriefOutcome.AlreadyHandled -> stringResource(R.string.chat_brief_already_handled) to PersonaTheme.palette.ink2
+                BriefOutcome.HubTooOld -> stringResource(R.string.chat_brief_hub_too_old) to PersonaTheme.palette.ink2
+                else -> "" to PersonaTheme.palette.ink2
             }
-            Text(text, Modifier.testTag("brief-outcome-${row.id}"), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+            Text(text, Modifier.testTag("brief-outcome-${row.id}"), style = PersonaTheme.type.caption, color = color)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             val take = row.take
-            if (outcome == null && take != null) {
+            if (outcome == BriefOutcome.RecordedRefused) {
+                JButton(
+                    text = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_send_again),
+                    onClick = { host.tasks.acceptBrief(row.id, askedAt, host.onError, host.manager, allowRetry = true) },
+                    modifier = Modifier.testTag("brief-resend-${row.id}"),
+                    enabled = askedAt.isNotBlank() && !sending,
+                    kind = JButtonKind.Primary,
+                    size = JButtonSize.Small,
+                    loading = sending,
+                )
+            } else if (outcome == null && take != null) {
                 val label = stringResource(when (take) {
                     BriefTake.Accept -> R.string.chat_brief_accept_action
                     BriefTake.GotIt -> R.string.chat_brief_got_it

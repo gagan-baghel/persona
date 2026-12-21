@@ -32,10 +32,10 @@ func TestHookBypassRequiresMatchingStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reads = 0
-			h := &hookTurns{}
-			h.agent("session", pid, tc.start, time.Now())
-			h.agent("session", pid, tc.start, time.Now())
-			if got := h.canBypass("session"); got != tc.want {
+			h := newHookTurns()
+			h.Agent("session", pid, tc.start, time.Now())
+			h.Agent("session", pid, tc.start, time.Now())
+			if got := h.CanBypass("session"); got != tc.want {
 				t.Fatalf("canBypass = %v, want %v", got, tc.want)
 			}
 			wantReads := 0
@@ -47,10 +47,10 @@ func TestHookBypassRequiresMatchingStart(t *testing.T) {
 			}
 		})
 	}
-	h := &hookTurns{}
-	h.agent("session", pid, start, time.Now())
-	h.agent("session", pid, start+"1", time.Now())
-	if h.canBypass("session") {
+	h := newHookTurns()
+	h.Agent("session", pid, start, time.Now())
+	h.Agent("session", pid, start+"1", time.Now())
+	if h.CanBypass("session") {
 		t.Fatal("reused PID retained cached bypass")
 	}
 }

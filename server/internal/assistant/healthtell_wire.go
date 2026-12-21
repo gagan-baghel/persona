@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"sync/atomic"
@@ -13,16 +14,9 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Tell Health's side of the root package (#7891, internal/assistant/healthtell): the component on first use, whose
-// route service.go's New binds, the Host it reaches the rest of the assistant through, and the failure push with its
-// card source.
-
-// healthTellRef is the Service's healthTells field: Tell Health, made at its first use.
 type healthTellRef = atomic.Pointer[healthtell.Component]
 
-// healthTell is the Service's Tell Health (internal/assistant/healthtell). A Service gets it at its first use, a
-// Service a test builds as a literal too, with the idle wake and the free lock the Service's own fields had before the
-// move.
+// healthTell constructs the component lazily, including for services built as test literals.
 func (s *Service) healthTell() *healthtell.Component {
 	if c := s.healthTells.Load(); c != nil {
 		return c
@@ -73,9 +67,17 @@ func (h healthTellHost) TellUnconfirmed(ctx context.Context) {
 	h.s.push(withCard(ctx, cardHealthTellFailed), Notification{Title: i18n.T(lang, "push.health_title"), Body: i18n.T(lang, "push.health_tell_unconfirmed"), Track: SpaceHealth})
 }
 
-func (h healthTellHost) TrainingChatOpen(ctx context.Context, machine, session string) bool {
+func (h healthTellHost) TrainingChatOpen(ctx context.Context, machine, session string, ongoing bool) bool {
 	if h.s.conversationAvailable(ctx, machine, session) != nil {
 		return false
+	}
+	if ongoing {
+		row, ok := h.s.session(ctx, machine, session)
+		target := cmp.Or(string(row.ExecutionMachineID()), machine)
+		_, installed := h.s.device(ctx, target)
+		archived, err := h.s.archiveSnapshot(ctx)
+		return ok && installed && err == nil && archived[session] == nil &&
+			row.Assistant && row.Space == SpaceHealth && !row.Archived && !row.IsDeleted()
 	}
 	_, ok := h.s.schedule().TaskSourceCwd(ctx, schedule.Task{Space: SpaceHealth, MachineID: machine, SessionID: session})
 	return ok

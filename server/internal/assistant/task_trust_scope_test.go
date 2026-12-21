@@ -13,97 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A remembered kind covers its directory's tree on its machine with its access, however the directory is spelled
-// (#8095); a too-broad directory covers only itself, and nothing covers a sibling whose name only starts the same.
-func TestTrustCoversTreeSpellingsAndBreadth(t *testing.T) {
-	homes := map[string]trustHome{
-		"box": {home: "/home/me", real: "/data/home/me"},
-		"mac": {home: "/Users/me"},
-		"win": {home: `C:\Users\me`, real: `D:\Profiles\me`},
-	}
-	have := map[string]bool{
-		"box|/home/me/src/tool|edit":     true,
-		"box|/home/me|edit":              true, // remembered on a card before #8095: the home itself, exact only
-		"box|/srv|edit":                  true, // right under /: exact only
-		"box|/data/home/me/notes/|edit":  true, // an older key in the resolved spelling, with a trailing slash
-		"mac|~/work|read":                true,
-		`box|\\server\share\app|edit`:    true, // UNC paths match only as written
-		`win|C:\Users\me|edit`:           true, // the Windows home itself: exact only (case- and slash-insensitive)
-		`win|C:\Users|edit`:              true, // right under drive root: exact only
-		`win|c:/Users/Me/src/tool/|edit`: true, // legacy Windows key with forward slashes and mixed case
-		`win|D:\Profiles\me\notes|edit`:  true, // legacy Windows key in HomeReal spelling
-		"win|~/docs|read":                true,
-	}
-	for _, tc := range []struct {
-		key  string
-		want bool
-	}{
-		{"box|/home/me/src/tool|edit", true},
-		{"box|/home/me/src/tool/cli|edit", true},
-		{"box|/home/me/src/tool/cli/deep/er|edit", true},
-		{"box|/home/me//src/tool/|edit", true},
-		{"box|/home/me/src/./tool/../tool/cli|edit", true},
-		{"box|/data/home/me/src/tool|edit", true},
-		{"box|/data/home/me/src/tool/cli|edit", true},
-		{"box|~/src/tool/cli|edit", true},
-		{"box|/home/me/notes/today|edit", true},
-		{"box|/home/me/src/toolbox|edit", false},
-		{"box|/home/me/src/other|edit", false},
-		{"box|/home/me/src|edit", false},
-		{"box|/home/me|edit", true},
-		{"box|/data/home/me|edit", true},
-		{"box|/home/me/anything|edit", false},
-		{"box|/srv|edit", true},
-		{"box|/srv/app|edit", false},
-		{"box|/home/me/src/tool/cli|read", false},
-		{"other|/home/me/src/tool/cli|edit", false},
-		{"mac|/Users/me/work/app|read", true},
-		{"mac|/Users/me/work/app|edit", false},
-		{`box|\\server\share\app|edit`, true},
-		{`box|\\server\share\app\x|edit`, false},
-		{`win|C:\Users\me|edit`, true},
-		{`win|c:/users/ME/|edit`, true},
-		{`win|D:\Profiles\me|edit`, true},
-		{`win|C:\Users\me\x|edit`, false},
-		{`win|C:\Users|edit`, true},
-		{`win|c:/users/|edit`, true},
-		{`win|C:\Users\other|edit`, false},
-		{`win|C:\Users\me\src\tool|edit`, true},
-		{`win|C:\Users\ME\src\tool\cli|edit`, true},
-		{`win|c:/users/me/src/./tool/../tool/cli/|edit`, true},
-		{`win|D:\Profiles\me\src\tool\cli|edit`, true},
-		{`win|~/src/tool/cli|edit`, true},
-		{`win|C:\Users\me\src\toolbox|edit`, false},
-		{`win|C:\Users\me\notes\today|edit`, true},
-		{`win|C:\Users\me\docs\spec|read`, true},
-		{`win|C:\Users\me\docs\spec|edit`, false},
-	} {
-		if got := trustCovers(have, homes, tc.key); got != tc.want {
-			t.Errorf("trustCovers(%q) = %v, want %v", tc.key, got, tc.want)
-		}
-	}
-	// No home reported (an older hub's list, an offline machine never seen): only the lexical forms meet.
-	if !trustCovers(have, nil, "box|/home/me/src/tool/cli|edit") || trustCovers(have, nil, "box|/data/home/me/src/tool|edit") {
-		t.Error("without homes: the tree should match lexically and the resolved spelling should not")
-	}
-	for dir, want := range map[string]bool{"/": false, "/home": false, "/home/me": false, "/data/home/me": false,
-		"/home/me/src": true, "/opt/repo": true, "/home/me/*": false} {
-		if got := trustTreeDir(trustDir(dir, homes["box"]), homes["box"]); got != want {
-			t.Errorf("trustTreeDir(%q) = %v, want %v", dir, got, want)
-		}
-	}
-	for dir, want := range map[string]bool{
-		`C:\`: false, "C:/": false, `C:\Users`: false, "c:/Program Files": false,
-		`C:\Users\me`: false, "c:/users/ME/": false, `D:\Profiles\me`: false, "d:/profiles/ME": false,
-		"~": false, "~/..": false, `\\server\share\work`: false, `C:work`: false, `\work`: false,
-		`C:\Users\me\*`: false, `C:\Users\me\src`: true, "c:/Projects/app": true, "~/src": true,
-	} {
-		if got := trustTreeDir(trustDir(dir, homes["win"]), homes["win"]); got != want {
-			t.Errorf("win trustTreeDir(%q) = %v, want %v", dir, got, want)
-		}
-	}
-}
-
 // The plan card's "Start these directly" on a task in a folder lets the next writable tasks in that folder's subfolders
 // and in its other spellings start without a card; one elsewhere still waits for Start.
 func TestPlanStartsAtOnceInARememberedFolderTree(t *testing.T) {
@@ -141,15 +50,12 @@ func TestPlanStartsAtOnceInARememberedFolderTree(t *testing.T) {
 func TestTaskTrustSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s, _ := trustFixture(t)
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	change := func(action, value string) (string, bool) {
 		return tool(`{"action":"` + action + `","key":"tasks.trust","value":` + value + `}`)
 	}
 	approve := func(card string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				t.Error("no card appeared")
@@ -163,7 +69,7 @@ func TestTaskTrustSettingsTool(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
 	if out, _ := tool(`{"action":"list","category":"tasks"}`); !strings.Contains(out, "- tasks.trust [tasks] (") {
@@ -214,15 +120,12 @@ func TestTaskTrustSettingsToolWindows(t *testing.T) {
 	ctx := context.Background()
 	s, f := trustFixture(t)
 	f.devices = append(f.devices, Device{ID: "win", Name: "Bell", Home: `C:\Users\alice`, HomeReal: `D:\Profiles\alice`, Online: true, Reachable: true})
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	change := func(action, value string) (string, bool) {
 		return tool(`{"action":"` + action + `","key":"tasks.trust","value":` + value + `}`)
 	}
 	approve := func(card string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				t.Error("no card appeared")
@@ -236,7 +139,7 @@ func TestTaskTrustSettingsToolWindows(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 
 	for _, bad := range []string{

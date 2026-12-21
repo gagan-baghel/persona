@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"os"
 	"runtime"
@@ -52,7 +51,7 @@ func TestRouteMemoryRestart(t *testing.T) {
 			hub := newSSHTestHub(t, "")
 			var allowDirect atomic.Bool
 			var directAttempts atomic.Int32
-			direct := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			direct := newHandoffServer(t, hub, func(w http.ResponseWriter, r *http.Request) {
 				directAttempts.Add(1)
 				if !allowDirect.Load() {
 					// Simulate a slow direct failure; this delay is the network behavior, not test synchronization.
@@ -67,8 +66,7 @@ func TestRouteMemoryRestart(t *testing.T) {
 					return
 				}
 				hub.srv.Config.Handler.ServeHTTP(w, r)
-			}))
-			t.Cleanup(direct.Close)
+			})
 			requireThat(t, pinOf(direct) == hub.pin, "the test's direct and fallback servers must share a pin")
 			cfg := Config{Hub: "hub", Machine: "laptop", Token: "jd_ssh", FP: hub.pin,
 				Endpoints: []Endpoint{{URL: direct.URL, Kind: "name"}}}

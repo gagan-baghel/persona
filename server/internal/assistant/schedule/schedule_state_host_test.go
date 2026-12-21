@@ -81,6 +81,32 @@ func TestTaskStateDiscardsDraftWhenRunCannotBeRegistered(t *testing.T) {
 	}
 }
 
+func TestScheduleStateSetExpiresDraftAtWatchCap(t *testing.T) {
+	ctx := t.Context()
+	node := newFakeHubL4().withMachine()
+	s := newStorelessL4(t, node)
+	now := time.Now()
+	s.sched.now = func() time.Time { return now }
+	s.watchCap = 2 * time.Second
+	key := s.OpenTaskStateDraft()
+	node.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: hubRunPrompt(key, "")})
+	args := stateSetArgs(key, "cursor")
+	now = now.Add(time.Second)
+	if _, err := s.ToolScheduleStateSet(ctx, "server", "scheduled", args); err != nil {
+		t.Fatalf("state before the watch cap: %v", err)
+	}
+	now = now.Add(time.Second)
+	if _, err := s.ToolScheduleStateSet(ctx, "server", "scheduled", args); err == nil || !strings.Contains(err.Error(), "no longer accepting state") {
+		t.Fatalf("state at the watch cap: %v", err)
+	}
+	s.sched.Mu.Lock()
+	_, exists := s.sched.StateDrafts[key]
+	s.sched.Mu.Unlock()
+	if exists {
+		t.Fatal("expired draft was not removed")
+	}
+}
+
 // A scheduled task that keeps one conversation (not FreshEachRun) is a resumed session. Its prompts are injected, so
 // the node's one-turn page does not stop at them and reaches back into the previous run's prompt, which carries the
 // previous run's key. The key of the current turn must still be accepted, and the previous one still refused.

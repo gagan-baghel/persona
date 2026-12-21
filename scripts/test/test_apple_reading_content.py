@@ -55,7 +55,7 @@ class ReadingContentTest(unittest.TestCase):
         found = {}
         for path in APP.rglob("*.swift"):
             if USE.search(path.read_text(encoding="utf-8")):
-                found[str(path.relative_to(APP))] = True
+                found[path.relative_to(APP).as_posix()] = True
         extra = sorted(set(found) - set(READING_FILES))
         self.assertEqual(extra, [], "`.readingContent()` outside the reading-content list: add the file to "
                                     "READING_FILES with its reason, or keep the view capped at the interface's size")

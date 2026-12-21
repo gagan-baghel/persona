@@ -25,6 +25,11 @@
     <string name="chat_mention">Mention a file or session</string>
     <string name="chat_mention_all">Mention a role, file, or session</string>
     <string name="chat_mention_roles">Collaboration roles</string>
+    <string name="chat_mention_skills">Skills</string>
+    <string name="chat_skills_loading">Loading skills for this environment…</string>
+    <string name="chat_skills_partial">Verified local skills only. This runtime may have additional skills.</string>
+    <string name="chat_skills_error">Skills unavailable here. Ordinary chat and other references still work.</string>
+    <string name="chat_skill_remove">Remove skill %1$s</string>
     <string name="chat_mention_reading_roles">Loading roles…</string>
     <string name="chat_mention_no_match_any">No matches</string>
     <string name="chat_mention_used_file">File this session used</string>
@@ -50,6 +55,7 @@
     <string name="chat_modes_bypass_restart">Restarts the session to apply it once this turn ends; the conversation carries on</string>
     <string name="chat_modes_bypass_pending">The session restarts in Full access once this turn ends</string>
     <string name="chat_modes_bypass_next_message">Takes effect from the next message</string>
+    <string name="chat_modes_next_start">Takes effect on next start</string>
     <string name="chat_layout_attach_local">Attach from this device</string>
     <string name="chat_layout_reference_file">Mention a file</string>
     <string name="chat_layout_reference_session">Mention a conversation</string>

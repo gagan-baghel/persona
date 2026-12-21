@@ -5,14 +5,18 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CONTEXT_TOO_LONG_CODE,
+  MEDIA_BUDGET_CODE,
+  RUNTIME_STEP_DESYNC_CODE,
   compactResendKind,
   contextTooLongError,
+  inlineMediaBudgetError,
   isBareContextTooLongLine,
   outputBudgetRejection,
   agyQuotaLimit,
   parseAPIError,
   parseRetryAPIError,
   retryable,
+  runtimeStepDesyncError,
 } from "./api-errors";
 import { initI18n, t } from "../i18n";
 
@@ -193,6 +197,56 @@ describe("contextTooLongError matcher (#24951, server parity)", () => {
   });
 });
 
+describe("parseRetryAPIError: a connection that dropped part-way (#30411)", () => {
+  it("says the connection dropped, in everyday words, for agy's cut-off streams and requests", () => {
+    const dropped = t("lib-api-errors.connection_dropped");
+    for (const text of [
+      "stream reading error: unexpected EOF",
+      'request failed: Post "https://model.example.com/v1:streamGenerateContent?alt=sse": EOF',
+      "request failed: write: connection reset by peer",
+      "request failed: write: broken pipe",
+    ]) {
+      const info = parseRetryAPIError(text);
+      expect(info?.reason, text).toBe(dropped);
+      expect(info?.transient, text).toBe(true);
+      expect(info?.raw, text).toBe(text);
+    }
+  });
+
+  it("keeps the other classifications and leaves final answers alone", () => {
+    expect(parseRetryAPIError("stream reading error: stream idle timeout (5m0s): context deadline exceeded")?.reason).toBe(t("lib-api-errors.timeout"));
+    expect(parseRetryAPIError("503 upstream closed: EOF")?.reason).toBe(t("lib-api-errors.unavailable"));
+    expect(parseRetryAPIError("tls: bad record MAC")?.reason).toBe(t("lib-api-errors.failed"));
+    expect(parseAPIError("API Error: stream reading error: unexpected EOF")?.reason).toBe(t("lib-api-errors.failed"));
+  });
+});
+
+describe("model error request IDs", () => {
+  it.each([
+    "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    "400 Request validation failed",
+    "400 Request rejected by the gateway",
+    "request failed: write: connection reset by peer",
+  ])("does not turn ordinary error prose into a request ID: %j", (raw) => {
+    expect(parseAPIError(`API Error: ${raw}`)?.requestId).toBeUndefined();
+    expect(parseRetryAPIError(raw)?.requestId).toBeUndefined();
+  });
+
+  it.each([
+    ["502 upstream error: Req 202610302115A1B2C3D4E5F6", "202610302115A1B2C3D4E5F6"],
+    ["500 Request 1234567890", "1234567890"],
+    ["500 Request ID abcdefgh", "abcdefgh"],
+    ["500 Request-ID: req-12345678", "req-12345678"],
+    ['500 {"request_id":"req_12345678"}', "req_12345678"],
+    ["500 req=abcd1234", "abcd1234"],
+    ["500 Request: abcdefgh", "abcdefgh"],
+    ["400 Request contains an invalid argument. Request ID: req-12345678", "req-12345678"],
+  ])("preserves actual request identifiers and skips earlier prose: %j", (raw, id) => {
+    expect(parseAPIError(`API Error: ${raw}`)?.requestId).toBe(id);
+    expect(parseRetryAPIError(raw)?.requestId).toBe(id);
+  });
+});
+
 describe("compactResendKind", () => {
   it("names context_too_long from either the line code or the session code", () => {
     expect(compactResendKind(CONTEXT_TOO_LONG_CODE, undefined)).toBe(CONTEXT_TOO_LONG_CODE);
@@ -201,10 +255,37 @@ describe("compactResendKind", () => {
   });
 
   it("keeps images_too_large and returns null for other codes", () => {
+    expect(compactResendKind(MEDIA_BUDGET_CODE, undefined)).toBe(MEDIA_BUDGET_CODE);
+    expect(compactResendKind(undefined, MEDIA_BUDGET_CODE)).toBe(MEDIA_BUDGET_CODE);
+    expect(compactResendKind(MEDIA_BUDGET_CODE, CONTEXT_TOO_LONG_CODE)).toBe(MEDIA_BUDGET_CODE);
     expect(compactResendKind("images_too_large", undefined)).toBe("images_too_large");
     expect(compactResendKind(undefined, "images_too_large")).toBe("images_too_large");
     expect(compactResendKind("auth_failed", "bad_request")).toBeNull();
     expect(compactResendKind(undefined, undefined)).toBeNull();
+  });
+});
+
+describe("media_budget_exceeded wiring through parseAPIError (#32515)", () => {
+  const RAW = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+  const COMPACT_HOOK = "pre-invocation hook: context summarization: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+
+  it("classifies bare, prefixed, and compaction-hook mediaresolve errors as non-transient media_budget_exceeded", () => {
+    for (const text of [RAW, `API Error: ${RAW}`, COMPACT_HOOK]) {
+      expect(inlineMediaBudgetError(text)).toBe(true);
+      const info = parseAPIError(text);
+      expect(info).not.toBeNull();
+      expect(info!.code).toBe(MEDIA_BUDGET_CODE);
+      expect(info!.transient).toBe(false);
+      expect(retryable(info!)).toBe(false);
+      expect(info!.reason).toBe(t("lib-api-errors.media_budget_exceeded"));
+    }
+    const retryInfo = parseRetryAPIError(RAW);
+    expect(retryInfo?.code).toBe(MEDIA_BUDGET_CODE);
+    expect(retryInfo?.transient).toBe(false);
+  });
+
+  it("does not turn ordinary prose mentioning mediaresolve into an error card", () => {
+    expect(parseAPIError("I inspected the mediaresolve: request inline media budget exceeded log entry.")).toBeNull();
   });
 });
 
@@ -335,5 +416,35 @@ describe("Antigravity quota refusals (#26984, the hub's AgyQuotaText)", () => {
     const info = parseAPIError(`API Error: ${individual}`)!;
     expect(info.reason).toBe(t("lib-usage-limit.short"));
     expect(info.transient).toBe(false);
+  });
+});
+
+describe("runtime_step_desync recognition", () => {
+  const cancelledWithTools =
+    "agent executor error: expected pending tool step at index 13714, got status CORTEX_STEP_STATUS_CANCELED (not run: run_command)";
+  const doneCollision =
+    "agent executor error: expected pending tool step at index 293, got status CORTEX_STEP_STATUS_DONE";
+  const plannerCollision =
+    "agent executor error: expected tool step at index 781, got CORTEX_STEP_TYPE_PLANNER_RESPONSE";
+
+  it("classifies desync errors with API Error prefix or retry form as retryable runtime_step_desync", () => {
+    for (const raw of [cancelledWithTools, doneCollision, plannerCollision]) {
+      expect(runtimeStepDesyncError(raw)).toBe(true);
+      for (const info of [parseAPIError(`API Error: ${raw}`), parseRetryAPIError(raw)]) {
+        expect(info).not.toBeNull();
+        expect(info!.code).toBe(RUNTIME_STEP_DESYNC_CODE);
+        expect(info!.transient).toBe(true);
+        expect(retryable(info!)).toBe(true);
+        expect(info!.reason).toBe(t("lib-api-errors.runtime_step_desync"));
+      }
+    }
+  });
+
+  it("leaves unrelated executor errors and trailing prose alone", () => {
+    expect(runtimeStepDesyncError("agent executor error: something else")).toBe(false);
+    expect(runtimeStepDesyncError(`${cancelledWithTools} extra`)).toBe(false);
+    const generic = parseAPIError("API Error: agent executor error: something else")!;
+    expect(generic.code).toBeUndefined();
+    expect(generic.reason).toBe(t("lib-api-errors.failed"));
   });
 });

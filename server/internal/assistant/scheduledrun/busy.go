@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/runtimebusy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -42,8 +43,9 @@ const legacyRunnerBusyText = "runner conversation still running"
 
 // busyDeferCodes are the coded refusals that mean "the conversation/runner cannot take this message now and will
 // later": the target is working or compacting, an external adapter is busy, a runtime is away or handing over,
-// the node is restarting, or Codex refused to open a thread whose turn still holds its writer lock. runtimebusy.Refusal additionally covers the Antigravity pool/upgrade/cold-start codes
-// and any coded refusal that says delivered:"none" and retryable:true.
+// the node is restarting, Codex refused to open a thread whose turn still holds its writer lock, or Antigravity's
+// Persona tools have not finished loading yet (#30730). runtimebusy.Refusal additionally covers the Antigravity
+// pool/upgrade/cold-start codes and runtime-busy codes that say delivered:"none" and retryable:true.
 var busyDeferCodes = []string{
 	assistantwire.CodeConversationBusy,
 	"adapter_busy",
@@ -52,6 +54,7 @@ var busyDeferCodes = []string{
 	"handover",
 	"node_restarting",
 	assistantwire.CodeCodexWriterBusy,
+	proto.CodeAgyMCPUnavailable,
 }
 
 // IsBusyRefusal reports whether err is a confirmed-undelivered busy/retirement refusal that the scheduler may defer

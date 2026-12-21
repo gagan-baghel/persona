@@ -11,6 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/persona_identity.py'
 GIT = shutil.which('git')
@@ -170,7 +173,7 @@ class PersonaScriptIdentityTests(unittest.TestCase):
                 identity.service_environment(home, {})
             binary = home / 'link/bin/persona-link'; binary.parent.mkdir(parents=True)
             executable(binary, '#!/bin/sh\nprintf "%s" "$PERSONA_HOME"\n')
-            result = subprocess.run(['bash', str(ROOT / 'scripts/deploy/link-systemd.sh'), 'status'], env=environment(home), capture_output=True, text=True, timeout=10)
+            result = subprocess.run([host_bash.bash(), str(ROOT / 'scripts/deploy/link-systemd.sh'), 'status'], env=environment(home), capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, str(home / 'link'))
 
@@ -241,7 +244,7 @@ class PersonaScriptIdentityTests(unittest.TestCase):
             root = home / 'hub profile'
             env = environment(home, PERSONA_HOME=str(root), XDG_CONFIG_HOME=str(config))
             env['PATH'] = str(commands) + ':' + env['PATH']
-            result = subprocess.run(['bash', str(ROOT / 'scripts/deploy/hub-systemd.sh')], env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([host_bash.bash(), str(ROOT / 'scripts/deploy/hub-systemd.sh')], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((home / '.config').exists())
             self.assertEqual(identity.data_dir(home, identity.service_environment(home, {'XDG_CONFIG_HOME': str(config)}, 'hub')), str(root))
@@ -274,7 +277,7 @@ class PersonaScriptIdentityTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             command = result.stdout + '\ncat > "$PERSONA_HOME/payload.fixture"\nprintf "%s" "$PERSONA_HOME"\n'
             payload = bytes(range(256)) * 64
-            run = subprocess.run(['bash', '-c', command], input=payload, env=environment(remote), capture_output=True, timeout=10)
+            run = subprocess.run([host_bash.bash(), '-c', command], input=payload, env=environment(remote), capture_output=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(run.stdout.decode(), str(root))
             self.assertEqual((root / 'payload.fixture').read_bytes(), payload)
@@ -289,7 +292,7 @@ class PersonaScriptIdentityTests(unittest.TestCase):
             root = home / 'profile $ with " \\ %h'
             env = environment(home, PERSONA_HOME=str(root), **{FORMER_PREFIX + 'HOME': 'ignored'})
             env['PATH'] = str(commands) + ':' + env['PATH']
-            result = subprocess.run(['bash', str(ROOT / 'scripts/deploy/hub-systemd.sh')], env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([host_bash.bash(), str(ROOT / 'scripts/deploy/hub-systemd.sh')], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             unit = home / '.config/systemd/user/personad.service'
             values = identity.service_environment(home, {})
@@ -307,7 +310,7 @@ class PersonaScriptIdentityTests(unittest.TestCase):
             executable(binary, '#!/bin/sh\nprintf "%s|%s|%s" "$PERSONA_HOME" "${' + FORMER_PREFIX + 'HOME-unset}" "$1"\n')
             unit = home / '.config/systemd/user/persona-link.service'; unit.parent.mkdir(parents=True)
             unit.write_text('[Service]\nEnvironment="PERSONA_HOME=' + str(root) + '"\n')
-            result = subprocess.run(['bash', str(ROOT / 'scripts/deploy/link-systemd.sh'), 'status'], env=environment(home), capture_output=True, text=True, timeout=10)
+            result = subprocess.run([host_bash.bash(), str(ROOT / 'scripts/deploy/link-systemd.sh'), 'status'], env=environment(home), capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, f'{root}|{root}|status')
 
@@ -365,7 +368,7 @@ class PersonaDeploymentScriptTests(unittest.TestCase):
         unit.write_text('[Service]\nEnvironment=' + shlex.quote('PERSONA_HOME=' + str(self.state)) + '\n')
         (unit.parent / 'personad-node.service').write_text(unit.read_text())
         self.commands = self.base / 'commands'; self.commands.mkdir()
-        executable(self.commands / 'ssh', '#!' + sys.executable + '\n' + r'''
+        executable(self.commands / 'ssh', '#!' + sys.executable + '\n' + 'BASH = ' + repr(host_bash.bash()) + '\n' + r'''
 import os, subprocess, sys
 args = sys.argv[1:]
 while args and args[0].startswith('-'):
@@ -374,7 +377,7 @@ while args and args[0].startswith('-'):
 args.pop(0)
 env = {key:value for key,value in os.environ.items() if not key.startswith(('PERSONA_', 'JARVIS_'))}
 env['HOME'] = env['FIXTURE_REMOTE_HOME']
-result = subprocess.run(['bash', '-c', ' '.join(args)], env=env)
+result = subprocess.run([BASH, '-c', ' '.join(args)], env=env)
 sys.exit(result.returncode)
 ''')
         executable(self.commands / 'go', '#!' + sys.executable + '\n' + 'BINARY = ' + repr(FIXTURE_BINARY) + '\n' + r'''
@@ -402,7 +405,7 @@ sys.exit(2)
         self.env['PATH'] = str(self.commands) + ':' + self.env['PATH']
 
     def run_script(self, relative, *args):
-        result = subprocess.run(['bash', str(self.repo / relative), *args], env=self.env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+        result = subprocess.run([host_bash.bash(), str(self.repo / relative), *args], env=self.env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
         self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
         return result
 
@@ -436,11 +439,69 @@ sys.exit(2)
 
     def test_an_admin_option_without_a_value_is_refused_with_a_message(self):
         for option in ('--admin-access', '--admin-cidrs'):
-            result = subprocess.run(['bash', str(self.repo / 'scripts/deploy/deploy.sh'), 'web', option], env=self.env,
+            result = subprocess.run([host_bash.bash(), str(self.repo / 'scripts/deploy/deploy.sh'), 'web', option], env=self.env,
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 2, option + '\n' + result.stdout + result.stderr)
             self.assertIn(option + ' needs a value', result.stderr)
             self.assertFalse((self.state / 'web/index.html').exists())
+
+    def test_web_script_defaults_to_release_and_accepts_fast_flag_or_environment(self):
+        executable(self.commands / 'npm', '''#!/bin/sh
+if [ "$1" = run ]; then mkdir -p dist && echo "$2" > dist/index.html; fi
+''')
+        for args, script, expected in [((), '', 'build'), (('--fast-web',), 'build', 'build:development'),
+                                       ((), 'build:development', 'build:development')]:
+            with self.subTest(args=args, script=script):
+                self.env['PERSONA_DEPLOY_WEB_SCRIPT'] = script
+                self.run_script('scripts/deploy/deploy.sh', 'web', *args)
+                self.assertEqual((self.state / 'web/index.html').read_text().strip(), expected)
+
+    def test_builds_overlap_and_either_failure_blocks_all_installs(self):
+        # Both tools must reach the first compilation before either proceeds. The two FIFOs
+        # carry one ready signal each, with a timeout so accidental serialization fails promptly.
+        for name in ('go-ready', 'web-ready'):
+            os.mkfifo(self.local / name)
+        pipes = '''exec 3<>"$HOME/go-ready" 4<>"$HOME/web-ready"
+'''
+        executable(self.commands / 'go', '''#!/usr/bin/env bash
+if [ "$1" = generate ]; then exit 0; fi
+if [[ "$*" == *"bin/personad-linux-amd64 "* ]]; then
+''' + pipes + '''
+  echo ready >&3
+  read -r -t 5 <&4 || exit 99
+  touch "$HOME/go-ran"
+  if [ "$FAIL" = go ]; then echo "Go diagnostic" >&2; exit 7; fi
+fi
+if [ "$FAIL" = hub ] && [[ "$*" == *"./cmd/persona-hub" ]]; then echo "Hub diagnostic" >&2; exit 8; fi
+exit 0
+''')
+        executable(self.commands / 'npm', '''#!/usr/bin/env bash
+if [ "$1" = ci ]; then exit 0; fi
+''' + pipes + '''
+echo ready >&4
+read -r -t 5 <&3 || exit 99
+echo "$*" > "$HOME/web-ran"
+if [ "$FAIL" = web ]; then echo "Web diagnostic"; exit 9; fi
+exit 0
+''')
+        # With the lock held and platform known, no SSH (even preflight) is needed before the builds pass.
+        config = Path(self.env['PERSONA_CONFIG'])
+        data = json.loads(config.read_text())
+        data['machines'][0]['arch'] = 'amd64'
+        config.write_text(json.dumps(data))
+        executable(self.commands / 'ssh', '#!/bin/sh\ntouch "$HOME/contacted"\nexit 1\n')
+        for failure, status in [('go', 7), ('web', 9), ('hub', 8)]:
+            with self.subTest(failure=failure):
+                result = subprocess.run([host_bash.bash(), str(self.repo / 'scripts/deploy/deploy.sh'),
+                                         '--fast-web', 'node-fixture', 'hub-fixture'],
+                                        env=dict(self.env, FAIL=failure, PERSONA_OPERATION_DEPLOY_LOCKED='1'),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(failure.capitalize() + ' diagnostic', result.stderr)
+                self.assertFalse((self.local / 'contacted').exists())
+                self.assertEqual((self.local / 'web-ran').read_text().strip(), 'run build:development')
+                (self.local / 'web-ran').unlink()
+                (self.local / 'go-ran').unlink()
 
     def test_web_only_deploy_keeps_the_selected_remote_profile(self):
         self.run_script('scripts/deploy/deploy.sh', 'web')
@@ -463,7 +524,7 @@ sys.exit(2)
         binary.write_bytes(b'installed binary')
         previous.write_bytes(b'rollback binary')
         env = dict(self.env, PERSONA_ALLOW_DROP_LIVE_COMMITS='unknown:hub-fixture')
-        result = subprocess.run(['bash', str(self.repo / 'scripts/deploy/deploy.sh'), '--admin-access', 'lan', 'hub-fixture'],
+        result = subprocess.run([host_bash.bash(), str(self.repo / 'scripts/deploy/deploy.sh'), '--admin-access', 'lan', 'hub-fixture'],
                                 env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
         self.assertIn(result.returncode, (126, 127), result.stdout + '\n' + result.stderr)
         self.assertRegex(result.stderr, r'hub-fixture: the linux-(?:amd64|arm64) build does not run there')
@@ -488,7 +549,7 @@ sys.exit(2)
                 binary.write_bytes(old)
                 binary.chmod(0o755)
                 env = dict(self.env, PERSONA_ALLOW_DROP_LIVE_COMMITS='unknown:' + target)
-                result = subprocess.run(['bash', str(self.repo / 'scripts/deploy/deploy.sh'), target],
+                result = subprocess.run([host_bash.bash(), str(self.repo / 'scripts/deploy/deploy.sh'), target],
                                         env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
                 self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
                 self.assertIn('not installed, skipped', result.stderr)
@@ -498,12 +559,12 @@ sys.exit(2)
     def test_a_checkout_missing_master_commits_deploys_nothing(self):
         # merge-base --is-ancestor fails: HEAD does not contain origin/master (#1314)
         executable(self.commands / 'git', '#!/bin/sh\ncase "$1" in merge-base) exit 1;; describe) printf "fixture-version\\n";; rev-parse) printf "fixture-commit\\n";; esac\n')
-        result = subprocess.run(['bash', str(self.repo / 'scripts/deploy/deploy.sh'), 'web'], env=self.env, capture_output=True, text=True, timeout=30)
+        result = subprocess.run([host_bash.bash(), str(self.repo / 'scripts/deploy/deploy.sh'), 'web'], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('missing commits on origin/master', result.stderr)
         self.assertFalse((self.state / 'web/index.html').exists())
         env = dict(self.env, PERSONA_DEPLOY_ANY_COMMIT='1')
-        result = subprocess.run(['bash', str(self.repo / 'scripts/deploy/deploy.sh'), 'web'], env=env, capture_output=True, text=True, timeout=30)
+        result = subprocess.run([host_bash.bash(), str(self.repo / 'scripts/deploy/deploy.sh'), 'web'], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.state / 'web/index.html').read_text(), 'Persona fixture web')
 
@@ -538,7 +599,7 @@ sys.exit(2)
 
     def assert_refused(self, message):
         """deploy.sh web exits 2 with `message` on stderr and deploys nothing."""
-        result = subprocess.run(['bash', str(self.repo / 'scripts/deploy/deploy.sh'), 'web'], env=self.env,
+        result = subprocess.run([host_bash.bash(), str(self.repo / 'scripts/deploy/deploy.sh'), 'web'], env=self.env,
                                 capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn(message, result.stderr)

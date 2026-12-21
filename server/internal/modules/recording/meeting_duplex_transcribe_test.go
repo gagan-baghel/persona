@@ -98,7 +98,12 @@ func TestCaptureFullDuplexTranscribesHumanSpeechDuringBotSpeaking(t *testing.T) 
 	recTimings(h.s, map[string]time.Duration{"finalGapWait": 0}, nil)
 	h.finalState(meetingRec, "final")
 
-	segs := h.engine().Store.RecordingSegments(meetingRec)
+	// RecordOf is the transcript of record (hub + device merge); the removed
+	// MeetingStore.RecordingSegments wide port forwarded to the same read.
+	segs, err := writersOf(h.engine()).RecordOf(meetingRec)
+	if err != nil {
+		t.Fatalf("RecordOf: %v", err)
+	}
 	var nonEcho []string
 	for _, sg := range segs {
 		if !sg.Echo {

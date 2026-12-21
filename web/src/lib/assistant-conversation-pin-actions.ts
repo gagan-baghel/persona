@@ -17,11 +17,11 @@ export function conversationPinsSupported(
   return !readOnly && assistant?.conversation_pins_supported === true;
 }
 
-/** Whether `s` is eligible for ordinary Pin/Unpin actions on the current connection. */
+/** Whether `s` is eligible for Pin/Unpin actions on the current connection. */
 export function canPinConversation(
   s: Session,
   o: {
-    assistant?: Pick<AssistantInfo, "conversation_pins_supported" | "main" | "background_supervisor" | "leaders" | "manager"> | null;
+    assistant?: Pick<AssistantInfo, "conversation_pins_supported" | "conversation_pins_orthogonal" | "main" | "background_supervisor" | "leaders" | "manager"> | null;
     main?: boolean;
     leader?: boolean;
     builtIn?: boolean;
@@ -29,20 +29,21 @@ export function canPinConversation(
   },
 ): boolean {
   if (!conversationPinsSupported(o.assistant, o.readOnly)) return false;
-  if (o.main || o.leader || o.builtIn) return false;
+  const orthogonal = o.assistant?.conversation_pins_orthogonal === true;
+  if (o.main || o.builtIn || (!orthogonal && o.leader)) return false;
   if (o.assistant && (s.session_id === o.assistant.main || isBackgroundSupervisor(o.assistant, s.session_id))) return false;
-  if (o.assistant?.leaders?.includes(s.session_id)) return false;
+  if (!orthogonal && o.assistant?.leaders?.includes(s.session_id)) return false;
   if (s.assistant === false || s.archived || s.deleted || s.space || s.agent_introduced || s.is_subagent) return false;
   if (s.origin && DISALLOWED_PIN_ORIGINS.has(s.origin)) return false;
   if (s.manager && o.assistant?.manager && !sameManager(s.manager, o.assistant.manager)) return false;
   return true;
 }
 
-/** Whether a real conversation-backed direction `s` can convert to an ordinary pin via `/end-and-pin`. */
+/** Whether a real conversation-backed direction `s` can convert to an ordinary pin via `/end-and-pin` (legacy hubs only). */
 export function canConvertDirectionToPin(
   s: Session,
   o: {
-    assistant?: Pick<AssistantInfo, "conversation_pins_supported" | "main" | "background_supervisor" | "manager"> | null;
+    assistant?: Pick<AssistantInfo, "conversation_pins_supported" | "conversation_pins_orthogonal" | "main" | "background_supervisor" | "manager"> | null;
     main?: boolean;
     leader?: boolean;
     builtIn?: boolean;
@@ -51,6 +52,7 @@ export function canConvertDirectionToPin(
   },
 ): boolean {
   if (!conversationPinsSupported(o.assistant, o.readOnly)) return false;
+  if (o.assistant?.conversation_pins_orthogonal === true) return false;
   if (!o.leader || o.main || o.builtIn || o.external) return false;
   if (s.assistant === false || s.archived || s.deleted || s.space) return false;
   if (s.manager && o.assistant?.manager && !sameManager(s.manager, o.assistant.manager)) return false;

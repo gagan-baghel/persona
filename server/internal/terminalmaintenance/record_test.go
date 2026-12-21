@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 const testID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -176,16 +178,20 @@ func TestPrivateJSONRejectsPublicUnknownAndExtraValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, path, string(data))
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	var out Record
-	if err := readPrivateJSON(path, &out); err == nil {
-		t.Fatal("accepted publicly readable record")
+	if osproc.PosixFileMode { // Windows has no mode bits to widen (#32500)
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := readPrivateJSON(path, &out); err == nil {
+			t.Fatal("accepted publicly readable record")
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
+	if err := readPrivateJSON(path, &out); err != nil || out.Session != r.Session {
+		t.Fatalf("private record refused: %+v, %v", out, err)
 	}
 	link := filepath.Join(dir, "symlink.json")
 	if err := os.Symlink(path, link); err != nil {

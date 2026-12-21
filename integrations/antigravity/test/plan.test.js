@@ -712,3 +712,68 @@ test('parallel update_steps results pair by step_index instead of FIFO', () => {
     assert.equal(out.plan, undefined)
   }
 })
+
+test('update_steps projects TodoWrite tool_use and confirmed plan_snapshot on tool_result, and RequestFeedback maps to ExitPlanMode', () => {
+  const steps = [
+    callStep(0, {
+      steps: [
+        { title: 'Inspect files', status: 'done' },
+        { title: 'Edit parser', status: 'in_progress' },
+        { title: 'Optional cleanup', status: 'skipped' },
+      ],
+    }, { at: t(1) }),
+    resultStep(1, { at: t(2) }),
+    callStep(2, { steps: [{ title: 'Rejected', status: 'pending' }] }, { at: t(3) }),
+    resultStep(3, { at: t(4), status: 'ERROR', error: 'Denied' }),
+    callStep(4, { steps: [] }, { at: t(5) }),
+    resultStep(5, { at: t(6) }),
+    {
+      step_index: 6,
+      type: 'PLANNER_RESPONSE',
+      source: 'MODEL',
+      status: 'DONE',
+      created_at: t(7),
+      tool_calls: [{
+        name: 'write_file',
+        args: {
+          Path: '/tmp/implementation_plan.md',
+          Content: '# Plan\n\n1. Ship fix',
+          ArtifactMetadata: { RequestFeedback: true, Summary: 'Plan', UserFacing: true },
+        },
+      }],
+    },
+  ]
+
+  const out = stepsToItems(steps)
+  const uses = out.items.filter((it) => it.kind === 'tool_use')
+  const results = out.items.filter((it) => it.kind === 'tool_result')
+
+  assert.equal(uses[0].tool_name, 'TodoWrite')
+  assert.deepEqual(uses[0].tool_input, {
+    todos: [
+      { content: 'Inspect files', status: 'completed' },
+      { content: 'Edit parser', status: 'in_progress' },
+      { content: 'Optional cleanup', status: 'pending' },
+    ],
+  })
+  assert.deepEqual(results[0].plan_snapshot, {
+    items: [
+      { id: 'todo:0', subject: 'Inspect files', status: 'completed' },
+      { id: 'todo:1', subject: 'Edit parser', status: 'in_progress' },
+      { id: 'todo:2', subject: 'Optional cleanup', status: 'pending' },
+    ],
+    done: 1,
+    total: 3,
+    current: 'Edit parser',
+  })
+
+  // Failed update_steps must not attach plan_snapshot.
+  assert.equal(results[1].plan_snapshot, undefined)
+
+  // Confirmed empty update_steps emits an empty snapshot so clients clear the plan pill.
+  assert.deepEqual(results[2].plan_snapshot, { items: [], done: 0, total: 0 })
+
+  // RequestFeedback artifact write maps to ExitPlanMode with plan markdown.
+  assert.equal(uses[3].tool_name, 'ExitPlanMode')
+  assert.equal(uses[3].tool_input.plan, '# Plan\n\n1. Ship fix')
+})

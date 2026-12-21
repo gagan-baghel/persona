@@ -143,3 +143,59 @@ describe("AgentMark's label (#8142)", () => {
     expect(src(draw("codex", { label: "Cursor" }))).toBe(src(draw("codex")));
   });
 });
+
+describe("AgentMark with DriverDescriptorWire", () => {
+  it("uses descriptor builtin icon key, brand accent, and display_name", () => {
+    const html = draw("custom-codex", {
+      driver: {
+        family: "custom-codex",
+        display_name: "Custom Codex",
+        icon: { kind: "builtin", key: "codex" },
+        brand: { accent: "#2563eb" },
+      },
+    });
+    expect(html).toContain('data-agent-mark="codex"');
+    expect(html).toContain('aria-label="Custom Codex"');
+    expect(html).toContain("#2563eb");
+  });
+
+  it("renders a safe extension icon URL and rejects unsafe icon paths", () => {
+    const ext = draw("acme", {
+      driver: {
+        family: "acme",
+        display_name: "Acme AI",
+        icon: { kind: "extension", path: "/api/v1/extensions/acme/assets/logo.svg" },
+      },
+    });
+    expect(ext).toContain('src="/api/v1/extensions/acme/assets/logo.svg"');
+    expect(ext).toContain('aria-label="Acme AI"');
+
+    const unsafe = draw("acme", {
+      driver: {
+        family: "acme",
+        display_name: "Acme AI",
+        icon: { kind: "url", path: "javascript:alert(1)" },
+        brand: { accent: "red;position:fixed", glyph: "A" },
+      },
+    });
+    expect(unsafe).toContain('data-agent-mark="letter"');
+    expect(unsafe).not.toContain("javascript:");
+    expect(unsafe).not.toContain("position:fixed");
+    expect(unsafe).toContain(">A</span>");
+  });
+
+  it("renders an unknown third-party family as a styled letter tile with descriptor display_name and glyph", () => {
+    const html = draw("nova-agent", {
+      driver: {
+        family: "nova-agent",
+        display_name: "Nova Agent",
+        icon: { kind: "builtin", key: "nova-unknown" },
+        brand: { accent: "#0ea5e9", glyph: "N" },
+      },
+    });
+    expect(html).toContain('data-agent-mark="letter"');
+    expect(html).toContain('aria-label="Nova Agent"');
+    expect(html).toContain(">N</span>");
+    expect(html).toContain("#0ea5e9");
+  });
+});

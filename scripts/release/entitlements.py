@@ -22,6 +22,7 @@ setting that is not there stops it rather than turning into nothing.
 """
 import json
 import os
+from pathlib import PurePath
 import plistlib
 import re
 import shutil
@@ -147,7 +148,8 @@ def sign(archive):
                 tmp.flush()
                 cmd += ["--entitlements", tmp.name]
             subprocess.run(cmd + [b], check=True, capture_output=True)
-        print("signed %s%s" % (os.path.relpath(b, os.path.dirname(app)), "" if ents is None else " with its entitlements"))
+        print("signed %s%s" % (PurePath(os.path.relpath(b, os.path.dirname(app))).as_posix(),
+                                "" if ents is None else " with its entitlements"))
 
 
 def signed(bundle):

@@ -7,9 +7,10 @@
     "go": "server/internal/assistantwire/conversation_tray_gen.go",
     "ts": "web/src/lib/conversation-tray-wire.ts",
     "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/ConversationTrayWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/ConversationTrayWire.kt",
     "arkts": "harmony/entry/src/main/ets/models/ConversationTrayWire.ets"
   },
-  "x-guard": ["kotlin", "rust"],
+  "x-guard": ["rust"],
   "$defs": {
     "ConversationTray": {
       "description": "One conversation's tray. A tray with a new epoch replaces the one kept; within an epoch a lower rev loses to a higher one.",
@@ -27,6 +28,7 @@
         "as_of": {
           "type": "integer",
           "minimum": 0,
+          "x-go-type": "int64",
           "description": "When the manager sorted the tray, in Unix milliseconds: only to say how old a kept tray is, never a reason to draw it differently."
         },
         "entries": {

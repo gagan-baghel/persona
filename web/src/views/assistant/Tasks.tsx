@@ -6,7 +6,7 @@
 // first screen, so nothing here may import it.
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, Component, type ErrorInfo, type ReactNode } from "react";
 import { assistantEntries, entryStatus } from "../../lib/assistant-entries";
-import { withTrayRunning } from "../../lib/conversation-tray";
+import { withTrayFinished, withTrayRunning } from "../../lib/conversation-tray";
 import { tellHubOfKeptRestores } from "../../lib/todo-restore";
 import {  type TaskCardMetadata } from "../../lib/task-cards";
 import { directUserInteraction, directUserWaiting, projectDirectWaiting, takeDirectWaitingRequest } from "../../lib/direct-waiting";
@@ -34,7 +34,6 @@ import {
   type TaskPlan,
   type TodayBody,
 } from "../../lib/feed";
-import {} from "../../lib/plan-start-wire";
 import { mostUrgentAgent, taskNow, todoSupervisorLabel, type Todo, type TodoStatus, activeSubtaskStatus } from "../../lib/todos";
 import { hasActiveAgentWork } from "../../lib/todo-triage";
 import { openTask } from "../../lib/handoff";
@@ -42,7 +41,7 @@ import { navigate } from "../../lib/router";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { sameManager } from "../../lib/manager-choice";
 import { LiveCard } from "../../ui/AssistantCard";
-import { conversationCards, useCards } from "../../lib/assistant-views";
+import { conversationCards, useCards } from "../../lib/assistant-view-store";
 import { onSummaryTrayRequest, openedSummary, requestSummaryTray, summaryCard, summaryCount, summaryIsNew } from "../../lib/summary-card";
 import { pinnedInk } from "../extensions/pinned-look";
 import type { AssistantView } from "../../lib/extension-wire";
@@ -78,15 +77,16 @@ import {} from "../../lib/compatibility";
 import { reportBoundary } from "../../lib/error-hook";
 import { reloadCardChunk } from "../../lib/card-chunk-reload";
 import { isChunkError } from "../PageBoundary";
-import { interactionAskLine, useInbox } from "../../lib/inbox";
-import { conversationWrapUps } from "../../lib/handoff-card";
+import { interactionAskLine, useInbox, useInboxRoster } from "../../lib/inbox";
+import { conversationWrapUps } from "../../lib/wrap-ups";
 import { useScope } from "../../lib/current-assistant";
 import { answeredLookup, answeredSessions } from "./answered-lookup";
 import { lazyPage } from "../../lib/lazy-page";
+import type { RootOverlay } from "../shell/root-overlays";
 const AssistantPlanCard = lazyPage(() => import("./AssistantPlanCard").then((m) => m.PlanCardView));
 const PlanHandoffs = lazyPage(() => import("./HandoffGroup").then((m) => m.PlanHandoffs));
 const LoadedTodayCard = lazyPage(() => import("./TodayCard").then((m) => m.TodayCardView));
-import type { TaskWorkspace } from "../../lib/feed";
+import { hasDeferredPlanTasks, type TaskWorkspace } from "../../lib/feed";
 import {} from "../chat/Ultracode";
 export const ParkedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.ParkedTaskRows));
 export const FinishedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.FinishedTaskRows));
@@ -98,7 +98,8 @@ import { requestHome, requestHomeMachine } from "../../lib/child-sessions";
 import type { WaitReason } from "../../lib/state-labels";
 import { waitOf } from "../../lib/todo-wait-reason";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
-import { PHONE, useMedia } from "../../lib/viewport";
+import { useCloseOnBack } from "../../lib/back-close";
+import { NARROW, PHONE, useMedia } from "../../lib/viewport";
 import { projectConversationTaskTray } from "./conversation-task-tray-placements";
 
 /** A card chunk that cannot load gets its own Retry instead of reaching the route's PageBoundary. The stateful card
@@ -193,7 +194,7 @@ function place(todo: Todo, lead?: Session, machines: Machine[] = getState().mach
     // No agent (yet, or ever): where the plan meant it to run.
     const planned = todo.plan_id ? plans[todo.plan_id]?.tasks.find((t) => t.todo_id === todo.id) : undefined;
     if (planned) {
-      parts.push(machineName(planned.machine));
+      if (planned.machine) parts.push(machineName(planned.machine));
       parts.push(planned.cwd.split("/").filter(Boolean).at(-1) ?? planned.cwd);
     }
   }
@@ -291,7 +292,7 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
     if (item.kind === "plan") {
       const shown = plan ?? itemPlan(item);
       if (!shown) return null;
-      return shown.state === "started" ? <Suspense fallback={null}><PlanHandoffs plan={shown} since={item.at} groupKey={item.id} /></Suspense> : <PlanCard plan={shown} />;
+      return shown.state === "started" && !hasDeferredPlanTasks(shown) ? <Suspense fallback={null}><PlanHandoffs plan={shown} since={item.at} groupKey={item.id} /></Suspense> : <PlanCard plan={shown} />;
     }
     if (item.kind === "task") return <HandoffFeedRun items={[item]} />;
     if (item.kind === "message" && !cardSent(item) && !cardFiled(item)) return null;
@@ -613,18 +614,21 @@ const EMPTY_CARDS: TaskCardMetadata[] = [];
 const NO_ASKS: Interaction[] = [];
 const NO_DECISIONS: readonly DecisionCard[] = [];
 const LazyDecisionDock = lazyPage(() => import("./DecisionPager").then((module) => module.DecisionDock));
-const LazyAssistantTray = lazyPage(() => import("./AssistantTrayContents").then((module) => module.AssistantTrayContents));
+const LazyAssistantTray: RootOverlay<"core/shell.assistant-tray"> =
+  lazyPage(() => import("../shell/overlays/AssistantTrayContents").then((module) => module.AssistantTrayContents));
 
 export const AssistantActionBar = memo(function AssistantActionBar({ conversation, ownAsks = NO_ASKS, turnAsks = NO_ASKS,
-  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, decisionScroll, jump, replying, onDecisionCardShownChange }: {
+  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, decisionScroll, jump, replying, onDecisionCardShownChange, onTrayOpenChange }: {
   conversation: string; ownAsks?: Interaction[]; turnAsks?: readonly Interaction[]; taskDecisions?: readonly DecisionCard[]; focusDecision?: string; inCall?: boolean;
   turnItems?: readonly Item[]; openDecisionSource?: (card: DecisionCard, target?: string) => void; sourceOpen?: boolean;
   decisionScroll?: React.RefObject<DecisionScroll | null>; jump?: ReactNode; replying?: boolean;
   onDecisionCardShownChange?: (shown: boolean) => void;
+  onTrayOpenChange?: (open: boolean) => void;
 }) {
   const [tray, setTrayNow] = useState<AssistantTray | null>(null);
   const publicPlacements = usePublicUIPlacements();
   const phoneViewport = useMedia(PHONE);
+  const narrow = useMedia(NARROW);
   const trayPlacements = useMemo(
     () => projectConversationTaskTray(publicPlacements, phoneViewport ? "compact" : "regular"),
     [publicPlacements, phoneViewport],
@@ -707,7 +711,20 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tick: re-read the clock once a minute
     [conversation, main, backgroundSupervisor, manager, todos, sessionRows, interactions, answered, plans, feed, metadata, deferred, lookup, restored, clearedFinished, tick],
   );
-  const { entries, running: runningCount } = useMemo(() => withTrayRunning(own, hubTray), [own, hubTray]);
+  const { entries, running: runningCount, finished: finishedCount, unknown: unknownFinished } = useMemo(() => {
+    const ran = withTrayRunning(own, hubTray);
+    return { ...ran, ...withTrayFinished(ran.entries, hubTray) };
+  }, [own, hubTray]);
+  // a Finished row the hub lists whose to-do the bounded list lacks (closed today, made long ago) reads its own row
+  // once (lib/todo-lookup.ts, #32793), loaded off the first screen as the hand-off cards' reads are
+  const missingFinished = useMemo(() => {
+    const known = new Set(todos.map((todo) => todo.id));
+    return unknownFinished.filter((id) => !known.has(id)).join(" ");
+  }, [unknownFinished, todos]);
+  useEffect(() => {
+    if (!missingFinished) return;
+    void import("../../lib/todo-lookup").then(({ lookUpTodo }) => { for (const id of missingFinished.split(" ")) lookUpTodo(id); }, () => {});
+  }, [missingFinished]);
   const directWaiting = main === conversation;
   const waiting = useMemo(() => directWaiting ? directUserWaiting(entries.needsYou, deferred) : entries.needsYou, [directWaiting, entries.needsYou, deferred]);
   const direct = useMemo(() => directWaiting ? projectDirectWaiting(waiting, ownAsks) : undefined, [directWaiting, waiting, ownAsks]);
@@ -726,8 +743,10 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   // the Inbox items handed to this conversation that still want a write-back (#24989): the same list the Wrap up
   // chips drew over the composer, now the Wrap up entry's own, so the capsule row is the one row of entries
   const scope = useScope("installed");
-  const wrapUp = useInbox((s) => conversationWrapUps(s.items, s.history, scope, conversation));
-  const counts: Record<AssistantTray, number> = { needs: direct?.count ?? (countedOwnAsks.length + badgeOf(waiting)), verify: entries.verify.length, running: runningCount ?? 0, parked: parkedCount, review: badgeOf(entries.review), finished: entries.finished.filter((item) => item.fresh).length, wrapup: wrapUp.length, summary: summaryCount(summary) };
+  const wrapUpShown = directWaiting && trayAllowed("wrapup");
+  useInboxRoster(scope.id, wrapUpShown ? "handoffs" : undefined);
+  const wrapUp = useInbox((s) => wrapUpShown ? conversationWrapUps(s.items, s.history, scope, conversation) : [], false);
+  const counts: Record<AssistantTray, number> = { needs: direct?.count ?? (countedOwnAsks.length + badgeOf(waiting)), verify: entries.verify.length, running: runningCount ?? 0, parked: parkedCount, review: badgeOf(entries.review), finished: finishedCount ?? entries.finished.filter((item) => item.fresh).length, wrapup: wrapUp.length, summary: summaryCount(summary) };
   const openOwn = (id: string, keepBar = false) => {
     setTray(null);
     if (revealDecision.current?.(id)) return;
@@ -795,6 +814,10 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     ? trayPlacements.capsuleOrder.filter((key) => eligible.has(key))
     : [];
   const activeTray = tray && trayAllowed(tray) ? tray : null;
+  useLayoutEffect(() => {
+    onTrayOpenChange?.(Boolean(activeTray));
+  }, [activeTray, onTrayOpenChange]);
+  useCloseOnBack(Boolean(activeTray) && !inCall, clearTray, narrow);
   const trayPanel = activeTray && (
     <Suspense fallback={<Loading />}>
       <LazyAssistantTray tray={activeTray} id={trayId} label={activeTray === "summary" ? summary?.view.title || labels.summary : labels[activeTray]} count={counts[activeTray]} summary={summary}
@@ -812,7 +835,14 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   const capsules = (
     <>
       {showNextOwn && (
-        <button type="button" data-next-own-ask onClick={openNextOwn} className={cx(DOCK_CAPSULE, "gap-2 bg-field font-medium text-ink hover:bg-hover")}>
+        <button
+          type="button"
+          data-next-own-ask
+          onPointerEnter={() => void LazyDecisionDock.preload().catch(() => {})}
+          onFocus={() => void LazyDecisionDock.preload().catch(() => {})}
+          onClick={openNextOwn}
+          className={cx(DOCK_CAPSULE, "gap-2 bg-field font-medium text-ink hover:bg-hover")}
+        >
           <span className="whitespace-nowrap">{t("assistant-tasks.next_unanswered")}</span>
           <span className="tabular-nums text-ink-2">{stackedAsks.length}</span>
         </button>
@@ -834,6 +864,8 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
             aria-controls={open ? trayId : undefined}
             title={tips[key]}
             aria-description={tips[key]}
+            onPointerEnter={() => void LazyAssistantTray.preload().catch(() => {})}
+            onFocus={() => void LazyAssistantTray.preload().catch(() => {})}
             onClick={() => setTray(open ? null : key)}
             // the open entry is the selected segment of the site's segmented control (the raised surface and its
             // hairline, #24551); what waits on you stands out by its mark and its count, on the same field as the rest
@@ -880,10 +912,13 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       {/* The entries are the dock's old "All" / task capsules (DOCK_CAPSULE), content-wide at the leading edge; the
           open tray is the selected capsule. The scroller pads by a capsule's touch area beyond it (6 px, #24551) and
           takes it back, as the dock's did for the focus ring, so a large font scrolls sideways instead of clipping
-          either. */}
+          either. Those 6 px stand out of this bar: the box over the composer (ChatView's data-chat-dock-above) keeps
+          as much at its bottom, or it scrolls by the difference (#31584); change the two together. Sideways it pads and
+          takes back 4 px (-mx-1 px-1) so the first and last capsule's focus ring and shadow are not clipped; that fits
+          inside the dock box's own -m-1 p-1, so the dock gains no horizontal overflow (#32047). */}
       {showCapsuleRow && (
         <div className="flex shrink-0 items-center gap-2">
-          <div ref={entriesRow} className="scrollbar-none -my-1.5 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1.5">
+          <div ref={entriesRow} className="scrollbar-none -mx-1 -my-1.5 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overflow-y-hidden px-1 py-1.5">
             <span ref={setEntrySlot} className="contents" />
             {capsules}
           </div>

@@ -2,7 +2,7 @@
 // weigh-ins, a resting heart rate, the day's calories).
 import { describe, expect, it } from "vitest";
 import { centerLines, dotsFit } from "./extension-chart-shape";
-import { niceTicks, valueAxis } from "./extension-ui-presentation";
+import { linear, niceTicks, valueAxis } from "./extension-ui-presentation";
 
 describe("valueAxis", () => {
   it("hugs a weight that moves within a kilogram and a half instead of starting at zero", () => {
@@ -83,6 +83,43 @@ describe("valueAxis", () => {
 
   it("falls back to the plain axis for numbers that are not finite", () => {
     expect(valueAxis(Number.NaN, 5, "line")).toEqual(niceTicks(Number.NaN, 5));
+  });
+
+  it("never returns a NaN or non-terminating axis for extreme, equal, or non-finite inputs", () => {
+    // Hub-valid extreme finite readings whose span, rounded bounds, or ulp step would overflow/underflow/stall.
+    const cases: readonly (readonly [number, number])[] = [
+      [-1e308, 1e308],
+      [0, 1.7e308],
+      [-1.7e308, 0],
+      [1.75e308, 1.75e308],
+      [-1.75e308, -1.75e308],
+      [0, 1e-323],
+      [-1e-323, 1e-323],
+      [1e16, 1e16 + 4],
+      [-1e16 - 4, -1e16],
+      [1e20, 1e20],
+      [-Infinity, Infinity],
+      [Number.NaN, Number.NaN],
+    ];
+    for (const [min, max] of cases) {
+      for (const zero of [false, true]) {
+        const a = niceTicks(min, max, 4, zero);
+        expect(Number.isFinite(a.lo)).toBe(true);
+        expect(Number.isFinite(a.hi)).toBe(true);
+        expect(a.ticks.length).toBeGreaterThan(0);
+        expect(a.ticks.every(Number.isFinite)).toBe(true);
+      }
+      for (const kind of ["line", "bar"] as const) {
+        const v = valueAxis(min, max, kind);
+        expect(Number.isFinite(v.lo)).toBe(true);
+        expect(Number.isFinite(v.hi)).toBe(true);
+        expect(v.ticks.every(Number.isFinite)).toBe(true);
+      }
+    }
+    const y = linear(0, 1, 148, 6);
+    expect(y(1.7e308)).toBe(6);
+    expect(y(-1e308)).toBe(148);
+    expect(Number.isFinite(linear(-1e308, 1e308, 148, 6)(1e308))).toBe(true);
   });
 });
 

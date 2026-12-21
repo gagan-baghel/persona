@@ -21,7 +21,8 @@ import (
 
 // The managed rulebooks' side of the root package (#7891, internal/assistant/rulebooks): the Host the component
 // reaches the rest of the assistant through, and the forwarders by which the rest reads it under the names it had.
-// leader_rulebooks.go, which #19908's lane owns, and the settings tool's list (settings_tool.go) call these.
+// The settings tool's list (settings_tool.go) calls these; a leader's rulebooks in its context are the component's
+// LeaderSection, which leader_rulebooks.go forwards to.
 
 // rulebooksRef is the Service's rulebooksComponent field: the rulebooks component and the tone cards (tonecards), each
 // made at its first use.
@@ -45,7 +46,8 @@ func (s *Service) rulebooks() *rulebooks.Component {
 	if c := s.rulebooksComponent.Load(); c != nil {
 		return c
 	}
-	s.rulebooksComponent.CompareAndSwap(nil, rulebooks.New(rulebooksHost{s, s}))
+	books := rulebooks.New(rulebooksHost{s, s}).WithAdvisor(s.models(), s.directionLeadIDs, s.directionMachineNow, s.outwardReader)
+	s.rulebooksComponent.CompareAndSwap(nil, books)
 	return s.rulebooksComponent.Load()
 }
 
@@ -54,31 +56,10 @@ func (s *Service) LoadRulebooks(ctx context.Context) []assistantwire.RulebookCon
 	return s.rulebooks().LoadRulebooks(ctx)
 }
 
-// rulebookEntries are a rulebook's ledger entries (rulebooks.Component.Entries).
-func (s *Service) rulebookEntries(ctx context.Context, slug string, personal bool) ([]proto.AssistantEntry, error) {
-	return s.rulebooks().Entries(ctx, slug, personal)
-}
-
-// RenderRulebook renders a rulebook's entries (rulebooks.Render).
-func RenderRulebook(cfg assistantwire.RulebookConfig, entries []proto.AssistantEntry, now time.Time) assistantwire.RulebookRender {
-	return rulebooks.Render(cfg, entries, now)
-}
-
-// rulebookActive says whether e is an active rule at now (rulebooks.Active).
-func rulebookActive(e proto.AssistantEntry, now time.Time) bool { return rulebooks.Active(e, now) }
-
 // The settings assistant.rulebooks and assistant.factbooks, as the settings tool lists them.
-
-func (s *Service) getRulebooks(ctx context.Context) (string, error) {
-	return s.rulebooks().GetRulebooks(ctx)
-}
 
 func (s *Service) setRulebooks(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 	return bookChange(s.rulebooks().SetRulebooks(ctx, raw))
-}
-
-func (s *Service) getFactbooks(ctx context.Context) (string, error) {
-	return s.rulebooks().GetFactbooks(ctx)
 }
 
 func (s *Service) setFactbooks(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
@@ -140,16 +121,18 @@ func (h rulebooksHost) OwnerReader(ctx context.Context, machine string, session 
 	return err == nil && !guest && !isOutwardReader(ctx)
 }
 
-func (h rulebooksHost) IsLeader(ctx context.Context, id string) bool { return h.s.isLeader(ctx, id) }
-
-func (h rulebooksHost) DirectionProject(ctx context.Context, id string) string {
-	if d, ok, _ := h.s.directionSnapshot(ctx, id); ok {
-		return d.Project
-	}
-	return ""
+func (h rulebooksHost) IsLeader(ctx context.Context, id string) bool {
+	return h.s.supervisionRoleOf(ctx, id).IsLeader()
 }
 
-func (h rulebooksHost) EntriesReadAccess(id string) (bool, bool) { return h.s.entriesReadAccess(id) }
+func (h rulebooksHost) DirectionProject(ctx context.Context, id string) (string, bool) {
+	if d, ok, _ := h.s.directionSnapshot(ctx, id); ok {
+		return d.Project, d.EndedAt == nil
+	}
+	return "", false
+}
+
+func (h rulebooksHost) EntriesReadAccess(id string) (bool, bool) { return h.s.entries().ReadAccess(id) }
 
 func (h rulebooksHost) EntriesChanged(ev assistantwire.AssistantEntriesChanged) error {
 	publisher, ok := h.s.hub.(entriesEventPublisher)

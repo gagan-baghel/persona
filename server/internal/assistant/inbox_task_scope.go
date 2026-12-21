@@ -27,8 +27,6 @@ func inboxScopeOf(it *InboxItem) inboxScope {
 	return inboxScope{repo: repo, keys: keys}
 }
 
-func namesRepo(text, repo string) bool { return taskapp.NamesRepo(text, repo) }
-
 func taskOfRepo(t Todo, repo string) bool {
 	paths := make([]string, 0, len(t.Agents)+len(t.Spaces))
 	for _, a := range t.Agents {

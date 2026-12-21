@@ -71,6 +71,23 @@ data class Fold(
     @SerialName("tool_views") val toolViews: List<FoldToolView> = emptyList(),
     /** The `botmux send` replies folded into this run, in order ([Botmux]); older nodes omit it. */
     val botmux: List<Botmux> = emptyList(),
+    /**
+     * The fold's scope (#35466): `"background"` is a server-side cross-turn summary of non-user background activity;
+     * absent (or `"work"`) is the ordinary folded work run. Older hubs omit it and decode as the work semantics.
+     */
+    val scope: String? = null,
+    /** How many background rounds this placeholder summarizes; absent/zero falls back to [categories] or one. */
+    val rounds: Int = 0,
+    /** Category counts of the summarized background activity (proto.FoldCategoryCount); unknown kinds stay tolerant. */
+    val categories: List<FoldCategoryCount> = emptyList(),
+)
+
+/** One category count inside a server-side background fold (`fold.categories`, #35466). */
+@Serializable
+data class FoldCategoryCount(
+    /** A client-known category (`supervision`, `patrol`, `settled_approval`, …) or a forward-compatible unknown kind. */
+    val kind: String = "unknown",
+    val count: Int = 0,
 )
 
 /** A connector's declarative view carried with its tool identity in a folded work run. */
@@ -431,6 +448,11 @@ data class EndpointsResponse(
     val fp: String? = null, val endpoints: List<Endpoint> = emptyList(),
 )
 @KeepGeneratedSerializer
+@Serializable(with = HealthCenterSerializer::class)
+data class HealthCenter(
+    @SerialName("hub_id") val hubId: String? = null,
+)
+@KeepGeneratedSerializer
 @Serializable(with = HealthSerializer::class)
 data class Health(
     val ok: Boolean,
@@ -439,6 +461,7 @@ data class Health(
     @SerialName("tls_port") val tlsPort: Int? = null,
     val fp: String? = null,
     @SerialName("hub_name") val hubName: String? = null,
+    val center: HealthCenter? = null,
 )
 @KeepGeneratedSerializer
 @Serializable(with = HeartbeatSerializer::class)
@@ -563,6 +586,11 @@ data class ErrorBody(
     @SerialName("todo_id") val todoId: String? = null,
     @SerialName("todo_title") val todoTitle: String? = null,
     @SerialName("todo_url") val todoUrl: String? = null,
+    /** True when the hub kept the owner's recorded answer even though delivery to the Agent was refused (#25289). */
+    val recorded: Boolean? = null,
+    /** Target Agent terminal reported alongside a terminal refusal (`dialog_open`), when known. */
+    @SerialName("machine_id") val machineId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
 )
 
 object MachineSystemSerializer : WireSerializer<MachineSystem>(MachineSystem.generatedSerializer())
@@ -602,6 +630,7 @@ object LarkUrlPreviewSerializer : WireSerializer<LarkUrlPreview>(LarkUrlPreview.
 object LarkUrlPreviewCardSerializer : WireSerializer<LarkUrlPreviewCard>(LarkUrlPreviewCard.generatedSerializer())
 object EndpointSerializer : WireSerializer<Endpoint>(Endpoint.generatedSerializer())
 object EndpointsResponseSerializer : WireSerializer<EndpointsResponse>(EndpointsResponse.generatedSerializer())
+object HealthCenterSerializer : WireSerializer<HealthCenter>(HealthCenter.generatedSerializer())
 object HealthSerializer : WireSerializer<Health>(Health.generatedSerializer())
 object HeartbeatSerializer : WireSerializer<Heartbeat>(Heartbeat.generatedSerializer())
 object ErrorBodySerializer : WireSerializer<ErrorBody>(ErrorBody.generatedSerializer())

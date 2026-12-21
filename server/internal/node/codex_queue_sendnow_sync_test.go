@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -140,9 +142,7 @@ func TestCodexSendNowSerializesConcurrentCallsWithInputTurn(t *testing.T) {
 
 	// Wait until the second caller is serialized behind the first caller's inputTurn.
 	waitNodeCond(t, "second sendCodexQueuedNow queued on inputTurn", func() bool {
-		n.typing.mu.Lock()
-		pending := n.typing.inputs[id].pending
-		n.typing.mu.Unlock()
+		pending := n.execution().Input().Pending(id)
 		return pending >= 2
 	})
 
@@ -343,11 +343,7 @@ func TestCodexQueueEditUpdatesProjectionCacheSynchronouslyAndUnblocksSendNow(t *
 	<-refreshBlocked
 	close(releaseRefresh)
 	waitNodeCond(t, "async codex queue refresh done", func() bool {
-		q := n.codexQueueStore()
-		q.mu.Lock()
-		_, active := q.refreshing[remoteRaw]
-		q.mu.Unlock()
-		return !active
+		return n.codexQueues.ActiveRefreshDone(remoteRaw) == nil
 	})
 
 	// Immediate Send-now must send the remaining head ("send me next") even though lastCodexRow is stale.
@@ -374,10 +370,6 @@ func TestCodexQueueEditUpdatesProjectionCacheSynchronouslyAndUnblocksSendNow(t *
 		t.Fatalf("expected fresh empty cached queue, got cached=%v fresh=%v", cached, fresh)
 	}
 	waitNodeCond(t, "final async codex queue refresh done", func() bool {
-		q := n.codexQueueStore()
-		q.mu.Lock()
-		_, active := q.refreshing[remoteRaw]
-		q.mu.Unlock()
-		return !active
+		return n.codexQueues.ActiveRefreshDone(remoteRaw) == nil
 	})
 }

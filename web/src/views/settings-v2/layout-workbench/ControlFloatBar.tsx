@@ -303,7 +303,7 @@ export function ControlFloatBar({ controller, effectiveScale }: ControlFloatBarP
         })()
       ) : floatResolvedItem && floatResolvedRegion ? (
         <div className="uil-float-seg" role="group" aria-label={t("settings-ui-layout.inspector_placement")}>
-          {visibilityModesFor(floatResolvedRegion.region).map((mode) => {
+          {visibilityModesFor(floatResolvedRegion.region, floatResolvedItem.item).map((mode) => {
             const isOverviewFloat = floatResolvedRegion.region.id === "core/overview.cards-and-sections";
             const enabled = isOverviewFloat
               ? true
@@ -323,7 +323,7 @@ export function ControlFloatBar({ controller, effectiveScale }: ControlFloatBarP
                     : handleVisibilityChange(floatResolvedRegion.region, floatResolvedItem, mode)
                 }
               >
-                {visibilityLabelFor(floatResolvedRegion.region, mode)}
+                {visibilityLabelFor(floatResolvedRegion.region, mode, floatResolvedItem.item.id)}
               </button>
             );
           })}

@@ -24,7 +24,7 @@ object HubTlsPin {
 
     /**
      * Performs a lightweight TLS handshake (sending zero HTTP bytes or credentials) to verify the target
-     * hub's live leaf certificate matches [expectedPin] before WebView loads an authenticated `#token=` URL.
+     * hub's live leaf certificate matches [expectedPin] before WebView loads an authenticated Hub session.
      */
     fun verifyPinnedHubTls(hubUrl: String, expectedPin: String, timeoutMs: Int = 5_000): Boolean {
         val uri = runCatching { URI(hubUrl.trim()) }.getOrNull() ?: return false

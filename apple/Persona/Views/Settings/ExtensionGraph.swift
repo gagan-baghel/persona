@@ -27,7 +27,7 @@ struct ExtensionGraph: View {
         presentation(model) { content }
             .task(id: ExtensionGraphInput(graph: graph, namespace: persistenceNamespace)) {
                 if model == nil || model?.componentKey != (graph.key ?? "") || model?.namespace != persistenceNamespace {
-                    model = ExtensionGraphModel(graph: graph, namespace: persistenceNamespace, keeps: controller != nil)
+                    model = ExtensionGraphModel(graph: graph, namespace: persistenceNamespace, keeps: !persistenceNamespace.isEmpty)
                 }
                 await model?.reload(graph)
             }
@@ -122,7 +122,7 @@ struct ExtensionGraph: View {
     }
 
     private var persistenceNamespace: String {
-        guard let controller else { return "" }
+        guard let controller, controller.keepsComponentState else { return "" }
         let base: String
         if let page = controller as? ExtensionViewModel {
             base = page.graphPersistenceNamespace

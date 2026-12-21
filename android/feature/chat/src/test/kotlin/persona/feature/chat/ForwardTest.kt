@@ -127,7 +127,7 @@ class ForwardTest {
         // A forward it opened with is led by its own heading; a file sent with it is named on its computer.
         val nested = ForwardMessage.ref("Inner", source(), res).xml() + "\n\nLook" +
             "\n<persona-file kind=\"video\" path=\"/w/clip.mov\" name=\"clip.mov\" size=\"10\"/>"
-        assertEquals("> 转发自 Claude · Network tests\n> Inner\n\nLook\n\n（在 MacBook Pro 上的文件：clip.mov）",
+        assertEquals("> 转发自 Claude · Network tests\n> Inner\n\nLook\n\n（MacBook Pro 上的文件：clip.mov）",
             ForwardMessage.body(nested, "MacBook Pro", user = true, res))
         // A very long one is cut, and says so.
         val long = "x".repeat(ForwardMessage.LIMIT + 500)
@@ -147,12 +147,12 @@ class ForwardTest {
         assertTrue(ForwardMessage.meta(old.extra, res, Locale.SIMPLIFIED_CHINESE, now, zone)!!.length > meta.length)
         assertNull(ForwardMessage.meta(emptyMap(), res, Locale.SIMPLIFIED_CHINESE, now, zone))
         val across = ForwardMessage.route("MacBook Pro", ForwardMessage.RouteTarget("Codex", "Mac Studio"), res)
-        assertEquals("从 MacBook Pro 转发 · 发到 Mac Studio 上的 Codex", across)
+        assertEquals("来自 MacBook Pro · 发送至 Mac Studio 上的 Codex", across)
         val same = ForwardMessage.route("Mac Studio", ForwardMessage.RouteTarget("Codex", "Mac Studio"), res)
-        assertEquals("发到 Mac Studio 上的 Codex", same)
-        assertEquals("从 MacBook Pro 转发 · 发给 Persona", ForwardMessage.route("MacBook Pro", null, res))
-        assertEquals("发给 Persona", ForwardMessage.route(null, null, res))
-        assertEquals("没有内容", ForwardMessage.summary(" \n ", res))
+        assertEquals("发送至 Mac Studio 上的 Codex", same)
+        assertEquals("来自 MacBook Pro · 发送至 Persona", ForwardMessage.route("MacBook Pro", null, res))
+        assertEquals("发送至 Persona", ForwardMessage.route(null, null, res))
+        assertEquals("无内容", ForwardMessage.summary(" \n ", res))
         assertEquals("a\nb", ForwardMessage.summary("a\n\n  b  \n", res))
     }
 
@@ -163,10 +163,10 @@ class ForwardTest {
         assertEquals(once, withQuote(once, ForwardMessage.ref("x", source(), res)))
         // A quote of the same message is another thing over the box.
         assertEquals(2, withQuote(once, ChatLinkContext.quote("x", "Claude", "e5f0#12")).size)
-        assertEquals(ref.xml() + "\n\n请看上面转发的消息。", linkMessage(" ", once, res))
+        assertEquals(ref.xml() + "\n\n请查看以上转发的消息。", linkMessage(" ", once, res))
         assertEquals(ref.xml() + "\n\n顺便看下重试", linkMessage("顺便看下重试", once, res))
         // A forward over the box survives a configuration change with its metadata and route.
-        val routed = ref.copy(route = "发给 Persona")
+        val routed = ref.copy(route = "发送至 Persona")
         val saved = with(ChatLinkContextsSaver) { object : SaverScope { override fun canBeSaved(value: Any) = true }.save(listOf(routed)) }
         assertEquals(listOf(routed), ChatLinkContextsSaver.restore(requireNotNull(saved)))
         assertEquals(listOf(ChatLinkContext("quote", "Claude", "", "x", "i", "m")),
@@ -316,6 +316,38 @@ class ForwardTest {
         // Every session appears at most once across all sections.
         val allKeys = result.flatMap { it.sessions }.map { it.key }
         assertEquals(allKeys.size, allKeys.toSet().size)
+
+        // Orthogonal mode omits the standalone Directions section and allows direction leads in Pinned.
+        val orthogonalResult = ForwardTargets.sections(
+            agents = agents,
+            conversations = extraConversations,
+            from = here,
+            recents = listOf(SessionKey("server", "pin-1")),
+            main = main,
+            machines = machines,
+            query = "",
+            online = { id -> machines.firstOrNull { it.id == id }?.online == true },
+            title = { it.title },
+            leaders = listOf("dir-1", "bg"),
+            pinnedConversations = listOf(
+                persona.core.contracts.api.ConversationPin("dir-1", "server"),
+                persona.core.contracts.api.ConversationPin("pin-2", "server"),
+                persona.core.contracts.api.ConversationPin("main", "server"),
+                persona.core.contracts.api.ConversationPin("bg", "server"),
+            ),
+            backgroundSupervisor = "bg",
+            orthogonalPins = true,
+        )
+        assertEquals(
+            listOf(
+                ForwardTargets.Kind.Recent,
+                ForwardTargets.Kind.Pinned,
+                ForwardTargets.Kind.Machine,
+                ForwardTargets.Kind.Machine,
+            ),
+            orthogonalResult.map { it.kind },
+        )
+        assertEquals(listOf("dir-1", "pin-2"), orthogonalResult[1].sessions.map { it.sessionId })
     }
 
     @Test fun searchFindsEndedAgentsAndPersonasConversations() {
@@ -367,12 +399,12 @@ class ForwardTest {
         deliverForward(ForwardTarget.Chat(photos), listOf(ForwardPlacement(ref)), key, f, res)
         assertEquals(listOf(photos to false), opened.chats)
         val placed = ForwardPlacements.take(photos).single()
-        assertEquals("从 MacBook Pro 转发 · 发到 Mac Studio 上的 Claude", placed.ref.route)
+        assertEquals("来自 MacBook Pro · 发送至 Mac Studio 上的 Claude", placed.ref.route)
         // The route is shown, never sent.
         assertEquals(ref.xml(), placed.ref.xml())
         deliverForward(ForwardTarget.Persona, listOf(ForwardPlacement(ref)), key, f, res)
         assertEquals(main to true, opened.chats.last())
-        assertEquals("从 MacBook Pro 转发 · 发给 Persona", ForwardPlacements.take(main).single().ref.route)
+        assertEquals("来自 MacBook Pro · 发送至 Persona", ForwardPlacements.take(main).single().ref.route)
         // No main conversation yet: Persona's new conversation takes it.
         deliverForward(ForwardTarget.Persona, listOf(ForwardPlacement(ref)), key, forwarding(opened, null), res)
         assertEquals(1, opened.home)

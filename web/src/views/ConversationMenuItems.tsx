@@ -29,7 +29,7 @@ export function pinItem(s: Session, pinned: boolean, deps: ConversationMenuDeps 
   const title = sessionTitle(s);
   const runPin = deps.pin ?? setConversationPinned;
   return (
-    // ui-placement-ok: host-owned ordinary conversation pin toggle outside sidebar-conversation-menu placements
+    // host-owned ordinary conversation pin toggle outside sidebar-conversation-menu placements
     {
       key: "pin",
       label: pinned ? t("conversation-menu.unpin") : t("conversation-menu.pin"),
@@ -53,7 +53,7 @@ export function convertDirectionToPinItem(s: Session, deps: ConversationMenuDeps
   const title = sessionTitle(s);
   const runConvert = deps.endAndPin ?? endDirectionAndPin;
   return (
-    // ui-placement-ok: host-owned direction-to-pin conversion outside sidebar-conversation-menu placements
+    // host-owned direction-to-pin conversion outside sidebar-conversation-menu placements
     {
       key: "convert-to-pin",
       label: t("conversation-menu.convert_to_pin"),
@@ -84,7 +84,7 @@ export function leaderItem(
 ): MenuItem {
   const title = sessionTitle(s);
   return (
-    // ui-placement-ok: host-owned direction role toggle outside sidebar-conversation-menu placements
+    // host-owned direction role toggle outside sidebar-conversation-menu placements
     {
       key: "leader",
       label: leader ? t("conversation-menu.end_leader") : t("conversation-menu.make_leader"),
@@ -110,12 +110,31 @@ export function leaderItem(
   );
 }
 
-/** The independent pin and direction role actions for a non-main, non-built-in conversation (#31269). */
+/** The independent pin and direction role actions for a non-main, non-built-in conversation (#31269, #32533). */
 export function conversationRoleItems(
   s: Session,
-  o: Pick<ConversationMenuOptions, "leader" | "pinned" | "canPin" | "canConvertToPin">,
+  o: Pick<ConversationMenuOptions, "leader" | "pinned" | "canPin" | "canConvertToPin" | "orthogonalPins" | "onManageDirection" | "onMoveToDirection">,
   deps: ConversationMenuDeps = conversationMenuDeps,
 ): MenuItem[] {
+  if (o.orthogonalPins) {
+    const manageDirection = o.onManageDirection ?? o.onMoveToDirection;
+    return [
+      ...(o.canPin ? [pinItem(s, !!o.pinned, deps)] : []),
+      ...(manageDirection
+        ? [
+            // projected through core/navigation.conversation-move-direction
+            {
+              key: "move-to-direction",
+              label: t("conversation-menu.direction_settings"),
+              icon: "target" as const,
+              divider: Boolean(o.canPin),
+              keepOpen: true,
+              onSelect: manageDirection,
+            },
+          ]
+        : []),
+    ];
+  }
   if (o.leader) {
     return [
       ...(o.canConvertToPin ? [convertDirectionToPinItem(s, deps)] : []),
@@ -132,12 +151,12 @@ export function conversationRoleItems(
  *  listed and running: no pin/direction toggle, Rename, Archive, main actions, or End. */
 export function conversationMenuItems(s: Session, o: ConversationMenuOptions, deps: ConversationMenuDeps = conversationMenuDeps): MenuItem[] {
   const copyBase: MenuItem =
-    // ui-placement-ok: projected through core/navigation.conversation-copy-id
+    // projected through core/navigation.conversation-copy-id
     { key: "copy", label: t("conversation-menu.copy_id"), icon: "copy", accel: "c", onSelect: () => void deps.copy(copyableSessionId(s)) };
   // Manual mark as read (#7356): an Unread conversation is read from its row, as from its chat's header
   const read: MenuItem[] = manualRead() && activityOf(s) === "unread"
     ? [
-        // ui-placement-ok: projected through core/navigation.conversation-mark-read
+        // projected through core/navigation.conversation-mark-read
         { key: "mark-read", label: t("mark-read.action"), icon: "check", onSelect: () => (deps.markRead ?? ((x: Session) => markRead(x.machine_id, x.session_id)))(s) },
       ]
     : [];
@@ -159,9 +178,9 @@ export function conversationMenuItems(s: Session, o: ConversationMenuOptions, de
     ? assistantContextItems(s, o, true, deps)
     : [
         ...conversationRoleItems(s, o, deps),
-        ...(!o.leader && o.onMoveToDirection
+        ...(!o.orthogonalPins && !o.leader && o.onMoveToDirection
           ? [
-              // ui-placement-ok: projected through core/navigation.conversation-move-direction
+              // projected through core/navigation.conversation-move-direction
               {
               key: "move-to-direction",
               label: t("conversation-menu.move_to_direction"),
@@ -170,7 +189,7 @@ export function conversationMenuItems(s: Session, o: ConversationMenuOptions, de
               onSelect: o.onMoveToDirection,
             }]
           : []),
-        // ui-placement-ok: projected through core/navigation.conversation-rename
+        // projected through core/navigation.conversation-rename
         {
           key: "rename",
           label: t("conversation-menu.rename"),
@@ -196,13 +215,13 @@ export function conversationMenuItems(s: Session, o: ConversationMenuOptions, de
     copy,
     ...(!o.main && o.canDelete && o.onDelete
       ? [
-          // ui-placement-ok: projected through core/navigation.conversation-delete
+          // projected through core/navigation.conversation-delete
           { key: "delete", label: t("conversation-menu.delete"), icon: "trash" as const, danger: true, divider: true, keepOpen: true, onSelect: o.onDelete },
         ]
       : []),
     ...(conversationLive(s)
       ? [
-          // ui-placement-ok: host-owned stop control for live conversations
+          // host-owned stop control for live conversations
           {
             key: "end",
             label: t("conversation-menu.end"),

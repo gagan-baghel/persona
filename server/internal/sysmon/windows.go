@@ -144,6 +144,7 @@ func (c *windowsCollector) Sample(now time.Time) proto.MetricSample {
 		}
 	}
 	s.BatteryPercent, s.BatteryCharging = readWindowsBattery()
+	attachExternal(&s, now)
 	return s
 }
 

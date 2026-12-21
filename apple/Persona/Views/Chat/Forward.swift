@@ -290,11 +290,15 @@ extension ForwardTargets {
                                                  tasks: AssistantTaskChatsStore.shared.known(on: model.api), open: true)
         let names = model.directionNames
         let order = AgentListSettings.projection(model).order
+        var personaSections: [Section] = []
+        if !model.conversationPinsOrthogonal {
+            personaSections.append(Section(id: "directions", title: String(localized: "Directions [Conversation Pins]"), sessions: chats.directions.compactMap(\.session)))
+        }
+        personaSections.append(Section(id: "pinned", title: String(localized: "Pinned [Conversation Pins]"), sessions: chats.pinned))
+        personaSections.append(Section(id: "waiting", title: AssistantSidebarGroups.Attention.waitingTitle, sessions: chats.sections.waiting))
+        personaSections.append(Section(id: "recent", title: String(localized: "Recent"), sessions: chats.sections.recent))
         return Lists(
-            persona: [Section(id: "directions", title: String(localized: "Directions [Conversation Pins]"), sessions: chats.directions.compactMap(\.session)),
-                      Section(id: "pinned", title: String(localized: "Pinned [Conversation Pins]"), sessions: chats.pinned),
-                      Section(id: "waiting", title: AssistantSidebarGroups.Attention.waitingTitle, sessions: chats.sections.waiting),
-                      Section(id: "recent", title: String(localized: "Recent"), sessions: chats.sections.recent)],
+            persona: personaSections,
             rest: chats.rest,
             agents: AgentListSections.now(model).map { Section(id: $0.id, title: $0.title, sessions: $0.sessions) },
             // every computer of the hub: an Agent the list leaves out may run on one another assistant has

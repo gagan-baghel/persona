@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -30,12 +31,13 @@ type storeFileManifest struct {
 	Fields    []storeFileField `json:"fields"`
 }
 
-// readPrivateFile refuses links, devices and group/world-readable files before reading, and verifies that
-// the opened file is the one inspected. Errors are deliberately constant (no file contents or OS messages).
+// readPrivateFile refuses links, devices and group/world-readable files (where the mode says so: osproc.PosixFileMode)
+// before reading, and verifies that the opened file is the one inspected. Errors are deliberately constant (no file
+// contents or OS messages).
 func readPrivateFile(path string, most int) ([]byte, error) {
 	bad := errors.New("could not read a private regular source file (0600 required)")
 	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.Mode().IsRegular() || osproc.PosixFileMode && st.Mode().Perm()&0077 != 0 {
 		return nil, bad
 	}
 	f, err := os.Open(path)
@@ -44,7 +46,7 @@ func readPrivateFile(path string, most int) ([]byte, error) {
 	}
 	defer f.Close()
 	actual, err := f.Stat()
-	if err != nil || !os.SameFile(st, actual) || !actual.Mode().IsRegular() || actual.Mode().Perm()&0077 != 0 {
+	if err != nil || !os.SameFile(st, actual) || !actual.Mode().IsRegular() || osproc.PosixFileMode && actual.Mode().Perm()&0077 != 0 {
 		return nil, bad
 	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(most+1)))

@@ -94,8 +94,8 @@ internal fun followUpBehaviorLabel(immediate: Boolean): String = stringResource(
 )
 
 /**
- * Follow-up message behavior picker (#3278, #23266): Queue (default, false) or Send immediately (true),
- * shown only when the hub reports `interject_background`.
+ * Unified follow-up message behavior picker (#3278, #23266, #32511) for both Assistant and Agents:
+ * Queue (default, false) or Steer (true), shown only when the hub reports `interject_background`.
  */
 @Composable
 internal fun AssistantFollowUpBehaviorRow(
@@ -111,7 +111,7 @@ internal fun AssistantFollowUpBehaviorRow(
         leadingIcon = PersonaIcons.message,
         value = followUpBehaviorLabel(immediate),
         enabled = enabled,
-        titleLines = 2,
+        titleLines = 3,
         onClick = { choosing = true },
     )
     if (choosing && enabled) {

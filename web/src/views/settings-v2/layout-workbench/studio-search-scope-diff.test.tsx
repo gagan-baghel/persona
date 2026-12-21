@@ -25,7 +25,7 @@ vi.hoisted(() => {
 import { initI18n } from "../../../i18n";
 import * as extSlots from "../../../lib/extension-slots";
 import { loadPages } from "../../../lib/lazy-page";
-import { resetHiddenNavPages, setNavPageHidden } from "../../../lib/sidebar-display";
+import { resetHiddenNavPages, resetSidebarRowDisplay, setNavPageHidden, setSidebarRowDisplayOption } from "../../../lib/sidebar-display";
 import { resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import * as client from "../../../lib/ui-placements-client";
 import {
@@ -385,6 +385,7 @@ describe("Web Studio search, scope separation & copy diff dialog (#28869 Phase 1
     host.remove();
     resetSidebarPrefs();
     resetHiddenNavPages();
+    resetSidebarRowDisplay();
     layoutHistoryStore.clearScope(WEB_REGULAR);
     layoutHistoryStore.clearScope(WEB_COMPACT);
     layoutHistoryStore.clearScope(IOS_COMPACT);
@@ -445,6 +446,36 @@ describe("Web Studio search, scope separation & copy diff dialog (#28869 Phase 1
     expect(
       host.querySelector<HTMLButtonElement>('[data-testid="uil-switch-editing-scope-btn"]')?.dataset.suggestedScope,
     ).toBe("ios:compact");
+  });
+
+  it("keeps the direction badge preview and search in sync with local opt-in only while read-only", async () => {
+    const id = "core/navigation.conversation-row-direction-badge";
+    vi.mocked(client.usePublicUIPlacements).mockReturnValue(undefined);
+    vi.mocked(client.usePublicUIPlacementsReadOnly).mockReturnValue("unsupported");
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush();
+    const input = host.querySelector<HTMLInputElement>('[data-testid="uil-search-input"]')!;
+    await act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "direction badge");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    const preview = () => host.querySelector<HTMLElement>(`[data-ui-placement="${id}"]`);
+    const status = () => host.querySelector<HTMLElement>(`[data-search-result="${id}"]`)?.dataset.searchStatus;
+    expect(status()).toBe("hidden");
+    expect(preview()).toBeNull();
+    act(() => setSidebarRowDisplayOption("directionBadge", true));
+    expect(status()).toBe("visible");
+    expect(preview()).not.toBeNull();
+    expect(preview()?.dataset.uiGhost).toBeUndefined();
+
+    vi.mocked(client.usePublicUIPlacements).mockReturnValue(makeStudioSnapshot());
+    vi.mocked(client.usePublicUIPlacementsReadOnly).mockReturnValue(undefined);
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush();
+    expect(status()).toBe("hidden");
+    expect(preview()).toBeNull();
   });
 
   it("searches by trilingual aliases, dynamic extension pages, and hidden items, locating without changing editingScope (12.1)", async () => {

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 )
 
 // The gate's own reading of a command line: op as the program after assignments and wrappers, inside sh -c, in a
@@ -77,6 +79,16 @@ func TestOpBashVerdict(t *testing.T) {
 	t.Setenv(opServiceAccountEnv, "")
 
 	denied := []string{
+		`env FOO=1 op read op://vault/item`,
+		`command op read op://vault/item`,
+		`sudo op read op://vault/item`,
+		`timeout -s KILL 5 op read op://vault/item`,
+		"bash <<'EOF'\nop read op://vault/item\nEOF",
+		`ol --help "unclosed; op read op://vault/item`,
+		`env -S 'op read' op://v/i`,
+		`env -S op read op://v/i`,
+		`env --split-string='op read' op://v/i`,
+		`env -S 'bash -c' 'op read op://v/i'`,
 		"op vault list",
 		"/opt/homebrew/bin/op vault list",
 		"op",
@@ -211,7 +223,7 @@ func TestOpGateHookReachesAgentBash(t *testing.T) {
 	for _, command := range []string{"op vault list", "o'p' vault list", `\o\p vault list`} {
 		raw, err := json.Marshal(hookInput{
 			HookEventName: "PreToolUse", SessionID: agent, ToolName: "Bash", ToolUseID: "toolu_op",
-			ToolInput: json.RawMessage(`{"command":` + strconv.Quote(command) + `}`),
+			ToolInput: hookwire.Payload(`{"command":` + strconv.Quote(command) + `}`),
 		})
 		if err != nil {
 			t.Fatal(err)

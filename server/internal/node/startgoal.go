@@ -149,7 +149,7 @@ func (n *Node) startGoalUnlocking(ctx context.Context, id, pane, goal string, un
 		n.logf("start %s: goal not typed: %v", id, err)
 		return deliveryRefusal(err) == nil // a refusal typed nothing; any other error may have typed it
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	release() // typed: another message may follow now, behind the command in Claude Code's own order
 	for deadline := time.Now().Add(goalVerdictWait); time.Now().Before(deadline); {
 		select {

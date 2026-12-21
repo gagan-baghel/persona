@@ -74,7 +74,7 @@ export function HtmlPreview({
   }, [html, path, mid, local, reloads]);
   const srcDoc = useMemo(() => (inlined ? previewDocument(inlined.html, { scripts, network }) : ""), [inlined, scripts, network]);
   const state = scripts && network ? t("session-files-htmlpreview.state_both") : scripts ? t("session-files-htmlpreview.state_scripts") : network ? t("session-files-htmlpreview.state_network") : t("session-files-htmlpreview.state_none");
-  const chip = (on: boolean) => cx("h-6 shrink-0 rounded-[6px] px-2 text-[12px] font-medium whitespace-nowrap transition-colors", on ? "bg-orange-tint text-orange" : "text-ink-3 hover:bg-hover hover:text-ink");
+  const chip = (on: boolean) => cx("h-6 shrink-0 rounded-[6px] px-2 text-label font-medium whitespace-nowrap transition-colors", on ? "bg-orange-tint text-orange" : "text-ink-3 hover:bg-hover hover:text-ink");
   const handlePublish = async () => {
     if (!inlined || publishing) return;
     setPublishing(true);
@@ -90,7 +90,7 @@ export function HtmlPreview({
   };
   return (
     <>
-      <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-line px-3 py-1 text-[11.5px] whitespace-nowrap text-ink-3">
+      <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-line px-3 py-1 text-submeta whitespace-nowrap text-ink-3">
         <span className="min-w-0 flex-1 truncate" title={local ? t("session-files-htmlpreview.local_hint") : undefined}>
           {state}
           {inlined && inlined.loaded > 0 && ` · ${t("session-files-htmlpreview.loaded", { count: inlined.loaded })}`}

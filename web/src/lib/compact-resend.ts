@@ -9,14 +9,14 @@
 //   dropping attachments or degrading to a generic prompt.
 // - Sessions that do not support compaction (Codex, Antigravity Desktop, other runtimes, external hosts, botmux,
 //   offline, read-only, or hubs without `assistant_compact`) are not offered a broken action.
-import { compactResendKind, IMAGE_LIMIT_CODE, isRetryText } from "./api-errors";
+import { compactResendKind, CONTEXT_STALLED_CODE, IMAGE_LIMIT_CODE, MEDIA_BUDGET_CODE, isRetryText } from "./api-errors";
 import { replaceContextBlocks } from "./compatibility";
 import { isAgyCompanion } from "./composer-commands";
 import { sessionCan, activityOf } from "./format";
 import { isInterjectContext, tagAttrs, withoutViewErrors, type ChatLine, type UserMessage } from "./turns";
 import type { Item, Session } from "./types";
 
-export type CompactResendMode = "assistant" | "claude-terminal" | "agy";
+export type CompactResendMode = "assistant" | "assistant-fresh-segment" | "claude-terminal" | "agy";
 
 export interface CompactResendSupport {
   supported: boolean;
@@ -26,6 +26,8 @@ export interface CompactResendSupport {
 export interface CompactResendOptions {
   assistant?: boolean;
   hubSupportsAssistantCompact?: boolean;
+  hubSupportsAssistantSegments?: boolean;
+  errorKind?: string | null;
   blocked?: boolean;
   offline?: boolean;
   composerDisabled?: boolean;
@@ -86,6 +88,13 @@ export function compactResendSupport(session: Session | undefined, opts: Compact
   }
   if (!sessionCan(session, "send")) return { supported: false, mode: null };
   const isAssistant = Boolean(opts.assistant || session.assistant);
+  if (opts.errorKind === MEDIA_BUDGET_CODE || opts.errorKind === CONTEXT_STALLED_CODE) {
+    // In-place compaction would ask the same stalled or oversized context for another reply.
+    if (isAssistant && opts.hubSupportsAssistantSegments) {
+      return { supported: true, mode: "assistant-fresh-segment" };
+    }
+    return { supported: false, mode: null };
+  }
   if (isAssistant) {
     if (!opts.hubSupportsAssistantCompact) return { supported: false, mode: null };
     return { supported: true, mode: "assistant" };
@@ -159,6 +168,27 @@ export function failedTurnToResend(
     return { user, ...(captured ? { captured } : {}) };
   }
   return null;
+}
+
+/**
+ * Whether the failed turn immediately preceding `tailErrorId` had already completed tool calls or other work.
+ * When true, clean-context recovery must NOT automatically resend the user's message so completed actions are not repeated.
+ */
+export function failedTurnHasCompletedWork(
+  lines: readonly ChatLine[],
+  tailErrorId: string,
+  session?: Pick<Session, "turn_error_after_work">,
+): boolean {
+  if (session?.turn_error_after_work) return true;
+  const idx = lines.findIndex((l) => l.id === tailErrorId);
+  const start = idx >= 0 ? idx - 1 : lines.length - 1;
+  for (let i = start; i >= 0; i--) {
+    const line = lines[i];
+    if (line.kind === "apiError") continue;
+    if (line.kind !== "segment") return false;
+    return line.seg.steps.length > 0;
+  }
+  return false;
 }
 
 /**

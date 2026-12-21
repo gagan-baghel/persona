@@ -393,6 +393,13 @@ enum PromptItems {
 }
 
 /// Voice to text for the composer's mic: what is heard goes into the draft as it comes; a second tap ends it.
+///
+/// When the hub can transcribe dictation (`HubDictationWire.available`: a speech service such as an OpenAI-compatible
+/// Whisper server or Volcengine is set up and ready), the same microphone also streams to it (`HubDictationSession`),
+/// which hears Chinese and English mixed in one sentence where the device's recognizer hears only one language
+/// (`DictationLanguage`). The device's recognizer always runs too: its words are shown until the hub has some, and kept
+/// whenever the hub is not set up, cannot be reached, fails or takes too long (`HubDictationChoice`), so dictation never
+/// waits on the hub for longer than `HubDictationSession.finalWait`.
 @Observable
 final class Dictation {
     private(set) var isListening = false
@@ -426,6 +433,26 @@ final class Dictation {
     @ObservationIgnored private var finishing = false
     @ObservationIgnored private var gotFinal = false
     @ObservationIgnored private var audioLease: AudioSessionBroker.Lease?
+    /// The hub's socket for a new dictation, nil while dictation stays on the device (`liveHubSocket`); tests hand in
+    /// their own.
+    @ObservationIgnored var hubSocket: () -> VoiceSocket? = { Dictation.liveHubSocket() }
+    /// This run's dictation on the hub, if any.
+    @ObservationIgnored private var hub: HubDictationSession?
+    /// What the device's recognizer heard in this run, and whether it has ended (its time limit, an error).
+    @ObservationIgnored private var deviceHeard = ""
+    @ObservationIgnored private var deviceEnded = false
+
+    /// This run's words are on their way from the hub: `finish` waits for them (at most `HubDictationSession.finalWait`).
+    var finishesOnHub: Bool { hub?.isWorking == true }
+
+    /// The hub's dictation socket on the hub-level group's client, when the hub says dictation goes to it now.
+    static func liveHubSocket() -> VoiceSocket? {
+        let model = AppModel.shared
+        guard let config = model.assistantConfig,
+              HubDictationWire.available(mode: config.dictationTranscriptionMode, ready: config.dictationTranscriptionReady),
+              let api = model.api else { return nil }
+        return HubVoiceSocket(request: HubDictationEndpoint.request(api), api: api)
+    }
 
     /// A recognizer for the language the owner speaks (`DictationLanguage`): their choice, else the language of `hints`
     /// (the draft and their recent messages in this chat), else the last sure choice, else the interface language.
@@ -518,9 +545,12 @@ final class Dictation {
         let engine = AVAudioEngine()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        Self.tap(engine.inputNode, into: request, meter: meter)
+        let hub = makeHub()
+        let pump = hub.flatMap { HubDictationPump(input: engine.inputNode.outputFormat(forBus: 0), uplink: $0.uplink) }
+        Self.tap(engine.inputNode, into: request, meter: meter, pump: pump)
         engine.prepare()
         do { try engine.start() } catch {
+            self.hub = nil
             engine.inputNode.removeTap(onBus: 0)
             if callGate() == nil { try? AudioSessionBroker.shared.setActive(false, options: .notifyOthersOnDeactivation) }
             RecordingMicrophone.shared.release(microphoneOwner)
@@ -532,19 +562,49 @@ final class Dictation {
         audioLease = AudioSessionBroker.shared.acquire(id: "core.dictation", kind: .meetingRecording)
         isListening = true
         listeningRun = UUID(); let run = listeningRun
+        if pump != nil { hub?.open() } else { self.hub = nil } // no audio for the hub: the device's words alone
         task = Self.recognize(recognizer, request) { [weak self] heard, done in
             Task { @MainActor in
                 guard let self, self.listeningRun == run else { return }
                 if let heard {
-                    self.heard = heard
-                    self.update?(heard)
+                    self.deviceHeard = heard
+                    self.publish()
                 }
                 if done {
-                    if self.finishing { self.gotFinal = true } else { self.stop() }
+                    self.deviceEnded = true
+                    if self.finishing { self.gotFinal = true } else if !self.finishesOnHub { self.stop() }
                 }
             }
         }
         return nil
+    }
+
+    /// A new run's state, and its dictation on the hub when the hub takes it now (not yet opened).
+    private func makeHub() -> HubDictationSession? {
+        deviceHeard = ""
+        deviceEnded = false
+        hub = nil
+        guard let socket = hubSocket() else { return nil }
+        let session = HubDictationSession(socket: socket)
+        session.changed = { [weak self, weak session] in
+            guard let self, let session, self.hub === session else { return }
+            if !session.isWorking, let why = session.failure {
+                Self.log.info("hub dictation ended (\(why, privacy: .public)): the device's words stay")
+            }
+            self.publish()
+            // The device's recognizer already ended and the hub can no longer listen: nothing hears the person now.
+            if !session.isWorking, self.deviceEnded, !self.finishing, self.isListening { self.stop() }
+        }
+        hub = session
+        return session
+    }
+
+    /// What is heard now (`HubDictationChoice.shown`), to `update` when it changed.
+    private func publish() {
+        let words = HubDictationChoice.shown(hub: hub?.text ?? "", hubWorking: hub?.isWorking == true, device: deviceHeard)
+        guard words != heard else { return }
+        heard = words
+        update?(words)
     }
 
     /// How dictation's session opening went on the audio session's queue: opened, failed, or not tried because a system
@@ -558,13 +618,15 @@ final class Dictation {
         meter.reset(synthetic: true)
         isListening = true
         listeningRun = UUID(); let run = listeningRun
+        // The sample stands in for the device's recognizer; a hub (a test's socket) still answers as it would.
+        makeHub()?.open()
         let words = sample.split(separator: " ").map(String.init)
         Task { @MainActor [weak self] in
             for count in 1...max(1, words.count) {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard let self, self.listeningRun == run else { return }
-                self.heard = words.prefix(count).joined(separator: " ")
-                self.update?(self.heard)
+                self.deviceHeard = words.prefix(count).joined(separator: " ")
+                self.publish()
             }
         }
         return nil
@@ -573,23 +635,41 @@ final class Dictation {
 
     /// Stops listening and returns everything heard: the microphone closes at once, then the recognizer gets up to
     /// `Theme.DictationBar.finalWait` for its last words (the dictation bar's stop and send, which show "Transcribing").
+    /// With the hub listening too, its last words are waited for at the same time, for at most
+    /// `HubDictationSession.finalWait`, and the words kept are `HubDictationChoice.kept`.
     func finish(settling: Bool = false) async -> String {
         startTurn = UUID()
         guard isListening else { return heard }
+        let run = listeningRun
+        // This run's words as they stand, should a newer start take the microphone over while this waits.
+        let shownAtStop = heard
+        finishing = true
         if engine != nil, task != nil {
-            finishing = true
-            gotFinal = false
+            gotFinal = deviceEnded
             engine?.stop()
             engine?.inputNode.removeTap(onBus: 0)
             request?.endAudio()
             meter.reset()
+        }
+        // The microphone is closed: the hub gets the rest of the audio and `stop`, while the device's recognizer
+        // settles below.
+        let hub = self.hub
+        let hubWait = hub.map { session in Task { await session.stop() } }
+        if engine != nil, task != nil {
             let deadline = ContinuousClock.now + Theme.DictationBar.finalWait
-            while !gotFinal, isListening, ContinuousClock.now < deadline {
+            while !gotFinal, isListening, listeningRun == run, ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(30))
             }
-            finishing = false
         }
-        let words = heard
+        let hubFinished = await hubWait?.value ?? false
+        finishing = false
+        // A newer start took the microphone over while this waited: it is that start's now, and this run keeps what the
+        // hub finished with, else what was shown.
+        guard listeningRun == run else {
+            return hub.map { HubDictationChoice.kept(hub: $0.text, hubFinished: hubFinished, device: shownAtStop) } ?? shownAtStop
+        }
+        let words = hub.map { HubDictationChoice.kept(hub: $0.text, hubFinished: hubFinished, device: deviceHeard) } ?? heard
+        heard = words
         stopListening(settling: settling)
         return words
     }
@@ -606,6 +686,8 @@ final class Dictation {
     private func stopListening(settling: Bool = false) {
         finishing = false
         meter.reset()
+        hub?.cancel()
+        hub = nil
         audioLease?.release()
         audioLease = nil
         guard RecordingMicrophone.shared.release(microphoneOwner) else { return }
@@ -651,9 +733,10 @@ final class Dictation {
     // The audio tap and the recognizer call back off the main thread: their closures are made here, outside the
     // main actor, so they are not taken for main-actor code.
     nonisolated private static func tap(_ input: AVAudioInputNode, into request: SFSpeechAudioBufferRecognitionRequest,
-                                        meter: DictationMeter) {
+                                        meter: DictationMeter, pump: HubDictationPump?) {
         input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
             request.append(buffer)
+            pump?.feed(buffer)
             meter.take(buffer)
         }
     }

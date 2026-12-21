@@ -10,6 +10,7 @@ export const STORAGE_KEYS = Object.freeze({
   showSelectionButton: "persona.showSelectionButton",
   annotateEnabled: "persona.annotateEnabled",
   inPageHotkeys: "persona.inPageHotkeys",
+  contextMenusEnabled: "persona.contextMenusEnabled",
   pendingPairing: "persona.pendingPairing",
   urlRulesMode: "persona.urlRulesMode",
   urlRulesList: "persona.urlRulesList",
@@ -33,11 +34,11 @@ export async function readState(area = defaultArea()) {
     token: typeof raw[STORAGE_KEYS.token] === "string" ? raw[STORAGE_KEYS.token] : "",
     deviceId: typeof raw[STORAGE_KEYS.deviceId] === "string" ? raw[STORAGE_KEYS.deviceId] : "",
     unrevokedDeviceId: typeof raw[STORAGE_KEYS.unrevokedDeviceId] === "string" ? raw[STORAGE_KEYS.unrevokedDeviceId] : "",
-    showSelectionButton: raw[STORAGE_KEYS.showSelectionButton] !== false,
-    // Element picker is an independent switch (defaults on).
-    annotateEnabled: raw[STORAGE_KEYS.annotateEnabled] !== false,
-    // In-page chord fallback for shells that do not bind commands (defaults on).
-    inPageHotkeys: raw[STORAGE_KEYS.inPageHotkeys] !== false,
+    // Only a saved opt-in can add tools to pages or browser menus.
+    showSelectionButton: raw[STORAGE_KEYS.showSelectionButton] === true,
+    annotateEnabled: raw[STORAGE_KEYS.annotateEnabled] === true,
+    inPageHotkeys: raw[STORAGE_KEYS.inPageHotkeys] === true,
+    contextMenusEnabled: raw[STORAGE_KEYS.contextMenusEnabled] === true,
     urlRulesMode: raw[STORAGE_KEYS.urlRulesMode] === URL_RULES_MODES.whitelist ? URL_RULES_MODES.whitelist : URL_RULES_MODES.blacklist,
     urlRules: typeof raw[STORAGE_KEYS.urlRulesList] === "string" ? raw[STORAGE_KEYS.urlRulesList] : "",
   };
@@ -121,6 +122,10 @@ export async function saveAnnotateEnabled(enabled, area = defaultArea()) {
 
 export async function saveInPageHotkeys(enabled, area = defaultArea()) {
   await area.set({ [STORAGE_KEYS.inPageHotkeys]: Boolean(enabled) });
+}
+
+export async function saveContextMenusEnabled(enabled, area = defaultArea()) {
+  await area.set({ [STORAGE_KEYS.contextMenusEnabled]: Boolean(enabled) });
 }
 
 export async function saveUrlRules({ mode, rulesText }, area = defaultArea()) {

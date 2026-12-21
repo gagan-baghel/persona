@@ -125,6 +125,13 @@ func TestEveryAssistantConversationRunsOnItsOwnPick(t *testing.T) {
 	if p, err := send(t, s, "lead", map[string]any{}); err != nil || p["launcher"] != "gw" {
 		t.Fatalf("a leader follows the default before it picks: %v %v", p, err)
 	}
+	// Native claude cannot resume a transcript in gw's managed profile: that pick takes a switch with a handoff (#33900).
+	if r := putPick(t, s, "lead", `{"launcher":"claude"}`); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), `"reason":"explicit_switch_required"`) || shown("lead") != nil {
+		t.Fatalf("PUT lead out of gw's profile: %d %s", r.Code, r.Body.String())
+	}
+	f.setSessions("server", proto.Session{SessionID: "main", Assistant: true, Launcher: "gw"},
+		proto.Session{SessionID: "side", Assistant: true, Launcher: "cx", Model: "gpt-5"},
+		proto.Session{SessionID: "lead", Assistant: true, Launcher: "claude"}) // lead's session now runs on native claude
 	for _, sid := range []string{"lead", "side"} {
 		if r := putPick(t, s, sid, `{"launcher":"claude","model":"opus","effort":"high"}`); r.Code != 200 {
 			t.Fatalf("PUT %s: %d %s", sid, r.Code, r.Body.String())
@@ -247,10 +254,9 @@ func TestModelPickRefusals(t *testing.T) {
 	}
 
 	// A guest conversation is an assistant conversation like the others, and being a guest changes nothing.
-	if err := s.models().PutSetting(context.Background(), guestsKey, map[string]*guestConv{"side": {MachineID: "server", Tools: []string{"x"}, At: time.Now()}}); err != nil {
+	if err := s.guestSet(context.Background(), "server", "side", []string{"x"}); err != nil {
 		t.Fatal(err)
 	}
-	s.guests = guestBook{}
 	if r := putPick(t, s, "side", `{"launcher":"claude"}`); r.Code != 200 {
 		t.Fatalf("guest: %d %s", r.Code, r.Body.String())
 	}
@@ -543,7 +549,13 @@ func TestSendRefusesWhenModelPickBookCannotBeRead(t *testing.T) {
 
 	t.Run("pick book setting unreadable", func(t *testing.T) {
 		s, f := pickFixture(t)
-		again := newServiceOn(t, f, unreadablePickStore{Store: s.store()})
+		base := s.store()
+		again := newServiceOn(t, f, &storeOver{Store: base, setting: func(ctx context.Context, key string, dst any) (bool, error) {
+			if key == models.ModelPicksKey {
+				return false, errors.New("db unavailable")
+			}
+			return base.Setting(ctx, key, dst)
+		}})
 		f.setSessions("server", proto.Session{SessionID: "main", Assistant: true, Launcher: "claude"})
 		_, err := send(t, again, "main", map[string]any{})
 		if err == nil {
@@ -607,15 +619,6 @@ func TestSendRefusesWhenModelPickBookCannotBeRead(t *testing.T) {
 	})
 }
 
-type unreadablePickStore struct{ Store }
-
-func (u unreadablePickStore) Setting(ctx context.Context, key string, dst any) (bool, error) {
-	if key == models.ModelPicksKey {
-		return false, errors.New("db unavailable")
-	}
-	return u.Store.Setting(ctx, key, dst)
-}
-
 type unreadableLogicalPickStore struct {
 	Store
 	logicalConversationStore
@@ -670,20 +673,26 @@ func TestRelayedMessagesAndTheSupervisorRunOnTheirModel(t *testing.T) {
 		}
 		return f.lastSend(t)
 	}
-	if p := relay("lead"); p["launcher"] != nil {
+	if p := relay("lead"); p["launcher"] != nil || p["follows_setting"] != true {
 		t.Fatalf("a leader without a pick is sent as it was: %v", p)
 	}
+	// Out of gw's managed profile a pick takes a switch with a handoff (#33900); on native claude it is a pick.
+	if r := putPick(t, s, "lead", `{"launcher":"claude","model":"opus"}`); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "explicit_switch_required") {
+		t.Fatalf("PUT lead out of gw's profile: %d %s", r.Code, r.Body.String())
+	}
+	f.setSessions("server", proto.Session{SessionID: "main", Assistant: true, Launcher: "gw"},
+		proto.Session{SessionID: "lead", Assistant: true, Launcher: "claude"}, proto.Session{SessionID: "bg", Assistant: true, Launcher: "claude"})
 	if r := putPick(t, s, "lead", `{"launcher":"claude","model":"opus"}`); r.Code != 200 {
 		t.Fatalf("PUT lead: %d %s", r.Code, r.Body.String())
 	}
-	if p := relay("lead"); p["launcher"] != "claude" || p["model"] != "opus" {
+	if p := relay("lead"); p["launcher"] != "claude" || p["model"] != "opus" || p["follows_setting"] != true { // as typed, or each turn restarts it
 		t.Fatalf("a relayed message runs on the leader's pick: %v", p)
 	}
 	// without a pick the supervisor runs under its own purpose, typed to or relayed
 	if p, err := send(t, s, "bg", map[string]any{}); err != nil || p["launcher"] != "cx" {
 		t.Fatalf("a message typed to the supervisor: %v %v", p, err)
 	}
-	if p := relay("bg"); p["launcher"] != "cx" {
+	if p := relay("bg"); p["launcher"] != "cx" || p["follows_setting"] != true {
 		t.Fatalf("a relayed message to the supervisor: %v", p)
 	}
 	// with a pick, both run on it after a manager restart too; the main conversation still follows its own default
@@ -700,7 +709,7 @@ func TestRelayedMessagesAndTheSupervisorRunOnTheirModel(t *testing.T) {
 	if p, err := send(t, s, "bg", map[string]any{}); err != nil || p["launcher"] != "claude" || p["model"] != "haiku" {
 		t.Fatalf("typed to the supervisor on its pick after the restart: %v %v", p, err)
 	}
-	if p := relay("bg"); p["launcher"] != "claude" || p["model"] != "haiku" {
+	if p := relay("bg"); p["launcher"] != "claude" || p["model"] != "haiku" || p["follows_setting"] != true {
 		t.Fatalf("relayed to the supervisor on its pick after the restart: %v", p)
 	}
 }
@@ -757,7 +766,12 @@ func TestAPickWithoutAModelRunsLikeTheStart(t *testing.T) {
 	if p, err := send(t, s, sess.SessionID, map[string]any{}); err != nil || p["model"] != "cfg-2" {
 		t.Fatalf("after Model configuration changed: %v %v", p, err)
 	}
-	// Another launcher than the configured one: its own default, as its start ran.
+	// Another launcher than the configured one: its own default, as its start ran. Native claude cannot resume gw's
+	// managed profile in place (#33900), so the session first runs on native claude.
+	if r := putPick(t, s, sess.SessionID, `{"launcher":"claude"}`); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "explicit_switch_required") {
+		t.Fatalf("PUT out of gw's profile: %d %s", r.Code, r.Body.String())
+	}
+	f.setSessions("server", proto.Session{SessionID: "main", Assistant: true}, proto.Session{SessionID: sess.SessionID, Assistant: true, Launcher: "claude"})
 	if r := putPick(t, s, sess.SessionID, `{"launcher":"claude"}`); r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}

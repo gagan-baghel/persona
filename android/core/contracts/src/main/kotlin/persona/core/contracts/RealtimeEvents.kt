@@ -3,6 +3,7 @@
 package persona.core.contracts
 
 import java.util.Base64
+import persona.core.contracts.generated.ExtensionMessagingChanged
 import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -59,6 +60,9 @@ data class LarkEvent(
 @KeepGeneratedSerializer
 @Serializable(with = InboxEventSerializer::class)
 class InboxEvent : ServerEvent
+
+/** The hub stamps the originating manager outside the source's messaging change. */
+data class MessagingEvent(val change: ExtensionMessagingChanged, val manager: String? = null) : ServerEvent
 
 /** The personas the hub offers changed, e.g. a tiered look moved to another tier (docs/apple/persona.md): list them again. */
 @KeepGeneratedSerializer

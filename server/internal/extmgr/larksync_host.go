@@ -46,6 +46,10 @@ func (a larkSyncHost) PrimaryApp(ctx context.Context) (appID, secret, domain str
 	return a.h.botAppCredentials(ctx)
 }
 
+func (a larkSyncHost) PrimaryTokens(ctx context.Context) larksyncwire.TokenSource {
+	return a.h.botAppTokens(ctx)
+}
+
 func (a larkSyncHost) Registrar() botport.SyncRegistrar {
 	r := a.h.registrar()
 	if r == nil {

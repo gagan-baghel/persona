@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/readonlycmd"
 )
 
 // EchoTask is Echo for a plan task's persisted resolved-launch snapshot and settled permission mode.
@@ -21,7 +23,7 @@ func EchoTask(resolved *assistantwire.ResolvedLaunchWire, permission string) str
 		capability = resolved.Capability
 		// The resolved snapshot is what the launch will apply. In particular, capability=plan forces plan even when
 		// the task's pre-settlement permission field still holds the configured writable default.
-		if resolved.LegacyMode == "plan" {
+		if resolved.LegacyMode == "plan" || mode == "" && resolved.LegacyMode == "acceptEdits" {
 			mode = resolved.LegacyMode
 		}
 	}
@@ -49,10 +51,13 @@ func Echo(capability, deliveredMode string) string {
 
 // ExplicitModeNames are the fine-grained permission modes a caller may name explicitly. An explicit value from
 // this set is the resolved authority and must not be absorbed into a launcher's allow-all default (X3).
-var ExplicitModeNames = map[string]bool{
-	"plan": true, "default": true, "acceptEdits": true, "auto": true,
-	"dontAsk": true, "bypassPermissions": true,
-}
+var ExplicitModeNames = func() map[string]bool {
+	names := map[string]bool{"dontAsk": true} // Legacy explicit input, never advertised as a standard mode.
+	for _, mode := range proto.PermissionModes {
+		names[mode] = true
+	}
+	return names
+}()
 
 // CallerNamedMode reports whether raw is a caller-explicit fine permission mode (trimmed, case-sensitive as the
 // wire modes are). Empty or unknown text is not an explicit choice.
@@ -63,7 +68,7 @@ func CallerNamedMode(raw string) bool {
 // FailClosedReadonly is the policy the unified dispatch validation applies to a readonly intent on a runtime
 // whose readonly enforcement is only prompt-level or absent: refuse the start with the resolver's
 // readonly_unsupported alternatives instead of silently delivering a writable mode (G19). Strong-enforcing
-// runtimes (Claude plan/sandbox, Codex sandbox) never reach this decision.
+// runtimes (Claude default-mode PermissionRequest + PreToolUse readonlyguard, Codex sandbox) never reach this decision.
 func FailClosedReadonly(promptOnlyOrUnsupported bool) bool {
 	return promptOnlyOrUnsupported
 }
@@ -114,4 +119,84 @@ func ExplicitCallerPermission(p *string) bool {
 func EchoLaunchPermission(params map[string]any, capability, resolvedLegacyMode string) string {
 	mode, _ := params["permission_mode"].(string)
 	return Echo(capability, cmp.Or(mode, resolvedLegacyMode))
+}
+
+// NativeClaims excludes external, folded, gated and outward-facing calls.
+func NativeClaims(ix proto.Interaction) (loop, write, read bool) {
+	if ix.Kind != proto.IxPermission || ix.OutwardWrite || ix.GatedCommand != nil || ix.Agent != "" || ix.MCPServerName != "" || ix.MCPConfigSource != "" {
+		return false, false, false
+	}
+	bash := ix.ToolName == "Bash"
+	return ix.LoopPathsVerified && bash, ix.WorkspaceWriteVerified, ix.ReadPathsVerified && bash
+}
+
+// BashInspection settles a native Bash permission request for the session level. ask leaves it to a person at every
+// level: the request names no command, or it is unconfirmed, an inspection to the card policy that its computer did
+// not prove (loopProven covers fixed loop operands, readProven every path it names); its card says so. Otherwise
+// inspection says it only reads in its workspace, and anything else is a write.
+func BashInspection(ix proto.Interaction, loopProven, readProven bool) (inspection, ask, unconfirmed bool) {
+	if bashCommand(ix.ToolInput) == "" {
+		return false, true, false
+	}
+	inspection = !ix.OutwardWrite && ix.GatedCommand == nil && readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, loopProven)
+	return inspection && readProven, inspection && !readProven, inspection && !readProven
+}
+
+// bashCommand is a Bash permission's command text, trimmed; empty when it has none.
+func bashCommand(raw json.RawMessage) string {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return ""
+	}
+	return strings.TrimSpace(in.Command)
+}
+
+// TaskWorkspaceMode binds a named workspace grant before launcher defaults
+// are applied, including when a queued task is placed again.
+func TaskWorkspaceMode(request string, r assistantwire.ResolvedLaunchWire, caller *string, readonly bool) string {
+	if readonly || IsPlanCapability(request) || ExplicitCallerPermission(caller) {
+		return ""
+	}
+	named := strings.EqualFold(strings.TrimSpace(request), "workspace")
+	// Configured modes already flow through TaskDefault. They must not
+	// replace a mode retained from a previous attempt on the same runtime.
+	if !named {
+		return ""
+	}
+	if r.LegacyMode == "plan" || r.Capability == "readonly" {
+		return "plan"
+	}
+	if r.Runtime == "claude" {
+		return "acceptEdits"
+	}
+	switch r.LegacyMode {
+	case "default", "auto", "acceptEdits":
+		return r.LegacyMode
+	}
+	return "default"
+}
+
+// TaskLauncher supplies the permission features of the selected launcher.
+type TaskLauncher interface {
+	AllowAll() bool
+	AllowAllOver(string) bool
+	SupportsPermissionMode(string) bool
+}
+
+// TaskDefault applies only after explicit grants have been settled. A
+// read-only dispatch retains its independent execution constraint.
+func TaskDefault(fit TaskLauncher, readonly bool, current, configured string, allowFull func() bool) string {
+	switch {
+	case readonly:
+		if fit.AllowAll() {
+			return proto.ModeBypass
+		}
+	case configured != "" && fit.SupportsPermissionMode(configured):
+		return cmp.Or(current, configured)
+	case fit.AllowAllOver(current) && (allowFull == nil || allowFull()):
+		return proto.ModeBypass
+	}
+	return current
 }

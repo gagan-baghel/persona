@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/launcherkey"
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -25,26 +24,6 @@ import (
 // is no longer that reference (retainLauncherSecrets, at every store of the launchers), the provider goes, or it says
 // the reference is gone. POST /api/v1/launchers/{name}/refresh-key asks the provider again (the secret was rotated).
 
-// LauncherSecrets is what the launchers ask of the provider extensions (extmgr.Manager).
-type LauncherSecrets interface {
-	// LauncherSecret is reference's value for launcher on machine ("" for the manager's own calls).
-	LauncherSecret(ctx context.Context, reference, launcher, machine string) (string, error)
-	// RefreshLauncherSecret asks reference's provider again for launcher on machine and keeps what it gives.
-	RefreshLauncherSecret(ctx context.Context, reference, launcher, machine string) error
-	// ForgetLauncherSecrets drops what is kept of launcher's keys.
-	ForgetLauncherSecrets(launcher string)
-	// RetainLauncherSecrets drops what is kept of the launchers' keys that keep says are not theirs any more.
-	RetainLauncherSecrets(ctx context.Context, keep func(launcher, machine, reference string) bool)
-	SecretProviderOf(reference string) (extension.SecretProvider, bool)
-	// SecretReference is reference as a settings field shows it.
-	SecretReference(ctx context.Context, reference string) *extmgr.SecretReferenceView
-	// ChannelSecret is reference's value for channel's key, asked now and kept nowhere (the channel seals it): only
-	// while the owner saves or rotates that key.
-	ChannelSecret(ctx context.Context, reference, channel string) (string, error)
-}
-
-var _ LauncherSecrets = (*extmgr.Manager)(nil)
-
 // KeyReference is the reference a sealed key holds; false for a key, no key or one that does not open.
 func (c *Component) KeyReference(sealed string) (string, bool) {
 	if sealed == "" {
@@ -58,7 +37,7 @@ func (c *Component) KeyReference(sealed string) (string, bool) {
 }
 
 // openLauncherKey is a sealed key of launcher as it is used on machine ("" for the manager's own calls): the key, or
-// the value its reference resolves to. A reference that does not resolve is the provider's error (*extmgr.SecretError,
+// the value its reference resolves to. A reference that does not resolve is the provider's error (*SecretResolutionError,
 // in the asker's language), so a start it refuses says why.
 func (c *Component) openLauncherKey(ctx context.Context, sealed, launcher, machine string) (string, error) {
 	if sealed == "" {
@@ -112,9 +91,10 @@ func (c *Component) openChannelKey(ctx context.Context, channel, sealed string) 
 	return c.openLauncherKey(ctx, sealed, channel, "")
 }
 
-func noSecretProvider(ref string) error {
+func noSecretProvider(ref string) *SecretResolutionError {
 	scheme, _ := extension.ReferenceScheme(ref)
-	return i18n.Err("hub-extension_secrets.no_provider", i18n.Args{"scheme": scheme + "://"})
+	message := i18n.Err("hub-extension_secrets.no_provider", i18n.Args{"scheme": scheme + "://"})
+	return NewSecretResolutionError("no_provider", 0, message, message)
 }
 
 // sealKeyReference checks a reference for launcher's key (machine's own when set) and seals it: one of a scheme an
@@ -224,9 +204,9 @@ func (c *Component) launcherKeyUses(l StoredLauncher, keys []MachineKey) []launc
 // withKeyReferences fills the managed views' key_reference and machine_key_references: where a key is a reference,
 // the reference and what it names, never a value.
 func (c *Component) withKeyReferences(ctx context.Context, views []LauncherView, keys []MachineKey) {
-	view := func(ref string) *extmgr.SecretReferenceView {
+	view := func(ref string) *SecretReferenceView {
 		if c.host.SecretRefs() == nil {
-			return &extmgr.SecretReferenceView{Reference: ref, Title: ref}
+			return &SecretReferenceView{Reference: ref, Title: ref}
 		}
 		return c.host.SecretRefs().SecretReference(ctx, ref)
 	}
@@ -243,7 +223,7 @@ func (c *Component) withKeyReferences(ctx context.Context, views []LauncherView,
 			}
 			if ref, ok := c.KeyReference(k.KeySealed); ok {
 				if views[i].MachineKeyReferences == nil {
-					views[i].MachineKeyReferences = map[string]*extmgr.SecretReferenceView{}
+					views[i].MachineKeyReferences = map[string]*SecretReferenceView{}
 				}
 				views[i].MachineKeyReferences[k.Machine] = view(ref)
 			}
@@ -252,8 +232,8 @@ func (c *Component) withKeyReferences(ctx context.Context, views []LauncherView,
 }
 
 // LauncherReferences are the stored providers' keys that hold references, for the provider extensions' details.
-func (c *Component) LauncherReferences(ctx context.Context) []extmgr.LauncherReference {
-	var out []extmgr.LauncherReference
+func (c *Component) LauncherReferences(ctx context.Context) []LauncherReference {
+	var out []LauncherReference
 	stored := c.StoredLaunchers(ctx)
 	name := func(launcher string) string {
 		for _, l := range stored {
@@ -265,7 +245,7 @@ func (c *Component) LauncherReferences(ctx context.Context) []extmgr.LauncherRef
 	}
 	for _, l := range stored {
 		if ref, ok := c.KeyReference(l.KeySealed); ok {
-			out = append(out, extmgr.LauncherReference{Launcher: l.Name, LauncherName: name(l.Name), Reference: ref})
+			out = append(out, LauncherReference{Launcher: l.Name, LauncherName: name(l.Name), Reference: ref})
 		}
 	}
 	var keys []MachineKey
@@ -277,10 +257,25 @@ func (c *Component) LauncherReferences(ctx context.Context) []extmgr.LauncherRef
 			continue
 		}
 		if ref, ok := c.KeyReference(k.KeySealed); ok {
-			out = append(out, extmgr.LauncherReference{Launcher: k.Launcher, LauncherName: name(k.Launcher), Machine: k.Machine, Reference: ref})
+			out = append(out, LauncherReference{Launcher: k.Launcher, LauncherName: name(k.Launcher), Machine: k.Machine, Reference: ref})
 		}
 	}
 	return out
+}
+
+// A revoked reference drops the provider's retained launcher value. A channel owns
+// its sealed copy and keeps it on every failure. Only the localized error is public.
+func writeKeyRefreshError(w http.ResponseWriter, failure *SecretResolutionError, machine string, keepSealed bool) {
+	status, kept := http.StatusServiceUnavailable, true
+	if failure.Reason() == SecretRevoked {
+		status, kept = http.StatusConflict, keepSealed
+	}
+	body := apierr.CodeBody(w, status, proto.CodeLauncherKeyUnresolved, failure)
+	body["secret_code"], body["kept"] = failure.Code(), kept
+	if machine != "" {
+		body["machine"] = machine
+	}
+	apierr.WriteBody(w, status, body)
 }
 
 // refreshLauncherKey is POST /api/v1/launchers/{name}/refresh-key: each of the launcher's keys that is a reference is
@@ -310,27 +305,18 @@ func (c *Component) refreshLauncherKey(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("hub-extension_secrets.not_reference"))
 		return
 	}
-	if c.host.SecretRefs() == nil {
-		apierr.Write(w, http.StatusBadRequest, noSecretProvider(uses[0].reference))
+	refs := c.host.SecretRefs()
+	if refs == nil {
+		writeKeyRefreshError(w, noSecretProvider(uses[0].reference), uses[0].Machine, false)
 		return
 	}
 	for _, u := range uses {
-		if err := c.host.SecretRefs().RefreshLauncherSecret(ctx, u.reference, name, u.Machine); err != nil {
-			status, code, kept := http.StatusServiceUnavailable, "failed", true
-			var se *extmgr.SecretError
-			if errors.As(err, &se) {
-				code = se.Code
-				switch se.Code {
-				case "not_found", "refused", "no_provider", "not_reference":
-					status, kept = http.StatusConflict, false
-				}
+		if err := refs.RefreshLauncherSecret(ctx, u.reference, name, u.Machine); err != nil {
+			var se *SecretResolutionError
+			if !errors.As(err, &se) {
+				se = NewSecretResolutionError("failed", 0, i18n.Err("extension-status.failed"), err)
 			}
-			body := apierr.CodeBody(w, status, proto.CodeLauncherKeyUnresolved, err)
-			body["secret_code"], body["kept"] = code, kept
-			if u.Machine != "" {
-				body["machine"] = u.Machine
-			}
-			apierr.WriteBody(w, status, body)
+			writeKeyRefreshError(w, se, u.Machine, false)
 			return
 		}
 	}

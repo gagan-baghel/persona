@@ -37,7 +37,7 @@ func TestRedirectAskUserNarrowCases(t *testing.T) {
 }
 
 func TestTaskReviewSkeletonIsValidJSONAndKeepsPlaceholders(t *testing.T) {
-	raw := TaskReviewSkeleton("todo_1", "Approve the layout?", "Approve", []string{"Approve", "Hold"})
+	raw := TaskReviewSkeleton("todo_1", "Approve the layout?", "Approve", "", " ", []string{"Approve", "Hold"})
 	start := strings.Index(raw, "{\n")
 	if start < 0 {
 		t.Fatalf("skeleton has no JSON: %s", raw)
@@ -51,6 +51,28 @@ func TestTaskReviewSkeletonIsValidJSONAndKeepsPlaceholders(t *testing.T) {
 	}
 	if !strings.Contains(raw, "visual_evidence") || !strings.Contains(raw, "nothing was persisted") {
 		t.Fatalf("skeleton missing evidence guidance: %s", raw)
+	}
+	// task_review(needs_user) refuses a decision without its brief: the skeleton names both fields to finish.
+	for _, key := range []string{"prior_decision", "new_context"} {
+		if v, _ := payload[key].(string); !strings.HasPrefix(v, "<") {
+			t.Errorf("%s = %q, want a placeholder", key, v)
+		}
+	}
+}
+
+// The brief the rejected ask_user already carried goes into the task_review it is redirected to, so the caller
+// does not have to write it twice.
+func TestAskUserRedirectKeepsTheDecisionBrief(t *testing.T) {
+	ask := `{"todo_id":"todo_1","why_owner":"acceptance","prior_decision":" none ","new_context":"new screenshots",` +
+		`"questions":[{"question":"Is the task ready?","recommend":"Ship","options":[{"label":"Ship"},{"label":"Hold"}]}]}`
+	raw := AskUserRedirect([]byte(ask), false)
+	start := strings.Index(raw, "{\n")
+	var payload map[string]any
+	if start < 0 || json.Unmarshal([]byte(raw[start:]), &payload) != nil {
+		t.Fatalf("ask was not redirected to a task_review skeleton: %s", raw)
+	}
+	if payload["prior_decision"] != "none" || payload["new_context"] != "new screenshots" || payload["recommend"] != "Ship" {
+		t.Fatalf("payload = %#v", payload)
 	}
 }
 

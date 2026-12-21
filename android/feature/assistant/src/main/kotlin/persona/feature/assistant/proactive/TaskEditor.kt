@@ -15,6 +15,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.ScheduleTagProblem
+import persona.core.contracts.api.ScheduleTags
 import persona.core.contracts.api.ScheduledTask
 import persona.core.contracts.parseTime
 import persona.core.designsystem.*
@@ -31,7 +33,8 @@ private val DraftSaver = Saver<TaskDraft?, Any>(
         draft?.let {
             arrayListOf<Any>(it.title, it.prompt, it.repeat.name, it.at?.toEpochMilli() ?: -1L, it.time, it.weekdays.joinToString(","),
                 it.everyMinutes, it.enabled, it.continues, it.permissionMode, it.push, it.inbox, it.cron,
-                it.executionMachineId, it.launcher, it.model, it.effort, it.cwd, it.freshEachRun, it.stateNote)
+                it.executionMachineId, it.launcher, it.model, it.effort, it.cwd, it.freshEachRun, it.stateNote,
+                ArrayList(it.tags))
         }
     },
     restore = { saved ->
@@ -47,6 +50,7 @@ private val DraftSaver = Saver<TaskDraft?, Any>(
                 values.getOrNull(17) as? String ?: "",
                 values.getOrNull(18) as? Boolean ?: false,
                 values.getOrNull(19) as? String ?: "",
+                (values.getOrNull(20) as? List<*>)?.filterIsInstance<String>().orEmpty(),
             )
         }
     },
@@ -93,8 +97,23 @@ internal fun TaskEditorPage(
     var editedStateRevision by rememberSaveable { mutableStateOf<Long?>(null) }
     var continuityExpanded by rememberSaveable { mutableStateOf(false) }
     var pushTouched by rememberSaveable { mutableStateOf(false) }
+    // Keep tag draft state independent of background task-list refreshes so typing is never wiped mid-edit.
+    var tagInput by rememberSaveable { mutableStateOf("") }
+    var tagProblem by remember { mutableStateOf<ScheduleTagProblem?>(null) }
     val draft = edited ?: baseline
-    val dirty = edited?.let { !it.sameAs(editedFrom ?: baseline) } ?: false
+    val trimmedTagInput = ScheduleTags.trim(tagInput)
+    val effectiveTagProblem = tagProblem ?: if (trimmedTagInput.isNotEmpty()) {
+        ScheduleTags.addProblem(draft.tags, trimmedTagInput)
+    } else {
+        draft.tagsProblem
+    }
+    val effectiveDraft = if (trimmedTagInput.isNotEmpty() && effectiveTagProblem == null) {
+        draft.copy(tags = ScheduleTags.normalize(draft.tags + trimmedTagInput))
+    } else {
+        draft
+    }
+    val dirty = edited?.let { !effectiveDraft.sameAs(editedFrom ?: baseline) }
+        ?: (trimmedTagInput.isNotEmpty() && !effectiveDraft.sameAs(baseline))
     var saving by remember { mutableStateOf(false) }
     var askDiscard by remember { mutableStateOf(false) }
     var askDelete by remember { mutableStateOf(false) }
@@ -112,7 +131,8 @@ internal fun TaskEditorPage(
     val incompatibleOrigin = taskExecutionNeedsOwnChat(draft, editedFrom ?: baseline)
     // A one-off has to be in the future (the hub refuses one that is already due); one left from before stays savable.
     val inTime = draft.repeat != TaskRepeat.Once || draft.at?.isAfter(now) == true || (task != null && draft.at == baseline.at)
-    val canSave = draft.valid && inTime && (draft.repeat != TaskRepeat.Cron || cronHubError == null) && !incompatibleOrigin
+    val canSave = effectiveDraft.valid && effectiveTagProblem == null && inTime &&
+        (draft.repeat != TaskRepeat.Cron || cronHubError == null) && !incompatibleOrigin
     fun edit(next: TaskDraft) {
         if (edited == null) {
             editedFrom = baseline
@@ -120,20 +140,28 @@ internal fun TaskEditorPage(
         }
         edited = next
     }
-    fun forget() { edited = null; editedFrom = null; editedStateRevision = null; pushTouched = false }
+    fun forget() {
+        edited = null
+        editedFrom = null
+        editedStateRevision = null
+        pushTouched = false
+        tagInput = ""
+        tagProblem = null
+    }
     fun close() { closing = true; onClose() }
     fun back() { if (!saving) { if (dirty) askDiscard = true else close() } }
     BackHandler(enabled = dirty || saving) { back() }
 
     fun save() {
         if (busy || !canSave) return
+        val toSave = effectiveDraft
         saving = true
         scope.launch {
             try {
-                val change = if (id == null) TaskChange.Add(draft) else TaskChange.Edit(
+                val change = if (id == null) TaskChange.Add(toSave) else TaskChange.Edit(
                     id = id,
                     from = editedFrom ?: baseline,
-                    to = draft,
+                    to = toSave,
                     stateRevision = editedStateRevision ?: (task?.stateNote?.revision ?: 0L),
                 )
                 if (store.save(change).isSuccess) { forget(); close() }
@@ -144,12 +172,13 @@ internal fun TaskEditorPage(
     }
     fun runNow() {
         if (busy || !canSave) return
+        val toSave = effectiveDraft
         // A new task is added first, then run, and the page gives way to its conversation (iOS runNow).
         if (isNew) {
             saving = true
             scope.launch {
                 try {
-                    store.save(TaskChange.Add(draft)).getOrNull()?.let { added -> forget(); close(); onRunNow(added.id) }
+                    store.save(TaskChange.Add(toSave)).getOrNull()?.let { added -> forget(); close(); onRunNow(added.id) }
                 } finally {
                     saving = false
                 }
@@ -166,7 +195,7 @@ internal fun TaskEditorPage(
                         TaskChange.Edit(
                             id = target.id,
                             from = editedFrom ?: baseline,
-                            to = draft,
+                            to = toSave,
                             stateRevision = editedStateRevision ?: (target.stateNote?.revision ?: 0L),
                         ),
                     ).isSuccess
@@ -193,12 +222,20 @@ internal fun TaskEditorPage(
     val showBar = task != null || isNew
     JListPage(
         title = title, modifier = Modifier.imePadding(), onBack = ::back,
-        bottomBar = if (showBar && (isNew || dirty)) ({
+        bottomBar = if (showBar && (isNew || dirty || effectiveTagProblem != null)) ({
             JBottomBar {
                 Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                     if (!canSave) Text(
                         when {
                             incompatibleOrigin -> stringResource(R.string.assistant_proactive_execution_own_chat)
+                            effectiveTagProblem == ScheduleTagProblem.TooLong -> stringResource(
+                                R.string.assistant_proactive_tags_too_long,
+                                ScheduleTags.MAX_LENGTH,
+                            )
+                            effectiveTagProblem == ScheduleTagProblem.TooMany -> stringResource(
+                                R.string.assistant_proactive_tags_too_many,
+                                ScheduleTags.MAX_COUNT,
+                            )
                             !draft.stateNoteValid -> stringResource(
                                 R.string.assistant_proactive_state_note_too_long,
                                 draft.stateNoteBytes,
@@ -336,6 +373,34 @@ internal fun TaskEditorPage(
         if (ScheduledTask.INBOX_FEATURE in features || task?.inbox?.isNotEmpty() == true) {
             inboxSection(draft, busy, onInbox = { edit(draft.copy(inbox = it)) })
         }
+        taskTagsSection(
+            tags = draft.tags,
+            tagInput = tagInput,
+            problem = effectiveTagProblem,
+            suggestions = state.availableTags,
+            busy = busy,
+            onTagInputChange = { tagInput = it; tagProblem = null },
+            onAddInput = {
+                val candidate = ScheduleTags.trim(tagInput)
+                if (candidate.isNotEmpty()) {
+                    val problem = ScheduleTags.addProblem(draft.tags, candidate)
+                    if (problem != null) tagProblem = problem else {
+                        edit(draft.copy(tags = ScheduleTags.normalize(draft.tags + candidate)))
+                        tagInput = ""
+                        tagProblem = null
+                    }
+                }
+            },
+            onAddSuggestion = { suggestion ->
+                val problem = ScheduleTags.addProblem(draft.tags, suggestion)
+                if (problem != null) tagProblem = problem else {
+                    edit(draft.copy(tags = ScheduleTags.normalize(draft.tags + suggestion)))
+                    tagProblem = null
+                }
+            },
+            onRemoveTag = { tag -> edit(draft.copy(tags = draft.tags.filterNot { it == tag })); tagProblem = null },
+            onClearAll = { edit(draft.copy(tags = emptyList())); tagProblem = null },
+        )
         conversationSection(
             draft = draft,
             task = task,
@@ -351,56 +416,22 @@ internal fun TaskEditorPage(
         )
         if (task == null && !isNew) return@JListPage
         val runs = task?.let { state.runsOf(it.id) }.orEmpty()
-        val last = task?.let(state::lastRunOf)
-        // The task's own conversation has its own row above.
-        val ownConversation = task?.ownConversation
-        val lastKey = last?.conversation?.takeIf { it != ownConversation }
-        val lastLine = last?.line(say, now, zone)
-        val skipTarget = task?.takeIf { !dirty }?.let(::skipNextTarget)
-        val runRows = 1 + (if (skipTarget != null) 1 else 0) + (if (lastLine != null) 1 else 0)
-        var runRowIndex = 0
-        item("run-header") { JSectionHeader(stringResource(R.string.assistant_proactive_run)) }
-        val runNowIndex = runRowIndex++
-        item("run-now") {
-            JGroupItem(GroupPosition.of(runNowIndex, runRows)) {
-                JRow(stringResource(R.string.assistant_proactive_run_now), subtitle = stringResource(when {
-                    isNew -> R.string.assistant_proactive_run_now_new
-                    dirty -> R.string.assistant_proactive_run_now_dirty
-                    else -> R.string.assistant_proactive_run_now_body
-                }),
-                    leadingIcon = PhIcons.Play, onClick = ::runNow, enabled = !busy && canSave, chevron = false,
-                    trailing = if (running) ({ JSpinner(Modifier.size(Tokens.Space.Standard.xl)) }) else null)
-            }
-        }
-        if (skipTarget != null) {
-            val skipTaskId = checkNotNull(task).id
-            val skipIndex = runRowIndex++
-            item("skip-next") {
-                val cancel = skipTarget is SkipNextTarget.Cancel
-                JGroupItem(GroupPosition.of(skipIndex, runRows)) {
-                    JRow(
-                        title = stringResource(if (cancel) R.string.assistant_proactive_cancel_skip else R.string.assistant_proactive_skip_next),
-                        modifier = Modifier.testTag("task-editor-skip-next"),
-                        subtitle = say.moment(skipTarget.time, now, zone),
-                        leadingIcon = if (cancel) PersonaIcons.undo else PersonaIcons.notChecked,
-                        onClick = { store.launch { changeSkip(skipTaskId, skipTarget) } },
-                        enabled = !busy,
-                        chevron = false,
-                        trailing = if (skipping) ({ JSpinner(Modifier.size(Tokens.Space.Standard.xl)) }) else null,
-                    )
-                }
-            }
-        }
-        if (lastLine != null) {
-            val lastIndex = runRowIndex
-            item("last") {
-                JGroupItem(GroupPosition.of(lastIndex, runRows)) {
-                    JRow(if (lastKey != null) stringResource(R.string.assistant_proactive_last_result) else stringResource(R.string.assistant_proactive_last_run_title), subtitle = lastLine, subtitleLines = 3,
-                        leadingIcon = if (last.failed) PhIcons.WarningCircle else PhIcons.ChatTeardropText,
-                        onClick = lastKey?.let { key -> { onOpenConversation(key) } })
-                }
-            }
-        }
+        runSection(
+            isNew = isNew,
+            task = task,
+            dirty = dirty,
+            busy = busy,
+            canSave = canSave,
+            running = running,
+            skipping = skipping,
+            state = state,
+            store = store,
+            say = say,
+            now = now,
+            zone = zone,
+            onRunNow = ::runNow,
+            onOpenConversation = onOpenConversation,
+        )
         if (task == null) return@JListPage
         if (runs.isNotEmpty()) {
             item("history-header") { JSectionHeader(stringResource(R.string.assistant_proactive_history), count = runs.size) }
@@ -408,7 +439,7 @@ internal fun TaskEditorPage(
             val more = runs.size > HistoryShown
             itemsIndexed(shown, key = { index, run -> "history-$index-${run.id}" }) { index, run ->
                 RunRow(run, parseTime(run.at)?.let { say.moment(it, now, zone) } ?: run.displayTitle(say), "",
-                    GroupPosition(first = index == 0, last = index == shown.lastIndex && !more), run.conversation(state.assistantMachine), say, onOpenConversation)
+                    GroupPosition(first = index == 0, last = index == shown.lastIndex && !more), run.chatTarget(state.assistantMachine), say, onOpenConversation)
             }
             if (more) item("history-more") { MoreRow(pluralStringResource(R.plurals.assistant_proactive_all_times, runs.size, runs.size), GroupPosition(first = false, last = true)) { onAllRuns(task.id) } }
         }
@@ -428,40 +459,80 @@ internal fun TaskEditorPage(
             onChange = ::edit,
         )
     }
-    if (choosingMode) JActionSheet(
-        title = stringResource(R.string.assistant_proactive_permission_mode), onDismiss = { choosingMode = false },
-        actions = TaskPermissionModes.map { mode ->
-            JAction(stringResource(permissionModeTitle(mode)), if (mode == BypassMode) PhIcons.ShieldWarning else null,
-                destructive = mode == BypassMode, checked = draft.permissionMode == mode) {
-                if (mode == BypassMode && draft.permissionMode != mode) askBypass = true else edit(draft.copy(permissionMode = mode))
-            }
+    TaskEditorDialogs(
+        draft = draft,
+        task = task,
+        say = say,
+        saving = saving,
+        choosingMode = choosingMode,
+        askBypass = askBypass,
+        askDiscard = askDiscard,
+        askDelete = askDelete,
+        onDismissChooseMode = { choosingMode = false },
+        onSelectMode = { mode ->
+            if (mode == BypassMode && draft.permissionMode != mode) askBypass = true else edit(draft.copy(permissionMode = mode))
         },
-    )
-    if (askBypass) JDialog(
-        onDismiss = { askBypass = false }, title = stringResource(R.string.assistant_proactive_bypass_title), text = stringResource(R.string.assistant_proactive_bypass_body),
-        destructive = true, confirm = stringResource(R.string.assistant_proactive_mode_bypass) to { askBypass = false; edit(draft.copy(permissionMode = BypassMode)) },
-        dismiss = stringResource(R.string.assistant_proactive_cancel) to { askBypass = false },
-    )
-    if (askDiscard) JDialog(
-        onDismiss = { askDiscard = false }, title = stringResource(R.string.assistant_proactive_discard_title), text = stringResource(R.string.assistant_proactive_discard_body),
-        destructive = true, confirm = stringResource(R.string.assistant_proactive_discard) to { askDiscard = false; forget(); close() },
-        dismiss = stringResource(R.string.assistant_proactive_keep_editing) to { askDiscard = false },
-    )
-    if (askDelete && task != null) JDialog(
-        onDismiss = { if (!saving) askDelete = false }, title = stringResource(R.string.assistant_proactive_delete_title, task.displayTitle(say)),
-        text = stringResource(R.string.assistant_proactive_delete_body), destructive = true, confirmEnabled = !saving,
-        confirm = stringResource(R.string.assistant_proactive_delete) to {
+        onDismissBypass = { askBypass = false },
+        onConfirmBypass = { askBypass = false; edit(draft.copy(permissionMode = BypassMode)) },
+        onDismissDiscard = { askDiscard = false },
+        onConfirmDiscard = { askDiscard = false; forget(); close() },
+        onDismissDelete = { if (!saving) askDelete = false },
+        onConfirmDelete = {
+            val target = task ?: return@TaskEditorDialogs
             saving = true
             scope.launch {
                 try {
-                    if (store.save(TaskChange.Delete(task.id)).isSuccess) close()
+                    if (store.save(TaskChange.Delete(target.id)).isSuccess) close()
                 } finally {
                     saving = false
                     askDelete = false
                 }
             }
         },
-        dismiss = stringResource(R.string.assistant_proactive_cancel) to { askDelete = false },
+    )
+}
+
+@Composable
+private fun TaskEditorDialogs(
+    draft: TaskDraft,
+    task: ScheduledTask?,
+    say: ProactiveText,
+    saving: Boolean,
+    choosingMode: Boolean,
+    askBypass: Boolean,
+    askDiscard: Boolean,
+    askDelete: Boolean,
+    onDismissChooseMode: () -> Unit,
+    onSelectMode: (String) -> Unit,
+    onDismissBypass: () -> Unit,
+    onConfirmBypass: () -> Unit,
+    onDismissDiscard: () -> Unit,
+    onConfirmDiscard: () -> Unit,
+    onDismissDelete: () -> Unit,
+    onConfirmDelete: () -> Unit,
+) {
+    if (choosingMode) JActionSheet(
+        title = stringResource(R.string.assistant_proactive_permission_mode), onDismiss = onDismissChooseMode,
+        actions = TaskPermissionModes.map { mode ->
+            JAction(stringResource(permissionModeTitle(mode)), if (mode == BypassMode) PhIcons.ShieldWarning else null,
+                destructive = mode == BypassMode, checked = draft.permissionMode == mode) { onSelectMode(mode) }
+        },
+    )
+    if (askBypass) JDialog(
+        onDismiss = onDismissBypass, title = stringResource(R.string.assistant_proactive_bypass_title), text = stringResource(R.string.assistant_proactive_bypass_body),
+        destructive = true, confirm = stringResource(R.string.assistant_proactive_mode_bypass) to onConfirmBypass,
+        dismiss = stringResource(R.string.assistant_proactive_cancel) to onDismissBypass,
+    )
+    if (askDiscard) JDialog(
+        onDismiss = onDismissDiscard, title = stringResource(R.string.assistant_proactive_discard_title), text = stringResource(R.string.assistant_proactive_discard_body),
+        destructive = true, confirm = stringResource(R.string.assistant_proactive_discard) to onConfirmDiscard,
+        dismiss = stringResource(R.string.assistant_proactive_keep_editing) to onDismissDiscard,
+    )
+    if (askDelete && task != null) JDialog(
+        onDismiss = onDismissDelete, title = stringResource(R.string.assistant_proactive_delete_title, task.displayTitle(say)),
+        text = stringResource(R.string.assistant_proactive_delete_body), destructive = true, confirmEnabled = !saving,
+        confirm = stringResource(R.string.assistant_proactive_delete) to onConfirmDelete,
+        dismiss = stringResource(R.string.assistant_proactive_cancel) to onDismissDelete,
     )
 }
 
@@ -704,6 +775,95 @@ private fun repeatLabel(repeat: TaskRepeat): Int = when (repeat) {
     TaskRepeat.Daily -> R.string.assistant_proactive_every_day
     TaskRepeat.Interval -> R.string.assistant_proactive_repeat_interval
     TaskRepeat.Cron -> R.string.assistant_proactive_repeat_cron
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.runSection(
+    isNew: Boolean,
+    task: ScheduledTask?,
+    dirty: Boolean,
+    busy: Boolean,
+    canSave: Boolean,
+    running: Boolean,
+    skipping: Boolean,
+    state: ProactiveState,
+    store: ProactiveStore,
+    say: ProactiveText,
+    now: Instant,
+    zone: ZoneId,
+    onRunNow: () -> Unit,
+    onOpenConversation: (SessionKey) -> Unit,
+) {
+    val last = task?.let(state::lastRunOf)
+    val ownConversation = task?.ownConversation
+    val lastTarget = last?.chatTarget?.takeIf { target ->
+        target.isSource || last.phase.isUnresolved || target.session != ownConversation
+    }
+    val lastLine = last?.line(say, now, zone)
+    val skipTarget = task?.takeIf { !dirty }?.let(::skipNextTarget)
+    val runRows = 1 + (if (skipTarget != null) 1 else 0) + (if (lastLine != null) 1 else 0)
+    var runRowIndex = 0
+    item("run-header") { JSectionHeader(stringResource(R.string.assistant_proactive_run)) }
+    val runNowIndex = runRowIndex++
+    item("run-now") {
+        JGroupItem(GroupPosition.of(runNowIndex, runRows)) {
+            JRow(
+                stringResource(R.string.assistant_proactive_run_now),
+                subtitle = stringResource(when {
+                    isNew -> R.string.assistant_proactive_run_now_new
+                    dirty -> R.string.assistant_proactive_run_now_dirty
+                    else -> R.string.assistant_proactive_run_now_body
+                }),
+                leadingIcon = PhIcons.Play,
+                onClick = onRunNow,
+                enabled = !busy && canSave,
+                chevron = false,
+                trailing = if (running) ({ JSpinner(Modifier.size(Tokens.Space.Standard.xl)) }) else null,
+            )
+        }
+    }
+    if (skipTarget != null) {
+        val skipTaskId = checkNotNull(task).id
+        val skipIndex = runRowIndex++
+        item("skip-next") {
+            val cancel = skipTarget is SkipNextTarget.Cancel
+            JGroupItem(GroupPosition.of(skipIndex, runRows)) {
+                JRow(
+                    title = stringResource(if (cancel) R.string.assistant_proactive_cancel_skip else R.string.assistant_proactive_skip_next),
+                    modifier = Modifier.testTag("task-editor-skip-next"),
+                    subtitle = say.moment(skipTarget.time, now, zone),
+                    leadingIcon = if (cancel) PersonaIcons.undo else PersonaIcons.notChecked,
+                    onClick = { store.launch { changeSkip(skipTaskId, skipTarget) } },
+                    enabled = !busy,
+                    chevron = false,
+                    trailing = if (skipping) ({ JSpinner(Modifier.size(Tokens.Space.Standard.xl)) }) else null,
+                )
+            }
+        }
+    }
+    if (last != null && lastLine != null) {
+        val lastIndex = runRowIndex
+        item("last") {
+            val palette = PersonaTheme.palette
+            val visual = runPhaseVisual(last.phase, palette)
+            val statusWord = phaseStatusWord(say, last.phase, quiet = last.quiet, ownerSkipped = last.ownerSkipped)
+            val rowTitle = when {
+                lastTarget?.isSource == true -> stringResource(R.string.assistant_proactive_open_source_chat)
+                lastTarget != null && last.phase.isUnresolved -> stringResource(R.string.assistant_proactive_open_run_chat)
+                lastTarget != null -> stringResource(R.string.assistant_proactive_last_result)
+                else -> stringResource(R.string.assistant_proactive_last_run_title)
+            }
+            JGroupItem(GroupPosition.of(lastIndex, runRows)) {
+                JRow(
+                    title = rowTitle,
+                    modifier = Modifier.testTag("task-editor-last-run"),
+                    subtitle = lastLine,
+                    subtitleLines = 3,
+                    leading = { JIcon(visual.icon, statusWord, size = Tokens.Space.xl, tint = visual.tint, selected = true) },
+                    onClick = lastTarget?.session?.let { key -> { onOpenConversation(key) } },
+                )
+            }
+        }
+    }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.startGrantSection(

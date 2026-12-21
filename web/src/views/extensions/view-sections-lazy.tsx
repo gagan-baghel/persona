@@ -47,7 +47,7 @@ function SectionBoxes({ view, embedded, compact }: SectionsProps) {
     <>
       {view.sections.map((s, i) => (s.visible === undefined || s.visible === true) && (
         <section key={s.key ?? i} aria-busy="true">
-          {s.title && <h3 className={cx("font-medium text-ink-3", compact ? "px-4 pt-1 text-[11.5px]" : embedded ? "mb-1.5 px-1 text-[11.5px]" : "mb-1.5 px-1 text-[12px]")}>{s.title}</h3>}
+          {s.title && <h3 className={cx("font-medium text-ink-3", compact ? "px-4 pt-1 text-submeta" : embedded ? "mb-1.5 px-1 text-submeta" : "mb-1.5 px-1 text-label")}>{s.title}</h3>}
           <div className={cx("min-h-12", compact ? "" : embedded ? "rounded-control bg-inset shadow-hairline" : "rounded-card bg-surface shadow-card")} />
         </section>
       ))}

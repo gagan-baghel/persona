@@ -412,7 +412,7 @@ private nonisolated struct AgentSharingHTTPExecutor: Sendable {
             request.httpMethod = method
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.httpShouldHandleCookies = false
-            api.config.authorize(&request)
+            api.authorize(&request)
             for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
             }

@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,10 +22,6 @@ import (
 // use, its Host, what the topics read of the settings and the conversations' spaces, which errors of a history read
 // say the history is not ready yet, and the names profile.go keeps. The topics' reads of the to-do and direction state
 // are the conversation_topics_todo_*.go files.
-
-// topics is the Service's conversation topics component (internal/assistant/topics). A Service gets it at its first
-// use, a Service a test builds as a literal too, with no job running and no change waiting to be told, as the
-// Service's own fields had before the move.
 func (s *Service) topics() *topics.Component {
 	if c := s.topicsComponent.Load(); c != nil {
 		return c
@@ -72,12 +69,12 @@ func (h topicsHost) IsGuest(ctx context.Context, machine string, session string)
 	return h.s.isGuest(ctx, machine, session)
 }
 
-func (h topicsHost) Launcher(ctx context.Context) string { return h.s.conversationTopicLauncher(ctx) }
+func (h topicsHost) KnowledgeModel() topics.JSONModel { return h.s.models().PurposeModel("kb") }
 
-func (h topicsHost) LogicalChanged() { h.s.logicalChanged() }
+func (h topicsHost) LogicalChanged() { h.s.logicalHistory().LogicalChanged() }
 
 func (h topicsHost) LogicalConversationSpace(ctx context.Context, c *db.LogicalConversation) (string, bool) {
-	return h.s.logicalConversationSpace(ctx, c)
+	return h.s.logicalHistory().LogicalConversationSpace(ctx, c)
 }
 
 func (h topicsHost) LogicalFullItem(ctx context.Context, c *db.LogicalConversation, method string, p historyParams) (json.RawMessage, error) {
@@ -87,8 +84,6 @@ func (h topicsHost) LogicalFullItem(ctx context.Context, c *db.LogicalConversati
 func (h topicsHost) LogicalHistoryPage(ctx context.Context, st topics.LogicalStore, c *db.LogicalConversation, p historyParams) (historyPage, error) {
 	return h.s.logicalHistoryPage(ctx, st, c, p)
 }
-
-func (h topicsHost) Models() *models.Component { return h.s.models() }
 
 func (h topicsHost) NoteSpace(ctx context.Context, machine string, id string, row proto.Session, listed bool) bool {
 	return h.s.conversationTopicNoteSpace(ctx, machine, id, row, listed)
@@ -104,10 +99,6 @@ func (h topicsHost) PhysicalHistoryCall(ctx context.Context, machine string, met
 	return h.s.physicalHistoryCall(ctx, machine, method, p, out)
 }
 
-func (h topicsHost) PhysicalLogicalConversation(ctx context.Context, st topics.LogicalStore, machine string, session string) (*db.LogicalConversation, error) {
-	return h.s.physicalLogicalConversation(ctx, st, machine, session)
-}
-
 func (h topicsHost) PhysicalSameMachine(a string, b string) bool {
 	return h.s.physicalSameMachine(a, b)
 }
@@ -118,6 +109,17 @@ func (h topicsHost) RecoverySpace(ctx context.Context, p ContextParams) (string,
 
 func (h topicsHost) RequestMachine(ctx context.Context, id string) string {
 	return h.s.conversationTopicRequestMachine(ctx, id)
+}
+
+func (h topicsHost) SourceExecutionIdentity(ctx context.Context, machine string, row proto.Session, listed bool) string {
+	if agent := sessionEngineAgent(row); listed && models.AssistantKind(agent) != "" {
+		if id := proto.AssistantExecutionIdentity(agent, row.SourceKind, row.SourceInstanceID, row.Launcher); id != "" {
+			return id
+		}
+	}
+	launcher := h.s.settings(ctx).Launcher
+	agent := h.s.models().LauncherAgent(ctx, machine, launcher)
+	return proto.AssistantExecutionIdentity(cmp.Or(models.AssistantKind(agent), "claude"), "", "", launcher)
 }
 
 func (h topicsHost) SpaceConversationOnMachine(ctx context.Context, machine string, id string, in *string) (proto.Session, error) {
@@ -138,12 +140,6 @@ func (h topicsHost) TodoViews(ctx context.Context, rows []db.AssistantConversati
 
 func (h topicsHost) WithRequestDeviceMemo(ctx context.Context) context.Context {
 	return withRequestDeviceMemo(ctx)
-}
-
-// conversationTopicLauncher is the launcher the settings name, which a conversation with no engine of its own is
-// adopted under.
-func (s *Service) conversationTopicLauncher(ctx context.Context) string {
-	return s.settings(ctx).Launcher
 }
 
 // conversationTopicNoteSpace notes the space machine's conversation id runs in: an assistant conversation's run space,

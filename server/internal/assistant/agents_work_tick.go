@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -173,7 +174,7 @@ func (s *Service) workGuard(v *workView, e db.SessionWork, ownCard bool) (proto.
 	case c.Status == proto.StatusIdle:
 		_, open := s.openTodoOfAgent(e.MachineID, e.SessionID)
 		protected := !e.Work.ResetsAt.IsZero() && s.protectedQuotaWait(v.ctx, e.MachineID, c)
-		if !turnread.MechanicalWakeSurvivesIdle(e.Work, protected, open) {
+		if !turnread.MechanicalWakeSurvivesIdle(e.Work, protected, open) && !(e.Work.On == proto.WaitTransient && turnrecovery.CanBackfillIdle(c, true)) {
 			return c, "looked at in herdr"
 		}
 	case c.Status != proto.StatusDone:
@@ -323,6 +324,16 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			c = latest
 		}
 	}
+	pace := s.models().AcquireWorkerWake(ctx, k[0], c, e.Work.On == proto.WaitTransient && transientRateLimited(c), s.triageCfg(ctx), now)
+	if pace.Action == assistantwire.ChannelPaceDefer {
+		at := pace.RetryAt.UTC()
+		e.WakeAt, e.Work.WakeAt = &at, at
+		s.putWork(ctx, e)
+		s.logf("work %s/%s: deferred by shared 429 %s until %s", k[0], short(k[1]), pace.Reason, at.Format(time.RFC3339))
+		return
+	}
+	probeToken := pace.ProbeToken
+	defer func() { s.models().ReleaseChannelProbe(ctx, k[0], c, probeToken) }()
 	var text, kind, retryModel string
 	switch {
 	case !e.Work.ResetsAt.IsZero():
@@ -333,6 +344,14 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		e.Retries++
 		text, kind = prompts.RenderAgentLimitContinue(answerLanguage(s.hello(ctx).Locale)), "limit_continued"
 	case e.Work.On == proto.WaitTransient:
+		if s.softFailSuppressesRetry(ctx, k[0], c) {
+			clearWorkWake(&e)
+			e.Work.Line = ""
+			s.putWork(ctx, e)
+			s.logf("work %s/%s: auto-continue suppressed by softfail guard", k[0], short(k[1]))
+			s.scheduleTaskTurnSettle(context.WithoutCancel(ctx), e.MachineID, e.SessionID) // a settle timer: disarmed by the stop
+			return
+		}
 		e.Retries++
 		text, kind = continueText, "continued"
 		if runtimeStepDesync(c) {
@@ -375,13 +394,14 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		if s.prepareCI(ctx, e, text) {
 			if pending, ok := s.workEntry(k); ok {
 				s.deliverCI(ctx, pending, now)
+				probeToken = 0
 			}
 		}
 		return
 	}
 	attempt, delivered, err := agentdelivery.DeliverWake(ctx, e, kind, now, kind == "continued" && transientRateLimited(c), c.Launcher,
 		func() (db.SessionWork, bool) { return s.workEntry(k) },
-		func(e db.SessionWork) { s.putWork(ctx, e) },
+		func(apply func(db.SessionWork, bool) (db.SessionWork, bool)) { s.putActiveWake(ctx, k, apply) },
 		func(ctx context.Context, id string) error {
 			if kind == "continued" {
 				return s.sendModelRetry(ctx, e, text, retryModel)
@@ -395,6 +415,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 	if !delivered {
 		return
 	}
+	probeToken = 0
 	s.logf("work %s/%s: %s (%d)", k[0], short(k[1]), kind, attempt)
 	s.workEvent(k[0], k[1], kind, map[string]any{"attempt": attempt, "after": now.Sub(e.TurnAt).Seconds()})
 }
@@ -573,8 +594,12 @@ func (s *Service) backfillWork(ctx context.Context, v *workView, now time.Time) 
 			if n >= 3 {
 				return
 			}
-			if c.HiddenByDirectory() || c.Assistant && !turnErrorTransient(c) && !s.protectedQuotaWait(ctx, d.ID, c) && !s.invalidArgumentRecovers(ctx, c) || c.State != proto.StateUnread || c.Work != nil || now.Sub(c.UpdatedAt) > workBackfill ||
-				now.Sub(c.UpdatedAt) < settle || !full && !turnErrorTransient(c) && !s.protectedQuotaWait(ctx, d.ID, c) && !s.invalidArgumentRecovers(ctx, c) {
+			transient := turnErrorTransient(c)
+			mechanical := transient || s.protectedQuotaWait(ctx, d.ID, c) || s.invalidArgumentRecovers(ctx, c)
+			stateOK := c.State == proto.StateUnread || (c.State == proto.StateIdle && turnrecovery.CanBackfillIdle(c, mechanical))
+			if c.HiddenByDirectory() || (c.Assistant && !mechanical) || !stateOK ||
+				(c.Work != nil && !turnrecovery.PrematureDoneForLateTransient(c, c.Work, transient)) ||
+				now.Sub(c.UpdatedAt) > workBackfill || now.Sub(c.UpdatedAt) < settle || (!full && !mechanical) {
 				continue
 			}
 			k := [2]string{d.ID, c.SessionID}
@@ -582,14 +607,17 @@ func (s *Service) backfillWork(ctx context.Context, v *workView, now time.Time) 
 			tried, ok := s.work.tried[k]
 			e, had := s.work.entries[k]
 			retired := had && workRetiredForTurn(e.Work, c.UpdatedAt)
+			premature := had && turnrecovery.PrematureDoneForLateTransient(c, &e.Work, transient)
+			alreadyTriaged := had && sameTurn(c, e.TurnAt) && (e.Work.Phase != "" || e.Work.By != "") && !premature
 			s.work.mu.Unlock()
-			if retired {
-				// A retired turn (a detached retry, retireDetachedRetry) is never triaged again. Checked here, not only in
+			if retired || alreadyTriaged {
+				// A retired turn (a detached retry, retireDetachedRetry) or already-triaged turn (including
+				// assistant rows whose Work is hidden from workOf) is never triaged again. Checked here, not only in
 				// triageTurn: a goroutine that starts after a new turn ends the retirement would triage this old snapshot,
 				// hold the session's triage, skip the new turn's triage and then drop its own as stale.
 				continue
 			}
-			if ok && sameTurn(c, tried.turn) && now.Sub(tried.at) < workRetryTriage {
+			if ok && sameTurn(c, tried.turn) && now.Sub(tried.at) < workRetryTriage && !premature {
 				continue // tried on this turn a moment ago (a failed model call is not retried every pass)
 			}
 			n++

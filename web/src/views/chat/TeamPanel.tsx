@@ -19,7 +19,7 @@ import { PanelHeader } from "../../ui/PanelHeader";
 import { StatusMark } from "../../ui/StatusMark";
 import { t } from "../../i18n";
 import { scrollBehavior } from "../../ui/stream/motion";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 import { useSidewaysRow } from "../../ui/use-sideways-row";
 
 /** The pill an arrow key (or Home / End) moves to from `i` among `n`; undefined for any other key. */

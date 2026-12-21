@@ -21,10 +21,12 @@ import persona.core.contracts.api.ManagerRoster
 import persona.core.contracts.api.ModelConfiguration
 import persona.core.contracts.api.ModelPurpose
 import persona.core.contracts.api.ProviderSetup
+import persona.core.contracts.generated.ModelInheritanceKind
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.models.ModelPanel
+import persona.core.domain.models.ModelVariantGroups
 import persona.core.domain.models.OrchestratorModelLogic
 import persona.core.navigation.LocalDetailKey
 import persona.core.navigation.ModelPurposeRoute
@@ -78,8 +80,9 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
     }
     val default = LocalManagerRoster.current?.defaultManagerId
     val scopedModels = remember(models, owner, default) { models.namingOwner(owner, default) }
+    val writeModels = remember(models, owner) { models.forManager(owner) }
     val scopedProviders = remember(providers, owner, default) { providers?.namingOwner(owner, default) }
-    val model = remember(scopedModels) { ModelCatalogModel(scopedModels) }
+    val model = remember(scopedModels, writeModels) { ModelCatalogModel(scopedModels, writeModels) }
     val profilesModel = remember(scopedModels) { ModelProfilesModel(scopedModels) }
     val state by model.state.collectAsState()
     val profilesState by profilesModel.state.collectAsState()
@@ -91,6 +94,7 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
     val feedback = LocalAppFeedback.current
     val res = LocalResources.current
     var query by remember { mutableStateOf("") }
+    var advancedOverridesOpen by rememberSaveable(owner) { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var selectedProfileId by rememberSaveable(owner) { mutableStateOf<String?>(null) }
     var creatingProfile by rememberSaveable(owner) { mutableStateOf(false) }
@@ -130,7 +134,7 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
         }
     }
     if (switchingAll) {
-        ModelSwitchAllPage(switchAll, onBack = { switchingAll = false })
+        ModelSwitchAllPage(switchAll, onBack = { switchingAll = false }, writeScope = scope)
         return
     }
     if (executionSubpage == "runtimes" && execution != null) {
@@ -185,10 +189,15 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
         return
     }
     val catalog = state.catalog
-    val groups = catalog?.let { modelPurposeGroups(res, it.purposes, it.providers, query) }.orEmpty()
+    val inheritanceView = remember(catalog, query, res) { catalog?.let { buildInheritanceView(res, it, query) } }
+    val groups = if (inheritanceView == null) catalog?.let { modelPurposeGroups(res, it.purposes, it.providers, query) }.orEmpty() else emptyList()
     val detail = LocalDetailKey.current
+    val selectedPurposeId = (detail as? ModelPurposeRoute)?.takeIf { it.manager == owner }?.purposeId
     val refreshing = (state.loading || profilesState.loading || rolesState?.loading == true) &&
         (catalog != null || profilesState.view != null)
+    val defaultRoleId = rolesState?.view?.effectiveDefaultRole?.takeIf(String::isNotBlank)
+    val rolesOwnDispatch = defaultRoleId != null
+    val defaultRoleLabel = defaultRoleId?.let { "@$it" }
     fun refreshAll() {
         scope.launch {
             launch { model.load() }
@@ -196,29 +205,79 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
         }
         if (rolesModel != null) rolesScope?.launch { rolesModel.load() }
     }
+    fun onResetScope(resetScope: persona.core.contracts.generated.ModelOverrideScope, key: String, target: ModelPurpose?) {
+        scope.launch {
+            model.resetOverrides(res, resetScope, key, target)?.let { notice ->
+                feedback?.notice(notice.resolve(res))
+            }
+        }
+    }
+    fun onUndoReset() {
+        scope.launch {
+            model.undoOverrideReset()?.let { notice ->
+                feedback?.notice(notice.resolve(res))
+            }
+        }
+    }
     JListPage(title = stringResource(R.string.settings_src_model_title), onBack = onBack, refreshing = refreshing, onRefresh = ::refreshAll,
         actions = {
             JIconButton(PersonaIcons.retry, stringResource(R.string.settings_src_refresh), ::refreshAll, enabled = !state.loading && !profilesState.loading)
         }) {
         item("manager") { ModelConfigurationOwner(owner) }
         item("search") {
-            JSearchField(query, { query = it }, stringResource(R.string.settings_src_model_search), Modifier.padding(top = Tokens.Space.s))
+            JSearchField(query, { next ->
+                if (next.isNotBlank() && query.isBlank()) advancedOverridesOpen = true
+                query = next
+                if (next.isNotBlank() && catalog != null) {
+                    val preview = buildInheritanceView(res, catalog, next)
+                    if (preview != null && preview.independent.isNotEmpty()) advanced = true
+                }
+            }, stringResource(R.string.settings_src_model_search), Modifier.padding(top = Tokens.Space.s))
         }
         if (catalog != null && query.isBlank()) {
-            effectiveOverviewSection(
-                res = res,
-                catalog = catalog,
-                activeProfile = activeProfile,
-                roleDispatchSupported = rolesState?.view?.effectiveDefaultRole != null,
-                resettingPurposeId = state.resettingPurposeId,
-                onResetOverride = { purpose ->
-                    scope.launch {
-                        if (model.resetOverride(purpose)) {
-                            feedback?.notice(res.getString(R.string.settings_src_model_pinned_reset_done, purpose.displayName))
+            if (inheritanceView != null) {
+                everydayInheritanceSection(
+                    res = res,
+                    catalog = catalog,
+                    rolesOwnDispatch = rolesOwnDispatch,
+                    defaultRoleLabel = defaultRoleLabel,
+                    onOpenDefaultRole = defaultRoleId?.let { roleId ->
+                        rolesState?.view?.let { view -> { roleEditor = view.openEditor(roleId); rolesModel?.clearError() } }
+                    },
+                    busyResetKey = state.busyResetKey,
+                    onOpenPurpose = onPurpose,
+                    onResetScope = ::onResetScope,
+                )
+                if (!advancedOverridesOpen) {
+                    overrideResetBanners(
+                        res = res,
+                        purposes = catalog.purposes,
+                        resetError = state.resetError,
+                        resetConflict = state.resetConflict,
+                        resetFeedback = state.resetFeedback,
+                        busyResetKey = state.busyResetKey,
+                        onRefresh = ::refreshAll,
+                        onUndo = ::onUndoReset,
+                        onDismissFeedback = model::dismissResetFeedback,
+                        keyPrefix = "overview",
+                    )
+                }
+            } else {
+                effectiveOverviewSection(
+                    res = res,
+                    catalog = catalog,
+                    activeProfile = activeProfile,
+                    roleDispatchSupported = rolesOwnDispatch,
+                    resettingPurposeId = state.resettingPurposeId,
+                    onResetOverride = { purpose ->
+                        scope.launch {
+                            if (model.resetOverride(purpose)) {
+                                feedback?.notice(res.getString(R.string.settings_src_model_pinned_reset_done, purpose.displayName))
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
             if (catalog.switchAll && !catalog.overridesRevision.isNullOrBlank()) {
                 switchAllEntry(switchAllState, onOpen = { switchingAll = true }, onUndo = { scope.launch { switchAll.undo() } })
             }
@@ -271,15 +330,43 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
             }
         }
         if (catalog == null && state.loading) item("loading") { JLoading() }
-        if (catalog != null && groups.isEmpty()) item("empty") {
+        val noMatches = catalog != null && (if (inheritanceView != null) {
+            if (query.isBlank()) catalog.purposes.isEmpty() else !inheritanceView.hasMatches
+        } else {
+            groups.isEmpty()
+        })
+        if (noMatches) item("empty") {
             JEmptyState(stringResource(if (query.isBlank()) R.string.settings_src_model_none else R.string.settings_src_model_no_match), stringResource(R.string.settings_src_model_no_match_hint), icon = PersonaIcons.search)
         }
-        groups.forEach { (group, purposes) ->
-            item("group-$group") { JSectionHeader(group, count = purposes.size) }
-            itemsIndexed(purposes, key = { _, it -> "purpose-${it.id}" }) { index, purpose ->
-                JGroupItem(GroupPosition.of(index, purposes.size)) {
-                    JRow(purpose.displayName, subtitle = purposeSubtitle(res, purpose, requireNotNull(catalog)), subtitleLines = purposeSubtitleLines(purpose),
-                        selected = detail == ModelPurposeRoute(purpose.id, owner), onClick = { onPurpose(purpose.id) })
+        if (catalog != null && !noMatches) {
+            if (inheritanceView != null) {
+                advancedOverridesSection(
+                    res = res,
+                    catalog = catalog,
+                    view = inheritanceView,
+                    open = advancedOverridesOpen,
+                    onToggle = { advancedOverridesOpen = !advancedOverridesOpen },
+                    query = query,
+                    selectedPurposeId = selectedPurposeId,
+                    busyResetKey = state.busyResetKey,
+                    resetError = state.resetError,
+                    resetConflict = state.resetConflict,
+                    resetFeedback = state.resetFeedback,
+                    onRefresh = ::refreshAll,
+                    onUndo = ::onUndoReset,
+                    onDismissFeedback = model::dismissResetFeedback,
+                    onOpenPurpose = onPurpose,
+                    onResetScope = ::onResetScope,
+                )
+            } else {
+                groups.forEach { (group, purposes) ->
+                    item("group-$group") { JSectionHeader(group, count = purposes.size) }
+                    itemsIndexed(purposes, key = { _, it -> "purpose-${it.id}" }) { index, purpose ->
+                        JGroupItem(GroupPosition.of(index, purposes.size)) {
+                            JRow(purpose.displayName, subtitle = purposeSubtitle(res, purpose, catalog), subtitleLines = purposeSubtitleLines(purpose),
+                                selected = detail == ModelPurposeRoute(purpose.id, owner), onClick = { onPurpose(purpose.id) })
+                        }
+                    }
                 }
             }
         }
@@ -289,6 +376,16 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
                 open = advanced, onClick = { advanced = !advanced })
         }
         if (advanced) {
+            if (catalog != null && inheritanceView != null && inheritanceView.independent.isNotEmpty()) {
+                independentReviewSection(
+                    res = res,
+                    independent = inheritanceView.independent,
+                    purposes = catalog.purposes,
+                    providers = catalog.providers,
+                    selectedPurposeId = selectedPurposeId,
+                    onOpenPurpose = onPurpose,
+                )
+            }
             val entries = listOfNotNull(
                 onProviders?.let { R.string.settings_providers_title to it },
                 providers?.let { R.string.settings_model_add_provider to { adding = "manual" } },
@@ -443,6 +540,7 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
             onDismiss = { pickingModel = false }, custom = true,
             acceptsCustomId = { ModelPanel.typedModelId(it) != null },
             suggestCustomId = { ModelPanel.suggestModelId(it, modelList.models) },
+            foldVariants = true,
         )
     }
     if (choosingProvider && purpose != null) JActionSheet(providerOptions(res, purpose, state.detail?.providers.orEmpty(), state.draft.provider).map { option ->
@@ -451,6 +549,7 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
         JAction(stringResource(R.string.settings_src_provider_new_more), icon = PhIcons.Plus, separatorBefore = true, onClick = { adding = true })
     }), { choosingProvider = false }, title = stringResource(R.string.settings_src_model_provider), multilineActions = true)
     if (choosingEffort && purpose != null && showsEffort(purpose, state.provider, isOrchestrator = state.isOrchestratorActive)) {
+        val binding = state.launcherBinding
         val effectiveModelId = state.draft.model.trim().ifEmpty {
             if (state.draft.provider.isEmpty() || state.draft.provider == purpose.effectiveResolved?.provider) {
                 purpose.effectiveResolved?.model ?: purpose.effective.model.orEmpty()
@@ -461,21 +560,25 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
         val sameResolvedTarget =
             (state.draft.provider.isEmpty() || state.draft.provider == purpose.effectiveResolved?.provider) &&
                 (state.draft.model.isEmpty() || state.draft.model == purpose.effectiveResolved?.model)
-        val efforts = filteredEffortLevels(
-            modelId = effectiveModelId,
-            models = state.modelList?.models.orEmpty(),
-            resolvedEfforts = purpose.effectiveResolved?.modelEfforts?.takeIf { sameResolvedTarget },
-            currentEffort = state.draft.effort,
-            effortRule = state.modelList?.effortRule,
-        )
-        val defaultEffort = purposeDefaultEffort(purpose, state.draft.provider, state.draft.model, state.modelList)
-        val current = state.draft.effort
+        val efforts = if (binding.folded) {
+            binding.choices
+        } else {
+            filteredEffortLevels(
+                modelId = effectiveModelId,
+                models = state.modelList?.models.orEmpty(),
+                resolvedEfforts = purpose.effectiveResolved?.modelEfforts?.takeIf { sameResolvedTarget },
+                currentEffort = state.draft.effort,
+                effortRule = state.modelList?.effortRule,
+            )
+        }
+        val defaultEffort = if (binding.folded) binding.defaultEffort else purposeDefaultEffort(purpose, state.draft.provider, state.draft.model, state.modelList)
+        val current = binding.value
         val actions = listOf(
             JAction(followDefaultEffortLabel(res, defaultEffort), checked = current.isEmpty(),
-                onClick = { model.edit(state.draft.copy(effort = "")) })
+                onClick = { model.edit(state.draftPickingEffort("")) })
         ) + efforts.map { level ->
             JAction(effortDisplayLabel(res, level), checked = current == level,
-                onClick = { model.edit(state.draft.copy(effort = level)) })
+                onClick = { model.edit(state.draftPickingEffort(level)) })
         }
         JActionSheet(actions, { choosingEffort = false }, title = stringResource(R.string.settings_src_model_effort))
     }
@@ -563,6 +666,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.effective(
                 onClick = jumpAction,
             )
         },
+        purpose.inheritance?.let {
+            EffectiveRow(
+                key = "inheritance-status",
+                labelRes = R.string.settings_src_status_header,
+                value = primaryInheritanceStatus(res, purpose).text,
+                tag = "model-purpose-primary-status",
+            )
+        },
         purpose.status?.takeIf { it.isNotBlank() }?.let { EffectiveRow("status", R.string.settings_src_status_header, it) },
     )
     item("effective-title") { JSectionHeader(stringResource(R.string.settings_src_model_effective)) }
@@ -629,7 +740,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.form(
         if (state.picksModel) {
             // A launcher's /model list (#943): the pick, "Default", or an id the list does not have.
             val list = state.modelList
-            val picked = list?.models?.firstOrNull { it.id == draft.model }
+            val foldedModels = list?.models?.let(ModelVariantGroups::foldLauncherModels).orEmpty()
+            val picked = if (draft.model.isNotEmpty()) ModelVariantGroups.exactModelMatch(foldedModels, draft.model) else null
+            val foldedPicked = picked != null && ModelVariantGroups.isFoldedLauncherModel(picked)
             JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
                 if (list == null) JRow(stringResource(R.string.settings_src_model_model), subtitle = stringResource(R.string.settings_src_model_list_loading, state.provider?.displayName.orEmpty()), chevron = false,
                     trailing = { JSpinner() })
@@ -638,6 +751,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.form(
                     enabled = false, chevron = false, trailing = { JIcon(PhIcons.LockSimple, stringResource(R.string.settings_src_model_locked), tint = PersonaTheme.palette.ink3) })
                 else JRow(stringResource(R.string.settings_src_model_model), value = picked?.label ?: draft.model.ifEmpty { stringResource(R.string.settings_src_default) },
                     subtitle = when {
+                        foldedPicked -> state.launcherBinding.model.ifBlank { draft.model }
                         picked != null -> picked.detailLine()
                         draft.model.isNotEmpty() -> stringResource(R.string.settings_src_model_not_listed)
                         else -> state.defaultModelDetail
@@ -697,8 +811,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.form(
         )
     }
     if (showsEffort(purpose, state.provider, isOrchestrator = state.isOrchestratorActive)) item("effort") {
-        val defaultEffort = purposeDefaultEffort(purpose, draft.provider, draft.model, state.modelList)
-        val effortLabel = draft.effort.takeIf(String::isNotBlank)?.let { effortDisplayLabel(res, it) }
+        val binding = state.launcherBinding
+        val defaultEffort = if (binding.folded) binding.defaultEffort else purposeDefaultEffort(purpose, draft.provider, draft.model, state.modelList)
+        val effortLabel = binding.value.takeIf(String::isNotBlank)?.let { effortDisplayLabel(res, it) }
             ?: followDefaultEffortLabel(res, defaultEffort)
         JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
             JRow(stringResource(R.string.settings_src_model_effort), value = effortLabel, enabled = editable, onClick = onEffort)
@@ -716,10 +831,36 @@ private fun androidx.compose.foundation.lazy.LazyListScope.form(
             Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.m))
     }
     if (purpose.kind == "plugin") item("plugin") { JNotice(stringResource(R.string.settings_src_model_plugin_note), title = stringResource(R.string.settings_src_model_plugin_title)) }
-    item("restore") {
-        JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
-            JRow(stringResource(R.string.settings_src_model_restore), leadingIcon = PhIcons.ArrowUUpLeft,
-                enabled = editable && !state.conflict && !state.candidateChanged, chevron = false, onClick = onRestore)
+    val resetInfo = purpose.inheritance?.reset
+    if (resetInfo != null && resetInfo.compatible != true && !resetInfo.reason.isNullOrBlank()) {
+        item("inheritance-reset-warning") {
+            JNotice(
+                text = resetInfo.reason.orEmpty(),
+                modifier = Modifier.padding(top = Tokens.Space.s).testTag("model-purpose-reset-warning"),
+                status = Status.NeedsYou,
+            )
+        }
+    }
+    if (purpose.inheritance?.kind != ModelInheritanceKind.ReadOnly) {
+        val resetPreview = resetInfo?.takeIf { it.compatible == true }?.let { info ->
+            val resolved = formatResetResolved(res, info.effectiveResolved, state.detail?.providers.orEmpty())
+            listOfNotNull(
+                resolved.takeIf(String::isNotBlank)?.let { res.getString(R.string.settings_model_inh_follow_target_preview, it) },
+                info.reason?.trim()?.takeIf(String::isNotBlank),
+            ).joinToString("\n").takeIf(String::isNotEmpty)
+        }
+        item("restore") {
+            JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
+                JRow(
+                    title = stringResource(R.string.settings_src_model_restore),
+                    subtitle = resetPreview,
+                    subtitleLines = 4,
+                    leadingIcon = PhIcons.ArrowUUpLeft,
+                    enabled = editable && !state.conflict && !state.candidateChanged,
+                    chevron = false,
+                    onClick = onRestore,
+                )
+            }
         }
     }
 }

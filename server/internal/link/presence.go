@@ -73,6 +73,8 @@ type Message struct {
 	// attention (hub → persona-link): the "Needs you" summary, to links whose hello listed FeatureAttention.
 	Attention     *Attention `json:"attention,omitempty"`
 	Endpoints     []Endpoint `json:"endpoints,omitempty"` // The hub advertises routes and optionally identifies its mesh
+	FP            string     `json:"fp,omitempty"`        // The hub's active SPKI pin (endpoints)
+	FPNext        string     `json:"fp_next,omitempty"`   // The hub's staged next SPKI pin during smooth rotation (endpoints)
 	HubName       string     `json:"hub_name,omitempty"`
 	MeshHubs      int        `json:"mesh_hubs,omitempty"`
 	PingMS        int        `json:"ping_ms,omitempty"` // Omitted heartbeat fields retain the local defaults
@@ -87,6 +89,9 @@ type Message struct {
 	Notifies      bool       `json:"notifies,omitempty"`
 	TTLMS         int64      `json:"ttl_ms,omitempty"`
 	InteractionID string     `json:"interaction_id,omitempty"` // The app acknowledges delivery using the advertised interaction ID
+	// Via (endpoints): the hub's entry hubs now (Config.Via), empty when it has none; nil from a hub or manager that does
+	// not say, which leaves the saved ones as they are.
+	Via *[]Entry `json:"via,omitempty"`
 }
 
 // Peers advertise attention before exchanging full snapshots.
@@ -384,7 +389,8 @@ type Status struct {
 	// Rename: how the last rename asked of this persona-link went (RequestRename waits for it by its ID).
 	Rename  *RenameResult `json:"rename,omitempty"`
 	Pending bool          `json:"pending,omitempty"` // means the computer still needs confirmation from a signed-in device
-	// connected: the hub URL in use, its kind (lan | ipv6 | name | ipv4, ssh, proxy) and since when.
+	// connected: the hub URL in use, its kind (lan | ipv6 | name | ipv4, ssh, proxy, entry) and since when. Through an
+	// entry hub (kind entry) the address is the entry hub's: the hub inside it has only a made-up name.
 	Address string     `json:"address,omitempty"`
 	Kind    string     `json:"kind,omitempty"`
 	Since   *time.Time `json:"since,omitempty"`

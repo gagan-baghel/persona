@@ -44,7 +44,7 @@ class StarterLauncherShotsTest {
         AgentLauncher("cx", agentType = "codex"))
 
     @Test fun launcherModelsAreShortAndOldDefaultPlaceholdersAreAbsent() {
-        assertEquals("gpt-6.1-sol", launcherModel(launchers[1]))
+        assertEquals("GPT-6.1 Sol", launcherModel(launchers[1]))
         assertEquals(null, launcherModel(launchers[2]))
         assertEquals(null, launcherModel(AgentLauncher("old", model = "默认")))
     }
@@ -83,7 +83,7 @@ class StarterLauncherShotsTest {
         picked = null; style = AppStyle.Glass; dark = false
         rule.onNodeWithText("默认：ccc").performClick()
         rule.onNodeWithText("新对话使用").assertExists()
-        rule.onNodeWithText("sol · gpt-6.1-sol").performClick()
+        rule.onNodeWithText("sol · GPT-6.1 Sol").performClick()
         rule.waitForIdle()
         assertEquals("sol", picked)
     }

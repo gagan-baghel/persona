@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -167,7 +167,7 @@ func newQuietSweep(t *testing.T, st *quietSweepStore, ids ...string) *quietSweep
 func (q *quietSweep) start() {
 	q.t.Helper()
 	q.s = withSettings(q.t, q.f, New(Options{Hub: q.f, Store: func() Store { return q.st }, Logf: testLogf(q.t)}))
-	q.s.devs = &logicalDevices{Devices: q.physical, s: q.s}
+	q.s.devs = logicalTestDevices(q.physical, q.s)
 	q.s.logicalChanged()
 	durablehistory.UseClock(q.s.durableHistory(), func() time.Time {
 		q.mu.Lock()
@@ -281,8 +281,8 @@ func TestHistorySweepCopiesQuietConversationsTheManagerJudgesItsOwn(t *testing.T
 
 func TestHistorySweepReadsOnlyThePhysicalSessionList(t *testing.T) {
 	q := newQuietSweep(t, newQuietSweepStore(), "a-chat")
-	physical := &listCountingDevs{fleetDevs: q.physical}
-	q.s.devs.(*logicalDevices).Devices = physical
+	devs, physical := countingLists(q.physical)
+	q.s.devs.(*logicalDevices).Devices = devs
 	q.s.historySweep(t.Context(), q.st)
 	if tail, ok := q.stored("a-chat"); !ok || tail != 2 {
 		t.Fatalf("history was not synchronized: tail %d, present %v", tail, ok)
@@ -532,7 +532,7 @@ func newPendingSweep(t *testing.T, n int, pending ...string) (*Service, *pending
 	for i := range n {
 		id := fmt.Sprintf("chat-%d", i)
 		st.rows = append(st.rows, db.LogicalConversation{MachineID: "server", SessionID: id, Epoch: 1,
-			Segments: []conversationlog.Segment{reloadSegment("seg-"+id, 1, id, "claude", "claude", "active")}})
+			Segments: []logwire.Segment{reloadSegment("seg-"+id, 1, id, "claude", "claude", "active")}})
 	}
 	for _, id := range pending {
 		st.pending[[2]string{"server", id}] = true

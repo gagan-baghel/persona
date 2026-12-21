@@ -36,9 +36,15 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Machine
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.HubUpgradeAffected
+import persona.core.contracts.generated.HubUpgradeCategory
+import persona.core.contracts.generated.HubUpgradeCheck
 import persona.core.contracts.generated.HubUpgradeClient
+import persona.core.contracts.generated.HubUpgradeCode
 import persona.core.contracts.generated.HubUpgradeEpoch
+import persona.core.contracts.generated.HubUpgradeNextStep
 import persona.core.contracts.generated.HubUpgradeRisk
+import persona.core.contracts.generated.HubUpgradeSeverity
 import persona.core.contracts.generated.HubUpgradeStatus
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
@@ -263,5 +269,47 @@ class HubUpdateShotsTest {
         capture("hub-update-hard-block-light")
         dark = true
         capture("hub-update-hard-block-dark")
+    }
+
+    @Test fun compatConfirmDialogHighlightsSelfLockoutWhenInitiatingClientAffected() {
+        val selfUpgrade = HubUpgradeStatus(
+            epoch = HubUpgradeEpoch("11111111111111111111111111111111"),
+            revision = 4,
+            risk = HubUpgradeRisk.ClientCompatWarning,
+            newlyIncompatibleCount = 1,
+            affectedClients = listOf(HubUpgradeClient(name = "本机手机", platform = "android", version = "0.21.0", online = true)),
+            checks = listOf(
+                HubUpgradeCheck(
+                    category = HubUpgradeCategory.Client,
+                    severity = HubUpgradeSeverity.Warning,
+                    code = HubUpgradeCode.ClientIncompatible,
+                    affected = listOf(HubUpgradeAffected.InitiatingClient),
+                    nextStep = HubUpgradeNextStep.UpdateClient,
+                ),
+            ),
+        )
+        var includeSelf by mutableStateOf(true)
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                val upgrade = if (includeSelf) selfUpgrade else selfUpgrade.copy(checks = emptyList())
+                HubUpdateCompatConfirmDialog(
+                    confirm = HubUpdateCompatConfirm(
+                        now = false,
+                        token = "token-self",
+                        status = release.copy(upgrade = upgrade, confirmClientCompat = "token-self"),
+                    ),
+                    sending = false,
+                    onUpdateAppsFirst = {},
+                    onUpgradeAnyway = {},
+                )
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("hub-update-compat-self-lockout").assertIsDisplayed()
+        rule.onNodeWithText("当前正在操作的这台设备自身将被断开且无法回滚，建议优先更新本机 App。").assertIsDisplayed()
+
+        rule.runOnIdle { includeSelf = false }
+        rule.waitForIdle()
+        rule.onNodeWithTag("hub-update-compat-self-lockout").assertDoesNotExist()
     }
 }

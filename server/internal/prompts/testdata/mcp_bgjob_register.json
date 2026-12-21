@@ -1,0 +1,218 @@
+{
+  "bgjob_register/en": {
+    "Name": "bgjob_register",
+    "Description": "source/job_key[+tool]. Redact. shadow=mute\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "title",
+        "probe_kind",
+        "probe_target",
+        "probe_spec"
+      ],
+      "properties": {
+        "probe_kind": {
+          "type": "string",
+          "enum": [
+            "builtin",
+            "extension_rpc",
+            "extension_read_tool"
+          ]
+        },
+        "probe_target": {
+          "type": "string"
+        },
+        "probe_spec": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "job_key": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "probe_args": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        },
+        "title": {
+          "type": "string"
+        },
+        "todo_id": {
+          "type": "string"
+        },
+        "poll_interval_sec": {
+          "type": "integer"
+        },
+        "step_timeout_sec": {
+          "type": "integer"
+        },
+        "max_rest_sec": {
+          "type": "integer"
+        },
+        "escalate_after_sec": {
+          "type": "integer"
+        },
+        "require_cursor_move": {
+          "type": "boolean"
+        },
+        "shadow": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "bgjob_register/ja": {
+    "Name": "bgjob_register",
+    "Description": "source/job_key[+tool]. Redact. shadow=mute\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "title",
+        "probe_kind",
+        "probe_target",
+        "probe_spec"
+      ],
+      "properties": {
+        "probe_kind": {
+          "type": "string",
+          "enum": [
+            "builtin",
+            "extension_rpc",
+            "extension_read_tool"
+          ]
+        },
+        "probe_target": {
+          "type": "string"
+        },
+        "probe_spec": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "job_key": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "probe_args": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        },
+        "title": {
+          "type": "string"
+        },
+        "todo_id": {
+          "type": "string"
+        },
+        "poll_interval_sec": {
+          "type": "integer"
+        },
+        "step_timeout_sec": {
+          "type": "integer"
+        },
+        "max_rest_sec": {
+          "type": "integer"
+        },
+        "escalate_after_sec": {
+          "type": "integer"
+        },
+        "require_cursor_move": {
+          "type": "boolean"
+        },
+        "shadow": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "bgjob_register/zh-Hans": {
+    "Name": "bgjob_register",
+    "Description": "source/job_key[+tool]. Redact. shadow=mute",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "title",
+        "probe_kind",
+        "probe_target",
+        "probe_spec"
+      ],
+      "properties": {
+        "probe_kind": {
+          "type": "string",
+          "enum": [
+            "builtin",
+            "extension_rpc",
+            "extension_read_tool"
+          ]
+        },
+        "probe_target": {
+          "type": "string"
+        },
+        "probe_spec": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "job_key": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "probe_args": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        },
+        "title": {
+          "type": "string"
+        },
+        "todo_id": {
+          "type": "string"
+        },
+        "poll_interval_sec": {
+          "type": "integer"
+        },
+        "step_timeout_sec": {
+          "type": "integer"
+        },
+        "max_rest_sec": {
+          "type": "integer"
+        },
+        "escalate_after_sec": {
+          "type": "integer"
+        },
+        "require_cursor_move": {
+          "type": "boolean"
+        },
+        "shadow": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

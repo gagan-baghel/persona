@@ -34,6 +34,12 @@ struct ConversationLayoutSettingsPage: View {
             }
             Section {
                 if scope == .iPhone { group(.phoneTabs) }
+                NavigationLink {
+                    SecondaryLayoutRegionView(region: .sidebarConversations)
+                } label: {
+                    Text("Conversation Rows")
+                }
+                .accessibilityIdentifier("interface-layout-sidebar-conversations")
                 #if canImport(PersonaNavigationSchedules)
                 NavigationLink {
                     SidebarPagesSettingsView()
@@ -108,6 +114,7 @@ private enum PublicLayoutGroup: String {
         let id: UIPlacementID
         let title: LocalizedStringResource
         let defaultVisibility: UIPlacementVisibility
+        var fixedPosition = false
     }
 
     func actions(on scope: AppleUIPlacementScope) -> [Action] {
@@ -117,9 +124,14 @@ private enum PublicLayoutGroup: String {
                 Action(id: $0.id, title: $0.title, defaultVisibility: $0.defaultVisibility(on: scope))
             }
         case .messages:
-            MessageFooterPlacement.allCases.map { Action(id: $0.id, title: $0.title, defaultVisibility: .more) }
+            MessageFooterPlacement.allCases.map {
+                Action(id: $0.id, title: $0.title, defaultVisibility: $0.nativeVisibility, fixedPosition: $0 == .selectMessages)
+            }
         case .composer:
-            ComposerActionPlacement.allCases.map { Action(id: $0.id, title: $0.title, defaultVisibility: $0.defaultVisibility) }
+            ComposerActionPlacement.allCases.map {
+                Action(id: $0.id, title: $0.title, defaultVisibility: $0.nativeVisibility,
+                       fixedPosition: $0.fixedPosition != nil)
+            }
         case .phoneTabs:
             [Action(id: PhoneTabPlacement.messages, title: "Messages [Quote Views 4da199]", defaultVisibility: MessagesPreference.shared.shows ? .pinned : .hidden)]
         }
@@ -142,7 +154,7 @@ private struct PublicLayoutSettings: View {
                 ForEach(group.actions(on: HubLink.placementScope)) { action in
                     LayoutPlacementRow(title: String(localized: action.title), id: action.id, reader: reader,
                                        defaultVisibility: action.defaultVisibility, region: group.region,
-                                       showsDeviceChoice: group != .header,
+                                       showsDeviceChoice: group != .header, fixedPosition: action.fixedPosition,
                                        isCurrent: { model.hub?.uiPlacementEditor === reader })
                 }
             }
@@ -168,6 +180,7 @@ struct LayoutRegionActions: View {
     let reader: UIPlacementReader?
     let region: UIPlacementRegionID
     let title: LocalizedStringResource
+    var disabled = false
 
     var body: some View {
         if let reader {
@@ -182,7 +195,7 @@ struct LayoutRegionActions: View {
                         await reader.restoreDefaults(in: region)
                     }
                 }
-                .disabled(editor.status != .ready || !editor.hasOverride)
+                .disabled(disabled || editor.status != .ready || !editor.hasOverride)
                 .accessibilityLabel("Restore defaults for \(String(localized: title))")
                 .accessibilityHint("Clears your choices in this section for this type of device.")
                 .accessibilityIdentifier("restore-layout-region")
@@ -326,7 +339,9 @@ struct LayoutPlacementRow: View {
     let defaultVisibility: UIPlacementVisibility
     var region: UIPlacementRegionID? = nil
     var showsDeviceChoice = false
+    var fixedPosition = false
     var showsNativeDefault = false
+    var unavailableReason: String? = nil
     var isCurrent: () -> Bool = { true }
 
     var body: some View {
@@ -334,15 +349,20 @@ struct LayoutPlacementRow: View {
         let value = showsDeviceChoice && editor?.hasOverride != true ? defaultVisibility : editor?.visibility ?? defaultVisibility
         let native = showsNativeDefault && editor?.hasOverride != true
         let current = native ? Text("Default") : state(value)
-        Menu {
+        let rowDisabled = unavailableReason != nil
+            || editor?.status != .ready
+            || (editor?.visibilities.isEmpty == true && editor?.hasOverride != true)
+        let menu = Menu {
             ForEach(editor?.visibilities ?? [], id: \.self) { visibility in
-                Button {
-                    edit(.setVisibility(visibility))
-                } label: {
-                    if !native && visibility == value {
-                        Label { label(visibility) } icon: { ThemedIcon(Theme.Icon.done) }
-                    } else {
-                        label(visibility)
+                if !fixedPosition || visibility == .hidden || visibility == (defaultVisibility == .more ? .more : .pinned) {
+                    Button {
+                        edit(.setVisibility(visibility))
+                    } label: {
+                        if !native && visibility == value {
+                            Label { label(visibility) } icon: { ThemedIcon(Theme.Icon.done) }
+                        } else {
+                            label(visibility)
+                        }
                     }
                 }
             }
@@ -360,11 +380,25 @@ struct LayoutPlacementRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.borderless)
-        .disabled(editor?.status != .ready || (editor?.visibilities.isEmpty == true && editor?.hasOverride != true))
+        .disabled(rowDisabled)
+        .opacity(unavailableReason == nil ? 1 : Theme.Fade.unavailable)
         .accessibilityLabel(title)
         .accessibilityValue(current)
-        .accessibilityHint("Choose where this item appears.")
+        .accessibilityHint(unavailableReason ?? String(localized: "Choose where this item appears."))
         .accessibilityIdentifier("layout-placement-\(id.rawValue)")
+
+        if let unavailableReason {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                menu
+                Text(unavailableReason)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("layout-placement-unavailable-\(id.rawValue)")
+            }
+        } else {
+            menu
+        }
     }
 
     private func state(_ visibility: UIPlacementVisibility) -> Text {
@@ -454,6 +488,7 @@ private extension MessageFooterPlacement {
         case .rewindConversation: "Rewind Chat Only"
         case .rewindCode: "Rewind Code and Chat"
         case .delete: "Delete"
+        case .selectMessages: "Select Messages [Message Menu]"
         }
     }
 }
@@ -468,6 +503,15 @@ private extension ComposerActionPlacement {
         case .attachLocal: "Browse Files"
         case .referenceFile: "Mention a File"
         case .referenceSession: "Mention a Session"
+        case .referenceKnowledge: "Knowledge Note…"
+        case .referenceTodo: "To-do…"
+        case .referenceInbox: "Inbox Item…"
+        case .camera: "Take Photo [Chat View 6e3a10]"
+        case .scanDocument: "Scan Document"
+        case .glassesPhoto: "Glasses Photo"
+        case .extensionPrompts: "Extension Prompts"
+        case .voiceCall: "Voice Chat"
+        case .pinConversationModel: "Keep this model when switching all models"
         }
     }
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -140,24 +141,18 @@ func TestSendToAnAssistantThatCannotStartIsKept(t *testing.T) {
 	}
 }
 
-// A connection that drops before the send's result is known is kept too, with the original attempt's start time: the
-// manager must look for it in the transcript before trying again, not resend blindly and not leave it only "unknown".
+func openSendRefusal(t *testing.T, refusal error) (func(string) *httptest.ResponseRecorder, func() []assistantwire.KeepUndeliveredParams) {
+	t.Helper()
+	h, m, k := undeliveredHub(t, func(context.Context) error { return refusal })
+	return func(body string) *httptest.ResponseRecorder { return sendAs(h, m, body) }, k.keeps
+}
+
+func TestLegacyFirstOwnerAuthSend(t *testing.T) {
+	clientoptest.CheckLegacyFirstOwnerAuthSend(t, openSendRefusal)
+}
+
 func TestSendWithUnknownOutcomeIsKeptForLandedCheck(t *testing.T) {
-	h, m, k := undeliveredHub(t, func(context.Context) error {
-		return &rpc.Error{Code: assistantwire.CodeDeliveryUnknown, Message: "connection lost", Data: json.RawMessage(`{"delivered":"unknown"}`)}
-	})
-	started := time.Now()
-	w := sendAs(h, m, `{"text":"check whether this landed","client_msg_id":"keep-unknown"}`)
-	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"delivered":"later"`) {
-		t.Fatalf("answer: %d %s", w.Code, w.Body)
-	}
-	kept := k.keeps()
-	if len(kept) != 1 || kept[0].Code != assistantwire.CodeDeliveryUnknown {
-		t.Fatalf("kept %+v, want one delivery_unknown", kept)
-	}
-	if kept[0].TriedAt.IsZero() || kept[0].TriedAt.Before(started) || time.Since(kept[0].TriedAt) > time.Minute {
-		t.Fatalf("first attempt started at %s, want a recent start not before %s", kept[0].TriedAt, started)
-	}
+	clientoptest.CheckSendWithUnknownOutcomeIsKeptForLandedCheck(t, openSendRefusal)
 }
 
 // The node refuses the owner's message because the conversation is at work while its task-follow-up role changes
@@ -192,44 +187,12 @@ func TestSendRefusedBusyForARoleChangeIsKept(t *testing.T) {
 	}
 }
 
-// Another 409 refusal (here a launcher of another kind) is not a wait: the owner still gets it, and nothing is kept.
 func TestSendRefusedForAnotherReasonIsNotKept(t *testing.T) {
-	h, m, k := undeliveredHub(t, func(context.Context) error {
-		return &rpc.Error{Code: assistantwire.CodeLauncherOtherKind, Message: "another kind", Data: json.RawMessage(`{"delivered":"none"}`)}
-	})
-	if w := sendAs(h, m, `{"text":"hi","client_msg_id":"keep-other"}`); w.Code != http.StatusConflict {
-		t.Fatalf("answer: %d %s, want 409", w.Code, w.Body)
-	}
-	if kept := k.keeps(); len(kept) != 0 {
-		t.Fatalf("kept %+v", kept)
-	}
+	clientoptest.CheckSendRefusedForAnotherReasonIsNotKept(t, openSendRefusal)
 }
 
-// A conversation whose runtime can no longer read it (404 not_found, reason session_unreadable) fails immediately
-// instead of being kept and retried for a day (#17176).
 func TestSendToUnreadableConversationIsNotKept(t *testing.T) {
-	const raw = "Failed to read session s1; retry, or load it with session/load"
-	h, m, k := undeliveredHub(t, func(context.Context) error {
-		return &rpc.Error{
-			Code:    proto.CodeNotFound,
-			Message: raw,
-			Data:    json.RawMessage(`{"delivered":"none","reason":"session_unreadable"}`),
-		}
-	})
-	w := sendAs(h, m, `{"text":"hi","client_msg_id":"keep-unreadable"}`)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("answer: %d %s, want 404", w.Code, w.Body)
-	}
-	var out map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if out["code"] != proto.CodeNotFound || out["reason"] != proto.NotFoundSessionUnreadable || out["delivered"] != "none" || out["detail"] != raw {
-		t.Fatalf("unexpected body: %v", out)
-	}
-	if kept := k.keeps(); len(kept) != 0 {
-		t.Fatalf("kept %+v", kept)
-	}
+	clientoptest.CheckSendToUnreadableConversationIsNotKept(t, openSendRefusal)
 }
 
 // Older owner messages to the conversation are kept: the manager refuses to prepare a newer one, and the hub keeps it
@@ -338,43 +301,6 @@ func TestSendRefusedCompactingIsKeptWithAttachmentsAndFIFO(t *testing.T) {
 	}
 }
 
-// When the node refuses a send only because background tasks remain running (CodeConversationBusy with
-// reason="background_tasks"), the hub forwards the blocker and task details to assistant.keep_undelivered
-// and returns the kept message carrying the blocker reason.
 func TestSendRefusedBackgroundTasksForwardsBlockerAndTasksToKept(t *testing.T) {
-	started := time.Now().UTC().Add(-12 * time.Minute).Truncate(time.Second)
-	rawData, err := json.Marshal(map[string]any{
-		"delivered":              "none",
-		"reason":                 assistantwire.BusyReasonBackgroundTasks,
-		"background_tasks_count": 1,
-		"background_tasks": []proto.BlockingBackgroundTask{
-			{Description: "sleep 4200", StartedAt: started},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, m, k := undeliveredHub(t, func(context.Context) error {
-		return &rpc.Error{
-			Code:    assistantwire.CodeConversationBusy,
-			Message: "This conversation's information categories changed, and 1 background task is still running (sleep 4200).",
-			Data:    rawData,
-		}
-	})
-	w := sendAs(h, m, `{"text":"ping","client_msg_id":"keep-bg"}`)
-	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"delivered":"later"`) {
-		t.Fatalf("answer: %d %s, want 202 delivered:later", w.Code, w.Body)
-	}
-	kept := k.keeps()
-	if len(kept) != 1 {
-		t.Fatalf("kept %d messages, want 1", len(kept))
-	}
-	if kept[0].Code != assistantwire.CodeConversationBusy ||
-		kept[0].Blocker != proto.UndeliveredBlockerBackgroundTasks ||
-		kept[0].BackgroundTasksCount != 1 ||
-		len(kept[0].BackgroundTasks) != 1 ||
-		kept[0].BackgroundTasks[0].Description != "sleep 4200" ||
-		!kept[0].BackgroundTasks[0].StartedAt.Equal(started) {
-		t.Fatalf("kept[0] = %+v, want background_tasks blocker and task metadata", kept[0])
-	}
+	clientoptest.CheckSendRefusedBackgroundTasksForwardsBlockerAndTasksToKept(t, openSendRefusal)
 }

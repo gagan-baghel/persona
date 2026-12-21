@@ -126,7 +126,7 @@ func TestAutoConfigureSubscribesToWelcomeWithoutRemovingExistingEvents(t *testin
 			added = append(added, v.(string))
 		}
 		for _, want := range []string{
-			"im.message.receive_v1", "card.action.trigger", "p2p_chat_create", "im.message.recalled_v1",
+			"im.message.receive_v1", "p2p_chat_create", "im.message.recalled_v1",
 			"im.chat.access_event.bot_p2p_chat_entered_v1",
 		} {
 			if !slices.Contains(added, want) {
@@ -140,6 +140,48 @@ func TestAutoConfigureSubscribesToWelcomeWithoutRemovingExistingEvents(t *testin
 	}, ok0)
 	if rep := c.AutoConfigure(t.Context()); !rep.Configured || !rep.Published {
 		t.Fatalf("report = %+v", rep)
+	}
+}
+
+func TestConfigureCardCallback(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*Client, context.Context) ConfigureReport
+	}{
+		{"pairing", (*Client).AutoConfigure},
+		{"meeting", (*Client).ConfigureMeeting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, _ := configureSrv(t, func(in map[string]any) (int, string) {
+				event, _ := in["event"].(map[string]any)
+				events, _ := event["add_events"].([]any)
+				if event["subscription_type"] != "websocket" || !slices.Contains(events, "im.message.receive_v1") || slices.Contains(events, "card.action.trigger") {
+					t.Errorf("expected WebSocket message events without card actions, got %v", event)
+				}
+				callback, _ := in["callback"].(map[string]any)
+				items, _ := callback["add_callbacks"].([]any)
+				if callback["callback_type"] != "websocket" || !slices.Equal(items, []any{"card.action.trigger"}) {
+					t.Errorf("expected a WebSocket card action callback, got %v", callback)
+				}
+				if _, ok := callback["remove_callbacks"]; ok {
+					t.Error("config must preserve existing callbacks")
+				}
+				return 0, ""
+			}, ok0)
+			if rep := tc.configure(c, t.Context()); !rep.Configured || !rep.Published {
+				t.Fatalf("report = %+v", rep)
+			}
+		})
+	}
+}
+
+func TestConfigureRejectsIncompatibleCallbackBeforePublish(t *testing.T) {
+	c, _, publishHits := configureSrv(t, func(map[string]any) (int, string) {
+		return 210031, "incompatible callback configuration"
+	}, ok0)
+	rep := c.AutoConfigure(t.Context())
+	if rep.Configured || rep.Published || rep.Issue != IssueIncompatible || rep.Detail == "" || publishHits.Load() != 0 {
+		t.Fatalf("report = %+v, publish calls = %d", rep, publishHits.Load())
 	}
 }
 

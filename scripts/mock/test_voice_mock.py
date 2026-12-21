@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 HUB = Path(__file__).with_name("mock_hub.py")
 TARGET = {"machine_id": "macbook", "session_id": "a1f3c2d4-0000-4000-8000-000000000001"}
@@ -119,12 +120,7 @@ class VoiceMockTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def get(self, path):
@@ -413,7 +409,11 @@ class VoiceMockTests(unittest.TestCase):
             # the tail lasts until the avatar answered the clear (200 ms here) and 300 ms after: a dozen pictures
             self.assertGreaterEqual(gens.count(spoken), 8, "the cut reply's tail: %s" % gens)
             ws.send({"type": "avatar_view", "on": False})
+            deadline = time.monotonic() + 5
             log = self.get("/mock/voice2")
+            while log["avatar_views"][-2:] != [True, False] and time.monotonic() < deadline:
+                time.sleep(0.02)
+                log = self.get("/mock/voice2")
             self.assertEqual(log["avatar_views"][-2:], [True, False])
             self.assertGreaterEqual(log["avatar_sockets"], 1)
             self.assertEqual(log["avatar_clears"][-1], spoken)

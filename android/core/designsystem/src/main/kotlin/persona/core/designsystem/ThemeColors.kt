@@ -31,15 +31,19 @@ enum class ColorSchemeChoice(val key: String, @StringRes val labelRes: Int, val 
 
 /**
  * Settings › Appearance › Theme color (iOS `ThemeColor`): each style's own colors (the default, every style exactly as before), the
- * persona's (only offered when its package brings colors), or one of five fixed accents on any style. An extension's
- * role theme (extension theme), when one is chosen, still goes over all of these.
+ * persona's (only offered when its package brings colors), or one of eight fixed accents on any style: iOS's five with the
+ * web's Indigo, Rose and Green between them (`web/src/ui/look.ts`, #32656). An extension's role theme (extension theme),
+ * when one is chosen, still goes over all of these.
  */
 enum class ThemeColor(val key: String, @StringRes val labelRes: Int) {
     Style("style", R.string.designsystem_color_style),
     Persona("persona", R.string.designsystem_color_persona),
     Blue("blue", R.string.designsystem_color_blue),
-    Coral("coral", R.string.designsystem_color_coral),
+    Indigo("indigo", R.string.designsystem_color_indigo),
     Lavender("lavender", R.string.designsystem_color_lavender),
+    Rose("rose", R.string.designsystem_color_rose),
+    Coral("coral", R.string.designsystem_color_coral),
+    Green("green", R.string.designsystem_color_green),
     Teal("teal", R.string.designsystem_color_teal),
     Lark("lark", R.string.designsystem_color_lark);
 
@@ -62,12 +66,16 @@ enum class ThemeColor(val key: String, @StringRes val labelRes: Int) {
             bubbleText = LightDark(Tokens.Semantic.Island.Light.userBubbleText, Tokens.Semantic.Island.Dark.userBubbleText))
         Lark -> ThemeAccent(LightDark(Tokens.Semantic.Lark.Light.accent, Tokens.Semantic.Lark.Dark.accent),
             bubble = LightDark(Tokens.Semantic.Lark.Light.userBubble, Tokens.Semantic.Lark.Dark.userBubble))
+        // The web's own three: an accent only, so the bubble is a pale wash of it, as the web draws them.
+        Indigo -> ThemeAccent(LightDark(Tokens.Preset.Light.indigo, Tokens.Preset.Dark.indigo))
+        Rose -> ThemeAccent(LightDark(Tokens.Preset.Light.rose, Tokens.Preset.Dark.rose))
+        Green -> ThemeAccent(LightDark(Tokens.Preset.Light.green, Tokens.Preset.Dark.green))
     }
 
     companion object {
         val Default = Style
-        /** The fixed ones, in the picker's order after the two that follow something. */
-        val presets = listOf(Blue, Coral, Lavender, Teal, Lark)
+        /** The fixed ones, in the picker's order after the two that follow something: the web's, through the hues. */
+        val presets = listOf(Blue, Indigo, Lavender, Rose, Coral, Green, Teal, Lark)
         fun fromKey(key: String?): ThemeColor = entries.firstOrNull { it.key == key } ?: Default
     }
 }
@@ -102,11 +110,15 @@ val LocalThemeAccent = staticCompositionLocalOf<ThemeAccent?> { null }
 /**
  * Light/dark and theme color for every window of the app, not only the main one: the share sheet, the floating capsule, the
  * approve dialog and the permission pages draw with [PersonaTheme]'s defaults, which read these. The app sets [accent]
- * from the chosen theme color and package; [AppStyleStore] sets [scheme].
+ * from the chosen theme color and package; [AppStyleStore] sets [scheme], and the tone, text size and working indicator
+ * (#32656), whose defaults change nothing.
  */
 object AppAppearance {
     var scheme by mutableStateOf(ColorSchemeChoice.Default)
     var accent by mutableStateOf<ThemeAccent?>(null)
+    var tones by mutableStateOf(ToneChoice.Default)
+    var textSize by mutableStateOf(TextSize.Default)
+    var turnLoading by mutableStateOf(TurnLoadingStyle.Default)
 }
 
 /** Dark or not as Settings › Appearance › Light/Dark says, the system's while it follows the system. */
@@ -161,14 +173,15 @@ object ThemeColors {
      * that would not read on this style's page is pulled toward black (light) or white (dark) until it does, and a bubble
      * is pulled away from its words until they read, so a package cannot make links or its messages unreadable.
      */
-    fun palette(base: PersonaPalette, accent: ThemeAccent): PersonaPalette {
+    fun palette(base: PersonaPalette, accent: ThemeAccent, toned: Boolean = false): PersonaPalette {
         val raw = accent.of(base.dark)
         var p = base
         if (raw != null) {
             // Glass as iOS: a preset as it is, a package's colour held to the iPhone's floors; the other styles hold 4.5:1.
+            // On a tone's surfaces ([toned], #32656) a Glass preset is held to the iPhone's floors too.
             val color = when {
                 !base.whiteOnAccent -> meeting(raw, base)
-                accent.fromPackage -> iosMeeting(raw, base)
+                accent.fromPackage || toned -> iosMeeting(raw, base)
                 else -> raw
             }
             val soft = color.copy(alpha = if (base.dark) SoftDark else SoftLight)

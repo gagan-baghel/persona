@@ -24,4 +24,10 @@ data class KnowledgeMapRoute(val manager: String? = null) : NavKey
  * kept: the one current when it opens again). Its page stays that assistant's (docs/assistant/managers.md "Clients").
  */
 @Serializable @SerialName("persona.feature.knowledge.KnowledgeDetailRoute")
-data class KnowledgeDetailRoute(val kind: KnowledgeKind, val id: String, val manager: String? = null) : NavKey
+data class KnowledgeDetailRoute(
+    val kind: KnowledgeKind,
+    val id: String,
+    val manager: String? = null,
+    /** Search query that opened this entry (`GET /api/v1/kb/{kind}/{id}?q=`), omitted on serialized routes when null. */
+    val query: String? = null,
+) : NavKey

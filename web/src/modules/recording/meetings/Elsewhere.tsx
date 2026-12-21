@@ -9,6 +9,8 @@
 // recorder.ts) says This computer is recording: the tab that showed it may have lost it (the recording module turned off
 // under it) or be out of sight. That tab is also asked directly (askTabToEnd), so it ends at once and even with a hub
 // too old to end it; a meeting on another device with such a hub says so: end it on the device that records it.
+// A meeting the hub's Feishu meeting bot records (device "lark") is no device of the owner's: it reads as Persona taking
+// notes in the Feishu meeting, here and in the confirm before recording here too.
 import { useEffect, useState } from "react";
 import { t } from "../../../i18n";
 import { api, ApiError } from "../../../lib/api";
@@ -109,6 +111,15 @@ export function deviceName(device: string): string {
   return recordingDeviceLabel(device);
 }
 
+/** The Feishu meeting bot records it: Persona in an online meeting, not a device of the owner's. */
+const BOT = "lark";
+
+/** The row's words for who records it. */
+function recordsNow(r: RecordingNow): string {
+  if (r.device === BOT) return t("recording.meet_now_lark");
+  return r.here ? t("recording.meet_now_here") : t("recording.meet_now_on", { device: deviceName(r.device) });
+}
+
 export function ElsewhereRows({ list }: { list: RecordingNow[] }) {
   const now = useNow(1000);
   const [asking, setAsking] = useState<RecordingNow | null>(null);
@@ -137,7 +148,7 @@ export function ElsewhereRows({ list }: { list: RecordingNow[] }) {
           <div key={r.id} data-here={r.here || undefined} className="flex items-center gap-2.5 rounded-card bg-surface px-3 py-2.5 text-meta shadow-card">
             <span className="size-2 shrink-0 rounded-full bg-red" />
             <span className="min-w-0 flex-1 truncate">
-              <span className="font-semibold text-ink">{r.here ? t("recording.meet_now_here") : t("recording.meet_now_on", { device: deviceName(r.device) })}</span>
+              <span className="font-semibold text-ink">{recordsNow(r)}</span>
               <span className="text-ink-2"> · {r.name}</span>
               {Number.isFinite(since) && <span className="tabular-nums text-ink-3"> · {liveClock(now - since)}</span>}
             </span>
@@ -182,11 +193,12 @@ export function ElsewhereRows({ list }: { list: RecordingNow[] }) {
 /** Asks before recording here while `other` records on another device. */
 export function ElsewhereConfirm({ other, onClose, onStart }: { other: RecordingNow | null; onClose: () => void; onStart: () => void }) {
   const device = other ? deviceName(other.device) : "";
+  const bot = other?.device === BOT;
   return (
     <Dialog
       open={Boolean(other)}
       onClose={onClose}
-      title={t("recording.meet_now_confirm_title", { device })}
+      title={bot ? t("recording.meet_now_lark_confirm_title") : t("recording.meet_now_confirm_title", { device })}
       width={420}
       footer={
         <>
@@ -195,7 +207,9 @@ export function ElsewhereConfirm({ other, onClose, onStart }: { other: Recording
         </>
       }
     >
-      <p className="text-meta leading-relaxed text-ink">{t("recording.meet_now_confirm_body", { device, name: other?.name ?? "" })}</p>
+      <p className="text-meta leading-relaxed text-ink">
+        {bot ? t("recording.meet_now_lark_confirm_body", { name: other?.name ?? "" }) : t("recording.meet_now_confirm_body", { device, name: other?.name ?? "" })}
+      </p>
     </Dialog>
   );
 }

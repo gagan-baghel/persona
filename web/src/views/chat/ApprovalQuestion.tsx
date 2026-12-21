@@ -55,7 +55,7 @@ export function ApprovalQuestion({ ix, busy, onClose, onSubmitQuestion, onSucces
   };
   const tooLong = Array.from(question.trim()).length > APPROVAL_QUESTION_MAX;
   return (
-    <div data-approval-question className="mt-2 rounded-control bg-inset p-2 shadow-hairline">
+    <div data-approval-question className="mt-2 rounded-control bg-inset p-2 shadow-hairline dark:border dark:border-line dark:shadow-none">
       <textarea
         autoFocus={typeof document === "undefined" || !document.documentElement.classList.contains("is-spatial")}
         rows={3}

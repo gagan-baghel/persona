@@ -9,5 +9,8 @@
   "card_see_all": "查看全部",
   "page_unavailable": "此助手没有这个页面",
   "back": "返回",
-  "back_to_main": "返回主对话"
+  "back_to_main": "返回主对话",
+  "side_panel_open": "在右侧栏打开",
+  "side_panel_close": "关闭右侧栏",
+  "side_panel_place": "在右侧栏打开{title}"
 }

@@ -1,23 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="chat_mode_change_changed_from">%1$s 把权限模式从「%2$s」改成了「%3$s」</string>
-    <string name="chat_mode_change_changed_to">%1$s 把权限模式改成了「%2$s」</string>
-    <string name="chat_mode_change_restart_queued">%1$s 选了「%2$s」，这一轮结束后会重启会话再切过去</string>
-    <string name="chat_mode_change_restart_done">已重启，切到了「%1$s」</string>
-    <string name="chat_mode_change_restart_already">已经是「%1$s」了，不用重启</string>
-    <string name="chat_mode_change_restart_failed">没能重启到「%1$s」</string>
-    <string name="chat_mode_change_restart_failed_why">没能重启到「%1$s」：%2$s</string>
-    <string name="chat_mode_change_restart_dropped">已取消，不会重启到「%1$s」</string>
-    <string name="chat_mode_change_restart_dropped_why">已取消，不会重启到「%1$s」：%2$s</string>
+    <string name="chat_mode_change_changed_from">%1$s 将权限模式从「%2$s」更改为「%3$s」</string>
+    <string name="chat_mode_change_changed_to">%1$s 将权限模式更改为「%2$s」</string>
+    <string name="chat_mode_change_restart_queued">%1$s 选择了「%2$s」，本轮结束后将重启会话并切换至该模式</string>
+    <string name="chat_mode_change_resume_saved">%1$s 已将权限模式保存为「%2$s」，下次启动时生效</string>
+    <string name="chat_mode_change_restart_done">已重启并切换至「%1$s」</string>
+    <string name="chat_mode_change_restart_already">当前已是「%1$s」，无需重启</string>
+    <string name="chat_mode_change_restart_failed">无法重启并切换至「%1$s」</string>
+    <string name="chat_mode_change_restart_failed_why">无法重启并切换至「%1$s」：%2$s</string>
+    <string name="chat_mode_change_restart_dropped">已取消，不会重启并切换至「%1$s」</string>
+    <string name="chat_mode_change_restart_dropped_why">已取消，不会重启并切换至「%1$s」：%2$s</string>
     <string name="chat_mode_change_why_cancelled">会话保持当前模式</string>
-    <string name="chat_mode_change_why_replaced">被另一次切换取代</string>
-    <string name="chat_mode_change_why_process_exited">原进程已经退出</string>
-    <string name="chat_mode_change_why_process_replaced">会话换了进程</string>
-    <string name="chat_mode_change_why_process_unknown">不知道该重启哪个进程</string>
-    <string name="chat_mode_change_why_expired">等了两个多小时</string>
-    <string name="chat_mode_change_why_not_stopped">原进程没有退出</string>
-    <string name="chat_mode_change_why_start_failed">新进程没起来，会话按原来的模式继续</string>
-    <string name="chat_mode_change_why_stopped">新进程没起来，会话已经停下</string>
-    <string name="chat_mode_change_by_hub">hub</string>
+    <string name="chat_mode_change_why_replaced">已被新的切换请求取代</string>
+    <string name="chat_mode_change_why_process_exited">原进程已退出</string>
+    <string name="chat_mode_change_why_process_replaced">会话已在另一进程中运行</string>
+    <string name="chat_mode_change_why_process_unknown">无法确定需要重启的进程</string>
+    <string name="chat_mode_change_why_expired">等待时间已超过两小时</string>
+    <string name="chat_mode_change_why_not_stopped">Agent 未退出</string>
+    <string name="chat_mode_change_why_start_failed">新进程启动失败，会话将继续以原模式运行</string>
+    <string name="chat_mode_change_why_stopped">新进程启动失败，会话已停止</string>
+    <string name="chat_mode_change_by_hub">Persona 服务器</string>
     <string name="chat_mode_change_by_unknown">某台设备</string>
 </resources>

@@ -33,6 +33,12 @@ func (c PageActionContract) WithMetadata(metadata map[string]wire.WebBundleActio
 		if m.Destructive {
 			c.object["destructive_actions"] = append(c.object["destructive_actions"], action)
 		}
+		switch m.Verify {
+		case wire.WebBundleVerificationBiometric:
+			c.object["biometric_actions"] = append(c.object["biometric_actions"], action)
+		case wire.WebBundleVerificationBiometricOrConfirm:
+			c.object["biometric_or_confirm_actions"] = append(c.object["biometric_or_confirm_actions"], action)
+		}
 	}
 	return c
 }

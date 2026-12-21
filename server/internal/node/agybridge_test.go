@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -19,6 +21,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
@@ -227,49 +230,22 @@ func TestAgyBridgeWakesOnExternalDisconnect(t *testing.T) {
 	})
 }
 
-func startAgyHello(t *testing.T, ctx context.Context, host *RuntimeHost, instance string, metadata ...map[string]any) (net.Conn, <-chan error) {
-	t.Helper()
-	server, client := net.Pipe()
-	t.Cleanup(func() { _ = client.Close() })
-	go host.serve(ctx, server)
-	peer := rpc.New("test", client)
-	go peer.Serve(ctx, client)
-	hello := make(chan error, 1)
-	params := map[string]any{"runtime": "agy", "instance": instance}
-	if pkg, _ := runtimepkg.Load(agyPackage); pkg != nil {
-		params["companion_hash"] = pkg.Hash
-	}
-	for _, fields := range metadata {
-		for key, value := range fields {
-			params[key] = value
-		}
-	}
-	go func() {
-		hello <- peer.Call(ctx, "runtime.hello", params, nil)
-	}()
-	return client, hello
-}
-
 func TestAgyBridgeSupervisesAndYieldsToExternalRuntime(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell script fixture")
 	}
 	dir := t.TempDir()
 	marks := filepath.Join(dir, "starts")
-	oldFind, oldCmd, oldMin, oldProbe := findAgyExecutable, agyBridgeCommand, agyBridgeRestartMin, agyBridgeProbeEvery
-	t.Cleanup(func() {
-		findAgyExecutable, agyBridgeCommand = oldFind, oldCmd
-		agyBridgeRestartMin, agyBridgeProbeEvery = oldMin, oldProbe
-	})
-	agyBridgeRestartMin, agyBridgeProbeEvery = 10*time.Millisecond, 10*time.Millisecond
+	swap(t, &agyBridgeRestartMin, 10*time.Millisecond)
+	swap(t, &agyBridgeProbeEvery, 10*time.Millisecond)
 	var probes atomic.Int32
-	findAgyExecutable = func() string {
+	swap(t, &findAgyExecutable, func() string {
 		probes.Add(1)
 		return "/opt/agent/bin/agy"
-	}
-	agyBridgeCommand = func(ctx context.Context, rh *RuntimeHost, agyBin, instance string) (*exec.Cmd, error) {
+	})
+	swap(t, &agyBridgeCommand, func(ctx context.Context, rh *RuntimeHost, agyBin, instance string) (*exec.Cmd, error) {
 		return markedUntilTerm(marks, agyBin), nil
-	}
+	})
 
 	n, hub := runtimeNode(t)
 	assistantHub(hub)
@@ -312,27 +288,23 @@ func testAgyBridgeHandoff(t *testing.T, expires bool) {
 	}
 	dir := t.TempDir()
 	marks := filepath.Join(dir, "starts")
-	oldFind, oldCmd, oldMin, oldProbe := findAgyExecutable, agyBridgeCommand, agyBridgeRestartMin, agyBridgeProbeEvery
-	t.Cleanup(func() {
-		findAgyExecutable, agyBridgeCommand = oldFind, oldCmd
-		agyBridgeRestartMin, agyBridgeProbeEvery = oldMin, oldProbe
-	})
-	agyBridgeRestartMin, agyBridgeProbeEvery = 10*time.Millisecond, 10*time.Millisecond
+	swap(t, &agyBridgeRestartMin, 10*time.Millisecond)
+	swap(t, &agyBridgeProbeEvery, 10*time.Millisecond)
 	var probes atomic.Int32
-	findAgyExecutable = func() string {
+	swap(t, &findAgyExecutable, func() string {
 		probes.Add(1)
 		return "/opt/agent/bin/agy"
-	}
+	})
 	instances := make(chan string, 4)
-	agyBridgeCommand = func(ctx context.Context, rh *RuntimeHost, agyBin, instance string) (*exec.Cmd, error) {
+	swap(t, &agyBridgeCommand, func(ctx context.Context, rh *RuntimeHost, agyBin, instance string) (*exec.Cmd, error) {
 		instances <- instance
 		return markedUntilTerm(marks, agyBin), nil
-	}
+	})
 
 	n, hub := runtimeNode(t)
 	assistantHub(hub)
 	if expires {
-		n.runtimeHost.agy.yieldGrace = 100 * time.Millisecond
+		n.runtimeHost.agy().yieldGrace = 100 * time.Millisecond
 	}
 
 	// Start the built-in companion first and register its socket connection as the supervised instance.
@@ -390,7 +362,7 @@ func testAgyBridgeHandoff(t *testing.T, expires bool) {
 	if err := <-hello; err != nil {
 		t.Fatalf("external runtime registration: %v", err)
 	}
-	if expires && time.Since(started) < n.runtimeHost.agy.yieldGrace {
+	if expires && time.Since(started) < n.runtimeHost.agy().yieldGrace {
 		t.Fatal("external runtime registered before the grace window elapsed")
 	}
 
@@ -453,9 +425,9 @@ func holdAgyCall(t *testing.T, ctx context.Context, builtin *fakeRuntime, handle
 // agySupervised: the bridge has launched its companion and supervises it, so a stop now sends it a TERM. Its start
 // mark comes earlier, mid-launch; a stop then abandons the launch, and the runner kills the companion outright.
 func agySupervised(rh *RuntimeHost) bool {
-	rh.agy.mu.Lock()
-	defer rh.agy.mu.Unlock()
-	return rh.agy.pid > 0
+	rh.agy().mu.Lock()
+	defer rh.agy().mu.Unlock()
+	return rh.agy().pid > 0
 }
 
 func TestAgyBridgeCancelsHandoffWhenExternalDisconnects(t *testing.T) {
@@ -463,7 +435,7 @@ func TestAgyBridgeCancelsHandoffWhenExternalDisconnects(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		host := testRuntimeHost(t, "test", "runtime.sock")
-		host.agy.instance = "builtin"
+		host.agy().instance = "builtin"
 		builtin, hello := startAgyHello(t, ctx, host, "builtin")
 		defer builtin.Close()
 		if err := <-hello; err != nil {
@@ -747,21 +719,6 @@ func TestCustomAntigravityRuntimeCoexistsWithBuiltinAgy(t *testing.T) {
 	}
 	if h := n.assistantRuntime("agy-wrap"); h == nil || h.hello.Runtime != "agy-wrap" {
 		t.Fatalf("assistantRuntime(agy-wrap) = %v, want agy-wrap runtime", h)
-	}
-}
-
-// writeAgy puts a new file at path the way an installer replaces one: written beside it, then renamed over it.
-func writeAgy(t *testing.T, path, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -1127,6 +1084,31 @@ func TestAgyChangeSettlesOnTwoProbes(t *testing.T) {
 	}
 }
 
+// A companion whose node ended mid-stop (a hub switch cuts a stdio node's ssh) keeps its record for the next node (#35545).
+func TestAgyBridgeReclaimsTheCompanionAnEarlierNodeLeft(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell child")
+	}
+	data, alive, began := agyCompanionTestDir(t), true, time.Now().Add(-agyYieldGrace)
+	r, err := launchHostedProcess(t.Context(), data, "agyc-0000aaaa", agyCompanionRuntime, noderunner.CommandSpec(exec.Command("sh", "-c", "trap '' TERM; exec sleep 600")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, host := &agyCompanion{runner: r, instance: "builtin-agy-4141-1-ab"}, NewRuntimeHost("test", data, filepath.Join(data, "runtime.sock"))
+	c.supervise(data, filepath.Join(data, "runtime.sock"))
+	go c.stop(data) // its term goes unanswered (TERM is ignored): it waits, as a stop its node never finished
+	waitFor(t, "the stop to begin", func() bool { _, ours := liveCompanions.Load(r.conv); return !ours })
+	t.Cleanup(swapProcessAlive(func(pid int, _ string) bool { return alive && pid == 4141 }))
+	if _, err := os.Stat(companionRecordPath(data, r.conv)); err != nil || host.replaceLeftAgy(t.Context(), began) != 0 {
+		t.Fatalf("record of a companion mid-stop: %v (its node still runs: kept)", err)
+	}
+	alive = false
+	host.replaceLeftAgy(t.Context(), began) // its node is gone: reclaimed now, before the stop's own kill
+	if listed, err := noderunner.List(t.Context(), data); err != nil || len(listed) != 0 {
+		t.Fatalf("runners after the reclaim: %v (%v)", listed, err)
+	}
+}
+
 // The companion is told the node's own program, which serves its chats' Persona tools (`<program> mcp`): a Persona
 // Link install calls it persona-node, and the companion's lookup by name found only personad (#14582).
 func TestAgyBridgeCommandPassesTheNodeProgram(t *testing.T) {
@@ -1296,7 +1278,7 @@ func TestAgyBridgePreemptsOutdatedExternalCompanion(t *testing.T) {
 						return nil, errors.New("test companion")
 					}
 					if phase == "external-hello" {
-						host.agy.instance = "builtin"
+						host.agy().instance = "builtin"
 						_, hello := startAgyHello(t, ctx, host, "builtin")
 						if err := <-hello; err != nil {
 							t.Fatal(err)
@@ -1325,7 +1307,7 @@ func TestAgyBridgePreemptsOutdatedExternalCompanion(t *testing.T) {
 								t.Fatalf("builtin launch=%v, current=%v", launched, current)
 							}
 						} else {
-							host.agy.instance = "builtin"
+							host.agy().instance = "builtin"
 							_, hello = startAgyHello(t, ctx, host, "builtin")
 							if err := <-hello; (err != nil) != current {
 								t.Fatalf("builtin hello: %v, current=%v", err, current)
@@ -1340,16 +1322,6 @@ func TestAgyBridgePreemptsOutdatedExternalCompanion(t *testing.T) {
 			})
 		}
 	}
-}
-
-func dialAgyPeer(t *testing.T, ctx context.Context, host *RuntimeHost) (*rpc.Peer, net.Conn) {
-	t.Helper()
-	server, client := net.Pipe()
-	t.Cleanup(func() { _ = client.Close() })
-	go host.serve(ctx, server)
-	peer := rpc.New("test", client)
-	go peer.Serve(ctx, client)
-	return peer, client
 }
 
 func TestAgyBridgeOutdatedExternalSelfUpdate(t *testing.T) {
@@ -1388,7 +1360,7 @@ func TestAgyBridgeOutdatedExternalSelfUpdate(t *testing.T) {
 		host := testRuntimeHost(t, "test-v2", "runtime.sock")
 		host.autoCompanions = true
 		host.logger = log.New(io.Discard, "", 0)
-		host.agy.instance = "builtin"
+		host.agy().instance = "builtin"
 		_, builtinHello := startAgyHello(t, ctx, host, "builtin")
 		if err := <-builtinHello; err != nil {
 			t.Fatalf("builtin hello: %v", err)

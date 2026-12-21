@@ -104,6 +104,9 @@ func (p *lifecyclePageProcess) Call(ctx context.Context, method string, _ any, o
 
 func (p *lifecyclePageProcess) Hold() func()       { return func() {} }
 func (p *lifecyclePageProcess) Generation() uint64 { return p.gen.Load() }
+func (p *lifecyclePageProcess) Result() (extension.InitializeResult, bool) {
+	return extension.InitializeResult{}, false
+}
 
 func newMountedTestSession(t *testing.T, opts Options, who extwire.UIPrincipal, suspended bool) (*Manager, *lifecyclePageProcess, *pageSession, *signalPageHub) {
 	t.Helper()

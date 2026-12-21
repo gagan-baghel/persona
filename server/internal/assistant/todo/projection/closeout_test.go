@@ -21,6 +21,20 @@ func closeoutFacts(status proto.CloseoutStatus) Facts {
 			State: proto.StateUnread, Status: proto.StatusIdle, StateSince: at, UpdatedAt: at, Work: work}}}
 }
 
+func TestDaemonDoesNotKeepLinkedRunWorking(t *testing.T) {
+	f := closeoutFacts("")
+	s := &f.Sessions[0]
+	s.Background = []proto.BackgroundTask{{Kind: "shell", Daemon: true}}
+	r := run{found: true, s: s}
+	if got := runReading(r, f.UpdatedAt); got != runUnread {
+		t.Fatalf("finished run with a daemon = %v, want unread", got)
+	}
+	s.Background = append(s.Background, proto.BackgroundTask{Kind: "monitor"})
+	if got := runReading(r, f.UpdatedAt); got != runBackground {
+		t.Fatalf("run with a finite monitor = %v, want background", got)
+	}
+}
+
 func TestCloseoutPartitionAndExactFollowupWindow(t *testing.T) {
 	for _, status := range []proto.CloseoutStatus{proto.CloseoutNotDone, proto.CloseoutBlocked, ""} {
 		t.Run(string(status), func(t *testing.T) {

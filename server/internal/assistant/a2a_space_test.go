@@ -6,14 +6,58 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type a2aSessionsEnv struct {
+	Sessions    []assistantwire.A2ASessionPeer `json:"sessions"`
+	Computers   []a2aComputer                  `json:"computers"`
+	CatalogOnly bool                           `json:"catalog_only"`
+	Scope       string                         `json:"scope"`
+	Effective   string                         `json:"scope_effective"`
+	Total       int                            `json:"session_total"`
+	Returned    int                            `json:"session_returned"`
+	Truncated   bool                           `json:"session_truncated"`
+	Hint        string                         `json:"truncation_hint"`
+	Limit       int                            `json:"dispatch_limit"`
+}
+
+func decodeA2AEnv(t *testing.T, s *Service, from a2aRef, args map[string]any) (a2aSessionsEnv, string) {
+	t.Helper()
+	res := spaceA2ACall(t, s, from, "a2a_sessions", args)
+	raw := resultText(res)
+	var env a2aSessionsEnv
+	if res.IsError || json.Unmarshal([]byte(raw), &env) != nil {
+		t.Fatalf("a2a_sessions %v: err=%v raw=%s", args, res.IsError, raw)
+	}
+	return env, raw
+}
+
+func launchSpaceSubagent(t *testing.T, s *Service, st *memA2AStore, cfg assistantwire.A2AConfig, from a2aRef, args map[string]any) (string, a2aRef) {
+	t.Helper()
+	res := spaceA2ACall(t, s, from, "a2a_send", args)
+	var view a2aTaskView
+	if res.IsError || json.Unmarshal([]byte(resultText(res)), &view) != nil {
+		t.Fatalf("launch: err=%v raw=%s", res.IsError, resultText(res))
+	}
+	processMemA2A(t, s, st, cfg, view.ID)
+	var task *a2aTask
+	waitFor(t, "space launch started", func() bool {
+		var err error
+		task, err = decodeA2A(st.A2AGet(t.Context(), view.ID))
+		return err == nil && task != nil && task.Launch != nil && !task.Launch.Pending
+	})
+	return view.ID, task.Target()
+}
 
 // Space conversations participate in A2A with parity and may launch subagents under <space>/work/:
 // they discover and message non-sensitive peers/main/other spaces, while DenyMainRead spaces stay hidden and
@@ -36,27 +80,14 @@ func TestA2ASpaceParityAndWorkdirRoot(t *testing.T) {
 	// Peer discovery includes main, other non-sensitive space, and runtime peer, but never DenyMainRead qa-money.
 	// scope=all keeps the legacy cross-space directory for this parity assertion; the default for a Space caller is
 	// space-scoped and is covered by TestA2ASessionsDefaultSpaceScope.
-	res := spaceA2ACall(t, s, space, "a2a_sessions", map[string]any{"presets": true, "scope": "all"})
-	if res.IsError {
-		t.Fatalf("a2a_sessions presets: %s", resultText(res))
-	}
-	var listed struct {
-		Sessions  []map[string]any `json:"sessions"`
-		Computers []a2aComputer    `json:"computers"`
-		Scope     string           `json:"scope"`
-		Total     int              `json:"session_total"`
-		Returned  int              `json:"session_returned"`
-	}
-	if err := json.Unmarshal([]byte(resultText(res)), &listed); err != nil {
-		t.Fatal(err)
-	}
+	listed, listedRaw := decodeA2AEnv(t, s, space, map[string]any{"presets": true, "scope": "all"})
 	if listed.Scope != "all" || listed.Total < 3 || listed.Returned != len(listed.Sessions) {
 		t.Fatalf("scope=all envelope = %+v", listed)
 	}
-	if len(listed.Computers) == 0 || !strings.Contains(resultText(res), peer.Session) ||
-		!strings.Contains(resultText(res), main.Session) || !strings.Contains(resultText(res), other.Session) ||
-		strings.Contains(resultText(res), "space-money-0001") {
-		t.Fatalf("space a2a_sessions = %s", resultText(res))
+	if len(listed.Computers) == 0 || !strings.Contains(listedRaw, peer.Session) ||
+		!strings.Contains(listedRaw, main.Session) || !strings.Contains(listedRaw, other.Session) ||
+		strings.Contains(listedRaw, "space-money-0001") {
+		t.Fatalf("space a2a_sessions = %s", listedRaw)
 	}
 	// Peer and main discover qa-notes, never DenyMainRead qa-money.
 	for _, from := range []a2aRef{peer, main} {
@@ -89,23 +120,8 @@ func TestA2ASpaceParityAndWorkdirRoot(t *testing.T) {
 
 	// Launching a subagent under <space>/work/x succeeds, is visible to the caller, and delivers replies back.
 	workCwd := "/home/me/.persona/tracks/qa-notes/work/sub"
-	res = spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": workCwd, "launcher": "codex",
+	taskID, child := launchSpaceSubagent(t, s, st.memA2AStore, cfg, space, map[string]any{"machine_id": "box", "cwd": workCwd, "launcher": "codex",
 		"message_id": "space-launch-work", "text": "Draft a synthetic checklist."})
-	if res.IsError {
-		t.Fatalf("launch under space work/: %s", resultText(res))
-	}
-	var view a2aTaskView
-	if err := json.Unmarshal([]byte(resultText(res)), &view); err != nil {
-		t.Fatal(err)
-	}
-	processMemA2A(t, s, st.memA2AStore, cfg, view.ID)
-	var task *a2aTask
-	waitFor(t, "space work launch started", func() bool {
-		var err error
-		task, err = decodeA2A(st.A2AGet(ctx, view.ID))
-		return err == nil && task != nil && task.Launch != nil && !task.Launch.Pending
-	})
-	child := task.target()
 	h.sessions["box"] = append(h.sessions["box"], proto.Session{SessionID: child.Session, Cwd: workCwd, Status: proto.StatusIdle, Agent: "codex",
 		IsSubagent: true, Capabilities: &proto.SessionCapabilities{Send: true, Read: true}})
 	if r := spaceA2ACall(t, s, space, "a2a_read", map[string]any{"machine_id": child.Machine, "session_id": child.Session}); r.IsError {
@@ -114,17 +130,16 @@ func TestA2ASpaceParityAndWorkdirRoot(t *testing.T) {
 	if out := s.describeAgentsFor(ctx, space.Machine, space.Session, "all", "", "", ""); !strings.Contains(out, child.Session) {
 		t.Errorf("agents_list omitted work/ subagent %s:\n%s", child.Session, out)
 	}
-	// Another space cannot inspect or cancel qa-notes's own task.
 	for _, tool := range []string{"a2a_get", "a2a_cancel"} {
-		if r := spaceA2ACall(t, s, other, tool, map[string]any{"task_id": view.ID}); !r.IsError {
+		if r := spaceA2ACall(t, s, other, tool, map[string]any{"task_id": taskID}); !r.IsError {
 			t.Errorf("other space %s of task: %s", tool, resultText(r))
 		}
 	}
-	if r := s.a2aTool(ctx, child, "a2a_report", json.RawMessage(`{"task_id":"`+view.ID+`","message_id":"child-done-1","state":"completed","text":"Checklist ready."}`)); r.IsError {
+	if r := s.a2aTool(ctx, child, "a2a_report", json.RawMessage(`{"task_id":"`+taskID+`","message_id":"child-done-1","state":"completed","text":"Checklist ready."}`)); r.IsError {
 		t.Fatalf("child report: %s", resultText(r))
 	}
 	before := len(h.sentCalls())
-	processMemA2A(t, s, st.memA2AStore, cfg, view.ID)
+	processMemA2A(t, s, st.memA2AStore, cfg, taskID)
 	if sent := h.sentCalls(); len(sent) <= before || !strings.Contains(string(sent[len(sent)-1].Params), "Checklist ready.") {
 		t.Fatalf("reply not delivered to space conversation: %d -> %d", before, len(sent))
 	}
@@ -134,30 +149,61 @@ func TestA2ASpaceParityAndWorkdirRoot(t *testing.T) {
 func TestA2ASpaceWorkdirAndPermissionGuards(t *testing.T) {
 	s, h, _, space, _, _, _ := spaceA2AFixture(t)
 	h.fakeModel(t)
-	for _, cwd := range []string{
-		"/home/me/.persona/assistant",
-		"/home/me/.persona/tracks/qa-notes",
-		"/home/me/.persona/tracks/qa-other/scratch",
-		"/home/me/.persona/health",
-	} {
-		res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": cwd,
-			"message_id": "space-into-track-" + strings.ReplaceAll(cwd, "/", "_"), "text": "Work in a blocked folder."})
-		if !res.IsError || !strings.Contains(resultText(res), errA2ATrackDir.Error()) {
+	for _, cwd := range []string{"/home/me/.persona/assistant", "/home/me/.persona/tracks/qa-notes", "/home/me/.persona/tracks/qa-other/work", "/home/me/.persona/health"} {
+		if res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": cwd,
+			"message_id": "space-into-track-" + strings.ReplaceAll(cwd, "/", "_"), "text": "Work in a blocked folder."}); !res.IsError || !strings.Contains(resultText(res), errA2ATrackDir.Error()) {
 			t.Errorf("launch into %s = %s, want errA2ATrackDir", cwd, resultText(res))
 		}
 	}
 	if !errors.Is(errA2ATrackDir, errA2AUnavailable) {
 		t.Error("errA2ATrackDir must wrap errA2AUnavailable")
 	}
+	money := a2aRef{Machine: "mac", Session: "space-money-0001"}
+	if _, err := validateA2ALaunchTarget(s, t.Context(), s.a2aConfig(t.Context()), money, a2aRef{Machine: "box"}, "", &a2aLaunch{}); err == nil {
+		t.Fatal("sensitive Space caller launched with an omitted cwd")
+	}
 	for _, mode := range []string{"acceptEdits", "auto", "bypassPermissions"} {
-		res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": "/code/app", "permission_mode": mode,
-			"message_id": "space-escalate-" + mode, "text": "Escalate."})
-		if !res.IsError {
+		if res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": "/code/app", "permission_mode": mode,
+			"message_id": "space-escalate-" + mode, "text": "Escalate."}); !res.IsError {
 			t.Errorf("unattested escalation %s succeeded: %s", mode, resultText(res))
 		}
 	}
 	if len(h.starts) != 0 {
 		t.Fatalf("refused requests started Agents: %+v", h.starts)
+	}
+}
+
+func TestA2AOmittedCwdReusesOneSpaceWorkDir(t *testing.T) {
+	s, h, _, _, _, _, _ := spaceA2AFixture(t)
+	dev := Device{ID: "box", Home: "/home/me", DataDir: "/home/me/.persona"}
+	devs := overDevs(newFleetDevs())
+	devs.add("box", "box")
+	devs.nodeAnnounced = func(_, capability string) bool {
+		return capability == nodeproto.TrackSpaces || capability == nodeproto.TrackSpaceMD
+	}
+	s.devs = devs
+	h.answerNode(DeviceAssistantPrepare, func(string, json.RawMessage) (any, error) { return map[string]any{}, nil })
+	var ids []nodeproto.ScratchID
+	dirs := map[nodeproto.ScratchID]bool{}
+	h.answerNode(nodeproto.MethodWorkspaceSpacePrepare, func(_ string, raw json.RawMessage) (any, error) {
+		var req nodeproto.SpaceWorkspaceRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		ids = append(ids, req.TodoID)
+		created := !dirs[req.TodoID]
+		dirs[req.TodoID] = true
+		return nodeproto.SpaceWorkspaceResult{Created: created, Reused: !created}, nil
+	})
+	track, _ := s.spaceTrack(t.Context(), "qa-notes")
+	cwd := spacework.SpaceDir(dev.DataDir, dev.Home, track.DirName) + "/work"
+	for range 2 {
+		if err := s.ensureSpaceWorkdir(t.Context(), dev, "qa-notes", cwd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ids) != 2 || ids[0] != ids[1] || len(dirs) != 1 {
+		t.Fatalf("two launches used IDs %v and created %d directories, want one reused ID", ids, len(dirs))
 	}
 }
 
@@ -279,30 +325,15 @@ func TestA2ASpaceNodeListedAndFirstTurn(t *testing.T) {
 	if !a2aResumeAllowed(open, false) || a2aResumeAllowed(archived, false) {
 		t.Fatal("a2aResumeAllowed should allow open space session and refuse archived")
 	}
-	res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": "/code/app", "launcher": "codex",
+	taskID, child := launchSpaceSubagent(t, s, st.memA2AStore, cfg, space, map[string]any{"machine_id": "box", "cwd": "/code/app", "launcher": "codex",
 		"message_id": "raw-launch-1", "text": "Compare two synthetic itineraries."})
-	if res.IsError {
-		t.Fatalf("launch: %s", resultText(res))
-	}
-	var view a2aTaskView
-	if err := json.Unmarshal([]byte(resultText(res)), &view); err != nil {
-		t.Fatal(err)
-	}
-	processMemA2A(t, s, st.memA2AStore, cfg, view.ID)
-	var task *a2aTask
-	waitFor(t, "raw launch started", func() bool {
-		var err error
-		task, err = decodeA2A(st.A2AGet(ctx, view.ID))
-		return err == nil && task != nil && task.Launch != nil && !task.Launch.Pending
-	})
-	child := task.target()
 	h.sessions["box"] = append(h.sessions["box"], proto.Session{SessionID: child.Session, Status: proto.StatusIdle, Agent: "codex",
 		IsSubagent: true, Capabilities: &proto.SessionCapabilities{Send: true, Read: true}})
-	if r := s.a2aTool(ctx, child, "a2a_report", json.RawMessage(`{"task_id":"`+view.ID+`","message_id":"raw-done-1","state":"completed","text":"Checklist ready."}`)); r.IsError {
+	if r := s.a2aTool(ctx, child, "a2a_report", json.RawMessage(`{"task_id":"`+taskID+`","message_id":"raw-done-1","state":"completed","text":"Checklist ready."}`)); r.IsError {
 		t.Fatalf("report: %s", resultText(r))
 	}
 	before := len(h.sentCalls())
-	processMemA2A(t, s, st.memA2AStore, cfg, view.ID)
+	processMemA2A(t, s, st.memA2AStore, cfg, taskID)
 	if len(h.sentCalls()) <= before {
 		t.Fatal("reply not delivered to node-listed space conversation")
 	}
@@ -312,29 +343,10 @@ func TestA2ASpaceNodeListedAndFirstTurn(t *testing.T) {
 func TestA2ASessionsDefaultSpaceScope(t *testing.T) {
 	s, h, _, space, other, main, peer := spaceA2AFixture(t)
 	h.sessions["mac"] = append(h.sessions["mac"], proto.Session{SessionID: "qa-notes-peer", Assistant: true, Space: "qa-notes", Status: proto.StatusIdle, Agent: "claude"})
-	res := spaceA2ACall(t, s, space, "a2a_sessions", map[string]any{"presets": true})
-	if res.IsError {
-		t.Fatalf("default a2a_sessions: %s", resultText(res))
-	}
-	var env struct {
-		Sessions  []map[string]any `json:"sessions"`
-		Computers []a2aComputer    `json:"computers"`
-		Scope     string           `json:"scope"`
-		Effective string           `json:"scope_effective"`
-		Total     int              `json:"session_total"`
-		Returned  int              `json:"session_returned"`
-		Truncated bool             `json:"session_truncated"`
-		Limit     int              `json:"dispatch_limit"`
-	}
-	raw := resultText(res)
-	if err := json.Unmarshal([]byte(raw), &env); err != nil {
-		t.Fatal(err)
-	}
-	if env.Scope != "space" || env.Effective != "space" || env.Limit != 3 {
-		t.Fatalf("default envelope scope=%q/%q limit=%d", env.Scope, env.Effective, env.Limit)
-	}
-	if env.Total != 1 || env.Returned != 1 || env.Truncated || len(env.Sessions) != 1 || env.Sessions[0]["session_id"] != "qa-notes-peer" {
-		t.Fatalf("space-scoped sessions total=%d returned=%d trunc=%v len=%d peer=%+v", env.Total, env.Returned, env.Truncated, len(env.Sessions), env.Sessions)
+	env, raw := decodeA2AEnv(t, s, space, map[string]any{"presets": true})
+	if env.Scope != "space" || env.Effective != "space" || env.Limit != 3 ||
+		env.Total != 1 || env.Returned != 1 || env.Truncated || len(env.Sessions) != 1 || env.Sessions[0].SessionID != "qa-notes-peer" {
+		t.Fatalf("space-scoped envelope = %+v", env)
 	}
 	for _, id := range []string{other.Session, main.Session, peer.Session, "space-money-0001"} {
 		if strings.Contains(raw, id) {
@@ -344,20 +356,48 @@ func TestA2ASessionsDefaultSpaceScope(t *testing.T) {
 	if bad := spaceA2ACall(t, s, space, "a2a_sessions", map[string]any{"scope": "galaxy"}); !bad.IsError {
 		t.Fatalf("unknown scope must be refused: %s", resultText(bad))
 	}
-	cat := spaceA2ACall(t, s, space, "a2a_sessions", map[string]any{"catalog_only": true})
-	if cat.IsError {
-		t.Fatalf("catalog_only: %s", resultText(cat))
-	}
-	var catEnv struct {
-		Sessions    []map[string]any `json:"sessions"`
-		Computers   []a2aComputer    `json:"computers"`
-		CatalogOnly bool             `json:"catalog_only"`
-		Scope       string           `json:"scope"`
-	}
-	if err := json.Unmarshal([]byte(resultText(cat)), &catEnv); err != nil {
-		t.Fatal(err)
-	}
+	catEnv, _ := decodeA2AEnv(t, s, space, map[string]any{"catalog_only": true})
 	if !catEnv.CatalogOnly || len(catEnv.Sessions) != 0 || len(catEnv.Computers) == 0 || catEnv.Scope != "space" {
 		t.Fatalf("catalog_only envelope=%+v", catEnv)
+	}
+}
+
+func TestA2ASessionsRoundRobinAndByteCap(t *testing.T) {
+	s, h, _, _, _, main, _ := spaceA2AFixture(t)
+	machines, counts := []string{"alpha", "beta", "gamma", "delta", "epsilon", "theta", "zeta"}, []int{60, 50, 35, 30, 20, 15, 4}
+	h.devices = []Device{{ID: "mac", Name: "mac", Online: true, Reachable: true}}
+	for i, mid := range machines {
+		h.devices = append(h.devices, Device{ID: mid, Name: mid, Online: true, Reachable: true})
+		agent := "claude"
+		if mid == "zeta" {
+			agent = "antigravity-desktop"
+		}
+		for j := range counts[i] {
+			h.sessions[mid] = append(h.sessions[mid], proto.Session{SessionID: fmt.Sprintf("%s-s-%02d", mid, j), Title: "Session " + mid, Status: proto.StatusIdle, Agent: agent, SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}})
+		}
+	}
+	env, _ := decodeA2AEnv(t, s, main, map[string]any{})
+	if !env.Truncated || env.Total < 214 || !strings.Contains(env.Hint, "machine_id") || !strings.Contains(env.Hint, "session_limit") {
+		t.Fatalf("non-presets truncated envelope = %+v", env)
+	}
+	seen := map[string]bool{}
+	for _, p := range env.Sessions {
+		seen[p.MachineID] = true
+	}
+	for _, mid := range machines {
+		if !seen[mid] {
+			t.Errorf("online machine %q missing without machine_id", mid)
+		}
+	}
+	var only []assistantwire.A2ASessionPeer
+	if res := spaceA2ACall(t, s, main, "a2a_sessions", map[string]any{"machine_id": "zeta"}); res.IsError || json.Unmarshal([]byte(resultText(res)), &only) != nil || len(only) != 4 || only[0].Agent != "antigravity-desktop" {
+		t.Fatalf("machine_id=zeta = %s", resultText(res))
+	}
+	h.sessions, h.devices = map[string][]proto.Session{"mac": h.sessions["mac"]}, []Device{{ID: "mac", Name: "mac", Online: true, Reachable: true}, {ID: "alpha", Name: "alpha", Online: true, Reachable: true}}
+	for j := range 25 {
+		h.sessions["alpha"] = append(h.sessions["alpha"], proto.Session{SessionID: fmt.Sprintf("long-%02d", j), Title: strings.Repeat("x", 600), Status: proto.StatusIdle, Agent: "claude", SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}})
+	}
+	if bEnv, _ := decodeA2AEnv(t, s, main, map[string]any{"machine_id": "alpha", "presets": true}); !bEnv.Truncated || bEnv.Total != 25 || bEnv.Returned >= 25 || bEnv.Hint == "" {
+		t.Fatalf("byte-capped presets envelope = %+v", bEnv)
 	}
 }

@@ -233,6 +233,8 @@ internal fun LazyListScope.coreTaskAgentsSection(
     onOpenSession: (SessionKey) -> Unit,
     onLinkAgent: () -> Unit,
     onUnlinkAgent: (TodoAgent) -> Unit,
+    shownAgentKey: SessionKey? = null,
+    showInPane: Boolean = false,
 ) {
     if (agents.isEmpty() && (!canWrite || terminal)) return
     val partitioned = CoreTaskHandoverSupport.splitLinkedAgents(agents)
@@ -272,15 +274,19 @@ internal fun LazyListScope.coreTaskAgentsSection(
         return
     }
 
+    val shownRawKey = shownAgentKey?.let(GroupKeys::rawKey)
     ordered.forEachIndexed { index, agent ->
         val isReleased = agent.releasedAt != null || agent.dismissedAt != null
         val canUnlink = canWrite && !isReleased
+        val isShownInPane = showInPane && shownRawKey != null && GroupKeys.rawKey(agent.key) == shownRawKey
         item(key = "core-detail-agent-${agent.machineId}-${agent.sessionId}-$index") {
             JGroupItem(GroupPosition.of(index, ordered.size)) {
                 CoreTaskLinkedAgentRow(
                     agent = agent,
                     isReleased = isReleased,
                     showActiveTag = showStatusTags && !isReleased,
+                    isShownInPane = isShownInPane,
+                    showInPane = showInPane,
                     canUnlink = canUnlink,
                     busy = busy,
                     onOpen = { onOpenSession(agent.key) },
@@ -297,6 +303,8 @@ private fun CoreTaskLinkedAgentRow(
     agent: TodoAgent,
     isReleased: Boolean,
     showActiveTag: Boolean,
+    isShownInPane: Boolean,
+    showInPane: Boolean,
     canUnlink: Boolean,
     busy: Boolean,
     onOpen: () -> Unit,
@@ -312,7 +320,9 @@ private fun CoreTaskLinkedAgentRow(
 
     JRow(
         onClick = onOpen,
-        chevron = !canUnlink,
+        onClickLabel = if (showInPane) stringResource(R.string.agents_tasks_panes_agent_show_here) else null,
+        selected = isShownInPane,
+        chevron = !canUnlink && !showInPane,
         modifier = Modifier.testTag("core-detail-agent-row-${agent.machineId}-${agent.sessionId}"),
         trailing = if (canUnlink) ({
             JIconButton(
@@ -328,7 +338,11 @@ private fun CoreTaskLinkedAgentRow(
         JIcon(
             icon = PersonaIcons.agents,
             contentDescription = null,
-            tint = if (isReleased) palette.ink3 else palette.ink2,
+            tint = when {
+                isShownInPane -> palette.accent
+                isReleased -> palette.ink3
+                else -> palette.ink2
+            },
         )
         Spacer(Modifier.width(Tokens.Space.m))
         Column(
@@ -337,16 +351,23 @@ private fun CoreTaskLinkedAgentRow(
         ) {
             Text(
                 text = label,
-                style = PersonaTheme.type.body,
+                style = if (isShownInPane) PersonaTheme.type.bodyStrong else PersonaTheme.type.body,
                 color = if (isReleased) palette.ink2 else palette.ink,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (isReleased || showActiveTag) {
+            if (isShownInPane || isReleased || showActiveTag) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
                     verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
                 ) {
+                    if (isShownInPane) {
+                        JTag(
+                            text = stringResource(R.string.agents_tasks_panes_showing_here),
+                            status = Status.Working,
+                            modifier = Modifier.testTag("core-detail-agent-shown-${agent.machineId}-${agent.sessionId}"),
+                        )
+                    }
                     if (isReleased) {
                         JTag(text = stringResource(R.string.agents_tasks_kernel_agent_released_tag))
                     } else if (showActiveTag) {

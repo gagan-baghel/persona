@@ -3,5 +3,6 @@
   "edit_hint": "Click to mark it up before sending",
   "remove": "Remove {name}",
   "preparing": "Preparing {name}",
-  "cancel": "Cancel {name}"
+  "cancel": "Cancel {name}",
+  "split_into": "Split into {count}"
 }

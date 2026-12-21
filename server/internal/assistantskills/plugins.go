@@ -534,7 +534,9 @@ func installPlugins(dir, plugins string, mine []string) error {
 			continue
 		}
 		key := foldPathKey(n)
-		if wantNames[n] || key == viewsGuideKey || (!yieldsToExtension(n) && containsFolded(builtins, n)) {
+		// With no local command, installBuiltins cannot overwrite a revoked grant. Remove its stamped copy here.
+		restored := !builtinRules[n].missingCommand && !yieldsToExtension(n) && containsFolded(builtins, n)
+		if wantNames[n] || key == viewsGuideKey || restored {
 			continue
 		}
 		at := filepath.Join(dir, n)

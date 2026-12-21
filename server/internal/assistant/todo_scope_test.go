@@ -810,23 +810,17 @@ func TestTodoUntoldToAnExtensionIsRetryable(t *testing.T) {
 	})
 }
 
-// feedFailStore is a store whose read of the to-dos' history conversations fails while fail is set: a store-wide error.
-type feedFailStore struct {
-	*memStore
-	fail atomic.Bool
-}
-
-func (s *feedFailStore) FeedConversations(ctx context.Context, refs, kinds []string) (map[string][]string, error) {
-	if s.fail.Load() {
-		return nil, errors.New("the store is not answering")
-	}
-	return s.memStore.FeedConversations(ctx, refs, kinds)
-}
-
 // A store that cannot tell the to-dos' history answers an extension 503 on the list and on a to-do's routes, not a
 // list without them nor 404; a to-do its run's link tells of the space is 404 still, a device's list as before.
 func TestTodoStoreErrorToAnExtensionIs503(t *testing.T) {
-	st := &feedFailStore{memStore: &memStore{}}
+	var fail atomic.Bool // the store's read of the to-dos' history conversations fails while it is set: a store-wide error
+	st := &memOver{memStore: &memStore{}}
+	st.feedConversations = func(ctx context.Context, refs, kinds []string) (map[string][]string, error) {
+		if fail.Load() {
+			return nil, errors.New("the store is not answering")
+		}
+		return st.memStore.FeedConversations(ctx, refs, kinds)
+	}
 	e := newTodoEnv(t, st)
 	e.sessions("server", scopeListed()...)
 	plain := e.create("Renew the passport").ID
@@ -837,7 +831,7 @@ func TestTodoStoreErrorToAnExtensionIs503(t *testing.T) {
 		t.Fatalf("an extension's list while the store answers: %v partial %v", ids, partial)
 	}
 
-	st.fail.Store(true)
+	fail.Store(true)
 	if w := e.doAs(roleExtension, "GET", "/api/v1/todos", ""); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("an extension's list while the store cannot tell: %d %s", w.Code, w.Body)
 	}
@@ -855,7 +849,7 @@ func TestTodoStoreErrorToAnExtensionIs503(t *testing.T) {
 		t.Errorf("a device's list while the store cannot tell: %d %s", w.Code, w.Body)
 	}
 
-	st.fail.Store(false)
+	fail.Store(false)
 	if ids, partial, _ := extList(t, e); !ids[plain] || ids[hidden] || partial {
 		t.Errorf("an extension's list once the store answers again: %v partial %v", ids, partial)
 	}

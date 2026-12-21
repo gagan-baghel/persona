@@ -37,6 +37,7 @@ import org.robolectric.annotation.GraphicsMode
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.onNodeWithContentDescription
 import kotlinx.coroutines.flow.MutableStateFlow
+import persona.feature.agents.agentPlacement
 import persona.core.contracts.UIPlacementAccess
 import persona.core.contracts.UIPlacementEditorState
 import persona.core.contracts.UIPlacementSnapshot
@@ -347,7 +348,7 @@ class TasksKernelScreensTest {
         }
         rule.waitForIdle()
         rule.onNodeWithText("Ship Android Core Tasks UI").assertIsDisplayed()
-        rule.onNodeWithText("Waiting on Finish API migration").assertIsDisplayed()
+        rule.onNodeWithText("Blocked by Finish API migration").assertIsDisplayed()
         rule.onAllNodesWithText("task-raw-id-999", substring = true).assertCountEquals(0)
         rule.onNodeWithTag("core-tasks-add").assertIsDisplayed()
 
@@ -419,7 +420,11 @@ class TasksKernelScreensTest {
         list.performScrollToNode(hasText("Wait for QA sign-off"))
         rule.onNodeWithText("Wait for QA sign-off").assertIsDisplayed()
 
-        // Mark manual blocker done while it is scrolled into view.
+        // Mark manual blocker done while it is scrolled into view (and verify only manual_wait offers Mark as done).
+        rule.onNodeWithTag("core-detail-blocker-satisfy-gate-manual").assertIsDisplayed()
+        rule.onNodeWithText("Mark as done").assertIsDisplayed()
+        rule.onNodeWithTag("core-detail-blocker-satisfy-gate-task").assertDoesNotExist()
+        rule.onNodeWithTag("core-detail-blocker-satisfy-gate-pr").assertDoesNotExist()
         rule.onNodeWithTag("core-detail-blocker-satisfy-gate-manual").performClick()
         rule.waitForIdle()
         assertEquals(listOf("gate-manual"), api.satisfiedGates)
@@ -499,6 +504,37 @@ class TasksKernelScreensTest {
         rule.waitForIdle()
         assertEquals("main-session", openedSession)
         assertEquals(1, api.handoffInputs.size)
+    }
+
+    @Test
+    fun workspaceNeedsBothARouteAndAnExplicitPlacement() {
+        val api = FakeCoreTasksApi(emptyMap(), sampleCoreDetail(), sampleTimeline())
+        val controller = CoreTasksController(managerId, api)
+        var available by mutableStateOf(true)
+        var opened = 0
+        val placement = MutableStateFlow(UIPlacementEditorState())
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                CompositionLocalProvider(LocalUIPlacementState provides placement) {
+                    CoreTasksScreen(controller, CoreTasksAccess.ReadWrite, canSearchRemote = false,
+                        onOpenTask = {}, onBack = {}, onOpenTaskWorkspace = if (available) ({ opened++ }) else null)
+                }
+            }
+        }
+        rule.onNodeWithTag("core-tasks-open-workspace").assertDoesNotExist()
+        rule.onNodeWithTag("core-tasks-search").assertExists()
+        rule.runOnIdle { placement.value = agentPlacement(TaskWorkspace) }
+        rule.onNodeWithTag("core-tasks-open-workspace").performClick()
+        assertEquals(1, opened)
+        rule.runOnIdle { available = false }
+        rule.onNodeWithTag("core-tasks-open-workspace").assertDoesNotExist()
+        rule.runOnIdle {
+            available = true
+            placement.value = agentPlacement(TaskWorkspace, UIPlacementVisibility.More)
+        }
+        // Both visible choices share the single host row.
+        rule.onNodeWithTag("core-tasks-open-workspace").performClick()
+        assertEquals(2, opened)
     }
 
     @Test

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -5,21 +7,6 @@ import (
 	"strings"
 	"testing"
 )
-
-// A reason is noted once, in order, and no reason reads as no process having run.
-func TestRestartWhyWords(t *testing.T) {
-	var w restartWhy
-	if got := w.String(); got != "none running" {
-		t.Fatalf("no reason: %q", got)
-	}
-	w.when(false, "dead")
-	w.when(true, "categories")
-	w.add("tools")
-	w.add("categories")
-	if got := w.String(); got != "categories,tools" {
-		t.Fatalf("reasons: %q", got)
-	}
-}
 
 // A send that starts an existing conversation's process says why in the node log, and the send's preflight marks the
 // steps it ran, so a slow send names its step and a cold start its cause.

@@ -91,6 +91,8 @@ test('QuickCommandPalette respects workspace visibility and workbench/LiveView f
     'action:liveview_preview'
   ]);
 
+  assert.ok(!buildQuickCommandGroups('', [], {}).flatMap(group => group.entries)
+    .some(entry => entry.id === 'action:liveview_preview'));
   const hidden = buildQuickCommandGroups('', [], {
     inboxVisible: false,
     todosVisible: false,
@@ -231,13 +233,16 @@ test('QuickCommandSheet, FoldInspectorPanel, SessionTools, and Index wire stage-
   assert.match(index, /action:toggle_theme/);
   assert.match(index, /const saved = await this\.model\.setAppearance\(nextMode\);[\s\S]*if \(saved && this\.model\.appearance === nextMode\)[\s\S]*this\.environment\.dark = nextMode === 2;/);
   assert.match(index, /book_half_open[\s\S]*fold_posture_book/);
+  const indexHelpers = readFileSync(new URL('../entry/src/main/ets/pages/IndexRouteHelpers.ets', import.meta.url), 'utf8');
   assert.doesNotMatch(index, /interruptSessionFromWorkbench[\s\S]*this\.model\.demo \|\|/);
-  const interruptFn = index.slice(index.indexOf('  private async interruptSessionFromWorkbench('), index.indexOf('  private wide(): boolean'));
-  assert.match(interruptFn, /this\.workbenchInterruptKey === rowKey/);
+  const delegatorFn = index.slice(index.indexOf('  private async interruptSessionFromWorkbench('), index.indexOf('  private wide(): boolean'));
+  assert.match(delegatorFn, /runInterruptSessionFromWorkbench\([\s\S]*this\.workbenchInterruptKey/);
+  const interruptFn = indexHelpers.slice(indexHelpers.indexOf('export async function runInterruptSessionFromWorkbench('), indexHelpers.indexOf('export interface IndexXiaoYiRouteHost'));
+  assert.match(interruptFn, /getBusyKey\(\) === rowKey/);
   assert.match(interruptFn, /owner\.owns\(generation, scope\)/);
   assert.match(interruptFn, /owner\.operationBlocked\(path\)/);
   assert.match(interruptFn, /toastCenter\.error\(/);
-  assert.match(interruptFn, /finally \{[\s\S]*this\.workbenchInterruptKey = '';/);
+  assert.match(interruptFn, /finally \{[\s\S]*setBusyKey\(''\);/);
   assert.match(clientModel, /async stop\(admission\?: \(\) => boolean\): Promise<boolean>/);
   assert.match(clientModel, /async setAppearance\([^)]*\): Promise<boolean>/);
   assert.match(clientModel, /canInterruptSession\(row: ResourceRow\): boolean/);
@@ -323,4 +328,20 @@ test('All 4 locales include stage-2 strings with zero duplicate keys', () => {
       assert.ok(item && item.value.trim().length > 0, `${locale} key ${key} has empty value`);
     }
   }
+});
+
+test('the shell binds Live View to the preference and only the workbench toggle opens the floating pulse', () => {
+  const source = name => readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8');
+  const index = source('pages/Index');
+  assert.match(index, /showLiveView: this\.liveView\.enabled/);
+  assert.match(index, /if \(!this\.liveView\.enabled\) return;\s*this\.liveView\.publishSample/);
+  assert.match(index, /canFloatPulse: this\.canFloatPulseNow\(\)/);
+  assert.deepEqual(index.match(/this\.toggleFloatPulseWindow\(\)/g), ['this.toggleFloatPulseWindow()']);
+  assert.match(index, /onToggleFloatPulse: \(\) => \{ void this\.toggleFloatPulseWindow\(\)/);
+  assert.match(source('components/FoldInspectorPanel'), /if \(this\.canFloatPulse && !this\.isCompactPane\)[\s\S]*?\.onClick\([\s\S]*?this\.onToggleFloatPulse\(\)/);
+  const tools = source('components/SessionTools');
+  assert.doesNotMatch(tools, /\b(?:openFloatPulse|toggleFloatPulse|openSubWindow|publishSample|startLiveView|setShortcutVisibleForSelf)\(/);
+  assert.match(tools, /secondaryActions\(this\.browserPlacement, position, items\)/);
+  assert.match(tools, /secondaryActions\(this\.workspacePlacement, position, items\)/);
+  assert.match(tools, /this\.previewPlacement\.visibility\.get\('core\/files\.preview-port'\)/);
 });

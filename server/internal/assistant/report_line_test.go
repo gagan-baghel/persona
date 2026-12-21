@@ -7,13 +7,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/reportline"
+	"github.com/nwverse/persona/server/internal/assistant/reportline/reportlinetest"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -54,7 +55,8 @@ func progressOf(t *testing.T, s *Service, id string) TaskProgress {
 func TestReportLineIsWritten(t *testing.T) {
 	s, f := newQuietService(t)
 	f.reportLine = "「迁移脚本跑完，在补测试。」\n多余的一行"
-	todo := reportingTask(t, s)
+	todo, clk := reportingTask(t, s), reportlinetest.New(time.Now())
+	s.supervise.reportLines.SetClock(clk)
 	long := "Ran the **migration** script on staging:\n\n- 41 tables moved\n- `orders` needs a backfill\n\n" +
 		strings.Repeat("Details of the run. ", 12) + "TAIL-MARKER"
 	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": long, "step": 2, "steps": 4})
@@ -87,38 +89,18 @@ func TestReportLineIsWritten(t *testing.T) {
 	f.reportLine = "Waiting on the backfill"
 	f.mu.Unlock()
 	reportAs(t, s, `{"kind":"blocked","text":"Blocked: the backfill needs a maintenance window."}`)
+	// Inside the first line's minute: the report shows at once, its line waits for the minute to end.
+	if p := progressOf(t, s, todo.ID); p.Text != "Blocked: the backfill needs a maintenance window." || p.Line != "" {
+		t.Fatalf("waiting line: %+v", p)
+	}
+	clk.Advance(time.Minute)
 	s.supervise.lines.Wait()
 	if p := progressOf(t, s, todo.ID); p.Detail != "" || p.Text != "Blocked: the backfill needs a maintenance window." || p.Line != "Waiting on the backfill" {
 		t.Fatalf("short report: %+v", p)
 	}
-}
-
-// The line is in the user's language: Chinese without saying so, another language by name, with its own length.
-func TestReportLineLanguageFollowsLocale(t *testing.T) {
-	for _, tc := range []struct {
-		locale, has, hasNot string
-	}{
-		{"zh-Hans", "不超过 30 个字，只写一句", "个字符"},
-		{"en", "Write in English, at most 60 characters", "不超过 30"},
-	} {
-		t.Run(tc.locale, func(t *testing.T) {
-			s, f := newQuietService(t)
-			f.mu.Lock()
-			f.hello.Locale = tc.locale
-			f.reportLine = "x"
-			f.mu.Unlock()
-			reportingTask(t, s)
-			reportAs(t, s, `{"kind":"progress","text":"在跑迁移"}`)
-			s.supervise.lines.Wait()
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if len(f.reportLineAsked) != 1 {
-				t.Fatalf("%d calls", len(f.reportLineAsked))
-			}
-			if sys := f.reportLineAsked[0].System; !strings.Contains(sys, tc.has) || strings.Contains(sys, tc.hasNot) {
-				t.Fatalf("system for %s:\n%s", tc.locale, sys)
-			}
-		})
+	reportAs(t, s, `{"kind":"done","text":"Done."}`) // its line waits for the minute: draining the service drops it
+	if !s.drainInflight(time.Minute) || clk.Pending() != 0 {
+		t.Fatalf("a line still waits after the drain: %d", clk.Pending())
 	}
 }
 
@@ -182,22 +164,16 @@ func TestReportLineStaleDropped(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": line}}})
 	}))
 	defer srv.Close()
-	key := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	f.mu.Lock()
-	f.hello.Models.AI = ai.Config{BaseURL: srv.URL, APIKeyFile: key, Model: "fake"}
+	f.hello.Models.AI = ai.Config{BaseURL: srv.URL, APIKey: "fixture-key", Model: "fake"}
 	f.mu.Unlock()
-	todo := reportingTask(t, s)
+	todo, clk := reportingTask(t, s), reportlinetest.New(time.Now())
+	s.supervise.reportLines.SetClock(clk)
 
 	reportAs(t, s, `{"kind":"progress","text":"first report: copying tables"}`)
-	select {
-	case <-arrived:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the model was not asked")
-	}
+	<-arrived // the model is asked for the first report's line
 	reportAs(t, s, `{"kind":"progress","text":"second report: tables copied, checking counts"}`)
+	clk.Advance(time.Minute) // the second report's line is written when the first one's minute ends
 	waitFor(t, "the newer line", func() bool { return progressOf(t, s, todo.ID).Line == "newer line" })
 	close(release)
 	s.supervise.lines.Wait()
@@ -206,17 +182,39 @@ func TestReportLineStaleDropped(t *testing.T) {
 	}
 }
 
-func TestCleanReportLine(t *testing.T) {
-	for in, want := range map[string]string{
-		"迁移完成，在补测试。":                 "迁移完成，在补测试",
-		"\n  \"Tables copied.\"  \n": "Tables copied",
-		"**Waiting on CI**":          "Waiting on CI",
-		"「」":                         "",
-		strings.Repeat("长", 70):      strings.Repeat("长", 60) + "…",
-	} {
-		if got := cleanReportLine(in, 30); got != want {
-			t.Errorf("cleanReportLine(%q) = %q, want %q", in, got, want)
-		}
+// reportLinesHang holds a read of the report lines setting until it is given up.
+type reportLinesHang struct {
+	db      *db.DB
+	reading chan struct{}
+}
+
+func (h reportLinesHang) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == reportline.Key {
+		h.reading <- struct{}{}
+		<-ctx.Done()
+	}
+	return h.db.Setting(ctx, key, out)
+}
+
+// A database that does not answer holds report_to_supervisor only until the setting's read is given up (its timeout,
+// on the lines' clock): the report is kept and its line written under the defaults, in the user's language.
+func TestAHungSettingReadHoldsAReportNoLonger(t *testing.T) {
+	pg := taskRecoveryDatabase(t)
+	hang := reportLinesHang{db: pg, reading: make(chan struct{})}
+	s, f := newQuietServiceOn(t, overrideDB(pg, hang))
+	f.mu.Lock()
+	f.hello.Locale, f.reportLine = "en", "Copying tables"
+	f.mu.Unlock()
+	todo, clk := reportingTask(t, s), reportlinetest.New(time.Now())
+	s.supervise.reportLines.SetClock(clk)
+	go func() { <-hang.reading; clk.Advance(reportline.SettingTimeout) }()
+	reportAs(t, s, `{"kind":"progress","text":"Copying the tables"}`)
+	s.supervise.lines.Wait()
+	f.mu.Lock()
+	asked := append([]modelCall(nil), f.reportLineAsked...)
+	f.mu.Unlock()
+	if p := progressOf(t, s, todo.ID); p.Line != "Copying tables" || len(asked) != 1 || !strings.Contains(asked[0].System, "Write in English, at most 60 characters") {
+		t.Fatalf("progress %+v, asked %+v", p, asked)
 	}
 }
 

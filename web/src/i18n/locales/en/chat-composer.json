@@ -45,5 +45,13 @@
   "expand_composer": "Write a message…",
   "link_text_added": "Appended link text to your draft",
   "link_text_too_long": "Link text exceeds {max} characters; nothing inserted",
-  "saved_prompts_bar": "Saved prompt shortcuts"
+  "saved_prompts_bar": "Saved prompt shortcuts",
+  "follow_up_queue_short": "Queue",
+  "follow_up_steer_short": "Steer",
+  "follow_up_queue_tip": "Queue while replying · Click to steer (Cmd/Ctrl+Enter once)",
+  "follow_up_steer_tip": "Steer while replying · Click to queue (Cmd/Ctrl+Enter once)",
+  "follow_up_toggle_failed": "Could not update follow-up mode: {error}",
+  "follow_up_toggle_unconfirmed": "Server did not confirm the change.",
+  "long_image_split": "(Long image split into {count} parts, in order)",
+  "long_image_partial": "(Long image split into {total} parts, in order; only the first {count} are attached)"
 }

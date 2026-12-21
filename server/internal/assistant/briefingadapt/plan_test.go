@@ -39,6 +39,12 @@ func TestOnlyBoundedSignalsLeaveTheHost(test *testing.T) {
 	facts := &modapi.BriefSnapshot{At: time.Now(), Web: "private", Captures: []string{"private"},
 		Waiting: make([]modapi.BriefBoardRow, 5000), SourceSync: []string{"private"}}
 	facts.Waiting[0] = modapi.BriefBoardRow{ID: "private", Summary: "private", Link: "private"}
+	facts.Progress = []modapi.BriefTaskProgress{{ID: "private", Stage: "private"}}
+	facts.InboxDue = []modapi.BriefFollow{{Who: "private", Next: "private"}}
+	facts.Day = &modapi.BriefDay{
+		Parts: []modapi.BriefDayPart{{Summary: "private"}}, Gaps: []modapi.BriefDayGap{{Reason: "private"}},
+		Timeline: []modapi.BriefDayEntry{{Title: "private"}}, Actions: []modapi.BriefDayAction{{What: "private"}},
+	}
 	var call Call = func(ctx context.Context, raw json.RawMessage, result any) error {
 		if len(raw) > 4096 || bytes.Contains(raw, []byte("private")) {
 			test.Fatal("the projection included private text or grew with the number of rows")

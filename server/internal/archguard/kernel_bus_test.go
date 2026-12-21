@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -508,8 +509,19 @@ type sourcePackage struct {
 	consts map[string]string
 }
 
+func slashRelPath(p string) string {
+	return path.Clean(strings.ReplaceAll(p, "\\", "/"))
+}
+
 func newSourceTree(planted map[string]string) *sourceTree {
-	return &sourceTree{planted: planted, fset: sourceFset, pkgs: map[string]*sourcePackage{}}
+	var normalized map[string]string
+	if len(planted) > 0 {
+		normalized = make(map[string]string, len(planted))
+		for k, v := range planted {
+			normalized[slashRelPath(k)] = v
+		}
+	}
+	return &sourceTree{planted: normalized, fset: sourceFset, pkgs: map[string]*sourcePackage{}}
 }
 
 // sourceFset and sourceFiles are the files sourceTree parsed from disk, shared by every tree.
@@ -521,24 +533,26 @@ var (
 
 // pkg is the package in dir, a path under server/.
 func (s *sourceTree) pkg(dir string) (*sourcePackage, error) {
+	dir = slashRelPath(dir)
 	if p, ok := s.pkgs[dir]; ok {
 		return p, nil
 	}
-	paths, err := filepath.Glob(filepath.Join(serverDir, dir, "*.go"))
+	paths, err := filepath.Glob(filepath.Join(serverDir, filepath.FromSlash(dir), "*.go"))
 	if err != nil {
 		return nil, err
 	}
 	var rels []string
-	for _, path := range paths {
-		if !strings.HasSuffix(path, "_test.go") {
-			rels = append(rels, dir+"/"+filepath.Base(path))
+	for _, file := range paths {
+		if !strings.HasSuffix(file, "_test.go") {
+			rels = append(rels, dir+"/"+filepath.Base(file))
 		}
 	}
 	for rel := range s.planted {
-		if filepath.Dir(rel) == dir && !slices.Contains(rels, rel) {
+		if path.Dir(rel) == dir && !slices.Contains(rels, rel) {
 			rels = append(rels, rel)
 		}
 	}
+	slices.Sort(rels)
 	if len(rels) == 0 {
 		return nil, fmt.Errorf("no Go files in %s", dir)
 	}
@@ -574,15 +588,16 @@ func (s *sourceTree) pkg(dir string) (*sourcePackage, error) {
 }
 
 func (s *sourceTree) parse(rel string) (*ast.File, error) {
+	diskPath := filepath.Join(serverDir, filepath.FromSlash(rel))
 	if src, ok := s.planted[rel]; ok {
-		return parser.ParseFile(s.fset, filepath.Join(serverDir, rel), src, parser.SkipObjectResolution)
+		return parser.ParseFile(s.fset, diskPath, src, parser.SkipObjectResolution)
 	}
 	sourceMu.Lock()
 	defer sourceMu.Unlock()
 	if f, ok := sourceFiles[rel]; ok {
 		return f, nil
 	}
-	f, err := parser.ParseFile(s.fset, filepath.Join(serverDir, rel), nil, parser.SkipObjectResolution)
+	f, err := parser.ParseFile(s.fset, diskPath, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
@@ -657,4 +672,64 @@ func importLocalName(imp *ast.ImportSpec, path string) string {
 		return imp.Name.Name
 	}
 	return path[strings.LastIndex(path, "/")+1:]
+}
+
+func TestSourceTreePlantedUsesSlashPaths(t *testing.T) {
+	tree := newSourceTree(map[string]string{
+		"internal/extmgr/planted_only/extra.go":      "package planted_only\nconst Marker = \"slash-ok\"\n",
+		`internal\extmgr\planted_win\extra.go`:       "package planted_win\nconst Marker = \"win-ok\"\n",
+		"internal/assistantwire/planted_slash_ok.go": "package assistantwire\nconst PlantedSlashSentinel = \"wire-ok\"\n",
+	})
+	for _, tc := range []struct {
+		dir       string
+		constName string
+		wantConst string
+		wantFile  string
+	}{
+		{"internal/extmgr/planted_only", "Marker", "slash-ok", "internal/extmgr/planted_only/extra.go"},
+		{"internal/extmgr/planted_win", "Marker", "win-ok", "internal/extmgr/planted_win/extra.go"},
+		{`internal\extmgr\planted_win`, "Marker", "win-ok", "internal/extmgr/planted_win/extra.go"},
+		{"internal/assistantwire", "PlantedSlashSentinel", "wire-ok", "internal/assistantwire/planted_slash_ok.go"},
+	} {
+		pkg, err := tree.pkg(tc.dir)
+		if err != nil {
+			t.Fatalf("pkg(%q): %v", tc.dir, err)
+		}
+		if got := pkg.consts[tc.constName]; got != tc.wantConst {
+			t.Fatalf("pkg(%q) const %s = %q, want %q", tc.dir, tc.constName, got, tc.wantConst)
+		}
+		var sawFile bool
+		for _, f := range pkg.files {
+			if serverPath(tree.fset.Position(f.Pos()).Filename) == tc.wantFile {
+				sawFile = true
+				break
+			}
+		}
+		if !sawFile {
+			t.Fatalf("pkg(%q) missing parsed file %q", tc.dir, tc.wantFile)
+		}
+	}
+
+	// On Windows filepath.Dir on a slash-separated planted key returns backslashes
+	// and never matches a slash dir (#33156). Pin that (*sourceTree).pkg never calls filepath.Dir.
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(serverDir, "internal", "archguard", "kernel_bus_test.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "pkg" || fn.Recv == nil || len(fn.Recv.List) == 0 {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "filepath" && sel.Sel.Name == "Dir" {
+				t.Errorf("(*sourceTree).pkg calls filepath.Dir; use slash path.Dir for module-relative planted keys (#33156)")
+			}
+			return true
+		})
+	}
 }

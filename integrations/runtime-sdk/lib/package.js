@@ -167,7 +167,8 @@ const RECENT_VERSIONS = 3
 export function currentHash(store) {
   try {
     const target = readlinkSync(join(store, 'current'))
-    return HASH_DIR.test(target) ? target : ''
+    const name = process.platform === 'win32' ? basename(target) : target
+    return HASH_DIR.test(name) ? name : ''
   } catch {
     return ''
   }
@@ -380,12 +381,24 @@ export function installCurrent(store, hash, files, { keep = [] } = {}) {
     const before = currentHash(store)
     if (before !== hash) {
       check()
-      const tmp = join(store, `.current.${randomBytes(4).toString('hex')}.tmp`)
+      const cur = join(store, 'current')
+      const tag = randomBytes(4).toString('hex')
+      const tmp = join(store, `.current.${tag}.tmp`)
+      let old
       try {
-        symlinkSync(hash, tmp)
-        renameSync(tmp, join(store, 'current'))
+        if (process.platform === 'win32') symlinkSync(join(store, hash), tmp, 'junction')
+        else symlinkSync(hash, tmp)
+        try {
+          renameSync(tmp, cur)
+        } catch (err) {
+          if (process.platform !== 'win32') throw err
+          old = join(store, `.current.old.${tag}.tmp`)
+          try { renameSync(cur, old) } catch { old = ''; throw err }
+          try { renameSync(tmp, cur) } catch (swapErr) { try { renameSync(old, cur); old = '' } catch {} throw swapErr }
+        }
       } finally {
-        rmSync(tmp, { force: true })
+        rmSync(tmp, { recursive: true, force: true })
+        if (old) rmSync(old, { recursive: true, force: true })
       }
     }
     const entries = readdirSync(store)

@@ -4,7 +4,7 @@ import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 import { collaborationAgentName, markId } from "../../lib/agent-kind";
-import { roleMention } from "../../lib/collaboration-roles";
+import { roleMention } from "../../lib/collaboration-role-reads";
 import type { StatusMarkState } from "../../lib/types";
 import { replyModelName } from "../../lib/model-change";
 import { t } from "../../i18n";

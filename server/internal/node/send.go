@@ -8,11 +8,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 type a2aIdleKey struct{}
@@ -117,7 +120,7 @@ func (n *Node) a2aSessionReadyFor(ctx context.Context, id string, wake, refresh 
 
 func (n *Node) isLiveHeadlessClaudeAssistant(id string) bool {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	return p != nil && p.alive() && p.agent == "claude"
 }
@@ -174,8 +177,8 @@ func (n *Node) paneFor(ctx context.Context, id string) (string, error) {
 	}
 	// A botmux session parked for too long to be listed is still botmux's: a reply goes to botmux, which resumes it,
 	// not to a claude --resume of ours.
-	if h, ok := n.hosts.Get(host.Botmux).(*botmuxHost); ok {
-		if _, a, err := h.row(ctx, id); err == nil {
+	if h := n.botmuxHost(); h != nil {
+		if a, err := h.Agent(ctx, host.PaneRef{Kind: host.Botmux, ID: id}); err == nil && a != nil {
 			return a.PaneID, nil
 		}
 	}
@@ -192,8 +195,9 @@ func (n *Node) send(ctx context.Context, id, text string, images []proto.Image, 
 	if err := n.waitCheckpoint(ctx, id); err != nil {
 		return err
 	}
+	telemetry.NodeSendOf(ctx).Mark("checkpoint_waited", true)
 	if exitCommand(text) {
-		release := n.recovery.lock(id)
+		release := n.execution().Recovery().Take(id)
 		defer release()
 	}
 	// Two sends at once (quick taps, two phones) would both find the box empty and type into each other, or the second
@@ -203,6 +207,7 @@ func (n *Node) send(ctx context.Context, id, text string, images []proto.Image, 
 		return err
 	}
 	defer unlock()
+	telemetry.NodeSendOf(ctx).Mark("typing_locked", true)
 	return n.namedSendRefusal(ctx, id, n.sendLocked(ctx, id, text, images, opts))
 }
 
@@ -239,18 +244,21 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		}
 		opts.ApplySwitch = true
 	}
-	if route, ok := sessionRouteFrom(ctx); ok && route.Kind == proto.SessionRouteAppServer {
-		return n.sendCodex(ctx, id, text, images)
+	sendCodex := func() error {
+		return telemetry.NodeSendOf(ctx).Via("codex_app").Handed(n.sendCodexInput(ctx, id, text, images, codexInputOptions{steer: opts.Steer}))
 	}
-	if handled, err := n.sendCreatedCodexApp(ctx, id, text, images); handled {
-		return err
+	if route, ok := sessionRouteFrom(ctx); ok && route.Kind == proto.SessionRouteAppServer {
+		return sendCodex()
+	}
+	if handled, err := n.sendCreatedCodexApp(ctx, id, text, images, opts.Steer); handled {
+		return telemetry.NodeSendOf(ctx).Via("codex_app").Handed(err)
 	}
 	if route, ok := sessionRouteFrom(ctx); !ok || route.Kind != proto.SessionRouteTerminal {
 		if n.externalCodex(id) {
 			if n.codexResumable(ctx, id) { // nothing runs it: a stopped agent takes no messages (stopped.go, #4754)
 				return n.stoppedRefusal(id)
 			}
-			return n.sendCodex(ctx, id, text, images)
+			return sendCodex()
 		}
 	}
 	selected, err := n.sessionSelectedSkills(ctx, id, text)
@@ -265,8 +273,13 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		// resumed. One outside Persona's panes (the desktop app, another terminal) uses its peer inbox, or a
 		// refusal saying why not; never a second claude on the same transcript (claudebg.go).
 		if _, driven := n.drivenClaudePane(id); !driven {
+			if opts.Steer {
+				if err := n.steerOutside(ctx, id); err != nil {
+					return err
+				}
+			}
 			if handled, err := n.sendOutside(ctx, id, text, images); handled {
-				return err
+				return telemetry.NodeSendOf(ctx).Via("outside").Handed(err)
 			}
 		}
 	}
@@ -299,13 +312,13 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			// a Codex's app-server would take the message. While the agent is busy the message goes to it as always and
 			// the switch waits; a failed switch is dropped with nothing typed.
 			if handled, err := n.applyEngineSwitch(ctx, id, pane, kind, *ps, text, images, opts); handled {
-				return err
+				return telemetry.NodeSendOf(ctx).Via("terminal").Handed(err)
 			}
 		}
 		if kind == "codex" {
 			// On the default terminal route a modern Codex still runs its thread on the shared
-			// app-server daemon (codex_daemon.go). While a turn is active, queue the follow-up
-			// through thread/queue/add so session.send answers {queued:true} at once and the
+			// app-server daemon (codex_daemon.go). While a turn is active, steer there or
+			// use thread/queue/add so session.send answers {queued:true} at once and the
 			// projected queue renders the row + Send now; typing it into the TUI would block the
 			// echo until turn end (#21867 real-UI acceptance). An idle session keeps the terminal
 			// path below, and a route whose pane lease is gone stays route_unavailable (#18551).
@@ -314,19 +327,21 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 				return derr
 			}
 			if useQueue {
-				return n.sendCodexQueuedAppServer(ctx, id, text, images)
+				return sendCodex()
 			}
 		}
 		if route, ok := sessionRouteFrom(ctx); (!ok || route.Kind != proto.SessionRouteTerminal) && kind == "codex" && n.codexJoined(id) {
 			// On its app-server (codex_daemon.go): a turn or a steer, nothing typed — a draft in its box stays as it is.
-			return n.sendCodex(ctx, id, text, images)
+			return sendCodex()
 		}
 		if kind == "claude" && ps != nil && ps.Agent == "" {
 			n.leaveLimitQuestion(ctx, id, pane) // the switch moves it off its usage limit: Claude Code's question about it goes
 		}
-		if kind == "claude" && host.ParsePane(pane).Kind == host.Tmux && ownerDeliveryOf(ctx) != nil {
-			// An outside Claude's unseen dialog must never take the owner's go-ahead: unlike an ordinary pane's legacy
-			// best-effort read, this route may type only after a successful screen read (#5965).
+		if h, _ := n.hosts.Pane(pane); h != nil && !drivesScreen(h) {
+			opts.Steer = false // botmux queues it as a turn of its own: no Escape to press, no screen to read (#36072)
+		}
+		if opts.Steer || (kind == "claude" && host.ParsePane(pane).Kind == host.Tmux && ownerDeliveryOf(ctx) != nil) {
+			// Never press Escape or send an outside owner's go-ahead into an unseen dialog (#5965).
 			opts.readBox = true
 		}
 		if err := n.checkPaneFor(ctx, pane, kind, opts); err != nil {
@@ -334,6 +349,11 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 				n.dropSwitchNow(id, err) // a draft or a dialog: nothing typed, and no switch left waiting for the user
 			}
 			return err
+		}
+		if opts.Steer {
+			if err := n.steerPane(ctx, id, pane, kind); err != nil {
+				return err
+			}
 		}
 		switched := false
 		if kind == "claude" && ps != nil && ps.Agent == "" { // one to the other engine waits, above
@@ -362,12 +382,12 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		}
 		// A transcript a session of the desktop app went on from: the message goes on in that session (#14394).
 		if cur := n.desktopWentOn(ctx, id); cur != "" {
-			return n.sendWentOn(ctx, id, cur, text, images, opts)
+			return telemetry.NodeSendOf(ctx).Via("desktop_app").Handed(n.sendWentOn(ctx, id, cur, text, images, opts))
 		}
 		// A session of the desktop app's sidebar that nothing runs: the app opens it, and the message goes to its inbox,
 		// not to a claude --resume of ours (claudedesktop_open.go).
 		if handled, err := n.sendThroughDesktopApp(ctx, id, text, images); handled {
-			return err
+			return telemetry.NodeSendOf(ctx).Via("desktop_app").Handed(err)
 		}
 		ctx, err = n.forkTerminal(ctx, id)
 		if err != nil {
@@ -375,7 +395,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		}
 		// A session continuing in a runtime is taken over there (runtimecontrol.go).
 		if _, ok := engineRuntimes[n.startKind(ctx)]; ok {
-			return n.continueInRuntime(ctx, id, text, images, opts.ClientMsgID)
+			return telemetry.NodeSendOf(ctx).Via("runtime").Handed(n.continueInRuntime(ctx, id, text, images, opts.ClientMsgID))
 		}
 		if r := n.notRunningRefusal(ctx, id); r != nil {
 			return r
@@ -405,6 +425,16 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		// start returns early when Claude comes up blocked (a dialog of its own): the text would answer it.
 		if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
 			return err
+		}
+	}
+	// A first send after reconnect must see the recorded pick. A busy Claude
+	// still gets the message through its own input queue.
+	if n.modelQueuePane(id, pane, kind) && n.state.loaded(ctx) == nil {
+		if modelErr := n.applyQueuedModelLocked(ctx, id); modelErr != nil {
+			// A command whose delivery was uncertain may still be in the box.
+			if err := n.checkPaneFor(ctx, pane, kind, sendOpts{readBox: true}); err != nil {
+				return err
+			}
 		}
 	}
 	if kind == "claude" {
@@ -460,6 +490,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 	if current, ok := n.agent(id); ok {
 		wasWorking = current.AgentStatus == proto.StatusWorking
 	}
+	telemetry.NodeSendOf(ctx).Via("terminal").Mark("preflight_done", true)
 	typedAt := time.Now()
 	if kind == "codex" && codexWaitsForPaste() && host.ParsePane(pane).Kind != host.Botmux {
 		// On Windows the paste reaches Codex as key presses and a timed Enter can land among them: Enter only once the
@@ -467,9 +498,17 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		err = n.codexPasteSubmit(ctx, pane, text)
 	} else {
 		err = n.prompt(ctx, pane, text)
+		if hostSaysBlocked(err) && kind == "claude" {
+			// The host's blocked can lag a screen that shows no dialog (effort_picker.go). A dialog seen meanwhile is
+			// refused as that dialog: nothing typed.
+			if err = n.promptPastStaleBlock(ctx, pane, text, err); rpcCode(err) == screen.DialogOpen {
+				log.Printf("send %s: the host refused it, nothing typed: %v", id, err)
+				return err
+			}
+		}
 		if errors.Is(err, host.ErrAgentBlocked) && (kind == "codex" || kind == traexAgent) {
 			// herdr refuses to prompt a Codex with an async question open; its box (checked above) takes the message.
-			err = n.codexType(ctx, pane, text, func(draft string) bool { return stillPrompted(draft, text) || codexPasted(draft, text) })
+			err = n.codexType(ctx, pane, text, func(draft, pasted string) bool { return stillPrompted(draft, pasted) || codexPasted(draft, pasted) })
 		}
 	}
 	if errors.Is(err, errTerminalFinished) {
@@ -485,18 +524,18 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 				return err
 			}
 		}
-		n.typing.typed(pane, text)
+		n.execution().Input().Typed(pane, text)
+		// a Claude's send runs on to the look at the transcript below (#36087)
+		telemetry.NodeSendOf(ctx).Wrote(kind == "claude")
 		n.lostFirst.clear(id) // the message the start could not deliver went in now, or another one
 		if kind == "claude" {
 			confirmed, err := n.afterPrompt(ctx, id, pane, text, typedAt, watch) // sendsafe_submit.go
-			if err == nil && confirmed && wasWorking && strings.TrimSpace(text) != "" && len(images) == 0 && host.ParsePane(pane).Kind != host.Botmux {
-				if sendErr := n.sendQueuedNowAt(ctx, id, text); sendErr != nil {
-					if maybeDelivered(sendErr) {
-						return uncertain(sendErr)
-					}
-					if rpcCode(sendErr) != "nothing_queued" {
-						markSendQueued(ctx)
-					}
+			if err == nil && confirmed && wasWorking {
+				// A queue receipt belongs to this follow-up. Only the explicit
+				// queue action may press the CLI's send-now keys.
+				path := n.transcriptPath(id)
+				if st, err := os.Stat(path); err == nil && slices.Contains(n.metaNow(path, st).queue, text) {
+					markSendQueued(ctx)
 				}
 			}
 			if owner := ownerDeliveryOf(ctx); owner != nil && host.ParsePane(pane).Kind == host.Tmux {
@@ -510,6 +549,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			if handoff != nil && err == nil {
 				n.dropHandoff(id, handoff) // in with this message (not when that is not known: promptedSince tells then)
 			}
+			telemetry.NodeSendOf(ctx).Confirmed(confirmed, err)
 			return err
 		}
 	}
@@ -523,7 +563,7 @@ func (n *Node) refreshFinishedHerdrPane(pane string) {
 		n.panesChanged()
 		n.notifySessionsSoon()
 		if n.events != nil {
-			n.events.poke(false)
+			n.events.Poke(false)
 		}
 	}
 }

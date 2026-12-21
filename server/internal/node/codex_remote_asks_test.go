@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -397,7 +399,7 @@ func TestCodexRemotePlanDismissedOnComputerActivity(t *testing.T) {
 				params["item"] = map[string]any{"type": "userMessage", "id": "computer-input"}
 			}
 			codexRemoteAskEvent(c, method, params)
-			waitFor(t, "plan card withdrawn", func() bool { return !n.activeAsks.active(id) })
+			waitFor(t, "plan card withdrawn", func() bool { return !n.activeAsks.Active(id) })
 			c.mu.Lock()
 			plan := c.threads[remoteRaw].plan
 			c.mu.Unlock()
@@ -570,7 +572,7 @@ func TestCodexRemotePlanExitOmitsReasoningEffortForNoEffortModel(t *testing.T) {
 	if err := c.refresh(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := n.setModelAndModes(t.Context(), id, "no-effort-model", "", "", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(t.Context(), id, "no-effort-model", "", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	yes := true

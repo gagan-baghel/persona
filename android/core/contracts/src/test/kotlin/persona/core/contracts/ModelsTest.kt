@@ -233,6 +233,36 @@ class ModelsTest {
         assertEquals("pi", unknownAgentName("pi", null, "my-pi"))
     }
 
+    // #33387 review P2: a Paseo row's provider identity (custom label or launcher id) must beat the descriptor's
+    // global display name; the descriptor brand is only the fallback when no provider is named.
+    @Test fun paseoProviderLabelBeatsDescriptorDisplayName() {
+        val grokDescriptor = DriverDescriptorWire(
+            family = DriverFamily.Unknown("grok"),
+            runtimeId = "paseo",
+            displayName = "Paseo Brand",
+        )
+        fun label(agentLabel: String?, launcher: String?, driver: DriverDescriptorWire? = grokDescriptor) =
+            Session(
+                machineId = "m1", sessionId = "p1", agent = PaseoAgent,
+                agentLabelHint = agentLabel, launcher = launcher, driver = driver,
+            ).agentLabel
+
+        assertEquals("My Grok", label("My Grok", "grok"))
+        // The engine-ish label is still filtered in favor of the launcher id.
+        assertEquals("grok", label("Paseo", "grok"))
+        assertEquals("grok", label(null, "grok"))
+        // A TRAE provider keeps its own display name rather than the descriptor brand.
+        val trae = DriverDescriptorWire(family = DriverFamily.Traex, displayName = "TRAE Brand")
+        assertEquals("TRAE CLI", label("TRAEX", "traex", trae))
+
+        // With no provider identity, the descriptor brand may name the row.
+        assertEquals("Paseo Brand", label(null, null))
+        // The engine-only label is still the legacy answer when no descriptor brand exists.
+        assertEquals("Paseo", label("Paseo", null, driver = null))
+        // A blank descriptor display name falls back to the engine id.
+        assertEquals("paseo", label(null, null, grokDescriptor.copy(displayName = " ")))
+    }
+
     @Test fun aPaseoCardNamesItsProviderOrSaysOnlyWhatItWants() {
         // A node that labels the card with the row's label (#8142): the provider's name.
         val named = JsonCodec.decodeFromString<Interaction>("""{"id":"p","kind":"question","agent":"paseo","agent_label":"Grok"}""")

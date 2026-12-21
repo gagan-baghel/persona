@@ -10,6 +10,21 @@ export const MIN_HUB_PROTOCOL = 1;
 export const CLIENT_PROTOCOL_HEADER = "X-Persona-Client-Protocol";
 export const MIN_HUB_PROTOCOL_HEADER = "X-Persona-Min-Hub-Protocol";
 export const CLIENT_HEADERS = ["X-Persona-Client", "X-Jarvis-Client"] as const;
+
+export const CLIENT_HTTP_HEADERS = {
+  [CLIENT_HEADERS[0]]: `${CLIENT_PLATFORM}/${CLIENT_VERSION}`,
+  [CLIENT_HEADERS[1]]: `${CLIENT_PLATFORM}/${CLIENT_VERSION}`,
+  [CLIENT_PROTOCOL_HEADER]: String(CLIENT_PROTOCOL),
+  [MIN_HUB_PROTOCOL_HEADER]: String(MIN_HUB_PROTOCOL),
+};
+
+export function setClientHeaders(target: Headers | XMLHttpRequest) {
+  for (const [name, value] of Object.entries(CLIENT_HTTP_HEADERS)) {
+    if ("setRequestHeader" in target) target.setRequestHeader(name, value);
+    else target.set(name, value);
+  }
+}
+
 export const UI_PLACEMENTS_FEATURE = "ui_placements_v1";
 
 /** Capabilities declared on requests and in client_hello. The hub pushes roster updates to `managers` clients,

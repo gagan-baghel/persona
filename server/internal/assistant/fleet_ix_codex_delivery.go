@@ -37,7 +37,8 @@ func (p *pending) interruptAuthorized() bool {
 }
 
 func (p *pending) displayInteraction() proto.Interaction {
-	return codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested)
+	canSkip := p.codex && p.nativeCanSkip || !p.codex && p.ix.CanCancel
+	return codexq.DisplayInteraction(p.ix, p.answerDelivery, p.nativeTerminalOnly, p.nativeSourceUnknown, p.answerWaitReason, p.answerInterruptRequested, canSkip)
 }
 
 // codexCard is the manager's side of answering one Codex card (codexq.DeliveryHooks, codexq.LocalHooks): the card's
@@ -117,6 +118,33 @@ func (s *Service) showCodexAnswer(p *pending) {
 
 func (s *Service) recordCodexEndLocked(ix proto.Interaction, at time.Time) {
 	s.fleet.codexAnswered, s.fleet.codexEnded = codexq.RecordMapEnd(s.fleet.codexAnswered, s.fleet.codexEnded, ix, at)
+}
+
+// skipNativeCodexQuestionLocked retires the card on Persona. An async question is a message that Codex already
+// acknowledged, and its reply transports accept only actual user input. Serialize the durable write with rollout
+// reconciliation, so a scan cannot republish the same call while the owner is skipping it.
+func (s *Service) skipNativeCodexQuestionLocked(ctx context.Context, p *pending, r proto.Resolution, by string) ([]*pending, error) {
+	st := s.fleetStore()
+	if st == nil {
+		return nil, errNoTable
+	}
+	if err := codexq.PersistSkip(ctx, st, p.ix, r, by, historyTimeout); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	var olderCards []*pending
+	for id, open := range s.fleet.interactions {
+		if !open.codex || !open.ix.IsNativeCodexQuestion() || !codexq.SameNativeCall(open.ix, p.ix) {
+			continue
+		}
+		open.stopReminderLocked()
+		delete(s.fleet.interactions, id)
+		s.recordCodexEndLocked(open.ix, now)
+		if open != p {
+			olderCards = append(olderCards, open)
+		}
+	}
+	return olderCards, nil
 }
 
 func (s *Service) finishCodexAnswer(p *pending, r proto.Resolution, by, failure string) {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -135,5 +136,106 @@ func TestPublicSidebarRecommendationKeepsAcceptedLayoutUntilScopedAdoption(t *te
 		if index < 0 || after.Effective[index].Limit == nil || *after.Effective[index].Limit != limit {
 			t.Errorf("%s conversation limit changed after adoption, want %d", scope, limit)
 		}
+	}
+}
+
+func TestDirectionBadgeDefaultsHiddenAndAdoptsPerScope(t *testing.T) {
+	const (
+		hub                                             = "example-hub"
+		conversations assistantwire.UIPlacementRegionID = "core/navigation.sidebar-conversations"
+		badge         assistantwire.UIPlacementID       = "core/navigation.conversation-row-direction-badge"
+		regular       assistantwire.UIPlacementScope    = "web:regular"
+		compact       assistantwire.UIPlacementScope    = "web:compact"
+	)
+
+	// 1. Fresh install initializes the direction badge as hidden on both Web form factors.
+	freshStore := &platformtest.MemStore{}
+	freshMux := http.NewServeMux()
+	Routes(muxBinder(freshMux), "carrier", func() Store { return freshStore }, nil, nil)
+	fresh := response[assistantwire.UIPlacementState](t,
+		uiPlacementRequest(freshMux, http.MethodGet, assistantwire.UIPlacementsPath, hub, "full", nil), http.StatusOK)
+	for _, scope := range []assistantwire.UIPlacementScope{regular, compact} {
+		got := placementsOn(fresh.Effective, scope, conversations, "web")
+		if !slices.Contains(got, badge.String()+"=hidden") {
+			t.Fatalf("%s fresh install placements = %v, want %s=hidden", scope, got, badge)
+		}
+	}
+
+	// Only the badge is offered to native conversation lists.
+	for _, scope := range []assistantwire.UIPlacementScope{
+		"android:compact", "android:regular", "harmony:compact", "harmony:regular",
+		"ios:compact", "ios:regular", "macos:regular",
+	} {
+		host, _, _ := strings.Cut(scope.String(), ":")
+		got := placementsOn(fresh.Effective, scope, conversations, host)
+		if !slices.Equal(got, []string{badge.String() + "=hidden"}) {
+			t.Fatalf("%s fresh install placements = %v, want just the hidden badge", scope, got)
+		}
+	}
+
+	// 2. Upgraded Hub with an existing accepted layout omits the new badge until explicitly adopted.
+	owner := assistantwire.UIPlacementOwnerRef{Kind: assistantwire.UIPlacementOwnerKindHubPublic, HubScope: hub, ManagerID: "carrier"}
+	accepted := assistantwire.UIPlacementLayout{
+		Owner:    owner,
+		Revision: "accepted-before-direction-badge",
+		Baseline: []assistantwire.UIPlacementBucket{{
+			Scope: "global", RegionID: conversations, Limit: new(5),
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/navigation.conversation-row-todo-tag", pinned),
+				web("core/navigation.conversation-row-timestamp", pinned),
+			},
+		}},
+	}
+	store := &platformtest.MemStore{}
+	key, original := settingKey(owner), encode(t, accepted)
+	store.SetRaw(key, original)
+	mux := http.NewServeMux()
+	Routes(muxBinder(mux), "carrier", func() Store { return store }, func(context.Context, assistantwire.UIPlacementInvalidation) {}, nil)
+	get := func() assistantwire.UIPlacementState {
+		t.Helper()
+		return response[assistantwire.UIPlacementState](t,
+			uiPlacementRequest(mux, http.MethodGet, assistantwire.UIPlacementsPath, hub, "full", nil), http.StatusOK)
+	}
+
+	before := get()
+	if raw, _ := store.Raw(key); !bytes.Equal(raw, original) {
+		t.Fatal("adding direction-badge recommendation rewrote the accepted layout")
+	}
+	wantBefore := []string{"core/navigation.conversation-row-todo-tag=pinned", "core/navigation.conversation-row-timestamp=pinned"}
+	for _, scope := range []assistantwire.UIPlacementScope{regular, compact} {
+		if got := placementsOn(before.Effective, scope, conversations, "web"); !slices.Equal(got, wantBefore) {
+			t.Fatalf("%s before adoption = %v, want %v", scope, got, wantBefore)
+		}
+	}
+
+	// 3. Explicit adoption + pin on web:regular enables the badge there while leaving web:compact untouched.
+	target := assistantwire.UIPlacementTarget{Scope: regular, RegionID: conversations, ID: badge}
+	patch := assistantwire.UIPlacementPatch{
+		Owner:    owner,
+		Revision: before.Layout.Revision,
+		Operations: []assistantwire.UIPlacementOp{
+			{
+				Op:                   assistantwire.UIPlacementOpAdoptRecommendation,
+				Revision:             before.Layout.Revision,
+				RecommendationDigest: before.Recommendation.Digest,
+				Confirmed:            []assistantwire.UIPlacementConfirmation{{Target: target, Leaf: assistantwire.UIPlacementLeafBinding}},
+			},
+			{
+				Op:         assistantwire.UIPlacementOpSetVisibility,
+				Target:     &target,
+				Visibility: pinned,
+			},
+		},
+	}
+	response[assistantwire.UIPlacementReceipt](t,
+		uiPlacementRequest(mux, http.MethodPatch, assistantwire.UIPlacementsPath, hub, "full", encode(t, patch)), http.StatusOK)
+
+	after := get()
+	wantRegularAfter := append(slices.Clone(wantBefore), badge.String()+"=pinned")
+	if got := placementsOn(after.Effective, regular, conversations, "web"); !slices.Equal(got, wantRegularAfter) {
+		t.Fatalf("%s after adoption+pin = %v, want %v", regular, got, wantRegularAfter)
+	}
+	if got := placementsOn(after.Effective, compact, conversations, "web"); !slices.Equal(got, wantBefore) {
+		t.Fatalf("%s after regular-only adoption = %v, want %v", compact, got, wantBefore)
 	}
 }

@@ -28,7 +28,7 @@ func getBody(t *testing.T, rawURL string) string {
 
 // Reproduces #10826 (HI-CE1): if the active slot becomes busy while the standby is starting,
 // SwitchIfIdle drops the standby and leaves the active slot serving; once idle again, the
-// switch succeeds, and an unconditional Switch ("Update now" / deploy / rollback) still proceeds
+// switch succeeds, and an unconditional Switch ("Update now" / rollback) still proceeds
 // even while busy.
 func TestSwitchIfIdleAbortsWhenActiveBecomesBusyDuringPreflight(t *testing.T) {
 	gate, err := net.Listen("tcp", "127.0.0.1:0")
@@ -142,5 +142,78 @@ func TestCheckIdleIgnoresStaleSeqAndHandlesConfirmed(t *testing.T) {
 	}
 	if e.confirmBy != nil {
 		t.Fatal("racing MsgConfirmed was dropped during checkIdle")
+	}
+}
+
+func TestExplicitDeployIgnoresIdleBlockers(t *testing.T) {
+	for _, mode := range []string{"active session", "offline device"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "offline device" {
+				t.Setenv("HUBEDGE_TEST_OFFLINE_DEVICE", "1")
+			}
+			te := startEdge(t, "v1", nil)
+			reason := "device_offline"
+			if mode == "active session" {
+				if got := getBody(t, te.url+"/busy?on=1"); got != "busy=true" {
+					t.Fatalf("mark slot busy = %q", got)
+				}
+				reason = "conversation_turn"
+			}
+			request := Msg{T: MsgSwitch, Binary: te.binary("v2"), Kind: KindUpdate, Idle: true}
+			if got, err := command(te.control, request, 5*time.Second, nil); got.Version != "v1" ||
+				err == nil || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("planned update = %+v, %v; expected v1 serving and reason %q", got, err, reason)
+			}
+			if mode == "active session" {
+				// A client from before this fix still sends Idle with KindDeploy.
+				request.Kind = KindDeploy
+				_, err := command(te.control, request, 5*time.Second, nil)
+				requireNoError(t, err)
+			} else {
+				_, err := SwitchDeploy(te.control, request.Binary, "", false, 5*time.Second, nil)
+				requireNoError(t, err)
+			}
+			te.waitFor("v2")
+		})
+	}
+}
+
+func TestSlotNeedsBothLocalAndNativeReleaseChecks(t *testing.T) {
+	s := &Slot{}
+	if s.idleForRelease() == nil {
+		t.Fatal("no idle authority")
+	}
+	s.SetIdle(func() error { return nil })
+	if s.idleForRelease() == nil {
+		t.Fatal("missing native check allowed release")
+	}
+	nativeErr := errors.New("native task is active")
+	s.SetReleaseCheck(func() error { return nativeErr })
+	if err := s.idleForRelease(); !errors.Is(err, nativeErr) {
+		t.Fatalf("native denial = %v, want %v", err, nativeErr)
+	}
+	s.SetReleaseCheck(func() error { return nil })
+	if err := s.idleForRelease(); err != nil {
+		t.Fatalf("positive proof denied: %v", err)
+	}
+	localErr := errors.New("local task is active")
+	s.SetIdle(func() error { return localErr })
+	s.SetReleaseCheck(func() error { t.Fatal("ran the native check while the local task was active"); return nil })
+	if err := s.idleForRelease(); !errors.Is(err, localErr) {
+		t.Fatalf("session denial = %v, want %v", err, localErr)
+	}
+}
+
+func TestControlledSwitchRequiresIdleBeforeRelease(t *testing.T) {
+	te := startEdge(t, "v1", nil)
+	if got := getBody(t, te.url+"/busy?on=1"); got != "busy=true" {
+		t.Fatal(got)
+	}
+	u := te.url + "/switch?controlled=1&expect=2&to=" + url.QueryEscape(te.binary("v2"))
+	if got := getBody(t, u); got != "switch: busy" {
+		t.Fatalf("controlled switch did not wait: %q", got)
+	}
+	if got := getBody(t, te.url+"/"); !strings.HasPrefix(got, "v1 a ") {
+		t.Fatalf("lost the serving slot: %q", got)
 	}
 }

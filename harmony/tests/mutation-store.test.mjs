@@ -9,11 +9,11 @@ globalThis.__personaMutationTestUUID = randomUUID;
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier==='@kit.ArkData' || specifier==='@kit.AbilityKit') return {url:'persona-test:'+specifier,shortCircuit:true};
-    if (specifier.endsWith('/core/StorageOwnership') || specifier === '../core/ChatDiagnostics' || specifier === '../core/OutboundSenders' || specifier === '../core/SurfaceStream' || specifier === '../core/ViewExpr' || specifier === '../core/FeedTailProtocol') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
-    if (specifier.endsWith('/core/ScheduleTemplates') || specifier.endsWith('/core/ScheduleTags')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
-    if (specifier.endsWith('/core/PhoneSettingsPermissions')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/StorageOwnership') || specifier === '../core/ChatDiagnostics' || specifier === '../core/OutboundSenders' || specifier === '../core/DriverDescriptor' || specifier === '../core/SurfaceStream' || specifier === '../core/DecisionEvidenceState' || specifier === '../core/FeedCacheSync' || specifier === '../core/ViewExpr' || specifier === '../core/FeedTailProtocol') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/ScheduleTemplates') || specifier.endsWith('/core/ScheduleTags') || specifier.endsWith('/core/ScheduledRunOutcomes')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/PhoneSettingsPermissions') || specifier.endsWith('/core/IdleCloseSettings')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier.endsWith('/core/ModelSpeed')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
-    if (specifier.endsWith('/core/IntegrationsV2') || specifier.endsWith('/core/ClientLocale')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/IntegrationsV2') || specifier.endsWith('/core/ClientLocale') || specifier.endsWith('/core/ModelSwitchAll')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier === './ClientModel' && context.parentURL?.endsWith('/ManagementModel.ets')) return {url:'persona-test:client',shortCircuit:true};
     if (specifier === '@kit.ArkTS') return {url:'persona-test:arkts',shortCircuit:true};
     if (specifier.endsWith('/platform/LocalStore')) return {url:'persona-test:local',shortCircuit:true};
@@ -1146,4 +1146,81 @@ test('editing and toggling existing schedules preserve push unless explicitly ch
       assert.ok(map.get(key)?.trim(), `${locale} missing non-empty ${key}`);
     }
   }
+});
+
+test('W1b: legacy /todos journal records dedupe against post-upgrade /tasks writes', async () => {
+  const local = new MemoryStore();
+  const legacyCases = [
+    { id: 'j-accept', path: '/api/v1/todos/t1/accept?manager=work', method: 'POST' },
+    { id: 'j-retry', path: '/api/v1/todos/t2/retry', method: 'POST' },
+    { id: 'j-handoff', path: '/api/v1/todos/t3/handoff', method: 'POST' },
+    { id: 'j-patch', path: '/api/v1/todos/t4?manager=work', method: 'PATCH' }
+  ];
+  // Persist the old single-record index format plus per-record rows exactly as the upgrade-era store did.
+  await local.put('mutations:w1b', JSON.stringify({ records: legacyCases.map(c => ({ ...c, state: 'unknown', requiresReceipt: true })) }));
+  const restored = new MutationStore(local, 'w1b');
+  await restored.load();
+  const blocked = restored.blocked();
+  assert.equal(blocked.length, 4);
+  const byId = Object.fromEntries(blocked.map(r => [r.id, r]));
+  assert.equal(byId['j-accept'].path, '/api/v1/tasks/t1/accept?manager=work');
+  assert.equal(byId['j-retry'].path, '/api/v1/tasks/t2/retry');
+  assert.equal(byId['j-handoff'].path, '/api/v1/tasks/t3/handoffs');
+  assert.equal(byId['j-patch'].path, '/api/v1/tasks/t4?manager=work');
+
+  // The corresponding new-prefix write is rejected by admit() (pending_action), not enqueued twice.
+  await assert.rejects(
+    restored.begin('/api/v1/tasks/t1/accept?manager=work', 'POST', '{}', 'new-accept'),
+    e => e.code === 'pending_action'
+  );
+  await assert.rejects(
+    restored.begin('/api/v1/tasks/t3/handoffs', 'POST', '{}', 'new-handoff'),
+    e => e.code === 'pending_action'
+  );
+  await assert.rejects(
+    restored.begin('/api/v1/tasks/t4?manager=work', 'PATCH', '{"done":true}', 'new-patch'),
+    e => e.code === 'pending_action'
+  );
+  assert.equal(restored.blocked().length, 4);
+
+  // A genuinely different task / unrelated path is still admissible.
+  const other = await restored.begin('/api/v1/tasks/t99/accept', 'POST', '{}', 'other-accept');
+  assert.ok(other.id);
+  const unrelated = await restored.begin('/api/v1/sessions/m1/s1/messages', 'POST', '{}', 'other-msg');
+  assert.ok(unrelated.id);
+});
+
+test('W1b: a canonical /tasks journal still blocks the matching legacy /todos write after restore', async () => {
+  const local = new MemoryStore();
+  await local.put('mutations:w1b-rev', JSON.stringify({ ids: ['j-new'] }));
+  await local.put('mutations:w1b-rev:j-new', JSON.stringify({
+    id: 'j-new', path: '/api/v1/tasks/t7/retry', method: 'POST', state: 'pending', requiresReceipt: true
+  }));
+  const restored = new MutationStore(local, 'w1b-rev');
+  await restored.load();
+  await assert.rejects(
+    restored.begin('/api/v1/todos/t7/retry', 'POST', '{}', 'legacy-retry'),
+    e => e.code === 'pending_action'
+  );
+});
+
+test('W2: old no-query widget journal blocks new ?manager=<scope> /tasks PATCH', async () => {
+  const local = new MemoryStore();
+  const scope = JSON.stringify(['hub-1', 'work']);
+  await local.put('mutations:' + scope, JSON.stringify({ records: [
+    { id: 'w-old', path: '/api/v1/todos/t1', method: 'PATCH', state: 'unknown', requiresReceipt: true }
+  ] }));
+  const store = new MutationStore(local, scope);
+  await store.load();
+  assert.equal(store.blocked()[0].path, '/api/v1/tasks/t1');
+  // The post-upgrade widget path carries the scope manager query; admit must reject the duplicate.
+  await assert.rejects(
+    store.begin('/api/v1/tasks/t1?manager=work', 'PATCH', '{"done":true}', 'w-new'),
+    e => e.code === 'pending_action'
+  );
+  assert.equal(store.blocked().length, 1);
+  // A different manager is genuinely separate and still admitted inside this store's comparison.
+  // (Physical scoping means this is a defensive check of canonical key semantics.)
+  const other = await store.begin('/api/v1/tasks/t1?manager=other', 'PATCH', '{}', 'w-other');
+  assert.ok(other.id);
 });

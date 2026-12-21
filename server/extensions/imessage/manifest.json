@@ -1,0 +1,46 @@
+{
+  "manifest_version": 1,
+  "id": "imessage",
+  "name": "Messages",
+  "version": "1.0.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/imessage-linux-amd64",
+      "linux-arm64": "bin/imessage-linux-arm64",
+      "darwin-amd64": "bin/imessage-darwin-amd64",
+      "darwin-arm64": "bin/imessage-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "permissions": {"hub": ["machines.read"]},
+  "contributes": {
+    "connectors": [{
+      "id": "imessage",
+      "name": "信息",
+      "capabilities": ["status", "tools", "events", "inbox", "archive", "machines", "catalog"],
+      "kinds": ["dm", "group"]
+    }]
+  },
+  "node": {
+    "command": {
+      "darwin-arm64": "node/imessage-node-darwin-arm64",
+      "darwin-amd64": "node/imessage-node-darwin-amd64"
+    },
+    "machines": "machines",
+    "rpc": "stdio",
+    "keep_running": "lease",
+    "permissions": {"files": true, "macos_privacy": true}
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "machines": {
+        "type": "array",
+        "items": {"type": "string", "format": "machine", "x-os": ["darwin"]},
+        "uniqueItems": true,
+        "maxItems": 1
+      }
+    }
+  }
+}

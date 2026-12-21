@@ -165,7 +165,7 @@ func TestEnglishCommandPathsHaveNoCJKOrUnfilledPlaceholders(t *testing.T) {
 		}},
 		{"name before pairing", func(t *testing.T, f *fakeEnv) error { return nameCmd(f.env, nil) }},
 		{"discover wait validation", func(t *testing.T, f *fakeEnv) error { return discover(f.env, []string{"--wait", "0"}) }},
-		{"supervise on another system", func(t *testing.T, f *fakeEnv) error { return supervise(f.env, nil) }},
+		{"supervise on another system", func(t *testing.T, f *fakeEnv) error { return superviseOnAnotherSystem(t, f) }},
 		{"reconnect while stopped", func(t *testing.T, f *fakeEnv) error { return reconnectNow(f.env, nil) }},
 		{"mode passive", func(t *testing.T, f *fakeEnv) error { return modeCmd(f.env, []string{"passive"}) }},
 		{"pair listen", func(t *testing.T, f *fakeEnv) error {

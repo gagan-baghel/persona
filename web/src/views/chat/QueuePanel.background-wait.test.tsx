@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import type { BackgroundTask, Session } from "../../lib/types";
-import { QueuePanel, type QueuePanelProps } from "./QueuePanel";
+import { QueuePanel, type QueuePanelProps } from "../shell/chat/QueuePanel";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -357,5 +357,41 @@ describe("QueuePanel background wait integration (#21108)", () => {
       session: makeSession({ queued: [] }),
     });
     expect(host.querySelector("[data-queue-panel]")).toBeNull();
+  });
+
+  // T3 Code keeps the queue after Stop and sends it on Send now (#31310): with nothing running, the header says the
+  // queue is paused and how to go on, with no wait pill or timer. While the agent works, needs the user, or is offline,
+  // and for a runtime without Send now, it reads as before.
+  it("says a runtime's queue kept with nothing running is paused until Send now", async () => {
+    const held = { source_kind: "runtime", capabilities: { queue_send_now: true }, queued: ["Reply with GOT_ONE.", "Reply with GOT_TWO."] };
+    for (const state of ["unknown", "idle", "unread"]) {
+      await renderPanel({ session: makeSession({ ...held, status: "unknown", state } as Partial<Session>) });
+      const header = host.querySelector("[data-queue-header]");
+      expect(header?.textContent, state).toContain("已暂停");
+      expect(header?.querySelector("[data-queue-paused-hint]")?.textContent, state).toBe("点“立即发送”继续");
+      expect(header?.textContent, state).not.toContain("已排队");
+      expect(host.querySelector("[data-queue-wait-toggle]"), state).toBeNull();
+      expect(host.querySelector("[data-queue-wait-elapsed]"), state).toBeNull();
+    }
+    for (const over of [
+      { state: "working" },
+      { state: "needs_you" },
+      { state: "offline" },
+      { state: "unknown", capabilities: {} },
+      { state: "unknown", source_kind: undefined },
+    ]) {
+      await renderPanel({ session: makeSession({ ...held, status: "unknown", ...over } as Partial<Session>) });
+      const header = host.querySelector("[data-queue-header]");
+      expect(header?.textContent, JSON.stringify(over)).toContain("已排队，尚未发送");
+      expect(header?.querySelector("[data-queue-paused-hint]"), JSON.stringify(over)).toBeNull();
+    }
+  });
+
+  it("says so in the compact strip too", async () => {
+    await renderPanel({
+      compact: true,
+      session: makeSession({ source_kind: "runtime", capabilities: { queue_send_now: true }, queued: ["Reply with GOT_ONE."], status: "unknown", state: "unknown" } as Partial<Session>),
+    });
+    expect(host.querySelector("[data-queue-paused]")?.textContent).toContain("已暂停");
   });
 });

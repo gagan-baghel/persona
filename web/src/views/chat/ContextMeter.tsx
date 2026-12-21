@@ -235,7 +235,7 @@ export function ContextMeter({
       : cx("touch-hit -mx-1.5 flex shrink-0 items-center gap-1.5 rounded-chip px-1.5 text-submeta whitespace-nowrap text-ink-3 transition-colors", refined && "hover:bg-hover hover:text-ink", isOpen && "bg-hover");
 
   const trigger = (
-    // ui-placement-ok: renders the projected inline context meter
+    // renders the projected inline context meter
     <button
       ref={buttonRef}
       type="button"

@@ -13,6 +13,7 @@ import { chooseDeviceLookAvatarFile, deviceLookPackageJSON, deviceLookPalette, p
   DEVICE_LOOK_MAX_AVATAR_BYTES, DEVICE_LOOK_MAX_PACKAGE_BYTES,
   type DeviceLookPackage, type DeviceLookPackageColors, type DeviceLookPalette } from '../core/DeviceLook';
 
+const HIDDEN_CHAT_TOOLS_KEY: string = 'ui.hiddenChatTools';
 const STORAGE_KEY: string = 'device-look';
 const SIDEBAR_CONVERSATION_TREE_KEY: string = 'ui.sidebarConversationTree';
 const BUILTIN_ID: string = 'persona';
@@ -57,6 +58,7 @@ export class DeviceLook {
   @Trace private agentRowStyle:string='avatar';
   @Trace private agentCompactList:boolean=false;
   @Trace phoneNavigation: string = 'separate';
+  @Trace hiddenChatTools: string[] = [];
   @Trace composerGlow: boolean = false;
   @Trace returnSends: boolean = false;
   @Trace hapticsEnabled: boolean = true;
@@ -105,6 +107,8 @@ export class DeviceLook {
     this.storage = store;
     try { fileIo.statSync(this.cacheRoot); } catch (_) { fileIo.mkdirSync(this.cacheRoot, true); }
     await this.restore();
+    this.hiddenChatTools = await store.get(HIDDEN_CHAT_TOOLS_KEY)
+      .then((raw: string) => Wire.strings(Wire.parse(raw), 'hidden')).catch((): string[] => []);
     this.composerGlow = await store.get('ui.composerGlow').catch(() => '') === 'true';
     this.returnSends = await store.get('ui.returnSends').catch(() => '') === 'true';
     this.hapticsEnabled = (await store.get('ui.hapticsEnabled').catch(() => '')) !== 'false';
@@ -303,6 +307,28 @@ export class DeviceLook {
     if (enabled === this.sidebarConversationTreeEnabled) return;
     this.sidebarConversationTreeEnabled = enabled;
     this.sidebarConversationTreeListeners.forEach((listener: (enabled: boolean) => void) => listener(enabled));
+  }
+
+  async setChatToolVisible(id: string, visible: boolean): Promise<boolean> {
+    if (!this.ready) return false;
+    const task = this.commitTail.then(async (): Promise<boolean> => {
+      if (!this.storage) return false;
+      const prior = this.hiddenChatTools;
+      const hidden = prior.filter((key: string) => key !== id);
+      if (!visible) hidden.push(id);
+      this.hiddenChatTools = hidden;
+      try {
+        await this.storage.put(HIDDEN_CHAT_TOOLS_KEY, JSON.stringify({ hidden }));
+        this.error = '';
+        return true;
+      } catch (_) {
+        this.hiddenChatTools = prior;
+        this.error = 'device_look_storage_failed';
+        return false;
+      }
+    });
+    this.commitTail = task.then(() => {}).catch(() => {});
+    return task;
   }
 
   async setChatInteraction(key: string, value: boolean): Promise<boolean> {

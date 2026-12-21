@@ -819,19 +819,20 @@ private struct LiftedMessage: View {
                              height: height > 0 ? height : f.height + pad.top + pad.bottom)
         #if os(iOS)
         let placement = lift.environment?.messagePlacementHub?.uiPlacementProjection(in: MessageFooterPlacement.region.id)
-        let star = lift.environment?.starredChat?.action(for: lift.bar)
+        let star = MessageFooterPlacement.star
+        let shownStar = placement?.deviceVisibility(of: star.id) ?? star.nativeVisibility
+        let menuStar = shownStar == .more ? lift.environment?.starredChat?.action(for: lift.bar) : nil
         #else
         let placement: UIPlacementProjection? = nil
-        let star: StarredMenuAction? = nil
+        let menuStar: StarredMenuAction? = nil
         #endif
         let translate = ReplyTranslations.shared.menuAction(
             for: lift.bar, in: lift.environment,
             includesFooter: placement?.deviceVisibility(of: MessageFooterPlacement.translate.id) == .more)
         let actions = MessageActionBar.actions(for: lift.bar, menu: menu, placement: placement,
-                                               translate: translate, usage: lift.environment?.replyUsage[lift.bar.id])
-        let selects = MessageActionBar.selects(id: lift.bar.id, menu: menu, pending: lift.bar.pending)
-        let shownStar = placement?.deviceVisibility(of: MessageFooterPlacement.star.id) ?? .more
-        let menuStar = shownStar == .more ? star : nil
+                                               memoScope: lift.environment?.rowMemoScope ?? "", translate: translate,
+                                               usage: lift.environment?.replyUsage[lift.bar.id])
+        let selects = MessageActionBar.selects(id: lift.bar.id, menu: menu, pending: lift.bar.pending, placement: placement)
         let customized = placement?.entries.contains { $0.deviceVisibility != nil } == true
         let columns = if customized {
             min(max(actions.count, 1), max(1, Int(bounds.width / Theme.Size.tapTarget)))

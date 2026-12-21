@@ -18,10 +18,14 @@ func TestTemporary(t *testing.T) {
 			t.Errorf("temporary failure rejected: %s", text)
 		}
 	}
-	for _, text := range []string{"401 upstream 503", "403 timeout", "missing api key", "OAuth token has expired", "permission_error: overloaded", "501 not implemented", "model_not_found", "usage limit", "interrupted by user: 503", "repeated tool loop: timeout", "user decision required", "unknown error"} {
+	for _, text := range []string{"401 upstream 503", "403 timeout", "missing api key", "OAuth token has expired", "permission_error: overloaded", "501 not implemented", "model_not_found", "usage limit", "interrupted by user: 503", "repeated tool loop: timeout", "user decision required", "unknown error", "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824"} {
 		if Temporary(text) {
 			t.Errorf("permanent failure retried: %s", text)
 		}
+	}
+	const mediaBudget = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824"
+	if !Permanent(mediaBudget) {
+		t.Fatalf("Permanent(%q) = false, want true", mediaBudget)
 	}
 }
 

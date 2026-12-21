@@ -45,6 +45,7 @@ func TestLeadPlanStartsAtOnce(t *testing.T) {
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 	f.known["lead1"] = true
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	res, err := s.toolTaskPlan(ctx, "lead1", planArgs(false))
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +77,7 @@ func TestLeadPlanAfterPrerequisiteReceiptSaysQueuedWithTitle(t *testing.T) {
 	f.mu.Lock()
 	f.known["lead1"] = true
 	f.mu.Unlock()
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	dep, err := s.createTodo(ctx, "Publish API contract", "first piece", "lead1", "")
 	if err != nil {
 		t.Fatal(err)

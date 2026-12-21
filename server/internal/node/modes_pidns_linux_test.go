@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -46,7 +47,7 @@ func TestBypassAcrossPIDNamespaces(t *testing.T) {
 	t.Run("session-id launch translates container PID via NSpid and restarts into bypass", func(t *testing.T) {
 		useSignedInClaudeProbe(t)
 		n, f, _, cwd, _ := switchNode(t, proto.StatusWorking, nil)
-		n.hooks = &hookTurns{}
+		n.hooks = newHookTurns()
 
 		const (
 			containerPID = 1802499
@@ -130,7 +131,7 @@ func TestBypassAcrossPIDNamespaces(t *testing.T) {
 	t.Run("resume launch with colliding plain host claude translates via container namespace", func(t *testing.T) {
 		useSignedInClaudeProbe(t)
 		n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-		n.hooks = &hookTurns{}
+		n.hooks = newHookTurns()
 
 		const (
 			containerPID = 1802500
@@ -203,7 +204,7 @@ func TestBypassAcrossPIDNamespaces(t *testing.T) {
 
 	t.Run("session-id launch already carrying bypass flag switches directly via shift+tab", func(t *testing.T) {
 		n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-		n.hooks = &hookTurns{}
+		n.hooks = newHookTurns()
 
 		const (
 			containerPID = 1802510
@@ -260,7 +261,7 @@ func TestBypassAcrossPIDNamespaces(t *testing.T) {
 	t.Run("sibling PID namespace invisible to host /proc still restarts through herdr", func(t *testing.T) {
 		useSignedInClaudeProbe(t)
 		n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-		n.hooks = &hookTurns{}
+		n.hooks = newHookTurns()
 
 		const containerPID = 1802599
 		run := withProcesses(t)
@@ -310,7 +311,7 @@ func TestBypassAcrossPIDNamespaces(t *testing.T) {
 	t.Run("unknown herdr PID namespace never looks up herdr PIDs as host PIDs", func(t *testing.T) {
 		useSignedInClaudeProbe(t)
 		n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-		n.hooks = &hookTurns{}
+		n.hooks = newHookTurns()
 
 		const collidingPID = 1802700
 		run := withProcesses(t)
@@ -401,10 +402,10 @@ func TestBypassAcrossPIDNamespaces(t *testing.T) {
 			map[int][]int{},
 			map[int]bool{},
 		)
-		h := &herdrHost{c: &herdr.Client{Socket: f.sock}, listProcs: func(context.Context) (map[int]proc, error) {
+		h := newTestHerdrHost(&herdr.Client{Socket: f.sock}, func(context.Context) (map[int]hostproc.Proc, error) {
 			t.Error("read host process table when container shell PID could not be translated")
-			return map[int]proc{1: {cmd: "init"}}, nil
-		}}
+			return map[int]hostproc.Proc{1: hostproc.NewProc(0, "", "init")}, nil
+		})
 		if got, err := h.PaneShellAtRest(context.Background(), host.ParsePane("w1:p1")); err != nil || got {
 			t.Fatalf("foreign untranslatable shell PID: PaneShellAtRest = %v, %v; want false, nil", got, err)
 		}
@@ -426,15 +427,15 @@ func TestBypassAcrossPIDNamespaces(t *testing.T) {
 			map[int][]int{hostShell: {hostShell, containerShell}},
 			map[int]bool{hostShell: true},
 		)
-		h.listProcs = func(context.Context) (map[int]proc, error) {
-			return map[int]proc{hostShell: {ppid: 1, cmd: "zsh"}, hostShell + 1: {ppid: hostShell, cmd: "sleep"}}, nil
-		}
+		h.SetProcLister(func(context.Context) (map[int]hostproc.Proc, error) {
+			return map[int]hostproc.Proc{hostShell: hostproc.NewProc(1, "", "zsh"), hostShell + 1: hostproc.NewProc(hostShell, "", "sleep")}, nil
+		})
 		if got, err := h.PaneShellAtRest(context.Background(), host.ParsePane("w1:p1")); err != nil || got {
 			t.Fatalf("translated shell with bg child: PaneShellAtRest = %v, %v; want false, nil", got, err)
 		}
-		h.listProcs = func(context.Context) (map[int]proc, error) {
-			return map[int]proc{hostShell: {ppid: 1, cmd: "zsh"}}, nil
-		}
+		h.SetProcLister(func(context.Context) (map[int]hostproc.Proc, error) {
+			return map[int]hostproc.Proc{hostShell: hostproc.NewProc(1, "", "zsh")}, nil
+		})
 		if got, err := h.PaneShellAtRest(context.Background(), host.ParsePane("w1:p1")); err != nil || !got {
 			t.Fatalf("translated idle shell: PaneShellAtRest = %v, %v; want true, nil", got, err)
 		}

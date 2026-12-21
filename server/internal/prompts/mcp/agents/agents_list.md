@@ -9,7 +9,7 @@ Answer questions by interaction_id with interaction_answer; approve in the app.{
     "state": {
       "type": "string",
       "enum": ["active", "needs_you", "user_needs_you", "working", "unread", "idle", "done", "muted", "archived", "all"],
-      "description": "needs_you: all waits including supervisor-held. user_needs_you: badge sessions, including terminal waits; folds children, excludes held-only, quiet and muted. Default active: needs_you+working+unread (finished unseen). done: last 24h. all includes archived."
+      "description": "{{if .Sota}}active: needs_you+working+unread (default); user_needs_you: Needs You badge; done: last 24h.{{else}}needs_you: all waits including supervisor-held. user_needs_you: badge sessions, including terminal waits; folds children, excludes held-only, quiet and muted. Default active: needs_you+working+unread (finished unseen). done: last 24h. all includes archived.{{end}}"
     },
     "machine": {
       "type": "string"

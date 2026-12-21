@@ -1,20 +1,19 @@
 package assistant
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -107,40 +106,14 @@ var (
 )
 
 func directionFilingRefusal(w http.ResponseWriter, r *http.Request, status int, code string, err error) {
-	lang := i18n.OfWriter(w)
-	if lang == "" {
-		lang = i18n.FromRequest(r)
-	}
-	apierr.WriteBody(w, status, apierr.LocalizedBody(status, code, err, lang))
+	convpins.DirectionFilingRefusal(w, r, status, code, err)
 }
 
-// directionSessionRoutes: owner filing and the single-direction read. The literal tree and offers routes remain more
-// specific than GET …/directions/{id} in net/http's ServeMux.
 func (s *Service) directionSessionRoutes() {
 	s.handle("PUT /api/v1/assistant/sessions/{mid}/{sid}/direction", s.serveDirectionFiling)
 	s.handle("GET /api/v1/assistant/directions/{id}", s.serveDirectionRead)
 }
 
-// directionTarget is the write's direction: a direction's id, "" for on its own (also when the body has none, as
-// before null was taken), or nil for null, which takes the session's entry out of the book.
-func directionTarget(raw json.RawMessage) (*string, error) {
-	raw = bytes.TrimSpace(raw)
-	switch {
-	case len(raw) == 0:
-		return new(string), nil
-	case string(raw) == "null":
-		return nil, nil
-	}
-	var id string
-	if err := json.Unmarshal(raw, &id); err != nil {
-		return nil, err
-	}
-	return &id, nil
-}
-
-// directionAsk is a write as its handler gathered it, before the book: the target (nil takes the session's entry out),
-// the session as its computer lists it, the rules, and what the target direction is. decideDirectionFiling decides it
-// against the book as it is when it is saved, under the book's lock.
 type directionAsk struct {
 	key     [2]string
 	target  *string
@@ -148,101 +121,30 @@ type directionAsk struct {
 	listed  bool
 	listErr error
 	taskID  string
-	parents map[string]string // the sub-agent sessions of the session's computer: their parents, by session id
+	parents map[string]string
 	rules   directionRules
 	dir     directionState
-	spaceOK bool // the listed session is in the target's space, or that cannot be told
+	spaceOK bool
 }
 
 const directionSessionInfoTimeout = 5 * time.Second
 
-type directionSessionInfoPayload struct {
-	SessionID       string `json:"session_id"`
-	Cwd             string `json:"cwd"`
-	Agent           string `json:"agent"`
-	Model           string `json:"model"`
-	Launcher        string `json:"launcher"`
-	Title           string `json:"title"`
-	Space           string `json:"space"`
-	Assistant       bool   `json:"assistant"`
-	Archived        bool   `json:"archived"`
-	TaskID          string `json:"task_id"`
-	ParentSessionID string `json:"parent_session_id"`
-	Status          string `json:"status"`
-	State           string `json:"state"`
-}
-
-func matchListedSession(list []proto.Session, sid string) (row proto.Session, found, deleted bool) {
-	for _, c := range list {
-		if c.SessionID == sid {
-			return c, !c.IsDeleted(), c.IsDeleted()
-		}
-	}
-	for _, c := range list {
-		if proto.SessionNamesID(c, sid) {
-			return c, !c.IsDeleted(), c.IsDeleted()
-		}
-	}
-	return proto.Session{}, false, false
+func matchListedSession(list []proto.Session, sid string) (proto.Session, bool, bool) {
+	return convpins.MatchListedSession(list, sid)
 }
 
 func directionSessionIDsOf(sid string, listed bool, row proto.Session) []string {
-	ids := []string{sid}
-	if !listed {
-		return ids
-	}
-	if row.SessionID != "" && !slices.Contains(ids, row.SessionID) {
-		ids = append(ids, row.SessionID)
-	}
-	for _, alias := range row.Aliases() {
-		if alias != "" && !slices.Contains(ids, alias) {
-			ids = append(ids, alias)
-		}
-	}
-	return ids
+	return convpins.DirectionSessionIDsOf(sid, listed, row)
 }
 
-// directionSessionInfo probes the node directly for a session absent from sessions.list (for example, an external
-// terminal session outside a runtime's recent window or a filtered list). It returns ok=true only when the node
-// positively identifies the session with a non-empty session_id.
 func (s *Service) directionSessionInfo(ctx context.Context, machine, sid string) (proto.Session, string, bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, directionSessionInfoTimeout)
 	defer cancel()
-	var info directionSessionInfoPayload
-	if err := s.call(probeCtx, machine, "session.info", map[string]any{"session_id": sid}, &info); err != nil {
+	var raw json.RawMessage
+	if err := s.call(probeCtx, machine, "session.info", map[string]any{"session_id": sid}, &raw); err != nil {
 		return proto.Session{}, "", false
 	}
-	resolvedID := strings.TrimSpace(info.SessionID)
-	if resolvedID == "" {
-		return proto.Session{}, "", false
-	}
-	cwd := strings.TrimSpace(info.Cwd)
-	title := strings.TrimSpace(info.Title)
-	if title == "" && cwd != "" {
-		if base := filepath.Base(cwd); base != "" && base != "." && base != string(filepath.Separator) {
-			title = base
-		}
-	}
-	isAssistant := info.Assistant || (cwd != "" && (identity.IsAssistantDir(cwd) || identity.InSpace(cwd)))
-	row := proto.Session{
-		MachineID:       machine,
-		SessionID:       resolvedID,
-		Cwd:             cwd,
-		Agent:           strings.TrimSpace(info.Agent),
-		Model:           strings.TrimSpace(info.Model),
-		Launcher:        strings.TrimSpace(info.Launcher),
-		Title:           title,
-		Space:           strings.TrimSpace(info.Space),
-		Assistant:       isAssistant,
-		Archived:        info.Archived,
-		ParentSessionID: strings.TrimSpace(info.ParentSessionID),
-		Status:          strings.TrimSpace(info.Status),
-		State:           strings.TrimSpace(info.State),
-	}
-	if resolvedID != sid {
-		row.SetAliases([]string{sid})
-	}
-	return row, strings.TrimSpace(info.TaskID), true
+	return convpins.ParseDirectionSessionInfo(machine, sid, raw)
 }
 
 func (s *Service) openSupervisedTaskID(taskID string) bool {
@@ -285,36 +187,14 @@ type fileDirectionSessionInput struct {
 // serveDirectionFiling is the owner's or leaders.write extension's write. It delegates to fileDirectionSessionInput so
 // the HTTP route and the local direction.file node RPC share one validation, lock and publish path.
 func (s *Service) serveDirectionFiling(w http.ResponseWriter, r *http.Request) {
-	if !todoWriter(r) {
-		directionFilingRefusal(w, r, http.StatusForbidden, "full_access_required", errDirectionRole)
-		return
-	}
-	var in struct {
-		Direction json.RawMessage `json:"direction"`
-	}
-	if err := decodeBody(w, r, &in, 1<<16); err != nil {
-		apierr.Write(w, http.StatusBadRequest, err)
-		return
-	}
-	target, err := directionTarget(in.Direction)
-	if err != nil {
-		apierr.Write(w, http.StatusBadRequest, err)
-		return
-	}
-	out, refusal, err := s.fileDirectionSessionInput(r.Context(), fileDirectionSessionInput{
-		Machine:   r.PathValue("mid"),
-		Session:   r.PathValue("sid"),
-		Target:    target,
-		Extension: r.Header.Get(RoleHeader) == roleExtension,
-	})
-	switch {
-	case refusal != nil && refusal.call != nil:
-		apierr.Call(w, refusal.call)
-	case refusal != nil:
-		directionFilingRefusal(w, r, refusal.status, refusal.code, refusal.err)
-	default:
-		s.answerDirectionFiling(w, r, out, err)
-	}
+	convpins.ServeDirectionFiling(w, r, todoWriter, errDirectionRole, decodeBody,
+		func(ctx context.Context, mid, sid string, target *string, ext bool) (directionFilingResult, bool, int, string, error, error, error) {
+			out, ref, err := s.fileDirectionSessionInput(ctx, fileDirectionSessionInput{Machine: mid, Session: sid, Target: target, Extension: ext})
+			if ref != nil {
+				return out, true, ref.status, ref.code, ref.err, ref.call, err
+			}
+			return out, false, 0, "", nil, nil, err
+		}, s.answerDirectionFiling)
 }
 
 // fileDirectionSessionInput asks the session's computer and the directions first, then decides and saves under the
@@ -471,8 +351,8 @@ func (s *Service) directionHiddenFromExtension(ctx context.Context, id string, r
 			if s.trackPolicy(ctx, runSpace(c)).HideFromExtensions {
 				return true
 			}
-			if s.isLogicalOfflineRow(c) {
-				sp, spKnown := s.logicalRowSpace(ctx, c)
+			if s.logicalHistory().IsLogicalOfflineRow(c) {
+				sp, spKnown := s.logicalHistory().LogicalRowSpace(ctx, c)
 				return !spKnown || s.trackPolicy(ctx, sp).HideFromExtensions
 			}
 			return false
@@ -493,8 +373,8 @@ func (s *Service) directionSessionHiddenFromExtension(ctx context.Context, machi
 		if s.trackPolicy(ctx, runSpace(*live)).HideFromExtensions {
 			return true
 		}
-		if s.isLogicalOfflineRow(*live) {
-			sp, spKnown := s.logicalRowSpace(ctx, *live)
+		if s.logicalHistory().IsLogicalOfflineRow(*live) {
+			sp, spKnown := s.logicalHistory().LogicalRowSpace(ctx, *live)
 			if !spKnown || s.trackPolicy(ctx, sp).HideFromExtensions {
 				return true
 			}
@@ -507,37 +387,15 @@ func (s *Service) directionSessionHiddenFromExtension(ctx context.Context, machi
 	return false
 }
 
-// directionFileNodeReply formats the outcome of a local direction.file node RPC.
 func directionFileNodeReply(out directionFilingResult, refusal *directionRefusal, err error) map[string]any {
-	switch {
-	case refusal != nil && refusal.call != nil:
-		return map[string]any{"status": "unavailable", "error": refusal.call.Error()}
-	case refusal != nil:
-		status := "failed"
-		if refusal.status == http.StatusBadRequest {
-			status = "invalid"
-		} else if refusal.status >= 500 {
-			status = "unavailable"
-		}
-		reply := map[string]any{"status": status, "error": i18n.Localize(refusal.err, i18n.En)}
-		if refusal.code != "" {
-			reply["code"] = refusal.code
-		}
-		return reply
-	case err != nil:
-		status := "unavailable"
-		if errors.Is(err, errDirectionInvalid) {
-			status = "invalid"
-		}
-		return map[string]any{"status": status, "error": err.Error()}
-	default:
-		return map[string]any{
-			"status":    "ok",
-			"direction": out.Direction,
-			"previous":  out.Previous,
-			"changed":   out.Changed,
-		}
+	var status int
+	var code string
+	var rErr, rCall error
+	if refusal != nil {
+		status, code, rErr, rCall = refusal.status, refusal.code, refusal.err, refusal.call
 	}
+	return convpins.DirectionFileNodeReply(out.Direction, out.Previous, out.Changed,
+		refusal != nil, status, code, rErr, rCall, err, func(e error) bool { return errors.Is(e, errDirectionInvalid) })
 }
 
 // decideDirectionFiling decides ask against records at now: refused, or how the book changes. The Undo of the
@@ -704,15 +562,24 @@ type taskFollowers map[[2]string]bool
 
 func (s *Service) taskFollowers() taskFollowers {
 	var agents [][2]string
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
+	add := func(t *Todo) {
 		if !openSupervisedTask(t) {
-			continue
+			return
 		}
 		for _, a := range t.Agents {
 			if a.active() {
 				agents = append(agents, [2]string{a.MachineID, a.SessionID})
 			}
+		}
+	}
+	s.todos.mu.RLock()
+	if curGen := s.todos.gen.Load(); curGen != 0 {
+		for _, id := range s.todos.indexCache.SnapshotLocked(curGen, s.buildTodoIndexSnapshotLocked).OpenOrFailedIDs() {
+			add(s.todos.todos[id])
+		}
+	} else {
+		for _, t := range s.todos.todos {
+			add(t)
 		}
 	}
 	s.todos.mu.RUnlock()
@@ -723,24 +590,10 @@ func (s *Service) taskFollowers() taskFollowers {
 	return out
 }
 
-// directionParentDepth is how far follows looks up a session's parents: a sub-agent's sub-agents nest that deep at most,
-// and a loop of parents ends there.
 const directionParentDepth = 8
 
-// follows: session k is an Agent of an open supervised task, or a sub-agent session under one (parentOf names a
-// session's parent on the same computer, "" for none), as the tree nests it under that Agent.
 func (f taskFollowers) follows(k [2]string, parentOf func(sid string) string) bool {
-	for range directionParentDepth {
-		if f[k] {
-			return true
-		}
-		parent := parentOf(k[1])
-		if parent == "" || parent == k[1] {
-			return false
-		}
-		k[1] = parent
-	}
-	return false
+	return convpins.DirectionFollowsTask(f, k, directionParentDepth, parentOf)
 }
 
 func (s *Service) directionSessionsLocked(ctx context.Context) bool {
@@ -816,39 +669,16 @@ func (s *Service) directionEntries(records map[string]directionFiling) map[[2]st
 	return out
 }
 
-// directionNewer: entry a is the session's rather than b (directionEntries); canonical is the key a write keeps.
 func directionNewer(a, b directionEntry, canonical string) bool {
-	if c := a.At.Compare(b.At); c != 0 {
-		return c > 0
-	}
-	if (a.key == canonical) != (b.key == canonical) {
-		return a.key == canonical
-	}
-	return a.key < b.key
+	return convpins.DirectionNewerEntry(a.key, a.At, b.key, b.At, canonical)
 }
 
-// directionRecordsOf is a value copy of the live book (its lock held).
 func directionRecordsOf(m map[string]*directionFiling) map[string]directionFiling {
-	out := make(map[string]directionFiling, len(m))
-	for key, record := range m {
-		if record != nil {
-			out[key] = *record
-		}
-	}
-	return out
+	return convpins.DirectionRecordsCopy(m)
 }
 
-// directionKeysOf are the keys the book keeps session k's entries under (the canonical one, and old ones of an
-// absorbed computer id).
 func (s *Service) directionKeysOf(records map[string]directionFiling, k [2]string) []string {
-	var keys []string
-	for key := range records {
-		var tuple [2]string
-		if json.Unmarshal([]byte(key), &tuple) == nil && tuple[1] == k[1] && s.canonical(tuple[0]) == k[0] {
-			keys = append(keys, key)
-		}
-	}
-	return keys
+	return convpins.DirectionFilingKeys(records, k, s.canonical)
 }
 
 // directionFilingTries is how many times a write lets the book's lock go to ask a computer the book named meanwhile.

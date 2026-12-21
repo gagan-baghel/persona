@@ -118,12 +118,14 @@ test('Navigation writes exclude pinned_conversations and conversation_pins_suppo
     leaders: ['dir-1'],
     pinned_conversations: pins,
     conversation_pins_supported: true,
+    conversation_pins_orthogonal: true,
     start: 'home',
     pages: fixture.web
   };
   const putPayload = buildNavigationPutPayload({ start: 'inbox', pages: readSidebarPages(fixture.web) }, existing);
   assert.equal(Object.hasOwn(putPayload, 'pinned_conversations'), false);
   assert.equal(Object.hasOwn(putPayload, 'conversation_pins_supported'), false);
+  assert.equal(Object.hasOwn(putPayload, 'conversation_pins_orthogonal'), false);
   assert.equal(Object.hasOwn(putPayload, 'leaders'), false);
 
   const merged = mergeNavigationRecord(existing, {
@@ -131,10 +133,12 @@ test('Navigation writes exclude pinned_conversations and conversation_pins_suppo
     start: 'todos',
     pages: fixture.web,
     pinned_conversations: [],
-    conversation_pins_supported: false
+    conversation_pins_supported: false,
+    conversation_pins_orthogonal: false
   });
   assert.deepEqual(merged.pinned_conversations, pins);
   assert.equal(merged.conversation_pins_supported, true);
+  assert.equal(merged.conversation_pins_orthogonal, true);
   assert.deepEqual(merged.leaders, ['dir-1']);
   assert.equal(merged.start, 'todos');
 });

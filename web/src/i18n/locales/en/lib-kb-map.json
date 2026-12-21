@@ -21,5 +21,11 @@
   "other_body": "Points directly under “{topic}”, not in a subtopic",
   "topics_root": "Knowledge",
   "topics_root_sub": "by topic",
-  "topics_root_sub_tree": "by topic, nested"
+  "topics_root_sub_tree": "by topic, nested",
+  "ask_context_title": "Topic: {name}",
+  "ask_more": "…and {count} more points in this topic.",
+  "md_reason": "reason: {text}",
+  "md_cause": "cause: {text}",
+  "md_sources": "from {names}",
+  "md_confirmed": "confirmed {day}"
 }

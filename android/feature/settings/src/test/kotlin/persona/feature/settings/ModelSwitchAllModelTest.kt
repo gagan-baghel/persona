@@ -1,8 +1,12 @@
 package persona.feature.settings
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
+import persona.core.contracts.JsonCodec
+import persona.core.contracts.api.ModelConfiguration
 import persona.core.contracts.api.ModelRestoreOutcome
 import persona.core.contracts.generated.*
 
@@ -28,6 +32,8 @@ class ModelSwitchAllModelTest {
         assertFalse(apply.dryRun)
         assertEquals("rev-1", apply.expectedRevision)
         assertEquals(false, apply.followDefaults)
+        assertNull(apply.includeBackground)
+        assertFalse(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), apply).contains("include_background"))
         assertEquals(false, apply.includeOverrides)
         assertNull(apply.model)
         assertEquals(ModelOverrideUndoReceipt("receipt-1"), m.state.value.applied?.undoReceipt)
@@ -212,7 +218,7 @@ class ModelSwitchAllModelTest {
         val hub = SwitchAllFakeHub().apply {
             switchAnswer = { req ->
                 persona.core.contracts.api.ModelSwitchAllOutcome.Done(
-                    switchResult(req.dryRun).copy(willCreateProfile = true, activeProfileId = "balanced", activeProfileName = "Balanced"),
+                    switchResult(req.dryRun).copy(willCreateProfile = true, activeProfileId = ModelSwitchProfileID("balanced"), activeProfileName = "Balanced"),
                 )
             }
         }
@@ -256,7 +262,7 @@ class ModelSwitchAllModelTest {
                 val base = switchResult(req.dryRun)
                 val changes = if (req.tiersMode == ModelSwitchTiersMode.All) {
                     base.changes + ModelSwitchChange(
-                        ModelSwitchTargetKind.Preset, "economy", "economy",
+                        ModelSwitchTargetKind.Preset, ModelSwitchTargetID("economy"), "economy",
                         ModelSwitchBinding("launcher.codex", "Codex", "codex-model", "low"),
                         ModelSwitchBinding("launcher.claude", "Claude Code", "claude-default", "low"),
                     )
@@ -308,5 +314,257 @@ class ModelSwitchAllModelTest {
         m.setIncludeTiers(false)
         assertFalse(m.state.value.choice.includeTiers)
         assertFalse(m.state.value.choice.replaceBalancedTiers)
+    }
+
+    @Test fun includeBackgroundDefaultsOffOmitsFieldAndPropagatesToBothModesWhenOptedIn() = runTest {
+        val hub = SwitchAllFakeHub()
+        val m = model(hub)
+        m.loadSources()
+        assertTrue(m.state.value.backgroundOptInSupported)
+        assertFalse(m.state.value.choice.includeBackground)
+
+        m.pickSource("launcher.claude")
+        m.preview()
+        val defaultReq = hub.requests.last()
+        assertNull(defaultReq.includeBackground)
+        assertFalse(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), defaultReq).contains("include_background"))
+        assertEquals(ModelSwitchSkipCode.BackgroundKept, m.state.value.preview?.skipped?.single()?.code)
+
+        // Balanced mode with includeBackground off also omits include_background in serialized JSON.
+        m.pickMode(ModelSwitchAllMode.Balanced)
+        m.toggleBalancedSource("launcher.claude")
+        m.toggleBalancedSource("launcher.codex")
+        m.preview()
+        val defaultBalancedReq = hub.requests.last()
+        assertNull(defaultBalancedReq.includeBackground)
+        assertFalse(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), defaultBalancedReq).contains("include_background"))
+
+        // Opting in sends include_background: true in both single-source and balanced modes.
+        m.pickMode(ModelSwitchAllMode.Single)
+        m.setIncludeBackground(true)
+        assertNull(m.state.value.preview)
+        m.preview()
+        val optedInSingle = hub.requests.last()
+        assertEquals(true, optedInSingle.includeBackground)
+        assertTrue(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), optedInSingle).contains("\"include_background\":true"))
+
+        m.pickMode(ModelSwitchAllMode.Balanced)
+        m.preview()
+        val optedInBalanced = hub.requests.last()
+        assertEquals(true, optedInBalanced.includeBackground)
+        assertTrue(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), optedInBalanced).contains("\"include_background\":true"))
+
+        // Turning it off again omits include_background once more.
+        m.setIncludeBackground(false)
+        m.preview()
+        val optedOutReq = hub.requests.last()
+        assertNull(optedOutReq.includeBackground)
+        assertFalse(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), optedOutReq).contains("include_background"))
+    }
+
+    @Test fun olderManagerWithoutBackgroundOptInBlocksToggleAndOmitsIncludeBackground() = runTest {
+        val hub = SwitchAllFakeHub().apply { backgroundOptInSupported = null }
+        val m = model(hub)
+        m.loadSources()
+        assertFalse(m.state.value.backgroundOptInSupported)
+
+        // Attempt to turn on includeBackground is ignored when the Manager does not advertise background_opt_in.
+        m.setIncludeBackground(true)
+        assertFalse(m.state.value.choice.includeBackground)
+
+        m.pickSource("launcher.claude")
+        m.preview()
+        val singleReq = hub.requests.last()
+        assertNull(singleReq.includeBackground)
+        assertFalse(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), singleReq).contains("include_background"))
+        assertFalse(m.state.value.canApply)
+        assertFalse(m.apply())
+        assertEquals(1, hub.requests.size)
+        m.confirmLegacyBackgroundSwitch(true)
+        assertTrue(m.state.value.legacyBackgroundConfirmed)
+        assertFalse(m.state.value.canApply) // Confirmation invalidates the earlier preview.
+        m.preview()
+        assertTrue(m.state.value.canApply)
+        assertTrue(m.apply())
+        val applied = hub.requests.last()
+        assertFalse(applied.dryRun)
+        assertNull(applied.includeBackground)
+        assertFalse(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), applied).contains("include_background"))
+
+        m.confirmLegacyBackgroundSwitch(true)
+        m.close()
+        assertFalse(m.state.value.legacyBackgroundConfirmed)
+        assertNull(m.state.value.preview)
+        assertFalse(m.state.value.canApply)
+        m.confirmLegacyBackgroundSwitch(true)
+        m.loadSources(force = true)
+        assertFalse(m.state.value.legacyBackgroundConfirmed)
+        assertNull(m.state.value.preview)
+
+        m.pickMode(ModelSwitchAllMode.Balanced)
+        m.toggleBalancedSource("launcher.claude")
+        m.toggleBalancedSource("launcher.codex")
+        m.preview()
+        val balancedReq = hub.requests.last()
+        assertNull(balancedReq.includeBackground)
+        assertFalse(JsonCodec.encodeToString(ModelSwitchAllRequest.serializer(), balancedReq).contains("include_background"))
+    }
+
+    @Test fun closingWhilePreviewIsInFlightDiscardsItsResponse() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val hub = SwitchAllFakeHub().apply {
+            switchStarted = started
+            switchGate = gate
+        }
+        val m = model(hub)
+        m.loadSources()
+        m.pickSource("launcher.claude")
+
+        val pending = async { m.preview() }
+        started.await()
+        m.close()
+        gate.complete(Unit)
+        pending.await()
+
+        assertNull(m.state.value.preview)
+        assertNull(m.state.value.busy)
+        assertNull(m.state.value.error)
+        assertFalse(m.state.value.legacyBackgroundConfirmed)
+    }
+
+    // #33872 review: Apply's result (its Undo receipt and the catalog reload) must survive a choice change or a close.
+    @Test fun aChoiceChangeWhileApplyIsInFlightIsIgnoredAndTheResultKept() = runTest {
+        val hub = SwitchAllFakeHub()
+        val m = model(hub)
+        m.loadSources()
+        m.pickSource("launcher.claude")
+        m.preview()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        hub.switchStarted = started
+        hub.switchGate = gate
+        val reads = hub.catalogReads
+
+        val pending = async { m.apply() }
+        started.await()
+        assertTrue(m.state.value.choiceLocked)
+        m.pickSource("launcher.codex")
+        m.choose { it.copy(followDefaults = true) }
+        m.setIncludeBackground(true)
+        assertEquals("launcher.claude", m.state.value.choice.provider)
+        assertFalse(m.state.value.choice.followDefaults)
+        assertFalse(m.state.value.choice.includeBackground)
+        gate.complete(Unit)
+
+        assertTrue(pending.await())
+        assertEquals(ModelOverrideUndoReceipt("receipt-1"), m.state.value.applied?.undoReceipt)
+        assertTrue(hub.catalogReads > reads)
+        assertNull(m.state.value.busy)
+        assertFalse(m.state.value.choiceLocked)
+    }
+
+    @Test fun closingWhileApplyIsInFlightKeepsTheUndoReceiptAndReloads() = runTest {
+        val hub = SwitchAllFakeHub().apply { backgroundOptInSupported = null }
+        val m = model(hub)
+        m.loadSources()
+        m.pickSource("launcher.claude")
+        m.confirmLegacyBackgroundSwitch(true)
+        m.preview()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        hub.switchStarted = started
+        hub.switchGate = gate
+        val reads = hub.catalogReads
+
+        val pending = async { m.apply() }
+        started.await()
+        m.close()
+        assertNull(m.state.value.busy)
+        gate.complete(Unit)
+
+        // The write is kept, but the page must not close: it may have been reopened meanwhile (#34578 review).
+        assertFalse(pending.await())
+        assertEquals(ModelOverrideUndoReceipt("receipt-1"), m.state.value.applied?.undoReceipt)
+        assertTrue(hub.catalogReads > reads)
+        assertNull(m.state.value.busy)
+        assertFalse(m.state.value.legacyBackgroundConfirmed)
+        m.undo()
+        assertEquals(listOf(ModelOverrideUndoReceipt("receipt-1")), hub.restored)
+    }
+
+    @Test fun aChoiceChangeWhileSourcesLoadKeepsTheirAnswer() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val hub = object : ModelConfiguration by SwitchAllFakeHub() {
+            override suspend fun switchSources(): ModelSwitchSources {
+                started.complete(Unit)
+                gate.await()
+                return switchSourcesFixture
+            }
+        }
+        var revision = "rev-1"
+        val m = ModelSwitchAllModel(hub, { revision }, { revision = "rev-1" })
+
+        val pending = async { m.loadSources() }
+        started.await()
+        m.choose { it.copy(includeOverrides = true) }
+        gate.complete(Unit)
+        pending.await()
+
+        assertEquals(3, m.state.value.sources?.size)
+        assertTrue(m.state.value.choice.includeOverrides)
+        assertNull(m.state.value.error)
+    }
+
+    @Test fun aLateApplyDoesNotCloseThePageReopenedMeanwhile() = runTest {
+        val hub = SwitchAllFakeHub()
+        val m = model(hub)
+        m.loadSources()
+        m.pickSource("launcher.claude")
+        m.preview()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        hub.switchStarted = started
+        hub.switchGate = gate
+
+        val pending = async { m.apply() }
+        started.await()
+        m.close() // The person leaves the page...
+        m.loadSources(force = true) // ...and opens it again before the write answers.
+        m.pickSource("launcher.codex")
+        gate.complete(Unit)
+
+        assertFalse(pending.await()) // So the page stays open.
+        assertEquals(ModelOverrideUndoReceipt("receipt-1"), m.state.value.applied?.undoReceipt)
+        assertEquals("launcher.codex", m.state.value.choice.provider)
+        assertNull(m.state.value.busy)
+    }
+
+    // #34598 review: the page can also be closed and reopened while the catalog reloads after the write.
+    @Test fun aCloseAndReopenDuringTheCatalogReloadKeepsThePageOpen() = runTest {
+        val hub = SwitchAllFakeHub()
+        var holdReload = false
+        val reloadStarted = CompletableDeferred<Unit>()
+        val reloadGate = CompletableDeferred<Unit>()
+        val m = ModelSwitchAllModel(hub, { hub.revision }, {
+            if (holdReload) {
+                reloadStarted.complete(Unit)
+                reloadGate.await()
+            }
+        })
+        m.loadSources()
+        m.pickSource("launcher.claude")
+        m.preview()
+        holdReload = true
+
+        val pending = async { m.apply() }
+        reloadStarted.await()
+        m.close()
+        m.loadSources(force = true)
+        reloadGate.complete(Unit)
+
+        assertFalse(pending.await())
+        assertEquals(ModelOverrideUndoReceipt("receipt-1"), m.state.value.applied?.undoReceipt)
     }
 }

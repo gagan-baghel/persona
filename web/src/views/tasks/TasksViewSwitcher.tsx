@@ -40,7 +40,7 @@ export function TasksViewSwitcher({ mode, onChange }: TasksViewSwitcherProps) {
       className="tasks-view-switcher"
       thumbClassName="tasks-view-switcher-thumb"
     >
-      {/* ui-placement-ok: module-owned Task Workspace view mode toggle (pending in task-workspace module) */}
+      {/* module-owned Task Workspace view mode toggle (pending in task-workspace module) */}
       <button
         type="button"
         role="radio"
@@ -54,7 +54,7 @@ export function TasksViewSwitcher({ mode, onChange }: TasksViewSwitcherProps) {
       >
         {t("tasks-core.view_workspace")}
       </button>
-      {/* ui-placement-ok: switches back to the Core flat task list */}
+      {/* switches back to the Core flat task list */}
       <button
         type="button"
         role="radio"

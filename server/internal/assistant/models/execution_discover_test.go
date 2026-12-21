@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,7 +51,7 @@ func TestDiscoveryPagesAndContract(t *testing.T) {
 		}
 	}))
 	defer gateway.Close()
-	models, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL+"/v1/models", "test-key", "bearer", "")
+	models, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL+"/v1/models", "test-key", "bearer", "", false)
 	if err != nil || calls != 2 || len(models) != 2 {
 		t.Fatalf("calls=%d models=%+v err=%v", calls, models, err)
 	}
@@ -78,20 +79,28 @@ func TestDiscoveryBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) }))
 			defer gateway.Close()
-			if _, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "secret", "", ""); err != errModelDiscovery {
+			if _, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "secret", "", "", false); err != errModelDiscovery {
 				t.Fatalf("got %v", err)
 			}
 		})
 	}
 	t.Run("total_size", func(t *testing.T) {
-		calls := 0
+		var calls atomic.Int32
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls++
-			fmt.Fprintf(w, `{"data":[{"id":"m%d"}],"has_more":%t,"last_id":"m%d","padding":"%s"}`, calls, calls == 1, calls, strings.Repeat("x", discoveryMaxBytes/2))
+			if r.URL.Query().Get("limit") == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			n := calls.Add(1)
+			fmt.Fprintf(w, `{"data":[{"id":"m%d"}],"has_more":%t,"last_id":"m%d","padding":"%s"}`, n, n == 1, n, strings.Repeat("x", discoveryMaxBytes/2))
 		}))
 		defer gateway.Close()
-		if _, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "", "", ""); err != errModelDiscovery || calls != 2 {
-			t.Fatalf("cumulative response budget: calls=%d err=%v", calls, err)
+		client := gateway.Client()
+		tr := client.Transport.(*http.Transport).Clone()
+		tr.DisableKeepAlives = true
+		client.Transport = tr
+		if _, err := fetchDiscoveredModels(t.Context(), client, gateway.URL, "", "", "", false); err != errModelDiscovery || calls.Load() != 2 {
+			t.Fatalf("cumulative response budget: calls=%d err=%v", calls.Load(), err)
 		}
 	})
 	t.Run("timeout", func(t *testing.T) {
@@ -99,7 +108,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 		defer gateway.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		defer cancel()
-		if _, err := fetchDiscoveredModels(ctx, gateway.Client(), gateway.URL, "secret", "", ""); err != errModelDiscovery {
+		if _, err := fetchDiscoveredModels(ctx, gateway.Client(), gateway.URL, "secret", "", "", false); err != errModelDiscovery {
 			t.Fatal(err)
 		}
 	})
@@ -109,7 +118,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 		defer target.Close()
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 302) }))
 		defer gateway.Close()
-		_, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "secret", "", "")
+		_, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "secret", "", "", false)
 		if err == nil || reached {
 			t.Fatal("followed redirect")
 		}
@@ -121,7 +130,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 			fmt.Fprintf(w, `{"data":[{"id":"m%d"}],"has_more":true,"last_id":"m%d"}`, calls, calls)
 		}))
 		defer gateway.Close()
-		_, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "", "", "")
+		_, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "", "", "", false)
 		if err == nil || calls != discoveryMaxPages {
 			t.Fatalf("calls=%d err=%v", calls, err)
 		}
@@ -227,5 +236,109 @@ func TestDiscoveryEndpointDeepSeekOfficialMessagesBase(t *testing.T) {
 				t.Fatalf("discoveryEndpoint(%s) = %q, want %q", tc.name, got, tc.expected)
 			}
 		})
+	}
+}
+
+func TestHourlyChannelDiscovery(t *testing.T) {
+	s, _ := launcherTestService(t)
+	ctx := t.Context()
+	var calls atomic.Int32
+	var result atomic.Value
+	result.Store(`{"data":[{"id":"old"},{"id":"edited"},{"id":"hidden"},{"id":"shared","owned_by":"upstream-a"}]}`)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if result.Load() == "partial" {
+			w.Header().Add("Link", "</models>; rel=first")
+			w.Header().Add("Link", "</models?page=2>; rel=next")
+			fmt.Fprint(w, `{"data":[{"id":"partial"}]}`)
+			return
+		}
+		fmt.Fprint(w, result.Load())
+	}))
+	defer gateway.Close()
+	in := proto.ChannelConfig{Name: "gw", BaseURL: gateway.URL, APIKey: "test-key",
+		Endpoints:   []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages}},
+		ModelPolicy: &proto.ModelPolicy{Mode: proto.ModelPolicyFixed, Discover: &proto.ModelDiscover{Refresh: "hourly"}}}
+	if err := s.SaveChannel(ctx, in, nil); err != nil {
+		t.Fatal(err)
+	}
+	first := storedChannelNamedB1(t, s, "gw")
+	if len(first.Models) != 4 || first.Models[3].OwnedBy != "upstream-a" {
+		t.Fatalf("initial discovery: %+v", first.Models)
+	}
+	s.refreshHourlyChannels(ctx, true)
+	if calls.Load() != 1 {
+		t.Fatal("startup fetched a fresh catalog")
+	}
+	// A legacy client can omit the owner. Users can edit, hide and insert rows.
+	in.APIKey = ""
+	in.Models = []proto.ChannelModel{{Canonical: "old"}, {Canonical: "edited", Name: "Local"}, {Canonical: "shared"}, {Canonical: "manual", OwnedBy: "untrusted"}}
+	if err := s.SaveChannel(ctx, in, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := storedChannelNamedB1(t, s, "gw")
+	for _, body := range []string{
+		`{"data":[]}`, `{"data":[{"id":"incomplete"}],"has_more":true}`,
+		`{"data":[{"id":"partial"}],"next_cursor":"more"}`,
+		`{"data":[{"id":"partial"}],"next_page_token":"more"}`,
+		`{"data":[{"id":"partial"}],"nextPageToken":"more"}`,
+		`{"data":[{"id":"partial"}],"next":"?page=2"}`,
+		`{"data":[{"id":"partial"}],"next":2}`,
+		`{"data":[{"id":"partial"}],"has_more":true,"last_id":"partial","next_page_token":"unsupported"}`,
+		`{"data":[{"id":"partial"}],"error":"failed"}`, `invalid`, "partial", result.Load().(string),
+	} {
+		result.Store(body)
+		s.refreshHourlyChannels(ctx, false)
+		if got := storedChannelNamedB1(t, s, "gw"); got.Rev() != before.Rev() {
+			t.Fatalf("failed or unchanged refresh for %q wrote a revision: %+v", body, got.Models)
+		}
+	}
+	result.Store(`{"data":[{"id":"hidden"},{"id":"shared","owned_by":"upstream-b"},{"id":"new","owned_by":"upstream-c"}]}`)
+	s.refreshHourlyChannels(ctx, false)
+	got := storedChannelNamedB1(t, s, "gw")
+	if len(got.Models) != 4 || got.Models[0].Name != "Local" || got.Models[1].OwnedBy != "upstream-b" || got.Models[2].Canonical != "manual" || got.Models[2].OwnedBy != "" || got.Models[3].Canonical != "new" || got.ProviderModels()[3].OwnedBy != "upstream-c" {
+		t.Fatalf("reconciled models: %+v", got.Models)
+	}
+	in.Models = got.Models
+	in.ModelPolicy.Discover.Refresh = "manual"
+	if err := s.SaveChannel(ctx, in, nil); err != nil {
+		t.Fatal(err)
+	}
+	count := calls.Load()
+	s.refreshHourlyChannels(ctx, false)
+	if calls.Load() != count {
+		t.Fatal("manual discovery was polled")
+	}
+}
+
+func TestDiscoveryOwnerIsOptionalDisplayMetadata(t *testing.T) {
+	for _, raw := range []string{`42`, `{"bad":true}`, `"a\nb"`, `"\u202eevil"`, `"` + strings.Repeat("a", 129) + `"`} {
+		m := discoveredModel{Canonical: "model", OwnedBy: json.RawMessage(raw)}.Model()
+		if m.OwnedBy != "" || m.Canonical != "model" {
+			t.Fatalf("unexpected owner for %s", raw)
+		}
+	}
+}
+
+func TestHourlyDiscoveryNeverEmptiesFixedChannel(t *testing.T) {
+	s, _ := launcherTestService(t)
+	var response atomic.Value
+	response.Store(`{"data":[{"id":"selected"}]}`)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, response.Load())
+	}))
+	defer gateway.Close()
+	in := proto.ChannelConfig{Name: "gw", BaseURL: gateway.URL, APIKey: "test-key",
+		Endpoints:   []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages}},
+		ModelPolicy: &proto.ModelPolicy{Mode: proto.ModelPolicyFixed, Discover: &proto.ModelDiscover{Refresh: "hourly", Include: []string{"selected"}}}}
+	if err := s.SaveChannel(t.Context(), in, nil); err != nil {
+		t.Fatal(err)
+	}
+	response.Store(`{"data":[{"id":"unrelated"}]}`)
+	if err := s.RefreshChannelModels(t.Context(), "gw", nil); err != errModelDiscovery {
+		t.Fatalf("empty fixed channel: %v", err)
+	}
+	if got := storedChannelNamedB1(t, s, "gw"); len(got.Models) != 1 || got.Models[0].Canonical != "selected" {
+		t.Fatal("lost fixed selection")
 	}
 }

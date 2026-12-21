@@ -15,6 +15,9 @@ declare module "@novnc/novnc" {
     sendCredentials(credentials: { username?: string; password?: string }): void;
     /** A key's press and release (down omitted), or one of them; ignored while viewOnly. */
     sendKey(keysym: number, code: string | null, down?: boolean): void;
+    /** Text onto the remote clipboard: ClientCutText, or the Extended Clipboard's notify when the server has it (UTF-8);
+     *  ignored while viewOnly. What the remote copies arrives as the `clipboard` event, `detail.text` (not while viewOnly). */
+    clipboardPasteFrom(text: string): void;
     disconnect(): void;
     focus(): void;
   }

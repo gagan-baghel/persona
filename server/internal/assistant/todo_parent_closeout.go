@@ -161,7 +161,7 @@ func (s *Service) parentCloseoutSupervisor(ctx context.Context, cfg Settings, pa
 		if id == "" || id == cfg.Main || id == cfg.BackgroundSupervisor || s.isLeaderRef(id) {
 			return false
 		}
-		if s.isLeader(ctx, id) {
+		if s.supervisionRoleOf(ctx, id).IsLeader() {
 			return true
 		}
 		if m := s.directionMachine(ctx, cfg, id); m != "" {
@@ -186,9 +186,9 @@ func (s *Service) parentCloseoutSupervisor(ctx context.Context, cfg Settings, pa
 	ambiguous := false
 	for _, c := range children {
 		lead := ""
-		if sup := supervisorOf(c); s.isLeader(ctx, sup) {
+		if sup := supervisorOf(c); s.supervisionRoleOf(ctx, sup).IsLeader() {
 			lead = sup
-		} else if s.isLeader(ctx, c.Origin) {
+		} else if s.supervisionRoleOf(ctx, c.Origin).IsLeader() {
 			lead = c.Origin
 		}
 		if lead == "" {

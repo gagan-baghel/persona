@@ -58,7 +58,7 @@ export function RenameDialog({ session, open, onClose }: { session: Session; ope
       renameHint = t("chat-sessiondialogs.rename_hint_unified");
     } else if (hasTab) {
       renameHint = t("chat-sessiondialogs.rename_hint_tab_only");
-    } else if (hasTitle && session.source_kind !== "runtime") {
+    } else if (hasTitle && session.source_kind !== "runtime" && (agent === "claude" || agent === "codex")) {
       renameHint = t(agent === "codex" ? "chat-sessiondialogs.rename_hint_codex" : "chat-sessiondialogs.rename_hint_agent");
     }
   }

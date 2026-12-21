@@ -21,6 +21,9 @@ Coalesce the entire incoming batch by conversation key before constructing an In
 - Enforce a save limit while spooling, not after writing the attachment to disk (#9398). Keep reading and hashing the
   full decoded attachment when its identity depends on its content, so the ID still matches and the IMAP connection
   remains synchronized. Test a large attachment, the exact limit, a wrong ID, and a subsequent mailbox request.
+- Apply the same decoded size ceiling before serving an HTTP range or handing bytes to a tool (#31852). A small
+  range still needs the whole digest. Recheck the login after FETCH and remove the spool even when the caller
+  cancels or the account is removed before the server's final reply.
 
 ## Sending attachments
 
@@ -166,7 +169,7 @@ When mainline hides the send button for an empty composer, attachment drafts sti
   rejects the command itself. Test by letting the fake server apply the command before replacing or dropping the
   reply (#16742).
 - A cursor kept by UID must also record UIDVALIDITY: after the server rebuilds / migrates a mailbox, UIDs are renumbered from the start (RFC 3501 2.3.1.1), new mail's UIDs are all smaller than the old cursor, and comparing UIDs alone archives nothing until the new UIDs pass the old maximum.
-  The cursor also can't jump straight to "the max UID of the newest page": if more than a page arrives between two runs, the ones in the middle are never read. The knowledge base's mail archiving (`extmgr/mail_connector.go`) now records `<account>#v`;
+  The cursor also can't jump straight to "the max UID of the newest page": if more than a page arrives between two runs, the ones in the middle are never read. The knowledge base's mail archiving (`server/extensions/mail/imap_archive.go`) now records `<account>#v`;
   when a page doesn't reach the old cursor it records the gap (`#f` < UID < `#h`) and fills it page by page; when UIDVALIDITY changes it starts again from the newest page and only takes mail later than the newest archived one (`#t`) (#2633).
 - Resetting the UID cursor alone does not change knowledge-base receipt identity: a reused UID from the same sender can be skipped as already archived. Keep old decimal IDs until a known validity change, then persist a per-inbox epoch and include both that epoch and validity in IDs. The validity distinguishes another change before the first checkpoint is published; the epoch distinguishes later changes after checkpoints. A missing or zero validity cannot prove a change, and an already advanced old cursor cannot recover a lost message. Older writers ignore the epoch and are not safe to mix with the new writer. The existing timestamp filter and newest-page restart remain separate limits.
 - @mentions of me and comments to me in Lark docs / sheets / Base don't go into the IM chat list (there's no "Docs Assistant" chat); they're only in the Lark gateway's document notification center
@@ -355,7 +358,9 @@ refusing the meeting's live audio to the bot: every call for the rest of the mee
 and `MeetingGet` keep working. Reading it as "meeting not found" in a shared classifier logged a meeting-state error
 thousands of times a meeting and let the extension ask once a second. Classify a Feishu code per endpoint, never
 once for all of them, and give a refusal that will not change on retry its own slow schedule and a typed reason the
-owner sees.
+owner sees. Per call site too: the same `bots/join` answering a join the owner picked by number (#32149) means a wrong or
+expired number, since no invite came first, so that path asks once (`BotJoinByNumber`) and says so, while the invite
+path keeps its retry.
 
 ## One holder per Feishu user grant (#28706)
 
@@ -365,7 +370,22 @@ other out, and the loser's next refresh gets `20064` and must authorize again. W
 user token for the same app, as the meeting bot does when Feishu refuses its app identity, borrow the existing holder's
 refresh: here the user sync's `accessToken`, under the binding's one refresh lock. Never keep a second copy, and never
 read lark-cli's config. An authorization that only one feature needs should not switch on the others: a meeting-only
-grant makes a sync binding with the daily sync off.
+grant makes a sync binding with the daily sync off. When two features ask the owner for different scopes (the meeting's
+realtime audio, the calendar for the meetings the owner picks, #32149), share an authorization under way only with a
+caller whose scope it asks for, and let a new one ask for the scopes of the one under way too: otherwise the page the
+owner taps grants one feature and the other asks again, or the last one completed drops the other's scope.
+
+## lark-cli right after a wake (#33744)
+
+On macOS Go's timers count awake time only (`mach_absolute_time`), while the wall clock, and with it a token's expiry,
+runs on through a sleep. A poll that was due when the Mac fell asleep runs seconds after the wake, before the network is
+back, and after a long sleep its lark-cli first refreshes the user's token (single-use, above). Killed by its deadline
+in the middle of that refresh, lark-cli never stores the new pair; its next refresh is refused and it clears the user's
+sign-in. `server/extensions/lark/larkcli/wake.go` keeps every `Command.Run` from starting lark-cli for 30 s after a
+wake and gives a command that runs across a sleep the quiet plus its whole timeout. Anything else that starts a process
+which may refresh a token needs the same rule, not just its own timer. A wake is wall time running ahead of monotonic
+time between two samples; Windows' monotonic clock counts sleep, so nothing is seen there. Test it with an injected
+clock (`fakeClock` in `server/extensions/lark/larkcli/wake_test.go`), never with real sleeps.
 
 ## Message search: the last page is not the end (#28799)
 
@@ -374,3 +394,26 @@ grant makes a sync binding with the daily sync off.
 the window's end after the last page skips messages without an error. Treat an answer that reaches the limit as cut off,
 split the window, and save progress per window (`server/internal/modules/lark/larksync/search_messages.go`). A test fake
 that pages through everything it holds hides this: give it the platform's limit.
+
+## Mail refresh during account deletion (#31852)
+
+Two logins can have the same opaque refresh token. Key the cache by account and retire the login on deletion or
+replacement. A token exchange can finish after that change. Check ownership again before saving a rotated token
+or returning an access token. In tests, block the exchange until deletion completes to exercise both checks.
+
+## Mail write receipts (#31852)
+
+- A lost SMTP DATA reply and a lost QUIT reply can both look like EOF. Record the phase and keep the Message-ID
+  from the exact bytes submitted. After DATA acceptance, a broken goodbye must leave a successful receipt.
+  Test both disconnects with a listener that accepts another connection so an accidental resubmission is visible.
+- Keep the approval input separate from the caller's buffer and the card. For files, check the original part
+  digest and filename before opening SMTP. A filename alone cannot distinguish two parts in the same message.
+
+## Mail connector replacement (#31852)
+
+An idle handoff can hide two workers reading the same mailbox. Block IMAP `LIST` during the switch, observe the
+old socket close before the next login, and check that the interrupted read returns the original cursor. Retry
+against the same subscription and folder keys. An empty account list must preserve the cursor byte for byte.
+
+Keep one `ErrMaybeSent` identity from SMTP through the program. Two errors with the same text can take different
+branches in `errors.Is` and drop the Message-ID before the manager records the outcome.

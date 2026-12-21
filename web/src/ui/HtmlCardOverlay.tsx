@@ -12,6 +12,8 @@ import type { ThemeSnapshot } from "../lib/html-runtime/theme-tokens";
 import type { HtmlDisplayMode } from "../lib/html-runtime/tier-router";
 import { cx } from "./atoms";
 import { Icon } from "./icons";
+import { useEscapeClose, useModalFocus } from "./overlay";
+import { useModalBackground } from "./modal-background";
 import "./intelligent-card.css";
 
 export interface DetachedDesktopFrameProps {
@@ -162,23 +164,24 @@ export interface CardDisplayPortalProps {
  * `fullscreen` (centered full-viewport sheet, also used as narrow-screen fallback for `side_panel`).
  */
 export function CardDisplayPortal({ mode, title, badge, onModeChange, actions, children }: CardDisplayPortalProps) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onModeChange("inline");
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onModeChange]);
+  const dialog = useRef<HTMLDivElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
+  const modal = mode === "fullscreen";
+  useEscapeClose(true, () => onModeChange("inline"));
+  useModalFocus(dialog, modal);
+  useModalBackground(layer, dialog, modal);
 
   const content = (
     <div
+      ref={dialog}
       role="dialog"
-      aria-modal={mode === "fullscreen" ? "true" : undefined}
+      aria-modal={modal ? "true" : undefined}
       aria-label={title}
+      tabIndex={-1}
       data-card-display-portal={mode}
       style={mode === "side_panel" ? { width: "min(540px, 46vw)" } : undefined}
       className={cx(
-        "p-frosted-panel fixed z-50 flex flex-col overflow-hidden",
+        "p-frosted-panel fixed z-50 flex flex-col overflow-hidden outline-none",
         mode === "fullscreen"
           ? "inset-4"
           : "inset-y-3 right-3",
@@ -221,8 +224,8 @@ export function CardDisplayPortal({ mode, title, badge, onModeChange, actions, c
 
   if (typeof document === "undefined") return content;
   return createPortal(
-    <>
-      {mode === "fullscreen" && (
+    <div ref={layer} className="contents">
+      {modal && (
         <div
           className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm"
           aria-hidden="true"
@@ -230,7 +233,7 @@ export function CardDisplayPortal({ mode, title, badge, onModeChange, actions, c
         />
       )}
       {content}
-    </>,
+    </div>,
     document.body,
   );
 }

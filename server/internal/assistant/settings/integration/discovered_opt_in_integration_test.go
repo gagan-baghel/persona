@@ -120,17 +120,28 @@ func TestPersonaSettingsDiscoveredOptInPhoneApprovalLifecycle(t *testing.T) {
 	if denyCard.Kind != proto.IxPermission || denyCard.ToolName != settings.ToolName || denyCard.DecisionClass != proto.DecisionMoney {
 		t.Fatalf("unexpected card metadata: kind=%q tool=%q class=%q", denyCard.Kind, denyCard.ToolName, denyCard.DecisionClass)
 	}
-	for _, want := range []string{"Dev Host (server)", "Custom Wrapper (custom-wrap)", "~/bin/custom-wrap", "https://api.example.test"} {
+	for _, want := range []string{"Dev Host", "Custom Wrapper (custom-wrap)", "~/bin/custom-wrap", "https://api.example.test"} {
 		if !strings.Contains(denyCard.Summary, want) {
 			t.Errorf("card summary missing %q:\n%s", want, denyCard.Summary)
 		}
 	}
-	var toolInput map[string]any
+	if strings.Contains(denyCard.Summary, "(server)") {
+		t.Fatalf("card summary shows the raw computer ID: %s", denyCard.Summary)
+	}
+	var toolInput struct {
+		Key, Before, After string
+		Diff               *settings.CardDiff `json:"settings_diff"`
+	}
 	if err := json.Unmarshal(denyCard.ToolInput, &toolInput); err != nil {
 		t.Fatalf("decode card ToolInput: %v", err)
 	}
-	if toolInput["key"] != settings.DiscoveredOptInKey || !strings.Contains(toolInput["before"].(string), "enabled: false") || !strings.Contains(toolInput["after"].(string), "enabled: true") {
+	if toolInput.Key != settings.DiscoveredOptInKey || !strings.Contains(toolInput.Before, "enabled: false") ||
+		!strings.Contains(toolInput.After, "enabled: true") || !strings.Contains(toolInput.Before, "machine: server\n") ||
+		!strings.Contains(toolInput.After, "machine: server\n") || toolInput.Diff == nil || len(toolInput.Diff.Groups) != 1 {
 		t.Fatalf("unexpected card ToolInput: %+v", toolInput)
+	}
+	if note := toolInput.Diff.Groups[0].Note; !strings.Contains(note, "Dev Host") || strings.Contains(note, "(server)") {
+		t.Fatalf("unexpected structured card preview: %q", note)
 	}
 	answerCard(t, ctx, s, denyCard.ID, false)
 	denyRes := <-denyDone
@@ -265,7 +276,7 @@ func TestPersonaSettingsDiscoveredOptInRejectsStaleSignatureAndAutonomousBypass(
 		},
 	})
 	// Approving the stale card must reject the write because the discovered launcher signature changed.
-	answerCard(t, ctx, s, card.ID, true)
+	answerCardExpectEnded(t, ctx, s, card.ID, true)
 	var staleRes proto.ToolResult
 	select {
 	case staleRes = <-done:

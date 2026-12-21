@@ -16,8 +16,12 @@ import plistlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 COPIED = ('scripts/app/mac-link.sh', 'scripts/persona_config.py', 'scripts/persona_identity.py',
@@ -124,7 +128,7 @@ class MacLinkBundleIdTests(unittest.TestCase):
     def build(self, config=None, **env):
         if config is not None:
             self.config.write_text(json.dumps(config))
-        return subprocess.run(['bash', str(self.root / 'scripts/app/mac-link.sh'), 'build'],
+        return subprocess.run([host_bash.bash(), str(self.root / 'scripts/app/mac-link.sh'), 'build'],
                               env={**self.env, **env}, capture_output=True, text=True, timeout=60)
 
     def built_ids(self, result):
@@ -421,7 +425,7 @@ class MacLinkBundleIdTests(unittest.TestCase):
         )
         xcrun_stub.chmod(xcrun_stub.stat().st_mode | stat.S_IXUSR)
         result = subprocess.run(
-            ['bash', str(self.root / 'scripts/app/mac-link.sh'), 'release', str(out_dir)],
+            [host_bash.bash(), str(self.root / 'scripts/app/mac-link.sh'), 'release', str(out_dir)],
             env={
                 **self.env,
                 'TMPDIR': str(isolated_tmp),

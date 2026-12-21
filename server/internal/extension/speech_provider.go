@@ -64,14 +64,23 @@ func (program *Extension) sameProvider(other *Extension) bool {
 }
 
 func (registry *Registry) SetSpeechCredential(ctx context.Context, program *Extension, value, actor string) error {
+	if program.PendingSpeechPermission() {
+		return ErrPendingPermissions
+	}
 	if program == nil || program.SpeechProvider() == nil || !program.SpeechAllowed() {
 		return ErrSettingsMoved
 	}
 	return registry.setPlainSecret(ctx, program.Record.ID, program.SpeechProvider().Credential, value, actor, program)
 }
 
+// PendingSpeechPermission reports whether a built-in upgrade is waiting for the owner to approve speech.provide.
+func (program *Extension) PendingSpeechPermission() bool {
+	return program != nil && program.PendingBuiltin != nil &&
+		slices.Contains(program.PendingBuiltin.Permissions.Hub, ScopeSpeechProvide)
+}
+
 func (program *Extension) SpeechAllowed() bool {
-	if program.PendingBuiltin != nil && slices.Contains(program.PendingBuiltin.Permissions.Hub, ScopeSpeechProvide) {
+	if program.PendingSpeechPermission() {
 		return false
 	}
 	if program.SpeechProvider() == nil {
@@ -84,12 +93,13 @@ func (program *Extension) SpeechAllowed() bool {
 		len(program.Manifest.Items("speech"))+len(program.Manifest.Items("transcription")) > 0
 }
 
-func (schema *Schema) hasMeetingSwitch() bool {
+// HasMeetingSwitch reports whether configuration includes the host-owned meeting consent switch.
+func (schema *Schema) HasMeetingSwitch() bool {
 	return schema != nil && schema.speech != nil && schema.speech.MeetingTranscription != ""
 }
 
 func (schema *Schema) meetingForm(lang i18n.Lang) *Schema {
-	if !schema.hasMeetingSwitch() {
+	if !schema.HasMeetingSwitch() {
 		return schema
 	}
 	field := Field{Name: meetingSwitch, Type: "boolean", Title: permissionText(lang, "speech_meetings"), Confirm: permissionText(lang, "speech_meetings_confirm")}
@@ -97,7 +107,7 @@ func (schema *Schema) meetingForm(lang i18n.Lang) *Schema {
 }
 
 func (registry *Registry) meetingConfig(program *Extension, raw json.RawMessage) json.RawMessage {
-	if !program.Schema.hasMeetingSwitch() || registry.MeetingTranscription == nil {
+	if !program.Schema.HasMeetingSwitch() || registry.MeetingTranscription == nil {
 		return raw
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ExportStopped } from "../../lib/chat-export";
 import type { Item, Session } from "../../lib/types";
-import type { ExportDialogProps, ExportReadRequest, ExportTarget } from "./ExportDialog";
+import type { ExportDialogProps, ExportReadRequest, ExportTarget } from "../shell/chat/ExportDialog";
 
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
@@ -27,7 +27,7 @@ vi.mock("../assistant/Persona", () => ({
   usePersona: mocks.usePersona,
 }));
 
-const { ExportDialog } = await import("./ExportDialog");
+const { ExportDialog } = await import("../shell/chat/ExportDialog");
 const { initI18n, t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

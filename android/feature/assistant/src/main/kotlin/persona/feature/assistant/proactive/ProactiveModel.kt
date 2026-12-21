@@ -10,6 +10,9 @@ import persona.core.contracts.api.LauncherModels
 import persona.core.contracts.api.Run
 import persona.core.contracts.api.ScheduleSkipConflictException
 import persona.core.contracts.api.ScheduleSkipUnsupportedException
+import persona.core.contracts.api.ScheduleTagProblem
+import persona.core.contracts.api.ScheduleTags
+import persona.core.contracts.api.ScheduledRunPhase
 import persona.core.contracts.api.ScheduledTask
 import persona.feature.assistant.R
 import kotlinx.coroutines.CancellationException
@@ -150,6 +153,7 @@ internal data class TaskDraft(
     val cwd: String = "",
     val freshEachRun: Boolean = false,
     val stateNote: String = "",
+    val tags: List<String> = emptyList(),
 ) {
     val pushesOnlyAsked: Boolean get() = push == ScheduledTask.PUSH_ASKED
     /** True when a repeating task starts a fresh conversation for every run. */
@@ -158,6 +162,10 @@ internal data class TaskDraft(
     val stateNoteBytes: Int get() = stateNote.toByteArray(Charsets.UTF_8).size
     /** True when [stateNote] fits within the server byte limit (or task is a one-off). */
     val stateNoteValid: Boolean get() = repeat == TaskRepeat.Once || stateNoteBytes <= ScheduledTask.STATE_NOTE_MAX_BYTES
+    /** Validation failure for [tags], or null when acceptable to the hub. */
+    val tagsProblem: ScheduleTagProblem? get() = ScheduleTags.problem(tags)
+    /** True when [tags] pass the server's count and length limits. */
+    val tagsValid: Boolean get() = tagsProblem == null
     /** True when any per-task execution override is explicitly set. */
     val hasExecutionOverrides: Boolean
         get() = executionMachineId.isNotBlank() || launcher.isNotBlank() || model.isNotBlank() ||
@@ -175,7 +183,7 @@ internal data class TaskDraft(
         TaskRepeat.Interval -> everyMinutes in IntervalRange
         TaskRepeat.Cron -> isValidCronExpression(cron)
     }
-    val valid: Boolean get() = titled && prompt.isNotBlank() && timed && stateNoteValid
+    val valid: Boolean get() = titled && prompt.isNotBlank() && timed && stateNoteValid && tagsValid
     fun normalized() = copy(
         title = title.trim(),
         prompt = prompt.trim(),
@@ -187,6 +195,7 @@ internal data class TaskDraft(
         model = model.trim(),
         effort = effort.trim(),
         cwd = cwd,
+        tags = ScheduleTags.normalize(tags),
     )
     /** Only what the rule uses counts: another rule's leftover fields do not make a change. */
     private fun key() = normalized().let {
@@ -287,6 +296,7 @@ internal fun ScheduledTask.draft() = TaskDraft(
     cwd = cwd.orEmpty(),
     freshEachRun = startsFreshEachRun,
     stateNote = stateNote?.text.orEmpty(),
+    tags = ScheduleTags.normalize(tags),
 )
 
 /**
@@ -315,8 +325,12 @@ internal fun ScheduledTask.applying(draft: TaskDraft): ScheduledTask = draft.nor
         else -> it.stateNote.takeIf { text -> text != stateNote?.text.orEmpty() }
     }
     val writeStateRevision = if (writeStateText != null && id.isNotBlank()) (stateNote?.revision ?: 0L) else null
+    val writeTags = when {
+        id.isBlank() -> it.tags.takeIf { list -> list.isNotEmpty() }
+        else -> it.tags.takeIf { list -> list != ScheduleTags.normalize(tags) }
+    }
     copy(
-        title = it.title, prompt = it.prompt, repeats = it.repeat.wire,
+        title = it.title, prompt = it.prompt, tags = it.tags, tagsPatch = writeTags, repeats = it.repeat.wire,
         at = when (it.repeat) { TaskRepeat.Once -> it.at?.toString(); TaskRepeat.Interval -> at; TaskRepeat.Daily, TaskRepeat.Cron -> null },
         time = it.time.takeIf { _ -> it.repeat == TaskRepeat.Daily }, weekdays = if (it.repeat == TaskRepeat.Daily) it.weekdays else emptyList(),
         everyMinutes = if (it.repeat == TaskRepeat.Interval) it.everyMinutes else 0, enabled = it.enabled,
@@ -367,6 +381,7 @@ internal fun ScheduledTask.patched(from: TaskDraft, to: TaskDraft, fromStateRevi
         cwd = pick { it.cwd },
         freshEachRun = pick { it.freshEachRun },
         stateNote = pick { it.stateNote },
+        tags = pick { it.tags },
     ))
     val execMachineChanged = before.executionMachineId != after.executionMachineId
     val launcherChanged = before.launcher != after.launcher
@@ -378,7 +393,8 @@ internal fun ScheduledTask.patched(from: TaskDraft, to: TaskDraft, fromStateRevi
     val beforeState = if (before.repeat == TaskRepeat.Once) "" else before.stateNote
     val afterState = if (after.repeat == TaskRepeat.Once) "" else after.stateNote
     val stateNoteChanged = after.repeat != TaskRepeat.Once && beforeState != afterState
-    // Unlike the other task fields, the hub's contract is to send push, inbox, continuity, and execution overrides only when this edit changed them.
+    val tagsChanged = before.tags != after.tags
+    // Unlike the other task fields, the hub's contract is to send push, inbox, continuity, tags, and execution overrides only when this edit changed them.
     return patched.copy(
         push = after.push.takeIf { before.push != after.push },
         inbox = patched.inbox.takeIf { before.inbox != after.inbox },
@@ -391,6 +407,7 @@ internal fun ScheduledTask.patched(from: TaskDraft, to: TaskDraft, fromStateRevi
         freshEachRun = after.freshEachRun.takeIf { freshChanged },
         stateText = after.stateNote.takeIf { stateNoteChanged },
         stateRevision = if (stateNoteChanged) (fromStateRevision ?: stateNote?.revision ?: 0L) else null,
+        tagsPatch = after.tags.takeIf { tagsChanged },
     )
 }
 
@@ -427,6 +444,7 @@ internal sealed interface TaskChange {
                 cwd = actual.cwd.takeIf { wanted.cwd == null } ?: expected.cwd,
                 freshEachRun = actual.freshEachRun.takeIf { wanted.freshEachRun == null } ?: expected.freshEachRun,
                 stateNote = actual.stateNote.takeIf { wanted.stateText == null } ?: (wanted.stateText ?: expected.stateNote),
+                tags = actual.tags.takeIf { wanted.tagsPatch == null } ?: (wanted.tagsPatch ?: expected.tags),
             ).sameAs(actual)
         } == true
     }
@@ -451,8 +469,19 @@ internal data class PendingChange(val token: Long, val change: TaskChange.Toggle
 
 /** A task's last run, from the history when there is one (the hub's "Run now" does not move `last_run`). */
 internal data class LastRun(
-    val at: Instant?, val outcome: RunOutcome, val error: String?, val conversation: SessionKey?, val manual: Boolean = false,
-)
+    val at: Instant?,
+    val phase: ScheduledRunPhase,
+    val error: String?,
+    val chatTarget: RunChatTarget?,
+    val manual: Boolean = false,
+    val quiet: Boolean = false,
+    val ownerSkipped: Boolean = false,
+    val summary: String? = null,
+) {
+    val conversation: SessionKey? get() = chatTarget?.session
+    val isSourceChat: Boolean get() = chatTarget?.isSource == true
+    val failed: Boolean get() = phase.isDefiniteFailure
+}
 
 internal data class ProactiveState(
     val tasks: Loadable<List<ScheduledTask>> = Loadable(),
@@ -466,15 +495,33 @@ internal data class ProactiveState(
     val hubTimezone: String? = null,
     /** When the tasks were last read: what is due after this is worth reading again for. */
     val readAt: Instant? = null,
+    /** Active exact tag filter on the overview list; null shows all tasks. */
+    val selectedTag: String? = null,
 ) {
     /** The hub's tasks with the switches still in flight already flipped. */
     val shownTasks: List<ScheduledTask>? get() = tasks.value?.let { list ->
         pending.fold(list) { tasks, pending -> tasks.map { if (it.id == pending.change.id) it.copy(enabled = pending.change.enabled) else it } }
     }
+    /** Sorted distinct tags present across loaded tasks. */
+    val availableTags: List<String> get() = ScheduleTags.collectTags(shownTasks.orEmpty())
+    /** Disclosed only when at least one task carries a tag or a tag filter is currently active. */
+    val hasTagFilterBar: Boolean get() = availableTags.isNotEmpty() || !selectedTag.isNullOrBlank()
+    /** Tags displayed in the filter bar, keeping an active selection visible even if its last matching task disappeared. */
+    val filterTags: List<String> get() {
+        val active = selectedTag?.let(ScheduleTags::trim)?.takeIf(String::isNotEmpty)
+        return if (active != null && active !in availableTags) listOf(active) + availableTags else availableTags
+    }
+    /** Loaded tasks narrowed by [selectedTag] (all tasks when null). */
+    val filteredTasks: List<ScheduledTask>? get() = shownTasks?.let { ScheduleTags.filterTasks(it, selectedTag) }
     /** Scheduled tasks: daily, interval and cron ones, in the hub's order. */
     val repeating: List<ScheduledTask>? get() = shownTasks?.filter { it.repeat != TaskRepeat.Once }
+    /** Scheduled tasks narrowed by [selectedTag]. */
+    val filteredRepeating: List<ScheduledTask>? get() = filteredTasks?.filter { it.repeat != TaskRepeat.Once }
     /** One-off follow-ups: soonest first. */
     val oneOff: List<ScheduledTask>? get() = shownTasks?.filter { it.repeat == TaskRepeat.Once }
+        ?.sortedWith(compareBy<ScheduledTask> { parseTime(it.at) }.thenBy { it.id })
+    /** One-off follow-ups narrowed by [selectedTag]. */
+    val filteredOneOff: List<ScheduledTask>? get() = filteredTasks?.filter { it.repeat == TaskRepeat.Once }
         ?.sortedWith(compareBy<ScheduledTask> { parseTime(it.at) }.thenBy { it.id })
     val runList: List<Run>? get() = runs.value?.sortedWith(compareByDescending<Run> { parseTime(it.at) })
     fun runsOf(ref: String): List<Run>? = runList?.filter { it.refId == ref }
@@ -489,12 +536,32 @@ internal data class ProactiveState(
 
     fun lastRunOf(task: ScheduledTask): LastRun? {
         runsOf(task.id)?.firstOrNull()?.let { run ->
-            return LastRun(parseTime(run.at), run.outcome, run.error, run.conversation(assistantMachine), run.manual)
+            return LastRun(
+                at = parseTime(run.at),
+                phase = run.resolvedPhase,
+                error = run.error,
+                chatTarget = run.chatTarget(assistantMachine),
+                manual = run.manual,
+                quiet = run.quiet,
+                ownerSkipped = run.ownerSkipped,
+                summary = run.summary,
+            )
         }
-        val at = parseTime(task.lastRun) ?: return null
-        val session = task.lastSessionId?.takeIf { it.isNotBlank() }
-        return LastRun(at, outcomeOf(task.lastStatus), task.lastError,
-            session?.let { id -> assistantMachine?.let { SessionKey(it, id) } })
+        val at = parseTime(task.lastPhaseAt) ?: parseTime(task.lastRun) ?: return null
+        val phase = task.resolvedLastPhase
+        val execTarget = task.lastSessionId?.takeIf { it.isNotBlank() }?.let { sid ->
+            val machine = (if (sid == task.sessionId) task.machineId else task.runMachineId)
+                ?.takeIf { it.isNotBlank() }
+                ?: assistantMachine?.takeIf { it.isNotBlank() }
+            machine?.let { RunChatTarget(SessionKey(it, sid), isSource = false) }
+        }
+        val target = execTarget ?: task.origin?.takeIf { phase.isUnresolved }?.let { RunChatTarget(it, isSource = true) }
+        return LastRun(
+            at = at,
+            phase = phase,
+            error = task.lastError,
+            chatTarget = target,
+        )
     }
 }
 
@@ -592,6 +659,12 @@ internal class ProactiveStore(
         return result
     }
 
+    /** Sets or clears the active exact tag filter on the overview list. */
+    fun selectTag(tag: String?) {
+        val normalized = tag?.let(ScheduleTags::trim)?.takeIf(String::isNotEmpty)
+        mutable.update { it.copy(selectedTag = normalized) }
+    }
+
     /** The switch moves at once; the write follows, and a failure puts back what the hub has. */
     fun toggle(id: String, enabled: Boolean) {
         val pending = PendingChange(++tokens, TaskChange.Toggle(id, enabled))
@@ -654,6 +727,7 @@ internal class ProactiveStore(
                                 freshEachRun = null,
                                 stateText = null,
                                 stateRevision = null,
+                                tagsPatch = null,
                             )
                         } else (change as TaskChange.Edit).let { base.patched(it.from, it.to, it.stateRevision) }
                         api.saveTask(next).also(::put)

@@ -51,7 +51,7 @@ func pinRequest(t *testing.T, r *overrideRig, sid string, body any) (int, proto.
 
 func switchSkipped(result assistantwire.ModelSwitchAllResult, id string, code assistantwire.ModelSwitchSkipCode) bool {
 	for _, s := range result.Skipped {
-		if s.Kind == assistantwire.ModelSwitchTargetKindConversation && s.ID == id && s.Code == code && s.Reason != "" {
+		if s.Kind == assistantwire.ModelSwitchTargetKindConversation && string(s.ID) == id && s.Code == code && s.Reason != "" {
 			return true
 		}
 	}

@@ -313,7 +313,7 @@ def gofmt():
         return found
     go = shutil.which("go")
     if go:
-        root = subprocess.run([go, "env", "GOROOT"], capture_output=True, text=True, timeout=60).stdout.strip()
+        root = subprocess.run([go, "env", "GOROOT"], capture_output=True, encoding="utf-8", timeout=60).stdout.strip()
         candidate = Path(root) / "bin" / "gofmt"
         if candidate.is_file():
             return str(candidate)
@@ -328,10 +328,12 @@ def formatted(files):
         if not name.endswith(".go"):
             out.append((name, text))
             continue
-        done = subprocess.run([tool], input=text, capture_output=True, text=True, timeout=60)
+        # Bytes both ways: a text pipe would hand gofmt CRLF on Windows and decode in the locale's code page.
+        done = subprocess.run([tool], input=text.encode("utf-8"), capture_output=True, timeout=60)
         if done.returncode != 0:
-            raise RuntimeError(f"gofmt refused {name}, a bug in the scaffold:\n{done.stderr}\n{text}")
-        out.append((name, done.stdout))
+            raise RuntimeError(f"gofmt refused {name}, a bug in the scaffold:\n"
+                               f"{done.stderr.decode('utf-8', 'replace')}\n{text}")
+        out.append((name, done.stdout.decode("utf-8")))
     return out
 
 
@@ -402,9 +404,9 @@ def main(argv=None):
     for name, text in files:
         path = args.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
     for name, text, _, _ in edits:
-        (args.root / name).write_text(text, encoding="utf-8")
+        (args.root / name).write_text(text, encoding="utf-8", newline="\n")
     print(report(c, files, edits))
     return 0
 

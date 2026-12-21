@@ -13,7 +13,6 @@ MOCK_TODO_BOARD=old: the same board without `due`, as a manager from before #193
 import copy
 import os
 from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 HELP = ("MOCK_TODO_BOARD=1|old  GET /api/v1/todos carries the todos_v2 `board` built from the mock's to-dos, with `due`: "
         "the open to-dos overdue / due today / later in the assistant's zone and the next boundary (#19376); old: no `due`")
@@ -120,7 +119,7 @@ def register(d):
         return
     hub = d.hub
     name = hub.ASSISTANT_CONFIG.get("timezone") or ""
-    zone = ZoneInfo(name) if name else timezone.utc
+    zone = hub.zone_info(name) if name else timezone.utc
     # Something due today whatever the hour the mock starts: a day due today, and a moment later today when there is
     # room for one (the fixtures' own times today may all have passed).
     start = hub.NOW.astimezone(zone)

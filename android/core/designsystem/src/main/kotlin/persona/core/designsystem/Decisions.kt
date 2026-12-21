@@ -40,11 +40,15 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
@@ -228,6 +232,8 @@ fun DecisionDock(
     kicker: String? = null,
     /** Optional top-edge grabber for resizing a lone unfolded pending card (#12306). */
     grabber: (@Composable () -> Unit)? = null,
+    /** Keep bare web addresses verbatim instead of shortening long URLs (e.g. outward confirmation copy). */
+    wholeLinks: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = PersonaTheme.palette
@@ -253,21 +259,33 @@ fun DecisionDock(
             AppStyle.Brief -> if (collapsed) palette.ink2 else palette.ink
             AppStyle.Board -> palette.ink
         }
+        val headlineAnnotated = cardLinkAnnotatedString(headline, whole = wholeLinks, inlineCodeStyle = true)
         if (collapsed) {
             // Folded, what it asks follows the title on the same line and gives way first (iOS `previewText`).
             val previewShown = !preview.isNullOrBlank()
+            val linkColor = palette.link
+            val codeFill = palette.inlineCodeFill
+            val collapsedText = if (!previewShown) headlineAnnotated else remember(headline, preview, wholeLinks, linkColor, codeFill, type.callout, palette.ink) {
+                val linkStyles = TextLinkStyles(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline))
+                val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = codeFill)
+                buildAnnotatedString {
+                    appendCardLinks(headline, linkStyles = linkStyles, codeStyle = codeStyle, whole = wholeLinks, inlineCodeStyle = true)
+                    append("  ")
+                    withStyle(type.callout.toSpanStyle().copy(color = palette.ink)) {
+                        appendCardLinks(preview.orEmpty(), linkStyles = linkStyles, codeStyle = codeStyle, whole = wholeLinks, inlineCodeStyle = false)
+                    }
+                }
+            }
             Row(folds.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 kindIcon()
                 Spacer(Modifier.width(Tokens.Space.s))
-                Text(
-                    if (!previewShown) AnnotatedString(headline) else buildAnnotatedString {
-                        append(headline)
-                        append("  ")
-                        withStyle(type.callout.toSpanStyle().copy(color = palette.ink)) { append(preview.orEmpty()) }
-                    },
-                    style = if (style == AppStyle.Brief) type.caption else type.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).semantics { heading() }, color = ink,
-                )
+                ExactLinkTouchBounds {
+                    Text(
+                        collapsedText,
+                        style = if (style == AppStyle.Brief) type.caption else type.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).semantics { heading() }, color = ink,
+                    )
+                }
                 expires?.let {
                     Spacer(Modifier.width(Tokens.Space.xs))
                     Text(it, style = type.micro, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -293,14 +311,16 @@ fun DecisionDock(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                     Box(Modifier.padding(top = Tokens.Space.xxs)) { kindIcon() }
                     Spacer(Modifier.width(Tokens.Space.s))
-                    Text(
-                        headline,
-                        style = type.label,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).semantics { heading() },
-                        color = ink,
-                    )
+                    ExactLinkTouchBounds {
+                        Text(
+                            headlineAnnotated,
+                            style = type.label,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                            color = ink,
+                        )
+                    }
                 }
             }
         } else {
@@ -311,14 +331,16 @@ fun DecisionDock(
                     Box(Modifier.padding(top = Tokens.Space.xxs)) { kindIcon() }
                     Spacer(Modifier.width(Tokens.Space.s))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
-                        Text(
-                            headline,
-                            style = type.label,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() },
-                            color = ink,
-                        )
+                        ExactLinkTouchBounds {
+                            Text(
+                                headlineAnnotated,
+                                style = type.label,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.semantics { heading() },
+                                color = ink,
+                            )
+                        }
                         expires?.let { Text(it, style = type.micro, color = palette.ink3, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                     }
                 }
@@ -426,7 +448,7 @@ fun DecisionAdvice(text: String, modifier: Modifier = Modifier) {
         AppStyle.Brief -> Row(modifier, verticalAlignment = Alignment.Top) {
             JIcon(PhIcons.Sparkle, null, size = 16.dp, tint = palette.ink, selected = true, modifier = Modifier.padding(top = 3.dp.dense))
             Spacer(Modifier.width(4.dp.dense))
-            Text(stringResource(R.string.designsystem_decision_advice, text), style = type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
+            Text(cardLinkAnnotatedString(stringResource(R.string.designsystem_decision_advice, text)), style = type.callout.copy(fontWeight = FontWeight.SemiBold), color = palette.ink)
         }
         else -> Row(
             modifier.fillMaxWidth().clip(RoundedCornerShape(if (PersonaTheme.style == AppStyle.Board) 6.dp.corner else 16.dp.corner)).background(palette.statusSurface)
@@ -435,7 +457,7 @@ fun DecisionAdvice(text: String, modifier: Modifier = Modifier) {
         ) {
             JIcon(PhIcons.Sparkle, null, size = 16.dp, tint = palette.accent, selected = true, modifier = Modifier.padding(top = 2.dp.dense))
             Spacer(Modifier.width(8.dp.dense))
-            Text(text, style = type.callout.copy(fontWeight = FontWeight.Medium), color = palette.ink)
+            Text(cardLinkAnnotatedString(text), style = type.callout.copy(fontWeight = FontWeight.Medium), color = palette.ink)
         }
     }
 }
@@ -484,6 +506,7 @@ fun DecisionOption(
     multiSelect: Boolean = false,
     position: Pair<Int, Int>? = null,
     fullText: Boolean = false,
+    wholeLinks: Boolean = false,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
@@ -516,23 +539,25 @@ fun DecisionOption(
         var detailOverflow by remember(detail, fullText) { mutableStateOf(false) }
         val showFull = fullText || expanded
         Column(Modifier.weight(1f).animateContentSize(PersonaTheme.motion.size())) {
-            Text(
-                label,
-                style = type.label,
-                color = ink,
-                maxLines = if (showFull) Int.MAX_VALUE else 2,
-                overflow = TextOverflow.Ellipsis,
-                onTextLayout = { if (!showFull) labelOverflow = it.hasVisualOverflow },
-            )
-            detail?.let {
+            ExactLinkTouchBounds {
                 Text(
-                    it,
-                    style = type.caption.copy(fontWeight = FontWeight.Normal),
-                    color = palette.ink2,
-                    maxLines = if (showFull) Int.MAX_VALUE else 3,
+                    cardLinkAnnotatedString(label, whole = wholeLinks),
+                    style = type.label,
+                    color = ink,
+                    maxLines = if (showFull) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { result -> if (!showFull) detailOverflow = result.hasVisualOverflow },
+                    onTextLayout = { if (!showFull) labelOverflow = it.hasVisualOverflow },
                 )
+                detail?.let {
+                    Text(
+                        cardLinkAnnotatedString(it, whole = wholeLinks),
+                        style = type.caption.copy(fontWeight = FontWeight.Normal),
+                        color = palette.ink2,
+                        maxLines = if (showFull) Int.MAX_VALUE else 3,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { result -> if (!showFull) detailOverflow = result.hasVisualOverflow },
+                    )
+                }
             }
             if (!fullText && (labelOverflow || detailOverflow || expanded)) {
                 JTextButton(

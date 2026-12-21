@@ -13,6 +13,10 @@ const (
 	CapabilityTaskWriteRoutes = "tasks_write_routes_v1"
 	// CapabilityTaskDecisionLater identifies Managers that serve deferral and receipt-based restore through Core Tasks.
 	CapabilityTaskDecisionLater = "tasks_decision_later_v1"
+	// CapabilityTaskWriteAckV2 identifies Managers whose committed TaskWritten receipt carries the additive v2 task
+	// scalars due_at, priority, project and cancelled_at (#34745, W2-S2). The fields are optional and absent from
+	// older Managers; clients treat them as best-effort without the bit.
+	CapabilityTaskWriteAckV2 = "tasks_write_ack_v2"
 
 	RouteTaskCreate              = "POST /api/v1/tasks"
 	RouteTaskEdit                = "PATCH /api/v1/tasks/{id}"
@@ -63,7 +67,28 @@ var TaskWriteRoutes = []string{
 
 func init() {
 	TaskWriteRoutes = append(TaskWriteRoutes, TaskInboxRoutes...)
-	Routes = append(Routes, TaskWriteRoutes...)
+	// Domain files may extend TaskWriteRoutes from their own init and already have appended those patterns to
+	// Routes (task_wave0_routes.go, task_wave0_s2_routes.go); dedupe so no pattern is registered twice with the
+	// hub's ServeMux.
+	Routes = appendRoutesUnique(Routes, TaskWriteRoutes...)
+}
+
+// appendRoutesUnique appends routes not already present, preserving order. Route tables feed the hub's ServeMux,
+// where registering one pattern twice panics, so roster and domain inits that overlap go through it.
+func appendRoutesUnique(dst []string, routes ...string) []string {
+	for _, route := range routes {
+		exists := false
+		for _, existing := range dst {
+			if existing == route {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			dst = append(dst, route)
+		}
+	}
+	return dst
 }
 
 // IsTaskItemRoute reports whether the task ID comes from the matched pattern.
@@ -72,21 +97,9 @@ func IsTaskItemRoute(pattern string) bool {
 	return strings.HasPrefix(path, "/api/v1/tasks/{id}")
 }
 
-// TaskWritten is the committed row returned by a Task write. The detail API
-// supplies the live execution projection and related records.
-type TaskWritten struct {
-	ID          TaskID           `json:"id"`
-	Manager     TaskManagerID    `json:"manager"`
-	Title       TaskTitle        `json:"title"`
-	Notes       string           `json:"notes"`
-	CreatedAt   time.Time        `json:"created_at"`
-	UpdatedAt   time.Time        `json:"updated_at"`
-	DoneAt      time.Time        `json:"done_at,omitzero"`
-	ReopenedAt  time.Time        `json:"reopened_at,omitzero"`
-	SeenAt      time.Time        `json:"seen_at,omitzero"`
-	Quiet       bool             `json:"quiet"`
-	ExternalRun *TaskExternalRun `json:"external_run,omitempty"`
-}
+// TaskWritten is generated from schema/wire/task-core.schema.json (task_core_gen.go); the shared schema is the single
+// source of its field set and closed priority vocabulary for every platform. TaskWriteReply below stays hand-written
+// because its `still_running` member references the todo-view contract.
 
 type TaskWriteReply struct {
 	Task TaskWritten `json:"task"`

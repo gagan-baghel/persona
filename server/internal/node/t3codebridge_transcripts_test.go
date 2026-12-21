@@ -1,3 +1,5 @@
+//go:build !node_shard || node_t3codebridge
+
 package node
 
 import (
@@ -97,10 +99,7 @@ func TestT3CodeClaudeThreadIsListedOnceAndTakesWhatIsSentToItsTranscript(t *test
 	t3codeTranscript(t, n, sdkSession, answer)
 	t3codeTranscript(t, n, earlier, "An answer of the run T3 Code rolled back.")
 	t3codeTranscript(t, n, outside, "Run in a terminal.")
-	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
+	useT3CodeEngine(t, n)
 
 	waitFor(t, "thr-1 listed with its transcript", func() bool { return listed(t, n)["t3code-thr-1"].LastText == answer })
 	freshOffline()
@@ -194,10 +193,7 @@ func TestT3CodeCodexThreadIsListedOnce(t *testing.T) {
 		outside:     {"originator": "codex-tui", "cwd": "/w/else"},
 	})
 	t3codeTranscript(t, n, sdkSession, "The build is tidy.")
-	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
+	useT3CodeEngine(t, n)
 
 	// The Codex rows of the list by their thread.
 	threads := func(got map[string]proto.Session) map[string]proto.Session {
@@ -277,7 +273,7 @@ func TestT3CodeClaudeSessionsFromTheStateDatabase(t *testing.T) {
 	t3codeProviderThread(t, db, "thr-7", "claudeAgent", "claudeAgent", "", 0, 0) // never ran: no session
 
 	var logs []string
-	br := &t3codeBridge{stateDB: db, logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }}
+	br := newT3CodeBridgeForTest(db, func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
 	threads := []t3codeThreadListed{
 		{ThreadID: "thr-1", ProviderInstanceID: "claudeAgent", LatestRunID: "r2", Status: "completed"},
 		{ThreadID: "thr-2", ProviderInstanceID: "codex", LatestRunID: "r1", Status: "completed"},
@@ -297,47 +293,47 @@ func TestT3CodeClaudeSessionsFromTheStateDatabase(t *testing.T) {
 			t.Fatalf("%s: %+v, want %+v", step, got, w)
 		}
 	}
-	thr7 := t3codeClaude{session: z, earlier: []string{x, y}}
+	thr7 := newT3CodeClaude(z, []string{x, y}, "")
 	// The Codex threads: thr-2's, thr-3's latest (it moved from Claude), thr-8's.
-	codex := map[string]t3codeClaude{"thr-2": {codex: "019ae000-0000-7000-8000-000000000002"},
-		"thr-3": {codex: "019ae000-0000-7000-8000-000000000003"}, "thr-8": {codex: "019ae000-0000-7000-8000-000000000008"}}
+	codex := map[string]t3codeClaude{"thr-2": newT3CodeClaude("", nil, "019ae000-0000-7000-8000-000000000002"),
+		"thr-3": newT3CodeClaude("", nil, "019ae000-0000-7000-8000-000000000003"), "thr-8": newT3CodeClaude("", nil, "019ae000-0000-7000-8000-000000000008")}
 	with := func(m map[string]t3codeClaude) map[string]t3codeClaude {
 		maps.Copy(m, codex)
 		return m
 	}
-	want("first read", br.claudeSessions(ctx, threads), with(map[string]t3codeClaude{"thr-1": {session: a}, "thr-5": {session: e}, "thr-7": thr7}))
+	want("first read", br.ClaudeSessionsForTest(ctx, threads), with(map[string]t3codeClaude{"thr-1": newT3CodeClaude(a, nil, ""), "thr-5": newT3CodeClaude(e, nil, ""), "thr-7": thr7}))
 
 	// A new run of thr-1 on a new Claude session, and thr-4's session known: not read again while the list is the same…
 	t3codeProviderThread(t, db, "thr-1", "claudeAgent", "claudeAgent", b, 3, 3)
 	sqliteWrite(t, db, `UPDATE orchestration_v2_projection_provider_threads SET payload_json =
   json_set(payload_json, '$.nativeThreadRef.nativeId', '`+d+`') WHERE thread_id = 'thr-4';`)
-	want("the same list", br.claudeSessions(ctx, threads), with(map[string]t3codeClaude{"thr-1": {session: a}, "thr-5": {session: e}, "thr-7": thr7}))
+	want("the same list", br.ClaudeSessionsForTest(ctx, threads), with(map[string]t3codeClaude{"thr-1": newT3CodeClaude(a, nil, ""), "thr-5": newT3CodeClaude(e, nil, ""), "thr-7": thr7}))
 	// …and read again once it says so: thr-1's latest run (its earlier session now named), thr-4's status.
 	threads[0].LatestRunID, threads[0].Status = "r3", "running"
 	threads[3].Status = "running"
-	want("a new run", br.claudeSessions(ctx, threads), with(map[string]t3codeClaude{"thr-1": {session: b, earlier: []string{a}},
-		"thr-4": {session: d}, "thr-5": {session: e}, "thr-7": thr7}))
+	want("a new run", br.ClaudeSessionsForTest(ctx, threads), with(map[string]t3codeClaude{"thr-1": newT3CodeClaude(b, []string{a}, ""),
+		"thr-4": newT3CodeClaude(d, nil, ""), "thr-5": newT3CodeClaude(e, nil, ""), "thr-7": thr7}))
 
 	// No thread listed: nothing read, none named.
-	if got := br.claudeSessions(ctx, nil); got != nil {
+	if got := br.ClaudeSessionsForTest(ctx, nil); got != nil {
 		t.Fatalf("no thread: %v", got)
 	}
 
 	// A database it cannot read (gone, another schema): none named, and said once until a read works again.
-	gone := &t3codeBridge{stateDB: filepath.Join(dir, "missing", t3codeStateDB), logf: br.logf}
-	if got := gone.claudeSessions(ctx, threads); got != nil {
+	gone := newT3CodeBridgeForTest(filepath.Join(dir, "missing", t3codeStateDB), br.LogfForTest())
+	if got := gone.ClaudeSessionsForTest(ctx, threads); got != nil {
 		t.Fatalf("no database: %v", got)
 	}
 	threads[0].Status = "completed"
-	if got := gone.claudeSessions(ctx, threads); got != nil || len(logs) != 1 {
+	if got := gone.ClaudeSessionsForTest(ctx, threads); got != nil || len(logs) != 1 {
 		t.Fatalf("no database, again: %v, logs %q", got, logs)
 	}
 	other := filepath.Join(t.TempDir(), t3codeStateDB)
 	sqliteWrite(t, other, `CREATE TABLE something_else (a TEXT);`)
-	if got := (&t3codeBridge{stateDB: other, logf: br.logf}).claudeSessions(ctx, threads); got != nil || len(logs) != 2 {
+	if got := newT3CodeBridgeForTest(other, br.LogfForTest()).ClaudeSessionsForTest(ctx, threads); got != nil || len(logs) != 2 {
 		t.Fatalf("another schema: %v, logs %q", got, logs)
 	}
-	if got := (&t3codeBridge{logf: br.logf}).claudeSessions(ctx, threads); got != nil {
+	if got := newT3CodeBridgeForTest("", br.LogfForTest()).ClaudeSessionsForTest(ctx, threads); got != nil {
 		t.Fatalf("no database known: %v", got)
 	}
 }
@@ -378,7 +374,7 @@ func t3codeCallerNode(t *testing.T, mode string) (n *Node, ask func(map[string]a
 	}
 	writeClaudeProc(t, n.home, os.Getpid(), fields)
 	hostEnd, bridgeEnd := net.Pipe() // in-process, as the bridge connects
-	go n.runtimeHost.serveConn(context.Background(), hostEnd, "")
+	go n.runtimeHost.serveConn(context.Background(), hostEnd, "", "")
 	bridge := runtimeOn(t, bridgeEnd, map[string]any{"runtime": t3codeRuntimeID, "name": "T3 Code", "agent": "codex", "version": "test",
 		"caps": map[string]any{"send": true, "start": true}})
 	_ = bridge.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{
@@ -451,4 +447,29 @@ func TestT3CodeThreadIdentityStaysTheNodes(t *testing.T) {
 	if line := refused(todo); !strings.Contains(line, `"is_error":true`) {
 		t.Errorf("todo_decisions with two rows naming the session: %s", line)
 	}
+}
+
+// A finished thread read in T3 Code since its latest run ended (thr-2) is listed idle, not done (node/t3codestatus); one
+// settled there (thr-3) asks nothing, so its last words do not make it Awaiting your reply (#32482). thr-1 has neither.
+func TestT3CodeThreadReadOrSettledInT3Code(t *testing.T) {
+	f := newFakeT3Code(t)
+	for _, id := range []string{"thr-1", "thr-2", "thr-3"} {
+		f.threads = append(f.threads, map[string]any{"threadId": id, "projectId": "proj-1", "title": id, "settled": id == "thr-3",
+			"status": "completed", "latestRunId": "run:" + id, "itemCount": 4, "updatedAt": "2026-12-04T10:00:00.000Z"})
+	}
+	useFakeT3Code(t, f)
+	sqliteWrite(t, filepath.Join(os.Getenv("T3CODE_HOME"), "userdata", t3codeStateDB), `
+CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, completed_at TEXT);
+INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json) VALUES
+  ('thr-1', '{"lastVisitedAt":"2026-12-04T09:00:00.000Z"}'), ('thr-2', '{"lastVisitedAt":"2026-12-04T10:05:00.000Z"}');
+INSERT INTO orchestration_v2_projection_runs VALUES ('run:thr-1', 'thr-1', '2026-12-04T10:00:00.000Z'),
+  ('run:thr-2', 'thr-2', '2026-12-04T10:00:00.000Z');`)
+	n, _ := runtimeNode(t)
+	useT3CodeEngine(t, n)
+	waitFor(t, "thr-1 listed done and left to be read, thr-2 idle and thr-3 asking nothing", func() bool {
+		r := listed(t, n)
+		return r["t3code-thr-1"].Status == proto.StatusDone && !r["t3code-thr-1"].AsksRead &&
+			r["t3code-thr-2"].Status == proto.StatusIdle && r["t3code-thr-3"].AsksRead
+	})
 }

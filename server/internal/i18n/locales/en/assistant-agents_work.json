@@ -28,6 +28,7 @@
   "capacity_queued_switch_launcher": "Model capacity is still unavailable. Switch accounts or models to resume.",
   "upstream_unavailable_retrying": "Model service unavailable, retrying: {error}",
   "upstream_unavailable_stopped": "Model service unavailable, stopped: {error}",
+  "upstream_repeated_no_progress_stopped": "The model channel repeatedly failed without progress, so automatic retries stopped. An identical replay may keep hitting a gateway translation or upstream protocol rejection; switch model or channel, or start a fresh context. Details: {error}",
   "runtime_step_desync_retrying": "The agent runtime cancelled its own tool steps, continuing once",
   "runtime_step_desync_stopped": "The agent runtime cancelled its own tool steps again, stopped: {error}",
   "upstream_invalid_argument_retrying": "The model service refused the last request with a generic error, continuing",

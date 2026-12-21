@@ -10,6 +10,9 @@ import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.ChannelManagement
 import persona.core.contracts.api.ConnectorsManagement
 import persona.core.contracts.api.ExtensionManagement
+import persona.core.contracts.api.ExtensionUi
+import persona.core.contracts.api.ExtensionUiResult
+import persona.core.contracts.api.ExtensionUploadInput
 import persona.core.contracts.api.GitHubInboxOptions
 import persona.core.contracts.api.FeishuBotSettings
 import persona.core.contracts.api.HubSent
@@ -53,9 +56,13 @@ class ManagerScopedApisTest {
             runCatching { api.setGitHubInboxOptions(GitHubInboxOptions()) }
         }
         recorder(ChannelManagement::class.java, seen).forManager("m-2").let { api -> val _ = runCatching { api.channels() }; runCatching { api.unbind("c") } }
-        recorder(FeishuBotSettings::class.java, seen).forManager("m-2").let { runCatching { it.status() } }
+        recorder(FeishuBotSettings::class.java, seen).forManager("m-2").let { api ->
+            val _ = runCatching { api.status() }
+            val _ = runCatching { api.setTokenSource("ext/p", "cli_a1", "feishu") }
+            runCatching { api.testTokenSource() }
+        }
         recorder(HubSent::class.java, seen).forManager("m-2").let { runCatching { it.page() } }
-        assertEquals(listOf("switches", "connectors", "mailAccounts", "larkStatus", "deleteMailAccount", "gitHubAuth", "setGitHubAuth", "setGitHubInboxOptions", "channels", "unbind", "status", "page"),
+        assertEquals(listOf("switches", "connectors", "mailAccounts", "larkStatus", "deleteMailAccount", "gitHubAuth", "setGitHubAuth", "setGitHubInboxOptions", "channels", "unbind", "status", "setTokenSource", "testTokenSource", "page"),
             seen.map { it.first })
         assertEquals(List(seen.size) { "m-2" }, seen.map { it.second })
     }
@@ -100,6 +107,47 @@ class ManagerScopedApisTest {
             assertEquals(null, pinned.notificationCategories())
             val _ = runCatching { pinned.setContribution("health-reminders", "notification_categories", "hydration", false) }
             assertEquals(listOf("list" to "m-2", "put" to "m-2"), seen)
+        } finally {
+            AssistantManagerChoice.reset()
+        }
+    }
+
+    @Test fun pinnedExtensionApisForwardUploadsAndActionUploadsWithManagerPins() = runBlocking {
+        AssistantManagerChoice.choose("hub", "m-4", "assistant")
+        try {
+            val seen = mutableListOf<Pair<String, String?>>()
+            val source = Proxy.newProxyInstance(
+                ExtensionManagement::class.java.classLoader,
+                arrayOf(ExtensionManagement::class.java),
+            ) { _, method, args ->
+                val pins = (args?.lastOrNull() as? kotlin.coroutines.Continuation<*>)?.context?.get(ManagerPins)
+                when (method.name) {
+                    "uploadUiFiles" -> {
+                        seen += "upload" to pins?.manager(listOf("extensions", "bookshelf", "-", "ui", "shelf", "uploads"), "hub")
+                        listOf("up_1")
+                    }
+                    "uiAction" -> {
+                        seen += "action" to pins?.manager(listOf("extensions", "bookshelf", "-", "ui", "shelf"), "hub")
+                        ExtensionUiResult(toast = "ok")
+                    }
+                    else -> null
+                }
+            } as ExtensionManagement
+            val pins = ManagerPins.of(listOf(listOf("extensions", "bookshelf")), "m-4", "hub")
+            val input = listOf(ExtensionUploadInput("a.txt", 0L) { java.io.ByteArrayInputStream(ByteArray(0)) })
+
+            val pinnedMgmt = source.pinned(pins)
+            assertEquals(listOf("up_1"), pinnedMgmt.uploadUiFiles("bookshelf", "shelf", input))
+            assertEquals("ok", pinnedMgmt.uiAction("bookshelf", "shelf", "import", uploads = listOf("up_1")).toast)
+
+            val pinnedUi: ExtensionUi = (source as ExtensionUi).pinned(pins)
+            assertEquals(listOf("up_1"), pinnedUi.uploadUiFiles("bookshelf", "shelf", input))
+            assertEquals("ok", pinnedUi.uiAction("bookshelf", "shelf", "import", uploads = listOf("up_1")).toast)
+
+            assertEquals(
+                listOf("upload" to "m-4", "action" to "m-4", "upload" to "m-4", "action" to "m-4"),
+                seen,
+            )
         } finally {
             AssistantManagerChoice.reset()
         }

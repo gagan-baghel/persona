@@ -11,8 +11,8 @@
     <string name="agents_workspace_board_setting_readonly">Read-only devices cannot change this setting.</string>
     <string name="agents_workspace_board_switch_failed">Could not check whether the workflow board is on</string>
     <string name="agents_workspace_board_retry">Retry</string>
-    <string name="agents_workspace_board_unsupported_title">Update the hub to use the workflow board</string>
-    <string name="agents_workspace_board_unsupported_body">This hub version is too old, or board storage is not enabled.</string>
+    <string name="agents_workspace_board_unsupported_title">Update the Persona server to use the workflow board</string>
+    <string name="agents_workspace_board_unsupported_body">This Persona server version is too old, or board storage is not enabled.</string>
     <string name="agents_workspace_board_unavailable">Board unavailable.</string>
     <string name="agents_workspace_board_readonly">Read-only connection · Workspaces can be viewed, editing requires full access.</string>
     <string name="agents_workspace_board_conflict_reloaded">The board changed elsewhere and was reloaded. Try again.</string>
@@ -103,7 +103,7 @@
     <string name="agents_workspace_board_project_name">Project name</string>
     <string name="agents_workspace_board_bind_directory">Add folder</string>
     <string name="agents_workspace_board_create_project">Create project</string>
-    <string name="agents_workspace_board_bind_directory_hint">Adds the folder to this column without starting an Agent. The hub validates the path.</string>
+    <string name="agents_workspace_board_bind_directory_hint">Adds the folder to this column without starting an Agent. The Persona server validates the path.</string>
     <string name="agents_workspace_board_create_project_hint">Uses an existing folder or creates a new folder inside an existing parent folder without starting an Agent.</string>
     <string name="agents_workspace_board_parent_directory">Parent folder</string>
     <string name="agents_workspace_board_choose_this">Use this folder</string>

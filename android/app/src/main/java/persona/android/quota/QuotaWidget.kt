@@ -30,6 +30,8 @@ class QuotaWidget : AppWidgetProvider() {
         when (intent.action) {
             NEXT_PAGE, REFRESH, AppWidgetManager.ACTION_APPWIDGET_UPDATE,
             AppWidgetManager.ACTION_APPWIDGET_OPTIONS_CHANGED -> {
+                // A queued tap or update can outlive the last copy on the launcher.
+                if (ids(context).isEmpty()) return
                 val app = context.applicationContext as PersonaApp
                 val pending = goAsync()
                 app.scope.launch(Dispatchers.IO) {

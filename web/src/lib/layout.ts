@@ -115,7 +115,7 @@ export const PANEL_GAP = 6;
 
 /** What the conversation beside the side panel keeps at the least (#5148): its input box and header still fit. */
 export const CHAT_MIN = 440;
-/** The narrowest the side panel is drawn on a wide screen (views/SidePanel.tsx). */
+/** The narrowest the side panel is drawn on a wide screen (views/shell/overlays/SidePanel.tsx). */
 export const PANEL_MIN = 360;
 
 const clampWidth = (w: number) => Math.round(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, w)));

@@ -16,6 +16,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from persona_identity import data_dir, service_environment  # noqa: E402
+import host_bash  # noqa: E402
 
 
 def state_root():
@@ -37,6 +38,8 @@ def api(path, payload=None):
         raise RuntimeError("hub.json bearer token is missing or invalid")
     request = urllib.request.Request("http://127.0.0.1:" + port + "/api/v1/" + path,
                                     headers={"Authorization": "Bearer " + token,
+                                             "X-Persona-Client": "hub-action/1",
+                                             "X-Persona-Client-Protocol": "2", "X-Persona-Min-Hub-Protocol": "1",
                                              "Content-Type": "application/json"},
                                     data=json.dumps(payload).encode() if payload is not None else None)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -213,14 +216,14 @@ def main():
         if bundled_web_matches(receipt, args.commit, built_web, installed_web):
             print("web deployment SUCCESS commit=" + args.commit + " matching bundled artifact", flush=True)
             return 0
-        result = subprocess.call(["bash", "scripts/deploy/deploy.sh", "web"], cwd=args.worktree)
+        result = subprocess.call([host_bash.bash(), "scripts/deploy/deploy.sh", "web"], cwd=args.worktree)
         if result:
             return result
         if not installed_web_matches(built_web, installed_web):
             raise RuntimeError("installed web artifact does not match the built tree")
         print("web deployment SUCCESS commit=" + args.commit, flush=True)
         return 0
-    result = subprocess.call(["bash", "scripts/deploy/deploy.sh", args.machine], cwd=args.worktree)
+    result = subprocess.call([host_bash.bash(), "scripts/deploy/deploy.sh", args.machine], cwd=args.worktree)
     if result:
         return result
     evidence = verify(args.commit, args.worktree)

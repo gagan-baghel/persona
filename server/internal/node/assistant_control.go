@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -39,18 +40,7 @@ func (e *assistantControlTimeoutError) Error() string {
 
 func (e *assistantControlTimeoutError) Unwrap() error { return context.DeadlineExceeded }
 
-// preparationSpentKey holds how long a send had been preparing when it found the caller's deadline gone.
-type preparationSpentKey struct{}
-
-// preparationSpent is ctx for a send's settings requests: marked with the time since began when the caller's deadline
-// passed in preparation (#27938; the launcher probe can take all of it on a loaded computer), so the request that then
-// fails says so instead of naming a stage it never reached. The send still goes on as before.
-func preparationSpent(ctx context.Context, began time.Time) context.Context {
-	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return ctx
-	}
-	return context.WithValue(ctx, preparationSpentKey{}, time.Since(began))
-}
+var preparationSpent = nodekit.PreparationSpent
 
 type assistantControlResponse struct {
 	RequestID string          `json:"request_id"`
@@ -98,7 +88,7 @@ func (p *assistantProc) controlAnswer(ctx context.Context, request map[string]an
 		if !errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
-		if spent, ok := ctx.Value(preparationSpentKey{}).(time.Duration); ok {
+		if spent, ok := nodekit.PreparationSpentOf(ctx); ok {
 			return nil, &assistantControlTimeoutError{stage: "preparation_timeout", wait: spent}
 		}
 		return nil, timedOut()

@@ -49,6 +49,11 @@ describe("the live screen's page", () => {
     expect(rest).toBe("/screen/macbook");
     expect(screenTarget("http://hub.example/screen/macbook#panel=1&embed=1&token=t", () => "stored").target?.panel).toBeUndefined();
     expect(screenTarget("http://hub.example/screen/macbook", () => "stored").target?.panel).toBeUndefined();
+    // under the panel's workspace tabs (#30419) a dropped connection is tried again; only there
+    const retry = screenTarget("http://hub.example/screen/macbook#panel=1&retry=1&name=Mac", () => "stored");
+    expect(retry.target).toMatchObject({ panel: true, retry: true });
+    expect(retry.rest).toBe("/screen/macbook");
+    expect(screenTarget("http://hub.example/screen/macbook#retry=1", () => "stored").target?.retry).toBeUndefined();
   });
 
   // #1322: the app that remembers the Mac's sign-in says so; a browser never does.

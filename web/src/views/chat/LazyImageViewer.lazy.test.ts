@@ -38,6 +38,13 @@ describe("the image viewer boundary", () => {
     expect(read("../../lib/image-fit.ts")).not.toMatch(/^import\s+(?!type\b)/m);
   });
 
+  it("preloads the editor with an opened viewer and shows progress if the first edit waits", () => {
+    const source = read("./ImageViewer.tsx");
+    expect(source).toContain('const ImageEditor = lazyPage(() => import("./ImageEditor").then((m) => m.ImageEditor));');
+    expect(source).toContain("if (attach) void ImageEditor.preload().catch(() => {});");
+    expect(source).toContain("data-editor-loading");
+  });
+
   it("resolves the dynamic imports to the existing components", async () => {
     const m = await import("./ImageViewer");
     expect(typeof m.ImageViewer).toBe("function");

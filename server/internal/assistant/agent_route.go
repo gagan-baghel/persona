@@ -194,7 +194,7 @@ func (s *Service) transferTarget(ctx context.Context, cfg Settings, lead string)
 func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireSupervisor string) (
 	moved Todo, blockedBy string, err error) {
 	direction := lead
-	if !s.isLeader(ctx, lead) {
+	if seat, _ := s.activeSupervisor(ctx, lead); !seat.IsDirection() {
 		direction = ""
 	}
 	v, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(live Todo) bool {
@@ -222,6 +222,7 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	}
 	if changed {
 		t.DirectionID, t.directionStored = direction, true
+		s.bumpCardOwnershipGen() // under fleet.mu: an off-lock migration must re-resolve after this move
 		s.taskCard(ctx, lead, t.ID, wakeActive)
 	}
 	if t.Origin == "" && !t.closedForGood() && lead != "" {
@@ -241,18 +242,18 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 // transferRefused explains why a direction lead may not move a task supervised by cur, naming cur and who can move it.
 func (s *Service) transferRefused(ctx context.Context, c proto.Session, t Todo, cur string) error {
 	who := "only the main conversation or the owner can move it"
-	if !s.isMain(ctx, cur) && s.isLeader(ctx, cur) {
+	if !s.isMain(ctx, cur) && s.supervisionRoleOf(ctx, cur).IsLeader() {
 		who = "only that supervisor, the main conversation, or the owner can move it"
 	}
 	return fmt.Errorf("%s works for task %q (%s), supervised by %s: %s", agentLabel(c), t.Title, t.ID, s.conversationPhrase(ctx, cur), who)
 }
 
 // toolAgentTransfer exposes Move to without sending or interrupting the running Agent.
-// Main may move any open supervised task; a direction lead may hand off only one it supervises.
+// Main may move any open supervised task. A supervisor may hand off its own tasks.
 func (s *Service) toolAgentTransfer(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	main := s.isMain(ctx, self)
-	if !main && !s.isLeader(ctx, self) {
-		return "", errors.New("only the main conversation or a direction's lead transfers tasks between supervisors")
+	if !main && !s.supervisionRoleOf(ctx, self).IsLeader() {
+		return "", errors.New("only the main conversation or a supervisor transfers tasks between supervisors")
 	}
 	var a struct {
 		Machine    string `json:"machine"`
@@ -264,7 +265,7 @@ func (s *Service) toolAgentTransfer(ctx context.Context, self string, args json.
 	}
 	lead := strings.TrimSpace(a.Supervisor)
 	if lead == "" {
-		return "", errors.New("supervisor is required: use a current direction or the main conversation id from conversations_list")
+		return "", errors.New("supervisor is required: use a current supervisor or the main conversation id from conversations_list")
 	}
 	am, c, err := s.findAgent(ctx, a.Machine, a.SessionID)
 	if err != nil {

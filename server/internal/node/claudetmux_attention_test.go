@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -39,7 +41,7 @@ func TestTmuxClaudeWaitingOnADialogIsNotComputerOnly(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	n.hosts.Set(append(n.hosts.All(), &tmuxHost{c: tmux.Client{Bin: bin}})...)
+	n.hosts.Set(append(n.hosts.All(), newTmuxHostWithClient(tmux.Client{Bin: bin}))...)
 
 	p := bgTranscript(t, home, home, sidA, "remove the build")
 	inbox := newFakeInbox(t, p)

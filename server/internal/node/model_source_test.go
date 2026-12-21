@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -187,25 +189,6 @@ func TestModelSourceChangesProcessFingerprintAndSurvivesResume(t *testing.T) {
 	}
 }
 
-func TestCodexProcessKeysUseEffectiveSource(t *testing.T) {
-	n := codexTestNode(t)
-	prepared := modelExecution{Model: "model-a", Fingerprint: "choice", ProcFingerprint: "provider"}
-	first := prepared
-	first.Source = modelhttp.Source{Role: "main", Session: "public-chat"}
-	for _, key := range []func(string, modelExecution) string{n.executionFingerprint, n.processKey} {
-		want := key("codex", prepared)
-		if key("codex", first) != want {
-			t.Fatal("assigning a session to the default source changed process identity")
-		}
-		changed := first
-		changed.Source.Role = "leader"
-		if key("codex", changed) == want {
-			t.Fatal("a role change must invalidate the process")
-		}
-		changed = first
-		changed.SupervisionInstructions = "Apply the updated review policy."
-		if key("codex", changed) == want {
-			t.Fatal("a policy change must invalidate the process")
-		}
-	}
-}
+// The effective-source process-key rule (session/role/origin sharing) moved to
+// agentexec/modelswitch/fingerprint_rules_test.go (W10-1b3). The node resume
+// round-trip suite above stays here.

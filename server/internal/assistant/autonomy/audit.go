@@ -5,18 +5,24 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy/taint"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementshttp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
+	rollbackTargetLayout = "ui_placements"
+	// Older managers must reject a combined undo instead of applying half of it.
+	rollbackTargetLayoutBatch     = "settings_with_ui_placements"
 	rollbackTargetSettings        = "settings_fields"
 	rollbackTargetRepositoryAdd   = "repository_add"
 	rollbackTargetWatchSource     = "watch_source"
@@ -25,6 +31,7 @@ const (
 )
 
 type auditDocument struct {
+	Grants  []grantRecord `json:"scoped_grants,omitempty"`
 	Version int           `json:"version"`
 	Entries []auditRecord `json:"entries"`
 }
@@ -35,16 +42,17 @@ type auditRecord struct {
 }
 
 type rollbackPayload struct {
-	TargetKind  string               `json:"target_kind"`
-	Action      string               `json:"action,omitempty"`
-	TargetID    string               `json:"target_id,omitempty"`
-	Fields      []settingsFieldDelta `json:"fields,omitempty"`
-	TrustChange bool                 `json:"trust_change,omitempty"`
-	TrustBefore []string             `json:"trust_before,omitempty"`
-	TrustAfter  []string             `json:"trust_after,omitempty"`
-	BeforeRaw   json.RawMessage      `json:"before_raw,omitempty"`
-	AfterRaw    json.RawMessage      `json:"after_raw,omitempty"`
-	AfterDigest string               `json:"after_digest,omitempty"`
+	BaseRevision string               `json:"base_revision,omitempty"`
+	TargetKind   string               `json:"target_kind"`
+	Action       string               `json:"action,omitempty"`
+	TargetID     string               `json:"target_id,omitempty"`
+	Fields       []settingsFieldDelta `json:"fields,omitempty"`
+	TrustChange  bool                 `json:"trust_change,omitempty"`
+	TrustBefore  []string             `json:"trust_before,omitempty"`
+	TrustAfter   []string             `json:"trust_after,omitempty"`
+	BeforeRaw    json.RawMessage      `json:"before_raw,omitempty"`
+	AfterRaw     json.RawMessage      `json:"after_raw,omitempty"`
+	AfterDigest  string               `json:"after_digest,omitempty"`
 }
 
 // RollbackSpec holds validated, opaque rollback metadata attached to an audited action.
@@ -237,18 +245,30 @@ func (f ListFilter) WithReversible(v bool) ListFilter {
 
 // RollbackHooks binds target-specific dirty-write-checked rollback callbacks from the manager.
 type RollbackHooks struct {
-	restoreSettings func(ctx context.Context, mutate func(currentJSON []byte) ([]byte, error)) error
-	checkTrust      func(ctx context.Context, expectedAfter []string) error
-	restoreTrust    func(ctx context.Context, expectedAfter, restoreBefore []string) error
-	restoreRepoAdd  func(ctx context.Context, repoID, expectedAfterDigest string) error
-	restoreWatch    func(ctx context.Context, action, watchID, expectedAfterDigest string) error
-	restoreExternal func(ctx context.Context, action string, beforeRaw, afterRaw json.RawMessage, expectedAfterDigest string) error
-	restoreSchedule func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error
+	layout        *uiplacementshttp.Setting
+	trustMu       *sync.Mutex
+	restoreSwitch interface {
+		RestoreScopedSwitch(context.Context, string, string, bool) error
+	}
+	restoreExtensionConfig extensionRestorer
+	restoreSettings        func(ctx context.Context, edit ProfileRollback) error
+	checkTrust             func(ctx context.Context, expectedAfter []string) error
+	restoreTrust           func(ctx context.Context, expectedAfter, restoreBefore []string) error
+	restoreRepoAdd         func(ctx context.Context, repoID, expectedAfterDigest string) error
+	restoreWatch           func(ctx context.Context, action, watchID, expectedAfterDigest string) error
+	restoreExternal        func(ctx context.Context, action string, beforeRaw, afterRaw json.RawMessage, expectedAfterDigest string) error
+	restoreSchedule        func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error
+}
+
+// WithLayout binds the public layout's revision-checked rollback.
+func (h RollbackHooks) WithLayout(layout uiplacementshttp.Setting, trustMu *sync.Mutex) RollbackHooks {
+	h.layout, h.trustMu = &layout, trustMu
+	return h
 }
 
 // NewRollbackHooks creates a RollbackHooks set. Nil handlers return ErrRollbackUnavailable for their target kind.
 func NewRollbackHooks(
-	restoreSettings func(ctx context.Context, mutate func(currentJSON []byte) ([]byte, error)) error,
+	restoreSettings func(ctx context.Context, edit ProfileRollback) error,
 	checkTrust func(ctx context.Context, expectedAfter []string) error,
 	restoreTrust func(ctx context.Context, expectedAfter, restoreBefore []string) error,
 	restoreRepoAdd func(ctx context.Context, repoID, expectedAfterDigest string) error,
@@ -268,27 +288,25 @@ func NewRollbackHooks(
 }
 
 // Engine serializes durable autonomous audit writes, concurrent rollback guards, and per-session
-// external-data-turn taint tracking.
+// external-data-turn taint tracking (a taint.Tracker; taint.go).
 type Engine struct {
-	mu           sync.Mutex
-	inFlight     map[assistantwire.AutonomousAuditID]bool
-	extDataTurns map[externalDataKey]externalDataMark
-	nowFn        func() time.Time
-	idFn         func() assistantwire.AutonomousAuditID
+	mu       sync.Mutex
+	inFlight map[assistantwire.AutonomousAuditID]bool
+	extData  taint.Tracker
+	nowFn    func() time.Time
+	idFn     func() assistantwire.AutonomousAuditID
 }
 
 // NewEngine constructs an Engine with wall-clock UTC time and crypto-random IDs.
 func NewEngine() *Engine {
-	return &Engine{
-		inFlight:     map[assistantwire.AutonomousAuditID]bool{},
-		extDataTurns: map[externalDataKey]externalDataMark{},
-	}
+	return &Engine{inFlight: map[assistantwire.AutonomousAuditID]bool{}}
 }
 
-// WithClock overrides the clock used for RecordedAt and RolledBackAt (tests).
+// WithClock overrides the clock used for RecordedAt and RolledBackAt and by the taint tracking (tests).
 func (e *Engine) WithClock(fn func() time.Time) *Engine {
 	e.mu.Lock()
 	e.nowFn = fn
+	e.extData.SetClock(fn)
 	e.mu.Unlock()
 	return e
 }
@@ -351,10 +369,22 @@ func (e *Engine) Record(ctx context.Context, st SettingStore, in AuditInput) (as
 	if st == nil {
 		return assistantwire.AutonomousAuditEntry{}, ErrRollbackUnavailable
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	doc, err := loadAuditDoc(ctx, st)
+	if err != nil {
+		return assistantwire.AutonomousAuditEntry{}, err
+	}
+	return e.recordLocked(ctx, st, doc, in, "")
+}
+
+// recordLocked persists the quota change and the audit in one settings write.
+func (e *Engine) recordLocked(ctx context.Context, st SettingStore, doc auditDocument, in AuditInput, grantID string) (assistantwire.AutonomousAuditEntry, error) {
 	entry := assistantwire.AutonomousAuditEntry{
+		GrantID:         assistantwire.ScopedGrantID(grantID),
 		ID:              e.nextID(),
 		RecordedAt:      e.nowUTC(),
-		Tier:            settings.OrchestrationAutonomous,
+		Tier:            settings.NormalizeOrchestrationPolicy(in.caller.Policy()),
 		CallerRole:      in.caller.Role(),
 		CallerMachineID: wireids.MachineID(in.caller.MachineID()),
 		CallerSessionID: wireids.SessionID(in.caller.SessionID()),
@@ -371,16 +401,12 @@ func (e *Engine) Record(ctx context.Context, st SettingStore, in AuditInput) (as
 	if in.rollback != nil {
 		cp := in.rollback.payload
 		payload = &cp
-		entry.Reversible = true
-		entry.RollbackState = assistantwire.AutonomousRollbackAvailable
+		if cp.TargetKind != switchRollback || cp.AfterDigest != "" {
+			entry.Reversible = true
+			entry.RollbackState = assistantwire.AutonomousRollbackAvailable
+		}
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	doc, err := loadAuditDoc(ctx, st)
-	if err != nil {
-		return assistantwire.AutonomousAuditEntry{}, err
-	}
 	rec := auditRecord{Entry: entry, Rollback: payload}
 	doc.Entries = append([]auditRecord{rec}, doc.Entries...)
 	if len(doc.Entries) > MaxAuditEntries {
@@ -527,6 +553,42 @@ func (e *Engine) Rollback(ctx context.Context, st SettingStore, id assistantwire
 
 func executeRollback(ctx context.Context, p rollbackPayload, h RollbackHooks) (string, error) {
 	switch p.TargetKind {
+	case switchRollback:
+		if h.restoreSwitch == nil || p.AfterDigest == "" || p.Action != "true" && p.Action != "false" {
+			return "", ErrRollbackUnavailable
+		}
+		return "Restored extension switch", h.restoreSwitch.RestoreScopedSwitch(ctx, p.TargetID, p.AfterDigest, p.Action == "true")
+	case rollbackTargetExtensionConfig:
+		if h.restoreExtensionConfig == nil {
+			return "", ErrRollbackUnavailable
+		}
+		if err := h.restoreExtensionConfig.RestoreExtensionConfig(ctx, p.TargetID, p.AfterDigest, p.BeforeRaw, p.AfterRaw); err != nil {
+			return "", err
+		}
+		return "Restored extension configuration", nil
+	case rollbackTargetLayout, rollbackTargetLayoutBatch:
+		if h.layout == nil {
+			return "", ErrRollbackUnavailable
+		}
+		edit, err := h.layout.PrepareRestore(ctx, p.BeforeRaw)
+		if err != nil {
+			return "", err
+		}
+		if p.TargetKind == rollbackTargetLayout {
+			return edit.Apply(ctx)
+		}
+		if h.restoreSettings == nil || p.TrustChange && h.trustMu == nil {
+			return "", ErrRollbackUnavailable
+		}
+		restore := ProfileRollback{payload: p, stage: edit.Stage, trustMu: h.trustMu}
+		if err := h.restoreSettings(ctx, restore); err != nil {
+			if errors.Is(err, settings.ErrProfileConflict) {
+				return "", ErrRollbackConflict
+			}
+			return "", err
+		}
+		edit.Publish(ctx)
+		return settingsRollbackSummary(p), nil
 	case rollbackTargetSettings:
 		return executeSettingsRollback(ctx, p, h)
 	case rollbackTargetRepositoryAdd:
@@ -566,6 +628,63 @@ func executeRollback(ctx context.Context, p rollbackPayload, h RollbackHooks) (s
 	}
 }
 
+// ProfileRollback checks field deltas under the profile lock. A mixed layout
+// batch also guards the side rows in the same database transaction.
+type ProfileRollback struct {
+	payload rollbackPayload
+	stage   func(context.Context, func(string, json.RawMessage, json.RawMessage) error) error
+	trustMu *sync.Mutex
+}
+
+// Mutate verifies that the fields being restored still match the audited values.
+func (r ProfileRollback) Mutate(current []byte) ([]byte, error) {
+	if len(r.payload.Fields) == 0 && r.payload.TrustChange {
+		return current, nil
+	}
+	return applySettingsDeltasRollback(current, r.payload.Fields)
+}
+
+// SaveProfileRollback keeps the manager's typed profile, including unknown fields.
+func SaveProfileRollback[T any](r ProfileRollback) func(context.Context, settings.ProfileEdit, T) error {
+	return func(ctx context.Context, write settings.ProfileEdit, profile T) error {
+		rows := map[string]any{settings.ProfileKey: profile}
+		if r.stage == nil {
+			return write.Put(ctx, rows)
+		}
+		if !settings.Conditional(write.Store()) {
+			return ErrRollbackUnavailable
+		}
+		err := r.stage(ctx, func(key string, expected, next json.RawMessage) error {
+			var current json.RawMessage
+			if err := write.ReadGuarded(ctx, key, &current); err != nil {
+				return err
+			}
+			if !slices.Equal(current, expected) {
+				return ErrRollbackConflict
+			}
+			rows[key] = next
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if r.payload.TrustChange {
+			r.trustMu.Lock()
+			defer r.trustMu.Unlock()
+			var current []string
+			if err := write.ReadGuarded(ctx, "tasks.trust", &current); err != nil {
+				return err
+			}
+			slices.Sort(current)
+			if !slices.Equal(slices.Compact(current), r.payload.TrustAfter) {
+				return ErrRollbackConflict
+			}
+			rows["tasks.trust"] = append([]string{}, r.payload.TrustBefore...)
+		}
+		return write.Put(ctx, rows)
+	}
+}
+
 func executeSettingsRollback(ctx context.Context, p rollbackPayload, h RollbackHooks) (string, error) {
 	hasFields := len(p.Fields) > 0
 	if !hasFields && !p.TrustChange {
@@ -585,9 +704,7 @@ func executeSettingsRollback(ctx context.Context, p rollbackPayload, h RollbackH
 		}
 	}
 	if hasFields {
-		if err := h.restoreSettings(ctx, func(currentJSON []byte) ([]byte, error) {
-			return applySettingsDeltasRollback(currentJSON, p.Fields)
-		}); err != nil {
+		if err := h.restoreSettings(ctx, ProfileRollback{payload: rollbackPayload{Fields: p.Fields}}); err != nil {
 			return "", err
 		}
 	}
@@ -596,21 +713,26 @@ func executeSettingsRollback(ctx context.Context, p rollbackPayload, h RollbackH
 			if hasFields {
 				// Best-effort undo of Settings fields if trust rollback failed concurrently.
 				inverse := invertSettingsDeltas(p.Fields)
-				_ = h.restoreSettings(ctx, func(currentJSON []byte) ([]byte, error) {
-					return applySettingsDeltasRollback(currentJSON, inverse)
-				})
+				_ = h.restoreSettings(ctx, ProfileRollback{payload: rollbackPayload{Fields: inverse}})
 			}
 			return "", err
 		}
 	}
+	return settingsRollbackSummary(p), nil
+}
+
+func settingsRollbackSummary(p rollbackPayload) string {
 	var parts []string
+	if p.TargetKind == rollbackTargetLayoutBatch {
+		parts = append(parts, settings.UIPlacementsKey)
+	}
 	for _, d := range p.Fields {
 		parts = append(parts, d.Key)
 	}
 	if p.TrustChange {
 		parts = append(parts, "tasks.trust")
 	}
-	return "Reverted settings: " + strings.Join(parts, ", "), nil
+	return "Reverted settings: " + strings.Join(parts, ", ")
 }
 
 func invertSettingsDeltas(deltas []settingsFieldDelta) []settingsFieldDelta {
@@ -625,4 +747,50 @@ func invertSettingsDeltas(deltas []settingsFieldDelta) []settingsFieldDelta {
 		}
 	}
 	return out
+}
+
+const rollbackTargetExtensionConfig = "extension_config"
+
+type extensionRestorer interface {
+	RestoreExtensionConfig(context.Context, string, string, json.RawMessage, json.RawMessage) error
+}
+
+func (h RollbackHooks) WithExtensionConfig(provider any) RollbackHooks {
+	h.restoreSwitch, _ = provider.(interface {
+		RestoreScopedSwitch(context.Context, string, string, bool) error
+	})
+	h.restoreExtensionConfig, _ = provider.(extensionRestorer)
+	return h
+}
+
+func NewExtensionConfigRollbackSpec(id, base, revision string, before, after json.RawMessage) *RollbackSpec {
+	if id == "" || base == "" || revision == "" || revision == base || !json.Valid(before) || !json.Valid(after) {
+		return nil
+	}
+	return &RollbackSpec{payload: rollbackPayload{TargetKind: rollbackTargetExtensionConfig, TargetID: id, BaseRevision: base, AfterDigest: revision, BeforeRaw: before, AfterRaw: after}}
+}
+
+// complete attaches the result to the original authorization without creating another decision.
+func (e *Engine) complete(ctx context.Context, st SettingStore, id assistantwire.AutonomousAuditID, in AuditInput) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	doc, err := loadAuditDoc(ctx, st)
+	if err != nil {
+		return err
+	}
+	for i := range doc.Entries {
+		rec := &doc.Entries[i]
+		if rec.Entry.ID != id {
+			continue
+		}
+		rec.Entry.BeforeSummary = clipRunes(oneLine(in.beforeSummary), 240)
+		rec.Entry.AfterSummary = clipRunes(oneLine(in.afterSummary), 240)
+		if in.rollback != nil {
+			rec.Rollback = &in.rollback.payload
+			rec.Entry.Reversible = true
+			rec.Entry.RollbackState = assistantwire.AutonomousRollbackAvailable
+		}
+		return saveAuditDoc(ctx, st, doc)
+	}
+	return ErrRollbackUnavailable
 }

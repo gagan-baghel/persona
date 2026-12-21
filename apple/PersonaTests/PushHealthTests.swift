@@ -85,10 +85,36 @@ struct PushHealthTests {
     }
 
     @Test func aMovedRelayTellsToUpdate() {
-        var h = PushHealth(relay: .moved(status: 301, location: "https://relay.example.com/x"))
+        var h = PushHealth(notificationsAllowed: true, relay: .moved(status: 301, location: "https://relay.example.com/x"))
         h.routes["g"] = APIClient.PushRoute(route: "none", reason: "relay_failed", detail: h.relayError)
         let s = h.status(group: "g", allowed: nil)
         #expect(s.level == .unavailable && s.reason?.contains("https://relay.example.com/x") == true)
+    }
+
+    /// Never asked: not turned on yet, which no route, missing route or failed check overrides, with nothing to do in
+    /// iOS Settings (it has no switch for Persona yet). The main screen stays quiet, so Persona's own ask shows there.
+    @Test func aNeverAskedDeviceIsNotTurnedOnYetNotAnOutage() {
+        var h = PushHealth()
+        let s = h.status(group: "g", allowed: nil)
+        #expect(s.level == .notAsked)
+        #expect(s.reason == String(localized: "Notifications for Persona aren't turned on yet."))
+        #expect(s.action == nil)
+
+        h.read(nil, group: "g")
+        #expect(h.missingRoutes == ["g"])
+        #expect(h.status(group: "g", allowed: nil).level == .notAsked)
+        #expect(h.mainNotice(group: "g", allowed: nil) == nil)
+        h.readFailed("The request timed out.", group: "g")
+        #expect(h.status(group: "g", allowed: nil).level == .notAsked)
+
+        let off = h.status(group: "g", allowed: false)
+        #expect(off.level == .unavailable && off.reason == String(localized: "Notifications for Persona are off in Settings."))
+        #expect(off.action == String(localized: "Allow notifications for Persona in Settings."))
+
+        var allowed = PushHealth()
+        #expect(allowed.status(group: "g", allowed: true).level == .unknown, "the system's answer now overrides the cache")
+        allowed.read(nil, group: "g")
+        #expect(allowed.status(group: "g", allowed: true).level == .unavailable)
     }
 
     /// A route that couldn't be read is unchecked, not the older one as if current (#1859); turned-off notifications

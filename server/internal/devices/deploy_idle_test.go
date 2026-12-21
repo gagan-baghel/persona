@@ -2,9 +2,11 @@ package devices
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -403,4 +405,247 @@ func TestDescribeHoldersOfANodeThatJudgesItself(t *testing.T) {
 	if again := describeHolders(other); again.text != got.text || again.key == got.key {
 		t.Fatalf("a holder beyond those named: text %q, same key %v", again.text, again.key == got.key)
 	}
+}
+
+func (n *buildNode) setOnList(fn func(context.Context) ([]proto.Session, error)) {
+	n.mu.Lock()
+	n.onList = fn
+	n.mu.Unlock()
+}
+
+// A transient sessions.list timeout while waiting for idle must not abort the automatic update as permanently
+// deferred while the node stays online: it retries with backoff, keeps the fleet unblocked, and installs once idle.
+func TestAutoUpdateWaitingForIdleRetriesTransientIdleCheckTimeout(t *testing.T) {
+	ctx, shutdown := context.WithCancel(context.Background())
+	defer shutdown()
+	logs := &benchLog{}
+	d, m, n, calls := stdioMachineWith(t, ctx, true, busyRows, func(d *Devices, m *Machine) {
+		d.logf = func(f string, a ...any) { logs.add(fmt.Sprintf(f, a...)) }
+		m.deployRetry = 2 * time.Millisecond
+		m.deployIdleCheckTimeout = 25 * time.Millisecond
+		m.deployIdleLogEvery = 0
+	})
+	eventually(t, 5*time.Second, "the automatic update entered waiting_idle", func() bool {
+		deploying, phase, _, _ := deployState(m)
+		return deploying && phase == "waiting_idle"
+	})
+	waitAskedAgain(t, n, calls)
+
+	// Inject two consecutive slow sessions.list calls that exceed deployIdleCheckTimeout while keeping the node online.
+	var timedOut atomic.Int32
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	n.setOnList(func(reqCtx context.Context) ([]proto.Session, error) {
+		if timedOut.Add(1) <= 2 {
+			select {
+			case <-release:
+			case <-reqCtx.Done():
+			}
+			return busyRows, nil
+		}
+		return busyRows, nil
+	})
+	eventually(t, 5*time.Second, "two slow idle checks attempted and retried", func() bool {
+		return timedOut.Load() >= 3
+	})
+	deploying, phase, _, deployErr := deployState(m)
+	if !deploying || phase != "waiting_idle" || deployErr != "" {
+		t.Fatalf("after transient idle-check timeouts: deploying=%v phase=%q err=%q, want waiting_idle", deploying, phase, deployErr)
+	}
+	if got := len(sshCalls(t, calls)); got != 0 {
+		t.Fatalf("timed-out idle check triggered deploy (%d ssh calls)", got)
+	}
+	if record, found := deployRecord(t, d, m); found {
+		t.Fatalf("waiting update recorded an outcome after timeout: %+v", record)
+	}
+	// Fleet updates must not block while this node is retrying idle checks.
+	fleet := make(chan struct{})
+	go func() { defer close(fleet); d.updateNodes(context.Background()) }()
+	select {
+	case <-fleet:
+	case <-time.After(5 * time.Second):
+		t.Fatal("updateNodes blocked while machine retried timed-out idle checks")
+	}
+
+	// Once the node becomes idle, the same automatic update proceeds without reconnect or Redeploy.
+	n.setOnList(func(context.Context) ([]proto.Session, error) { return nil, nil })
+	eventually(t, 5*time.Second, "the build sent after recovery to idle", func() bool { return len(sshCalls(t, calls)) > 0 })
+	eventually(t, 5*time.Second, "the outcome kept", func() bool {
+		record, found := deployRecord(t, d, m)
+		return found && record.Target == "hub-build"
+	})
+	var sawTimeoutLog bool
+	for _, l := range waitLines(logs) {
+		if strings.Contains(l, "timed out") {
+			sawTimeoutLog = true
+		}
+		if strings.Contains(l, "stopped waiting for idle") {
+			t.Fatalf("transient timeout unexpectedly stopped the idle wait: %s", l)
+		}
+	}
+	if !sawTimeoutLog {
+		t.Fatalf("expected timeout retry to be logged; wait lines: %q", waitLines(logs))
+	}
+}
+
+// Even if the very first idle check times out before any busy response, the wait releases its fleet hold and
+// recovers automatically once the node answers idle.
+func TestAutoUpdateFirstIdleCheckTimeoutReleasesFleetAndRecovers(t *testing.T) {
+	ctx, shutdown := context.WithCancel(context.Background())
+	defer shutdown()
+	logs := &benchLog{}
+	d, m, n, calls := stdioMachineWith(t, ctx, false, nil, func(d *Devices, m *Machine) {
+		d.logf = func(f string, a ...any) { logs.add(fmt.Sprintf(f, a...)) }
+		m.deployRetry = 2 * time.Millisecond
+		m.deployIdleCheckTimeout = 25 * time.Millisecond
+		m.deployIdleLogEvery = 0
+	})
+	var probes atomic.Int32
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	n.setOnList(func(reqCtx context.Context) ([]proto.Session, error) {
+		if probes.Add(1) == 1 {
+			select {
+			case <-release:
+			case <-reqCtx.Done():
+			}
+			return nil, nil
+		}
+		return busyRows, nil
+	})
+	d.mu.Lock()
+	d.cfg.AutoUpdateNodes = true
+	d.mu.Unlock()
+	if err := m.startAutoDeploy(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "retried after first probe timed out", func() bool {
+		return probes.Load() >= 2
+	})
+	deploying, phase, _, deployErr := deployState(m)
+	if !deploying || phase != "waiting_idle" || deployErr != "" {
+		t.Fatalf("after first-probe timeout: deploying=%v phase=%q err=%q", deploying, phase, deployErr)
+	}
+	if _, holds := m.fleetHold(time.Now()); holds {
+		t.Fatal("machine still holds fleet queue after first-probe timeout")
+	}
+	n.setOnList(func(context.Context) ([]proto.Session, error) { return nil, nil })
+	eventually(t, 5*time.Second, "the build sent once idle", func() bool { return len(sshCalls(t, calls)) > 0 })
+}
+
+// While retrying idle-check timeouts, manual Redeploy still promotes immediately, shutdown ends cleanly without a
+// record, and non-timeout RPC errors still defer immediately without spinning.
+func TestAutoUpdateWaitingForIdleTimeoutExitConditions(t *testing.T) {
+	t.Run("redeploy promotes immediately", func(t *testing.T) {
+		ctx, shutdown := context.WithCancel(context.Background())
+		defer shutdown()
+		d, m, n, calls := stdioMachineWith(t, ctx, false, busyRows, func(_ *Devices, m *Machine) {
+			m.deployRetry = time.Second
+			m.deployIdleCheckTimeout = 5 * time.Second
+		})
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		inProbe := make(chan struct{}, 1)
+		n.setOnList(func(reqCtx context.Context) ([]proto.Session, error) {
+			select {
+			case inProbe <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-reqCtx.Done():
+			}
+			return busyRows, nil
+		})
+		d.mu.Lock()
+		d.cfg.AutoUpdateNodes = true
+		d.mu.Unlock()
+		if err := m.startAutoDeploy(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-inProbe:
+		case <-time.After(5 * time.Second):
+			t.Fatal("idle check never started")
+		}
+		redeployCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := d.Redeploy(redeployCtx, "box"); err == nil {
+			t.Fatal("fake ssh refuses every install, Redeploy reported success")
+		}
+		if got := len(sshCalls(t, calls)); got != 1 {
+			t.Fatalf("Redeploy called ssh %d times, want 1", got)
+		}
+	})
+
+	t.Run("non-timeout RPC error defers immediately", func(t *testing.T) {
+		ctx, shutdown := context.WithCancel(context.Background())
+		defer shutdown()
+		d, m, n, calls := stdioMachineWith(t, ctx, false, busyRows, func(_ *Devices, m *Machine) {
+			m.deployRetry = 2 * time.Millisecond
+			m.deployIdleCheckTimeout = 25 * time.Millisecond
+		})
+		n.setOnList(func(context.Context) ([]proto.Session, error) {
+			return nil, errors.New("sessions.list refused")
+		})
+		d.mu.Lock()
+		d.cfg.AutoUpdateNodes = true
+		d.mu.Unlock()
+		if err := m.startAutoDeploy(); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 5*time.Second, "non-timeout error ended wait as deferred", func() bool {
+			deploying, _, _, _ := deployState(m)
+			return !deploying
+		})
+		if got := len(sshCalls(t, calls)); got != 0 {
+			t.Fatalf("non-timeout error triggered deploy (%d ssh calls)", got)
+		}
+		if record, found := deployRecord(t, d, m); found {
+			t.Fatalf("deferred wait recorded outcome: %+v", record)
+		}
+		if _, _, _, deployErr := deployState(m); deployErr != "" {
+			t.Fatalf("deferred wait set deployErr: %q", deployErr)
+		}
+	})
+
+	t.Run("shutdown ends cleanly while retrying timeouts", func(t *testing.T) {
+		ctx, shutdown := context.WithCancel(context.Background())
+		defer shutdown()
+		d, m, n, calls := stdioMachineWith(t, ctx, false, busyRows, func(_ *Devices, m *Machine) {
+			m.deployRetry = 2 * time.Millisecond
+			m.deployIdleCheckTimeout = 25 * time.Millisecond
+		})
+		var probes atomic.Int32
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		n.setOnList(func(reqCtx context.Context) ([]proto.Session, error) {
+			probes.Add(1)
+			select {
+			case <-release:
+			case <-reqCtx.Done():
+			}
+			return busyRows, nil
+		})
+		d.mu.Lock()
+		d.cfg.AutoUpdateNodes = true
+		d.mu.Unlock()
+		if err := m.startAutoDeploy(); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 5*time.Second, "retried at least once after timeout", func() bool {
+			return probes.Load() >= 2
+		})
+		shutdown()
+		eventually(t, 5*time.Second, "shutdown ended wait", func() bool {
+			deploying, _, _, _ := deployState(m)
+			return !deploying
+		})
+		if got := len(sshCalls(t, calls)); got != 0 {
+			t.Fatalf("shutdown triggered deploy (%d ssh calls)", got)
+		}
+		if record, found := deployRecord(t, d, m); found {
+			t.Fatalf("shutdown recorded outcome: %+v", record)
+		}
+	})
 }

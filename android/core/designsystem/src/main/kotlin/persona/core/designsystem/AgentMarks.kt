@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.sin
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 
 /**
@@ -54,6 +56,8 @@ data class AgentMarkSpec(
     val name: String,
     val surface: AgentSurface?,
     val hostingEngine: HostingEngine? = null,
+    val directApi: Boolean = false,
+    val glyph: String? = null,
 )
 
 /** The agents whose own mark the design system draws. */
@@ -120,13 +124,50 @@ internal fun agentMarkSpoken(spec: AgentMarkSpec, showEngineBadge: Boolean): Str
     return if (engine != null) "$baseSpoken · ${engine.displayName}" else baseSpoken
 }
 
-/** Draws just the Agent brand artwork or monogram initial tile, without corner badges or cutout layers. */
+/** Neutral connection mark for direct API providers (`kind == "api"`), never an Agent brand mark. */
+@Composable
+fun JDirectApiMark(
+    modifier: Modifier = Modifier,
+    size: Dp = Tokens.Size.markS,
+    decorative: Boolean = true,
+) {
+    JIcon(
+        PersonaIcons.servedPage,
+        contentDescription = if (decorative) null else stringResource(R.string.designsystem_modelpanel_direct_api),
+        modifier = modifier,
+        size = size,
+        tint = PersonaTheme.palette.ink2,
+    )
+}
+
+/** Compact neutral `API` pill shown beside direct API providers so they stay distinct from same-named runtime launchers. */
+@Composable
+fun JDirectApiTag(modifier: Modifier = Modifier) {
+    val palette = PersonaTheme.palette
+    val shape = CircleShape
+    Text(
+        text = stringResource(R.string.designsystem_modelpanel_direct_api_badge),
+        style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.Medium),
+        color = palette.ink2,
+        maxLines = 1,
+        softWrap = false,
+        modifier = modifier
+            .clip(shape)
+            .background(palette.surfaceStrong)
+            .border(Tokens.Size.hairline, palette.line, shape)
+            .padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.xxs),
+    )
+}
+
+/** Draws just the Agent brand artwork, neutral direct API icon, or monogram initial tile, without corner badges or cutout layers. */
 @Composable
 internal fun JAgentMarkGlyph(spec: AgentMarkSpec, size: Dp) {
     val palette = PersonaTheme.palette
     val dark = PersonaTheme.darkTheme
     val kind = spec.kind
-    if (kind != null) {
+    if (spec.directApi) {
+        JDirectApiMark(size = size, decorative = true)
+    } else if (kind != null) {
         val res = if (dark) kind.darkDrawable else kind.drawable
         Image(
             painterResource(res), null, Modifier.size(size * kind.fit), contentScale = ContentScale.Fit,
@@ -136,9 +177,12 @@ internal fun JAgentMarkGlyph(spec: AgentMarkSpec, size: Dp) {
         val tile = size * TileShare
         // The initial is the mark artwork, so it fits its tile even at maximum text size.
         val letterSize = with(LocalDensity.current) { (tile * LetterScale).toSp() }
+        val initial = spec.glyph?.trim()?.firstOrNull()?.uppercase()
+            ?: spec.name.firstOrNull { it.isLetterOrDigit() }?.uppercase()
+            ?: "?"
         Box(Modifier.size(tile).clip(RoundedCornerShape(BadgeCorner)).background(palette.surfaceStrong), contentAlignment = Alignment.Center) {
             Text(
-                spec.name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?", color = palette.ink2, maxLines = 1,
+                initial, color = palette.ink2, maxLines = 1,
                 style = PersonaTheme.type.label.copy(fontWeight = FontWeight.SemiBold,
                     fontSize = letterSize, lineHeight = letterSize),
             )

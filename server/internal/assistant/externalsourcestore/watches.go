@@ -15,7 +15,7 @@ var ErrWatchNotFound = errors.New("external watch rule not found")
 const watchSelectColumns = `
 	id, title, external_ref, pre_filter, on_match, one_shot, status,
 	instruction, machine_id, session_id, new_conversation, space,
-	trigger_count, last_triggered_at, created_at, updated_at`
+	trigger_count, last_triggered_at, created_at, updated_at, ack_text`
 
 func scanWatch(row pgx.Row) (assistantwire.ExternalWatch, error) {
 	var out assistantwire.ExternalWatch
@@ -23,7 +23,7 @@ func scanWatch(row pgx.Row) (assistantwire.ExternalWatch, error) {
 	err := row.Scan(
 		&out.ID, &out.Title, &out.ExternalRef, &out.PreFilter, &out.OnMatch, &out.OneShot, &out.Status,
 		&out.Instruction, &out.MachineID, &out.SessionID, &out.NewConversation, &out.Space,
-		&out.TriggerCount, &lastAt, &out.CreatedAt, &out.UpdatedAt,
+		&out.TriggerCount, &lastAt, &out.CreatedAt, &out.UpdatedAt, &out.AckText,
 	)
 	if lastAt != nil {
 		out.LastTriggeredAt = lastAt.UTC()
@@ -48,11 +48,11 @@ func (s *Store) CreateExternalWatch(ctx context.Context, id assistantwire.Extern
 		out, err = scanWatch(tx.QueryRow(ctx, `
 			INSERT INTO assistant_external_watches (
 				id, title, external_ref, pre_filter, on_match, one_shot, status,
-				instruction, machine_id, session_id, new_conversation, space, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $12)
+				instruction, machine_id, session_id, new_conversation, space, created_at, updated_at, ack_text
+			) VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $12, $13)
 			RETURNING `+watchSelectColumns,
 			id, in.Title, in.ExternalRef, in.PreFilter, in.OnMatch, in.OneShot,
-			in.Instruction, in.MachineID, in.SessionID, in.NewConversation, in.Space, now))
+			in.Instruction, in.MachineID, in.SessionID, in.NewConversation, in.Space, now, in.AckText))
 		if err != nil {
 			return err
 		}
@@ -266,6 +266,55 @@ func (s *Store) ReleaseExternalWatchHit(ctx context.Context, id assistantwire.Ex
 		}
 		return nil
 	})
+}
+
+const (
+	watchAckWindow     = time.Hour
+	watchAckPerHour    = 10
+	watchAckPruneBatch = 100
+)
+
+func (s *Store) ClaimExternalWatchAck(ctx context.Context, id assistantwire.ExternalWatchID, threadKey string, now time.Time) (bool, error) {
+	var claimed bool
+	now = now.UTC()
+	since := now.Add(-watchAckWindow)
+	err := s.database.Transaction(ctx, func(tx pgx.Tx) error {
+		var locked assistantwire.ExternalWatchID
+		err := tx.QueryRow(ctx, `SELECT id FROM assistant_external_watches WHERE id = $1 FOR UPDATE`, id).Scan(&locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var recent int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*)
+			FROM assistant_external_watch_acks
+			WHERE watch_id = $1 AND acked_at > $2`, id, since).Scan(&recent); err != nil {
+			return err
+		}
+		if recent < watchAckPerHour {
+			tag, err := tx.Exec(ctx, `
+				INSERT INTO assistant_external_watch_acks (thread_key, watch_id, acked_at)
+				VALUES ($1, $2, $3)
+				ON CONFLICT (thread_key) DO UPDATE SET watch_id = EXCLUDED.watch_id, acked_at = EXCLUDED.acked_at
+				WHERE assistant_external_watch_acks.acked_at <= $4`, threadKey, id, now, since)
+			if err != nil {
+				return err
+			}
+			claimed = tag.RowsAffected() == 1
+		}
+		_, err = tx.Exec(ctx, `
+			DELETE FROM assistant_external_watch_acks
+			WHERE thread_key IN (
+				SELECT thread_key FROM assistant_external_watch_acks
+				WHERE acked_at <= $1
+				LIMIT $2
+				FOR UPDATE SKIP LOCKED)`, since, watchAckPruneBatch)
+		return err
+	})
+	return claimed && err == nil, err
 }
 
 // activeWatchesForPath loads all active watch rules bound to any reference in path.

@@ -62,7 +62,7 @@ class ChatStartingNoteTest {
         assertEquals("正在启动 Codex，消息会在它就绪后发出",
             startingNote(res, Session(machineId = "mac", sessionId = "s", starting = true, agent = "codex"))?.text)
         // A failure wins over a stale starting flag, and the legacy wording remains byte-for-byte unchanged.
-        assertEquals(StartingNote("没有启动起来：claude did not become ready", failed = true),
+        assertEquals(StartingNote("启动失败：claude did not become ready", failed = true),
             startingNote(res, Session(machineId = "mac", sessionId = "s", status = "offline", starting = true,
                 startError = " claude did not become ready ")))
     }
@@ -77,7 +77,7 @@ class ChatStartingNoteTest {
         assertEquals(fullText.length, note?.text?.length)
         assertFalse(note?.text.orEmpty().startsWith(res.getString(R.string.chat_starting_failed, "")))
         // A blank code is still the old, uncoded failure, including its prefix.
-        assertEquals(StartingNote("没有启动起来：plain failure", failed = true),
+        assertEquals(StartingNote("启动失败：plain failure", failed = true),
             startingNote(res, Session(machineId = "mac", sessionId = "s", startError = "plain failure", startErrorCode = " ")))
     }
 

@@ -21,6 +21,8 @@ type fakeRecordingEnhancements struct {
 	recordingwire.NoProvider
 	held        [][2]float64
 	heldErr     error
+	staging     recordingwire.AudioStagingMeta
+	stagingErr  error
 	ackID       string
 	clearOnRead bool
 	audio       []byte
@@ -32,8 +34,9 @@ type fakeRecordingEnhancements struct {
 	importChanged bool
 	importErr     error
 
-	askID  string
-	askErr error
+	askID     string
+	askErr    error
+	askSilent bool
 }
 
 func (f *fakeRecordingEnhancements) ImportSpeakerTurns(id string, req recordingwire.SpeakerTurnsImportRequest, _ time.Time) (bool, error) {
@@ -43,6 +46,10 @@ func (f *fakeRecordingEnhancements) ImportSpeakerTurns(id string, req recordingw
 
 func (f *fakeRecordingEnhancements) AudioHeld(string) ([][2]float64, error) {
 	return f.held, f.heldErr
+}
+
+func (f *fakeRecordingEnhancements) AudioStaging(string) (recordingwire.AudioStagingMeta, error) {
+	return f.staging, f.stagingErr
 }
 
 func (f *fakeRecordingEnhancements) AudioRead(_ string, from float64, p []byte) (int, error) {
@@ -59,6 +66,11 @@ func (f *fakeRecordingEnhancements) AudioRead(_ string, from float64, p []byte) 
 
 func (f *fakeRecordingEnhancements) AskMinutes(id string) error {
 	f.askID = id
+	return f.askErr
+}
+
+func (f *fakeRecordingEnhancements) AskMinutesSilent(id string, silent bool) error {
+	f.askID, f.askSilent = id, silent
 	return f.askErr
 }
 
@@ -147,6 +159,9 @@ func TestKBReadRecordingAudioRPCPaging(t *testing.T) {
 	c, f := newEnhancementComponent(t)
 	f.held = [][2]float64{{0, 2}}
 	f.audio = []byte{1, 2, 3, 4}
+	until := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	sealed := until.Add(-time.Hour)
+	f.staging = recordingwire.AudioStagingMeta{UploadComplete: true, SealedAt: sealed, Until: until}
 	raw, code := callEnhancementRPC(t, c, assistantwire.MethodKBReadRecordingAudio,
 		`{"id":"`+enhancementRecordingID+`","from_seconds":0.5,"max_bytes":4}`)
 	if code != "" {
@@ -160,29 +175,37 @@ func TestKBReadRecordingAudioRPCPaging(t *testing.T) {
 		got.Format != "pcm_s16le" || got.SampleRate != 16000 || got.Channels != 1 || got.NextFromSeconds == nil {
 		t.Fatalf("audio result: %+v", got)
 	}
+	if got.AudioUploadComplete == nil || !*got.AudioUploadComplete || got.AudioSealedAt == "" || got.AudioUntil == "" {
+		t.Fatalf("day staging result: %+v", got)
+	}
 	if f.readFrom != 0.5 {
 		t.Fatalf("read from %v, want 0.5", f.readFrom)
 	}
 
-	// A gap returns no bytes and jumps to the next held span.
+	// A gap returns no bytes and jumps to the next held span. Meeting/non-day staging has no day fields.
 	f.held = [][2]float64{{1, 2}}
 	f.readErr = io.EOF
+	f.staging = recordingwire.AudioStagingMeta{}
 	raw, code = callEnhancementRPC(t, c, assistantwire.MethodKBReadRecordingAudio,
 		`{"id":"`+enhancementRecordingID+`","from_seconds":0}`)
 	if code != "" {
 		t.Fatal(code)
 	}
+	got = assistantwire.KBReadRecordingAudioResult{}
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Bytes != 0 || got.Data != "" || got.NextFromSeconds == nil || *got.NextFromSeconds != 1 {
 		t.Fatalf("gap result: %+v", got)
 	}
+	if got.AudioUploadComplete != nil || got.AudioSealedAt != "" || got.AudioUntil != "" {
+		t.Fatalf("non-day staging fields were not omitted: %+v", got)
+	}
 }
 
 func TestKBPutSpeakerTurnsRPCAttributionAndValidation(t *testing.T) {
 	c, f := newEnhancementComponent(t)
-	params := `{"id":"` + enhancementRecordingID + `","run":"run-1","engine":"generic-diarizer","covered":[[0,2]],"turns":[[0,1,"c1"],[1,2,"c2"]]}`
+	params := `{"id":"` + enhancementRecordingID + `","run":"run-1","engine":"generic-diarizer","covered":[[0,2]],"turns":[[0,1,"c1"],[1,2,"c2"]],"speakers":{"c1":{"role":"owner","confidence":0.9},"c2":{"role":"other"}}}`
 
 	if _, code := callEnhancementRPC(t, c, assistantwire.MethodKBExtensionPutSpeakerTurns, params); code != "invalid_params" {
 		t.Fatalf("unattributed envelope body: %q", code)
@@ -212,8 +235,23 @@ func TestKBPutSpeakerTurnsRPCAttributionAndValidation(t *testing.T) {
 		t.Fatalf("result: %+v", got)
 	}
 	if f.importID != enhancementRecordingID || f.importReq.Source != recordingwire.SpeakerSourceExtension ||
-		f.importReq.Run != "run-1" || f.importReq.Engine != "generic-diarizer" || len(f.importReq.Turns) != 2 || len(f.importReq.Covered) != 1 {
+		f.importReq.Run != "run-1" || f.importReq.Engine != "generic-diarizer" || len(f.importReq.Turns) != 2 || len(f.importReq.Covered) != 1 ||
+		f.importReq.Speakers["c1"].Role != recordingwire.SpeakerRoleOwner || f.importReq.Speakers["c1"].Confidence == nil ||
+		*f.importReq.Speakers["c1"].Confidence != 0.9 || f.importReq.Speakers["c2"].Role != recordingwire.SpeakerRoleOther {
 		t.Fatalf("provider request: %+v", f.importReq)
+	}
+
+	for _, speakers := range []string{
+		`{"c1":{"role":"owner"},"c2":{"role":"owner"}}`,
+		`{"c1":{"role":"guest"}}`,
+		`{"unknown":{"role":"other"}}`,
+		`{"c1":{"role":"other"}," c1 ":{"role":"owner"}}`,
+		`{"c1":{"role":"owner","confidence":2}}`,
+	} {
+		bad := `{"id":"` + enhancementRecordingID + `","run":"bad-role","engine":"e","turns":[[0,1,"c1"],[1,2,"c2"]],"speakers":` + speakers + `}`
+		if _, code := callEnhancementRPC(t, c, assistantwire.MethodKBExtensionPutSpeakerTurns, enhancementEnvelope("diarizer", bad)); code != "invalid_params" {
+			t.Fatalf("invalid speakers %s: code %q", speakers, code)
+		}
 	}
 
 	f.importChanged = false
@@ -242,7 +280,7 @@ func TestKBPutSpeakerTurnsRPCAttributionAndValidation(t *testing.T) {
 
 func TestKBRegenerateRecapRPCWakesExistingRound(t *testing.T) {
 	c, f := newEnhancementComponent(t)
-	params := `{"id":"` + enhancementRecordingID + `"}`
+	params := `{"id":"` + enhancementRecordingID + `","silent":true}`
 
 	if _, code := callEnhancementRPC(t, c, assistantwire.MethodKBRegenerateRecap, params); code != "invalid_params" {
 		t.Fatalf("bare public regeneration must be refused: %q", code)
@@ -255,8 +293,8 @@ func TestKBRegenerateRecapRPCWakesExistingRound(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.State != "pending" || f.askID != enhancementRecordingID {
-		t.Fatalf("regenerate: %+v, asked %q", got, f.askID)
+	if got.State != "pending" || f.askID != enhancementRecordingID || !f.askSilent {
+		t.Fatalf("regenerate: %+v, asked %q silent=%v", got, f.askID, f.askSilent)
 	}
 
 	f.askErr = recordingwire.ErrRecordingIncomplete

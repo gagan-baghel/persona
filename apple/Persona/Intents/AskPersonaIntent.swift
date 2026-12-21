@@ -44,7 +44,11 @@ struct AskPersonaIntent: AppIntent {
         guard !body.isEmpty else { throw IntentFailureSentence(String(localized: "What do you want to ask Persona?")) }
         do {
             let api = try IntentSupport.client()
-            let answer = try await AskPersonaFlow.ask(api, text: body)
+            // The intent runs in the app's own process (it is built into the app target), so it shares the app's
+            // one start at a time on each hub: a start from Siri never runs beside one from Persona's page.
+            let starts = await MainActor.run { AppModel.shared.assistantStarts }
+            let answer = try await AskPersonaFlow.ask(api, text: body, starts: starts,
+                                                      opened: { await AppModel.shared.refreshAssistant() })
             return (body, answer, AskPersonaText.spoken(answer))
         } catch {
             throw IntentFailureSentence(IntentFailure.sentence(for: error, host: IntentSupport.host()))
@@ -58,18 +62,46 @@ nonisolated enum AskPersonaFlow {
     static let budget: Duration = .seconds(24)
     static let pollEvery: Duration = .milliseconds(1500)
 
-    static func ask(_ api: APIClient, text: String) async throws -> String? {
+    /// Sends `text` to the main conversation, or opens it with `text` when there is none yet. That start holds the
+    /// hub's one start at a time (`starts`, `AssistantStarts`) that Persona's page, its call-first start and the
+    /// Inbox's hand-off share, since two starts both opening the main conversation would leave the later one with
+    /// everything the earlier held: while another holds it this throws `StarterCall.Refusal.startInFlight` and sends
+    /// nothing. `opened` runs once a start opened the main conversation (the app re-reads it, `refreshAssistant`).
+    static func ask(_ api: APIClient, text: String, starts: AssistantStarts,
+                    opened: @escaping @MainActor () async -> Void = {}) async throws -> String? {
         let state = try await api.assistant()
-        guard let key = state.mainKey() else {
-            // No main conversation yet: the first one becomes it. The prompt rides with the start request.
+        if let key = state.mainKey() { return try await send(api, key: key, text: text) }
+        switch try await startMain(api, text: text, starts: starts, opened: opened) {
+        case .opened(let key): return try await waitForAnswer(api, key: key, after: 0)
+        case .existing(let key): return try await send(api, key: key, text: text)
+        }
+    }
+
+    /// What holding the start found: the main conversation it opened, or one another start opened meanwhile.
+    enum MainStart: Equatable, Sendable {
+        case opened(SessionKey)
+        case existing(SessionKey)
+    }
+
+    /// No main conversation yet: the first one becomes it, the prompt riding with the start request. The hub is asked
+    /// again once the start is held: a start that settled after the first read may have opened it.
+    @MainActor static func startMain(_ api: APIClient, text: String, starts: AssistantStarts,
+                                     opened: @escaping @MainActor () async -> Void) async throws -> MainStart {
+        let started = try await starts.run(UUID(), kind: .typed, group: api.group) { () async throws -> MainStart in
+            if let key = try await api.assistant().mainKey() { return .existing(key) }
             // Marked: what Siri or a Shortcut sends (a locked phone's too) never counts as typed in the app (`via`).
             let s = try await api.startConversation(prompt: text, main: true, via: .intent)
-            return try await waitForAnswer(api, key: SessionKey(machineID: s.machineID, sessionID: s.sessionID), after: 0)
+            return .opened(SessionKey(machineID: s.machineID, sessionID: s.sessionID))
         }
+        if case .opened = started { Task { await opened() } }
+        return started
+    }
+
+    private static func send(_ api: APIClient, key: SessionKey, text: String) async throws -> String? {
         let last = (try? await api.items(key, beforeSeq: nil, turns: 1).toSeq) ?? 0
         let id = UUID()
         try await api.send(key, text: text, clientMsgID: id.uuidString, via: .intent, opID: id)
-        return try await waitForAnswer(api, key: key, after: last ?? 0)
+        return try await waitForAnswer(api, key: key, after: last)
     }
 
     private static func waitForAnswer(_ api: APIClient, key: SessionKey, after: Int) async throws -> String? {

@@ -436,3 +436,13 @@ func TestUpdateBuiltinStoreNil(t *testing.T) {
 		t.Fatalf("nil store write: status=%d err=%v, want 503", status, err)
 	}
 }
+
+func TestSupervisorPrivacyRequiresExplicitOverride(t *testing.T) {
+	normal := func(c assistantwire.TrackKindConfig) (assistantwire.TrackKindConfig, error) { return c, nil }
+	for raw, want := range map[string]bool{`{}`: false, `{"space_privacy":true}`: true, `{"space_privacy":false}`: false} {
+		c, err := ApplyOverride(assistantwire.TrackKindConfig{}, []byte(raw), normal)
+		if err != nil || c.SpacePrivacy != want {
+			t.Fatalf("%s: privacy=%v err=%v", raw, c.SpacePrivacy, err)
+		}
+	}
+}

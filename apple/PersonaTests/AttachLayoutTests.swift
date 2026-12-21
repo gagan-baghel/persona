@@ -12,7 +12,7 @@ struct AttachLayoutTests {
     }
 
     @MainActor @Test func theContextCardCombinesMentionsAndAllThreePickers() {
-        let actions = AttachContextAction.all
+        let actions = AttachContextAction.all(in: nil)
         #expect(actions == [.mention, .pick(.knowledge), .pick(.todo), .pick(.inbox)])
         #expect(actions.map(\.id) == [
             "composer-menu-mention", "attach-context-knowledge", "attach-context-todo", "attach-context-inbox",

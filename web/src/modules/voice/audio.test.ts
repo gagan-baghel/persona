@@ -188,8 +188,8 @@ describe("BrowserVoiceAudio", () => {
     audio.setInputRate(24000);
     expect(nodes[0].port.sent).toContainEqual({ type: "rate", rate: 24000 });
     // posted before the worklet heard of the new rate, then after
-    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.2 } });
-    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(480).buffer, rate: 24000, level: 0.2 } });
+    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.2, rms: 0 } });
+    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(480).buffer, rate: 24000, level: 0.2, rms: 0 } });
     expect(frames.map(([f, r]) => [f.length, r])).toEqual([[320, 16000], [480, 24000]]);
   });
 
@@ -198,11 +198,11 @@ describe("BrowserVoiceAudio", () => {
     const started = audio.start(opts());
     answer(fakeStream().stream);
     await started;
-    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.5 } });
+    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.5, rms: 0 } });
     expect(audio.levels().input).toBe(0.5);
     audio.setMuted(true);
     expect(nodes[0].port.sent).toContainEqual({ type: "mute", on: true });
-    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.5 } });
+    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.5, rms: 0 } });
     expect(audio.levels().input).toBe(0);
   });
 
@@ -245,7 +245,7 @@ describe("BrowserVoiceAudio", () => {
       answer(fakeStream().stream);
       await started;
       const capture = contexts[0];
-      const frame = () => nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0 } });
+      const frame = () => nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0, rms: 0 } });
       // five seconds at 50 frames a second: quiet
       frame();
       for (let i = 0; i < 250; i++) {

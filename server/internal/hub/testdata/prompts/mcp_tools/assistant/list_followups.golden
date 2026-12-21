@@ -1,8 +1,21 @@
 {
   "name": "list_followups",
-  "description": "List every scheduled task (with ids): follow-ups that have not run yet, repeating ones, daily routines. A repeating task with an end time shows that time.",
+  "description": "List follow-ups/routines. Default own. scope=space + space slug.",
   "input_schema": {
     "type": "object",
-    "properties": {}
+    "properties": {
+      "scope": {
+        "type": "string",
+        "enum": [
+          "own",
+          "space",
+          "main",
+          "all"
+        ]
+      },
+      "space": {
+        "type": "string"
+      }
+    }
   }
 }

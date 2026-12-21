@@ -54,7 +54,7 @@ func TestMemoryDreamServiceProcessesWholeSameSequenceGroup(t *testing.T) {
 	f.hello.Assistant.MemoryDreaming = true
 	f.judge = `{"body":""}`
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: &dreamTestHub{Hub: f}, Store: func() Store { return st }, Logf: testLogf(t)}))
+	s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: (&dreamTestHub{Hub: f}).deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 	setSettings(t, s, func(v *Settings) {
 		v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
 	})

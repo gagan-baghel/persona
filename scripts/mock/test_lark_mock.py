@@ -15,6 +15,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+import mock_process
 
 # LarkConversation's non-optional properties (apple/Persona/Views/Inbox/Lark/LarkModels.swift), by their JSON keys.
 REQUIRED = {"id", "name", "is_group", "unread", "at_me", "muted", "preview", "is_mine"}
@@ -25,10 +26,20 @@ class MockHub:
         # PORT=0: the hub binds a free port itself and prints it. Choosing one here and handing it over raced with the
         # other suites of the shard, which could take it in between (the hub then failed to bind, or the health check
         # reached someone else's listener).
-        self.log = tempfile.NamedTemporaryFile(prefix="lark-mock-", suffix=".log")
+        # delete=False: output() reads the log by name while the hub writes it, and Windows refuses to open a
+        # self-deleting NamedTemporaryFile a second time; stop() removes it (#32412).
+        self.log = tempfile.NamedTemporaryFile(prefix="lark-mock-", suffix=".log", delete=False)
         self.process = subprocess.Popen(["python3", "-I", str(Path(__file__).with_name("mock_hub.py"))],
                                         env=dict(os.environ, **env, PORT="0"), stdout=self.log, stderr=self.log)
         self.port = None
+        try:
+            self.wait_ready()
+        except BaseException:
+            # The caller never gets this object, so nothing else would stop the hub.
+            self.stop()
+            raise
+
+    def wait_ready(self):
         for _ in range(100):
             if self.process.poll() is not None:
                 raise RuntimeError("mock hub exited before startup: " + self.output())
@@ -42,11 +53,10 @@ class MockHub:
                 except (URLError, TimeoutError):
                     pass
             time.sleep(0.1)
-        self.stop()
         raise RuntimeError("mock hub startup timed out")
 
     def output(self):
-        return Path(self.log.name).read_text(errors="replace")
+        return Path(self.log.name).read_text(encoding="utf-8", errors="replace")
 
     def url(self, path):
         return f"http://127.0.0.1:{self.port}{path}"
@@ -56,13 +66,9 @@ class MockHub:
             return json.load(response)
 
     def stop(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=5)
+        mock_process.stop(self.process)
         self.log.close()
+        mock_process.remove_log(self.log.name)
 
 
 class LarkDocsOnlyTests(unittest.TestCase):

@@ -1,91 +1,21 @@
 package extmgr
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
-	"github.com/coder/websocket"
-	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 )
-
-func init() {
-	if os.Getenv("PERSONA_TEST_SPEECH_PROVIDER") != "1" {
-		return
-	}
-	env := ext.Env()
-	var configured atomic.Bool
-	setup := func() string {
-		if configured.Load() {
-			return ""
-		}
-		return "key"
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /speech/{id}/info", func(out http.ResponseWriter, request *http.Request) {
-		_ = json.NewEncoder(out).Encode(wire.SpeechInfo{Protocol: 1, Rate: 24000, Setup: setup()})
-	})
-	mux.HandleFunc("POST /speech/{id}/speak", func(out http.ResponseWriter, request *http.Request) {
-		var params wire.SpeechSpeakParams
-		if json.NewDecoder(request.Body).Decode(&params) != nil || params.Text != "hello" || !configured.Load() {
-			out.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(out).Encode(map[string]bool{"spoken": true})
-	})
-	mux.HandleFunc("GET /transcription/{id}/info", func(out http.ResponseWriter, request *http.Request) {
-		_ = json.NewEncoder(out).Encode(wire.TranscriptionInfo{Protocol: wire.TranscriptionProtocol, Setup: setup(), Features: []string{wire.TranscriptionLive}})
-	})
-	mux.HandleFunc("GET /transcription/{id}/ws", func(out http.ResponseWriter, request *http.Request) {
-		conn, err := websocket.Accept(out, request, nil)
-		if err == nil {
-			defer conn.CloseNow()
-			_ = conn.Write(request.Context(), websocket.MessageText, []byte(`{"type":"ready"}`))
-			_, _, _ = conn.Read(request.Context())
-		}
-	})
-	ext.Main(ext.Program{ID: env.ID, Version: "1.0.0", HTTP: mux,
-		Init: func(ctx context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
-			if os.Getenv("HTTPS_PROXY") == "" || env.HubToken != "" || init.Hub.Token != "" || len(env.Secrets) != 0 || len(init.Secrets) > 1 ||
-				strings.Contains(string(init.InitializeParams.Config), "meetings") || !slices.Equal(init.Granted.Hub, []string{"speech.provide"}) {
-				return nil, errors.New("unexpected initialization authority")
-			}
-			if key := init.Secrets["key"]; key != "" {
-				if key != env.ID+"-private-value" || strings.Contains(string(env.Config), key) {
-					return nil, errors.New("wrong credential")
-				}
-				fmt.Fprintln(os.Stderr, key)
-				configured.Store(true)
-			}
-			return nil, nil
-		},
-		Namespaces: map[string]ext.Handler{"settings": func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-			var check wire.SettingsCheckParams
-			if err := json.Unmarshal(raw, &check); err != nil {
-				return nil, err
-			}
-			key := check.Secrets["key"]
-			if key != env.ID+"-private-value" || strings.Contains(string(check.Config), "meetings") {
-				return wire.SettingsCheckResult{Error: "refused " + key}, nil
-			}
-			return wire.SettingsCheckResult{Ok: true}, nil
-		}},
-	})
-	os.Exit(0)
-}
 
 func installSpeechTestProgram(t *testing.T, manager *Manager, id string) {
 	t.Helper()
@@ -96,18 +26,10 @@ func installSpeechTestProgram(t *testing.T, manager *Manager, id string) {
 		"settings_check":true,"secrets":[{"name":"key","title":"Service key","hint":"last4"}],
 		"configuration":{"type":"object","properties":{"read_answers":{"type":"boolean","default":true}},
 		"x-speech-provider":{"credential":"key","meeting_transcription":"%[1]s-listen"}}}`, id, runtime.GOOS+"-"+runtime.GOARCH))
-	self, err := os.Executable()
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "self"), sandboxProgram(t), 0755); err != nil {
 		t.Fatal(err)
 	}
-	binary, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "self"), binary, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "program"), []byte("#!/bin/sh\nPERSONA_TEST_SPEECH_PROVIDER=1 exec \"$(dirname \"$0\")/self\"\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "program"), []byte("#!/bin/sh\nPERSONA_TEST_PLUGIN=speech exec \"$(dirname \"$0\")/self\"\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	installForTest(t, manager, dir)

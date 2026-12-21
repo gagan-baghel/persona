@@ -255,22 +255,28 @@ func recordSessionSeenAt(s *Service, ctx context.Context, machine, session strin
 }
 
 func markArchivedSessionRead(s *Service, ctx context.Context, row proto.Session) {
-	for _, id := range archiveread.ReceiptIDs(row, archiveSessionOf(row)) {
+	for _, id := range archiveread.ReceiptIDs(row, archiveread.SessionIDOf(row)) {
 		recordSessionSeenAt(s, ctx, row.MachineID, id, row.UpdatedAt)
 	}
 }
 
-// markSeen handles read receipts explicitly reported by the owner or their client.
-func (s *Service) markSeen(ctx context.Context, machine, session string) {
-	s.markSessionRead(ctx, machine, session)
-}
-
-func (s *Service) markSessionRead(ctx context.Context, machine, session string) {
+func (s *Service) markSeen(ctx context.Context, machine, session string, observedAt ...time.Time) bool {
+	row, ok := s.listedSession(machine, session)
+	obs, stale := s.agentPrefs().StaleSeenReceiptFor(machine, session, observedAt, row.UpdatedAt, ok)
+	if stale {
+		return false
+	}
 	now := s.recordSessionSeen(ctx, machine, session)
-	s.SessionSeen(ctx, SessionSeen{MachineID: machine, SessionID: session, At: now}) // how long a triaged turn waited
+	s.agentPrefs().ClearUnreadPromoted(ctx, machine, session, now, obs)
+	s.SessionSeen(ctx, SessionSeen{MachineID: machine, SessionID: session, At: now})
 	s.publishSessions(machine)
 	s.seenToRuntime(machine, session)
 	s.markSessionOwnerCardsSeen(ctx, machine, session)
+	return true
+}
+
+func (s *Service) markSessionRead(ctx context.Context, machine, session string) {
+	s.markSeen(ctx, machine, session)
 }
 
 // seenToRuntime tells the node of a runtime's session the user saw, while its node lists it as unread (done), #6299: a

@@ -7,7 +7,7 @@
 // (#2416) in the same words. A session that lists its own modes (#8261, Paseo's Grok, OpenCode, Codex) has those two
 // rows alone, "Launcher default" and Full access, a switch both ways.
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ComposerLayout } from "./composer-layout/host";
+import { ComposerLayout } from "../shell/chat/composer-layout/host";
 import { bypassNote, leavePlanTo, modeConfirmation, modeMenuItems, permissionModeLook } from "../../lib/header-mode";
 import { onPermissionPicker } from "../../lib/permissions-command";
 import { BYPASS_MODE, bypassWarning, listedModeNow, listedModeOption, listedModesOf, modeTitle, permissionMode } from "../../lib/session-actions";

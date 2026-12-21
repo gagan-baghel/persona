@@ -3,7 +3,6 @@ package larkcli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -198,7 +197,7 @@ func TestListChatMembersAsParsingValidationCacheIsolationAndErrors(t *testing.T)
 
 	// 5. TTL expiry (10s) and invalidateAuth() drop cached entries.
 	mu.Lock()
-	now = now.Add(chatMembersCacheTTL + time.Second)
+	now = now.Add(11 * time.Second)
 	mu.Unlock()
 	if _, err := r.ListChatMembersAs(context.Background(), "bot", "oc_synthetic_group"); err != nil {
 		t.Fatal(err)
@@ -277,27 +276,7 @@ func TestListChatMembersAsParsingValidationCacheIsolationAndErrors(t *testing.T)
 	}
 	wg.Wait()
 
-	// 9. Bounded cache evicts oldest entries at chatMembersCacheLimit.
-	r.cache.mu.Lock()
-	gen := r.cache.authGen
-	r.cache.mu.Unlock()
-	base := time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)
-	for i := 0; i < chatMembersCacheLimit+20; i++ {
-		r.storeChatMembers(
-			fmt.Sprintf("example\x00bot\x00oc_synthetic_%03d", i),
-			gen,
-			ChatMembers{ChatID: MemberChatID(fmt.Sprintf("oc_synthetic_%03d", i))},
-			base.Add(time.Duration(i)*time.Millisecond),
-		)
-	}
-	r.cache.mu.Lock()
-	size := len(r.cache.chatMembers)
-	r.cache.mu.Unlock()
-	if size > chatMembersCacheLimit {
-		t.Fatalf("chatMembers cache grew to %d, want <= %d", size, chatMembersCacheLimit)
-	}
-
-	// 10. Singleflight caller-A cancellation does NOT abort caller-B's shared lookup.
+	// 9. Singleflight caller-A cancellation does NOT abort caller-B's shared lookup.
 	beforeHold := lineCount()
 	holdDir := t.TempDir()
 	startedFile := filepath.Join(holdDir, "started")

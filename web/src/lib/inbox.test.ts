@@ -10,7 +10,10 @@ vi.mock("./store", () => ({
 }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
-import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, getInbox, interactionAsk, interactionAskLine, interactionMuted, interactionTitle, itemPath, kindLabel, loadOlderDone, loadRoutedItem, mergeMessages, moveToFolder, needFullInbox, refreshInbox, reloadInbox, resetInboxForTests, sections, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, waitingAgents, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { applyInboxDelta, badgeCount, conversationRoute, interactionAsk, interactionAskLine, interactionMuted, interactionTitle, mergeMessages, needFullInbox, needInboxPage, reloadInbox, resetInboxForTests, shortTime, triage, unsentReplies, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { connectorReference, getInbox, itemPath, loadOlderDone, loadRoutedItem, refreshInbox, setDone, muteCovers } from "./inbox-more";
+import { bulkMessage, moveToFolder, muteItem, sendReply, setAllDone, setDocStatus } from "./inbox-writes";
+import { kindLabel, sections, waitingAgents } from "./inbox-list";
 import { fromLine } from "./inbox-now";
 import { labelIsUrgent } from "./inbox-page";
 import { bulkScope, bulkScopeName, canDraft, cardText, connectorSources, contextXML, sourceLine, docChangeLine, emojiLabel, mailAccounts, openTitle, openURL, repeatsSummary, handOffMessage, momentText, nextLarkPosition, partRuns, replyLarkMessage, sendLarkMessage, triageBanner, TRIAGE_REASONS, TRIAGE_SETTINGS, listInboxMutes, muteLine, muteShortName, muteTitle, unmuteInbox } from "./inbox-page";
@@ -554,6 +557,63 @@ describe("inbox deltas (#9175)", () => {
     expect(getInbox().items).toEqual([b, folded]);
   });
 
+  it("starts the full page before a superseded attention request returns", async () => {
+    let finish!: (response: unknown) => void;
+    fetcher.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(ok({ items: [a, folded], cursor: "all" }));
+    const read = reloadInbox();
+    needInboxPage();
+    await read;
+    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(fetcher.mock.calls[1][0]).toBe("/api/v1/inbox?sources=all&since=0&first=50");
+    finish(ok({ items: [b], cursor: "late" }));
+    await Promise.resolve();
+    expect(getInbox()).toMatchObject({ items: [a, folded], fullPending: false, loading: false, error: "" });
+  });
+
+  it("fills from the exact first-page cursor, including changes and removals since the preview", async () => {
+    let fill!: (response: unknown) => void;
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b], partial: true, cursor: "preview" }, 'W/"preview"'))
+      .mockReturnValueOnce(new Promise((resolve) => { fill = resolve; }))
+      .mockResolvedValueOnce(ok({ delta: true, items: [], cursor: "next" }));
+    needInboxPage();
+    needInboxPage();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    expect(fetcher.mock.calls[1][0]).toBe("/api/v1/inbox?sources=all&since=preview");
+    expect(asked(1).tag).toBe('W/"i1-"');
+    expect(getInbox()).toMatchObject({ items: [a, b], loaded: true, fullPending: true, loading: true });
+    const changed = { ...a, title: "Updated" };
+    fill(ok({ items: [changed, c], removed: [b], delta: true, cursor: "complete" }));
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(getInbox()).toMatchObject({ items: [changed, c], fullPending: false });
+    await reloadInbox();
+    expect(asked(2).since).toBe("complete");
+  });
+
+  it("keeps the preview and holds bulk actions on fill failure until a successful retry", async () => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a], partial: true, cursor: "preview" }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(ok({ items: [b], cursor: "complete" }));
+    needInboxPage();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(getInbox()).toMatchObject({ items: [a], fullPending: true });
+    expect(getInbox().error).toBeTruthy();
+    await reloadInbox();
+    expect(asked(2).since).toBe("preview");
+    expect(getInbox()).toMatchObject({ items: [b], fullPending: false, error: "" });
+  });
+
+  it("never loops on a preview without a cursor or applies a preview validator to the full list", async () => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a], partial: true }, 'W/"preview"'))
+      .mockResolvedValueOnce(ok({ items: [a, b] }));
+    needInboxPage();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1][0]).not.toContain("first=");
+    expect(asked(1).tag).toBe('W/"i1-"');
+    expect(getInbox()).toMatchObject({ items: [a, b], fullPending: false });
+  });
+
   it("tries a fresh cursor for the full shape after attention fell back to ETags", async () => {
     fetcher.mockResolvedValueOnce(ok({ items: [a] }, 'W/"i1-attention"'));
     await reloadInbox();
@@ -575,6 +635,17 @@ describe("inbox deltas (#9175)", () => {
     expect(new Headers(fetcher.mock.calls[1][1].headers).get("X-Persona-Manager")).toBe("m1");
     expect(getInbox().history).toEqual([{ ...folded, manager: "m1" }]);
     expect(getInbox().items).toEqual([a]);
+  });
+
+  it("retries a failed routed read without accepting a different manager's copy", async () => {
+    fetcher.mockRejectedValueOnce(new Error("offline"));
+    await loadRoutedItem(folded.id, "m1");
+    fetcher.mockResolvedValueOnce(ok({ ...folded, manager: "m2" }));
+    await loadRoutedItem(folded.id, "m1");
+    expect(getInbox().history).toEqual([]);
+    fetcher.mockResolvedValueOnce(ok(folded));
+    await loadRoutedItem(folded.id, "m1");
+    expect(getInbox().history).toEqual([{ ...folded, manager: "m1" }]);
   });
 
   it("replaces a routed open snapshot if it later arrives in Done history", async () => {

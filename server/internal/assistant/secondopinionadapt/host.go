@@ -16,10 +16,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/isolatedreview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -92,14 +94,14 @@ func (p *Client) setting(ctx context.Context, key string, dst any) (bool, error)
 	if store == nil {
 		return false, reviewUnavailable
 	}
-	return store.Setting(ctx, key, dst)
+	return store.Setting(ctx, settingKey(ctx, key), dst)
 }
 func (p *Client) putSetting(ctx context.Context, key string, value any) error {
 	store := p.host.ReviewSettings()
 	if store == nil {
 		return reviewUnavailable
 	}
-	return store.PutSetting(ctx, key, value)
+	return store.PutSetting(ctx, settingKey(ctx, key), value)
 }
 
 // ClassifyDecisionAcceptAction categorizes a decision acceptance for adoption telemetry.
@@ -137,13 +139,24 @@ func (p *Client) loc(ctx context.Context) *time.Location {
 	return time.UTC
 }
 
-// configured reports whether review.plan is explicitly configured with a direct HTTP API model.
-func (p *Client) configured(ctx context.Context) bool {
+type reviewModel struct {
+	binding     assistantwire.ModelBinding
+	cfg         ai.Config
+	fingerprint string
+}
+
+// directModel keeps the cache fingerprint and the direct API binding from the same resolution.
+func (p *Client) directModel(ctx context.Context) (reviewModel, bool) {
 	if p == nil || p.host == nil {
-		return false
+		return reviewModel{}, false
 	}
-	binding, cfg, _, err := p.host.ResolveReviewPlan(ctx)
-	return err == nil && binding.Provider != "" && cfg.RunLauncher == "" && cfg.Configured()
+	binding, cfg, fingerprint, err := p.host.ResolveReviewPlan(ctx)
+	return reviewModel{binding, cfg, fingerprint}, err == nil && binding.Provider != "" && cfg.RunLauncher == "" && cfg.Configured()
+}
+
+func (p *Client) configured(ctx context.Context) bool {
+	_, ok := p.directModel(ctx)
+	return ok
 }
 
 // status reports current review.plan readiness and policy summary.
@@ -156,16 +169,15 @@ func (p *Client) status(ctx context.Context) (assistantwire.SecondOpinionStatus,
 	for _, repos := range pol.ProviderRepoAllowlist {
 		allowCount += len(repos)
 	}
-	binding, cfg, _, err := p.host.ResolveReviewPlan(ctx)
-	configured := err == nil && binding.Provider != "" && cfg.RunLauncher == "" && cfg.Configured()
+	model, configured := p.directModel(ctx)
 	st := assistantwire.SecondOpinionStatus{
 		Configured:                 configured,
 		DailyLimit:                 pol.DailyLimit,
 		ProviderRepoAllowlistCount: allowCount,
 	}
 	if configured {
-		st.Provider = binding.Provider
-		st.Model = cmp.Or(cfg.Model, binding.Model)
+		st.Provider = model.binding.Provider
+		st.Model = cmp.Or(model.cfg.Model, model.binding.Model)
 	}
 	return st, nil
 }
@@ -180,21 +192,13 @@ func (p *Client) SavePolicy(ctx context.Context, in assistantwire.SecondOpinionP
 		}
 	}
 	if in.DailyLimit < minDailyLimit || in.DailyLimit > maxDailyLimit {
-		return assistantwire.SecondOpinionPolicy{}, &assistantwire.SecondOpinionError{
-			Code:       assistantwire.SecondOpinionErrInvalidRequest,
-			Message:    fmt.Sprintf("daily_limit must be between %d and %d", minDailyLimit, maxDailyLimit),
-			HTTPStatus: http.StatusBadRequest,
-		}
+		return assistantwire.SecondOpinionPolicy{}, invalidRequest(fmt.Sprintf("daily_limit must be between %d and %d", minDailyLimit, maxDailyLimit))
 	}
 	cleanAllow := map[string][]string{}
 	for provider, repos := range in.ProviderRepoAllowlist {
 		prov := strings.TrimSpace(provider)
 		if prov == "" {
-			return assistantwire.SecondOpinionPolicy{}, &assistantwire.SecondOpinionError{
-				Code:       assistantwire.SecondOpinionErrInvalidRequest,
-				Message:    "provider_repo_allowlist keys must be non-empty",
-				HTTPStatus: http.StatusBadRequest,
-			}
+			return assistantwire.SecondOpinionPolicy{}, invalidRequest("provider_repo_allowlist keys must be non-empty")
 		}
 		var list []string
 		for _, repo := range repos {
@@ -203,11 +207,7 @@ func (p *Client) SavePolicy(ctx context.Context, in assistantwire.SecondOpinionP
 				continue
 			}
 			if strings.Contains(r, "*") {
-				return assistantwire.SecondOpinionPolicy{}, &assistantwire.SecondOpinionError{
-					Code:       assistantwire.SecondOpinionErrInvalidRequest,
-					Message:    "wildcard entries are not allowed in provider_repo_allowlist",
-					HTTPStatus: http.StatusBadRequest,
-				}
+				return assistantwire.SecondOpinionPolicy{}, invalidRequest("wildcard entries are not allowed in provider_repo_allowlist")
 			}
 			if !slices.Contains(list, r) {
 				list = append(list, r)
@@ -223,6 +223,9 @@ func (p *Client) SavePolicy(ctx context.Context, in assistantwire.SecondOpinionP
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if slot, bound := ctx.Value(reviewInstallation{}).(extmgr.Installation); bound && !slot.Current(ctx) {
+		return assistantwire.SecondOpinionPolicy{}, unavailableReviewer()
+	}
 	if err := p.putSetting(ctx, PolicySettingKey, saved); err != nil {
 		return assistantwire.SecondOpinionPolicy{}, err
 	}
@@ -242,6 +245,14 @@ func (p *Client) RecordDecisionOutcome(ctx context.Context, todoID wireids.TodoI
 func (p *Client) recordOutcome(ctx context.Context, key string, planID assistantwire.PlanID, todoID wireids.TodoID, action assistantwire.SecondOpinionAction, finalHash string) {
 	if p == nil || p.host == nil || key == "" {
 		return
+	}
+	// A decision can arrive after its reviewer was switched off.
+	if p.extensions != nil {
+		slot, ok := extmgr.ResolveInstallation(ctx, p.extensions(), ID)
+		if !ok {
+			return
+		}
+		ctx = context.WithValue(ctx, reviewInstallation{}, slot)
 	}
 	p.mu.Lock()
 	m := p.loadReviewedLocked(ctx)
@@ -316,26 +327,26 @@ func (p *Client) emitRequestedEvent(ctx context.Context, caller assistantwire.Se
 	})
 }
 
-func (p *Client) assembleTarget(ctx context.Context, req assistantwire.SecondOpinionRequest, scope *ReviewScope) (
-	assembled, contentHash string,
-	directionID assistantwire.SecondOpinionDirectionID,
-	err error,
-) {
+// Only the snapshot leaves the host for the extension. The document goes to the configured model.
+type reviewTarget struct {
+	document  string
+	direction assistantwire.SecondOpinionDirectionID
+	snapshot  wire.ReviewSnapshot
+}
+
+func (p *Client) assembleTarget(ctx context.Context, req assistantwire.SecondOpinionRequest, scope *ReviewScope) (reviewTarget, error) {
+	var target reviewTarget
 	switch req.Kind {
 	case assistantwire.SecondOpinionKindPlan:
 		if req.PlanID == "" || req.TodoID != "" {
-			return "", "", "", &assistantwire.SecondOpinionError{
-				Code:       assistantwire.SecondOpinionErrInvalidRequest,
-				Message:    "plan review requires plan_id and forbids todo_id",
-				HTTPStatus: http.StatusBadRequest,
-			}
+			return reviewTarget{}, invalidRequest("plan review requires plan_id and forbids todo_id")
 		}
 		plan, ok, loadErr := p.host.LoadPlan(ctx, req.PlanID, scope)
 		if loadErr != nil {
-			return "", "", "", loadErr
+			return reviewTarget{}, loadErr
 		}
 		if !ok || plan.PlanID != req.PlanID {
-			return "", "", "", &assistantwire.SecondOpinionError{
+			return reviewTarget{}, &assistantwire.SecondOpinionError{
 				Code:       assistantwire.SecondOpinionErrTargetNotFound,
 				Message:    "task plan not found",
 				HTTPStatus: http.StatusNotFound,
@@ -343,47 +354,37 @@ func (p *Client) assembleTarget(ctx context.Context, req assistantwire.SecondOpi
 		}
 		merged, mergeErr := mergeDraftTasks(plan, req.DraftTasks)
 		if mergeErr != nil {
-			return "", "", "", &assistantwire.SecondOpinionError{
-				Code:       assistantwire.SecondOpinionErrInvalidRequest,
-				Message:    mergeErr.Error(),
-				HTTPStatus: http.StatusBadRequest,
-			}
+			return reviewTarget{}, invalidRequest(mergeErr.Error())
 		}
-		return assemblePlanDocument(merged, req.Focus),
-			PlanContentHash(merged),
-			assistantwire.SecondOpinionDirectionID(cmp.Or(strings.TrimSpace(string(merged.DirectionID)), "default")),
-			nil
+		target.document = assemblePlanDocument(merged, req.Focus)
+		target.snapshot.ContentHash = PlanContentHash(merged)
+		target.direction = merged.DirectionID
 
 	case assistantwire.SecondOpinionKindDecision:
 		if req.TodoID == "" || req.PlanID != "" {
-			return "", "", "", &assistantwire.SecondOpinionError{
-				Code:       assistantwire.SecondOpinionErrInvalidRequest,
-				Message:    "decision review requires todo_id and forbids plan_id",
-				HTTPStatus: http.StatusBadRequest,
-			}
+			return reviewTarget{}, invalidRequest("decision review requires todo_id and forbids plan_id")
 		}
 		dec, ok, loadErr := p.host.LoadDecision(ctx, req.TodoID, scope)
 		if loadErr != nil {
-			return "", "", "", loadErr
+			return reviewTarget{}, loadErr
 		}
 		if !ok || dec.TodoID != req.TodoID || dec.AskedAt.IsZero() {
-			return "", "", "", &assistantwire.SecondOpinionError{
+			return reviewTarget{}, &assistantwire.SecondOpinionError{
 				Code:       assistantwire.SecondOpinionErrTargetNotFound,
 				Message:    "decision todo not found",
 				HTTPStatus: http.StatusNotFound,
 			}
 		}
-		return assembleDecisionDocument(dec, req.Focus),
-			DecisionContentHash(dec),
-			assistantwire.SecondOpinionDirectionID(cmp.Or(strings.TrimSpace(string(dec.DirectionID)), "default")),
-			nil
+		target.document = assembleDecisionDocument(dec, req.Focus)
+		target.snapshot.ContentHash = DecisionContentHash(dec)
+		target.direction = dec.DirectionID
 	default:
-		return "", "", "", &assistantwire.SecondOpinionError{
-			Code:       assistantwire.SecondOpinionErrInvalidRequest,
-			Message:    "kind must be 'plan' or 'decision'",
-			HTTPStatus: http.StatusBadRequest,
-		}
+		return reviewTarget{}, invalidRequest("kind must be 'plan' or 'decision'")
 	}
+	target.direction = assistantwire.SecondOpinionDirectionID(cmp.Or(strings.TrimSpace(string(target.direction)), "default"))
+	target.snapshot.Kind = wire.ReviewSourceKind(req.Kind)
+	target.snapshot.Files = []wire.ReviewFileReceipt{}
+	return target, nil
 }
 
 func defaultPolicy() assistantwire.SecondOpinionPolicy {

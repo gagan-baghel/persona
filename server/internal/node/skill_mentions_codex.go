@@ -10,33 +10,23 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
-type codexSkillList struct {
-	Data []struct {
-		Cwd    string `json:"cwd"`
-		Skills []struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			Path        string `json:"path"`
-			Scope       string `json:"scope"`
-			Enabled     bool   `json:"enabled"`
-		} `json:"skills"`
-		Errors []json.RawMessage `json:"errors"`
-	} `json:"data"`
-}
+// codexSkillList is the codex app-server skills/list reply shape; the pure
+// projection lives in node/localext (W8-1b #33387).
+type codexSkillList = localext.CodexSkillList
 
 func (n *Node) codexSkillCatalog(ctx context.Context, in skillCatalogRequest) ([]assistantskills.Entry, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var out codexSkillList
 	n.mu.Lock()
-	p := n.procs[in.SessionID]
+	p := n.processes.Session(in.SessionID)
 	n.mu.Unlock()
 	cwd := n.realDir(in.Cwd)
 	params := map[string]any{"cwds": []string{cwd}, "forceReload": true}
@@ -51,39 +41,7 @@ func (n *Node) codexSkillCatalog(ctx context.Context, in skillCatalogRequest) ([
 }
 
 func (n *Node) codexSkillEntries(cwd string, out codexSkillList) ([]assistantskills.Entry, bool, error) {
-	entries := []assistantskills.Entry{}
-	found, complete := false, true
-	for _, data := range out.Data {
-		if filepath.Clean(data.Cwd) != filepath.Clean(cwd) {
-			continue
-		}
-		found = true
-		complete = complete && len(data.Errors) == 0
-		for _, s := range data.Skills {
-			if s.Enabled && s.Name != "" && filepath.IsAbs(s.Path) && filepath.Base(s.Path) == "SKILL.md" {
-				st, err := os.Stat(s.Path)
-				if err != nil || !st.Mode().IsRegular() {
-					complete = false
-					continue
-				}
-				path, err := filepath.EvalSymlinks(s.Path)
-				if err != nil {
-					complete = false
-					continue
-				}
-				root := filepath.Dir(filepath.Dir(s.Path))
-				if rel, err := filepath.Rel(n.home, root); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-					root = "~/" + filepath.ToSlash(rel)
-				}
-				entries = append(entries, assistantskills.Entry{Name: s.Name, Description: s.Description, Path: path, Directory: filepath.Dir(s.Path),
-					Source: s.Scope + " · " + root})
-			}
-		}
-	}
-	if !found {
-		return nil, false, errors.New("runtime returned no skill inventory for this directory")
-	}
-	return entries, complete, nil
+	return localext.CodexSkillEntries(cwd, n.home, out)
 }
 
 // probeCodexSkills initializes the selected launcher's app-server without opening a thread or running a model.

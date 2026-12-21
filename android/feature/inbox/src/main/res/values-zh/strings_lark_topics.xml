@@ -5,7 +5,7 @@
         <item quantity="one">查看更早 %1$d 条回复</item>
         <item quantity="other">查看更早 %1$d 条回复</item>
     </plurals>
-    <string name="inbox_lark_topic_replies_failed">回复没读到</string>
+    <string name="inbox_lark_topic_replies_failed">无法加载回复</string>
     <string name="inbox_lark_topic_react">表情回复</string>
     <string name="inbox_lark_topic_reply">回复</string>
     <string name="inbox_lark_topic_image">[图片]</string>

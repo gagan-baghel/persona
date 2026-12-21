@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -361,34 +360,6 @@ func TestEscalateRejectsAnUnknownWhyOwner(t *testing.T) {
 	}
 }
 
-func TestEscalateLevel(t *testing.T) {
-	for why, want := range map[string]string{"irreversible": "P0", "visible_to_others": "P0", "only_owner_knows": "P0",
-		"priority": "P1", "acceptance": "P1", "": "P1"} {
-		if got := escalateLevel(why, false); got != want {
-			t.Errorf("%q: %s, want %s", why, got, want)
-		}
-		if got := escalateLevel(why, true); got != "P0" {
-			t.Errorf("%q with p0: %s", why, got)
-		}
-	}
-}
-
-// The supervision message says what the switch changes: never to the user on a timeout, why_owner on escalations.
-func TestSuperviseMessageUnderTheSwitch(t *testing.T) {
-	on := prompts.RenderSupervise(prompts.Supervise{Leader: true, Background: true, Asked: true, AskMinutes: 5, PushGrading: true,
-		Entries: []prompts.SuperviseEntry{{Kind: sigAsk, ID: "todo_1", Title: "修登录崩溃",
-			Asks: []prompts.SuperviseAsk{{ID: "ix1", Kind: "permission", Session: "w1", Text: "Bash", Reminded: true}}}}})
-	for _, want := range []string{"signal=ask", "Question routing: timeout_minutes=5", "low_distraction=true", "session_id=w1"} {
-		if !strings.Contains(on, want) {
-			t.Errorf("lacks %q:\n%s", want, on)
-		}
-	}
-	off := prompts.RenderSupervise(prompts.Supervise{Leader: true, Background: true, Asked: true, AskMinutes: 5})
-	if strings.Contains(off, "low_distraction=true") || !strings.Contains(off, "low_distraction=false") {
-		t.Fatalf("the message changed with the switch off:\n%s", off)
-	}
-}
-
 // With the switch on a supervised task's conclusion (task_review accepted) posts no card: the briefing and the board
 // keep it.
 func TestQuietConclusionPostsNoCard(t *testing.T) {
@@ -566,21 +537,5 @@ func TestQuietModeFollowsTheHubsHello(t *testing.T) {
 	f.mu.Unlock()
 	if !s.quietModeOn(ctx) {
 		t.Fatal("off with the hub's switch on")
-	}
-}
-
-// A reply reminder is keyed by the question it waits on: the same stop of the same agent is one key, a new question
-// (a later stop) another, so the hub never takes an agent's second question for a repeat of its first.
-func TestReplyReminderKeyedByQuestion(t *testing.T) {
-	at := time.Date(2026, 11, 14, 23, 0, 0, 0, time.UTC)
-	a := replyRelatedKey(proto.Session{SessionID: "s1", UpdatedAt: at})
-	if a != replyRelatedKey(proto.Session{SessionID: "s1", UpdatedAt: at}) {
-		t.Fatal("one question, two keys")
-	}
-	if a == replyRelatedKey(proto.Session{SessionID: "s1", UpdatedAt: at.Add(time.Minute)}) {
-		t.Fatal("two questions of one agent share a key")
-	}
-	if a == replyRelatedKey(proto.Session{SessionID: "s2", UpdatedAt: at}) {
-		t.Fatal("two agents share a key")
 	}
 }

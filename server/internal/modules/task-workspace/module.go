@@ -62,13 +62,13 @@ func (m Module) Register(h modapi.Host) error {
 		orchestration = todos.WorkspaceOrchestration()
 		governance = todos.WorkspaceGovernance()
 	}
-	if err := addWorkspaceRoutes(h, config, configRoutes(config)); err != nil {
+	if err := addWorkspaceRoutes(h, config, config, configRoutes(config)); err != nil {
 		return err
 	}
-	if err := addWorkspaceRoutes(h, orchestration, orchestrationRoutes(orchestration)); err != nil {
+	if err := addWorkspaceRoutes(h, config, orchestration, orchestrationRoutes(orchestration)); err != nil {
 		return err
 	}
-	if err := addWorkspaceRoutes(h, governance, governanceRoutes(governance)); err != nil {
+	if err := addWorkspaceRoutes(h, config, governance, governanceRoutes(governance)); err != nil {
 		return err
 	}
 	var tools []modapi.MCPTool

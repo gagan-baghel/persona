@@ -91,6 +91,11 @@ func permission(id string) proto.Interaction {
 		ExpiresAt: time.Now().Add(time.Hour)}
 }
 
+// extensionHiddenCards is the feed's hook ExtensionHiddenCards under the name reversible_settings_test.go calls.
+func (s *Service) extensionHiddenCards(ctx context.Context, ext bool, recs []db.InteractionRecord) []bool {
+	return feedOf(s).ExtensionHiddenCards(ctx, ext, recs)
+}
+
 // A database that does not answer holds a new card and its answer back by historyTimeout at most, not until it does.
 func TestInteractionHistoryStuckDatabase(t *testing.T) {
 	shortHistoryTimeout(t, 100*time.Millisecond)

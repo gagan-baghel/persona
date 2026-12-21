@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 )
 
@@ -50,6 +51,75 @@ func TestFailureKindForSyntheticEnvelopes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := FailureKindFor(tc.status, []byte(tc.body)); got != tc.want {
 				t.Fatalf("FailureKindFor() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The exact production wording behind the 2026-12 codex/gpt-6.1-sol incident (#31977): a free ChatGPT account
+// cannot use the model, and the sentence puts "model is not supported" after the quoted id, which the old
+// modelFailureWords branch missed. The table pins both the positive fixture and near-identical parameter/effort
+// refusals that must stay FailureOther.
+func TestFailureKindModelNotSupportedWording(t *testing.T) {
+	const codexFreeAccount = "Codex: The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account."
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   FailureKind
+	}{
+		{
+			"exact codex free-account fixture",
+			http.StatusBadRequest,
+			`{"type":"invalid_request_error","code":"invalid_request_error","message":` + strconv.Quote(codexFreeAccount) + `}`,
+			FailureModelUnavailable,
+		},
+		{
+			"same wording without the Codex prefix",
+			http.StatusBadRequest,
+			`{"error":{"message":"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account."}}`,
+			FailureModelUnavailable,
+		},
+		{
+			"plain text gateway body",
+			http.StatusBadRequest,
+			codexFreeAccount,
+			FailureModelUnavailable,
+		},
+		{
+			"generic reversed word order",
+			http.StatusBadRequest,
+			`{"error":{"message":"The 'foo-bar' model is not supported by this endpoint."}}`,
+			FailureModelUnavailable,
+		},
+		{
+			"unsupported parameter ending with this model stays other",
+			http.StatusBadRequest,
+			`{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model."}}`,
+			FailureOther,
+		},
+		{
+			"reasoning effort parameter refusal stays other",
+			http.StatusBadRequest,
+			`{"error":{"message":"Unsupported parameter: 'reasoning_effort' is not supported with this model."}}`,
+			FailureOther,
+		},
+		{
+			"thinking unsupported for this model stays other",
+			http.StatusBadRequest,
+			`{"error":{"message":"thinking is not supported for this model"}}`,
+			FailureOther,
+		},
+		{
+			"effort value refused with model mention stays other",
+			http.StatusBadRequest,
+			`{"error":{"message":"Unsupported value: 'none' is not supported with the 'gpt-6-astra' model. Supported values are: 'low'."}}`,
+			FailureOther,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FailureKindFor(tc.status, []byte(tc.body)); got != tc.want {
+				t.Fatalf("FailureKindFor(%d, %s) = %v, want %v", tc.status, tc.body, got, tc.want)
 			}
 		})
 	}

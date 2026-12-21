@@ -25,7 +25,7 @@ func TestDirectionSessionTitleIsItsNameAndRestoresTheOrdinaryTitle(t *testing.T)
 	e := directionTitleEnv(t)
 	ctx := t.Context()
 	raw, _ := e.s.conversationTitles()
-	snap := e.s.snapshot(ctx)
+	snap := e.s.snapshotWithCards(ctx)
 	if got, _, _ := (modelsHost{s: e.s}).SwitchAllConversation(ctx, "", "lead0001"); got != "Platform supervisor" || directionSessionTitle(t, snap, "lead0001") != "Platform supervisor" {
 		t.Fatalf("active direction title: snapshot=%q switchAll=%q", directionSessionTitle(t, snap, "lead0001"), got)
 	}
@@ -53,7 +53,7 @@ func TestDirectionSessionTitleIsItsNameAndRestoresTheOrdinaryTitle(t *testing.T)
 	if err := e.s.setDirectionName(ctx, "lead0001", "", directionByUser); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := (modelsHost{s: e.s}).SwitchAllConversation(ctx, "", "lead0001"); got != "Handoff notes" || directionSessionTitle(t, e.s.snapshot(ctx), "lead0001") != "Handoff notes" {
+	if got, _, _ := (modelsHost{s: e.s}).SwitchAllConversation(ctx, "", "lead0001"); got != "Handoff notes" || directionSessionTitle(t, e.s.snapshotWithCards(ctx), "lead0001") != "Handoff notes" {
 		t.Fatalf("cleared name's fallback: switchAll=%q", got)
 	}
 	if from, _ := e.s.decisionBackground(ctx, Todo{ID: "todo_x", Origin: "lead0001"}); from.Title == "Platform supervisor" {
@@ -64,7 +64,7 @@ func TestDirectionSessionTitleIsItsNameAndRestoresTheOrdinaryTitle(t *testing.T)
 		t.Fatal("display projection rewrote the stored ordinary title")
 	}
 	e.leaders()
-	if got := directionSessionTitle(t, e.s.snapshot(ctx), "lead0001"); got != raw["lead0001"].title {
+	if got := directionSessionTitle(t, e.s.snapshotWithCards(ctx), "lead0001"); got != raw["lead0001"].title {
 		t.Fatalf("ended direction did not restore its ordinary title: %q", got)
 	}
 }
@@ -93,7 +93,7 @@ func TestDirectionConversationRenameUsesAPlainName(t *testing.T) {
 	if _, err := runJSON(t, e.s, "conv_main", "conversation_rename", map[string]any{"id": "lead0001", "name": "Release supervisor"}); err != nil {
 		t.Fatalf("plain name without kind/topic: %v", err)
 	}
-	if got := directionSessionTitle(t, e.s.snapshot(ctx), "lead0001"); got != "Release supervisor" {
+	if got := directionSessionTitle(t, e.s.snapshotWithCards(ctx), "lead0001"); got != "Release supervisor" {
 		t.Fatalf("plain rename gained a date or kind: %q", got)
 	}
 	if err := e.s.setDirectionName(ctx, "lead0001", "Owner project", directionByUser); err != nil {

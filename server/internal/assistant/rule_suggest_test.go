@@ -856,3 +856,19 @@ func TestRuleMessageSendDeduplicatesReplayedInteractionIDs(t *testing.T) {
 		t.Fatalf("replayed interaction ID must not trigger 3x rule suggestion: %+v", sg)
 	}
 }
+
+func TestRulePlanRunsIgnoreRotationRetirement(t *testing.T) {
+	d, ctx, now := todoTestDB(t), t.Context(), time.Now().UTC()
+	p := rulePlan("retired", planOpen, 8, false)
+	mustDo(t, d.CreateTaskPlan(ctx, db.TaskPlanRow{ID: p.ID, Conversation: p.Conversation, State: p.State, Tasks: marshalPlanTasks(p.Tasks), CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}))
+	rows, err := d.RetireOpenPlans(ctx, p.Conversation, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	events, err := d.WorkEventsBetween(ctx, now.Add(-ruleSuggestWindow), now, []string{taskPlanWithdrawnEvent})
+	mustDo(t, err)
+	plans := []*TaskPlan{rulePlan("start", planStarted, 10, true), planFromRow(rows[0])}
+	if runs, _ := rulePlanRuns(withoutWithdrawn(plans, events)); runs[trustKey(p.Tasks[0])] != 1 {
+		t.Fatal(runs, events)
+	}
+}

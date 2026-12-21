@@ -853,46 +853,6 @@ func TestFeishuPushIsLaidOutAndWhole(t *testing.T) {
 	}
 }
 
-// What the progress card is drawn from (the lark module draws it): the open calls and their age, the counters, the
-// subagents' tasks, each as noted from the items as they come (liveNote) and within its bounds.
-func TestRunProgressViewsTheLiveNotes(t *testing.T) {
-	t0 := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
-	use := func(id, name, in string, ts time.Time) proto.Item {
-		return proto.Item{Kind: proto.KindToolUse, ToolUseID: id, ToolName: name, ToolInput: json.RawMessage(in), TS: ts}
-	}
-	res := func(id string) proto.Item { return proto.Item{Kind: proto.KindToolResult, ToolUseID: id} }
-	p := &chanLive{}
-	for _, it := range []proto.Item{
-		use("1", "Bash", `{"command":"a"}`, t0.Add(-time.Minute)), use("2", "Bash", `{"command":"b"}`, t0.Add(-time.Minute)),
-		use("3", "Read", `{"file_path":"/x/c.go"}`, t0.Add(-5*time.Second)), res("2"), use("4", "Read", `{"file_path":"/x/c.go"}`, t0), res("4"),
-		use("5", "Edit", `{"file_path":"/a.go"}`, t0), res("5"), use("6", "Task", `{"description":"查 *日志*","subagent_type":"Explore"}`, t0),
-		use("7", "Agent", `{"description":"写测试"}`, t0), res("6"),
-		use("8", "Bash", `{"command":"ls"}`, time.Time{}),
-	} {
-		p.liveNote("", it, t0)
-	}
-	v := p.progress(t0)
-	if v.Now != t0 || v.Calls != 8 || v.Read != 1 || v.Edited != 1 || v.SubsMore != 0 {
-		t.Fatalf("view %+v", v)
-	}
-	if n := len(v.Open); n != 4 || v.Open[0].Step != "运行 `a`" || !v.Open[0].Since.Equal(t0.Add(-time.Minute)) || v.Open[1].Step != "读 `c.go`" ||
-		!v.Open[1].Since.Equal(t0.Add(-5*time.Second)) || v.Open[3].Step != "运行 `ls`" || !v.Open[3].Since.Equal(t0) {
-		t.Fatalf("open %+v", v.Open)
-	}
-	if len(v.Subs) != 2 || v.Subs[0] != (assistantwire.RunSubtask{Desc: "查 *日志*", Kind: "Explore", Done: true}) || v.Subs[1].Desc != "写测试" || v.Subs[1].Done {
-		t.Fatalf("subs %+v", v.Subs)
-	}
-	if empty := (*chanLive)(nil).progress(t0); empty.Calls != 0 || len(empty.Open) != 0 || empty.Now != t0 {
-		t.Fatalf("a run with no notes: %+v", empty)
-	}
-	for i := range 60 {
-		p.liveNote("", proto.Item{Kind: proto.KindToolUse, ToolUseID: fmt.Sprint("t", i), ToolName: "Task", ToolInput: json.RawMessage(fmt.Sprintf(`{"description":"t%d"}`, i))}, t0)
-	}
-	if v := p.progress(t0); len(v.Subs) != liveSubsMost || v.SubsMore != 12 || len(v.Open) != liveOpenMost || v.Subs[len(v.Subs)-1].Desc != "t59" {
-		t.Fatalf("bounds: %d subs, %d more, %d open", len(v.Subs), v.SubsMore, len(v.Open))
-	}
-}
-
 // A held run's next turn starts from nothing: not the first turn's open calls, counters or subtasks.
 func TestHeldRunsNextTurnStartsItsCountsAgain(t *testing.T) {
 	s, _, _ := cotHub(t, false)
@@ -913,24 +873,6 @@ func TestHeldRunsNextTurnStartsItsCountsAgain(t *testing.T) {
 	}
 }
 
-// slowReactHub is a fake hub on which putting the "OnIt" reaction on message slow takes a while (Feishu slow to
-// answer, as it is now and then).
-type slowReactHub struct {
-	Hub
-	slow string
-}
-
-func (h slowReactHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
-	if p.AppID == AppFeishu && p.Method == FeishuReact {
-		var m map[string]any
-		_ = json.Unmarshal(p.Params, &m)
-		if m["message_id"] == h.slow && m["emoji"] == "OnIt" {
-			time.Sleep(300 * time.Millisecond)
-		}
-	}
-	return h.Hub.AppCall(ctx, p)
-}
-
 // Messages sent to the bot one right after another go into the conversation in the order they came, and the one
 // answer covering them replies to the last. Each used to be handled on its own: one slower to pass on (its reaction,
 // a picture to download, a quote to read) was overtaken by the next, the conversation read them the wrong way round,
@@ -946,7 +888,18 @@ func TestFeishuMessagesGoInInTheOrderTheyCame(t *testing.T) {
 	})
 	f.answerApp(AppFeishu, FeishuUnreact, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: slowReactHub{Hub: f, slow: "om_1"}, Store: func() Store { return st }, Logf: testLogf(t)}))
+	// Putting the "OnIt" reaction on om_1 takes a while (Feishu slow to answer, as it is now and then).
+	hub := &hubOver{Hub: f, appCall: func(ctx context.Context, p AppCall) (json.RawMessage, error) {
+		if p.AppID == AppFeishu && p.Method == FeishuReact {
+			var m map[string]any
+			_ = json.Unmarshal(p.Params, &m)
+			if m["message_id"] == "om_1" && m["emoji"] == "OnIt" {
+				time.Sleep(300 * time.Millisecond)
+			}
+		}
+		return f.AppCall(ctx, p)
+	}}
+	s := withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)}))
 	ctx := context.Background()
 	for _, m := range []struct{ id, text string }{{"om_1", "一"}, {"om_2", "二"}, {"om_3", "三"}} {
 		raw, _ := json.Marshal(map[string]any{"message": map[string]any{"message_id": m.id, "chat_id": "oc_1", "chat_type": "p2p",
@@ -1084,15 +1037,15 @@ func TestFeishuMessageNotHandledPassesTheTurnOn(t *testing.T) {
 	}
 }
 
-// stuckHub is a fake hub on which downloading message stuck's picture does not answer until let go.
+// stuckHub is a fake hub's app calls (appCall): downloading message stuck's picture does not answer until let go.
 type stuckHub struct {
-	Hub
+	Hub     Hub
 	stuck   string
 	letGo   chan struct{}
 	pending chan struct{}
 }
 
-func (h stuckHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
+func (h stuckHub) appCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
 	if p.AppID == AppFeishu && p.Method == FeishuResource {
 		var m map[string]any
 		_ = json.Unmarshal(p.Params, &m)
@@ -1120,7 +1073,7 @@ func TestFeishuStuckMessageHoldsTheNextOnlySoLong(t *testing.T) {
 	h := stuckHub{Hub: f, stuck: "om_pic", letGo: make(chan struct{}), pending: make(chan struct{})}
 	defer close(h.letGo)
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
+	s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, appCall: h.appCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 	s.setLarkTiming("turn_wait", 200*time.Millisecond)
 	ctx := context.Background()
 	pic, _ := json.Marshal(map[string]any{"message": map[string]any{"message_id": "om_pic", "chat_id": "oc_1", "chat_type": "p2p",

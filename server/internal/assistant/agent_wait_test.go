@@ -134,7 +134,7 @@ func TestAgentStartInlineReply(t *testing.T) {
 					t.Error("changed omitted wait")
 				}
 				f.items = inlineItems(id, now)
-				f.sessions["box"] = []proto.Session{{SessionID: "s1", Status: proto.StatusDone, UpdatedAt: now.Add(time.Second)}}
+				f.sessions["box"] = []proto.Session{{SessionID: "s1", Status: proto.StatusDone, UpdatedAt: f.items[2].TS}}
 			}
 			raw := `{"machine":"box","cwd":"/code/app","prompt":"read sample"}`
 			if wait {
@@ -214,7 +214,7 @@ func TestTaskPlanSingleInlineAndApprovalReturn(t *testing.T) {
 			f.onStart = func(f *fakeHub, p map[string]any) {
 				id, _ := p["client_msg_id"].(string)
 				f.items = inlineItems(id, now)
-				f.sessions["box"] = []proto.Session{{SessionID: "s1", Cwd: "/code/app", Status: proto.StatusDone, UpdatedAt: now.Add(time.Second)}}
+				f.sessions["box"] = []proto.Session{{SessionID: "s1", Cwd: "/code/app", Status: proto.StatusDone, UpdatedAt: f.items[2].TS}}
 			}
 			var args map[string]any
 			_ = json.Unmarshal(planArgs(readonly), &args)
@@ -225,7 +225,7 @@ func TestTaskPlanSingleInlineAndApprovalReturn(t *testing.T) {
 				t.Fatal(err)
 			}
 			if readonly {
-				if !strings.Contains(got, `"state":"completed"`) || !strings.Contains(got, "task_review") {
+				if !strings.Contains(got, `"state":"completed"`) || !strings.Contains(got, "task_review") || !strings.Contains(got, "sample checked") {
 					t.Fatal(got)
 				}
 				if len(f.starts) != 1 {

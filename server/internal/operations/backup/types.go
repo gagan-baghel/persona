@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 const (
@@ -54,7 +56,7 @@ type DatabaseIdentity struct {
 	// SealedValues are the manager's sealed secrets, read only when no
 	// sealing_key record names its key: verification then proves the bundled
 	// key opens them. Never serialized.
-	SealedValues []string `json:"-"`
+	SealedValues []db.SealedValue `json:"-"`
 }
 
 // FileEntry authenticates one payload member. Payload is regular and

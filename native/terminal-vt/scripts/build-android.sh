@@ -21,15 +21,28 @@ NDK=$(cd "$NDK" && pwd -P)
 revision=$(sed -n 's/^Pkg.Revision = //p' "$NDK/source.properties")
 [[ $revision == "$NDK_VERSION" ]] || fail "expected NDK $NDK_VERSION, found $revision"
 
+exe=
 case $(uname -s) in
   Darwin) ndk_host=darwin-x86_64 ;;
   Linux) ndk_host=linux-x86_64 ;;
+  MINGW*|MSYS*) ndk_host=windows-x86_64; exe=.exe ;; # Git Bash on Windows
   *) fail "unsupported NDK host $(uname -s)" ;;
 esac
 LLVM="$NDK/toolchains/llvm/prebuilt/$ndk_host/bin"
 for tool in llvm-readelf llvm-strip; do
-  [[ -x $LLVM/$tool ]] || fail "NDK tool missing: $LLVM/$tool"
+  [[ -x $LLVM/$tool$exe ]] || fail "NDK tool missing: $LLVM/$tool$exe"
 done
+# Runs the NDK's clang for a <triple><api> such as aarch64-linux-android30 with the remaining arguments. The Windows
+# NDK's per-target wrappers are .cmd scripts, so there it runs clang.exe with the --target they add.
+ndk_clang() {
+  local triple=$1
+  shift
+  if [[ $ndk_host == windows-x86_64 ]]; then
+    "$LLVM/clang.exe" --target="$triple" "$@"
+  else
+    "$LLVM/$triple-clang" "$@"
+  fi
+}
 export ANDROID_NDK_HOME="$NDK"
 
 read -r -a ABIS <<< "${PERSONA_ANDROID_ABIS:-arm64-v8a x86_64}"
@@ -41,7 +54,8 @@ for abi in "${ABIS[@]}"; do
     x86_64) target=x86_64-linux-android ;;
     *) fail "unsupported ABI $abi (supported: arm64-v8a x86_64)" ;;
   esac
-  [[ -x $LLVM/$target$API-clang ]] || fail "missing NDK clang for $abi (API $API)"
+  [[ -x $LLVM/$target$API-clang || ( -f $LLVM/$target$API-clang.cmd && -x $LLVM/clang.exe ) ]] ||
+    fail "missing NDK clang for $abi (API $API)"
   targets+=("$target")
 done
 if [[ ${#ABIS[@]} -gt 2 || ${ABIS[0]} == "${ABIS[1]:-}" ]]; then
@@ -69,18 +83,18 @@ for index in "${!ABIS[@]}"; do
   raw="$VT_TMP/symbols/$abi/$LIBRARY"
   stripped="$VT_TMP/jni/$abi/$LIBRARY"
   mkdir -p "$(dirname "$raw")" "$(dirname "$stripped")"
-  "$LLVM/$target$API-clang" -std=c11 -Wall -Wextra -Werror -Os -g -fPIC -fvisibility=hidden \
+  ndk_clang "$target$API" -std=c11 -Wall -Wextra -Werror -Os -g -fPIC -fvisibility=hidden \
     -ffunction-sections -fdata-sections -shared -pthread -I"$VT_SOURCE/include" -I"$VT_ROOT/c" \
     "$VT_ROOT/c/persona_terminal_vt.c" "$VT_ROOT/jni/persona_terminal_vt_jni.c" "$archive" \
     -Wl,-z,max-page-size=16384,--no-undefined,--gc-sections,--exclude-libs,ALL \
     -Wl,-soname,"$LIBRARY" -lm -o "$raw"
-  "$LLVM/llvm-strip" --strip-unneeded -o "$stripped" "$raw"
-  python3 -I "$SCRIPTS/check-elf-allocator.py" --readelf "$LLVM/llvm-readelf" --libc libc.so \
+  "$LLVM/llvm-strip$exe" --strip-unneeded -o "$stripped" "$raw"
+  python3 -I "$SCRIPTS/check-elf-allocator.py" --readelf "$LLVM/llvm-readelf$exe" --libc libc.so \
     --archive "$archive" --library "$raw" --library "$stripped"
 done
 
 # Validate all requested ABIs before publishing any of the outputs.
-python3 -I "$SCRIPTS/android-package-report.py" --readelf "$LLVM/llvm-readelf" --native "$VT_TMP/jni" \
+python3 -I "$SCRIPTS/android-package-report.py" --readelf "$LLVM/llvm-readelf$exe" --native "$VT_TMP/jni" \
   --symbols "$VT_TMP/symbols" --output "$VT_TMP/reports" --ndk "$NDK_VERSION" --api "$API" "${ABIS[@]}"
 for abi in arm64-v8a x86_64; do
   if [[ -f $VT_TMP/jni/$abi/$LIBRARY ]]; then

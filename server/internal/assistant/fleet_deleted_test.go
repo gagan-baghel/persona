@@ -25,7 +25,7 @@ func TestHubDeletedSessionsHiddenAndUndeleted(t *testing.T) {
 	h := newLineHub(&wire, true)
 	d := newFleetDevs()
 	d.add("mac", "Mac")
-	s := New(Options{Hub: h, Logf: func(string, ...any) {}, Devices: d})
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, tell: h.tell}, Logf: func(string, ...any) {}, Devices: d})
 
 	base := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
 	delAt := base.Add(10 * time.Minute)
@@ -207,7 +207,7 @@ func TestHubDeletedSessionsRefreshShownListWhenPayloadUnchanged(t *testing.T) {
 	h := newLineHub(&wire, true)
 	d := newFleetDevs()
 	d.add("mac", "Mac")
-	s := New(Options{Hub: h, Logf: func(string, ...any) {}, Devices: d})
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, tell: h.tell}, Logf: func(string, ...any) {}, Devices: d})
 
 	base := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
 	delAt := base.Add(10 * time.Minute)

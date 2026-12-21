@@ -17,9 +17,10 @@ import { validModelId } from "./model-id";
 import { modelRowDescription } from "./model-copy";
 import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
 import { canSwitchModel, isCurrentModel, modelBusy, sessionLauncher, stoppedClaudeModes } from "./model-switch";
-import { launcherTitle } from "./provider-names";
+import { launcherTitle } from "./provider-titles";
 import { modelQuotaReason } from "./quota";
-import { currentModelRow, defaultRunsName, engineSwitchable, modelLabel, pendingEngine, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
+import { currentModelRow, defaultRunsName, modelLabel, pendingEngine, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
+import { engineSwitchable } from "./session-model-more";
 import { speedId, speedOptions, speedTier } from "./session-speed";
 import type { Launcher, Session } from "./types";
 
@@ -37,6 +38,7 @@ function rowEfforts(engine: string, m: AgentModel, listed: boolean, current: boo
 /** A row of the panel; `listed` false: the model the session runs, which its list doesn't name. */
 function panelModel(m: AgentModel, engine: string, current: boolean, s: Session, listed = true): PanelModel {
   const out: PanelModel = { id: m.id, name: modelName(m), efforts: rowEfforts(engine, m, listed, current, s) };
+  if (m.owned_by) out.owner = m.owned_by;
   const description = modelRowDescription(m);
   if (description) out.description = description;
   if (m.resolved) out.resolved = m.resolved;
@@ -76,7 +78,7 @@ export const LAUNCHER_SWITCH_FEATURE = "launcher_switch";
 export interface PanelOptions {
   /** The hub has LAUNCHER_SWITCH_FEATURE. */
   switching?: boolean;
-  /** The hub has ENGINE_SWITCH_FEATURE (lib/session-models.ts). */
+  /** The hub has ENGINE_SWITCH_FEATURE (lib/session-model-more.ts). */
   engineSwitch?: boolean;
   /** The engine each launcher runs, as the panel's providers say (a pick from a list not read yet still knows it). */
   engineOf?: (launcher: string) => string | undefined;
@@ -138,7 +140,7 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
     } else {
       let models = (e.list?.models ?? []).map((m) => {
         const entry = followDefaultRow(panelModel(m, kind, mine && m === row, s), runs, { own: m.default });
-        const unavailable = modelQuotaReason(e.list, m.id);
+        const unavailable = modelQuotaReason(e.list, m.resolved || m.id) ?? modelQuotaReason(e.list, m.id);
         return unavailable ? { ...entry, unavailable } : entry;
       });
       // a launcher that fixes its own --model takes no model with a switch: its default entry, only

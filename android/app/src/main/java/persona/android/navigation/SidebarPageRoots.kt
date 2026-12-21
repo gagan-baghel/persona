@@ -16,8 +16,10 @@ import persona.core.navigation.InteractionRoute
 import persona.core.navigation.LarkMessagesRoute
 import persona.core.navigation.MachinesRoute
 import persona.core.navigation.OverviewRoute
+import persona.core.navigation.PublishedPagesRoute
 import persona.core.navigation.SidebarScheduleRoute
 import persona.core.navigation.StarredMessagesRoute
+import persona.core.navigation.HomeTerminalRoute
 import persona.core.navigation.TerminalRoute
 import persona.core.navigation.WorkspaceBoardRoute
 import persona.core.navigation.CoreTaskDetailRoute
@@ -126,14 +128,14 @@ internal class SidebarPageRoots {
  * is in front. iOS keeps paths, not live views (docs/design/sidebar-navigation.md).
  */
 internal fun retainsSidebarComposition(root: NavKey): Boolean = when (root) {
-    AssistantRoute, OverviewRoute, WorkspaceBoardRoute, StarredMessagesRoute, InboxRoute, TodosRoute, CoreTasksRoute, PersonalTodosRoute, KnowledgeRoute, MachinesRoute, LarkMessagesRoute, SidebarScheduleRoute -> true
+    AssistantRoute, OverviewRoute, WorkspaceBoardRoute, PublishedPagesRoute, StarredMessagesRoute, InboxRoute, TodosRoute, CoreTasksRoute, PersonalTodosRoute, KnowledgeRoute, MachinesRoute, LarkMessagesRoute, SidebarScheduleRoute -> true
     is KnowledgeKindRoute -> true
     else -> false
 }
 
 /** A sidebar place that is its own root at regular width. A pushed extension page (`depth > 0`) is a drill-down. */
 internal fun isSidebarPlaceRoot(key: NavKey): Boolean = when (key) {
-    OverviewRoute, WorkspaceBoardRoute, StarredMessagesRoute, InboxRoute, TodosRoute, CoreTasksRoute, PersonalTodosRoute, KnowledgeRoute, MachinesRoute, LarkMessagesRoute, SidebarScheduleRoute -> true
+    OverviewRoute, WorkspaceBoardRoute, PublishedPagesRoute, StarredMessagesRoute, InboxRoute, TodosRoute, CoreTasksRoute, PersonalTodosRoute, KnowledgeRoute, MachinesRoute, LarkMessagesRoute, SidebarScheduleRoute -> true
     is KnowledgeKindRoute -> true
     is TodoDetailRoute, is CoreTaskDetailRoute, is PersonalTodoDetailRoute -> true
     is ExtensionUiRoute -> key.depth == 0
@@ -148,6 +150,7 @@ internal fun sidebarShadeKey(root: NavKey): String = when (root) {
     AssistantRoute -> AssistantSidebarShade.Conversation
     OverviewRoute -> AssistantSidebarShade.Overview
     WorkspaceBoardRoute -> "workspace-board"
+    PublishedPagesRoute -> AssistantSidebarShade.Published
     StarredMessagesRoute -> AssistantSidebarShade.Starred
     InboxRoute -> AssistantSidebarShade.Inbox
     LarkMessagesRoute -> AssistantSidebarShade.Messages
@@ -165,6 +168,7 @@ internal fun sidebarShadeKey(root: NavKey): String = when (root) {
     }
     is InteractionRoute -> sidebarShadeKey(root.chat)
     is TerminalRoute -> AssistantSidebarShade.agent(SessionKey(root.machineId, root.sessionId))
+    is HomeTerminalRoute -> AssistantSidebarShade.Terminal
     is ExtensionUiRoute -> if (root.depth == 0) extensionSidebarKey(root.extensionId, root.uiId) else AssistantSidebarShade.None
     else -> AssistantSidebarShade.None
 }
@@ -256,6 +260,7 @@ internal fun regularPromotion(stack: List<NavKey>, openedAsRoot: (NavKey) -> Boo
 internal fun placeRootFor(key: NavKey): NavKey? = when {
     key == OverviewRoute -> OverviewRoute
     key == WorkspaceBoardRoute -> WorkspaceBoardRoute
+    key == PublishedPagesRoute -> PublishedPagesRoute
     key == StarredMessagesRoute -> StarredMessagesRoute
     key == LarkMessagesRoute -> LarkMessagesRoute
     isInboxDestination(key) -> InboxRoute
@@ -273,6 +278,7 @@ internal fun sidebarHostId(root: NavKey): String = when (root) {
     AssistantRoute -> SidebarRootHosts.CONVERSATION
     OverviewRoute -> "overview"
     WorkspaceBoardRoute -> "workspace-board"
+    PublishedPagesRoute -> "published"
     StarredMessagesRoute -> "starred"
     InboxRoute -> "inbox"
     LarkMessagesRoute -> "lark-messages"
@@ -286,6 +292,7 @@ internal fun sidebarHostId(root: NavKey): String = when (root) {
     is TodoDetailRoute -> "todo:${root.todoId}"
     is CoreTaskDetailRoute -> "core-task:${root.manager}:${root.taskId}"
     is PersonalTodoDetailRoute -> "personal-todo:${root.manager}:${root.todoId}"
+    is HomeTerminalRoute -> "home-terminal"
     is ExtensionUiRoute -> "extension:${root.extensionId}/${root.uiId}"
     else -> "other:${root::class.qualifiedName ?: "route"}"
 }

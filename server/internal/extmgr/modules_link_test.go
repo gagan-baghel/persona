@@ -1,6 +1,5 @@
-package extmgr
+package extmgr_test
 
-// The tests link the built-in modules as the manager does (docs/architecture/core-and-modules.md "Guards"), so the
-// built-in extensions a module provides (internal/builtinext) are there in a default build and absent in one without
-// the module.
+// Link built-in modules from the external test package as the manager does (docs/architecture/core-and-modules.md
+// "Guards"), so persona_without_<id> tags that leave extmgr's own file set unchanged reuse its compiled package.
 import _ "github.com/nwverse/persona/server/internal/modules/all"

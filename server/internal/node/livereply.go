@@ -349,28 +349,29 @@ func (n *Node) displayHook(raw json.RawMessage) {
 
 // liveTurnHook is what UserPromptSubmit and Stop, from Persona's own hooks, mean for the live text.
 func (n *Node) liveTurnHook(in hookInput) {
+	sid := string(in.SessionID)
 	if in.AgentID != "" {
 		return
 	}
 	switch in.HookEventName {
 	case "UserPromptSubmit":
-		n.ttft.arm(in.SessionID, time.Now(), in.PromptID)
+		n.ttft.arm(sid, time.Now(), string(in.PromptID))
 	case "Stop":
-		n.ttft.clearPending(in.SessionID)
+		n.ttft.clearPending(sid)
 	}
-	if !n.live.has(in.SessionID) {
+	if !n.live.has(sid) {
 		return
 	}
 	switch in.HookEventName {
 	case "UserPromptSubmit":
-		mu := n.pushLock(in.SessionID)
+		mu := n.pushLock(sid)
 		mu.Lock()
 		defer mu.Unlock()
-		n.live.prompt(in.SessionID, in.PromptID)
-		n.showLive(in.SessionID)
+		n.live.prompt(sid, string(in.PromptID))
+		n.showLive(sid)
 	case "Stop":
-		n.live.stop(in.SessionID, in.PromptID, time.Now())
-		n.live.arm(in.SessionID, func() { n.liveCheck(in.SessionID) })
+		n.live.stop(sid, string(in.PromptID), time.Now())
+		n.live.arm(sid, func() { n.liveCheck(sid) })
 	}
 }
 
@@ -466,8 +467,8 @@ func (l *liveReplies) idle(id string) bool {
 
 // liveAgentGone: the claude the session's hooks run under is gone (hookturn.go keeps which it is).
 func (n *Node) liveAgentGone(id string) bool {
-	t, ok := n.hooks.get(id)
-	return ok && t.pid > 0 && !processAlive(t.pid, t.start)
+	t, ok := n.hooks.Get(id)
+	return ok && t.Gone(processAlive)
 }
 
 // watchedFile is the session's transcript while the hub watches it, nil otherwise.

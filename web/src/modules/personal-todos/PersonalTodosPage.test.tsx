@@ -10,6 +10,7 @@ import { machineID, sessionID } from "../../lib/ids-wire";
 import { chooseManager, MANAGER_HEADER, shownManager } from "../../lib/manager-choice";
 import { href } from "../../lib/router";
 import { reset as resetStore } from "../../lib/store";
+import { addDays, dayKey } from "../../lib/todo-calendar";
 import { Toasts } from "../../ui/atoms";
 import {
   delegatedTaskRoute,
@@ -228,7 +229,8 @@ describe("PersonalTodosPage", () => {
         id: "todo_1",
         title: "Renew passport",
         section: "Travel",
-        due_date: "2026-12-15",
+        // Use a relative past date so no quick-date preset can match it (#32136).
+        due_date: dayKey(addDays(Date.now(), -14)),
         remind_at: "2026-12-14T09:00:00Z",
         priority: "high",
         checklist: [

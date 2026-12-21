@@ -22,7 +22,7 @@ func TestFollowupSeedLeavesPersonasEchoOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed := m.s.followupSeed(context.Background(), e, rec, meeting, "Draft the email.")
+	seed := m.s.followupSeed(context.Background(), followupOf(e), rec, meeting, "Draft the email.")
 	if !strings.Contains(seed, "Who owns the regression test?") || !strings.Contains(seed, "Bo owns the regression test.") {
 		t.Fatalf("the meeting's lines are missing:\n%s", seed)
 	}

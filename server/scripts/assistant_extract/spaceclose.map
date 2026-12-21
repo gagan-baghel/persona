@@ -1,0 +1,59 @@
+# The space close's mappings (internal/assistant/spaceclose, #7891, #19120; docs/protocol/protocol.md "Close a
+# space"): a preview of what would happen to each of a space's Agents and to its herdr workspace, a confirmation that
+# archives and closes each Agent as "Archive and close" does and then closes the workspace, and an undo that restores
+# what the close archived. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set space_close.go -state spaceCloses \
+#     -field zzspaceclose -to internal/assistant/spaceclose \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/spaceclose.map rewrite
+# It runs without -tests: the root's space close tests run the route through a whole Service (the fleet rig's node and
+# the archive), keep the root's names and stay; the token-expiry test moves by hand (below).
+# The rewrite moves the file (git mv; the root then gets a new space_close.go, below), turns the archive's operations,
+# the machine, the route and the list's publish into Host methods and s.call and s.logf into the base's Call and Logf,
+# reads a full device with requestrole.Full, and makes the Service's spaceCloses field the component's state. Then the
+# hand edits, which the move's commit lists:
+# - service.go comes back from the commit before the move: it keeps its spaceCloses field of type spaceCloseBook, now
+#   an alias of the component's Book, so its aligned block is not touched and the Service gains no field, and it keeps
+#   calling s.spaceCloseRoutes().
+# - The generated zzspaceclose_wire.go becomes the root's space_close.go, so the root gains no file name: the alias;
+#   the outcomes WillClose, WillArchive, Blocked, WorkspaceClose, WorkspaceKeep and WorkspaceDone under their old names
+#   (the root's space close tests compare the answers with them); the forwarder spaceCloseRoutes, which makes the
+#   component once on &s.spaceCloses and binds its route; and the adapter spaceCloseHost with the Service in a field.
+# - The component's state is the Book the root hands to New, not a field of its own: spaceCloseBook is exported as
+#   Book and c.spaceCloses reads c.book. The six outcomes above are exported under those names.
+# - The root names the rewrite leaves stay in the root, whose agent_archives.go and agent_archive_close.go this move
+#   does not edit:
+#   withArchiveSource(r.Context(), requestArchiveSource(r, ...)) becomes Host.RequestArchiveSource(r, ...), and the
+#   "archiveSourceFrom(ctx) == nil" fallback becomes Host.EnsureArchiveSource; agentArchiveBusy and agentCloseBusy
+#   become Host.AgentArchiveBusy and Host.AgentCloseBusy (spaceCloseBusyKey becomes a method); the errors.As on
+#   *agentArchiveError becomes Host.ArchiveRefusal(err) (status, code, ok); agentArchiveTimeout and
+#   archiveCloseClosed, archiveCloseNotRunning and archiveCloseFailed are New's arguments, not copies.
+# - Host.ArchiveAndClose, which the tool writes over the root's agentArchiveCloseResult, answers its outcome, reason
+#   key and detail as strings, and Host.MachineID, written over fleetMachine, answers the machine's id, so no root type
+#   is in the Host. The comments that named the root's agent_archive_close.go and agentArchiveCloseTimeout say they are
+#   the root's.
+# - spaceclose/host.go (the package doc, the layer, a Host that names the base's Call and Logf rather than embedding
+#   platform.Base, Component and New) is by hand.
+# - TestSpaceCloseTokensExpire moves from the root's space_close_test.go into spaceclose/space_close_test.go on the
+#   package's own names, which also tests the component on a fake Host. agent_archive_source_test.go reaches the route
+#   through the Service's mux and decodes the two tokens it reads into structs of its own.
+#
+# What stays in the root, and why: space_close.go, the side described above, which keeps the file's name, so the text
+# that names it (docs/protocol/protocol.md, service.go) stays valid; the space close's HTTP tests in
+# space_close_test.go, which run it through the whole Service; and the archive (agent_archives.go,
+# agent_archive_close.go), which other parts of the assistant share. The debt: the forwarder spaceCloseRoutes and the
+# outcomes under their old names, until service.go and the root's tests use the component's.
+
+# The Service members the component reaches through its Host.
+host archiveAndCloseAgentSession ArchiveAndClose
+host archivedInventory ArchivedInventory
+host fleetMachine MachineID
+host handle Handle
+host publishList PublishList
+host setAgentArchive SetAgentArchive
+host writeAgentArchiveError WriteAgentArchiveError
+
+# Root objects: a shared package.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+
+# The exported names of what the rest of the package uses.
+export spaceCloseRoutes Routes

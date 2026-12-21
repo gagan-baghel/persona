@@ -1,6 +1,6 @@
 {
   "name": "conversations_list",
-  "description": "List your Persona conversations, newest activity first: id, title, tags, last activity, main/running state and last-message gist. Archived ones need `include_archived`; this conversation is marked. Use it to identify the user's conversation before reading, renaming, archiving, tagging or messaging it.",
+  "description": "List chats, newest first with IDs, status and previews. Current chat marked.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -10,11 +10,11 @@
       },
       "tag": {
         "type": "string",
-        "description": "exact tag to match"
+        "description": "exact tag"
       },
       "include_archived": {
         "type": "boolean",
-        "description": "include archived conversations (marked as such)"
+        "description": "include marked archives"
       },
       "former_main": {
         "type": "boolean",
@@ -23,6 +23,19 @@
       "limit": {
         "type": "integer",
         "description": "default 30, max 100"
+      },
+      "scope": {
+        "type": "string",
+        "enum": [
+          "own",
+          "space",
+          "main",
+          "all"
+        ]
+      },
+      "space": {
+        "type": "string",
+        "description": "slug for scope=space (default scope: own)"
       }
     }
   }

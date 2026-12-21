@@ -32,8 +32,8 @@ class FakeSocket {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 let answers: Record<string, () => Promise<Response>>;
 let fetcher: ReturnType<typeof vi.fn>;
-let signedOut: ReturnType<typeof vi.fn<() => void>>;
-let before: () => void;
+let signedOut: ReturnType<typeof vi.fn<ReturnType<typeof handleUnauthorized>>>;
+let before: ReturnType<typeof handleUnauthorized>;
 // the health probe and the credential's read (a socket closing before its hello also lets the direction tree be read)
 const paths = () => fetcher.mock.calls.map((c) => new URL(String(c[0]), "http://hub").pathname).filter((p) => p === "/api/v1/health" || p === "/api/v1/machines");
 const settle = async () => {
@@ -51,7 +51,7 @@ beforeEach(() => {
   answers = {};
   fetcher = vi.fn((url: string) => (answers[new URL(url, "http://hub").pathname] ?? (() => Promise.resolve(json({}))))());
   vi.stubGlobal("fetch", fetcher);
-  signedOut = vi.fn<() => void>();
+  signedOut = vi.fn<ReturnType<typeof handleUnauthorized>>();
   before = handleUnauthorized(signedOut);
 });
 
@@ -71,6 +71,13 @@ describe("a socket the hub refused", () => {
     await settle();
     expect(paths()).toEqual(["/api/v1/health", "/api/v1/machines"]);
     expect(signedOut).toHaveBeenCalledTimes(1);
+    expect(signedOut).toHaveBeenCalledWith("http_401");
+  });
+
+  it("identifies an expired view socket separately from an HTTP rejection", () => {
+    connect();
+    FakeSocket.all.at(-1)!.onclose?.({ code: 4001 });
+    expect(signedOut).toHaveBeenCalledWith("ws_4001");
   });
 
   it("keeps retrying, signed in, when the credential still works", async () => {

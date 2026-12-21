@@ -136,10 +136,10 @@ class MessageContentTest {
     @Test fun theRunningWorkLineCountsItsTime() {
         val start = Instant.parse("2026-11-02T10:00:00Z")
         val line = ChatLine.Work("w-1", emptyList(), live = true, start = start, end = null, open = false)
-        assertEquals("正在工作", workSummary(res, line, null))
+        assertEquals("进行中", workSummary(res, line, null))
         // As iOS (#4339 C5): "Working 1m 20s", with its counts after it once there are steps.
-        assertEquals("正在工作 1 分 20 秒", workSummary(res, line, null, start.plusSeconds(80)))
-        assertEquals("正在工作 39 秒", workSummary(res, line, null, start.plusSeconds(39)))
+        assertEquals("进行中 1 分 20 秒", workSummary(res, line, null, start.plusSeconds(80)))
+        assertEquals("进行中 39 秒", workSummary(res, line, null, start.plusSeconds(39)))
         // A finished line keeps its recorded words.
         assertFalse(workSummary(res, line.copy(live = false), 30, start.plusSeconds(80)).contains("正在"))
     }
@@ -147,7 +147,7 @@ class MessageContentTest {
     @Test fun anExpandedRunningLineKeepsItsSingleSummaryAndTimer() {
         val start = Instant.parse("2026-11-02T10:00:00Z")
         val line = ChatLine.Work("w-1", emptyList(), live = true, start = start, end = null, open = true)
-        assertEquals("正在工作 1 分 20 秒", workSummary(res, line, null, start.plusSeconds(80)))
+        assertEquals("进行中 1 分 20 秒", workSummary(res, line, null, start.plusSeconds(80)))
         assertEquals("30 秒", workSummary(res, line.copy(live = false), 30, start.plusSeconds(80)))
     }
 

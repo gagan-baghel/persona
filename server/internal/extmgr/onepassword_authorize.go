@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -23,7 +22,7 @@ const (
 	onepasswordCheckAgain    = "refresh"
 	opAuthorizeMethod        = "op.authorize"
 	opAuthorizeMinVersion    = "0.4.11"
-	opAuthorizeCallBudget    = 35 * time.Second
+	opAuthorizeCallBudget    = interactiveUIActionCallBudget
 	opAuthorizeStoreCode     = "authorization_required"
 	opAuthorizeStoreAction   = "op.authorize"
 	opAuthorizeLegacyCode    = "locked"
@@ -88,16 +87,6 @@ func isOpAuthorizeCall(extensionID, method string) bool {
 
 func isOnePasswordCheckAgain(extensionID, uiID, action string) bool {
 	return extensionID == onepasswordExtensionID && uiID == onepasswordConnectionUI && action == onepasswordCheckAgain
-}
-
-// uiActionCallBudget gives Check again enough time for the owner to approve the desktop prompt. The node's own probe
-// is capped at 25 s; 35 s leaves room for the answer to travel back through ui.action → nodes.call → plugin.node.call.
-// Every other action keeps the ordinary uiTimeout.
-func uiActionCallBudget(extensionID, uiID, action string) time.Duration {
-	if isOnePasswordCheckAgain(extensionID, uiID, action) {
-		return opAuthorizeCallBudget
-	}
-	return uiTimeout
 }
 
 func extensionVersionAtLeast(version, minimum string) bool {

@@ -2,7 +2,6 @@ package recording
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -45,35 +44,16 @@ func TestTranscriptionModeOnUpload(t *testing.T) {
 	if tr := h.transcription(meetingRec); tr["mode"] != "hub" || tr["state"] != "live" || tr["gaps"] == nil {
 		t.Fatalf("hub mode's transcription: %v", tr)
 	}
-	// POST …/live of a device-mode meeting says its transcription too (once a mode was named); detail.meta has it.
+	// POST …/live of a device-mode meeting says its transcription too (once a mode was named).
 	device := "14141414-1414-4414-8414-141414141414"
 	h.upload(device, 1, map[string]any{"attendance": "listener", "transcription": "device"})
 	out := h.do("POST", livePath(device), "", `{"from":0,"segments":[{"start":1,"end":2,"text":"Hello"}]}`, http.StatusOK)
 	if tr, _ := out["transcription"].(map[string]any); tr["mode"] != "device" || out["revs"] != nil {
 		t.Fatalf("POST …/live: %v", out)
 	}
-	assertHubDetail := func() recordingwire.TranscriptionView {
-		t.Helper()
-		d, err := h.engine().Get(recordingwire.KindRecording, meetingRec, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var meta struct {
-			Transcription *recordingwire.TranscriptionView `json:"transcription"`
-		}
-		if err := json.Unmarshal(d.Meta, &meta); err != nil {
-			t.Fatalf("detail.meta: %s %v", d.Meta, err)
-		}
-		tr := meta.Transcription
-		if tr == nil || tr.Mode != "hub" || tr.State != "live" || tr.Gaps == nil || len(*tr.Gaps) != 0 {
-			t.Fatalf("detail.meta: %s", d.Meta)
-		}
-		return *tr
-	}
-	assertHubDetail()
 	// No audio socket connects in this test. Its normal fallback clock may have
 	// elapsed already; fallback adds metadata without changing the chosen mode.
-	run := h.s.hubRunFor(h.engine(), meetingRec)
+	run := h.s.hubRunFor(transcriptionOf(h.engine()), meetingRec)
 	if run == nil {
 		t.Fatal("missing hub transcription run")
 	}
@@ -81,8 +61,8 @@ func TestTranscriptionModeOnUpload(t *testing.T) {
 	fallbackDue := run.downSince.Add(h.s.tmNow().fallbackAfter)
 	run.mu.Unlock()
 	run.tick(fallbackDue)
-	if tr := assertHubDetail(); !tr.Fallback {
-		t.Fatalf("detail.meta did not expose the legitimate fallback: %+v", tr)
+	if tr := h.transcription(meetingRec); tr["fallback"] != true {
+		t.Fatalf("live view did not expose the legitimate fallback: %+v", tr)
 	}
 }
 

@@ -7,10 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/extmgr/mailport"
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mailwire"
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -20,8 +19,6 @@ type selfSettingsMail struct {
 	Mail
 	added []mailwire.AddAccountRequest
 }
-
-func (f *selfSettingsMail) Tools() []proto.Tool { return nil }
 
 // PasswordGuide: the example domains have none.
 func (f *selfSettingsMail) PasswordGuide(string, string) string { return "" }
@@ -59,6 +56,7 @@ func TestSelfSettingsMailNeedsPhoneInput(t *testing.T) {
 			h := newTestManager(t)
 			fm := &selfSettingsMail{}
 			h.mail = fm
+			registerMailFixture(t, h)
 			hubOf(h).answer = func(proto.Interaction) proto.Resolution { return tt.answer }
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -84,7 +82,7 @@ func TestSelfSettingsMailNeedsPhoneInput(t *testing.T) {
 func TestMailAccountRequestInEnglish(t *testing.T) {
 	// The providers' guides are the mail module's; a build without it checks the rest.
 	var guide func(lang, email string) string
-	if mailport.Factory(moduleswitch.Set{}) != nil {
+	if _, ok := builtinext.LookupProgram("mail"); ok {
 		guide = testMail(t).PasswordGuide
 		if _, summary, err := mailAccountRequest(i18n.Default, json.RawMessage(`{"email":"me@qq.com"}`), guide); err != nil ||
 			!strings.Contains(summary, "mail.qq.com") || !strings.Contains(summary, "生成授权码") {

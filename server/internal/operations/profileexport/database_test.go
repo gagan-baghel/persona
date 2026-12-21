@@ -110,7 +110,11 @@ func put(t *testing.T, root, name, text string) {
 }
 
 func TestManagerDiscovery(t *testing.T) {
-	home := t.TempDir()
+	// discover answers under the resolved home; a temp folder may be spelled otherwise (a short %TEMP% on Windows).
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PERSONA_DATABASE_URL", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	put(t, home, "hub.json", `{"database_url":"postgres://localhost/hub"}`)

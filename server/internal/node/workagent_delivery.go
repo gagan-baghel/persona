@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // herdr's agent.prompt acknowledges terminal input, not an agy turn. A follow-up is delivered only when agy appends
@@ -106,12 +108,12 @@ func (w *agySendWatch) took() bool {
 
 func (w *agySendWatch) isPrompt(line []byte) bool {
 	var step agyStep
-	if json.Unmarshal(line, &step) != nil || step.Type != "USER_INPUT" ||
-		step.Source != "" && step.Source != "USER_EXPLICIT" {
+	if json.Unmarshal(line, &step) != nil || step.Type() != "USER_INPUT" ||
+		step.Source() != "" && step.Source() != "USER_EXPLICIT" {
 		return false
 	}
 	if w.requireTime {
-		at, err := time.Parse(time.RFC3339Nano, step.CreatedAt)
+		at, err := time.Parse(time.RFC3339Nano, step.CreatedAt())
 		if err != nil || at.Before(w.after.Add(-time.Second)) {
 			return false
 		}
@@ -120,10 +122,10 @@ func (w *agySendWatch) isPrompt(line []byte) bool {
 		// echoWords intentionally drops attachment envelopes. An image-only message has no words to compare, but a
 		// newly appended explicit input with native media or attached image paths is still the matching user input.
 		var media []json.RawMessage
-		hasMedia := json.Unmarshal(step.Media, &media) == nil && len(media) != 0
-		return strings.TrimSpace(w.sent) != "" && (hasMedia || len(agyAttachedImagePaths(step.Content)) != 0)
+		hasMedia := json.Unmarshal(step.Media(), &media) == nil && len(media) != 0
+		return strings.TrimSpace(w.sent) != "" && (hasMedia || len(agyAttachedImagePaths(step.Content())) != 0)
 	}
-	return agySendTextMatches(agyNativeInputText(step.Content, w.sent), w.want)
+	return agySendTextMatches(agyNativeInputText(step.Content(), w.sent), w.want)
 }
 
 func agySendTextMatches(text string, want []rune) bool {
@@ -208,7 +210,7 @@ func (n *Node) confirmAgySend(ctx context.Context, id, pane, text string, typedA
 		// While agy is busy, it buffers follow-ups in TUI memory and shows `<preview>... (alt+m to send immediately)`
 		// instead of appending USER_INPUT to transcript.jsonl immediately (#14871).
 		if screen, err := n.readPane(ctx, pane, "visible", 80); err == nil {
-			if lines := parseAgyQueuedLines(screen); agyScreenShowsQueued(lines, text, beforeQueued) {
+			if lines := nodekit.ParseAgyQueuedLines(screen); agyScreenShowsQueued(lines, text, beforeQueued) {
 				n.recordAgyQueued(id, pane, text, watch, lines)
 				return true, nil
 			}

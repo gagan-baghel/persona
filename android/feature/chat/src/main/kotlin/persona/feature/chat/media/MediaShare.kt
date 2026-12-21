@@ -77,6 +77,46 @@ object MediaShare {
         }
     }
 
+    /** The system share sheet with one or more PNG files in `cache/shared/`; never asks for storage permission. */
+    fun shareImageFiles(context: Context, files: List<File>): Boolean {
+        val uris = files.mapNotNull { file ->
+            if (!file.exists()) return@mapNotNull null
+            try {
+                FileProvider.getUriForFile(context, authority(context), file)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (uris.isEmpty()) return false
+        val send = if (uris.size == 1) {
+            val uri = uris.single()
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri("", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            val clip = ClipData.newRawUri("", uris.first()).apply {
+                uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+            }
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/png"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        val chooser = Intent.createChooser(send, context.getString(R.string.chat_viewer_share_title))
+        if (context.activity() == null) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** The picture on the clipboard as a content URI (apps that paste pictures read it from there). */
     suspend fun copyImage(context: Context, bytes: ByteArray): Boolean {
         val uri = sharedUri(context, bytes, ImageMath.extension(ImageMath.sniffMime(bytes))) ?: return false

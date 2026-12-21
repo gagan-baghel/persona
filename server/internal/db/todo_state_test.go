@@ -30,12 +30,13 @@ func TestTodoStateMigrationUpgrade(t *testing.T) {
 	if _, err := d.pool.Exec(t.Context(), `UPDATE todos SET seen_at = $2 WHERE id = $1`, "legacy", at); err != nil {
 		t.Fatal(err)
 	}
+	// Run the upgrade first: the current putTodoSupervision writes resumed_at, added after this pinned 2026-11-29 schema (#32112).
+	if err := d.migrateFrom(t.Context(), migrations); err != nil {
+		t.Fatal(err)
+	}
 	if err := putTodoSupervision(t.Context(), d.pool, TodoSupervisionRow{
 		TodoID: "legacy", State: "accepted", Supervisor: "assistant", UpdatedAt: at,
 	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.migrateFrom(t.Context(), migrations); err != nil {
 		t.Fatal(err)
 	}
 

@@ -146,3 +146,61 @@ func NewestByTime[T any](items []T, at func(T) time.Time) T {
 	}
 	return latest
 }
+
+// FreshQuotes reconciles the caller's announcement set against one session's
+// current queue. The caller holds the relay lock across selection and marking.
+func FreshQuotes[T any](marks *map[string]struct{}, session string, quotes []T, key func(string, T) string) []T {
+	if marks == nil || key == nil {
+		return nil
+	}
+	if *marks == nil {
+		*marks = make(map[string]struct{})
+	}
+	current := make(map[string]struct{}, len(quotes))
+	var fresh []T
+	for _, q := range quotes {
+		id := key(session, q)
+		current[id] = struct{}{}
+		if _, seen := (*marks)[id]; !seen {
+			fresh = append(fresh, q)
+			(*marks)[id] = struct{}{}
+		}
+	}
+	prefix := session + "/"
+	for id := range *marks {
+		if _, waiting := current[id]; !waiting && strings.HasPrefix(id, prefix) {
+			delete(*marks, id)
+		}
+	}
+	return fresh
+}
+
+// Quotes collects verified owner corrections that the in-turn block will
+// not show. A pull in progress still owns its quotes until acknowledgement.
+type Quotes []quote
+type quote struct {
+	once, from, title, text string
+	at                      time.Time
+}
+
+func (q *Quotes) Add(once, from, title, text string, at time.Time) {
+	*q = append(*q, quote{once, from, title, text, at})
+}
+
+// Notice deduplicates by delivery identity and uses arrival time even if
+// the relay drain reordered the queue to retry an earlier message.
+func (q Quotes) Notice(marks *map[string]struct{}, session string, now time.Time) string {
+	fresh := FreshQuotes(marks, session, q, func(id string, m quote) string { return id + "/" + m.once })
+	if len(fresh) == 0 {
+		return ""
+	}
+	latest := NewestByTime(fresh, func(m quote) time.Time { return m.at })
+	from := strings.TrimSpace(latest.title)
+	if from == "" {
+		from = strings.TrimSpace(latest.from)
+	}
+	if from == "" {
+		from = "the owner"
+	}
+	return RenderOwnerNotice(NewOwnerNotice(len(q), from, latest.at, latest.text), now)
+}

@@ -72,7 +72,9 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
         ThemeColorOptions(store)
         ExtensionThemeOptions()
         SchemeOptions(store)
+        ToneOptions(store)
         DensityOptions(store)
+        TextSizeOptions(store)
         if (current == AppStyle.Glass) {
             JSectionHeader(stringResource(R.string.settings_style_transparency))
             JSegmented(GlassPreference.entries.map { JSegment(it.label) }, GlassPreference.entries.indexOf(glass), { store.setGlass(GlassPreference.entries[it]) })
@@ -86,11 +88,13 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
             )
         }
         AgentIconOptions(store)
+        TurnLoadingOptions(store)
         // Every style supports all four Agents list layouts (#4338 A9).
         if (agentsDisplay != null) AgentsListLayout(agentsDisplay)
         JSectionHeader(stringResource(R.string.settings_icons_and_navigation))
         SidebarOptions(store)
         SidebarIconOptions(store)
+        SidebarDirectionsOption(store)
         Spacer(Modifier.height(Tokens.Space.m))
         SidebarConversationTreeOption(store)
         Spacer(Modifier.height(Tokens.Space.m))
@@ -99,6 +103,8 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
         ReturnKeySendsOption(store)
         Spacer(Modifier.height(Tokens.Space.m))
         AssistantTokenSpeedOption(store)
+        Spacer(Modifier.height(Tokens.Space.m))
+        ScreenshotBannerOption(store)
         if (agentsDisplay != null) SeenAgentsOptions(agentsDisplay)
     }
 }
@@ -238,6 +244,30 @@ private fun AssistantTokenSpeedOption(store: AppStyleStore) {
             onCheckedChange = store::setAssistantTokenSpeed,
             modifier = Modifier.testTag("settings-assistant-token-speed"),
             subtitle = stringResource(R.string.settings_assistant_token_speed_hint),
+            subtitleLines = Int.MAX_VALUE,
+            titleLines = 3,
+        )
+    }
+}
+
+@Composable
+internal fun ScreenshotBannerOption(
+    store: AppStyleStore,
+    supported: Boolean = isScreenshotBannerSupported(),
+) {
+    val enabled by store.screenshotBannerEnabled.collectAsState()
+    JGroupItem(GroupPosition.Single) {
+        JSwitchRow(
+            title = stringResource(R.string.settings_screenshot_banner),
+            checked = enabled && supported,
+            onCheckedChange = store::setScreenshotBannerEnabled,
+            modifier = Modifier.testTag("settings-screenshot-banner"),
+            subtitle = if (supported) {
+                stringResource(R.string.settings_screenshot_banner_hint, PersonaBrandLockup.REPOSITORY)
+            } else {
+                stringResource(R.string.settings_screenshot_banner_unsupported_hint)
+            },
+            enabled = supported,
             subtitleLines = Int.MAX_VALUE,
             titleLines = 3,
         )
@@ -585,7 +615,7 @@ internal fun PersonaOption(
 
 /**
  * "Theme color": "Match style" (the default), "Match avatar" (only while the chosen package brings colors, or while it is chosen), then
- * the five fixed accents, each with its swatch in this appearance. Choosing one drops an extension's role theme, which
+ * the eight fixed accents, each with its swatch in this appearance. Choosing one drops an extension's role theme, which
  * would otherwise go over it.
  */
 @Composable
@@ -639,7 +669,8 @@ private fun ColorSwatch(color: androidx.compose.ui.graphics.Color?) {
 private fun DensityOptions(store: AppStyleStore) {
     val density by store.density.collectAsState()
     JSectionHeader(stringResource(R.string.settings_density))
-    JSegmented(LayoutDensity.entries.map { JSegment(it.label) }, LayoutDensity.entries.indexOf(density), { store.setDensity(LayoutDensity.entries[it]) })
+    JSegmented(LayoutDensity.entries.map { JSegment(it.label) }, LayoutDensity.entries.indexOf(density), { store.setDensity(LayoutDensity.entries[it]) },
+        Modifier.testTag("settings-layout-density"))
     Spacer(Modifier.height(Tokens.Space.s))
     SettingsCaption(stringResource(R.string.settings_density_note))
 }

@@ -32,6 +32,7 @@ type scriptHub struct {
 	notified       []map[string]any
 	cancelled      []string
 	codexLists     [][]proto.Interaction
+	codexSkipLists [][]proto.CodexQuestionID
 	decisions      []map[string]any
 	decisionNames  []string
 	decisionAnswer assistantwire.OutsideDecisionReply
@@ -79,7 +80,7 @@ func newScriptHub(t *testing.T, create func(ctx context.Context, ix proto.Intera
 			h.notified = append(h.notified, p)
 			h.mu.Unlock()
 			return notify()
-		case "direction.create", "direction.progress", "direction.file", "conversation.quiet_send":
+		case "direction.create", "direction.progress", "direction.file", assistantwire.MethodDirectionFiling, "conversation.quiet_send":
 			h.mu.Lock()
 			h.directionCalls = append(h.directionCalls, scriptDirectionCall{method: method, params: params})
 			h.mu.Unlock()
@@ -126,12 +127,11 @@ func newScriptHub(t *testing.T, create func(ctx context.Context, ix proto.Intera
 	}
 	hub.OnEvent = func(method string, params json.RawMessage) {
 		if method == "codex.interactions" {
-			var p struct {
-				Interactions []proto.Interaction `json:"interactions"`
-			}
+			var p proto.CodexInteractions
 			_ = json.Unmarshal(params, &p)
 			h.mu.Lock()
 			h.codexLists = append(h.codexLists, p.Interactions)
+			h.codexSkipLists = append(h.codexSkipLists, p.SkippableQuestions)
 			h.mu.Unlock()
 		}
 		var p struct {
@@ -813,6 +813,26 @@ func TestScriptDirectionFileFillsLocalMachineAndForwardsOnce(t *testing.T) {
 	})
 	if err != nil || rep3.Status != assistantwire.DirectionFileUnavailable || rep3.Message == "" {
 		t.Fatalf("no hub reply: %+v err=%v", rep3, err)
+	}
+}
+
+// The read of a session's filing (#33333) takes direction.file's relay: the node fills its machine id and forwards once.
+func TestScriptDirectionFilingFillsLocalMachineAndForwardsOnce(t *testing.T) {
+	h := newScriptHub(t, answerWith(proto.Resolution{}), notifyOK)
+	h.n.mu.Lock()
+	h.n.machineID = "local-canonical-box"
+	h.n.mu.Unlock()
+	h.direction = func(context.Context, string, json.RawMessage) (any, error) {
+		return map[string]any{"status": "ok", "direction": "conv_lead_a", "project": "release"}, nil
+	}
+	rep, err := nodeclient.ReadDirectionFilingNode(context.Background(), h.dial, assistantwire.DirectionFilingRequest{SessionID: "sess-1"})
+	h.mu.Lock()
+	calls := append([]scriptDirectionCall(nil), h.directionCalls...)
+	h.mu.Unlock()
+	if err != nil || rep.Direction == nil || *rep.Direction != "conv_lead_a" || rep.Project != "release" || len(calls) != 1 ||
+		calls[0].method != nodeclient.DirectionFilingKind ||
+		string(calls[0].params) != `{"machine_id":"local-canonical-box","session_id":"sess-1"}` {
+		t.Fatalf("reply %+v err=%v; forwarded %+v", rep, err, calls)
 	}
 }
 

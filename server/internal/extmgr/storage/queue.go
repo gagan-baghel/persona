@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/extension"
 )
 
 type Enqueue struct {
@@ -282,4 +284,259 @@ func queueCall(state *State, scope Scope, method string, params json.RawMessage,
 	default:
 		return nil, false, ErrInvalid
 	}
+}
+
+// NextPendingDue returns the earliest not_before timestamp among pending jobs
+// in key. Leased, unknown and completed jobs are ignored so expired or
+// uncertain work never schedules an automatic wakeup.
+func NextPendingDue(state *State, key string) (time.Time, bool, error) {
+	if state == nil || !extension.ValidStorageKey(key) {
+		return time.Time{}, false, ErrInvalid
+	}
+	if err := state.Validate(); err != nil {
+		return time.Time{}, false, err
+	}
+	var (
+		earliest int64
+		found    bool
+	)
+	for _, job := range state.Queues[key] {
+		if job.State != "pending" {
+			continue
+		}
+		if !found || job.NotBefore < earliest {
+			earliest = job.NotBefore
+			found = true
+		}
+	}
+	if !found {
+		return time.Time{}, false, nil
+	}
+	return time.UnixMilli(earliest), true, nil
+}
+
+// FreezeExpiredLeases transitions every expired leased job in key to unknown
+// without creating or replaying any pending work.
+func FreezeExpiredLeases(state *State, key string, now time.Time) (bool, error) {
+	if state == nil || !extension.ValidStorageKey(key) {
+		return false, ErrInvalid
+	}
+	if err := state.Validate(); err != nil {
+		return false, err
+	}
+	copy, err := copyState(state)
+	if err != nil {
+		return false, err
+	}
+	nowMs := now.UnixMilli()
+	changed := false
+	for _, job := range copy.Queues[key] {
+		if job.State == "leased" && job.LeaseUntil <= nowMs {
+			job.State = "unknown"
+			changed = true
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := copy.Validate(); err != nil {
+		return false, err
+	}
+	*state = copy
+	return true, nil
+}
+
+// ClaimDuePending atomically freezes expired leases in key to unknown and
+// claims the earliest due pending job (state == "pending" && not_before <= now)
+// for host-initiated dispatch. Unknown, completed and active leased jobs are
+// never eligible.
+func ClaimDuePending(state *State, key, run string, leaseSeconds int, now time.Time) (JobView, bool, bool, error) {
+	if state == nil || !extension.ValidStorageKey(key) || run == "" || leaseSeconds <= 0 || time.Duration(leaseSeconds) > LeaseMost/time.Second {
+		return JobView{}, false, false, ErrInvalid
+	}
+	if err := state.Validate(); err != nil {
+		return JobView{}, false, false, err
+	}
+	copy, err := copyState(state)
+	if err != nil {
+		return JobView{}, false, false, err
+	}
+	nowMs := now.UnixMilli()
+	changed := false
+	var next *Job
+	for _, job := range copy.Queues[key] {
+		if job.State == "leased" && job.LeaseUntil <= nowMs {
+			job.State = "unknown"
+			changed = true
+		}
+		if job.State == "pending" && job.NotBefore <= nowMs && (next == nil || job.NotBefore < next.NotBefore || job.NotBefore == next.NotBefore && job.ID < next.ID) {
+			next = job
+		}
+	}
+	if next == nil {
+		if !changed {
+			return JobView{}, false, false, nil
+		}
+		if err := copy.Validate(); err != nil {
+			return JobView{}, false, false, err
+		}
+		*state = copy
+		return JobView{}, false, true, nil
+	}
+	next.State, next.Lease, next.Run = "leased", rand.Text(), run
+	next.LeaseUntil = now.Add(time.Duration(leaseSeconds) * time.Second).UnixMilli()
+	next.Attempts++
+	if err := copy.Validate(); err != nil {
+		return JobView{}, false, false, err
+	}
+	*state = copy
+	return jobView(next, now), true, true, nil
+}
+
+// AckDispatched marks a currently leased dispatched job completed. If the lease
+// has already expired, the job transitions durably to unknown and ErrStale is
+// returned so an expired attempt never completes silently.
+func AckDispatched(state *State, key, id, lease, run string, now time.Time) (bool, error) {
+	if state == nil || !extension.ValidStorageKey(key) || id == "" || len(id) > 80 || lease == "" || run == "" {
+		return false, ErrInvalid
+	}
+	if err := state.Validate(); err != nil {
+		return false, err
+	}
+	copy, err := copyState(state)
+	if err != nil {
+		return false, err
+	}
+	job := copy.Queues[key][id]
+	if job == nil {
+		return false, ErrNotFound
+	}
+	if job.State == "leased" && job.LeaseUntil <= now.UnixMilli() {
+		job.State = "unknown"
+		if err := copy.Validate(); err != nil {
+			return false, err
+		}
+		*state = copy
+		return true, ErrStale
+	}
+	if job.State != "leased" || job.Run != run || job.Lease != lease {
+		return false, ErrStale
+	}
+	job.State, job.Lease, job.Run, job.LeaseUntil = "completed", "", "", 0
+	if err := copy.Validate(); err != nil {
+		return false, err
+	}
+	*state = copy
+	return true, nil
+}
+
+// RetryDispatched returns a live leased dispatched job to pending with an
+// explicit bounded future not_before while preserving job ID and dedup. An
+// expired lease becomes unknown instead of pending.
+func RetryDispatched(state *State, key, id, lease, run string, notBefore int64, now time.Time) (bool, error) {
+	if state == nil || !extension.ValidStorageKey(key) || id == "" || len(id) > 80 || lease == "" || run == "" {
+		return false, ErrInvalid
+	}
+	if notBefore < now.UnixMilli() || notBefore > now.Add(24*time.Hour).UnixMilli() {
+		return false, ErrInvalid
+	}
+	if err := state.Validate(); err != nil {
+		return false, err
+	}
+	copy, err := copyState(state)
+	if err != nil {
+		return false, err
+	}
+	job := copy.Queues[key][id]
+	if job == nil {
+		return false, ErrNotFound
+	}
+	if job.State == "leased" && job.LeaseUntil <= now.UnixMilli() {
+		job.State = "unknown"
+		if err := copy.Validate(); err != nil {
+			return false, err
+		}
+		*state = copy
+		return true, ErrStale
+	}
+	if job.State != "leased" || job.Run != run || job.Lease != lease {
+		return false, ErrStale
+	}
+	job.State, job.NotBefore, job.Lease, job.Run, job.LeaseUntil = "pending", notBefore, "", "", 0
+	if err := copy.Validate(); err != nil {
+		return false, err
+	}
+	*state = copy
+	return true, nil
+}
+
+// MarkLeaseUnknown durably freezes an uncertain dispatched lease as unknown so
+// no future tick or manager restart can automatically replay it.
+func MarkLeaseUnknown(state *State, key, id, lease, run string) (bool, error) {
+	if state == nil || !extension.ValidStorageKey(key) || id == "" || len(id) > 80 || lease == "" || run == "" {
+		return false, ErrInvalid
+	}
+	if err := state.Validate(); err != nil {
+		return false, err
+	}
+	copy, err := copyState(state)
+	if err != nil {
+		return false, err
+	}
+	job := copy.Queues[key][id]
+	if job == nil {
+		return false, ErrNotFound
+	}
+	if job.State == "unknown" && job.Run == run && job.Lease == lease {
+		return false, nil
+	}
+	if job.State != "leased" || job.Run != run || job.Lease != lease {
+		return false, ErrStale
+	}
+	job.State = "unknown"
+	if err := copy.Validate(); err != nil {
+		return false, err
+	}
+	*state = copy
+	return true, nil
+}
+
+// ReleaseUnstartedLease returns a freshly claimed lease to pending only when
+// dispatch was fenced before invoking the extension process and the lease is
+// still live. If the lease already expired, it freezes to unknown instead.
+func ReleaseUnstartedLease(state *State, key, id, lease, run string, now time.Time) (bool, error) {
+	if state == nil || !extension.ValidStorageKey(key) || id == "" || len(id) > 80 || lease == "" || run == "" {
+		return false, ErrInvalid
+	}
+	if err := state.Validate(); err != nil {
+		return false, err
+	}
+	copy, err := copyState(state)
+	if err != nil {
+		return false, err
+	}
+	job := copy.Queues[key][id]
+	if job == nil {
+		return false, ErrNotFound
+	}
+	if job.State == "leased" && job.LeaseUntil <= now.UnixMilli() {
+		job.State = "unknown"
+		if err := copy.Validate(); err != nil {
+			return false, err
+		}
+		*state = copy
+		return true, ErrStale
+	}
+	if job.State != "leased" || job.Run != run || job.Lease != lease {
+		return false, ErrStale
+	}
+	job.State, job.Lease, job.Run, job.LeaseUntil = "pending", "", "", 0
+	if job.Attempts > 0 {
+		job.Attempts--
+	}
+	if err := copy.Validate(); err != nil {
+		return false, err
+	}
+	*state = copy
+	return true, nil
 }

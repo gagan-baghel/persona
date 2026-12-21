@@ -50,12 +50,7 @@ func (d *DB) ApplyFeedDecision(ctx context.Context, before FeedRow, body json.Ra
 				return err
 			}
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO todo_decisions (id, todo_id, question, choice, reason, source, source_machine,
-				source_session, source_message, supersedes_id, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11)`,
-			decision.ID, decision.TodoID, decision.Question, decision.Choice, decision.Reason, decision.Source,
-			decision.SourceMachine, decision.SourceSession, decision.SourceMessage, decision.SupersedesID, decision.CreatedAt)
-		if err != nil {
+		if err := insertDecisionAudit(ctx, tx, decision); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, decision.TodoID, at)

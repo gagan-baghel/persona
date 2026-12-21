@@ -21,18 +21,40 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/linkwire"
 )
+
+type livePins struct {
+	mu     sync.RWMutex
+	fp     string
+	fpNext string
+}
+
+func (p *livePins) get() (string, string) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.fp, p.fpNext
+}
+
+func (p *livePins) set(fp, fpNext string) {
+	p.mu.Lock()
+	p.fp, p.fpNext = fp, fpNext
+	p.mu.Unlock()
+}
 
 // link is one live link to the hub.
 type link struct {
-	conn    *websocket.Conn
-	ep      Endpoint
-	baseURL string       // https base URL for streams (ep.URL when direct; tunnelBaseURL when over SSH)
-	tunnel  *sshTunnel   // non-nil when this link runs over an SSH tunnel
-	proxy   string       // the outbound proxy it runs through, without credentials (Status.Proxy); "" when none
-	local   netip.Addr   // this side's address of the link's TCP connection
-	streams *http.Client // checked the same way (pin or system CAs); streams go where the link went
-	token   string
+	conn      *websocket.Conn
+	ep        Endpoint
+	baseURL   string       // https base URL for streams (ep.URL when direct; tunnelBaseURL when over SSH)
+	tunnel    *sshTunnel   // non-nil when this link runs over an SSH tunnel
+	proxy     string       // the outbound proxy it runs through, without credentials (Status.Proxy); "" when none
+	entry     string       // the entry hub it runs through (KindEntry, Status.Address); "" when none
+	local     netip.Addr   // this side's address of the link's TCP connection
+	streams   *http.Client // checked the same way (pin or system CAs); streams go where the link went
+	pins      livePins     // live active/staged hub SPKI pins updated atomically across smooth TLS rotation
+	entryPins livePins     // live active/staged entry-hub SPKI pins for outer CONNECT tunnels
+	token     string
 	// Initial dials learn only from authenticated upgrades on the same detected network.
 	directNetwork string
 	directSamples map[Endpoint]time.Duration
@@ -93,21 +115,14 @@ func dialViaNetwork(ctx context.Context, c *Config, eps []Endpoint, p *url.URL, 
 		}
 	}
 	l, ep, err := raceCandidates(ctx, candidates, true, groups, observe, func(ctx context.Context, ep Endpoint, ordinal int) (*link, error) {
-		var local netip.Addr
-		hc := hubClient(c, p, func(raw net.Conn) {
-			addr := raw.LocalAddr()
-			if a, ok := addr.(*net.TCPAddr); ok {
-				local = a.AddrPort().Addr().Unmap()
-			} else if a, err := netip.ParseAddrPort(addr.String()); err == nil {
-				local = a.Addr().Unmap()
-			}
-		})
+		var local net.Addr
+		hc := hubClient(c, p, func(raw net.Conn) { local = raw.LocalAddr() })
 		defer hc.CloseIdleConnections()
 		conn, err := controlSocket(ctx, hc, ep.URL, c.Token, ep.Kind, ordinal)
 		if err != nil {
 			return nil, err
 		}
-		candidate := &link{conn: conn, local: local, token: c.Token}
+		candidate := &link{conn: conn, local: addrOf(local), token: c.Token}
 		if groups != nil && groups[ordinal-1] != 0 {
 			if err := candidate.verifyReady(ctx, dialTimeout); err != nil {
 				return nil, err
@@ -118,7 +133,8 @@ func dialViaNetwork(ctx context.Context, c *Config, eps []Endpoint, p *url.URL, 
 	if err != nil {
 		return nil, err
 	}
-	l.streams = hubClient(c, p, nil)
+	l.pins.set(c.FP, c.FPNext)
+	l.streams = hubClientLive(c, p, nil, &l.pins)
 	l.ep = ep
 	l.baseURL = ep.URL
 	if len(samples) > 0 {
@@ -128,6 +144,19 @@ func dialViaNetwork(ctx context.Context, c *Config, eps []Endpoint, p *url.URL, 
 		l.proxy = RedactedProxy(p.String())
 	}
 	return l, nil
+}
+
+// addrOf is the IP of a connection's local address; the zero Addr when there is none.
+func addrOf(addr net.Addr) netip.Addr {
+	if a, ok := addr.(*net.TCPAddr); ok {
+		return a.AddrPort().Addr().Unmap()
+	}
+	if addr != nil {
+		if a, err := netip.ParseAddrPort(addr.String()); err == nil {
+			return a.Addr().Unmap()
+		}
+	}
+	return netip.Addr{}
 }
 
 func controlSocket(ctx context.Context, client *http.Client, base, token, kind string, ordinal int) (*websocket.Conn, error) {
@@ -197,6 +226,9 @@ func validStreamID(s string) bool {
 
 // serve owns each candidate until it returns an accepted handoff to its caller.
 func (l *link) serve(ctx context.Context, c *Config, o Options, rep *reporter, memory *routeMemory) (*directHandoff, error) {
+	if c.FP != "" {
+		l.pins.set(c.FP, c.FPNext)
+	}
 	l.again = make(chan struct{}, 1)
 	l.setEndpoints(c.Endpoints)
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -228,7 +260,7 @@ func (l *link) serve(ctx context.Context, c *Config, o Options, rep *reporter, m
 	since := time.Now()
 	status := c.activeStatus("connected")
 	status.Conn, status.Since, status.Node = l.gen, &since, "unknown"
-	status.Address, status.Kind, status.Proxy = l.ep.URL, l.ep.Kind, l.proxy
+	status.Address, status.Kind, status.Proxy = cmp.Or(l.entry, l.ep.URL), l.ep.Kind, l.proxy
 	rep.replace(status)
 	if memory != nil {
 		memory.connected(l.ep.Kind)
@@ -319,7 +351,8 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 	pairT := time.NewTicker(cmp.Or(o.PairCheck, pairCheck))
 	defer pairT.Stop()
 	// Fallback recovery is independent of the slower automatic direct measurements.
-	fallback := (l.ep.Kind == KindProxy && !c.ProxyAlways) || (l.ep.Kind == KindSSH && c.SSH != nil && !c.SSH.Always)
+	fallback := (l.ep.Kind == KindProxy && !c.ProxyAlways) || (l.ep.Kind == KindSSH && c.SSH != nil && !c.SSH.Always) ||
+		l.ep.Kind == KindEntry
 	if c.ProxyFirst {
 		fallback = l.ep.Kind != KindProxy && !c.ProxyAlways && (c.SSH == nil || !c.SSH.Always)
 	}
@@ -372,7 +405,26 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 	currentScope := func() directCheckScope {
 		return directCheckScope{network: memory.directNetwork(), generation: generation, peers: peers()}
 	}
-	probeCfg := Config{Hub: c.Hub, FP: c.FP, Trust: c.Trust, Token: c.Token}
+	currentCfg := func() Config {
+		snap := Config{
+			Hub:         c.Hub,
+			Machine:     c.Machine,
+			Trust:       c.Trust,
+			Token:       c.Token,
+			SSH:         c.SSH,
+			Proxy:       c.Proxy,
+			ProxyFirst:  c.ProxyFirst,
+			ProxyAlways: c.ProxyAlways,
+		}
+		if c.FP != "" {
+			snap.FP, snap.FPNext = l.pins.get()
+		}
+		return snap
+	}
+	probeCfg := func() Config {
+		snap := currentCfg()
+		return Config{Hub: snap.Hub, FP: snap.FP, FPNext: snap.FPNext, Trust: snap.Trust, Token: snap.Token}
+	}
 	var beating, checking bool
 	defer func() {
 		if rttTicker != nil {
@@ -401,8 +453,9 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 		result := make(chan *link, 1)
 		directProbe = result
 		timeout := hb.check()
+		pc := probeCfg()
 		go func() {
-			candidate, _ := dialViaNetwork(ctx, &probeCfg, eps, proxy, memory)
+			candidate, _ := dialViaNetwork(ctx, &pc, eps, proxy, memory)
 			if !fallback && candidate != nil {
 				if err := candidate.verifyReady(ctx, timeout); err != nil {
 					candidate = nil
@@ -437,13 +490,15 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 		if len(scope.peers) < 2 {
 			return
 		}
-		if next := directHandoffConfig(o.Path, c, l.ep); next == nil || !slices.Equal(scope.peers, directPeers(next.Endpoints, l.ep)) {
+		snap := currentCfg()
+		if next := directHandoffConfig(o.Path, &snap, l.ep); next == nil || !slices.Equal(scope.peers, directPeers(next.Endpoints, l.ep)) {
 			return
 		}
 		network, roundScope = scope.network, scope
 		result := make(chan []time.Duration, 1)
 		rttRound = result
-		go func() { result <- measureDirect(ctx, &probeCfg, scope.peers, l.ep) }()
+		pc := probeCfg()
+		go func() { result <- measureDirect(ctx, &pc, scope.peers, l.ep) }()
 	}
 	var recheckPending bool
 	for {
@@ -470,7 +525,8 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 				candidate.closeNow()
 				return
 			}
-			next := directHandoffConfig(o.Path, c, candidate.ep)
+			snap := currentCfg()
+			next := directHandoffConfig(o.Path, &snap, candidate.ep)
 			if !fallback {
 				if next == nil || !dialScope.equal(currentScope()) || !slices.Equal(dialScope.peers, directPeers(next.Endpoints, l.ep)) {
 					candidate.closeNow()
@@ -516,7 +572,8 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 				history = unknown
 			}
 			if challenger := streak.confirm(history, l.ep, roundScope.peers, samples); challenger.URL != "" {
-				next := directHandoffConfig(o.Path, c, challenger)
+				snap := currentCfg()
+				next := directHandoffConfig(o.Path, &snap, challenger)
 				if next != nil && slices.Equal(roundScope.peers, directPeers(next.Endpoints, l.ep)) {
 					dialScope = roundScope
 					startCandidate([]Endpoint{challenger}, nil)
@@ -574,7 +631,8 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 			// Ignore the link's own writes when the active pairing is unchanged.
 			if now := stampOf(o.Path); !looked || !now.Equal(seen) {
 				looked, seen = true, now
-				if repaired(o.Path, c, followProxy) {
+				snap := currentCfg()
+				if repaired(o.Path, &snap, followProxy) {
 					reconnect(errRepaired)
 					return
 				}
@@ -623,8 +681,23 @@ func (l *link) endpoints(m Message, c *Config, o Options, rep *reporter) {
 	if machine != "" {
 		l.named.Store(true)
 	}
-	if len(m.Endpoints) > 0 || (name != "" && name != c.HubName) || (machine != "" && machine != c.MachineName) {
+	var via []Entry
+	if m.Via != nil {
+		via = cleanEntries(*m.Via)
+		// The entry hub this link runs through stays, last, until the link runs another way: a list sent before the
+		// hub saw the entry hub again must not strand a computer that reaches the hub only through it.
+		if i := slices.IndexFunc(c.Via, func(e Entry) bool { return e.URL == l.entry }); i >= 0 &&
+			!slices.ContainsFunc(via, func(e Entry) bool { return e.URL == l.entry }) {
+			via = append(via[:min(len(via), linkwire.MaxEntries-1)], c.Via[i])
+		}
+	}
+	curFP, curFPNext := l.pins.get()
+	_, _, pinChanged := ApplyPinAnnouncement(curFP, curFPNext, m.FP, m.FPNext)
+	newVia := m.Via != nil && !slices.Equal(via, c.Via)
+	if len(m.Endpoints) > 0 || newVia || pinChanged || (name != "" && name != c.HubName) || (machine != "" && machine != c.MachineName) {
 		var eps []Endpoint
+		var saved []Entry
+		var savedFP, savedFPNext string
 		ok := l.updatePairing(o.Path, c.Token, func(f *Config) {
 			f.HubName, f.MachineName = cmp.Or(name, f.HubName), cmp.Or(machine, f.MachineName)
 			if len(m.Endpoints) > 0 {
@@ -636,14 +709,44 @@ func (l *link) endpoints(m Message, c *Config, o Options, rep *reporter) {
 				}
 				f.Endpoints = hub
 			}
-			eps = f.Endpoints
+			if m.Via != nil {
+				// The hub's entry hubs now, with the one this link runs through kept last (above): the next dial uses
+				// them. That one leaves with the first list after the link runs another way.
+				f.Via = via
+			}
+			if f.FP != "" && m.FP != "" {
+				if nextFP, nextFPNext, changed := ApplyPinAnnouncement(f.FP, f.FPNext, m.FP, m.FPNext); changed {
+					f.FP, f.FPNext = nextFP, nextFPNext
+				}
+			}
+			eps, saved, savedFP, savedFPNext = f.Endpoints, f.Via, f.FP, f.FPNext
 		})
 		if !ok {
 			return
 		}
-		c.Endpoints = eps
+		if pinChanged && savedFP != "" {
+			l.pins.set(savedFP, savedFPNext)
+			if savedFP != curFP && l.streams != nil {
+				l.streams.CloseIdleConnections()
+			}
+		}
+		if l.entry != "" && m.Via != nil {
+			if i := slices.IndexFunc(saved, func(e Entry) bool { return e.URL == l.entry }); i >= 0 && saved[i].FP != "" {
+				oldEntryFP, _ := l.entryPins.get()
+				if oldEntryFP != "" {
+					l.entryPins.set(saved[i].FP, saved[i].FPNext)
+					if saved[i].FP != oldEntryFP && l.streams != nil {
+						l.streams.CloseIdleConnections()
+					}
+				}
+			}
+		}
+		c.Endpoints, c.Via = eps, saved
 		l.setEndpoints(eps)
 		c.HubName, c.MachineName = cmp.Or(name, c.HubName), cmp.Or(machine, c.MachineName)
+		if newVia {
+			o.Logf("link: the hub names %d entry hubs", len(saved))
+		}
 	}
 	rep.set(func(s *Status) {
 		s.Endpoints = Ranked(c.Endpoints)
@@ -671,7 +774,7 @@ func (l *link) updatePairing(path, token string, change func(*Config)) bool {
 }
 
 func (c *Config) sameActivePairing(other *Config) bool {
-	return c.Hub == other.Hub && c.Machine == other.Machine && c.FP == other.FP &&
+	return c.Hub == other.Hub && c.Machine == other.Machine && PinsIntersect(c.FP, c.FPNext, other.FP, other.FPNext) &&
 		c.Trust == other.Trust && c.Token == other.Token && c.SSH.Equal(other.SSH)
 }
 

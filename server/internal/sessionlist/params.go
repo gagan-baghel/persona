@@ -15,7 +15,7 @@ import (
 // machine_id filtering. Presence matters: malformed new parameters must be
 // parsed and rejected rather than silently falling back to the legacy API.
 func Enabled(v url.Values) bool {
-	for _, key := range []string{"search", "limit", "cursor", "since", "summary", "state", "project", "group", "counts", "with_counts", "pane_source", "roots", "cross_machine_hierarchy", "parent_session_id", "parent_machine_id", "place", "space", "catalog", "todo", "waiting", "exclude_pane_source", "include_hidden", "include_archived", "agents_only", "just_finished", "agent_introduced"} {
+	for _, key := range []string{"search", "limit", "cursor", "since", "summary", "state", "project", "group", "counts", "with_counts", "pane_source", "roots", "cross_machine_hierarchy", "parent_session_id", "parent_machine_id", "place", "space", "catalog", "todo", "waiting", "exclude_pane_source", "include_hidden", "include_archived", "agents_only", "just_finished", "agent_introduced", "background_unread"} {
 		if _, exists := v[key]; exists {
 			return true
 		}
@@ -52,7 +52,7 @@ func parse(v url.Values, providerSet bool) (Options, error) {
 			}
 		}
 	}
-	for _, key := range []string{"search", "limit", "cursor", "since", "summary", "state", "machine_id", "project", "group", "source", "provider", "q", "counts", "with_counts", "pane_source", "roots", "cross_machine_hierarchy", "parent_session_id", "parent_machine_id", "catalog", "todo", "waiting", "exclude_pane_source", "include_hidden", "include_archived", "agents_only", "just_finished", "agent_introduced"} {
+	for _, key := range []string{"search", "limit", "cursor", "since", "summary", "state", "machine_id", "project", "group", "source", "provider", "q", "counts", "with_counts", "pane_source", "roots", "cross_machine_hierarchy", "parent_session_id", "parent_machine_id", "catalog", "todo", "waiting", "exclude_pane_source", "include_hidden", "include_archived", "agents_only", "just_finished", "agent_introduced", "background_unread"} {
 		if values, exists := v[key]; exists && len(values) != 1 && (key != "provider" || !providerSet) {
 			return Options{}, failure("invalid_query", key+" must have exactly one value")
 		}
@@ -179,6 +179,13 @@ func parse(v url.Values, providerSet bool) (Options, error) {
 		if b {
 			o.AgentIntroduced = "1"
 		}
+	}
+	if values, exists := v["background_unread"]; exists {
+		b, err := boolean(values[0])
+		if err != nil {
+			return Options{}, err
+		}
+		o.BackgroundUnread = map[bool]string{true: "1", false: "0"}[b]
 	}
 	if values, exists := v["exclude_pane_source"]; exists {
 		if values[0] == "" {
@@ -313,6 +320,11 @@ func validate(o Options) (Options, error) {
 	default:
 		return Options{}, failure("invalid_query", "just_finished must be 0 or 1")
 	}
+	switch o.BackgroundUnread {
+	case "", "0", "1":
+	default:
+		return Options{}, failure("invalid_query", "background_unread must be 0 or 1")
+	}
 	switch o.AgentIntroduced {
 	case "", "0", "1":
 	default:
@@ -351,7 +363,7 @@ func (o Options) filters() filters {
 		}
 	}
 	return filters{ID: o.ID, State: o.State, Machine: machine, Project: o.Project, Group: o.Group, Source: o.Source, Provider: o.Provider, Providers: providersKey(o.Providers), Q: o.Q, PaneSource: o.PaneSource, Manager: o.Manager,
-		Roots: o.Roots, CrossMachineHierarchy: o.CrossMachineHierarchy, IncludeHidden: o.IncludeHidden, IncludeArchived: o.IncludeArchived, Under: o.Under, UnderMachine: underMachine, NoPrivate: o.NoPrivate, AgentsOnly: o.AgentsOnly, Places: placesKey(o.Places), Spaces: placesKey(o.Spaces), AllowedMachines: allowedMachineKey(o.AllowedMachines), Todo: o.Todo, Waiting: o.Waiting, ExcludePaneSource: o.ExcludePaneSource, JustFinished: o.JustFinished, AgentIntroduced: o.AgentIntroduced}
+		Roots: o.Roots, CrossMachineHierarchy: o.CrossMachineHierarchy, IncludeHidden: o.IncludeHidden, IncludeArchived: o.IncludeArchived, Under: o.Under, UnderMachine: underMachine, NoPrivate: o.NoPrivate, AgentsOnly: o.AgentsOnly, ProjectUnread: o.ProjectUnread, Places: placesKey(o.Places), Spaces: placesKey(o.Spaces), AllowedMachines: allowedMachineKey(o.AllowedMachines), Todo: o.Todo, Waiting: o.Waiting, ExcludePaneSource: o.ExcludePaneSource, JustFinished: o.JustFinished, AgentIntroduced: o.AgentIntroduced, BackgroundUnread: o.BackgroundUnread}
 }
 
 func (o Options) binding() binding {

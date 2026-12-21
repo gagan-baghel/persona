@@ -5,11 +5,16 @@
 
 import type { BotmuxDisplayMode } from './BotmuxPresentation';
 import { isBotmuxSessionData } from './BotmuxPresentation';
+import {
+  emptyUnreadQuietDisplayState,
+  parseUnreadQuietDisplayState
+} from './UnreadQuietRules';
+import type { UnreadQuietDisplayState } from './UnreadQuietRules';
 
 export const AGENTS_DISPLAY_SETTINGS_PATH = '/api/v1/agents/display-settings';
 export const BOTMUX_DISPLAY_MODE_KEY = 'agent-botmux-mode';
 
-export interface AgentsDisplaySettingsState {
+export interface AgentsDisplaySettingsState extends UnreadQuietDisplayState {
   readonly showBotmuxSupported: boolean;
   readonly showBotmux: boolean;
   readonly configured: boolean;
@@ -28,6 +33,7 @@ export function normalizeBotmuxDisplayMode(raw: string | undefined | null): Botm
 
 export function parseAgentsDisplaySettings(raw: Object | undefined): AgentsDisplaySettingsState {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    const emptyQuiet = emptyUnreadQuietDisplayState();
     return {
       showBotmuxSupported: false,
       showBotmux: true,
@@ -37,7 +43,17 @@ export function parseAgentsDisplaySettings(raw: Object | undefined): AgentsDispl
       keepSeenUnreadSupported: false,
       keepSeenUnread: false,
       hideAgentIntroducedUnreadSupported: false,
-      hideAgentIntroducedUnread: false
+      hideAgentIntroducedUnread: false,
+      hideBackgroundUnreadSupported: emptyQuiet.hideBackgroundUnreadSupported,
+      hideBackgroundUnread: emptyQuiet.hideBackgroundUnread,
+      hideRoutineTaskUnreadSupported: emptyQuiet.hideRoutineTaskUnreadSupported,
+      hideRoutineTaskUnread: emptyQuiet.hideRoutineTaskUnread,
+      unreadQuietOriginsSupported: emptyQuiet.unreadQuietOriginsSupported,
+      unreadQuietOrigins: emptyQuiet.unreadQuietOrigins,
+      unreadQuietPrefixesSupported: emptyQuiet.unreadQuietPrefixesSupported,
+      unreadQuietPrefixes: emptyQuiet.unreadQuietPrefixes,
+      unreadSettleHoursSupported: emptyQuiet.unreadSettleHoursSupported,
+      unreadSettleHours: emptyQuiet.unreadSettleHours
     };
   }
   const rec = raw as Record<string, Object>;
@@ -55,6 +71,7 @@ export function parseAgentsDisplaySettings(raw: Object | undefined): AgentsDispl
   const botmuxOwnerUnionId = typeof rec['botmux_owner_union_id'] === 'string'
     ? (rec['botmux_owner_union_id'] as string)
     : undefined;
+  const quiet = parseUnreadQuietDisplayState(raw);
 
   return {
     showBotmuxSupported,
@@ -66,7 +83,17 @@ export function parseAgentsDisplaySettings(raw: Object | undefined): AgentsDispl
     keepSeenUnread,
     hideAgentIntroducedUnreadSupported,
     hideAgentIntroducedUnread,
-    botmuxOwnerUnionId
+    botmuxOwnerUnionId,
+    hideBackgroundUnreadSupported: quiet.hideBackgroundUnreadSupported,
+    hideBackgroundUnread: quiet.hideBackgroundUnread,
+    hideRoutineTaskUnreadSupported: quiet.hideRoutineTaskUnreadSupported,
+    hideRoutineTaskUnread: quiet.hideRoutineTaskUnread,
+    unreadQuietOriginsSupported: quiet.unreadQuietOriginsSupported,
+    unreadQuietOrigins: quiet.unreadQuietOrigins,
+    unreadQuietPrefixesSupported: quiet.unreadQuietPrefixesSupported,
+    unreadQuietPrefixes: quiet.unreadQuietPrefixes,
+    unreadSettleHoursSupported: quiet.unreadSettleHoursSupported,
+    unreadSettleHours: quiet.unreadSettleHours
   };
 }
 

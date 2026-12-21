@@ -47,6 +47,7 @@ func (h *Hub) clearSession(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	out, ok := h.callNode(w, r, m, nodeproto.MethodSessionClear, p, 7*time.Minute, "rpc-errors.node_outdated", nil)
 	if ok {
+		h.sessionCache.Invalidate(m.cfg.ID, sid)
 		writeRawJSON(w, out)
 	}
 }

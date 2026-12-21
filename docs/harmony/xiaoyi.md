@@ -72,6 +72,15 @@ For XiaoYi Cloud Agent (A2A v1.0) and Cloud MCP (Streamable HTTP) integrations b
    - Recording requests enforce the `#15985` Hub `module.recording` guard and fail closed with `"Meeting recording is off on this hub."` when recording is disabled.
 5. **XiaoYi Console Skill draft import**: In the XiaoYi Open Platform console, import the `SKILL.md` drafts from `harmony/entry/skills/persona-assistant/` and `harmony/entry/skills/persona-workspace/` alongside your `https://<public-host>/a2a` or `https://<public-host>/mcp` endpoint and Bearer credential.
 
+## /api/v1/todos → /api/v1/tasks migration (#34278)
+
+The XiaoYi entry points create to-dos through the Core Task prefix first:
+
+- On-device `HeadlessHubService.addTodo` and the independent Node bridge `harmony/scripts/xiaoyi-openclaw-bridge.mjs` POST `/api/v1/tasks` and decode both `{"task":…}` (Core) and `{"todo":…}` (legacy) replies.
+- Against an N-1 Hub that does not register `/tasks`, the call retries the identical create once at `/api/v1/todos`. The retry is limited to a verifiable pre-handler route signature: the generic ServeMux/apierr 404 text (`404 page not found` or the canonical `not_found` sentence in en/zh-Hans/ja), a router-generated 405 (`Method Not Allowed` or the canonical `method_not_allowed` sentence in en/zh-Hans/ja; this covers `POST /tasks/accept-verifications` matching the `/tasks/{id}` wildcard), explicit `route_not_found` / `not_implemented` codes, or the pre-handler `tasks_contracts_unavailable` gate. A bare `method_not_allowed` code alone is not enough, and a handler business 404/405 with a domain sentence (for example `todo not found`) is never retried, so a processed create cannot be duplicated.
+
+Deployment note for the standalone bridge: it is copied and started independently of the HarmonyOS HAP and does not read `HubCompat.ts`; deploy the updated `xiaoyi-openclaw-bridge.mjs` to every bridge host after the Hub Wave 0 server PRs (#34342–#34344) are live. Until then the strict fallback keeps creates working on older Hubs. `X-Persona-Client-Protocol` stays `2` and `X-Persona-Min-Hub-Protocol` stays `1`; the protocol bump to 3 waits for the final prefix retirement wave.
+
 ## HarmonyOS developer publishing checklist (On-Device A2A, Intents Kit, Skills)
 
 1. Replace the development bundle ID (`com.example.persona.harmony`) and `agentId` (`persona_harmony_agent`) through your private signing/release configuration before AppGallery Connect submission.

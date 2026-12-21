@@ -377,7 +377,7 @@ func TestAHandoverStateNeverGoesBack(t *testing.T) {
 func TestAGoneHandoverEndsBeforeItsMessageLeavesTheQueue(t *testing.T) {
 	ctx := context.Background()
 	st := &handoverOrderStore{memStore: &memStore{}}
-	s, f := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, &memOver{memStore: st.memStore, putSetting: st.putSetting})
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 	f.mu.Lock()
 	f.known["lead1"] = true
@@ -398,13 +398,13 @@ func TestAGoneHandoverEndsBeforeItsMessageLeavesTheQueue(t *testing.T) {
 	}
 }
 
-// handoverOrderStore is memStore that notes, each time the relay queue is saved without the watched hand-over's message,
-// what the hand-overs saved before say of it.
+// handoverOrderStore is the memory store's putSetting, through a memOver: it notes, each time the relay queue is saved
+// without the watched hand-over's message, what the hand-overs saved before say of it.
 type handoverOrderStore struct {
-	*memStore
-	mu    sync.Mutex
-	id    string
-	saved []string
+	memStore *memStore
+	mu       sync.Mutex
+	id       string
+	saved    []string
 }
 
 func (o *handoverOrderStore) watch(id string) {
@@ -419,7 +419,7 @@ func (o *handoverOrderStore) seen() []string {
 	return slices.Clone(o.saved)
 }
 
-func (o *handoverOrderStore) PutSetting(ctx context.Context, key string, v any) error {
+func (o *handoverOrderStore) putSetting(ctx context.Context, key string, v any) error {
 	o.mu.Lock()
 	id := o.id
 	o.mu.Unlock()

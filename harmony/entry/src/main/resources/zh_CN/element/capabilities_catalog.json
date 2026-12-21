@@ -82,6 +82,8 @@
     { "name": "capabilities_module_briefing_desc", "value": "汇总日程、未读消息与待办事项，生成每日简报。" },
     { "name": "capabilities_module_cache_monitor_title", "value": "缓存诊断" },
     { "name": "capabilities_module_cache_monitor_desc", "value": "查看各助手的缓存效率与资源占用，辅助排查性能问题。" },
+    { "name": "capabilities_module_computer_use_title", "value": "操控电脑" },
+    { "name": "capabilities_module_computer_use_desc", "value": "让助手在你的电脑上操作浏览器和应用，帮你完成任务。" },
     { "name": "capabilities_module_engines_extra_title", "value": "额外终端引擎" },
     { "name": "capabilities_module_engines_extra_desc", "value": "在已连接电脑上启用更多终端与命令行协作引擎。" },
     { "name": "capabilities_module_execution_pools_title", "value": "算力能力池" },

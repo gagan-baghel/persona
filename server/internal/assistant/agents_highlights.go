@@ -32,10 +32,10 @@ type highlightsTodoInfo struct {
 }
 
 func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now instant.Now) assistantwire.AgentsHighlights {
-	display, err := s.readAgentsDisplay(ctx)
+	display, err := s.agentPrefs().ReadDisplay(ctx)
 	showBotmux := err != nil || display.ShowBotmux
 
-	pins := s.loadPins()
+	pins := s.agentPrefs().LoadPins()
 	pinSessions := make(map[string]bool, len(pins.Sessions))
 	for _, k := range pins.Sessions {
 		pinSessions[k] = true

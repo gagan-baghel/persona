@@ -7,7 +7,6 @@ import (
 	"os"
 	"strconv"
 	"sync"
-	"syscall"
 
 	"github.com/nwverse/persona/server/internal/osproc"
 )
@@ -17,14 +16,11 @@ import (
 // socket's backlog instead of being refused, and nothing ever sees the port closed. Without systemd (Docker, launchd,
 // a hub run by hand) there are none and the hub listens itself, as before.
 
-const listenFDsStart = 3 // SD_LISTEN_FDS_START
-
 var inherited struct {
 	once  sync.Once
 	mu    sync.Mutex
 	lns   []net.Listener
 	files []*os.File // the fds systemd passed, kept open (close-on-exec) for a hub that execs another binary
-	fds   []int      // their numbers (File.Fd would put the shared sockets in blocking mode)
 	names string
 }
 
@@ -47,21 +43,9 @@ func claimInherited() {
 // fail to listen (address already in use).
 func inheritedListeners() []net.Listener {
 	inherited.once.Do(func() {
-		pid, err := strconv.Atoi(os.Getenv("LISTEN_PID"))
-		n, err2 := strconv.Atoi(os.Getenv("LISTEN_FDS"))
-		inherited.names = os.Getenv("LISTEN_FDNAMES")
-		_ = os.Unsetenv("LISTEN_PID")
-		_ = os.Unsetenv("LISTEN_FDS")
-		_ = os.Unsetenv("LISTEN_FDNAMES")
-		if err != nil || err2 != nil || pid != os.Getpid() || n <= 0 {
-			return
-		}
-		for fd := listenFDsStart; fd < listenFDsStart+n; fd++ {
-			f := os.NewFile(uintptr(fd), "listen-fd-"+strconv.Itoa(fd))
-			closeOnExec(fd)
-			inherited.files = append(inherited.files, f)
-			inherited.fds = append(inherited.fds, fd)
-			if ln, err := osproc.FileListener(f); err == nil { // a dup; f stays for execListenEnv
+		inherited.files, inherited.names = osproc.TakeListenerFiles()
+		for _, file := range inherited.files {
+			if ln, err := osproc.FileListener(file); err == nil {
 				inherited.lns = append(inherited.lns, ln)
 			}
 		}
@@ -75,40 +59,8 @@ func inheritedListeners() []net.Listener {
 // inheritable only from just before the exec until it fails, with syscall.ForkLock held for reading all along so that
 // no process this one starts meanwhile gets them; a failed exec makes them close-on-exec again.
 func execKeepingListeners(path string, argv, env []string) error {
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-	err := syscall.Exec(path, argv, append(env, execListenEnv()...))
-	sealListeners()
-	return err
-}
-
-// sealListeners makes the sockets systemd passed close-on-exec again (after execListenEnv, when the exec failed).
-func sealListeners() {
-	inherited.mu.Lock()
-	defer inherited.mu.Unlock()
-	for _, fd := range inherited.fds {
-		closeOnExec(fd)
-	}
-}
-
-// execListenEnv readies the sockets systemd passed for the binary this process is about to exec (the same process:
-// LISTEN_PID stays right) and returns the environment that says so; none when systemd passed none. Only
-// execKeepingListeners calls it.
-func execListenEnv() []string {
 	inheritedListeners()
-	inherited.mu.Lock()
-	defer inherited.mu.Unlock()
-	if len(inherited.files) == 0 {
-		return nil
-	}
-	for _, fd := range inherited.fds {
-		keepOnExec(fd)
-	}
-	env := []string{"LISTEN_FDS=" + strconv.Itoa(len(inherited.files)), "LISTEN_PID=" + strconv.Itoa(os.Getpid())}
-	if inherited.names != "" {
-		env = append(env, "LISTEN_FDNAMES="+inherited.names)
-	}
-	return env
+	return osproc.ExecKeepingListeners(path, argv, env, inherited.files, inherited.names)
 }
 
 // tcpNetworkForListenHost keeps an IPv4 host, 0.0.0.0 included, on an IPv4 socket. net.Listen's "tcp" turns an

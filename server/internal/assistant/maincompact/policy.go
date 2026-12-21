@@ -59,12 +59,16 @@ func NewRef(machine, session string) Ref {
 func (r Ref) Machine() string { return r.machine }
 func (r Ref) Session() string { return r.session }
 
-// Policy is the resolved settings snapshot governing main-conversation auto-compaction.
+// Policy is the resolved settings snapshot governing automatic compaction of the
+// main conversation and the direction lead conversations.
 type Policy struct {
 	enabled           bool
 	turnEnd           bool
 	overrideTokens    int
 	mainCompactWindow int
+	// tag names the tracked role in log lines: "main" keeps the historical prefix;
+	// a direction lead logs as "leader" so its compaction is observable separately.
+	tag string
 }
 
 // NewPolicy constructs a Policy from resolved assistant settings values.
@@ -74,7 +78,22 @@ func NewPolicy(enabled, turnEnd bool, overrideTokens, mainCompactWindow int) Pol
 		turnEnd:           turnEnd,
 		overrideTokens:    overrideTokens,
 		mainCompactWindow: mainCompactWindow,
+		tag:               "main",
 	}
+}
+
+// WithTag returns a copy tagged for log lines (for example "leader").
+func (p Policy) WithTag(tag string) Policy {
+	p.tag = tag
+	return p
+}
+
+// LogTag returns the role label used in log lines, defaulting to "main".
+func (p Policy) LogTag() string {
+	if p.tag == "" {
+		return "main"
+	}
+	return p.tag
 }
 
 func (p Policy) Enabled() bool          { return p.enabled }

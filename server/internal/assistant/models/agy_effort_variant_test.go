@@ -96,14 +96,16 @@ func TestAgySwitchSpecResolvesFoldedVariantAndSanitizesEffort(t *testing.T) {
 	}
 }
 
-func TestFinishModelNormalizesPersistedMisalignedAgyVariantAndExecTurn(t *testing.T) {
+func TestAgyFinishModelPreservesLogicalSpec(t *testing.T) {
 	c, _ := newPickTestComponent(t)
 	ctx := t.Context()
 
+	seedAgyVariantCatalog(t, c, "server", "agy")
 	params := map[string]any{
-		"launcher": "agy",
-		"model":    "gemini-test-neon-medium",
-		"effort":   "xhigh",
+		"machine_id": "server",
+		"launcher":   "agy",
+		"model":      "gemini-test-neon-medium",
+		"effort":     "xhigh",
 		"exec": proto.ExecTurn{
 			Spec:       proto.ExecutionSpec{Runtime: "agy", Channel: proto.NativeChannel("agy"), Model: "gemini-test-neon-medium", Effort: "xhigh"},
 			WireModel:  "gemini-test-neon-medium",
@@ -128,8 +130,8 @@ func TestFinishModelNormalizesPersistedMisalignedAgyVariantAndExecTurn(t *testin
 	if !ok {
 		t.Fatalf("params[exec] missing ExecTurn")
 	}
-	if turn.WireModel != "gemini-test-neon-xhigh" || turn.WireEffort != "" || turn.Spec.Model != "gemini-test-neon-xhigh" || turn.Spec.Effort != "" {
-		t.Fatalf("params[exec] = %+v, want normalized xhigh variant with empty effort", turn)
+	if turn.WireModel != "gemini-test-neon-xhigh" || turn.WireEffort != "" || turn.Spec.Model != "gemini-test-neon-medium" || turn.Spec.Effort != "xhigh" {
+		t.Fatalf("params[exec] = %+v, want xhigh on the wire and the original spec", turn)
 	}
 }
 

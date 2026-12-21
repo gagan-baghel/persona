@@ -30,7 +30,7 @@ func CaptureShareProjection(ctx context.Context, path, incarnation string, previ
 	deny := func(reason string) (devicewire.ShareProjection, error) {
 		return devicewire.ShareProjection{Reason: reason, Messages: []devicewire.ShareProjectionMessage{}}, nil
 	}
-	f, err := os.Open(path)
+	f, err := openTranscript(path)
 	if err != nil {
 		return deny("source_incomplete")
 	}
@@ -50,7 +50,7 @@ func CaptureShareProjection(ctx context.Context, path, incarnation string, previ
 	if err = ctx.Err(); err != nil {
 		return devicewire.ShareProjection{}, err
 	}
-	again, err := os.Open(path)
+	again, err := openTranscript(path)
 	if err != nil {
 		return deny("source_incomplete")
 	}

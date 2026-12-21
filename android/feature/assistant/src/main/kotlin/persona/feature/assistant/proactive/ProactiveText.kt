@@ -13,6 +13,7 @@ import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
 import persona.core.contracts.parseTime
 import persona.core.contracts.api.Run
+import persona.core.contracts.api.ScheduledRunPhase
 import persona.core.contracts.api.ScheduledTask
 import persona.core.designsystem.LocalizedFormats
 import persona.core.designsystem.icons.PhIcon
@@ -208,38 +209,86 @@ internal fun rememberProactiveText(): ProactiveText {
     return remember(context, configuration) { ProactiveText(context.resources, configuration.locales[0]) }
 }
 
-internal enum class RunOutcome(@StringRes val word: Int) {
-    Ran(R.string.assistant_proactive_outcome_ran),
-    Failed(R.string.assistant_proactive_outcome_failed),
-    Skipped(R.string.assistant_proactive_outcome_skipped),
-    Unknown(R.string.assistant_proactive_outcome_unknown),
+/**
+ * Where tapping a run opens: either its recorded execution chat (`isSource = false`) or, when no execution chat
+ * was recorded (e.g., lost receipt), its explicitly identified source chat (`origin_machine_id` + `origin_session_id`).
+ * Never guesses a machine ID for a source chat link.
+ */
+internal data class RunChatTarget(val session: SessionKey, val isSource: Boolean)
+
+internal fun phaseStatusWord(
+    say: ProactiveText,
+    phase: ScheduledRunPhase,
+    quiet: Boolean = false,
+    ownerSkipped: Boolean = false,
+): String = when (phase) {
+    ScheduledRunPhase.Accepted -> say.string(R.string.assistant_proactive_phase_accepted)
+    ScheduledRunPhase.Running -> say.string(R.string.assistant_proactive_phase_running)
+    ScheduledRunPhase.Unconfirmed, is ScheduledRunPhase.Unknown -> say.string(R.string.assistant_proactive_phase_unconfirmed)
+    ScheduledRunPhase.Succeeded -> say.string(
+        if (quiet) R.string.assistant_proactive_phase_quiet else R.string.assistant_proactive_phase_succeeded,
+    )
+    ScheduledRunPhase.Failed -> say.string(R.string.assistant_proactive_outcome_failed)
+    ScheduledRunPhase.Skipped -> say.string(
+        if (ownerSkipped) R.string.assistant_proactive_phase_owner_skipped else R.string.assistant_proactive_outcome_skipped,
+    )
+    ScheduledRunPhase.LegacyRan -> say.string(R.string.assistant_proactive_outcome_ran)
 }
 
-internal fun outcomeOf(status: String?) = when (status) {
-    "ok" -> RunOutcome.Ran
-    "failed" -> RunOutcome.Failed
-    "skipped" -> RunOutcome.Skipped
-    else -> RunOutcome.Unknown
+internal fun Run.statusWord(say: ProactiveText): String =
+    phaseStatusWord(say, resolvedPhase, quiet = quiet, ownerSkipped = ownerSkipped)
+
+/** What happened, in a few words: phase status, timing/summary, failure/skip reason, or source-chat cue. */
+internal fun Run.detail(say: ProactiveText, isSourceChat: Boolean = false): String {
+    val phase = resolvedPhase
+    val word = statusWord(say)
+    val base = when (phase) {
+        ScheduledRunPhase.Accepted,
+        ScheduledRunPhase.Running,
+        ScheduledRunPhase.Unconfirmed,
+        is ScheduledRunPhase.Unknown,
+        -> if (manual) say.string(R.string.assistant_proactive_run_manually_suffix, word) else word
+        ScheduledRunPhase.Succeeded -> when {
+            quiet -> summary?.trim()?.takeIf { it.isNotEmpty() }?.let { "$word · $it" } ?: word
+            manual -> "$word · ${say.string(R.string.assistant_proactive_run_manually)}"
+            else -> say.lateness(parseTime(due), parseTime(at))?.let { "$word · $it" } ?: word
+        }
+        ScheduledRunPhase.LegacyRan -> when {
+            manual -> say.string(R.string.assistant_proactive_run_manually)
+            else -> say.lateness(parseTime(due), parseTime(at)) ?: word
+        }
+        ScheduledRunPhase.Failed -> (hubErrorText(say, error)?.let { say.string(R.string.assistant_proactive_failed_because, it) } ?: word)
+            .let { if (manual) say.string(R.string.assistant_proactive_run_manually_suffix, it) else it }
+        ScheduledRunPhase.Skipped -> if (ownerSkipped) {
+            word
+        } else {
+            hubErrorText(say, error)?.let { say.string(R.string.assistant_proactive_skipped_because, it) } ?: word
+        }
+    }
+    val withFallback = if (compatibilityFallback == "legacy_task_execution") {
+        "$base · ${say.string(R.string.assistant_proactive_run_legacy_fallback)}"
+    } else {
+        base
+    }
+    return if (isSourceChat) "$withFallback · ${say.string(R.string.assistant_proactive_open_source_chat)}" else withFallback
 }
 
-internal val Run.outcome: RunOutcome get() = outcomeOf(status)
-
-/** What happened, in a few words: "On time", "Run by hand", or why it did not run. */
-internal fun Run.detail(say: ProactiveText): String = when (outcome) {
-    RunOutcome.Ran -> if (manual) say.string(R.string.assistant_proactive_run_manually)
-        else say.lateness(parseTime(due), parseTime(at)) ?: say.string(outcome.word)
-    RunOutcome.Failed -> (hubErrorText(say, error)?.let { say.string(R.string.assistant_proactive_failed_because, it) } ?: say.string(outcome.word))
-        .let { if (manual) say.string(R.string.assistant_proactive_run_manually_suffix, it) else it }
-    RunOutcome.Skipped -> hubErrorText(say, error)?.let { say.string(R.string.assistant_proactive_skipped_because, it) } ?: say.string(outcome.word)
-    RunOutcome.Unknown -> say.string(outcome.word)
+/** The execution chat a run ran in, or its explicitly identified source chat when no execution chat was recorded. */
+internal fun Run.chatTarget(fallbackMachine: String?): RunChatTarget? {
+    val execSession = sessionId?.takeIf { it.isNotBlank() }
+    if (execSession != null) {
+        val execMachine = machineId?.takeIf { it.isNotBlank() }
+            ?: fallbackMachine?.takeIf { it.isNotBlank() }
+            ?: return null
+        return RunChatTarget(SessionKey(execMachine, execSession), isSource = false)
+    }
+    val origSession = originSessionId?.takeIf { it.isNotBlank() } ?: return null
+    val origMachine = originMachineId?.takeIf { it.isNotBlank() } ?: return null
+    return RunChatTarget(SessionKey(origMachine, origSession), isSource = true)
 }
 
-/** The conversation a run started, when it started one. */
-internal fun Run.conversation(fallbackMachine: String?): SessionKey? {
-    val session = sessionId?.takeIf { it.isNotBlank() } ?: return null
-    val machine = machineId?.takeIf { it.isNotBlank() } ?: fallbackMachine?.takeIf { it.isNotBlank() } ?: return null
-    return SessionKey(machine, session)
-}
+/** The conversation a run opens, when one is available. */
+internal fun Run.conversation(fallbackMachine: String?): SessionKey? = chatTarget(fallbackMachine)?.session
 
 internal fun Run.displayTitle(say: ProactiveText): String =
     title.ifBlank { say.string(if (kind == "followup") R.string.assistant_proactive_followup else R.string.assistant_proactive_routine) }
@@ -281,20 +330,27 @@ internal fun failureReason(say: ProactiveText, error: Throwable): String {
     }
 }
 
-/** "Last: today 09:00, ran" / "Last: Oct 26 17:00, didn't run: the assistant's machine is offline". */
+/** "Last: today 09:00 · Completed" / "Last: Oct 26 17:00 · Didn't run: the assistant's machine is offline". */
 internal fun LastRun.line(say: ProactiveText, now: Instant, zone: ZoneId): String {
     val word = when {
-        outcome == RunOutcome.Ran && manual -> say.string(R.string.assistant_proactive_run_manually)
-        outcome == RunOutcome.Unknown -> say.string(RunOutcome.Ran.word)
-        else -> say.string(outcome.word)
+        phase == ScheduledRunPhase.LegacyRan && manual -> say.string(R.string.assistant_proactive_run_manually)
+        else -> phaseStatusWord(say, phase, quiet = quiet, ownerSkipped = ownerSkipped)
     }
-    val what = hubErrorText(say, error)?.takeIf { outcome != RunOutcome.Ran }
-        ?.let { say.string(R.string.assistant_proactive_outcome_because, word, it) } ?: word
+    val what = when (phase) {
+        ScheduledRunPhase.Failed, ScheduledRunPhase.Skipped ->
+            if (!ownerSkipped) {
+                hubErrorText(say, error)?.let { say.string(R.string.assistant_proactive_outcome_because, word, it) } ?: word
+            } else {
+                word
+            }
+        ScheduledRunPhase.Succeeded ->
+            if (quiet) summary?.trim()?.takeIf { it.isNotEmpty() }?.let { "$word · $it" } ?: word else word
+        else -> word
+    }
     return at?.let { say.string(R.string.assistant_proactive_last_run_at, say.moment(it, now, zone), what) }
         ?: say.string(R.string.assistant_proactive_last_run, what)
 }
 
-internal val LastRun.failed: Boolean get() = outcome == RunOutcome.Failed
 internal val ScheduledTask.byAssistant: Boolean get() = createdBy == "assistant"
 
 /** "Next: tomorrow 09:00, in 15 hr" / "Will skip tomorrow 09:00 · resumes on the run after" / "Off"; null when no time is known. */

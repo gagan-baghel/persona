@@ -112,6 +112,13 @@
     <string name="knowledge_ui_recording_language">言語</string>
     <string name="knowledge_ui_recording_phone">スマートフォン</string>
     <string name="knowledge_ui_recording_watch">ウォッチ</string>
+    <string name="knowledge_ui_recording_lark">Feishu 会議ボット</string>
+    <string name="knowledge_ui_recording_persona">Persona</string>
+    <string name="knowledge_ui_recording_participant">参加者</string>
+    <string name="knowledge_ui_recording_listener">聞き手</string>
+    <string name="knowledge_ui_attendance_participant">参加モード · 呼びかけや関連する質問に Persona が音声で回答します。</string>
+    <string name="knowledge_ui_attendance_listener">聴講モード · Persona は記録のみを行い、会議中は発言しません。</string>
+    <string name="knowledge_ui_attendance_failed">発言モードを変更できませんでした：%1$s</string>
     <string name="knowledge_ui_recording_transcribing">文字起こし中</string>
     <string name="knowledge_ui_recording_transcribing_note">文字起こし中です。下のテキストは順次追加されます。</string>
     <string name="knowledge_ui_recording_summary">要約</string>

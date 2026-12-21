@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/healthhost"
@@ -232,7 +231,7 @@ func ExtensionFeed[P any](s *Component, ctx context.Context, items []assistantwi
 			planItems[it.Ref] = planItems[it.Ref] || shown
 		case it.Kind == feedNotice, it.Kind == feedInboxSuggestion:
 			shown = true // the conversation's own: a line the manager writes, an Inbox item handed to it
-		case it.Kind == views.FeedView:
+		case it.Kind == assistantwire.FeedView:
 			// The conversation passed HiddenFromExtension and its feed snapshot already serves
 			// views, view_actions and view_blocks; keep non-health live view items aligned (#12216).
 			shown = it.Ref != "" && !ExtensionViewHidden(it.Ref)
@@ -474,7 +473,7 @@ func (f *extFeedDigestFilter) interactionShown(id string) bool {
 	if rec == nil {
 		return false
 	}
-	if f.s.host.ExtensionHidesInteraction(f.ctx, *rec) {
+	if f.s.ExtensionHidesInteraction(f.ctx, *rec) {
 		return false
 	}
 	ix := rec.Interaction

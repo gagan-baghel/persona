@@ -4,6 +4,13 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
+const placementsState = vi.hoisted(() => ({ value: undefined as PublicPlacements | undefined }));
+
+vi.mock("../../lib/ui-placements-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/ui-placements-client")>();
+  return { ...actual, usePublicUIPlacements: () => placementsState.value };
+});
+
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   globalThis.IntersectionObserver ??= class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } } as unknown as typeof IntersectionObserver;
@@ -15,13 +22,19 @@ import { closePanel, getPanel, openPanel, popPanel, type Panel } from "../../lib
 import { href } from "../../lib/router";
 import { navigateClearedSession } from "../../lib/session-clear";
 import { handoffFrom } from "../../lib/handoff";
-import { applyCompleteSessions, getState, refreshTodos, reset } from "../../lib/store";
+import { applyCompleteSessions, getState, patchAssistant, refreshTodos, reset } from "../../lib/store";
 import { TODO_STATUS_INFO, isOverdue, todoDueText, type Todo } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import { loadFeed, type TaskPlan } from "../../lib/feed";
 import { defaultManager } from "../../lib/manager-choice";
-import { SidePanel } from "../SidePanel";
+import type { PublicPlacements } from "../../lib/ui-placements-client";
+import {
+  uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
+  type UIPlacementVisibility,
+} from "../../lib/ui-placements-wire";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { Toasts } from "../../ui/atoms";
+import { TASKS_DETAIL_TOOLBAR_REGION, TASKS_ROLE_PIPELINE } from "../tasks/tasks-detail-toolbar-placements";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const at = "2026-11-10T08:00:00Z";
@@ -30,6 +43,18 @@ const second: Session = { ...first, machine_id: "example-other", session_id: "ot
 const task = (sessions = [first]): Todo => ({
   id: "example-task", title: "Example task", origin: "example-conversation", created_at: at, updated_at: at,
   agents: sessions.map((s) => ({ machine_id: s.machine_id, session_id: s.session_id, title: s.title, linked_at: at })),
+});
+const detailPlacementSnapshot = (visibility: UIPlacementVisibility): PublicPlacements => ({
+  layout: {
+    owner: { kind: "hub_public", hub_scope: "hub-test", manager_id: uIPlacementManagerID("default") },
+    revision: uIPlacementRevision("rev-1"), baseline: [], overrides: [],
+  },
+  recommendation: { digest: "digest-1", baseline: [] },
+  effective: [{
+    scope: uIPlacementScope("web:regular"),
+    region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+    entries: [{ id: uIPlacementID(TASKS_ROLE_PIPELINE), visibility, binding: { hosts: ["web"] } }],
+  }],
 });
 let servedTodo: Todo;
 let servedListRow: Todo | undefined;
@@ -49,20 +74,23 @@ beforeAll(async () => {
 beforeEach(() => {
   servedPlans = {};
   servedListRow = undefined;
+  placementsState.value = undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (servedTodo.pr_url && String(url).endsWith(`/todos/${servedTodo.id}/repositories`)) {
+    const isLegacyOrTask = (suffix: string) =>
+      String(url).endsWith(`/todos/${servedTodo.id}${suffix}`) || String(url).endsWith(`/tasks/${servedTodo.id}${suffix}`);
+    if (servedTodo.pr_url && isLegacyOrTask("/repositories")) {
       return new Response("not found", { status: 404 });
     }
-    if (init?.method === "PATCH" && String(url).endsWith(`/todos/${servedTodo.id}`)) {
+    if (init?.method === "PATCH" && isLegacyOrTask("")) {
       const patch = JSON.parse(String(init.body)) as { done?: boolean };
       servedTodo = { ...servedTodo, done_at: patch.done ? at : null };
       return new Response(JSON.stringify({ todo: servedTodo }), { headers: { "Content-Type": "application/json" } });
     }
     return new Response(JSON.stringify(
-      String(url).endsWith(`/todos/${servedTodo.id}/repositories`)
+      isLegacyOrTask("/repositories")
         ? { schema_version: 1, manager: defaultManager(), todo_id: servedTodo.id, revision: 0, repositories: [] }
-        : String(url).endsWith(`/todos/${servedTodo.id}`) ? { todo: servedTodo }
-        : String(url).includes("/todos") ? { todos: [servedListRow ?? servedTodo] }
+        : String(url).endsWith(`/todos/${servedTodo.id}`) || String(url).endsWith(`/tasks/${servedTodo.id}`) ? { todo: servedTodo }
+        : String(url).includes("/todos") || String(url).includes("/tasks/") ? { todos: [servedListRow ?? servedTodo] }
         : String(url).includes("/feed") ? { items: [], plans: servedPlans }
           : String(url).includes("/items") ? { items: [], to_seq: 0 } : {},
     ), { headers: { "Content-Type": "application/json" } });
@@ -142,7 +170,8 @@ it("renders notes, acceptance criteria, links, a deadline and quick actions with
   const done = [...details()!.querySelectorAll("button")].find((button) => button.textContent === t("todos.complete"));
   expect(done).toBeDefined();
   await act(async () => done!.click());
-  expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url).endsWith(`/todos/${todo.id}`) && init?.method === "PATCH")).toBe(true);
+  // W2-S5a: the complete PATCH is sent to the canonical /tasks item twin first.
+  expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url).endsWith(`/tasks/${todo.id}`) && init?.method === "PATCH")).toBe(true);
 });
 
 it("scopes duplicate task ids and detail reads to the panel's manager", async () => {
@@ -198,7 +227,7 @@ it("answers a rolled-up step's decision from its task panel", async () => {
   await act(async () => option!.click());
   const writes = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
   expect(writes.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
-    [`/api/v1/todos/${step.id}/accept`, { asked_at: at, option: "Stable" }],
+    [`/api/v1/tasks/${step.id}/accept`, { asked_at: at, option: "Stable" }],
   ]);
 });
 
@@ -405,7 +434,7 @@ describe("verification report without a review round", () => {
     await vi.waitFor(() => {
       const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH");
       expect(writes.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
-        [`/api/v1/todos/${todo.id}`, { done: true }],
+        [`/api/v1/tasks/${todo.id}`, { done: true }],
       ]);
     });
     const undo = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === t("lib-agents.undo"));
@@ -574,7 +603,7 @@ describe("task panel dispatch feedback (#7552)", () => {
       expect(panelText()).toContain(t("assistant-taskpanel.retry"));
       await act(async () => instead!.click());
       await settle();
-      const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/todos/failed-launcher/retry") && init?.method === "POST");
+      const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/tasks/failed-launcher/retry") || String(url).endsWith("/todos/failed-launcher/retry") && init?.method === "POST");
       expect(post?.[1]?.body).toBe(JSON.stringify({ launcher: "claude" }));
     } finally {
       getState().features = features;
@@ -598,7 +627,7 @@ describe("task panel dispatch feedback (#7552)", () => {
       expect(panelText()).toContain(t("assistant-taskpanel.retry"));
       await act(async () => choice()!.click());
       await settle();
-      const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/todos/failed-question/start/answer") && init?.method === "POST");
+      const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/tasks/failed-question/start/answer") || String(url).endsWith("/todos/failed-question/start/answer") && init?.method === "POST");
       expect(post?.[1]?.body).toBe(JSON.stringify({ choice: "enter" }));
     } finally {
       getState().features = features;
@@ -639,5 +668,100 @@ describe("task panel dispatch feedback (#7552)", () => {
     expect(openCover).not.toBeNull();
     act(() => openCover.click());
     expect(getPanel()).toEqual({ kind: "task", todo: "cover-task" });
+  });
+});
+
+describe("under the right-hand workspace's tabs (#30419)", () => {
+  it.each(["released", "unassigned"])("keeps Files with the chat when the previous worker is %s", async (initial) => {
+    const before = location.href;
+    localStorage.setItem("persona.labs.side_workspace", "1");
+    history.replaceState(null, "", "/persona/example-conversation");
+    try {
+      const replacement = { ...second, cwd: "/replacement" };
+      const agent = initial === "released" ? { mid: first.machine_id, sid: first.session_id } : undefined;
+      await open({ kind: "task", todo: "example-task", agent }, task(agent ? [first] : []), [first, replacement]);
+      const tab = (id: string) => host.querySelector<HTMLButtonElement>(`aside [data-tab="${id}"]`);
+      const picker = () => host.querySelector<HTMLElement>("aside [data-workspace-subject]")?.dataset.workspaceSubject;
+      await vi.waitFor(() => expect(tab("chat")).not.toBeNull());
+      if (agent) expect(picker()).toBe(`${agent.mid}/${agent.sid}`);
+      else expect(tab("files")).toBeNull();
+
+      servedTodo = { ...task([first, replacement]), updated_at: "2026-11-10T09:00:00Z" };
+      servedTodo.agents![0].released_at = servedTodo.updated_at;
+      await act(async () => { await refreshTodos(); });
+      await settle();
+      expect(picker()).toBe(`${replacement.machine_id}/${replacement.session_id}`);
+      expect(tab("files")).not.toBeNull();
+      expect(getPanel()).toMatchObject({ kind: "task", agent: { mid: replacement.machine_id, sid: replacement.session_id } });
+      await act(async () => {
+        tab("files")!.click();
+        await import("../session/FilesPanel");
+      });
+      expect(getPanel()).toEqual({ kind: "files", mid: replacement.machine_id, sid: replacement.session_id, cwd: replacement.cwd });
+    } finally {
+      localStorage.removeItem("persona.labs.side_workspace");
+      history.replaceState({}, "", before);
+    }
+  });
+
+  it("beside a Persona chat, draws a slim bar with the Agent picker over its chat, which has no header of its own", async () => {
+    const before = location.href;
+    localStorage.setItem("persona.labs.side_workspace", "1");
+    history.replaceState(null, "", "/persona/example-conversation");
+    try {
+      await open({ kind: "task", todo: "example-task" });
+      const aside = host.querySelector("aside")!;
+      await vi.waitFor(() => expect(aside.querySelector("[data-workspace-tabs]")).not.toBeNull());
+      expect(aside.querySelector('[data-panel-header="compact"]')).not.toBeNull();
+      expect(aside.querySelector("[data-workspace-subject]")?.getAttribute("data-workspace-subject")).toBe(`${first.machine_id}/${first.session_id}`);
+      expect(aside.querySelector("[data-chat-header]")).toBeNull();
+      expect(aside.querySelector(`header button[aria-label="${t("sidepanel.open_agent_page")}"]`)).not.toBeNull();
+    } finally {
+      localStorage.removeItem("persona.labs.side_workspace");
+      history.replaceState({}, "", before);
+    }
+  });
+});
+
+describe("collaboration-role pipeline upgrade (Labs)", () => {
+  it("leaves an ordinary single-Agent task free of any pipeline banner", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    await act(async () => { patchAssistant({ collaboration_roles: true }); });
+    await open({ kind: "task", todo: "example-task" }, task(), [first]);
+    expect(host.querySelector("[data-role-pipeline]")).toBeNull();
+    expect(host.textContent).not.toContain(t("role-pipeline.start_title"));
+  });
+
+  it("keeps the upgrade hidden until its placement is visible", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    await act(async () => { patchAssistant({ collaboration_roles: true }); });
+    await open({ kind: "task", todo: "example-task" }, task([]), []);
+    await clickMore();
+    const labels = [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.querySelector("span")?.textContent);
+    expect(labels).not.toContain(t("assistant-taskpanel.start_role_pipeline"));
+  });
+
+  it.each(["more", "pinned"] as const)("offers the upgrade in ⋯ when its placement is %s and opens the composer in a dialog", async (visibility) => {
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    await act(async () => { patchAssistant({ collaboration_roles: true }); });
+    placementsState.value = detailPlacementSnapshot(visibility);
+    await open({ kind: "task", todo: "example-task" }, task([]), []);
+    await clickMore();
+    await clickMenu(t("assistant-taskpanel.start_role_pipeline"));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await vi.waitFor(() => {
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialog?.textContent).toContain(t("role-pipeline.start_title"));
+      expect(dialog?.textContent).toContain(t("role-pipeline.start_hint"));
+    }, { timeout: 15000, interval: 20 });
+  }, 20000);
+
+  it("shows no upgrade item while the Labs switch is off", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: false, conversations: [] } });
+    await act(async () => { patchAssistant({ collaboration_roles: false }); });
+    await open({ kind: "task", todo: "example-task" }, task(), [first]);
+    await clickMore();
+    const labels = [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.querySelector("span")?.textContent);
+    expect(labels).not.toContain(t("assistant-taskpanel.start_role_pipeline"));
   });
 });

@@ -260,7 +260,7 @@ function DeviceRow({
           {sharing?.kind === "enrollable" && <Tag tone="gray">{t("admin-pages-devices.sharing_not_enrolled")}</Tag>}
           {sharing?.kind === "ineligible" && <Tag tone="gray">{t("admin-pages-devices.sharing_ineligible")}</Tag>}
         </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-submeta text-ink-3">
           <span className="whitespace-nowrap">{deviceKindLabel(d.kind)}</span>
           {d.machine_id && (
             <>
@@ -524,41 +524,41 @@ function PairPhone({ open, onClose }: { open: boolean; onClose: () => void }) {
   const left = pair ? countdown(pair.expires_at, now) : "";
   return (
     <Dialog open={open} onClose={onClose} title={t("admin-pages-devices.pair_phone")} width={460}>
-      {!pair && !error && <div className="py-10 text-center text-[12.5px] text-ink-3">{t("admin-pages-devices.generating")}</div>}
-      {error && <p className="py-3 text-[12.5px] text-red">{error}</p>}
+      {!pair && !error && <div className="py-10 text-center text-tree-row text-ink-3">{t("admin-pages-devices.generating")}</div>}
+      {error && <p className="py-3 text-tree-row text-red">{error}</p>}
       {pair && (
         <div className="flex flex-col items-center">
           <div className="relative">
             <Qr rows={pair.qr.rows} label={t("admin-pages-devices.qr_label")} size={208} />
             {!left && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-[10px] bg-surface/90 backdrop-blur-[2px]">
-                <span className="text-[12.5px] text-ink-2">{t("admin-pages-devices.qr_expired")}</span>
+                <span className="text-tree-row text-ink-2">{t("admin-pages-devices.qr_expired")}</span>
                 <Button icon="retry" onClick={() => setRound((r) => r + 1)}>
                   {t("admin-pages-devices.regenerate")}
                 </Button>
               </div>
             )}
           </div>
-          <p className="mt-3 text-center text-[12.5px] leading-relaxed text-ink-2">
+          <p className="mt-3 text-center text-tree-row leading-relaxed text-ink-2">
             {left ? tRich("admin-pages-devices.scan_left", { left: <span className="font-mono text-ink">{left}</span> }) : t("admin-pages-devices.scan_expired")}
           </p>
           <div className="mt-4 w-full divide-y divide-line overflow-hidden rounded-control bg-inset shadow-hairline">
             <div className="flex items-center gap-3 px-3 py-2">
-              <span className="min-w-14 shrink-0 whitespace-nowrap text-[11.5px] text-ink-3">{t("admin-pages-devices.address")}</span>
+              <span className="min-w-14 shrink-0 whitespace-nowrap text-submeta text-ink-3">{t("admin-pages-devices.address")}</span>
               <CopyValue value={pair.url} className="min-w-0 flex-1" />
             </div>
             {pair.fp && (
               <div className="flex items-center gap-3 px-3 py-2">
-                <span className="min-w-14 shrink-0 whitespace-nowrap text-[11.5px] text-ink-3">{t("admin-pages-devices.fingerprint")}</span>
+                <span className="min-w-14 shrink-0 whitespace-nowrap text-submeta text-ink-3">{t("admin-pages-devices.fingerprint")}</span>
                 <CopyValue value={pair.fp} className="min-w-0 flex-1" />
               </div>
             )}
             <div className="flex items-center gap-3 px-3 py-2">
-              <span className="min-w-14 shrink-0 whitespace-nowrap text-[11.5px] text-ink-3">{t("admin-pages-devices.link")}</span>
+              <span className="min-w-14 shrink-0 whitespace-nowrap text-submeta text-ink-3">{t("admin-pages-devices.link")}</span>
               <CopyValue value={pair.pair_url} label={t("admin-pages-devices.copy_pair_link")} className="min-w-0 flex-1" />
             </div>
           </div>
-          <p className="mt-3 text-center text-[11.5px] leading-relaxed text-ink-3">{t("admin-pages-devices.qr_warning")}</p>
+          <p className="mt-3 text-center text-submeta leading-relaxed text-ink-3">{t("admin-pages-devices.qr_warning")}</p>
         </div>
       )}
     </Dialog>

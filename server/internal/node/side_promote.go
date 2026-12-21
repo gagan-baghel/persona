@@ -20,7 +20,7 @@ func (n *Node) promoteSide(ctx context.Context, id string, assistant bool) (map[
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return nil, err
 	}
-	unlock := n.recovery.lock(id)
+	unlock := n.execution().Recovery().Take(id)
 	defer unlock()
 	st, exists := n.state.get(id)
 	if !exists || (st.SideOf == "" && !st.SidePromoted) || (n.isAssistantSession(id) != assistant) {

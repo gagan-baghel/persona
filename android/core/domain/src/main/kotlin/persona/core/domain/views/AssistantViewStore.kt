@@ -15,6 +15,7 @@ import persona.core.contracts.AssistantSurfaceStreamEvent
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.AssistantViewAnswer
 import persona.core.contracts.api.TasksApi
+import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.generated.ExtensionAssistantHTMLActionInput
 import persona.core.contracts.generated.ExtensionAssistantHTMLActionKind
 import persona.core.contracts.generated.ExtensionViewAction
@@ -240,6 +241,9 @@ sealed interface CardOutcome {
     /** The hub recorded it (or had already recorded the same request). */
     data object Recorded : CardOutcome
 
+    /** The hub accepted it without a persisted answer record (`{"ok": true}`): the card stays pressable. */
+    data object Handled : CardOutcome
+
     /** Another answer was there first: the card shows that one. */
     data object AlreadyAnswered : CardOutcome
 
@@ -302,13 +306,19 @@ class AssistantCardActions(
         return Attempt(fingerprint, newId()).also { attempts[card] = it }.id
     }
 
+    @Synchronized
+    private fun clearAttempt(card: String) {
+        attempts.remove(card)
+    }
+
     suspend fun submit(conversation: String, key: String, action: AssistantAction, values: Map<String, String>,
                        confirmed: Boolean, version: Long): CardOutcome {
         if (!answers()) return CardOutcome.Unsupported
         val card = busyKey(conversation, key)
+        val attemptKey = "$card|action"
         val sent = values.toSortedMap()
-        val id = clientId("$card|action", listOf(action.id, action.page.orEmpty(), sent.toString(), confirmed, version).joinToString("\u0000"))
-        return send(conversation, card) {
+        val id = clientId(attemptKey, listOf(action.id, action.page.orEmpty(), sent.toString(), confirmed, version).joinToString("\u0000"))
+        return send(conversation, card, attemptKey) {
             api.viewAction(conversation, key, ExtensionViewActionInput(action = action.id, page = action.page, values = sent.takeIf { it.isNotEmpty() },
                 clientMsgId = id, confirmed = confirmed.takeIf { it }, expectedVersion = version))
         }
@@ -320,20 +330,22 @@ class AssistantCardActions(
         if (!bridges()) return CardOutcome.Unsupported
         val kind = if (text != null) ExtensionAssistantHTMLActionKind.REPLY else ExtensionAssistantHTMLActionKind.OPEN
         val card = busyKey(conversation, key)
+        val attemptKey = "$card|html-$kind"
         // A reply and a link each keep their own id: opening a link between two tries of a reply leaves its id as it was.
-        val id = clientId("$card|html-$kind", listOf(componentKey, page.orEmpty(), text ?: url.orEmpty(), version).joinToString("\u0000"))
-        return send(conversation, card) {
+        val id = clientId(attemptKey, listOf(componentKey, page.orEmpty(), text ?: url.orEmpty(), version).joinToString("\u0000"))
+        return send(conversation, card, attemptKey) {
             api.viewHtmlAction(conversation, key, ExtensionAssistantHTMLActionInput(kind = kind, componentKey = componentKey, page = page,
                 expectedVersion = version, text = text, url = url, clientMsgId = id, confirmed = true))
         }
     }
 
-    private suspend fun send(conversation: String, card: String, call: suspend () -> AssistantViewAnswer): CardOutcome {
+    private suspend fun send(conversation: String, card: String, attemptKey: String, call: suspend () -> AssistantViewAnswer): CardOutcome {
         if (card in _busy.value) return CardOutcome.Busy
         _busy.update { it + card }
         return try {
             when (val answer = call()) {
                 is AssistantViewAnswer.Recorded -> { store.answer(conversation, answer.action); CardOutcome.Recorded }
+                AssistantViewAnswer.Handled -> { clearAttempt(attemptKey); CardOutcome.Handled }
                 is AssistantViewAnswer.AlreadyAnswered -> {
                     answer.action?.let { store.answer(conversation, it) }
                     reload(conversation)
@@ -351,10 +363,21 @@ class AssistantCardActions(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            CardOutcome.Failed(e.message?.takeIf { it.isNotBlank() })
+            CardOutcome.Failed(failureMessage(e))
         } finally {
             _busy.update { it - card }
         }
+    }
+
+    private fun failureMessage(error: Exception): String? {
+        val raw = hubCodedFailure(error)?.rawBody
+        val body = raw?.let { runCatching { JsonCodec.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val fromBody = body?.let { obj ->
+            listOf("user_message", "message", "error").firstNotNullOfOrNull { key ->
+                (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        return fromBody ?: error.message?.trim()?.takeIf { it.isNotEmpty() }
     }
 }
 

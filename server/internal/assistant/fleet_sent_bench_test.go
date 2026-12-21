@@ -37,7 +37,7 @@ func sentFleet(tb testing.TB, n, rows int) (*Service, *fleetDevs, *lineHub, []st
 		lists[id] = [3][]proto.Session{first, ended, gone}
 		d.setSessions(id, slices.Clone(first))
 	}
-	s := New(Options{Hub: h, Logf: func(string, ...any) {}, Devices: d})
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, tell: h.tell}, Logf: func(string, ...any) {}, Devices: d})
 	return s, d, h, ids, lists
 }
 

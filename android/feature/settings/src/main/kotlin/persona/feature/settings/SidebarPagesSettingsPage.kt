@@ -129,7 +129,7 @@ internal fun SidebarPagesSettingsPage(
             prefs = prefs.copy(hidden = emptyList(), shown = orderedKeys),
             keyOf = { it.key },
             groupOf = { it.group },
-            sidebarOmitted = state.sidebarOmitted,
+            sidebarOmitted = visibility.hidden.map { it.key },
         )
     }
 

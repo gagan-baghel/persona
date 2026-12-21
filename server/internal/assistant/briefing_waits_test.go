@@ -56,14 +56,14 @@ func TestBriefDirectionsListStoppedWork(t *testing.T) {
 		sess.MachineID, sess.SessionID, sess.StartedByPersona = "server", sid, true
 		sessions = append(sessions, sess)
 	}
-	card := func(id, sid, kind, title, question string, private bool) {
+	card := func(id, sid, kind, title, question string, private bool, age time.Duration) {
 		t.Helper()
 		e.s.fleet.mu.Lock()
 		if e.s.fleet.interactions == nil {
 			e.s.fleet.interactions = map[string]*pending{}
 		}
 		e.s.fleet.interactions[id] = &pending{ix: proto.Interaction{ID: id, MachineID: "server", SessionID: sid, Kind: kind,
-			TaskTitle: title, Questions: []proto.Question{{Question: question}}, CreatedAt: now.Add(-10 * time.Minute), Private: private}}
+			TaskTitle: title, Questions: []proto.Question{{Question: question}}, CreatedAt: now.Add(-age), Private: private}}
 		e.s.fleet.mu.Unlock()
 	}
 
@@ -87,15 +87,17 @@ func TestBriefDirectionsListStoppedWork(t *testing.T) {
 
 	question := task("Question task actual title")
 	link(question, "s-question", proto.Session{Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w:q", UpdatedAt: now})
-	card("ix-question", "s-question", proto.IxQuestion, "an outdated card title", "which branch?", false)
+	card("ix-question", "s-question", proto.IxQuestion, "an outdated card title", "which branch?", false, 10*time.Minute)
 
 	permission := task("Permission task actual title")
 	link(permission, "s-permission", proto.Session{Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w:p", UpdatedAt: now})
-	card("ix-permission", "s-permission", proto.IxPermission, "permission card title", "may this command run?", false)
+	card("ix-permission", "s-permission", proto.IxPermission, "permission card title", "may this command run?", false, 10*time.Minute)
 
 	privateTask := task("SECRET PRIVATE TASK TITLE")
 	link(privateTask, "s-private", proto.Session{Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w:s", UpdatedAt: now})
-	card("ix-private", "s-private", proto.IxQuestion, "SECRET CARD TASK TITLE", "SECRET PRIVATE QUESTION", true)
+	card("ix-private", "s-private", proto.IxQuestion, "SECRET CARD TASK TITLE", "SECRET PRIVATE QUESTION", true, 10*time.Minute)
+	link(privateTask, "s-newer", proto.Session{Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w:n", UpdatedAt: now})
+	card("ix-newer", "s-newer", proto.IxQuestion, "Newer", "Second question", false, 5*time.Minute)
 
 	parked := task("Waits for the vendor")
 	released(parked, now.Add(-5*time.Hour))
@@ -204,7 +206,7 @@ func TestBriefDirectionsListStoppedWork(t *testing.T) {
 		t.Errorf("orphan stopped duration starts at %s, want the existing orphan mark %s", got.Since, orphanSince)
 	}
 	if private == nil || private.TodoID != "" || private.Title != i18n.T(i18n.ZhHans, "assistant-briefing.private_card") ||
-		private.Reason != "" || private.Link == "" || strings.Contains(private.Link, privateTask) || private.WaitingOn != "owner" {
+		private.Reason != "" || private.Link != sessionLink(testWeb, "server", "s-private", false) || private.WaitingOn != "owner" {
 		t.Fatalf("private row = %+v", private)
 	}
 	raw, _ := json.Marshal(dirs)
@@ -328,26 +330,18 @@ func TestBriefTaskCardWaitIdentityAndPrivacy(t *testing.T) {
 	waits := defaultTestWaits(t, s)
 	now := time.Now().UTC()
 	todo := Todo{ID: "todo-real", Title: "The real task title"}
-	for _, tc := range []struct {
-		name    string
-		private bool
-		kind    string
-	}{
-		{name: "question", kind: "question"},
-		{name: "permission", kind: "permission"},
-		{name: "private", kind: "private", private: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, kind := range []string{"question", "permission", "private"} {
+		t.Run(kind, func(t *testing.T) {
 			ix := proto.Interaction{ID: "ix-card", MachineID: "server", SessionID: "s-card", Kind: proto.IxQuestion,
-				TaskTitle: "stale card title", Questions: []proto.Question{{Question: "secret question"}}, CreatedAt: now.Add(-time.Hour), Private: tc.private}
-			if tc.kind == "permission" {
+				TaskTitle: "stale card title", Questions: []proto.Question{{Question: "secret question"}}, CreatedAt: now.Add(-time.Hour), Private: kind == "private"}
+			if kind == "permission" {
 				ix.Kind = proto.IxPermission
 			}
-			w, stopped := s.briefTaskWait(context.Background(), todo, nil, []proto.Interaction{ix}, nil, now, waits, nil, nil, nil)
-			if !stopped || w.Kind != tc.kind || w.InteractionID != ix.ID {
+			w, stopped := s.briefTaskWait(context.Background(), todo, nil, &ix, nil, now, waits, nil, nil, nil)
+			if !stopped || w.Kind != kind || w.InteractionID != ix.ID {
 				t.Fatalf("wait = %+v, stopped %v", w, stopped)
 			}
-			if tc.private {
+			if kind == "private" {
 				if w.TodoID != "" || w.Title == todo.Title || w.Reason != "" || strings.Contains(w.Title, "secret") {
 					t.Fatalf("private card kept content: %+v", w)
 				}

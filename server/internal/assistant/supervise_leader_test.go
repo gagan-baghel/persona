@@ -18,35 +18,28 @@ import (
 func TestLeaderConversationTaskIsSupervisedByItsLead(t *testing.T) {
 	s, f, todo := newLeaderService(t)
 	ctx := t.Context()
-	if !strings.Contains(s.Context(ctx, ContextParams{SessionID: "lead1"}).Text, "这是 leader 对话") {
-		t.Fatal("the leader's context does not identify its role")
-	}
+	failSupervisionIf(t, !strings.Contains(s.Context(ctx, ContextParams{SessionID: "lead1"}).Text, "这是 leader 对话"), "the leader's context does not identify its role")
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "做完了，PR https://github.com/o/r/pull/7 已合并", 0)
 	waitFor(t, "lead's supervision", func() bool { return len(f.noticesTo("lead1")) == 1 })
 	if n := f.noticesTo("lead1")[0]; !strings.Contains(n, "pull/7") || !strings.Contains(n, "待逐项复核") {
 		t.Fatalf("the lead lost its delivery evidence: %s", n)
 	}
-	if len(f.noticesTo("conv1")) != 0 {
-		t.Fatal("main received the lead's ordinary supervision")
-	}
+	failSupervisionIf(t, len(f.noticesTo("conv1")) != 0, "main received the lead's ordinary supervision")
 	if _, err := runJSON(t, s, "conv2", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "rework", "note": "x"}); err == nil {
 		t.Fatal("an unrelated side conversation reviewed the task")
 	}
 	out, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "rework", "note": "补测试"})
-	if err != nil || !strings.Contains(out, "Rework round 1") {
-		t.Fatalf("lead rework: %s %v", out, err)
-	}
+	failSupervisionIf(t, err != nil || !strings.Contains(out, "Rework round 1"), "lead rework: %s %v", out, err)
 	if sent := sentToAgent(f); len(sent) != 1 || !strings.Contains(sent[0], "补测试") {
 		t.Fatalf("rework did not reach the same Agent: %q", sent)
 	}
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "补了测试", 0)
 	waitFor(t, "second review", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+	reportCleanFindings(t, s, todo)
 	out, err = runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "PR merged", "checks": completeReviewChecks(todoNow(s, todo.ID))})
-	if err != nil || !strings.Contains(out, "accepted and closed") {
-		t.Fatalf("lead acceptance: %s %v", out, err)
-	}
+	failSupervisionIf(t, err != nil || !strings.Contains(out, "accepted and closed"), "lead acceptance: %s %v", out, err)
 	done := todoNow(s, todo.ID)
 	if done.DoneAt == nil || done.Origin != "lead1" || done.Supervision.Supervisor != "lead1" || len(f.noticesTo("conv1")) != 0 {
 		t.Fatalf("lead closeout changed ownership or woke main: %+v", done)
@@ -83,9 +76,7 @@ func TestDigestGoesToMainWithoutAnExplicitLeader(t *testing.T) {
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "lead1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	todo, err := s.createTodo(ctx, "甲", "做甲", "lead1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, todo.ID, "lead1", []string{"PR 合并"}, 0)
 	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true }); err != nil {
 		t.Fatal(err)
@@ -100,18 +91,12 @@ func TestDigestGoesToMainWithoutAnExplicitLeader(t *testing.T) {
 	if got := f.noticesTo("lead1"); len(got) != 0 {
 		t.Fatalf("the origin got a second supervision stream: %q", got)
 	}
-	if strings.Contains(s.Context(ctx, ContextParams{SessionID: "lead1"}).Text, "leader") {
-		t.Fatal("a side conversation's context says it is a leader")
-	}
+	failSupervisionIf(t, strings.Contains(s.Context(ctx, ContextParams{SessionID: "lead1"}).Text, "leader"), "a side conversation's context says it is a leader")
 
 	// task_plan from a live side conversation: the side conversation supervises it (#13657).
 	res, err := s.toolTaskPlan(ctx, "lead1", planArgs(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(res, "You supervise them") {
-		t.Fatalf("a live side conversation is not told it supervises: %s", res)
-	}
+	requireSupervisionOK(t, err)
+	failSupervisionIf(t, !strings.Contains(res, "You supervise them"), "a live side conversation is not told it supervises: %s", res)
 	var planned Todo
 	waitFor(t, "the task", func() bool {
 		for _, t := range s.todosOf(ctx, "*") {
@@ -133,14 +118,11 @@ func TestDigestTo(t *testing.T) {
 	ctx := context.Background()
 	mk := func(supervisor, state string) string {
 		todo, err := s.createTodo(ctx, "x", "x", supervisor, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.superviseTodo(ctx, todo.ID, supervisor, nil, 0)
+		requireSupervisionOK(t, err)
+		mustDo(t, s.superviseTodo(ctx, todo.ID, supervisor, nil, 0))
 		if state != "" {
-			if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = state; return true }); err != nil {
-				t.Fatal(err)
-			}
+			_, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = state; return true })
+			mustDo(t, err)
 		}
 		return todo.ID
 	}
@@ -165,6 +147,7 @@ func TestDigestTo(t *testing.T) {
 		{"a removed leader's failed start", none, superviseSignal{Todo: leads, Kind: sigFailed}, "conv1"},
 		{"gone", leaders, superviseSignal{Todo: "nope", Kind: sigReview}, "conv1"},
 	} {
+		setSettings(t, s, func(v *Settings) { v.Leaders = c.cfg.Leaders })
 		if got := s.digestTo(ctx, c.cfg, c.g); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
@@ -191,9 +174,7 @@ func TestWorkerCannotHandOutTasks(t *testing.T) {
 		}
 		// As an agent (not an assistant conversation) it has no such tool at all.
 		res = s.mcpCall(ctx, "box", "s1", name, args, false)
-		if !res.IsError {
-			t.Fatalf("%s through the agent's tools went through", name)
-		}
+		failSupervisionIf(t, !res.IsError, "%s through the agent's tools went through", name)
 	}
 	if got := len(s.todosOf(ctx, "*")); got != 1 {
 		t.Fatalf("%d todos: the worker handed one out", got)
@@ -224,23 +205,13 @@ func TestCancelDefersStoppingAndArchivingAgents(t *testing.T) {
 	s, ctx := ft.s, context.Background()
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
 	todo, err := s.createTodo(ctx, "Disposable task", "Check the result", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.linkTodoAgent(ctx, todo.ID, "mac", row.SessionID, row.Title, "/code", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionOK(t, s.linkTodoAgent(ctx, todo.ID, "mac", row.SessionID, row.Title, "/code", "claude"))
 	res, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "cancelled", "note": "No longer needed"})
-	if err != nil || !strings.Contains(res, "cancelled and closed") {
-		t.Fatalf("cancel: %s %v", res, err)
-	}
+	failSupervisionIf(t, err != nil || !strings.Contains(res, "cancelled and closed"), "cancel: %s %v", res, err)
 	s.closeDoneTaskAgents(ctx, taskCloseRefused{}, doneSeen{})
-	if len(retiredOf(ft)) != 0 || archivedIDs(t, s)[row.SessionID] {
-		t.Fatal("closing a task stopped or archived a live conversation")
-	}
-	if todoNow(s, todo.ID).DoneAt == nil {
-		t.Fatal("the task was not closed")
-	}
+	failSupervisionIf(t, len(retiredOf(ft)) != 0 || archivedIDs(t, s)[row.SessionID], "closing a task stopped or archived a live conversation")
+	failSupervisionIf(t, todoNow(s, todo.ID).DoneAt == nil, "the task was not closed")
 	if err := s.sendToSession(ctx, "mac", row.SessionID, "One more check"); err != nil {
 		t.Fatalf("closed task conversation is not writable: %v", err)
 	}
@@ -280,15 +251,11 @@ func TestSetLeaders(t *testing.T) {
 		t.Fatalf("no change: %+v %v", c, err)
 	}
 	c, err := s.setLeaders(ctx, json.RawMessage(`["lead1", "lead1"]`))
-	if err != nil || c.apply == nil {
-		t.Fatalf("set: %+v %v", c, err)
-	}
+	failSupervisionIf(t, err != nil || c.apply == nil, "set: %+v %v", c, err)
 	if _, err := c.apply(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !s.isLeader(ctx, "lead1") || s.isLeader(ctx, "conv1") || !s.supervises(ctx, "conv1") || s.supervises(ctx, "conv2") {
-		t.Fatal("leaders after set")
-	}
+	failSupervisionIf(t, !s.isLeader(ctx, "lead1") || s.isLeader(ctx, "conv1") || !s.supervises(ctx, "conv1") || s.supervises(ctx, "conv2"), "leaders after set")
 	if got, _ := s.getLeaders(ctx); got != `["lead1"]` {
 		t.Fatalf("get: %s", got)
 	}
@@ -301,9 +268,7 @@ func TestAssignedLeadUnavailabilityKeepsItsQueue(t *testing.T) {
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "做完了", 0)
 	waitFor(t, "lead queue", func() bool { return s.queuedFor("lead1") == 1 })
-	if len(f.noticesTo("conv1")) != 0 || todoNow(s, todo.ID).Supervision.Supervisor != "lead1" {
-		t.Fatal("an unavailable lead silently reassigned its task to main")
-	}
+	failSupervisionIf(t, len(f.noticesTo("conv1")) != 0 || todoNow(s, todo.ID).Supervision.Supervisor != "lead1", "an unavailable lead silently reassigned its task to main")
 }
 
 // An agent that works for another open task by now is not closed or archived when the old task is cancelled.
@@ -319,19 +284,13 @@ func TestCancelLeavesAnotherTasksAgent(t *testing.T) {
 	}
 	s, ctx := ft.s, context.Background()
 	todo, err := s.createTodo(ctx, "新任务", "做", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.linkTodoAgent(ctx, todo.ID, "mac", row.SessionID, "open", "/code", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionOK(t, s.linkTodoAgent(ctx, todo.ID, "mac", row.SessionID, "open", "/code", "claude"))
 	s.closeDoneTaskAgents(ctx, taskCloseRefused{}, doneSeen{})
 	ft.f.mu.Lock()
 	n := len(closed)
 	ft.f.mu.Unlock()
-	if n != 0 || archivedIDs(t, s)[row.SessionID] {
-		t.Fatalf("another task's agent was closed (%d) or archived", n)
-	}
+	failSupervisionIf(t, n != 0 || archivedIDs(t, s)[row.SessionID], "another task's agent was closed (%d) or archived", n)
 }
 
 // A refusal from the node never falls back to closing the terminal or archiving the Agent.
@@ -353,12 +312,8 @@ func TestClosedTaskRetirementRefusalKeepsAgent(t *testing.T) {
 			})
 			s, ctx := ft.s, context.Background()
 			todo, err := s.createTodo(ctx, "Disposable task", "Check", "conv1", "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.linkTodoAgent(ctx, todo.ID, "mac", row.SessionID, "Agent", "/code", "claude"); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, err)
+			requireSupervisionOK(t, s.linkTodoAgent(ctx, todo.ID, "mac", row.SessionID, "Agent", "/code", "claude"))
 			if ok, err := s.reviewDoneTodo(ctx, todo.ID, "Cancelled", false); err != nil || !ok {
 				t.Fatalf("close: %v %v", ok, err)
 			}
@@ -367,9 +322,7 @@ func TestClosedTaskRetirementRefusalKeepsAgent(t *testing.T) {
 			s.todos.todos[todo.ID].DoneAt = &at
 			s.todos.mu.Unlock()
 			s.closeDoneTaskAgents(ctx, taskCloseRefused{}, doneSeen{{"mac", row.SessionID}: {done: at, running: at}})
-			if archivedIDs(t, s)[row.SessionID] {
-				t.Fatal("a refused retirement was archived")
-			}
+			failSupervisionIf(t, archivedIDs(t, s)[row.SessionID], "a refused retirement was archived")
 		})
 	}
 }

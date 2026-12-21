@@ -22,6 +22,9 @@ func TestPersonalTodoClassification(test *testing.T) {
 		{"legacy checklist", db.TodoRow{}, false, false, true, false},
 		{"personal materials are not execution", db.TodoRow{ItemType: db.ItemTypePersonal, Notes: "https://github.com/example/app/issues/1"}, true, false, true, false},
 		{"explicit task", db.TodoRow{ItemType: " task "}, false, false, false, true},
+		{"legacy task kind", db.TodoRow{Kind: db.ItemTypeTask}, false, false, false, true},
+		{"task with only a date", db.TodoRow{ItemType: db.ItemTypeTask, DueDate: &when}, false, false, true, true},
+		{"task with only a priority", db.TodoRow{ItemType: db.ItemTypeTask, Priority: db.PriorityHigh}, false, false, true, true},
 		{"legacy origin", db.TodoRow{Origin: "conversation"}, false, false, false, true},
 		{"task evidence alone", db.TodoRow{}, false, true, false, true},
 		{"captured then promoted", db.TodoRow{ItemType: db.ItemTypeTask}, true, false, true, true},
@@ -54,7 +57,11 @@ func TestPersonalTodoLinkKeepsEvidenceOnPartialRefresh(test *testing.T) {
 		{URL: first + "?from=chat", CanonicalRef: first, ReadRevision: "r2", DigestID: "stale"},
 		{URL: third, CanonicalRef: third, ReadRevision: "r1", DigestID: "new"},
 	}}
-	changed, receipts, err := snapshot.linkMaterials(&link)
+	revision, err := snapshot.revision()
+	if err != nil {
+		test.Fatal(err)
+	}
+	changed, receipts, err := snapshot.linkMaterials(&link, revision)
 	if err != nil || !changed || len(receipts) != 3 || receipts[0].DigestID != "current" || receipts[1].DigestID != "saved" || receipts[2].DigestID != "new" {
 		test.Fatalf("merged receipts = %+v, changed=%t, err=%v", receipts, changed, err)
 	}
@@ -62,7 +69,7 @@ func TestPersonalTodoLinkKeepsEvidenceOnPartialRefresh(test *testing.T) {
 	if err := json.Unmarshal(link.MetaJSON, &meta); err != nil || !meta.Other.Keep {
 		test.Fatalf("lost unrelated metadata: %s, %v", link.MetaJSON, err)
 	}
-	if changed, replay, err := snapshot.linkMaterials(&link); err != nil || changed || !slices.Equal(replay, receipts) {
+	if changed, replay, err := snapshot.linkMaterials(&link, revision); err != nil || changed || !slices.Equal(replay, receipts) {
 		test.Fatalf("replaying a partial refresh changed the link: %+v, %v", replay, err)
 	}
 }

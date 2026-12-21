@@ -355,3 +355,174 @@ it("guards against null pairs, shows legacy style replacement diff, localizes ca
   const eCardZh = host.querySelector(`[data-testid="memory-dream-proposal-${proposalID}"]`)!;
   expect(eCardZh.textContent).toContain("Release Chat 的 2 条语气示例");
 });
+
+it("displays original-message preference evidence, opens the linked review dialog, and handles unavailable evidence", async () => {
+  status = { current: { state: "waiting" }, last: updated, history: [updated] };
+  proposalsState = {
+    proposals: [],
+    regression_count: 0,
+    preference_evidence: {
+      status: "verified",
+      run_id: changeID,
+      source_message_count: 2,
+    },
+  } satisfies MemoryDreamProposalsResponse;
+
+  await render();
+  const banner = host.querySelector('[data-testid="memory-dream-preference-evidence"]')!;
+  expect(banner.textContent).toContain("Original messages verified");
+  expect(banner.textContent).toContain("verified against 2 original messages");
+
+  // Clicking "View change" opens the linked DreamReview dialog with quote verification & message link.
+  await act(async () => button(banner, "View change").click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('[data-testid="dream-review-preference-evidence"]')?.textContent).toContain(
+    "Original messages verified",
+  );
+  expect(dialog.textContent).toContain("Project update preference");
+  await act(async () => button(dialog, "Close").click());
+
+  // Unavailable evidence renders pending quote-check state cleanly.
+  proposalsState = {
+    proposals: [],
+    regression_count: 0,
+    preference_evidence: {
+      status: "unavailable",
+      source_message_count: 0,
+    },
+  } satisfies MemoryDreamProposalsResponse;
+  await refresh();
+  const unavailableBanner = host.querySelector('[data-testid="memory-dream-preference-evidence"]')!;
+  expect(unavailableBanner.textContent).toContain("Quote check pending");
+  expect(unavailableBanner.textContent).toContain("No verified original-message quotes");
+});
+
+it("renders style regression gate statuses, blocks non-ready approval while allowing rejection, and surfaces 422/403 errors", async () => {
+  status = { current: { state: "waiting" }, history: [] };
+  const readyProposal: MemoryDreamProposal = {
+    ...entityProposal,
+    id: memoryDreamProposalID("prop-ready"),
+    regression: {
+      status: "ready",
+      pass: 20,
+      fail: 0,
+      unverified: 0,
+      executable: 20,
+      hard_block: 0,
+      required_executable: 20,
+    },
+  };
+  const failedProposal: MemoryDreamProposal = {
+    ...entityProposal,
+    id: memoryDreamProposalID("prop-failed"),
+    entity_label: "Ops Updates",
+    regression: {
+      status: "failed",
+      pass: 17,
+      fail: 3,
+      unverified: 0,
+      executable: 20,
+      hard_block: 1,
+      required_executable: 20,
+    },
+  };
+  const missingProposal: MemoryDreamProposal = {
+    ...entityProposal,
+    id: memoryDreamProposalID("prop-missing"),
+    entity_label: "Design Review",
+    regression: {
+      status: "missing",
+      pass: 0,
+      fail: 0,
+      unverified: 0,
+      executable: 0,
+      hard_block: 0,
+      required_executable: 20,
+    },
+  };
+  const staleProposal: MemoryDreamProposal = {
+    ...entityProposal,
+    id: memoryDreamProposalID("prop-stale"),
+    entity_label: "Support Chat",
+    regression: {
+      status: "stale",
+      pass: 20,
+      fail: 0,
+      unverified: 0,
+      executable: 20,
+      hard_block: 0,
+      required_executable: 20,
+    },
+  };
+  const unverifiedProposal: MemoryDreamProposal = {
+    ...entityProposal,
+    id: memoryDreamProposalID("prop-unverified"),
+    entity_label: "Planning Chat",
+    regression: {
+      status: "unverified",
+      pass: 12,
+      fail: 0,
+      unverified: 8,
+      executable: 12,
+      hard_block: 0,
+      required_executable: 20,
+    },
+  };
+  proposalsState = {
+    proposals: [readyProposal, failedProposal, missingProposal, staleProposal, unverifiedProposal],
+    regression_count: 20,
+  } satisfies MemoryDreamProposalsResponse;
+
+  await render();
+
+  // Ready proposal allows approval.
+  const readyCard = host.querySelector('[data-testid="memory-dream-proposal-prop-ready"]')!;
+  expect(readyCard.querySelector('[data-testid="memory-dream-proposal-regression"]')?.textContent).toContain("Replay check passed");
+  expect(button(readyCard, "Approve").disabled).toBe(false);
+
+  // Failed proposal shows safety block reason, disables Approve with aria-describedby, keeps Reject enabled.
+  const failedCard = host.querySelector('[data-testid="memory-dream-proposal-prop-failed"]')!;
+  const failedGate = failedCard.querySelector('[data-testid="memory-dream-proposal-regression"]')!;
+  expect(failedGate.textContent).toContain("Blocked by replay check");
+  expect(failedGate.textContent).toContain("3 replay checks failed");
+  expect(failedGate.textContent).toContain("1 triggered a safety block");
+  const failedApprove = button(failedCard, "Approve");
+  expect(failedApprove.disabled).toBe(true);
+  expect(failedApprove.getAttribute("aria-describedby")).toBeTruthy();
+  expect(button(failedCard, "Reject").disabled).toBe(false);
+
+  // Missing, stale, and unverified proposals pause approval with tailored explanations.
+  const missingCard = host.querySelector('[data-testid="memory-dream-proposal-prop-missing"]')!;
+  expect(missingCard.textContent).toContain("Replay check needed");
+  expect(missingCard.textContent).toContain("20 checks required");
+  expect(button(missingCard, "Approve").disabled).toBe(true);
+
+  const staleCard = host.querySelector('[data-testid="memory-dream-proposal-prop-stale"]')!;
+  expect(staleCard.textContent).toContain("Replay check outdated");
+  expect(button(staleCard, "Approve").disabled).toBe(true);
+
+  const unverifiedCard = host.querySelector('[data-testid="memory-dream-proposal-prop-unverified"]')!;
+  expect(unverifiedCard.textContent).toContain("Replay check incomplete");
+  expect(unverifiedCard.textContent).toContain("12 of 20 required");
+  expect(button(unverifiedCard, "Approve").disabled).toBe(true);
+
+  // 422 from approve surfaces regression gate denial; 403 surfaces read-only notice.
+  proposalDecision = async () => json({ error: "denied" }, 422);
+  await act(async () => button(readyCard, "Approve").click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("blocked by the style replay check");
+
+  proposalDecision = async () => json({ error: "answer_only" }, 403);
+  await act(async () => button(readyCard, "Approve").click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("read-only access");
+
+  // Localized Chinese and Japanese gate labels render cleanly.
+  await initI18n("zh-Hans");
+  await render();
+  expect(host.textContent).toContain("回放检查已通过");
+  expect(host.textContent).toContain("已被回放门禁拦截");
+
+  await initI18n("ja");
+  await render();
+  expect(host.textContent).toContain("リプレイ確認済み");
+  expect(host.textContent).toContain("リプレイ確認でブロック");
+});

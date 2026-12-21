@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { mapElicitationAnswer, mapElicitationRequest, mapPermissionToolCall, mapToolName } from '../lib/map.js'
+import { mapElicitationAnswer, mapElicitationRequest, mapPermissionToolCall, mapToolCall, mapToolName } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 async function fixture(t, options = {}) {
@@ -33,6 +33,77 @@ test('plan mapping preserves full content and requires boolean RequestFeedback',
     assert.equal(mapped.isPlan, true); assert.equal(mapped.toolName, 'ExitPlanMode'); assert.equal(mapped.plan, '# Plan\nRun checks')
   }
   for (const value of [false, 'true', undefined]) assert.equal(mapPermissionToolCall({ name: 'write_file', rawInput: { ArtifactMetadata: { RequestFeedback: value } } }).isPlan, undefined)
+})
+test('plan mapping extracts edit_file Replacement/Edits, ReplacementChunks, and Summary fallback in both permission and transcript paths', () => {
+  const cases = [
+    {
+      name: 'edit_file',
+      rawInput: { Path: '/tmp/plan.md', Target: 'old', Replacement: '## Updated Plan', ArtifactMetadata: { RequestFeedback: true, Summary: 'Plan update' } },
+      want: '## Updated Plan',
+    },
+    {
+      name: 'default_api:edit_file',
+      rawInput: {
+        Path: '/tmp/plan.md',
+        Edits: [
+          { Target: 'a', Replacement: '## Part 1' },
+          { Target: 'b', Replacement: '   ' },
+          { Target: 'c', Replacement: '## Part 2' },
+        ],
+        ArtifactMetadata: { RequestFeedback: true, Summary: 'Two sections' },
+      },
+      want: '## Part 1\n\n## Part 2',
+    },
+    {
+      name: 'edit_file',
+      rawInput: {
+        Path: '/tmp/plan.md',
+        Edits: JSON.stringify([{ Target: 'old', Replacement: '## Compact Edit' }]),
+        ArtifactMetadata: JSON.stringify({ RequestFeedback: true, Summary: 'Compact' }),
+      },
+      want: '## Compact Edit',
+    },
+    {
+      name: 'multi_replace_file_content',
+      rawInput: {
+        TargetFile: '/tmp/plan.md',
+        ReplacementChunks: [
+          { TargetContent: 'x', ReplacementContent: '## Chunk 1' },
+          { TargetContent: 'y', ReplacementContent: '## Chunk 2' },
+        ],
+        ArtifactMetadata: { RequestFeedback: true, Summary: 'Chunks' },
+      },
+      want: '## Chunk 1\n\n## Chunk 2',
+    },
+    {
+      name: 'default_api:multi_replace_file_content',
+      rawInput: {
+        TargetFile: '/tmp/plan.md',
+        ReplacementChunks: JSON.stringify([{ TargetContent: 'x', ReplacementContent: '## Compact Chunk' }]),
+        ArtifactMetadata: JSON.stringify({ RequestFeedback: true }),
+      },
+      want: '## Compact Chunk',
+    },
+    {
+      name: 'edit_file',
+      rawInput: {
+        Path: '/tmp/plan.md',
+        Target: '## Deprecated',
+        Replacement: '',
+        ArtifactMetadata: { RequestFeedback: true, Summary: 'Remove deprecated phase' },
+      },
+      want: 'Remove deprecated phase',
+    },
+  ]
+  for (const tc of cases) {
+    const perm = mapPermissionToolCall({ name: tc.name, rawInput: tc.rawInput })
+    assert.equal(perm.isPlan, true)
+    assert.equal(perm.toolName, 'ExitPlanMode')
+    assert.equal(perm.plan, tc.want)
+    const hist = mapToolCall(tc.name, tc.rawInput)
+    assert.equal(hist.toolName, 'ExitPlanMode')
+    assert.equal(hist.toolInput.plan, tc.want)
+  }
 })
 for (const [i, toolCall] of shapes.entries()) test(`native plan approval: ${toolCall.name}`, { timeout: 15_000 }, async t => {
   const { n, calls, start } = await fixture(t)

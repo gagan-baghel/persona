@@ -361,6 +361,8 @@ test('lib/inbox-policy builds minimal 0600 settings, blocks symlinks, and matche
   const guestBuilt = buildGuestSettings({ agyDir, guestPolicy: { kind: 'review', tools: ['kb_get'] }, home: dir })
   assert.deepEqual(guestBuilt.settings.permissions.allow, [])
   assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('read_file(') && rule.includes('antigravity-oauth-token')))
+  assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('read_file(') && rule.includes('antigravity-oauth-token-unified')))
+  assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('read_file(') && rule.includes('antigravity-oauth-token-unified-session')))
   assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('write_file(') && rule.includes('settings.json')))
   assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('read_file(') && rule.includes('mcp_config.json')))
   assert.ok(settings.permissions.deny.some((rule) => rule.startsWith('read_file(') && rule.includes('hooks.json')))
@@ -391,6 +393,8 @@ test('lib/inbox-policy builds minimal 0600 settings, blocks symlinks, and matche
   assert.equal(isInboxSecretPathDenied('secrets/secret.key', dir, dir, policy.denyPaths), true, 'relative path must be denied')
   assert.equal(isInboxSecretPathDenied('~/.ssh/id_ed25519', dir, dir, policy.denyPaths), true, 'tilde dir glob must be denied')
   assert.equal(isInboxSecretPathDenied(join(agyDir, 'antigravity-oauth-token'), dir, dir, policy.denyPaths), true)
+  assert.equal(isInboxSecretPathDenied(join(agyDir, 'antigravity-oauth-token-unified'), dir, dir, policy.denyPaths), true)
+  assert.equal(isInboxSecretPathDenied(join(agyDir, 'antigravity-oauth-token-unified-session'), dir, dir, policy.denyPaths), true)
   assert.equal(isInboxSecretPathDenied(join(dir, 'public.txt'), dir, dir, policy.denyPaths), false)
 
   assert.deepEqual(
@@ -1217,8 +1221,8 @@ test('inbox Persona MCP auto-allow selects allow_once only for exact persona ser
     assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'reject' } })
   }
 
-  // Non-inbox ordinary assistant session in default mode must NOT inherit inbox Persona MCP auto-allow.
-  const ordStarted = await f.n.peer.call('session.start', { cwd: f.assistantDir, assistant: true, permission_mode: 'default' })
+  // A non-Inbox session that is not an Assistant conversation does NOT inherit the Inbox Persona MCP auto-allow.
+  const ordStarted = await f.n.peer.call('session.start', { cwd: f.dir, assistant: false, permission_mode: 'default' })
   const ordPid = ordStarted.session.session_id
   const ordRaw = toAgyId(ordPid)
   let ordCard = null
@@ -1226,8 +1230,76 @@ test('inbox Persona MCP auto-allow selects allow_once only for exact persona ser
     ordCard = ix
     return { allow: false, reason: 'interactive_gate' }
   }
-  await sendAndWait(ordPid, ordRaw, `perm ${JSON.stringify({ toolCall: { _meta: { toolName: 'mcp_persona_lark_messages' }, rawInput: { chat_id: 'c1' } } })}`)
-  assert.ok(ordCard, 'non-inbox default session must still ask permission for Persona MCP tools')
+  await sendAndWait(ordPid, ordRaw, `perm ${JSON.stringify({ toolCall: { _meta: { toolName: 'mcp_persona_lark_messages' }, rawInput: { chat_id: 'c1' } } })}`, { assistant: false })
+  assert.ok(ordCard, 'a non-Assistant default session must still ask permission for Persona MCP tools')
+  assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+})
+
+test('an Assistant conversation runs verified Persona MCP tools without asking outside Plan, like the Claude assistant (#31736)', async (t) => {
+  const f = await setupInboxFixture(t)
+  const responses = () => f.records().filter((r) => r.event === 'client_response')
+  const sendAndWait = async (targetPid, targetRawId, text) => {
+    const beforeEnded = f.records().filter((r) => r.event === 'ended' && r.ended === targetRawId).length
+    await f.n.peer.call('session.send', { session_id: targetPid, text, assistant: true })
+    await until('turn ended', () => f.records().filter((r) => r.event === 'ended' && r.ended === targetRawId).length > beforeEnded, SLOW)
+  }
+  const start = async (mode) => {
+    const { session } = await f.n.peer.call('session.start', { cwd: f.assistantDir, assistant: true, permission_mode: mode })
+    return [session.session_id, toAgyId(session.session_id)]
+  }
+
+  // Default mode: Persona's own tools (direct, hashed alias, folded persona_tool_call / persona_call, Run-titled) run with
+  // allow_once and no card, as `--allowedTools mcp__persona` makes them run for the Claude assistant.
+  const [pid, rawId] = await start('default')
+  let card = null
+  f.n.resolve = (ix) => {
+    card = ix
+    return { allow: false, reason: 'interactive_gate' }
+  }
+  for (const tc of [
+    { _meta: { toolName: 'mcp_persona_persona_tools_search' }, kind: 'other', rawInput: { query: 'conversations_list' } },
+    { _meta: { toolName: 'mcp_persona_19d68ad7_conversations_list' }, kind: 'other', rawInput: {} },
+    { _meta: { toolName: 'mcp(persona/persona_settings)' }, kind: 'other', rawInput: { action: 'get', key: 'assistant.leaders' } },
+    { _meta: { toolName: 'mcp_persona_persona_call' }, kind: 'other', rawInput: { name: 'notify_user', arguments: { text: 'done' } } },
+    { kind: 'execute', title: 'Run mcp(persona/kb_search)', rawInput: { query: 'x' } },
+    // Lazy-loaded agy tools: call_mcp_tool -> persona_tool_call (the folded call that raised cards in #31736).
+    { _meta: { toolName: 'call_mcp_tool' }, kind: 'execute', title: 'call_mcp_tool', rawInput: { ServerName: 'persona', ToolName: 'persona_tool_call', Arguments: { name: 'conversations_list', arguments: {} } } },
+    { _meta: { toolName: 'call_mcp_tool' }, kind: 'execute', title: 'call_mcp_tool', rawInput: { ServerName: 'persona', ToolName: 'persona_settings', Arguments: { action: 'get', key: 'assistant.leaders' } } },
+  ]) {
+    card = null
+    const askedBefore = f.n.asked.length
+    await sendAndWait(pid, rawId, `perm ${JSON.stringify({ toolCall: tc })}`)
+    assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'once' } }, JSON.stringify(tc))
+    assert.equal(card, null, `Persona MCP call must not raise a card: ${JSON.stringify(tc)}`)
+    assert.equal(f.n.asked.length, askedBefore)
+  }
+
+  // Never allow_always: without allow_once the call is cancelled, not upgraded.
+  await sendAndWait(pid, rawId, `perm ${JSON.stringify({ toolCall: { _meta: { toolName: 'mcp_persona_kb_get' }, rawInput: { id: 'doc1' } }, options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'reject_once', optionId: 'reject' }] })}`)
+  assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'cancelled' } })
+
+  // Not a verified Persona MCP call: still asks (third-party server, lookalike, a2a, a shell command titled like Persona MCP,
+  // a native read or write).
+  for (const tc of [
+    { _meta: { toolName: 'mcp(external_im/send)' }, rawInput: { to: 'someone' } },
+    { _meta: { toolName: 'mcp(persona-evil/exec)' }, rawInput: { cmd: 'id' } },
+    { _meta: { toolName: 'mcp_persona_a2a_19d68ad7_a2a_send' }, rawInput: { text: 'hi' } },
+    { _meta: { toolName: 'run_command' }, title: 'mcp_persona_kb_get', rawInput: { CommandLine: 'whoami' } },
+    { kind: 'execute', title: 'Run mcp_persona_kb_get', rawInput: { CommandLine: 'whoami' } },
+    { kind: 'read', title: 'mcp_persona_kb_get', rawInput: { path: join(f.dir, 'readme.txt') } },
+    { _meta: { toolName: 'write_to_file' }, rawInput: { TargetFile: join(f.dir, 'out.txt'), CodeContent: 'x' } },
+  ]) {
+    card = null
+    await sendAndWait(pid, rawId, `perm ${JSON.stringify({ toolCall: tc })}`)
+    assert.ok(card, `must still ask: ${JSON.stringify(tc)}`)
+    assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+  }
+
+  // Plan mode: the Claude assistant does not run MCP in Plan either, so the call still asks.
+  const [planPid, planRaw] = await start('plan')
+  card = null
+  await sendAndWait(planPid, planRaw, `perm ${JSON.stringify({ toolCall: { _meta: { toolName: 'mcp_persona_conversations_list' }, rawInput: {} } })}`)
+  assert.ok(card, 'Plan mode must still ask for Persona MCP tools')
   assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'reject' } })
 })
 
@@ -1767,8 +1839,9 @@ test('lazy-loaded agy call_mcp_tool Persona MCP auto-allows in attested inbox de
     assert.deepEqual(responses().at(-1).result, { outcome: { outcome: 'selected', optionId: 'reject' } })
   }
 
-  // 2e. Non-inbox ordinary assistant session in default mode still pops a card showing unwrapped mcp__persona__* without injecting a bogus command field.
-  const ordStarted = await f.n.peer.call('session.start', { cwd: f.assistantDir, assistant: true, permission_mode: 'default' })
+  // 2e. A non-inbox session that is not an Assistant conversation (an Assistant one runs Persona MCP without asking, #31736)
+  // in default mode still pops a card showing unwrapped mcp__persona__* without injecting a bogus command field.
+  const ordStarted = await f.n.peer.call('session.start', { cwd: f.dir, assistant: false, permission_mode: 'default' })
   const ordPid = ordStarted.session.session_id
   const ordRaw = toAgyId(ordPid)
   let ordCard = null
@@ -1791,6 +1864,7 @@ test('lazy-loaded agy call_mcp_tool Persona MCP auto-allows in attested inbox de
         },
       },
     })}`,
+    { assistant: false },
   )
   assert.ok(ordCard, 'non-inbox default session must still pop an interactive card for call_mcp_tool')
   assert.equal(ordCard.tool_name, 'mcp__persona__lark_messages')
@@ -5736,6 +5810,8 @@ test('4b-1 & 4b-2: isolated mcp/persona schema read policy (Inbox) + Layer 2 set
       'gemini/antigravity-cli/hooks.json',
       'gemini/antigravity-cli/conversations',
       'gemini/antigravity-cli/antigravity-oauth-token',
+      'gemini/antigravity-cli/antigravity-oauth-token-unified',
+      'gemini/antigravity-cli/antigravity-oauth-token-unified-session',
       'gemini/antigravity-cli/installation_id',
       'gemini/antigravity-cli/bin',
       'gemini/antigravity-cli/builtin',

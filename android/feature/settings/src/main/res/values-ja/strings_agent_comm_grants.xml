@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_agent_comm_section_title">外部メッセージと Agent による連絡</string>
+    <string name="settings_agent_comm_switch_title">Agent による代理連絡を許可</string>
+    <string name="settings_agent_comm_switch_hint">初期設定はオフです。メインチャットで許可したセッション限定の連絡範囲内でのみ Agent が連絡できます（購入・削除・承認は不可）。変更にはスマートフォンでの確認が 1 回必要です。</string>
+    <string name="settings_agent_comm_pending_notice">許可カードでの承認を待っています。承認前は設定を変更しません。</string>
+    <string name="settings_agent_comm_check_status">状態を確認</string>
+    <string name="settings_agent_comm_saved_notice">承認された設定を Persona サーバーから確認しました。</string>
+    <string name="settings_agent_comm_declined_notice">承認されませんでした。設定は変更されていません。</string>
+    <string name="settings_agent_comm_failed_notice">設定を確認できませんでした。更新してから再試行してください。</string>
+    <string name="settings_agent_comm_unsupported_notice">この Persona サーバーは Agent による連絡設定に未対応です。</string>
+    <string name="settings_agent_comm_grants_section_title">継続的な承認</string>
+    <string name="settings_agent_comm_message_place">%1$s · %2$s · %3$s</string>
+    <string name="settings_agent_comm_message_revoke_message">%1$s（%2$s、%3$s）への自動送信を停止します。送信済みのメッセージは取り消されません。</string>
+</resources>

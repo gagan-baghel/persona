@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
 // ---- re-splitting the last week's usage by directory (docs/server/machines.md "Token usage by project") ----
@@ -76,7 +76,7 @@ func (d *DB) UsageResplit(ctx context.Context, machine, from string) (UsageRespl
 func (d *DB) UsageNotSplit(ctx context.Context, machine, dir string, since, until time.Time) (bool, error) {
 	var any bool
 	err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_usage WHERE machine_id = $1 AND directions IS NULL AND dir = $5
-		AND agent = ANY($2) AND step IN (60, 600) AND ts >= $3 AND ts < $4)`, machine, tokenuse.FileAgents(), since, until, dir).Scan(&any)
+		AND agent = ANY($2) AND step IN (60, 600) AND ts >= $3 AND ts < $4)`, machine, usagemeter.FileAgents(), since, until, dir).Scan(&any)
 	return any, err
 }
 
@@ -106,7 +106,7 @@ func (d *DB) ResplitUsage(ctx context.Context, machine, from string, buckets []p
 	read := map[resplitKey][]proto.UsageBucket{}
 	dirs := []string{from}
 	for _, b := range buckets {
-		if b.Dir == "" || !tokenuse.FileMetered(b.Agent) {
+		if b.Dir == "" || !usagemeter.FileMetered(b.Agent) {
 			continue
 		}
 		k := resplitKey{b.Minute / UsageResplitStep * UsageResplitStep, b.Model, b.Launcher, b.Agent}
@@ -129,7 +129,7 @@ func (d *DB) ResplitUsage(ctx context.Context, machine, from string, buckets []p
 					sum(output)::bigint, sum(requests)::bigint
 				FROM machine_usage WHERE machine_id = $1 AND directions IS NULL AND dir = ANY($5) AND agent = ANY($2) AND step IN (60, 600)
 					AND ts >= to_timestamp($3) AND ts < to_timestamp($4)
-				GROUP BY 1, 2, 3, 4, 5`, machine, tokenuse.FileAgents(), lo, hi, dirs)
+				GROUP BY 1, 2, 3, 4, 5`, machine, usagemeter.FileAgents(), lo, hi, dirs)
 			if err != nil {
 				return err
 			}

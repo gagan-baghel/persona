@@ -1,17 +1,12 @@
 package node
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/url"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -25,34 +20,14 @@ import (
 // soon as that model answers an availability probe again. Worker Agent conversations keep their own cheaper-tier
 // behavior and carry no marker.
 
-// ModelRecoveryReason classifies the failure that moved a conversation off its configured model.
-func ModelRecoveryReason(result string) string {
-	t := strings.ToLower(strings.TrimSpace(result))
-	switch {
-	case assistantSafeguardsRefusal(result):
-		return proto.ModelRecoveryReasonSafeguards
-	case strings.Contains(t, "model_not_found") || strings.Contains(t, "model not found") ||
-		strings.Contains(t, "model does not exist") || strings.Contains(t, "issue with the selected model"):
-		return proto.ModelRecoveryReasonUnavailable
-	case assistantServerError.MatchString(t):
-		return proto.ModelRecoveryReasonServer
-	case assistantRateLimit.MatchString(t) || strings.Contains(t, "rate limit") || strings.Contains(t, "rate_limit") ||
-		strings.Contains(t, "too many requests"):
-		if strings.Contains(t, "quota_exhausted") || strings.Contains(t, "quota usage limit") || strings.Contains(t, "usage limit") {
-			return proto.ModelRecoveryReasonQuota
-		}
-		return proto.ModelRecoveryReasonRateLimit
-	default:
-		return proto.ModelRecoveryReasonServer
-	}
-}
+// ModelRecoveryReason classifies the failure that moved a conversation off its configured model; the pure rule is
+// assistantrecovery.Reason. This exported root identifier stays for existing callers and tests.
+var ModelRecoveryReason = assistantrecovery.Reason
 
 const modelRecoveryProbeEvery = time.Minute
 
 // GatewayAvailableAgain shares the transcript parser used by worker usage-limit waits.
-func GatewayAvailableAgain(text string, at time.Time) (time.Time, bool) {
-	return transcript.GatewayAvailableAgain(text, at)
-}
+var GatewayAvailableAgain = transcript.GatewayAvailableAgain
 
 // recoveryProtected says the conversation is the main one or a leader/supervisor one, the only conversations the
 // owner's auto-switch-and-return rule applies to. The manager marks both through follows_setting (assistant/start.go);
@@ -81,22 +56,12 @@ func (n *Node) modelRecovery(id string) *proto.ModelRecovery {
 }
 
 // modelRecoverySwitched says the marker is an active move to another model, not an exhausted or no-switch record.
-// From may legitimately be empty when the conversation follows the launcher default.
-func modelRecoverySwitched(r *proto.ModelRecovery) bool {
-	return r != nil && !r.ChainExhausted && r.To != "" && r.From != r.To
-}
+// From may legitimately be empty when the conversation follows the launcher default. Pure core: recovery.Switched.
+var modelRecoverySwitched = assistantrecovery.Switched
 
 // modelRecoveryProbeFrom is the concrete model to probe. Explicit and older persisted records use From; a launcher
-// default keeps its requested From and carries its resolved identity separately.
-func modelRecoveryProbeFrom(r *proto.ModelRecovery) string {
-	if r == nil {
-		return ""
-	}
-	if r.ProbeFrom != "" {
-		return r.ProbeFrom
-	}
-	return r.From
-}
+// default keeps its requested From and carries its resolved identity separately. Pure core: recovery.ProbeFrom.
+var modelRecoveryProbeFrom = assistantrecovery.ProbeFrom
 
 // putModelRecovery stores the marker in memory and persists the session state so a node restart keeps it.
 func (n *Node) putModelRecovery(id string, r *proto.ModelRecovery) {
@@ -146,31 +111,13 @@ func (n *Node) recordRecoverySwitch(id, launcher, from, probeFrom, to, reason st
 		choice = &proto.ModelRecoveryChoice{Effort: e.Effort, UseEffort: e.UseEffort, Fingerprint: e.Fingerprint, Launcher: launcher}
 	} else {
 		n.mu.Lock()
-		if current := n.recoveries[id]; current != nil {
+		if current := n.recoveryReg().Lookup(id); current != nil {
 			e := current.from
 			choice = &proto.ModelRecoveryChoice{Effort: e.Effort, UseEffort: e.UseEffort, Fingerprint: e.Fingerprint, Launcher: launcher}
 		}
 		n.mu.Unlock()
 	}
-	r := &proto.ModelRecovery{From: from, ProbeFrom: probeFrom, To: to, Reason: reason, At: time.Now().UTC(), Tried: append([]string{}, tried...), Choice: choice}
-	if prev != nil && prev.From == from {
-		if prev.Choice != nil && choice != nil && !prev.ChainExhausted {
-			e := modelExecution{Model: prev.From, Effort: prev.Choice.Effort, UseEffort: prev.Choice.UseEffort, Fingerprint: prev.Choice.Fingerprint}
-			current := modelExecution{Model: from, Effort: choice.Effort, UseEffort: choice.UseEffort, Fingerprint: choice.Fingerprint}
-			if prev.Choice.Launcher == launcher && sameModelChoice(e, current) {
-				r.Choice = prev.Choice // the first configured execution identity wins throughout one recovery chain
-			}
-		}
-		if prev.ProbeFrom != "" {
-			r.ProbeFrom = prev.ProbeFrom // the first configured identity wins throughout one recovery chain
-		}
-		if resets == nil {
-			r.ResetsAt = prev.ResetsAt // keep the first reset the upstream named for this configured model
-		}
-	}
-	if resets != nil {
-		r.ResetsAt = resets
-	}
+	r := assistantrecovery.BuildSwitch(prev, from, probeFrom, to, reason, resets, tried, choice, launcher, time.Now().UTC())
 	n.putModelRecovery(id, r)
 	n.notifySessions()
 }
@@ -182,16 +129,7 @@ func (n *Node) recordRecoveryExhausted(id, reason string, resets *time.Time, tri
 		return
 	}
 	prev := n.modelRecovery(id)
-	r := &proto.ModelRecovery{Reason: reason, At: time.Now().UTC(), Tried: append([]string{}, tried...), ChainExhausted: true}
-	if prev != nil {
-		r.From, r.ProbeFrom, r.To = prev.From, prev.ProbeFrom, prev.To
-		r.Choice = prev.Choice
-	}
-	if resets != nil {
-		r.ResetsAt = resets
-	} else if prev != nil {
-		r.ResetsAt = prev.ResetsAt
-	}
+	r := assistantrecovery.BuildExhausted(prev, reason, resets, tried, time.Now().UTC())
 	n.putModelRecovery(id, r)
 	n.notifySessions()
 }
@@ -223,46 +161,23 @@ func (n *Node) modelRecoveryLoop(ctx context.Context) {
 }
 
 func (n *Node) probeModelRecoveries(ctx context.Context) {
-	type probeTarget struct {
-		from      string
-		probeFrom string
-		to        string
-		at        time.Time
-		launcher  string
-		fromLive  bool
-	}
-	targets := map[string]probeTarget{}
 	n.mu.Lock()
 	var stateSessions map[string]sessionState
 	if n.state != nil {
 		n.state.mu.Lock()
 		stateSessions = n.state.Sessions
 	}
-	for id, r := range n.recoveryMarks {
-		if modelRecoverySwitched(r) && !r.Returning {
-			if pf := modelRecoveryProbeFrom(r); pf != "" {
-				var launcher string
-				if stateSessions != nil {
-					launcher = stateSessions[id].Launcher
-				}
-				if launcher != "" {
-					targets[id] = probeTarget{from: r.From, probeFrom: pf, to: r.To, at: r.At, launcher: launcher, fromLive: true}
-				}
-			}
-		}
-	}
 	// A reconnect starts with an empty recoveryMarks map. Include markers that exist only in session state, with any
 	// live map entry winning over its persisted copy. n.mu -> state.mu is the established lock order.
+	launchers := make(map[string]string, len(stateSessions))
+	persisted := make(map[string]*proto.ModelRecovery, len(stateSessions))
 	for id, st := range stateSessions {
-		if _, live := n.recoveryMarks[id]; live {
-			continue
-		}
-		if r := st.ModelRecovery; modelRecoverySwitched(r) && !r.Returning && st.Launcher != "" {
-			if pf := modelRecoveryProbeFrom(r); pf != "" {
-				targets[id] = probeTarget{from: r.From, probeFrom: pf, to: r.To, at: r.At, launcher: st.Launcher}
-			}
+		launchers[id] = st.Launcher
+		if st.ModelRecovery != nil {
+			persisted[id] = st.ModelRecovery
 		}
 	}
+	targets := assistantrecovery.CollectProbeTargets(n.recoveryMarks, persisted, launchers)
 	if n.state != nil {
 		n.state.mu.Unlock()
 	}
@@ -272,7 +187,7 @@ func (n *Node) probeModelRecoveries(ctx context.Context) {
 			return
 		}
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		ok := n.launcherModelAnswers(cctx, want.launcher, want.probeFrom)
+		ok := n.launcherModelAnswers(cctx, want.Launcher(), want.ProbeFrom())
 		cancel()
 		if !ok {
 			continue
@@ -285,14 +200,12 @@ func (n *Node) probeModelRecoveries(ctx context.Context) {
 			n.state.mu.Lock()
 			st := n.state.Sessions[id]
 			curLauncher = st.Launcher
-			if r == nil && !want.fromLive {
+			if r == nil && !want.FromLive() {
 				r = st.ModelRecovery
 			}
 			n.state.mu.Unlock()
 		}
-		if modelRecoverySwitched(r) && !r.Returning &&
-			r.From == want.from && modelRecoveryProbeFrom(r) == want.probeFrom &&
-			r.To == want.to && r.At.Equal(want.at) && curLauncher == want.launcher {
+		if assistantrecovery.ProbeTargetCurrent(r, want.From(), want.ProbeFrom(), want.To(), want.At(), want.Launcher(), curLauncher) {
 			c := *r
 			c.Returning = true
 			n.putModelRecoveryLocked(id, &c)
@@ -341,29 +254,29 @@ func (n *Node) applyModelRecoveryReturn(ctx context.Context, id, askedModel stri
 		return execution
 	}
 	now := time.Now()
-	// An existing hold that expired for this exact request counts as natural expiry. So does an aged persisted record
-	// whose original full identity still matches: age must not turn it into a cold fallback.
-	naturalExpiry := holdExpired && askedModel == marker.From && execution.Model == marker.From ||
-		!marker.At.IsZero() && now.Sub(marker.At) >= assistantRefusalSticky && askedModel == marker.From && execution.Model == marker.From
-	// Its two-hour sticky record must still skip a wasted same-model retry. A confirmed recovery/reset releases all recovery bookkeeping.
-	confirmed := marker.Returning || marker.ResetsAt != nil && now.After(*marker.ResetsAt)
-	if !confirmed && !naturalExpiry {
-		confirmed = n.returnToConfiguredAt(ctx, id, now)
+	natural := assistantrecovery.NaturalExpiry(askedModel, execution.Model, marker.From, holdExpired, marker.At, now, assistantRefusalSticky)
+	confirmed := assistantrecovery.ConfirmedReturn(marker.Returning, marker.ResetsAt, now)
+	probeAvailable := false
+	if !confirmed && !natural {
+		probeAvailable = n.returnToConfiguredAt(ctx, id, now)
 	}
+	// The two-hour sticky record must still skip a wasted same-model retry. A confirmed recovery/reset releases all
+	// recovery bookkeeping; the pure branch order lives in assistantrecovery.DecideReturn.
+	d := assistantrecovery.DecideReturn(askedModel, execution.Model, marker.From, marker.To, holdExpired, probeAvailable,
+		marker.At, now, assistantRefusalSticky, marker.Returning, marker.ResetsAt)
 	switch {
-	case confirmed:
+	case d.Restore():
 		// Confirmed recovery is stronger than simultaneous natural expiry: release the hold and unavailable record too.
 		execution.Model = marker.From
 		n.releaseModelRecovery(id, marker.From)
-	case naturalExpiry:
+	case d.Expire():
 		execution.Model = marker.From
 		n.clearModelRecovery(id)
-	default:
-		if askedModel == marker.From && execution.Model == marker.From {
-			execution.Model = marker.To // a cold restart has no hold, but the persisted fallback still applies
-			execution.PersistedModel = false
-			execution.FromRecovery = true
-		}
+	case d.ColdSwitch():
+		// A cold restart has no hold, but the persisted fallback still applies.
+		execution.Model = marker.To
+		execution.PersistedModel = false
+		execution.FromRecovery = true
 	}
 	return execution
 }
@@ -402,17 +315,9 @@ func (n *Node) releaseModelRecoveryLocked(id, configured string) (dropped bool) 
 			launcher = st.Launcher
 		}
 	}
-	probeFrom := modelRecoveryProbeFrom(marker)
-	for k := range n.unavailable {
-		l, model, ok := strings.Cut(k, "\x00")
-		// Only this conversation's original launcher supplied the availability evidence. A same-named model on another
-		// launcher, or on an unidentified one, keeps its own unavailable record.
-		if !ok || l != launcher {
-			continue
-		}
-		if model == configured || marker != nil && (model == marker.From || model == probeFrom) {
-			delete(n.unavailable, k)
-		}
+	// The key selection is the pure recovery.DropUnavailableKeys rule; the map mutation stays here under n.mu.
+	for _, k := range assistantrecovery.DropUnavailableKeys(n.unavailable, launcher, configured, marker) {
+		delete(n.unavailable, k)
 	}
 	if marker == nil {
 		return false
@@ -421,7 +326,8 @@ func (n *Node) releaseModelRecoveryLocked(id, configured string) (dropped bool) 
 	return true
 }
 
-func unavailableKey(launcher, model string) string { return launcher + "\x00" + model }
+// unavailableKey is the launcher/model map key; the pure key rule lives in assistantrecovery.UnavailableKey.
+var unavailableKey = assistantrecovery.UnavailableKey
 
 // configuredModelAvailable asks the launcher's gateway whether the conversation's configured model can answer now.
 // A 2xx (including a content refusal, which still proves the model is served) or a 4xx other than 429 counts as
@@ -457,40 +363,14 @@ var assistantModelProbe = func(ctx context.Context, n *Node, launcher, model str
 	return probeGateway(ctx, base, key, n.resolvedLauncherModel(ctx, launcher, model), headers)
 }
 
-// probeGateway is the probe's HTTP seam: one one-token request to the gateway. A 2xx (including a stream ended with a
-// refusal) proves the model is served and has quota; a 429/5xx/auth error or a connection failure keeps the fallback.
+// probeGateway is the node shell for the probe's HTTP core: it parses the custom headers and injects the
+// timeout-bounded client. The request build and status rule live in assistantrecovery.ProbeGateway.
 func probeGateway(ctx context.Context, base, key, model, headers string) bool {
-	root, err := rootURL(base)
-	if err != nil || model == "" || key == "" {
-		return false
-	}
-	body, _ := json.Marshal(map[string]any{
-		"model": model, "max_tokens": 1,
-		"messages": []map[string]string{{"role": "user", "content": "ping"}},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(root, "/v1")+"/v1/messages", bytes.NewReader(body))
-	if err != nil {
-		return false
-	}
-	for name, value := range piHeaders(headers) {
-		req.Header.Set(name, value)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("x-api-key", key)
-	req.Header.Set("Authorization", "Bearer "+key)
-	modelhttp.SetDefaultUserAgent(req.Header)
-	modelhttp.SetOpenCodeSession(req.Header, req.URL.String(), modelhttp.OpenCodeSessionHeaderValue(headers))
-	resp, err := modelProbeHTTPClient.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	return probeStatusOK(resp.StatusCode)
+	return assistantrecovery.ProbeGateway(ctx, base, key, model, headers, piHeaders(headers), modelProbeHTTPClient)
 }
 
 // probeStatusOK is the probe's rule: only a 2xx proves the configured model is served and has quota right now.
-func probeStatusOK(status int) bool { return status >= 200 && status < 300 }
+var probeStatusOK = assistantrecovery.StatusOK
 
 // modelProbeHTTPClient sends availability probes; a gateway that hangs must not hold the probe loop.
 var modelProbeHTTPClient = &http.Client{Timeout: 15 * time.Second,
@@ -533,16 +413,9 @@ func (n *Node) launcherGateway(ctx context.Context, launcher string) (base, key,
 }
 
 // settingsEnv is a Claude Code settings document's string env values.
-func settingsEnv(s map[string]any) map[string]string {
-	out := map[string]string{}
-	env, _ := s["env"].(map[string]any)
-	for k, v := range env {
-		if v, ok := v.(string); ok {
-			out[k] = v
-		}
-	}
-	return out
-}
+// settingsEnv is the recovery package's settings-document env reader, kept under the root name for the launcher env
+// callers and tests.
+var settingsEnv = assistantrecovery.SettingsEnv
 
 // resolvedLauncherModel is the concrete model an alias (opus, default…) stands for on launcher, so the probe asks the
 // gateway for the model the conversation actually runs; the model itself when the list does not say.
@@ -562,13 +435,8 @@ func (n *Node) resolvedLauncherModel(ctx context.Context, launcher, model string
 	return model
 }
 
-func rootURL(base string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(base))
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("bad gateway url %q", base)
-	}
-	return strings.TrimRight(u.String(), "/"), nil
-}
+// rootURL validates and trims a gateway base URL; the pure rule is assistantrecovery.RootURL.
+var rootURL = assistantrecovery.RootURL
 
 // decorateModelRecovery projects the node-owned marker onto Session.model_fallback, the shape every shipped client
 // already renders as "switched to X" with "back to the configured model" (#2528, #5202). The runtime's own
@@ -580,45 +448,13 @@ func (n *Node) decorateModelRecovery(s *proto.Session) {
 		return // no marker to show, or the runtime's own refusal fallback is the stronger record
 	}
 	r := n.modelRecovery(s.SessionID)
-	if r == nil {
-		return
-	}
-	original := r.From
-	if original == "" {
-		original = "default" // every client suppresses a returning line with an empty original; keep the default visible
-	}
-	f := &proto.ModelRefusal{
-		Subtype:           "model_refusal_fallback",
-		OriginalModel:     original,
-		Category:          r.Reason,
-		Scope:             "session",
-		Explanation:       ModelRecoveryExplanation(r.Reason),
-		RecoveryReset:     r.ResetsAt,
-		RecoveryExhausted: r.ChainExhausted,
-		RecoveryReturning: r.Returning,
-		RecoveryTried:     strings.Join(r.Tried, " → "),
-	}
-	if !r.ChainExhausted && r.To != "" && r.From != r.To {
-		f.FallbackModel = r.To
-	}
-	if f.FallbackModel == "" && !r.ChainExhausted {
-		return // nothing true to say yet
+	f := assistantrecovery.DecorateMarker(r)
+	if f == nil {
+		return // nothing true to show yet
 	}
 	s.ModelFallback = f
 }
 
-// ModelRecoveryExplanation is the public, non-internal reason text for a recovery reason enum.
-func ModelRecoveryExplanation(reason string) string {
-	switch reason {
-	case proto.ModelRecoveryReasonSafeguards:
-		return "the model's safety classifier refused the request"
-	case proto.ModelRecoveryReasonQuota:
-		return "the account's quota was exhausted"
-	case proto.ModelRecoveryReasonRateLimit:
-		return "the model service was rate limited"
-	case proto.ModelRecoveryReasonUnavailable:
-		return "the model was not available on the gateway"
-	default:
-		return "the model service failed"
-	}
-}
+// ModelRecoveryExplanation is the public, non-internal reason text for a recovery reason enum. The text lives in
+// assistantrecovery.Explanation; this exported root identifier keeps existing callers.
+var ModelRecoveryExplanation = assistantrecovery.Explanation

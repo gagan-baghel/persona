@@ -451,3 +451,20 @@ test('sidebar conversation trees switch immediately during saves and restore the
   assert.equal(await look.setSidebarConversationTreeEnabled(false), true);
   assert.equal((await openModel()).sidebarConversationTreeEnabled, false);
 });
+
+test('device-only menu choices persist together, survive invalid storage, and keep the last saved value on write failure', async () => {
+  deviceLookBoundary.reset();
+  deviceLookBoundary.saved.set('ui.hiddenChatTools', 'invalid');
+  const look = await openModel();
+  assert.deepEqual(look.hiddenChatTools, []);
+  await Promise.all(['ocr', 'doc_scan', 'read-aloud'].map(key => look.setChatToolVisible(key, false)));
+  const next = await openModel();
+  assert.deepEqual(next.hiddenChatTools, ['ocr', 'doc_scan', 'read-aloud']);
+  deviceLookBoundary.putError = true;
+  assert.equal(await next.setChatToolVisible('ocr', true), false);
+  assert.equal(next.error, 'device_look_storage_failed');
+  assert.ok(next.hiddenChatTools.includes('ocr'));
+  deviceLookBoundary.putError = false;
+  assert.equal(await next.setChatToolVisible('ocr', true), true);
+  assert.deepEqual((await openModel()).hiddenChatTools, ['doc_scan', 'read-aloud']);
+});

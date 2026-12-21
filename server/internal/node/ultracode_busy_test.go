@@ -38,7 +38,7 @@ func TestUltracodeBusyUsesClaudeStatus(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.body+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			n := &Node{paths: map[string]string{id: path}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}, hooks: &hookTurns{},
+			n := &Node{paths: map[string]string{id: path}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}, hooks: newHookTurns(),
 				agents: map[string]host.Agent{id: {Agent: "claude", AgentStatus: tc.status, RawTitle: tc.title}}}
 			if tc.hookOpen {
 				now := time.Now()
@@ -46,7 +46,9 @@ func TestUltracodeBusyUsesClaudeStatus(t *testing.T) {
 				if err := os.Chtimes(path, old, old); err != nil {
 					t.Fatal(err)
 				}
-				n.hooks.m = map[string]*hookTurn{id: {prompts: 2, completed: 1, stopped: true, promptAt: now.Add(-time.Second), stopAt: old}}
+				n.hooks.Prompt(id, old)
+				n.hooks.Stop(id, old)
+				n.hooks.Prompt(id, now.Add(-time.Second))
 			}
 			if got := n.ultracodeBusy(id); got != tc.want {
 				t.Fatalf("busy = %v, want %v", got, tc.want)

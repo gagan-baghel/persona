@@ -278,3 +278,18 @@ func TestWaitForPolicyTakesTheEarliestDue(t *testing.T) {
 		})
 	}
 }
+
+func TestSupervisionTriageUnusableVerdictsDefer(t *testing.T) {
+	for _, model := range []*cannedModel{
+		{err: errors.New("model timeout")},
+		{answer: `{"verdicts":[{"number":1,"decision":"drop","reason":"discarded"}]}`},
+		{answer: `{"verdicts":[{"number":1,"decision":"wake"}]}`},
+		{answer: `{"verdicts":[{"number":1,"decision":"wake","reason":"first"},{"number":1,"decision":"defer","reason":"second"}]}`},
+	} {
+		items := TriageBatch{{Number: 1, Signal: "stalled"}}
+		got := items.Decide(t.Context(), model, i18n.Lang("en"))
+		if len(got) != 1 || got[0].Decision != supervisionDefer || got[0].Reason == "" {
+			t.Errorf("unusable response %+v produced %+v", model, got)
+		}
+	}
+}

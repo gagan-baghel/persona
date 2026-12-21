@@ -1,4 +1,4 @@
-Comment on a GitHub pull request or issue as the user. Everyone who can see the repository sees it (for a public repository, everyone), so the user approves each comment on their phone before it is posted, unless their rules allow it. Write what the user would write; never post on your own initiative what they have not asked for.{{template "shared/mcp_language" .}}
+Comment on a GitHub pull request or issue as the user. Everyone who can see the repository sees it (for a public repository, everyone), so the user approves each comment on their phone before it is posted, unless their rules allow it. Write what the user would write; never post on your own initiative what they have not asked for. {{template "shared/visible_write_entities" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {

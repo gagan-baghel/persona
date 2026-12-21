@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && (!node_shard || node_session)
 
 package node
 
@@ -7,16 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/link"
-	"github.com/nwverse/persona/server/internal/osproc"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func TestBackendWorkspaceRemovesIncompleteBareAfterFailedFetch(t *testing.T) {
@@ -100,7 +99,7 @@ func TestBackendWorkspaceFetchFailurePreservesPreexistingBare(t *testing.T) {
 			}
 			identities := make(map[string]string)
 			if owned {
-				id, err := workspaceFileID(common)
+				id, err := localws.FileID(common)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -142,7 +141,7 @@ func TestBackendWorkspaceReapsTemporaryPacksAfterFailedFetch(t *testing.T) {
 			journal.State = "preparing"
 			journal.Repositories[0].State = "pending"
 			journal.Repositories[0].ResolvedCommit = ""
-			if err := workspaceWrite(receipt, &journal); err != nil {
+			if err := localws.WriteReceipt(receipt, &journal); err != nil {
 				t.Fatal(err)
 			}
 			if tc.mirror {
@@ -173,7 +172,17 @@ func TestBackendWorkspaceReapsTemporaryPacksAfterFailedFetch(t *testing.T) {
 			testCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 			defer stop()
 			done := make(chan error, 1)
-			go func() { done <- prepareRemoteFetchWorkspace(ctx, n, req) }()
+			raw, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				out, err := n.handle(ctx, "task.workspace.prepare", raw)
+				if err == nil {
+					err = out.(taskworkspace.Record).Error
+				}
+				done <- err
+			}()
 			waitFor(t, "fetch to create temporary packs", func() bool {
 				_, err := os.Stat(marker)
 				return err == nil
@@ -182,8 +191,13 @@ func TestBackendWorkspaceReapsTemporaryPacksAfterFailedFetch(t *testing.T) {
 				cancel()
 			}
 			var problem *taskworkspace.Problem
-			if err := awaitRemoteFetch(t, testCtx, done); !errors.As(err, &problem) || problem.Code != tc.code {
-				t.Fatalf("prepare returned %v, want %s", err, tc.code)
+			select {
+			case <-testCtx.Done():
+				t.Fatal(testCtx.Err())
+			case err := <-done:
+				if !errors.As(err, &problem) || problem == nil || problem.Code != tc.code {
+					t.Fatalf("prepare returned %v, want %s", err, tc.code)
+				}
 			}
 			for _, name := range []string{"tmp_pack_receive", "tmp_idx_receive"} {
 				assertWorkspacePackMissing(t, filepath.Join(pack, name))
@@ -224,7 +238,7 @@ func TestBackendWorkspaceReapsTemporaryPacksOnRetry(t *testing.T) {
 	writeFile(t, filepath.Join(pack, "tmp_other_file"), "unrelated")
 	writeFile(t, filepath.Join(objects, "incoming-file"), "unrelated")
 	journal.InFlight = true
-	if err := workspaceWrite(receipt, &journal); err != nil {
+	if err := localws.WriteReceipt(receipt, &journal); err != nil {
 		t.Fatal(err)
 	}
 	control := filepath.Dir(filepath.Dir(receipt))
@@ -292,21 +306,6 @@ func TestBackendWorkspaceLeavesLinkedPackDirectoryAlone(t *testing.T) {
 		t.Fatalf("retry returned state %s, error %v", got.State, got.Error)
 	}
 	assertWorkspaceFile(t, stale, "outside the repository")
-}
-
-func TestWorkspaceGitFailedFetchTracksSurvivingChild(t *testing.T) {
-	// A surviving pack writer can close the command's output pipes while
-	// retaining the descriptors that belong to the operation.
-	cmd := exec.Command("sh", "-c", "sleep 20 >/dev/null 2>&1 & exit 128")
-	cmd.SysProcAttr = osproc.GroupAttr()
-	err, inFlight := runWorkspaceGit(cmd, true)
-	if cmd.Process != nil {
-		defer osproc.StopGroup(cmd.Process.Pid, true)
-	}
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 128 || !inFlight {
-		t.Fatalf("failed fetch returned %v, in flight = %t", err, inFlight)
-	}
 }
 
 func TestLocalTaskWorkspaceLeavesSourceTemporaryPacksAlone(t *testing.T) {

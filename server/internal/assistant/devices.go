@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
+	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -63,6 +64,7 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 		SessionID       string                           `json:"session_id"`
 		Cwd             string                           `json:"cwd"`
 		RecoveryID      string                           `json:"recovery_id"`
+		Checkpoint      string                           `json:"checkpoint,omitempty"`
 		RecoveryOnly    bool                             `json:"recovery_only"`
 		PrepareRecovery bool                             `json:"prepare_recovery"`
 		Query           string                           `json:"query"`
@@ -135,6 +137,8 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 		}
 		out, err := s.SendParams(ctx, SendParams{MachineID: machine, SessionID: p.SessionID, Params: map[string]any{}})
 		return out, true, err
+	case assistantwire.DeviceAssistantResumeCheck:
+		return map[string]any{"allowed": turnresume.CheckAllowed(ctx, s.turnResumeHost(), machine, params)}, true, nil
 	case "assistant.context":
 		_ = json.Unmarshal(params, &p)
 		// The machine is the connection's, not anything in params. A guest conversation gets no snapshot: it is the
@@ -145,7 +149,7 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 		if !s.assistantCaller(ctx, machine, p.SessionID) {
 			return ContextResult{}, true, nil
 		}
-		return s.Context(ctx, ContextParams{SessionID: p.SessionID, MachineID: machine, Cwd: p.Cwd, Ack: p.Ack, RecoveryID: p.RecoveryID, RecoveryOnly: p.RecoveryOnly, PrepareRecovery: p.PrepareRecovery, Query: p.Query}), true, nil
+		return s.Context(ctx, ContextParams{SessionID: p.SessionID, MachineID: machine, Cwd: p.Cwd, Ack: p.Ack, RecoveryID: p.RecoveryID, Checkpoint: p.Checkpoint, RecoveryOnly: p.RecoveryOnly, PrepareRecovery: p.PrepareRecovery, Query: p.Query}), true, nil
 	}
 	return nil, false, nil
 }

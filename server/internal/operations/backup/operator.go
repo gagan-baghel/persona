@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/secretkey"
 )
 
@@ -491,13 +492,13 @@ func compareIdentity(expected, actual DatabaseIdentity, part, keyFingerprint str
 	return nil
 }
 
-func anySealedValueOpens(values []string, keys [][]byte) bool {
+func anySealedValueOpens(values []db.SealedValue, keys [][]byte) bool {
 	if len(values) == 0 {
 		return true
 	}
 	for _, value := range values {
 		for _, key := range keys {
-			if _, err := secretkey.OpenWith(key, value); err == nil {
+			if _, err := secretkey.OpenWithAAD(key, value.Sealed, value.AAD); err == nil {
 				return true
 			}
 		}

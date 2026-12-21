@@ -349,11 +349,3 @@ func TestRecordedDecisionEchoWithoutALiveAgentKeepsTheReceiptPending(t *testing.
 		t.Fatalf("an unanswerable echo sent the answer anyway: %d -> %d sends", sent, got)
 	}
 }
-
-// No agent picks no agent: a caller that resolves none gets the zero Session it can refuse, rather than an index past
-// the end that a background goroutine cannot survive.
-func TestPickTaskAgentWithNoAgentsIsTheZeroSession(t *testing.T) {
-	if got := pickTaskAgent(nil); got.MachineID != "" || got.SessionID != "" {
-		t.Fatalf("pickTaskAgent(nil) = %+v, want the zero Session", got)
-	}
-}

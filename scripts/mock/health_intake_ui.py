@@ -12,7 +12,7 @@ def pages():
     result = {}
     for path in sorted(FIXTURES.glob("*.response.json")):
         _, locale, version, page, _, _ = path.name.split(".")
-        result[f"{locale}.{version}.{page}"] = json.loads(path.read_text())
+        result[f"{locale}.{version}.{page}"] = json.loads(path.read_text(encoding="utf-8"))
     return result
 
 

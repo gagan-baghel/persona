@@ -141,6 +141,21 @@ func setProxyEnv(t *testing.T, addr string) {
 	t.Setenv("HTTPS_PROXY", addr)
 }
 
+// setProxyVar sets a proxy variable's upper-case spelling (name, such as HTTPS_PROXY) to upper and its lower-case
+// spelling to lower. On Linux and macOS they are two variables, and the upper-case one wins unless it is empty. On
+// Windows, whose environment names are case-insensitive, they are one variable holding whichever was set last (#33175).
+// So the spelling that should win is set last: every OS ends up with the same effective value and expects the same proxy.
+func setProxyVar(t *testing.T, name, upper, lower string) {
+	t.Helper()
+	if upper == "" {
+		t.Setenv(name, "")
+		t.Setenv(strings.ToLower(name), lower)
+		return
+	}
+	t.Setenv(strings.ToLower(name), lower)
+	t.Setenv(name, upper)
+}
+
 func clearProxyEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"} {
@@ -187,10 +202,9 @@ func TestEnvHTTPClient(t *testing.T) {
 	f.get(t, c, serviceURL, false, 2, 3)
 	f.get(t, c, "http://other.example/origin", true, 3, 3)
 	t.Setenv("NO_PROXY", "")
-	t.Setenv("http_proxy", "http://lower-case.example:3128")
+	setProxyVar(t, "HTTP_PROXY", f.proxy.URL, "http://lower-case.example:3128") // the upper-case spelling wins
 	f.get(t, client(), serviceURL, true, 4, 3)
-	t.Setenv("http_proxy", "")
-	t.Setenv("HTTP_PROXY", "http://user:s3%zzcret@proxy.example:3128")
+	setProxyVar(t, "HTTP_PROXY", "http://user:s3%zzcret@proxy.example:3128", "")
 	f.get(t, client(), serviceURL, false, 4, 4)
 }
 

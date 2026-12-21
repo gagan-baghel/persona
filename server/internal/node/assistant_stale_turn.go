@@ -214,7 +214,7 @@ func (n *Node) reconcileStaleTurn(p *assistantProc) bool {
 		return false
 	}
 	n.mu.Lock()
-	_, recovering := n.recoveries[p.id]
+	_, recovering := n.recoveryReg().Get(p.id)
 	n.mu.Unlock()
 	if recovering {
 		return false
@@ -267,7 +267,7 @@ func (n *Node) maybeProbeStaleCodexTurn(p *assistantProc) {
 	p.mu.Lock()
 	p.cx.mu.Lock()
 	now := time.Now()
-	due := n.canReconcileCodexTurnLocked(p) && !p.staleProbing && n.typing.inputIdle(p.id, 0) &&
+	due := n.canReconcileCodexTurnLocked(p) && !p.staleProbing && n.execution().Input().Idle(p.id, 0) &&
 		p.quiet() >= assistantStaleTurn && now.Sub(p.staleLooked) >= assistantStaleRecheck
 	turn := staleCodexTurn{id: p.cx.turnID, out: p.lastOut.Load()}
 	if due {
@@ -283,7 +283,7 @@ func (n *Node) maybeProbeStaleCodexTurn(p *assistantProc) {
 }
 
 func (n *Node) canReconcileCodexTurnLocked(p *assistantProc) bool {
-	return n.procs[p.id] == p && n.recoveries[p.id] == nil && p.alive() && !p.stopped.Load() &&
+	return n.processes.Session(p.id) == p && n.recoveryReg().Lookup(p.id) == nil && p.alive() && !p.stopped.Load() &&
 		p.busy && !p.compacting && !p.manual && len(p.cx.asks) == 0 &&
 		p.reading.Load() == 0 && !slices.ContainsFunc(p.written, p.holdsLocked)
 }
@@ -313,7 +313,7 @@ func (n *Node) probeStaleCodexTurn(p *assistantProc, turn staleCodexTurn) {
 }
 
 func (n *Node) reconcileQuietCodexTurn(p *assistantProc, turn staleCodexTurn) {
-	unlock, ok := n.typing.tryLock(p.id)
+	unlock, ok := n.execution().Writes().TryTake(p.id)
 	if !ok {
 		return
 	}
@@ -337,7 +337,7 @@ func (n *Node) recycleQuietCodexTurn(p *assistantProc, turn staleCodexTurn) {
 	if !p.cx.syncTasks(ctx) {
 		return
 	}
-	unlock, ok := n.typing.tryLock(p.id)
+	unlock, ok := n.execution().Writes().TryTake(p.id)
 	if !ok {
 		return
 	}
@@ -353,6 +353,7 @@ func (n *Node) recycleQuietCodexTurn(p *assistantProc, turn staleCodexTurn) {
 	}) {
 		return
 	}
+	n.retireAuthority(true, p, false) // withQuietCodexTurn released n and p; k alone is lock-order safe (#33387)
 	p.stop()
 	n.rememberAssistantExitError(p.id, timeoutText, proto.TurnErrorTransient, nil)
 	n.rememberTasks(p.id, nil)
@@ -369,10 +370,8 @@ func (n *Node) withQuietCodexTurn(p *assistantProc, turn staleCodexTurn, commit 
 	defer p.mu.Unlock()
 	p.cx.mu.Lock()
 	defer p.cx.mu.Unlock()
-	n.typing.mu.Lock()
-	defer n.typing.mu.Unlock()
 	return n.canReconcileCodexTurnLocked(p) && p.cx.turnID == turn.id && p.lastOut.Load() == turn.out &&
-		p.quiet() >= assistantStaleTurn && n.typing.inputs[p.id].pending == 0 && commit()
+		p.quiet() >= assistantStaleTurn && n.execution().Input().CommitIdle(p.id, commit)
 }
 
 func (p *assistantProc) finishQuietCodexTurnLocked() {

@@ -2,7 +2,9 @@ package update
 
 import (
 	"bufio"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,12 +23,16 @@ import (
 //
 //	# persona deployed commits v1
 //	# repo: <owner>/<name>
+//	# base: <full sha>          merge-base of the deployed commit and the upstream baseline (origin/main), when resolved
 //	<full sha> <subject>        the deployed commit first, then its ancestors, newest first (git log --format='%H %s')
 //
 // It is believed only when its first commit is the one the running hub reports (a file left from another deploy is
 // ignored) and only for PRs of its repo. A PR can be identified by its subject, as GitHub writes it: a squash merge's
 // "<title> (#N)", a merge commit's "Merge pull request #N from …". Found: deployed. Not found: not in the running hub as
-// far as the file goes (it holds the last few thousand commits). Upstream merge status comes from the forge.
+// far as the file goes (it holds the last few thousand commits). Upstream merge status comes from the forge. The base
+// line rescues a PR merged into upstream main when a local integration build's own commit was never pushed (GitHub
+// cannot compare it): the forge checks the PR's merge commit against that base, which the listed history contains
+// (ResolveUncertainDeploy).
 //
 // A build of a local branch can run a PR before it is merged upstream (#4867): the deploy names such PRs by their head
 // commit, "# pr: <N> <full sha>" (scripts/deploy/deployed_commits.py), and the PR counts as deployed when that commit is
@@ -54,6 +60,7 @@ type deploymentReceipt struct {
 // DeploymentHistory is one deployed-commits file as read.
 type DeploymentHistory struct {
 	repo    string                    // owner/name, as the header says
+	base    string                    // "# base: <sha>": merge-base of the deployed commit and origin/main, an upstream commit the build contains
 	head    string                    // the deployed commit (its first line)
 	prs     map[int]deploymentReceipt // PR number → the newest subject match or the explicit head
 	commits map[string]bool
@@ -66,12 +73,62 @@ type deploymentCommit struct {
 }
 
 func (l *DeploymentHistory) Repository() string       { return l.repo }
+func (l *DeploymentHistory) Base() string             { return l.base }
 func (l *DeploymentHistory) Contains(sha string) bool { return l.commits[sha] }
 
 // PullRequest identifies the commit that names this PR and whether it was named by an explicit head.
 func (l *DeploymentHistory) PullRequest(number int) (sha string, byHead bool) {
 	receipt := l.prs[number]
 	return receipt.sha, receipt.byHead
+}
+
+// Deploy states the fallback returns; their values are the assistant root package's deploy* constants.
+const (
+	DeployStateIn    = "in"
+	DeployStateNotIn = "not_in"
+)
+
+// DeployBaseForge answers whether head contains base on the forge (GitHub compare).
+type DeployBaseForge interface {
+	Contains(ctx context.Context, repo, base, head string) (contains, found bool, err error)
+}
+
+// ResolveUncertainDeploy finalizes a deploy check the forge could not settle against the running hub commit
+// (state "unknown" or "unverified", as the assistant gate names them), using the believed manifest l.
+//
+// A local integration build can run a PR that already merged upstream while its own commit was never pushed, so
+// GitHub cannot compare the merge commit with the hub commit (404 → unverified). The manifest records the merge-base
+// of the deployed commit and the upstream ref ("# base: <sha>"): an upstream commit the build itself contains, so it
+// is in the listed history even when origin/main later advanced. The PR is deployed when its confirmed merge
+// commit is listed in the manifest history, or when the merge is an ancestor of that base and the base is itself
+// listed in the deployed history (the manifest's first commit is the running hub, so every listed commit is in it).
+// Every missing link or failed comparison stays fail-closed at not_in; a forge outage (unknown) is never resolved by
+// the base check and keeps prior.
+func (l *DeploymentHistory) ResolveUncertainDeploy(ctx context.Context, f DeployBaseForge, repo, state, merge string, prior error) (string, error) {
+	if state != "unknown" && state != "unverified" {
+		return state, prior
+	}
+	if l == nil {
+		return state, prior
+	}
+	if state == "unknown" || merge == "" {
+		return DeployStateNotIn, prior
+	}
+	if l.Contains(merge) {
+		return DeployStateIn, nil
+	}
+	base := l.Base()
+	if base == "" || !l.Contains(base) {
+		return DeployStateNotIn, prior
+	}
+	contains, found, err := f.Contains(ctx, repo, merge, base)
+	if err != nil {
+		return DeployStateNotIn, fmt.Errorf("base compare: %w", err)
+	}
+	if found && contains {
+		return DeployStateIn, nil
+	}
+	return DeployStateNotIn, prior
 }
 
 // parseDeployedCommits reads a deployed-commits file; nil when it is not one (no header, no repo, no commit).
@@ -97,6 +154,10 @@ func parseDeployedCommits(text string) *DeploymentHistory {
 			rest = strings.TrimSpace(rest)
 			if v, ok := strings.CutPrefix(rest, "repo:"); ok {
 				l.repo = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(v), ".git"))
+			} else if v, ok := strings.CutPrefix(rest, "base:"); ok {
+				if base := strings.ToLower(strings.TrimSpace(v)); IsFullCommitSHA(base) {
+					l.base = base
+				}
 			} else if m := prHeadLine.FindStringSubmatch(rest); m != nil {
 				if n, err := strconv.Atoi(m[1]); err == nil {
 					heads[n] = strings.ToLower(m[2])

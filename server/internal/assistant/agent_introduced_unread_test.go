@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -33,19 +34,19 @@ func TestBuildFleetDecorateAndDisplayHideAgentIntroducedUnread(t *testing.T) {
 	if list[0].Hierarchy != nil || !list[1].AgentIntroduced() || !list[2].AgentIntroduced() {
 		t.Fatalf("decorate: %+v", list)
 	}
-	s.pruneSubagentChecked("m1", []proto.Session{{SessionID: "u-manual"}}, archivedPart{})
+	s.pruneSubagentChecked("m1", []proto.Session{{SessionID: "u-manual"}}, archiveread.Part{})
 	if _, still := s.fleet.subagents[[2]string{"m1", "a-task"}]; still {
 		t.Fatal("pruneSubagentChecked leaked vanished entry")
 	}
 
 	var bare Service
-	if bare.hideAgentIntroducedUnread(context.Background()) || bare.fleet.hideAgentIntro.Load()&3 != 0 {
+	if bare.hideAgentIntroducedUnread(context.Background()) || bare.agentPrefs().HideAgentIntroStateForTest() != 0 {
 		t.Fatal("nil store poisoned cache")
 	}
 	svc, _ := navigationService(t, &agentsDisplayStore{settingsBoardStore: newSettingsBoardStore()})
-	call := func(m, body, role string) (int, agentsDisplay) {
+	call := func(m, body, role string) (int, assistantwire.AgentsDisplay) {
 		w := boardCall(svc, m, "/api/v1/agents/display-settings", body, role)
-		var got agentsDisplay
+		var got assistantwire.AgentsDisplay
 		_ = json.Unmarshal(w.Body.Bytes(), &got)
 		return w.Code, got
 	}
@@ -80,7 +81,7 @@ func TestFinishedPushQuietAgentIntroducedUnread(t *testing.T) {
 	} {
 		runFleetBubble(t, tc.name, func(t *testing.T, ft *fleetTest) { // the push's delay and the 150 ms that see none pass on its clock
 			fastDone(ft)
-			ft.s.setHideAgentIntroducedUnreadCached(tc.hide)
+			ft.s.agentPrefs().SetHideAgentIntroForTest(tc.hide)
 			w := proto.Session{SessionID: "s1", Title: "T", Cwd: "/app", Agent: "codex", Status: proto.StatusWorking, PaneID: "p1", UpdatedAt: time.Now()}
 			w.SetAgentIntroduced(tc.intro)
 			d := w

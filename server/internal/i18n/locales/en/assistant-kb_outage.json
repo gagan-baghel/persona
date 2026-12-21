@@ -1,0 +1,5 @@
+{
+  "body": "Model calls for {uses} keep failing. The latest error was “{error}”. The knowledge base will wait between retries. You can check these models in Settings › Model configuration.",
+  "title_one": "Knowledge base processing has been failing for {hours} hour",
+  "title_other": "Knowledge base processing has been failing for {hours} hours"
+}

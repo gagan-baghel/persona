@@ -202,6 +202,7 @@ class HttpMessageTransport(
             request.model?.let { put("model", it) }
             if (request.applySwitch) put("apply_switch", true)
             request.via?.let { put("via", it) }
+            request.steer?.let { put("steer", it) }
             if (request.images.isNotEmpty()) {
                 put("images", buildJsonArray {
                     request.images.forEach { image ->

@@ -139,6 +139,7 @@
   "criterion_dropped": "已移除",
   "brief_rounds": "估算与评审轮次（{count}）",
   "round_label": "第 {round} 轮",
+  "round_verdict_rework": "需返工",
   "section_decisions": "已定决策",
   "decision_add": "记录决策",
   "decision_question_placeholder": "决策事项",
@@ -292,5 +293,10 @@
   "session_pane_subtasks": "子任务",
   "session_pane_empty": "还没有 Agent 在做这个任务",
   "agent_show_here": "在右边查看",
-  "session_resize_label": "调整详情和会话的宽度"
+  "session_resize_label": "调整详情和会话的宽度",
+  "delivery_pr_auth_badge": "缺 GitHub 认证",
+  "delivery_pr_auth_title": "无法读取 PR 状态：Hub 当前缺少 GitHub 认证",
+  "delivery_pr_auth_body": "已合入的 PR 也会因此暂无法自动关单。你可以前往 GitHub 连接器设置配置认证，或先在自动化设置中临时调整完成条件。",
+  "delivery_pr_auth_open_automation": "前往自动化设置",
+  "delivery_pr_auth_open_connector": "前往 GitHub 认证设置"
 }

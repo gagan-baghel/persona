@@ -19,8 +19,6 @@ import (
 // not block yet are hidden at least. The authoritative pending interaction inventory is never filtered by them
 // (pendingInteractions): hiding is a view, not a lifecycle change.
 
-const hiddenAgentDirsKey = "agents.hidden_dirs"
-
 // AgentDirs is where each computer's hidden Agent folders are kept (internal/devices.Devices).
 type AgentDirs interface {
 	// HiddenAgentDirs are machine id's rules and its home ("" before its node said); an unknown machine has none.
@@ -176,7 +174,7 @@ func (s *Service) changeHiddenAgentDirs(ctx context.Context, action string, v js
 	}
 	p, ok := proto.CleanDirPattern(in.Pattern())
 	if !ok || !proto.ValidDirPattern(p) {
-		return nil, fmt.Errorf("bad pattern %q: a path or glob starting with / or ~/, or a folder name glob starting with *", in.Pattern())
+		return nil, fmt.Errorf("bad pattern %q: a path or glob starting with / or ~/ (on Windows also a drive or share: C:\\…, \\\\server\\share\\…), or a folder name glob starting with *", in.Pattern())
 	}
 	rules, _, err := s.agentDirs.HiddenAgentDirs(ctx, m.ID)
 	if err != nil {

@@ -40,7 +40,8 @@ vi.mock("../assistant/Tasks", () => ({
 
 const store = await import("../../lib/store");
 const { setToken } = await import("../../lib/api");
-const { ChatView } = await import("./ChatView");
+const { t } = await import("../../i18n");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
 const { loadPages } = await import("../../lib/lazy-page");
 await loadPages();
@@ -157,6 +158,75 @@ async function rowSays(status: "working" | "done") {
 }
 
 const shows = (text: string) => host.textContent?.includes(text) ?? false;
+
+describe("a queued follow-up during a Persona conversation's live reply", () => {
+  it("shows saved progress once above the queued follow-up and streams the next step", async () => {
+    await mount();
+    const progress: Item = { ...reply, text: "I will check the release notes." };
+    const tool: Item = { id: "p#tool", seq: 13, role: "assistant", kind: "tool_use", tool_use_id: "tool-1", tool_name: "Read" };
+    const queued: Item = { ...question, id: "q#0", seq: 14, text: "Check the draft too.", queued: true };
+    const push = async (rows: Item[], from: number) => {
+      await act(async () => {
+        hub.push({ type: "items", machine_id: MID, session_id: SID, items: rows, history: "h1", from_seq: from, to_seq: rows.at(-1)!.seq });
+      });
+      await settle(150);
+    };
+
+    await streamPreview(progress.text);
+    expect(shows(progress.text!)).toBe(true);
+    const handoffCopies: number[] = [];
+    const observer = new MutationObserver(() => {
+      const visible = host.textContent ?? "";
+      if (visible.includes(queued.text!)) handoffCopies.push(visible.split(progress.text!).length - 1);
+    });
+    observer.observe(host, { childList: true, characterData: true, subtree: true });
+    try {
+      await push([progress, tool, queued], 11);
+      await act(async () => { await vi.dynamicImportSettled(); });
+    } finally {
+      observer.disconnect();
+    }
+    expect([...new Set(handoffCopies)]).toEqual([1]);
+    expect(shows(queued.text!)).toBe(true);
+    expect(shows(t("chat-segmentview.queued"))).toBe(true);
+    const visible = host.textContent!;
+    expect(visible.split(progress.text!)).toHaveLength(2);
+    expect(visible.indexOf(progress.text!)).toBeLessThan(visible.indexOf(queued.text!));
+
+    // An identical delta can be replayed and bound to the queued follow-up.
+    await streamPreview(progress.text);
+    const afterReplay = host.textContent!;
+    expect(afterReplay.split(progress.text!)).toHaveLength(2);
+    expect(afterReplay.indexOf(progress.text!)).toBeLessThan(afterReplay.indexOf(queued.text!));
+
+    const result: Item = { id: "r#0", seq: 15, role: "user", kind: "tool_result", tool_use_id: tool.tool_use_id, text: "Notes" };
+    await push([result], 14);
+    const later = { ...progress, id: "p#later", seq: 16, text: "Now comparing the draft with the release notes." };
+    await streamPreview("Now comparing the draft");
+    expect(shows("Now comparing the draft")).toBe(true);
+    await streamPreview(later.text);
+    const anotherTool = { ...tool, id: "p#tool2", seq: 17, tool_use_id: "tool-2" };
+    await push([later, anotherTool], 15);
+    expect(shows(later.text)).toBe(true);
+    const partial = { ...progress, id: "p#partial", seq: 18, text: "The draft is missing one entry." };
+    await streamPreview(partial.text);
+    expect(shows(partial.text)).toBe(true);
+    await streamPreview("");
+    const interrupted: Item = { id: "stop#0", seq: 19, role: "system", kind: "notice", text: "Interrupted" }; // i18n-ignore: transcript marker
+    await push([partial, interrupted], 17);
+    await rowSays("done");
+    expect(shows(t("chat-chatview.interrupted"))).toBe(true);
+    expect(host.textContent!.split(partial.text)).toHaveLength(2);
+    expect(host.textContent!.split(progress.text!)).toHaveLength(2);
+
+    await rowSays("working");
+    const next = { ...question, id: "next#0", seq: 20, text: "Continue the comparison." };
+    await push([next], 19);
+    await streamPreview(progress.text);
+    expect(host.textContent!.split(progress.text!)).toHaveLength(3);
+    expect(host.textContent!.lastIndexOf(progress.text!)).toBeGreaterThan(host.textContent!.indexOf(next.text));
+  });
+});
 
 describe("a Persona conversation's live text when its turn's end never arrives (#28694)", () => {
   it("reads the newest items after a quiet period on a finished row and shows the reply instead of the preview", async () => {

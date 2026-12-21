@@ -1,0 +1,36 @@
+# The inline wait of agent_send, agent_start and task_plan (internal/assistant/agentwait, #7891, #10224): after a
+# dispatch it reads the agent's session, its recent exchanges and the pending questions until the reply to this input,
+# a question it raised, a failure or the deadline settles the outcome it appends to the receipt. The preparation
+# commit makes agent_wait.go use no Service member (the loop takes platform.Base, the poll interval and the question
+# summary as arguments) and puts the Service's side in agent_send_wake.go, so agent_wait.go moves into the library
+# agentwait whole. Replay it from server/ on the preparation commit:
+#   go run ./scripts/assistant_extract -export-members -set agent_wait.go -field zzagentwait \
+#     -to internal/assistant/agentwait \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/agentwait.map rewrite
+# It runs without -tests: no root test names what moves but agentWaitResult, which keeps its name as an alias.
+# The rewrite moves the file (git mv), exports the loop and its two types, points agent_send_wake.go at them, and
+# turns the root's forwarders DeviceAll, DeviceInteractionsList and DeviceSessionItems into the assistantwire names
+# they forward to. Then the hand edits, which the move's commit lists:
+# - Delete the agentwait/host.go and zzagentwait_wire.go it writes (a library has neither).
+# - agentwait/agent_wait.go becomes agentwait/wait.go (git mv), beside agentwait.go's rules.
+# - agentwait/wait.go: drop the import of agentwait itself and the agentwait. qualifiers (the rules are the package's
+#   own now); rewrap Wait's doc comment after its rename.
+# - agentwait/agentwait.go: the package doc says the loop is here.
+# - agent_send_wake.go: type agentWaitResult = agentwait.Result, the name agent_send_wake_test.go uses; agentWaitPoll's
+#   comment names agentwait.Wait.
+# - New tests (agentwait/wait_test.go) on platformtest.FakeBase: the outcome and its JSON whole for a reply, a
+#   question (with and without its own summary), a failed dispatch, an unreadable agent, a timeout and a cancellation;
+#   every call the wait makes; the poll interval and when the transcript is read again; a target not known yet; the
+#   failed question read logged once.
+#
+# What stays in the root, and why: agent_send_wake.go holds the Service's side. tools.go and tasks_plan.go (both held
+# by open PRs on 2026-12-14; tasks_plan.go is #19908's) call waitAgentReply and waitAgentReplyWithOutcome, and tools.go
+# fixedWaitTarget; agent_wait_test.go (held by an open PR that day) calls those and sets agentWaitPoll;
+# agent_send_wake_test.go names agentWaitResult. The question summary stays tools.go's questionSummary, passed in: it
+# holds a CJK literal that i18n's hardcoded baseline counts for tools.go. The debt: the two Service methods,
+# fixedWaitTarget, the poll variable and the alias, until those files call the package themselves.
+
+# The function and the types the rest of the package calls.
+export agentWaitLoop Wait
+export agentWaitResult Result
+export agentWaitTarget Target

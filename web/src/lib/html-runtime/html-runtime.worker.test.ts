@@ -47,6 +47,18 @@ async function start(html: string, opts?: { profile?: CardInfo["profile"]; bridg
 }
 
 describe("the card's code in QuickJS", () => {
+  it("does not alias queries, fragments or empty segments to sealed resources", async () => {
+    const resources = workerResources("index.html", {
+      scripts: { "app.js": `document.body.textContent = 'unexpected-script'`, "assets/app.js": `document.body.textContent = 'unexpected-alias'` },
+      styles: { "style.css": `main{color:var(--unexpected-sheet)}` },
+    });
+    const worker = await start(`<link rel="stylesheet" href="style.css#frag"><script src="app.js?v=1"></script><script src="assets//app.js"></script>`, {
+      profile: "extension_web", resources,
+    });
+    expect(worker.got.some(message => message.type === "ready")).toBe(true);
+    expect(JSON.stringify(worker.ops())).not.toContain("unexpected-");
+  });
+
   it("resolves linked stylesheets in dependency order without expanding cycles", async () => {
     const resources = workerResources("nested/index.html", { styles: {
       "nested/assets/app.css": `@import "./colors.css";main{color:var(--ink)}`,

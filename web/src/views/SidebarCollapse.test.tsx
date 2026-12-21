@@ -14,7 +14,8 @@ vi.hoisted(() => {
 import { COLLAPSED_KEY, getLayout, setSidebarCollapsed, useLayout } from "../lib/layout";
 import { setAllFolded } from "../lib/sidebar-api";
 import { getHiddenNavPages, setNavPageHidden } from "../lib/sidebar-display";
-import { addPageGroup, adoptSidebarOmitted, getSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { adoptSidebarOmitted, getSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { addPageGroup } from "../lib/sidebar-page-more";
 import { startRoute } from "../lib/start-page";
 import { getState, refresh, reset } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";
@@ -22,7 +23,7 @@ import { eventChord, getBindings, matchShortcut } from "../lib/shortcuts";
 import { checkBinding } from "../lib/shortcut-catalog";
 import { useShortcuts } from "../lib/use-shortcuts";
 import { initI18n, t } from "../i18n";
-import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./Sidebar";
+import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./shell/navigation/Sidebar";
 import { checkedGrouping, groupingRadios, listMenuButton, sortRadios } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

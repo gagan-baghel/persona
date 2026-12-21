@@ -30,6 +30,10 @@ data class TerminalMachine(
     val listing: MachinePanes?,
     val spaces: List<TermSpace>,
     val canWrite: Boolean = true,
+    /** The computer's home space (`role == "home"`) when present in [listing]. */
+    val homeSpace: HomeSpaceInfo? = null,
+    /** True when the hub announces `pane_home_space` and a host on this computer announces `abilities.home_space`. */
+    val canOpenHome: Boolean = false,
 )
 
 /** The exact preview the user is confirming; new panes discovered later are never added to this batch. */
@@ -100,11 +104,15 @@ class TerminalPanesViewModel(
         // A machine of a hub without terminal_panes (another hub group) is left out: it has nothing to list.
         TerminalPanesUiState(machines.filter { panes.lists(it.id) }.map { machine ->
             val panesData = read[machine.id]
+            val response = if (machine.online) panesData?.response else null
+            val writable = machine.online && panes.canWrite(machine.id)
             TerminalMachine(
                 machine = machine,
                 listing = panesData,
-                spaces = if (machine.online) terminalTree(machine.id, panesData?.response, all, machine.home) else emptyList(),
-                canWrite = machine.online && panes.canWrite(machine.id),
+                spaces = if (machine.online) terminalTree(machine.id, response, all, machine.home) else emptyList(),
+                canWrite = writable,
+                homeSpace = homeSpace(response),
+                canOpenHome = machine.online && panes.supportsHomeSpace(machine.id) && homeHost(response) != null,
             )
         }, reading, open)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, TerminalPanesUiState())
@@ -267,8 +275,14 @@ class TerminalPanesViewModel(
     }
 
     /** "New tab": a shell tab in [space], opened as a terminal once the hub answers. */
-    fun newTab(machineId: String, space: TermSpace) = open(machineId, openingKey(machineId, space), space.label) {
-        panes.newTab(machineId, space.id, space.host.ifEmpty { null })
+    fun newTab(machineId: String, space: TermSpace) = open(machineId, openingKey(machineId, space), if (space.isHome) "" else space.label) {
+        if (space.isHome && panes.supportsHomeSpace(machineId)) panes.openHomeShell(machineId, reuse = false)
+        else panes.newTab(machineId, space.id, space.host.ifEmpty { null })
+    }
+
+    /** Opens a shell in the computer's home space (My terminals), passing `reuse = false` for `+` new terminal. */
+    fun openHomeShell(machineId: String, reuse: Boolean = false) = open(machineId, homeSpaceOpeningKey(machineId), "") {
+        panes.openHomeShell(machineId, reuse = reuse)
     }
 
     /** Whether this machine's own hub can open a home-directory terminal. */

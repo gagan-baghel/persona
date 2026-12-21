@@ -171,3 +171,117 @@ func TestLauncherHealthQuotaRecoveryWithGeneralScansOff(t *testing.T) {
 		t.Fatal("healthy runtime was probed again")
 	}
 }
+
+func TestLauncherHealthAgyQuotaProbesOnReconnectAndClearsOnAccountSwitch(t *testing.T) {
+	s, f := launcherHealthHub(t)
+	f.mu.Lock()
+	f.launcherList = append(f.launcherList, agyRuntimeLauncher)
+	f.mu.Unlock()
+	ctx := context.Background()
+	reset := time.Now().Add(48 * time.Hour)
+	for i := 0; i < 6; i++ {
+		for _, model := range []string{"gemini-4-hydrogen-high", "gemini-4-neon-high"} {
+			s.models().RecordHealth(ctx, "l4", "agy", models.HealthResult{
+				Agent:    "agy",
+				Model:    model,
+				Scope:    "runtime:account-a",
+				Err:      "usage limit reached",
+				Kind:     models.ErrKindUsageLimit,
+				ResetsAt: &reset,
+				Source:   models.HealthSourceSession,
+			})
+		}
+	}
+	// Cooldown (~15m ago) is past HealthOnlineRecheck (10m) but inside the 30m backoff, so cameOnline=false skips it.
+	ago := time.Now().Add(-15 * time.Minute)
+	editHealth(s, "l4", "agy", func(r *models.LauncherHealth) {
+		r.CheckedAt = ago
+		for k, c := range r.ModelCooldowns {
+			c.CheckedAt = ago
+			r.ModelCooldowns[k] = c
+		}
+	})
+	dev := f.devices[1]
+	if dev.ID != "l4" {
+		t.Fatalf("fixture device[1] = %q, want l4", dev.ID)
+	}
+	cfg := s.models().HealthConfig(ctx)
+	s.models().CheckMachine(ctx, dev, cfg, false, "")
+	if n := checkedCount(f, "l4/agy"); n != 0 {
+		t.Fatalf("cooldown agy probed without reconnect: probes=%d", n)
+	}
+	// Reconnecting (cameOnline=true) with a new account scope clears all old-account model limits in one pass.
+	f.checks["l4/agy"] = proto.LauncherCheck{
+		OK:         true,
+		Agent:      "agy",
+		Model:      "gemini-4-hydrogen-high",
+		QuotaScope: "runtime:account-b",
+	}
+	s.models().CheckMachine(ctx, dev, cfg, true, "")
+	if n := checkedCount(f, "l4/agy"); n != 1 {
+		t.Fatalf("reconnect agy probes = %d, want 1", n)
+	}
+	h := healthState(s, "l4", "agy")
+	if h.State != models.HealthOK || h.ResetsAt != nil || len(h.LimitModels) != 0 || h.QuotaScope != "runtime:account-b" {
+		t.Fatalf("account-switched agy health = %+v, want HealthOK on new scope", h)
+	}
+}
+
+func TestNodeConnectedTriggersImmediateAgyQuotaRecheckAfterFastRestart(t *testing.T) {
+	s, f := launcherHealthHub(t)
+	f.mu.Lock()
+	f.launcherList = append(f.launcherList, agyRuntimeLauncher)
+	f.mu.Unlock()
+	ctx := context.Background()
+	reset := time.Now().Add(48 * time.Hour)
+	for i := 0; i < 6; i++ {
+		s.models().RecordHealth(ctx, "l4", "agy", models.HealthResult{
+			Agent:    "agy",
+			Model:    "gemini-4-hydrogen-high",
+			Err:      "usage limit reached",
+			Kind:     models.ErrKindUsageLimit,
+			ResetsAt: &reset,
+			Source:   models.HealthSourceSession,
+		})
+	}
+	// First round marks l4 online while failure is fresh (< HealthOnlineRecheck).
+	s.models().HealthRound(ctx, true)
+	if n := checkedCount(f, "l4/agy"); n != 0 {
+		t.Fatalf("fresh round unexpectedly probed cooldown agy: %d", n)
+	}
+
+	// Age the cooldown past HealthOnlineRecheck while inside 30m steady-state backoff;
+	// a regular round with l4 continuously online should still skip agy.
+	ago := time.Now().Add(-15 * time.Minute)
+	editHealth(s, "l4", "agy", func(r *models.LauncherHealth) {
+		r.CheckedAt = ago
+		for k, c := range r.ModelCooldowns {
+			c.CheckedAt = ago
+			r.ModelCooldowns[k] = c
+		}
+	})
+	s.models().HealthRound(ctx, true)
+	if n := checkedCount(f, "l4/agy"); n != 0 {
+		t.Fatalf("steady online round unexpectedly probed cooldown agy: %d", n)
+	}
+
+	// Simulate fast node restart (< HealthTick) where l4 stays reachable between rounds.
+	f.mu.Lock()
+	f.checks["l4/agy"] = proto.LauncherCheck{
+		OK:    true,
+		Agent: "agy",
+		Model: "gemini-4-hydrogen-high",
+	}
+	f.mu.Unlock()
+	s.NodeConnected(ctx, "l4")
+	if delay := s.models().HealthRoundDelay(time.Now(), models.HealthTick); delay != 0 {
+		t.Fatalf("HealthRoundDelay after NodeConnected = %v, want 0", delay)
+	}
+	s.models().HealthRound(ctx, true)
+	if n := checkedCount(f, "l4/agy"); n != 1 {
+		t.Fatalf("probes after NodeConnected = %d, want 1", n)
+	}
+	if h := healthState(s, "l4", "agy"); h.State != models.HealthOK {
+		t.Fatalf("health after NodeConnected round = %+v, want HealthOK", h)
+	}
+}

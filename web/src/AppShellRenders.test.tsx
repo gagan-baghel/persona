@@ -11,7 +11,7 @@ vi.hoisted(() => {
 });
 // every render of the shell draws its sidebar: these stand-ins count them and read nothing from the store themselves
 const drawn = vi.hoisted(() => ({ sidebar: 0, home: 0 }));
-vi.mock("./views/Sidebar", () => ({
+vi.mock("./views/shell/navigation/Sidebar", () => ({
   Sidebar: () => {
     drawn.sidebar++;
     return null;
@@ -24,11 +24,11 @@ vi.mock("./views/Home", () => ({
     return null;
   },
 }));
-vi.mock("./views/Palette", () => ({ Palette: () => null }));
+vi.mock("./views/shell/overlays/Palette", () => ({ Palette: () => null }));
 vi.mock("./views/NewAgent", () => ({ NewAgent: () => null }));
-vi.mock("./views/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
-vi.mock("./views/SidePanel", () => ({ SidePanel: () => null }));
-vi.mock("./views/ShortcutHelp", () => ({ ShortcutHelp: () => null }));
+vi.mock("./views/shell/overlays/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
+vi.mock("./views/shell/overlays/SidePanel", () => ({ SidePanel: () => null }));
+vi.mock("./views/shell/overlays/ShortcutHelp", () => ({ ShortcutHelp: () => null }));
 vi.mock("./lib/store", async (load) => ({ ...(await load<typeof import("./lib/store")>()), connect: () => {}, disconnect: () => {} }));
 import { getState, refresh, reset, upsertSession } from "./lib/store";
 import { setToken } from "./lib/api";
@@ -38,7 +38,9 @@ import { setRoster, type ManagerList } from "./lib/managers";
 import type { Machine, Session } from "./lib/types";
 import { App } from "./App";
 import { preloadModulePage } from "./core/ModulePage";
-import { enabledNavItems, enabledSettingsTabs, hubServes, MODULES_FEATURE, moduleById, tasksSlotFillers } from "./core/module-host";
+import { tasksSlotFillers } from "./core/module-page-slots";
+import { enabledSettingsTabs } from "./core/module-settings";
+import { enabledNavItems, hubServes, MODULES_FEATURE, moduleById } from "./core/module-host";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

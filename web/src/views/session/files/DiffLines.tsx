@@ -5,7 +5,8 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { addCodeComment, commentKey, markedLines } from "../../../lib/comment-target";
 import { codeQuote, diffPick, rangeLabel, type DiffScope } from "../../../lib/comments";
 import { useQuotes } from "../../../lib/drafts";
-import { columns, parseDiff, type DiffLine } from "../../../lib/files";
+import { parseDiff, type DiffLine } from "../../../lib/files";
+import { columns } from "../../../lib/file-panels";
 import { cx } from "../../../ui/atoms";
 import { scrollBehavior } from "../../../ui/stream/motion";
 import { diffName } from "../../chat/CommentCard";
@@ -94,7 +95,7 @@ export function DiffLines({ diff, truncated, comment }: { diff: string; truncate
   };
   return (
     <>
-      <div ref={scroller} className="min-h-0 flex-1 overflow-auto bg-inset font-mono text-[12px]" style={{ lineHeight: `${LH}px` }} data-testid="diff">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-auto bg-inset font-mono text-label" style={{ lineHeight: `${LH}px` }} data-testid="diff">
         <div style={{ minWidth: `calc(${digits * 2}ch + ${width}ch + 24px + 2ch + 40px)`, paddingTop: PAD, paddingBottom: PAD }}>
           <div style={{ height: start * LH }} />
           {lines.slice(start, end).map((l, k) => {
@@ -118,7 +119,7 @@ export function DiffLines({ diff, truncated, comment }: { diff: string; truncate
             );
           })}
           <div style={{ height: (lines.length - end) * LH }} />
-          {truncated && <p className="sticky left-0 px-3 pt-2 font-sans text-[11.5px] text-ink-3">{t("session-files-difflines.truncated")}</p>}
+          {truncated && <p className="sticky left-0 px-3 pt-2 font-sans text-submeta text-ink-3">{t("session-files-difflines.truncated")}</p>}
         </div>
       </div>
       {comment && key && <FileSelection view={scroller} file={comment} diff={{ rows: lines, scope: comment.diff }} />}

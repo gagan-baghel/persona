@@ -114,7 +114,7 @@ func TestParentCloseoutHooksAndPartialCompletion(t *testing.T) {
 			if !ok || !g.immediate() {
 				t.Fatalf("expected immediate sigParentCloseout, got ok=%v %+v", ok, g)
 			}
-			if todoNow(s, parent.ID).DoneAt != nil {
+			if current := todoNow(s, parent.ID); current.DoneAt != nil || current.Cancelled() {
 				t.Fatal("parent to-do was silently auto-completed")
 			}
 

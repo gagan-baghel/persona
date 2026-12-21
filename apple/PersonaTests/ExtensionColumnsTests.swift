@@ -147,7 +147,8 @@ struct ExtensionColumnsTests {
         func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.01 }
         // Named and typed outside #expect: Xcode 26.0 times out inferring the literal sums inside the macro (#9497).
         let twoLines: CGFloat = 30 + 10 + 20
-        let threeLines: CGFloat = 10 + 30 + 20 + 2 * 10
+        let twoGaps: CGFloat = 2 * 10 // typed apart: a * inside the + chain still took Xcode 26.0 about 9 s (#34374)
+        let threeLines: CGFloat = 10 + 30 + 20 + twoGaps
         let oneLine: CGFloat = 30
         #expect(near(two, twoLines), "two to a line: \(two)")
         #expect(near(one, threeLines), "narrower, one to a line: \(one)")
@@ -208,11 +209,11 @@ struct ExtensionColumnsTests {
 
     // MARK: Versions
 
-    @Test func pagesAndCardsSay16WhileTheStreamStaysAt8() {
-        #expect(ExtensionUIContext.pageVersion == 16 && ExtensionUIContext.cardVersion == 16)
-        #expect(ExtensionUIContext.here().forPage().uiVersion == 16)
-        #expect(ExtensionUIContext.here(size: "compact").drawnByApp().uiVersion == 16)
-        #expect(ExtensionPageStream.uiVersion == 8)
+    @Test func pagesCardsAndPageStreamsAdvertise18() {
+        #expect(ExtensionUIContext.pageVersion == 18 && ExtensionUIContext.cardVersion == 18)
+        #expect(ExtensionUIContext.here().forPage().uiVersion == 18)
+        #expect(ExtensionUIContext.here(size: "compact").drawnByApp().uiVersion == 18)
+        #expect(ExtensionPageStream.uiVersion == 18)
         #expect(ExtensionSurfaceStreamReducer.uiVersion == 15)
         // Widgets, the watch and the system extensions draw none of it.
         #expect(ExtensionUIContext.here().uiVersion == 3)

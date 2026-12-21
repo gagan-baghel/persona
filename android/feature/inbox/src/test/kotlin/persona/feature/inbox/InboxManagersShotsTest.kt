@@ -270,7 +270,7 @@ class InboxManagersShotsTest {
             AssistantManagerChoice.reset()
             rules = r
             rule.waitForIdle()
-            val (mine, theirs, away) = if (r) Triple("example-org/docs", "王经理", "离线中：它回来后这里会显示它的规则。")
+            val (mine, theirs, away) = if (r) Triple("example-org/docs", "王经理", "当前处于离线状态，恢复连接后将显示其规则列表。")
                 else Triple("news@example.com", "example-org/example-repo", "离线中：它回来后这里会显示它的静音。")
             // The default's own, with no heading and none of the others'.
             see(mine)

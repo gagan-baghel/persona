@@ -207,15 +207,27 @@ fun PersonaTheme(
     val roleTheme = LocalExtensionRoleTheme.current
     // The main window provides its own; the app's other windows (share, capsule, dialogs) take the app-wide one.
     val accent = LocalThemeAccent.current ?: AppAppearance.accent
+    // Tone (#32656): the neutrals of this appearance; Default returns the style's palette itself. An extension's role
+    // theme still goes over tone and theme color, and a theme color is held to its floors on the toned surfaces.
+    val tone = (LocalToneChoice.current ?: AppAppearance.tones).of(darkTheme)
+    val base = SurfaceTones.palette(Palettes.of(style, darkTheme), tone)
     val palette = roleTheme?.let { ExtensionThemeColors.palette(it, style, darkTheme) }
-        ?: accent?.let { ThemeColors.palette(Palettes.of(style, darkTheme), it) } ?: Palettes.of(style, darkTheme)
+        ?: accent?.let { ThemeColors.palette(base, it, toned = tone != SurfaceTone.Default) } ?: base
     val type = Types.of(style)
     val shapes = Shapes.of(style)
     val chosenDensity = LocalDensity.current
-    val readingDensity = LocalReadingDensity.current ?: chosenDensity
+    // Text size (#32656): Standard, with no stepped theme above, keeps the densities exactly as they were. A step is taken
+    // once, from the system's density kept by the outermost theme, so nested themes never compound it.
+    val textSize = LocalTextSize.current ?: AppAppearance.textSize
+    val steppedSystem = LocalSystemTextDensity.current
+    val stepped = textSize != TextSize.Standard || steppedSystem != null
+    val systemDensity = steppedSystem ?: LocalReadingDensity.current ?: chosenDensity
+    val readingDensity = if (stepped) systemDensity.withTextSize(textSize) else LocalReadingDensity.current ?: chosenDensity
+    val interfaceDensity = if (stepped) readingDensity.atInterfaceCap() else chosenDensity.atInterfaceCap()
     CompositionLocalProvider(
         LocalReadingDensity provides readingDensity,
-        LocalDensity provides chosenDensity.atInterfaceCap(),
+        LocalDensity provides interfaceDensity,
+        LocalSystemTextDensity provides if (stepped) systemDensity else null,
         LocalAppStyle provides style,
         LocalPersonaDarkTheme provides darkTheme,
         LocalReduceMotion provides reduceMotion,

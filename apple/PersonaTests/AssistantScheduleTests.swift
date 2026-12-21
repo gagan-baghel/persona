@@ -288,4 +288,147 @@ struct AssistantScheduleTests {
         #expect(AssistantRunText.detail(run(0, "failed")) == "offline")
         #expect(AssistantRunText.detail(run(0, manual: true)) == "手动运行")
     }
+
+    @Test func scheduledRunPhaseClassifiesAllKnownUnknownAndLegacyValues() {
+        #expect(ScheduledRunPhase.resolve(phase: "accepted", status: "ok") == .accepted)
+        #expect(ScheduledRunPhase.resolve(phase: "running", status: "ok") == .running)
+        #expect(ScheduledRunPhase.resolve(phase: "unconfirmed", status: "ok") == .unconfirmed)
+        #expect(ScheduledRunPhase.resolve(phase: "succeeded", status: "ok") == .succeeded)
+        #expect(ScheduledRunPhase.resolve(phase: "failed", status: "failed") == .failed)
+        #expect(ScheduledRunPhase.resolve(phase: "skipped", status: "skipped") == .skipped)
+
+        // Unknown future phases stay unresolved and are never misclassified as succeeded or failed.
+        let future = ScheduledRunPhase.resolve(phase: "queued_remote", status: "ok")
+        #expect(future == .unknown("queued_remote"))
+        #expect(future.isUnresolved)
+        #expect(future.isUncertain)
+        #expect(!future.isConfirmedSuccess)
+        #expect(!future.isDefiniteFailure)
+
+        // delivery_unknown always yields .unconfirmed even if legacy status is ok/failed or phase is succeeded.
+        #expect(ScheduledRunPhase.resolve(phase: "succeeded", status: "ok", deliveryUnknown: true) == .unconfirmed)
+        #expect(ScheduledRunPhase.resolve(phase: nil, status: "failed", deliveryUnknown: true) == .unconfirmed)
+
+        // Absent phase falls back to legacy status; legacy ok is .legacyRan (not confirmed success) unless quiet.
+        let legacyOk = ScheduledRunPhase.resolve(phase: nil, status: "ok")
+        #expect(legacyOk == .legacyRan)
+        #expect(!legacyOk.isConfirmedSuccess && !legacyOk.isUnresolved && !legacyOk.isDefiniteFailure)
+        #expect(ScheduledRunPhase.resolve(phase: nil, status: "ok", quiet: true) == .succeeded)
+        #expect(ScheduledRunPhase.resolve(phase: "", status: "failed") == .failed)
+        #expect(ScheduledRunPhase.resolve(phase: "  ", status: "skipped") == .skipped)
+        #expect(ScheduledRunPhase.resolve(phase: nil, status: nil) == .unconfirmed)
+    }
+
+    @Test func runsBodyPrefersRunStatesAndFallsBackToLegacyRuns() throws {
+        let withRunStates = #"""
+        {
+          "runs": [
+            {"id":"r_done","kind":"routine","ref_id":"t1","title":"早报","due":"2026-12-05T09:00:00Z","at":"2026-12-05T09:00:02Z","status":"ok","phase":"succeeded","machine_id":"m1","session_id":"s_done"}
+          ],
+          "run_states": [
+            {"id":"r_acc","kind":"routine","ref_id":"t1","title":"早报","due":"2026-12-05T10:00:00Z","at":"2026-12-05T10:00:01Z","status":"ok","phase":"accepted","machine_id":"m1","session_id":"s_acc"},
+            {"id":"r_unk","kind":"routine","ref_id":"t2","title":"巡检","due":"2026-12-05T09:30:00Z","at":"2026-12-05T09:30:01Z","status":"failed","delivery_unknown":true,"origin_machine_id":"m_orig","origin_session_id":"s_orig"},
+            {"id":"r_fut","kind":"routine","ref_id":"t3","title":"汇总","due":"2026-12-05T09:15:00Z","at":"2026-12-05T09:15:01Z","status":"ok","phase":"verifying_remote"},
+            {"id":"r_done","kind":"routine","ref_id":"t1","title":"早报","due":"2026-12-05T09:00:00Z","at":"2026-12-05T09:00:02Z","status":"ok","phase":"succeeded","machine_id":"m1","session_id":"s_done"}
+          ]
+        }
+        """#
+        let decoded = try JSON.decoder.decode(APIClient.RunsBody.self, from: Data(withRunStates.utf8))
+        #expect(decoded.effectiveRuns.map(\.id) == ["r_acc", "r_unk", "r_fut", "r_done"])
+        #expect(decoded.effectiveRuns[0].resolvedPhase == .accepted)
+        #expect(decoded.effectiveRuns[1].resolvedPhase == .unconfirmed)
+        #expect(decoded.effectiveRuns[2].resolvedPhase == .unknown("verifying_remote"))
+        #expect(decoded.effectiveRuns[3].resolvedPhase == .succeeded)
+
+        // Legacy hub omits run_states: smoothly falls back to runs.
+        let legacyOnly = #"""
+        {
+          "runs": [
+            {"id":"r_leg","kind":"routine","ref_id":"t1","title":"早报","due":"2026-12-05T09:00:00Z","at":"2026-12-05T09:00:01Z","status":"ok","machine_id":"m1","session_id":"s1"}
+          ]
+        }
+        """#
+        let legacyDecoded = try JSON.decoder.decode(APIClient.RunsBody.self, from: Data(legacyOnly.utf8))
+        #expect(legacyDecoded.runStates == nil)
+        #expect(legacyDecoded.effectiveRuns.map(\.id) == ["r_leg"])
+        #expect(legacyDecoded.effectiveRuns[0].resolvedPhase == .legacyRan)
+    }
+
+    @Test func taskDecodesLastPhaseAndLastPhaseAtWithoutEncodingThem() throws {
+        let json = #"""
+        {"id":"rt_1","title":"早报","prompt":"写早报","repeat":"daily","time":"09:00","weekdays":[1,2,3,4,5],"enabled":true,
+         "machine_id":"m_orig","session_id":"s_orig",
+         "last_run":"2026-12-04T09:00:00Z","last_status":"ok","last_phase":"running","last_phase_at":"2026-12-05T09:00:05Z"}
+        """#
+        let task = try JSON.decoder.decode(APIClient.ScheduledTask.self, from: Data(json.utf8))
+        #expect(task.lastPhase == "running")
+        #expect(task.lastPhaseAt != nil)
+        #expect(task.effectiveLastRunAt == task.lastPhaseAt)
+        #expect(task.resolvedLastPhase == .running)
+
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as! [String: Any]
+        #expect(body["last_phase"] == nil && body["last_phase_at"] == nil)
+
+        // Unresolved task summary with no execution session keeps its explicit source chat openable.
+        let summary = try #require(AssistantScheduleText.lastRun(task, fallbackMachine: "m_fallback"))
+        #expect(summary.phase == .running)
+        #expect(summary.chatTarget == .init(key: SessionKey(machineID: "m_orig", sessionID: "s_orig"), isSource: true))
+    }
+
+    @Test func runChatTargetPrefersExecutionChatAndNeverGuessesSourceMachine() {
+        let now = Date(timeIntervalSince1970: 1_796_463_000)
+        let exec = APIClient.ScheduleRun(id: "1", kind: "routine", refID: "t1", title: "早报", due: now, at: now, status: "ok",
+                                         machineID: nil, sessionID: "s_exec", phase: "running",
+                                         originMachineID: "m_orig", originSessionID: "s_orig")
+        #expect(exec.chatTarget(fallbackMachine: "m_fallback") == .init(key: SessionKey(machineID: "m_fallback", sessionID: "s_exec"), isSource: false))
+
+        let source = APIClient.ScheduleRun(id: "2", kind: "routine", refID: "t1", title: "早报", due: now, at: now, status: "failed",
+                                           deliveryUnknown: true, originMachineID: "m_orig", originSessionID: "s_orig")
+        #expect(source.chatTarget(fallbackMachine: "m_fallback") == .init(key: SessionKey(machineID: "m_orig", sessionID: "s_orig"), isSource: true))
+
+        // Missing origin_machine_id must not guess fallbackMachine for a source chat.
+        let incompleteSource = APIClient.ScheduleRun(id: "3", kind: "routine", refID: "t1", title: "早报", due: now, at: now, status: "failed",
+                                                     deliveryUnknown: true, originMachineID: nil, originSessionID: "s_orig")
+        #expect(incompleteSource.chatTarget(fallbackMachine: "m_fallback") == nil)
+    }
+
+    @Test func onlyConfirmedSucceededPhaseEarnsSuccessIconAndHonestDetail() {
+        let due = Date(timeIntervalSince1970: 1_000_000)
+        func make(_ phase: String?, status: String = "ok", deliveryUnknown: Bool? = nil, quiet: Bool? = nil,
+                  ownerSkipped: Bool? = nil, summary: String? = nil, error: String? = nil) -> APIClient.ScheduleRun {
+            APIClient.ScheduleRun(id: "id", kind: "routine", refID: "r", title: "早报", due: due, at: due, status: status,
+                                  error: error, phase: phase, deliveryUnknown: deliveryUnknown,
+                                  ownerSkipped: ownerSkipped, quiet: quiet, summary: summary)
+        }
+
+        let succeeded = make("succeeded")
+        #expect(AssistantRunText.symbol(succeeded).0 == Theme.Icon.successFilled)
+        #expect(AssistantRunText.detail(succeeded) == "已完成 · 准时")
+
+        let quietDone = make("succeeded", quiet: true, summary: "一切正常")
+        #expect(AssistantRunText.symbol(quietDone).0 == Theme.Icon.successFilled)
+        #expect(AssistantRunText.detail(quietDone) == "无事可报 · 一切正常")
+
+        for nonSuccess in [
+            make("accepted"),
+            make("running"),
+            make("unconfirmed"),
+            make("future_phase"),
+            make(nil, status: "ok"), // legacy ok
+            make("failed", status: "failed", error: "offline"),
+            make("skipped", status: "skipped", ownerSkipped: true),
+            make("succeeded", deliveryUnknown: true),
+        ] {
+            #expect(AssistantRunText.symbol(nonSuccess).0 != Theme.Icon.successFilled,
+                    "only confirmed succeeded should earn the success checkmark: \(nonSuccess.resolvedPhase)")
+        }
+
+        #expect(AssistantRunText.statusWord(make("accepted")) == "已接收")
+        #expect(AssistantRunText.statusWord(make("running")) == "运行中")
+        #expect(AssistantRunText.statusWord(make("unconfirmed")) == "结果未确认")
+        #expect(AssistantRunText.statusWord(make("future_phase")) == "结果未确认")
+        #expect(AssistantRunText.statusWord(make(nil, status: "ok")) == "已运行")
+        #expect(AssistantRunText.statusWord(make("skipped", status: "skipped", ownerSkipped: true)) == "已由你跳过")
+        #expect(AssistantRunText.detail(make("unconfirmed"), isSourceChat: true) == "结果未确认 · 打开来源对话")
+    }
 }

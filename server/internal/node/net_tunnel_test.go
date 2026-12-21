@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
@@ -184,7 +185,7 @@ func (r *netTunnelRig) setAnswer(fn func(ctx context.Context, method string, par
 
 func (r *netTunnelRig) saveExpose(ports ...int) {
 	r.t.Helper()
-	if err := SaveNetExpose(NetExposePath(r.dir), ports); err != nil {
+	if err := netdiag.SaveNetExpose(netdiag.NetExposePath(r.dir), ports); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -311,7 +312,7 @@ func TestNetAcceptRefusals(t *testing.T) {
 	})
 
 	t.Run("unreadable expose file", func(t *testing.T) {
-		path := NetExposePath(rig.dir)
+		path := netdiag.NetExposePath(rig.dir)
 		for _, body := range []string{`not json`, `{"ports":[22,"bad"]}`, `{"ports":[0]}`} {
 			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
@@ -827,7 +828,7 @@ func TestNetExposedRPCNeverNull(t *testing.T) {
 	}
 
 	// Unreadable/corrupt file -> {"ports":[]} (not null).
-	if err := os.WriteFile(NetExposePath(rig.dir), []byte("bad json"), 0o600); err != nil {
+	if err := os.WriteFile(netdiag.NetExposePath(rig.dir), []byte("bad json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	raw = nil
@@ -1020,7 +1021,7 @@ func TestNetSockDialPath(t *testing.T) {
 			}
 		}
 		t.Setenv("PERSONA_HOME", t.TempDir())
-		if err := SaveNetExpose(NetExposePath(os.Getenv("PERSONA_HOME")), []int{22}); err != nil {
+		if err := netdiag.SaveNetExpose(netdiag.NetExposePath(os.Getenv("PERSONA_HOME")), []int{22}); err != nil {
 			t.Fatal(err)
 		}
 		gotExpose, ok := sb.answer(sockRequest{Kind: string(nodeproto.SockNetExpose)}).(nodeproto.NetSockReply)

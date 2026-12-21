@@ -8,9 +8,12 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -147,9 +150,10 @@ func HasAuthLink(ix proto.Interaction) bool {
 // privacySpaceOutbound is asked only once the checks before it pass: its answer takes a session lookup per machine,
 // which a caller outside autonomous mode, refused first, never pays for (#25771 asked it of every prepared card
 // before the card was registered).
-func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpaceOutbound func() bool, routineCommandRisk func(string) string) GateDecision {
+func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpaceOutbound func() bool, routineCommandRisk func(string) string, prepared ...approval.Operation) GateDecision {
 	privacySpaceOutbound = sync.OnceValue(privacySpaceOutbound) // a phone_* card asks it again in EvaluatePhoneWrite
-	if !caller.Allowed() {
+	runtimePatch := len(prepared) == 1 && prepared[0].ExtensionConfig != nil && ix.ToolName == settings.ToolName && !ix.OutwardWrite
+	if !caller.Allowed() && !(caller.CanAudit() && (runtimePatch || len(prepared) == 0 && displayChange(ix))) {
 		return denyGate(caller.Reason())
 	}
 	if ix.Kind != proto.IxPermission {
@@ -170,16 +174,37 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 	if privacySpaceOutbound() {
 		return denyGate("privacy_space_outbound_protected")
 	}
+	if len(prepared) == 1 && prepared[0].OwnerOnly {
+		return denyGate("owner_approval_required")
+	}
+	if reason := denyOutboundSender(ix); reason != "" {
+		return denyGate(reason)
+	}
 	switch strings.ToLower(canonicalInnerTool(ix.ToolName)) {
 	case "":
 		return denyGate("missing_tool_name")
 	case settings.ToolName:
+		if runtimePatch {
+			id, _, _, _ := prepared[0].ExtensionConfig.Snapshot()
+			var item settingsCardPayload
+			if id == "" || connector.HasRepeatedField(ix.ToolInput) || json.Unmarshal(ix.ToolInput, &item) != nil || item.Key != "extension."+id || item.Action != "set" || item.Redacted || len(item.Changes) != 0 {
+				return denyGate("extension_proposal_mismatch")
+			}
+			return allowGate(assistantwire.AutonomousActionPersonaSettings, "extension."+id, "runtime_patch")
+		}
 		return evaluatePersonaSettingsCard(ix)
 	case "schedule_followup":
 		return allowGate(assistantwire.AutonomousActionScheduleFollowup, extractScheduleTarget(ix.ToolInput), "autonomous_schedule_followup")
 	case "schedule_routine":
 		return evaluateScheduleRoutineCard(ix, routineCommandRisk)
 	case "watch_source":
+		reason, unreadable := ownercard.WatchAutoReplyOwnerOnly(ix)
+		switch {
+		case unreadable:
+			return denyGate("unparseable_watch_payload")
+		case reason != "":
+			return denyGate("watch_auto_reply_owner_only")
+		}
 		return allowGate(assistantwire.AutonomousActionWatchSource, extractWatchTarget(ix.ToolInput), "autonomous_watch_source")
 	case "repository_add":
 		return allowGate(assistantwire.AutonomousActionRepositoryAdd, extractRepositoryTarget(ix.ToolInput), "autonomous_repository_add")
@@ -206,7 +231,7 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 // may execute cardlessly under autonomous mode. privacySpaceOutbound is asked as EvaluatePreparedCard asks it.
 func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink bool, privacySpaceOutbound func() bool) GateDecision {
 	privacySpaceOutbound = sync.OnceValue(privacySpaceOutbound) // as in EvaluatePreparedCard
-	if !caller.Allowed() {
+	if !caller.Allowed() && !(caller.CanAudit() && displayChange(ix)) {
 		return denyGate(caller.Reason())
 	}
 	if ix.Kind != proto.IxPermission {
@@ -226,6 +251,9 @@ func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink boo
 	}
 	if privacySpaceOutbound() {
 		return denyGate("privacy_space_outbound_protected")
+	}
+	if reason := denyOutboundSender(ix); reason != "" {
+		return denyGate(reason)
 	}
 	inner := strings.ToLower(canonicalInnerTool(ix.ToolName))
 	if inner == "" {
@@ -296,7 +324,7 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 	if len(trimmed) == 0 {
 		return denyGate("missing_settings_payload")
 	}
-	if trimmed[0] != '{' {
+	if trimmed[0] != '{' || connector.HasRepeatedField(trimmed) {
 		return denyGate("unparseable_settings_payload")
 	}
 	var payload settingsCardPayload
@@ -322,6 +350,9 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 		}
 		action := strings.ToLower(strings.TrimSpace(it.Action))
 		if action != "get" && action != "list" {
+			if _, ok := settings.DirectionPromptID(strings.ToLower(key)); ok {
+				return "", "direction_prompt_owner_approval_required"
+			}
 			switch settings.BatchConflictGroup(strings.ToLower(key)) {
 			case settings.DeliveryGateKey:
 				return "", "delivery_gate_owner_approval_required"
@@ -437,6 +468,14 @@ func EvaluateAgentCard(
 	if privacyConfirmOutbound() {
 		return denyGate("privacy_space_outbound_protected")
 	}
+	if !isPreExecutionPersonaMessageSendPrompt(ix) {
+		if reason := denyOutboundSender(ix); reason != "" {
+			return denyGate(reason)
+		}
+	}
+	if isGatedCommandUserMessageSend(ix) {
+		return denyGate("outbound_user_identity_owner_approval_required")
+	}
 	if ix.Kind == proto.IxPlan {
 		return allowGate(assistantwire.AutonomousActionAgentPlan, "plan:"+ix.SessionID, "autonomous_agent_plan")
 	}
@@ -465,6 +504,12 @@ func EvaluateAgentCard(
 
 // AutonomousCardResolution builds the manager-attributed Resolution used when autonomous mode allows a card.
 func AutonomousCardResolution(kind string) proto.Resolution {
+	return AutonomousCardResolutionForMode(kind, proto.ModeDefault)
+}
+
+// AutonomousCardResolutionForMode builds an autonomous Resolution and preserves planMode on IxPlan approvals when
+// a valid non-plan mode is known (defaulting to "default" otherwise).
+func AutonomousCardResolutionForMode(kind, planMode string) proto.Resolution {
 	yes := true
 	r := proto.Resolution{
 		AnsweredBy: proto.AnsweredByAssistant,
@@ -472,7 +517,11 @@ func AutonomousCardResolution(kind string) proto.Resolution {
 	}
 	if kind == proto.IxPlan {
 		r.Approve = &yes
-		r.Mode = "default"
+		mode := proto.PlanAfterMode(planMode)
+		if mode == "" {
+			mode = proto.ModeDefault
+		}
+		r.Mode = mode
 		return r
 	}
 	r.Allow = &yes
@@ -485,7 +534,7 @@ func AutonomousCardResolution(kind string) proto.Resolution {
 // Irreversible work, privacy-space cross-boundary confirmations and explicit RequireAcceptedAfter
 // prerequisites always wait for the owner.
 func EvaluateTaskPlan(caller TrustDecision, confirmsOutbound bool, ownerStep string, hasRequestGate bool) GateDecision {
-	if !caller.Allowed() {
+	if !caller.Allowed() && !(caller.CanAudit() && ownerStep == "") {
 		return denyGate(caller.Reason())
 	}
 	if confirmsOutbound {
@@ -507,10 +556,16 @@ func EvaluateTaskPlan(caller TrustDecision, confirmsOutbound bool, ownerStep str
 
 // EvaluateParkWatch decides whether a non-forbidden park_watch command may execute without an approval card.
 func EvaluateParkWatch(caller TrustDecision, risk, machine, command string) GateDecision {
+	risk = strings.ToLower(strings.TrimSpace(risk))
 	if !caller.Allowed() {
-		return denyGate(caller.Reason())
+		if !caller.CanAudit() {
+			return denyGate(caller.Reason())
+		}
+		if risk != "low" || strings.TrimSpace(command) == "" {
+			return denyGate("policy_not_autonomous")
+		}
 	}
-	switch strings.ToLower(strings.TrimSpace(risk)) {
+	switch risk {
 	case "low", "high":
 	case "forbidden":
 		return denyGate("forbidden_park_watch_command")
@@ -530,7 +585,7 @@ func EvaluateParkWatch(caller TrustDecision, risk, machine, command string) Gate
 
 // EvaluateRoutineCheck decides whether a schedule_routine run_if command may be approved without a card.
 func EvaluateRoutineCheck(caller TrustDecision, command string, riskFn func(string) string) GateDecision {
-	if !caller.Allowed() {
+	if !caller.Allowed() && !caller.CanAudit() {
 		return denyGate(caller.Reason())
 	}
 	cmd := strings.TrimSpace(command)
@@ -540,7 +595,11 @@ func EvaluateRoutineCheck(caller TrustDecision, command string, riskFn func(stri
 	if riskFn == nil {
 		return denyGate("missing_routine_command_risk_checker")
 	}
-	if reason := denyRoutineCommandRisk(riskFn(cmd)); reason != "" {
+	risk := strings.ToLower(strings.TrimSpace(riskFn(cmd)))
+	if !caller.Allowed() && risk != "low" {
+		return denyGate("owner_check_required")
+	}
+	if reason := denyRoutineCommandRisk(risk); reason != "" {
 		return denyGate(reason)
 	}
 	return allowGate(assistantwire.AutonomousActionRoutineCheck, clipRunes(oneLine(cmd), 80), "autonomous_routine_check")

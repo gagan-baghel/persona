@@ -197,3 +197,37 @@ func TestOwnerUtteranceChatSearchLineMovesToItsNewPlace(t *testing.T) {
 		t.Fatalf("want 5 lines, got %d (%v)", len(got), err)
 	}
 }
+
+// An index page or a backfill can already hold a line when deletion commits.
+// The logical conversation and every physical segment share the same fence.
+func TestOwnerUtteranceConversationDeletionFencesReplay(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	op := prepareLogicalSwitch(t, d)
+	if err := d.ActivateConversationSegment(ctx, "root-machine", "root-chat", op.OperationID, 1); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Second)
+	root := OwnerUtteranceRow{MachineID: "root-machine", SessionID: "root-chat", ItemID: "message", At: at,
+		Text: "Check the schedule", Channel: UtteranceChannelPersona, Source: UtteranceSourceOwnerApp,
+		Evidence: json.RawMessage(`{"rule":"chat_search_index"}`)}
+	segment := root
+	segment.MachineID, segment.SessionID = "target-machine", "target-chat"
+	for _, row := range []OwnerUtteranceRow{root, segment} {
+		if ok, err := d.PutOwnerUtterance(ctx, row); !ok || err != nil {
+			t.Fatalf("before deletion: %v, %v", ok, err)
+		}
+	}
+	if err := d.PutConversationDeletion(ctx, root.MachineID, root.SessionID, json.RawMessage(`{"session_id":"root-chat"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []OwnerUtteranceRow{root, segment} {
+		row.ItemID = "late"
+		if ok, err := d.PutOwnerUtterance(ctx, row); ok || !errors.Is(err, ErrConversationDeleted) {
+			t.Errorf("late write to %s: %v, %v", row.SessionID, ok, err)
+		}
+	}
+	if n, err := d.PendingOwnerUtteranceCount(ctx, at); n != 0 || err != nil {
+		t.Fatalf("pending after deletion: %d, %v", n, err)
+	}
+}

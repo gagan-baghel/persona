@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { extractDriverDescriptor, resolveDriverResumeCommand } from '../core/DriverDescriptor';
 import { tr } from '../design/Strings';
 import { ClientModel } from '../models/ClientModel';
 import { toastCenter } from '../models/ToastCenter';
@@ -9,10 +10,6 @@ function copyValue(value: string): void {
     pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value))
       .then(() => toastCenter.success(tr('copied'))).catch(() => toastCenter.error(tr('failed')));
   } catch (_) { toastCenter.error(tr('failed')); }
-}
-
-function quotedWord(value: string): string {
-  return "'" + value.replace(/'/g, "'\\''") + "'";
 }
 
 function canCompact(owner: ClientModel): boolean {
@@ -53,12 +50,13 @@ export function conversationDeveloperMenu(ui: UIContext, owner: ClientModel, val
   offer('sharing_copy_id', id);
   const agent = Wire.text(data, 'agent'), source = Wire.text(data, 'source_kind');
   const thread = Wire.text(data, 'source_thread_id') || id;
-  if (source !== 'runtime' && Wire.bool(Wire.object(data, 'capabilities'), 'terminal') &&
-    /^[A-Za-z0-9_][A-Za-z0-9._:-]*$/.test(thread)) {
-    const prefix = agent === 'codex' || source === 'codex_app_server' || source === 'codex_history' ? 'codex resume ' :
-      agent === 'traex' ? 'traex resume ' : agent === 'claude' ? 'claude --resume ' : '';
-    const path = folder.startsWith('~/') ? '~/' + quotedWord(folder.slice(2)) : quotedWord(folder);
-    if (prefix) offer('sharing_copy_resume', (folder ? 'cd -- ' + path + ' && ' : '') + prefix + thread);
+  if (Wire.bool(Wire.object(data, 'capabilities'), 'terminal')) {
+    const resumeCmd = resolveDriverResumeCommand({
+      agent,
+      sourceKind: source,
+      driver: extractDriverDescriptor(data)
+    }, thread, folder);
+    if (resumeCmd) offer('sharing_copy_resume', resumeCmd);
   }
   ui.showActionSheet({ title: tr('sharing_developer'), message: row.title, sheets: items });
 }

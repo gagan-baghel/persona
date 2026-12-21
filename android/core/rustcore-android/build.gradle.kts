@@ -1,6 +1,8 @@
 import java.util.Properties
 import com.android.build.api.variant.HasAndroidTest
 import com.android.build.api.variant.HasAndroidTestBuilder
+import persona.buildlogic.NativeHost
+import persona.buildlogic.RustHostToolchain
 
 // Android packaging for the shared Rust core. :core:rustcore remains a pure JVM module so its real host-JNI
 
@@ -33,13 +35,8 @@ val sdk = providers.environmentVariable("ANDROID_HOME")
     })
 val resolvedSdk = requireNotNull(sdk.orNull) { "Set ANDROID_HOME or ANDROID_SDK_ROOT to package the Android core" }
 val ndkVersion = "29.0.14206865"
-// NDK 29 ships darwin-x86_64 on macOS, including Apple silicon, and linux-x86_64 on Linux.
-val hostOs = org.gradle.internal.os.OperatingSystem.current()
-val ndkHostTag = when {
-    hostOs.isMacOsX -> "darwin-x86_64"
-    hostOs.isLinux -> "linux-x86_64"
-    else -> error("Unsupported NDK host OS '${hostOs.name}' (expected macOS or Linux)")
-}
+// NDK 29 ships darwin-x86_64 on macOS, including Apple silicon, linux-x86_64 on Linux and windows-x86_64 on Windows.
+val ndkHostTag = NativeHost.ndkTag()
 
 // The ABIs a debug build packages: -Ppersona.abis=arm64-v8a (or x86_64) builds one for a local device or emulator.
 // Release always packages both, whatever the property says. Read here, not in a provider's lambda: a lambda that uses
@@ -64,7 +61,8 @@ abstract class BuildAndroidCore : Exec() {
     // Cargo's incremental state for this checkout: an absolute path, so never part of the cache key (#10712).
     @get:Internal abstract val cargoTargetDirectory: Property<String>
     @get:Input abstract val ndkHost: Property<String>
-
+    /** The rustup toolchain cargo runs as: `1.98.0`, or its GNU host on Windows without MSVC's linker (RustHostToolchain). */
+    @get:Input abstract val cargoToolchain: Property<String>
 
     override fun exec() {
         val sdk = requireNotNull(System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")) {
@@ -81,14 +79,15 @@ abstract class BuildAndroidCore : Exec() {
         environment("PERSONA_ANDROID_CARGO_PROFILE", cargoProfile.get())
         environment("PERSONA_ANDROID_ABIS", abis.get().joinToString(" "))
         environment("CARGO_TARGET_DIR", cargoTargetDirectory.get())
-        commandLine("bash", workingDir.resolve("scripts/build-android.sh").absolutePath)
+        environment("PERSONA_ANDROID_RUST_TOOLCHAIN", cargoToolchain.get())
+        commandLine(NativeHost.bash(), workingDir.resolve("scripts/build-android.sh").absolutePath)
         args(jniDirectory.get().asFile.absolutePath, symbolsDirectory.get().asFile.absolutePath, reportsDirectory.get().asFile.absolutePath)
         super.exec()
         if (cargoFeatures.get() == "release-android") {
             val process = ProcessBuilder(
                 "python3", "-I", workingDir.resolve("scripts/check-android-sort-shadow.py").absolutePath,
                 jniDirectory.get().asFile.absolutePath,
-                "$prebuilt/bin/llvm-readelf",
+                "$prebuilt/bin/" + NativeHost.executable("llvm-readelf"),
             ).redirectErrorStream(true).start()
             val output = process.inputStream.bufferedReader().readText()
             val exit = process.waitFor()
@@ -106,13 +105,19 @@ tasks.withType<BuildAndroidCore>().configureEach {
     inputs.files(fileTree("$ndkRoot/sysroot") { include("**/*") })
         .withPropertyName("ndkSysroot").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.files(fileTree(llvm) {
-        include("bin/aarch64-linux-android30-clang", "bin/x86_64-linux-android30-clang", "bin/llvm-ar",
-            "bin/llvm-strip", "bin/llvm-readelf", "bin/lld", "bin/ld.lld", "bin/clang", "bin/clang++")
+        include(NativeHost.ndkToolFiles(
+            "bin/aarch64-linux-android30-clang", "bin/x86_64-linux-android30-clang", "bin/llvm-ar",
+            "bin/llvm-strip", "bin/llvm-readelf", "bin/lld", "bin/ld.lld", "bin/clang", "bin/clang++",
+        ))
     }).withPropertyName("ndkTools").withPathSensitivity(PathSensitivity.RELATIVE)
-    val rustSysroot = providers.exec { commandLine("rustc", "+1.98.0", "--print", "sysroot") }.standardOutput.asText.get().trim()
+    val toolchain = providers.of(RustHostToolchain::class) {
+        parameters.toolchainFile.set(coreWorkspace.file("rust-toolchain.toml"))
+    }.getOrElse("1.98.0")
+    cargoToolchain.set(toolchain)
+    val rustSysroot = providers.exec { commandLine("rustc", "+$toolchain", "--print", "sysroot") }.standardOutput.asText.get().trim()
     inputs.files(fileTree("$rustSysroot/lib/rustlib/aarch64-linux-android/lib") { include("**/*") },
         fileTree("$rustSysroot/lib/rustlib/x86_64-linux-android/lib") { include("**/*") },
-        "$rustSysroot/bin/rustc", "$rustSysroot/bin/cargo")
+        "$rustSysroot/bin/" + NativeHost.executable("rustc"), "$rustSysroot/bin/" + NativeHost.executable("cargo"))
         .withPropertyName("rustToolchain").withPathSensitivity(PathSensitivity.RELATIVE)
     environment("ANDROID_HOME", resolvedSdk)
     environment("ANDROID_NDK_HOME", "$resolvedSdk/ndk/$ndkVersion")

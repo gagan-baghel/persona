@@ -76,7 +76,7 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
-		return l.LoginStep(ctx, p.Step, p.Values)
+		return l.LoginStep(connectorwire.WithLoginCallbackURL(ctx, p.CallbackURL), p.Step, p.Values)
 	case MLogout:
 		l, ok := connector.As[connector.Login](c)
 		if !ok {
@@ -444,7 +444,7 @@ func historyCall(ctx context.Context, c connector.Connector, method string, para
 		if err := q.Check(); err != nil {
 			return nil, err
 		}
-		return h.History(ctx, q.Clamped())
+		return h.History(ctx, q.Bounded(c.Manifest().HistoryPageLimit))
 	}
 	a, ok := connector.As[connector.HistoryAnchors](c)
 	if !ok {

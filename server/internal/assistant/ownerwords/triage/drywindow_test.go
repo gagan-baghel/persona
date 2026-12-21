@@ -54,7 +54,7 @@ func TestADryWindowRunSortsEveryLineAndWritesNothing(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the dry window run did not end")
 	}
-	run, _ := w.t.LatestWindow(true)
+	run, _ := w.t.LatestWindow(t.Context(), true)
 	if run.State != modapi.OwnerUtteranceWindowDone || !run.Window.DryRun || run.Batches != 2 || run.Calls != 2 {
 		t.Fatalf("run = %+v, want a dry run done in 2 batches and 2 calls", run)
 	}

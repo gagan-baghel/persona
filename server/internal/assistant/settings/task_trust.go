@@ -247,8 +247,8 @@ func EvaluateTrustChange(
 			return TrustStep{}, fmt.Errorf("%s is too broad: name a project's folder, not /, a directory right under it or the home", dir)
 		}
 		name := dev.name
-		if name == "" {
-			name = dev.id
+		if name == "" || name == dev.id {
+			name = ShortApprovalID(dev.id)
 		}
 		key := dev.id + "|" + dir + "|" + access
 		if TrustCovers(working, homes, key) {
@@ -289,6 +289,9 @@ func EvaluateTrustChange(
 	slices.Sort(removed)
 	for _, k := range removed {
 		delete(working, k)
+	}
+	if id, _, _, ok := SplitTrustKey(removed[0]); ok && name == id {
+		name = ShortApprovalID(id)
 	}
 	return TrustStep{
 		changed:     true,

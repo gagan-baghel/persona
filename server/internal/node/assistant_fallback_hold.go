@@ -1,8 +1,9 @@
 package node
 
 import (
-	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 )
 
 // ---- staying on the fallback that answered (#3788) ----
@@ -13,14 +14,17 @@ import (
 // next message restarts the process on the refused model, is refused, retried, and moved back again, each restart
 // writing the whole prompt cache anew. After a model switch answered, the conversation stays on it for a while, and
 // a refusal soon after skips the same-model retry.
+//
+// The timing/identity decision itself is the node-free assistantrecovery.ClassifyHold core; this file keeps the
+// assistantFallback record (it carries the richer modelExecution), the map/lock and the field copy onto the run.
 
 const (
 	// assistantFallbackHold: how long messages asking for the model a recovery moved away from stay on its fallback.
 	// A compaction ends it sooner (the refused turns are summarized away), and so does any other model picked.
-	assistantFallbackHold = 30 * time.Minute
+	assistantFallbackHold = assistantrecovery.HoldDuration
 	// assistantRefusalSticky: a conversation refused again this soon after its last fallback answered skips the
 	// same-model retry and goes on to the next model at once.
-	assistantRefusalSticky = 2 * time.Hour
+	assistantRefusalSticky = assistantrecovery.RefusalSticky
 )
 
 // assistantFallback is a conversation's last model switch that answered: on launcher, away from what it was asked
@@ -32,9 +36,14 @@ type assistantFallback struct {
 	until    time.Time
 }
 
+// recoveryChoice projects the root execution's identity onto the node-free policy value.
+func recoveryChoice(e modelExecution) assistantrecovery.Choice {
+	return assistantrecovery.NewChoice(e.Model, e.Effort, e.UseEffort, e.Fingerprint)
+}
+
 // sameModelChoice: two requests for the same model, whatever the message around them.
 func sameModelChoice(a, b modelExecution) bool {
-	return a.Model == b.Model && a.Effort == b.Effort && a.UseEffort == b.UseEffort && a.Fingerprint == b.Fingerprint
+	return assistantrecovery.SameChoice(recoveryChoice(a), recoveryChoice(b))
 }
 
 // holdFallback starts conversation id's hold on to, after a recovery's switch away from from answered there. n.mu is
@@ -64,61 +73,54 @@ func (n *Node) heldFallbackWithExpiry(id, launcher string, asked modelExecution)
 	f := n.fallbacks[id]
 	now := time.Now()
 	if f != nil {
-		aged := now.Sub(f.at) >= assistantRefusalSticky
-		same := f.launcher == launcher && sameModelChoice(asked, f.from)
-		if aged && same {
+		d := assistantrecovery.ClassifyHold(
+			assistantrecovery.NewHold(f.launcher, recoveryChoice(f.from), f.at, f.until),
+			launcher, recoveryChoice(asked), now)
+		switch {
+		case d.DeleteHold():
 			delete(n.fallbacks, id)
 			return asked, true // age does not turn this exact old request into a cold restart
-		}
-		if aged {
+		case d.Aged():
 			asked.NewModelChoice = true
 			return asked, false
-		}
-		if !now.Before(f.until) || !same {
-			expired := !now.Before(f.until) && same
-			asked.NewModelChoice = !same
+		case d.NaturalExpiry() || d.NewChoice():
+			expired := d.NaturalExpiry()
+			asked.NewModelChoice = d.NewChoice()
 			return asked, expired
+		default:
+			out := f.to
+			// The hold selects a fallback model, never the fallback turn's authorization. Keep this message's fresh origin
+			// decision so an ordinary-to-Inbox change still selects a new built-in tool policy before any input is written.
+			out.Origin, out.OriginKnown = asked.Origin, asked.OriginKnown
+			out.IsMain, out.Public, out.Interject, out.Ultracode = asked.IsMain, asked.Public, asked.Interject, asked.Ultracode // the message's own
+			out.SupervisionInstructions = asked.SupervisionInstructions
+			out.SupervisionRole = asked.SupervisionRole
+			out.StyleInstructions = asked.StyleInstructions
+			out.NewModelChoice = false // the old hold selected this execution, not a new pick
+			out.PersistedModel = false
+			out.FromRecovery = true
+			return out, false
 		}
-		out := f.to
-		// The hold selects a fallback model, never the fallback turn's authorization. Keep this message's fresh origin
-		// decision so an ordinary-to-Inbox change still selects a new built-in tool policy before any input is written.
-		out.Origin, out.OriginKnown = asked.Origin, asked.OriginKnown
-		out.IsMain, out.Public, out.Interject, out.Ultracode = asked.IsMain, asked.Public, asked.Interject, asked.Ultracode // the message's own
-		out.SupervisionInstructions = asked.SupervisionInstructions
-		out.SupervisionRole = asked.SupervisionRole
-		out.StyleInstructions = asked.StyleInstructions
-		out.NewModelChoice = false // the old hold selected this execution, not a new pick
-		out.PersistedModel = false
-		out.FromRecovery = true
-		return out, false
 	}
 
 	// A cold restart can leave only the persisted marker. Its own original execution identity is authoritative:
 	// recovery sends may have overwritten the session's current model and effort.
 	r := n.recoveryMarks[id]
-	if r == nil {
-		if st, ok := n.state.get(id); ok {
-			r = st.ModelRecovery
+	var st sessionState
+	haveState := false
+	if n.state != nil {
+		if s, ok := n.state.get(id); ok {
+			st, haveState = s, true
+			if r == nil {
+				r = s.ModelRecovery
+			}
 		}
 	}
 	if !modelRecoverySwitched(r) {
 		return asked, false
 	}
-	choice := modelExecution{Model: r.From, Effort: asked.Effort, UseEffort: asked.UseEffort, Fingerprint: asked.Fingerprint}
-	oldLauncher := ""
-	if r.Choice != nil {
-		choice = modelExecution{Model: r.From, Effort: r.Choice.Effort, UseEffort: r.Choice.UseEffort, Fingerprint: r.Choice.Fingerprint}
-		oldLauncher = r.Choice.Launcher
-	} else if st, ok := n.state.get(id); ok {
-		// Compatibility for records written before choice existed. The session's full identity is reliable only while
-		// it still names the original model; recovery may have normalized effort and fingerprint on the fallback.
-		oldLauncher = st.Launcher
-		choice = modelExecution{Model: r.From, Effort: asked.Effort, UseEffort: asked.UseEffort, Fingerprint: asked.Fingerprint}
-		if st.Model == r.From {
-			choice = modelExecution{Model: r.From, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint}
-		}
-	}
-	asked.NewModelChoice = !sameModelChoice(asked, choice) || oldLauncher != "" && oldLauncher != launcher
+	_, _, asked.NewModelChoice = assistantrecovery.ReconstructCold(r, recoveryChoice(asked), launcher,
+		assistantrecovery.NewColdState(st.Launcher, st.Model, st.ModelEffort, st.ModelFingerprint, haveState))
 	return asked, false
 }
 
@@ -150,15 +152,6 @@ func (n *Node) recentFallback(id string) (from modelExecution, launcher string, 
 	return f.from, f.launcher, true
 }
 
-// assistantUnavailableFor: how long a model a recovery found unavailable on a launcher is not picked again, by any
-// conversation (#5234). A gateway that drops a model keeps it dropped for longer than one chain; one that adds it
-// back is tried again after this.
-const assistantUnavailableFor = 6 * time.Hour
-
-// assistantAnsweredRecently: a model that answered this conversation this recently and now "does not exist" is the
-// gateway's passing failure, not the user's choice (#5234).
-const assistantAnsweredRecently = time.Hour
-
 // noteUnavailable records that launcher's model is unavailable, so later chains skip it. n.mu is held.
 func (n *Node) noteUnavailable(launcher, model string) {
 	if model == "" {
@@ -167,7 +160,7 @@ func (n *Node) noteUnavailable(launcher, model string) {
 	if n.unavailable == nil {
 		n.unavailable = map[string]time.Time{}
 	}
-	n.unavailable[launcher+"\x00"+model] = time.Now().Add(assistantUnavailableFor)
+	n.unavailable[launcher+"\x00"+model] = time.Now().Add(assistantrecovery.UnavailableDuration)
 }
 
 // isModelUnavailable reports whether model was recently found unavailable on launcher and has not expired.
@@ -177,37 +170,22 @@ func (n *Node) isModelUnavailable(launcher, model string) bool {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	now := time.Now()
-	for _, candidate := range []string{model, strings.TrimSuffix(model, oneMillionSuffix)} {
-		if candidate == "" {
-			continue
-		}
-		k := unavailableKey(launcher, candidate)
-		until, ok := n.unavailable[k]
-		if !ok {
-			continue
-		}
-		if now.After(until) {
-			delete(n.unavailable, k)
-			continue
-		}
-		return true
+	available, expired := assistantrecovery.UnavailableLookup(n.unavailable, launcher, model, oneMillionSuffix, time.Now())
+	for _, k := range expired {
+		delete(n.unavailable, k)
 	}
-	return false
+	return available
 }
 
 // markUnavailableUsed marks every model of launcher found unavailable, and not expired, as used by chain r. n.mu is
 // held.
 func (n *Node) markUnavailableUsed(launcher string, used map[string]bool) {
 	now := time.Now()
-	for k, until := range n.unavailable {
-		if now.After(until) {
-			delete(n.unavailable, k)
-			continue
-		}
-		if l, m, ok := strings.Cut(k, "\x00"); ok && l == launcher {
-			used[m] = true
-		}
+	for _, k := range assistantrecovery.ExpiredUnavailableKeys(n.unavailable, now) {
+		delete(n.unavailable, k)
+	}
+	for m := range assistantrecovery.LauncherUnavailableModels(n.unavailable, launcher, now) {
+		used[m] = true
 	}
 }
 

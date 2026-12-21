@@ -84,6 +84,21 @@ type Fold struct {
 	BackgroundWaiting                 bool
 	HasLegacyFold                     bool
 	LegacyBackgroundWaiting           bool
+	BackgroundUnread                  bool
+	BackgroundUnreadSet               bool
+	// UnreadDisplay contains the list-only representations for older clients
+	// when the selected Unread group differs from actual origin.
+	UnreadDisplay *UnreadDisplay
+}
+
+// UnreadDisplay is immutable, shared with frozen pages just like Fold.
+type UnreadDisplay struct {
+	full, summary json.RawMessage
+}
+
+// NewUnreadDisplay keeps the two immutable display encodings of a list row.
+func NewUnreadDisplay(full, summary json.RawMessage) *UnreadDisplay {
+	return &UnreadDisplay{full: full, summary: summary}
 }
 
 // root is the session v is folded under ("" for none).
@@ -150,6 +165,8 @@ func (v *Item) matchesUnder(machine, session string) bool {
 	return false
 }
 
+func (v *Item) backgroundUnread() bool { return v.Fold != nil && v.Fold.BackgroundUnread }
+
 // todo is the open to-do v is on ("" for none).
 func (v *Item) todo() string {
 	if v.Fold == nil {
@@ -194,6 +211,9 @@ type Options struct {
 	// NoPrivate leaves the Private items out of the rows, the totals and every count; like Manager it is the adapter's
 	// to set (who asks), not a key Parse reads, and it binds a cursor as the other filters do.
 	NoPrivate bool
+	// ProjectUnread is set by the runtime list adapter only for display pages.
+	// An exact lookup or a provenance consumer always gets the original row.
+	ProjectUnread bool
 	// IncludeHidden opts into directory-hidden rows without changing the stored rules.
 	IncludeHidden bool
 	// IncludeArchived opts into archived Agent rows on exact lookup and ranked search (include_archived=1).
@@ -222,7 +242,8 @@ type Options struct {
 	JustFinished string
 	// AgentIntroduced (agent_introduced=0|1) selects items by Item.AgentIntroduced (#19545): agent_introduced=0 leaves
 	// out Agent-introduced rows (e.g. in Unread when quiet mode is on), and agent_introduced=1 selects only them.
-	AgentIntroduced string
+	AgentIntroduced  string
+	BackgroundUnread string
 }
 
 // TodoNone is the todo value that selects the items on no to-do: no to-do id is spelled so ("todo_<hex>").
@@ -265,6 +286,8 @@ type Counts struct {
 	// JustFinished: how many of State["idle"] are Just finished (#9751): a client that shows them apart takes them out
 	// of its Seen count.
 	JustFinished int `json:"just_finished,omitempty"`
+	// BackgroundUnread counts selective Unread candidates, independent of origin.
+	BackgroundUnread int `json:"background_unread,omitempty"`
 	// AgentIntroducedUnread: how many of State["unread"] were introduced by an Agent (#19545): clients hiding them in
 	// Unread subtract this from State["unread"] and show the hidden count; when off, a non-zero count powers the hint.
 	AgentIntroducedUnread int `json:"agent_introduced_unread,omitempty"`
@@ -311,12 +334,12 @@ type journalEntry struct {
 }
 
 type filters struct {
-	ID, State, Machine, Project, Group, Source, Provider, Q, PaneSource, Manager, Under, UnderMachine, Todo, Waiting, ExcludePaneSource, JustFinished, AgentIntroduced string
+	ID, State, Machine, Project, Group, Source, Provider, Q, PaneSource, Manager, Under, UnderMachine, Todo, Waiting, ExcludePaneSource, JustFinished, AgentIntroduced, BackgroundUnread string
 	// Places and Spaces are Options' as placesKey spells them, Providers as
 	// providersKey spells the set, and AllowedMachines as allowedMachineKey
 	// spells the authorization allowlist: filters stay comparable.
-	Places, Spaces, Providers, AllowedMachines                                          string
-	Roots, CrossMachineHierarchy, NoPrivate, IncludeHidden, IncludeArchived, AgentsOnly bool
+	Places, Spaces, Providers, AllowedMachines                                                         string
+	Roots, CrossMachineHierarchy, NoPrivate, IncludeHidden, IncludeArchived, AgentsOnly, ProjectUnread bool
 }
 
 type binding struct {

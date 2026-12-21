@@ -34,7 +34,13 @@ const candidatesRequestedMost = 8
 // candidatesRequestedRefresh is how stale a remembered list's last use may get before a call writes it again.
 const candidatesRequestedRefresh = time.Hour
 
-// CandidateSetting is what the user decided about an extension's candidates, stored on its purpose's record.
+// modelCandidatePurpose reports whether p owns an editable direct-API candidate setting. Plan review deliberately
+// remains a single concrete provider; shared purposes edit their owner record instead.
+func modelCandidatePurpose(p ModelPurpose) bool {
+	return p.Kind == "api" && p.ID != PurposeReviewPlan && p.recordOwner == ""
+}
+
+// CandidateSetting is what the user decided about a purpose's candidates, stored on its record.
 type CandidateSetting struct {
 	Mode   string                       `json:"mode"`
 	Custom []assistantwire.ModelBinding `json:"custom,omitempty"` // provider and model (empty: the provider's default)
@@ -315,10 +321,8 @@ func (c modelCandidate) request(effective *assistantwire.ModelEffort) ai.Request
 	if c.requestedEffort == "" {
 		return ai.Request{}
 	}
-	return ai.Request{
-		DisableThinking: c.requestedEffort == "off" && c.config.ReasoningEffort != "",
-		OnEffort:        func(level string) { *effective = assistantwire.ModelEffort(level) },
-	}
+	req := ai.Request{OnEffort: func(level string) { *effective = assistantwire.ModelEffort(level) }}
+	return req.WithRequestedEffort(string(c.requestedEffort), c.config.ReasoningEffort)
 }
 
 // runCandidates makes c on each of chain in turn until one answers with something (that matches the schema, with
@@ -358,31 +362,58 @@ func (s *Component) runCandidates(ctx context.Context, purpose, who string, c Ch
 			}
 			candModel := cmp.Or(cand.config.Model, cand.model)
 			candKey := PurposeHealthKey{Purpose: purpose, Provider: cand.id, Model: candModel}
-			decision, probeToken := s.purposeHealth.Acquire(candKey)
-			if decision == PurposeRouteProbe {
+			termKey := terminalCooldownKey{Provider: cand.id, Model: candModel}
+			s.terminalCooldownDuration(ctx)
+			termDecision, termToken := s.terminalCooldown.Acquire(termKey)
+			if termDecision == PurposeRouteProbe {
 				if pause := ai.Held(cand.config); pause != nil {
-					s.purposeHealth.deferProbeUntil(candKey, probeToken, pause.Until)
-					decision, probeToken = purposeRouteFallback, 0
+					s.terminalCooldown.DeferProbeUntil(termKey, termToken, pause.Until)
+					termDecision = purposeRouteFallback
 				} else if s.viaMachineUnavailable(ctx, cand.config.ViaMachine) {
-					s.purposeHealth.deferProbeUntil(candKey, probeToken, time.Time{})
-					decision, probeToken = purposeRouteFallback, 0
+					s.terminalCooldown.DeferProbeUntil(termKey, termToken, time.Time{})
+					termDecision = purposeRouteFallback
 				}
 			}
-			if decision == purposeRouteFallback && s.hasRunnableCandidateAfter(purpose, chain[i+1:], c.hasImages) {
-				if skippedPrimary.Provider == "" {
-					skippedPrimary = candKey
+			if termDecision == PurposeRouteProbe {
+				client := s.countedClientWithHealth(purpose, "", cand.id, cand.config, candKey, false, 0, false, true, termToken)
+				out, outcome, err = s.attemptModel(callCtx, client, c, cand.request(&effort), min(c.Timeout, left), &usage)
+			} else if termDecision == purposeRouteFallback {
+				outcome = "terminal_cooldown"
+				cdErr := s.terminalCooldown.CooldownError(termKey)
+				if cdErr == nil {
+					cdErr = ai.ModelUnavailableError()
 				}
-				outcome = "circuit_open"
-				err = &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "model.complete: " + cand.model + ": circuit open"}
-				break
+				// Code the skip as model_unavailable here: a one-candidate chain returns this error straight to the
+				// RPC peer, and rpc only stamps a non-empty code for an *rpc.Error (otherwise the closed wire code
+				// set arrives empty). Multi-candidate attempts read the same code via attemptOf.
+				err = &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "model.complete: " + cand.model + ": " + cdErr.Error()}
+			} else {
+				decision, probeToken := s.purposeHealth.Acquire(candKey)
+				if decision == PurposeRouteProbe {
+					if pause := ai.Held(cand.config); pause != nil {
+						s.purposeHealth.deferProbeUntil(candKey, probeToken, pause.Until)
+						decision, probeToken = purposeRouteFallback, 0
+					} else if s.viaMachineUnavailable(ctx, cand.config.ViaMachine) {
+						s.purposeHealth.deferProbeUntil(candKey, probeToken, time.Time{})
+						decision, probeToken = purposeRouteFallback, 0
+					}
+				}
+				if decision == purposeRouteFallback && s.hasRunnableCandidateAfter(purpose, chain[i+1:], c.hasImages) {
+					if skippedPrimary.Provider == "" {
+						skippedPrimary = candKey
+					}
+					outcome = "circuit_open"
+					err = &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "model.complete: " + cand.model + ": circuit open"}
+					break
+				}
+				isProbe := decision == PurposeRouteProbe
+				degraded := decision == purposeRouteFallback
+				if degraded {
+					s.purposeHealth.clearActiveFallback(candKey)
+				}
+				client := s.countedClientWithHealth(purpose, "", cand.id, cand.config, candKey, isProbe, probeToken, degraded, false, 0)
+				out, outcome, err = s.attemptModel(callCtx, client, c, cand.request(&effort), min(c.Timeout, left), &usage)
 			}
-			isProbe := decision == PurposeRouteProbe
-			degraded := decision == purposeRouteFallback
-			if degraded {
-				s.purposeHealth.clearActiveFallback(candKey)
-			}
-			client := s.countedClientWithHealth(purpose, "", cand.id, cand.config, candKey, isProbe, probeToken, degraded)
-			out, outcome, err = s.attemptModel(callCtx, client, c, cand.request(&effort), min(c.Timeout, left), &usage)
 			if err == nil && c.schema == nil && strings.TrimSpace(out.Text) == "" {
 				outcome = "empty"
 				err = &rpc.Error{Code: assistantwire.CodeModelFailed, Message: "model.complete: the reply was empty"}
@@ -412,6 +443,12 @@ func (s *Component) runCandidates(ctx context.Context, purpose, who string, c Ch
 		a.Seconds = time.Since(attemptStarted).Round(time.Millisecond).Seconds()
 		a.Usage = usageSince(before, usage)
 		attempts = append(attempts, a)
+		if isContentPolicyRefusal(err) && !c.continueOnRefusal {
+			s.host.Logf("assistant: %s model call%s: stopping candidate chain after candidate %d/%d %s refused in %s, %d request(s), %d input + %d output tokens",
+				who, labelPart(c.P.Label), i+1, len(chain), cand.model, time.Since(started).Round(time.Millisecond),
+				usage.Requests, usage.InputTokens, usage.OutputTokens)
+			return assistantwire.ModelCompleteResult{}, err
+		}
 		if len(chain) == 1 { // one candidate fails as a call without candidates would: its own code and data
 			return assistantwire.ModelCompleteResult{}, err
 		}
@@ -425,6 +462,16 @@ func (s *Component) runCandidates(ctx context.Context, purpose, who string, c Ch
 		strings.Join(parts, "; "))
 	data, _ := json.Marshal(assistantwire.ModelCandidatesFailed{Attempts: attempts, Usage: usage})
 	return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelCandidatesFailed, Message: "model.complete: every candidate failed: " + strings.Join(parts, "; "), Data: data}
+}
+
+// isContentPolicyRefusal reports whether err is a model content-policy refusal
+// (CodeModelRefused RPC error or ai.ErrRefused sentinel) rather than an availability failure.
+func isContentPolicyRefusal(err error) bool {
+	if errors.Is(err, ai.ErrRefused) {
+		return true
+	}
+	var re *rpc.Error
+	return errors.As(err, &re) && re.Code == assistantwire.CodeModelRefused
 }
 
 // usageSince is what was spent from before to now.
@@ -482,29 +529,37 @@ func (c *Component) noteRequested(ctx context.Context, purpose string, models []
 	}
 }
 
-// purposeCandidates is what Settings shows of purpose's candidates (an extension's purpose only).
+// purposeCandidates is what Settings shows of an API purpose's candidates. Extensions also see requested chains;
+// a built-in purpose's off mode means its single binding, as before.
 func (s *Component) purposeCandidates(ctx context.Context, purpose string, setting *CandidateSetting, effective assistantwire.ModelBinding) *modelCandidates {
 	lang := s.RequestCtxLang(ctx)
-	out := &modelCandidates{Mode: candidatesExtension, DirectProviderIDs: []string{}, Custom: []candidateRow{}, Requested: []requestedChainView{},
-		Modes: []string{candidatesExtension, candidatesOff, CandidatesCustom}, Most: assistantwire.ModelCandidatesMost}
+	extension := isExtensionPurpose(purpose)
+	mode, modes := candidatesOff, []string{candidatesOff, CandidatesCustom}
+	if extension {
+		mode, modes = candidatesExtension, []string{candidatesExtension, candidatesOff, CandidatesCustom}
+	}
+	out := &modelCandidates{Mode: mode, DirectProviderIDs: []string{}, Custom: []candidateRow{}, Requested: []requestedChainView{},
+		Modes: modes, Most: assistantwire.ModelCandidatesMost}
 	if setting != nil {
-		out.Mode = cmp.Or(setting.Mode, candidatesExtension)
+		out.Mode = cmp.Or(setting.Mode, mode)
 		for _, b := range setting.Custom {
 			view := candidateView(s.pickedCandidate(ctx, b, lang))
 			view.ConfiguredModel = &b.Model
 			out.Custom = append(out.Custom, view)
 		}
 	}
-	if st := s.host.Store(); st != nil {
-		var list []requestedChain
-		if _, err := MemoSetting(ctx, st, requestedKey(purpose), &list); err == nil {
-			for _, r := range list {
-				chain := requestedChainView{Models: []candidateRow{}, LastUsed: r.LastUsed}
-				for _, m := range r.Models {
-					c := s.offeredCandidate(ctx, effective, assistantwire.ModelCandidate{Model: m}, lang)
-					chain.Models = append(chain.Models, candidateView(c))
+	if extension {
+		if st := s.host.Store(); st != nil {
+			var list []requestedChain
+			if _, err := MemoSetting(ctx, st, requestedKey(purpose), &list); err == nil {
+				for _, r := range list {
+					chain := requestedChainView{Models: []candidateRow{}, LastUsed: r.LastUsed}
+					for _, m := range r.Models {
+						c := s.offeredCandidate(ctx, effective, assistantwire.ModelCandidate{Model: m}, lang)
+						chain.Models = append(chain.Models, candidateView(c))
+					}
+					out.Requested = append(out.Requested, chain)
 				}
-				out.Requested = append(out.Requested, chain)
 			}
 		}
 	}
@@ -515,10 +570,10 @@ func candidateView(c modelCandidate) candidateRow {
 	return candidateRow{Model: c.model, Provider: c.id, ProviderName: c.provider, Available: c.problem == "", Problem: c.problem}
 }
 
-// patchCandidates reads PATCH's candidates: null goes back to the extension's lists, an object is a mode and, for
-// custom, the user's list; each provider one of p's, each model a model id or empty for the provider's default.
+// patchCandidates reads PATCH's candidates: null uses only the purpose's binding (or an extension's own lists).
+// A custom list is an ordered set of direct providers and optional model ids.
 func (s *Component) patchCandidates(ctx context.Context, p ModelPurpose, raw json.RawMessage) (*CandidateSetting, error) {
-	if !isExtensionPurpose(p.ID) {
+	if !modelCandidatePurpose(p) {
 		return nil, i18n.Err("assistant-models.err_candidates_extension_only")
 	}
 	if string(raw) == "null" {
@@ -536,15 +591,23 @@ func (s *Component) patchCandidates(ctx context.Context, p ModelPurpose, raw jso
 	if err := dec.Decode(&in); err != nil {
 		return nil, i18n.Err("assistant-models.err_candidates_invalid")
 	}
-	switch in.Mode {
+	extension := isExtensionPurpose(p.ID)
+	mode := in.Mode
+	if mode == "" && !extension {
+		mode = candidatesOff
+	}
+	switch mode {
 	case candidatesExtension, "":
-		if len(in.Custom) > 0 {
+		if !extension || len(in.Custom) > 0 {
 			return nil, i18n.Err("assistant-models.err_candidates_invalid")
 		}
 		return nil, nil
 	case candidatesOff:
 		if len(in.Custom) > 0 {
 			return nil, i18n.Err("assistant-models.err_candidates_invalid")
+		}
+		if !extension {
+			return nil, nil
 		}
 		return &CandidateSetting{Mode: candidatesOff}, nil
 	case CandidatesCustom:

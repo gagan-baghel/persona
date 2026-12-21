@@ -129,6 +129,7 @@ internal fun ChatPageReaderContent(
     onReadEarlierText: (SessionKey, Item) -> Unit,
     hasPendingCards: Boolean = false,
     supervisionActivities: Map<String, persona.core.domain.tasks.SupervisionActivity> = emptyMap(),
+    onJumpToRow: ((String) -> Unit)? = null,
 ) {
     val horizontalPadding = pagePadding
     val res = LocalResources.current
@@ -138,6 +139,7 @@ internal fun ChatPageReaderContent(
     val cardScope = rememberCoroutineScope()
     val jumpLines by rememberUpdatedState(lines)
     val jumpUpdates by rememberUpdatedState(textUpdates)
+    val jumpRead by rememberUpdatedState(onJumpToRow)
     val cardJump: (String, String) -> Unit = remember(chatList, cardScope, virtualReplies) {
         { lineKey, viewKey ->
             cardScope.launch {
@@ -145,10 +147,14 @@ internal fun ChatPageReaderContent(
                 val target = if (item != null && (item.isLongReply(jumpUpdates[item.id]?.text) || virtualReplies.hasPlan(lineKey, item))) {
                     virtualReplies.prepareNavigation(lineKey, item.id, viewKey.substringAfterLast('/').toIntOrNull())
                 } else lineKey
-                if (target == lineKey) chatList.scrollToRecord(lineKey)
-                else {
+                if (target == lineKey) {
+                    chatList.scrollToRecord(lineKey)
+                    jumpRead?.invoke(lineKey)
+                } else {
                     withFrameNanos { }
-                    chatList.scrollToEntry(ChatListEntry(target), alignTop = true)
+                    if (chatList.scrollToEntry(ChatListEntry(target), alignTop = true)) {
+                        jumpRead?.invoke(lineKey)
+                    }
                 }
             }
         }
@@ -215,8 +221,9 @@ internal fun ChatPageReaderContent(
             }
         }
     }.value
+    val loadingInitialHistory = snapshot.loading && !snapshot.anchored && !showsItemsErrorBanner && lines.isNotEmpty()
     val oldestKey = when {
-        snapshot.loadingOlder -> "loading-older"
+        snapshot.loadingOlder || loadingInitialHistory -> "loading-older"
         snapshot.hasOlder -> "older"
         earlierEngines?.next != null -> "history-more"
         earlierEngines?.missing == true -> "history-missing"
@@ -495,8 +502,10 @@ internal fun ChatPageReaderContent(
                 }
                 if (earlierEngines != null) earlierEngineHistory(earlierEngines, scope, loader, renderStyle,
                     rowModifier = { rowGap(it, true) }, onReadEarlierText)
-                if (snapshot.loadingOlder) item(key = "loading-older", contentType = "loading") { JLoading() }
-                if (snapshot.hasOlder && !snapshot.loadingOlder) item(key = "older", contentType = "older") {
+                if (snapshot.loadingOlder || loadingInitialHistory) item(key = "loading-older", contentType = "loading") {
+                    JLoading(Modifier.testTag("chat.loading-older"))
+                }
+                if (snapshot.hasOlder && !snapshot.loadingOlder && !loadingInitialHistory) item(key = "older", contentType = "older") {
                     JTextButton(stringResource(R.string.chat_screen_load_older), {
                         val resources = res
                         scope.launch { try { repository.loadOlder(key) } catch (e: CancellationException) { throw e } catch (e: Exception) { if (feedback?.failure(e) != true) onNotice(operationFeedback(e).text.resolve(resources)) } }

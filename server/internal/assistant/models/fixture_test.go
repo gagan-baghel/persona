@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
-	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -323,16 +322,17 @@ func richLauncherView() LauncherView {
 		Effort:      "high",
 		Origin:      "zshrc:gw@server",
 		KeyMachines: []string{"server"},
-		KeyReference: &extmgr.SecretReferenceView{
+		KeyReference: &SecretReferenceView{
 			Provider:  "secret-provider",
 			Reference: "gw-key",
 		},
-		MachineKeyReferences: map[string]*extmgr.SecretReferenceView{
+		MachineKeyReferences: map[string]*SecretReferenceView{
 			"mac": {Provider: "secret-provider", Reference: "gw-mac-key"},
 		},
 		Definitions: map[string]string{"server": "gw() { curl ... }"},
 		Details:     map[string]proto.LauncherDetail{"server": {Auth: "api_key"}},
 		Pi:          true,
+		Channel:     "relaygate",
 	}
 }
 

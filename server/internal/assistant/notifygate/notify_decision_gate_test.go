@@ -31,8 +31,8 @@ func TestClassifyRingsOnlyForOwnerSubscribedOrUrgentCalls(t *testing.T) {
 	}, nil)
 	h.taskOrigins["fresh-chat"] = "rt_fresh"
 	h.watching["watch-chat"] = true
-	h.pushCaps["quiet-track"] = assistantwire.LevelP1
-	h.pushCaps["silent-track"] = assistantwire.LevelP2
+	h.track("quiet", assistantwire.LevelP1, false, "quiet-track")
+	h.track("silent", assistantwire.LevelP2, false, "silent-track")
 	h.taskOrigins["silent-track"] = "rt_fresh"
 	g := h.gate()
 

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -9,7 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
 func TestRuntimeUsageReport(t *testing.T) {
@@ -22,7 +24,8 @@ func TestRuntimeUsageReport(t *testing.T) {
 	h.hello.Runtime = "toy"
 	h.hello.Agent = "grok"
 	n.runtimes.setSessions(h, []proto.Session{{SessionID: "s1", Agent: "grok"}, {SessionID: "s2", Agent: "grok"}})
-	host := &RuntimeHost{reg: n.runtimes, node: n}
+	host := &RuntimeHost{reg: n.runtimes}
+	host.hub.Bind(n)
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	report := func(id, key string) map[string]any {
 		return map[string]any{"session_id": id, "request_id": key, "ts": stamp, "model": "model", "input": 10, "output": 20, "cache_read": 30, "cache_write": 40, "reasoning": 7}
@@ -51,7 +54,7 @@ func TestRuntimeUsageReport(t *testing.T) {
 		t.Fatalf("bucket %+v", b)
 	}
 	out.Reset()
-	for _, agent := range tokenuse.FileAgents() {
+	for _, agent := range usagemeter.FileAgents() {
 		h.hello.Agent = agent
 		n.runtimes.setSessions(h, []proto.Session{{SessionID: "s1", Agent: agent}})
 		push(report("s1", agent))
@@ -120,7 +123,7 @@ func TestDaemonUsageReportNamespace(t *testing.T) {
 
 func TestRuntimeUsageFileAgentBoundary(t *testing.T) {
 	n, _ := testNode(t)
-	got, want := n.usageAgents(), tokenuse.FileAgents()
+	got, want := n.usageAgents(), usagemeter.FileAgents()
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { packageHash } from '../../runtime-sdk/lib/package.js'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { PACKAGE_NAME } from '../install.mjs'
+import { turnCompletionEvidence } from '../lib/turn-lifecycle.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 import { AgyAcpClient } from '../lib/acp.js'
 
@@ -264,6 +265,51 @@ test('AGY normalizes closed local file:// links while streaming without rewritin
   await until('live text cleared at completion', () => node.last('session.delta')?.text === '', 15_000)
 })
 
+test('AGY strips standalone Swarm open_board hint consistently across chunked live stream and cold history', { timeout: 20_000 }, async (t) => {
+  const HINT = 'Run /swarm board (default shortcut alt+s) to open the live board.'
+  const { node, directory, update, chunk, promptCount } = await fixture(t)
+  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Start the swarm.' })
+  await promptCount(1)
+
+  const body = `Swarm launched.\n\n\`\`\`\n${HINT}\n\`\`\`\n\nYou can run "${HINT}" in CLI.`
+  const rawFull = `${body}\r\n\r\n  ${HINT}  \r\n`
+  const beforeDeltas = node.all('session.delta').length
+  // First token streams with zero extra delay.
+  await chunk('Swarm ', 'Swarm ')
+  await chunk(`launched.\n\n\`\`\`\n${HINT}\n\`\`\`\n\nYou can run "${HINT}" in CLI.`, body)
+  // Split the leaked standalone TUI hint across arbitrary chunk boundaries (including CRLF).
+  for (const part of ['\r\n\r\n  Run /sw', 'arm board (default ', 'shortcut alt+s) to ', 'open the live board.  \r', '\n']) {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } })
+  }
+  // Export the raw transcript (carrying the leaked hint) just as native agy writes it.
+  const exported = [
+    userStep(0, 'Start the swarm.'),
+    replyStep(1, rawFull),
+  ]
+  transcripts(directory, exported, exported)
+  update({ end: true })
+
+  await until('turn settles cleanly with live text cleared', () =>
+    row()?.status === 'done' && node.last('session.delta')?.text === '', 15_000)
+  assert.equal(row()?.turn_error, undefined)
+
+  // Verify no streamed delta ever leaked the standalone trailing hint line.
+  const emittedDeltas = node.all('session.delta').slice(beforeDeltas).map((d) => d.text)
+  for (const text of emittedDeltas) {
+    assert.ok(!text.endsWith('Run /sw') && !text.endsWith(HINT), `delta leaked standalone hint: ${JSON.stringify(text)}`)
+  }
+  assert.ok(emittedDeltas.includes(body), 'cleaned body was streamed live')
+
+  // Verify cold history read and session summary match the cleaned live text identically.
+  const page = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(page.history, /:swarm-hint(?::|$)/)
+  const assistant = page.items.filter((it) => it.role === 'assistant' && it.kind === 'text')
+  assert.equal(assistant.length, 1)
+  assert.equal(assistant[0].text, body)
+  assert.equal(row()?.last_text, `Swarm launched. \`\`\` ${HINT} \`\`\` You can run "${HINT}" in CLI.`)
+})
+
 test('a queued prompt does not receive the executing prompt text and starts with an empty stream', { timeout: 20_000 }, async (t) => {
   const { node, update, chunk, promptCount } = await fixture(t)
   await node.peer.call('session.send', { session_id: SESSION, text: 'First request.' })
@@ -421,9 +467,10 @@ test('an exported subagent report stays visible without renewing the foreground 
 })
 
 test('foreground completion survives a silent background finish while the native prompt remains open', async (t) => {
-  let elapsed = 0
+  let elapsed = 0, polls = 0
   const { node, directory, chunk, promptCount, runtime } = await fixture(t, {
-    exportPollMs: 20, bgWaitGraceMs: 0, workClock: () => elapsed,
+    refreshMs: 0, exportPollMs: 20, bgWaitGraceMs: 0,
+    workClock: () => { polls++; return elapsed },
   })
   const send = 'Start a background check.'
   await node.peer.call('session.send', { session_id: SESSION, text: send })
@@ -441,10 +488,19 @@ test('foreground completion survives a silent background finish while the native
   await until('the foreground reply has settled', () => readFileSync(marker, 'utf8').trim())
   assert.equal(runtime.idle(), false, 'foreground settlement must leave ACP prompt pending')
 
+  const row = () => node.last('runtime.sessions')?.sessions.find((session) => session.session_id === SESSION)
+  // Let the first list finish. Otherwise its in-flight read may include the edit,
+  // hiding a missed notification when only the task status changes in place.
+  await until('the foreground result lists the running task', () =>
+    row()?.status === 'done' && row()?.background?.length === 1)
   steps[2] = { ...steps[2], status: 'DONE', updated_at: new Date().toISOString() }
   transcripts(directory, steps, steps)
-  const row = () => node.last('runtime.sessions')?.sessions.find((session) => session.session_id === SESSION)
   await until('background completion appears on the session', () => row()?.background_ended?.length)
+  assert.equal(row().background_ended[0].status, 'completed')
+  assert.equal(row().background?.length ?? 0, 0)
+  const published = node.all('runtime.sessions').length, atPoll = polls
+  await until('several unchanged polls', () => polls >= atPoll + 4)
+  assert.equal(node.all('runtime.sessions').length, published, 'unchanged work must not push the list again')
   elapsed = 16 * 60_000
   await node.peer.call('session.send', { session_id: SESSION, text: 'Next foreground input.' })
   await promptCount(2)
@@ -1465,12 +1521,21 @@ test('plan-mode starts advertise readonly support', async (t) => {
 
 for (const text of ['invalid-once', 'invalid-always']) {
   test(`stale sessions get one clean resume retry: ${text}`, async (t) => {
-    const { node, calls, update, chunk, promptCount } = await fixture(t)
+    const logs = []
+    const { node, calls, update, chunk, promptCount } = await fixture(t, { log: line => logs.push(line) })
     const before = calls().length
-    await node.peer.call('session.send', { session_id: SESSION, text })
+    await node.peer.call('session.send', {
+      session_id: SESSION, text, client_msg_id: 'retry-input', model: 'test-model', mode: 'plan',
+    })
     await promptCount(2)
     const recovery = calls().slice(before).filter((call) => ['session/prompt', 'session/resume'].includes(call.method))
     assert.deepEqual(recovery.map((call) => call.method), ['session/prompt', 'session/resume', 'session/prompt'])
+    assert.deepEqual(recovery.map(call => call.params.sessionId), [RAW, RAW, RAW])
+    assert.deepEqual(recovery[0].params, recovery[2].params)
+    const retrySetup = calls().filter(call => call.id > recovery[1].id && call.id < recovery[2].id)
+    assert.equal(retrySetup.find(call => call.method === 'session/set_model')?.params.modelId, 'test-model')
+    assert.equal(retrySetup.find(call => call.method === 'session/set_mode')?.params.modeId, 'plan')
+    assert.ok(logs.some(line => line.includes('"stage":"session/prompt","model":"test-model","resource_error":"invalid_session","rpc_code":-32000,"not_executed":true')))
     if (text === 'invalid-always') {
       await until('retry failure published', () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)?.turn_error === 'Invalid session')
       assert.equal(calls().filter((call) => call.method === 'session/prompt').length, 2)
@@ -1478,9 +1543,202 @@ for (const text of ['invalid-once', 'invalid-always']) {
       await chunk('The session resumed.')
       update({ end: true })
       await until('retried turn ends', () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)?.status !== 'working')
+      const page = await node.peer.call('session.items', { session_id: SESSION })
+      assert.equal(page.items.filter(item => item.role === 'user' && item.client_msg_id === 'retry-input').length, 1)
     }
   })
 }
+
+const invalidSessionReply = { code: -32000, message: 'Invalid session' }
+for (const { name, error, resource, activity } of [
+  { name: 'bare 404', error: { code: -32000, message: 'NOT_FOUND (code 404): Requested entity was not found.' }, resource: 'not_found' },
+  { name: 'model missing', error: { ...invalidSessionReply, data: { reason: 'MODEL_NOT_FOUND', delivered: 'none' } }, resource: 'model_not_found' },
+  { name: 'unknown delivery', error: { ...invalidSessionReply, data: { delivered: 'unknown' } }, resource: 'invalid_session' },
+  { name: 'structured refusal without execution evidence', error: { code: -32000, message: 'Request failed', data: { reason: 'INVALID_SESSION' } }, resource: 'invalid_session' },
+  { name: 'session words in arbitrary data', error: { code: -32000, message: 'Provider error', data: { detail: 'Invalid session' } }, resource: 'unknown' },
+  { name: 'activity', error: invalidSessionReply, resource: 'invalid_session', activity: 'tool' },
+  { name: 'background activity', error: invalidSessionReply, resource: 'invalid_session', activity: 'background' },
+]) {
+  test(`a prompt is never replayed after ${name}`, async (t) => {
+    const logs = []
+    const { node, directory, calls, update, promptCount, runtime } = await fixture(t, { log: line => logs.push(line) })
+    await node.peer.call('session.send', { session_id: SESSION, text: 'Private input', model: 'test-model' })
+    await promptCount(1)
+    const before = calls().length
+    if (activity === 'tool') {
+      update({ sessionUpdate: 'tool_call', toolCallId: 'read', name: 'read_file' })
+      await until('tool call published', () => node.last('session.items')?.items.some(item => item.kind === 'tool_use'))
+    } else if (activity === 'background') {
+      const running = {
+        step_index: 1, type: 'GENERIC', status: 'RUNNING', created_at: new Date().toISOString(),
+        content: `Tool is running as a background task with task id: ${RAW}/task-1`,
+      }
+      const steps = [userStep(0, 'Private input'), running]
+      transcripts(directory, steps, steps)
+    }
+    update({ error: { ...error, data: { ...error.data, input: 'Private input', credential: 'Private credential' } } })
+    await until('rejection published', () => runtime.idle() && logs.some(line => line.includes('"event":"agy_acp_error"')))
+    assert.equal(calls().slice(before).some(call => ['session/resume', 'session/prompt', 'session/set_model'].includes(call.method)), false)
+    assert.deepEqual(logs.filter(line => line.includes('"event":"agy_acp_error"')).map(JSON.parse), [{
+      event: 'agy_acp_error', stage: 'session/prompt', model: 'test-model', resource_error: resource,
+      rpc_code: error.code, not_executed: false,
+    }])
+    if (!activity && resource !== 'unknown') {
+      await until('permanent refusal published', () => node.last('runtime.sessions')?.sessions.some(
+        row => row.session_id === SESSION && row.turn_error_kind === 'user'))
+    }
+    assert.doesNotMatch(logs.join('\n'), /Private input|Private credential/)
+  })
+}
+
+test('a later queued input prevents replay of a rejected prompt', async (t) => {
+  const { node, calls, update, promptCount } = await fixture(t)
+  await node.peer.call('session.send', { session_id: SESSION, text: 'First.', model: 'test-model' })
+  await promptCount(1)
+  assert.equal((await node.peer.call('session.send', { session_id: SESSION, text: 'Second.', model: 'test-model' })).queued, true)
+  update({ error: invalidSessionReply })
+  await promptCount(2)
+  assert.deepEqual(calls().filter(call => call.method === 'session/prompt').map(call => call.params.prompt[0].text), ['First.', 'Second.'])
+  update({ end: true })
+})
+
+async function afterUnexportedFailure(t, text = 'First attempt.') {
+  const fx = await fixture(t, { refreshMs: 0, exportPollMs: 20, summaryBehindGraceMs: 0 })
+  const { node, runtime, directory, promptCount, chunk, update } = fx
+  const items = () => node.peer.call('session.items', { session_id: SESSION })
+  const { history } = await items()
+  const marker = () => readFileSync(join(directory, 'config/brain', RAW, '.persona-turn-completion'), 'utf8').trim().split(':')[0]
+  await node.peer.call('session.send', { session_id: SESSION, text, client_msg_id: 'failed' })
+  await promptCount(1)
+  await chunk('⚠ FAILED_PRECONDITION (code 400): Unsupported request.')
+  update({ end: true })
+  await until('failed prompt settled', () => runtime.idle())
+  assert.ok((await items()).items.some(item => item.text === 'API Error: FAILED_PRECONDITION (code 400): Unsupported request.'))
+  return { ...fx, items, marker, history }
+}
+
+for (const retry of [false, true]) {
+  test(`a missing failed input does not shift ${retry ? 'an identical retry' : 'successive exported turns'}`, async t => {
+    const { node, runtime, directory, promptCount, chunk, update, items, marker, history } =
+      await afterUnexportedFailure(t, retry ? 'Continue' : 'First attempt.')
+    const steps = []
+    for (const [i, text] of ['Continue', 'Next.', 'Finish.'].entries()) {
+      const reply = `Answer ${i + 1}.`
+      const client_msg_id = `message-${i + 1}`
+      await node.peer.call('session.send', { session_id: SESSION, text, client_msg_id })
+      await promptCount(i + 2)
+      await chunk(reply)
+      const created_at = new Date().toISOString()
+      steps.push({ ...userStep(i * 2, text), created_at }, { ...replyStep(i * 2 + 1, reply), created_at })
+      transcripts(directory, steps, steps)
+      nativeState(directory, 'IDLE', steps.length)
+      update({ end: true })
+      await until('prompt returned', () => runtime.idle())
+      const page = await items()
+      assert.equal(page.to_seq, steps.length)
+      assert.deepEqual(page.items.filter(item => item.kind === 'text').map(item => item.text), steps.map(step => step.content))
+      assert.equal(page.items.findLast(item => item.role === 'user')?.client_msg_id, client_msg_id)
+      assert.equal(marker(), turnCompletionEvidence(history, steps.at(-1)).full)
+      await until('the idle summary covers the real reply', () => sessionStatus(node) === 'done' &&
+        runtime._debugStats().settledTurnCount === 0)
+      assert.equal(runtime._debugStats().unexportedTurnCount, 0)
+    }
+  })
+}
+
+test('a late export without the failed input repairs completion while the summary lags', async t => {
+  const { node, runtime, directory, promptCount, chunk, update, items, marker, history } = await afterUnexportedFailure(t)
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Try again.', client_msg_id: 'retry' })
+  await promptCount(2)
+  await chunk('Recovered.')
+  update({ end: true })
+  await until('reply settled before export', () => runtime.idle())
+  const pending = await items()
+  assert.equal(pending.items.at(-1).text, 'Recovered.')
+  assert.equal(runtime._debugStats().unexportedTurnCount, 1, 'keep the reply until it is exported')
+  const created_at = pending.items.find(item => item.text === 'Try again.').ts
+  const steps = [{ ...userStep(0, 'Try again.'), created_at }, { ...replyStep(1, 'Recovered.'), created_at }]
+  const expected = turnCompletionEvidence(history, steps[1]).full
+  assert.notEqual(marker(), expected)
+  nativeState(directory, 'IDLE', 1)
+  transcripts(directory, steps, steps)
+  const page = await items()
+  assert.equal(page.to_seq, 2)
+  assert.equal(page.items[0].client_msg_id, 'retry')
+  assert.equal(page.items.at(-1).kind, 'turn_duration')
+  await until('real completion replaces the projected receipt', () => marker() === expected && sessionStatus(node) === 'done')
+  assert.equal(runtime._debugStats().unexportedTurnCount, 0)
+})
+
+test('a missing steer does not shift the next turn after an exported prefix', async t => {
+  const { node, runtime, directory, promptCount, chunk, update } = await fixture(t, { exportPollMs: 20, refreshMs: 0 })
+  const items = () => node.peer.call('session.items', { session_id: SESSION })
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Initial question.' })
+  await promptCount(1)
+  await chunk('Initial reply.')
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Missing steer.', steer: true, client_msg_id: 'steer' })
+  await promptCount(2)
+  const steps = [userStep(0, 'Initial question.'), replyStep(1, 'Initial reply.')]
+    .map(step => ({ ...step, created_at: new Date().toISOString() }))
+  transcripts(directory, steps, steps)
+  nativeState(directory, 'IDLE', 2)
+  update({ end: true })
+  await until('first turn returned', () => runtime.idle())
+  assert.ok((await items()).items.some(item => item.text === 'Missing steer.'))
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'New question.', client_msg_id: 'new' })
+  await promptCount(3)
+  await chunk('New reply.')
+  const created_at = new Date().toISOString()
+  steps.push({ ...userStep(2, 'New question.'), created_at }, { ...replyStep(3, 'New reply.'), created_at })
+  transcripts(directory, steps, steps)
+  nativeState(directory, 'IDLE', 4)
+  update({ end: true })
+  await until('new turn settled', () => runtime.idle() && sessionStatus(node) === 'done')
+  const page = await items()
+  assert.equal(page.to_seq, 4)
+  assert.equal(page.items.find(item => item.text === 'New question.').client_msg_id, 'new')
+  assert.equal(runtime._debugStats().unexportedTurnCount, 0)
+})
+
+test('a live steer and its message ID follow the corrected prompt ordinal', async t => {
+  const { node, runtime, directory, promptCount, chunk, update, items, marker, history } = await afterUnexportedFailure(t)
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Check.', client_msg_id: 'check' })
+  await promptCount(2)
+  await chunk('Checked.')
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Explain.', steer: true, client_msg_id: 'explain' })
+  await promptCount(3)
+  await chunk('Details.', 'Checked.Details.')
+  const created_at = new Date().toISOString()
+  const steps = [userStep(0, 'Check.'), replyStep(1, 'Checked.'), userStep(2, 'Explain.')]
+    .map(step => ({ ...step, created_at }))
+  transcripts(directory, steps, steps)
+  await until('the steer separates the two live replies', () => node.last('session.delta')?.text === 'Details.')
+  steps.push({ ...replyStep(3, 'Details.'), created_at })
+  transcripts(directory, steps, steps)
+  nativeState(directory, 'IDLE', steps.length)
+  update({ end: true })
+  await until('steered turn settled', () => runtime.idle() && sessionStatus(node) === 'done')
+  const page = await items()
+  assert.equal(page.to_seq, steps.length)
+  assert.deepEqual(page.items.filter(item => item.role === 'user').map(item => item.client_msg_id), ['check', 'explain'])
+  assert.equal(page.items.find(item => item.text === 'Explain.').queued, true)
+  assert.equal(marker(), turnCompletionEvidence(history, steps.at(-1)).full)
+})
+
+test('an exported reply without a stream prevents replay after a skipped input', async t => {
+  const { node, runtime, directory, promptCount, update, items, calls } = await afterUnexportedFailure(t)
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Check again.' })
+  await promptCount(2)
+  const created_at = new Date().toISOString()
+  const steps = [{ ...userStep(0, 'Check again.'), created_at }, { ...replyStep(1, 'Already done.'), created_at }]
+  transcripts(directory, steps, steps)
+  nativeState(directory, 'IDLE', steps.length)
+  update({ end: true })
+  await until('exported reply settled', () => runtime.idle() && sessionStatus(node) === 'done')
+  assert.equal(calls().filter(call => call.method === 'session/prompt').length, 2)
+  assert.equal((await items()).to_seq, steps.length)
+})
 
 for (const secondReply of ['Second answer.', 'First answer.']) {
   test(`a previous turn exported during its successor cannot replace ${secondReply}`, async (t) => {
@@ -1791,8 +2049,8 @@ test('live synthetic steps record real wall-clock timestamps instead of turn.sta
     [
       ['user', 'text', '2026-11-30T04:07:59.000Z'],
       ['assistant', 'thinking', '2026-11-30T04:08:11.000Z'],
-      ['assistant', 'text', '2026-11-30T04:08:44.000Z'],
-      ['assistant', 'tool_use', '2026-11-30T04:08:44.000Z'],
+      ['assistant', 'text', '2026-11-30T04:08:11.000Z'],
+      ['assistant', 'tool_use', '2026-11-30T04:08:11.000Z'],
       ['user', 'tool_result', '2026-11-30T04:09:24.000Z'],
     ],
   )
@@ -1890,6 +2148,7 @@ test('long conversation export rewrite emits a lightweight history-reset span in
 
   await node.peer.call('session.send', { session_id: SESSION, text: 'Latest long-chat prompt.', assistant: true })
   await promptCount(1)
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking long chat.' } })
   await chunk('Latest long-chat reply.')
   update({ end: true })
   await until('settled synthetic reply pushed incrementally', () =>
@@ -1900,7 +2159,8 @@ test('long conversation export rewrite emits a lightweight history-reset span in
     assert.ok(batch.from_seq >= 20, `expected incremental push from >=20, got ${batch.from_seq}`)
   }
 
-  // Native export flushes all 22 steps (> REWRITE_INLINE_MAX_ITEMS): companion must emit a lightweight reset span, never from_seq: 0 with 22 items.
+  // Native export collapses the temporary thought step into the single exported reply (> REWRITE_INLINE_MAX_ITEMS):
+  // companion must emit a lightweight reset span, never from_seq: 0 with 22 items.
   const flushed = [
     ...prior,
     { ...userStep(20, 'Latest long-chat prompt.'), created_at: '2026-01-01T00:01:00Z' },
@@ -1955,6 +2215,7 @@ test('short conversation rewrite exceeding byte cap emits a lightweight history-
 
   await node.peer.call('session.send', { session_id: SESSION, text: 'Third prompt', assistant: true })
   await promptCount(1)
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking third reply.' } })
   await chunk('Third reply')
   update({ end: true })
   await until('third reply settled', () => node.last('session.items')?.items.some((it) => it.text === 'Third reply'))

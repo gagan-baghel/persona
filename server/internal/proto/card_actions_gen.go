@@ -29,28 +29,30 @@ func (v PendingCardClass) Valid() bool {
 }
 
 // PendingCardActionKey: A secondary action of a pending card, beside its answer: later, put it aside for now;
-// dismiss, do not handle it; ask_in_main, answer it in the main chat instead; skip, decline to answer a question;
-// hand_back, answer it on the computer instead; write_other, write an answer of one's own. The words and where a
-// client draws them are the client's.
+// dismiss, do not handle it; ask_in_main, answer it in the main chat instead; ask_in_direction, answer it in the
+// direction (leader) chat the task belongs to; skip, decline to answer a question; hand_back, answer it on the
+// computer instead; write_other, write an answer of one's own. The words and where a client draws them are the
+// client's.
 // A value this side does not know keeps its raw string and is not Valid.
 type PendingCardActionKey string
 
 const (
-	PendingCardActionKeyLater      PendingCardActionKey = "later"
-	PendingCardActionKeyDismiss    PendingCardActionKey = "dismiss"
-	PendingCardActionKeyAskInMain  PendingCardActionKey = "ask_in_main"
-	PendingCardActionKeySkip       PendingCardActionKey = "skip"
-	PendingCardActionKeyHandBack   PendingCardActionKey = "hand_back"
-	PendingCardActionKeyWriteOther PendingCardActionKey = "write_other"
+	PendingCardActionKeyLater          PendingCardActionKey = "later"
+	PendingCardActionKeyDismiss        PendingCardActionKey = "dismiss"
+	PendingCardActionKeyAskInMain      PendingCardActionKey = "ask_in_main"
+	PendingCardActionKeyAskInDirection PendingCardActionKey = "ask_in_direction"
+	PendingCardActionKeySkip           PendingCardActionKey = "skip"
+	PendingCardActionKeyHandBack       PendingCardActionKey = "hand_back"
+	PendingCardActionKeyWriteOther     PendingCardActionKey = "write_other"
 )
 
 // PendingCardActionKeys are the values of PendingCardActionKey, in order.
-var PendingCardActionKeys = []PendingCardActionKey{PendingCardActionKeyLater, PendingCardActionKeyDismiss, PendingCardActionKeyAskInMain, PendingCardActionKeySkip, PendingCardActionKeyHandBack, PendingCardActionKeyWriteOther}
+var PendingCardActionKeys = []PendingCardActionKey{PendingCardActionKeyLater, PendingCardActionKeyDismiss, PendingCardActionKeyAskInMain, PendingCardActionKeyAskInDirection, PendingCardActionKeySkip, PendingCardActionKeyHandBack, PendingCardActionKeyWriteOther}
 
 // Valid reports whether v is one of PendingCardActionKeys.
 func (v PendingCardActionKey) Valid() bool {
 	switch v {
-	case PendingCardActionKeyLater, PendingCardActionKeyDismiss, PendingCardActionKeyAskInMain, PendingCardActionKeySkip, PendingCardActionKeyHandBack, PendingCardActionKeyWriteOther:
+	case PendingCardActionKeyLater, PendingCardActionKeyDismiss, PendingCardActionKeyAskInMain, PendingCardActionKeyAskInDirection, PendingCardActionKeySkip, PendingCardActionKeyHandBack, PendingCardActionKeyWriteOther:
 		return true
 	}
 	return false
@@ -62,6 +64,10 @@ type PendingCardAction struct {
 	// Drawn but not usable now, for a reason the hub knows (a decision with no review round to dismiss). Absent: usable.
 	// A client's own reasons (a request under way, a device that may not answer) still apply on top.
 	Disabled bool `json:"disabled,omitempty"`
+	// The conversation id the action opens, when the hub knows the destination: ask_in_direction names the current
+	// direction (leader) conversation the task belongs to. Absent when the action has no fixed destination (ask_in_main
+	// resolves the current main chat on the client).
+	Target string `json:"target,omitempty"`
 }
 
 // PendingCard: A card's class and its secondary actions, as the card carries them beside its other fields.

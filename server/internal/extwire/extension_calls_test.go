@@ -3,6 +3,7 @@ package extwire_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -23,9 +24,21 @@ func TestExtensionCallsWire(t *testing.T) {
 	checkMethodWire[wire.SecretStoreParams, wire.SecretStoreResult](t, extwire.SecretStoreMethod, "secrets.store",
 		`{"contribution":"provider","phase":"commit","target":{"operation":"create","vault":"vault","title":"Example item","fields":[{"name":"field","type":"STRING"}]},"machine":"example-machine","session":"example-session","key_id":"example-key","sealed":"AAE="}`,
 		`{"target":{"operation":"create","vault":"vault","title":"Example item","fields":[{"name":"field","type":"STRING"}]},"vault_name":"Example vault","references":{"field":"op://vault/item/field"}}`)
+	checkMethodWire[wire.LarkTenantTokenParams, wire.LarkTenantTokenResult](t, extwire.LarkTokensTenantMethod, "lark_tokens.tenant",
+		`{"contribution":"tokens","app_id":"cli_example","domain":"https://open.example.com"}`,
+		`{"access_token":"example-token","expires_in":7200}`)
+	checkMethodWire[wire.LarkUserTokenParams, wire.LarkUserTokenResult](t, extwire.LarkTokensUserMethod, "lark_tokens.user",
+		`{"contribution":"tokens","app_id":"cli_example","domain":"https://open.example.com","grant_type":"authorization_code","code":"example-code","redirect_uri":"https://hub.example.com/callback","code_verifier":"example-verifier"}`,
+		`{"access_token":"example-token","expires_in":7200,"refresh_token":"example-refresh","refresh_token_expires_in":604800,"scope":"offline_access","token_type":"Bearer"}`)
+	checkMethodWire[wire.LarkEndpointParams, wire.LarkEndpointResult](t, extwire.LarkTokensEndpointMethod, "lark_tokens.endpoint",
+		`{"contribution":"tokens","app_id":"cli_example","domain":"https://open.example.com"}`,
+		`{"url":"wss://ws.example.com/ws?service_id=1","client_config":{"reconnect_count":-1,"reconnect_interval":120,"reconnect_nonce":30,"ping_interval":120}}`)
 	checkMethodWire[wire.UIImageParams, wire.UIImage](t, extwire.UIImageMethod, "ui.image",
 		`{"contribution":"camera","ref":"snapshot","width":640,"placement":"nav_page"}`,
 		`{"mime":"image/png","data":"AAE=","max_age":10}`)
+	checkMethodWire[wire.UIQueryParams, wire.UIQueryResult](t, extwire.UIQueryMethod, "ui.query",
+		`{"contribution":"page","query":"list","params":{"ids":[1,2]},"placement":"nav_page","size":"full","ui_version":7,"platform":"ios","viewer_device_id":"dev_001122334455","locale":"en"}`,
+		`{"data":[{"id":1,"selected":false}]}`)
 	checkMethodWire[wire.SettingsCheckParams, wire.SettingsCheckResult](t, extwire.SettingsCheckMethod, "settings.check",
 		`{"config":{"endpoint":"https://example.com"},"secrets":{"example":"EXAMPLE_VALUE"},"proxy":"http://example.com:8080"}`,
 		`{"ok":false,"error":"Please check the endpoint"}`)
@@ -38,6 +51,18 @@ func TestExtensionCallsWire(t *testing.T) {
 	checkMethodWire[wire.MemoryEntriesParams, json.RawMessage](t, extwire.MemoryEntriesMethod, "memory.entries",
 		`{"contribution":"library","limit":200,"after":"example-cursor"}`,
 		`{"entries":[],"tagged":true,"has_more":true,"after":"next-page","standing_bytes":4096}`)
+	checkMethodWire[wire.MemoryTensionBriefParams, wire.MemoryTensionBriefResult](t, extwire.MemoryTensionBriefMethod, "memory.tension_brief",
+		`{"contribution":"library","session_id":"session-a","trigger":"topic_open","domain":"general","current_fork":"synthetic question","max_bytes":1536,"budget_ms":4500}`,
+		`{"schema_version":"1","mode":"off","status":"no_analogy","trace_id":"trace-a","bytes":128,"fork":"synthetic question","analogies":[]}`)
+	checkMethodWire[wire.MemoryTensionBriefParams, json.RawMessage](t, extwire.MemoryTensionBriefRawMethod, "memory.tension_brief",
+		`{"contribution":"library","domain":"general","current_fork":"synthetic question"}`,
+		`{"schema_version":"1","mode":"off","status":"no_analogy","trace_id":"trace-a","bytes":128,"fork":"synthetic question","analogies":[]}`)
+	checkMethodWire[wire.MemoryLedgerFeedbackParams, wire.MemoryLedgerFeedbackResult](t, extwire.MemoryLedgerFeedbackMethod, "memory.ledger_feedback",
+		`{"contribution":"library","batch_id":"batch-001","session_id":"session-a","trigger":"topic_close","emitted_at":"2026-12-20T12:00:00Z","auth":{"actor_role":"system","origin_type":"auto_compact","hub_verified":false},"events":[{"idempotency_key":"key-a","event_type":"negative_transfer","domain":"general","recorded_at":"2026-12-20T12:00:00Z"}]}`,
+		`{"batch_id":"batch-001","mode":"shadow","applied_to_live":false,"accepted":1,"deduped":0}`)
+	checkMethodWire[wire.MemoryLedgerFeedbackParams, json.RawMessage](t, extwire.MemoryLedgerFeedbackRawMethod, "memory.ledger_feedback",
+		`{"contribution":"library","batch_id":"batch-001","session_id":"session-a","trigger":"topic_close","emitted_at":"2026-12-20T12:00:00Z","auth":{"actor_role":"system","origin_type":"auto_compact","hub_verified":false},"events":[{"idempotency_key":"key-a","event_type":"negative_transfer","domain":"general","recorded_at":"2026-12-20T12:00:00Z"}]}`,
+		`{"batch_id":"batch-001","mode":"shadow","applied_to_live":false,"accepted":1,"deduped":0}`)
 	checkMethodWire[buswire.None, wire.AuthStatus](t, extwire.AuthStatusMethod, "auth.status",
 		`{}`, `{"state":"signed_in","account":"me@example.com","message":"Signed in","expires_at":"2030-01-02T03:04:05Z"}`)
 	checkMethodWire[wire.AuthStepParams, wire.AuthPrompt](t, extwire.AuthStepMethod, "auth.step",
@@ -61,6 +86,35 @@ func TestExtensionCallsWire(t *testing.T) {
 		`{"data_dir":"/tmp/example-extension","from":"1.0.0","to":"2.0.0"}`, `{"ok":false,"error":"busy"}`)
 	checkMethodWire[buswire.None, extwire.UpgradeCheckResult](t, extwire.UpgradeHealthMethod, "upgrade.health",
 		`{}`, `{"ok":true}`)
+}
+
+func TestMemoryMethodSchemaValidation(t *testing.T) {
+	valid := map[string]string{
+		"MemoryTensionBriefParams":   `{"contribution":"library","session_id":"session-a","trigger":"topic_open","domain":"general","current_fork":"synthetic question","max_bytes":1536,"budget_ms":4500}`,
+		"MemoryTensionBriefResult":   `{"schema_version":"1","mode":"future-mode","status":"no_analogy","trace_id":"trace-a","bytes":128,"fork":"synthetic question","analogies":[]}`,
+		"MemoryLedgerFeedbackParams": `{"contribution":"library","batch_id":"batch-001","session_id":"session-a","trigger":"topic_close","emitted_at":"2026-12-20T12:00:00Z","auth":{"actor_role":"system","origin_type":"auto_compact","hub_verified":false},"events":[{"idempotency_key":"key-a","event_type":"negative_transfer","domain":"general","recorded_at":"2026-12-20T12:00:00Z"}]}`,
+		"MemoryLedgerFeedbackResult": `{"batch_id":"batch-001","mode":"off","applied_to_live":false,"accepted":0,"deduped":0}`,
+	}
+	for def, raw := range valid {
+		if err := wire.ValidateJSON(def, []byte(raw)); err != nil {
+			t.Errorf("%s valid payload rejected: %v", def, err)
+		}
+	}
+
+	shortBatch := []byte(`{"contribution":"library","batch_id":"batch-a","session_id":"session-a","trigger":"topic_close","emitted_at":"2026-12-20T12:00:00Z","auth":{"actor_role":"system","origin_type":"auto_compact","hub_verified":false},"events":[{"idempotency_key":"key-a","event_type":"negative_transfer","domain":"general","recorded_at":"2026-12-20T12:00:00Z"}]}`)
+	if err := wire.ValidateJSON("MemoryLedgerFeedbackParams", shortBatch); err == nil {
+		t.Error("short batch_id passed schema validation")
+	}
+
+	analogy := func(refs string) []byte {
+		return []byte(`{"schema_version":"1","mode":"on","status":"ok","trace_id":"trace-a","bytes":128,"fork":"synthetic question","analogies":[{"frame_id":"frame-a","origin_domain":"general","outcome":"unknown","shared_structure":"synthetic","mismatch_risk":"synthetic","do_not_transfer_if":"synthetic","source_refs":` + refs + `}]}`)
+	}
+	if err := wire.ValidateJSON("MemoryTensionBriefResult", analogy(`["a","b","c","d"]`)); err == nil {
+		t.Error("four source_refs passed schema validation")
+	}
+	if err := wire.ValidateJSON("MemoryTensionBriefResult", analogy(`["`+strings.Repeat("x", 129)+`"]`)); err == nil {
+		t.Error("a 129-character source_ref passed schema validation")
+	}
 }
 
 func TestAssistantCallsOmitEmptyContribution(t *testing.T) {

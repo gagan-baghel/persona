@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
-	"github.com/nwverse/persona/server/internal/assistant/views"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -59,7 +59,7 @@ func TestViewsPersistAcrossAssistantRestart(t *testing.T) {
 		t.Fatalf("%s %v", cards[made.ID], err)
 	}
 	items, _, err := resumed.feed(ctx, conversation, time.Time{})
-	if err != nil || len(items) != 1 || items[0].Kind != views.FeedView || items[0].Ref != made.ID {
+	if err != nil || len(items) != 1 || items[0].Kind != assistantwire.FeedView || items[0].Ref != made.ID {
 		t.Fatalf("%+v %v", items, err)
 	}
 }

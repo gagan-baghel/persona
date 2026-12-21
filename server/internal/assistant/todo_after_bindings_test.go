@@ -42,10 +42,7 @@ func TestTodosV2AfterBindingsTodoCreateAndFlagBypass(t *testing.T) {
 		}
 
 		args, _ := json.Marshal(map[string]any{
-			"title":            "Downstream step",
-			"part_of":          root.ID,
-			"after":            []string{dep.ID},
-			"unlock_stage":     "retired_stage",
+			"title": "Downstream step", "part_of": root.ID, "after": []string{dep.ID}, "unlock_stage": "retired_stage",
 			"unlock_contracts": []string{"api_v1"},
 		})
 		if _, err := s.toolTodoCreate(ctx, "m1", "conv1", args); err != nil {
@@ -89,10 +86,7 @@ func TestTodosV2AfterBindingsTodoCreateAndFlagBypass(t *testing.T) {
 		}
 
 		args, _ := json.Marshal(map[string]any{
-			"title":            "Legacy child",
-			"part_of":          root.ID,
-			"after":            []string{dep.ID},
-			"unlock_stage":     "pr_open",
+			"title": "Legacy child", "part_of": root.ID, "after": []string{dep.ID}, "unlock_stage": "pr_open",
 			"unlock_contracts": []string{"api_v1"},
 		})
 		if _, err := s.toolTodoCreate(ctx, "m1", "conv1", args); err != nil {
@@ -135,15 +129,8 @@ func TestTodosV2AfterBindingsWithLegacyPlans(t *testing.T) {
 		planArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{
 				{
-					"title":            "Staged planned task",
-					"prompt":           "build ui",
-					"machine":          "server",
-					"cwd":              "/tmp",
-					"role":             "worker",
-					"part_of":          root.ID,
-					"after":            []string{dep.ID},
-					"unlock_stage":     "retired_stage",
-					"unlock_contracts": []string{"dto_v1"},
+					"title": "Staged planned task", "prompt": "build ui", "machine": "server", "cwd": "/tmp", "role": "worker",
+					"part_of": root.ID, "after": []string{dep.ID}, "unlock_stage": "retired_stage", "unlock_contracts": []string{"dto_v1"},
 				},
 			},
 		})
@@ -195,15 +182,8 @@ func TestTodosV2AfterBindingsWithLegacyPlans(t *testing.T) {
 		}
 		planArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":            "Persisted staged task",
-				"prompt":           "build ui",
-				"machine":          "server",
-				"cwd":              "/tmp",
-				"role":             "worker",
-				"part_of":          root.ID,
-				"after":            []string{dep.ID},
-				"unlock_stage":     "pr_open",
-				"unlock_contracts": []string{"dto_v1"},
+				"title": "Persisted staged task", "prompt": "build ui", "machine": "server", "cwd": "/tmp", "role": "worker",
+				"part_of": root.ID, "after": []string{dep.ID}, "unlock_stage": "pr_open", "unlock_contracts": []string{"dto_v1"},
 			}},
 		})
 		if _, err := first.toolTaskPlanFrom(ctx, "server", "conv1", planArgs); err != nil {
@@ -265,15 +245,8 @@ func TestTodosV2AfterBindingsWithLegacyPlans(t *testing.T) {
 		planArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{
 				{
-					"title":            "Legacy planned task",
-					"prompt":           "build ui",
-					"machine":          "server",
-					"cwd":              "/tmp",
-					"role":             "worker",
-					"part_of":          root.ID,
-					"after":            []string{dep.ID},
-					"unlock_stage":     "pr_open",
-					"unlock_contracts": []string{"dto_v1"},
+					"title": "Legacy planned task", "prompt": "build ui", "machine": "server", "cwd": "/tmp", "role": "worker",
+					"part_of": root.ID, "after": []string{dep.ID}, "unlock_stage": "pr_open", "unlock_contracts": []string{"dto_v1"},
 				},
 			},
 		})
@@ -325,10 +298,7 @@ func TestTodosV2AfterBindingsReorganizeKeepsPrerequisitesAndExplicitPR(t *testin
 
 	extPR := "https://github.com/example/upstream/pull/77"
 	args, _ := json.Marshal(map[string]any{
-		"title":         "Child with mixed blockers",
-		"part_of":       root1.ID,
-		"after":         []string{dep1.ID, dep2.ID},
-		"blocked_by_pr": []string{extPR},
+		"title": "Child with mixed blockers", "part_of": root1.ID, "after": []string{dep1.ID, dep2.ID}, "blocked_by_pr": []string{extPR},
 	})
 	if _, err := s.toolTodoCreate(ctx, "m1", "conv1", args); err != nil {
 		t.Fatalf("toolTodoCreate: %v", err)
@@ -340,8 +310,7 @@ func TestTodosV2AfterBindingsReorganizeKeepsPrerequisitesAndExplicitPR(t *testin
 	}
 
 	if _, err := s.reorganizeTodos(ctx, todoReorganizeRequest{
-		IDs:    []string{child.ID},
-		PartOf: &root2.ID,
+		IDs: []string{child.ID}, PartOf: &root2.ID,
 	}); err != nil {
 		t.Fatalf("reorganizeTodos: %v", err)
 	}
@@ -381,8 +350,7 @@ func TestTodosV2AfterBindingsSigTodoReadyIncludesUpstreamPRLinks(t *testing.T) {
 		t.Fatalf("create dep: %v", err)
 	}
 	child, err := s.createPlainTodo(ctx, "Downstream deploy task", "", db.TodoEdit{
-		PartOf: &root.ID,
-		After:  &[]string{dep.ID},
+		PartOf: &root.ID, After: &[]string{dep.ID},
 	}, nil)
 	if err != nil {
 		t.Fatalf("create child: %v", err)

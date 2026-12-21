@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/engines-extra/rexcli"
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/modules/engines-extra/rexcli"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -336,17 +336,30 @@ func TestRexHostLaunchRenameSplitClose(t *testing.T) {
 	}
 }
 
+func TestRexMissingBinary(t *testing.T) {
+	client := rexcli.NewWith(func() string { return "" }, nil)
+	if available, version := probe(t.Context(), client); available || version != "" {
+		t.Fatalf("missing binary: available=%t version=%q", available, version)
+	}
+	h := New(client)
+	if _, err := h.CreateSpace(t.Context(), "/work", "app"); !errors.Is(err, host.ErrNotRunning) {
+		t.Fatalf("start without Rex: %v", err)
+	}
+	err := h.SendText(t.Context(), host.ParsePane("rex:block:old"), "input")
+	if !errors.Is(err, host.ErrNotRunning) || !errors.Is(err, host.ErrNotDelivered) {
+		t.Fatalf("input without Rex: %v", err)
+	}
+}
+
 func TestRexProbe(t *testing.T) {
 	f := sampleRex()
-	e := Probe(context.Background(), f.client())
-	if e.ID != proto.EngineRex || e.Name != "Rex" || !e.Available || e.Version != "0.1.0-preview.21" {
-		t.Fatalf("Probe available = %+v", e)
+	if available, version := probe(t.Context(), f.client()); !available || version != "0.1.0-preview.21" {
+		t.Fatalf("running: available=%t version=%q", available, version)
 	}
 
 	f.errs = map[string]error{"server.status": errors.New("exit status 1: Error: no Rex server is running, and autostart is disabled")}
-	e2 := Probe(context.Background(), f.client())
-	if e2.Available || e2.Version != "0.1.0-preview.21" {
-		t.Fatalf("Probe stopped = %+v", e2)
+	if available, version := probe(t.Context(), f.client()); available || version != "0.1.0-preview.21" {
+		t.Fatalf("stopped: available=%t version=%q", available, version)
 	}
 }
 

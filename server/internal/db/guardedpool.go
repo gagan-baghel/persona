@@ -189,6 +189,10 @@ var (
 	PoolBackground = PoolRole{"bg"}
 	// PoolControl serves probes and control-plane reads.
 	PoolControl = PoolRole{"ctl"}
+	// PoolLease exclusively serves writer-lease acquire/renew/release so heartbeat renewal cannot queue behind
+	// even the control pool's diagnostics or authentication reads. When a DB does not configure it, lease calls
+	// fall back to PoolControl and then the primary pool.
+	PoolLease = PoolRole{"lease"}
 )
 
 // String is the role's name ("" for PoolPrimary).
@@ -243,6 +247,7 @@ type openConfig struct {
 	logf                func(string, ...any)
 	pids                *pidSet
 	compatibility       CompatibilityPolicy
+	stepCatalog         func(MigrationTrack) []ControlledMigration
 }
 
 // WithMigrationCompatibility checks the given track before any schema changes, under the migration lock.
@@ -296,7 +301,7 @@ func WithHolderReportAfter(d time.Duration) OpenOption {
 func WithLogf(logf func(string, ...any)) OpenOption { return func(c *openConfig) { c.logf = logf } }
 
 func newOpenConfig(opts []OpenOption) *openConfig {
-	c := &openConfig{maxConns: 8, acquireWait: defaultAcquireWait, reportAfter: holderReportAfter}
+	c := &openConfig{maxConns: 8, acquireWait: defaultAcquireWait, reportAfter: holderReportAfter, stepCatalog: MigrationSteps}
 	for _, o := range opts {
 		if o != nil {
 			o(c)
@@ -360,6 +365,11 @@ func (g *guardedPool) pick(ctx context.Context) *rolePool {
 		if r, ok := ctx.Value(poolRoleKey{}).(PoolRole); ok {
 			if rp := g.roles[r]; rp != nil {
 				return rp
+			}
+			if r == PoolLease {
+				if rp := g.roles[PoolControl]; rp != nil {
+					return rp
+				}
 			}
 		}
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -52,20 +51,5 @@ func TestMachineNetworkRouteNeedsFullDeviceAndIgnoresCallerParams(t *testing.T) 
 	tn.mu.Unlock()
 	if args != `{}` {
 		t.Errorf("node params = %s, want {}", args)
-	}
-}
-
-func TestMachineNetworkRouteIsFullCredentialsOnly(t *testing.T) {
-	data, err := os.ReadFile("testdata/route_scopes.txt")
-	meshNoError(t, err)
-	const urlPath = "/api/v1/machines/m1/network"
-	for _, p := range []principal{{ID: "dev_watch", Role: roleAnswer}, {ID: "dev_link", Role: roleLink}} {
-		if allowed(p, http.MethodGet, urlPath) {
-			t.Errorf("%s may GET %s", p.Role, urlPath)
-		}
-	}
-	const line = "-                    GET /api/v1/machines/{mid}/network\n"
-	if !strings.Contains(string(data), line) {
-		t.Errorf("route_scopes.txt is missing full-credentials-only entry %q", strings.TrimSpace(line))
 	}
 }

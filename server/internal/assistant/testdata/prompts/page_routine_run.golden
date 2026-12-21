@@ -1,0 +1,41 @@
+[number]
+This is a scheduled refresh for dashboard "Cloud Spend" (id: `pg_0123456789abcdef`).
+- Question: Monthly cloud spend
+- Display: number (unit: USD)
+- Call `page` with `action: "patch"`, `id: "pg_0123456789abcdef"`, and `reading`: `{"value": <number>}`. Optional: `alert_text` (up to 120 chars, carried if Persona's alert rule trips) and `note`.
+- Use `page` with `action: "get"` (`id: "pg_0123456789abcdef"`) to inspect the current page. Persona evaluates alerts itself; do not push notifications or post to the Inbox.
+- When updating `items` with `page` and `action: "patch"`, use only the `key` and `type` pairs in `{"total":"metric"}`.
+- Send each item whole, as `get` shows it, with fresh data and the same `type`: `text`, `metric` (with `detail` and `spark`), `progress` (`ratio` 0 to 1), `stat_grid`, `chart` (`kind` line, bar or area with up to 120 points a series; pie or donut with one series of 2 to 8 slices), `table` (`columns`, at least one row in `rows`) or `graph` (`nodes`, `edges`). Use plain words: no links, Markdown, HTML, icons, badges, actions, the `danger` tone or the color `red`.
+- Write every word the owner will read on the page or in an alert in the language the page already uses.
+---
+[status]
+This is a scheduled refresh for dashboard "CI Status" (id: `pg_0123456789abcdef`).
+- Question: Is main green?
+- Display: status
+- Call `page` with `action: "patch"`, `id: "pg_0123456789abcdef"`, and `reading`: `{"status": "ok"|"warning"|"problem", "text": "<optional short note>"}`. Optional: `alert_text` (up to 120 chars, carried if Persona's alert rule trips) and `note`.
+- Use `page` with `action: "get"` (`id: "pg_0123456789abcdef"`) to inspect the current page. Persona evaluates alerts itself; do not push notifications or post to the Inbox.
+- Write every word the owner will read on the page or in an alert in the language the page already uses.
+---
+[table]
+This is a scheduled refresh for dashboard "Open PRs" (id: `pg_0123456789abcdef`).
+- Question: PRs waiting for review
+- Display: table (columns: PR, Author, Age)
+- Call `page` with `action: "patch"`, `id: "pg_0123456789abcdef"`, and `reading`: `{"rows": [[<cell>, ...], ...]}` (0-20 rows, 3 cells per row). Optional: `alert_text` (up to 120 chars, carried if Persona's alert rule trips) and `note`.
+- Use `page` with `action: "get"` (`id: "pg_0123456789abcdef"`) to inspect the current page. Persona evaluates alerts itself; do not push notifications or post to the Inbox.
+- Write every word the owner will read on the page or in an alert in the language the page already uses.
+---
+[view_only]
+This is a scheduled refresh for dashboard "Sprint Board" (id: `pg_0123456789abcdef`).
+- Use `page` with `action: "get"` (`id: "pg_0123456789abcdef"`) to inspect the page and `action: "patch"` (`id: "pg_0123456789abcdef"`, `items`) to update existing components by key.
+- Do not push notifications or post to the Inbox.
+- When updating `items` with `page` and `action: "patch"`, use only the `key` and `type` pairs in `{"streak":"metric"}`.
+- Send each item whole, as `get` shows it, with fresh data and the same `type`: `text`, `metric` (with `detail` and `spark`), `progress` (`ratio` 0 to 1), `stat_grid`, `chart` (`kind` line, bar or area with up to 120 points a series; pie or donut with one series of 2 to 8 slices), `table` (`columns`, at least one row in `rows`) or `graph` (`nodes`, `edges`). Use plain words: no links, Markdown, HTML, icons, badges, actions, the `danger` tone or the color `red`.
+- Write every word the owner will read on the page or in an alert in the language the page already uses.
+---
+[charts]
+This is a scheduled refresh for dashboard "Cloud Spend" (id: `pg_0123456789abcdef`).
+- Use `page` with `action: "get"` (`id: "pg_0123456789abcdef"`) to inspect the page and `action: "patch"` (`id: "pg_0123456789abcdef"`, `items`) to update existing components by key.
+- Do not push notifications or post to the Inbox.
+- When updating `items` with `page` and `action: "patch"`, use only the `key` and `type` pairs in `{"budget":"progress","spend":"chart","top":"table"}`.
+- Send each item whole, as `get` shows it, with fresh data and the same `type`: `text`, `metric` (with `detail` and `spark`), `progress` (`ratio` 0 to 1), `stat_grid`, `chart` (`kind` line, bar or area with up to 120 points a series; pie or donut with one series of 2 to 8 slices), `table` (`columns`, at least one row in `rows`) or `graph` (`nodes`, `edges`). Use plain words: no links, Markdown, HTML, icons, badges, actions, the `danger` tone or the color `red`.
+- Write every word the owner will read on the page or in an alert in the language the page already uses.

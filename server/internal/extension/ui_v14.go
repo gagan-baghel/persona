@@ -18,6 +18,10 @@ func downgrade14(v *View, native bool) {
 		return
 	}
 	v.Model = nil
+	downgrade14Bindings(v, native)
+}
+
+func downgrade14Bindings(v *View, native bool) {
 	v.DisplayMode = ""
 	if v.Search != nil {
 		if kept, setOnly := downgrade14Action(&v.Search.Action); setOnly || kept == nil {

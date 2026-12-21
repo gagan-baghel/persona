@@ -1,8 +1,4 @@
-"""Check public Core placement parity, migrated Web actions and legacy defaults (#28869).
-
-The region inventory bounds raw actions. Frozen inline exemptions cover Web Core
-independently of region status. Use --update only to retire existing allowances.
-"""
+"""Check public Core placement parity and legacy default exposure (#28869)."""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -11,14 +7,12 @@ import re
 import sys
 
 import ratchet_base
-from . import parity
+from . import pages, parity, slots
 from .parity import PlacementError
-from .exemptions import CLASSIFICATION, FROZEN, MARKER, TARGET, core_web, raw_actions, web_findings, web_source
 from .lexical import ARRAY, ID, closing_tokens, object_fields, source_without_comments, tokens
 
 ROOT = ratchet_base.source_root()
 BASELINE_REL = "scripts/ci/ui_placement_baseline.json"
-REGIONS_REL = "scripts/ci/ui_placement_regions.json"
 SIDEBAR = "web/src/lib/sidebar-pages.ts"
 SIDEBAR_CATALOG = "web/src/views/SidebarParts.tsx"
 OVERVIEW = "web/src/lib/overview-cards.ts"
@@ -27,10 +21,10 @@ LEGACY_LISTS = {
     OVERVIEW: {"SECTIONS": r"({array})(?:\s+as\s+const)?", "ALWAYS_SHOWN": r"({array})"},
 }
 LEGACY_CONSTANTS = {
-    "server/internal/builtinext/cache_monitor.go": "CacheMonitorID",
-    "server/internal/modules/cache-monitor/view.go": "OverviewID",
     "web/src/lib/personal-todos-address.ts": "PERSONAL_TODOS_PAGE",
 }
+EXTENSIONS = "server/extensions"
+CACHE_MONITOR = f"{EXTENSIONS}/cache-monitor/manifest.json"
 GO_ROOT = "server/internal"
 MANIFEST_ROOT = "integrations"
 MANIFEST_NAMES = {"persona-extension.json", "persona-plugin.json"}
@@ -51,46 +45,11 @@ def parse_baseline(text, source=BASELINE_REL):
     for path, entries in baseline.items():
         if not isinstance(entries, dict) or any(type(n) is not int or n < 1 for n in entries.values()):
             raise PlacementError(f"{source}: expected positive finding counts for {path}")
-        if any(key.startswith((MARKER, TARGET)) != (source == FROZEN) for key in entries):
-            raise PlacementError(f"{source}: misplaced UI placement allowance for {path}")
     return baseline
 
 
-def limits_for(config, initial_sources=None):
-    """Only the introducing change can freeze debt, and only from the base's own sources."""
-    limits = parse_baseline(config[BASELINE_REL])
-    if initial_sources is None:
-        frozen = parse_baseline(config[FROZEN], FROZEN)
-    else:
-        covers = core_web(config[CLASSIFICATION])
-        frozen = {path: counts(web_findings(text)) for path, text in initial_sources.items()
-                  if covers(path) and MARKER in text}
-    for path, entries in frozen.items():
-        limits.setdefault(path, {}).update(entries)
-    return limits
-
-
-def parse_regions(text):
-    regions = object_json(text, REGIONS_REL)
-    if not regions:
-        raise PlacementError(f"{REGIONS_REL}: the host inventory is empty")
-    for name, region in regions.items():
-        if region["status"] not in {"pending", "migrated"}:
-            raise PlacementError(f"{REGIONS_REL}: {name} must be pending or migrated")
-        web = region["hosts"].get("web", [])
-        if region["status"] == "migrated" and (not web or any(
-            not path.startswith("web/src/") or not path.endswith(".tsx") or ".." in Path(path).parts for path in web
-        )):
-            raise PlacementError(f"{REGIONS_REL}: {name} needs explicit Web TSX hosts")
-    return regions
-
-
-def migrated_hosts(regions):
-    return {path for region in regions.values() if region["status"] == "migrated" for path in region["hosts"]["web"]}
-
-
-def required_sources(active):
-    return set(LEGACY_LISTS) | active | {SIDEBAR_CATALOG}
+def required_sources():
+    return {*LEGACY_LISTS, *LEGACY_CONSTANTS, SIDEBAR_CATALOG, CACHE_MONITOR}
 
 
 def legacy_list(source, path, name, shape):
@@ -105,13 +64,14 @@ def legacy_list(source, path, name, shape):
 def legacy_source(path):
     if path in LEGACY_LISTS or path in LEGACY_CONSTANTS or path == SIDEBAR_CATALOG:
         return True
-    parts = Path(path).parts
-    if {"testdata", "vendor", "node_modules"}.intersection(parts):
+    file = Path(path)
+    if {"testdata", "vendor", "node_modules"}.intersection(file.parts):
         return False
     return (
         (path.startswith(GO_ROOT + "/") and path.endswith(".go")
          and not path.endswith("_test.go"))
-        or (path.startswith(MANIFEST_ROOT + "/") and parts[-1] in MANIFEST_NAMES)
+        or (path.startswith(MANIFEST_ROOT + "/") and file.name in MANIFEST_NAMES)
+        or (file.name == "manifest.json" and file.parent.parent.as_posix() == EXTENSIONS)
     )
 
 
@@ -157,13 +117,11 @@ def legacy_defaults(path, text):
             # A legacy sidebar promotes grouped extension pages. Ungrouped pages stay under More.
             if placement == "overview_card" or (placement == "nav_page" and entry.get("group")):
                 findings[f"{placement}/{manifest['id']}/{entry['id']}"].append(1)
-    return findings
-
-
-def findings_for(path, text, active, covers, frozen):
-    findings = legacy_defaults(path, text) if legacy_source(path) else {}
-    if covers(path):
-        findings.update(web_findings(text, path in active, frozen))
+        if path == CACHE_MONITOR:
+            # The migrated card (#31072) must keep its identity. Any other default still counts.
+            card = "overview_card/cache-monitor/summary"
+            if len(findings.pop(card, [])) != 1:
+                raise PlacementError(f"{path}: expected exactly one {card}")
     return findings
 
 
@@ -171,38 +129,27 @@ def counts(findings):
     return Counter({key: len(lines) for key, lines in findings.items()})
 
 
-def held(path, baseline, base_source, base_active, covers):
-    """Hold each finding to the lower of its baseline or its actual count at the base."""
-    return Counter(baseline) & counts(findings_for(path, base_source, base_active, covers, baseline))
-
-
 def violations(path, findings, limit):
     messages = []
     for key, number in sorted((counts(findings) - Counter(limit)).items()):
         line = sorted(findings[key])[-number]
-        if key.startswith(MARKER):
-            hint = "New or reassigned inline exemptions are not allowed."
-        elif key.startswith(("raw/", TARGET)):
-            hint = "Use the registered placement slot."
-        else:
-            hint = "Publish new defaults through placements."
-        messages.append(f"{path}:{line}: {key} exceeds its UI placement baseline by {number}. {hint}")
+        messages.append(f"{path}:{line}: {key} exceeds its UI placement baseline by {number}. "
+                        "Publish new defaults through placements.")
     return messages
 
 
 def baseline_raises(before, after):
-    return [f"{FROZEN if key.startswith((MARKER, TARGET)) else BASELINE_REL}: {path}: baseline grows for {key}"
+    return [f"{BASELINE_REL}: {path}: baseline grows for {key}"
             for path, entries in sorted(after.items())
             for key in sorted(Counter(entries) - Counter(before.get(path, {})))]
 
 
-def scan(root, active, covers, limits):
-    paths = required_sources(active) | {p for p in LEGACY_CONSTANTS if (root / p).is_file()}
-    paths.update(rel for file in (root / "web/src").rglob("*") if covers(rel := file.relative_to(root).as_posix()))
-    for directory, pattern in [(GO_ROOT, "*.go"), (MANIFEST_ROOT, "persona-*.json")]:
-        paths.update(rel for p in (root / directory).rglob(pattern)
+def scan(root):
+    paths = required_sources()
+    for pattern in (f"{GO_ROOT}/**/*.go", f"{MANIFEST_ROOT}/**/persona-*.json", f"{EXTENSIONS}/*/manifest.json"):
+        paths.update(rel for p in root.glob(pattern)
                      if legacy_source(rel := p.relative_to(root).as_posix()))
-    return {path: findings_for(path, (root / path).read_text(encoding="utf-8"), active, covers, limits.get(path, {}))
+    return {path: legacy_defaults(path, (root / path).read_text(encoding="utf-8"))
             for path in sorted(paths)}
 
 
@@ -222,43 +169,39 @@ def check_parity(root):
 
 
 def check(root, base_ref=None, update=False):
-    baseline = limits_for({rel: (root / rel).read_text(encoding="utf-8") for rel in (BASELINE_REL, FROZEN)})
-    covers = core_web((root / CLASSIFICATION).read_text(encoding="utf-8"))
-    regions = parse_regions((root / REGIONS_REL).read_text(encoding="utf-8"))
-    active = migrated_hosts(regions)
-    actual = scan(root, active, covers, baseline)
-    limits = baseline
+    baseline = parse_baseline((root / BASELINE_REL).read_text(encoding="utf-8"))
+    catalog = slots.Catalog((root / slots.PATH).read_bytes())
+    for path in pages.parse((root / pages.PATH).read_bytes(), catalog.source_paths):
+        file = root / path
+        pages.check_source(path, file.read_bytes() if file.is_file() and file.resolve() == root.resolve() / path else None)
+    actual = scan(root)
+    limits = dict(baseline)
     problems = check_parity(root)
     base = ratchet_base.resolve(root, base_ref)
     if base:
-        previous = base.texts([BASELINE_REL, REGIONS_REL, FROZEN, CLASSIFICATION])
+        previous = base.texts([BASELINE_REL, slots.PATH])
+        if slots.PATH in previous:
+            original = slots.Catalog(previous[slots.PATH])
+            moves = catalog.moves_from(original)
+            paths = {path for pair in moves.items() for path in pair if slots.valid_source(path)}
+            before = {path: text.encode() for path, text in base.texts(paths).items()}
+            after = {path: (root / path).read_bytes() for path in paths
+                     if (root / path).is_file() and (root / path).resolve() == root.resolve() / path}
+            problems.extend(original.losses(catalog, before=before, after=after))
         if BASELINE_REL in previous:
-            prior = limits_for(previous, base.texts(baseline) if FROZEN not in previous else None)
-            problems.extend(baseline_raises(prior, baseline))
-            previous_active = migrated_hosts(parse_regions(previous[REGIONS_REL]))
-            previous_covers = core_web(previous[CLASSIFICATION])
-            problems.extend(f"{REGIONS_REL}: {p} loses its migrated guard" for p in sorted(previous_active - active)
-                            if (root / p).is_file())
+            problems.extend(baseline_raises(parse_baseline(previous[BASELINE_REL]), baseline))
             changed = actual.keys() & base.changed() & baseline.keys()
             sources = base.texts(changed)
-            limits = dict(baseline)
-            for p in changed:
-                if p not in sources:
-                    limits[p] = {}
-                elif legacy_source(p) or p in previous_active or previous_covers(p):
-                    limits[p] = held(p, baseline[p], sources[p], previous_active, previous_covers)
-    for p, entries in actual.items():
-        problems.extend(violations(p, entries, limits.get(p, {})))
+            for path in changed:
+                prior = counts(legacy_defaults(path, sources[path])) if path in sources else Counter()
+                limits[path] = Counter(baseline[path]) & prior
+    for path, entries in actual.items():
+        problems.extend(violations(path, entries, limits.get(path, {})))
     if update and not problems:
-        reduced = {BASELINE_REL: {}, FROZEN: {}}
-        for path, entries in actual.items():
-            for key, count in counts(entries).items():
-                rel = FROZEN if key.startswith((MARKER, TARGET)) else BASELINE_REL
-                reduced[rel].setdefault(path, {})[key] = count
-        for rel, entries in reduced.items():
-            (root / rel).write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        reduced = {path: counts(entries) for path, entries in actual.items() if entries}
+        (root / BASELINE_REL).write_text(json.dumps(reduced, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if not problems:
-        print(f"UI placement ratchet: {len(regions)} regions, {len(active)} migrated Web hosts, 0 violations")
+        print("UI placement ratchet: public bindings and legacy defaults verified")
     return problems
 
 
@@ -270,7 +213,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         problems = check(args.root, args.base, args.update)
-    except (OSError, UnicodeDecodeError, PlacementError, ratchet_base.BaseError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ratchet_base.BaseError) as error:
         print(error, file=sys.stderr)
         return 2
     if problems:

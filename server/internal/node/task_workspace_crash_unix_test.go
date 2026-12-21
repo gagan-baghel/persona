@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && (!node_shard || node_session)
 
 package node
 
@@ -104,7 +104,7 @@ exec "$PERSONA_WORKSPACE_REAL_GIT" "$@"
 		t.Fatal("restarted Node replayed while Git still owned the lock", busy)
 	}
 	removeCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	_, removeErr := n.removeRepoMirror(removeCtx, repository.MirrorRemoveRequest{RepoID: "web"})
+	_, removeErr := n.localWorkspace().RepoMirrorRemoveRPC(removeCtx, repository.MirrorRemoveRequest{RepoID: "web"})
 	cancel()
 	if !errors.Is(removeErr, context.DeadlineExceeded) {
 		t.Fatalf("mirror removal passed the lock inherited by worktree add: %v", removeErr)

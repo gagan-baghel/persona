@@ -2,7 +2,7 @@ import { machineLocation, machinePath, type MachineLocation } from "./machine-ro
 import { assistantPath } from "./compatibility";
 // A tiny history router: the hub serves index.html for every path that isn't a file.
 import { useSyncExternalStore } from "react";
-import { takeOverlayEntry } from "./back-close";
+import { navigateOverlay } from "./back-close";
 import { BASE, stripBase } from "./base";
 import { decodeURIComponentSafe } from "./uri";
 import { moduleExtensionAt, moduleKBKindAt, modulePath, moduleRouteAt } from "../core/module-host";
@@ -59,6 +59,8 @@ export type Route =
   | { name: "artifact-sign-in"; returnTo?: string }
   // tokenless file open / download handoff (/file?machine=...&path=... or /file?target=...)
   | { name: "file-open"; mid?: string; path?: string; cwd?: string; inline?: boolean; target?: string; download?: boolean; fileName?: string }
+  // task-private Markdown report rendered full-page from a decision/acceptance card link (/report/<todo>/<id>)
+  | { name: "report"; todoId: string; reportId: string; manager?: string }
   | { name: "routines" }
   | { name: "kb"; kind?: string; id?: string }
   | { name: "machines" }
@@ -89,6 +91,7 @@ export type Route =
   // Core Task Kernel flat list and independent (manager, id) cold-read detail (#19908).
   | ({ name: "tasks" } & TaskAddress)
   | { name: "extension"; extension: string; ui: string; state?: string }
+  | { name: "ext-terminal"; extension: string; target: string }
   // the source subscription pages (#2041), their first state in ?state=
   | { name: "subscriptions" }
   // where Feishu / Lark sends the owner back after allowing a bot's app to read as them (`?code=&state=`, the daily sync's
@@ -181,6 +184,11 @@ export function parse(path: string, search = "", hash = ""): Route {
   if (p[0] === "authorize-browser" && !p[1]) return authorizeBrowserRoute(search);
   if (p[0] === "history") return p[1] ? { name: "history", origin: p[1] } : { name: "history" };
   if (p[0] === "review-center") return p[1] ? { name: "review-center", id: p[1] } : { name: "review-center" };
+  if (p[0] === "report" && p[1] && p[2]) {
+    const q = new URLSearchParams(search);
+    const manager = q.get("manager")?.trim() || undefined;
+    return { name: "report", todoId: p[1], reportId: p[2], ...(manager && { manager }) };
+  }
   // External Review Center owns `/review-center/...` plus legacy `/reviews` and `/reviews/<snapshot_id>`, while the
   // weekly-review module owns ISO-week paths (`/reviews/YYYY-WNN/...`). Handled via helper so `reviews` stays out of CORE_PATHS.
   const legacyReview = legacyReviewCenterRoute(p);
@@ -262,6 +270,9 @@ export function parse(path: string, search = "", hash = ""): Route {
   if (p[0] === "subscriptions") return { name: "subscriptions" };
   // /plugin/<id>/<ui>: the same page under its name before #1845 (bookmarks)
   if ((p[0] === "extension" || p[0] === "plugin") && p[1] && p[2]) {
+    if (p[2] === "terminal" && p[3] && !p[4]) {
+      return { name: "ext-terminal", extension: p[1], target: p[3] };
+    }
     // a reserved id a feature module draws is unknown while the module is off (core/module-host.ts)
     if (moduleExtensionAt(p[1]) === "absent") return notFound(path, search);
     const state = new URLSearchParams(search).get("state");
@@ -374,6 +385,12 @@ export function routePath(r: Route): string {
       const query = q.toString();
       return query ? `/file?${query}` : "/file";
     }
+    case "report": {
+      const q = new URLSearchParams();
+      if (r.manager) q.set("manager", r.manager);
+      const query = q.toString();
+      return `/report/${encodeURIComponent(r.todoId)}/${encodeURIComponent(r.reportId)}${query ? `?${query}` : ""}`;
+    }
     case "routines":
       return "/routines";
     case "kb":
@@ -424,6 +441,8 @@ export function routePath(r: Route): string {
     }
     case "extension":
       return `/extension/${encodeURIComponent(r.extension)}/${encodeURIComponent(r.ui)}${r.state ? `?state=${encodeURIComponent(r.state)}` : ""}`;
+    case "ext-terminal":
+      return `/extension/${encodeURIComponent(r.extension)}/terminal/${encodeURIComponent(r.target)}`;
     case "subscriptions":
       return "/subscriptions";
     case "review-center":
@@ -531,11 +550,9 @@ export function navigate(r: Route | string, replace = false, state: Record<strin
     state = { ...state, extensionBack: location.pathname + location.search };
   }
   returnedTo = "";
-  // From inside an open overlay (a drawer's link, a sheet's action): the new page takes the overlay's entry, so Back
-  // from it goes to the page under the overlay, not to a dead copy of it (#1996). A replace keeps the entry's state:
-  // an overlay open over the page keeps its marker.
+  // From inside an open overlay stack: unwind the overlay entries and navigate, or carry a replace down to the base (#1996, #11643).
+  if (navigateOverlay(to, state, replace, routeChanged)) return;
   if (replace) history.replaceState(state ?? history.state, "", to);
-  else if (takeOverlayEntry()) history.replaceState(state, "", to);
   else history.pushState(state, "", to);
   routeChanged();
 }

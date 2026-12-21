@@ -1,4 +1,5 @@
 import { ResourceRow, Wire } from './Wire';
+import { extractDriverDescriptor, resolveDriverDisplayTitle } from '../core/DriverDescriptor';
 import { TodoWorkspaceItem, TodoWorkspaceAgent, relatedTodoMembers } from './TodoWorkspace';
 import type {
   ConversationTray,
@@ -152,13 +153,18 @@ export interface BoardDetails {
 }
 
 function boardAgentName(session: ResourceRow): string {
-  const data=session.data(), agent=Wire.text(data,'agent'), source=Wire.text(data,'source_kind');
-  if (agent==='codex' || source==='codex_history' || source==='codex_app_server') return 'Codex';
-  if (!agent || agent==='claude') return 'Claude';
-  if (['traex','traecli','trae-cli'].includes(agent)) return 'TRAE CLI';
-  const label=Wire.text(data,'agent_label'), launcher=Wire.text(data,'launcher');
-  if (agent.toLowerCase()==='paseo' && launcher && (!label || agent.toLowerCase()===label.toLowerCase())) return launcher;
-  return label || agent;
+  const data = session.data();
+  const agent = Wire.text(data, 'agent').trim();
+  const sourceKind = Wire.text(data, 'source_kind').trim();
+  const driver = extractDriverDescriptor(data);
+  if (!driver && !agent && !sourceKind) return 'Claude';
+  return resolveDriverDisplayTitle({
+    agent,
+    launcher: Wire.text(data, 'launcher').trim(),
+    agentLabel: Wire.text(data, 'agent_label').trim(),
+    sourceKind,
+    driver
+  }, 'compact') || 'Claude';
 }
 
 function boardFolder(path: string): string {

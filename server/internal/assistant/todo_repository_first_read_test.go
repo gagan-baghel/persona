@@ -17,11 +17,7 @@ import (
 func TestTodoRepositoriesFirstLegacyReadReturnsCommittedLinks(t *testing.T) {
 	for _, entry := range []string{"GET", "todo_get"} {
 		t.Run(entry, func(t *testing.T) {
-			database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer database.Close()
+			database := managerDB(t)
 			const id = "legacy-first-read"
 			urls := []string{"https://github.com/example/web/pull/7", "https://github.com/example/web/pull/8", "https://gitlab.example.com/team/api/-/merge_requests/7"}
 			if err := database.CreateTodo(t.Context(), db.TodoRow{ID: id, Title: "Historic work", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {

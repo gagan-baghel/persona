@@ -25,6 +25,9 @@ import persona.core.contracts.api.ExtensionManagement
 import persona.core.contracts.api.ExtensionUi
 import persona.core.contracts.api.ExtensionUiContext
 import persona.core.contracts.api.ExtensionUiPlace
+import persona.core.contracts.api.ExtensionWebBundleApi
+import persona.core.contracts.api.RequestManager
+import persona.core.contracts.generated.ExtensionUIUpload
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
@@ -43,6 +46,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Extensions' UI slots (docs/extensions/extensions.md "UI slots") on Android: the "Extensions" section at the top of
 // Settings › Extensions (the cards first, then a row per nav page with its icon and badge), the settings tab's badge
@@ -91,6 +95,30 @@ fun extensionNavIcon(name: String?): PhIcon = ExtensionSlotText.icon(name)
 /** A badge for the settings tab: a count, or a dot when the extensions' badges are words. */
 data class SlotBadge(val count: Int = 0, val dot: Boolean = false)
 
+internal data class WebBundleDestination(val manager: String, val place: ExtensionUiPlace? = null, val api: ExtensionWebBundleApi? = null)
+
+@Composable
+internal fun webBundleDestination(extensions: ExtensionManagement, slots: ExtensionSlots?, extension: String, page: String, manager: String): WebBundleDestination? {
+    val state = slots?.state?.collectAsState()?.value
+    val cached = state?.webPage(extension, page, manager)
+    if (cached == null && state?.available == true && manager == ExtensionOwners.default) return null
+    return key(extensions, cached, extension, page, manager) {
+        val destination by produceState<WebBundleDestination?>(WebBundleDestination(manager)) {
+            extensions.webBundles.collectLatest { api ->
+                value = WebBundleDestination(manager)
+                val place = cached ?: if (api == null) null else try {
+                    withContext(RequestManager(manager)) { extensions.uiPlaces("") }.firstOrNull {
+                        it.extension == extension && it.id == page && it.webBundle != null && (it.manager == null || it.manager == manager)
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                value = place?.let { WebBundleDestination(manager, it, api) }
+            }
+        }
+        destination
+    }
+}
+
 data class ExtensionSlotsState(
     /** The hub has UI slots (`extension_ui_slots`) and the list has been read at least once. */
     val available: Boolean = false,
@@ -100,11 +128,22 @@ data class ExtensionSlotsState(
     val inboxItems: List<ExtensionUiPlace> = emptyList(),
     /** [inboxItems] has been read from this hub; until then an item opened (at launch) may turn out to be an extension's. */
     val inboxItemsKnown: Boolean = false,
+    val webPages: List<ExtensionUiPlace> = emptyList(),
+    /** Pages across all placements that declare `upload` (`nav_page`, `extension_page`, `side_panel`). */
+    val uploadPages: List<ExtensionUiPlace> = emptyList(),
 ) {
     val navPages: List<ExtensionUiPlace> get() = places.filter { it.placement == ExtensionSlotText.NavPage }
     val cards: List<ExtensionUiPlace> get() = places.filter { it.placement == ExtensionSlotText.Card && !DashboardPages.httpOnly(it.extension) }
     val machineSections: List<ExtensionUiPlace> get() = places.filter { it.placement == ExtensionSlotText.MachineSection }
     val tabBadge: SlotBadge get() = ExtensionSlotText.tabBadge(places)
+
+    fun webPage(extension: String, page: String, manager: String?): ExtensionUiPlace? = webPages.firstOrNull {
+        it.extension == extension && it.id == page && ExtensionOwners.of(it.manager) == ExtensionOwners.of(manager)
+    }
+
+    fun uploadSpec(extension: String, page: String, manager: String?): ExtensionUIUpload? = uploadPages.firstOrNull {
+        it.extension == extension && it.id == page && ExtensionOwners.of(it.manager) == ExtensionOwners.of(manager)
+    }?.upload
 }
 
 /**
@@ -145,8 +184,11 @@ class ExtensionSlots internal constructor(
     suspend fun load() {
         if (!supported) return
         try {
-            val places = api.uiPlaces("").filter(ExtensionSlotText::known)
-            mutable.update { it.copy(available = true, places = places, error = null) }
+            val all = api.uiPlaces("")
+            val places = all.filter(ExtensionSlotText::known)
+            val webPages = all.filter { it.webBundle != null && it.placement in setOf(ExtensionSlotText.NavPage, "extension_page") }
+            val uploadPages = all.filter { it.upload != null }
+            mutable.update { it.copy(available = true, places = places, webPages = webPages, uploadPages = uploadPages, error = null) }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { mutable.update { it.copy(error = ExtensionFailure(R.string.settings_ext_slots_failed, failureReasonText(error))) } }
         loadInboxItems()
@@ -296,7 +338,7 @@ internal fun rememberExtensionCards(
                             true
                         } else false
                     },
-                    onPush = { onOpen(ExtensionViewText.opened(place, it)) })) { scope.launch { model.load() } }
+                    onPush = extensionPush(slots.api as? ExtensionManagement, { ExtensionViewText.opened(place, it) }, onOpen))) { scope.launch { model.load() } }
         }
     }
 }
@@ -323,7 +365,7 @@ fun rememberMachineExtensionSections(slots: ExtensionSlots?, machineId: String,
             LaunchedEffect(model) { model.load() }
             KeepFresh(model, slots.invalidations)
             Triple(place to model, model.state.collectAsState().value,
-                rememberExtensionView(model, onPush = { onOpen(ExtensionViewText.opened(place, it)) }))
+                rememberExtensionView(model, onPush = extensionPush(slots.api as? ExtensionManagement, { ExtensionViewText.opened(place, it) }, onOpen)))
         }
     }
     return {

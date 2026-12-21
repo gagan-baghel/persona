@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/authrelay"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -482,17 +483,10 @@ func (s *Service) workDB() workStore {
 
 // clearWorkWake removes a completed or cancelled wake and its retry display.
 // A failure that stops at the retry policy keeps its counts instead.
-func clearWorkWake(e *db.SessionWork) {
-	e.WakeAt, e.Work.WakeAt = nil, time.Time{}
-	if e.Work.On == proto.WaitTransient {
-		e.Work.Attempts, e.Work.Max = 0, 0
-	}
-}
+func clearWorkWake(e *db.SessionWork) { agentdelivery.ClearWake(e) }
 
-// sameTurn: c is still on the turn that ended at turnAt (a stopped transcript does not change).
 func sameTurn(c proto.Session, turnAt time.Time) bool {
-	d := c.UpdatedAt.Sub(turnAt)
-	return d > -2*time.Second && d < 2*time.Second
+	return agentdelivery.SameTurn(c.UpdatedAt, turnAt)
 }
 
 // authRelay is the triage's auth relay (internal/assistant/authrelay), which actOn asks before a link goes on a card.
@@ -526,24 +520,12 @@ func (h authRelayHost) WorkEvent(machine, session, kind string, detail map[strin
 func (h authRelayHost) SameTurn(c proto.Session, turnAt time.Time) bool { return sameTurn(c, turnAt) }
 
 func workRetiredForTurn(w proto.WorkState, turnAt time.Time) bool {
-	return !w.RetiredAt.IsZero() && (w.RetiredTurnAt.IsZero() || turnAt.Before(w.RetiredTurnAt.Add(2*time.Second)))
+	return agentdelivery.WorkRetiredForTurn(w, turnAt)
 }
 
-// retiredRetry retires a transient retry when a later stopped row no longer carries its model failure. The node has
-// already required closing evidence before dropping an old error-only preview; an offline or running row is not recovery.
-// With no newer words the work stays unsure rather than becoming an invented textual conclusion.
 func retiredRetry(c proto.Session, e db.SessionWork) (db.SessionWork, bool) {
-	retry := e.Work.On == proto.WaitTransient || e.Work.On == proto.WaitUser && e.Retries > 0
 	failure, _ := latestTurnError(c)
-	if !retry || c.Status != proto.StatusDone || !c.UpdatedAt.After(e.TurnAt) || failure != "" || transientRateLimited(c) {
-		return e, false
-	}
-	e.TurnAt = c.UpdatedAt
-	e.Work = proto.WorkState{TurnAt: c.UpdatedAt, At: time.Now().UTC(), By: "rule"}
-	e.WakeAt, e.InteractionID = nil, ""
-	e.Retries, e.Wakes = 0, 0
-	e.RateLimitRetries, e.RateLimitLauncher = 0, ""
-	return e, true
+	return agentdelivery.RetiredRetry(c, e, failure, transientRateLimited(c))
 }
 
 // loadWork reads session_work back (once; false while it cannot be read). A card the hub still has up (only the
@@ -766,31 +748,55 @@ func (s *Service) workEntry(k [2]string) (db.SessionWork, bool) {
 }
 
 // putWork stores e (memory and database) and reports it (the snapshot: the hub pushes the lists that changed).
-func (s *Service) putWork(_ context.Context, e db.SessionWork) {
-	e.UpdatedAt = time.Now().UTC()
+func (s *Service) putWork(ctx context.Context, e db.SessionWork) {
+	s.putWorkWith(ctx, [2]string{e.MachineID, e.SessionID}, false, func(cur db.SessionWork, has bool) (db.SessionWork, bool) {
+		if has && workRetiredForTurn(cur.Work, e.TurnAt) {
+			return e, false
+		}
+		if has && cur.Work.Deferred && cur.TurnAt.Equal(e.TurnAt) {
+			e.Work.Deferred = true
+			e.InteractionID, e.Work.InteractionID, e.WakeAt, e.Work.WakeAt = "", "", nil, time.Time{}
+		}
+		return e, true
+	})
+}
+
+// putActiveWake atomically updates key under s.work.mu only while the same turn's wake is still due.
+func (s *Service) putActiveWake(ctx context.Context, key [2]string, apply func(db.SessionWork, bool) (db.SessionWork, bool)) {
+	s.putWorkWith(ctx, key, true, func(cur db.SessionWork, has bool) (db.SessionWork, bool) {
+		return agentdelivery.ResolveActiveWake(cur, has, apply)
+	})
+}
+
+func (s *Service) putWorkWith(ctx context.Context, key [2]string, cas bool, resolve func(db.SessionWork, bool) (db.SessionWork, bool)) {
 	s.work.mu.Lock()
 	s.work.init()
-	key := [2]string{e.MachineID, e.SessionID}
 	current := s.work.entries[key]
-	if current != nil && workRetiredForTurn(current.Work, e.TurnAt) {
-		_, out := s.work.cards[e.InteractionID]
-		delete(s.work.cards, e.InteractionID)
+	var cur db.SessionWork
+	if current != nil {
+		cur = *current
+	}
+	next, ok := resolve(cur, current != nil)
+	if !ok {
+		_, out := s.work.cards[next.InteractionID]
+		delete(s.work.cards, next.InteractionID)
 		s.work.mu.Unlock()
-		if out {
+		if !cas && out {
 			s.publishSoon()
 		}
 		return
 	}
-	if current != nil && current.Work.Deferred && current.TurnAt.Equal(e.TurnAt) {
-		e.Work.Deferred = true
-		e.InteractionID, e.Work.InteractionID, e.WakeAt, e.Work.WakeAt = "", "", nil, time.Time{}
-	}
-	old, out := s.supersededCardLocked(current, e)
-	c := e
+	next.UpdatedAt = time.Now().UTC()
+	old, out := s.supersededCardLocked(current, next)
+	c := next
 	s.work.entries[key] = &c
 	s.work.mu.Unlock()
-	s.cardSuperseded(e, old, out)
-	s.saveWork(e)
+	s.cardSuperseded(next, old, out)
+	if cas {
+		agentdelivery.PersistWakeIfDue(s.runCtx(), s.store(), next, func(c context.Context) (func(), error) { return s.lockWorkWrite(c, key) }, s.logf, s.saveWork)
+	} else {
+		s.saveWork(next)
+	}
 	s.publishSoon()
 }
 
@@ -874,21 +880,32 @@ func (s *Service) publishSoon() {
 
 // workReport is the snapshot's work: the stored states (with the switches' On), nil while they could not be read.
 func (s *Service) workReport(ctx context.Context) *WorkReport {
-	sw := s.triageSwitches(ctx)
-	if sw.Enabled && sw.ToolLoop {
+	s.loadWorkReport(ctx)
+	return s.loadedWorkReport(ctx)
+}
+
+// loadWorkReport loads what workReport reads, before publishSnapshot's lock: a load can end cards, which publishes.
+func (s *Service) loadWorkReport(ctx context.Context) {
+	if sw := s.triageSwitches(ctx); sw.Enabled && sw.ToolLoop {
 		if err := s.loadToolLoops(ctx); err != nil {
 			s.logf("tool loop: load: %v", err)
-			return nil
 		}
 	}
-	if !s.loadWork(ctx) {
+	s.loadWork(ctx)
+}
+
+// loadedWorkReport is workReport without loading: nil while the work is not loaded (the snapshot's, under its lock).
+func (s *Service) loadedWorkReport(ctx context.Context) *WorkReport {
+	sw := s.triageSwitches(ctx)
+	r := &WorkReport{On: sw.Enabled, Sessions: []SessionWork{}}
+	s.work.mu.Lock()
+	defer s.work.mu.Unlock()
+	if !s.work.loaded || sw.Enabled && sw.ToolLoop && !s.work.loopLoaded {
 		return nil
 	}
-	r := &WorkReport{On: sw.Enabled, Sessions: []SessionWork{}}
 	if !sw.active() {
 		return r
 	}
-	s.work.mu.Lock()
 	for _, e := range s.work.entries {
 		if !workShown(&e.Work) {
 			continue // unsure: nothing shown
@@ -901,7 +918,6 @@ func (s *Service) workReport(ctx context.Context) *WorkReport {
 		w.TurnAt = e.TurnAt
 		r.Sessions = append(r.Sessions, SessionWork{MachineID: e.MachineID, SessionID: e.SessionID, Work: w})
 	}
-	s.work.mu.Unlock()
 	sort.Slice(r.Sessions, func(i, j int) bool {
 		a, b := r.Sessions[i], r.Sessions[j]
 		return a.MachineID+"/"+a.SessionID < b.MachineID+"/"+b.SessionID

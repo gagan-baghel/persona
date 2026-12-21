@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -35,7 +36,7 @@ func TestPlanThenCardApprovalUsesRecordedMode(t *testing.T) {
 				return proto.Resolution{Approve: &approve, Mode: tc.clientMode}
 			}
 			out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession,
-				PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: json.RawMessage(`{"plan":"Ship the fix."}`)})
+				PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: hookwire.Payload(`{"plan":"Ship the fix."}`)})
 			raw, err := json.Marshal(out)
 			if err != nil {
 				t.Fatal(err)
@@ -106,7 +107,7 @@ func TestDispatchReadonlyPreToolExecutionGuard(t *testing.T) {
 	} {
 		n.state.update("ro-1", func(v *sessionState) bool { v.DispatchReadonly = tc.ro; return true })
 		raw, _ := json.Marshal(map[string]any{"command": tc.cmd})
-		if dec, blocked := n.dispatchReadonlyDecision(context.Background(), hookInput{HookEventName: "PreToolUse", SessionID: "ro-1", ToolName: tc.tool, Cwd: "/work/repo", ToolInput: raw}); blocked != tc.want || (blocked && dec == nil) {
+		if dec, blocked := n.dispatchReadonlyDecision(context.Background(), sockRequest{}, hookInput{HookEventName: "PreToolUse", SessionID: "ro-1", ToolName: tc.tool, Cwd: "/work/repo", ToolInput: raw}); blocked != tc.want || (blocked && dec == nil) {
 			t.Fatalf("%+v blocked=%v dec=%v", tc, blocked, dec)
 		}
 	}

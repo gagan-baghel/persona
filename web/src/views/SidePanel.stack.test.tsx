@@ -133,7 +133,7 @@ vi.mock("./link/LinkPanel", () => ({
   ),
 }));
 
-import { SidePanel } from "./SidePanel";
+import { SidePanel } from "./shell/overlays/SidePanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

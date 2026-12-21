@@ -15,7 +15,7 @@ a migration is gap-checked when the base ref does not have it, whatever its vers
 | `add_check_constraint` | a new `CHECK`, as `ADD CONSTRAINT`, or inline in `ADD COLUMN`, on such a table |
 | `create_unique_index` | `CREATE UNIQUE INDEX` on such a table |
 | `create_trigger` | `CREATE TRIGGER` on such a table |
-| `replace_function`, `drop_function_or_trigger` | `CREATE OR REPLACE FUNCTION/PROCEDURE`, `DROP FUNCTION/TRIGGER` |
+| `replace_function`, `drop_function_or_trigger` | `CREATE OR REPLACE FUNCTION/PROCEDURE`, `DROP FUNCTION/TRIGGER` of one an earlier migration created |
 | `data_delete` | `DELETE FROM` such a table |
 | `data_update` | `UPDATE` of a column the same migration did not add |
 
@@ -40,9 +40,15 @@ The base-dependent checks need a base. The script fails without one (`CI_BASE_SH
 Without a base, the Python checker falls back to the Go list.
 
 Freshness is per file: a table created in one migration is exempt only in that migration (checked in both Python and Go).
+Functions and triggers work the same way. One that no earlier migration created is new to N-1, so `CREATE OR REPLACE` or
+`DROP ... IF EXISTS` of it is not a finding, even when the drop comes before its `CREATE` in the same file. Once a
+migration has created it, a later migration that replaces or drops it is checked. A trigger is identified by its name and
+table. A `DROP` this checker cannot read counts as a drop of an existing object. `create_trigger` does not change: a
+trigger on a table N-1 already has is a finding whether or not the trigger is new.
 
 Not covered: an `INSERT ... ON CONFLICT DO UPDATE` (it is an insert to the rules), a `DO` block the parser cannot
-read (its DDL is checked as far as it can be split), and whether a new constraint's data actually conflicts.
+read (its DDL is checked as far as it can be split), whether a new constraint's data actually conflicts, and a function
+or trigger created outside the migrations (no server code creates one today).
 
 ## 2. The N-1 job
 
@@ -80,3 +86,21 @@ know (`db.Setting` decodes into the caller's type). `server/internal/settingshap
 Not covered: a build that is already released (N-1 itself) still drops unknown members when it writes a value. That is why
 the hot-rollback claim stays off until the N-1 release carries the wrapper. The registry does not run against that
 release's types.
+
+### Manager map cutover
+
+1. Deploy the reader to both slots with `PERSONA_SETTING_MAP_WRITES` unset. The migration seeds
+   `setting_map_entries`. Complete JSON objects in `settings` remain authoritative and readable by N-1.
+2. Only after all serving, draining and rollback processes understand both formats, set
+   `PERSONA_SETTING_MAP_WRITES=1` on the manager. The first update of each map reconciles the current
+   document under its parent lock. A string header then selects the member rows.
+
+Before returning to an older reader, disable split writes and release the active writer lease.
+After a crash, a reader-capable manager with the flag off restores the documents during lease takeover.
+Keep old readers stopped until the following query on the manager database returns no rows.
+
+```sql
+SELECT key FROM settings
+WHERE key IN ('sessions.archived', 'assistant.acceptance', 'assistant.todo_stages')
+  AND value = '"setting_map_entries"'::jsonb;
+```

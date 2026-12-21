@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -181,4 +182,28 @@ func TestAgentKnowledgePublicationSearch(t *testing.T) {
 		}
 		assertResult(t, find(t, map[string]string{"query": query, "scope": "projects"}), emptySearch)
 	})
+}
+
+func TestAppendAgentNotesCarriesTheTaskProjectNote(t *testing.T) {
+	c := newKBService(t, newFakeHub())
+	for path, text := range map[string]string{
+		"projects/billing/agent-notes.md": "# Billing\nRun the ledger fixtures.",
+		"projects/other/agent-notes.md":   "# Other\nIndex-only content.",
+	} {
+		file := filepath.Join(c.Dir(), filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prompt := c.AppendAgentNotes(t.Context(), assistantwire.Device{ID: "box"}, "", "billing", nil, 8192, time.Second, "Check the build")
+	if !strings.Contains(prompt, "Run the ledger fixtures.") || strings.Contains(prompt, "Index-only content.") ||
+		!strings.Contains(prompt, "projects/other/agent-notes.md") || !strings.Contains(prompt, "persona_tools_search") {
+		t.Fatalf("the task project's note was not carried in full:\n%s", prompt)
+	}
+	if prompt := c.AppendAgentNotes(t.Context(), assistantwire.Device{ID: "box"}, "", "", nil, 8192, time.Second, "Check the build"); strings.Contains(prompt, "Run the ledger fixtures.") {
+		t.Fatalf("a task without a project carried the billing note:\n%s", prompt)
+	}
 }

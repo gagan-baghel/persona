@@ -33,8 +33,11 @@ type sendStore interface {
 	SettleSend(ctx context.Context, id, state string) error
 }
 
-// mailStore keeps the mail accounts (mail_accounts; mail seals their secrets itself).
+// mailStore keeps the account rows sealed under the manager key.
 type mailStore = mailwire.Store
 
-// Mail is the mail module (internal/modules/mail) as this code uses it; nil when the build has none (mailport).
-type Mail = mailwire.Service
+// Mail is the manager's client for the verified connector.
+type Mail interface {
+	mailwire.Service
+	BindRun(context.Context) (context.Context, context.CancelFunc, bool)
+}

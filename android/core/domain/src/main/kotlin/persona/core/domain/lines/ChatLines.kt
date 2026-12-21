@@ -324,9 +324,9 @@ internal fun buildBlocks(rows: List<ChatRow>): List<Block> {
                     current!!.trailing += row
                 } else if (row.isWake) {
                     wake(row)
-                } else if (row.isStandaloneCompaction || row.isCompactionCommand) {
-                    // A standalone compaction (/compact, manual, or idle) closes the exchange before it so any
-                    // post-checkpoint continuation starts its own exchange instead of swallowing the prior answer.
+                } else if (row.isStandaloneCompaction || row.isCompactionCommand || item.item.modelSwitch != null) {
+                    // A standalone compaction or silent model switch closes the exchange before it so any
+                    // continuation starts its own exchange instead of swallowing the prior answer.
                     close(row.item)
                     blocks += Block.Row(row)
                 } else if (current == null) {

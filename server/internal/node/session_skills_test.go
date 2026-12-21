@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -157,7 +159,7 @@ func TestOrdinaryCodexSkillsUseOwningConnection(t *testing.T) {
 	}
 	text := `<persona-context kind="skill" ref="` + catalog.Skills[0].ID + `">review</persona-context>` + "\nReview"
 	for _, method := range []string{"turn/start", "turn/steer"} {
-		if err := n.send(withSkillOwner(context.Background(), owner), id, text, nil, sendOpts{}); err != nil {
+		if err := n.send(withSkillOwner(context.Background(), owner), id, text, nil, sendOpts{Steer: true}); err != nil {
 			t.Fatal(err)
 		}
 		f.mu.Lock()
@@ -172,7 +174,7 @@ func TestOrdinaryCodexSkillsUseOwningConnection(t *testing.T) {
 			}
 		}
 		f.mu.Unlock()
-		if f.count(method) != 1 {
+		if f.count(method) != 1 || f.count("thread/queue/add") != 0 {
 			t.Fatalf("missing %s", method)
 		}
 	}

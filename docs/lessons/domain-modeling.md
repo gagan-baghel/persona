@@ -44,3 +44,14 @@ traps the compiler does not stop, each with what to write instead.
   `private let title`, and `String(describing: t)` prints `Title(title: "a title")`. Nothing in a domain target reflects
   or describes a value; its adapter target converts it.
 - **A new exported application record raises a count ratchet.** A helper that returned a small exported struct (`RolePolicy`, with exported fields) failed `app-exported-record` in `internal/assistant/models`, whose baseline only falls. Return an existing counted type (the role's `ModelTier`, already in the baseline) with its name, or put the concept in a core, instead of minting a helper record in an application package (#30331).
+
+- **An explicit default must preserve the same wire shape.** A scoped leaders handler already understood
+  `scope=direction`, but decorated that response while its missing-scope response stayed unchanged. Check byte-for-byte
+  equivalence for both default forms, including historical rows; keep extra scope metadata in the opt-in combined
+  projection. Reuse the existing tree builder and generated count record for additive space projections, so the
+  Assistant root package shrinks rather than growing a parallel state implementation (#31889).
+
+- **An upstream root breach still fails the absolute guard.** Matching the merge base is not enough when that base
+  already exceeds the fixed source/file limit. Move unchanged pure rendering and track-policy helpers into their
+  existing components, consolidate tests into an existing file, and share fixtures across test shards. Never add an
+  allowance or raise a baseline to make the inherited failure disappear (#31908).

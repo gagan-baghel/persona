@@ -24,3 +24,6 @@ func InteractionLeavePlan() Interaction { return Interaction{interaction: 5} }
 
 // InteractionOther is anything else: a question, a tool that acts, a tool capability does not know.
 func InteractionOther() Interaction { return Interaction{interaction: 6} }
+
+// InteractionWorkspaceWrite is a native file operation verified at the execution site.
+func InteractionWorkspaceWrite() Interaction { return Interaction{interaction: 7} }

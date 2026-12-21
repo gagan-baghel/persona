@@ -281,24 +281,19 @@ func TestDirectionFilingPersistsMovesOnOwnAndUndoAcrossRestart(t *testing.T) {
 	}
 }
 
-type directionFailingStore struct {
-	*memStore
-	failWrites bool
-}
-
-func (st *directionFailingStore) PutSetting(ctx context.Context, key string, value any) error {
-	if st.failWrites && key == directionSessionsSettingKey {
-		return errors.New("synthetic direction book write failure")
-	}
-	return st.memStore.PutSetting(ctx, key, value)
-}
-
 func TestDirectionFilingWriteFailureIsAtomic(t *testing.T) {
-	st := &directionFailingStore{memStore: &memStore{}}
+	failWrites := false
+	st := &memOver{memStore: &memStore{}}
+	st.putSetting = func(ctx context.Context, key string, value any) error {
+		if failWrites && key == directionSessionsSettingKey {
+			return errors.New("synthetic direction book write failure")
+		}
+		return st.memStore.PutSetting(ctx, key, value)
+	}
 	e := directionFilingEnv(t, st)
 	directionFilingMustPut(t, e.s, "server", "chat-a", "conv_lead_a")
 	before := directionBookSnapshot(t, e.s)
-	st.failWrites = true
+	failWrites = true
 	out := directionFilingPut(e.s, roleFull, "en", "server", "chat-a", "conv_lead_b")
 	if out.Status != http.StatusInternalServerError && out.Status != http.StatusServiceUnavailable {
 		t.Fatalf("failed save: got %d, want 500 or 503: %s", out.Status, out.Raw)
@@ -309,7 +304,7 @@ func TestDirectionFilingWriteFailureIsAtomic(t *testing.T) {
 	if got := directionBookSnapshot(t, e.s); got != before {
 		t.Fatalf("failed save changed durable book:\nbefore %s\nafter  %s", before, got)
 	}
-	st.failWrites = false
+	failWrites = false
 	// The failed in-memory change must not survive the next lazy load.
 	if got := directionMustRead(t, e.s, "", "conv_lead_a"); !slices.Contains(directionSessionIDs(got.Sessions), "chat-a") {
 		t.Fatalf("failed save changed current placement: %+v", got.Sessions)
@@ -671,11 +666,7 @@ func TestDirectionFileNodeRequest(t *testing.T) {
 	)
 
 	// Omitting machine_id uses the calling node's canonical machine id, bypasses logical caller validation, and makes zero model calls.
-	reply, handled, err := ft.s.NodeRequest(context.Background(), "old-mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"conv_lead_a"}`))
-	if !handled || err != nil {
-		t.Fatalf("file dispatch: handled=%v err=%v", handled, err)
-	}
-	m := reply.(map[string]any)
+	m := privacyRequest(t, ft.s, "old-mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"conv_lead_a"}`)).(map[string]any)
 	if m["status"] != "ok" || directionValue(m["direction"].(*string)) != "conv_lead_a" || m["previous"].(*string) != nil || m["changed"] != true {
 		t.Fatalf("file reply: %+v", m)
 	}
@@ -687,21 +678,13 @@ func TestDirectionFileNodeRequest(t *testing.T) {
 	}
 
 	// Mark on own.
-	ownReply, handled, err := ft.s.NodeRequest(context.Background(), "mac", "direction.file", json.RawMessage(`{"machine_id":"old-mac","session_id":"ext-term-1","direction":""}`))
-	if !handled || err != nil {
-		t.Fatalf("own dispatch: handled=%v err=%v", handled, err)
-	}
-	om := ownReply.(map[string]any)
+	om := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"machine_id":"old-mac","session_id":"ext-term-1","direction":""}`)).(map[string]any)
 	if om["status"] != "ok" || directionValue(om["direction"].(*string)) != "" || directionValue(om["previous"].(*string)) != "conv_lead_a" || om["changed"] != true {
 		t.Fatalf("own reply: %+v", om)
 	}
 
 	// Remove filing.
-	rmReply, handled, err := ft.s.NodeRequest(context.Background(), "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":null}`))
-	if !handled || err != nil {
-		t.Fatalf("remove dispatch: handled=%v err=%v", handled, err)
-	}
-	rm := rmReply.(map[string]any)
+	rm := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":null}`)).(map[string]any)
 	if rm["status"] != "ok" || rm["direction"].(*string) != nil || directionValue(rm["previous"].(*string)) != "" || rm["changed"] != true {
 		t.Fatalf("remove reply: %+v", rm)
 	}
@@ -711,11 +694,7 @@ func TestDirectionFileNodeRequest(t *testing.T) {
 	if !handled || err != nil || inv.(map[string]any)["status"] != "invalid" {
 		t.Fatalf("missing direction reply: handled=%v reply=%+v err=%v", handled, inv, err)
 	}
-	fail, handled, err := ft.s.NodeRequest(context.Background(), "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"dir_missing"}`))
-	if !handled || err != nil {
-		t.Fatalf("unknown direction dispatch: handled=%v err=%v", handled, err)
-	}
-	fm := fail.(map[string]any)
+	fm := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"dir_missing"}`)).(map[string]any)
 	if fm["status"] != "failed" || fm["code"] != "direction_not_found" || fm["error"] == "" {
 		t.Fatalf("unknown direction reply: %+v", fm)
 	}

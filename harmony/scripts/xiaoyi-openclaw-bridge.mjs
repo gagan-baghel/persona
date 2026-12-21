@@ -563,6 +563,56 @@ export function classifyRelayCommand(text) {
   return { kind: 'ask', arg: text };
 }
 
+const GENERIC_NOT_FOUND_TEXT = [
+  'Not Found',
+  'The requested resource was not found.',
+  '找不到请求的内容。',
+  '要求された内容が見つかりません。'
+];
+const GENERIC_METHOD_NOT_ALLOWED_TEXT = [
+  'Method Not Allowed',
+  'This operation is not supported.',
+  '当前操作不受支持。',
+  'この操作はサポートされていません。'
+];
+
+/**
+ * Wave 1 (#34278): decide whether a failed /tasks request is verifiably a pre-handler route
+ * absence on an N-1 Hub, so the addTodo write may be retried once at /todos. A handler business
+ * 404/405 with a domain sentence must NOT be retried: it can mean the request was processed and a
+ * second POST would create a duplicate. Kept in sync with harmony TaskRouteCompat.ets.
+ *
+ * The 405 case matters for `POST /tasks/accept-verifications` on an N-1 Hub that only has the
+ * `/tasks/{id}` wildcard: ServeMux rejects the method/pattern before any handler runs. Only the
+ * router-generated generic signature qualifies.
+ */
+export function isLegacyTodoRouteAbsent(err) {
+  if (!err || typeof err !== 'object') return false;
+  let parsedBody;
+  if (typeof err.body === 'string') {
+    try { parsedBody = JSON.parse(err.body); } catch { parsedBody = undefined; }
+  }
+  const bodyCode = String(parsedBody?.code || '').toLowerCase();
+  const code = String(err.code || bodyCode || '').toLowerCase();
+  if (['route_not_found', 'not_implemented', 'tasks_contracts_unavailable'].includes(code)) {
+    return true;
+  }
+  const status = Number(err.status || 0);
+  const raw = typeof err.body === 'string' ? err.body : '';
+  const message = String(parsedBody?.error || '');
+  if (status === 404) {
+    if (raw.trim() === '404 page not found') return true;
+    if ((bodyCode === 'not_found' || bodyCode === '') && GENERIC_NOT_FOUND_TEXT.includes(message)) return true;
+    return false;
+  }
+  if (status === 405) {
+    if (raw.trim() === 'Method Not Allowed') return true;
+    if ((bodyCode === 'method_not_allowed' || bodyCode === '') && GENERIC_METHOD_NOT_ALLOWED_TEXT.includes(message)) return true;
+    return false;
+  }
+  return false;
+}
+
 export class PersonaHubClient {
   constructor(cfg, fetchImpl = globalThis.fetch) {
     this.hubUrl = cfg.hubUrl;
@@ -580,6 +630,10 @@ export class PersonaHubClient {
       'X-Persona-Client': this.clientHeader,
       'X-Persona-Source': this.sourceHeader
     };
+    if (path !== '/api/v1/health') {
+      headers['X-Persona-Client-Protocol'] = '2';
+      headers['X-Persona-Min-Hub-Protocol'] = '1';
+    }
     if (includeManager && this.manager) headers['X-Persona-Manager'] = this.manager;
     if (opId) headers['X-Persona-Op-Id'] = opId;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -645,9 +699,20 @@ export class PersonaHubClient {
 
   async addTodo(title) {
     const opId = randomUUID();
-    const res = await this.request('/api/v1/todos', 'POST', { title }, opId);
-    const savedTitle = res?.todo?.title || title;
-    return `To-do saved: ${savedTitle}`;
+    // Wave 1 (#34278): POST /tasks is the canonical Core create twin. It returns {"task":…};
+    // accept the legacy {"todo":…} envelope too. On an N-1 Hub without the twin, retry once at
+    // /todos only for a verifiable pre-handler route absence — never after a handler business
+    // refusal, which would risk creating the to-do twice (review finding on #34413).
+    try {
+      const res = await this.request('/api/v1/tasks', 'POST', { title }, opId);
+      const savedTitle = res?.task?.title || res?.todo?.title || title;
+      return `To-do saved: ${savedTitle}`;
+    } catch (err) {
+      if (!isLegacyTodoRouteAbsent(err)) throw err;
+      const res = await this.request('/api/v1/todos', 'POST', { title }, opId);
+      const savedTitle = res?.todo?.title || res?.task?.title || title;
+      return `To-do saved: ${savedTitle}`;
+    }
   }
 
   async logWater(amountMl) {

@@ -125,6 +125,7 @@ func (c *linuxCollector) Sample(now time.Time) proto.MetricSample {
 	if c.gpus != nil {
 		s.GPUs = c.gpus.latest(now)
 	}
+	attachExternal(&s, now)
 	return s
 }
 

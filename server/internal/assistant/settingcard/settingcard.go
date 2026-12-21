@@ -36,12 +36,15 @@ func cleanLine(s string) string {
 	return s
 }
 
-// Text is what a setting's card shows under the change, in l: the setting (title and key), the reason and the owner's
+// Text is what a setting's card shows under the change, in l: the setting title, the reason and the owner's
 // words when With gave them (never on a sensitive setting's card: they could carry what it redacts), and whether it can
 // be undone. It starts with a blank line.
 func Text(ctx context.Context, l i18n.Lang, title, key string, class proto.DecisionClass, sensitive bool) string {
 	c, _ := ctx.Value(contextKey{}).(cardContext)
-	lines := []string{i18n.T(l, "assistant-settings_tool.card_context_setting", i18n.Args{"title": title, "key": key})}
+	if title == "" {
+		title = key
+	}
+	lines := []string{i18n.T(l, "assistant-settings_tool.card_context_setting", i18n.Args{"title": title})}
 	switch {
 	case sensitive:
 	case c.reason == "" && c.quote == "":

@@ -6,15 +6,12 @@ Persona is an Agent product for everyone, not a tool built only for software dev
 - **Assistant** is for everyday people: plain language, simple defaults, no engineering jargon.
 - **Agents** is for people who collaborate directly with tools such as Claude Code; specialist workflows, engineering terminology, and advanced configuration belong here or in advanced settings.
 
-Every design names its intended audience and answers "who does this serve?". Public-facing experiences stay simple; do not let
-developer terminology, engineering details or accumulating options make them harder to use. Put specialist workflows in Agents or
-advanced settings, and disclose details only when needed.
-For example, asking Assistant to organize a trip must not require choosing an Agent runtime or a repository.
+Every design names its audience and answers "who does this serve?". Show details only when needed.
+For example, organizing a trip in Assistant must never require choosing an Agent runtime or repository.
 
 **Fast, local-first and stateful:** show local feedback immediately and Processing as soon as the hub receives a message,
 not after scheduling or model output. Keep receipt, delivery and execution distinct, make failures recoverable, and measure
 feedback latency separately from execution latency (`docs/design/PRINCIPLES.md`, principle 7; super rule 5).
-
 
 ## Highest-priority rules
 
@@ -43,22 +40,20 @@ uses Persona. Registered app identities (bundle IDs, App Groups, keychain groups
 
 - **Every change goes issue → claim → branch → PR → merge after local verification passes**. Code, docs and config alike; never commit
   or push to `main` directly. The complete flow and copyable commands are in `docs/operations/development-workflow.md`.
-- **Persona Core is controlled**: a PR that changes a path in `schema/core-paths.txt` (tests-only changes excepted) carries the
-  `core-change` label and a `## Why this must change the core` section, and requests the owners' review; `scripts/hooks/merge-pr.sh`
-  checks it (`CONTRIBUTING.md`, "Changing Persona Core"). Module directories are unaffected.
-- **Old issue numbers**: `#N` in lines written up to 2026-11-07 (`git blame`) refers to the previous tracker; new text cites current
-  numbers (`docs/operations/collaboration.md`, "Rules").
-- **TestFlight feedback**: issues from crash reports or testers' feedback get the `testflight` label (or a `[TestFlight]` title prefix),
-  with a scrubbed body and a dedupe marker (`docs/operations/collaboration.md`, "TestFlight feedback").
-- **Write lessons down as you go**: pitfalls into `docs/lessons/<topic>.md` (index `docs/lessons/README.md`), design trade-offs into the
-  module doc; the cross-module shortlist is `docs/lessons/common.md`. Plans, reports and audits go to `docs/archive/` when done. New docs
-  go into the Docs index (`scripts/test/test_doc_paths.py`). This file only shrinks (`scripts/ci/claude_md_size_ratchet.py`).
+- **Extension-first default (triage before code)**: new vertical business features ship first to the official marketplace
+  `nwverse/persona-extensions` (the first choice). If a point is missing, Core adds only the thinnest generic or explicitly experimental
+  hook; the business still ships in the extension. Bundling `server/extensions/<id>` and a Core change are exception/last-resort tiers
+  (hard constraints + Core approval + a `builtin_standard` entry; Core answers the three PR-template questions). Never add a vertical
+  package under `server/internal/`; see [Extension admission](docs/extensions/extensions.md#extension-admission).
+- **Persona Core is controlled**: a PR changing a path in `schema/core-paths.txt` (tests-only excepted) carries the `core-change` label and a
+  `## Why this must change the core` section answering the three extension-first questions, owners' review, and `scripts/hooks/merge-pr.sh`
+  (`CONTRIBUTING.md`, "Changing Persona Core"); module directories are unaffected.
+- **Old issue numbers**: `#N` in lines written up to 2026-11-07 (`git blame`) is the previous tracker; new text cites current numbers (`docs/operations/collaboration.md`, "Rules").
+- **TestFlight feedback**: crash reports or testers' feedback get the `testflight` label (or a `[TestFlight]` prefix), a scrubbed body and a dedupe marker (`docs/operations/collaboration.md`, "TestFlight feedback").
+- **Write lessons down as you go**: pitfalls into `docs/lessons/<topic>.md` (index `docs/lessons/README.md`), trade-offs into the module doc; the cross-module shortlist is `docs/lessons/common.md`. Plans/reports/audits go to `docs/archive/`; new docs enter the Docs index (`scripts/test/test_doc_paths.py`); this file only shrinks (`scripts/ci/claude_md_size_ratchet.py`).
 - **Quality bar**: a top App Store app. Check every changed screen (watch included) in a simulator screenshot, dark and light, through
   DEBUG launch arguments + `xcrun simctl io <udid> screenshot`, and actually look at it; compiling is not enough (`docs/operations/testing.md`).
-- **Screenshots go in the PR, never in the repository**: review evidence (light / dark, before / after, UI test captures) is shown in the
-  PR body or a comment, not committed to `main`, docs included, and never pushed on a branch of their own (`artifacts/*`, `pr-assets/*`:
-  every clone fetches them; `docs/operations/collaboration.md`, "Screenshots in PRs"). Only generated README / store images
-  (`docs/assets/`) and app resources are committed. `scripts/test/test_no_committed_screenshots.py` blocks new ones.
+- **Screenshots go in the PR, never in the repository**: review evidence (light/dark, before/after, captures) goes in the PR body or a comment, never committed to `main` or pushed on its own branch (`artifacts/*`, `pr-assets/*`; `docs/operations/collaboration.md`, "Screenshots in PRs"). Only generated README/store images (`docs/assets/`) and app resources are committed; `scripts/test/test_no_committed_screenshots.py` blocks new ones.
 
 ### Public repository
 
@@ -97,6 +92,10 @@ This is a public open-source repository; everyone and every Agent maintains it t
   constraints every change keeps (the core never references a module, a switched-off module keeps the user's data, typed core
   values clients never derive themselves, constraints in the strongest layer, baselines only go down, rolling upgrades).
 - A rule goes into a type or a check where one can hold it; `scripts/hooks/merge-pr.sh` refuses a raised baseline.
+- **New vertical features go in the official external extension repository by default.** Bundling a standard extension
+  requires a documented constraint an external package cannot meet, Core approval and a `builtin_standard` allowlist entry.
+  Use the same public SDK. Never add a temporary Core implementation (`internal_temp`).
+  See [Extension admission](docs/extensions/extensions.md#extension-admission).
 
 ### Domain code
 
@@ -113,9 +112,8 @@ This is a public open-source repository; everyone and every Agent maintains it t
   its full-text search index (`.search/`) is a cache built from the files that can be deleted at any time (`docs/assistant/knowledge.md`, "Search index (#1273)").
 - **Register new runtime paths** in the upgrade-backup path registry and [runtime layout](docs/operations/runtime-layout.md#adding-a-new-runtime-path)
   after deciding whether Hub or Manager upgrades can change the path and whether rollback needs it.
-- **The hub is only a communication center**: new business logic (endpoints, tables, model calls) goes into the managers
-  (`server/internal/assistant`, `server/internal/devices`, `server/internal/extmgr`). `server/internal/hub/architecture_guard_test.go` pins the hub's routes,
-  dependencies and Store; when it fails, move the logic as its hint says (`docs/server/architecture.md`).
+- **The hub only handles communication.** Keep host business logic in the managers (`assistant`, `devices`, `extmgr`).
+  `server/internal/hub/architecture_guard_test.go` pins the hub's routes, dependencies and Store (`docs/server/architecture.md`).
 - **Server-first logic, thin clients**: any logic that defines shared product truth, domain rules, or must agree across
   clients (state transitions, validation/idempotency, querying/windowing, projections/counts, permissions/affordances,
   orchestration, and cross-device state) belongs in the Go server; clients own presentation, local transient UI state,
@@ -132,6 +130,7 @@ This is a public open-source repository; everyone and every Agent maintains it t
 Before changing any UI or interaction, read `docs/design/AGENT_CHECKLIST.md` and the parts of `docs/design/PRINCIPLES.md` and
 `docs/design/DESIGN_SYSTEM.md` your change touches. Read `docs/apple/performance.md` before changing `apple/` code.
 The checklist holds the cross-client interaction rules and the iOS design-system token, component, style and check rules.
+- **New standalone business and secondary settings pages land in an audited `page_roots` directory** (the canonical Web home is `web/src/pages/`, registered in `spec/ui-governance/page-exemptions.json`): they skip per-page control guessing but are locked to the public `core/ui-contracts` import boundary. Entries into the conversation or root shell must use the unified slot contract in `spec/ui-governance/slots.json` and start hidden; see [Core UI governance](docs/architecture/core-ui-governance.md#directory-level-roots-page_roots). The PICO Space Pro headset (`android/spacepro/`, a standalone spatial APK rather than a phone `feature`/`module`) is a temporary broad `android` `page_root` whose 22 explicit excludes (11 registered window hosts, the conversation/composer, top-level Settings and host control builders, plus 5 protected-name sources) stay governed; its directory map and registration rules live in [`android/spacepro/CLAUDE.md`](android/spacepro/CLAUDE.md) (the `AGENTS.md` symlink).
 
 ## Development workflow
 

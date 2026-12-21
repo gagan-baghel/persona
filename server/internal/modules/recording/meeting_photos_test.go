@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"io"
 	"net/http"
 	"slices"
@@ -15,7 +14,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // A photo whose send went in but whose answer was lost (or a restart cut it off) is forwarded from before the send:
@@ -40,7 +41,7 @@ func TestMeetingPhotoSendInDoubt(t *testing.T) {
 	if queued, _ := writersOf(e).PhotosForRoom(meetingRec); len(queued) != 2 {
 		t.Fatalf("queued %+v", queued)
 	}
-	if out := photoNoteTool(e, meetingRec, json.RawMessage(`{"photo":1,"text":"The Q3 budget"}`)); out.IsError {
+	if out := photoNoteTool(writersOf(e), meetingRec, json.RawMessage(`{"photo":1,"text":"The Q3 budget"}`)); out.IsError {
 		t.Fatalf("a note on a photo in doubt: %+v", out)
 	}
 	r.photoNode(taken)
@@ -108,7 +109,7 @@ func TestMeetingPhotosInTheFollowup(t *testing.T) {
 	if ps := r.photosOf(meetingRec); len(ps) != 1 || ps[0]["cited"] != true {
 		t.Fatalf("cited %v", ps)
 	}
-	e.PruneRecordings(time.Now().AddDate(0, 0, 30))
+	e.trim(meetingRec)
 	m, rec, err := writersOf(e).MeetingRead(meetingRec)
 	if err != nil || !rec.Trimmed() {
 		t.Fatalf("not trimmed: %v", err)
@@ -117,7 +118,7 @@ func TestMeetingPhotosInTheFollowup(t *testing.T) {
 		t.Fatalf("the cited photo went: %v", ps)
 	}
 	wantCode(t, r.do("POST", photosPath(meetingRec), "", photoBody(t, photoThree, 1, nil), http.StatusConflict), codeTranscriptExpired)
-	if seed := r.s.followupSeed(context.Background(), e, rec, m, "x"); strings.Contains(seed, "PHOTO-ONE") || !strings.Contains(seed, "Keep the budget") {
+	if seed := r.s.followupSeed(context.Background(), followupOf(e), rec, m, "x"); strings.Contains(seed, "PHOTO-ONE") || !strings.Contains(seed, "Keep the budget") {
 		t.Fatalf("trimmed seed:\n%s", seed)
 	}
 }
@@ -151,12 +152,12 @@ func TestMeetingPhotoDeletedBeforeTheFollowup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mins, err := e.Store.ReadMinutes(meetingRec)
+	mins, err := writers.ReadMinutesDoc(e.KBDoc(), meetingRec)
 	if err != nil || mins.Overview == nil {
 		t.Fatalf("minutes %+v: %v", mins, err)
 	}
 	lang := i18n.Lang(mins.Language).Or(i18n.ZhHans)
-	seed := m.s.followupSeed(context.Background(), e, rec, meeting, "Draft a summary.")
+	seed := m.s.followupSeed(context.Background(), followupOf(e), rec, meeting, "Draft a summary.")
 	_, block, _ := strings.Cut(seed, "\nMinutes:\n")
 	for _, want := range []string{"The cap stays", "## " + i18n.T(lang, "kb-minutes.conclusions"), "We **keep** the cap",
 		"## Export", "Entries over the cap are **dropped**", i18n.T(lang, "kb-minutes.decided") + "We keep the cap",
@@ -417,7 +418,7 @@ func TestMeetingPhotoIntoTheRoom(t *testing.T) {
 		!strings.Contains(text, "Q3 budget") || !strings.Contains(text, "meeting_photo_note") {
 		t.Fatalf("photo message %v", msg)
 	}
-	if running, _ := r.s.meetingTurnRunning(context.Background(), "server", sid); running {
+	if running, _ := r.s.session.SessionTurnRunning(context.Background(), "server", sid); running {
 		t.Fatal("a meeting-turn mark on the room")
 	}
 	if ps := r.photosOf(meetingRec); ps[0]["forwarded"] != true {
@@ -643,8 +644,7 @@ func TestMeetingPhotoSendFailing(t *testing.T) {
 	}
 }
 
-// GET …/live has the photos' revision (none before the first photo) and ?parts=photos only that; detail.meta has
-// neither the photos nor their revision; the meeting_live event says photos changed with their revision.
+// GET …/live has the photos' revision and ?parts=photos only that. The meeting_live event carries the revision.
 func TestMeetingPhotosLive(t *testing.T) {
 	r := newRoomFixture(t)
 	r.roomUp(meetingRec, "listener")
@@ -676,13 +676,6 @@ func TestMeetingPhotosLive(t *testing.T) {
 		}
 		return false
 	})
-	d, err := r.engine().Get(recordingwire.KindRecording, meetingRec, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(d.Meta), "photo") {
-		t.Fatalf("detail.meta %s", d.Meta)
-	}
 }
 
 // meeting.answer reads the photos' words as this meeting's material, never a deleted photo's or an image.

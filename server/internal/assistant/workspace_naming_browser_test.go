@@ -26,11 +26,8 @@ func TestWorkspaceNamingBrowserHarness(t *testing.T) {
 	if os.Getenv("WORKSPACE_NAMING_QA") != "1" {
 		t.Skip("opt-in isolated browser fixture")
 	}
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
+	var err error
 	f := newFakeHub().withMachine()
 	f.nodes = map[string]nodeAnswer{"workspace.naming.resolve": func(_ string, raw json.RawMessage) (any, error) {
 		var source workspacenaming.Source

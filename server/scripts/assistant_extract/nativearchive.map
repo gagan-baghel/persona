@@ -1,0 +1,75 @@
+# The native archive's mappings (internal/assistant/nativearchive, #7891, #88): an archive or restore the user makes in
+# Persona asked of the tool that owns the session too (session.archive / session.unarchive on its node), the tool's
+# answer kept per session under the sessions.archived.native setting, retried with a backoff while pending, asked again
+# when the node lists new evidence about a refusal, and followed when Persona restores a session on new activity.
+# Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set agent_archive_native.go -state agentNative \
+#     -field zznativearchive -to internal/assistant/nativearchive \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/nativearchive.map rewrite
+# It runs without -tests: the root's archive tests run the native archive through the whole Service (the fleet rig's
+# node, the archive routes, a restart, the read receipts) and keep the root's names, so no test-only name is exported
+# by the tool.
+# The rewrite moves the file (git mv; the root then gets a new agent_archive_native.go, below), turns s.logf, the
+# node call and the archive store into Host methods, reads the session key with archiveread.RuntimeListID, keeps the
+# name of the not-found code, makes the Service's agentNative field the component's state and exports what the rest of
+# the package calls. Then the hand edits, which the move's commit and the later ones list:
+# - agent_archive_close.go, agent_archive_idle.go, agent_archive_tools.go, agent_archives.go and service.go come back
+#   from the commit before the move (git checkout): they keep calling nativeArchiveWanted, nativeArchiveAsked,
+#   nativeArchiveAwaited, nativeArchiveView and nativeArchivesListed, and agent_archive_tools.go keeps nativeArchiveDone
+#   and nativeArchiveUnsupported, which become one-line forwarders and aliases in the root's new
+#   agent_archive_native.go; service.go keeps its agentNative field of type agentNativeBook, now an alias of the
+#   component's Book, so its aligned block is not touched and the Service gains no field.
+# - The generated zznativearchive_wire.go becomes the root's agent_archive_native.go, so the root gains no file name:
+#   the alias; the constants deviceSessionArchive, deviceSessionUnarchive, nativeArchiveDone, nativeArchivePending
+#   and nativeArchiveUnsupported, under the names agent_archive_tools.go and the root's archive tests use; the accessor
+#   s.nativeArchives() (the component made on each use on &s.agentNative, so every use reads one book, on a Service a
+#   test builds as a literal too); the forwarders; and the adapter nativearchiveHost with the Service in a field.
+# - The component's state is the Book the root hands to New (Component{host, book}), not a field of its own:
+#   agentNativeBook is exported as Book and b := &c.agentNative reads b := c.book.
+# - The node's methods and the pending state are exported beside Done and Unsupported (SessionArchive,
+#   SessionUnarchive, Pending), for the root's aliases; loadNativeArchives stays unexported as load.
+# - The not-found code, which the rewrite leaves under its root name, is a constant of the package's own,
+#   codeSessionNotFound (the same "not_found"), as in undelivered/shared.go.
+# - Host.PhysicalDevices, which the tool writes for s.physicalDevices(), becomes Host.PhysicalSession(machine,
+#   session), so the devices stay in the root's adapter; recordSessionSeenAt(s, ...) becomes Host.RecordSessionSeenAt;
+#   Host.AgentArchives, a root type, becomes Host.PersonaArchives, an interface over one loaded snapshot of Persona's
+#   records (the root's loadedArchiveSnapshot) whose Lookup tells the session, whether it is archived and whether the
+#   archive is Persona's alone (personaOnly); Listed reads it once for the whole list, as it read the snapshot once.
+#   The Host names Store and Logf rather than embedding platform.Base.
+# - nativearchive/host.go (the package doc, the layer, the Host, PersonaArchives, Component and New);
+#   nativearchive/hooks.go: the records' setting key, the records' read, a book read with one pending archive in it,
+#   and one call of the worker, which only the root's archive tests take, as RecordsSettingKey, LoadBook,
+#   LoadOnePendingArchive and TryOnce; the doc comments of Book, the constants and load, and the root's
+#   agent_archives.go named as the root's in the file's doc.
+# - The root's agent_archive_native_test.go writes the old record under the hooks' key, seeds the book and runs one
+#   call through the hooks instead of the book's fields, and declares loadNativeArchives, the read after a restart
+#   that it and agent_archive_generation_test.go call, as a one-line forwarder to LoadBook.
+# - nativearchive/agent_archive_native_test.go (new) tests the component on a fake Host: the backoff, a refusal's
+#   clearing, each answer of the tool kept whole, when a record is asked, a wish made during the call, wishes made
+#   before the read, the wait for the answer, a list following Persona's own restore, and the store's failures. They
+#   call the component's own names, not the hooks.
+# - docs/integrations/codex.md and toolnodewait's comment name the package.
+#
+# What stays in the root, and why: agent_archive_native.go, the side described above, which keeps the file's name, so
+# the text that names it (agent_archives.go, agent_archive_auto.go, service.go) stays valid; and the native archive's
+# tests in agent_archive_native_test.go and the other archive tests, which run it through the whole Service. The debt:
+# the forwarders, until agent_archives.go, agent_archive_close.go, agent_archive_idle.go, agent_archive_tools.go and
+# service.go call the component themselves, and the constants until the root's archive tests move.
+
+# The Service members the component reaches through its Host.
+host nodeCall NodeCall
+host archiveStore Store
+
+# Root objects: a shared package, and a constant the package declares itself.
+ident runtimeListID archiveread.RuntimeListID github.com/nwverse/persona/server/internal/assistant/archiveread
+ident codeSessionNotFound codeSessionNotFound
+
+# The exported names of what the rest of the package uses.
+export agentNativeBook Book
+export nativeArchiveWanted Wanted
+export nativeArchiveAsked Asked
+export nativeArchiveAwaited Awaited
+export nativeArchiveView View
+export nativeArchivesListed Listed
+export nativeArchiveDone Done
+export nativeArchiveUnsupported Unsupported

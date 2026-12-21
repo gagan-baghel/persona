@@ -94,6 +94,11 @@ func (h *Manager) beginFeishuRegistration(ctx context.Context, errText string) (
 		b.mu.Unlock()
 		return connector.Prompt{}, false
 	}
+	if _, fromExtension := h.botTokenProviderLocked(); fromExtension {
+		// Registering makes an app with a new secret: not while an extension supplies this app's tokens.
+		b.mu.Unlock()
+		return connector.Prompt{Error: i18n.T(h.botLang(ctx), "hub-bots.token_source_no_register")}, false
+	}
 	reg := b.set.registration()
 	now := b.clock()
 	b.mu.Unlock()
@@ -192,7 +197,7 @@ func (h *Manager) pollFeishuRegistration(ctx context.Context, credentials func(s
 	now := b.clock()
 	b.mu.Unlock()
 	if !live {
-		if v := h.botView(ctx); v.HasSecret {
+		if v := h.botView(ctx); v.Configured {
 			return h.bindFeishuStep(ctx, "", nil, false)
 		}
 		return credentials(""), nil
@@ -313,10 +318,21 @@ func (h *Manager) finishFeishuRegistration(ctx context.Context, reg botRegistrat
 		return "", err
 	}
 	b.mu.Lock()
+	previousOwner, previousPairing := b.set.Owner, b.set.Pairing
+	ownerChanged := b.set.Owner == nil || b.set.Owner.OpenID != reg.OpenID
 	b.set.Owner = &BotOwner{OpenID: reg.OpenID, ChatID: chatID, At: b.clock().UTC()}
 	b.set.Pairing = nil
-	h.saveBotSettingsLocked()
+	if err := h.saveBotSettingsLocked(); err != nil {
+		// Not kept: the owner (and the joining generation with it) stays as it was; finishing again pairs them.
+		b.set.Owner, b.set.Pairing = previousOwner, previousPairing
+		b.mu.Unlock()
+		return "", errBotSettingsSave
+	}
 	b.mu.Unlock()
+	if ownerChanged {
+		h.larkMeeting().ForgetOwner(ctx) // another owner: nothing kept of the last one's joins
+		h.revokeMeetings(ctx)            // nor of their bookings
+	}
 	h.rememberMessageChat(msgID, chatID)
 	h.auditBot(ctx, botRecord{auditBotPaired, map[string]any{"open_id": reg.OpenID, "registered": true}})
 	name := h.botName(ctx, api, reg.OpenID)
@@ -328,5 +344,6 @@ func (h *Manager) finishFeishuRegistration(ctx context.Context, reg botRegistrat
 	b.mu.Unlock()
 	// The chat starts afresh; the greeting is already there.
 	_ = h.notifyAssistant(assistantwire.EventFeishuOwner, assistantwire.FeishuOwner{Paired: true, Greeted: true})
+	h.sendReport() // a paired bot may join meetings now (lark_meeting_join)
 	return name, nil
 }

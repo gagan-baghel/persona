@@ -95,6 +95,7 @@
 "GET /api/v1/todos/{id}/decisions"
 "GET /api/v1/todos/{id}/handoffs"
 "GET /api/v1/todos/{id}/images/{image}"
+"GET /api/v1/todos/{id}/reports/{report}"
 "GET /api/v1/todos/{id}/repositories"
 "GET /api/v1/todos/{id}/timeline"
 "GET /api/v1/todos/{id}/workspace-naming/plans/{operation_id}"

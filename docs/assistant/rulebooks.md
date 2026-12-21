@@ -74,24 +74,24 @@ owner conversation (main, leaders, side chats; not guests or outward-writing con
 Markdown or as entries, by group, words, review due, with history or one entry by id. It is the hub's own tool, so a
 memory extension's `memory_sources` does not withhold it.
 
-`rulebooks.Render(cfg, entries, now)` (`assistant/rulebooks/rulebooks.go`; the root's `RenderRulebook` forwards to it)
-is the one renderer: active rules (status active, not expired at `now`) by `cfg.Groups` order, then unlisted groups by
-name, then ungrouped ones under "Other"; within a group by priority (highest first), key, id; each rule its
-`compact_text` or `text` on one line. Everything else is the history, oldest first. It returns the Markdown, its line
-and byte counts and SHA-256, the active count, and the ids expiring within a week or due for review. The same entries
-render the same bytes in any order.
+`rulebooks.Render(cfg, entries, now)` (`assistant/rulebooks/rulebooks.go`) is the one renderer: active rules (status
+active, not expired at `now`) by `cfg.Groups` order, then unlisted groups by name, then ungrouped ones under "Other";
+within a group by priority (highest first), key, id; each rule its `compact_text` or `text` on one line. Everything else
+is the history, oldest first. It returns the Markdown, its line and byte counts and SHA-256, the active count, and the
+ids expiring within a week or due for review. The same entries render the same bytes in any order.
 
 ## In a leader's context
 
 A rulebook whose `audience.inject_snapshot` is on and whose `audience.roles` name a leader (`leader`, or
 `leader:<conversation id or direction project>`), with `audience.project`, when set, equal to the direction's project,
-goes into that leader's `<persona-context>` snapshot (`assistant/leader_rulebooks.go`, called from `withLeaderMemory`;
-template `prompts/assistant/snapshot_rulebooks.md`). Each rulebook is one top-level snapshot line whose heading never
-changes, its active rules indented under it, so the node's section diff (`node/assistant_context.go`) sends nothing for
-an unchanged rulebook and only the changed one otherwise, without restarting the leader or breaking its cached prefix.
-Past `snapshot_max_bytes` (default 12288) every rule with priority 90 or more stays, even past the size; the others
-join by priority while they fit, and a line under the rules says how many were left out and that `rulebook_read` has
-them all. Personal rules go in only where the owner's personal memory may.
+goes into that leader's `<persona-context>` snapshot (`assistant/rulebooks/leader_rulebooks.go`, called from
+`withLeaderMemoryWith` through the root's `leader_rulebooks.go`; template `prompts/assistant/snapshot_rulebooks.md`). Each
+rulebook is one top-level snapshot line whose heading never changes, its active rules indented under it, so the node's
+section diff (`node/assistant_context.go`) sends nothing for an unchanged rulebook and only the changed one otherwise,
+without restarting the leader or breaking its cached prefix. Past `snapshot_max_bytes` (default 12288) every rule with
+priority 90 or more stays, even past the size; the others join by priority while they fit, and a line under the rules
+says how many were left out and that `rulebook_read` has them all. Personal rules go in only where the owner's personal
+memory may.
 
 ## A read-only copy on a computer
 
@@ -129,3 +129,44 @@ Managed factbooks (`docs/assistant/factbooks.md`) are the sibling managed-book m
 entries (`fact` part, `factbook:<slug>` tag, the `assistant.factbooks` setting with an extension self-write switch).
 They reuse the same ledger transaction, idempotency, head checks and change events but have no rendering,
 `rulebook_read` tool, writer-role flow or computer materialization; rulebook behavior and wire bytes are unchanged.
+
+## Optional conversation audits
+
+Owners who want feedback on repeated lapses can set `PERSONA_RULE_ADVISOR` in the assistant
+manager environment and restart the manager. Leave it unset to keep audits off. Choose a
+trusted, separately budgeted API provider and a model that can judge the rules. This example
+uses a synthetic saved provider name.
+
+```json
+{"enabled":true,"provider":"launcher.audit","model":"review","interval_minutes":60,"threshold":2,"cooldown_hours":24}
+```
+
+The provider and model are required. The last three values show the defaults. Intervals range
+from 15 to 1440 minutes, thresholds from 1 to 3360 findings, and cooldowns from 1 to 168 hours.
+Remove the variable or set `enabled` to false and restart to stop sampling and reminders.
+No change to the main conversation model is needed. The evaluator uses the saved provider's
+credentials and normal spend accounting. An unavailable route skips the sample. CLI routes
+are excluded. Choose a dedicated provider to isolate quota.
+
+Each interval rotates to one main or open direction conversation. Guest and outward-writing
+conversations are excluded. The manager sends the evaluator up to 64 applicable active rules
+(24,000 bytes of rule text, in book order and highest priority first within each book),
+the latest eligible visible reply from the last 24 hours (12,000 bytes), and the preceding
+visible user request when available (4,096 bytes). The evaluator can see private content.
+Use a provider authorized to receive it. Tool results and hidden context are excluded.
+
+An atomic manager setting keeps up to 3,360 samples for 35 days, pruned on audit ticks.
+It stores hashed message keys, conversation and direction references, verdicts, short
+model-generated descriptions and counts. Each reply counts once per violated ledger entry.
+A changed rule with a new entry ID starts its own count. Uncertain judgments are separate
+from compliance and violations. They leave pending reminders intact. A compliant reply
+clears pending advice. A threshold crossing gives the responsible conversation one
+private reminder on its next context read within 24 hours, including after a restart.
+The highest-count rule that still applies to the sampled reply takes precedence. A new lapse after cooldown can
+qualify again. The reminder includes only the entry ID and count. It opens no approval card.
+
+The existing self-check response includes `rule_audit` when enabled and sampled. The
+`assistant north-star --weekly` command reads retained history in its usual local calendar
+windows, even after sampling stops. Its optional `rule_violations` row counts samples and
+violations by audit time, ranks up to five repeated rules and shows up to three examples.
+Missing cells mean there were no samples. Findings are model judgments for review.

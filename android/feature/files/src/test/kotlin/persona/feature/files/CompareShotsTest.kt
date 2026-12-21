@@ -83,7 +83,7 @@ class CompareShotsTest {
         rule.waitForIdle()
         // Only one version: no slider to offer, the missing side says so.
         rule.onNodeWithText("滑动").assertDoesNotExist()
-        rule.onNodeWithText("这个版本里没有这个文件").assertIsDisplayed()
+        rule.onNodeWithText("此版本中不包含该文件").assertIsDisplayed()
         shots("image-added")
     }
 
@@ -114,6 +114,6 @@ class CompareShotsTest {
                 }
             }
         }
-        rule.onNodeWithText("文字没有变化").assertIsDisplayed()
+        rule.onNodeWithText("无文本改动").assertIsDisplayed()
     }
 }

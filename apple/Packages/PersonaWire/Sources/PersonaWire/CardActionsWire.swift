@@ -49,27 +49,29 @@ public nonisolated enum PendingCardClass: Codable, Hashable, Sendable {
 }
 
 /// A secondary action of a pending card, beside its answer: later, put it aside for now; dismiss, do not handle it;
-/// ask_in_main, answer it in the main chat instead; skip, decline to answer a question; hand_back, answer it on the
-/// computer instead; write_other, write an answer of one's own. The words and where a client draws them are the
-/// client's.
+/// ask_in_main, answer it in the main chat instead; ask_in_direction, answer it in the direction (leader) chat the
+/// task belongs to; skip, decline to answer a question; hand_back, answer it on the computer instead; write_other,
+/// write an answer of one's own. The words and where a client draws them are the client's.
 /// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
 public nonisolated enum PendingCardActionKey: Codable, Hashable, Sendable {
     case later
     case dismiss
     case askInMain
+    case askInDirection
     case skip
     case handBack
     case writeOther
     /// A value this app does not know, kept as it came.
     case unknown(String)
 
-    public static let all: [PendingCardActionKey] = [.later, .dismiss, .askInMain, .skip, .handBack, .writeOther]
+    public static let all: [PendingCardActionKey] = [.later, .dismiss, .askInMain, .askInDirection, .skip, .handBack, .writeOther]
 
     public init(rawValue: String) {
         switch rawValue {
         case "later": self = .later
         case "dismiss": self = .dismiss
         case "ask_in_main": self = .askInMain
+        case "ask_in_direction": self = .askInDirection
         case "skip": self = .skip
         case "hand_back": self = .handBack
         case "write_other": self = .writeOther
@@ -82,6 +84,7 @@ public nonisolated enum PendingCardActionKey: Codable, Hashable, Sendable {
         case .later: "later"
         case .dismiss: "dismiss"
         case .askInMain: "ask_in_main"
+        case .askInDirection: "ask_in_direction"
         case .skip: "skip"
         case .handBack: "hand_back"
         case .writeOther: "write_other"
@@ -106,21 +109,28 @@ public nonisolated struct PendingCardAction: Codable, Hashable, Sendable {
     /// Drawn but not usable now, for a reason the hub knows (a decision with no review round to dismiss). Absent:
     /// usable. A client's own reasons (a request under way, a device that may not answer) still apply on top.
     public var disabled: Bool?
+    /// The conversation id the action opens, when the hub knows the destination: ask_in_direction names the current
+    /// direction (leader) conversation the task belongs to. Absent when the action has no fixed destination
+    /// (ask_in_main resolves the current main chat on the client).
+    public var target: String?
 
-    public init(key: PendingCardActionKey = .unknown(""), disabled: Bool? = nil) {
+    public init(key: PendingCardActionKey = .unknown(""), disabled: Bool? = nil, target: String? = nil) {
         self.key = key
         self.disabled = disabled
+        self.target = target
     }
 
     enum CodingKeys: String, CodingKey {
         case key
         case disabled
+        case target
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.key = (try? c.decodeIfPresent(PendingCardActionKey.self, forKey: .key)) ?? .unknown("")
         self.disabled = try? c.decodeIfPresent(Bool.self, forKey: .disabled)
+        self.target = try? c.decodeIfPresent(String.self, forKey: .target)
     }
 }
 

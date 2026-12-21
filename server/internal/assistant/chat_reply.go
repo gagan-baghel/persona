@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
@@ -17,9 +18,8 @@ import (
 )
 
 // Replies where a conversation wrote as the user (#10777, docs/assistant/assistant.md "Replies where it wrote as the
-// user"). One of the assistant's conversations writes into a Lark chat in the user's name (the node's gate records it
-// in the sent-as-user ledger), and the other side answers: the conversation hears of it. The Lark connector hands
-// other people's new messages in a chat as a batch (Inbox event grouping, collectSource); each conversation of this
+// user"). A conversation writes into a Lark chat in the user's name (recorded in the sent-as-user ledger), and the other
+// side answers: the conversation hears of it. The connector hands other people's new messages as a batch; each conversation of this
 // manager's machine that wrote a message into that chat in the last chatReplyWindow, before the batch's newest
 // message, gets the messages it was not told yet through its relay queue (chat_reply), as other people's words. One
 // conversation hears of one chat at most once every chatReplyGap; what comes in between merges into the message that
@@ -142,15 +142,8 @@ type chatSentStore interface {
 	SentAsUsersForArchive(context.Context, string, time.Time, time.Time) ([]db.SentAsUser, error)
 }
 
-// chatReplyRelayOn is assistant.chat_reply_relay in effect with settings cfg: off unless set to true.
-func chatReplyRelayOn(cfg Settings) bool {
-	return cfg.ChatReplyRelay != nil && *cfg.ChatReplyRelay
-}
-
-// dropQueuedChatReplies removes matching chat_reply messages still waiting in relay queues.
-// When feed is empty every queued chat_reply is dropped; when feed is set only that chat is dropped
-// (and when before is non-zero, only messages tied to assistant sends at or before before).
-// A chat_reply already draining at the head of a queue is skipped here and dropped by the drain via chatReplyStale.
+// dropQueuedChatReplies removes matching chat_reply messages still waiting in relay queues: every one for an empty
+// feed, else only that chat's (with before, only those tied to sends at or before it). One draining at a queue's head is dropped by the drain via chatReplyStale.
 func (s *Service) dropQueuedChatReplies(ctx context.Context, feed string, before time.Time) {
 	b := &s.relays
 	b.mu.Lock()
@@ -204,7 +197,7 @@ func (s *Service) chatReplyStale(ctx context.Context, msg relayMsg) bool {
 		return false
 	}
 	cfg := s.settings(ctx)
-	if !chatReplyRelayOn(cfg) {
+	if !relaypriority.ChatReplyRelayOn(cfg.ChatReplyRelay) {
 		return true
 	}
 	if msg.Chat == nil {
@@ -230,9 +223,8 @@ func (s *Service) noteChatMeta(feed, title string, group bool, now time.Time) {
 	b.mu.Unlock()
 }
 
-// ensureChatReplyTakeoverLoaded ensures persisted takeover stops are loaded into b.takeover and flushes any
-// in-memory entries recorded while an earlier store read failed. Returns false if the store is absent or its read
-// fails so callers avoid overwriting previously persisted entries with an incomplete in-memory map.
+// ensureChatReplyTakeoverLoaded loads persisted takeover stops into b.takeover and flushes entries recorded while a
+// store read failed; false when the store is absent or unreadable, so a partial in-memory map never clobbers them.
 func (s *Service) ensureChatReplyTakeoverLoaded(ctx context.Context) bool {
 	b := &s.chatReplies
 	b.mu.Lock()
@@ -348,7 +340,7 @@ func (s *Service) recordChatReplyTakeover(ctx context.Context, feed string, at, 
 // tellChatWriters takes the batches of new messages the Lark connector handed in a round (people's chats, not a
 // bot's) and tells the conversations that wrote into their chats as the user, in the background (tellChatBatches).
 func (s *Service) tellChatWriters(ctx context.Context, src assistantwire.InboxSource) {
-	if src.ID != migratedConnectorID || chatReplyHinted(s.settings(ctx)) && !chatReplyRelayOn(s.settings(ctx)) {
+	if src.ID != migratedConnectorID || chatReplyHinted(s.settings(ctx)) && !relaypriority.ChatReplyRelayOn(s.settings(ctx).ChatReplyRelay) {
 		return // off and the hint was given: nothing to look at
 	}
 	var batches []connector.InboxThing
@@ -371,10 +363,17 @@ func (s *Service) tellChatWriters(ctx context.Context, src assistantwire.InboxSo
 	}()
 }
 
-// tellChatBatches tells each conversation that wrote a message into a batch's chat as the user, in the last
-// chatReplyWindow and before the batch's newest message, the batch's messages it was not told yet. Only the
-// assistant's own conversations count: on this manager's machine, not archived, neither the Inbox's (its AI twin
-// hears of the chat through the Inbox) nor the background supervisor.
+// tellChatTakeover tells a conversation that wrote into t's chat as the user that the owner just spoke there in person:
+// a question it held for the owner about that chat is answered, so it closes that to-do (#31915). Once per takeover.
+func (s *Service) tellChatTakeover(ctx context.Context, to string, t connector.InboxThing, at time.Time) {
+	text := prompts.RenderChatTakeover(prompts.ChatTakeover{Title: clip(oneLine(t.Title), 60), Group: t.Kind != KindDM,
+		At: at.In(s.location(ctx)).Format("01-02 15:04")})
+	s.logf("chat replies: the owner took over %s; %s is told", short(t.Thread), short(to))
+	s.relayOrQueue(ctx, to, relayMsg{From: t.Thread, FromTitle: "Persona", Tool: taskEndTool, Text: text, At: time.Now().UTC()}) // i18n-ignore: the queue's label
+}
+
+// tellChatBatches tells each conversation that wrote into a batch's chat as the user (in the last chatReplyWindow and
+// before the batch's newest message) the messages it was not told yet. Only this machine's own, unarchived conversations count.
 func (s *Service) tellChatBatches(ctx context.Context, batches []connector.InboxThing, now time.Time) {
 	ledger, ok := s.store().(chatSentStore)
 	machine := s.settings(ctx).MachineID
@@ -423,7 +422,7 @@ func (s *Service) tellChatBatches(ctx context.Context, batches []connector.Inbox
 		if len(openWriters) == 0 {
 			continue
 		}
-		if !chatReplyRelayOn(cfg) {
+		if !relaypriority.ChatReplyRelayOn(cfg.ChatReplyRelay) {
 			s.hintChatReply(ctx, openWriters[0].session, t)
 			return // one hint is all there is while it is off
 		}
@@ -446,6 +445,9 @@ func (s *Service) tellChatBatches(ctx context.Context, batches []connector.Inbox
 			if !maxTakeover.IsZero() {
 				s.recordChatReplyTakeover(ctx, feed, maxTakeover, now)
 				s.dropQueuedChatReplies(ctx, feed, maxTakeover)
+				for _, w := range active {
+					s.tellChatTakeover(ctx, w.session, t, maxTakeover)
+				}
 				kept := active[:0]
 				for _, w := range active {
 					if w.at.After(maxTakeover) {
@@ -463,10 +465,8 @@ func (s *Service) tellChatBatches(ctx context.Context, batches []connector.Inbox
 
 func chatReplyHinted(cfg Settings) bool { return cfg.ChatReplyHinted }
 
-// hintChatReply is the whole of the feature's discovery while it is off: once, ever, the first conversation that
-// wrote into a chat as the user and has others' replies there hears that they are not passed on and that the owner
-// can turn that on. It carries no one's words and is dropped like a chat_reply is if the setting is turned on
-// meanwhile only by being a plain message (it is not a chat_reply, so the drop of queued ones leaves it).
+// hintChatReply is the feature's discovery while it is off: once, ever, the first such conversation hears that replies
+// are not passed on and that the owner can turn that on. It carries no one's words; being a plain message, not a chat_reply, the queued drop leaves it alone.
 func (s *Service) hintChatReply(ctx context.Context, to string, t connector.InboxThing) {
 	won := false
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {
@@ -531,9 +531,8 @@ func outboundChatSession(r db.SentAsUser) (SessionRef, bool) {
 // chatMessageRoutes are the gated routes that put a message into the chat their path names (extmgr's createsMessage).
 var chatMessageRoutes = []string{"messages", "images", "files", "attachments"}
 
-// wroteFeed extracts the Lark chat feed ID from ledger row r when it wrote a message into a chat (a gated
-// POST /conversations/<feed>/<route> of chatMessageRoutes, or a connector send whose target names conversation/chat
-// without naming a single message).
+// wroteFeed extracts the Lark chat feed ID from ledger row r when it wrote into a chat (a gated
+// POST /conversations/<feed>/<route>, or a connector send naming conversation/chat but no single message).
 func wroteFeed(r db.SentAsUser) (string, bool) {
 	var t map[string]any
 	if json.Unmarshal(r.Target, &t) != nil {
@@ -608,9 +607,8 @@ func (s *Service) fetchChatMessagesAround(ctx context.Context, thread, messageID
 	return settleMessages(res.Result), true
 }
 
-// ownerSpokeAfterSend checks structured chat history around the latest batch message for any non-recalled message
-// written personally by the owner after assistant send w (reconciled 1-to-1 against sent_as_user ledger rows so
-// recorded sends and replies are excluded once without swallowing subsequent personal messages).
+// ownerSpokeAfterSend checks the chat history around the latest batch message for a non-recalled message the owner
+// wrote personally after send w (reconciled 1-to-1 against sent_as_user rows, so recorded sends don't swallow later personal messages).
 func ownerSpokeAfterSend(msgs []settleMsg, feed string, rows []db.SentAsUser, w chatWriter) (time.Time, bool) {
 	msgAt := make([]time.Time, len(msgs))
 	msgHasAt := make([]bool, len(msgs))
@@ -824,9 +822,8 @@ func (s *Service) chatWriterOpen(ctx context.Context, machine, id string, list [
 		!s.isBackground(ctx, id)
 }
 
-// tellChatBatch tells conversation to, which last wrote into t's chat at sent, of t's messages it was not told yet:
-// in the chat_reply about that chat still queued for it, else in a new one, which waits until chatReplyGap after the
-// last one went in.
+// tellChatBatch tells conversation to (last wrote into t's chat at sent) of t's messages it was not told yet: merged into
+// the chat_reply still queued for it, else a new one, which waits until chatReplyGap after the last one went in.
 func (s *Service) tellChatBatch(ctx context.Context, to string, sent time.Time, t connector.InboxThing, now time.Time) {
 	b := &s.chatReplies
 	b.mu.Lock()
@@ -862,9 +859,8 @@ func (s *Service) tellChatBatch(ctx context.Context, to string, sent time.Time, 
 	s.relayOrQueue(ctx, to, msg)
 }
 
-// mergeChatReply puts c into the chat_reply about the same chat still queued for conversation to (not one going in
-// right now) and says whether there was one. batch is every message of c's batch: when it has all of the queued
-// one's, its text has theirs too and takes its place; otherwise the texts are put together, the newest kept.
+// mergeChatReply puts c into the chat_reply about that chat still queued for conversation to and says whether there was
+// one. batch is every message of c's batch: when it has all of the queued one's, its text replaces theirs, else they are joined.
 func (s *Service) mergeChatReply(to string, c *chatReply, batch []string, loc *time.Location, lang string, now time.Time) bool {
 	b := &s.relays
 	b.mu.Lock()

@@ -46,6 +46,9 @@ export async function startFakeNode(t, opts = {}) {
           n.peer = p
           setImmediate(connected)
           const res = { protocol: 1, node_version: 'fake', hub: n.hub, features: opts.features ?? ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'keep_sessions'] }
+          if (opts.readonlySandbox) {
+            res.readonly_sandbox = opts.readonlySandbox
+          }
           if (Array.isArray(n.keepSessions) && n.keepSessions.length > 0) {
             res.keep_sessions = [...n.keepSessions]
           }

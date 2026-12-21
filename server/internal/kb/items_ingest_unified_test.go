@@ -64,8 +64,8 @@ func TestIngestItemsUnifiedWithCollectItems(t *testing.T) {
 
 	batch := []kbwire.Item{
 		{Kind: KindEvent, ID: "evt-hist", Title: "Historical calendar event", At: at.Add(-20 * 24 * time.Hour), TaggedAt: historicalTagged},
-		{Kind: KindMeeting, ID: "mtg-1", Title: "Weekly sync", At: at},
-		{Kind: KindDoc, ID: "doc-1", Title: "Design note", At: at, Signals: []string{kbwire.SignalAuthored}},
+		{Kind: KindMeeting, Content: "Body", ID: "mtg-1", Title: "Weekly sync", At: at},
+		{Kind: KindDoc, Content: "Body", ID: "doc-1", Title: "Design note", At: at, Signals: []string{kbwire.SignalAuthored}},
 	}
 	ids := []string{"evt-hist", "mtg-1", "doc-1"}
 

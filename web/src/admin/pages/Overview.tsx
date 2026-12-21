@@ -40,7 +40,7 @@ export function OverviewPage() {
           <CopyValue value={o.hub.version} />
         </Line>
         <Line label={t("admin-pages-overview.system")}>
-          <span className="font-mono text-[12px]">
+          <span className="font-mono text-label">
             {o.hub.os}/{o.hub.arch}
           </span>
           {o.hub.container && <Tag>{t("admin-pages-overview.container")}</Tag>}
@@ -52,7 +52,7 @@ export function OverviewPage() {
 
       <Card title={t("admin-pages-overview.connection")} footer={t("admin-pages-overview.connection_footer")}>
         <Line label={t("admin-pages-overview.plain_listen")} hint={t("admin-pages-overview.plain_listen_hint")}>
-          <span className="font-mono text-[12px]">{o.listen}</span>
+          <span className="font-mono text-label">{o.listen}</span>
         </Line>
         <Line label={t("admin-pages-overview.public_url")} hint={t("admin-pages-overview.public_url_hint")}>
           <CopyValue value={o.public_url || "—"} />
@@ -60,7 +60,7 @@ export function OverviewPage() {
         {o.tls ? (
           <>
             <Line label={t("admin-pages-overview.tls_listen")} hint={t("admin-pages-overview.tls_listen_hint")}>
-              <span className="font-mono text-[12px]">{o.tls.listen}</span>
+              <span className="font-mono text-label">{o.tls.listen}</span>
               <Tag tone="green">{t("admin-pages-overview.tls_on")}</Tag>
             </Line>
             <Line label={t("admin-pages-overview.fingerprint")} hint={t("admin-pages-overview.fingerprint_hint")}>
@@ -96,7 +96,7 @@ function AddFirst() {
       </span>
       <div className="min-w-[220px] flex-1">
         <div className="text-[14px] font-semibold text-ink">{t("admin-pages-overview.add_first_title")}</div>
-        <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-2">
+        <p className="mt-0.5 text-tree-row leading-relaxed text-ink-2">
           {t("admin-pages-overview.add_first_body")}
         </p>
       </div>
@@ -129,7 +129,7 @@ function NameLine({ o, onSaved }: { o: Overview; onSaved: (name: string, nameSet
   if (editing)
     return (
       <form onSubmit={save} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
-        <span className="min-w-[120px] flex-1 text-[13px] text-ink">{t("admin-pages-overview.name")}</span>
+        <span className="min-w-[120px] flex-1 text-meta text-ink">{t("admin-pages-overview.name")}</span>
         <input
           autoFocus
           value={value}
@@ -137,7 +137,7 @@ function NameLine({ o, onSaved }: { o: Overview; onSaved: (name: string, nameSet
           placeholder={o.hub.default_name}
           aria-label={t("admin-pages-overview.name_label")}
           maxLength={64}
-          className="h-8 w-[220px] max-w-full rounded-control bg-inset px-2.5 text-[13px] text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
+          className="h-8 w-[220px] max-w-full rounded-control bg-inset px-2.5 text-meta text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
         />
         <Button tone="quiet" className="h-8" onClick={() => setEditing(false)}>
           {t("common.cancel")}
@@ -149,21 +149,21 @@ function NameLine({ o, onSaved }: { o: Overview; onSaved: (name: string, nameSet
     );
   return (
     <Line label={t("admin-pages-overview.name")} hint={o.hub.name_set ? t("admin-pages-overview.name_hint") : t("admin-pages-overview.name_default_hint", { name: o.hub.default_name })}>
-      <span className="text-[13px] font-medium text-ink">{o.hub.name}</span>
+      <span className="text-meta font-medium text-ink">{o.hub.name}</span>
       <IconButton icon="write" label={t("admin-pages-overview.rename")} size={26} iconSize={13} onClick={() => (setValue(o.hub.name_set ? o.hub.name : ""), setEditing(true))} />
     </Line>
   );
 }
 
 export function Endpoints({ list }: { list: Endpoint[] }) {
-  if (!list.length) return <div className="px-4 py-3 text-[12.5px] text-ink-3">{t("admin-pages-overview.endpoints_empty")}</div>;
+  if (!list.length) return <div className="px-4 py-3 text-tree-row text-ink-3">{t("admin-pages-overview.endpoints_empty")}</div>;
   return (
     <>
       {list.map((e) => (
         <div key={e.url} className="flex items-center gap-3 px-4 py-2">
           <Tag tone={e.scheme === "https" ? "green" : "gray"}>{e.scheme === "https" ? "HTTPS" : "HTTP"}</Tag>
           <CopyValue value={e.url} className="min-w-0 flex-1" />
-          <span className="hidden shrink-0 text-[11.5px] text-ink-3 sm:inline">{endpointKindLabel(e.kind)}</span>
+          <span className="hidden shrink-0 text-submeta text-ink-3 sm:inline">{endpointKindLabel(e.kind)}</span>
         </div>
       ))}
     </>
@@ -196,7 +196,7 @@ function Doctor() {
       footer={report ? t("admin-pages-overview.doctor_ran", { time: dateTime(report.ran_at) }) : t("admin-pages-overview.doctor_footer")}
     >
       {!g ? (
-        <div className="px-4 py-3 text-[12.5px] text-ink-3">{t("admin-pages-overview.doctor_none")}</div>
+        <div className="px-4 py-3 text-tree-row text-ink-3">{t("admin-pages-overview.doctor_none")}</div>
       ) : (
         <>
           {[...g.problem, ...g.ok, ...g.info].map((it, i) => (
@@ -205,16 +205,16 @@ function Doctor() {
                 <Dot tone={it.level === "problem" ? "red" : it.level === "ok" ? "green" : "gray"} />
               </span>
               <div className="min-w-0 flex-1">
-                <div className={cx("text-[13px]", it.level === "problem" ? "font-medium text-ink" : "text-ink")}>{it.item}</div>
+                <div className={cx("text-meta", it.level === "problem" ? "font-medium text-ink" : "text-ink")}>{it.item}</div>
                 {/* A detail's later lines are the item's list (addresses, devices, firewall rules): one per line. */}
-                <div className="mt-0.5 text-[12px] leading-relaxed break-words whitespace-pre-line text-ink-2">{it.detail}</div>
+                <div className="mt-0.5 text-label leading-relaxed break-words whitespace-pre-line text-ink-2">{it.detail}</div>
               </div>
             </div>
           ))}
           {report!.next.length > 0 && (
             <div className="bg-inset px-4 py-3">
-              <div className="mb-1.5 text-[12px] font-medium text-ink-2">{t("admin-pages-overview.next_steps")}</div>
-              <ol className="list-decimal space-y-1 pl-4 text-[12px] leading-relaxed text-ink-2 marker:text-ink-3">
+              <div className="mb-1.5 text-label font-medium text-ink-2">{t("admin-pages-overview.next_steps")}</div>
+              <ol className="list-decimal space-y-1 pl-4 text-label leading-relaxed text-ink-2 marker:text-ink-3">
                 {report!.next.map((s, i) => (
                   <li key={i} className="break-words">
                     {s}

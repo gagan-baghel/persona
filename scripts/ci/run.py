@@ -30,6 +30,14 @@ def resolve(command):
         return ["python3" if command[0] in {"ci_python", "python3"} else "node", str(script), *command[2:]]
     if not WINDOWS:
         return command
+    if command and command[0] == "bash":
+        # shutil.which finds WSL's System32\bash.exe when PATH lists System32 first, as it does outside Git Bash
+        # (#32453). Imported here only: test_ci.py runs a copy of this file without the rest of scripts/.
+        scripts = str(Path(__file__).resolve().parents[1])
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import host_bash
+        return [host_bash.bash(), *command[1:]]
     found = shutil.which(command[0])
     return [found, *command[1:]] if found else command
 

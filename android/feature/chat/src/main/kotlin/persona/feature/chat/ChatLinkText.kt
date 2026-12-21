@@ -13,6 +13,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import persona.core.designsystem.*
 import androidx.compose.ui.text.style.TextDecoration
+import persona.core.contracts.Interaction
+import persona.core.domain.answer.hasEditableText
+import persona.core.domain.answer.hasSenderOptions
 
 @Composable
 internal fun chatLinkAnnotations(text: String): AnnotatedString {
@@ -35,6 +38,47 @@ fun ChatLinkText(text: String, modifier: Modifier = Modifier, style: TextStyle =
 }
 
 /**
+ * True when an interaction confirms or sends outward content or secrets so bare web addresses must be shown verbatim
+ * rather than shortened (aligned with Web `outward` -> `cardLinkWords(..., { whole: true })`).
+ */
+internal val Interaction.showsWholeCardLinks: Boolean
+    get() = hasEditableText || hasSenderOptions || lintReport != null || ownerProposal == true || isSecretRun || isSecretHandoff
+
+/**
+ * Waiting-card prose text with clickable bare `http://` / `https://` web addresses, inline backtick code protection,
+ * optional whole-URL display, and long-press link menu support when [LocalChatLinkMenu] is active.
+ */
+@Composable
+internal fun CardLinkText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = PersonaTheme.type.body.copy(color = PersonaTheme.palette.ink),
+    whole: Boolean = false,
+    inverse: Boolean = false,
+    inlineCodeStyle: Boolean = false,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    softWrap: Boolean = true,
+) {
+    val annotated = cardLinkAnnotatedString(
+        text = text,
+        whole = whole,
+        inverse = inverse,
+        inlineCodeStyle = inlineCodeStyle,
+    )
+    val layout = remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        text = annotated,
+        modifier = modifier.chatLinkLongPress(annotated) { layout.value },
+        style = style,
+        maxLines = maxLines,
+        overflow = overflow,
+        softWrap = softWrap,
+        onTextLayout = { layout.value = it },
+    )
+}
+
+/**
  * A context the next message carries (a page's picked text). [compact] is one line, for when the link card leaves
  * the conversation four tenths of the screen: the whole card pushed the composer under the link card (2026-11-02).
  */
@@ -43,34 +87,49 @@ internal fun ChatContextCard(context: ChatLinkContext, compact: Boolean = false,
     if (context.isForward) { ForwardContextCard(context, compact, onRemove, lines); return }
     val uriHandler = LocalUriHandler.current
     val quote = context.kind == ChatLinkContext.QUOTE
-    val session = isSessionContextUrl(context.url)
-    // A quoted message ("Quote") and a session picked with @ say whom they quote (iOS `quoteHeading`); no title line under it.
+    val direction = context.isDirection
+    val session = !direction && isSessionContextUrl(context.url)
+    // A quoted message ("Quote"), direction or session picked with @ says whom it quotes (iOS `quoteHeading`); no title line under it.
     val label = when {
         // Words picked in a message ("Select", then Quote) say so, as iOS's `quoteHeading` does.
         quote && context.part == ChatLinkContext.PART_SELECTION -> stringResource(R.string.chat_quote_selection,
             if (context.title == ChatLinkContext.QUOTE_ME) stringResource(R.string.chat_exchange_me) else context.title)
         quote && context.title == ChatLinkContext.QUOTE_ME -> stringResource(R.string.chat_quote_yours)
         quote -> stringResource(R.string.chat_quote_from, context.title)
+        direction -> stringResource(R.string.chat_quote_direction, context.title)
         session -> stringResource(R.string.chat_quote_session, context.title)
+        context.isSkill -> stringResource(R.string.chat_mention_skills)
         context.kind == "edit" -> stringResource(R.string.chat_context_ai_edit)
         else -> stringResource(R.string.chat_context_linked)
     }
     val title = context.title.ifBlank { context.url.ifBlank { stringResource(R.string.chat_context_web_selection) } }
-    if (compact) JCard(Modifier.fillMaxWidth(), padding = Tokens.Space.xs) {
+    val body = if (session || direction) context.text.lines().drop(1).joinToString(" ").trim() else context.text
+    val cardModifier = Modifier.fillMaxWidth().let { base ->
+        val id = context.directionId
+        if (id != null) base.testTag("direction-context-card-$id") else base
+    }
+    if (compact) JCard(cardModifier, padding = Tokens.Space.xs) {
         Row(Modifier.padding(start = Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.chat_label_value, label, context.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: title), Modifier.weight(1f),
+            val compactText = if (direction) {
+                if (body.isNotEmpty()) stringResource(R.string.chat_label_value, label, body) else label
+            } else {
+                stringResource(R.string.chat_label_value, label, context.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: title)
+            }
+            Text(compactText, Modifier.weight(1f),
                 style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (onRemove != null) JTextButton(stringResource(R.string.chat_context_remove), onRemove)
         }
-    } else JCard(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(Tokens.Space.s)) {
+    } else JCard(cardModifier, padding = Tokens.Space.s) {
+        Row(Modifier.padding(start = Tokens.Space.xs), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                if (quote || session) Text(label, style = PersonaTheme.type.callout, color = PersonaTheme.palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (quote || direction || session) Text(label, style = PersonaTheme.type.callout, color = PersonaTheme.palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 else {
                     Text(label, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink2)
                     Text(title, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(if (session) context.text.lines().drop(1).joinToString(" ") else context.text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                if (body.isNotEmpty()) {
+                    Text(body, maxLines = lines, overflow = TextOverflow.Ellipsis, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                }
                 if (ChatLinks.webUrl(context.url) != null) JTextButton(stringResource(R.string.chat_context_view_source), { uriHandler.openUri(context.url) })
             }
             if (onRemove != null) JTextButton(stringResource(R.string.chat_context_remove), onRemove)

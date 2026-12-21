@@ -35,5 +35,24 @@
     <string name="settings_feishu_bot_secret_filled">入力済み。「確認して保存」をタップ</string>
     <string name="settings_feishu_bot_unpairs">別の App ID に変えると今のペアリングは解除されます。保存後にボットのチャネルページで再ペアリングしてください。</string>
     <string name="settings_feishu_bot_step_sync_permissions">ナレッジ同期には、次のユーザー権限も許可します：offline_access, search:message, space:document:retrieve, drive:file:download, drive:drive.metadata:readonly, docx:document:readonly, docs:document.content:read, sheets:spreadsheet:read, base:table:read, base:record:retrieve, wiki:node:read, wiki:node:retrieve, wiki:space:retrieve, minutes:minutes.basic:read, minutes:minutes.transcript:export, search:docs:read, minutes:minutes.search:read, im:chat:read, im:chat.members:read, im:message:readonly, im:message.group_msg:get_as_user, im:message.p2p_msg:get_as_user, contact:user.base:readonly, contact:contact.base:readonly。権限を公開し、必要な管理者承認を得た後、不足する権限を追加するため再認可してください。送信者名の補完は認可後に自動で再試行されます。</string>
+    <string name="settings_feishu_bot_token_source">トークンの取得元</string>
+    <string name="settings_feishu_bot_token_source_extension">拡張機能から</string>
+    <string name="settings_feishu_bot_token_source_no_provider">App Secret の代わりに拡張機能からこのアプリのトークンを取得するには、先に Lark のトークンを提供する拡張機能をインストールしてください。</string>
+    <string name="settings_feishu_bot_token_provider">拡張機能</string>
+    <string name="settings_feishu_bot_token_status">前回の確認</string>
+    <string name="settings_feishu_bot_token_status_ok">%1$s成功</string>
+    <string name="settings_feishu_bot_token_status_failed">%1$s失敗</string>
+    <string name="settings_feishu_bot_token_status_none">まだ確認していません</string>
+    <string name="settings_feishu_bot_token_test_switch">テストして切り替え</string>
+    <string name="settings_feishu_bot_token_test_again">もう一度テスト</string>
+    <string name="settings_feishu_bot_token_test_failed_with">拡張機能からトークンを取得できませんでした：%1$s</string>
+    <string name="settings_feishu_bot_token_test_ok">拡張機能は引き続き使えます</string>
+    <string name="settings_feishu_bot_token_switched">トークンは %1$s から取得するようになりました</string>
+    <string name="settings_feishu_bot_token_extension_note">Persona は拡張機能にトークンを一度要求し、それでボットを確認します。両方うまくいったときだけ切り替え、保存済みの App Secret を削除します。</string>
+    <string name="settings_feishu_bot_token_config_secret_ignored">Persona サーバーの設定にこのアプリの App Secret が残っています。拡張機能からトークンを取得している間は使われないので、削除してかまいません。</string>
+    <string name="settings_feishu_bot_token_back_to_secret">App Secret を入力すると元に戻せます。以後、拡張機能にトークンは要求しません。</string>
+    <string name="settings_feishu_bot_token_extension_secret_note">トークンは拡張機能から取得するため、Persona サーバーに App Secret は保存されません。</string>
+    <string name="settings_feishu_bot_token_app_locked">拡張機能からトークンを取得している間は、App ID とプラットフォームは変更できません。別のアプリを使うには、先にその App Secret に戻してください。</string>
+    <string name="settings_feishu_bot_token_switch_unpairs">ボットが今使っているアプリとは別のアプリです。切り替えるとボットはそのアプリに移り、現在のペアリングは解除されます。</string>
     <string name="settings_mail_module_off">ハブのマシンでメールがオフのため、ここでアカウントの追加や変更はできません。受信トレイにあるメールはそのまま残ります。</string>
 </resources>

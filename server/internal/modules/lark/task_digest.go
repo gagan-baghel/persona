@@ -587,7 +587,7 @@ func (d taskDigestDriver) digestLog(format string, args ...any) {
 func (d taskDigestDriver) renderFirst(ctx context.Context, _ string, e taskDigestEntry) (*botcard.Card, string) {
 	s := d.core()
 	lang := s.botLang(ctx)
-	cards := answerCards(lang, s.linkNamer(ctx), e.text, false, nil, "")
+	cards := answerCards(ctx, lang, s.linkNamer(ctx), e.text, false, nil, "", nil, nil)
 	if len(cards) == 0 {
 		return taskDigestCard(lang, s, ctx, []taskDigestEntry{e}, 1)
 	}

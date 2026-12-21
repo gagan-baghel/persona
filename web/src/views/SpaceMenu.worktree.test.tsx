@@ -9,7 +9,8 @@ import type { MenuItem } from "../ui/menu-model";
 import { initI18n } from "../i18n";
 
 const fake = vi.hoisted(() => ({
-  state: {} as ReturnType<typeof import("../lib/store").getState>,
+  // lib/outbox.ts reads the outbox when the credential changes (#32670), which can happen before a test sets the state
+  state: { outbox: {} } as unknown as ReturnType<typeof import("../lib/store").getState>,
   initial: {} as ReturnType<typeof import("../lib/store").getState>,
   catalog: {} as WorkspaceCatalogSnapshot,
   items: [] as MenuItem[], node: undefined as { workspaceId?: string } | undefined, openChild: vi.fn(), refreshCatalog: vi.fn(),
@@ -20,7 +21,10 @@ vi.mock("../lib/store", async (original) => {
   return { ...real, getState: () => fake.state, useStore: <T,>(select: (state: typeof fake.state) => T) => select(fake.state) };
 });
 vi.mock("../lib/workspace-catalog", async (original) => ({
-  ...await original<typeof import("../lib/workspace-catalog")>(), useWorkspaceCatalog: () => fake.catalog, refreshWorkspaceCatalog: fake.refreshCatalog,
+  ...await original<typeof import("../lib/workspace-catalog")>(), useWorkspaceCatalog: () => fake.catalog,
+}));
+vi.mock("../lib/workspace-catalog-more", async (original) => ({
+  ...await original<typeof import("../lib/workspace-catalog-more")>(), refreshWorkspaceCatalog: fake.refreshCatalog,
 }));
 vi.mock("../lib/worktree-creation", () => ({ openChildWorktree: fake.openChild }));
 vi.mock("./NodeMenu", () => ({ NodeMenu: ({ before, node }: { before: MenuItem[]; node: { workspaceId?: string } }) => { fake.items = before; fake.node = node; return null; } }));

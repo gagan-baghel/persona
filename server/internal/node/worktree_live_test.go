@@ -1,4 +1,4 @@
-//go:build herdrlive
+//go:build herdrlive && (!node_shard || node_extgate)
 
 package node
 
@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Against a real herdr: a throwaway repository in a temp directory, a throwaway herdr workspace in it, and a worktree
@@ -37,12 +38,12 @@ func TestLiveWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a local file the repository's .worktreeinclude names (#20492)
-	for name, body := range map[string]string{".gitignore": ".env\n", worktreeIncludeFile: ".env\n"} {
+	for name, body := range map[string]string{".gitignore": ".env\n", localws.WorktreeIncludeFile: ".env\n"} {
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	runPullGit(t, repo, "add", "app.txt", ".gitignore", worktreeIncludeFile)
+	runPullGit(t, repo, "add", "app.txt", ".gitignore", localws.WorktreeIncludeFile)
 	runPullGit(t, repo, "commit", "-m", "first")
 	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("TOKEN=1\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -159,7 +160,7 @@ func TestLiveHerdrWorkspaceActions(t *testing.T) {
 		t.Fatalf("native checkout removal: %v %v", res, err)
 	}
 	childID = ""
-	if _, err := os.Stat(path); !os.IsNotExist(err) || !branchExists(ctx, repo, "persona-check/actions") {
+	if _, err := os.Stat(path); !os.IsNotExist(err) || !localws.BranchExists(ctx, repo, "persona-check/actions") {
 		t.Fatalf("checkout/branch after native removal: %v", err)
 	}
 	token = herdrDeletionPreview(t, w, baseID, true)

@@ -3,13 +3,13 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/sdk/go/ext"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -282,7 +282,7 @@ func (h *hubLink) run(ctx context.Context, backoff []time.Duration) {
 func (h *hubLink) session(ctx context.Context) (connected bool, err error) {
 	u := "ws" + strings.TrimPrefix(h.hub.url, "http") + "/api/v1/ws"
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + h.hub.token}}})
+	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: ext.HubHeaders(h.hub.token)})
 	cancel()
 	if err != nil {
 		return false, err

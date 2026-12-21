@@ -4,6 +4,13 @@
 export const EXTENSION_CLIENT_HEADER = "browser-extension/1";
 export const REQUEST_TIMEOUT_MS = 15_000;
 
+function upgradeMessageKey(status, code) {
+  if (status !== 409) return "";
+  if (code === "app_too_old") return "errorUpdateExtension";
+  if (code === "hub_too_old") return "errorUpdateServer";
+  return "";
+}
+
 export class HubRequestError extends Error {
   constructor(message, { status = 0, code = "", state = "", needsAuth = false, preserveOpId = false } = {}) {
     super(message);
@@ -12,7 +19,8 @@ export class HubRequestError extends Error {
     this.code = code;
     this.state = state;
     this.needsAuth = needsAuth;
-    this.preserveOpId = preserveOpId;
+    this.upgradeMessageKey = upgradeMessageKey(status, code);
+    this.preserveOpId = !this.upgradeMessageKey && preserveOpId;
   }
 }
 
@@ -154,10 +162,7 @@ export async function revokeDeviceCredential(hubUrl, token, deviceId, { fetchFn 
   try {
     await fetchJson(`${base}/api/v1/auth/tokens/${encodeURIComponent(deviceId)}`, {
       method: "DELETE",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "X-Persona-Client": EXTENSION_CLIENT_HEADER,
-      },
+      headers: deviceHeaders(token),
       fetchFn,
       timeoutMs,
     });
@@ -166,6 +171,7 @@ export async function revokeDeviceCredential(hubUrl, token, deviceId, { fetchFn 
     if (err instanceof HubRequestError && (err.status === 401 || err.status === 404)) {
       return { ok: true };
     }
+    if (err.upgradeMessageKey) return { ok: false, upgradeMessageKey: err.upgradeMessageKey };
     return { ok: false, error: err?.message || "Revoke failed" };
   }
 }
@@ -193,10 +199,19 @@ export function resolveOpId(clientMsgId, randomUuidFn = () => globalThis.crypto.
   return randomUuidFn();
 }
 
+function deviceHeaders(token) {
+  return {
+    Authorization: `Bearer ${token}`,
+    "X-Persona-Client": EXTENSION_CLIENT_HEADER,
+    "X-Persona-Client-Protocol": "2",
+    "X-Persona-Min-Hub-Protocol": "1",
+  };
+}
+
 function deliveryAuth(hubUrl, token) {
   const base = normalizeHubUrl(hubUrl);
   if (!base || !token) throw new HubRequestError("Not signed in", { status: 401, needsAuth: true });
-  return { base, headers: { Authorization: `Bearer ${token}`, "X-Persona-Client": EXTENSION_CLIENT_HEADER } };
+  return { base, headers: deviceHeaders(token) };
 }
 
 function isRouteId(id) {
@@ -211,7 +226,10 @@ export async function listAnnotationDestinations({ hubUrl, token, fetchFn = fetc
   const { base, headers } = deliveryAuth(hubUrl, token);
   const options = { headers, fetchFn, timeoutMs };
   // Read display metadata opportunistically so older hubs can still list destinations.
-  const optional = (path) => fetchJson(base + path, options).catch(() => ({}));
+  const optional = (path) => fetchJson(base + path, options).catch((err) => {
+    if (err.upgradeMessageKey) throw err;
+    return {};
+  });
   const [info, sessions, pins, machines] = await Promise.all([
     fetchJson(`${base}/api/v1/assistant`, options),
     fetchJson(`${base}/api/v1/sessions`, options),

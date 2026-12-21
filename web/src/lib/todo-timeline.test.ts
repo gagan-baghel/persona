@@ -1,4 +1,5 @@
 import { ApiError } from "./api";
+import { MANAGER_HEADER } from "./manager-choice";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMock = vi.hoisted(() => vi.fn());
@@ -21,14 +22,71 @@ describe("fetchTodoTimeline", () => {
     const signal = new AbortController().signal;
 
     await expect(fetchTodoTimeline("todo/a b", signal)).resolves.toEqual({ rounds });
-    expect(apiMock).toHaveBeenCalledWith("/todos/todo%2Fa%20b/timeline", {
+    // W2-S3 (#34925): the canonical rounds page is /tasks/{id}/rounds; no manager header when none is known.
+    expect(apiMock).toHaveBeenCalledWith("/tasks/todo%2Fa%20b/rounds", {
       query: { limit: "100" },
       signal,
     });
+    // The reader must never call the colliding /tasks/{id}/timeline event stream.
+    expect(apiMock.mock.calls.map(([path]) => path)).not.toContain("/tasks/todo%2Fa%20b/timeline");
+  });
+
+  it("stamps the explicit manager owner header on the rounds request", async () => {
+    apiMock.mockResolvedValueOnce({ rounds: [] });
+    await fetchTodoTimeline("todo-1", undefined, { manager: "team-mgr" });
+    expect(apiMock).toHaveBeenCalledWith("/tasks/todo-1/rounds", expect.objectContaining({
+      headers: { [MANAGER_HEADER]: "team-mgr" },
+    }));
+  });
+
+  it("never reads rounds from /tasks/{id}/timeline even when that events route answers 200 {events}", async () => {
+    // Anti-collision regression (#34745): Core /tasks/{id}/timeline is the lifecycle event stream and answers 200
+    // with {id, manager, events}; a rounds reader pointed there silently normalizes to an empty list.
+    const rounds = [{ id: "r1", kind: "start", at: "2026-12-01T08:00:00Z", entries: [] }];
+    apiMock.mockImplementation((path: unknown) => {
+      if (path === "/tasks/t1/timeline") {
+        return Promise.resolve({ id: "t1", manager: "team-mgr", events: [{ kind: "created", at: "2026-12-01T08:00:00Z" }] });
+      }
+      return Promise.resolve({ rounds });
+    });
+
+    await expect(fetchTodoTimeline("t1")).resolves.toEqual({ rounds });
+    expect(apiMock.mock.calls.map(([path]) => path)).toEqual(["/tasks/t1/rounds"]);
+  });
+
+  it.each<[string, ApiError]>([
+    ["non-JSON ServeMux 404", new ApiError(404, "Not Found", {}, false)],
+    ["hub standard-text JSON 404", new ApiError(404, "Not Found", { code: "not_found", error: "Not Found" })],
+    ["the tasks_contracts_unavailable gate", new ApiError(409, "tasks contracts unavailable", { code: "tasks_contracts_unavailable" })],
+  ])("falls back to /todos/{id}/timeline after a pre-handler absence: %s", async (_label, absent) => {
+    const rounds = [{ id: "r1", kind: "start", at: "2026-12-01T08:00:00Z", entries: [] }];
+    apiMock.mockRejectedValueOnce(absent).mockResolvedValueOnce({ rounds });
+
+    await expect(fetchTodoTimeline("t1")).resolves.toEqual({ rounds });
+    expect(apiMock).toHaveBeenNthCalledWith(1, "/tasks/t1/rounds", expect.objectContaining({ query: { limit: "100" } }));
+    expect(apiMock).toHaveBeenNthCalledWith(2, "/todos/t1/timeline", expect.objectContaining({ query: { limit: "100" } }));
+  });
+
+  it("does not replay the legacy route after a genuine handler 404 on /tasks/{id}/rounds", async () => {
+    const handler404 = new ApiError(404, "This to-do no longer exists", {
+      code: "task_not_found",
+      error: "This to-do no longer exists",
+    });
+    apiMock.mockRejectedValueOnce(handler404);
+
+    // fetchTodoTimeline maps a 404 to null (the UI hides the section), but apiTaskTwin must not fire a second request.
+    await expect(fetchTodoTimeline("t1")).resolves.toBeNull();
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(apiMock.mock.calls.map(([path]) => path)).toEqual(["/tasks/t1/rounds"]);
   });
 
   it.each([404, 501])("returns null without throwing for an older hub's %d", async (status) => {
-    apiMock.mockRejectedValueOnce(new ApiError(status, "not supported", {}));
+    // A JSON 404 with an empty body is treated as pre-handler absence, so the helper also tries /todos; the timeline
+    // maps either prefix's 404/501 to null. A JSON 501 is a matched-route refusal and is not replayed by the helper.
+    const errors = status === 404
+      ? [new ApiError(status, "not supported", {}), new ApiError(status, "not supported", {})]
+      : [new ApiError(status, "not supported", {})];
+    for (const error of errors) apiMock.mockRejectedValueOnce(error);
     await expect(fetchTodoTimeline("todo-1")).resolves.toBeNull();
   });
 

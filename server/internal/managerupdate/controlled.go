@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,18 +23,15 @@ import (
 
 const controlledStartupWait = 5 * time.Minute
 
+var errManagerBridge = errors.New("install the bridge release for the Manager and its launcher before upgrading across multiple generations")
+
 var standaloneRegistry = upgrade.HubMigrationRegistry
 var standaloneCompatibility = db.CurrentCompatibility
 var standalonePublishedPolicy = upgrade.PublishedHubPolicy
 
 // ManagerCutoverGeneration reads the Manager track from the authenticated package manifest.
 func ManagerCutoverGeneration(declaration json.RawMessage) (int64, error) {
-	if len(declaration) == 0 {
-		return 0, nil
-	}
-	policy, err := upgrade.ParseHubPolicy(declaration)
-	_, from := policy.MigrationGenerations()
-	return from, err
+	return upgrade.ManagerPredecessor(declaration, nil)
 }
 
 func managerInstallState(dir string) upgrade.InstallState {
@@ -64,7 +62,7 @@ func selectManagerCutover(ctx context.Context, dir string, from int64, activeDat
 	if err != nil {
 		return plan, target, err
 	}
-	database, err := db.Attach(ctx, target.URL, db.ManagerSet)
+	database, err := db.AttachReadOnly(ctx, target.URL, db.ManagerSet)
 	if err != nil {
 		return plan, target, err
 	}
@@ -79,11 +77,22 @@ func selectManagerCutover(ctx context.Context, dir string, from int64, activeDat
 	if err != nil {
 		return plan, target, err
 	}
-	if err := plan.Select(ctx, database, ledger, db.ManagerMigrationTrack(), from); err != nil || plan.Empty() {
+	track := db.ManagerMigrationTrack()
+	// The guardian and the package probe run the candidate's compiled catalog.
+	// A serving worker (activeDatabase set) only knows its own release.
+	if activeDatabase == "" {
+		if _, err := standaloneRegistry().ResolveMigrationRange(standaloneCompatibility(track), from, ledger); err != nil {
+			return plan, target, err
+		}
+	}
+	if err := plan.Select(ctx, database, ledger, track, from); err != nil || plan.Empty() {
 		return plan, target, err
 	}
-	if shared, err := database.HasHubTables(ctx); err != nil || shared {
-		return plan, target, errors.Join(errors.New("controlled Manager upgrades require a separate database"), err)
+	if activeDatabase != "" && !plan.IncludesDatabase(track, activeDatabase) {
+		return plan, target, errors.New("Manager database changed during selection")
+	}
+	if err := db.RequirePrivateManagerDatabase(ctx, database); err != nil {
+		return plan, target, err
 	}
 	return plan, target, nil
 }
@@ -110,6 +119,40 @@ func preflightManagerCutover(ctx context.Context, dir string, from int64, active
 		return plan, errors.New("insufficient space or permissions for the controlled Manager backup")
 	}
 	return plan, backup.CheckControlledSubscriptions(ctx, target)
+}
+
+// checkManagerChain runs in the verified package before the serving worker
+// drains. Only the candidate knows its compiled catalog and final write window.
+func checkManagerChain(ctx context.Context, dir string, out io.Writer) error {
+	from, err := publishedManagerGeneration()
+	if err != nil {
+		return err
+	}
+	plan, _, err := selectManagerCutover(ctx, dir, from, "")
+	if err != nil {
+		return err
+	}
+	return plan.WriteManagerChainProof(out)
+}
+
+// The build string identifies the supervising process. Only a range-aware
+// launcher passes it to workers. No build number implies a capability.
+const chainLauncherEnv = "PERSONA_MANAGER_CHAIN_LAUNCHER"
+
+func launcherIdentity(build update.Build) string {
+	return fmt.Sprintf("%s/%d/%s", build.Version, build.Number, build.Commit)
+}
+
+func requireChainLauncher(dir string) error {
+	var state developmentState
+	found, err := update.Load(developmentStatePath(dir), &state)
+	if err != nil {
+		return err
+	}
+	if !found || state.Launcher == "" || state.Launcher != os.Getenv(chainLauncherEnv) {
+		return errors.Join(errManagerBridge, errors.New("running launcher does not match the saved Manager launcher"))
+	}
+	return nil
 }
 
 // PreflightStandalone checks backup prerequisites and the shared retry deadline before the Manager stops.
@@ -141,8 +184,23 @@ func (i *DevelopmentImage) preflightStandalone(ctx context.Context, dir string, 
 	if runtime.GOOS == "linux" {
 		exe = "/proc/self/exe" // the program running now, even if the launcher changed on disk
 	}
-	if _, err := preflightManagerCutover(ctx, dir, i.FromGeneration, identity, exe); err != nil {
+	plan, err := preflightManagerCutover(ctx, dir, i.FromGeneration, identity, exe)
+	if err != nil {
 		return err
+	}
+	if plan.ManagerChain() {
+		if os.Getenv(workerEnv) != "" {
+			if err := requireChainLauncher(dir); err != nil {
+				return err
+			}
+		}
+		if err := i.check(dir); err != nil {
+			return err
+		}
+		if err := plan.VerifyManagerChain(ctx, i.binary(dir), dir); err != nil {
+			return errors.Join(errManagerBridge, err)
+		}
+		i.CheckedChain = true
 	}
 	i.ActiveDatabase = identity
 	return nil
@@ -191,6 +249,15 @@ func AdmitManagerStartup(ctx context.Context, dir string, build update.Build, ur
 	if status.Phase() != upgrade.Quiesced() || !executableMatchesManager(build, status.Intent()) {
 		return false, state.ManagerRecoveryError()
 	}
+	plan := status.Intent().Cutover()
+	if err := checkManagerHandoff(plan); err != nil {
+		return false, err
+	}
+	if plan.ManagerChain() && privateManagerCandidate(dir, status.Intent()) {
+		if err := requireChainLauncher(dir); err != nil {
+			return false, err
+		}
+	}
 	from, to := status.Intent().ManagerVersions()
 	archive, err := backup.NewManagerControlledBackup(dir, from, to, developmentStatePath(dir), i18n.Terminal())
 	if err != nil {
@@ -217,10 +284,25 @@ func AdmitManagerStartup(ctx context.Context, dir string, build update.Build, ur
 	// package. Its supervisor can still stop it and claim rollback before it acquires may_commit.
 	ctx, cancel := context.WithTimeout(ctx, controlledStartupWait-upgrade.CutoverStartupReserve)
 	defer cancel()
-	if err := state.ExecuteCutover(ctx, status.AttemptID(), standaloneRegistry(), standaloneCompatibility, []backup.Target{database}, archive, programs, nil, nil, nil); err != nil {
+	if err := state.ExecuteCutover(ctx, status.AttemptID(), plan.BindManagerTarget(standaloneRegistry()), standalonePublishedPolicy, standaloneCompatibility, []backup.Target{database}, archive, programs, nil, nil, nil); err != nil {
 		return false, fmt.Errorf("standalone Manager cutover: %w", err)
 	}
 	return true, nil
+}
+
+func publishedManagerGeneration() (int64, error) {
+	return upgrade.ManagerPredecessor(standalonePublishedPolicy())
+}
+
+func checkManagerHandoff(plan upgrade.CutoverPlan) error {
+	from, err := publishedManagerGeneration()
+	if err != nil {
+		return err
+	}
+	if err := plan.CheckManagerHandoff(from); err != nil {
+		return errors.Join(errManagerBridge, err)
+	}
+	return nil
 }
 
 func blockManagerRollback(state upgrade.InstallState, id upgrade.AttemptID, cause error) error {
@@ -261,6 +343,17 @@ func prepareDevelopmentCutover(ctx context.Context, dir string, launcher update.
 	}
 	if err := candidate.check(dir); err != nil {
 		return cutover, err
+	}
+	if plan.ManagerChain() {
+		if !candidate.CheckedChain || s.Launcher != launcherIdentity(launcher) {
+			return cutover, errManagerBridge
+		}
+		// The first trial from an installed service has no saved worker yet.
+		if s.Current == nil {
+			if err := writeJSON(developmentStatePath(dir), s); err != nil {
+				return cutover, err
+			}
+		}
 	}
 	from := launcher.Version
 	var previous update.Swapped

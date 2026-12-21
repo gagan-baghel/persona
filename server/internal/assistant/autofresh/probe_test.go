@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -27,9 +27,9 @@ func (s *probeStore) ConversationHistory(context.Context, string, string) (*db.C
 	return s.history, nil
 }
 
-func (s *probeStore) ConversationItems(_ context.Context, _, _, _ string, _, _, limit int, _ bool) ([]conversationlog.Item, error) {
+func (s *probeStore) ConversationItems(_ context.Context, _, _, _ string, _, _, limit int, _ bool) ([]logwire.Item, error) {
 	s.limits = append(s.limits, limit)
-	rows := make([]conversationlog.Item, 3)
+	rows := make([]logwire.Item, 3)
 	for i := range rows {
 		rows[i].Item.Compact = &proto.Compact{Trigger: "auto"}
 	}
@@ -52,7 +52,7 @@ func TestProbeMetricsReadsHistoryPastOnePage(t *testing.T) {
 			base := platformtest.NewBase(t)
 			store := &probeStore{MemStore: base.MemStore(), history: &db.ConversationHistory{History: "h1", TailSeq: &tt.tail, Revision: 5}}
 			base.SetStore(store)
-			component := New(fakeHost{FakeBase: base})
+			component := New(&fakeHost{FakeBase: base})
 			seg := segmentrotate.NewActiveSegment(segmentrotate.NewRef("server", "physical"), 5, time.Now()).WithTaskBoundaryOnly(tt.boundaryOnly)
 			compactions, items, ok := component.ProbeMetrics(t.Context(), seg, policy)
 			if !ok || items != tt.tail || len(store.limits) != tt.wantReads || compactions != 3*tt.wantReads {
@@ -105,8 +105,8 @@ func TestLiveProbeCountsPastThePageLimit(t *testing.T) {
 		{"older unpositioned items", durablehistory.Page{Items: []proto.Item{{}, {}}}, 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			host := probeHost{fakeHost: fakeHost{FakeBase: platformtest.NewBase(t)}, history: logicalhistory.New(probeHistoryHost{t: t, page: tt.page})}
-			component := New(host)
+			host := probeHost{fakeHost: fakeHost{FakeBase: platformtest.NewBase(t)}, history: logicalhistory.New(probeHistoryHost{t: t, page: tt.page}, nil)}
+			component := New(&host)
 			seg := segmentrotate.NewActiveSegment(segmentrotate.NewRef("server", "physical"), 0, time.Now())
 			policy := (segmentrotate.Config{}).Resolve()
 			if _, items, ok := component.ProbeMetrics(t.Context(), seg, policy); !ok || items != tt.items {

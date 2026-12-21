@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -35,6 +37,7 @@ func TestAssistantRunnerHostingAndResume(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	f.n.dir = dir
+	writeNodeClaudeSettings(t, f.n.dir, f.n.bin)
 	writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\necho 'fixture runner stderr error' >&2\n"+fakeCLI, 0700)
 	id := newUUID()
 	p, err := f.n.spawnClaude(id, t.TempDir(), "claude", false, false, cliExec())
@@ -245,12 +248,8 @@ func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 	for _, left := range []string{"running", "names"} {
 		t.Run(left, func(t *testing.T) {
 			f := cliTestBash(t)
-			dir, err := os.MkdirTemp("/tmp", "nrr-") // its runners' unix socket paths stay short (macOS)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { os.RemoveAll(dir) })
-			f.n.dir = dir
+			f.n.dir = shortTempDir(t) // its runners' unix socket paths stay short (macOS)
+			writeNodeClaudeSettings(t, f.n.dir, f.n.bin)
 			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+fakeCLI, 0700)
 			id := newUUID()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -258,6 +257,7 @@ func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 			cwd := t.TempDir()
 			var p *assistantProc
 			if left == "running" {
+				var err error
 				if p, err = f.n.spawnClaude(id, cwd, "claude", false, false, cliExec()); err != nil {
 					t.Fatal(err)
 				}
@@ -267,10 +267,15 @@ func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 				if _, err := f.n.prepareRunnerProcess(ctx, id, id, runnerproto.Resources{}, false); err == nil {
 					t.Fatal("a second launch reclaimed a runner this process owns")
 				}
-				// The node process that launched it is gone: nothing of this process owns the runner any more.
-				runnerSlots.release(p.runner)
+				// The node process that launched it is gone, with its control connection, gate listener and launch slot (its
+				// reader closes the listener, then frees the slot). Nothing adopts the runner.
+				if _, ok := p.runner.handOff(runnerHandoverWithin); !ok {
+					t.Fatal("the runner was not handed off")
+				}
+				cliWait(t, "the earlier node to let the runner go", func() bool { return runnerSlots.owner(id) == nil })
+				liveAssistants.Delete(p)
 			} else {
-				leaveOwnerlessRunnerNames(t, dir, id)
+				leaveOwnerlessRunnerNames(t, f.n.dir, id)
 			}
 			next, err := f.n.spawnClaude(id, cwd, "claude", left == "running", false, cliExec())
 			if err != nil {
@@ -283,11 +288,10 @@ func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 				if !strings.Contains(f.file("cli-argv"), "--resume "+id) {
 					t.Fatal("replacement did not resume")
 				}
-				select {
-				case <-p.exited:
-				case <-ctx.Done():
-					t.Fatal("the earlier runner's conversation did not end")
-				}
+				m := p.runner.meta
+				cliWait(t, "the earlier runner and its CLI to end", func() bool {
+					return !(osproc.ProcIdentity{Start: m.StartTime}).StillIs(m.PID) && !(osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID)
+				})
 			}
 			next.stop()
 			select {

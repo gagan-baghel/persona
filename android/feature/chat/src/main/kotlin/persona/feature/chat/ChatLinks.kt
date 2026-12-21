@@ -208,6 +208,10 @@ data class ChatLinkContext(
     val route: String? = null,
 ) {
     val isForward: Boolean get() = kind == FORWARD
+    val isSkill: Boolean get() = kind == SKILL
+    val skillRef: String get() = extra["ref"].orEmpty()
+    val directionId: String? get() = extra["direction_id"]?.takeIf { kind == "context" && url.isNotEmpty() && it.isNotEmpty() }
+    val isDirection: Boolean get() = directionId != null
 
     fun xml(): String = "<persona-context kind=\"${if (kind in WRITTEN_KINDS) kind else "context"}\" title=\"${escape(title)}\" url=\"${escape(url)}\"" +
         (if (msg.isEmpty()) "" else " msg=\"${escape(msg)}\"") + (if (part.isEmpty()) "" else " part=\"${escape(part)}\"") +
@@ -241,8 +245,10 @@ data class ChatLinkContext(
         fun quote(text: String, from: String, msg: String, part: String = "") = ChatLinkContext(QUOTE, from, "", text.trim(), msg = msg, part = part)
         /** A message forwarded from another chat (#3901, iOS `ForwardMessage.kind`): a card at the top of the bubble. */
         const val FORWARD = "forward"
+        /** An explicit skill picked from `/` or `@` (Web `skill-mentions.ts`, server `assistantskills.References`). */
+        const val SKILL = "skill"
         /** The kinds written as they are; any other is written as `context`. */
-        private val WRITTEN_KINDS = setOf("edit", QUOTE, FORWARD)
+        private val WRITTEN_KINDS = setOf("edit", QUOTE, FORWARD, SKILL)
         /** The attributes with fields of their own; the rest go to [extra]. */
         private val OWN_ATTRIBUTES = setOf("kind", "title", "url", "msg", "part")
         /** The order [extra] is written in (iOS `ContextRef.extraOrder`): a forward's metadata, then any other attribute by name. */
@@ -283,7 +289,8 @@ data class ChatLinkContext(
 
         internal fun parse(text: String): Pair<List<ChatLinkContext>, String> {
             val (contexts, rest) = parseContexts(text)
-            return contexts.map { it.toChatLinkContext() } to rest
+            val mapped = contexts.map { it.toChatLinkContext() }
+            return mapped to stripInlineDirectionAnchors(rest, mapped.any { it.isDirection })
         }
 
         /** "AI edit": the selection and what to do with it, one message to the agent (iOS `LinkSheet`). */
@@ -343,12 +350,45 @@ private const val CONTEXTS_V2 = "contexts-v2"
 private const val CONTEXTS_V3 = "contexts-v3"
 private const val CONTEXTS_V4 = "contexts-v4"
 
+internal fun canonicalMentionUrl(url: String): String {
+    val delimiter = url.indexOf("://")
+    if (delimiter <= 0) return url
+    val scheme = url.substring(0, delimiter).lowercase()
+    return if (scheme in ProtocolCompatibility.appSchemes) "persona" + url.substring(delimiter) else url
+}
+
+/**
+ * Adds a mention reference to [contexts] without duplicating the same reference while keeping a direction
+ * reference independent from an ordinary Agent session reference pointing to the same conversation URL.
+ */
+internal fun withMention(contexts: List<ChatLinkContext>, ref: ChatLinkContext): List<ChatLinkContext> {
+    if (ref.isSkill) {
+        val skill = ref.skillRef
+        if (skill.isEmpty()) return contexts
+        return if (contexts.any { it.isSkill && it.skillRef == skill }) contexts else contexts + ref
+    }
+    val already = contexts.any { old ->
+        when {
+            ref.isDirection || old.isDirection ->
+                old.directionId == ref.directionId && canonicalMentionUrl(old.url) == canonicalMentionUrl(ref.url)
+            else ->
+                canonicalMentionUrl(old.url) == canonicalMentionUrl(ref.url)
+        }
+    }
+    return if (already) contexts else contexts + ref
+}
+
 /**
  * [contexts] with [quote] added (iOS `bindMenu`, `ContextRef.adding`): a message quoted already is not quoted twice. A message
  * goes over the box once as a whole and once for each part picked from it ([ChatLinkContext.part]; the same words not twice),
  * and once as a forward (a quote of it is another thing over the box).
  */
 internal fun withQuote(contexts: List<ChatLinkContext>, quote: ChatLinkContext): List<ChatLinkContext> {
+    if (quote.isSkill) {
+        val ref = quote.skillRef
+        if (ref.isEmpty()) return contexts
+        return if (contexts.any { it.isSkill && it.skillRef == ref }) contexts else contexts + quote
+    }
     if (quote.msg.isEmpty()) return contexts + quote
     val already = contexts.any {
         it.kind == quote.kind && it.msg == quote.msg && when (quote.kind) {

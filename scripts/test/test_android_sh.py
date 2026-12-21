@@ -12,6 +12,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 try:
     import fcntl
 except ImportError:  # Windows
@@ -61,7 +64,7 @@ class AndroidShGradleTests(unittest.TestCase):
         path.chmod(0o755)
 
     def run_script(self, **env):
-        bash = shutil.which("bash")
+        bash = host_bash.bash_path()
         self.assertIsNotNone(bash)
         return subprocess.run([bash, str(self.script), "test"], env={**self.env, **env}, capture_output=True,
                               text=True, timeout=60)

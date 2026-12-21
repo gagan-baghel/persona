@@ -128,11 +128,11 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
-        {/* ui-placement-ok: host-protected sidebar toggle */}
+        {/* host-protected sidebar toggle */}
         <IconButton icon="sidebar" label={t("assistant-history.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         {/* a page under the Agents list: back to it, as a request's page and the settings' pages go back to theirs; the
             list keeps its grouping and filter (stored in this browser) */}
-        {/* ui-placement-ok: host-protected back navigation to Agents directory */}
+        {/* host-protected back navigation to Agents directory */}
         <IconButton icon="chevronLeft" label={t("agents-archives.back")} onClick={() => navigate({ name: "agent-list" })} />
         <h1 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">
           {t("agents-archives.title")}
@@ -140,7 +140,7 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
         </h1>
         {supported && historyPlacements.showRefresh && (
           <span data-ui-placement={AGENTS_HISTORY_REFRESH} className="inline-flex shrink-0 items-center">
-            {/* ui-placement-ok: projected core/agents.history-refresh button */}
+            {/* projected core/agents.history-refresh button */}
             <IconButton icon="retry" label={t("agents-archives.refresh")} onClick={() => void load()} disabled={loading} />
           </span>
         )}
@@ -180,7 +180,7 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
               )}
               {error && (
                 <Empty icon="info" title={t("agents-archives.load_failed")} action={
-                  /* ui-placement-ok: host-protected retry for failed archives read */
+                  /* host-protected retry for failed archives read */
                   <Button tone="secondary" icon="retry" busy={loading} onClick={() => void load()}>{t("agents-archives.retry")}</Button>
                 }>
                   {error}
@@ -206,7 +206,7 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
               )}
               {visible.length < hits.length && (
                 <div className="mt-3 flex justify-center">
-                  {/* ui-placement-ok: host-protected show-more pagination */}
+                  {/* host-protected show-more pagination */}
                   <Button className="min-h-11" onClick={showMore}>{t("agents-archives.show_more")}</Button>
                 </div>
               )}
@@ -238,7 +238,7 @@ function ArchivedRow({ s, now, machine, busy, showRestore, onRestore }: { s: Ses
         </span>
       </a>
       {showRestore && (
-        /* ui-placement-ok: projected core/agents.history-restore action */
+        /* projected core/agents.history-restore action */
         <Button tone="secondary" icon="undo" busy={busy} data-ui-placement={AGENTS_HISTORY_RESTORE} onClick={onRestore} title={t("agents-archives.restore_label", { title })}>
           {t("agents-archives.restore")}
         </Button>

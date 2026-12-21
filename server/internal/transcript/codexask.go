@@ -19,15 +19,23 @@ import (
 //   - request_user_input (Plan mode): the turn waits on the TUI's overlay; the questions are the call's arguments
 //     (id, header, question, options with descriptions) and its function_call_output is the answer.
 //
-// Both close when the turn is aborted.
+// Both close when the turn is aborted. A normally completed turn closes only a synchronous question.
 
 // CodexAsk is a question call nobody has answered yet.
 type CodexAsk struct {
 	CallID string
 	// Async: request_user_input_async, answered by a reply message; else request_user_input's overlay.
-	Async     bool
-	Questions []CodexAskQuestion
-	At        time.Time
+	Async           bool
+	Questions       []CodexAskQuestion
+	At              time.Time
+	SyntheticAt     bool // the source omitted its timestamp; At identifies this occurrence only until the node restarts
+	RecordedAppTime bool // the desktop item supplied its own time, rather than inheriting a display time
+}
+
+// HasStableOccurrence reports whether the ask can be identified across node restarts.
+// A desktop projection may inherit a display time from a preceding item.
+func (a CodexAsk) HasStableOccurrence(desktopProjection bool) bool {
+	return !a.At.IsZero() && !a.SyntheticAt && (!desktopProjection || a.RecordedAppTime)
 }
 
 // CodexAskQuestion is one question of a call.
@@ -64,6 +72,7 @@ func (a *CodexAsks) StampOpen(callID string, at time.Time) {
 	for i := range a.open {
 		if a.open[i].CallID == callID && a.open[i].At.IsZero() {
 			a.open[i].At = at
+			a.open[i].SyntheticAt = true
 			return
 		}
 	}
@@ -149,7 +158,7 @@ func (a *CodexAsks) Feed(line []byte) {
 	p := l.Payload
 	switch {
 	case l.Type == "response_item" && p.Type == "function_call" && p.Name == "request_user_input":
-		a.add(p.CallID, false, []byte(p.Arguments), l.Timestamp)
+		a.add(p.CallID, false, []byte(p.Arguments), l.Timestamp, false)
 	// request_user_input_async's own function_call is not enough: a call Codex rejects (arguments it cannot parse, which
 	// the model then retries) is followed by an error, not by the async item that carries the questions.
 	case l.Type == "response_item" && (p.Type == "function_call_output" || p.Type == "custom_tool_call_output"):
@@ -159,6 +168,7 @@ func (a *CodexAsks) Feed(line []byte) {
 		a.working = true
 	case l.Type == "event_msg" && p.Type == "task_complete":
 		a.working = false
+		a.close(proto.CodexQuestionSuperseded, func(o CodexAsk) bool { return !o.Async })
 	case l.Type == "event_msg" && p.Type == "turn_aborted":
 		a.working = false
 		a.close(proto.CodexQuestionTurnAborted, func(CodexAsk) bool { return true })
@@ -174,11 +184,12 @@ func (a *CodexAsks) Feed(line []byte) {
 }
 
 type askItem struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	Delivery  string          `json:"delivery"`
-	Questions json.RawMessage `json:"questions"`
-	Content   []struct {
+	Type              string          `json:"type"`
+	ID                string          `json:"id"`
+	Delivery          string          `json:"delivery"`
+	Questions         json.RawMessage `json:"questions"`
+	TimestampRecorded bool            `json:"timestamp_recorded"` // the desktop history projection has a time from the item
+	Content           []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
@@ -188,7 +199,7 @@ func (a *CodexAsks) item(it *askItem, at time.Time) {
 	switch it.Type {
 	case "AgentMessage":
 		if it.Delivery == "async" && len(it.Questions) > 0 {
-			a.add(it.ID, true, []byte(`{"questions":`+string(it.Questions)+`}`), at)
+			a.add(it.ID, true, []byte(`{"questions":`+string(it.Questions)+`}`), at, it.TimestampRecorded)
 		}
 	case "UserMessage":
 		var text strings.Builder
@@ -201,7 +212,7 @@ func (a *CodexAsks) item(it *askItem, at time.Time) {
 
 // add opens a call from its arguments (either schema); a call seen before (the function_call and its async item
 // both carry it) is kept as first read.
-func (a *CodexAsks) add(callID string, async bool, args []byte, at time.Time) {
+func (a *CodexAsks) add(callID string, async bool, args []byte, at time.Time, recordedAppTime bool) {
 	if callID == "" {
 		return
 	}
@@ -222,7 +233,7 @@ func (a *CodexAsks) add(callID string, async bool, args []byte, at time.Time) {
 	if json.Unmarshal(args, &v) != nil || len(v.Questions) == 0 {
 		return
 	}
-	ask := CodexAsk{CallID: callID, Async: async, At: at}
+	ask := CodexAsk{CallID: callID, Async: async, At: at, RecordedAppTime: recordedAppTime}
 	for i, q := range v.Questions {
 		qq := CodexAskQuestion{Index: i, ID: q.ID, Header: q.Header, Question: strings.TrimSpace(q.Question)}
 		if qq.Question == "" {

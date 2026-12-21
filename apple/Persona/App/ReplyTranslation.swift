@@ -640,7 +640,7 @@ final class ReplyTranslationEntry {
 /// shown on one reply redraws only that reply.
 @MainActor @Observable
 final class ReplyTranslationRow {
-    /// The row's `RowMemo.key`.
+    /// The row's `RowMemo.renderKey`.
     let key: String
     fileprivate(set) var entry: ReplyTranslationEntry?
 
@@ -684,7 +684,7 @@ final class ReplyTranslations {
     /// The target of a reply's translation: the interface language, as the web's.
     static var target: String { LanguageStore.shared.launched }
 
-    /// Reply row `key`'s (`RowMemo.key`): what it shows.
+    /// Reply row `key`'s (`RowMemo.renderKey`): what it shows.
     func row(_ key: String) -> ReplyTranslationRow {
         if let r = rows[key] { return r }
         if rows.count >= Self.rowsKept {
@@ -732,13 +732,10 @@ final class ReplyTranslations {
         e.show()
     }
 
-    /// What Copy copies for a reply with this text: its translation while one shows, else the text.
-    func copied(text: String) -> String {
-        for r in rows.values {
-            guard let e = r.entry, e.text == text, e.visible else { continue }
-            return e.copied()
-        }
-        return text
+    /// Identical replies on other rows or hubs can have different translations showing.
+    func copied(row key: String, text: String) -> String {
+        guard let entry = rows[key]?.entry, entry.text == text, entry.visible else { return text }
+        return entry.copied()
     }
 
     #if DEBUG

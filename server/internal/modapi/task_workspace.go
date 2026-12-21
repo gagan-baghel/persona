@@ -69,7 +69,6 @@ var ErrWorkspaceTraceTaskNotFound = errors.New("task not found")
 
 // WorkspaceGovernancePort serves individual decisions and maintenance commands over the shared task ledger.
 type WorkspaceGovernancePort interface {
-	CheckTarget(http.ResponseWriter, *http.Request) bool
 	WriteError(http.ResponseWriter, error)
 
 	DecisionGroups(context.Context) (WorkspaceDecisionGroups, error)
@@ -84,7 +83,6 @@ type WorkspaceGovernancePort interface {
 
 // WorkspaceOrchestrationPort exposes commands over the shared task ledger and projections over saved task facts.
 type WorkspaceOrchestrationPort interface {
-	CheckTarget(http.ResponseWriter, *http.Request) bool
 	WriteError(http.ResponseWriter, error)
 
 	Hierarchy(context.Context, WorkspaceTaskID) (WorkspaceHierarchy, error)

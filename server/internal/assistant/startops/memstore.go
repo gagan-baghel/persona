@@ -7,13 +7,13 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// DefaultMaxMemoryEntries caps the fallback in-memory receipt table when no Postgres store is attached.
+// DefaultMaxMemoryEntries caps the in-memory receipt table.
 const DefaultMaxMemoryEntries = 4096
 
-// MemStore is an in-memory implementation of Store used as the fallback when a manager runs without a Postgres
-// database (unit tests) and for deterministic restart/recovery tests. All fields are unexported.
+// MemStore implements Store for tests, including deterministic slot switches.
 type MemStore struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -102,6 +102,19 @@ func (m *MemStore) AssistantStartOp(_ context.Context, opID proto.StartOpID) (*d
 	return cloneOp(op), nil
 }
 
+// BindAssistantStartTarget mirrors the database's conditional write.
+func (m *MemStore) BindAssistantStartTarget(_ context.Context, opID proto.StartOpID, machine wireids.MachineID) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	op := m.ops[opID]
+	if op.State != db.AssistantStartOpPending || op.TargetMachineID != "" || machine == "" {
+		return false, nil
+	}
+	op.TargetMachineID, op.UpdatedAt = machine, m.nowTime()
+	m.ops[opID] = op
+	return true, nil
+}
+
 // FinishAssistantStartOp writes a final or unknown outcome once over an unfinished receipt.
 func (m *MemStore) FinishAssistantStartOp(_ context.Context, opID proto.StartOpID, state db.AssistantStartOpState, result []byte) error {
 	m.mu.Lock()
@@ -135,11 +148,11 @@ func (m *MemStore) ForgetAssistantStartOp(_ context.Context, opID proto.StartOpI
 }
 
 // ReconcileAssistantStartOp upgrades an unknown receipt to done once the node confirms the conversation started.
-func (m *MemStore) ReconcileAssistantStartOp(_ context.Context, opID proto.StartOpID, result []byte) error {
+func (m *MemStore) ReconcileAssistantStartOp(_ context.Context, opID proto.StartOpID, machine wireids.MachineID, result []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	op, ok := m.ops[opID]
-	if !ok || op.State != db.AssistantStartOpUnknown {
+	if !ok || op.State != db.AssistantStartOpUnknown || machine == "" || op.TargetMachineID != machine {
 		return nil
 	}
 	op.State = db.AssistantStartOpDone

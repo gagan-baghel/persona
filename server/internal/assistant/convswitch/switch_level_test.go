@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -15,9 +16,40 @@ func TestEpochAfterFollowsTheLevel(t *testing.T) {
 			t.Errorf("level %q: epochAfter = %d, want %d", level, got, want)
 		}
 	}
-	st := &ConversationSwitchState{Batches: []ConversationSwitchBatch{{ID: "f", Fallback: &ConversationSwitchFallback{},
-		Items: []ConversationSwitchItem{{ExpectedEpoch: 4, Level: models.SwitchResume, Outcome: Switched}}}}}
-	if !limitFallbackOwnsEpoch(st, "f", 4) || limitFallbackOwnsEpoch(st, "f", 5) {
-		t.Fatal("a resumed fallback does not own the epoch it kept")
+}
+
+func TestAutomaticReturnRequiresTheForwardChoice(t *testing.T) {
+	for _, level := range []proto.SwitchLevel{models.SwitchLive, models.SwitchResume, models.SwitchHandoff} {
+		t.Run(string(level), func(t *testing.T) {
+			f := ConversationSwitchItem{Machine: "server", ConversationID: "chat", OperationID: "forward", ExpectedEpoch: 4, Level: level, Phase: "accepted", Outcome: Switched, Target: models.ConversationExecution{Machine: "server", Launcher: "claude", Model: "b"}}
+			src := SwitchSnapshot{logical: f.operation().ref, epoch: f.EpochAfter(), segment: "second", execution: f.Target,
+				pick: db.PickVersion{Revision: 7, OperationID: f.OperationID, Level: level, Epoch: f.EpochAfter(), SegmentID: "second"}}
+			owns := func(item ConversationSwitchItem, s SwitchSnapshot, revision int64) bool {
+				st := &ConversationSwitchState{Batches: []ConversationSwitchBatch{{ID: "f", Fallback: &ConversationSwitchFallback{PickRevision: revision},
+					Items: []ConversationSwitchItem{item}}}}
+				return s.ownsFallback(t.Context(), chatModels{}, st, "f")
+			}
+			src.execution.PermissionMode = "default"
+			if !owns(f, src, 7) || owns(f, src, 0) || owns(f, src, 6) {
+				t.Fatal("return requires the exact revision and normalized target")
+			}
+			for name, change := range map[string]func(*ConversationSwitchItem, *SwitchSnapshot){
+				"session":    func(f *ConversationSwitchItem, _ *SwitchSnapshot) { f.ConversationID = "another" },
+				"outcome":    func(f *ConversationSwitchItem, _ *SwitchSnapshot) { f.Outcome = Switching },
+				"phase":      func(f *ConversationSwitchItem, _ *SwitchSnapshot) { f.Phase = "rejected" },
+				"operation":  func(f *ConversationSwitchItem, _ *SwitchSnapshot) { f.OperationID = "other" },
+				"segment":    func(_ *ConversationSwitchItem, s *SwitchSnapshot) { s.segment = "other" },
+				"epoch":      func(_ *ConversationSwitchItem, s *SwitchSnapshot) { s.epoch++ },
+				"model":      func(_ *ConversationSwitchItem, s *SwitchSnapshot) { s.execution.Model = "c" },
+				"permission": func(_ *ConversationSwitchItem, s *SwitchSnapshot) { s.execution.PermissionMode = "plan" },
+				"legacy":     func(_ *ConversationSwitchItem, s *SwitchSnapshot) { s.pick = db.PickVersion{} },
+			} {
+				item, now := f, src
+				change(&item, &now)
+				if owns(item, now, 7) {
+					t.Errorf("accepted mismatched %s", name)
+				}
+			}
+		})
 	}
 }

@@ -75,28 +75,35 @@ func ageQueuedSideDigest(t *testing.T, s *Service, age time.Duration) {
 // held-relay recovery must therefore recheck its aged queue explicitly, escalate the still-valid orphan to main as an
 // unreachable-supervisor decision, and leave task ownership unchanged.
 func TestMissingSupervisorEscalatesQueuedOrphanAfterTimeout(t *testing.T) {
-	s, f, todo := queuedSideOrphan(t)
-	ageQueuedSideDigest(t, s, 31*time.Minute)
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	for _, space := range []bool{false, true} {
+		t.Run(map[bool]string{false: "original", true: "USM04"}[space], func(t *testing.T) {
+			s, f, todo := queuedSideOrphan(t)
+			if space {
+				spaceSupervised(s, "space-alpha", "conv2")
+			}
+			ageQueuedSideDigest(t, s, 31*time.Minute)
+			f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 
-	s.drainHeldRelays(context.Background(), time.Now())
+			s.drainHeldRelays(context.Background(), time.Now())
 
-	if s.queuedFor("conv1") == 0 && len(f.notices()) == 0 {
-		t.Fatalf("missing supervisor kept the only copy: side=%d main=%d notices=%q", s.queuedFor("conv2"), s.queuedFor("conv1"), f.notices())
-	}
-	if s.queuedFor("conv1") > 0 {
-		drainQueuedDigest(t, s, f)
-	}
-	notices := f.notices()
-	if len(notices) != 1 || !strings.Contains(notices[0], todo.ID) || !strings.Contains(notices[0], "signal=decide") ||
-		!strings.Contains(notices[0], "orphaned") || !strings.Contains(notices[0], "主管对话") {
-		t.Fatalf("main did not get the supervisor-unreachable orphan decision: %q", notices)
-	}
-	if s.queuedFor("conv2") != 0 || len(f.noticesTo("conv2")) != 0 {
-		t.Fatal("the original supervisor retained or received a duplicate")
-	}
-	if got := todoNow(s, todo.ID).Supervision.Supervisor; got != "conv2" {
-		t.Fatalf("notification escalation changed task ownership to %q", got)
+			if s.queuedFor("conv1") == 0 && len(f.notices()) == 0 {
+				t.Fatalf("missing supervisor kept the only copy: side=%d main=%d notices=%q", s.queuedFor("conv2"), s.queuedFor("conv1"), f.notices())
+			}
+			if s.queuedFor("conv1") > 0 {
+				drainQueuedDigest(t, s, f)
+			}
+			notices := f.notices()
+			if len(notices) != 1 || !strings.Contains(notices[0], todo.ID) || !strings.Contains(notices[0], "signal=decide") ||
+				!strings.Contains(notices[0], "orphaned") || !strings.Contains(notices[0], "主管对话") {
+				t.Fatalf("main did not get the supervisor-unreachable orphan decision: %q", notices)
+			}
+			if s.queuedFor("conv2") != 0 || len(f.noticesTo("conv2")) != 0 {
+				t.Fatal("the original supervisor retained or received a duplicate")
+			}
+			if got := todoNow(s, todo.ID).Supervision.Supervisor; got != "conv2" {
+				t.Fatalf("notification escalation changed task ownership to %q", got)
+			}
+		})
 	}
 }
 
@@ -185,7 +192,7 @@ func TestSupervisorTimeoutMovesOnlyAgedStructuredMessage(t *testing.T) {
 	}
 	// Put an unrelated relay ahead of the aged digest: timeout recovery must not require it to be the queue head.
 	s.relays.mu.Lock()
-	prefix := relayMsg{From: "owner", Tool: askAnswerTool, Text: "keep this answer", At: time.Now(), QueuedAt: time.Now(), Owner: true}
+	prefix := relayMsg{From: "owner", Tool: askAnswerTool, Text: "keep this answer", At: time.Now().UTC().Round(0), QueuedAt: time.Now().UTC().Round(0), Owner: true} // as stored: UTC with no monotonic reading, as JSON decodes it
 	s.relays.st.Queue["conv2"] = append([]relayMsg{prefix}, s.relays.st.Queue["conv2"]...)
 	if err := s.saveRelayLocked(); err != nil {
 		s.relays.mu.Unlock()

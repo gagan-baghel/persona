@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -49,8 +51,8 @@ func TestBusyRefusalDistinguishesBackgroundTasksTurnAndCompacting(t *testing.T) 
 		p := &assistantProc{
 			tasks: []string{longDesc, "tail server logs"},
 			taskDetails: []assistantBackgroundTask{
-				{id: "t1", kind: proto.BackgroundTaskKindShell, description: longDesc, startedAt: started},
-				{id: "t2", kind: proto.BackgroundTaskKindMonitor, description: "tail server logs", startedAt: started.Add(5 * time.Minute)},
+				{ID: "t1", Kind: proto.BackgroundTaskKindShell, Description: longDesc, StartedAt: started},
+				{ID: "t2", Kind: proto.BackgroundTaskKindMonitor, Description: "tail server logs", StartedAt: started.Add(5 * time.Minute)},
 			},
 			tasksObserved: true,
 		}
@@ -329,5 +331,44 @@ func TestSameRoleSupervisionPolicyRevisionDeliversAndRecyclesWhileRealRoleChange
 	p2 := f.proc(id)
 	if p2 == nil || p2 == p1 || p2.model.SupervisionInstructions != policyV2 || p2.model.SupervisionRole != roleMain {
 		t.Fatalf("expected fresh process on policy v2 / main; p2=%v model=%+v", p2, p2.model)
+	}
+}
+
+// An Antigravity message that cannot join the request its background work holds open (#32474): the node words the
+// runtime's refusal with the row's background tasks as for Claude, sends the owner's Stop background tasks and send as
+// a stop-flagged Send now, and never stops a running turn that way.
+func TestAgyBackgroundRefusalAndStop(t *testing.T) {
+	const convRow = "agy-" + agyTestID
+	n, _ := runtimeNode(t)
+	host := dialAgyCompanionForStoppedTest(t, n, convRow, time.Now())
+	list := func(status string) {
+		bg := []map[string]any{{"id": "task-1", "kind": "shell", "command": "make check", "started_at": time.Now().UTC().Format(time.RFC3339)}}
+		if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": convRow, "cwd": n.home, "status": status, "background": bg}}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "row "+status, func() bool {
+			row, _, ok := n.runtimes.rowOf(convRow)
+			return ok && row.Status == status && len(row.Background) == 1
+		})
+	}
+	list(proto.StatusDone)
+	setRuntimeAnswer(host, func(string, json.RawMessage) (any, error) {
+		return nil, &rpc.Error{Code: "busy", Message: "Antigravity session is busy", Data: json.RawMessage(`{"delivered":"none","reason":"background_tasks","retryable":true}`)}
+	})
+	_, err := nodeCall(t, n, "session.queue.send_now", map[string]any{"session_id": convRow})
+	if re, p := decodeBusyRefusal(t, err); p.Reason != assistantwire.BusyReasonBackgroundTasks || p.BackgroundTasksCount != 1 || p.BackgroundTasks[0].Description != "make check" || !strings.Contains(re.Message, "make check") {
+		t.Fatalf("refusal %q %+v, want the background task named", re.Message, p)
+	}
+	setRuntimeAnswer(host, nil)
+	if stopped, err := n.assistantStopBackgroundTasks(context.Background(), convRow); err != nil || len(stopped) != 1 || stopped[0] != "make check" {
+		t.Fatalf("stop = %q, %v", stopped, err)
+	}
+	if sends := host.got("session.queue.send_now"); len(sends) != 2 || strings.Contains(string(sends[0]), `"stop_background":true`) || !strings.Contains(string(sends[1]), `"stop_background":true`) {
+		t.Fatalf("send_now calls = %s", sends)
+	}
+	list(proto.StatusWorking)
+	_, err = n.assistantStopBackgroundTasks(context.Background(), convRow)
+	if _, p := decodeBusyRefusal(t, err); p.Reason != assistantwire.BusyReasonTurn || len(host.got("session.queue.send_now")) != 2 {
+		t.Fatalf("stop during a turn = %+v", p)
 	}
 }

@@ -16,6 +16,7 @@ inboxDrawer
 inboxJumpWait
 jumpEnd
 larkFocus
+larkJoinHoldJoined
 larkMoments
 larkPicker
 larkProfile

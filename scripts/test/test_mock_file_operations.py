@@ -19,6 +19,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "mock"))
+import mock_process  # noqa: E402
 
 
 def free_port():
@@ -49,11 +51,7 @@ class MockFileOperationTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.proc.terminate()
-        try:
-            cls.proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            cls.proc.kill()
+        mock_process.stop(cls.proc, timeout=10)
 
     def call(self, path, body=None):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",

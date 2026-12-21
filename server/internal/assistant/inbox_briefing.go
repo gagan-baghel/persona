@@ -3,6 +3,8 @@ package assistant
 import (
 	"context"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 )
 
 // What the Inbox tells a scheduled briefing's preflight (schedule_briefing_preflight.go) and web_publish origin checks,
@@ -10,6 +12,58 @@ import (
 
 // inboxBookLoaded says whether what the database keeps has been read into the Inbox yet.
 func (s *Service) inboxBookLoaded() bool { return s.inbox.loaded.Load() }
+
+func (b *inboxBook) followingItemsLocked() []InboxItem {
+	var out []InboxItem
+	for _, it := range b.items {
+		if !it.open() {
+			continue
+		}
+		listed := it.listed()
+		if listed.Now != NowWaiting && listed.Now != NowFollowUpAsk && listed.Now != NowCheckDue {
+			continue
+		}
+		out = append(out, inboxread.Clone(listed))
+	}
+	return out
+}
+
+func (b *inboxBook) originAgentCopiesLocked() map[string]*InboxItem {
+	out := map[string]*InboxItem{}
+	for _, it := range b.items {
+		if it.Agent != nil && it.Agent.SessionID != "" {
+			cp := inboxread.Clone(*it)
+			out[it.Agent.SessionID] = &cp
+		}
+	}
+	return out
+}
+
+func (b *inboxBook) isGroupLocked(id string) bool {
+	it := b.items[id]
+	return it != nil && (it.Kind == KindGroup || it.Kind == KindMention || it.Lark != nil && it.Lark.IsGroup)
+}
+
+func (b *inboxBook) snapshotListedLocked(id string, now time.Time) (InboxItem, bool) {
+	it, ok := b.items[id]
+	if !ok || it.DoneAt != nil && it.DoneAt.Before(now.Add(-inboxKeepDone)) {
+		return InboxItem{}, false
+	}
+	return inboxread.Clone(it.listed()), true
+}
+
+func (b *inboxBook) snapshotShownLocked(id string) (InboxItem, bool) {
+	it, ok := b.items[id]
+	if !ok {
+		return InboxItem{}, false
+	}
+	if it.MergedInto != "" {
+		if sv := b.items[it.MergedInto]; sv != nil {
+			it = sv
+		}
+	}
+	return inboxread.Clone(it.shown()), true
+}
 
 // inboxHasBriefingUpdates says whether the Inbox has something a briefing would report: an open, shown item past the
 // noise tier that needs action, or that changed since since.

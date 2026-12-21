@@ -13,7 +13,7 @@ it("shows an agent's latest words on one line without their Markdown (#10939)", 
 });
 
 it("draws no second line without latest words", () => {
-  expect(renderToStaticMarkup(<AgentRow s={session()} />)).not.toContain("truncate text-[12px]");
+  expect(renderToStaticMarkup(<AgentRow s={session()} />)).not.toContain("truncate text-label");
 });
 
 it("links the attached to-do separately from the session", () => {

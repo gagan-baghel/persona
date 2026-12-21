@@ -11,6 +11,13 @@ import (
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
+func TestDaemonDoesNotHoldLeader(t *testing.T) {
+	s := proto.Session{Assistant: true, Status: proto.StatusIdle, Background: []proto.BackgroundTask{{Kind: "monitor", Daemon: true}}}
+	if SessionInFlight(s) || !SessionIdle(s) || !SessionWakeable(s) {
+		t.Fatal("daemon prevented a leader wake")
+	}
+}
+
 func TestSessionInFlight(t *testing.T) {
 	deleted := proto.Session{Status: proto.StatusWorking}
 	deleted.SetDeleted(true)
@@ -123,6 +130,55 @@ func TestCollectBoundReposAndLessons(t *testing.T) {
 	}
 }
 
+func TestMergedProjectRedirects(t *testing.T) {
+	st, err := kb.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &kb.Engine{Store: st}
+	for _, p := range []kb.Project{
+		{Slug: "self", Status: "merged", MergedInto: "self"},
+		{Slug: "a", Status: "merged", MergedInto: "b"},
+		{Slug: "b", Status: "merged", MergedInto: "a"},
+		{Slug: "old", Status: "merged", MergedInto: "middle"},
+		{Slug: "middle", Status: "merged", MergedInto: "live"},
+		{Slug: "live", Status: "active"},
+	} {
+		p.Dirs = []string{"m1:/workspace/" + p.Slug}
+		if err := st.PutProject(&p); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.AppendProjectMemory(p.Slug, kb.ProjectMemoryRecord{
+			ID: "lesson-" + p.Slug, Type: kb.ProjectMemoryLesson,
+			Kind: kb.LessonRepeatedMistake, Conclusion: "Check " + p.Slug,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, slug := range []string{"self", "a"} {
+		t.Run(slug, func(t *testing.T) {
+			if p := ResolveKBProject(e, slug); p != nil {
+				t.Errorf("cycle resolved to %q", p.Slug)
+			}
+			if got := CollectBoundRepos(e, slug, nil, false, repository.Catalog{}); got.HasBoundRepo() {
+				t.Errorf("stale targets: %+v", got.targets)
+			}
+			if got := DirectionLessons(e, slug); len(got) != 0 {
+				t.Errorf("stale lessons: %q", got)
+			}
+		})
+	}
+	t.Run("multihop", func(t *testing.T) {
+		got := CollectBoundRepos(e, "old", nil, false, repository.Catalog{})
+		if len(got.targets) != 1 || got.targets[0].label != "m1:/workspace/live" {
+			t.Errorf("targets = %+v", got.targets)
+		}
+		if lessons := DirectionLessons(e, "old"); len(lessons) != 1 || lessons[0] != "[repeated_mistake] Check live" {
+			t.Errorf("lessons = %q", lessons)
+		}
+	})
+}
+
 func TestComputeQualityBackoffAndRecovery(t *testing.T) {
 	base := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	c1, c2 := base.Add(1*time.Hour), base.Add(2*time.Hour)
@@ -184,6 +240,9 @@ func TestQuotaClockSkewAGYAndThroughputBounds(t *testing.T) {
 	}
 
 	future := now.Add(time.Hour)
+	if SessionUsageLimited(proto.Session{Model: "opus", TurnErrorKind: proto.TurnErrorUsageLimit, TurnError: "Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 13:00 UTC (in 1h)", TurnErrorResetsAt: &future}, now) {
+		t.Fatal("one gateway model locked all directions")
+	}
 	delSess := proto.Session{SessionID: "del", Status: proto.StatusIdle, Launcher: "claude", TurnErrorKind: proto.TurnErrorUsageLimit, UpdatedAt: now}
 	delSess.SetDeleted(true)
 	if SessionUsageLimited(delSess, now) ||

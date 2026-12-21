@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -102,16 +103,15 @@ func (s *Service) tellTrays(agents, quiet []fleetlive.Input, ixs []proto.Interac
 	t.mu.Unlock()
 	cfg := s.settings(ctx)
 	in := assistantwire.TrayInput{Main: wireids.ConversationID(cfg.Main), BackgroundSupervisor: wireids.SessionID(cfg.BackgroundSupervisor), Interactions: ixs, Now: time.Now()}
-	var sessions []*proto.Session
-	for _, a := range slices.Concat(agents, quiet) {
-		sessions = append(sessions, a.Session)
-	}
 	plans := func(ids []string) []byte {
+		if st := s.store(); st != nil { // a plan is decoded again only once its row changed (#34657)
+			return traytell.PlanJSON(ctx, &s.fleet.live.trays, ids, st.TaskPlansByID, planFromRow)
+		}
 		plans, _ := s.taskPlanMap(ctx, ids)
 		b, _ := json.Marshal(plans)
 		return b
 	}
-	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, sessions, zoneOf(cfg.Timezone)) {
+	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, traytell.Sessions(agents, quiet), zoneOf(cfg.Timezone)) {
 		s.conversationEvent(ctx, string(ev.Conversation), assistantwire.ConversationTrayEvent{Type: assistantwire.ConversationTrayChanged, Conversation: ev.Conversation, Tray: ev.Tray})
 	}
 }
@@ -126,9 +126,9 @@ func (s *Service) tellTrays(agents, quiet []fleetlive.Input, ixs []proto.Interac
 type countsTodos struct {
 	mu      sync.Mutex
 	counts  opt.Option[assistantwire.TodoCounts]
-	rows    []byte // the list's rows as GET /api/v1/todos sends them, for the conversations' trays (tellTrays)
-	gen     uint64 // the {"type":"todos"} gone out when the kept counts' to-dos were read (todoViewGen)
-	failing bool   // the last recount could not read the list: its failure is logged once, until a count is kept
+	rows    func() []byte // lazily encoded list rows for the trays, for one new generation (tellTrays)
+	gen     uint64        // the {"type":"todos"} gone out when the kept counts' to-dos were read (todoViewGen)
+	failing bool          // the last recount could not read the list: its failure is logged once, until a count is kept
 
 	armed bool                            // a recount waits for todosCountSettle or reads the list: one at a time
 	timer *time.Timer                     // its real-clock timer, while it waits
@@ -152,13 +152,13 @@ func (t *countsTodos) kept() opt.Option[assistantwire.TodoCounts] {
 // whose counts did not change tells nothing). Counts of to-dos read before the kept ones' last push are older and
 // change nothing.
 func (s *Service) todosCounted(gen uint64, p todoProjection, list []listedTodo) {
-	counts := p.counts()
-	rows, _ := json.Marshal(list) // none on a failure: the trays keep what they told
+	list = slices.Clone(list)                                          // the HTTP row pass still annotates its slice after this read; the lazy encode reads this copy
+	rows := func() []byte { raw, _ := json.Marshal(list); return raw } // off the list-read path; the teller calls it only for a new generation
 	t := &s.fleet.live.counts.todos
 	t.mu.Lock()
 	older := gen < t.gen
 	if !older {
-		t.counts, t.gen, t.failing, t.rows = opt.Some(counts), gen, false, rows
+		t.counts, t.gen, t.failing, t.rows = opt.Some(p.counts()), gen, false, rows
 	}
 	t.mu.Unlock()
 	if !older {

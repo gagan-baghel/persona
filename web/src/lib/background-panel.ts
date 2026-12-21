@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { getPanel, openPanel, type Panel } from "./panel";
 import type { Session } from "./types";
-import { otherBackground, recentWorkflows } from "./workflows";
+import { otherBackground, recentWorkflows } from "./workflow-reads";
 import { byTime } from "./times";
 
 export type BackgroundPanel = Extract<Panel, { kind: "background" }>;
@@ -28,7 +28,7 @@ export function toggleBackgroundPanel(mid: string, sid: string) {
 }
 
 /** Whether the session has anything the panel lists now: a /loop, a background task, or a workflow run that runs or ended
- *  within the day the node keeps it (lib/workflows.ts recentWorkflows). The header's button shows only then. */
+ *  within the day the node keeps it (lib/workflow-reads.ts recentWorkflows). The header's button shows only then. */
 export function hasBackgroundWork(s: Session | undefined, now: number): boolean {
   if (!s) return false;
   return Boolean(s.loop) || otherBackground(s).length > 0 || (s.background_ended?.length ?? 0) > 0 || recentWorkflows(s, now).length > 0;

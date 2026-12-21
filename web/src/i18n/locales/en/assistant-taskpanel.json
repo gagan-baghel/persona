@@ -14,5 +14,6 @@
   "raw_session": "View raw Agent session",
   "follow_up": "Follow up in chat",
   "open_todo_detail": "Open to-do details",
-  "subtasks_empty_hint": "This goal is driven by its subtasks. Open to-do details to view full progress."
+  "subtasks_empty_hint": "This goal is driven by its subtasks. Open to-do details to view full progress.",
+  "start_role_pipeline": "Run as a role pipeline…"
 }

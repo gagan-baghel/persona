@@ -617,7 +617,7 @@ export function SidebarPagesEditor({
                       </div>
 
                       <div className="uil-linear-state uil-nav-state-controls">
-                        {sidebarVisibilitySupported ? (
+                        {sidebarVisibilitySupported || entry.source === "default" ? (
                           <>
                             {!compact && (
                               <select

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -215,14 +216,14 @@ func TestEndToEndDemo(t *testing.T) {
 		for _, l := range in.Lines {
 			switch {
 			case strings.Contains(l.Text, "test for the redirect"):
-				rows = append(rows, fmt.Sprintf(`{"id":%q,"outcome":"attach","task":%q,"reason":"A test for the login fix."}`, l.ID, login))
+				rows = append(rows, fmt.Sprintf(`%q:{"decision":"attach","task":%q,"reason":"A test for the login fix."}`, l.ID, login))
 			case strings.Contains(l.Text, "release notes"):
-				rows = append(rows, fmt.Sprintf(`{"id":%q,"outcome":"new","title":"Write the release notes for 2.3","reason":"New work none of the tasks covers."}`, l.ID))
+				rows = append(rows, fmt.Sprintf(`%q:{"decision":"new","project":"","title":"Write the release notes for 2.3","reason":"New work none of the tasks covers."}`, l.ID))
 			default:
-				rows = append(rows, fmt.Sprintf(`{"id":%q,"outcome":"unsure","reason":"Too short to tell whether it is about the login task."}`, l.ID))
+				rows = append(rows, fmt.Sprintf(`%q:{"decision":"unsure","reason":"Too short to tell whether it is about the login task."}`, l.ID))
 			}
 		}
-		return `{"lines":[` + strings.Join(rows, ",") + `]}`
+		return `{"lines":{` + strings.Join(rows, ",") + `}}`
 	})
 	// The reading model: what a mid-tier model reads of each task.
 	var shown []string
@@ -280,6 +281,19 @@ func TestEndToEndDemo(t *testing.T) {
 	data := brief(t, s.Text)
 	rec.logf("demo: the brief lists %v", taskIDs(data))
 	c := modapi.ToolCall{Machine: wireids.MachineID(s.Machine), Session: wireids.SessionID(s.Conversation)}
+	// A real run is active. Neither the main chat nor a namesake on a
+	// different machine may use its private tools, even with a listed task.
+	for _, other := range []modapi.ToolCall{main, {Machine: "other", Session: c.Session}} {
+		if text, err := p.Read(ctx, other, modapi.OwnerWordsProgressRead{Task: "todo_login"}); text != "" || !errors.Is(err, modapi.ErrOwnerWordsProgressNotRun) {
+			t.Errorf("foreign read: %v", err)
+		}
+		if _, err := p.Write(ctx, other, modapi.OwnerWordsProgressWrite{Task: "todo_login"}); !errors.Is(err, modapi.ErrOwnerWordsProgressNotRun) {
+			t.Errorf("foreign write: %v", err)
+		}
+		if _, err := p.Finish(ctx, other, "Finished"); !errors.Is(err, modapi.ErrOwnerWordsProgressNotRun) {
+			t.Errorf("foreign finish: %v", err)
+		}
+	}
 	token := func(read string) string { return strings.Fields(strings.TrimPrefix(read, "Read token: "))[0] }
 	read := func(task string) string {
 		text, err := p.Read(ctx, c, modapi.OwnerWordsProgressRead{Task: assistantwire.TaskID(task)})

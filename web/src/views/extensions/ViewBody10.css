@@ -1,0 +1,121 @@
+/* UI version 10's graph canvas (#9727, #31932): what only this lazy chunk draws, in the design system's tokens. Written
+   here rather than as utility classes, so the first screen's stylesheet never carries it. */
+
+/* ── the walkthrough: what the current step is not about steps back, its own nodes and edges come forward ── */
+[data-graph-at], [data-graph-frame], [data-graph-edge-label] { transition: opacity 320ms ease-out; }
+svg [data-graph-edge] { transition: opacity 320ms ease-out, stroke 120ms ease-out; }
+[data-graph-at][data-graph-dim], [data-graph-edge-label][data-graph-dim] { opacity: 0.28; }
+svg [data-graph-edge][data-graph-dim] { opacity: 0.16; }
+[data-graph-frame][data-graph-dim] { opacity: 0.55; }
+[data-graph-node][data-graph-step-node] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 0.5px var(--accent), 0 0 0 4.5px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+/* a step's edges are drawn in, in the order the step names them */
+svg path[data-graph-draw] { stroke-dasharray: 1; animation: graph-draw 320ms ease-out both; }
+@keyframes graph-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+
+/* ── the picked or hovered node's own edges, and the hovered node ── */
+svg [data-graph-edge][data-graph-near]:not([data-graph-step-edge]) { stroke: var(--ink-2); stroke-width: 1.75; }
+[data-graph-edge-label][data-graph-near] { color: var(--ink); box-shadow: 0 0 0 1px var(--line-strong); }
+[data-graph-node][data-graph-hover] { background-color: var(--hover); }
+[data-graph-outline-node][data-graph-hover] { background-color: var(--inset); }
+
+/* ── a fold control shows while its node is under the pointer or holds the focus, or once it is folded (+N) ── */
+[data-graph-fold] { transition: opacity 150ms ease-out; }
+@media (hover: hover) {
+  [data-graph-at]:not(:hover):not(:focus-within) > [data-graph-fold][aria-expanded="true"] { opacity: 0; }
+}
+
+/* ── the steps: a list down the leading side, a row above a narrow page, the head of the phone's sheet ── */
+.graph-steps { flex-shrink: 0; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.graph-panel-head { display: flex; align-items: center; gap: 6px; padding: 8px 6px 4px 12px; }
+.graph-panel-title { font-size: var(--text-meta); font-weight: 600; color: var(--ink); }
+.graph-panel-count { font-size: var(--text-submeta); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.graph-step-list { display: flex; flex-direction: column; gap: 1px; padding: 0 6px; }
+.graph-step-row {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 6px 6px; border-radius: var(--radius-control);
+  text-align: left; color: var(--ink); transition: background-color 150ms ease-out;
+}
+.graph-step-row:hover { background-color: var(--hover); }
+.graph-step-row-on, .graph-step-row-on:hover { background-color: var(--inset); }
+.graph-step-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.graph-step-chip {
+  flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px;
+  border-radius: 999px; background: var(--inset); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-2);
+  font-size: var(--text-submeta); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1;
+}
+.graph-step-chip-on { background: var(--accent); box-shadow: none; color: var(--surface); }
+.graph-step-text { display: grid; min-width: 0; flex: 1; gap: 2px; }
+.graph-step-title { font-size: var(--text-meta); line-height: 20px; overflow-wrap: anywhere; }
+.graph-step-row-on .graph-step-title { font-weight: 500; }
+.graph-step-detail { font-size: var(--text-label); line-height: 1.55; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.graph-steps-bar { flex-shrink: 0; border-bottom: 1px solid var(--line); padding: 6px 8px 8px 12px; }
+.graph-steps-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.graph-steps-now { flex: 1; min-width: 0; font-size: var(--text-meta); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.graph-steps-detail { margin: 4px 0 0; font-size: var(--text-label); line-height: 1.55; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.graph-steps-detail-one { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+.graph-steps-sheet .graph-step-list { margin-top: 8px; padding: 6px 0 0; border-top: 1px solid var(--line); }
+
+/* ── the outline's group names, and a tree's guides ── */
+.graph-outline-group { padding: 8px 12px 2px; font-size: var(--text-submeta); font-weight: 500; color: var(--ink-3); }
+.graph-outline-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 999px; background: var(--accent); }
+.graph-outline-guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+
+/* ── the inspector floating over a wide canvas, clear of the zoom buttons ── */
+@keyframes graph-float-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.graph-inspector-body { animation: graph-fade-in 120ms ease-out both; }
+@keyframes graph-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.graph-connections { margin: 0 12px; padding: 4px 0; border-top: 1px solid var(--line); }
+.graph-connection {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 6px; border-radius: var(--radius-control);
+  color: var(--ink-3); text-align: left; transition: background-color 150ms ease-out;
+}
+.graph-connection:hover { background-color: var(--hover); }
+.graph-connection-title { flex-shrink: 0; max-width: 60%; font-size: var(--text-meta); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.graph-connection-label { flex: 1; min-width: 0; text-align: right; font-size: var(--text-label); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.graph-inspector-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 12px; padding: 8px 0 10px; border-top: 1px solid var(--line); }
+.graph-inspector-steps .graph-step-chip { cursor: pointer; }
+.graph-inspector-caption { font-size: var(--text-submeta); color: var(--ink-3); }
+
+/* ── the phone's sheet: a canvas that fills the screen, the walkthrough and the details over its foot ── */
+.graph-sheet {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; flex-direction: column;
+  border-radius: 20px 20px 0 0; background: var(--surface); box-shadow: var(--shadow-overlay);
+  transition: height 280ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.graph-sheet-dragging { transition: none; }
+.graph-sheet-handle { flex-shrink: 0; display: flex; justify-content: center; width: 100%; padding: 8px 0 6px; touch-action: none; cursor: grab; }
+.graph-sheet-grip { width: 36px; height: 4px; border-radius: 999px; background: var(--line-strong); }
+.graph-sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px max(12px, env(safe-area-inset-bottom)); }
+.graph-sheet-body-still { overflow: hidden; }
+.graph-zoom-stack { position: absolute; right: 12px; z-index: 3; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-overlay); transition: bottom 280ms cubic-bezier(0.32, 0.72, 0, 1); }
+
+/* ── a card's still preview: how many steps it has, and that it opens ── */
+.graph-preview-chip {
+  position: absolute; top: 8px; left: 8px; z-index: 2; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px 0 8px;
+  border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-overlay); color: var(--ink);
+  font-size: var(--text-submeta); font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.graph-preview-chip svg { color: var(--accent); }
+.graph-preview-open {
+  position: absolute; top: 8px; right: 8px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+  border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-overlay); color: var(--ink-2);
+}
+
+
+/* the inspector floats over a canvas at least 48rem wide (the room is the container), below a narrower one it stacks */
+@container (min-width: 48rem) {
+  .graph-inspector-pane {
+    position: absolute; top: 12px; right: 12px; z-index: 3; width: 320px; max-width: calc(100% - 24px);
+    height: auto; max-height: calc(100% - 76px); border: 0; border-radius: var(--radius-card); box-shadow: var(--shadow-overlay);
+    animation: graph-float-in 160ms ease-out both;
+  }
+  .graph-inspector-pane > .sticky { border-radius: var(--radius-card) var(--radius-card) 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-graph-at], [data-graph-frame], [data-graph-edge-label], svg [data-graph-edge], [data-graph-fold], .graph-step-row, .graph-connection { transition: none; }
+  svg path[data-graph-draw], .graph-inspector-body, .graph-inspector-pane { animation: none; }
+  .graph-sheet, .graph-zoom-stack { transition: none; }
+}

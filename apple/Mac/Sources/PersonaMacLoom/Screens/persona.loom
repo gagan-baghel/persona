@@ -95,8 +95,11 @@ exclusive on send() {
         let key = draftKey(selected)
         let submitted = draft
         sending = true
+        let steer = hub.followUpSteer(selected.machine_id, selected.session_id, text, false)
+        let id = hub.clientID()
+        let body = steer == nil ? ["text": text, "client_msg_id": id] : ["text": text, "client_msg_id": id, "steer": steer]
         try {
-            let sent = await hub.post("/api/v1/sessions/\(seg(selected.machine_id))/\(seg(selected.session_id))/messages", ["text": text, "client_msg_id": hub.clientID()])
+            let sent = await hub.post("/api/v1/sessions/\(seg(selected.machine_id))/\(seg(selected.session_id))/messages", body)
             if key == draftKey(selected) {
                 if draft == submitted { draft = "" }
             } else {

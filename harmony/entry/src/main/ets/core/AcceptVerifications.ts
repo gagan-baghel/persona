@@ -8,7 +8,8 @@
 
 export const ACCEPT_ALL_MIN: number = 2;
 export const ACCEPT_ALL_MAX: number = 50;
-export const ACCEPT_VERIFICATIONS_PATH: string = '/api/v1/todos/accept-verifications';
+// Wave 1 (#34278): canonical Core twin; HubRepository retries the legacy /todos route on an N-1 Hub.
+export const ACCEPT_VERIFICATIONS_PATH: string = '/api/v1/tasks/accept-verifications';
 
 export type AcceptVerificationResultKind = 'accepted' | 'handled' | 'skipped' | 'failed';
 

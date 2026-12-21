@@ -136,7 +136,7 @@ class SecretRunCardUiTest {
         // Masked, and outside Autofill: never filled from, nor offered to, a password manager.
         field().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
         field().assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDataType, ContentDataType.None))
-        rule.onNodeWithText("只用这一次，不会保存，助手也看不到。").assertExists()
+        rule.onNodeWithText("仅本次使用，不会保存，助手也无法查看。").assertExists()
         rule.onAllNodes(hasText("PERSONA_SECRET", substring = true), useUnmergedTree = true).assertCountEquals(0)
         runButton().assertIsNotEnabled().performClick()
         // Nothing to hand back to a computer, no terminal to explain: the card is the assistant's own.

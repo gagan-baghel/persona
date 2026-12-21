@@ -4,13 +4,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/localext"
 )
 
 // The assistant's memory is Claude Code's auto-memory for its directory: one Markdown file per fact under
@@ -18,21 +18,15 @@ import (
 // Codex launcher the assistant reads and writes the same directory (codexMemoryPrompt), and a Claude conversation in
 // any profile is told to (autoMemoryDirectory, memory_merge.go), so it is one memory either way.
 
-type memoryOp struct {
-	Op            string                   `json:"op"` // list | write | edit | delete | dream-read | dream-write | dream-apply | dream-undo | merges
-	Cwd           string                   `json:"cwd"`
-	Name          string                   `json:"name"`
-	Content       string                   `json:"content"`
-	Previous      *string                  `json:"previous"`
-	PreviousIndex string                   `json:"previous_index"`
-	OperationID   string                   `json:"operation_id"`
-	Revision      string                   `json:"revision"`
-	ResumeOnly    bool                     `json:"resume_only"`
-	After         string                   `json:"after"` // merges: only the runs after this id
-	Cards         bool                     `json:"cards"`
-	Edit          assistantwire.MemoryEdit `json:"edit"`
-}
+// memoryOp is the root wire-decoded memory operation. The dream/card engine
+// moved to node/localext (W8-1b #33387); this alias keeps node.go's decode and
+// the root white-box tests on the old type name and JSON shape.
+type memoryOp = localext.MemoryOp
 
+// MemoryFile is the node root's JSON wire record for one memory file. The card
+// projection engine lives in node/localext and uses an unexported-field alias
+// of the same shape; this exported root record stays the manager-facing type
+// (and is counted in the frozen node root baseline).
 type MemoryFile struct {
 	Name      string    `json:"name"` // file name, e.g. "lark-access.md"
 	Content   string    `json:"content"`
@@ -47,6 +41,10 @@ var (
 	projectKeyRe = lazyre.New(`[^a-zA-Z0-9]`)
 	memoryNameRe = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.md$`)
 )
+
+// dreamNoteName keeps the root white-box merge tests on the old constant; the
+// dream engine's copy lives in node/localext (W8-1b #33387).
+const dreamNoteName = localext.DreamNoteName
 
 // memoryDir is the memory for cwd. The assistant's own directory has one, whichever Claude profile a conversation
 // runs in: the project's memory in the node's default config directory, a fixed place that does not depend on which
@@ -80,32 +78,23 @@ func (n *Node) assistantMemory(a memoryOp) (any, error) {
 	case "merges":
 		return map[string]any{"runs": n.memoryMerges(a.Cwd, a.After), "dir": dir}, nil
 	case "list":
-		entries, err := os.ReadDir(dir)
-		if err != nil && !os.IsNotExist(err) {
+		selected, err := localext.List(dir, a.Names)
+		if err != nil {
 			return nil, err
 		}
 		files := []MemoryFile{}
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-				continue
-			}
-			path := filepath.Join(dir, e.Name())
-			b, err := os.ReadFile(path)
-			if err != nil {
-				continue
-			}
-			info, _ := e.Info()
-			f := MemoryFile{Name: e.Name(), Content: string(b)}
+		for _, selectedFile := range selected {
+			name, content, info := selectedFile.Name(), selectedFile.Content(), selectedFile.Info()
+			f := MemoryFile{Name: name, Content: content}
 			if info != nil {
 				f.regular = info.Mode().IsRegular()
 				f.UpdatedAt = info.ModTime().UTC()
-				if born, ok := fileBirth(path, info); ok {
+				if born, ok := fileBirth(filepath.Join(dir, name), info); ok {
 					f.CreatedAt = &born
 				}
 			}
 			files = append(files, f)
 		}
-		sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
 		if a.Cards {
 			files = memoryCards(files)
 		}
@@ -157,4 +146,44 @@ func dropIndexLine(index, name string) error {
 		keep = append(keep, l)
 	}
 	return os.WriteFile(index, []byte(strings.Join(keep, "\n")), 0o600)
+}
+
+// memoryCards projects root wire records through the localext card engine and
+// converts the engine records back to the root MemoryFile type.
+func memoryCards(files []MemoryFile) []MemoryFile {
+	engine := make([]localext.MemoryFile, len(files))
+	for i, f := range files {
+		engine[i] = localext.NewMemoryFile(f.Name, f.Content, f.UpdatedAt, f.CreatedAt, f.regular)
+	}
+	projected := localext.MemoryCards(engine)
+	out := make([]MemoryFile, len(projected))
+	for i, f := range projected {
+		out[i] = MemoryFile{Name: f.Name, Content: f.Content, UpdatedAt: f.UpdatedAt, CreatedAt: f.CreatedAt, Card: f.Card}
+	}
+	return out
+}
+
+// editMemoryCard runs the localext card edit engine and returns the root wire
+// record the white-box tests and RPC callers assert on.
+func editMemoryCard(dir, name string, edit assistantwire.MemoryEdit) (any, error) {
+	out, err := localext.EditMemoryCard(dir, name, edit)
+	if err != nil {
+		return nil, err
+	}
+	f := out.(localext.MemoryFile)
+	return MemoryFile{Name: f.Name, Card: f.Card, UpdatedAt: f.UpdatedAt}, nil
+}
+
+func checkDreamMemoryDir(cwd string) error { return localext.CheckDreamMemoryDir(cwd) }
+
+func dreamMemory(dir string, a memoryOp) (any, error) {
+	return localext.DreamMemory(dir, a)
+}
+
+func runMemoryDreamChange(dir, receiptDir string, a memoryOp, now time.Time) (any, error) {
+	return localext.RunMemoryDreamChange(dir, receiptDir, a, now)
+}
+
+func (n *Node) memoryDreamReceiptsDir(cwd string) string {
+	return localext.DreamReceiptsDir(n.dir, n.home, cwd)
 }

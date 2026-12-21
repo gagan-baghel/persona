@@ -57,3 +57,9 @@ func TestShareCreationLogPrivacyAndAllowlist(t *testing.T) {
 	}
 	ShareCreationLog(nil, id, "node_notify", "send_error")
 }
+
+func TestClassifyCreationFailureCodeAllowsAgyMCPUnavailable(t *testing.T) {
+	if got := ClassifyCreationFailureCode("agy_mcp_unavailable", false, false, false); got != "agy_mcp_unavailable" {
+		t.Fatalf("ClassifyCreationFailureCode(agy_mcp_unavailable) = %q, want agy_mcp_unavailable", got)
+	}
+}

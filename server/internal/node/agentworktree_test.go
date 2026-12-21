@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // A new agent's own worktree (#6115): made from its folder on a branch of its own, told apart from other folders, and
@@ -49,7 +50,7 @@ func TestAgentWorktree(t *testing.T) {
 		{"[体験テスト] テストディレクトリ一覧", "persona/agent"},
 		{"[Test] List files in hub", "persona/test-list-files-in-hub"},
 	} {
-		if got := agentBranch(tc.hint); got != tc.wantBranch {
+		if got := localws.AgentBranch(tc.hint); got != tc.wantBranch {
 			t.Fatalf("agentBranch(%q) = %q, want %q", tc.hint, got, tc.wantBranch)
 		}
 	}
@@ -92,8 +93,8 @@ func TestAgentWorktree(t *testing.T) {
 	if r, err := w.n.worktreeRemove(ctx, "", a.Path, false, false); err != nil || !r.Removed || r.BranchDeleted {
 		t.Fatalf("remove: %+v %v", r, err)
 	}
-	if _, err := os.Stat(a.Path); !os.IsNotExist(err) || !branchExists(ctx, w.repo, a.Branch) {
-		t.Fatalf("after: %v, branch kept %v", err, branchExists(ctx, w.repo, a.Branch))
+	if _, err := os.Stat(a.Path); !os.IsNotExist(err) || !localws.BranchExists(ctx, w.repo, a.Branch) {
+		t.Fatalf("after: %v, branch kept %v", err, localws.BranchExists(ctx, w.repo, a.Branch))
 	}
 
 	// a change, removed when the user confirmed it, the branch with it
@@ -101,7 +102,7 @@ func TestAgentWorktree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d.Path, "scratch.txt"), []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := w.n.worktreeRemove(ctx, "", d.Path, true, true); err != nil || !r.Removed || !r.BranchDeleted || branchExists(ctx, w.repo, d.Branch) {
+	if r, err := w.n.worktreeRemove(ctx, "", d.Path, true, true); err != nil || !r.Removed || !r.BranchDeleted || localws.BranchExists(ctx, w.repo, d.Branch) {
 		t.Fatalf("forced: %+v %v", r, err)
 	}
 
@@ -198,13 +199,13 @@ func TestAgentWorktreeDetachedMainHeadChecksUnmerged(t *testing.T) {
 	if _, err := os.Stat(ahead.Path); err != nil {
 		t.Fatalf("worktree directory was deleted despite worktree_unmerged refusal: %v", err)
 	}
-	if !branchExists(ctx, w.repo, ahead.Branch) {
+	if !localws.BranchExists(ctx, w.repo, ahead.Branch) {
 		t.Fatalf("branch %s disappeared after worktree_unmerged refusal", ahead.Branch)
 	}
 	if r, err := w.n.worktreeRemove(ctx, "", ahead.Path, false, false); err != nil || !r.Removed || r.BranchDeleted {
 		t.Fatalf("remove worktree keeping branch = %+v, %v", r, err)
 	}
-	if !branchExists(ctx, w.repo, ahead.Branch) {
+	if !localws.BranchExists(ctx, w.repo, ahead.Branch) {
 		t.Fatalf("branch %s should be kept when deleteBranch=false", ahead.Branch)
 	}
 
@@ -217,7 +218,7 @@ func TestAgentWorktreeDetachedMainHeadChecksUnmerged(t *testing.T) {
 		t.Fatal(err)
 	}
 	runPullGit(t, forced.Path, "commit", "-am", "unmerged force")
-	if r, err := w.n.worktreeRemove(ctx, "", forced.Path, true, true); err != nil || !r.Removed || !r.BranchDeleted || branchExists(ctx, w.repo, forced.Branch) {
+	if r, err := w.n.worktreeRemove(ctx, "", forced.Path, true, true); err != nil || !r.Removed || !r.BranchDeleted || localws.BranchExists(ctx, w.repo, forced.Branch) {
 		t.Fatalf("forced remove under detached HEAD = %+v, %v", r, err)
 	}
 }

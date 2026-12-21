@@ -32,6 +32,7 @@ type MCPData struct {
 	Lang                 string
 	InheritSpawnDefaults bool
 	CollaborationRoles   bool
+	ExecutionPools       bool
 	Sota                 bool
 	// CoveredByTask renders the covered_by_todo_id argument into task_review (#31238). Default false keeps the
 	// historical schema byte-for-byte; the assistant passes the owner's covered_by_task setting.
@@ -40,6 +41,11 @@ type MCPData struct {
 
 // SOTATool returns the compact Assistant version of a tool with a distinct SOTA surface.
 func SOTATool(name, lang string) MCPTool {
+	return SOTAToolWithRoles(name, lang, false)
+}
+
+// SOTAToolWithRoles returns the compact Assistant version of a tool, enabling collaboration-role fields when roles is true.
+func SOTAToolWithRoles(name, lang string, roles bool) MCPTool {
 	path := map[string]string{
 		"agent_send": "mcp/agents/agent_send", "schedule_followup": "mcp/schedule/schedule_followup",
 		"task_dispatch":    "mcp/agents/task_dispatch",
@@ -56,7 +62,7 @@ func SOTATool(name, lang string) MCPTool {
 	if path == "" {
 		return Tool(name, lang)
 	}
-	tool, err := renderMCPTool(name, path, MCPData{Lang: lang, Sota: true})
+	tool, err := renderMCPTool(name, path, MCPData{Lang: lang, Sota: true, CollaborationRoles: roles})
 	if err != nil {
 		panic(err)
 	}
@@ -66,6 +72,11 @@ func SOTATool(name, lang string) MCPTool {
 // MCPLanguageGuidance is the shared suffix used by localized tool descriptions.
 func MCPLanguageGuidance(lang string) string {
 	return render("shared/mcp_language", MCPData{Lang: lang})
+}
+
+// MCPBrowserGroupGuidance renders the initialize guidance surfacing folded browser tools.
+func MCPBrowserGroupGuidance() string {
+	return render("shared/mcp_browser_group_hint", nil)
 }
 
 func mcpForLanguage(lang string) map[string]MCPTool {
@@ -81,6 +92,7 @@ func mcpForLanguage(lang string) map[string]MCPTool {
 
 var roleTools = map[string]string{
 	"task_plan":        "mcp/agents/task_plan",
+	"task_dispatch":    "mcp/agents/task_dispatch",
 	"agent_start":      "mcp/agents/agent_start",
 	"leader_task_plan": "mcp/leader/leader_task_plan",
 }
@@ -235,6 +247,18 @@ func sameMCPDefinition(a, b MCPTool) bool {
 	return a.Description == b.Description && bytes.Equal(a.InputSchema, b.InputSchema)
 }
 
+// TaskPlanWithPools includes the pool argument only for a hub with execution pools enabled.
+func TaskPlanWithPools(lang string, roles bool) MCPTool {
+	if lang == "zh-Hans" {
+		lang = "" // Match the canonical Chinese catalog, including shared schema fragments.
+	}
+	tool, err := renderMCPTool("task_plan", roleTools["task_plan"], MCPData{Lang: lang, CollaborationRoles: roles, ExecutionPools: true})
+	if err != nil {
+		panic(err)
+	}
+	return tool
+}
+
 // TaskReviewTool renders the task_review definition with the covered_by_todo_id argument included only when the
 // hub's covered_by_task setting is on (#31238). The default render stays the historical schema.
 func TaskReviewTool(lang string, coveredByTask bool) MCPTool {
@@ -271,6 +295,17 @@ func WireTools(names []string, roles bool) []proto.Tool {
 		} else {
 			tool = Tool(name)
 		}
+		out = append(out, proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
+	}
+	return out
+}
+
+// WireToolsWithWorkspaceFork is WireTools plus the workspace_fork tool only while the workspace_checkpoint_rewind
+// Labs switch is on. With the switch off it returns exactly WireTools' bytes in the same order.
+func WireToolsWithWorkspaceFork(names []string, roles, workspaceFork bool) []proto.Tool {
+	out := WireTools(names, roles)
+	if workspaceFork {
+		tool := Tool("workspace_fork")
 		out = append(out, proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
 	}
 	return out

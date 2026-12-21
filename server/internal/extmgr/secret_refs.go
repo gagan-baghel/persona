@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -22,13 +23,7 @@ const secretDescribeForView = 2 * time.Second
 
 // SecretReferenceView is a secret that holds a reference, as its extension's details show it: "From 1Password:
 // op://…" with what it names under it.
-type SecretReferenceView struct {
-	Provider     string `json:"provider"`
-	ProviderName string `json:"provider_name"`
-	Reference    string `json:"reference"`
-	// Title is what the reference names (the provider's words; the reference itself when it can't be asked).
-	Title string `json:"title"`
-}
+type SecretReferenceView = extwire.SecretReferenceView
 
 // SecretUserView is a secret of another extension that holds one of a provider's references, as the provider's
 // details list them: who its approvals cover.
@@ -48,11 +43,7 @@ type SecretUserView struct {
 }
 
 // LauncherReference is a model provider's key that holds a reference (the assistant's launchers, Options.LauncherReferences).
-type LauncherReference struct {
-	Launcher, LauncherName string
-	Machine                string // "": the provider's own key; else that computer's
-	Reference              string
-}
+type LauncherReference = extwire.LauncherReference
 
 // programSecrets are extension id's secrets as its program gets them: values as stored, references resolved. One
 // that does not resolve fails the whole hand-over, so a program never starts with a secret missing or a reference in

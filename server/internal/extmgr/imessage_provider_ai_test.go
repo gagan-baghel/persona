@@ -411,6 +411,21 @@ func TestIMessageProviderAINodesCallGate(t *testing.T) {
 	}
 }
 
+// The Mac's status can arrive while the package is still reading the initial
+// visibility configuration. Wait for its own handshake before changing it.
+func blockIMessageVisibility(t *testing.T, h *Manager) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := h.extensions.get(imessagewire.ID).proc.Wait(ctx); err != nil {
+		t.Fatalf("initialize Messages package: %v", err)
+	}
+	h.cfg.Inbox.Visibility = &assistantwire.InboxVisibilityConfig{
+		Sources:     []string{imessagewire.ID},
+		DirectChats: true,
+	}
+}
+
 // (e) Inbox visibility naming imessage blocks the source: imessageHeld is true even with the AI atomic on,
 // enforceIMessageVisibility turns the surface AI off and applies the registry hold, and nodes.call answers
 // not_handed.
@@ -418,10 +433,7 @@ func TestIMessageProviderAIVisibilityBlocks(t *testing.T) {
 	ctx := context.Background()
 	h, _, _ := imessageAIHoldHub(t, imessageStatusAnswer("ok"))
 	waitIMessageProviderStatus(t, h, string(imessagewire.ReaderStateOK))
-	h.cfg.Inbox.Visibility = &assistantwire.InboxVisibilityConfig{
-		Sources:     []string{imessagewire.ID},
-		DirectChats: true,
-	}
+	blockIMessageVisibility(t, h)
 	if !h.inboxVisibilityBlocksSource(imessagewire.ID) {
 		t.Fatal("precondition: visibility config must block imessage")
 	}
@@ -529,7 +541,7 @@ func TestIMessageProviderAIInboxCollectsWhenOn(t *testing.T) {
 //     operation can return early (fail-closed);
 //   - the built-in -> package forward hand-off registers the package off until the archive fence and the provider
 //     bridge are reconciled (synchronized intermediate observation);
-//   - the AI-off package -> built-in rollback must not inherit the registry hold and leave the module Remote
+//   - the AI-off package -> built-in rollback must not inherit the registry hold and leave the built-in connector
 //     falsely disabled;
 //   - the provider bridge pointer is published atomically and a race overlaps nodes.call / settings reads with
 //     provider replacement and shutdown.
@@ -744,11 +756,7 @@ func imessagePluginMethods(t *testing.T, logPath string) []string {
 	return out
 }
 
-// assertIMessageSwitchConsistent recomputes the invariants that must hold for the authoritative Package record
-// (I2 equation and registry agreement) and the I5 gate direction (C true implies every condition). In base regimes
-// the reconciler deliberately writes no record (I4: pure built-in flows do no store read), so a stale None/zero
-// record may coexist with a live Builtin Remote; those intermediate windows are asserted behaviourally by the
-// calling tests rather than by record equality.
+// Both installations must agree with the registry and the content gate.
 func assertIMessageSwitchConsistent(t *testing.T, h *Manager) {
 	t.Helper()
 	rec := h.imessageSwitch.Load()
@@ -834,7 +842,7 @@ func imessageAIStagedHubWithStore(t *testing.T, answer func(string, json.RawMess
 }
 
 // imessageAIForwardStagedHub is the same staged recording package but on the builtinIMessageConnectorHub shape:
-// the module Remote already serves Mac "mac", so applyRuntime takes the atomic Remote -> proc.Conn swap path.
+// the built-in connector already serves Mac "mac", so applyRuntime takes the atomic replacement path.
 // When aiOff the stored Hand-to-Persona choice is turned off through the built-in route before staging.
 func imessageAIForwardStagedHub(t *testing.T, aiOff bool) (*Manager, string) {
 	t.Helper()
@@ -853,8 +861,8 @@ func imessageAIForwardStagedHub(t *testing.T, aiOff bool) (*Manager, string) {
 		if code, out := imessagePutAI(t, h, false); code != http.StatusOK {
 			t.Fatalf("builtin PUT ai=false before staging: %d %v", code, out)
 		}
-		if !h.connectors.Enabled(imessagewire.ID) {
-			t.Fatal("precondition: the built-in registry switch stays on with AI off (built-in path unchanged)")
+		if h.connectors.Enabled(imessagewire.ID) || !h.connectorSwitchShown(imessagewire.ID) {
+			t.Fatal("AI off must hold the producer without changing the owner switch")
 		}
 	}
 	logPath := filepath.Join(t.TempDir(), "plugin-calls.log")
@@ -876,7 +884,7 @@ func imessageAIForwardStagedHub(t *testing.T, aiOff bool) (*Manager, string) {
 }
 
 // TestIMessageProviderAIHandOffNeverEnabledBeforeBridge (T11) drives the two production hand-off halves with the
-// switch trace installed, for AI on/off and both registration shapes (atomic forward swap from a live Remote and a
+// switch trace installed, for AI on/off and both registration shapes (atomic swap from the built-in and a
 // plain Add with no incumbent). Every trace record produced while the bridge is not ready must have effective=false;
 // the registry stays off between the halves; the package program's Init still receives the owner's generic switch
 // (active.connectors contains imessage by default) but no connector method runs before the tail; after the tail E
@@ -995,11 +1003,7 @@ func TestIMessageProviderAIHandOffNeverEnabledBeforeBridge(t *testing.T) {
 	}
 }
 
-// TestIMessageProviderAIOffRollbackRestoresBuiltin is the reverse hand-off regression: an AI-off package leaves the
-// registry imessage switch off (the host hold). Rolling the row back to the built-in atomically Replace's the
-// package conn with the module Remote; Registry.Replace inherits the id's off state, so the reconciliation must
-// reapply the stored generic switch and leave the built-in enabled (its own AI flag still false, enforcing
-// Hand-to-Persona inside the module as before).
+// Rolling back a held package preserves the saved switch without restarting sharing.
 func TestIMessageProviderAIOffRollbackRestoresBuiltin(t *testing.T) {
 	needsIMessageModule(t)
 	ctx := context.Background()
@@ -1015,8 +1019,8 @@ func TestIMessageProviderAIOffRollbackRestoresBuiltin(t *testing.T) {
 	if h.connectors.Enabled(imessagewire.ID) {
 		t.Fatal("precondition: the AI-off package is held off")
 	}
-	if c := requireOneIMessage(t, h); func() bool { _, ok := c.(*proc.Conn); return !ok }() {
-		t.Fatalf("precondition: package connector is %T, want *proc.Conn", c)
+	if !imessageOneConnectorIs(h, true) {
+		t.Fatal("expected one connector owned by the installed package")
 	}
 
 	back, err := reg.Rollback(ctx, imessageExtensionID, "test")
@@ -1026,20 +1030,7 @@ func TestIMessageProviderAIOffRollbackRestoresBuiltin(t *testing.T) {
 	if back.Record.Source != "builtin" {
 		t.Fatalf("rollback row source = %q, want builtin", back.Record.Source)
 	}
-	c := requireOneIMessage(t, h)
-	r, ok := c.(imessagewire.Remote)
-	if !ok {
-		t.Fatalf("after rollback the imessage connector is %T, want imessagewire.Remote", c)
-	}
-	if !h.connectors.Enabled(imessagewire.ID) {
-		t.Fatal("the package->built-in rollback inherited the AI-off hold and left the built-in Messages connector disabled")
-	}
-	if st := connector.StatusOf(ctx, c); st.State == connector.StateDisabled {
-		t.Fatalf("the restored built-in connector reports disabled: %+v", st)
-	}
-	if r.AI() {
-		t.Error("the restored built-in Remote must keep the stored Hand-to-Persona off choice (enforced in-module)")
-	}
+	assertBuiltinMessagesHeld(t, h)
 
 	code, out := call(t, h.routes(), http.MethodGet, "/api/v1/connectors", h.cfg.Token, "")
 	if code != http.StatusOK {
@@ -1314,177 +1305,55 @@ func TestIMessageProviderAIRetryAndCommitBeforeBridge(t *testing.T) {
 	})
 }
 
-// TestIMessageProviderAIRollbackKeepsBuiltinEnabled (T13, scenarios 2-5; scenario 1 is the end-to-end
-// TestIMessageProviderAIOffRollbackRestoresBuiltin) guards the reverse hand-off ordering and the built-in
-// compatibility boundary: package-only hold machinery must never disable the retained module Remote, and the
-// same-Mac fast path in applyIMessage's built-in branch must still restore the stored generic switch.
-func TestIMessageProviderAIRollbackKeepsBuiltinEnabled(t *testing.T) {
-	ctx := context.Background()
-
-	// Scenario 2: an AI-off approved row is staged (with no connector contribution, so the Remote is never replaced)
-	// and applyIMessage publishes the package bridge while the live connector is still the built-in Remote; then the
-	// row is rolled back to built-in and applyIMessage takes the same-Mac fast path. The Remote must stay enabled
-	// with its own AI flag false throughout. This is the Round-3 rollback finding's exact interleaving.
-	t.Run("staged_row_never_registered_same_mac", func(t *testing.T) {
-		needsIMessageModule(t)
-		h := builtinIMessageConnectorHub(t, "")
-		imessageStopProviderCleanup(t, h)
-		if code, out := imessagePutAI(t, h, false); code != http.StatusOK {
-			t.Fatalf("builtin PUT ai=false: %d %v", code, out)
-		}
-		remote := h.imessage()
-		if remote == nil || remote.AI() {
-			t.Fatal("precondition: the built-in Remote serves with AI=false")
-		}
-		if !h.connectors.Enabled(imessagewire.ID) {
-			t.Fatal("precondition: the built-in registry switch stays on with AI off")
-		}
-
-		reg := stageOfficialIMessageRowWithoutConnector(t, h, `{"machines":["mac"]}`)
-		h.applyIMessage() // package row branch: publishes the AI-off bridge; the live connector is still the Remote
-		if c := requireOneIMessage(t, h); func() bool { _, ok := c.(imessagewire.Remote); return !ok }() {
-			t.Fatalf("the retained connector must still be the module Remote, got %T", c)
-		}
-		if !h.connectors.Enabled(imessagewire.ID) {
-			t.Fatal("the package hold disabled the retained built-in Remote while the package connector was never registered")
-		}
-		assertIMessageSwitchConsistent(t, h)
-
-		back, err := reg.Rollback(ctx, imessageExtensionID, "test")
-		if err != nil {
-			t.Fatalf("rollback to the built-in row: %v", err)
-		}
-		if back.Record.Source != extension.SourceBuiltin {
-			t.Fatalf("rollback row source = %q, want builtin", back.Record.Source)
-		}
-		// The rollback callback already ran applyIMessage (same-Mac fast path); run it once more explicitly.
-		h.applyIMessage()
-		c := requireOneIMessage(t, h)
-		r, ok := c.(imessagewire.Remote)
-		if !ok {
-			t.Fatalf("after rollback the connector is %T, want imessagewire.Remote", c)
-		}
-		if !h.connectors.Enabled(imessagewire.ID) {
-			t.Fatal("the same-Mac rollback path left the retained built-in Remote disabled by the package hold")
-		}
-		if r.AI() {
-			t.Error("the restored built-in Remote must keep the stored Hand-to-Persona off choice")
-		}
-		code, out := call(t, h.routes(), http.MethodGet, "/api/v1/connectors", h.cfg.Token, "")
-		if code != http.StatusOK {
-			t.Fatalf("GET /api/v1/connectors: %d %v", code, out)
-		}
-		row := connectorRowByID(t, out, imessagewire.ID)
-		if row["enabled"] != true {
-			t.Errorf("rollback connectors row enabled = %v, want true", row["enabled"])
-		}
-	})
-
-	// Scenario 3: a rejected package replacement (hub-tool shadow or registry validation) with AI off leaves the
-	// module Remote serving and enabled.
-	t.Run("rejected_registration_keeps_remote", func(t *testing.T) {
-		needsIMessageModule(t)
-		h := builtinIMessageConnectorHub(t, "")
-		imessageStopProviderCleanup(t, h)
-		if code, out := imessagePutAI(t, h, false); code != http.StatusOK {
-			t.Fatalf("builtin PUT ai=false: %d %v", code, out)
-		}
-		bad := toolConnector{id: imessagewire.ID, tools: []string{"phone_contacts"}}
-		if err := h.replaceConnector(bad); err == nil {
-			t.Fatal("the shadow-tool replacement must be rejected")
-		}
-		invalid := &imessageBadReplaceConnector{toolConnector: toolConnector{id: imessagewire.ID, tools: nil}}
-		if err := h.replaceConnector(invalid); err == nil {
-			t.Fatal("the invalid-manifest replacement must be rejected")
-		}
-		c := requireOneIMessage(t, h)
-		r, ok := c.(imessagewire.Remote)
-		if !ok {
-			t.Fatalf("after rejected replacements the incumbent is %T, want imessagewire.Remote", c)
-		}
-		if !h.connectors.Enabled(imessagewire.ID) {
-			t.Fatal("a rejected package registration disabled the built-in Remote")
-		}
-		if r.AI() {
-			t.Error("the built-in Remote must keep AI=false")
-		}
-	})
-
-	// Scenario 4 (finding 4): reading the GENERIC connector settings fails for every read while the built-in
-	// Remote's AI-off route is used. The route must answer 200 and the built-in connector must stay enabled: the
-	// package-only hold machinery must not run on the built-in surface at all.
-	t.Run("builtin_ai_off_ignores_generic_read_failure", func(t *testing.T) {
-		needsIMessageModule(t)
-		h := builtinIMessageConnectorHub(t, "")
-		imessageStopProviderCleanup(t, h)
-		fs := imessageStagedFailureStore(t, h, 0, true)
-		code, out := imessagePutAI(t, h, false)
-		if code != http.StatusOK {
-			t.Fatalf("built-in AI-off route with failing generic reads: code=%d body=%v, want 200", code, out)
-		}
-		c := requireOneIMessage(t, h)
-		if _, ok := c.(imessagewire.Remote); !ok {
-			t.Fatalf("the built-in connector is %T, want imessagewire.Remote", c)
-		}
-		if !h.connectors.Enabled(imessagewire.ID) {
-			t.Fatal("the generic-settings read failure disabled the built-in Remote through the package hold path")
-		}
-		if r := h.imessage(); r == nil || r.AI() {
-			t.Fatal("the built-in Remote must carry AI=false")
-		}
-		// The built-in AI transition must not have read the generic settings key through the hold reconciler.
-		if n := fs.readCount(connectorSettingsKey); n != 0 {
-			t.Fatalf("the built-in AI-off path read generic connector settings %d times, want 0", n)
-		}
-	})
-
-	// Scenario 5: an AI-off held package rolls back to the built-in while generic settings reads always fail. The
-	// release must use the recorded G (zero store reads during the rollback) and leave the Remote enabled.
-	t.Run("release_uses_recorded_switch", func(t *testing.T) {
-		needsIMessageModule(t)
-		h := builtinIMessageConnectorHub(t, "")
-		imessageStopProviderCleanup(t, h)
-		reg := installOfficialIMessageRow(t, h, `{"machines":["mac"]}`)
-		waitIMessageProviderStatus(t, h, string(imessagewire.ReaderStateOK))
-		if code, out := imessagePutAI(t, h, false); code != http.StatusOK {
-			t.Fatalf("package PUT ai=false: %d %v", code, out)
-		}
-		if h.connectors.Enabled(imessagewire.ID) {
-			t.Fatal("precondition: the AI-off package is held off")
-		}
-		fs := imessageStagedFailureStore(t, h, 0, true)
-		before := fs.readCount(connectorSettingsKey)
-
-		back, err := reg.Rollback(ctx, imessageExtensionID, "test")
-		if err != nil {
-			t.Fatalf("rollback with failing generic reads: %v", err)
-		}
-		if back.Record.Source != extension.SourceBuiltin {
-			t.Fatalf("rollback source = %q, want builtin", back.Record.Source)
-		}
-		if n := fs.readCount(connectorSettingsKey) - before; n != 0 {
-			t.Fatalf("the rollback release read generic connector settings %d time(s), want 0 (recorded G)", n)
-		}
-		c := requireOneIMessage(t, h)
-		r, ok := c.(imessagewire.Remote)
-		if !ok {
-			t.Fatalf("after rollback connector is %T, want imessagewire.Remote", c)
-		}
-		if !h.connectors.Enabled(imessagewire.ID) {
-			t.Fatal("the rollback left the built-in Remote disabled despite the recorded generic switch being on")
-		}
-		if r.AI() {
-			t.Error("the restored Remote must keep AI=false")
-		}
-	})
+func assertBuiltinMessagesHeld(t *testing.T, h *Manager) {
+	t.Helper()
+	r := h.imessageSurface()
+	if !imessageOneConnectorIs(h, false) || r == nil || r.AI() || h.imessageContentHanded() || h.connectors.Enabled(imessagewire.ID) || !h.connectorSwitchShown(imessagewire.ID) {
+		t.Fatal("AI off must keep owner pages and the saved switch while holding the only built-in producer")
+	}
+	assertIMessageSwitchConsistent(t, h)
 }
 
-// TestIMessageProviderAIGenericSwitchWhileHeld (T14, finding 3) tracks the persisted generic choice separately
-// from the effective registry state: a G change made while the package is held (AI off or G already off) still
-// triggers exactly one owning-extension restart per generic PUT (the old enabledChanged compared only the effective
-// registry state, which was already off, so the restart was skipped and the stale process kept its old
-// active.connectors). AI flips never restart. The content gate stays closed whenever E is false and the fake Mac
-// sees no content call; after the hold releases the restarted generation initializes with imessage active.
+func TestIMessageProviderAIRollbackPreservesOwnerChoice(t *testing.T) {
+	needsIMessageModule(t)
+	ctx := t.Context()
+	for _, staged := range []bool{true, false} {
+		h := builtinIMessageConnectorHub(t, "")
+		if code, out := imessagePutAI(t, h, false); code != http.StatusOK {
+			t.Fatal(code, out)
+		}
+		assertBuiltinMessagesHeld(t, h)
+		before := requireOneIMessage(t, h)
+		bad := toolConnector{id: imessagewire.ID, tools: []string{"phone_contacts"}}
+		if h.replaceConnector(bad) == nil || h.replaceConnector(&imessageBadReplaceConnector{toolConnector: toolConnector{id: imessagewire.ID}}) == nil || requireOneIMessage(t, h) != before {
+			t.Fatal("invalid replacement displaced a held connector")
+		}
+		assertBuiltinMessagesHeld(t, h)
+		var reg *extension.Registry
+		if staged {
+			reg = stageOfficialIMessageRowWithoutConnector(t, h, `{"machines":["mac"]}`)
+			h.applyIMessage()
+			if requireOneIMessage(t, h) != before || h.imessageSurface() != nil || h.imessageContentHanded() {
+				t.Fatal("staged row acquired reader access")
+			}
+		} else {
+			reg = installOfficialIMessageRow(t, h, `{"machines":["mac"]}`)
+			if !imessageOneConnectorIs(h, true) || h.imessageContentHanded() {
+				t.Fatal("package failed to inherit hold")
+			}
+		}
+		if _, err := reg.Rollback(ctx, imessageExtensionID, "test"); err != nil {
+			t.Fatal(err)
+		}
+		assertBuiltinMessagesHeld(t, h)
+		fs := imessageStagedFailureStore(t, h, 0, true)
+		if code, out := imessagePutAI(t, h, false); code != http.StatusOK || fs.readCount(connectorSettingsKey) != 0 {
+			t.Fatal("AI off did not reuse the recorded owner switch", code, out)
+		}
+		assertBuiltinMessagesHeld(t, h)
+	}
+}
+
 func TestIMessageProviderAIGenericSwitchWhileHeld(t *testing.T) {
 	wasBuiltin := fakeNodesBuiltin
 	fakeNodesBuiltin = true
@@ -1650,10 +1519,7 @@ func TestIMessageProviderLockFreeGateAtomic(t *testing.T) {
 	// Semantic half: set the visibility control directly (as the config owner would) and read the lock-free
 	// predicate/gate before any enforce/reconcile. The published capability bit comes from the registered package
 	// manifest (the recording plugin does not declare CapInboxVisibility), so the block is visible at once.
-	h.cfg.Inbox.Visibility = &assistantwire.InboxVisibilityConfig{
-		Sources:     []string{imessagewire.ID},
-		DirectChats: true,
-	}
+	blockIMessageVisibility(t, h)
 	if !h.imessageVisibilityBlockedLockFree() {
 		t.Fatal("imessageVisibilityBlockedLockFree must observe the fresh config and the published capability")
 	}

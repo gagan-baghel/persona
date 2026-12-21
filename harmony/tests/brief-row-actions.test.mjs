@@ -5,7 +5,7 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module';
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('.ets') && ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/SurfaceStream', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
+    if (context.parentURL?.endsWith('.ets') && ['../core/ChatDiagnostics', '../core/OutboundSenders', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
       return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -71,7 +71,7 @@ test('a decision and a repeated copy of its round share one in-flight and one re
   const task=s.act('accept');assert.equal(s.feed.briefOutcome('accept',s.row),'busy');
   assert.equal(await s.feed.performBriefAction(copy,'accept',s.row,'accept',visible),false);
   release();assert.equal(await task,true);
-  assert.equal(s.calls.length,1);assert.deepEqual(s.calls[0].body,{asked_at:round});assert.equal(s.calls[0].path,'/api/v1/todos/todo%2Fa/accept?manager=work');
+  assert.equal(s.calls.length,1);assert.deepEqual(s.calls[0].body,{asked_at:round});assert.equal(s.calls[0].path,'/api/v1/tasks/todo%2Fa/accept?manager=work');
   assert.equal(s.feed.briefOutcome('accept',s.row),'recommended');
   const reopened=new AssistantFeedModel();await reopened.open(s.client,s.session,false);reopened.items=[copy];
   assert.equal(reopened.briefOutcome('accept',s.row),'recommended');assert.equal(await reopened.performBriefAction(copy,'accept',s.row,'complete',visible),false);
@@ -127,7 +127,7 @@ test('a known task on the same Hub uses its real manager repository; an unverifi
   const remote={async call(path,method,body,op,allow){assert.ok(allow());written.push([path,method,body]);return {ok:true}}};
   const foreign={profile:{id:s.group,manager:'other'},connected:true,connectionGeneration:()=>1,scope:()=>s.group+'/other',owns:(e,k)=>e===1 && k===s.group+'/other',repo:()=>remote,operationBlocked:()=>false};
   s.client.viewFor=async row=>{assert.equal(row.manager,'other');return foreign};
-  assert.equal(await s.act('accept'),true);assert.equal(written[0][0],'/api/v1/todos/todo%2Fa/accept?manager=other');
+  assert.equal(await s.act('accept'),true);assert.equal(written[0][0],'/api/v1/tasks/todo%2Fa/accept?manager=other');
   const hostile=await scenario(()=>({ok:true}),{row:{manager:'foreign'}});assert.equal(await hostile.act('accept'),false);assert.equal(hostile.calls.length,0);
 });
 

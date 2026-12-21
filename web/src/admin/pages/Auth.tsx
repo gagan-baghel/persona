@@ -18,9 +18,9 @@ function Frame({ title, subtitle, children, hubName }: { title: string; subtitle
             <AdminIcon name="shield" size={20} />
           </span>
           <div>
-            {hubName && <div className="mb-1 text-[11.5px] font-medium tracking-[0.04em] text-ink-3">{hubName}</div>}
+            {hubName && <div className="mb-1 text-submeta font-medium tracking-[0.04em] text-ink-3">{hubName}</div>}
             <h1 className="text-[18px] font-semibold tracking-tight text-ink">{title}</h1>
-            <p className="mt-1.5 text-[13px] leading-relaxed text-ink-2">{subtitle}</p>
+            <p className="mt-1.5 text-meta leading-relaxed text-ink-2">{subtitle}</p>
           </div>
         </div>
         {children}
@@ -50,11 +50,11 @@ export function Setup({ state, onDone }: { state: AdminState; onDone: (s: AdminS
   if (!state.can_setup)
     return (
       <Frame hubName={state.hub_name} title={t("admin-pages-auth.no_password_title")} subtitle={t("admin-pages-auth.no_password_subtitle")}>
-        <div className="rounded-card bg-surface p-4 text-[12.5px] leading-relaxed text-ink-2 shadow-card">
+        <div className="rounded-card bg-surface p-4 text-tree-row leading-relaxed text-ink-2 shadow-card">
           <p>{t("admin-pages-auth.pick_either")}</p>
           <ul className="mt-2 list-disc space-y-1.5 pl-4 marker:text-ink-3">
             <li>{t("admin-pages-auth.open_on_lan")}</li>
-            <li>{tRich("admin-pages-auth.run_reset", { command: <code className="whitespace-nowrap rounded-[5px] bg-field px-1 py-0.5 font-mono text-[11.5px] shadow-hairline">{CMD}</code> })}</li>
+            <li>{tRich("admin-pages-auth.run_reset", { command: <code className="whitespace-nowrap rounded-[5px] bg-field px-1 py-0.5 font-mono text-submeta shadow-hairline">{CMD}</code> })}</li>
           </ul>
         </div>
       </Frame>
@@ -84,18 +84,18 @@ export function Setup({ state, onDone }: { state: AdminState; onDone: (s: AdminS
         {needCode && (
           <div className="mb-4 border-b border-line pb-4">
             {prefilled ? (
-              <p className="mb-3 rounded-control bg-inset px-3 py-2.5 text-[12px] leading-relaxed text-ink-2 shadow-hairline">{t("admin-pages-auth.code_prefilled")}</p>
+              <p className="mb-3 rounded-control bg-inset px-3 py-2.5 text-label leading-relaxed text-ink-2 shadow-hairline">{t("admin-pages-auth.code_prefilled")}</p>
             ) : (
-              <div className="mb-3 rounded-control bg-inset px-3 py-2.5 text-[12px] leading-relaxed text-ink-2 shadow-hairline">
+              <div className="mb-3 rounded-control bg-inset px-3 py-2.5 text-label leading-relaxed text-ink-2 shadow-hairline">
                 <p>{t("admin-pages-auth.code_intro")}</p>
                 <ul className="mt-1.5 list-disc space-y-1 pl-4 marker:text-ink-3">
-                  <li>{tRich("admin-pages-auth.code_from_setup", { command: <span className="whitespace-nowrap font-mono text-[11.5px]">personad hub setup</span> })}</li>
-                  <li>{tRich("admin-pages-auth.code_from_command", { command: <span className="whitespace-nowrap font-mono text-[11.5px]">personad hub admin setup-code</span> })}</li>
+                  <li>{tRich("admin-pages-auth.code_from_setup", { command: <span className="whitespace-nowrap font-mono text-submeta">personad hub setup</span> })}</li>
+                  <li>{tRich("admin-pages-auth.code_from_command", { command: <span className="whitespace-nowrap font-mono text-submeta">personad hub admin setup-code</span> })}</li>
                   <li>
                     {/* the hub's systemd unit keeps its personad name (docs/operations/rename.md): the command is the real one */}
                     {tRich("admin-pages-auth.code_from_logs", {
-                      systemd: <span className="whitespace-nowrap font-mono text-[11.5px]">journalctl --user -u personad</span>,
-                      docker: <span className="whitespace-nowrap font-mono text-[11.5px]">docker compose logs hub</span>,
+                      systemd: <span className="whitespace-nowrap font-mono text-submeta">journalctl --user -u personad</span>,
+                      docker: <span className="whitespace-nowrap font-mono text-submeta">docker compose logs hub</span>,
                     })}
                   </li>
                 </ul>
@@ -111,10 +111,10 @@ export function Setup({ state, onDone }: { state: AdminState; onDone: (s: AdminS
         <Button type="submit" tone="primary" busy={busy} disabled={!pw || short || mismatch || again !== pw || (needCode && !code.trim())} className="mt-4 h-9 w-full">
           {t("admin-pages-auth.set_and_enter")}
         </Button>
-        <p className="mt-3 min-h-5 text-center text-[12.5px] text-red" role="alert">
+        <p className="mt-3 min-h-5 text-center text-tree-row text-red" role="alert">
           {error}
         </p>
-        <p className="text-center text-[11.5px] leading-relaxed text-ink-3">
+        <p className="text-center text-submeta leading-relaxed text-ink-3">
           {tRich("admin-pages-auth.forgot_later", { command: <span className="whitespace-nowrap font-mono">{CMD}</span> })}
         </p>
       </form>
@@ -155,17 +155,17 @@ export function Login({ state, onDone, notice }: { state: AdminState; onDone: (s
             placeholder={t("admin-pages-auth.admin_password")}
             aria-label={t("admin-pages-auth.admin_password")}
             autoComplete="current-password"
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+            className="min-w-0 flex-1 bg-transparent text-meta text-ink outline-none placeholder:text-ink-3"
           />
         </label>
         <Button type="submit" tone="primary" busy={busy} disabled={!pw} className="mt-1.5 h-9 w-full">
           {t("admin-pages-auth.sign_in")}
         </Button>
       </form>
-      <p className="mt-3 min-h-5 text-center text-[12.5px] text-red" role="alert">
+      <p className="mt-3 min-h-5 text-center text-tree-row text-red" role="alert">
         {error}
       </p>
-      <p className="text-center text-[11.5px] leading-relaxed text-ink-3">
+      <p className="text-center text-submeta leading-relaxed text-ink-3">
         {tRich("admin-pages-auth.forgot", { command: <span className="whitespace-nowrap font-mono">{CMD}</span> })}
       </p>
     </Frame>

@@ -73,8 +73,10 @@ func TestRestoredScheduledRetryKeepsDeadline(t *testing.T) {
 		t.Fatalf("retry ran before its original deadline: %+v", p)
 	case <-time.After(75 * time.Millisecond):
 	}
+	var retryText string
 	select {
-	case <-sent:
+	case p := <-sent:
+		retryText, _ = p["text"].(string)
 	case <-time.After(2 * time.Second):
 		t.Fatal("retry did not run at its original deadline")
 	}
@@ -82,7 +84,8 @@ func TestRestoredScheduledRetryKeepsDeadline(t *testing.T) {
 		doc, err := second.schedule().ReadDelayedWaits(context.Background())
 		return err == nil && len(doc.Waits) == 1 && doc.Waits[0].Dispatch != nil && doc.Waits[0].Dispatch.RunID != ""
 	})
-	n.setItems(proto.Item{ID: "restored-retry-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"})
+	n.setItems(proto.Item{ID: "restored-retry-prompt", Role: "user", Kind: proto.KindText, Text: retryText},
+		proto.Item{ID: "restored-retry-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}, turnDurationItem())
 	n.setSessions("server", proto.Session{MachineID: "server", SessionID: "s1", Assistant: true, Cwd: "/assistant",
 		Status: proto.StatusDone, State: proto.StateIdle, LastText: "Done", UpdatedAt: time.Now()})
 	waitFor(t, "the completed retry to leave the backlog", func() bool {
@@ -467,8 +470,10 @@ func TestScheduledRetryStopAfterClaimReleasesWithoutSending(t *testing.T) {
 					t.Fatalf("release failure did not retain conservative recovery: waits=%+v err=%v sends=%d", doc.Waits, err, n.sent())
 				}
 			} else {
-				n.onAssistantSend = func(f *fakeHub, _ map[string]any) {
-					f.items = []proto.Item{{ID: "stop-retry-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}}
+				n.onAssistantSend = func(f *fakeHub, p map[string]any) {
+					retryText, _ := p["text"].(string)
+					f.items = []proto.Item{{ID: "stop-retry-prompt", Role: "user", Kind: proto.KindText, Text: retryText},
+						{ID: "stop-retry-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}, turnDurationItem()}
 					f.sessions["server"] = []proto.Session{{MachineID: "server", SessionID: "s1", Assistant: true,
 						Status: proto.StatusDone, State: proto.StateIdle, LastText: "Done", UpdatedAt: time.Now()}}
 				}
@@ -545,18 +550,16 @@ func TestReceiptRecheckNewGenerationReplacesLocalTimer(t *testing.T) {
 	})
 }
 
-type failOnePutStore struct {
-	Store
-	key    string
-	failed bool
-}
-
-func (st *failOnePutStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == st.key && !st.failed {
-		st.failed = true
-		return errors.New("run history write failed")
-	}
-	return st.Store.PutSetting(ctx, key, value)
+// failOnePut is st whose first write of key fails.
+func failOnePut(st Store, key string) *storeOver {
+	failed := false
+	return &storeOver{Store: st, putSetting: func(ctx context.Context, k string, value any) error {
+		if k == key && !failed {
+			failed = true
+			return errors.New("run history write failed")
+		}
+		return st.PutSetting(ctx, k, value)
+	}}
 }
 
 func TestUnknownRetryOutcomeRetriesFailedRunSave(t *testing.T) {
@@ -565,7 +568,7 @@ func TestUnknownRetryOutcomeRetriesFailedRunSave(t *testing.T) {
 	if _, ok, err := first.schedule().ClaimDelayedWait(context.Background(), w.ID, "interrupted", time.Now()); err != nil || !ok {
 		t.Fatalf("claim = %v, %v", ok, err)
 	}
-	failedWrite := &failOnePutStore{Store: st, key: schedule.RunsKey}
+	failedWrite := failOnePut(st, schedule.RunsKey)
 	second := newServiceOn(t, n, failedWrite)
 	second.schedule().RestoreDelayedWaits(context.Background())
 	doc, err := second.schedule().ReadDelayedWaits(context.Background())
@@ -613,14 +616,14 @@ func TestUnknownRetryOutcomeSurvivesHistoryTruncation(t *testing.T) {
 }
 
 type releaseSessionsHub struct {
-	Hub
+	Hub     Hub
 	once    sync.Once
 	read    chan struct{}
 	release chan struct{}
 	limited proto.Session
 }
 
-func (h *releaseSessionsHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *releaseSessionsHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionsList {
 		h.once.Do(func() {
 			close(h.read)
@@ -662,7 +665,7 @@ func TestPartialRestoreDoesNotRequeueLiveReceiptClaim(t *testing.T) {
 	limited := limitTurn("s1", time.Now().Add(time.Hour), true)
 	limited.MachineID, limited.Agent, limited.UpdatedAt = "box", "claude", time.Now()
 	hub := &releaseSessionsHub{Hub: f, read: make(chan struct{}), release: make(chan struct{}), limited: limited}
-	second.hub = hub
+	second.hub = &hubOver{Hub: f, deviceCall: hub.deviceCall}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	second.running.Store(&ctx)
@@ -738,32 +741,24 @@ func (st *compareValueGate) CompareSetting(ctx context.Context, key string, revi
 	return st.Store.(schedule.DelayedWaitCAS).CompareSetting(ctx, key, revision, value)
 }
 
-type failFirstSettingStore struct {
-	Store
-	failed chan struct{}
-	fail   bool
-}
-
-func (st *failFirstSettingStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == schedule.DelayedWaitsKey && st.fail {
-		st.fail = false
-		close(st.failed)
-		return false, errors.New("database unavailable")
-	}
-	return st.Store.Setting(ctx, key, out)
-}
-
 func TestDelayedWaitsRecoveryLoopRetriesStoreFailure(t *testing.T) {
 	st := withDelayedWaitCAS(&memStore{})
 	_, n, _ := newDelayedRetryFixture(t, st)
-	flaky := &failFirstSettingStore{Store: st, failed: make(chan struct{}), fail: true}
-	second := newServiceOn(t, n, flaky)
+	failed, fail := make(chan struct{}), true
+	second := newServiceOn(t, n, &storeOver{Store: st, setting: func(ctx context.Context, key string, out any) (bool, error) {
+		if key == schedule.DelayedWaitsKey && fail {
+			fail = false
+			close(failed)
+			return false, errors.New("database unavailable")
+		}
+		return st.Setting(ctx, key, out)
+	}})
 	setTasks(second, schedule.Task{ID: "p", Prompt: "go", Repeat: schedule.RepeatInterval, EveryMinutes: 30,
 		At: time.Now().Add(time.Hour), Enabled: true, MachineID: "server"})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go second.Run(ctx)
-	<-flaky.failed
+	<-failed
 	waitFor(t, "the restored retry after the store recovers", func() bool { return n.sent() == 1 })
 }
 

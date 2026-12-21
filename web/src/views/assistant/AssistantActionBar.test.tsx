@@ -46,6 +46,8 @@ let moreConversations: Session[];
 let assistantExtra: Record<string, unknown>;
 /** The conversation's tray in the feed answer (#25810): In progress's number is the manager's; undefined is a hub without trays. */
 let trayRunning: number | undefined;
+/** Finished as the manager sorts it, when a test has the tray carry it (#32793). */
+let trayFinished: unknown;
 let trayRev = 0;
 /** The manager sends the conversation a new tray with In progress at n (#25810): the next feed read carries it, a rev up. */
 async function hubRunning(n: number) {
@@ -70,11 +72,12 @@ beforeEach(async () => {
   moreConversations = [];
   assistantExtra = {};
   trayRunning = 1;
+  trayFinished = undefined;
   todo = { id: "tray-task", title: "Demo task", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at, pr_url: "https://github.com/example/demo/pull/42", agents: [{ machine_id: "demo", session_id: "worker", linked_at: at }], supervision: { supervisor: conversation, progress: { kind: "progress", step: 2, steps: 5, text: "Run the checks", at } } };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     if (init?.method && init.method !== "GET") writes.push(path);
-    const body = path.includes("/push/ln-mode") ? { enabled: false } : path.includes("/feed") ? { items: feed, plans: { [plan.id]: plan }, task_cards: [{ id: `plan:${plan.id}:0`, plan_id: plan.id, index: 0, todo_id: todo.id, at, updated_at: at, state: "accepted" }], ...(trayRunning === undefined ? {} : { tray: { epoch: "e1", rev: ++trayRev, as_of: 0, entries: { running: { n: trayRunning } } } }) } : path.includes("/todos") ? { todos: [todo, ...moreTodos] } : path.includes("/sessions") ? { sessions: [{ machine_id: "demo", session_id: "worker", title: "Demo agent", state: "working", status: "working", updated_at: at }, ...moreSessions] } : path.includes("/interactions") ? { interactions: moreInteractions } : /\/assistant(\?|$)/.test(path) && mainChat ? { machine_id: "demo", main: mainChat, conversations: moreConversations, ...assistantExtra } : {};
+    const body = path.includes("/push/ln-mode") ? { enabled: false } : path.includes("/feed") ? { items: feed, plans: { [plan.id]: plan }, task_cards: [{ id: `plan:${plan.id}:0`, plan_id: plan.id, index: 0, todo_id: todo.id, at, updated_at: at, state: "accepted" }], ...(trayRunning === undefined ? {} : { tray: { epoch: "e1", rev: ++trayRev, as_of: 0, entries: { running: { n: trayRunning }, ...(trayFinished ? { finished: trayFinished } : {}) } } }) } : path.includes("/todos") ? { todos: [todo, ...moreTodos] } : path.includes("/sessions") ? { sessions: [{ machine_id: "demo", session_id: "worker", title: "Demo agent", state: "working", status: "working", updated_at: at }, ...moreSessions] } : path.includes("/interactions") ? { interactions: moreInteractions } : /\/assistant(\?|$)/.test(path) && mainChat ? { machine_id: "demo", main: mainChat, conversations: moreConversations, ...assistantExtra } : {};
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   }));
   await act(async () => {
@@ -185,8 +188,14 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(card()?.textContent).toContain(t("assistant-tasks.result_retryable"));
     expect(trays()).toContain(t("assistant-tasks.result_retryable"));
     expect(hasButton(card(), t("assistant-tasks.retry"))).toBe(true);
-    await act(async () => { putTodo({ ...todo, result_report: { id: retry.id, state: "unconfirmed" } }); });
+    const reason = "The reviewing chat needs a different model.";
+    await act(async () => { putTodo({ ...todo, result_report: { ...retry, reason } }); });
+    expect(card()?.textContent).toContain(reason);
+    expect(trays()).toContain(reason);
+    expect(hasButton(card(), t("assistant-tasks.retry"))).toBe(true);
+    await act(async () => { putTodo({ ...todo, result_report: { id: retry.id, state: "unconfirmed", reason } }); });
     expect(card()?.textContent).toContain(t("assistant-tasks.result_unconfirmed"));
+    expect(trays()).not.toContain(reason);
     expect(hasButton(card(), t("assistant-tasks.retry"))).toBe(false);
   });
 
@@ -224,7 +233,7 @@ describe("Assistant Needs you / In progress trays", () => {
     const pass = row?.querySelector<HTMLButtonElement>(`button[title="${t("assistant-brief.accept_row", { title })}"]`);
     expect(pass).toBeDefined();
     await act(async () => pass!.click());
-    expect(writes).toContain("/api/v1/todos/verify-task/accept");
+    expect(writes).toContain("/api/v1/tasks/verify-task/accept");
   });
 
   it("shows and answers the step behind a direction's rolled-up Needs you row", async () => {
@@ -260,12 +269,12 @@ describe("Assistant Needs you / In progress trays", () => {
     await act(async () => row.querySelector<HTMLButtonElement>("button[data-needs-title]")!.click());
     expect(getPanel()).toEqual({ kind: "task", todo: step.id });
 
-    const option = [...row.querySelectorAll("button")].find((button) => button.textContent === "Stable");
+    const option = [...row.querySelectorAll("[data-decision-option]")].find((label) => label.textContent === "Stable")?.closest("button");
     expect(option).toBeDefined();
     await act(async () => option!.click());
     const answers = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
     expect(answers.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
-      [`/api/v1/todos/${step.id}/accept`, { asked_at: at, option: "Stable" }],
+      [`/api/v1/tasks/${step.id}/accept`, { asked_at: at, option: "Stable" }],
     ]);
   });
 
@@ -314,10 +323,10 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(row.closest("[data-needs-supervisor]")?.getAttribute("data-needs-supervisor")).toBe(supervisor === conversation ? undefined : supervisor);
     expect(host.querySelector('[data-needs-row="task:dismissed-review"]')).toBeNull();
     expect(host.querySelector('[data-needs-row="task:held-review"]')).toBeNull();
-    const option = [...row.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Release only");
+    const option = [...row.querySelectorAll("[data-decision-option]")].find((label) => label.textContent === "Release only")?.closest("button");
     expect(option).toBeDefined();
     await act(async () => option!.click());
-    const sends = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/todos/release-review/accept") && init?.method === "POST");
+    const sends = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/tasks/release-review/accept") && init?.method === "POST");
     expect(sends).toHaveLength(1);
     expect(JSON.parse(String(sends[0][1]?.body))).toEqual({ asked_at: at, option: "Release only" });
   });
@@ -668,7 +677,7 @@ describe("Assistant Needs you / In progress trays", () => {
       const buttons = [...row.querySelectorAll("button")].map((b) => b.textContent);
       expect(buttons).toEqual([t("assistant-task-actions.use_launcher_instead", { launcher: "claude" }), t("assistant-tasks.retry"), t("assistant-tasks.remove")]);
       await act(async () => row.querySelector<HTMLButtonElement>("[data-retry-launcher=claude]")!.click());
-      expect(writes).toContain("/api/v1/todos/launcher-todo/retry");
+      expect(writes).toContain("/api/v1/tasks/launcher-todo/retry");
     } finally {
       getState().features = features;
       delete getFeedState().plans[reuse.id];
@@ -948,16 +957,48 @@ describe("Assistant Needs you / In progress trays", () => {
     Object.assign(getState() as unknown as Record<string, unknown>, { features: ["todo_seen"] });
     const answer = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
-      if (!String(url).includes("/todos/f-new/seen")) return answer(url, init);
+      // W2-S5a: the seen write now targets /tasks first; match either prefix.
+      if (!String(url).includes("/f-new/seen")) return answer(url, init);
       writes.push(`${init?.method} ${String(url)}`);
       return new Response(JSON.stringify({ todo: { ...moreTodos[1], seen_at: now.toISOString() } }), { headers: { "Content-Type": "application/json" } });
     });
     await act(async () => rows()[0].click());
     expect(getPanel()).toEqual({ kind: "task", todo: "f-new" });
-    expect(writes.filter((path) => path.includes("/seen"))).toEqual([expect.stringMatching(/^PUT .*\/todos\/f-new\/seen$/)]);
+    expect(writes.filter((path) => path.includes("/seen"))).toEqual([expect.stringMatching(/^PUT .*\/tasks\/f-new\/seen$/)]);
     expect(rows().map((row) => row.dataset.taskSlot)).toEqual(["task:f-new", "task:f-seen"]);
     expect(rows().map((row) => row.querySelector("[data-task-status]")!.getAttribute("data-task-status"))).toEqual(["done", "done"]);
     expect(entry("finished").textContent).toBe(label.finished);
+  });
+
+  it("lists a task made long ago and closed today from the tray's Finished, reading its row the bounded list lacks (#32793)", async () => {
+    const done = (id: string, title: string, createdAt: string, doneAt: string): Todo => ({ id, title, origin: conversation, created_at: createdAt, updated_at: doneAt, done_at: doneAt, agents: [] });
+    // the list keeps only the newest closed to-dos by creation: the one made weeks ago is not in it
+    const long = done("f-long", "Update the setup guide", "2026-10-01T07:00:00Z", "2026-11-10T08:40:00Z");
+    moreTodos = [done("f-recent", "Rename the settings tab", "2026-11-09T07:00:00Z", "2026-11-10T08:30:00Z")];
+    trayFinished = { n: 2, rows: [{ key: "task:f-long", fresh: true }, { key: "task:f-recent", fresh: true }] };
+    const reads: string[] = [];
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      // W2-S5b: the cold row read tries /tasks/{id} first ({ task } envelope).
+      if (String(url).includes("/tasks/f-long")) {
+        reads.push(String(url));
+        return new Response(JSON.stringify({ task: long }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (!String(url).includes("/todos/f-long")) return answer(url, init);
+      reads.push(String(url));
+      return new Response(JSON.stringify({ todo: long }), { headers: { "Content-Type": "application/json" } });
+    });
+    await act(async () => {
+      await refreshTodos();
+      await loadFeed(conversation);
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(entry("finished").textContent).toBe(`${label.finished}2`);
+    act(() => entry("finished").click());
+    const rows = [...host.querySelectorAll<HTMLElement>("[data-tray-finished] [data-task-slot]")].map((row) => row.dataset.taskSlot);
+    expect(rows).toEqual(["task:f-long", "task:f-recent"]);
+    // one read by id, no wider list
+    expect(reads).toHaveLength(1);
   });
 
   it.each([
@@ -1264,7 +1305,8 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(host.querySelector('[data-brief-row="accept"]')).toBeNull();
     expect(host.textContent).toContain(t("assistant-tasks.tray_empty_pending"));
     expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatch(/\/todos\/tray-task$/);
+    // W2-S5a: the finish PATCH targets the canonical /tasks twin first.
+    expect(writes[0]).toMatch(/\/tasks\/tray-task$/);
     const request = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PATCH")!;
     expect(JSON.parse(String(request[1]?.body))).toEqual({ done: true });
     expect(writes.filter((path) => /accept|message|resume/.test(path))).toEqual([]);
@@ -1972,7 +2014,8 @@ describe("Assistant Needs you / In progress trays", () => {
       expect(close.hasAttribute("data-close-armed")).toBe(true);
       expect(writes).toHaveLength(0);
       await act(async () => close.click());
-      expect(writes).toEqual(["/api/v1/todos/held-elsewhere"]);
+      // W2-S5a: the owner-close PATCH is sent to the canonical /tasks item twin.
+      expect(writes).toEqual(["/api/v1/tasks/held-elsewhere"]);
       expect(JSON.parse(String(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PATCH")![1]?.body))).toEqual({ done: true });
       // the row leaves Needs you at once and the badge drops with it
       expect(host.querySelector('[data-needs-row="task:held-elsewhere"]')).toBeNull();

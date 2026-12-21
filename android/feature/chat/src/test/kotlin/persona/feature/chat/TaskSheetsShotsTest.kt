@@ -161,7 +161,7 @@ class TaskSheetsShotsTest {
         }
         rule.onAllNodesWithText("更新发布说明", useUnmergedTree = true)[0].performClick()
         rule.waitForIdle()
-        assertTrue("no task sheet", rule.onAllNodesWithText("正在开 Agent", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue("no task sheet", rule.onAllNodesWithText("正在启动 Agent", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
     }
 
     /** The task card in the conversation says what its agent's card asks; with no card, as before. */
@@ -230,8 +230,8 @@ class TaskSheetsShotsTest {
     @Test fun detailBoard() = shot("detail", AppStyle.Board, false, "打开对话")
     @Test fun detailBoardDark() = shot("detail", AppStyle.Board, true, "打开对话")
 
-    @Test fun startingGlass() = shot("starting", AppStyle.Glass, false, "正在开 Agent")
-    @Test fun startingGlassDark() = shot("starting", AppStyle.Glass, true, "正在开 Agent")
+    @Test fun startingGlass() = shot("starting", AppStyle.Glass, false, "正在启动 Agent")
+    @Test fun startingGlassDark() = shot("starting", AppStyle.Glass, true, "正在启动 Agent")
 
     @Test fun boardGlass() = shot("board", AppStyle.Glass, false, "已完成")
     @Test fun boardGlassDark() = shot("board", AppStyle.Glass, true, "已完成")

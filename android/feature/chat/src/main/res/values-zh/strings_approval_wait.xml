@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_approval_step_waiting">等待批准</string>
+    <string name="chat_approval_step_declined">未批准</string>
+    <plurals name="chat_approval_work_waiting">
+        <item quantity="other">%1$s，%2$d 项等待审批</item>
+    </plurals>
+    <plurals name="chat_approval_work_declined">
+        <item quantity="other">%1$s，%2$d 项未批准</item>
+    </plurals>
+</resources>

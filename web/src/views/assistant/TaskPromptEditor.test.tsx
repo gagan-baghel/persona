@@ -11,7 +11,7 @@ import { storeDraft } from "../../lib/drafts";
 import { HISTORY_PREFIX, recordSent } from "../../lib/send-history";
 import { reloadSavedPrompts, resetSavedPrompts } from "../../lib/saved-prompts";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice } from "../../lib/manager-choice";
-import { useMentionRows, type MentionSource } from "../chat/ComposerPanel";
+import { useMentionRows, type MentionSource } from "../shell/chat/ComposerPanel";
 import { toast } from "../../ui/atoms";
 import { changeComposerField, composerField, composerFieldText } from "../chat/composer-test-field";
 import { readInlineBody } from "../../lib/inline-message";

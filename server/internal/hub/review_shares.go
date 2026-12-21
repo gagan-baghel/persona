@@ -80,9 +80,6 @@ func reviewJSONError(w http.ResponseWriter, status int, code, message string) {
 	publicshare.Error(w, status, code, message)
 }
 
-func isReviewPath(path string) bool       { return publicshare.IsPath(path) }
-func redactReviewPath(path string) string { return publicshare.RedactPath(path) }
-
 func reviewSnapshotStatus(snapshot db.ReviewSnapshot, now time.Time) string {
 	return string(publicshare.Status(snapshot, now))
 }
@@ -118,7 +115,7 @@ func (h *Hub) serveReviewSite(w http.ResponseWriter, r *http.Request) {
 	}
 	publicshare.ServeSite(w, r, dir, webDist, func() bool {
 		origin, dedicated := h.sharingDispatchTarget()
-		return dedicated && origin != "" && matchesShareOriginHost(r, origin)
+		return dedicated && origin != "" && publicshare.MatchesOriginHost(r, origin)
 	})
 }
 

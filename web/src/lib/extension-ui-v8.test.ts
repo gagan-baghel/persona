@@ -8,7 +8,7 @@ const example = (name: string) => JSON.parse(readFileSync(new URL(`../../../sche
 
 describe("UI 8: reading a view", () => {
   it("is the version the web sends", () => {
-    expect(UI_VERSION).toBe(17);
+    expect(UI_VERSION).toBe(18);
   });
 
   it("keeps the columns layout and every section field of the examples", () => {

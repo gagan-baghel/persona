@@ -23,6 +23,9 @@ const (
 	CodeLocalUnreadable   = "local_unreadable"
 	CodeRemoteUnavailable = "remote_unavailable"
 	CodeTodoImage         = "todo_image_unavailable"
+	// codeSensitivePath matches localimage.CodeSensitivePath without adding an exported record
+	// to this ratcheted component.
+	codeSensitivePath = "sensitive_path"
 )
 
 // deterministicCodes are failures the caller can fix by changing the path, file or image
@@ -35,6 +38,7 @@ var deterministicCodes = map[string]bool{
 	CodeNotFound:        true,
 	CodeLocalUnreadable: true,
 	CodeTodoImage:       true,
+	codeSensitivePath:   true,
 	"read_failed":       true,
 }
 
@@ -71,9 +75,11 @@ func FixEnglish(code string) string {
 	case CodeLocalUnreadable:
 		return "make the file readable on that computer, or pass a valid img_key or preview_url"
 	case CodeInvalidFormat:
-		return "convert it to a supported PNG, JPEG, WebP or GIF image, or pass a valid img_key or preview_url"
+		return "convert it to a supported PNG, JPEG, WebP, GIF or BMP image, or pass a valid img_key or preview_url"
 	case CodeTooLarge:
 		return "resize or compress it to at most 5 MiB, or pass a valid img_key or preview_url"
+	case codeSensitivePath:
+		return "choose an image outside credential, key, certificate and hub data locations (for example a workspace or scratch folder), or pass a valid img_key or preview_url"
 	case CodeTodoImage:
 		return "attach the image to this task first, or pass a valid img_key, path or preview_url"
 	default:

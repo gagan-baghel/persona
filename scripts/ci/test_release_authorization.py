@@ -1,9 +1,13 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/release.yml"
@@ -17,7 +21,7 @@ class ReleaseAuthorizationTests(unittest.TestCase):
 
     def run_authorization(self, actor, triggering_actor):
         return subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", self.script],
+            [host_bash.bash(), "-euo", "pipefail", "-c", self.script],
             cwd=ROOT,
             env={**os.environ, "ACTOR": actor, "TRIGGERING_ACTOR": triggering_actor},
             capture_output=True,
@@ -41,7 +45,7 @@ class ReleaseAuthorizationTests(unittest.TestCase):
 
     def test_authorization_precedes_every_checkout_build_and_upload(self):
         self.assertEqual(self.jobs["authorize"]["runs-on"], "ubuntu-latest")
-        self.assertNotIn("permissions", self.jobs["authorize"])
+        self.assertEqual(self.jobs["authorize"]["permissions"], {"contents": "read", "pull-requests": "read"})
         self.assertEqual(self.jobs["smoke"]["needs"], "authorize")
         self.assertEqual(self.jobs["publish"]["needs"], ["authorize", "smoke"])
         self.assertEqual(self.workflow["permissions"]["contents"], "read")

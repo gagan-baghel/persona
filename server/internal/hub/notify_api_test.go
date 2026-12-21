@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -20,7 +21,7 @@ func TestNotifyOccurrencePostgres(t *testing.T) {
 	h := newTestHub(t)
 	h.store = testDB(t)
 	disablePushGradingForTest(t, h.push)
-	h.push.now = func() time.Time { return time.Date(2026, 12, 9, 23, 30, 0, 0, time.UTC) }
+	setGradingClock(h, time.Date(2026, 12, 9, 23, 30, 0, 0, time.UTC))
 	phone := &client{role: roleFull, device: "phone", out: make(chan []byte, 12), meta: clientMeta{features: map[string]bool{"ws_notify": true}}}
 	addTestClient(h, phone)
 	defer removeTestClient(h, phone)
@@ -74,6 +75,7 @@ func TestNotifyOccurrencePostgres(t *testing.T) {
 		t.Fatal("a different installation or occurrence was deduplicated by collapse ID")
 	}
 	requireNoError(t, h.push.setPrefs("phone", NotifyPrefs{Input: false}))
+	moveGradingClock(h, h.push.now().Add(pushburst.DefaultWindow)) // three went out: a fourth would hit the subject cap
 	if got := post(strings.Replace(body, "ready:", "remind:", 1), 200); got.Reason != "filtered" {
 		t.Fatalf("preference bypass: %+v", got)
 	}
@@ -242,7 +244,7 @@ func TestNotifyAPI(t *testing.T) {
 	post := func(token, body string) (int, map[string]any) {
 		t.Helper()
 		req, _ := http.NewRequest("POST", srv.URL+"/api/v1/notify", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -389,7 +391,7 @@ func TestNotifyAPNs(t *testing.T) {
 	post := func(token, body string) {
 		t.Helper()
 		req, _ := http.NewRequest("POST", srv.URL+"/api/v1/notify", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil || resp.StatusCode != 200 {
 			t.Fatalf("notify: %v %v", err, resp)

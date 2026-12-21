@@ -453,3 +453,58 @@ func TestUserApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyShellInspectionsWithRiskNamedCodeIdentifiersStayRoutable(t *testing.T) {
+	jqCmd := `jq '{wrong:[.audit_candidates[]|select(any(.sites[];.source|test("SendGeneric|FailsBeforeSwitch")))]}' /tmp/out.json`
+	jqInput, _ := json.Marshal(map[string]any{"command": jqCmd, "description": "Inspect SendGeneric matches"})
+
+	for _, tc := range []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{
+			name: "manager-proven ReadOnlyCommand Bash",
+			ix: proto.Interaction{
+				Kind:            proto.IxPermission,
+				ToolName:        "Bash",
+				Summary:         jqCmd,
+				ToolInput:       jqInput,
+				ReadOnlyCommand: true,
+			},
+		},
+		{
+			name: "shellread-proven rg searching camelCase symbols",
+			ix: proto.Interaction{
+				Kind:      proto.IxPermission,
+				ToolName:  "Bash",
+				Summary:   "rg -n 'SendGeneric|DeleteHandler' ./internal",
+				ToolInput: []byte(`{"command":"rg -n 'SendGeneric|DeleteHandler' ./internal"}`),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if why := Approval(tc.ix); why != "" {
+				t.Fatalf("Approval = %q, want empty", why)
+			}
+			if got := PermissionClass(tc.ix); got != "" {
+				t.Fatalf("PermissionClass = %q, want empty", got)
+			}
+		})
+	}
+
+	screenIx := proto.Interaction{
+		Kind: proto.IxScreen,
+		Dialog: &screen.Dialog{
+			Question:    "Do you want to proceed?",
+			Command:     "rg -n 'SendGeneric|DeleteHandler' ./internal",
+			Description: "Check SendGeneric references in ./internal",
+			Options:     []screen.Option{{Key: "1", Label: "Yes"}, {Key: "4", Label: "No"}},
+		},
+	}
+	if why := Screen(screenIx); why != "" {
+		t.Fatalf("Screen = %q, want empty", why)
+	}
+	if got := ScreenClass(screenIx); got != "" {
+		t.Fatalf("ScreenClass = %q, want empty", got)
+	}
+}

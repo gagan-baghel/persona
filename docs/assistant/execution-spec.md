@@ -49,7 +49,7 @@ A managed channel declares:
   `<model>-<level>`), and per protocol an edge: `native`, `bridged_stable` or `bridged_experimental`, with an optional
   wire model id, effort transport and warnings.
 - `model_policy`: `fixed` runs only the listed models; `passthrough` runs any id and the list is a recommendation;
-  `discover` (a path, protocol and refresh) reads the gateway list on explicit refresh or an opted-in save. A channel with no
+  `discover` (a path, protocol, refresh, an optional include / exclude filter and default thinking levels) reads the gateway list on request, on save or hourly. A channel with no
   policy is `passthrough` when it lists no models and `fixed` when it lists some, as before the field existed.
 - its usage source (`quota`: a gateway source and the `claude` or `codex` provider).
 
@@ -65,7 +65,10 @@ the computers (catalog, pull, scope, per-computer keys) keeps working unchanged.
 (`alias_names`): the names of an older save's bindings and of the launchers folded into it stay. Settings shows them
 read-only as the channel's `aliases`. Aliases are never stored as launchers (`persistedLaunchers`), and the launcher
 routes refuse to edit or delete one on its own (`err_alias_read_only`): it is changed through its channel. A managed
-launcher carries `channel` when it is an alias.
+launcher carries `channel` when it is an alias, both as computers read it (`proto.ManagedLauncher`) and in every
+launcher view Settings reads (`GET /api/v1/launchers`, `GET /api/v1/launchers/{name}`, the answers of the launcher
+writes): Settings › Models shows an alias row read-only, with no Edit or Delete, and its note opens the channel's
+editor, where the alias's own settings are ("Runtime settings").
 
 In the pickers that list launchers one row each (`GET /api/v1/machines/{mid}/launchers`: the iPhone's native picker, the
 web's provider rows), an alias's `display_name` is `<runtime> · <channel>` (`Codex · Team Gateway`), the channel's display
@@ -82,6 +85,26 @@ three protocols in one save, and every name they had keeps working. Each folded 
 alias every computer reads, so an older computer starts the runtime exactly as before; a later save whose name for
 the slot carries no tuning (an older client's binding) keeps it. The tuning never decides which runtimes run. A save that leaves no runtime and no direct API
 on the channel is refused (`err_channel_runs_nothing`).
+
+### Runtime settings
+
+Audience: people who run Claude Code or another Agent through a gateway they added as a channel (Settings › Models ›
+Connections, advanced). Each runtime and direct API a channel runs keeps its own launch settings on its alias name
+(`ChannelAliasName`), and its alias carries them to every computer as a launcher's own fields would
+(`StoredChannel.Alias`): the default `model` and `effort`, `small_model`, `subagent_model` and `subagent_force`, the
+model of each Claude Code tier (`opus_model`, `sonnet_model`, `haiku_model`, `fable_model`), `compact_window`,
+`max_context`, `disable_one_million_suffix` and `args`. A channel's view lists them as `runtime_settings`, one entry per
+runtime or direct API that runs on it (`{runtime | api, alias, …}`, naming only the fields that are set).
+
+A save may send `runtime_settings` to change them. Each entry names one slot the channel runs, once
+(`err_channel_runtime_unknown` for a runtime it does not run), and changes only the fields it names: a field left out
+keeps what is stored, and `""`, `0`, `false` or `[]` clears it. A save that sends no `runtime_settings` (every older
+client) changes none. A value that changes is checked as a launcher's own is, with the same words: model ids, a
+thinking level the runtime takes, windows of 0 or more, at most 32 arguments that each start with `-`, and no launch
+arguments, small or subagent model on a direct API. A value sent back as stored is never refused. Settings sends only
+the fields the owner changed (`web/src/lib/channel-runtime.ts`). The settings named by a save win over those of a
+launcher the same save folds in. Like every channel change they stop nothing that runs: a new session, and each running
+one's next start, use them (the alias's `proc_rev` moves on).
 
 An older client may still send `bindings`; a channel stored with them is read the same way: each binding's alias
 becomes the alias name of its runtime or API, its Base URL its protocol's endpoint address, a direct API binding marks
@@ -148,11 +171,39 @@ An unlisted UI `default` placeholder inherits the target route's model. Codex te
 
 `model_policy.discover` selects a `path` (normally `/v1/models`) and optional endpoint
 `protocol`; `refresh: "save"` also fetches on an explicit channel save, while omitted or `"manual"` fetches only on
-request. Other refresh values are rejected. The standard model path retains the endpoint's API prefix without doubling `/v1`; other explicit paths are
+request. Choose `"hourly"` to fetch on save and have the manager refresh in the background every hour.
+The manager checks for stale lists on startup. It skips live extension channels. Only hourly mode retires unedited
+discovered rows missing from a successful list. Manual rows, edits and exclusions are preserved. A failed or empty
+read in hourly mode leaves the last good list in place. An unchanged background read creates no new revision or rollback
+point. The discovery timestamp records the last saved result. A gateway's optional `owned_by` appears as the model
+source in the web picker. It describes the listing and does not affect routing or guarantee which server handles a turn.
+
+Other refresh values are rejected. The standard model path retains the endpoint's API prefix without doubling `/v1`; other explicit paths are
 origin-relative. The Hub uses that endpoint's address, the channel's decrypted stored key,
 headers and proxy; it never resolves a secret-provider reference for discovery. Redirects are refused. A fetch has a
-15-second total timeout, 16-page limit, 4 MiB total response limit and 256 unique-model limit. Requests send `limit=100`
-and the preceding page's `last_id` as `after_id`; a missing, repeated or cycling cursor fails the whole refresh.
+15-second total timeout, 16-page limit, 4 MiB total response limit and a 2,048 unique-model read limit (8 × the
+channel's 256-model limit). Requests send `limit=100` and the preceding page's `last_id` as `after_id`; a missing,
+repeated or cycling cursor fails the whole refresh.
+
+**Filtering and the model limit.** A gateway often lists one id per serving channel or region (`vendor/model`,
+`model-region`), more than anyone picks from. `discover.include` keeps only ids that match one of its patterns and
+`discover.exclude` then skips matching ids (at most 32 patterns each, 128 bytes a pattern; `*` is any run of
+characters, `?` one character; matched case-insensitively against the whole id, vendor prefix included). A filter
+added later also removes the models an earlier refresh brought in that it now skips, unless the owner edited them;
+models the owner added by hand are never filtered. When more than 256 models remain, the refresh keeps 256 instead of
+failing: models the owner added or edited first, then the ones the upstream lists in its order, and models that only
+the previous snapshot had are dropped first. The response's `discovery` and the channel's read-only
+`model_policy.last_discovery` (`{listed, filtered, kept, over_limit, limit, filled}`) say what was kept, so Settings can
+say how many models were left out and point to the filter.
+
+**Thinking levels for models that declare none.** A listed model without `effort` levels (and not `via: "none"`) takes
+the built-in catalog's levels (`models_catalog.go`): its id is looked up as `CatalogModel` does (vendor prefix, date,
+`[1m]`, an unlisted newer generation), then with up to three trailing `-segments` removed one at a time, where a
+segment that starts with a digit (a version, a size, a date) is never removed, so `vendor/claude-opus-5-5-region`
+finds `claude-opus-5-5`. No vendor or channel name is hard-coded; the catalog decides. A model the catalog does not know
+takes the channel's `discover.efforts` / `discover.default_effort` (known levels, each once; the default is one of them),
+and with none set it stays without levels. The filled values are part of the upstream snapshot, so the levels the owner
+ticks or clears by hand afterwards stay theirs on every refresh.
 
 Standard `{data: [{id}]}` lists work without additional metadata. Optional `display_name`, `family`, `protocols`,
 `max_input_tokens`, `max_tokens`, `capabilities` and `effort` enrich the existing channel `models` list. Unknown fields
@@ -163,7 +214,13 @@ are experimental bridges. Effort suffixes expand `{id}` and `{level}`. Models re
 `ChannelSupply.models`; `ModelPolicy` describes how this one list is used, rather than duplicating the list.
 
 A successful complete fetch merges into `models` and records `model_policy.discovered_at`. Existing configured fields
-are manual overrides; later edits remain owned by the user even if they once matched discovery. Capability objects,
+are manual overrides; later edits remain owned by the user even if they once matched discovery. Settings edits the list
+itself (tick or remove a model, add an ID, set a model's context window, thinking levels and default level); a save
+checks a model it adds or changes as a discovery bounds it (a context window and output limit of 0 or more, at most 16
+levels of at most 32 bytes, each once and none empty), and a model sent back as stored passes as it is. A discovered model
+the owner removes stays out on later refreshes, and an extension's syncs, while the upstream lists it: the channel's
+read-only `removed_models` lists it for Settings to offer back, and a save that lists it again brings it back. One the
+upstream stops listing is forgotten. Capability objects,
 edges and effort mappings are whole-field overrides because their wire representation has no per-value presence bits.
 Unlisted manual models remain available. The previous upstream snapshot and field ownership stay private to the
 stored channel and rollback ledger. Failures leave the saved list, timestamp and revision unchanged. Concurrent saves
@@ -316,10 +373,10 @@ on it.
 | Route | Body / answer |
 |---|---|
 | `GET /api/v1/execution/channels` | `ChannelCatalogView {revision, channels: [ChannelConfig], rollbacks: [ChannelRevision]}`, never a key or headers (`has_key`, `has_headers`) |
-| `PUT /api/v1/execution/channels/{name}` | `ChannelConfig` plus optional `revision` (409 when the catalog moved on); `{ok, channel, revision}`. `api_key` is the key itself, `api_key_reference` a reference read once ("Channel credentials"). Full role. |
+| `PUT /api/v1/execution/channels/{name}` | `ChannelConfig` plus optional `revision` (409 when the catalog moved on); `{ok, channel, revision}`. `api_key` is the key itself, `api_key_reference` a reference read once ("Channel credentials"); `runtime_settings` changes only the slots and fields it names ("Runtime settings"). Full role. |
 | `DELETE /api/v1/execution/channels/{name}?revision=` | `{ok, revision}`; 404 for an unknown channel. Full role. |
 | `POST /api/v1/execution/channels/rollback` | `{revision?}`; `{ok, revision}`; 404 with no such point. Full role. |
-| `POST /api/v1/execution/channels/{name}/refresh-models` | `{revision?}`; `{ok, revision}`. Full role; 404 if absent, 409 if stale, 400 on discovery failure with the old list kept. |
+| `POST /api/v1/execution/channels/{name}/refresh-models` | `{revision?}`; `{ok, revision, discovery}` (`discovery`: what the refresh kept, "Model discovery"). Full role; 404 if absent, 409 if stale, 400 on discovery failure with the old list kept. More models than the channel's limit is not a failure. |
 | `POST /api/v1/execution/channels/{name}/rotate-key` | `{revision?}`; `{ok, channel, revision, changed}`; 400 for a key typed in, 404 for an unknown channel, 409 / 503 `launcher_key_unresolved` when the provider does not answer ("Channel credentials"). Full role. |
 | `GET /api/v1/execution/catalog?machine=` | `ExecutionCatalog {runtimes, channels, machines, aliases, verdicts?}`; `aliases` read-only; with `machine`, every runtime × channel pair's verdict there, per listed model and effort (a Claude model listed without levels, or a launcher's own on a channel that lists none, at each level the built-in model catalog knows for it, #19494) |
 | `POST /api/v1/execution/validate` | `ExecutionValidateRequest {spec, machine?}` → `CombinationVerdict` |

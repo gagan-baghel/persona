@@ -1,6 +1,8 @@
 {
   "assistant_required": "使用此更名扩展已有的模型或知识归属前，请更新助手。现有设置会保留。",
   "invalid": "扩展身份变更无效。",
+  "no_builtin_rollback": "此版本的 Persona 不包含可恢复的内建扩展。",
+  "no_rollback": "没有可以回到的上一个版本",
   "node_required": "更改扩展身份前，请更新这台电脑上的 Persona。现有数据会保留。",
   "node_unreachable_other": "无法连接 {machines}。更改扩展身份前，请先让其联网，或将其从此扩展的电脑中移除。现有数据会保留。",
   "node_outdated": "更改扩展身份前，请更新 {machines} 上的 Persona。现有数据会保留。",

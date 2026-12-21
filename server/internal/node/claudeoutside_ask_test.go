@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_claude)
 
 package node
 
@@ -13,24 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 )
-
-// multiAsk is an AskUserQuestion of four questions, one of them multi-select, the shape Claude Code writes (made-up
-// words, the keys in the order the desktop app's Claude Code writes them).
-const multiAsk = `{"questions":[` +
-	`{"header":"Source","multiSelect":false,"options":[{"description":"The app's own setting","label":"App"},{"description":"The account's","label":"Account"}],"question":"Which setting wins?"},` +
-	`{"header":"Folding","multiSelect":false,"options":[{"description":"One line","label":"Fold"},{"description":"All of it","label":"Expand"}],"question":"How are long rows shown?"},` +
-	`{"header":"Badges","multiSelect":true,"options":[{"label":"Unread"},{"label":"Mentions"},{"label":"Drafts"}],"question":"Which counts show?"},` +
-	`{"header":"Alerts","multiSelect":false,"options":[{"label":"Always"},{"label":"Never"}],"question":"Alert on a mention?"}]}`
-
-func askCall(id, toolUse, input string) string {
-	return `{"type":"assistant","uuid":"a-` + toolUse + `","timestamp":"2026-11-04T09:00:09Z","sessionId":"` + id + `","message":{"role":"assistant",` +
-		`"content":[{"type":"tool_use","id":"` + toolUse + `","name":"AskUserQuestion","input":` + input + `}]}}`
-}
 
 func toolResult(id, toolUse, text string) string {
 	return `{"type":"user","uuid":"r-` + toolUse + `","timestamp":"2026-11-04T09:01:00Z","sessionId":"` + id + `","message":{"role":"user",` +
@@ -74,9 +62,9 @@ func TestOutsideAskPluginPermissionsOwnQuestionUntilInactive(t *testing.T) {
 				t.Fatalf("plugin permission authorization: %d %v", status, out)
 			}
 			assertFallback(false) // native ix_ owns the ask even before its permission request arrives
-			n.ccPlugins.mu.Lock()
-			n.ccPlugins.sessions[sidA].seen = time.Now().Add(-ccPluginStale - time.Second)
-			n.ccPlugins.mu.Unlock()
+			n.ccPlugins.Mu.Lock()
+			n.ccPlugins.Sessions[sidA].Seen = time.Now().Add(-ccPluginStale - time.Second)
+			n.ccPlugins.Mu.Unlock()
 			assertFallback(true)
 		})
 	}
@@ -158,7 +146,7 @@ func TestAnOutsideClaudesQuestionIsACard(t *testing.T) {
 	if cards := n.outsideAskCards(); len(cards) != 0 {
 		t.Fatalf("an ended question is still a card: %+v", cards)
 	}
-	if err := n.codexAnswer(context.Background(), sidA, ix.ID, proto.Resolution{Answers: answers}); refusalCode(err) != screen.PromptChanged {
+	if err := n.codexAnswerAtDelivery(context.Background(), sidA, ix.ID, ix.CreatedAt, proto.Resolution{Answers: answers}, true, true); refusalCode(err) != screen.PromptChanged || !strings.Contains(err.Error(), outsideAskGone) {
 		t.Fatalf("an answer to an ended question: %v", err)
 	}
 }
@@ -252,21 +240,6 @@ func TestAnOutsideClaudesQuestionCardOnlyWhileAnswerable(t *testing.T) {
 	forgetMetas(n)
 	if s := byID(listSessions(t, n))[sidA]; s.Capabilities == nil || s.Capabilities.Approve {
 		t.Fatalf("a permission prompt can be approved from the phone: %+v", s.Capabilities)
-	}
-}
-
-// The answer message lists only the questions answered, in the card's order, and says so when the assistant answered.
-func TestOutsideAnswerText(t *testing.T) {
-	ix := proto.Interaction{Questions: []proto.Question{{Question: "First\nline?"}, {Question: "Second?"}}}
-	if got := outsideAnswerText(ix, proto.Resolution{Answers: map[string]string{"Second?": "yes", "First\nline?": " "}}); !strings.Contains(got, "Second? → yes") || strings.Contains(got, "First") {
-		t.Fatalf("%q", got)
-	}
-	if got := outsideAnswerText(ix, proto.Resolution{}); got != "" {
-		t.Fatalf("no answers: %q", got)
-	}
-	got := outsideAnswerText(ix, proto.Resolution{Answers: map[string]string{"First\nline?": "no"}, AnsweredBy: proto.AnsweredByAssistant, Reason: "your rule"})
-	if !strings.Contains(got, "First line? → no") || !strings.Contains(got, "your rule") {
-		t.Fatalf("by the assistant: %q", got)
 	}
 }
 
@@ -469,17 +442,17 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "busy", inbox, nil)
 
 	// Publish initial baseline (Approve=false).
-	n.publish(n.sessionList(context.Background(), false))
+	n.publish(n.sessionList(context.Background(), false), false)
 	waitFor(t, "baseline sessions.changed", func() bool { return len(rec.snapshot()) >= 1 })
 	rec.clear()
-	n.events.drained()
+	n.events.Drained()
 
 	// New AskUserQuestion appears -> syncCodexCards must poke and push Approve=true BEFORE codex.interactions.
 	appendLines(t, p, askCall(sidA, "toolu_poke", `{"questions":[{"question":"Ship now?","header":"Release","options":[{"label":"Yes"},{"label":"Later"}],"multiSelect":false}]}`))
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	n.syncCodexCards(context.Background())
 
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("adding clq_ card did not poke session watcher")
 	}
 	waitFor(t, "add events on wire", func() bool { return len(rec.snapshot()) >= 2 })
@@ -504,13 +477,13 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	// Question ends and transitions to a computer-only Bash permission prompt -> syncCodexCards withdraws clq_ BEFORE
 	// pushing Approve=false and AttentionClaudeComputer.
 	rec.clear()
-	n.events.drained()
+	n.events.Drained()
 	appendLines(t, p, toolResult(sidA, "toolu_poke", "Yes"),
 		`{"type":"assistant","uuid":"a2","timestamp":"2026-11-04T09:02:00Z","sessionId":"`+sidA+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"ls"}}]}}`)
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	n.syncCodexCards(context.Background())
 
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("removing clq_ card did not poke session watcher")
 	}
 	waitFor(t, "remove events on wire", func() bool { return len(rec.snapshot()) >= 2 })
@@ -555,7 +528,7 @@ func TestFallbackHookSessionKeepsApproveWhileHookActive(t *testing.T) {
 
 	// Start with no inbox to verify active hook approval works without peer inbox, and establish it as outside-listed.
 	writeOutsideClaude(t, home, sidA, "cli", "waiting", nil, nil)
-	n.publish(n.sessionList(context.Background(), false))
+	n.publish(n.sessionList(context.Background(), false), false)
 	waitFor(t, "initial fallback sessions.changed", func() bool { return len(rec.snapshot()) >= 1 })
 	if s := byID(rec.snapshot()[0].sessions)[sidA]; s.Capabilities == nil || s.Capabilities.Approve || s.AttentionReason != proto.AttentionClaudeComputer {
 		t.Fatalf("before hook: row=%+v caps=%+v", s, s.Capabilities)
@@ -569,7 +542,7 @@ func TestFallbackHookSessionKeepsApproveWhileHookActive(t *testing.T) {
 		Cwd:           home,
 		ToolName:      "Bash",
 		ToolUseID:     "toolu_hook_bash",
-		ToolInput:     json.RawMessage(`{"command":"go test ./..."}`),
+		ToolInput:     hookwire.Payload(`{"command":"go test ./..."}`),
 	})
 	go func() {
 		_, err := n.handleHook(context.Background(), sockRequest{Kind: "hook", SessionID: sidA, Input: rawIn})
@@ -606,14 +579,14 @@ func TestFallbackHookSessionKeepsApproveWhileHookActive(t *testing.T) {
 
 	// Only an active AskUserQuestion hook covering the same tool_use_id suppresses the duplicate clq_ card, while a
 	// different tool_use_id stays visible.
-	_, leaveOtherAsk := n.activeAsks.enter(proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion, ToolName: askTool, ToolUseID: "toolu_other_ask"})
+	_, leaveOtherAsk := n.activeAsks.Enter(t.Context(), proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion, ToolName: askTool, ToolUseID: "toolu_other_ask"})
 	if cards := n.outsideAskCards(); len(cards) != 1 || cards[0].ToolUseID != "toolu_hook_ask" {
 		leaveOtherAsk()
 		t.Fatalf("AskUserQuestion hook for a different tool_use_id hid clq_ card: %+v", cards)
 	}
 	leaveOtherAsk()
 
-	_, leaveSameAsk := n.activeAsks.enter(proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion, ToolName: askTool, ToolUseID: "toolu_hook_ask"})
+	_, leaveSameAsk := n.activeAsks.Enter(t.Context(), proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion, ToolName: askTool, ToolUseID: "toolu_hook_ask"})
 	if cards := n.outsideAskCards(); len(cards) != 0 {
 		leaveSameAsk()
 		t.Fatalf("AskUserQuestion hook for the same tool_use_id emitted duplicate clq_ card: %+v", cards)
@@ -687,8 +660,8 @@ func TestHookSessionFallingBackMidHookKeepsApproveUntilAllAsksFinish(t *testing.
 			SessionID:     sidA,
 			Cwd:           home,
 			ToolName:      "Bash",
-			ToolUseID:     toolID,
-			ToolInput:     json.RawMessage(`{"command":"echo hi"}`),
+			ToolUseID:     hookwire.ToolUseID(toolID),
+			ToolInput:     hookwire.Payload(`{"command":"echo hi"}`),
 		})
 		go func(input json.RawMessage) {
 			_, err := n.handleHook(context.Background(), sockRequest{Kind: "hook", SessionID: sidA, Input: input})
@@ -856,7 +829,7 @@ func TestOutsideAskFlushesApproveEvenWhenLastListPreUpdated(t *testing.T) {
 	// Capture a stale pollAgents snapshot (Approve=false) before the question appears, and publish baseline.
 	staleGen := n.outsideListGen.Load()
 	staleList := n.sessionList(context.Background(), false)
-	n.publish(staleList)
+	n.publish(staleList, false)
 	waitFor(t, "baseline list", func() bool { return len(rec.snapshot()) >= 1 })
 	rec.clear()
 
@@ -881,7 +854,7 @@ func TestOutsideAskFlushesApproveEvenWhenLastListPreUpdated(t *testing.T) {
 
 	// A stale pollAgents snapshot captured at staleGen must be dropped rather than overwriting Approve=true.
 	rec.clear()
-	n.publishGen(staleList, staleGen)
+	n.publishGen(staleList, staleGen, false)
 	if len(rec.snapshot()) != 0 {
 		t.Fatalf("stale pollAgents snapshot overwrote flushed list: %+v", rec.snapshot())
 	}

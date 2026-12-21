@@ -11,10 +11,11 @@ import { cx } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { useEscapeClose } from "../ui/overlay";
 import { lazyDialog } from "./LazyOverlay";
+import type { RootOverlayProps } from "./shell/root-overlays";
 import type { SidebarUsageVariant } from "./sidebar-placements";
 import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
-const UsagePopover = lazyDialog<{ open: boolean; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; fitAnchor?: boolean; onClose: () => void }>(
+const UsagePopover = lazyDialog<RootOverlayProps<"core/shell.usage-popover"> & { open: boolean; onClose: () => void }>(
   () => import("./UsagePopover").then((m) => m.UsagePopover),
 );
 
@@ -81,7 +82,7 @@ function StripRing({
       aria-valuenow={Math.round(v)}
       data-usage-ring
       data-tone={tone}
-      className="relative inline-flex shrink-0 items-center justify-center"
+      className={cx("relative inline-flex shrink-0 items-center justify-center", stale && "opacity-60")}
       style={{ width: size, height: size }}
     >
       <span
@@ -143,13 +144,12 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
             "flex max-w-full items-center overflow-hidden",
             compact ? "gap-0.5" : "gap-1",
             dense ? "shrink-0" : "min-w-0 flex-1",
-            a.stale && "opacity-60",
           )}
           title={`${a.name} · ${amount}`}
         >
-          <AgentMark agent={agent} label={a.name} size={compact ? 12 : 13} decorative className="text-ink" />
+          <AgentMark agent={agent} label={a.name} size={compact ? 12 : 13} decorative className={cx("text-ink", a.stale && "opacity-60")} />
           <span className={dense ? "sr-only" : ITEM_NAME}>{a.name}</span>
-          <span className={cx(ITEM_VALUE, !a.balance || Number(a.balance.amount) === 0 ? "text-orange" : "text-ink-2")}>{amount}</span>
+          <span className={cx(ITEM_VALUE, !a.stale && (!a.balance || Number(a.balance.amount) === 0) ? "text-orange" : "text-ink-2")}>{amount}</span>
         </span>,
       ];
     }
@@ -175,7 +175,6 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
           "flex max-w-full items-center overflow-hidden",
           compact ? "gap-0.5" : "gap-1",
           dense ? "shrink-0" : "min-w-0 flex-1",
-          a.stale && "opacity-60",
         )}
         title={title}
       >
@@ -202,10 +201,10 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
       `n:${a.id}`,
       <span
         data-usage-notice-strip={a.id}
-        className={cx("flex min-w-0 items-center gap-1.5 overflow-hidden", dense ? "basis-full" : "flex-1", a.stale && "opacity-60")}
+        className={cx("flex min-w-0 items-center gap-1.5 overflow-hidden", dense ? "basis-full" : "flex-1")}
         title={`${a.name} · ${text}`}
       >
-        <span className="h-2 w-2 shrink-0 rounded-full bg-orange" aria-hidden="true" />
+        <span className={cx("h-2 w-2 shrink-0 rounded-full bg-orange", a.stale && "opacity-60")} aria-hidden="true" />
         <span className="min-w-0 truncate text-submeta text-ink-2">{a.name}</span>
         <span className="min-w-0 flex-1 truncate text-submeta text-ink-3">{text}</span>
       </span>,
@@ -227,15 +226,15 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
         const warn = !a.balance || Number(a.balance.amount) === 0;
         triggerLabel = `${tr("usage.title")} · ${a.name} · ${amount}`;
         compactBody = (
-          <span data-usage-item="balance" className={cx("flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden", a.stale && "opacity-60")}>
-            <AgentMark agent={agent} label={a.name} size={12} decorative className="text-ink" />
-            <span className={cx(ITEM_VALUE, "font-medium", warn ? "text-orange" : "text-ink-2")}>{amount}</span>
-            {warn && <Icon name="warning" size={11} stroke={2.1} className="shrink-0 text-orange" aria-hidden="true" />}
+          <span data-usage-item="balance" className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+            <AgentMark agent={agent} label={a.name} size={12} decorative className={cx("text-ink", a.stale && "opacity-60")} />
+            <span className={cx(ITEM_VALUE, "font-medium", warn && !a.stale ? "text-orange" : "text-ink-2")}>{amount}</span>
+            {warn && <Icon name="warning" size={11} stroke={2.1} className={cx("shrink-0 text-orange", a.stale && "opacity-60")} aria-hidden="true" />}
           </span>
         );
         iconBody = (
-          <span className={cx("relative inline-flex items-center justify-center", a.stale && "opacity-60")}>
-            <AgentMark agent={agent} label={a.name} size={14} decorative className="text-ink" />
+          <span className="relative inline-flex items-center justify-center">
+            <AgentMark agent={agent} label={a.name} size={14} decorative className={cx("text-ink", a.stale && "opacity-60")} />
             {warn && !a.stale && <span aria-hidden="true" data-usage-alert="orange" className="absolute -top-1 -right-1 size-1.5 rounded-full bg-orange ring-1 ring-surface" />}
           </span>
         );
@@ -260,7 +259,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
         const alertTone = !a.stale && (tone === "red" || tone === "orange") ? tone : undefined;
         triggerLabel = [tr("usage.title"), fullName, metricText, a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
         compactBody = (
-          <span data-usage-item="quota" data-usage-window={w ? primary.key : undefined} className={cx("flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden", a.stale && "opacity-60")}>
+          <span data-usage-item="quota" data-usage-window={w ? primary.key : undefined} className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
             <StripRing value={displayValue} tone={tone} stale={a.stale} label={ringLabel} agent={agent} markLabel={a.name} compact />
             {tightestWin?.label && <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">{tightestWin.label}</span>}
             <span className={cx(ITEM_VALUE, "font-medium", a.stale ? "text-ink-2" : TONE_TEXT[tone])}>{shown(displayValue)}</span>
@@ -272,7 +271,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
           </span>
         );
         iconBody = (
-          <span className={cx("relative inline-flex items-center justify-center", a.stale && "opacity-60")}>
+          <span className="relative inline-flex items-center justify-center">
             <StripRing value={displayValue} tone={tone} stale={a.stale} label={ringLabel} agent={agent} markLabel={a.name} compact />
             {alertTone && (
               <span
@@ -288,12 +287,12 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
       const text = primaryNotice.notice?.trim() || primaryNotice.headline?.trim() || "";
       triggerLabel = `${tr("usage.title")} · ${primaryNotice.name} · ${text}`;
       compactBody = (
-        <span data-usage-notice-strip={primaryNotice.id} className={cx("flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden", primaryNotice.stale && "opacity-60")}>
-          <Icon name="warning" size={12} stroke={2.1} className="shrink-0 text-orange" aria-hidden="true" />
+        <span data-usage-notice-strip={primaryNotice.id} className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          <Icon name="warning" size={12} stroke={2.1} className={cx("shrink-0 text-orange", primaryNotice.stale && "opacity-60")} aria-hidden="true" />
           <span className="min-w-0 truncate text-submeta text-ink-2">{primaryNotice.name}</span>
         </span>
       );
-      iconBody = <Icon name="warning" size={14} stroke={2} className="text-orange" aria-hidden="true" />;
+      iconBody = <Icon name="warning" size={14} stroke={2} className={cx("text-orange", primaryNotice.stale && "opacity-60")} aria-hidden="true" />;
     } else if (showHistorical) {
       triggerLabel = `${tr("usage.title")} · ${tr("usage.codex_local_reading")}`;
       compactBody = (

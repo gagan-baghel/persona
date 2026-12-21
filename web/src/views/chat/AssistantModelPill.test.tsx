@@ -494,7 +494,7 @@ describe("an older hub and the new-conversation page", () => {
 
     expect(await act(() => panel.props!.onPick({ provider: "codex", model: "gpt-fast" }))).toBe(true);
     expect(await act(() => panel.props!.onApplyCurrent!({ speed: "ultrafast" }))).toBe(false);
-    expect(pickedServiceTier()).toBeUndefined();
+    expect(pickedServiceTier()).toBe("default");
     expect(pill().querySelector("[data-pill-speed]")).toBeNull();
   });
 
@@ -528,7 +528,7 @@ describe("an older hub and the new-conversation page", () => {
     expect(pickedLauncher(NEW_CONVERSATION)).toBe("codex");
     expect(pickedModel(NEW_CONVERSATION)).toBe("gpt-fast");
     expect(pickedEffort(NEW_CONVERSATION)).toBe("low");
-    expect(pickedServiceTier()).toBeUndefined();
+    expect(pickedServiceTier()).toBe("default");
     await act(async () => strip()!.querySelector("button")!.click());
     expect([pickedLauncher(NEW_CONVERSATION), pickedModel(NEW_CONVERSATION), pickedEffort(NEW_CONVERSATION)]).toEqual([undefined, undefined, undefined]);
     expect(pickedServiceTier()).toBeUndefined();
@@ -551,6 +551,26 @@ describe("an older hub and the new-conversation page", () => {
     expect(recent?.setup).toEqual({ provider: "codex", model: "gpt-fast", effort: "low", speed: "fast" });
     expect(await act(() => panel.props!.onPick(recent!.setup))).toBe(true);
     expect(pickedServiceTier()).toBe("priority");
+    expect([pickedLauncher(NEW_CONVERSATION), pickedModel(NEW_CONVERSATION), pickedEffort(NEW_CONVERSATION)]).toEqual(["codex", "gpt-fast", "low"]);
+  });
+
+  it("a Recent row for a fast-capable Codex model at Standard speed sends default service_tier (#32546)", async () => {
+    await show(undefined);
+    await open();
+    const recent = panelSections({
+      providers: panel.props!.providers,
+      state: panel.props!.state,
+      view: { kind: "recent" },
+      query: "",
+      favorites: [],
+      recent: [{ provider: "codex", model: "gpt-fast", effort: "low" }],
+      overrides: {},
+    }).flatMap((s) => s.rows).find((r) => r.kind === "recent");
+    expect(recent?.provider.unavailable).toBeUndefined();
+    expect(recent?.setup).toEqual({ provider: "codex", model: "gpt-fast", effort: "low", speed: "standard" });
+    expect(await act(() => panel.props!.onPick(recent!.setup))).toBe(true);
+    expect(pickedServiceTier()).toBe("default");
+    expect(pill().querySelector("[data-pill-speed]")).toBeNull();
     expect([pickedLauncher(NEW_CONVERSATION), pickedModel(NEW_CONVERSATION), pickedEffort(NEW_CONVERSATION)]).toEqual(["codex", "gpt-fast", "low"]);
   });
 
@@ -647,7 +667,7 @@ describe("an older hub and the new-conversation page", () => {
     // An older node's display placeholder means the launcher's default, never a model ID or English row label.
     expect(newModels.some(([id, name]) => id === "默认" || name === "默认")).toBe(false);
     expect(mainProviders.flatMap((p) => p.models ?? []).some((m) => m.id === "默认" || m.name === "默认")).toBe(false);
-    expect(panel.props!.state.current).toBeNull();
+    expect(panel.props!.state.current).toEqual({ provider: "runtime", model: "default", effort: "high" });
     expect(calls.every((c) => !c.url.includes("/launchers?") || c.url.includes("purpose=assistant"))).toBe(true);
   });
 });
@@ -729,7 +749,8 @@ describe("a model error's Fix it", () => {
   // the four dimensions' last working setup (POST …/model/restore): on the card of a chat whose pick the hub keeps
   it("restores the last working setup from the card, and says so when there is none", async () => {
     await showChat(chat({ turn_error_code: "model_route", model_pick: { launcher: "relay", model: "haiku" } }));
-    pickAnswer = () => json({ ok: true, model_pick: { launcher: "claude", model: "opus", effort: "high", runtime: "claude", channel: "native:claude" } });
+    const spec = { model: "opus", effort: "high", runtime: "claude", channel: "native:claude" };
+    pickAnswer = () => json({ ok: true, last_good: { spec, machine: mid() }, model_pick: { launcher: "claude", ...spec } });
     await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
     await act(async () => vi.dynamicImportSettled());
     await flush();
@@ -745,6 +766,41 @@ describe("a model error's Fix it", () => {
     Object.assign(getState(), { features: ["typed_models"] });
     await showChat(chat({ turn_error_code: "model_route" }));
     expect(button(t("chat-modelpill.restore_last_good"))).toBeUndefined();
+  });
+
+  it.each([["native:agy", "agy"], ["shell:agy@work", "agy@work"]])("binds %s to the verified computer and conversation epoch", async (channel, launcher) => {
+    await showChat(chat({ turn_error_code: "model_route", launcher, agent: "agy", execution_machine_id: "target" }));
+    const spec = { runtime: "agy", channel, model: "gemini", effort: "high" };
+    pickAnswer = () => json({ last_good: { machine: "target", spec } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(calls.find(call => call.url.endsWith("/c1/switch"))?.body).toMatchObject({
+      ...spec, launcher, machine_id: "target", source_machine_id: mid(), expected_epoch: 4,
+    });
+    expect(calls.some(call => call.url.endsWith("/model/restore"))).toBe(false);
+  });
+
+  it("stops when a different client replaces the verified record during preparation", async () => {
+    await showChat(chat({ turn_error_code: "model_route", launcher: "agy", agent: "agy" }));
+    let reads = 0;
+    pickAnswer = () => json({ last_good: { machine: ++reads === 1 ? mid() : "other", spec: { channel: "native:agy", model: "gemini" } } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(toast).toHaveBeenCalledWith(t("agy-profiles.choose", { machine: mid() }), "info");
+    expect(calls.some(call => call.url.endsWith("/model/restore") || call.url.endsWith("/switch"))).toBe(false);
+  });
+
+  it.each(["another-machine", ""])("does not restore a namesake AGY account from a different or unknown machine (%s)", async machine => {
+    await showChat(chat({ turn_error_code: "model_route", launcher: "agy@work", agent: "agy" }));
+    pickAnswer = () => json({ last_good: { machine, spec: { runtime: "agy", channel: "shell:agy@work", model: "gemini" } } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(calls.some(call => call.url.endsWith("/model/restore"))).toBe(false);
+    expect(toast).toHaveBeenCalledWith(t("agy-profiles.choose", { machine: mid() }), "info");
   });
 });
 
@@ -1011,6 +1067,39 @@ it("never fetches /launchers/execution:... models or quota when a session holds 
   });
   await flush();
   expect(calls.some((c) => c.url.includes("/launchers/execution"))).toBe(false);
+});
+
+it("renders the neutral direct API globe mark and display_name when the selected provider exists only in info.unavailable", async () => {
+  defaultSetup = { provider: "opencode", model: "gpt-5.4", effort: "" };
+  mainSetup = { provider: "opencode", model: "gpt-5.4", effort: "" };
+  const original = fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/launchers?purpose=assistant") && !url.includes("purpose=assistant.main") && !url.includes("purpose=assistant.supervise")) {
+      return json({
+        launchers: [{ name: "claude", source: "builtin" }],
+        default: defaultSetup,
+        unavailable: [
+          { name: "opencode", display_name: "OpenCode Direct", kind: "api", agent: "", api: "chat", code: "api_protocol", reason: "Chat Completions API" },
+        ],
+      });
+    }
+    return original(input, init);
+  }));
+
+  await show(chat());
+  expect(pill().querySelector("[data-pill-engine]")?.getAttribute("data-pill-engine")).toBe("api");
+  expect(pill().querySelector("[data-agent-mark]")?.getAttribute("data-agent-mark")).toBe("api");
+  expect(pill().querySelector('[data-agent-mark="api"] svg')).not.toBeNull();
+  expect(pill().title).toContain("OpenCode Direct");
+  expect(pill().title).not.toContain("Claude Code");
+  expect(pill().textContent).toContain("GPT-5.4");
+
+  await show(undefined);
+  expect(pill().querySelector("[data-pill-engine]")?.getAttribute("data-pill-engine")).toBe("api");
+  expect(pill().querySelector("[data-agent-mark]")?.getAttribute("data-agent-mark")).toBe("api");
+  expect(pill().title).toContain("OpenCode Direct");
+  expect(pill().title).not.toContain("Claude Code");
 });
 
 describe("the model pill on a cold main conversation", () => {

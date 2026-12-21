@@ -8,13 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -627,6 +630,8 @@ func TestCheckpointSendContinuesAfterCapture(t *testing.T) {
 func TestCheckpointSendSucceedsAfterCapture(t *testing.T) {
 	r := newReviewRepo(t, map[string]string{"a.txt": "one\n"})
 	n, f, _ := herdrNode(t)
+	logs := &lockedLogBuffer{}
+	n.logger = log.New(logs, "", 0) // message.node's phases on a terminal's path, as its send_timing lines say them
 	f.setScreen("w1:p1", cxEmpty)
 	seedAgents(t, n, f, agentOf("codex", "session-1", proto.StatusIdle, "w1:p1", "w1:t1", "w1", r.dir, ""))
 	started := make(chan struct{})
@@ -663,6 +668,9 @@ func TestCheckpointSendSucceedsAfterCapture(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatalf("send did not finish: %v", ctx.Err())
+	}
+	if got := regexp.MustCompile(`phase=\w+ `).FindAllString(logs.String(), -1); strings.Join(got, "") != "phase=checkpoint_waited phase=typing_locked phase=preflight_done phase=input_written " {
+		t.Errorf("phases %q", got)
 	}
 }
 
@@ -729,41 +737,41 @@ func TestCheckpointCleansCrashedTempFiles(t *testing.T) {
 	}
 }
 
-func TestCheckpointRefFailureRemovesThePublishedPack(t *testing.T) {
+// #32447: a locked ref fails the capture and takes its pack away; an update-ref stopped by its deadline after it wrote
+// the ref (a hook holds it there) keeps the pack and the turn. Refs to missing commits go, so every ref reads again.
+func TestCheckpointPackStaysWhileItsRefNeedsIt(t *testing.T) {
 	r := newReviewRepo(t, map[string]string{"a.txt": "one\n"})
-	r.write("a.txt", "changed\n")
-	gitDir := strings.TrimSpace(r.git("rev-parse", "--absolute-git-dir"))
-	common := strings.TrimSpace(r.git("rev-parse", "--git-common-dir"))
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(r.dir, common)
+	packs, marks := filepath.Join(r.dir, ".git", "objects", "pack"), filepath.ToSlash(t.TempDir())
+	r.write(".git/refs/persona/checkpoints/session-1/1.lock", "")
+	before, _ := os.ReadDir(packs)
+	_, err := r.node.captureCheckpoint(context.Background(), r.dir, "session-1", 1)
+	if after, _ := os.ReadDir(packs); err == nil || len(after) != len(before) || len(checkpointRefsNow(t, r, "session-1")) != 0 {
+		t.Fatalf("capture onto a locked ref = %v; it left packs (%d, then %d) or refs", err, len(before), len(after))
 	}
-	packDir := filepath.Join(common, "objects", "pack")
-	if err := os.MkdirAll(packDir, 0o755); err != nil {
+	r.write(".git/refs/persona/checkpoints/old/9", "0e4ad7347448970d5631bc6287ac76c8f7572454\n")
+	hook := fmt.Sprintf(`#!/bin/sh
+[ "$1" = committed ] && [ ! -f '%[1]s/held' ] && grep -q ' refs/persona/checkpoints/' || exit 0
+: > '%[1]s/held'; while [ ! -f '%[1]s/go' ]; do sleep 0.05; done; : > '%[1]s/left'
+`, marks)
+	if err := os.WriteFile(filepath.Join(r.dir, ".git", "hooks", "reference-transaction"), []byte(hook), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadDir(packDir)
+	defer func(d time.Duration) { checkpointRefTimeout = d }(checkpointRefTimeout)
+	checkpointRefTimeout, r.node.checkpoints.limits = 3*time.Second, checkpointLimits{timeout: time.Minute}
+	res, err := r.node.captureCheckpoint(context.Background(), r.dir, "session-2", 1)
+	if err := os.WriteFile(filepath.Join(marks, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the held update-ref's hook to leave", func() bool {
+		_, err := os.Stat(filepath.Join(marks, "left"))
+		return err == nil
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("capture whose ref update-ref wrote before it was stopped: %v", err)
 	}
-	lock := filepath.Join(gitDir, "refs", "persona", "checkpoints", "session-1", "1.lock")
-	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(lock, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.node.captureCheckpoint(context.Background(), r.dir, "session-1", 1); err == nil {
-		t.Fatal("capture succeeded despite a locked ref")
-	}
-	if refs := checkpointRefsNow(t, r, "session-1"); len(refs) != 0 {
-		t.Fatalf("failed ref write left refs: %+v", refs)
-	}
-	after, err := os.ReadDir(packDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(after) != len(before) {
-		t.Fatalf("failed ref write left packs: before=%d after=%d", len(before), len(after))
+	r.git("rev-list", "--all") // fails, as fetch and gc do, on a ref to a missing commit
+	if got := r.git("for-each-ref", "--format=%(refname)", "refs/persona/"); got != res.Ref {
+		t.Fatalf("refs after the capture: %q, want only %s", got, res.Ref)
 	}
 }
 
@@ -870,5 +878,64 @@ func TestGitReviewUncommittedKeepsCachedRemoval(t *testing.T) {
 	f := fileOf(t, r.review(proto.ReviewUncommitted, ""), "tracked.txt")
 	if f.Status != "deleted" {
 		t.Fatalf("uncommitted cached removal = %+v, want deleted", f)
+	}
+}
+
+func TestCheckpointPathBytesLimitAndConcurrencyCap(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []struct {
+		name string
+		size int
+	}{{"a.bin", 100}, {"b.bin", 200}, {"c.bin", 5000}} {
+		if err := os.WriteFile(filepath.Join(dir, f.name), make([]byte, f.size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Stops as soon as total exceeds limit (100+200=300 > 150) without adding c.bin (5000).
+	got, err := pathBytesLimit(context.Background(), dir, []string{"a.bin", "b.bin", "c.bin"}, 150)
+	if err != nil || got != 300 {
+		t.Fatalf("pathBytesLimit = (%d, %v), want (300, nil)", got, err)
+	}
+
+	// noteCheckpointEnds bounds concurrent background captures to checkpointMaxConcurrent.
+	r := newReviewRepo(t, map[string]string{"a.txt": "one\n"})
+	entered := make(chan struct{}, 8)
+	release := make(chan struct{})
+	var cur, peak, done atomic.Int32
+	r.node.checkpoints.capture = func(_ context.Context, _, _ string, _ int64) (checkpointResult, error) {
+		n := cur.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		entered <- struct{}{}
+		<-release
+		cur.Add(-1)
+		done.Add(1)
+		return checkpointResult{}, nil
+	}
+	var rows []proto.Session
+	for i := range 8 {
+		rows = append(rows, proto.Session{SessionID: fmt.Sprintf("sess-%d", i), Cwd: r.dir, Status: proto.StatusDone})
+	}
+	r.node.noteCheckpointEnds(rows)
+	for range checkpointMaxConcurrent {
+		<-entered
+	}
+	select {
+	case <-entered:
+		t.Fatalf("more than %d concurrent captures entered", checkpointMaxConcurrent)
+	default:
+	}
+	close(release)
+	for _, row := range rows {
+		if err := r.node.waitCheckpoint(context.Background(), row.SessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if done.Load() != 8 || peak.Load() > checkpointMaxConcurrent {
+		t.Fatalf("done=%d peak=%d, want done=8 peak<=%d", done.Load(), peak.Load(), checkpointMaxConcurrent)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -138,7 +139,7 @@ func TestUltracodeHookProcessBoundaries(t *testing.T) {
 			u.Value, u.At, u.Since = ultraBool(true), started, started
 			n.mu.Unlock()
 			n.ultracodeHook(sockRequest{Resume: tt.reconnect}, hookInput{SessionID: ultraProcessTestID, TranscriptPath: path,
-				HookEventName: tt.event, Source: tt.source, AgentID: tt.agentID})
+				HookEventName: tt.event, Source: tt.source, AgentID: hookwire.AgentID(tt.agentID)})
 			if u.Value == nil || !*u.Value || !u.Since.Equal(started) || u.LostAt != nil {
 				t.Fatalf("non-process hook reset ultracode: %+v", u)
 			}

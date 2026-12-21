@@ -140,7 +140,7 @@
     <string name="assistant_proactive_skip_done">Next run will be skipped</string>
     <string name="assistant_proactive_cancel_skip_done">Next run restored</string>
     <string name="assistant_proactive_skip_conflict">The schedule changed. Review the next run and try again.</string>
-    <string name="assistant_proactive_skip_unsupported">This hub does not support skipping the next run yet. Update your hub and try again.</string>
+    <string name="assistant_proactive_skip_unsupported">This Persona server does not support skipping the next run yet. Update your Persona server and try again.</string>
     <string name="assistant_proactive_skip_failed">Couldn\'t update skip: %1$s</string>
     <string name="assistant_proactive_continuity">Run continuity</string>
     <string name="assistant_proactive_continuity_summary">Reuse chat · no state note</string>
@@ -156,4 +156,19 @@
     <string name="assistant_proactive_state_note_clear">Clear state note</string>
     <string name="assistant_proactive_view_last_chat">View last chat</string>
     <string name="assistant_proactive_conversation_fresh_each_run_note">Each run starts a new chat. Earlier chats stay in your history.</string>
+    <string name="assistant_proactive_tags">Tags</string>
+    <string name="assistant_proactive_tags_filter">Filter by tag</string>
+    <string name="assistant_proactive_tags_all">All</string>
+    <string name="assistant_proactive_tags_empty_title">No matching tasks</string>
+    <string name="assistant_proactive_tags_empty_body">No scheduled tasks have the tag “%1$s”.</string>
+    <string name="assistant_proactive_tags_clear_filter">Clear filter</string>
+    <string name="assistant_proactive_tags_placeholder">Add a tag</string>
+    <string name="assistant_proactive_tags_add">Add tag</string>
+    <string name="assistant_proactive_tags_remove">Remove %1$s</string>
+    <string name="assistant_proactive_tags_clear_all">Clear all</string>
+    <string name="assistant_proactive_tags_suggestions">Existing tags</string>
+    <string name="assistant_proactive_tags_hint">Up to %1$d tags, each at most %2$d characters.</string>
+    <string name="assistant_proactive_tags_too_many">A task can have at most %1$d tags.</string>
+    <string name="assistant_proactive_tags_too_long">A tag can have at most %1$d characters.</string>
+    <string name="assistant_proactive_tags_overflow">+%1$d</string>
 </resources>

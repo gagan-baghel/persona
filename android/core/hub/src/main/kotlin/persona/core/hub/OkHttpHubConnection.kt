@@ -742,13 +742,16 @@ class OkHttpHubConnection(
         }
         require(path.startsWith("/api/") && !path.contains('#')) { "Expected an API path" }
         val base = selected.endpoint.baseUrl()
-        val url = base.hubUrl(path).withRequestManager()
+        val isHubSharingSite = path == "/api/v1/sharing/site"
+        val url = if (isHubSharingSite) base.hubUrl(path) else base.hubUrl(path).withRequestManager()
         if (sharingFence != null) {
             sharingFence.requireCurrent()
-            val manager = headers.entries.singleOrNull { it.key.equals(ManagerHeader, true) }?.value
-            val selectors = url.queryParameterValues(ManagerQuery)
-            if (manager.isNullOrBlank() || selectors.any { it != manager } || selectors.size > 1)
-                throw persona.core.contracts.api.AgentShareFailure("manager_selector_conflict", 400)
+            if (!isHubSharingSite) {
+                val manager = headers.entries.singleOrNull { it.key.equals(ManagerHeader, true) }?.value
+                val selectors = url.queryParameterValues(ManagerQuery)
+                if (manager.isNullOrBlank() || selectors.any { it != manager } || selectors.size > 1)
+                    throw persona.core.contracts.api.AgentShareFailure("manager_selector_conflict", 400)
+            }
         }
         require(base.hubPath(url)?.startsWith("/api/") == true) { "Expected an API path" }
         val request = Request.Builder().url(url).apply {
@@ -1324,7 +1327,9 @@ class OkHttpHubConnection(
                 probeSocket(state, state.ws!!, immediate = foreground)
             }
             is EndpointsEvent -> {
-                if (!state.owner.home) {
+                val helloHubId = _currentHello.value?.takeIf { it.generation == state.socketNumber }?.hello?.hubId
+                val forwardedForHome = !state.owner.home && config.hubId != null && helloHubId == config.hubId
+                if (!state.owner.home && !forwardedForHome) {
                     // Another hub's list: it never replaces this hub's own candidates or settings.
                     val hubId = state.owner.hubId!!
                     if (_memberEndpoints.value[hubId] != event.endpoints) {
@@ -1334,11 +1339,13 @@ class OkHttpHubConnection(
                     return
                 }
                 deliverSocketEvent(state, signal, previousSeq, event)
-                if (setAdvertisedEndpoints(event.endpoints)) throw HubFailure(HubError.Transport)
+                if (setAdvertisedEndpoints(event.endpoints) && state.owner.home) throw HubFailure(HubError.Transport)
                 return
             }
             is MessageSendStateEvent -> if (!state.receivedHello ||
                 _currentHello.value?.takeIf { it.generation == state.socketNumber }?.hello?.messageSendState != 1) return
+            is persona.core.contracts.TodoSendStateEvent -> if (!state.receivedHello ||
+                _currentHello.value?.takeIf { it.generation == state.socketNumber }?.hello?.todoSendState != 1) return
             is persona.core.contracts.UIPlacementsChangedEvent ->
                 if (_currentHello.value?.generation != state.socketNumber) return
             is CountsEvent -> if (event.view != null && event.manager.isNotBlank()) {
@@ -1368,8 +1375,12 @@ class OkHttpHubConnection(
             }
             else -> Unit
         }
-        deliverSocketEvent(state, signal, previousSeq,
-            if (event is MessageSendStateEvent) event.copy(socketGeneration = state.socketNumber) else event)
+        val stampedEvent = when (event) {
+            is MessageSendStateEvent -> event.copy(socketGeneration = state.socketNumber)
+            is persona.core.contracts.TodoSendStateEvent -> event.copy(socketGeneration = state.socketNumber)
+            else -> event
+        }
+        deliverSocketEvent(state, signal, previousSeq, stampedEvent)
         incompatibleHelloCode?.let { code ->
             throw HubFailure(HubError.Incompatible, code = code, retryable = false)
         }
@@ -1383,8 +1394,14 @@ class OkHttpHubConnection(
         val ws = state.ws ?: return null
         val helloCompat = HubCompat.of(event, config.appBuild ?: 0L, connected = true)
         val diagnosticRejection = event.hubId == null && event.clientId == null && event.features.isEmpty() &&
-            (helloCompat != HubCompat.Ok || (event.minClientProtocol ?: 0) > 0 || (event.minAppBuild ?: 0) > 0)
-        if (!diagnosticRejection && state.owner.hubId != null && event.hubId != state.owner.hubId) {
+            (helloCompat != HubCompat.Ok || (event.minClientProtocol ?: 0) > 0 || (event.minAppBuild ?: 0L) > 0L)
+        val expectedHelloHubIds = buildSet {
+            state.owner.hubId?.let(::add)
+            if (!state.owner.home) {
+                centerId?.let(::add)
+            }
+        }
+        if (!diagnosticRejection && expectedHelloHubIds.isNotEmpty() && event.hubId !in expectedHelloHubIds) {
             throw HubFailure(HubError.HubMismatch, retryable = false)
         }
         lastHello = event
@@ -1439,7 +1456,7 @@ class OkHttpHubConnection(
         // Resumed: the missed broadcasts follow and raise lastEventSeq themselves; jumping to
         // hello.event_seq now would skip them if this socket dropped during the replay.
         if (event.endpoints.isNotEmpty()) {
-            if (state.owner.home) {
+            if (state.owner.home || (config.hubId != null && event.hubId == config.hubId)) {
                 setAdvertisedEndpoints(event.endpoints)
             } else _memberEndpoints.update { it + (state.owner.hubId!! to event.endpoints) }
         }
@@ -1668,7 +1685,7 @@ class OkHttpHubConnection(
         put("locale", persona.core.contracts.ClientLanguage.tag)
         putJsonArray("features") {
             (setOf("endpoints", "ws_notify", "app_ping", "elicitation", "approval_mirrors", persona.core.contracts.api.AgentMessageHoldFeature,
-                persona.core.contracts.generated.ExtensionHubCapability.TOOL_VIEWS, ProtocolCompatibility.CAPABILITY, CountsViewFeature, persona.core.contracts.SessionLiveFeature) + config.clientFeatures).forEach { add(it) }
+                persona.core.contracts.generated.ExtensionHubCapability.TOOL_VIEWS, ProtocolCompatibility.CAPABILITY, CountsViewFeature, persona.core.contracts.SessionLiveFeature, persona.core.contracts.TodoSendStateFeature) + config.clientFeatures).forEach { add(it) }
             if ("ws_notify_replay_v1" in features) add("ws_notify_replay_v1")
         }
         if ("heartbeat" in features) {
@@ -1682,7 +1699,7 @@ class OkHttpHubConnection(
     /** The socket's URL; with the stream and last broadcast seen, so the hub replays what was missed (#1574). */
     internal fun socketUrl(base: HttpUrl, resumeFrom: Pair<String, Long>?): HttpUrl =
         base.hubUrl("/api/v1/ws").newBuilder().apply {
-            addQueryParameter("features", "sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,${ProtocolCompatibility.CAPABILITY},${persona.core.contracts.generated.ExtensionHubCapability.TOOL_VIEWS},$CountsViewFeature,${SocketSnapshot.Feature},${persona.core.contracts.UIPlacementsFeature},${persona.core.contracts.SessionLiveFeature}")
+            addQueryParameter("features", "sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,${ProtocolCompatibility.CAPABILITY},${persona.core.contracts.generated.ExtensionHubCapability.TOOL_VIEWS},$CountsViewFeature,${SocketSnapshot.Feature},${persona.core.contracts.UIPlacementsFeature},${persona.core.contracts.SessionLiveFeature},${persona.core.contracts.TodoSendStateFeature}")
             resumeFrom?.let { (stream, seq) ->
                 addQueryParameter("event_stream", stream)
                 addQueryParameter("event_seq", seq.toString())
@@ -1759,9 +1776,14 @@ class OkHttpHubConnection(
     private fun syncPins() {
         if (members.isEmpty()) return http.expectPins(emptyMap())
         val pins = LinkedHashMap<HttpUrl, String>()
+        val seenOrigins = HashSet<String>()
         fun add(endpoints: List<Endpoint>, pin: String?) = endpoints.forEach { endpoint ->
             val url = runCatching { endpoint.baseUrl() }.getOrNull() ?: return@forEach
-            if (pin != null && url !in pins) pins[url] = pin
+            if (!url.isHttps) return@forEach
+            val key = tlsKey(url.host, url.port)
+            // Reverse-proxied origins use public CA trust rather than a hub's self-signed SPKI pin (#2622, #22445).
+            if (key in http.systemOrigins) return@forEach
+            if (pin != null && seenOrigins.add(key)) pins[url] = pin
         }
         add(candidates(), config.fingerprint)
         members.forEach { add(memberCandidates(it), it.fingerprint) }
@@ -1787,11 +1809,15 @@ class OkHttpHubConnection(
         val isolatedPool = fresh || endpoint.kind == "ssh" || endpoint.kind == "proxy"
         if (members.isEmpty()) return http.health(endpoint, fresh = isolatedPool)
         val owner = ownerFor(endpoint)
-        // HTTPS without a pin is only checked against the system CAs when the group's own pairing had no fingerprint.
-        if (endpoint.baseUrl().isHttps && owner.fingerprint == null && !http.systemTrusted) {
+        val baseUrl = endpoint.baseUrl()
+        val systemOrigin = baseUrl.isHttps && tlsKey(baseUrl.host, baseUrl.port) in http.systemOrigins
+        // HTTPS without a pin is only checked against the system CAs when the group's own pairing had no fingerprint
+        // or the endpoint's origin was explicitly persisted as a reverse-proxied system origin (#2622, #22445).
+        if (baseUrl.isHttps && owner.fingerprint == null && !http.systemTrusts(baseUrl)) {
             throw HubFailure(HubError.CertificateMismatch, retryable = false)
         }
-        return http.health(endpoint, fresh = isolatedPool, expectedHubId = owner.hubId, expectedPin = owner.fingerprint)
+        val expectedPin = if (systemOrigin) null else owner.fingerprint
+        return http.health(endpoint, fresh = isolatedPool, expectedHubId = owner.hubId, expectedPin = expectedPin)
     }
 
     /** The hub behind a route: id, pin, the credential to send and whether it is that hub's own. */

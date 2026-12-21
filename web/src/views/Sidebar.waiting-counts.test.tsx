@@ -21,8 +21,8 @@ import { refresh, refreshTodos, reset, useStore } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { OwnerAsk } from "../lib/todo-view-wire";
 import type { Interaction, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
-import { SidebarRail } from "./SidebarRail";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { SidebarRail } from "./shell/navigation/SidebarRail";
 import { AssistantActionBar } from "./assistant/Tasks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -72,6 +72,104 @@ afterEach(async () => {
 });
 
 describe("sidebar waiting counts and cross-surface agreement", () => {
+  it.each([
+    { derived: false, grouped: false },
+    { derived: true, grouped: false },
+    { derived: false, grouped: true },
+    { derived: true, grouped: true },
+  ])("applies a saved Recent fold only when Recent can fold (derived: $derived, grouped: $grouped)", async ({ derived, grouped }) => {
+    localStorage.setItem("fold:recent-chats", "1");
+    const conversations = [conv("main", "Persona"), conv("trip", "Trip"), conv("work", "Work")];
+    const todo: Todo = {
+      id: "booking", title: "Book tickets", origin: "trip", created_at: AT, updated_at: AT,
+      ask: { outcome: "decide", verdict: "Choose a date", asked_at: AT },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({
+        machine_id: "hub", main: "main", sidebar_derived_nav: derived, leaders: grouped ? ["work"] : [], conversations,
+      });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json({
+        directions: grouped ? [{ id: "work", name: "Work", tasks: [] }] : [],
+        conversations: [{ id: "trip", counts: { needs_you: 1 }, tasks: [{ id: todo.id, title: todo.title, state: "needs_you" }] }],
+      });
+      if (path === "/api/v1/todos") return Response.json({ todos: [todo] });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    await act(async () => root.render(<><Sidebar {...props} /><SidebarRail {...props} /></>));
+    await flush();
+    expect(Boolean(host.querySelector("[data-sidebar-chats-panel]"))).toBe(derived);
+    if (!grouped) expect(host.querySelector('a[href="/persona/trip"]')?.textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
+    expect(host.querySelector("[data-main-waiting]")?.getAttribute("data-main-waiting")).toBe(grouped ? "1" : undefined);
+    expect(host.querySelector('[data-sidebar-rail] a[href="/"]')?.getAttribute("aria-label")).toBe(
+      grouped ? t("sidebar.main_waiting_badge_title", { count: 1 }) : t("sidebar.main_chat"));
+  });
+
+  it.each([false, true])("routes decisions and linked approvals only to visible homes (tree enabled: %s)", async (treeMode) => {
+    writeSidebarConversationTreeEnabled(treeMode);
+    const conversations = [conv("main", "Persona"), conv("product", "Product"), conv("trip", "Trip"), conv("background", "Background")];
+    const worker = { machine_id: "studio", session_id: "designer", title: "Design", status: "blocked", state: "needs_you" };
+    const approval: Interaction = {
+      ...worker, id: "approve", kind: "permission", owner_proposal: true, created_at: AT,
+    };
+    const decision = (id: string, supervisor: string): Todo => ({
+      id, title: id, origin: "main", created_at: AT, updated_at: AT,
+      supervision: { supervisor, state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Choose a date", asked_at: AT },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    });
+    const todos: Todo[] = [
+      decision("Launch date", "product"),
+      { id: "Design", title: "Design", origin: "product", created_at: AT, updated_at: AT,
+        agents: [{ ...worker, linked_at: AT }], view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 } },
+    ];
+    const home = (id: string, ...ids: string[]) => ({
+      id, name: id, counts: { working: 0, needs_you: ids.length, stuck: 0, review: 0 },
+      tasks: ids.map((key) => ({ id: key, title: key, state: "needs_you", agents: key === "Design" ? [worker] : [] })),
+    });
+    const tree = {
+      directions: [home("product", "Launch date", "Design"), home("hidden", "Unlisted"), home("background", "Review"),
+        { ...home("main"), secretary: true }],
+      conversations: [home("trip", "Booking")],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({
+        machine_id: "hub", main: "main", background_supervisor: "background", leaders: ["product", "hidden", "background"], conversations,
+      });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json(tree);
+      if (path === "/api/v1/todos") return Response.json({ todos });
+      if (path === "/api/v1/sessions") return Response.json({ sessions: [worker] });
+      if (path === "/api/v1/interactions") return Response.json({ interactions: [approval] });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }, { id: "studio", online: true }] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    act(() => root.render(<><Sidebar {...props} /><SidebarRail {...props} /><AssistantActionBar conversation="main" /></>));
+    await flush();
+    const rail = () => host.querySelector('[data-sidebar-rail] a[href="/"]')?.getAttribute("aria-label");
+    const badge = () => host.querySelector("[data-main-waiting]")?.getAttribute("data-main-waiting");
+    const trayCount = () => host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')?.textContent;
+    expect(trayCount()).toBe("2");
+    expect(host.querySelector('a[href="/persona/product"]')?.textContent).toContain(t("sidebar.leader_needs_you", { count: 2 }));
+    expect(host.querySelector("[data-direction-counts]")?.textContent).toContain(t("sidebar.leader_needs_you", { count: treeMode ? 3 : 2 }));
+    expect(badge()).toBeUndefined();
+    expect(rail()).toBe(t("sidebar.main_chat"));
+
+    todos.push(decision("Unlisted", "hidden"), decision("Review", "background"), decision("Invitation", "main"), decision("Booking", "trip"));
+    await act(() => refreshTodos());
+    await flush();
+    const count = treeMode ? 3 : 4;
+    expect(badge()).toBe(String(count));
+    expect(rail()).toBe(t("sidebar.main_waiting_badge_title", { count }));
+    expect(trayCount()).toBe("6");
+  });
+
   it.each([
     { approvalKind: "tool", ownerProposal: false },
     { approvalKind: "owner-only", ownerProposal: true },

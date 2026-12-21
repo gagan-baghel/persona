@@ -66,7 +66,7 @@ func (s *Recordings) speakersEditRoute(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Recordings) speakersTurnsImportRoute(w http.ResponseWriter, r *http.Request) {
-	if !s.speakerTurnsImport() {
+	if !s.meetingPolicy(r.Context()).SpeakerTurnsImport {
 		http.NotFound(w, r)
 		return
 	}

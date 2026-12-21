@@ -97,7 +97,7 @@ func checkSourcePresence(view []byte) error {
 				}
 			}
 			for name, child := range obj {
-				if name != "values" {
+				if name != "values" && name != "model" {
 					if err := visit(child); err != nil {
 						return err
 					}

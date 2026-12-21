@@ -17,7 +17,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
+	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -158,6 +159,24 @@ func TestToolVisibilityRuntimeDiscoveryAndHooks(t *testing.T) {
 		raw, _ := json.Marshal(out)
 		if err != nil || strings.Contains(string(raw), `"permissionDecision":"deny"`) != tc.deny {
 			t.Fatalf("task_dispatch hook with %+v: %s (%v)", tc.rule, raw, err)
+		}
+	}
+	for _, tc := range []struct {
+		session, role, routine, want string
+		known                        bool
+	}{
+		{session: sid, role: "routine", routine: "rt_node_attested", want: "rt_node_attested", known: true},
+		{session: sid, role: "task_agent", routine: "rt_not_a_page_routine"},
+		{session: "unknown"},
+		{session: sid},
+	} {
+		n.state.updateOrCreate(tc.session, sessionState{}, func(st *sessionState) bool {
+			st.ModelSource = modelhttp.Source{Role: tc.role, Routine: tc.routine}
+			return true
+		})
+		got := n.normalizeMCPQuery(assistantwire.MCPToolsQuery{SessionID: wireids.SessionID(tc.session), ModelSourceKnown: true, ModelSourceRoutine: "rt_from_model_arguments"})
+		if got.ModelSourceKnown != tc.known || got.ModelSourceRoutine != tc.want {
+			t.Fatalf("node-owned attestation for %+v = %+v", tc, got)
 		}
 	}
 }
@@ -486,7 +505,7 @@ func TestDiscoverMCPSnapshotInvalidationWatchAndBounds(t *testing.T) {
 	n, hub := runtimeNode(t)
 	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	var nowMu sync.Mutex
-	n.toolVisibility.now = func() time.Time {
+	n.toolVisibility.Now = func() time.Time {
 		nowMu.Lock()
 		defer nowMu.Unlock()
 		return now
@@ -555,52 +574,23 @@ func TestDiscoverMCPSnapshotInvalidationWatchAndBounds(t *testing.T) {
 	watchReply.Store(assistantwire.MCPToolsReply{Revision: "r4", ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityFailClosed}})
 	check(watch, "r4", 1)
 	check(q, "r3", 1)
-	advance(mcpcatalog.TTL + time.Second)
+	advance(localext.TTL + time.Second)
 	check(q, "r3", 1)
 	invalidateDiscovery(t, ctx, hub)
-	for i := range mcpcatalog.MaxEntries + 5 {
+	for i := range localext.MaxEntries + 5 {
 		advance(time.Millisecond)
 		q.SessionID = wireids.SessionID(fmt.Sprintf("cap-%d", i))
 		check(q, "r3", 1)
 	}
-	n.toolVisibility.mu.Lock()
-	size := n.toolVisibility.snapshots.Len()
-	n.toolVisibility.mu.Unlock()
-	if size != mcpcatalog.MaxEntries {
+	n.toolVisibility.Mu.Lock()
+	size := n.toolVisibility.Snapshots.Len()
+	n.toolVisibility.Mu.Unlock()
+	if size != localext.MaxEntries {
 		t.Fatalf("cache size = %d", size)
 	}
 	check(q, "r3", 0)
 	q.SessionID = "cap-0"
 	check(q, "r3", 1)
-}
-
-func TestPrepareCatalogRetiresStaleSnapshotsAndFlights(t *testing.T) {
-	c := toolVisibilityCache{flights: make(map[mcpFlightKey]*mcpDiscoverFlight)}
-	now := time.Now()
-	for _, q := range []assistantwire.MCPToolsQuery{
-		{SessionID: "target", Assistant: true}, {SessionID: "target", Assistant: true, ToolSet: "current"},
-		{SessionID: "target"}, {SessionID: "other", Assistant: true},
-	} {
-		key, _ := mcpcatalog.CacheKey(q)
-		c.snapshots.Put(key, 1, 1, assistantwire.MCPToolsReply{CatalogDigest: q.ToolSet}, now)
-		c.flights[mcpFlightKey{key: key}] = &mcpDiscoverFlight{}
-	}
-	c.prepareCatalog("target", "current")
-	if c.snapshots.Len() != 3 || len(c.flights) != 2 {
-		t.Fatalf("snapshots %d flights %d", c.snapshots.Len(), len(c.flights))
-	}
-	for k := range c.flights {
-		if k.key.ForAssistant("target") {
-			t.Fatal("retained stale flight")
-		}
-		if _, ok := c.snapshots.Get(k.key, 1, 1, now); !ok {
-			t.Fatal("evicted unrelated snapshot")
-		}
-	}
-	key, _ := mcpcatalog.CacheKey(assistantwire.MCPToolsQuery{SessionID: "target", Assistant: true, ToolSet: "current"})
-	if _, ok := c.snapshots.Get(key, 1, 1, now); !ok {
-		t.Fatal("evicted matching snapshot")
-	}
 }
 
 func TestDiscoverMCPCacheableInFlightInvalidationRejected(t *testing.T) {
@@ -816,9 +806,9 @@ func TestAgyAssistantDispatchPrewarmsMCPDiscovery(t *testing.T) {
 
 	// Wait until the snapshot lands in cache, then confirm discoverMCP serves it without a second hub RPC.
 	waitFor(t, "prewarmed snapshot cached", func() bool {
-		n.toolVisibility.mu.Lock()
-		defer n.toolVisibility.mu.Unlock()
-		return n.toolVisibility.snapshots.Len() > 0
+		n.toolVisibility.Mu.Lock()
+		defer n.toolVisibility.Mu.Unlock()
+		return n.toolVisibility.Snapshots.Len() > 0
 	})
 	got, err := n.discoverMCP(t.Context(), assistantwire.MCPToolsQuery{
 		SessionID: sid, Assistant: true, WithVisibility: true,
@@ -847,9 +837,7 @@ func installVisibilityGate(t *testing.T, n *Node, description, scriptBody string
 	prepareAssistantForTest(t, n, ".persona/assistant", nil, nil)
 	gate := exampleGate("")
 	gate.Tool = &proto.GateTool{Name: "example_api", Description: description}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{gate}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{gate}}, time.Now().Add(time.Hour))
 }
 
 func resumeVisibilityTransport(t *testing.T, ctx context.Context, r *residentAttach, change func()) {

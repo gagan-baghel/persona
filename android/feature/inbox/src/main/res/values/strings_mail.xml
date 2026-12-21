@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The mail page, writing mail, and replies to inbox items (English fallback; values-zh and values-ja hold the same keys). -->
 <resources>
-    <string name="inbox_mail_translate_failed">The hub can\'t translate right now. Showing the original.</string>
+    <string name="inbox_mail_translate_failed">The Persona server can\'t translate right now. Showing the original.</string>
     <string name="inbox_mail_sync_failed">Couldn\'t sync the status. Try again, or go back for now.</string>
     <string name="inbox_mail_flag_failed">Couldn\'t update the star. Try again.</string>
     <string name="inbox_mail_no_web_entry">Opening web pages in the app isn\'t available yet</string>
@@ -111,7 +111,7 @@
         <item quantity="one">%d byte</item>
         <item quantity="other">%d bytes</item>
     </plurals>
-    <string name="inbox_mail_module_off">Mail is turned off on the hub machine, so the full message and its attachments can\'t be loaded. This is the text Persona kept.</string>
-    <string name="inbox_mail_module_off_clipped">Mail is turned off on the hub machine, so the full message and its attachments can\'t be loaded. This is the text Persona kept, and it is cut short.</string>
+    <string name="inbox_mail_module_off">Mail is turned off on the computer running the Persona server, so the full message and its attachments can\'t be loaded. This is the text Persona kept.</string>
+    <string name="inbox_mail_module_off_clipped">Mail is turned off on the computer running the Persona server, so the full message and its attachments can\'t be loaded. This is the text Persona kept, and it is cut short.</string>
     <string name="inbox_mail_stored_empty">No text was kept for this mail.</string>
 </resources>

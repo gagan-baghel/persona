@@ -52,7 +52,7 @@ class VoiceShotsTest {
     @After fun clean() { VoiceAudioOverride.factory = null }
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h800dp-xhdpi")
-    @Test fun simplifiedChinese() = shots("zh", ask = "允许使用麦克风", live = "在听", problem = "语音模型不可用",
+    @Test fun simplifiedChinese() = shots("zh", ask = "允许使用麦克风", live = "聆听中", problem = "语音模型不可用",
         said = "今天下午有什么安排？", answer = "三点有一个设计评审。", detail = "女声 · 中文、英文 · 默认")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")
@@ -60,7 +60,7 @@ class VoiceShotsTest {
         said = "What's on this afternoon?", answer = "A design review at three.", detail = "Female · Chinese, English · Default")
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h800dp-xhdpi")
-    @Test fun japanese() = shots("ja", ask = "マイクを許可", live = "聞き取り中", problem = "音声モデルを使用できません",
+    @Test fun japanese() = shots("ja", ask = "マイクを許可", live = "聞いています", problem = "音声モデルを使用できません",
         said = "今日の午後の予定は？", answer = "3時にデザインレビューがあります。", detail = "女性 · 中国語、英語 · デフォルト")
 
     private fun shots(language: String, ask: String, live: String, problem: String, said: String, answer: String, detail: String) {
@@ -73,7 +73,7 @@ class VoiceShotsTest {
         rule.setContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                 Box(Modifier.testTag("shot").width(400.dp).height(760.dp).background(PersonaTheme.palette.background)) {
-                    key(stage) { VoiceScreen(VoiceRoute("voice"), NoNavigator, extensions, "shots", persona.core.moduleapi.AudioBroker.withoutSystem().forModule(VoiceModule), onModelConfiguration = {}) }
+                    key(stage) { VoiceScreen(VoiceRoute("voice"), NoNavigator, extensions, "shots", persona.core.moduleapi.AudioBroker.withoutSystem().forModule(VoiceModule), onModelConfiguration = { _, _ -> }) }
                 }
             }
         }

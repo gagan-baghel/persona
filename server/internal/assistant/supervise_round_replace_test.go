@@ -4,18 +4,14 @@ package assistant
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A legacy background conversation whose rounds can no longer start clean moves its unread work to main (#5732, #7315).
-// It is never archived and no replacement conversation is created.
-
-// drainingRound has the relay book say a queued message is going into conversation id, or no longer.
+// A legacy background stuck on a round moves its unread work to main (#5732, #7315), never archived or replaced; drainingRound marks the relay book's going-into id (or clears it).
 func drainingRound(s *Service, id string, going bool) {
 	b := &s.relays
 	b.mu.Lock()
@@ -28,14 +24,12 @@ func drainingRound(s *Service, id string, going bool) {
 	}
 }
 
-// An outgrown legacy background is not retired while a message is going into it. Once that drain is over, its unread
-// work can move to main without archiving the conversation or starting another one.
+// An outgrown legacy background stays while a message drains into it; once drained, its unread work moves to main without archiving or replacing it.
 func TestBackgroundNotRetiredWhileAMessageGoesIn(t *testing.T) {
 	s, f, _, _ := newRoundService(t)
 	ctx := context.Background()
 	bg := withBackgroundBG1(t, s, f)
 	s.superviseRoundAnswered(bg, superviseRoundReply{Context: "kept", Why: "no_anchor"})
-
 	drainingRound(s, bg, true)
 	if id, gone := s.ensureBackground(ctx); id != bg || gone != "" {
 		t.Fatalf("retired while a message goes in: %q %q", id, gone)
@@ -46,7 +40,6 @@ func TestBackgroundNotRetiredWhileAMessageGoesIn(t *testing.T) {
 	if why := outgrownOf(s, bg); why != "no_anchor" {
 		t.Fatalf("forgot why it cannot continue: %q", why)
 	}
-
 	drainingRound(s, bg, false)
 	if id, gone := s.ensureBackground(ctx); id != "" || gone != bg {
 		t.Fatalf("not retired once the message went in: %q %q", id, gone)
@@ -59,15 +52,14 @@ func TestBackgroundNotRetiredWhileAMessageGoesIn(t *testing.T) {
 		t.Fatalf("retirement archived or replaced the legacy conversation: archived %v, %d starts", s.isArchived(bg), len(conversationStarts(f)))
 	}
 	s.relays.mu.Lock()
-	reserved := s.relays.replacing[bg]
+	reserved := s.relays.replacing[bg] > 0
 	s.relays.mu.Unlock()
 	if reserved {
 		t.Fatal("the legacy conversation is still reserved after its work moved")
 	}
 }
 
-// Reserving the legacy conversation and checking that it is idle are one step. A message racing the move queues instead
-// of entering the old conversation, then moves to main with the rest of its unread work.
+// Reserving the legacy conversation and checking it is idle are one step; a racing message queues instead of entering the old chat, then moves with its unread work.
 func TestNothingGoesIntoALegacyBackgroundBeingRetired(t *testing.T) {
 	s, f, _, _ := newRoundService(t)
 	ctx := context.Background()
@@ -96,16 +88,12 @@ func TestNothingGoesIntoALegacyBackgroundBeingRetired(t *testing.T) {
 	}
 }
 
-// A digest containing only new main-supervised work still reconciles an outgrown legacy queue. A healthy legacy
-// conversation keeps the same queue: the reconciliation must not reroute work merely because a background exists.
+// An only-main digest still reconciles an outgrown legacy queue; a healthy legacy conversation keeps its queue: reconciliation must not reroute work just because a background exists.
 func TestMainOnlyDigestReconcilesLegacyQueue(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		outgrown bool
-	}{
-		{"outgrown moves to main", true},
-		{"healthy stays queued", false},
-	} {
+	}{{"outgrown moves to main", true}, {"healthy stays queued", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, todo, _ := newRoundService(t)
 			ctx := context.Background()
@@ -118,7 +106,6 @@ func TestMainOnlyDigestReconcilesLegacyQueue(t *testing.T) {
 			if got := s.queuedFor(bg); got != 1 {
 				t.Fatalf("the legacy notice did not queue: %d", got)
 			}
-
 			listRound(f, bg, proto.StatusIdle, false)
 			g := superviseSignal{Todo: todo.ID, Kind: sigInterrupted, Key: "main-only", At: time.Now().Add(-time.Minute)}
 			b := &s.supervise
@@ -129,7 +116,6 @@ func TestMainOnlyDigestReconcilesLegacyQueue(t *testing.T) {
 			b.mu.Unlock()
 			s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
 			s.sendDigest(ctx)
-
 			waitFor(t, "the main-only signal", func() bool {
 				return strings.Contains(strings.Join(f.noticesTo("conv1"), "\n"), "被模型服务出错打断了")
 			})
@@ -152,17 +138,13 @@ func TestMainOnlyDigestReconcilesLegacyQueue(t *testing.T) {
 	}
 }
 
-// The size limit counts only for a round that restarted the process (fresh, or start_failed resumed as before): one
-// that keeps its context for good or was busy is neither restarted per round nor spared idle compaction.
+// The size limit counts only a round that restarted the process (fresh, or start_failed resumed as before): a round keeping its context or busy neither restarts per round nor gets idle compaction.
 func TestBackgroundOversizedOnlyWhereRoundsRestart(t *testing.T) {
 	s, f, _, _ := newRoundService(t)
 	ctx := context.Background()
 	bg := withBackgroundBG1(t, s, f)
 	big := backgroundTranscriptLimit + 1
-	for _, res := range []superviseRoundReply{
-		{Context: "kept", Why: "unsupported", TranscriptBytes: big},
-		{Context: "kept", Why: "busy", TranscriptBytes: big},
-	} {
+	for _, res := range []superviseRoundReply{{Context: "kept", Why: "unsupported", TranscriptBytes: big}, {Context: "kept", Why: "busy", TranscriptBytes: big}} {
 		s.superviseRoundAnswered(bg, res)
 		if why := outgrownOf(s, bg); why != "" {
 			t.Fatalf("%+v: cannot continue (%s)", res, why)

@@ -119,6 +119,10 @@ func checkViewSemantics(v *View, hubNames bool) error {
 		return err
 	}
 	for _, a := range Actions(v) {
+		if a.Copy != nil && (a.Set != nil || a.Push != nil || a.Pop || a.Open != "" || a.Reply != "" ||
+			a.Submit || a.Confirm != "" || len(a.Values)+len(a.ValueBindings) != 0) {
+			return fmt.Errorf("action %s: copy is local and cannot combine with another action, confirm, submit or values", a.ID)
+		}
 		if a.Push != nil && len(a.Push.State) > StateMost {
 			return fmt.Errorf("action %s: the state it pushes is more than %d bytes", a.ID, StateMost)
 		}
@@ -155,6 +159,9 @@ func checkViewSemantics(v *View, hubNames bool) error {
 		}
 	}
 	for i, s := range v.Sections {
+		if s.Collapsed != SectionFoldFlagDefault && s.Collapsible != SectionFoldFlagTrue {
+			return fmt.Errorf("section %d: collapsed requires collapsible", i)
+		}
 		if err := checkVisibleV15(s.Visible, v.Model); err != nil {
 			return fmt.Errorf("section %d visible: %w", i, err)
 		}
@@ -175,6 +182,10 @@ func checkViewSemantics(v *View, hubNames bool) error {
 				err = CheckHTTPS(e.URL, "link")
 			case "field":
 				switch {
+				case e.Bind != "" && e.Kind == FieldKindSecret:
+					err = errors.New("a secret field cannot bind to the view model")
+				case isForbiddenProtoKey(e.Bind):
+					err = errors.New("bind: forbidden prototype-chain key")
 				case e.Kind == "choice" && len(e.Choices) == 0:
 					err = errors.New("a choice field needs choices")
 				case e.Kind == "secret" && e.Value != "":

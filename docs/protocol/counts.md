@@ -199,8 +199,10 @@ Pending cards for the owner on Persona conversations and quiet tasks' agents (D9
 The card's asking session determines eligibility even when a child or side is folded under another row.
 Muted sessions or spaces, directory-hidden sessions, cards held by Persona or a supervisor and `mirror_of` display
 copies are excluded. Pending forms and untold owner cards count. A terminal wait contributes only through its
-pending card. A card on no session belongs to `agents_needs_you`. A named session absent from the inventory has
-no known Persona or quiet role.
+pending card. A card on no session keeps its standalone `card:<id>` row in `agents_needs_you` and, under D20, an
+owner-held non-mirror sessionless card is additionally homed to the main Persona conversation and counted here as
+a `card:<id>` key; cards Persona or a supervisor still holds and display mirrors stay excluded. The card is counted
+once per surface. A named session absent from the inventory has no known Persona or quiet role.
 
 `Fleet.View` writes these cards from `fleetcount.PersonaCards`, pinned by `spec/fixtures/persona-cards`. Its oldest
 cards are listed as `card:<id>` keys up to the row and byte limits. `n` includes every eligible card, `more` accounts

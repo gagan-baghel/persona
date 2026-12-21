@@ -2,6 +2,7 @@
 // Consumes only lightweight catalog / resolved layout / sidebar metadata — NEVER imports preview scenes.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { t } from "../../../i18n";
+import { DEFAULT_ROW_DISPLAY } from "../../../lib/sidebar-display";
 import type { PublicPlacements } from "../../../lib/ui-placements-client";
 import { Icon, type IconName } from "../../../ui/icons";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
@@ -54,6 +55,7 @@ const ENTRY_ALIASES: Readonly<Record<string, string>> = {
   "core/navigation.conversation-row-origin": "来源 标记 分支来源 origin source badge ソース", // i18n-ignore
   "core/navigation.conversation-row-timestamp": "时间 时间戳 日期 time timestamp date 時刻", // i18n-ignore
   "core/navigation.conversation-row-secondary-hints": "提示 次级提示 副标题 摘要 hint subtitle secondary ヒント", // i18n-ignore
+  "core/navigation.conversation-row-direction-badge": "方向 标识 徽标 靶心 direction badge target indicator ディレクション バッジ", // i18n-ignore
   "core/navigation.phone-messages": "手机 底部 标签栏 消息 tab mobile phone messages タブ", // i18n-ignore
   "core/navigation.phone-external-chats": "手机 底部 标签栏 外部会话 群聊 tab mobile phone external タブ", // i18n-ignore
   "core/message.usage": "用量 token tokens 费用 额度 usage cost 使用量 トークン", // i18n-ignore
@@ -165,7 +167,10 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
   const entries = useMemo<SearchEntry[]>(() => {
     const list: SearchEntry[] = [];
     const localRowByPlacementId = new Map(
-      SIDEBAR_ROW_META_DESCRIPTORS.map((desc) => [desc.placementId, !localRowDisplay[desc.key]]),
+      SIDEBAR_ROW_META_DESCRIPTORS.map((desc) => [
+        desc.placementId,
+        DEFAULT_ROW_DISPLAY[desc.key] && !localRowDisplay[desc.key],
+      ]),
     );
 
     const hostSupported = (hosts: readonly WorkbenchPlatform[], host: PreviewHost) => hosts.includes(host);

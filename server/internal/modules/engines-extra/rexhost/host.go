@@ -17,27 +17,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/engines-extra/rexcli"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/modules/engines-extra/rexcli"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // PaneEnv is the environment variable Rex sets in every terminal block's processes: the block's full ID ("block:<uuid>").
 const PaneEnv = "REX_BLOCK"
 
-type Driver struct{}
-
-func (Driver) Kind() string { return host.Rex }
-
-func (Driver) Host(logf func(string, ...any)) host.Host {
+// Open creates a fresh Rex host with its own CLI client.
+func Open(logf func(string, ...any)) *Host {
 	client := rexcli.New()
 	client.SetLog(logf)
 	return New(client)
 }
-
-func (Driver) Probe(ctx context.Context) proto.Engine { return Probe(ctx, rexcli.New()) }
 
 // Host is Rex driven through its `rex` command line and control API. A pane is a terminal block
 // (`com.superlogical.terminal`), its id the block's full ID ("block:<uuid>" — what Rex puts in the block's processes as
@@ -74,16 +68,16 @@ func New(c *rexcli.Client) *Host { return &Host{c: c} }
 
 // Probe reports Rex's availability and version for node.info: available when its binary is there and its server answers
 // (`server.status` with --autostart=false); the version is the binary's, also while Rex is not running.
-func Probe(ctx context.Context, c *rexcli.Client) proto.Engine {
-	e := proto.Engine{ID: proto.EngineRex, Name: proto.EngineNames[proto.EngineRex]}
+func Probe(ctx context.Context) (available bool, version string) {
+	return probe(ctx, rexcli.New())
+}
+
+func probe(ctx context.Context, c *rexcli.Client) (available bool, version string) {
 	if c == nil || c.Bin() == "" {
-		return e
+		return false, ""
 	}
-	e.Version = c.Version(ctx)
-	if err := c.Status(ctx); err == nil {
-		e.Available = true
-	}
-	return e
+	version = c.Version(ctx)
+	return c.Status(ctx) == nil, version
 }
 
 const (
@@ -345,7 +339,7 @@ loop:
 			v.layout.Agents = append(v.layout.Agents, a)
 		}
 	}
-	nodekit.FillSpaceDirectories(v.layout.Spaces, v.layout.Panes)
+	host.FillSpaceDirectories(v.layout.Spaces, v.layout.Panes)
 	return v, nil
 }
 
@@ -373,7 +367,7 @@ func rexShellOrHerdr(fg *rexcli.Proc) bool {
 	if fg == nil {
 		return true
 	}
-	return nodekit.ShellProgram(fg.Name()) || nodekit.ShellProgram(fg.Argv0()) ||
+	return host.ShellProgram(fg.Name()) || host.ShellProgram(fg.Argv0()) ||
 		fg.Name() == "herdr" || filepath.Base(fg.Argv0()) == "herdr" || filepath.Base(fg.Path()) == "herdr"
 }
 
@@ -386,7 +380,7 @@ func rexAgentKind(fg *rexcli.Proc) string {
 		if cand == "" {
 			continue
 		}
-		if k := nodekit.AgentOfCmd([]string{cand}); k != "" {
+		if k := host.AgentOfCmd([]string{cand}); k != "" {
 			return k
 		}
 	}
@@ -394,10 +388,10 @@ func rexAgentKind(fg *rexcli.Proc) string {
 		if cand == "" {
 			continue
 		}
-		switch nodekit.ProgName(cand) {
+		switch host.ProgName(cand) {
 		case "node", "bun":
 			if fg.Pid() > 0 {
-				if k := nodekit.AgentOfCmd(readRexProcArgv(fg.Pid())); k != "" {
+				if k := host.AgentOfCmd(readRexProcArgv(fg.Pid())); k != "" {
 					return k
 				}
 			}
@@ -419,7 +413,7 @@ func (h *Host) readAgent(ctx context.Context, sessionID, windowID, blockID, fall
 		PaneID:      host.PaneRef{Kind: host.Rex, ID: blockID}.String(),
 		WorkspaceID: sessionID,
 		TabID:       windowID,
-		Title:       nodekit.StripSpinner(rawTitle),
+		Title:       host.StripSpinner(rawTitle),
 		RawTitle:    rawTitle,
 	}
 	if ctx.Err() != nil || p == nil || p.Foreground() == nil {
@@ -676,7 +670,7 @@ func (h *Host) Prompt(ctx context.Context, pane host.PaneRef, text string) error
 	if err != nil {
 		return err
 	}
-	if err := h.c.Paste(ctx, sid, pane.ID, strings.ReplaceAll(text, "\x1b", nodekit.InertEscape)); err != nil {
+	if err := h.c.Paste(ctx, sid, pane.ID, strings.ReplaceAll(text, "\x1b", host.InertEscape)); err != nil {
 		return rexInputErr(err)
 	}
 	afterPaste := func(err error) error {
@@ -685,7 +679,7 @@ func (h *Host) Prompt(ctx context.Context, pane host.PaneRef, text string) error
 	select {
 	case <-ctx.Done():
 		return afterPaste(ctx.Err())
-	case <-time.After(nodekit.PasteGap(text, nodekit.DefaultSubmitGap)):
+	case <-time.After(host.PasteGap(text, host.DefaultSubmitGap)):
 	}
 	sid, err = h.front(ctx, pane)
 	if err != nil {

@@ -9,10 +9,12 @@ import (
 	"go/token"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -21,8 +23,10 @@ import (
 // it, notify.request on the bus (the hand-over record, deliverPushFrom, the default decision gate), and what rings is
 // what reached APNs.
 //
-// Not bounded today, so not asserted here: distinct ordinary notices (P1 and P2 alerts, subscribed alerts, long
-// finished turns, water reminders) each ring once, however many come in a row (#22315).
+// Distinct ordinary pushes (P1/P2 alerts, subscribed/decision alerts at P1, level-less subscribed notify_user,
+// long finished turns, water reminders) are bounded per subject and per manager in a sliding window, and repeated
+// pushes for the same pending card are bounded per card; urgent P0, reply, decision, and distinct pending card pushes
+// are never counted against the ordinary cap (#22315).
 
 const burstSize = 20
 
@@ -250,5 +254,169 @@ func TestDefaultOrdinaryBurstsAreBounded(t *testing.T) {
 				t.Fatalf("a burst of %d rang %d times, want %d", burstSize, got, b.want)
 			}
 		})
+	}
+}
+
+// Distinct ordinary pushes and repeated pushes for the same pending card stay bounded under both default push grading
+// and grading-off settings; urgent pushes still ring inside and after an ordinary burst (#22315).
+func TestDefaultDistinctOrdinaryBurstsAreCapped(t *testing.T) {
+	cases := []struct {
+		name       string
+		gradingOff bool
+		want       int
+		next       func(h *Hub, i int) assistantwire.Notification
+	}{
+		{"default subscribed notify_user same subject", false, pushburst.DefaultPerSubject, func(_ *Hub, i int) assistantwire.Notification {
+			n := gradingNotification("", "watch:build", fmt.Sprintf("Check %d", i))
+			n.ID, n.Asked, n.GateClass = fmt.Sprintf("ntf_sub_%d", i), true, assistantwire.PushGateSubscribed
+			return n
+		}},
+		{"default subscribed notify_user distinct subjects", false, pushburst.DefaultPerManager, func(_ *Hub, i int) assistantwire.Notification {
+			n := gradingNotification("", fmt.Sprintf("watch:%d", i), fmt.Sprintf("Check %d", i))
+			n.ID, n.Asked, n.GateClass = fmt.Sprintf("ntf_subd_%d", i), true, assistantwire.PushGateSubscribed
+			return n
+		}},
+		{"default same pending card repeated", false, pushburst.DefaultPerCard, func(h *Hub, i int) assistantwire.Notification {
+			ix := burstPendingCard(h, "ix_same")
+			return assistantwire.Notification{ID: fmt.Sprintf("ntf_card_%d", i), Kind: assistantwire.NotifyInput, Interaction: &ix}
+		}},
+		{"grading-off P1 alerts one subject", true, pushburst.DefaultPerSubject, func(_ *Hub, i int) assistantwire.Notification {
+			n := gradingNotification(assistantwire.LevelP1, "pr-1", fmt.Sprintf("Update %d", i))
+			n.ID = fmt.Sprintf("ntf_p1_%d", i)
+			return n
+		}},
+		{"grading-off P2 alerts one subject", true, pushburst.DefaultPerSubject, func(_ *Hub, i int) assistantwire.Notification {
+			n := gradingNotification(assistantwire.LevelP2, "pr-1", fmt.Sprintf("Note %d", i))
+			n.ID = fmt.Sprintf("ntf_p2_%d", i)
+			return n
+		}},
+		{"grading-off P1 alerts distinct subjects", true, pushburst.DefaultPerManager, func(_ *Hub, i int) assistantwire.Notification {
+			n := gradingNotification(assistantwire.LevelP1, fmt.Sprintf("pr-%d", i), fmt.Sprintf("Update %d", i))
+			n.ID = fmt.Sprintf("ntf_p1d_%d", i)
+			return n
+		}},
+		{"grading-off subscribed P1 alerts", true, pushburst.DefaultPerSubject, func(_ *Hub, i int) assistantwire.Notification {
+			n := gradingNotification(assistantwire.LevelP1, "sub-1", fmt.Sprintf("Sub %d", i))
+			n.ID, n.GateClass = fmt.Sprintf("ntf_gp1_%d", i), assistantwire.PushGateSubscribed
+			return n
+		}},
+		{"grading-off decision P1 alerts", true, pushburst.DefaultPerSubject, func(_ *Hub, i int) assistantwire.Notification {
+			n := gradingNotification(assistantwire.LevelP1, "dec-1", fmt.Sprintf("Dec %d", i))
+			n.ID, n.GateClass = fmt.Sprintf("ntf_dp1_%d", i), assistantwire.PushGateDecision
+			return n
+		}},
+		{"grading-off long turns in one session", true, pushburst.DefaultPerSubject, func(_ *Hub, i int) assistantwire.Notification {
+			return assistantwire.Notification{ID: fmt.Sprintf("ntf_long_%d", i), Kind: assistantwire.NotifyDone, DeviceID: "m1",
+				SessionID: "s1", Title: "Refactor", Body: fmt.Sprintf("Done %d", i), TookMS: 120_000, LongMS: 60_000}
+		}},
+		{"grading-off water reminders", true, pushburst.DefaultPerSubject, func(_ *Hub, i int) assistantwire.Notification {
+			return assistantwire.Notification{ID: fmt.Sprintf("ntf_water_%d", i), Kind: assistantwire.NotifyHealthWater,
+				Level: assistantwire.LevelP1, Title: "Water", Body: "Drink water.", Health: &assistantwire.NotifyHealth{Reminder: fmt.Sprintf("r%d", i)}}
+		}},
+		{"grading-off same pending card repeated", true, pushburst.DefaultPerCard, func(h *Hub, i int) assistantwire.Notification {
+			ix := burstPendingCard(h, "ix_same_off")
+			return assistantwire.Notification{ID: fmt.Sprintf("ntf_cardoff_%d", i), Kind: assistantwire.NotifyInput, Interaction: &ix}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, f := defaultBurstHub(t)
+			if tc.gradingOff {
+				if err := h.push.setPushGrading(context.Background(), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range burstSize {
+				notifyOverBus(t, h, tc.next(h, i))
+			}
+			if got := rang(h, f); got != tc.want {
+				t.Fatalf("burst of %d rang %d times, want %d", burstSize, got, tc.want)
+			}
+			if !tc.gradingOff {
+				// Excess pushes under grading on fold into Held pushes as burst_cap.
+				view := h.push.heldPushesView("", 0)
+				if len(view) != 1 || view[0].Reason != interceptReasonBurstCap {
+					t.Fatalf("held intercepts = %+v, want 1 folded %q entry", view, interceptReasonBurstCap)
+				}
+			}
+		})
+	}
+}
+
+// Urgent P0 alerts, reply reminders, decisions, and new pending cards still ring after an ordinary burst hits its cap,
+// and short turns that no device wants never spend the ordinary burst budget.
+func TestDefaultUrgentRingsAfterOrdinaryBurstCap(t *testing.T) {
+	for _, gradingOff := range []bool{false, true} {
+		name := "grading-on"
+		if gradingOff {
+			name = "grading-off"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, f := defaultBurstHub(t)
+			if gradingOff {
+				if err := h.push.setPushGrading(context.Background(), false); err != nil {
+					t.Fatal(err)
+				}
+				// Short turns filtered out by default prefs must not spend burst budget.
+				for i := range burstSize {
+					notifyOverBus(t, h, assistantwire.Notification{ID: fmt.Sprintf("ntf_short_%d", i), Kind: assistantwire.NotifyDone,
+						DeviceID: "m1", SessionID: "s1", Title: "Quick", Body: "Done.", TookMS: 5_000, LongMS: 60_000})
+				}
+			}
+			const key = "https://example.test/pulls/99"
+			for i := range burstSize {
+				n := gradingNotification(assistantwire.LevelP1, key, fmt.Sprintf("Ordinary %d", i))
+				n.ID = fmt.Sprintf("ntf_ord_%d", i)
+				if !gradingOff {
+					n.Level, n.Asked, n.GateClass = "", true, assistantwire.PushGateSubscribed
+				}
+				notifyOverBus(t, h, n)
+			}
+			base := rang(h, f)
+			if base != pushburst.DefaultPerSubject {
+				t.Fatalf("ordinary burst rang %d times, want %d", base, pushburst.DefaultPerSubject)
+			}
+			p0 := gradingNotification(assistantwire.LevelP0, key, "Urgent on same subject")
+			p0.ID, p0.Asked = "ntf_p0_after", true
+			notifyOverBus(t, h, p0)
+			notifyOverBus(t, h, burstSamples["NotifyReply"].make(h, 0))
+			notifyOverBus(t, h, burstSamples["NotifyDecide"].make(h, 0))
+			notifyOverBus(t, h, burstSamples["NotifyInput"].make(h, 0))
+			if got := rang(h, f); got != base+4 {
+				t.Fatalf("after capped ordinary burst, urgent pushes rang %d total, want %d", got, base+4)
+			}
+			// Advancing past the window restores the ordinary budget.
+			moveGradingClock(h, h.push.now().Add(pushburst.DefaultWindow))
+			after := gradingNotification(assistantwire.LevelP1, key, "Fresh after window")
+			after.ID = "ntf_after_window"
+			if !gradingOff {
+				after.Level, after.Asked, after.GateClass = "", true, assistantwire.PushGateSubscribed
+			}
+			notifyOverBus(t, h, after)
+			if got := rang(h, f); got != base+5 {
+				t.Fatalf("ordinary push after window expiry rang %d total, want %d", got, base+5)
+			}
+		})
+	}
+}
+
+func TestDefaultOrdinaryBurstConcurrentRace(t *testing.T) {
+	h, f := defaultBurstHub(t)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range 24 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			n := gradingNotification("", "watch:race", fmt.Sprintf("Check %d", i))
+			n.ID, n.Asked, n.GateClass = fmt.Sprintf("ntf_race_%d", i), true, assistantwire.PushGateSubscribed
+			notifyOverBus(t, h, n)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	if got := rang(h, f); got != pushburst.DefaultPerSubject {
+		t.Fatalf("concurrent ordinary burst rang %d times, want %d", got, pushburst.DefaultPerSubject)
 	}
 }

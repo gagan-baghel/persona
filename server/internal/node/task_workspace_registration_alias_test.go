@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -41,10 +43,10 @@ func TestBackendWorkspaceInspectsRegistrationThroughParentAlias(t *testing.T) {
 			registered := filepath.Join(alias, rel)
 			gitDir := strings.TrimSpace(workspaceGit(t, plan.RootPath, "rev-parse", "--absolute-git-dir"))
 			backlink := filepath.Join(gitDir, "gitdir")
-			if err := os.WriteFile(backlink, []byte(filepath.Join(registered, ".git")+"\n"), 0600); err != nil {
+			if err := os.WriteFile(backlink, []byte(filepath.ToSlash(filepath.Join(registered, ".git"))+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if listed := workspaceGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(listed, "worktree "+registered+"\n") {
+			if listed := workspaceGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(listed, "worktree "+filepath.ToSlash(registered)+"\n") {
 				t.Fatalf("fixture did not register the alias: %s", listed)
 			}
 			if tc.move != nil {

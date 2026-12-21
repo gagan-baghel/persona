@@ -1,5 +1,6 @@
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { AssistantChatStateMark, AssistantChatTitle, assistantSourceSymbol } from './AssistantChatMarks';
+import { DirectionMembershipSheet } from './DirectionMembershipSheet';
 import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
 import { PersonaSheetHeader } from '../design/NormalizedPrimitives';
@@ -37,6 +38,7 @@ interface BoundAutoConversation extends AutoConversationInput {
 @ComponentV2
 export struct AutoConversationsSheet {
   @Require @Param model: ClientModel;
+  @Require @Param showDirectionBadges: boolean;
   @Param history?: SidebarTaskHistory = undefined;
   @Param initialFilter: AutoConversationFilter = 'all';
   @Event onOpen: (row: ResourceRow) => void = () => {};
@@ -48,6 +50,7 @@ export struct AutoConversationsSheet {
   @Local private busyKeys: string[] = [];
   @Local private clock: number = Date.now();
   @Local private paneWidth: number = 0;
+  @Local private directionSheetTarget: ChatActionTarget | undefined = undefined;
   private clockTimer: number = -1;
 
   @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
@@ -73,6 +76,7 @@ export struct AutoConversationsSheet {
   onModelReset(): void {
     this.filter = 'all';
     this.busyKeys = [];
+    this.directionSheetTarget = undefined;
     this.actions.bind(this.model);
     if (this.history) {
       this.history.refresh(this.model, true).catch(() => undefined);
@@ -353,17 +357,23 @@ export struct AutoConversationsSheet {
         }
         if (this.actions.canMakeDirection(this.targetOf(row))) {
           MenuItem({
-            content: tr('phone_chat_make_direction'),
+            content: tr(this.actions.supportsOrthogonalPins(this.model) ? 'phone_chat_direction_settings' : 'phone_chat_make_direction'),
             symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.compass'))
           })
             .enabled(!this.isBusy(row))
-            .onClick(() => this.confirmDirectionAction(
-              row,
-              'phone_chat_pin_title',
-              tr('phone_chat_pin_message'),
-              'phone_chat_make_direction',
-              (target: ChatActionTarget) => this.actions.makeDirection(target)
-            ))
+            .onClick(() => {
+              if (this.actions.supportsOrthogonalPins(this.model)) {
+                this.directionSheetTarget = this.targetOf(row);
+              } else {
+                this.confirmDirectionAction(
+                  row,
+                  'phone_chat_pin_title',
+                  tr('phone_chat_pin_message'),
+                  'phone_chat_make_direction',
+                  (target: ChatActionTarget) => this.actions.makeDirection(target)
+                );
+              }
+            })
             .id('auto.chats.menu.make_direction.' + this.rowSessionId(row))
         }
         if (this.actions.canEndDirectionAndPin(this.targetOf(row))) {
@@ -383,17 +393,23 @@ export struct AutoConversationsSheet {
         }
         if (this.actions.canEndDirection(this.targetOf(row))) {
           MenuItem({
-            content: tr('phone_chat_end_direction'),
+            content: tr(this.actions.supportsOrthogonalPins(this.model) ? 'phone_chat_direction_settings' : 'phone_chat_end_direction'),
             symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.compass'))
           })
             .enabled(!this.isBusy(row))
-            .onClick(() => this.confirmDirectionAction(
-              row,
-              'phone_chat_unpin_title',
-              tr('phone_chat_unpin_message').replace('{name}', sidebarConversationTitle(row, tr)),
-              'phone_chat_end_direction',
-              (target: ChatActionTarget) => this.actions.endDirection(target)
-            ))
+            .onClick(() => {
+              if (this.actions.supportsOrthogonalPins(this.model)) {
+                this.directionSheetTarget = this.targetOf(row);
+              } else {
+                this.confirmDirectionAction(
+                  row,
+                  'phone_chat_unpin_title',
+                  tr('phone_chat_unpin_message').replace('{name}', sidebarConversationTitle(row, tr)),
+                  'phone_chat_end_direction',
+                  (target: ChatActionTarget) => this.actions.endDirection(target)
+                );
+              }
+            })
             .id('auto.chats.menu.end_direction.' + this.rowSessionId(row))
         }
 
@@ -414,6 +430,8 @@ export struct AutoConversationsSheet {
         AssistantChatTitle({
           title: item.title || tr('phone_new_chat_title'),
           source: this.sourceOf(item),
+          showDirectionBadges: this.showDirectionBadges,
+          isDirection: this.isDirection(item.row),
           identity: 'auto.chats.mark.' + (item.session_id || item.id)
         }).width('100%')
 
@@ -476,6 +494,16 @@ export struct AutoConversationsSheet {
     .shadow(PhoneStyle.cardElevation(this.env.dark))
     .alignItems(VerticalAlign.Center)
     .id('auto.chats.row.' + (item.session_id || item.id))
+  }
+
+  @Builder directionMembershipSheetBuilder() {
+    if (this.directionSheetTarget) {
+      DirectionMembershipSheet({
+        actions: this.actions,
+        target: this.directionSheetTarget,
+        onClose: () => { this.directionSheetTarget = undefined; }
+      })
+    }
   }
 
   build() {
@@ -554,6 +582,14 @@ export struct AutoConversationsSheet {
     .onAreaChange((_old: Area, area: Area) => {
       const w = Number(area.width);
       if (Number.isFinite(w) && w > 0 && Math.abs(w - this.paneWidth) > 0.5) this.paneWidth = w;
+    })
+    .bindSheet(this.directionSheetTarget !== undefined, this.directionMembershipSheetBuilder(), {
+      height: SheetSize.MEDIUM,
+      dragBar: true,
+      showClose: false,
+      backgroundColor: Colors.sheetBackground,
+      onWillDismiss: (d: DismissSheetAction) => { this.directionSheetTarget = undefined; d.dismiss(); },
+      onDisappear: () => { this.directionSheetTarget = undefined; }
     })
     .id('auto.chats.sheet')
   }

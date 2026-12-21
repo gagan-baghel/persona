@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -40,7 +42,7 @@ func TestCodexCapabilityMappingCoversUnifiedAndLegacyModes(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			level, ok := codexCapabilityOfMode(tc.mode)
 			if !ok || level != tc.level {
-				t.Fatalf("codexCapabilityOfMode(%q) = (%q, %v), want (%q, true)", tc.mode, level.name, ok, tc.level.name)
+				t.Fatalf("codexCapabilityOfMode(%q) = (%q, %v), want (%q, true)", tc.mode, level.Name(), ok, tc.level.Name())
 			}
 			if got := codexModeIsReadOnly(tc.mode); got != tc.readOnly {
 				t.Fatalf("codexModeIsReadOnly(%q) = %v, want %v", tc.mode, got, tc.readOnly)

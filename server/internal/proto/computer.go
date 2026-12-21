@@ -96,6 +96,19 @@ type ScreenVideo struct {
 	// so x264 can be turned on for this Mac (docs/extensions/computer-use.md "x264 on a direct LAN (#8859)").
 	// Absent: none found, or not tested yet.
 	X264 string `json:"x264,omitempty"`
+	// Helper: the helper binary behind the channel; absent when none is installed or its origin is unknown.
+	Helper *ScreenVideoHelper `json:"helper,omitempty"`
+}
+
+// ScreenVideoHelper identifies the helper binary behind the video channel.
+type ScreenVideoHelper struct {
+	// Version: the helper's own version (the second field of its `version` line).
+	Version string `json:"version,omitempty"`
+	// SHA256: of the installed binary.
+	SHA256 string `json:"sha256,omitempty"`
+	// Managed: who owns the binary: "hub" (installed by screen.helper_install) or "external" (the one
+	// PERSONA_SCREEN_HELPER names, which the hub never replaces).
+	Managed string `json:"managed,omitempty"`
 }
 
 // Browser is a Mac's ego lite, the agent browser the assistant may drive (the built-in plugin ego,
@@ -187,10 +200,60 @@ type ComputerJob struct {
 	Started time.Time `json:"started"`
 }
 
-// ComputerResult is what one Cua Driver tool answered (node computer.call): its JSON (Output), or Text when it was not
-// JSON, and the screenshot it took, if any.
+// ImageRect is a pixel rectangle inside a full screenshot (origin at the top-left corner).
+type ImageRect struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// ComputerWindowCandidate is one process's best window when an app has multiple processes and the caller must choose.
+type ComputerWindowCandidate struct {
+	PID          int    `json:"pid"`
+	WindowID     int    `json:"window_id"`
+	App          string `json:"app"`
+	Title        string `json:"title"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	CurrentSpace bool   `json:"on_current_space"`
+}
+
+// ComputerInspectAmbiguous is the choice returned in ComputerResult.Ambiguous when computer.inspect finds
+// multiple processes for an app and cannot pick one unambiguously.
+type ComputerInspectAmbiguous struct {
+	Processes  int                       `json:"processes"`
+	Candidates []ComputerWindowCandidate `json:"candidates"`
+}
+
+// ComputerInspectRequest is the params for computer.inspect (built-in cua inspect, gated by nodeproto.ComputerInspect):
+// one node RPC that resolves the window (when app/pid is given), reads its tree/state, and optionally captures and
+// diffs or crops the screenshot.
+type ComputerInspectRequest struct {
+	Session    string     `json:"session"`
+	Backend    string     `json:"backend,omitempty"`
+	App        string     `json:"app,omitempty"`
+	PID        int        `json:"pid,omitempty"`
+	WindowID   int        `json:"window_id,omitempty"`
+	Query      string     `json:"query,omitempty"`
+	Screenshot bool       `json:"screenshot"`
+	Diff       bool       `json:"diff,omitempty"`
+	ZoomRegion *ImageRect `json:"zoom_region,omitempty"`
+	KeepAwake  bool       `json:"keep_awake,omitempty"`
+}
+
+// ComputerResult is what one Cua Driver tool answered (node computer.call / computer.inspect): its JSON (Output), or
+// Text when it was not JSON, and the screenshot it took, if any (possibly omitted when Unchanged is true, or cropped to
+// DirtyRect within FullWidth×FullHeight).
 type ComputerResult struct {
-	Output json.RawMessage `json:"output,omitempty"`
-	Text   string          `json:"text,omitempty"`
-	Image  *Image          `json:"image,omitempty"`
+	Output     json.RawMessage           `json:"output,omitempty"`
+	Text       string                    `json:"text,omitempty"`
+	Image      *Image                    `json:"image,omitempty"`
+	Unchanged  bool                      `json:"unchanged,omitempty"`
+	DirtyRect  *ImageRect                `json:"dirty_rect,omitempty"`
+	FullWidth  int                       `json:"full_width,omitempty"`
+	FullHeight int                       `json:"full_height,omitempty"`
+	PID        int                       `json:"pid,omitempty"`
+	WindowID   int                       `json:"window_id,omitempty"`
+	Ambiguous  *ComputerInspectAmbiguous `json:"ambiguous,omitempty"`
 }

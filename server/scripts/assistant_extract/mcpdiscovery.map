@@ -1,0 +1,54 @@
+# The MCP tool discovery's mappings (internal/assistant/mcpdiscovery, #7891; mcp.tools in docs/protocol/protocol.md):
+# the assistant's answer to a personad mcp tool discovery, the tools a session may list with the revision that names
+# the list, and the watch that waits for the next change or a heartbeat when the caller already holds that revision.
+# Replay it from server/ on the commit before the move, after its preparation commit (mcp_tools_changes.go's
+# sessionMCPToolsSince, mcpVisibilityDiscoveryFailure, mcpVisibilityCursor and revisionDiscoveryKey move unchanged
+# into mcp_discovery.go; mcp_tools_changes.go keeps the heartbeat, the watch-event hook, the extension manager's
+# callback and the discovery context):
+#   go run ./scripts/assistant_extract -export-members -set mcp_discovery.go -field zzmcpdiscovery \
+#     -to internal/assistant/mcpdiscovery \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/mcpdiscovery.map rewrite
+# It runs without -tests: the root's discovery tests stay in the root (they run a discovery through a whole Service,
+# its task links, settings, dispatch guard and modules) and call sessionMCPToolsSince, which stays as a forwarder.
+# The rewrite moves the file (git mv), turns the Service's members into Host methods (below; s.lang into the base's
+# Lang), mcpToolsHeartbeat and noteMCPWatchEvent into the Host's Heartbeat and WatchEvent, and exports Discover,
+# VisibilityFailure and RevisionKey, which the rest of the package reaches. Then the hand edits, which the move's
+# commit lists:
+# - The generated zzmcpdiscovery_wire.go goes, and fleet_events.go (held by open PRs) and task_leader.go (#19908's)
+#   come back from the commit before the move. The root's mcp_tools_changes.go keeps sessionMCPToolsSince and
+#   mcpVisibilityDiscoveryFailure as forwarders that make the component on each use (it holds no state, so the
+#   Service gains no field), revisionDiscoveryKey as an alias of RevisionKey (task_leader.go reads it), and gets the
+#   adapter mcpDiscoveryHost with the Service in a field (pointer receivers).
+# - The rewrite's c.host.ToolsSnapshot().Snapshot() and c.host.CaptureModules().Capture(...) (a Service field each)
+#   become ToolsSnapshot() and CaptureModules(ctx), so the Host hands out neither field.
+# - mcp_discovery.go becomes mcpdiscovery/discovery.go; Discover, VisibilityFailure and RevisionKey get docs.
+# - mcpdiscovery/host.go is by hand: the package doc, the layer, a Host that names platform.Base's Lang itself rather
+#   than embedding the base (so the root's adapter gets no wrapper for each of the base's methods), Component (no
+#   state) and New.
+# - mcpdiscovery/discovery_test.go (new) tests the discovery on a fake Host: the answer and its revision, the
+#   visibility it names, the admission's guard sample, the revision mark, failing closed, a failed or empty listing,
+#   and the watch's change, heartbeat and cancellation.
+#
+# What stays in the root, and why: mcpToolsHeartbeat, mcpToolsWatchEvent and noteMCPWatchEvent (dispatch_guard_test.go
+# sets them), mcpDiscoveryContext (mcp_caller_cwd_test.go calls it; its keys are dispatch_guard.go's and
+# mcp_caller_cwd.go's), extensionToolsChanged (main.go wires it), and the alias and two forwarders above. The debt is
+# the two forwarders and the alias: fleet_events.go is held by open PRs and task_leader.go is #19908's.
+
+# The Service members the component reaches through its Host.
+host mcpDiscoveryContext DiscoveryContext
+host toolVisibilityDecision ToolVisibilityDecision
+host guardDeniedForDiscovery GuardDeniedForDiscovery
+host guardDiscoveryCursor GuardDiscoveryCursor
+host toolLanguage ToolLanguage
+host sessionMCPToolsVisible VisibleTools
+host mcpChanges ToolsSnapshot
+host moduleRuntime CaptureModules
+
+# The root's heartbeat and watch-event hook, which the root's tests set, read through the Host.
+ident mcpToolsHeartbeat c.host.Heartbeat()
+ident noteMCPWatchEvent c.host.WatchEvent
+
+# The exported names of what the rest of the package uses.
+export sessionMCPToolsSince Discover
+export mcpVisibilityDiscoveryFailure VisibilityFailure
+export revisionDiscoveryKey RevisionKey

@@ -108,7 +108,10 @@ func TestDecisionTodoOnlyTheUsersOwnBoundAnswer(t *testing.T) {
 		{"assistant", proto.Resolution{Answers: answer, AnsweredBy: proto.AnsweredByAssistant}, "resolved"},
 		{"late", proto.Resolution{Answers: answer, Late: true}, "resolved"},
 		{"dismissed", proto.Resolution{Answers: answer, Dismiss: true}, "resolved"},
+		// #32346: a non-resolved terminal status carrying answers must not become a decision/grant target; the root
+		// card wiring forwards the real status instead of hardcoding "resolved".
 		{"failed", proto.Resolution{Answers: answer}, "failed"},
+		{"expired", proto.Resolution{Answers: answer}, "expired"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if todo, ok := askround.DecisionTodo(ix, tc.r, tc.status); ok || todo != "" {

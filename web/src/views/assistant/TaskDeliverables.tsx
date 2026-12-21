@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
-import { api, credentialOwner, enc } from "../../lib/api";
+import { credentialOwner, enc } from "../../lib/api";
 import { defaultManager, MANAGER_HEADER } from "../../lib/manager-choice";
+import { apiTaskTwin } from "../../lib/task-twin";
 import type { CriterionArtifact, TodoClosingProducts, TodoDeliverables } from "../../lib/criterion-evidence-wire";
 import type { Todo } from "../../lib/todos";
 import { normalizedPR } from "../../lib/todos";
@@ -57,7 +58,7 @@ export default function TaskDeliverables({ todo: row, preview = false }: { todo:
     if (complete) return;
     let active = true;
     const owner = credentialOwner();
-    void api<TodoDeliverables>(`/todos/${enc(todo.id)}/deliverables`, { headers: { [MANAGER_HEADER]: manager } }).then((value) => {
+    void apiTaskTwin<TodoDeliverables>(`/tasks/${enc(todo.id)}/deliverables`, `/todos/${enc(todo.id)}/deliverables`, { headers: { [MANAGER_HEADER]: manager } }).then((value) => {
       if (active && credentialOwner() === owner) setClosing({ key, value });
     }).catch(() => { /* Older/offline managers retain registered products; no unrelated session is guessed. */ });
     return () => { active = false; };

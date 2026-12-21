@@ -128,6 +128,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "read_only": {"type": "boolean", "description": "Explicit read-only attestation for this exact mixed-tool invocation. Omission requires approval."},
         "summary": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "The card's text: one or more plain sentences naming what the write will do and what it changes; non-blank, at most 2000 characters."}
       },
       "required": ["summary"]

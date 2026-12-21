@@ -14,5 +14,6 @@
   "reauth_title": "飞书同步需要你重新授权",
   "reauth_body_one": "请在 {count} 天内重新授权 {label}，每日同步才能继续",
   "reauth_body_other": "请在 {count} 天内重新授权 {label}，每日同步才能继续",
-  "account_n": "账号 {n}"
+  "account_n": "账号 {n}",
+  "tokens_from_extension": "这个应用的令牌由扩展提供，这一步要用 App Secret，所以不可用。请改在开发者后台给应用添加 Persona 的回调地址，或把机器人切回 App Secret。"
 }

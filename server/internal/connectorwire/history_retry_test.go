@@ -66,3 +66,22 @@ func TestHistoryEmptyPageAdvance(t *testing.T) {
 		t.Fatal("legacy empty page without a cursor")
 	}
 }
+
+func TestHistoryOptionalWireHints(t *testing.T) {
+	for _, order := range []string{"", "desc", "asc", "unknown"} {
+		err := wire.Validate("ConnectorHistoryAnchors", HistoryAnchors{MonotonicOrder: order})
+		if (err != nil) != (order == "unknown") {
+			t.Fatalf("order %q: %v", order, err)
+		}
+	}
+	for _, limit := range []int{-1, 0, 90, 200, 201} {
+		m := wire.ConnectorManifest{Protocol: 2, ID: "example", Name: "Example", Capabilities: []string{}, HistoryPageLimit: limit}
+		if err := wire.Validate("ConnectorManifest", m); (err != nil) != (limit < 0 || limit > HistoryMost) {
+			t.Fatalf("limit %d: %v", limit, err)
+		}
+	}
+	if wire.Validate("ConnectorHistoryPage", HistoryPage{LocalOnly: true}) != nil ||
+		wire.ValidateJSON("ConnectorHistoryPage", []byte(`{"local_only":"true"}`)) == nil {
+		t.Fatal("local_only must be a boolean")
+	}
+}

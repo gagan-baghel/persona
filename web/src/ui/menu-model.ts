@@ -22,6 +22,8 @@ export interface MenuRename {
 
 export interface MenuItem {
   key: string;
+  /** Optional registered UI placement wire ID bound to this menu entry. */
+  placementId?: string;
   label: string;
   /** A short note at the row's end that never wraps (a count, a unit, a shortcut). A sentence goes in `detail`. */
   hint?: string;
@@ -44,7 +46,7 @@ export interface MenuItem {
   badgeTone?: "needs" | "neutral";
   /** What a screen reader says for `badge` ("3 things waiting for you"); the number alone without it. */
   badgeLabel?: string;
-  /** The whole row is drawn faded (an offline assistant) yet chosen like any other, unlike `disabled`. */
+  /** Use secondary label ink for a selectable row such as an offline assistant. */
   dim?: boolean;
   state?: StatusMarkState;
   checked?: boolean;
@@ -97,11 +99,11 @@ export interface MenuItem {
   mono?: boolean;
 }
 
-export const enabled = (it: MenuItem | undefined): it is MenuItem => Boolean(it) && !it!.disabled && !it!.note && !it!.heading;
+export const enabled = (it: MenuItem | HTMLElement | undefined): boolean => Boolean(it && ("matches" in it ? !it.matches(":disabled,[aria-disabled=true]") : !it.disabled && !it.note && !it.heading));
 
 /** The next row that can be chosen when moving `dir` (1 down, -1 up) from `from` (-1: none yet), wrapping round; `from`
  *  when nothing can. Moving up from nothing lands on the last row. */
-export function step(items: readonly MenuItem[], from: number, dir: 1 | -1): number {
+export function step(items: readonly (MenuItem | HTMLElement)[], from: number, dir: 1 | -1): number {
   const n = items.length;
   let i = from;
   for (let k = 0; k < n; k++) {
@@ -112,9 +114,8 @@ export function step(items: readonly MenuItem[], from: number, dir: 1 | -1): num
 }
 
 /** The first or last row that can be chosen. */
-export function edge(items: readonly MenuItem[], last: boolean): number {
-  const order = items.map((_, i) => i);
-  for (const i of last ? order.reverse() : order) if (enabled(items[i])) return i;
+export function edge(items: readonly (MenuItem | HTMLElement)[], last: boolean): number {
+  for (let i = last ? items.length - 1 : 0; i >= 0 && i < items.length; i += last ? -1 : 1) if (enabled(items[i])) return i;
   return -1;
 }
 
@@ -168,7 +169,7 @@ export function keyIntent(e: KeyInput, items: readonly MenuItem[], active: numbe
     }
     case "ArrowRight":
       // → opens the submenu of the row it is on; nowhere else
-      return enabled(items[active]) && items[active].children ? { type: "choose", index: active } : NONE;
+      return enabled(items[active]) && items[active]!.children ? { type: "choose", index: active } : NONE;
     case "ArrowLeft":
       return depth > 0 ? { type: "back" } : NONE;
     case "Enter":
@@ -188,9 +189,9 @@ export type Activation = "run" | "confirm" | "children" | "rename" | "none";
 
 export function activation(it: MenuItem | undefined, confirming: string | null): Activation {
   if (!enabled(it)) return "none";
-  if (it.children) return "children";
-  if (it.rename) return "rename";
-  if (it.confirm && confirming !== it.key) return "confirm";
+  if (it!.children) return "children";
+  if (it!.rename) return "rename";
+  if (it!.confirm && confirming !== it!.key) return "confirm";
   return "run";
 }
 

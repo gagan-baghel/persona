@@ -10,8 +10,8 @@ flag and open the same saved reviews during the compatibility window (#30273).
 
 The program binds its HTTP socket before answering `initialize`. It reads the current time zone and language
 for each scheduling pass and each operation that needs them, without restarting or changing an operation already
-in progress. The zone is the one the manager names: the owner's, or the manager machine's own while the owner's is
-unset or invalid (`Manager.userLocation`). A name that does not load, or none from an older manager, reads UTC.
+in progress. The zone is the validated IANA name the manager publishes (`Hub.Timezone`). When the owner's zone is
+unset or invalid, the manager omits it and the program reads UTC (an older manager's `"Local"` name still loads).
 The appointment's availability supplies the time zone for quiet hours. Booking identity compares instants, not the
 displayed UTC offset.
 
@@ -102,8 +102,10 @@ never as instructions. A day with nothing to read needs no model call.
 
 - A whole day's digest is kept as `digest.<date>` for up to 35 days. Reuse requires the same source switches, time
   zone and language. A day not over yet (a review on Friday afternoon) is condensed up to the moment and not kept.
-  A truncated activity read leaves that day uncached and marks coverage incomplete instead of counting a partial
-  slice as a whole day. Other complete days remain usable.
+  A source cut short by its bound (a busy day always is: each Agent keeps its latest few turns) still feeds the
+  digest: the input names the cut-short parts as `incomplete`, the model ends with a point saying what the record
+  leaves out, and the kept digest lists them as `missing`. The sources page marks those sources incomplete. Failing
+  the day instead would lose it for good, since every retry meets the same bound (#34494).
 - While the review is scheduled (`enabled`), yesterday is digested from 03:00 each morning, so the week's review finds
   its days ready; a failed try waits an hour.
 - A day whose source cannot be read, or whose model call fails, is not kept: it is read again next time. The sources
@@ -278,6 +280,19 @@ settings and meeting controls need the module to be active.
 The installation's private storage holds settings, the index, complete reviews, digests, scheduling and notification
 markers, and the meeting clock. The manager owns the personal to-do, appointment and call receipt.
 
+### Meeting changes during rollback (#31852)
+
+People who move, finish or delete a meeting on v0.17.0 keep that change when the current Manager returns.
+During Phase A the Manager writes the appointment and its personal reminder together. Availability uses the
+reminder's current slot even before the first read of that booking. On read, the Manager verifies its writer
+lease and the installation before repairing a changed projection. The original binding and call receipts survive.
+
+The expected reminder ID in `todo_appointments.projected_todo_id` survives a deletion that clears `todo_id`.
+An empty string identifies an explicitly standalone booking. NULL means the writer predates the marker.
+If both IDs are NULL and a due time remains, the Manager withholds the call and keeps the row for diagnosis.
+A live personal reminder with a changed revision can supply a rollback edit. At equal revisions, divergent
+values require an already verified link. An unverified pair cannot authorize a call.
+
 ### Extension cutover (#30447)
 
 People upgrading keep their reviews, preferences and booked meetings, including when using an older app. The new
@@ -288,9 +303,15 @@ rings meetings; there is no second scheduler or dual write.
   and time zone. A missing preference is not evidence of a fresh install.
   Existing managers keep the default-on module unless disabled; a fresh install with no prior choice stays off.
   The separate automatic preparation preference still defaults to off.
-- Under the manager writer lease, the first import rebuilds the newest 26 index entries from live weekly records,
+- Under the manager writer lease, the first import rebuilds up to 26 index entries from live weekly records,
   stores large reviews as complete key-bound blobs, and adopts open personal appointments and their calls in place,
   including bookings retained while regenerating a `preparing` review.
+  Booked and preparing reviews take priority over the previous clock and ordinary history. If one cannot
+  be indexed, the import rolls back. The clock breaks ties before the newest remaining weeks are selected.
+  For a partial import, inspect the `weekly-review` row in `extension_import_sources` whose `setting` is
+  `migrations.weekly_review.v1.history`. Its `imported` count and `omitted` map cover review records only.
+  Each omitted week names the limiting budget (`history_limit`, `data_limit`, `index_limit`) or bad input
+  (`invalid_week`, `invalid_review`). Look up the original under `weekly_review.review.<week>` in the same table.
   The installation, activation, storage and `migrations.weekly_review.v1` commit together. The marker outlives purge;
   a later install starts empty. A failed import leaves the source untouched and the slot unavailable until a retry
   on registry load. An existing installation wins without replaying the old settings.

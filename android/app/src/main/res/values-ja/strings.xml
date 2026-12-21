@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_tab_assistant">アシスタント</string>
-    <string name="app_tab_agents">Agents</string>
-    <string name="app_machines">コンピュータ</string>
+    <string name="app_tab_agents">エージェント</string>
+    <string name="app_machines">コンピューター</string>
     <string name="app_sidebar">サイドバー</string>
     <string name="app_show_list">一覧を表示</string>
     <string name="app_tab_settings">設定</string>
@@ -167,6 +167,20 @@
     <string name="app_assist_model_follow_default_title">デフォルトに従う</string>
     <string name="app_assist_model_follow_default_subtitle">Hub のデフォルトモデルを使用</string>
     <string name="app_assist_target_model_format">%1$s · %2$s</string>
+    <string name="app_assist_model_filter_all">すべて</string>
+    <string name="app_assist_model_search_placeholder">モデルを検索…</string>
+    <string name="app_assist_model_search_clear">検索をクリア</string>
+    <string name="app_assist_model_search_empty">一致するモデルがありません</string>
+    <string name="app_assist_model_recent_section">最近使用</string>
+    <string name="app_assist_effort_section_title">思考レベル</string>
+    <string name="app_assist_effort_default">デフォルト</string>
+    <string name="app_assist_effort_minimal">最小</string>
+    <string name="app_assist_effort_low">低</string>
+    <string name="app_assist_effort_medium">中</string>
+    <string name="app_assist_effort_high">高</string>
+    <string name="app_assist_effort_xhigh">とても高い</string>
+    <string name="app_assist_effort_max">最大</string>
+    <string name="app_assist_effort_ultra">超高</string>
     <string name="app_quota_save">保存</string>
     <string name="app_quota_auto">自動</string>
     <string name="app_quota_manual">手動で選択</string>

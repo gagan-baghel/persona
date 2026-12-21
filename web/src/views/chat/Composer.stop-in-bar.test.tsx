@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { composerModes, mockComposerPlacements } from "../../test/composer-placements";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import { t } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
 import { sendDraft } from "../../lib/drafts";
 import { COMPACT_COMPOSER } from "./composer-grow";
+import { iconNodes } from "../../ui/icon-library/Icon";
 
 const view = vi.hoisted(() => {
   const state = { wide: true };
@@ -16,7 +18,7 @@ const view = vi.hoisted(() => {
   });
   return state;
 });
-const { Composer } = await import("./Composer");
+const { Composer } = await import("../shell/chat/Composer");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,6 +51,25 @@ const type = (text: string) => act(() => {
 });
 
 describe("Composer Stop and Send", () => {
+  it.each(composerModes)("keeps foreground Stop and delivery independent of optional tools (%s)", async (mode) => {
+    mockComposerPlacements(mode);
+    const onStop = vi.fn();
+    const onSend = vi.fn(async () => true);
+    await draw({ onSend, onStop, trailing: <span data-model-pill />, leading: <span data-permission /> });
+    await act(async () => vi.dynamicImportSettled());
+    for (const selector of ["[data-composer-plus]", "[data-model-pill]", "[data-permission]"]) {
+      expect(Boolean(host.querySelector(selector))).toBe(mode !== "hidden");
+    }
+    expect(Boolean(host.querySelector('[data-ui-placement="core/composer.attach-local"]'))).toBe(mode === "pinned");
+    type("Continue here");
+    expect(stop()).toHaveLength(1);
+    act(() => stop()[0].click());
+    expect(onStop).toHaveBeenCalledOnce();
+    await draw({ working: false, onSend });
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click());
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "Continue here" }));
+  });
+
   it.each([true, false])("swaps Send for Stop only during a turn and keeps Stop beside Queue (wide: %s)", (wide) => {
     view.wide = wide;
     const send = () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]');
@@ -73,10 +94,16 @@ describe("Composer Stop and Send", () => {
     expect(send()?.disabled).toBe(true);
   });
 
+  it.each([true, false])("rejects an unknown module action in either position (primary %s)", (primary) => {
+    draw({ working: false, action: { placementId: "module/example/new", icon: "heart", name: "New", label: "New", primary, onClick() {} } });
+    expect(host.querySelector('[data-testid="composer-action"]')).toBeNull();
+    expect(host.querySelector('[data-testid="composer-send"]')).toBeTruthy();
+  });
+
   it.each(["send", "queue"] as const)("puts the secondary action and dictation before Stop and %s", (deliveryMode) => {
     vi.stubGlobal("isSecureContext", true);
     vi.stubGlobal("SpeechRecognition", class {});
-    draw({ deliveryMode, action: { icon: "voice", name: "Voice chat", label: "Voice chat", primary: false, onClick() {} } });
+    draw({ deliveryMode, action: { placementId: "module/voice/call", icon: "voice", name: "Voice chat", label: "Voice chat", primary: false, onClick() {} } });
     type("one more thing");
 
     const action = host.querySelector('[data-testid="composer-action"]');
@@ -103,7 +130,7 @@ describe("Composer Stop and Send", () => {
     expect(button.classList.contains("touch-hit")).toBe(true);
     expect(button.classList.contains("bg-ink")).toBe(false);
     expect(button.classList.contains("text-red")).toBe(true);
-    expect(button.querySelector('svg[aria-hidden="true"] rect')).not.toBeNull();
+    expect(button.querySelector('svg[aria-hidden="true"] path')?.getAttribute("d")).toBe(iconNodes("stop")?.[0]?.[1].d); // the stop square
     act(() => button.click());
     expect(onStop).toHaveBeenCalledOnce();
 

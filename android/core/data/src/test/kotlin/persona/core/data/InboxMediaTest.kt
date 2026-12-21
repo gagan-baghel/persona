@@ -1,11 +1,11 @@
 package persona.core.data
 
+import java.io.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,7 +48,8 @@ class InboxMediaTest {
         val ref = "/api/v1/lark/media/file"
         fun file(manager: String?) = LarkPart.File(ref, "report.pdf", source = manager?.let { LarkContentSource(transport, it) })
         val default = media.download(transport, file(null))
-        assertTrue("the default's file keeps its name", default.endsWith("/${cacheDigest(ref)}-report.pdf"))
+        // A host path, compared as a File: on Windows it ends in `\<name>` (#33148).
+        assertEquals("the default's file keeps its name", "${cacheDigest(ref)}-report.pdf", File(default).name)
         val other = media.download(transport, file("m-3"))
         assertNotEquals(default, other)
         assertEquals(listOf(ref to null, ref to "m-3"), transport.reads)

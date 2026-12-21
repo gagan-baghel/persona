@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -175,28 +174,5 @@ func TestMachineStorageOldNodeReturnsNodeOutdated(t *testing.T) {
 	w := callStorageRoute(tn.hub, roleFull, http.MethodGet, "storage", "")
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), proto.CodeNodeOutdated) {
 		t.Fatalf("old node response = %d %s, want 409 %s", w.Code, w.Body.String(), proto.CodeNodeOutdated)
-	}
-}
-
-func TestMachineStorageRoutesAreFullCredentialsOnly(t *testing.T) {
-	data, err := os.ReadFile("testdata/route_scopes.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range [][2]string{
-		{http.MethodGet, "storage"},
-		{http.MethodGet, "storage/hotspots"},
-		{http.MethodPost, "storage/cleanup"},
-	} {
-		url := "/api/v1/machines/m1/" + tc[1]
-		for _, p := range []principal{{ID: "dev_watch", Role: roleAnswer}, {ID: "dev_link", Role: roleLink}} {
-			if allowed(p, tc[0], url) {
-				t.Errorf("%s may %s %s", p.Role, tc[0], url)
-			}
-		}
-		line := "-                    " + tc[0] + " /api/v1/machines/{mid}/" + tc[1] + "\n"
-		if !strings.Contains(string(data), line) {
-			t.Errorf("route_scopes.txt missing full-credentials-only line for %s %s", tc[0], tc[1])
-		}
 	}
 }

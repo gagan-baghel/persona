@@ -3,28 +3,15 @@
 // per-file diffs.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, errorText, isAbort } from "../../lib/api";
-import {
-  diffTotals,
-  dirName,
-  fileName,
-  gitLetter,
-  hasUnstaged,
-  isStaged,
-  refNames,
-  splitDiff,
-  syncBadge,
-  type GitCommit,
-  type GitDiff,
-  type GitFile,
-  type GitShow,
-  type GitStatus,
-} from "../../lib/files";
+import { dirName, fileName, type GitCommit, type GitDiff, type GitFile, type GitShow, type GitStatus } from "../../lib/files";
+import { diffTotals, gitLetter, hasUnstaged, isStaged, refNames, splitDiff, syncBadge } from "../../lib/file-panels";
 import { shortPath } from "../../lib/format";
 import { When } from "../../ui/When";
 import { useStore } from "../../lib/store";
 import { openPanel, type GitSpot } from "../../lib/panel";
 import { REVIEW_FEATURE } from "../../lib/session-review";
 import { useFsLive } from "../../lib/use-fs-live";
+import { useBackStack } from "../../lib/back-stack";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { NARROW, useMedia } from "../../lib/viewport";
 import { Button, copyText, cx, IconButton, Loading, Spinner, toast } from "../../ui/atoms";
@@ -216,6 +203,7 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
   };
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
+  useBackStack(views.length, (n) => setViews((current) => current.slice(0, n)), narrow);
   const workspacePlacement = useMemo(
     () => projectWorkspaceTabs(publicPlacements, narrow ? "compact" : "regular"),
     [publicPlacements, narrow],
@@ -232,20 +220,20 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
     [WORKSPACE_BROWSER]: {
       key: "files",
       node: (
-        // ui-placement-ok: projected core/files.workspace-browser switcher
+        // projected core/files.workspace-browser switcher
         <button
           type="button"
           data-ui-placement={WORKSPACE_BROWSER}
           title={t("session-gitpanel.files")}
           onClick={openFiles}
-          className="flex h-7 shrink-0 items-center gap-1.5 rounded-[8px] px-2 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded-[8px] px-2 text-label font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-hover hover:text-ink"
         >
           <Icon name="folder" size={14} />
           {t("session-gitpanel.files")}
         </button>
       ),
       menu: [
-        // ui-placement-ok: overflow row for projected core/files.workspace-browser
+        // overflow row for projected core/files.workspace-browser
         { key: "files", label: t("session-gitpanel.files"), icon: "folder", onSelect: openFiles },
       ],
     },
@@ -253,12 +241,12 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
       key: "reload",
       node: (
         <span data-ui-placement={WORKSPACE_GIT_REFRESH} className="inline-flex shrink-0 items-center">
-          {/* ui-placement-ok: projected core/files.git-refresh action */}
+          {/* projected core/files.git-refresh action */}
           <IconButton icon="retry" label={t("session-gitpanel.reload")} onClick={reload} disabled={loading && Boolean(status)} />
         </span>
       ),
       menu: [
-        // ui-placement-ok: overflow row for projected core/files.git-refresh
+        // overflow row for projected core/files.git-refresh
         { key: "reload", label: t("session-gitpanel.reload"), icon: "retry", disabled: loading && Boolean(status), onSelect: reload },
       ],
     },
@@ -273,7 +261,7 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
       .flatMap((id) => headerActionById[id]?.menu ?? []),
     ...(reviews && status?.is_repo && status.files.length > 0 && reviewVis === "more"
       ? [
-          // ui-placement-ok: overflow row for tucked core/files.workspace-review
+          // overflow row for tucked core/files.workspace-review
           { key: "review", label: t("session-gitpanel.review"), icon: "pullRequest" as const, onSelect: openReview },
         ]
       : []),
@@ -308,7 +296,7 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
               {historyVis !== "hidden" && (
                 historyVis === "more" && !historyExpanded ? (
                   <div className="mt-5 px-1" data-ui-placement={WORKSPACE_GIT_HISTORY}>
-                    {/* ui-placement-ok: expands tucked core/files.git-history section */}
+                    {/* expands tucked core/files.git-history section */}
                     <Button tone="quiet" icon="history" onClick={() => setHistoryExpanded(true)}>
                       {t("session-gitpanel.commits")}
                     </Button>
@@ -320,8 +308,8 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
                         <CommitRow key={c.hash} c={c} onOpen={() => push({ kind: "commit", commit: c })} />
                       ))}
                       {!noMore && status.commits.length >= 30 && (
-                        // ui-placement-ok: paginates older commits inside git history section
-                        <button type="button" onClick={loadMore} disabled={loadingMore} className="flex h-10 w-full items-center justify-center gap-2 text-[12.5px] font-medium whitespace-nowrap text-accent-ink transition-colors hover:bg-hover disabled:text-ink-3">
+                        // paginates older commits inside git history section
+                        <button type="button" onClick={loadMore} disabled={loadingMore} className="flex h-10 w-full items-center justify-center gap-2 text-tree-row font-medium whitespace-nowrap text-accent-ink transition-colors hover:bg-hover disabled:text-ink-3">
                           {loadingMore && <Spinner />}
                           {t("session-gitpanel.load_older_commits")}
                         </button>
@@ -333,7 +321,7 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
             </div>
           ) : error && !status ? (
             <Empty icon="info" title={t("session-gitpanel.status_failed")} detail={error} action={
-              // ui-placement-ok: retries failed git status load
+              // retries failed git status load
               <Button icon="retry" onClick={reload}>{t("session-gitpanel.retry")}</Button>
             } />
           ) : status && !status.is_repo ? (
@@ -375,7 +363,7 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
       {top?.kind === "commitFile" && (
         <>
           <BackHeader title={fileName(top.file.path)} subtitle={`${top.commit.short} · ${dirName(top.file.path) || t("session-gitpanel.repo_root")}`} onBack={back} onClose={onClose} actions={
-            // ui-placement-ok: copies commit file diff patch
+            // copies commit file diff patch
             <IconButton icon="copy" label={t("session-gitpanel.copy_diff")} onClick={() => copyText(top.diff)} />
           } />
           {compareKind(top.file.path) ? (
@@ -392,7 +380,7 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
 function Section({ title, right, children }: { title: React.ReactNode; right?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="mt-5">
-      <div className="mb-1.5 flex items-end gap-2 px-1 text-[12px] font-medium text-ink-3">
+      <div className="mb-1.5 flex items-end gap-2 px-1 text-label font-medium text-ink-3">
         <h3 className="flex-1">{title}</h3>
         {right}
       </div>
@@ -423,7 +411,7 @@ function Summary({ s, writer, puller, onBranches, onStashes }: { s: GitStatus; w
       <div className="flex items-center gap-2">
         <Icon name="git" size={15} className="shrink-0 text-accent" />
         {writer ? (
-          // ui-placement-ok: opens git branch management subview
+          // opens git branch management subview
           <button type="button" onClick={onBranches} title={t("session-gitwrite.branch_hint")} className="-mx-1 flex min-w-0 flex-1 items-center gap-1 rounded-[6px] px-1 text-left hover:bg-hover">
             <span className="min-w-0 truncate text-[14px] font-semibold text-ink">{branch}</span>
             <Icon name="chevron" size={12} stroke={2.4} className="shrink-0 text-ink-3" />
@@ -436,12 +424,12 @@ function Summary({ s, writer, puller, onBranches, onStashes }: { s: GitStatus; w
         <PullButton s={s} writer={puller} />
         {writer && <PushButton s={s} writer={writer} />}
       </div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3">
+      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-label text-ink-3">
         <span className="truncate">{s.upstream ? s.upstream : t("session-gitpanel.no_upstream")}</span>
         {s.upstream && s.gone && <span title={t("session-gitpanel.upstream_gone_hint")}>· {t("session-gitpanel.upstream_gone")}</span>}
         {s.upstream && !s.gone && !ahead && !behind && <span>· {t("session-gitpanel.in_sync")}</span>}
         {writer ? (
-          // ui-placement-ok: opens git stashes subview
+          // opens git stashes subview
           <button type="button" onClick={onStashes} className="whitespace-nowrap hover:text-ink hover:underline" title={t("session-gitpanel.stashes_hint")}>
             · {(s.stashes ?? 0) > 0 ? t("session-gitpanel.stashes", { count: s.stashes ?? 0 }) : t("session-gitwrite.stashes")}
           </button>
@@ -463,13 +451,13 @@ function Changes({ s, writer, onOpen, onReview }: { s: GitStatus; writer?: GitWr
         s.files.length > 0 && (
           <>
             {onReview && (
-              // ui-placement-ok: projected core/files.workspace-review entry
-              <button type="button" onClick={onReview} data-git-review="" data-ui-placement={WORKSPACE_REVIEW} className="-my-1 flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[12px] font-medium whitespace-nowrap text-accent-ink transition-colors hover:bg-hover">
+              // projected core/files.workspace-review entry
+              <button type="button" onClick={onReview} data-git-review="" data-ui-placement={WORKSPACE_REVIEW} className="-my-1 flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-label font-medium whitespace-nowrap text-accent-ink transition-colors hover:bg-hover">
                 <Icon name="pullRequest" size={12} />
                 {t("session-gitpanel.review")}
               </button>
             )}
-            <span className="font-mono text-[11.5px] tabular-nums">
+            <span className="font-mono text-submeta tabular-nums">
               <span className="text-green">+{totals.added}</span> <span className="text-red">−{totals.deleted}</span>
             </span>
             {writer && <StageAll s={s} writer={writer} />}
@@ -478,7 +466,7 @@ function Changes({ s, writer, onOpen, onReview }: { s: GitStatus; writer?: GitWr
       }
     >
       {s.files.length === 0 ? (
-        <div className="flex h-11 items-center gap-2 px-4 text-[13px] text-ink-3">
+        <div className="flex h-11 items-center gap-2 px-4 text-meta text-ink-3">
           <Icon name="check" size={14} stroke={2.4} className="text-green" />
           {t("session-gitpanel.clean")}
         </div>
@@ -494,21 +482,21 @@ function FileRow({ f, stage, check, onOpen }: { f: GitFile; stage?: boolean; che
   const folder = dirName(f.path);
   const staged = stage && isStaged(f);
   const row = (
-    // ui-placement-ok: opens diff for a changed file row
+    // opens diff for a changed file row
     <button type="button" onClick={onOpen} className={cx("flex w-full items-center gap-3 py-2 text-left transition-colors hover:bg-hover", check ? "pr-4 pl-2" : "px-4")} title={f.path}>
       <GitBadge letter={gitLetter(f)} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-ink">{fileName(f.path)}</span>
-        <span className="flex min-w-0 gap-1.5 text-[11.5px] whitespace-nowrap text-ink-3">
+        <span className="block truncate text-meta font-medium text-ink">{fileName(f.path)}</span>
+        <span className="flex min-w-0 gap-1.5 text-submeta whitespace-nowrap text-ink-3">
           {staged && <span className="shrink-0 text-ink-2">{hasUnstaged(f) ? t("session-gitpanel.partly_staged") : t("session-gitpanel.staged")}</span>}
           {f.orig_path && <span className="shrink-0">← {fileName(f.orig_path)}</span>}
           {folder && <span className="min-w-0 truncate">{folder}</span>}
         </span>
       </span>
       {f.binary ? (
-        <span className="shrink-0 text-[11.5px] text-ink-3">{t("session-gitpanel.binary")}</span>
+        <span className="shrink-0 text-submeta text-ink-3">{t("session-gitpanel.binary")}</span>
       ) : f.added + f.deleted > 0 ? (
-        <span className="shrink-0 font-mono text-[11.5px] tabular-nums">
+        <span className="shrink-0 font-mono text-submeta tabular-nums">
           <span className="text-green">+{f.added}</span> <span className="text-red">−{f.deleted}</span>
         </span>
       ) : null}
@@ -529,10 +517,10 @@ function FileRow({ f, stage, check, onOpen }: { f: GitFile; stage?: boolean; che
 function CommitRow({ c, onOpen }: { c: GitCommit; onOpen: () => void }) {
   const refs = refNames(c.refs);
   return (
-    // ui-placement-ok: opens commit detail view from history row
+    // opens commit detail view from history row
     <button type="button" onClick={onOpen} className="flex w-full flex-col gap-1 px-4 py-2.5 text-left transition-colors hover:bg-hover">
-      <span className="line-clamp-2 text-[13px] font-medium text-ink">{c.subject}</span>
-      <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] whitespace-nowrap text-ink-3">
+      <span className="line-clamp-2 text-meta font-medium text-ink">{c.subject}</span>
+      <span className="flex min-w-0 items-center gap-1.5 text-submeta whitespace-nowrap text-ink-3">
         <span className="font-mono text-accent-ink">{c.short}</span>
         <span className="truncate">{c.author}</span>
         {c.date && <span>· <When at={c.date} /></span>}
@@ -625,7 +613,7 @@ function DiffView({
         onBack={onBack}
         onClose={onClose}
         actions={
-          // ui-placement-ok: copies unified diff patch text
+          // copies unified diff patch text
           <IconButton icon="copy" label={t("session-gitpanel.copy_diff")} onClick={() => diff && copyText(diff.diff)} disabled={!diff} />
         }
       />
@@ -641,7 +629,7 @@ function DiffView({
         <DiffLines diff={diff.diff} truncated={diff.truncated} comment={{ mid, sid, cwd, path: file.path, diff: { kind: staged ? "staged" : "unstaged" }, at: at && { line: at.line, to: at.to, old: at.old } }} />
       ) : error ? (
         <Empty icon="info" title={t("session-gitpanel.diff_failed")} detail={error} action={
-          // ui-placement-ok: retries failed file diff read
+          // retries failed file diff read
           <Button icon="retry" onClick={() => load()}>{t("session-gitpanel.retry")}</Button>
         } />
       ) : (
@@ -703,12 +691,12 @@ function CommitView({ base, cwd, commit, at, onOpen, onBack, onClose }: { base: 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-3 pb-6 sm:px-4">
         <div className="rounded-card bg-surface px-4 py-3 shadow-card">
           <h3 className="text-[14px] leading-snug font-semibold text-ink">{info.subject}</h3>
-          {body && <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text">{body}</p>}
-          <div className="mt-2 text-[11.5px] text-ink-3">
+          {body && <p className="mt-1.5 text-tree-row leading-relaxed whitespace-pre-wrap text-ink-2 select-text">{body}</p>}
+          <div className="mt-2 text-submeta text-ink-3">
             {info.author}
             {when && !Number.isNaN(when.getTime()) && ` · ${formatDate(when, { dateStyle: "medium", timeStyle: "short" })}`}
           </div>
-          {/* ui-placement-ok: copies full git commit SHA */}
+          {/* copies full git commit SHA */}
           <button type="button" onClick={() => copyText(info.hash)} title={t("session-gitpanel.copy_hash")} className="mt-1.5 -ml-1 flex max-w-full items-center gap-1.5 rounded-[6px] px-1 py-0.5 font-mono text-[11px] text-accent-ink hover:bg-hover">
             <Icon name="copy" size={12} className="shrink-0" />
             <span className="truncate">{info.hash}</span>
@@ -722,7 +710,7 @@ function CommitView({ base, cwd, commit, at, onOpen, onBack, onClose }: { base: 
             })}
           </Section>
         ) : error ? (
-          <p className="mt-4 px-1 text-[12.5px] text-red">{error}</p>
+          <p className="mt-4 px-1 text-tree-row text-red">{error}</p>
         ) : (
           <div className="flex h-24 items-center justify-center">
             <Loading label={t("session-gitpanel.reading")} />

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -11,16 +13,12 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func writeFakeMCPBin(t *testing.T, dir, name, helpOut string) string {
 	t.Helper()
-	bin := filepath.Join(dir, name)
-	script := "#!/bin/sh\necho " + shellQuote(helpOut) + "\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return bin
+	return fakeexe.Write(t, filepath.Join(dir, name), "#!/bin/sh\necho "+shellQuote(helpOut)+"\n") // <name>.exe on Windows (#32726)
 }
 
 // exampleMCP is an extension's MCP server as the hub hands it over (mcp_servers).
@@ -43,7 +41,7 @@ func TestPreparedCustomMCPUsesPrivateLaunchConfig(t *testing.T) {
 	assistantMCPTestCache(t)
 	bin := writeFakeMCPBin(t, t.TempDir(), "example-agent", "Usage: example-agent mcp-server --control")
 	t.Setenv("PERSONA_EXAMPLE_AGENT", bin)
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour)
+	n.setPolicy(proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour))
 	const dir = ".persona/assistant"
 	mounts := assistantwire.AssistantMCPMounts{Revision: "fixture", Servers: []assistantwire.MCPServerMount{
 		{Name: "custom-stdio", Command: "example-mcp", Env: map[string]string{"API_TOKEN": "fixture-value"}},
@@ -214,7 +212,7 @@ func TestClaudeAssistantMCPAndToolsWiring(t *testing.T) {
 	n, _ := testNode(t)
 	bin := writeFakeMCPBin(t, t.TempDir(), "example-agent", "Usage: example-agent mcp-server --control")
 	t.Setenv("PERSONA_EXAMPLE_AGENT", bin)
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour)
+	n.setPolicy(proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour))
 
 	servers := func(mcpJSON string) map[string]map[string]any {
 		var cfg struct {

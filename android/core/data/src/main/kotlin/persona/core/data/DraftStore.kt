@@ -91,4 +91,5 @@ internal fun DraftKey.storageKey(): SessionKey = when (this) {
     is DraftKey.Share -> SessionKey("", "share:$id")
     is DraftKey.LarkReply -> SessionKey("", "lark:${feedId.length}:$feedId$threadId")
     is DraftKey.InboxReply -> SessionKey("", "inbox:$itemId")
+    is DraftKey.Collab -> SessionKey("", "collab:${storage.path}:${origin.path}:${manager.length}:$manager:${group?.raw.orEmpty()}")
 }

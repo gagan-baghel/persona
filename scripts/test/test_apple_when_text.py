@@ -30,7 +30,7 @@ def offenders() -> list[str]:
     for path in sorted(APP.rglob("*.swift")):
         for number, line in enumerate(code_lines(path.read_text(encoding="utf-8")), 1):
             if CALL.search(line):
-                found.append(f"{path.relative_to(ROOT)}:{number}")
+                found.append(f"{path.relative_to(ROOT).as_posix()}:{number}")
     return found
 
 

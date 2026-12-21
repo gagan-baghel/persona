@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,10 +117,13 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, avai
 		return false
 	}
 	i := keepIndex(list, keep.Prev)
-	if i < 0 || !pick.matchesExecution(i) || pick.effortRejected[i] != "" {
+	if i < 0 || !pick.matchesExecution(i) {
 		return false
 	}
 	c := list[i]
+	if _, unlisted := s.unlistedTierCandidate(ctx, avail.machine, c); unlisted {
+		return false
+	}
 	var status launcherAvailabilityResult
 	if len(list) > 1 {
 		status = avail.CheckQuota(ctx, c.Launcher, c.Model)
@@ -139,6 +143,23 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, avai
 			}
 			c.Model = resolved
 			list[i] = c
+		}
+	}
+	if len(list) > 1 {
+		reading := s.guardrailFor(ctx, pick.snaps, avail.machine, c.Launcher, c.Model, pick.workload, avail.now)
+		if reading.blocked() {
+			return false // re-pick among the other candidates instead of keeping a paused one
+		}
+	}
+	if len(pick.excludeFamilies) > 0 {
+		// A candidate of a model family this start must not run on is not kept, whatever it ran before: the usual
+		// choice passes it over.
+		agent := status.agent
+		if agent == "" {
+			agent = avail.CheckQuota(ctx, c.Launcher, c.Model).agent
+		}
+		if family := CandidateFamily(agent, c.Model); family != "" && slices.Contains(pick.excludeFamilies, family) {
+			return false
 		}
 	}
 	headroom := avail.headroom(ctx, c, status, pick.Policy)

@@ -3,6 +3,7 @@ package briefingadapt
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,15 +42,10 @@ func (r *Runner) RenderCards(f *modapi.BriefSnapshot, label, answer, header, ope
 	if openURL != "" {
 		card.Buttons(botcard.PageBtn(openLabel, openURL))
 	}
-	title := label
-	if header != "" {
-		title = header
-	}
-	return splitBriefAnswerCards(card, plain, title), plain, shown
+	return splitBriefAnswerCards(card, plain), plain, shown
 }
 
-// briefCardWithHeader is briefCard with a fixed first line in place of the usual routine title. The model-failure
-// fallback uses it: both the Feishu title and the plain-text body's first line say the model was unavailable.
+// A model failure replaces the title on every page and the first line of the phone notification.
 func (runner *Runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer, header string) (card *botcard.Card, fallback string, shown []string) {
 	l := i18n.Lang(f.Lang)
 	color := botcard.Blue
@@ -75,21 +71,9 @@ func (runner *Runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer
 	room := briefBudget{bytes: botcard.MaxBytes - briefTailBytes - len(c.JSON()), els: botcard.MaxElements - briefSpareEls - len(c.Body.Elements)}
 
 	// The north star first: the report opens with it (assistant/northstar/north_star.go).
-	var star []briefBlock
-	for _, line := range f.NorthStarLines {
-		star = append(star, briefBlock{md: botcard.EscapeMarkdown(line), plain: line})
-	}
-	if len(star) > 0 {
-		room.section(c, &plain, l, i18n.T(l, "assistant-north_star.heading"), star, len(star))
-	}
-
-	var confirmations []briefBlock
-	confSummary := runner.confirmationSummary(f.Lang, f.Confirmations)
-	confirmations = append(confirmations, briefBlock{md: botcard.EscapeMarkdown(confSummary), plain: confSummary})
-	for _, line := range f.ConfirmationLines {
-		confirmations = append(confirmations, briefBlock{md: botcard.EscapeMarkdown(line), plain: line})
-	}
-	room.section(c, &plain, l, i18n.T(l, "assistant-confirmations.heading"), confirmations, len(confirmations))
+	room.lines(c, &plain, l, "assistant-north_star.heading", f.NorthStarLines)
+	summary := runner.confirmationSummary(f.Lang, f.Confirmations)
+	room.lines(c, &plain, l, "assistant-confirmations.heading", append([]string{summary}, f.ConfirmationLines...))
 
 	// Waiting for you: the board's rows that hold an Agent up.
 	var waiting []briefBlock
@@ -211,13 +195,7 @@ func (runner *Runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer
 
 	// Quick capture (assistant/captures/capture_brief.go): how many wait to be sorted and what was filed; a sensitive
 	// capture only counted.
-	if len(f.Captures) > 0 {
-		var captures []briefBlock
-		for _, line := range f.Captures {
-			captures = append(captures, briefBlock{md: botcard.EscapeMarkdown(line), plain: line})
-		}
-		room.section(c, &plain, l, i18n.T(l, "assistant-captures.heading"), captures, len(captures))
-	}
+	room.lines(c, &plain, l, "assistant-captures.heading", f.Captures)
 
 	// The recommended setup, on the week's first briefing when the numbers name something (setup_suggest.go): what each
 	// mechanism would have removed, its cost and where it is turned on. Nothing is turned on from here.
@@ -254,86 +232,79 @@ func (runner *Runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer
 	return c, textfmt.Clip(strings.Join(plain, "\n"), fallbackMax), shown
 }
 
-// splitBriefAnswerCards keeps every fixed wait row inside Feishu's real per-card limits. The original card is returned
-// unchanged when it fits. Otherwise Markdown is split only at line boundaries (or inside one exceptionally long line),
-// then elements are packed in their original order; no required row is replaced by an overflow count. plain remains the
-// complete phone notification, while each rich card gets only its own text as its plain-text substitute.
-func splitBriefAnswerCards(card *botcard.Card, plain, title string) []modapi.BriefCardPage {
-	fits := func(c *botcard.Card) bool {
-		return len(c.JSON()) <= botcard.MaxBytes && len(c.Body.Elements) <= botcard.MaxElements
-	}
-	if fits(card) {
+// splitBriefAnswerCards keeps the full phone fallback for a single page. Continuations
+// retain the original header and use only their own elements for a text substitute.
+func splitBriefAnswerCards(card *botcard.Card, plain string) []modapi.BriefCardPage {
+	if briefPageFits(card) {
 		return []modapi.BriefCardPage{{Card: (*assistantwire.BotCard)(card), Fallback: plain}}
 	}
-	empty := func() *botcard.Card {
-		c := *card // header and config are immutable here; each continuation gets its own element slice
-		c.Body.Elements = nil
-		return &c
+	title := ""
+	if card.Header != nil {
+		title = card.Header.Title.Content
 	}
-	markdown := func(s string) map[string]any { return map[string]any{"tag": "markdown", "content": s} }
-	fitsMarkdown := func(s string) bool {
-		c := empty()
-		c.Markdown(s)
-		return fits(c)
-	}
-	var cards []*botcard.Card
-	cur := empty()
+	var pages []modapi.BriefCardPage
+	page := *card
+	page.Body.Elements = nil
 	flush := func() {
-		if len(cur.Body.Elements) == 0 {
-			return
-		}
-		cards = append(cards, cur)
-		cur = empty()
+		done := page
+		pages = append(pages, modapi.BriefCardPage{
+			Card: (*assistantwire.BotCard)(&done), Fallback: briefCardElementText(&done, title),
+		})
+		page.Body.Elements = nil
 	}
 	for _, el := range card.Body.Elements {
-		parts := []any{el}
-		if m, ok := el.(map[string]any); ok && m["tag"] == "markdown" {
-			if text, ok := m["content"].(string); ok && !fitsMarkdown(text) {
-				parts = nil
-				// SplitAfter keeps every newline in exactly one chunk, so concatenating the chunks reproduces the element.
-				for _, line := range strings.SplitAfter(text, "\n") {
-					if line == "" {
-						continue
-					}
-					for !fitsMarkdown(line) {
-						runes := []rune(line)
-						lo, hi, best := 1, len(runes), 0
-						for lo <= hi {
-							mid := (lo + hi) / 2
-							if fitsMarkdown(string(runes[:mid])) {
-								best, lo = mid, mid+1
-							} else {
-								hi = mid - 1
-							}
-						}
-						if best == 0 { // the header alone is over budget; still do not discard the row's text
-							best = 1
-						}
-						parts = append(parts, markdown(string(runes[:best])))
-						line = string(runes[best:])
-					}
-					if line != "" {
-						parts = append(parts, markdown(line))
-					}
-				}
+		for _, part := range briefElementParts(card, el) {
+			n := len(page.Body.Elements)
+			page.Body.Elements = append(page.Body.Elements, part)
+			if n > 0 && !briefPageFits(&page) {
+				page.Body.Elements = page.Body.Elements[:n]
+				flush()
+				page.Body.Elements = append(page.Body.Elements, part)
 			}
 		}
-		for _, part := range parts {
-			cur.Body.Elements = append(cur.Body.Elements, part)
-			if fits(cur) {
-				continue
-			}
-			cur.Body.Elements = cur.Body.Elements[:len(cur.Body.Elements)-1]
-			flush()
-			cur.Body.Elements = append(cur.Body.Elements, part)
+	}
+	if len(page.Body.Elements) != 0 {
+		flush()
+	}
+	return pages
+}
+
+func briefPageFits(card *botcard.Card) bool {
+	return len(card.Body.Elements) <= botcard.MaxElements && len(card.JSON()) <= botcard.MaxBytes
+}
+
+// Split only Markdown too large for an empty page. Preserve every newline and
+// split an oversized line at the longest rune prefix that fits with the header.
+func briefElementParts(card *botcard.Card, el any) []any {
+	m, _ := el.(map[string]any)
+	text, ok := m["content"].(string)
+	if !ok || m["tag"] != "markdown" {
+		return []any{el}
+	}
+	probe := *card
+	probe.Body.Elements = []any{el}
+	if briefPageFits(&probe) {
+		return probe.Body.Elements
+	}
+	markdown := func(s string) any { return map[string]any{"tag": "markdown", "content": s} }
+	fits := func(s string) bool {
+		probe.Body.Elements[0] = markdown(s)
+		return briefPageFits(&probe)
+	}
+	var parts []any
+	for line := range strings.SplitAfterSeq(text, "\n") {
+		for line != "" && !fits(line) {
+			runes := []rune(line)
+			n := sort.Search(len(runes), func(i int) bool { return !fits(string(runes[:i+1])) })
+			n = max(1, n) // Keep the text even if the header alone exhausts the budget.
+			parts = append(parts, markdown(string(runes[:n])))
+			line = string(runes[n:])
+		}
+		if line != "" {
+			parts = append(parts, markdown(line))
 		}
 	}
-	flush()
-	out := make([]modapi.BriefCardPage, len(cards))
-	for i, c := range cards {
-		out[i] = modapi.BriefCardPage{Card: (*assistantwire.BotCard)(c), Fallback: briefCardElementText(c, title)}
-	}
-	return out
+	return parts
 }
 
 // briefCardElementText is used only when a rich continuation itself is refused. Keeping its Markdown markers and links
@@ -418,6 +389,18 @@ func briefFixedDisabled(c *botcard.Card, plain *[]string, room *briefBudget, f *
 
 // briefBudget is what is left of the card's bytes and elements.
 type briefBudget struct{ bytes, els int }
+
+// lines renders an optional plain-text section, escaping only its rich-card copy.
+func (b *briefBudget) lines(c *botcard.Card, plain *[]string, l i18n.Lang, heading string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	blocks := make([]briefBlock, len(lines))
+	for i, line := range lines {
+		blocks[i] = briefBlock{md: botcard.EscapeMarkdown(line), plain: line}
+	}
+	b.section(c, plain, l, i18n.T(l, heading), blocks, len(blocks))
+}
 
 // section adds a heading and as many of its blocks as fit, in one Markdown element, or (when some block has a button)
 // one per block; the blocks that do not fit, and those beyond RowsMax, are counted in an "and N more" line. total is

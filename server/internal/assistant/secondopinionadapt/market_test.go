@@ -1,5 +1,3 @@
-//go:build !persona_core_only && !persona_without_second_opinion
-
 package secondopinionadapt_test
 
 import (
@@ -115,6 +113,12 @@ func reviewMarket(test *testing.T, database *db.DB, bundle string) string {
 	}
 	now := time.Now()
 	checkReview(test, database.PutExtensionMarket(test.Context(), extension.MarketRecord{ID: id, Spec: extension.Official.Spec + "@" + id, SigningKey: extension.Official.SigningKey, Index: index, FetchedAt: &now, AddedAt: now}))
+	// The same archive from a different publisher must never serve the alias.
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	checkReview(test, err)
+	other, err := extension.SignCatalog(payload, priv)
+	checkReview(test, err)
+	checkReview(test, database.PutExtensionMarket(test.Context(), extension.MarketRecord{ID: "community", Spec: "github:example/community", TrustedKeys: []string{extension.FormatSigningKey(pub)}, Index: other, FetchedAt: &now, AddedAt: now}))
 	return ca
 }
 
@@ -139,17 +143,26 @@ func (client *marketClient) preview(test *testing.T, market string, status int) 
 	raw := client.admin(test, "POST", "/api/v1/extensions/-/catalog/preview", fmt.Sprintf(`{"market":%q,"extension":%q}`, market, secondopinionadapt.ID), status)
 	if status == 200 {
 		checkReview(test, json.Unmarshal(raw, &preview))
-		if !preview.Upgrade || preview.ID == "" || preview.Digest == "" || preview.Market != market {
-			test.Fatalf("invalid handoff preview: %.500s", raw)
+		if preview.ID == "" || preview.Digest == "" || preview.Market != market {
+			test.Fatalf("invalid market preview: %.500s", raw)
 		}
 	}
 	return preview
 }
 
+func (client *marketClient) install(test *testing.T, market string) {
+	test.Helper()
+	preview := client.preview(test, market, 200)
+	if preview.Upgrade {
+		test.Fatal("fresh install offered a handoff")
+	}
+	client.admin(test, "POST", "/api/v1/extensions/-/install", fmt.Sprintf(`{"preview_id":%q,"permissions_digest":%q}`, preview.ID, preview.Digest), 200)
+}
+
 func (client *marketClient) handoff(test *testing.T) {
 	test.Helper()
 	preview := client.preview(test, "official", 200)
-	if preview.MorePermissions || preview.Manifest.ID != secondopinionadapt.ID || !preview.Manifest.Runtime.HTTP {
+	if !preview.Upgrade || preview.MorePermissions || preview.Manifest.ID != secondopinionadapt.ID || !preview.Manifest.Runtime.HTTP {
 		test.Fatal("same-source package changed permissions or runtime shape")
 	}
 	client.admin(test, "POST", reviewAdmin+"upgrade", fmt.Sprintf(`{"preview_id":%q,"permissions_digest":%q}`, preview.ID, preview.Digest), 200)

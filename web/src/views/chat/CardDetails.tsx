@@ -11,6 +11,7 @@ import { DisclosureButton } from "../../ui/Disclosure";
 import { Markdown } from "../../ui/Markdown";
 import { useClamped } from "../../ui/use-clamped";
 import { closeCardDetails, forgetCardDetails, openCardDetails, useCardDetails } from "./card-details";
+import { cardLinkWords } from "./card-links";
 
 /** The fold's fading last line (the class the chat's folded source message already ships). */
 const FADE = "[mask-image:linear-gradient(to_bottom,black_70%,transparent)]";
@@ -42,11 +43,12 @@ export function CardDetails({ id, title, children, className, testId, trigger }:
   };
   const bodyId = useId();
   const body = <div id={bodyId} className="flex min-w-0 flex-col gap-3" data-card-details={id}>{children}</div>;
+  const hasLeadingMargin = className ? /(?:^|\s)!?-?ml-/.test(className) : false;
   return (
     <>
       {trigger
         ? trigger({ open, toggle, controls: open ? bodyId : undefined })
-        : <DisclosureButton kind="details" open={open} onToggle={toggle} controls={open ? bodyId : undefined} className={cx("-ml-2 self-start", className)} testId={testId} />}
+        : <DisclosureButton kind="details" open={open} onToggle={toggle} controls={open ? bodyId : undefined} className={cx(!hasLeadingMargin && "-ml-2", "self-start", className)} testId={testId} />}
       {sheet && <Dialog open={sheetOpen} onClose={() => setSheetOpen(false)} title={title} width={560}>{body}</Dialog>}
       {!sheet && inPanel && shown?.target && createPortal(body, shown.target)}
     </>
@@ -111,7 +113,10 @@ export function CardText({
   const squeezed = visible !== shown;
   const cut = dropped || squeezed || clamp.cut;
   const clampClass = lines === 2 ? "line-clamp-2" : lines === 4 ? "line-clamp-4" : lines === 6 ? "line-clamp-6" : "line-clamp-3";
-  const words = (shown: string) => (look === "markdown" ? <Markdown text={shown} small compact outward={outward} /> : render ? render(shown) : shown);
+  // prose's web addresses are links, but not while lines are clamped out of sight (a link there would take focus where
+  // nobody sees it, as a folded question body's do not): Details holds them then
+  const words = (shown: string) => (look === "markdown" ? <Markdown text={shown} small compact outward={outward} /> : render ? render(shown)
+    : look === "text" && !clamp.cut ? cardLinkWords(shown, { whole: outward }) : shown);
   return (
     <div className={cx("flex min-w-0 flex-col", className)} data-card-text={id}>
       <div className={WELL[look]}>
@@ -146,7 +151,7 @@ export function CardFold({ id, title, children, whole, always = false, className
 /** The whole text in the panel or the sheet: where it is read, so it wraps and is never clamped. */
 export function WholeText({ text, look, outward = false, render }: { text: string; look: CardTextLook; outward?: boolean; render?: (text: string) => ReactNode }) {
   if (look === "markdown") return <Markdown text={text} small outward={outward} />;
-  const words = render ? render(text) : text;
+  const words = render ? render(text) : look === "text" ? cardLinkWords(text, { whole: outward }) : text;
   if (look === "text") return <p className={WORDS.text} data-card-whole-text>{words}</p>;
   return <pre className={look === "terminal" ? WELL.terminal : "font-mono text-label leading-relaxed whitespace-pre-wrap break-words text-ink-2"} data-card-whole-text>{words}</pre>;
 }

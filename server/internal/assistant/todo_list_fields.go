@@ -1,8 +1,6 @@
 package assistant
 
 import (
-	"errors"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -18,23 +16,6 @@ const (
 	todoFieldsList  = "list"
 	todoFieldsNotes = assistantwire.TodoFieldsNotes
 )
-
-func parseTodoListFields(query url.Values) (string, error) {
-	selected := todoFieldsFull
-	for _, field := range query["fields"] {
-		switch field {
-		case todoFieldsFull:
-			continue
-		case todoFieldsList, todoFieldsNotes:
-			if selected == todoFieldsFull || selected == field {
-				selected = field
-				continue
-			}
-		}
-		return todoFieldsFull, errors.New("fields must select either list or notes")
-	}
-	return selected, nil
-}
 
 // todoListRow is the opt-in wire row for fields=list (#22313). The explicit fields shadow the corresponding
 // full fields at JSON encoding time. Every other field comes from the fully prepared listedTodo.

@@ -74,7 +74,7 @@ class AgentCreationModelTest {
     @Test fun aLaunchersModelsAreReadAskedAgainAndAbsentOnOldHubs() = runBlocking {
         MockWebServer().use { server ->
             val service = HttpAgentCreationService("hub/pairing", server.url("/").toString(), "test-token", OkHttpClient())
-            server.enqueue(MockResponse().setBody("""{"agent":"claude","models":[
+            server.enqueue(MockResponse().setBody("""{"agent":"claude","model_policy":"fixed","models":[
                 {"id":"default","name":"Default (recommended)","description":"Use the default model","resolved":"claude-opus-5-5",
                  "default":true,"efforts":["low","medium","high","xhigh","max"]},
                 {"id":"haiku","name":"Haiku 5.5","resolved":"claude-haiku-5-5"},
@@ -82,6 +82,7 @@ class AgentCreationModelTest {
                 {"id":"gateway/glm-5.3","name":"glm-5.3","description":"From gateway","efforts":["low","medium","high"],"future":1}]}"""))
             val list = requireNotNull(service.launcherModels("machine/one", "my launcher"))
             assertEquals("claude", (list.agent).zhAny())
+            assertEquals("fixed", list.modelPolicy)
             assertNull(list.locked)
             assertEquals(listOf("default", "haiku", "claude-opus-5-5", "gateway/glm-5.3"), (list.models.map { it.id }).zhAny())
             assertEquals(listOf(true, false, false, false), list.models.map { it.isDefault })

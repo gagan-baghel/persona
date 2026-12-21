@@ -226,5 +226,7 @@
   "bulk_select": "選択",
   "detail_origin_label": "派生元チャット：{title}",
   "detail_origin_fallback": "派生元チャット",
-  "covered_by_task_line": "「{title}」が引き継いでいます"
+  "covered_by_task_line": "「{title}」が引き継いでいます",
+  "pr_auth_missing_badge": "GitHub 認証なし",
+  "pr_auth_missing_hint": "Hub に GitHub 認証がなく PR の状態を読み取れません（マージ済み PR も一時的に止まります）。"
 }

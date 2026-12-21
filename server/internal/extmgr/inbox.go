@@ -14,6 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extmgr/inboxsettings"
+	"github.com/nwverse/persona/server/internal/imessagewire"
 )
 
 // The unified inbox (docs/assistant/inbox.md) is the assistant's (internal/assistant's inbox*.go; "the manager" in the
@@ -72,9 +74,10 @@ type InboxReplyPolicyConfig = assistantwire.InboxReplyPolicyConfig
 // inboxSources is this code's part of the inbox: the wake-ups, one collection at a time, and what the manager
 // reported.
 type inboxSources struct {
-	twinMu sync.Mutex
-	once   sync.Once
-	kick   chan struct{}
+	settings inboxsettings.Cache
+	twinMu   sync.Mutex
+	once     sync.Once
+	kick     chan struct{}
 
 	kickMu  sync.Mutex
 	wide    bool                // a kick asked for every connector, under kickMu
@@ -86,9 +89,10 @@ type inboxSources struct {
 	// held is what was read and not handed over (the manager was away, or did not take it), merged, written under
 	// running: it goes with the next round. Set means the last round was not taken (inboxLoop reads that without
 	// running). epoch and seq stamp the rounds (InboxRound.Epoch, Seq).
-	held  atomic.Pointer[assistantwire.InboxRound]
-	epoch string
-	seq   atomic.Uint64
+	held         atomic.Pointer[assistantwire.InboxRound]
+	heldIMessage *string // generation of any Messages rows in held, under running
+	epoch        string
+	seq          atomic.Uint64
 
 	tellOnce sync.Once
 	changed  chan assistantwire.InboxChanged // inbox.changed waiting for tellInboxChanged
@@ -248,10 +252,27 @@ func (h *Manager) collectInbox(ctx context.Context, round inboxRound, only ...st
 		return err
 	}
 	defer h.inbox.unlock()
+	generation := h.imessageArchive.generation.Load()
 	r := h.readInbox(ctx, round, only...)
 	if held := h.inbox.held.Load(); held != nil {
-		r = mergeRounds(*held, r)
+		old := *held
+		if h.inbox.heldIMessage != generation {
+			old.Sources = slices.DeleteFunc(slices.Clone(old.Sources), func(s assistantwire.InboxSource) bool {
+				return s.ID == imessagewire.ID
+			})
+		}
+		r = mergeRounds(old, r)
 	}
+	// A round may outlive Collect (including while another source is read).
+	// Join delivery with reader retirement and never replay a retired Mac.
+	if slices.ContainsFunc(r.Sources, isActiveIMessageSource) {
+		h.imessageReads.RLock()
+		defer h.imessageReads.RUnlock()
+		if generation == nil || generation != h.imessageArchive.generation.Load() || !h.imessageSharingAllowed(h.connectorByID(imessagewire.ID)) {
+			r.Sources = slices.DeleteFunc(r.Sources, isActiveIMessageSource)
+		}
+	}
+	h.inbox.heldIMessage = generation
 	if !h.assistantUp() {
 		h.inbox.held.Store(&r)
 		h.inbox.owed.Store(true)
@@ -275,6 +296,10 @@ func (h *Manager) collectInbox(ctx context.Context, round inboxRound, only ...st
 		h.inbox.owed.Store(false)
 	}
 	return nil
+}
+
+func isActiveIMessageSource(source assistantwire.InboxSource) bool {
+	return source.ID == imessagewire.ID && !source.Off
 }
 
 // What is kept for the manager while it is away, at most: things of one source, messages of one mailbox (the

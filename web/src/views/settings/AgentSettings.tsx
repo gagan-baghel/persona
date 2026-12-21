@@ -29,6 +29,7 @@ import { composing } from "../../lib/send-history";
 import { Button, copyText, cx, EASE, IconButton, Loading, Menu, Spinner, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ClaudeDirs } from "./ClaudeDirs";
+import { DefaultLauncherHealthBanner } from "../DefaultLauncherHealthBanner";
 import { LiveReplies } from "./LiveReplies";
 import { Group, Switch } from "./SettingsParts";
 import { useScopedMachines } from "../../lib/current-assistant";
@@ -38,7 +39,7 @@ const ALL_KEY = "persona.agentSettings.applyAll";
 
 const controlClass = "h-8 rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
 
-export function AgentSettings({ agent }: { agent: AgentKind }) {
+export function AgentSettings({ agent, hideDefaultLauncherHealth = false }: { agent: AgentKind; hideDefaultLauncherHealth?: boolean }) {
   const text = AGENT_TEXT[agent];
   // the current assistant's computers (docs/assistant/managers.md "The current assistant"): all of them with one
   const machines = useScopedMachines();
@@ -155,6 +156,7 @@ export function AgentSettings({ agent }: { agent: AgentKind }) {
 
   return (
     <>
+      {!hideDefaultLauncherHealth && settings !== null && <DefaultLauncherHealthBanner agent={agent} />}
       <Group title={t("settings-agentsettings.machines")} footer={text.footer}>
         <div className="flex items-center gap-3 px-4 py-2.5">
           <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{t("settings-agentsettings.which_computer")}</span>

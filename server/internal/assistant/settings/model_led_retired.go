@@ -19,6 +19,9 @@ var ErrModelLedBundleRetired = i18n.ErrEnglish("assistant-profile.model_led_bund
 
 // ModelLedBundleRoutes answers the retired bundle routes: GET 404 and POST 410, both model_led_retired. Neither reads
 // or changes any setting.
+//
+// Deprecated: Keep the HTTP replies until assistant.model-led-bundle-get and
+// assistant.model-led-bundle-post are cleared. Stored policy migration is separate.
 func ModelLedBundleRoutes(handle func(string, http.HandlerFunc)) {
 	handle(assistantwire.RouteModelLedBundlePreview, func(w http.ResponseWriter, _ *http.Request) {
 		apierr.WriteCode(w, http.StatusNotFound, NoticeModelLedRetired, ErrModelLedBundleRetired)

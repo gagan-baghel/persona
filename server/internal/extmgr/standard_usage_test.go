@@ -19,7 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
-	"github.com/nwverse/persona/server/internal/node"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 const monitorID = "cache-monitor"
@@ -50,7 +50,7 @@ func monitorManager(test *testing.T, saved db.ModuleSwitch) *Manager {
 	manager.store, manager.opts.Store = store, store
 	manager.opts.BuiltinBootstraps = map[string]extension.BuiltinBootstrap{monitorID: db.BootstrapOptInBuiltin}
 	manager.opts.BuiltinModuleAliases = []string{monitorID}
-	manager.localUsage.prepare = node.PrepareLocalUsage
+	manager.localUsage.prepare = usagemeterlocal.PrepareLocalUsage
 	machine := &Machine{cfg: MachineConfig{ID: "here", Kind: "local"}}
 	manager.machines = append(manager.machines, machine)
 	manager.byID["here"] = machine
@@ -152,7 +152,7 @@ func assertMonitorStopped(test *testing.T, manager *Manager) {
 	if program := manager.extensions.get(monitorID); program != nil && program.proc != nil {
 		test.Fatal("inactive installation retained a producer")
 	}
-	for _, place := range manager.extensions.uiPlaces("", "", "web") {
+	for _, place := range manager.extensions.uiPlaces("", "", "web", "") {
 		if place.Extension == monitorID {
 			test.Fatalf("inactive installation left a UI place: %+v", place)
 		}

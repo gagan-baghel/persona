@@ -142,7 +142,7 @@ func mailDomain(addr string) string {
 }
 
 // publicMailDomains are public mail providers' domains: two people on one of them are not one organisation. It holds
-// the providers internal/modules/mail/preset.go knows (which this package cannot import) and other common ones; a
+// the providers extensions/mail/preset.go knows (which this package cannot import) and other common ones; a
 // provider missing here could read two strangers as colleagues, so add one when it is found.
 var publicMailDomains = map[string]bool{
 	"gmail.com": true, "googlemail.com": true, "qq.com": true, "foxmail.com": true, "vip.qq.com": true,

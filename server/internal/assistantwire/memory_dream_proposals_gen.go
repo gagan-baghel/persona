@@ -203,6 +203,70 @@ type MemoryDreamFewShotPair struct {
 	After  string `json:"after"`
 }
 
+// MemoryDreamPreferenceEvidenceStatus: whether the latest preference change has verified original-message quotes.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryDreamPreferenceEvidenceStatus string
+
+const (
+	MemoryDreamPreferenceEvidenceStatusVerified    MemoryDreamPreferenceEvidenceStatus = "verified"
+	MemoryDreamPreferenceEvidenceStatusUnavailable MemoryDreamPreferenceEvidenceStatus = "unavailable"
+)
+
+// MemoryDreamPreferenceEvidenceStatuses are the values of MemoryDreamPreferenceEvidenceStatus, in order.
+var MemoryDreamPreferenceEvidenceStatuses = []MemoryDreamPreferenceEvidenceStatus{MemoryDreamPreferenceEvidenceStatusVerified, MemoryDreamPreferenceEvidenceStatusUnavailable}
+
+// Valid reports whether v is one of MemoryDreamPreferenceEvidenceStatuses.
+func (v MemoryDreamPreferenceEvidenceStatus) Valid() bool {
+	switch v {
+	case MemoryDreamPreferenceEvidenceStatusVerified, MemoryDreamPreferenceEvidenceStatusUnavailable:
+		return true
+	}
+	return false
+}
+
+// MemoryDreamRegressionGateStatus: current approval readiness derived from the proposal's recorded replay report.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryDreamRegressionGateStatus string
+
+const (
+	MemoryDreamRegressionGateStatusMissing    MemoryDreamRegressionGateStatus = "missing"
+	MemoryDreamRegressionGateStatusStale      MemoryDreamRegressionGateStatus = "stale"
+	MemoryDreamRegressionGateStatusUnverified MemoryDreamRegressionGateStatus = "unverified"
+	MemoryDreamRegressionGateStatusFailed     MemoryDreamRegressionGateStatus = "failed"
+	MemoryDreamRegressionGateStatusReady      MemoryDreamRegressionGateStatus = "ready"
+)
+
+// MemoryDreamRegressionGateStatuses are the values of MemoryDreamRegressionGateStatus, in order.
+var MemoryDreamRegressionGateStatuses = []MemoryDreamRegressionGateStatus{MemoryDreamRegressionGateStatusMissing, MemoryDreamRegressionGateStatusStale, MemoryDreamRegressionGateStatusUnverified, MemoryDreamRegressionGateStatusFailed, MemoryDreamRegressionGateStatusReady}
+
+// Valid reports whether v is one of MemoryDreamRegressionGateStatuses.
+func (v MemoryDreamRegressionGateStatus) Valid() bool {
+	switch v {
+	case MemoryDreamRegressionGateStatusMissing, MemoryDreamRegressionGateStatusStale, MemoryDreamRegressionGateStatusUnverified, MemoryDreamRegressionGateStatusFailed, MemoryDreamRegressionGateStatusReady:
+		return true
+	}
+	return false
+}
+
+// MemoryDreamPreferenceEvidenceSummary: original-message evidence status for the most recent preference run while
+// source evidence is enabled.
+type MemoryDreamPreferenceEvidenceSummary struct {
+	Status             MemoryDreamPreferenceEvidenceStatus `json:"status"`
+	RunID              MemoryDreamOperationID              `json:"run_id,omitempty"`
+	SourceMessageCount int                                 `json:"source_message_count"`
+}
+
+// MemoryDreamRegressionSummary: body-free replay summary and current gate decision for one style proposal.
+type MemoryDreamRegressionSummary struct {
+	Status             MemoryDreamRegressionGateStatus `json:"status"`
+	Pass               int                             `json:"pass"`
+	Fail               int                             `json:"fail"`
+	Unverified         int                             `json:"unverified"`
+	Executable         int                             `json:"executable"`
+	HardBlock          int                             `json:"hard_block"`
+	RequiredExecutable int                             `json:"required_executable"`
+}
+
 // MemoryDreamProposal: A human-confirmed proposal generated from classified owner edits.
 type MemoryDreamProposal struct {
 	ID              MemoryDreamProposalID         `json:"id"`
@@ -222,6 +286,8 @@ type MemoryDreamProposal struct {
 	CreatedAt       string                        `json:"created_at"`
 	DecidedAt       string                        `json:"decided_at,omitempty"`
 	AppliedRunID    MemoryDreamOperationID        `json:"applied_run_id,omitempty"`
+	// Present only while the style regression gate is enabled and this is an entity style proposal.
+	Regression *MemoryDreamRegressionSummary `json:"regression,omitempty"`
 }
 
 // MemoryDreamRegressionCase: an anonymized fact or polarity correction stored for offline regression checks and
@@ -242,6 +308,8 @@ type MemoryDreamRegressionCase struct {
 type MemoryDreamProposalsResponse struct {
 	Proposals       []MemoryDreamProposal `json:"proposals"`
 	RegressionCount int                   `json:"regression_count"`
+	// Present only while preference source evidence is enabled.
+	PreferenceEvidence *MemoryDreamPreferenceEvidenceSummary `json:"preference_evidence,omitempty"`
 }
 
 // MemoryDreamProposalDecisionResponse: response returned after approving or rejecting a memory organization proposal.
@@ -252,9 +320,11 @@ type MemoryDreamProposalDecisionResponse struct {
 
 // memoryDreamProposalsDefs makes a value of each definition, for tests that read examples by definition name.
 var memoryDreamProposalsDefs = map[string]func() any{
-	"MemoryDreamFewShotPair":              func() any { return new(MemoryDreamFewShotPair) },
-	"MemoryDreamProposal":                 func() any { return new(MemoryDreamProposal) },
-	"MemoryDreamRegressionCase":           func() any { return new(MemoryDreamRegressionCase) },
-	"MemoryDreamProposalsResponse":        func() any { return new(MemoryDreamProposalsResponse) },
-	"MemoryDreamProposalDecisionResponse": func() any { return new(MemoryDreamProposalDecisionResponse) },
+	"MemoryDreamFewShotPair":               func() any { return new(MemoryDreamFewShotPair) },
+	"MemoryDreamPreferenceEvidenceSummary": func() any { return new(MemoryDreamPreferenceEvidenceSummary) },
+	"MemoryDreamRegressionSummary":         func() any { return new(MemoryDreamRegressionSummary) },
+	"MemoryDreamProposal":                  func() any { return new(MemoryDreamProposal) },
+	"MemoryDreamRegressionCase":            func() any { return new(MemoryDreamRegressionCase) },
+	"MemoryDreamProposalsResponse":         func() any { return new(MemoryDreamProposalsResponse) },
+	"MemoryDreamProposalDecisionResponse":  func() any { return new(MemoryDreamProposalDecisionResponse) },
 }

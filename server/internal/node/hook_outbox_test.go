@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/netshape"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -85,7 +87,7 @@ func frameHookNode(t *testing.T, n *Node, up netshape.Config) *orderHub {
 func askingHook(n *Node) chan struct{} {
 	done := make(chan struct{})
 	in := hookInput{HookEventName: "Elicitation", SessionID: "test-session", MCPServerName: "example-mcp", Message: "ok?",
-		Mode: "form", RequestedSchema: json.RawMessage(`{"type":"object","properties":{"choice":{"type":"string"}}}`),
+		Mode: "form", RequestedSchema: hookwire.Payload(`{"type":"object","properties":{"choice":{"type":"string"}}}`),
 		ElicitationID: "request-example"}
 	raw, _ := json.Marshal(in)
 	go func() {
@@ -143,7 +145,7 @@ func TestHookCardFollowsItsEvent(t *testing.T) {
 	t.Run("slow", func(t *testing.T) {
 		n, _ := testNode(t)
 		o := frameHookNode(t, n, netshape.Config{Rate: 512 << 10})
-		// Events ahead of the hook's, each a frame: ~2 MiB at 512 KiB/s (~4 s), safely past hookEventWait even under -race.
+		// Events ahead of the hook's, each a frame: ~2 MiB at 512 KiB/s (~4 s), safely past hooks.EventWait even under -race.
 		raw, err := json.Marshal(map[string]string{"x": strings.Repeat("x", 30<<10)})
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +157,7 @@ func TestHookCardFollowsItsEvent(t *testing.T) {
 		start := time.Now()
 		done := askingHook(n)
 		waitHookDone(t, done)
-		if took := time.Since(start); took < hookEventWait {
+		if took := time.Since(start); took < hooks.EventWait {
 			t.Fatalf("the event went out within %v: nothing held it back", took)
 		}
 		if got := o.seen(); strings.Join(got, ",") != "event,card" {

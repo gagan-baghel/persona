@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -10,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func installFakeCursorCheckCLI(t *testing.T, body string) (home, binDir string) {
@@ -21,10 +25,7 @@ func installFakeCursorCheckCLI(t *testing.T, body string) (home, binDir string) 
 	}
 	script := "#!/bin/sh\n" + body + "\n"
 	for _, name := range []string{"cursor-agent", "cursor"} {
-		p := filepath.Join(binDir, name)
-		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		fakeexe.Write(t, filepath.Join(binDir, name), script) // <name>.exe on Windows (#32726)
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)

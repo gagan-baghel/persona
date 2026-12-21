@@ -29,8 +29,7 @@ func TestWriteBoundaryWithoutAPolicy(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "notes.txt")
 	cwd := t.TempDir()
 	hook := func(tool string, input map[string]any) json.RawMessage {
-		b, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input,
-			"session_id": "wb-no-policy", "cwd": cwd})
+		b, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", ToolName: tool, ToolInput: hookFixturePayload(input), SessionID: "wb-no-policy", Cwd: cwd})
 		return b
 	}
 	decision := func(t *testing.T, input json.RawMessage, protected bool) string {
@@ -76,9 +75,7 @@ func TestWriteBoundaryWithoutAPolicy(t *testing.T) {
 	}
 
 	t.Run("a policy fetched with the boundary off", func(t *testing.T) {
-		n.mu.Lock()
-		n.larkCfg, n.larkCfgAt = proto.AssistantLark{}, time.Now()
-		n.mu.Unlock()
+		n.setPolicy(proto.AssistantLark{}, time.Now())
 		if got := decision(t, edit, true); got == "deny" {
 			t.Fatal("a protected Edit was refused under a fetched policy with the boundary off")
 		}
@@ -97,8 +94,8 @@ func TestWriteLaunchPolicyWithoutAPolicy(t *testing.T) {
 	}
 	enforced := proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce}
 	n.mu.Lock()
-	n.procs["conv"] = &assistantProc{id: "conv", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})}
-	n.procs["codex-conv"] = &assistantProc{id: "codex-conv", agent: "codex", writeLaunchPolicy: enforced, exited: make(chan struct{})}
+	n.processes.Register("conv", "", &assistantProc{id: "conv", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})})
+	n.processes.Register("codex-conv", "", &assistantProc{id: "codex-conv", agent: "codex", writeLaunchPolicy: enforced, exited: make(chan struct{})})
 	n.takeAssistantLocked("conv")
 	n.takeAssistantLocked("codex-conv")
 	n.mu.Unlock()
@@ -119,21 +116,17 @@ func TestWriteLaunchPolicyWithoutAPolicy(t *testing.T) {
 	// A process that crashes is taken out by its exit, not by a stop: its replacement keeps the boundary too.
 	crashed := &assistantProc{id: "crashed", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})}
 	n.mu.Lock()
-	n.procs["crashed"] = crashed
+	n.processes.Register("crashed", "", crashed)
 	n.mu.Unlock()
 	n.detachReaped(crashed, "crashed", "", nil)
 	if got := n.launchWritePolicy(ctx, "crashed", main); !got.Equal(enforced) {
 		t.Fatalf("replacement of a crashed protected process starts with %+v, want %+v", got, enforced)
 	}
-	n.mu.Lock()
-	n.larkCfgAt = time.Now() // a policy fetched, with the boundary off
-	n.mu.Unlock()
+	n.setPolicy(n.policyConfig(), time.Now()) // a policy fetched, with the boundary off
 	if got := n.launchWritePolicy(ctx, "conv", main); !got.IsZero() {
 		t.Fatalf("a known policy with the boundary off started with %+v", got)
 	}
-	n.mu.Lock()
-	n.larkCfgAt = time.Time{} // unknown again: what was kept is gone
-	n.mu.Unlock()
+	n.setPolicy(n.policyConfig(), time.Time{}) // unknown again: what was kept is gone
 	if got := n.launchWritePolicy(ctx, "conv", main); !got.IsZero() {
 		t.Fatalf("a start after a known policy still used the kept boundary %+v", got)
 	}
@@ -149,7 +142,7 @@ func TestWriteLaunchPolicyKeptAcrossConnections(t *testing.T) {
 	stopped := &assistantProc{id: "stopped", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})}
 	stopped.reaped.Store(true) // a process that cannot be kept is stopped at the hand-over
 	before.mu.Lock()
-	before.writeLaunchKept = map[string]proto.AssistantWriteBoundary{"ended-before": enforced}
+	before.policy.Keep("ended-before", enforced)
 	stop := k.keep(before, map[string]*assistantProc{"stopped": stopped})
 	before.mu.Unlock()
 	if len(stop) != 1 {
@@ -157,9 +150,9 @@ func TestWriteLaunchPolicyKeptAcrossConnections(t *testing.T) {
 	}
 	between := &assistantProc{id: "between", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})}
 	k.mu.Lock()
-	k.procs["between"] = between
+	k.sessions.Set("between", between)
 	k.mu.Unlock()
-	k.forget(between) // exited between the two connections
+	k.forget(between, false) // exited between the two connections
 
 	if got := before.launchWritePolicy(context.Background(), "ended-before", modelExecution{IsMain: true}); !got.Equal(enforced) {
 		t.Fatalf("a start still under way on the old connection lost the kept boundary: %+v", got)
@@ -180,9 +173,7 @@ func TestWriteLaunchPolicyKeptAcrossConnections(t *testing.T) {
 // the manager's word that it is not the main conversation forgets that.
 func TestCompactStartsMainWithoutTheStoredMark(t *testing.T) {
 	n, _ := testNode(t)
-	n.mu.Lock()
-	n.writeLaunchKept = map[string]proto.AssistantWriteBoundary{"kept": {Mode: proto.AssistantWriteEnforce}}
-	n.mu.Unlock()
+	n.policy.Keep("kept", proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce})
 	for _, tc := range []struct {
 		name     string
 		id       string

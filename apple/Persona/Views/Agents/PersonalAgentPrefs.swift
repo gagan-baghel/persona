@@ -90,8 +90,20 @@ nonisolated struct PersonalAgentGroup: Identifiable, Hashable, Sendable {
 }
 
 nonisolated enum PersonalAgentArrange {
+    /// A provider's product name, the same on every client (the web's `PROVIDER_LABEL`); "Other" for none.
     static func providerLabel(_ p: String) -> String {
-        ["grok_bot": "Grok Bot", "muse": "Muse", "cue": "Cue", "dots": "Dots", "claude_duet": "Claude Duet"][p] ?? (p.isEmpty ? String(localized: "Other") : p)
+        ["grok_bot": "Grok Bot", "muse": "Muse", "muse2api": "Muse", "cue": "Cue", "dots": "Dots", "claude_duet": "Claude Duet",
+         "gemini_tasks": "Gemini", "gemini_app": "Gemini for Mac", "groq": "Groq"][p] ?? (p.isEmpty ? String(localized: "Other") : p)
+    }
+
+    /// The mark of a provider that is its product's own agent (the web's `PROVIDER_MARK`, #31778), nil for any other:
+    /// Dots and Grok Bot are other products and keep their letters.
+    static func providerBrand(_ p: String) -> String? {
+        switch p {
+        case "claude_duet": Theme.Brand.claude
+        case "gemini_tasks", "gemini_app": Theme.Brand.gemini
+        default: nil
+        }
     }
 
     static func bucket(_ ms: Int64, now: Date, calendar: Calendar = .current) -> (key: String, label: String, order: Int) {

@@ -1,42 +1,15 @@
 import { storedCredentials } from "./compatibility";
-import { api, ApiError, clearTemporaryViewToken, isViewLinkToken, setPairedToken, setTemporaryViewToken, setToken } from "./api";
+import { api, ApiError, isViewLinkToken, setPairedToken, setTemporaryViewToken, setToken } from "./api";
+import { forgetUnrevoked, keepUnrevoked, takeToken, UNREVOKED_KEY, unrevokedTokenId } from "./auth-token";
 import { formatDate, t } from "../i18n";
 
-export { isViewLinkToken };
+export { forgetUnrevoked, isViewLinkToken, keepUnrevoked, takeToken, UNREVOKED_KEY, unrevokedTokenId };
 
 function browserName() {
   const ua = navigator.userAgent;
   const b = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : t("lib-auth.browser");
   const os = /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
   return [b, os].filter(Boolean).join(" · ");
-}
-
-/** The id of a device token this browser signed out of without the hub revoking it (lib/disconnect.ts): the next
- *  sign-in here names it in `replaces`, so the hub takes it off then. */
-export const UNREVOKED_KEY = "persona.unrevokedTokenId";
-
-export const unrevokedTokenId = (): string => {
-  try {
-    return localStorage.getItem(UNREVOKED_KEY) ?? "";
-  } catch {
-    return "";
-  }
-};
-
-export function keepUnrevoked(id: string) {
-  try {
-    localStorage.setItem(UNREVOKED_KEY, id);
-  } catch {
-    // blocked or full storage must not interrupt sign-out
-  }
-}
-
-export function forgetUnrevoked() {
-  try {
-    if (localStorage.getItem(UNREVOKED_KEY) !== null) localStorage.removeItem(UNREVOKED_KEY);
-  } catch {
-    // blocked storage must not interrupt sign-in
-  }
 }
 
 /** The name this browser's device token goes by on the hub, with the day it signed in: two browsers of the same kind
@@ -74,19 +47,46 @@ export async function pair(input: string): Promise<void> {
   await api("/machines", { token: t });
   let use = t;
   let tokenId: string | undefined;
-  if (!t.startsWith("jd_")) {
-    try {
-      const replaces = storedCredentials().tokenId || unrevokedTokenId();
-      const json = { name: deviceName(), kind: "web", ...(replaces ? { replaces } : {}) };
-      const r = await api<{ token: string; id: string }>("/auth/tokens", { method: "POST", json, token: t });
-      use = r.token;
-      tokenId = r.id;
-      forgetUnrevoked(); // the hub has had its one chance at it
-    } catch (err) {
-      // Only an old hub without the endpoint can keep the original credential.
-      // A rejected or failed exchange must not persist a spent code or the hub's master key.
-      if (!(err instanceof ApiError) || err.status !== 404) throw err;
+  if (t.startsWith("jd_")) {
+    // Resolve the caller on the same hub. Never exchange an existing device for a new one.
+    const replaces = storedCredentials().tokenId || unrevokedTokenId();
+    type Devices = { current?: string; tokens?: { id: string; kind: string; revoked_at?: string }[] };
+    const devices = await api<Devices>("/auth/tokens", { token: t }).catch((err): Devices => {
+      // Older hubs and restricted devices may not expose the device list.
+      if (err instanceof ApiError && (err.status === 404 || err.status === 403)) return {};
+      throw err;
+    });
+    const current = devices.current;
+    setPairedToken(t, current || undefined);
+    if (!current) return;
+    const web = (id: string) => devices.tokens?.some(d => d.id === id && d.kind === "web" && !d.revoked_at);
+    if (replaces && replaces !== current && web(replaces)) {
+      if (!web(current)) return;
+      // Retire only the previous browser, after the new credential is safely stored.
+      if (storedCredentials().token !== t) return;
+      try {
+        await api(`/auth/tokens/${encodeURIComponent(replaces)}`, { method: "DELETE", token: t, timeout: 15000 });
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404)) {
+          keepUnrevoked(replaces);
+          return;
+        }
+      }
     }
+    if (unrevokedTokenId() === replaces) forgetUnrevoked();
+    return;
+  }
+  try {
+    const replaces = storedCredentials().tokenId || unrevokedTokenId();
+    const json = { name: deviceName(), kind: "web", ...(replaces ? { replaces } : {}) };
+    const r = await api<{ token: string; id: string }>("/auth/tokens", { method: "POST", json, token: t });
+    use = r.token;
+    tokenId = r.id;
+    forgetUnrevoked(); // the hub has had its one chance at it
+  } catch (err) {
+    // Only an old hub without the endpoint can keep the original credential.
+    // A rejected or failed exchange must not persist a spent code or the hub's master key.
+    if (!(err instanceof ApiError) || err.status !== 404) throw err;
   }
   if (tokenId === undefined) setPairedToken(use);
   else setPairedToken(use, tokenId);
@@ -108,49 +108,29 @@ export async function enterTemporaryView(input: string): Promise<void> {
 export async function openLinkedToken(token: string): Promise<void> {
   const viewLink = isViewLinkToken(token);
   const persistent = storedCredentials().token;
-  let persistentRejected = false;
-  if (persistent) {
-    try {
-      await api("/machines", { token: persistent });
-      return;
-    } catch (err) {
-      persistentRejected = err instanceof ApiError && (err.status === 401 || err.status === 403);
-    }
-  }
-  if (!viewLink) {
-    await pair(token);
-    return;
-  }
-  if (persistentRejected) setToken("");
-  await enterTemporaryView(token);
-  if (storedCredentials().token) {
-    // Persistent check failed with a non-401/403 error while the hub accepted the view link:
-    // re-check the persistent token before clearing it so a transient glitch never discards a
-    // valid sign-in, while a persistently unusable credential cannot shadow the validated view token.
-    try {
-      await api("/machines", { token: persistent });
-      clearTemporaryViewToken();
-    } catch {
-      setToken("");
-      setTemporaryViewToken(pairToken(token));
-    }
-  }
-}
+  if (!persistent) return viewLink ? enterTemporaryView(token) : pair(token);
 
-// takeToken finds a token in a link (`?token=…`, or `#token=…`, which never reaches the server) and returns it with
-// the link it came in minus the token, to put in the address bar at once: the token stays out of history and
-// bookmarks of the page, and out of anything copied from the address bar.
-export function takeToken(href: string): { token: string; rest: string } | null {
-  const u = new URL(href);
-  let token = u.searchParams.get("token")?.trim() ?? "";
-  u.searchParams.delete("token");
-  const hash = new URLSearchParams(u.hash.replace(/^#/, ""));
-  if (hash.has("token")) {
-    token ||= hash.get("token")?.trim() ?? "";
-    hash.delete("token");
-    const h = hash.toString();
-    u.hash = h ? "#" + h : "";
+  const check = async () => {
+    try {
+      await api("/machines", { token: persistent });
+      return "valid";
+    } catch (err) {
+      return err instanceof ApiError && (err.status === 401 || err.status === 403) ? "rejected" : "unknown";
+    }
+  };
+  let state = await check();
+  if (state === "valid") return;
+  if (!viewLink) return pair(token);
+
+  // A link rejection says nothing about the persistent credential.
+  const clearRejected = () => {
+    if (storedCredentials().token === persistent) setToken("", undefined, "linked_token_auth_failed");
+  };
+  if (state === "rejected") clearRejected();
+  await api("/machines", { token });
+  if (state === "unknown") {
+    state = await check();
+    if (state === "rejected") clearRejected();
   }
-  if (!token && !href.includes("token=")) return null;
-  return { token, rest: u.pathname + u.search + u.hash };
+  if (!storedCredentials().token) setTemporaryViewToken(token);
 }

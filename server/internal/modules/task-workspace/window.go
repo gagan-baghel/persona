@@ -147,7 +147,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // registerWindow adds the window run's and the corrections' routes. Without the owner-words port they answer 503.
 // target is the workspace's check of the manager a request names, run first; todos tells a task the correction names
 // exists (nil: not checked).
-func registerWindow(h modapi.Host, words modapi.OwnerUtterancePort, target workspaceHTTPPort, todos modapi.TodoPort) error {
+func registerWindow(h modapi.Host, words modapi.OwnerUtterancePort, target workspaceTarget, todos modapi.TodoPort) error {
 	routes := []struct {
 		pattern string
 		handle  http.HandlerFunc

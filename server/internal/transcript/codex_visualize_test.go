@@ -108,3 +108,52 @@ func TestSplitVisualizationsMalformedKeptVerbatim(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitPersonaVisualDirectives(t *testing.T) {
+	in := strings.Join([]string{
+		"Here is the chart:",
+		"",
+		`::persona-visual{file="/tmp/sess/visualizations/perf.html" title="Latency \"p95\"" mode="wide"}`,
+		"",
+		"```markdown",
+		`::persona-visual{file="/tmp/sess/visualizations/in-code-fence.html" title="Example"}`,
+		"```",
+		"",
+		`::persona-visual{file="/tmp/sess/visualizations/graph.svg"}`,
+		"",
+		"Done.",
+	}, "\n")
+
+	clean, refs := SplitVisualizations(in)
+	if len(refs) != 2 {
+		t.Fatalf("len(refs) = %d, want 2: %+v", len(refs), refs)
+	}
+	if refs[0] != (VisualizationRef{Path: "/tmp/sess/visualizations/perf.html", Title: `Latency "p95"`, Mode: VisualizationModeWide}) {
+		t.Fatalf("refs[0] = %+v", refs[0])
+	}
+	if refs[1] != (VisualizationRef{Path: "/tmp/sess/visualizations/graph.svg"}) {
+		t.Fatalf("refs[1] = %+v", refs[1])
+	}
+	if !strings.Contains(clean, "in-code-fence.html") {
+		t.Fatalf("directive inside Markdown code fence was stripped:\n%s", clean)
+	}
+	if strings.Contains(clean, "perf.html") || strings.Contains(clean, "graph.svg") {
+		t.Fatalf("extracted directives remained in prose:\n%s", clean)
+	}
+
+	malformed := []string{
+		`::persona-visual{file="relative/a.html"}`,
+		`::persona-visual{file="/tmp/a.txt"}`,
+		`::persona-visual{file="/tmp/a.html" mode="narrow"}`,
+		`::persona-visual{file="/tmp/a.html" unknown="1"}`,
+		`::persona-visual{file="/tmp/a.html" file="/tmp/b.html"}`,
+		`::persona-visual{file="/tmp/a.html" title="` + strings.Repeat("a", 257) + `"}`,
+		`inline ::persona-visual{file="/tmp/a.html"}`,
+	}
+	for _, line := range malformed {
+		gotClean, gotRefs := SplitVisualizations(line)
+		if gotRefs != nil || gotClean != line {
+			t.Errorf("malformed %q -> clean=%q refs=%+v", line, gotClean, gotRefs)
+		}
+	}
+}

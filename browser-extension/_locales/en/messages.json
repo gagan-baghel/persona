@@ -47,6 +47,12 @@
   "errorSessionExpired": {
     "message": "Your sign-in expired or was revoked. Click the Persona extension icon to sign in again."
   },
+  "errorUpdateExtension": {
+    "message": "Please update the Persona browser extension."
+  },
+  "errorUpdateServer": {
+    "message": "Please update the Persona server."
+  },
   "errorSendFailed": {
     "message": "Couldn't send: $REASON$",
     "placeholders": {
@@ -125,10 +131,10 @@
     "message": "Show button when selecting text"
   },
   "popupToggleSelectionHint": {
-    "message": "You can always right-click selected text to comment to Persona."
+    "message": "Show Ask Persona next to selected text. Leave off to use the popup instead."
   },
   "popupUrlRulesModeLabel": {
-    "message": "Show the Ask Persona button"
+    "message": "Where page tools work"
   },
   "popupUrlRulesModeBlacklist": {
     "message": "Everywhere except blocked sites"
@@ -162,6 +168,14 @@
   },
   "popupSignOutAnyway": {
     "message": "Sign out locally"
+  },
+  "popupSignOutUpgrade": {
+    "message": "$UPDATE$ You can sign out locally and revoke this sign-in later in Settings › Devices.",
+    "placeholders": {
+      "update": {
+        "content": "$1"
+      }
+    }
   },
   "popupSignOutRevokeFailed": {
     "message": "Could not reach Persona to revoke this sign-in ($REASON$). You can sign out locally and remove it later in Settings › Devices.",
@@ -205,7 +219,7 @@
     "message": "Turn off on current site"
   },
   "commandTogglePersona": {
-    "message": "Turn Persona on or off on this site"
+    "message": "Toggle the selection button"
   },
   "commandAnnotatePage": {
     "message": "Pick or annotate an element on this page"
@@ -214,7 +228,7 @@
     "message": "Select an element on this page"
   },
   "popupPickElementCtaHint": {
-    "message": "Hover to highlight, arrow keys to move the DOM tree, then add a note"
+    "message": "Select an element or drag over an area to add a note."
   },
   "popupPickElementReloadRetry": {
     "message": "Reload page & retry"
@@ -226,13 +240,13 @@
     "message": "Persona is turned off on this site."
   },
   "popupPickElementDisabledHint": {
-    "message": "Turn on “Element picker & annotation” below first."
+    "message": "Enable the picker in Page tools and shortcuts."
   },
   "popupPickElementNoTab": {
     "message": "No active web page found."
   },
   "popupPickElementUnsupportedPage": {
-    "message": "Open the picker on a normal http(s) web page."
+    "message": "Open a regular web page to use this tool."
   },
   "annotationBlockedSiteToast": {
     "message": "Persona is turned off for this site"
@@ -244,10 +258,10 @@
     "message": "Element picker & annotation"
   },
   "popupToggleAnnotateHint": {
-    "message": "Turn off to remove the picker entry points and ignore its shortcut on this profile."
+    "message": "Enable the picker here and in comments. Turn off to exit the picker and hide it."
   },
   "popupInPageHotkeysHint": {
-    "message": "Also catch the shortcuts above directly on web pages when the browser does not deliver them (some shells such as Dia). It follows your real binding; the factory default is ⌘/Ctrl+Shift+E for the picker. Turn off if a chord clashes with a site."
+    "message": "Use shortcuts to toggle the selection button or start the enabled picker. Turn off to ignore both shortcuts."
   },
   "popoverPickElement": {
     "message": "Pick an element instead"
@@ -268,7 +282,7 @@
     "message": "Browser command unbound; Persona listens for this chord directly on web pages. Click Change shortcuts to bind it globally."
   },
   "popupShortcutHint": {
-    "message": "Opens chrome://extensions/shortcuts. On Mac use ⌘ instead of Ctrl."
+    "message": "Unassigned shortcuts use the keys shown here on web pages. On Mac, use ⌘ instead of Ctrl."
   },
   "annotationInspectHint": {
     "message": "Click an element · ↑ parent ↓ child ← → siblings · Shift+click multi-select · Enter to annotate"
@@ -392,5 +406,17 @@
   },
   "errorSendUncertain": {
     "message": "Delivery could not be confirmed. Retry to check the same send without changing the destination."
+  },
+  "popupCommentSelection": {
+    "message": "Comment on selected text"
+  },
+  "popupPageTools": {
+    "message": "Page tools and shortcuts"
+  },
+  "popupToggleContextMenus": {
+    "message": "Right-click menu"
+  },
+  "popupToggleContextMenusHint": {
+    "message": "Add options to comment on a selection and turn off Persona on a site. Turn off to remove both."
   }
 }

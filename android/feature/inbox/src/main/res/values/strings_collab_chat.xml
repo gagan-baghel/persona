@@ -1,0 +1,23 @@
+<resources>
+    <string name="inbox_collab_chat_empty">No messages yet</string>
+    <string name="inbox_collab_chat_member">Member</string>
+    <string name="inbox_collab_chat_you">You</string>
+    <string name="inbox_collab_chat_unconfirmed">No agent reply is visible for this discussion. Check the agents before retrying.</string>
+    <string name="inbox_collab_chat_system">System</string>
+    <string name="inbox_collab_chat_late">Reply after takeover</string>
+    <string name="inbox_collab_chat_relay">Relay draft</string>
+    <string name="inbox_collab_chat_other">Other message</string>
+    <string name="inbox_collab_chat_summary">Chair’s summary</string>
+    <string name="inbox_collab_chat_handoff">Handoff</string>
+    <string name="inbox_collab_chat_placeholder">Message the group</string>
+    <string name="inbox_collab_chat_hint">Mention an agent with @ to ask for a reply.</string>
+    <string name="inbox_collab_chat_mention">Mention members</string>
+    <string name="inbox_collab_chat_more">More message actions</string>
+    <string name="inbox_collab_chat_handle">\@%1$s</string>
+    <plurals name="inbox_collab_chat_selected">
+        <item quantity="one">%1$d recipient selected</item>
+        <item quantity="other">%1$d recipients selected</item>
+    </plurals>
+    <string name="inbox_collab_chat_remove">Remove mention of %1$s</string>
+    <string name="inbox_collab_chat_done">Done</string>
+</resources>

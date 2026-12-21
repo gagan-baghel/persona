@@ -8,7 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 // logicalIndexFixture is the same physical-to-logical mapping shape as the manager's cached index. The lookup
@@ -33,9 +33,9 @@ func logicalFixtureConversation(machine, id string, updated time.Time, deleted b
 	return &c
 }
 
-func historyCallFor(rows []sessionhistory.Row) CallFunc {
+func historyCallFor(rows []historywire.Row) CallFunc {
 	return func(ctx context.Context, machine, method string, params, out any) error {
-		ans := out.(*sessionhistory.Answer)
+		ans := out.(*historywire.Answer)
 		ans.Rows = rows
 		ans.Complete = true
 		return nil
@@ -57,8 +57,8 @@ func TestRunFoldsPrivateSegmentsAndHidesDeletedConversations(t *testing.T) {
 		MachineID: "machine-a", SessionID: "root-chat", Title: "Root title",
 		UpdatedAt: now.Add(-40 * 24 * time.Hour),
 	}
-	rows := []sessionhistory.Row{
-		testRow("segment-two", now.Add(-20*24*time.Hour), func(r *sessionhistory.Row) {
+	rows := []historywire.Row{
+		testRow("segment-two", now.Add(-20*24*time.Hour), func(r *historywire.Row) {
 			r.Session.MachineID = "machine-a"
 			r.Session.Title = "Private segment title"
 		}),
@@ -106,7 +106,7 @@ func TestRunKeepsOneRootWhenHistoryUsesAMachineAlias(t *testing.T) {
 		{"machine-old", "root-chat"}:   root,
 		{"machine-old", "segment-two"}: root,
 	}}
-	rows := []sessionhistory.Row{
+	rows := []historywire.Row{
 		testRow("root-chat", now.Add(-24*24*time.Hour), nil),
 		testRow("segment-two", now.Add(-23*24*time.Hour), nil),
 	}
@@ -130,7 +130,7 @@ func TestRunKeepsOneRootWhenHistoryUsesAMachineAlias(t *testing.T) {
 func TestRunFailsClosedWhenTheLogicalIndexIsUnavailable(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	index := &logicalIndexFixture{err: errors.New("index unavailable")}
-	rows := []sessionhistory.Row{testRow("plain-chat", now.Add(-20*24*time.Hour), nil)}
+	rows := []historywire.Row{testRow("plain-chat", now.Add(-20*24*time.Hour), nil)}
 	opts := NewOptions(true, []string{"machine-a"}, func(m string) string { return m },
 		historyCallFor(rows), func() time.Time { return now }).
 		Logical(index.lookup, nil).
@@ -151,7 +151,7 @@ func TestFindRejectsPrivateAndDeletedSegments(t *testing.T) {
 		{"machine-old", "segment-two"}:     root,
 		{"machine-old", "deleted-segment"}: deleted,
 	}}
-	rows := []sessionhistory.Row{
+	rows := []historywire.Row{
 		testRow("root-chat", now.Add(-20*24*time.Hour), nil),
 		testRow("segment-two", now.Add(-20*24*time.Hour), nil),
 		testRow("deleted-segment", now.Add(-20*24*time.Hour), nil),
@@ -199,11 +199,11 @@ func TestRunFoldsLogicalAndPrivateActivityForHistoryOnlyAndOutOfOrderRoots(t *te
 			{"machine-a", "segment-two"}: root,
 		}}
 		// sessions.history returns rows newest-first, so the newer continuation segment arrives before the older root.
-		rows := []sessionhistory.Row{
-			testRow("segment-two", now.Add(-20*24*time.Hour), func(r *sessionhistory.Row) {
+		rows := []historywire.Row{
+			testRow("segment-two", now.Add(-20*24*time.Hour), func(r *historywire.Row) {
 				r.Session.MachineID = "machine-a"
 			}),
-			testRow("root-chat", now.Add(-40*24*time.Hour), func(r *sessionhistory.Row) {
+			testRow("root-chat", now.Add(-40*24*time.Hour), func(r *historywire.Row) {
 				r.Session.MachineID = "machine-a"
 				r.Session.Title = "Archived root"
 			}),
@@ -227,8 +227,8 @@ func TestRunFoldsLogicalAndPrivateActivityForHistoryOnlyAndOutOfOrderRoots(t *te
 		index := &logicalIndexFixture{convs: map[[2]string]*db.LogicalConversation{
 			{"machine-a", "root-chat"}: root,
 		}}
-		rows := []sessionhistory.Row{
-			testRow("root-chat", now.Add(-40*24*time.Hour), func(r *sessionhistory.Row) {
+		rows := []historywire.Row{
+			testRow("root-chat", now.Add(-40*24*time.Hour), func(r *historywire.Row) {
 				r.Session.MachineID = "machine-a"
 				r.Session.Title = "History root"
 			}),
@@ -256,8 +256,8 @@ func TestRunFoldsLogicalAndPrivateActivityForHistoryOnlyAndOutOfOrderRoots(t *te
 		live := []proto.Session{
 			{MachineID: "machine-a", SessionID: "segment-two", UpdatedAt: liveAt},
 		}
-		rows := []sessionhistory.Row{
-			testRow("root-chat", now.Add(-40*24*time.Hour), func(r *sessionhistory.Row) {
+		rows := []historywire.Row{
+			testRow("root-chat", now.Add(-40*24*time.Hour), func(r *historywire.Row) {
 				r.Session.MachineID = "machine-a"
 				r.Session.Title = "Old root"
 			}),

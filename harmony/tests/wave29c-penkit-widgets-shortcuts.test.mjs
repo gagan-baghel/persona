@@ -749,6 +749,11 @@ test('B3+B6: HomeShortcuts enforces <=4 simultaneous visible shortcuts, scopes f
         for (const recents of [0, 1, 2]) {
           const plan = computeShortcutVisibilityPlan(pending, recents, connected, demoMode);
           const visibleIds = plan.filter((x) => x.visible).map((x) => x.shortcutId);
+          const dynamic = connected && !demoMode;
+          const slots = dynamic && pending > 0 ? ['pending_approvals', recents ? 'recent_chat_1' : 'open_todos']
+            : dynamic && recents ? ['recent_chat_1', recents === 2 ? 'recent_chat_2' : 'open_todos']
+            : ['open_todos', 'new_chat'];
+          assert.deepEqual(visibleIds, ['ask_persona', 'voice_recording', ...slots]);
           assert.ok(
             visibleIds.length <= MAX_LAUNCHER_VISIBLE_SHORTCUTS,
             `exceeded 4 visible shortcuts (${visibleIds.join(', ')})`
@@ -864,7 +869,13 @@ test('B5+B6+P5+P6+P7+P8 guards, 4-locale parity, and PackingCheck schema validat
     new URL('../entry/src/main/resources/base/profile/shortcuts_config.json', import.meta.url),
     'utf8'
   ));
-  assert.ok(shortcutCfg.shortcuts.filter((s) => s.visible === true).length <= 4, 'at most 4 default visible shortcuts');
+  assert.deepEqual(shortcutCfg.shortcuts.filter(s => s.visible !== false).map(s => s.shortcutId),
+    ['ask_persona', 'voice_recording', 'new_chat', 'open_todos']);
+  const forms = JSON.parse(readFileSync(new URL('../entry/src/main/resources/base/profile/form_config.json', import.meta.url))).forms;
+  assert.deepEqual(forms.map(form => [form.name, form.isDefault]), [
+    ['PersonaWidgetCard', true], ['TodosInteractiveWidget', false], ['AgentsPulseWidget', false],
+    ['UsageComputersWidget', false], ['QuickRecordWidget', false]
+  ]);
 
   // B6: EntryAbility registers single shortcut controller (no duplicate syncShortcutsOnStatus)
   const entryAbilitySrc = readFileSync(new URL('../entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8');

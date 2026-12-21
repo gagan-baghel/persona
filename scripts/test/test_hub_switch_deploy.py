@@ -7,14 +7,18 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/deploy/hub-systemd.sh'
 
 
-@unittest.skipUnless(shutil.which('bash') and os.name == 'posix', 'needs bash on a Unix')
+@unittest.skipUnless(host_bash.available() and os.name == 'posix', 'needs bash on a Unix')
 class HubSwitchOnDeploy(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -43,8 +47,9 @@ class HubSwitchOnDeploy(unittest.TestCase):
                'PATH': f'{self.fake}:{os.environ["PATH"]}', '_PERSONA_STATE_DIR': str(self.root)}
         env.pop('PERSONA_HUB_SOCKET', None)
         env.pop('PERSONA_HUB_EDGE', None)
+        env.pop('PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT', None)
         env.update(extra)
-        return subprocess.run(['bash', str(SCRIPT)], capture_output=True, text=True, env=env)
+        return subprocess.run([host_bash.bash(), str(SCRIPT)], capture_output=True, text=True, env=env)
 
     def unit(self) -> str:
         return (self.home / '.config/systemd/user/personad.service').read_text()
@@ -86,6 +91,44 @@ class HubSwitchOnDeploy(unittest.TestCase):
         calls = self.calls()
         self.assertIn(f'personad hub switch --binary {self.root}/bin/personad --timeout 8m --prev {self.root}/bin/personad.prev', calls)
         self.assertFalse(any(c.startswith('systemctl --user restart') or c.startswith('systemctl --user stop') for c in calls), calls)
+
+    def test_allow_client_incompat_env_forwards_flag_and_rejects_invalid(self):
+        self.first_deploy()
+        self.personad(0)
+        (self.root / 'bin/personad.prev').write_text('#!/bin/sh\n# old\n')
+        (self.root / 'bin/personad.prev').chmod(0o755)
+        r = self.run_script(PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='1')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertIn(
+            f'personad hub switch --binary {self.root}/bin/personad --timeout 8m --prev {self.root}/bin/personad.prev --allow-client-incompat',
+            calls,
+        )
+        r_bad = self.run_script(PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='yes')
+        self.assertEqual(r_bad.returncode, 2)
+        self.assertIn('PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT must be 0 or 1', r_bad.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_allow_client_incompat_exit_code_matrix(self):
+        # Exit 3 (no edge or older gated edge) restarts; exit 1 or unexpected exit 2 restores .prev and fails.
+        self.first_deploy()
+        self.personad(3)
+        (self.root / 'bin/personad.prev').write_text('#!/bin/sh\n# old\n')
+        (self.root / 'bin/personad.prev').chmod(0o755)
+        r3 = self.run_script(PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='1')
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertIn('systemctl --user restart personad', self.calls())
+        self.assertIn('# new', (self.root / 'bin/personad').read_text())
+
+        for rc in (1, 2):
+            with self.subTest(rc=rc):
+                self.personad(rc, content='new')
+                (self.root / 'bin/personad.prev').write_text('#!/bin/sh\n# old\n')
+                (self.root / 'bin/personad.prev').chmod(0o755)
+                r = self.run_script(PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='1')
+                self.assertEqual(r.returncode, 1)
+                self.assertIn('# old', (self.root / 'bin/personad').read_text())
+                self.assertFalse(any(c.startswith('systemctl --user restart') for c in self.calls()))
 
     def test_restarts_without_an_edge(self):
         self.first_deploy()
@@ -163,7 +206,7 @@ def executable(path: Path, text: str):
     path.chmod(0o755)
 
 
-@unittest.skipUnless(shutil.which('bash') and os.name == 'posix', 'needs bash on a Unix')
+@unittest.skipUnless(host_bash.available() and os.name == 'posix', 'needs bash on a Unix')
 class HubProgramKeptOnDeploy(unittest.TestCase):
     """The program the hub's unit runs stays the one it runs: persona-hub once its owner switched to it (`hub setup`),
     personad otherwise. A deploy never switches an install from one to the other."""
@@ -192,10 +235,10 @@ class HubProgramKeptOnDeploy(unittest.TestCase):
     def run_script(self, **extra) -> subprocess.CompletedProcess:
         env = {**os.environ, 'HOME': str(self.home), 'XDG_CONFIG_HOME': str(self.home / '.config'),
                'PATH': f'{self.fake}:{os.environ["PATH"]}', 'PERSONA_HOME': str(self.root)}
-        for key in ('PERSONA_HUB_SOCKET', 'PERSONA_HUB_EDGE', '_PERSONA_STATE_DIR', '_PERSONA_HUB_UNIT'):
+        for key in ('PERSONA_HUB_SOCKET', 'PERSONA_HUB_EDGE', 'PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT', '_PERSONA_STATE_DIR', '_PERSONA_HUB_UNIT'):
             env.pop(key, None)
         env.update(extra)
-        return subprocess.run(['bash', str(SCRIPT)], capture_output=True, text=True, env=env)
+        return subprocess.run([host_bash.bash(), str(SCRIPT)], capture_output=True, text=True, env=env)
 
     def calls(self) -> list:
         p = self.home / 'calls'
@@ -380,7 +423,7 @@ class HubProgramKeptOnDeploy(unittest.TestCase):
             self.assertIn(f'# old {name}', (self.root / 'bin' / name).read_text(), name)
 
 
-@unittest.skipUnless(shutil.which('bash') and os.name == 'posix', 'needs bash on a Unix')
+@unittest.skipUnless(host_bash.available() and os.name == 'posix', 'needs bash on a Unix')
 class HubProgramFormsKept(unittest.TestCase):
     """A unit whose only ExecStart names this root's persona-hub in a form systemd accepts stays on persona-hub after
     a deploy (the forms a review found moved back to personad)."""
@@ -404,7 +447,7 @@ class HubProgramFormsKept(unittest.TestCase):
                        'PATH': f'{home / "fakebin"}:{os.environ["PATH"]}', 'PERSONA_HOME': str(root)}
                 for key in ('PERSONA_HUB_SOCKET', 'PERSONA_HUB_EDGE', '_PERSONA_STATE_DIR', '_PERSONA_HUB_UNIT'):
                     env.pop(key, None)
-                r = subprocess.run(['bash', str(SCRIPT)], capture_output=True, text=True, env=env)
+                r = subprocess.run([host_bash.bash(), str(SCRIPT)], capture_output=True, text=True, env=env)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 files = [service] + sorted((service.parent / 'personad.service.d').glob('*.conf'))
                 starts = [line for f in files for line in f.read_text().splitlines() if line.strip().startswith('ExecStart')]
@@ -412,17 +455,17 @@ class HubProgramFormsKept(unittest.TestCase):
                 self.assertEqual(effective, f'ExecStart="{root}/bin/persona-hub" run')
 
 
-@unittest.skipUnless(shutil.which('bash') and os.name == 'posix', 'needs bash on a Unix')
+@unittest.skipUnless(host_bash.available() and os.name == 'posix', 'needs bash on a Unix')
 class UnitProgramReader(unittest.TestCase):
     """hub-systemd.sh reads a unit's ExecStart as the hub's self-update does (unitPrograms): both over one table,
-    server/internal/hub/testdata/exec_start.json (TestExecProgram there)."""
+    server/internal/hub/updateprogram/testdata/exec_start.json (TestExecProgramFromFixture there)."""
 
     def read(self, home: Path, unit: Path, **extra) -> subprocess.CompletedProcess:
-        return subprocess.run(['bash', str(SCRIPT), '--unit-program', str(unit)], capture_output=True, text=True,
+        return subprocess.run([host_bash.bash(), str(SCRIPT), '--unit-program', str(unit)], capture_output=True, text=True,
                               env={**os.environ, 'HOME': str(home), **extra})
 
     def test_the_table(self):
-        cases = json.loads((ROOT / 'server/internal/hub/testdata/exec_start.json').read_text())
+        cases = json.loads((ROOT / 'server/internal/hub/updateprogram/testdata/exec_start.json').read_text())
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
             unit = home / 'a.service'
@@ -448,7 +491,7 @@ class UnitProgramReader(unittest.TestCase):
                     self.assertEqual(r.returncode != 0, fails, r.stdout + r.stderr)
 
 
-@unittest.skipUnless(shutil.which('bash') and shutil.which('python3') and os.name == 'posix', 'needs bash and python3')
+@unittest.skipUnless(host_bash.available() and shutil.which('python3') and os.name == 'posix', 'needs bash and python3')
 class HubProgramOnAMac(unittest.TestCase):
     """The launchd branch (a Mac: uname says Darwin and there is no systemctl), run anywhere: a stand-in uname and a
     PATH with only the tools the branch uses. It finds the agent that runs this root's personad hub or persona-hub,
@@ -475,7 +518,7 @@ class HubProgramOnAMac(unittest.TestCase):
             for tool in ('python3', 'dirname', 'id', 'cp', 'mv', 'cat', 'sh'):
                 os.symlink(shutil.which(tool), tools / tool)
             env = {'HOME': str(home), 'PATH': str(tools), 'PERSONA_HOME': str(root)}
-            r = subprocess.run([shutil.which('bash'), str(SCRIPT)], capture_output=True, text=True, env=env)
+            r = subprocess.run([host_bash.bash_path(), str(SCRIPT)], capture_output=True, text=True, env=env)
             calls = (home / 'calls').read_text().splitlines() if (home / 'calls').exists() else []
             return r, [c.replace(str(root), '<root>') for c in calls], os.getuid()
 

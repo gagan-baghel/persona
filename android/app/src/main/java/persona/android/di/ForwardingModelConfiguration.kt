@@ -5,6 +5,7 @@ import persona.core.contracts.api.ModelConfigurationDraft
 import persona.core.contracts.api.ModelProfileSaveInput
 import persona.core.contracts.api.ModelPurpose
 import persona.core.contracts.generated.ModelDirectionPinRequest
+import persona.core.contracts.generated.ModelOverrideResetRequest
 import persona.core.contracts.generated.ModelOverrideUndoReceipt
 import persona.core.contracts.generated.ModelSwitchAllRequest
 
@@ -16,6 +17,7 @@ import persona.core.contracts.generated.ModelSwitchAllRequest
  */
 internal class ForwardingModelConfiguration(private val api: () -> ModelConfiguration) : ModelConfiguration {
     override suspend fun catalog() = api().catalog()
+    override suspend fun inheritanceCatalog() = api().inheritanceCatalog()
     override suspend fun purpose(id: String) = api().purpose(id)
     override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = api().save(purpose, draft)
     override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?) =
@@ -29,6 +31,7 @@ internal class ForwardingModelConfiguration(private val api: () -> ModelConfigur
     override suspend fun clearProfiles(revision: Long?) = api().clearProfiles(revision)
     override suspend fun switchSources() = api().switchSources()
     override suspend fun switchAll(request: ModelSwitchAllRequest) = api().switchAll(request)
+    override suspend fun resetOverrides(request: ModelOverrideResetRequest) = api().resetOverrides(request)
     override suspend fun restoreOverrides(receipt: ModelOverrideUndoReceipt) = api().restoreOverrides(receipt)
     override suspend fun directionPins() = api().directionPins()
     override suspend fun putDirectionPin(direction: String, pin: ModelDirectionPinRequest) = api().putDirectionPin(direction, pin)

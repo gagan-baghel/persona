@@ -1,56 +1,106 @@
-// Package machineresources serves GET /api/v1/assistant/machine-resources: each listed computer's resource summary and
-// where the hub would place new work. The snapshots and the recommendations are the assistant's, behind Host; the
-// package decides only which roles read no space session.
+// Package machineresources serves read-only machine resource and task-aware placement recommendation routes. The
+// snapshots and recommendations are the assistant's, behind Host; this package decides transport and space redaction.
 //
 //persona:layer application
 package machineresources
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // The roles the hub names on a relayed request (assistantwire.RoleHeader) whose answer leaves out space sessions.
 const (
-	roleExtension = "extension"
-	roleScoped    = "scoped"
+	roleExtension      = "extension"
+	roleScoped         = "scoped"
+	placementBodyLimit = 16 << 10
 )
 
-// Host is what the route needs from the assistant, as wire values only.
+// Host is the single read port the routes need from the assistant, as wire values only.
 type Host interface {
-	// MachineResources reads every listed computer's resource summary and the placement recommendations, without
-	// space sessions when excludeSpaces is set. complete says the device list was complete; excluded counts the
-	// computers it names that belong to another manager.
-	MachineResources(ctx context.Context, excludeSpaces bool) ([]assistantwire.MachineResourceSummary, []assistantwire.MachinePlacementRecommendation, bool, int, error)
+	// MachineResources reads the projection named by query. A nil Recommendation preserves the original resource
+	// response; a non-nil Recommendation performs no plan, start or feed write.
+	MachineResources(ctx context.Context, query assistantwire.MachineResourcesQuery) (assistantwire.MachineResourcesResult, error)
 }
 
-// RegisterRoutes serves GET /api/v1/assistant/machine-resources under machines.read.
-// It shares the snapshot builder with the machines_list tool while omitting connection errors, session details,
-// launcher error text, and (for extension and scoped tokens) every space session from working_agents.
+func excludeSpaceSessions(r *http.Request) bool {
+	role := r.Header.Get(assistantwire.RoleHeader)
+	return role == roleExtension || role == roleScoped
+}
+
+// RegisterRoutes serves machine-resources and placement/recommend under machines.read. Neither route calls /feed or
+// performs a write. Extension and scoped tokens retain the admission_procs redaction from BuildScopedRecommendations.
 func RegisterRoutes(handle func(string, http.HandlerFunc), host Host) {
 	handle("GET /api/v1/assistant/machine-resources", func(w http.ResponseWriter, r *http.Request) {
-		role := r.Header.Get(assistantwire.RoleHeader)
-		excludeSpaces := role == roleExtension || role == roleScoped
-		machines, recommendations, complete, excluded, err := host.MachineResources(r.Context(), excludeSpaces)
+		forDispatch := r.URL.Query().Get("for_dispatch") == "1"
+		result, err := host.MachineResources(r.Context(), assistantwire.MachineResourcesQuery{ExcludeSpaces: excludeSpaceSessions(r), ForDispatch: forDispatch})
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
+		if forDispatch {
+			response := result.DispatchResources
+			if response.Machines == nil {
+				response.Machines = []assistantwire.MachineResourceSummary{}
+			}
+			if response.Recommendations == nil {
+				response.Recommendations = []assistantwire.MachinePlacementRecommendation{}
+			}
+			apierr.WriteJSON(w, response)
+			return
+		}
+		response := result.Resources
 		// Clients read both lists as arrays: a host's nil list still answers [], never null.
-		if machines == nil {
-			machines = []assistantwire.MachineResourceSummary{}
+		if response.Machines == nil {
+			response.Machines = []assistantwire.MachineResourceSummary{}
 		}
-		if recommendations == nil {
-			recommendations = []assistantwire.MachinePlacementRecommendation{}
+		if response.Recommendations == nil {
+			response.Recommendations = []assistantwire.MachinePlacementRecommendation{}
 		}
-		apierr.WriteJSON(w, map[string]any{
-			"machines":        machines,
-			"recommendations": recommendations,
-			"complete":        complete,
-			"excluded_count":  excluded,
+		apierr.WriteJSON(w, response)
+	})
+	handle(assistantwire.RouteMachineCapabilities, func(w http.ResponseWriter, r *http.Request) {
+		result, err := host.MachineResources(r.Context(), assistantwire.MachineResourcesQuery{
+			ExcludeSpaces: excludeSpaceSessions(r),
+			Capabilities:  true,
 		})
+		if err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		response := result.Capabilities
+		if response.Machines == nil {
+			response.Machines = []assistantwire.MachineCapabilityEntry{}
+		}
+		apierr.WriteJSON(w, response)
+	})
+	handle("POST /api/v1/assistant/placement/recommend", func(w http.ResponseWriter, r *http.Request) {
+		var req assistantwire.PlacementRecommendRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, placementBodyLimit))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&req); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		req, err := placement.NormalizePlacementRecommendRequest(req)
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		result, err := host.MachineResources(r.Context(), assistantwire.MachineResourcesQuery{ExcludeSpaces: excludeSpaceSessions(r), Recommendation: &req})
+		if err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		response := result.Recommendation
+		if response.Recommendations == nil {
+			response.Recommendations = []assistantwire.MachinePlacementRecommendation{}
+		}
+		apierr.WriteJSON(w, response)
 	})
 }

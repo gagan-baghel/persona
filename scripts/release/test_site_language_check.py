@@ -2,8 +2,12 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,7 +74,7 @@ class SiteLanguageCheckTests(unittest.TestCase):
     def check(self, mode):
         site = Site(mode)
         self.addCleanup(site.close)
-        result = subprocess.run(["bash", str(SCRIPT), site.url], capture_output=True, text=True, timeout=60)
+        result = subprocess.run([host_bash.bash(), str(SCRIPT), site.url], capture_output=True, text=True, timeout=60)
         return result, site
 
     def test_a_correct_entry_passes_three_alternating_rounds_and_the_cookie_override(self):

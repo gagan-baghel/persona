@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openMeetingAudio } from "./recorder-audio";
+import { KEEP_AWAKE_LEVEL, openMeetingAudio } from "./recorder-audio";
 
 class FakeTrack extends EventTarget {
   readyState: "live" | "ended" = "live";
@@ -67,10 +67,17 @@ interface FakeAudioNode {
   disconnect: ReturnType<typeof vi.fn>;
 }
 
+interface FakeConstantSource extends FakeAudioNode {
+  offset: { value: number };
+  start: ReturnType<typeof vi.fn>;
+  stop: ReturnType<typeof vi.fn>;
+}
+
 interface FakeContextRecord {
   ctx: FakeAudioContext;
   mix: FakeAudioNode;
   sources: FakeAudioNode[];
+  awake: FakeConstantSource[];
   addModule: ReturnType<typeof vi.fn>;
   resume: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
@@ -82,6 +89,7 @@ class FakeAudioContext {
   audioWorklet: { addModule: ReturnType<typeof vi.fn> };
   mix: FakeAudioNode;
   sources: FakeAudioNode[] = [];
+  awake: FakeConstantSource[] = [];
   resume: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
 
@@ -89,6 +97,7 @@ class FakeAudioContext {
     hooks: {
       addModule?: () => Promise<void>;
       resume?: () => Promise<void>;
+      createConstantSource?: (() => FakeConstantSource) | null;
     } = {},
   ) {
     this.mix = {
@@ -98,9 +107,13 @@ class FakeAudioContext {
     this.audioWorklet = {
       addModule: vi.fn(hooks.addModule ?? (async () => {})),
     };
+    this.awake = [];
     this.resume = vi.fn(hooks.resume ?? (async () => {}));
     this.close = vi.fn(async () => {});
+    this.createConstantSourceHook = hooks.createConstantSource;
   }
+
+  private readonly createConstantSourceHook?: (() => FakeConstantSource) | null;
 
   createGain(): FakeAudioNode {
     return this.mix;
@@ -113,6 +126,23 @@ class FakeAudioContext {
     };
     this.sources.push(src);
     return src;
+  }
+
+  createConstantSource(): FakeConstantSource {
+    if (this.createConstantSourceHook) {
+      const awake = this.createConstantSourceHook();
+      this.awake.push(awake);
+      return awake;
+    }
+    const awake: FakeConstantSource = {
+      offset: { value: 1 },
+      connect: vi.fn((dest: unknown) => dest),
+      disconnect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    };
+    this.awake.push(awake);
+    return awake;
   }
 }
 
@@ -150,6 +180,7 @@ describe("openMeetingAudio lifecycle", () => {
   let worklets: FakeWorkletNode[] = [];
   let nextAddModule: (() => Promise<void>) | undefined;
   let nextResume: (() => Promise<void>) | undefined;
+  let nextCreateConstantSource: (() => FakeConstantSource) | null | undefined;
   let createImageBitmapSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -157,18 +188,25 @@ describe("openMeetingAudio lifecycle", () => {
     worklets = [];
     nextAddModule = undefined;
     nextResume = undefined;
+    nextCreateConstantSource = undefined;
 
     (globalThis as Record<string, unknown>).MediaStream = FakeMediaStream;
     (globalThis as Record<string, unknown>).AudioContext = function MockAudioContext() {
       const addModule = nextAddModule;
       const resume = nextResume;
+      const createConstantSource = nextCreateConstantSource;
       nextAddModule = undefined;
       nextResume = undefined;
-      const ctx = new FakeAudioContext({ addModule, resume });
+      nextCreateConstantSource = undefined;
+      const ctx = new FakeAudioContext({ addModule, resume, createConstantSource });
+      if (createConstantSource === null) {
+        Object.defineProperty(ctx, "createConstantSource", { configurable: true, value: undefined });
+      }
       contexts.push({
         ctx,
         mix: ctx.mix,
         sources: ctx.sources,
+        awake: ctx.awake,
         addModule: ctx.audioWorklet.addModule,
         resume: ctx.resume,
         close: ctx.close,
@@ -229,11 +267,28 @@ describe("openMeetingAudio lifecycle", () => {
 
     expect(contexts).toHaveLength(1);
     expect(worklets).toHaveLength(1);
+    // The recording context never renders exact silence: a constant just above zero keeps Chromium's silent-sink
+    // suspender from moving it to the slow fake sink that made the worklet post a quarter of the frames.
+    expect(contexts[0].awake).toHaveLength(1);
+    expect(contexts[0].awake[0].offset.value).toBe(KEEP_AWAKE_LEVEL);
+    expect(KEEP_AWAKE_LEVEL).toBeGreaterThan(0);
+    expect(KEEP_AWAKE_LEVEL).toBeLessThan(2 ** -24);
+    expect(contexts[0].awake[0].connect).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].connect).toHaveBeenCalledWith(contexts[0].ctx.destination);
+    expect(contexts[0].awake[0].connect).not.toHaveBeenCalledWith(contexts[0].mix);
+    expect(contexts[0].awake[0].connect).not.toHaveBeenCalledWith(worklets[0]);
+    expect(contexts[0].awake[0].start).toHaveBeenCalledTimes(1);
     const savedOnMessage = worklets[0].port.onmessage;
     expect(savedOnMessage).toBeTypeOf("function");
 
     savedOnMessage!({ data: new Float32Array([0.25, -0.25]) });
     expect(frames).toHaveBeenCalledTimes(1);
+    // Keep-awake only drives ctx.destination; silence in the capture chain stays exact zero.
+    savedOnMessage!({ data: new Float32Array([0, 0, 0, 0]) });
+    expect(frames).toHaveBeenCalledTimes(2);
+    const [silentPcm, silentLevel] = frames.mock.calls[1] as [Int16Array, number];
+    expect(Array.from(silentPcm)).toEqual([0, 0, 0, 0]);
+    expect(silentLevel).toBe(0);
 
     audio.close();
     audio.close();
@@ -246,11 +301,13 @@ describe("openMeetingAudio lifecycle", () => {
     expect(contexts[0].sources[0].disconnect).toHaveBeenCalledTimes(1);
     expect(contexts[0].sources[1].disconnect).toHaveBeenCalledTimes(1);
     expect(contexts[0].close).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].disconnect).toHaveBeenCalledTimes(1);
     expect(picture.listenerCounts.get("ended")).toBe(0);
 
     // Even if a queued message runs the previously captured handler after close(), no frame is delivered.
     savedOnMessage!({ data: new Float32Array([0.5, -0.5]) });
-    expect(frames).toHaveBeenCalledTimes(1);
+    expect(frames).toHaveBeenCalledTimes(2);
   });
 
   it("closes leaked AudioContext when start() fails and ignores duplicate start() calls", async () => {
@@ -266,14 +323,20 @@ describe("openMeetingAudio lifecycle", () => {
     expect(contexts).toHaveLength(1);
     expect(contexts[0].close).toHaveBeenCalledTimes(1);
     expect(contexts[0].mix.disconnect).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake).toHaveLength(1);
+    expect(contexts[0].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].disconnect).toHaveBeenCalledTimes(1);
 
-    // Retry succeeds and a second start() call does not leak another AudioContext.
+    // Retry succeeds and a second start() call does not leak another AudioContext or keep-awake source.
     await audio.start(vi.fn());
     await audio.start(vi.fn());
     expect(contexts).toHaveLength(2);
     expect(worklets).toHaveLength(1);
+    expect(contexts[1].awake).toHaveLength(1);
     audio.close();
     expect(contexts[1].close).toHaveBeenCalledTimes(1);
+    expect(contexts[1].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[1].awake[0].disconnect).toHaveBeenCalledTimes(1);
   });
 
   it("handles close() while ctx.resume() is pending without rejecting start()", async () => {
@@ -299,6 +362,153 @@ describe("openMeetingAudio lifecycle", () => {
     expect(worklets[0].port.onmessage).toBeNull();
     expect(worklets[0].port.close).toHaveBeenCalledTimes(1);
     expect(contexts[0].close).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("degrades safely when createConstantSource is absent or its start() throws", async () => {
+    installMediaDevices({
+      getUserMedia: async () => FakeMediaStream.from({ audio: [new FakeTrack()] }),
+    });
+
+    // Case A: older browser or minimal test environment without createConstantSource.
+    nextCreateConstantSource = null;
+    const audioA = await openMeetingAudio("mic");
+    const framesA = vi.fn();
+    await expect(audioA.start(framesA)).resolves.toBeUndefined();
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].awake).toHaveLength(0);
+    expect(worklets).toHaveLength(1);
+    worklets[0].port.onmessage!({ data: new Float32Array([0.25, -0.25]) });
+    expect(framesA).toHaveBeenCalledTimes(1);
+    expect(() => audioA.close()).not.toThrow();
+    expect(contexts[0].close).toHaveBeenCalledTimes(1);
+
+    // Case B: awake.start() throws after connect(); cleans up the partial connection without aborting start() or stopping an unstarted source on close().
+    const brokenAwake: FakeConstantSource = {
+      offset: { value: 1 },
+      connect: vi.fn((dest: unknown) => dest),
+      disconnect: vi.fn(),
+      start: vi.fn(() => {
+        throw new DOMException("Not supported", "NotSupportedError");
+      }),
+      stop: vi.fn(),
+    };
+    nextCreateConstantSource = () => brokenAwake;
+    const audioB = await openMeetingAudio("mic");
+    const framesB = vi.fn();
+    await expect(audioB.start(framesB)).resolves.toBeUndefined();
+    expect(brokenAwake.connect).toHaveBeenCalledTimes(1);
+    expect(brokenAwake.disconnect).toHaveBeenCalledTimes(1);
+    expect(brokenAwake.stop).not.toHaveBeenCalled();
+    worklets[1].port.onmessage!({ data: new Float32Array([0.1, -0.1]) });
+    expect(framesB).toHaveBeenCalledTimes(1);
+    audioB.close();
+    expect(brokenAwake.stop).not.toHaveBeenCalled();
+    expect(brokenAwake.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases keep-awake once when close() happens while addModule() is pending", async () => {
+    installMediaDevices({
+      getUserMedia: async () => FakeMediaStream.from({ audio: [new FakeTrack()] }),
+    });
+
+    // Case A: addModule() resolves after close().
+    let resolveAddModule!: () => void;
+    nextAddModule = () =>
+      new Promise<void>((resolve) => {
+        resolveAddModule = resolve;
+      });
+    const audioA = await openMeetingAudio("mic");
+    const startingA = audioA.start(vi.fn());
+    await flushMicrotasks();
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].awake).toHaveLength(1);
+    audioA.close();
+    resolveAddModule();
+    await expect(startingA).resolves.toBeUndefined();
+    expect(worklets).toHaveLength(0);
+    expect(contexts[0].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(contexts[0].close).toHaveBeenCalledTimes(1);
+
+    // Case B: addModule() rejects after close().
+    let rejectAddModule!: (err: Error) => void;
+    nextAddModule = () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectAddModule = reject;
+      });
+    const audioB = await openMeetingAudio("mic");
+    const startingB = audioB.start(vi.fn());
+    await flushMicrotasks();
+    audioB.close();
+    rejectAddModule(new Error("aborted"));
+    await expect(startingB).resolves.toBeUndefined();
+    expect(worklets).toHaveLength(0);
+    expect(contexts[1].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[1].awake[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(contexts[1].close).toHaveBeenCalledTimes(1);
+  });
+
+  it("tears down keep-awake on resume() failure and tolerates InvalidStateError from stop() on close()", async () => {
+    const micTrack = new FakeTrack();
+    installMediaDevices({
+      getUserMedia: async () => FakeMediaStream.from({ audio: [micTrack] }),
+    });
+    const audio = await openMeetingAudio("mic");
+
+    nextResume = async () => {
+      throw new DOMException("Resume blocked", "NotAllowedError");
+    };
+    await expect(audio.start(vi.fn())).rejects.toThrow("Resume blocked");
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(contexts[0].close).toHaveBeenCalledTimes(1);
+    expect(worklets[0].port.close).toHaveBeenCalledTimes(1);
+
+    // Retry succeeds with a fresh keep-awake node whose stop() throws InvalidStateError during close().
+    nextCreateConstantSource = () => ({
+      offset: { value: 1 },
+      connect: vi.fn((dest: unknown) => dest),
+      disconnect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(() => {
+        throw new DOMException("Cannot stop", "InvalidStateError");
+      }),
+    });
+    await expect(audio.start(vi.fn())).resolves.toBeUndefined();
+    expect(() => audio.close()).not.toThrow();
+    expect(() => audio.close()).not.toThrow();
+    expect(contexts[1].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[1].awake[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(contexts[1].close).toHaveBeenCalledTimes(1);
+    expect(micTrack.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps keep-awake running across pause and resume until close()", async () => {
+    installMediaDevices({
+      getUserMedia: async () => FakeMediaStream.from({ audio: [new FakeTrack()] }),
+    });
+    const audio = await openMeetingAudio("mic");
+    const frames = vi.fn();
+    await audio.start(frames);
+
+    audio.pause(true);
+    worklets[0].port.onmessage!({ data: new Float32Array([0.25, -0.25]) });
+    expect(frames).not.toHaveBeenCalled();
+    expect(contexts[0].awake[0].stop).not.toHaveBeenCalled();
+    expect(contexts[0].awake[0].disconnect).not.toHaveBeenCalled();
+
+    audio.pause(false);
+    worklets[0].port.onmessage!({ data: new Float32Array([0.25, -0.25]) });
+    expect(frames).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake).toHaveLength(1);
+    expect(contexts[0].awake[0].stop).not.toHaveBeenCalled();
+
+    audio.close();
+    expect(contexts[0].awake[0].stop).toHaveBeenCalledTimes(1);
+    expect(contexts[0].awake[0].disconnect).toHaveBeenCalledTimes(1);
   });
 
   it("resolves grab() to null and removes listeners when close() or share end occurs while waiting for loadeddata", async () => {

@@ -17,12 +17,19 @@ import (
 // after the handshake. Taken once, and kept only as long as the old connection would have been for a resume.
 
 // unreadKeep: how long a replaced connection's unread events wait for the next manager to ask for them.
-const unreadKeep = nodeproto.ResumeKeepSeconds * time.Second
+var unreadKeep = nodeproto.ResumeKeepSeconds * time.Second
 
 // unreadCarry is a replaced connection's unread events, for the next connection's manager.
 type unreadCarry struct {
 	mu sync.Mutex
 	u  *rpc.Unread
+}
+
+// newUnreadCarry keeps u until unreadKeep elapses (the frames can be up to rpc's resume bound) then drops it.
+func newUnreadCarry(u *rpc.Unread) *unreadCarry {
+	c := &unreadCarry{u: u}
+	time.AfterFunc(unreadKeep, c.drop)
+	return c
 }
 
 // unreadOf takes what a's connection wrote that its manager may not have read, before it is let go (end); nil when
@@ -38,9 +45,7 @@ func (a *attached) unreadOf() *unreadCarry {
 	if !ok {
 		return nil
 	}
-	c := &unreadCarry{u: &u}
-	time.AfterFunc(unreadKeep, func() { c.drop() }) // the frames kept can be up to rpc's resume bound: not for long
-	return c
+	return newUnreadCarry(&u)
 }
 
 // take is the events written after the frame read on the connection token names, once; ok false when there is none,

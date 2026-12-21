@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -389,42 +390,31 @@ func TestWorkCardBypassesUnroutedInternalAgentHold(t *testing.T) {
 
 // ---- resumable cards ----
 
-type overlappingAdmissionStore struct {
-	*fleetMem
-	mu         sync.Mutex
-	reads      int
-	firstRead  chan struct{}
-	secondRead chan struct{}
-	unblock    chan struct{}
-}
-
-func (s *overlappingAdmissionStore) InteractionRecord(ctx context.Context, id string) (*db.InteractionRecord, error) {
-	s.mu.Lock()
-	s.reads++
-	n := s.reads
-	if n == 1 {
-		close(s.firstRead)
-	} else if n == 2 {
-		close(s.secondRead)
-	}
-	s.mu.Unlock()
-	if n == 1 {
-		select {
-		case <-s.unblock:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return s.fleetMem.InteractionRecord(ctx, id)
-}
-
 func TestConcurrentFirstCreatesShareOneAdmission(t *testing.T) {
-	store := &overlappingAdmissionStore{
-		fleetMem: newFleetMem(), firstRead: make(chan struct{}),
-		secondRead: make(chan struct{}), unblock: make(chan struct{}),
-	}
+	m, firstRead, secondRead, unblock := newFleetMem(), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	reads := 0
+	store := &fleetOver{fleetMem: m, interactionRecord: func(ctx context.Context, id string) (*db.InteractionRecord, error) {
+		mu.Lock()
+		reads++
+		n := reads
+		if n == 1 {
+			close(firstRead)
+		} else if n == 2 {
+			close(secondRead)
+		}
+		mu.Unlock()
+		if n == 1 {
+			select {
+			case <-unblock:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return m.InteractionRecord(ctx, id)
+	}}
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(store.unblock) }) }
+	release := func() { releaseOnce.Do(func() { close(unblock) }) }
 	defer release()
 	ft := newFleetTestOn(t, store)
 	ix := resumable("ix_concurrent_first_create")
@@ -439,7 +429,7 @@ func TestConcurrentFirstCreatesShareOneAdmission(t *testing.T) {
 		results <- result{r, err}
 	}()
 	select {
-	case <-store.firstRead:
+	case <-firstRead:
 	case <-time.After(time.Second):
 		t.Fatal("the first create did not reach its occurrence-history read")
 	}
@@ -448,7 +438,7 @@ func TestConcurrentFirstCreatesShareOneAdmission(t *testing.T) {
 		results <- result{r, err}
 	}()
 	select {
-	case <-store.secondRead:
+	case <-secondRead:
 		release()
 		t.Fatal("a concurrent first create passed the history check before the first create registered")
 	case <-time.After(75 * time.Millisecond):
@@ -904,8 +894,8 @@ func TestFinishPreparedCannotFinishReplacement(t *testing.T) {
 	first.CreatedAt = time.Now().UTC()
 	second := first
 	second.CreatedAt = first.CreatedAt.Add(time.Second)
-	old := &pending{ix: first, done: make(chan proto.Resolution, 1), prepared: &preparedApproval{
-		result: proto.Resolution{Dismiss: true},
+	old := &pending{ix: first, done: make(chan proto.Resolution, 1), prepared: &approvaldurable.Prepared{
+		Result: proto.Resolution{Dismiss: true},
 	}}
 	replacement := &pending{ix: second, done: make(chan proto.Resolution, 1)}
 	putPending(ft.s, replacement)
@@ -1140,27 +1130,27 @@ func TestCardCancelledWhileToldLeavesNoCardOnTheHub(t *testing.T) {
 	waitFor(t, "the hub to hold no card", func() bool { return len(ft.hubCards()) == 0 })
 }
 
-// hookedHub is a fake hub that runs hook (when set) before it takes each tell, so a test can have something happen
-// right before the hub gets a card or its end.
+// hookedHub is the fake hub's tell, through a hubOver: it runs hook (when set) before the fake hub takes each tell, so a
+// test can have something happen right before the hub gets a card or its end.
 type hookedHub struct {
-	*fakeHub
-	hook func(event string, params any)
+	fakeHub *fakeHub
+	hook    func(event string, params any)
 }
 
-func (h *hookedHub) Tell(event string, params any) error {
+func (h *hookedHub) tell(event string, params any) error {
 	if h.hook != nil {
 		h.hook(event, params)
 	}
 	return h.fakeHub.Tell(event, params)
 }
 
-// newHookedFleet is newFleetTestNoStore on a hookedHub.
+// newHookedFleet is newFleetTestNoStore on a fake hub whose tells go through a hookedHub.
 func newHookedFleet(t *testing.T) (*fleetTest, *hookedHub) {
 	t.Helper()
 	h := &hookedHub{fakeHub: newFakeHub()}
 	d := newFleetDevs()
 	d.add("mac", "Mac")
-	s := New(Options{Hub: h, Logf: testLogf(t), Devices: d})
+	s := New(Options{Hub: &hubOver{Hub: h.fakeHub, tell: h.tell}, Logf: testLogf(t), Devices: d})
 	return &fleetTest{t: t, s: s, d: d, f: h.fakeHub}, h
 }
 

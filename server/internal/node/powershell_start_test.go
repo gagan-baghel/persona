@@ -2,14 +2,9 @@ package node
 
 import (
 	"context"
-
-	"os"
-
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strings"
-
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -155,15 +150,6 @@ func TestPowerShellParseTriggerIsLimitedToPowerShellStarts(t *testing.T) {
 	if !mayBeRejected("zsh: parse error near `done'") {
 		t.Fatal("the existing POSIX parse-error predicate was lost")
 	}
-}
-
-func readArgumentLines(t *testing.T, path string) []string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 }
 
 func TestTypeStartWindowsCmdIsRefusedBeforeFileOrInput(t *testing.T) {

@@ -316,13 +316,13 @@ func TestToolLoopInterruptFailureRestoresCard(t *testing.T) {
 }
 
 type blockingInterruptHub struct {
-	Hub
+	Hub              Hub
 	started, release chan struct{}
 	once             sync.Once
 	calls            atomic.Int32
 }
 
-func (h *blockingInterruptHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *blockingInterruptHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == "session.interrupt" {
 		h.calls.Add(1)
 		h.once.Do(func() { close(h.started) })
@@ -341,7 +341,7 @@ func TestToolLoopConcurrentAnswersInterruptOnce(t *testing.T) {
 	ix := s.workCards()[0]
 	r := proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: ix.Questions[0].Options[0].Label}}
 	h := &blockingInterruptHub{Hub: s.hub, started: make(chan struct{}), release: make(chan struct{})}
-	setHub(s, h)
+	setHub(s, &hubOver{Hub: h.Hub, deviceCall: h.deviceCall})
 	done := make(chan error, 1)
 	go func() { _, err := s.toolLoopAnswer(context.Background(), ix.ID, r); done <- err }()
 	select {

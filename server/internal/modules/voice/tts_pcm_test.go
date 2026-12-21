@@ -1188,3 +1188,419 @@ func TestTTSClientNetworkErrorOnPlainResendKeepsStreaming(t *testing.T) {
 		t.Fatalf("stream flags %v, refused %v: want [true false true false], streaming off after the answered resend", streams, cli.streamRefused.Load())
 	}
 }
+
+func TestTTSClientLanguageFieldSerialization(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		noLanguage bool
+		optLang    string
+		wantKey    bool
+		wantVal    string
+	}{
+		{name: "sends language when set", optLang: "ja", wantKey: true, wantVal: "ja"},
+		{name: "sends zh when set", optLang: "zh", wantKey: true, wantVal: "zh"},
+		{name: "omits language key when empty", optLang: "", wantKey: false},
+		{name: "omits language key when disabled via noLanguage", noLanguage: true, optLang: "ja", wantKey: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var gotRaw map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+					http.NotFound(w, r)
+					return
+				}
+				var m map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+					t.Errorf("decode body: %v", err)
+				}
+				mu.Lock()
+				gotRaw = m
+				mu.Unlock()
+				w.Header().Set("Content-Type", "audio/pcm")
+				_, _ = w.Write(buildTestPCM(10, 1))
+			}))
+			defer srv.Close()
+
+			cli := newTTSClient(ttsClientConfig{
+				speechURL:  srv.URL + "/v1/audio/speech",
+				noLanguage: tc.noLanguage,
+				httpClient: srv.Client(),
+			})
+			if err := cli.streamPiece(context.Background(), "Test.", "voice-a", ttsPieceOpts{language: tc.optLang}, nil); err != nil {
+				t.Fatalf("streamPiece: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			val, hasKey := gotRaw["language"]
+			if hasKey != tc.wantKey {
+				t.Fatalf("JSON has language key = %v (val=%v), want %v; payload = %v", hasKey, val, tc.wantKey, gotRaw)
+			}
+			if tc.wantKey && val != tc.wantVal {
+				t.Fatalf("JSON language = %v, want %q", val, tc.wantVal)
+			}
+		})
+	}
+}
+
+func TestTTSNamesLanguage(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"error":"language is not supported"}`:                        true,
+		`{"detail":[{"loc":["body","language"],"msg":"extra field"}]}`: true,
+		"Unknown field: Language":                                      true,
+		"body.language: extra inputs are not permitted":                true,
+		`{"error":"multilanguage model busy"}`:                         false,
+		"language_model unavailable":                                   false,
+		"invalid request body":                                         false,
+		"":                                                             false,
+	} {
+		if got := ttsNamesLanguage([]byte(body)); got != want {
+			t.Errorf("ttsNamesLanguage(%q) = %v, want %v", body, got, want)
+		}
+	}
+}
+
+func TestTTSClientLanguageRefusalFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"400 mentioning language", http.StatusBadRequest, `{"error":"unknown field: language"}`},
+		{"422 mentioning language", http.StatusUnprocessableEntity, `{"detail":[{"loc":["body","language"],"msg":"extra fields not permitted"}]}`},
+		{"generic 400 before acceptance", http.StatusBadRequest, `{"error":"invalid request body"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var langs []string
+			var streams []bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+					http.NotFound(w, r)
+					return
+				}
+				var req ttsSpeechRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				langs = append(langs, req.Language)
+				streams = append(streams, req.Stream)
+				mu.Unlock()
+				if req.Language != "" {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				w.Header().Set("Content-Type", "audio/pcm")
+				_, _ = w.Write(buildTestPCM(10, 1))
+			}))
+			defer srv.Close()
+			var logs []string
+			cli := newTTSClient(ttsClientConfig{
+				speechURL:  srv.URL + "/v1/audio/speech",
+				httpClient: srv.Client(),
+				logf:       func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			})
+			for i := range 2 {
+				got := 0
+				if err := cli.streamPiece(context.Background(), "Test.", "voice-a", ttsPieceOpts{language: "ja"}, func(pcm []byte, _ int) error {
+					got += len(pcm)
+					return nil
+				}); err != nil || got != 20 {
+					t.Fatalf("piece %d: err %v, %d bytes", i+1, err, got)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(langs, []string{"ja", "", ""}) {
+				t.Fatalf("languages sent = %q, want [\"ja\" \"\" \"\"]: refused once, then omitted", langs)
+			}
+			if !slices.Equal(streams, []bool{true, true, true}) {
+				t.Fatalf("stream flags sent = %v, want [true true true]: language refusal must keep streaming on", streams)
+			}
+			if !cli.languageRefused.Load() || cli.streamRefused.Load() {
+				t.Fatalf("languageRefused=%v streamRefused=%v, want true/false", cli.languageRefused.Load(), cli.streamRefused.Load())
+			}
+			if len(logs) != 1 {
+				t.Fatalf("logs = %q, want one line about the language refusal", logs)
+			}
+		})
+	}
+
+	t.Run("422 naming both stream and language drops both in one retry", func(t *testing.T) {
+		type sent struct {
+			stream bool
+			lang   string
+		}
+		var mu sync.Mutex
+		var reqs []sent
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+				http.NotFound(w, r)
+				return
+			}
+			var req ttsSpeechRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			reqs = append(reqs, sent{stream: req.Stream, lang: req.Language})
+			mu.Unlock()
+			if req.Stream || req.Language != "" {
+				http.Error(w, `{"detail":[{"loc":["body","stream"],"msg":"extra"},{"loc":["body","language"],"msg":"extra"}]}`, http.StatusUnprocessableEntity)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write(buildTestPCM(10, 1))
+		}))
+		defer srv.Close()
+		cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+		for range 2 {
+			if err := cli.streamPiece(context.Background(), "Both.", "voice-a", ttsPieceOpts{language: "ja"}, nil); err != nil {
+				t.Fatalf("streamPiece: %v", err)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		want := []sent{{true, "ja"}, {false, ""}, {false, ""}}
+		if !slices.Equal(reqs, want) || !cli.streamRefused.Load() || !cli.languageRefused.Load() {
+			t.Fatalf("reqs = %+v (want %+v), streamRefused=%v languageRefused=%v", reqs, want, cli.streamRefused.Load(), cli.languageRefused.Load())
+		}
+	})
+
+	t.Run("generic 400 refusing only stream preserves language", func(t *testing.T) {
+		type sent struct {
+			stream bool
+			lang   string
+		}
+		var mu sync.Mutex
+		var reqs []sent
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+				http.NotFound(w, r)
+				return
+			}
+			var req ttsSpeechRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			reqs = append(reqs, sent{stream: req.Stream, lang: req.Language})
+			mu.Unlock()
+			if req.Stream {
+				http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write(buildTestPCM(10, 1))
+		}))
+		defer srv.Close()
+		cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+		for range 2 {
+			if err := cli.streamPiece(context.Background(), "Keep lang.", "voice-a", ttsPieceOpts{language: "ja"}, nil); err != nil {
+				t.Fatalf("streamPiece: %v", err)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		want := []sent{{true, "ja"}, {true, ""}, {false, "ja"}, {false, "ja"}}
+		if !slices.Equal(reqs, want) || !cli.streamRefused.Load() || cli.languageRefused.Load() {
+			t.Fatalf("reqs = %+v (want %+v), streamRefused=%v languageRefused=%v", reqs, want, cli.streamRefused.Load(), cli.languageRefused.Load())
+		}
+	})
+
+	t.Run("unrelated 400 after language worked keeps language without retry", func(t *testing.T) {
+		var mu sync.Mutex
+		var langs []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+				http.NotFound(w, r)
+				return
+			}
+			var req ttsSpeechRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			langs = append(langs, req.Language)
+			mu.Unlock()
+			if strings.HasPrefix(req.Input, "Bad") {
+				http.Error(w, `{"error":"unknown voice"}`, http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write(buildTestPCM(10, 1))
+		}))
+		defer srv.Close()
+		cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+		if err := cli.streamPiece(context.Background(), "Good.", "voice-a", ttsPieceOpts{language: "ja"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := cli.streamPiece(context.Background(), "Bad voice.", "voice-a", ttsPieceOpts{language: "ja"}, nil); err == nil {
+			t.Fatal("want HTTP 400")
+		}
+		if err := cli.streamPiece(context.Background(), "Good again.", "voice-a", ttsPieceOpts{language: "ja"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(langs, []string{"ja", "ja", "ja"}) || cli.languageRefused.Load() {
+			t.Fatalf("langs = %q, refused = %v: want [\"ja\" \"ja\" \"ja\"] without retry", langs, cli.languageRefused.Load())
+		}
+	})
+}
+
+func TestTTSClientLanguageNamed422ThenEventStream(t *testing.T) {
+	// Strict-schema 422 naming "language" followed by an event-stream answer to "stream": true
+	// must not dereference a typed-nil *ttsStatusError in Unwrap(); it must fall back cleanly to
+	// plain audio and disable both fields for the rest of the call.
+	type sent struct {
+		stream bool
+		lang   string
+	}
+	var mu sync.Mutex
+	var reqs []sent
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+			http.NotFound(w, r)
+			return
+		}
+		var req ttsSpeechRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		reqs = append(reqs, sent{req.Stream, req.Language})
+		mu.Unlock()
+		if req.Language != "" {
+			http.Error(w, `{"detail":[{"loc":["body","language"],"msg":"extra fields not permitted"}]}`, http.StatusUnprocessableEntity)
+			return
+		}
+		if req.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {}\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "audio/pcm")
+		_, _ = w.Write(buildTestPCM(10, 1))
+	}))
+	defer srv.Close()
+
+	cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+	got := 0
+	if err := cli.streamPiece(context.Background(), "テスト。", "voice-a", ttsPieceOpts{language: "ja"}, func(pcm []byte, _ int) error {
+		got += len(pcm)
+		return nil
+	}); err != nil || got != 20 {
+		t.Fatalf("streamPiece: err=%v, got=%d bytes", err, got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []sent{{true, "ja"}, {true, ""}, {false, ""}}
+	if !slices.Equal(reqs, want) || !cli.streamRefused.Load() || !cli.languageRefused.Load() {
+		t.Fatalf("reqs=%+v (want %+v), streamRefused=%v languageRefused=%v", reqs, want, cli.streamRefused.Load(), cli.languageRefused.Load())
+	}
+}
+
+func TestTTSClientAmbiguous400ThenEventStreamProbe(t *testing.T) {
+	// Ambiguous 400 (no field named) on the first request, then the r1 probe (stream=true, no
+	// language) gets an event stream: must not panic on nil status and must fall back cleanly.
+	type sent struct {
+		stream bool
+		lang   string
+	}
+	var mu sync.Mutex
+	var reqs []sent
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+			http.NotFound(w, r)
+			return
+		}
+		var req ttsSpeechRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		reqs = append(reqs, sent{req.Stream, req.Language})
+		mu.Unlock()
+		if req.Language != "" {
+			http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+			return
+		}
+		if req.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {}\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "audio/pcm")
+		_, _ = w.Write(buildTestPCM(10, 1))
+	}))
+	defer srv.Close()
+
+	cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+	got := 0
+	if err := cli.streamPiece(context.Background(), "テスト。", "voice-a", ttsPieceOpts{language: "ja"}, func(pcm []byte, _ int) error {
+		got += len(pcm)
+		return nil
+	}); err != nil || got != 20 {
+		t.Fatalf("streamPiece: err=%v, got=%d bytes", err, got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []sent{{true, "ja"}, {true, ""}, {false, "ja"}, {false, ""}}
+	if !slices.Equal(reqs, want) || !cli.streamRefused.Load() || !cli.languageRefused.Load() {
+		t.Fatalf("reqs=%+v (want %+v), streamRefused=%v languageRefused=%v", reqs, want, cli.streamRefused.Load(), cli.languageRefused.Load())
+	}
+}
+
+func TestTTSClientLanguageKeptOnTransientResendStatus(t *testing.T) {
+	// A transient 408/429/5xx on the resend without "language" does not prove "language" caused the
+	// earlier 400, so "language" stays enabled for later pieces.
+	for _, tc := range []struct {
+		name         string
+		resendStatus int
+	}{
+		{"400 then 503 on resend", http.StatusServiceUnavailable},
+		{"400 then 429 on resend", http.StatusTooManyRequests},
+		{"400 then 408 on resend", http.StatusRequestTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var langs []string
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+					http.NotFound(w, r)
+					return
+				}
+				var req ttsSpeechRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				calls++
+				n := calls
+				langs = append(langs, req.Language)
+				mu.Unlock()
+				switch n {
+				case 1:
+					http.Error(w, `{"error":"voice not loaded yet"}`, http.StatusBadRequest)
+				case 2:
+					http.Error(w, "overloaded", tc.resendStatus)
+				default:
+					w.Header().Set("Content-Type", "audio/pcm")
+					_, _ = w.Write(buildTestPCM(10, 1))
+				}
+			}))
+			defer srv.Close()
+
+			cli := newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+			cli.streamAccepted.Store(true) // stream already verified earlier in the call
+			if err := cli.streamPiece(context.Background(), "テスト。", "voice-a", ttsPieceOpts{language: "ja"}, nil); err == nil {
+				t.Fatalf("expected transient HTTP %d error on first piece", tc.resendStatus)
+			}
+			if cli.languageRefused.Load() {
+				t.Fatalf("transient HTTP %d on resend wrongly marked languageRefused=true", tc.resendStatus)
+			}
+			got := 0
+			if err := cli.streamPiece(context.Background(), "テスト。", "voice-a", ttsPieceOpts{language: "ja"}, func(pcm []byte, _ int) error {
+				got += len(pcm)
+				return nil
+			}); err != nil || got != 20 {
+				t.Fatalf("second piece: err=%v, got=%d bytes", err, got)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(langs, []string{"ja", "", "ja"}) || cli.languageRefused.Load() {
+				t.Fatalf("langs=%q languageRefused=%v, want [\"ja\" \"\" \"ja\"] and false", langs, cli.languageRefused.Load())
+			}
+		})
+	}
+}

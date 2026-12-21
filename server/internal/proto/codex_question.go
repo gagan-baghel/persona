@@ -35,6 +35,9 @@ type CodexInteractions struct {
 	Interactions   []Interaction       `json:"interactions"`
 	NativeEvidence bool                `json:"native_evidence"`
 	Facts          []CodexQuestionFact `json:"question_facts"`
+	// SkippableQuestions names native calls with a stable rollout timestamp. A manager can remember a skip for
+	// those calls without writing to Codex. Older managers ignore this list and never advertise the action.
+	SkippableQuestions []CodexQuestionID `json:"skippable_questions,omitempty"`
 }
 
 func (ix Interaction) IsNativeCodexQuestion() bool {

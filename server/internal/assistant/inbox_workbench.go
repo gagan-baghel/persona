@@ -43,7 +43,7 @@ func (s *Service) workbenchInbox(ctx context.Context, lang i18n.Lang, projectLim
 	b := &s.inbox
 	b.mu.Lock()
 	for i := range limit {
-		if it := b.items[out[i].ID]; it != nil && !it.VisibilityExcluded && (providerAllowed == nil || providerAllowed[it.Source]) && !inboxVisibilityWithMembersExcludedLocked(b, it, visCfg) {
+		if it := b.items[out[i].ID]; inboxVisibilityAllowedLocked(b, it, visCfg, providerAllowed) {
 			ids = append(ids, it.ID)
 			hints.Capture(it.ID, inboxViewItem(it))
 		}
@@ -67,11 +67,7 @@ func (s *Service) workbenchItem(id string) (InboxItem, bool) {
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	it, ok := b.items[id]
-	if !ok || it.DoneAt != nil && it.DoneAt.Before(time.Now().Add(-inboxKeepDone)) {
-		return InboxItem{}, false
-	}
-	return it.listed(), true
+	return b.snapshotListedLocked(id, time.Now())
 }
 
 // draftWorkbenchReply is the Inbox action exposed through the registered Lark host. Generation, the test hook,

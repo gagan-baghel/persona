@@ -388,6 +388,14 @@ func TestOwnerWaitSurvivesTheLedgerRow(t *testing.T) {
 	}
 }
 
+func TestAskUserRejectsUnknownExplicitTodoID(t *testing.T) {
+	s, _ := newQuietService(t)
+	_, err := s.toolAskUser(t.Context(), "box", "w1", json.RawMessage(`{"todo_id":"nope","decision_scope":"owner","why_owner":"priority","prior_decision":"n","new_context":"p","wait":false,"questions":[{"question":"Q","recommend":"A","options":[{"label":"A"},{"label":"B"}]}]}`))
+	if err == nil || !strings.Contains(err.Error(), "does not name an open task") {
+		t.Fatalf("unknown todo_id must be rejected before the card is sent: %v", err)
+	}
+}
+
 func TestReportedUserWaitFollowUp(t *testing.T) {
 	for _, tc := range []struct {
 		name, report string

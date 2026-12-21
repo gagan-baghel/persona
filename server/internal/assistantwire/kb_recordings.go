@@ -11,4 +11,14 @@ var kbRecordingRoutes = []string{
 	"GET /api/v1/recordings/{id}/artifacts/{n}",
 }
 
-func init() { Routes = append(Routes, kbRecordingRoutes...) }
+// recordingAudioRoutes are all-day audio staging's upload switch and finished-part seal, served by the recording
+// module (day_audio_upload.go, meeting_audio.go there).
+var recordingAudioRoutes = []string{
+	"PUT /api/v1/recordings/day-audio-upload",
+	"POST /api/v1/recordings/{id}/audio/complete",
+}
+
+func init() {
+	Routes = append(Routes, kbRecordingRoutes...)
+	Routes = append(Routes, recordingAudioRoutes...)
+}

@@ -632,11 +632,12 @@ func (h *Hub) fleetClientsChanged() {
 		Elicitation:     h.hasElicitationClient(),
 		ElicitationPush: h.push.pushesElicitation(h.desktopOnline()),
 		AppOnline:       h.hasFullAppOnline(),
+		DesktopActive:   h.desktopOnline() || h.anyLinkDesktopOnline(),
 		Viewing:         h.viewedSessions(),
 	}
 	f.mu.Lock()
 	same := f.clients.Elicitation == c.Elicitation && f.clients.ElicitationPush == c.ElicitationPush &&
-		f.clients.AppOnline == c.AppOnline && slices.Equal(f.clients.Viewing, c.Viewing)
+		f.clients.AppOnline == c.AppOnline && f.clients.DesktopActive == c.DesktopActive && slices.Equal(f.clients.Viewing, c.Viewing)
 	delivered := f.clientsSent
 	f.clients = c
 	f.mu.Unlock()
@@ -696,6 +697,7 @@ func (h *Hub) viewedSessions() []assistantwire.SessionRef {
 
 func (h *Hub) clientsForManager(c assistantwire.Clients, manager string) assistantwire.Clients {
 	out := c
+	out.DesktopActive = h.desktopOnline() || h.linkDesktopOnline(manager)
 	out.Viewing = nil
 	for _, ref := range c.Viewing {
 		if h.sessionOwner(ref.MachineID, ref.SessionID) == manager {
@@ -751,11 +753,12 @@ func (h *Hub) fleetClientsRefresh() {
 
 // markSeen tells the manager the user looked at a session (an app's WebSocket seen); manual when they pressed Mark as
 // read (#7356).
-func (h *Hub) markSeen(machine, session string, manual bool) {
+func (h *Hub) markSeen(machine, session string, manual bool, observedAt time.Time) {
 	_ = h.notifyBus(h.sessionOwner(machine, session), assistantwire.EventSeen, assistantwire.FleetSeen{
-		MachineID: wireids.MachineID(machine),
-		SessionID: wireids.SessionID(session),
-		Manual:    manual,
+		MachineID:  wireids.MachineID(machine),
+		SessionID:  wireids.SessionID(session),
+		Manual:     manual,
+		ObservedAt: observedAt,
 	})
 }
 
@@ -1341,7 +1344,7 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 		o := h.notifyDoneUnder(from, "done", n.DeviceID, n.Subtitle, n.SessionID, n.Title, n.Body,
 			pushWants{Kind: "done", Took: time.Duration(n.TookMS) * time.Millisecond, Long: time.Duration(n.LongMS) * time.Millisecond},
 			"", "", pushPolicy{kind: assistantwire.NotifyDone, level: levelFor(n.Kind, n.Level), relatedKey: n.RelatedKey, notificationID: n.ID, todoID: relatedTodoID(n.RelatedKey, false),
-				done: true, track: n.Track, gateClass: n.GateClass})
+				done: true, track: n.Track, gateClass: n.GateClass, scheduledBriefing: from == assistantwire.AssistantID && n.ScheduledBriefing && h.push.pushGradingOn()})
 		out = &o
 	case assistantwire.NotifyReply:
 		if held := h.notifyReplyFor(from, n.ID, n.DeviceID, n.Subtitle, n.SessionID, n.Title, n.Body, n.RelatedKey); held != "" {

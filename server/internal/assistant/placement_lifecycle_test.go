@@ -146,7 +146,7 @@ func TestPlacementLifecyclePendingInFlight(t *testing.T) {
 
 		var snapMu sync.Mutex
 		var midFlight []storedPlacementEntry
-		e.f.onStart = func(_ *fakeHub, _ map[string]any) {
+		e.f.Hub.(*fakeHub).onStart = func(_ *fakeHub, _ map[string]any) {
 			snapMu.Lock()
 			midFlight = storedPlacements(t, e.store.memStore)
 			snapMu.Unlock()
@@ -213,7 +213,7 @@ func TestPlacementLifecyclePendingInFlight(t *testing.T) {
 
 		var snapMu sync.Mutex
 		var midFlight []storedPlacementEntry
-		e.f.onStart = func(_ *fakeHub, _ map[string]any) {
+		e.f.Hub.(*fakeHub).onStart = func(_ *fakeHub, _ map[string]any) {
 			snapMu.Lock()
 			midFlight = storedPlacementsForTask(t, e.store.memStore, todoID)
 			snapMu.Unlock()
@@ -253,7 +253,7 @@ func TestPlacementLifecycleFailedStart(t *testing.T) {
 	t.Run("agent_start RPC error records failed without choice", func(t *testing.T) {
 		e := newPlacementLifecycleEnv(t)
 		ctx := context.Background()
-		e.f.failStart = errors.New("engine unavailable")
+		e.f.Hub.(*fakeHub).failStart = errors.New("engine unavailable")
 
 		_, err := e.s.runTool(ctx, "hub-1", "conv_pub", "agent_start", json.RawMessage(`{
 			"machine":"linux-idle",
@@ -281,7 +281,7 @@ func TestPlacementLifecycleFailedStart(t *testing.T) {
 	t.Run("agent_start reply start_error records failed without choice", func(t *testing.T) {
 		e := newPlacementLifecycleEnv(t)
 		ctx := context.Background()
-		e.f.startFailed = "launcher exited immediately"
+		e.f.Hub.(*fakeHub).startFailed = "launcher exited immediately"
 
 		_, _ = e.s.runTool(ctx, "hub-1", "conv_pub", "agent_start", json.RawMessage(`{
 			"machine":"linux-idle",
@@ -306,7 +306,7 @@ func TestPlacementLifecycleFailedStart(t *testing.T) {
 	t.Run("assigned auto-placed task failing start records failed", func(t *testing.T) {
 		e := newPlacementLifecycleEnv(t)
 		ctx := context.Background()
-		e.f.failStart = errors.New("start refused")
+		e.f.Hub.(*fakeHub).failStart = errors.New("start refused")
 		_ = e.doReq(http.MethodGet, "/api/v1/assistant/placement/pending", roleExtension, "sched-ext", "")
 
 		res, err := e.s.toolTaskPlan(ctx, "conv_pub", json.RawMessage(`{
@@ -365,7 +365,7 @@ func TestPlacementLifecycleRetryAndReroute(t *testing.T) {
 	t.Run("retry on another machine turns failed placement into confirmed chosen", func(t *testing.T) {
 		e := newPlacementLifecycleEnv(t)
 		ctx := context.Background()
-		e.f.failStart = errors.New("start refused on linux-heavy")
+		e.f.Hub.(*fakeHub).failStart = errors.New("start refused on linux-heavy")
 		_ = e.doReq(http.MethodGet, "/api/v1/assistant/placement/pending", roleExtension, "sched-ext", "")
 
 		res, err := e.s.toolTaskPlan(ctx, "conv_pub", json.RawMessage(`{
@@ -401,7 +401,7 @@ func TestPlacementLifecycleRetryAndReroute(t *testing.T) {
 			return err == nil && pl.Tasks[0].Placement != nil && pl.Tasks[0].Placement.Status == placementStatusFailed
 		})
 
-		e.f.setFailStart(nil)
+		e.f.Hub.(*fakeHub).setFailStart(nil)
 		e.s.models().RecordHealth(ctx, "linux-heavy", "codex", models.HealthResult{
 			Err: "launcher missing in terminal", Source: models.HealthSourceStart, Kind: models.ErrKindNotInTerminal,
 		})

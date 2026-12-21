@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -53,7 +55,7 @@ func spaceCall(t *testing.T, dir string, c assistantwire.SpaceMDCall) assistantw
 
 // space_state_update's write (#13472): only the bytes between the state markers change, the file before it is kept
 // in .space/history/, and an oversized state or one holding a marker is refused.
-func TestSpaceMDPutStateChangesOnlyTheBlock(t *testing.T) {
+func TestAssistantSpaceMDPutStateChangesOnlyTheBlock(t *testing.T) {
 	dir, initial := spaceMDDir(t)
 	got := spaceCall(t, dir, assistantwire.SpaceMDCall{Op: assistantwire.SpaceMDGet})
 	if got.Content != initial || got.Digest != digestOf(initial) || got.State != "" || got.Refused != "" {
@@ -178,7 +180,7 @@ func TestSpaceMDHistoryAndPlace(t *testing.T) {
 		t.Errorf("newest backup: %q", b)
 	}
 
-	if nodeMethods.handlers[assistantwire.DeviceAssistantSpaceMD] == nil {
+	if nodeBindings[assistantwire.DeviceAssistantSpaceMD] == nil {
 		t.Error("assistant.space_md is not in the method table")
 	}
 	if _, err := spaceMDCall(dir, assistantwire.SpaceMDCall{Op: assistantwire.SpaceMDGet, Slug: "qa-other"}); err == nil {

@@ -11,20 +11,31 @@ import persona.core.domain.Pairing
 
 /** Pairing-link validation shared by the phone and headset. */
 object HubPairingLink {
-    fun parse(link: String): PairingRequest {
+    /** Client-side bound on `via` member candidates (mirroring Apple #19754). */
+    const val MAX_VIA_CANDIDATES = 8
+
+    fun parse(link: String): PairingRequest = parse(link, allowLoopbackHttpVia = false)
+
+    internal fun parse(link: String, allowLoopbackHttpVia: Boolean): PairingRequest {
         val uri = runCatching { URI(link.trim()) }.getOrNull()
         if (uri?.scheme !in ProtocolCompatibility.appSchemes || uri?.rawAuthority != "pair") invalid()
         val keys = uri.rawQuery.orEmpty().split('&').map { it.substringBefore('=') }
-        if (keys.filter { it != "alt" && it != "via" }.groupingBy { it }.eachCount().any { it.value > 1 }) invalid()
+        if (keys.filter { it != "alt" && it != "via" && it != "via_fp" }.groupingBy { it }.eachCount().any { it.value > 1 }) invalid()
         val parsed = Pairing.parse(link) ?: invalid()
         if ("tls" in keys && parsed.tls == null) invalid()
-        return validate(PairingRequest(parsed.url, parsed.token, parsed.hub, parsed.fp, parsed.tls, parsed.alt))
+        return validate(
+            PairingRequest(parsed.url, parsed.token, parsed.hub, parsed.fp, parsed.tls, parsed.alt, parsed.via, parsed.viaFp),
+            allowLoopbackHttpVia = allowLoopbackHttpVia,
+        )
     }
 
-    fun validate(request: PairingRequest): PairingRequest {
+    fun validate(request: PairingRequest): PairingRequest = validate(request, allowLoopbackHttpVia = false)
+
+    internal fun validate(request: PairingRequest, allowLoopbackHttpVia: Boolean): PairingRequest {
         if (request.token.isBlank() || request.tls?.let { it !in 1..65535 } == true) invalid()
         if (request.hub?.matches(Regex("[A-Za-z0-9_-]{1,128}")) == false) invalid()
         if (request.fp != null && runCatching { SpkiTrustManager(request.fp) }.isFailure) invalid()
+        if (request.viaFp.isNotEmpty() && request.viaFp.size != request.via.size) invalid()
         val primary = baseUrl(request.url) ?: invalid()
         if (!primary.isHttps && !isLocalHost(primary.host) && (request.fp == null || request.tls == null)) {
             throw PairingException(PairingFailure.TlsRequired)
@@ -40,7 +51,39 @@ object HubPairingLink {
             ) return@mapNotNull null
             url.toString().trimEnd('/').takeUnless { endpointKey(it) == primaryKey }
         }.distinctBy(::endpointKey)
-        return request.copy(alt = alternates)
+        val primaryAndAltKeys = buildSet {
+            add(primaryKey)
+            alternates.forEach { add(endpointKey(it)) }
+        }
+        val viaUrls = mutableListOf<String>()
+        val viaPins = mutableListOf<String>()
+        val seenVia = LinkedHashMap<String, String>()
+        request.via.forEachIndexed { index, raw ->
+            val url = baseUrl(raw) ?: invalid()
+            val host = url.host.removeSuffix(".")
+            val literal = literalAddress(host)
+            val isLoopback = host == "localhost" || literal?.isLoopbackAddress == true
+            if (!url.isHttps && !(allowLoopbackHttpVia && isLoopback)) invalid()
+            val pin = request.viaFp.getOrNull(index)?.trim().orEmpty()
+            if (pin.isNotEmpty() && runCatching { SpkiTrustManager(pin) }.isFailure) invalid()
+            val normalized = url.toString().trimEnd('/')
+            val key = endpointKey(normalized)
+            if (key in primaryAndAltKeys) {
+                if (pin.isNotEmpty() && pin != request.fp) invalid()
+                return@forEachIndexed
+            }
+            val existingPin = seenVia[key]
+            if (existingPin != null) {
+                if (existingPin != pin) invalid()
+                return@forEachIndexed
+            }
+            if (viaUrls.size >= MAX_VIA_CANDIDATES) return@forEachIndexed
+            seenVia[key] = pin
+            viaUrls += normalized
+            viaPins += pin
+        }
+        val normalizedViaFp = if (viaPins.any { it.isNotEmpty() }) viaPins else emptyList()
+        return request.copy(alt = alternates, via = viaUrls, viaFp = normalizedViaFp)
     }
 
     /** Cleartext alternates in app pairing links may name an mDNS host or a private IPv4 literal. */

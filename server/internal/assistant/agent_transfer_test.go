@@ -223,3 +223,86 @@ func TestAgentTransferIsAnAssistantTool(t *testing.T) {
 		}
 	}
 }
+
+func TestUSM05SpaceAdoption(t *testing.T) {
+	s, f := transferEnv(t)
+	f.setSessions("server", proto.Session{MachineID: "server", SessionID: "side-other", Assistant: true, Space: "space-alpha"}, proto.Session{MachineID: "server", SessionID: "side0001", Assistant: true, Space: "space-alpha"}, proto.Session{MachineID: "server", SessionID: "lead-space", Assistant: true, Space: "space-alpha"})
+	spaceSupervised(s, "space-alpha", "lead-space")
+	s.convSpaces.mu.Lock()
+	for _, id := range []string{"side0001", "side-other", "lead-space"} {
+		s.convSpaces.learnLocked(id, "space-alpha")
+	}
+	s.convSpaces.mu.Unlock()
+	task := onBoxTask(t, s, "sidew001", "side0001", false, "Checks pass")
+	args := []byte(`{"machine":"box","session_id":"sidew001"}`)
+	if !s.liveSideSupervisor(t.Context(), "side-other") || s.sideOwnsAgent(t.Context(), "side-other", "box", "sidew001") {
+		t.Fatal("expected a live peer without authority")
+	}
+	if _, err := s.toolAgentSupervise(t.Context(), "side-other", args); err == nil {
+		t.Fatal("peer adopted another conversation's agent")
+	}
+	if _, err := s.toolAgentSupervise(t.Context(), "lead-space", args); err != nil {
+		t.Fatal(err)
+	}
+	if got := todoNow(s, task.ID); supervisorOf(got) != "lead-space" || got.DirectionID != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestUSM06Transfers(t *testing.T) {
+	s, _ := transferEnv(t)
+	ctx := t.Context()
+	spaceSupervised(s, "space-alpha", "side0001")
+	task := onBoxTask(t, s, "work0001", "conv1", false, "Checks pass")
+	from := "conv1"
+	for _, to := range []string{"side0001", "lead0001", "side0001", "conv1"} {
+		if _, err := s.planSupervisor(ctx, from, to); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.toolAgentTransfer(ctx, from, transferArgs("box", "work0001", to)); err != nil {
+			t.Fatal(err)
+		}
+		if got := todoNow(s, task.ID); supervisorOf(got) != to || got.DirectionID == "side0001" {
+			t.Fatal(got)
+		}
+		from = to
+	}
+	for _, to := range []string{"side0001", "lead0001", "side0001", "conv1"} {
+		if _, err := s.reorganizeTodos(ctx, todoReorganizeRequest{IDs: []string{task.ID}, DirectionID: &to, TransferSupervision: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := todoNow(s, task.ID); supervisorOf(got) != to || got.DirectionID == "side0001" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestTransferredTaskRejectsFormerSpaceSupervisor(t *testing.T) {
+	s, _ := transferEnv(t)
+	ctx := t.Context()
+	spaceSupervised(s, "space-alpha", "side0001")
+	task := onBoxTask(t, s, "sidew001", "side0001", false, "Checks pass")
+	for _, to := range []string{"conv1", "lead0001"} {
+		if _, err := s.toolAgentTransfer(ctx, "conv1", transferArgs("box", "sidew001", to)); err != nil {
+			t.Fatal(err)
+		}
+		if s.governsSpaceTask(ctx, "side0001", todoNow(s, task.ID)) {
+			t.Fatal("former supervisor governs transferred task")
+		}
+		if _, err := s.toolAgentSupervise(ctx, "side0001", []byte(`{"machine":"box","session_id":"sidew001"}`)); err == nil {
+			t.Fatal("adoption succeeded")
+		}
+		if _, err := s.handTask(ctx, "side0001", Device{ID: "box"}, boxAgent("sidew001"), sendTask{Title: task.Title}, "continue"); err == nil {
+			t.Fatal("handTask succeeded")
+		}
+		if _, err := s.toolTaskScope(ctx, "server", "side0001", []byte(`{"todo_id":"`+task.ID+`","change":"extend","why":"more work","expect_minutes":45}`)); err == nil {
+			t.Fatal("scope changed")
+		}
+		if _, err := s.toolTodoUpdate(ctx, "server", "side0001", []byte(`{"id":"`+task.ID+`","notes":"overwritten"}`)); err == nil {
+			t.Fatal("notes changed")
+		}
+		if got := todoNow(s, task.ID); supervisorOf(got) != to || got.Notes != task.Notes {
+			t.Fatal(got)
+		}
+	}
+}

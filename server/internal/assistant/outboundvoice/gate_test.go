@@ -529,3 +529,64 @@ func TestOutboundVoiceGateThreeModes(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyModeToWireReportAlwaysStripsObservations(t *testing.T) {
+	obsOnly := &proto.VoiceLintReport{
+		Lang: proto.VoiceLintLangZh,
+		Observations: []proto.VoiceLintObservation{
+			{Code: proto.VoiceLintObservationCodeREDUNDANTURLID, Count: 1},
+			{Code: proto.VoiceLintObservationCodeBARENUMERICID, Count: 2},
+		},
+	}
+	for _, mode := range []proto.OutboundVoiceGateMode{
+		proto.OutboundVoiceGateModeOff,
+		proto.OutboundVoiceGateModeAdvisory,
+		proto.OutboundVoiceGateModeStrict,
+	} {
+		if got := ApplyModeToWireReport(mode, obsOnly); got != nil {
+			t.Fatalf("mode %q: observation-only report leaked to wire: %+v", mode, got)
+		}
+	}
+
+	mixed := &proto.VoiceLintReport{
+		Lang: proto.VoiceLintLangZh,
+		HardBlocks: []proto.VoiceLintHardBlock{
+			{Code: proto.VoiceLintHardBlockCodeUNPROMPTEDCOMMITMENT, Msg: "offer"},
+		},
+		Observations: []proto.VoiceLintObservation{
+			{Code: proto.VoiceLintObservationCodeBARELABELEDENTITYID, Count: 1},
+		},
+	}
+	strictWire := ApplyModeToWireReport(proto.OutboundVoiceGateModeStrict, mixed)
+	if strictWire == nil || len(strictWire.HardBlocks) != 1 || len(strictWire.Observations) != 0 {
+		t.Fatalf("strict wire must keep HardBlocks and strip Observations: %+v", strictWire)
+	}
+	advWire := ApplyModeToWireReport(proto.OutboundVoiceGateModeAdvisory, mixed)
+	if advWire == nil || len(advWire.HardBlocks) != 0 || len(advWire.SoftHints) != 1 || len(advWire.Observations) != 0 {
+		t.Fatalf("advisory wire must downgrade HardBlocks and strip Observations: %+v", advWire)
+	}
+	if offWire := ApplyModeToWireReport(proto.OutboundVoiceGateModeOff, mixed); offWire != nil {
+		t.Fatalf("off wire must be nil: %+v", offWire)
+	}
+
+	// Off-mode approval-card preparation stays nil even when text contains bare entity IDs.
+	// i18n-ignore: Chinese entity presentation test fixture
+	bareIDText := "见 https://ops.example.com/deploy/15528421，单号 15528421，任务 305132802"
+	if w, r, _ := LintMessageSendBrief(proto.OutboundVoiceGateModeOff, bareIDText, "", "", false, "user", nil, nil); w != nil || r != nil {
+		t.Fatalf("off mode LintMessageSendBrief leaked report: wire=%+v raw=%+v", w, r)
+	}
+	if w, r := LintInboxReplyReports(proto.OutboundVoiceGateModeOff, bareIDText, "", ""); w != nil || r != nil {
+		t.Fatalf("off mode LintInboxReplyReports leaked report: wire=%+v raw=%+v", w, r)
+	}
+	ix := proto.Interaction{
+		ID:           "ix_off_obs",
+		Kind:         proto.IxPermission,
+		OutwardWrite: true,
+		Summary:      "Send message",
+		EditableText: bareIDText,
+	}
+	PrepareNodeInteraction(proto.OutboundVoiceGateModeOff, &ix, i18n.En)
+	if ix.LintReport != nil {
+		t.Fatalf("off mode PrepareNodeInteraction leaked LintReport: %+v", ix.LintReport)
+	}
+}

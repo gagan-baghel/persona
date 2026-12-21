@@ -17,19 +17,22 @@ import kotlinx.coroutines.CancellationException
 /**
  * Registers the voice page ([VoiceRoute]) on the paired hub's [extensions]. [identity] is the pairing's (its scope path):
  * the picked voices are kept with it. [onModelConfiguration] opens the model configuration of one purpose, given its
- * id (`extension.<extension id>`, [voicePurposeId]); without it the page offers no way there and only says why the model
- * cannot be used. [audioFocus] is the core's audio broker as the module sees it: the conversation asks it for the audio.
+ * id (`plugin.<extension id>`, [voicePurposeId]) and the extension's manager (null for an unstamped hub); without it
+ * the page offers no way there and only says why the model cannot be used. [audioFocus] is the core's audio broker as
+ * the module sees it: the conversation asks it for the audio.
  */
 fun EntryProviderScope<NavKey>.voiceEntries(
     navigator: Navigator,
     extensions: VoiceExtensions,
     identity: String,
     audioFocus: AudioFocus,
-    onModelConfiguration: ((String) -> Unit)? = null,
+    onModelConfiguration: ((String, String?) -> Unit)? = null,
 ) {
     entry<VoiceRoute> { route ->
-        // A new pairing is a new page: nothing of the old one's conversation carries over.
-        key(extensions, identity) { VoiceScreen(route, navigator, extensions, identity, audioFocus, onModelConfiguration) }
+        // A new pairing, another manager's copy, or another explicit target is a new page: nothing carries over.
+        key(extensions, identity, route.extensionId, route.manager, route.targetMachineId, route.targetSessionId) {
+            VoiceScreen(route, navigator, extensions, identity, audioFocus, onModelConfiguration)
+        }
     }
 }
 
@@ -52,6 +55,49 @@ fun rememberVoiceExtension(extensions: VoiceExtensions?, active: Boolean): HubEx
         } catch (_: Exception) {
             null
         }
+    }
+    return extension
+}
+
+/**
+ * Probes whether this device can place a call from the new-chat composer (docs/assistant/voice.md §6.14):
+ * requires a running voice extension whose `/info` endpoint does not refuse this device (HTTP 403), and when
+ * [requiresProtocol2] is true (a new side conversation rather than the main conversation) requires protocol >= 2.
+ */
+internal suspend fun probeStarterVoiceExtension(
+    extensions: VoiceExtensions,
+    requiresProtocol2: Boolean,
+): HubExtension? {
+    val extension = try {
+        extensions.voiceExtension()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return null
+    } ?: return null
+    val manager = extension.manager?.trim()?.takeIf(String::isNotEmpty)
+    val info = try {
+        extensions.info(extension.id, manager)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Covers HTTP 403 on answer-only devices as well as transient transport failures.
+        return null
+    }
+    if (requiresProtocol2 && (info == null || info.protocol < 2)) return null
+    return extension
+}
+
+@Composable
+internal fun rememberStarterVoiceExtension(
+    extensions: VoiceExtensions?,
+    active: Boolean,
+    requiresProtocol2: Boolean,
+): HubExtension? {
+    var extension by remember(extensions, requiresProtocol2) { mutableStateOf<HubExtension?>(null) }
+    LaunchedEffect(extensions, active, requiresProtocol2) {
+        if (extensions == null || !active) return@LaunchedEffect
+        extension = probeStarterVoiceExtension(extensions, requiresProtocol2)
     }
     return extension
 }

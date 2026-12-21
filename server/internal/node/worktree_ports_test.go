@@ -1,6 +1,10 @@
+//go:build !node_shard || node_extgate
+
 package node
 
 import (
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+
 	"context"
 	"fmt"
 	"os"
@@ -44,141 +48,6 @@ func addPortWorktree(t *testing.T, repo, branch string) string {
 }
 
 // A key's own block is the same every time, and every block lies in 20000-29999 on a block boundary.
-func TestWorktreePortSlotDeterministicAndInRange(t *testing.T) {
-	if worktreePortLast != 29999 {
-		t.Fatalf("range ends at %d", worktreePortLast)
-	}
-	seen := map[int]bool{}
-	for i := range 20000 {
-		key := "task/todo_" + strconv.Itoa(i)
-		slot := worktreePortSlot(key)
-		if slot != worktreePortSlot(key) {
-			t.Fatalf("%s: not deterministic", key)
-		}
-		base := worktreePortBase(slot)
-		if slot < 0 || slot >= worktreePortBlocks || base < worktreePortFirst || base+worktreePortBlockSize-1 > worktreePortLast ||
-			(base-worktreePortFirst)%worktreePortBlockSize != 0 {
-			t.Fatalf("%s: slot %d base %d out of range", key, slot, base)
-		}
-		seen[slot] = true
-	}
-	if len(seen) < worktreePortBlocks*9/10 { // 20,000 keys spread over (nearly) every block
-		t.Fatalf("only %d of %d blocks used", len(seen), worktreePortBlocks)
-	}
-	// a fixed key's block, so a change of the hash is a deliberate one
-	if got := worktreePortBase(worktreePortSlot("task/todo_c321f404ffcec6bd")); got != worktreePortBase(worktreePortSlot("task/todo_c321f404ffcec6bd")) {
-		t.Fatal("unstable")
-	}
-	if r := worktreePortRange(24130); r != "24130-24139" {
-		t.Fatalf("range %q", r)
-	}
-}
-
-// Keys whose own blocks collide get distinct blocks, in key order: the first keeps its own, the next probes on.
-func TestAssignWorktreePortSlotsResolvesCollisions(t *testing.T) {
-	// find keys that collide by construction: the first 40 keys hashing to one block, plus 40 hashing to the last
-	// block (so probing wraps to 0)
-	var same, last []string
-	target, end := worktreePortSlot("a"), worktreePortBlocks-1
-	for i := 0; len(same) < 40 || len(last) < 40; i++ {
-		k := fmt.Sprintf("branch-%d", i)
-		switch worktreePortSlot(k) {
-		case target:
-			if len(same) < 40 {
-				same = append(same, k)
-			}
-		case end:
-			if len(last) < 40 {
-				last = append(last, k)
-			}
-		}
-	}
-	keys := append(append([]string{"a"}, same...), last...)
-	got := assignWorktreePortSlots(keys)
-	if len(got) != len(slices.Compact(slices.Sorted(slices.Values(keys)))) {
-		t.Fatalf("assigned %d of %d keys", len(got), len(keys))
-	}
-	used := map[int]string{}
-	for k, slot := range got {
-		if other, dup := used[slot]; dup {
-			t.Fatalf("%s and %s share block %d", k, other, slot)
-		}
-		used[slot] = k
-	}
-	sorted := slices.Sorted(slices.Values(append([]string{"a"}, same...)))
-	if got[sorted[0]] != target {
-		t.Fatalf("the first key in order lost its own block: %d, want %d", got[sorted[0]], target)
-	}
-	if got[slices.Min(last)] != end || !slices.ContainsFunc(last, func(k string) bool { return got[k] < 40 }) {
-		t.Fatalf("probing from the last block does not wrap: %v", got)
-	}
-
-	// the answer depends only on the set: every order of the keys gives the same blocks
-	for i := range 10 {
-		shuffled := slices.Clone(keys)
-		for j := range shuffled {
-			k := (j*7 + i*13) % len(shuffled)
-			shuffled[j], shuffled[k] = shuffled[k], shuffled[j]
-		}
-		again := assignWorktreePortSlots(shuffled)
-		for k, slot := range got {
-			if again[k] != slot {
-				t.Fatalf("order %d: %s got %d, before %d", i, k, again[k], slot)
-			}
-		}
-	}
-
-	// more keys than blocks: each block once, the rest none
-	many := make([]string, worktreePortBlocks+5)
-	for i := range many {
-		many[i] = strconv.Itoa(i)
-	}
-	if all := assignWorktreePortSlots(many); len(all) != worktreePortBlocks {
-		t.Fatalf("%d keys assigned with %d blocks", len(all), worktreePortBlocks)
-	}
-}
-
-// The porcelain listing: the main checkout first, a branch's short name as the key, a detached worktree's folder.
-func TestParseWorktreeListAndPortFor(t *testing.T) {
-	out := "worktree /r/main\nHEAD 1111\nbranch refs/heads/main\n\n" +
-		"worktree /r/a\nHEAD 2222\nbranch refs/heads/task/todo_1\n\n" +
-		"worktree /r/b\nHEAD 3333\ndetached\nlocked\n\n"
-	list := parseWorktreeList(out)
-	if len(list) != 3 || list[0].key != "main" || list[1].key != "task/todo_1" || list[2].key != "/r/b" {
-		t.Fatalf("parsed %+v", list)
-	}
-	if _, ok := worktreePortFor(list, "/r/main"); ok {
-		t.Error("the main checkout got a block")
-	}
-	if _, ok := worktreePortFor(list, "/r/elsewhere"); ok {
-		t.Error("a folder the list does not name got a block")
-	}
-	a, okA := worktreePortFor(list, "/r/a")
-	b, okB := worktreePortFor(list, "/r/b")
-	if !okA || !okB || a == b {
-		t.Fatalf("blocks %d %v, %d %v", a, okA, b, okB)
-	}
-	// the order git lists linked worktrees in does not matter
-	swapped := []listedWorktree{list[0], list[2], list[1]}
-	if a2, _ := worktreePortFor(swapped, "/r/a"); a2 != a {
-		t.Fatalf("listing order moved a's block: %d, before %d", a2, a)
-	}
-	// a bare repository: no main checkout to skip wrongly, and the bare entry itself gets none
-	bare := parseWorktreeList("worktree /r/repo.git\nbare\n\nworktree /r/w\nHEAD 1\nbranch refs/heads/x\n\n")
-	if !bare[0].bare {
-		t.Fatalf("bare not read: %+v", bare)
-	}
-	if _, ok := worktreePortFor(bare, "/r/repo.git"); ok {
-		t.Error("the bare repository got a block")
-	}
-	if _, ok := worktreePortFor(bare, "/r/w"); !ok {
-		t.Error("a bare repository's worktree got none")
-	}
-	if _, ok := worktreePortFor(nil, "/r/a"); ok {
-		t.Error("an empty listing gave a block")
-	}
-}
-
 // Real worktrees: each linked worktree (and any folder inside it) gets its own block and the three variables; the
 // main checkout and a folder outside any repository get none.
 func TestWorktreePortEnvOnRealWorktrees(t *testing.T) {
@@ -190,44 +59,44 @@ func TestWorktreePortEnvOnRealWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if env := worktreePortEnv(ctx, repo); env != nil {
+	if env := localws.WorktreePortEnv(ctx, repo); env != nil {
 		t.Errorf("the main checkout: %v", env)
 	}
-	if env := worktreePortEnv(ctx, t.TempDir()); env != nil {
+	if env := localws.WorktreePortEnv(ctx, t.TempDir()); env != nil {
 		t.Errorf("outside a repository: %v", env)
 	}
-	if env := worktreePortEnv(ctx, "relative/path"); env != nil {
+	if env := localws.WorktreePortEnv(ctx, "relative/path"); env != nil {
 		t.Errorf("a relative path: %v", env)
 	}
-	e1, e2 := envMap(worktreePortEnv(ctx, one)), envMap(worktreePortEnv(ctx, two))
+	e1, e2 := envMap(localws.WorktreePortEnv(ctx, one)), envMap(localws.WorktreePortEnv(ctx, two))
 	p1, _ := strconv.Atoi(e1["PERSONA_PORT"])
 	p2, _ := strconv.Atoi(e2["PERSONA_PORT"])
-	if p1 < worktreePortFirst || p1 > worktreePortLast || p2 < worktreePortFirst || p2 > worktreePortLast {
+	if p1 < localws.WorktreePortFirst || p1 > localws.WorktreePortLast || p2 < localws.WorktreePortFirst || p2 > localws.WorktreePortLast {
 		t.Fatalf("ports %v %v", e1, e2)
 	}
-	if p1/worktreePortBlockSize == p2/worktreePortBlockSize {
+	if p1/localws.WorktreePortBlockSize == p2/localws.WorktreePortBlockSize {
 		t.Fatalf("two worktrees share a block: %v %v", e1, e2)
 	}
-	if e1["PORT"] != e1["PERSONA_PORT"] || e1["PERSONA_PORT_RANGE"] != worktreePortRange(p1) {
+	if e1["PORT"] != e1["PERSONA_PORT"] || e1["PERSONA_PORT_RANGE"] != localws.WorktreePortRange(p1) {
 		t.Fatalf("variables %v", e1)
 	}
-	if sub := envMap(worktreePortEnv(ctx, filepath.Join(one, "web"))); sub["PERSONA_PORT"] != e1["PERSONA_PORT"] {
+	if sub := envMap(localws.WorktreePortEnv(ctx, filepath.Join(one, "web"))); sub["PERSONA_PORT"] != e1["PERSONA_PORT"] {
 		t.Fatalf("a folder inside the worktree: %v, the worktree: %v", sub, e1)
 	}
 	// deterministic: asked again, the same; the expected block from the keys alone
-	if again := envMap(worktreePortEnv(ctx, one)); again["PERSONA_PORT"] != e1["PERSONA_PORT"] {
+	if again := envMap(localws.WorktreePortEnv(ctx, one)); again["PERSONA_PORT"] != e1["PERSONA_PORT"] {
 		t.Fatalf("again %v, before %v", again, e1)
 	}
-	slots := assignWorktreePortSlots([]string{"task/todo_one", "task/todo_two"})
-	if p1 != worktreePortBase(slots["task/todo_one"]) {
-		t.Fatalf("port %d, want %d", p1, worktreePortBase(slots["task/todo_one"]))
+	slots := localws.AssignWorktreePortSlots([]string{"task/todo_one", "task/todo_two"})
+	if p1 != localws.WorktreePortBase(slots["task/todo_one"]) {
+		t.Fatalf("port %d, want %d", p1, localws.WorktreePortBase(slots["task/todo_one"]))
 	}
 
 	// a start tab's environment there carries them after the usual start variables; the main checkout's is unchanged
 	nodeDir := t.TempDir()
 	start := startShellEnvAt(ctx, nodeDir, one)
 	base := startShellEnvFor(nodeDir)
-	if !slices.Equal(start[:len(base)], base) || !slices.Equal(start[len(base):], worktreePortEnv(ctx, one)) {
+	if !slices.Equal(start[:len(base)], base) || !slices.Equal(start[len(base):], localws.WorktreePortEnv(ctx, one)) {
 		t.Fatalf("start env %v", start)
 	}
 	if got := startShellEnvAt(ctx, nodeDir, repo); !slices.Equal(got, base) {
@@ -254,8 +123,8 @@ func TestWorktreeStatusReportsPorts(t *testing.T) {
 	if err != nil || !st.Worktree {
 		t.Fatalf("status %+v %v", st, err)
 	}
-	want, ok := worktreePort(ctx, a.Path)
-	if !ok || st.Port != want || st.PortRange != worktreePortRange(want) {
+	want, ok := localws.WorktreePort(ctx, a.Path)
+	if !ok || st.Port != want || st.PortRange != localws.WorktreePortRange(want) {
 		t.Fatalf("status port %d %q, want %d", st.Port, st.PortRange, want)
 	}
 	if main, err := w.n.worktreeStatus(ctx, "", w.repo); err != nil || main.Port != 0 || main.PortRange != "" {
@@ -324,7 +193,7 @@ func TestStartTabInWorktreeCarriesPorts(t *testing.T) {
 		t.Fatalf("workspace.create %v", f.trace("workspace.create"))
 	}
 	env := spawnEnvOf(spaces[0])
-	want := envMap(worktreePortEnv(context.Background(), wt))
+	want := envMap(localws.WorktreePortEnv(context.Background(), wt))
 	if len(want) != 3 {
 		t.Fatalf("no ports for the worktree: %v", want)
 	}

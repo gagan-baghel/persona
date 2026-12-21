@@ -16,13 +16,14 @@ export interface BriefRequest {
  *  time it left) or the mark that the work passed its clock. */
 export interface BriefEvent {
   at: string;
-  kind: "scope" | "overdue" | (string & {});
+  kind: "scope" | "overdue" | "completion" | "dispatch" | "estimate" | "estimate_due" | (string & {});
   todo_id?: string;
   by?: string;
   change?: string;
   why?: string;
   done_when?: string[];
   expect_minutes?: number;
+  actual_minutes?: number;
   added?: string[];
   dropped?: string[];
   approval?: BriefRequest;
@@ -73,6 +74,7 @@ export interface TaskBrief {
   /** `done_when` and `expect_minutes` as the scope changes left them. */
   criteria?: string[];
   expect_minutes_now?: number;
+  actual_minutes?: number;
   clock_at?: string;
   due_at?: string;
   /** It ran past its clock and its supervisor was told. */

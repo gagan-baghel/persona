@@ -4,12 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -185,6 +184,7 @@ func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLog
 		return
 	}
 	if approver == nil || approver.Role != roleFull {
+		h.logf("%s", httpauth.BrowserRefusal(r, "approver_revoked"))
 		writeErrCode(w, http.StatusForbidden, "approver_revoked", i18n.Err("hub-browser_login.approver_revoked"))
 		return
 	}
@@ -222,67 +222,6 @@ func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLog
 		resp["replaced"] = f.Replaced
 	}
 	writeJSON(w, resp)
-}
-
-// isBrowserExtensionOrigin reports whether origin is a strict browser extension origin
-// (chrome-extension://<id>, moz-extension://<id>, or safari-web-extension://<id>).
-// Web pages cannot forge these schemes in the browser-controlled Origin header.
-func isBrowserExtensionOrigin(origin string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "chrome-extension", "moz-extension", "safari-web-extension":
-	default:
-		return false
-	}
-	for _, r := range u.Host {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.') {
-			return false
-		}
-	}
-	return true
-}
-
-// browserLoginWriteCheck keeps adminWriteCheck for web origins while allowing verified
-// browser-extension origins on the QR handshake routes (start, poll, confirm) so the
-// Persona browser extension can pair via Browser QR Sign-in (#19490).
-func browserLoginWriteCheck(r *http.Request) (string, error) {
-	return checkBrowserLoginWrite(r, true)
-}
-
-func browserLoginForwardedWriteCheck(r *http.Request) (string, error) {
-	return checkBrowserLoginWrite(r, false)
-}
-
-func checkBrowserLoginWrite(r *http.Request, checkOriginHost bool) (string, error) {
-	p := path.Clean(r.URL.Path)
-	isHandshake := p == "/api/v1/auth/browser-login/start" ||
-		p == "/api/v1/auth/browser-login/poll" ||
-		p == "/api/v1/auth/browser-login/confirm"
-	if isHandshake && isBrowserExtensionOrigin(r.Header.Get("Origin")) {
-		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-		if !strings.HasPrefix(ct, "application/json") {
-			return "csrf", errors.New("writes must be application/json")
-		}
-		return "", nil
-	}
-	if checkOriginHost {
-		return adminWriteCheck(r)
-	}
-	return adminForwardedWriteCheck(r)
-}
-
-func adminForwardedWriteCheck(r *http.Request) (string, error) {
-	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-	if !strings.HasPrefix(ct, "application/json") {
-		return "csrf", errors.New("writes must be application/json")
-	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		return "csrf", errors.New("cross-site request")
-	}
-	return "", nil
 }
 
 func (h *Hub) browserLoginRoutes(mux *http.ServeMux) {
@@ -400,6 +339,7 @@ func (h *Hub) browserLoginHandler() http.Handler {
 	approval := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who := principalOf(r.Context())
 		if !mayTrust(who) || who.ID == "" {
+			h.logf("%s", httpauth.BrowserRefusal(r, "device_required"))
 			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-browser_login.device_required"))
 			return
 		}
@@ -468,12 +408,9 @@ func (h *Hub) browserLoginHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if _, forwarded := forwardedOf(r); forwarded {
-			if code, err := browserLoginForwardedWriteCheck(r); err != nil {
-				writeErrCode(w, http.StatusForbidden, code, err)
-				return
-			}
-		} else if code, err := browserLoginWriteCheck(r); err != nil {
+		_, forwarded := forwardedOf(r)
+		if code, err := httpauth.BrowserLoginWriteCheck(r, forwarded); err != nil {
+			h.logf("%s", httpauth.BrowserRefusal(r, httpauth.BrowserWriteReason(err)))
 			writeErrCode(w, http.StatusForbidden, code, err)
 			return
 		}
@@ -501,9 +438,10 @@ func (h *Hub) registerBrowserLoginRoutes(mux *http.ServeMux, handler http.Handle
 	// the mesh link so browsers and phones sign in to the same owner through entry hubs.
 	forward := h.memberForward(handler)
 	mux.Handle("/api/v1/auth/browser-login/", h.gate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if code, err := browserLoginWriteCheck(r); err != nil {
+		if code, err := httpauth.BrowserLoginWriteCheck(r, false); err != nil {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Referrer-Policy", "no-referrer")
+			h.logf("%s", httpauth.BrowserRefusal(r, httpauth.BrowserWriteReason(err)))
 			writeErrCode(w, http.StatusForbidden, code, err)
 			return
 		}

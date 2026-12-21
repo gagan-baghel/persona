@@ -16,7 +16,7 @@ class OverviewArrangementTest {
     )
 
     @Test fun defaultOrderPlacesBuiltInSectionsFirstThenExtensionCards() {
-        val arranged = arrangeOverview(cards, emptyList(), FakeCard::extension, FakeCard::id)
+        val arranged = arrangeOverview(cards, emptyList(), FakeCard::extension, FakeCard::id, isExtensionSlot = { true })
         assertEquals(
             listOf("section:needs_you", "section:unread", "section:working", "colab-pool/status", "finance/summary"),
             arranged.map { it.key },
@@ -26,6 +26,39 @@ class OverviewArrangementTest {
         assertEquals(4, runs.size)
         assertTrue(runs[3] is OverviewRun.Cards)
         assertTrue(halvesPaired((runs[3] as OverviewRun.Cards).cards))
+    }
+
+    @Test fun newCardsStayHiddenAcrossLegacyEditsAndResetWhileSavedPagesRemainChosen() {
+        val future = FakeCard("example", "optional")
+        val dashboard = FakeCard("-pages", "g_0123456789abcdef")
+        val candidates = cards + future + dashboard + FakeCard("-pages", "future")
+        fun project(prefs: List<OverviewEntry>) =
+            arrangeOverview(candidates, prefs, FakeCard::extension, FakeCard::id, isExtensionSlot = { it != future })
+        val chosen = OverviewEntry.Card(future.extension, future.id, span = OverviewCardSpan.Full)
+        val old = listOf(OverviewEntry.Card("finance", "summary"))
+        for (prefs in listOf(emptyList(), old, keepOverviewSections(old + chosen, emptyList()))) {
+            val items = project(prefs)
+            assertTrue(items.single { it.key == chosen.key }.hidden)
+            assertTrue(items.single { it.key == "-pages/future" }.hidden)
+            assertEquals(prefs.isNotEmpty(), items.single { it.key == "colab-pool/status" }.hidden)
+            assertFalse(items.single { it.key == "-pages/g_0123456789abcdef" }.hidden)
+            assertTrue(items.filterIsInstance<ArrangedOverviewItem.Section>().none { it.hidden })
+        }
+        val hiddenPage = OverviewEntry.Card(dashboard.extension, dashboard.id, hidden = true)
+        assertTrue(project(old + hiddenPage).single { it.key == hiddenPage.key }.hidden)
+        val placed = project(old + chosen).single { it.key == chosen.key } as ArrangedOverviewItem.Card
+        assertFalse(placed.hidden)
+        assertEquals(OverviewCardSpan.Full, placed.span)
+        val edited = project(old)
+        val saved = writtenOverviewPrefs(edited, entriesOf(edited), old)
+        assertTrue(saved.single { it.key == chosen.key }.hidden)
+        assertTrue(saved.none { it is OverviewEntry.Section })
+    }
+
+    @Test fun partialSectionLayoutHidesUnmentionedEntriesAndProtectsNeedsYou() {
+        val prefs = listOf(OverviewEntry.Section("unread"))
+        val items = arrangeOverview(cards, prefs, FakeCard::extension, FakeCard::id)
+        assertEquals(listOf("section:needs_you", "section:unread"), items.filterNot { it.hidden }.map { it.key })
     }
 
     @Test fun alwaysShownSectionCannotBeHiddenAndNewCardsFollowLastPlacedCard() {

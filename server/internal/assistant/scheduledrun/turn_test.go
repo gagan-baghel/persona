@@ -101,6 +101,57 @@ func waitForTurnRebuild(t *testing.T, host *fakeTurnHost, baseline Baseline, reb
 	return ended, ran
 }
 
+func TestWatchExtensionResetsConfirmationPolls(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  proto.Session
+	}{
+		{name: "idle", row: proto.Session{Status: proto.StatusDone, State: proto.StateIdle}},
+		{name: "needs you", row: proto.Session{Status: proto.StatusDone, State: proto.StateNeedsYou, PendingInteractions: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				host := &fakeTurnHost{session: proto.Session{Status: proto.StatusWorking}}
+				ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+				defer cancel()
+				next, stop := context.WithCancel(t.Context())
+				defer stop()
+				watcher := NewTurnWatcher(host, time.Second, false, NewConversationBaseline(), "turn_duration")
+				done := make(chan bool, 1)
+				go func() {
+					ended, _ := watcher.WaitExtending(ctx, "server", "s1", nil, func() context.Context {
+						if next.Err() != nil {
+							return nil
+						}
+						return next
+					})
+					done <- ended
+				}()
+				<-time.After(time.Second)
+				synctest.Wait()
+				host.set(tc.row, false, proto.Item{ID: "answer", Role: "assistant", Kind: proto.KindText, Text: "Done."})
+				<-time.After(2500 * time.Millisecond)
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("watch counted a confirmation from before extension")
+				default:
+				}
+				<-time.After(time.Second)
+				synctest.Wait()
+				select {
+				case ended := <-done:
+					if !ended {
+						t.Fatal("watch did not confirm the end")
+					}
+				default:
+					t.Fatal("watch did not finish after two fresh confirmation polls")
+				}
+			})
+		})
+	}
+}
+
 func TestTransientRetryPendingTruthTable(t *testing.T) {
 	now := time.Now()
 	valid := proto.Session{Status: proto.StatusDone, Assistant: true}

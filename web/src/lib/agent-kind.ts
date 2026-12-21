@@ -2,7 +2,8 @@
 // the pane, a runtime's id, "" for Claude Code) turned into one of the kinds that have a mark (ui/AgentMark.tsx), or
 // left as it is for any other. Nothing here decides what the mark looks like.
 import { t } from "../i18n";
-import type { Session } from "./types";
+import { lookupDriver } from "./driver-store";
+import type { DriverDescriptorWire, Session } from "./types";
 
 const NAMED_AGENTS = ["claude", "codex", "opencode", "pi", "gemini", "cursor", "trae"] as const;
 /** The agents whose own mark is drawn (ui/AgentMark.tsx). */
@@ -43,7 +44,14 @@ const agentKey = (id: string) => id.replace(/[\s._-]/g, "");
 /** The agent a reported `agent` string names: lowercase, aliases folded in, "" (Claude Code reports nothing) is Claude. */
 export function agentId(raw: string | undefined | null): string {
   const id = (raw ?? "").trim().toLowerCase();
-  return ALIASES[agentKey(id)] ?? (id || "claude");
+  const key = agentKey(id);
+  if (Object.hasOwn(ALIASES, key)) return ALIASES[key];
+  if (key) {
+    const desc = lookupDriver(id);
+    const folded = (desc?.family ?? "").trim().toLowerCase() || (desc?.ext_id ?? "").trim().toLowerCase();
+    if (folded) return folded;
+  }
+  return id || "claude";
 }
 
 /** The built-in type and the CLI's public command name share a display name. */
@@ -59,9 +67,14 @@ export function isMarked(id: string): id is MarkedAgent {
   return (MARKED_AGENTS as readonly string[]).includes(id);
 }
 
-/** The agent whose mark is drawn: the reported one, else the one its name says when the app has that mark (a runtime's
- *  provider named "Cursor" or "TRAE CLI", #8142). */
-export function markId(raw: string | undefined | null, label?: string): string {
+/** The agent whose mark is drawn: descriptor built-in icon key first, else the reported one, else the one its name says
+ *  when the app has that mark (a runtime's provider named "Cursor" or "TRAE CLI", #8142). */
+export function markId(raw: string | undefined | null, label?: string, descriptor?: DriverDescriptorWire): string {
+  const desc = descriptor ?? (raw ? lookupDriver(raw) : undefined);
+  if (desc?.icon?.kind === "builtin" && desc.icon.key?.trim()) {
+    const fromIcon = brandedId(agentId(desc.icon.key));
+    if (isMarked(fromIcon)) return fromIcon;
+  }
   const id = brandedId(agentId(raw));
   if (isMarked(id)) return id;
   const product = label?.split("·", 1)[0]?.trim();
@@ -85,8 +98,12 @@ export function providerAgent(agent: string | undefined | null, provider: string
   return provider && agent?.trim().toLowerCase() === ENGINE_AGENT ? provider : (agent ?? "");
 }
 
-/** What the agent is called: the product's name for the ones the app knows, else the runtime's own label, else the string as reported. */
-export function agentName(raw: string | undefined | null, label?: string): string {
+/** What the agent is called: live descriptor display name first, else the product's name for the ones the app knows,
+ *  else the runtime's own label, else the string as reported. */
+export function agentName(raw: string | undefined | null, label?: string, descriptor?: DriverDescriptorWire): string {
+  const desc = descriptor ?? (raw ? lookupDriver(raw) : undefined);
+  const descName = desc?.display_name?.trim();
+  if (descName) return descName;
   if (isTraeCli(raw)) return t("agent-mark.trae_cli");
   const id = agentId(raw);
   if ((NAMED_AGENTS as readonly string[]).includes(id) || id === "omp") return t(`agent-mark.${id}`); // spec/fixtures/agent-names

@@ -162,7 +162,7 @@ export function RecordingPhotos({ rec, photos, highlighted }: { rec: RecordingVi
   return (
     <section aria-labelledby={heading} data-recording-photos>
       <SectionTitle title={<span id={heading}>{t("recording.photos_title")}</span>} count={list.length} />
-      {rec.trimmedAt && <p className="mb-2 px-1 text-[12.5px] leading-relaxed text-ink-3">{t("recording.photos_trimmed")}</p>}
+      {rec.trimmedAt && <p className="mb-2 px-1 text-tree-row leading-relaxed text-ink-3">{t("recording.photos_trimmed")}</p>}
       <Card>
         <ol className="divide-y divide-line">
           {list.map((p) => <PhotoRow key={p.n} photo={p} rec={rec} images={photos.images} highlighted={highlighted === photoAnchor(p.n)} onOpen={() => setOpen(p)} />)}
@@ -191,13 +191,13 @@ function PhotoRow({ photo: p, rec, images, highlighted, onOpen }: { photo: Recor
       </button>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-[13px] font-medium text-ink">{label}</span>
-          <span className="text-[11.5px] text-ink-3 tabular-nums">{clock}</span>
+          <span className="text-meta font-medium text-ink">{label}</span>
+          <span className="text-submeta text-ink-3 tabular-nums">{clock}</span>
           {p.cited && <TonePill tone="accent">{t("recording.photo_cited")}</TonePill>}
         </div>
-        {p.caption && <p className="mt-1 text-[13px] leading-relaxed break-words text-ink select-text">{p.caption}</p>}
+        {p.caption && <p className="mt-1 text-meta leading-relaxed break-words text-ink select-text">{p.caption}</p>}
         {p.note && (
-          <p className="mt-1 flex gap-1.5 text-[12.5px] leading-relaxed text-ink-2">
+          <p className="mt-1 flex gap-1.5 text-tree-row leading-relaxed text-ink-2">
             <Icon name="spark" size={12} className="mt-[3px] shrink-0 text-ink-3" />
             <span className="min-w-0 flex-1 break-words select-text"><span className="sr-only">{t("recording.photo_note")} </span>{p.note}</span>
           </p>
@@ -215,13 +215,13 @@ function Recognized({ text }: { text: string }) {
   return (
     <div className="mt-1">
       <button type="button" aria-expanded={open} aria-controls={body} onClick={() => setOpen((x) => !x)}
-        className="touch-hit flex min-w-0 items-center gap-1.5 rounded-control py-0.5 text-left text-[12px] text-ink-3 hover:text-ink">
+        className="touch-hit flex min-w-0 items-center gap-1.5 rounded-control py-0.5 text-left text-label text-ink-3 hover:text-ink">
         <Icon name="read" size={12} className="shrink-0" />
         <span className="min-w-0 truncate">{t("recording.photo_text")}</span>
         <Icon name="chevron" size={12} stroke={2.2} className={cx("shrink-0 transition-transform duration-200", open && "rotate-180")} />
       </button>
       <Collapse open={open} lazy>
-        <pre id={body} className="mt-1 max-h-60 overflow-auto rounded-control bg-field px-3 py-2 font-sans text-[12px] leading-relaxed break-words whitespace-pre-wrap text-ink-2 select-text">{text}</pre>
+        <pre id={body} className="mt-1 max-h-60 overflow-auto rounded-control bg-field px-3 py-2 font-sans text-label leading-relaxed break-words whitespace-pre-wrap text-ink-2 select-text">{text}</pre>
       </Collapse>
     </div>
   );
@@ -237,7 +237,7 @@ export function PhotoCite({ n, at, rec, photos, onJump }: { n: number; at: numbe
   if (photo && photos) {
     return (
       <button type="button" aria-label={t("recording.minutes_photo_jump", { n, time: clock })} aria-controls={photoAnchor(n)} onClick={() => onJump(photoAnchor(n))}
-        data-minutes-photo={n} className="touch-hit inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control text-[11.5px] text-accent-ink tabular-nums hover:bg-hover">
+        data-minutes-photo={n} className="touch-hit inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control text-submeta text-accent-ink tabular-nums hover:bg-hover">
         <PhotoThumb photo={photo} images={photos.images} className="size-7 rounded-chip" />
         {clock}
       </button>
@@ -245,13 +245,13 @@ export function PhotoCite({ n, at, rec, photos, onJump }: { n: number; at: numbe
   }
   if (photos?.on && photos.list) {
     return (
-      <span data-minutes-photo={n} data-removed className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11.5px] text-ink-3">
+      <span data-minutes-photo={n} data-removed className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-submeta text-ink-3">
         <Icon name="image" size={12} />{t("recording.photo_removed")}
       </span>
     );
   }
   return (
-    <span data-minutes-photo={n} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11.5px] text-ink-3 tabular-nums">
+    <span data-minutes-photo={n} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-submeta text-ink-3 tabular-nums">
       <Icon name="image" size={12} />{clock ? t("recording.minutes_photo", { n, time: clock }) : t("recording.photo_label", { n })}
     </span>
   );

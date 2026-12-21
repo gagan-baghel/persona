@@ -2,36 +2,4 @@
 # module that still imports a stateful core package, as "<module id> <core package>" for any of its files or
 # "<module id> (test) <core package>" for its tests only. A line no import needs fails the test. Never add one to make
 # a new import pass when a contract, a leaf library or a port would do; no wildcards.
-#
-# The GitHub and iMessage connectors' tests run them through the connector framework as the manager does: the
-# registry and the write gate (chatrule_test.go, gate_args_test.go), the connector-protocol conformance suite
-# (conformance_test.go) and the subscription service (inbox_things_test.go). They use the modules' unexported fixtures,
-# so they stay in the modules until those fixtures are stand-ins (internal/modules/<id>/<id>test) a core test can use
-# (#13936).
-github (test) internal/connector
-github (test) internal/connector/conformance
-github (test) internal/subscriptions
-imessage (test) internal/connector
-imessage (test) internal/connector/conformance
-imessage (test) internal/subscriptions
-#
-# The Health module's water import runs its acceptance on the real SQL of the health_intake table too
-# (health_water_import_test.go, TestHealthWaterImportDatabase), which stays in internal/db.
-health (test) internal/db
-#
-# Meeting recording's writers are the module's own behind the storage port (recordingwire.Core, #13407). What it
-# still names of internal/kb is the handle the core hands it (kb.Engine, with RecordingCore, RecordingWriters and the
-# provider hook) and the core's readers and delete it calls on that handle (docs/plans/plan-kb-recording-port.md,
-# "PR 5 has landed", lists them).
-recording internal/kb
-#
-# The knowledge history import's module imports the connectors' older chat history into the knowledge base: it writes
-# and reads the knowledge base (kb.Engine, kb.Selection), the core's memory (#14407; its id was knowledge-ui until
-# #16266). The marks of a day's lines by the sent ledger are the core's (#16266). K2 (#16266) made the owner's
-# consent plan, approve/revoke/widen rules, STOP record and checkpoint projection a declared core slice
-# (internal/kb/historyconsent with its adapter); the module's driver imports that slice and its adapter as it does
-# internal/kb, so the consent rules have one definition and the checkpoint answers without the module.
-knowledge-history internal/kb
-knowledge-history internal/domainkit/instant
-knowledge-history internal/kb/historyconsent
-knowledge-history internal/kb/historyconsent/historyconsentadapt
+computer-use (test) internal/nodeclient

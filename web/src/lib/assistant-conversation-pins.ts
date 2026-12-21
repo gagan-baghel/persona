@@ -3,7 +3,7 @@
 // mutations load with the conversation menus (assistant-conversation-pin-actions.ts).
 import { filterOrdinaryPins, normalizeConversationPins } from "./assistant-snapshot";
 import { availableConversation } from "./conversation-deleted";
-import { isAside } from "./conversation-origins";
+import { isAside } from "./conversation-origin-reads";
 import type { DirectionFiledSession } from "./direction-tree";
 import type { AssistantInfo, ConversationPin, Session } from "./types";
 
@@ -12,18 +12,25 @@ export function parseConversationPins(raw: unknown): ConversationPin[] {
   return normalizeConversationPins(raw) ?? [];
 }
 
-/** Ordered ordinary pinned conversation IDs, excluding main, background supervisor, and active directions. */
+/** Whether the current Hub + Manager supports orthogonal conversation pins and directions (#32533). */
+export function conversationPinsOrthogonal(
+  assistant: Pick<AssistantInfo, "conversation_pins_orthogonal"> | null | undefined,
+): boolean {
+  return assistant?.conversation_pins_orthogonal === true;
+}
+
+/** Ordered pinned conversation IDs (excluding main, background supervisor, and in legacy mode active directions). */
 export function conversationPinIds(
-  assistant: Pick<AssistantInfo, "pinned_conversations" | "main" | "background_supervisor" | "leaders"> | null | undefined,
+  assistant: Pick<AssistantInfo, "pinned_conversations" | "main" | "background_supervisor" | "leaders" | "conversation_pins_orthogonal"> | null | undefined,
 ): string[] {
   if (!assistant?.pinned_conversations?.length) return [];
   const filtered = filterOrdinaryPins(assistant.pinned_conversations, assistant) ?? [];
   return filtered.map((pin) => pin.conversation_id);
 }
 
-/** Whether `sessionId` is currently an ordinary pinned conversation in `assistant`. */
+/** Whether `sessionId` is currently a pinned conversation in `assistant`. */
 export function isConversationPinned(
-  assistant: Pick<AssistantInfo, "pinned_conversations" | "main" | "background_supervisor" | "leaders"> | null | undefined,
+  assistant: Pick<AssistantInfo, "pinned_conversations" | "main" | "background_supervisor" | "leaders" | "conversation_pins_orthogonal"> | null | undefined,
   sessionId: string | undefined,
 ): boolean {
   if (!sessionId) return false;
@@ -31,9 +38,9 @@ export function isConversationPinned(
 }
 
 /**
- * Resolves visible unarchived ordinary pinned conversations in hub order, before Recent filters or caps.
- * Never includes main, background supervisor, active directions, archived, deleted, or aside chats.
- * Scheduled tasks and derived ordinary chats remain eligible when explicitly pinned by the user.
+ * Resolves visible unarchived pinned conversations in hub order, before Recent filters or caps.
+ * Never includes main, background supervisor, archived, deleted, or aside chats; also excludes active directions
+ * in legacy mode (`orthogonal !== true`), while allowing pinned direction lead conversations in orthogonal mode.
  */
 export function resolveSidebarPinnedConversations({
   pins,
@@ -41,15 +48,17 @@ export function resolveSidebarPinnedConversations({
   backgroundSupervisor,
   leaders,
   conversations,
+  orthogonal = false,
 }: {
   pins: readonly ConversationPin[] | undefined;
   main?: string;
   backgroundSupervisor?: string;
   leaders: readonly string[];
   conversations: readonly Session[];
+  orthogonal?: boolean;
 }): Session[] {
   if (!pins?.length) return [];
-  const excluded = new Set<string>(leaders);
+  const excluded = new Set<string>(orthogonal ? [] : leaders);
   if (main) excluded.add(main);
   if (backgroundSupervisor) excluded.add(backgroundSupervisor);
 

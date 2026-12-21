@@ -10,7 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
 // Each machine's file writes share the 60-second primary key. Keep a
@@ -66,7 +66,7 @@ func usageSnapshots(ctx context.Context, tx pgx.Tx, writes []UsageWrite) (map[st
 			input, cache_write, cache_read, output, requests, directions
 			FROM machine_usage WHERE machine_id = $1 AND step = 60 AND ts >= to_timestamp($2)
 			AND ($3::bigint IS NULL OR ts <= to_timestamp($3)) AND agent = ANY($4) FOR UPDATE`,
-			machine, r.from, usageWindowEnd(r.to), append(tokenuse.FileAgents(), "")).Query(func(rows pgx.Rows) error {
+			machine, r.from, usageWindowEnd(r.to), append(usagemeter.FileAgents(), "")).Query(func(rows pgx.Rows) error {
 			entries := usageSnapshot{}
 			for rows.Next() {
 				var k usageIdentity

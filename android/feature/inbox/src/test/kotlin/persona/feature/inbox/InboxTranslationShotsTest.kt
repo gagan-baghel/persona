@@ -90,7 +90,7 @@ class InboxTranslationShotsTest {
                         Row(plainMail)
                         MailTranslationBar("zh-Hans", translating = false, translated = true, showingOriginal = false, error = null, onToggle = {})
                         MailTranslationBar("zh-Hans", translating = true, translated = false, showingOriginal = false, error = null, onToggle = {})
-                        MailTranslationBar("zh-Hans", translating = false, translated = false, showingOriginal = false, error = "hub 暂时翻译不了，显示的是原文", onToggle = {})
+                        MailTranslationBar("zh-Hans", translating = false, translated = false, showingOriginal = false, error = "Persona 服务器暂时翻译不了，显示的是原文", onToggle = {})
                         Text(foreign.parts.filterIsInstance<LarkPart.Text>().single().text, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
                         LarkTranslationLine(foreign, "f2")
                     }

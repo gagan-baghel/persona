@@ -3,13 +3,13 @@
 // Each step is written to the group (lib/compare-runs.ts) as it happens, so the page shows every run from the frame New
 // agent closes in. The task's words and attachments stay in this tab's memory only, for a retry here.
 import { useSyncExternalStore } from "react";
-import { credentialOwner, errorText, getToken } from "./api";
+import { credentialOwner, errorText, getToken, onCredentialChange } from "./api";
 import type { LocalAttachment } from "./attachments";
-import { addGroup, getGroup, runBranches, updateRun, type RunSpec } from "./compare-runs";
+import { addGroup, getGroup, getGroups, runBranches, updateRun, type RunSpec } from "./compare-runs";
 import { uuid } from "./format";
 import { deliverLaunch, launchAgent } from "./new-agent";
 import { whenStarted } from "./new-agent-started";
-import { getState } from "./store";
+import { getState, putLaunch } from "./store";
 import { addAgentWorktree } from "./worktree";
 import { t } from "../i18n";
 
@@ -51,6 +51,16 @@ function changed() {
   listeners.forEach((l) => l());
 }
 
+/** The persisted group list is the bounded LRU. Active work finishes before its held input can be retired. */
+function trimHeld() {
+  const listed = new Set(getGroups().map((group) => group.id));
+  for (const id of held.keys()) if (!listed.has(id) && !active.has(id)) held.delete(id);
+}
+
+function releaseLaunched(id: string) {
+  if (getGroup(id)?.runs.every((run) => run.phase === "launched")) held.delete(id);
+}
+
 /** Starts the runs in the background and returns the group's id at once (its page opens before any request returns). */
 export function startCompare(input: CompareStart): string {
   const id = uuid();
@@ -64,6 +74,7 @@ export function startCompare(input: CompareStart): string {
     attachments: input.attachments.length > 0,
     runs: runBranches(input.branch, input.count).map((branch, i) => ({ n: i + 1, branch, phase: "waiting" })),
   });
+  trimHeld();
   held.set(id, { sessionNameHint, text: input.text, attachments: input.attachments, nameHint: input.nameHint, intoWorkspace: input.intoWorkspace, token: getToken(), owner: credentialOwner() });
   void work(id);
   return id;
@@ -82,6 +93,7 @@ async function work(id: string) {
     }
   } finally {
     active.delete(id);
+    trimHeld();
     changed();
   }
 }
@@ -114,7 +126,13 @@ async function runOne(id: string, n: number) {
   const attachments = h.attachments.map((a) => ({ ...a, url: a.url ? URL.createObjectURL(a.file) : undefined }));
   const launch = launchAgent({ machineId: g.mid, cwd: path, workspaceId, ...g.spec, nameHint: h.sessionNameHint, text: h.text, attachments }, { open: false });
   updateRun(id, n, { phase: "launched", launch, error: undefined });
-  whenStarted(launch, (s) => updateRun(id, n, { sid: s.session_id }));
+  whenStarted(launch, (s) => {
+    updateRun(id, n, { sid: s.session_id });
+    const current = getState().launches[launch];
+    // Compare has no optimistic chat bubble: ready is enough to drop its base64 even without a transcript echo.
+    if (current?.phase === "ready") putLaunch({ ...current, outgoing: undefined });
+  });
+  releaseLaunched(id);
 }
 
 /** A failed run again: a start that failed is delivered again under its own op ids (lib/new-agent.ts), a run whose
@@ -153,3 +171,8 @@ export function resetRunner() {
   active.clear();
   changed();
 }
+
+onCredentialChange(() => {
+  held.clear();
+  changed();
+});

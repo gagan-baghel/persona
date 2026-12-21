@@ -11,13 +11,14 @@ const fixture = vi.hoisted(() => ({
   events: new Map<string, Set<(msg?: Record<string, unknown>) => void>>(),
   api: vi.fn(),
   owner: "first-login",
+  appTooOld: false,
 }));
 vi.mock("./api", () => {
   class ApiError extends Error {
     constructor(readonly status: number, message: string, readonly body: Record<string, unknown> = {}) { super(message); }
     get code() { return typeof this.body.code === "string" ? this.body.code : undefined; }
   }
-  return { api: fixture.api, onCredentialChange: () => () => {}, credentialOwner: () => fixture.owner, ApiError, errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) };
+  return { api: fixture.api, onCredentialChange: () => () => {}, credentialOwner: () => fixture.owner, isAppTooOld: () => fixture.appTooOld, ApiError, errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) };
 });
 vi.mock("./store", async () => {
   const { useSyncExternalStore } = await import("react");
@@ -74,6 +75,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
   fixture.state = { sessions: {}, features: pagingFeatures, loaded: true, seen: {} };
   fixture.owner = "first-login";
+  fixture.appTooOld = false;
   fixture.api.mockReset();
   host = document.createElement("div");
   document.body.append(host);
@@ -312,6 +314,26 @@ describe("complete session snapshots for the sidebar fallback", () => {
     expect(fixture.api).not.toHaveBeenCalled();
     await act(async () => { publish({ sessions: { demo: [row("updated")] } }); });
     expect(host.textContent).toBe("updated");
+  });
+
+  // #35518: the Agents block, the sidebar's counts and its pages read these lists in the same commit; a hub push used to
+  // rebuild the roster once per reader.
+  it("gives readers of the same store values one derived list, and every reader the next one after a push", async () => {
+    fixture.state = { sessions: { demo: [row("first"), row("assistant", { assistant: true })] }, features: [], loaded: true, seen: {} };
+    const lists: Session[][] = [];
+    function Reader() {
+      lists.push(useFullAgentSessions().sessions);
+      return null;
+    }
+    root = createRoot(host);
+    await act(async () => { root!.render(<><Reader /><Reader /></>); });
+    const [one, two] = lists.slice(-2);
+    expect(one!.map((s) => s.session_id)).toEqual(["first"]);
+    expect(two).toBe(one);
+    await act(async () => { publish({ sessions: { demo: [row("first", { title: "renamed" }), row("second")] } }); });
+    const [three, four] = lists.slice(-2);
+    expect(three!.map((s) => s.title)).toEqual(["renamed", "second"]);
+    expect(four).toBe(three);
   });
 
   it("loads complete rows beyond the first page and gates filter seeding on that answer", async () => {

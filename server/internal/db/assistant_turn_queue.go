@@ -69,7 +69,7 @@ func (d *DB) SettleAssistantTurn(ctx context.Context, t AssistantTurn, state str
 	_, err := d.pool.Exec(ctx, `UPDATE assistant_turn_queue
 		SET state = $3, result = $4, updated_at = now() + $5::bigint * interval '1 millisecond',
 		    input = CASE WHEN $3 IN ('done', 'failed') THEN NULL
-		                 WHEN $3 = 'recording' THEN input #- '{handoff,text}' ELSE input END
+		                 WHEN $3 = 'recording' THEN input #- '{handoff,text}' #- '{handoff,images}' ELSE input END
 		WHERE id = $1 AND state = 'running' AND updated_at = $2`,
 		t.ID, t.UpdatedAt, state, result, delay.Milliseconds())
 	return err

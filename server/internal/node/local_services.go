@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // localServices gives a manager session the local protocols. The listeners
@@ -99,14 +101,15 @@ func (o *socketOwner) startLocal(ctx context.Context, config LocalConfig, rh *Ru
 }
 
 type hookSession struct {
-	ctx  context.Context
-	node *Node
+	ctx      context.Context
+	replayed <-chan struct{}
+	handle   func(context.Context, net.Conn, *socketBinding)
 }
 
 type hookDispatch struct {
 	mu           sync.Mutex
 	offline      *standby
-	online       *hookSession
+	online       sessionexec.ConnectionRef[*hookSession]
 	offlineCalls sync.WaitGroup // counted under mu before an online session seals the spool
 	started      chan struct{}  // standalone's first handler is ready
 	refresh      func(context.Context, *Node)
@@ -115,7 +118,7 @@ type hookDispatch struct {
 func (d *hookDispatch) accept(ctx context.Context, c net.Conn, binding *socketBinding) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if session := d.online; session != nil && session.ctx.Err() == nil {
+	if session := d.online.Load(); session != nil && session.ctx.Err() == nil {
 		go session.serve(c, binding)
 	} else if d.offline != nil {
 		d.offlineCalls.Go(func() { d.offline.serve(ctx, c) })
@@ -125,15 +128,15 @@ func (d *hookDispatch) accept(ctx context.Context, c net.Conn, binding *socketBi
 }
 
 func (s *hookSession) serve(c net.Conn, binding *socketBinding) {
-	if s.node.replayed != nil {
+	if s.replayed != nil {
 		select {
-		case <-s.node.replayed:
+		case <-s.replayed:
 		case <-s.ctx.Done():
 			_ = c.Close()
 			return
 		}
 	}
-	s.node.serveHookConn(s.ctx, c, binding)
+	s.handle(s.ctx, c, binding)
 }
 
 // activate seals offline admission and waits for accepted standby calls to
@@ -144,8 +147,7 @@ func (d *hookDispatch) activate(ctx context.Context, n *Node, start func()) func
 	defer d.mu.Unlock()
 	d.offlineCalls.Wait()
 	start()
-	session := &hookSession{ctx: ctx, node: n}
-	d.online = session
+	binding := d.online.Bind(&hookSession{ctx: ctx, replayed: n.replayed, handle: n.serveHookConn})
 	if d.offline == nil {
 		close(d.started)
 	}
@@ -153,8 +155,6 @@ func (d *hookDispatch) activate(ctx context.Context, n *Node, start func()) func
 	return func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.online == session {
-			d.online = nil
-		}
+		binding.Release()
 	}
 }

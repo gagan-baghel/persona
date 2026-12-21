@@ -196,6 +196,14 @@ func TestIMessageNodesCallScope(t *testing.T) {
 			t.Fatalf("%s keep=%q: err = %v, want permission_denied", tc.method, tc.keep, err)
 		}
 	}
+	for _, key := range []string{"source", "machine", "id"} {
+		if _, err := call(imessagewire.MethodChanges, map[string]string{"keep": imessagewire.KeepContacts, key: "other"}); !permissionDenied(err) {
+			t.Errorf("reader supplied %s: %v", key, err)
+		}
+	}
+	if _, err := call("connector.send", map[string]string{"keep": imessagewire.KeepContacts}); !permissionDenied(err) {
+		t.Errorf("send: %v", err)
+	}
 	// An unknown reader method is refused.
 	if _, err := call("connector.nope", map[string]any{}); !permissionDenied(err) {
 		t.Fatalf("connector.nope: err = %v, want permission_denied", err)

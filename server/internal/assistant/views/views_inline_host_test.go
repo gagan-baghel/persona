@@ -253,8 +253,8 @@ func TestInlineViewWorkingPaginatedHistoryVsMidTurnWindow(t *testing.T) {
 	f := newNodeHubL5()
 	h := &recordingInlineHub{nodeHubL5: f}
 	st := newMemInlineViewStore()
-	// The root built its Service on h, whose Broadcast recorded the blocks; here h.viewBlocks reads the events the
-	// views tell f's apps, so the component sits on f.
+	// The root built its Service on a hub whose broadcast (h's) recorded the blocks; here h.viewBlocks reads the events
+	// the views tell f's apps, so the component sits on f.
 	s := newNodeComponentL5(t, f, st)
 
 	const sid = "agy-paged-working"

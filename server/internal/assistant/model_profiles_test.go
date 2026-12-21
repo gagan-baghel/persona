@@ -174,9 +174,6 @@ func (st *profileFailures) store(m *memStore) *memOver {
 	}}
 }
 
-// Embedding only Store deliberately hides PutSettings, like a store without transaction support.
-type nonAtomicProfileStore struct{ Store }
-
 func TestModelProfilesFailuresAreAtomicAndPropagated(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -211,7 +208,8 @@ func TestModelProfilesFailuresAreAtomicAndPropagated(t *testing.T) {
 				case "write":
 					faults.writeError = failed
 				case "non-atomic":
-					s.setStore(func() Store { return nonAtomicProfileStore{Store: failing} })
+					// Only Store's methods: no PutSettings, like a store without transaction support.
+					s.setStore(func() Store { return &storeOver{Store: failing} })
 				default:
 					faults.readKey = failure
 				}

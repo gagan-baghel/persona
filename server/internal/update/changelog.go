@@ -15,18 +15,26 @@ var (
 	changelogPrefix = lazyre.New(`(?i)^([a-z][a-z0-9_-]*)(?:\(([^)]+)\))?!?:\s*`)
 	changelogRepo   = lazyre.New(`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`)
 	prReceiptOnly   = lazyre.New(`^\(head of PR [0-9]+\)$`)
+	baseReceiptOnly = lazyre.New(`^\(upstream base\)$`)
 )
+
+// receiptMarker reports a trailing receipt the deploy script appends for a commit outside the listed history window:
+// "(head of PR N)" or "(upstream base)". Its SHA is a real deployed commit and stays in the commits map for the
+// deploy proof, but it is not a contiguous changelog boundary — commits between it and the oldest listed entry are
+// missing — so it must not participate in boundary resolution or the change list.
+func receiptMarker(subject string) bool {
+	return prReceiptOnly.MatchString(subject) || baseReceiptOnly.MatchString(subject)
+}
 
 func (l *DeploymentHistory) Head() string { return l.head }
 
 // ChangesSince lists the visible changes newest first within each kind. A unique SHA prefix is accepted.
 // When the boundary is unknown, only the last changelogRecentCommits commits are considered.
 func (l *DeploymentHistory) ChangesSince(since string) (resolved string, changes []changelogwire.Change, truncated bool) {
-	history := l.history
-	// The deploy script may append old PR-head receipts after all real log entries.
-	if i := slices.IndexFunc(history, func(c deploymentCommit) bool { return prReceiptOnly.MatchString(c.subject) }); i >= 0 {
-		history = history[:i]
-	}
+	// Drop trailing receipts before building the range view; the markers themselves are not history entries.
+	history := slices.DeleteFunc(slices.Clone(l.history), func(c deploymentCommit) bool {
+		return receiptMarker(c.subject)
+	})
 	end := -1
 	if prefix := commitPrefix(strings.TrimSpace(since)); prefix != "" {
 		for i, c := range history {

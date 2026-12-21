@@ -71,3 +71,29 @@ func TestBatchApprovalDiffKeepsLegacyEntriesAndRedactsSensitiveBatches(t *testin
 		}
 	}
 }
+
+func TestSensitiveCardOmitsStructuredAndExactDetails(t *testing.T) {
+	diff := CompactCardDiff(i18n.En, "Credential", "private-before", "private-after", "")
+	preview := WithCardDiff(NewDetailsPreview(json.RawMessage(`{"value":"private-detail"}`)), diff, "")
+	input := string(CardToolInput(ToolName, "provider.api_key", "Credential", "set", nil, preview, true))
+	if !strings.Contains(input, `"redacted":true`) || strings.Contains(input, "private-") ||
+		strings.Contains(input, "settings_diff") || strings.Contains(input, "details") {
+		t.Fatalf("unexpected sensitive card payload: %s", input)
+	}
+}
+
+func TestDirectionsApprovalDoesNotTreatInsertionAsReordering(t *testing.T) {
+	names := map[string]string{"a": "A", "b": "B", "c": "C"}
+	diff := DirectionApprovalGroup(i18n.En, []string{"a", "b"}, []string{"a", "c", "b"}, names)
+	if len(diff.Fields) != 1 || diff.Fields[0].Label != "Added" || diff.Note != "" {
+		t.Fatalf("unexpected direction changes: %+v", diff)
+	}
+}
+
+func TestDirectionsApprovalHandlesRepeatedLegacyEntries(t *testing.T) {
+	names := map[string]string{"a": "A", "b": "B"}
+	diff := DirectionApprovalGroup(i18n.En, []string{"a", "a", "", "b"}, []string{"a", "b"}, names)
+	if len(diff.Fields) != 0 || !strings.Contains(diff.Note, "stay the same") {
+		t.Fatalf("legacy cleanup must keep the visible directions and order: %+v", diff)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -204,8 +206,10 @@ func newArchiveSwitchRig(t *testing.T, remote, holdReply, oldPeer bool, drop ...
 }
 
 func newArchiveSwitchRigMode(t *testing.T, remote bool, mode string, oldPeer bool, drop ...*archiveDropBegin) *archiveSwitchRig {
-	needsIMessageModule(t)
 	t.Helper()
+	if _, ok := builtinext.LookupProgram(imessagewire.ID); !ok {
+		t.Skip("Messages is not built in")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	node := &archiveSwitchNode{entered: make(chan struct{}), release: make(chan struct{})}
 	store := &archiveSwitchStore{writes: make(chan bool, 32),
@@ -312,7 +316,9 @@ func newArchiveSwitchRigMode(t *testing.T, remote bool, mode string, oldPeer boo
 	})
 	waitArchiveSwitch(t, h.Started(), "manager startup")
 	status := httptest.NewRecorder()
-	h.ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/api/v1/imessage", nil))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/imessage", nil)
+	req.Header.Set(assistantwire.RoleHeader, "full")
+	h.ServeHTTP(status, req)
 	if status.Code != http.StatusOK {
 		t.Fatalf("status: %d %s", status.Code, status.Body.String())
 	}
@@ -320,7 +326,19 @@ func newArchiveSwitchRigMode(t *testing.T, remote bool, mode string, oldPeer boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &archiveSwitchRig{ctx: ctx, node: node, delayed: delayed, h: h, s: s, bus: bh, e: &kb.Engine{Store: st}, store: store}
+	r := &archiveSwitchRig{ctx: ctx, node: node, delayed: delayed, h: h, s: s, bus: bh, e: &kb.Engine{Store: st}, store: store}
+	r.readyArchive(t)
+	return r
+}
+
+// The standard program publishes archive availability asynchronously at startup and after a sharing hold.
+func (r *archiveSwitchRig) readyArchive(t *testing.T) {
+	waitFor(t, "the Messages archive source", func() bool {
+		raw, _, err := r.h.AppCall(r.ctx, assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: assistantwire.ConnectorsArchives})
+		var sources assistantwire.Archives
+		return err == nil && json.Unmarshal(raw, &sources) == nil && slices.ContainsFunc(sources.Archives, func(a assistantwire.ArchiveSource) bool { return a.ID == imessagewire.ID })
+	})
+	r.s.knowledge.SetArchivedAt(imessagewire.ID, time.Time{})
 }
 
 func (r *archiveSwitchRig) startArchive() <-chan struct{} {
@@ -334,6 +352,7 @@ func (r *archiveSwitchRig) setAsync(ctx context.Context, on bool) <-chan *httpte
 	go func() {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/imessage/settings", bytes.NewBufferString(fmt.Sprintf(`{"ai":%t}`, on))).WithContext(ctx)
+		req.Header.Set(assistantwire.RoleHeader, "full")
 		r.h.ServeHTTP(w, req)
 		response <- w
 	}()
@@ -414,7 +433,7 @@ func TestIMessageDisableDuringArchiveRead(t *testing.T) {
 				t.Fatalf("enabled read: chat=%+v cursor=%s error=%v", chat, cursor, err)
 			}
 			if tc.reenable {
-				r.s.knowledge.SetArchivedAt("imessage", time.Time{})
+				r.readyArchive(t)
 				waitArchiveSwitch(t, r.startArchive(), "new generation retry")
 				chat, exists = r.e.Store.Chat(kb.ChatID("imessage", "0123456789ab"))
 				cursor, err = os.ReadFile(filepath.Join(r.e.Store.Dir, "cursors", "imessage.json"))
@@ -618,21 +637,17 @@ func TestIMessageDisableAndForgetDoNotDeadlock(t *testing.T) {
 func TestIMessageArchiveFailureRetriesWithoutAdvancingCursor(t *testing.T) {
 	r := newArchiveSwitchRig(t, false, false, false)
 	checkpoint := filepath.Join(r.e.Store.Dir, "cursors", "imessage.json")
-	if err := os.MkdirAll(checkpoint, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, os.MkdirAll(checkpoint, 0o700))
 	r.node.unblock()
 	waitArchiveSwitch(t, r.startArchive(), "failed archive page")
 	chat, ok := r.e.Store.Chat(kb.ChatID("imessage", "0123456789ab"))
 	if !ok || chat.Messages != 1 {
 		t.Fatalf("expected the committed message before the checkpoint failure: %+v", chat)
 	}
-	if err := os.Remove(checkpoint); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, os.Remove(checkpoint))
 	waitArchiveSetting(t, r.setAsync(r.ctx, false), false)
 	waitArchiveSetting(t, r.setAsync(r.ctx, true), true)
-	r.s.knowledge.SetArchivedAt("imessage", time.Time{})
+	r.readyArchive(t)
 	waitArchiveSwitch(t, r.startArchive(), "checkpoint retry")
 	chat, ok = r.e.Store.Chat(kb.ChatID("imessage", "0123456789ab"))
 	cursor, err := os.ReadFile(checkpoint)
@@ -688,7 +703,7 @@ func TestIMessageFailedIngestJournalStaysReservedUntilRecovered(t *testing.T) {
 	}
 	waitArchiveSetting(t, r.setAsync(r.ctx, false), false)
 	waitArchiveSetting(t, r.setAsync(r.ctx, true), true)
-	r.s.knowledge.SetArchivedAt("imessage", time.Time{})
+	r.readyArchive(t)
 	waitArchiveSwitch(t, r.startArchive(), "recovered page retry")
 	chat, ok = r.e.Store.Chat(chatID)
 	cursor, err := os.ReadFile(checkpoint)
@@ -759,7 +774,7 @@ func TestIMessageMultipleBatchesResumeAtLastCommittedCursor(t *testing.T) {
 	if cursor, err := os.ReadFile(checkpoint); err != nil || string(cursor) != `{"cursor":"5"}` || !firstOK || !otherOK || first.Messages != 1 || other.Messages != 1 {
 		t.Fatalf("retired page changed committed data: cursor=%s err=%v first=%+v other=%+v", cursor, err, first, other)
 	}
-	r.s.knowledge.SetArchivedAt("imessage", time.Time{})
+	r.readyArchive(t)
 	waitArchiveSwitch(t, r.startArchive(), "second page retry")
 	first, firstOK = r.e.Store.Chat(kb.ChatID("imessage", "0123456789ab"))
 	if cursor, err := os.ReadFile(checkpoint); err != nil || string(cursor) != `{"cursor":"9"}` || !firstOK || first.Messages != 2 {
@@ -787,7 +802,7 @@ func TestIMessageCancelledArchiveReadCanRetry(t *testing.T) {
 	waitArchiveSetting(t, r.setAsync(r.ctx, false), false)
 	waitArchiveSetting(t, r.setAsync(r.ctx, true), true)
 	r.node.unblock()
-	r.s.knowledge.SetArchivedAt("imessage", time.Time{})
+	r.readyArchive(t)
 	waitArchiveSwitch(t, r.startArchive(), "cancelled read retry")
 	chat, ok := r.e.Store.Chat(kb.ChatID("imessage", "0123456789ab"))
 	cursor, err := os.ReadFile(filepath.Join(r.e.Store.Dir, "cursors", "imessage.json"))

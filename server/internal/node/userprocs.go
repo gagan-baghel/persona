@@ -14,7 +14,7 @@ import (
 // procSnapshotTTL is how long one walk of the process table serves later callers. The Claude scan
 // (refreshClaudeDirs) and the Codex scan (discoverCodex) each run every 30 s; runCodex starts its scan on the first
 // tick after a newer snapshot appears, so in steady state both use one walk per 30 s.
-const procSnapshotTTL = 10 * time.Second
+const procSnapshotTTL = 25 * time.Second
 
 // procSnapshot is the last walk of this user's processes (Linux and macOS; see userProcesses).
 var procSnapshot struct {

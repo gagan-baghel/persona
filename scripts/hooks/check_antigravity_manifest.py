@@ -216,7 +216,7 @@ def verify_manifest(reader: GitIndexReader | GitCommitReader | WorktreeReader) -
 def detect_root(explicit: str | None) -> Path:
     if explicit:
         return Path(explicit).resolve()
-    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True, timeout=10).strip()
+    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding="utf-8", timeout=10).strip()
     return Path(top).resolve()
 
 

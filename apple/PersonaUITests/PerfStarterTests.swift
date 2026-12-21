@@ -18,7 +18,7 @@ final class PerfStarterTests: PerfTestCase {
 
     @MainActor private func openStarter() {
         launch(["-dev.openChat", "", "-app.tab", "assistant", "-tab", "assistant", "-newAssistant", "YES",
-                "-showDictationSample", Self.words], timeout: 30, settle: 2)
+                "-showDictationSample", Self.words, "-composerBaseline", "YES", "-probes", "NO"], timeout: 30, settle: 2)
         see(any("assistant-welcome"), "the starter", timeout: 30)
         see(field, "the starter composer")
     }
@@ -113,10 +113,10 @@ final class PerfStarterTests: PerfTestCase {
             field.tap()
             sleep(1)
             runs.append(sample("typing", index: index) {
-                field.typeText(Self.typed)
+                app.typeText(Self.typed)
             })
             // The simulator may use its hardware keyboard, so a software-keyboard element is not the entry check.
-            XCTAssertEqual(field.value as? String, Self.typed, "the measured text did not reach the starter field")
+            XCTAssertTrue(field.value as? String == Self.typed, "the measured text did not reach the starter field")
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: Self.typed.count + 2))
             app.terminate()
         }

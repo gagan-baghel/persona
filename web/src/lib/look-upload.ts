@@ -2,9 +2,10 @@
 // square (with the circle the avatar shows), names it, and the hub makes a package of it (POST /looks/uploads), which
 // it then chooses. Uploaded looks can be deleted again (DELETE /looks/uploads/{id}). The crop's geometry, the export's
 // size and encoding and the requests are here; the dialog is views/assistant/LookUpload.tsx.
-import { ApiError, CLIENT_PLATFORM, CLIENT_VERSION, HubUnreachableError, api, enc, errorText, getToken } from "./api";
+import { setClientHeaders } from "./early-contract";
+import { ApiError, HubUnreachableError, api, enc, errorText, getToken } from "./api";
 import { BASE } from "./base";
-import { CLIENT_HEADERS, compatibleEnvelope } from "./compatibility";
+import { compatibleEnvelope } from "./compatibility";
 import type { LookCurrent, LookView } from "./persona";
 import { currentLanguage } from "../i18n";
 
@@ -224,7 +225,7 @@ export const xhrPost: ProgressPost = <T,>(path: string, json: unknown, opts: { o
     xhr.setRequestHeader("Authorization", `Bearer ${getToken()}`);
     // the hub words its refusals in the interface language (docs/protocol/i18n.md "Protocol")
     xhr.setRequestHeader("Accept-Language", currentLanguage());
-    CLIENT_HEADERS.forEach((name) => xhr.setRequestHeader(name, `${CLIENT_PLATFORM}/${CLIENT_VERSION}`));
+    setClientHeaders(xhr);
     xhr.setRequestHeader("Content-Type", "application/json");
     xhr.upload.onprogress = (e) => {
       if (!settled) opts.onProgress?.(e.loaded, e.lengthComputable ? e.total : body.length);

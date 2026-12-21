@@ -40,7 +40,7 @@ func (w *world) window(t *testing.T, maxNew int) modapi.OwnerUtteranceWindowRun 
 	case <-time.After(10 * time.Second):
 		t.Fatal("the window run did not end")
 	}
-	run, ok := w.t.LatestWindow(true)
+	run, ok := w.t.LatestWindow(t.Context(), true)
 	if !ok {
 		t.Fatal("no latest window run")
 	}
@@ -158,7 +158,7 @@ func TestAWindowRunSortsOnlyItsWindowOldestFirst(t *testing.T) {
 	if run.Report.Left != 0 {
 		t.Errorf("left %d, want none of the window", run.Report.Left)
 	}
-	if bare, _ := w.t.LatestWindow(false); bare.Rows != nil {
+	if bare, _ := w.t.LatestWindow(t.Context(), false); bare.Rows != nil {
 		t.Error("the run's rows came without being asked for")
 	}
 }
@@ -250,7 +250,7 @@ func TestAWindowRunHoldsTheTriagesLease(t *testing.T) {
 	if _, err := w.t.Window(t.Context(), modapi.OwnerUtteranceWindow{Since: since, Until: until}); !errors.Is(err, modapi.ErrOwnerUtteranceTriageBusy) {
 		t.Fatalf("Window while another holds the lease = %v, want busy", err)
 	}
-	if _, ok := w.t.LatestWindow(false); ok || len(w.model.calls()) != 0 {
+	if _, ok := w.t.LatestWindow(t.Context(), false); ok || len(w.model.calls()) != 0 {
 		t.Fatal("a refused window run started")
 	}
 	w.st.SetBusy(false)
@@ -274,7 +274,7 @@ func TestAWindowRunHoldsTheTriagesLease(t *testing.T) {
 	}
 	close(release)
 	<-triage.WindowDone(w.t)
-	if run, _ := w.t.LatestWindow(false); run.State != modapi.OwnerUtteranceWindowDone || w.row(old).TriageState != db.UtteranceStateSorted {
+	if run, _ := w.t.LatestWindow(t.Context(), false); run.State != modapi.OwnerUtteranceWindowDone || w.row(old).TriageState != db.UtteranceStateSorted {
 		t.Fatalf("run = %+v", run)
 	}
 	if report, err := w.t.Now(t.Context()); err != nil || report.NotTask != 1 || w.row(recent).TriageState != db.UtteranceStateSorted {
@@ -378,11 +378,36 @@ func TestAWindowRunEndsWithTheLoop(t *testing.T) {
 	}
 	<-answered
 	cancel()
-	<-triage.WindowDone(w.t)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if run, _ := w.t.LatestWindow(false); run.State != modapi.OwnerUtteranceWindowStopped || w.row(id).TriageState != db.UtteranceStatePending {
+	select {
+	case <-triage.WindowDone(w.t):
+	default:
+		t.Fatal("the loop returned before the window stopped")
+	}
+	if run, _ := w.t.LatestWindow(t.Context(), false); run.State != modapi.OwnerUtteranceWindowStopped || w.row(id).TriageState != db.UtteranceStatePending {
 		t.Errorf("run = %+v, line %s; want stopped with the line pending", run, w.row(id).TriageState)
+	}
+}
+
+func TestOwnerWordsWindowForgetsDeletedAndExpiredLines(t *testing.T) {
+	w := newWorld(t, each(notTask))
+	w.run(t)
+	w.putAt(since, "old", "Expired")
+	w.putAt(since.Add(time.Minute), "deleted", "Deleted")
+	kept := w.putAt(since.Add(2*time.Minute), "kept", "Retained")
+	if run := w.window(t, 0); len(run.Rows) != 3 {
+		t.Fatalf("window before cleanup: %+v", run)
+	}
+	if err := w.st.DropOwnerUtterances(t.Context(), "mac-1", "deleted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.st.PruneOwnerUtterances(t.Context(), since.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	run, ok := w.t.LatestWindow(t.Context(), true)
+	if !ok || len(run.Rows) != 1 || string(run.Rows[0].Line) != lineID(kept) {
+		t.Errorf("window after cleanup: %+v", run.Rows)
 	}
 }

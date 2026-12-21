@@ -62,6 +62,9 @@ export interface MapNode {
   /** the topic tree (Labs, kb_topic_tree): how deep a topic sits among topics, or a subtopic inside its topic, when
    *  that is past SUGGESTED_DEPTH; the panel says so, the hub does not refuse it */
   deep?: { levels: number };
+  /** The root of the topic tree map (buildTopicTreeMap): what the node-level features of the trial hang on, so none
+   *  of them reads the Labs switch itself. */
+  tree?: boolean;
 }
 
 export interface PersonaLine {
@@ -372,7 +375,7 @@ export function buildTopicTreeMap(topics: TopicData[]): MapNode {
     n.side = side;
     weight[side] += total.get(tops[i])! + 3;
   });
-  return { id: "t:", title: t("lib-kb-map.topics_root"), kind: "root", tone: "accent", kids: branches, view: "topics", meta: t("lib-kb-map.topics_root_sub_tree") };
+  return { id: "t:", title: t("lib-kb-map.topics_root"), kind: "root", tone: "accent", kids: branches, view: "topics", tree: true, meta: t("lib-kb-map.topics_root_sub_tree") };
 }
 
 /** Beside subtopics (or topics under it), a handful of loose points stay; more go under one closed "Other". */

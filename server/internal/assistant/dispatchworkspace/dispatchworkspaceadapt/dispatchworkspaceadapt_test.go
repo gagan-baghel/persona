@@ -7,13 +7,33 @@ import (
 )
 
 func TestResolveRecord(t *testing.T) {
-	got := dispatchworkspaceadapt.Resolve(dispatchworkspaceadapt.Record{
-		CallerSpace: "example-space",
-		SpaceDir:    "/state/tracks/example-space",
-		Cwd:         `/state/tracks/example-space/trips`,
-	})
-	if got.Failure != "" || got.Mode != "space" || got.Space != "example-space" || got.TargetSubpath != "trips" {
-		t.Fatalf("Resolve = %+v", got)
+	const space, root = "example-space", "/state/tracks/example-space"
+	for _, tc := range []struct {
+		name, caller, cwd, workspace string
+		mode, space, target, failure string
+	}{
+		{"automatic", space, "", "", "space", space, "outputs", ""},
+		{"explicit space", space, "", "space", "space", space, "outputs", ""},
+		{"automatic subdirectory", space, root + "/work", "", "project", "", "", ""},
+		{"none in space", space, "", "none", "", "", "", "dispatchworkspace.none_requires_cwd"},
+		{"none outside space", "", "", "none", "", "", "", "dispatchworkspace.none_requires_cwd"},
+		{"none at root", space, root, "none", "", "", "", "dispatchworkspace.subpath.control"},
+		{"none in subdirectory", space, root + "/work", "none", "project", "", "", ""},
+		{"none in control directory", space, root + "/.space", "none", "", "", "", "dispatchworkspace.subpath.control"},
+		{"none in external project", space, "/repo", "none", "project", "", "", ""},
+		{"scratch", space, "", "scratch", "scratch", "", "", ""},
+		{"scratch with cwd", space, root, "scratch", "", "", "", "dispatchworkspace.scratch_with_cwd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := dispatchworkspaceadapt.Record{CallerSpace: tc.caller, Cwd: tc.cwd, Workspace: tc.workspace}
+			if tc.caller != "" {
+				in.SpaceDir = root
+			}
+			got := dispatchworkspaceadapt.Resolve(in)
+			if got.Mode != tc.mode || got.Space != tc.space || got.TargetSubpath != tc.target || got.Failure != tc.failure {
+				t.Fatalf("Resolve = %+v, want %+v", got, tc)
+			}
+		})
 	}
 }
 

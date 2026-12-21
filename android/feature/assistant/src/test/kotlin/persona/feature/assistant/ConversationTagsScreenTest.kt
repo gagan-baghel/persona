@@ -89,8 +89,8 @@ class ConversationTagsScreenTest {
     private fun menuOf(row: Int) = rule.onAllNodesWithContentDescription("Chat actions")[row].performClick()
     private fun scrollTo(text: String) = rule.onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(text))
     private fun openAllAndLongPress(title: String) {
-        scrollTo("All chats (1)")
-        rule.onNodeWithText("All chats (1)").performClick()
+        scrollTo("All chats")
+        rule.onNodeWithText("All chats").performClick()
         scrollTo(title)
         rule.onAllNodesWithText(title)[0].performTouchInput { longClick() }
     }
@@ -106,7 +106,7 @@ class ConversationTagsScreenTest {
 
         rule.onAllNodesWithTag("conversation-tag-filter").assertCountEquals(0)
         rule.onNodeWithText("Recent").assertExists()
-        rule.onNodeWithText("All chats (1)").assertExists()
+        rule.onNodeWithText("All chats").assertExists()
         rule.onNodeWithText("Plain chat").assertExists()
     }
 
@@ -239,7 +239,7 @@ class ConversationTagsScreenTest {
         val supervised = HistoryHub(chat("main", "Main"), background)
         supervised.assistant.value = supervised.assistant.value.copy(backgroundSupervisor = background.sessionId)
         show(supervised)
-        rule.onNodeWithText("All chats (1)").performClick()
+        rule.onNodeWithText("All chats").performClick()
         menuOf(0)
         rule.onAllNodesWithText("Edit tags…").assertCountEquals(0)
         rule.onNodeWithText("Copy session ID").assertExists()

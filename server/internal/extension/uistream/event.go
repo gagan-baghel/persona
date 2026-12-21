@@ -53,7 +53,7 @@ func (t *Tree) EventAction(event wire.UIStreamEvent) (*wire.Action, error) {
 		view.Sections = []wire.Section{{Items: []wire.Component{{Type: "grid", Tiles: []wire.Tile{tile}}}}}
 	}
 	for _, action := range wire.Actions(&view) {
-		if action.ID != event.Action {
+		if action.ID != event.Action || action.Copy != nil {
 			continue
 		}
 		slot := "press"

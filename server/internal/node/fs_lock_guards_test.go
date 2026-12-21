@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -135,7 +134,7 @@ func TestCodexUsageMeterSkipsBlockedHome(t *testing.T) {
 		n.configureCodex(proto.CodexConfig{Homes: []string{slowHome}})
 		blockCodexGlobsFor(t, n, slowHome, &codexAppDBGlob)
 
-		paths := (codexUsage{tokenuse.Codex, (*Node).meteredCodexHomes}).paths(n, now.Add(-time.Hour))
+		paths := testSource(n, tokenuse.Codex).Paths(now.Add(-time.Hour))
 		if !slices.Contains(paths, healthyRollout) {
 			t.Fatalf("codexUsage.paths missed healthy rollout %q: %v", healthyRollout, paths)
 		}
@@ -143,39 +142,6 @@ func TestCodexUsageMeterSkipsBlockedHome(t *testing.T) {
 			t.Fatalf("codexUsage.paths walked blocked home rollout %q: %v", slowRollout, paths)
 		}
 	})
-}
-
-func TestGitPlaceCacheRecoversFromPanicWithoutLeakingSlot(t *testing.T) {
-	entered := make(chan string, gitPlaceReaders+2)
-	c := newGitPlaceCache(func(cwd string) gitPlace {
-		entered <- cwd
-		if strings.HasPrefix(cwd, "/abort-") {
-			runtime.Goexit()
-		}
-		return gitPlace{branch: "main"}
-	})
-	for i := range gitPlaceReaders {
-		key := fmt.Sprintf("/abort-%d", i)
-		c.lookup(key)
-		select {
-		case <-entered:
-		case <-time.After(time.Second):
-			t.Fatal("reader did not start")
-		}
-		c.mu.Lock()
-		pending := c.entries[key].pending
-		c.mu.Unlock()
-		if pending != nil {
-			select {
-			case <-pending:
-			case <-time.After(200 * time.Millisecond):
-				t.Fatalf("aborted lookup %s leaked pending entry and reader slot", key)
-			}
-		}
-	}
-	if got := awaitGitPlace(t, c, "/healthy"); got.branch != "main" {
-		t.Fatalf("healthy lookup = %+v, want branch main", got)
-	}
 }
 
 func TestUsageWindowCodexHomesSkipsBlockedHomeBeforeRealPath(t *testing.T) {

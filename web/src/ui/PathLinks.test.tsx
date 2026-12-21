@@ -177,6 +177,55 @@ describe("links in messages", () => {
     }
   });
 
+  it("shortens verified citations in prose and tables while keeping ranges and punctuation", async () => {
+    const path = "/checkout/a/src/index.ts";
+    const citation = `${path}:10-20,30-40`;
+    const text = `See \`${citation}\` and (\`src/a.ts:12-14\`).\n\n| Source | Result |\n| --- | --- |\n| \`（${citation}）\`<br>\`readExample\` | \`${citation})\` |`;
+    askPaths("mac", "/repo", textPaths(text));
+    await settle();
+
+    const host = rendered(renderToStaticMarkup(<Markdown text={text} mid="mac" cwd="/repo" />));
+    const links = [...host.querySelectorAll("a.path-link")];
+    expect(links.map((a) => [a.textContent, a.getAttribute("aria-label")])).toEqual([
+      ["index.ts:10-20,30-40", citation],
+      ["a.ts:12-14", "src/a.ts:12-14"],
+      ["index.ts:10-20,30-40", citation],
+      ["index.ts:10-20,30-40", citation],
+    ]);
+    for (const a of links) {
+      expect(a.querySelector("code .path-link-glyph")).not.toBeNull();
+      expect(a.querySelector("code")?.hasAttribute("data-copy-code")).toBe(false);
+    }
+    expect(links[1].nextSibling?.textContent).toBe(").");
+    expect(links[2].previousSibling?.textContent).toBe("（");
+    expect(links[2].nextSibling?.textContent).toBe("）");
+    expect(links[3].nextSibling?.textContent).toBe(")");
+    expect(host.querySelector("td > code[data-copy-code]")?.textContent).toBe("readExample");
+  });
+
+  it("opens authored code links at the first cited line with the verified file glyph", async () => {
+    const path = "/checkout/a/src/index.ts";
+    const text = `[\`${path}:10-20,30-40\`](${path}:10-20,30-40)`;
+    askPaths("mac", "/repo", textPaths(text));
+    await settle();
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      act(() => root.render(<Markdown text={text} mid="mac" cwd="/repo" />));
+      const link = host.querySelector<HTMLAnchorElement>("a.path-link")!;
+      expect(link.textContent).toBe(`${path}:10-20,30-40`);
+      expect(link.querySelector(".path-link-glyph")).not.toBeNull();
+      expect(link.querySelector("code wbr")).not.toBeNull();
+      act(() => link.click());
+      expect(getPanel()).toMatchObject({ kind: "file", path, line: 10 });
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+      closePanel();
+    }
+  });
+
   it("preserves the original Windows path and line on a verified code-span link", async () => {
     const path = String.raw`C:\Work Tree\source\index.ts`;
     const text = "Open `" + path + "#L12-L20`";

@@ -157,9 +157,7 @@ func channelAPIRequest(t *testing.T, s *Service, method, path, role, body string
 	return rec
 }
 
-// newTextAskService is an assistant with a connected text-only plugin channel "examplechat", ixs pending on the hub
-// and already asked in the channel (so a reply answers the latest one). It records the notes sent and the resolutions
-// handed to interactions.resolve.
+// newTextAskService: a connected text-only plugin channel "examplechat" with its ixs already asked; records notes and resolutions.
 func newTextAskService(t *testing.T, ixs ...proto.Interaction) (*Service, *fakeHub, *[]map[string]any, *[]map[string]any) {
 	return newTextAskServiceWithResolve(t, nil, ixs...)
 }
@@ -245,8 +243,7 @@ func sendOnceText(f *fakeHub) string {
 	return text
 }
 
-// channelServiceForKind is a connected plugin channel and an existing main conversation. Replies sent through the
-// ordinary extension sink are recorded in sent.
+// channelServiceForKind is a connected plugin channel and an existing main conversation; sent records the sink's replies.
 func channelServiceForKind(t *testing.T, kind channel.Kind) (*Service, *fakeHub, *[]map[string]any) {
 	t.Helper()
 	return pluginChannelService(t, kind, false)
@@ -337,8 +334,7 @@ func channelUpdateDetail(t *testing.T, rec *httptest.ResponseRecorder) channel.D
 	return out
 }
 
-// queuedRunHub builds a run whose message never reached the conversation: only the previous turn is in the
-// transcript. status is the session status; the run was seen working and has waited past QueuedMost.
+// queuedRunHub: a run whose message never reached the conversation, seen working and past QueuedMost; status is the session status.
 func queuedRunHub(t *testing.T, status string) (*Service, *[]map[string]any, *channel.Run) {
 	t.Helper()
 	s, h, sent, r, _ := endedRunHub(t)
@@ -386,8 +382,7 @@ func waitUntil(t *testing.T, ok func() bool) {
 	t.Fatal("timed out")
 }
 
-// pagedHub answers session.items a page at a time after the seq asked (more_after while more follow) and session.item
-// whole: the transcript a run's answer is read from over the bus.
+// pagedHub answers session.items a page at a time after the seq asked, and session.item whole: the transcript a run's answer is read from.
 type pagedHub struct {
 	Hub
 	items []proto.Item
@@ -441,7 +436,7 @@ func sentOnce(f *fakeHub) []string {
 
 // Hold the first start outside the fake's lock, as a slow node would.
 type threadAdmissionHub struct {
-	Hub
+	Hub       Hub
 	starts    atomic.Int32
 	entered   chan struct{}
 	release   chan struct{}
@@ -450,7 +445,7 @@ type threadAdmissionHub struct {
 	failFirst bool
 }
 
-func (h *threadAdmissionHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *threadAdmissionHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	isStart := p.Method == DeviceAssistantSend
 	if p.Method == assistantwire.DeviceChannelStart {
 		var request assistantwire.ChannelStartRequest
@@ -492,7 +487,7 @@ func admissionChannelService(t *testing.T, threads bool, store Store) (*Service,
 	if store == nil {
 		store = &memStore{}
 	}
-	s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return store }, Logf: testLogf(t)}))
+	s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: h.deviceCall}, Store: func() Store { return store }, Logf: testLogf(t)}))
 	return s, f, h
 }
 
@@ -522,8 +517,7 @@ func testDualThreadMessage() channel.Message {
 	return channel.Message{Thread: testLegacyThreadKey, ChatID: "chat_example", ChatKind: channel.ChatKindTopic, TopicID: "topic_example"}
 }
 
-// threadsChannelService is a connected IM plugin channel that keeps a conversation per thread (capabilities.threads)
-// when threads is true, and an existing main conversation. Replies and notes sent to the channel are recorded in sent.
+// threadsChannelService: an IM plugin channel (a conversation per thread when threads) and a main conversation; sent records replies and notes.
 func threadsChannelService(t *testing.T, threads bool) (*Service, *fakeHub, *[]map[string]any) {
 	t.Helper()
 	return pluginChannelService(t, channel.KindIM, threads)
@@ -725,11 +719,7 @@ func (st *trustMemStore) ForgetExtensionTrust(_ context.Context, ext string) err
 
 func externalSourceHTTPFixture(t *testing.T) (*Service, *repositorystore.Store) {
 	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	store := repositorystore.New(database)
 	now := time.Now()
 	if err := store.CreateTodo(t.Context(), db.TodoRow{ID: "todo_source", Title: "Work", CreatedAt: now, UpdatedAt: now}); err != nil {
@@ -1206,8 +1196,7 @@ func (e *askEnv) notices() []string {
 	return out
 }
 
-// closeDone marks the todo done the way the user does, and waits for what that sets going (its outcome recording).
-// Nothing else finishes a task meanwhile, as a WaitGroup's Add from zero must not race its Wait.
+// closeDone marks the todo done as the user does and waits for its outcome recording; nothing else finishes a task meanwhile.
 func (e *askEnv) closeDone(id string) {
 	e.t.Helper()
 	e.must("PATCH", "/api/v1/todos/"+id, `{"done":true}`)
@@ -1233,8 +1222,7 @@ func (e *askEnv) dmNotices(under string) []string {
 	return out
 }
 
-// dmReply is the owner's message in the private chat, a reply: root is the message the chain started with, parent the one it
-// answers.
+// dmReply is the owner's reply in the private chat: root started the chain, parent is the message it answers.
 func dmReply(id, text, root, parent string) botcard.MessageEvent {
 	var ev botcard.MessageEvent
 	ev.Message.MessageID, ev.Message.ChatType, ev.Message.MessageType = id, "p2p", "text"
@@ -1300,8 +1288,7 @@ func mirrorRetryHub(t *testing.T, fail func(n int) error) *mirrorWorld {
 
 var errLost = errors.New("context deadline exceeded") // sent, the reply lost on the way back
 
-// nudgeRig is a manager with the Lark bot paired, one computer "mac" with the agent "s1", and a clock the tests move.
-// service() makes another manager on the same hub, database and computer: a restart.
+// nudgeRig is a manager with the Lark bot paired, one computer "mac" with agent "s1" and a test clock; service() restarts it on the same hub.
 type nudgeRig struct {
 	t   *testing.T
 	f   *fakeHub
@@ -1360,29 +1347,26 @@ func newNudgeRig(t *testing.T) *nudgeRig {
 	return r
 }
 
-// hookDevs is the computers, running r.onSessions (once) when a session list is read: a moment in a sweep the test can
-// put an answer in.
-type hookDevs struct {
-	*fleetDevs
-	r *nudgeRig
-}
-
-func (h hookDevs) Sessions(id string) ([]proto.Session, bool) {
-	if f := h.r.onSessions; f != nil {
-		h.r.onSessions = nil
-		f()
+// hookDevs is the computers d, running r.onSessions once when a session list is read: a moment in a sweep the test can answer in.
+func hookDevs(d *fleetDevs, r *nudgeRig) *devsOver {
+	o := overDevs(d)
+	o.sessions = func(id string) ([]proto.Session, bool) {
+		if f := r.onSessions; f != nil {
+			r.onSessions = nil
+			f()
+		}
+		return d.Sessions(id)
 	}
-	return h.fleetDevs.Sessions(id)
-}
-
-func (h hookDevs) SessionsWhere(id string, keep func(*proto.Session) bool) ([]proto.Session, bool) {
-	list, ok := h.Sessions(id)
-	return keptWhere(list, keep), ok
+	o.sessionsWhere = func(id string, keep func(*proto.Session) bool) ([]proto.Session, bool) {
+		list, ok := o.sessions(id)
+		return keptWhere(list, keep), ok
+	}
+	return o
 }
 
 // service is a manager on r's hub, database and computer.
 func (r *nudgeRig) service() *Service {
-	s := withSettings(r.t, r.f, New(Options{Hub: r.f, Store: func() Store { return r.st }, Logf: testLogf(r.t), Devices: hookDevs{r.d, r}}))
+	s := withSettings(r.t, r.f, New(Options{Hub: r.f, Store: func() Store { return r.st }, Logf: testLogf(r.t), Devices: hookDevs(r.d, r)}))
 	s.fleet.interactions = map[string]*pending{}
 	s.setLarkNow(func() time.Time { return r.now })
 	return s
@@ -1471,8 +1455,7 @@ func serviceWithLarkOff(t *testing.T) *Service {
 	return s
 }
 
-// feishuPushHub pairs the bot with the pushes switch on; the FeishuPost handler enters entered, blocks on release,
-// then returns fail (nil for success).
+// feishuPushHub pairs the bot with pushes on; FeishuPost enters entered, blocks on release, then returns fail (nil for success).
 func feishuPushHub(t *testing.T, fail error) (s *Service, entered, release chan struct{}) {
 	f := newFakeHub().withMachine()
 	f.ownModels = true // Push delivery needs no model or HTTP fixture.
@@ -1625,8 +1608,7 @@ func newPostEnv(t *testing.T) *postEnv {
 	return e
 }
 
-// bound is a todo bound to a topic of its own (the thread is the todo's; the chat is the test chat), with a message of
-// the topic known to reply to.
+// bound is a todo bound to its own topic in the test chat, with a message of the topic known to reply to.
 func (e *postEnv) bound(title, thread string) string {
 	e.t.Helper()
 	id := e.create(title).ID
@@ -1835,8 +1817,7 @@ func (s *Service) feishuCardWanted(ctx context.Context, ix proto.Interaction) bo
 	return s.larkModule().AskWanted(ctx, ix)
 }
 
-// newLarkBatchDecisionEnv creates an in-memory Service (no Postgres required) with n supervised
-// tasks, each linked to its own active agent, for fast -race testing of Feishu batch decision cards.
+// newLarkBatchDecisionEnv: an in-memory Service with n supervised tasks, each with an active agent, for -race tests of Feishu batch decision cards.
 func newLarkBatchDecisionEnv(t *testing.T, n int) (*Service, *fakeHub, []Todo) {
 	t.Helper()
 	s, f := newQuietServiceOn(t, nil)
@@ -2010,9 +1991,7 @@ func chatCardRef(s *Service, id string) (botCardRef, bool) {
 	return ref, ok
 }
 
-// feishuSay hands ev to the chat as the hub does (feishu.message), action being the owner's action for what it
-// answers ("" none), and returns once the chat has handled it. With st the bot's status is st from then on (the
-// hub's feishu.status); nil keeps the one the fake answers.
+// feishuSay hands ev to the chat as the hub does (feishu.message), action the owner's action ("" none), returning once handled; st replaces the bot's status from then on.
 func feishuSay(t testing.TB, s *Service, f *fakeHub, st *FeishuStatus, ev botcard.MessageEvent, action string) {
 	t.Helper()
 	if st != nil {
@@ -2068,9 +2047,7 @@ func p2pText(mid, text, root, parent string) botcard.MessageEvent {
 	return ev
 }
 
-// seedTopicAnchor makes message id the latest the owner said in the topic (chat, thread), as the hub hands one over:
-// the lines the bot says into the topic reply under it. The topic is bound to no to-do yet, so the chat tells it so (a
-// hint under the message); that hint is taken out of what the fake recorded, and the test sees only its own lines.
+// seedTopicAnchor makes id the owner's latest message in topic (chat, thread), unbound yet; the "no to-do" hint it draws is dropped from the fake's record.
 func seedTopicAnchor(t testing.TB, s *Service, f *fakeHub, chat, thread, id string) {
 	t.Helper()
 	st := withFeatures(f, FeishuFeatures{})

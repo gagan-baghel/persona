@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -53,7 +54,7 @@ func (s *Component) inputPreviews(ctx context.Context, st ports.LogicalConversat
 			continue
 		}
 		var source proto.InputPreviews
-		if err := s.PhysicalCall(ctx, seg.MachineID, proto.MethodSessionInputPreviews, scoped, &source); err != nil {
+		if err := s.PhysicalCall(logicalSegmentContext(ctx, seg, false), seg.MachineID, proto.MethodSessionInputPreviews, scoped, &source); err != nil {
 			return nil, err
 		}
 		if !source.Matches(scoped) {
@@ -63,7 +64,7 @@ func (s *Component) inputPreviews(ctx context.Context, st ports.LogicalConversat
 			return nil, err
 		}
 		for _, pos := range source.Inputs {
-			seq, err := seg.Seq(pos.Seq)
+			seq, err := logread.Seq(seg, pos.Seq)
 			if err != nil {
 				return nil, err
 			}
@@ -93,7 +94,7 @@ func (s *Component) itemsWindow(ctx context.Context, st ports.LogicalConversatio
 		scoped := proto.ItemsWindowRequest{SessionID: proto.NavigationSessionID(seg.SessionID),
 			FromSeq: max(1, p.FromSeq-seg.Offset), ThroughSeq: p.ThroughSeq - seg.Offset}
 		if seg.FrozenEnd != nil {
-			end, err := seg.Seq(*seg.FrozenEnd)
+			end, err := logread.Seq(seg, *seg.FrozenEnd)
 			if err != nil {
 				return nil, err
 			}
@@ -127,7 +128,7 @@ func (s *Component) itemsWindow(ctx context.Context, st ports.LogicalConversatio
 		if err := s.ObserveReadSource(ctx, st, seg, source.History); err != nil {
 			return nil, err
 		}
-		from, to, err := seg.Span(source.FromSeq, source.ToSeq)
+		from, to, err := logread.Span(seg, source.FromSeq, source.ToSeq)
 		if err != nil {
 			return nil, err
 		}
@@ -144,7 +145,7 @@ func (s *Component) itemsWindow(ctx context.Context, st ports.LogicalConversatio
 		out.ToSeq = to
 		out.MoreAfter = out.MoreAfter || (seg.FrozenEnd == nil && source.MoreAfter)
 		for _, it := range source.Items {
-			projected, visible, err := seg.Project(it, c.MachineID, c.SessionID, c.History)
+			projected, visible, err := logread.Project(seg, it, c.MachineID, c.SessionID, c.History)
 			if err != nil {
 				return nil, err
 			}

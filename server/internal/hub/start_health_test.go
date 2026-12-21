@@ -59,7 +59,8 @@ func TestAppStartThatTheTerminalCannotRunCountsForLauncherHealth(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !fail {
-			return map[string]any{"session": proto.Session{SessionID: "new-1", Cwd: "/code"}}, nil
+			// The resolver excludes blocked entries. The engine can still pick work as the actual same-kind replacement.
+			return map[string]any{"session": proto.Session{SessionID: "new-1", Cwd: "/code", Launcher: "work"}, "instead": proto.StartInstead{Launcher: "claude"}}, nil
 		}
 		data, _ := json.Marshal(map[string]string{"delivered": "none", "launcher": "work", "missing": "work", "kind": "not_found",
 			"where": "terminal", "pane_shell": "bash", "launcher_shell": "zsh", "rc_file": "~/.zshrc", "line": "bash: work: command not found"})
@@ -91,34 +92,8 @@ func TestAppStartThatTheTerminalCannotRunCountsForLauncherHealth(t *testing.T) {
 	mu.Lock()
 	fail = false
 	mu.Unlock()
-	if code, out := call(t, mux, "POST", "/api/v1/sessions", h.cfg.Token, `{"machine_id":"box","cwd":"/code","launcher":"work","prompt":"x"}`); code != 200 {
+	if code, out := call(t, mux, "POST", "/api/v1/sessions", h.cfg.Token, `{"machine_id":"box","cwd":"/code","launcher":"claude","prompt":"x"}`); code != 200 {
 		t.Fatalf("start again: %d %v", code, out)
 	}
 	eventually(t, 10*time.Second, "the start that worked clears it", func() bool { r := health(); return r != nil && r["state"] == "ok" })
-}
-
-// A row keeps a coded refusal's start_error whole (the manager's sentence, its remedy last); any other start_error is
-// clipped like the rest of a row's error lines.
-func TestRowKeepsACodedStartErrorWhole(t *testing.T) {
-	long := strings.Repeat("x", 300)
-	if got := runtimeSummary(proto.Session{StartError: long, StartErrorCode: proto.CodeLauncherMissing}).StartError; got != long {
-		t.Errorf("coded: %d runes kept", len([]rune(got)))
-	}
-	if got := runtimeSummary(proto.Session{StartError: long}).StartError; len([]rune(got)) != 180 {
-		t.Errorf("plain: %d runes kept", len([]rune(got)))
-	}
-}
-
-// A row says when a subscription's usage limit resets and whether the agent goes on by itself (#1710).
-func TestRowKeepsTheUsageLimitReset(t *testing.T) {
-	reset := time.Date(2026, 9, 25, 8, 20, 0, 0, time.UTC)
-	row := runtimeSummary(proto.Session{TurnError: "You've hit your session limit", TurnErrorKind: proto.TurnErrorUsageLimit,
-		TurnErrorResetsAt: &reset, TurnErrorResumes: true,
-		Work: &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, ResetsAt: reset}})
-	if row.TurnErrorResetsAt == nil || !row.TurnErrorResetsAt.Equal(reset) || !row.TurnErrorResumes {
-		t.Errorf("turn error: %+v %v", row.TurnErrorResetsAt, row.TurnErrorResumes)
-	}
-	if row.Work == nil || row.Work.ResetsAt.IsZero() || !row.Work.ResetsAt.Equal(reset) {
-		t.Errorf("work: %+v", row.Work)
-	}
 }

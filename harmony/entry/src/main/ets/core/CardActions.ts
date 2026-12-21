@@ -4,11 +4,19 @@
 // wire schema types from `CardActionsWire.ets` (`PendingCard`, `PendingCardAction`, `PendingCardActionKey`, `PendingCardClass`).
 
 export type CardContractClass = 'answer' | 'approve' | 'confirm_send' | 'tell';
-export type CardContractActionKey = 'later' | 'dismiss' | 'ask_in_main' | 'skip' | 'hand_back' | 'write_other';
+export type CardContractActionKey =
+  | 'later'
+  | 'dismiss'
+  | 'ask_in_main'
+  | 'ask_in_direction'
+  | 'skip'
+  | 'hand_back'
+  | 'write_other';
 
 export interface DeclaredCardActionItem {
   readonly key: CardContractActionKey;
   readonly disabled?: boolean;
+  readonly target?: string;
 }
 
 export interface DeclaredPendingCard {
@@ -31,6 +39,8 @@ export interface DecisionCardActions {
   readonly later?: CardActionState;
   readonly dismiss?: CardActionState;
   readonly askInMain?: CardActionState;
+  readonly askInDirection?: CardActionState;
+  readonly askInDirectionTarget?: string;
   readonly writeOther?: CardActionState;
   readonly isBlockedRound: boolean;
 }
@@ -132,6 +142,7 @@ const KNOWN_ACTION_KEYS: readonly string[] = [
   'later',
   'dismiss',
   'ask_in_main',
+  'ask_in_direction',
   'skip',
   'hand_back',
   'write_other'
@@ -203,22 +214,32 @@ export function declaredCardActions(rawCard?: Object | null): DeclaredPendingCar
       if (!entry) return undefined;
       const key = readStr(entry, 'key');
       if (!key || !isKnownActionKey(key)) return undefined;
+      const target = readStr(entry, 'target');
       parsedActions.push({
         key: key as CardContractActionKey,
-        disabled: readBool(entry, 'disabled')
+        disabled: readBool(entry, 'disabled'),
+        target: target || undefined
       });
     }
   }
   return { cardClass, actions: parsedActions };
 }
 
-function findDeclaredAction(actions: readonly DeclaredCardActionItem[], key: CardContractActionKey): CardActionState | undefined {
+function findDeclaredActionItem(
+  actions: readonly DeclaredCardActionItem[],
+  key: CardContractActionKey
+): DeclaredCardActionItem | undefined {
   for (let i = 0; i < actions.length; i++) {
     if (actions[i].key === key) {
-      return { disabled: !!actions[i].disabled };
+      return actions[i];
     }
   }
   return undefined;
+}
+
+function findDeclaredAction(actions: readonly DeclaredCardActionItem[], key: CardContractActionKey): CardActionState | undefined {
+  const item = findDeclaredActionItem(actions, key);
+  return item ? { disabled: !!item.disabled } : undefined;
 }
 
 function enabledAction(): CardActionState {
@@ -312,6 +333,7 @@ export function resolveDecisionCardActions(input: DecisionCardInput): DecisionCa
     const rawLater = findDeclaredAction(declared.actions, 'later');
     const rawDismiss = findDeclaredAction(declared.actions, 'dismiss');
     const rawAskInMain = findDeclaredAction(declared.actions, 'ask_in_main');
+    const rawAskInDir = findDeclaredActionItem(declared.actions, 'ask_in_direction');
     const rawWriteOther = findDeclaredAction(declared.actions, 'write_other');
 
     const later = inTray && rawLater ? enabledAction() : undefined;
@@ -319,12 +341,18 @@ export function resolveDecisionCardActions(input: DecisionCardInput): DecisionCa
       ? { disabled: blockedInfo.blocked ? false : rawDismiss.disabled }
       : undefined;
     const askInMain = hasOptions && !blockedInfo.blocked ? rawAskInMain : undefined;
+    const askInDirTarget = rawAskInDir && rawAskInDir.target ? rawAskInDir.target.trim() : '';
+    const askInDirection = hasOptions && !blockedInfo.blocked && rawAskInDir && askInDirTarget
+      ? { disabled: !!rawAskInDir.disabled }
+      : undefined;
     const writeOther = hasOptions && canApprove && !blockedInfo.blocked ? rawWriteOther : undefined;
 
     return {
       later,
       dismiss,
       askInMain,
+      askInDirection,
+      askInDirectionTarget: askInDirection ? askInDirTarget : undefined,
       writeOther,
       isBlockedRound: blockedInfo.blocked
     };
@@ -931,4 +959,38 @@ export function projectFixtureCase(input: CardFixtureProjectionInput): Projected
   if (resolved.writeOther) list.push(resolved.writeOther.disabled ? { key: 'write_other', disabled: true } : { key: 'write_other' });
 
   return { cardClass, actions: list };
+}
+
+export interface BlockedDecisionControlInput {
+  readonly blocked: boolean;
+  readonly canApprove: boolean;
+  readonly busy: boolean;
+  readonly sending: boolean;
+  readonly hasDismiss: boolean;
+  readonly dismissDisabled: boolean;
+  readonly hasTerminal: boolean;
+}
+
+export interface BlockedDecisionControlState {
+  readonly showInlineDismiss: boolean;
+  readonly canResend: boolean;
+  readonly canDismiss: boolean;
+  readonly showTerminal: boolean;
+}
+
+/**
+ * Resolves inline controls for a blocked decision card in Needs You (#34432).
+ * Resend and Dismiss share mutual exclusion (`busy` / `sending`) and `canApprove`.
+ */
+export function resolveBlockedDecisionControls(input: BlockedDecisionControlInput): BlockedDecisionControlState {
+  if (!input.blocked) {
+    return { showInlineDismiss: false, canResend: false, canDismiss: false, showTerminal: false };
+  }
+  const active = input.canApprove && !input.busy && !input.sending;
+  return {
+    showInlineDismiss: input.hasDismiss,
+    canResend: active,
+    canDismiss: active && input.hasDismiss && !input.dismissDisabled,
+    showTerminal: input.hasTerminal
+  };
 }

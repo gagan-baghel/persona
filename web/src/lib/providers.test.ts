@@ -632,3 +632,15 @@ describe("fillFromCatalog", () => {
     expect(m).toMatchObject({ context_window: "1000000", efforts: [], default_effort: "" });
   });
 });
+
+describe("providerBody engine-launcher protocol", () => {
+  it("saves Codex as OpenAI Responses even if the form still carries the old Messages default", () => {
+    const body = providerBody(ready({ kind: "launcher", agent: "codex", api: "messages" }), null);
+    expect(body).toMatchObject({ kind: "launcher", agent: "codex", api: "responses" });
+  });
+
+  it("keeps omp and Claude on Anthropic Messages", () => {
+    expect(providerBody(ready({ kind: "launcher", agent: "omp", api: "messages" }), null)).toMatchObject({ api: "messages" });
+    expect(providerBody(ready({ kind: "launcher", agent: "claude", api: "messages" }), null)).toMatchObject({ api: "messages" });
+  });
+});

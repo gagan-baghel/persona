@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -300,62 +300,6 @@ func toolListed(tools []proto.Tool, name string) bool {
 	return false
 }
 
-func discoveredTestService(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.devices = []Device{
-		{ID: "box-a", Name: "Workstation A", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
-		{ID: "box-b", Name: "Worker B", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
-	}
-	boxALaunchers := []proto.Launcher{
-		{Name: "claude", Source: "builtin", Agent: "claude"},
-		{Name: "codex", Source: "zshrc", Agent: "codex"},
-		{Name: "cursor", Source: "zshrc", Agent: "cursor", DisplayName: "Cursor"},
-		{Name: "agy", Source: "agy", Agent: "agy", BuiltinCompanion: true, Assistant: true},
-		{Name: "dsh", Source: "dsh", Agent: "dsh"},
-		{Name: "provider-a", Source: "dsh", Agent: "dsh"},
-		{Name: "embedded-rt", Source: "embedded-rt", Agent: "dsh"},
-		{Name: "pi-web", Source: "pi-files", Agent: "pi"},
-		{Name: "pi", Source: "zshrc", Agent: "pi"},
-		{Name: "claude-desktop", Source: proto.SourceClaudeDesktop, Agent: "claude"},
-		{Name: "codex-app", Source: proto.SourceCodexApp, Agent: "codex"},
-		{Name: "work-shell", Source: "zshrc"},
-	}
-	boxBLaunchers := []proto.Launcher{
-		{Name: "claude", Source: "builtin", Agent: "claude"},
-		{Name: "codex", Source: "zshrc", Agent: "codex"},
-		{Name: "pi", Source: "zshrc", Agent: "pi"},
-		{Name: "provider-b", Source: "dsh", Agent: "dsh"},
-	}
-	f.zshrc = map[string][]proto.Launcher{
-		"box-a": boxALaunchers,
-		"box-b": boxBLaunchers,
-	}
-	s := newServiceOn(t, f, &memStore{})
-	s.models().AllowAllDiscovered(false) // exercise production opt-in gate
-	if New(Options{}).models().DiscoveredAllowsAll() {
-		t.Fatal("production Service must enforce discovered opt-in by default")
-	}
-	ctx := context.Background()
-	if err := s.store().PutSetting(ctx, models.LaunchersZshrcKey, f.zshrc); err != nil {
-		t.Fatal(err)
-	}
-	// Add one Persona-managed launcher to verify Core managed entries always stay visible.
-	managed := []models.StoredLauncher{{
-		ManagedLauncher: proto.ManagedLauncher{
-			Name:    "gw-primary",
-			Agent:   "claude",
-			BaseURL: "https://gw.example.com",
-			Model:   "claude-opus-5-5",
-		},
-		Share: models.ShareAll,
-	}}
-	if err := s.store().PutSetting(ctx, models.LaunchersManagedKey, managed); err != nil {
-		t.Fatal(err)
-	}
-	return s, f
-}
-
 // withOptIn is the switched-off list ReadModuleSwitch returns for disabled on a switch that enables nothing.
 func withOptIn(disabled ...string) []string {
 	return append(slices.Clone(disabled), modapi.OptInModules()...)
@@ -436,12 +380,10 @@ func sideReviewFixture(t *testing.T) (*Service, *fakeHub, Todo) {
 	f.known["side1"] = true
 	listSide(f, proto.StatusIdle)
 	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-		"title": "修登录崩溃", "prompt": "iPad 横屏时登录页崩溃，修好并补测试", "machine": "box", "cwd": "/code/app", "readonly": true,
+		"title": "修登录崩溃", "prompt": "iPad 横屏时登录页崩溃，修好并补测试", "machine": "box", "cwd": "/code/app",
 		"why": "这个仓库最近在 box 上", "done_when": []string{"PR 合并到 main"}, "expect_minutes": 30,
 	}}})
-	if _, err := s.toolTaskPlan(context.Background(), "side1", raw); err != nil {
-		t.Fatal(err)
-	}
+	planAndStart(t, s, "side1", raw)
 	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	return s, f, deliverPendingReview(t, s, f, onlyTodo(s), "side1")
 }
@@ -578,11 +520,17 @@ func briefServiceOn(t testing.TB, st Store, said string) (*Service, *fakeHub, ti
 // tool is a model's call of an assistant tool from conv1, as the hub passes it on.
 func tool(t testing.TB, s *Service, name string, args any) (string, bool) {
 	t.Helper()
+	return toolFrom(t, s, "conv1", name, args)
+}
+
+// toolFrom runs tool name as conversation session.
+func toolFrom(t testing.TB, s *Service, session, name string, args any) (string, bool) {
+	t.Helper()
 	raw, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := s.Tool(context.Background(), ToolCall{Name: name, Arguments: raw, MachineID: "server", SessionID: "conv1"})
+	r := s.Tool(context.Background(), ToolCall{Name: name, Arguments: raw, MachineID: "server", SessionID: session})
 	if len(r.Content) == 0 {
 		t.Fatalf("%s: no answer", name)
 	}
@@ -680,18 +628,18 @@ func startEstimateTask(t *testing.T, st Store, over map[string]any) (*Service, *
 }
 
 type taskHandoffTestHub struct {
-	*fakeHub
+	Hub       Hub
 	info      map[string]proto.NodeInfo
 	infoErr   error
 	infoWait  bool
 	infoCalls []string
 }
 
-func (h *taskHandoffTestHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *taskHandoffTestHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == "node.info" {
-		h.mu.Lock()
+		h.Hub.(*fakeHub).mu.Lock()
 		h.infoCalls = append(h.infoCalls, p.Device)
-		h.mu.Unlock()
+		h.Hub.(*fakeHub).mu.Unlock()
 		if h.infoWait {
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -701,7 +649,7 @@ func (h *taskHandoffTestHub) DeviceCall(ctx context.Context, p DeviceCall) (json
 		}
 		return json.Marshal(h.info[p.Device])
 	}
-	return h.fakeHub.DeviceCall(ctx, p)
+	return h.Hub.DeviceCall(ctx, p)
 }
 
 func taskHandoffTestExecutable(t *testing.T, prompt string) string {
@@ -720,8 +668,8 @@ func taskHandoffTestExecutable(t *testing.T, prompt string) string {
 
 // nodeInfoAsked is the machines node.info was asked of, in order.
 func (h *taskHandoffTestHub) nodeInfoAsked() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.Hub.(*fakeHub).mu.Lock()
+	defer h.Hub.(*fakeHub).mu.Unlock()
 	return append([]string(nil), h.infoCalls...)
 }
 
@@ -770,6 +718,7 @@ func stoppedTaskLeader(t *testing.T) (*Service, *fakeHub, Todo) {
 }
 
 var planIDRe = regexp.MustCompile(`plan_[0-9a-f]+`)
+var outsideDataTurn = autonomy.WithExternalDataTurnContext // in such a turn a plan waits for Start, a setting for its card (#32259)
 
 // leaderPlanArgs is a main-conversation task_plan for one writable task leader.
 func leaderPlanArgs(role string) json.RawMessage {
@@ -793,19 +742,34 @@ func workerArgs(extra map[string]any) json.RawMessage {
 	return raw
 }
 
+func assertTaskPlanAudited(t testing.TB, s *Service, planID string) {
+	t.Helper()
+	list, err := s.autonomyEngine().List(t.Context(), s.store(), autonomy.NewListFilter(20))
+	if err != nil || !slices.ContainsFunc(list.Entries, func(e assistantwire.AutonomousAuditEntry) bool {
+		return e.ActionKind == assistantwire.AutonomousActionTaskPlan && e.Target == planID
+	}) {
+		t.Fatalf("missing task_plan audit entry for %s: %+v (err=%v)", planID, list.Entries, err)
+	}
+}
+
+func startOrAssertAuditedPlan(t testing.TB, s *Service, res string) {
+	t.Helper()
+	if id := planIDRe.FindString(res); strings.Contains(res, "without asking") {
+		assertTaskPlanAudited(t, s, id)
+	} else if _, err := s.startPlan(context.Background(), id, nil, false); err != nil {
+		t.Fatalf("%s: %v", res, err)
+	}
+}
+
 // startTaskLeader makes a task leader of the main conversation's task (its agent s1 on box, listed and idle) and waits for
 // the link.
 func startTaskLeader(t *testing.T, s *Service, f *fakeHub) Todo {
 	t.Helper()
-	ctx := context.Background()
-	res, err := s.toolTaskPlan(ctx, "conv1", leaderPlanArgs("leader"))
+	res, err := s.toolTaskPlan(context.Background(), "conv1", leaderPlanArgs("leader"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A writable task waits for the user's Start on its card.
-	if _, err := s.startPlan(ctx, planIDRe.FindString(res), nil, false); err != nil {
-		t.Fatalf("%s: %v", res, err)
-	}
+	startOrAssertAuditedPlan(t, s, res)
 	waitFor(t, "the leader's link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "leader",
 		Status: proto.StatusIdle, UpdatedAt: time.Now()})
@@ -942,6 +906,7 @@ func repositoryDuplicateService(t *testing.T, links ...string) (*Service, *fakeH
 	t.Helper()
 	database := taskRecoveryDatabase(t) // a copy of the migrated template: these tests are about the plan, not the schema
 	s, f := newQuietServiceOn(t, database)
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	s.briefsOptional = false
 	todo, err := s.createTodo(t.Context(), "Repair the parser", "Existing work", "conv1", "")
 	if err != nil {
@@ -1123,7 +1088,7 @@ func restartTask(extra map[string]any) json.RawMessage {
 // planRestartTask plans task in conv1 and answers its plan's id.
 func planRestartTask(t *testing.T, s *Service, extra map[string]any) string {
 	t.Helper()
-	res, err := s.toolTaskPlan(context.Background(), "conv1", restartTask(extra))
+	res, err := s.toolTaskPlan(outsideDataTurn(context.Background()), "conv1", restartTask(extra))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1134,10 +1099,8 @@ func planRestartTask(t *testing.T, s *Service, extra map[string]any) string {
 // until its start is over, and answers the to-do and what its session.start carried.
 func startRestartPlan(t *testing.T, s *Service, f *fakeHub, id string, failure error) (string, map[string]any) {
 	t.Helper()
-	f.mu.Lock()
-	f.failStart = failure
-	before := len(f.starts)
-	f.mu.Unlock()
+	f.setFailStart(failure)
+	before := len(startsOf(f))
 	if _, err := s.startPlan(context.Background(), id, nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -1385,12 +1348,6 @@ func repoMachine(f *fakeHub, offline *bool) {
 
 var planIDPattern = regexp.MustCompile(`plan_[0-9a-f]+`)
 
-func fakeStarts(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.starts)
-}
-
 func trustFixture(t *testing.T) (*Service, *fakeHub) {
 	t.Helper()
 	f := newFakeHub().withMachine()
@@ -1581,7 +1538,7 @@ func pureCoreJSON[T any](t *testing.T, data []byte) T {
 
 func workspaceQueueService(t *testing.T, database *db.DB) (*Service, *fakeHub) {
 	t.Helper()
-	f := newFakeHub()
+	f := newFakeHub().withMachine()
 	f.devices = []Device{
 		{ID: "server", Name: "Server", Home: "/home/me", Online: true, Reachable: true},
 		{ID: "box", Name: "Box", Home: "/home/me", Online: true, Reachable: true},
@@ -1611,12 +1568,16 @@ func workspaceQueueService(t *testing.T, database *db.DB) (*Service, *fakeHub) {
 		s = newStorelessService(t, f)
 	}
 	s.briefsOptional = true
-	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+	setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "conv1", "server" })
+	seedVerifiedOwnerTurn(t, s, f, "server", "conv1", "Proceed")
 	return s, f
 }
 
 func planWorkspaceQueueTask(t *testing.T, s *Service, chat string, task map[string]any) (string, *TaskPlan) {
 	t.Helper()
+	if f, ok := s.hub.(*fakeHub); ok && chat != "" {
+		seedVerifiedOwnerTurn(t, s, f, s.mainMachine(context.Background()), chat, fmt.Sprint(task["title"]))
+	}
 	if _, ok := task["role"]; !ok {
 		task["role"] = "worker"
 	}
@@ -2499,11 +2460,7 @@ func readonlyEngineLaunchers() []proto.Launcher {
 
 func taskRecoveryDatabase(t *testing.T) *db.DB {
 	t.Helper()
-	database, err := db.Open(context.Background(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	return database
 }
 
@@ -2647,6 +2604,7 @@ type ctxAwareLinkStore struct {
 	rows        []db.TodoRow
 	linked      int
 	failSession string
+	decisions   []db.TodoDecisionRow // what ListTodoDecisions answers
 }
 
 func newCtxAwareLinkStore() *ctxAwareLinkStore {
@@ -2678,7 +2636,7 @@ func (st *ctxAwareLinkStore) ListTodoSources(context.Context) (map[string]db.Tod
 }
 
 func (st *ctxAwareLinkStore) ListTodoDecisions(context.Context, string, bool) ([]db.TodoDecisionRow, error) {
-	return nil, nil
+	return append([]db.TodoDecisionRow(nil), st.decisions...), nil
 }
 
 func (st *ctxAwareLinkStore) CreateTodo(_ context.Context, t db.TodoRow) error {
@@ -2734,7 +2692,7 @@ func shortTaskStartReconcile(t *testing.T) {
 // successorGateHub holds session.start at a gate, outside the fake's own lock, the way a node that is still building
 // the session holds its answer; fail answers that many of the held starts with an error once the gate opens.
 type successorGateHub struct {
-	*fakeHub
+	Hub
 	arrived  chan struct{}
 	gate     chan struct{}
 	mu       sync.Mutex
@@ -2759,7 +2717,7 @@ func (h *successorGateHub) DeviceCall(ctx context.Context, p DeviceCall) (json.R
 			return nil, errors.New("the node could not start the agent")
 		}
 	}
-	return h.fakeHub.DeviceCall(ctx, p)
+	return h.Hub.DeviceCall(ctx, p)
 }
 
 // stoppedTaskOnGate is newQuietService with h as the service's hub from the start, and a task whose only agent has
@@ -2778,7 +2736,7 @@ func stoppedTaskOnGate(t *testing.T) (*Service, *successorGateHub, Todo) {
 	// No fake model server: its listener would never count as durably blocked in the test's bubble, and nothing here
 	// asks a model.
 	f.ownModels = true
-	h := &successorGateHub{fakeHub: f, arrived: make(chan struct{}, 4), gate: make(chan struct{})}
+	h := &successorGateHub{Hub: f, arrived: make(chan struct{}, 4), gate: make(chan struct{})}
 	s := withSettings(t, f, New(Options{Hub: h, Logf: testLogf(t)}))
 	t.Cleanup(s.stopQuietTimers)
 	shortSupervise(t, s)
@@ -2849,6 +2807,39 @@ func (s *Service) toolTaskPlan(ctx context.Context, sessionID string, args json.
 		}
 	}
 	return s.toolTaskPlanFrom(ctx, s.mainMachine(ctx), sessionID, args)
+}
+
+func seedInteractiveTurn(t testing.TB, s *Service, f *fakeHub, machine, session, words string) string {
+	t.Helper()
+	machine = firstNonEmpty(machine, "server")
+	msgID := "cm_" + randomHex(6)
+	f.mu.Lock()
+	f.hello.Assistant.MachineID = firstNonEmpty(f.hello.Assistant.MachineID, machine)
+	if !slices.Contains(f.hello.Assistant.Machines, machine) {
+		f.hello.Assistant.Machines = append(f.hello.Assistant.Machines, machine)
+	}
+	if _, ok := f.sessions[machine]; !ok {
+		f.sessions[machine] = nil
+	}
+	if f.sentItems == nil {
+		f.sentItems = map[string][]proto.Item{}
+	}
+	f.sentItems[session] = []proto.Item{{ClientMsgID: msgID, Role: "user", Kind: proto.KindText, Text: words}}
+	f.mu.Unlock()
+	if s.store() != nil {
+		setSettings(t, s, func(v *Settings) { v.MachineID = machine })
+	}
+	return msgID
+}
+
+func seedVerifiedOwnerTurn(t testing.TB, s *Service, f *fakeHub, machine, session, words string) {
+	t.Helper()
+	msgID := seedInteractiveTurn(t, s, f, machine, session, words)
+	f.mu.Lock()
+	f.sentItems[session][0].ID = msgID
+	f.mu.Unlock()
+	s.originSet(context.Background(), firstNonEmpty(machine, "server"), session, OriginUser, "", "")
+	s.humanSent.note(session, msgID, words)
 }
 
 // newTaskService is an assistant on a fake hub with machine box, whose task agents are followed at once.

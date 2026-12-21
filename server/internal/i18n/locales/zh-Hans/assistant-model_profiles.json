@@ -21,6 +21,7 @@
   "err_effort": "{where} 的思考深度 {effort} 无效。可用值：{levels}。",
   "err_tier_speed": "预设 {tier} 的速度 {speed} 无效。可用值：standard、fast、ultrafast。",
   "err_tier_candidate_policy": "预设 {tier} 的候选策略 {policy} 无效。可用值：pace、ordered。",
+  "err_tier_quota_class": "预设 {tier} 的额度类别 {class} 无效。可用值：execution、judgment。",
   "err_tier_balanced": "预设 {tier} 是均衡池，需要按配额轮换两个或以上候选：请使用 pace 候选策略并至少设两个候选，或关闭均衡。",
   "err_cannot_run": "{purpose} 无法运行：{error}",
   "err_profiles": "最多可创建 {max} 个模型方案。",
@@ -69,6 +70,7 @@
   "err_role_delegation_mode": "角色 {tier} 的委派方式 {mode} 无效。请使用 prefer 或 always。",
   "err_role_system_constraint": "督办巡检角色不能设为只读，也不能始终委派工作。",
   "err_role_readonly_permission": "角色 {tier} 是只读的，权限模式只能是 plan 或只读（或留空），不能是 {mode}。",
+  "err_role_pipeline_kind": "角色 {tier} 的流水线阶段类型 {kind} 无效。请使用 investigate、design、implement、verify、review 或 custom。",
   "err_role_readonly_write": "角色 @{tier} 是只读的，不能以 {request} 启动。请按只读（plan）派发，或选择可写入的角色。未启动任何 Agent。",
   "role_readonly": "只读角色",
   "role_always_delegate": "始终委派"

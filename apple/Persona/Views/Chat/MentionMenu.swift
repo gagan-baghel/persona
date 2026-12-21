@@ -7,7 +7,7 @@ import GameController
 #endif
 
 // The composer's @ list (#2319, workspaces #2599), the web's (web/src/lib/mentions.ts,
-// web/src/views/chat/ComposerPanel.tsx): files this chat's tools read or wrote and the session's folder (picking one
+// web/src/views/shell/chat/ComposerPanel.tsx): files this chat's tools read or wrote and the session's folder (picking one
 // types `@path `, which Claude Code and Codex read as that file; a query with a slash browses that folder on the
 // session's computer, and picking a folder keeps browsing), then the hub's workspaces in Persona's conversations and
 // its new conversation, then other agents' sessions. A direction, workspace or session goes as a <persona-context> before the
@@ -772,15 +772,51 @@ enum MentionTypedPick {
     }
 }
 
-/// The open @ list's hold on the composer field's keys (`EnvironmentValues.composerListKeys`): the same while it is the
-/// same list over the same @word, so the field is not drawn again for every update of the composer.
+/// An open composer suggestion list's hold on the field's hardware keys (`EnvironmentValues.composerListKeys`):
+/// either the `@` mention list (↑ ↓ Return, Tab, Escape) or the `/` slash list (Escape). Equal while it holds
+/// the same list for the same token/dismiss key, so the field is not redrawn on unrelated composer updates.
 nonisolated struct ComposerListKeys: Equatable {
-    let keys: MentionMenuKeys
-    let token: MentionToken
+    let keys: MentionMenuKeys?
+    let token: MentionToken?
+    let dismissID: String?
+    let onEscape: (@MainActor () -> Void)?
 
-    static func == (a: Self, b: Self) -> Bool { a.keys === b.keys && a.token == b.token }
+    init(keys: MentionMenuKeys, token: MentionToken) {
+        self.keys = keys
+        self.token = token
+        self.dismissID = nil
+        self.onEscape = nil
+    }
 
-    @MainActor func handle(_ press: KeyPress) -> KeyPress.Result { keys.handle(press, token: token) }
+    init(dismissID: String, onEscape: @escaping @MainActor () -> Void) {
+        self.keys = nil
+        self.token = nil
+        self.dismissID = dismissID
+        self.onEscape = onEscape
+    }
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.keys === b.keys && a.token == b.token && a.dismissID == b.dismissID
+    }
+
+    @MainActor func press(_ key: MentionKeyStep.Key) -> Bool {
+        if let keys, let token { return keys.press(key, token: token) }
+        guard key == .escape, let onEscape else { return false }
+        onEscape()
+        return true
+    }
+
+    @MainActor func handleEscape() -> Bool {
+        press(.escape)
+    }
+
+    @MainActor func handle(_ press: KeyPress) -> KeyPress.Result {
+        if let keys, let token { return keys.handle(press, token: token) }
+        guard let key = MentionKeyStep.key(press.key, modifiers: press.modifiers, composing: TypedText.composingFocused),
+              key == .escape, press.phase != .repeat
+        else { return .ignored }
+        return self.press(.escape) ? .handled : .ignored
+    }
 }
 
 /// The conversation's tasks for an open @ list, read outside any `body`: once when the list opens and again whenever

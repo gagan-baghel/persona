@@ -77,7 +77,7 @@ func TestDomainLayers(t *testing.T) {
 		t.Log("notice: " + n)
 	}
 	for _, f := range v.Failures {
-		t.Error(f)
+		t.Error(guardDiagnostic(t.Name(), f, "Restore the layer boundary and remove new allowances"))
 	}
 }
 

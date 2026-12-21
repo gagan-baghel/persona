@@ -61,6 +61,8 @@
   "session_ref_required": "session には machine_id と session_id が必要です。",
   "handoff_kind": "kind は agent または conversation にしてください。",
   "handoff_record_text": "session を指定する場合は text を空にしてください。",
+  "handoff_record_images": "session を指定する場合は images を空にしてください。",
+  "handoff_images_unsupported": "このアシスタントは画像付きの引き継ぎにまだ対応していません。更新してからもう一度お試しください。",
   "send_cannot_reply": "この項目には Persona から返信できないため、何も送信されていません。元のアプリで返信してください。",
   "send_source_unavailable": "元のアプリが現在接続されていないため、何も送信されていません。設定でオンになっているか確認するか、そのアプリで返信してください。",
   "send_signed_out": "元のアプリでサインインしていないか、サインインの期限が切れているため、何も送信されていません。もう一度サインインしてから送信してください。",
@@ -73,5 +75,7 @@
   "source_refused": "送信元のアプリがリクエストを拒否しました。",
   "source_validation": "送信元のアプリが送信前にリクエストを拒否したため、送信されていません。",
   "source_text_invalid": "送信元のアプリが送信前に返信の本文を拒否したため、送信されていません。",
-  "source_error_code": "{reason}（送信元のエラーコード: {code}）"
+  "source_error_code": "{reason}（送信元のエラーコード: {code}）",
+  "extension_confirm_forbidden": "拡張機能は受信トレイの返信案を確定できません。",
+  "extension_rule_forbidden": "表示範囲の制限が有効な間、拡張機能はチャット単位の受信トレイのルールのみ作成できます。"
 }

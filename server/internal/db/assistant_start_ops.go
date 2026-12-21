@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // AssistantStartOpState is the persisted lifecycle state of a conversation-start deduplication receipt
@@ -42,14 +43,15 @@ func (s AssistantStartOpState) Valid() bool { return s.name != "" }
 
 // AssistantStartOp is one durable POST /api/v1/assistant/conversations receipt keyed by X-Persona-Op-Id.
 type AssistantStartOp struct {
-	OpID        proto.StartOpID
-	Caller      string
-	Digest      string
-	State       AssistantStartOpState
-	Result      []byte
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	RecoveredAt time.Time
+	OpID            proto.StartOpID
+	Caller          string
+	Digest          string
+	TargetMachineID wireids.MachineID // Empty before dispatch and on receipts written by older managers.
+	State           AssistantStartOpState
+	Result          []byte
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	RecoveredAt     time.Time
 }
 
 // unfinishedAssistantStartOp matches a receipt its executor may still finalize: pending, or marked unknown by a next
@@ -78,10 +80,10 @@ func (d *DB) AssistantStartOp(ctx context.Context, opID proto.StartOpID) (*Assis
 	var op AssistantStartOp
 	var rawID, rawState string
 	var recoveredAt *time.Time
-	err := d.pool.QueryRow(ctx, `SELECT op_id, caller, digest, state, result, created_at, updated_at,
+	err := d.pool.QueryRow(ctx, `SELECT op_id, caller, digest, COALESCE(target_machine_id, ''), state, result, created_at, updated_at,
 		CASE WHEN state = 'unknown' AND result IS NULL THEN recovered_at END
 		FROM assistant_start_ops WHERE op_id = $1`,
-		opID.String()).Scan(&rawID, &op.Caller, &op.Digest, &rawState,
+		opID.String()).Scan(&rawID, &op.Caller, &op.Digest, &op.TargetMachineID, &rawState,
 		&op.Result, &op.CreatedAt, &op.UpdatedAt, &recoveredAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -99,6 +101,15 @@ func (d *DB) AssistantStartOp(ctx context.Context, opID proto.StartOpID) (*Assis
 		op.RecoveredAt = recoveredAt.UTC()
 	}
 	return &op, nil
+}
+
+// BindAssistantStartTarget authorizes the first dispatch only while the original claim is pending.
+// Recovery allows a late finish, but never a new dispatch on an unknown receipt.
+func (d *DB) BindAssistantStartTarget(ctx context.Context, opID proto.StartOpID, machine wireids.MachineID) (bool, error) {
+	tag, err := d.pool.Exec(ctx, `UPDATE assistant_start_ops SET target_machine_id = $2, updated_at = now()
+		WHERE op_id = $1 AND state = 'pending' AND target_machine_id IS NULL AND $2 <> ''`,
+		opID.String(), machine.String())
+	return tag.RowsAffected() == 1, err
 }
 
 // FinishAssistantStartOp records a terminal or unknown outcome once. Like FinishClientOp and FinishMCPCallOp, it writes
@@ -126,14 +137,14 @@ func (d *DB) ForgetAssistantStartOp(ctx context.Context, opID proto.StartOpID) e
 
 // ReconcileAssistantStartOp upgrades an unknown receipt to done once the node confirms via start.status(op_id) that
 // the original conversation started. Already-finalized done/failed or active pending rows are left unchanged.
-func (d *DB) ReconcileAssistantStartOp(ctx context.Context, opID proto.StartOpID, result []byte) error {
+func (d *DB) ReconcileAssistantStartOp(ctx context.Context, opID proto.StartOpID, machine wireids.MachineID, result []byte) error {
 	var payload any
 	if len(result) > 0 {
 		payload = result
 	}
 	_, err := d.pool.Exec(ctx, `UPDATE assistant_start_ops SET state = 'done', result = $2, recovered_at = NULL, updated_at = now()
-		WHERE op_id = $1 AND state = 'unknown'`,
-		opID.String(), payload)
+		WHERE op_id = $1 AND state = 'unknown' AND target_machine_id = $3`,
+		opID.String(), payload, machine.String())
 	return err
 }
 

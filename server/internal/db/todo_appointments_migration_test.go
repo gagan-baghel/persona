@@ -36,7 +36,9 @@ func TestAppointmentStateMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec(string(migration))
+	if err := database.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	var valid bool
 	err = database.QueryRow(ctx, `SELECT count(*)=4 AND bool_and(updated_at IS NOT NULL AND (CASE external_ref
 		WHEN 'open' THEN title='Visit' AND due_at='2026-12-15 09:00Z' AND updated_at='2026-12-10 09:00Z' AND done_at IS NULL
@@ -45,7 +47,7 @@ func TestAppointmentStateMigration(t *testing.T) {
 	if err != nil || !valid {
 		t.Fatalf("backfill: %v %v", valid, err)
 	}
-	exec(`UPDATE todo_appointments SET todo_id=NULL WHERE external_ref='open';
+	exec(`UPDATE todo_appointments SET todo_id=NULL, projected_todo_id='' WHERE external_ref='open';
 		INSERT INTO todo_appointments(installation,installed_at,external_ref,binding,approval_id,todo_id)
 		VALUES ('slot','2026-12-01 00:00Z','legacy','adopted','approved','open')`)
 	owner := assistantwire.AppointmentInstallation{StorageID: "slot", Extension: "sample", InstalledAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
@@ -55,9 +57,15 @@ func TestAppointmentStateMigration(t *testing.T) {
 	}
 	exec(`UPDATE todos SET due_at='2026-12-15 11:00Z' WHERE id='open'`)
 	exec(string(migration))
+	// Check the frozen SQL directly. A Manager read would now reconcile the edit.
+	var stored time.Time
+	err = database.QueryRow(ctx, `SELECT due_at FROM todo_appointments WHERE binding='adopted'`).Scan(&stored)
+	if err != nil || !stored.Equal(*legacy.DueAt) {
+		t.Fatalf("migration replay changed the booking: %v %v", stored, err)
+	}
 	adopted, err := database.Appointment(ctx, owner, "legacy")
-	if err != nil || adopted.DueAt == nil || !adopted.DueAt.Equal(*legacy.DueAt) {
-		t.Fatalf("rerun reimported an obsolete projection: %+v %v", adopted, err)
+	if err != nil || adopted.DueAt == nil || !adopted.DueAt.Equal(legacy.DueAt.Add(2*time.Hour)) {
+		t.Fatalf("missed a legacy edit at the same revision: %+v %v", adopted, err)
 	}
 	row, err := database.Appointment(ctx, owner, "open")
 	if err != nil || row.TodoID != "" || row.Binding != "binding-open" || row.Approval != "approval-open" || row.DueAt == nil || !row.DueAt.Equal(*legacy.DueAt) {

@@ -217,26 +217,9 @@ func (n *Node) notifyCall(ctx context.Context, req sockRequest, spoolID string) 
 	if n.peer == nil {
 		return nodeclient.NotifyReply{Error: "this node is not connected to a hub"}, nil
 	}
-	pushLevel := strings.TrimSpace(nr.PushLevel)
-	switch pushLevel {
-	case "", assistantwire.LevelP0, assistantwire.LevelP1, assistantwire.LevelP2:
-	default:
-		return nodeclient.NotifyReply{Error: "push_level must be P0, P1 or P2"}, nil
-	}
-	level := "active"
-	if nr.Error {
-		level = "time-sensitive"
-		nr.Title = "⚠️ " + nr.Title
-		if pushLevel == "" {
-			pushLevel = assistantwire.LevelP0
-		}
-	}
-	params := map[string]any{
-		"title": cutRunes(strings.TrimSpace(nr.Title), notifyTitleMost), "body": cutRunes(nr.Body, notifyBodyMost),
-		"level": level, "silent": nr.Silent,
-	}
-	if pushLevel != "" {
-		params["push_level"] = pushLevel
+	params, err := nodeclient.BuildNotifyRPCParams(nr, cutRunes, notifyTitleMost, notifyBodyMost)
+	if err != nil {
+		return nodeclient.NotifyReply{Error: err.Error()}, nil
 	}
 	if sid, _ := n.scriptSession(req.Pane, ""); sid != "" {
 		if n.sessionBlocked(sid, n.sessionCwd(sid)) {
@@ -277,13 +260,13 @@ func (n *Node) notifyCall(ctx context.Context, req sockRequest, spoolID string) 
 	return reply, wakeErr
 }
 
-// handleDirectionFile forwards `personad file-session` to the manager once. When machine_id is omitted or blank, the
-// node fills in its own canonical machine_id before forwarding.
+// handleDirectionFile forwards `personad file-session` (direction.file, or direction.filing for its --get read) to the
+// manager once. When machine_id is omitted or blank, the node fills in its own canonical machine_id before forwarding.
 func (n *Node) handleDirectionFile(ctx context.Context, req sockRequest) map[string]any {
 	input := req.Input
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(req.Input, &fields); err != nil || fields == nil {
-		return map[string]any{"status": nodeclient.DirectionInvalid, "error": "invalid direction.file payload"}
+		return map[string]any{"status": nodeclient.DirectionInvalid, "error": "invalid " + req.Kind + " payload"}
 	}
 	var machineID string
 	if raw, ok := fields["machine_id"]; ok {

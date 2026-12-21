@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -123,7 +124,7 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 			c.Control = ct.CanControl()
 		}
 		_, c.NewTab = h.(host.Launcher)
-		c.Worktree = canWorktree(h)
+		c.Worktree = localws.CanWorktree(h)
 		c.Abilities = n.paneAbilities(h)
 		caps[h.Kind()] = c
 	}
@@ -381,11 +382,11 @@ func (n *Node) launchSpaceHolding(ctx context.Context, dir string) (kind, ws str
 			continue
 		}
 		s, err := spaceHoldingDirectory(ctx, h, dir)
-		if err != nil || s.workspace == "" || s.cwd == home || s.cwd == string(filepath.Separator) {
+		if err != nil || s.Workspace == "" || s.Cwd == home || s.Cwd == string(filepath.Separator) {
 			continue
 		}
-		if len(s.cwd) > depth {
-			kind, ws, depth = h.Kind(), s.workspace, len(s.cwd)
+		if len(s.Cwd) > depth {
+			kind, ws, depth = h.Kind(), s.Workspace, len(s.Cwd)
 		}
 	}
 	return kind, ws

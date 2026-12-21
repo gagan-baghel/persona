@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import socket
 import struct
+import sys
 import tempfile
 import threading
 import unittest
@@ -11,6 +12,8 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location("ci_postgres", Path(__file__).resolve().parents[1] / "ci/postgres.py")
 pg = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pg)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import file_modes  # noqa: E402
 
 
 class ReadinessTests(unittest.TestCase):
@@ -68,7 +71,7 @@ class ReadinessTests(unittest.TestCase):
             path = Path(tmp) / "database.json"
             pg.main(["fixture", str(path)])
             wait.assert_called_once_with(1234)
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            file_modes.assert_mode(self, path, 0o600)
             self.assertEqual(pg.json.loads(path.read_text())["database_url"], "postgres://persona:ci-only@127.0.0.1:1234/persona?sslmode=disable")
 
 

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -47,15 +49,10 @@ func TestSegmentRestoreActivePassesWhileSendAndLifeHeld(t *testing.T) {
 	}
 	host.mu.Unlock()
 
-	// Start the first send so assistantSend holds n.typing.lock(sid) across the runtime RPC.
+	// Start the first send so assistantSend holds n.execution().Writes().Take(sid) across the runtime RPC.
 	firstDone := make(chan error, 1)
 	go func() {
-		_, err := nodeCall(t, n, "session.send", map[string]any{
-			"session_id":    sid,
-			"text":          "first",
-			"client_msg_id": "active-send-1",
-			"segment_epoch": 2,
-		})
+		_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "first", "client_msg_id": "active-send-1", "segment_epoch": 2})
 		firstDone <- err
 	}()
 	<-firstInFlight
@@ -86,10 +83,7 @@ func TestSegmentRestoreActivePassesWhileSendAndLifeHeld(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{
-				"session_id":    sid,
-				"segment_epoch": 2,
-			})
+			_, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{"session_id": sid, "segment_epoch": 2})
 			restoreErrs <- err
 		}()
 	}
@@ -115,12 +109,7 @@ func TestSegmentRestoreActivePassesWhileSendAndLifeHeld(t *testing.T) {
 			secondDone <- fmt.Errorf("restore before queued send: %w", err)
 			return
 		}
-		_, err := nodeCall(t, n, "session.send", map[string]any{
-			"session_id":    sid,
-			"text":          "second",
-			"client_msg_id": "active-send-2",
-			"segment_epoch": 2,
-		})
+		_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "second", "client_msg_id": "active-send-2", "segment_epoch": 2})
 		secondDone <- err
 	}()
 	waitFor(t, "second send queued behind typing lock", func() bool {
@@ -144,7 +133,7 @@ func TestSegmentRestoreActivePassesWhileSendAndLifeHeld(t *testing.T) {
 	}
 
 	// Holding assistantLife alone on an active non-retired segment must also allow restore.
-	unlockLife := n.assistantLife.lock(sid)
+	unlockLife := n.assistantExec().Life().Take(sid)
 	defer unlockLife()
 	if _, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{
 		"session_id":    sid,
@@ -187,10 +176,7 @@ func TestSegmentRestoreRefusedDuringConcurrentRetireProbe(t *testing.T) {
 
 	retireDone := make(chan error, 1)
 	go func() {
-		_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{
-			"session_id":    testThread,
-			"segment_epoch": 4,
-		})
+		_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{"session_id": testThread, "segment_epoch": 4})
 		retireDone <- err
 	}()
 	<-inProbe
@@ -271,10 +257,7 @@ func TestSegmentSealAtomicAgainstConcurrentRetireAndRestore(t *testing.T) {
 
 		retireDone := make(chan error, 1)
 		go func() {
-			_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{
-				"session_id":    testThread,
-				"segment_epoch": 4,
-			})
+			_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{"session_id": testThread, "segment_epoch": 4})
 			retireDone <- err
 		}()
 		<-inProbe
@@ -325,19 +308,12 @@ func TestSegmentSealAtomicAgainstConcurrentRetireAndRestore(t *testing.T) {
 			sealCh := make(chan error, 1)
 			go func() {
 				<-start
-				_, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{
-					"session_id":    sid,
-					"segment_epoch": 4,
-				})
+				_, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{"session_id": sid, "segment_epoch": 4})
 				restoreCh <- err
 			}()
 			go func() {
 				<-start
-				_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{
-					"session_id":          sid,
-					"segment_epoch":       5,
-					"superseded_at_epoch": 5,
-				})
+				_, err := nodeCall(t, n, "assistant.segment.retire", map[string]any{"session_id": sid, "segment_epoch": 5, "superseded_at_epoch": 5})
 				sealCh <- err
 			}()
 			close(start)
@@ -374,7 +350,7 @@ func TestSegmentSealAtomicAgainstConcurrentRetireAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		unlock := n.typing.lock(sid)
+		unlock := n.execution().Writes().Take(sid)
 		defer unlock()
 		if _, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{"session_id": sid, "segment_epoch": 3}); !retiredErr(err) {
 			t.Fatalf("stale restore below RetiredAtEpoch while active = %v, want conversation_retired", err)
@@ -401,7 +377,7 @@ func TestSegmentRestoreOnRetiredSegmentStillProtectedBySessionLocks(t *testing.T
 		t.Fatal(err)
 	}
 
-	unlockTyping := n.typing.lock(sid)
+	unlockTyping := n.execution().Writes().Take(sid)
 	if _, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{
 		"session_id":    sid,
 		"segment_epoch": 4,
@@ -414,7 +390,7 @@ func TestSegmentRestoreOnRetiredSegmentStillProtectedBySessionLocks(t *testing.T
 		t.Fatal("refused restore under typing lock lifted retirement")
 	}
 
-	unlockLife := n.assistantLife.lock(sid)
+	unlockLife := n.assistantExec().Life().Take(sid)
 	if _, err := nodeCall(t, n, "assistant.segment.restore", map[string]any{
 		"session_id":    sid,
 		"segment_epoch": 4,

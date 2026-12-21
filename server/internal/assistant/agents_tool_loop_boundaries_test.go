@@ -106,31 +106,18 @@ func TestToolLoopReadFailureDoesNotHideOrdinaryWorkWhenOff(t *testing.T) {
 	}
 }
 
-type failingLoopBatchStore struct {
-	*workMemStore
-	fail atomic.Bool
-}
-
-func (s *failingLoopBatchStore) PutSettings(ctx context.Context, values map[string]any) error {
-	if s.fail.Load() {
-		return errors.New("atomic settings write failed")
-	}
-	return s.workMemStore.memStore.PutSettings(ctx, values)
-}
-
 func TestToolLoopDisableWriteFailureKeepsSettingsAndCard(t *testing.T) {
-	_, f, base, _, card := persistentLoopFixture(t)
+	_, f, store, _, card := persistentLoopFixture(t)
 	old := TriageSwitches{Enabled: true, ToolLoop: true, Wake: true}
-	if err := base.PutSetting(context.Background(), triageSettingKey, old); err != nil {
+	if err := store.PutSetting(context.Background(), triageSettingKey, old); err != nil {
 		t.Fatal(err)
 	}
-	store := &failingLoopBatchStore{workMemStore: base}
 	s := newServiceOn(t, f, store)
 	s.work.switches = &old
 	if err := s.loadToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	store.fail.Store(true)
+	store.failBatch.Store(true)
 	if err := s.putTriageSwitches(context.Background(), TriageSwitches{Enabled: true, Wake: true}); err == nil {
 		t.Fatal("failed atomic write was acknowledged")
 	}

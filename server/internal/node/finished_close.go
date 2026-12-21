@@ -446,7 +446,7 @@ func (n *Node) finishedAtRest(ctx context.Context, c finishedPane) (screen [32]b
 // or a failed close leaves it for a later round.
 func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32]byte, herdrMarks map[string]string, grace, idle time.Duration) bool {
 	if validID(c.id) {
-		release, ok := n.recovery.tryLock(c.id)
+		release, ok := n.execution().Recovery().TryTake(c.id)
 		if !ok {
 			return false
 		}
@@ -454,7 +454,7 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 	}
 	st, _ := n.state.get(c.id)
 	if h, ok := c.h.(*orcaHost); ok && validID(c.id) && st.OrcaTerminal != nil {
-		unlock, ok := n.typing.tryLock(c.id)
+		unlock, ok := n.execution().Writes().TryTake(c.id)
 		if !ok {
 			return false
 		}

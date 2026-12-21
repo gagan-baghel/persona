@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -57,7 +59,7 @@ func TestAssistantAsideForksMidTurn(t *testing.T) {
 	_ = f.Close()
 	before, _ := os.ReadFile(parentPath)
 	n.state.put(id, sessionState{Cwd: "/work", Launcher: "claude"})
-	n.procs[id] = &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})}
+	n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})})
 	if _, err := n.fork(context.Background(), id, ""); err == nil {
 		t.Fatal("a Branch of a running turn was made")
 	}
@@ -286,7 +288,7 @@ func TestAssistantAsidePreservesModeEffortLauncherAndCwd(t *testing.T) {
 			Model:       "gpt-5.4",
 			ModelEffort: "xhigh",
 		})
-		n.procs[id] = &assistantProc{id: id, agent: "codex", exited: make(chan struct{})}
+		n.processes.Register(id, "", &assistantProc{id: id, agent: "codex", exited: make(chan struct{})})
 		made, err := n.assistantAsideRPC(context.Background(), assistantAsideParams{SessionID: id, NewSessionID: "unused", Title: "q"})
 		if err != nil {
 			t.Fatal(err)
@@ -316,7 +318,7 @@ func TestAssistantAsidePreservesModeEffortLauncherAndCwd(t *testing.T) {
 			ModelEffort: "high",
 		})
 		// No transcript on disk: forkWith returns fork_unsupported and assistantAsideRPC falls back to a record.
-		n.procs[id] = &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})}
+		n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})})
 		made, err := n.assistantAsideRPC(context.Background(), assistantAsideParams{SessionID: id, NewSessionID: "66666666-3333-4444-8555-666666666602", Title: "q"})
 		if err != nil {
 			t.Fatal(err)
@@ -430,7 +432,7 @@ func TestAssistantAsidePreservesModeEffortLauncherAndCwd(t *testing.T) {
 		n.mu.Lock()
 		n.modes[id] = sessionModes{Effort: "ultra"} // Codex-only, invalid on Claude
 		n.mu.Unlock()
-		n.procs[id] = &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})}
+		n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})})
 		made, err := n.assistantAsideRPC(context.Background(), assistantAsideParams{SessionID: id, NewSessionID: "66666666-3333-4444-8555-666666666603", Title: "q"})
 		if err != nil {
 			t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/appointments"
 	"github.com/nwverse/persona/server/internal/assistant/integrationcatalog"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -219,7 +220,7 @@ func startWeeklyAt(test *testing.T, database *db.DB, zone *time.Location, assist
 	config.ExtensionMarket.CAFile = caFile
 	host := extmgr.New(extmgr.Options{
 		Dir: dir, Store: database, Config: config,
-		BuiltinBootstraps:    map[string]extension.BuiltinBootstrap{WeeklyID: WeeklyBootstrap(true, zone)},
+		BuiltinBootstraps:    map[string]extension.BuiltinBootstrap{WeeklyID: WeeklyBootstrap(zone)},
 		BuiltinModuleAliases: []string{WeeklyID}, Timezone: zone.String, Lang: func() i18n.Lang { return i18n.En },
 		Assistant: func(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
 			if assistant != nil {
@@ -255,7 +256,7 @@ func startWeeklyAt(test *testing.T, database *db.DB, zone *time.Location, assist
 		test.Fatal("manager did not start")
 	}
 	client.WeeklyCompat = NewWeeklyCompat(host)
-	BindWeekly(func() WeeklyCompat { return client.WeeklyCompat }, func(pattern string, handler http.HandlerFunc) { client.mux.HandleFunc(pattern, handler) }, nil)
+	BindWeekly(func() WeeklyCompat { return client.WeeklyCompat }, func(pattern string, handler http.HandlerFunc) { client.mux.HandleFunc(pattern, handler) }, func() platform.Store { return database })
 	return client
 }
 
@@ -414,8 +415,10 @@ func TestWeeklyCompatArchiveAndRoutes(test *testing.T) {
 	if err := client.Switch(ctx, assistantwire.ModuleSwitchUpdate{Module: WeeklyID, State: "enabled"}, "test"); err != nil {
 		test.Fatal(err)
 	}
-	if err := slot.Dispatch(httptest.NewRecorder(), httptest.NewRequest("GET", collection, nil), collection); err == nil {
-		test.Fatal("stale installation dispatched")
+	req := httptest.NewRequest("GET", collection, nil)
+	req.Header.Set(assistantwire.RoleHeader, "full")
+	if err := slot.Dispatch(httptest.NewRecorder(), req, collection); !errors.Is(err, storage.ErrStale) {
+		test.Fatalf("stale installation dispatch: %v", err)
 	}
 	var started assistantwire.WeeklyReview
 	if err := json.Unmarshal(client.send(test, "POST", collection, "", "full", 202), &started); err != nil || started.State != assistantwire.WeeklyReviewStatePreparing {

@@ -55,18 +55,22 @@ describe("RpgRoleIcon & rpg_role_icons Lab toggle", () => {
       expect(img!.getAttribute("width")).toBe("22");
       expect(img!.getAttribute("height")).toBe("22");
       expect(img!.title).toBe(rpgRoleLabel(role));
-      expect(img!.className).toContain("bg-ink/[0.07]");
-      expect(img!.className).toContain("ring-line/70");
-      expect(img!.className).toContain("rounded-[5px]");
+      const classes = [...img!.classList];
+      expect(classes).toContain("bg-ink/[0.03]");
+      expect(classes.some((c) => c.startsWith("ring-"))).toBe(false);
+      expect(classes).toEqual(expect.arrayContaining(["dark:bg-ink/[0.07]", "dark:ring-1", "dark:ring-inset", "dark:ring-line/70"]));
+      expect(img!.style.filter).toBe("");
+      expect(img!.className).toContain("rounded-tile");
       expect(img!.className).toContain("p-[1.5px]");
       expect(img!.className).toContain("object-contain");
       expect(img!.className).toContain("shrink-0");
       expect(img!.getAttribute("src")).toBeTruthy();
     }
-    expect(host.querySelector('img[data-rpg-role="goblin"][width="16"]')?.className).toContain("rounded-[4px]");
-    expect(host.querySelector('img[data-rpg-role="wizard"][width="26"]')?.className).toContain("rounded-[6px]");
+    expect(host.querySelector('img[data-rpg-role="goblin"][width="16"]')?.className).toContain("rounded-tile");
+    expect(host.querySelector('img[data-rpg-role="wizard"][width="26"]')?.className).toContain("rounded-tile");
     expect(host.querySelector('img[data-rpg-role="wizard"][width="26"]')?.className).toContain("p-[1px]");
     expect(host.querySelector('img[data-rpg-role="courier"][width="24"]')?.className).toContain("p-[1px]");
+    expect(host.querySelector('img[data-rpg-role][class*="rounded-["]')).toBeNull();
   });
 
   it("classifies task leader sessions vs worker sessions accurately", () => {

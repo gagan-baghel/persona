@@ -30,10 +30,8 @@ import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.FeedbackNotice
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.Haptic
-import persona.core.designsystem.JAction
 import persona.core.designsystem.JChip
 import persona.core.designsystem.JIcon
-import persona.core.designsystem.JMenu
 import persona.core.designsystem.JSwitchRow
 import persona.core.designsystem.JTextButton
 import persona.core.designsystem.JToastHost
@@ -85,10 +83,11 @@ internal fun InboxHandOffBar(
     onOpen: (HandOffDestination) -> Unit,
     modifier: Modifier = Modifier,
     offerHandOff: Boolean = true,
+    record: InboxRecord? = repository.snapshot.value.records.inboxRecord(model.itemId),
+    newAgent: (() -> Unit)? = null,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val phase = state.phase
-    val memory by repository.handOffMemory.collectAsStateWithLifecycle(initialValue = null)
     val targetsReady by remember(repository) {
         repository.snapshot.map { it.targetsReady }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
@@ -97,12 +96,11 @@ internal fun InboxHandOffBar(
     val toast = rememberToastState()
     val focus = LocalFocusManager.current
     val currentOpen by rememberUpdatedState(onOpen)
-    var savedTarget by rememberSaveable(model.itemId) { mutableStateOf(state.target?.key) }
-    LaunchedEffect(model.itemId) { model.restoreTarget(savedTarget) }
-    LaunchedEffect(state.target?.key) { savedTarget = state.target?.key }
-    LaunchedEffect(memory, targetsReady) {
-        if (targetsReady) memory?.let(model::preselect)
+    var savedTarget by rememberSaveable(model.itemId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(model, targetsReady, record?.item?.id) {
+        model.preselect(saved = savedTarget, record = record)
     }
+    val ready = record != null && !state.checking && !state.lastGone && (phase as? HandOffBarPhase.Failed)?.operation?.checkOnly != true
     LaunchedEffect(enabled, phase) { if (!enabled && phase is HandOffBarPhase.Queued) model.undo() }
 
     fun openSent() { model.openSent()?.let(currentOpen) }
@@ -129,7 +127,7 @@ internal fun InboxHandOffBar(
         Box(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.page), contentAlignment = Alignment.TopCenter) {
             if (toast.current == null) {
                 if (phase is HandOffBarPhase.Idle) {
-                    HandOffChips(model, onDraftReply, haptics, offerHandOff)
+                    HandOffChips(model, onDraftReply, haptics, offerHandOff && ready)
                 } else {
                     HandOffStatusRow(notice)
                 }
@@ -158,7 +156,10 @@ internal fun InboxHandOffBar(
                     HandOffTargetMenu(
                         model = model,
                         state = state,
-                        enabled = phase is HandOffBarPhase.Idle || phase is HandOffBarPhase.Sent,
+                        record = record,
+                        newAgent = newAgent,
+                        save = { savedTarget = it },
+                        enabled = record != null && phase !is HandOffBarPhase.Queued && phase !is HandOffBarPhase.Sending,
                         markDoneEnabled = phase !is HandOffBarPhase.Queued && phase !is HandOffBarPhase.Sending,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -170,7 +171,7 @@ internal fun InboxHandOffBar(
                             model.queue(state.input, typed = true)
                         },
                         modifier = Modifier.testTag("inbox-handoff-send"),
-                        enabled = state.input.isNotBlank() && phase !is HandOffBarPhase.Sending,
+                        enabled = ready && state.input.isNotBlank() && phase !is HandOffBarPhase.Sending,
                         loading = phase is HandOffBarPhase.Sending,
                     )
                 },
@@ -236,63 +237,39 @@ private fun HandOffTargetMenu(
     state: HandOffBarState,
     enabled: Boolean,
     markDoneEnabled: Boolean,
+    record: InboxRecord?,
+    newAgent: (() -> Unit)?,
+    save: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var more by remember { mutableStateOf(false) }
-    var targets by remember { mutableStateOf(emptyList<HandOffTarget>()) }
     val haptics = rememberHaptics()
-    val main = stringResource(R.string.inbox_handoff_main_chat)
     val last = stringResource(R.string.inbox_handoff_last_time)
-    val name = state.target?.title ?: main
+    val name = when {
+        state.lastGone -> stringResource(R.string.inbox_handoff_choose)
+        state.checking -> stringResource(R.string.inbox_handoff_checking)
+        state.target == null -> stringResource(R.string.inbox_handoff_main_chat)
+        else -> state.target.title.ifBlank { stringResource(R.string.inbox_handoff_untitled) }
+    }
+    val focus = LocalFocusManager.current
     Box(modifier) {
         JChip(
             if (state.lastTime) "$name ($last)" else name,
             modifier = Modifier.testTag("inbox-handoff-target"),
-            icon = if (state.target == null) PersonaIcons.ai else PersonaIcons.agents,
+            icon = if (state.target?.kind == HandOffKind.Agent) PersonaIcons.agents else PersonaIcons.ai,
             trailingIcon = PersonaIcons.expand,
             muted = !enabled,
             role = Role.Button,
             boundedLabel = true,
-            onClick = if (enabled) haptics.tapped {
-                targets = model.liveTargets()
-                more = false
-                expanded = true
-            } else null,
+            onClick = if (enabled) haptics.tapped { focus.clearFocus(); expanded = true } else null,
         )
-        val agents = stringResource(R.string.inbox_handoff_agents)
-        val actions = buildList {
-            add(JAction(main, PersonaIcons.ai, checked = state.target == null,
-                onClick = haptics.tapped { model.selectTarget(null) }))
-            targets.take(INBOX_HAND_OFF_MENU_TARGETS).forEachIndexed { index, target ->
-                add(JAction(target.title, PersonaIcons.agents, checked = target == state.target, subtitle = target.machine,
-                    section = agents.takeIf { index == 0 }, onClick = haptics.tapped { model.selectTarget(target) }))
-            }
-            if (more) {
-                targets.drop(INBOX_HAND_OFF_MENU_TARGETS).forEach { target ->
-                    add(JAction(target.title, PersonaIcons.agents, checked = target == state.target, subtitle = target.machine,
-                        onClick = haptics.tapped { model.selectTarget(target) }))
-                }
-            } else if (targets.size > INBOX_HAND_OFF_MENU_TARGETS) {
-                add(JAction(stringResource(R.string.inbox_handoff_more), onClick = {
-                    more = true
-                    expanded = true
-                }))
-            }
+        if (expanded && record != null) InboxHandOffPicker(model.repository, record, state.target, unavailable = state.lastGone || state.checking, onSelect = {
+            model.selectTarget(it)
+            save(it?.stored ?: InboxHandOffMemory.MAIN)
+            expanded = false
+        }, dismiss = { expanded = false }, newAgent = newAgent?.let { open -> { expanded = false; open() } }) {
+            JSwitchRow(stringResource(R.string.inbox_handoff_mark_done), state.markDone, model::setMarkDone, enabled = markDoneEnabled)
         }
-        JMenu(
-            expanded = expanded,
-            onDismiss = { expanded = false; more = false },
-            actions = actions,
-            content = {
-                JSwitchRow(
-                    stringResource(R.string.inbox_handoff_mark_done),
-                    state.markDone,
-                    model::setMarkDone,
-                    enabled = markDoneEnabled,
-                )
-            },
-        )
     }
 }
 
@@ -324,9 +301,9 @@ private fun handOffNotice(
         is HandOffBarPhase.Sending -> FeedbackNotice(resources.getString(R.string.inbox_handoff_sending_to, name(phase.operation.target)))
         is HandOffBarPhase.Sent -> {
             val operation = phase.operation
-            if (phase.doneError != null) {
+            if (phase.doneError != null || phase.memoryFailed) {
                 FeedbackNotice(
-                    resources.getString(R.string.inbox_handoff_done_failed),
+                    resources.getString(if (phase.doneError != null) R.string.inbox_handoff_done_failed else R.string.inbox_handoff_memory_failed),
                     action = FeedbackAction(view, openSent),
                     style = FeedbackStyle.Error,
                 )
@@ -339,8 +316,9 @@ private fun handOffNotice(
             }
         }
         is HandOffBarPhase.Failed -> FeedbackNotice(
-            resources.getString(R.string.inbox_handoff_failed, failureReason(phase.error).resolve(resources)),
-            action = if (enabled) FeedbackAction(stringResource(R.string.inbox_retry)) { haptics(Haptic.Tap); model.retry() } else null,
+            if (phase.operation.checkOnly) stringResource(R.string.inbox_handoff_unknown)
+            else resources.getString(R.string.inbox_handoff_failed, (phase.error as? HandOffUnavailable)?.let { resources.getString(it.reason.label) } ?: failureReason(phase.error).resolve(resources)),
+            action = if (enabled) FeedbackAction(stringResource(if (phase.operation.checkOnly) R.string.inbox_handoff_check else R.string.inbox_retry)) { haptics(Haptic.Tap); model.retry() } else null,
             style = FeedbackStyle.Error,
         )
     }

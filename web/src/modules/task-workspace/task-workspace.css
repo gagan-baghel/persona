@@ -93,7 +93,7 @@
   height: 56px;
   box-sizing: border-box;
   padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
   flex-shrink: 0;
   container-type: inline-size;
 }
@@ -379,7 +379,7 @@
 
 .tw-all-entry-wrap {
   padding: 0 8px 8px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 42%, transparent);
   flex-shrink: 0;
 }
 

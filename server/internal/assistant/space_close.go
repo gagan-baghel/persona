@@ -1,556 +1,100 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
-	"strings"
-	"sync"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/spaceclose"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Close a space (#19120, docs/protocol/protocol.md "Close a space"): the user closes a whole space from its menu. Each
-// of its Agents is archived and closed the way "Archive and close" does one (agent_archive_close.go), and a herdr
-// workspace is closed after them (the node's worktree.delete with close_only). Folders, files and branches stay. Three
-// requests on one route, each from a full device:
-//
-//   - preview {preview, sessions, workspace_id?, kind?}: what would happen to each Agent and to the workspace, and a
-//     token valid for spaceCloseTTL. A busy Agent blocks the whole close (no token), and so does a live Agent of the
-//     workspace the request leaves out: the client's list is out of date.
-//   - confirm {token}: reads the machine's list again and does nothing when an Agent became busy or another one joined
-//     the workspace. Then it archives and closes each Agent, and closes the herdr workspace only after checking once
-//     more that nothing in it is busy (the node's close does not check). Answers each outcome and an undo token.
-//   - undo {undo_token}: within spaceCloseTTL, restores every Agent the close archived. Their terminals stay closed:
-//     a message resumes each. After that, each is restored on its own from Archived.
-//
-// Tokens live in the manager's memory: a restart forgets them, and the client asks for a new preview (Archived still
-// restores every Agent). Other engines' workspaces stay open: Orca's and Paseo's only removal deletes the checkout.
+// The space close's side of the root package (#7891, #19120, internal/assistant/spaceclose): the Service field's type,
+// the route's binding, the names the rest of the package calls it by, and the Host it reaches the rest of the
+// assistant through. Closing a space (docs/protocol/protocol.md "Close a space") is the component's; the archive it
+// runs each Agent through, its refusals and "Archive and close" stay here (agent_archives.go, agent_archive_close.go).
 
+// spaceCloseBook is what the space close keeps in memory: service.go's spaceCloses field, which the component reads
+// and writes.
+type spaceCloseBook = spaceclose.Book
+
+// What a preview says will happen to an Agent and what happens to the workspace, under their old names: the root's
+// space close tests compare the answers with them.
 const (
-	spaceCloseTTL = 10 * time.Minute
-	// spaceCloseMaxAgents bounds one request: a space is a terminal workspace or one folder's Agents.
-	spaceCloseMaxAgents = 200
-	// spaceCloseParallel closes this many Agents at once: each close waits for its node (agentArchiveCloseTimeout),
-	// and the hub relays the request for five minutes.
-	spaceCloseParallel     = 4
-	spaceCloseStatusWait   = 5 * time.Second
-	spaceCloseWorkspaceMax = 60 * time.Second
-	spaceCloseHerdr        = "herdr"
+	spaceCloseWillClose      = spaceclose.WillClose
+	spaceCloseWillArchive    = spaceclose.WillArchive
+	spaceCloseBlocked        = spaceclose.Blocked
+	spaceCloseWorkspaceClose = spaceclose.WorkspaceClose
+	spaceCloseWorkspaceKeep  = spaceclose.WorkspaceKeep
+	spaceCloseWorkspaceDone  = spaceclose.WorkspaceDone
 )
 
-// What a preview says will happen to an Agent, or what the confirmation did (the archive-and-close outcomes, and these).
-const (
-	spaceCloseWillClose   = "close"   // running: archived, its agent and terminal closed
-	spaceCloseWillArchive = "archive" // not running: archived; nothing to close
-	spaceCloseBlocked     = "blocked" // busy: nothing is done while it is
-	spaceCloseGone        = "gone"    // no longer listed, or archived already
-)
-
-// What happens to the workspace.
-const (
-	spaceCloseWorkspaceClose = "close"  // preview: it will be closed
-	spaceCloseWorkspaceKeep  = "keep"   // it stays open (reason)
-	spaceCloseWorkspaceDone  = "closed" // confirm: it is closed
-)
-
-type spaceCloseRequest struct {
-	Preview     bool     `json:"preview,omitempty"`
-	Sessions    []string `json:"sessions,omitempty"`
-	WorkspaceID string   `json:"workspace_id,omitempty"`
-	Kind        string   `json:"kind,omitempty"`
-	Token       string   `json:"token,omitempty"`
-	UndoToken   string   `json:"undo_token,omitempty"`
-}
-
-type spaceCloseAgent struct {
-	SessionID string `json:"session_id"`
-	Title     string `json:"title,omitempty"`
-	Outcome   string `json:"outcome"`
-	Archived  bool   `json:"archived,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-	Detail    string `json:"detail,omitempty"`
-}
-
-type spaceCloseWorkspace struct {
-	WorkspaceID string `json:"workspace_id"`
-	Kind        string `json:"kind,omitempty"`
-	Action      string `json:"action"`
-	Path        string `json:"path,omitempty"`
-	Worktree    bool   `json:"worktree,omitempty"`
-	Branch      string `json:"branch,omitempty"`
-	Dirty       int    `json:"dirty,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	Detail      string `json:"detail,omitempty"`
-}
-
-type spaceClosePreview struct {
-	Ready     bool                 `json:"ready"`
-	Token     string               `json:"token,omitempty"`
-	ExpiresAt time.Time            `json:"expires_at,omitzero"`
-	Agents    []spaceCloseAgent    `json:"agents"`
-	Workspace *spaceCloseWorkspace `json:"workspace,omitempty"`
-}
-
-type spaceCloseDone struct {
-	Agents        []spaceCloseAgent    `json:"agents"`
-	Workspace     *spaceCloseWorkspace `json:"workspace,omitempty"`
-	UndoToken     string               `json:"undo_token,omitempty"`
-	UndoExpiresAt time.Time            `json:"undo_expires_at,omitzero"`
-}
-
-type spaceCloseUndone struct {
-	Restored []string          `json:"restored"`
-	Failed   []spaceCloseAgent `json:"failed,omitempty"`
-}
-
-// spaceClosePlan is a preview's token: the machine, the Agents it showed and the herdr workspace it will close ("" none).
-type spaceClosePlan struct {
-	machine   string
-	sessions  []string
-	workspace string
-	expires   time.Time
-}
-
-// spaceCloseUndo is a confirmation's undo token: the Agents it archived.
-type spaceCloseUndo struct {
-	machine  string
-	sessions []string
-	expires  time.Time
-}
-
-type spaceCloseBook struct {
-	mu    sync.Mutex
-	plans map[string]spaceClosePlan
-	undos map[string]spaceCloseUndo
-}
-
-// spaceCloseError is a refusal: nothing changed.
-type spaceCloseError struct {
-	status int
-	code   string
-	err    error
-}
-
-func (e *spaceCloseError) Error() string { return e.err.Error() }
-
-func spaceCloseRefusal(status int, code, key string) error {
-	return &spaceCloseError{status: status, code: code, err: i18n.Err("hub-space_close." + key)}
-}
-
+// spaceCloseRoutes binds the space close's route (service.go). The handler keeps the component made here, the only
+// one the root makes: it holds no state but the Service's spaceCloses field, which it reads and writes on every
+// request.
 func (svc *Service) spaceCloseRoutes() {
-	svc.handle(assistantwire.RouteSpaceClose, svc.spaceCloseHTTP)
+	spaceclose.New(spaceCloseHost{svc}, &svc.spaceCloses, agentArchiveTimeout, archiveCloseClosed, archiveCloseNotRunning,
+		archiveCloseFailed).Routes()
 }
 
-func (svc *Service) spaceCloseHTTP(w http.ResponseWriter, r *http.Request) {
-	if !fullRole(r) {
-		apierr.Write(w, http.StatusForbidden, i18n.Err("hub-space_close.forbidden"))
-		return
-	}
-	var req spaceCloseRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		apierr.Write(w, http.StatusBadRequest, i18n.Err("hub-space_close.bad_request"))
-		return
-	}
-	m, ok := svc.fleetMachine(r.PathValue("mid"))
-	if !ok {
-		apierr.Write(w, http.StatusNotFound, i18n.Err("devices-api.unknown_machine"))
-		return
-	}
-	lang, now := i18n.OfWriter(w), time.Now().UTC()
-	var out any
-	var err error
-	switch {
-	case req.Preview && req.Token == "" && req.UndoToken == "":
-		out, err = svc.previewSpaceClose(r.Context(), lang, m.ID, req, now)
-	case !req.Preview && req.Token != "" && req.UndoToken == "":
-		cctx := withArchiveSource(r.Context(), requestArchiveSource(r, proto.ArchiveSourceSpaceClose, proto.ArchiveActionSpaceClose))
-		out, err = svc.confirmSpaceClose(cctx, lang, m.ID, req.Token, now)
-	case !req.Preview && req.Token == "" && req.UndoToken != "":
-		uctx := withArchiveSource(r.Context(), requestArchiveSource(r, proto.ArchiveSourceSpaceClose, proto.ArchiveActionSpaceCloseUndo))
-		out, err = svc.undoSpaceClose(uctx, lang, m.ID, req.UndoToken, now)
-	default:
-		err = spaceCloseRefusal(http.StatusBadRequest, "", "bad_request")
-	}
-	if err != nil {
-		var refusal *spaceCloseError
-		if errors.As(err, &refusal) {
-			apierr.WriteCode(w, refusal.status, refusal.code, refusal.err)
-			return
-		}
-		svc.writeAgentArchiveError(w, err)
-		return
-	}
-	apierr.WriteJSON(w, out)
+// spaceCloseHost is the space close's Host: the Service it forwards to, held in a field (platform_host.go says why).
+type spaceCloseHost struct{ s *Service }
+
+var _ spaceclose.Host = spaceCloseHost{}
+
+func (h spaceCloseHost) Handle(pattern string, fn http.HandlerFunc) { h.s.handle(pattern, fn) }
+
+func (h spaceCloseHost) Call(ctx context.Context, device, method string, params, out any) error {
+	return h.s.call(ctx, device, method, params, out)
 }
 
-// spaceCloseRows is the machine's list as the archive sees it, by session id: the rows to look the request's up in.
-func (svc *Service) spaceCloseRows(ctx context.Context, machine string) (map[string]proto.Session, error) {
-	look, cancel := context.WithTimeout(ctx, agentArchiveTimeout)
-	defer cancel()
-	list, _, err := svc.archivedInventory(look, machine)
-	if err != nil {
-		return nil, err
-	}
-	rows := make(map[string]proto.Session, len(list))
-	for _, row := range list {
-		rows[row.SessionID] = row
-	}
-	return rows, nil
+func (h spaceCloseHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
+
+func (h spaceCloseHost) MachineID(id string) (string, bool) {
+	m, ok := h.s.fleetMachine(id)
+	return m.ID, ok
 }
 
-// spaceCloseListed: a row the close can act on (listed, not archived, not one of Persona's own conversations).
-func spaceCloseListed(row proto.Session, ok bool) bool {
-	return ok && !row.Archived && !row.Assistant
+func (h spaceCloseHost) ArchivedInventory(ctx context.Context, machine string) ([]proto.Session, bool, error) {
+	return h.s.archivedInventory(ctx, machine)
 }
 
-// spaceCloseRunning: its agent runs on its computer, so closing it closes something.
-func spaceCloseRunning(row proto.Session) bool { return row.Status != proto.StatusOffline }
+func (h spaceCloseHost) AgentArchiveBusy(row proto.Session) bool { return archiveread.ArchiveBusy(row) }
 
-// inSpaceWorkspace: a live Agent of workspace ws (a herdr workspace's id is its space id too).
-func inSpaceWorkspace(row proto.Session, ws string) bool {
-	return ws != "" && !row.Archived && !row.Assistant && spaceCloseRunning(row) && (row.WorkspaceID == ws || row.SpaceID == ws)
+func (h spaceCloseHost) AgentCloseBusy(row proto.Session) bool { return archiveread.CloseBusy(row) }
+
+func (h spaceCloseHost) ArchiveAndClose(ctx context.Context, machine, id string) (outcome, reasonKey, detail string, err error) {
+	res, err := h.s.archiveAndCloseAgentSession(ctx, machine, id)
+	return res.Outcome, res.ReasonKey, res.Detail, err
 }
 
-// spaceCloseBusyKey says why a busy Agent keeps the space open, in short words for the list ("running" in the
-// archive's own words covers working, a question, background work and subagents).
-func spaceCloseBusyKey(row proto.Session) string {
-	switch {
-	case row.Status == proto.StatusBlocked || row.State == proto.StateNeedsYou || row.PendingInteractions > 0:
-		return "hub-space_close.agent_waiting"
-	case !agentArchiveBusy(row):
-		return "hub-space_close.agent_keeps"
-	}
-	return "hub-space_close.agent_working"
-}
-
-// workspaceOutsiders: the workspace's live Agents the request does not name.
-func workspaceOutsiders(rows map[string]proto.Session, ws string, named []string) int {
-	n := 0
-	for id, row := range rows {
-		if inSpaceWorkspace(row, ws) && !slices.Contains(named, id) {
-			n++
-		}
-	}
-	return n
-}
-
-func (svc *Service) previewSpaceClose(ctx context.Context, lang i18n.Lang, machine string, req spaceCloseRequest, now time.Time) (spaceClosePreview, error) {
-	ids := compactSessionIDs(req.Sessions)
-	if len(ids) == 0 || len(ids) > spaceCloseMaxAgents {
-		return spaceClosePreview{}, spaceCloseRefusal(http.StatusBadRequest, "", "bad_request")
-	}
-	rows, err := svc.spaceCloseRows(ctx, machine)
-	if err != nil {
-		return spaceClosePreview{}, err
-	}
-	out := spaceClosePreview{Ready: true, Agents: make([]spaceCloseAgent, 0, len(ids))}
-	var acting []string
-	for _, id := range ids {
-		row, ok := rows[id]
-		agent := spaceCloseAgent{SessionID: id, Title: row.Title}
-		switch {
-		case !spaceCloseListed(row, ok):
-			agent.Outcome = spaceCloseGone
-		case agentCloseBusy(row):
-			agent.Outcome, agent.Reason = spaceCloseBlocked, i18n.T(lang, spaceCloseBusyKey(row))
-			out.Ready = false
-		case spaceCloseRunning(row):
-			agent.Outcome = spaceCloseWillClose
-			acting = append(acting, id)
-		default:
-			agent.Outcome = spaceCloseWillArchive
-			acting = append(acting, id)
-		}
-		out.Agents = append(out.Agents, agent)
-	}
-	ws := strings.TrimSpace(req.WorkspaceID)
-	closeWorkspace := ""
-	if ws != "" {
-		if workspaceOutsiders(rows, ws, ids) > 0 {
-			return spaceClosePreview{}, spaceCloseRefusal(http.StatusConflict, "space_changed", "changed")
-		}
-		out.Workspace = svc.spaceCloseWorkspacePreview(ctx, lang, machine, ws, req.Kind, rows)
-		if out.Workspace.Action == spaceCloseWorkspaceClose {
-			closeWorkspace = ws
-		}
-	}
-	if len(acting) == 0 && closeWorkspace == "" {
-		out.Ready = false
-	}
-	if out.Ready {
-		out.Token, out.ExpiresAt = svc.spaceCloses.plan(spaceClosePlan{machine: machine, sessions: acting, workspace: closeWorkspace,
-			expires: now.Add(spaceCloseTTL)}, now)
-	}
-	return out, nil
-}
-
-// spaceCloseWorkspacePreview: whether workspace ws closes, where it is, and its uncommitted files (which stay).
-func (svc *Service) spaceCloseWorkspacePreview(ctx context.Context, lang i18n.Lang, machine, ws, kind string, rows map[string]proto.Session) *spaceCloseWorkspace {
-	out := &spaceCloseWorkspace{WorkspaceID: ws, Kind: strings.TrimSpace(kind), Action: spaceCloseWorkspaceClose}
-	for _, row := range rows {
-		if row.WorkspaceID != ws && row.SpaceID != ws {
-			continue
-		}
-		if out.Kind == "" {
-			out.Kind = row.SpaceKind
-		}
-		if out.Path == "" {
-			out.Path = cmp.Or(row.WorkspaceCwd, row.Cwd)
-		}
-	}
-	if out.Kind != spaceCloseHerdr {
-		out.Action, out.Reason = spaceCloseWorkspaceKeep, i18n.T(lang, "hub-space_close.workspace_engine")
-		return out
-	}
-	if out.Path != "" && proto.NodeAbs(out.Path) {
-		look, cancel := context.WithTimeout(ctx, spaceCloseStatusWait)
-		var st proto.WorktreeStatus
-		if err := svc.call(look, machine, "worktree.status", map[string]any{"cwd": out.Path}, &st); err == nil {
-			out.Worktree, out.Branch, out.Dirty = st.Worktree, st.Branch, st.Dirty
-		}
-		cancel()
-	}
-	return out
-}
-
-func compactSessionIDs(in []string) []string {
-	var out []string
-	for _, id := range in {
-		if id = strings.TrimSpace(id); id != "" && !slices.Contains(out, id) {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
-func (svc *Service) confirmSpaceClose(ctx context.Context, lang i18n.Lang, machine, token string, now time.Time) (spaceCloseDone, error) {
-	if archiveSourceFrom(ctx) == nil {
-		ctx = withArchiveSource(ctx, &proto.ArchiveSource{Kind: proto.ArchiveSourceSpaceClose, Action: proto.ArchiveActionSpaceClose})
-	}
-	plan, err := svc.spaceCloses.take(token, machine, now)
-	if err != nil {
-		return spaceCloseDone{}, err
-	}
-	rows, err := svc.spaceCloseRows(ctx, machine)
-	if err != nil {
-		return spaceCloseDone{}, err
-	}
-	for _, id := range plan.sessions {
-		if row, ok := rows[id]; spaceCloseListed(row, ok) && agentCloseBusy(row) {
-			return spaceCloseDone{}, spaceCloseRefusal(http.StatusConflict, "agent_busy", "busy")
-		}
-	}
-	if plan.workspace != "" && workspaceOutsiders(rows, plan.workspace, plan.sessions) > 0 {
-		return spaceCloseDone{}, spaceCloseRefusal(http.StatusConflict, "space_changed", "changed")
-	}
-	out := spaceCloseDone{Agents: make([]spaceCloseAgent, len(plan.sessions))}
-	var wg sync.WaitGroup
-	gate := make(chan struct{}, spaceCloseParallel)
-	for i, id := range plan.sessions {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			gate <- struct{}{}
-			defer func() { <-gate }()
-			out.Agents[i] = svc.closeSpaceAgent(ctx, lang, machine, id, rows[id])
-		}()
-	}
-	wg.Wait()
-	var archived []string
-	allClosed := true
-	for _, a := range out.Agents {
-		if a.Archived {
-			archived = append(archived, a.SessionID)
-		}
-		if a.Outcome != archiveCloseClosed && a.Outcome != archiveCloseNotRunning && a.Outcome != spaceCloseGone {
-			allClosed = false
-		}
-	}
-	if plan.workspace != "" {
-		out.Workspace = svc.closeSpaceWorkspace(ctx, lang, machine, plan.workspace, allClosed)
-	}
-	if len(archived) > 0 {
-		out.UndoToken, out.UndoExpiresAt = svc.spaceCloses.undo(spaceCloseUndo{machine: machine, sessions: archived,
-			expires: now.Add(spaceCloseTTL)}, now)
-	}
-	svc.publishList(machine)
-	return out, nil
-}
-
-// closeSpaceAgent archives and closes one Agent, as "Archive and close" does.
-func (svc *Service) closeSpaceAgent(ctx context.Context, lang i18n.Lang, machine, id string, row proto.Session) spaceCloseAgent {
-	agent := spaceCloseAgent{SessionID: id, Title: row.Title}
-	res, err := svc.archiveAndCloseAgentSession(ctx, machine, id)
+// ArchiveRefusal reads the archive's refusal (agentArchiveError).
+func (h spaceCloseHost) ArchiveRefusal(err error) (status int, code string, ok bool) {
 	var refusal *agentArchiveError
-	switch {
-	case err == nil:
-		agent.Archived, agent.Outcome, agent.Detail = true, res.Outcome, res.Detail
-		if res.ReasonKey != "" {
-			agent.Reason = i18n.T(lang, res.ReasonKey)
-		}
-	case errors.As(err, &refusal) && refusal.status == http.StatusNotFound:
-		agent.Outcome = spaceCloseGone
-	case errors.As(err, &refusal) && refusal.code == "agent_busy":
-		agent.Outcome, agent.Reason = spaceCloseBlocked, i18n.T(lang, spaceCloseBusyKey(row))
-	default:
-		svc.logf("space close %s/%s: %v", machine, id, err)
-		agent.Outcome, agent.Reason = archiveCloseFailed, i18n.T(lang, "hub-agent_archives.storage")
+	if !errors.As(err, &refusal) {
+		return 0, "", false
 	}
-	return agent
+	return refusal.status, refusal.code, true
 }
 
-// closeSpaceWorkspace closes herdr workspace ws once its Agents are: it reads the list again first, since the node's
-// close stops whatever runs in the workspace without asking.
-func (svc *Service) closeSpaceWorkspace(ctx context.Context, lang i18n.Lang, machine, ws string, agentsClosed bool) *spaceCloseWorkspace {
-	out := &spaceCloseWorkspace{WorkspaceID: ws, Kind: spaceCloseHerdr, Action: spaceCloseWorkspaceKeep}
-	if !agentsClosed {
-		out.Reason = i18n.T(lang, "hub-space_close.workspace_agents_open")
-		return out
-	}
-	rows, err := svc.spaceCloseRows(ctx, machine)
-	if err != nil {
-		out.Reason = i18n.T(lang, "hub-space_close.workspace_failed")
-		return out
-	}
-	for _, row := range rows {
-		if inSpaceWorkspace(row, ws) {
-			// Closed Agents leave the list's live rows; one still there started or turned busy since.
-			out.Reason = i18n.T(lang, "hub-space_close.workspace_busy")
-			return out
-		}
-	}
-	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), spaceCloseWorkspaceMax)
-	defer cancel()
-	params := map[string]any{"workspace_id": ws, "kind": spaceCloseHerdr, "close_only": true, "preview": true}
-	var preview proto.WorktreeDeletePreview
-	if err := svc.call(call, machine, "worktree.delete", params, &preview); err != nil {
-		return spaceCloseWorkspaceFailed(out, lang, err)
-	}
-	params = map[string]any{"workspace_id": ws, "kind": spaceCloseHerdr, "close_only": true, "preview_token": preview.PreviewToken}
-	var res proto.WorktreeDeleteResult
-	if err := svc.call(call, machine, "worktree.delete", params, &res); err != nil {
-		return spaceCloseWorkspaceFailed(out, lang, err)
-	}
-	if !res.Removed {
-		out.Reason = i18n.T(lang, "hub-space_close.workspace_failed")
-		out.Detail = string(res.State)
-		return out
-	}
-	out.Action = spaceCloseWorkspaceDone
-	svc.logf("space close %s: closed workspace %s", machine, ws)
-	return out
+func (h spaceCloseHost) SetAgentArchive(ctx context.Context, machine, id string, archived bool) (proto.Session, error) {
+	return h.s.setAgentArchive(ctx, machine, id, archived)
 }
 
-func spaceCloseWorkspaceFailed(out *spaceCloseWorkspace, lang i18n.Lang, err error) *spaceCloseWorkspace {
-	out.Reason = i18n.T(lang, "hub-space_close.workspace_failed")
-	out.Detail = err.Error()
-	var re *rpc.Error
-	if errors.As(err, &re) && strings.TrimSpace(re.Message) != "" {
-		out.Detail = re.Message
-	}
-	return out
+func (h spaceCloseHost) WriteAgentArchiveError(w http.ResponseWriter, err error) {
+	h.s.writeAgentArchiveError(w, err)
 }
 
-func (svc *Service) undoSpaceClose(ctx context.Context, lang i18n.Lang, machine, token string, now time.Time) (spaceCloseUndone, error) {
-	if archiveSourceFrom(ctx) == nil {
-		ctx = withArchiveSource(ctx, &proto.ArchiveSource{Kind: proto.ArchiveSourceSpaceClose, Action: proto.ArchiveActionSpaceCloseUndo})
-	}
-	undo, err := svc.spaceCloses.takeUndo(token, machine, now)
-	if err != nil {
-		return spaceCloseUndone{}, err
-	}
-	out := spaceCloseUndone{Restored: []string{}}
-	for _, id := range undo.sessions {
-		if _, err := svc.setAgentArchive(ctx, machine, id, false); err != nil {
-			agent := spaceCloseAgent{SessionID: id, Outcome: archiveCloseFailed, Reason: i18n.T(lang, "hub-space_close.undo_failed")}
-			var refusal *agentArchiveError
-			if errors.As(err, &refusal) && refusal.status == http.StatusNotFound {
-				agent.Outcome, agent.Reason = spaceCloseGone, ""
-			}
-			out.Failed = append(out.Failed, agent)
-			continue
-		}
-		out.Restored = append(out.Restored, id)
-	}
-	return out, nil
+func (h spaceCloseHost) PublishList(machine string) []proto.Session { return h.s.publishList(machine) }
+
+func (h spaceCloseHost) RequestArchiveSource(r *http.Request, kind proto.ArchiveSourceKind, action proto.ArchiveSourceAction) context.Context {
+	return withArchiveSource(r.Context(), requestArchiveSource(r, kind, action))
 }
 
-func newSpaceCloseToken() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
-}
-
-// plan keeps a preview's token, dropping expired ones.
-func (b *spaceCloseBook) plan(p spaceClosePlan, now time.Time) (string, time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sweepLocked(now)
-	if b.plans == nil {
-		b.plans = map[string]spaceClosePlan{}
+func (h spaceCloseHost) EnsureArchiveSource(ctx context.Context, kind proto.ArchiveSourceKind, action proto.ArchiveSourceAction) context.Context {
+	if archiveSourceFrom(ctx) != nil {
+		return ctx
 	}
-	token := newSpaceCloseToken()
-	b.plans[token] = p
-	return token, p.expires
-}
-
-// take spends a preview's token: once, on its own machine, before it expires.
-func (b *spaceCloseBook) take(token, machine string, now time.Time) (spaceClosePlan, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sweepLocked(now)
-	p, ok := b.plans[token]
-	if !ok || p.machine != machine {
-		return spaceClosePlan{}, spaceCloseRefusal(http.StatusGone, "preview_expired", "expired")
-	}
-	delete(b.plans, token)
-	return p, nil
-}
-
-func (b *spaceCloseBook) undo(u spaceCloseUndo, now time.Time) (string, time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sweepLocked(now)
-	if b.undos == nil {
-		b.undos = map[string]spaceCloseUndo{}
-	}
-	token := newSpaceCloseToken()
-	b.undos[token] = u
-	return token, u.expires
-}
-
-func (b *spaceCloseBook) takeUndo(token, machine string, now time.Time) (spaceCloseUndo, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sweepLocked(now)
-	u, ok := b.undos[token]
-	if !ok || u.machine != machine {
-		return spaceCloseUndo{}, spaceCloseRefusal(http.StatusGone, "undo_expired", "undo_expired")
-	}
-	delete(b.undos, token)
-	return u, nil
-}
-
-func (b *spaceCloseBook) sweepLocked(now time.Time) {
-	for k, p := range b.plans {
-		if !now.Before(p.expires) {
-			delete(b.plans, k)
-		}
-	}
-	for k, u := range b.undos {
-		if !now.Before(u.expires) {
-			delete(b.undos, k)
-		}
-	}
+	return withArchiveSource(ctx, &proto.ArchiveSource{Kind: kind, Action: action})
 }

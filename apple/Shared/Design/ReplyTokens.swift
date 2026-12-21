@@ -24,5 +24,7 @@ nonisolated extension Theme {
         /// line's x-height tall.
         static let translationBarWidth: CGFloat = 220
         static let translationBarHeight: CGFloat = 12
+        /// The caution-tinted wash behind a reply's model-mismatch banner (#26534) and warning note.
+        static var cautionWash: Color { Theme.caution.opacity(0.14) }
     }
 }

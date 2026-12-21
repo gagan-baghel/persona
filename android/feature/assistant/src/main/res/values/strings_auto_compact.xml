@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_auto_compact_title">Auto-compaction &amp; idle release</string>
+    <string name="assistant_auto_compact_entry_on">Idle compaction on · Release after %1$d min</string>
+    <string name="assistant_auto_compact_entry_off">Idle compaction off · Release after %1$d min</string>
+    <string name="assistant_auto_compact_entry_summary">Context limits, idle summarization, and session release</string>
+    <string name="assistant_auto_compact_main_title">Main chat compaction</string>
+    <string name="assistant_auto_compact_main_window">Context limit (tokens)</string>
+    <string name="assistant_auto_compact_main_hint">A lower limit applies to the main chat and direction lead chats from their next start or message. Antigravity also gets it when you save. Enter 0 to follow the chat’s usual limit, such as the setting for its individual provider in Models.</string>
+    <string name="assistant_auto_compact_idle_title">Idle assistant chat compaction</string>
+    <string name="assistant_auto_compact_idle_enabled">Summarize idle assistant chats</string>
+    <string name="assistant_auto_compact_idle_hint">On: After the chat has been idle long enough and reached the token limit, Persona can summarize it before the next background message. Off: Persona skips that step. Compaction can still run before memory is released.</string>
+    <string name="assistant_auto_compact_agy_title">Antigravity idle compaction</string>
+    <string name="assistant_auto_compact_agy_enabled">Summarize idle Antigravity chats</string>
+    <string name="assistant_auto_compact_agy_hint">On: Persona uses these limits to summarize idle Antigravity task chats. Antigravity assistant chats use the assistant limits and need both switches on. Off: Antigravity skips idle compaction. Saved changes sync to online computers immediately.</string>
+    <string name="assistant_auto_compact_idle_minutes">Idle time (minutes)</string>
+    <string name="assistant_auto_compact_context_tokens">Token threshold</string>
+    <string name="assistant_auto_compact_release_title">Idle session release</string>
+    <string name="assistant_auto_compact_release_minutes">Release after (minutes)</string>
+    <string name="assistant_auto_compact_release_hint">Persona frees memory after the main chat has been idle this long. Your history stays available. Before release, Persona can still summarize a chat that reaches the saved token threshold, even with idle compaction off. The new timer applies with the next main-chat message.</string>
+    <string name="assistant_auto_compact_range_main">0, or %1$s to %2$s tokens</string>
+    <string name="assistant_auto_compact_range_minutes">%1$s to %2$s minutes</string>
+    <string name="assistant_auto_compact_range_tokens">%1$s to %2$s tokens</string>
+    <string name="assistant_auto_compact_number_invalid">Enter a whole number in this range. %1$s</string>
+    <string name="assistant_auto_compact_legacy">Some controls are unavailable on this Persona server. Update your Persona server to change them.</string>
+    <string name="assistant_auto_compact_save">Save compaction and release</string>
+    <string name="assistant_auto_compact_saving">Saving…</string>
+    <string name="assistant_auto_compact_saved">Saved</string>
+    <string name="assistant_auto_compact_save_error">Couldn’t save these settings. %1$s</string>
+    <string name="assistant_auto_compact_unconfirmed">The Persona server did not confirm every change.</string>
+    <string name="assistant_auto_compact_wrong_assistant">The Persona server didn’t confirm the selected assistant.</string>
+</resources>

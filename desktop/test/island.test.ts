@@ -1,3 +1,4 @@
+import { EntryPreferences } from "../src/entry-preferences.js";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { registerHooks } from "node:module";
@@ -101,6 +102,7 @@ test("the island's scheme serves its page's three files and nothing else", () =>
   ]) assert.equal(islandFile(raw), undefined, raw);
 });
 
+const islandChoice = (island: boolean) => new EntryPreferences("darwin", { update: async () => {} }, { island });
 const ISLAND_STUB_KEY = "__personaIslandElectronStub";
 let islandCaseSeq = 0;
 
@@ -230,23 +232,24 @@ export const screen = s.screen;`,
 
   const opened: string[] = [];
   const mod = await import(`../src/island.js?case=${caseId}`) as typeof import("../src/island.js");
-  const island = new mod.NotchIsland(route => { opened.push(route); });
+  const actions: [string, string | undefined][] = [];
+  const island = new mod.NotchIsland(route => { opened.push(route); }, (action, id) => actions.push([action, id]));
 
   t.after(() => {
-    island.setEnabled(false);
+    island.applyPreference(islandChoice(false));
     hooks.deregister();
     delete (globalThis as Record<string, unknown>)[ISLAND_STUB_KEY];
     if (origPlatform) Object.defineProperty(process, "platform", origPlatform);
   });
 
   const ownEvent = (w: StubIslandWindow) => ({ sender: w.webContents, senderFrame: w.webContents.mainFrame });
-  return { island, screen, ipcMain, windows, opened, ownEvent };
+  return { island, screen, ipcMain, windows, opened, actions, ownEvent };
 }
 
 test("NotchIsland cleans up screen/IPC listeners and open state when its window closes externally", async (t) => {
   const { island, screen, ipcMain, windows, ownEvent } = await createIslandHarness(t);
   island.setState({ needsYou: 1, rows: [row(1)] }, 1);
-  island.setEnabled(true);
+  island.applyPreference(islandChoice(true));
   const w1 = windows[0];
   assert.ok(w1);
   assert.equal(screen.listenerCount("display-metrics-changed"), 1);
@@ -265,7 +268,7 @@ test("NotchIsland cleans up screen/IPC listeners and open state when its window 
   assert.equal(ipcMain.listenerCount("island:open"), 0, "external close must remove island:open listener");
 
   // Re-enabling must not duplicate screen listeners and must start closed (not open).
-  island.setEnabled(true);
+  island.applyPreference(islandChoice(true));
   const w2 = windows[1];
   assert.ok(w2);
   w2.webContents.emit("did-finish-load");
@@ -280,12 +283,12 @@ test("NotchIsland handles loadURL rejection on destroy and reports disabled when
   process.on("unhandledRejection", onUnhandled);
   t.after(() => process.removeListener("unhandledRejection", onUnhandled));
 
-  island.setEnabled(true);
-  island.setEnabled(false);
+  island.applyPreference(islandChoice(true));
+  island.applyPreference(islandChoice(false));
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(unhandled, [], "destroying while loadURL is pending must not trigger an unhandledRejection");
 
-  island.setEnabled(true);
+  island.applyPreference(islandChoice(true));
   const w = windows.at(-1);
   assert.ok(w);
   w.destroyed = true;
@@ -314,7 +317,7 @@ test("NotchIsland cancels a pending hover-close timer when a row is clicked", as
 
   const { island, ipcMain, windows, opened, ownEvent } = await createIslandHarness(t);
   island.setState({ needsYou: 1, rows: [row(1)] }, 1);
-  island.setEnabled(true);
+  island.applyPreference(islandChoice(true));
   const w = windows[0];
   assert.ok(w);
 
@@ -332,7 +335,7 @@ test("NotchIsland cancels a pending hover-close timer when a row is clicked", as
 test("NotchIsland rejects null and detached senderFrame on IPC channels", async (t) => {
   const { island, ipcMain, windows, opened, ownEvent } = await createIslandHarness(t);
   island.setState({ needsYou: 1, rows: [row(1)] }, 1);
-  island.setEnabled(true);
+  island.applyPreference(islandChoice(true));
   const w = windows[0];
   assert.ok(w);
 
@@ -354,7 +357,7 @@ test("NotchIsland rejects null and detached senderFrame on IPC channels", async 
 test("NotchIsland guards destroyed webContents across IPC authorization and render() triggers", async (t) => {
   const { island, screen, ipcMain, windows, opened } = await createIslandHarness(t);
   island.setState({ needsYou: 1, rows: [row(1)] }, 1);
-  island.setEnabled(true);
+  island.applyPreference(islandChoice(true));
   const w = windows[0];
   assert.ok(w);
   const liveFrame = w.webContents.mainFrame;
@@ -406,4 +409,46 @@ test("something live takes the pill's left side, the Agents' most urgent count m
   assert.deepEqual(view.sides.map(s => s?.category), [undefined, "needs_you"]);
   assert.equal(view.live.length, 1);
   assert.equal(islandRectOf(display, true, 3).height - islandRectOf(display, true, 2).height, 48);
+});
+
+test("a ringing call cannot open the island without opt-in and the existing choice restores the current rows", async t => {
+  const { island, windows, ipcMain } = await createIslandHarness(t);
+  island.setLiveWords(liveWords);
+  island.setRings([ringing]);
+  island.setLive({ offers: { call: true, meeting: true }, call: { name: "Persona", muted: false } });
+  const entries = new EntryPreferences("darwin", { update: async () => {} }, { trayCall: true });
+  assert.equal(island.applyPreference(entries).enabled, false);
+  assert.equal(windows.length, 0);
+  assert.equal(ipcMain.listenerCount("island:live"), 0);
+
+  await entries.setIsland(true);
+  assert.equal(island.applyPreference(entries).enabled, true);
+  const w = windows[0]!;
+  w.webContents.emit("did-finish-load");
+  assert.equal(w.visible, true);
+  const view = w.views.at(-1) as ReturnType<typeof islandViewOf>;
+  assert.equal(view.open, true);
+  assert.deepEqual(view.live.map(r => r.kind), ["ring", "call"]);
+  await entries.setIsland(false);
+  assert.equal(island.applyPreference(entries).enabled, false);
+  assert.equal(w.destroyed, true);
+  island.setRings([ringing]);
+  assert.equal(windows.length, 1);
+  assert.equal(ipcMain.listenerCount("island:live"), 0);
+});
+
+test("island clicks use current session controls even with every shortcut off", async t => {
+  const { island, windows, ipcMain, ownEvent, actions } = await createIslandHarness(t);
+  island.setLiveWords(liveWords);
+  island.setRings([ringing]);
+  island.setLive({ offers: { call: true, meeting: true }, recording: { name: "Meeting", paused: false } });
+  island.applyPreference(islandChoice(true));
+  const event = ownEvent(windows[0]!);
+  const click = (id: string) => ipcMain.emit("island:live", event, id);
+  for (const id of ["call", "start-meeting", "unknown", "resume-recording", "hang-up"]) click(id);
+  assert.deepEqual(actions, []);
+  for (const id of ["answer", "open", "pause-recording", "stop-recording"]) click(id);
+  assert.deepEqual(actions, [["answer", ringing.id], ["open", undefined], ["pause-recording", undefined], ["stop-recording", undefined]]);
+  island.applyPreference(islandChoice(false));
+  assert.equal(click("open"), false);
 });

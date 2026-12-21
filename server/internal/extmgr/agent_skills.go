@@ -26,10 +26,10 @@ import (
 // an upgrade, a switch, a rollback, `extension dev`) or to the markets; a computer whose set did not change since the
 // last one it took is not called.
 //
-// Only a package from the official market (officialPackage) or one under `personad extension dev` may give the Agents
-// a skill; any other package's skill marked agents goes to the assistant's computer as before, and nowhere else. Every
-// skill's digest is its ProgramSkillDigest over the files as that computer's platform gets them (with only its own
-// builds of the skill's programs), and the node keeps nothing that does not hash to it.
+// Only extensions admitted by agentSkillsAllowed may give the Agents a skill. Other extensions' skills marked agents
+// go to the assistant's computer as before. Every skill's digest is its ProgramSkillDigest over the files as that
+// computer's platform gets them (with only its own builds of the skill's programs), and the node keeps nothing that
+// does not hash to it.
 
 // agentSkillsWait is how long one computer's round may take: a skill of 8 MB over a slow link.
 const agentSkillsWait = 10 * time.Minute
@@ -203,10 +203,14 @@ func (m *Machine) agentSkillsCapable() bool {
 	return m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.AgentSkills)
 }
 
-// agentSkillsAllowed: p may give the Agents its skills: a package from the official market (officialPackage), or one
-// under `personad extension dev`. specOf is the markets' spec by id (marketSpec).
+// agentSkillsAllowed: p may give the Agents its skills if it is a package from the official market, a standard
+// built-in, or a package under `personad extension dev`. Standard built-ins ship in the binary and are trusted like
+// official-market packages (extension_sandbox.go). specOf is the markets' spec by id (marketSpec).
 func agentSkillsAllowed(p *extension.Extension, specOf func(id string) (string, bool)) bool {
-	return p.Record.Source == extension.SourceDev || officialPackage(p.Record, specOf)
+	rec := p.Record
+	return rec.Source == extension.SourceDev ||
+		rec.Source == extension.SourceBuiltin && rec.UsesPublicRuntime() ||
+		officialPackage(rec, specOf)
 }
 
 // agentSkills are the skills the Agents on a computer of platform get ("" when the computer has not said: then no
@@ -240,7 +244,7 @@ func (ps *extensions) agentSkills(platform string, specOf func(id string) (strin
 			continue
 		}
 		if !agentSkillsAllowed(p, cachedSpec) {
-			ps.dataLog("agents/"+p.Record.ID, fmt.Sprintf("plugin %s: skills for Agents not sent: only a package from the official market, or one under extension dev, gives Agents skills", p.Record.ID))
+			ps.dataLog("agents/"+p.Record.ID, fmt.Sprintf("plugin %s: skills for Agents not sent: only a package from the official market, a standard built-in, or a package under extension dev gives Agents skills", p.Record.ID))
 			continue
 		}
 		ps.dataLogged.Delete("agents/" + p.Record.ID)
@@ -468,6 +472,32 @@ func (h *Manager) syncAgentSkills(ctx context.Context, m *Machine, connected boo
 	ps.agentSkillsState.remember(id, key)
 	ps.agentSkillsState.finished(id)
 	ps.dataLogged.Delete(logKey)
+	h.invalidateCapabilityManifest(id)
+}
+
+func (h *Manager) invalidateCapabilityManifest(machineID string) {
+	if h == nil || machineID == "" {
+		return
+	}
+	if inv, ok := h.opts.Devices.(interface{ InvalidateCapabilityManifest(string) }); ok && inv != nil {
+		inv.InvalidateCapabilityManifest(machineID)
+	}
+}
+
+// ResyncAgentSkills clears remembered per-node skill digests, invalidates cached fleet capability
+// manifests, and pushes the current agent skill set to every online computer.
+func (h *Manager) ResyncAgentSkills(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	ps := h.extensions
+	for _, m := range h.machinesNow() {
+		if ps != nil {
+			ps.agentSkillsState.remember(m.cfg.ID, "")
+		}
+		h.invalidateCapabilityManifest(m.cfg.ID)
+	}
+	h.syncAgentSkillsEverywhere(ctx)
 }
 
 // syncAgentSkillsEverywhere hands every computer online its set (syncAgentSkills); those away get it when they connect.

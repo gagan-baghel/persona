@@ -5,6 +5,8 @@ import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.FinishedPanes
 import persona.core.contracts.api.MAX_TAB_LABEL_LENGTH
 import persona.core.contracts.api.NewPaneTab
+import persona.core.contracts.api.PANE_CWD_FEATURE
+import persona.core.contracts.api.PANE_HOME_SPACE_FEATURE
 import persona.core.contracts.api.PaneAgentResult
 import persona.core.contracts.api.PaneGitOp
 import persona.core.contracts.api.PaneGitResult
@@ -14,6 +16,7 @@ import persona.core.contracts.api.PanesResponse
 import persona.core.contracts.api.TerminalPanes
 import persona.core.contracts.api.normalizeTabLabel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -30,16 +33,26 @@ import okhttp3.Response
  */
 class HttpTerminalPanes internal constructor(
     override val available: Flow<Boolean>,
+    override val homeSpaceAvailable: Flow<Boolean> = flowOf(false),
     private val writable: () -> Boolean = { true },
+    private val paneCwd: () -> Boolean = { true },
+    private val paneHomeSpace: () -> Boolean = { false },
     private val request: suspend (String, String, RequestBody?, Long?) -> Response,
 ) : TerminalPanes {
     constructor(connection: OkHttpHubConnection) : this(
         available = connection.serverFeatures.map { TERMINAL_PANES in it },
+        homeSpaceAvailable = connection.serverFeatures.map { HOME_SPACE in it },
         writable = { connection.currentHello.value?.hello?.readOnly != true },
+        paneCwd = { PANE_CWD in connection.serverFeatures.value },
+        paneHomeSpace = { HOME_SPACE in connection.serverFeatures.value },
         request = { path, method, body, timeout ->
             connection.request(path, method, body, readTimeoutSeconds = timeout)
         },
     )
+
+    override fun opensInFolder(machineId: String): Boolean = paneCwd()
+
+    override fun supportsHomeSpace(machineId: String): Boolean = paneHomeSpace()
 
     override fun canWrite(machineId: String): Boolean = writable()
 
@@ -49,6 +62,23 @@ class HttpTerminalPanes internal constructor(
     override suspend fun newTab(machineId: String, workspaceId: String, kind: String?, cwd: String?): NewPaneTab {
         val payload = newTabBody(workspaceId, kind, cwd).toString().toRequestBody(JSON_MEDIA_TYPE)
         // The hub gives the node 30 s to open the tab (without taking the computer's focus).
+        return request(panesPath(machineId), "POST", payload, ACTION_TIMEOUT_SECONDS).use { JsonCodec.decodeFromString(body(it)) }
+    }
+
+    override suspend fun openInFolder(machineId: String, cwd: String, workspaceId: String?): NewPaneTab {
+        val trimmedCwd = cwd.trim()
+        require(trimmedCwd.isNotEmpty()) { "cwd is required" }
+        val payload = openInFolderBody(trimmedCwd, workspaceId).toString().toRequestBody(JSON_MEDIA_TYPE)
+        return request(panesPath(machineId), "POST", payload, ACTION_TIMEOUT_SECONDS).use { JsonCodec.decodeFromString(body(it)) }
+    }
+
+    override suspend fun openHomeShell(
+        machineId: String,
+        reuse: Boolean,
+        cwd: String?,
+        kind: String?,
+    ): NewPaneTab {
+        val payload = homeShellBody(reuse, cwd, kind).toString().toRequestBody(JSON_MEDIA_TYPE)
         return request(panesPath(machineId), "POST", payload, ACTION_TIMEOUT_SECONDS).use { JsonCodec.decodeFromString(body(it)) }
     }
 
@@ -172,6 +202,8 @@ class HttpTerminalPanes internal constructor(
         /** The hub's feature for `/machines/{mid}/panes` and the `pane:` terminal address. */
         const val TERMINAL_PANES = "terminal_panes"
         const val NEW_SPACE = "pane_new_space"
+        const val PANE_CWD = PANE_CWD_FEATURE
+        const val HOME_SPACE = PANE_HOME_SPACE_FEATURE
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         /** Matches hub `nodeActions` deadlines plus client margin (`server/internal/hub/panes.go`). */
@@ -207,4 +239,19 @@ internal fun newTabBody(workspaceId: String, kind: String?, cwd: String?): JsonO
     if (!kind.isNullOrBlank()) put("kind", kind)
     if (!cwd.isNullOrBlank()) put("cwd", cwd)
     if (workspaceId.isBlank() && !cwd.isNullOrBlank()) put("new_space", true)
+}
+
+/** Open Terminal Here (`POST …/panes {cwd, workspace_id?}`): never sends `new_space` so nodes with `pane_cwd` alone work. */
+internal fun openInFolderBody(cwd: String, workspaceId: String?): JsonObject = buildJsonObject {
+    require(cwd.isNotBlank())
+    put("cwd", cwd)
+    workspaceId?.trim()?.takeIf(String::isNotEmpty)?.let { put("workspace_id", it) }
+}
+
+/** Home space shell (`POST …/panes {home: true, reuse, cwd?, kind?}`): never sends `workspace_id` or `new_space`. */
+internal fun homeShellBody(reuse: Boolean, cwd: String? = null, kind: String? = null): JsonObject = buildJsonObject {
+    put("home", true)
+    put("reuse", reuse)
+    cwd?.trim()?.takeIf(String::isNotEmpty)?.let { put("cwd", it) }
+    kind?.trim()?.takeIf(String::isNotEmpty)?.let { put("kind", it) }
 }

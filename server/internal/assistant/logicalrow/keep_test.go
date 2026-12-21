@@ -2,11 +2,12 @@ package logicalrow
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -17,14 +18,25 @@ func makeRef(machine, session string) assistantwire.SessionRef {
 	return ref
 }
 
-func makeSeg(id string, ordinal int, machine, session, state string) conversationlog.Segment {
-	var s conversationlog.Segment
+func makeSeg(id string, ordinal int, machine, session, state string) logwire.Segment {
+	var s logwire.Segment
 	s.ID = id
 	s.Ordinal = ordinal
 	s.MachineID = machine
 	s.SessionID = session
 	s.State = state
 	return s
+}
+
+func TestExplicitKeepPinningALeaderDoesNotReorderSessions(t *testing.T) {
+	leads := []assistantwire.SessionRef{makeRef("mac", "first"), makeRef("mac", "second")}
+	pins := []assistantwire.ConversationPin{{MachineID: "mac", ConversationID: "second"}, {MachineID: "mac", ConversationID: "chat"}}
+	want := append(slices.Clone(leads), makeRef("mac", "chat"))
+	for _, list := range [][]assistantwire.ConversationPin{pins, pins[1:]} {
+		if got := ExplicitKeep(nil, nil, nil, assistantwire.SessionRef{}, list, leads); !slices.Equal(got, want) {
+			t.Fatalf("explicit keep %v, want %v", got, want)
+		}
+	}
 }
 
 func TestResolveKeepPreservesPlainRefsWithoutLogicalRows(t *testing.T) {
@@ -52,7 +64,7 @@ func TestResolveKeepMapsLogicalRootsToActivePhysicalSegmentsAndSkipsDeletedOrArc
 			SessionID: "main-logical",
 			Epoch:     3,
 			UpdatedAt: now.Add(-time.Hour),
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeSeg("s1", 1, "hub-root", "main-logical", "retired"),
 				makeSeg("s2", 2, "worker-alias", "agy-main-active", "active"),
 			},
@@ -62,7 +74,7 @@ func TestResolveKeepMapsLogicalRootsToActivePhysicalSegmentsAndSkipsDeletedOrArc
 			SessionID: "lead-logical",
 			Epoch:     2,
 			UpdatedAt: now.Add(-2 * time.Hour),
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeSeg("l1", 1, "hub-root", "lead-logical", "retired"),
 				makeSeg("l2", 2, "hub-root", "agy-lead-active", "active"),
 			},
@@ -72,7 +84,7 @@ func TestResolveKeepMapsLogicalRootsToActivePhysicalSegmentsAndSkipsDeletedOrArc
 			SessionID: "deleted-logical",
 			Deleted:   true,
 			UpdatedAt: now,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeSeg("d1", 1, "hub-root", "agy-deleted-active", "active"),
 			},
 		},
@@ -80,7 +92,7 @@ func TestResolveKeepMapsLogicalRootsToActivePhysicalSegmentsAndSkipsDeletedOrArc
 			MachineID: "hub-root",
 			SessionID: "archived-extra",
 			UpdatedAt: now,
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeSeg("a1", 1, "hub-root", "agy-archived-extra", "active"),
 			},
 		},
@@ -88,7 +100,7 @@ func TestResolveKeepMapsLogicalRootsToActivePhysicalSegmentsAndSkipsDeletedOrArc
 			MachineID: "hub-root",
 			SessionID: "active-extra-older",
 			UpdatedAt: now.Add(-3 * time.Hour),
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeSeg("e1", 1, "hub-root", "agy-extra-older", "active"),
 			},
 		},
@@ -96,7 +108,7 @@ func TestResolveKeepMapsLogicalRootsToActivePhysicalSegmentsAndSkipsDeletedOrArc
 			MachineID: "hub-root",
 			SessionID: "active-extra-newer",
 			UpdatedAt: now.Add(-10 * time.Minute),
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeSeg("e2", 1, "worker-alias", "agy-extra-newer", "active"),
 			},
 		},
@@ -136,7 +148,7 @@ func TestResolveKeepBoundsExtraLogicalConversations(t *testing.T) {
 		MachineID: "m1",
 		SessionID: "main-logical",
 		UpdatedAt: now.Add(-48 * time.Hour), // older than all extra rows, still always kept via base
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeSeg("m", 2, "m1", "agy-main-seg", "active"),
 		},
 	})
@@ -145,7 +157,7 @@ func TestResolveKeepBoundsExtraLogicalConversations(t *testing.T) {
 			MachineID: "m1",
 			SessionID: fmt.Sprintf("extra-%03d", i),
 			UpdatedAt: now.Add(-time.Duration(i) * time.Minute),
-			Segments: []conversationlog.Segment{
+			Segments: []logwire.Segment{
 				makeSeg(fmt.Sprintf("s-%03d", i), 1, "m1", fmt.Sprintf("agy-extra-%03d", i), "active"),
 			},
 		})

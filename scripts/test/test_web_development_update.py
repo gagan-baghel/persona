@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -23,6 +24,127 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("webdev", ROOT / "server/internal/update/webdev.py")
 webdev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(webdev)
+
+
+class ProtocolFloorParsing(unittest.TestCase):
+    def test_reads_the_three_constants(self):
+        text = """package proto
+
+const (
+\tProtocol          = 1
+\tMinClientProtocol = 2
+\tMinAppBuild       = 0
+)
+"""
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 1, "min_client_protocol": 2, "min_app_build": 0})
+
+    def test_accepts_go_integer_literal_forms(self):
+        text = "Protocol = 0x10\nMinClientProtocol = 0o10\nMinAppBuild = 0b1010\n"
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 16, "min_client_protocol": 8, "min_app_build": 10})
+
+    def test_ignores_expressions_negatives_and_other_names(self):
+        text = """const (
+\tProtocol = proto.Major + 1
+\tMinClientProtocol = -3
+\tMinAppBuild = 9_000
+\tOther = 7
+\tProtocol = 42
+)
+"""
+        # Only the last plain literal for a recognized name wins; expressions
+        # and negatives are skipped without failing the whole read.
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 42, "min_app_build": 9000})
+
+    def test_empty_or_garbage_yields_no_floors(self):
+        self.assertEqual(webdev.parse_protocol_floors(""), {})
+        self.assertEqual(webdev.parse_protocol_floors("not go at all\nProtocol = x\n"), {})
+
+    def test_rejects_expression_suffixes_and_accepts_trailing_comments(self):
+        # A leading literal must not be truncated from a larger expression.
+        self.assertEqual(webdev.parse_protocol_floors("MinClientProtocol = 2 + 1\n"), {})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 1 << 1\n"), {})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 2, extra\n"), {})
+        # A pure literal with an end-of-line comment still parses.
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 3 // comment\n"),
+                         {"protocol": 3})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 3 /* block */\n"),
+                         {"protocol": 3})
+        # The three constants with trailing comments all resolve.
+        text = "Protocol = 1 // p\nMinClientProtocol = 2 /* c */\nMinAppBuild = 0\n"
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 1, "min_client_protocol": 2, "min_app_build": 0})
+
+
+class ProtocolFloorResolve(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="persona-protocol-resolve-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.repo = self.root / "remote"
+        self.repo.mkdir()
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
+                   GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.com")
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=self.repo, env=env, check=True)
+        self.env = env
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True,
+                                       env=self.env, stderr=subprocess.DEVNULL).strip()
+
+    def commit_protocol(self, content):
+        path = self.repo / "server/internal/proto/features_protocol.go"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "protocol")
+        return self.git("rev-parse", "HEAD")
+
+    def resolve(self):
+        repository = patch.object(webdev, "REPOSITORY", self.repo.as_uri())
+        repository.start()
+        self.addCleanup(repository.stop)
+        work = self.root / "resolve"
+        work.mkdir()
+        return webdev.resolve({"work": str(work)})
+
+    def test_resolve_attaches_valid_floors(self):
+        self.commit_protocol("""package proto
+const (
+\tProtocol = 3
+\tMinClientProtocol = 2
+\tMinAppBuild = 9
+)
+""")
+        selected = self.resolve()
+        self.assertEqual(selected["protocol"], 3)
+        self.assertEqual(selected["min_client_protocol"], 2)
+        self.assertEqual(selected["min_app_build"], 9)
+
+    def test_resolve_omits_floors_when_file_absent(self):
+        (self.repo / "readme").write_text("no protocol file")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "without protocol")
+        selected = self.resolve()
+        self.assertNotIn("protocol", selected)
+        self.assertNotIn("min_client_protocol", selected)
+        self.assertNotIn("min_app_build", selected)
+
+    def test_resolve_omits_unparseable_values(self):
+        self.commit_protocol("""package proto
+const (
+\tProtocol = someExpression
+\tMinClientProtocol = -1
+\tMinAppBuild = 9
+)
+""")
+        selected = self.resolve()
+        self.assertNotIn("protocol", selected)
+        self.assertNotIn("min_client_protocol", selected)
+        self.assertEqual(selected["min_app_build"], 9)
 
 
 class DevelopmentFixtures(unittest.TestCase):
@@ -367,6 +489,47 @@ if args == ['tool', 'dist', 'list']:
             time.sleep(.01)
         self.fail("timed out waiting for a pid in " + path.name)
 
+    def test_cancellation_is_not_swallowed_while_waiting_for_a_child(self):
+        # interrupt() unwinds by raising from the signal handler and ignores any
+        # later signal, so code that catches OSError must not see the exception:
+        # selectors drop an InterruptedError while run() reads a child's output
+        # on every Python, and so does Python 3.15's kqueue wait on macOS (#30000).
+        handlers = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+        self.addCleanup(lambda: [signal.signal(s, h) for s, h in handlers.items()])
+        main = threading.main_thread().ident
+        for output in (True, False):
+            with self.subTest(output=output):
+                ready = self.root / f"ready-{output}"
+                child = self.tool(f"linger-{output}", f'''import os, pathlib, signal, time
+signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+pathlib.Path({str(ready)!r} + ".tmp").write_text(str(os.getpid()))
+os.replace({str(ready)!r} + ".tmp", {str(ready)!r})
+time.sleep(5)
+''')
+
+                def cancel():
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    time.sleep(.2)  # Past Popen's deferred cancellation and into the wait.
+                    signal.pthread_kill(main, signal.SIGINT)
+
+                for s in handlers:
+                    signal.signal(s, webdev.interrupt)
+                sender = threading.Thread(target=cancel)
+                started = time.monotonic()
+                sender.start()
+                try:
+                    with self.assertRaises(Exception) as caught:
+                        webdev.run([child], output=output)
+                finally:
+                    sender.join()
+                self.assertLess(time.monotonic() - started, 4, "cancellation waited for the child to exit")
+                self.assertNotIsInstance(caught.exception, OSError, "code that catches OSError would swallow it")
+                self.assertEqual(webdev.backup_failure_reason(caught.exception), "interrupted")
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(int(ready.read_text()), 0)
+
     def test_cancellation_resumes_writers_and_reaps_child_group(self):
         for phase, cancel_signal in (("quiesce", signal.SIGINT), ("dump", signal.SIGTERM),
                                      ("resume", signal.SIGINT), ("failed-resume", signal.SIGINT),
@@ -640,6 +803,8 @@ pathlib.Path({str(resumed)!r}).touch()
         self.assertIn("task-workspaces/", manifest["backup_scope"]["runtime_exclusions"])
         self.assertIn("finished-terminal-tails/", manifest["backup_scope"]["runtime_exclusions"])
         self.assertIn(".search/", manifest["backup_scope"]["knowledge_exclusions"])
+        self.assertIn("outbound_compose.jsonl*", manifest["backup_scope"]["knowledge_exclusions"])
+        self.assertIn("outbound_doc_writes.jsonl*", manifest["backup_scope"]["knowledge_exclusions"])
         with tarfile.open(snapshot / "files.tar.gz") as archive:
             names = set(archive.getnames())
             self.assertEqual(archive.extractfile("root-0/uploads/image").read(), b"stored upload")
@@ -653,6 +818,8 @@ pathlib.Path({str(resumed)!r}).touch()
         files = ("extensions/installed/example.json", "extensions/cache/package",
                  "task-workspaces/task/pack", "new-workspace/note", "docker/db-password",
                  "docker/unrelated/state", "data/.search/index", "uploads/terminal/paste",
+                 "data/outbound_compose.jsonl", "data/outbound_compose.jsonl.1",
+                 "data/outbound_doc_writes.jsonl", "data/outbound_doc_writes.jsonl.1",
                  "data/recordings/meeting/attachments/audio/segment", "tls/hub.key")
         for name in files:
             file = runtime / name
@@ -704,7 +871,16 @@ pathlib.Path({str(resumed)!r}).touch()
             self.assertEqual(extensions["cache"]["purpose_key"], "extension_cache")
             self.assertTrue(extensions["installed"]["included"])
             self.assertEqual(extensions["installed"]["purpose_key"], "extensions")
-            self.assertFalse(browse("data")[1][".search"]["included"])
+            data_entries = browse("data")[1]
+            self.assertFalse(data_entries[".search"]["included"])
+            self.assertFalse(data_entries["outbound_compose.jsonl"]["included"])
+            self.assertEqual(data_entries["outbound_compose.jsonl"]["purpose_key"], "outbound_compose_telemetry")
+            self.assertFalse(data_entries["outbound_compose.jsonl.1"]["included"])
+            self.assertEqual(data_entries["outbound_compose.jsonl.1"]["purpose_key"], "outbound_compose_telemetry")
+            self.assertFalse(data_entries["outbound_doc_writes.jsonl"]["included"])
+            self.assertEqual(data_entries["outbound_doc_writes.jsonl"]["purpose_key"], "outbound_doc_write_ledger")
+            self.assertFalse(data_entries["outbound_doc_writes.jsonl.1"]["included"])
+            self.assertEqual(data_entries["outbound_doc_writes.jsonl.1"]["purpose_key"], "outbound_doc_write_ledger")
             tree, meeting = browse("data/recordings/meeting/attachments")
             self.assertEqual(tree["parent"], "data/recordings/meeting")
             self.assertEqual(tree["breadcrumbs"][-1], {"name": "attachments", "path": tree["path"]})
@@ -877,8 +1053,8 @@ pathlib.Path({str(resumed)!r}).touch()
         def interrupt(*args):
             self.assertEqual((self.root / "events").read_text().splitlines(), ["pause", "resume"] * 2)
             self.assertFalse((store / "coordination-pending.json").exists())
-            raise InterruptedError()
-        with patch.object(webdev, "archive_programs", interrupt), self.assertRaises(InterruptedError):
+            raise webdev.Cancelled()
+        with patch.object(webdev, "archive_programs", interrupt), self.assertRaises(webdev.Cancelled):
             webdev.snapshot(request)
         self.assertEqual(list(store.glob("snapshot-*")), [store / first["id"]])
         self.assertFalse(list(store.glob(".incomplete-*")))
@@ -1321,6 +1497,68 @@ else: raise SystemExit(3)
                         self.assertEqual((restored_kb / rel).read_bytes(), body)
                     self.assertFalse((restored_kb / f"recordings/{rec_id}/attachments/audio").exists())
                     self.assertFalse((restored_kb / "recordings/sample-meeting/attachments/audio").exists())
+                finally:
+                    self.root = previous_root
+
+    def test_snapshot_excludes_outbound_compose_telemetry_from_knowledge_bases(self):
+        for layout in ("default", "external-kb", "extra-manager"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory(dir=self.root) as directory:
+                previous_root = self.root
+                self.root = Path(directory)
+                try:
+                    request = self.history_fixture()
+                    runtime = Path(request["runtime"])
+                    if layout == "default":
+                        kb = runtime / "data"
+                        root_prefix = "root-0/data"
+                    elif layout == "external-kb":
+                        kb = self.root / "external-kb"
+                        kb.mkdir()
+                        manager_dir = runtime / "managers/assistant"
+                        manager_dir.mkdir(parents=True)
+                        (manager_dir / "manager.json").write_text(json.dumps({"kb_dir": str(kb)}))
+                        root_prefix = None
+                    else:
+                        extra_mgr = runtime / "managers/m-extra"
+                        extra_mgr.mkdir(parents=True)
+                        (extra_mgr / "manager.json").write_text(json.dumps({"database_url": "extra-db"}))
+                        kb = extra_mgr / "data"
+                        root_prefix = "root-0/managers/m-extra/data"
+
+                    kb.mkdir(parents=True, exist_ok=True)
+                    for name in ("outbound_compose.jsonl", "outbound_compose.jsonl.1", "outbound_doc_writes.jsonl", "outbound_doc_writes.jsonl.1"):
+                        (kb / name).write_text('{"mode":"shadow","outcome":"composed"}\n')
+                    nested = kb / "notes/outbound_compose.jsonl"
+                    nested.parent.mkdir(parents=True, exist_ok=True)
+                    nested.write_bytes(b"user note with matching basename")
+                    nested_doc = kb / "notes/outbound_doc_writes.jsonl"
+                    nested_doc.write_bytes(b"user doc ledger note kept")
+
+                    receipt = webdev.snapshot(request)
+                    snapshot = runtime / "update/development-backups" / receipt["id"]
+                    manifest = webdev.verify(snapshot)
+                    self.assertIn("outbound_compose.jsonl*", manifest["backup_scope"]["knowledge_exclusions"])
+                    self.assertIn("outbound_doc_writes.jsonl*", manifest["backup_scope"]["knowledge_exclusions"])
+                    with tarfile.open(snapshot / "files.tar.gz") as archive:
+                        names = set(archive.getnames())
+                    if root_prefix is None:
+                        root_prefix = f"root-{manifest['roots'].index(str(kb.resolve()))}"
+                    self.assertNotIn(f"{root_prefix}/outbound_compose.jsonl", names)
+                    self.assertNotIn(f"{root_prefix}/outbound_compose.jsonl.1", names)
+                    self.assertNotIn(f"{root_prefix}/outbound_doc_writes.jsonl", names)
+                    self.assertNotIn(f"{root_prefix}/outbound_doc_writes.jsonl.1", names)
+                    self.assertIn(f"{root_prefix}/notes/outbound_compose.jsonl", names)
+                    self.assertIn(f"{root_prefix}/notes/outbound_doc_writes.jsonl", names)
+
+                    destination = self.root / "extracted"
+                    webdev.extract_history(snapshot, destination)
+                    restored_kb = destination / root_prefix
+                    self.assertFalse((restored_kb / "outbound_compose.jsonl").exists())
+                    self.assertFalse((restored_kb / "outbound_compose.jsonl.1").exists())
+                    self.assertFalse((restored_kb / "outbound_doc_writes.jsonl").exists())
+                    self.assertFalse((restored_kb / "outbound_doc_writes.jsonl.1").exists())
+                    self.assertEqual((restored_kb / "notes/outbound_compose.jsonl").read_bytes(), b"user note with matching basename")
+                    self.assertEqual((restored_kb / "notes/outbound_doc_writes.jsonl").read_bytes(), b"user doc ledger note kept")
                 finally:
                     self.root = previous_root
 

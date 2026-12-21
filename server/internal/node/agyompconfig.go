@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // Antigravity CLI (agy) settings in ~/.gemini/antigravity-cli/settings.json, and Oh My Pi (omp) settings in
@@ -29,12 +31,7 @@ func (n *Node) agyDataRoot() string { return agyDataRootIn(n.home) }
 
 // agyDataRootIn is the agy CLI data directory (its sign-in and conversations) for home: $ANTIGRAVITY_CLI_CONFIG_DIR,
 // else ~/.gemini/antigravity-cli, as the companion resolves its own.
-func agyDataRootIn(home string) string {
-	if dir := os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR"); dir != "" {
-		return dir
-	}
-	return filepath.Join(home, ".gemini", "antigravity-cli")
-}
+func agyDataRootIn(home string) string { return usagemeterlocal.AgyDataRoot(home) }
 
 func (n *Node) agyDesktopDataRoot() string {
 	if dir := os.Getenv("ANTIGRAVITY_APP_DATA_DIR"); dir != "" {

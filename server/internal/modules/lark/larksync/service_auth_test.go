@@ -680,3 +680,65 @@ func TestLarkSyncReauthorizationReconfiguresMissingScopesWithSameRedirect(t *tes
 		t.Fatal("reauthorization did not request the expanded full scope pack")
 	}
 }
+
+// Exercise the real OAuth adapter on a binding created before it was installed.
+// A shared refresh must rotate that same sealed grant, and a refusal must retire it.
+func TestLarkSyncOAuthInheritsAndRevokesGrant(t *testing.T) {
+	w := newServiceWorld(t)
+	w.clock = time.Now()
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_a", "old-access", "old-refresh", -time.Minute)
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /open-apis/authen/v2/oauth/token", func(rw http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body["grant_type"] != "refresh_token" || body["client_id"] != "cli_primary" {
+			t.Error("refresh used the wrong binding")
+		}
+		switch requests.Add(1) {
+		case 1:
+			if body["refresh_token"] != "old-refresh" {
+				t.Error("lost the saved refresh token")
+			}
+			_, _ = rw.Write([]byte(`{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":7200}`))
+		case 2:
+			if body["refresh_token"] != "rotated-refresh" {
+				t.Error("reused a spent refresh token")
+			}
+			_, _ = rw.Write([]byte(`{"code":20064,"msg":"revoked rotated-refresh"}`))
+		default:
+			t.Error("retried a revoked grant")
+		}
+	})
+	mux.HandleFunc("GET /open-apis/authen/v1/user_info", func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = rw.Write([]byte(`{"data":{"open_id":"ou_a","tenant_key":"t1"}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	w.svc.userAuth = larkauth.NewUserAuth(srv.URL, srv.URL, srv.Client())
+	ctx := t.Context()
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			if got, err := w.svc.accessToken(ctx, key, ""); err != nil || got != "rotated-access" {
+				t.Errorf("shared refresh failed: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if requests.Load() != 1 {
+		t.Fatalf("refresh requests = %d, want 1", requests.Load())
+	}
+	for _, refused := range []string{"rotated-access", ""} {
+		if got, err := w.svc.accessToken(ctx, key, refused); got != "" || errorKindOf(err) != larksyncwire.ErrKindInvalidGrant {
+			t.Fatalf("revoked grant remained usable: %v", err)
+		}
+	}
+	if requests.Load() != 2 || w.binding(t, key).Health != larksyncwire.HealthNeedsReauth {
+		t.Fatal("revocation did not stop refreshes")
+	}
+	noSecretIn(t, "saved binding", w.store.raw(bindingsKey), "old-access", "old-refresh", "rotated-access", "rotated-refresh")
+}

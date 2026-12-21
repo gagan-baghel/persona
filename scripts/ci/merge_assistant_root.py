@@ -86,7 +86,7 @@ class CheckError(Exception):
 
 
 def git(root, *args, check=True):
-    result = subprocess.run(["git", *NO_HOOKS, "-C", str(root), *args], capture_output=True, text=True,
+    result = subprocess.run(["git", *NO_HOOKS, "-C", str(root), *args], capture_output=True, encoding="utf-8",
                             timeout=GIT_TIMEOUT)
     if check and result.returncode != 0:
         raise CheckError("merge assistant root: git {0} failed: {1}".format(" ".join(args), result.stderr.strip()))
@@ -250,7 +250,7 @@ def run_ratchet(tree, base):
     """The merge's own TestAssistantRootOnlyShrinks with CI_BASE_SHA, for a base that cannot count a merge from outside."""
     env = dict(os.environ, CI_BASE_SHA=base)
     result = subprocess.run(["go", "test", "-count=1", "-run", TEST, "./internal/archguard/"], cwd=str(Path(tree) / "server"),
-                            capture_output=True, text=True, timeout=GO_TIMEOUT, env=env)
+                            capture_output=True, encoding="utf-8", errors="replace", timeout=GO_TIMEOUT, env=env)
     return result.returncode, result.stdout + result.stderr
 
 
@@ -259,7 +259,7 @@ def run_trusted(tree, work):
     base. -v prints the test's own PASS or FAIL line, so a run that tested nothing is told from a pass."""
     result = subprocess.run(["go", "test", "-count=1", "-v", "-run", MERGE_TEST, "./internal/archguard/", "-args",
                              "-" + MERGE_FLAG, str(work)], cwd=str(Path(tree) / "server"), capture_output=True,
-                            text=True, timeout=GO_TIMEOUT)
+                            encoding="utf-8", errors="replace", timeout=GO_TIMEOUT)
     return result.returncode, result.stdout + result.stderr
 
 

@@ -4,6 +4,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { credentialOwner } from "../../lib/api";
 import { loadPages } from "../../lib/lazy-page";
 import type { FeedItem, TaskPlan } from "../../lib/feed";
 import type { Todo } from "../../lib/todos";
@@ -80,6 +81,9 @@ const todo = (title: string): Todo => ({ id: "t1", title, created_at: now, updat
 const emit = (type: string, m: Record<string, unknown>) => act(() => hub.listeners.get(type)?.forEach((l) => l(m)));
 
 beforeEach(() => {
+  // A page reads its credential before it has any feed state; the first read counts as a credential change and
+  // empties the feed (#32670), so read it before the test fills the feed.
+  credentialOwner();
   liveRenders.n = 0;
   todos.refuseRepeat = false;
   host = document.createElement("div");

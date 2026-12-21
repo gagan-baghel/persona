@@ -38,15 +38,7 @@ func (h *Manager) listedConnectors(ctx context.Context, all bool) []connector.In
 	return out
 }
 
-// presentIMessageHold keeps the Settings › Connectors Messages row truthful while only the Hand-to-Persona hold
-// (imessage.ai off or Inbox visibility blocking imessage) forces the official package's effective registry switch
-// E off (#16271, T16271-7). It reads the single derived switch record (no store read, no settings lock): only in
-// the Package regime with E off but the owner's switch S on (the stored generic choice is on and known) and a live
-// bridge that is held for AI/visibility does it re-present the row as enabled=true with the providerReader's last
-// check (status, error, guide, via) and the Mac's display name as the module Remote's Status sets Account. A
-// genuinely off stored generic switch gives S=false and the row stays disabled as the user set it; a pre-bridge
-// readiness-only state (bridge nil) leaves the registry's own presentation. The built-in module Remote is never in
-// the Package regime, so its row is untouched.
+// Show the owner's saved switch and Mac status while sharing is paused.
 func (h *Manager) presentIMessageHold(_ context.Context, info *connector.Info) {
 	if info == nil || info.ID != imessagewire.ID {
 		return
@@ -103,6 +95,15 @@ func (h *Manager) enrichConnectorInfo(info *connector.Info) {
 		} else {
 			info.ConfigSource = connector.ConfigSourceExtension
 		}
+		if info.ID == imessagewire.ID && h.trustedIMessageReader(ext) {
+			// The embedded program has no machines.read grant. Resolve its
+			// selected Mac locally just as the owner routes do.
+			if p := h.imessageProvider.Load(); p != nil && info.Account == p.machineID {
+				info.Account = p.name
+			}
+			info.AuthMode = connector.AuthModeNone
+			return
+		}
 		hasManifestAuth := ext != nil && ext.Full != nil && ext.Full.Auth != nil
 		hasLogin := slices.Contains(info.Capabilities, string(connector.CapLogin))
 		if hasManifestAuth || hasLogin || strings.TrimSpace(info.Account) != "" || info.Status == connector.StateNotSignedIn {
@@ -112,22 +113,7 @@ func (h *Manager) enrichConnectorInfo(info *connector.Info) {
 		}
 		return
 	}
-	if _, isIMessage := c.(imessagewire.Remote); isIMessage || info.ID == imessagewire.ID {
-		if h.extensions != nil && h.extensions.reg != nil {
-			if p := h.extensions.reg.Snapshot(imessageExtensionID); p != nil &&
-				(p.Record.Source == extension.SourceBuiltin || approvedIMessageProvider(p.Record, h.marketSpec)) {
-				// The built-in module Remote, or the approved official package's connector under the same id: both are
-				// extension-owned rows with no account sign-in (the Mac's privacy grant is the only permission).
-				info.ConfigSource = connector.ConfigSourceExtension
-			} else {
-				info.ConfigSource = connector.ConfigSourceHubConfig
-			}
-		} else {
-			info.ConfigSource = connector.ConfigSourceExtension
-		}
-		info.AuthMode = connector.AuthModeNone
-		return
-	}
+
 	info.ConfigSource = connector.ConfigSourceHubConfig
 	info.AuthMode = connector.AuthModeAccount
 }

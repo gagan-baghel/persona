@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import { machineID, sessionID } from "../lib/ids-wire";
 import { MANAGER_HEADER } from "../lib/manager-choice";
-import { reset } from "../lib/store";
+import { applyCompleteSessions, reset } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import * as atoms from "../ui/atoms";
 import { DecisionRevalidationGroup, OverviewNeedsYouDecisions } from "./OverviewNeedsYouDecisions";
@@ -70,7 +70,7 @@ describe("OverviewNeedsYouDecisions", () => {
     expect(pickBtn).toBeDefined();
     await act(async () => pickBtn!.click());
 
-    const acceptCall = calls.find((c) => c.url.includes("/todos/todo_safe_1/accept") && c.method === "POST");
+    const acceptCall = calls.find((c) => c.url.includes("/tasks/todo_safe_1/accept") && c.method === "POST");
     expect(acceptCall?.body).toEqual({ asked_at: at, option: "Hold at 10%" });
     expect(card.textContent).toContain(t("assistant-decisionrow.chosen", { option: "Hold at 10%" }));
   });
@@ -159,7 +159,7 @@ describe("OverviewNeedsYouDecisions", () => {
     expect(noCardEl.textContent).toContain("No chat card sent; confirm plan");
   });
 
-  it("falls back to detail review instead of posting accept when ask carries resume_terminal or terminal_option", async () => {
+  it("opens detail review for terminal actions and changes to execution permission", async () => {
     const fetchMock = vi.fn(async () => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -221,12 +221,21 @@ describe("OverviewNeedsYouDecisions", () => {
       view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 2 },
     };
 
-    act(() => root.render(<OverviewNeedsYouDecisions todos={[terminalResumeOption, resumeLinkOnly, terminalOptionOnly]} />));
+    const execution: Todo = {
+      ...terminalOptionOnly, id: "todo_execution", title: "Review fixes",
+      ask: { outcome: "decide", asked_at: at, verdict: "Begin fixes?", options: [
+        { label: "Start fixes", leads_to: "Local changes only", grants_execute: true,
+          execution_permission: { mode: "auto", source: "agent", allowed_modes: ["auto"] } },
+        { label: "Keep report", leads_to: "" },
+      ] },
+    };
+    act(() => root.render(<OverviewNeedsYouDecisions todos={[terminalResumeOption, resumeLinkOnly, terminalOptionOnly, execution]} />));
 
     for (const [id, hiddenOption] of [
       ["todo_term_opt", "Resume in terminal"],
       ["todo_term_link", "Continue"],
       ["todo_term_label_only", "Open terminal"],
+      ["todo_execution", "Start fixes"],
     ] as const) {
       const card = host.querySelector(`[data-overview-decision="${id}"]`)!;
       expect(card).not.toBeNull();
@@ -273,7 +282,7 @@ describe("OverviewNeedsYouDecisions", () => {
     const btn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Tonight"));
     await act(async () => btn!.click());
 
-    const acceptCall = calls.find((c) => c.url.includes("/todos/todo_409/accept"));
+    const acceptCall = calls.find((c) => c.url.includes("/tasks/todo_409/accept"));
     expect(acceptCall?.headers?.[MANAGER_HEADER.toLowerCase()]).toBe("work");
     expect(calls.some((c) => /\/todos(?:\?|$)/.test(c.url))).toBe(true);
     expect(host.textContent).toContain(t("assistant-brief.handled"));
@@ -353,5 +362,121 @@ describe("OverviewNeedsYouDecisions", () => {
   it("renders nothing for an empty revalidation group", () => {
     act(() => root.render(<DecisionRevalidationGroup todos={[]} />));
     expect(host.querySelector("[data-overview-recheck-group]")).toBeNull();
+  });
+
+  it("shows a lightweight GitHub auth missing tag for pr_read_failed rows without affecting unmerged or non-auth unverified rows", () => {
+    const authFailed: Todo = {
+      id: "t1",
+      title: "Merge fix PR",
+      created_at: at,
+      updated_at: at,
+      supervision: {
+        supervisor: "s1",
+        state: "needs_user",
+        check: {
+          delivery_verification: {
+            schema_version: 1,
+            checked_at: at,
+            checks: [
+              {
+                kind: "pr",
+                status: "unverified",
+                reason: "pr_read_failed",
+                summary: "PR status was not checked: GitHub authentication unavailable",
+                url: "https://github.com/org/app/pull/42",
+              },
+            ],
+          },
+        },
+      },
+      ask: { outcome: "decide", asked_at: at, verdict: "Could not verify merged PR" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    const notMerged: Todo = {
+      id: "t2",
+      title: "PR still open",
+      created_at: at,
+      updated_at: at,
+      check: {
+        verdict: "undelivered",
+        at,
+        delivery_verification: {
+          schema_version: 1,
+          checked_at: at,
+          checks: [
+            {
+              kind: "pr",
+              status: "mismatch",
+              reason: "pr_not_merged",
+              summary: "The closeout says merged=yes, but the PR is open.",
+              url: "https://github.com/org/app/pull/43",
+            },
+          ],
+        },
+      },
+      ask: { outcome: "decide", asked_at: at, verdict: "Waiting for PR merge" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    const nonAuthUnverified: Todo = {
+      id: "t3",
+      title: "No PR linked",
+      created_at: at,
+      updated_at: at,
+      check: {
+        verdict: "undelivered",
+        at,
+        delivery_verification: {
+          schema_version: 1,
+          checked_at: at,
+          checks: [
+            {
+              kind: "pr",
+              status: "unverified",
+              reason: "no_linked_pr",
+              summary: "No pull request was linked to this result.",
+            },
+          ],
+        },
+      },
+      ask: { outcome: "decide", asked_at: at, verdict: "Confirm delivery" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+
+    act(() => root.render(<OverviewNeedsYouDecisions todos={[authFailed, notMerged, nonAuthUnverified]} />));
+
+    const authCard = host.querySelector('[data-overview-decision="t1"]')!;
+    const authTag = authCard.querySelector("[data-overview-pr-auth-missing]");
+    expect(authTag).not.toBeNull();
+    expect(authTag?.textContent).toBe(t("todos.pr_auth_missing_badge"));
+
+    expect(host.querySelector('[data-overview-decision="t2"] [data-overview-pr-auth-missing]')).toBeNull();
+    expect(host.querySelector('[data-overview-decision="t3"] [data-overview-pr-auth-missing]')).toBeNull();
+  });
+
+  it("hides the auth tag with delivery_gate off unless the task explicitly keeps a gate", () => {
+    applyCompleteSessions([{ machine_id: "m", session_id: "s" } as never], [], {
+      assistant: { manager: "assistant", machine_id: "m", delivery_gate: "off", conversations: [] },
+    });
+    const todo: Todo = {
+      id: "off",
+      title: "Close task",
+      manager: "assistant",
+      created_at: at,
+      updated_at: at,
+      check: {
+        verdict: "undelivered",
+        at,
+        delivery_verification: {
+          checks: [{ kind: "pr", status: "unverified", reason: "pr_read_failed", summary: "GitHub authentication unavailable", url: "https://github.com/org/app/pull/42" }],
+        },
+      },
+      ask: { outcome: "decide", asked_at: at, verdict: "Review" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    act(() => root.render(<OverviewNeedsYouDecisions todos={[todo]} />));
+    expect(host.querySelector("[data-overview-pr-auth-missing]")).toBeNull();
+
+    act(() => root.render(<OverviewNeedsYouDecisions todos={[{ ...todo, delivery_gate: "merged" }]} />));
+    expect(host.querySelector("[data-overview-pr-auth-missing]")).not.toBeNull();
   });
 });

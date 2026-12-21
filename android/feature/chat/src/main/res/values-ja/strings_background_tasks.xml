@@ -8,7 +8,7 @@
     <string name="chat_background_completed">完了</string>
     <string name="chat_background_failed">失敗</string>
     <string name="chat_background_stopped">停止</string>
-    <string name="chat_background_unknown">実行中の一覧にありません</string>
+    <string name="chat_background_unknown">実行中の一覧にはありません</string>
     <string name="chat_background_workflow_meta">%1$s · %2$s エージェント</string>
     <string name="chat_background_empty">このチャットにバックグラウンドタスクはありません。</string>
     <string name="chat_background_run_unavailable">このワークフローは一覧にありません。</string>

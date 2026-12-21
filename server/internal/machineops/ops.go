@@ -1,7 +1,7 @@
 // Package machineops provides the opt-in, on-demand read-only machine diagnostics
 // CLI and stdio MCP server (#13053).
 //
-// It wraps the five read-only diagnostic domains implemented on the node:
+// It shares five read-only diagnostic domains with the node:
 //   - #12349: per-mount disk/inode monitoring (storage) and bounded hotspot scans (hotspots)
 //   - #12350: local development toolchain and redacted environment profiling (toolchain)
 //   - #12351: network interfaces, redacted proxy configuration, and fixed endpoint probes (network)
@@ -16,10 +16,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/machineops/probe"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -73,7 +75,8 @@ type Provider interface {
 
 // NewLocalProvider returns the real read-only diagnostics provider for this machine.
 func NewLocalProvider() Provider {
-	return node.NewMachineOps()
+	home, _ := os.UserHomeDir()
+	return probe.NewLocal(home, identity.DataDir(home), nil)
 }
 
 func validateHotspotsParams(p proto.StorageHotspotsParams) error {

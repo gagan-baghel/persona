@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/host"
 )
 
@@ -17,12 +19,19 @@ import (
 // machine below the last one herdr names (frontBelow). When a process on the way has several children it cannot be
 // told which is in front, and the answer is empty: the start refuses it as unknown. A program herdr names that this
 // machine does not run (it has just exited) leaves herdr's answer as it is.
-func (h *herdrHost) paneFront(ctx context.Context, pane host.PaneRef) ([]string, error) {
-	t, err := h.target(ctx, pane.ID)
+// herdrPaneFront is herdr's foreground for pane, names as PaneForeground gives
+// them, followed by the processes of this machine below the last one herdr
+// names (frontBelow). When a process on the way has several children it cannot
+// be told which is in front, and the answer is empty: the start refuses it as
+// unknown. A program herdr names that this machine does not run (it has just
+// exited) leaves herdr's answer as it is. It is a node-side extension of the
+// moved classic host (the alias cannot declare methods on classic.Host).
+func herdrPaneFront(h *herdrHost, ctx context.Context, pane host.PaneRef) ([]string, error) {
+	t, err := h.Target(ctx, pane.ID)
 	if err != nil {
 		return nil, err
 	}
-	procs, err := t.c.PaneForeground(ctx, t.id)
+	procs, err := t.Client().PaneForeground(ctx, t.PaneID())
 	if err != nil {
 		return nil, herdrPaneError(err)
 	}
@@ -33,58 +42,30 @@ func (h *herdrHost) paneFront(ctx context.Context, pane host.PaneRef) ([]string,
 	if len(procs) == 0 {
 		return names, nil
 	}
-	readProcs := h.listProcs
-	if readProcs == nil {
-		readProcs = listProcs
+	lister := h.ProcLister()
+	if lister == nil {
+		lister = nodeHostProcLister
 	}
-	table, err := readProcs(ctx)
+	table, err := lister(ctx)
 	if err != nil {
 		return nil, err
 	}
-	last, ok := translateHerdrPIDChecked(t.c, procs[len(procs)-1].PID)
+	last, ok := translateHerdrPIDChecked(t.Client(), procs[len(procs)-1].PID)
 	if !ok {
 		return names, nil
 	}
 	if _, here := table[last]; !here {
 		return names, nil
 	}
-	below, ok := frontBelow(table, last)
+	below, ok := hostproc.FrontBelow(table, last)
 	if !ok {
 		return nil, nil
 	}
 	return append(names, below...), nil
 }
 
-// frontBelow names the processes in procs below pid, outermost first: pid's only child, that one's only child, and so
-// on to a process with no child. ok is false when a process on the way, pid included, has more than one child.
-func frontBelow(procs map[int]proc, pid int) (names []string, ok bool) {
-	children := map[int][]int{}
-	for p, pr := range procs {
-		if pr.ppid != 0 && pr.ppid != p {
-			children[pr.ppid] = append(children[pr.ppid], p)
-		}
-	}
-	for seen := map[int]bool{pid: true}; ; {
-		kids := children[pid]
-		switch {
-		case len(kids) == 0:
-			return names, true
-		case len(kids) > 1:
-			return nil, false
-		case seen[kids[0]]:
-			return names, true
-		}
-		pid = kids[0]
-		seen[pid] = true
-		names = append(names, procs[pid].cmd)
-	}
-}
-
 // windowsPromptShell reports whether a program in front of a Windows herdr pane is a shell Run Agent Here starts an
 // Agent at the prompt of: the shared shells and Windows PowerShell, under any of their Windows names (case, a path,
 // .exe). herdr's default shell on Windows is powershell.exe, which the shared shellProgram does not know. cmd.exe is
 // not one: it reads neither the POSIX command nor the Git Bash handoff.
-func windowsPromptShell(name string) bool {
-	name = windowsShellName(name)
-	return name == "powershell" || shells[name]
-}
+func windowsPromptShell(name string) bool { return termhost.IsWindowsPromptShell(name) }

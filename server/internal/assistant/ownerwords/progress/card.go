@@ -221,25 +221,67 @@ const (
 	sectionWorking = "working"
 )
 
-// stands are the sections the tasks' to-do views put them in, by task (#23246): the hub's view of a task, never the
-// run's word on it, places its row, so the card counts what the To-dos list and the main chat's chips count. Waiting
-// for your decision while the view says Needs you (a quiet task's is not counted, as the list's counts leave it out);
-// In progress while it says Working or Waiting (the counts' in_progress); Done while its work is finished and nobody
-// ticked it. A task anywhere else (not started, put off, can wait) or with no view is in none.
-func stands(tasks []db.ProgressTask, views map[string]assistantwire.TodoSummary) map[string]string {
+// stands are the sections the tasks' to-do views and main chat tray put them in, by task (#23246, #23240, #25810 D6):
+// the hub's view and tray, never the run's word on a task, place its row, so the card matches the To-dos list and the
+// main chat's In progress chip. Waiting for your decision while the view says Needs you (a quiet task's is not counted,
+// as the list's counts leave it out); In progress while the main chat tray's running entry counts the task's group
+// (falling back to Working or Waiting before the manager's first tray round); Done while its work is finished and
+// nobody ticked it. A task anywhere else (parked, under review, shelved, not started, put off, can wait) is in none.
+func stands(tasks []db.ProgressTask, views map[string]assistantwire.TodoSummary, running *assistantwire.ConversationTrayEntry) map[string]string {
+	inRunning := runningTaskIDs(running, tasks)
 	out := map[string]string{}
 	for _, t := range tasks {
 		v, ok := views[t.ID]
 		switch {
-		case !ok:
-		case v.Section == assistantwire.TodoListSectionNeedsYou:
-			if !t.Quiet {
-				out[t.ID] = sectionDecide
-			}
-		case v.Section == assistantwire.TodoListSectionWorking || v.Section == assistantwire.TodoListSectionWaiting:
+		case ok && v.Section == assistantwire.TodoListSectionNeedsYou && !t.Quiet:
+			out[t.ID] = sectionDecide
+		case running != nil && inRunning[t.ID]:
 			out[t.ID] = sectionWorking
-		case v.Phase == assistantwire.TodoPhaseReady:
+		case running == nil && ok && (v.Section == assistantwire.TodoListSectionWorking || v.Section == assistantwire.TodoListSectionWaiting):
+			out[t.ID] = sectionWorking
+		case ok && v.Phase == assistantwire.TodoPhaseReady:
 			out[t.ID] = sectionDone
+		}
+	}
+	return out
+}
+
+// runningTaskIDs returns one task ID per counted task group in the main chat tray's running entry (#23240, #25810 D6):
+// uncounted rows (not started, or not counted open), shelved rows, and standalone Agent rows are left out, and subtasks
+// fold onto their root task so the card's In progress section matches the chip's count.
+func runningTaskIDs(running *assistantwire.ConversationTrayEntry, tasks []db.ProgressTask) map[string]bool {
+	out := map[string]bool{}
+	if running == nil {
+		return out
+	}
+	known := make(map[string]bool, len(tasks))
+	for _, t := range tasks {
+		known[t.ID] = true
+	}
+	seenRoot := map[string]bool{}
+	for _, r := range running.Rows {
+		if r.Uncounted {
+			continue
+		}
+		id, ok := strings.CutPrefix(string(r.Key), "task:")
+		if !ok || id == "" {
+			continue
+		}
+		if root, hasRoot := strings.CutPrefix(string(r.Root), "task:"); hasRoot && root != "" {
+			if seenRoot[root] {
+				continue
+			}
+			if known[root] {
+				seenRoot[root], out[root] = true, true
+				continue
+			}
+			if known[id] {
+				seenRoot[root], out[id] = true, true
+			}
+			continue
+		}
+		if known[id] {
+			seenRoot[id], out[id] = true, true
 		}
 	}
 	return out
@@ -338,14 +380,19 @@ func (p *Progress) facts(ctx context.Context, n *cardNote) cardFacts {
 		for _, t := range f.tasks {
 			all[t.ID] = true
 		}
-		views, err := withTimeout(ctx, func(ctx context.Context) (map[string]assistantwire.TodoSummary, error) {
-			return p.host.TaskViews(ctx, all)
+		type taskState struct {
+			views   map[string]assistantwire.TodoSummary
+			running *assistantwire.ConversationTrayEntry
+		}
+		state, err := withTimeout(ctx, func(ctx context.Context) (taskState, error) {
+			views, running, err := p.host.TaskViews(ctx, all)
+			return taskState{views: views, running: running}, err
 		})
 		if err != nil {
 			p.host.Logf("assistant: owner words progress: card: the tasks' views: %v", err)
 			f.whole = false
 		}
-		f.stands = stands(f.tasks, views)
+		f.stands = stands(f.tasks, state.views, state.running)
 	}
 	var ids []string
 	for _, t := range f.tasks {
@@ -489,8 +536,8 @@ type look struct {
 }
 
 // The card's sections, in the order drawn: blue is the owner's call (Needs you is blue on every client), orange what got
-// no answer, green what is done, gray what is under way, purple what waits to be sorted. In progress is not counted:
-// it asks nothing of the owner, and the main chat's chips count it by another rule (#23240).
+// no answer, green what is done, gray what is under way, purple what waits to be sorted. In progress is not in
+// View.counts: it asks nothing of the owner, and its rows follow the main chat tray's running entry (#23240, #25810 D6).
 var (
 	lookDecide     = look{title: "progress_section_decide", icon: "bell", color: "blue", page: "more_decide", count: "progress_count_decide"}
 	lookUnanswered = look{title: "progress_section_unanswered", icon: "chat", color: "orange", page: "more_unanswered", count: "progress_count_unanswered", entry: true}
@@ -620,9 +667,9 @@ func (b *builder) state(f cardFacts, section string, lk look) {
 	b.add(section, lk, rows, len(rows))
 }
 
-// working is "In progress": the tasks whose to-do view says they are under way or wait on something, one line each
-// under the run's word on it; one the run found stuck says what on under a Stuck badge in the caution tone (the run's
-// word, which never moves a task between sections).
+// working is "In progress": the task groups counted in the main chat tray's running entry (or Working/Waiting views
+// before the first tray round), one line each under the run's word on it; one the run found stuck says what on under a
+// Stuck badge in the caution tone (the run's word, which never moves a task between sections).
 func (b *builder) working(f cardFacts) {
 	var rows []wire.Component
 	for _, t := range f.tasks {

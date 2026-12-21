@@ -3,12 +3,14 @@ import { listAnnotationDestinations, prepareDelivery, submitDelivery } from "./l
 // url-rules.js installs globalThis.PersonaUrlRules (no ESM exports) so the same
 // file also runs as a classic content script; import it for its side effect.
 import "./lib/url-rules.js";
-import { saveUrlRules, readState, toggleShowSelectionButton } from "./lib/storage.js";
+import "./lib/actions.js";
+import { STORAGE_KEYS, saveUrlRules, readState, toggleShowSelectionButton } from "./lib/storage.js";
 
 const { appendRule, hostRuleForUrl } = globalThis.PersonaUrlRules;
 
-const CONTEXT_MENU_ID = "persona-comment-selection";
-const DISABLE_SITE_MENU_ID = "persona-disable-site";
+const { tools, shortcuts, contextMenu } = globalThis.PersonaActions;
+const CONTEXT_MENU_ID = contextMenu.comment.id;
+const DISABLE_SITE_MENU_ID = contextMenu.disableSite.id;
 
 function msg(key, substitutions) {
   try {
@@ -18,28 +20,33 @@ function msg(key, substitutions) {
   }
 }
 
-function registerContextMenu() {
+let menuVersion = 0;
+async function registerContextMenu() {
+  const version = ++menuVersion;
+  const state = await readState().catch(() => null);
+  if (version !== menuVersion) return;
+  // An update can leave menus registered by the previous version.
   chrome.contextMenus.removeAll(() => {
+    // A later switch change may already have removed these entries.
+    if (version !== menuVersion || !state?.contextMenusEnabled) return;
     chrome.contextMenus.create({
       id: CONTEXT_MENU_ID,
-      title: msg("contextMenuSend"),
-      contexts: ["selection"],
+      title: msg(contextMenu.comment.title),
+      contexts: contextMenu.comment.contexts,
     });
     // One-click "disable on this site"; available both on page and selection contexts.
     chrome.contextMenus.create({
       id: DISABLE_SITE_MENU_ID,
-      title: msg("contextMenuDisableSite"),
-      contexts: ["page", "selection", "action"],
+      title: msg(contextMenu.disableSite.title),
+      contexts: contextMenu.disableSite.contexts,
     });
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  registerContextMenu();
-});
-
-chrome.runtime.onStartup.addListener(() => {
-  registerContextMenu();
+chrome.runtime.onInstalled.addListener(registerContextMenu);
+chrome.runtime.onStartup.addListener(registerContextMenu);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[STORAGE_KEYS.contextMenusEnabled]) return registerContextMenu();
 });
 
 async function disableOnSite(pageUrl) {
@@ -53,10 +60,11 @@ async function disableOnSite(pageUrl) {
   return { ok: true, rule: hostRule, mode: "blacklist", rulesText: nextText };
 }
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (!tools.menus(await readState())) return;
   if (info.menuItemId === DISABLE_SITE_MENU_ID) {
     const pageUrl = info.pageUrl || tab?.url || "";
-    void disableOnSite(pageUrl);
+    await disableOnSite(pageUrl);
     return;
   }
   if (info.menuItemId !== CONTEXT_MENU_ID || !tab?.id) return;
@@ -64,7 +72,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   chrome.tabs.sendMessage(
     tab.id,
     {
-      type: "persona.openPopover",
+      type: contextMenu.comment.message,
       selectionText,
       pageUrl: info.pageUrl || tab.url || "",
       pageTitle: tab.title || "",
@@ -82,28 +90,25 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // same chord in shells that deliver commands late; collapse toggles within 600ms.
 let lastToggleAt = 0;
 async function runTogglePersona() {
+  if (!shortcuts.toggle.enabled(await readState())) return null;
   const now = Date.now();
   if (now - lastToggleAt < 600) return null;
   lastToggleAt = now;
-  const enabled = await toggleShowSelectionButton();
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id) {
-    chrome.tabs.sendMessage(tab.id, { type: "persona.enabledChanged", enabled }, () => void chrome.runtime.lastError);
-  }
-  return enabled;
+  return toggleShowSelectionButton();
 }
 
 if (chrome.commands?.onCommand) {
   chrome.commands.onCommand.addListener(async (command) => {
     try {
-      if (command === "toggle-persona") {
+      if (command === shortcuts.toggle.command) {
         await runTogglePersona();
         return;
       }
-      if (command === "annotate-page") {
+      if (command === shortcuts.annotate.command) {
+        if (!shortcuts.annotate.enabled(await readState())) return;
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (tab?.id) {
-          chrome.tabs.sendMessage(tab.id, { type: "persona.startAnnotation" }, () => void chrome.runtime.lastError);
+          chrome.tabs.sendMessage(tab.id, { type: shortcuts.annotate.message }, () => void chrome.runtime.lastError);
         }
       }
     } catch {
@@ -117,6 +122,7 @@ function paired(state) {
 }
 
 function sendError(err, retry = false) {
+  if (err?.upgradeMessageKey) return { ok: false, preserveOpId: false, error: msg(err.upgradeMessageKey) };
   const preserveOpId = retry || Boolean(err?.preserveOpId);
   const key = preserveOpId ? "errorSendUncertain" :
     err?.needsAuth ? "errorSessionExpired" :
@@ -201,34 +207,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "persona.getSettings") {
     readState()
-      .then((state) => {
-        sendResponse({
-          connected: Boolean(state.hubUrl && state.token),
-          hubName: state.hubName,
-          hubUrl: state.hubUrl,
-          showSelectionButton: state.showSelectionButton,
-          annotateEnabled: state.annotateEnabled,
-          inPageHotkeys: state.inPageHotkeys,
-          urlRulesMode: state.urlRulesMode,
-          urlRules: state.urlRules,
-        });
-      })
-      .catch(() => {
-        sendResponse({
-          connected: false,
-          hubName: "",
-          hubUrl: "",
-          showSelectionButton: true,
-          annotateEnabled: true,
-          inPageHotkeys: true,
-          urlRulesMode: "blacklist",
-          urlRules: "",
-        });
-      });
+      .then(({ showSelectionButton, annotateEnabled, inPageHotkeys, contextMenusEnabled, urlRulesMode, urlRules, hubUrl }) =>
+        sendResponse({ showSelectionButton, annotateEnabled, inPageHotkeys, contextMenusEnabled, urlRulesMode, urlRules, hubUrl }))
+      .catch(() => sendResponse(null));
     return true;
   }
 
-  if (message.type === "persona.toggleEnabled") {
+  if (message.type === shortcuts.toggle.message) {
     runTogglePersona()
       .then((enabled) => sendResponse({ ok: true, enabled }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || "toggle failed" }));
@@ -263,7 +248,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === "persona.disableOnSite") {
+  if (message.type === contextMenu.disableSite.message) {
     disableOnSite(message.url || "")
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, reason: "error", error: err?.message || "Unexpected error" }));

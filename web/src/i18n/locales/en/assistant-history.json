@@ -49,6 +49,7 @@
   "topics_needs_action_filter": "Needs action",
   "topics_needs_action_empty": "No chats with topics needing action",
   "topics_needs_action_clear": "Clear filter",
+  "directions_only": "Directions",
   "derived_popover_title": "Derived work",
   "derived_summary": "{total} items",
   "derived_summary_active": "{active}/{total} active",

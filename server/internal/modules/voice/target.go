@@ -39,9 +39,12 @@ type startFrame struct {
 	// EchoCancellation false: the app records without echo cancellation (absent: not said, taken as with it).
 	EchoCancellation *bool `json:"echo_cancellation"`
 	// Mode "meeting" (protocol 2) is a meeting call bound to recording RecordingID's room (meeting.go). Mode
-	// "dictation" (protocol 2) is an unbound, text-only dictation session (dictation.go). Any other mode is an ordinary call.
-	Mode        string `json:"mode"`
-	RecordingID string `json:"recording_id"`
+	// "dictation" (protocol 2) is an unbound, text-only dictation session (dictation.go). Mode "call" (protocol 2)
+	// is an answered outbound proactive call with CallID and optional ContextPacket. Any other mode is an ordinary call.
+	Mode          string              `json:"mode"`
+	RecordingID   string              `json:"recording_id"`
+	CallRef       string              `json:"call_id,omitempty"`
+	ContextPacket *outboundCallPacket `json:"context_packet,omitempty"`
 	// Continuous (protocol 2, mode "meeting"): stream continuous meeting room audio without push-to-talk
 	// talk frames and enable the remain_silent tool so the model decides when to answer or stay silent.
 	Continuous bool `json:"continuous,omitempty"`
@@ -85,7 +88,7 @@ type resumeRun struct {
 // dictation (#2083): start mode dictation opens one unbound, text-only transcription session (dictation.go).
 // reply (#14932): paired reply{start/end} frames on protocol 2 calls when the upstream reports reply boundaries.
 // meeting_duplex: continuous full-duplex meeting calls (start mode "meeting" with continuous: true and remain_silent).
-var features = []string{"target", "runs", "asks", "resume", "suspend", "speak", "speech_gate", "meeting", "meeting_duplex", "hold", "dictation", "reply"}
+var features = []string{"target", "runs", "asks", "resume", "suspend", "speak", "speech_gate", "meeting", "meeting_duplex", "hold", "dictation", "reply", "call"}
 
 const (
 	// snapshotWait is how long the snapshot's parts that may be left out are waited for (docs/assistant/voice.md 4.5): it is
@@ -97,7 +100,15 @@ const (
 	recentRunes = 300
 	cardsMost   = 5
 	agentsMost  = 10
-	resumeMost  = 10 // runs a resumed call hands back
+	// The snapshot's extras (#33179), within the same snapshotWait and a budget of their own (about 1k tokens of the
+	// ~3.5k the instructions may grow by, docs/lessons/voice.md "instructions size"): the main conversation's last
+	// lines (a call bound elsewhere), the open to-dos and the knowledge base's topics.
+	mainRecentMost  = 6
+	mainRecentRunes = 200
+	todosMost       = 10
+	topicsMost      = 10
+	topicRunes      = 40
+	resumeMost      = 10 // runs a resumed call hands back
 )
 
 // boundTarget is the conversation a protocol 2 call is bound to.
@@ -134,6 +145,7 @@ type prepared struct {
 	target    *boundTarget
 	snap      *prompts.VoiceTarget
 	artifacts []prompts.VoiceMeetingArtifact
+	packet    *outboundCallPacket
 	online    bool
 	err       error
 }
@@ -173,6 +185,10 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 	var cards []proto.Interaction
 	var page itemsPage
 	var pageErr error
+	var extras func() snapExtras
+	if recording == "" { // a meeting call's room hears none of the owner's own things (meeting.go)
+		extras = c.readExtras(opt)
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -187,6 +203,24 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 	}
 	bctx, bcancel := context.WithTimeout(ctx, bindTimeout)
 	defer bcancel()
+	var callCheck chan struct {
+		res urgentCallLookup
+		err error
+	}
+	if c.outboundCall != nil && c.outboundCall.callRef != "" {
+		callRef := c.outboundCall.callRef
+		callCheck = make(chan struct {
+			res urgentCallLookup
+			err error
+		}, 1)
+		go func() {
+			res, cerr := hub.urgentCall(bctx, callRef)
+			callCheck <- struct {
+				res urgentCallLookup
+				err error
+			}{res, cerr}
+		}()
+	}
 	var m *proto.Machine
 	var merr error
 	wg.Add(1)
@@ -210,6 +244,27 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 		wg.Wait()
 		c.logf("bind %s/%s: %s", machine, session, hubOutcome(err))
 		return prepared{err: &codedError{msg: "连不上 Persona，没能找到要绑定的对话"}} // no code: not known to be gone
+	}
+	var packet *outboundCallPacket
+	if callCheck != nil {
+		checked := <-callCheck
+		if checked.err != nil {
+			wg.Wait()
+			return prepared{err: &codedError{code: codeCallInvalid, msg: i18n.T(c.language(), "voice-session.call_unverified")}}
+		}
+		if checked.res.callState != "answered" && checked.res.callState != "ringing" {
+			wg.Wait()
+			return prepared{err: &codedError{code: codeCallInvalid, msg: i18n.T(c.language(), "voice-session.call_inactive")}}
+		}
+		if !checked.res.answeredAt.IsZero() && time.Since(checked.res.answeredAt) > maxOutboundCallAnswerAge {
+			wg.Wait()
+			return prepared{err: &codedError{code: codeCallInvalid, msg: i18n.T(c.language(), "voice-session.call_expired")}}
+		}
+		if checked.res.conversation != "" && checked.res.conversation != session {
+			wg.Wait()
+			return prepared{err: &codedError{code: codeCallInvalid, msg: i18n.T(c.language(), "voice-session.call_wrong_conversation")}}
+		}
+		packet = checked.res.packet
 	}
 	if room != nil {
 		if err := c.checkRoom(recording, <-room, machine, session); err != nil {
@@ -254,7 +309,11 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 	if len(recent) == 0 && pageErr == nil {
 		recent = c.recentFrom(page.Items)
 	}
-	return prepared{target: t, snap: snapshotOf(t, sess, recent, cardsOf(cards, t), agents), artifacts: sanitizeMeetingArtifacts(artifacts), online: online}
+	snap := snapshotOf(t, sess, recent, cardsOf(cards, t), agents)
+	if extras != nil {
+		extras().into(snap, t)
+	}
+	return prepared{target: t, snap: snap, artifacts: sanitizeMeetingArtifacts(artifacts), packet: packet, online: online}
 }
 
 // refreshSnapshot is a new snapshot of the bound conversation for a new upstream session, nil when it cannot be read
@@ -271,6 +330,10 @@ func (c *conversation) refreshSnapshot(ctx context.Context, t *boundTarget) *pro
 	var artifacts []prompts.VoiceMeetingArtifact
 	var artErr error
 	var artGen uint64
+	var extras func() snapExtras
+	if c.meeting == nil {
+		extras = c.readExtras(ctx)
+	}
 	wg.Add(2)
 	go func() { defer wg.Done(); cards, _ = hub.interactions(ctx) }()
 	go func() {
@@ -306,7 +369,97 @@ func (c *conversation) refreshSnapshot(ctx context.Context, t *boundTarget) *pro
 	if pageErr == nil {
 		recent = c.recentFrom(page.Items)
 	}
-	return snapshotOf(t, sess, recent, cardsOf(cards, t), agents)
+	snap := snapshotOf(t, sess, recent, cardsOf(cards, t), agents)
+	if extras != nil {
+		extras().into(snap, t)
+	}
+	return snap
+}
+
+// snapExtras are what the snapshot has besides the bound conversation (#33179): the main conversation (which it is,
+// and its last lines), the user's open to-dos and the knowledge base's topics. A part not read within the snapshot's
+// wait is left out.
+type snapExtras struct {
+	mainMachine, mainSession string
+	main                     []prompts.VoiceLine
+	todos                    []prompts.VoiceTodo
+	topics                   []string
+}
+
+// readExtras reads the snapshot's extras in the background, within ctx: what it returns waits for them.
+func (c *conversation) readExtras(ctx context.Context) func() snapExtras {
+	hub, l := c.pl.hub, c.language()
+	var wg sync.WaitGroup
+	var x snapExtras
+	var todos []todoRow
+	var loc *time.Location
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		info, err := hub.assistantInfo(ctx)
+		if err != nil {
+			return
+		}
+		loc = parseUserLocation(info.Timezone)
+		if info.MachineID == "" || info.Main == "" {
+			return
+		}
+		page, err := hub.lastTurns(ctx, info.MachineID, info.Main, c.snapshotTurns())
+		if err != nil {
+			return
+		}
+		x.mainMachine, x.mainSession = info.MachineID, info.Main
+		x.main = mainLines(recentOf(l, page.Items))
+	}()
+	go func() {
+		defer wg.Done()
+		if rows, err := hub.openTodos(ctx); err == nil {
+			todos = rows
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if topics, err := hub.kbTopics(ctx); err == nil {
+			for _, t := range topics {
+				if len(x.topics) == topicsMost {
+					break
+				}
+				x.topics = append(x.topics, clipRunes(oneLine(t), topicRunes))
+			}
+		}
+	}()
+	return func() snapExtras {
+		wg.Wait()
+		if len(todos) > 0 {
+			x.todos = voiceTodos(todos, "", todosMost, loc)
+		}
+		return x
+	}
+}
+
+// mainLines are the main conversation's last lines as the snapshot of a call bound elsewhere has them: the last
+// mainRecentMost, each cut to mainRecentRunes.
+func mainLines(lines []prompts.VoiceLine) []prompts.VoiceLine {
+	if len(lines) > mainRecentMost {
+		lines = lines[len(lines)-mainRecentMost:]
+	}
+	out := make([]prompts.VoiceLine, 0, len(lines))
+	for _, l := range lines {
+		l.Text = clipRunes(l.Text, mainRecentRunes)
+		out = append(out, l)
+	}
+	return out
+}
+
+// into puts the extras in snapshot v of a call bound to t: the main conversation's lines only when t is another one.
+func (x snapExtras) into(v *prompts.VoiceTarget, t *boundTarget) {
+	if v == nil {
+		return
+	}
+	if t.Kind != "main" && (x.mainMachine != t.MachineID || x.mainSession != t.SessionID) {
+		v.MainRecent = x.main
+	}
+	v.Todos, v.Topics = x.todos, x.topics
 }
 
 // agentWords is what of a snapshot came from agents (its title, goal, where it stands, its last turns, a card's
@@ -316,7 +469,7 @@ func agentWords(v *prompts.VoiceTarget) string {
 	if v == nil {
 		return ""
 	}
-	b, _ := json.Marshal([]any{v.Title, v.Goal, v.Work, v.Recent, v.Cards, v.Agents})
+	b, _ := json.Marshal([]any{v.Title, v.Goal, v.Work, v.Recent, v.Cards, v.Agents, v.MainRecent})
 	return string(b)
 }
 

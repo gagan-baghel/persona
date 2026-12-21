@@ -68,9 +68,9 @@ export function RecordingTranscript({ rec, recordingId, query, highlighted, onJu
   function renderRow(row: TranscriptRow) {
     const match = hasQuery && matchIds.has(row.id);
     return <li key={row.id} id={row.id} tabIndex={-1}
-      className={cx("flex gap-3 rounded-control py-1.5 text-[13px] leading-relaxed transition-colors",
+      className={cx("flex gap-3 rounded-control py-1.5 text-meta leading-relaxed transition-colors",
         (highlighted === row.id || (match && selected === row.id)) && "bg-accent-tint")}>
-      <span className={cx("w-[60px] shrink-0 pt-px text-[11.5px] tabular-nums", row.bookmark ? "font-semibold text-accent-ink" : "text-ink-3")}>{row.clock}</span>
+      <span className={cx("w-[60px] shrink-0 pt-px text-submeta tabular-nums", row.bookmark ? "font-semibold text-accent-ink" : "text-ink-3")}>{row.clock}</span>
       <span className={cx("min-w-0 flex-1 select-text [overflow-wrap:anywhere]", row.bookmark ? "font-medium text-accent-ink" : "text-ink")}>
         {match ? transcriptMatchParts(transcriptRowText(row), search).map((part, i) => part.hit
           ? <mark key={i} className="rounded bg-accent-tint font-semibold text-ink">{part.text}</mark>
@@ -131,7 +131,7 @@ export function RecordingTranscript({ rec, recordingId, query, highlighted, onJu
           </button></li>)}
         </ol>}
       </div>}
-      {(rec.trimmedAt || !rows.length) && <p className="px-4 py-2.5 text-[12.5px] text-ink-3">
+      {(rec.trimmedAt || !rows.length) && <p className="px-4 py-2.5 text-tree-row text-ink-3">
         {t(rec.trimmedAt ? "recording.transcript_expired" : "recording.transcript_empty")}
       </p>}
       {speakerGroups ? (

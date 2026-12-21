@@ -20,7 +20,7 @@ import { loadPages } from "../lib/lazy-page";
 import { canInterruptAgentRow, connect, refresh, reset } from "../lib/store";
 import type { PanesResponse } from "../lib/terminals";
 import type { Session } from "../lib/types";
-import { Sidebar, SessionRow } from "./Sidebar";
+import { Sidebar, SessionRow } from "./shell/navigation/Sidebar";
 import { checkedGrouping } from "./sidebar-grouping.testkit";
 import { AgentRowMenu } from "./AgentMenus";
 import type { RowMenuFn } from "./SidebarParts";

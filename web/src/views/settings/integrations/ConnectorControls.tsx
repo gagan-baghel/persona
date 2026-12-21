@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import {
-  CI_MODES, connectorLogout, deleteConnectorData, deletedLine, feedsFooter, githubAuth, githubInboxFooter,
+  CI_MODES, connectorLogout, deleteConnectorData, deletedLine, feedsFooter, githubAuth, githubInboxFooter, githubOptions,
   githubMachineLine, githubMachineWarns, githubScopeAdvice, hasBoundAccount, isEnabled, isSignedIn, logoutMessage,
   mutableRepo, setConnector, setGitHubAuth, signsInHere, storesData, switchFooter, switchLabel, undescribed,
-  type GitHubAuth, type GitHubInboxOptions, type HubConnector, type LarkCLIInboxOptions,
+  type GitHubAuth, type GitHubInboxOptions, type HubConnector, type LarkCLIInboxOptions, type RepoMuteChange,
 } from "../../../lib/connectors";
 import type { ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
 import { Button, cx, Dialog, IconButton, Spinner, toast } from "../../../ui/atoms";
@@ -82,7 +82,7 @@ export function SwitchGroup({ c, a }: { c: HubConnector; a: Actions }) {
   return (
     <Group footer={switchFooter(c)}>
       <div className="flex items-center gap-3 px-4 py-2.5">
-        <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{switchLabel(c)}</span>
+        <span className="min-w-0 flex-1 truncate text-meta text-ink">{switchLabel(c)}</span>
         {a.busy === "enabled" && <Spinner />}
         <Switch on={isEnabled(c)} disabled={!!a.busy} label={switchLabel(c)} onChange={(on) => void a.run("enabled", () => setConnector(c.id, { enabled: on }, c.manager, a.client))} />
       </div>
@@ -94,7 +94,7 @@ export function FeedsGroup({ c, a }: { c: HubConnector; a: Actions }) {
   if (c.archive === undefined && c.inbox === undefined) return null;
   const toggle = (title: string, on: boolean, feed: "archive" | "inbox") => (
     <div className="flex items-center gap-3 px-4 py-2.5">
-      <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{title}</span>
+      <span className="min-w-0 flex-1 truncate text-meta text-ink">{title}</span>
       {a.busy === feed && <Spinner />}
       <Switch on={on} disabled={!!a.busy} label={title} onChange={(v) => void a.run(feed, () => setConnector(c.id, { [feed]: v }, c.manager, a.client))} />
     </div>
@@ -119,12 +119,12 @@ export function DataGroup({ c, a, logout }: { c: HubConnector; a: Actions; logou
     <Group footer={deleted || (stores ? t("settings-hubconnector.data_footer") : undefined)}>
       {showsLogout && (
         <div className="px-4 py-2.5">
-          <button type="button" disabled={!!a.busy} onClick={() => setConfirm("logout")} className="text-[13px] whitespace-nowrap text-red hover:underline disabled:opacity-50">{t("settings-hubconnector.sign_out")}</button>
+          <button type="button" disabled={!!a.busy} onClick={() => setConfirm("logout")} className="text-meta whitespace-nowrap text-red hover:underline disabled:opacity-50">{t("settings-hubconnector.sign_out")}</button>
         </div>
       )}
       {stores && (
         <div className="px-4 py-2.5">
-          <button type="button" disabled={!!a.busy} onClick={() => setConfirm("delete")} className="text-[13px] whitespace-nowrap text-red hover:underline disabled:opacity-50">{t("settings-hubconnector.delete_data")}</button>
+          <button type="button" disabled={!!a.busy} onClick={() => setConfirm("delete")} className="text-meta whitespace-nowrap text-red hover:underline disabled:opacity-50">{t("settings-hubconnector.delete_data")}</button>
         </div>
       )}
       <Confirm
@@ -171,7 +171,7 @@ function Confirm({ open, title, message, action, busy, onClose, onConfirm }: {
         </>
       }
     >
-      <p className="text-[12.5px] leading-relaxed text-ink-2">{message}</p>
+      <p className="text-tree-row leading-relaxed text-ink-2">{message}</p>
     </Dialog>
   );
 }
@@ -213,8 +213,8 @@ export function GitHubSections({ c, reload, client }: { c: HubConnector; reload:
     >
       <Icon name={icon} size={15} className="shrink-0 text-ink-3" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] text-ink">{title}</span>
-        <span className={cx("mt-0.5 block truncate text-[11.5px]", warn ? "text-orange" : "text-ink-3")}>{sub}</span>
+        <span className="block truncate text-meta text-ink">{title}</span>
+        <span className={cx("mt-0.5 block truncate text-submeta", warn ? "text-orange" : "text-ink-3")}>{sub}</span>
       </span>
       {choosing === key ? <Spinner /> : selected ? <Icon name="check" size={14} stroke={2.6} className="shrink-0 text-accent-ink" /> : null}
     </button>
@@ -226,8 +226,8 @@ export function GitHubSections({ c, reload, client }: { c: HubConnector; reload:
       <SwitchGroup c={c} a={a} />
       <Group title={t("settings-hubconnector.source_title")} footer={t("settings-hubconnector.source_footer")}>
         <div role="radiogroup" aria-label={t("settings-hubconnector.source_title")} className="divide-y divide-line">
-          {!auth && !authError && <p className="flex items-center gap-2 px-4 py-3 text-[12.5px] text-ink-3"><Spinner size={11} />{t("settings-hubconnector.source_loading")}</p>}
-          {authError && <p className="px-4 py-3 text-[12.5px] text-red">{t("settings-hubconnector.source_failed", { error: authError })}</p>}
+          {!auth && !authError && <p className="flex items-center gap-2 px-4 py-3 text-tree-row text-ink-3"><Spinner size={11} />{t("settings-hubconnector.source_loading")}</p>}
+          {authError && <p className="px-4 py-3 text-tree-row text-red">{t("settings-hubconnector.source_failed", { error: authError })}</p>}
           {auth?.machines.map((m) => row(m.id, "machine", m.name, githubMachineLine(m), githubMachineWarns(m), auth.source === "machine" && auth.machine === m.id, () => void choose(m.id)))}
           {auth && row("device", "key", t("settings-hubconnector.device_flow"), t("settings-hubconnector.device_flow_detail"), false, auth.source === "device", () => void choose(null))}
         </div>
@@ -239,9 +239,9 @@ export function GitHubSections({ c, reload, client }: { c: HubConnector; reload:
         <Group title={t("settings-hubconnector.missing_scopes")}>
           <div className="flex items-start gap-2.5 px-4 py-3">
             <Icon name="info" size={14} className="mt-0.5 shrink-0 text-orange" />
-            <p className="min-w-0 text-[13px] leading-relaxed text-ink select-text">{githubScopeAdvice(auth, missing)}</p>
+            <p className="min-w-0 text-meta leading-relaxed text-ink select-text">{githubScopeAdvice(auth, missing)}</p>
           </div>
-          {missing.flatMap((m) => m.affects).map((x) => <p key={x} className="px-4 py-2 text-[12.5px] text-ink-2">{x}</p>)}
+          {missing.flatMap((m) => m.affects).map((x) => <p key={x} className="px-4 py-2 text-tree-row text-ink-2">{x}</p>)}
         </Group>
       )}
       <DataGroup c={c} a={a} logout={false} />
@@ -249,7 +249,7 @@ export function GitHubSections({ c, reload, client }: { c: HubConnector; reload:
   );
 }
 
-/** GitHub's "Inbox": which CI failures come in, and repositories that bring nothing in (PUT …/github/settings {options}). */
+/** CI settings belong to the connector. Each repository change edits one Inbox mute. */
 export function GitHubInbox({
   options,
   onSaved,
@@ -269,12 +269,20 @@ export function GitHubInbox({
   const [repo, setRepo] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const save = async (next: GitHubInboxOptions) => {
+  const save = async (change: { ci: string } | RepoMuteChange) => {
     const before = o;
+    const patch = "ci" in change
+      ? { options: { ci: change.ci, ignore_branches: o.ignore_branches } }
+      : { repo_mute: change };
+    const next = "ci" in change
+      ? { ...o, ci: change.ci }
+      : { ...o, muted_repos: change.muted ? [...o.muted_repos, change.repo] : o.muted_repos.filter((r) => r !== change.repo) };
     setO(next);
     setSaving(true);
     try {
-      onSaved(await setConnector("github", { options: next }, undefined, client));
+      const saved = await setConnector("github", patch, undefined, client);
+      setO(githubOptions(saved.options) ?? next);
+      onSaved(saved);
       setError("");
     } catch (e) {
       setO(before);
@@ -287,21 +295,21 @@ export function GitHubInbox({
     const r = mutableRepo(repo, o.muted_repos);
     if (!r) return;
     setRepo("");
-    void save({ ...o, muted_repos: [...o.muted_repos, r] });
+    void save({ repo: r, muted: true });
   };
   return (
     <Group title={title ?? t("settings-hubconnector.inbox")} footer={githubInboxFooter(o)}>
       <Row label={t("settings-hubconnector.ci_failures")}>
         {saving && <Spinner />}
-        <select value={o.ci} disabled={saving} onChange={(e) => void save({ ...o, ci: e.target.value })} aria-label={t("settings-hubconnector.ci_failures")} className={cx(settingsFieldClass, "w-auto min-w-[140px]")}>
+        <select value={o.ci} disabled={saving} onChange={(e) => void save({ ci: e.target.value })} aria-label={t("settings-hubconnector.ci_failures")} className={cx(settingsFieldClass, "w-auto min-w-[140px]")}>
           {CI_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
         </select>
       </Row>
       {o.muted_repos.map((r) => (
         <div key={r} className="flex items-center gap-3 px-4 py-2">
           <Icon name="bellOff" size={14} className="shrink-0 text-ink-3" />
-          <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">{r}</span>
-          <IconButton icon="trash" label={t("settings-hubconnector.unmute", { repo: r })} disabled={saving} onClick={() => void save({ ...o, muted_repos: o.muted_repos.filter((x) => x !== r) })} />
+          <span className="min-w-0 flex-1 truncate font-mono text-tree-row text-ink">{r}</span>
+          <IconButton icon="trash" label={t("settings-hubconnector.unmute", { repo: r })} disabled={saving} onClick={() => void save({ repo: r, muted: false })} />
         </div>
       ))}
       <form
@@ -315,7 +323,7 @@ export function GitHubInbox({
         <Button type="submit" tone="secondary" icon="plus" disabled={!mutableRepo(repo, o.muted_repos) || saving}>{t("settings-hubconnector.add")}</Button>
       </form>
       {extraRows}
-      {error && <p className="px-4 py-2.5 text-[12px] text-red">{error}</p>}
+      {error && <p className="px-4 py-2.5 text-label text-red">{error}</p>}
     </Group>
   );
 }
@@ -349,7 +357,7 @@ export function LarkCLIDocuments({ options, onSaved, client, embedded = false }:
     <>
       <LinkList label={t("settings-hubconnector.lark_docs_links")} placeholder={t("settings-hubconnector.lark_docs_link_placeholder")} values={o.documents} disabled={saving} onChange={(documents) => void save({ ...o, documents })} />
       <LinkList label={t("settings-hubconnector.lark_docs_spaces")} placeholder={t("settings-hubconnector.lark_docs_space_placeholder")} values={o.wiki_spaces} disabled={saving} onChange={(wiki_spaces) => void save({ ...o, wiki_spaces })} />
-      {error && <p className="px-4 py-2.5 text-[12px] text-red">{error}</p>}
+      {error && <p className="px-4 py-2.5 text-label text-red">{error}</p>}
     </>
   );
   if (embedded) {
@@ -378,7 +386,7 @@ function LinkList({ label, placeholder, values, disabled, onChange }: { label: s
       {values.map((v) => (
         <div key={v} className="flex items-center gap-3 px-4 py-2">
           <Icon name="link" size={14} className="shrink-0 text-ink-3" />
-          <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">{v}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-tree-row text-ink">{v}</span>
           <IconButton icon="trash" label={t("settings-hubconnector.lark_docs_remove", { link: v })} disabled={disabled} onClick={() => onChange(values.filter((x) => x !== v))} />
         </div>
       ))}
@@ -426,7 +434,7 @@ export function LarkCLITriage({ options, onSaved, client, embedded = false }: {
       <div className="flex justify-end">
         <Button tone="primary" busy={saving} disabled={!changed || saving} onClick={() => void save()}>{t("settings-hubconnector.lark_triage_save")}</Button>
       </div>
-      {error && <p className="text-[12px] text-red">{error}</p>}
+      {error && <p className="text-label text-red">{error}</p>}
     </div>
   );
   if (embedded) {

@@ -207,13 +207,13 @@ class MessageDraftCardTest {
 
     @Test @Config(qualifiers = "en-w400dp-h1200dp-xhdpi")
     fun englishLargeText() = scenario("en", "Don't handle", "Undo", "Draft dismissed; nothing was sent", textScale = 2f)
-    @Test fun chineseLargeText() = scenario("zh", "不处理", "撤销", "已选择不处理，草稿没有发送", textScale = 2f)
+    @Test fun chineseLargeText() = scenario("zh", "不处理", "撤销", "已设为不处理，草稿未发送", textScale = 2f)
     @Test @Config(qualifiers = "ja-w400dp-h1200dp-xhdpi")
-    fun japaneseLargeText() = scenario("ja", "対応しない", "元に戻す", "対応を見送りました。下書きは送信していません。", textScale = 2f)
+    fun japaneseLargeText() = scenario("ja", "対応しない", "元に戻す", "対応を見送りました。下書きは送信していません", textScale = 2f)
 
-    @Test fun chinese() = scenario("zh", "不处理", "撤销", "已选择不处理，草稿没有发送")
+    @Test fun chinese() = scenario("zh", "不处理", "撤销", "已设为不处理，草稿未发送")
     @Test @Config(qualifiers = "en-w400dp-h1200dp-xhdpi")
     fun english() = scenario("en", "Don't handle", "Undo", "Draft dismissed; nothing was sent")
     @Test @Config(qualifiers = "ja-w400dp-h1200dp-xhdpi")
-    fun japanese() = scenario("ja", "対応しない", "元に戻す", "対応を見送りました。下書きは送信していません。")
+    fun japanese() = scenario("ja", "対応しない", "元に戻す", "対応を見送りました。下書きは送信していません")
 }

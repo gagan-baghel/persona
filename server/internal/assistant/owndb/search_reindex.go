@@ -29,9 +29,10 @@ func BuiltinDatabaseNow(home, shared string) (string, error) {
 	return shared, nil // not moved (yet): its tables are in the hub's database
 }
 
-// ResetChatSearch empties the chat search index in a manager's database at url (db.ResetSearch), and says so on out.
-// who names the manager. A manager that runs reads its chats again from the start at its next sweep
-// (searchindex's searchLoad), one that is stopped when it starts.
+// ResetChatSearch requests an online full rebuild of the chat search index in a manager's database at url
+// (db.ResetSearch), and says so on out. who names the manager. The live index keeps serving searches while a running
+// manager builds a staged generation at its next sweep (searchindex's searchLoad) and swaps it in atomically once
+// caught up; a manager that is stopped resumes the rebuild when it starts.
 func ResetChatSearch(ctx context.Context, url, who string, out io.Writer) error {
 	d, err := db.Attach(ctx, url, db.ManagerSet)
 	if err != nil {
@@ -48,8 +49,8 @@ func ResetChatSearch(ctx context.Context, url, who string, out io.Writer) error 
 	if err := d.ResetSearch(ctx); err != nil {
 		return fmt.Errorf("%s's database %s: %w", who, db.DatabaseName(url), err)
 	}
-	fmt.Fprintf(out, "Emptied the chat search index of %s (database %s). It reads its chats again from the start: "+
-		"within about a minute when it runs, else when it starts. Until it is through, searches say they are still "+
-		"going through older chats.\n", who, db.DatabaseName(url))
+	fmt.Fprintf(out, "Requested an online rebuild of the chat search index of %s (database %s). The current index keeps "+
+		"serving searches while the manager rebuilds its chats into a staged generation and swaps it in atomically "+
+		"once caught up: within about a minute when it runs, else when it starts.\n", who, db.DatabaseName(url))
 	return nil
 }

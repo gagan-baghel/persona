@@ -78,3 +78,20 @@ func taskByID(c *Component, id string) (Task, bool) {
 	}
 	return Task{}, false
 }
+
+func TestEveningClockForDayRecap(t *testing.T) {
+	host := newFakeHub()
+	c := newServiceVia(t, host, host, nil)
+	ctx := t.Context()
+	if h, m := c.EveningClock(ctx); h != 21 || m != 30 {
+		t.Fatalf("default %d:%d", h, m)
+	}
+	setTasks(c, Task{ID: "evening", Time: "19:15", Enabled: false})
+	if h, m := c.EveningClock(ctx); h != 19 || m != 15 {
+		t.Fatalf("off %d:%d", h, m)
+	}
+	setTasks(c)
+	if h, m := c.EveningClock(ctx); h != -1 || m != -1 {
+		t.Fatalf("without one %d:%d", h, m)
+	}
+}

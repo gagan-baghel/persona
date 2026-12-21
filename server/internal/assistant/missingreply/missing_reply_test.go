@@ -138,6 +138,12 @@ func TestMissingFinalReply(t *testing.T) {
 		{"only tools", []proto.Item{tool, result}, true},
 		{"only narration and tools", []proto.Item{narration, tool, result}, true},
 		{"a placeholder", []proto.Item{tool, result, text("assistant", "No response requested.")}, true},
+		{"a node-folded placeholder is still missing", []proto.Item{tool, result, {Role: "assistant", Kind: proto.KindThinking, Text: "No response requested."}}, true},
+		{"a folded sentinel after an earlier progress line still means missing", []proto.Item{
+			text("assistant", "I checked the logs and found the cause."), tool, result,
+			{Role: "assistant", Kind: proto.KindThinking, Text: "No response requested."},
+		}, true},
+		{"ordinary thinking is not a placeholder", []proto.Item{tool, result, {Role: "assistant", Kind: proto.KindThinking, Text: "Checking the numbers."}}, true},
 		{"an answer", []proto.Item{tool, result, text("assistant", "There were 24 requests today.")}, false},
 		{"an answer before blank text", []proto.Item{text("assistant", "There were 24 requests."), text("assistant", "  ")}, false},
 		{"a clipped answer", []proto.Item{tool, result, clipped}, false},

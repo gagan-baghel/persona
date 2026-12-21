@@ -32,7 +32,7 @@ func TestResidentReloadPrepareDoesNotWaitForBusyAssistant(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	stdin := &handoffTrackingWriteCloser{}
 	p := &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{}), stdin: stdin, cmd: &exec.Cmd{}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	liveAssistants.Store(p, struct{}{})
 	t.Cleanup(func() { liveAssistants.Delete(p) })
 

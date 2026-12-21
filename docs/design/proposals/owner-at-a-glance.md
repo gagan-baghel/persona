@@ -155,7 +155,7 @@ Only done inside the PRs of section 4, never on their own.
 
 | # | Where | Fix |
 | --- | --- | --- |
-| U1 | New chat, all clients | The compose icon at the right of the Persona chats title, always (on web today it shows only while folded); web drops the `j:new` row (`web/src/views/Sidebar.tsx`), iOS drops the action row in `phoneActions` (`apple/Persona/Views/Assistant/AssistantSidebar.swift`), Android moves `JSidebarNewChat` into a `JSectionHeader` action |
+| U1 | New chat, all clients | The compose icon at the right of the Persona chats title, always (on web today it shows only while folded); web drops the `j:new` row (`web/src/views/shell/navigation/Sidebar.tsx`), iOS drops the action row in `phoneActions` (`apple/Persona/Views/Assistant/AssistantSidebar.swift`), Android moves `JSidebarNewChat` into a `JSectionHeader` action |
 | U2 | Web chat rows | Show waiting on you and unread like iOS, not only working (`showState={false}` today) |
 | U3 | Web recent chats | A Recent heading with ⋯ (All chats, Archived) and 30 rows + Show all, as iOS; today 5 |
 | U4 | Web auto chats | Right under the heading as on iOS, so a waiting one stays in view |

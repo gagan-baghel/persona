@@ -16,6 +16,7 @@ import persona.core.navigation.LarkChatRoute
 import persona.core.navigation.LauncherRoute
 import persona.core.navigation.MachineDetailRoute
 import persona.core.navigation.MachinesRoute
+import persona.core.navigation.PublishedPagesRoute
 import persona.core.navigation.SettingsPageRoute
 import persona.core.navigation.SettingsRoute
 import persona.core.navigation.StarredMessagesRoute
@@ -42,6 +43,7 @@ internal fun assistantStackEvidence(key: NavKey?, tab: AppTab = AppTab.Persona):
     null -> AssistantStackEvidence("none", null)
     AssistantRoute -> AssistantStackEvidence("assistant", null)
     StarredMessagesRoute -> AssistantStackEvidence("starred", null)
+    PublishedPagesRoute -> AssistantStackEvidence("published", null)
     AgentsRoute -> AssistantStackEvidence("agents", null)
     InboxRoute -> AssistantStackEvidence("inbox", null)
     SettingsRoute -> AssistantStackEvidence("settings", null)

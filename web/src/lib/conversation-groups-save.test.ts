@@ -8,7 +8,7 @@ import { captureGroupWrite } from "./conversation-groups-scope";
 import { moveToGroup, renameGroup, saveGroups, ungroup } from "./conversation-groups-save";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice } from "./manager-choice";
 import { OP_HEADER } from "./ops";
-import { getState, refreshAssistant, reset } from "./store";
+import { getState, patchAssistant, refreshAssistant, reset, upsertSession } from "./store";
 import type { AssistantInfo, ConversationGroup, Session } from "./types";
 import type { ToastAction } from "../ui/atoms";
 
@@ -221,6 +221,40 @@ describe("atomic conversation group writes", () => {
     expect(lastUndo()).toBeUndefined();
     expect(getState().assistant?.conversation_groups).not.toEqual([b]);
     expect(writes()).toHaveLength(1);
+  });
+
+  it.each(["owner", "manager", "refresh", "revision", "groups", "tags", "archive"])("retires a pre-push action after a change of %s", async change => {
+    const action = capture()!;
+    const target = action.profile.conversations[0];
+    upsertSession({ ...target, state: "working" });
+    expect(capture()).toBeDefined();
+    if (change === "owner") setPairedToken("synthetic-second");
+    if (change === "manager") { chooseManager("other"); chooseManager(null); }
+    if (change === "refresh") await refreshAssistant();
+    if (change === "revision") patchAssistant({ settings_revision: "next" });
+    if (change === "groups") patchAssistant({ conversation_groups: [b, a] });
+    if (change === "tags") {
+      upsertSession({ ...target, tags: ["changed"] });
+      upsertSession(target);
+    }
+    if (change === "archive") upsertSession({ ...target, archived: true });
+    await moveToGroup(action, target, "b");
+    expect(writes()).toEqual([]);
+  });
+
+  it("keeps a pending preview and excludes another write through a runtime push", async () => {
+    const action = capture()!;
+    const target = action.profile.conversations[0];
+    const reply = hold();
+    const pending = moveToGroup(action, target, "b");
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    upsertSession({ ...target, state: "working" });
+    expect(groupPreview(getState().assistant).tags.get("c1")).toEqual(["b"]);
+    expect(capture()).toBeUndefined();
+    reply(conflict());
+    await pending;
+    expect(groupPreview(getState().assistant).profile).toBeUndefined();
+    expect(capture()).toBeDefined();
   });
 
   it("cannot bind a profile without a known manager, or a profile answering on behalf of another manager", async () => {

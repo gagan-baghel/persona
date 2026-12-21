@@ -216,6 +216,9 @@ func (s ProposalStore) ClaimApplying(
 			if book.Proposals[i].ApplyingRunID != "" {
 				return false, otherSetting{}, ErrProposalConflict
 			}
+			if err := regressionApprovalAllowed(ctx, s.store, book.Proposals[i]); err != nil {
+				return false, otherSetting{}, err
+			}
 			book.Proposals[i].ApplyingRunID = runID
 			claimed = cloneProposalRecord(book.Proposals[i])
 			return true, otherSetting{}, nil
@@ -604,7 +607,7 @@ func appendBoundaryPriorUndo(list []assistantwire.MemoryDreamGlobalBoundaryPrior
 }
 
 // FilterProposalSourcesOnly filters each proposal's source links through current conversation visibility
-// (intended to run outside conversationWrites.RLock) and returns the referenced session IDs per proposal
+// (intended to run outside the conversation write guard's read side) and returns the referenced session IDs per proposal
 // for the subsequent deleted-conversation tombstone check.
 func FilterProposalSourcesOnly(
 	proposals []assistantwire.MemoryDreamProposal,
@@ -642,7 +645,7 @@ func FilterProposalSourcesOnly(
 	return refs
 }
 
-// DropDeletedProposals checks referenced source conversations under conversationWrites.RLock and
+// DropDeletedProposals checks referenced source conversations under the conversation write guard's read side and
 // drops any pending proposal derived from a deleted conversation so deleted text is never exposed.
 func DropDeletedProposals(
 	proposals []assistantwire.MemoryDreamProposal,

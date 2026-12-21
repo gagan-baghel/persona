@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /// <reference types="node" />
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -401,7 +401,7 @@ describe("ExternalWatchesSection in Routines", () => {
     const staticWatchImport = /^import\s+(?!type\b)[^;]*from\s+["'][^"']*(?:ExternalWatches|lib\/watches)["']/m;
     const importers = walk(srcRoot)
       .filter((file) => staticWatchImport.test(readFileSync(file, "utf8")))
-      .map((file) => file.replace(srcRoot + "/", ""));
+      .map((file) => relative(srcRoot, file).split(sep).join("/"));
     expect(importers.sort()).toEqual(["views/assistant/ExternalWatches.tsx", "views/assistant/Routines.tsx"]);
   });
 });

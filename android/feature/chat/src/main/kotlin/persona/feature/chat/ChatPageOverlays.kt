@@ -22,6 +22,7 @@ import persona.core.contracts.api.OutboxMessage
 import persona.core.chatlist.ChatListState
 import persona.core.designsystem.StatusLineState
 import persona.core.domain.lines.ChatLine
+import persona.core.navigation.MessageJumps
 import persona.feature.chat.media.ChatImageViewer
 
 /** The overlays above an already composed chat page. Kept as one focused UI region so ChatPage itself stays
@@ -81,6 +82,14 @@ internal fun ChatPageOverlays(
     eligibilityOf: ((MessageTarget) -> persona.core.domain.rewind.RewindEligibility?)? = null,
     onEditTarget: ((MessageTarget) -> Unit)? = null,
     viewingHistory: Boolean = false,
+    contextInspector: MutableState<ContextInspection?>? = null,
+    onInspectContext: (() -> Unit)? = null,
+    timeline: List<Item> = emptyList(),
+    turns: List<persona.core.domain.lines.ChatTurn> = emptyList(),
+    textUpdates: Map<String, ChatTextUpdate> = emptyMap(),
+    canonicalIds: Map<String, String> = emptyMap(),
+    lines: List<ChatLine> = emptyList(),
+    covered: Boolean = false,
 ) {
     pushedDetail?.let { open ->
         val host = taskHost ?: return@let
@@ -108,13 +117,25 @@ internal fun ChatPageOverlays(
         onConnectionDetails = onConnectionDetails, terminal = terminal,
         recordedDuration = turnDurationSeconds, notice = notice,
         recovery = recovery, machine = machine, draftSaveError = draftSaveError, readOnly = readOnly,
-        onOpenSession = onOpenSession?.let { open -> { target -> statusSheet.value = false; open(target) } })
+        onOpenSession = onOpenSession?.let { open -> { target -> statusSheet.value = false; open(target) } },
+        onInspectContext = onInspectContext)
+    LaunchedEffect(key) { contextInspector?.value = null }
+    contextInspector?.value?.let { inspection ->
+        ContextInspectorSheet(
+            inspection = inspection,
+            onDismiss = { contextInspector.value = null },
+            onJumpToMessage = { itemId ->
+                contextInspector.value = null
+                MessageJumps.request(key.machineId, key.sessionId, itemId)
+            },
+        )
+    }
     fullText.value?.let { FullTextReader(it, onDismiss = { fullText.value = null }) }
     sheetPlan.value?.takeIf { planSheet.value }?.let { PlanSheet(it, onDismiss = { planSheet.value = false }) }
     ChatMessageActions(key, session, machine, renderStyle, repository, readOnly, composer, messageMenu,
         quoteTarget = quoteTarget, onContext = onContext, onNotice = onNotice, onFork = onFork, rewindMenu = rewindMenu,
         onDelete = onDelete, onEditPending = onEditPending, imageLimits = imageLimits, eligibilityOf = eligibilityOf, onEditTarget = onEditTarget,
-        viewingHistory = viewingHistory)
+        viewingHistory = viewingHistory, timeline = timeline, turns = turns, textUpdates = textUpdates, canonicalIds = canonicalIds)
     val context = LocalContext.current
     val resources = LocalResources.current
     viewer.value?.let { request ->
@@ -127,6 +148,24 @@ internal fun ChatPageOverlays(
             photoLimitReached = !composerCanAddPhoto(composer.attachments, imageLimits, canSpill = canSpill),
             imageLimits = imageLimits)
     }
+    ChatScreenshotBannerHost(
+        key = key,
+        session = session,
+        machine = machine,
+        renderStyle = renderStyle,
+        repository = repository,
+        chatListState = chatListState,
+        lines = lines,
+        timeline = timeline,
+        textUpdates = textUpdates,
+        canonicalIds = canonicalIds,
+        blocked = covered ||
+            pushedDetail != null ||
+            search.visible ||
+            viewer.value != null ||
+            messageMenu.forwardPick.exportOpen ||
+            fullText.value != null,
+    )
 }
 
 @Composable

@@ -1,12 +1,13 @@
 import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { t } from "../../i18n";
 import { assistantEntries } from "../../lib/assistant-entries";
+import { taskInConversation } from "../../lib/task-cards";
 import { useFeed } from "../../lib/feed";
 import { openTask } from "../../lib/handoff";
 import { defaultManager } from "../../lib/manager-choice";
 import { refreshTodos, useStore } from "../../lib/store";
-import { reportText } from "../../lib/supervision";
+import { reportText } from "../../lib/supervision-more";
 import { mostUrgentAgent, type Todo } from "../../lib/todos";
 import { Button, Loading } from "../../ui/atoms";
 import { PanelHeader } from "../../ui/PanelHeader";
@@ -15,14 +16,22 @@ import { progressOf, statusOf, TaskMark, useTaskLookup } from "../assistant/Task
 import { NeedsYouBody, taskStateLook } from "../assistant/TaskRows";
 import { TaskRowFrame, TaskRowLine } from "../assistant/TaskRowFrame";
 
+const RolePipelineMiniRail = lazy(() => import("../assistant/RolePipelineMiniRail"));
+
 export function conversationTasks(todos: readonly Todo[], sid: string, manager: string, fallbackManager: string) {
-  return todos.filter((todo) => (todo.manager ?? fallbackManager) === manager &&
-    (todo.origin === sid || todo.supervision?.supervisor === sid));
+  // taskInConversation also homes an expired todo_ask_* question in its asking conversation (#1617); the panel's
+  // Needs-you half then draws it, while the ordinary rows half excludes anything already in Needs you.
+  return todos.filter((todo) => (todo.manager ?? fallbackManager) === manager && taskInConversation(todo, sid));
 }
 
 export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string; manager: string; onClose: () => void }) {
   const rpgIcons = useRpgRoleIcons();
-  const todos = useStore((s) => conversationTasks(s.todos, sid, manager, defaultManager()));
+  const allTodos = useStore((s) => s.todos);
+  const todos = useMemo(
+    () => conversationTasks(allTodos, sid, manager, defaultManager()),
+    [allTodos, sid, manager],
+  );
+  const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
   const loaded = useStore((s) => s.todosLoaded);
   const error = useStore((s) => s.todosError);
   const lookup = useTaskLookup();
@@ -35,9 +44,11 @@ export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string;
       id: `task:${todo.id}`, todo_id: todo.id, at: todo.created_at, updated_at: todo.updated_at, state: "not_started",
     })),
   }).needsYou, [sid, todos, interactions, plans, lookup, deferred]);
-  const waiting = new Set(needsYou.flatMap((item) => item.kind === "task" ? [item.todo.id] : []));
-  const rows = todos.filter((todo) => !waiting.has(todo.id))
-    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  const rows = useMemo(() => {
+    const waiting = new Set(needsYou.flatMap((item) => item.kind === "task" ? [item.todo.id] : []));
+    return todos.filter((todo) => !waiting.has(todo.id))
+      .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  }, [todos, needsYou]);
 
   return <>
     <PanelHeader icon="todo" title={t("sidepanel.conversation_tasks")} onClose={onClose} />
@@ -49,6 +60,7 @@ export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string;
         <div className="flex flex-col gap-2">
           {needsYou.map((item) => <div key={item.key}>
             <NeedsYouBody item={item} onOpenChat={onClose} />
+            {rolesOn && item.kind === "task" && item.todo.role_pipeline && <Suspense fallback={null}><RolePipelineMiniRail todo={item.todo} /></Suspense>}
           </div>)}
           {/* the trays' row, so the panel's two halves are one list and not two shapes (#24888): the row opens the
               task, and the task panel is that Agent's own chat, so the Agent needs no link of its own */}

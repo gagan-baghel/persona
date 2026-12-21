@@ -20,24 +20,46 @@ import (
 
 func (src source) checkRoots() error {
 	for _, dir := range []string{src.kb, src.memory, src.extensions} {
-		if !filepath.IsAbs(dir) || within(dir, src.home) {
+		if !filepath.IsAbs(dir) || within(resolved(dir), resolved(src.home)) {
 			return errors.New("invalid profile source directory")
 		}
-		for current := dir; ; current = filepath.Dir(current) {
-			real, err := filepath.EvalSymlinks(current)
-			if errors.Is(err, os.ErrNotExist) && filepath.Dir(current) != current {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if real != filepath.Clean(current) {
-				return errors.New("symbolic link in profile source path")
-			}
-			break
+		if err := refuseLinkAbove(dir); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// refuseLinkAbove refuses a symbolic link at dir or at any directory above it, from the nearest one that exists (a
+// missing directory, or a link to a missing one, is passed over as before). It asks Lstat about each directory instead of comparing
+// filepath.EvalSymlinks with the path: on Windows EvalSymlinks also spells out 8.3 short names and corrects letter
+// case, so another spelling of a directory read as a link (#32586).
+func refuseLinkAbove(dir string) error {
+	current := filepath.Clean(dir)
+	for {
+		_, err := os.Stat(current)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(current) == current {
+			return err
+		}
+		current = filepath.Dir(current)
+	}
+	for {
+		info, err := os.Lstat(current)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return errors.New("symbolic link in profile source path")
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil
+		}
+		current = parent
+	}
 }
 
 func excluded(name string) bool {
@@ -54,6 +76,12 @@ func excluded(name string) bool {
 		return true
 	}
 	return strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "token") || strings.Contains(lower, ".key.")
+}
+
+func isExcludedOutboundKBPath(kbRelPath string) bool {
+	clean := path.Clean(strings.TrimPrefix(kbRelPath, "/"))
+	return !strings.Contains(clean, "/") &&
+		(strings.HasPrefix(clean, "outbound_compose.jsonl") || strings.HasPrefix(clean, "outbound_doc_writes.jsonl"))
 }
 
 func (out *bundle) walk(ctx context.Context, dir, start, section string, visit func(fs.FS, string) error) error {
@@ -85,7 +113,7 @@ func (out *bundle) walk(ctx context.Context, dir, start, section string, visit f
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if name != start && (excluded(entry.Name()) || recordingwire.IsMeetingAudioPath(name) || start != "." && sensitive(entry.Name())) {
+		if name != start && (excluded(entry.Name()) || recordingwire.IsMeetingAudioPath(name) || (section == "kb/data" && isExcludedOutboundKBPath(name)) || start != "." && sensitive(entry.Name())) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}

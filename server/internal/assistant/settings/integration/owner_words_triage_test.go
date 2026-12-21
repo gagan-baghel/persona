@@ -94,3 +94,48 @@ func TestOwnerWordsTriageAssistantSettingsHTTP(t *testing.T) {
 		t.Errorf("reset left an explicit value in storage: %s", raw)
 	}
 }
+
+// Supply both registration hooks without starting a triage or progress run.
+type workspaceWords struct{ modapi.OwnerUtterancePort }
+
+func (workspaceWords) OwnerWordsProgress() modapi.OwnerWordsProgressPort {
+	return modapi.NoOwnerWordsProgress{}
+}
+
+type workspacePrompts struct{ modapi.PromptPort }
+
+func (workspacePrompts) ToolPrompt(name string) (string, modapi.ToolSchema) {
+	return name, modapi.ToolSchema(`{"type":"object"}`)
+}
+
+func TestOnlyWorkspaceRegistersOwnerWordsJobs(t *testing.T) {
+	const workspace, personal = "task-workspace", modapi.PersonalTodosModule
+	var modules []modapi.Module
+	for _, m := range kernel.Builtin() {
+		if id := m.Info().ID; id == workspace || id == personal {
+			modules = append(modules, m)
+		}
+	}
+	if len(modules) != 2 {
+		t.Skip("requires both task modules in this build")
+	}
+	loader := kernel.NewLoader(modules, modapi.Ports{OwnerUtterances: workspaceWords{}, Prompts: workspacePrompts{}}, t.Logf)
+	for _, enabled := range [][]string{{workspace, personal}, {personal}, nil, {workspace}, {workspace, personal}} {
+		k := loader.Load(func(id string) bool { return !slices.Contains(enabled, id) }, nil)
+		var jobs, want []string
+		for _, job := range k.BackgroundJobs() {
+			if strings.HasPrefix(job.Name, "owner-words-") {
+				jobs = append(jobs, job.Owner+"/"+job.Name)
+			}
+		}
+		slices.Sort(jobs)
+		if slices.Contains(enabled, workspace) {
+			want = []string{workspace + "/owner-words-progress", workspace + "/owner-words-triage"}
+		}
+		_, progress := k.MCPTool("workspace_progress")
+		_, delegate := k.MCPTool("personal_todo_delegate")
+		if !slices.Equal(jobs, want) || progress != slices.Contains(enabled, workspace) || delegate != slices.Contains(enabled, personal) {
+			t.Fatalf("enabled %v: jobs %v, progress %v, delegate %v", enabled, jobs, progress, delegate)
+		}
+	}
+}

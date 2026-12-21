@@ -2,6 +2,7 @@ import groovy.json.JsonSlurper
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
+import persona.buildlogic.NativeHost
 import persona.buildlogic.NativeLibraryPath
 
 plugins {
@@ -20,21 +21,18 @@ val upstream = JsonSlurper().parseText(providers.fileContents(vtWorkspace.file("
 val androidPin = upstream["android"] as Map<*, *>
 val pinnedNdkVersion = androidPin["version"] as String
 val nativeApi = androidPin["api"] as Number
-val hostOs = org.gradle.internal.os.OperatingSystem.current()
-val ndkHost = when {
-    hostOs.isMacOsX -> "darwin-x86_64"
-    hostOs.isLinux -> "linux-x86_64"
-    else -> error("Unsupported Android NDK host: ${hostOs.name}")
-}
+val ndkHost = NativeHost.ndkTag()
 // Use the NDK selected by AGP for ndkVersion, even if the runner exports an older default NDK.
 val resolvedNdk = androidComponents.sdkComponents.ndkDirectory
 val ndkTools = "toolchains/llvm/prebuilt/$ndkHost"
 val ndkInputs = fileTree(resolvedNdk) {
     include("source.properties")
-    include(
+    include(NativeHost.ndkToolFiles(
         "$ndkTools/bin/aarch64-linux-android${nativeApi}-clang", "$ndkTools/bin/x86_64-linux-android${nativeApi}-clang",
         "$ndkTools/bin/clang", "$ndkTools/bin/clang-??", "$ndkTools/bin/lld", "$ndkTools/bin/ld.lld",
         "$ndkTools/bin/llvm-readelf", "$ndkTools/bin/llvm-readobj", "$ndkTools/bin/llvm-strip", "$ndkTools/bin/llvm-objcopy",
+    ))
+    include(
         "$ndkTools/lib/clang/*/include/**", "$ndkTools/lib/clang/*/lib/linux/libclang_rt.builtins-aarch64-android.a",
         "$ndkTools/lib/clang/*/lib/linux/libclang_rt.builtins-x86_64-android.a",
         "$ndkTools/sysroot/usr/include/**", "$ndkTools/sysroot/usr/lib/aarch64-linux-android/**",
@@ -75,7 +73,7 @@ abstract class BuildAndroidTerminalVt @Inject constructor(private val execOperat
             environment("PERSONA_TERMINAL_VT_JOBS", jobs.get())
             // The native script strips the package and verifies both copies with llvm-readelf before publishing either.
             commandLine(
-                "bash", "scripts/build-android.sh", jniDirectory.get().asFile.absolutePath,
+                NativeHost.bash(), "scripts/build-android.sh", jniDirectory.get().asFile.absolutePath,
                 symbolsDirectory.get().asFile.absolutePath, reportsDirectory.get().asFile.absolutePath,
             )
         }

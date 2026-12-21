@@ -65,6 +65,38 @@ func (c regenerateCommand) decide(p Plan) (out outcome.Of[Decided, Fail]) {
 	return out.Ok(decided(evolveRegenerate(p, c.list, c.at), regeneratedEvent{at: c.at}))
 }
 
+type discoveryCommand struct {
+	prior    Count
+	defaults CurrentReads
+}
+
+// NewDiscoveryCommand completes a staged refresh using the reviewed default reads.
+// Only the appended suffix is eligible. Previously excluded chats lack an
+// approval too, but must never inherit the discovery rule.
+func NewDiscoveryCommand(prior Count, defaults CurrentReads) Command {
+	return discoveryCommand{prior: prior, defaults: defaults}
+}
+
+func (c discoveryCommand) decide(p Plan) (out outcome.Of[Decided, Fail]) {
+	p.known("historyconsent.Decide")
+	next := p
+	if p.IsApproved() && c.prior.count < len(p.chats) {
+		p.unlisted.Match(func(scope Read) {
+			if !scope.IsRead() || scope.IsWhole() || !scope.IsPersonal() {
+				return
+			}
+			next.approvals = slices.Clone(p.approvals)
+			for _, chat := range p.chats[c.prior.count:] {
+				need, ok := c.defaults.forChat(chat.id)
+				if ok && need.IsRead() && need.IsPersonal() && !need.IsWhole() && scope.Covers(need) {
+					next.approvals = append(next.approvals, NewApproval(chat.id, need))
+				}
+			}
+		}, func() {})
+	}
+	return out.Ok(decided(next, regeneratedEvent{at: p.generatedAt}))
+}
+
 // approveCommand records the owner's approval of the current reads at at.
 type approveCommand struct {
 	reads CurrentReads

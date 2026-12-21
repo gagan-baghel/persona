@@ -9,9 +9,9 @@ const windowDays = 7
 
 const scheduledLate = 12 * time.Hour
 
-// location is the zone the manager names. While the user's zone is unknown or invalid, the manager names its own
-// machine's ("Local", extmgr userLocation, where tzguard allows that fallback). A name that does not load, or none
-// (a manager from before that fallback), reads UTC, the hub's zone.
+// location is the zone the manager names. While the user's zone is unset or invalid, the manager omits Hub.Timezone
+// (extmgr userWireTZName); an empty or unloadable name reads UTC, the hub's zone, while "Local" from an older manager
+// still loads the process's local zone.
 func location(name string) *time.Location {
 	if loc, err := time.LoadLocation(name); err == nil {
 		return loc

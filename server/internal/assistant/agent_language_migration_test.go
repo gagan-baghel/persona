@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/reportline"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -66,7 +67,7 @@ func TestGoldenAgentLanguageModelCalls(t *testing.T) {
 				t.Fatal("owner rules changed")
 			}
 			f.reportLine = "Report ready"
-			if got := s.reportLineFromModel(ctx, "Task 原文", "progress", "Report 原文\n`source-id`"); got != "Report ready" {
+			if got := reportline.Paraphrase(ctx, s.models().PurposeModel(reportline.Purpose), s.hello(ctx).Locale, "Task 原文", "progress", "Report 原文\n`source-id`", s.logf); got != "Report ready" {
 				t.Fatal(got)
 			}
 			if len(f.reportLineAsked) != 1 {

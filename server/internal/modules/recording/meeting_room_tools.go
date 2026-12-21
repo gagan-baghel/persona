@@ -4,19 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/modules/recording/writers"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // The meeting tools a room conversation has (docs/assistant/meeting-minutes.md "Meeting tools"), served by the hub and
@@ -92,8 +89,8 @@ func meetingRoomTools() []proto.Tool {
 	return out
 }
 
-// meetingLinesRunes is how much meeting_lines gives at most, the newest kept.
-const meetingLinesRunes = 12000
+// meetingLinesRunes is how much meeting_lines gives at most, the newest kept. The limit has one home in livealgo.
+const meetingLinesRunes = livealgo.MeetingLinesRunes
 
 // roomToolCall runs a room's call of tool name for recording.
 func (s *Recordings) roomToolCall(ctx context.Context, recording, name string, args json.RawMessage) proto.ToolResult {
@@ -130,7 +127,7 @@ func (s *Recordings) roomToolCall(ctx context.Context, recording, name string, a
 		for _, em := range earlier {
 			srcs = append(srcs, recordingwire.AskSource{Kind: recordingwire.KindRecording, ID: em.ID, Name: em.Name, When: em.When})
 			for _, p := range em.Projects {
-				srcs = append(srcs, recordingwire.AskSource{Kind: kb.KindProject, ID: p.Slug, Name: p.Name})
+				srcs = append(srcs, recordingwire.AskSource{Kind: recordingwire.KindProject, ID: p.Slug, Name: p.Name})
 			}
 		}
 		s.room.noteSources(recording, srcs)
@@ -141,43 +138,27 @@ func (s *Recordings) roomToolCall(ctx context.Context, recording, name string, a
 		}
 		return proto.TextResult(string(out), false)
 	case "meeting_photo_note":
-		return photoNoteTool(e, recording, args) // meeting_photos.go
+		return photoNoteTool(writersOf(e), recording, args) // meeting_photos.go
 	case toolTopicsSet:
-		return topicsSetTool(e, recording, args, s.attendNow())
+		return topicsSetTool(writersOf(e), recording, args, s.attendNow())
 	case toolHighlightsSet:
-		return highlightsSetTool(e, recording, args, s.location(ctx), s.attendNow())
+		return highlightsSetTool(writersOf(e), recording, args, s.location(ctx), s.attendNow())
 	case toolMeetingArtifacts:
-		return artifactsTool(e, recording, args, string(s.lang(ctx))) // meeting_artifacts.go
+		return artifactsTool(writersOf(e), recording, args, string(s.lang(ctx))) // meeting_artifacts.go
 	case toolMeetingReadDoc:
-		return s.readDocTool(ctx, e, recording, args) // meeting_artifacts.go
+		return s.readDocTool(ctx, writersOf(e), e.FilterMeetingDocument, recording, args) // meeting_artifacts.go
 	}
 	return proto.TextResult("unknown tool "+name, true)
 }
 
 // meetingLinesText is recording r's live lines said between from and to (seconds; nil: open) as "[m:ss · HH:MM]
 // text", the offset from the start and then the clock time a batch gives the line in loc (writers.LiveClock, what a
-// highlight's said_at copies), at most meetingLinesRunes, the newest kept.
+// highlight's said_at copies), at most meetingLinesRunes, the newest kept. The selection and rendering rule is
+// livealgo.MeetingLinesText; the wall-clock callback stays here so the host's writers.LiveClock is reused.
 func meetingLinesText(r recordingwire.Recording, segs []recordingwire.LiveSegment, from, to *float64, loc *time.Location) string {
-	var lines []string
-	runes := 0
-	for i := len(segs) - 1; i >= 0; i-- {
-		sg := segs[i]
-		if sg.Text == "" || from != nil && sg.End < *from || to != nil && sg.Start > *to {
-			continue
-		}
-		line := fmt.Sprintf("[%s · %s] %s", meetingClock(sg.Start), writers.LiveClock(r, sg.Start, loc), oneLine(sg.Text))
-		n := utf8.RuneCountInString(line) + 1
-		if runes+n > meetingLinesRunes {
-			break
-		}
-		runes += n
-		lines = append(lines, line)
-	}
-	if len(lines) == 0 {
-		return "(nothing said in that time)"
-	}
-	slices.Reverse(lines)
-	return strings.Join(lines, "\n")
+	return livealgo.MeetingLinesText(toLiveSegments(segs), from, to, func(sec float64) string {
+		return writers.LiveClock(r, sec, loc)
+	})
 }
 
 // roomState is what the manager holds in memory for the rooms: the asks waiting for a room to come up (woken when it
@@ -271,7 +252,7 @@ func (r *roomState) takeSources(recording string) []recordingwire.AskSource {
 
 // topicsSetTool is the room's meeting_topics_set {topics} for recording, its own meeting: the whole list replaces the
 // topics at now. A list that breaks a limit is refused saying which (writers.CleanTopics), and nothing changes.
-func topicsSetTool(e *kb.Engine, recording string, args json.RawMessage, now time.Time) proto.ToolResult {
+func topicsSetTool(w *writers.Writers, recording string, args json.RawMessage, now time.Time) proto.ToolResult {
 	var a struct {
 		Topics *[]recordingwire.LiveTopic `json:"topics"`
 	}
@@ -279,7 +260,7 @@ func topicsSetTool(e *kb.Engine, recording string, args json.RawMessage, now tim
 		return proto.TextResult("topics is required, and is the whole list of the meeting's topics: each {title, state, at?, note?}, "+
 			"title and note text, state done, current or open, at a number of seconds from the meeting's start", true)
 	}
-	changed, err := writersOf(e).TopicsSet(recording, *a.Topics, now)
+	changed, err := w.TopicsSet(recording, *a.Topics, now)
 	switch {
 	case err == nil && changed:
 		return proto.TextResult("Topics saved.", false)
@@ -296,7 +277,7 @@ func topicsSetTool(e *kb.Engine, recording string, args json.RawMessage, now tim
 // highlightsSetTool is the room's meeting_highlights_set {highlights} for recording, its own meeting: the whole list of
 // {text, said_at} replaces the highlights at now, each said_at resolved in loc, the zone the batches are written in
 // (writers.HighlightsSet). A list that is not one, or breaks a limit, is refused saying which, and nothing changes.
-func highlightsSetTool(e *kb.Engine, recording string, args json.RawMessage, loc *time.Location, now time.Time) proto.ToolResult {
+func highlightsSetTool(w *writers.Writers, recording string, args json.RawMessage, loc *time.Location, now time.Time) proto.ToolResult {
 	var a struct {
 		Highlights *[]json.RawMessage `json:"highlights"` // nil when absent or null
 	}
@@ -316,7 +297,7 @@ func highlightsSetTool(e *kb.Engine, recording string, args json.RawMessage, loc
 		}
 		said[i] = recordingwire.HighlightSaid{Text: *h.Text, SaidAt: *h.SaidAt}
 	}
-	changed, err := writersOf(e).HighlightsSet(recording, said, loc, now)
+	changed, err := w.HighlightsSet(recording, said, loc, now)
 	switch {
 	case err == nil && changed:
 		return proto.TextResult("Highlights saved.", false)

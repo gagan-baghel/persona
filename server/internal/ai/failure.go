@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,22 @@ const (
 
 // ErrImageInputUnsupported is returned when a non-vision path (such as launcher CLI model.run) cannot carry images.
 var ErrImageInputUnsupported = errors.New("ai: the selected model does not support image input")
+
+// ErrModelUnavailable is the sentinel for a model that is missing or not available to the caller's account/key.
+// Classified upstream failures already carry FailureModelUnavailable via kindedError; callers that short-circuit
+// before sending (such as a terminal-failure cooldown) use ModelUnavailableError so the same consumers recognize
+// the cause through both errors.Is and FailureKindOf.
+var ErrModelUnavailable = errors.New("ai: the selected model is unavailable")
+
+// ModelUnavailableError is ErrModelUnavailable carrying the FailureModelUnavailable kind.
+func ModelUnavailableError() error {
+	return withFailureKind(ErrModelUnavailable, FailureModelUnavailable)
+}
+
+// IsModelUnavailableErr reports whether err is the terminal model-unavailable sentinel (including its kinded wrap).
+func IsModelUnavailableErr(err error) bool {
+	return errors.Is(err, ErrModelUnavailable)
+}
 
 // FailureKindOf reports a typed upstream failure. Pauses, refusals and unclassified errors are FailureOther.
 func FailureKindOf(err error) FailureKind {
@@ -60,6 +77,33 @@ func LogReason(err error) string {
 }
 
 const gatewayErrorMessageMaxRunes = 120
+
+// NoticeReason is the first line of the logged reason, bounded and scrubbed for an owner notice.
+// The client has already removed the configured key and custom-header secrets from upstream errors.
+func NoticeReason(err error) string {
+	reason := LogReason(err)
+	var request *url.Error
+	if errors.As(err, &request) {
+		// The request URL can carry credentials in its query string or path.
+		prefix, tail, ok := strings.Cut(reason, request.Op+" ")
+		if quoted, quoteErr := strconv.QuotedPrefix(tail); ok && quoteErr == nil {
+			reason = prefix + request.Op + strings.TrimPrefix(tail, quoted)
+		} else {
+			reason = "model request failed"
+		}
+	}
+	if end := strings.IndexAny(reason, "\r\n\u0085\u2028\u2029"); end >= 0 {
+		reason = reason[:end]
+	}
+	reason = sanitizeGatewayMessage(reason)
+	if reason == "" {
+		return "model call failed"
+	}
+	if runes := []rune(reason); len(runes) > gatewayErrorMessageMaxRunes {
+		return string(runes[:gatewayErrorMessageMaxRunes-1]) + "…"
+	}
+	return reason
+}
 
 var (
 	gatewayBearerSecret = lazyre.New(`(?i)\bbearer\s+\S+`)
@@ -187,7 +231,12 @@ func streamFailureError(event, code, msg string) error {
 }
 
 var (
-	modelFailureWords       = lazyre.New(`(?i)model[^\n]{0,80}(not.{0,4}(found|exist)|does not exist|invalid|unknown|unsupported)|model_not_found|invalid model|unknown model|knows no model`)
+	// modelFailureWords recognizes a model that is missing or unavailable to the caller: "model not found",
+	// "model does not exist", "unknown/invalid/unsupported model" and the reversed word order a gateway such as
+	// Codex emits ("The '<id>' model is not supported when using Codex with a ChatGPT account.", #31977). The
+	// reversed branch needs "model" before "not supported", so parameter refusals that end with "... with this
+	// model" (e.g. "Unsupported parameter: 'max_tokens' is not supported with this model.") stay unclassified.
+	modelFailureWords       = lazyre.New(`(?i)model[^\n]{0,80}(not.{0,4}(found|exist)|not\s+supported|does not exist|invalid|unknown|unsupported)|model_not_found|invalid model|unknown model|knows no model`)
 	modelAccessFailureWords = lazyre.New(`(?i)model(?: [a-z0-9_.:/-]+)? is (?:unavailable|not available) to this (?:api )?key`)
 	modelOverloadWords      = lazyre.New(`(?i)model service (?:is )?unavailable`)
 	// contextFailureWords recognizes the phrase-shaped input context-overflow wordings (#24951), aligned with
@@ -299,6 +348,10 @@ func failureKindForCode(code string) (kind FailureKind, recognized bool) {
 // recognized model/context/endpoint failure. Such a response must not trigger a modified compatibility request.
 func HasRecognizedErrorCode(raw []byte) bool {
 	code, _ := gatewayErrorDetails(raw)
+	return isRecognizedErrorCode(code)
+}
+
+func isRecognizedErrorCode(code string) bool {
 	if _, recognized := failureKindForCode(code); recognized {
 		return true
 	}

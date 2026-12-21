@@ -10,13 +10,13 @@
     <string name="assistant_watches_empty_body">在对话中告诉 Persona，例如「有 Alice 的邮件告诉我」或「群里有人提账单时提醒我」，设置好后就会显示在这里。</string>
     <string name="assistant_watches_forbidden_title">需要完整权限</string>
     <string name="assistant_watches_forbidden_body">只有具备完整权限的设备才能查看和管理 Persona 正在帮你盯的事。</string>
-    <string name="assistant_watches_unsupported_title">当前中枢尚未支持</string>
-    <string name="assistant_watches_unsupported_body">请更新中枢设备上的 Persona，即可在这里查看和管理正在帮你盯的事。</string>
+    <string name="assistant_watches_unsupported_title">当前 Persona 服务器暂不支持</string>
+    <string name="assistant_watches_unsupported_body">请更新 Persona 服务器所在电脑上的 Persona，即可在这里查看和管理正在帮你盯的事。</string>
     <string name="assistant_watches_load_failed_title">无法加载正在盯的事</string>
     <string name="assistant_watches_refresh_failed">刷新失败：%1$s</string>
     <string name="assistant_watches_retry">重试</string>
-    <string name="assistant_watches_unconnected_title">尚未连接到中枢</string>
-    <string name="assistant_watches_unconnected_body">连接到中枢后，即可在这里查看和管理 Persona 正在帮你盯的事。</string>
+    <string name="assistant_watches_unconnected_title">尚未连接到 Persona 服务器</string>
+    <string name="assistant_watches_unconnected_body">连接到 Persona 服务器后，即可在这里查看和管理 Persona 正在帮你盯的事。</string>
 
     <plurals name="assistant_watches_active_count">
         <item quantity="other">%1$d 项进行中</item>

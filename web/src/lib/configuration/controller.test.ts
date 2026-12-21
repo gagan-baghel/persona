@@ -174,6 +174,23 @@ describe("writing a choice", () => {
     expect(ctl.canWrite("accent")).toBe(false);
   });
 
+  it("writes several choices as one update, and refuses the whole set when one cannot be written", async () => {
+    const { ctl, m } = await ready();
+    ctl.chooseMany({ layout: "dense", accent: "green" });
+    expect(m.updates[0].body).toEqual({
+      schema_version: 1, id: "example-preferences", revision: "revision-1", changes: { layout: "dense", accent: "green" },
+    });
+    expect(ctl.snapshot().busy).toBe("layout");
+    m.updates[0].resolve(commit(example, m.updates[0].body));
+    await flush();
+    expect(ctl.snapshot().doc?.values).toMatchObject({ layout: "dense", accent: "green" });
+    expect(ctl.snapshot().fields.layout).toEqual({ saved: true });
+
+    ctl.chooseMany({ compact: true, managed: true });
+    expect(m.updates).toHaveLength(1);
+    expect(ctl.snapshot().fields.compact).toBeUndefined();
+  });
+
   it("checks a choice before sending it (unknown choices, counts)", async () => {
     const { ctl, m } = await ready();
     ctl.choose("sections", ["summary", "summary"]);

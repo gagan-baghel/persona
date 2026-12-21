@@ -144,6 +144,23 @@
     <string name="assistant_made_direction_notice">Made direction</string>
     <string name="assistant_ended_direction_notice">Direction ended</string>
     <string name="assistant_converted_to_pin_notice">Converted to pinned</string>
+    <string name="assistant_directions_only">Directions</string>
+    <string name="assistant_direction_membership_menu">Direction…</string>
+    <string name="assistant_direction_membership_title">Direction</string>
+    <string name="assistant_direction_assign_standalone">Standalone chat</string>
+    <string name="assistant_direction_assign_standalone_desc">Keep this chat on its own, neither a direction nor filed under one.</string>
+    <string name="assistant_direction_assign_filed">File under a direction</string>
+    <string name="assistant_direction_assign_filed_desc">Organizes this chat under an existing direction and prevents auto-archiving.</string>
+    <string name="assistant_direction_assign_search">Filter directions</string>
+    <string name="assistant_direction_assign_direction">Standalone direction</string>
+    <string name="assistant_direction_assign_direction_desc">Promote this chat to supervise its own tasks and filed sessions.</string>
+    <string name="assistant_direction_assign_direction_confirm_detail">As a direction, this chat tracks its own tasks and defaults to pinned. You can unpin it anytime without ending the direction.</string>
+    <string name="assistant_direction_assign_active_title">Active direction</string>
+    <string name="assistant_direction_assign_active_desc">Supervises its own tasks and filed sessions. Pinning or unpinning never affects this direction.</string>
+    <string name="assistant_direction_assign_end_confirm_detail">This chat stops being a direction. Open tasks will try to return to the main chat\'s supervision; nothing is closed or deleted, and its current pin state stays unchanged.</string>
+    <string name="assistant_direction_filed_notice">Moved to %1$s</string>
+    <string name="assistant_direction_removed_notice">Removed from direction</string>
+    <string name="assistant_direction_none_available">No active directions</string>
     <string name="assistant_archive_leader_title">Archive this direction?</string>
     <string name="assistant_archive_leader_text">Archiving “%1$s” also ends this direction. Open tasks will be handed back to the main chat to follow up; nothing is closed or deleted. Unarchiving it later won\'t make it a direction again automatically.</string>
     <string name="assistant_leader_needs_you">%1$d need you</string>
@@ -184,9 +201,10 @@
     <string name="assistant_source_mail">Email</string>
     <string name="assistant_needs_you_agent">Agent</string>
     <string name="assistant_pair_first">Pair a hub first</string>
-    <plurals name="assistant_show_all_recent">
-        <item quantity="one">All chats (%1$d)</item>
-        <item quantity="other">All chats (%1$d)</item>
+    <string name="assistant_all_chats">All chats</string>
+    <plurals name="assistant_unarchived_chat_count">
+        <item quantity="one">%1$d unarchived chat</item>
+        <item quantity="other">%1$d unarchived chats</item>
     </plurals>
     <plurals name="assistant_needs_you_more">
         <item quantity="one">%1$d more in Inbox</item>
@@ -314,7 +332,7 @@
     <string name="assistant_usage_project_worktree">Linked worktree</string>
     <string name="assistant_usage_project_folder">Folder</string>
     <string name="assistant_sidebar_pages">Pages</string>
-    <string name="assistant_sidebar_chats">Persona Chats</string>
+    <string name="assistant_sidebar_chats">Persona chats</string>
     <string name="assistant_sidebar_search">Search</string>
     <string name="assistant_sidebar_search_chats">Chats</string>
     <string name="assistant_sidebar_search_agents">Agents</string>
@@ -368,4 +386,18 @@
     <string name="assistant_delete_confirm">Delete chat</string>
     <string name="assistant_deleted">Deleted</string>
     <string name="assistant_delete_unavailable">This chat cannot be deleted while it is working or waiting for a response.</string>
+    <!-- Conversation knowledge-base project binding -->
+    <string name="assistant_conversation_project_title">Project</string>
+    <string name="assistant_conversation_project_menu">Project…</string>
+    <string name="assistant_conversation_project_explain">Put this chat in a knowledge-base project. New tasks and to-dos from it go into that project.</string>
+    <string name="assistant_conversation_project_search">Find a project</string>
+    <string name="assistant_conversation_project_loading">Loading…</string>
+    <string name="assistant_conversation_project_none">No projects found</string>
+    <string name="assistant_conversation_project_suggested">Suggested</string>
+    <string name="assistant_conversation_project_current">Current</string>
+    <string name="assistant_conversation_project_remove">Remove from project</string>
+    <string name="assistant_conversation_project_saved">Moved to %1$s</string>
+    <string name="assistant_conversation_project_cleared">Removed from its project</string>
+    <string name="assistant_conversation_project_unsupported">This Persona server does not support conversation projects yet.</string>
+    <string name="assistant_open_conversation_failed">Couldn\'t start a new chat.</string>
 </resources>

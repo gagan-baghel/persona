@@ -140,10 +140,17 @@ type PluginNodeStart struct {
 	Env       map[string]string     `json:"env,omitempty"`
 	RPC       bool                  `json:"rpc"`
 	HTTP      bool                  `json:"http,omitempty"`
+	// AgentRuntimes asks the node to expose a private runtime.sock relay to this
+	// program (node.permissions.agent_runtimes): the node creates the 0600 relay
+	// socket, injects PERSONA_RUNTIME_SOCKET and signs a run relay ticket.
+	AgentRuntimes bool `json:"agent_runtimes,omitempty"`
 	// Keep: "lease" (stopped once Lease runs out without a renewal) or "always".
 	Keep         string                `json:"keep"`
 	LeaseSeconds int                   `json:"lease_seconds,omitempty"`
 	Init         PluginNodeInitPayload `json:"init"`
+	// CallbackMethods lists optional non-legacy NodeSafe hub methods enabled for this run.
+	// Empty by default so legacy KB-only behavior and wire JSON remain unchanged.
+	CallbackMethods []string `json:"callback_methods,omitempty"`
 }
 
 // PluginNodeSync: plugin.node.sync, everything that should run on the machine; the node stops the rest and removes
@@ -236,17 +243,19 @@ func (p *PluginNodeHubCallParams) UnmarshalJSON(data []byte) error {
 
 // PluginNodeHubCall is plugin.node.hub_call's params: which extension's program (its id and identity revision, as the
 // node started it), the method and its params. The machine is the connection the request came in on, never a field.
+// Run is populated by the node host only for non-legacy callbacks and omitted on legacy KB calls.
 type PluginNodeHubCall struct {
 	Revision int64                   `json:"identity_revision,omitempty"`
 	ID       PluginNodeExtensionID   `json:"id"`
 	Method   string                  `json:"method"`
 	Params   PluginNodeHubCallParams `json:"params,omitempty"`
+	Run      string                  `json:"run,omitempty"`
 }
 
 // PluginNodeHubMethod: method is one a program on a computer may call on the hub (plugin.node.hub_call). The node
-// forwards only these and answers unknown_method for the rest itself; the manager checks again, then the extension's
-// scopes as for its program on the hub. Knowledge-base calls only: none of them reaches another computer, a secret,
-// the hub's token or an agent.
+// forwards only these by default and answers unknown_method for the rest itself; the manager checks again, then the
+// extension's scopes as for its program on the hub. Knowledge-base calls only: none of them reaches another computer,
+// a secret, the hub's token or an agent.
 func PluginNodeHubMethod(method string) bool {
 	switch method {
 	case "kb.list", "kb.get", "kb.day", "kb.search", "kb.recent", "kb.owner", "kb.update", "kb.put_recording", "kb.put_doc",
@@ -254,4 +263,52 @@ func PluginNodeHubMethod(method string) bool {
 		return true
 	}
 	return false
+}
+
+// PluginNodeStorageMethod reports whether method belongs to the v1 closed NodeSafe storage callback set.
+func PluginNodeStorageMethod(method string) bool {
+	switch method {
+	case "storage.get", "storage.list", "storage.transaction":
+		return true
+	}
+	return false
+}
+
+// PluginNodeSafeMethod reports whether method belongs to the explicit closed NodeSafe callback set
+// (legacy KB callbacks plus v1 approved storage callbacks). Credential broker, cross-extension,
+// other-machine, and agent-control methods are never NodeSafe.
+func PluginNodeSafeMethod(method string) bool {
+	return PluginNodeHubMethod(method) || PluginNodeStorageMethod(method)
+}
+
+// PluginNodeRelayAllowed reports whether a node may relay method given its start spec's opted-in
+// CallbackMethods. Legacy KB methods are always relayed; non-legacy methods require both membership
+// in the closed NodeSafe set and explicit opt-in in allowed.
+func PluginNodeRelayAllowed(method string, allowed []string) bool {
+	if PluginNodeHubMethod(method) {
+		return true
+	}
+	if !PluginNodeSafeMethod(method) {
+		return false
+	}
+	for _, name := range allowed {
+		if name == method {
+			return true
+		}
+	}
+	return false
+}
+
+// NewPluginNodeHubCall builds a hub callback request for a node-hosted program.
+// Legacy KB callbacks omit Run so their wire payload stays byte-for-byte unchanged.
+// Non-legacy NodeSafe callbacks require a non-empty hostRun and return ok=false otherwise.
+func NewPluginNodeHubCall(id PluginNodeExtensionID, revision int64, method string, params json.RawMessage, hostRun string) (PluginNodeHubCall, bool) {
+	req := PluginNodeHubCall{ID: id, Revision: revision, Method: method, Params: PluginNodeHubCallParams(params)}
+	if !PluginNodeHubMethod(method) {
+		if hostRun == "" {
+			return PluginNodeHubCall{}, false
+		}
+		req.Run = hostRun
+	}
+	return req, true
 }

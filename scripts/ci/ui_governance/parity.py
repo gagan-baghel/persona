@@ -31,8 +31,6 @@ HARMONY_SECONDARY = HARMONY + "SecondaryPlacements.ts"
 SOURCES = {BEHAVIOR, WEB, WEB_LEGACY, WEB_SIDEBAR, NAV_PREFS,
            APPLE_HEADER, APPLE_ACTIONS, APPLE_PROCESS, APPLE_SECONDARY, *APPLE_READERS.values(),
            ANDROID_HEADER, ANDROID_ACTIONS, ANDROID_SECONDARY, HARMONY_CHAT, HARMONY_SECONDARY}
-HOSTS = ("web", "ios", "macos", "android", "harmony")
-SCOPES = tuple((host, size) for host in HOSTS for size in ("compact", "regular") if (host, size) != ("macos", "compact"))
 VISIBILITIES = ("hidden", "more", "pinned")
 STRING = r'''["']([^"']+)["']'''
 VALUE = r'''(?:["'][\w./-]+["']|\w+)'''
@@ -240,14 +238,23 @@ def server_projection(sources):
     """Scope.layers and combine overlay bindings and visibility independently, never union host lists."""
     bindings, defaults = defaultdict(dict), defaultdict(dict)
     pairs = set()
+    clients = {host for host, _ in SCOPES}
+    layers = {"global", *(size for _, size in SCOPES), *(f"{h}:{s}" for h, s in SCOPES)}
     for scope, region, entries in public_catalog(sources):
+        if scope not in layers:
+            raise PlacementError(f"{CATALOG}: no client reader for scope {scope}")
+        # A Core region governs every contribution, including entries owned by modules.
+        if not region.startswith("core/"):
+            continue
         for entry, hosts, default in entries:
-            if region.startswith("core/") and entry.startswith("core/"):
-                pairs.add((region, entry))
-                if hosts is not None:
-                    bindings[scope][region, entry] = hosts
-                if default is not None:
-                    defaults[scope][region, entry] = default
+            pairs.add((region, entry))
+            if hosts is not None:
+                unknown = set(hosts) - clients
+                if unknown:
+                    raise PlacementError(f"{CATALOG}: no client reader for {sorted(unknown)}")
+                bindings[scope][region, entry] = hosts
+            if default is not None:
+                defaults[scope][region, entry] = default
     projection = {}
     for host, size in SCOPES:
         scope = f"{host}:{size}"
@@ -300,6 +307,8 @@ def web_runtime(sources, size):
         constants = dict(re.findall(r"\bconst\s+(\w+)\s*=\s*" + STRING, text))
         for _, binding in blocks(r"\bconst\s+\w+PlacementBinding\s*=\s*\{", text):
             region = resolve(required(r"\bregion\s*:\s*(" + VALUE + ")", binding), constants)
+            if not region.startswith("core/"):
+                continue
             named = re.search(r"\bentries\s*:\s*(\w+)", binding)
             entries = (body(r"\bconst\s+" + named[1] + r"\b[^=]*=\s*\{", text) if named
                        else body(r"\bentries\s*:\s*\{", binding))
@@ -312,7 +321,7 @@ def web_runtime(sources, size):
             for field in parts(entries):
                 key = required(r"^\[?(" + VALUE + r")\]?\s*:", field)
                 entry = resolve(key, constants)
-                if not entry.startswith("core/") or (size == "compact" and key in excluded):
+                if size == "compact" and key in excluded:
                     continue
                 default = defaults.get(key)
                 if size == "compact" and (compact := re.search(r"\bcompactVisibility\s*:\s*" + STRING, field)):
@@ -405,6 +414,9 @@ def apple_registry(sources, host, size):
     enums = {match[1]: enum for match, enum in blocks(r"\benum\s+(\w+)[^{]*\{", sources[APPLE_SECONDARY])}
     secondary = enums["SecondaryPlacementRegion"]
     regions = swift_cases(secondary)
+    if mac:
+        mac_default = required(r"\bisHostedOnMac\s*\?\s*(macDefaultVisibility|\.\w+)\s*:\s*defaultVisibility\b",
+                               sources[APPLE_SECONDARY])
     for key, name in re.findall(r"case\s+\.(\w+):\s*(\w+)\.allCases", secondary):
         enum = enums[name]
         cases = swift_cases(enum)
@@ -413,8 +425,11 @@ def apple_registry(sources, host, size):
         if mac:
             predicate = re.search(r"var isHostedOnMac:\s*Bool\s*\{([^}]+)\}", enum)
             names = hosted_cases(cases, predicate[1]) if predicate else []
-            mac_default = required(r"isHostedOnMac\s*\?\s*\.(\w+)\s*:\s*defaultVisibility", sources[APPLE_SECONDARY])
-            defaults = dict.fromkeys(names, visibility(mac_default))
+            if mac_default == "macDefaultVisibility":
+                if override := re.search(r"var macDefaultVisibility:\s*UIPlacementVisibility\s*\{\s*\.(\w+)\s*\}", enum):
+                    defaults = dict.fromkeys(names, visibility(override[1]))
+            else:
+                defaults = dict.fromkeys(names, visibility(mac_default[1:]))
         for action in names:
             yield regions[key], cases[action], Default(True, defaults[action])
 
@@ -462,6 +477,14 @@ def harmony_registry(sources, size):
             value = required(r"\bid\s*:\s*(" + VALUE + ")", action)
             default = required(r"\bdefaultVisibility\s*:\s*" + STRING, action)
             yield region, resolve(value, constants), Default(True, visibility(default))
+    # Optional in historical snapshots: the process-blocks array was introduced with the
+    # background-activity placement, so a base source may predate it. A current source that drops
+    # a catalogued entry still fails the host/catalog cross-check below.
+    for _, process_blocks in blocks(r"const\s+messageProcessBlocks\b[^=]*=\s*\[", text):
+        for action in parts(process_blocks):
+            value = required(r"\bid\s*:\s*(" + VALUE + ")", action)
+            default = required(r"\bdefaultVisibility\s*:\s*" + STRING, action)
+            yield "core/message.process-blocks", resolve(value, constants), Default(True, visibility(default))
     text = sources[HARMONY_SECONDARY]
     secondary = body(r"const\s+regions\b[^=]*=\s*\[", text)
     fallback = required(r"defaultVisibility\s*:\s*UIPlacementVisibility\s*=\s*" + STRING, text)
@@ -480,7 +503,7 @@ def harmony_registry(sources, size):
 
 
 def core_pairs(pairs):
-    return {(region, entry) for region, entry in pairs if region.startswith("core/") and entry.startswith("core/")}
+    return {(region, entry) for region, entry in pairs if region.startswith("core/")}
 
 
 def check_behavior(fixture, scopes):
@@ -558,8 +581,8 @@ def check_behavior(fixture, scopes):
         require(case["before"] == before and case["after"] == (before if meter in before else before + [meter]),
                 f"{name}: missing original order or non-minimal adoption")
         rendered = case["inComposer"] + case["bottomBar"] + web["overflow"]
-        require(meter in case["bottomBar"] and sorted(key for key in rendered if key.startswith("core/")) ==
-                sorted(action_ids | status_ids), f"{name}: incomplete Web plan")
+        require(meter in case["bottomBar"] and sorted(rendered) == sorted(action_ids | status_ids),
+                f"{name}: incomplete Web plan")
     mixed = fixture["mixed"]
     move = mixed["legacy_move"]
     require({move["id"], move["before_id"]} <= status_ids and sorted(mixed["after"]) == sorted(choices),
@@ -576,19 +599,24 @@ def check_behavior(fixture, scopes):
             "missing independent sidebar mask, protected Settings or legacy write")
 
 
+# A device joins parity only with its own declaration reader. Static-only slots
+# (for instance a system menu) need no invented Go placement scope.
+SIZES = ("compact", "regular")
+SCOPES = {
+    **{("web", size): lambda files, host, size: web_runtime(files, size) for size in SIZES},
+    **{("ios", size): apple_registry for size in SIZES},
+    ("macos", "regular"): apple_registry,
+    **{("android", size): lambda files, host, size: android_registry(files) for size in SIZES},
+    **{("harmony", size): lambda files, host, size: harmony_registry(files, size) for size in SIZES},
+}
+
+
 def client_projection(sources, problems):
     clients = {}
-    for host, size in SCOPES:
-        if host == "web":
-            declarations = web_runtime(sources, size)
-        elif host in APPLE_READERS:
-            declarations = apple_registry(sources, host, size)
-        elif host == "android":
-            declarations = android_registry(sources)
-        else:
-            declarations = harmony_registry(sources, size)
+    for (host, size), reader in SCOPES.items():
+        declarations = reader(sources, host, size)
         for region, entry, default in declarations:
-            if region.startswith("core/") and entry.startswith("core/"):
+            if region.startswith("core/"):
                 clients[Key(region, entry, host, size)] = default
     runtime = {(key.region, key.entry_id) for key in clients if key.host == "web"}
     inventory = core_pairs(web_registry(sources[WEB], {region for region, _ in runtime}))
@@ -610,7 +638,9 @@ def host_protections(sources, projection, problems):
     if not re.search(r"\baccess\s*:\s*['\"]host_protected['\"]", helper):
         problems.append(f"{WEB}: protected surfaces must retain host protection")
         surfaces = []
-    for size in ("compact", "regular"):
+    for host, size in SCOPES:
+        if host != "web":
+            continue
         projection[Key("core/navigation.sidebar", "settings", "web", size)] = Default(True, None, protected)
         for region in surfaces:
             projection[Key(region, "", "web", size)] = Default(True, None, True)

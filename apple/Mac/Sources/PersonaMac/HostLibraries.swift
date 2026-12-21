@@ -25,6 +25,12 @@ final class HostLibraries {
         }
         // a new id on every call: the hub and node treat a repeated client_msg_id as a retry of the same send
         libs.implement("hub.clientID") { _ in .string(HubClient.newClientID()) }
+        libs.implement("hub.followUpSteer") { [weak controller] args in
+            guard let controller, args.count == 4, let machine = args[0].asString, let session = args[1].asString,
+                  let text = args[2].asString else { return .null }
+            return controller.sidebarAssistant?.followUpSteer(machine: machine, session: session, text: text,
+                                                              sessions: controller.sessions, cardWaits: args[3] == .bool(true)) ?? .null
+        }
         libs.implement("hub.query") { args in .string(HubClient.queryValue(args.first?.asString ?? "")) }
         libs.implementAction("hub.watch") { [weak self] args, _ in
             self?.controller?.watchSession(machineID: args.first?.asString ?? "", sessionID: args.count > 1 ? args[1].asString ?? "" : "")

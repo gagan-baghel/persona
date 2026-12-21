@@ -67,7 +67,7 @@ func managersDo(t *testing.T, h *Hub, srv *httptest.Server, method, path string,
 	}
 	req, _ := http.NewRequest(method, srv.URL+path, rd)
 	if path != bus.JoinPath {
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -624,9 +624,7 @@ func TestHubSaysWhichSectionsAreTheManagers(t *testing.T) {
 		t.Fatalf("said %q", got)
 	}
 	logs.Reset()
-	if err := os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"token":"t","assistant":{"external":true}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"token":"t","assistant":{"external":true}}`), 0o600))
 	if h.sayMovedSections(); logs.Len() != 0 {
 		t.Fatalf("said %q for a hub.json without them", logs.String())
 	}
@@ -727,6 +725,33 @@ func TestManagersRosterHasInboxNeedsYou(t *testing.T) {
 	}
 	if n := pushes(); n != 0 {
 		t.Fatalf("the same count and what is no count pushed %d times", n)
+	}
+	// Reading an item changes only the app badge. Repeating it cannot push again.
+	for _, unread := range []int{2, 0} {
+		say(work, assistantwire.InboxNeedsYou{Count: 3, Unread: &unread})
+		heard(work)
+		var roster managersReply
+		managersDo(t, h, srv, "GET", "/api/v1/managers", nil, &roster)
+		m, ok := roster.find("m-abc123")
+		if !ok || m.InboxUnreadNeedsYou == nil || *m.InboxUnreadNeedsYou != unread || pushes() != 1 {
+			t.Fatalf("missing unread change to %d", unread)
+		}
+	}
+	say(work, map[string]any{"count": 3, "unread": 0})
+	say(work, map[string]any{"count": 3, "unread": 4})
+	heard(work)
+	if n := pushes(); n != 0 {
+		t.Fatalf("same or invalid unread count pushed %d times", n)
+	}
+	for _, open := range []bool{true, false} {
+		say(work, map[string]any{"count": 3, "unread": 0, "has_open_handoffs": open})
+		heard(work)
+		var roster managersReply
+		managersDo(t, h, srv, "GET", "/api/v1/managers", nil, &roster)
+		m, ok := roster.find("m-abc123")
+		if !ok || !sameInboxValue(m.InboxHasOpenHandoffs, &open) || pushes() != 1 {
+			t.Fatalf("missing handoff change to %v", open)
+		}
 	}
 	say(home, assistantwire.InboxNeedsYou{Count: 0}) // none in "Needs you" is a count: 0, not absent
 	eventually(t, 5*time.Second, "the roster has the other's count", is("m-def456", 0))
@@ -925,6 +950,7 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 			Managers []struct {
 				ID       string `json:"id"`
 				Segments *bool  `json:"assistant_segments"`
+				Fresh    *bool  `json:"assistant_new_segment"`
 				Clear    *bool  `json:"assistant_direction_clear"`
 			} `json:"managers"`
 		}
@@ -933,8 +959,8 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 		}
 		for _, m := range roster.Managers {
 			if m.ID == assistantwire.AssistantID {
-				if m.Segments == nil || *m.Segments != enabled || m.Clear == nil || *m.Clear != enabled {
-					t.Fatalf("expected both live conversation flags to be %t", enabled)
+				if m.Fresh == nil || *m.Fresh != enabled || m.Segments == nil || *m.Segments != enabled || m.Clear == nil || *m.Clear != enabled {
+					t.Fatalf("expected all live conversation flags to be %t", enabled)
 				}
 				return
 			}
@@ -946,11 +972,9 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 		peer := dialRawBus(t, srv, tok)
 		caps := []string{assistantwire.CapabilityConfigOwn}
 		if enabled {
-			caps = append(caps, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantDirectionClear)
+			caps = append(caps, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear)
 		}
-		if err := peer.call(assistantwire.MethodHello, busManagerHello{ID: assistantwire.AssistantID, Capabilities: caps}, nil); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, peer.call(assistantwire.MethodHello, busManagerHello{ID: assistantwire.AssistantID, Capabilities: caps}, nil))
 		check(enabled)
 	}
 }

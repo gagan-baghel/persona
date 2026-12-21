@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -40,6 +39,9 @@ func FromModel(row db.AssistantConversationTopicRow, candidate assistantwire.Con
 	changed := progressText(candidate.Changed, assistantwire.ConversationTopicProgressChangedMax)
 	why := progressText(candidate.Why, assistantwire.ConversationTopicProgressWhyMax)
 	next := progressText(candidate.Next, assistantwire.ConversationTopicProgressNextMax)
+	if strings.ContainsRune(changed, 0) || strings.ContainsRune(why, 0) || strings.ContainsRune(next, 0) {
+		return nil, errors.New("topic progress contains a NUL character")
+	}
 	if row.TodoID != "" {
 		next = ""
 	}
@@ -86,10 +88,12 @@ func idNeedsReplacement(id assistantwire.ConversationTopicID, existing map[strin
 	return utf8.RuneCountInString(string(id)) > 64 || strings.ContainsAny(string(id), "\r\n\x00")
 }
 
-// Sanitize keeps the existing organizer's recoverable-defect and fail-closed rules, including owner/tombstone protection.
+// Sanitize keeps the first valid proposal for each normalized ID and rejects a batch only when all writable proposals are invalid.
 func Sanitize(ctx context.Context, conversation string, sourceIdx SourceIndex, history []proto.Item, historyIDs map[string]bool, rawTopics []assistantwire.ConversationTopicModelTopic, now time.Time,
 	normalizeTarget func(context.Context, string, string, []proto.Item) string, logf func(string, ...any)) ([]db.AssistantConversationTopicRow, assistantwire.ConversationTopicFailure, error) {
 	proposed := make([]db.AssistantConversationTopicRow, 0, len(rawTopics))
+	seen := make(map[assistantwire.ConversationTopicID]bool, len(rawTopics))
+	droppedDuplicates := 0
 	var droppedInvalidSource, droppedInvalidItem, proseTopics int
 	var firstInvalidSourceErr, firstInvalidItemErr error
 	for _, candidate := range rawTopics {
@@ -100,7 +104,7 @@ func Sanitize(ctx context.Context, conversation string, sourceIdx SourceIndex, h
 		resolvedSource, ok := sourceIdx.Resolve(candidate)
 		if !ok {
 			droppedInvalidSource++
-			err := fmt.Errorf("topic %q referenced unknown source_item_id %q", candidate.ID, candidate.SourceItemID)
+			err := errors.New("topic referenced an unknown source_item_id")
 			if firstInvalidSourceErr == nil {
 				firstInvalidSourceErr = err
 			}
@@ -109,13 +113,13 @@ func Sanitize(ctx context.Context, conversation string, sourceIdx SourceIndex, h
 		}
 		candidate.SourceItemID = assistantwire.ConversationItemID(resolvedSource)
 		candidate.Title = progressText(candidate.Title, 160)
-		if candidate.Title == "" {
+		if candidate.Title == "" || strings.ContainsRune(candidate.Title, 0) {
 			droppedInvalidItem++
-			err := errors.New("topic title must be 1 to 160 characters")
+			err := errors.New("topic title must be nonempty and contain no NUL character")
 			if firstInvalidItemErr == nil {
 				firstInvalidItemErr = err
 			}
-			logf("conversation topics: skipping topic with empty title for %s: id=%q", conversation, candidate.ID)
+			logf("conversation topics: skipping invalid title for %s: %v", conversation, err)
 			continue
 		}
 		candidate.Resolution = strings.TrimSpace(candidate.Resolution)
@@ -155,9 +159,14 @@ func Sanitize(ctx context.Context, conversation string, sourceIdx SourceIndex, h
 		row := db.AssistantConversationTopicRow{LogicalConversationID: conversation, ID: string(candidate.ID), Title: candidate.Title,
 			Status: string(candidate.Status), Resolution: candidate.Resolution, TodoID: string(candidate.TodoID), TargetConversationID: targetID,
 			SourceItemID: string(candidate.SourceItemID), UpdatedAt: now}
-		if _, err := conversationtopicsadapt.Automatic(conversationtopicsadapt.Record{LogicalConversationID: row.LogicalConversationID,
+		_, err := conversationtopicsadapt.Automatic(conversationtopicsadapt.Record{LogicalConversationID: row.LogicalConversationID,
 			ID: row.ID, Title: row.Title, Status: row.Status, Resolution: row.Resolution, TodoID: row.TodoID,
-			TargetConversationID: row.TargetConversationID, SourceItemID: row.SourceItemID, UpdatedAt: row.UpdatedAt}, "none"); err != nil {
+			TargetConversationID: row.TargetConversationID, SourceItemID: row.SourceItemID, UpdatedAt: row.UpdatedAt}, "none")
+		if err == nil && (strings.ContainsRune(row.Resolution, 0) || strings.ContainsRune(row.TodoID, 0) ||
+			strings.ContainsRune(row.TargetConversationID, 0) || strings.ContainsRune(row.SourceItemID, 0)) {
+			err = errors.New("topic resolution or reference contains a NUL character")
+		}
+		if err != nil {
 			droppedInvalidItem++
 			if firstInvalidItemErr == nil {
 				firstInvalidItemErr = err
@@ -165,6 +174,12 @@ func Sanitize(ctx context.Context, conversation string, sourceIdx SourceIndex, h
 			logf("conversation topics: skipping invalid proposed topic for %s: id=%q err=%v", conversation, candidate.ID, err)
 			continue
 		}
+		if seen[candidate.ID] {
+			droppedDuplicates++
+			logf("conversation topics: skipping duplicate proposed topic for %s: id=%q", conversation, candidate.ID)
+			continue
+		}
+		seen[candidate.ID] = true
 		hasProse := candidate.Changed != "" || candidate.Why != "" || candidate.Next != "" || len(candidate.EvidenceItemIDs) != 0
 		if hasProse && proseTopics >= assistantwire.ConversationTopicOrganizerProseTopicsMax {
 			proposed = append(proposed, row)
@@ -182,16 +197,16 @@ func Sanitize(ctx context.Context, conversation string, sourceIdx SourceIndex, h
 		}
 		proposed = append(proposed, row)
 	}
-	dropped := droppedInvalidSource + droppedInvalidItem
+	dropped := droppedInvalidSource + droppedInvalidItem + droppedDuplicates
 	if dropped > 0 {
-		if len(proposed) == 0 || dropped > len(proposed) {
+		if len(proposed) == 0 {
 			if droppedInvalidSource >= droppedInvalidItem && firstInvalidSourceErr != nil {
 				return nil, assistantwire.ConversationTopicInvalidSource, firstInvalidSourceErr
 			}
 			return nil, assistantwire.ConversationTopicReconcileFailed, firstInvalidItemErr
 		}
-		logf("conversation topics: kept %d valid topic(s) and skipped %d invalid topic(s) for %s (invalid_source=%d invalid_item=%d)",
-			len(proposed), dropped, conversation, droppedInvalidSource, droppedInvalidItem)
+		logf("conversation topics: kept %d valid topic(s) and skipped %d invalid topic(s) for %s (invalid_source=%d invalid_item=%d duplicate_id=%d)",
+			len(proposed), dropped, conversation, droppedInvalidSource, droppedInvalidItem, droppedDuplicates)
 	}
 	return proposed, "", nil
 }

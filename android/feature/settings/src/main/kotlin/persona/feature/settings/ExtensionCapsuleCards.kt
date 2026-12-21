@@ -84,9 +84,12 @@ private fun CapsuleExtensionCard(api: ExtensionManagement, place: ExtensionUiPla
     val res = LocalResources.current
     var confirming by remember(model) { mutableStateOf<CapsuleConfirmation?>(null) }
     var message by remember(model) { mutableStateOf<String?>(null) }
+    val copy = extensionCopy()
+    val push = extensionPush(api, { ExtensionViewText.opened(place, it) }, onOpen)
     fun outcome(result: ExtensionActionOutcome) {
+        result.copy?.let(copy)
         message = result.error?.text(res) ?: result.toast
-        result.push?.let { onOpen(ExtensionViewText.opened(place, it)) }
+        result.push?.let(push)
         result.openUrl?.let { if (ExtensionViewText.isHttps(it)) uri.openUri(it) }
     }
     fun press(action: ExtensionViewAction) {

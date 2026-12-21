@@ -42,7 +42,6 @@ public nonisolated enum AgyPoolMode: Codable, Hashable, Sendable {
 }
 
 /// One Agy profile on a machine, mirrored from server's assistantwire.AgyProfileView.
-/// No real Identifiable consumer in the iOS module yet; `id` is optional so it decodes cleanly when a row omits it.
 public nonisolated struct AgyProfileView: Codable, Hashable, Sendable {
     public var id: String?
     public var displayName: String?
@@ -121,7 +120,7 @@ public nonisolated struct AgyProfileView: Codable, Hashable, Sendable {
     }
 }
 
-/// GET /api/v1/machines/{id}/agy-profiles (also reused as PATCH reply).
+/// All four profile operations return the complete list.
 public nonisolated struct AgyProfilesList: Codable, Hashable, Sendable {
     public var profiles: [AgyProfileView]
     public var poolMode: AgyPoolMode?
@@ -143,19 +142,48 @@ public nonisolated struct AgyProfilesList: Codable, Hashable, Sendable {
     }
 }
 
-/// PATCH /api/v1/machines/{id}/agy-profiles body, mirror of assistantwire.AgyProfileChange's top-level pool mode field.
+public nonisolated struct AgyProfileAddBody: Encodable, Hashable, Sendable {
+    public let id: String
+    public let displayName: String?
+
+    public init(id: String, displayName: String? = nil) {
+        self.id = id
+        self.displayName = displayName
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case displayName = "display_name"
+    }
+}
+
+/// PATCH changes either one profile or the computer's scheduling policy.
 /// `confirmNonIsolated` must be `true` when the caller switches to any cross-account mode, or the server returns
 /// confirmation_required.
 public nonisolated struct AgyProfilesPatchBody: Encodable, Hashable, Sendable {
+    public let id: String?
+    public let displayName: String?
+    public let enabled: Bool?
     public var poolMode: AgyPoolMode?
     public var confirmNonIsolated: Bool?
 
+    public init(id: String, displayName: String? = nil, enabled: Bool? = nil) {
+        self.id = id
+        self.displayName = displayName
+        self.enabled = enabled
+    }
+
     public init(poolMode: AgyPoolMode? = nil, confirmNonIsolated: Bool? = nil) {
+        id = nil
+        displayName = nil
+        enabled = nil
         self.poolMode = poolMode
         self.confirmNonIsolated = confirmNonIsolated
     }
 
     enum CodingKeys: String, CodingKey {
+        case id, enabled
+        case displayName = "display_name"
         case poolMode = "pool_mode"
         case confirmNonIsolated = "confirm_non_isolated"
     }

@@ -76,6 +76,36 @@ struct SidebarConversationTreeSettingsPreview: View {
     }
 }
 
+struct DirectionBadgeSettingsPreview: View {
+    let showsBadge: Bool
+    var available: Bool = true
+
+    var body: some View {
+        SettingsChoicePreview(
+            title: String(localized: "Direction Badge"),
+            identifier: "settings-preview-direction-badge",
+            selected: available ? showsBadge : nil,
+            firstLabel: String(localized: "Hidden [Sidebar Visibility]"),
+            secondLabel: String(localized: "Shown [Sidebar Visibility]"),
+            selectionLabel: available ? nil : String(localized: "Unavailable [Settings Preview]")
+        ) { shown in
+            HStack(spacing: Theme.Space.xs) {
+                Text("Weekend Trip [Direction Badge Preview]")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if shown {
+                    DirectionRowIndicator()
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Theme.Space.xs)
+            .background(Theme.Fill.well, in: RoundedRectangle(cornerRadius: Theme.Radius.control))
+        }
+        .opacity(available ? 1 : Theme.Fade.unavailable)
+    }
+}
+
 #if os(iOS)
 struct AgentIconSettingsPreview: View {
     var backdrop: AgentIconPrefs.Backdrop

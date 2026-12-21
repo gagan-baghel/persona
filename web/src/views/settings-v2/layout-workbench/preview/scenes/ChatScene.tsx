@@ -6,7 +6,7 @@ import { t } from "../../../../../i18n";
 import { formatCost, type TurnCost, type UsageSummary } from "../../../../../lib/turn-cost";
 import { IconButton, Menu, Pill, cx, useMenu, type MenuItem } from "../../../../../ui/atoms";
 import { Icon } from "../../../../../ui/icons";
-import { ChatHeaderActions } from "../../../../chat/ChatHeaderActions";
+import { useChatSurface } from "../../../../chat/chat-surface";
 import { isMenuAction, isStatusControl, meterVariant, type ComposerEntry } from "../../../../chat/composer-layout/resolve";
 import { ContextMeter } from "../../../../chat/ContextMeter";
 import {
@@ -91,6 +91,7 @@ export function ChatScene({
   onSelectZone,
   onSelectItem,
 }: ChatSceneProps) {
+  const { ChatHeaderActions } = useChatSurface();
   const headerMoreMenu = useMenu();
   const replyMoreMenu = useMenu();
   const composerPlusMenu = useMenu();
@@ -101,6 +102,7 @@ export function ChatScene({
   const chatTaskTrayRegion = regionsById.get("core/conversation.task-tray")!;
   const messageProcessBlocksRegion = regionsById.get("core/message.process-blocks")!;
   const messageFooterRegion = regionsById.get("core/message.footer")!;
+  const messageMenu = regionsById.get("core/message.more")!;
   const selectionRegion = regionsById.get("core/message.selection-toolbar")!;
   const interactionRegion = regionsById.get("core/conversation.interactive-cards")!;
   const composerRegion = regionsById.get("core/composer.actions")!;
@@ -127,7 +129,13 @@ export function ChatScene({
 
   const replySplit = visibleForBar(messageFooterRegion.items, showHidden);
   const replyLabeled = messageFooterRegion.variant === "labeled";
-  const replyMoreItems = makeMenuItems("core/message.footer", replySplit.overflow, onSelectItem, replyMoreMenu.anchor);
+  const replyMenuEntries = messageMenu.items.filter(shown);
+  const inlineReplies = replyMenuEntries.filter(({ item, visibility }) =>
+    formFactor === "regular" && !item.menuOnly && visibility === "pinned");
+  const replyMoreItems = [
+    ...makeMenuItems("core/message.footer", replySplit.overflow, onSelectItem, replyMoreMenu.anchor),
+    ...makeMenuItems(messageMenu.region.id, replyMenuEntries, onSelectItem, replyMoreMenu.anchor),
+  ];
 
   const selectionVisible = selectionRegion.items.filter((e) => e.visibility !== "hidden" || showHidden);
 
@@ -289,8 +297,13 @@ export function ChatScene({
       )
     : [];
 
+  const backgroundActivityEntry = entryOf(messageProcessBlocksRegion, "core/message.background-activity");
+  const backgroundActivityExpanded = backgroundActivityEntry?.visibility === "pinned";
   const visibleProcessBlocks = messageProcessBlocksRegion.items.filter(
     (e) => e.item.visibilityLocked || e.visibility !== "hidden" || showHidden,
+  );
+  const verticalProcessBlocks = visibleProcessBlocks.filter(
+    (e) => e.item.id !== "core/message.background-activity",
   );
 
   return (
@@ -458,7 +471,7 @@ export function ChatScene({
           </div>
 
           <div className="uil-real-assistant-block">
-            {/* Message Process Blocks (live projected vertical order; answer-body non-hideable) */}
+            {/* Message Process Blocks (background-activity fold toggle + live projected vertical order; answer-body non-hideable) */}
             <PreviewZone
               regionId="core/message.process-blocks"
               activeRegionId={activeRegionId}
@@ -466,12 +479,70 @@ export function ChatScene({
               onSelectZone={onSelectZone}
               className="uil-process-blocks-zone"
             >
+              {shown(backgroundActivityEntry) && (
+                <button
+                  type="button"
+                  className={cx("uil-bg-activity-preview", backgroundActivityExpanded && "uil-bg-activity-expanded")}
+                  data-testid="uil-preview-background-activity"
+                  data-ui-placement="core/message.background-activity"
+                  data-bg-activity-state={backgroundActivityExpanded ? "expanded" : "folded"}
+                  data-ui-focused={focusedItemId === "core/message.background-activity" ? "true" : undefined}
+                  aria-pressed={backgroundActivityExpanded}
+                  title={t("settings-ui-layout.sample_bg_toggle_hint")}
+                  onClick={pickItem("core/message.process-blocks", "core/message.background-activity")}
+                >
+                  <span className="uil-bg-activity-head">
+                    <span className="uil-bg-activity-summary">
+                      {backgroundActivityExpanded
+                        ? t("settings-ui-layout.item_process_background_activity")
+                        : t("settings-ui-layout.sample_bg_folded_summary")}
+                    </span>
+                    <span className="uil-bg-activity-meta">
+                      {!backgroundActivityExpanded && <span className="uil-bg-activity-time tabular-nums">09:42</span>}
+                      <span
+                        className={cx(
+                          "uil-bg-activity-pill",
+                          backgroundActivityExpanded && "uil-bg-activity-pill-expanded",
+                        )}
+                      >
+                        {t(
+                          backgroundActivityExpanded
+                            ? "settings-ui-layout.vis_background_pinned"
+                            : "settings-ui-layout.vis_background_hidden",
+                        )}
+                      </span>
+                      <Icon
+                        name={backgroundActivityExpanded ? "chevron" : "chevronRight"}
+                        size={12}
+                        className="shrink-0 text-ink-3"
+                      />
+                    </span>
+                  </span>
+                  {backgroundActivityExpanded && (
+                    <span className="uil-bg-activity-body" data-testid="uil-preview-background-activity-expanded">
+                      <span className="uil-bg-activity-row">
+                        <span className="uil-bg-activity-role">{t("settings-ui-layout.sample_bg_supervision_role")}</span>
+                        <span className="uil-bg-activity-row-text">{t("settings-ui-layout.sample_bg_supervision_row")}</span>
+                      </span>
+                      <span className="uil-bg-activity-row uil-bg-activity-dispatch">
+                        <Icon name="cornerDownRight" size={11} className="shrink-0 text-ink-3" />
+                        <span className="uil-bg-activity-row-text">{t("settings-ui-layout.sample_bg_dispatch_row")}</span>
+                        <span className="uil-bg-activity-row-status">{t("settings-ui-layout.sample_bg_dispatch_status")}</span>
+                      </span>
+                      <span className="uil-bg-activity-row">
+                        <Icon name="check" size={11} className="shrink-0 text-ink-3" />
+                        <span className="uil-bg-activity-row-text">{t("settings-ui-layout.sample_bg_settled_row")}</span>
+                      </span>
+                    </span>
+                  )}
+                </button>
+              )}
               <div
                 className="uil-process-blocks-stack"
                 data-testid="uil-preview-process-blocks"
-                data-process-block-order={visibleProcessBlocks.map((e) => e.item.id).join(",")}
+                data-process-block-order={verticalProcessBlocks.map((e) => e.item.id).join(",")}
               >
-                {visibleProcessBlocks.map((entry) => {
+                {verticalProcessBlocks.map((entry) => {
                   const id = entry.item.id;
                   const ghost = !entry.item.visibilityLocked && showHidden && entry.visibility === "hidden";
                   const focused = focusedItemId === id;
@@ -674,30 +745,51 @@ export function ChatScene({
                   </button>
                 );
               })}
-              {replyMoreItems.length > 0 && (
-                <>
-                  <IconButton
-                    icon="more"
-                    label={t("settings-ui-layout.item_header_more")}
-                    size={24}
-                    iconSize={13}
-                    active={Boolean(replyMoreMenu.anchor)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectZone("core/message.footer", null);
-                      replyMoreMenu.open(e);
-                    }}
-                  />
-                  {replyMoreMenu.anchor && (
-                    <Menu
-                      anchor={replyMoreMenu.anchor}
-                      onClose={replyMoreMenu.close}
-                      width={196}
-                      items={replyMoreItems}
+              <PreviewZone
+                regionId={messageMenu.region.id}
+                activeRegionId={activeRegionId}
+                focusedItemId={focusedItemId}
+                onSelectZone={onSelectZone}
+                className="flex flex-wrap items-center gap-1"
+              >
+                {inlineReplies.map(({ item }) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="uil-preview-action-btn"
+                    data-ui-placement={item.id}
+                    data-ui-focused={focusedItemId === item.id ? "true" : undefined}
+                    aria-label={t(item.titleKey)}
+                    onClick={pickItem(messageMenu.region.id, item.id)}
+                  >
+                    <Icon name={item.icon} size={13} />
+                  </button>
+                ))}
+                {replyMoreItems.length > 0 && (
+                  <>
+                    <IconButton
+                      icon="more"
+                      label={t("settings-ui-layout.item_header_more")}
+                      size={24}
+                      iconSize={13}
+                      active={Boolean(replyMoreMenu.anchor)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectZone(messageMenu.region.id, null);
+                        replyMoreMenu.open(e);
+                      }}
                     />
-                  )}
-                </>
-              )}
+                    {replyMoreMenu.anchor && (
+                      <Menu
+                        anchor={replyMoreMenu.anchor}
+                        onClose={replyMoreMenu.close}
+                        width={196}
+                        items={replyMoreItems}
+                      />
+                    )}
+                  </>
+                )}
+              </PreviewZone>
             </PreviewZone>
 
             {/* Usage Card Overlay (shown when Usage Card region is active) */}

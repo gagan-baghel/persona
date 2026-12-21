@@ -8,11 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/assistant/todohandoff"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
+// personalTodoSnapshot is the v1 fingerprint input. Its JSON field names and
+// order are part of the persisted source_revision. Keep caller and task data out.
 type personalTodoSnapshot struct {
 	ID                    modapi.PersonalTodoID
 	Title, Notes          string
@@ -39,39 +42,18 @@ func (source personalTodoSnapshot) newTask(candidate db.TodoRow) db.TodoRow {
 	}
 }
 
-func readPersonalTodoSnapshot(ctx context.Context, tx pgx.Tx, id modapi.PersonalTodoID) (personalTodoSnapshot, error) {
-	row, err := db.LockTodoTx(ctx, tx, string(id))
-	if err != nil {
-		return personalTodoSnapshot{}, err
-	}
-	raw, err := db.PersonalTodoMaterialReceiptsTx(ctx, tx, row.ID)
-	if err != nil {
-		return personalTodoSnapshot{}, err
-	}
-	work, err := todoExecutionIDs(ctx, tx, []string{row.ID})
-	if err != nil {
-		return personalTodoSnapshot{}, err
-	}
-	class := ClassifyTodo(*row, raw != nil, work[row.ID])
-	if !class.HasPersonal() {
-		return personalTodoSnapshot{}, modapi.ErrPersonalTodoNotFound
-	}
-	receipts, err := PersonalTodoMaterials(row.Title, row.Notes, raw)
-	return personalTodoSnapshot{ID: id, Title: row.Title, Notes: row.Notes, OwnerRequested: row.OwnerRequested,
-		OwnerPriorityOverride: row.OwnerPriorityOverride, AlreadyTask: class.HasTask(), Receipts: receipts}, err
-}
-
-func DelegatePersonalTodo(ctx context.Context, tx pgx.Tx, id modapi.PersonalTodoID, task *db.TodoRow) (modapi.PersonalTodoDelegation, bool, error) {
-	source, err := readPersonalTodoSnapshot(ctx, tx, id)
-	if err != nil {
-		return modapi.PersonalTodoDelegation{}, false, err
-	}
-	return source.delegate(ctx, tx, task)
-}
-
-func (source personalTodoSnapshot) delegate(ctx context.Context, tx pgx.Tx, task *db.TodoRow) (modapi.PersonalTodoDelegation, bool, error) {
+// All providers share this lock and reverse lookup. The database key includes
+// task_id, so it cannot serialize competing candidates for the same reference.
+func (source personalTodoSnapshot) delegate(ctx context.Context, tx pgx.Tx, scope todohandoff.DelegationScope, task *db.TodoRow) (modapi.PersonalTodoDelegation, bool, error) {
 	var result modapi.PersonalTodoDelegation
-	ref := string(source.ID)
+	revision, err := source.revision()
+	if err != nil {
+		return result, false, err
+	}
+	ref, err := scope.PersonalTodoRef(source.ID, revision)
+	if err != nil {
+		return result, false, err
+	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, db.PersonalTodoLinkKind+":"+ref); err != nil {
 		return result, false, err
 	}
@@ -92,7 +74,7 @@ func (source personalTodoSnapshot) delegate(ctx context.Context, tx pgx.Tx, task
 	if source.AlreadyTask && link.ID == "" && len(source.Receipts) == 0 {
 		return result, false, nil
 	}
-	changed, receipts, err := source.linkMaterials(&link)
+	changed, receipts, err := source.linkMaterials(&link, revision)
 	if err != nil {
 		return result, false, err
 	}

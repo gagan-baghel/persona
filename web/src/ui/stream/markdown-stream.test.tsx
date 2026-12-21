@@ -91,16 +91,18 @@ describe("Markdown's code", () => {
     expect(render({ text, streaming: true })).toContain('<span class="hljs-keyword">const</span>');
   });
 
-  it("measures the highlighting limit in UTF-8 bytes before calling the grammar", () => {
+  it("has no byte-size cliff: large code still reaches the grammar", () => {
     const highlight = vi.fn(() => ({ type: "root" as const, children: [] }));
     const lowlight = { highlight };
     expect(highlightCode(lowlight, "language-js", "a".repeat(59_999))).not.toBeNull();
-    expect(highlightCode(lowlight, "language-js", "a".repeat(60_000))).toBeNull();
-    expect(highlightCode(lowlight, "language-js", "漢".repeat(20_000))).toBeNull();
-    expect(highlight).toHaveBeenCalledTimes(1);
+    expect(highlightCode(lowlight, "language-js", "a".repeat(60_000))).not.toBeNull();
+    expect(highlightCode(lowlight, "language-js", "漢".repeat(20_000))).not.toBeNull();
+    expect(highlight).toHaveBeenCalledTimes(3);
+    expect(highlightCode(lowlight, undefined, "a".repeat(60_000))).toBeNull();
+    expect(highlightCode(lowlight, "language-js", "")).not.toBeNull();
   });
 
-  it("keeps large fenced code plain and copyable in both highlighting modes", async () => {
+  it("highlights large fenced code off the byte cliff and keeps copy and wrap in both highlighting modes", async () => {
     const source = "const payload = '" + "漢".repeat(20_001) + "'";
     const text = "### Preview\n\n```js\n" + source + "\n```";
     try {
@@ -108,8 +110,7 @@ describe("Markdown's code", () => {
         codeHighlight.inBlock = inBlock;
         await loadHighlight();
         const html = render({ text });
-        expect(html).toContain('<code class="language-js">');
-        expect(html).not.toContain("hljs");
+        expect(html).toContain("hljs-keyword");
         expect(html).toContain("data-code-copy");
         expect(html).toContain("data-code-wrap");
         expect(html.includes(source.slice(-100, -1))).toBe(true);

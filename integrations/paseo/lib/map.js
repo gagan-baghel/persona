@@ -105,6 +105,8 @@ export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
 export const CLAUDE_ID = /^[0-9a-fA-F-]{8,64}$/
 /** A Codex thread id (the node's rolloutUUID). */
 export const CODEX_THREAD = /^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/
+/** An Antigravity CLI conversation UUID (matches agy-<uuid> on the local Antigravity companion). */
+export const AGY_CONVERSATION = CODEX_THREAD
 
 // ---- providers ----
 
@@ -133,6 +135,11 @@ export function agentRoot(agent, roots = {}) {
   const m = agent?.persistence?.metadata?.provider
   if (typeof m === 'string' && m) return m
   return roots[agent?.provider] ?? agent?.provider ?? ''
+}
+
+/** Whether a Paseo provider root runs the Antigravity CLI. */
+export function isAgyRoot(root) {
+  return root === 'antigravity' || root === 'agy'
 }
 
 /** The agent the apps know a root as: Claude Code and Codex by name, the rest as Paseo's. */
@@ -266,6 +273,51 @@ export function codexThreadOf(agent, roots = {}) {
   return undefined
 }
 
+/** Extracts a normalized lowercase UUID from a bare UUID or Paseo's `plugin:{...}` sessionId envelope. */
+function parseAgySessionId(raw) {
+  if (typeof raw !== 'string') return undefined
+  const s = raw.trim()
+  if (AGY_CONVERSATION.test(s)) return s.toLowerCase()
+  if (!s.startsWith('plugin:')) return undefined
+  let parsed
+  try {
+    parsed = JSON.parse(s.slice('plugin:'.length))
+  } catch {
+    return undefined
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined
+  for (const id of [parsed.data?.sessionId, parsed.data?.conversationId, parsed.sessionId, parsed.conversationId]) {
+    if (typeof id === 'string') {
+      const trimmed = id.trim()
+      if (AGY_CONVERSATION.test(trimmed)) return trimmed.toLowerCase()
+    }
+  }
+  return undefined
+}
+
+/**
+ * The Antigravity CLI conversation an agent runs (runtime.sessions' agy_conversation): the UUID Paseo's Antigravity
+ * plugin persists or runs with, for an agent running Antigravity; none for any other. The local Antigravity companion
+ * lists the same conversation from ~/.gemini/antigravity-cli on its own: named here, the node lists it once, as this
+ * session, with any Antigravity subagents under it (#31599).
+ */
+export function agyConversationOf(agent, roots = {}) {
+  if (!isAgyRoot(agentRoot(agent, roots))) return undefined
+  const p = agent?.persistence
+  const pluginData = p?.metadata?.pluginProviderPersistence?.data
+  for (const raw of [
+    pluginData?.sessionId,
+    pluginData?.conversationId,
+    p?.metadata?.conversationId,
+    p?.sessionId,
+    agent?.runtimeInfo?.sessionId,
+  ]) {
+    const id = parseAgySessionId(raw)
+    if (id) return id
+  }
+  return undefined
+}
+
 /**
  * Whether Persona started the agent, or took its session over (#8130): its id is on Persona's label, put there by the
  * start (bridge.js start, takeOver), and not one the bridge only kept for an agent made in Paseo's own app (KEPT_LABEL).
@@ -286,11 +338,12 @@ export function parentAgentId(agent) {
 }
 
 /**
- * Whether an agent archived in Paseo stays a row of its own, not running (#4771, #5129): one of the user's own that ran
- * Claude Code or Codex, whose session id is not its transcript's or thread's: one Persona started (paseo-<agent id>) or took over, which keeps
- * its id on the persona.session label. Named to the node as a transcript (unlisted_transcripts) it would come back
- * under the transcript's id, and what Persona keeps under the session's own (a to-do's link, a pin, an archive mark)
- * would be left behind. Codex requires Persona's valid label: agents started in Paseo itself keep their archive behavior.
+ * Whether an agent archived in Paseo stays a row of its own, not running (#4771, #5129, #31599): one of the user's own
+ * that ran Claude Code, Codex or Antigravity, whose session id is not its transcript's or native conversation's: one
+ * Persona started (paseo-<agent id>) or took over, which keeps its id on the persona.session label. Named to the node
+ * as a transcript (unlisted_transcripts) it would come back under the transcript's id, and what Persona keeps under the
+ * session's own (a to-do's link, a pin, an archive mark) would be left behind. Codex and Antigravity require Persona's
+ * valid label: agents started in Paseo itself keep their archive behavior.
  */
 export function archivedUnderOwnId(agent, roots = {}) {
   if (!agent?.archivedAt || parentAgentId(agent)) return false
@@ -298,8 +351,11 @@ export function archivedUnderOwnId(agent, roots = {}) {
   const id = sessionIdOf(agent, roots)
   if (transcript) return Boolean(id && id !== transcript)
   const label = agent?.labels?.[SESSION_LABEL]
+  if (typeof label !== 'string' || !SESSION_ID.test(label)) return false
   const thread = codexThreadOf(agent, roots)
-  return Boolean(thread && typeof label === 'string' && SESSION_ID.test(label) && label !== thread)
+  if (thread) return label !== thread
+  const agy = agyConversationOf(agent, roots)
+  return Boolean(agy && label !== agy && label !== `agy-${agy}`)
 }
 
 /**
@@ -526,6 +582,8 @@ export function agentRow(agent, o = {}) {
   if (t) row.transcript = t
   const thread = codexThreadOf(agent, roots)
   if (thread) row.codex_thread = thread
+  const agy = agyConversationOf(agent, roots)
+  if (agy) row.agy_conversation = agy
   const last = agent.status === 'error' && agent.lastError ? ERROR_LEAD + agent.lastError : o.lastText
   if (last) row.last_text = snippet(last)
   // A delegated agent is its creator's subtask, as a Codex subagent is its chat's (#4494): the apps fold it under

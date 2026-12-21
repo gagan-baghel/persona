@@ -36,7 +36,7 @@ export function ScopeMenu({ className }: { className?: string }) {
   const row = (s: InboxScope): MenuItem => ({ key: `scope:${s.id}`, label: s.name, radio: true, checked: pick?.id === s.id, onSelect: () => chooseScope(s) });
   const listed = Boolean(pick && scopes?.some((s) => s.id === pick.id));
   const items: MenuItem[] = [
-    // ui-placement-ok: clears the scope within the projected scope menu
+    // clears the scope within the projected scope menu
     { key: "all", label: t("inbox-scopes.all"), radio: true, checked: !pick, onSelect: () => chooseScope(null) },
     // the pick the list doesn't name now (its provider not there just now) stays, so it is seen as the one shown
     ...(pick && !listed ? [{ ...row(pick), dim: true }] : []),
@@ -47,7 +47,7 @@ export function ScopeMenu({ className }: { className?: string }) {
   ].map((it, i) => (i === 1 ? { ...it, divider: true } : it));
   return (
     <>
-      {/* ui-placement-ok: renders the projected Inbox source scope trigger */}
+      {/* renders the projected Inbox source scope trigger */}
       <button
         type="button"
         onClick={(e) => {
@@ -77,7 +77,7 @@ export function ScopeMenu({ className }: { className?: string }) {
         <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-70" />
       </button>
       {menu.anchor &&
-        // ui-placement-ok: lists the choices for the projected scope trigger
+        // lists the choices for the projected scope trigger
         <Menu anchor={menu.anchor} onClose={menu.close} align="left" width={240} header={t("inbox-scopes.menu")} items={items} />}
     </>
   );
@@ -97,11 +97,11 @@ export function ScopeNotice() {
       <div className="min-w-0 flex-1">
         <p className="text-tree-row leading-[1.5] text-pretty break-words">{t(shown ? "inbox-scopes.unavailable" : "inbox-scopes.unavailable_all", { name: pick.name })}</p>
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {/* ui-placement-ok: retries the unavailable scope */}
+          {/* retries the unavailable scope */}
           <Button tone="secondary" size="sm" icon="retry" busy={busy} onClick={() => void reloadScoped()} className="touch-hit" testId="inbox-scope-retry">
             {busy ? t("inbox-inboxlist.retrying") : t("inbox-inboxlist.retry")}
           </Button>
-          {/* ui-placement-ok: clears the unavailable scope */}
+          {/* clears the unavailable scope */}
           <Button tone="quiet" size="sm" onClick={() => chooseScope(null)} className="touch-hit" testId="inbox-scope-all">
             {t("inbox-scopes.all")}
           </Button>

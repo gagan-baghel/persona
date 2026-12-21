@@ -1,0 +1,98 @@
+{
+  "description": "Owner-scoped resumable onboarding. Operations run against one durable settings store; restart replaces both the service and the in-memory store handle with a deep copy of its persisted bytes. want_writes counts only owner state commits, never flag reads or no-op retries.",
+  "cases": [
+    {
+      "name": "start",
+      "enabled": true,
+      "operations": [
+        {
+          "op": "start",
+          "owner": "owner-a",
+          "device": "device-phone",
+          "receipt": "receipt-start",
+          "want_enabled": true,
+          "want_status": "in_progress",
+          "want_next": "computer",
+          "want_receipt": "receipt-start",
+          "want_duplicate": false,
+          "want_writes": 1
+        }
+      ]
+    },
+    {
+      "name": "resume",
+      "enabled": true,
+      "operations": [
+        { "op": "start", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-start", "want_enabled": true, "want_status": "in_progress", "want_next": "computer", "want_receipt": "receipt-start", "want_duplicate": false, "want_writes": 1 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer", "want_duplicate": false, "want_step": "computer", "want_step_status": "completed", "want_writes": 2 },
+        { "op": "restart" },
+        { "op": "resume", "owner": "owner-a", "device": "device-phone", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_duplicate": false, "want_step": "computer", "want_step_status": "completed", "want_writes": 2 }
+      ]
+    },
+    {
+      "name": "skip",
+      "enabled": true,
+      "operations": [
+        { "op": "start", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-start", "want_enabled": true, "want_status": "in_progress", "want_next": "computer", "want_receipt": "receipt-start", "want_duplicate": false, "want_writes": 1 },
+        { "op": "skip", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer", "want_duplicate": false, "want_step": "computer", "want_step_status": "skipped", "want_writes": 2 }
+      ]
+    },
+    {
+      "name": "complete",
+      "enabled": true,
+      "operations": [
+        { "op": "start", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-start", "want_enabled": true, "want_status": "in_progress", "want_next": "computer", "want_receipt": "receipt-start", "want_duplicate": false, "want_writes": 1 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer", "want_duplicate": false, "want_writes": 2 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-claude", "step": "claude", "want_enabled": true, "want_status": "in_progress", "want_next": "model", "want_receipt": "receipt-claude", "want_duplicate": false, "want_writes": 3 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-model", "step": "model", "want_enabled": true, "want_status": "in_progress", "want_next": "first_message", "want_receipt": "receipt-model", "want_duplicate": false, "want_writes": 4 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-first", "step": "first_message", "want_enabled": true, "want_status": "complete", "want_next": "", "want_receipt": "receipt-first", "want_duplicate": false, "want_step": "first_message", "want_step_status": "completed", "want_writes": 5 },
+        { "op": "resume", "owner": "owner-a", "device": "device-phone", "want_enabled": true, "want_status": "complete", "want_next": "", "want_duplicate": false, "want_writes": 5 }
+      ]
+    },
+    {
+      "name": "cross-device",
+      "enabled": true,
+      "operations": [
+        { "op": "start", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-start", "want_enabled": true, "want_status": "in_progress", "want_next": "computer", "want_receipt": "receipt-start", "want_duplicate": false, "want_writes": 1 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer", "want_duplicate": false, "want_writes": 2 },
+        { "op": "complete", "owner": "owner-a", "device": "device-laptop", "receipt": "receipt-claude", "step": "claude", "want_enabled": true, "want_status": "in_progress", "want_next": "model", "want_receipt": "receipt-claude", "want_duplicate": false, "want_writes": 3 },
+        { "op": "restart" },
+        { "op": "resume", "owner": "owner-a", "device": "device-tablet", "want_enabled": true, "want_status": "in_progress", "want_next": "model", "want_duplicate": false, "want_writes": 3 },
+        { "op": "skip", "owner": "owner-a", "device": "device-tablet", "receipt": "receipt-model", "step": "model", "want_enabled": true, "want_status": "in_progress", "want_next": "first_message", "want_receipt": "receipt-model", "want_duplicate": false, "want_step": "model", "want_step_status": "skipped", "want_writes": 4 }
+      ]
+    },
+    {
+      "name": "idempotent-receipt",
+      "enabled": true,
+      "operations": [
+        { "op": "start", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-start", "want_enabled": true, "want_status": "in_progress", "want_next": "computer", "want_receipt": "receipt-start", "want_duplicate": false, "want_writes": 1 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer", "want_duplicate": false, "want_writes": 2 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer", "want_duplicate": true, "want_writes": 2 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-new-attempt", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer", "want_duplicate": true, "want_writes": 2 },
+        { "op": "restart" },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer", "want_duplicate": true, "want_step": "computer", "want_step_status": "completed", "want_writes": 2 }
+      ]
+    },
+    {
+      "name": "disabled-zero-writes",
+      "enabled": false,
+      "operations": [
+        { "op": "resume", "owner": "owner-a", "device": "device-phone", "want_enabled": false, "want_status": "not_started", "want_next": "computer", "want_duplicate": false, "want_writes": 0 },
+        { "op": "start", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-start", "want_enabled": false, "want_status": "not_started", "want_next": "computer", "want_duplicate": false, "want_writes": 0 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": false, "want_status": "not_started", "want_next": "computer", "want_duplicate": false, "want_writes": 0 },
+        { "op": "skip", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer", "step": "computer", "want_enabled": false, "want_status": "not_started", "want_next": "computer", "want_duplicate": false, "want_writes": 0 }
+      ]
+    },
+    {
+      "name": "owner-isolation",
+      "enabled": true,
+      "operations": [
+        { "op": "start", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-start-a", "want_enabled": true, "want_status": "in_progress", "want_next": "computer", "want_receipt": "receipt-start-a", "want_duplicate": false, "want_writes": 1 },
+        { "op": "start", "owner": "owner-b", "device": "device-laptop", "receipt": "receipt-start-b", "want_enabled": true, "want_status": "in_progress", "want_next": "computer", "want_receipt": "receipt-start-b", "want_duplicate": false, "want_writes": 2 },
+        { "op": "complete", "owner": "owner-a", "device": "device-phone", "receipt": "receipt-computer-a", "step": "computer", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_receipt": "receipt-computer-a", "want_duplicate": false, "want_writes": 3 },
+        { "op": "resume", "owner": "owner-b", "device": "device-tablet", "want_enabled": true, "want_status": "in_progress", "want_next": "computer", "want_duplicate": false, "want_step": "computer", "want_step_status": "pending", "want_writes": 3 },
+        { "op": "resume", "owner": "owner-a", "device": "device-laptop", "want_enabled": true, "want_status": "in_progress", "want_next": "claude", "want_duplicate": false, "want_writes": 3 }
+      ]
+    }
+  ]
+}

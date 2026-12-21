@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { collaborationReceipt, fallbackDiversityIssue, resolveCollaborationRole, roleDelegationMode, roleFallbackPolicy } from "./collaboration-roles";
+import { collaborationReceipt, fallbackDiversityIssue, resolveCollaborationRole, roleDelegationMode, roleFallbackPolicy, rolePipelineDefaults } from "./collaboration-roles";
 import type { ModelRoles } from "./model-profiles";
 
 const catalog: ModelRoles = {
@@ -31,6 +31,20 @@ describe("collaboration role names", () => {
     expect(resolveCollaborationRole({ handle: "@retired" }).name).toBeUndefined();
     expect(resolveCollaborationRole({ handle: "@retired" }, catalog).name).toBe("@retired");
     expect(resolveCollaborationRole({ handle: "@retired" }, null).name).toBe("@retired");
+  });
+});
+
+describe("collaboration role pipeline defaults", () => {
+  it("mirrors the server's handle and read-only inference", () => {
+    expect(rolePipelineDefaults("dev", {})).toEqual({ kind: "implement", readonly: false, worktree: true });
+    expect(rolePipelineDefaults("codeinsight", {})).toEqual({ kind: "investigate", readonly: true, worktree: false });
+    expect(rolePipelineDefaults("review", {})).toEqual({ kind: "review", readonly: true, worktree: false });
+    expect(rolePipelineDefaults("qa", {})).toEqual({ kind: "verify", readonly: true, worktree: false });
+    expect(rolePipelineDefaults("architect", {})).toEqual({ kind: "design", readonly: true, worktree: false });
+    expect(rolePipelineDefaults("writer", { readonly: true })).toEqual({ kind: "investigate", readonly: true, worktree: false });
+    expect(rolePipelineDefaults("solo", { pipeline_worktree: false })).toEqual({ kind: "implement", readonly: false, worktree: false });
+    expect(rolePipelineDefaults("dev", { pipeline_kind: "review" })).toEqual({ kind: "review", readonly: false, worktree: false });
+    expect(rolePipelineDefaults("review", { pipeline_kind: "implement", readonly: false })).toEqual({ kind: "implement", readonly: false, worktree: true });
   });
 });
 

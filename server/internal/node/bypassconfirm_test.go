@@ -224,7 +224,7 @@ func TestHeldFirstMessageRechecksTheBoxUnderTheTypingLock(t *testing.T) {
 	id := startedID(f)
 
 	// Another send takes the session's typing lock; then the dialog is answered and the box shows empty.
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	reads := len(f.trace("pane.read"))
 	f.setScreens("w1:p2", screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 	startHerdr(f, "w1:p2", proto.StatusIdle)

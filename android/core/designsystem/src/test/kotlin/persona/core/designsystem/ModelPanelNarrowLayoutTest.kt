@@ -275,7 +275,7 @@ class ModelPanelNarrowLayoutTest {
     }
 
     private fun assertDefaultLabelNotTruncated() {
-        val expected = "Default (recommended)"
+        val expected = "Default model"
         val node = rule.onNode(hasText(expected) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
         node.assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()

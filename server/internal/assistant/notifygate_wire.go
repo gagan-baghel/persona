@@ -16,10 +16,11 @@ import (
 // authorizes one notification; the quotes used up are kept on the notifications book (notificationBook,
 // notifylog_wire.go) under its lock, and saved in the store.
 
-// notifyGate is the Service's decision-rights gate for notify_user and phone_notify (internal/assistant/notifygate).
-// It holds no state, so each use makes it on the Service, a Service a test builds as a literal too.
+// notifyGate is the Service's decision-rights gate for notify_user and phone_notify (internal/assistant/notifygate),
+// with the low-distraction switch's override and a track's push_cap. It holds no state, so each use makes it on the
+// Service, a Service a test builds as a literal too; the switch's override is the Service's pushQuiet.
 func (s *Service) notifyGate() *notifygate.Component {
-	return notifygate.New(notifyGateHost{s, s}, cardNotifyScheduled, cardNotifyOwnerAsked, reportLead)
+	return notifygate.New(notifyGateHost{s, s}, &s.pushQuiet, cardNotifyScheduled, cardNotifyOwnerAsked, reportLead)
 }
 
 // notifyGateHost is the gate's Host: the Service it forwards to, held in a field (platform_host.go says why).
@@ -30,15 +31,12 @@ type notifyGateHost struct {
 
 var _ notifygate.Host = notifyGateHost{}
 
-func (h notifyGateHost) AnyTrackCapped(ctx context.Context) bool { return h.s.anyTrackCapped(ctx) }
-
 func (h notifyGateHost) AttentionNow(ctx context.Context) assistantwire.Attention {
 	return h.s.attentionNow(ctx)
 }
 
-// CappedLevel is track_attention.go's push_cap rule.
-func (h notifyGateHost) CappedLevel(kind, level, limit string) string {
-	return cappedLevel(kind, level, limit)
+func (h notifyGateHost) ConversationSpace(ctx context.Context, id string) (space string, known bool) {
+	return h.s.conversationSpace(ctx, id)
 }
 
 func (h notifyGateHost) InboxOrigin(ctx context.Context, machine, id string) (inbox, known bool) {
@@ -74,8 +72,14 @@ func (h notifyGateHost) TaskOrigin(machine, session string) string {
 	return ""
 }
 
-func (h notifyGateHost) TrackPushCap(ctx context.Context, sid string) string {
-	return h.s.trackPushCap(ctx, sid)
+// Tracks are the registry's tracks as the gate reads them (trackRow, tracks_api.go).
+func (h notifyGateHost) Tracks(ctx context.Context) []notifygate.Track {
+	list := h.s.tracks(ctx)
+	out := make([]notifygate.Track, len(list))
+	for i := range list {
+		out[i] = &trackRow{list[i]}
+	}
+	return out
 }
 
 // notifyGateDecision is the gate's verdict, under the name tools.go and fleet_tools.go read it.

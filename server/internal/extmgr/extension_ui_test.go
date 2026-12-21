@@ -51,6 +51,14 @@ func serveUIExtensionForTest() {
 			return json.RawMessage(c.State), nil
 		case method == "action" && p.Action == "where":
 			return map[string]any{"toast": fmt.Sprintf("%s/%s %s", c.Contribution, c.Platform, c.State)}, nil
+		case method == "action" && p.Action == "import":
+			// the files it was given, read where the hub put them (extension_uploads_test.go)
+			var got []string
+			for _, f := range c.Files {
+				b, err := os.ReadFile(f.Path)
+				got = append(got, fmt.Sprintf("%s(%d):%s:%v", f.Name, f.Size, b, err))
+			}
+			return map[string]any{"toast": strings.Join(got, " ")}, nil
 		case method == "action" && p.Action == "save":
 			return map[string]any{"toast": "存好了：" + p.Values["note"]}, nil
 		case method == "action" && p.Action == "invalidate":

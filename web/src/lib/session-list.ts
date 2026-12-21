@@ -20,12 +20,36 @@ export function compareListIds(a: string, b: string): number {
   return a.length - b.length;
 }
 const JOURNAL_LIMIT = 16_384;
+/** How long the hints a page gets wait for their read while nobody looks at it: it is hidden, or its window lost the
+ *  focus (#36064). A shown, focused page reads at each reader's own pace, and looking at it again reads what waited. */
+export const AWAY_HINT_MS = 10_000;
+// whether the window lost the focus (its blur and focus events): a page starts focused, as one opened behind another
+// window has no focus to lose and a test document none to give
+let blurred = false;
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("blur", () => { blurred = true; });
+  window.addEventListener("focus", () => { blurred = false; });
+}
+/** Whether nobody looks at the page: hidden, or its window not focused (focus in a frame of the page still counts). */
+export function pageAway(): boolean {
+  return typeof document !== "undefined" && (document.visibilityState === "hidden" || blurred && !document.hasFocus());
+}
+/** `fn` when the page is shown or its window focused again; the unsubscribe. */
+export function onPageBack(fn: () => void): () => void {
+  const win = typeof window === "undefined" ? undefined : window;
+  win?.addEventListener("focus", fn);
+  document.addEventListener("visibilitychange", fn);
+  return () => {
+    win?.removeEventListener("focus", fn);
+    document.removeEventListener("visibilitychange", fn);
+  };
+}
 const validCounts = (counts: ListCounts | undefined): counts is ListCounts => !!counts && typeof counts.total === "number" &&
   typeof counts.revision === "string" && !!counts.machine && !!counts.project && !!counts.group && !!counts.state;
 // todo: `sessions_todo` (#6662), a to-do's id or "none"; waiting, pane_source and exclude_pane_source: the sidebar's
 // quick filters (`sessions_quick_filters`, #6662); just_finished: the Just finished rows or the other seen ones
 // (`sessions_just_finished`, #9751)
-const FILTER_KEYS = ["state", "machine_id", "project", "group", "source", "provider", "q", "parent_session_id", "parent_machine_id", "todo", "waiting", "pane_source", "exclude_pane_source", "just_finished", "agent_introduced"] as const;
+const FILTER_KEYS = ["state", "machine_id", "project", "group", "source", "provider", "q", "parent_session_id", "parent_machine_id", "todo", "waiting", "pane_source", "exclude_pane_source", "just_finished", "agent_introduced", "background_unread"] as const;
 /** The filters that take several values, each a machine and value pair spelled as a JSON array (`sessions_catalog`,
  * docs/protocol/protocol.md "Projects and spaces"): the rows at any of the places, in any of the spaces. */
 const PAIR_KEYS = ["place", "space"] as const;
@@ -69,6 +93,8 @@ export interface ListCounts {
   supervisor_held?: number;
   /** How many of `state.unread` were introduced by an agent (`sessions_agent_introduced`); absent when none. */
   agent_introduced_unread?: number;
+  /** How many of `state.unread` are folded under selective quiet rules (`sessions_background_unread`); absent when none. */
+  background_unread?: number;
   revision: string;
 }
 export interface ListPage<T> {
@@ -131,6 +157,10 @@ export interface SessionListOptions<T> {
   hiddenWindowMs?: number;
 }
 
+/** What a list read's first page brings besides its rows: the query keys it is asked with, and the answer handed over
+ *  (lib/space-order.ts takes the Agents list's space order from the list's own reads). `take` must not throw. */
+export interface PageRider { query(): Record<string, string>; take(page: Readonly<Record<string, unknown>>): void }
+
 /** What a `sessions_list` hint says of the change it follows (`sessions_list_changes`, #6685): the revision before it,
  *  the one it reaches, and the rows changed in between as `[machine_id, session_id]`. */
 export interface ListChangeHint { revision?: unknown; since?: unknown; changed?: unknown }
@@ -171,10 +201,14 @@ export class SessionList<T> {
   private roots: boolean;
   private crossMachineHierarchy: boolean;
   private onDelta?: (upsert: T[], remove: string[]) => void;
+  /** First-page / rebaseline reads never go through onDelta (their rows are the baseline, not a delta); a consumer
+   *  that must reconcile them registers here (#31841). */
+  private baselineListener?: (rows: T[]) => void;
   private pageCounts: () => boolean;
   private counted: boolean;
   private schedule?: SessionListOptions<T>["schedule"];
   private onRefresh?: () => void;
+  private rider?: PageRider;
   private presentation?: SessionListPresentation<T>;
   private presented: readonly T[] = [];
   // Remember admission after a filter exit removes the row. A later filter entrance is not a creation in the hub's
@@ -203,12 +237,17 @@ export class SessionList<T> {
   }
 
   isSummary(): boolean { return this.summary; }
+  /** Registers the listener for completed first-page / rebaseline reads; unlike onDelta it receives the baseline
+   *  rows, which include nothing the delta journal did not carry. */
+  setBaselineListener(listener?: (rows: T[]) => void): void { this.baselineListener = listener; }
   /** Whether every read sends `roots=1`: a list or counts read over the same collection sends it too. */
   isRoots(): boolean { return this.roots; }
   /** Whether every read sends `cross_machine_hierarchy=1`. */
   isCrossMachineHierarchy(): boolean { return this.crossMachineHierarchy; }
   /** For a list over the same collection, e.g. a filtered copy of this one. */
   usesPageCounts(): boolean { return this.pageCounts(); }
+  /** Rides on the first page of every later first or delta read (PageRider); undefined: none. */
+  setRider(rider?: PageRider): void { this.rider = rider; }
 
   /** Give an already shared root the same stable presentation as its filtered copies, without replacing its baseline. */
   setPresentation(presentation: SessionListPresentation<T> | undefined): void {
@@ -282,7 +321,8 @@ export class SessionList<T> {
    *  a read per hint: the hints of one 2 s window share its read, also while a read is out (docs/design/PRINCIPLES.md,
    *  fast and local-first). A hint read at once whenever a read was out kept a busy fleet's list reading back to back:
    *  `loading` never cleared, so Load more stayed hidden and a queued page never ran. A grouped list's section also
-   *  passes over hints naming none of its rows (lib/section-list.ts, #9176). */
+   *  passes over hints naming none of its rows (lib/section-list.ts, #9176). Nobody looking at the page (pageAway): the
+   *  window is AWAY_HINT_MS, or hiddenWait while it is hidden, until it is looked at again. */
   invalidate(hint?: ListChangeHint): void {
     const rev = hint?.revision;
     if (typeof rev === "string" && rev && this.checkpoint === rev && this.snapshot.loaded && !this.snapshot.error && !this.work.promise && !this.work.load) return;
@@ -292,9 +332,10 @@ export class SessionList<T> {
     queueMicrotask(() => {
       if (!this.current(generation) || !this.invalidationQueued) return;
       const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
-      const wait = this.invalidatedAt + (hidden ? this.hiddenWait : 2_000) - Date.now();
+      const away = pageAway();
+      const wait = this.invalidatedAt + (hidden ? this.hiddenWait : away ? AWAY_HINT_MS : 2_000) - Date.now();
       if (wait > 0) {
-        if (hidden && !this.offVis) {
+        if (away && !this.offVis) {
           const wake = () => {
             if (document.visibilityState === "hidden") return;
             this.offVis?.();
@@ -304,8 +345,7 @@ export class SessionList<T> {
             this.invalidationQueued = false;
             this.invalidate();
           };
-          document.addEventListener("visibilitychange", wake);
-          this.offVis = () => document.removeEventListener("visibilitychange", wake);
+          this.offVis = onPageBack(wake);
         }
         if (Number.isFinite(wait)) {
           this.invalidationTimer = setTimeout(() => {
@@ -433,10 +473,11 @@ export class SessionList<T> {
     return error instanceof ApiError && error.status === 409 && ["cursor_expired", "revision_expired"].includes(error.code ?? "");
   }
 
-  private async page(generation: number, extra: Record<string, string> = {}): Promise<ListPage<T> | null> {
+  private async page(generation: number, extra: Record<string, string> = {}, ride = false): Promise<ListPage<T> | null> {
+    const rider = ride ? this.rider : undefined;
     let response: Partial<ListPage<T>>;
     try {
-      response = await api<Partial<ListPage<T>>>(this.query({ summary: this.summary ? "1" : "0", limit: String(PAGE_SIZE), ...extra }), { signal: this.signal() });
+      response = await api<Partial<ListPage<T>>>(this.query({ summary: this.summary ? "1" : "0", limit: String(PAGE_SIZE), ...extra, ...rider?.query() }), { signal: this.signal() });
     } catch (error) {
       if (!this.current(generation)) return null;
       if (!this.unsupported(error)) throw error;
@@ -452,6 +493,7 @@ export class SessionList<T> {
     if (!Array.isArray(response.sessions) || !response.revision || (response.has_more && !response.next_cursor)) {
       throw new Error(t("paged-agents.invalid_page"));
     }
+    if (rider && rider === this.rider) rider.take(response);
     return response as ListPage<T>;
   }
 
@@ -510,7 +552,7 @@ export class SessionList<T> {
   }
 
   private async readFirst(generation: number, withCounts = false): Promise<void> {
-    const page = await this.page(generation, withCounts ? { with_counts: "1" } : {});
+    const page = await this.page(generation, withCounts ? { with_counts: "1" } : {}, true);
     if (!page || !this.current(generation)) return;
     const counts = withCounts ? await this.pageCountsOrRead(generation, page) : undefined;
     if (!this.current(generation)) return;
@@ -521,6 +563,9 @@ export class SessionList<T> {
     this.frozenRevision = page.revision;
     this.checkpoint = page.revision;
     this.publish({ rows: this.visible(true), loaded: true, supported: this.snapshot.supported !== false, total: page.total, hasMore: !!this.cursor, ...(counts ? { counts } : {}) });
+    // A baseline carries rows no delta callback ever delivered (startup, reconnect without resume, 409 rebaseline):
+    // give the consumer the same chance to follow unlisted conversations (#31841).
+    if (this.current(generation)) this.baselineListener?.(page.sessions);
   }
 
   private async readDelta(generation: number, withCounts = false): Promise<PreparedDelta<T> | null> {
@@ -535,7 +580,7 @@ export class SessionList<T> {
     let counts: ListCounts | undefined;
     const cursors = new Set<string>();
     do {
-      const page = await this.page(generation, { since, ...(cursor ? { cursor } : {}), ...(first && withCounts ? { with_counts: "1" } : {}) });
+      const page = await this.page(generation, { since, ...(cursor ? { cursor } : {}), ...(first && withCounts ? { with_counts: "1" } : {}) }, first);
       if (!page || !this.current(generation)) return null;
       if (first && withCounts) {
         counts = await this.pageCountsOrRead(generation, page);

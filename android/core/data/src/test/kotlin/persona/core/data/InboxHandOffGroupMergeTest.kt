@@ -18,7 +18,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -35,9 +37,13 @@ import persona.core.inbox.InboxHandOffRequest
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class InboxHandOffGroupMergeTest {
+    // Not under Robolectric's per-test folder, whose name holds the class and the method: nested there, the database
+    // path passed 260 characters, which SQLite cannot open on Windows (#33147).
+    @get:Rule val folder = TemporaryFolder()
+
     @Test fun pendingHandOffMetadataSurvivesAdoptionBeforeAccepted() = runBlocking {
         val base = RuntimeEnvironment.getApplication()
-        val root = File(base.cacheDir, "handoff-group-merge-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val root = folder.root
         val context = object : ContextWrapper(base) {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir() = File(root, "files").apply { mkdirs() }

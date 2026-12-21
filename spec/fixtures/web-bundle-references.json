@@ -1,0 +1,22 @@
+[
+  {"ref": "app.js", "path": "app.js"},
+  {"ref": "./style.css", "path": "style.css"},
+  {"ref": "./assets/./icon.svg", "path": "assets/icon.svg"},
+  {"ref": "app.js?v=1", "path": null},
+  {"ref": "style.css#frag", "path": null},
+  {"ref": "assets/icon.svg#icon", "path": null},
+  {"ref": "../escape.js?v=1", "path": null},
+  {"ref": "app.js?", "path": null},
+  {"ref": "app.js#", "path": null},
+  {"ref": "?v=1", "path": null},
+  {"ref": "#frag", "path": null},
+  {"ref": "%61pp.js", "path": null},
+  {"ref": "%2e%2e/escape.js", "path": null},
+  {"ref": "assets//icon.svg", "path": null},
+  {"ref": "assets/../app.js", "path": null},
+  {"ref": "assets\\icon.svg", "path": null},
+  {"ref": " app.js ", "path": null},
+  {"ref": "/app.js", "path": null},
+  {"ref": "//example.com/app.js", "path": null},
+  {"ref": "https://example.com/app.js?v=1", "path": null}
+]

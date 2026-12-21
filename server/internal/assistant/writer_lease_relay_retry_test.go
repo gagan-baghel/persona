@@ -10,32 +10,12 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// relayWriteCounter counts the relay queue's compare-and-set writes through a lease-bound test client, and can fail the
-// next one with a transient error.
-type relayWriteCounter struct {
-	*writerLeaseReclaimTestClient
-	relayWrites   atomic.Int32
-	transientOnce atomic.Bool
-	// transientAt fails that relay write (1 is the first) with a transient error; 0: none.
-	transientAt atomic.Int32
-}
-
-func (c *relayWriteCounter) CompareSettingRevision(ctx context.Context, key string, expectedRev int64, v any) (int64, bool, error) {
-	if key == relayKey {
-		n := c.relayWrites.Add(1)
-		if c.transientOnce.CompareAndSwap(true, false) || c.transientAt.Load() == n {
-			return 0, false, context.DeadlineExceeded
-		}
-	}
-	return c.writerLeaseReclaimTestClient.CompareSettingRevision(ctx, key, expectedRev, v)
-}
-
 // relayLeaseRig is a manager holding a writer lease, and expire makes it one that slept past that lease: the store's
 // clock moves on and the binding the process holds is out of date, so the next relay write is fenced.
-func relayLeaseRig(t *testing.T, reclaim func(context.Context) error) (s *Service, base *casTestStore, client *relayWriteCounter, lost *atomic.Int32, expire func()) {
+func relayLeaseRig(t *testing.T, reclaim func(context.Context) error) (s *Service, base *casTestStore, client *casTestClient, lost *atomic.Int32, expire func()) {
 	t.Helper()
 	base = newCASTestStore()
-	client = &relayWriteCounter{writerLeaseReclaimTestClient: &writerLeaseReclaimTestClient{casTestClient: base.client(), beforeReclaim: reclaim}}
+	client = &casTestClient{casTestStore: base, beforeReclaim: reclaim}
 	if _, err := acquireManagerWriterLease(t.Context(), client, "mgr-1", defaultWriterLeaseTTL, 0, nil); err != nil {
 		t.Fatal(err)
 	}

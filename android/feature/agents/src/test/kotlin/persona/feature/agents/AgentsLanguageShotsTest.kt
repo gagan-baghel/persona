@@ -44,7 +44,7 @@ import java.time.Instant
 
 /**
  * The Agents pages in each of the app's languages (docs/protocol/i18n.md): the list (several computers, spaces and states, the
- * hub notice and requests), request cards, the new session page, to-dos and a to-do's detail. Glass in light and
+ * hub notice and requests), request cards and the new session page. Glass in light and
  * dark, the other styles in light. Written as PNGs to `build/i18n-shots/` (or `-Dpersona.shots=<dir>`).
  */
 @RunWith(AndroidJUnit4::class)
@@ -55,13 +55,13 @@ class AgentsLanguageShotsTest {
     private fun out(): File = File(System.getProperty("persona.shots") ?: "build/i18n-shots").also { it.mkdirs() }
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h2400dp-xhdpi")
-    @Test fun simplifiedChinese() = shots("zh", listOf("等你定", "全部机器"), listOf("其他未完成", "正在做的 Agent", "开始对话"))
+    @Test fun simplifiedChinese() = shots("zh", listOf("等你定", "全部机器"), "开始对话")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h2400dp-xhdpi")
-    @Test fun english() = shots("en", listOf("Needs you", "All machines"), listOf("Other open", "Agents on it", "Start chat"))
+    @Test fun english() = shots("en", listOf("Needs you", "All machines"), "Start chat")
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h2400dp-xhdpi")
-    @Test fun japanese() = shots("ja", listOf("判断待ち", "すべてのマシン"), listOf("その他の未完了", "対応中のエージェント", "チャットを開始"))
+    @Test fun japanese() = shots("ja", listOf("判断待ち", "すべてのマシン"), "チャットを開始")
 
     private val now = Instant.parse("2026-11-05T09:30:00Z")
     private fun ago(minutes: Long) = now.minusSeconds(minutes * 60).toString()
@@ -90,13 +90,6 @@ class AgentsLanguageShotsTest {
             questions = listOf(Question("Deploy to staging now?", options = listOf(QuestionOption("Yes"), QuestionOption("Later"))))),
         Interaction("r3", "mac", "s2", sessionTitle = "Refactor API client", kind = "plan", plan = "1. Split the client\n2. Add retries"),
     )
-    private val todos = listOf(
-        Todo("t1", title = "Ship the login fix", notes = "Run the tests, then open a PR.", createdAt = ago(90), updatedAt = ago(3),
-            agents = listOf(TodoAgent("mac", "s1", title = "Fix login page", cwd = "/code/app"))),
-        Todo("t2", title = "Write the release notes", createdAt = ago(300)),
-        Todo("t3", title = "Rotate the API key", createdAt = ago(600), doneAt = ago(120), doneBy = "auto", doneReason = "The agent finished it"),
-    )
-
     private class Connection : HubConnection {
         override val state = MutableStateFlow(ConnectionState.Online)
         override val events = MutableSharedFlow<ServerEvent>()
@@ -171,9 +164,9 @@ class AgentsLanguageShotsTest {
         return AgentsPreferences(store, hub)
     }
 
-    private enum class Page { List, Requests, NewSession, Todos, Todo }
+    private enum class Page { List, Requests, NewSession }
 
-    private fun shots(language: String, listTexts: List<String>, otherTexts: List<String>) {
+    private fun shots(language: String, listTexts: List<String>, newSessionText: String) {
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
         var page by mutableStateOf(Page.List)
@@ -193,8 +186,6 @@ class AgentsLanguageShotsTest {
                             HubNoticeRow(HubNotice.Available("1.1.0", 110), {}, {}, {}, {}, {})
                         }
                         Page.NewSession -> NewAgentPage(creation, machines, online = true, onBack = {})
-                        Page.Todos -> TodosScreen(todos, sessions, null, onBack = {}, onOpenTodo = {}, now = now)
-                        Page.Todo -> TodoDetailScreen("t1", todos, machines, sessions, null, onBack = {}, onOpenSession = {}, onHandOff = {})
                     }
                 }
             }
@@ -206,9 +197,7 @@ class AgentsLanguageShotsTest {
             rule.waitForIdle()
             val expected = when (p) {
                 Page.List -> listTexts
-                Page.Todos -> listOf(otherTexts[0])
-                Page.Todo -> listOf(otherTexts[1])
-                Page.NewSession -> listOf(otherTexts[2])
+                Page.NewSession -> listOf(newSessionText)
                 Page.Requests -> emptyList()
             }
             expected.forEach { assertTrue("$language $p shows $it", rule.onAllNodesWithText(it, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) }

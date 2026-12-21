@@ -1,11 +1,9 @@
 package assistant
 
 import (
-	"context"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -70,7 +68,7 @@ func gatewayOrUpstreamTurnFailure(c proto.Session) (string, bool) {
 	switch turnErrorCode(text) {
 	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorRateLimited,
 		proto.TurnErrorToolSearchUnsupported, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge,
-		proto.TurnErrorContextTooLong:
+		proto.TurnErrorMediaBudgetExceeded, proto.TurnErrorContextTooLong:
 		return "", false
 	}
 	if !modelretry.GatewayOrUpstreamFailure(text) {
@@ -131,25 +129,6 @@ func (s *Service) noteUpstreamRow(machine string, c proto.Session, now time.Time
 		turnErr: strings.TrimSpace(c.TurnError),
 		count:   n,
 		at:      now,
-	}
-}
-
-// noteCapacityRow updates short-lived per-model capacity cooldowns from stopped session rows
-// and clears them after a clean completed reply, without mutating hard launcher health.
-func (s *Service) noteCapacityRow(machine string, c proto.Session, now time.Time) {
-	if c.Launcher == "" || c.Model == "" {
-		return
-	}
-	if c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
-		return
-	}
-	errText, _ := latestTurnError(c)
-	if errText == "" && c.LastText != "" {
-		s.models().ClearModelCapacityCooldown(context.Background(), machine, c.Launcher, c.QuotaScope(), c.Model, c.UpdatedAt)
-		return
-	}
-	if errText != "" && models.IsCapacityUnavailableSession(c, errText) {
-		s.models().RecordModelCapacityCooldownAt(context.Background(), machine, c.Launcher, c.QuotaScope(), c.Model, c.SessionID, errText, c.UpdatedAt, now)
 	}
 }
 

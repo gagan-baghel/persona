@@ -11,14 +11,14 @@ import (
 
 func TestMCPCallerCwdFromProcessRecord(t *testing.T) {
 	n, _ := testNode(t)
-	n.procs["health"] = &assistantProc{id: "health", cwd: "/home/u/.persona/health", cmd: &exec.Cmd{Process: &os.Process{Pid: 100}}}
-	n.procs["nested"] = &assistantProc{id: "nested", cwd: "/home/u/project", cmd: &exec.Cmd{Process: &os.Process{Pid: 200}}}
-	n.procs["unstarted"] = &assistantProc{id: "unstarted", cwd: "/home/u/.persona/health"}
+	n.processes.Register("health", "", &assistantProc{id: "health", cwd: "/home/u/.persona/health", cmd: &exec.Cmd{Process: &os.Process{Pid: 100}}})
+	n.processes.Register("nested", "", &assistantProc{id: "nested", cwd: "/home/u/project", cmd: &exec.Cmd{Process: &os.Process{Pid: 200}}})
+	n.processes.Register("unstarted", "", &assistantProc{id: "unstarted", cwd: "/home/u/.persona/health"})
 	exited := make(chan struct{})
 	close(exited)
-	n.procs["exited"] = &assistantProc{id: "exited", cwd: "/home/u/.persona/health", cmd: &exec.Cmd{Process: &os.Process{Pid: 400}}, exited: exited}
-	n.akeys = map[string]*assistantProc{}
-	n.akeys["proc-key"] = &assistantProc{cx: &codexConn{key: "proc-key"}, cwd: "/home/u/.persona/health", cmd: &exec.Cmd{Process: &os.Process{Pid: 500}}}
+	n.processes.Register("exited", "", &assistantProc{id: "exited", cwd: "/home/u/.persona/health", cmd: &exec.Cmd{Process: &os.Process{Pid: 400}}, exited: exited})
+
+	n.processes.Register("", "proc-key", &assistantProc{cx: &codexConn{key: "proc-key"}, cwd: "/home/u/.persona/health", cmd: &exec.Cmd{Process: &os.Process{Pid: 500}}})
 	n.spare = &assistantProc{id: "spare", cwd: "/home/u/.persona/assistant", cmd: &exec.Cmd{Process: &os.Process{Pid: 600}}}
 	for _, tc := range []struct {
 		name, session, want string
@@ -78,7 +78,7 @@ func TestMCPCallerCwdRelayIgnoresRequestClaims(t *testing.T) {
 	for _, owned := range []bool{false, true} {
 		if owned {
 			n.mu.Lock()
-			n.procs["health"] = &assistantProc{id: "health", cwd: cwd, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+			n.processes.Register("health", "", &assistantProc{id: "health", cwd: cwd, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}})
 			n.mu.Unlock()
 		}
 		for _, req := range []map[string]any{mcpTools(true, "health"), mcpCall(true, "health")} {

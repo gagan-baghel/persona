@@ -5,6 +5,16 @@ import (
 	"time"
 )
 
+// Hooks are the provider and callbacks the host installs when it opens a writable knowledge base.
+type Hooks struct {
+	Provider         Provider
+	MeetingChanged   func(id string, parts []string)
+	DayRecordingName func(day string) string
+}
+
+// OtherDayRecaps reads the other parts of a day's recap when a push is due.
+type OtherDayRecaps func(day string, except ID) []DayRecap
+
 // Provider is the write side of recordings as the knowledge base reaches it (docs/plans/plan-kb-recording-port.md,
 // section 3.1): the background rounds and the audio writers' two touch points with retention and delete. It is the
 // recording module's; the knowledge base holds NoProvider when the module is left out of the build or switched off.
@@ -35,6 +45,14 @@ type WritersInCore interface {
 	SummarizeRecordings(ctx context.Context, max int) int
 }
 
+// AudioStagingMeta is the optional upload state of an active day-audio staging window. Until is zero for a meeting
+// recording or when no active day window exists; the other fields are then omitted by the RPC layer.
+type AudioStagingMeta struct {
+	UploadComplete bool
+	SealedAt       time.Time
+	Until          time.Time
+}
+
 // EnhancementProvider is the optional write/read side behind the explicitly scoped extension RPCs. *writers.Writers
 // implements it; NoProvider and other module-off providers do not, so the assistant answers recording_unavailable
 // instead of silently doing nothing. The methods take an already validated recording id and own all path handling.
@@ -43,12 +61,16 @@ type EnhancementProvider interface {
 	ImportSpeakerTurns(rawID string, req SpeakerTurnsImportRequest, now time.Time) (changed bool, err error)
 	// AudioHeld lists the audio spans currently stored for rawID.
 	AudioHeld(rawID string) ([][2]float64, error)
+	// AudioStaging reports the day-only completion state and deadline while its staging window is active.
+	AudioStaging(rawID string) (AudioStagingMeta, error)
 	// AudioRead reads at most len(p) bytes of contiguous held PCM from fromSeconds.
 	AudioRead(rawID string, fromSeconds float64, p []byte) (int, error)
 	// AckRecordingAudio closes a day recording only if the consumer saw every held span.
 	AckRecordingAudio(rawID string, held [][2]float64) error
 	// AskMinutes asks the existing asynchronous minutes/day-recap round to regenerate the recording's text.
 	AskMinutes(rawID string) error
+	// AskMinutesSilent asks for the same regeneration, without arming a new historical/next-day push when silent.
+	AskMinutesSilent(rawID string, silent bool) error
 }
 
 // NoProvider is the Provider of a knowledge base without the recording module: every round writes nothing and

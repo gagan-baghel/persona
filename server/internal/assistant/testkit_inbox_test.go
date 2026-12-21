@@ -657,7 +657,7 @@ type inboxMemStore struct {
 	done map[string]*time.Time
 	ids  map[string]int
 	fail error // InboxItems fails
-	down error // PutInboxItem fails (writeFails)
+	down error // PutInboxItem fails (inboxWriteFails)
 	feed []db.FeedRow
 }
 
@@ -841,8 +841,8 @@ func (s *inboxMemStore) DoneInboxDays(_ context.Context, zone string, connectors
 	return b.doneDays(loc, connectors), nil
 }
 
-// writeFails makes every row write fail (on) or succeed again.
-func (s *inboxMemStore) writeFails(on bool) {
+// inboxWriteFails makes every row write fail (on) or succeed again.
+func inboxWriteFails(s *inboxMemStore, on bool) {
 	s.imu.Lock()
 	defer s.imu.Unlock()
 	s.down = nil
@@ -901,12 +901,13 @@ type inboxHub struct {
 	st      *inboxMemStore
 }
 
-func (h *inboxHub) putItems(items ...*InboxItem) {
-	h.Service.inbox.mu.Lock()
-	defer h.Service.inbox.mu.Unlock()
-	for _, it := range items {
-		h.Service.inbox.items[it.ID] = it
-	}
+func (h *inboxHub) putItems(items ...*InboxItem) { putItems(h.Service, items...) }
+
+func (h *inboxHub) cacheConfig(cfg assistantwire.InboxConfig) {
+	b := &h.Service.inbox
+	b.cfgMu.Lock()
+	b.cfg, b.cfgAt = cfg, time.Now()
+	b.cfgMu.Unlock()
 }
 
 // newInboxHub is an assistant with an inbox on a fake hub (the machine "server", no connectors yet), its state in a
@@ -2356,11 +2357,7 @@ func runToolOn(s *Service, machine, self, name string, args any) (string, error)
 }
 
 // setQuietForTest makes quietModeOn answer on without the store; nil goes back to reading it.
-func (s *Service) setQuietForTest(on *bool) {
-	s.pushQuiet.mu.Lock()
-	s.pushQuiet.force = on
-	s.pushQuiet.mu.Unlock()
-}
+func (s *Service) setQuietForTest(on *bool) { s.pushQuiet.ForceForTest(on) }
 
 func pushQuietFor(t *testing.T, s *Service, on bool) {
 	t.Helper()
@@ -2678,12 +2675,23 @@ func (m *callStore) only(t *testing.T) db.UrgentCall {
 	return db.UrgentCall{}
 }
 
-// ringHub is the fake hub with call.ring: phones is how many take each ring.
+// ringHub is the fake hub with call.ring (phones take each ring) that keeps the live_calls messages it is handed.
 type ringHub struct {
-	*fakeHub
+	Hub
 	rmu    sync.Mutex
 	phones int
 	rings  []assistantwire.CallRing
+	live   []assistantwire.LiveCallsChanged
+}
+
+func (h *ringHub) Broadcast(ctx context.Context, b Broadcast) {
+	var m assistantwire.LiveCallsChanged
+	if json.Unmarshal(b.Message, &m) == nil && m.Type == assistantwire.LiveCallsMessageTypeLiveCalls {
+		h.rmu.Lock()
+		h.live = append(h.live, m)
+		h.rmu.Unlock()
+	}
+	h.Hub.Broadcast(ctx, b)
 }
 
 func (h *ringHub) CallRing(_ context.Context, c assistantwire.CallRing) (assistantwire.CallRingResult, error) {
@@ -2714,7 +2722,7 @@ func newCallTest(t *testing.T, on bool, edit func(*urgentcall.CallSettings)) *ca
 	ft := newFleetTest(t)
 	st := &callStore{fleetMem: ft.st, calls: map[string]db.UrgentCall{}}
 	ft.s.setStore(func() Store { return st })
-	h := &ringHub{fakeHub: ft.f, phones: 1}
+	h := &ringHub{Hub: ft.f, phones: 1}
 	setHub(ft.s, h)
 	set := urgentcall.DefaultCallSettings()
 	set.Enabled = on

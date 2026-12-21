@@ -3,78 +3,17 @@
 // card it is still looking at (`delegating`), the context it filled in when it left a question to the user
 // (`delegate`), and the questions it answered, which the user may answer again. The pure parts and the two requests;
 // the views are views/chat/Delegated.tsx.
-import { formatDate, t } from "../i18n";
+import { t } from "../i18n";
 import { api, ApiError, enc, errorText } from "./api";
 import type { Resolution } from "./answered";
 import { itemHeaders } from "./manager-choice";
-import type { Delegate, Interaction, Question } from "./types";
+import type { Interaction, Question } from "./types";
 import { timeMs } from "./times";
+import { answersIn } from "./delegate-reads";
+import { labelsOf, PICKS_SEP } from "./delegate-lines";
 
-/** The assistant is still deciding whether it may answer this question for the user: nothing was pushed yet, and an
- *  answer given here wins. Only questions are ever delegated. */
-export function isDelegating(ix: Interaction): boolean {
-  return ix.kind === "question" && ix.delegating === true;
-}
-
-export interface DelegateLine {
-  key: keyof Delegate;
-  label: string;
-  text: string;
-}
-
-const FIELDS = ["what", "why_now", "recommend", "cost", "reason", "deadline"] as const;
-
-function fieldLabel(key: Exclude<keyof Delegate, "links">): string {
-  switch (key) {
-    case "what":
-      return t("chat-delegate.field_what");
-    case "why_now":
-      return t("chat-delegate.field_why_now");
-    case "recommend":
-      return t("chat-delegate.field_recommend");
-    case "cost":
-      return t("chat-delegate.field_cost");
-    case "reason":
-      return t("chat-delegate.field_reason");
-    case "deadline":
-      return t("chat-delegate.field_deadline");
-  }
-}
-
-/** The context the assistant filled in, one line per field it gave, always in the same order; the deadline as a date. */
-export function delegateLines(d: Delegate | undefined): DelegateLine[] {
-  if (!d) return [];
-  return FIELDS.map((key) => {
-    const text = key === "deadline" ? (d.deadline ? formatDate(d.deadline, { dateStyle: "medium", timeStyle: "short" }) : "") : (d[key] ?? "").trim();
-    return { key, label: fieldLabel(key), text };
-  }).filter((l) => l.text);
-}
-
-// The hub writes a recommendation for several questions as their answers joined by a full-width semicolon
-// (assistant/delegate.go answerLine), and a multi-select answer as its labels joined by ", ", as the apps send it.
-const QUESTIONS_SEP = "；"; // i18n-ignore: the hub's wire format
-const PICKS_SEP = ", ";
-
-/** The option labels `answer` picks on `q`: the label itself, or for a multi-select every one of its ", "-joined labels;
- *  [] for no answer, null when it is words of its own (or names something that is no option). */
-function labelsOf(q: Question, answer: string): string[] | null {
-  const a = answer.trim();
-  if (!a) return [];
-  const labels = (q.options ?? []).map((o) => o.label);
-  if (labels.includes(a)) return [a];
-  if (!q.multi_select) return null;
-  const parts = a.split(PICKS_SEP).map((p) => p.trim()).filter(Boolean);
-  return parts.length && parts.every((p) => labels.includes(p)) ? parts : null;
-}
-
-/** For each question, the options the assistant recommends, when its recommendation is the options' own words; none
- *  when it said something else (it may recommend not answering at all). */
-export function recommendedLabels(questions: Question[], recommend: string | undefined): string[][] {
-  const r = (recommend ?? "").trim();
-  const parts = questions.length > 1 ? r.split(QUESTIONS_SEP) : [r];
-  const fits = parts.length === questions.length;
-  return questions.map((q, i) => (fits ? (labelsOf(q, parts[i]) ?? []) : []));
-}
+export { answersIn, isDelegating } from "./delegate-reads";
+export { delegateLines, recommendedLabels, type DelegateLine } from "./delegate-lines";
 
 /** The "Change answer" form's starting point: the answers given so far picked where they are options, typed out where not. */
 export function initialPicks(questions: Question[], answers: Record<string, string>): { picked: Record<number, string[]>; custom: Record<number, string> } {
@@ -135,12 +74,6 @@ export interface DelegatedAnswer {
 export interface Reanswer {
   answers: Record<string, string>;
   at: number;
-}
-
-/** A question's answers as sent on the wire: only the text ones. */
-export function answersIn(v: unknown): Record<string, string> {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-  return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"));
 }
 
 /** What the answers are now: the assistant's, with what the user changed since. */

@@ -16,6 +16,18 @@ final class PersonaQueueUITests: XCTestCase {
         return try JSONDecoder().decode(Log.self, from: Data(contentsOf: URL(string: hub + "/mock/send_nows")!)).send_nows
     }
 
+    /// The conversations the mock got a `POST …/relays/deliver` for, in order (`GET /mock/relay_delivers`).
+    private func relayDelivers() throws -> [String] {
+        struct Log: Decodable { var relay_delivers: [String] }
+        return try JSONDecoder().decode(Log.self, from: Data(contentsOf: URL(string: hub + "/mock/relay_delivers")!)).relay_delivers
+    }
+
+    /// Owner messages sent to `/messages` (`GET /mock/sent`).
+    private func sentMessagesCount() throws -> Int {
+        let list = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(string: hub + "/mock/sent")!)) as? [Any]
+        return list?.count ?? 0
+    }
+
     override func setUpWithError() throws {
         continueAfterFailure = false
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
@@ -247,5 +259,63 @@ final class PersonaQueueUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["1 张图片"].waitForExistence(timeout: 5),
                       "the message sent from here carries a photo mark:\n\(app.debugDescription)")
         try shot(app, "photo-mark")
+    }
+
+    @MainActor func testDeliverNowPromotesQuietRelayWithoutManufacturingOwnerMessage() throws {
+        let app = launch()
+        let strip = app.descendants(matching: .any)["queue-strip"].firstMatch
+        XCTAssertTrue(strip.waitForExistence(timeout: 20), app.debugDescription)
+
+        // When own messages are queued alongside a quiet relay, Send Now owns the collapsed header and Deliver now
+        // appears beside the relayed summary once expanded.
+        let toggle = strip.buttons["queue-strip.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
+        toggle.tap()
+        let expandedDeliver = app.buttons["queue-deliver-relays"]
+        XCTAssertTrue(expandedDeliver.waitForExistence(timeout: 5), "Deliver now must appear beside relayed summary:\n\(app.debugDescription)")
+        XCTAssertGreaterThanOrEqual(expandedDeliver.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(expandedDeliver.frame.width, 44)
+
+        // Collapse and send own messages so only the quiet relay remains; Deliver now moves into the strip header.
+        toggle.tap()
+        let sendNow = app.buttons["queue-send-now"]
+        XCTAssertTrue(sendNow.waitForExistence(timeout: 5), app.debugDescription)
+        sendNow.tap()
+        XCTAssertTrue(sendNow.waitForNonExistence(timeout: 10), app.debugDescription)
+
+        let deliver = app.buttons["queue-deliver-relays"]
+        XCTAssertTrue(deliver.waitForExistence(timeout: 10), "Deliver now must appear in the header for quiet relays:\n\(app.debugDescription)")
+        XCTAssertTrue(deliver.isHittable)
+        XCTAssertGreaterThanOrEqual(deliver.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(deliver.frame.width, 44)
+        XCTAssertFalse(toggle.frame.intersects(deliver.frame), "toggle and Deliver now must not intersect")
+        try shotLightAndDark(app, "deliver-now")
+
+        let sentBefore = try sentMessagesCount()
+        let deliversBefore = try relayDelivers().count
+        deliver.tap()
+        XCTAssertTrue(deliver.waitForNonExistence(timeout: 10), "quiet relay should clear after hub projection:\n\(app.debugDescription)")
+        XCTAssertEqual(Array(try relayDelivers().dropFirst(deliversBefore)), ["b2e4d6f8-0000-4000-8000-000000000001"])
+        XCTAssertEqual(try sentMessagesCount(), sentBefore, "Deliver now must not manufacture an owner message")
+    }
+
+    @MainActor func testDeliverNowFitsAtXXXLargeDynamicType() throws {
+        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        let strip = app.descendants(matching: .any)["queue-strip"].firstMatch
+        XCTAssertTrue(strip.waitForExistence(timeout: 20), app.debugDescription)
+        let sendNow = app.buttons["queue-send-now"]
+        XCTAssertTrue(sendNow.waitForExistence(timeout: 5), app.debugDescription)
+        sendNow.tap()
+        XCTAssertTrue(sendNow.waitForNonExistence(timeout: 10), app.debugDescription)
+
+        let toggle = strip.buttons["queue-strip.toggle"]
+        let deliver = app.buttons["queue-deliver-relays"]
+        XCTAssertTrue(deliver.waitForExistence(timeout: 10), "Deliver now must appear at xxxLarge:\n\(app.debugDescription)")
+        XCTAssertTrue(deliver.isHittable)
+        XCTAssertGreaterThanOrEqual(deliver.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(deliver.frame.width, 44)
+        XCTAssertLessThanOrEqual(deliver.frame.maxX, app.frame.maxX + 1, "Deliver now must not clip horizontally at xxxLarge")
+        XCTAssertFalse(toggle.frame.intersects(deliver.frame), "toggle and Deliver now must not overlap at xxxLarge")
+        try shot(app, "deliver-now-xxxlarge", appearance: "light")
     }
 }

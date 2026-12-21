@@ -180,7 +180,13 @@ fun JModelPill(
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
     ) {
         if (content.pending) JIcon(PhIcons.Clock, null, size = mark, tint = palette.ink3)
-        if (!agentComposer || content.model == null && content.loading == null) JProviderTile(content.provider, size = mark)
+        if (!agentComposer || content.model == null && content.loading == null) {
+            if (width == ModelPillWidth.Compact && content.engine?.directApi == true) {
+                JDirectApiMark(size = mark)
+            } else {
+                JProviderTile(content.provider, size = mark)
+            }
+        }
         when {
             width == ModelPillWidth.Compact -> {
                 // only the tile: a spinner, warning, or active speed mark stays inside the compact pill

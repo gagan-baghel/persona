@@ -85,7 +85,7 @@ func (t *Task) ConsumeOwnerSkip(l i18n.Lang) ScheduleRun {
 		t.ended(RunSkipped, reason, at)
 	}
 	return ScheduleRun{
-		ID: "run_" + randomHex(4), Kind: t.Kind(), RefID: t.ID, Title: t.Label(),
+		ID: "run_" + randomHex(4), Kind: t.Kind(), RefID: t.ID, Title: t.Label(), SpaceAtRun: new(t.Space),
 		Due: at, At: at, Status: RunSkipped, Error: reason, OwnerSkipped: true,
 	}
 }

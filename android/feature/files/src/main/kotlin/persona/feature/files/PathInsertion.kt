@@ -19,3 +19,20 @@ fun insertFilePath(value: TextFieldValue, path: String, focused: Boolean = true)
         (if (after.firstOrNull()?.isWhitespace() != true) " " else "")
     return TextFieldValue(before + insertion + after, TextRange(before.length + insertion.length))
 }
+
+/**
+ * Appends formatted code-review notes into the active chat composer draft without ever auto-sending.
+ * Existing draft text is preserved and separated by a blank line.
+ */
+fun insertReviewText(value: TextFieldValue, reviewText: String): TextFieldValue {
+    val clean = reviewText.trim()
+    if (clean.isEmpty()) return value
+    val existing = value.text
+    val combined = when {
+        existing.isBlank() -> clean
+        existing.endsWith("\n\n") -> existing + clean
+        existing.endsWith("\n") -> "$existing\n$clean"
+        else -> "$existing\n\n$clean"
+    }
+    return TextFieldValue(combined, TextRange(combined.length))
+}

@@ -40,7 +40,29 @@ struct VoiceAvailabilityTests {
         #expect(VoiceAvailability.evaluate(platform: .phone, session: readOnly, extensions: [Self.voice], info: Self.protocol2) == .readOnly)
         let sendable = Self.session(#"{"machine_id":"m1","session_id":"s1","status":"idle","source_kind":"codex_app_server","capabilities":{"send":true}}"#)
         #expect(VoiceAvailability.evaluate(platform: .phone, session: sendable, extensions: [Self.voice], info: Self.protocol2).isAvailable)
-        #expect(VoiceAvailability.evaluate(platform: .phone, session: nil, extensions: [Self.voice], info: Self.protocol2) == .noConversation)
+        #expect(VoiceAvailability.evaluate(platform: .phone, session: nil, extensions: [Self.voice], info: Self.protocol2) == .noConversation,
+                "a page with no conversation that opens none for the call")
+    }
+
+    /// The new-conversation page opens the conversation for the call (docs/assistant/voice.md 6.14, #31254): with no
+    /// session it asks the hub's side alone, with the same answers as a call to Persona before its main conversation is
+    /// known (`evaluateExtension`); a session it has is checked as before, and the Mac still has no voice.
+    @Test func aPageThatOpensTheConversationAsksTheHubsSideAlone() {
+        func opening(_ extensions: [HubExtension]?, _ info: VoiceInfoState?, session: Session? = nil,
+                     platform: VoicePlatform = .phone) -> VoiceAvailability {
+            VoiceAvailability.evaluate(platform: platform, session: session, extensions: extensions, info: info, manager: "m2", opens: true)
+        }
+        #expect(opening([Self.voice], Self.protocol2) == .available(extensionID: "voice", manager: "m2"))
+        #expect(opening([Self.voice], Self.protocol2) == VoiceAvailability.evaluateExtension(extensions: [Self.voice], info: Self.protocol2, manager: "m2"))
+        #expect(opening([], nil) == .noExtension)
+        #expect(opening([Self.voice], .info(VoiceInfo(protocolVersion: 2, setup: ["还缺地址"]))) == .needsSetup(["还缺地址"]))
+        #expect(opening([Self.voice], .missing) == .outdated)
+        #expect(opening([Self.voice], .forbidden) == .limitedDevice)
+        #expect(opening(nil, nil) == .unknown)
+        #expect(opening([Self.voice], .failed("offline")) == .unknown)
+        #expect(opening([Self.voice], Self.protocol2, platform: .other) == .unsupported)
+        let readOnly = Self.session(#"{"machine_id":"m1","session_id":"s1","status":"idle","source_kind":"codex_history","capabilities":{"read":true,"send":false}}"#)
+        #expect(opening([Self.voice], Self.protocol2, session: readOnly) == .readOnly, "a session it has keeps the conversation's rules")
     }
 
     @Test func anOlderExtensionHasNoEntry() {

@@ -1,6 +1,7 @@
 package extmgr
 
 import (
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
@@ -12,7 +13,7 @@ func (h *Manager) userLocation() *time.Location {
 	if h == nil {
 		return time.Local
 	}
-	if tz := h.userTZName(); tz != "" {
+	if tz := h.userWireTZName(); tz != "" {
 		if loc, err := time.LoadLocation(tz); err == nil {
 			return loc
 		}
@@ -22,14 +23,28 @@ func (h *Manager) userLocation() *time.Location {
 
 // userTZName is the user's zone by name, "" when not known.
 func (h *Manager) userTZName() string {
-	if h.opts.Timezone != nil {
-		return h.opts.Timezone()
+	if h == nil || h.opts.Timezone == nil {
+		return ""
 	}
-	return ""
+	return h.opts.Timezone()
+}
+
+// userWireTZName is the validated IANA time zone name published to extensions and node programs (Hub.Timezone):
+// "" when unset, invalid, or "Local" (Go's placeholder for a process's own machine clock, not an IANA zone name).
+func (h *Manager) userWireTZName() string {
+	tz := strings.TrimSpace(h.userTZName())
+	if tz == "" || strings.EqualFold(tz, "local") {
+		return ""
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil || loc == time.Local {
+		return ""
+	}
+	return tz
 }
 
 func (h *Manager) runtimeInfo() extension.HubInfo {
-	info := extension.HubInfo{Timezone: h.userLocation().String()}
+	info := extension.HubInfo{Timezone: h.userWireTZName()}
 	if h == nil {
 		return info
 	}

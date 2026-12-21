@@ -520,17 +520,24 @@ func fullDiskAccessForEnv(env preflightEnv, lang i18n.Lang) string {
 }
 
 // protectedFolderTop is the protected folder's stable directory name (Desktop, Documents, Downloads), "" when none.
-// The display name is chosen only at the report boundary.
+// The display name is chosen only at the report boundary. It is purely lexical (it never touches the filesystem), so
+// the session list's personal-folder rule (inPersonalFolder) shares it: both name the same folders. macOS volumes are
+// case-insensitive by default, so ~/documents is Documents.
 func protectedFolderTop(path, home string) string {
-	rel, err := filepath.Rel(home, path)
-	if home == "" || err != nil || strings.HasPrefix(rel, "..") {
+	if home == "" || path == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(home, path) // Rel cleans both
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return ""
 	}
 	top, _, _ := strings.Cut(rel, string(filepath.Separator))
-	if _, ok := protectedDirs[top]; !ok {
-		return ""
+	for name := range protectedDirs {
+		if strings.EqualFold(top, name) {
+			return name
+		}
 	}
-	return top
+	return ""
 }
 
 // protectedFolderOf names the protected folder (Desktop, Documents, Downloads) path is in, "" when none.

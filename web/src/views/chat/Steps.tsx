@@ -12,7 +12,7 @@ import { Icon, type IconName } from "../../ui/icons";
 import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import { FoldedReport } from "./FoldedReport";
 import { useFullText } from "./FullText";
-import { withoutCutMark } from "../../lib/tool-detail";
+import { withoutCutMark } from "../../lib/tool-detail-reads";
 import { useChatContext } from "./chat-context";
 import { t } from "../../i18n";
 

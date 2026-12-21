@@ -2,10 +2,12 @@
 // `core/navigation.sidebar-agents`, and `core/navigation.sidebar-footer` (#28869 Phase 3-a3, Phase 7-1 & Phase 8-1).
 // Keeps `core/navigation.switch-assistant`, main-chat navigation, and sidebar collapse host-protected,
 // never reads or writes legacy `/navigation` page groups, and preserves zero-disturbance bundled defaults.
+import type { ShellContribution } from "../core/ui-contracts";
 import { DEFAULT_ROW_DISPLAY, type SidebarRowDisplayPrefs } from "../lib/sidebar-display";
 import { RECENT_DEFAULT } from "../lib/sidebar-recent";
 import type { PublicPlacements } from "../lib/ui-placements-client";
-import { effectiveUIPlacements } from "../lib/ui-placements-effective";
+export { orderPlacementGroup } from "../lib/ui-placements-effective";
+import { effectiveUIPlacements, orderPlacementGroup } from "../lib/ui-placements-effective";
 import { webUIPlacementScope, type UIPlacementFormFactor } from "../lib/ui-placements-projection";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../lib/ui-placements-registry";
 import type {
@@ -53,17 +55,25 @@ export const NAV_CONVERSATION_WAITING_SECTION = "core/navigation.conversation-wa
 export const NAV_CONVERSATION_RECENT_SECTION = "core/navigation.conversation-recent-section" satisfies WebUIPlacementEntryID;
 export const NAV_CONVERSATION_DIRECTION_TODOS = "core/navigation.conversation-direction-todos" satisfies WebUIPlacementEntryID;
 export const NAV_CONVERSATION_DIRECTION_DETAILS = "core/navigation.conversation-direction-details" satisfies WebUIPlacementEntryID;
-export const NAV_CONVERSATION_ROW_TODO_TAG = "core/navigation.conversation-row-todo-tag" satisfies WebUIPlacementEntryID;
-export const NAV_CONVERSATION_ROW_MACHINE = "core/navigation.conversation-row-machine" satisfies WebUIPlacementEntryID;
-export const NAV_CONVERSATION_ROW_ORIGIN = "core/navigation.conversation-row-origin" satisfies WebUIPlacementEntryID;
-export const NAV_CONVERSATION_ROW_TIMESTAMP = "core/navigation.conversation-row-timestamp" satisfies WebUIPlacementEntryID;
-export const NAV_CONVERSATION_ROW_SECONDARY_HINTS = "core/navigation.conversation-row-secondary-hints" satisfies WebUIPlacementEntryID;
+
+type RowDecorationID = Extract<ShellContribution, {
+  role: "row-decoration"; region: typeof SIDEBAR_CONVERSATIONS_REGION;
+}>["id"];
+
+export const NAV_CONVERSATION_ROW_TODO_TAG = "core/navigation.conversation-row-todo-tag" satisfies RowDecorationID;
+export const NAV_CONVERSATION_ROW_MACHINE = "core/navigation.conversation-row-machine" satisfies RowDecorationID;
+export const NAV_CONVERSATION_ROW_ORIGIN = "core/navigation.conversation-row-origin" satisfies RowDecorationID;
+export const NAV_CONVERSATION_ROW_TIMESTAMP = "core/navigation.conversation-row-timestamp" satisfies RowDecorationID;
+export const NAV_CONVERSATION_ROW_SECONDARY_HINTS = "core/navigation.conversation-row-secondary-hints" satisfies RowDecorationID;
+export const NAV_CONVERSATION_ROW_DIRECTION_BADGE = "core/navigation.conversation-row-direction-badge" satisfies RowDecorationID;
 
 export const NAV_SIDEBAR_AGENTS_SECTION = "core/navigation.sidebar-agents-section" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_AGENTS_COUNTS = "core/navigation.sidebar-agents-counts" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_AGENTS_PINNED_CHIP = "core/navigation.sidebar-agents-pinned-chip" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_AGENTS_DISPLAY = "core/navigation.sidebar-agents-display" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_AGENTS_ADD = "core/navigation.sidebar-agents-add" satisfies WebUIPlacementEntryID;
+export const NAV_SIDEBAR_AGENTS_ARCHIVES = "core/navigation.sidebar-agents-archives" satisfies WebUIPlacementEntryID;
+export const NAV_SIDEBAR_AGENTS_MARK_ALL_SEEN = "core/navigation.sidebar-agents-mark-all-seen" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_HISTORY = "core/navigation.sidebar-history" satisfies WebUIPlacementEntryID;
 export const NAV_SIDEBAR_TERMINAL = "core/navigation.sidebar-terminal" satisfies WebUIPlacementEntryID;
 
@@ -99,6 +109,7 @@ export const sidebarConversationsPlacementBinding = {
     [NAV_CONVERSATION_ROW_ORIGIN]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_TIMESTAMP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_CONVERSATION_ROW_SECONDARY_HINTS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_CONVERSATION_ROW_DIRECTION_BADGE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -112,6 +123,8 @@ export const sidebarAgentsPlacementBinding = {
     [NAV_SIDEBAR_AGENTS_ADD]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_SIDEBAR_HISTORY]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [NAV_SIDEBAR_TERMINAL]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [NAV_SIDEBAR_AGENTS_MARK_ALL_SEEN]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [NAV_SIDEBAR_AGENTS_ARCHIVES]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -144,15 +157,6 @@ export const CONVERSATION_SECTION_IDS: readonly SidebarConversationSectionEntryI
   NAV_CONVERSATION_WAITING_SECTION,
   NAV_CONVERSATION_RECENT_SECTION,
 ];
-
-export function orderPlacementGroup<EntryID extends string>(
-  catalog: readonly EntryID[], liveById: ReadonlyMap<string, unknown>,
-): EntryID[] {
-  const members = new Set<string>(catalog);
-  const projected = [...liveById.keys()].filter((id): id is EntryID => members.has(id));
-  let next = 0;
-  return catalog.map((id) => liveById.has(id) ? projected[next++]! : id);
-}
 
 const DEFAULT_HEADER_VARIANTS: Readonly<Record<SidebarHeaderEntryID, SidebarHeaderVariant>> = {
   [NAV_SEARCH_CHATS]: "icon",
@@ -269,8 +273,8 @@ export interface SidebarConversationIndent {
 }
 
 export const DEFAULT_SIDEBAR_CONVERSATION_INDENT: SidebarConversationIndent = {
-  heading_units: 3,
-  row_units: 6,
+  heading_units: 0,
+  row_units: 0,
   anchor: "disclosure",
 };
 
@@ -281,11 +285,11 @@ export function resolveSidebarConversationIndent(
   indent: UIPlacementIndent | undefined,
   choice?: UIPlacementIndentChoices,
 ): SidebarConversationIndent {
-  const h = clamp(indent?.heading_units, choice?.min_heading_units ?? 0, choice?.max_heading_units ?? 4, choice?.default_heading_units ?? 3);
-  const r = clamp(indent?.row_units, choice?.min_row_units ?? 0, choice?.max_row_units ?? 8, choice?.default_row_units ?? 6);
+  const h = clamp(indent?.heading_units, choice?.min_heading_units ?? 0, choice?.max_heading_units ?? 4, DEFAULT_SIDEBAR_CONVERSATION_INDENT.heading_units);
+  const r = clamp(indent?.row_units, choice?.min_row_units ?? 0, choice?.max_row_units ?? 8, DEFAULT_SIDEBAR_CONVERSATION_INDENT.row_units);
   const a = indent?.anchor;
   const anchor = a && (choice ? choice.anchors.includes(a) : a === "disclosure" || a === "dot") ? a : (choice?.default_anchor ?? "disclosure");
-  return h === 3 && r === 6 && anchor === "disclosure" ? DEFAULT_SIDEBAR_CONVERSATION_INDENT : { heading_units: h, row_units: r, anchor };
+  return h === 0 && r === 0 && anchor === "disclosure" ? DEFAULT_SIDEBAR_CONVERSATION_INDENT : { heading_units: h, row_units: r, anchor };
 }
 
 export interface ProjectedSidebarConversations {
@@ -358,6 +362,7 @@ export function projectSidebarConversations(
 
   const limit = readOnly ? undefined : bucket.limit;
   const on = (id: string) => visById.get(id) !== "hidden";
+  const pinnedOnly = (id: string) => visById.get(id) === "pinned";
   const scope = webUIPlacementScope(formFactor);
   const choice = placements?.recommendation.indent_choices?.find(
     (c) => c.scope === scope && c.region_id === SIDEBAR_CONVERSATIONS_REGION,
@@ -369,7 +374,7 @@ export function projectSidebarConversations(
     showCreate: actions.includes(NAV_CONVERSATION_CREATE),
     showStatusCounts: on(NAV_CONVERSATION_STATUS_COUNTS),
     showHoverCard: on(NAV_CONVERSATION_HOVER_CARD),
-    showViewAll: on(NAV_CONVERSATION_VIEW_ALL),
+    showViewAll: visById.get(NAV_CONVERSATION_VIEW_ALL) !== "hidden",
     showPinnedSection: on(NAV_CONVERSATION_PINNED_SECTION),
     showTagGroups: on(NAV_CONVERSATION_TAG_GROUPS),
     showWaitingSection: on(NAV_CONVERSATION_WAITING_SECTION),
@@ -378,6 +383,7 @@ export function projectSidebarConversations(
     showDirectionDetails: on(NAV_CONVERSATION_DIRECTION_DETAILS),
     rowDisplay: {
       todoTag: on(NAV_CONVERSATION_ROW_TODO_TAG),
+      directionBadge: pinnedOnly(NAV_CONVERSATION_ROW_DIRECTION_BADGE),
       machineBadge: on(NAV_CONVERSATION_ROW_MACHINE),
       originMark: on(NAV_CONVERSATION_ROW_ORIGIN),
       timestamp: on(NAV_CONVERSATION_ROW_TIMESTAMP),
@@ -395,6 +401,8 @@ export interface ProjectedSidebarAgents {
   showPinnedChip: boolean;
   showDisplay: boolean;
   showAdd: boolean;
+  showArchives: boolean;
+  showMarkAllSeen: boolean;
   showHistory: boolean;
   showTerminal: boolean;
 }
@@ -405,6 +413,8 @@ export const DEFAULT_SIDEBAR_AGENTS: ProjectedSidebarAgents = {
   showPinnedChip: true,
   showDisplay: true,
   showAdd: true,
+  showArchives: true,
+  showMarkAllSeen: true,
   showHistory: true,
   showTerminal: true,
 };
@@ -422,6 +432,8 @@ export function projectSidebarAgents(
     showPinnedChip: on(NAV_SIDEBAR_AGENTS_PINNED_CHIP),
     showDisplay: on(NAV_SIDEBAR_AGENTS_DISPLAY),
     showAdd: on(NAV_SIDEBAR_AGENTS_ADD),
+    showArchives: on(NAV_SIDEBAR_AGENTS_ARCHIVES),
+    showMarkAllSeen: on(NAV_SIDEBAR_AGENTS_MARK_ALL_SEEN),
     showHistory: on(NAV_SIDEBAR_HISTORY),
     showTerminal: on(NAV_SIDEBAR_TERMINAL),
   };

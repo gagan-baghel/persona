@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/extension"
@@ -72,6 +73,10 @@ type ExtensionDetail struct {
 	// keeps it): for the master token over loopback and the admin UI only, never a device; none for one installed from
 	// remote:, one from hub.json or manager.json, or one with no program on the manager.
 	DataDir string `json:"data_dir,omitempty"`
+	// TurnOffWarnings are what switching it off or uninstalling it takes away besides its own entries, in the request's
+	// language, for the clients' confirmations: the Lark bot's tokens when one of its contributions supplies them
+	// (bots_tokens.go botTokenTurnOffWarnings). A pack counts the members switching it off switches off.
+	TurnOffWarnings []string `json:"turn_off_warnings,omitempty"`
 	// Schedules are the owner-facing Automatic runs rows for every job of the extension's FULL manifest (#13402,
 	// design section 8), in manifest order including jobs switched off: each carries the translated title, the typed
 	// rule with the server-worded rule_text, the server-computed state (on/off/held), next_run while on and the
@@ -176,6 +181,11 @@ func (ps *extensions) detail(ctx context.Context, p *extension.Extension) Extens
 		}
 		d.PackOn = ps.packMembersOn(p)
 	}
+	gone := []string{p.Record.ID}
+	for _, member := range d.PackOn {
+		gone = append(gone, member.ID)
+	}
+	d.TurnOffWarnings = ps.h.botTokenTurnOffWarnings(ctx, gone, l)
 	if implied := ps.impliedEvents(p); len(implied) > 0 { // revocable: DELETE …/-/implied-events (event_scope_grants.go)
 		d.Permissions = append(d.Permissions, extension.ImpliedEventsLine(l, implied))
 	}
@@ -190,7 +200,8 @@ func (ps *extensions) detail(ctx context.Context, p *extension.Extension) Extens
 		d.NodeMachines = m.Node.Machines
 		d.Form = nodeConfirmForm(l, form, m, d.Name)
 	}
-	for _, u := range ps.localizeUI(l, ps.uiPlaces("", "", extwire.UIPlatform(principalOf(ctx).Client))) {
+	caller := principalOf(ctx)
+	for _, u := range ps.localizeUI(l, ps.uiPlaces("", "", extwire.UIPlatform(caller.Client), caller.UICapabilities)) {
 		if u.Extension == p.Record.ID && extension.FullPage(u.Placement) {
 			d.UI = append(d.UI, u)
 		}
@@ -367,6 +378,7 @@ func (h *Manager) installConsent(w http.ResponseWriter, r *http.Request, preview
 func (h *Manager) extensionRoutes(api *http.ServeMux) {
 	h.extensionUIRoutes(api)
 	h.extensionImageRoutes(api)
+	h.extensionUploadRoutes(api)
 	h.extensionLogoRoutes(api)
 	h.extensionSystemRoutes(api)
 	h.marketRoutes(api)
@@ -427,6 +439,31 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 			f(w, r)
 		}
 	}
+	drain := owner(func(w http.ResponseWriter, r *http.Request) {
+		var req ExtensionDrainRequest
+		if !readExtensionJSON(w, r, &req) {
+			return
+		}
+		if req.Action != "" && !req.Action.Valid() || req.TimeoutMS < 0 || req.TimeoutMS > int(maxDrainTimeout.Milliseconds()) {
+			writeExtensionResponseError(w, r, http.StatusBadRequest, "bad_request", errors.New("invalid drain action or timeout"))
+			return
+		}
+		req.Reason = "manager_roll"
+		writeJSON(w, h.DrainExtensions(r.Context(), req))
+	})
+	drainStatus := owner(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		req := ExtensionDrainRequest{Action: extension.DrainActionStatus, ExtensionIDs: drainIDs(q["id"])}
+		if q.Has("timeout_ms") {
+			ms, err := strconv.Atoi(q.Get("timeout_ms"))
+			if err != nil || ms <= 0 || ms > int(maxDrainTimeout.Milliseconds()) {
+				writeExtensionResponseError(w, r, http.StatusBadRequest, "bad_request", errors.New("invalid status timeout"))
+				return
+			}
+			req.TimeoutMS = ms
+		}
+		writeJSON(w, h.DrainExtensions(r.Context(), req))
+	})
 	// marketOr is owner for installing, upgrading, rolling back and removing, or a device with full rights when it is a
 	// plugin of a registered market (its package pinned by the market's index; docs/extensions/extensions.md "Extension marketplace").
 	marketOr := func(w http.ResponseWriter, r *http.Request, ofMarket func() bool) bool {
@@ -791,6 +828,27 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 	// A plugin's program on a computer: the app's requests to it (extension_nodes.go).
 	api.HandleFunc("/api/v1/extensions/{id}/-/machines/{mid}/", h.serveNodeExtensionHTTP)
 	api.HandleFunc("/api/v1/extensions/{id}/", func(w http.ResponseWriter, r *http.Request) {
+		// Resolve the reserved owner controls before looking up a program or forwarding any bytes.
+		if r.PathValue("id") == "-" {
+			switch r.URL.Path {
+			case "/api/v1/extensions/-/drain":
+				if r.Method != http.MethodPost {
+					w.Header().Set("Allow", http.MethodPost)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				drain(w, r)
+				return
+			case "/api/v1/extensions/-/drain-status":
+				if r.Method != http.MethodGet {
+					w.Header().Set("Allow", http.MethodGet)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				drainStatus(w, r)
+				return
+			}
+		}
 		// A plugin can do anything the hub can (it may hold its token): not for an answer-only device. An extension
 		// gets here with the scope to call this one (extensions.call:<id>).
 		if answerOnly(r) {

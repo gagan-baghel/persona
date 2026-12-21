@@ -40,6 +40,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.isSpecified
 import com.mikepenz.markdown.model.MarkdownAnnotator
@@ -50,12 +51,16 @@ import org.intellij.markdown.ast.findChildOfType
 import org.intellij.markdown.ast.getTextInNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import persona.core.designsystem.InterfaceContent
+import persona.core.designsystem.JButton
+import persona.core.designsystem.JButtonKind
+import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JIconButton
 import persona.core.designsystem.JTextButton
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.RichTextTokens
 import persona.core.designsystem.Tokens
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 
 /** The reply around it is still being written (#2984): its quotes do not fold yet; they would fold and open as the
@@ -63,16 +68,43 @@ import persona.core.designsystem.icons.PhIcons
 internal val LocalReplyStreaming = staticCompositionLocalOf { false }
 
 /** A code block's title bar, as Telegram draws it (#2984): the fence's language on the left (none when it names none),
- *  Copy on the right, which takes the whole block. On the block's own well, so bar and code read as one block. */
+ *  Copy on the right, which takes the whole block, and an optional trailing action (Put in terminal on shell fences in
+ *  chats) plus an optional inline notice below the bar. On the block's own well, so bar and code read as one block. */
 @Composable
-internal fun CodeBar(language: String, onCopy: () -> Unit) {
+internal fun CodeBar(
+    language: String,
+    onCopy: () -> Unit,
+    extraAction: (@Composable () -> Unit)? = null,
+    notice: (@Composable () -> Unit)? = null,
+) {
     val palette = PersonaTheme.palette
     Column(Modifier.fillMaxWidth().background(palette.codeHeader)) {
-        Row(Modifier.fillMaxWidth().padding(start = Tokens.Space.m),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(language, Modifier.weight(1f), style = PersonaTheme.type.caption, color = palette.ink2, maxLines = 1)
-            JTextButton(stringResource(R.string.chat_content_copy), onCopy, icon = PhIcons.Copy)
+        Row(
+            Modifier.fillMaxWidth().padding(start = Tokens.Space.m, end = Tokens.Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                language,
+                Modifier.weight(1f),
+                style = PersonaTheme.type.caption,
+                color = palette.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (extraAction != null) {
+                JButton(
+                    text = stringResource(R.string.chat_content_copy),
+                    onClick = onCopy,
+                    kind = JButtonKind.Quiet,
+                    size = JButtonSize.Small,
+                    icon = PersonaIcons.copy,
+                )
+                extraAction()
+            } else {
+                JTextButton(stringResource(R.string.chat_content_copy), onCopy, icon = PersonaIcons.copy)
+            }
         }
+        notice?.invoke()
         if (palette.codeHeader.alpha > 0f && palette.codeBorder.alpha > 0f) {
             Box(Modifier.fillMaxWidth().height(RichTextTokens.codeHeaderDivider).background(palette.codeBorder))
         }

@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import en from "../i18n/locales/en/agy-profiles.json";
+import ja from "../i18n/locales/ja/agy-profiles.json";
+import zh from "../i18n/locales/zh-Hans/agy-profiles.json";
 import {
   addAgyProfile,
   crossAccount,
@@ -13,6 +16,12 @@ const api = vi.hoisted(() => vi.fn());
 vi.mock("./api", () => ({ api, enc: (v: string) => encodeURIComponent(v) }));
 
 describe("agy-profiles client", () => {
+  it("explains the manual fallback exception in all three isolation hints", () => {
+    expect(en.pool_mode_explicit_hint).toMatch(/automatic.*fallbacks.*manually still apply/);
+    expect(zh.pool_mode_explicit_hint).toMatch(/不自动纳入.*手动配置的用量后备项仍会生效/);
+    expect(ja.pool_mode_explicit_hint).toMatch(/自動的に追加しません.*手動.*フォールバック.*引き続き有効/);
+  });
+
   afterEach(() => vi.clearAllMocks());
 
   it("GET hits /machines/{mid}/agy-profiles (api.ts prepends /api/v1)", async () => {

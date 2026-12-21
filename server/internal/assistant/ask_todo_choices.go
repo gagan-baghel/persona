@@ -26,8 +26,8 @@ func (s *Service) askTodoQuestions(ctx context.Context, a askTodo) []proto.Quest
 	}
 	if st, ok := s.store().(interactionRecorder); ok {
 		rec, err := st.InteractionRecord(ctx, a.Interaction)
-		if err == nil && rec != nil && rec.Status == "expired" && rec.Interaction.MachineID == a.MachineID &&
-			rec.Interaction.SessionID == a.SessionID && len(rec.Interaction.Questions) == len(a.Questions) {
+		if err == nil && rec != nil && rec.Status == "expired" && rec.Interaction.MachineID == string(a.MachineID) &&
+			rec.Interaction.SessionID == string(a.SessionID) && len(rec.Interaction.Questions) == len(a.Questions) {
 			matches := true
 			for i, q := range rec.Interaction.Questions {
 				matches = matches && strings.TrimSpace(q.Question) == a.Questions[i]
@@ -54,24 +54,25 @@ func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]boo
 	}
 	var records []askTodo
 	for _, a := range b.List() {
-		if ids == nil || ids[a.TodoID] {
+		if ids == nil || ids[string(a.TodoID)] {
 			records = append(records, a)
 		}
 	}
 	b.Unlock()
 	for _, a := range records {
-		t, exists := s.todoNow(a.TodoID)
+		t, exists := s.todoNow(string(a.TodoID))
 		// A default reserves the answer even after its sending claim expires; DueAt alone may only mean a reminder.
 		if !exists || t.DoneAt != nil || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(time.Now()) || len(a.Questions) == 0 {
 			continue
 		}
-		if _, has := out[a.TodoID]; has {
+		if _, has := out[string(a.TodoID)]; has {
 			continue
 		}
 		questions := s.askTodoQuestions(ctx, a)
 		ask := todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide, Verdict: strings.Join(a.Questions, " / "),
-			Question: a.Questions[0], AskedAt: a.AskedAt}, Questions: questions}
-		ask.Deadline, ask.Default = expiredQuestionDeadline(a)
+			Question: a.Questions[0], AskedAt: a.AskedAt}, Questions: questions,
+			AskConversation: string(a.SessionID)} // homes it in the asking conversation's Needs-you tray (#1617)
+		ask.Deadline, ask.Default = askround.ExpiredQuestionDeadline(a)
 		// Legacy rows mark their first option as recommended. Only use that contract for a real recommendation;
 		// the questions above always retain the original order and choices without inventing one.
 		if len(questions) == 1 && !questions[0].MultiSelect {
@@ -86,25 +87,7 @@ func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]boo
 				}
 			}
 		}
-		out[a.TodoID] = ask
-	}
-}
-
-// expiredQuestionDeadline is the deadline question a's to-do shows and what happens at it (#18758), as a task decision's
-// ask says them: "taken" while each recommended option is still taken by default at the deadline (askTodoDue, reversible
-// and not handled yet); "never" once nothing will be, for a question that cannot be undone or one whose default failed
-// (askDefaultFailed leaves DueAt set and is not retried), both of which keep waiting past the deadline and so keep
-// showing it. None for a question asked without one.
-func expiredQuestionDeadline(a askTodo) (time.Time, string) {
-	switch {
-	case a.Deadline.IsZero():
-		return time.Time{}, ""
-	case !a.Reversible || !a.DueAt.IsZero():
-		return a.Deadline, defaultNever
-	case len(a.Recommends) > 0:
-		return a.Deadline, defaultTaken
-	default:
-		return a.Deadline, ""
+		out[string(a.TodoID)] = ask
 	}
 }
 
@@ -251,13 +234,13 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 	for i, c := range choices {
 		// The database dedupes on nonempty source_message, not the primary key. Include the choice so an identical
 		// retry is idempotent, including retries of records written by older versions.
-		key := sha256.Sum256([]byte(a.TodoID + "\x00" + c.Question + "\x00" + c.Choice))
+		key := sha256.Sum256([]byte(string(a.TodoID) + "\x00" + c.Question + "\x00" + c.Choice))
 		source := hex.EncodeToString(key[:16])
-		decisions = append(decisions, db.TodoDecisionRow{ID: "dec_ask_" + source, TodoID: a.TodoID,
+		decisions = append(decisions, db.TodoDecisionRow{ID: "dec_ask_" + source, TodoID: string(a.TodoID),
 			SourceMessage: "inline-answer:" + source, Question: decisionText(c.Question), Choice: c.Choice,
 			Source: db.DecisionManual, CreatedAt: now.Add(time.Duration(i) * time.Microsecond)})
 	}
-	msg := relayMsg{From: a.TodoID, FromTitle: "待办「" + title + "」", Tool: askAnswerTool, // i18n-ignore: existing relay label
+	msg := relayMsg{From: string(a.TodoID), FromTitle: "待办「" + title + "」", Tool: askAnswerTool, // i18n-ignore: existing relay label
 		Text: askround.AnswerTo(a, s.location(ctx), choices, false, false, false), At: now, QueuedAt: now}
 	var inserted []db.TodoDecisionRow
 	var doneKeys [][2]string
@@ -284,7 +267,7 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 		relay.Queue = maps.Clone(relay.Queue)
 		msg.Depth = len(relay.Queue[to]) + 1
 		relay.Queue[to] = append(slices.Clone(relay.Queue[to]), msg)
-		row, added, err := st.CommitTodoAnswer(ctx, a.TodoID, decisions,
+		row, added, err := st.CommitTodoAnswer(ctx, string(a.TodoID), decisions,
 			map[string]any{askTodosKey: records, relayKey: relay}, now)
 		if err != nil {
 			s.observeStoreWriteErr(err)
@@ -293,7 +276,7 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 			s.relays.loaded = false
 			s.todos.mu.Lock()
 			s.todos.loaded = false
-			s.todos.mu.Unlock()
+			s.todos.unlockMutated()
 			return errors.Join(errAcceptStore, err)
 		}
 		s.askTodos.SetList(records)
@@ -302,7 +285,7 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 		s.relays.rev++
 		inserted = added
 		if row != nil {
-			_, doneKeys, _ = s.setTodoRow(a.TodoID, *row, nil)
+			_, doneKeys, _ = s.setTodoRow(string(a.TodoID), *row, nil)
 		}
 		return nil
 	}()

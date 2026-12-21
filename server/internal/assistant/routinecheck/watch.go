@@ -71,6 +71,9 @@ func ValidateWatch(w *db.ParkWatchCondition) error {
 	if w == nil {
 		return errors.New("evidence.watch is required")
 	}
+	if err := parkwatch.ValidateStallTiming(w.MaxWaitS, w.StallAfterS); err != nil {
+		return err
+	}
 	risk, interval, timeout, err := parkwatch.ValidateNewMatch(w.Machine, w.Command, w.Trigger, w.Match, w.MatchAny, w.MatchRegex, w.ExitCode, w.Interval, w.Timeout)
 	w.Risk, w.Interval, w.Timeout = risk, interval, timeout
 	return err
@@ -78,6 +81,9 @@ func ValidateWatch(w *db.ParkWatchCondition) error {
 
 // ValidateStoredWatch preserves the literal match semantics of existing watches.
 func ValidateStoredWatch(w *db.ParkWatchCondition) error {
+	if err := parkwatch.ValidateStallTiming(w.MaxWaitS, w.StallAfterS); err != nil {
+		return err
+	}
 	risk, interval, timeout, err := parkwatch.Validate(w.Machine, w.Command, w.Trigger, w.Match, w.MatchAny, w.MatchRegex, w.ExitCode, w.Interval, w.Timeout)
 	w.Risk, w.Interval, w.Timeout = risk, interval, timeout
 	return err
@@ -93,6 +99,11 @@ func ObserveWatch(w db.ParkWatchCondition, prev db.ParkWatchObservation, result 
 	v := parkwatch.Observe(w.Trigger, w.ExitCode, prev.Baseline, result, runErr)
 	next := prev
 	next.CheckedAt, next.Result, next.Hit = now, result, v.Hit()
+	if next.Hit {
+		// Stamp the hit itself, not the latest poll: a later non-matching observation must not move the
+		// authorization window for the wake this hit raised.
+		next.HitAt = now
+	}
 	next.FailureTerminal = v.Terminal()
 	if v.FailureCode() != "" {
 		next.Failure = &assistantwire.TodoWaitWatchFailure{Code: v.FailureCode(), Message: v.FailureMessage()}
@@ -102,6 +113,18 @@ func ObserveWatch(w db.ParkWatchCondition, prev db.ParkWatchObservation, result 
 	next.Failure, next.Failures, next.FailureTold = nil, 0, false
 	if v.Baseline() != "" {
 		next.Baseline = v.Baseline()
+	}
+	// Track when the reading last changed. The first successful observation stamps the clock;
+	// a repeated hash keeps it, so the no-change stall guard can measure a frozen reading. This
+	// compares the output hash directly rather than Baseline, which only the changed trigger sets.
+	hash := result.OutputHash
+	switch {
+	case hash != "" && hash != prev.Result.OutputHash:
+		next.LastChangeAt = now
+	case !prev.LastChangeAt.IsZero():
+		next.LastChangeAt = prev.LastChangeAt
+	default:
+		next.LastChangeAt = now
 	}
 	return next
 }

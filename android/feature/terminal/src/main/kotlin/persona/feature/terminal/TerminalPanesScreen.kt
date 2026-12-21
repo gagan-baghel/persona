@@ -26,10 +26,13 @@ import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.navigation.ChatRoute
+import persona.core.navigation.HomeTerminalRoute
 import persona.core.navigation.Navigator
 import persona.core.navigation.TerminalRoute
 
 private data class TabTarget(val machineId: String, val space: TermSpace, val tab: TermTab)
+private data class HomeStripTabTarget(val machineId: String, val shell: HomeShell, val hostKind: String, val abilities: persona.core.domain.engines.HostAbilities)
+private data class HomeStripCloseConfirmTarget(val target: HomeStripTabTarget, val stop: TabCloseStop)
 private data class PaneTarget(val machineId: String, val space: TermSpace, val tab: TermTab, val pane: TermPane)
 private data class SpaceTarget(val machineId: String, val space: TermSpace)
 private data class GitPushTarget(val machineId: String, val pane: String?, val workspaceId: String?, val kind: String?, val branch: String)
@@ -54,6 +57,9 @@ fun TerminalPanesScreen(model: TerminalPanesViewModel, navigator: Navigator) {
     var paneMenuTarget by remember { mutableStateOf<PaneTarget?>(null) }
     var renameTabTarget by remember { mutableStateOf<TabTarget?>(null) }
     var closeTabTarget by remember { mutableStateOf<TabTarget?>(null) }
+    var homeStripMenuTarget by remember { mutableStateOf<HomeStripTabTarget?>(null) }
+    var homeStripRenameTarget by remember { mutableStateOf<HomeStripTabTarget?>(null) }
+    var homeStripCloseConfirmTarget by remember { mutableStateOf<HomeStripCloseConfirmTarget?>(null) }
     var runAgentTarget by remember { mutableStateOf<PaneTarget?>(null) }
     var gitPushTarget by remember { mutableStateOf<GitPushTarget?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -106,6 +112,7 @@ fun TerminalPanesScreen(model: TerminalPanesViewModel, navigator: Navigator) {
         }
     }
     val untitled = stringResource(R.string.terminal_panes_untitled)
+    val myTerminalsTitle = stringResource(R.string.terminal_my_terminals)
     val newPlacement = rememberSecondaryPlacement(SecondaryPlacementRegion.Terminal).choice(SecondaryAction.TerminalNew)
     JListPage(
         title = stringResource(R.string.terminal_panes_title), summary = stringResource(R.string.terminal_panes_summary),
@@ -131,12 +138,50 @@ fun TerminalPanesScreen(model: TerminalPanesViewModel, navigator: Navigator) {
             }
             if (!machine.online) continue
             val listing = entry.listing
+            val showMyTerminals = entry.canOpenHome || entry.homeSpace != null
+            if (showMyTerminals) {
+                val homeSpace = entry.homeSpace
+                val homeShellList = homeSpace?.shells.orEmpty()
+                val hasStripTabActions = canWrite && homeSpace != null && (homeSpace.abilities.rename || homeSpace.abilities.closeTab)
+                item("my-terminals-${machine.id}", contentType = "my-terminals") {
+                    MyTerminalsGroupCard(
+                        shells = homeShellList,
+                        canOpenHome = entry.canOpenHome && canWrite,
+                        opening = state.opening != null,
+                        openingThis = state.opening == homeSpaceOpeningKey(machine.id),
+                        hasTabActions = hasStripTabActions,
+                        placement = newPlacement,
+                        onOpenPage = { navigator.navigate(HomeTerminalRoute(machineId = machine.id)) },
+                        onNewShell = { model.openHomeShell(machine.id, reuse = false) },
+                        onSelectShell = { shell ->
+                            navigator.navigate(HomeTerminalRoute(machineId = machine.id, terminal = shell.id))
+                        },
+                        onTabMenu = homeSpace?.let { space ->
+                            { shell ->
+                                homeStripMenuTarget = HomeStripTabTarget(machine.id, shell, space.host.kind, space.abilities)
+                            }
+                        },
+                    )
+                }
+            }
+            val visibleSpaces = entry.spaces.mapNotNull { space ->
+                if (!space.isHome) {
+                    space
+                } else {
+                    // Plain shells of the home space live in the My terminals strip; keep any Agent/Finished rows below.
+                    val nonPlainTabs = space.tabs.mapNotNull { tab ->
+                        val panes = tab.panes.filter { it.kind != TermPaneKind.Plain }
+                        if (panes.isEmpty()) null else tab.copy(panes = panes)
+                    }
+                    if (nonPlainTabs.isEmpty()) null else space.copy(label = myTerminalsTitle, tabs = nonPlainTabs)
+                }
+            }
             when {
                 listing == null -> item("loading-${machine.id}", contentType = "note") { Note(stringResource(R.string.terminal_panes_loading)) }
                 listing.error != null && listing.response == null -> item("error-${machine.id}", contentType = "error") {
                     JNotice(listing.error, status = Status.NeedsYou, actionLabel = stringResource(R.string.terminal_retry), onAction = model::refresh)
                 }
-                entry.spaces.isEmpty() -> item("none-${machine.id}", contentType = "note") {
+                !showMyTerminals && visibleSpaces.isEmpty() -> item("none-${machine.id}", contentType = "note") {
                     val kind = if (canWrite && model.opensNewSpaces(machine.id)) homeShellHost(listing.response) else null
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Note(stringResource(if (kind == null) R.string.terminal_panes_no_panes_agent else R.string.terminal_panes_no_panes),
@@ -146,7 +191,7 @@ fun TerminalPanesScreen(model: TerminalPanesViewModel, navigator: Navigator) {
                     }
                 }
             }
-            for (space in entry.spaces) {
+            for (space in visibleSpaces) {
                 item(spaceItemKey(machine.id, space), contentType = "space") {
                     SpaceHeader(
                         space = space,
@@ -282,6 +327,75 @@ fun TerminalPanesScreen(model: TerminalPanesViewModel, navigator: Navigator) {
             onConfirm = { model.closeTab(target.machineId, target.tab.id, target.space.host.ifEmpty { null }) },
         )
     }
+    homeStripMenuTarget?.let { target ->
+        val actions = buildList {
+            if (target.abilities.rename && target.shell.tabId.isNotEmpty()) {
+                add(JAction(stringResource(R.string.terminal_panes_rename_tab), PersonaIcons.edit, enabled = !actionBusy) {
+                    homeStripRenameTarget = target
+                })
+            }
+            if (target.abilities.closeTab && target.shell.tabId.isNotEmpty()) {
+                add(
+                    JAction(
+                        stringResource(R.string.terminal_panes_close_tab),
+                        PersonaIcons.close,
+                        destructive = true,
+                        enabled = !actionBusy,
+                        separatorBefore = isNotEmpty(),
+                    ) {
+                        val response = state.machines.firstOrNull { it.machine.id == target.machineId }?.listing?.response
+                        val stop = closeTabStops(response, target.shell.tabId)
+                        if (stop != null) {
+                            homeStripCloseConfirmTarget = HomeStripCloseConfirmTarget(target, stop)
+                        } else {
+                            model.closeTab(target.machineId, target.shell.tabId, target.hostKind.ifEmpty { null })
+                        }
+                    },
+                )
+            }
+        }
+        if (actions.isNotEmpty()) {
+            val title = target.shell.label.trim().ifEmpty { stringResource(R.string.terminal_home_title) }
+            JActionSheet(actions = actions, onDismiss = { homeStripMenuTarget = null }, title = title)
+        } else {
+            homeStripMenuTarget = null
+        }
+    }
+    homeStripRenameTarget?.let { target ->
+        RenameTabSheet(
+            initialLabel = target.shell.label,
+            busy = actionBusy,
+            onDismiss = { if (!actionBusy) homeStripRenameTarget = null },
+            onSave = { newLabel ->
+                model.renameTab(target.machineId, target.shell.tabId, newLabel, target.hostKind.ifEmpty { null })
+                homeStripRenameTarget = null
+            },
+        )
+    }
+    homeStripCloseConfirmTarget?.let { confirm ->
+        val target = confirm.target
+        val title = target.shell.label.trim().ifEmpty { stringResource(R.string.terminal_home_title) }
+        val detail = when (val stop = confirm.stop) {
+            is TabCloseStop.Agent -> stringResource(R.string.terminal_home_close_running, stop.kind)
+            is TabCloseStop.Program -> if (stop.name.isNotBlank()) {
+                stringResource(R.string.terminal_home_close_running, stop.name)
+            } else {
+                stringResource(R.string.terminal_home_close_running_unknown)
+            }
+        }
+        JDialog(
+            onDismiss = { if (!actionBusy) homeStripCloseConfirmTarget = null },
+            title = stringResource(R.string.terminal_home_close_title, title),
+            text = detail,
+            destructive = true,
+            confirmEnabled = !actionBusy,
+            confirmLoading = actionBusy,
+            confirm = stringResource(R.string.terminal_panes_close_tab) to {
+                homeStripCloseConfirmTarget = null
+                model.closeTab(target.machineId, target.shell.tabId, target.hostKind.ifEmpty { null })
+            },
+        )
+    }
     runAgentTarget?.let { target ->
         RunAgentHereSheet(
             state = runHereLaunchers,
@@ -335,6 +449,87 @@ internal fun FinishedPreview(confirmed: FinishedConfirmation, untitled: String) 
         }
         if (confirmed.preview.kept.isNotEmpty()) Text(pluralStringResource(R.plurals.terminal_panes_kept, confirmed.preview.kept.size, confirmed.preview.kept.size),
             style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+    }
+}
+
+@Composable
+private fun MyTerminalsGroupCard(
+    shells: List<HomeShell>,
+    canOpenHome: Boolean,
+    opening: Boolean,
+    openingThis: Boolean,
+    hasTabActions: Boolean,
+    placement: UIPlacementVisibility,
+    onOpenPage: () -> Unit,
+    onNewShell: () -> Unit,
+    onSelectShell: (HomeShell) -> Unit,
+    onTabMenu: ((HomeShell) -> Unit)?,
+) {
+    JCard(modifier = Modifier.fillMaxWidth().padding(vertical = Tokens.Space.xs)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
+            JIcon(
+                PersonaIcons.terminal,
+                contentDescription = null,
+                size = Tokens.Space.l,
+                tint = PersonaTheme.palette.accent,
+                decorative = true,
+            )
+            Text(
+                text = stringResource(R.string.terminal_my_terminals),
+                style = PersonaTheme.type.body,
+                color = PersonaTheme.palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (canOpenHome) {
+                if (placement == UIPlacementVisibility.Pinned) {
+                    if (openingThis) {
+                        JSpinner(Modifier.size(Tokens.Space.Standard.m))
+                    } else {
+                        JIconButton(
+                            icon = PersonaIcons.add,
+                            contentDescription = stringResource(R.string.terminal_home_new),
+                            enabled = !opening,
+                            onClick = onNewShell,
+                        )
+                    }
+                }
+                JTextButton(
+                    text = stringResource(R.string.terminal_home_open),
+                    onClick = onOpenPage,
+                )
+            }
+        }
+        if (shells.isNotEmpty()) {
+            Spacer(Modifier.height(Tokens.Space.s))
+            MyTerminalsStrip(
+                shells = shells,
+                opening = openingThis,
+                hasTabActions = hasTabActions,
+                onSelect = onSelectShell,
+                onTabMenu = onTabMenu,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else if (canOpenHome) {
+            Spacer(Modifier.height(Tokens.Space.s))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+            ) {
+                Text(
+                    text = stringResource(R.string.terminal_home_strip_empty),
+                    style = PersonaTheme.type.caption,
+                    color = PersonaTheme.palette.ink3,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
 

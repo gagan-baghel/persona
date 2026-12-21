@@ -88,6 +88,15 @@ describe("chunk groups", () => {
     expect(groups.has("lib/vendor")).toBe(false);
   });
 
+  it("names a shared module group explicitly, so its chunk name does not follow import order", () => {
+    const shared: ModuleGraph = { getModuleInfo: (id) => (id === "lib/shared-agent" ? { importedIds: [] } : graph.getModuleInfo(id)) };
+    const named = groupOf({ ...plan, named: { "agent-embed": ["lib/shared-agent", "missing"] } }, shared);
+    expect(named.get("lib/shared-agent")).toBe("agent-embed");
+    expect(named.has("missing")).toBe(false);
+    // a module already assigned to a startup group keeps that group
+    expect(groupOf({ ...plan, named: { "agent-embed": ["lib/store"] } }, shared).get("lib/store")).toBe("app-first");
+  });
+
   it("keep the modules-standalone chunk as it was", () => {
     expect(groupOf(plan, graph).get("modules/standalone")).toBe("modules-standalone");
   });

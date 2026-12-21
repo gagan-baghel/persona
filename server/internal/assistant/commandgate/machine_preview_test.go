@@ -25,3 +25,14 @@ func TestAssistantLarkForOtherMachinePreservesPreviewWithoutCredentials(t *testi
 		t.Fatal("only credential-free relay gates may leave the manager")
 	}
 }
+
+// The assistant's memory switch (#31570) reaches another computer too: a conversation the manager starts there in the
+// assistant's directory must not get the memory the owner turned off.
+func TestAssistantLarkForOtherMachineKeepsTheMemorySwitch(t *testing.T) {
+	if !ForOtherMachine(proto.AssistantLark{AutoMemoryOff: true}).AutoMemoryOff {
+		t.Fatal("another computer lost assistant.auto_memory: false")
+	}
+	if ForOtherMachine(proto.AssistantLark{}).AutoMemoryOff {
+		t.Fatal("another computer turned the memory off on its own")
+	}
+}

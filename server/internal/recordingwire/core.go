@@ -5,8 +5,29 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
+
+// KBDocStore is the domain-neutral, coarse-grained KB document surface the
+// recording writers read through. Its eight methods match the extension port
+// server/extensions/recording/kbport.Store one-for-one (the two interfaces are
+// structurally identical; the composition root asserts the match). It names no
+// recording concept and takes only strong kbdoc ids and kinds; the Core owns
+// the locks, the undo journal and the durable writes. It is an in-process
+// contract, not a public RPC.
+type KBDocStore interface {
+	Commit(ctx context.Context, c kbdoc.Commit) (kbdoc.CommitReceipt, error)
+	UpdateBook(ctx context.Context, id kbdoc.DomainID, p kbdoc.BookPatch) (int64, error)
+	PutAsset(ctx context.Context, id kbdoc.DomainID, a kbdoc.AssetPut) (kbdoc.AssetRef, error)
+	GetAsset(ctx context.Context, id kbdoc.DomainID, assetID kbdoc.AssetID, offset, max int64) (kbdoc.AssetChunk, error)
+	ReadSnapshot(ctx context.Context, id kbdoc.DomainID, parts ...kbdoc.DocKind) (kbdoc.Snapshot, error)
+	// ReadPart reads one document part without aggregating books or assets.
+	ReadPart(ctx context.Context, id kbdoc.DomainID, kind kbdoc.DocKind) (kbdoc.DocPart, error)
+	// ReadBook reads one structured book without touching the other books or assets.
+	ReadBook(ctx context.Context, id kbdoc.DomainID, book kbdoc.BookName) (kbdoc.BookPatch, error)
+	List(ctx context.Context, q kbdoc.ListQuery) (kbdoc.ListPage, error)
+}
 
 // Core is the storage port: what the recording module's writers ask of the knowledge base that holds the recordings
 // (docs/plans/plan-kb-recording-port.md, sections 3.5 and 3.6). The knowledge base implements it (an adapter in
@@ -21,38 +42,57 @@ type Core interface {
 	Writer
 }
 
+// UploadStore binds an upload and its transcription to the same open store.
+// RecordingCore supplies the existing writers' storage port, including for read-only requests.
+type UploadStore interface {
+	RecordingCore() Core
+	RecordingProvider() Provider
+	HubTranscript(rawID string) (HubTranscript, error)
+}
+
+// SyncStore adds retention, deletion and day recaps for authorized recording sync requests.
+// The host owns deletion, including tombstones for uploads that arrive late.
+type SyncStore interface {
+	UploadStore
+	AudioDays() int
+	RecordingDays() int
+	DeleteRecording(rawID string, now time.Time) (bool, error)
+}
+
+// MeetingStore supplies the material for a meeting, including when the store is read-only.
+type MeetingStore interface {
+	UploadStore
+	SpeakerDetail(rawID string) (*DetailSpeakers, error)
+	FilterMeetingDocument(content string, urls ...string) (filtered string, sensitive bool)
+}
+
+// RecordingLookup reads one committed recording and its deletion marker, even without a provider.
+type RecordingLookup interface {
+	Recording(id ID) (*Recording, bool)
+	Tombstoned(id ID) bool
+}
+
 // Reader is the read group: what the writers read of the knowledge base. Every method is a reader the knowledge base
 // has with or without the module; none of them writes.
 type Reader interface {
+	RecordingLookup
+	// KBDoc is the domain-neutral coarse document store (minutes, recap, books
+	// and assets) the writers read structured documents through. It is the same
+	// surface the kbdocadapt adapter exposes to the standalone extension.
+	KBDoc() KBDocStore
 	// ReadOnly: the knowledge base was opened read-only; nothing is written.
 	ReadOnly() bool
 	// Zone is the knowledge base's zone (the user's).
 	Zone() *time.Location
-	// Recording is recording id as committed; Recordings every recording.
-	Recording(id ID) (*Recording, bool)
+	// Recordings lists every recording.
 	Recordings() []*Recording
 	// RecordingName is r's name in lists as it stands now (a day recording's from the day).
 	RecordingName(r *Recording) string
-	// RecordingSnapshot is recording id's committed files; RecordSnapshot the same with its meeting.json and the
+	// RecordSnapshot is recording id's committed files with its meeting.json and the
 	// hub's transcript (the transcript the minutes are made from is the rule TranscriptOfRecord of the two).
-	RecordingSnapshot(id ID) (Files, error)
 	RecordSnapshot(id ID) (Files, *Meeting, HubTranscript, error)
-	// ReadMinutes is recording id's minutes.json; ReadRecap its recap.json.
-	ReadMinutes(id ID) (*Minutes, error)
-	ReadRecap(id ID) (*DayRecap, error)
-	// PhotoWords is one photo's words as a line has them; PhotoBook recording id's photos as stored (photos.json;
-	// an empty book without one). ArtifactWords and ArtifactBook are the same for shared online-meeting artifacts.
-	PhotoWords(p PhotoText, clipped bool) string
-	PhotoBook(id ID) (PhotoBook, error)
-	ArtifactWords(a ArtifactText, clipped bool) string
-	ArtifactBook(id ID) (ArtifactBook, error)
-	// Tombstoned: recording id was deleted (its tombstone is there). Deleted is every recording deleted on purpose
-	// (the phone is told of them and drops its copies).
-	Tombstoned(id ID) bool
+	// Deleted lists recordings deleted on purpose so the phone can drop its copies.
 	Deleted() []ID
-	// RecordingFile is file f of recording id as committed (read through a pending undo journal, like every read);
-	// nil when it has none. A day's append reads the stored segments with it, not the whole snapshot.
-	RecordingFile(id ID, f File) ([]byte, error)
 	// RecordingDays is how many days a recording's text is kept (the owner's recording_text_days, the default without
 	// one; 0 means forever): an upload or an append of a recording that started before them is answered as expired.
 	RecordingDays() int
@@ -66,7 +106,7 @@ type Reader interface {
 	Project(slug ProjectSlug) (EarlierProject, bool)
 	// HubTranscriptLocked is recording id's hub_segments.json (an empty one when there is none); the caller holds
 	// Locks().Files. SpeakerTurnsLocked is recording id's speaker_turns.json (nil when there is none); the caller
-	// holds Locks().Files. RenderTranscript is transcript.md of r with segs its transcript of record.
+	// holds Locks().Files.
 	HubTranscriptLocked(id ID) (HubTranscript, error)
 	SpeakerTurnsLocked(id ID) (*SpeakerTurnsFile, error)
 	// Pure speaker rules delegated through Core so the recording module never imports the domain adapter directly.
@@ -76,7 +116,6 @@ type Reader interface {
 	AlignTranscriptSpeakers(in SpeakerAlignInput) (SpeakerAlignOutput, error)
 	AttributeDebateSpeakers(in SpeakerDebatesAttrInput) (SpeakerDebatesAttrOutput, error)
 	ResolveDebateDisplays(in SpeakerDisplayInput) []SpeakerDisplayLabel
-	RenderTranscript(r *Recording, segs []kbwire.RecordingSegment) string
 	// CalendarItems is the calendar entries of kind a recording is matched to.
 	CalendarItems(kind CalendarKind) []CalendarItem
 	// Path is where file f of recording id is on disk.
@@ -101,7 +140,6 @@ type Writer interface {
 	// Day audio has a fixed deadline from the first upload. Zero means never staged.
 	// Hold the recording files lock and serialize uploads by recording.
 	DayAudioDeadlineLocked(id ID) (time.Time, error)
-	CloseDayAudioLocked(id ID) error
 	// CommitRecording writes upload r with its segments segs (meta.json, segments.json, transcript.md) under the undo
 	// journal, so that a reader sees the old upload or the new one and a crash between leaves either; the caller holds
 	// Locks().Recordings. It takes Locks().Files and Locks().Meta itself.
@@ -110,15 +148,10 @@ type Writer interface {
 	// recovery, the change feed). PutSummary writes recording id's summary.md unless the user wrote it.
 	PutMeta(r *Recording) error
 	PutSummary(id ID, text string) error
-	// BumpPhotosRev moves recording id's photos revision; the caller holds Locks().Recordings.
-	// BumpArtifactsRev does the same for shared artifacts.
-	BumpPhotosRev(id ID, start time.Time) error
-	BumpArtifactsRev(id ID, start time.Time) error
 	// PutPhotoBook writes recording id's photos.json and photos.md from b (start and zone place the photos' clock
-	// times); PutPhotoText only makes photos.md what b lists, changed when it was not so. PutArtifactBook writes
-	// artifacts.json and artifacts.md from b. The caller holds Locks().Files and checked that the recording is there.
+	// times). PutArtifactBook writes artifacts.json and artifacts.md from b. The caller holds Locks().Files and
+	// checked that the recording is there.
 	PutPhotoBook(id ID, b *PhotoBook, start time.Time, zone *time.Location) error
-	PutPhotoText(id ID, b *PhotoBook, start time.Time, zone *time.Location) (changed bool, err error)
 	PutArtifactBook(id ID, b *ArtifactBook, start time.Time, zone *time.Location) error
 	// UpdateMeetingLocked changes recording id's meeting.json with fn (given it and the stored upload) and writes
 	// the result unless fn fails or changed nothing; the parts whose revision moved. The caller holds

@@ -136,10 +136,10 @@ struct AssistantProfilePreferences: View {
     /// The main conversation and the leader conversations fold their background rounds (docs/apple/ios.md
     /// "Background rounds", #6595); nil (no switch) from a hub without the setting.
     private var backgroundFolded: Binding<Bool>? {
-        guard let on = model.assistantConfig?.mainBackgroundFolded else { return nil }
-        return Binding(get: { on }, set: { v in Task { await model.setMainBackgroundFolded(v) } })
+        guard model.assistantConfig?.mainBackgroundFolded != nil else { return nil }
+        return Binding(get: { model.mainBackgroundFolded }, set: { v in Task { await model.setMainBackgroundFolded(v) } })
     }
-    /// How follow-up messages sent while Persona is still replying behave (#3278, #23266); nil (hidden) on older hubs.
+    /// Follow-ups in Assistant and Agents. Hidden when the hub omits the preference.
     private var followUpBehavior: Binding<Bool>? {
         guard let on = model.assistantConfig?.interjectBackground else { return nil }
         return Binding(get: { model.assistantConfig?.interjectBackground ?? on }, set: { value in
@@ -151,10 +151,10 @@ struct AssistantProfilePreferences: View {
             }
         })
     }
-    private static let followUpTitle = String(localized: "Follow-up Messages")
+    private static let followUpTitle = String(localized: "While Replying")
     private static let followUpQueueLabel = String(localized: "Queue (Default)")
-    private static let followUpImmediateLabel = String(localized: "Send Immediately")
-    private static let followUpFooter = String(localized: "Choose what happens when you send another message while Persona is still replying. Queue waits until the current reply finishes; Send immediately delivers it right away.")
+    private static let followUpImmediateLabel = String(localized: "Steer")
+    private static let followUpFooter = String(localized: "Applies to Assistant and coding Agents. Queue waits for the current reply to finish. Steer guides the reply right away when supported, or stops it and sends your message. Messages wait while a question or approval is pending.")
     private var routineRelayReplies: Binding<Bool>? {
         guard let current = model.assistantConfig?.foldRoutineRelayReplies else { return nil }
         return Binding(get: { model.assistantConfig?.foldRoutineRelayReplies ?? current }, set: { value in

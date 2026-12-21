@@ -312,6 +312,66 @@ object VoiceAutoFixCodeSerializer : KSerializer<VoiceAutoFixCode> {
 }
 
 /**
+ * Anonymous telemetry-only observation code classifying raw or redundant entity identifier presentation in outbound
+ * prose. A value this app does not know decodes to Unknown with the raw value, and encodes back as it came.
+ */
+@Serializable(with = VoiceLintObservationCodeSerializer::class)
+sealed interface VoiceLintObservationCode {
+    val raw: String
+
+    data object REDUNDANTURLID : VoiceLintObservationCode { override val raw: String = "REDUNDANT_URL_ID" }
+    data object RAWINTERNALHANDLE : VoiceLintObservationCode { override val raw: String = "RAW_INTERNAL_HANDLE" }
+    data object BARELABELEDENTITYID : VoiceLintObservationCode { override val raw: String = "BARE_LABELED_ENTITY_ID" }
+    data object BARENUMERICID : VoiceLintObservationCode { override val raw: String = "BARE_NUMERIC_ID" }
+    data object BAREMRREF : VoiceLintObservationCode { override val raw: String = "BARE_MR_REF" }
+    data object BUILDVERSION4PART : VoiceLintObservationCode { override val raw: String = "BUILD_VERSION_4PART" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : VoiceLintObservationCode
+
+    companion object {
+        val ALL: List<VoiceLintObservationCode> = listOf(VoiceLintObservationCode.REDUNDANTURLID, VoiceLintObservationCode.RAWINTERNALHANDLE, VoiceLintObservationCode.BARELABELEDENTITYID, VoiceLintObservationCode.BARENUMERICID, VoiceLintObservationCode.BAREMRREF, VoiceLintObservationCode.BUILDVERSION4PART)
+
+        fun of(raw: String): VoiceLintObservationCode = when (raw) {
+            "REDUNDANT_URL_ID" -> VoiceLintObservationCode.REDUNDANTURLID
+            "RAW_INTERNAL_HANDLE" -> VoiceLintObservationCode.RAWINTERNALHANDLE
+            "BARE_LABELED_ENTITY_ID" -> VoiceLintObservationCode.BARELABELEDENTITYID
+            "BARE_NUMERIC_ID" -> VoiceLintObservationCode.BARENUMERICID
+            "BARE_MR_REF" -> VoiceLintObservationCode.BAREMRREF
+            "BUILD_VERSION_4PART" -> VoiceLintObservationCode.BUILDVERSION4PART
+            else -> VoiceLintObservationCode.Unknown(raw)
+        }
+    }
+}
+
+object VoiceLintObservationCodeSerializer : KSerializer<VoiceLintObservationCode> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.VoiceLintObservationCode", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): VoiceLintObservationCode {
+        val raw = decoder.decodeString()
+        val value = VoiceLintObservationCode.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: VoiceLintObservationCode) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * Anonymous telemetry-only count for one entity presentation observation code; carries no raw matched identifier or
+ * prose.
+ */
+@Serializable
+data class VoiceLintObservation(
+    val code: VoiceLintObservationCode = VoiceLintObservationCode.Unknown(""),
+    /**
+     * Number of occurrences of this observation code in the scanned text.
+     */
+    val count: Int = 0,
+)
+
+/**
  * One blocking integrity or fact warning requiring owner review and explicit acknowledgement before sending.
  */
 @Serializable
@@ -361,4 +421,9 @@ data class VoiceLintReport(
      * Zero-semantic-risk mechanical formatting fixes already applied to the frozen draft before card presentation.
      */
     @SerialName("auto_fixes") val autoFixes: List<VoiceAutoFixCode>? = null,
+    /**
+     * Anonymous server-side telemetry observations for outbound entity presentation; omitted from approval-card wire
+     * payloads.
+     */
+    val observations: List<VoiceLintObservation>? = null,
 )

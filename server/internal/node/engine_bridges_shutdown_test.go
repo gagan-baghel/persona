@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -18,27 +20,20 @@ import (
 
 func stubEngineBridgesForShutdownTest(t *testing.T, home string) (started <-chan struct{}, ctxDone <-chan struct{}, release func()) {
 	t.Helper()
-	oldPaseoCmd := paseoBridgeCommand
-	oldOrcaClient := orcaClient
 	startedCh := make(chan struct{}, 1)
 	ctxDoneCh := make(chan struct{})
 	releaseCh := make(chan struct{})
 	var ctxDoneOnce, releaseOnce sync.Once
 	releaseFn := func() { releaseOnce.Do(func() { close(releaseCh) }) }
-	t.Cleanup(func() {
-		releaseFn()
-		paseoBridgeCommand = oldPaseoCmd
-		orcaClient = oldOrcaClient
-	})
 	t.Setenv("CINDY_HOME", filepath.Join(home, "empty-cindy"))
 	t.Setenv("CINDY_BIN", "")
 	t.Setenv("CINDY_HOST_DATA_DIR", "")
 	t.Setenv("XDT_USER_DATA_DIR", "")
 	t.Setenv("T3CODE_HOME", filepath.Join(home, "empty-t3"))
-	orcaClient = func() *orcart.Client {
+	swap(t, &orcaClient, func() *orcart.Client {
 		return &orcart.Client{MetaPath: filepath.Join(home, "missing-orca-meta.json")}
-	}
-	paseoBridgeCommand = func(ctx context.Context, _ *RuntimeHost) (*exec.Cmd, error) {
+	})
+	swap(t, &paseoBridgeCommand, func(ctx context.Context, _ *RuntimeHost) (*exec.Cmd, error) {
 		select {
 		case startedCh <- struct{}{}:
 		default:
@@ -47,42 +42,47 @@ func stubEngineBridgesForShutdownTest(t *testing.T, home string) (started <-chan
 		ctxDoneOnce.Do(func() { close(ctxDoneCh) })
 		<-releaseCh
 		return nil, errors.New("test stop")
-	}
+	})
+	t.Cleanup(releaseFn)
 	return startedCh, ctxDoneCh, releaseFn
 }
 
 func assertEngineBridgesStopped(t *testing.T, where string, rh *RuntimeHost) {
 	t.Helper()
-	check := func(name string, mu *sync.Mutex, cancel *context.CancelFunc, done *chan struct{}) {
-		mu.Lock()
-		active := *cancel != nil
-		ch := *done
-		mu.Unlock()
+	for _, b := range []struct {
+		name   string
+		mu     *sync.Mutex
+		cancel *context.CancelFunc
+		done   *chan struct{}
+	}{
+		{"paseo", &rh.paseo().mu, &rh.paseo().cancel, &rh.paseo().done},
+		{"orca", &rh.orca().mu, &rh.orca().cancel, &rh.orca().done},
+		{"cindy", &rh.cindy().mu, &rh.cindy().cancel, &rh.cindy().done},
+		{"t3code", &rh.t3code().mu, &rh.t3code().cancel, &rh.t3code().done},
+	} {
+		b.mu.Lock()
+		active := *b.cancel != nil
+		ch := *b.done
+		b.mu.Unlock()
 		if active {
-			t.Fatalf("%s: %s bridge still marked active", where, name)
+			t.Fatalf("%s: %s bridge still marked active", where, b.name)
 		}
 		if ch != nil {
 			select {
 			case <-ch:
 			default:
-				t.Fatalf("%s: %s bridge done channel still open", where, name)
+				t.Fatalf("%s: %s bridge done channel still open", where, b.name)
 			}
 		}
 	}
-	check("paseo", &rh.paseo.mu, &rh.paseo.cancel, &rh.paseo.done)
-	check("orca", &rh.orca.mu, &rh.orca.cancel, &rh.orca.done)
-	check("cindy", &rh.cindy.mu, &rh.cindy.cancel, &rh.cindy.done)
-	check("t3code", &rh.t3code.mu, &rh.t3code.cancel, &rh.t3code.done)
 }
 
-func stopAllEngineBridgesForCleanup(rh *RuntimeHost) {
-	if rh == nil {
-		return
+func setEngineBridgesForTest(rh *RuntimeHost, on bool) {
+	for _, d := range bridgeDrivers {
+		if d.engine != "" {
+			d.enable(rh, on)
+		}
 	}
-	rh.setPaseoBridge(false)
-	rh.setOrcaBridge(false)
-	rh.setCindyBridge(false)
-	rh.setT3CodeBridge(false)
 }
 
 func TestAttachStopsEngineBridgesOnShutdown(t *testing.T) {
@@ -103,7 +103,7 @@ func TestAttachStopsEngineBridgesOnShutdown(t *testing.T) {
 		release()
 		cancel()
 		<-attachDone
-		stopAllEngineBridgesForCleanup(rh)
+		setEngineBridgesForTest(rh, false)
 		rh.waitDone()
 	})
 
@@ -135,10 +135,7 @@ func TestAttachStopsEngineBridgesOnShutdown(t *testing.T) {
 		t.Fatal("Attach did not become ready")
 	}
 
-	rh.setPaseoBridge(true)
-	rh.setOrcaBridge(true)
-	rh.setCindyBridge(true)
-	rh.setT3CodeBridge(true)
+	setEngineBridgesForTest(rh, true)
 
 	select {
 	case <-paseoStarted:
@@ -202,7 +199,7 @@ func TestNodeServeStopsEngineBridgesOnEOF(t *testing.T) {
 		cancel()
 		<-serveDone
 		if n.runtimeHost != nil {
-			stopAllEngineBridgesForCleanup(n.runtimeHost)
+			setEngineBridgesForTest(n.runtimeHost, false)
 			n.runtimeHost.waitDone()
 		}
 	})
@@ -225,10 +222,7 @@ func TestNodeServeStopsEngineBridgesOnEOF(t *testing.T) {
 	if rh == nil {
 		t.Fatal("expected standalone RuntimeHost")
 	}
-	rh.setPaseoBridge(true)
-	rh.setOrcaBridge(true)
-	rh.setCindyBridge(true)
-	rh.setT3CodeBridge(true)
+	setEngineBridgesForTest(rh, true)
 
 	select {
 	case <-paseoStarted:

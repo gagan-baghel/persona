@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_put_in_terminal">在对话的命令上提供「填入终端」</string>
+    <string name="settings_put_in_terminal_hint">为回复中的命令添加「填入终端」按钮，填入电脑终端后按回车执行。仅对当前设备生效。</string>
+</resources>

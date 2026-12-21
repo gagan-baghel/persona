@@ -359,3 +359,51 @@ func TestPackTurnOnAllReportsRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchExtensionIdentityConflictReturnsClearCode(t *testing.T) {
+	h, phone, _ := marketHub(t)
+	const id = "sample-conflict"
+	reg := h.extensions.reg
+	reg.AllowBuiltinHandoff(id)
+	if err := reg.AddStandardBuiltin(&extension.Manifest{ID: id, Version: "2.0.0"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	row := extension.Record{ID: id, Source: extension.SourceInstalled, Version: "1.0.0", Enabled: true,
+		Manifest: []byte(`{"manifest_version":1,"id":"sample-conflict","name":"Sample","version":"1.0.0",
+			"contributes":{"providers":[{"id":"sample","name":"Sample","base_url":"https://sample.example.com"}]}}`)}
+	if err := h.store.(*marketTestStore).PutExtension(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.AddStandardBuiltin(&extension.Manifest{ID: "sample-bootstrap", Version: "1.0.0"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	reg.Bootstraps = map[string]extension.BuiltinBootstrap{
+		"sample-bootstrap": func(context.Context, extension.Store, extension.Record, func() error) error {
+			return errors.New("synthetic bootstrap failure")
+		},
+	}
+	if err := reg.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, failed := range []string{id, "sample-bootstrap"} {
+		p := reg.SnapshotExact(failed)
+		for _, view := range []ExtensionView{h.extensions.summaryView(t.Context(), p), h.extensions.view(t.Context(), p)} {
+			if view.Enabled || view.Status != extensionIncompatible || view.Error == "" {
+				t.Errorf("%s: got %s with error %q", failed, view.Status, view.Error)
+			}
+		}
+	}
+	mux := h.routes()
+	for _, suffix := range []string{"enabled", "contributions/providers/sample"} {
+		status, out := call(t, mux, "PUT", "/api/v1/extensions/"+id+"/-/"+suffix, phone, `{"enabled":true}`)
+		msg := fmt.Sprint(out["error"])
+		if status != 409 || out["code"] != "identity_conflict" || strings.Contains(msg, "manager.json") ||
+			!strings.Contains(msg, "personad extension uninstall "+id+" --purge") {
+			t.Fatalf("unexpected %s response: %d %v", suffix, status, out)
+		}
+	}
+	status, out := call(t, mux, "PUT", "/api/v1/extensions/sample-bootstrap/-/enabled", phone, `{"enabled":true}`)
+	if status != 409 || out["code"] != "bootstrap_failed" || strings.Contains(fmt.Sprint(out["error"]), "manager.json") {
+		t.Fatalf("unexpected bootstrap response: %d %v", status, out)
+	}
+}

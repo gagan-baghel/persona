@@ -19,6 +19,8 @@ func TestDetectImageMIME(t *testing.T) {
 		{"gif87", []byte("GIF87a\x01\x00"), "image/gif", ".gif", true},
 		{"gif89", []byte("GIF89a\x01\x00"), "image/gif", ".gif", true},
 		{"webp", []byte("RIFF\x24\x00\x00\x00WEBPVP8 "), "image/webp", ".webp", true},
+		{"bmp", []byte("BM\x36\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00"), "image/bmp", ".bmp", true},
+		{"bmp too short", []byte("B"), "", "", false},
 		{"svg rejected", []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), "", "", false},
 		{"html rejected", []byte(`<html><body>hi</body></html>`), "", "", false},
 		{"pdf rejected", []byte(`%PDF-1.7`), "", "", false},

@@ -11,7 +11,9 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 const calls = vi.hoisted(() => [] as { path: string; body: Record<string, unknown> }[]);
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn(async (path: string, init: { json: Record<string, unknown> }) => {
     calls.push({ path, body: init.json });
     return {};
@@ -167,6 +169,7 @@ describe("a card answering from the keyboard", () => {
 
   it("Enter allows a permission: the main action, never a deny", async () => {
     act(() => root.render(<InteractionCard ix={permission} />));
+    expect(Array.from(cardRoot().classList)).toEqual(expect.arrayContaining(["dark:border", "dark:border-line"]));
     act(() => cardRoot().focus());
     await press("Enter");
     await flush();

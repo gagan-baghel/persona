@@ -29,6 +29,9 @@ import type { Session } from "../../lib/types";
 import { t } from "../../i18n";
 import { Icon } from "../../ui/icons";
 
+/** What an icon draws inside its <svg>, as the library renders it. */
+const drawn = (name: string) => renderToStaticMarkup(<Icon name={name} />).replace(/^<svg[^>]*>|<\/svg>$/g, "");
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // a Persona conversation
@@ -263,7 +266,7 @@ describe("Full access on a running agent (#1379)", () => {
     expect(row.className).not.toContain("text-red");
     expect(chip().className).not.toContain("text-red");
     expect(row.querySelector("svg")!.innerHTML).toBe(chip().querySelector("svg")!.innerHTML);
-    expect(row.querySelector("svg")!.innerHTML).toContain("M10.29 3.86"); // the warning triangle, not the shield
+    expect(row.querySelector("svg")!.innerHTML).toBe(drawn("warning")); // the warning triangle, not the shield
   });
 });
 
@@ -304,13 +307,12 @@ describe("chip and checked row share one mapping (#27077)", () => {
     for (const mode of ["dontAsk", "someFutureMode"]) {
       showAll(sessionFor(mode));
       const icon = chip().querySelector("svg")!;
-      expect(icon.innerHTML).toContain('<circle cx="12" cy="12" r="9"'); // the info glyph
-      expect(icon.innerHTML).toContain("M12 16v-4"); // its stem
-      expect(icon.innerHTML).not.toContain("M20 13c0 5"); // not the shield
+      expect(icon.innerHTML).toBe(drawn("info")); // the info glyph
+      expect(icon.innerHTML).not.toBe(drawn("shield")); // not the shield
       expect(chip().getAttribute("data-mode")).toBe(mode);
       // the menu lists the known switchable modes; none of their glyphs is the shield for a non-listed session
       const menuHtml = panel().innerHTML;
-      expect(menuHtml).not.toContain("M20 13c0 5");
+      expect(menuHtml).not.toContain(drawn("shield"));
     }
   });
 
@@ -322,12 +324,12 @@ describe("chip and checked row share one mapping (#27077)", () => {
     const defaultRow = rows().find((r) => r.getAttribute("aria-checked") === "true")!;
     expect(glyph(defaultRow)).toBe(glyph(chip()));
     // the shield path is the launcher-default symbol
-    expect(glyph(chip())).toContain("M20 13c0 5");
+    expect(glyph(chip())).toContain(drawn("shield"));
     showAll(grok("bypassPermissions"));
     const bypassRow = rows().find((r) => r.getAttribute("aria-checked") === "true")!;
     expect(glyph(bypassRow)).toBe(glyph(chip()));
-    expect(glyph(chip())).toContain("M10.29 3.86");
-    expect(glyph(chip())).not.toContain("M20 13c0 5");
+    expect(glyph(chip())).toContain(drawn("warning"));
+    expect(glyph(chip())).not.toContain(drawn("shield"));
   });
 });
 

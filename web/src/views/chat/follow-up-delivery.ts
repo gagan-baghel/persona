@@ -2,15 +2,32 @@ import { canonicalLauncher, sessionActualLauncher } from "../../lib/assistant-mo
 import { explicitLauncherModel } from "../../lib/compatibility";
 import { activityOf } from "../../lib/format";
 import type { Session } from "../../lib/types";
-import { versionTooOld } from "../../lib/ultracode";
 
 export type FollowUpDeliveryMode = "send" | "immediate" | "queue";
+export type FollowUpOverride = "immediate" | "queue";
 
 interface TurnOptions {
   launcher?: string;
   model?: string;
   effort?: string;
   permissionMode?: string;
+}
+
+export interface FollowUpDeliveryOptions {
+  assistant: boolean;
+  interject: boolean;
+  backgroundEnded: boolean;
+  heldBackground: boolean;
+  cardWaits: boolean;
+  next?: TurnOptions;
+  claudeVersion?: string;
+}
+
+export interface FollowUpSendPlan {
+  /** Whether the outgoing message should optimistically render in the queue strip. */
+  queueing: boolean;
+  /** Explicit `steer` wire field for POST /sessions/{mid}/{sid}/messages (`undefined` omits it). */
+  steer?: boolean;
 }
 
 function hasNativeQueue(row: Session): boolean {
@@ -45,19 +62,41 @@ function onlyExpiredReceipts(row: Session): boolean {
     Boolean(row.undelivered?.length && row.undelivered.every((m) => m.state === "failed" && m.reason === "receipt_expired"));
 }
 
+/**
+ * Strict safety guard: returns true while a busy session is waiting on user attention,
+ * compaction, launcher/permission switch, or held background tasks, where follow-ups MUST
+ * stay queued and NEVER send `steer: true`.
+ */
+export function isFollowUpSafetyGuarded(row: Session | undefined, {
+  heldBackground, cardWaits,
+}: Pick<FollowUpDeliveryOptions, "heldBackground" | "cardWaits">): boolean {
+  if (!row) return false;
+  const state = activityOf(row);
+  if (row.compaction?.state === "running" || (cardWaits && state !== "offline")) return true;
+  if (state === "needs_you") return !(!heldBackground && onlyExpiredReceipts(row));
+  if (state === "working" && heldBackground) return true;
+  return Boolean(row.pending_interactions || row.pending_switch || row.bypass_pending);
+}
+
+/**
+ * Whether a busy follow-up in this session may steer/interrupt the active turn (either from
+ * the unified Steer preference or a single-message Cmd/Ctrl+Enter override).
+ */
+export function canSteerFollowUp(row: Session | undefined, {
+  assistant, backgroundEnded, heldBackground, cardWaits, next,
+}: Omit<FollowUpDeliveryOptions, "interject" | "claudeVersion">): boolean {
+  if (!row) return false;
+  if (isFollowUpSafetyGuarded(row, { heldBackground, cardWaits })) return false;
+  if (activityOf(row) !== "working" || backgroundEnded) return false;
+  if (hasNativeQueue(row)) return false;
+  if (assistant && (row.guest || row.origin === "inbox" || changesTurnOptions(row, next))) return false;
+  return true;
+}
+
 /** Pre-send UI prediction from the visible row and settings. The receipt owns races and runtime-only fallbacks. */
-export function followUpDeliveryMode(row: Session | undefined, {
-  assistant, interject, backgroundEnded, heldBackground, cardWaits, next, claudeVersion,
-}: {
-  assistant: boolean;
-  interject: boolean;
-  backgroundEnded: boolean;
-  heldBackground: boolean;
-  cardWaits: boolean;
-  next?: TurnOptions;
-  claudeVersion?: string;
-}): FollowUpDeliveryMode {
+export function followUpDeliveryMode(row: Session | undefined, opts: FollowUpDeliveryOptions): FollowUpDeliveryMode {
   if (!row) return "send";
+  const { assistant, interject, backgroundEnded, heldBackground, cardWaits } = opts;
   const state = activityOf(row);
   if (row.compaction?.state === "running" || (cardWaits && state !== "offline")) return "queue";
   if (state === "needs_you") return !heldBackground && onlyExpiredReceipts(row) ? "send" : "queue";
@@ -66,13 +105,39 @@ export function followUpDeliveryMode(row: Session | undefined, {
   if (backgroundEnded) return "send";
   if (row.pending_interactions || row.pending_switch || row.bypass_pending) return "queue";
 
+  if (interject && canSteerFollowUp(row, opts)) return "immediate";
+
   if (!assistant) {
     if (agentQueuesFollowUp(row)) return "queue";
     return row.agent === "codex" ? "immediate" : "send";
   }
-  if (!interject || hasNativeQueue(row) || changesTurnOptions(row, next)) return "queue";
-  // Antigravity can steer an ordinary turn. Native Claude Code can move its current work to the background.
-  const agy = row.agent === "agy" && row.status === "working" && !row.guest && row.origin !== "inbox";
-  const claude = row.agent === "claude" && row.source_kind !== "runtime" && !row.runtime && !versionTooOld(claudeVersion, [2, 1, 139]);
-  return agy || claude ? "immediate" : "queue";
+  return "queue";
+}
+
+/**
+ * Resolves optimistic queueing state and the single `steer` wire field for POST .../messages.
+ * Never sets `steer: true` when safety guards or turn constraints disallow steering.
+ */
+export function followUpSendPlan(row: Session | undefined, opts: FollowUpDeliveryOptions & {
+  override?: FollowUpOverride;
+  sendNow?: boolean;
+  controlOrEdit?: boolean;
+}): FollowUpSendPlan {
+  if (opts.controlOrEdit) return { queueing: false };
+  const mode = followUpDeliveryMode(row, opts);
+  const steerable = canSteerFollowUp(row, opts);
+
+  if (!steerable) {
+    return { queueing: mode === "queue" && !opts.sendNow };
+  }
+  if (opts.override === "immediate") {
+    return { queueing: false, steer: true };
+  }
+  if (opts.override === "queue") {
+    return { queueing: true, steer: false };
+  }
+  if (opts.interject && mode === "immediate") {
+    return { queueing: false, steer: true };
+  }
+  return { queueing: mode === "queue" && !opts.sendNow };
 }

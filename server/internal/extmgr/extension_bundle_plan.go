@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -255,6 +256,14 @@ func (h *Manager) guardExtensionPlan(ctx context.Context, previews []*extension.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	for _, pv := range previews {
+		if claimsMail(pv.Manifest) && (pv.Market == "" || !mailHandoff(pv.Manifest)) {
+			return nil, extension.ErrIdentity
+		}
+		if claimsGitHub(pv.Manifest) && (pv.Market == "" || !githubHandoff(pv.Manifest)) {
+			return nil, extension.ErrIdentity
+		}
+	}
 	if !slices.ContainsFunc(previews, func(pv *extension.Preview) bool { return pv.Market != "" }) {
 		return nil, nil
 	}
@@ -290,6 +299,9 @@ func (h *Manager) guardExtensionPlan(ctx context.Context, previews []*extension.
 			if entry.Parsed.ID != pv.Manifest.ID || entry.Replaces != pv.RenameFrom || old == nil || old.Record.Source != extension.SourceInstalled || old.Record.Origin != "market:"+pv.Market+"/"+pv.RenameFrom || (target != nil && target.Record.StorageKey() != old.Record.StorageKey()) {
 				return fail(i18n.Err("extension-identity.invalid"))
 			}
+		}
+		if (pv.Manifest.ID == githubwire.ID || pv.Manifest.ID == mailID) && pv.VerifiedProvenance(rec) != extension.OfficialSigned() {
+			return fail(extension.ErrIdentity)
 		}
 		if !pv.VerifiedProvenance(rec).Valid() {
 			return fail(i18n.Err("hub-extension_model.market_trust_changed"))

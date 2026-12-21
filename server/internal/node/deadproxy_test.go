@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -27,23 +28,13 @@ func proxyPorts(t *testing.T) (alive, dead string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	gone, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead = gone.Addr().String()
-	_ = gone.Close()
 	forgetProxyChecks(t)
-	return "http://" + ln.Addr().String(), "http://" + dead
+	return "http://" + ln.Addr().String(), "http://127.0.0.1:1"
 }
 
 func forgetProxyChecks(t *testing.T) {
 	t.Helper()
-	reset := func() {
-		proxySeen.Lock()
-		proxySeen.m = nil
-		proxySeen.Unlock()
-	}
+	reset := netdiag.ResetProxyChecks
 	reset()
 	t.Cleanup(reset)
 }
@@ -354,22 +345,22 @@ func TestLaunchDropsDeadInheritedProxies(t *testing.T) {
 	var said []string
 	warn := func(s string) { said = append(said, s) }
 	env := []string{"HTTP_PROXY=" + dead, "https_proxy=" + alive, "ALL_PROXY=" + dead, "PATH=/bin"}
-	got := withoutDeadProxies(env, []string{"ALL_PROXY=" + dead}, alive, warn)
+	got := netdiag.WithoutDeadProxies(env, []string{"ALL_PROXY=" + dead}, alive, warn)
 	if !slices.Equal(got, []string{"https_proxy=" + alive, "ALL_PROXY=" + dead, "PATH=/bin"}) {
 		t.Fatalf("env: %q", got)
 	}
 	if len(said) != 1 || !strings.Contains(said[0], "HTTP_PROXY") || !strings.Contains(said[0], "does not answer") {
 		t.Errorf("warned: %q", said)
 	}
-	if got := withoutDeadProxies(env, nil, dead, warn); !slices.Equal(got, env) {
+	if got := netdiag.WithoutDeadProxies(env, nil, dead, warn); !slices.Equal(got, env) {
 		t.Errorf("the gateway does not answer either, yet: %q", got)
 	}
 	// Bare host:port and a user in the URL: read, and the user never shown.
-	if got := withoutDeadProxies([]string{"HTTPS_PROXY=" + strings.TrimPrefix(dead, "http://")}, nil, alive, warn); len(got) != 0 {
+	if got := netdiag.WithoutDeadProxies([]string{"HTTPS_PROXY=" + strings.TrimPrefix(dead, "http://")}, nil, alive, warn); len(got) != 0 {
 		t.Errorf("a bare dead host:port stayed: %q", got)
 	}
 	said = nil
-	withoutDeadProxies([]string{"HTTPS_PROXY=http://me:secret@" + strings.TrimPrefix(dead, "http://")}, nil, alive, warn)
+	netdiag.WithoutDeadProxies([]string{"HTTPS_PROXY=http://me:secret@" + strings.TrimPrefix(dead, "http://")}, nil, alive, warn)
 	if len(said) != 1 || strings.Contains(said[0], "secret") || strings.Contains(said[0], "me:") {
 		t.Errorf("the warning shows the proxy's user: %q", said)
 	}
@@ -387,7 +378,7 @@ func TestProxyAddr(t *testing.T) {
 		"ftp://proxy.example":       "",
 		"":                          "",
 	} {
-		if got := proxyAddr(raw); got != want {
+		if got := netdiag.ProxyAddr(raw); got != want {
 			t.Errorf("%q: %q, want %q", raw, got, want)
 		}
 	}

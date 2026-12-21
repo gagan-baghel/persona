@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { initI18n } from "../../i18n";
 import type { KBDetail } from "../../lib/kb";
 import { KB_TOPIC_TREE_KEY } from "../../lib/labs-kb-topic-tree-store";
+import { getContexts } from "../../lib/links";
 import { TopicPoints } from "./TopicPoints";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -23,6 +24,7 @@ const detail: KBDetail = {
 
 beforeEach(async () => {
   await initI18n("en");
+  localStorage.clear();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -59,5 +61,31 @@ describe("a topic's page with the topic tree", () => {
     expect(deep.textContent).toContain("4 levels deep");
     expect(deep.textContent).toContain("Tomatoes start on the sill");
     expect(host.querySelector('[data-subtopic-depth="3"]')!.firstElementChild!.textContent).not.toContain("levels deep");
+  });
+
+  it("on: a subtopic's section has an Ask button that hands its points to Persona's chat as context; off, none", () => {
+    render(false);
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Ask about this")).toBe(false);
+    render(true);
+    const ask = [...host.querySelectorAll("button")].find((b) => b.textContent === "Ask about this")!;
+    act(() => ask.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    const cards = getContexts("persona-new");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.title).toBe("Topic: Sowing");
+    expect(cards[0]!.text).toContain("Peas go in first");
+    expect(cards[0]!.text).toContain("Tomatoes start on the sill");
+  });
+
+  it("on: a subtopic says how many points and sources it stands on; off, nothing", () => {
+    const withSources: KBDetail = {
+      ...detail,
+      links: [{ kind: "chats", id: "c1", name: "Seed swap chat", relevance: 0 }, { kind: "chats", id: "c2", name: "Planting plan", relevance: 0 }],
+      points: detail.points!.map((p, i) => ({ ...p, sources: [{ kind: "chats", id: i % 2 ? "c2" : "c1" }] })),
+    };
+    for (const on of [true, false]) {
+      localStorage.setItem(KB_TOPIC_TREE_KEY, on ? "1" : "0");
+      act(() => root.render(<TopicPoints detail={withSources} onOpen={() => {}} />));
+      expect(host.querySelector("[data-support]")?.textContent ?? "").toBe(on ? "4 points from 2 sources" : "");
+    }
   });
 });

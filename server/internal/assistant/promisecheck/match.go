@@ -10,28 +10,30 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Matching may follow Markdown/list/narration text, but still names a concrete follow-up action.
-var promisePattern = lazyre.New(`(?i)(?:我会(?:继续)?(?:跟进|盯|安排|处理|(?:再)?(?:回来)?(?:看(?:一下|看)?|查看|检查|确认))|我来(?:跟进|盯|安排|处理|看一下|查看|复查|检查|确认)|下一步我(?:去|会)|之后我会|i(?: will|'ll|’ll) (?:follow up|keep (?:watching|tracking)|monitor|take care of|schedule|create a (?:task|to-do)|implement|check|review)\b)[^。！？.!?\n]*`) // i18n-ignore: matching source prose
+var promisePattern = lazyre.New(`(?i)(?:我会(?:继续)?(?:跟进|盯|安排|处理|(?:再)?(?:回来)?(?:看(?:一下|看)?|查看|检查|确认))|我来(?:跟进|盯|安排|处理|看一下|查看|复查|检查|确认)|下一步我(?:去|会)|之后我会|i(?: will|'ll|’ll) (?:follow up|keep (?:watching|tracking)|monitor|take care of|schedule|create a (?:task|to-do)|implement|check|review)\b)[^。！？!?\n]*`) // i18n-ignore: matching source prose
 
-var casualPromisePattern = lazyre.New(`(?:等会儿|稍后|回头|晚点|一会儿|待会|过会儿)[，, ]*我(?:会|再)(?:再)?(?:回来)?(?:再)?(?:看(?:一下|看)?|复查|查(?:一下|一次)?|检查|确认|跟进)[^。！？.!?\n]*`) // i18n-ignore: matching source prose
+var casualPromisePattern = lazyre.New(`(?:等会儿|稍后|回头|晚点|一会儿|待会|过会儿)[，, ]*我(?:会|再)(?:再)?(?:回来)?(?:再)?(?:看(?:一下|看)?|复查|查(?:一下|一次)?|检查|确认|跟进)[^。！？!?\n]*`) // i18n-ignore: matching source prose
 
 // “我15点再看一下” and “15点我再看一下”; a day may precede the clock.
-var clockReviewPromisePattern = lazyre.New(`(?:我(?:会|再)?(?:今天|明天|今晚|后天)?(?:在)?[0-9零一二三四五六七八九十两]{1,3}点(?:半)?(?:左右)?[，, ]*再?|[0-9零一二三四五六七八九十两]{1,3}点(?:半)?(?:左右)?[，, ]*我(?:会|再))(?:看(?:一下|看)?|复查|查一次|检查|确认)[^。！？.!?\n]*`) // i18n-ignore: matching source prose
+var clockReviewPromisePattern = lazyre.New(`(?:我(?:会|再)?(?:今天|明天|今晚|后天)?(?:在)?[0-9零一二三四五六七八九十两]{1,3}点(?:半)?(?:左右)?[，, ]*再?|[0-9零一二三四五六七八九十两]{1,3}点(?:半)?(?:左右)?[，, ]*我(?:会|再))(?:看(?:一下|看)?|复查|查一次|检查|确认)[^。！？!?\n]*`) // i18n-ignore: matching source prose
 
 var reportedSpeechPattern = lazyre.New(`^[\s*#\-•]*(?:[0-9]+[.、][\s]*)?(?:用户|对方|别人|他人|他|她|他们|她们|原话|引用|示例|例子)[^。！？!?\n]{0,24}?(?:[：:]|说|表示|提到|问)`) // i18n-ignore: attribution markers in source prose
 
 // Time-prefixed owner updates and concrete later arrangements also commit to future work.
-var deferredPromisePattern = lazyre.New(`(?:白天|明早|之后)[，, ]*(?:(?:我把|我来)[^。！？.!?\n]{0,120}(?:发给你|告诉你)[^。！？.!?\n]*|(?:我)?再安排[^。！？.!?\n]{1,120})`) // i18n-ignore: matching source prose
+var deferredPromisePattern = lazyre.New(`(?:白天|明早|之后)[，, ]*(?:(?:我把|我来)[^。！？!?\n]{0,120}(?:发给你|告诉你)[^。！？!?\n]*|(?:我)?再安排[^。！？!?\n]{1,120})`) // i18n-ignore: matching source prose
 
 // A specific day/deadline plus a review verb. Today still needs a clock time.
-var timedReviewPromisePattern = lazyre.New(`(?:最晚)?(?:明天(?:早上|上午|中午|下午|晚上)?(?:[0-9零一二三四五六七八九十两]{1,3}点(?:半)?)?|今天(?:早上|上午|中午|下午|晚上)?[0-9零一二三四五六七八九十两]{1,3}点(?:半)?)[，, ]*我(?:会|再)(?:复查|查一次|看一下)[^。！？.!?\n]*`) // i18n-ignore: matching source prose
+var timedReviewPromisePattern = lazyre.New(`(?:最晚)?(?:明天(?:早上|上午|中午|下午|晚上)?(?:[0-9零一二三四五六七八九十两]{1,3}点(?:半)?)?|今天(?:早上|上午|中午|下午|晚上)?[0-9零一二三四五六七八九十两]{1,3}点(?:半)?)[，, ]*我(?:会|再)(?:复查|查一次|看一下)[^。！？!?\n]*`) // i18n-ignore: matching source prose
 
 var conditionalPromisePattern = lazyre.New(`(?i)如果|假如|要是|倘若|万一|只要|除非|前提|若|\b(?:if|unless|provided)\b`) // i18n-ignore: conditional source prose
+
+// Periods inside file names, versions and decimal numbers are data.
+var sentenceEnd = lazyre.New(`[。！!]|\.(?:\s|$)`) // i18n-ignore: sentence punctuation
 
 func untrackedPromises(reply string) []string {
 	var found []string
@@ -49,13 +51,16 @@ func untrackedPromises(reply string) []string {
 		if reportedSpeechPattern.MatchString(line) {
 			continue
 		}
-		for _, sentence := range strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune("。！!", r) }) { // i18n-ignore: sentence punctuation in source prose
+		for _, sentence := range sentenceEnd.Split(line, -1) {
 			sentence = strings.TrimSpace(sentence)
 			lower := strings.ToLower(sentence)
 			if conditionalPromisePattern.MatchString(lower) || strings.ContainsAny(sentence, "?？") || promiseNegated(lower) { // i18n-ignore: conditional/question punctuation in source prose
 				continue
 			}
 			match := promisePattern.FindString(sentence)
+			if (cadence(sentence) != "" || strings.Contains(sentence, "します")) && ownedFollowUp(sentence) { // i18n-ignore: Japanese affirmative
+				match = sentence
+			}
 			if match == "" {
 				match = casualPromisePattern.FindString(sentence)
 			}
@@ -127,50 +132,73 @@ func promiseUnquoted(line string) string {
 }
 
 func promiseActionInTurn(items []proto.Item) bool {
-	calls := map[string]bool{}
+	return actionCount(items, false) > 0
+}
+
+// Count each successful call once, even when a transcript repeats its result.
+// A plan can cover several items. Starting a worker alone only suppresses
+// the legacy advisory.
+func actionCount(items []proto.Item, list bool) int {
+	total := 0
+	for _, call := range successfulCalls(items) {
+		name, input := toolCall(call)
+		total += carrierUnits(name, input, list)
+	}
+	return total
+}
+
+func successfulCalls(items []proto.Item) []proto.Item {
+	calls := map[string]proto.Item{}
+	seen := map[string]bool{}
+	var out []proto.Item
 	for _, it := range items {
-		name, input := it.ToolName, it.ToolInput
-		// Folded calls keep the outer tool_use id and result, while the durable action
-		// is in the envelope. Inspect the inner name/arguments exactly as dispatch did.
-		if inner, args, ok := compat.FoldInnerCall(name, input); ok {
-			name, input = inner, args
+		if it.ToolUseID == "" || seen[it.ToolUseID] {
+			continue
 		}
-		if i := strings.LastIndex(name, "__"); i >= 0 {
-			name = name[i+2:]
-		}
-		switch name {
-		case "task_create", "todo_create", "task_plan", "schedule_followup", "schedule_routine", "task_spawn", "agent_start", "ask_user":
-			if it.ToolUseID != "" {
-				calls[it.ToolUseID] = true
+		switch it.Kind {
+		case proto.KindToolUse:
+			calls[it.ToolUseID] = it
+		case proto.KindToolResult:
+			if call, ok := calls[it.ToolUseID]; ok && !it.IsError {
+				seen[it.ToolUseID] = true
+				out = append(out, call)
 			}
-		case "todo_update":
-			var a struct {
-				Remind *string `json:"remind"`
-			}
-			// Due/title/notes changes do not record this new promise. A non-empty remind is an explicit future
-			// follow-up; an empty string clears an existing reminder and therefore does not count.
-			if json.Unmarshal(input, &a) == nil && a.Remind != nil && strings.TrimSpace(*a.Remind) != "" && it.ToolUseID != "" {
-				calls[it.ToolUseID] = true
-			}
-		case "task_review":
-			var a struct {
-				Verdict string `json:"verdict"`
-				Until   string `json:"until"`
-			}
-			if json.Unmarshal(input, &a) == nil && it.ToolUseID != "" &&
-				(a.Verdict == "needs_user" || a.Verdict == "parked" && strings.TrimSpace(a.Until) != "") {
-				calls[it.ToolUseID] = true
-			}
-		case "agent_send":
-			if agentSendHasTask(input) && it.ToolUseID != "" {
-				calls[it.ToolUseID] = true
-			}
-		}
-		if it.Kind == "tool_result" && !it.IsError && calls[it.ToolUseID] {
-			return true
 		}
 	}
-	return false
+	return out
+}
+
+func carrierUnits(name string, input json.RawMessage, list bool) int {
+	switch name {
+	case "task_spawn", "agent_start":
+		if !list {
+			return 1
+		}
+	case "task_create", "todo_create", "schedule_followup", "schedule_routine", "ask_user":
+		return 1
+	case "task_plan":
+		var plan struct{ Tasks []json.RawMessage }
+		if list && json.Unmarshal(input, &plan) == nil {
+			return max(1, len(plan.Tasks))
+		}
+		return 1
+	case "todo_update":
+		var a struct{ Remind string }
+		// Editing a title or clearing a reminder creates no new follow-up.
+		if json.Unmarshal(input, &a) == nil && strings.TrimSpace(a.Remind) != "" {
+			return 1
+		}
+	case "task_review":
+		var a struct{ Verdict, Until string }
+		if json.Unmarshal(input, &a) == nil && (a.Verdict == "needs_user" || a.Verdict == "parked" && strings.TrimSpace(a.Until) != "") {
+			return 1
+		}
+	case "agent_send":
+		if agentSendHasTask(input) {
+			return 1
+		}
+	}
+	return 0
 }
 
 // agentSendHasTask mirrors givenTask: an empty task object is a plain reply, while malformed or unknown task fields

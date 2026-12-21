@@ -14,8 +14,9 @@ import (
 )
 
 // The topic tree's user path over HTTP, with the plain list unchanged and groups only when asked for, and the
-// extension path that must not reach it: an extension's kb.update carries no topic parent at all (kbwire.Update has
-// none), so it is refused as an unknown field, and only the user's PUT writes one.
+// extension path that must not reach it: an extension's kb.update that carries a topic parent on its own (no
+// expected_fingerprint) is refused before anything is written. Besides the user's PUT, only a checked organizing call
+// writes one (kb_topic_organize_test.go).
 func TestKBTopicParentHTTPAndExtension(t *testing.T) {
 	s := newKBService(t, newFakeHub())
 	do := func(method, path, body string) *httptest.ResponseRecorder {
@@ -78,7 +79,7 @@ func TestKBTopicParentHTTPAndExtension(t *testing.T) {
 		t.Fatalf("cycle: %d %s", w.Code, w.Body.String())
 	}
 
-	// An extension cannot set it: its kb.update has no parent field, so it is refused before anything is written.
+	// An extension cannot set it with a plain kb.update: the call is refused before anything is written.
 	out, ok, err := s.Request(context.Background(), assistantwire.MethodKBExtensionUpdate,
 		json.RawMessage(`{"extension":"curator","params":{"kind":"topics","id":"compost","parent":"garden"}}`))
 	if !ok || err == nil {

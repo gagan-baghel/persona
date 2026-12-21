@@ -1132,4 +1132,20 @@ class AssistantSettingsStateTest {
         assertEquals(true, state.state.value.config?.interjectBackground)
         assertTrue(state.state.value.notice?.error == true)
     }
+
+    @Test fun followUpBehaviorCopyCoversAssistantAndAgentsInAllLocales() {
+        val locales = listOf(
+            Triple(java.util.Locale.ENGLISH, "Assistant", "Agents"),
+            Triple(java.util.Locale.SIMPLIFIED_CHINESE, "助手", "Agent"),
+            Triple(java.util.Locale.JAPANESE, "アシスタント", "エージェント"),
+        )
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        for ((locale, assistantWord, agentWord) in locales) {
+            val cfg = android.content.res.Configuration(app.resources.configuration).apply { setLocale(locale) }
+            val localized = app.createConfigurationContext(cfg).resources
+            val caption = localized.getString(persona.feature.assistant.R.string.assistant_settings_follow_up_behavior_caption)
+            assertTrue("Expected '$assistantWord' in ${locale.language} caption: $caption", caption.contains(assistantWord))
+            assertTrue("Expected '$agentWord' in ${locale.language} caption: $caption", caption.contains(agentWord))
+        }
+    }
 }

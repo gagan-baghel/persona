@@ -91,8 +91,18 @@ class TasksKernelRoutingTest {
         )
         val personalOnly = Todo(id = "todo-1", title = "Buy milk")
         val agentTask = Todo(id = "todo-2", title = "Run tests", agents = listOf(TodoAgent("m1", "s1")))
+        val afterTask = Todo(id = "todo-3", title = "Deploy app", after = listOf("todo-2"))
+        val waitTask = Todo(
+            id = "todo-4",
+            title = "Wait for review",
+            wait = persona.core.contracts.generated.TodoWait(kind = persona.core.contracts.generated.TodoWaitKind.PrMerge),
+        )
+        val serverTask = Todo(id = "todo-5", title = "Tracked task", itemType = "task")
         assertEquals(PersonalTodoDetailRoute(ManagerRoster.ASSISTANT_MANAGER, "todo-1"), state.detailRouteForTodo("todo-1", personalOnly))
         assertEquals(CoreTaskDetailRoute(ManagerRoster.ASSISTANT_MANAGER, "todo-2"), state.detailRouteForTodo("todo-2", agentTask))
+        assertEquals(CoreTaskDetailRoute(ManagerRoster.ASSISTANT_MANAGER, "todo-3"), state.detailRouteForTodo("todo-3", afterTask))
+        assertEquals(CoreTaskDetailRoute(ManagerRoster.ASSISTANT_MANAGER, "todo-4"), state.detailRouteForTodo("todo-4", waitTask))
+        assertEquals(CoreTaskDetailRoute(ManagerRoster.ASSISTANT_MANAGER, "todo-5"), state.detailRouteForTodo("todo-5", serverTask))
     }
 
     @Test

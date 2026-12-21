@@ -33,6 +33,7 @@ scripts/ci/affected.sh runs the plan (docs/operations/testing.md, "Affected chec
 """
 import argparse
 import fnmatch
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,15 @@ import posixpath
 import re
 import subprocess
 import sys
+
+# Isolated invocations must load only the helper staged beside this script.
+_spec = importlib.util.spec_from_file_location("_proc", Path(__file__).resolve().parent / "_proc.py")
+_proc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_proc)
+
+_bash_spec = importlib.util.spec_from_file_location("host_bash", Path(__file__).resolve().parents[1] / "host_bash.py")
+host_bash = importlib.util.module_from_spec(_bash_spec)
+_bash_spec.loader.exec_module(host_bash)
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_MODULE = "github.com/nwverse/persona/server"
@@ -103,7 +113,7 @@ def full_reason(paths):
 def go_graph(root=ROOT):
     """{import path: (directory relative to the repository, imports, test imports)} for the server module's packages."""
     fmt = "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \",\"}}\t{{join .TestImports \",\"}},{{join .XTestImports \",\"}}"
-    out = subprocess.check_output(["go", "list", "-e", "-f", fmt, "./..."], cwd=root / "server", text=True, timeout=300)
+    out = _proc.check_output(["go", "list", "-e", "-f", fmt, "./..."], cwd=root / "server", timeout=300)
     graph = {}
     for line in out.splitlines():
         path, directory, imports, tests = line.split("\t")
@@ -182,7 +192,7 @@ def check_fast_plan(changed, root=ROOT):
     """check-fast's dry-run plan for the paths: (its lines, the Go groups, guards wanted, build wanted, error). A dry
     run runs no check, so it takes no heavy-build slot (affected.sh runs the plan with PERSONA_HEAVY_SLOTS=0)."""
     try:
-        result = subprocess.run(["bash", "scripts/test/check-fast.sh", "--dry-run", "--changed-from", "-"],
+        result = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", "--dry-run", "--changed-from", "-"],
                                 cwd=root, input="\n".join(changed) + "\n", capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
         return [], [], False, False, "check-fast could not plan the change (timeout after 300s)"

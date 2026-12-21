@@ -21,6 +21,7 @@ import type { IntegrationsRoute } from "../../../lib/settings-href";
 import { adoptSidebarPrefs, arrangePages, getSidebarPrefs } from "../../../lib/sidebar-pages";
 import { applyCompleteSessions, getState, reset, subscribe } from "../../../lib/store";
 import type { Session } from "../../../lib/types";
+import { buildSidebarPages } from "../../SidebarParts";
 import { Integrations } from "../Integrations";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -767,7 +768,17 @@ describe("Unified capability detail lifecycle, migrated configs, contributions &
     expect(localStorage.getItem(MODULE_SWITCH_KEY)).toBeNull();
     expect(navigationWrites).toEqual([]);
     expect(getSidebarPrefs()).toEqual(layout);
-    const available = enabledNavItems().map(({ key }) => ({ k: key }));
+    const available = buildSidebarPages({
+      modules: enabledNavItems(),
+      extensionPages: [],
+      colored: false,
+      split: false,
+      todosSupported: false,
+      messagesHome: false,
+      stars: null,
+      board: false,
+      artifactsEnabled: false,
+    });
     expect(arrangePages(available, getSidebarPrefs()).more.map(({ k }) => k)).toContain("health");
   });
 

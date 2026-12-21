@@ -118,14 +118,14 @@ func closedUnchanged(t *testing.T, s *Service, was Todo) {
 }
 
 // doneAndReviewed is a plan-started supervised task whose agent finished, told as waiting for review.
-func doneAndReviewed(t *testing.T) (*Service, *fakeHub, Todo) {
-	t.Helper()
-	return doneAndReviewedWithOpts(t, Options{})
-}
+func doneAndReviewed(t *testing.T) (*Service, *fakeHub, Todo) { return judgedAndTold(t, "") }
 
-func doneAndReviewedWithOpts(t *testing.T, opts Options) (*Service, *fakeHub, Todo) {
+func judgedAndTold(t *testing.T, judge string) (*Service, *fakeHub, Todo) {
 	t.Helper()
-	s, f, todo := newSupervisedServiceWithOpts(t, nil, opts)
+	s, f, todo := newSupervisedService(t)
+	if judge != "" {
+		f.judge = judge
+	}
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "Fixed it: PR https://github.com/o/r/pull/77 is merged", 0)
 	waitFor(t, "the review message", func() bool { return supervisionOf(s, f, todo.ID).notices == 1 })
@@ -157,7 +157,7 @@ func TestAcceptedPlanTaskStaysClosedOnALateDoneTurn(t *testing.T) {
 
 // A turn already running when the task was accepted ends after it: the same.
 func TestAcceptedTaskStaysClosedWhenARunningTurnEndsAfterIt(t *testing.T) {
-	s, f, todo := doneAndReviewed(t)
+	s, f, todo := judgedAndTold(t, `{"verdict":"not_done","reason":"notes still to tidy"}`)
 	agentTurn(s, f, proto.StatusWorking, "", 0) // it goes on for a moment, still the task's
 	accepted := reviewAndWait(t, s, todo.ID, reviewAccepted)
 	before, judged, receipted := supervisionOf(s, f, todo.ID), judgeCalls(f), receiptCount(t, s)
@@ -176,7 +176,7 @@ func TestAcceptedTaskStaysClosedWhenARunningTurnEndsAfterIt(t *testing.T) {
 // Accepted while its agent's turn end is being read: the receipt still says how the turn ended (as for a task closed
 // by hand meanwhile), and that is all: no stage or PR from that reply, no judgment, no signal.
 func TestAcceptedWhileItsTurnEndIsRead(t *testing.T) {
-	s, f, todo := doneAndReviewed(t)
+	s, f, todo := judgedAndTold(t, `{"verdict":"not_done","reason":"notes still to tidy"}`)
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	var accepted Todo
 	var before supervisionSeen
@@ -418,7 +418,7 @@ func TestAcceptedPlanTaskReopensForACardMessageAfterItsAgentStopped(t *testing.T
 // Accepted while the end of a turn the model service cut off is read: the interrupted receipt says how it ended, and
 // that is all, as for a done end: no notice, no interrupted signal, no report line.
 func TestAcceptedWhileACutOffTurnEndIsRead(t *testing.T) {
-	s, f, todo := doneAndReviewed(t)
+	s, f, todo := judgedAndTold(t, `{"verdict":"not_done","reason":"notes still to tidy"}`)
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	var accepted Todo
 	var before supervisionSeen

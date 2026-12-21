@@ -2,7 +2,9 @@ package persona.feature.machines
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import persona.core.contracts.ComputerApp
 import persona.core.contracts.MachineBrowser
+import persona.core.contracts.MachineComputer
 import persona.core.contracts.api.DoctorReport
 import persona.core.contracts.api.MachineManagement
 import persona.core.contracts.api.UsageAccount
@@ -37,6 +39,20 @@ internal data class MachineHealthState(
     val browserSaving: Boolean = false,
     val browserAsking: Boolean = false,
     val browserChecking: Boolean = false,
+    /** Cua Driver / LCU status as the node said last (the machine list's own until asked). */
+    val computerMachineId: String? = null,
+    val computer: MachineComputer? = null,
+    val computerSaving: Boolean = false,
+    val computerAsking: Boolean = false,
+    val computerChecking: Boolean = false,
+    /** Persisted per-app computer-control approvals for the shown machine (null before first load). */
+    val computerApps: List<ComputerApp>? = null,
+    val computerAppsLoading: Boolean = false,
+    val computerAppsVerified: Boolean = false,
+    val computerAppsLoadError: ComputerAppsFailure? = null,
+    val computerAppsRevoking: Boolean = false,
+    val computerAppsRevokeError: ComputerAppsFailure? = null,
+    val computerAppsRevokedNotice: Boolean = false,
     /** The selected hub's subscription accounts ("Subscription limits"); empty until it answers, and when it has none. */
     val usage: List<UsageAccount> = emptyList(),
 )
@@ -47,6 +63,8 @@ internal sealed interface HealthNotice {
     data class FixFailed(val reason: UiText) : HealthNotice
     data class BrowserSwitchFailed(val on: Boolean, val reason: UiText) : HealthNotice
     data class BrowserJobFailed(val reason: UiText) : HealthNotice
+    data class ComputerSwitchFailed(val on: Boolean, val reason: UiText) : HealthNotice
+    data class ComputerJobFailed(val reason: UiText) : HealthNotice
 
     fun text(resources: android.content.res.Resources): String = when (this) {
         is Fixed -> if (count == 0) resources.getString(R.string.machines_health_fixed_none)
@@ -54,6 +72,8 @@ internal sealed interface HealthNotice {
         is FixFailed -> resources.getString(R.string.machines_health_fix_failed, reason.resolve(resources))
         is BrowserSwitchFailed -> resources.getString(if (on) R.string.machines_browser_switch_failed_on else R.string.machines_browser_switch_failed_off, reason.resolve(resources))
         is BrowserJobFailed -> reason.resolve(resources)
+        is ComputerSwitchFailed -> resources.getString(if (on) R.string.machines_computer_switch_failed_on else R.string.machines_computer_switch_failed_off, reason.resolve(resources))
+        is ComputerJobFailed -> reason.resolve(resources)
     }
 }
 
@@ -68,6 +88,10 @@ internal class MachineHealthViewModel(private val management: MachineManagement)
     val notices = noticeChannel.receiveAsFlow()
     private var seq = 0
     private var checkJob: Job? = null
+    private var computerSeq = 0
+    private var computerAppsSeq = 0
+    private var computerAppsJob: Job? = null
+    private var computerAppsScope: Pair<String, String?>? = null
 
     /** Once when the page opens (or the computer comes online); an offline computer has nothing to ask. */
     fun open(machineId: String, online: Boolean) {
@@ -168,6 +192,226 @@ internal class MachineHealthViewModel(private val management: MachineManagement)
         }
     }
 
+    // ── Computer control (Cua Driver / LCU) and allowed apps
+
+    /**
+     * The machine list's copy until the node is asked; a newer answer from the node stays. Switching machines or turning
+     * off the hub's `cua` extension clears the cached answer so nothing polls or toggles stale state.
+     */
+    fun computerFromList(machineId: String, computer: MachineComputer?) {
+        val current = state.value
+        val changedMachine = current.computerMachineId != machineId
+        if (changedMachine) {
+            computerSeq++
+            computerAppsSeq++
+            computerAppsJob?.cancel()
+            computerAppsScope = null
+            mutable.update {
+                it.copy(
+                    computerMachineId = machineId,
+                    computer = computer,
+                    computerSaving = false,
+                    computerAsking = false,
+                    computerChecking = false,
+                    computerApps = null,
+                    computerAppsLoading = false,
+                    computerAppsVerified = false,
+                    computerAppsLoadError = null,
+                    computerAppsRevoking = false,
+                    computerAppsRevokeError = null,
+                    computerAppsRevokedNotice = false,
+                )
+            }
+            return
+        }
+        if (computer == null) {
+            computerSeq++
+            mutable.update { it.copy(computer = null) }
+        } else if (current.computer == null) {
+            mutable.update { it.copy(computer = computer) }
+        }
+    }
+
+    /** Polled every 2 seconds while a job runs or macOS permission dialogs wait on that Mac. */
+    fun watchesComputer(online: Boolean): Boolean = watchesComputer(state.value.computer, online)
+
+    suspend fun refreshComputer(machineId: String) {
+        val mine = ++computerSeq
+        try {
+            val fresh = management.computer(machineId)
+            if (mine == computerSeq && state.value.computerMachineId == machineId) {
+                mutable.update { it.copy(computer = fresh) }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            /* the last answer stays */
+        }
+    }
+
+    fun recheckComputer(machineId: String) {
+        if (state.value.computerChecking) return
+        mutable.update { it.copy(computerChecking = true) }
+        viewModelScope.launch {
+            try { refreshComputer(machineId) } finally { mutable.update { it.copy(computerChecking = false) } }
+        }
+    }
+
+    fun setComputer(machineId: String, on: Boolean) {
+        if (state.value.computerSaving) return
+        val mine = ++computerSeq
+        mutable.update { it.copy(computerSaving = true) }
+        viewModelScope.launch {
+            try {
+                val updated = management.setComputer(machineId, on)
+                if (mine == computerSeq && state.value.computerMachineId == machineId) {
+                    mutable.update { it.copy(computer = updated) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (state.value.computerMachineId == machineId) {
+                    noticeChannel.trySend(HealthNotice.ComputerSwitchFailed(on, failureReasonText(error)))
+                }
+            } finally {
+                mutable.update { it.copy(computerSaving = false) }
+            }
+        }
+    }
+
+    /** install | grant | cancel. */
+    fun computerJob(machineId: String, action: String) {
+        if (state.value.computerAsking) return
+        val mine = ++computerSeq
+        mutable.update { it.copy(computerAsking = true) }
+        viewModelScope.launch {
+            try {
+                val updated = management.computerJob(machineId, action)
+                if (mine == computerSeq && state.value.computerMachineId == machineId) {
+                    mutable.update { it.copy(computer = updated) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (state.value.computerMachineId == machineId) {
+                    noticeChannel.trySend(HealthNotice.ComputerJobFailed(failureReasonText(error)))
+                }
+            } finally {
+                mutable.update { it.copy(computerAsking = false) }
+            }
+        }
+    }
+
+    suspend fun watchComputer(machineId: String, readFirst: Boolean = false, watching: () -> Boolean) {
+        if (readFirst && watching()) refreshComputer(machineId)
+        while (watching()) {
+            delay(COMPUTER_POLL_MILLIS)
+            refreshComputer(machineId)
+        }
+    }
+
+    fun loadComputerApps(machineId: String, expectedManager: String?, reset: Boolean = false) {
+        val scope = machineId to expectedManager
+        val scopeChanged = computerAppsScope != scope
+        if (state.value.computerAppsRevoking && !scopeChanged) return
+        if (state.value.computerAppsLoading && !scopeChanged && !reset) return
+        computerAppsJob?.cancel()
+        computerAppsScope = scope
+        val mine = ++computerAppsSeq
+        mutable.update {
+            it.copy(
+                computerApps = if (scopeChanged) null else it.computerApps,
+                computerAppsLoading = true,
+                computerAppsVerified = false,
+                computerAppsLoadError = null,
+                computerAppsRevoking = if (scopeChanged) false else it.computerAppsRevoking,
+                computerAppsRevokeError = null,
+                computerAppsRevokedNotice = false,
+            )
+        }
+        computerAppsJob = viewModelScope.launch {
+            try {
+                val answer = management.computerApps(machineId, expectedManager)
+                if (mine == computerAppsSeq && computerAppsScope == scope) {
+                    mutable.update {
+                        it.copy(
+                            computerApps = answer.apps,
+                            computerAppsVerified = answer.ownerVerified,
+                            computerAppsLoadError = if (!answer.ownerVerified) ComputerAppsFailure.RevokeUnsupported else null,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (mine == computerAppsSeq && computerAppsScope == scope) {
+                    mutable.update { it.copy(computerAppsLoadError = classifyComputerAppsFailure(error)) }
+                }
+            } finally {
+                if (mine == computerAppsSeq && computerAppsScope == scope) {
+                    mutable.update { it.copy(computerAppsLoading = false) }
+                }
+            }
+        }
+    }
+
+    fun revokeComputerApp(machineId: String, app: ComputerApp, expectedManager: String?, onSuccess: () -> Unit = {}) {
+        val current = state.value
+        val scope = machineId to expectedManager
+        if (current.computerAppsRevoking || !current.computerAppsVerified) return
+        computerAppsJob?.cancel()
+        computerAppsScope = scope
+        val mine = ++computerAppsSeq
+        mutable.update {
+            it.copy(
+                computerAppsLoading = false,
+                computerAppsRevoking = true,
+                computerAppsRevokeError = null,
+                computerAppsRevokedNotice = false,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val answer = management.revokeComputerApp(machineId, app.bundleId, expectedManager)
+                if (mine != computerAppsSeq || computerAppsScope != scope) return@launch
+                if (!answer.ownerVerified) {
+                    mutable.update {
+                        it.copy(
+                            computerAppsVerified = false,
+                            computerAppsLoadError = ComputerAppsFailure.RevokeUnsupported,
+                            computerAppsRevokeError = ComputerAppsFailure.RevokeUnsupported,
+                        )
+                    }
+                    return@launch
+                }
+                val removed = answer.apps.none { it.bundleId == app.bundleId }
+                mutable.update {
+                    it.copy(
+                        computerApps = answer.apps,
+                        computerAppsLoadError = null,
+                        computerAppsRevokeError = null,
+                        computerAppsRevokedNotice = removed,
+                    )
+                }
+                onSuccess()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (mine == computerAppsSeq && computerAppsScope == scope) {
+                    mutable.update { it.copy(computerAppsRevokeError = classifyComputerAppsFailure(error)) }
+                }
+            } finally {
+                if (mine == computerAppsSeq && computerAppsScope == scope) {
+                    mutable.update { it.copy(computerAppsRevoking = false) }
+                }
+            }
+        }
+    }
+
+    fun clearComputerAppsRevokeError() {
+        mutable.update { it.copy(computerAppsRevokeError = null) }
+    }
+
     // ── Subscription limits
 
     /**
@@ -207,3 +451,4 @@ internal suspend fun pollSubscriptionUsage(management: MachineManagement, update
 
 internal const val USAGE_POLL_MILLIS = 60_000L
 private const val BROWSER_POLL_MILLIS = 2_000L
+internal const val COMPUTER_POLL_MILLIS = 2_000L

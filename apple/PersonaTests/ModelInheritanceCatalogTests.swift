@@ -27,7 +27,7 @@ import Testing
         #expect(page.purposes.map(\.id) == decoded.purposes.map(\.id))
         #expect(Array(page.categories.prefix(6).map(\.id)) == ["assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate"])
         #expect(page.independentPurposes.map(\.id) == [
-            "inbox.agent", "lark.agent", "assistant.supervise", "meeting.room", "meeting.minutes", "assistant.main", "extension.stored-example"
+            "inbox.agent", "lark.agent", "larkx.guest", "assistant.supervise", "meeting.room", "meeting.minutes", "assistant.main", "extension.stored-example"
         ])
         #expect(hub.sent("GET", "/api/v1/model-config/purposes/assistant.supervise").isEmpty)
 

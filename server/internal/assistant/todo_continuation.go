@@ -99,14 +99,12 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 		TaskDispatch:  true,
 		Target:        &m,
 		Caller:        assistantwire.LaunchCallerInput{Ceiling: effectivePerm, Outbound: "allowed"},
-	})
+	}.WithPlacementHealth())
 	if err != nil {
-		var re *rpc.Error
-		if errors.As(err, &re) && re.Code == "readonly_unsupported" {
+		if re, ok := errors.AsType[*rpc.Error](err); ok && re.Code == "readonly_unsupported" {
 			return ownerTodoHandoffPlan{}, http.StatusConflict, "readonly_unsupported", err
 		}
-		var lr *assistantwire.LaunchRefusalError
-		if errors.As(err, &lr) && (lr.Code == assistantwire.LaunchFailEffortUnsupported || lr.Code == assistantwire.LaunchFailSpeedUnsupported || lr.Code == assistantwire.LaunchFailInvalid) {
+		if lr, ok := errors.AsType[*assistantwire.LaunchRefusalError](err); ok && (lr.Code == assistantwire.LaunchFailEffortUnsupported || lr.Code == assistantwire.LaunchFailSpeedUnsupported || lr.Code == assistantwire.LaunchFailInvalid) {
 			return ownerTodoHandoffPlan{}, http.StatusBadRequest, "unsupported_launch_modes", err
 		}
 		return ownerTodoHandoffPlan{}, http.StatusConflict, "launcher_unavailable", err
@@ -116,7 +114,7 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 	if err := models.StartModesRefused(launcher, targetAgent, req.Permission, req.Effort); err != nil {
 		return ownerTodoHandoffPlan{}, http.StatusBadRequest, "unsupported_launch_modes", err
 	}
-	if r, bad := s.models().LauncherUnusableNow(ctx, m.ID, launcher); bad {
+	if r, bad := s.models().LauncherUnusableNowFor(ctx, m.ID, launcher, resolved.EffectiveModel()); bad { // a preset's model too
 		return ownerTodoHandoffPlan{}, http.StatusConflict, "launcher_unhealthy", i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{
 			"machine": m.ID, "launcher": launcher, "reason": r.Error,
 		})
@@ -192,7 +190,10 @@ func (s *Service) executeOwnerTodoHandoff(ctx context.Context, todoID string, re
 	if (req.Rerun || req.Tier != "" || req.Speed != "") && !s.collaborationRolesEnabled(ctx) {
 		return nil, http.StatusConflict, "collaboration_roles_disabled", i18n.Err("assistant-model_profiles.err_roles_disabled")
 	}
-	todo, ok := s.todoNow(todoID)
+	todo, ok, err := s.todo(ctx, todoID)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, "handoff_unavailable", err
+	}
 	if !ok {
 		return nil, http.StatusNotFound, "todo_not_found", i18n.Err("assistant-todos.not_found")
 	}
@@ -429,6 +430,9 @@ func (s *Service) stopPlannedPredecessor(ctx context.Context, conversation strin
 	if err != nil {
 		return nil, err
 	}
+	if !task.startAllowOverlap && supersededContinuation(task.startPlanCreatedAt, todo) {
+		return nil, notReusable(task.ReuseTodo, "it is already done")
+	}
 	if s.planRequestGate(*task) != "" || s.requestStartPending(ctx, todo) {
 		return nil, i18n.Err("assistant-tasks.request_new_plan")
 	}
@@ -463,7 +467,10 @@ func (s *Service) rejectPlannedHandoff(ctx context.Context, task *PlanTask, caus
 }
 
 func (s *Service) recheckContinuationSnapshot(ctx context.Context, task *PlanTask, snapshot TodoContextHandoff) (Todo, error) {
-	todo, ok := s.todoNow(snapshot.TodoID.String())
+	todo, ok, err := s.todo(ctx, snapshot.TodoID.String())
+	if err != nil {
+		return Todo{}, err
+	}
 	if !ok {
 		return Todo{}, errors.New("to-do disappeared during handoff")
 	}

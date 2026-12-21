@@ -248,8 +248,8 @@ func TestTodoEventsAreOffWithoutAPublisher(t *testing.T) {
 // A backlog (the hub slow to take events) is at most one todo.changed a todo, a todo made and deleted before the hub
 // took the first is none, and past the limit the oldest goes.
 func TestTodoEventBacklogIsMergedAndBounded(t *testing.T) {
-	f := &todoEventHub{fakeHub: newFakeHub().withMachine(), block: make(chan struct{})}
-	s := withSettings(t, f.fakeHub, New(Options{Hub: f, Logf: testLogf(t)}))
+	f := &todoEventHub{Hub: newFakeHub().withMachine(), block: make(chan struct{})}
+	s := withSettings(t, f.Hub.(*fakeHub), New(Options{Hub: f, Logf: testLogf(t)}))
 	released := false
 	release := func() {
 		if !released {
@@ -306,7 +306,7 @@ func TestTodoEventBacklogIsMergedAndBounded(t *testing.T) {
 		t.Fatalf("past the limit: %d waiting, dropped %v, the oldest %s", n, dropped, first)
 	}
 	release()
-	e := &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.fakeHub}, hub: f}
+	e := &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.Hub.(*fakeHub)}, hub: f}
 	e.told()
 	q.qmu.Lock()
 	defer q.qmu.Unlock()

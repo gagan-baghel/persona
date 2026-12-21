@@ -16,6 +16,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -36,7 +38,9 @@ import persona.core.contracts.api.HubChannel
  */
 enum class Brand(@DrawableRes internal val drawable: Int, @StringRes val labelRes: Int) {
     /** Lark (Feishu)'s bird: the Feishu bot and /agent in Feishu. */
-    Lark(R.drawable.brand_lark, R.string.designsystem_brand_lark);
+    Lark(R.drawable.brand_lark, R.string.designsystem_brand_lark),
+    /** GitHub's mark (Primer Octicons `mark-github`, one-color template; #10175). */
+    GitHub(R.drawable.brand_github, R.string.designsystem_brand_github);
 
     val label: String @Composable get() = stringResource(labelRes)
 }
@@ -51,10 +55,22 @@ enum class MarkSize(internal val box: Dp) {
     Header(44.dp),
 }
 
-/** A product's own mark, fitted into a [size] square without padding of its own. */
+/** A product's own mark, fitted into a [size] square without padding of its own. Pass [tint] only for one-color template marks. */
 @Composable
-fun JBrandMark(brand: Brand, size: Dp, modifier: Modifier = Modifier, contentDescription: String? = brand.label) {
-    Image(painterResource(brand.drawable), contentDescription, modifier.size(size), contentScale = ContentScale.Fit)
+fun JBrandMark(
+    brand: Brand,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = brand.label,
+    tint: Color? = null,
+) {
+    Image(
+        painter = painterResource(brand.drawable),
+        contentDescription = contentDescription,
+        modifier = modifier.size(size),
+        contentScale = ContentScale.Fit,
+        colorFilter = tint?.let(ColorFilter::tint),
+    )
 }
 
 /**

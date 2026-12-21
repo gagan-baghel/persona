@@ -15,6 +15,7 @@ import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -41,6 +42,12 @@ abstract class HostCoreLibrary @Inject constructor(private val execOperations: E
     /** The library is a binary for this OS and architecture. */
     @get:Input abstract val host: Property<String>
 
+    /**
+     * A rustup toolchain that replaces the one rust-toolchain.toml pins (`cargo +<toolchain>`): the same version's
+     * self-contained GNU host on a Windows computer without MSVC's linker ([RustHostToolchain]). Unset elsewhere.
+     */
+    @get:Input @get:Optional abstract val toolchain: Property<String>
+
     /** RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS as cargo inherits them (empty when unset). */
     @get:Input abstract val rustFlags: MapProperty<String, String>
 
@@ -56,8 +63,9 @@ abstract class HostCoreLibrary @Inject constructor(private val execOperations: E
             workingDir = workspace.get().asFile
             environment("CARGO_TARGET_DIR", cargoTargetDirectory.get().asFile.absolutePath)
             val featureArguments = features.get().takeIf { it.isNotEmpty() }?.let { listOf("--features", it.joinToString(",")) }
-            commandLine(listOf("cargo", "build", "--locked", "--profile", profileName, "-p", "persona-core-ffi") +
-                featureArguments.orEmpty())
+            val toolchainArgument = toolchain.orNull?.let { listOf("+$it") }
+            commandLine(listOf("cargo") + toolchainArgument.orEmpty() +
+                listOf("build", "--locked", "--profile", profileName, "-p", "persona-core-ffi") + featureArguments.orEmpty())
         }
         val built = cargoTargetDirectory.get().dir(if (profileName == "dev") "debug" else profileName)
             .file(hostLibraryName()).asFile.toPath()

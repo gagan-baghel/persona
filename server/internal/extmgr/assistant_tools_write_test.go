@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -912,5 +913,48 @@ func TestMCPWriteLateApprovalAfterRuntimeRevisionMismatchStale(t *testing.T) {
 	}
 	if ids := countMCPWriteRequestIDs(t, doLog); len(ids) != 0 {
 		t.Fatalf("mcp_tools.do ran against a runtime from another revision: request ids %v", ids)
+	}
+}
+
+func TestDescribeReadOnly(t *testing.T) {
+	ctx := connector.WithToolCallScope(connector.WithCallContext(t.Context(), connector.CallContext{Track: "main", ConversationID: "session", Categories: []string{}}), true, false)
+	var tool offeredTool
+	tool.item.ID = "example_manage"
+	tool.item.Access = wire.MCPToolAccessMixed
+	raw := json.RawMessage(`{"summary":"List items","read_only":true}`)
+	d := wire.MCPToolDescribeResult{Summary: "List items", ReadOnly: true}
+	args := json.RawMessage(`{"action":"list"}`)
+	if !mixedRead(ctx, tool, args, raw, d) || mixedRead(t.Context(), tool, args, raw, d) {
+		t.Fatal("invalid scope classification")
+	}
+	for _, bad := range []string{`{}`, `{"action":"send"}`, `{"action":"list","delete":true}`, `{"action":"delete","action":"list"}`, `{"action":"list","args":{"pay":true}}`} {
+		if mixedRead(ctx, tool, []byte(bad), raw, d) {
+			t.Error(bad)
+		}
+	}
+	for _, name := range []wire.MCPToolName{"example_send", "example_delete", "example_pay"} {
+		tool.item.ID = name
+		if mixedRead(ctx, tool, args, raw, d) {
+			t.Error(name)
+		}
+	}
+	tool.item.ID = "example_manage"
+	tool.item.Access = wire.MCPToolAccessWrite
+	if mixedRead(ctx, tool, args, raw, d) {
+		t.Fatal("write treated as mixed")
+	}
+}
+
+func TestDescribeReadOnlySingleDo(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	log := installMCPToolsExtension(t, h)
+	prepared, _ := approveMCPWritePrepared(t, h, i18n.En)
+	ctx := connector.WithToolCallScope(connector.WithCallContext(t.Context(), connector.CallContext{Track: "main", ConversationID: "session", Categories: []string{}}), true, false)
+	waitLong(t, "mixed tool available", func() bool { _, tools := h.AgentTools(ctx, true); return mcpTestHasTool(tools, "mcptest_manage") })
+	for i, arg := range []string{`{"action":"list"}`, `{"action":"delete"}`} {
+		res, handled := h.CallTool(ctx, "server", "session", "mcptest_manage", []byte(arg), true)
+		if !handled || res.IsError || *prepared != i || len(countMCPWriteRequestIDs(t, mcpWriteDoLogPath(log))) != i+1 {
+			t.Fatalf("args=%s cards=%d result=%+v", arg, *prepared, res)
+		}
 	}
 }

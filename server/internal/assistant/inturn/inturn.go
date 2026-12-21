@@ -24,8 +24,10 @@ const (
 // Book is what waits for each conversation's next tool call, by the conversation's session id. The zero Book is an
 // empty one, ready to use.
 type Book[T any] struct {
-	mu    sync.Mutex
-	notes map[string][]note[T]
+	mu      sync.Mutex
+	notes   map[string][]note[T]
+	flights map[string]*flight
+	signals sync.Mutex
 }
 
 // note is one entry: key identifies it (a later one with the same key replaces it), at is when it was kept.

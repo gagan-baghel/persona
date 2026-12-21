@@ -1,6 +1,6 @@
 {
   "name": "inbox_draft",
-  "description": "Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft in the user's inbox without blanks; put findings/omissions in `note` and optional row status moves in `changes`. Call once.",
+  "description": "Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft (no blanks); put findings/omissions in `note` and optional row status moves in `changes`. Call once. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
   "input_schema": {
     "type": "object",
     "required": [

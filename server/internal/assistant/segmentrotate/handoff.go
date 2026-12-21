@@ -2,12 +2,14 @@ package segmentrotate
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -77,6 +79,28 @@ func openTodoPriority(status, blocker string) int {
 // bounded to <= OpenTodosMaxBytes (2048) valid UTF-8 bytes. Returns "" when items has no usable
 // open to-dos so conversations without open to-dos incur zero handoff overhead.
 func FormatOpenTodoPointers(language string, items []OpenTodoPointer) string {
+	return FormatRecoveryPointers(language, items, "")
+}
+
+// FormatRecoveryPointers reserves the receipt section before fitting task pointers.
+func FormatRecoveryPointers(language string, items []OpenTodoPointer, receipts string) string {
+	if len(receipts) > 768 {
+		receipts = ""
+	}
+	budget := OpenTodosMaxBytes
+	if receipts != "" {
+		budget -= len(receipts) + 1
+	}
+	body := formatPointers(language, items, budget)
+	if receipts == "" {
+		return body
+	}
+	if body == "" {
+		return receipts
+	}
+	return receipts + "\n" + body
+}
+func formatPointers(language string, items []OpenTodoPointer, budget int) string {
 	type cleanedItem struct {
 		id        string
 		title     string
@@ -152,13 +176,13 @@ func FormatOpenTodoPointers(language string, items []OpenTodoPointer) string {
 		if remainingAfter > 0 {
 			reserve = 1 + len(prompts.RenderSegmentOpenTodosOmitted(language, remainingAfter))
 		}
-		if len(out)+1+len(line)+reserve <= OpenTodosMaxBytes {
+		if len(out)+1+len(line)+reserve <= budget {
 			out += "\n" + line
 			included++
 			continue
 		}
 		if included == 0 {
-			avail := OpenTodosMaxBytes - len(out) - 1 - reserve
+			avail := budget - len(out) - 1 - reserve
 			if avail > 3 {
 				out += "\n" + ClipUTF8Bytes(line, avail)
 				included++
@@ -168,14 +192,14 @@ func FormatOpenTodoPointers(language string, items []OpenTodoPointer) string {
 	}
 	if omitted := len(cleaned) - included; omitted > 0 {
 		footer := prompts.RenderSegmentOpenTodosOmitted(language, omitted)
-		if len(out)+1+len(footer) <= OpenTodosMaxBytes {
+		if len(out)+1+len(footer) <= budget {
 			out += "\n" + footer
 		} else {
-			out = ClipUTF8Bytes(out, OpenTodosMaxBytes)
+			out = ClipUTF8Bytes(out, budget)
 		}
 	}
-	if len(out) > OpenTodosMaxBytes {
-		return ClipUTF8Bytes(out, OpenTodosMaxBytes)
+	if len(out) > budget {
+		return ClipUTF8Bytes(out, budget)
 	}
 	return out
 }
@@ -238,6 +262,11 @@ func BoundWorkflowProtocols(raw string) string {
 	return clean
 }
 
+func handoffError(role, text string) bool {
+	return assistantwire.InlineMediaBudgetErrorText(text) ||
+		role == "assistant" && strings.HasPrefix(text, "API Error:") && strings.Contains(text, "stream idle timeout (10m0s)")
+}
+
 // HandoffTurnFromItem converts one transcript proto.Item into a bounded prompts.HandoffTurn for segment summary input.
 func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 	switch item.Kind {
@@ -249,7 +278,7 @@ func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 			return prompts.HandoffTurn{}, false, true
 		}
 		text := strings.TrimSpace(transcript.StripInjected(item.Text))
-		if text == "" {
+		if text == "" || handoffError(item.Role, text) {
 			return prompts.HandoffTurn{}, false, false
 		}
 		return prompts.HandoffTurn{Role: item.Role, Text: text}, true, false
@@ -287,6 +316,109 @@ func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 	default:
 		return prompts.HandoffTurn{}, false, false
 	}
+}
+
+// NeedsTrailingToolHandoff reports whether a segment handoff should explicitly inspect the transcript tail
+// to carry completed tool outputs after an interrupted/media-budget-failed turn.
+func NeedsTrailingToolHandoff(row proto.Session) bool {
+	return row.TurnErrorAfterWork ||
+		row.TurnErrorCode == proto.TurnErrorMediaBudgetExceeded || row.TurnErrorCode == proto.TurnErrorContextStalled ||
+		assistantwire.InlineMediaBudgetErrorText(row.TurnError)
+}
+
+// TrailingCompletedToolTurns extracts bounded text-only summaries of completed tool calls/results after the
+// last non-error assistant reply (strictly excluding images/media and raw mediaresolve error lines) so a
+// fresh segment preserves completed work and does not repeat already-finished actions.
+func TrailingCompletedToolTurns(items []proto.Item) ([]prompts.HandoffTurn, bool) {
+	if len(items) == 0 {
+		return nil, false
+	}
+	const maxTrailingToolTurns = 8
+	var tail []prompts.HandoffTurn
+	partial := false
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it.Kind == proto.KindText {
+			if it.Role == "user" {
+				break
+			}
+			if it.Role == "assistant" && !handoffError(it.Role, it.Text) && strings.TrimSpace(it.Text) != "" {
+				break
+			}
+			continue
+		}
+		if it.Kind != proto.KindToolUse && it.Kind != proto.KindToolResult {
+			continue
+		}
+		turn, ok, itemPartial := HandoffTurnFromItem(it)
+		if itemPartial {
+			partial = true
+		}
+		if !ok {
+			continue
+		}
+		tail = append(tail, turn)
+		if len(tail) >= maxTrailingToolTurns {
+			partial = true
+			break
+		}
+	}
+	if len(tail) == 0 {
+		return nil, partial
+	}
+	slices.Reverse(tail)
+	return tail, partial
+}
+
+// LastAssistantModel returns the model name recorded on the latest assistant item in items, or "".
+func LastAssistantModel(items []proto.Item) string {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Role == "assistant" {
+			if m := strings.TrimSpace(items[i].Model); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
+// SummaryTurns converts a chronological slice of transcript items into bounded, text-only HandoffTurns for segment
+// summarization, walking backward from newest to oldest up to maxBytes and returning them oldest-first.
+func SummaryTurns(items []proto.Item, maxBytes int) ([]prompts.HandoffTurn, bool) {
+	turns := []prompts.HandoffTurn{}
+	size := 0
+	partial := false
+	for i := len(items) - 1; i >= 0; i-- {
+		turn, ok, itemPartial := HandoffTurnFromItem(items[i])
+		if itemPartial {
+			partial = true
+		}
+		if !ok {
+			continue
+		}
+		if size+len(turn.Text) > maxBytes {
+			partial = true
+			break
+		}
+		size += len(turn.Text)
+		turns = append(turns, turn)
+	}
+	slices.Reverse(turns)
+	return turns, partial
+}
+
+// ForwardHandoff forwards a pending handoff JSON payload to another target machine, stripping local transcript_path
+// when the segment moves across machines.
+func ForwardHandoff(prev json.RawMessage, from, to string) (json.RawMessage, error) {
+	if from != "" && from == to {
+		return prev, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(prev, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "transcript_path")
+	return json.Marshal(fields)
 }
 
 // IsCompactionItem reports whether an item marks a compaction checkpoint in a transcript.
@@ -359,7 +491,7 @@ func BoundHandoff(fromLauncher, fromModel, summary string, recent []prompts.Hand
 		cleaned := make([]prompts.HandoffTurn, 0, len(recent))
 		for _, t := range recent {
 			text := SanitizeText(t.Text)
-			if text == "" {
+			if text == "" || handoffError(t.Role, text) {
 				continue
 			}
 			if len(text) > RecentTurnMaxBytes {

@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- New Agent: blocked launchers and their help (#4530): iOS LauncherAvailability / LauncherBlockedHelp words. -->
 <resources>
-    <string name="agents_launcher_blocked_not_in_terminal">这台电脑的终端里用不了</string>
-    <string name="agents_launcher_blocked_auth">Key 或登录被拒绝了</string>
-    <string name="agents_launcher_blocked_model_route">网关用不了这个模型</string>
-    <string name="agents_launcher_blocked_cli_outdated">命令行工具版本太旧</string>
-    <string name="agents_launcher_blocked_timeout">上次检查时没有响应</string>
-    <string name="agents_launcher_blocked_other">在这台电脑上的上次检查没通过</string>
-    <string name="agents_launcher_help_title_terminal">终端里用不了</string>
-    <string name="agents_launcher_help_title_computer">这台电脑上用不了</string>
-    <string name="agents_launcher_help_how">怎么修好</string>
-    <string name="agents_launcher_help_fix_startup">在终端的 shell 会读到的启动文件里定义它（bash 是 ~/.bashrc），然后再启动一次。</string>
-    <string name="agents_launcher_help_fix_provider">或者在 Persona 里把它添加为模型供应商：这样在任何终端里都能用。</string>
-    <string name="agents_launcher_help_fix_other">到那台电脑上修好它的 Key、网关或命令行工具，或者换一个启动器。</string>
+    <string name="agents_launcher_blocked_not_in_terminal">无法在该电脑的终端中使用</string>
+    <string name="agents_launcher_blocked_auth">Key 或登录凭证已被拒绝</string>
+    <string name="agents_launcher_blocked_model_route">该网关不支持使用此模型</string>
+    <string name="agents_launcher_blocked_cli_outdated">命令行工具版本过旧</string>
+    <string name="agents_launcher_blocked_timeout">上次检查未响应</string>
+    <string name="agents_launcher_blocked_other">上次在该电脑上检查未通过</string>
+    <string name="agents_launcher_help_title_terminal">终端中不可用</string>
+    <string name="agents_launcher_help_title_computer">该电脑上不可用</string>
+    <string name="agents_launcher_help_how">如何修复</string>
+    <string name="agents_launcher_help_fix_startup">请在终端 shell 会加载的启动文件中定义它（例如 bash 为 ~/.bashrc），然后重新启动。</string>
+    <string name="agents_launcher_help_fix_provider">或者在 Persona 中将其添加为模型供应商，这样在任何终端中都可使用。</string>
+    <string name="agents_launcher_help_fix_other">请在该电脑上修复其 Key、网关或命令行工具，或改用其他启动器。</string>
     <string name="agents_launcher_help_details">详情</string>
-    <string name="agents_launcher_help_clears_terminal">用它成功启动一次，这条提示就会消失；否则 6 小时后自动消失。</string>
-    <string name="agents_launcher_help_clears">用它检查或启动成功一次，这条提示就会消失。</string>
+    <string name="agents_launcher_help_clears_terminal">使用它成功启动一次后，此提示会自动清除；否则将在 6 小时后自动清除。</string>
+    <string name="agents_launcher_help_clears">使用它检查或启动成功一次后，此提示将自动清除。</string>
     <string name="agents_launcher_help_add_provider">新增供应商</string>
     <string name="agents_launcher_help_try_anyway">仍然使用</string>
-    <string name="agents_launcher_help_failed">它在这台电脑上最近一次检查失败了，自动修复也没修好。</string>
-    <string name="agents_launcher_help_not_in_terminal">Persona 是在这台电脑的登录 shell 里找到「%1$s」的，但新开的终端标签页运行的 shell 里没有它：可能是另一种 shell、在容器里，或者启动文件提前返回了。新的 Agent 就是在这些标签页里启动的。</string>
+    <string name="agents_launcher_help_failed">它在这台电脑上最近一次检查未通过，且自动修复未能解决。</string>
+    <string name="agents_launcher_help_not_in_terminal">Persona 在这台电脑的登录 shell 中找到了「%1$s」，但新建终端标签页运行的 shell 中找不到它（可能使用了不同的 shell、处于容器环境，或启动脚本提前返回）。新 Agent 正是在这些标签页中启动的。</string>
 </resources>

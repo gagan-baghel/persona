@@ -186,7 +186,8 @@ def main():
             script += f"module = types.ModuleType({name!r}); sys.modules[{name!r}] = module\n"
             script += f"exec({source!r}, module.__dict__)\n"
         script += 'module.promote(' + repr(payload) + ')\n'
-        exec_timeout = timeout + 300
+        # The remote publisher checks the candidate before its install polling budget starts.
+        exec_timeout = timeout + 12 * 60 + 300
         stdin, stdout, stderr = client.exec_command(interpreter, timeout=exec_timeout)
         stdin.write(script)
         stdin.flush()

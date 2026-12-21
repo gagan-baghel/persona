@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -25,7 +27,7 @@ func TestAssistantCodexParentRecognizesAHeadlessProcess(t *testing.T) {
 		t.Fatal("an unknown parent was recognized")
 	}
 	n.mu.Lock()
-	n.procs[parent] = &assistantProc{id: parent}
+	n.processes.Register(parent, "", &assistantProc{id: parent})
 	n.mu.Unlock()
 	if !n.assistantCodexParent("/home/example/.codex", parent, nil) {
 		t.Fatal("the headless assistant parent was not recognized")

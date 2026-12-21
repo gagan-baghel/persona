@@ -1,4 +1,7 @@
 {
+  "archived": "已归档",
+  "stopped": "已停止",
+  "read_only": "只读",
   "summarize_title": "总结并建议回复",
   "summarize_ask": "总结一下，告诉我要做什么，给出建议的回复",
   "background_title": "查背景",

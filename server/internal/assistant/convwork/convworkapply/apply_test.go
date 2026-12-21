@@ -60,7 +60,7 @@ func TestDecorateAggregatesEverySourceOnce(t *testing.T) {
 				{RunID: "w1", Running: true, Status: proto.WorkflowRunning},
 				{RunID: "w2", Status: proto.WorkflowFailed, EndedAt: recent},
 			},
-			Background: []proto.BackgroundTask{{ID: "b1", Kind: proto.BackgroundTaskKindShell}},
+			Background: []proto.BackgroundTask{{ID: "b1", Kind: proto.BackgroundTaskKindShell}, {ID: "service", Kind: "shell", Daemon: true}},
 			Hierarchy:  &proto.SessionHierarchy{Children: &proto.SessionChildren{Working: 1, NeedsYou: 1}},
 		},
 	}

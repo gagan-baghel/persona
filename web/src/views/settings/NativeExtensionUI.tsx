@@ -20,6 +20,7 @@ import { openLink } from "../../lib/links";
 import { wideView } from "../../lib/code-view";
 import { currentLanguage, t } from "../../i18n";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
+import { ExtensionSheet } from "../extensions/ExtensionSheet";
 import { ExtensionStreamSections } from "../extensions/ExtensionStreamSections";
 import type { Action, UIStreamValue } from "../../lib/extension-wire";
 import { NATIVE_UI_VERSION } from "../../lib/extension-view-cache";
@@ -34,6 +35,7 @@ export function NativeExtensionUI({ openPage, readRememberedState, ...props }: P
   const [manager, setManager] = useState<string | undefined>(() => props.manager ?? confirmedDefaultManager());
   const [unavailable, setUnavailable] = useState(false);
   const [stack, setStack] = useState<Page[]>(() => [{ key: uuid(), ui: props.ui, state: props.state, title: props.title }]);
+  const [sheet, setSheet] = useState<{ key: string; ui: string; state?: string; title?: string; drawnTitle?: string } | null>(null);
   const stackRef = useRef(stack); stackRef.current = stack;
   const historied = props.history ?? (props.pages !== "open");
   // Settings draws the route back only at the first page; a pushed page's own Back replaces it.
@@ -70,6 +72,16 @@ export function NativeExtensionUI({ openPage, readRememberedState, ...props }: P
     const current = stackRef.current;
     const top = current[current.length - 1];
     if (top.key !== from) return;
+    if (p.presentation === "sheet") {
+      if (openPage?.(p)) return;
+      setSheet({
+        key: uuid(),
+        ui: p.ui || top.ui,
+        ...(p.state !== undefined ? { state: p.state } : {}),
+        ...(p.title ? { title: p.title } : {}),
+      });
+      return;
+    }
     if (openPage?.(p)) return;
     if (props.pages === "open") { navigate(pageHref(props.extension, p.ui || top.ui, p.state)); return; }
     const page = { ...p, ui: p.ui || top.ui, key: uuid(), legacy: legacy || top.legacy };
@@ -82,10 +94,18 @@ export function NativeExtensionUI({ openPage, readRememberedState, ...props }: P
     stackRef.current = next; setStack(next);
   }, [openPage, props.pages, props.extension, historied]);
   const pop = useCallback((from: string) => {
-    if (stackRef.current.at(-1)?.key !== from || stackRef.current.length <= 1) return;
+    if (stackRef.current.at(-1)?.key !== from) return;
+    if (stackRef.current.length <= 1) {
+      props.onClose?.();
+      return;
+    }
     if (historied) history.back();
     else { const next = stackRef.current.slice(0, -1); stackRef.current = next; setStack(next); }
-  }, [historied]);
+  }, [historied, props.onClose]);
+  const closeSheet = useCallback(() => setSheet(null), []);
+  const handleSheetTitle = useCallback((nextTitle: string | undefined) => {
+    setSheet((cur) => (cur ? { ...cur, drawnTitle: nextTitle } : null));
+  }, []);
   if (unavailable) return props.legacy({ ...props, openPage });
   if (!manager) return props.placeholder ?? <Loading />;
   // only the first page has a last view (ExtensionUI's `remember`)
@@ -93,9 +113,10 @@ export function NativeExtensionUI({ openPage, readRememberedState, ...props }: P
     <ConnectedPage
       {...props}
       placeholder={index ? undefined : props.placeholder}
-      onView={index ? (view, version, owner) => {
-        if (view.no_cache) props.onView?.(view, version, owner, page.ui);
+      onView={index ? (view, version, owner, _ui, native) => {
+        if (view.no_cache) props.onView?.(view, version, owner, page.ui, native);
       } : props.onView}
+      onTitle={index ? undefined : props.onTitle}
       onLegacyFallback={index ? undefined : props.onLegacyFallback}
       rememberedState={index ? undefined : props.rememberedState}
       readRememberedState={index ? undefined : readRememberedState}
@@ -108,7 +129,30 @@ export function NativeExtensionUI({ openPage, readRememberedState, ...props }: P
       pop={() => pop(page.key)}
       back={index > 0 ? stack[index - 1].title || t("settings-extensionview.back") : undefined}
     />
-  </div>)}</>;
+  </div>)}
+  {sheet && (
+    <ExtensionSheet open title={sheet.drawnTitle || sheet.title} onClose={closeSheet}>
+      <NativeExtensionUI
+        key={sheet.key}
+        {...props}
+        ui={sheet.ui}
+        state={sheet.state}
+        title={sheet.title}
+        bare
+        history={false}
+        onDepth={undefined}
+        onWide={undefined}
+        placeholder={undefined}
+        onView={undefined}
+        rememberedState={undefined}
+        readRememberedState={undefined}
+        onRememberedStateFailed={undefined}
+        openPage={openPage}
+        onTitle={handleSheetTitle}
+        onClose={closeSheet}
+      />
+    </ExtensionSheet>
+  )}</>;
 }
 function ConnectedPage(props: Props & {
   legacy: (props: Props) => ReactNode;
@@ -220,14 +264,15 @@ function ConnectedPage(props: Props & {
     active: props.active, history: false, navigation: { push: (p) => callbacks.current.push(p, true), pop: props.pop } });
   return <>
     {props.back && <Button tone="quiet" icon="chevronLeft" onClick={props.pop}>{props.back}</Button>}
-    {fallback ? legacy : adapter ? <><WidePage adapter={adapter} active={props.active} onWide={props.onWide} />
+    {fallback ? legacy : adapter ? <><WidePage adapter={adapter} active={props.active} onWide={props.onWide} onTitle={props.onTitle} />
       {props.onView && <KeptPage adapter={adapter} manager={props.manager} onView={props.onView} />}
-      <ExtensionStreamSections identity={identity} availableAdapter={adapter.session} fallback={null} loading={props.placeholder ?? <Loading />} active={props.active} compact={props.compact}
+      <ExtensionStreamSections identity={identity} availableAdapter={adapter.session} fallback={null} loading={props.placeholder ?? <Loading />} active={props.active} compact={props.compact} bare={props.bare}
         confirm={confirm} navigate={jump} readResult={adapter.readResult} onGap={fail} onError={error} />
       <HostConfirmation adapter={adapter} active={props.active} />
     </> : props.placeholder ?? <Loading />}
-    <Dialog open={!!confirmation} onClose={() => finish(false)} title={t("settings-extensionview.confirm_title")}>
-      <p>{confirmation?.action.confirm}</p><div className="flex gap-2"><Button tone="quiet" onClick={() => finish(false)}>{t("common.cancel")}</Button><Button onClick={() => finish(true)}>{t("settings-extensionview.ok")}</Button></div>
+    <Dialog open={!!confirmation} onClose={() => finish(false)} title={t("settings-extensionview.confirm_title")}
+      footer={<><Button tone="quiet" onClick={() => finish(false)}>{t("common.cancel")}</Button><Button tone="primary" onClick={() => finish(true)}>{t("settings-extensionview.ok")}</Button></>}>
+      <p className="leading-relaxed text-ink-2">{confirmation?.action.confirm}</p>
     </Dialog>
   </>;
 }
@@ -253,8 +298,8 @@ export function PagePermission({ adapter, ix }: { adapter: AppUIStreamPage; ix: 
   };
   return <Dialog open onClose={() => { void answer(false); }} title={t("settings-extensionview.confirm_title")}
     footer={<><Button tone="quiet" disabled={busy} onClick={() => { void answer(false); }}>{t("chat-interactions.deny")}</Button>
-      <Button busy={busy} onClick={() => { void answer(true); }}>{t("settings-extensionview.ok")}</Button></>}>
-    <p>{ix.summary}</p>
+      <Button tone="primary" busy={busy} onClick={() => { void answer(true); }}>{t("settings-extensionview.ok")}</Button></>}>
+    <p className="leading-relaxed text-ink-2">{ix.summary}</p>
   </Dialog>;
 }
 /** The page as drawn, for its next opening (ExtensionUI's `remember`), unless a field holds what was typed and not sent. */
@@ -263,12 +308,13 @@ function KeptPage({ adapter, manager, onView }: { adapter: AppUIStreamPage; mana
   useEffect(() => {
     if (!display) return;
     const hasDraft = display.sections.some((section) => section.items.some((item) => item.key && adapter.session.getDraft(item.key) !== undefined));
-    if (display.no_cache || !hasDraft) onView(display, NATIVE_UI_VERSION, manager);
+    if (display.no_cache || !hasDraft) onView(display, NATIVE_UI_VERSION, manager, undefined, true);
   }, [display, adapter, manager, onView]);
   return null;
 }
-function WidePage({ adapter, active, onWide }: { adapter: AppUIStreamPage; active: boolean; onWide?: (wide: boolean) => void }) {
+function WidePage({ adapter, active, onWide, onTitle }: { adapter: AppUIStreamPage; active: boolean; onWide?: (wide: boolean) => void; onTitle?: (title: string | undefined) => void }) {
   const state = useSyncExternalStore(adapter.session.subscribe, adapter.session.getState, adapter.session.getState);
   useEffect(() => { if (active && state.display) onWide?.(wideView(state.display)); }, [active, state.display, onWide]);
+  useEffect(() => { if (active && state.display) onTitle?.(state.display.title); }, [active, state.display, onTitle]);
   return null;
 }

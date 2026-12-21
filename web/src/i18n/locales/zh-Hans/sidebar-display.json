@@ -1,6 +1,10 @@
 {
   "row_header": "对话行显示内容",
   "todo_tag": "行内待办标记",
+  "direction_badge": "行内方向标识",
+  "directions_max_visible": "方向显示数量",
+  "directions_order": "方向排序",
+  "time_sort": "稳定时间排序",
   "unlimited": "不限",
   "save_failed": "未能保存显示设置，请重试。",
   "machine_badge": "行内电脑标记",

@@ -382,7 +382,7 @@ Every client follows this document with its own copy of the rules, each with the
 | :--- | :--- | :--- | :--- |
 | Web | `web/src/lib/todo-triage.ts` | `web/src/lib/todo-triage.test.ts`, `web/src/lib/todo-triage-fixture.test.ts` | Former To-dos page (`Todos.tsx`, removed in #27863) |
 | iOS / Mac | `apple/Shared/TodoTriage.swift` (`TodoTriageLogic`) | `apple/PersonaTests/TodoTriageTests.swift`, `apple/PersonaTests/TodoTriageFixtureTests.swift` | `apple/Persona/Views/Todos/TodosView.swift` |
-| Android | `android/core/domain/src/main/kotlin/persona/core/domain/tasks/TodoTriage.kt` | `android/core/domain/src/test/kotlin/persona/core/domain/tasks/TodoTriageTest.kt`, `TodoTriageFixtureTest.kt` | `android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt` |
+| Android | `android/core/domain/src/main/kotlin/persona/core/domain/tasks/TodoTriage.kt` | `android/core/domain/src/test/kotlin/persona/core/domain/tasks/TodoTriageTest.kt`, `TodoTriageFixtureTest.kt` | `android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/PersonalTodosScreen.kt` (the legacy `TodosScreen.kt` page was removed in #34278 PR-4) |
 | Hub | `server/internal/assistant/todo_triage.go` | `server/internal/assistant/todo_triage_test.go` | none: it tells when a leader's task is stuck (#3483) |
 
 The shared cases in `spec/fixtures/triage` are read by all four implementations: the web app, Apple and Android fixture
@@ -476,9 +476,11 @@ shapes are `TodoTimeline`, `TodoResult` and `TodoRecap` in `schema/wire/todo-vie
 
 In stage 2 the manager derives it, with no migration, from the stores it already keeps: the conversation feed's items
 about the to-do (the owner's instructions, relays, receipts, answered cards, reviews, reports), its decisions, its
-supervision ledger, its brief's request and log, and its runs' links and sessions. The rules live in
-`server/internal/assistant/todo/timeline`, pure as the projection is, and the shared cases in
-`spec/fixtures/todo-rounds` pin them; its README says what each entry is read from, the round rules and every line key.
+supervision ledger, its brief's request and log, and its runs' links and sessions. The rules for pairing entries and
+grouping rounds live in `server/internal/assistant/todo/timeline`. Its `timelinewire` package describes the stored
+rows and its `history` adapter reads them and builds the client responses. The shared cases in
+`spec/fixtures/todo-rounds` pin the results. Their README describes the source of each entry, the round rules and
+every line key.
 The paper shows the latest two rounds that are not Background ones, so a day's supervision never pushes the round that
 asks the owner off it.
 Receipts and relayed messages written since #10465 name their run; an older receipt goes to the one run on its

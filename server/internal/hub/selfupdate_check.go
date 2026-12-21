@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -35,13 +36,8 @@ func (u *updater) loop(ctx context.Context) {
 			}
 			u.syncAndroid(ctx)
 		}
-		if _, err := u.check(ctx); err != nil {
-			continue
-		}
-		if u.wantsAuto() {
-			go u.install(ctx, true)
-		} else {
-			u.noteHeld(ctx)
+		if job, start, _ := u.reserveCheck(ctx, updateCheckOptions{autoAfter: true}); start {
+			u.finishCheck(ctx, job, ctx)
 		}
 	}
 }
@@ -120,26 +116,25 @@ func (u *updater) check(ctx context.Context) (*update.Published, error) {
 }
 
 func (u *updater) checkMode(ctx context.Context, preview bool) (*update.Published, error) {
-	if err := u.admitUpdate(); err != nil {
+	job, start, err := u.reserveCheck(ctx, updateCheckOptions{preview: preview})
+	if err != nil {
 		return nil, err
 	}
-	if err := u.load(ctx); err != nil {
+	if start {
+		u.finishCheck(ctx, job, ctx)
+	}
+	if job == nil {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		return u.release, nil
+	}
+	if err := job.wait(ctx); err != nil {
 		return nil, err
 	}
-	if !preview {
-		u.recordRolledBack(ctx)
-	}
-	u.mu.Lock()
-	if u.checking || (u.developmentLocked() && u.updateActiveLocked()) {
-		r := u.release
-		u.mu.Unlock()
-		return r, nil
-	}
-	u.checking = true
-	u.opGen++
-	dev := u.developmentLocked()
-	u.mu.Unlock()
-	defer func() { u.mu.Lock(); u.checking = false; u.mu.Unlock() }()
+	return job.candidate, nil
+}
+
+func (u *updater) performCheck(ctx context.Context, preview, dev bool) (*update.Published, error) {
 	if dev {
 		if !preview {
 			u.setCheckState("checking", "")
@@ -171,8 +166,8 @@ func (u *updater) checkMode(ctx context.Context, preview bool) (*update.Publishe
 	}
 	u.setCheckState("checking", "")
 	cctx, cancel := context.WithTimeout(ctx, updateRequestLimit)
-	defer cancel()
 	r, err := update.CheckChannel(cctx, u.client, source, target.channel, u.h.build.Edition)
+	cancel()
 	if err == nil && target.beta {
 		// A pointer only names the newest prerelease; download its immutable
 		// tag, never the pointer's own placeholder binaries.
@@ -191,6 +186,7 @@ func (u *updater) checkMode(ctx context.Context, preview bool) (*update.Publishe
 		active := u.updateActiveLocked()
 		u.mu.Unlock()
 		if !active && u.h.build.Newer(r.Manifest.Build) {
+			u.setCheckStage(ctx, updateprogram.Preflight(), r.Manifest.Version)
 			preflight = u.candidatePreflight(ctx, r, "")
 		}
 		if err := u.admitUpdate(); err != nil {

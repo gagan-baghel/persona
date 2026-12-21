@@ -16,12 +16,12 @@ import (
 )
 
 type knowledgeFolderTestHub struct {
-	Hub
+	Hub         Hub
 	remoteCalls int
 	offline     bool
 }
 
-func (h *knowledgeFolderTestHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+func (h *knowledgeFolderTestHub) deviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	switch call.Method {
 	case devicewire.KnowledgeSearch, devicewire.KnowledgeRead:
 		h.remoteCalls++
@@ -61,7 +61,7 @@ func TestRemoteKnowledgeTools(t *testing.T) {
 	f.hello = cfg.Over(f.hello)
 	h := &knowledgeFolderTestHub{Hub: f}
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: h, Devices: newFleetDevs(), Store: func() Store { return st }, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}))
+	s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: h.deviceCall}, Devices: newFleetDevs(), Store: func() Store { return st }, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}))
 	t.Cleanup(s.knowledge.End)
 	for _, assistant := range []bool{true, false} {
 		tools := s.mcpTools(ctx, assistant)
@@ -73,15 +73,7 @@ func TestRemoteKnowledgeTools(t *testing.T) {
 	}
 	call := func(session, tool string, assistant bool, args json.RawMessage) proto.ToolResult {
 		t.Helper()
-		raw, err := json.Marshal(map[string]any{"name": tool, "args": args, "session_id": session, "assistant": assistant})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, handled, err := s.NodeRequest(ctx, "mac", "mcp.call", raw)
-		if err != nil || !handled {
-			t.Fatalf("mcp.call: handled=%v, err=%v", handled, err)
-		}
-		return out.(proto.ToolResult)
+		return privacyRequest(t, s, "mac", "mcp.call", map[string]any{"name": tool, "args": args, "session_id": session, "assistant": assistant}).(proto.ToolResult)
 	}
 	search := json.RawMessage(`{"source":"notes","query":"synthesis","path":"~/outside"}`)
 	finishStart := s.beginAssistantStart("mac")

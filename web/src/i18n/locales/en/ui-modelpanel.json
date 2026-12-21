@@ -17,6 +17,7 @@
   "effort": "Thinking effort",
   "faster": "Faster",
   "smarter": "Smarter",
+  "model_source": "Source: {owner}",
   "context": "{value} context",
   "engine": "Agent",
   "typed_before": "Typed before",
@@ -105,5 +106,7 @@
   "hide_launcher": "Hide {provider} from picker",
   "hidden_launchers": "Hidden ({count})",
   "restore_launcher": "Show",
-  "restore_all_launchers": "Show all hidden"
+  "restore_all_launchers": "Show all hidden",
+  "direct_api": "Direct API",
+  "direct_api_badge": "API"
 }

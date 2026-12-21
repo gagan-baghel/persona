@@ -91,6 +91,7 @@ internal fun settingsHomeGroupOf(page: SettingsPage): SettingsHomeGroup = when (
     SettingsPage.Diagnostics,
     SettingsPage.Hubs,
     SettingsPage.HubUpdate,
+    SettingsPage.SharingLinks,
     SettingsPage.Storage,
     SettingsPage.Labs,
     -> SettingsHomeGroup.System

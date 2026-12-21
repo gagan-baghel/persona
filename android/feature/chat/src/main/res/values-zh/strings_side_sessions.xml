@@ -2,7 +2,7 @@
 <resources>
     <string name="chat_side_sessions">分支会话</string>
     <string name="chat_side_sessions_count">分支会话（%1$d）</string>
-    <string name="chat_side_sessions_needs_you">有分支会话需要你</string>
+    <string name="chat_side_sessions_needs_you">有分支会话需要你处理</string>
     <string name="chat_side_sessions_empty">没有分支会话</string>
     <string name="chat_side_session_untitled">分支会话</string>
 </resources>

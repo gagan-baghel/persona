@@ -1,32 +1,19 @@
 package spaceprofileadapt_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/domainkit/outcome"
 )
 
-func TestReadSupervisionReadsTheTrackOverride(t *testing.T) {
-	for _, c := range []struct {
-		name, supervision, override, want string
-	}{
-		{"named", "leaders", `{"supervisor":"conv-lead","tag_focus":[]}`, "conv-lead"},
-		{"routine names one too", "routine", `{"supervisor":"conv-lead"}`, "conv-lead"},
-		{"none switches it off", "none", `{"supervisor":"conv-lead"}`, ""},
-		{"no override", "leaders", ``, ""},
-		{"none named", "leaders", `{"tag_focus":[]}`, ""},
-		{"not a string", "leaders", `{"supervisor":3}`, ""},
-		{"spaces", "leaders", `{"supervisor":"a b"}`, ""},
-		{"broken", "leaders", `{`, ""},
-	} {
-		if got := spaceprofileadapt.ReadSupervision(c.supervision, c.override).Supervisor; got != c.want {
-			t.Errorf("%s: ReadSupervision = %q, want %q", c.name, got, c.want)
-		}
-	}
-	if spaceprofileadapt.CheckSupervisorJSON(`""`) != nil ||
+func TestLegacySupervisorValidation(t *testing.T) {
+	if spaceprofileadapt.CheckSupervisorJSON(`null`) == nil || spaceprofileadapt.CheckSupervisorJSON(`""`) != nil ||
 		spaceprofileadapt.CheckSupervisorJSON(`"x"`) != nil ||
 		spaceprofileadapt.CheckSupervisorJSON(`["x"]`) == nil ||
 		spaceprofileadapt.CheckSupervisorJSON(`"a b"`) == nil ||
@@ -42,6 +29,14 @@ func TestCatalogJudgeWorkdir(t *testing.T) {
 	cat.Add(spaceprofileadapt.Record{Slug: "qa-notes", DirName: "tracks/qa-notes"})
 	cat.Add(spaceprofileadapt.Record{Slug: "qa-custom", DirName: "tracks/qa-custom", WorkDirRoot: "runners"})
 
+	cat.AddStateDir(".legacy-state")
+	for _, state := range []string{".legacy-state", ".persona"} {
+		path := "/home/me/" + state + "/tracks/qa-custom/runners/job"
+		owner, v := cat.JudgeWorkdirForCaller(path, "qa-custom")
+		if !v.Allows() || owner.Slug != "qa-custom" || cat.OwnerSpaceSlug(path).Slug != owner.Slug {
+			t.Errorf("custom root rejected: %s", path)
+		}
+	}
 	if v := cat.JudgeWorkdir(""); !v.Allows() {
 		t.Fatalf("empty cwd should be allowed, got %v", v)
 	}
@@ -105,6 +100,7 @@ func TestCheckWorkdirRootAndResolveListScope(t *testing.T) {
 		wantErr  bool
 	}{
 		{`{}`, false, true, false},
+		{`{"scope":"space","space":"qa-notes"}`, false, true, false},
 		{`{"scope":"main"}`, true, false, false},
 		{`{"space":""}`, true, false, false},
 		{`{"scope":"all"}`, true, true, false},
@@ -116,6 +112,50 @@ func TestCheckWorkdirRootAndResolveListScope(t *testing.T) {
 		}
 		if sf == nil && (sc.Includes(spaceprofile.SlugMain()) != tc.wantMain || sc.Includes(qaNotes) != tc.wantNote) {
 			t.Fatalf("%s: main=%v notes=%v", tc.raw, sc.Includes(spaceprofile.SlugMain()), sc.Includes(qaNotes))
+		}
+	}
+}
+
+func TestSpaceWorkdirRootGuard(t *testing.T) {
+	var cat spaceprofileadapt.Catalog
+	cat.AddStateDir(".persona")
+	cat.SetDataDir("/state")
+	for _, root := range []string{"/home/me/.persona/tracks/qa-notes", "/state/tracks/qa-notes", "/home/me/.persona/health"} {
+		for suffix, allowed := range map[string]bool{"": false, "/scratch": false, "/notes": false, "/work": true, "/work/sub": true} {
+			if cat.JudgeWorkdir(root+suffix).Allows() != allowed {
+				t.Errorf("%s: want allowed=%v", root+suffix, allowed)
+			}
+		}
+	}
+}
+
+func TestCatalogPreservesStateAlias(t *testing.T) {
+	home := t.TempDir()
+	state, alias := filepath.Join(home, compat.StateDir), filepath.Join(home, ".persona")
+	if err := os.MkdirAll(filepath.Join(state, "tracks", "space-a", "work"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(state, alias); err != nil {
+		t.Fatal(err)
+	}
+	var cat spaceprofileadapt.Catalog
+	cat.SetDataDir(filepath.ToSlash(state))
+	cat.AddStateDir(".persona")
+	cat.AddStateDir(compat.StateDir)
+	cat.Add(spaceprofileadapt.Record{Slug: "space-a", DirName: "tracks/space-a"})
+	for _, root := range []string{state, alias} {
+		cwd := filepath.ToSlash(filepath.Join(root, "tracks", "space-a", "work"))
+		if owner, v := cat.JudgeWorkdirForCaller(cwd, "space-a"); owner.Slug != "space-a" || !v.Allows() {
+			t.Errorf("rejected %s: %+v, %v", cwd, owner, v)
+		}
+		if _, v := cat.JudgeWorkdirForCaller(cwd, ""); !v.Rejected() {
+			t.Errorf("main accepted %s", cwd)
+		}
+		if _, v := cat.JudgeWorkdirForCaller(cwd+"/.claude", "space-a"); !v.Rejected() {
+			t.Errorf("accepted control directory under %s", cwd)
+		}
+		if owner, v := cat.JudgeWorkdirForCaller(filepath.ToSlash(filepath.Join(root, "tracks", "space-ab", "work")), "space-a"); owner.Slug != "space-ab" || !v.Rejected() {
+			t.Errorf("prefix collision under %s", root)
 		}
 	}
 }

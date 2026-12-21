@@ -30,7 +30,7 @@ type Record struct {
 }
 
 func Present(status boundthread.Status, root *assistantwire.SessionRef, revision int64) extwire.UIConversationBinding {
-	body := extwire.UIConversationBinding{Status: status.Wire(), Revision: revision}
+	body := extwire.UIConversationBinding{Status: extwire.UIConversationStatus(status.Wire()), Revision: revision}
 	if root != nil {
 		body.Conversation = &extwire.UIConversationRef{Machine: wireids.MachineID(root.MachineID), Session: wireids.SessionID(root.SessionID)}
 	}

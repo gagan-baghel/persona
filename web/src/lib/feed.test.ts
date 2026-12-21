@@ -6,6 +6,7 @@ import {
   cardSent,
   dayLabel,
   displayLines,
+  feedClearFloorAt,
   field,
   loadedFrom,
   getFeedState,
@@ -14,6 +15,7 @@ import {
   loadFeed,
   loadToday,
   mergeInto,
+  onFeedClearFloor,
   quickResult,
   receiptState,
   recordPlanDecision,
@@ -269,6 +271,27 @@ describe("negotiated feed windows", () => {
     await loadEarlierFeed(conversation, Date.parse(at("01")));
     await loadFeed(conversation);
     expect(queries).toEqual(["?paginate=1", "?cursor=legacy-cursor&snapshot=0", `?paginate=1&since=${encodeURIComponent(later.at)}`]);
+  });
+
+  it("exposes the authoritative clear floor and notifies only when it advances", () => {
+    const conversation = "tail-clear-floor-listeners";
+    const first = "2026-11-10T08:35:00.123456789Z";
+    const second = "2026-11-10T08:36:00Z";
+    const heard: [string, number][] = [];
+    const stop = onFeedClearFloor((key, floor) => { if (key === conversation) heard.push([key, floor]); });
+    try {
+      expect(feedClearFloorAt(conversation)).toBeUndefined();
+      setFeedClearFloor(conversation, first);
+      expect(feedClearFloorAt(conversation)).toBe(Date.parse(first));
+      setFeedClearFloor(conversation, first);
+      setFeedClearFloor(conversation, "2026-11-10T08:34:00Z");
+      expect(heard).toEqual([[conversation, Date.parse(first)]]);
+      setFeedClearFloor(conversation, second);
+      expect(heard).toEqual([[conversation, Date.parse(first)], [conversation, Date.parse(second)]]);
+      expect(feedClearFloorAt(conversation)).toBe(Date.parse(second));
+    } finally {
+      stop();
+    }
   });
 
   it("drops a cleared tail's cursors and ignores its in-flight history", async () => {
@@ -555,7 +578,7 @@ describe("a task whose agent did not start (#1077, #1142)", () => {
       expect(await removeTask(unstarted, ask)).toBe(true);
       expect(ask).toHaveBeenCalledOnce();
       expect(ask.mock.calls[0][0]).not.toContain("「Agents」页面");
-      expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith("/todos/t1") && init?.method === "DELETE")).toBe(true);
+      expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith("/tasks/t1") && init?.method === "DELETE")).toBe(true);
       expect(getFeedState().routes.c1).toBeUndefined();
       expect(getPanel()).toBeNull();
     });
@@ -575,7 +598,7 @@ describe("a task whose agent did not start (#1077, #1142)", () => {
       await Promise.all([first, second]);
       const posts = fetcher.mock.calls.filter(([, init]) => init?.method === "POST");
       expect(posts).toHaveLength(1);
-      expect(String(posts[0][0])).toMatch(/\/todos\/t1\/retry$/);
+      expect(String(posts[0][0])).toMatch(/\/tasks\/t1\/retry$/);
       expect(getFeedState().busy[retryKey("t1")]).toBe(false);
     });
 

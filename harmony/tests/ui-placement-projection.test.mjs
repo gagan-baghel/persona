@@ -14,7 +14,7 @@ registerHooks({
 });
 
 const { nativeActionOrder, placementMovePatch, projectUIPlacements } = await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
-const { composerModelEditor, composerModelVariant, composerModelVariantPatch,
+const { composerModelEditor, deviceChatToolRows, composerModelVariant, composerModelVariantPatch,
   conversationActionLayout, conversationHeaderLayout, conversationHeaderPatch, conversationHeaderRows,
   conversationPlacementPatch, conversationPlacementReset, conversationPlacementRows } =
   await import('../entry/src/main/ets/core/ConversationPlacements.ts');
@@ -515,4 +515,53 @@ test('the first edit and section reset use only the registered region and curren
     }
   }
   assert.equal(conversationPlacementPatch(nativeRead(), 'compact', 'composer', 'core/composer.send', 'hidden'), undefined);
+});
+
+test('only shipped menus fall back to More before adoption, accepted defaults and scoped choices win', () => {
+  const messages = ['core/message.ask-on-side', 'core/message.send-to-main'];
+  const composer = ['core/composer.reference-knowledge', 'core/composer.reference-todo',
+    'core/composer.reference-inbox', 'core/composer.ask-on-side', 'core/composer.mention'];
+  for (const [section, region, ids] of [['messages', footerID, messages], ['composer', composerID, composer]]) {
+    const unknown = 'core/future.action';
+    const recommendation = placement('global', region, [...ids.map(id => bound(id, 'hidden')), bound(unknown, 'more')]);
+    const read = nativeRead([]);
+    read.recommendation = { ...nativeRecommendation, baseline: [recommendation] };
+    const accepted = { ...read, layout: { ...read.layout, baseline: [recommendation],
+      overrides: [placement('harmony:regular', region, ids.map(id => ({ id, visibility: 'more' })))] } };
+    for (const form of ['compact', 'regular']) {
+      const legacy = conversationActionLayout(undefined, form, section);
+      const upgraded = conversationActionLayout(read, form, section);
+      const current = conversationActionLayout(accepted, form, section);
+      const rows = conversationPlacementRows(read, form, 'ready', section);
+      for (const id of ids) {
+        assert.equal(legacy.visibility.get(id), 'more');
+        assert.equal(upgraded.visibility.get(id), 'more');
+        assert.equal(current.visibility.get(id), form === 'compact' ? 'hidden' : 'more');
+        const row = rows.find(candidate => candidate.id === id);
+        assert.ok(row.canEdit);
+        assert.equal(row.visibility, 'more');
+        assert.equal(!!row.menuOnly, section === 'composer');
+        assert.deepEqual(conversationPlacementPatch(read, form, section, id, 'hidden').operations.map(op => op.op),
+          ['adopt_recommendation', 'set_visibility']);
+      }
+      assert.equal(current.visibility.has(unknown), false);
+      assert.equal(conversationPlacementPatch(read, form, section, unknown, 'more'), undefined);
+      for (const id of section === 'messages' ? ['read-aloud'] : ['ocr', 'doc_scan']) {
+        assert.equal(legacy.visibility.get(id), 'more');
+        assert.equal(conversationActionLayout(read, form, section, [id]).visibility.get(id), 'hidden');
+        assert.equal(conversationPlacementPatch(read, form, section, id, 'more'), undefined);
+      }
+    }
+  }
+});
+
+test('device rows offer only existing local choices and never create public placement edits', () => {
+  const rows = deviceChatToolRows('compact', ['ocr'], true);
+  assert.deepEqual(rows.map(row => [row.id, row.visibility]),
+    [['read-aloud', 'more'], ['ocr', 'hidden'], ['doc_scan', 'more']]);
+  for (const row of rows) {
+    assert.ok(row.menuOnly && row.canEdit && !row.canRestore);
+    assert.ok(!row.region.entries.includes(row.id));
+  }
+  assert.ok(deviceChatToolRows('regular', [], false).every(row => !row.canEdit));
 });

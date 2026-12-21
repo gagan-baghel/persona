@@ -64,7 +64,7 @@ func newTP1Host(t *testing.T) *tp1Host {
 	t.Helper()
 	h := &tp1Host{FakeBase: platformtest.NewBase(t), nodes: map[string]nodeAnswerTP1{}}
 	h.HandleCalls(h.nodeCall)
-	h.history = logicalhistory.New(logicalHistoryHostTP1{FakeBase: h.FakeBase})
+	h.history = logicalhistory.New(logicalHistoryHostTP1{FakeBase: h.FakeBase}, nil)
 	return h
 }
 
@@ -194,32 +194,8 @@ func (h *tp1Host) historySession(ctx context.Context, machine, sid string) (prot
 	return h.Session(ctx, machine, sid)
 }
 
-// physicalAliases is the root's physicalAliases (logical_aliases.go) on the fake hub's machines, which have no other
-// name: the machine alone. It answers PhysicalLogicalConversation only: the component does not ask the Host's.
-func (h *tp1Host) physicalAliases(machine string) []string { return []string{machine} }
-
-// PhysicalLogicalConversation is the root's physicalLogicalConversation (logical_aliases.go), verbatim: every alias
-// read, and conflicting roots fail closed.
-func (h *tp1Host) PhysicalLogicalConversation(ctx context.Context, st LogicalStore, machine, session string) (*db.LogicalConversation, error) {
-	var found *db.LogicalConversation
-	for _, alias := range h.physicalAliases(machine) {
-		c, err := st.LogicalConversation(ctx, alias, session)
-		if err != nil {
-			return nil, err
-		}
-		if c == nil {
-			continue
-		}
-		if c.Deleted {
-			return nil, db.ErrConversationDeleted
-		}
-		if found != nil && (found.MachineID != c.MachineID || found.SessionID != c.SessionID) {
-			return nil, db.ErrConversationEpoch
-		}
-		found = c
-	}
-	return found, nil
-}
+// The fake hub lists each physical machine under a single id.
+func (h *tp1Host) PhysicalAliases(machine string) []string { return []string{machine} }
 
 // SpaceConversationOnMachine is the root's spaceConversationOnMachine (conversations.go), which is its
 // lookupConversationOnMachines on the one machine: machine's listed assistant conversation id in the space in names

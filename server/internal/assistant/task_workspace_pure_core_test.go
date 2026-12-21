@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -134,13 +135,13 @@ func testPureCoreBackgroundReads(t *testing.T) {
 			TodoID: id, Supervisor: lead, State: reviewParked, Reviews: reviews, UpdatedAt: before,
 		}))
 	}
-	_, err = st.SetTodoSomeday(ctx, deferred, new(db.SomedayNoDate))
+	_, err = st.SetTodoSomeday(ctx, deferred, ptr(db.SomedayNoDate))
 	mustDo(t, err)
 	_, err = st.LinkTodoAgent(ctx, parked, "box", "agent_waiting", "Vendor Agent", "/code/app", "claude", "", before)
 	mustDo(t, err)
 	_, err = st.LinkTodoAgent(ctx, closed, "box", "agent_finished", "Release Agent", "/code/app", "claude", "", before)
 	mustDo(t, err)
-	_, err = st.UpdateTodo(ctx, closed, nil, nil, new(true), now)
+	_, err = st.UpdateTodo(ctx, closed, nil, nil, ptr(true), now)
 	mustDo(t, err)
 
 	e := pureCoreEnv(t, st, nil)
@@ -153,7 +154,7 @@ func testPureCoreBackgroundReads(t *testing.T) {
 	if stalled.Unknown || stalled.Parked != 1 || len(stalled.Samples) != 1 || stalled.Samples[0].TodoID != parked {
 		t.Fatalf("self-check stalled tasks = %+v, want the parked task and no Someday task", stalled)
 	}
-	report := e.s.snapshot(ctx).Todos
+	report := e.s.snapshotWithCards(ctx).Todos
 	if report == nil || len(report.Links) != 1 || report.Links[0].TodoID != parked || report.Links[0].SessionID != "agent_waiting" ||
 		len(report.Completed) != 1 || report.Completed[0].TodoID != closed || report.Completed[0].SessionID != "agent_finished" {
 		t.Fatalf("Fleet task attribution = %+v", report)
@@ -188,7 +189,8 @@ func testPureCoreWorkspace(t *testing.T) {
 	)
 	h := workspaceTestHarnessOn(st, e.s, e.f)
 	const args = `{"tasks":[{"title":"Coordinate a release","prompt":"Check both repositories","role":"worker","machine":"box","permission":"bypassPermissions","why":"Both repositories are on this computer","done_when":["Both release checks pass"],"workspace":{"container":{"selected_repo_ids":["repo_web","repo_api"],"host":"herdr"}}}]}`
-	_, err := e.s.toolTaskPlan(ctx, "conv1", json.RawMessage(args))
+	// Keep the plan pending for the restart and explicit start below.
+	_, err := e.s.toolTaskPlan(autonomy.WithExternalDataTurnContext(ctx), "conv1", json.RawMessage(args))
 	mustDo(t, err)
 	plan := readonlyFeedPlan(t, e.s, "conv1")
 	e = pureCoreEnv(t, st, e.f)

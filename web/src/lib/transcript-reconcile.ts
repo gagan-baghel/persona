@@ -79,10 +79,16 @@ function sameCommittedItem(a: Item, b: Item): boolean {
     (a.image?.data ?? "") === (b.image?.data ?? "") &&
     a.fold?.through_seq === b.fold?.through_seq &&
     (a.fold?.through_id ?? "") === (b.fold?.through_id ?? "") &&
+    (a.fold?.scope ?? "") === (b.fold?.scope ?? "") &&
+    (a.fold?.rounds ?? 0) === (b.fold?.rounds ?? 0) &&
+    sameValue(a.fold?.categories ?? [], b.fold?.categories ?? []) &&
     a.fold?.items === b.fold?.items &&
     a.fold?.tools === b.fold?.tools &&
     a.fold?.thoughts === b.fold?.thoughts &&
+    (a.fold?.errors ?? 0) === (b.fold?.errors ?? 0) &&
     Boolean(a.fold?.supervision_user) === Boolean(b.fold?.supervision_user) &&
+    (a.fold?.owner_alert ?? "") === (b.fold?.owner_alert ?? "") &&
+    (a.fold?.unrecovered_error ?? "") === (b.fold?.unrecovered_error ?? "") &&
     (a.fold?.until ?? "") === (b.fold?.until ?? "") &&
     (a.compact?.trigger ?? "") === (b.compact?.trigger ?? "") &&
     (a.compact?.pre_tokens ?? 0) === (b.compact?.pre_tokens ?? 0) &&
@@ -157,7 +163,10 @@ export function reconcileHistoryTail(input: ReconcileTailInput): ReconcileTailRe
       openFold.items === pItem.fold.items &&
       openFold.tools === pItem.fold.tools &&
       openFold.thoughts === pItem.fold.thoughts &&
+      (openFold.errors ?? 0) === (pItem.fold.errors ?? 0) &&
       Boolean(openFold.supervision_user) === Boolean(pItem.fold.supervision_user) &&
+      (openFold.owner_alert ?? "") === (pItem.fold.owner_alert ?? "") &&
+      (openFold.unrecovered_error ?? "") === (pItem.fold.unrecovered_error ?? "") &&
       prevInOverlap.some((item) => insideFold(item, pItem))
     ) {
       matchedExpandedIds.add(pItem.id);
@@ -179,13 +188,19 @@ export function reconcileHistoryTail(input: ReconcileTailInput): ReconcileTailRe
   const preservedExpanded = matchedExpandedFolds.length
     ? prevInOverlap.filter((item) => matchedExpandedFolds.some((fold) => insideFold(item, fold)))
     : [];
-  const prefix = [
-    ...prevItems.filter((item) => item.seq < pageFirstSeq),
-    ...preservedExpanded,
-  ];
   const visiblePage = matchedExpandedIds.size
     ? pageItems.filter((item) => !matchedExpandedIds.has(item.id))
     : pageItems;
+  const expandedIds = new Set(preservedExpanded.map((item) => item.id));
+  const protectedOverlap = withoutFolded(
+    prevInOverlap.filter((item) => !expandedIds.has(item.id) && Boolean(item.supervisionUser || item.ownerAlertAttempt || item.unrecoveredError || item.protectedSpan)),
+    visiblePage,
+  );
+  const prefix = [
+    ...prevItems.filter((item) => item.seq < pageFirstSeq),
+    ...preservedExpanded,
+    ...protectedOverlap,
+  ];
 
   const tailPushes = pushes.filter((item) => item.seq >= pageFirstSeq);
   const items = mergeItems(mergeItems(prefix, visiblePage), withoutFolded(tailPushes, pageItems));
@@ -200,3 +215,6 @@ export function reconcileHistoryTail(input: ReconcileTailInput): ReconcileTailRe
     incomingCommitted,
   };
 }
+
+// Re-exported so the chat view's existing lazy reconcile chunk also carries the IndexedDB feed cache orchestration.
+export { runFeedCacheSync } from "./feed-cache-sync";

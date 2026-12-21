@@ -124,7 +124,7 @@ func (s *Service) ownerKeepsAgentCard(ctx context.Context, ix proto.Interaction)
 	case cardConfirmOutbound, cardExtensionApproval, cardToolPermission, cardDeviceControl:
 		return false
 	}
-	if cfg.supervisorConversation(ix.SessionID) {
+	if s.supervisorConversation(ctx, ix.SessionID) {
 		return false
 	}
 	// A dispatched agent's card climbs its custody chain (its to-do's ladder first, card_route.go) in every scope but

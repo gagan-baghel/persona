@@ -8,9 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/mailwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // slowMail answers each account's inbox page after a fixed delay, the way a slow IMAP server does; an account in
@@ -25,8 +23,6 @@ type slowMail struct {
 	running  atomic.Int32
 	peak     atomic.Int32
 }
-
-func (*slowMail) Tools() []proto.Tool { return nil } // registering the mail connector lists them
 
 func (m *slowMail) ListAccounts() ([]mailwire.MailAccount, error) { return m.accounts, nil }
 
@@ -58,11 +54,8 @@ func (m *slowMail) ListMessages(ctx context.Context, opts mailwire.ListOptions) 
 func newSlowMailHub(t *testing.T, m *slowMail) *Manager {
 	t.Helper()
 	h := newTestManager(t)
-	h.connectors = connector.NewRegistry(nil)
 	h.mail = m
-	if err := h.addConnector(mailConnector{h: h}); err != nil {
-		t.Fatal(err)
-	}
+	registerMailFixture(t, h)
 	return h
 }
 

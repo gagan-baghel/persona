@@ -149,12 +149,12 @@ func TestAssistantPromptUsesReportedStorageRoots(t *testing.T) {
 	if strings.Contains(text, "~/.persona/") || strings.Contains(text, "~/.persona/") {
 		t.Fatal("hardcoded default root overrides reported storage roots")
 	}
-	if !strings.Contains(text, "也可以用文件工具直接读取此目录") {
+	if !strings.Contains(text, "可直读") {
 		t.Fatal("a local assistant was not allowed to read its local knowledge directory")
 	}
 	f.devices[0].Kind = "link"
 	text = s.claudeMD(ctx, "server", false)
-	if strings.Contains(text, "也可以用文件工具直接读取此目录") || !strings.Contains(text, "通过 `kb_*` 工具读取") {
+	if strings.Contains(text, "可直读") || !strings.Contains(text, "在 hub 用 `kb_*` 读") {
 		t.Fatal("a remote assistant was told to read the hub's local files directly")
 	}
 }

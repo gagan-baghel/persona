@@ -92,7 +92,7 @@ struct APISendTests {
         let mainPath = "/api/v1/sessions/server/main-runtime/messages"
         let tz = TimeZone.current.identifier
         hub.on("GET", "/api/v1/assistant",
-               json: #"{"machine_id":"server","main":"main-runtime","launcher":"agy","cwd":"/w","conversations":[],"timezone":"\#(tz)"}"#)
+               json: #"{"machine_id":"server","main":"main-runtime","launcher":"agy","cwd":"/w","conversations":[],"interject_background":true,"timezone":"\#(tz)"}"#)
 
         var mode = 0
         hub.on("POST", mainPath) { req in
@@ -114,9 +114,13 @@ struct APISendTests {
         model.linkHooksForTests = (transport: transport, socket: { SyncSocket() })
         model.connectOnly(.demo)
         await model.refreshAssistant()
+        let row = try JSON.decoder.decode(Session.self, from: Data(
+            #"{"machine_id":"server","session_id":"main-runtime","status":"working","assistant":true}"#.utf8))
+        model.applySessions([row.key.machineRef: [row]])
 
         // 1) Uncertain timeout keeps the retry id; 2) retry reuses the exact same client_msg_id and X-Persona-Op-Id.
         await model.askPersona("Hand off task A")
+        model.replaceInteractions("", [Interaction(id: "question", machineID: "server", sessionID: "main-runtime", kind: .question)])
         await model.askPersona("Hand off task A")
         // 3) After delivery succeeded, the same text gets a new client_msg_id.
         await model.askPersona("Hand off task A")
@@ -126,6 +130,11 @@ struct APISendTests {
 
         let sent = hub.sent("POST", mainPath)
         try #require(sent.count == 5)
+        let choices = try sent.prefix(3).map { request in
+            let data = try #require(request.body)
+            return try (JSONSerialization.jsonObject(with: data) as? [String: Any])?["steer"] as? Bool
+        }
+        #expect(choices == [true, true, false])
         let ids: [String] = try sent.map { req in
             let body = try #require(req.body)
             let fields = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])

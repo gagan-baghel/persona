@@ -22,12 +22,12 @@ import (
 // Bytes the official SDK (oapi-sdk-go v3.12.2, ws.Frame.Marshal / ws.NewPingFrame) wrote for the same frames.
 func TestFrameMatchesTheSDK(t *testing.T) {
 	data := &Frame{SeqID: 7, LogID: 300, Service: 42, Method: frameData,
-		Headers: []Header{{"type", "event"}, {"message_id", "m1"}, {"sum", "1"}}, Payload: []byte(`{"a":1}`)}
+		Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "m1"}, {Key: "sum", Value: "1"}}, Payload: []byte(`{"a":1}`)}
 	const sdkData = "080710ac02182a20012a0d0a047479706512056576656e742a100a0a6d6573736167655f696412026d312a080a0373756d12013132003a0042077b2261223a317d4a00"
 	if got := hex.EncodeToString(data.Marshal()); got != sdkData {
 		t.Fatalf("data frame\n got %s\nwant %s", got, sdkData)
 	}
-	ping := &Frame{Service: 42, Method: frameControl, Headers: []Header{{"type", "ping"}}}
+	ping := &Frame{Service: 42, Method: frameControl, Headers: []Header{{Key: "type", Value: "ping"}}}
 	const sdkPing = "08001000182a20002a0c0a0474797065120470696e6732003a004a00"
 	if got := hex.EncodeToString(ping.Marshal()); got != sdkPing {
 		t.Fatalf("ping\n got %s\nwant %s", got, sdkPing)
@@ -300,7 +300,7 @@ func newFakeFeishu(t *testing.T) *fakeFeishu {
 				if fr.Service != 9 {
 					t.Errorf("ping service = %d", fr.Service)
 				}
-				pong := &Frame{Method: frameControl, Service: 9, Headers: []Header{{"type", "pong"}}, Payload: []byte(`{"PingInterval":1}`)}
+				pong := &Frame{Method: frameControl, Service: 9, Headers: []Header{{Key: "type", Value: "pong"}}, Payload: []byte(`{"PingInterval":1}`)}
 				_ = c.Write(context.Background(), websocket.MessageBinary, pong.Marshal())
 			} else {
 				f.answers = append(f.answers, fr)
@@ -355,7 +355,7 @@ func TestConnDeliversEventsAndAnswers(t *testing.T) {
 	whole := `{"schema":"2.0","header":{"event_type":"im.message.receive_v1"}}`
 	for i, part := range []string{whole[:20], whole[20:]} {
 		f.send(ws, &Frame{SeqID: uint64(i), Service: 9, Method: frameData, Payload: []byte(part),
-			Headers: []Header{{"type", "event"}, {"message_id", "e1"}, {"sum", "2"}, {"seq", string(rune('0' + i))}}})
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: string(rune('0' + i))}}})
 	}
 	select {
 	case p := <-got:
@@ -365,7 +365,7 @@ func TestConnDeliversEventsAndAnswers(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("event not delivered")
 	}
-	f.send(ws, &Frame{SeqID: 5, Service: 9, Method: frameData, Payload: []byte(`{"card":1}`), Headers: []Header{{"type", "card"}, {"message_id", "c1"}}})
+	f.send(ws, &Frame{SeqID: 5, Service: 9, Method: frameData, Payload: []byte(`{"card":1}`), Headers: []Header{{Key: "type", Value: "card"}, {Key: "message_id", Value: "c1"}}})
 	answers := f.waitAnswers(2)
 	var card *Frame
 	for _, a := range answers {
@@ -449,9 +449,9 @@ func TestConnHandsEventsInOrder(t *testing.T) {
 	ws := <-f.conns
 	for i := range 5 {
 		id := fmt.Sprintf("e%d", i)
-		f.send(ws, &Frame{SeqID: uint64(i), Service: 9, Method: frameData, Payload: []byte(id), Headers: []Header{{"type", "event"}, {"message_id", id}}})
+		f.send(ws, &Frame{SeqID: uint64(i), Service: 9, Method: frameData, Payload: []byte(id), Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: id}}})
 	}
-	f.send(ws, &Frame{SeqID: 9, Service: 9, Method: frameData, Payload: []byte("card"), Headers: []Header{{"type", "card"}, {"message_id", "c1"}}})
+	f.send(ws, &Frame{SeqID: 9, Service: 9, Method: frameData, Payload: []byte("card"), Headers: []Header{{Key: "type", Value: "card"}, {Key: "message_id", Value: "c1"}}})
 	select {
 	case <-card:
 	case <-time.After(2 * time.Second):

@@ -36,7 +36,7 @@ func TestRecordingsNowLeavesOutAQuietDevice(t *testing.T) {
 	h.open(meetingRec, 0, nil) // closed with the test
 	ids := func(at time.Time) []string {
 		var out []string
-		for _, r := range h.s.recordingsNow(h.engine(), at) {
+		for _, r := range h.s.recordingsNow(writersOf(h.engine()), at) {
 			out = append(out, r.ID)
 		}
 		return out

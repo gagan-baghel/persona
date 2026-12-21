@@ -25,7 +25,7 @@ func NoAskScripts(skills string) []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(builtinRules)) {
 		rule := builtinRules[name]
-		if len(rule.noAsk) == 0 || !wroteBuiltin(skills, name) || !builtinCopyIntact(skills, name) {
+		if rule.missingCommand || len(rule.noAsk) == 0 || !wroteBuiltin(skills, name) || !builtinCopyIntact(skills, name) {
 			continue
 		}
 		for _, rel := range rule.noAsk {

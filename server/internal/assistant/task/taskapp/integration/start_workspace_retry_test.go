@@ -52,6 +52,14 @@ func newWorkspaceStartHub(home, repoRoot string) *workspaceStartHub {
 }
 
 func (h *workspaceStartHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	if p.Method == w.DeviceSessionItems {
+		var in struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(p.Params, &in) == nil && in.SessionID == "conv1" {
+			return json.RawMessage(`{"items":[{"role":"user","kind":"text","text":"Proceed"}]}`), nil
+		}
+	}
 	if p.Method == w.DeviceAssistantSend || p.Method == w.DeviceSessionSend || p.Method == w.DeviceSessionSendOnce {
 		var m map[string]any
 		_ = json.Unmarshal(p.Params, &m)

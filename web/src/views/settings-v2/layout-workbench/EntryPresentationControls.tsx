@@ -75,7 +75,7 @@ export function entryVisibilityModesFor(
 ): readonly UIPlacementVisibility[] {
   const choices = entry.entryChoices?.visibilities;
   if (choices?.length) return choices;
-  return visibilityModesFor(region);
+  return visibilityModesFor(region, entry.item);
 }
 
 export function entryDestinationsFor(entry: ResolvedWorkbenchItem): ComposerDestination[] {
@@ -239,7 +239,7 @@ export function EntryVisibilityPicker({
           aria-pressed={entry.visibility === mode}
           onClick={() => onSelect(mode)}
         >
-          {visibilityLabelFor(region, mode)}
+          {visibilityLabelFor(region, mode, entry.item.id)}
         </button>
       ))}
     </div>

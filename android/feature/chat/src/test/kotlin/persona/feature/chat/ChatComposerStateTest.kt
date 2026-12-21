@@ -123,7 +123,7 @@ class ChatComposerStateTest {
             uploadState = DraftUploadState.Uploaded)
         assertEquals("请看图片\n\n${file.attachedFile()!!.toXml()}$tag",
             ChatComposerState(ChatComposerDraft("", listOf(file, photo))).apply {
-                photosOnlyText = "请看图片"; filesOnlyText = "请看附件"
+                photosOnlyText = "请看图片"; filesOnlyText = "请查看附件"
             }.message())
         assertEquals("只有字", ChatComposerState(ChatComposerDraft("只有字")).message())
         // Editing it again keeps the same message, words and photo.

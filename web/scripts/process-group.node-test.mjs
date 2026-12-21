@@ -130,7 +130,7 @@ async function exercise(mode, control) {
     } else {
       result = await stopped(child);
       assert.equal(result.code, mode === "timeout" ? 124 : 0, output);
-      if (mode === "timeout") assert.match(output, /exceeded 150 ms/);
+      if (mode === "timeout") assert.match(output, /exceeded 150 ms; .*\(PERSONA_WEB_TEST_TIMEOUT_MS sets the deadline\)/);
     }
     await until(() => state.workers.every((pid) => !alive(pid)), `${mode} worker cleanup`);
     assert.equal(alive(state.fixture), false, `${mode}: fixture stopped`);

@@ -20,7 +20,7 @@
     <string name="chat_tray_background_tasks_running">バックグラウンドタスク %1$d 件が実行中</string>
     <string name="chat_tray_subagents_running">サブエージェント %1$d 件が実行中</string>
     <string name="chat_tray_background_running">作業中（バックグラウンド）</string>
-    <string name="chat_tray_background_workflow">バックグラウンドワークフロー</string>
+    <string name="chat_tray_background_workflow">バックグラウンド workflow</string>
     <string name="chat_tray_workflow_more">ほか %1$d 件</string>
     <string name="chat_tray_expanded">展開済み</string>
     <string name="chat_tray_collapsed">折りたたみ済み</string>
@@ -30,9 +30,9 @@
         <item quantity="other">%1$d / %2$d ステップ</item>
     </plurals>
     <string name="chat_tray_draft_changed">下書きが更新されました。最新の内容を確認してから送信してください。</string>
-    <string name="chat_tray_caught_up">すべて対応済み</string>
-    <string name="chat_tray_accept">受け入れる</string>
-    <string name="chat_tray_pass">OK</string>
+    <string name="chat_tray_caught_up">すべて完了</string>
+    <string name="chat_tray_accept">承認</string>
+    <string name="chat_tray_pass">承認</string>
     <string name="chat_tray_ready_to_verify">確認待ち</string>
     <string name="chat_tray_finish_now">ここで完了</string>
     <string name="chat_tray_follow_recommendation">推奨に従う</string>
@@ -49,10 +49,15 @@
     <string name="chat_tray_done">完了</string>
     <string name="chat_tray_finished_empty">直近 24 時間に完了したタスクはありません</string>
     <string name="chat_tray_finished_done">完了</string>
+    <string name="chat_tray_finished_clear_seen">確認済みを消去</string>
+    <string name="chat_tray_finished_cleared_seen">確認済みのタスクを「完了」から除きました</string>
+    <string name="chat_tray_finished_remove">「%1$s」を完了から外す</string>
+    <string name="chat_tray_finished_removed">「%1$s」を完了から外しました。タスクは ToDo に残っています</string>
+    <string name="chat_tray_finished_undo">元に戻す</string>
     <string name="chat_tray_accepted">検収済み</string>
     <string name="chat_tray_in_progress">進行中</string>
     <string name="chat_tasks_dismiss_draft">対応しない</string>
-    <string name="chat_tasks_draft_dismissed">対応を見送りました。下書きは送信していません。</string>
+    <string name="chat_tasks_draft_dismissed">対応を見送りました。下書きは送信していません</string>
     <string name="chat_tasks_undo_draft">元に戻す</string>
     <!-- Over a task's card above Persona's composer: how many more its tasks ask (iOS TaskQuestions). -->
     <plurals name="chat_stack_more">
@@ -69,14 +74,6 @@
     <string name="chat_tray_held_reason_p2">通知せずに記録</string>
     <string name="chat_tray_held_reason_dedup">関連する通知は過去12時間以内に送信済みです</string>
     <string name="chat_tray_held_load_failed">保留された通知を読み込めませんでした。接続を確認して再試行してください。</string>
-    <string name="chat_tray_mode_overview">概要</string>
-    <string name="chat_tray_mode_details">詳細</string>
-    <string name="chat_tray_overview_summary_both">進行中 %1$d件 · 外部待ち %2$d件</string>
-    <string name="chat_tray_overview_summary_active">進行中 %1$d件</string>
-    <string name="chat_tray_overview_summary_external">外部待ち %1$d件</string>
-    <string name="chat_tray_overview_external_group">外部待ち・対応不要（%1$d件）</string>
-    <string name="chat_tray_overview_item_toggle">ステップを展開または折りたたむ</string>
-    <string name="chat_tray_overview_progress">%1$d / %2$d</string>
     <string name="chat_tray_overview_after">前提待ち：%1$s</string>
     <string name="chat_tray_overview_pr_conflicts">PRにコンフリクトがあります</string>
     <string name="chat_tray_overview_pr_changes_requested">PRの修正が必要です</string>
@@ -84,15 +81,26 @@
     <string name="chat_tray_overview_pr_in_review">PRレビュー待ち</string>
     <string name="chat_tray_overview_pr_checks_pending">PRチェック実行中</string>
     <string name="chat_tray_overview_pr_waiting_merge">PRマージ待ち</string>
-    <string name="chat_tray_overview_external_wait">外部の更新待ち</string>
+    <string name="chat_tray_overview_external_wait">外部の進展待ち</string>
     <string name="chat_tray_overview_open_agent">Agent</string>
     <string name="chat_tray_overview_open_agent_desc">Agentの詳細を開く</string>
-    <string name="chat_tray_overview_standalone_agents">単独で実行中のAgent</string>
+    <string name="chat_tray_subtask_open_agent">%1$s の Agent 会話を開く</string>
     <string name="chat_tray_queued">待機中</string>
-    <string name="chat_tray_overview_summary_queued">待機中 %1$d件</string>
     <string name="chat_tray_overview_queued_group">待機中（%1$d件）</string>
     <string name="chat_tray_queued_after">待機中 · 前提待ち：%1$s</string>
-    <string name="chat_tray_entry_parked">保留中</string>
+    <string name="chat_tray_progress_steps">ステップ %1$d/%2$d</string>
+    <string name="chat_tray_progress_subtasks">サブタスク %1$d/%2$d</string>
+    <string name="chat_tray_progress_done">%1$d/%2$d 完了</string>
+    <string name="chat_tray_active_step">進行中：%1$s</string>
+    <string name="chat_tray_row_original">原文</string>
+    <string name="chat_tray_row_show_full">全文を表示</string>
+    <string name="chat_tray_row_show_less">閉じる</string>
+    <string name="chat_tray_plan_status_done">完了</string>
+    <string name="chat_tray_plan_status_in_progress">進行中</string>
+    <string name="chat_tray_plan_status_pending">待機中</string>
+    <string name="chat_tray_plan_status_skipped">スキップ</string>
+    <string name="chat_tray_plan_status_failed">失敗</string>
+    <string name="chat_tray_entry_parked">保留</string>
     <string name="chat_tray_parked_empty">保留中のタスクはありません</string>
     <string name="chat_tray_not_started">未着手 · %1$d</string>
     <plurals name="chat_tray_parked_subtasks">
@@ -100,7 +108,7 @@
     </plurals>
     <string name="chat_tray_parked_details">詳細</string>
     <string name="chat_tray_parked_hide_details">閉じる</string>
-    <string name="chat_tray_parked_follow_up_due">フォロー時期</string>
+    <string name="chat_tray_parked_follow_up_due">確認する時期です</string>
     <string name="chat_tray_parked_wake_when">再開条件：%1$s</string>
     <string name="chat_tray_parked_recheck">次回確認 %1$s</string>
     <string name="chat_tray_parked_resets">%1$s に再開</string>
@@ -135,7 +143,7 @@
     <string name="chat_tray_parked_watch_stopped">監視を停止しました</string>
     <string name="chat_tray_parked_watch_command_details">コマンド詳細</string>
     <string name="chat_tray_parked_watch_hide_command">コマンドを隠す</string>
-    <string name="chat_tray_parked_watch_unsupported">このハブは監視操作に対応していません。ハブを更新してからお試しください。</string>
+    <string name="chat_tray_parked_watch_unsupported">この Persona サーバーは監視操作に対応していません。Persona サーバーを更新してからお試しください。</string>
     <string name="chat_tray_parked_age_just_now">1分未満</string>
     <plurals name="chat_tray_parked_age_minutes">
         <item quantity="other">%1$d分</item>
@@ -146,5 +154,13 @@
     <plurals name="chat_tray_parked_age_days">
         <item quantity="other">%1$d日</item>
     </plurals>
-    <string name="chat_tray_parked_waiting_age">%1$s 待機中</string>
+    <string name="chat_tray_parked_waiting_age">%1$s待機中</string>
+    <string name="chat_tray_hint_needs">確認や承認待ちの項目 — タップして開く</string>
+    <string name="chat_tray_hint_needs_empty">現在、対応待ちの項目はありません</string>
+    <string name="chat_tray_hint_running">現在進行中のタスクとエージェント — タップして進捗を表示</string>
+    <string name="chat_tray_hint_running_empty">現在、進行中の作業はありません</string>
+    <string name="chat_tray_hint_parked">次のステップ待ちで一時停止中のタスク — タップして表示</string>
+    <string name="chat_tray_hint_finished">最近完了した作業 — タップして表示</string>
+    <string name="chat_tray_hint_held">プッシュ通知の優先度フィルターがオンの間に保留された P1 / P2 通知 — タップして表示</string>
+    <string name="chat_tray_hint_to_decide">このチャットで保留中の質問や承認 — タップして開く</string>
 </resources>

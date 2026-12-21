@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantshare"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -159,10 +159,10 @@ func LoadAssistantSegmentsFromDB(ctx context.Context, database *db.DB, machine, 
 			histMatch := expectedHistory == "" || h.History == expectedHistory
 			if retired && frozenEnd != nil {
 				targetEnd = *frozenEnd
-				coverageComplete = histMatch && (targetEnd == 0 || conversationlog.Covers(h.Coverage, 0, targetEnd))
+				coverageComplete = histMatch && (targetEnd == 0 || logread.Covers(h.Coverage, 0, targetEnd))
 			} else if h.TailSeq != nil {
 				targetEnd = *h.TailSeq
-				coverageComplete = histMatch && (targetEnd == 0 || conversationlog.Covers(h.Coverage, 0, targetEnd))
+				coverageComplete = histMatch && (targetEnd == 0 || logread.Covers(h.Coverage, 0, targetEnd))
 			}
 		}
 		var ledgerItems []assistantshare.LedgerItem

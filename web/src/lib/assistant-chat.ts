@@ -8,7 +8,7 @@ import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { explicitLauncherModel, managedProvider } from "./compatibility";
 import { shellPath } from "./format";
-import { modelName } from "./launcher-models";
+import { modelName } from "./launcher-model-reads";
 import { onManagerChoice } from "./manager-choice";
 
 export const NEW_CONVERSATION = "new";

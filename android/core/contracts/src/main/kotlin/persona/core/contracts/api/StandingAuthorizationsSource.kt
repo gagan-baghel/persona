@@ -2,6 +2,10 @@ package persona.core.contracts.api
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import persona.core.contracts.OutboundApprovalResult
+import persona.core.contracts.OutboundApprovalStatus
+import persona.core.contracts.OutboundMessagesState
+import persona.core.contracts.OutboundMessagesUnsupportedException
 import persona.core.contracts.StandingAuthorizationList
 
 /**
@@ -24,6 +28,18 @@ interface StandingAuthorizationsSource {
 
     suspend fun list(): StandingAuthorizationList
     suspend fun revoke(id: String)
+
+    /**
+     * Current outward-message settings (`GET /api/v1/assistant/outbound-messages`, #22499).
+     * Defaults to [OutboundMessagesUnsupportedException] so older fakes and hubs degrade gracefully.
+     */
+    suspend fun outboundMessages(): OutboundMessagesState = throw OutboundMessagesUnsupportedException()
+
+    /** Requests an owner-confirmed toggle of `assistant.agent_communication` (`POST /api/v1/assistant/outbound-messages`). */
+    suspend fun setAgentCommunication(enabled: Boolean): OutboundApprovalResult = throw OutboundMessagesUnsupportedException()
+
+    /** Polls an outward-message settings approval card (`GET /api/v1/assistant/outbound-messages?approval={id}`). */
+    suspend fun outboundApprovalStatus(approvalId: String): OutboundApprovalStatus = throw OutboundMessagesUnsupportedException()
 
     companion object {
         val NoHub: StateFlow<String> = MutableStateFlow("")

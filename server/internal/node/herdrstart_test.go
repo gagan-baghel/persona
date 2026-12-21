@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -11,97 +13,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The package's tests never start a real herdr: a node whose (fake) herdr is down would otherwise run `herdr server`
-// on the machine running the tests. Tests of starting replace it (withLaunchHerdr).
-func init() {
-	launchHerdr = func(context.Context, string, string) (<-chan error, error) {
-		return nil, errors.New("tests do not start a real herdr")
-	}
-	herdr.ReportSeq = func() int64 { return 7 } // traces compare reports whole
-}
-
-// fakeLaunch counts starts of herdr's server and, unless fail says why not, serves its socket like a started one.
-type fakeLaunch struct {
-	t      *testing.T
-	starts atomic.Int32
-	gate   chan struct{} // a slow server opens only once the test lets it
-	fail   error         // the server exits with it
-	bins   []string
-	mu     sync.Mutex
-}
-
-func withLaunchHerdr(t *testing.T, fl *fakeLaunch) {
-	t.Helper()
-	fl.t = t
-	prevLaunch, prevFind, prevWait := launchHerdr, findHerdr, herdrReadyWait
-	launchHerdr = fl.launch
-	findHerdr = func(context.Context, string) string { return "/opt/test/bin/herdr" }
-	herdrReadyWait = 3 * time.Second
-	t.Cleanup(func() { launchHerdr, findHerdr, herdrReadyWait = prevLaunch, prevFind, prevWait })
-}
-
-func (fl *fakeLaunch) launch(_ context.Context, bin, sock string) (<-chan error, error) {
-	fl.starts.Add(1)
-	fl.mu.Lock()
-	fl.bins = append(fl.bins, bin)
-	fl.mu.Unlock()
-	exited := make(chan error, 1)
-	if fl.fail != nil {
-		exited <- fl.fail
-		return exited, nil
-	}
-	go func() {
-		if fl.gate != nil {
-			<-fl.gate // a server takes a moment to listen: concurrent callers find it down meanwhile
-		}
-		serveSocket(fl.t, sock)
-	}()
-	return exited, nil
-}
-
-// serveSocket accepts (and closes) connections on sock until the test ends.
-func serveSocket(t *testing.T, sock string) {
-	ln, err := herdr.Listen(sock)
-	if err != nil {
-		t.Errorf("listen %s: %v", sock, err)
-		return
-	}
-	t.Cleanup(func() { ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-}
-
-// downHerdrNode is a node on herdr whose socket nothing serves (herdr not running), under /tmp (socket path limit).
-func downHerdrNode(t *testing.T) (*Node, string) {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "hs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "herdr", "herdr.sock")
-	n, _ := testNode(t)
-	// Its own state directory: a start writes its task instructions there, not into the package's source (#13393).
-	n.hosts, n.dir = herdrHosts(&herdr.Client{Socket: sock}), t.TempDir()
-	return n, sock
-}
+// The process-wide no-real-herdr default for launchHerdr and herdr.ReportSeq lives in the untagged
+// testkit_node_shard_test.go init so every shard binary gets it; tests of starting replace launchHerdr (withLaunchHerdr).
 
 // Down, installed and allowed: the server is started once, from the login shell's herdr, and the call returns once
 // its socket answers — eight requests at once (a burst from the phone) still start one server.
@@ -260,16 +181,6 @@ func TestStartWhenHerdrWillNotStart(t *testing.T) {
 	}
 }
 
-// refusalData is a refusal's data as JSON.
-func refusalData(t *testing.T, err error) string {
-	t.Helper()
-	var re *rpc.Error
-	if !errors.As(err, &re) {
-		t.Fatalf("not a refusal: %v", err)
-	}
-	return string(re.Data)
-}
-
 // A start finds herdr down: the node starts it, then goes on to make the workspace in it — also a start into a
 // workspace it names (a task's worktree, #4754), which goes straight to the tab.
 func TestStartStartsHerdrFirst(t *testing.T) {
@@ -284,7 +195,7 @@ func TestStartStartsHerdrFirst(t *testing.T) {
 		t.Cleanup(func() { os.RemoveAll(dir) })
 		down := filepath.Join(dir, "herdr.sock")
 		h := n.hosts.Get(host.Herdr).(*herdrHost)
-		h.c.Socket = down // herdr is not running…
+		h.Client().Socket = down // herdr is not running…
 		fl := &fakeLaunch{}
 		withLaunchHerdr(t, fl)
 		launchHerdr = func(_ context.Context, _, sock string) (<-chan error, error) { // …until it is started: the fake
@@ -304,62 +215,6 @@ func TestStartStartsHerdrFirst(t *testing.T) {
 		if fl.starts.Load() != 1 || len(f.trace(next)) != 1 || time.Since(began) > 2*time.Second {
 			t.Fatalf("workspace %q: %d starts in %s; calls %v", ws, fl.starts.Load(), time.Since(began), f.trace())
 		}
-	}
-}
-
-// The server's environment is the user's login shell's, not the node's: a launcher's ANTHROPIC_*, proxies, the
-// node's PATH and herdr's own pane variables (a node started from a herdr pane) never reach it — the variables that
-// say who and where the user is, and where herdr's socket and config file are, do (the config file the server reads is
-// the one herdr.WorktreesDir reads).
-func TestHerdrServerEnvIsClean(t *testing.T) {
-	environ := []string{"HOME=/Users/me", "USER=me", "LOGNAME=me", "TMPDIR=/tmp/me/", "LANG=zh_CN.UTF-8",
-		"XDG_CONFIG_HOME=/Users/me/.config", "HERDR_SOCKET_PATH=/Users/me/.config/herdr/herdr.sock",
-		"HERDR_CONFIG_PATH=/Users/me/herdr.toml", "ANTHROPIC_API_KEY=sk-test", "ANTHROPIC_BASE_URL=https://gateway.example.com", "ANTHROPIC_MODEL=m",
-		"CLAUDE_CONFIG_DIR=/Users/me/.claude-work", "HTTPS_PROXY=http://proxy.example.com:8080", "http_proxy=http://p",
-		"ALL_PROXY=socks5://p", "NO_PROXY=localhost", "PATH=/Users/me/.persona/bin:/usr/bin", "HERDR_PANE_ID=w1:p1",
-		"HERDR_ENV=1", "TERM_PROGRAM=herdr", "SHELL=/bin/bash", "NODE_OPTIONS=--x"}
-	got := herdrServerEnv(environ, "/bin/zsh", nil)
-	want := []string{"HOME=/Users/me", "USER=me", "LOGNAME=me", "TMPDIR=/tmp/me/", "LANG=zh_CN.UTF-8",
-		"XDG_CONFIG_HOME=/Users/me/.config", "HERDR_SOCKET_PATH=/Users/me/.config/herdr/herdr.sock",
-		"HERDR_CONFIG_PATH=/Users/me/herdr.toml", "SHELL=/bin/zsh", "TERM=xterm-256color", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("env\n got %q\nwant %q", got, want)
-	}
-	argv := herdrServerArgv("/bin/zsh", "/opt/homebrew/bin/herdr", got)
-	if argv[0] != "/usr/bin/env" || argv[1] != "-i" || !slices.Equal(argv[2:len(got)+2], got) ||
-		!slices.Equal(argv[len(got)+2:], []string{"/bin/zsh", "-l", "-c", "exec /opt/homebrew/bin/herdr server"}) {
-		t.Fatalf("argv %q", argv)
-	}
-	if a := herdrServerArgv("/bin/zsh", "/Users/me/my tools/herdr", nil); a[len(a)-1] != "exec '/Users/me/my tools/herdr' server" {
-		t.Fatalf("quoted %q", a[len(a)-1])
-	}
-}
-
-// The data directory a node was told to use (PERSONA_HOME) reaches the server, and so every pane's shell: `personad
-// launch` and the hooks find the node's socket by it (nodeclient.SocketPath). Without it a pane looks for
-// ~/.persona/node.sock while the node listens in the custom directory.
-func TestHerdrServerEnvKeepsTheDataDirectory(t *testing.T) {
-	custom := filepath.Join(t.TempDir(), "data")
-	for _, name := range []string{"PERSONA_HOME", "JARVIS_HOME"} { // the second is the older name the node still reads
-		t.Run(name, func(t *testing.T) {
-			environ := []string{"HOME=/Users/me", name + "=" + custom, "ANTHROPIC_API_KEY=sk-test"}
-			got := herdrServerEnv(environ, "/bin/sh", nil)
-			if !slices.Contains(got, name+"="+custom) {
-				t.Fatalf("%s is not in the server's environment: %q", name, got)
-			}
-			if slices.Contains(got, "ANTHROPIC_API_KEY=sk-test") {
-				t.Fatalf("the clean environment let a secret through: %q", got)
-			}
-			if runtime.GOOS == "windows" {
-				return
-			}
-			// What a pane's shell sees, started the way the node starts the server.
-			argv := append([]string{"-i"}, got...)
-			out, err := exec.Command("/usr/bin/env", append(argv, "/bin/sh", "-c", "printf %s \"$"+name+"\"")...).Output()
-			if err != nil || string(out) != custom {
-				t.Fatalf("a process in the clean environment sees %s=%q (%v), want %q", name, out, err, custom)
-			}
-		})
 	}
 }
 
@@ -385,7 +240,7 @@ func TestHerdrServerOfACustomDataDirIsItsOwn(t *testing.T) {
 	t.Setenv("HERDR_SESSION", "")
 	clientOf := func(persona string) *herdr.Client {
 		t.Setenv("PERSONA_HOME", persona)
-		return engineHostsFor(proto.EngineChoice{Hosts: []string{proto.EngineHerdr}}, nil)[0].(*herdrHost).c
+		return engineHostsFor(proto.EngineChoice{Hosts: []string{proto.EngineHerdr}}, nil)[0].(*herdrHost).Client()
 	}
 	def, a, b := clientOf(""), clientOf(filepath.Join(home, "test-a")), clientOf(filepath.Join(home, "test-b"))
 	if def.Session != "" || def.Socket != filepath.Join(cfg, "herdr", "herdr.sock") {
@@ -548,34 +403,6 @@ func TestPersonaClaudeIsNotResumedBare(t *testing.T) {
 	assertTrace(t, f.trace(), moved[:])
 }
 
-// The directory lock holds against another holder (a second node on the account: flock is per open file).
-func TestLockHerdrDirExcludes(t *testing.T) {
-	dir := t.TempDir()
-	unlock, err := lockHerdrDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := make(chan struct{})
-	go func() {
-		u, err := lockHerdrDir(dir)
-		if err == nil {
-			u()
-		}
-		close(got)
-	}()
-	select {
-	case <-got:
-		t.Fatal("a second holder got the lock")
-	case <-time.After(100 * time.Millisecond):
-	}
-	unlock()
-	select {
-	case <-got:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the lock was not released")
-	}
-}
-
 // Persona's Claudes already running when this node came up (started by an older node, or before it restarted) get
 // their resume command once the node sees them; the user's own claude in the next pane does not.
 func TestRunningPersonaClaudeGetsItsResumeCommand(t *testing.T) {
@@ -657,7 +484,7 @@ func TestResumeCommandOnAHerdrThatDropsIt(t *testing.T) {
 	n.mu.Lock()
 	server := n.launches["w1:p2"].Server
 	n.mu.Unlock()
-	if server == "" || server != launch.c.ServerID() {
+	if server == "" || server != launch.Client().ServerID() {
 		t.Fatalf("not settled against this server: %q", server)
 	}
 

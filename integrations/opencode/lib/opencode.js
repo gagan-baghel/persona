@@ -20,9 +20,10 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, resolve } from 'node:path'
+import { DB_MISSING, DB_READ_ERROR, isDbNotFoundError } from './db.js'
 import { createRuntime, interactionId, light, page, RpcError, snippet } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
-import { contextTokens, fromRow, hydrateSessionParts, imageOf, lastText, liveText, loadBlobImage, messageItems, permissionCard, promptWithContext, visibleUserText } from './map.js'
+import { contextTokens, fromRow, hydrateSessionParts, imageOf, isProcessAlive, lastText, liveText, loadBackgroundShells, loadBlobImage, messageItems, permissionCard, probeOpencodePtyPipes, promptWithContext, visibleUserText } from './map.js'
 import { createMcpProxy, extractShellGates, matchShellGate } from './mcp.js'
 import { isMemoryWritePath } from './memory-write.js'
 import { buildLauncher, normalizeModels, PERSONA_EFFORTS, resolveModel } from './models.js'
@@ -49,6 +50,10 @@ const SUPERVISION_ERROR_CODE = 'assistant_supervision_runtime'
  * @property {(path: string) => import('node:net').Socket} [connect] - tests.
  * @property {number} [pid]
  * @property {() => number} [now]
+ * @property {number} [startedAt] - process start epoch ms for reconciling pre-restart running jobs.
+ * @property {string} [ptyDir] - opencode-pty state directory for live pipe probing.
+ * @property {() => Promise<{ available: boolean, complete: boolean, liveDaemons: number, pipes: Map<string, any> }>} [probePtyPipes]
+ * @property {(pid: number) => boolean | null} [isPidAlive]
  */
 
 /**
@@ -61,6 +66,13 @@ export function createOpencodeHost(deps, options = {}) {
   const log = deps.log ?? (() => {})
   const now = deps.now ?? Date.now
   const home = options.home ?? homedir()
+  const isPidAlive = typeof deps.isPidAlive === 'function' ? deps.isPidAlive : isProcessAlive
+  const probePtyPipes = typeof deps.probePtyPipes === 'function'
+    ? deps.probePtyPipes
+    : (typeof deps.ptyDir === 'string' && deps.ptyDir ? () => probeOpencodePtyPipes(deps.ptyDir, { isPidAlive }) : undefined)
+  const hostStartedAt = typeof deps.startedAt === 'number' && Number.isFinite(deps.startedAt) && deps.startedAt > 0
+    ? deps.startedAt
+    : (!deps.now && typeof process.uptime === 'function' ? Math.round(Date.now() - process.uptime() * 1000) : 0)
   const listDays = options.listDays ?? 7
   const maxSessions = options.maxSessions ?? 80
   const launcherName = options.launcher === undefined ? 'opencode' : String(options.launcher).trim()
@@ -88,6 +100,7 @@ export function createOpencodeHost(deps, options = {}) {
   let stopped = false
   let db
   let dbFailedAt = 0
+  let dbMissing = false
   let listCache = { at: 0, rows: [] }
   let modelsAt = 0
 
@@ -201,8 +214,10 @@ export function createOpencodeHost(deps, options = {}) {
     try {
       db = await deps.openDb()
       dbFailedAt = 0
+      dbMissing = false
     } catch (err) {
       dbFailedAt = now()
+      dbMissing = isDbNotFoundError(err)
       log(`persona: opencode database: ${err.message}`)
     }
     return db ?? null
@@ -241,10 +256,26 @@ export function createOpencodeHost(deps, options = {}) {
     return partsPresent
   }
 
-  /** Rows of a query; [] when the database is not there or the query failed (logged). */
-  async function rows(sql, ...params) {
+  /**
+   * True when opencode.db has the OpenCode 2.x `job` table for background shell jobs. Cached once detected for the
+   * opened DB; re-checked on demand when absent so a live upgrade is picked up without restart.
+   */
+  let jobsFor
+  let jobsPresent = false
+  async function hasJobTable() {
     const d = await database()
-    if (!d) return []
+    if (!d) return false
+    if (jobsFor === d && jobsPresent) return true
+    const found = await rows("select 1 as ok from sqlite_master where type = 'table' and name = 'job'")
+    jobsPresent = found.length > 0
+    if (jobsPresent) jobsFor = d
+    return jobsPresent
+  }
+
+  /** Rows of a query; throws DB_MISSING when there is no database, DB_READ_ERROR when it could not be read (logged). */
+  async function rowsStrict(sql, ...params) {
+    const d = await database()
+    if (!d) throw dbMissing ? DB_MISSING : DB_READ_ERROR
     try {
       return d.all(sql, ...params)
     } catch (err) {
@@ -253,10 +284,15 @@ export function createOpencodeHost(deps, options = {}) {
         db = undefined
         partsFor = undefined
         partsPresent = false
+        jobsFor = undefined
+        jobsPresent = false
       }
-      return []
+      throw DB_READ_ERROR
     }
   }
+
+  /** Rows of a query; [] when the database is not there or the query failed. */
+  const rows = (sql, ...params) => rowsStrict(sql, ...params).catch(() => [])
 
   /** The root of a session: a subagent's session answers for the session that started it. */
   async function rootOf(id) {
@@ -330,18 +366,35 @@ export function createOpencodeHost(deps, options = {}) {
     return out
   }
 
-  /** The newest root sessions in the database, kept for LIST_CACHE ms. */
+  /**
+   * The newest root sessions in the database, read at most every LIST_CACHE ms unless the cache was invalidated
+   * (at = 0). A failed read keeps the last rows that were read and waits as long as a good one; a missing database has none.
+   */
   async function recentRoots() {
     if (now() - listCache.at < LIST_CACHE) return listCache.rows
-    const list = await rows(
-      `select id, title, directory, time_updated, time_idle, ${await busyColumn()} model from session_v2 where parent_id is null and time_archived is null order by time_updated desc limit ?`, ROOTS)
+    let list = []
+    try {
+      list = await rowsStrict(
+        `select id, title, directory, time_updated, time_idle, ${await busyColumn()} model from session_v2 where parent_id is null and time_archived is null order by time_updated desc limit ?`, ROOTS)
+    } catch (err) {
+      if (err === DB_READ_ERROR) list = listCache.rows
+      else if (err !== DB_MISSING) throw err
+    }
     listCache = { at: now(), rows: list }
     return list
   }
 
-  async function sessionRow(r) {
+  const bgShellOptions = {
+    hasPartTable: hasSessionPartTable,
+    checkMessages: true,
+    isPidAlive,
+    probePtyPipes,
+    sessionProcess: () => (hostStartedAt > 0 ? { alive: true, startedAt: hostStartedAt } : null),
+  }
+
+  async function sessionRow(r, bgMap) {
     const [m] = await rows('select max(seq) as seq from session_message where session_id = ?', r.id)
-    const rev = m?.seq ?? 0
+    const rev = m ? m.seq ?? 0 : derived.get(r.id)?.rev ?? 0 // max() always gives a row: none is a failed read
     const d = await derive(r.id, rev)
     const s = sessions.get(r.id)
     const created = createdSessions.get(r.id)
@@ -391,6 +444,9 @@ export function createOpencodeHost(deps, options = {}) {
     }
     const mode = s?.mode || assistants.get(r.id)?.mode || created?.mode
     if (mode && mode !== 'default') row.permission_mode = mode
+    const bg = bgMap !== undefined ? bgMap.get(r.id) : (await loadBackgroundShells(rows, [r.id], hasJobTable, now(), bgShellOptions)).get(r.id)
+    if (bg?.running.length) row.background = bg.running
+    if (bg?.ended.length) row.background_ended = bg.ended
     return row
   }
 
@@ -450,9 +506,17 @@ export function createOpencodeHost(deps, options = {}) {
         model: c.model ? JSON.stringify({ id: c.model }) : null,
       })
     }
-    const picked = rt.recent([...recent, ...extra], { days: listDays, max: maxSessions, pinned: (r) => isPinned(r.id), id: (r) => r.id, updatedAt: (r) => r.time_updated })
+    const candidates = [...recent, ...extra]
+    const bgMap = await loadBackgroundShells(rows, candidates.map((r) => r.id), hasJobTable, now(), bgShellOptions)
+    const picked = rt.recent(candidates, {
+      days: listDays,
+      max: maxSessions,
+      pinned: (r) => isPinned(r.id) || (bgMap.get(r.id)?.running.length ?? 0) > 0,
+      id: (r) => r.id,
+      updatedAt: (r) => r.time_updated,
+    })
     const out = []
-    for (const r of picked) out.push(await sessionRow(r))
+    for (const r of picked) out.push(await sessionRow(r, bgMap))
     return out
   }
 
@@ -507,9 +571,11 @@ export function createOpencodeHost(deps, options = {}) {
         db = undefined
         partsFor = undefined
         partsPresent = false
+        jobsFor = undefined
+        jobsPresent = false
       }
       complete = false
-      for (const r of listCache.rows) {
+      for (const r of dbMissing ? [] : listCache.rows) {
         if (!r?.id || seenIds.has(r.id)) continue
         seenIds.add(r.id)
         out.push(historyRowFromRoot(r))
@@ -1323,7 +1389,7 @@ export function createOpencodeHost(deps, options = {}) {
     }
     roots.delete(id)
     derived.delete(id)
-    listCache.at = 0
+    listCache = { at: 0, rows: listCache.rows.filter((r) => r.id !== id) } // a failed read keeps the rows: not this one
     rt.streamEnd(id)
     rt.sessionsChanged()
   }
@@ -1345,6 +1411,19 @@ export function createOpencodeHost(deps, options = {}) {
       if (seen.size > 4000) seen.delete(seen.values().next().value)
     }
     const d = ev?.data ?? {}
+    if (ev?.type === 'experimental.job.updated' || ev?.type === 'job.updated') {
+      const kind = d.info?.kind ?? d.kind
+      if (!kind || kind === 'shell') {
+        listCache.at = 0
+        rt.sessionsChanged(0)
+      }
+      return
+    }
+    if (ev?.type === 'shell.created' || ev?.type === 'shell.exited' || ev?.type === 'shell.deleted') {
+      listCache.at = 0
+      rt.sessionsChanged(0)
+      return
+    }
     const id = d.sessionID
     if (typeof id !== 'string') return
     switch (ev.type) {
@@ -1375,8 +1454,17 @@ export function createOpencodeHost(deps, options = {}) {
         if (ev.type === 'session.renamed' && typeof d.title === 'string') st(id).title = d.title
         listCache.at = 0
         return rt.sessionsChanged()
+      case 'session.shell.started':
+      case 'session.shell.ended':
+        listCache.at = 0
+        rt.sessionsChanged(0)
+        return commitSoon(id)
       case 'session.inbox.enqueued':
         if (d.item?.type === 'user') running(id, true)
+        else if (d.item?.type === 'synthetic' || d.item?.type === 'shell') {
+          listCache.at = 0
+          rt.sessionsChanged(0)
+        }
         return
       case 'session.execution.started':
         return running(id, true)

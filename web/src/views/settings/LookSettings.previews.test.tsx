@@ -250,3 +250,13 @@ it("puts Show in sidebar & More right after Sidebar pages", () => {
   expect(groups[groups.indexOf("sidebar-pages") + 1]).toBe("sidebar-visibility");
   expect(find('[data-settings-group="sidebar-visibility"] [data-group-title]').textContent).toBe(t("sidebar-display.nav_header"));
 });
+
+it("lets the 3-way appearance theme row wrap cleanly on narrow viewports and large text", () => {
+  const themeRow = find(row("theme"));
+  expect(themeRow.className).toContain("flex-wrap");
+  const segmentedBtns = host.querySelectorAll<HTMLButtonElement>(`${row("text-size")} [role="radio"]`);
+  expect(segmentedBtns.length).toBeGreaterThan(0);
+  for (const btn of segmentedBtns) {
+    expect(btn.className).toContain("min-h-7");
+  }
+});

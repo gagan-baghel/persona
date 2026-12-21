@@ -162,10 +162,14 @@ func takesTypedModel(res proto.LauncherModels) bool {
 // of a listed model (routed under a prefix, or with/without the 1M marker) counts too (proto.SameLauncherModel), so it
 // is not remembered again as a typed id.
 func ListsModel(res proto.LauncherModels, model string) bool {
+	if proto.ResolveCatalogModelEffort(res.Models, model, "", proto.CatalogResolveOptions{
+		AllowDefaultEffort: true, AllowAliasMatch: true,
+	}).Matched {
+		return true
+	}
+	// Remembered entries are selectable but cannot establish a variant family.
 	return slices.ContainsFunc(res.Models, func(m proto.AgentModel) bool {
-		return m.ID == model || m.Resolved == model || slices.Contains(m.Aliases, model) ||
-			proto.SameLauncherModel(model, m.ID) || proto.SameLauncherModel(model, m.Resolved) ||
-			slices.ContainsFunc(m.Aliases, func(a string) bool { return proto.SameLauncherModel(model, a) })
+		return m.Custom && (m.ID == model || proto.SameLauncherModel(model, m.ID))
 	})
 }
 

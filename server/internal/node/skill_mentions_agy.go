@@ -2,13 +2,12 @@ package node
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/node/localext"
 )
 
-const agySkillWalkDepth = 64
+const agySkillWalkDepth = localext.AgySkillWalkDepth
 
 // agySkillRuntime resolves whether in targets a runtime-backed assistant and verifies that it is a
 // connected, assistant-capable Antigravity (agy) runtime. Non-agy runtimes, non-assistant runtime
@@ -86,88 +85,9 @@ func (n *Node) agySkillCatalog(in skillCatalogRequest) ([]assistantskills.Entry,
 }
 
 func (n *Node) agySkillRoots(cwd string) []assistantskills.Root {
-	roots := []assistantskills.Root{}
-	seen := map[string]bool{}
-	addRoot := func(path, source string) {
-		if path == "" {
-			return
-		}
-		clean := filepath.Clean(path)
-		if seen[clean] {
-			return
-		}
-		real := clean
-		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-			real = resolved
-			if seen[real] {
-				return
-			}
-		}
-		seen[clean] = true
-		seen[real] = true
-		roots = append(roots, assistantskills.Root{Path: clean, Source: source})
-	}
-
-	home, realHome := "", ""
-	if n.home != "" {
-		home = filepath.Clean(n.home)
-		if real, err := filepath.EvalSymlinks(home); err == nil {
-			realHome = real
-		}
-	}
-	isHome := func(dir string) bool {
-		if home == "" {
-			return false
-		}
-		if dir == home {
-			return true
-		}
-		if realHome != "" {
-			if real, err := filepath.EvalSymlinks(dir); err == nil && real == realHome {
-				return true
-			}
-		}
-		return false
-	}
-
-	cleanCwd := filepath.Clean(cwd)
-	for dir, depth := cleanCwd, 0; depth < agySkillWalkDepth; depth++ {
-		if isHome(dir) {
-			break
-		}
-		rel, _ := filepath.Rel(cleanCwd, dir)
-		addRoot(filepath.Join(dir, ".agents", "skills"), "project · "+filepath.ToSlash(rel))
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-
-	if home != "" {
-		addRoot(filepath.Join(home, ".agents", "skills"), "user")
-		addRoot(filepath.Join(home, ".gemini", "config", "skills"), "user")
-	}
-	if os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR") != "" || home != "" {
-		if dataRoot := n.agyDataRoot(); dataRoot != "" {
-			addRoot(filepath.Join(dataRoot, "builtin", "skills"), "builtin")
-		}
-	}
-	return roots
+	return localext.AgySkillRoots(cwd, n.home, n.agyDataRoot())
 }
 
 func dedupeSkillsByName(entries []assistantskills.Entry) []assistantskills.Entry {
-	out := make([]assistantskills.Entry, 0, len(entries))
-	seen := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		if seen[e.Name] {
-			continue
-		}
-		seen[e.Name] = true
-		out = append(out, e)
-	}
-	return out
+	return localext.DedupeSkillsByName(entries)
 }

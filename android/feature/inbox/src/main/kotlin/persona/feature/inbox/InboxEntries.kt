@@ -17,6 +17,7 @@ import persona.core.contracts.api.ManagerPins
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import persona.core.inbox.*
+import persona.feature.inbox.collab.collabEntries
 
 /** The shell supplies the chat Markdown renderer and its existing image viewer for external thread pictures. */
 typealias InboxPictureMarkdown = @Composable (String, ReplyImageSource, Modifier) -> Unit
@@ -58,6 +59,7 @@ fun EntryProviderScope<NavKey>.inboxEntries(
     onOpenCard: ((persona.core.navigation.RequestRef) -> Unit)? = null,
     pictureMarkdown: InboxPictureMarkdown? = null,
 ) {
+    collabEntries(navigator) { repository ?: LocalInboxRepository.current ?: injectedInboxRepository() }
     entry<InboxRoute> {
         val source = repository ?: LocalInboxRepository.current ?: injectedInboxRepository()
         InboxScreen(source, navigator, onOpenCard)

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 // writeOmpTranscript writes an omp session file with the title/session headers and the given JSONL entry lines,
@@ -58,7 +58,7 @@ func TestOmpTranscriptMappingAndTimestamps(t *testing.T) {
 	if !ok || s.Path == "" {
 		t.Fatalf("ompDiskAny did not resolve the fixture: %+v ok=%v", s, ok)
 	}
-	items, lines, mtime, err := n.ompTranscriptCache().read(s.Path)
+	items, lines, mtime, err := n.ompTranscriptCache().Read(s.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestOmpHistoryViaSessionsHistory(t *testing.T) {
 
 	since90 := now.Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
 	ans := historyCall(t, n, map[string]any{"since": since90, "limit": 200})
-	rows := map[string]sessionhistory.Row{}
+	rows := map[string]historywire.Row{}
 	for _, r := range ans.Rows {
 		rows[r.Session.SessionID] = r
 	}
@@ -266,7 +266,7 @@ func TestOmpHistoryViaSessionsHistory(t *testing.T) {
 	if old.Session.Agent != ompAgent || old.Source != historySourceOmp || !old.ActiveAt.Equal(oldMod) {
 		t.Fatalf("old omp row wrong: %+v", old)
 	}
-	var state *sessionhistory.SourceState
+	var state *historywire.SourceState
 	for i := range ans.Sources {
 		if ans.Sources[i].Source == historySourceOmp {
 			state = &ans.Sources[i]

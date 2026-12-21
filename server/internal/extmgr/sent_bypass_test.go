@@ -15,7 +15,10 @@ func TestRecordNodeSentKeepsBypassProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := st.all()
-	if len(rows) != 1 || string(rows[0].LetThrough) != `{"kind":"permission_mode"}` {
+	if len(rows) != 1 {
+		t.Fatalf("bypass provenance not recorded: %+v", rows)
+	}
+	if lt := objectOf(t, rows[0].LetThrough); lt["kind"] != "permission_mode" || !hasValidSentEventID(lt) || len(lt) != 2 {
 		t.Fatalf("bypass provenance not recorded: %+v", rows)
 	}
 }

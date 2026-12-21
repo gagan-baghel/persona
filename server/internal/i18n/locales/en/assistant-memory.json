@@ -1,4 +1,7 @@
 {
+  "projects": "Projects: {projects}",
+  "space_activity": "Space activity: {active} running agents in the space. This conversation has {waiting} pending approvals and {open} open tasks.",
+  "verify_speaker": "The source does not identify the speaker. Verify with the user first. Do not assume this is established.",
   "merge_push_title": "Persona's memory is now one",
   "merge_push_body": "Notes brought in from the other copy: {added}. Notes that differed: {conflicts}. The list is under “Memory merge report” on the assistant's Memory page.",
   "merge_report_title": "Memory merge report",

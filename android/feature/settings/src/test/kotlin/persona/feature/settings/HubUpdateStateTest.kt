@@ -8,9 +8,15 @@ import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.HubUpgradeAffected
+import persona.core.contracts.generated.HubUpgradeCategory
+import persona.core.contracts.generated.HubUpgradeCheck
 import persona.core.contracts.generated.HubUpgradeClient
+import persona.core.contracts.generated.HubUpgradeCode
 import persona.core.contracts.generated.HubUpgradeEpoch
+import persona.core.contracts.generated.HubUpgradeNextStep
 import persona.core.contracts.generated.HubUpgradeRisk
+import persona.core.contracts.generated.HubUpgradeSeverity
 import persona.core.contracts.generated.HubUpgradeStatus
 import persona.core.designsystem.JLoadable
 import persona.core.hub.HubError
@@ -399,6 +405,25 @@ class HubUpdateStateTest {
         assertEquals(callsBefore, api.calls.size)
     }
 
+    @Test fun blockedCandidateCanBeCheckedAgain() = runBlocking {
+        val blocked = newer.copy(
+            canUpdate = false,
+            error = "The compatibility check could not finish.",
+            upgrade = HubUpgradeStatus(
+                epoch = HubUpgradeEpoch("11111111111111111111111111111111"),
+                revision = 1,
+                risk = HubUpgradeRisk.HardBlock,
+            ),
+        )
+        assertFalse(HubUpdateText.canCheck(current.copy(canUpdate = false)))
+        val api = FakeUpdates(blocked).apply { nextCheck = newer }
+        val model = HubUpdateModel(api)
+        model.load()
+        model.check()
+        assertEquals(listOf("status", "check"), api.calls)
+        assertEquals(newer, model.state.value.status)
+    }
+
     @Test fun switchesSourceTriggersPreviewCheckAndEnforcesGuards() = runBlocking {
         val withDev = current.copy(
             source = "release",
@@ -508,5 +533,82 @@ class HubUpdateStateTest {
         assertFalse(HubUpdateText.canSwitchSource(current.copy(development = null)))
         assertFalse(HubUpdateText.canSwitchSource(current.copy(channel = "docker", development = HubUpdateDevelopment(configured = false))))
         assertTrue(HubUpdateText.canSwitchSource(current.copy(development = HubUpdateDevelopment(configured = false))))
+    }
+
+    @Test fun redactedPushPreservesNotesDevicesAndConfirmStateThenRefreshesAuthorizedStatus() = runBlocking {
+        val phone = HubUpgradeClient(name = "My Phone", platform = "android", version = "0.21.0", online = true)
+        val authorized = newer.copy(
+            auto = true,
+            confirmClientCompat = "token-77",
+            upgrade = HubUpgradeStatus(
+                epoch = HubUpgradeEpoch("11111111111111111111111111111111"),
+                revision = 2,
+                risk = HubUpgradeRisk.ClientCompatWarning,
+                newlyIncompatibleCount = 1,
+                affectedClients = listOf(phone),
+            ),
+        )
+        val api = FakeUpdates(authorized)
+        val model = HubUpdateModel(api)
+        model.load()
+
+        // Open compat confirm dialog from 409 conflict.
+        api.fail = HubUpdateConflictException(authorized)
+        model.update(now = false)
+        assertEquals("token-77", model.state.value.compatConfirm?.token)
+
+        // A redacted WS broadcast omits notes, affectedClients, and confirmClientCompat:
+        // applying it immediately preserves all three plus compatConfirm without flicker.
+        val redactedBroadcast = authorized.copy(
+            latest = authorized.latest!!.copy(notes = null),
+            confirmClientCompat = null,
+            upgrade = authorized.upgrade!!.copy(revision = 3, affectedClients = null),
+        )
+        val effect = model.applyPush(redactedBroadcast, redacted = true)
+        assertTrue(effect.refreshAuthorized)
+        assertEquals("更快的同步", model.state.value.status?.latest?.notes)
+        assertEquals(listOf(phone), model.state.value.status?.upgrade?.affectedClients)
+        assertEquals("token-77", model.state.value.status?.confirmClientCompat)
+        assertEquals("token-77", model.state.value.compatConfirm?.token)
+
+        // Authorized HTTP refresh reconciles fresh details when no newer push arrived.
+        val refreshedFromServer = authorized.copy(
+            latest = authorized.latest!!.copy(notes = "更新后的发布说明"),
+            confirmClientCompat = "token-88",
+            upgrade = authorized.upgrade!!.copy(revision = 3, affectedClients = listOf(phone)),
+        )
+        api.fail = null
+        api.status = refreshedFromServer
+        model.refreshAuthorized(effect.revision)
+        assertEquals("更新后的发布说明", model.state.value.status?.latest?.notes)
+        assertEquals("token-88", model.state.value.status?.confirmClientCompat)
+
+        // An older redacted revision within the same epoch is ignored without refreshing.
+        val stale = redactedBroadcast.copy(upgrade = authorized.upgrade!!.copy(revision = 1, affectedClients = null))
+        val staleEffect = model.applyPush(stale, redacted = true)
+        assertFalse(staleEffect.refreshAuthorized)
+        assertEquals(3, model.state.value.status?.upgrade?.revision)
+
+        // A stale authorized HTTP reply is discarded if a newer push arrived while asking.
+        val callsBefore = api.calls.size
+        model.refreshAuthorized(effect.revision)
+        assertEquals(callsBefore + 1, api.calls.size)
+        assertEquals("更新后的发布说明", model.state.value.status?.latest?.notes)
+    }
+
+    @Test fun detectsInitiatingClientSelfLockoutInUpgradeChecks() {
+        val selfCheck = HubUpgradeCheck(
+            category = HubUpgradeCategory.Client,
+            severity = HubUpgradeSeverity.Warning,
+            code = HubUpgradeCode.ClientIncompatible,
+            affected = listOf(HubUpgradeAffected.InitiatingClient, HubUpgradeAffected.ActiveClients),
+            nextStep = HubUpgradeNextStep.UpdateClient,
+        )
+        val otherCheck = selfCheck.copy(affected = listOf(HubUpgradeAffected.ActiveClients))
+
+        assertTrue(HubUpgradeStatus(checks = listOf(selfCheck)).affectsInitiatingClient())
+        assertFalse(HubUpgradeStatus(checks = listOf(otherCheck)).affectsInitiatingClient())
+        assertFalse(HubUpgradeStatus(checks = emptyList()).affectsInitiatingClient())
+        assertFalse((null as HubUpgradeStatus?).affectsInitiatingClient())
     }
 }

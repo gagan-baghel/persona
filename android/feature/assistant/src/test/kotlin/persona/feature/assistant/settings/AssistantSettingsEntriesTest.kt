@@ -161,7 +161,7 @@ class AssistantSettingsEntriesTest {
 
         rule.runOnIdle { route = AssistantSkillsRoute }
         rule.waitForIdle()
-        rule.onNodeWithText("Skills").assertExists()
+        rule.onNodeWithText("技能").assertExists()
         rule.onNodeWithContentDescription("返回").performClick()
         assertEquals(2, backCalls)
     }

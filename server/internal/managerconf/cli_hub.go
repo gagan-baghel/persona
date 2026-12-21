@@ -3,9 +3,12 @@ package managerconf
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/hubclient"
 )
 
 const defaultHubURL = "http://127.0.0.1:18660"
@@ -16,6 +19,14 @@ func validListenPort(raw string) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatUint(n, 10), true
+}
+
+// CLIHubHeaders keeps public probes independent of the device protocol.
+func CLIHubHeaders(path, token string) http.Header {
+	if path == "/api/v1/health" {
+		return http.Header{"Authorization": {"Bearer " + token}}
+	}
+	return hubclient.Headers(token)
 }
 
 // CLIHubURL is where the hub's own commands on its machine (`hub pair`, `hub admin`, `hub peer`, `hub setup`,

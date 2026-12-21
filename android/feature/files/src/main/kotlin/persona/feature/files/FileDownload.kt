@@ -50,14 +50,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import persona.core.contracts.api.SessionFileContent
 import persona.core.contracts.api.SessionFileEntry
+import persona.core.contracts.api.SessionFileOperation
+import persona.core.contracts.api.SessionZippedFile
 import persona.core.designsystem.AppFeedback
 import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.FeedbackStyle
@@ -83,6 +89,7 @@ import java.io.StringReader
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.Locale
+import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
 /** Archive entry coordinates for streaming a single entry out of a remote archive. */
@@ -101,6 +108,7 @@ internal data class FileDownloadTarget(
     val revision: String? = null,
     val content: SessionFileContent? = null,
     val archiveEntry: ArchiveDownloadSource? = null,
+    val zipSources: List<String>? = null,
 ) {
     companion object {
         fun from(file: SessionFileContent, fallbackPath: String = file.path): FileDownloadTarget {
@@ -146,7 +154,24 @@ internal data class FileDownloadTarget(
             content = content,
             archiveEntry = ArchiveDownloadSource(archivePath, entryPath, revision),
         )
+
+        fun forZip(paths: List<String>, archiveName: String): FileDownloadTarget {
+            val zipName = FilesPaths.ensureZipExtension(archiveName.ifBlank { "Archive.zip" })
+            return FileDownloadTarget(
+                path = "zip:${paths.joinToString("\n")}",
+                name = zipName,
+                size = 0L,
+                mime = "application/zip",
+                zipSources = paths,
+            )
+        }
     }
+}
+
+/** Phase of an active download transfer shown in [FileDownloadBar]. */
+internal enum class FileDownloadPhase {
+    Zipping,
+    Downloading,
 }
 
 /** Active download progress shown in the bottom bar. */
@@ -154,9 +179,17 @@ internal data class FileDownloadProgress(
     val fileName: String,
     val downloaded: Long,
     val total: Long,
+    val phase: FileDownloadPhase = FileDownloadPhase.Downloading,
+    val filesDone: Int = 0,
+    val filesTotal: Int = 0,
 ) {
     val fraction: Float?
-        get() = if (total > 0L) (downloaded.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else null
+        get() = when {
+            total > 0L -> (downloaded.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+            phase == FileDownloadPhase.Zipping && filesTotal > 0 ->
+                (filesDone.toDouble() / filesTotal.toDouble()).toFloat().coerceIn(0f, 1f)
+            else -> null
+        }
 }
 
 /** Where MediaStore places a saved file on Android 11+ (`minSdk 30`), without storage permissions. */
@@ -214,6 +247,16 @@ internal typealias ArchiveEntryStreamDownload = suspend (
     into: OutputStream,
     onProgress: (downloaded: Long, total: Long) -> Unit,
 ) -> Long
+
+internal typealias RemoteZipCreate = suspend (
+    paths: List<String>,
+    name: String,
+    operationId: String,
+) -> SessionZippedFile
+
+internal typealias RemoteFileOperationPoll = suspend (
+    operationId: String,
+) -> SessionFileOperation
 
 internal object FileDownload {
     internal const val BUFFER_BYTES = 64 * 1024
@@ -722,9 +765,13 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 internal class FileDownloadCoordinator(
     private val scope: CoroutineScope,
     private val downloadStream: RemoteStreamDownload,
-    private val downloadArchiveEntryStream: ArchiveEntryStreamDownload?,
+    private val downloadArchiveEntryStream: ArchiveEntryStreamDownload? = null,
+    private val createZip: RemoteZipCreate? = null,
+    private val pollOperation: RemoteFileOperationPoll? = null,
+    private val pollIntervalMs: Long = 250L,
 ) {
-    constructor(scope: CoroutineScope, downloadStream: RemoteStreamDownload) : this(scope, downloadStream, null)
+    constructor(scope: CoroutineScope, downloadStream: RemoteStreamDownload) :
+        this(scope, downloadStream, null, null, null, 250L)
     private val lock = Any()
     private val mutableProgress = MutableStateFlow<FileDownloadProgress?>(null)
     val progress: StateFlow<FileDownloadProgress?> = mutableProgress.asStateFlow()
@@ -748,6 +795,50 @@ internal class FileDownloadCoordinator(
         }
     }
 
+    private suspend fun resolveTarget(
+        token: Long,
+        target: FileDownloadTarget,
+        displayName: String,
+    ): FileDownloadTarget {
+        val sources = target.zipSources ?: return target
+        val zipCreator = createZip ?: throw UnsupportedOperationException("zip")
+        val operationId = UUID.randomUUID().toString()
+        val zipped = coroutineScope {
+            val pollJob = pollOperation?.let { poll ->
+                launch {
+                    while (isActive) {
+                        delay(pollIntervalMs)
+                        val snapshot = runCatching { poll(operationId) }.getOrNull() ?: continue
+                        updateProgress(
+                            token,
+                            FileDownloadProgress(
+                                fileName = displayName,
+                                downloaded = snapshot.bytesDone,
+                                total = snapshot.bytesTotal,
+                                phase = FileDownloadPhase.Zipping,
+                                filesDone = snapshot.filesDone,
+                                filesTotal = snapshot.filesTotal,
+                            ),
+                        )
+                    }
+                }
+            }
+            try {
+                zipCreator(sources, displayName, operationId)
+            } finally {
+                pollJob?.cancel()
+            }
+        }
+        coroutineContext.ensureActive()
+        updateProgress(token, FileDownloadProgress(displayName, 0L, zipped.size, phase = FileDownloadPhase.Downloading))
+        return FileDownloadTarget(
+            path = zipped.path,
+            name = displayName,
+            size = zipped.size,
+            mime = "application/zip",
+        )
+    }
+
     fun saveDefault(
         context: Context,
         resources: Resources,
@@ -755,12 +846,19 @@ internal class FileDownloadCoordinator(
         target: FileDownloadTarget,
     ) {
         val displayName = FileDownload.sanitizeFileName(target.name)
-        val initial = FileDownloadProgress(displayName, 0L, target.size)
-        val stream = streamFor(target)
+        val isZip = target.zipSources != null
+        val initial = FileDownloadProgress(
+            fileName = displayName,
+            downloaded = 0L,
+            total = target.size,
+            phase = if (isZip) FileDownloadPhase.Zipping else FileDownloadPhase.Downloading,
+        )
         val isArchiveEntry = target.archiveEntry != null
-        startTransfer(displayName, initial, resources, feedback, isArchiveEntry = isArchiveEntry) { token ->
-            val saved = FileDownload.saveToMediaStore(context, target, stream) { done, total ->
-                updateProgress(token, FileDownloadProgress(displayName, done, total))
+        startTransfer(displayName, initial, resources, feedback, isArchiveEntry = isArchiveEntry, isZip = isZip) { token ->
+            val resolved = resolveTarget(token, target, displayName)
+            val stream = streamFor(resolved)
+            val saved = FileDownload.saveToMediaStore(context, resolved, stream) { done, total ->
+                updateProgress(token, FileDownloadProgress(displayName, done, total, phase = FileDownloadPhase.Downloading))
             }
             if (isActiveTransfer(token)) {
                 val message = resources.getString(
@@ -797,17 +895,44 @@ internal class FileDownloadCoordinator(
         } ?: return
         if (uri == null) return
         val displayName = FileDownload.sanitizeFileName(target.name)
-        val initial = FileDownloadProgress(displayName, 0L, target.size)
-        val stream = streamFor(target)
+        val isZip = target.zipSources != null
+        val initial = FileDownloadProgress(
+            fileName = displayName,
+            downloaded = 0L,
+            total = target.size,
+            phase = if (isZip) FileDownloadPhase.Zipping else FileDownloadPhase.Downloading,
+        )
         val isArchiveEntry = target.archiveEntry != null
-        startTransfer(displayName, initial, resources, feedback, isArchiveEntry = isArchiveEntry) { token ->
-            val saved = FileDownload.saveToDocumentUri(context, uri, target, stream) { done, total ->
-                updateProgress(token, FileDownloadProgress(displayName, done, total))
+        startTransfer(displayName, initial, resources, feedback, isArchiveEntry = isArchiveEntry, isZip = isZip) { token ->
+            val resolved = try {
+                resolveTarget(token, target, displayName)
+            } catch (cancelled: CancellationException) {
+                deleteSafDocument(context, uri)
+                throw cancelled
+            } catch (error: Exception) {
+                deleteSafDocument(context, uri)
+                throw error
+            }
+            val stream = streamFor(resolved)
+            val saved = FileDownload.saveToDocumentUri(context, uri, resolved, stream) { done, total ->
+                updateProgress(token, FileDownloadProgress(displayName, done, total, phase = FileDownloadPhase.Downloading))
             }
             if (isActiveTransfer(token)) {
                 val message = resources.getString(R.string.files_saved_as, saved.fileName)
                 reportSaved(context, resources, feedback, message, saved)
             }
+        }
+    }
+
+    private suspend fun deleteSafDocument(context: Context, uri: Uri) = withContext(NonCancellable + Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val deleted = if (DocumentsContract.isDocumentUri(context, uri)) {
+            runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!deleted) {
+            val _ = runCatching { resolver.delete(uri, null, null) }
         }
     }
 
@@ -819,14 +944,23 @@ internal class FileDownloadCoordinator(
     ) {
         val content = target.content
         val displayName = FileDownload.sanitizeFileName(target.name)
-        val inline = content != null && FileShare.sharesInlineText(content)
-        val initial = if (!inline) FileDownloadProgress(displayName, 0L, target.size) else null
-        val stream = streamFor(target)
+        val isZip = target.zipSources != null
+        val inline = !isZip && content != null && FileShare.sharesInlineText(content)
+        val initial = if (!inline) {
+            FileDownloadProgress(
+                fileName = displayName,
+                downloaded = 0L,
+                total = target.size,
+                phase = if (isZip) FileDownloadPhase.Zipping else FileDownloadPhase.Downloading,
+            )
+        } else null
         val isArchiveEntry = target.archiveEntry != null
-        startTransfer(displayName, initial, resources, feedback, isArchiveEntry = isArchiveEntry) { token ->
-            val shared = FileShare.shareTarget(context, target, stream) { done, total ->
+        startTransfer(displayName, initial, resources, feedback, isArchiveEntry = isArchiveEntry, isZip = isZip) { token ->
+            val resolved = resolveTarget(token, target, displayName)
+            val stream = streamFor(resolved)
+            val shared = FileShare.shareTarget(context, resolved, stream) { done, total ->
                 if (!inline) {
-                    updateProgress(token, FileDownloadProgress(displayName, done, total))
+                    updateProgress(token, FileDownloadProgress(displayName, done, total, phase = FileDownloadPhase.Downloading))
                 }
             }
             if (!shared && isActiveTransfer(token)) {
@@ -853,6 +987,7 @@ internal class FileDownloadCoordinator(
         resources: Resources,
         feedback: AppFeedback?,
         isArchiveEntry: Boolean = false,
+        isZip: Boolean = false,
         block: suspend (token: Long) -> Unit,
     ) {
         val token = synchronized(lock) {
@@ -870,11 +1005,15 @@ internal class FileDownloadCoordinator(
                 throw cancelled
             } catch (error: Exception) {
                 if (isActiveTransfer(token)) {
-                    val reason = if (isArchiveEntry) {
-                        ArchiveProblem.of(error, listing = false)?.message(resources)
+                    val reason = when {
+                        isArchiveEntry -> ArchiveProblem.of(error, listing = false)?.message(resources)
                             ?: WholeFiles.reason(resources, error)
-                    } else {
-                        WholeFiles.reason(resources, error)
+                        isZip -> {
+                            val refusal = editRefusal(error, displayName)
+                            if (refusal !is EditRefusal.Other) editRefusalText(resources, refusal)
+                            else WholeFiles.reason(resources, error)
+                        }
+                        else -> WholeFiles.reason(resources, error)
                     }
                     val _ = feedback?.notice(
                         resources.getString(R.string.files_download_failed, displayName, reason),
@@ -951,7 +1090,13 @@ internal fun rememberFileDownloadHandle(controller: FilesController): FileDownlo
     val feedback = LocalAppFeedback.current
     val scope = rememberCoroutineScope()
     val coordinator = remember(controller, scope) {
-        FileDownloadCoordinator(scope, controller::download, controller::downloadArchiveEntry)
+        FileDownloadCoordinator(
+            scope = scope,
+            downloadStream = controller::download,
+            downloadArchiveEntryStream = controller::downloadArchiveEntry,
+            createZip = controller::createDownloadZip,
+            pollOperation = controller::fileOperation,
+        )
     }
     val currentContext by rememberUpdatedState(context)
     val currentResources by rememberUpdatedState(resources)
@@ -993,7 +1138,7 @@ internal fun FilePreviewDownloadAction(
     busy: Boolean,
     onSaveDefault: (FileDownloadTarget) -> Unit,
     onSaveAs: (FileDownloadTarget) -> Unit,
-    onShare: (FileDownloadTarget) -> Unit,
+    onShare: ((FileDownloadTarget) -> Unit)?,
 ) {
     var menuOpen by remember(target?.path) { mutableStateOf(false) }
     val enabled = target != null && !busy
@@ -1012,7 +1157,7 @@ internal fun FilePreviewDownloadAction(
             JMenu(
                 expanded = menuOpen,
                 onDismiss = { menuOpen = false },
-                actions = listOf(
+                actions = listOfNotNull(
                     JAction(
                         label = stringResource(if (gallery) R.string.files_save_to_photos else R.string.files_save_to_downloads),
                         icon = if (gallery) PersonaIcons.photo else PersonaIcons.down,
@@ -1021,10 +1166,12 @@ internal fun FilePreviewDownloadAction(
                         label = stringResource(R.string.files_save_as),
                         icon = PersonaIcons.folder,
                     ) { onSaveAs(target) },
-                    JAction(
-                        label = stringResource(R.string.files_share),
-                        icon = PersonaIcons.share,
-                    ) { onShare(target) },
+                    onShare?.let {
+                        JAction(
+                            label = stringResource(R.string.files_share),
+                            icon = PersonaIcons.share,
+                        ) { onShare(target) }
+                    },
                 ),
             )
         }
@@ -1040,18 +1187,41 @@ internal fun FileDownloadBar(
 ) {
     val palette = PersonaTheme.palette
     val locale = currentLocale
-    val status = if (progress.total > 0L) {
-        stringResource(R.string.files_download_progress, fileSize(progress.downloaded, locale), fileSize(progress.total, locale))
-    } else {
-        stringResource(R.string.files_downloading_bytes, fileSize(progress.downloaded, locale))
+    val status = when (progress.phase) {
+        FileDownloadPhase.Zipping -> when {
+            progress.filesTotal > 0 && progress.total > 0L -> stringResource(
+                R.string.files_zip_progress_items_bytes,
+                progress.filesDone,
+                progress.filesTotal,
+                fileSize(progress.downloaded, locale),
+                fileSize(progress.total, locale),
+            )
+            progress.filesTotal > 0 -> stringResource(
+                R.string.files_zip_progress_items,
+                progress.filesDone,
+                progress.filesTotal,
+            )
+            progress.total > 0L -> stringResource(
+                R.string.files_zip_progress_bytes,
+                fileSize(progress.downloaded, locale),
+                fileSize(progress.total, locale),
+            )
+            else -> stringResource(R.string.files_zip_preparing)
+        }
+        FileDownloadPhase.Downloading -> if (progress.total > 0L) {
+            stringResource(R.string.files_download_progress, fileSize(progress.downloaded, locale), fileSize(progress.total, locale))
+        } else {
+            stringResource(R.string.files_downloading_bytes, fileSize(progress.downloaded, locale))
+        }
     }
+    val icon = if (progress.phase == FileDownloadPhase.Zipping) PersonaIcons.archive else PersonaIcons.down
     JBottomBar(modifier.testTag("files-download-progress").semantics { liveRegion = LiveRegionMode.Polite }) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m),
         ) {
-            JIcon(PersonaIcons.down, null, tint = palette.accent, decorative = true)
+            JIcon(icon, null, tint = palette.accent, decorative = true)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
                 Text(
                     progress.fileName,

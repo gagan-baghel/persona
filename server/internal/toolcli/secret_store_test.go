@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -93,13 +94,18 @@ func TestSecretStoreRefusesPlaintextAndUnsafeSources(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "source")
 	_ = os.WriteFile(path, []byte("fake"), 0600)
-	if err := os.Chmod(path, 0644); err != nil {
-		t.Fatal(err)
+	if osproc.PosixFileMode { // Windows has no mode bits to widen (#32500)
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := readPrivateFile(path, 100); err == nil || b != nil {
+			t.Fatal("public file accepted")
+		}
+		_ = os.Chmod(path, 0600)
 	}
-	if b, err := readPrivateFile(path, 100); err == nil || b != nil {
-		t.Fatal("public file accepted")
+	if b, err := readPrivateFile(path, 100); err != nil || string(b) != "fake" {
+		t.Fatalf("private file refused: %q, %v", b, err)
 	}
-	_ = os.Chmod(path, 0600)
 	link := filepath.Join(dir, "link")
 	_ = os.Symlink(path, link)
 	if b, err := readPrivateFile(link, 100); err == nil || b != nil {

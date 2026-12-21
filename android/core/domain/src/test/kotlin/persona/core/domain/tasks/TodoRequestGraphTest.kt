@@ -136,7 +136,24 @@ class TodoRequestGraphTest {
         assertEquals(2, graph.nodes.size)
         val nodeB = graph.nodes.first { it.todoId == "b" }
         assertEquals(GraphNodeState.Queued, nodeB.state)
-        assertEquals(listOf("missing-ext"), nodeB.waitsFor.map { it.title })
+        assertEquals(listOf(""), nodeB.waitsFor.map { it.title })
+    }
+
+    @Test
+    fun resolvesCrossRequestAfterTitlesWithoutRawIds() {
+        val otherRoot = Todo(id = "req-other", title = "Other request")
+        val otherPiece = Todo(id = "todo_ext_1", title = "Migrate billing schema", partOf = "req-other")
+        val root = Todo(id = "req-main", title = "Main request")
+        val piece = Todo(
+            id = "todo_main_1",
+            title = "Switch checkout endpoint",
+            partOf = "req-main",
+            after = listOf("todo_ext_1", "todo_deleted_9"),
+        )
+        val graph = buildTodoRequestGraphFor("todo_main_1", listOf(otherRoot, otherPiece, root, piece), { null })!!
+        val node = graph.nodes.first { it.todoId == "todo_main_1" }
+        assertEquals(GraphNodeState.Queued, node.state)
+        assertEquals(listOf("Migrate billing schema", ""), node.waitsFor.map { it.title })
     }
 
     @Test

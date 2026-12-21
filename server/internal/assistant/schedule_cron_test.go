@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 func mustZone(t *testing.T, name string) *time.Location {
@@ -308,13 +309,14 @@ func TestCronInTheTools(t *testing.T) {
 		}
 	}
 	// The snapshot lists it with the routines, by its rule.
-	_, _, routines, _, _, _ := h.snapshotSchedule(ctx, mustZone(t, "Asia/Taipei"), time.Now())
+	snap := prompts.Snapshot{Now: time.Now().In(mustZone(t, "Asia/Taipei"))}
+	h.schedule().FillSnapshot(ctx, "", &snap)
 	found := false
-	for _, rt := range routines {
+	for _, rt := range snap.Routines {
 		found = found || strings.HasPrefix(rt.Rule, "cron `*/30 9-18 * * 1-5`")
 	}
 	if !found {
-		t.Fatalf("snapshot: %+v", routines)
+		t.Fatalf("snapshot: %+v", snap.Routines)
 	}
 }
 

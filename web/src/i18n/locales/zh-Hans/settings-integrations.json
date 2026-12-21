@@ -217,6 +217,8 @@
   "module_briefing_desc": "汇总日程、未读消息与待办事项，生成每日简报。",
   "module_cache_monitor_title": "缓存诊断",
   "module_cache_monitor_desc": "查看各助手的缓存效率与资源占用，辅助排查性能问题。",
+  "module_computer_use_title": "操控电脑",
+  "module_computer_use_desc": "让助手在你的电脑上操作浏览器和应用，帮你完成任务。",
   "module_engines_extra_title": "额外终端引擎",
   "module_engines_extra_desc": "在已连接电脑上启用更多终端与命令行协作引擎。",
   "module_execution_pools_title": "算力能力池",

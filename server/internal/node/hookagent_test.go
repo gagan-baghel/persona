@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -88,7 +89,7 @@ func fakeAgent(t *testing.T) *atomic.Bool {
 
 // runHookAsync runs a hook in the background; its result arrives on the channel. The test waits for it before its
 // cleanups put the package variables back.
-func runHookAsync(t *testing.T, n *Node, in map[string]any) <-chan any {
+func runHookAsync(t *testing.T, n *Node, in hookInput) <-chan any {
 	t.Helper()
 	raw, _ := json.Marshal(in)
 	done := make(chan any, 1)
@@ -106,16 +107,11 @@ func runHookAsync(t *testing.T, n *Node, in map[string]any) <-chan any {
 // A claude killed while its hook waits on the phone leaves the hook running (Claude Code starts hooks in their own
 // process group): the node sees the claude gone and withdraws the card instead of holding it until nodeclient.HookTimeout (#4344).
 func TestHookCardEndsWithItsClaude(t *testing.T) {
-	question := map[string]any{
-		"hook_event_name": "PermissionRequest", "session_id": decidedSession, "tool_name": "AskUserQuestion",
-		"tool_input": map[string]any{"questions": []any{map[string]any{"question": "Which?", "header": "Pick",
-			"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}}}}},
-	}
-	permission := map[string]any{
-		"hook_event_name": "PermissionRequest", "session_id": decidedSession, "tool_name": "Bash",
-		"tool_input": map[string]any{"command": "make deploy"},
-	}
-	for name, in := range map[string]map[string]any{"question": question, "permission": permission} {
+	question := hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession, ToolName: "AskUserQuestion",
+		ToolInput: hookFixturePayload(map[string]any{"questions": []any{map[string]any{"question": "Which?", "header": "Pick",
+			"options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}}}}})}
+	permission := hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession, ToolName: "Bash", ToolInput: hookFixturePayload(map[string]string{"command": "make deploy"})}
+	for name, in := range map[string]hookInput{"question": question, "permission": permission} {
 		t.Run(name, func(t *testing.T) {
 			dead := fakeAgent(t)
 			n := codexTestNode(t)
@@ -177,4 +173,12 @@ func TestHookWatchNeedsTwoMissesAndAClaude(t *testing.T) {
 			t.Fatalf("pid %d: ended without a claude seen alive", req.AgentPID)
 		}
 	}
+}
+
+func hookFixturePayload(v any) hookwire.Payload {
+	data, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return data
 }

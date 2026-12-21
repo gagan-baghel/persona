@@ -52,17 +52,20 @@ func (peers *Peers) ready() *generation {
 var errUnavailable = errors.New("extensions are not running")
 
 func (peers *Peers) devices(opts devices.Options) devices.Options {
-	connected := opts.OnConnected
-	opts.OnConnected = func(machine string) {
-		current := peers.host.Load()
-		if connected != nil {
-			connected(machine)
-		}
-		if current != nil && peers.host.Load() == current {
-			defer peers.contain()
-			current.NodeConnected(machine)
+	forwardConnected := func(next func(string)) func(string) {
+		return func(machine string) {
+			current := peers.host.Load()
+			if next != nil {
+				next(machine)
+			}
+			if current != nil && peers.host.Load() == current {
+				defer peers.contain()
+				current.NodeConnected(machine)
+			}
 		}
 	}
+	opts.OnConnected = forwardConnected(opts.OnConnected)
+	opts.OnResumed = forwardConnected(opts.OnResumed)
 	opts.Own = func(ctx context.Context, machine string) map[string]json.RawMessage {
 		if current := peers.ready(); current != nil {
 			defer peers.contain()

@@ -1,10 +1,13 @@
 package persona.core.domain.tasks
 
+import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.TodoDecision
 import persona.core.contracts.TodoDecisionBatchItem
 import persona.core.contracts.TodoDecisionBatchResponse
+import persona.core.contracts.api.TaskAnswerDelivery
+import persona.core.contracts.generated.TodoAskAnswered
 import persona.core.contracts.generated.TodoDecisionCauseKind
 import persona.core.contracts.generated.TodoDecisionGroup
 import persona.core.contracts.generated.TodoDecisionGroupsResponse
@@ -26,6 +29,20 @@ interface TodoDecisionsSource {
     suspend fun submitDecisionBatch(items: List<TodoDecisionBatchItem>): TodoDecisionBatchResponse =
         error("submitDecisionBatch not implemented")
 
+    /** Resends a blocked round's recorded answer (`chosen`) on the exact round (`askedAt`, #25534). */
+    suspend fun resendBlockedDecision(
+        todoId: String,
+        askedAt: String,
+        chosen: String,
+        manager: String? = null,
+        askId: String? = null,
+    ): TaskAnswerDelivery =
+        throw UnsupportedOperationException("resendBlockedDecision not implemented")
+
+    /** Submits `outcome: "decline"` on a blocked round so the supervisor passes on the recorded answer (`200 answered`, `delivered: "none"`). */
+    suspend fun declineBlockedDecision(todoId: String, askId: String, manager: String? = null): TodoAskAnswered =
+        throw UnsupportedOperationException("declineBlockedDecision not implemented")
+
     /** Fetches server-computed same-cause decision groups (`GET /api/v1/todos/decisions/groups`); null when unavailable. */
     suspend fun decisionGroups(): TodoDecisionGroupsResponse? = null
 
@@ -45,15 +62,23 @@ data class PendingDecisionItem(
     val ask: TodoAsk,
     val directionLabel: String? = null,
     val manager: String? = null,
+    val blockedChoice: String? = null,
+    val terminal: SessionKey? = null,
 ) {
     /** Round-scoped identity so drafts, confirmations, and results never leak onto a newer ask round. */
     val roundKey: String get() = decisionRoundKey(todoId, askedAt, askId)
 
+    /** True when this round's recorded answer was refused before typing (`delivery == "blocked"`, #25490). */
+    val isBlocked: Boolean get() = effectiveBlockedChoice != null
+
+    /** The recorded answer verbatim when blocked; null for ordinary open decisions. */
+    val effectiveBlockedChoice: String? get() = blockedChoice?.takeIf(String::isNotBlank) ?: ask.blockedChoice
+
     /** True when the ask is irreversible or visible to others and requires two-step confirmation. */
     val requiresConfirmation: Boolean get() = ask.confirmsOptions
 
-    /** Non-blank selectable option buttons (never pre-selected). */
-    val options: List<TodoDecisionOption> get() = ask.options.orEmpty().filter { it.label.isNotBlank() }
+    /** Non-blank selectable option buttons (never pre-selected). Empty when blocked so other options are never offered. */
+    val options: List<TodoDecisionOption> get() = if (isBlocked) emptyList() else ask.options.orEmpty().filter { it.label.isNotBlank() }
 
     /** Primary question text, falling back to verdict line on older hubs. */
     val questionText: String get() = ask.asked
@@ -84,11 +109,21 @@ fun pendingDecisionItems(
 ): List<PendingDecisionItem> = todos.mapNotNull { todo ->
     if (todo.isDone || todo.isCancelled) return@mapNotNull null
     if (!todo.decisionReview?.dismissalId.isNullOrEmpty()) return@mapNotNull null
-    val ask = todo.ask ?: return@mapNotNull null
-    if (ask.outcome != "decide") return@mapNotNull null
-    val labelled = ask.options.orEmpty().filter { it.label.isNotBlank() }
-    if (labelled.isEmpty()) return@mapNotNull null
     val viewAsk = todo.view?.asks?.firstOrNull { it.home == "todo" && it.kind == "decision" }
+    val blockedChoice = todo.blockedDecisionChoice()
+    val ask = todo.ask ?: viewAsk?.takeIf { blockedChoice != null }?.let { ownerAsk ->
+        TodoAsk(
+            outcome = "decide",
+            verdict = ownerAsk.text.orEmpty(),
+            question = ownerAsk.text,
+            askedAt = ownerAsk.round.orEmpty(),
+            delivery = ownerAsk.delivery,
+            chosen = ownerAsk.chosen,
+        )
+    } ?: return@mapNotNull null
+    if (ask.outcome != "decide" && blockedChoice == null) return@mapNotNull null
+    val labelled = ask.options.orEmpty().filter { it.label.isNotBlank() }
+    if (labelled.isEmpty() && blockedChoice == null) return@mapNotNull null
     val askedAt = viewAsk?.round?.takeIf(String::isNotBlank) ?: ask.askedAt
     if (askedAt.isBlank()) return@mapNotNull null
     val askId = viewAsk?.id?.takeIf(String::isNotBlank) ?: "todo:decision@$askedAt"
@@ -100,6 +135,8 @@ fun pendingDecisionItems(
         ask = ask,
         directionLabel = directionTitleOf(todo.id)?.trim()?.takeIf(String::isNotEmpty),
         manager = todo.manager,
+        blockedChoice = blockedChoice,
+        terminal = todo.blockedDecisionTerminal(),
     )
 }
 

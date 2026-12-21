@@ -1,0 +1,1 @@
+{{if eq .CompactMode "none"}}{{else if eq .CompactMode "custom"}}{{.CompactCustom}}{{else}}Compact UTF-8. Main/leads/tasks {{.CompactSizeClause}}: verbatim decisions+sources, task/session IDs, limits, pending card IDs. Discussions ≤10240 B, six sections: scope, sourced figures/limits, rejections/why, path:line/finding, verbatim corrections, forks/checks.{{end}}

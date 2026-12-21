@@ -15,22 +15,27 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hubedge"
+	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/netaddr"
 )
 
 type publicState struct {
-	ddns          *ddnsUpdater
-	mu            sync.RWMutex
-	refreshMu     sync.Mutex
-	id            string
-	port          int
-	fp            string
-	certificate   *tls.Certificate
-	previewCert   *tls.Certificate
-	artifactsCert *tls.Certificate
-	server        *http.Server
-	listener      net.Listener
+	ddns           *ddnsUpdater
+	mu             sync.RWMutex
+	refreshMu      sync.Mutex
+	tlsMu          sync.Mutex
+	id             string
+	port           int
+	fp             string
+	fpNext         string
+	tlsRotationErr string
+	certificate    *tls.Certificate
+	previewCert    *tls.Certificate
+	artifactsCert  *tls.Certificate
+	server         *http.Server
+	listener       net.Listener
 	// testPlaintext is an already-bound listener injected by a test. serveHTTP takes ownership of it as it does of a
 	// listener it opened itself; nil keeps the production bind unchanged.
 	testPlaintext net.Listener
@@ -172,6 +177,8 @@ func (h *Hub) startPublic(ctx context.Context) error {
 }
 
 func (h *Hub) refreshTLS(now time.Time) error {
+	h.public.tlsMu.Lock()
+	defer h.public.tlsMu.Unlock()
 	cfg := h.cfg.Public
 	if cfg.TLSListen == "" {
 		return nil
@@ -194,13 +201,28 @@ func (h *Hub) refreshTLS(now time.Time) error {
 		return fmt.Errorf("load hub TLS identity: %w", err)
 	}
 	h.public.mu.Lock()
-	// A replacement key requires a restart and pairing again, never an unnoticed live rotation.
+	// A replacement key requires an explicit staged rotation commit or a restart, never an unnoticed live swap.
 	if h.public.fp != "" && h.public.fp != fp {
 		h.public.mu.Unlock()
 		return fmt.Errorf("TLS identity key changed; restart the hub and pair devices again")
 	}
+	initial := h.public.fp == ""
 	h.public.certificate, h.public.fp = &cert, fp
 	h.public.mu.Unlock()
+	if initial && h.cfg.dir != "" {
+		managed := cfg.CertFile == "" && cfg.KeyFile == ""
+		if fpNext, _, nErr := link.LoadHubTLSNext(filepath.Join(h.cfg.dir, "tls"), fp, managed); nErr != nil {
+			h.logf("load staged hub TLS next key: %v", nErr)
+			h.public.mu.Lock()
+			h.public.tlsRotationErr = nErr.Error()
+			h.public.mu.Unlock()
+		} else {
+			h.public.mu.Lock()
+			h.public.fpNext = fpNext
+			h.public.tlsRotationErr = ""
+			h.public.mu.Unlock()
+		}
+	}
 	if err := h.refreshPreviewTLS(); err != nil {
 		return err
 	}
@@ -316,7 +338,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		h.shutdown = newShutdownBudget(h.cfg)
 		defer h.shutdown.close()
 	}
-	h.tunnel.graceful.Store(true)
+	h.tunnel.Graceful.Store(true)
 	var servers []*http.Server
 	var listeners []net.Listener
 	if h.public.listener != nil {
@@ -385,6 +407,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		srv.BaseContext = plain.BaseContext
 		srv.ConnContext = plain.ConnContext
 		servers = append(servers, srv)
+		h.slot.Serve(srv) // a release drains it first (restart.go beginStop)
 		go func() { errs <- srv.ServeTLS(h.public.listener, "", "") }()
 	}
 	ln := injected
@@ -400,6 +423,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 	}
 	ln = h.proxyListener(ln, func(p *proxyPolicy) bool { return p.http })
 	servers = append(servers, plain)
+	h.slot.Serve(plain)
 	listeners = append(listeners, ln)
 	go func() { errs <- plain.Serve(ln) }()
 	h.logf("personad hub %s listening on %s (%s)", h.version, h.cfg.Listen, h.cfg.PublicURL)
@@ -409,14 +433,15 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 	} else {
 		logUnclaimedInherited(h.logf) // behind the edge, the edge took the passed sockets (hub_edge.go Serve)
 	}
-	if h.upd != nil && h.upd.controlledBoot != nil {
-		h.upd.start(ctx) // a controlled attempt confirms only after the new listeners are ready
+	if h.upd != nil && (h.slot != nil || h.upd.controlledBoot != nil) {
+		h.upd.start(ctx)
 	}
 	select {
 	case <-ctx.Done():
 		return nil
 	case err := <-errs:
 		if err == http.ErrServerClosed {
+			h.slot.AfterDrain(ctx) // a release closed the servers first (restart.go): the stop goes on in its own order
 			return nil
 		}
 		return err
@@ -439,12 +464,46 @@ func (h *Hub) hubID() string {
 
 // tlsPin uses base64url without padding of SHA-256 over SubjectPublicKeyInfo DER.
 func (h *Hub) tlsPin() (port int, fp string) {
+	port, fp, _ = h.tlsPins()
+	return port, fp
+}
+
+func (h *Hub) tlsPins() (port int, fp, fpNext string) {
 	h.public.mu.RLock()
 	defer h.public.mu.RUnlock()
 	if h.public.port == 0 {
-		return 0, ""
+		return 0, "", ""
 	}
-	return h.public.port, h.public.fp
+	return h.public.port, h.public.fp, h.public.fpNext
+}
+
+func (h *Hub) tlsHandlerDeps() httpauth.TLSHandlerDeps {
+	var dir, certFile, keyFile string
+	if h.cfg != nil {
+		dir, certFile, keyFile = h.cfg.dir, h.cfg.Public.CertFile, h.cfg.Public.KeyFile
+	}
+	return httpauth.TLSHandlerDeps{
+		RotateMu: &h.public.tlsMu, Dir: dir, CertFile: certFile, KeyFile: keyFile, Names: h.tlsNames, Now: h.adminNow, Logf: h.logf,
+		Snapshot: func() (int, *tls.Certificate, string, string, string) {
+			h.public.mu.RLock()
+			defer h.public.mu.RUnlock()
+			if h.public.port == 0 {
+				return 0, nil, "", "", h.public.tlsRotationErr
+			}
+			return h.public.port, h.public.certificate, h.public.fp, h.public.fpNext, h.public.tlsRotationErr
+		},
+		SetFPNext: func(fpNext string) {
+			h.public.mu.Lock()
+			h.public.fpNext, h.public.tlsRotationErr = fpNext, ""
+			h.public.mu.Unlock()
+		},
+		ApplyCommit: func(cert *tls.Certificate, newFP string) {
+			h.public.mu.Lock()
+			h.public.certificate, h.public.fp, h.public.fpNext, h.public.tlsRotationErr = cert, newFP, "", ""
+			h.public.mu.Unlock()
+		},
+		OnChanged: func() { h.sendEndpoints(h.endpointList()); h.pushDevicesConfigNow(); h.meshPublish(false) },
+	}
 }
 
 // pairCandidates is the default Persona Link selection, which excludes plaintext and LAN addresses.
@@ -517,7 +576,7 @@ func (n *handshakeNoise) Write(p []byte) (int, error) {
 	}
 	n.mu.Unlock()
 	if count > 0 {
-		n.logf("tls: %d failed handshakes since %s (scanners, or a client with an old pin)", count, since.Format(time.TimeOnly))
+		n.logf("INFO tls: %d failed handshakes since %s (scanners, or a client with an old pin)", count, since.Format(time.TimeOnly))
 	}
 	return len(p), nil
 }

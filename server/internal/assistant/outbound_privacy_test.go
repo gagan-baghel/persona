@@ -255,18 +255,18 @@ func TestOutboundPrivacyUsesIndependentTimeoutBudget(t *testing.T) {
 	if err := s.models().SaveModelRecord(ctx, "inbox.triage", 0, ModelBinding{Provider: "launcher.claude", Model: "m-cli"}); err != nil {
 		t.Fatal(err)
 	}
-	devs := &runDevs{text: `{"categories":[]}`}
+	devs := &viaDevs{run: true, text: `{"categories":[]}`}
 	s.devs = devs
 
 	if confirm := s.outboundPrivacyNeedsOwner(ctx, "Test the bank transfer flow with 20 dollars of fake funds."); confirm {
 		t.Fatal("clean model verdict should clear outbound send")
 	}
-	if len(devs.saw) != 1 {
-		t.Fatalf("model.run calls = %d, want 1", len(devs.saw))
+	if len(devs.runs) != 1 {
+		t.Fatalf("model.run calls = %d, want 1", len(devs.runs))
 	}
 	wantMinMS := (outboundPrivacyTimeout - 5*time.Second).Milliseconds()
 	wantMaxMS := outboundPrivacyTimeout.Milliseconds()
-	if got := devs.saw[0].TimeoutMS; got < wantMinMS || got > wantMaxMS {
+	if got := devs.runs[0].TimeoutMS; got < wantMinMS || got > wantMaxMS {
 		t.Fatalf("outboundPrivacyNeedsOwner TimeoutMS = %d, want between %d and %d",
 			got, wantMinMS, wantMaxMS)
 	}
@@ -280,19 +280,16 @@ func TestOutboundPrivacyUsesIndependentTimeoutBudget(t *testing.T) {
 
 func TestSameOwnerInternalAgentSendExemptsManagedWorkspaceDelegation(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		caller         string
-		leaders        bool
-		worker         proto.Session
-		args           map[string]any
-		expectDirectOK bool
+		name, caller string
+		leaders      bool
+		worker       proto.Session
+		args         map[string]any
 	}{
 		{
-			name:           "main delegates to unlinked managed worker",
-			caller:         "conv1",
-			worker:         proto.Session{SessionID: "worker-unlinked", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true},
-			args:           map[string]any{"machine": "mac", "session_id": "worker-unlinked", "text": "Audit API quota, secrets rotation, and release ownership."},
-			expectDirectOK: true,
+			name:   "main delegates to unlinked managed worker",
+			caller: "conv1",
+			worker: proto.Session{SessionID: "worker-unlinked", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true},
+			args:   map[string]any{"machine": "mac", "session_id": "worker-unlinked", "text": "Audit API quota, secrets rotation, and release ownership."},
 		},
 		{
 			name:    "direction leader delegates new task to managed worker",
@@ -304,15 +301,13 @@ func TestSameOwnerInternalAgentSendExemptsManagedWorkspaceDelegation(t *testing.
 				"text": "Investigate billing alerts and auth token rotation.",
 				"task": map[string]any{"title": "Quota audit", "done_when": []string{"report verified"}},
 			},
-			expectDirectOK: true,
 		},
 		{
-			name:           "direction leader delegates to Persona-started agy runtime worker",
-			caller:         "lead1",
-			leaders:        true,
-			worker:         proto.Session{SessionID: "agy-worker-1", Agent: "agy", SourceKind: proto.SourceRuntime, StartedByPersona: true, Capabilities: &proto.SessionCapabilities{Send: true}, Cwd: "/code/app", Status: proto.StatusIdle},
-			args:           map[string]any{"machine": "mac", "session_id": "agy-worker-1", "text": "Review key rotation and budget caps for test suite."},
-			expectDirectOK: true,
+			name:    "direction leader delegates to Persona-started agy runtime worker",
+			caller:  "lead1",
+			leaders: true,
+			worker:  proto.Session{SessionID: "agy-worker-1", Agent: "agy", SourceKind: proto.SourceRuntime, StartedByPersona: true, Capabilities: &proto.SessionCapabilities{Send: true}, Cwd: "/code/app", Status: proto.StatusIdle},
+			args:    map[string]any{"machine": "mac", "session_id": "agy-worker-1", "text": "Review key rotation and budget caps for test suite."},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -326,6 +321,9 @@ func TestSameOwnerInternalAgentSendExemptsManagedWorkspaceDelegation(t *testing.
 			e.f.mu.Unlock()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
+			if ok, _, err := e.s.confirmOutboundTo(ctx, "server", tc.caller, "mac", tc.worker.SessionID, false, "a2a_send", "Delegate work", "summary", nil); !ok || err != nil {
+				t.Fatalf("local handoff: %v %v", ok, err)
+			}
 			res, err := e.s.runTool(ctx, "server", tc.caller, "agent_send", standingJSON(t, tc.args))
 			e.f.mu.Lock()
 			modelCalls, sends := len(e.f.infoTagAsked), len(e.f.agentSent)

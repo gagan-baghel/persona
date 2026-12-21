@@ -1,5 +1,5 @@
 <resources>
-    <string name="chat_to_decide">待选择</string>
+    <string name="chat_to_decide">待决定</string>
     <string name="chat_to_decide_arrived">待选择 +%1$d</string>
     <string name="chat_to_decide_view_source">在对话中查看</string>
     <string name="chat_to_decide_skip">跳过</string>

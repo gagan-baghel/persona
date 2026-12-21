@@ -34,7 +34,7 @@ nonisolated enum ServerEvent: Sendable {
     case sessionsList(revision: String, changes: SessionListChanges? = nil, spaceOrder: Bool = false)
     /// hasMore is nil when the event cannot know (a catch-up after since_seq): only pages from the end tell. moreAfter:
     /// the hub capped a catch-up, more came after these.
-    case items(SessionKey, [Item], backlog: Bool, hasMore: Bool?, span: ItemSpan, moreAfter: Bool, tailBranches: [BranchSummary]? = nil, fallback: Bool = false)
+    case items(SessionKey, [Item], backlog: Bool, hasMore: Bool?, span: ItemSpan, moreAfter: Bool, tailBranches: [BranchSummary]? = nil, fallback: Bool = false, batchMore: Bool = false)
     case screen(SessionKey, text: String, status: SessionStatus)
     case delta(SessionKey, text: String)
     /// Claude's current status line; nil clears it on recovery, turn end or unwatch.
@@ -131,6 +131,7 @@ nonisolated enum ServerEvent: Sendable {
     /// Folders a Files / Git pane watches (`fs_watch`) changed on the computer, or the Git status of `cwd` did (#2439,
     /// docs/protocol/protocol.md「File auto-refresh」).
     case fsChanged(machineID: String, cwd: String, dirs: [String], git: Bool)
+    case webBundleRevoked(grant: String, manager: String)
     /// A plugin changed the badge on one of its main-navigation entries (docs/extensions/extensions.md「UI slots」 badges): nil clears it.
     case pluginBadge(plugin: String, id: String, badge: ExtensionBadge?, manager: String?)
     /// An extension's data changed (`ui.invalidate`, docs/extensions/extensions.md「ui.invalidate」): its interface `id` (nil: all of
@@ -172,10 +173,12 @@ nonisolated enum ServerEvent: Sendable {
         var backlog: Bool?
         var hasMore: Bool?
         var moreAfter: Bool?
+        var batchMore: Bool?
         var fallback: Bool?
         var history: String?
         var fromSeq: Int?
         var toSeq: Int?
+        var committedToSeq: Int?
         var clearFloorSeq: Int?
         var text: String?
         var status: SessionStatus?
@@ -223,6 +226,8 @@ nonisolated enum ServerEvent: Sendable {
         var state: String?
         var hubID: String?
         var hubName: String?
+        var fp: String?
+        var fpNext: String?
         var mesh: MeshField?
         var item: FeedItem?
         /// Keep this raw so another event's optional action string cannot break its envelope decoding.
@@ -233,6 +238,7 @@ nonisolated enum ServerEvent: Sendable {
         /// look's: the avatar to show (`id` is the one chosen).
         var effective: String?
         var plugin: String?
+        var grantID: String?
         /// extension_ui's (plugin_ui says `plugin`).
         var extensionID: String?
         var invalidate: Bool?
@@ -273,11 +279,13 @@ nonisolated enum ServerEvent: Sendable {
             case effective, changed, since, version, enabled, manual, autonomous
             case spaceOrder = "space_order"
             case answeredBy = "answered_by", createdAt = "created_at", recordingID = "recording_id"
+            case grantID = "grant_id"
             case extensionID = "extension"
-            case hubID = "hub_id", hubName = "hub_name", protocolVersion = "protocol", minAppBuild = "min_app_build", minClientProtocol = "min_client_protocol", publicURL = "public_url"
+            case hubID = "hub_id", hubName = "hub_name", fp, fpNext = "fp_next", protocolVersion = "protocol", minAppBuild = "min_app_build", minClientProtocol = "min_client_protocol", publicURL = "public_url"
             case settingsChanged = "settings_changed", olAccount = "ol_account"
             case machineID = "machine_id", sessionID = "session_id", hasMore = "has_more", callID = "call_id",
-                 moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq", tailBranches = "tail_branches",
+                 moreAfter = "more_after", batchMore = "batch_more", fromSeq = "from_seq", toSeq = "to_seq", committedToSeq = "committed_to_seq",
+                 tailBranches = "tail_branches",
                  lastAssistantMessage = "last_assistant_message", feedIDs = "feed_ids", sessionIDs = "session_ids"
         }
     }
@@ -338,7 +346,8 @@ nonisolated enum ServerEvent: Sendable {
                                              sendReceipts: SendReceiptTrust.decode(hello: data),
                                              imageLimits: ImageLimitsTable.decode(hello: data),
                                              readOnly: (try? JSON.decoder.decode(HelloReadOnly.self, from: data))?.readOnly == true,
-                                             uiPlacementsOwner: (try? JSON.decoder.decode(UIPlacementHello.self, from: data))?.owner))
+                                             uiPlacementsOwner: (try? JSON.decoder.decode(UIPlacementHello.self, from: data))?.owner,
+                                             fp: e.fp, fpNext: e.fpNext))
         case UIPlacementHello.invalidationType:
             return (try? JSON.decoder.decode(UIPlacementInvalidation.self, from: data)).map { .uiPlacementsChanged($0) }
         case CountsViewMessage.messageType: return (try? JSON.decoder.decode(CountsViewMessage.self, from: data)).map { .counts($0) }
@@ -362,8 +371,8 @@ nonisolated enum ServerEvent: Sendable {
         case "items":
             guard let key else { return nil }
             return .items(key, e.items ?? [], backlog: e.backlog ?? false, hasMore: e.hasMore,
-                          span: ItemSpan(history: e.history, from: e.fromSeq, to: e.toSeq, clearFloorSeq: e.clearFloorSeq), moreAfter: e.moreAfter ?? false,
-                          tailBranches: e.tailBranches, fallback: e.fallback == true)
+                          span: ItemSpan(history: e.history, from: e.fromSeq, to: e.toSeq, committedToSeq: e.committedToSeq, clearFloorSeq: e.clearFloorSeq), moreAfter: e.moreAfter ?? false,
+                          tailBranches: e.tailBranches, fallback: e.fallback == true, batchMore: e.batchMore == true)
         case "screen":
             guard let key else { return nil }
             return .screen(key, text: e.text ?? "", status: e.status ?? .unknown)
@@ -461,6 +470,9 @@ nonisolated enum ServerEvent: Sendable {
             if let error = e.error { return .terminal(key, .ended(error, unsupported: e.unsupported ?? false)) }
             guard let epoch = e.epoch, let seq = e.seq, let data = e.data.flatMap({ Data(base64Encoded: $0) }) else { return nil }
             return .terminal(key, .frame(epoch: epoch, seq: seq, full: e.full ?? false, cols: e.cols ?? 0, rows: e.rows ?? 0, data: data))
+        case "extensions.web_bundle_grant_revoked":
+            guard let grant = e.grantID, let manager = e.manager?.string else { return nil }
+            return .webBundleRevoked(grant: grant, manager: manager)
         // A hub from #1844 on sends each as plugin_ui and then extension_ui; the badge is set, so twice does no harm.
         case "plugin_ui", "extension_ui":
             // An invalidate comes as extension_ui only (an older app would take a plugin_ui for a badge).
@@ -497,8 +509,8 @@ nonisolated extension ServerEvent {
         switch self {
         case .machines(let list): return .machines(list.map { var m = $0; m.group = group; return m })
         case .sessions(let machine, let list): return .sessions(machineID: machine, list.map { var s = $0; s.group = group; return s })
-        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback):
-            return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback)
+        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback, let batchMore):
+            return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback, batchMore: batchMore)
         case .screen(let key, let text, let status): return .screen(k(key), text: text, status: status)
         case .delta(let key, let text): return .delta(k(key), text: text)
         case .conversationDeleted(let key): return .conversationDeleted(k(key))
@@ -513,7 +525,7 @@ nonisolated extension ServerEvent {
         case .sendReceipt(let receipt): var receipt = receipt; receipt.key.group = group; return .sendReceipt(receipt)
         case .sessionsList, .hello, .counts, .interactionResolved, .interactionResolvedOccurrence, .interactionReanswered, .toolCall, .revs, .lark, .messaging, .agents, .inbox, .fleet, .hubUpdate, .desktops, .todos,
              .personas, .look, .managers, .directions, .healthIntake, .healthItems, .healthStrength, .assistantPages, .assistantFeed, .assistantView, .assistantViewAction, .assistantViewBlock, .assistantSurfaceStream, .taskPlan, .pluginBadge,
-             .extensionInvalidate, .fsChanged, .extensionOperation, .extensionAuth, .meetingLive, .urgentCall, .savedPrompts, .starredMessages, .assistantNotifications, .assistantWatches, .pushGrading, .assistantSettings, .modelProfile,
+             .webBundleRevoked, .extensionInvalidate, .fsChanged, .extensionOperation, .extensionAuth, .meetingLive, .urgentCall, .savedPrompts, .starredMessages, .assistantNotifications, .assistantWatches, .pushGrading, .assistantSettings, .modelProfile,
              .conversationTopics, .textLookupChanged, .navigation, .uiPlacementsChanged, .readSettings: return self
         }
     }
@@ -553,7 +565,7 @@ final class LiveConnection {
     @ObservationIgnored private(set) var extensionStreamFeatures: Set<String>?
     @ObservationIgnored private var extensionStreamObservers: [UUID: (ExtensionStreamSignal) -> Void] = [:]
 
-    enum ExtensionStreamSignal { case hello(Set<String>), frame(Data), hostInteraction(Interaction), disconnected }
+    enum ExtensionStreamSignal { case hello(Set<String>), frame(Data), hostInteraction(Interaction), bundle(ServerEvent), disconnected }
     func observeExtensionStream(_ observer: @escaping (ExtensionStreamSignal) -> Void) -> UUID {
         let id = UUID(); extensionStreamObservers[id] = observer; return id
     }
@@ -590,6 +602,11 @@ final class LiveConnection {
         if case .interaction(let interaction) = event, interaction.toolName == "extension.ui" {
             notifyExtensionStreams(.hostInteraction(interaction))
         }
+        switch event {
+        case .webBundleRevoked?, .extensionInvalidate?, .extensionOperation?:
+            if let event { notifyExtensionStreams(.bundle(event)) }
+        default: break
+        }
         // Private trees never enter ServerEvent, the broadcast cursor, replay or a different connection.
         if let data, data.range(of: Data(#""extension_ui_stream""#.utf8)) != nil,
            FrameMeta.decode(data).type == "extension_ui_stream" { notifyExtensionStreams(.frame(data)) }
@@ -602,7 +619,7 @@ final class LiveConnection {
     /// Round trip of the last answered ping.
     private(set) var rtt: TimeInterval?
     /// The hub turned the socket's credential down (401 on the handshake): a revoked device, or a pairing token past its
-    /// grace (docs/protocol/protocol.md「临时配对」). Retrying alone will not fix it; the app says Pairing Expired (ConnectionStatus) and
+    /// grace (docs/protocol/protocol.md「Temporary pairing」). Retrying alone will not fix it; the app says Pairing Expired (ConnectionStatus) and
     /// tries again only slowly (`rejectedRetry`). Cleared once a socket opens, and by `connect` (paired again).
     private(set) var rejected = false { didSet { if rejected != oldValue { onChange?() } } }
     static let rejectedRetry: TimeInterval = 60
@@ -722,7 +739,7 @@ final class LiveConnection {
         open()
     }
 
-    /// The device traded the token this socket uses (`old`, its pairing token) for its own (docs/protocol/protocol.md「临时配对」):
+    /// The device traded the token this socket uses (`old`, its pairing token) for its own (docs/protocol/protocol.md「Temporary pairing」):
     /// the same address or route goes on with `new`, at once while it is up (the hub cuts the old one's sockets after a
     /// short grace). The broadcast stream stays ours: it is the same hub. False when the socket is not on `old`.
     @discardableResult
@@ -916,6 +933,11 @@ final class LiveConnection {
         }
     }
 
+    /// A drop is over: the socket that went while connected said hello again (the app's telemetry, `SDKLink`), with the
+    /// drop and the attempts it took. A socket the app closed itself (the app went to the background, signed out) ends
+    /// its drop without it.
+    static var dropEnded: ((LinkDrop, Int) -> Void)?
+
     /// The hub `route` picked for the next attempt.
     @ObservationIgnored var onRoute: ((ServerConfig) -> Void)?
     /// What an attempt came to at the address it went to (#11390): `answers` once it connects, and when it fails before
@@ -924,6 +946,14 @@ final class LiveConnection {
     @ObservationIgnored var onAttempt: ((ServerConfig, HubOutcome, Date) -> Void)?
     /// When the current attempt began (`open`, before its route is picked): what `onAttempt` reports belongs to it.
     @ObservationIgnored private var attemptBegan = Date()
+
+    /// Updates the active socket config's SPKI pins in place after an authenticated `wsHello` confirms rotation.
+    func updateActivePins(_ pin: HubTLSPin?, next: HubTLSPin?) {
+        guard var current = config else { return }
+        current.spkiPin = pin
+        current.spkiPinNext = next
+        config = current
+    }
 
     private func openSocket(_ given: ServerConfig, _ gen: Int) {
         let config = credential?(given) ?? given
@@ -1133,7 +1163,10 @@ final class LiveConnection {
             return
         }
         let first = state != .connected
-        if first { endDrop() }
+        if first {
+            if let ended = drop, config?.isDemo != true { Self.dropEnded?(ended, max(1, tries + fastTries)) }
+            endDrop()
+        }
         if meta.type != "extension_ui_stream" { note(meta) } // private sessions have no broadcast cursor
         if case .hello(let hello)? = event {
             heard(hello)

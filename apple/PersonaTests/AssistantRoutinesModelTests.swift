@@ -214,6 +214,53 @@ struct AssistantRoutinesModelTests {
         #expect(page.oneOff.map(\.id) == ["f2"])
         #expect(page.repeating.map(\.id) == ["r1", "p1"], "a repeating one keeps its schedule")
     }
+
+    @Test func loadPrefersRunStatesAndReflectsDelayedCompletionAndLegacyFallback() async {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/assistant/tasks", json: #"{"tasks":\#(Self.tasks)}"#)
+        hub.on("GET", "/api/v1/model-config", json: #"{"purposes":[],"providers":[]}"#)
+
+        var step = 0
+        hub.on("GET", "/api/v1/assistant/runs") { _ in
+            step += 1
+            if step == 1 {
+                // Receipt phase in run_states while legacy runs omits unresolved entry.
+                return Data(#"""
+                {"runs":[],
+                 "run_states":[{"id":"run_1","kind":"routine","ref_id":"r1","title":"早报",
+                                "due":"2026-12-05T09:00:00Z","at":"2026-12-05T09:00:01Z",
+                                "status":"ok","phase":"accepted","machine_id":"m","session_id":"s_exec"}]}
+                """#.utf8)
+            } else if step == 2 {
+                // Delayed completion updates the same run row to confirmed succeeded.
+                return Data(#"""
+                {"runs":[{"id":"run_1","kind":"routine","ref_id":"r1","title":"早报",
+                          "due":"2026-12-05T09:00:00Z","at":"2026-12-05T09:00:01Z",
+                          "status":"ok","phase":"succeeded","machine_id":"m","session_id":"s_exec"}]}
+                """#.utf8)
+            } else {
+                // Legacy hub without run_states or phase field.
+                return Data(#"""
+                {"runs":[{"id":"run_leg","kind":"routine","ref_id":"p1","title":"巡检",
+                          "due":"2026-12-05T08:30:00Z","at":"2026-12-05T08:30:02Z",
+                          "status":"ok","machine_id":"m","session_id":"s_leg"}]}
+                """#.utf8)
+            }
+        }
+
+        let page = make(hub, Sink())
+        await page.load()
+        #expect(page.latestRun(for: "r1")?.id == "run_1")
+        #expect(page.latestRun(for: "r1")?.resolvedPhase == .accepted)
+
+        await page.load()
+        #expect(page.latestRun(for: "r1")?.id == "run_1")
+        #expect(page.latestRun(for: "r1")?.resolvedPhase == .succeeded)
+
+        await page.load()
+        #expect(page.latestRun(for: "p1")?.id == "run_leg")
+        #expect(page.latestRun(for: "p1")?.resolvedPhase == .legacyRan)
+    }
 }
 
 /// Memory against a FakeHub.

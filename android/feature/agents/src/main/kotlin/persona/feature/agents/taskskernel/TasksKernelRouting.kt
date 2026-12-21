@@ -169,14 +169,22 @@ fun resolveTasksKernelRouting(
     )
 }
 
-/** Whether a cached legacy [Todo] is strictly a personal reminder with no Agent/plan/supervision lifecycle. */
+/**
+ * Whether a cached legacy [Todo] is strictly a personal reminder with no Agent, plan, supervision,
+ * structured wait, or task dependency (`after` / `prerequisites` / `item_type = "task"`).
+ */
 internal fun isPersonalOnlyLegacyTodo(todo: Todo): Boolean =
-    todo.agents.isEmpty() &&
+    todo.itemType != "task" &&
+        todo.agents.isEmpty() &&
         todo.planId.isNullOrBlank() &&
         todo.supervision == null &&
         todo.startError.isNullOrBlank() &&
         todo.delivery == null &&
         todo.check == null &&
+        todo.wait == null &&
+        todo.after.isEmpty() &&
+        todo.prerequisiteBlockers.isNullOrEmpty() &&
+        todo.prerequisites.isNullOrEmpty() &&
         todo.origin != "agent" &&
         todo.origin != "plan"
 

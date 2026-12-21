@@ -2,31 +2,73 @@
 // icon and link beside its title. A chunk of its own, loaded with the first view that has them (ViewBody.tsx
 // ViewSections): an extension's page, never the first screen or the idle preload. It draws the view through
 // ViewSections and Section again, giving them its head for the sections' titles.
-import type { UISectionLink, UIView } from "../../lib/extension-ui";
+import type { UIItem, UISection, UISectionLink, UIView } from "../../lib/extension-ui";
 import { hue } from "../../lib/extension-ui-v6";
 import { cx, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ROW_ICON, Section, sectionVisible, ViewSections, type SectionHeadAt, type ViewHandlers } from "./ViewBody";
+import { CollapsibleSection } from "./ViewBody18";
 import { glyphOf } from "./ViewBody6";
-import { pinnedInk } from "./pinned-look";
+import { pinnedInk, usePinnedCardLook } from "./pinned-look";
 
-type Props = ViewHandlers & { view: UIView; embedded?: boolean; compact?: boolean };
+type Props = ViewHandlers & { view: UIView; embedded?: boolean; compact?: boolean; unified?: boolean };
+
+// UI version 8: a section's rows side by side once its card is wide enough for each to keep about 18rem, everything else
+// across the whole width; UI version 18 extends Section.columns to compact multi-column field grids with Component.span.
+const COLS: Record<number, string> = { 2: "grid @min-[36rem]:grid-cols-2", 3: "grid @min-[36rem]:grid-cols-2 @min-[54rem]:grid-cols-3" };
+
+function colGrid(cols: number, items: UIItem[]) {
+  const field = items.some((it) => it.type === "field" || it.span === "auto");
+  return {
+    field,
+    boxClass: field ? undefined : COLS[cols],
+    spanOf(item?: UIItem) {
+      const single = Boolean(item && item.span !== "full" && (item.span === "auto" || item.type === "row" || item.type === "field"));
+      return {
+        span: (single ? "auto" : "full") as "auto" | "full",
+        className: single ? (field ? undefined : "@min-[36rem]:border-t-0") : "col-span-full",
+      };
+    },
+  };
+}
+
+function SectionSlot({ section, embedded, compact, unified, card, h }: { section: UISection; embedded?: boolean; compact?: boolean; unified?: boolean; card?: boolean; h: ViewHandlers }) {
+  const pinned = usePinnedCardLook();
+  if (section.collapsible === true && !unified && !pinned) {
+    const inner: UISection = { ...section, title: undefined, footer: undefined, icon: undefined, link: undefined, collapsible: false };
+    return (
+      <CollapsibleSection section={section} embedded={embedded} compact={compact} card={card} nodeHandlers={h.nodeHandlers} busy={h.busy} canPress={h.canPress} onPress={h.onPress}>
+        <Section section={inner} embedded={embedded} compact={compact} bare {...h} />
+      </CollapsibleSection>
+    );
+  }
+  return <Section section={section} embedded={embedded} compact={compact} unified={unified} card={card} {...h} />;
+}
 
 /**
- * A view with UI version 8 in it. A columns view on a page is a grid of cards: one column on a narrow page, two once
+ * A view with UI version 8 / 18 in it. A columns view on a page is a grid of cards: one column on a narrow page, two once
  * each card keeps 24rem, three once three do; left to right, then down, as a narrow page stacks them; each row of cards
  * as tall as its tallest (the grid stretches them); a section with span full takes a whole row. Any other view, or a
- * columns view in a card or inside another page, is drawn as before (a stack), with the sections' icons and links.
+ * columns view in a card or inside another page, is drawn as before (a stack), with the sections' icons, links, and
+ * UI v18 collapsible headers.
  */
-export function Sections8({ view, embedded, compact, ...handlers }: Props) {
-  const h: ViewHandlers = { ...handlers, model: handlers.model ?? view.model, head: Head };
-  if (view.layout !== "columns" || compact || embedded) return <ViewSections view={view} embedded={embedded} compact={compact} {...h} />;
+export function Sections8({ view, embedded, compact, unified, ...handlers }: Props) {
+  const h: ViewHandlers = { ...handlers, model: handlers.model ?? view.model, head: Head, colGrid };
+  if (view.layout !== "columns" || compact || embedded) {
+    if (!unified && view.sections.some((s) => s.collapsible === true)) {
+      const body = view.sections.map((s, i) => sectionVisible(s, h.model) && (
+        <SectionSlot key={s.key ?? i} section={s} embedded={embedded} compact={compact} unified={unified} h={h} />
+      ));
+      return compact ? <div className="flex flex-col gap-2 py-2">{body}</div> : <div className={cx("flex flex-col", embedded ? "gap-3.5" : "gap-5")}>{body}</div>;
+    }
+    return <ViewSections view={view} embedded={embedded} compact={compact} unified={unified} {...h} />;
+  }
   return (
     <div className="@container">
       <div data-columns className="grid grid-cols-1 gap-3 @min-[49rem]:grid-cols-2 @min-[74rem]:grid-cols-3">
         {view.sections.map((s, i) => sectionVisible(s, h.model) && (
           <div key={s.key ?? i} data-span={s.span === "full" ? "full" : undefined} className={cx("min-w-0 overflow-hidden rounded-card bg-surface pb-1.5 shadow-card", s.span === "full" && "col-span-full")}>
-            <Section section={s} card {...h} />
+            <SectionSlot section={s} card h={h} />
           </div>
         ))}
       </div>

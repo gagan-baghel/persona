@@ -33,11 +33,7 @@ type todoBoardOptions struct {
 // buildTodoBoardProjectionWithOptions deterministically computes the complete server-owned board projection tree
 // for GET /api/v1/todos under todos_v2=true from the projected rows and their list counts.
 func buildTodoBoardProjectionWithOptions(items []listedTodo, directions map[string]string, foldChildren bool, listCounts assistantwire.TodoCounts) *assistantwire.TodoBoardProjection {
-	return projectTodoBoard(items, directions, todoBoardOptions{foldChildren: foldChildren, listCounts: &listCounts})
-}
-
-func projectTodoBoard(items []listedTodo, directions map[string]string, options todoBoardOptions) *assistantwire.TodoBoardProjection {
-	return workspace.Project(listedBoardRows(items), directions, options.foldChildren, options.includeOpenChildren, options.listCounts)
+	return workspace.Project(listedBoardRows(items), directions, foldChildren, false, &listCounts)
 }
 
 func boardCountsFromSections(sections map[assistantwire.TodoBoardSectionKey]int, list assistantwire.TodoCounts) assistantwire.TodoBoardCounts {
@@ -46,10 +42,6 @@ func boardCountsFromSections(sections map[assistantwire.TodoBoardSectionKey]int,
 
 func todoBoardCarried(row, parent listedTodo, parentSection assistantwire.TodoBoardSectionKey) bool {
 	return workspace.Carried(listedBoardRow{&row}, listedBoardRow{&parent}, parentSection)
-}
-
-func isBoardClosedSection(section assistantwire.TodoBoardSectionKey) bool {
-	return workspace.ClosedSection(section)
 }
 
 func isBoardOpenSection(section assistantwire.TodoBoardSectionKey) bool {

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -165,7 +167,7 @@ func TestAssistantUnexpectedExitErrorLifecycle(t *testing.T) {
 
 		replaced := &assistantProc{id: "99999999-2222-3333-4444-555555555555", busy: true}
 		n.mu.Lock()
-		n.procs[replaced.id] = &assistantProc{id: replaced.id}
+		n.processes.Register(replaced.id, "", &assistantProc{id: replaced.id})
 		n.mu.Unlock()
 		n.recordAssistantExitError(replaced.id, replaced, errors.New("exit status 1"))
 

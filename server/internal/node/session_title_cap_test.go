@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -7,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 // longTitle is a synthetic opening prompt stored as a title: thousands of multibyte runes, so a cut by bytes would split
@@ -58,7 +60,7 @@ func TestListedRowsCarryBoundedTitlesAndPreviews(t *testing.T) {
 		t.Errorf("a short last_text is left as it is, for the manager to read: %q, asks_read %v", short.LastText, short.AsksRead)
 	}
 
-	n.publish(n.sessionList(t.Context(), false))
+	n.publish(n.sessionList(t.Context(), false), false)
 	waitFor(t, "sessions.changed with the rows", func() bool {
 		hub.mu.Lock()
 		defer hub.mu.Unlock()
@@ -94,7 +96,7 @@ func TestSessionsHistoryRowsCarryBoundedTitles(t *testing.T) {
 		"last_text": longReply, "updated_at": now.Format(time.RFC3339Nano)}})
 	host.mu.Unlock()
 	waitFor(t, "runtime ready", func() bool { return len(n.runtimes.ready()) == 1 })
-	ans := historyCall(t, n, map[string]any{"since": now.Add(-time.Hour).Format(time.RFC3339Nano), "source": sessionhistory.SourceRuntime})
+	ans := historyCall(t, n, map[string]any{"since": now.Add(-time.Hour).Format(time.RFC3339Nano), "source": historywire.SourceRuntime})
 	if len(ans.Rows) != 1 {
 		t.Fatalf("%d rows, want the one", len(ans.Rows))
 	}

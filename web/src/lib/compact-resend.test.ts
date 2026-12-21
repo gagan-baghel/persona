@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // Unit tests for #13045: image-limit error recognition and safe "Compact and send again" recovery.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE, imageLimitError, parseAPIError, parseRetryAPIError, retryable } from "./api-errors";
+import { CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE, MEDIA_BUDGET_CODE, imageLimitError, parseAPIError, parseRetryAPIError, retryable } from "./api-errors";
 import {
   canResendFailedTurn,
   compactResendSupport,
+  failedTurnHasCompletedWork,
   failedTurnToResend,
   isCompactResendError,
   isImageLimitError,
@@ -160,6 +161,45 @@ describe("compactResendSupport", () => {
     expect(compactResendSupport(baseSession({ status: "idle" }), { composerDisabled: true })).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ status: "idle" }), { working: true })).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ status: "idle" }), { stopped: true })).toEqual({ supported: false, mode: null });
+  });
+
+  it("uses assistant-fresh-segment for media_budget_exceeded instead of broken /compact (#32515)", () => {
+    const asst = baseSession({ assistant: true, agent: "agy" });
+    expect(compactResendSupport(asst, { assistant: true, hubSupportsAssistantSegments: true, errorKind: MEDIA_BUDGET_CODE })).toEqual({
+      supported: true,
+      mode: "assistant-fresh-segment",
+    });
+    expect(compactResendSupport(asst, { assistant: true, hubSupportsAssistantSegments: false, hubSupportsAssistantCompact: true, errorKind: MEDIA_BUDGET_CODE })).toEqual({
+      supported: false,
+      mode: null,
+    });
+    expect(compactResendSupport(baseSession({ status: "idle", agent: "agy" }), { errorKind: MEDIA_BUDGET_CODE })).toEqual({
+      supported: false,
+      mode: null,
+    });
+  });
+});
+
+describe("failedTurnHasCompletedWork (#32515)", () => {
+  const mediaErr = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+  const msg = (id: string, seq: number, role: "user" | "assistant", text: string): Item => ({
+    id, seq, role, kind: "text", text, ts: "2026-11-22T12:00:00Z",
+  });
+
+  it("detects completed tool steps or session.turn_error_after_work so recovery does not repeat finished actions", () => {
+    const plainLines = chatLines([msg("u1", 1, "user", "What next?"), msg("e1", 2, "assistant", mediaErr)]);
+    const plainTail = plainLines[plainLines.length - 1];
+    expect(failedTurnHasCompletedWork(plainLines, plainTail.id, {})).toBe(false);
+    expect(failedTurnHasCompletedWork(plainLines, plainTail.id, { turn_error_after_work: true })).toBe(true);
+
+    const toolLines = chatLines([
+      msg("u1", 1, "user", "Run ffprobe"),
+      { id: "tu-1", seq: 2, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "call-1", tool_input: { command: "ffprobe clip.mov" } } as Item,
+      { id: "tr-1", seq: 3, role: "assistant", kind: "tool_result", tool_name: "Bash", tool_use_id: "call-1", text: "ok" } as Item,
+      msg("e1", 4, "assistant", mediaErr),
+    ]);
+    const toolTail = toolLines[toolLines.length - 1];
+    expect(failedTurnHasCompletedWork(toolLines, toolTail.id, {})).toBe(true);
   });
 });
 

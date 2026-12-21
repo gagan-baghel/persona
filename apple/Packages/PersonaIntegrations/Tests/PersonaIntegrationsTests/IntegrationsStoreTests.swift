@@ -211,6 +211,53 @@ struct IntegrationsStoreTests {
         #expect(store.viewState.editor?.failure == .http(status: 409, code: "read_only", message: nil))
         await hub.assertConsumed()
     }
+
+    @Test func channelThreadModeSupportsPerChatAndTopicAndUnknownForwardCompat() async throws {
+        #expect(ChannelThreadMode.all == [.channelDefault, .perGroupAndTopic, .perTopic, .perChatAndTopic])
+        #expect(ChannelThreadMode.all.map(\.rawValue) == [
+            "channel_default",
+            "per_group_and_topic",
+            "per_topic",
+            "per_chat_and_topic",
+        ])
+
+        for raw in ["channel_default", "per_group_and_topic", "per_topic", "per_chat_and_topic", "future_routing_v5"] {
+            let encoded = try JSONEncoder().encode(ChannelThreadMode(rawValue: raw))
+            let decoded = try JSONDecoder().decode(ChannelThreadMode.self, from: encoded)
+            #expect(decoded.rawValue == raw)
+            if raw == "future_routing_v5" {
+                #expect(decoded == .unknown(raw))
+            }
+        }
+
+        let hub = ScriptedHub([
+            .init("GET", "/api/v1/managers", nil, body: Fixtures.roster),
+            .init("GET", "/api/v1/assistant/integrations", "assistant", body: Fixtures.emptyCatalog),
+            .init("GET", "/api/v1/channels/shared", "assistant",
+                  body: #"{"revision":"one","id":"shared","enabled":true,"thread_mode":"per_topic","target":{"kind":"main"}}"#),
+            .init("PUT", "/api/v1/channels/shared", "assistant",
+                  body: #"{"revision":"two","id":"shared","enabled":true,"thread_mode":"per_chat_and_topic","target":{"kind":"main"},"target_override":{"mode":"chats_and_topics"}}"#),
+        ])
+        let resource = Fixtures.ref(.channel)
+        let store = IntegrationsStore(client: hub.client)
+        await store.send(.selectManager(resource.manager))
+        await store.send(.showEditor(resource))
+        #expect(store.viewState.editor?.base?.fields["thread_mode"] == .string("per_topic"))
+        #expect(store.viewState.editor?.base?.fields["thread_idle_hours"] == nil)
+
+        await store.send(.edit(resource, .channel(.init(threadMode: .perChatAndTopic, threadIdleHours: 72))))
+        await store.send(.save(resource))
+        #expect(store.viewState.editor?.base?.revision == "two")
+        #expect(store.viewState.editor?.base?.fields["thread_mode"] == .string("per_chat_and_topic"))
+        #expect(store.viewState.editor?.base?.fields["target_override"]?["mode"] == .string("chats_and_topics"))
+
+        let writes = try await hub.writeBodies().map { try #require(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        #expect(writes.count == 1)
+        #expect(writes[0]["expected_revision"] as? String == "one")
+        #expect(writes[0]["thread_mode"] as? String == "per_chat_and_topic")
+        #expect(writes[0]["thread_idle_hours"] as? Int == 72)
+        await hub.assertConsumed()
+    }
 }
 
 enum Fixtures {

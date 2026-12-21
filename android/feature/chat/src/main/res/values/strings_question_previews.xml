@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_option_preview_show_full">Show full text</string>
+    <string name="chat_option_preview_show_less">Show less</string>
+    <string name="chat_option_preview_expanded">Expanded</string>
+    <string name="chat_option_preview_collapsed">Collapsed</string>
+    <string name="chat_option_preview_expand_for">Show full text: %1$s</string>
+    <string name="chat_option_preview_collapse_for">Show less: %1$s</string>
+</resources>

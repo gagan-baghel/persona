@@ -86,6 +86,17 @@ class PinnedNodeTests(unittest.TestCase):
                 patch('node_artifacts.subprocess.check_output', return_value=native_result(self.manifest)):
             return promoter.promote(dict(self.payload, apply=apply))
 
+    def test_inventory_and_relay_declare_the_same_protocol(self):
+        (self.root / 'hub.json').write_text(json.dumps({'token': 'fixture'}))
+        with patch('urllib.request.urlopen') as open_url:
+            open_url.return_value.__enter__.return_value.read.return_value = b'{"machines":[]}'
+            promoter.machine_inventory(self.root)
+            promoter.relay(self.root, TARGET, 'info')
+            self.assertEqual(open_url.call_count, 2)
+            for call in open_url.call_args_list:
+                self.assertEqual(call.args[0].get_header('X-persona-client-protocol'), '2')
+                self.assertEqual(call.args[0].get_header('X-persona-min-hub-protocol'), '1')
+
     def test_fixed_manager_artifacts_reused_without_node_manifest_or_build(self):
         self.assertEqual(worker.validated_artifact(self.staged, self.manifest['commit']), self.manifest)
         self.assertFalse((self.staged / 'node-manifest.json').exists())

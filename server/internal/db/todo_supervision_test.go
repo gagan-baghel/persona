@@ -180,6 +180,42 @@ func TestTodoSupervision(t *testing.T) {
 	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].PendingSince != nil {
 		t.Fatalf("after the review: %+v", list)
 	}
+	// When its agent worked again after judged or reviewed work (#10839): kept, NULL again once cleared.
+	resumed := now.Add(-5 * time.Minute)
+	r.ResumedAt = &resumed
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].ResumedAt == nil || !list[0].ResumedAt.Equal(resumed) {
+		t.Fatalf("resumed_at = %+v, want %v", list, resumed)
+	}
+	r.ResumedAt = nil
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].ResumedAt != nil {
+		t.Fatalf("after resumed_at cleared: %+v", list)
+	}
+	// An Agent-declared bounded quiet window (#33589): kept, then NULL again once it ends or is cleared.
+	quietUntil := now.Add(40 * time.Minute)
+	quietSince := now.Add(-10 * time.Minute)
+	r.QuietUntil = &quietUntil
+	r.QuietSince = &quietSince
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].QuietUntil == nil || !list[0].QuietUntil.Equal(quietUntil) ||
+		list[0].QuietSince == nil || !list[0].QuietSince.Equal(quietSince) {
+		t.Fatalf("quiet window = %+v, want until %v since %v", list, quietUntil, quietSince)
+	}
+	r.QuietUntil = nil
+	r.QuietSince = nil
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].QuietUntil != nil || list[0].QuietSince != nil {
+		t.Fatalf("after quiet cleared: %+v", list)
+	}
 	if err := d.PutTodoSupervision(ctx, TodoSupervisionRow{TodoID: "nope", Supervisor: "main", UpdatedAt: now}); !errors.Is(err, ErrTodoNotFound) {
 		t.Fatalf("missing todo: %v", err)
 	}
@@ -390,5 +426,40 @@ func TestReviewTodoOwnerPassComparesInstants(t *testing.T) {
 				t.Fatalf("invalid round accepted: closed=%v err=%v", closed, err)
 			}
 		})
+	}
+}
+
+func TestSupervisionTriageBriefingBacklogSurvivesAnInterruptedSchedule(t *testing.T) {
+	st := open(t)
+	ctx := t.Context()
+	at := time.Now().UTC()
+	backlog := SupervisionTriageRow{
+		ID: "backlog", TodoID: "todo_example", Recipient: "conv1", Signal: "stalled",
+		Decision: "defer", Reason: "Can wait", At: at.Add(-48 * time.Hour),
+	}
+	recent := backlog
+	recent.ID, recent.At = "recent", at.Add(-time.Minute)
+	if _, err := st.SaveSupervisionTriage(ctx, []SupervisionTriageRow{backlog, recent}); err != nil {
+		t.Fatal(err)
+	}
+	changed := backlog
+	changed.Decision, changed.Reason = "wake", "New verdict for the same generation"
+	if saved, err := st.SaveSupervisionTriage(ctx, []SupervisionTriageRow{changed}); err != nil || saved[backlog.ID] != "defer" {
+		t.Fatalf("retry overwrote the original verdict: %+v, %v", saved, err)
+	}
+	before, err := st.DeferredSupervision(ctx, at.Add(-24*time.Hour), at)
+	if err != nil || len(before) != 2 || before[0].ID != backlog.ID || before[0].Reason != backlog.Reason {
+		t.Fatalf("briefing dropped the missed backlog: %+v, %v", before, err)
+	}
+	if err := st.SupervisionBriefed(ctx, []string{backlog.ID, recent.ID}, at); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.DeferredSupervision(ctx, at.Add(-24*time.Hour), at)
+	if err != nil || len(after) != 1 || after[0].ID != recent.ID {
+		t.Fatalf("next briefing did not retain the recent entry: %+v, %v", after, err)
+	}
+	saved, err := st.SupervisionTriage(ctx, []string{backlog.ID})
+	if err != nil || saved[backlog.ID] != "defer" {
+		t.Fatalf("briefing cleared the audit verdict: %+v, %v", saved, err)
 	}
 }

@@ -14,6 +14,7 @@ func globalInboxListBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/inbox.history", pinned, "web", "harmony", "ios", "macos"),
 				hostedPlacement("core/inbox.history-refresh", pinned, "web", "harmony"),
 				hostedPlacement("core/inbox.selection-actions", pinned, "web", "android", "harmony", "ios"),
+				hostedPlacement("core/inbox.collaboration-groups", hidden, "android"),
 			},
 		},
 	}
@@ -30,6 +31,7 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/inbox.hand-off", more, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/inbox.detail-status", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/inbox.reply-quote", pinned, "web", "android", "harmony", "ios"),
+				web("core/inbox.handoff-images", hidden),
 			},
 		},
 		{
@@ -43,11 +45,20 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 			Entries: []assistantwire.UIPlacementEntry{
 				hostedPlacement("core/tasks.board-find", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/tasks.open-detail", pinned, "web", "android", "harmony", "ios"),
+				hostedPlacement("core/tasks.open-workspace", hidden, "android"),
 			},
 		},
 		{
 			Scope: "global", RegionID: "core/tasks.detail-toolbar",
 			Entries: []assistantwire.UIPlacementEntry{
+				web("core/tasks.split", hidden),
+				web("core/tasks.merge", hidden),
+				web("core/tasks.parent", hidden),
+				web("core/tasks.subtask", hidden),
+				web("core/tasks.trace", hidden),
+				web("core/tasks.add-gate", hidden),
+				web("core/tasks.add-decision", hidden),
+				web("core/tasks.external-run", hidden),
 				hostedPlacement("core/tasks.done-check", more, "web", "android", "harmony"),
 				hostedPlacement("core/tasks.quiet", more, "web", "android", "harmony", "ios"),
 				web("core/tasks.refresh", more),
@@ -55,6 +66,7 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/tasks.open-deliverables", pinned, "web", "harmony"),
 				hostedPlacement("core/tasks.handoff", pinned, "web", "harmony", "ios"),
 				web("core/tasks.watch-info", pinned),
+				web("core/tasks.role-pipeline", hidden),
 			},
 		},
 		{
@@ -68,6 +80,18 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 				web("core/schedules.remove-watch", pinned),
 				web("core/schedules.refresh-subscriptions", pinned),
 				web("core/schedules.filter-sources", pinned),
+			},
+		},
+		{
+			// Attention-first scheduled-task controls (#24004): shown only when
+			// assistant.main_background_to_notifications is on and registered hidden by default.
+			Scope: "global", RegionID: "core/schedules.attention",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/schedules.attention-open-chat", hidden),
+				web("core/schedules.attention-discuss-main", hidden),
+				web("core/schedules.attention-mark-handled", hidden),
+				web("core/schedules.attention-mark-seen", hidden),
+				web("core/schedules.attention-toggle-quiet", hidden),
 			},
 		},
 		{
@@ -101,10 +125,54 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 			Entries: []assistantwire.UIPlacementEntry{
 				web("core/messages.pin", pinned),
 				web("core/messages.refresh", pinned),
-				web("core/messages.new-collaboration", pinned),
+				hostedPlacement("core/messages.new-collaboration", pinned, "web", "android"),
 				web("core/messages.settings", pinned),
-				web("core/messages.collaboration-mentions", pinned),
+				hostedPlacement("core/messages.collaboration-mentions", pinned, "web", "android"),
 				web("core/messages.collaboration-quarantine", pinned),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/todos.calendar-options",
+			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement("core/todos.device-events", hidden, "android"),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/published.card-actions",
+			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement("core/published.manage-data", hidden, "android"),
+				hostedPlacement("core/published.permanent-delete", hidden, "android"),
+			},
+		},
+		{
+			// The Feishu bot's auto-join rules for meetings (Settings › the Feishu bot, under Join online meetings), hidden
+			// until the owner turns them on in Settings › Labs.
+			Scope: "global", RegionID: "core/settings.meeting-auto-join",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/lark/meeting-auto-join", hidden),
+			},
+		},
+		{
+			// The Web Meetings page's Online meetings card, hidden until the owner turns it on in Settings › Labs › Integrations.
+			Scope: "global", RegionID: "core/media.online-meetings",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/recording/online-meetings", hidden),
+			},
+		},
+		{
+			// Health's starter on the Web (#36574, Settings › Labs › Health conversations and dashboard): its prompts with the
+			// report upload, and Retry when the earlier health chats could not be read. Shown wherever the trial is on, which
+			// is off by default.
+			Scope: "global", RegionID: "core/media.health-starter",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/health/starter-prompts", pinned),
+				web("module/health/starter-retry", pinned),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/conversation.delivery-actions",
+			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement("core/conversation.stop-background-and-send", hidden, "android"),
 			},
 		},
 	}
@@ -133,6 +201,11 @@ func nativeSecondaryPageDefaults() []assistantwire.UIPlacementBucket {
 	inboxHandOffDefaults := []assistantwire.UIPlacementEntry{
 		{ID: "core/inbox.hand-off", Visibility: pinned},
 	}
+	// Web keeps its pinned actions. Both Android window sizes start with the group controls hidden.
+	androidMessageDefaults := []assistantwire.UIPlacementEntry{
+		{ID: "core/messages.new-collaboration", Visibility: hidden},
+		{ID: "core/messages.collaboration-mentions", Visibility: hidden},
+	}
 	androidTaskDetailDefaults := []assistantwire.UIPlacementEntry{
 		{ID: "core/tasks.done-check", Visibility: pinned},
 	}
@@ -148,6 +221,8 @@ func nativeSecondaryPageDefaults() []assistantwire.UIPlacementBucket {
 		{Scope: "android:regular", RegionID: "core/inbox.detail-toolbar", Entries: inboxHandOffDefaults},
 		{Scope: "harmony:compact", RegionID: "core/inbox.detail-toolbar", Entries: inboxHandOffDefaults},
 		{Scope: "harmony:regular", RegionID: "core/inbox.detail-toolbar", Entries: inboxHandOffDefaults},
+		{Scope: "android:compact", RegionID: "core/messages.workspace-toolbar", Entries: androidMessageDefaults},
+		{Scope: "android:regular", RegionID: "core/messages.workspace-toolbar", Entries: androidMessageDefaults},
 		{Scope: "android:compact", RegionID: "core/tasks.detail-toolbar", Entries: androidTaskDetailDefaults},
 		{Scope: "android:regular", RegionID: "core/tasks.detail-toolbar", Entries: androidTaskDetailDefaults},
 		{Scope: "harmony:compact", RegionID: "core/tasks.detail-toolbar", Entries: harmonyTaskDetailDefaults},

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_extgate
+
 package node
 
 import (
@@ -13,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // reclaimFixture is a worktree node whose repository has a pushed main branch (origin, a bare repository), with no
@@ -26,13 +29,6 @@ func reclaimFixture(t *testing.T) worktreeFixture {
 	runPullGit(t, w.repo, "push", "-q", "origin", "main")
 	stubProcesses(t, func(context.Context, string) (bool, error) { return false, nil })
 	return w
-}
-
-func stubProcesses(t *testing.T, fn func(context.Context, string) (bool, error)) {
-	t.Helper()
-	old := processCwdsIn
-	processCwdsIn = fn
-	t.Cleanup(func() { processCwdsIn = old })
 }
 
 // taskWorktree makes the closed task todo's own worktree (task/<todo>) the way a task's new workspace has it.
@@ -61,14 +57,14 @@ func TestWorktreeReclaimRemovesCleanPushedWorktree(t *testing.T) {
 	if err := os.RemoveAll(stale.Path); err != nil {
 		t.Fatal(err)
 	}
-	res, err := w.n.worktreeReclaim(ctx, a.Path, "task/todo_a")
+	res, err := w.n.localWorkspace().WorktreeReclaim(ctx, a.Path, "task/todo_a")
 	if err != nil || !res.Removed || res.Branch != "task/todo_a" {
 		t.Fatalf("reclaim: %+v %v", res, err)
 	}
 	if _, err := os.Stat(a.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the folder is still there: %v", err)
 	}
-	if !branchExists(ctx, w.repo, "task/todo_a") {
+	if !localws.BranchExists(ctx, w.repo, "task/todo_a") {
 		t.Fatal("the branch went with the worktree")
 	}
 	if gitListsWorktree(t, w.repo, a.Path) || gitListsWorktree(t, w.repo, stale.Path) {
@@ -101,52 +97,52 @@ func TestWorktreeReclaimGuards(t *testing.T) {
 		}
 	}
 	for _, g := range []guard{
-		{name: "modified", setup: write("app.txt", "changed\n"), code: reclaimDirty},
-		{name: "untracked", setup: write("notes.txt", "mine\n"), code: reclaimDirty},
+		{name: "modified", setup: write("app.txt", "changed\n"), code: localws.ReclaimDirty},
+		{name: "untracked", setup: write("notes.txt", "mine\n"), code: localws.ReclaimDirty},
 		{name: "ignored", setup: func(t *testing.T, w worktreeFixture, a proto.WorktreeAdded) {
 			if err := os.WriteFile(filepath.Join(w.repo, ".git", "info", "exclude"), []byte(".env\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			write(".env", "local configuration\n")(t, w, a)
-		}, code: reclaimDirty},
+		}, code: localws.ReclaimDirty},
 		{name: "staged", setup: func(t *testing.T, w worktreeFixture, a proto.WorktreeAdded) {
 			write("new.txt", "x\n")(t, w, a)
 			runPullGit(t, a.Path, "add", "new.txt")
-		}, code: reclaimDirty},
-		{name: "merge under way", setup: gitDirFile("MERGE_HEAD"), code: reclaimOperation},
-		{name: "cherry-pick under way", setup: gitDirFile("CHERRY_PICK_HEAD"), code: reclaimOperation},
-		{name: "bisect under way", setup: gitDirFile("BISECT_LOG"), code: reclaimOperation},
+		}, code: localws.ReclaimDirty},
+		{name: "merge under way", setup: gitDirFile("MERGE_HEAD"), code: localws.ReclaimOperation},
+		{name: "cherry-pick under way", setup: gitDirFile("CHERRY_PICK_HEAD"), code: localws.ReclaimOperation},
+		{name: "bisect under way", setup: gitDirFile("BISECT_LOG"), code: localws.ReclaimOperation},
 		{name: "locked", setup: func(t *testing.T, w worktreeFixture, a proto.WorktreeAdded) {
 			runPullGit(t, w.repo, "worktree", "lock", "--reason", "keep", a.Path)
-		}, code: reclaimLocked},
+		}, code: localws.ReclaimLocked},
 		{name: "unpushed commit", setup: func(t *testing.T, w worktreeFixture, a proto.WorktreeAdded) {
 			write("app.txt", "two\n")(t, w, a)
 			runPullGit(t, a.Path, "commit", "-qam", "local only")
-		}, code: reclaimUnpushed},
+		}, code: localws.ReclaimUnpushed},
 		{name: "no remote", setup: func(t *testing.T, w worktreeFixture, a proto.WorktreeAdded) {
 			runPullGit(t, w.repo, "remote", "remove", "origin")
-		}, code: reclaimUnpushed},
+		}, code: localws.ReclaimUnpushed},
 		{name: "agent running", setup: func(t *testing.T, w worktreeFixture, a proto.WorktreeAdded) {
 			w.n.mu.Lock()
 			w.n.agents["live"] = host.Agent{Agent: "claude", Cwd: filepath.Join(a.Path, "sub"), AgentStatus: proto.StatusIdle}
 			w.n.mu.Unlock()
-		}, code: reclaimInUse},
+		}, code: localws.ReclaimInUse},
 		{name: "process inside", setup: func(t *testing.T, _ worktreeFixture, a proto.WorktreeAdded) {
 			stubProcesses(t, func(_ context.Context, dir string) (bool, error) { return realPath(dir) == realPath(a.Path), nil })
-		}, code: reclaimBusyProcess},
+		}, code: localws.ReclaimBusyProcess},
 		{name: "process listing fails", setup: func(t *testing.T, _ worktreeFixture, _ proto.WorktreeAdded) {
 			stubProcesses(t, func(context.Context, string) (bool, error) { return false, errors.New("no lsof") })
-		}, code: reclaimBusyProcess},
-		{name: "another task's branch", branch: "task/todo_other", code: reclaimBranch},
-		{name: "not a task branch", branch: "persona/agent", code: reclaimBranch},
-		{name: "no branch", branch: "task/", code: reclaimBranch},
+		}, code: localws.ReclaimBusyProcess},
+		{name: "another task's branch", branch: "task/todo_other", code: localws.ReclaimBranch},
+		{name: "not a task branch", branch: "persona/agent", code: localws.ReclaimBranch},
+		{name: "no branch", branch: "task/", code: localws.ReclaimBranch},
 		{name: "a folder inside it", path: func(a proto.WorktreeAdded) string { return filepath.Join(a.Path, "sub") },
 			setup: func(t *testing.T, _ worktreeFixture, a proto.WorktreeAdded) {
 				if err := os.MkdirAll(filepath.Join(a.Path, "sub"), 0o755); err != nil {
 					t.Fatal(err)
 				}
-			}, code: reclaimNotOurs},
-		{name: "relative path", path: func(proto.WorktreeAdded) string { return "proj" }, code: reclaimNotOurs},
+			}, code: localws.ReclaimNotOurs},
+		{name: "relative path", path: func(proto.WorktreeAdded) string { return "proj" }, code: localws.ReclaimNotOurs},
 	} {
 		t.Run(g.name, func(t *testing.T) {
 			w := reclaimFixture(t)
@@ -161,7 +157,7 @@ func TestWorktreeReclaimGuards(t *testing.T) {
 			if g.path != nil {
 				path = g.path(a)
 			}
-			res, err := w.n.worktreeReclaim(context.Background(), path, branch)
+			res, err := w.n.localWorkspace().WorktreeReclaim(context.Background(), path, branch)
 			if codeOf(err) != g.code || res.Removed {
 				t.Fatalf("reclaim: %+v %v, want %s", res, err, g.code)
 			}
@@ -185,7 +181,7 @@ func TestWorktreeReclaimOnlyPersonasWorktrees(t *testing.T) {
 		"user's worktree": {elsewhere, "task/todo_mine"},
 		"plain folder":    {t.TempDir(), "task/todo_x"},
 	} {
-		if res, err := w.n.worktreeReclaim(ctx, c[0], c[1]); codeOf(err) != reclaimNotOurs || res.Removed {
+		if res, err := w.n.localWorkspace().WorktreeReclaim(ctx, c[0], c[1]); codeOf(err) != localws.ReclaimNotOurs || res.Removed {
 			t.Errorf("%s: %+v %v", name, res, err)
 		}
 	}
@@ -196,7 +192,7 @@ func TestWorktreeReclaimOnlyPersonasWorktrees(t *testing.T) {
 
 func TestParseLsofCwds(t *testing.T) {
 	out := []byte("p1\nfcwd\nn/\np42\nfcwd\nn/Users/me/wt\np7\nfcwd\nn/tmp/x y\n")
-	got := parseLsofCwds(out, 42)
+	got := localws.ParseLsofCwds(out, 42)
 	if strings.Join(got, "|") != "/|/tmp/x y" {
 		t.Fatalf("parsed %q", got)
 	}
@@ -205,7 +201,7 @@ func TestParseLsofCwds(t *testing.T) {
 // The real process lookup sees a process whose working directory is inside the folder, and none in another one.
 func TestProcessCwdInsideFindsAProcess(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		if _, err := processCwdInside(context.Background(), t.TempDir()); err == nil {
+		if _, err := localws.ProcessCwdInside(context.Background(), t.TempDir()); err == nil {
 			t.Fatal("no process listing here, yet no error")
 		}
 		return
@@ -228,11 +224,11 @@ func TestProcessCwdInsideFindsAProcess(t *testing.T) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if in, err := processCwdInside(ctx, busy); err != nil || !in {
+	if in, err := localws.ProcessCwdInside(ctx, busy); err != nil || !in {
 		t.Fatalf("a process in %s: %v %v", sub, in, err)
 	}
 	// Other same-user processes can be opaque on a locked-down host.
-	if in, err := processCwdInside(ctx, t.TempDir()); in {
+	if in, err := localws.ProcessCwdInside(ctx, t.TempDir()); in {
 		t.Fatalf("an empty folder: %v %v", in, err)
 	}
 }

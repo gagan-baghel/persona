@@ -169,7 +169,7 @@ class ToolPresentationTest {
         // The task list is bookkeeping: the running line never names it (iOS `WorkNow.quiet`), but its words are iOS's.
         assertEquals("加待办 Write tests", toolPresentation(res, json("TaskCreate", """{"subject":"Write tests"}""")).running(res))
         assertEquals("完成待办 #3", toolPresentation(res, json("TaskUpdate", """{"taskId":"3","status":"completed"}""")).running(res))
-        assertEquals("正在工作 · 工具 1", running(json("TaskCreate", """{"subject":"Write tests"}""")))
+        assertEquals("进行中 · 工具 1", running(json("TaskCreate", """{"subject":"Write tests"}""")))
     }
 
     // A computer tool's row names the Mac as the user knows it (iOS `ComputerSteps.machineName`, #4339 C9 and C18).
@@ -257,6 +257,6 @@ class ToolPresentationTest {
         assertEquals("正在读取 2 个文件 · 39 秒", line(call("1", "Read", "file_path" to "/w/a.kt"), call("2", "Read", "file_path" to "/w/b.kt")))
         assertEquals("先看看工作行 · 39 秒", line(WorkItem.Thought(Item("t", kind = "thinking", text = "\n先看看工作行\n再画").asLineItem())))
         assertEquals("正在读取 a.kt · 39 秒", line(call("1", "Read", "file_path" to "/w/a.kt"), call("2", "TodoWrite")))
-        assertEquals("正在工作 39 秒", line())
+        assertEquals("进行中 39 秒", line())
     }
 }

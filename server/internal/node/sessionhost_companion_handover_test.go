@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_session)
 
 package node
 
@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/sessionhost"
 	"github.com/nwverse/persona/server/internal/sessionhost/handover"
@@ -50,9 +51,9 @@ func startHostedAgyCompanion(t *testing.T) *hostedAgyCompanion {
 	t.Cleanup(func() { co.host.setAgyBridge(false) })
 	waitFor(t, "the companion started", func() bool { return slices.Equal(starts(co.marks), []string{"start"}) })
 	waitFor(t, "the companion supervised", func() bool {
-		co.host.agy.mu.Lock()
-		pid := co.host.agy.pid
-		co.host.agy.mu.Unlock()
+		co.host.agy().mu.Lock()
+		pid := co.host.agy().pid
+		co.host.agy().mu.Unlock()
 		liveCompanions.Range(func(k, v any) bool {
 			if c := v.(*hostedCompanion); c.runner.runtime == agyCompanionRuntime && c.runner.childPID == pid && pid > 0 {
 				co.conv, co.childPID = k.(string), pid
@@ -84,9 +85,9 @@ func (co *hostedAgyCompanion) takenOverBy(t *testing.T, next *RuntimeHost) {
 		v, ok := liveCompanions.Load(co.conv)
 		return ok && !v.(*hostedCompanion).runner.handedOff.Load()
 	})
-	next.agy.mu.Lock()
-	instance, pid, expected := next.agy.instance, next.agy.pid, next.agy.expected
-	next.agy.mu.Unlock()
+	next.agy().mu.Lock()
+	instance, pid, expected := next.agy().instance, next.agy().pid, next.agy().expected
+	next.agy().mu.Unlock()
 	if instance != co.instance || pid != co.childPID || expected != "" {
 		t.Fatalf("supervising %q pid %d (expected %q), want %q pid %d", instance, pid, expected, co.instance, co.childPID)
 	}
@@ -190,7 +191,7 @@ func TestAgyCompanionHotHandoverVerifiesBesideAnotherSession(t *testing.T) {
 
 	// The hot exit: Freeze, Snapshot (the companion let go at its cursor), then the spawn stage, where the process is
 	// replaced.
-	exitHost := &runnerExitHost{runnerSessionHost: runnerSessionHost{dataDir: co.data}}
+	exitHost := runnerExit(co.data)
 	hooks := &runnerHooks{spawned: make(chan struct{})}
 	exit, err := handover.New(store, []sessionhost.Host{exitHost, pane}, hooks, hooks, handover.WithInstance("v1"))
 	if err != nil {
@@ -271,8 +272,8 @@ func TestAgyCompanionHotHandoverVerifiesBesideAnotherSession(t *testing.T) {
 func TestAgyCompanionSurvivesANodeKilledOutright(t *testing.T) {
 	resetRunnerHandover(t)
 	co := startHostedAgyCompanion(t)
-	savedNode := handoverNode.Load()
-	t.Cleanup(func() { handoverNode.Store(savedNode) })
+	savedNode := handoverHerdr.Load()
+	t.Cleanup(func() { handoverHerdr.Store(savedNode) })
 
 	// Its record is written when it is supervised, and kept current with the conversations' records.
 	path := companionRecordPath(co.data, co.conv)
@@ -300,11 +301,9 @@ func TestAgyCompanionSurvivesANodeKilledOutright(t *testing.T) {
 	r.handedOff.Store(true)
 	_ = r.client.Close()
 	<-r.done
-	r.streams.halt()
+	r.streams.Halt()
 	co.host.setAgyBridge(false)
-	runnerRecords.Lock()
-	clear(runnerRecords.written)
-	runnerRecords.Unlock()
+	runnerRecords.Clear()
 	if health, err := noderunner.Probe(t.Context(), co.data, co.conv); err != nil || !health.Alive {
 		t.Fatalf("the companion after its node was killed: %+v %v", health, err)
 	}
@@ -370,7 +369,7 @@ func TestCompanionRecordsWithoutTheirRunnerAreDropped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := writePrivateFile(companionRecordPath(data, name), b); err != nil {
+		if err := resident.WritePrivateFile(companionRecordPath(data, name), b); err != nil {
 			t.Fatal(err)
 		}
 	}

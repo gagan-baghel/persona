@@ -140,6 +140,7 @@
   "criterion_dropped": "Dropped",
   "brief_rounds": "Estimate & review rounds ({count})",
   "round_label": "Round {round}",
+  "round_verdict_rework": "Needs rework",
   "section_decisions": "Decisions",
   "decision_add": "Record decision",
   "decision_question_placeholder": "What was decided?",
@@ -296,5 +297,10 @@
   "session_pane_subtasks": "Subtasks",
   "session_pane_empty": "No Agent is working on this task yet",
   "agent_show_here": "Show here",
-  "session_resize_label": "Resize details and conversation"
+  "session_resize_label": "Resize details and conversation",
+  "delivery_pr_auth_badge": "Missing GitHub auth",
+  "delivery_pr_auth_title": "Can’t read PR status: Hub is missing GitHub authentication",
+  "delivery_pr_auth_body": "Even merged PRs can’t close automatically until GitHub authentication is configured on this Hub. Set it up in the GitHub connector settings, or adjust the completion rule in Automation settings.",
+  "delivery_pr_auth_open_automation": "Open Automation settings",
+  "delivery_pr_auth_open_connector": "Open GitHub authentication settings"
 }

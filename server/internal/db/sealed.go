@@ -12,8 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 	"github.com/nwverse/persona/server/internal/mailwire"
+	"github.com/nwverse/persona/server/internal/meetingwire"
 )
 
 // The manager's secrets sealed with its secret.key (internal/secretkey), where they are in its database: the built-in
@@ -29,12 +31,29 @@ type sealedTable struct {
 }
 
 var sealedTables = []sealedTable{
-	{"mail_accounts", []string{"id"}, []string{"password_enc", "oauth_enc"}}, // internal/modules/mail
+	{"mail_accounts", []string{"id"}, []string{"password_enc", "oauth_enc"}}, // internal/extmgr/mailhost
 	{"connector_secrets", []string{"connector"}, []string{"sealed"}},         // internal/extmgr connectors
 	{"plugin_secrets", []string{"plugin", "name"}, []string{"sealed"}},       // internal/extension registry
-	{"plugin_markets", []string{"id"}, []string{"token_sealed"}},             // internal/extmgr extension markets
-	{"agent_shares", []string{"id"}, []string{"token_sealed"}},               // internal/devices sharing
+	{"extension_secrets", []string{"plugin", "key_name", "space_id"}, []string{"sealed"}},
+	{"extension_retained_secrets", []string{"plugin", "key_name", "space_id"}, []string{"sealed"}},
+	{"plugin_markets", []string{"id"}, []string{"token_sealed"}}, // internal/extmgr extension markets
+	{"agent_shares", []string{"id"}, []string{"token_sealed"}},   // internal/devices sharing
 }
+
+type SealedValue struct {
+	Sealed string
+	AAD    []byte
+}
+
+func (table sealedTable) value(sealed string, keys []string) SealedValue {
+	value := SealedValue{Sealed: sealed}
+	if table.table == "extension_secrets" || table.table == "extension_retained_secrets" {
+		value.AAD = managedSecretAAD(keys[0], keys[1], keys[2])
+	}
+	return value
+}
+
+type ResealFunc func(SealedValue) (string, ResealOutcome, error)
 
 // SealedSetting is a settings value (jsonb) with sealed strings in it: a list of objects (List) or one object, and the
 // fields of each object that are sealed.
@@ -48,11 +67,15 @@ var sealedSettings = []SealedSetting{
 	{Key: "launchers.managed", List: true, Fields: []string{"key_sealed", "headers_sealed", "env_sealed"}},     // internal/assistant storedLauncher
 	{Key: "launchers.machine_keys", List: true, Fields: []string{"key_sealed"}},                                // internal/assistant machineKey
 	{Key: "bots.feishu", Fields: []string{"secret_enc", "registration_device_enc", "registration_secret_enc"}}, // internal/extmgr FeishuBotSettings
-	{Key: mailwire.MicrosoftClientSetting, Fields: []string{mailwire.MicrosoftClientSealedField}},              // internal/modules/mail sealedSetting
+	{Key: mailwire.MicrosoftClientSetting, Fields: []string{mailwire.MicrosoftClientSealedField}},              // internal/extmgr/mailhost Microsoft setting
 	// internal/modules/lark/larksync: the user sync's primary-bot state, its extra bots and its bindings' user tokens.
 	{Key: larksyncwire.SettingPrefs, Fields: larksyncwire.SealedPrefsFields},
 	{Key: larksyncwire.SettingBots, List: true, Fields: larksyncwire.SealedBotsFields},
 	{Key: larksyncwire.SettingBindings, List: true, Fields: larksyncwire.SealedBindingsFields},
+	// internal/modules/lark/meetingbot: the joins the owner picked that wait for their meeting, with its password.
+	{Key: larkmeetingwire.SettingMeetingJoins, List: true, Fields: larkmeetingwire.SealedMeetingJoinFields},
+	// internal/meetings: the meetings the owner booked the assistant into ahead, with their passcode.
+	{Key: meetingwire.SettingBookings, List: true, Fields: meetingwire.SealedBookingFields},
 	// internal/assistant: the managed channels (storedChannel), the channel ledger's points (ledgerChannel) and the
 	// launchers a channel replaced, kept for a rollback (ledgerLauncher).
 	{Key: "execution.channels", List: true, Fields: []string{"key_sealed", "headers_sealed", "key_reference_sealed"}},
@@ -185,7 +208,7 @@ func hasAny(ctx context.Context, q queryRower, tables []string) (bool, error) {
 // another process changed it. A value is "" when unset: those are skipped. ErrHubTables in a database the hub shares.
 // A settings value of an unexpected shape is an error, not skipped: a re-seal that cannot see all of them must not let
 // the old key go.
-func (d *DB) ResealSecrets(ctx context.Context, fn func(sealed string) (string, ResealOutcome, error), expect string, rec *SealingKey) (ResealReport, error) {
+func (d *DB) ResealSecrets(ctx context.Context, fn ResealFunc, expect string, rec *SealingKey) (ResealReport, error) {
 	var rep ResealReport
 	tx, err := d.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -285,7 +308,7 @@ func (d *DB) SealingKeySettled(ctx context.Context, wait time.Duration) (*Sealin
 	return d.SealingKey(ctx)
 }
 
-func resealTable(ctx context.Context, tx pgx.Tx, t sealedTable, fn func(string) (string, ResealOutcome, error), count func(string, ResealOutcome)) error {
+func resealTable(ctx context.Context, tx pgx.Tx, t sealedTable, fn ResealFunc, count func(string, ResealOutcome)) error {
 	cols := append(append([]string{}, t.key...), t.cols...)
 	rows, err := tx.Query(ctx, `SELECT `+strings.Join(cols, ", ")+` FROM `+t.table+` FOR UPDATE`)
 	if err != nil {
@@ -324,7 +347,7 @@ func resealTable(ctx context.Context, tx pgx.Tx, t sealedTable, fn func(string) 
 			if v == "" {
 				continue
 			}
-			nv, o, err := fn(v)
+			nv, o, err := fn(t.value(v, keys))
 			if err != nil {
 				return err
 			}
@@ -350,7 +373,7 @@ func resealTable(ctx context.Context, tx pgx.Tx, t sealedTable, fn func(string) 
 	return nil
 }
 
-func resealSetting(ctx context.Context, tx pgx.Tx, s SealedSetting, fn func(string) (string, ResealOutcome, error), count func(string, ResealOutcome)) error {
+func resealSetting(ctx context.Context, tx pgx.Tx, s SealedSetting, fn ResealFunc, count func(string, ResealOutcome)) error {
 	var raw []byte
 	err := tx.QueryRow(ctx, `SELECT value FROM settings WHERE key = $1 FOR UPDATE`, s.Key).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -388,7 +411,7 @@ func resealSetting(ctx context.Context, tx pgx.Tx, s SealedSetting, fn func(stri
 			if v == "" {
 				continue
 			}
-			nv, out, err := fn(v)
+			nv, out, err := fn(SealedValue{Sealed: v})
 			if err != nil {
 				return err
 			}
@@ -422,15 +445,48 @@ func resealSetting(ctx context.Context, tx pgx.Tx, s SealedSetting, fn func(stri
 
 // SealedValues are every sealed value of the manager's in this database ("" ones aside), read without locking anything:
 // a running manager's check whether any still needs sealing again (keyrotate.go) before it takes the rows' locks.
-func (d *DB) SealedValues(ctx context.Context) ([]string, error) {
-	var out []string
-	for _, t := range sealedTables {
-		rows, err := d.pool.Query(ctx, `SELECT `+strings.Join(t.cols, ", ")+` FROM `+t.table)
+func (d *DB) SealedValues(ctx context.Context) ([]SealedValue, error) {
+	return readSealedValues(ctx, d.pool, nil)
+}
+
+func BackupSealedValues(ctx context.Context, conn *pgx.Conn) ([]SealedValue, error) {
+	return readSealedValues(ctx, conn, func(table, column string) (bool, error) {
+		var ok bool
+		err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = $2 AND attnum > 0 AND NOT attisdropped)`, table, column).Scan(&ok)
+		return ok, err
+	})
+}
+
+type sealedReader interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func readSealedValues(ctx context.Context, reader sealedReader, hasColumn func(string, string) (bool, error)) ([]SealedValue, error) {
+	var out []SealedValue
+	for _, table := range sealedTables {
+		var columns []string
+		for _, column := range table.cols {
+			if hasColumn != nil {
+				ok, err := hasColumn(table.table, column)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					continue
+				}
+			}
+			columns = append(columns, `coalesce(`+column+`::text, '')`)
+		}
+		if len(columns) == 0 {
+			continue
+		}
+		cols := append(slices.Clone(table.key), columns...)
+		rows, err := reader.Query(ctx, `SELECT `+strings.Join(cols, ", ")+` FROM `+table.table)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			vals := make([]string, len(t.cols))
+			vals := make([]string, len(cols))
 			ptrs := make([]any, len(vals))
 			for i := range vals {
 				ptrs[i] = &vals[i]
@@ -439,15 +495,20 @@ func (d *DB) SealedValues(ctx context.Context) ([]string, error) {
 				rows.Close()
 				return nil, err
 			}
-			for _, v := range vals {
+			for _, v := range vals[len(table.key):] {
 				if v != "" {
-					out = append(out, v)
+					out = append(out, table.value(v, vals[:len(table.key)]))
 				}
 			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return nil, err
+		}
+	}
+	if hasColumn != nil {
+		if ok, err := hasColumn("settings", "value"); err != nil || !ok {
+			return out, err
 		}
 	}
 	for _, s := range sealedSettings {
@@ -457,7 +518,7 @@ func (d *DB) SealedValues(ctx context.Context) ([]string, error) {
 				q = `SELECT coalesce(e.elem->>$2, '') FROM settings s, jsonb_array_elements(s.value) AS e(elem)
 					WHERE s.key = $1 AND jsonb_typeof(s.value) = 'array' AND jsonb_typeof(e.elem) = 'object'`
 			}
-			rows, err := d.pool.Query(ctx, q, s.Key, f)
+			rows, err := reader.Query(ctx, q, s.Key, f)
 			if err != nil {
 				return nil, err
 			}
@@ -468,7 +529,7 @@ func (d *DB) SealedValues(ctx context.Context) ([]string, error) {
 					return nil, err
 				}
 				if v != "" {
-					out = append(out, v)
+					out = append(out, SealedValue{Sealed: v})
 				}
 			}
 			rows.Close()

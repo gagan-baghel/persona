@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -12,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -28,7 +28,7 @@ func (s *Service) toolKernelTask(ctx context.Context, machine, self, name string
 	case "task_list":
 		return s.toolTaskList(ctx, args)
 	case "task_get":
-		return s.toolTaskGet(ctx, args)
+		return taskview.TaskGet(args, func(one json.RawMessage) (string, error) { return s.toolTaskGet(ctx, self, one) }) // ids (#36519)
 	case "task_create":
 		return s.toolTaskCreate(ctx, machine, self, args)
 	case "task_update":
@@ -57,7 +57,7 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 		Limit  *int                          `json:"limit"`
 		Cursor *assistantwire.TaskPageCursor `json:"cursor"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := reqbody.DecodeTaskListArgs(args, &in, "filter, query, limit, cursor"); err != nil {
 		return "", err
 	}
 	filter := in.Filter
@@ -76,7 +76,7 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 	}
 	page, err := assistantwire.ReadTaskPage(q)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", assistantwire.TaskPageErrorCode(err), err)
+		return "", reqbody.TaskListPageError(assistantwire.TaskPageErrorCode(err), err)
 	}
 
 	cfg, _ := s.settingsLastGood(ctx)
@@ -94,12 +94,15 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 		}
 	}
 	result.Tasks, result.NextCursor = page.Slice(result.Tasks, false)
-	return taskToolJSON(result, nil)
+	return taskview.ReplyJSON(result, nil)
 }
 
-func (s *Service) toolTaskGet(ctx context.Context, args json.RawMessage) (string, error) {
-	var in taskToolTarget
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+func (s *Service) toolTaskGet(ctx context.Context, self string, args json.RawMessage) (string, error) {
+	var in struct {
+		taskToolTarget
+		View string `json:"view"`
+	}
+	if err := reqbody.DecodeTaskArgsWithAlias(args, &in, "id", "todo_id", "id*, view"); err != nil {
 		return "", err
 	}
 	t, _, found, err := s.viewedTodoRuns(ctx, strings.TrimSpace(in.ID.String()), false, false)
@@ -119,11 +122,20 @@ func (s *Service) toolTaskGet(ctx context.Context, args json.RawMessage) (string
 		}
 		detail.StartFailure, detail.RetryWith = s.taskStartFailureOf(ctx, t.Todo)
 	}
-	return taskToolJSON(struct {
+	return taskview.TaskGetReply(in.View, struct {
 		Task     taskDetailRow                  `json:"task"`
 		Criteria []BriefCriterion               `json:"criteria"`
 		Links    []assistantwire.TaskLinkRecord `json:"links,omitempty"`
-	}{detail, taskCriteria(t.Todo), links}, nil)
+		Review   json.RawMessage                `json:"review,omitempty"`
+	}{detail, taskCriteria(t.Todo), links, s.taskReviewState(ctx, self, t.Todo, outward)})
+}
+
+// taskReviewState is task_get's review hint for open supervised task t, asked from conversation self (#36515).
+func (s *Service) taskReviewState(ctx context.Context, self string, t Todo, outward bool) json.RawMessage {
+	if v := t.Supervision; v != nil && t.DoneAt == nil && !outward {
+		return taskview.ReviewStateOf(v.Supervisor, s.canReviewLedger(ctx, self, t, v), s.staleAcceptRefusalAtWork(t.ID, reviewAccepted, true, true, v.ResumedAt) != nil)
+	}
+	return nil
 }
 
 func (s *Service) toolTaskCreate(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
@@ -132,7 +144,7 @@ func (s *Service) toolTaskCreate(ctx context.Context, machine, self string, args
 		Notes     string  `json:"notes"`
 		WaitingOn *string `json:"waiting_on"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := reqbody.DecodeTaskArgs(args, &in, "title*, notes, waiting_on"); err != nil {
 		return "", err
 	}
 	title := strings.TrimSpace(in.Title)
@@ -162,7 +174,7 @@ func (s *Service) toolTaskUpdate(ctx context.Context, machine, self string, args
 		Quiet     *bool   `json:"quiet"`
 		WaitingOn *string `json:"waiting_on"`
 	}
-	if err := decodeTaskToolArgs(args, &in); err != nil {
+	if err := reqbody.DecodeTaskArgsWithAlias(args, &in, "id", "todo_id", "id*, title, notes, quiet, waiting_on"); err != nil {
 		return "", err
 	}
 	edit, err := tododir.ExternalWait(in.WaitingOn)
@@ -210,21 +222,4 @@ func (s *Service) taskToolTodo(ctx context.Context, id assistantwire.TaskID) (To
 		err = db.ErrTodoNotFound
 	}
 	return task, err
-}
-
-func decodeTaskToolArgs(args json.RawMessage, input any) error {
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(input); err != nil {
-		return fmt.Errorf("arguments: %w", err)
-	}
-	return nil
-}
-
-func taskToolJSON(result any, err error) (string, error) {
-	if err != nil {
-		return "", err
-	}
-	raw, err := json.Marshal(result)
-	return string(raw), err
 }

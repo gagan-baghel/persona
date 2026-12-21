@@ -2,6 +2,7 @@ package memrecall
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -18,9 +19,19 @@ import (
 // discriminative entity names (project/repo names, people, machines, concrete
 // tools/services) trigger automatic entity memory. It is matched against memory
 // subjects, not displayed copy, which is why the CJK entries carry i18n-ignore.
-var EntityStopwords = map[string]bool{
+var EntityStopwords = func() map[string]bool {
+	words := maps.Clone(queryStopwords)
+	for _, term := range []string{"profile", "persona", "people", "个人", "用户侧写", "这个", "怎么", "可以", "处理", "一个", "需要", "什么", "如何", "一下", "帮我", "那个", "是否", "进行", "请问", "我们"} { // i18n-ignore
+		words[term] = true
+	}
+	return words
+}()
+
+// Generic engineering vocabulary is weak evidence even for explicit queries.
+// Personal labels are excluded here so that subjects can match them directly.
+var queryStopwords = map[string]bool{
 	// Generic English terms & scene/facet labels
-	"persona": true, "assistant": true, "agent": true, "agents": true,
+	"assistant": true, "agent": true, "agents": true,
 	"task": true, "tasks": true, "todo": true, "todos": true,
 	"test": true, "tests": true, "testing": true, "doc": true, "docs": true, "document": true,
 	"system": true, "model": true, "models": true, "config": true, "configuration": true,
@@ -32,8 +43,8 @@ var EntityStopwords = map[string]bool{
 	"user": true, "users": true, "work": true, "chat": true, "message": true, "messages": true,
 	"status": true, "review": true, "launch": true, "push": true, "pull": true, "merge": true,
 	"build": true, "check": true, "dispatch": true, "ask": true, "reply": true,
-	"workflow": true, "judgement": true, "interaction": true, "world": true, "people": true,
-	"profile": true, "general": true, "global": true, "default": true, "main": true, "core": true,
+	"workflow": true, "judgement": true, "interaction": true, "world": true,
+	"general": true, "global": true, "default": true, "main": true, "core": true,
 	"update": true, "change": true, "list": true, "read": true, "write": true, "run": true, "start": true, "stop": true,
 	// Generic Chinese terms & scene labels
 	"任务": true, "测试": true, "文档": true, "系统": true, "模型": true, "配置": true, "工具": true, // i18n-ignore: matched against memory subjects, not display copy
@@ -47,7 +58,7 @@ var EntityStopwords = map[string]bool{
 	"状态": true, "进展": true, "结果": true, "决定": true, "决策": true, "背景": true, "信息": true, // i18n-ignore: matched against memory subjects, not display copy
 	"内容": true, "方式": true, "流程": true, "时间": true, "今天": true, "明天": true, "昨天": true, // i18n-ignore: matched against memory subjects, not display copy
 	"最近": true, "现在": true, "所有": true, "全部": true, "通用": true, "全局": true, "默认": true, // i18n-ignore: matched against memory subjects, not display copy
-	"其他": true, "个人": true, "主要": true, "基础": true, "核心": true, "用户侧写": true, // i18n-ignore: matched against memory subjects, not display copy
+	"其他": true, "主要": true, "基础": true, "核心": true, // i18n-ignore: matched against memory subjects, not display copy
 }
 
 // EntityRecallOpen reports whether the entity-triggered section may run for a

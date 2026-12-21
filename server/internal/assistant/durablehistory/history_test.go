@@ -7,7 +7,8 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -70,10 +71,10 @@ func TestDeletedConversationRefusals(t *testing.T) {
 
 type historyPageStore struct {
 	PageStore
-	rows []conversationlog.Item
+	rows []logwire.Item
 }
 
-func (s historyPageStore) ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error) {
+func (s historyPageStore) ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]logwire.Item, error) {
 	return s.rows, nil
 }
 
@@ -101,15 +102,15 @@ func TestHistoryPagePartialTracksCoverage(t *testing.T) {
 		} {
 			t.Run(payload.name+"/"+coverage.name, func(t *testing.T) {
 				c := New(fakeHost{platformtest.NewBase(t)})
-				var span conversationlog.Range
+				var span logwire.Range
 				span.From, span.Through = coverage.from, end
 				h := &db.ConversationHistory{MachineID: "m1", SessionID: "s1", History: "h1", TailSeq: coverage.tail,
-					Coverage: []conversationlog.Range{span}}
-				row, err := conversationlog.Bound(proto.Item{ID: "tool-1", Seq: end, Kind: proto.KindToolResult, Text: payload.text, FullSize: payload.fullSize})
+					Coverage: []logwire.Range{span}}
+				row, err := logread.Bound(proto.Item{ID: "tool-1", Seq: end, Kind: proto.KindToolResult, Text: payload.text, FullSize: payload.fullSize})
 				if err != nil {
 					t.Fatal(err)
 				}
-				st := historyPageStore{rows: []conversationlog.Item{row}}
+				st := historyPageStore{rows: []logwire.Item{row}}
 				raw, coveragePartial, payloadIncomplete, ok := c.historyPage(t.Context(), st, h, Params{LazyImages: true}, true, true)
 				if !ok || coveragePartial != coverage.partial || payloadIncomplete != payload.incomplete {
 					t.Fatalf("page metadata: ok=%v coveragePartial=%v payloadIncomplete=%v", ok, coveragePartial, payloadIncomplete)
@@ -137,12 +138,12 @@ func TestHistoryPagePartialTracksCoverage(t *testing.T) {
 
 func TestPartialPageKeepsItsItemsAndEnd(t *testing.T) {
 	to := 7
-	raw, _ := json.Marshal(Page{Items: []proto.Item{{ID: "a", Seq: 9}}, History: "h1", ToSeq: &to})
+	raw, _ := json.Marshal(Page{Items: []proto.Item{{ID: "a", Seq: 9}}, History: "h1", ToSeq: &to, NextBeforeSeq: 6})
 	var got Page
 	if err := json.Unmarshal(partialHistoryPage(raw), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Partial || !got.Fallback || got.History != "h1" || len(got.Items) != 1 || got.endSeq() != 9 {
+	if !got.Partial || !got.Fallback || got.History != "h1" || len(got.Items) != 1 || got.endSeq() != 9 || got.NextBeforeSeq != 6 {
 		t.Fatalf("partial page %+v, want the same page marked partial and fallback, ending at 9", got)
 	}
 	if string(partialHistoryPage(json.RawMessage(`not json`))) != "not json" {

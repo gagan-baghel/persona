@@ -14,7 +14,9 @@ const mockState = vi.hoisted(() => ({
   adaptHandler: null as null | ((json?: Record<string, unknown>) => Promise<{ text: string }>),
 }));
 
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn(async (path: string, init: { json: Record<string, unknown> }) => {
     mockState.opsCalls.push({ path, body: init.json });
     return {};

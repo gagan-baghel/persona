@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -746,5 +747,73 @@ func TestWorkbenchLifecycleConcurrentWaitAndGoWorkerRace(t *testing.T) {
 	defer waitCancel()
 	if err := l.Wait(waitCtx); err != nil {
 		t.Fatalf("final Layer.Wait = %v, want nil", err)
+	}
+}
+
+// One inbox preview survives multiple redraws as unrelated workbench rows change.
+func TestWorkbenchSensitivePreviewRefresh(t *testing.T) {
+	h, l, _ := newLifecycleEnv(t)
+	const id = "om_pinned"
+	seedBoard(l, id)
+	l.SetBoardTimer(h.clock, func(time.Duration, func()) {}, nil)
+	preview := strings.Repeat("0", 16)
+	w := h.wb()
+	w.inbox = []assistantwire.WorkbenchItem{{Source: "larkx", Tier: tierAction, Preview: preview}}
+	audit := &botcard.APIError{Op: "update card", Code: 230028}
+	safe, _ := sensitiveFallbackCard(h.Lang(t.Context()), "")
+	var notices, restored int
+	f := h.hub.(*fakeHub)
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(raw json.RawMessage) (any, error) {
+		var p struct {
+			ID   string `json:"message_id"`
+			Card string `json:"card"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.ID != id {
+			t.Errorf("updated a replacement board %q", p.ID)
+		}
+		switch {
+		case strings.Contains(p.Card, preview):
+			return nil, audit
+		case p.Card == safe.JSON():
+			notices++
+		case strings.Contains(p.Card, "synthetic-clean"):
+			restored++
+		default:
+			t.Error("unexpected workbench content")
+		}
+		return nil, nil
+	})
+	var pushes int
+	f.answerApp(AppFeishu, FeishuPost, func(raw json.RawMessage) (any, error) {
+		if strings.Contains(string(raw), preview) {
+			return nil, audit
+		}
+		pushes++
+		return map[string]any{"message_id": "om_replacement"}, nil
+	})
+	for i := range 3 {
+		w.counts.Online = i
+		l.RefreshBoard()
+		l.RefreshBoard() // unchanged rows should skip both edits
+	}
+	w.inbox[0].Preview = "synthetic-clean"
+	l.RefreshBoard()
+	if pushes != 0 || notices != 3 || restored != 1 || h.updateCalls.Load() != 7 {
+		t.Fatalf("new pushes=%d, safe edits=%d, restored=%d, total edits=%d", pushes, notices, restored, h.updateCalls.Load())
+	}
+}
+
+func TestWorkbenchSensitiveFallbackEditFailure(t *testing.T) {
+	h, l, _ := newLifecycleEnv(t)
+	seedBoard(l, "om_pinned")
+	h.onUpdateCard = func(context.Context) error {
+		return &botcard.APIError{Op: "update card", Code: 230028}
+	}
+	l.RefreshBoard()
+	if h.updateCalls.Load() != 2 || h.postCalls.Load() != 0 || l.turns.board.written.id != "" {
+		t.Fatal("a refused fallback must neither replace the board nor mark it updated")
 	}
 }

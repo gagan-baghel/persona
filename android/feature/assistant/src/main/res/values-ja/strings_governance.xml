@@ -12,6 +12,14 @@
     <string name="assistant_governance_delivery_merged">マージ済み</string>
     <string name="assistant_governance_delivery_live">本番反映</string>
     <string name="assistant_governance_delivery_caption">「マージ済み」は PR マージと関連 Issue のクローズを必須とし、「本番反映」は本番検証も必須とします。</string>
+    <string name="assistant_governance_accept_goal_landing_check">受け入れ時にゴールの着地を確認</string>
+    <string name="assistant_governance_accept_goal_landing_check_caption">ゴールがマージ・リリース・デプロイを求める場合、PR/デプロイの証拠またはリンクされたフォローアップがないと受け入れを拒否します。ルール判定のみでモデル呼び出しなし。既定はオフ。</string>
+    <string name="assistant_governance_accept_unlanded_followup_required">ローカル限定の成果物にフォローアップを必須化</string>
+    <string name="assistant_governance_accept_unlanded_followup_required_caption">ローカルコミット・下書き・提案で止まった成果物は、リンクされたフォローアップがないと受け入れできません。調査・レポート目的は対象外。既定はオフ。</string>
+    <string name="assistant_governance_handoff_requires_structure">会話間の引き継ぎを構造化</string>
+    <string name="assistant_governance_handoff_requires_structure_caption">PR/CI/リリースをメインや別会話が担うとチャットで言うだけでは不十分です。リンク付きフォローアップ、Agent 移管、監督権の移動が必要。既定はオフ。</string>
+    <string name="assistant_governance_saving">保存中…</string>
+    <string name="assistant_governance_accept_landing_unconfirmed">受け入れガード設定を確認できませんでした。再読み込みしてからやり直してください。</string>
     <string name="assistant_governance_workspace_pref">タスクのワークスペース設定</string>
     <string name="assistant_governance_workspace_existing">既存を優先</string>
     <string name="assistant_governance_workspace_new">新規を優先</string>

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
@@ -140,7 +141,7 @@ func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.L
 					if i := strings.LastIndex(name, "/"); i >= 0 {
 						name = name[i+1:]
 					}
-					if len(name) >= 3 && strings.Contains(c.Waiting, name) && parkSourceURL(a.Ref) {
+					if len(name) >= 3 && strings.Contains(c.Waiting, name) && parkwatch.SourceURL(a.Ref) {
 						if source != "" && source != a.Ref {
 							return Parked{}, false
 						}
@@ -148,7 +149,7 @@ func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.L
 					}
 				}
 			}
-			if source == "" || parkReviewURL(source) {
+			if source == "" || parkwatch.ReviewURL(source) {
 				return Parked{}, false // review/contact evidence must not be invented from a PR link
 			}
 			input.WaitingOn = parkExternalEvent
@@ -180,7 +181,7 @@ func closeoutPRSource(reply string) string {
 	var source string
 	for _, link := range closeoutSource.FindAllString(reply, -1) {
 		link = triageNormalizePRURL(strings.TrimRight(link, ".,;)]}`"))
-		if !parkReviewURL(link) {
+		if !parkwatch.ReviewURL(link) {
 			continue
 		}
 		if source != "" && source != link {
@@ -313,7 +314,7 @@ func closeoutBinds(c proto.Closeout, artifacts []proto.WorkArtifact, e *ParkEvid
 	}
 	switch e.Kind {
 	case "external_event":
-		if parkReviewURL(e.URL) {
+		if parkwatch.ReviewURL(e.URL) {
 			return upstreamCloseout(c.Waiting)
 		}
 		return externalCloseout(c.Waiting)
@@ -442,7 +443,7 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 		return false
 	}
 	target, err := s.resolveParkTarget(ctx, t, p.Evidence)
-	if t.hasTaskRuntime() && p.WaitingOn == parkExternalEvent && p.Evidence.URL == "" && parkSourceURL(p.Evidence.Target) {
+	if t.hasTaskRuntime() && p.WaitingOn == parkExternalEvent && p.Evidence.URL == "" && parkwatch.SourceURL(p.Evidence.Target) {
 		// Even a timed recheck must not treat a link back to the task or its supervisor as an external source.
 		source := *p.Evidence
 		source.URL = p.Evidence.Target
@@ -453,9 +454,10 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 	}
 	dependency := automaticDependency(p)
 	prWait := p.Evidence.Kind == "merge_review" ||
-		p.Evidence.Kind == "external_event" && parkReviewURL(p.Evidence.URL)
+		p.Evidence.Kind == "external_event" && parkwatch.ReviewURL(p.Evidence.URL)
 	if prWait {
-		if (t.PRURL != p.Evidence.URL && !slices.Contains(t.PRs, p.Evidence.URL)) || !s.stagePRDelivers(ctx, t.ID, p.Evidence.URL) {
+		excluded, err := s.stagePRExclusions(ctx, t.ID) // the task's own PR, unless a saved role or removal says otherwise
+		if (t.PRURL != p.Evidence.URL && !slices.Contains(t.PRs, p.Evidence.URL)) || err != nil || excluded[normalizePRKey(p.Evidence.URL)] {
 			return false
 		}
 		fact := prFacts(t, p.Evidence.URL)
@@ -700,7 +702,7 @@ func (s *Service) backfillStoppedWait(ctx context.Context, t Todo, agents []prot
 	if wait != nil {
 		s.parkCloseout(ctx, current, primary, now)
 		current, _ = s.todoNow(t.ID)
-	} else {
+	} else if !taskHasActiveBoundWake(current, now) {
 		s.signal(superviseSignal{Todo: t.ID, Kind: sigReport, Report: upReportBlocked, Key: "closeout-wait@" + primary.UpdatedAt.UTC().Format(time.RFC3339Nano), Machine: primary.MachineID, Session: primary.SessionID,
 			Detail: prompts.RenderAgentWaitUnscheduled(prompts.AgentWaitUnscheduled{Lang: string(s.botLang(ctx)), Text: co.Waiting})})
 	}

@@ -172,3 +172,32 @@ func TestNonStrengthReportUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthMainChatContinuesStrengthAndAerobicReports(t *testing.T) {
+	s, f, d, strength, _ := trainingReportFixture(t)
+	ctx := t.Context()
+	setSettings(t, s, func(v *Settings) { v.HealthMainChat = assistantwire.LabOn })
+	const sid = "ongoing-workout-chat"
+	putTrainingReportChat(t, s, f, "2001-01-01", sid)
+	if err := d.PutSetting(ctx, "health.main_chat", SessionRef{MachineID: "server", SessionID: sid}); err != nil {
+		t.Fatal(err)
+	}
+	aerobic := sampleWorkout()
+	aerobic.ID = strengthReportTestID("aerobic-ongoing-" + randomHex(6))
+	if err := s.workouts().AcceptForTest(ctx, aerobic); err != nil {
+		t.Fatal(err)
+	}
+	report, ok := taskByID(s, "workout-"+aerobic.ID)
+	if !ok {
+		t.Fatal("aerobic workout did not enqueue a report")
+	}
+	for i, task := range []schedule.Task{strength, report} {
+		if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, false); err != nil {
+			t.Fatal(err)
+		}
+		waitRuns(t, s, i+1)
+		if p := f.lastSend(t); p["session_id"] != sid || p["resume_only"] != true {
+			t.Fatalf("workout %s did not continue the ongoing chat: %v", task.ID, p)
+		}
+	}
+}

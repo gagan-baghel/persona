@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -15,100 +17,16 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-type fakeTakeoverLauncherHost struct {
-	kind        string
-	readText    string
-	readBySrc   map[string]string
-	readErr     error
-	readSources []string
-	onRead      func(host.ReadOpts)
-	pids        []int
-	pidsErr     error
-	keysSent    [][]string
-	keysErr     error
-	paneEnv     string
-	workspace   string
-}
-
-func (h *fakeTakeoverLauncherHost) Kind() string                   { return h.kind }
-func (h *fakeTakeoverLauncherHost) PaneEnv() string                { return h.paneEnv }
-func (h *fakeTakeoverLauncherHost) Version(context.Context) string { return "1.0" }
-func (h *fakeTakeoverLauncherHost) Snapshot(context.Context) (*host.Layout, error) {
-	return &host.Layout{}, nil
-}
-func (h *fakeTakeoverLauncherHost) Agents(context.Context) ([]host.Agent, error) { return nil, nil }
-func (h *fakeTakeoverLauncherHost) Agent(context.Context, host.PaneRef) (*host.Agent, error) {
-	return nil, host.ErrNoAgent
-}
-func (h *fakeTakeoverLauncherHost) Read(_ context.Context, _ host.PaneRef, opts host.ReadOpts) (string, error) {
-	h.readSources = append(h.readSources, opts.Source)
-	if h.onRead != nil {
-		h.onRead(opts)
-	}
-	if h.readBySrc != nil {
-		if text, ok := h.readBySrc[opts.Source]; ok {
-			return text, h.readErr
-		}
-	}
-	return h.readText, h.readErr
-}
-func (h *fakeTakeoverLauncherHost) SendText(context.Context, host.PaneRef, string) error { return nil }
-func (h *fakeTakeoverLauncherHost) SendKeys(_ context.Context, _ host.PaneRef, keys ...string) error {
-	h.keysSent = append(h.keysSent, slices.Clone(keys))
-	return h.keysErr
-}
-func (h *fakeTakeoverLauncherHost) Prompt(context.Context, host.PaneRef, string) error { return nil }
-func (h *fakeTakeoverLauncherHost) PaneProcesses(context.Context, host.PaneRef) ([]int, error) {
-	return slices.Clone(h.pids), h.pidsErr
-}
-func (h *fakeTakeoverLauncherHost) Spaces(context.Context) ([]host.Space, error) {
-	return nil, nil
-}
-func (h *fakeTakeoverLauncherHost) CreateSpace(context.Context, string, string) (*host.Created, error) {
-	return &host.Created{SpaceID: "s1", SlotID: "t1", Pane: host.PaneRef{Kind: h.kind, ID: "p1"}}, nil
-}
-func (h *fakeTakeoverLauncherHost) CreateSlot(context.Context, string, string, string) (*host.Created, error) {
-	return &host.Created{SpaceID: "s1", SlotID: "t1", Pane: host.PaneRef{Kind: h.kind, ID: "p1"}}, nil
-}
-func (h *fakeTakeoverLauncherHost) Run(context.Context, host.PaneRef, string) error { return nil }
-func (h *fakeTakeoverLauncherHost) NameAgent(context.Context, host.PaneRef, string) error {
-	return nil
-}
-
 var (
 	_ host.Host     = (*fakeTakeoverLauncherHost)(nil)
 	_ host.Launcher = (*fakeTakeoverLauncherHost)(nil)
 )
-
-func writeCodexTestRollout(t *testing.T, home, thread, cwd, originator string, source any, at time.Time, extra ...string) string {
-	t.Helper()
-	dir := filepath.Join(home, "sessions", at.UTC().Format("2006"), at.UTC().Format("01"), at.UTC().Format("02"))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	payload := map[string]any{"id": thread, "cwd": cwd}
-	if originator != "" {
-		payload["originator"] = originator
-	}
-	if source != nil {
-		payload["source"] = source
-	}
-	meta, _ := json.Marshal(map[string]any{"timestamp": at.UTC().Format(time.RFC3339Nano), "type": "session_meta", "payload": payload})
-	lines := append([]string{string(meta)}, extra...)
-	path := filepath.Join(dir, "rollout-2026-11-23T10-00-00-"+thread+".jsonl")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(path, at, at); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
 
 func codexEventAt(kind string, at time.Time) string {
 	b, _ := json.Marshal(map[string]any{
@@ -299,7 +217,7 @@ func TestCodexHeldSharedAppServerSurfacesConnectionReason(t *testing.T) {
 		id := n.registerCodex(home, remoteRaw, path)
 		s := requireCodexSession(t, n.codexSessions(map[string]bool{}), id)
 		want := i18n.T(i18n.Default, "codex-history.shared_endpoint_invalid")
-		wantEP := codexResolvedEndpoint(canonicalCodexHome(home, n.home), "unix://")
+		wantEP := codexhome.ResolvedEndpoint(canonicalCodexHome(home, n.home), "unix://", codexhome.ControlEndpoint(canonicalCodexHome(home, n.home)))
 		n.codices.mu.Lock()
 		gotEP := n.codices.liveEndpoints[id]
 		n.codices.mu.Unlock()
@@ -703,49 +621,9 @@ func TestCodexTakeoverInteractiveAndDesktopViewOnlyOrigins(t *testing.T) {
 	})
 }
 
-func TestCodexProcessArgsExtractsTerminalEnvs(t *testing.T) {
-	t.Run("nul separated linux environ", func(t *testing.T) {
-		env := strings.Join([]string{
-			"CODEX_HOME=/opt/codex",
-			"HERDR_PANE_ID=w2:p3",
-			"HERDR_SESSION=dev",
-			"TMUX_PANE=%17",
-			"TMUX=/tmp/tmux-501/work,1234,0",
-			"HC_TERMINAL_ID=term-9",
-			"TERN_PANE=42",
-			"ORCA_TERMINAL_HANDLE=handle-7",
-			"ORCA_PANE_KEY=tab1:leaf2",
-		}, "\x00") + "\x00"
-		p, ok := codexProcessArgs(101, []string{"codex"}, env)
-		if !ok {
-			t.Fatal("expected codex process")
-		}
-		if p.home != "/opt/codex" || p.pane != "w2:p3" || p.herdrSession != "dev" ||
-			p.tmuxPane != "%17" || p.tmuxSocket != "/tmp/tmux-501/work" ||
-			p.herdrCore != "term-9" || p.ternPane != "42" ||
-			p.orcaHandle != "handle-7" || p.orcaPane != "tab1:leaf2" || !p.hasTakeoverTerminal() {
-			t.Fatalf("parsed = %+v", p)
-		}
-	})
-
-	t.Run("space separated macos ps environ", func(t *testing.T) {
-		env := "codex TMUX_PANE=%3 TMUX=/private/tmp/tmux-501/default,4242,0 HC_TERMINAL_ID=hc-1 TERN_PANE=88 ORCA_TERMINAL_HANDLE=h-1"
-		p, ok := codexProcessArgs(202, []string{"codex"}, env)
-		if !ok {
-			t.Fatal("expected codex process")
-		}
-		if p.tmuxPane != "%3" || p.tmuxSocket != "" || p.herdrCore != "hc-1" || p.ternPane != "88" || p.orcaHandle != "h-1" || !p.hasTakeoverTerminal() {
-			t.Fatalf("parsed = %+v", p)
-		}
-	})
-
-	t.Run("plain external terminal has no takeover terminal", func(t *testing.T) {
-		p, ok := codexProcessArgs(303, []string{"codex"}, "TERM_PROGRAM=ghostty\x00CODEX_HOME=/h/.codex\x00")
-		if !ok || p.hasTakeoverTerminal() {
-			t.Fatalf("expected plain terminal without takeover env, got %+v (ok=%v)", p, ok)
-		}
-	})
-}
+// TestCodexProcessArgsExtractsTerminalEnvs moved to
+// agentexec/codex/codexdiscovery/terminal_envs_test.go with the ParseArgs rule
+// (#33387, W10-1a3).
 
 func TestCodexTakeoverColdResumeSurvivesConcurrentRefresh(t *testing.T) {
 	n := remoteTestNode(t)

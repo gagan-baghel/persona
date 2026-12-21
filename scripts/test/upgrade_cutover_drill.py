@@ -45,11 +45,13 @@ SCENARIOS = ("normal", "fresh-install", "controlled", "pre-commit-rollback", "po
              "legacy-backup", "plain-packages", "release-confirm-restart", "dev-confirm-restart")
 DATABASES = {"hub": "hub", "hub_manager": "manager", "external": "manager"}
 COMPANIONS = ("persona-hub", "persona-manager")
-POLICY = {"format": 1, "hub_from_generation": 1, "manager_from_generation": 1,
+POLICY = {"format": 1, "hub_from_generation": 3, "manager_from_generation": 3,
           "config": [{"path": "token", "warning": True}]}
 UPDATE = "/api/v1/hub/update"
 READ_SETTINGS = "/api/v1/read-settings"
 PREVIOUS = "v0.16.0"
+INSTALL_COMMAND = 'curl -fsSL "$bridge/install.sh" | PERSONA_DL="$bridge" sh -s -- --hub'
+HISTORY = (PREVIOUS, "v0.17.0", "v0.18.0")
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -59,14 +61,16 @@ class DrillError(Exception):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--scenario", choices=("all", *SCENARIOS, "client-compat"), default="all",
-                        help="client-compat is opt-in: requires v0.16.0, npm ci in web/ and Chromium (CHROME_BIN); "
+    parser.add_argument("--scenario", choices=("all", *SCENARIOS, "history", "client-compat"), default="all",
+                        help="history builds all stable tags since v0.16.0 and the bridge. client-compat is opt-in: requires v0.16.0, npm ci in web/ and Chromium (CHROME_BIN); "
                              "waits for the real 15-minute confirmation expiry and Watchdog rollback")
     parser.add_argument("--from-bin", type=Path, help="trusted predecessor personad release binary")
     parser.add_argument("--to-bin", type=Path,
                         help="trusted candidate for the selected scenario (controlled release candidate for all)")
     parser.add_argument("--keep-on-fail", action="store_true", help="keep private sandbox files after a failed run")
     args = parser.parse_args(argv)
+    if args.scenario == "history" and (args.from_bin or args.to_bin):
+        parser.error("history requires the actual tagged sources and the current checkout")
     if args.scenario == "client-compat" and args.to_bin:
         parser.error("client-compat builds its own protocol-2 candidate")
     return args
@@ -90,6 +94,14 @@ def timing(phase, **labels):
 def require(condition, label):
     if not condition:
         raise DrillError(label)
+
+
+def require_go_pass(output, tests):
+    passed = set(re.findall(r"^\s*--- PASS: (\S+) ", output, re.MULTILINE))
+    require(output.splitlines()[-1:] == ["PASS"], "Go verification did not finish with PASS")
+    require("--- SKIP:" not in output, "Go verification skipped a test")
+    missing = set(tests) - passed
+    require(not missing, "missing Go verification: " + ", ".join(sorted(missing)))
 
 
 def check(condition, label):
@@ -172,42 +184,27 @@ def command(args, log, *, cwd, env, timeout=30, capture=False):
 
 
 def overlay(root, *, client=False):
-    # Go overlays only the candidate's composition points. The checkout and
-    # the running program's upgrade logic remain the real ones.
-    overrides = {}
-    replacements = {"proto/proto.go": ("MinClientProtocol = 0", "MinClientProtocol = 2")} if client else {
-        "upgrade/hub_policy.go": ("return webBundleReviewRegistry()", "return drillRegistry()"),
-        "db/migration_ledger.go": ("{BaselineGeneration, BaselineGeneration}", "{2, 2}"),
-        "hub/devices_handover.go": (
-            "out.NodePackagesURL, out.NodePackagesProxy = h.nodePackages()",
-            '''out.NodePackagesURL, out.NodePackagesProxy = h.nodePackages()
-            if strings.HasPrefix(id, "m-") && strings.HasSuffix(out.NodePackagesURL, "/package-origin") {
-                out.NodePackagesURL = strings.TrimSuffix(out.NodePackagesURL, "/package-origin") + "/standalone-manager-origin"
-                h.logf("drill assigned the standalone Manager its package origin")
-            }''',
-        ),
-    }
-    for name, (before, after) in replacements.items():
-        source = ROOT / "server/internal" / name
-        raw = source.read_text()
-        require(raw.count(before) == 1, f"update the drill overlay for {name}")
-        target = root / source.name
-        target.write_text(raw.replace(before, after))
-        overrides[str(source)] = str(target)
+    # Replace complete declarations. Keep validation, planning, authorization
+    # and the historical Hub transform identical to the production build.
+    internal = ROOT / "server/internal"
     if client:
-        result = root / "client-overlay.json"
-        write_json(result, {"Replace": overrides})
-        return result
-    overrides[str(ROOT / "server/internal/upgrade/cutover_drill_fixture.go")] = str(FIXTURE / "migration.go")
-    target_sql = str(FIXTURE / "target.sql")
-    overrides[str(ROOT / "server/internal/upgrade/cutover_drill_target.sql")] = target_sql
-    for part in {"hub", "manager"}:
-        overrides[str(ROOT / f"server/internal/db/migrations/{part}/20990101000000_upgrade_drill_layout.sql")] = target_sql
-    policy = root / "hub-preflight.json"
-    write_json(policy, POLICY)
-    overrides[str(ROOT / "server/internal/upgrade/hub-preflight.json")] = str(policy)
-    result = root / "overlay.json"
-    write_json(result, {"Replace": overrides})
+        files = {"proto/features_protocol.go": FIXTURE / "protocol.go"}
+    else:
+        policy = root / "hub-preflight.json"
+        write_json(policy, POLICY)
+        files = {
+            "upgrade/hub-preflight.json": policy,
+            "upgrade/hub_registry.go": FIXTURE / "migration.go",
+            "db/migration_window.go": FIXTURE / "window.go",
+            "db/migration_step_catalog.go": FIXTURE / "steps.go",
+            "hub/cutover_drill_packages.go": FIXTURE / "packages.go",
+        }
+        for part in ("hub", "manager"):
+            base = f"db/migrations/{part}/"
+            files[base + "20990101000000_upgrade_drill_layout.sql"] = FIXTURE / "target.sql"
+            files[base + "20990101000001_drill_tail.sql"] = FIXTURE / "tail.sql"
+    result = root / ("client-overlay.json" if client else "overlay.json")
+    write_json(result, {"Replace": {str(internal / name): str(path) for name, path in files.items()}})
     return result
 
 
@@ -219,7 +216,14 @@ def platform_name():
     return {"x86_64": "linux-amd64", "aarch64": "linux-arm64"}[platform.machine()]
 
 
-def release_manifest(root, run, role, build):
+def bridge_notes(version):
+    doc = (ROOT / "docs/operations/hub-update.md").read_text()
+    opening = doc.split("<!-- bridge-notes-start -->")[1].split("<!-- bridge-notes-end -->")[0]
+    return (opening.replace(" <!-- i18n-ignore -->", "").replace("**", "").replace("`", "")
+            .replace("vX.Y.Z", version).strip())
+
+
+def release_manifest(root, run, role, build, *, notes=""):
     directory = root / (role + "-release")
     directory.mkdir()
     archive = directory / f"personad-{platform_name()}.gz"
@@ -229,10 +233,11 @@ def release_manifest(root, run, role, build):
     manifest = directory / "latest.json"
     run("manifest-" + role, [binary, "release", "manifest", "--dir", directory, "--out", manifest,
                              "--version", build["version"], "--build", str(build["build"]),
-                             "--commit", build["commit"]], timeout=120)
+                             "--commit", build["commit"], "--notes", notes], timeout=120)
     run("verify-" + role, [binary, "release", "verify", "--dir", directory], timeout=120)
     declaration = json.loads(run("export-" + role, [binary, "hub", "preflight", "--export"], capture=True))
     published = read_json(manifest)
+    require(published.get("notes", "") == notes, "release preserved the bridge instructions")
     require(all(published.get(key) == declaration[key] for key in
                 ("protocol", "min_client_protocol", "min_app_build", "hub_preflight")), "release and candidate differ")
     (directory / "SHA256SUMS").write_text(f"{digest(archive)}  {archive.name}\n")
@@ -280,6 +285,7 @@ def prepare(root, args, scenarios):
                CGO_ENABLED="0")
     commit = run("source-commit", ["git", "-C", ROOT, "rev-parse", "HEAD"], capture=True).strip()
     client = "client-compat" in scenarios
+    history = "history" in scenarios
     run("runtime-packages", ["go", "generate", "./internal/runtimepkg"], timeout=120)
     supplied = {}
     for role, binary in (("from", args.from_bin), ("to", args.to_bin)):
@@ -297,7 +303,7 @@ def prepare(root, args, scenarios):
         variants["bridge"] = build_metadata("v0.17.0", 209901010000, commit)
         variants["compat"] = build_metadata("v0.18.0", 209901010002, commit)
         client_overlay = overlay(root, client=True)
-        dev_commit = hashlib.sha1((root / "proto.go").read_bytes()).hexdigest()
+        dev_commit = hashlib.sha1((FIXTURE / "protocol.go").read_bytes()).hexdigest()
         variants["web-compat"] = build_metadata(f"web-dev-{dev_commit[:12]}-209901010001", 209901010001, dev_commit)
     if any(scenario not in ("normal", "dev-confirm-restart", "client-compat") for scenario in scenarios):
         variants["controlled"] = build_metadata("v0.0.2", 209901010000, commit)
@@ -307,6 +313,25 @@ def prepare(root, args, scenarios):
         number = 209901010001
         variants["development"] = build_metadata(f"web-dev-{commit[:12]}-{number}", number, commit)
         shutil.copyfile(ROOT / WEBDEV_HELPER, root / "webdev.py")
+    if history:
+        awk = Path(shutil.which("awk") or "").resolve(strict=True)
+        require(awk.is_file() and awk.is_relative_to("/usr"), "install awk under /usr")
+        manager = ROOT / "server/internal/db/migrations/manager"
+        latest = max(int(path.name.split("_")[0]) for path in manager.glob("*.sql"))
+        write_json(root / "installer.json", {"awk": str(awk), "manager_version": latest})
+        run("installer", [sys.executable, ROOT / "scripts/persona_identity.py", "--render-installer",
+                          ROOT / "scripts/deploy/install.sh", root / "install.sh",
+                          "https://github.com/nwverse/persona/releases/latest/download"])
+        variants = {}
+        for i, tag in enumerate(HISTORY):
+            revision = run("tag", ["git", "-C", ROOT, "rev-parse", "refs/tags/" + tag + "^{commit}"],
+                           capture=True).strip()
+            variants[tag] = build_metadata(tag, 202612010000 + i, revision)
+        variants["old"] = build_metadata("v0.19.0", 209901010000, commit)
+        variants["controlled"] = build_metadata("v0.20.0", 209901010001, commit)
+        for package in ("db", "managerupdate"):
+            run("compile-" + package, ["go", "test", "-trimpath", "-c", "-o", root / (package + ".test"),
+                                       "./internal/" + package], timeout=600)
     policy_overlay = None
     for kind, build in variants.items():
         with timing("prepare_binary", binary=kind):
@@ -314,15 +339,20 @@ def prepare(root, args, scenarios):
             if source and kind != "successor" and (kind in ("old", "controlled") or args.scenario != "all"):
                 copy_program(source[0], root / kind)
                 variants[kind] = source[1]
-            elif client and kind == "old":
+            elif (client and kind == "old") or kind in HISTORY:
                 with tempfile.TemporaryDirectory(dir=root) as temporary:
                     archive = Path(temporary) / "source.tar"
-                    run("archive-previous", ["git", "-C", ROOT, "archive", "--output", archive, previous,
+                    run("archive-previous", ["git", "-C", ROOT, "archive", "--output", archive, build["commit"],
                                              "server", "sdk/go", "integrations"], timeout=120)
                     run("extract-previous", ["tar", "-xf", archive], cwd=temporary, timeout=120)
                     server = Path(temporary) / "server"
                     run("previous-packages", ["go", "generate", "./internal/runtimepkg"], cwd=server, timeout=120)
                     build_binary(kind, build, cwd=server)
+                    if history:
+                        # Give the existing release-row tests exactly this tag's ordinary file set.
+                        files = sorted((server / "internal/db/migrations").glob("*/*.sql"))
+                        (root / f"release-{kind}-migrations.txt").write_text(
+                            "".join(str(path.relative_to(temporary)) + "\n" for path in files))
             else:
                 extra = []
                 if kind in ("compat", "web-compat"):
@@ -331,6 +361,10 @@ def prepare(root, args, scenarios):
                     policy_overlay = policy_overlay or overlay(root)
                     extra = ["-overlay", policy_overlay]
                 build_binary(kind, build, extra=extra)
+    if history:
+        bridge = release_manifest(root, run, "old", variants["old"], notes=bridge_notes(variants["old"]["version"]))
+        check(bridge["hub_preflight"] == {"format": 1} and bridge["min_client_protocol"] == 0,
+              "verified expand-only Bridge release")
     if client:
         for program in (*COMPANIONS, "persona-node"):
             build_binary("web-compat-" + program, variants["web-compat"], extra=("-overlay", client_overlay),
@@ -361,17 +395,18 @@ def prepare(root, args, scenarios):
             source = Path(temporary)
             archive = source / "source.tar"
             run("archive-legacy", ["git", "-C", ROOT, "archive", "--output", archive, LEGACY_REVISION,
-                                   "server", "sdk/go"], timeout=120)
+                                   "server", "sdk/go", "integrations"], timeout=120)
             run("extract-legacy", ["tar", "-xf", archive], cwd=source, timeout=120)
+            run("legacy-packages", ["go", "generate", "./internal/runtimepkg"], cwd=source / "server", timeout=120)
             build_binary("legacy", variants["legacy"], cwd=source / "server")
             shutil.copyfile(source / WEBDEV_HELPER, root / "legacy-webdev.py")
-    if any(scenario in ("controlled", "plain-packages", "client-compat") for scenario in scenarios):
+    if any(scenario in ("controlled", "plain-packages", "client-compat", "history") for scenario in scenarios):
         run("build-ws-observer", ["go", "build", "-trimpath", "-buildvcs=false", "-o", root / "watch",
                                   FIXTURE / "watch.go"], timeout=120)
     pg_bin = Path(run("pg-config", ["pg_config", "--bindir"], capture=True).strip()).resolve()
     require(pg_bin.is_relative_to("/usr") and (pg_bin / "initdb").is_file(),
             "install PostgreSQL server and client tools under /usr")
-    write_json(root / "builds.json", {"pg_bin": str(pg_bin), **variants})
+    write_json(root / "builds.json", {"pg_bin": str(pg_bin), "built_predecessor": "from" not in supplied, **variants})
 
 
 def namespace(root, scenario):
@@ -412,7 +447,8 @@ def execute(root, args):
 def run_sandbox(root, scenario):
     process = start(namespace(root, scenario), root / (scenario + ".log"), cwd=root,
                     env=clean_environment(os.environ), stdout=sys.stdout)
-    require(finish_command(process, 1800 if scenario == "client-compat" else 240) == 0, "isolated scenario failed")
+    timeout = {"client-compat": 1800, "history": 600}.get(scenario, 240)
+    require(finish_command(process, timeout) == 0, "isolated scenario failed")
 
 
 def free_port():
@@ -460,6 +496,13 @@ def publish(directory):
         finally:
             server.shutdown()
             worker.join()
+
+
+def confirmation_history(records, build):
+    # finishConfirmation refreshes the layer summary from the live fleet
+    # on retry. The original result, timestamps and all other fields must survive.
+    return [{key: value for key, value in row.items() if key != "layers"}
+            for row in records if row["to_build"] == build]
 
 
 def public_event(event, private):
@@ -700,9 +743,11 @@ class Lab:
         build = self.identity(role) if successor else self.new
         binary = self.root / role
         version = directory / build["version"]
-        if self.scenario == "client-compat":
+        if self.scenario == "client-compat" or (self.scenario == "history" and role == "old"):
             staged = self.root / (role + "-release")
             version.mkdir()
+            if self.scenario == "history":
+                os.link(self.root / "install.sh", version / "install.sh")
             for artifact in staged.iterdir():
                 os.link(artifact, version / ("manifest.json" if artifact.name == "latest.json" else artifact.name))
                 os.link(artifact, directory / "next")
@@ -722,8 +767,10 @@ class Lab:
 
         manifest = dict(build, released=datetime.now(timezone.utc).isoformat(),
                         protocol=self.api("/api/v1/health")["protocol"], files={name: add_artifact("personad", binary)})
+        exported = self.run("export", [binary, "hub", "preflight", "--export"], capture=True)
+        manifest["hub_preflight"] = json.loads(exported)["hub_preflight"]
         if self.controlled:
-            manifest["hub_preflight"] = POLICY
+            require(manifest["hub_preflight"] == POLICY, "controlled policy matches the compiled candidate")
         if self.companions:
             manifest["programs"] = {program: {name: add_artifact(program, self.root / f"{role}-{program}")}
                                     for program in self.companions}
@@ -734,7 +781,8 @@ class Lab:
             os.link(archive, staged)
             staged.replace(directory / filename)
             sums.append(f"{digest(archive)}  {filename}\n")
-        (directory / "SHA256SUMS").write_text("".join(sums))
+        (directory / "sums.next").write_text("".join(sums))
+        (directory / "sums.next").replace(directory / "SHA256SUMS")
         write_json(version / "manifest.json", manifest)
         os.link(version / "manifest.json", directory / "latest.next")
         (directory / "latest.next").replace(directory / "latest.json")
@@ -758,6 +806,9 @@ class Lab:
         response = self.api(UPDATE + "/check", {})
         latest = response.get("latest") or {}
         require(latest.get("build") == (build or self.new)["build"] and latest.get("newer"), "local release selected")
+        if self.scenario == "history" and not self.controlled:
+            notes = read_json(self.root / "old-release/latest.json")["notes"]
+            check(notes and latest.get("notes") == notes, "old Hub exposes the bilingual bridge instructions")
         findings = (response.get("upgrade") or {}).get("checks") or []
         if self.controlled:
             check([(item["category"], item["severity"]) for item in findings] == [("config", "warning")],
@@ -851,7 +902,7 @@ class Lab:
         actual = {entry["identity"]: entry["part"] for entry in manifest["databases"]}
         require(actual == expected and len(manifest["databases"]) == len(expected), "only affected database identities dumped")
         for entry in manifest["databases"]:
-            require((entry["from_generation"], entry["to_generation"]) == (1, 2) and entry["connection"] in files
+            require((entry["from_generation"], entry["to_generation"]) == (1, 4) and entry["connection"] in files
                     and entry["dump"] in files, "database transition and private connection and archive")
             rows = self.run("dump-data", ["pg_restore", "--data-only", "--table=upgrade_drill_entries",
                                          "--file=-", path.parent / entry["dump"]], capture=True)
@@ -876,17 +927,38 @@ class Lab:
                 "upgrade_drill_bodies|PRIMARY KEY (id)\nupgrade_drill_headers|PRIMARY KEY (id)",
                 "target split-table layout in " + database)
 
-    def fresh_install(self):
-        for database, track in DATABASES.items():
-            self.verify_target_layout(database)
-            receipt = self.sql(database, f"SELECT version, name FROM schema_migrations WHERE part = 'upgrade:{track}'")
-            require(receipt == "-2|upgrade:fresh-install" and self.sql(database, """
-                SELECT (SELECT count(*) FROM upgrade_drill_headers) + (SELECT count(*) FROM upgrade_drill_bodies)
-                """) == "0", "fresh install has the generation-two receipt and empty target tables")
-        self.no_backup()
-        check(True, "fresh install and 1-to-2 cutover use the same target layout assertions")
+    def ledger(self, database):
+        return self.sql(database, """SELECT part, version, name, applied_at FROM schema_migrations
+            ORDER BY part, version, name""")
 
-    def verify_data(self, database, *, migrated):
+    def receipts(self, database, generation, *, fresh=False):
+        track = DATABASES[database]
+        first = "retire-web-bundle-reviews" if track == "hub" else "prepare-drill-entries"
+        units = (first, "split-drill-entries", "index-drill-bodies")[:generation - 1]
+        rows = self.sql(database, """SELECT part, version, name FROM schema_migrations
+            WHERE version < 0 ORDER BY version DESC""")
+        require(rows.splitlines() == [f"upgrade:{track}|-{i}|upgrade:{unit}" for i, unit in enumerate(units, 2)],
+                "exact committed receipt prefix in " + database)
+        if generation == 4:
+            transactions = self.sql(database, """SELECT count(DISTINCT xmin::text),
+                (SELECT applied_at FROM schema_migrations WHERE version=-4) =
+                (SELECT applied_at FROM schema_migrations WHERE version=20990101000001),
+                to_regclass('drill_tail') IS NOT NULL FROM schema_migrations WHERE version<0""")
+            require(transactions == ("1|t|t" if fresh else "3|t|t"),
+                    "transaction boundaries and ordinary tail in " + database)
+
+    def fresh_install(self):
+        for database in DATABASES:
+            self.receipts(database, 4, fresh=True)
+            self.verify_target_layout(database)
+            require(self.sql(database, """
+                SELECT (SELECT count(*) FROM upgrade_drill_headers) + (SELECT count(*) FROM upgrade_drill_bodies)
+                """) == "0", "empty fresh target tables")
+        self.no_backup()
+        check(True, "fresh install committed the entire catalog and ordinary tail atomically")
+
+    def verify_data(self, database, *, migrated, partial=False):
+        self.receipts(database, 4 if migrated else 2 if partial else 1)
         if database == "hub" and self.scenario == "controlled":
             retained = self.sql(database, """SELECT to_regclass('web_bundle_reviews') IS NULL,
                 EXISTS (SELECT FROM web_bundle_grants WHERE id='active' AND revoked_at IS NULL),
@@ -895,17 +967,21 @@ class Lab:
         table = "upgrade_drill_bodies" if migrated else "upgrade_drill_entries"
         rows = self.sql(database, f"SELECT id, body FROM {table} ORDER BY id")
         require(rows == f"1|{database}-first\n2|{database}-last", "exact seeded rows survived in " + database)
-        receipt = f"part = 'upgrade:{DATABASES[database]}' AND name = 'upgrade:split-drill-entries'"
         if migrated:
             self.verify_target_layout(database)
-            same = self.sql(database, f"""SELECT count(*) FROM upgrade_drill_bodies b
-                JOIN upgrade_drill_headers h USING (id) JOIN schema_migrations m ON {receipt}
-                WHERE m.version = -2 AND b.xmin = h.xmin AND h.xmin = m.xmin""")
+            same = self.sql(database, """SELECT count(*) FROM upgrade_drill_bodies b
+                JOIN upgrade_drill_headers h USING (id) JOIN schema_migrations m ON m.version = -3
+                WHERE b.xmin = h.xmin AND h.xmin = m.xmin""")
             require(same == "2", "table split and generation receipt share a transaction")
+        elif partial:
+            # The first Manager hop created both empty tables. The failed
+            # middle transaction must roll back the inserts and the DROP.
+            require(self.sql(database, """SELECT NOT EXISTS (SELECT FROM upgrade_drill_headers)
+                AND NOT EXISTS (SELECT FROM upgrade_drill_bodies) AND to_regclass('drill_tail') IS NULL""") == "t",
+                    "failed split rolled back with only the first hop committed")
         else:
-            require(self.sql(database, f"SELECT count(*) FROM schema_migrations WHERE {receipt}") == "0"
-                    and self.sql(database, "SELECT to_regclass('upgrade_drill_headers') IS NULL") == "t",
-                    "no partial table split or generation receipt")
+            require(self.sql(database, "SELECT to_regclass('upgrade_drill_headers') IS NULL") == "t",
+                    "no partial table split")
 
     def verify_dumps(self, databases):
         observations = [line.split() for line in self.dumps.read_text().splitlines()]
@@ -1250,6 +1326,142 @@ class Lab:
         old_digest = digest(self.root / "old")
         return digest(self.hub_bin) == old_digest and not self.pending.exists()
 
+    def edge_status(self):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(3)
+            sock.connect(str(self.home / "run/hub-edge.sock"))
+            sock.sendall(b'{"t":"status"}\n')
+            with sock.makefile() as stream:
+                status = json.loads(stream.readline())
+        require(status["t"] == "status" and status["pid"] > 0, "local serving Edge")
+        return status
+
+    def hot_upgrade(self):
+        before = self.edge_status()
+        self.check_release()
+        self.update()
+        samples = 0
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            health = self.api("/api/v1/health")
+            require(health["build"] in (self.old["build"], self.new["build"]), "unexpected serving build")
+            samples += 1
+            if health["build"] == self.new["build"]:
+                break
+            time.sleep(0.1)
+        else:
+            raise DrillError("hot upgrade did not switch")
+        self.connected(self.new, self.new)
+        self.no_backup()
+        for database in DATABASES:
+            self.verify_data(database, migrated=False)
+        refresh = before.get("edge_refresh", False)
+        if refresh:
+            wait("idle in-place Edge refresh", lambda: self.edge_status()["edge"] == self.new["version"], timeout=100)
+            self.connected(self.new, self.new)
+        after = self.edge_status()
+        check(self.hub_process.poll() is None and before["pid"] != after["pid"]
+              and after["edge"] == (self.new["version"] if refresh else before["edge"])
+              and ("edge_replaced" not in after or after["edge_replaced"] == (not refresh)),
+              f"hot slot switch, {samples} uninterrupted health probes, Edge refresh advertised={refresh}")
+        return refresh
+
+    def history_checks(self):
+        self.sql("postgres", "CREATE DATABASE persona_test")
+        env = dict(self.env, PERSONA_TEST_DATABASE_URL=self.dsn("persona_test"), PATH=f"{self.pg_bin}:/usr/bin:/bin")
+        data = self.directory / "testdata"
+        data.mkdir()
+        for tag in HISTORY:
+            name = f"release-{tag}-migrations.txt"
+            os.link(self.root / name, data / name)
+        for package, test, cases in (
+                ("db", "TestUpgradeFromThePreviousRelease",
+                 [tag + mode + "/" + part for tag in HISTORY for mode in ("", "/legacy-ledger")
+                  for part in ("hub", "manager")]),
+                ("managerupdate", "TestLaunchdManagerCutoverRollbackVerdict",
+                 ["unacknowledged", "quiesced", "may_commit", "committed", "chain", "old_writer"])):
+            out = self.run(package, [self.root / (package + ".test"), "-test.v", "-test.run", "^" + test + "$"],
+                           env=env, capture=True, timeout=150)
+            (self.directory / (package + ".log")).write_text(out)
+            require_go_pass(out, [test, *(test + "/" + case for case in cases)])
+            emit(assertion=test, passed=out.count("--- PASS:"), status="PASS")
+
+    def compare_fresh(self, *, fresh):
+        for database in DATABASES:
+            env = dict(self.env, PGHOST="127.0.0.1", PGPORT=str(self.pg_port), PGUSER="drill",
+                       PGPASSWORD=self.password, PGDATABASE=database)
+            dump = self.run("schema", [self.pg_bin / "pg_dump", "--schema-only", "--no-owner", "--no-acl"],
+                            env=env, capture=True)
+            # pg_dump randomizes the psql restriction key on each invocation.
+            schema = re.sub(r"^\\(?:un)?restrict .*", "", dump, flags=re.MULTILINE)
+            reference = self.root / (database + ".schema")
+            if fresh:
+                reference.write_text(schema)
+            else:
+                (self.directory / reference.name).write_text(schema)
+                check(schema == reference.read_text(), "full fresh schema matches upgraded " + database)
+
+    def install_bridge(self):
+        self.seed_last_rows()
+        key = digest(self.home / "secret.key")
+        fixture = read_json(self.root / "installer.json")
+        current = "SELECT max(version) FROM schema_migrations WHERE part='manager'"
+        before = int(self.sql("hub_manager", current))
+        # Debian resolves awk through /etc/alternatives, outside the sandbox.
+        (self.directory / "tools/awk").symlink_to(fixture["awk"])
+        # The namespace has no systemd. Honor the setup restart request
+        # below, then let setup perform its authenticated health check.
+        systemctl = self.directory / "tools/systemctl"
+        systemctl.write_text("""#!/bin/sh
+case "$*" in
+  *"is-active --quiet personad.socket") exit 3 ;;
+  *"restart personad") touch "$HOME/restart"
+      while [ -e "$HOME/restart" ]; do sleep 0.1; done ;;
+esac
+""")
+        systemctl.chmod(0o700)
+        env = dict(self.env, bridge=self.source + "/" + self.new["version"],
+                   PERSONA_SKIP_HERDR="1", PERSONA_HUB_SOCKET="0")
+        install = self.spawn("installer", ["sh", "-ec", INSTALL_COMMAND], env)
+        marker = self.home / "restart"
+        wait("installer restart request", lambda: marker.exists() or install.poll() is not None)
+        require(marker.exists() and digest(self.hub_bin) == digest(self.root / "old"),
+                "setup requested a restart with the verified Bridge")
+        stop_process(self.hub_process)
+        self.start_hub()
+        marker.unlink()
+        require(finish_command(install, 90) == 0, "install.sh --hub completed")
+        wait("installed Bridge", lambda: self.hub_ready(self.new))
+        wait("installed built-in Manager", lambda: self.manager_ready("assistant", self.new))
+        for database in ("hub", "hub_manager"):
+            self.verify_data(database, migrated=False)
+        self.no_backup()
+        check(before < int(self.sql("hub_manager", current)) == fixture["manager_version"],
+              "setup applied the remaining ordinary Manager migrations")
+        check(digest(self.home / "secret.key") == key and
+              read_json(self.home / "hub.json")["database_url"] == self.dsn("hub"),
+              "official installer retained the original database, credentials and data")
+
+    def history(self, releases):
+        refresh = self.hot_upgrade()
+        # Load the installed Bridge on the old Edge and replace the durable
+        # standalone launcher. Updating its package alone updates only the worker.
+        stop_process(self.manager_process)
+        if not refresh:
+            stop_process(self.hub_process)
+            self.start_hub()
+        copy_program(self.root / "old", self.manager_bin)
+        self.start_manager()
+        self.connected(self.new, self.new)
+        check(self.edge_status().get("edge_refresh"), "Bridge Edge advertises idle refresh")
+        self.previous, self.candidate = "old", "controlled"
+        self.old, self.new = self.new, self.identity("controlled")
+        self.controlled = True
+        self.release(releases)
+        self.forward()
+        self.compare_fresh(fresh=False)
+        return refresh
+
     def normal(self):
         # Make the ordinary standby fail before accepting traffic. The active
         # slot retains its in-memory configuration and can report the failure.
@@ -1265,12 +1477,9 @@ class Lab:
             config.write_bytes(raw)
         self.connected(self.old, self.old)
         self.no_backup()
-        self.check_release()
-        self.update()
-        self.connected(self.new, self.new)
-        self.no_backup()
-        for database in DATABASES:
-            self.verify_data(database, migrated=False)
+        refresh = self.hot_upgrade()
+        if self.builds["built_predecessor"]:
+            check(refresh, "the current Edge advertises and performs idle refresh")
         emit(assertion="ordinary rollback and upgrade preserved every seeded row", status="PASS")
 
     def forward(self):
@@ -1283,7 +1492,7 @@ class Lab:
         self.update()
         if self.publisher_packages:
             self.activate_packages()
-        else:
+        elif self.scenario == "plain-packages":
             wait("confirmed Hub package index", lambda: self.hub_ready(self.new))
             index = read_json(self.packages / "package-manifest.json")
             check(self.packages.is_dir() and not self.packages.is_symlink()
@@ -1302,6 +1511,7 @@ class Lab:
             self.sql("external", "DROP SUBSCRIPTION drill_preflight")
         self.connected(self.new, self.new)
         if not self.publisher_packages:
+            index = read_json(self.packages / "package-manifest.json")
             manager_update = self.manager / "update/development-manager"
             wait("standalone Manager cutover resolved",
                  lambda: read_json(self.manager / "controlled-upgrade/attempt.json")["phase"] == "resolved")
@@ -1316,9 +1526,9 @@ class Lab:
         self.verify_dumps(DATABASES)
         for database in DATABASES:
             self.verify_data(database, migrated=True)
-        require("may_commit for hub\n" in (self.directory / "hub.log").read_text() and
-                "may_commit for hub_manager\n" in (self.directory / "hub.log").read_text() and
-                "may_commit for external\n" in (self.directory / "manager.log").read_text(), "observed commit boundary")
+            log = "manager.log" if database == "external" else "hub.log"
+            require((self.directory / log).read_text().count(f"may_commit for {database}\n") == 3,
+                    "every hop observed the commit fence in " + database)
         emit(assertion="private exact backups preceded may_commit and single-transaction splits in all three databases",
              status="PASS")
         self.verify_public_status()
@@ -1335,7 +1545,7 @@ class Lab:
         digests = {path: digest(self.fleet_program("controlled", path.name)) for path in group}
         check(all(digest(path.with_suffix(".prev")) == digests[path] for path in group)
               and self.snapshots(self.home) == snapshots and self.dumps.read_bytes() == previous_dumps,
-              "ordinary generation-two update overwrote every Hub program preimage without a new dump")
+              "ordinary generation-four update overwrote every Hub program preimage without a new dump")
         stop_process(self.manager_process)
         stop_process(self.hub_process)
         self.restore(self.home, ("hub", "hub_manager"))
@@ -1382,7 +1592,7 @@ class Lab:
                   and digest(self.hub_bin) == digest(self.root / self.candidate)
                   and read_json(self.attempt) == resolved and not self.pending.exists()
                   and not self.adopting.exists() and self.hub_ready(self.new),
-                  "generation 2 refused the historical backup before any program replacement")
+                  "generation 4 refused the historical backup before any program replacement")
         else:
             wait("generation 1 Web backup confirmation", lambda: self.hub_ready(legacy) and not self.adopting.exists())
             check(digest(self.hub_bin) == digest(self.root / "legacy")
@@ -1433,7 +1643,7 @@ class Lab:
         hub_log = self.directory / "hub.log"
 
         def history():
-            return [item for item in self.api(UPDATE + "/history")["history"] if item["to_build"] == self.new["build"]]
+            return confirmation_history(self.api(UPDATE + "/history")["history"], self.new["build"])
 
         with block_web_cleanup(blocker):
             self.apply_backup(backup_id)
@@ -1469,6 +1679,7 @@ class Lab:
               "restart finished Web cleanup without reinstalling the predecessor or duplicating history")
 
     def precommit(self):
+        before = {db: self.ledger(db) for db in DATABASES}
         self.check_release()
         self.dumps.with_suffix(".log.fail").touch()
         self.update()
@@ -1481,6 +1692,7 @@ class Lab:
         history = self.api(UPDATE + "/history")["history"]
         failed_dump = [line.split()[:3] for line in self.dumps.read_text().splitlines()]
         check(not self.snapshots(self.home) and not self.snapshots(self.manager)
+              and all(self.ledger(db) == before[db] for db in DATABASES)
               and attempt["phase"] == "resolved"
               and any(item["result"] == "rolled_back" and item["to_build"] == self.new["build"] for item in history)
               and len(failed_dump) == 1 and failed_dump[0][1:] == ["before", "0"],
@@ -1493,6 +1705,16 @@ class Lab:
             return diagnostic.is_file() and read_json(diagnostic).get("phase") == "commit_unknown"
 
         wait("commit-unknown recovery fence", blocked)
+        record = read_json(diagnostic)
+        manifest = read_json(Path(record["backup"]) / "manifest.json")
+
+        def transitions(entries):
+            return sorted((e["part"], e["identity"], e["from_generation"], e["to_generation"]) for e in entries)
+
+        check(transitions(record["cutover"]) == transitions(manifest["databases"])
+              and record["block_reason"] == "commit_unknown: manager/split-drill-entries"
+              and record["next_steps"] and self.snapshots(home) == [Path(record["backup"]) / "manifest.json"],
+              "journal names the failing middle hop and the only recovery set")
 
     def assert_fenced(self, argv, env):
         log = self.directory / "fenced.log"
@@ -1533,6 +1755,8 @@ class Lab:
         emit(assertion="manifest park and pg_restore commands recovered the exact predecessor rows and ledger", status="PASS")
 
     def postcommit(self, *, external_fault):
+        databases = ("external",) if external_fault else ("hub", "hub_manager")
+        before = {db: self.ledger(db) for db in databases}
         self.check_release()
         self.update()
         if external_fault:
@@ -1541,21 +1765,23 @@ class Lab:
         self.recovery(home)
         if external_fault:
             stop_process(process)
-            self.verify_data("external", migrated=False)
+            self.verify_data("external", migrated=False, partial=True)
             self.assert_fenced([self.manager_bin, "manager", "run", "--dir", self.manager], self.manager_env)
-            self.restore(self.manager, ("external",))
+            self.restore(self.manager, databases)
             self.start_manager()
             self.connected(self.new, self.old)
         else:
             stop_process(process)
             self.verify_data("hub", migrated=True)
-            self.verify_data("hub_manager", migrated=False)
+            self.verify_data("hub_manager", migrated=False, partial=True)
             require(digest(self.hub_bin) == digest(self.root / "controlled"), "post-commit rollback did not replace binary")
             self.assert_fenced([Path(str(self.hub_bin) + ".prev"), "hub", "run"], dict(self.env, PERSONA_HUB_EDGE="0"))
-            self.restore(self.home, ("hub", "hub_manager"))
+            self.restore(self.home, databases)
             self.start_hub()
             self.connected(self.old, self.old)
         self.verify_data("external", migrated=False)
+        check(all(self.ledger(db) == before[db] for db in databases),
+              "restored ordinary records and receipts match the predecessor after restart")
 
 
 def run_case(root, scenario, variant):
@@ -1567,15 +1793,19 @@ def run_case(root, scenario, variant):
     if variant:
         labels["variant"] = variant
     external_fault = variant == "external"
+    refresh = None
     with publish(releases) as (url, origin), Lab(root, directory, scenario, url, external_fault=external_fault) as lab:
         if scenario == "client-compat":
             lab.wire = read_json(root / "wire.json")
             if variant == "watchdog":
                 lab.previous, lab.candidate = "bridge", "compat"
                 lab.env["PERSONA_HUB_EDGE"] = "0"
+        fresh = scenario == "fresh-install" or variant == "fresh"
+        if scenario == "history" and not fresh:
+            lab.previous, lab.candidate, lab.controlled = variant.removeprefix("install-"), "old", False
         with timing("start_fleet", **labels):
-            lab.boot(fresh=scenario == "fresh-install")
-            if scenario not in ("dev-confirm-restart", "fresh-install", "client-compat") or variant == "watchdog":
+            lab.boot(fresh=fresh)
+            if not fresh and scenario not in ("dev-confirm-restart", "client-compat") or variant == "watchdog":
                 lab.release(releases)
         with timing("cutover", **labels):
             if scenario == "client-compat":
@@ -1594,8 +1824,15 @@ def run_case(root, scenario, variant):
                     lab.profile_round_trip()
             elif scenario == "normal":
                 lab.normal()
-            elif scenario == "fresh-install":
+            elif fresh:
                 lab.fresh_install()
+                if scenario == "history":
+                    lab.compare_fresh(fresh=True)
+                    lab.history_checks()
+            elif variant.startswith("install-"):
+                lab.install_bridge()
+            elif scenario == "history":
+                refresh = lab.history(releases)
             elif scenario in ("controlled", "plain-packages"):
                 lab.forward()
                 if scenario == "controlled":
@@ -1609,16 +1846,18 @@ def run_case(root, scenario, variant):
             elif scenario == "post-commit-restore":
                 lab.postcommit(external_fault=external_fault)
             elif scenario == "legacy-backup":
-                lab.legacy_backup(advanced=variant == "generation-2")
+                lab.legacy_backup(advanced=variant == "generation-4")
             elif scenario == "release-confirm-restart":
                 lab.release_confirm_restart()
             else:
                 lab.dev_confirm_restart()
+    shutil.rmtree(directory)
+    return refresh
 
 
 def main(args):
     previous_umask = os.umask(0o077)
-    root = Path(tempfile.mkdtemp(prefix="persona-up-", dir="/tmp"))
+    root = Path(tempfile.mkdtemp(prefix="persona-up-"))
     status = 1
     try:
         with timing("drill"):
@@ -1643,10 +1882,13 @@ def sandbox_main():
     os.umask(0o077)
     root, scenario = Path(sys.argv[1]), sys.argv[2]
     try:
-        variants = {"post-commit-restore": ("hub", "external"), "legacy-backup": ("generation-1", "generation-2"),
+        variants = {"history": ("fresh", *HISTORY, "install-v0.17.0", "install-v0.18.0"),
+                    "post-commit-restore": ("hub", "external"),
+                    "legacy-backup": ("generation-1", "generation-4"),
                     "client-compat": ("cutover", "watchdog")}
-        for variant in variants.get(scenario, ("",)):
-            run_case(root, scenario, variant)
+        results = [run_case(root, scenario, variant) for variant in variants.get(scenario, ("",))]
+        if scenario == "history":
+            check(False in results, "exercised an Edge without idle refresh")
     except DrillError as failure:
         emit(phase="assertion", status="FAIL", reason=str(failure))
         raise

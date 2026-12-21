@@ -142,21 +142,40 @@ func TestConnReadLimitIsTheLibrarys(t *testing.T) {
 }
 
 // Write sends each complete line as one message, from however many writes it came in; blank lines are not sent.
+// The other end is read while Write runs, as the bus always is: a whole message is written before Write returns, and
+// the long line does not fit in a loopback socket's buffers on every OS (it does on Linux, not on Windows), so writing
+// everything before reading would deadlock (#33174).
 func TestConnWriteSendsWholeLines(t *testing.T) {
 	ctx := context.Background()
 	cws, sws := wsPair(t, false)
 	sws.SetReadLimit(MaxMessage)
 	c := NewConn(ctx, cws)
 	big := strings.Repeat("y", 3*keptLine)
+	wants := []string{"a", "b", "cd", "e", big, "f"}
+	type message struct {
+		typ  websocket.MessageType
+		data []byte
+		err  error
+	}
+	sent := make(chan message, len(wants))
+	go func() {
+		for range wants {
+			typ, data, err := sws.Read(ctx)
+			sent <- message{typ, data, err}
+			if err != nil {
+				return
+			}
+		}
+	}()
 	for _, p := range []string{"a\nb\n\n  \nc", "d\ne", "", "\n", big[:keptLine], big[keptLine:], "\nf\n"} {
 		if n, err := c.Write([]byte(p)); n != len(p) || err != nil {
 			t.Fatalf("Write(%d bytes) = %d, %v", len(p), n, err)
 		}
 	}
-	for _, want := range []string{"a", "b", "cd", "e", big, "f"} {
-		typ, got, err := sws.Read(ctx)
-		if err != nil || typ != websocket.MessageText || string(got) != want {
-			t.Fatalf("got %v %d bytes %v, want %d bytes", typ, len(got), err, len(want))
+	for _, want := range wants {
+		got := receiveWithin(t, sent, 5*time.Second, "a written line did not arrive as a message")
+		if got.err != nil || got.typ != websocket.MessageText || string(got.data) != want {
+			t.Fatalf("got %v %d bytes %v, want %d bytes", got.typ, len(got.data), got.err, len(want))
 		}
 	}
 	if cap(c.wbuf) > keptLine {

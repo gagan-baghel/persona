@@ -129,14 +129,15 @@ func emptyNode() assistantwire.ExternalRefNode { return assistantwire.ExternalRe
 
 const publicGitHub = "https://github.com"
 
-// canonicalLegacyLarkx rewrites wire refs persisted by the direct `larkx` connector before the #26194
-// BuildExternalPath fix. Those rows used provider="larkx" with the generic source/item shape
-// ({container:{kind:"source",id:"larkx"}, item:{kind:"item",id:"<chat>"}} or "<chat>:<topic>"), which the
-// lark-specific NewExternalRef hierarchy (container must be chat, item must be thread) would reject. It maps them
-// to the canonical provider="lark" chat/thread shape; already-canonical larkx chat/thread refs only get the provider
-// renamed. New arrivals build canonical lark refs directly in inboxview and never need this.
+// canonicalLegacyLarkx rewrites wire refs persisted by direct Lark connectors (`larkx`, `larkbridge`) before their
+// BuildExternalPath fixes (#26194, #31663). Those rows used provider="larkx" or "larkbridge" with the generic
+// source/item shape ({container:{kind:"source",id:"larkx"|"larkbridge"}, item:{kind:"item",id:"<chat>"}} or
+// "<chat>:<topic>"), which the lark-specific NewExternalRef hierarchy (container must be chat, item must be thread)
+// would reject. It maps them to the canonical provider="lark" chat/thread shape; already-canonical chat/thread refs
+// only get the provider renamed. New arrivals build canonical lark refs directly in inboxview and never need this.
 func canonicalLegacyLarkx(in assistantwire.ExternalRef) assistantwire.ExternalRef {
-	if strings.ToLower(strings.TrimSpace(string(in.Provider))) != "larkx" {
+	provider := strings.ToLower(strings.TrimSpace(string(in.Provider)))
+	if provider != "larkx" && provider != "larkbridge" {
 		return in
 	}
 	in.Provider = assistantwire.ExternalProvider("lark")
@@ -147,7 +148,7 @@ func canonicalLegacyLarkx(in assistantwire.ExternalRef) assistantwire.ExternalRe
 		if in.Item.Kind == "thread" {
 			topicID = string(in.Item.ID)
 		}
-	case in.Container.Kind == "source" && (in.Container.ID == "larkx" || in.Container.ID == ""):
+	case in.Container.Kind == "source" && (string(in.Container.ID) == provider || in.Container.ID == ""):
 		// Legacy generic shape: the item carries "<chat>" or "<chat>:<topic>".
 		raw := string(in.Item.ID)
 		if in.Item.Kind == "item" || in.Item.Kind == "" {

@@ -33,8 +33,12 @@ private class PinnedExtensionManagement(val source: ExtensionManagement, private
     override suspend fun themes() = withContext(pins) { source.themes() }
     override suspend fun triageTemplates() = withContext(pins) { source.triageTemplates() }
     override suspend fun setConfig(id: String, config: JsonObject) = withContext(pins) { source.setConfig(id, config) }
+    override suspend fun setConfig(id: String, config: JsonObject, expectedRevision: String?) =
+        withContext(pins) { source.setConfig(id, config, expectedRevision) }
     override suspend fun setConfigPreservingEntries(id: String, config: JsonObject) =
         withContext(pins) { source.setConfigPreservingEntries(id, config) }
+    override suspend fun setConfigPreservingEntries(id: String, config: JsonObject, expectedRevision: String?) =
+        withContext(pins) { source.setConfigPreservingEntries(id, config, expectedRevision) }
     override suspend fun setSecret(id: String, name: String, value: String) = withContext(pins) { source.setSecret(id, name, value) }
     override suspend fun setSecretReference(id: String, name: String, reference: String) =
         withContext(pins) { source.setSecretReference(id, name, reference) }
@@ -53,6 +57,12 @@ private class PinnedExtensionManagement(val source: ExtensionManagement, private
         withContext(pins) { source.renderUi(extension, ui, context, state) }
     override suspend fun uiAction(extension: String, ui: String, action: String, context: ExtensionUiContext?, state: String?,
         values: Map<String, String>?) = withContext(pins) { source.uiAction(extension, ui, action, context, state, values) }
+    override suspend fun uiAction(extension: String, ui: String, action: String, context: ExtensionUiContext?, state: String?,
+        values: Map<String, String>?, uploads: List<String>?) =
+        withContext(pins) { source.uiAction(extension, ui, action, context, state, values, uploads) }
+    override suspend fun uploadUiFiles(extension: String, ui: String, files: List<ExtensionUploadInput>,
+        onProgress: (ExtensionUploadProgress) -> Unit) =
+        withContext(pins) { source.uploadUiFiles(extension, ui, files, onProgress) }
     override suspend fun uiImage(path: String) = withContext(pins) { source.uiImage(path) }
 
     override fun iconPath(value: String) = source.iconPath(value)
@@ -86,6 +96,12 @@ private class PinnedExtensionUi(private val source: ExtensionUi, private val pin
         withContext(pins) { source.renderUi(extension, ui, context, state) }
     override suspend fun uiAction(extension: String, ui: String, action: String, context: ExtensionUiContext?, state: String?,
         values: Map<String, String>?) = withContext(pins) { source.uiAction(extension, ui, action, context, state, values) }
+    override suspend fun uiAction(extension: String, ui: String, action: String, context: ExtensionUiContext?, state: String?,
+        values: Map<String, String>?, uploads: List<String>?) =
+        withContext(pins) { source.uiAction(extension, ui, action, context, state, values, uploads) }
+    override suspend fun uploadUiFiles(extension: String, ui: String, files: List<ExtensionUploadInput>,
+        onProgress: (ExtensionUploadProgress) -> Unit) =
+        withContext(pins) { source.uploadUiFiles(extension, ui, files, onProgress) }
     override suspend fun uiImage(path: String) = withContext(pins) { source.uiImage(path) }
 }
 

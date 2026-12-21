@@ -1407,3 +1407,300 @@ test('ensureAssistantMcp releases routes on registration error, coalesces concur
   assert.equal(dir2Adds.length, 2, 'directory must not remain poisoned after mid-registration delete')
   assert.equal((await pingRoute(dir2Adds[1].config)).status, 200)
 })
+
+test('OpenCode 2.x job table surfaces background shell jobs, filters old/non-shell rows, handles DBs without job, and refreshes on events', async (t) => {
+  const baseNow = Date.parse('2026-12-14T12:00:00.000Z')
+  const h = 60 * 60 * 1000
+  let clock = baseNow
+  const d = fakeDb()
+  d.session('ses_bg', { title: 'Background runner', updated: baseNow - 5 * 60 * 1000 })
+  d.user('ses_bg', 1, 'start long task')
+  d.assistant('ses_bg', 2, 'Started in background.')
+  // Session older than listDays (7d) with a running shell stays pinned.
+  d.session('ses_old_pin', { title: 'Long running worker', updated: baseNow - 10 * 24 * h })
+  d.user('ses_old_pin', 1, 'run daemon')
+  d.assistant('ses_old_pin', 2, 'Running.')
+
+  const { n, host } = await setup(t, { db: d, now: () => clock, listDays: 7 })
+  const ctx = fakeCtx()
+  host.register(ctx)
+  await n.ready
+
+  // 1. Pre-job schema (OpenCode 1.x / older 2.x without `job` table): lists cleanly with no background fields.
+  await until('pre-job session listed', () => n.last('runtime.sessions')?.sessions.some((s) => s.session_id === 'ses_bg'))
+  const preRow = n.last('runtime.sessions').sessions.find((s) => s.session_id === 'ses_bg')
+  assert.equal(preRow.background, undefined)
+  assert.equal(preRow.background_ended, undefined)
+
+  // 2. Live upgrade adding the OpenCode 2.x `job` table is picked up without restart.
+  d.db.exec(`create table job (
+    notification_id text primary key,
+    id text not null,
+    session_id text not null,
+    child_session_id text,
+    kind text not null,
+    title text,
+    status text not null,
+    output text,
+    error text,
+    recovery text not null,
+    time_created integer not null,
+    time_updated integer not null
+  );
+  create index job_session_idx on job (session_id);`)
+  const insertJob = (j) => {
+    d.db.prepare('insert or replace into job (notification_id, id, session_id, child_session_id, kind, title, status, output, error, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(
+        j.notification_id,
+        j.id,
+        j.session_id,
+        j.child_session_id ?? null,
+        j.kind ?? 'shell',
+        j.title ?? null,
+        j.status,
+        j.output ?? null,
+        j.error ?? null,
+        typeof j.recovery === 'string' ? j.recovery : JSON.stringify(j.recovery ?? {}),
+        j.time_created,
+        j.time_updated,
+      )
+  }
+
+  insertJob({
+    notification_id: 'msg_job_run',
+    id: 'sh_run_1',
+    session_id: 'ses_bg',
+    kind: 'shell',
+    title: 'Run integration tests',
+    status: 'running',
+    recovery: { kind: 'shell', sessionID: 'ses_bg', shellID: 'sh_run_1', command: 'npm run test:int' },
+    time_created: baseNow - 30 * 60 * 1000,
+    time_updated: baseNow - 30 * 60 * 1000,
+  })
+  insertJob({
+    notification_id: 'msg_job_done',
+    id: 'sh_done_1',
+    session_id: 'ses_bg',
+    kind: 'shell',
+    title: 'Build bundle',
+    status: 'completed',
+    recovery: { kind: 'shell', sessionID: 'ses_bg', shellID: 'sh_done_1', command: 'npm run build' },
+    time_created: baseNow - 3 * h,
+    time_updated: baseNow - 2 * h,
+  })
+  insertJob({
+    notification_id: 'msg_job_err',
+    id: 'sh_err_1',
+    session_id: 'ses_bg',
+    kind: 'shell',
+    title: 'Typecheck',
+    status: 'error',
+    recovery: { kind: 'shell', sessionID: 'ses_bg', shellID: 'sh_err_1', command: 'npm run typecheck' },
+    time_created: baseNow - 2 * h,
+    time_updated: baseNow - 1 * h,
+  })
+  insertJob({
+    notification_id: 'msg_job_cancel',
+    id: 'sh_cancel_1',
+    session_id: 'ses_bg',
+    kind: 'shell',
+    title: 'tail -f app.log',
+    status: 'cancelled',
+    recovery: { kind: 'shell', sessionID: 'ses_bg', shellID: 'sh_cancel_1', command: 'tail -f app.log' },
+    time_created: baseNow - 90 * 60 * 1000,
+    time_updated: baseNow - 15 * 60 * 1000,
+  })
+  // >24h old completed shell must be excluded.
+  insertJob({
+    notification_id: 'msg_job_old',
+    id: 'sh_old_1',
+    session_id: 'ses_bg',
+    kind: 'shell',
+    title: 'Stale build',
+    status: 'completed',
+    recovery: { kind: 'shell', sessionID: 'ses_bg', shellID: 'sh_old_1', command: 'make old' },
+    time_created: baseNow - 30 * h,
+    time_updated: baseNow - 25 * h,
+  })
+  // Non-shell jobs must be excluded.
+  insertJob({
+    notification_id: 'msg_job_sub',
+    id: 'sub_1',
+    session_id: 'ses_bg',
+    child_session_id: 'ses_child_1',
+    kind: 'subagent',
+    title: 'Explore codebase',
+    status: 'running',
+    recovery: { kind: 'subagent', parentSessionID: 'ses_bg', childSessionID: 'ses_child_1', description: 'Explore' },
+    time_created: baseNow - 10 * 60 * 1000,
+    time_updated: baseNow - 10 * 60 * 1000,
+  })
+  // Running shell on an older session pins it in listSessions().
+  insertJob({
+    notification_id: 'msg_job_pin',
+    id: 'sh_pin_1',
+    session_id: 'ses_old_pin',
+    kind: 'shell',
+    title: 'Long job',
+    status: 'running',
+    recovery: { kind: 'shell', sessionID: 'ses_old_pin', shellID: 'sh_pin_1', command: 'python worker.py' },
+    time_created: baseNow - 26 * h,
+    time_updated: baseNow - 26 * h,
+  })
+
+  // Trigger immediate refresh via OpenCode 2.x `experimental.job.updated` event (no top-level sessionID).
+  ctx.emit('experimental.job.updated', { info: { id: 'sh_run_1', sessionID: 'ses_bg', kind: 'shell', status: 'running' } })
+  await until('background shells surfaced on experimental.job.updated', () => {
+    const row = n.last('runtime.sessions')?.sessions?.find((s) => s.session_id === 'ses_bg')
+    return row?.background?.length === 1 && row?.background_ended?.length === 3
+  })
+
+  const row = n.last('runtime.sessions').sessions.find((s) => s.session_id === 'ses_bg')
+  assert.equal(row.status, 'done')
+  assert.deepEqual(row.background, [{
+    id: 'sh_run_1',
+    kind: 'shell',
+    description: 'Run integration tests',
+    command: 'npm run test:int',
+    started_at: new Date(baseNow - 30 * 60 * 1000).toISOString(),
+  }])
+  assert.deepEqual(row.background_ended, [
+    {
+      id: 'sh_done_1',
+      kind: 'shell',
+      description: 'Build bundle',
+      command: 'npm run build',
+      started_at: new Date(baseNow - 3 * h).toISOString(),
+      status: 'completed',
+      ended_at: new Date(baseNow - 2 * h).toISOString(),
+    },
+    {
+      id: 'sh_err_1',
+      kind: 'shell',
+      description: 'Typecheck',
+      command: 'npm run typecheck',
+      started_at: new Date(baseNow - 2 * h).toISOString(),
+      status: 'failed',
+      ended_at: new Date(baseNow - 1 * h).toISOString(),
+    },
+    {
+      id: 'sh_cancel_1',
+      kind: 'shell',
+      command: 'tail -f app.log',
+      started_at: new Date(baseNow - 90 * 60 * 1000).toISOString(),
+      status: 'killed',
+      ended_at: new Date(baseNow - 15 * 60 * 1000).toISOString(),
+    },
+  ])
+  const pinnedRow = n.last('runtime.sessions').sessions.find((s) => s.session_id === 'ses_old_pin')
+  assert.equal(pinnedRow?.background?.[0]?.id, 'sh_pin_1')
+
+  // 3. Completing the shell + emitting a synthetic inbox notification clears `background` and adds it to `background_ended`.
+  clock = baseNow + 60 * 1000
+  insertJob({
+    notification_id: 'msg_job_run',
+    id: 'sh_run_1',
+    session_id: 'ses_bg',
+    kind: 'shell',
+    title: 'Run integration tests',
+    status: 'completed',
+    recovery: { kind: 'shell', sessionID: 'ses_bg', shellID: 'sh_run_1', command: 'npm run test:int' },
+    time_created: baseNow - 30 * 60 * 1000,
+    time_updated: clock,
+  })
+  ctx.emit('session.inbox.enqueued', { sessionID: 'ses_bg', item: { type: 'synthetic' } })
+  await until('completed shell moved to background_ended', () => {
+    const cur = n.last('runtime.sessions')?.sessions?.find((s) => s.session_id === 'ses_bg')
+    return cur && cur.background === undefined && cur.background_ended?.length === 4
+  })
+  const settled = n.last('runtime.sessions').sessions.find((s) => s.session_id === 'ses_bg')
+  assert.equal(settled.background_ended.at(-1).id, 'sh_run_1')
+  assert.equal(settled.background_ended.at(-1).status, 'completed')
+  assert.equal(settled.background_ended.at(-1).ended_at, new Date(clock).toISOString())
+})
+
+test('opencode plugin reconciles pre-restart zombies, dead sibling PIDs, exited pty pipes, and delivered notices while preserving live long-running and handoff shells', async (t) => {
+  const baseNow = Date.parse('2026-12-16T12:00:00.000Z')
+  const h = 60 * 60 * 1000
+  const clock = baseNow
+  const d = fakeDb()
+  d.db.exec(`
+    create table session_part (
+      message_id text not null, session_id text not null, ordinal integer not null, type text not null,
+      data text not null, primary key (message_id, ordinal)
+    );
+    create table job (
+      notification_id text primary key, id text not null, session_id text not null, child_session_id text,
+      kind text not null, title text, status text not null, output text, error text, recovery text not null,
+      time_created integer not null, time_updated integer not null
+    );
+  `)
+  // Session with only a 16h pre-restart zombie (older than listDays=7d): must NOT be pinned or show background.
+  d.session('ses_zombie_old', { title: 'Old zombie session', updated: baseNow - 10 * 24 * h })
+  d.assistant('ses_zombie_old', 1, 'Started shell.')
+  // Recent session with a mix of zombie and legitimate running shells.
+  d.session('ses_mix', { title: 'Mixed session', updated: baseNow - 10 * 60 * 1000 })
+  d.assistant('ses_mix', 1, 'Working.')
+
+  const insertJob = (j) => d.db.prepare(
+    'insert or replace into job (notification_id, id, session_id, child_session_id, kind, title, status, output, error, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?,?,?,?)',
+  ).run(j.notif, j.id, j.sid, null, 'shell', j.title ?? null, j.status, null, null, JSON.stringify(j.recovery), j.created, j.updated ?? j.created)
+  const insertPart = (msgId, sid, ord, meta) => d.db.prepare(
+    'insert or replace into session_part (message_id, session_id, ordinal, type, data) values (?,?,?,?,?)',
+  ).run(msgId, sid, ord, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: meta } }))
+
+  // Server booted 5 hours ago (`startedAt = baseNow - 5h`).
+  const serverStartedAt = baseNow - 5 * h
+
+  // 1. 16h-old pre-restart zombie on old session (reused PID 7001, not in pty) -> filtered, session unpinned!
+  insertJob({ notif: 'n_z_old', id: 'sh_z_old', sid: 'ses_zombie_old', title: 'Stuck build', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_zombie_old', shellID: 'sh_z_old', command: 'make all' }, created: baseNow - 16 * h })
+  insertPart('m_z1', 'ses_zombie_old', 0, { shellID: 'sh_z_old', status: 'running', pid: 7001 })
+
+  // 2. Legitimate 4h-old running shell started after server boot (alive PID 7002) -> kept!
+  insertJob({ notif: 'n_live_4h', id: 'sh_live_4h', sid: 'ses_mix', title: '4h build', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_live_4h', command: './gradlew test' }, created: baseNow - 4 * h })
+  insertPart('m_m1', 'ses_mix', 0, { shellID: 'sh_live_4h', status: 'running', pid: 7002 })
+
+  // 3. Legitimate 16h-old shell that survived handoff restart (proven running in opencode-pty) -> kept!
+  insertJob({ notif: 'n_handoff_16h', id: 'sh_handoff_16h', sid: 'ses_mix', title: 'Dev server', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_handoff_16h', command: 'npm run dev' }, created: baseNow - 16 * h })
+
+  // 4. Crashed sibling opencode process job (created after server boot, but OS PID 7003 is ESRCH) -> filtered!
+  insertJob({ notif: 'n_dead_sib', id: 'sh_dead_sib', sid: 'ses_mix', title: 'Crashed sibling', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_dead_sib', command: 'sleep 999' }, created: baseNow - 1 * h })
+  insertPart('m_m1', 'ses_mix', 1, { shellID: 'sh_dead_sib', status: 'running', pid: 7003 })
+
+  // 5. Shell reported exited by opencode-pty while DB still says running -> filtered!
+  insertJob({ notif: 'n_pty_done', id: 'sh_pty_done', sid: 'ses_mix', title: 'Exited in pty', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_pty_done', command: 'go test ./...' }, created: baseNow - 30 * 60 * 1000 })
+
+  // 6. Recent completed job stays in background_ended.
+  insertJob({ notif: 'n_ended_ok', id: 'sh_ended_ok', sid: 'ses_mix', title: 'Fmt', status: 'completed', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_ended_ok', command: 'gofmt' }, created: baseNow - 2 * h, updated: baseNow - 1 * h })
+
+  const n = await startFakeNode(t)
+  const host = createOpencodeHost({
+    openDb: d.openDb,
+    pid: 4249,
+    now: () => clock,
+    startedAt: serverStartedAt,
+    isPidAlive: (pid) => pid !== 7003,
+    probePtyPipes: async () => ({
+      available: true,
+      complete: true,
+      liveDaemons: 1,
+      pipes: new Map([
+        ['sh_handoff_16h', { running: true, status: 'running', pid: 7004, daemonPid: 900 }],
+        ['sh_pty_done', { running: false, status: 'exited', pid: 7005, daemonPid: 900 }],
+      ]),
+    }),
+  }, { socketPath: n.path, retryMs: 20, pushDelayMs: 5, listDays: 7 })
+  t.after(() => host.stop())
+  host.register(fakeCtx())
+  await n.ready
+
+  await until('plugin lists reconciled background shells', () => {
+    const list = n.last('runtime.sessions')?.sessions
+    return Array.isArray(list) && list.some((s) => s.session_id === 'ses_mix')
+  })
+  const list = n.last('runtime.sessions').sessions
+  assert.equal(list.find((s) => s.session_id === 'ses_zombie_old'), undefined, 'old session with only a pre-restart zombie must not stay pinned')
+  const mix = list.find((s) => s.session_id === 'ses_mix')
+  assert.deepEqual(mix.background.map((b) => b.id), ['sh_handoff_16h', 'sh_live_4h'])
+  assert.deepEqual(mix.background_ended.map((b) => b.id), ['sh_ended_ok'])
+})

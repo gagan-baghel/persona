@@ -96,6 +96,187 @@ class NewAgentModelTest {
         } finally { next.viewModelScope.cancel() }
     }
 
+    @Test fun concreteDefaultModelCanBePinnedExplicitlyAndClearedBackToFollowDefault() = test {
+        val service = service()
+        val store = MemoryStore().apply { saved["first"] = AgentDefaults("/code", "codex") }
+        val model = NewAgentViewModel(service, store, machines)
+        try {
+            advanceUntilIdle()
+            // Initially following launcher default: empty model and null sentModel.
+            assertEquals("", model.state.value.model)
+            assertNull(model.state.value.sentModel)
+            assertEquals("GPT-5.5", defaultModelDetail(res, model.state.value))
+
+            // Explicitly picking the concrete model marked isDefault == true pins its ID instead of clearing to "".
+            model.pickModel("gpt-5.5")
+            assertEquals("gpt-5.5", model.state.value.model)
+            assertEquals("GPT-5.5", model.state.value.pickedModel?.label)
+            assertEquals("gpt-5.5", model.state.value.sentModel)
+            assertEquals(listOf("low", "medium", "high"), model.state.value.providerEfforts)
+
+            // Refreshing the catalog when another model becomes the launcher default keeps the pinned model.
+            service.lists = service.lists + (
+                "codex" to LauncherModels(
+                    "codex",
+                    listOf(
+                        AgentModel("gpt-5.5", "GPT-5.5", isDefault = false, efforts = listOf("low", "medium", "high")),
+                        AgentModel("gpt-5.5-mini", "GPT-5.5-Mini", isDefault = true, efforts = listOf("low", "medium")),
+                    ),
+                )
+            )
+            model.reloadModels()
+            advanceUntilIdle()
+            assertEquals("gpt-5.5", model.state.value.model)
+            assertEquals("gpt-5.5", model.state.value.sentModel)
+
+            model.prompt("pin default")
+            model.submit()
+            advanceUntilIdle()
+            assertEquals("gpt-5.5", service.request?.model)
+        } finally { model.viewModelScope.cancel() }
+
+        // Switching back to follow default clears model to "" and sends null on start.
+        store.operation = null
+        val freshService = service()
+        val switched = NewAgentViewModel(freshService, store, machines)
+        try {
+            advanceUntilIdle()
+            switched.pickModel("gpt-5.5")
+            assertEquals("gpt-5.5", switched.state.value.sentModel)
+            switched.pickModel("")
+            assertEquals("", switched.state.value.model)
+            assertNull(switched.state.value.pickedModel)
+            assertNull(switched.state.value.sentModel)
+            switched.prompt("follow default")
+            switched.submit()
+            advanceUntilIdle()
+            assertNull(freshService.request?.model)
+        } finally { switched.viewModelScope.cancel() }
+    }
+
+    @Test fun concreteDefaultPinningDistinguishesFollowModelSettingsAndUpdatesEfforts() = test {
+        val service = service().apply {
+            model = ModelPurposeDetail(
+                ModelPurpose("agent.new", effective = ModelBinding("launcher.codex", "gpt-5.5-mini")),
+                listOf(ModelProvider("launcher.codex", "codex")),
+            )
+        }
+        val model = NewAgentViewModel(service, MemoryStore(), machines)
+        try {
+            advanceUntilIdle()
+            assertTrue(model.state.value.following)
+            assertEquals("", model.state.value.model)
+            assertNull(model.state.value.sentModel)
+            assertEquals("模型配置：gpt-5.5-mini", defaultModelDetail(res, model.state.value))
+            assertEquals(listOf("low", "medium"), model.state.value.providerEfforts)
+
+            // Pinning the launcher's current default overrides Model Settings and exposes its efforts.
+            model.pickModel("gpt-5.5")
+            assertEquals("gpt-5.5", model.state.value.model)
+            assertEquals("gpt-5.5", model.state.value.sentModel)
+            assertEquals(listOf("low", "medium", "high"), model.state.value.providerEfforts)
+            model.providerEffort("high")
+
+            // Switching back to follow-default clears the pin and settles unsupported effort.
+            model.pickModel("")
+            assertEquals("", model.state.value.model)
+            assertNull(model.state.value.sentModel)
+            assertEquals("", model.state.value.providerEffort)
+            assertEquals(listOf("low", "medium"), model.state.value.providerEfforts)
+        } finally { model.viewModelScope.cancel() }
+    }
+
+    @Test fun mixedSyntheticPlaceholderAndConcreteDefaultPreferConcreteAndAvoidRedundantDetail() = test {
+        val mixed = LauncherModels(
+            "claude",
+            listOf(
+                AgentModel("default", "Follow Default", isDefault = true),
+                AgentModel("claude-sonnet", "Claude Sonnet", isDefault = true, efforts = listOf("low", "high")),
+                AgentModel("claude-opus", "Claude Opus", aliases = listOf("opus-alias")),
+            ),
+        )
+        val service = service().apply { lists = mapOf("claude" to mixed) }
+        val form = NewAgentViewModel(service, MemoryStore(), machines)
+        try {
+            advanceUntilIdle()
+            assertEquals("Claude Sonnet", defaultModelDetail(res, form.state.value))
+            assertEquals(listOf("low", "high"), form.state.value.modelEfforts)
+            assertNull(form.state.value.sentModel)
+
+            form.pickModel("claude-sonnet")
+            assertEquals("claude-sonnet", form.state.value.model)
+            assertEquals("claude-sonnet", form.state.value.sentModel)
+
+            // Folded alias resolves to canonical ID and stays pinned across refresh.
+            form.pickModel("opus-alias")
+            assertEquals("claude-opus", form.state.value.model)
+            assertEquals("claude-opus", form.state.value.sentModel)
+
+            // Synthetic placeholder without resolved model never repeats "Default" as detail.
+            val placeholderOnly = LauncherModels("claude", listOf(AgentModel("default", "Default", isDefault = true)))
+            service.lists = mapOf("claude" to placeholderOnly)
+            form.reloadModels()
+            advanceUntilIdle()
+            assertEquals("", form.state.value.model)
+            assertNull(defaultModelDetail(res, form.state.value))
+        } finally { form.viewModelScope.cancel() }
+    }
+
+    @Test fun concreteDefaultPinningIntegratesWithPresetsAndCompareRuns() = test {
+        val capturedCompare = mutableListOf<persona.feature.agents.compareruns.CompareStartInput>()
+        val preset = PickerTier("fast-default", "codex", model = null, effort = "low")
+        val service = service().apply {
+            tiers = listOf(preset)
+            repo = WorktreeStatus(path = "/code", branch = "main")
+        }
+        val store = MemoryStore().apply { saved["first"] = AgentDefaults("/code", "codex") }
+        val form = NewAgentViewModel(
+            service = service,
+            store = store,
+            machines = machines,
+            onStartCompare = { input ->
+                capturedCompare += input
+                "cmp-1"
+            },
+        )
+        try {
+            advanceUntilIdle()
+            form.pickTier(preset)
+            advanceUntilIdle()
+            assertEquals("fast-default", form.state.value.pickedTier?.name)
+            assertEquals("", form.state.value.model)
+            assertNull(form.state.value.sentModel)
+
+            // Manually pinning the concrete default clears the follow-default preset mark.
+            form.pickModel("gpt-5.5")
+            assertNull(form.state.value.pickedTier)
+            assertEquals("gpt-5.5", form.state.value.model)
+            assertEquals("gpt-5.5", form.state.value.sentModel)
+
+            // Compare runs carry the explicitly pinned concrete default ID.
+            form.inWorktree(true)
+            form.runTimes(2)
+            form.prompt("compare pinned default")
+            advanceUntilIdle()
+            form.submit()
+            advanceUntilIdle()
+            assertEquals(1, capturedCompare.size)
+            assertEquals("gpt-5.5", capturedCompare.single().spec.model)
+
+            // Switching back to follow-default sends null model for Compare runs.
+            form.compareOpened()
+            form.pickModel("")
+            form.inWorktree(true)
+            form.runTimes(2)
+            form.prompt("compare follow default")
+            advanceUntilIdle()
+            form.submit()
+            advanceUntilIdle()
+            assertEquals(2, capturedCompare.size)
+            assertNull(capturedCompare.last().spec.model)
+        } finally { form.viewModelScope.cancel() }
+    }
+
     @Test fun anotherLauncherOrMachineGoesBackToTheDefaultAndReadsItsList() = test {
         val service = service()
         val store = MemoryStore()
@@ -605,6 +786,7 @@ class NewAgentModelTest {
         var available = listOf(AgentLauncher("claude"))
         var tiers = emptyList<PickerTier>()
         var model: ModelPurposeDetail? = null
+        var repo: WorktreeStatus? = null
         /** Absent launchers answer like an older hub (null). */
         var lists = emptyMap<String, LauncherModels>()
         var failure: Exception? = null
@@ -613,6 +795,7 @@ class NewAgentModelTest {
         override suspend fun launchers(machineId: String) = available
         override suspend fun launcherList(machineId: String) = AssistantLaunchers(launchers(machineId), tiers = tiers)
         override suspend fun directories(machineId: String, path: String) = AgentDirectories(path.ifEmpty { "/code" })
+        override suspend fun worktreeStatus(machineId: String, cwd: String, kind: String?) = repo
         override suspend fun start(request: AgentStartRequest, operationId: String): AgentStartResult {
             starts++
             this.request = request

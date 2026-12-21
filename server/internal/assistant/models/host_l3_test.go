@@ -110,8 +110,8 @@ func (h *serviceHost) GatewayPool(ctx context.Context, launcher string) (Gateway
 // one, is a fake and not the logical devices, so no machine is redirected to another.
 func (h *serviceHost) LogicalLiveTarget(string) (string, string, bool) { return "", "", false }
 
-// runDevsL3 is the root's runDevs (testkit_models): a device layer whose machine "server" answers model.run with
-// "answer to <prompt>" (or text), the model "m-run" and usage, or with err, and keeps the params it was given.
+// runDevsL3 is the root's viaDevs with run set (testkit_models): a device layer whose machine "server" answers
+// model.run with "answer to <prompt>" (or text), the model "m-run" and usage, or with err, and keeps each run's params.
 type runDevsL3 struct {
 	viaDevs
 	saw   []proto.ModelRunParams

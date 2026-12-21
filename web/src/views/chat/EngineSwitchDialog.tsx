@@ -1,8 +1,9 @@
-// "Switch Agent?" (#5054, docs/web/web.md "Model pill and model panel"): what an Agent's model panel asks before a pick
-// moves the conversation to the other engine (Claude Code ↔ Codex), in Cindy's confirmation layout and words
-// (confirm-dialog.tsx, agentSwitchConfirmation.ts) drawn with Persona's Dialog and Button: the title, why a handoff may
-// lose something, "Don't remind me again", then Switch Agent before Keep Current Agent. Keep Current Agent, Escape, the
-// backdrop and Back (a phone's sheet) all keep things as they were. Which picks ask is lib/engine-switch-ask.ts.
+// "Switch Agent?" (#5054, docs/web/web.md "Switching an Agent between Claude Code and Codex"): what an Agent's model
+// panel asks before a pick moves the conversation to the other engine (Claude Code ↔ Codex), in Cindy's words
+// (agentSwitchConfirmation.ts) and laid out as every other confirmation (ui/confirm.tsx, #32076): the shared Dialog's
+// title, why a handoff may lose something, "Don't remind me again", then Keep Current Agent and Switch Agent, the primary
+// action last. Keep Current Agent, the close button, Escape, the backdrop and Back (a phone's sheet) all keep things as
+// they were. Which picks ask is lib/engine-switch-ask.ts.
 import { useId, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { Button, Dialog } from "../../ui/atoms";
@@ -10,8 +11,8 @@ import { Button, Dialog } from "../../ui/atoms";
 export interface EngineSwitchDialogContainerProps {
   open: boolean;
   onClose: () => void;
-  width: number;
-  labelledBy: string;
+  title: ReactNode;
+  footer: ReactNode;
   describedBy: string;
   children: ReactNode;
 }
@@ -51,7 +52,6 @@ export function EngineSwitchDialog({
   busy = false,
   renderDialog,
 }: EngineSwitchDialogProps) {
-  const titleId = useId();
   const bodyId = useId();
   const isControlledSkip = controlledSkip !== undefined;
   const [internalSkip, setInternalSkip] = useState(defaultSkip);
@@ -77,17 +77,14 @@ export function EngineSwitchDialog({
     if (onCancel) onCancel();
     else onAnswer?.(false, false);
   };
-  // the Dialog body pads 8 px on top: 16 px all round
+  const title = t("chat-modelpanel.engine_dialog_title");
   const content = (
-    <div data-engine-switch-dialog className="pt-2">
-      <h2 id={titleId} className="text-[18px] leading-[28px] font-medium text-ink select-none">
-        {t("chat-modelpanel.engine_dialog_title")}
-      </h2>
-      <p id={bodyId} className="mt-2 text-[16px] leading-[24px] text-ink-2 select-none">
+    <div data-engine-switch-dialog>
+      <p id={bodyId} className="text-meta leading-relaxed text-ink-2">
         {t("chat-modelpanel.engine_dialog_body")}
       </p>
       {showSkip && (
-        <label className="mt-4 flex cursor-pointer items-center gap-2 text-[13px] text-ink-2 select-none">
+        <label className="mt-3 flex cursor-pointer items-center gap-2 text-meta text-ink-2 select-none">
           <input
             type="checkbox"
             checked={skip}
@@ -98,21 +95,23 @@ export function EngineSwitchDialog({
           {t("chat-modelpanel.engine_dialog_skip")}
         </label>
       )}
-      <div className="mt-6 flex flex-wrap justify-end gap-2.5">
-        <Button tone="primary" className="min-w-[96px]" disabled={busy || undefined} onClick={confirm}>
-          {t("chat-modelpanel.engine_dialog_switch")}
-        </Button>
-        <Button className="min-w-[96px]" disabled={busy || undefined} onClick={keep}>
-          {t("chat-modelpanel.engine_dialog_keep")}
-        </Button>
-      </div>
     </div>
   );
+  const footer = (
+    <>
+      <Button disabled={busy || undefined} onClick={keep}>
+        {t("chat-modelpanel.engine_dialog_keep")}
+      </Button>
+      <Button tone="primary" disabled={busy || undefined} onClick={confirm}>
+        {t("chat-modelpanel.engine_dialog_switch")}
+      </Button>
+    </>
+  );
   if (renderDialog) {
-    return <>{renderDialog({ open, onClose: keep, width: 400, labelledBy: titleId, describedBy: bodyId, children: content })}</>;
+    return <>{renderDialog({ open, onClose: keep, title, footer, describedBy: bodyId, children: content })}</>;
   }
   return (
-    <Dialog open={open} onClose={keep} width={400} labelledBy={titleId} describedBy={bodyId}>
+    <Dialog open={open} onClose={keep} title={title} footer={footer} describedBy={bodyId}>
       {content}
     </Dialog>
   );

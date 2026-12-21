@@ -76,7 +76,7 @@ func cleanHiddenAgentDirs(rules []proto.HiddenAgentDir) ([]proto.HiddenAgentDir,
 	for _, r := range rules {
 		p, ok := proto.CleanDirPattern(r.Pattern)
 		if !ok || !proto.ValidDirPattern(p) {
-			return nil, fmt.Errorf("%w %q: a path or glob starting with / or ~/, or a folder name glob starting with *", errBadPattern, r.Pattern)
+			return nil, fmt.Errorf("%w %q: a path or glob starting with / or ~/ (on Windows also a drive or share: C:\\…, \\\\server\\share\\…), or a folder name glob starting with *", errBadPattern, r.Pattern)
 		}
 		if slices.ContainsFunc(out, func(o proto.HiddenAgentDir) bool { return o.Pattern == p }) {
 			return nil, fmt.Errorf("%w %q: listed twice", errBadPattern, p)

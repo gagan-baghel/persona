@@ -10,13 +10,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/timeline"
+	"github.com/nwverse/persona/server/internal/assistant/todo/timeline/history"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -184,7 +185,7 @@ func TestTodoTimelineOnTheItem(t *testing.T) {
 		}
 		var tl assistantwire.TodoTimeline
 		_ = json.Unmarshal(e.must("GET", "/api/v1/todos/"+id+"/timeline", "").Body.Bytes(), &tl)
-		paper, _ := json.Marshal(timeline.Latest(tl.Rounds, timeline.PaperRounds))
+		paper, _ := json.Marshal(history.Latest(tl.Rounds, 2))
 		if got, _ := json.Marshal(item.Rounds); !bytes.Equal(got, paper) {
 			t.Fatalf("the item's rounds:\n%s\nthe timeline's latest:\n%s", got, paper)
 		}
@@ -474,20 +475,19 @@ func TestTodoTimelineHiddenFromAnExtension(t *testing.T) {
 		{"opened by a task leader in the space", todoHidden, func(t *testing.T, e *todoEnv, _ *db.DB) string {
 			return worker(t, e, health)
 		}},
-		{"opened by a task leader linked twice, once in the space", todoHidden, func(t *testing.T, e *todoEnv, _ *db.DB) string {
-			id := worker(t, e, "/home/owner/code/app")
-			// The leader's agent led another task before, working in the space: whichever link a read meets first, the
-			// leader is in it.
+		{"opened by a task leader linked in a visible and a hidden space", todoHidden, func(t *testing.T, e *todoEnv, _ *db.DB) string {
+			app := filepath.Join(filepath.Dir(health), "tracks", "app") // a registered plain track: readable by extensions; sorts before health
+			spaceSupervised(e.s, "app", "")
+			id := worker(t, e, app)
+			// The same leader agent also worked in the health space on another task: every link counts, so the hidden
+			// one decides the composite ref however the todo map is ordered (#35958).
 			at := time.Now().UTC()
 			e.s.todos.mu.Lock()
-			e.s.todos.todos["todo_hotfix"] = &Todo{ID: "todo_hotfix", Title: "Ship the hotfix", CreatedAt: at, UpdatedAt: at, DoneAt: &at,
-				Spaces: []TodoSpace{}, Agents: []TodoAgent{{MachineID: "server", SessionID: "lead1", Cwd: health, Source: sourceLeader,
-					LinkedAt: at, ReleasedAt: &at}}}
+			e.s.todos.todos["todo_hotfix"] = &Todo{ID: "todo_hotfix", Title: "Ship the hotfix", CreatedAt: at, UpdatedAt: at, DoneAt: &at, Spaces: []TodoSpace{}, Agents: []TodoAgent{{MachineID: "server", SessionID: "lead1", Cwd: health, Source: sourceLeader, LinkedAt: at, ReleasedAt: &at}}}
 			e.s.todos.mu.Unlock()
-			for range 20 {
-				if space, _ := e.s.leaderSpace(context.Background(), "server", "lead1"); space != SpaceHealth {
-					t.Fatalf("the leader's space: %q", space)
-				}
+			ctx := context.Background()
+			if got := e.s.unshownConversations(ctx, []string{leaderRef("server", "lead1")}); !got["server/lead1"] {
+				t.Fatalf("a hidden linked space must block the composite ref: %v", got)
 			}
 			return id
 		}},

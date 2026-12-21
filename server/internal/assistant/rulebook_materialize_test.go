@@ -17,13 +17,12 @@ import (
 
 // viewDevices records assistant.view_materialize calls and answers them, or fails them as an offline computer.
 type viewDevices struct {
-	*fakeDevices
 	mu      sync.Mutex
 	offline bool
 	got     []assistantwire.ViewMaterializeRequest
 }
 
-func (d *viewDevices) CallNode(_ context.Context, id, method string, raw json.RawMessage) (json.RawMessage, error) {
+func (d *viewDevices) callNode(_ context.Context, id, method string, raw json.RawMessage) (json.RawMessage, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if method != assistantwire.MethodViewMaterialize {
@@ -54,8 +53,8 @@ func viewRulebook() assistantwire.RulebookConfig {
 
 func TestSendRulebookViewSkipsWhatWasConfirmedAndFollowsExpiry(t *testing.T) {
 	s := newStorelessService(t, newFakeHub())
-	d := &viewDevices{fakeDevices: &fakeDevices{}}
-	s.devs = d
+	d := &viewDevices{}
+	s.devs = &devicesOver{Devices: &fakeDevices{}, callNode: d.callNode}
 	ctx := context.Background()
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	expires := now.Add(10 * time.Minute)
@@ -69,7 +68,7 @@ func TestSendRulebookViewSkipsWhatWasConfirmedAndFollowsExpiry(t *testing.T) {
 	if len(got) != 1 || got[0].TargetSlug != "example-view" || got[0].Rev != 2 || got[0].Reason != rulebooks.ViewExpiry {
 		t.Fatalf("first push: %+v", got)
 	}
-	r := RenderRulebook(cfg, entries, now)
+	r := rulebooks.Render(cfg, entries, now)
 	if got[0].ActiveSHA256 != r.ActiveSHA256 || got[0].ActiveMarkdown != r.ActiveMarkdown {
 		t.Fatalf("push does not carry the rendering")
 	}
@@ -92,8 +91,8 @@ func TestSendRulebookViewSkipsWhatWasConfirmedAndFollowsExpiry(t *testing.T) {
 
 func TestRulebookViewOfflineIsSentOnReconnect(t *testing.T) {
 	s := newStorelessService(t, newFakeHub())
-	d := &viewDevices{fakeDevices: &fakeDevices{}, offline: true}
-	s.devs = d
+	d := &viewDevices{offline: true}
+	s.devs = &devicesOver{Devices: &fakeDevices{}, callNode: d.callNode}
 	ctx := context.Background()
 	now := time.Now()
 	s.rulebooks().SendView(ctx, viewRulebook(), []proto.AssistantEntry{exampleRule("e-1", "style", "keep", 1, "Rule.")}, now, rulebooks.ViewChange, true)

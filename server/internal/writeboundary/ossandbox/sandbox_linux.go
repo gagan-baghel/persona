@@ -20,6 +20,20 @@ type landlockPath struct {
 	fd      int32
 }
 
+// supportedOS reports whether the host kernel supports Landlock ABI 3 or newer.
+func supportedOS() bool {
+	abi, err := landlockABI()
+	return err == nil && abi >= 3
+}
+
+func landlockABI() (uintptr, error) {
+	abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
+	if errno != 0 {
+		return 0, fmt.Errorf("query Landlock: %w", errno)
+	}
+	return abi, nil
+}
+
 // Restrict the thread immediately before exec. On success the new program has
 // one confined thread, and all its subsequently created threads inherit it.
 func replaceWithRestrictedProcess(roots, argv []string) error {
@@ -29,9 +43,9 @@ func replaceWithRestrictedProcess(roots, argv []string) error {
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
-	if errno != 0 {
-		return fmt.Errorf("query Landlock: %w", errno)
+	abi, err := landlockABI()
+	if err != nil {
+		return err
 	}
 	// ABI 3 is the first version that can mediate truncation on open.
 	if abi < 3 {

@@ -100,7 +100,6 @@ func waitForWithin(t *testing.T, within time.Duration, what string, cond func() 
 // negative upstream counts right after a deterministic tracker barrier.
 func fastDelivery(t *testing.T) {
 	t.Helper()
-	setVar(t, &delegationQuiet, 0)
 	setVar(t, &speechQuiet, 0)
 	setVar(t, &replyAudioIn, 0)
 }

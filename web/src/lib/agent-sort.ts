@@ -6,12 +6,19 @@
 //
 // Every helper takes the clock it reads an agent's time from (`ActivityDate`): the sidebar freezes it while the pointer
 // is over the list or focus is in it (`useActivityDates`), so the order only moves once the person has looked away.
-import { useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import type { Space } from "./agent-groups";
 import type { AgentPhase } from "./agent-view-wire";
 import type { RepoMachine, RepoWorktree } from "./agent-repos-core";
 import { stateOf, viewOf } from "./format";
 import type { HerdrMachine, HerdrSpace } from "./herdr-tree";
+import {
+  compareStabilizedItems,
+  useSidebarTimeSort,
+  useStabilizedTimeSnapshot,
+  type SidebarTimeSortMode,
+  type TimeSortBucket,
+} from "./sidebar-time-sort";
 import type { TodoTree, TreeAgent } from "./todo-tree";
 import type { Session } from "./types";
 import { byTime, timeMs } from "./times";
@@ -145,8 +152,15 @@ export function priorityTrees(rank: ActivityRank = rankOf, dateOf: ActivityDate 
   return { machineTree, projects, repoMachines };
 }
 
-/** The helpers for one clock. */
-export function activityOrder(dateOf: ActivityDate = sortDate) {
+export type StabilizedActivityConfig = {
+  bucket: TimeSortBucket;
+  sessionOrder: ReadonlyMap<string, number>;
+  groupOrder: ReadonlyMap<string, number>;
+  onGroupOrder?: (keys: readonly string[]) => void;
+};
+
+/** The helpers for one clock, optionally stabilized with time buckets and intra-bucket order memory. */
+export function activityOrder(dateOf: ActivityDate = sortDate, stabilized?: StabilizedActivityConfig) {
   /** The latest of the agents' times ("" for none). */
   const latestOf = (sessions: readonly Session[]): string => {
     let out = "";
@@ -157,15 +171,32 @@ export function activityOrder(dateOf: ActivityDate = sortDate) {
     return out;
   };
 
-  /** The most recently updated first, then by id so equal times never swap between renders. */
-  const byUpdated = (a: Session, b: Session): number =>
-    byTime(dateOf(b), dateOf(a)) || a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
+  /** The most recently updated first, then by id (or stabilized intra-bucket rank when configured). */
+  const byUpdated = (a: Session, b: Session): number => {
+    if (stabilized) {
+      return compareStabilizedItems(
+        { id: keyOf(a), timeMs: timeMs(dateOf(a)) },
+        { id: keyOf(b), timeMs: timeMs(dateOf(b)) },
+        stabilized.bucket,
+        stabilized.sessionOrder,
+      );
+    }
+    return byTime(dateOf(b), dateOf(a)) || a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
+  };
 
-  /** `list` with the most recent first (`date`), ties by `id`; a new array. */
-  const latestFirst = <T,>(list: readonly T[], date: (x: T) => string, id: (x: T) => string): T[] =>
-    list.map((x) => ({ x, d: date(x), k: id(x) }))
+  /** `list` with the most recent first (`date`), ties by `id` (or stabilized intra-bucket rank); a new array. */
+  const latestFirst = <T,>(list: readonly T[], date: (x: T) => string, id: (x: T) => string): T[] => {
+    if (stabilized) {
+      const sorted = list
+        .map((x) => ({ x, id: id(x), timeMs: timeMs(date(x)) }))
+        .sort((a, b) => compareStabilizedItems(a, b, stabilized.bucket, stabilized.groupOrder));
+      stabilized.onGroupOrder?.(sorted.map((item) => item.id));
+      return sorted.map(({ x }) => x);
+    }
+    return list.map((x) => ({ x, d: date(x), k: id(x) }))
       .sort((a, b) => byTime(b.d, a.d) || a.k.localeCompare(b.k))
       .map(({ x }) => x);
+  };
 
   /** "By project": the spaces by their latest agent, the agents inside by time. `arrangeSpaces` still puts the pinned ones
    *  first and folds the quiet ones. */
@@ -228,3 +259,72 @@ export function activityOrder(dateOf: ActivityDate = sortDate) {
 
 /** The default clock's helpers, for callers (and tests) that never hold the order still. */
 export const { latestOf, byUpdated, projectsByUpdate, machineTreeByUpdate, repoMachinesByUpdate, todoTreeByUpdate, spacesByUpdate } = activityOrder();
+
+const EMPTY_RANK_MAP: ReadonlyMap<string, number> = new Map();
+
+/**
+ * Activity-order helper hook for Agents lists:
+ * - When stabilized time sorting is off (default) or `active` is false, behaves identically to `activityOrder(useActivityDates(...))`.
+ * - When active (recent-activity sort mode) with a stabilized mode (`minute` / `hour` / `day`), applies the shared
+ *   time-bucket, intra-bucket stability, bucket-matched debounce, and hover/focus hold across sessions and container groups.
+ */
+export function useStabilizedActivityOrder(sessions: readonly Session[], frozen: boolean, active: boolean) {
+  const timeSort = useSidebarTimeSort();
+  const mode: SidebarTimeSortMode = active ? timeSort : "off";
+  const stabilize = mode !== "off";
+  const fallbackDates = useActivityDates(sessions, frozen);
+  const snapshot = useStabilizedTimeSnapshot(sessions, keyOf, sortDate, {
+    mode,
+    frozen,
+  });
+
+  const groupStateRef = useRef<{
+    key: string;
+    prevOrder: ReadonlyMap<string, number>;
+    nextOrder: Map<string, number>;
+  }>({
+    key: "off",
+    prevOrder: EMPTY_RANK_MAP,
+    nextOrder: new Map(),
+  });
+
+  if (!stabilize) {
+    if (groupStateRef.current.key !== "off") {
+      groupStateRef.current = { key: "off", prevOrder: EMPTY_RANK_MAP, nextOrder: new Map() };
+    }
+  } else if (groupStateRef.current.key !== snapshot.snapshotKey) {
+    const prevOrder = groupStateRef.current.nextOrder.size > 0
+      ? new Map(groupStateRef.current.nextOrder)
+      : EMPTY_RANK_MAP;
+    groupStateRef.current = {
+      key: snapshot.snapshotKey,
+      prevOrder,
+      nextOrder: new Map(),
+    };
+  }
+
+  const order = useMemo(() => {
+    if (!stabilize || !snapshot.bucket) return activityOrder(fallbackDates);
+    const groupState = groupStateRef.current;
+    const dateOf: ActivityDate = (s) => {
+      const ms = snapshot.timeMsOf(s);
+      return ms > 0 ? new Date(ms).toISOString() : "";
+    };
+    return activityOrder(dateOf, {
+      bucket: snapshot.bucket,
+      sessionOrder: snapshot.prevOrder,
+      groupOrder: groupState.prevOrder,
+      onGroupOrder: (keys) => {
+        keys.forEach((k, idx) => groupState.nextOrder.set(k, idx));
+      },
+    });
+  }, [stabilize, fallbackDates, snapshot]);
+
+  useLayoutEffect(() => {
+    if (!stabilize) return;
+    const sortedIds = [...sessions].sort(order.byUpdated).map(keyOf);
+    snapshot.noteOrder(sortedIds);
+  }, [stabilize, sessions, order, snapshot]);
+
+  return order;
+}

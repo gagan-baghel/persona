@@ -100,6 +100,8 @@ type PageSnapshot struct {
 	Entry                 string               `json:"entry"`
 	Files                 []PageSnapshotFile   `json:"files"`
 	ActionContract        PageActionContract   `json:"action_contract"`
+	AllowedQueries        []string             `json:"allowed_queries,omitempty"`
+	UpgradeQueries        PageActionDiff       `json:"upgrade_queries,omitzero"`
 	BackendArtifactDigest PageDigest           `json:"backend_artifact_digest,omitempty"`
 	StaticScanSummary     StaticScanSummary    `json:"static_scan_summary"`
 	UpgradeDiff           []PageFileChange     `json:"upgrade_diff"`
@@ -134,7 +136,7 @@ func (s PageSnapshot) Valid() bool {
 
 func (s PageSnapshot) validManifest() bool {
 	return s.Identity.PageSnapshotRef.Valid() && s.Identity.InstallID != "" && len(s.Identity.InstallID) <= 256 &&
-		s.Digest.Valid() && (s.Tier == WebBundleStatic && s.BackendArtifactDigest == "" ||
+		s.Digest.Valid() && (s.Tier == WebBundleStatic && s.BackendArtifactDigest == "" && len(s.AllowedQueries) == 0 ||
 		s.Tier == WebBundlePrivileged && s.BackendArtifactDigest.Valid()) &&
 		s.ActionContract.validFor(s.Tier)
 }

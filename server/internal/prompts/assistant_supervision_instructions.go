@@ -80,3 +80,9 @@ func RenderSupervisionReference(p SupervisionParts) string {
 		LeaderAcceptance: p.LeaderAcceptance,
 	})
 }
+
+// RenderGuidedSupervisionPointer keeps the authority boundary inline when the
+// node can verify the full guided main policy in the working directory.
+func RenderGuidedSupervisionPointer() string {
+	return render("assistant/guided_supervision_pointer", SupervisionReferenceFile)
+}

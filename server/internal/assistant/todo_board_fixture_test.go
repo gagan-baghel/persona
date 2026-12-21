@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -53,7 +54,7 @@ func TestTodoBoardProjectionFixtures(t *testing.T) {
 				populateTodoChildSummaries(rows, views)
 				populateTodoParentTitles(rows)
 				got := buildTodoBoardProjectionWithOptions(rows, map[string]string{"conv_release": "Release"}, true, assistantwire.TodoCounts{Open: 1})
-				got.ProjectGroups = boardProjectGroups(rows, nil, nil)
+				got.ProjectGroups = workspace.ProjectGroups(listedBoardRows(rows), nil, nil)
 				got.PendingDecisions = []assistantwire.TodoPendingDecision{}
 				data, err := json.Marshal(got)
 				if err != nil {
@@ -85,7 +86,7 @@ func TestTodoBoardProjectionFixtures(t *testing.T) {
 					t.Fatalf("history page: cursor=%q more=%t rows=%+v", next, hasMore, page)
 				}
 				got := buildTodoBoardProjectionWithOptions(rows, nil, true, assistantwire.TodoCounts{})
-				got.ProjectGroups = boardProjectGroups(rows, nil, nil)
+				got.ProjectGroups = workspace.ProjectGroups(listedBoardRows(rows), nil, nil)
 				got.PendingDecisions = []assistantwire.TodoPendingDecision{}
 				data, err := json.Marshal(got)
 				if err != nil {

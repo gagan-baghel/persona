@@ -112,6 +112,13 @@
     <string name="knowledge_ui_recording_language">语言</string>
     <string name="knowledge_ui_recording_phone">手机</string>
     <string name="knowledge_ui_recording_watch">手表</string>
+    <string name="knowledge_ui_recording_lark">飞书会议机器人</string>
+    <string name="knowledge_ui_recording_persona">Persona</string>
+    <string name="knowledge_ui_recording_participant">参与</string>
+    <string name="knowledge_ui_recording_listener">旁听</string>
+    <string name="knowledge_ui_attendance_participant">参会模式 · 叫到 Persona 或问到相关内容时，可直接语音回答。</string>
+    <string name="knowledge_ui_attendance_listener">旁听模式 · Persona 仅记录会议内容，不会开口发言。</string>
+    <string name="knowledge_ui_attendance_failed">切换参会/旁听失败：%1$s</string>
     <string name="knowledge_ui_recording_transcribing">转写中</string>
     <string name="knowledge_ui_recording_transcribing_note">还在转写，下面的文字会继续补全。</string>
     <string name="knowledge_ui_recording_summary">摘要</string>

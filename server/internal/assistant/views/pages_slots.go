@@ -1,6 +1,7 @@
 package views
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/jsonsubset"
 )
 
 type pageSlots struct {
@@ -17,6 +19,8 @@ type pageSlots struct {
 
 type pendingPageReading struct{}
 
+// pageDisplayItems are the components of a stored page view (root and detail pages) a bound routine could be given,
+// by key: keyed, the key used once, and in one of the closed shapes of safeSlotFields. Numbers stay json.Number.
 func pageDisplayItems(raw json.RawMessage) map[string]map[string]any {
 	type section struct {
 		Items []map[string]any `json:"items"`
@@ -28,7 +32,9 @@ func pageDisplayItems(raw json.RawMessage) map[string]map[string]any {
 		layout
 		Pages map[string]layout `json:"pages"`
 	}
-	if json.Unmarshal(raw, &view) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&view) != nil {
 		return nil
 	}
 	sections := view.Sections
@@ -53,23 +59,6 @@ func pageDisplayItems(raw json.RawMessage) map[string]map[string]any {
 	return items
 }
 
-func safeSlotFields(item map[string]any) bool {
-	kind, _ := item["type"].(string)
-	if kind != "text" && kind != "metric" {
-		return false
-	}
-	for field, value := range item {
-		if field != "key" && field != "type" && !(kind == "text" && field == "text") && !(kind == "metric" && (field == "label" || field == "value")) {
-			return false
-		}
-		text, ok := value.(string)
-		if !ok || strings.Contains(text, "://") || strings.Contains(text, "](") {
-			return false
-		}
-	}
-	return true
-}
-
 func declaredPageSlots(page *db.AssistantPageRow) pageSlots {
 	slots := pageSlots{Reading: HasNonNullJSON(page.Watch), Items: map[string]string{}}
 	for key, item := range pageDisplayItems(page.View) {
@@ -78,7 +67,18 @@ func declaredPageSlots(page *db.AssistantPageRow) pageSlots {
 	return slots
 }
 
+// pageHasRoutineData says whether page p has anything a routine may ever update: a watch, or a component in one of the
+// slot shapes (safeSlotFields), keyed or still waiting for the key FillPageKeys gives it. Without one, every grant
+// leaves the routine nothing (EffectivePageSlots).
+func pageHasRoutineData(p *db.AssistantPageRow) bool {
+	slots := declaredPageSlots(p)
+	return slots.Reading || len(slots.Items) > 0 || pageHasKeylessFields(p)
+}
+
 func EffectivePageSlots(page *db.AssistantPageRow, raw json.RawMessage) (pageSlots, error) {
+	if !pageOwnerSupported(page) {
+		return pageSlots{}, db.ErrPageSlotDenied
+	}
 	declared := declaredPageSlots(page)
 	if len(raw) == 0 {
 		if !declared.Reading {
@@ -128,13 +128,22 @@ func (slots pageSlots) allows(in pageToolInput) bool {
 	if (!slots.Reading && len(in.Reading) > 0) || (len(in.Reading) == 0 && in.AlertText != "") {
 		return false
 	}
-	var items []map[string]any
-	if len(in.Items) > 0 && json.Unmarshal(in.Items, &items) != nil {
+	if len(in.Items) == 0 {
+		return true
+	}
+	decoded, err := jsonsubset.Decode(in.Items)
+	list, isList := decoded.([]any)
+	if err != nil || !isList {
 		return false
 	}
-	for _, item := range items {
+	for _, entry := range list {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			return false
+		}
 		key, _ := item["key"].(string)
-		if !safeSlotFields(item) || slots.Items[key] != item["type"] {
+		kind, _ := item["type"].(string)
+		if !safeSlotFields(item) || kind == "" || slots.Items[key] != kind {
 			return false
 		}
 	}
@@ -150,8 +159,12 @@ func (c *Component) usePageSlots(ctx context.Context, routine string, writer db.
 	if err != nil {
 		return "", err
 	}
+	if err := c.FillKeys(ctx, store, in.ID); err != nil {
+		return "", err
+	}
 	var result string
 	var reading *db.AssistantPageRow
+	var verifiedReading *db.AssistantPageReadingRow
 	var displayAt time.Time
 	var clearedMark *db.AssistantPageRow
 	var superseded int64
@@ -170,7 +183,8 @@ func (c *Component) usePageSlots(ctx context.Context, routine string, writer db.
 		if expected != 0 && expected != page.Version {
 			return PageWriteError(db.ErrAssistantPageVersion)
 		}
-		result, err = c.pagePatch(context.WithValue(locked, pendingPageReading{}, &reading), store, page, writer, in)
+		pending := context.WithValue(context.WithValue(locked, pendingPageReading{}, &reading), pendingVerifiedPageReading{}, &verifiedReading)
+		result, err = c.pagePatch(pending, store, page, writer, in)
 		if err != nil {
 			return err
 		}
@@ -199,7 +213,11 @@ func (c *Component) usePageSlots(ctx context.Context, routine string, writer db.
 	}
 	c.pages.events.refresh.supersedeTerminal(in.ID, superseded)
 	if reading != nil {
-		c.pageReadingCommitted(ctx, reading)
+		if verifiedReading != nil {
+			c.pageReadingCommitted(ctx, reading, verifiedReading)
+		} else {
+			c.pageReadingCommitted(ctx, reading)
+		}
 	} else if !displayAt.IsZero() {
 		if runID := c.pages.events.refresh.runForWrite(clearedMark); runID != 0 {
 			c.completePageRefresh(ctx, in.ID, displayAt, runID)

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -117,7 +119,7 @@ func TestCodexSendPreservesMatchingDraft(t *testing.T) {
 	const text = "An earlier synthetic assistant message."
 	n, f, _ := codexNode(t, proto.StatusIdle)
 	f.setScreen(cxPane, cxBox(text))
-	n.typing.typed(cxPane, text)
+	n.execution().Input().Typed(cxPane, text)
 	_, err := request(t, n, "session.send", map[string]any{"session_id": cxID, "text": text})
 	if refusalCode(err) != screen.InputDraft {
 		t.Fatalf("matching prior text is not permission to submit a draft: %v", err)

@@ -4,7 +4,7 @@ import "sync"
 
 // Port is a provider seam the composition root fills: one provider of type T, kept under the id of the module that
 // provided it, and handed out only to a caller whose Set has that module on. The zero Port has no provider (a build
-// without the module). Declare it as a package variable named after its port: `var port = moduleswitch.NewPort[T]("githubport")`.
+// without the module). Declare it as a package variable named after its port: `var port = moduleswitch.NewPort[T]("exampleport")`.
 type Port[T any] struct {
 	name   string
 	mu     sync.RWMutex

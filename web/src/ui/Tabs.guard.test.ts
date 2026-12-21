@@ -4,7 +4,7 @@
 // radiogroup) and goes to a route with a link marked aria-current. The places written before Tabs are listed below with
 // how many tab lists each still draws by hand; the list only shrinks (#24539 moves them in batches).
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const SRC = join(__dirname, "..");
@@ -27,7 +27,8 @@ function sources(dir: string): string[] {
 }
 
 // Read once, while the file is collected (lib/busy-motion.test.ts says why).
-const SOURCES = sources(SRC).map((file) => ({ file: relative(SRC, file), text: readFileSync(file, "utf8") })).filter((s) => s.file !== OWNER);
+// Named with "/" on every OS, as the lists below are written (#32505).
+const SOURCES = sources(SRC).map((file) => ({ file: relative(SRC, file).split(sep).join("/"), text: readFileSync(file, "utf8") })).filter((s) => s.file !== OWNER);
 const TABLIST = /\brole\s*(=|:)\s*\{?\s*["'`]tablist["'`]/g;
 const drawn = new Map(SOURCES.map(({ file, text }) => [file, (text.match(TABLIST) ?? []).length] as const).filter(([, n]) => n > 0));
 

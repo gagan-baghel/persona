@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -22,27 +23,8 @@ func namesCodexThread(id, t string) bool {
 	return rolloutUUID(t) && runtimeIDRe.MatchString(id)
 }
 
-// runtimeCodexThreads reads the codex_thread of each session in a runtime.sessions push: session → thread.
 func runtimeCodexThreads(params json.RawMessage) map[string]string {
-	var p struct {
-		Sessions []struct {
-			SessionID   string `json:"session_id"`
-			CodexThread string `json:"codex_thread"`
-		} `json:"sessions"`
-	}
-	if json.Unmarshal(params, &p) != nil {
-		return nil
-	}
-	var out map[string]string
-	for _, s := range p.Sessions {
-		if namesCodexThread(s.SessionID, s.CodexThread) {
-			if out == nil {
-				out = map[string]string{}
-			}
-			out[s.SessionID] = s.CodexThread
-		}
-	}
-	return out
+	return runtimereg.ParseCodexThreads(params, namesCodexThread)
 }
 
 // setCodexThreads replaces the Codex threads this runtime's sessions are (nil: none).

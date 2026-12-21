@@ -80,7 +80,7 @@ class PermissionSenderAndReceiptTest {
     @Test
     fun answeredTextAndFriendly400RefusalLocalizeInChinese() {
         assertEquals(
-            "已允许（已编辑） · Personal Account",
+            "允许（已编辑） · Personal Account",
             AnsweredText.summary(res, senderPermission, Resolution(allow = true, selectedSender = "user:1", editedText = "修改后")),
         )
         val sender400 = classifyInteractionFailure(

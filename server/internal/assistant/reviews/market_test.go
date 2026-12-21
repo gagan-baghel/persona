@@ -79,6 +79,12 @@ func weeklyPackage(test *testing.T) string {
 
 func weeklyMarket(test *testing.T, database *db.DB, bundle string, negatives bool) string {
 	test.Helper()
+	ca, _ := weeklyMarketServer(test, database, bundle, negatives)
+	return ca
+}
+
+func weeklyMarketServer(test *testing.T, database *db.DB, bundle string, negatives bool) (string, func()) {
+	test.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	checkWeekly(test, err)
 	previous := extension.Official
@@ -118,7 +124,7 @@ func weeklyMarket(test *testing.T, database *db.DB, bundle string, negatives boo
 	checkWeekly(test, err)
 	payload, archive := stage("official", manifest)
 	if negatives {
-		registry := loadWeekly(test, database, true)
+		registry := loadWeekly(test, database)
 		if _, err := registry.AddDevContext(test.Context(), bundle, nil, nil); !errors.Is(err, extension.ErrIdentity) {
 			test.Errorf("same-ID development package: %v", err)
 		}
@@ -155,7 +161,7 @@ func weeklyMarket(test *testing.T, database *db.DB, bundle string, negatives boo
 		checkWeekly(test, os.WriteFile(filepath.Join(bundle, extension.ManifestFile), manifest, 0600))
 	}
 	putLegacy(test, database, "extension_sandbox", json.RawMessage(`{"seeded":true,"on":{"weekly-review":false}}`))
-	return ca
+	return ca, server.Close
 }
 
 func (client *weeklyClient) admin(test *testing.T, method, path, body string, status int) []byte {

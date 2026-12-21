@@ -158,7 +158,7 @@ func TestDirectionOffersWithoutAnActiveOffer(t *testing.T) {
 func TestDirectionEndpoints(t *testing.T) {
 	s, f := directionRouteEnv(t, "side1", "side2", "side3")
 	hub := &navigationHub{Hub: f}
-	setHub(s, hub)
+	setHub(s, &hubOver{Hub: f, broadcast: hub.broadcast})
 	// An upgraded manager loads the old manager's offers from its durable settings.
 	now := time.Now().UTC()
 	if err := s.store().PutSetting(context.Background(), routeOffersKey, map[string]*routeOffer{

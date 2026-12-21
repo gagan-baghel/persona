@@ -388,18 +388,18 @@ func TestCIWatchPullRequestReferences(t *testing.T) {
 
 // ciSwapHub can move the session exactly while the manager is outside its lock.
 type ciSwapHub struct {
-	Hub
+	Hub      Hub
 	onHello  func()
 	onDevice func(DeviceCall)
 }
 
-func (h *ciSwapHub) Hello(ctx context.Context) (Hello, error) {
+func (h *ciSwapHub) hello(ctx context.Context) (Hello, error) {
 	if h.onHello != nil {
 		h.onHello()
 	}
 	return h.Hub.Hello(ctx)
 }
-func (h *ciSwapHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *ciSwapHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if h.onDevice != nil {
 		h.onDevice(p)
 	}
@@ -440,7 +440,7 @@ func TestCIWatchOldResultCannotWakeNewTurn(t *testing.T) {
 		f.sessions["box"] = []proto.Session{c}
 		f.mu.Unlock()
 	}
-	setHub(s, h)
+	setHub(s, &hubOver{Hub: h.Hub, hello: h.hello, deviceCall: h.deviceCall})
 	s.ext = fakeCIExtensions{call: func(context.Context, string, int) (githubwire.PRCheckSnapshot, time.Time, bool, error) {
 		armed = true
 		return githubwire.PRCheckSnapshot{Count: 1, Fingerprint: "old", Failures: []string{"old failure"}}, time.Time{}, true, nil
@@ -495,7 +495,7 @@ func TestCIWatchGuardCannotOverwriteNewTurn(t *testing.T) {
 				}
 				s.work.mu.Unlock()
 			}
-			setHub(s, h)
+			setHub(s, &hubOver{Hub: h.Hub, hello: h.hello, deviceCall: h.deviceCall})
 			s.workWake(ctx, s.newWorkView(ctx), [2]string{"box", "ci"}, at)
 			got := entryOf(t, s, "ci")
 			if !swapped || got.Work.CI == nil || got.Work.CI.Number != 13 || !got.TurnAt.Equal(turnEnd.Add(time.Minute)) {
@@ -681,7 +681,7 @@ func TestCIWatchTriageDoesNotReviveAfterTurnStarts(t *testing.T) {
 			}
 		}
 	}
-	setHub(s, h)
+	setHub(s, &hubOver{Hub: h.Hub, hello: h.hello, deviceCall: h.deviceCall})
 	triage(t, s, "ci")
 	if calls < 2 {
 		t.Fatalf("only %d transcript reads", calls)
@@ -847,14 +847,14 @@ func TestCIWatchRetiredWhileTranscriptReadIsBlocked(t *testing.T) {
 					}
 				}
 			}
-			setHub(s, h)
+			setHub(s, &hubOver{Hub: h.Hub, hello: h.hello, deviceCall: h.deviceCall})
 			go func() { defer close(done); s.triageTurn(ctx, s.newWorkView(ctx), "box", c) }()
 			select {
 			case <-entered:
 			case <-time.After(3 * time.Second):
 				t.Fatal("transcript read did not block")
 			}
-			s.retireTodoWork([2]string{"box", "ci"})
+			s.retireTodoWork(false, [2]string{"box", "ci"})
 			close(release)
 			select {
 			case <-done:
@@ -891,7 +891,7 @@ func TestCIWatchRetiredDuringSettleSurvivesRestartAndReopen(t *testing.T) {
 				s.putWork(ctx, db.SessionWork{MachineID: "box", SessionID: "ci", TurnAt: old, UpdatedAt: old, Work: proto.WorkState{Phase: proto.WorkDone}})
 			}
 			// The todo ends after the turn ended, before post-settle triage.
-			s.retireTodoWork([2]string{"box", "ci"})
+			s.retireTodoWork(false, [2]string{"box", "ci"})
 			retired := entryOf(t, s, "ci")
 			if retired.Work.RetiredAt.IsZero() {
 				t.Fatal("retirement not recorded")
@@ -937,7 +937,7 @@ func TestCIRetirementUsesNodeTurnIdentityAcrossClockSkew(t *testing.T) {
 			if err := s.putTriageSwitches(ctx, TriageSwitches{Enabled: true, Wake: true}); err != nil {
 				t.Fatal(err)
 			}
-			s.retireTodoWork([2]string{"box", "ci"})
+			s.retireTodoWork(false, [2]string{"box", "ci"})
 			e := entryOf(t, s, "ci")
 			if e.Work.RetiredTurnAt.IsZero() || !e.Work.RetiredTurnAt.Equal(c.UpdatedAt) {
 				t.Fatalf("node identity not recorded: %+v", e)
@@ -993,7 +993,7 @@ func TestCIRetirementWithoutNodeIdentityWaitsForNewStart(t *testing.T) {
 	// Node lookup is unavailable during retirement, and a future node timestamp
 	// cannot establish that this is a later turn.
 	f.answerNode(DeviceSessionGet, func(_ string, _ json.RawMessage) (any, error) { return nil, errors.New("offline") })
-	s.retireTodoWork([2]string{"box", "ci"})
+	s.retireTodoWork(false, [2]string{"box", "ci"})
 	e := entryOf(t, s, "ci")
 	if e.Work.RetiredAt.IsZero() || !e.Work.RetiredTurnAt.IsZero() {
 		t.Fatalf("unexpected retirement: %+v", e)
@@ -1054,7 +1054,7 @@ func TestCICompletedTodoGuardsAfterRetirementWriteFailure(t *testing.T) {
 	s.putWork(ctx, e)
 	// Simulate the todo row committing while the separate work-state writes fail.
 	st.fail = true
-	s.retireTodoWork([2]string{"box", "ci"})
+	s.retireTodoWork(false, [2]string{"box", "ci"})
 	st.fail = false
 	restarted := newServiceOn(t, f, st)
 	if !restarted.loadWork(ctx) {
@@ -1179,7 +1179,7 @@ func TestCIWatchReopenedTodoSurvivesTwoRestarts(t *testing.T) {
 			if err := s.putTriageSwitches(ctx, TriageSwitches{Enabled: true, Wake: true}); err != nil {
 				t.Fatal(err)
 			}
-			s.retireTodoWork([2]string{"box", "ci"})
+			s.retireTodoWork(false, [2]string{"box", "ci"})
 			old := entryOf(t, s, "ci")
 			if old.Work.RetiredTurnAt.IsZero() {
 				t.Fatal("node turn not recorded")
@@ -1464,7 +1464,7 @@ func TestNonCIWaitStillRejectsActivityDuringTriage(t *testing.T) {
 			}
 		}
 	}
-	setHub(s, h)
+	setHub(s, &hubOver{Hub: h.Hub, hello: h.hello, deviceCall: h.deviceCall})
 	triage(t, s, "ci")
 	if gets != 2 {
 		t.Fatalf("session reads %d", gets)

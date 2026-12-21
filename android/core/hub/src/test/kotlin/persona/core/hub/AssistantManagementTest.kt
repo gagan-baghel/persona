@@ -6,6 +6,8 @@ import persona.core.contracts.api.AgentSkill
 import persona.core.contracts.api.AlwaysGrant
 import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.AssistantRefused
+import persona.core.contracts.api.ConversationProject
+import persona.core.contracts.api.ConversationProjectSuggestion
 import persona.core.contracts.api.ConversationSwitchRequest
 import persona.core.contracts.api.ConversationSwitchState
 import persona.core.contracts.api.ConversationTagFilters
@@ -1019,6 +1021,94 @@ class AssistantManagementTest {
             assertFalse(sparseBody.containsKey("state_text"))
             assertFalse(sparseBody.containsKey("state_revision"))
             assertFalse(sparseBody.containsKey("state_note"))
+        }
+    }
+
+    @Test fun conversationProjectReadsSuggestionsBindsUnbindsEncodesPathAndDegradesSafely(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            var current = true
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { current }
+                .forManager("work")
+            val encodedSession = SessionKey("hub", "chat/1 c")
+
+            // GET unbound conversation with suggestions; path segment is percent-encoded and manager is forwarded.
+            server.enqueue(MockResponse().setBody(
+                """{"conversation_id":"chat/1 c","machine_id":"mac","project":"","suggestions":[{"project":"release","name":"Release train"},{"project":"weather","name":"Weather app"}]}""",
+            ))
+            val suggested = api.conversationProject(encodedSession)
+            assertEquals(
+                ConversationProject(
+                    conversationId = "chat/1 c",
+                    machineId = "mac",
+                    project = "",
+                    name = "",
+                    suggestions = listOf(
+                        ConversationProjectSuggestion("release", "Release train"),
+                        ConversationProjectSuggestion("weather", "Weather app"),
+                    ),
+                ),
+                suggested,
+            )
+            val getReq = server.takeRequest()
+            assertEquals("GET", getReq.method)
+            assertEquals("/api/v1/assistant/conversations/chat%2F1%20c/project", getReq.requestUrl?.encodedPath)
+            assertEquals("work", getReq.requestUrl?.queryParameter(ManagerQuery))
+            assertEquals("work", getReq.getHeader(ManagerHeader))
+
+            // PUT bind sends {"project":"release"} and decodes the bound view.
+            server.enqueue(MockResponse().setBody(
+                """{"conversation_id":"chat/1 c","machine_id":"mac","project":"release","name":"Release train"}""",
+            ))
+            val bound = api.setConversationProject(encodedSession, "release")
+            assertEquals(ConversationProject("chat/1 c", "mac", "release", "Release train"), bound)
+            val bindReq = server.takeRequest()
+            assertEquals("PUT", bindReq.method)
+            assertEquals("/api/v1/assistant/conversations/chat%2F1%20c/project", bindReq.requestUrl?.encodedPath)
+            assertEquals("work", bindReq.requestUrl?.queryParameter(ManagerQuery))
+            assertEquals("work", bindReq.getHeader(ManagerHeader))
+            assertEquals("""{"project":"release"}""", bindReq.body.readUtf8())
+
+            // PUT unbind sends {"project":""}.
+            server.enqueue(MockResponse().setBody("""{"conversation_id":"chat/1 c","project":""}"""))
+            val unbound = api.setConversationProject(encodedSession, "")
+            assertEquals("", unbound.project)
+            val unbindReq = server.takeRequest()
+            assertEquals("PUT", unbindReq.method)
+            assertEquals("""{"project":""}""", unbindReq.body.readUtf8())
+
+            // Older hubs returning 404 / 405 / 501 degrade safely to null on GET.
+            for (status in listOf(404, 405, 501)) {
+                server.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":"not supported"}"""))
+                assertNull("GET status $status should degrade to null", api.conversationProject(encodedSession))
+                server.takeRequest()
+            }
+
+            // Server rejections (400 / 403 / 404 / 409) preserve the hub's error message.
+            for ((status, msg) in listOf(
+                400 to "no knowledge-base project \"missing\"",
+                403 to "Full access required",
+                404 to "Conversation not found",
+                409 to "Conversation project conflict",
+            )) {
+                server.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":${JsonPrimitive(msg)}}"""))
+                val failure = runCatching { api.setConversationProject(encodedSession, "missing") }.exceptionOrNull() as HubFailure
+                assertEquals(status, failure.status)
+                assertEquals(msg, failure.message)
+                server.takeRequest()
+            }
+
+            // GET 403 / 503 are real errors, not older-hub degradation.
+            server.enqueue(MockResponse().setResponseCode(403).setBody("""{"code":"forbidden","error":"Full access required"}"""))
+            val forbidden = runCatching { api.conversationProject(encodedSession) }.exceptionOrNull() as HubFailure
+            assertEquals(403, forbidden.status)
+            assertEquals("Full access required", forbidden.message)
+            server.takeRequest()
+
+            // Stale pairing guard stops requests before sending.
+            current = false
+            assertTrue(runCatching { api.conversationProject(encodedSession) }.exceptionOrNull() is CancellationException)
+            assertTrue(runCatching { api.setConversationProject(encodedSession, "release") }.exceptionOrNull() is CancellationException)
+            assertEquals(11, server.requestCount)
         }
     }
 }

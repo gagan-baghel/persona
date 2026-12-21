@@ -14,7 +14,7 @@ and nothing else (`server/internal/assistant/ownerwords`, wired in `server/inter
 
 | Writer | When | The rule it reuses | Channel, source |
 | --- | --- | --- | --- |
-| A user line of a Persona conversation | when the chat search index reads it (`searchRead`, within seconds of the line for a working conversation), right after the index stores the page and under the same write fence | `chatsearch.IndexText`: not another session's (`From`), not a message Persona wrote for the model (`prompts.ParseInjected`), not one it delivered for someone else (`prompts.ItemSource`, `prompts.DeliveredSource`; #22046, #22100); then `source.NotOwnerWords` (`ownerwords/source`), which the weekly review's `OwnerWords` and `owner_messages` use too: no command, nothing injected; and nothing from a conversation an extension opened (`source.ExtensionOpened`: origin `extension` or `lark_agent`, or any `opened_by`, read from the origins book, `db.ConversationOrigins`, once a page has a line to keep, #24949), whose user lines are the extension's prompt and relays, not the owner's; nor from a guest conversation that answers someone else (`source.AnswersSomeoneElse`: every guest but a meeting's room, read from the guests book, `db.GuestConversations`, #25203), whose user lines are another person's or its opener's script whichever token opened it | `persona`, `owner_app` |
+| A user line of a Persona conversation | when the chat search index reads it (`searchRead`, within seconds of the line for a working conversation), right after the index stores the page and under the same write fence | `searchtext.IndexText`: not another session's (`From`), not a message Persona wrote for the model (`prompts.ParseInjected`), not one it delivered for someone else (`prompts.ItemSource`, `prompts.DeliveredSource`; #22046, #22100); then `source.NotOwnerWords` (`ownerwords/source`), which the weekly review's `OwnerWords` and `owner_messages` use too: no command, nothing injected; and nothing from a conversation an extension opened (`source.ExtensionOpened`: origin `extension` or `lark_agent`, or any `opened_by`, read from the origins book, `db.ConversationOrigins`, once a page has a line to keep, #24949), whose user lines are the extension's prompt and relays, not the owner's; nor from a guest conversation that answers someone else (`source.AnswersSomeoneElse`: every guest but a meeting's room, read from the guests book, `db.GuestConversations`, #25203), whose user lines are another person's or its opener's script whichever token opened it | `persona`, `owner_app` |
 | A message the owner's app sent an Agent | when the hub reports it (`session.user_spoke`), before it is delivered | `noteOwnerAgentInput` with `source.OwnerInput` (#22076): the app's own message route from one of the owner's paired devices (`OwnerInputApp`), no command, nothing carrying someone else's provenance | `persona`, `owner_app` |
 | A line typed into an Agent's session at a computer | when the computer's node reports it (`agents.owner_lines`, #22405: the node reads each user line its Agents' transcripts gain, with the marks it carries and the session whose tool call carried its words before it), once the manager asked that node for them on its connection (`ownerwords.Words.NodeConfigureCall`: a partial `node.configure` naming `owner_lines_v1`, only to a node that announced `nodeproto.OwnerLines`) | `source.ReportedLine`, owner_messages' rule for an Agent's line: no mark of another sender, a typed turn, none of the manager's own templates, not the send route (an app send is kept by the row above), no session's earlier tool call on that computer (a line under six runes, an owner's "ok", is matched whole and only by a call that may have gone to its own session: not one aimed at another herdr pane, nor an `agent_send` naming another session, #28730), nor on the assistant's own (where its conversations type into Agents with `agent_send`; asked with `sessions.senders`, a batch it cannot search fails and the node sends it again), and every transcript searched; only that is `owner_typed`, kept with the evidence rule `node_report` (`ownerwords.Words.NodeLines`, #25219) | `terminal`, `owner_typed` |
 
@@ -246,7 +246,9 @@ input, never a rule.
   with the lines that join it. A line the owner corrected is never overwritten.
 - **Telling the supervisor of a task waiting on the owner** (#29394): a line attached to an open task whose
   `waiting_kind` is `owner_decision` or `owner_action` is often the answer the task waits for, written in another
-  conversation (the main chat, another chat, a terminal), and the task went on waiting. When a round attaches one,
+  conversation (the main chat, another chat, a terminal), and the task went on waiting. An owner ask open on a task
+  waits on the owner's decision as well, whether or not `waiting_kind` says so (#33400): its execution state is
+  `waiting_owner` or, where none is recorded, its supervision is a pending `needs_user`. When a round attaches one,
   the task's supervisor is told: a supervision message of kind `owner_words`, through the supervision outbox as every
   other (`Host.WakeSupervisor`, the root's `ownerWordsHost`), to the conversation the task's supervision messages go to
   (`digestTarget`). A task nobody supervises tells nobody. The text (`prompts/assistant/owner_words_wake.md`, in the
@@ -488,22 +490,24 @@ reads supervision's conclusions (`todo_get`) and does not review acceptance agai
 - **The card** ("While you were away", or "How your matters stand" when asked for; key `view_progress_<run>`) is drawn
   by code from what is stored, in this order: a status line; waiting for your decision; your messages with no answer;
   done, waiting for you to look; in progress; new tasks (each under a New task badge) and unsure sorting. A task's row
-  goes where its **to-do view** puts it (#23246; the host's `TaskViews`, the views the To-dos list has now, with the
-  to-dos they read), so the card counts the tasks the list and the main chat's chips count: waiting for your decision
-  while the view's section is `needs_you` (a quiet task left out, as the list's counts leave it out); in progress while
-  it is `working` or `waiting` (the counts' `in_progress`); done while its phase is `ready` (finished, nobody ticked it);
-  anywhere else (not started, put off, can wait) the task has no row but on the confirm page. The run's words stay as
-  each row's line. Under waiting for your decision come the run's decisions on those tasks (each row the question
-  itself with its options under it, opening its conversation), the lines an Agent waits on the owner for, and a row for
-  a task neither speaks for; a decision or line on a task that no longer needs the owner is handled and leaves the
-  card. In progress has one line a task, a stuck one (the run's word) under a Stuck badge in the caution tone. At most 5
-  rows a section, the rest on a page of their own. Each section has its icon and named color (blue your call, orange no
-  answer, green done, gray in progress, purple to sort), and the card carries its counts (`View.counts`, #23000): Your
-  call (by task), No reply, Done and To sort, each with its section's color and only when not zero, in the owner's
-  language. In progress is not counted: it asks nothing of the owner, and the main chat's chips count it with the
-  To-dos list's rule (#23240). The card's one entry number (`View.entry_count`, #25535) is what only it lists for the
-  owner's own hand, No reply plus To sort: the main chat's Summary capsule shows it (Your call is counted under Needs
-  you already, Done under the finished entries).
+  goes where its **to-do view** and the **main chat tray** put it (#23246, #23240, #25810 D6; the host's `TaskViews`,
+  which returns the views the To-dos list has now and the main chat tray's `running` entry), so the card matches the
+  To-dos list and the main chat's chips: waiting for your decision while the view's section is `needs_you` (a quiet task
+  left out, as the list's counts leave it out); in progress while the main chat tray's `running` entry counts the task's
+  group (one row per counted root, excluding parked, Persona reviewing, shelved and uncounted not-started tasks; falling
+  back to `working` or `waiting` before the manager's first tray round); done while its phase is `ready` (finished,
+  nobody ticked it); anywhere else (not started, put off, can wait, parked, under review, shelved) the task has no row
+  but on the confirm page. The run's words stay as each row's line. Under waiting for your decision come the run's
+  decisions on those tasks (each row the question itself with its options under it, opening its conversation), the lines
+  an Agent waits on the owner for, and a row for a task neither speaks for; a decision or line on a task that no longer
+  needs the owner is handled and leaves the card. In progress has one line a task group, a stuck one (the run's word)
+  under a Stuck badge in the caution tone. At most 5 rows a section, the rest on a page of their own. Each section has
+  its icon and named color (blue your call, orange no answer, green done, gray in progress, purple to sort), and the
+  card carries its counts (`View.counts`, #23000): Your call (by task), No reply, Done and To sort, each with its
+  section's color and only when not zero, in the owner's language. In progress is not in `View.counts`: it asks nothing
+  of the owner, and its rows follow the main chat tray's `running` entry (#23240, #25810 D6). The card's one entry
+  number (`View.entry_count`, #25535) is what only it lists for the owner's own hand, No reply plus To sort: the main
+  chat's Summary capsule shows it (Your call is counted under Needs you already, Done under the finished entries).
 - **Whether it still needs the owner's look** (`View.needs_look`, #23246) is the hub's, one answer on every device: true
   while a counted row (Your call, No reply, Done, To sort) is on the card that was not on it when an app of theirs last
   opened it, false once one does or when no counted row is left. A row is known by its section, words and link (a row

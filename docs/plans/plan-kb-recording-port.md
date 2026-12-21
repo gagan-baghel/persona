@@ -332,13 +332,13 @@ Not counted as recording: `attribution.go` (extension write attribution; `editTa
 | `assistant/knowledge/kb.go:538,543` | the retention tick `PruneRecordings` and `SummarizeRecordings(ctx, 3)` | write, every tick | prune stays (3.2); summarise is the module's (gated) |
 | `assistant/knowledge/kb_lanes.go:118,121,124` | lanes `WriteMinutes(ctx,2)`, `TitleRecordings(ctx,2)`, `WriteDayRecaps(ctx,1)` | background jobs | the module's (gated by the port) |
 | `assistant/briefingadapt/day.go:34` | `Day` and its recording/recap reads for the evening briefing | read | unchanged (R) |
-| `assistant/tools_apps.go:80-81,168-190,743-789` | `kb_list`/`kb_get` of recordings: `Recordings()`, `Recording(id)`, `PhotosMarkdown`, the trimmed-transcript note | read | unchanged (R) |
+| `assistant/kbtools/kbtools.go` (`recordingLines`, `recordingsAt`) | `kb_list`/`kb_get` of recordings: `Recordings()`, `Recording(id)`, `PhotosMarkdown`, the trimmed-transcript note | read | unchanged (R) |
 | `assistant/space_recordings.go:160` | `HoldsRecording` | read | unchanged (R) |
 | `assistant/profile.go`, `assistant/settings_tool.go` | `kb.MinutesDaysFor` | pure | unchanged (R) |
 | `assistant/knowledge/kb_rpc.go:259` | `ApplyExtension` | write, extension | stays (decided) |
 
 The core callers that only read are exactly the ones the review found: `kb/items.go`, `find.go`, `update.go` (Detail),
-`assistant/tools_apps.go`, `briefing_day.go`. The core sections that write under recording locks are `kb/edit.go:73-95,233-247`
+`assistant/kbtools/kbtools.go`, `briefing_day.go`. The core sections that write under recording locks are `kb/edit.go:73-95,233-247`
 and `kb/attribution.go:420-446` (`recFilesMu`), `kb/update.go:771` and `kb/dedupe.go:519` (`recMu`).
 
 ### 2b. Recording to core kb (what the module uses of kb)

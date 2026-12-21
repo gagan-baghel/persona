@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="assistant_copied_session_id">已拷贝会话 ID</string>
+    <string name="assistant_copied_session_id">已复制会话 ID</string>
     <string name="assistant_new_conversation_failed">暂时无法新建对话，输入已保留</string>
     <string name="assistant_conversation_list">对话列表</string>
     <string name="assistant_new_conversation">新对话</string>
@@ -39,7 +39,7 @@
     <string name="assistant_clear_context_failed">没能清理上下文：%1$s</string>
     <string name="assistant_archive">归档</string>
     <string name="assistant_archived">已归档</string>
-    <string name="assistant_copy_session_id">拷贝会话 ID</string>
+    <string name="assistant_copy_session_id">复制会话 ID</string>
     <string name="assistant_new_main_title">新建主对话？</string>
     <string name="assistant_new_main_text">当前的主对话会归档，改名为「旧主对话 · 至 %1$s」，以后仍能找到。发出的下一条消息会开始新的主对话。</string>
     <string name="assistant_carry_summary">带上旧对话的摘要</string>
@@ -140,13 +140,30 @@
     <string name="assistant_made_direction_notice">已设为方向</string>
     <string name="assistant_ended_direction_notice">已结束方向</string>
     <string name="assistant_converted_to_pin_notice">已转为普通置顶</string>
+    <string name="assistant_directions_only">仅看方向</string>
+    <string name="assistant_direction_membership_menu">方向归属…</string>
+    <string name="assistant_direction_membership_title">方向归属</string>
+    <string name="assistant_direction_assign_standalone">独立对话</string>
+    <string name="assistant_direction_assign_standalone_desc">保持普通独立对话，不作为方向，也不归入任何方向。</string>
+    <string name="assistant_direction_assign_filed">归入已有方向</string>
+    <string name="assistant_direction_assign_filed_desc">将对话归入已有方向下整理，并防止被自动归档。</string>
+    <string name="assistant_direction_assign_search">筛选方向</string>
+    <string name="assistant_direction_assign_direction">设为独立方向</string>
+    <string name="assistant_direction_assign_direction_desc">升级为独立方向，单独跟进它安排的任务与关联会话。</string>
+    <string name="assistant_direction_assign_direction_confirm_detail">设为方向后，这个对话会单独跟进它安排的任务并默认置顶；之后可随时取消置顶，不影响方向运行。</string>
+    <string name="assistant_direction_assign_active_title">当前为独立方向</string>
+    <string name="assistant_direction_assign_active_desc">正在独立跟进其下属任务与关联会话。置顶或取消置顶不会影响方向状态。</string>
+    <string name="assistant_direction_assign_end_confirm_detail">结束方向后，进行中的任务会尝试交回主对话跟进，对话与任务不会被关闭或删除，当前的置顶状态也会保持不变。</string>
+    <string name="assistant_direction_filed_notice">已移到 %1$s</string>
+    <string name="assistant_direction_removed_notice">已移出方向</string>
+    <string name="assistant_direction_none_available">暂无进行中的方向</string>
     <string name="assistant_archive_leader_title">归档这个方向？</string>
     <string name="assistant_archive_leader_text">归档「%1$s」也会同时结束这个方向。进行中的任务将尝试交回主对话跟进，不会关闭或删除；后续取消归档不会自动恢复为方向。</string>
-    <string name="assistant_leader_needs_you">等你 %1$d</string>
+    <string name="assistant_leader_needs_you">待处理 %1$d</string>
     <string name="assistant_direction_todos_of">%1$s 的待办</string>
     <string name="assistant_sidebar_tree_stuck_count">%1$d 项停滞</string>
     <string name="assistant_sidebar_tree_review_count">%1$d 项审核中</string>
-    <string name="assistant_sidebar_tree_verify_count">%1$d 项待核验</string>
+    <string name="assistant_sidebar_tree_verify_count">%1$d 项待验收</string>
     <string name="assistant_sidebar_tree_open_task">打开任务 %1$s</string>
     <string name="assistant_direction_agents_of">%1$s 的 Agent</string>
     <string name="assistant_conversation_actions">对话操作</string>
@@ -180,8 +197,9 @@
     <string name="assistant_source_mail">邮件</string>
     <string name="assistant_needs_you_agent">Agent</string>
     <string name="assistant_pair_first">请先配对 hub</string>
-    <plurals name="assistant_show_all_recent">
-        <item quantity="other">全部对话（%1$d）</item>
+    <string name="assistant_all_chats">全部对话</string>
+    <plurals name="assistant_unarchived_chat_count">
+        <item quantity="other">%1$d 个未归档对话</item>
     </plurals>
     <plurals name="assistant_needs_you_more">
         <item quantity="other">还有 %1$d 件在收件箱</item>
@@ -233,8 +251,8 @@
     <string name="assistant_tag_filters_done">完成</string>
     <string name="assistant_tag_filters_count_limit">最多添加 %1$d 个标签筛选。</string>
     <string name="assistant_tags_saved">已保存「%1$s」的标签</string>
-    <string name="assistant_copy_diagnostics">拷贝诊断</string>
-    <string name="assistant_diagnostics_copied">已拷贝诊断</string>
+    <string name="assistant_copy_diagnostics">复制诊断信息</string>
+    <string name="assistant_diagnostics_copied">已复制诊断信息</string>
     <string name="assistant_end_menu">结束…</string>
     <string name="assistant_archived_count">已归档（%1$d）</string>
     <string name="assistant_archived_empty">没有归档的对话</string>
@@ -310,10 +328,10 @@
     <string name="assistant_sidebar_chats">Persona 对话</string>
     <string name="assistant_sidebar_search">搜索</string>
     <string name="assistant_sidebar_search_chats">对话</string>
-    <string name="assistant_sidebar_search_agents">智能体</string>
-    <string name="assistant_sidebar_search_no_agents">没有匹配的智能体</string>
+    <string name="assistant_sidebar_search_agents">Agents</string>
+    <string name="assistant_sidebar_search_no_agents">没有匹配的 Agent</string>
     <string name="assistant_sidebar_search_no_agents_detail">试试其他搜索词。</string>
-    <string name="assistant_sidebar_search_agent_field">搜索智能体</string>
+    <string name="assistant_sidebar_search_agent_field">搜索 Agent</string>
     <string name="assistant_starred_title">收藏</string>
     <string name="assistant_starred_search">搜索收藏的消息</string>
     <string name="assistant_starred_empty_title">还没有收藏的消息</string>
@@ -359,4 +377,18 @@
     <string name="assistant_delete_confirm">删除对话</string>
     <string name="assistant_deleted">已删除</string>
     <string name="assistant_delete_unavailable">此对话正在运行或等待回复，暂时无法删除。</string>
+    <!-- Conversation knowledge-base project binding -->
+    <string name="assistant_conversation_project_title">项目</string>
+    <string name="assistant_conversation_project_menu">项目…</string>
+    <string name="assistant_conversation_project_explain">把这个对话放进一个知识库项目。之后它派出的任务和待办都会归到这个项目。</string>
+    <string name="assistant_conversation_project_search">查找项目</string>
+    <string name="assistant_conversation_project_loading">加载中…</string>
+    <string name="assistant_conversation_project_none">没有找到项目</string>
+    <string name="assistant_conversation_project_suggested">推荐</string>
+    <string name="assistant_conversation_project_current">当前</string>
+    <string name="assistant_conversation_project_remove">移出项目</string>
+    <string name="assistant_conversation_project_saved">已放入 %1$s</string>
+    <string name="assistant_conversation_project_cleared">已移出项目</string>
+    <string name="assistant_conversation_project_unsupported">当前 Persona 服务暂不支持对话绑定项目。</string>
+    <string name="assistant_open_conversation_failed">新对话没建起来。</string>
 </resources>

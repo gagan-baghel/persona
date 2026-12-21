@@ -1,4 +1,4 @@
-Review only your direct task_plan workers. accepted closes after evidence checks: exactly one check per done_when, all met=true with nonblank evidence; missing/duplicate/unknown/unmet criteria are refused before writes. cancelled closes task and Agent; no checks required. rework states gaps in note/checks: repeated_error/low_roi_edge/omitted kind cap at 2 stalled rounds; external_input/substantive_new cap at 10 total. Prefer accepting met criteria over low-value churn. needs_user supplies reason/recommend to your supervisor, never directly to the owner. Confirm findings before closing.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
+Review your direct task_plan workers. accepted requires one met check with evidence per criterion. cancelled closes task and Agent. rework states gaps in note/checks, capped at 10 total. Accept met criteria over low-value churn. needs_user routes approval waits with reason/recommend to your supervisor. Confirm findings before closing.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -57,7 +57,7 @@ Review only your direct task_plan workers. accepted closes after evidence checks
               "needs_user_todo_id":{"type":"string","description":"Child to-do whose needs_user card reason is the exact next action."},
               "wait_target":{"type":"string","description":"May match one park evidence target."},
               "done_evidence":{"type":"string","description":"Resolution evidence; the exact next action must be in done_when or a completed bound follow-up. Becomes the supervisor check."},
-              "owner_drop_decision_id":{"type":"string","description":"Owner's manual 'Drop investigation finding <id>?' decision with reason."}
+              "owner_drop_decision_id":{"type":"string","description":"Owner's manual 'Drop investigation finding <id>?' or 'Drop investigation findings <id>, <id>?' decision with reason."}
             }
           }
         }
@@ -66,7 +66,11 @@ Review only your direct task_plan workers. accepted closes after evidence checks
     "rework_kind": {
       "type": "string",
       "enum": ["external_input", "substantive_new", "repeated_error", "low_roi_edge"],
-      "description": "rework, optional: external_input (external review/conflict/owner input; skips 2-round stalled cap), substantive_new (prior gap fixed, new defect found; resets stalled cap), repeated_error/low_roi_edge (default when omitted; cap 2 stalled, 10 total)"
+      "description": "external_input for external inputs or owner scope changes; substantive_new for progress, resets stalled count; other kinds or omission count toward stalled cap."
+    },
+    "quality_defect": {
+      "type": "boolean",
+      "description": "With substantive_new, mark a new defect against existing criteria or introduced by the worker. Counts for model escalation."
     },
     "note": {
       "type": "string",

@@ -98,6 +98,7 @@ class AssistantConversationPinsTest {
         leaders: List<String> = emptyList(),
         pins: List<ConversationPin> = emptyList(),
         supported: Boolean? = true,
+        orthogonal: Boolean? = null,
         conversations: List<JsonObject> = listOf(
             sessionJson("mac", "main", "Main"),
             sessionJson("mac", "chat-a", "Chat A"),
@@ -109,6 +110,7 @@ class AssistantConversationPinsTest {
         put("main", main)
         put("leaders", buildJsonArray { leaders.forEach { add(JsonPrimitive(it)) } })
         supported?.let { put("conversation_pins_supported", it) }
+        orthogonal?.let { put("conversation_pins_orthogonal", it) }
         if (pins.isNotEmpty()) {
             put("pinned_conversations", buildJsonArray {
                 pins.forEach { pin ->
@@ -382,6 +384,54 @@ class AssistantConversationPinsTest {
             // Running the captured updater from default manager must not overwrite work manager's snapshot.
             defaultUpdater(listOf(ConversationPin("chat-b", "mac")))
             assertEquals(listOf(ConversationPin("work-a", "mac")), repo.assistant.value.conversationPins)
+        }
+    }
+
+    @Test fun orthogonalPinsPreservePinnedLeadersExcludeMainAndStripCapabilityFromDiskCache() = runBlocking {
+        withScope { bg ->
+            val store = ListSnapshotStore(temporary.newFolder())
+            var payload = assistantPayload(
+                leaders = listOf("lead-1"),
+                pins = listOf(
+                    ConversationPin("main", "mac"),
+                    ConversationPin("lead-1", "mac"),
+                    ConversationPin("chat-a", "mac"),
+                ),
+                supported = true,
+                orthogonal = true,
+            )
+            val transport = FakeTransport(onAssistant = { payload })
+            val repo = RealAssistantRepository(connection(transport), sessionsRepo(), bg, snapshots = store)
+            withTimeout(5_000) {
+                repo.assistant.first { it.conversationPinsOrthogonal && it.conversationPins.size == 2 }
+            }
+            assertEquals(
+                listOf(ConversationPin("lead-1", "mac"), ConversationPin("chat-a", "mac")),
+                repo.assistant.value.conversationPins,
+            )
+            assertTrue(repo.assistant.value.conversationPinsSupported)
+            assertTrue(repo.assistant.value.conversationPinsOrthogonal)
+
+            // Disk cache must strip conversation_pins_orthogonal alongside conversation_pins_supported.
+            repo.refresh()
+            val saved = store.read("scope:assistant").orEmpty()
+            assertTrue(saved.contains("\"lead-1\""))
+            assertFalse(saved.contains("\"conversation_pins_supported\""))
+            assertFalse(saved.contains("\"conversation_pins_orthogonal\""))
+
+            // Rollback to an older hub omitting conversation_pins_orthogonal restores legacy leader exclusion.
+            payload = assistantPayload(
+                leaders = listOf("lead-1"),
+                pins = listOf(
+                    ConversationPin("lead-1", "mac"),
+                    ConversationPin("chat-a", "mac"),
+                ),
+                supported = true,
+                orthogonal = null,
+            )
+            repo.refresh()
+            assertFalse(repo.assistant.value.conversationPinsOrthogonal)
+            assertEquals(listOf(ConversationPin("chat-a", "mac")), repo.assistant.value.conversationPins)
         }
     }
 }

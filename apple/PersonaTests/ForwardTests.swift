@@ -344,4 +344,22 @@ struct ForwardTests {
         )
         #expect(withoutPins.map(\.title) == ["Directions", "Recent", "MacBook Pro", "Mac Studio", String(localized: "Other Persona Chats")])
     }
+
+    @Test func orthogonalForwardConsolidatesDirectionsIntoPinnedAndRecentWithoutDuplication() {
+        let extra = Self.all + [
+            Self.session("server", "dir-pin", updated: 350, #","assistant":true"#),
+            Self.session("server", "pin-1", updated: 250, #","assistant":true"#),
+            Self.session("server", "dir-unpinned", updated: 200, #","assistant":true"#),
+        ]
+        // Orthogonal mode omits the standalone Directions section; pinned direction & ordinary pin sit in Pinned,
+        // and unpinned direction flows into Recent.
+        let s = Self.sections(
+            persona: [("Pinned", ["dir-pin", "pin-1"]), ("Recent", ["notes", "dir-unpinned", "dir-pin"])],
+            agents: [("MacBook Pro", ["tests"])],
+            sessions: extra
+        )
+        #expect(s.map(\.title) == ["Pinned", "Recent", "MacBook Pro", "Mac Studio"])
+        #expect(Self.ids(s) == ["dir-pin", "pin-1", "notes", "dir-unpinned", "tests", "photos"])
+        #expect(Self.ids(s).filter { $0 == "dir-pin" }.count == 1)
+    }
 }

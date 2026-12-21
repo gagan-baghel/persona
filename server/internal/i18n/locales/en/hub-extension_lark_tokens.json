@@ -1,0 +1,14 @@
+{
+  "no_provider": "The extension this app gets its tokens from ({provider}) is not installed or is switched off. Turn it on in Settings › Extensions, or switch the app back to its App Secret",
+  "no_provider_named": "No extension is chosen for this app's tokens: in manager.json, bots.feishu.token_source is neither \"secret\" nor \"extension\", or token_provider is missing. Fix it there and restart the Persona server",
+  "provider_off": "{provider} is not running. Turn it on in Settings › Extensions, then try again",
+  "wrong_kind": "{provider} does not supply tokens for {kind} apps",
+  "rate_limited": "{provider} is getting too many token requests. Try again later",
+  "invalid_grant": "{provider}: the authorization is no longer valid. Authorize again",
+  "refused": "{provider} refused: {why}",
+  "unavailable": "{provider} cannot supply tokens right now: {why}",
+  "failed": "{provider} could not supply a token: {why}",
+  "too_long": "{provider} gave an answer longer than the limit",
+  "bad_answer": "{provider} gave an answer Persona cannot use: {why}",
+  "turn_off_bot": "The Lark bot gets its app's tokens from {provider} in this extension. Turned off or uninstalled, it leaves the bot, its daily sync and meeting audio without tokens until it's back on or the bot is switched back to its App Secret."
+}

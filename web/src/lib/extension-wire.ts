@@ -295,12 +295,19 @@ export interface NodeRuntime {
 
 /**
  * What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy
- * permissions.
+ * permissions, or to register agents through the computer's runtime socket.
  */
 export interface NodePermissions {
   network?: string[];
   files?: boolean;
   macos_privacy?: boolean;
+  /**
+   * Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
+   * socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
+   * runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
+   * extension-namespaced runtime id and cannot claim a built-in family.
+   */
+  agent_runtimes?: boolean;
 }
 
 export interface SecretSpec {
@@ -376,6 +383,7 @@ export interface Permissions {
    */
   error_reports?: boolean;
   storage?: StoragePermission;
+  secrets?: SecretsPermission;
   /**
    * It is handed the authorization links the user's Agents stop at (only links its contributes.auth_relay names,
    * printed by the Agent's own command) to complete them with the account it is signed in with. Needed by
@@ -391,6 +399,14 @@ export interface Permissions {
  */
 export interface BrowserPermission {
   sites: string[];
+}
+
+/**
+ * Read, write and delete only these exact installation-owned secret names. No wildcards, user-supplied credentials or
+ * business storage access.
+ */
+export interface SecretsPermission {
+  keys: string[];
 }
 
 /**
@@ -446,6 +462,7 @@ export interface Contributes {
   error_reports?: ErrorReportsItem[];
   auth_relay?: AuthRelayItem[];
   secret_providers?: SecretProviderItem[];
+  lark_token_providers?: LarkTokenProviderItem[];
   repository_providers?: RepositoryProviderItem[];
   text_lookup?: TextLookupItem[];
   memory_sources?: MemorySourceItem[];
@@ -454,6 +471,8 @@ export interface Contributes {
   web_surfaces?: WebSurfaceItem[];
   cloud_hosts?: CloudHostItem[];
   code_intelligence?: CodeIntelligenceItem[];
+  terminal_sessions?: TerminalSessionItem[];
+  outbound?: OutboundItem[];
   messaging?: MessagingItem[];
   /** Extra keys are opaque JSON; declared properties keep their own types. */
   [key: string]: unknown;
@@ -782,6 +801,53 @@ export interface SecretProviderItem {
 }
 
 /**
+ * Access tokens for the user's Feishu / Lark apps, supplied instead of the app secret: when an app's token source is
+ * this contribution, the manager calls lark_tokens.tenant, lark_tokens.user and lark_tokens.endpoint
+ * (protocol.schema.json) for that app and the hub never reads or sends its secret. The install's permission summary
+ * says that Persona gives it the authorization codes and refresh tokens of the accounts the user connects; a kind
+ * added on upgrade asks again. Needs the program to speak the protocol.
+ */
+export interface LarkTokenProviderItem {
+  id: LarkTokenContributionID;
+  /** Whose tokens these are, in a few words: the bot's settings list it by this name. */
+  name: string;
+  /** The clouds whose apps it supplies tokens for: feishu (Feishu and private deployments) and lark (Lark). */
+  kinds: LarkTokenKind[];
+}
+
+/**
+ * Identifies one lark_token_providers contribution within its extension; a setting names it <extension
+ * id>/<contribution id>.
+ */
+export type LarkTokenContributionID = string & { readonly __brand: "LarkTokenContributionID" };
+/** A LarkTokenContributionID from its raw string. */
+export function larkTokenContributionID(raw: string): LarkTokenContributionID {
+  return raw as LarkTokenContributionID;
+}
+
+/**
+ * A cloud a lark_token_providers contribution supplies tokens for: feishu (Feishu, and an app on a private
+ * deployment) or lark (Lark).
+ */
+export type LarkTokenKind = "feishu" | "lark";
+export const LARK_TOKEN_KINDS: readonly LarkTokenKind[] = ["feishu", "lark"];
+
+/** A LarkTokenKind this app does not know, kept as it came. */
+export interface UnknownLarkTokenKind {
+  unknown: string;
+}
+
+/** A raw LarkTokenKind: one this app knows, or UnknownLarkTokenKind with the raw value. */
+export function parseLarkTokenKind(raw: string): LarkTokenKind | UnknownLarkTokenKind {
+  const known = LARK_TOKEN_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownLarkTokenKind = { unknown: raw };
+  return unknown;
+}
+
+/**
  * A code-hosting source on the exact hosts it names, for the repository catalog and a to-do's repositories and links
  * there: the manager asks the program (repo.parse, repo.check, repo.link, repo.describe; repository.schema.json) and
  * re-checks every answer. Needs the program to speak the protocol. A host another installed extension claims, on or
@@ -968,6 +1034,46 @@ export function parseCloudSafety(raw: string): CloudSafety | UnknownCloudSafety 
  */
 export type DiskOffloadKind = "file" | "dir" | "app" | (string & {});
 export const DISK_OFFLOAD_KINDS = ["file", "dir", "app"] as const;
+
+/**
+ * Identifies one terminal_sessions provider within its extension.
+ */
+export type TerminalSessionContributionID = string & { readonly __brand: "TerminalSessionContributionID" };
+/** A TerminalSessionContributionID from its raw string. */
+export function terminalSessionContributionID(raw: string): TerminalSessionContributionID {
+  return raw as TerminalSessionContributionID;
+}
+
+/**
+ * An interactive PTY terminal session provider (terminal.open, terminal.input, terminal.resize, terminal.close;
+ * terminal.frame and terminal.closed events; terminal.schema.json). Isolated from real computer machines/herdr panes;
+ * only full devices may open or type after explicit owner confirmation.
+ */
+export interface TerminalSessionItem {
+  id: TerminalSessionContributionID;
+  /** Display label for the terminal provider. */
+  title?: string;
+  description?: string;
+  /** Optional concurrent session cap (default and hard limit 4 per extension). */
+  max_sessions?: number;
+}
+
+/**
+ * A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the program
+ * to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook never
+ * sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times out or
+ * returns invalid output. No permission scope is added; the owner installs and enables the extension as usual.
+ */
+export interface OutboundItem {
+  id: string;
+  /** Optional display name for the contribution; the extension id when absent. */
+  name?: string;
+  /**
+   * The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is OutboundSurface
+   * in outbound.schema.json.
+   */
+  surfaces: string[];
+}
 
 /**
  * The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub
@@ -1187,6 +1293,36 @@ export interface AgentFilterItem {
 }
 
 /**
+ * Who reads what a write tool produces, declared by the tool or connector (never model-overridable): read_only (no
+ * external write), machine_or_admin (machine/system/API state only), owner_internal (owner-only notes, tasks or
+ * private views), or human_external (content visible to other people, observed by Persona's visible-write boundary).
+ */
+export type VisibleWriteAudience = "read_only" | "machine_or_admin" | "owner_internal" | "human_external" | (string & {});
+export const VISIBLE_WRITE_AUDIENCES = ["read_only", "machine_or_admin", "owner_internal", "human_external"] as const;
+
+/**
+ * Content syntax carried in visible_text_fields so Persona's visible-write boundary parses inline formatting, links
+ * and tables cleanly: plain (default), markdown, html, or xml_fragment.
+ */
+export type VisibleWriteFormat = "plain" | "markdown" | "html" | "xml_fragment" | (string & {});
+export const VISIBLE_WRITE_FORMATS = ["plain", "markdown", "html", "xml_fragment"] as const;
+
+/**
+ * Visible-write classification for one exact write action of a connector (Manifest.VisibleWrites).
+ */
+export interface ConnectorVisibleWrite {
+  /** The exact action name, the connector's id and _ first. */
+  action: string;
+  audience: VisibleWriteAudience;
+  format?: VisibleWriteFormat;
+  /**
+   * Argument JSON field paths carrying human-visible prose (supports top-level, dot-nested and array-wildcard paths
+   * such as operations[].text).
+   */
+  visible_text_fields?: string[];
+}
+
+/**
  * One write action's policy (docs/extensions/connectors.md "Write policies").
  */
 export interface ConnectorWritePolicy {
@@ -1221,9 +1357,26 @@ export interface ConnectorItem {
    * action whose name sends, pays, deletes or touches credentials is refused.
    */
   write_policies?: ConnectorWritePolicy[];
+  /**
+   * Visible-write audience, format and field metadata for exact write actions of this connector (each exact action at
+   * most once).
+   */
+  visible_writes?: ConnectorVisibleWrite[];
+  /**
+   * Connector-specific opaque internal handle prefixes (for example usr_ or ch_) containing at least one delimiter
+   * (_, -, or :) observed when leaked into human-visible prose.
+   */
+  handle_prefixes?: string[];
+  /**
+   * Destination-platform autolink prefixes (for example # or !) that render as clickable links and are exempted from
+   * bare-reference observations.
+   */
+  autolinks?: string[];
   poll_seconds?: number;
   kinds?: string[];
   kind_descriptions?: Record<string, string>;
+  /** Maximum archive.history page size. Zero uses the profile default. */
+  history_page_limit?: number;
   archive_sources?: string[];
   meta_description?: string;
   cli?: string;
@@ -1430,10 +1583,11 @@ export function mCPToolName(raw: string): MCPToolName {
 }
 
 /**
- * What an assistant tool does: read only reads; write acts on the user's behalf (sends, changes, deletes).
+ * What an assistant tool does: mixed follows write consent and can attest individual read requests; read only reads;
+ * write acts on the user's behalf (sends, changes, deletes).
  */
-export type MCPToolAccess = "read" | "write" | (string & {});
-export const MCPTOOL_ACCESSES = ["read", "write"] as const;
+export type MCPToolAccess = "read" | "write" | "mixed" | (string & {});
+export const MCPTOOL_ACCESSES = ["read", "write", "mixed"] as const;
 
 /**
  * The tool's exposure class for the protocol-layer MCP folding policy (#23568). When the field is omitted the class
@@ -1467,6 +1621,12 @@ export interface MCPToolItem {
   input_schema: MCPToolInputSchema;
   access: MCPToolAccess;
   sensitivity?: MCPToolSensitivity;
+  audience?: VisibleWriteAudience;
+  /**
+   * Argument JSON field paths carrying human-visible prose when audience is human_external (supports top-level,
+   * dot-nested and array-wildcard paths).
+   */
+  visible_text_fields?: string[];
   /**
    * The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or
    * one under extension dev. Without it only the assistant's conversations get it.
@@ -1541,10 +1701,25 @@ export interface UIItem {
   group?: UIGroup;
   /** An optional custom Web page for a full-page placement. A static-only page needs no RPC runtime. */
   web_bundle?: WebBundle;
+  /** Full pages and side panels only: the files a button of this page (action.upload) may take from the user. */
+  upload?: UIUpload;
 }
 
 /**
- * Static pages have no action bridge. Privileged pages may declare named extension actions.
+ * The files a page takes from the user (docs "Files from the user"): the hub refuses any other type, a larger file
+ * and more files at once, and hands the rest to ui.action as files.
+ */
+export interface UIUpload {
+  /** File name extensions, lowercase with the dot (".epub"). */
+  accept: string[];
+  /** The most one file may be, in bytes (at most 1 GiB). */
+  max_bytes: number;
+  /** The most files one press takes (1 when not said). */
+  max_files?: number;
+}
+
+/**
+ * Static pages have no data or action bridge. Privileged pages may declare named queries and actions.
  */
 export type WebBundleTier = "static" | "privileged";
 export const WEB_BUNDLE_TIERS: readonly WebBundleTier[] = ["static", "privileged"];
@@ -1578,6 +1753,8 @@ export interface WebBundle {
   files: WebBundleFile[];
   /** Privileged only. Exact extension action names that the page may request. */
   allowed_actions?: string[];
+  /** Privileged only. Exact read-only queries the page may run without a user gesture. */
+  allowed_queries?: string[];
   /** Privileged only. Optional confirmation requirements keyed by allowed action name. */
   action_metadata?: Record<string, WebBundleActionMetadata>;
 }
@@ -1587,6 +1764,28 @@ export interface WebBundleActionMetadata {
   confirm?: boolean;
   /** Persona asks for destructive confirmation before invoking the action. */
   destructive?: boolean;
+  verify?: WebBundleVerification;
+}
+
+/**
+ * The host must verify this action. Only biometric_or_confirm permits owner confirmation without biometrics.
+ */
+export type WebBundleVerification = "biometric" | "biometric_or_confirm";
+export const WEB_BUNDLE_VERIFICATIONS: readonly WebBundleVerification[] = ["biometric", "biometric_or_confirm"];
+
+/** A WebBundleVerification this app does not know, kept as it came. */
+export interface UnknownWebBundleVerification {
+  unknown: string;
+}
+
+/** A raw WebBundleVerification: one this app knows, or UnknownWebBundleVerification with the raw value. */
+export function parseWebBundleVerification(raw: string): WebBundleVerification | UnknownWebBundleVerification {
+  const known = WEB_BUNDLE_VERIFICATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWebBundleVerification = { unknown: raw };
+  return unknown;
 }
 
 export interface WebBundleFile {
@@ -1719,10 +1918,11 @@ export interface AuthStatus {
 }
 
 /**
- * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.
+ * What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+ * means fields to fill.
  */
-export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth";
-export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth"];
+export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth" | "oauth2";
+export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth", "oauth2"];
 
 /** A AuthPromptKind this app does not know, kept as it came. */
 export interface UnknownAuthPromptKind {
@@ -1740,21 +1940,20 @@ export function parseAuthPromptKind(raw: string): AuthPromptKind | UnknownAuthPr
 }
 
 /**
- * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. Free text, not a
- * closed set.
+ * Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback. Free text, not a closed set.
  */
 export type AuthPromptState = string;
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
- * callback URL offered by a client that supports loopback_oauth.
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional host-provided
+ * fixed OAuth redirect URI or an explicit client loopback callback.
  */
 export interface AuthStepParams {
   step: string;
   values?: Record<string, string>;
   /**
-   * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-   * http://[::1]:<port>/...) for loopback_oauth.
+   * Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+   * for loopback_oauth.
    */
   callback_url?: string;
 }
@@ -1769,17 +1968,18 @@ export interface AuthField {
 /**
  * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
  * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
- * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+ * callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+ * seconds.
  */
 export interface AuthPrompt {
   step?: string;
   fields?: AuthField[];
-  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth. */
+  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2. */
   kind?: AuthPromptKind;
   url?: string;
   /**
-   * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization
-   * code.
+   * Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
+   * authorization code.
    */
   state?: AuthPromptState;
   user_code?: string;
@@ -1900,6 +2100,11 @@ export function viewerDeviceID(raw: string): ViewerDeviceID {
 }
 
 /**
+ * One JSON value whose shape belongs to the extension's named query or action.
+ */
+export type WebBundleValue = null | boolean | number | string | unknown[] | Record<string, unknown>;
+
+/**
  * ui.render's and ui.action's parameters: what to draw, where, for whom.
  */
 export interface UIParams {
@@ -1907,6 +2112,8 @@ export interface UIParams {
   state: string;
   action?: string;
   values?: Record<string, string>;
+  /** Structured Web page action input, independent of the legacy string values. */
+  params?: WebBundleValue;
   /**
    * ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets
    * the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
@@ -1927,6 +2134,60 @@ export interface UIParams {
   machine?: UIMachine;
   launcher?: UILauncher;
   item?: UIInboxItem;
+  /** ui.action only, for an action with upload: the files the user picked, in the order picked. */
+  files?: UIFile[];
+}
+
+/**
+ * A file the user uploaded for an action (docs "Files from the user"): its name as the user's file was called (no
+ * directories), its size in bytes, and where it is now, inside the extension's own data directory. The hub deletes it
+ * when ui.action returns: move or copy it to keep it.
+ */
+export interface UIFile {
+  name: string;
+  size: number;
+  path: string;
+}
+
+/**
+ * A privileged Web bundle action's host-only clipboard result. Value is limited to 4096 UTF-8 bytes. Label and toast
+ * must be public.
+ */
+export interface ProtectedCopy {
+  value: string;
+  clear_after_seconds?: number;
+  label?: string;
+  toast?: string;
+}
+
+/**
+ * A custom page's ui.action reply. Only toast, view.state and optional JSON data reach the page.
+ */
+export interface UIBundleActionResult {
+  toast?: string;
+  view?: View;
+  data?: WebBundleValue;
+  protected_copy?: ProtectedCopy;
+}
+
+/**
+ * A read-only ui.query from an authorized custom page. May run on load or after ui.invalidate, without a user
+ * gesture.
+ */
+export interface UIQueryParams {
+  contribution: string;
+  query: string;
+  params?: WebBundleValue;
+  placement: Placement;
+  size: Size;
+  ui_version: number;
+  platform?: Platform;
+  viewer_device_id?: ViewerDeviceID;
+  locale?: string;
+}
+
+export interface UIQueryResult {
+  data: WebBundleValue;
 }
 
 /**
@@ -2209,8 +2470,8 @@ export interface NotifyActionInput {
 /**
  * Which part of Persona an error report comes from.
  */
-export type ErrorSource = "hub" | "manager" | "web" | "android" | "ios" | "mac" | "watch" | "vision" | (string & {});
-export const ERROR_SOURCES = ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision"] as const;
+export type ErrorSource = "hub" | "manager" | "web" | "android" | "ios" | "mac" | "watch" | "vision" | "node" | (string & {});
+export const ERROR_SOURCES = ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node"] as const;
 
 /**
  * What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of
@@ -2233,6 +2494,28 @@ export interface ErrorFrame {
   column?: number;
   /** Persona's own code, not a library's or the system's. */
   in_app?: boolean;
+  /**
+   * A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the
+   * debug symbols symbolicates it.
+   */
+  address?: string;
+}
+
+/**
+ * A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are
+ * found) and where it was loaded.
+ */
+export interface ErrorImage {
+  /** The image's file name, never a path. */
+  name?: string;
+  /** The image's build UUID (Mach-O LC_UUID), lowercase. */
+  uuid: string;
+  /** Where the image was loaded, lowercase hexadecimal. */
+  address: string;
+  /** The image's size in bytes, when known. */
+  size?: number;
+  /** The CPU architecture, such as arm64e. */
+  arch?: string;
 }
 
 /**
@@ -2281,6 +2564,8 @@ export interface ErrorReport {
   tags?: Record<string, string>;
   /** It happened in an earlier run of the app and is sent now. */
   previous_launch?: boolean;
+  /** The binary images the frames' addresses fall in, for symbolication. */
+  images?: ErrorImage[];
   /** Set by the manager: reports with the same one are the same problem. */
   fingerprint?: string;
   /** Set by the manager: how many of this fingerprint it folded into this one (1 or more). */
@@ -2492,6 +2777,143 @@ export interface SecretsResolveResult {
 }
 
 /**
+ * A Feishu / Lark app's id on its open platform (its client id).
+ */
+export type LarkAppID = string & { readonly __brand: "LarkAppID" };
+/** A LarkAppID from its raw string. */
+export function larkAppID(raw: string): LarkAppID {
+  return raw as LarkAppID;
+}
+
+/**
+ * The kind of token the platform's token endpoint answered: Bearer.
+ */
+export type LarkTokenType = "Bearer";
+export const LARK_TOKEN_TYPES: readonly LarkTokenType[] = ["Bearer"];
+
+/** A LarkTokenType this app does not know, kept as it came. */
+export interface UnknownLarkTokenType {
+  unknown: string;
+}
+
+/** A raw LarkTokenType: one this app knows, or UnknownLarkTokenType with the raw value. */
+export function parseLarkTokenType(raw: string): LarkTokenType | UnknownLarkTokenType {
+  const known = LARK_TOKEN_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownLarkTokenType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * lark_tokens.tenant's parameters: the app whose tenant access token the hub needs now (it keeps the answer until
+ * expires_in runs out, then asks again). Only the manager calls it. domain is the open platform's base URL the hub
+ * calls with the token: https://open.feishu.cn, https://open.larksuite.com or a private deployment's.
+ */
+export interface LarkTenantTokenParams {
+  contribution: string;
+  app_id: LarkAppID;
+  domain: string;
+}
+
+/**
+ * What lark_tokens.tenant answers: a tenant access token and its lifetime in seconds. Errors: rate_limited
+ * (data.retry_after), refused, unavailable.
+ */
+export interface LarkTenantTokenResult {
+  access_token: string;
+  expires_in: number;
+}
+
+/**
+ * What a lark_tokens.user call trades: an authorization code the authorization page redirected with, or a refresh
+ * token.
+ */
+export type LarkUserGrantType = "authorization_code" | "refresh_token";
+export const LARK_USER_GRANT_TYPES: readonly LarkUserGrantType[] = ["authorization_code", "refresh_token"];
+
+/** A LarkUserGrantType this app does not know, kept as it came. */
+export interface UnknownLarkUserGrantType {
+  unknown: string;
+}
+
+/** A raw LarkUserGrantType: one this app knows, or UnknownLarkUserGrantType with the raw value. */
+export function parseLarkUserGrantType(raw: string): LarkUserGrantType | UnknownLarkUserGrantType {
+  const known = LARK_USER_GRANT_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownLarkUserGrantType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * lark_tokens.user's parameters: trade an authorization code (with the redirect_uri and PKCE code_verifier the hub
+ * used) or a refresh token for the user's access token. The platform rotates refresh tokens, so the hub calls it once
+ * per code or refresh token and never retries. Only the manager calls it.
+ */
+export interface LarkUserTokenParams {
+  contribution: string;
+  app_id: LarkAppID;
+  domain: string;
+  grant_type: LarkUserGrantType;
+  /** authorization_code only. */
+  code?: string;
+  /** authorization_code only: the redirect URL the authorization page was opened with. */
+  redirect_uri?: string;
+  /** authorization_code only, when the page was opened with PKCE. */
+  code_verifier?: string;
+  /** refresh_token only. */
+  refresh_token?: string;
+}
+
+/**
+ * What lark_tokens.user answers: the user's token as the platform's token endpoint answers it. A refresh_token absent
+ * keeps the old one; refresh_token_expires_in absent or 0 is unknown. Errors: invalid_grant (the code or refresh
+ * token is no longer valid: the user authorizes again), rate_limited (data.retry_after), refused, unavailable.
+ */
+export interface LarkUserTokenResult {
+  access_token: string;
+  expires_in: number;
+  refresh_token?: string;
+  refresh_token_expires_in?: number;
+  /** The granted scopes, space-separated. */
+  scope?: string;
+  token_type?: LarkTokenType;
+}
+
+/**
+ * lark_tokens.endpoint's parameters: the app whose event long connection the hub opens now (at start and on every
+ * reconnect). Only the manager calls it.
+ */
+export interface LarkEndpointParams {
+  contribution: string;
+  app_id: LarkAppID;
+  domain: string;
+}
+
+/**
+ * What lark_tokens.endpoint answers: the long connection's address (wss://) as the platform's endpoint call gives it,
+ * and the client settings that came with it. Errors: rate_limited (data.retry_after), refused, unavailable.
+ */
+export interface LarkEndpointResult {
+  url: string;
+  client_config?: LarkEndpointClientConfig;
+}
+
+/**
+ * The long connection's client settings the platform hands out with its address, in seconds (counts for
+ * reconnect_count); 0 or absent: the hub's own.
+ */
+export interface LarkEndpointClientConfig {
+  reconnect_count?: number;
+  reconnect_interval?: number;
+  reconnect_nonce?: number;
+  ping_interval?: number;
+}
+
+/**
  * A public field name/type or edit action (delete, keep_value); never a value or source path.
  */
 export interface SecretStoreField {
@@ -2662,10 +3084,11 @@ export const BUTTON_ROLES = ["normal", "destructive"] as const;
 
 /**
  * A slot in the apps an extension draws at (docs "UI slots"). extension_page is plugin_page's new name (UI version
- * 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page.
+ * 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page. side_panel is a
+ * page the Web opens in the right-hand panel beside any page; clients that do not know it ignore it.
  */
-export type Placement = "plugin_page" | "launcher_section" | "nav_page" | "overview_card" | "machine_section" | "inbox_item" | "extension_page" | "widget" | "capsule_card" | (string & {});
-export const PLACEMENTS = ["plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card"] as const;
+export type Placement = "plugin_page" | "launcher_section" | "nav_page" | "overview_card" | "machine_section" | "inbox_item" | "extension_page" | "widget" | "capsule_card" | "side_panel" | (string & {});
+export const PLACEMENTS = ["plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card", "side_panel"] as const;
 
 /**
  * How much room a view has: compact (a card), full (a page, a section), or for a widget the family it is drawn for
@@ -2760,10 +3183,35 @@ export interface Section {
   icon_color?: Color;
   link?: SectionLink;
   /**
-   * How many rows sit side by side in the section on a wide screen (UI version 8), in reading order; one on a narrow
-   * screen and when absent. Other components keep the whole width.
+   * How many rows (UI version 8) or fields (UI version 18) sit side by side in reading order on wide screens. One on
+   * narrow screens or when absent. Other components keep the whole width unless they opt in with span.
    */
   columns?: number;
+  /** Let the user expand or collapse this section locally. */
+  collapsible?: boolean;
+  /** Initially collapsed. Requires collapsible: true; otherwise sections start expanded. */
+  collapsed?: boolean;
+}
+
+/**
+ * Space in a section's columns (UI version 18): auto takes one column, full starts a new row and spans it.
+ */
+export type ComponentSpan = "auto" | "full";
+export const COMPONENT_SPANS: readonly ComponentSpan[] = ["auto", "full"];
+
+/** A ComponentSpan this app does not know, kept as it came. */
+export interface UnknownComponentSpan {
+  unknown: string;
+}
+
+/** A raw ComponentSpan: one this app knows, or UnknownComponentSpan with the raw value. */
+export function parseComponentSpan(raw: string): ComponentSpan | UnknownComponentSpan {
+  const known = COMPONENT_SPANS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownComponentSpan = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -2814,6 +3262,7 @@ export interface TextComponent {
   type: "text";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   text: BindableString;
   style?: TextStyle;
@@ -2826,6 +3275,7 @@ export interface MetricComponent {
   type: "metric";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   label: BindableString;
   value: BindableString;
@@ -2843,6 +3293,7 @@ export interface ProgressComponent {
   type: "progress";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   label: BindableString;
   ratio: BindableNumber;
@@ -2863,6 +3314,7 @@ export interface RowComponent {
   type: "row";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: BindableString;
   subtitle?: BindableString;
@@ -2891,6 +3343,7 @@ export interface ButtonComponent {
   type: "button";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: string;
   action: Action;
@@ -2904,6 +3357,7 @@ export interface LinkComponent {
   type: "link";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: string;
   url: string;
@@ -2916,10 +3370,15 @@ export interface FieldComponent {
   type: "field";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   name: string;
   label: string;
   kind: FieldKind;
+  /**
+   * Mirror edits to this local View.model key without an RPC. Never on a secret field. Submission still uses name.
+   */
+  bind?: string;
   value?: string;
   choices?: Choice[];
   placeholder?: string;
@@ -2938,6 +3397,7 @@ export interface DividerComponent {
   type: "divider";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
 }
 
@@ -2950,6 +3410,7 @@ export interface ChartComponent {
   type: "chart";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   kind: ChartKind;
   series: ChartSeries[];
@@ -2978,6 +3439,7 @@ export interface StatGridComponent {
   type: "stat_grid";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   stats: Stat[];
 }
@@ -2989,6 +3451,7 @@ export interface SegmentedComponent {
   type: "segmented";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   name: string;
   choices: Choice[];
@@ -3005,6 +3468,7 @@ export interface MarkdownComponent {
   type: "markdown";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   text: string;
 }
@@ -3017,6 +3481,7 @@ export interface TableComponent {
   type: "table";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   columns: TableColumn[];
   rows: (string[])[];
@@ -3041,6 +3506,7 @@ export interface EmptyComponent {
   type: "empty";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: string;
   detail?: string;
@@ -3057,6 +3523,7 @@ export interface LoadingComponent {
   type: "loading";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: string;
 }
@@ -3069,6 +3536,7 @@ export interface HtmlComponent {
   type: "html";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   html: string;
   height?: number;
@@ -3083,6 +3551,7 @@ export interface HeaderComponent {
   type: "header";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: string;
   subtitle?: string;
@@ -3100,6 +3569,7 @@ export interface BreadcrumbComponent {
   type: "breadcrumb";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   crumbs: Crumb[];
 }
@@ -3113,6 +3583,7 @@ export interface FileTreeComponent {
   type: "file_tree";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   entries: TreeEntry[];
   selected?: string;
@@ -3128,6 +3599,7 @@ export interface CodeComponent {
   type: "code";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   path?: string;
   language?: string;
@@ -3160,6 +3632,7 @@ export interface DiffComponent {
   type: "diff";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   path: string;
   old_path?: string;
@@ -3206,6 +3679,7 @@ export interface CommentThreadComponent {
   type: "comment_thread";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: string;
   comments: Comment[];
@@ -3221,6 +3695,7 @@ export interface ComposerComponent {
   type: "composer";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   name: string;
   placeholder?: string;
@@ -3237,6 +3712,7 @@ export interface ImageComponent {
   type: "image";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   src: ImageSource;
   /** Read out, and shown when the picture does not load. */
@@ -3256,6 +3732,7 @@ export interface GridComponent {
   type: "grid";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   tiles: Tile[];
   max_columns?: number;
@@ -3269,6 +3746,7 @@ export interface CarouselComponent {
   type: "carousel";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: string;
   tiles: Tile[];
@@ -3288,6 +3766,7 @@ export interface GraphComponent {
   type: "graph";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   /** Keeps the person's pan, zoom and folding across redraws of the page. */
   key?: string;
   nodes: GraphNode[];
@@ -3394,6 +3873,7 @@ export interface SceneComponent {
   type: "scene";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   /** Keeps the person's camera across redraws of the page. */
   key?: string;
   /** What the model shows, in a sentence: read out first, and shown when it cannot be drawn. */
@@ -3546,6 +4026,7 @@ export interface MapComponent {
   type: "map";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   /** Keeps camera state across redraws of the page. */
   key?: string;
   title?: string;
@@ -4039,8 +4520,20 @@ export interface ViewChangedError {
 }
 
 /**
- * What a row, a button or a segmented does: ui.action with its id. An object, so later kinds of action (push or pop a
- * page) are fields added here.
+ * Copy text on the device after a user gesture (UI version 18). A sensitive copy must not be persisted. Only clear
+ * the clipboard if it still contains this copy.
+ */
+export interface CopyAction {
+  text: string;
+  sensitive?: boolean;
+  clear_after_seconds?: number;
+  label?: string;
+  toast?: string;
+}
+
+/**
+ * A row, button or control calls ui.action with its id unless it declares another behavior such as navigation, set or
+ * copy.
  */
 export interface Action {
   id: string;
@@ -4054,8 +4547,9 @@ export interface Action {
    */
   reply?: string;
   /**
-   * Assistant only, except that a full extension page may open persona://session/<machine>/<session> or
-   * persona://task/<id>: an https URL or a validated persona session, task, kb or file target, opened inside the app.
+   * Assistant only, except that a full extension page may open persona://session/<machine>/<session>,
+   * persona://task/<id>, persona://terminal/<machine_id>, or persona://ext-terminal/<ext_id>/<target_id>: an https
+   * URL or a validated persona session, task, terminal, ext-terminal, kb or file target, opened inside the app.
    */
   open?: string;
   /** Assistant only: return one page within the card. */
@@ -4071,10 +4565,42 @@ export interface Action {
    */
   set?: SetActionTarget;
   /**
+   * Ask the user for files first: the app offers the files the page's ui contribution declares in upload (manifest),
+   * uploads them to the hub, and sends this action with them; the extension gets them as files. An app that does not
+   * know it sends the action without files.
+   */
+  upload?: boolean;
+  /**
+   * Local clipboard action only. The id identifies the action, never an RPC. Do not combine with other actions,
+   * confirm, submit or values.
+   */
+  copy?: CopyAction;
+  /**
    * Values the action carries (UI version 4; BindableString entries in UI version 14): sent with the page's and the
    * component's values, these winning on a name they share. An older app sends none.
    */
   values?: Record<string, BindableString>;
+}
+
+/**
+ * How to present the destination (UI version 18): a page by default, or a sheet.
+ */
+export type PushPresentation = "page" | "sheet";
+export const PUSH_PRESENTATIONS: readonly PushPresentation[] = ["page", "sheet"];
+
+/** A PushPresentation this app does not know, kept as it came. */
+export interface UnknownPushPresentation {
+  unknown: string;
+}
+
+/** A raw PushPresentation: one this app knows, or UnknownPushPresentation with the raw value. */
+export function parsePushPresentation(raw: string): PushPresentation | UnknownPushPresentation {
+  const known = PUSH_PRESENTATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownPushPresentation = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -4083,6 +4609,7 @@ export interface Action {
  */
 export interface Push {
   ui?: string;
+  presentation?: PushPresentation;
   /** Assistant only: a page in the root View.pages. Never combined with ui or state. */
   page?: string;
   state?: string;
@@ -4251,6 +4778,7 @@ export interface Stat {
 export interface ActionResult {
   view?: View;
   toast?: string;
+  protected_copy?: ProtectedCopy;
   conversation?: ConversationIntent;
   open_url?: string;
   /** Then open this page on top (after a submit: list, detail, edit). */
@@ -4436,6 +4964,7 @@ export interface CellStripComponent {
   type: "cell_strip";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: BindableString;
   caption?: BindableString;
@@ -4450,6 +4979,7 @@ export interface MatrixGridComponent {
   type: "matrix_grid";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: BindableString;
   columns: number;
@@ -4518,6 +5048,7 @@ export interface DiagramComponent {
   type: "diagram";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   alt: string;
   view_box: number[];
@@ -4568,6 +5099,7 @@ export interface FormulaComponent {
   type: "formula";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: BindableString;
   terms: FormulaTerm[];
@@ -4601,6 +5133,7 @@ export interface ControlBarComponent {
   type: "control_bar";
   /** Whether to show this item. Defaults to true. A binding can read the local view model. */
   visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   kind: ControlBarKind;
   label?: string;
@@ -5658,6 +6191,7 @@ export interface UIStreamActionResult {
  */
 export interface UIStreamPush {
   ui?: string;
+  presentation?: PushPresentation;
   state?: string;
   title?: string;
 }

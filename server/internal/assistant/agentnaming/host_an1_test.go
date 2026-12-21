@@ -202,7 +202,8 @@ func ledgerRecordAN1(c *Component, key string) Record {
 	return b.records[key]
 }
 
-// failingAgentNameStoreAN1 is the root's failingAgentNameStore (agent_naming_test.go): the ledger's writes fail.
+// failingAgentNameStoreAN1 began as the root's failingAgentNameStore, now the storeOver of the "ledger write" case in
+// agent_naming_test.go: the ledger's writes fail.
 type failingAgentNameStoreAN1 struct{ platform.Store }
 
 func (f failingAgentNameStoreAN1) Setting(ctx context.Context, key string, v any) (bool, error) {

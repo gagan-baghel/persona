@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -335,9 +336,7 @@ func (look *directionLook) place(ctx context.Context, rules directionRules, reco
 	return placed, nil
 }
 
-func directionKeyOrder(a, b [2]string) int {
-	return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
-}
+func directionKeyOrder(a, b [2]string) int { return convpins.DirectionKeyOrder(a, b) }
 
 // directionDeleted are the deleted assistant conversations, by canonical computer and id: the deletion record read
 // once, whichever computer a conversation was on.
@@ -477,11 +476,7 @@ func (l *directionLook) sessionRows(ctx context.Context, placed []directionCandi
 		}
 		groups[c.direction] = append(groups[c.direction], row)
 	}
-	for direction := range groups {
-		slices.SortFunc(groups[direction], func(a, b directionSession) int {
-			return cmp.Or(cmp.Compare(a.MachineID, b.MachineID), cmp.Compare(a.SessionID, b.SessionID))
-		})
-	}
+	convpins.DirectionSortSessions(groups, func(s directionSession) [2]string { return [2]string{s.MachineID, s.SessionID} })
 	return groups
 }
 
@@ -515,25 +510,12 @@ func (tb *treeBuild) directionEndedTasks(direction, title, before string, limit 
 	slices.SortFunc(all, func(a, b directionEndedTask) int {
 		return cmp.Or(b.end.Compare(a.end), cmp.Compare(a.ID, b.ID))
 	})
-	start := 0
-	if before != "" {
-		start = slices.IndexFunc(all, func(t directionEndedTask) bool { return t.ID == before }) + 1
-		if start == 0 {
-			return nil, false, false
-		}
-	}
-	end := min(len(all), start+limit)
-	page = append([]directionEndedTask{}, all[start:end]...)
-	return page, end < len(all), true
+	return convpins.DirectionSlicePage(all, before, limit, func(t directionEndedTask) string { return t.ID })
 }
 
-// directionTreeSessionRows keeps a direction's sessions that are at work or wait on the owner, and none the tree lists
-// under a task already: an Agent of a task, one under it (its sub-agent sessions included) and an owner's own,
-// unsupervised to-do's. Quiet sessions, and those whose computer is offline or that are not listed, are left to the
-// single-direction read.
 func (tb *treeBuild) directionTreeSessionRows(groups map[string][]directionSession, tree directionTree) {
 	onTask := map[[2]string]bool{}
-	var mark func(agents []treeAgent)
+	var mark func([]treeAgent)
 	mark = func(agents []treeAgent) {
 		for _, a := range agents {
 			onTask[[2]string{tb.s.canonical(a.MachineID), a.SessionID}] = true
@@ -545,9 +527,8 @@ func (tb *treeBuild) directionTreeSessionRows(groups map[string][]directionSessi
 			mark(t.Agents)
 		}
 	}
-	for direction, sessions := range groups {
-		groups[direction] = slices.DeleteFunc(sessions, func(session directionSession) bool {
-			return onTask[[2]string{session.MachineID, session.SessionID}] || session.State != proto.StateWorking && session.State != proto.StateNeedsYou
-		})
-	}
+	convpins.DirectionFilterTreeSessions(groups, onTask,
+		func(s directionSession) [2]string { return [2]string{s.MachineID, s.SessionID} },
+		func(s directionSession) bool { return s.State == proto.StateWorking || s.State == proto.StateNeedsYou },
+	)
 }

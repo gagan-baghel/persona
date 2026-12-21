@@ -59,8 +59,8 @@ func FindConfig(configs []assistantwire.FactbookConfig, slug string) (assistantw
 }
 
 // RecordID derives a factbook entry id from the operation kind, the writing extension and the idempotency key, so a
-// repeat finds the first write; without a key it returns a random id. The derived form matches the root's managed
-// record id scheme (entrySourceID over the parts).
+// repeat finds the first write; without a key it returns a random id. The derived form matches the ledger's managed
+// record id scheme (internal/assistant/entrysources' entrySourceID over the parts).
 func RecordID(kind, extension, key string) string {
 	if key = strings.TrimSpace(key); key != "" {
 		b, _ := json.Marshal([]string{"factbook", kind, extension, key})

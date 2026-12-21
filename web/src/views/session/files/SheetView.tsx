@@ -53,7 +53,7 @@ export function SheetView({ sheets, note }: { sheets: Sheet[]; note?: string }) 
       {/* a new sheet starts with its own widths, selection and scroll */}
       <Grid key={active} sheet={sheet} />
       {(sheet.cut || note) && (
-        <div className="shrink-0 border-t border-line px-3 py-1.5 text-[11.5px] text-ink-3">
+        <div className="shrink-0 border-t border-line px-3 py-1.5 text-submeta text-ink-3">
           {[note, sheet.cut ? t("session-files-sheetview.truncated", { count: formatNumber(sheet.rows.length) }) : ""].filter(Boolean).join(" · ")}
         </div>
       )}
@@ -67,7 +67,7 @@ export function SheetView({ sheets, note }: { sheets: Sheet[]; note?: string }) 
               aria-selected={i === active}
               onClick={() => setActive(i)}
               className={cx(
-                "h-7 max-w-48 shrink-0 truncate whitespace-nowrap rounded-[6px] px-2.5 text-[12px] font-medium transition-[background-color,color,box-shadow] duration-150",
+                "h-7 max-w-48 shrink-0 truncate whitespace-nowrap rounded-[6px] px-2.5 text-label font-medium transition-[background-color,color,box-shadow] duration-150",
                 i === active ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:bg-hover hover:text-ink",
               )}
             >
@@ -275,7 +275,7 @@ function Grid({ sheet }: { sheet: Sheet }) {
       <div
         key={key}
         className={cx(
-          "absolute truncate border-r border-b border-line px-2 text-[12.5px] leading-[25px] text-ink",
+          "absolute truncate border-r border-b border-line px-2 text-tree-row leading-[25px] text-ink",
           looksNumeric(text) && "text-right tabular-nums",
           m && "flex items-center justify-center bg-surface",
           r < frozen && "font-semibold",
@@ -356,18 +356,18 @@ function Grid({ sheet }: { sheet: Sheet }) {
     );
   }
 
-  if (rows.length === 0) return <div className="flex flex-1 items-center justify-center text-[13px] text-ink-3">{t("session-files-sheetview.empty")}</div>;
+  if (rows.length === 0) return <div className="flex flex-1 items-center justify-center text-meta text-ink-3">{t("session-files-sheetview.empty")}</div>;
 
   return (
     <>
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3">
-        <span className="shrink-0 rounded-[6px] bg-field px-2 py-0.5 font-mono text-[11.5px] text-ink-2 tabular-nums">
+        <span className="shrink-0 rounded-[6px] bg-field px-2 py-0.5 font-mono text-submeta text-ink-2 tabular-nums">
           {single ? cellName(sel.r0, sel.c0) : `${cellName(sel.r0, sel.c0)}:${cellName(sel.r1, sel.c1)}`}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink" title={value}>
+        <span className="min-w-0 flex-1 truncate text-tree-row text-ink" title={value}>
           {single ? value : ""}
         </span>
-        <span className="shrink-0 text-[11.5px] whitespace-nowrap text-ink-3 tabular-nums">
+        <span className="shrink-0 text-submeta whitespace-nowrap text-ink-3 tabular-nums">
           {single
             ? t("session-files-sheetview.size", { rows: formatNumber(rows.length), cols })
             : [t("session-files-sheetview.count", { n: formatNumber(summary.count) }), summary.sum !== undefined && t("session-files-sheetview.sum", { n: fmt(summary.sum) }), summary.avg !== undefined && t("session-files-sheetview.average", { n: fmt(summary.avg) })].filter(Boolean).join(" · ")}
@@ -377,7 +377,7 @@ function Grid({ sheet }: { sheet: Sheet }) {
           aria-pressed={freeze}
           onClick={() => setFreeze(!freeze)}
           className={cx(
-            "h-6 shrink-0 rounded-[6px] px-2 text-[12px] font-medium whitespace-nowrap transition-colors",
+            "h-6 shrink-0 rounded-[6px] px-2 text-label font-medium whitespace-nowrap transition-colors",
             freeze ? "bg-accent/12 text-accent-ink" : "text-ink-3 hover:bg-hover hover:text-ink",
           )}
         >

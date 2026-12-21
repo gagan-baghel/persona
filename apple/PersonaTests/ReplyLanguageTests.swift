@@ -96,7 +96,7 @@ final class ReplyLanguageTests: XCTestCase {
         let t = translations()
         let same = String(ReplyTranslations.target.split(separator: "-").first ?? "")
         let item = reply(same)
-        let key = RowMemo.key("chat", item.id)
+        let key = RowMemo.renderKey("chat", item)
         XCTAssertFalse(t.row(key).translating(item.text!))
         let translate = try XCTUnwrap(t.menuAction(for: bar(item), in: env()))
         translate()

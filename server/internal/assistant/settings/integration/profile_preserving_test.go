@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
+	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/settingshape"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
@@ -128,4 +131,51 @@ func TestProfileUpgradeEditRollback(t *testing.T) {
 		wantJSON, err := json.Marshal(want)
 		t.Fatalf("rollback changed unrelated settings: got %s, want %s (encode: %v)", gotJSON, wantJSON, err)
 	}
+}
+
+// A rollback writer knows only notes. Each handoff decodes the persisted
+// JSON again so no in-memory copy can hide a lost field or rounded integer.
+func TestMenuRollingProfile(t *testing.T) {
+	type legacy struct {
+		Notes string `json:"notes"`
+	}
+	type current = settingshape.Preserving[assistant.Settings]
+	store := new(g.Store)
+	const key = settings.ProfileKey
+	// A patch with extra client keys follows the mixed writer, which
+	// resolves the selected machine against the manager's inventory.
+	g.Put(t, store, key, json.RawMessage(`{"machine_id":"default-machine","launcher":"claude","timezone":"UTC","pinned_directions_migrated":true,
+		"future_policy":{"id":9007199254740993,"choices":[null,false,{"limit":9223372036854775807}]},"retired":false}`))
+	initial := g.Read[current](t, store, key)
+	want := initial.Value()
+	check := func() {
+		t.Helper()
+		if got := g.Read[current](t, store, key); !reflect.DeepEqual(got, initial.With(want)) {
+			t.Fatalf("profile after handoff = %s, want %s", g.JSON(t, got), g.JSON(t, initial.With(want)))
+		}
+	}
+	editOld := func(notes string) {
+		t.Helper()
+		old := g.Read[settingshape.Preserving[legacy]](t, store, key)
+		g.Put(t, store, key, old.With(legacy{Notes: notes}))
+		want.Notes = &notes
+		check()
+	}
+	s, _ := menuService(store)
+	new(g.Trace).Do(t, s, "PUT", g.Root, `{"main_context_menu":false}`, 200)
+	want.MainContextMenu = w.LabOff
+	check()
+	editOld("older writer")
+	restarted, _ := menuService(store)
+	out := new(g.Trace).Do(t, restarted, "PATCH", g.Root, `{"main_context_menu":true,"expected_ui_labs":{"main_context_menu":false},"future_policy":null,"client_only":true}`, 200)
+	var reply map[string]json.RawMessage
+	if json.Unmarshal(out.Body.Bytes(), &reply) != nil || reply["client_only"] != nil || reply["future_policy"] != nil {
+		t.Fatal("unknown fields in response")
+	}
+	want.MainContextMenu = w.LabOn
+	check()
+	new(g.Trace).Do(t, restarted, "PATCH", g.Root, `{"main_context_menu":null,"expected_ui_labs":{"main_context_menu":true}}`, 200)
+	want.MainContextMenu = w.LabUnset
+	check()
+	editOld("rollback")
 }

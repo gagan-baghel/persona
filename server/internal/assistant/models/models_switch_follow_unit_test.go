@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -64,8 +64,8 @@ func (h *multiStageFollowHost) LogicalUpdatePick(ctx context.Context, sid string
 	return false, nil
 }
 
-func testSwitchFollowSegment(id string, ordinal int, machine, sid, engine, launcher, model, state string) conversationlog.Segment {
-	var s conversationlog.Segment
+func testSwitchFollowSegment(id string, ordinal int, machine, sid, engine, launcher, model, state string) logwire.Segment {
+	var s logwire.Segment
 	s.ID, s.Ordinal, s.MachineID, s.SessionID = id, ordinal, machine, sid
 	s.Engine, s.Launcher, s.Model, s.State = engine, launcher, model, state
 	return s
@@ -79,14 +79,14 @@ func TestConversationPicksAndPlanFollowMultiStageAndRuntime(t *testing.T) {
 	)
 	activeSegConv := db.LogicalConversation{
 		MachineID: "box", SessionID: "lead-multi", Epoch: 2,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			testSwitchFollowSegment("seg-1", 1, "box", "lead-multi", "agy|runtime:agy", "agy", "", "retired"),
 			testSwitchFollowSegment("seg-2", 2, "worker-b", "phys-2", "claude", "claude", "claude-old", "active"),
 		},
 	}
 	deletedConv := db.LogicalConversation{
 		MachineID: "box", SessionID: "lead-deleted", Epoch: 2, Deleted: true,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			testSwitchFollowSegment("seg-d", 2, "box", "phys-d", "claude", "claude", "", "active"),
 		},
 	}

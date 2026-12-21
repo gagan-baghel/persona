@@ -5,7 +5,27 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/extwire"
 )
+
+func TestUIForWebBundleCapabilities(t *testing.T) {
+	manifest := Manifest{Clients: clientPlatforms{"web", "ios"}}
+	page := UIItem{ID: "page", WebBundle: WebBundleSpec{Tier: wire.WebBundleTierStatic}}
+	if _, ok := manifest.UIForCapabilities(nil, page, "web", extwire.UINone); ok {
+		t.Fatal("a client without the renderer was offered a page with no fallback")
+	}
+	if _, ok := manifest.UIForCapabilities(nil, page, "android", extwire.UIWebBundle); ok {
+		t.Fatal("capabilities bypassed the extension's client list")
+	}
+	page.Clients = clientPlatforms{"web"}
+	page.FallbackUI = fallbackUIID{value: "list"}
+	items := []UIItem{page, {ID: "list"}}
+	if selected, ok := manifest.UIForCapabilities(items, page, "ios", extwire.UIWebBundle); !ok || selected.ID != "list" {
+		t.Fatal("capabilities bypassed the page's client list")
+	}
+}
 
 func TestManifestUIClients(t *testing.T) {
 	const webPage = `{"id":"primary","title":"Primary","placement":"nav_page","clients":["web"],"fallback_ui":"fallback"}`

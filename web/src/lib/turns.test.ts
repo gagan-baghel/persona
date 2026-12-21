@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONTEXT_TOO_LONG_CODE } from "./api-errors";
+import { CONTEXT_TOO_LONG_CODE, MEDIA_BUDGET_CODE } from "./api-errors";
 import { PERSONA_SERVERS } from "./compatibility";
 import { readPersonaToolCall } from "./persona-tool-call";
 import { chatLines, foldAPIErrors, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, withoutTrailingEmptyResponse, emptyResponseKey, unconfirmedEmptyResponses, withoutEmptyResponses, parseUserText, pickSubject, segments, openRecap, personaToolVerb, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration, withSessionTurnError } from "./turns";
@@ -246,6 +246,46 @@ describe("chatLines", () => {
     expect(lines.every((line) => line.kind === "segment" && !line.seg.emptyResponse)).toBe(true);
     const unanswered = chatLines([u(1, quoted), u(2, "A separate request")]);
     expect(unanswered[0].kind === "segment" && unanswered[0].seg.emptyResponse).toBe(true);
+  });
+
+  it("does not mark a successful silent review tool as emptyResponse (no No-response/Retry)", () => {
+    for (const toolName of ["interaction_answer", "task_review", "supervision_finish"]) {
+      const use: Item = { id: "tu2#0", seq: 2, role: "assistant", kind: "tool_use", tool_use_id: "c1", tool_name: `mcp__persona__${toolName}`, tool_input: {} };
+      const result: Item = { id: "tr3#0", seq: 3, role: "user", kind: "tool_result", tool_use_id: "c1", text: "{}" };
+      const lines = chatLines([u(1, "请审核这张内部卡片（agent_permission）。"), use, result]);
+      const seg = lines[0];
+      expect(seg.kind === "segment" && !seg.seg.emptyResponse, toolName).toBe(true);
+    }
+  });
+
+  it("keeps No-response/Retry for an explicit no-op supervision_finish receipt on a card review", () => {
+    const use: Item = { id: "tu2#0", seq: 2, role: "assistant", kind: "tool_use", tool_use_id: "c1", tool_name: "mcp__persona__supervision_finish", tool_input: {} };
+    const result: Item = { id: "tr3#0", seq: 3, role: "user", kind: "tool_result", tool_use_id: "c1", text: '{"ok":true,"noop":true}' };
+    const lines = chatLines([u(1, "请审核这张内部卡片（agent_permission）。"), use, result]);
+    const seg = lines[0];
+    expect(seg.kind === "segment" && seg.seg.emptyResponse === true).toBe(true);
+  });
+
+  it("keeps No-response/Retry for a failed interaction_answer followed by a no-op finish", () => {
+    const failedUse: Item = { id: "tu2#0", seq: 2, role: "assistant", kind: "tool_use", tool_use_id: "c1", tool_name: "mcp__persona__interaction_answer", tool_input: {} };
+    const failedResult: Item = { id: "tr3#0", seq: 3, role: "user", kind: "tool_result", tool_use_id: "c1", text: "answer failed", is_error: true };
+    const finishUse: Item = { id: "tu4#0", seq: 4, role: "assistant", kind: "tool_use", tool_use_id: "c2", tool_name: "mcp__persona__supervision_finish", tool_input: {} };
+    const noopResult: Item = { id: "tr5#0", seq: 5, role: "user", kind: "tool_result", tool_use_id: "c2", text: '{"ok":true,"noop":true}' };
+    const lines = chatLines([u(1, "请审核这张内部卡片（agent_permission）。"), failedUse, failedResult, finishUse, noopResult]);
+    const seg = lines[0];
+    expect(seg.kind === "segment" && seg.seg.emptyResponse === true).toBe(true);
+  });
+
+  it("keeps No-response/Retry for an ordinary user turn that only calls a review tool", () => {
+    // The new silent-review exemption is scoped to routed internal card-review prompts; a normal question that happens
+    // to call task_review/interaction_answer with no text must retain origin/main's emptyResponse outcome.
+    for (const toolName of ["interaction_answer", "task_review"]) {
+      const use: Item = { id: "tu2#0", seq: 2, role: "assistant", kind: "tool_use", tool_use_id: "c1", tool_name: `mcp__persona__${toolName}`, tool_input: {} };
+      const result: Item = { id: "tr3#0", seq: 3, role: "user", kind: "tool_result", tool_use_id: "c1", text: "{}" };
+      const lines = chatLines([u(1, "Help me review this proposal"), use, result]);
+      const seg = lines[0];
+      expect(seg.kind === "segment" && seg.seg.emptyResponse === true, toolName).toBe(true);
+    }
   });
 
   it("keeps a steered mid-turn follow-up (queued: true) from splitting a live or settled turn with false emptyResponse", () => {
@@ -788,6 +828,56 @@ it("reads only valid Persona dispatch envelopes and keeps the original call avai
   }
 });
 
+describe("queued supervision absorption in leader full log", () => {
+  const allSegments = (lines: ReturnType<typeof chatLines>): Extract<ReturnType<typeof chatLines>[number], { kind: "segment" }>["seg"][] =>
+    lines.flatMap((line) => line.kind === "segment" ? [line.seg] : line.kind === "supervision" ? allSegments(line.lines) : []);
+  const supervisor = (seq: number, extra: Partial<Item> = {}): Item =>
+    u(seq, "Check the fictional release task.", { source: { kind: "supervision" }, ...extra });
+
+  it("clears emptyResponse on the absorbed owner segment when the full-log view is on", () => {
+    const items = [
+      u(1, "Summarize the fictional report", { client_msg_id: "owner-request" }),
+      tool(2, "call-read"),
+      res(3, "call-read"),
+      supervisor(4, { queued: true }),
+      a(5, "The fictional report has three sections."),
+    ];
+    const full = chatLines(items, { background: true, fullLog: true });
+    expect(full.map((line) => line.kind)).toEqual(["segment", "segment"]);
+    expect(full[0].kind === "segment" && full[0].seg.emptyResponse).toBeUndefined();
+    expect(full[1].kind === "segment" && full[1].seg.answer?.text).toBe("The fictional report has three sections.");
+    // Default direction fold keeps the same absorption behavior.
+    const focused = chatLines(items, { background: true, main: false });
+    expect(allSegments(focused).some((seg) => seg.emptyResponse)).toBe(false);
+  });
+
+  it("walks back past queued own segments, consecutive queued supervision, notices and recaps", () => {
+    const items: Item[] = [
+      u(1, "Owner request"),
+      tool(2, "call-read"),
+      res(3, "call-read"),
+      u(4, "Queued follow-up", { queued: true }),
+      supervisor(5, { queued: true }),
+      { id: "n6#0", seq: 6, role: "system", kind: "notice", text: "API Error: 503 Service Unavailable" },
+      { id: "rc7#0", seq: 7, role: "system", kind: "recap", text: "Fictional recap between automated rounds." },
+      supervisor(8, { queued: true }),
+      supervisor(9, { queued: true }),
+      a(10, "Final answer."),
+    ];
+    for (const opts of [
+      { background: true, fullLog: true } as const,
+      { background: true, main: false } as const,
+      { background: true, main: true, pushGrading: true },
+    ] as const) {
+      const lines = chatLines(items, opts);
+      expect(allSegments(lines).some((seg) => seg.emptyResponse)).toBe(false);
+      const owner = allSegments(lines).find((seg) => seg.user?.text === "Owner request");
+      expect(owner?.answer).toBeUndefined();
+      expect(owner?.emptyResponse).toBeUndefined();
+    }
+  });
+});
+
 describe("withSessionTurnError", () => {
   const baseSession: Pick<Session, "turn_error" | "turn_error_kind" | "turn_error_code" | "updated_at" | "state_since"> = {};
 
@@ -801,6 +891,8 @@ describe("withSessionTurnError", () => {
     });
     expect(out.map((l) => l.kind)).toEqual(["segment", "apiError"]);
     expect(out[0].kind === "segment" && out[0].seg.emptyResponse).toBeUndefined();
+    // The failure marker survives the emptyResponse clear so aggregation keeps the failed turn standalone.
+    expect(out[0].kind === "segment" && out[0].seg.cut).toBe(true);
     expect(out[1].kind === "apiError" && out[1].info.transient).toBe(true);
     expect(out[1].kind === "apiError" && out[1].info.raw).toBe("Assistant process exited unexpectedly: out of memory");
   });
@@ -827,6 +919,18 @@ describe("withSessionTurnError", () => {
     const noOut = withSessionTurnError(base, { turn_error: "This turn had no output", turn_error_kind: "no_output" });
     expect(noOut[1].kind === "apiError" && noOut[1].info.transient).toBe(true);
     expect(noOut[1].kind === "apiError" && noOut[1].info.reason).toBe("This turn had no output");
+
+    expect(withSessionTurnError(base, { turn_error: "Stopped in the agent", turn_error_kind: "user_stopped" })).toBe(base);
+  });
+
+  it("does not mark a normally completed answer cut when a no_output error follows", () => {
+    // A real answer already exists; the trailing session error is appended but must not add the incomplete-turn cut.
+    const completed = chatLines([u(1, "请审核这张内部卡片（agent_permission）。"), a(2, "Reviewed and decided.")]);
+    expect(completed[0].kind === "segment" && completed[0].seg.answer).toBeTruthy();
+    const out = withSessionTurnError(completed, { turn_error: "This turn had no output", turn_error_kind: "no_output" });
+    expect(out.map((l) => l.kind)).toEqual(["segment", "apiError"]);
+    expect(out[0].kind === "segment").toBe(true);
+    if (out[0].kind === "segment") expect(out[0].seg.cut).toBeUndefined();
   });
 });
 
@@ -913,6 +1017,30 @@ describe("foldAPIErrors with the bare context-too-long line", () => {
         expect(card.info.code).toBe(CONTEXT_TOO_LONG_CODE);
         expect(card.info.transient).toBe(false);
       }
+    }
+  });
+
+  it("preserves completed tool calls/results before a media_budget_exceeded error and keeps it non-transient (#32515)", () => {
+    const raw = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+    const base = chatLines([
+      u(1, "检查这两段视频的参数"),
+      { id: "tu-1", seq: 2, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "call-1", tool_input: { command: "ffprobe clip.mov" } } as Item,
+      { id: "tr-1", seq: 3, role: "assistant", kind: "tool_result", tool_name: "Bash", tool_use_id: "call-1", text: "duration=14.2s" } as Item,
+    ]);
+    const out = withSessionTurnError(base, {
+      turn_error: raw,
+      turn_error_kind: "user",
+      turn_error_code: MEDIA_BUDGET_CODE,
+    });
+    expect(out).toHaveLength(2);
+    expect(out[0].kind).toBe("segment");
+    if (out[0].kind === "segment") {
+      expect(out[0].seg.steps).toHaveLength(1);
+    }
+    expect(out[1].kind).toBe("apiError");
+    if (out[1].kind === "apiError") {
+      expect(out[1].info.code).toBe(MEDIA_BUDGET_CODE);
+      expect(out[1].info.transient).toBe(false);
     }
   });
 });

@@ -12,7 +12,8 @@ import PersonaWire
         init(features: [String] = ["extension_ui_stream_v1"]) {
             self.features = features
         }
-        func connect() -> LiveConnection {
+        // The nested socket is nonisolated, and LiveConnection is main-actor isolated; Xcode 26.0 requires saying so.
+        @MainActor func connect() -> LiveConnection {
             let connection = LiveConnection()
             connection.makeLocalForTests = { self }
             connection.usesExtensionUIStream = true
@@ -119,7 +120,7 @@ import PersonaWire
         let (connection, page) = setup(socket, context: context); defer { page.close(); connection.disconnect() }
         #expect(socket.request?["request"]?.string == "open")
         #expect(socket.request?["state"] == .string(""))
-        #expect(ExtensionPageStream.uiVersion == 8)
+        #expect(ExtensionPageStream.uiVersion == 18)
         #expect(socket.request?["context"]?["ui_version"] == .number("\(ExtensionPageStream.uiVersion)"))
         #expect(context.uiVersion == 3 && ExtensionUIContext.here().uiVersion == 3)
         #expect(socket.request?["context"]?["launcher"] == .string("test-launcher"))

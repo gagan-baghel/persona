@@ -107,8 +107,8 @@ func TestExtensionStatusHTTP(t *testing.T) {
 				t.Fatalf("install diagnostic: HTTP %d %v", code, out)
 			}
 			code, out = request("POST", "/api/v1/extensions/example-status/-/rollback", `{}`)
-			if code != 400 || out["code"] != "rollback_failed" || out["error"] != i18n.T(l, "extension-status.failed") || out["detail"] == nil {
-				t.Fatalf("rollback diagnostic: HTTP %d %v", code, out)
+			if code != 400 || out["code"] != "rollback_failed" || out["error"] != i18n.T(l, "extension-identity.no_rollback") || out["detail"] != nil {
+				t.Fatalf("missing rollback target: HTTP %d %v", code, out)
 			}
 		})
 	}

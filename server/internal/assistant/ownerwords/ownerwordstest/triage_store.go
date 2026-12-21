@@ -296,6 +296,16 @@ func (s *Store) GetTodo(_ context.Context, id string) (*db.TodoRow, error) {
 	return nil, db.ErrTodoNotFound
 }
 
+// ReadTodoState is the task's state in Execution and Supervision.
+func (s *Store) ReadTodoState(_ context.Context, id string) (db.TodoStateRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.ContainsFunc(s.Tasks, func(t db.TriageTask) bool { return t.ID == id }) {
+		return db.TodoStateRow{}, db.ErrTodoNotFound
+	}
+	return db.TodoStateRow{State: db.TodoStateRecord{ExecutionState: s.Execution[id]}, SupervisionState: s.Supervision[id]}, nil
+}
+
 // SetBusy says whether another holder has the background lease, while a triage may run.
 func (s *Store) SetBusy(busy bool) {
 	s.mu.Lock()

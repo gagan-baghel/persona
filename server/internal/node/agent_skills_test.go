@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -106,7 +107,8 @@ func TestAgentSkillsApply(t *testing.T) {
 			t.Fatalf("%s in the plugin: %q, %v", rel, got, err)
 		}
 	}
-	if st, err := os.Stat(filepath.Join(plugin, "skills", "trip-notes", "scripts", "run.sh")); err != nil || st.Mode()&0o111 == 0 {
+	// Windows has no executable bit: Claude Code runs a skill's script with bash there.
+	if st, err := os.Stat(filepath.Join(plugin, "skills", "trip-notes", "scripts", "run.sh")); err != nil || runtime.GOOS != "windows" && st.Mode()&0o111 == 0 {
 		t.Fatalf("the skill's script is not executable: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(plugin, "skills", "persona-office", "scripts", "office.sh")); err != nil {

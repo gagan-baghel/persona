@@ -38,6 +38,13 @@ func init() {
 			}
 			return c
 		},
+		NewWithTokens: func(appID string, tokens botcard.TokenSource, domain string, h *http.Client) botport.Client {
+			c := feishubot.NewWithTokens(appID, tokens, domain)
+			if h != nil {
+				c = c.WithHTTP(h)
+			}
+			return c
+		},
 		NewConn: func(api botport.Client, handler botcard.Handler, logf func(string, ...any)) botport.Conn {
 			return feishubot.NewConn(api.(*feishubot.Client), handler, logf)
 		},

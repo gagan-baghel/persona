@@ -17,6 +17,7 @@
   "effort": "思考の強さ",
   "faster": "速さ重視",
   "smarter": "賢さ重視",
+  "model_source": "提供元：{owner}",
   "context": "コンテキスト {value}",
   "engine": "エージェント",
   "typed_before": "以前入力したもの",
@@ -105,5 +106,7 @@
   "hide_launcher": "{provider} をピッカーから隠す",
   "hidden_launchers": "非表示（{count}）",
   "restore_launcher": "再表示",
-  "restore_all_launchers": "非表示をすべて表示"
+  "restore_all_launchers": "非表示をすべて表示",
+  "direct_api": "直接 API",
+  "direct_api_badge": "API"
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -31,21 +32,25 @@ const (
 // key. RelayText and Answer are kept so a manager restart retries exactly the words the owner approved, not a newly
 // localized rendering of them.
 type decisionAnswerReceipt struct {
-	Choice        string `json:"choice"`
-	Response      string `json:"response,omitempty"`
-	RelayText     string `json:"relay_text"`
-	Answer        string `json:"answer"`
-	SourceReason  string `json:"source_reason,omitempty"`
-	SourceMessage string `json:"source_message,omitempty"`
-	SourceMachine string `json:"source_machine,omitempty"`
-	SourceSession string `json:"source_session,omitempty"`
-	FeedItemID    string `json:"feed_item_id,omitempty"`
-	Delivery      string `json:"delivery"`
-	LastError     string `json:"last_error,omitempty"`
+	ExecutionMode    string `json:"execution_mode,omitempty"`
+	SuccessorRuntime string `json:"successor_runtime,omitempty"`
+	Choice           string `json:"choice"`
+	Response         string `json:"response,omitempty"`
+	RelayText        string `json:"relay_text"`
+	Answer           string `json:"answer"`
+	SourceReason     string `json:"source_reason,omitempty"`
+	SourceMessage    string `json:"source_message,omitempty"`
+	SourceMachine    string `json:"source_machine,omitempty"`
+	SourceSession    string `json:"source_session,omitempty"`
+	FeedItemID       string `json:"feed_item_id,omitempty"`
+	Delivery         string `json:"delivery"`
+	LastError        string `json:"last_error,omitempty"`
 	// NeedsReconcile means the previous transport outcome may have reached the Agent. Replays must ask echo_status
 	// before sending again; an unknown echo result leaves the answer pending rather than risking duplicate input.
 	NeedsReconcile bool      `json:"needs_reconcile,omitempty"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	// Attestation is the owner's acceptance/deployment confirmation bound to this round's snapshot (#33743).
+	Attestation *assistantwire.TodoOwnerAttestation `json:"attestation,omitempty"`
 }
 
 // answerBlocked: a's recorded answer was refused by the Agent's computer before anything was typed (#25490).
@@ -150,6 +155,9 @@ func (s *Service) replayDecisionAnswer(ctx context.Context, id, asked, choice st
 	if choice == "" {
 		choice = a.Recommend // the one-click accept omits option and means this round's recommendation
 	}
+	if err := permconfirm.CheckReplayExecutionMode(ctx, a.Answer.ExecutionMode); err != nil {
+		return acceptResult{}, true, err
+	}
 	if a.Answer.Choice != choice && answerBlocked(a) {
 		return acceptResult{}, true, errAnswerRecorded(a)
 	} else if a.Answer.Choice != choice {
@@ -219,8 +227,7 @@ func (s *Service) saveAnsweredDecision(ctx context.Context, at time.Time, row db
 	next := *cur
 	next.AcceptedAt, next.Chosen, next.OptionTaken = row.CreatedAt, row.Choice, receipt.Answer != ""
 	next.Response, next.TextDelivery, next.Answer, next.prepared = "", "", receipt, nil
-	st := s.todoDB()
-	first := true
+	st, first := s.todoDB(), true
 	var err error
 	if atomic, ok := st.(interface {
 		CommitTodoDecisionAnswer(context.Context, db.TodoDecisionRow, any) (db.TodoDecisionRow, bool, error)
@@ -247,6 +254,7 @@ func (s *Service) saveAnsweredDecision(ctx context.Context, at time.Time, row db
 		b.asks[row.TodoID] = cur
 	}
 	if err != nil {
+		s.logf("task %s: save answered decision: %v", row.TodoID, err)
 		return acceptAsk{}, row, false, fmt.Errorf("%w: %w", errAcceptStore, err)
 	}
 	b.asks[row.TodoID] = &next
@@ -276,7 +284,17 @@ func (s *Service) takeRecordedDecisionAnswer(ctx context.Context, id string, t T
 		return acceptResult{}, "", db.ErrTodoCompleted
 	}
 	if index := slices.IndexFunc(a.Options, func(option DecisionOption) bool { return answer == option.Label }); answer != "" && index >= 0 {
+		if a.Options[index].ExecutionPermission != nil && ctx.Value(ownerDecisionCardKey{}) == true {
+			var err error
+			ctx, err = s.checkExecutionMode(ctx, cur, a, index)
+			if err != nil {
+				return acceptResult{}, "", err
+			}
+		}
 		row = ownerDecisionProvenance(ctx, cur, *a, a.Options[index], row)
+	}
+	if err := permconfirm.CheckReplayExecutionMode(ctx, row.ExecutionMode); err != nil {
+		return acceptResult{}, "", err
 	}
 	askID := decisionReceiptKey(a.AskedAt)
 	at := decisionNow()
@@ -287,9 +305,10 @@ func (s *Service) takeRecordedDecisionAnswer(ctx context.Context, id string, t T
 	if row.SourceMessage == "" {
 		row.SourceMessage = askID
 	}
-	receipt := &decisionAnswerReceipt{Choice: row.Choice, RelayText: relayText, Answer: answer,
+	receipt := &decisionAnswerReceipt{Choice: row.Choice, RelayText: relayText, Answer: answer, ExecutionMode: row.ExecutionMode,
 		SourceReason: row.Reason, SourceMessage: row.SourceMessage, SourceMachine: row.SourceMachine, SourceSession: row.SourceSession,
-		Delivery: decisionAnswerPending, UpdatedAt: at}
+		Delivery: decisionAnswerPending, UpdatedAt: at, Attestation: s.attestationForAnswer(ctx, cur, a, answer, row.ID)}
+	receipt.SuccessorRuntime, _ = ctx.Value(successorRuntimeKey{}).(string)
 	// Reserve before the receipt becomes visible to a sweep or a retry.
 	key := decisionAnswerSendKey(id, a.AskedAt)
 	if !s.beginDecisionAnswerSend(key) {
@@ -342,7 +361,12 @@ func (s *Service) deliverDecisionAnswerOnce(ctx context.Context, id string, aske
 		return acceptResult{}, db.ErrTodoNotFound
 	}
 	receipt := *a.Answer
+	if receipt.Attestation != nil { // acceptance attestation feeds the gate, not the worker (#33743)
+		return s.finishAcceptanceAttestation(ctx, id, askedAt, a, receipt)
+	}
 	sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
+	// Only the original recorded answer selects a successor, even on a later retry.
+	sendCtx = context.WithValue(sendCtx, successorRuntimeKey{}, receipt.SuccessorRuntime)
 	var item FeedItem
 	var sendErr error
 	if receipt.Answer == "" {
@@ -531,6 +555,9 @@ func (s *Service) tellAnswerDelivery(id string, askedAt time.Time, delivery stri
 // settled within retell are told to the hub again (#25289): one whose write it was still keeping as the delivery
 // settled, or that it missed while away (a reconnect tells the last day's), settles now.
 func (s *Service) replayPendingDecisionAnswers(ctx context.Context, retell time.Duration) {
+	if s.hello(ctx).Assistant.DRQuarantine {
+		return
+	}
 	b := &s.accept
 	b.mu.Lock()
 	if !s.loadAcceptLocked(ctx) {

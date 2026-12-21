@@ -227,6 +227,28 @@ class AppStyleStore(context: Context) {
         currentSidebarConversationTree.value = enabled
     }
 
+    /**
+     * Settings › Appearance: maximum visible Directions in the sidebar before folding overflow on this device
+     * (`0` = no limit, default; key omitted from storage when at default).
+     */
+    private val currentDirectionsMaxVisible = MutableStateFlow(readDirectionsMaxVisible())
+    val directionsMaxVisible: StateFlow<Int> = currentDirectionsMaxVisible.asStateFlow()
+
+    fun setDirectionsMaxVisible(limit: Int) {
+        val normalized = normalizeDirectionsMaxVisible(limit)
+        preferences.edit().apply {
+            if (normalized == DIRECTIONS_MAX_VISIBLE_DEFAULT) remove(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE)
+            else putInt(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE, normalized)
+        }.apply()
+        currentDirectionsMaxVisible.value = normalized
+    }
+
+    private fun readDirectionsMaxVisible(): Int = try {
+        normalizeDirectionsMaxVisible(preferences.getInt(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE, DIRECTIONS_MAX_VISIBLE_DEFAULT))
+    } catch (_: ClassCastException) {
+        DIRECTIONS_MAX_VISIBLE_DEFAULT
+    }
+
     private val currentTheme = MutableStateFlow(preferences.getString(KEY_THEME, null))
     val themeKey: StateFlow<String?> = currentTheme.asStateFlow()
     fun setTheme(key: String?) {
@@ -279,6 +301,38 @@ class AppStyleStore(context: Context) {
         true
     }
 
+    /** Settings › Appearance: Persona banner in chat screenshots (#9578); off by default on this device. */
+    private val currentScreenshotBannerEnabled = MutableStateFlow(readScreenshotBannerEnabled())
+    val screenshotBannerEnabled: StateFlow<Boolean> = currentScreenshotBannerEnabled.asStateFlow()
+
+    fun setScreenshotBannerEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_SCREENSHOT_BANNER, enabled).apply()
+        currentScreenshotBannerEnabled.value = enabled
+    }
+
+    private fun readScreenshotBannerEnabled(): Boolean = try {
+        preferences.getBoolean(KEY_SCREENSHOT_BANNER, false)
+    } catch (_: ClassCastException) {
+        false
+    }
+
+    /** Settings › Agents: offer "Put in terminal" on shell code blocks in chats; on by default on this device. */
+    private val currentPutInTerminal = MutableStateFlow(readPutInTerminalEnabled())
+    val putInTerminalEnabled: StateFlow<Boolean> = currentPutInTerminal.asStateFlow()
+
+    fun setPutInTerminalEnabled(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) remove(KEY_PUT_IN_TERMINAL) else putBoolean(KEY_PUT_IN_TERMINAL, false)
+        }.apply()
+        currentPutInTerminal.value = enabled
+    }
+
+    private fun readPutInTerminalEnabled(): Boolean = try {
+        preferences.getBoolean(KEY_PUT_IN_TERMINAL, true)
+    } catch (_: ClassCastException) {
+        true
+    }
+
     init {
         ActiveStyle.value = currentStyle.value
         AppAppearance.scheme = currentScheme.value
@@ -300,6 +354,67 @@ class AppStyleStore(context: Context) {
     fun setColor(choice: ThemeColor) {
         preferences.edit().putString(KEY_COLOR, choice.key).apply()
         currentColor.value = choice
+    }
+
+    /**
+     * Settings › Appearance › Tone (#32656): light's and dark's, each kept apart on this phone. Default stores no key, so
+     * a phone that never chose one reads exactly as before; an unknown or mistyped value reads as Default.
+     */
+    private val currentTones = MutableStateFlow(ToneChoice(SurfaceTone.fromKey(readString(KEY_TONE_LIGHT)), SurfaceTone.fromKey(readString(KEY_TONE_DARK))))
+    val tones: StateFlow<ToneChoice> = currentTones.asStateFlow()
+
+    fun setTone(dark: Boolean, tone: SurfaceTone) {
+        saveChoice(if (dark) KEY_TONE_DARK else KEY_TONE_LIGHT, tone.key.takeUnless { tone == SurfaceTone.Default })
+        val next = if (dark) currentTones.value.copy(dark = tone) else currentTones.value.copy(light = tone)
+        currentTones.value = next
+        AppAppearance.tones = next
+    }
+
+    /** Settings › Appearance › Text size (#32656): Standard (no key) or a step smaller or larger than the system's. */
+    private val currentTextSize = MutableStateFlow(TextSize.fromKey(readString(KEY_TEXT_SIZE)))
+    val textSize: StateFlow<TextSize> = currentTextSize.asStateFlow()
+
+    fun setTextSize(size: TextSize) {
+        saveChoice(KEY_TEXT_SIZE, size.key.takeUnless { size == TextSize.Default })
+        currentTextSize.value = size
+        AppAppearance.textSize = size
+    }
+
+    /** Settings › Appearance › Processing & working status (#32656): Auto and no capsule store no keys. */
+    private val currentTurnLoading = MutableStateFlow(TurnLoadingStyle(
+        TurnLoadingIcon.fromKey(readString(KEY_TURN_LOADING_ICON)), TurnLoadingSurface.fromKey(readString(KEY_TURN_LOADING_SURFACE))))
+    val turnLoading: StateFlow<TurnLoadingStyle> = currentTurnLoading.asStateFlow()
+
+    fun setTurnLoadingIcon(icon: TurnLoadingIcon) {
+        saveChoice(KEY_TURN_LOADING_ICON, icon.key.takeUnless { icon == TurnLoadingIcon.Default })
+        updateTurnLoading(currentTurnLoading.value.copy(icon = icon))
+    }
+
+    fun setTurnLoadingSurface(surface: TurnLoadingSurface) {
+        saveChoice(KEY_TURN_LOADING_SURFACE, surface.key.takeUnless { surface == TurnLoadingSurface.Default })
+        updateTurnLoading(currentTurnLoading.value.copy(surface = surface))
+    }
+
+    private fun updateTurnLoading(next: TurnLoadingStyle) {
+        currentTurnLoading.value = next
+        AppAppearance.turnLoading = next
+    }
+
+    init {
+        AppAppearance.tones = currentTones.value
+        AppAppearance.textSize = currentTextSize.value
+        AppAppearance.turnLoading = currentTurnLoading.value
+    }
+
+    private fun readString(key: String): String? = try {
+        preferences.getString(key, null)
+    } catch (_: ClassCastException) {
+        null
+    }
+
+    /** Writes [value], or removes the key for a default (null), so defaults leave nothing behind. */
+    private fun saveChoice(key: String, value: String?) {
+        preferences.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
     }
 
     fun setStyle(style: AppStyle) {
@@ -378,9 +493,33 @@ class AppStyleStore(context: Context) {
         const val KEY_AGENT_ENGINE_BADGE = "agent_engine_badge"
         const val KEY_SIDEBAR_ICON_MODE = "sidebar_icons"
         const val KEY_SIDEBAR_CONVERSATION_TREE = "sidebar_conversation_tree"
+        const val KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE = "sidebar_directions_max_visible"
         const val KEY_ASSISTANT_TOKEN_SPEED = "assistant_token_speed"
+        const val KEY_SCREENSHOT_BANNER = "screenshot_banner"
+        const val KEY_PUT_IN_TERMINAL = "chat_put_in_terminal"
+        const val KEY_TONE_LIGHT = "tone-light"
+        const val KEY_TONE_DARK = "tone-dark"
+        const val KEY_TEXT_SIZE = "text-size"
+        const val KEY_TURN_LOADING_ICON = "turn-loading-icon"
+        const val KEY_TURN_LOADING_SURFACE = "turn-loading-surface"
     }
 }
+
+/** Minimum Android API level supporting `Activity.ScreenCaptureCallback` for chat screenshot banners (#9578). */
+const val SCREENSHOT_BANNER_MIN_API = Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+
+/** Whether the current Android version supports `Activity.ScreenCaptureCallback` (#9578). */
+fun isScreenshotBannerSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt >= SCREENSHOT_BANNER_MIN_API
+
+/** Default maximum visible Directions in the sidebar (`0` = no limit, no automatic overflow folding). */
+const val DIRECTIONS_MAX_VISIBLE_DEFAULT = 0
+
+/** Standard presets for Settings › Appearance › Directions in the sidebar. */
+val DIRECTIONS_MAX_VISIBLE_PRESETS: List<Int> = listOf(0, 3, 5, 8, 10)
+
+/** Normalizes any non-positive limit to [DIRECTIONS_MAX_VISIBLE_DEFAULT] (`0` = no limit). */
+fun normalizeDirectionsMaxVisible(value: Int): Int = if (value > 0) value else DIRECTIONS_MAX_VISIBLE_DEFAULT
 
 val LocalAppStyleStore = staticCompositionLocalOf<AppStyleStore?> { null }
 

@@ -352,6 +352,34 @@ struct AgentHighlightsTests {
 
     // MARK: - LiveConnection & AppModel `assistant_settings` Sync
 
+    @Test func displayProjectionDoesNotChangeTheEffectiveHighlightsValue() throws {
+        let savedSelection = UserDefaults.standard.object(forKey: AgentHighlightsTab.storedSelectionKey)
+        defer { UserDefaults.standard.set(savedSelection, forKey: AgentHighlightsTab.storedSelectionKey) }
+        UserDefaults.standard.removeObject(forKey: AgentHighlightsTab.storedSelectionKey)
+
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "highlights-display-" + UUID().uuidString))
+        let onAdvanced = try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(#"""
+        {"machine_id":"box","launcher":"claude","cwd":"/a","conversations":[],"manager":"assistant","agents_highlights":true,"feature_channel":"stable","features":[{"id":"agents_highlights","stage":"beta","effective":true,"source":"override","cost":"none","display_placement":"advanced","settings_target":"agents.highlights"}]}
+        """#.utf8))
+        #expect(onAdvanced.featureDecision("agents_highlights")?.effective == true)
+        #expect(onAdvanced.featureDecision("agents_highlights")?.source == "override")
+        #expect(onAdvanced.placement(for: .agentsHighlights) == .advanced(.agentsHighlights))
+        model.assistantSettingsSaved(onAdvanced)
+        #expect(model.agentsHighlightsEnabled)
+
+        let offLabs = try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(#"""
+        {"machine_id":"box","launcher":"claude","cwd":"/a","conversations":[],"manager":"assistant","agents_highlights":false,"feature_channel":"stable","features":[{"id":"agents_highlights","stage":"beta","effective":false,"source":"override","cost":"none","display_placement":"labs","settings_target":"agents.highlights"}]}
+        """#.utf8))
+        model.assistantSettingsSaved(offLabs)
+        #expect(!model.agentsHighlightsEnabled)
+
+        let oldHub = try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(#"{"machine_id":"box","launcher":"claude","cwd":"/a","conversations":[],"manager":"assistant","agents_highlights":true}"#.utf8))
+        #expect(oldHub.featureDecision("agents_highlights") == nil)
+        #expect(oldHub.placement(for: .agentsHighlights) == .labs)
+        model.assistantSettingsSaved(oldHub)
+        #expect(model.agentsHighlightsEnabled)
+    }
+
     @Test func decodesAssistantSettingsEventAndTracksAgentsHighlightsSwitch() throws {
         let savedSelection = UserDefaults.standard.object(forKey: AgentHighlightsTab.storedSelectionKey)
         defer { UserDefaults.standard.set(savedSelection, forKey: AgentHighlightsTab.storedSelectionKey) }

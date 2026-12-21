@@ -141,4 +141,26 @@ internal class AssistantConversationMutations(
             }
         }
     }
+
+    fun fileToDirection(session: Session, directionId: String, directionName: String?) {
+        val api = management ?: return
+        scope.launch {
+            try {
+                api.fileSessionToDirection(session.key, directionId)
+                notifySuccess(
+                    if (directionId.isBlank()) {
+                        resources.getString(R.string.assistant_direction_removed_notice)
+                    } else {
+                        resources.getString(R.string.assistant_direction_filed_notice, directionName ?: directionId)
+                    },
+                )
+                assistantAttempt { repository.refresh() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                assistantAttempt { repository.refresh() }
+                failed(error)
+            }
+        }
+    }
 }

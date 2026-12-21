@@ -32,7 +32,7 @@ enum class GraphNodeState {
     Failed,
 }
 
-/** One blocker a piece waits on, with its title if known, else its to-do ID. */
+/** One blocker a piece waits on, with its title when known (empty when deleted; never a raw to-do ID). */
 data class GraphWait(
     val key: String,
     val title: String,
@@ -184,18 +184,37 @@ fun buildTodoRequestGraphFor(
     val nodeByKey = layout.nodes.associateBy { it.key }
 
     // Fill waitsFor and promote ready -> queued when unmet blockers remain (mirrors Web `finish`).
+    // Never fall back to raw to-do IDs when a referenced prerequisite was deleted or omitted.
     val finalNodes = layout.nodes.map { node ->
         val blockers = node.todo.prerequisiteBlockers
+        val serverPrereqs = node.todo.prerequisites.orEmpty().associateBy { it.todoId.raw.trim() }
         val waitsFor = if (blockers != null) {
             blockers.distinct().map { id ->
                 val key = nodeKey(id)
-                val title = nodeByKey[key]?.title ?: byId[id]?.title?.takeIf(String::isNotBlank) ?: id
+                val title = nodeByKey[key]?.title?.takeIf(String::isNotBlank)
+                    ?: byId[id]?.title?.trim()?.takeIf(String::isNotEmpty)
+                    ?: serverPrereqs[id]?.title?.trim()?.takeIf(String::isNotEmpty)
+                    ?: ""
                 GraphWait(key = key, title = title)
             }
         } else {
-            node.after.mapNotNull { priorKey ->
-                val prior = nodeByKey[priorKey] ?: return@mapNotNull null
-                if (isGraphDoneTodo(prior.todo)) null else GraphWait(key = priorKey, title = prior.title)
+            val keptKeys = node.after.toSet()
+            node.todo.after.distinct().mapNotNull { priorId ->
+                val priorKey = nodeKey(priorId)
+                val priorNode = nodeByKey[priorKey]
+                if (priorNode != null && priorKey !in keptKeys) return@mapNotNull null
+                val priorTodo = priorNode?.todo ?: byId[priorId]
+                val serverPrereq = serverPrereqs[priorId]
+                val done = (priorTodo != null && isGraphDoneTodo(priorTodo)) || serverPrereq?.done == true
+                if (done) {
+                    null
+                } else {
+                    val title = priorNode?.title?.takeIf(String::isNotBlank)
+                        ?: priorTodo?.title?.trim()?.takeIf(String::isNotEmpty)
+                        ?: serverPrereq?.title?.trim()?.takeIf(String::isNotEmpty)
+                        ?: ""
+                    GraphWait(key = priorKey, title = title)
+                }
             }
         }
         val state = if (waitsFor.isNotEmpty() && node.state == GraphNodeState.Ready) {

@@ -49,7 +49,7 @@ func CheckMCPTools(t testing.TB, manifest []byte, run Run, config ...json.RawMes
 	emptyArgs := wire.MCPToolArguments(json.RawMessage(`{}`))
 	for _, tool := range tools {
 		params := wire.MCPToolCallParams{Contribution: tool.ID, Args: emptyArgs}
-		if tool.Access == wire.MCPToolAccessWrite {
+		if tool.Access != wire.MCPToolAccessRead {
 			var described wire.MCPToolDescribeResult
 			err := h.Call(describeMethod, params, &described)
 			if err == nil {

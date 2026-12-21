@@ -51,11 +51,7 @@ func (s *Service) signalPlannedWriteConflicts(ctx context.Context, p *TaskPlan) 
 		s.logf("plan %s: read active write scopes: %v", p.ID, err)
 		return
 	}
-	scopes := make([]conflict.TaskScope, 0, len(open))
-	for _, assignment := range open {
-		scopes = append(scopes, assignment.scope)
-	}
-	for _, pair := range conflict.Detect(scopes) {
+	for _, pair := range openWriteConflicts(open) {
 		if pair.Action != conflict.ActionSerialize {
 			continue
 		}
@@ -72,6 +68,14 @@ func (s *Service) signalPlannedWriteConflicts(ctx context.Context, p *TaskPlan) 
 				To: s.todoReadySupervisor(ctx, cfg, t)})
 		}
 	}
+}
+
+func openWriteConflicts(open map[string]plannedWriteAssignment) []conflict.PairConflict {
+	scopes := make([]conflict.TaskScope, 0, len(open))
+	for _, assignment := range open {
+		scopes = append(scopes, assignment.scope)
+	}
+	return conflict.Detect(scopes)
 }
 
 func hasBoundWriteScope(p *TaskPlan) bool {

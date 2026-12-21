@@ -36,5 +36,13 @@
   "meeting_config_bot_capability": "Turn on the app's bot capability in the developer console before enabling meeting permissions.",
   "meeting_config_incompatible": "This app could not be updated for meetings automatically. Use the apply link, or pair Persona with a custom app created in the developer console.",
   "meeting_config_unreachable": "Could not reach the open platform to update meeting permissions. Try again shortly, or use the apply link in the developer console.",
-  "meeting_config_skipped": "Automatic setup is unavailable for private deployments. Add the meeting permissions and events manually in your developer console."
+  "meeting_config_skipped": "Automatic setup is unavailable for private deployments. Add the meeting permissions and events manually in your developer console.",
+  "token_source_choose_again": "An extension supplies this app's tokens. To use another app or cloud, choose the token source again for it, or enter its App Secret.",
+  "token_provider_needed": "Choose the extension that supplies the tokens",
+  "token_source_needs_app": "Enter the app's App ID first",
+  "token_source_failed": "The extension couldn't get a working token for this app, so nothing was changed: {error}",
+  "token_source_no_register": "An extension supplies this bot's tokens, so a new app can't be created here. Switch the bot back to its App Secret first.",
+  "token_source_not_extension": "This bot uses its App Secret: there is no extension to test.",
+  "token_source_test_failed": "The extension couldn't get a working token for this app: {error}",
+  "token_source_app_locked": "While an extension supplies this app's tokens, the App ID and platform stay as they are. To use another app, switch back to its App Secret first, or clear the app."
 }

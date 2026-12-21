@@ -22,6 +22,8 @@ export interface WorkspaceSidebarTask {
   hasPendingDecision: boolean;
   direction?: { id: string; label: string };
   repos: readonly { id: string; label: string }[];
+  /** The already-projected collaboration-role summary, only while the Labs switch is on. */
+  rolePipeline?: import("../../lib/task-core-wire").RolePipelineSummary;
 }
 
 export interface WorkspaceChildProgress {

@@ -1,13 +1,10 @@
 # Legacy business-prefixed production files in the extmgr root. Remove retired files.
 github_auth.go
-github_checks.go
 github_checks_extension.go
-github_connector.go
 imessage.go
 imessage_archive_fence.go
 imessage_extension.go
 imessage_provider.go
-imessage_surface.go
 iphone.go
 iphone_card.go
 iphone_try.go
@@ -20,6 +17,5 @@ lark_reply.go
 larkcli_profile.go
 larkmeeting_host.go
 larksync_host.go
-mail_connector.go
 voice_extension.go
 voice_standin.go

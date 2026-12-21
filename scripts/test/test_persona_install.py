@@ -10,10 +10,14 @@ import pty
 import re
 import select
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / 'scripts/deploy/install.sh'
@@ -195,6 +199,31 @@ exec /usr/bin/curl -fsSL "http://127.0.0.1:{server.server_port}/$path" -o "$4"
                 self.assertTrue(url.startswith(pinned), url)
             self.assertTrue(any(url.endswith('/SHA256SUMS') for url in calls))
             self.assertTrue(any('/personad-' in url for url in calls))
+
+    def test_existing_hub_takes_over_the_pinned_release_only_after_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            state = home / '.persona'
+            binary = state / 'bin/personad'
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'previous')
+            config = state / 'hub.json'
+            original = json.dumps({'database_url': 'postgres://localhost/example', 'token': 'fixture'})
+            config.write_text(original)
+            for corrupt in (True, False):
+                result = self.run_install(home, github_latest=True, release='1.2.3', programs=HUB_PROGRAMS,
+                                          args=('--hub',), extra={'PERSONA_ROLE': ''}, corrupt=corrupt)
+                self.assertEqual(config.read_text(), original)
+                calls = home / 'personad-calls'
+                if corrupt:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(calls.exists())
+                    self.assertEqual(binary.read_bytes(), b'previous')
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls.read_text().splitlines().count('hub setup'), 1)
+                for program in HUB_PROGRAMS:
+                    self.assertIn('release 1.2.3', (binary.parent / program).read_text())
 
     def test_github_latest_with_a_trailing_slash_is_also_pinned(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -419,7 +448,7 @@ printf 'catalog placeholders preserved in all languages\n'
                 core.mkdir()
                 command = ('set -e\nCORE=' + json.dumps(str(core)) + '\n' + helper +
                            '\ncore_step build false\nprintf "full-release-continues\\n"\n')
-                result = subprocess.run(['bash', '-c', command], env={'PATH': '/usr/bin:/bin',
+                result = subprocess.run([host_bash.bash(), '-c', command], env={'PATH': '/usr/bin:/bin',
                                         'PERSONA_PUBLISH_CORE': publish_core}, capture_output=True, text=True, timeout=10)
                 if publish_core == '1':
                     self.assertNotEqual(result.returncode, 0)
@@ -437,7 +466,7 @@ printf 'catalog placeholders preserved in all languages\n'
         render = next(line for line in publisher.splitlines() if '--render-installer' in line)
         update_url = 'https://releases.example.test/owner/project/releases/latest/download'
         with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(['bash', '-c', render], cwd=ROOT,
+            result = subprocess.run([host_bash.bash(), '-c', render], cwd=ROOT,
                                     env=dict(os.environ, OUT=directory,
                                              PERSONA_PUBLISH_URL='https://site.example.test', UPDATE_URL=update_url),
                                     capture_output=True, text=True, timeout=10)
@@ -449,7 +478,7 @@ printf 'catalog placeholders preserved in all languages\n'
     def test_tag_publication_sets_publish_version_from_the_tag(self):
         publisher = (ROOT / 'scripts/release/publish.sh').read_text()
         assignment = next(line for line in publisher.splitlines() if line.startswith('VERSION='))
-        result = subprocess.run(['bash', '-c', assignment + '\nprintf "%s" "$VERSION"'],
+        result = subprocess.run([host_bash.bash(), '-c', assignment + '\nprintf "%s" "$VERSION"'],
                                 env={'PATH': '/usr/bin:/bin', 'VERSION': 'wrong-version',
                                      'PERSONA_RELEASE_VERSION': '1.2.3'},
                                 capture_output=True, text=True, timeout=10)
@@ -472,12 +501,12 @@ printf 'catalog placeholders preserved in all languages\n'
             served.write_text(json.dumps({'build': 202611110749, 'commit': 'fixture-commit'}))
             env = {'PATH': '/usr/bin:/bin', 'OUT': str(root / 'out'), 'BUILD': '202611110749',
                    'COMMIT': 'fixture-commit', 'host_bin': str(host), 'CALLS': str(root / 'calls')}
-            result = subprocess.run(['bash', '-c', block], env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([host_bash.bash(), '-c', block], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('release verify', (root / 'calls').read_text())
             (root / 'calls').unlink()
             env['COMMIT'] = 'different-commit'
-            result = subprocess.run(['bash', '-c', block], env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([host_bash.bash(), '-c', block], env=env, capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((root / 'calls').exists())
 
@@ -498,7 +527,7 @@ printf 'catalog placeholders preserved in all languages\n'
                          'persona-hub-linux-amd64', 'persona-manager-linux-amd64'):
                 (binaries / name).write_bytes(('fixture ' + name).encode())
             command = 'set -eu\nOUT=release-fixture\nVERSION=fixture\nRETRY_SAME_BUILD=0\n' + publisher[start:end]
-            result = subprocess.run(['bash', '-c', command], cwd=root,
+            result = subprocess.run([host_bash.bash(), '-c', command], cwd=root,
                                     env={'HOME': str(root), 'PATH': '/usr/bin:/bin'},
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)

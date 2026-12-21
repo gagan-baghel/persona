@@ -2,13 +2,17 @@ package extmgr
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
@@ -22,6 +26,48 @@ func relayedExtensionUIRequest(t *testing.T, h *Manager, method, path, client, b
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
+}
+
+func TestExtensionUIWebBundleCapabilities(t *testing.T) {
+	manager, _ := extensionTestHub(t)
+	dir := uiPackage(t)
+	const content = "<main>Report</main>"
+	writePackageFile(t, dir, "web/static/report/index.html", content)
+	writePackageFile(t, dir, extension.ManifestFile, fmt.Sprintf(`{
+		"manifest_version":1,"id":"example-ui","name":"Example UI","version":"1.0.0",
+		"engines":{"plugin_protocol":1},"runtime":{"command":{%q:"bin/ui"}},"activation_events":["on_startup"],
+		"contributes":{"ui":[{"id":"report","title":"Report","placement":"nav_page","fallback_ui":"list",
+		"web_bundle":{"tier":"static","entry":"index.html","files":[{"path":"index.html","bytes":%d,"sha256":"%x"}]}},
+		{"id":"list","title":"List","placement":"extension_page"}]}}`, runtime.GOOS+"-"+runtime.GOARCH, len(content), sha256.Sum256([]byte(content))))
+	installForTest(t, manager, dir)
+	waitLong(t, "UI runtime", func() bool {
+		return manager.extensions.get("example-ui").hasUI()
+	})
+	for _, test := range []struct {
+		client, caps string
+		custom       bool
+	}{
+		{"web", "", true}, {"ios", "", false}, {"desktop", "none", false}, {"web", "future_only", false},
+		{"ios", "web_bundle", true}, {"macos", "web_bundle", true}, {"android", "future, web_bundle", true},
+	} {
+		for _, path := range []string{"/api/v1/extensions/-/ui", "/api/v1/extensions/example-ui/-/"} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set(extwire.HeaderClient, test.client+"/1")
+			req.Header.Set(extwire.HeaderUIPlatform, extwire.UIPlatform(test.client))
+			req.Header.Set(extwire.HeaderRole, roleFull)
+			if test.caps != "" {
+				req.Header.Set(extwire.HeaderUICapabilities, test.caps)
+			}
+			reply := httptest.NewRecorder()
+			manager.ServeHTTP(reply, req)
+			var result struct{ UI []UIPlace }
+			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil || !slices.ContainsFunc(result.UI, func(place UIPlace) bool {
+				return place.ID == "report" && (place.WebBundle != nil) == test.custom
+			}) {
+				t.Errorf("%s %s %q: expected custom=%v, got %d %s", path, test.client, test.caps, test.custom, reply.Code, reply.Body)
+			}
+		}
+	}
 }
 
 func TestExtensionUIPlatformNegotiation(t *testing.T) {
@@ -77,6 +123,7 @@ func TestExtensionUIPlatformNegotiation(t *testing.T) {
 	}
 
 	olderHub := httptest.NewRequest(http.MethodGet, discovery, nil)
+	olderHub.Header.Set(extwire.HeaderRole, roleFull)
 	olderHub.Header.Set(extwire.HeaderClient, "ios-app/1")
 	olderHub.Header.Set("Accept-Language", "en")
 	old, legacy := httptest.NewRecorder(), request(t, http.MethodGet, discovery, "", "")

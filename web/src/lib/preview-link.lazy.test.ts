@@ -18,7 +18,7 @@ const linkNames = ["PREVIEW_FEATURE", "addressOf", "localhostLink"];
 
 describe("preview-link", () => {
   it("keeps preview.ts off the first screen", () => {
-    for (const file of ["./links.ts", "../views/chat/ChatView.tsx", "../views/chat/PortChips.tsx", "../views/chat/CommentCard.tsx"]) {
+    for (const file of ["./links.ts", "../views/shell/chat/ChatView.tsx", "../views/chat/PortChips.tsx", "../views/chat/CommentCard.tsx"]) {
       expect(fromPreview(read(file)).filter((name) => !linkNames.includes(name)), file).toEqual([]);
     }
     expect(read("./preview-link.ts")).not.toMatch(/from\s+["']\.\/preview["']/);

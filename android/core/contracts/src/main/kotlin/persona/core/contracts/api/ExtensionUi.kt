@@ -18,12 +18,20 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import persona.core.contracts.generated.ExtensionBindableBoolean
 import persona.core.contracts.generated.ExtensionCellStripComponent
+import persona.core.contracts.generated.ExtensionChartAxis
+import persona.core.contracts.generated.ExtensionChartReferenceBand
+import persona.core.contracts.generated.ExtensionChartReferenceLine
+import persona.core.contracts.generated.ExtensionChartSeriesKind
 import persona.core.contracts.generated.ExtensionControlBarComponent
+import persona.core.contracts.generated.ExtensionComponentSpan
+import persona.core.contracts.generated.ExtensionCopyAction
+import persona.core.contracts.generated.ExtensionPushPresentation
 import persona.core.contracts.generated.ExtensionDiagramComponent
 import persona.core.contracts.generated.ExtensionFormulaComponent
 import persona.core.contracts.generated.ExtensionGauge
@@ -41,6 +49,8 @@ import persona.core.contracts.generated.ExtensionScenePin
 import persona.core.contracts.generated.ExtensionSceneShape
 import persona.core.contracts.generated.ExtensionTableCellStyle
 import persona.core.contracts.generated.ExtensionUIGroup
+import persona.core.contracts.generated.ExtensionUIUpload
+import java.io.InputStream
 
 /**
  * An extension's declarative UI (docs/extensions/extensions.md "Declarative UI"): the extension never runs code in the app; it answers with a
@@ -49,7 +59,7 @@ import persona.core.contracts.generated.ExtensionUIGroup
 interface ExtensionUi {
     companion object {
         /** Highest declarative UI version supported by the Android renderer. */
-        const val SupportedVersion = 16
+        const val SupportedVersion = 18
     }
 
     /** Selected authenticated connection scope. A page pins it for its entire navigation lifetime. */
@@ -74,6 +84,32 @@ interface ExtensionUi {
         extension: String, ui: String, action: String, context: ExtensionUiContext? = null, state: String? = null,
         values: Map<String, String>? = null,
     ): ExtensionUiResult
+
+    /**
+     * The same with finished [uploads] ids for an action declaring `upload = true`
+     * (`docs/extensions/extensions.md` "Files from the user").
+     */
+    suspend fun uiAction(
+        extension: String, ui: String, action: String, context: ExtensionUiContext? = null, state: String? = null,
+        values: Map<String, String>? = null, uploads: List<String>?,
+    ): ExtensionUiResult = if (uploads.isNullOrEmpty()) {
+        uiAction(extension, ui, action, context, state, values)
+    } else {
+        throw UnsupportedOperationException("uiAction with uploads")
+    }
+
+    /**
+     * Streams [files] to the manager in chunks bounded by the server's `chunk_bytes`
+     * (`POST /api/v1/extensions/{id}/-/ui/{ui}/uploads`, `PUT /api/v1/extensions/{id}/-/uploads/{upload}?offset=N`)
+     * and returns the finished upload IDs in order. On failure or cancellation, drops started uploads via
+     * `DELETE /api/v1/extensions/{id}/-/uploads/{upload}` before rethrowing.
+     */
+    suspend fun uploadUiFiles(
+        extension: String,
+        ui: String,
+        files: List<ExtensionUploadInput>,
+        onProgress: (ExtensionUploadProgress) -> Unit = {},
+    ): List<String> = throw UnsupportedOperationException("uploadUiFiles")
 
     /**
      * `GET /api/v1/extensions/{id}/-/image/{token}` (UI version 6): a picture an extension serves itself (`ui.image`), at
@@ -115,7 +151,36 @@ data class ExtensionUiPlace(
     val group: ExtensionUIGroup? = null,
     /** A `nav_page`'s named icon color (#10822), drawn only while Colored sidebar icons is enabled. */
     @SerialName("icon_color") val iconColor: String? = null,
+    @SerialName("web_bundle") val webBundle: persona.core.contracts.generated.ExtensionWebBundle? = null,
+    @SerialName("fallback_ui") val fallbackUi: String? = null,
+    /** Files a button of this page (`action.upload`) may take from the user (`docs/extensions/extensions.md`). */
+    val upload: ExtensionUIUpload? = null,
 )
+
+/**
+ * One local file selected by the user for an extension page's `action.upload`.
+ * Bytes are streamed lazily from [openInput] and never buffered whole in memory.
+ */
+data class ExtensionUploadInput(
+    val name: String,
+    val size: Long,
+    val openInput: () -> InputStream,
+)
+
+/** Streaming upload progress across one or more user-picked files. */
+data class ExtensionUploadProgress(
+    val fileName: String,
+    val fileIndex: Int,
+    val fileCount: Int,
+    val sentBytes: Long,
+    val totalBytes: Long,
+) {
+    val fraction: Float
+        get() = if (totalBytes > 0L) (sentBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 1f
+
+    val percent: Int
+        get() = if (totalBytes > 0L) ((sentBytes.toDouble() / totalBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100) else 100
+}
 
 /**
  * Where a view is drawn and for whom (docs/extensions/extensions.md "UI slots" "Context"): a launcher's page names the launcher and its
@@ -237,6 +302,8 @@ data class ExtensionViewSection(
     val link: ExtensionViewSectionLink? = null,
     /** 1 to 3: how many rows sit side by side on a wide screen; one on a narrow one and when absent. */
     val columns: Int? = null,
+    val collapsible: Boolean? = null,
+    val collapsed: Boolean? = null,
     /** UI version 15: a boolean or expression evaluated against the view model. */
     val visible: ExtensionBindableBoolean? = null,
 )
@@ -259,23 +326,23 @@ internal object LenientItemsSerializer : KSerializer<List<ExtensionViewItem>> {
                 when ((obj?.get("type") as? JsonPrimitive)?.contentOrNull) {
                     "cell_strip" -> {
                         val c = input.json.decodeFromJsonElement(ExtensionCellStripComponent.serializer(), element)
-                        ExtensionViewItem(type = "cell_strip", key = c.key, title = c.title, caption = c.caption, cellStrip = c, visible = c.visible)
+                        ExtensionViewItem(type = "cell_strip", key = c.key, title = c.title, caption = c.caption, cellStrip = c, visible = c.visible, span = c.span)
                     }
                     "matrix_grid" -> {
                         val c = input.json.decodeFromJsonElement(ExtensionMatrixGridComponent.serializer(), element)
-                        ExtensionViewItem(type = "matrix_grid", key = c.key, title = c.title, matrixGrid = c, visible = c.visible)
+                        ExtensionViewItem(type = "matrix_grid", key = c.key, title = c.title, matrixGrid = c, visible = c.visible, span = c.span)
                     }
                     "diagram" -> {
                         val c = input.json.decodeFromJsonElement(ExtensionDiagramComponent.serializer(), element)
-                        ExtensionViewItem(type = "diagram", key = c.key, alt = c.alt, aspect = c.aspect, diagram = c, visible = c.visible)
+                        ExtensionViewItem(type = "diagram", key = c.key, alt = c.alt, aspect = c.aspect, diagram = c, visible = c.visible, span = c.span)
                     }
                     "formula" -> {
                         val c = input.json.decodeFromJsonElement(ExtensionFormulaComponent.serializer(), element)
-                        ExtensionViewItem(type = "formula", key = c.key, title = c.title, caption = c.caption, formula = c, visible = c.visible)
+                        ExtensionViewItem(type = "formula", key = c.key, title = c.title, caption = c.caption, formula = c, visible = c.visible, span = c.span)
                     }
                     "control_bar" -> {
                         val c = input.json.decodeFromJsonElement(ExtensionControlBarComponent.serializer(), element)
-                        ExtensionViewItem(type = "control_bar", key = c.key, kind = c.kind, label = c.label, unit = c.unit, controlBar = c, visible = c.visible)
+                        ExtensionViewItem(type = "control_bar", key = c.key, kind = c.kind, label = c.label, unit = c.unit, controlBar = c, visible = c.visible, span = c.span)
                     }
                     else -> input.json.decodeFromJsonElement(ExtensionViewItem.serializer(), element)
                 }
@@ -465,6 +532,12 @@ data class ExtensionViewItem(
     val steps: List<ExtensionGraphStep>? = null,
     val sortable: Boolean? = null,
     @SerialName("cell_styles") val cellStyles: List<ExtensionTableCellStyle>? = null,
+    // UI version 17: chart annotations and right value axis.
+    @SerialName("reference_lines") val referenceLines: List<ExtensionChartReferenceLine>? = null,
+    @SerialName("reference_bands") val referenceBands: List<ExtensionChartReferenceBand>? = null,
+    @SerialName("right_unit") val rightUnit: String? = null,
+    val bind: String? = null,
+    val span: ExtensionComponentSpan? = null,
 )
 
 /**
@@ -626,15 +699,35 @@ data class ExtensionChartSeries(
     val points: List<ExtensionChartPoint> = emptyList(),
     /** UI version 6: a named colour. */
     val color: String? = null,
+    /** UI version 17: this series' own kind (`bar` | `line` | `area`); the chart's kind when omitted. */
+    val kind: ExtensionChartSeriesKind? = null,
+    /** UI version 17: this series' value axis (`left` | `right`); `left` when omitted. */
+    val axis: ExtensionChartAxis? = null,
 )
 
 /** A value at a label (a day, a model); [display] is how to write it ("¥1.20"), else the app writes it with the unit. */
-@Serializable
+@KeepGeneratedSerializer
+@Serializable(with = ExtensionChartPointSerializer::class)
 data class ExtensionChartPoint(
     val label: String = "", val value: Double = 0.0, val display: String? = null,
     /** UI version 6: a candlestick's. */
     val open: Double? = null, val high: Double? = null, val low: Double? = null, val close: Double? = null, val volume: Double? = null,
+    /** UI version 17: no reading at this label (a gap, not a zero). */
+    val missing: Boolean? = null,
 )
+
+object ExtensionChartPointSerializer : JsonTransformingSerializer<ExtensionChartPoint>(ExtensionChartPoint.generatedSerializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        val obj = element as? JsonObject ?: return element
+        if (obj["value"] !is JsonNull) return element
+        val copy = obj.toMutableMap()
+        copy["value"] = JsonPrimitive(0.0)
+        if (copy["missing"] == null || copy["missing"] is JsonNull) {
+            copy["missing"] = JsonPrimitive(true)
+        }
+        return JsonObject(copy)
+    }
+}
 
 /** One number of a stat_grid; [tone] colours its detail. */
 @Serializable
@@ -661,6 +754,9 @@ data class ExtensionViewAction(
     val values: Map<String, String>? = null,
     /** UI version 14: zero-roundtrip local DataModel mutation map (`set`). */
     val set: Map<String, JsonElement>? = null,
+    /** Ask the user for files matching the page's `upload` declaration, upload them, and send the action with their IDs. */
+    val upload: Boolean = false,
+    val copy: ExtensionCopyAction? = null,
 )
 
 /**
@@ -668,7 +764,10 @@ data class ExtensionViewAction(
  * [state]; [title] stands until the view brings its own.
  */
 @Serializable
-data class ExtensionViewPush(val state: String? = null, val title: String? = null, val ui: String? = null)
+data class ExtensionViewPush(
+    val state: String? = null, val title: String? = null, val ui: String? = null,
+    val presentation: ExtensionPushPresentation? = null,
+)
 
 @Serializable
 data class ExtensionViewChoice(val value: String = "", val title: String? = null) {
@@ -712,9 +811,14 @@ data class ExtensionFileLines(
 
 /**
  * The extension says the launcher's gateway is not its own (404 `{code: "unsupported"}`, a section without `hosts` is
- * listed on every launcher): the section is hidden, not an error.
+ * listed on every launcher): the section is hidden, not an error. When the hub rejects the current client platform
+ * (404 `{code: "unsupported_client"}`), [clientMessage] carries the hub's notice (empty if omitted) so a direct
+ * extension page can display an unsupported-device message instead of hiding silently.
  */
-class ExtensionUiUnsupported : Exception("unsupported")
+class ExtensionUiUnsupported(
+    message: String = "unsupported",
+    val clientMessage: String? = null,
+) : Exception(message)
 
 /**
  * The hub has no such thing to draw for (404 `not_found`): a machine's section for a machine it does not know (one of

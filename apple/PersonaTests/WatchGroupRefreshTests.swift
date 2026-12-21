@@ -201,4 +201,108 @@ struct WatchGroupRefreshTests {
         #expect(gate.shouldSkip(summary, now: sentAt.addingTimeInterval(heartbeat - 1)))
         #expect(!gate.shouldSkip(summary, now: sentAt.addingTimeInterval(heartbeat)))
     }
+
+    @Test func admissionRejectionClassifiesAppTooOldAndHubTooOldOnly() async throws {
+        let appOldError = APIError(status: 409, message: "Client protocol too old", fields: ["code": "app_too_old"])
+        let appCompat = try #require(WatchGroupCompat.of(appOldError))
+        #expect(appCompat.compat == .appTooOld)
+        #expect(appCompat.title == String(localized: "App Update Required"))
+        #expect(appCompat.guidance == HubCompat.appTooOld.defaultFailureMessage)
+
+        let hubOldError = APIError(status: 409, message: "Hub protocol too old", fields: ["code": "hub_too_old"])
+        let hubCompat = try #require(WatchGroupCompat.of(hubOldError))
+        #expect(hubCompat.compat == .hubTooOld)
+        #expect(hubCompat.title == String(localized: "Hub Update Required"))
+        #expect(hubCompat.guidance == HubCompat.hubTooOld.defaultFailureMessage)
+        #expect(appCompat.title != hubCompat.title && appCompat.guidance != hubCompat.guidance)
+
+        // Unrelated HTTP 409 business conflicts, server errors, and network failures are not admission rejections.
+        #expect(WatchGroupCompat.of(APIError(status: 409, message: "dialog open", fields: ["code": "dialog_open"])) == nil)
+        #expect(WatchGroupCompat.of(APIError(status: 409, message: "conflict")) == nil)
+        #expect(WatchGroupCompat.of(APIError(status: 500, message: "internal", fields: ["code": "app_too_old"])) == nil)
+        #expect(WatchGroupCompat.of(URLError(.timedOut)) == nil)
+
+        // Verify end-to-end through APIClient (sending watch client metadata headers) against FakeHub.
+        for (code, expected) in [("app_too_old", HubCompat.appTooOld), ("hub_too_old", HubCompat.hubTooOld)] {
+            let hub = FakeHub()
+            hub.on("GET", "/api/v1/sessions") { _ in
+                throw APIError(status: 409, message: "Incompatible", fields: ["code": code])
+            }
+            do {
+                _ = try await hub.client.sessions()
+                Issue.record("expected HTTP 409 \(code)")
+            } catch {
+                #expect(WatchGroupCompat.of(error)?.compat == expected)
+            }
+        }
+    }
+
+    @Test func incompatibilityPresentationSeparatesSingleHubAndMultiHubPartialFailures() {
+        let appCompat = WatchGroupCompat(compat: .appTooOld, message: nil)
+        let hubCompat = WatchGroupCompat(compat: .hubTooOld, message: nil)
+
+        // Single hub: whole-page blocking card, no multi-hub banner list.
+        #expect(WatchGroupRefresh.blockingIncompatibility(groups: [""], incompatible: ["": appCompat]) == appCompat)
+        #expect(WatchGroupRefresh.incompatibleGroupItems(groups: [""], incompatible: ["": appCompat]).isEmpty)
+        #expect(WatchGroupRefresh.allGroupsIncompatible(groups: [""], incompatible: ["": appCompat]))
+        #expect(WatchGroupRefresh.blockingIncompatibility(groups: [""], incompatible: ["": hubCompat]) == hubCompat)
+        #expect(WatchGroupRefresh.blockingIncompatibility(groups: [""], incompatible: [:]) == nil)
+
+        // Multi-hub partial failure: keep healthy groups running, show per-group banner for the incompatible one.
+        let partial = ["home": hubCompat]
+        #expect(WatchGroupRefresh.blockingIncompatibility(groups: ["", "home"], incompatible: partial) == nil)
+        #expect(!WatchGroupRefresh.allGroupsIncompatible(groups: ["", "home"], incompatible: partial))
+        let items = WatchGroupRefresh.incompatibleGroupItems(groups: ["", "home"], incompatible: partial)
+        #expect(items == [WatchIncompatibleGroupItem(group: "home", compat: hubCompat)])
+        #expect(hubCompat.groupBanner(name: "Home") == String(localized: "“\("Home")” is too old for this app. Update the Persona server to reconnect."))
+        #expect(hubCompat.groupBanner(name: "  ") == String(localized: "A hub group is too old for this app. Update the Persona server to reconnect."))
+        #expect(appCompat.groupBanner(name: "Office") == String(localized: "“\("Office")” needs a newer Persona app. Update the app to reconnect."))
+        #expect(appCompat.groupBanner(name: nil) == String(localized: "A hub group needs a newer Persona app. Update the app to reconnect."))
+
+        // Multi-hub all incompatible: preserve both distinct per-group banners in stable group order.
+        let both = ["": appCompat, "home": hubCompat]
+        #expect(WatchGroupRefresh.blockingIncompatibility(groups: ["", "home"], incompatible: both) == nil)
+        #expect(WatchGroupRefresh.allGroupsIncompatible(groups: ["", "home"], incompatible: both))
+        #expect(WatchGroupRefresh.incompatibleGroupItems(groups: ["", "home"], incompatible: both) == [
+            WatchIncompatibleGroupItem(group: "", compat: appCompat),
+            WatchIncompatibleGroupItem(group: "home", compat: hubCompat),
+        ])
+    }
+
+    @Test func autoPollingPausesIncompatibleGroupsUntilManualRetryOrConfigReset() {
+        let appCompat = WatchGroupCompat(compat: .appTooOld, message: nil)
+        let hubCompat = WatchGroupCompat(compat: .hubTooOld, message: nil)
+
+        // Single hub rejected: 8-second auto-poll stops completely; manual retry probes again.
+        let singleIncompat = ["": appCompat]
+        #expect(WatchGroupRefresh.pollableGroups([""], incompatible: singleIncompat, manual: false).isEmpty)
+        #expect(WatchGroupRefresh.pollableGroups([""], incompatible: singleIncompat, manual: true) == [""])
+
+        // Multi-hub partial rejection: healthy group keeps polling, incompatible group is paused.
+        let partial = ["home": hubCompat]
+        #expect(WatchGroupRefresh.pollableGroups(["", "home"], incompatible: partial, manual: false) == [""])
+        #expect(WatchGroupRefresh.pollableGroups(["", "home"], incompatible: partial, manual: true) == ["", "home"])
+
+        // Reconcile after auto-poll where "" succeeded and "home" was skipped: "home" stays paused.
+        let afterAuto = WatchGroupRefresh.reconcileIncompatibilities(
+            current: partial, activeGroups: ["", "home"], succeeded: [""], detected: [:]
+        )
+        #expect(afterAuto == partial)
+
+        // Reconcile after manual retry where "home" succeeds: cleared and polling resumes.
+        let afterManualRecovery = WatchGroupRefresh.reconcileIncompatibilities(
+            current: afterAuto, activeGroups: ["", "home"], succeeded: ["", "home"], detected: [:]
+        )
+        #expect(afterManualRecovery.isEmpty)
+        #expect(WatchGroupRefresh.pollableGroups(["", "home"], incompatible: afterManualRecovery, manual: false) == ["", "home"])
+
+        // Reconcile after config removes a rejected group: dropped cleanly while newly detected rejection is kept.
+        let afterConfigChange = WatchGroupRefresh.reconcileIncompatibilities(
+            current: ["home": hubCompat, "legacy": appCompat],
+            activeGroups: ["", "home"],
+            succeeded: [],
+            detected: ["": appCompat]
+        )
+        #expect(afterConfigChange == ["": appCompat, "home": hubCompat])
+    }
 }

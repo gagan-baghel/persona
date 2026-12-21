@@ -2,6 +2,7 @@ package autopull
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -149,24 +150,20 @@ func (r BoundRepos) Count() int {
 
 // HasReachableHeadroom checks whether at least one unpinned target or pinned-machine directory has headroom.
 func (r BoundRepos) HasReachableHeadroom(canonical func(string) string, headroomByMachine map[string]bool) bool {
-	if len(r.targets) == 0 {
-		return false
-	}
-	hasPinnedDir := false
-	for _, t := range r.targets {
+	return r.firstReachable(canonical, headroomByMachine) >= 0
+}
+
+func (r BoundRepos) firstReachable(canonical func(string) string, headroomByMachine map[string]bool) int {
+	return slices.IndexFunc(r.targets, func(t boundTarget) bool {
 		if !t.isDir || t.machine == "" {
 			return true
 		}
-		hasPinnedDir = true
 		m := t.machine
 		if canonical != nil {
 			m = canonical(m)
 		}
-		if headroomByMachine[m] {
-			return true
-		}
-	}
-	return !hasPinnedDir
+		return headroomByMachine[m]
+	})
 }
 
 // sort deterministically orders code directories before catalog URLs, then lexicographically by label.
@@ -244,7 +241,10 @@ func ResolveKBProject(e *kb.Engine, slug string) *kb.Project {
 	}
 	p, ok := lookup(slug)
 	seen := map[string]bool{}
-	for ok && p != nil && p.Status == "merged" && strings.TrimSpace(p.MergedInto) != "" && !seen[p.Slug] {
+	for ok && p != nil && p.Status == "merged" && strings.TrimSpace(p.MergedInto) != "" {
+		if seen[p.Slug] {
+			return nil
+		}
 		seen[p.Slug] = true
 		p, ok = lookup(strings.TrimSpace(p.MergedInto))
 	}
@@ -538,7 +538,7 @@ func SessionUsageLimited(sess proto.Session, now time.Time) bool {
 	}
 	// AGY uses independent per-model cooldowns; one exhausted AGY model must not
 	// globally lock non-AGY or other-model directions.
-	if sess.Agent == "agy" || sess.Launcher == "agy" {
+	if sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher) {
 		return false
 	}
 	reset := sess.TurnErrorResetsAt
@@ -551,11 +551,60 @@ func SessionUsageLimited(sess proto.Session, now time.Time) bool {
 			return false
 		}
 		if reset.Sub(now) <= HealthLimitMax {
-			return true
+			return SessionModel(sess) == "" || !assistantwire.GatewayQuotaText(sess.TurnError)
 		}
 		return WithinRecentWindow(sess.UpdatedAt, now, UsageLimitWindow)
 	}
 	return WithinRecentWindow(sess.UpdatedAt, now, UsageLimitWindow)
+}
+
+// InQuietHours reports whether now falls inside the parsed quiet-hours window in loc.
+func InQuietHours(rawQuietHours string, loc *time.Location, now time.Time) (string, bool) {
+	if rawQuietHours == "" {
+		return "", false
+	}
+	win, ok := settings.ParseQuietHours(rawQuietHours)
+	if !ok {
+		return "", false
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	return rawQuietHours, win.Contains(now.In(loc))
+}
+
+// EffectiveCap returns capLimit when positive, otherwise DefaultDirectionCap.
+func EffectiveCap(capLimit int) int {
+	if capLimit <= 0 {
+		return DefaultDirectionCap
+	}
+	return capLimit
+}
+
+// BoundMachine returns the first non-empty trimmed machine ID in candidates that is not "auto".
+func BoundMachine(candidates ...string) string {
+	for _, raw := range candidates {
+		m := strings.TrimSpace(raw)
+		if m != "" && !strings.EqualFold(m, "auto") {
+			return m
+		}
+	}
+	return ""
+}
+
+// ReachableDevices indexes reachable devices with non-empty IDs by canonical ID.
+func ReachableDevices(devices []assistantwire.Device, canonical func(string) string) map[string]assistantwire.Device {
+	out := make(map[string]assistantwire.Device, len(devices))
+	for _, d := range devices {
+		if d.Reachable && d.ID != "" {
+			key := d.ID
+			if canonical != nil {
+				key = canonical(d.ID)
+			}
+			out[key] = d
+		}
+	}
+	return out
 }
 
 // HealthUsageLimited reports whether a launcher health record carries an active non-AGY usage limit.
@@ -596,7 +645,7 @@ func SessionInFlight(sess proto.Session) bool {
 	return sess.Status == proto.StatusWorking ||
 		sess.Starting ||
 		sess.BackgroundWorking ||
-		len(sess.Background) > 0
+		sess.BlockingBackgroundCount() > 0
 }
 
 // SessionIdle reports whether a leader session is cleanly idle and eligible for wake.
@@ -604,7 +653,7 @@ func SessionIdle(c proto.Session) bool {
 	if !c.Assistant || c.Archived || c.IsDeleted() {
 		return false
 	}
-	if c.Starting || c.BackgroundWorking || len(c.Background) > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
+	if c.Starting || c.BackgroundWorking || c.BlockingBackgroundCount() > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
 		return false
 	}
 	if c.Status == proto.StatusWorking || c.Status == proto.StatusBlocked || c.Status == proto.StatusOffline {
@@ -643,7 +692,7 @@ func SessionWakeable(c proto.Session) bool {
 	if !c.Assistant || c.Archived || c.IsDeleted() || c.Status != proto.StatusOffline {
 		return false
 	}
-	if c.Starting || len(c.Queued) != 0 || c.BackgroundWorking || len(c.Background) > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
+	if c.Starting || len(c.Queued) != 0 || c.BackgroundWorking || c.BlockingBackgroundCount() > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
 		return false
 	}
 	if c.State == proto.StateWorking || c.State == proto.StateNeedsYou {
@@ -766,4 +815,31 @@ func NextLocalHourBoundary(cur time.Time, loc *time.Location) time.Time {
 		}
 	}
 	return next
+}
+
+// RepositoryRows preserves stable task order and bounds the legacy fallback.
+func RepositoryRows(ctx context.Context, todoIDs []string, batchStore interface {
+	ListTodoRepositories(context.Context, []string) (map[string][]repository.TaskRepository, error)
+}, repoStore interface {
+	TodoRepositories(context.Context, string) (repository.TaskSet, error)
+}) []repository.TaskRepository {
+	var rows []repository.TaskRepository
+	if len(todoIDs) > 0 {
+		slices.Sort(todoIDs)
+		if batchStore != nil {
+			if byTodo, err := batchStore.ListTodoRepositories(ctx, todoIDs); err == nil {
+				for _, id := range todoIDs {
+					rows = append(rows, byTodo[id]...)
+				}
+			}
+		} else if repoStore != nil {
+			limit := min(len(todoIDs), 50)
+			for _, id := range todoIDs[:limit] {
+				if set, err := repoStore.TodoRepositories(ctx, id); err == nil {
+					rows = append(rows, set.Repositories...)
+				}
+			}
+		}
+	}
+	return rows
 }

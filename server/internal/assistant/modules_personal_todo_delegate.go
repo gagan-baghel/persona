@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/todohandoff"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
@@ -30,7 +31,7 @@ func (p personalTodoPort) Delegate(ctx context.Context, id modapi.PersonalTodoID
 	return result, err
 }
 
-func (p personalTodoPort) delegateLocked(ctx context.Context, store personalTodoStore, id modapi.PersonalTodoID) (modapi.PersonalTodoDelegation, bool, error) {
+func (p personalTodoPort) delegateLocked(ctx context.Context, store personalTodoStore, id modapi.PersonalTodoID) (result modapi.PersonalTodoDelegation, created bool, err error) {
 	s := p.s
 	current, ok := s.todoNow(string(id))
 	if !ok {
@@ -51,11 +52,10 @@ func (p personalTodoPort) delegateLocked(ctx context.Context, store personalTodo
 		task.ItemType = db.ItemTypeTask
 		s.setCreatedDirection(ctx, &task)
 	}
-	var result modapi.PersonalTodoDelegation
-	var created bool
+	scope := todohandoff.NewDelegationScope(personalTodoLinkKind, item.ID, "")
 	err = store.Transaction(ctx, func(tx pgx.Tx) error {
 		var err error
-		result, created, err = taskapp.DelegatePersonalTodo(ctx, tx, id, &task)
+		result, created, err = taskapp.DelegatePersonalTodo(ctx, tx, id, scope, &task)
 		return err
 	})
 	if err != nil {

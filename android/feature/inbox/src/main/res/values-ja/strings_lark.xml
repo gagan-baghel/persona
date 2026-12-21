@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="inbox_lark_latest_failed">最新のメッセージを読み込めませんでした。もう一度お試しください。</string>
-    <string name="inbox_lark_older_failed">以前のメッセージを読み込めませんでした。もう一度お試しください。</string>
+    <string name="inbox_lark_older_failed">以前の記録を読み込めませんでした。もう一度お試しください</string>
     <string name="inbox_lark_sent_refresh_failed">メッセージは送信しましたが、更新できませんでした。もう一度お試しください。</string>
     <string name="inbox_lark_unconfirmed">配信を確認できません。自動で再送信はしません。</string>
     <string name="inbox_lark_check_unfinished">確認が完了しませんでした。しばらくしてからもう一度お試しください。</string>
@@ -22,7 +22,7 @@
         <item quantity="other">%1$d件の返信</item>
     </plurals>
     <string name="inbox_lark_avatar_fallback">\?</string>
-    <string name="inbox_lark_image_failed">画像を読み込めませんでした</string>
+    <string name="inbox_lark_image_failed">画像を読み込めません</string>
     <string name="inbox_lark_opening">開いています…</string>
     <string name="inbox_lark_file">ファイル：%1$s</string>
     <string name="inbox_lark_file_failed">ファイルを開けませんでした。もう一度試すか、このファイルを開けるアプリをインストールしてください。</string>
@@ -32,7 +32,7 @@
     <string name="inbox_lark_media_pause">一時停止</string>
     <string name="inbox_lark_card">カード</string>
     <string name="inbox_lark_cannot_open">Larkを開けません。Larkがインストールされているか確認してください。</string>
-    <string name="inbox_lark_conversation">Larkのチャット</string>
+    <string name="inbox_lark_conversation">Lark のチャット</string>
     <string name="inbox_lark_recalled">メッセージは取り消されました</string>
     <string name="inbox_lark_sticker">スタンプ</string>
     <string name="inbox_lark_file_untitled">ファイル</string>
@@ -89,7 +89,7 @@
     <plurals name="inbox_moments_comments">
         <item quantity="other">%1$d件のコメント</item>
     </plurals>
-    <string name="inbox_moments_no_comments_title">コメントはまだありません</string>
+    <string name="inbox_moments_no_comments_title">まだコメントはありません</string>
     <string name="inbox_moments_no_comments_text">この投稿にはまだコメントがありません。</string>
     <string name="inbox_moments_reply_to">\@%1$sへの返信：</string>
     <!-- Between people's names in a list. -->
@@ -98,7 +98,7 @@
     <string name="inbox_lark_part_separator">、</string>
     <string name="inbox_lark_pins_title">ピン留め</string>
     <string name="inbox_lark_pins_loading">ピン留めを読み込み中…</string>
-    <string name="inbox_lark_pins_empty_title">ピン留めはまだありません</string>
+    <string name="inbox_lark_pins_empty_title">ピン留めメッセージはまだありません</string>
     <string name="inbox_lark_pins_empty_text">チャットのメッセージを長押しして「ピン留め」を選びます。</string>
     <string name="inbox_lark_pins_reload">再読み込み</string>
     <string name="inbox_lark_pins_more">さらに読み込む</string>
@@ -114,7 +114,7 @@
     <string name="inbox_lark_pin_add_failed">ピン留めできませんでした。もう一度お試しください</string>
     <string name="inbox_lark_pin_account_changed">Lark アカウントが切り替わりました。会話を開き直してください</string>
     <string name="inbox_lark_pin_unknown">結果をまだ確認できません。ピン留め一覧を再読み込みしてください</string>
-    <string name="inbox_lark_pin_upgrade">ピン留めを使うにはハブを更新してください。設定でハブを開き、アップデートを確認します。</string>
+    <string name="inbox_lark_pin_upgrade">ピン留めを使うには Persona サーバーを更新してください。設定で Persona サーバーを開き、アップデートを確認します。</string>
     <string name="inbox_lark_pin_unavailable">元のメッセージは利用できません</string>
     <string name="inbox_lark_pin_message">メッセージ</string>
     <string name="inbox_lark_pin_recalled_suffix">%1$s · 取り消し済み</string>
@@ -160,23 +160,23 @@
     <string name="inbox_lark_doc_comments_none_resolved_text">解決したコメントはここにまとめられます</string>
     <string name="inbox_lark_doc_comments_placeholder_document">ドキュメントにコメント</string>
     <string name="inbox_lark_doc_comments_placeholder_reply">返信</string>
-    <string name="inbox_lark_doc_comments_placeholder_passage">この段落にコメント</string>
+    <string name="inbox_lark_doc_comments_placeholder_passage">この部分にコメント</string>
     <string name="inbox_lark_doc_comments_replying_to">%1$s に返信</string>
     <string name="inbox_lark_doc_comments_cancel_reply">返信をやめる</string>
-    <string name="inbox_lark_doc_comments_on_passage">この段落にコメント</string>
+    <string name="inbox_lark_doc_comments_on_passage">この部分にコメント</string>
     <string name="inbox_lark_doc_comments_cancel_passage">この段落へのコメントをやめる</string>
     <string name="inbox_lark_doc_comments_send_failed">送信できませんでした：%1$s</string>
-    <string name="inbox_lark_doc_comments_resolve_failed">解決にできませんでした：%1$s</string>
-    <string name="inbox_lark_doc_comments_reopen_failed">再開できませんでした：%1$s</string>
+    <string name="inbox_lark_doc_comments_resolve_failed">解決済みにできませんでした：%1$s</string>
+    <string name="inbox_lark_doc_comments_reopen_failed">再オープンできませんでした：%1$s</string>
     <string name="inbox_lark_doc_comments_load_failed">コメントを読み込めませんでした</string>
     <string name="inbox_lark_doc_comments_unsupported">この種類のドキュメントにはここからコメントできません</string>
-    <string name="inbox_lark_doc_comments_unreachable">hub に接続できません</string>
+    <string name="inbox_lark_doc_comments_unreachable">Persona サーバーに接続できません</string>
     <string name="inbox_lark_doc_comments_unnamed">Lark ユーザー</string>
     <plurals name="inbox_lark_doc_comments_images">
         <item quantity="other">%d 枚の画像</item>
     </plurals>
     <string name="inbox_lark_doc_comment_selection">コメント</string>
-    <string name="inbox_lark_doc_comment_passage">この段落にコメント</string>
+    <string name="inbox_lark_doc_comment_passage">この部分にコメント</string>
     <string name="inbox_lark_attach_add">添付ファイルを追加</string>
     <string name="inbox_lark_attach_sheet_title">添付ファイルを追加</string>
     <string name="inbox_lark_attach_photos">写真</string>

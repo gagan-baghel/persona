@@ -56,11 +56,16 @@
   "link_todo": "ToDoにリンク…",
   "attach": "ライブ接続",
   "files": "ファイル",
+  "workspace": "ワークスペース",
   "review_changes": "変更をレビュー",
   "interrupt": "中断",
   "session_overview": "セッションの概要",
   "session_info": "セッション情報",
+  "expand_full_log": "完全なログを展開",
+  "restore_default_fold": "既定の折りたたみに戻す",
   "rename": "名前を変更…",
+  "auto_rename": "自動命名",
+  "auto_renaming": "命名中…",
   "rename_space": "スペースの名前を変更…",
   "unmute": "通知を再開",
   "mute": "通知をミュート",
@@ -135,5 +140,6 @@
   "items_retrying": "再試行中…",
   "screen": "画面",
   "share_button": "共有",
-  "locate_in_sidebar": "サイドバーで現在の会話を表示"
+  "locate_in_sidebar": "サイドバーで現在の会話を表示",
+  "updating": "更新中…"
 }

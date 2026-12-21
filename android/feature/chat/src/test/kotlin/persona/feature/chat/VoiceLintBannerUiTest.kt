@@ -192,10 +192,12 @@ class VoiceLintBannerUiTest {
         assertFalse(latestDraft.ackHardBlocks)
         rule.onNodeWithText("Allow").assertIsNotEnabled()
 
-        // Re-edit, pick a reason, and click Allow -> resolution includes edited_text, approved_text_sha256, edit_reason!
+        // Re-edit, pick a reason, and click Allow -> outbound send opens confirmation, confirming submits resolution!
         editField.performTextReplacement("Ship 🚀🎉 now")
         rule.onNodeWithTag("permission-edit-reason-tone").performClick()
         rule.onNodeWithText("Allow").performClick()
+        assertEquals(0, submitted.size)
+        rule.onNodeWithTag("permission-confirm-submit").performClick()
         assertEquals(1, submitted.size)
         val (action, submittedDraft) = submitted.single()
         assertEquals(AnswerAction.Allow, action)
@@ -344,6 +346,7 @@ class VoiceLintBannerUiTest {
         rule.onNodeWithTag("permission-voice-lint-ack").performScrollTo().performClick()
         rule.onNodeWithTag("permission-voice-lint-ack").assertIsOn()
         rule.onNodeWithText("Allow").performClick()
+        rule.onNodeWithTag("permission-confirm-submit").performClick()
 
         // Refusal arrives: edits, sender, and editReason MUST stay preserved while ackHardBlocks resets to false!
         assertEquals(1, submitted.size)
@@ -356,6 +359,7 @@ class VoiceLintBannerUiTest {
         // Re-check ack and retry Allow -> MUST transmit the preserved edited text, NOT the broken original!
         rule.onNodeWithTag("permission-voice-lint-ack").performScrollTo().performClick()
         rule.onNodeWithText("Allow").performClick()
+        rule.onNodeWithTag("permission-confirm-submit").performClick()
         assertEquals(2, submitted.size)
         val (retryAction, retryDraft) = submitted[1]
         assertEquals(AnswerAction.Allow, retryAction)

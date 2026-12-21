@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { continuationLaunch, takeoverBody, type CodexTakeoverPlan } from "../../lib/codex-takeover";
+import { resolveTakeover } from "../../lib/driver-descriptor";
 import { launchAgent } from "../../lib/new-agent";
 import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
@@ -33,8 +34,15 @@ export interface TakeoverActionProps {
   onPendingChange?: (pending: boolean) => void;
 }
 
+const TAKEOVER_VIEWS = {
+  claude: ClaudeTakeoverAction,
+  codex: CodexTakeoverAction,
+} as const;
+
 export default function TakeoverAction(props: TakeoverActionProps) {
-  return props.session.agent === "claude" ? <ClaudeTakeoverAction {...props} /> : <CodexTakeoverAction {...props} />;
+  const { kind } = resolveTakeover(props.session);
+  const View = kind === "claude" || kind === "codex" ? TAKEOVER_VIEWS[kind] : null;
+  return View ? <View {...props} /> : null;
 }
 
 function CodexTakeoverAction({

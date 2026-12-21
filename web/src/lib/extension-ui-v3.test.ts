@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { initials, MAX_STACK, outcome, pushPage, readView, rowIcon, tableRows, UI_VERSION, uiContext } from "./extension-ui";
+import { MAX_STACK, outcome, pushPage, readView, rowIcon, UI_VERSION, uiContext } from "./extension-ui";
+import { initials, tableRows } from "./extension-ui-presentation";
 import { readAction } from "./extension-ui-read";
 
 describe("UI 版本 3：新组件", () => {
   it("asks for version 13, which has all of 3", () => {
-    expect(UI_VERSION).toBe(17);
-    expect(uiContext().ui_version).toBe(17);
+    expect(UI_VERSION).toBe(18);
+    expect(uiContext().ui_version).toBe(18);
   });
 
   it("reads markdown, table, empty and loading, and leaves out what cannot be drawn", () => {

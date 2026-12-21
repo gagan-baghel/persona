@@ -11,8 +11,9 @@ describe("device icons", () => {
     expect(glyph("appWindow")).toMatch(/<(path|rect)\b/);
     expect(glyph("appWindow")).not.toBe(glyph("terminal"));
   });
+  // `machine` and `monitor` are one icon since the icon library (icon-race-1214 inventory, section 2: the same screen)
   it("renders distinct, nonempty phone, watch, computer and browser glyphs", () => {
-    const glyphs = ["phone", "watch", "machine", "monitor", "web"].map((name) => {
+    const glyphs = ["phone", "watch", "machine", "web"].map((name) => {
       const html = renderToStaticMarkup(<Icon name={name} />);
       const glyph = html.slice(html.indexOf(">") + 1, html.lastIndexOf("</svg>"));
       expect(glyph).toMatch(/<(path|rect|circle|line|polyline|polygon)\b/);

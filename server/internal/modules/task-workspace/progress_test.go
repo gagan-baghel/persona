@@ -137,7 +137,7 @@ func TestProgressAwaySetting(t *testing.T) {
 }
 
 // refuseTarget is a workspace's manager check that refuses every request, as one for another manager is.
-type refuseTarget struct{ workspaceHTTPPort }
+type refuseTarget struct{}
 
 func (refuseTarget) CheckTarget(w http.ResponseWriter, _ *http.Request) bool {
 	http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)

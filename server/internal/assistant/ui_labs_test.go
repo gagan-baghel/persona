@@ -19,7 +19,7 @@ func TestFocusedDirectionsUILab(t *testing.T) {
 	const path = "/api/v1/assistant"
 	const enable = `{"focused_directions":true,"expected_ui_labs":{"focused_directions":null}}`
 	w, view := permissionSettingsRequest(t, s, http.MethodGet, path, s.id, "full", "")
-	if w.Code != http.StatusOK || view.FocusedDirections != nil || !strings.Contains(w.Body.String(), `"focused_directions":null`) {
+	if w.Code != http.StatusOK || view.FocusedDirections != assistantwire.LabUnset || !strings.Contains(w.Body.String(), `"focused_directions":null`) {
 		t.Fatalf("unset lab not advertised: %s", w.Body)
 	}
 	for _, tc := range []struct{ manager, role string }{{"other", "full"}, {s.id, "read"}} {
@@ -29,7 +29,7 @@ func TestFocusedDirectionsUILab(t *testing.T) {
 		}
 	}
 	w, view = permissionSettingsRequest(t, s, http.MethodPut, path, s.id, "full", enable)
-	if w.Code != http.StatusOK || view.FocusedDirections == nil || !*view.FocusedDirections {
+	if w.Code != http.StatusOK || view.FocusedDirections != assistantwire.LabOn {
 		t.Fatalf("enable: %d %s", w.Code, w.Body)
 	}
 	hub.mu.Lock()
@@ -41,11 +41,11 @@ func TestFocusedDirectionsUILab(t *testing.T) {
 	s = newServiceOn(t, hub, st)
 	s.id = "example-manager"
 	w, view = permissionSettingsRequest(t, s, http.MethodGet, path, s.id, "full", "")
-	if w.Code != http.StatusOK || view.FocusedDirections == nil || !*view.FocusedDirections {
+	if w.Code != http.StatusOK || view.FocusedDirections != assistantwire.LabOn {
 		t.Fatal("shared preference lost on reload")
 	}
 	w, view = permissionSettingsRequest(t, s, http.MethodPut, path, s.id, "full", `{"focused_directions":false,"expected_ui_labs":{"focused_directions":true}}`)
-	if w.Code != http.StatusOK || view.FocusedDirections == nil || *view.FocusedDirections {
+	if w.Code != http.StatusOK || view.FocusedDirections != assistantwire.LabOff {
 		t.Fatalf("disable: %d %s", w.Code, w.Body)
 	}
 	w, _ = permissionSettingsRequest(t, s, http.MethodPut, path, s.id, "full", enable)
@@ -60,7 +60,7 @@ func TestFocusedDirectionsUILab(t *testing.T) {
 	}
 	for _, body := range []string{`{"focused_directions":null}`, `{"expected_ui_labs":{"focused_directions":false}}`} {
 		w, view = permissionSettingsRequest(t, s, http.MethodPut, path, s.id, "full", body)
-		if w.Code != http.StatusOK || view.FocusedDirections == nil || *view.FocusedDirections {
+		if w.Code != http.StatusOK || view.FocusedDirections != assistantwire.LabOff {
 			t.Fatalf("incomplete reset changed the preference: %d", w.Code)
 		}
 	}
@@ -69,7 +69,7 @@ func TestFocusedDirectionsUILab(t *testing.T) {
 		t.Fatalf("reset: %d", w.Code)
 	}
 	w, view = permissionSettingsRequest(t, s, http.MethodGet, path, s.id, "full", "")
-	if w.Code != http.StatusOK || view.FocusedDirections != nil || !strings.Contains(w.Body.String(), `"focused_directions":null`) {
+	if w.Code != http.StatusOK || view.FocusedDirections != assistantwire.LabUnset || !strings.Contains(w.Body.String(), `"focused_directions":null`) {
 		t.Fatal("reset did not restore the default")
 	}
 	w, _ = permissionSettingsRequest(t, s, http.MethodPut, path, s.id, "full", reset)

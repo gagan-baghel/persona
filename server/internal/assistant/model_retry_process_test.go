@@ -19,60 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 )
 
-// The transport fake uses real database receipts; hub/send_process_test.go tests
-// the production sendOnce transport separately. Every phase is a new OS process.
-type retryProcessHub struct {
-	Hub
-	database *db.DB
-	effects  string
-	crash    bool
-	outcome  string
-}
-
-func (h *retryProcessHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if p.Method != DeviceSessionSendOnce {
-		return h.Hub.DeviceCall(ctx, p)
-	}
-	var a map[string]any
-	if err := json.Unmarshal(p.Params, &a); err != nil {
-		return nil, err
-	}
-	id, _ := a["client_msg_id"].(string)
-	state, err := h.database.ClaimSend(ctx, id, "box", "s1")
-	if err != nil {
-		return nil, err
-	}
-	if state == "delivered" {
-		return json.RawMessage(`{}`), nil
-	}
-	if state != "" {
-		return nil, errors.New("delivery unknown")
-	}
-	f, err := os.OpenFile(h.effects, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	_, err = f.WriteString(id + "\n")
-	_ = f.Close()
-	if err != nil {
-		return nil, err
-	}
-	if h.crash && h.outcome == "sending" {
-		os.Exit(23)
-	}
-	state = "delivered"
-	if h.outcome == "unknown" {
-		state = "unknown"
-	}
-	if err := h.database.SettleSend(ctx, id, state); err != nil {
-		return nil, err
-	}
-	if h.crash {
-		os.Exit(23)
-	} // accepted, before manager acknowledgement
-	return json.RawMessage(`{}`), nil
-}
-
 func TestModelRetryProcessRestart(t *testing.T) {
 	if os.Getenv(dbtest.Env) == "" {
 		t.Skip(dbtest.Env + " not set")
@@ -123,9 +69,53 @@ func TestModelRetryProcessHelper(t *testing.T) {
 	}
 	defer database.Close()
 	f := newFakeHub()
-	hub := &retryProcessHub{Hub: f, database: database, effects: os.Getenv("PERSONA_RETRY_EFFECTS"), crash: phase == "seed-crash", outcome: os.Getenv("PERSONA_RETRY_OUTCOME")}
 	s := newServiceOn(t, f, database)
-	s.hub = hub
+	// The transport fake uses real database receipts; hub/send_process_test.go tests
+	// the production sendOnce transport separately. Every phase is a new OS process.
+	effects, crash, outcome := os.Getenv("PERSONA_RETRY_EFFECTS"), phase == "seed-crash", os.Getenv("PERSONA_RETRY_OUTCOME")
+	s.hub = &hubOver{Hub: f, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+		if p.Method != DeviceSessionSendOnce {
+			return f.DeviceCall(ctx, p)
+		}
+		var a map[string]any
+		if err := json.Unmarshal(p.Params, &a); err != nil {
+			return nil, err
+		}
+		id, _ := a["client_msg_id"].(string)
+		state, err := database.ClaimSend(ctx, id, "box", "s1")
+		if err != nil {
+			return nil, err
+		}
+		if state == "delivered" {
+			return json.RawMessage(`{}`), nil
+		}
+		if state != "" {
+			return nil, errors.New("delivery unknown")
+		}
+		file, err := os.OpenFile(effects, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			return nil, err
+		}
+		_, err = file.WriteString(id + "\n")
+		_ = file.Close()
+		if err != nil {
+			return nil, err
+		}
+		if crash && outcome == "sending" {
+			os.Exit(23)
+		}
+		state = "delivered"
+		if outcome == "unknown" {
+			state = "unknown"
+		}
+		if err := database.SettleSend(ctx, id, state); err != nil {
+			return nil, err
+		}
+		if crash {
+			os.Exit(23)
+		} // accepted, before manager acknowledgement
+		return json.RawMessage(`{}`), nil
+	}}
 	s.work.switches = &TriageSwitches{}
 	c := apiErrorTurn("s1", "503 Service Unavailable")
 	c.Assistant = os.Getenv("PERSONA_RETRY_MAIN") == "assistant"
@@ -161,7 +151,7 @@ func TestModelRetryProcessHelper(t *testing.T) {
 		}
 		wg.Wait()
 	}
-	b, err := os.ReadFile(hub.effects)
+	b, err := os.ReadFile(effects)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +159,7 @@ func TestModelRetryProcessHelper(t *testing.T) {
 		t.Fatalf("side effects=%d: %s", n, b)
 	}
 	got := entryOf(t, s, "s1")
-	uncertain := hub.outcome == "unknown" || hub.outcome == "sending"
+	uncertain := outcome == "unknown" || outcome == "sending"
 	if phase == "recover" && uncertain {
 		if got.WakeAt == nil {
 			t.Fatal("uncertain send lost pending retry")

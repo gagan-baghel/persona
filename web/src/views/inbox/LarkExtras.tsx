@@ -36,7 +36,7 @@ export function FilePart({ p }: { p: LarkPart }) {
     <>
       <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-control bg-accent-tint text-[10px] font-semibold text-accent-ink">{ext || <Icon name="clip" size={15} />}</span>
       <span className="min-w-0 flex-1">
-        <span className="line-clamp-2 block text-[12.5px] font-medium break-all text-ink">{name}</span>
+        <span className="line-clamp-2 block text-tree-row font-medium break-all text-ink">{name}</span>
         <span className="block text-[11px] text-ink-3">{gone ? t("inbox-larkthread.file_gone") : size}</span>
       </span>
       {href && !gone && <Icon name="download" size={14} className="shrink-0 text-ink-3" />}
@@ -126,7 +126,7 @@ export function VoicePart({ p }: { p: LarkPart }) {
           <span key={i} className={cx("w-[3px] rounded-full", playing ? "bg-accent" : "bg-ink-3/50")} style={{ height: [8, 14, 10, 18, 12, 6][i % 6] }} />
         ))}
       </span>
-      <span className="text-[12px] text-ink-3 tabular-nums">{duration(ms) || t("inbox-larkthread.voice")}</span>
+      <span className="text-label text-ink-3 tabular-nums">{duration(ms) || t("inbox-larkthread.voice")}</span>
     </button>
   );
 }
@@ -275,7 +275,7 @@ export function CardButtons({ buttons, messageID, account, onDone }: { buttons: 
             aria-label={b.label ? undefined : name}
             title={b.label ? undefined : name}
             className={cx(
-              "inline-flex h-8 max-w-full items-center gap-1 rounded-chip text-[12.5px] font-medium whitespace-nowrap transition-[background-color,filter] disabled:opacity-50",
+              "inline-flex h-8 max-w-full items-center gap-1 rounded-chip text-tree-row font-medium whitespace-nowrap transition-[background-color,filter] disabled:opacity-50",
               b.label ? "px-3" : "px-2.5",
               BUTTON_TONE[b.kind] ?? "bg-surface text-ink shadow-btn enabled:hover:bg-hover",
             )}
@@ -369,7 +369,7 @@ export function Reactions({ reactions, onToggle, readOnly = false }: { reactions
         const label = catalog?.emojis[r.key.toLowerCase()]?.label || r.key;
         const title = who ? t("inbox-larkthread.reacted_by", { names: who, emoji: label }) : label;
         const className = cx(
-          "flex h-6 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium whitespace-nowrap tabular-nums transition-colors",
+          "flex h-6 items-center gap-1 rounded-full px-2 text-submeta font-medium whitespace-nowrap tabular-nums transition-colors",
           r.mine ? "bg-accent-tint text-accent-ink shadow-[inset_0_0_0_1px_var(--color-accent)]" : "bg-field text-ink-2 enabled:hover:bg-hover",
         );
         const content = <><EmojiImage name={r.key} size={16} catalog={catalog} />{r.count}</>;
@@ -435,12 +435,12 @@ export function ReactionPicker({ mine, onPick, onClose }: { mine: Set<string>; o
           {keys.length > 0 && <div className="grid grid-cols-7 gap-1">{keys.map((k) => cell(k, 28))}</div>}
           {(catalog?.groups ?? []).map((g) => (
             <div key={g.title}>
-              <p className="mb-1 text-[11.5px] font-medium text-ink-3">{g.title}</p>
+              <p className="mb-1 text-submeta font-medium text-ink-3">{g.title}</p>
               <div className="grid grid-cols-7 gap-1">{g.keys.map((k) => cell(k, 24))}</div>
             </div>
           ))}
-          {catalog && !catalog.groups.length && !keys.length && <p className="py-4 text-center text-[12.5px] text-ink-3">{t("inbox-larkthread.reactions_empty")}</p>}
-          {failed && <p className="text-[12px] text-red">{t("inbox-larkthread.reactions_failed")}</p>}
+          {catalog && !catalog.groups.length && !keys.length && <p className="py-4 text-center text-tree-row text-ink-3">{t("inbox-larkthread.reactions_empty")}</p>}
+          {failed && <p className="text-label text-red">{t("inbox-larkthread.reactions_failed")}</p>}
         </div>
       )}
     </Dialog>
@@ -516,31 +516,31 @@ export function ProfileDialog({
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1.5">
             <span className="truncate text-[16px] font-semibold text-ink">{name}</span>
-            {bot && <span className="shrink-0 rounded-chip bg-field px-1 text-[10px] text-ink-3">{t("inbox-larkthread.bot")}</span>}
-            {p?.relation?.external && <span className="shrink-0 rounded-chip bg-orange-tint px-1 text-[10px] text-orange">{t("inbox-larkthread.external")}</span>}
+            {bot && <span className="shrink-0 rounded-chip bg-field px-1 text-label text-ink-3">{t("inbox-larkthread.bot")}</span>}
+            {p?.relation?.external && <span className="shrink-0 rounded-chip bg-orange-tint px-1 text-label text-orange">{t("inbox-larkthread.external")}</span>}
           </p>
-          {subtitle && <p className="truncate text-[12px] text-ink-3">{subtitle}</p>}
-          {p?.customStatus?.title && <p className="mt-0.5 truncate text-[12px] text-ink-2">{p.customStatus.title}</p>}
+          {subtitle && <p className="truncate text-label text-ink-3">{subtitle}</p>}
+          {p?.customStatus?.title && <p className="mt-0.5 truncate text-label text-ink-2">{p.customStatus.title}</p>}
         </div>
       </div>
       {!p && !error && <div className="pt-3"><Loading /></div>}
       {error && (
         <div className="flex items-center gap-2 pt-3">
-          <p className="min-w-0 flex-1 text-[12.5px] text-red">{t("inbox-larkthread.profile_failed", { error })}</p>
+          <p className="min-w-0 flex-1 text-meta text-red">{t("inbox-larkthread.profile_failed", { error })}</p>
           <Button tone="quiet" icon="retry" onClick={() => setRound((n) => n + 1)}>{t("inbox-larkthread.retry")}</Button>
         </div>
       )}
-      {p?.description && <p className="mt-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-2">{p.description}</p>}
+      {p?.description && <p className="mt-3 text-meta leading-relaxed whitespace-pre-wrap text-ink-2">{p.description}</p>}
       {(rows.length > 0 || p?.relation?.tenantName) && (
         <dl className="mt-3 divide-y divide-line rounded-card bg-inset px-3 shadow-hairline">
           {p?.relation?.tenantName && (
-            <div className="flex gap-3 py-2 text-[12.5px]">
+            <div className="flex gap-3 py-2 text-meta">
               <dt className="w-16 shrink-0 text-ink-3">{t("inbox-larkthread.field_tenant")}</dt>
               <dd className="min-w-0 flex-1 break-words text-ink">{p.relation.tenantName}</dd>
             </div>
           )}
           {rows.map((r, i) => (
-            <div key={i} className="flex gap-3 py-2 text-[12.5px]">
+            <div key={i} className="flex gap-3 py-2 text-meta">
               <dt className="w-16 shrink-0 text-ink-3">{r.label}</dt>
               <dd className="min-w-0 flex-1 break-words text-ink">
                 {r.url ? <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-accent-ink hover:underline">{r.value}</a> : r.value}

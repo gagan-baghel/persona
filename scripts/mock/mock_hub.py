@@ -3,6 +3,7 @@
 
     python3 scripts/mock/mock_hub.py            # listens on 127.0.0.1:18760 (PORT=… to change)
 
+MOCK_USAGE=pool serves an account pool for quota performance tests (MOCK_USAGE_ACCOUNTS defaults to 300).
 Pair the app with it: -pairURL "persona://pair?url=http%3A%2F%2F127.0.0.1%3A18760&token=mock" (any token works).
 It serves machines, agents, conversations, interactions and the inbox, enough for the main screens; requests it
 does not know are logged to stderr as MISSING. Timestamps are relative to when it starts. See docs/operations/testing.md.
@@ -16,6 +17,38 @@ from urllib.parse import urlparse, parse_qs, unquote
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from persona_identity import CONTEXT_TAG_PATTERN, FILE_TAG_PATTERN
+
+
+def _configure_utf8_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+if __name__ == "__main__":
+    _configure_utf8_stdio()
+
+
+class TimeZoneDatabaseMissing(RuntimeError):
+    """Python has no IANA time zone database, so no zone can be read, UTC included (#32456). macOS and most Linux systems
+    have one; Windows has none of its own, only the tzdata package."""
+
+
+def zone_info(name):
+    """ZoneInfo(name), raising TimeZoneDatabaseMissing instead of ZoneInfoNotFoundError when there is no time zone
+    database at all: a caller's fallback for a zone it does not know (UTC, a 400) would otherwise stand in for every zone."""
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        try:
+            ZoneInfo("UTC")
+        except ZoneInfoNotFoundError:
+            raise TimeZoneDatabaseMissing(
+                f"no time zone found for {name!r}: this Python has no IANA time zone database. Install the tzdata package "
+                "into the Python that runs the mock hub (python -m pip install -r scripts/ci/requirements.txt; tests start "
+                "it with python3 -I, which skips pip install --user)") from None
+        raise
 
 PORT = int(os.environ.get("PORT", "18760"))
 # MOCK_CHILD_SESSIONS=1 (#5120) builds on the Paseo computer: its agent's created agents are its children.
@@ -2522,6 +2555,14 @@ if os.environ.get("MOCK_QUEUE") == "agy":
         capabilities={"read": True, "send": True, "interrupt": True, "approve": True, "terminal": True, "modes": False,
                       "queue_edit": False, "queue_send_now": True})
 
+# MOCK_QUEUE=held (#31310): the queued widget session is a T3 Code thread after Stop: T3 Code holds its queue until Send
+# now, nothing runs (the background command Stop ended is gone), so the queue panel says it is paused.
+if os.environ.get("MOCK_QUEUE") == "held":
+    next(s for s in SESSIONS if s["session_id"] == WIDGET).update(
+        status="unknown", state="unknown", source_kind="runtime", host="t3code", background=[], loop=None,
+        capabilities={"read": True, "send": True, "interrupt": True, "terminal": False, "modes": False,
+                      "queue_edit": False, "queue_send_now": True})
+
 # MOCK_UNDELIVERED=1 (#10194, docs/assistant/assistant.md "Messages that could not go in"): the first Persona chat could
 # not start, and its manager keeps two of the owner's messages: one it sends again by itself, one that gave up (Retry /
 # Delete).
@@ -2890,9 +2931,77 @@ RUNS = sorted([
     run("run_morning_3", "routine", "morning", "早报", prev_at("09:00", WEEKDAYS, back=3), "ok", machine_id="server", session_id=ASK2),
     run("run_morning_4", "routine", "morning", "早报", prev_at("09:00", WEEKDAYS, back=4), "ok", machine_id="server", session_id=ASK2),
 ], key=lambda r: r["at"], reverse=True)
+RUN_STATES = None  # None: omit run_states (legacy hub shape); list: emit run_states alongside terminal runs
 if os.environ.get("MOCK_SCHEDULE") == "empty":
     SCHEDULE[:], RUNS[:] = [], []
 SCHEDULE_START = copy.deepcopy({"schedule": SCHEDULE, "runs": RUNS})  # a dict, so scripts/android.sh anonymises it too
+
+
+def apply_schedule_outcomes_mode(mode):
+    """Switch the mock schedule between phased `run_states`, delayed completion (`settled`), legacy `runs`, and default."""
+    global RUN_STATES
+    start = copy.deepcopy(SCHEDULE_START)
+    SCHEDULE[:], RUNS[:] = start["schedule"], start["runs"]
+    RUN_STATES = None
+    if mode in ("", "reset"):
+        return {"ok": True, "mode": "reset"}
+    if mode == "legacy":
+        RUNS[:] = [
+            run("run_leg_ok", "routine", "morning", "早报", ago(minutes=12), "ok", ago(minutes=12),
+                machine_id="server", session_id=ASK2),
+            run("run_leg_fail", "routine", "rt_weekly", "周报", ago(hours=2), "failed", ago(hours=2),
+                error="assistant machine is offline"),
+        ]
+        return {"ok": True, "mode": "legacy"}
+    if mode in ("phases", "settled"):
+        settled = mode == "settled"
+        for t in SCHEDULE:
+            if t["id"] == "morning":
+                t["last_phase"] = "succeeded" if settled else "accepted"
+                t["last_phase_at"] = ago(minutes=2)
+                t["last_status"] = "ok"
+            elif t["id"] == "fu_patrol":
+                t["last_phase"] = "running"
+                t["last_phase_at"] = ago(minutes=4)
+                t["last_status"] = "ok"
+            elif t["id"] == "rt_patrol":
+                t["last_phase"] = "unconfirmed"
+                t["last_phase_at"] = ago(minutes=8)
+                t["last_status"] = "failed"
+                t["machine_id"] = "server"
+                t["session_id"] = ASK1
+                t.pop("last_session_id", None)
+                t.pop("run_session_id", None)
+            elif t["id"] == "rt_weekly":
+                t["last_phase"] = "failed"
+                t["last_phase_at"] = ago(minutes=15)
+            elif t["id"] == "evening":
+                t["last_phase"] = "skipped"
+                t["last_phase_at"] = ago(minutes=20)
+        all_states = [
+            run("run_acc", "routine", "morning", "早报", ago(minutes=2), "ok", ago(minutes=2),
+                phase="succeeded" if settled else "accepted", machine_id="server", session_id=ASK2),
+            run("run_running", "routine", "fu_patrol", "Agent 巡检", ago(minutes=4), "ok", ago(minutes=4),
+                phase="running", machine_id="server", session_id=ASK2),
+            run("run_unconfirmed", "routine", "rt_patrol", "项目巡检", ago(minutes=8), "failed", ago(minutes=8),
+                phase="unconfirmed", delivery_unknown=True, origin_machine_id="server", origin_session_id=ASK1),
+            run("run_future", "followup", "fu_ci", "看看 CI 跑完没有", ago(minutes=11), "ok", ago(minutes=11),
+                phase="queued_remote", machine_id="server", session_id=ASK2),
+            run("run_succeeded", "routine", "morning", "早报", ago(minutes=14), "ok", ago(minutes=14),
+                phase="succeeded", machine_id="server", session_id=ASK2),
+            run("run_failed", "routine", "rt_weekly", "周报", ago(minutes=18), "failed", ago(minutes=18),
+                phase="failed", error="assistant machine is offline"),
+            run("run_skipped", "routine", "evening", "晚间回顾", ago(minutes=24), "skipped", ago(minutes=24),
+                phase="skipped", owner_skipped=True),
+        ]
+        terminal = [r for r in all_states if r.get("phase") in ("succeeded", "failed", "skipped") and not r.get("delivery_unknown")]
+        RUNS[:] = terminal
+        RUN_STATES = all_states if len(terminal) != len(all_states) else None
+        return {"ok": True, "mode": mode}
+    return {"ok": False, "mode": mode}
+
+
+# MOCK_SCHEDULE_OUTCOMES, which starts the hub in one of these modes, is scripts/mock/schedule_outcomes_mock.py's (#32067).
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -3012,6 +3121,8 @@ ASSISTANT_CONFIG = {"machine_id": "server", "launcher": "claude", "timezone": "A
                     "main_supervises_own_tasks": False,
                     # idle Agents stop after this many hours, their terminal kept (#4754); 0 is never
                     "idle_close_hours": 12,
+                    # done Agents with no running work stop after this many quiet minutes; 0 is never
+                    "done_close_minutes": 30,
                     # Start what the owner asked for right away (#2559), on by default; the workspace a dispatched task
                     # prefers (#3659); fixing unhelpful session names (#4965): on, at most once, no regular updates.
                     # Left out with MOCK_LEGACY_HUB (Agent Follow-Up, #7005).
@@ -3063,7 +3174,7 @@ def assistant_state(space="", archived=False):
         out["todos_v2"] = MANAGER_TODOS_V2.get(MANAGERS["default"], TODOS_V2_DEFAULT)
         out["integrations_v2"] = MANAGER_INTEGRATIONS_V2.get(MANAGERS["default"], INTEGRATIONS_V2_DEFAULT)
         out.update(agent_tasks=cfg["agent_tasks"], task_lessons=cfg["task_lessons"], memory_dreaming=cfg["memory_dreaming"], orchestration_policy=cfg["orchestration_policy"], close_ended_terminals=cfg["close_ended_terminals"], inbox_signals=cfg["inbox_signals"], archive_closed_days=cfg["archive_closed_days"],
-                   idle_close_hours=cfg["idle_close_hours"], kb_topics=cfg["kb_topics"],
+                   idle_close_hours=cfg["idle_close_hours"], done_close_minutes=cfg["done_close_minutes"], kb_topics=cfg["kb_topics"],
                    main_supervises_own_tasks=cfg["main_supervises_own_tasks"], next_suggestions=cfg["next_suggestions"],
                    auto_supervision_mode=cfg["auto_supervision_mode"], auto_supervision_messages=cfg["auto_supervision_mode"] != "off",
                    claude_interactive=cfg["claude_interactive"],
@@ -4314,6 +4425,11 @@ MINUTES_SHAPE_START = os.environ.get("MOCK_RECORDING_MINUTES_SHAPE", "legacy")
 if MINUTES_SHAPE_START not in MINUTES_SHAPES:
     sys.exit("mock hub: MOCK_RECORDING_MINUTES_SHAPE must be one of %s" % ", ".join(MINUTES_SHAPES))
 RECORDING_MINUTES = [os.environ.get("MOCK_RECORDING_MINUTES", "pending")]
+# The zone minutes give their clock times in (minutes_span, minutes_markdown and recording_minutes_debates_mock.py's
+# wrapper of it), as the hub's archive zone (server/internal/kb/zone.go Store.Zone: the user's saved zone, time.Local
+# until set). None: this machine's own. Tests set one here, not through TZ and time.tzset, which Windows does not have
+# (#32456).
+MINUTES_ZONE = None
 # Titles (#8873, docs/assistant/meeting-minutes.md "Titles (#8873)"): MOCK_RECORDING_TITLES=1, or POST /mock/recording_titles
 # {"on": true}, names a recording nobody named (no title, no calendar title) once it has 40 characters of text, as the hub's
 # live title does: the subject before a colon in its first line with one (导出：… → 导出), else its first line, at most 15
@@ -4432,7 +4548,7 @@ def day_result(rid, status, put=False, fallback=None):
 
 
 def day_clock(rec, seconds):
-    return (day_time(rec["started_at"]) + timedelta(seconds=seconds)).astimezone(ZoneInfo(rec["tz"])).strftime("%H:%M")
+    return (day_time(rec["started_at"]) + timedelta(seconds=seconds)).astimezone(zone_info(rec["tz"])).strftime("%H:%M")
 
 
 def day_action_key(action):
@@ -4466,7 +4582,7 @@ def day_recap(rid, rec, version):
     segs = sorted((s for s in rec["segments"] if s["text"] and s["start"] <= rec["coverage"]["to"]), key=lambda s: s["start"])
     groups, actions, used_todos = {}, [], set()
     for seg in segs:
-        hour = (day_time(rec["started_at"]) + timedelta(seconds=seg["start"])).astimezone(ZoneInfo(rec["tz"])).isoformat()[:13]
+        hour = (day_time(rec["started_at"]) + timedelta(seconds=seg["start"])).astimezone(zone_info(rec["tz"])).isoformat()[:13]
         kind = "meeting" if "会议" in seg["text"] or "meeting" in seg["text"].lower() else "outside"  # i18n-ignore: fixture keywords
         entry = groups.setdefault((hour, kind), {"from": seg["start"], "to": seg["end"], "kind": kind,
                                                 "title": seg["text"], "points": []})
@@ -4481,7 +4597,7 @@ def day_recap(rid, rec, version):
                 action["todo_id"] = min(matches, key=lambda t: abs(t["at"] - action["at"]))["todo_id"]
                 used_todos.add(action["todo_id"])
             actions.append(action)
-    cutoff = datetime.strptime(rec["day"], "%Y-%m-%d").replace(tzinfo=ZoneInfo(rec["tz"])) + timedelta(days=1, hours=6)
+    cutoff = datetime.strptime(rec["day"], "%Y-%m-%d").replace(tzinfo=zone_info(rec["tz"])) + timedelta(days=1, hours=6)
     reason = "complete" if rec.get("complete") else "cutoff" if datetime.now(timezone.utc) >= cutoff else ""
     covers = rec["coverage"]["to"]
     gaps = [{**g, "to": min(g["to"], covers)} for g in rec["coverage"]["gaps"] if g["from"] < covers]
@@ -4541,7 +4657,7 @@ def day_put(h, rid, raw):
         datetime.strptime(day, "%Y-%m-%d")
         zone = body.get("tz", ASSISTANT_CONFIG["timezone"])
         if not isinstance(zone, str): raise ValueError("invalid tz")
-        ZoneInfo(zone)
+        zone_info(zone)
         part = body.get("part", 1)
         if type(part) is not int or not 1 <= part <= 99: raise ValueError("invalid part")
         day_time(body["started_at"])
@@ -4661,10 +4777,10 @@ def recording_minutes_next(rid):
 
 def minutes_span(body):
     """`when`, `start` and `end` as the hub writes them (server/internal/modules/recording/writers/minutes.go `minutesWhen`, #4713): the recording's
-    own start to its end (`duration`, or `ended_at` when later; at least a minute) in the local zone. `when` adds the end's
+    own start to its end (`duration`, or `ended_at` when later; at least a minute) in MINUTES_ZONE. `when` adds the end's
     date when it is another day; `start` / `end` are RFC 3339 with the offset, whole seconds, for the apps to format."""
     def at(v):
-        try: return datetime.fromisoformat(str(v).replace("Z", "+00:00")).astimezone().replace(microsecond=0)
+        try: return datetime.fromisoformat(str(v).replace("Z", "+00:00")).astimezone(MINUTES_ZONE).replace(microsecond=0)
         except (TypeError, ValueError): return None
     start = at(body.get("started_at"))
     if not start: return {"when": None}
@@ -4892,13 +5008,13 @@ def minutes_overview(m, segs, lang):
 
 
 def minutes_markdown(m, body, lang, ov=None):
-    """minutes.md as the hub writes it (modules/recording/writers/minutes.go renderMinutes): with clock times in the local zone, sections with
+    """minutes.md as the hub writes it (modules/recording/writers/minutes.go renderMinutes): with clock times in MINUTES_ZONE, sections with
     nothing left out, the fixed words from the hub's kb-minutes.json in the minutes' language. With the overview ov (the
     overview shape's; a malformed one is never laid out) it follows the contract's "Markdown" (#6563): the headline, the
     core conclusions, the topics under their group headings (or as the sections with one untitled group) with decisions
     after "Decided: ", the action items and open questions as before with no checkbox, a literal * escaped in every text
     the minutes hold, then the AI note. Without one it is the legacy layout, byte for byte."""
-    try: start = datetime.fromisoformat(str(body.get("started_at")).replace("Z", "+00:00")).astimezone()
+    try: start = datetime.fromisoformat(str(body.get("started_at")).replace("Z", "+00:00")).astimezone(MINUTES_ZONE)
     except (TypeError, ValueError): start = None
     clock = lambda sec: "[" + ((start + timedelta(microseconds=math.trunc(sec * 1_000_000 if isinstance(sec, (int, float)) else 0)))
                                .strftime("%H:%M:%S") if start else "00:00:00") + "] "
@@ -6041,14 +6157,15 @@ def live_clock(rec, seconds):
     """The clock time a batch gives the moment `seconds` from recording rec's start, as the hub's kb.LiveClock: its
     started_at plus the seconds in the assistant's time zone now (Settings › Assistant), HH:MM. A batch's [HH:MM] and
     the minute a highlight's said_at names; offsets (the topics', a heard question's, the follow-up's) stay clock_of's.
-    A started_at the mock cannot read counts as 1970-01-01T00:00:00Z, a zone it does not know as UTC."""
+    A started_at the mock cannot read counts as 1970-01-01T00:00:00Z, a zone it does not know as UTC (no time zone
+    database at all is TimeZoneDatabaseMissing, not UTC)."""
     try:
         start = datetime.fromisoformat(str(rec.get("started_at") or "").replace("Z", "+00:00"))
     except ValueError:
         start = datetime(1970, 1, 1)
     if start.tzinfo is None: start = start.replace(tzinfo=timezone.utc)
     try:
-        zone = ZoneInfo(ASSISTANT_CONFIG.get("timezone") or "UTC")
+        zone = zone_info(ASSISTANT_CONFIG.get("timezone") or "UTC")
     except (ValueError, ZoneInfoNotFoundError):
         zone = timezone.utc
     return (start + timedelta(seconds=seconds)).astimezone(zone).strftime("%H:%M")
@@ -11916,7 +12033,8 @@ TERMINAL_STREAM = bool(os.environ.get("MOCK_TERMINAL_STREAM"))
 
 def terminal_frames(cols=96, rows=24, ticks=40):
     if os.environ.get("MOCK_TERMINAL_FIXTURE"):  # frames recorded from herdr (apple/PersonaTests/Fixtures/terminal-observe.jsonl)
-        recorded = [json.loads(l) for l in open(os.environ["MOCK_TERMINAL_FIXTURE"]) if l.startswith("{")]
+        with open(os.environ["MOCK_TERMINAL_FIXTURE"], encoding="utf-8") as _f:
+            recorded = [json.loads(l) for l in _f if l.startswith("{")]
         return [{"seq": i + 1, "full": f["full"], "cols": f["width"], "rows": f["height"], "data": f["bytes"]}
                 for i, f in enumerate(recorded)]
     E = "\x1b["
@@ -12069,7 +12187,8 @@ def mock_orca_panes(mid):
 def mock_panes_file(mid):
     """MOCK_PANES_FILE=<json>: the answers of real computers saved locally ({"panes": {id: answer}}), handed out in order to
     the mock's computers. The file stays out of the repository."""
-    answers = list(json.load(open(os.environ["MOCK_PANES_FILE"])).get("panes", {}).values())
+    with open(os.environ["MOCK_PANES_FILE"], encoding="utf-8") as _f:
+        answers = list(json.load(_f).get("panes", {}).values())
     ids = [m["id"] for m in MACHINES]
     i = ids.index(mid) if mid in ids else -1
     a = answers[i] if 0 <= i < len(answers) else {"hosts": []}
@@ -12849,6 +12968,7 @@ KEYS = []  # bodies of …/keys (the terminal's key bar and text field; GET /moc
 REWINDS = []  # bodies of …/rewind (#2436; GET /mock/rewinds)
 QUEUE_EDITS = []  # bodies of …/queue with the queue they pulled back (GET /mock/queue)
 SEND_NOWS = []  # "machine/session" of every …/queue/send-now, refused ones too (GET /mock/send_nows; #7169: one tap, one)
+RELAY_DELIVERS = []  # conversation IDs of every POST …/relays/deliver (GET /mock/relay_delivers; #31884)
 UPLOADS = []  # files received (GET /mock/uploads)
 SENT = []  # bodies of sends, one per client_msg_id (GET /mock/sent)
 SENT_TO = []  # where each of them went: machine_id, session_id, client_msg_id, text (GET /mock/sent_to)
@@ -13346,10 +13466,11 @@ def inbox_done(query):
 
 def inbox_done_days(query):
     """GET /api/v1/inbox/done/days?tz=: the done items per calendar day in tz, newest day first (#2967); None: a bad zone."""
-    from zoneinfo import ZoneInfo
     tz = (query.get("tz") or [""])[0]
     try:
-        zone = ZoneInfo(tz) if tz and tz != "Local" else None
+        zone = zone_info(tz) if tz and tz != "Local" else None
+    except TimeZoneDatabaseMissing:
+        raise
     except Exception:
         zone = None
     if zone is None:
@@ -15271,7 +15392,7 @@ def model_configuration(include_uses=False):
             purpose = dict(id=pid, category_id=category, name=name, group=group, kind=kind,
                            override=binding if pid == category else {}, effective=effective,
                            revision=stored["revision"], inherited_from="现有默认" if pid == category else group,
-                           fields=(["provider", "model"] if kind == "api" else ["provider", "model", "effort"]) if pid == category else [],
+                           fields=(["provider", "model"] if kind == "api" else ["provider", "model", "effort", "permission_mode"]) if pid == category else [],
                            provider_ids=[p["id"] for p in providers if p["kind"] == kind], status="未验证")
             if pid in MODEL_SCOPES:
                 purpose["uses"] = [{"name": use} for use in MODEL_SCOPES[pid] + (MEETING_USES.get(pid, []) if MEETING_MODELS else [])]
@@ -19536,7 +19657,7 @@ def sessions_reads(reset):
 
 
 def summary_row(s):
-    """A summary=1 row as the hub's runtimeSummary (server/internal/hub/sessions_list.go) writes it: no background,
+    """A summary=1 row as sessionlist.RuntimeSummary (server/internal/sessionlist/runtime_summary.go) writes it: no background,
     subagents or workflows arrays; counts and the newest running run's progress, without its agents and phases."""
     runs = [w for w in s.get("workflows") or [] if w.get("running")]
     bg = s.get("background") or []
@@ -20414,7 +20535,8 @@ def personas():
             if pid == "persona" or pid in RETIRED_LOOK_IDS or pid.startswith(".") or pid in seen or not os.path.isfile(mpath):
                 continue
             seen.add(pid)
-            m = json.load(open(mpath))
+            with open(mpath, encoding="utf-8") as _f:
+                m = json.load(_f)
             tiers = m.get("tiers")
             if not tiers:
                 rev, total = _persona_rev(root, _persona_files(root))
@@ -20473,7 +20595,8 @@ def _ext_looks():
     """id → (manifest, files, extension id, extension name, app_icon_fallback) of MOCK_LOOKS's looks."""
     if not LOOKS_ROOT or not os.path.isfile(os.path.join(LOOKS_ROOT, "persona-extension.json")):
         return {}
-    ext = json.load(open(os.path.join(LOOKS_ROOT, "persona-extension.json")))
+    with open(os.path.join(LOOKS_ROOT, "persona-extension.json"), encoding="utf-8") as _f:
+        ext = json.load(_f)
     out = {}
     for l in ext.get("contributes", {}).get("looks", []):
         if l["id"] in RETIRED_LOOK_IDS or l["id"] in {"persona", "nwverse"}:
@@ -20884,7 +21007,8 @@ def make_uploaded_look(name, image, subtitle="", lid=None, color="auto", states=
             source["states"] = source_states
     if subtitle:
         m["subtitle"] = subtitle
-    json.dump(m, open(os.path.join(root, "persona.json"), "w"), ensure_ascii=False, indent=2)
+    with open(os.path.join(root, "persona.json"), "w", encoding="utf-8") as _f:
+        json.dump(m, _f, ensure_ascii=False, indent=2)
     return lid
 
 
@@ -20985,7 +21109,8 @@ def look_uploads_route(handler, method, p, raw):
             if any(x["id"] == lid for x in personas()):
                 return _look_err(handler, 409, "not_uploaded", "Only avatars made from an uploaded image can be edited here")
             return _look_err(handler, 404, "not_found", "This avatar is no longer on the Persona server")
-        m = json.load(open(mpath))
+        with open(mpath, encoding="utf-8") as _f:
+            m = json.load(_f)
         if (m.get("source") or {}).get("kind") != "upload":
             return _look_err(handler, 409, "not_uploaded", "Only avatars made from an uploaded image can be edited here")
         body = json.loads(raw or b"{}")
@@ -21115,7 +21240,8 @@ def look_uploads_route(handler, method, p, raw):
             m["colors"] = _look_palette(seed)
             source["color"] = {"seed": seed, "auto": True}
         m["source"] = source
-        json.dump(m, open(mpath, "w"), ensure_ascii=False, indent=2)
+        with open(mpath, "w", encoding="utf-8") as _f:
+            json.dump(m, _f, ensure_ascii=False, indent=2)
         _push_live({"type": "personas"})
         looks = looks_list()
         handler.send_json({"look": next(l for l in looks if l["id"] == lid)})
@@ -21234,7 +21360,7 @@ if ASSISTANT_RUN:
 REPLAY = {"left": [], "sid": None, "mid": None}
 if os.environ.get("MOCK_ASSISTANT_REPLAY"):
     _path, _upto = os.environ["MOCK_ASSISTANT_REPLAY"].rsplit(":", 1)
-    with open(_path) as _f:
+    with open(_path, encoding="utf-8") as _f:
         _all = json.load(_f)["items"]
     ITEMS[ASK1] = [x for x in _all if x["seq"] <= int(_upto)]
     REPLAY["left"] = [x for x in _all if x["seq"] > int(_upto)]
@@ -21696,7 +21822,7 @@ def search_index_text(item):
     return text if text.strip() else None
 
 
-# A reply's Markdown as the chat shows it (#7072): the manager's searchPlain (server/internal/chatsearch/text.go),
+# A reply's Markdown as the chat shows it (#7072): the manager's searchPlain (server/internal/chatsearch/searchtext/index.go),
 # pattern for pattern; spec/fixtures/chat-search checks both.
 _PLAIN_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _PLAIN_RULE = re.compile(r"^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
@@ -24867,8 +24993,11 @@ def clipboard_call(method, path, body):
     return {"error": "method not allowed"}, 405
 
 def mock_usage_windows():
-    """GET /api/v1/usage/windows (#2432): two Codex / Claude accounts relative to now; MOCK_USAGE=none has none,
-    MOCK_USAGE=stale has the Claude account read two hours ago and out of date (#1906: ultracode's quota line says so)."""
+    """GET /api/v1/usage/windows (#2432): example Claude and Codex accounts relative to now.
+
+    MOCK_USAGE=none returns no accounts, stale gives an old Claude sample, and gateways mixes local and gateway accounts.
+    The usage_windows_mock domain supplies MOCK_USAGE=pool with MOCK_USAGE_ACCOUNTS accounts (default 300).
+    """
     if os.environ.get("MOCK_USAGE") == "none":
         return {"accounts": []}
     now = time.time()
@@ -27346,8 +27475,9 @@ def model_defaults_launchers(h, p, q):
         if purpose.get("runtimes"):
             default["runtime"] = b.get("runtime") or "cli"
     out = {"launchers": machine_launchers(p.split("/")[4]), "default": default}
-    if pid == "agent.new":
+    if pid in ("agent.new", "assistant"):  # the main chat's menu says why too (hub mainChatUnavailable)
         out = with_own_service_unavailable(out, p.split("/")[4], h.headers.get("Accept-Language"))
+    if pid == "agent.new":
         # "New agent"'s presets (#2225): the tiers of the profile in use whose launcher this machine starts
         out["tiers"] = [{"name": name, **tier} for name, tier in sorted(MOCK_PRESETS.items())]
         out["tiers_profile"] = {"id": "performance", "name": "Performance"}
@@ -28112,6 +28242,7 @@ class H(BaseHTTPRequestHandler):
                 photo = {"mime": "image/png", "data": mock_png()}
                 QUEUED_PHOTOS["请看图片"] = [photo for _ in range(int(q.get("photos", ["1"])[0] or 1))]
                 QUEUE_EDITS.clear()
+                RELAY_DELIVERS.clear()
                 push_machine(ASSISTANT[0]["machine_id"])
             DOMAINS.reset()  # last, so a domain's hook can put back what the reset above rebuilt
             return self.send_json({"ok": True})
@@ -28155,6 +28286,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/mock/queue": return self.send_json(queue_messages(q.get("text", [None])[0], "clear" in q, int(q.get("photos", ["0"])[0] or 0)))
         if p == "/mock/queue_edits": return self.send_json({"edits": QUEUE_EDITS})
         if p == "/mock/send_nows": return self.send_json({"send_nows": SEND_NOWS})
+        if p == "/mock/relay_delivers": return self.send_json({"relay_delivers": RELAY_DELIVERS})
         if p == "/mock/terminal_input": return self.send_json({"input": TERMINAL_INPUT})
         if p == "/mock/terminal_node":
             state, mid = q.get("state", [""])[0], q.get("machine", [TERMINAL_NODE["machine"]])[0]
@@ -28391,7 +28523,12 @@ class H(BaseHTTPRequestHandler):
             return
         if p == "/api/v1/assistant/runs":
             ref = parse_qs(urlparse(self.path).query).get("ref", [""])[0]
-            return self.send_json({"runs": [r for r in RUNS if not ref or r["ref_id"] == ref]})
+            body = {"runs": [r for r in RUNS if not ref or r["ref_id"] == ref]}
+            if RUN_STATES is not None:
+                filtered_states = [r for r in RUN_STATES if not ref or r["ref_id"] == ref]
+                if len(filtered_states) != len(body["runs"]):
+                    body["run_states"] = filtered_states
+            return self.send_json(body)
         if p == "/api/v1/assistant/places":
             return self.send_json({"places": PLACES})
         if p == "/api/v1/assistant/memory":
@@ -28404,10 +28541,12 @@ class H(BaseHTTPRequestHandler):
             return self.send_json({"path": path, "name": path.rsplit("/", 1)[1], "size": len(HEALTH_REPORT_RECORD.encode()), "text": HEALTH_REPORT_RECORD, "truncated": False, "is_dir": False})
         if p == "/mock/schedule": return self.send_json({"ran": SCHEDULE_RAN})
         if p == "/mock/schedule/reset":  # back to the starting schedule (captures that ran or cancelled something)
-            start = copy.deepcopy(SCHEDULE_START)
-            SCHEDULE[:], RUNS[:] = start["schedule"], start["runs"]
+            apply_schedule_outcomes_mode("reset")
             del SCHEDULE_RAN[:]
             return self.send_json({"ok": True})
+        if p == "/mock/schedule/outcomes":
+            mode = (q.get("mode") or ["phases"])[0]
+            return self.send_json(apply_schedule_outcomes_mode(mode))
         if p == "/mock/renamed": return self.send_json({"renamed": RENAMED})
         if p == "/mock/model-fallback/reset" and MODEL_FALLBACK:  # #2528: back to before "Back to configured model"
             for _s in SESSIONS + ASSISTANT:
@@ -30371,6 +30510,10 @@ class H(BaseHTTPRequestHandler):
                 hours = body["idle_close_hours"]
                 if not isinstance(hours, int) or isinstance(hours, bool) or not 0 <= hours <= 8760:
                     return self.send_json({"error": "idle_close_hours must be 0–8760"}, 400)
+            if "done_close_minutes" in body:  # 0–525600, as the hub checks it
+                minutes = body["done_close_minutes"]
+                if not isinstance(minutes, int) or isinstance(minutes, bool) or not 0 <= minutes <= 525600:
+                    return self.send_json({"error": "done_close_minutes must be 0–525600"}, 400)
             if "archive_closed_days" in body:  # 0–3650, as the hub checks it (#3618)
                 days = body["archive_closed_days"]
                 if not isinstance(days, int) or isinstance(days, bool) or not 0 <= days <= 3650:
@@ -30398,7 +30541,7 @@ class H(BaseHTTPRequestHandler):
             if error := update_labs(self, body): return self.send_json(*error)
             for key in ("dictation_transcription_mode", "dictation_transcription_extension"):
                 if key in body: ASSISTANT_CONFIG[key] = body[key]
-            for key in ("idle_close_hours", "archive_closed_days", "default_permission_mode"):
+            for key in ("idle_close_hours", "done_close_minutes", "archive_closed_days", "default_permission_mode"):
                 if key in body:
                     ASSISTANT_CONFIG[key] = body[key]
             for key in ("start_requested_tasks", "agent_auto_naming"):
@@ -30746,6 +30889,22 @@ class H(BaseHTTPRequestHandler):
                     push_machine(s["machine_id"])  # as the hub pushes the node's new row: a delta hub's app keeps pushed rows
                     return self.send_json({"ok": True})
             return self.send_json({"error": "session not found"}, 404)
+        if p.startswith("/api/v1/assistant/conversations/") and p.endswith("/relays/deliver"):  # owner Deliver now (#31884)
+            cid = unquote(p.split("/")[5])
+            RELAY_DELIVERS.append(cid)
+            s = next((x for x in ASSISTANT if x["session_id"] == cid), None)
+            if not s:
+                return self.send_json({"error": "conversation not found"}, 404)
+            queued = list(s.get("queued") or [])
+            relayed = s.get("queued_relayed") or 0
+            own_items = queued[:max(len(queued) - relayed, 0)]
+            relayed_items = queued[max(len(queued) - relayed, 0):]
+            promoted = [item for item in relayed_items if "（不唤醒）：" in item or "（稍后唤醒）：" in item]
+            kept_ordinary = [item for item in relayed_items if item not in promoted]
+            s["queued"] = own_items + kept_ordinary
+            s["queued_relayed"] = len(kept_ordinary)
+            push_machine(s["machine_id"])
+            return self.send_json({"queued_count": len(promoted)})
         if p.startswith("/api/v1/sessions/") and p.endswith("/queue/send-now"):  # node session.queue.send_now (#6088)
             SEND_NOWS.append(p.split("/")[4] + "/" + p.split("/")[5])
             s = next((x for x in SESSIONS + ASSISTANT if x["session_id"] == p.split("/")[5]), None)
@@ -32521,7 +32680,7 @@ def mock_showcase(handler, ui, body):
              "action": {"id": "snapshot-" + name, "push": {"ui": name, "title": name}}}
             for name in names]}]}
     elif ui in names:
-        view = json.loads((root / (ui + ".json")).read_text())
+        view = json.loads((root / (ui + ".json")).read_text(encoding="utf-8"))
     else:
         handler.send_json({"error": "没有这个快照"}, 404)
         return True

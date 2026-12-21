@@ -13,9 +13,7 @@ import (
 // MigrationSQL is the SQL connection inside a controlled migration transaction. Callbacks use it for local SQL
 // and leave transaction boundaries and the migration ledger to the runner.
 type MigrationSQL struct {
-	tx      pgx.Tx
-	layout  migrationLayout
-	records schemaRecords
+	tx pgx.Tx
 }
 
 func (s MigrationSQL) Exec(ctx context.Context, query string, args ...any) (pgconn.CommandTag, error) {
@@ -36,9 +34,34 @@ type ControlledMigration struct {
 	Track              MigrationTrack
 	ID                 string
 	FromGeneration     int64
+	CutoffVersion      int64 // Last ordinary SQL version in this catalog step's prerequisite prefix.
 	RequiredMigrations []string
 	Transform          func(context.Context, MigrationSQL) error
 	Assert             func(context.Context, MigrationSQL) error
+	standaloneManager  string
+}
+
+// ForStandaloneManager binds a copy of a step to the stopped Manager's recovery set.
+func (m ControlledMigration) ForStandaloneManager(identity string) ControlledMigration {
+	m.standaloneManager = identity
+	return m
+}
+
+// RequirePrivateManagerDatabase checks the whole database because pg_dump and
+// restore cover every schema, including Hub tables outside the Manager's path.
+func RequirePrivateManagerDatabase(ctx context.Context, q queryRower) error {
+	var shared bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = ANY($1::text[]) AND c.relkind IN ('r','p','f','v','m')
+		AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema')`, hubOnlyTables()).Scan(&shared)
+	if err != nil {
+		return err
+	}
+	if shared {
+		return errors.New("controlled Manager upgrades require a separate database")
+	}
+	return nil
 }
 
 func (m ControlledMigration) Validate() error {
@@ -70,12 +93,16 @@ var ErrMigrationPrerequisite = errors.New("controlled migration prerequisites ar
 
 // ApplyControlledMigration is the database half of opt-in migration execution. The caller supplies installation
 // permission and any required writer stop and backup before invoking it. The lock, recheck, transform, assertion and
-// receipt all belong to one transaction. A repeat with the same unit ID and generation returns the durable receipt.
-func ApplyControlledMigration(ctx context.Context, d *DB, m ControlledMigration) (MigrationReceipt, error) {
+// receipt all belong to one transaction. Supply the candidate policy only on the final step to finish ordinary SQL
+// and verify writable startup. A repeat with the same unit ID and generation returns the durable receipt.
+func ApplyControlledMigration(ctx context.Context, d *DB, m ControlledMigration, final *CompatibilityPolicy) (MigrationReceipt, error) {
 	if err := m.Validate(); err != nil {
 		return MigrationReceipt{}, err
 	}
-	receipt := MigrationReceipt{m.Track, m.ID, m.FromGeneration + 1}
+	if final != nil && final.Track != m.Track {
+		return MigrationReceipt{}, ErrMigrationPrerequisite
+	}
+	receipt := m.receipt()
 	// Use a fresh statement snapshot after waiting for a concurrent migration to commit.
 	err := d.pool.txFunc(WithAcquireWait(ctx, 0), pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockMigrationTx(ctx, tx); err != nil {
@@ -84,6 +111,21 @@ func ApplyControlledMigration(ctx context.Context, d *DB, m ControlledMigration)
 		layout, err := readMigrationLayout(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if m.standaloneManager != "" {
+			identity, err := layout.identity(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if identity != m.standaloneManager {
+				return fmt.Errorf("%w: standalone Manager database or schema changed", ErrMigrationPrerequisite)
+			}
+			if err := RequirePrivateManagerDatabase(ctx, tx); err != nil {
+				return err
+			}
+			if err := layout.useMigrationSchema(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if !layout.split {
 			return ErrMigrationPrerequisite
@@ -98,20 +140,10 @@ func ApplyControlledMigration(ctx context.Context, d *DB, m ControlledMigration)
 			}
 			return nil
 		}
-		l.normalizeRenumbered()
-		if !m.Matches(l) {
+		if !m.Matches(l.normalizedCopy()) {
 			return ErrMigrationPrerequisite
 		}
-		return applyMigration(ctx, tx, layout.relation(), upgradePrefix+m.Track.part, migrationFile{upgradePrefix + m.ID, -receipt.Generation}, func() error {
-			sql := MigrationSQL{tx: tx, layout: layout, records: l.records}
-			if err := m.Transform(ctx, sql); err != nil {
-				return fmt.Errorf("transform: %w", err)
-			}
-			if err := m.Assert(ctx, sql); err != nil {
-				return fmt.Errorf("assert: %w", err)
-			}
-			return nil
-		})
+		return applyStepTx(ctx, tx, layout, &l, m, final)
 	})
 	if err != nil {
 		return MigrationReceipt{}, fmt.Errorf("controlled migration %s/%s: %w", m.Track, m.ID, err)

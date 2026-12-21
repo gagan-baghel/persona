@@ -24,7 +24,8 @@ func (e *Engine) PutCollectedItem(it *Item) (bool, error) {
 			return false, nil
 		}
 		// Nothing the source says changed, and no missing note to fill: leave it (and its tagging) as it is.
-		if old.Title == it.Title && old.URL == it.URL && old.At.Equal(it.At) && (it.Note == "" || old.Note != "") {
+		it.normalizeBody()
+		if !it.bodyChanged(old) && old.Title == it.Title && old.URL == it.URL && old.At.Equal(it.At) && (it.Note == "" || old.Note != "") {
 			return false, nil
 		}
 		note := it.Note

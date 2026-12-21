@@ -2,6 +2,7 @@ package devices
 
 import (
 	"encoding/json"
+	"slices"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -12,12 +13,13 @@ import (
 // rebuilds the whole list, which onEvent then takes as the node's sessions.changed: the hub, the assistant and the
 // apps get whole lists as before. The zero value knows no list.
 type listBase struct {
-	mu      sync.Mutex
-	ids     []string
-	raws    []string // raws[i] is ids[i]'s row: the decoder's own strings (proto.SessionListDecoder)
-	patches int
-	known   bool
-	asked   bool // a sessions.resync went and no whole list came since: patches meanwhile are dropped unasked
+	mu       sync.Mutex
+	ids      []string
+	raws     []string // raws[i] is ids[i]'s row: the decoder's own strings (proto.SessionListDecoder)
+	sessions []proto.Session
+	patches  int
+	known    bool
+	asked    bool // a sessions.resync went and no whole list came since: patches meanwhile are dropped unasked
 }
 
 // take makes list, decoded from raws in order, the base; patched: it was rebuilt from the base by a patch.
@@ -25,14 +27,14 @@ func (b *listBase) take(list []proto.Session, raws []string, patched bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if raws == nil || len(raws) != len(list) { // a list json.Unmarshal decoded whole: no rows to patch
-		b.known, b.ids, b.raws = false, b.ids[:0], nil
+		b.known, b.ids, b.raws, b.sessions = false, b.ids[:0], nil, nil
 		return
 	}
 	b.ids = b.ids[:0]
 	for i := range list {
 		b.ids = append(b.ids, list[i].SessionID)
 	}
-	b.raws, b.known = raws, true
+	b.raws, b.sessions, b.known = raws, slices.Clone(list), true
 	if patched {
 		b.patches++
 		return
@@ -43,14 +45,15 @@ func (b *listBase) take(list []proto.Session, raws []string, patched bool) {
 // forget: the last list did not decode; no patch applies until a whole list comes.
 func (b *listBase) forget() {
 	b.mu.Lock()
-	b.known = false
+	b.known, b.sessions = false, nil
 	b.mu.Unlock()
 }
 
-// apply rebuilds the whole list's sessions.changed params from a sessions.patch. nil when the patch does not apply:
-// no base, a base it did not count, a row it does not have, an id given twice or a row given for an id it does not
-// list; ask is then true the first time, when the node should be asked for its whole list (sessions.resync).
-func (b *listBase) apply(params json.RawMessage) (full []byte, ask bool) {
+// apply rebuilds the whole list's sessions.changed params from a sessions.patch, and when every patched row decodes
+// cleanly returns the assembled decoded sessions and row strings so onEvent avoids re-scanning unchanged rows.
+// nil full when the patch does not apply: no base, a base it did not count, a row it does not have, an id given
+// twice or a row given for an id it does not list; ask is then true the first time (sessions.resync).
+func (b *listBase) apply(params json.RawMessage) (full []byte, list []proto.Session, raws []string, ask bool) {
 	var p struct {
 		Base  *int                       `json:"base"`
 		Rows  map[string]json.RawMessage `json:"rows"`
@@ -59,9 +62,9 @@ func (b *listBase) apply(params json.RawMessage) (full []byte, ask bool) {
 	err := json.Unmarshal(params, &p)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	fail := func() ([]byte, bool) {
+	fail := func() ([]byte, []proto.Session, []string, bool) {
 		ask, b.asked = !b.asked, true
-		return nil, ask
+		return nil, nil, nil, ask
 	}
 	if err != nil || p.Base == nil || !b.known || *p.Base != b.patches {
 		return fail()
@@ -83,6 +86,11 @@ func (b *listBase) apply(params json.RawMessage) (full []byte, ask bool) {
 		size += len(row)
 	}
 	full = append(make([]byte, 0, size), `{"sessions":[`...)
+	canReuse := len(b.sessions) == len(b.ids)
+	if canReuse {
+		list = make([]proto.Session, 0, len(order))
+		raws = make([]string, 0, len(order))
+	}
 	seen := make(map[string]bool, len(order))
 	used := 0
 	for i, id := range order {
@@ -95,6 +103,15 @@ func (b *listBase) apply(params json.RawMessage) (full []byte, ask bool) {
 		}
 		if row, ok := p.Rows[id]; ok {
 			full, used = append(full, row...), used+1
+			if canReuse {
+				var s proto.Session
+				if json.Unmarshal(row, &s) == nil {
+					list = append(list, s)
+					raws = append(raws, string(row))
+				} else {
+					canReuse, list, raws = false, nil, nil
+				}
+			}
 			continue
 		}
 		j, ok := at[id]
@@ -102,9 +119,13 @@ func (b *listBase) apply(params json.RawMessage) (full []byte, ask bool) {
 			return fail()
 		}
 		full = append(full, b.raws[j]...)
+		if canReuse {
+			list = append(list, b.sessions[j])
+			raws = append(raws, b.raws[j])
+		}
 	}
 	if used != len(p.Rows) {
 		return fail()
 	}
-	return append(full, "]}"...), false
+	return append(full, "]}"...), list, raws, false
 }

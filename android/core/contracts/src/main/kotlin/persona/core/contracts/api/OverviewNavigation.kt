@@ -21,6 +21,15 @@ private val OverviewSectionIdPattern = Regex("""^[a-z][a-z0-9_]{0,31}$""")
 /** Whether [id] matches the server's extension/UI contribution id grammar (`extension.ValidID`). */
 fun isValidOverviewExtensionId(id: String): Boolean = OverviewExtensionIdPattern.matches(id)
 
+private val dashboardCardId = Regex("""^g_[0-9a-f]{16}$""")
+
+/** The hub lists only saved pages the user explicitly put on Overview under this reserved owner. */
+fun isDashboardOverviewCard(extension: String, id: String): Boolean =
+    extension == "-pages" && dashboardCardId.matches(id)
+
+private fun validCard(extension: String, id: String) =
+    isDashboardOverviewCard(extension, id) || (isValidOverviewExtensionId(extension) && isValidOverviewExtensionId(id))
+
 /** Whether [section] matches the server's Overview section id grammar (`overviewSection`). */
 fun isValidOverviewSectionId(section: String): Boolean = OverviewSectionIdPattern.matches(section)
 
@@ -80,7 +89,7 @@ object OverviewNavigationWire {
             if (out.size >= OVERVIEW_ENTRIES_MAX) break
             val valid = when (entry) {
                 is OverviewEntry.Section -> isValidOverviewSectionId(entry.section)
-                is OverviewEntry.Card -> isValidOverviewExtensionId(entry.extension) && isValidOverviewExtensionId(entry.id)
+                is OverviewEntry.Card -> validCard(entry.extension, entry.id)
             }
             if (valid && seen.add(entry.key)) out.add(entry)
         }
@@ -107,7 +116,7 @@ object OverviewNavigationWire {
                 val ext = (obj["extension"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
                 val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
                 val span = OverviewCardSpan.fromWire((obj["span"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull)
-                if (isValidOverviewExtensionId(ext) && isValidOverviewExtensionId(id)) {
+                if (validCard(ext, id)) {
                     OverviewEntry.Card(extension = ext, id = id, hidden = hidden, span = span)
                 } else {
                     null

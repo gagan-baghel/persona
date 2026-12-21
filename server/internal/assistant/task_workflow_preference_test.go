@@ -37,10 +37,7 @@ func seedRepoWorkflowBinding(t *testing.T, s *Service, id, rawURL, workflow stri
 	}
 	if !found {
 		doc.Repositories = append(doc.Repositories, RepositoryBinding{
-			Identity:     parsed,
-			ID:           id,
-			TaskWorkflow: workflow,
-			VerifiedAt:   time.Now().UTC(),
+			Identity: parsed, ID: id, TaskWorkflow: workflow, VerifiedAt: time.Now().UTC(),
 		})
 	}
 	doc.Revision++
@@ -87,7 +84,8 @@ func workflowPreferenceService(t *testing.T) (*Service, *fakeHub) {
 	}
 	s := newServiceOn(t, f, &workflowPreferenceMemStore{newContainerWorkspaceMemStore()})
 	s.briefsOptional = true
-	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MachineID = "server" })
+	seedInteractiveTurn(t, s, f, "server", "conv1", "Implement feature")
 	return s, f
 }
 
@@ -99,18 +97,13 @@ func TestTaskPlanSharedBranchQueuesSeriallyOnOccupiedWorkspace(t *testing.T) {
 
 	f.nodes["git.status"] = func(_ string, raw json.RawMessage) (any, error) {
 		return proto.RepositoryIdentity{
-			Version: 1,
-			Cwd:     "/code/app",
-			Root:    "/code/app",
-			IsRepo:  true,
-			Origin:  "github.com/example/app",
+			Version: 1, Cwd: "/code/app", Root: "/code/app", IsRepo: true, Origin: "github.com/example/app",
 		}, nil
 	}
 
 	// Task 1 omits workspace -> resolves to existing /code/app with queue:true and starts immediately.
 	_, p1 := planWorkspaceQueueTask(t, s, "conv1", map[string]any{
-		"title":  "First feature step",
-		"prompt": "Implement step 1",
+		"title": "First feature step", "prompt": "Implement step 1",
 	})
 	waitWorkspaceStarts(t, s, f, 1)
 	t1 := p1.Tasks[0]
@@ -120,8 +113,7 @@ func TestTaskPlanSharedBranchQueuesSeriallyOnOccupiedWorkspace(t *testing.T) {
 
 	// Task 2 omits workspace while Task 1 occupies /code/app -> queues serially instead of splitting to new or failing.
 	_, p2 := planWorkspaceQueueTask(t, s, "conv1", map[string]any{
-		"title":  "Second feature step",
-		"prompt": "Implement step 2",
+		"title": "Second feature step", "prompt": "Implement step 2",
 	})
 	waitWorkspaceStarts(t, s, f, 1)
 	t2 := p2.Tasks[0]
@@ -183,8 +175,7 @@ func TestTaskPlanIsolatedAndUnsetPreserveExistingDefaults(t *testing.T) {
 
 			// First task uses free existing checkout (without queue:true).
 			_, p1 := planWorkspaceQueueTask(t, s, "conv1", map[string]any{
-				"title":  "First isolated task",
-				"prompt": "Do work 1",
+				"title": "First isolated task", "prompt": "Do work 1",
 			})
 			waitWorkspaceStarts(t, s, f, 1)
 			if p1.Tasks[0].Workspace.Mode != workspaceExisting || p1.Tasks[0].Workspace.Queue {
@@ -193,8 +184,7 @@ func TestTaskPlanIsolatedAndUnsetPreserveExistingDefaults(t *testing.T) {
 
 			// Second task while occupied splits to workspace:new (unchanged existing behavior).
 			_, p2 := planWorkspaceQueueTask(t, s, "conv1", map[string]any{
-				"title":  "Second isolated task",
-				"prompt": "Do work 2",
+				"title": "Second isolated task", "prompt": "Do work 2",
 			})
 			waitWorkspaceStarts(t, s, f, 2)
 			if p2.Tasks[0].Workspace == nil || p2.Tasks[0].Workspace.Mode != workspaceNew {
@@ -224,9 +214,7 @@ func TestTaskPlanExplicitWorkspaceAndReadonlyOverrideSharedBranch(t *testing.T) 
 
 	// Explicit workspace: "new" overrides shared_branch.
 	_, pNew := planWorkspaceQueueTask(t, s, "conv1", map[string]any{
-		"title":     "Explicit new",
-		"prompt":    "Isolate anyway",
-		"workspace": "new",
+		"title": "Explicit new", "prompt": "Isolate anyway", "workspace": "new",
 	})
 	waitWorkspaceStarts(t, s, f, 1)
 	if pNew.Tasks[0].Workspace.Mode != workspaceNew || pNew.Tasks[0].WorkspaceInferred {
@@ -235,9 +223,7 @@ func TestTaskPlanExplicitWorkspaceAndReadonlyOverrideSharedBranch(t *testing.T) 
 
 	// Readonly task still uses workspace: "none".
 	_, pRO := planWorkspaceQueueTask(t, s, "conv1", map[string]any{
-		"title":    "Readonly check",
-		"prompt":   "Inspect code",
-		"readonly": true,
+		"title": "Readonly check", "prompt": "Inspect code", "readonly": true,
 	})
 	waitWorkspaceStarts(t, s, f, 2)
 	if pRO.Tasks[0].Workspace.Mode != workspaceNone {
@@ -274,18 +260,13 @@ func TestTaskPlanSharedBranchMultiRepoInfersContainerWorkspace(t *testing.T) {
 	}
 
 	// Plan without workspace and without cwd: shared_branch infers workspace.container for the multi-repo to-do.
+	seedVerifiedOwnerTurn(t, h.s, h.f, h.s.mainMachine(t.Context()), "conv1", "Update API and web together")
 	raw, _ := json.Marshal(map[string]any{
 		"tasks": []any{
 			map[string]any{
-				"title":          "Cross-repo feature",
-				"prompt":         "Update API and web together",
-				"role":           "worker",
-				"machine":        "box",
-				"todo_id":        todo.ID,
-				"readonly":       false,
-				"user_requested": true,
-				"why":            "Shared-branch multi-repo integration",
-				"done_when":      []string{"Both repos pass tests"},
+				"title": "Cross-repo feature", "prompt": "Update API and web together", "role": "worker", "machine": "box",
+				"todo_id": todo.ID, "readonly": false, "user_requested": true, "why": "Shared-branch multi-repo integration",
+				"done_when": []string{"Both repos pass tests"},
 			},
 		},
 	})
@@ -382,15 +363,8 @@ func TestTaskPlanMultiRepoWithoutSharedBranchDoesNotInferContainer(t *testing.T)
 	raw, _ := json.Marshal(map[string]any{
 		"tasks": []any{
 			map[string]any{
-				"title":          "Default multi-repo",
-				"prompt":         "Work on default repos",
-				"role":           "worker",
-				"machine":        "box",
-				"todo_id":        todo.ID,
-				"readonly":       false,
-				"user_requested": true,
-				"why":            "Default behavior check",
-				"done_when":      []string{"Done"},
+				"title": "Default multi-repo", "prompt": "Work on default repos", "role": "worker", "machine": "box", "todo_id": todo.ID,
+				"readonly": false, "user_requested": true, "why": "Default behavior check", "done_when": []string{"Done"},
 			},
 		},
 	})
@@ -421,9 +395,7 @@ func TestTaskPlanSharedBranchSingleRepoViaTodoBinding(t *testing.T) {
 
 	// No git.status mock needed when the to-do already binds a single saved repository.
 	_, p := planWorkspaceQueueTask(t, s, "conv1", map[string]any{
-		"title":   "Feature task",
-		"prompt":  "Work on feature branch",
-		"todo_id": todo.ID,
+		"title": "Feature task", "prompt": "Work on feature branch", "todo_id": todo.ID,
 	})
 	waitWorkspaceStarts(t, s, f, 1)
 	if p.Tasks[0].Workspace == nil || p.Tasks[0].Workspace.Mode != workspaceExisting || !p.Tasks[0].Workspace.Queue || !p.Tasks[0].WorkspaceInferred {

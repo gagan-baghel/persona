@@ -18,6 +18,32 @@ const (
 	deadlineMax = 30 * 24 * time.Hour
 )
 
+// DefaultTaken / DefaultNever are the wire values of an expired question ask's `default` (todoAsk.Default): the
+// recommended option is taken at the deadline, or nothing is ever taken by default. Owned here with the rule that
+// picks them so the assistant root package only wires the record to the ask.
+const (
+	DefaultTaken = "taken"
+	DefaultNever = "never"
+)
+
+// ExpiredQuestionDeadline is the deadline question a's to-do shows and what happens at it (#18758): "taken" while
+// each recommended option is still taken by default at the deadline (askTodoDue, reversible and not handled yet);
+// "never" once nothing will be, for a question that cannot be undone or one whose default failed (askDefaultFailed
+// leaves DueAt set and is not retried), both of which keep waiting past the deadline and so keep showing it. None for
+// a question asked without one.
+func ExpiredQuestionDeadline(a AskTodo) (time.Time, string) {
+	switch {
+	case a.Deadline.IsZero():
+		return time.Time{}, ""
+	case !a.Reversible || !a.DueAt.IsZero():
+		return a.Deadline, DefaultNever
+	case len(a.Recommends) > 0:
+		return a.Deadline, DefaultTaken
+	default:
+		return a.Deadline, ""
+	}
+}
+
 // Deadline is a question's deadline and each question's recommended option in question order.
 type Deadline = askroundwire.Deadline
 

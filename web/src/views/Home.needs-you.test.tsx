@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Todo } from "../lib/todos";
 import type { Interaction, Machine, Session } from "../lib/types";
 
@@ -45,6 +45,12 @@ const { t } = await import("../i18n");
 const at = new Date(Date.now() - 3_600_000).toISOString();
 
 describe("Home cross-direction needs_user decisions", () => {
+  // Every case first loads Home's lazy pages. The first load of that graph is a cold transform that took the first
+  // case past 5 s (#32595); loading it once here, with its own budget, leaves the cases' own calls quick.
+  beforeAll(async () => {
+    await loadPages();
+  }, 60_000);
+
   it("surfaces cross-direction needs_user to-do decisions in Overview with direction label and waiting count", async () => {
     await loadPages();
     fake.interactions = [];
@@ -108,7 +114,7 @@ describe("Home cross-direction needs_user decisions", () => {
     try {
       const html = renderToStaticMarkup(<Home onToggleSidebar={() => {}} />);
       expect(html).toContain(t("overview-morning.needs", { count: 1 }));
-      expect(html).not.toContain("data-overview-needs-you");
+      expect(html).toContain('data-overview-request="ix_agent_ask"');
       expect(html).not.toContain('data-overview-decision="todo_cw_agent"');
       expect(html).not.toContain('data-overview-decision="todo_active_agent_ask"');
     } finally {
@@ -151,9 +157,9 @@ describe("Home cross-direction needs_user decisions", () => {
       const headline = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? "";
       // the follow-up number stays amber, matching the FollowUps section heading below
       expect(headline).toContain('class="text-attention"');
-      expect(headline).not.toContain("text-status-needs-ink");
-      // the main-chat Needs-you dot and the Needs-you section count keep the system blue
-      expect(html).toContain('class="size-1.5 rounded-full bg-status-needs"');
+      expect(headline).toContain("text-status-needs-ink");
+      // the Overview Needs-you dot and the Needs-you section count keep the system blue
+      expect(html).toContain('class="mr-1.5 inline-block size-1.5 rounded-full bg-status-needs align-middle"');
       expect(html).toContain("text-status-needs-ink");
       expect(html).not.toContain('class="size-1.5 rounded-full bg-attention"');
     } finally {

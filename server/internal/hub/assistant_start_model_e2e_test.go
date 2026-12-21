@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func TestAssistantStartModelPersistsAcrossFollowUpsAndRefusesRemovedModel(t *testing.T) {
@@ -374,9 +375,8 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(fakeClaudeScript), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// claude.exe beside the script on Windows: PowerShell hands an extensionless #! file to "Choose an app" (#33155).
+	fakeexe.WriteMode(t, filepath.Join(binDir, "claude"), fakeClaudeScript, 0o700)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("CLI_FAKE_DIR", fakeDir)

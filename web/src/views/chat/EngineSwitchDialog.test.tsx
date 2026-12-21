@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // "Switch Agent?" (#5054, after Cindy's): a pick in an Agent's model panel that moves the conversation to the other
-// engine asks first, over the panel (held open under it). Its words and order; Switch Agent records the switch (drawn at
+// engine asks first, over the panel (held open under it). Its words and the shared confirmation's button order; Switch Agent records the switch (drawn at
 // once with the engine it moves to, said in a toast, put back with the hub's words on a refusal); Keep Current Agent,
 // Escape and the backdrop change nothing; "Don't remind me again" (ticked and confirmed) skips it from then on; a pick of
 // the engine it runs never asks, nor a second pick inside the engine just accepted; picking what runs drops the switch.
@@ -99,7 +99,7 @@ async function open() {
 const modes = () => calls.filter((c) => c.url.endsWith("/modes")).map((c) => c.body);
 const provider = (id: string) => panel.props!.providers.find((p: PanelProvider) => p.id === id)!;
 const dialog = () => document.body.querySelector<HTMLElement>("[data-engine-switch-dialog]");
-const buttonNamed = (name: string) => [...(dialog()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === name)!;
+const buttonNamed = (name: string) => [...(dialog()?.closest('[role="dialog"]')?.querySelectorAll("button") ?? [])].find((b) => b.textContent === name)!;
 
 type Config = { provider: string; model: string; effort?: string };
 /** Starts a pick that asks: the dialog shows, and `result` is the pick's once it is answered (`settled`). */
@@ -127,7 +127,7 @@ async function pick(config: Config) {
 }
 
 describe("Switch Agent?", () => {
-  it("asks in Cindy's words and order, over the panel held open under it", async () => {
+  it("asks in Cindy's words, laid out as every confirmation, over the panel held open under it", async () => {
     await show(agent());
     await open();
     expect(provider("cx").unavailable).toBeUndefined();
@@ -139,8 +139,10 @@ describe("Switch Agent?", () => {
     expect(document.getElementById(modal.getAttribute("aria-describedby")!)!.textContent).toBe(t("chat-modelpanel.engine_dialog_body"));
     expect(d.querySelector("label")!.textContent).toBe(t("chat-modelpanel.engine_dialog_skip"));
     expect((d.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(false);
-    // Switch Agent first, then Keep Current Agent
-    expect([...d.querySelectorAll("button")].map((b) => b.textContent)).toEqual([t("chat-modelpanel.engine_dialog_switch"), t("chat-modelpanel.engine_dialog_keep")]);
+    // laid out as every confirmation: Keep Current Agent, then Switch Agent, the primary action last
+    const footer = [...modal.querySelectorAll<HTMLButtonElement>("[data-dialog-footer] button")];
+    expect(footer.map((b) => b.textContent)).toEqual([t("chat-modelpanel.engine_dialog_keep"), t("chat-modelpanel.engine_dialog_switch")]);
+    expect(footer[1]!.className).toContain("bg-ink"); // tone="primary"
     expect(host.querySelector('[data-testid="panel"]')!.getAttribute("data-held")).toBe("true");
     expect(modes()).toEqual([]); // nothing sent while it asks
     act(() => buttonNamed(t("chat-modelpanel.engine_dialog_keep")).click());

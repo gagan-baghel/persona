@@ -106,8 +106,11 @@ export function findTodoHandoff(value: JsonValue | undefined, handoffId: string)
   return undefined;
 }
 
-export function todoHandoffPath(todo: string): string {
-  return '/api/v1/todos/' + encodeURIComponent(todo) + '/handoff';
+export function todoHandoffPath(todo: string, method: string = 'POST'): string {
+  // Wave 1 (#34278): the Core twin is plural /api/v1/tasks/{id}/handoffs for both GET and POST;
+  // POST's legacy singular /handoff is reached through HubRepository's strict N-1 fallback.
+  const encoded = encodeURIComponent(todo);
+  return '/api/v1/tasks/' + encoded + '/handoffs';
 }
 
 export function handoffRangePath(range: HandoffSourceRange, fromSeq: number): string {

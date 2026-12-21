@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_collab_create_title">新しいグループ</string>
+    <string name="inbox_collab_create_name">グループ名</string>
+    <string name="inbox_collab_create_topic">議題（任意）</string>
+    <plurals name="inbox_collab_create_limit">
+        <item quantity="other">%1$d文字以内で入力してください。</item>
+    </plurals>
+    <string name="inbox_collab_create_members">メンバー</string>
+    <string name="inbox_collab_create_hint">1つ以上の役割にエージェントを選択してください。円卓会議には司会の設計担当と、別の発言者が必要です。</string>
+    <string name="inbox_collab_create_architect">設計</string>
+    <string name="inbox_collab_create_implementer">実装</string>
+    <string name="inbox_collab_create_reviewer">レビュー担当</string>
+    <string name="inbox_collab_create_verifier">検証</string>
+    <string name="inbox_collab_create_choose">エージェントを選択</string>
+    <string name="inbox_collab_create_display">%1$s／%2$s</string>
+    <string name="inbox_collab_create_target">%1$s\n%2$s</string>
+    <string name="inbox_collab_create_unavailable_target">%1$s\n%2$s\n現在利用できません。ほかのエージェントを選択してください。</string>
+    <string name="inbox_collab_create_missing">元のセッションが見つかりません。別のエージェントを選択してください。</string>
+    <string name="inbox_collab_create_changed">セッションが変わりました。担当を確認してからグループを作成してください。</string>
+    <string name="inbox_collab_create_submit">作成</string>
+    <string name="inbox_collab_create_busy">作成中…</string>
+    <string name="inbox_collab_create_refresh">エージェントを更新</string>
+    <string name="inbox_collab_create_loading">エージェントを読み込み中…</string>
+    <string name="inbox_collab_create_load_failed">エージェントを読み込めませんでした。接続を確認して、もう一度お試しください。</string>
+    <string name="inbox_collab_create_empty">Personaチャットを開始するか、コーディングエージェントを起動して、一覧を更新してください。</string>
+    <string name="inbox_collab_create_pick_for">%1$sのエージェントを選択</string>
+    <string name="inbox_collab_create_search">名前やコンピューターで検索</string>
+    <string name="inbox_collab_create_no_match">一致する項目がありません。別の名前で検索してください。</string>
+    <string name="inbox_collab_create_persona">Personaのチャット</string>
+    <string name="inbox_collab_create_coding">コーディングエージェント</string>
+    <string name="inbox_collab_create_taken">%1$s\n%2$sとして選択済み</string>
+    <string name="inbox_collab_create_unavailable">%1$s\n現在利用できません</string>
+    <string name="inbox_collab_create_leave_empty">この役割を空ける</string>
+</resources>

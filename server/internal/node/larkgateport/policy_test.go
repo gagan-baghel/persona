@@ -1,6 +1,8 @@
 package larkgateport
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -98,5 +100,87 @@ func TestMixedAccess(t *testing.T) {
 	shortcut := AccessFor(proto.ModeBypass, false, false, false)
 	if !shortcut.BypassConfirmation(true, true, false) || shortcut.BypassConfirmation(true, false, false) {
 		t.Fatal("only a classified safe shortcut can use the non-Assistant bypass")
+	}
+}
+
+func TestLarkGateLiteralQuery(t *testing.T) {
+	literal := func(i int) bool { return true }
+	for _, args := range [][]string{{"status"}, {"events", "list"}, {"--version"}} {
+		if !LocalQuery("ol", args, nil, literal) || LocalQuery("other", args, nil, literal) || LocalQuery("ol", args, []string{"A=B"}, literal) || LocalQuery("ol", args, nil, func(i int) bool { return i < len(args)-1 }) {
+			t.Error(args)
+		}
+	}
+	for _, args := range [][]string{nil, {"events", "delete"}, {"events", "list", "--exec"}, {"POST", "/messages"}} {
+		if LocalQuery("ol", args, nil, literal) {
+			t.Error(args)
+		}
+	}
+}
+
+func TestSplitCLIArgs(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		unknown bool
+	}{
+		{[]string{"im", "--as", "user", "+messages-send"}, false},
+		{[]string{"--help", "im", "+messages-send", "--", "extra"}, false},
+		{[]string{"--unknown", "value", "im", "+messages-send"}, true},
+	} {
+		words, _, unknown := SplitCLIArgs(tc.args, map[string]bool{"--help": true}, map[string]bool{"--as": true})
+		if unknown != tc.unknown || len(words) != 2 || words[0] != "im" || words[1] != "+messages-send" {
+			t.Fatalf("%v: words=%v unknown=%v", tc.args, words, unknown)
+		}
+	}
+}
+
+func TestReadonlyArgs(t *testing.T) {
+	switches := map[string]bool{"--help": true, "--version": true, "--keyword": true, "--json": true, "-h": true, "--fix": true}
+	values := map[string]bool{"--query": true, "--keyword": true, "--params": true, "--doc": true}
+	printOnly := map[string]bool{"doctor": true, "skills": true, "schema": true}
+	check := func(command string, want bool) {
+		t.Helper()
+		if got := ReadonlyArgs(strings.Fields(command), switches, values, printOnly); got != want {
+			t.Errorf("%q: got %v", command, got)
+		}
+	}
+	for _, cmd := range []string{
+		"drive +export", "drive +export-download", "drive +version-get", "drive +download", "drive +cover", "drive +preview",
+		"docs +media-download", "docs +media-preview", "docs +resource-download", "minutes +download", "minutes +detail --transcript",
+		"note +transcript", "slides +screenshot", "slides +xml-get", "base +record-download-attachment", "sheets +workbook-export",
+		"sheets +export", "future +pull-items", "--unknown=1 docs get", "-xfoo docs get", "-x=foo docs get", "docs get --unknown=1",
+		"doctor --fix", "skills install", "api POST /items", "api GET /items --params @input", "api HEAD /items --params=-",
+		"api GET /items --params=@input", "api GET /items --params {} --params @second", "docs +fetch --doc @input",
+	} {
+		check(cmd, false)
+	}
+	for _, flag := range strings.Fields("--output-path --overwrite --allow-overwrite --if-exists --transcript --local-dir --output_as --file-name --config --body-file --patch-file --profile --file --data --output --output-dir --output-name --download-resources -o") {
+		values[flag] = true
+		check("api GET /items "+flag+"=test", false)
+		check("docs +fetch "+flag+" test", false)
+	}
+	for _, cmd := range []string{
+		"--version", "--help", "doctor", "skills list", "skills read example", "schema im.messages.get",
+		"api GET /items --params {}", "api HEAD /items", "im +messages-search --query -todo", "docs +search --query -foo",
+		"docs +fetch --doc example --keyword -out", "docs +search --query=-foo -- --output",
+	} {
+		check(cmd, true)
+	}
+	for _, flag := range []string{"--unknown=val", "-xfoo", "-x=foo", "-hx"} {
+		if _, _, unknown := SplitCLIArgs([]string{flag, "docs", "get"}, switches, values); !unknown {
+			t.Errorf("trusted %s", flag)
+		}
+	}
+}
+
+func TestReadonlyRisk(t *testing.T) {
+	for _, flag := range []string{"--output", "--output-path", "--overwrite", "--output-dir", "--transcript", "-o"} {
+		help := []byte("Risk: read\nFlags:\n  " + flag + " string")
+		if ReadonlyRisk(help, RiskOf(help, nil), nil, false) == "read" {
+			t.Errorf("accepted %s", flag)
+		}
+	}
+	if ReadonlyRisk(nil, "read", nil, false) != "read" || ReadonlyRisk(nil, "write", nil, true) == "read" ||
+		ReadonlyRisk(nil, "read", context.Canceled, true) == "read" || ReadonlyRisk(nil, "", nil, false) == "read" {
+		t.Fatal("unexpected risk decision")
 	}
 }

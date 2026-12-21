@@ -7,10 +7,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/toolschema"
@@ -18,7 +20,7 @@ import (
 
 // Assistant tools declared in the manifest's mcp_tools point (docs/extensions/extensions.md "Assistant tools
 // (`mcp_tools`, #13401)"): a package declares, in persona-extension.json, the tools its program serves to the
-// assistant — name, description, JSON Schema input, access (read or write) and whether coding Agents get them. This
+// assistant — name, description, JSON Schema input, access (read, write or mixed) and whether coding Agents get them. This
 // slice only reads and checks the declaration (strict decoding, the name prefix, the limits and the schema rules the
 // stricter model APIs need) and generates the wire types for every language. Nothing is shown at install, offered to
 // a conversation or called yet: consent comes in the following #13401 slices and serving later. It ports the
@@ -58,7 +60,7 @@ func checkMCPTool(t MCPToolItem) error {
 		return fmt.Errorf("mcp_tools %s: a description of 1 to %d characters", id, StringMost)
 	}
 	if !slices.Contains(wire.MCPToolAccesses, t.Access) {
-		return fmt.Errorf("mcp_tools %s: access is read or write", id)
+		return fmt.Errorf("mcp_tools %s: access is read, write or mixed", id)
 	}
 	// sensitivity is optional and defaults to normal; an explicit value must be one of the closed classes so a
 	// typo cannot silently weaken the sensitive-tool baseline (#23568). The hub's exact built-in table still wins for
@@ -66,15 +68,43 @@ func checkMCPTool(t MCPToolItem) error {
 	if t.Sensitivity != "" && !slices.Contains(wire.MCPToolSensitivities, t.Sensitivity) {
 		return fmt.Errorf("mcp_tools %s: sensitivity must be normal, outward or high", id)
 	}
+	if t.Audience != "" && !slices.Contains(wire.VisibleWriteAudiences, t.Audience) {
+		return fmt.Errorf("mcp_tools %s: audience must be read_only, machine_or_admin, owner_internal or human_external", id)
+	}
+	if t.Access != wire.MCPToolAccessRead && t.Audience == wire.VisibleWriteAudienceReadOnly {
+		return fmt.Errorf("mcp_tools %s: write tool cannot declare audience read_only", id)
+	}
+	// external_data says what a call returns is third-party content, so the hub taints the calling turn once it
+	// returns; a write-only tool returns no data to taint with.
+	if t.ExternalData && t.Access == wire.MCPToolAccessWrite {
+		return fmt.Errorf("mcp_tools %s: external_data is for read and mixed tools", id)
+	}
+	if len(t.VisibleTextFields) > 0 {
+		if t.Audience == wire.VisibleWriteAudienceReadOnly {
+			return fmt.Errorf("mcp_tools %s: read_only tool cannot declare visible_text_fields", id)
+		}
+		if err := connectorwire.CheckVisibleTextFields("mcp_tools "+id, t.VisibleTextFields); err != nil {
+			return err
+		}
+	}
 	schemaRaw := json.RawMessage(t.InputSchema)
 	if len(schemaRaw) > mcpToolSchemaMost {
 		return fmt.Errorf("mcp_tools %s: input_schema larger than %d KB", id, mcpToolSchemaMost>>10)
 	}
 	var root struct {
-		Type json.RawMessage `json:"type"`
+		Type       json.RawMessage            `json:"type"`
+		Properties map[string]json.RawMessage `json:"properties"`
 	}
 	if err := json.Unmarshal(schemaRaw, &root); err != nil || !bytes.Equal(bytes.TrimSpace(root.Type), []byte(`"object"`)) {
 		return fmt.Errorf("mcp_tools %s: input_schema is a JSON Schema object with type object", id)
+	}
+	if len(t.VisibleTextFields) > 0 {
+		for _, fp := range t.VisibleTextFields {
+			prop := connectorwire.VisibleFieldRoot(fp)
+			if _, ok := root.Properties[prop]; !ok {
+				return fmt.Errorf("mcp_tools %s: visible_text_fields %q references property %q absent from input_schema.properties", id, fp, prop)
+			}
+		}
 	}
 	// Refused here rather than mended on the way out (toolschema.Portable): a Gemini session would otherwise get a
 	// schema other than the one the extension declared.
@@ -84,13 +114,59 @@ func checkMCPTool(t MCPToolItem) error {
 	return nil
 }
 
-// MCPTools are the manifest's contributions to mcp_tools.
+// MCPTools are the manifest's contributions to mcp_tools, a copy the caller may change. Every discovery pass reads
+// them (extmgr's ReadTool), mostly of a manifest it read before: the decoded tools are kept by the exact bytes of the
+// declaration, so an unchanged manifest is not parsed again and a changed one (a new version, a switched
+// contribution) is a new key (#34657).
 func (m *Manifest) MCPTools() []MCPToolItem {
 	if m == nil {
 		return nil
 	}
-	var out []MCPToolItem
-	_ = json.Unmarshal(m.Contributes["mcp_tools"], &out)
+	raw := m.Contributes["mcp_tools"]
+	tools, ok := mcpToolsDecoded.get(raw)
+	if !ok {
+		_ = json.Unmarshal(raw, &tools)
+		mcpToolsDecoded.put(raw, tools)
+	}
+	return cloneMCPTools(tools)
+}
+
+// mcpToolsDecodedMost bounds the kept declarations: one per installed extension's manifest, all dropped once it is
+// reached.
+const mcpToolsDecodedMost = 64
+
+// mcpToolsBook is the decoded mcp_tools declarations by their bytes. What it keeps is never handed out: each read
+// answers a copy (cloneMCPTools).
+type mcpToolsBook struct {
+	mu sync.Mutex
+	m  map[string][]MCPToolItem
+}
+
+var mcpToolsDecoded mcpToolsBook
+
+func (b *mcpToolsBook) get(raw []byte) ([]MCPToolItem, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tools, ok := b.m[string(raw)]
+	return tools, ok
+}
+
+func (b *mcpToolsBook) put(raw []byte, tools []MCPToolItem) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.m == nil || len(b.m) >= mcpToolsDecodedMost {
+		b.m = make(map[string][]MCPToolItem, mcpToolsDecodedMost)
+	}
+	b.m[string(raw)] = cloneMCPTools(tools)
+}
+
+// cloneMCPTools copies tools down to their schemas and field lists, so no caller shares bytes with the book.
+func cloneMCPTools(tools []MCPToolItem) []MCPToolItem {
+	out := slices.Clone(tools)
+	for i := range out {
+		out[i].InputSchema = slices.Clone(out[i].InputSchema)
+		out[i].VisibleTextFields = slices.Clone(out[i].VisibleTextFields)
+	}
 	return out
 }
 
@@ -164,7 +240,7 @@ func newMCPTools(old, m *Manifest) []MCPToolItem {
 	var out []MCPToolItem
 	for _, t := range m.MCPTools() {
 		i := slices.IndexFunc(was, func(o MCPToolItem) bool { return o.ID == t.ID })
-		if i < 0 || t.Access == wire.MCPToolAccessWrite && was[i].Access != wire.MCPToolAccessWrite {
+		if i < 0 || t.Access != wire.MCPToolAccessRead && was[i].Access != t.Access {
 			out = append(out, t)
 		}
 	}
@@ -208,7 +284,7 @@ func mcpToolLines(l i18n.Lang, tools, agentTools []MCPToolItem, more bool) []Per
 	names := func(list []MCPToolItem, write bool) string {
 		var out []string
 		for _, t := range list {
-			if !write || t.Access == wire.MCPToolAccessWrite {
+			if !write || t.Access != wire.MCPToolAccessRead {
 				out = append(out, string(t.ID))
 			}
 		}

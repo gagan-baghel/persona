@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_put_in_terminal">Put in terminal</string>
+    <string name="chat_put_in_terminal_title">Put this command in a terminal on your computer. It doesn\'t run until you press Enter.</string>
+    <string name="chat_put_in_terminal_empty">There\'s no command in this block.</string>
+    <string name="chat_put_in_terminal_too_long">This is too long to put in a terminal (over 16 KB). You can copy it instead.</string>
+    <string name="chat_put_in_terminal_choose">Open Terminal once to choose a computer. Commands then go to the terminal you used last.</string>
+    <string name="chat_put_in_terminal_open_terminal">Open Terminal</string>
+    <string name="chat_put_in_terminal_offline">%1$s is offline. You can copy the command instead.</string>
+    <string name="chat_put_in_terminal_unable">%1$s can\'t keep your terminals. You can copy the command instead.</string>
+    <string name="chat_put_in_terminal_unable_outdated">Update Persona on %1$s to put commands in its terminals. You can copy this one instead.</string>
+    <string name="chat_put_in_terminal_lines">This command has several lines, and the shell on %1$s might run each one as it arrives. You can copy it instead.</string>
+    <string name="chat_put_in_terminal_failed">Couldn\'t open a terminal on %1$s: %2$s</string>
+    <string name="chat_put_in_terminal_forbidden">This device doesn\'t have full access to open terminals.</string>
+    <string name="chat_put_in_terminal_ready">Your terminal on %1$s is ready.</string>
+    <string name="chat_put_in_terminal_open">Open</string>
+    <string name="chat_put_in_terminal_retry">Retry</string>
+    <string name="chat_put_in_terminal_timeout">The terminal on %1$s wasn\'t ready in time. The command was copied instead; paste it when you\'re ready.</string>
+</resources>

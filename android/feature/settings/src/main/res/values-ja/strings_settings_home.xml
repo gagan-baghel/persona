@@ -2,8 +2,8 @@
 <resources>
     <string name="settings_home_models">モデル</string>
     <string name="settings_home_models_detail">会話や各機能のモデルを選択</string>
-    <string name="settings_home_agents">Agent</string>
-    <string name="settings_home_agents_detail">コーディングAgentとセッションの振り分け</string>
+    <string name="settings_home_agents">エージェント</string>
+    <string name="settings_home_agents_detail">コーディングエージェントと Agent の自動フォローアップ</string>
     <string name="settings_home_channels_detail">アシスタントと会話する場所</string>
     <string name="settings_notification_background_title">通知とバックグラウンド</string>
     <string name="settings_notification_background_checks_header">スマホの確認</string>
@@ -16,14 +16,14 @@
     <string name="settings_search_empty">一致する設定がありません</string>
     <string name="settings_search_empty_detail">別の名前で検索するか、検索をクリアしてください。</string>
     <string name="settings_search_models_aliases">プロバイダー モデル設定 モデルプロファイル プロファイル 用途 API キー 実行方式</string>
-    <string name="settings_search_agents_aliases">Claude Code Codex Antigravity agy セッション 振り分け ランタイム herdr タブ名</string>
-    <string name="settings_search_notifications_aliases">通知設定 通知 チャンネル バッテリー 自動起動 カプセル ミュート パソコン ロック画面 バックグラウンド</string>
+    <string name="settings_search_agents_aliases">Claude Code Codex Antigravity agy 自動フォローアップ セッション 振り分け ランタイム herdr タブ名 ターミナルへ ターミナル コマンド</string>
+    <string name="settings_search_notifications_aliases">通知設定 必要なときだけ通知する 優先度フィルター 通知 チャンネル バッテリー 自動起動 カプセル ミュート パソコン ロック画面 バックグラウンド</string>
     <string name="settings_search_connectors_aliases">メール スマホ Lark Feishu あなたの名前で送信</string>
     <string name="settings_search_extensions_aliases">拡張機能 プラグイン マーケット</string>
     <string name="settings_search_about_aliases">アプリ バージョン 更新 APK インストール</string>
     <string name="settings_search_connection_aliases">ハブ サーバー 状態 診断 ネットワーク ペアリング アドレス</string>
     <string name="settings_search_appearance_aliases">スタイル テーマ 色 ダーク ライト 外観 密度 コンパクト 余白 サイドバー 分ける まとめる サイドバーのアイコン モノクロ カラー アイコンとナビゲーション サイドバーでタスクとエージェントを展開 要対応 自動展開 メインチャット Return Enter キーボード 送信 生成速度 トークン速度 TPS tok/s</string>
-    <string name="settings_search_assistant_aliases">アシスタント メモリ 自動整理 私について ペルソナ 定期タスク 自動の進捗確認メッセージ フォロー 常駐メモリ メモリ容量 4 KB 8 KB 16 KB タイムゾーン</string>
+    <string name="settings_search_assistant_aliases">アシスタント アシスタントに任せる範囲 手順に沿って進める まとめて任せる メモリ 自動整理 私について ペルソナ 定期タスク 自動の進捗確認メッセージ フォロー 常駐メモリ メモリ容量 4 KB 8 KB 16 KB タイムゾーン 受け入れ 着地確認 フォローアップ 構造化 引き継ぎ</string>
     <string name="settings_model_add_provider">プロバイダーを追加</string>
     <string name="settings_model_how_runs">モデルの実行方法</string>
     <string name="settings_model_how_runs_detail">モデルプロバイダーで認証情報や接続方法を管理します。モデルを変更しても、表示や有効な機能は変わりません。</string>
@@ -95,14 +95,14 @@
     <string name="settings_group_system">システム</string>
     <string name="settings_group_system_footer">どのアシスタントを選んでいても、このデバイスとハブに共通の設定です。</string>
     <string name="settings_home_automation">自動化</string>
-    <string name="settings_home_automation_detail">セッションの振り分けと自動フォロー</string>
-    <string name="settings_search_automation_aliases">自動化 振り分け セッション振り分け 自動フォロー 自動継続 定期実行 スケジュール</string>
+    <string name="settings_home_automation_detail">Agent の自動フォローアップとタスクの自動化</string>
+    <string name="settings_search_automation_aliases">自動化 自動フォローアップ 振り分け セッション振り分け 自動フォロー 自動継続 定期実行 スケジュール</string>
     <string name="settings_home_permissions_detail">継続的な権限と安全境界</string>
     <string name="settings_search_sent_aliases">あなたの名前で送信 送信記録 履歴 権限 安全 監査</string>
     <string name="settings_home_repositories">リポジトリ</string>
     <string name="settings_home_repositories_detail">連携した Git リポジトリとタスクワークフロー</string>
     <string name="settings_search_repositories_aliases">リポジトリ コードリポジトリ Git GitHub GitLab ワークフロー</string>
-    <string name="settings_home_skills">スキル</string>
+    <string name="settings_home_skills">スキルとツール</string>
     <string name="settings_home_skills_detail">このアシスタントで利用できる組み込み・カスタムスキル</string>
-    <string name="settings_search_skills_aliases">スキル 組み込みスキル カスタムスキル CLI プロンプト</string>
+    <string name="settings_search_skills_aliases">スキルとツール スキル ツール MCP 組み込みスキル カスタムスキル CLI プロンプト</string>
 </resources>

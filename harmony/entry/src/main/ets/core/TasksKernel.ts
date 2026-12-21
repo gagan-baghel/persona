@@ -2,7 +2,6 @@
  * Pure TypeScript Core Tasks Kernel client logic (#19908, #23118).
  *
  * Aligns with:
- * - `web/src/lib/labs-tasks-kernel.ts`
  * - `web/src/features/tasks/types.ts`
  * - `web/src/features/tasks/api.ts`
  * - `web/src/features/tasks/cache.ts`
@@ -24,12 +23,20 @@ import {
   taskIdleCueKey,
   taskStatusLabelKey
 } from './TaskIdleReason.ts';
+import type { DeliveryVerification } from './DeliveryVerification.ts';
+import { parseDeliveryVerificationFromTaskObject } from './DeliveryVerification.ts';
+import type { RolePipelineSummaryView } from './RolePipelineWorkflow.ts';
+import { parseRolePipelineSummary, rolePipelinePath } from './RolePipelineWorkflow.ts';
+export * from './DeliveryVerification.ts';
 export * from './InboxSuggestionErrors.ts';
+export * from './RolePipelineWorkflow.ts';
 
 export const CAPABILITY_TASKS_CONTRACTS: string = 'tasks_contracts_v1';
-export const CAPABILITY_TASKS_WRITE_ROUTES: string = 'tasks_write_routes_v1';
 export const CAPABILITY_TASKS_INBOX: string = 'tasks_inbox_v1';
 export const CAPABILITY_TASKS_SEARCH: string = 'tasks_search_v1';
+export const CAPABILITY_TASKS_SUMMARY_V2: string = 'tasks_summary_v2';
+export const CAPABILITY_TASKS_WRITE_ACK_V2: string = 'tasks_write_ack_v2';
+export const CAPABILITY_TASKS_ROUNDS_V1: string = 'tasks_rounds_v1';
 export const CAPABILITY_MODULES: string = 'modules';
 export const CAPABILITY_MODULE_PERSONAL_TODOS: string = 'module.personal-todos';
 
@@ -71,6 +78,8 @@ export type TasksKernelWaitKind =
   | 'parked'
   | 'unknown';
 
+export type TasksKernelPriority = 'high' | 'normal' | 'low';
+
 export interface TasksKernelManagerEntry {
   readonly id: string;
   readonly online: boolean;
@@ -78,18 +87,19 @@ export interface TasksKernelManagerEntry {
   readonly tasks_write_routes_v1?: boolean;
   readonly tasks_inbox_v1?: boolean;
   readonly tasks_search_v1?: boolean;
+  readonly tasks_summary_v2?: boolean;
+  readonly tasks_write_ack_v2?: boolean;
+  readonly tasks_rounds_v1?: boolean;
   readonly module_features?: readonly string[];
 }
 
 export interface TasksKernelCapability {
   readonly canRead: boolean;
   readonly canWrite: boolean;
-  readonly known: boolean;
 }
 
 export interface TasksKernelCapabilityInput {
   readonly features?: readonly string[];
-  readonly assistantTasksKernel?: boolean | null;
   readonly roster?: readonly TasksKernelManagerEntry[];
   readonly defaultManager?: string;
   readonly targetManager?: string;
@@ -118,6 +128,39 @@ export interface TasksKernelItemSummary {
   readonly updated_at: string;
   readonly wait?: TasksKernelWaitInfo;
   readonly idle?: TaskIdleInfo;
+  readonly role_pipeline?: RolePipelineSummaryView;
+  readonly created_at?: string;
+  readonly done_at?: string;
+  readonly cancelled_at?: string;
+  readonly due_at?: string;
+  readonly project?: string;
+  readonly effective_direction_id?: string;
+  readonly effective_direction_name?: string;
+  readonly ask_pending?: boolean;
+  readonly quiet?: boolean;
+  readonly priority?: TasksKernelPriority;
+  readonly rawPriority?: string;
+}
+
+export interface TasksKernelWrittenReceipt {
+  readonly id: string;
+  readonly manager: string;
+  readonly title?: string;
+  readonly phase?: TasksKernelPhase;
+  readonly rawPhase?: string;
+  readonly updated_at?: string;
+  readonly done_at?: string;
+  readonly cancelled_at?: string;
+  readonly due_at?: string;
+  readonly project?: string;
+  readonly priority?: TasksKernelPriority;
+  readonly rawPriority?: string;
+  readonly quiet?: boolean;
+}
+
+export interface TasksKernelRoundsResponse {
+  readonly rounds: Record<string, Object>[];
+  readonly more: boolean;
 }
 
 export interface TasksKernelCounts {
@@ -190,6 +233,7 @@ export interface TasksKernelLinkItem {
 export interface TasksKernelAskOption {
   readonly label: string;
   readonly leads_to: string;
+  readonly execution_permission?: Record<string, Object>;
 }
 
 export interface TasksKernelAskInfo {
@@ -266,6 +310,13 @@ export interface TasksKernelDetailRecord {
   readonly created_at: string;
   readonly done_at: string;
   readonly cancelled_at: string;
+  readonly due_at?: string;
+  readonly project?: string;
+  readonly effective_direction_id?: string;
+  readonly effective_direction_name?: string;
+  readonly ask_pending?: boolean;
+  readonly priority?: TasksKernelPriority;
+  readonly rawPriority?: string;
   readonly start_error: string;
   readonly quiet: boolean;
   readonly stage: string;
@@ -275,6 +326,9 @@ export interface TasksKernelDetailRecord {
   readonly wait_state?: TasksKernelWaitStateInfo;
   readonly external_run?: TasksKernelExternalRunInfo;
   readonly ask?: TasksKernelAskInfo;
+  readonly role_pipeline?: RolePipelineSummaryView;
+  readonly delivery_gate?: string;
+  readonly delivery_verification?: DeliveryVerification;
 }
 
 export interface TasksKernelDetailResponse {
@@ -381,77 +435,20 @@ export function coreTaskPhaseTone(phase: string | undefined | null): 'needs' | '
   return 'neutral';
 }
 
-function capabilityOfManager(
-  entry: TasksKernelManagerEntry,
-  assistantTasksKernel: boolean | null | undefined,
-  isDefault: boolean
-): TasksKernelCapability {
-  const canRead = entry.tasks_contracts_v1 === true ||
-    (isDefault && assistantTasksKernel === true && entry.tasks_contracts_v1 !== false);
-  const canWrite = entry.tasks_write_routes_v1 === true ||
-    (canRead && entry.tasks_write_routes_v1 !== false && isDefault && assistantTasksKernel === true);
-  return { canRead, canWrite, known: true };
-}
-
-/**
- * Negotiates Core Task read/write capabilities against the Hub's roster, features,
- * and assistant `tasks_kernel` flag (parity with `web/src/features/tasks/api.ts`).
- */
+// Use the target's own routes. A merged list needs read support from every online Manager.
 export function resolveTasksCapability(input: TasksKernelCapabilityInput): TasksKernelCapability {
-  const features = input.features || [];
   const roster = input.roster || [];
-  const target = (input.targetManager || '').trim();
-  const defaultMgr = (input.defaultManager || '').trim();
-
-  if (roster.length > 0) {
-    if (target) {
-      const entry = roster.find((m: TasksKernelManagerEntry) => m.id === target);
-      if (entry) {
-        return capabilityOfManager(entry, input.assistantTasksKernel, target === defaultMgr);
-      }
-    } else {
-      const online = roster.filter((m: TasksKernelManagerEntry) => m.online);
-      if (online.length > 0) {
-        const canRead = online.every((m: TasksKernelManagerEntry) => m.tasks_contracts_v1 === true);
-        const canWrite = canRead && online.every((m: TasksKernelManagerEntry) => m.tasks_write_routes_v1 === true);
-        return { canRead, canWrite, known: true };
-      }
-    }
-  }
-
-  const hubRead = features.includes(CAPABILITY_TASKS_CONTRACTS);
-  const hubWrite = features.includes(CAPABILITY_TASKS_WRITE_ROUTES);
-  const assistantOn = input.assistantTasksKernel === true;
-  const known = hubRead || typeof input.assistantTasksKernel === 'boolean';
-  return {
-    canRead: hubRead || assistantOn,
-    canWrite: hubWrite || assistantOn,
-    known
-  };
-}
-
-/**
- * Shows the Core Tasks | Personal To-dos switcher ONLY when `tasks_kernel === true`
- * AND the hub/target manager explicitly advertises `tasks_contracts_v1`.
- */
-export function shouldShowCoreTasksSwitcher(input: TasksKernelCapabilityInput): boolean {
-  if (input.assistantTasksKernel !== true) return false;
-  const features = input.features || [];
-  const roster = input.roster || [];
-  const target = (input.targetManager || '').trim();
-  const defaultMgr = (input.defaultManager || '').trim();
-
+  const target = (input.targetManager || input.defaultManager || '').trim();
   if (target) {
     const entry = roster.find((m: TasksKernelManagerEntry) => m.id === target);
-    if (entry?.tasks_contracts_v1 !== undefined) return entry.tasks_contracts_v1;
-    if (target !== defaultMgr && (defaultMgr || roster.length > 0)) return false;
-  } else {
-    const online = roster.filter((m: TasksKernelManagerEntry) => m.online);
-    if (online.length > 0 && online.every((m: TasksKernelManagerEntry) => m.tasks_contracts_v1 === true)) {
-      return true;
-    }
+    const canRead = entry?.online === true && entry.tasks_contracts_v1 === true;
+    return { canRead, canWrite: canRead && entry?.tasks_write_routes_v1 === true };
   }
-  return features.includes(CAPABILITY_TASKS_CONTRACTS);
+  const online = roster.filter((m: TasksKernelManagerEntry) => m.online);
+  const canRead = roster.length === 0
+    ? input.features?.includes(CAPABILITY_TASKS_CONTRACTS) === true
+    : online.length > 0 && online.every((m: TasksKernelManagerEntry) => m.tasks_contracts_v1 === true);
+  return { canRead, canWrite: false };
 }
 
 export function isTaskNotFound(status: number, code: string = ''): boolean {
@@ -484,6 +481,32 @@ export function supportsCoreTasksSearch(input: TasksKernelCapabilityInput): bool
   }
   const online = roster.filter((m: TasksKernelManagerEntry) => m.online === true);
   return online.length > 0 && online.every((m: TasksKernelManagerEntry) => m.tasks_search_v1 === true);
+}
+
+function hasRosterFlag(input: TasksKernelCapabilityInput, featureName: string, check: (m: TasksKernelManagerEntry) => boolean): boolean {
+  const roster = input.roster || [];
+  if (roster.length === 0) {
+    return input.features?.includes(featureName) === true;
+  }
+  const target = (input.targetManager || '').trim();
+  if (target) {
+    const entry = roster.find((m: TasksKernelManagerEntry) => m.id.trim() === target);
+    return !!entry && entry.online === true && check(entry);
+  }
+  const online = roster.filter((m: TasksKernelManagerEntry) => m.online === true);
+  return online.length > 0 && online.every(check);
+}
+
+export function supportsTasksSummaryV2(input: TasksKernelCapabilityInput): boolean {
+  return hasRosterFlag(input, CAPABILITY_TASKS_SUMMARY_V2, (m: TasksKernelManagerEntry) => m.tasks_summary_v2 === true);
+}
+
+export function supportsTasksWriteAckV2(input: TasksKernelCapabilityInput): boolean {
+  return hasRosterFlag(input, CAPABILITY_TASKS_WRITE_ACK_V2, (m: TasksKernelManagerEntry) => m.tasks_write_ack_v2 === true);
+}
+
+export function supportsTasksRoundsV1(input: TasksKernelCapabilityInput): boolean {
+  return hasRosterFlag(input, CAPABILITY_TASKS_ROUNDS_V1, (m: TasksKernelManagerEntry) => m.tasks_rounds_v1 === true);
 }
 
 export function normalizeRememberedCoreTasksFilter(raw: string | undefined | null): CoreTasksTabFilter {
@@ -578,6 +601,48 @@ export function buildCoreTaskTimelineRequest(id: string, manager?: string): Task
   };
 }
 
+/** Canonical paged conversation-rounds request (`GET /api/v1/tasks/{id}/rounds`, #34925, #35250). */
+export function buildCoreTaskRoundsRequest(
+  id: string,
+  opts: { readonly manager?: string; readonly limit?: number; readonly before?: string } = {}
+): TasksKernelHttpRequest {
+  const params: string[] = [];
+  if (opts.limit !== undefined && Number.isFinite(opts.limit)) {
+    const n = Math.trunc(opts.limit);
+    if (n > 0) params.push('limit=' + enc(String(n)));
+  }
+  if (opts.before && opts.before.trim()) {
+    params.push('before=' + enc(opts.before.trim()));
+  }
+  const qs = params.length > 0 ? '?' + params.join('&') : '';
+  return {
+    path: '/api/v1/tasks/' + enc((id || '').trim()) + '/rounds' + qs,
+    method: 'GET',
+    headers: buildTasksManagerHeaders(opts.manager)
+  };
+}
+
+export function parseCoreTaskRoundsResponse(raw: Record<string, Object> | undefined): TasksKernelRoundsResponse {
+  const roundsRaw = raw && Array.isArray(raw['rounds']) ? (raw['rounds'] as Object[]) : [];
+  const rounds: Record<string, Object>[] = [];
+  for (let i = 0; i < roundsRaw.length; i++) {
+    const obj = asObj(roundsRaw[i]);
+    if (obj) rounds.push(obj);
+  }
+  return {
+    rounds,
+    more: raw ? asBool(raw, 'more') : false
+  };
+}
+
+export function buildCoreTaskPipelineRequest(todoId: string, manager?: string): TasksKernelHttpRequest {
+  return {
+    path: rolePipelinePath(todoId),
+    method: 'GET',
+    headers: buildTasksManagerHeaders(manager)
+  };
+}
+
 export function buildCoreTaskCreateRequest(
   title: string,
   notes: string = '',
@@ -645,13 +710,21 @@ export function buildCoreTaskSeenRequest(id: string, seen: boolean, manager?: st
 
 export function buildCoreTaskAcceptRequest(
   id: string,
-  input: { readonly asked_at: string; readonly option?: string; readonly response?: string },
+  input: {
+    readonly asked_at: string;
+    readonly option?: string;
+    readonly response?: string;
+    readonly execution_mode?: string;
+    readonly execution_revision?: string;
+  },
   manager?: string
 ): TasksKernelHttpRequest {
   const body: Record<string, Object> = {};
   body['asked_at'] = input.asked_at;
   if (input.option !== undefined) body['option'] = input.option;
   if (input.response !== undefined) body['response'] = input.response;
+  if (input.execution_mode) body['execution_mode'] = input.execution_mode;
+  if (input.execution_revision) body['execution_revision'] = input.execution_revision;
   return {
     path: '/api/v1/tasks/' + enc((id || '').trim()) + '/accept',
     method: 'POST',
@@ -766,21 +839,133 @@ function parseTaskWait(raw: Object | undefined): TasksKernelWaitInfo | undefined
   };
 }
 
+function parseCoreTaskPriorityField(raw: Object | undefined): { priority?: TasksKernelPriority; rawPriority?: string } {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return {};
+  if (text === 'high' || text === 'normal' || text === 'low') {
+    return { priority: text as TasksKernelPriority, rawPriority: text };
+  }
+  // Preserve unknown server vocabulary verbatim without forging it into a known priority.
+  return { rawPriority: text };
+}
+
+function nullableTrimmedString(obj: Record<string, Object> | undefined, key: string): string {
+  if (!obj) return '';
+  const val = obj[key];
+  if (val === null || val === undefined) return '';
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function normalizeCancelledAt(phase: TasksKernelPhase, cancelledAt: string, doneAt: string): string {
+  if (cancelledAt) return cancelledAt;
+  return phase === 'cancelled' && doneAt ? doneAt : '';
+}
+
 export function parseCoreTaskSummary(raw: Object | undefined): TasksKernelItemSummary | undefined {
   const obj = asObj(raw);
   if (!obj) return undefined;
   const id = asStr(obj, 'id').trim();
   if (!id) return undefined;
   const rawPhase = asStr(obj, 'phase').trim();
+  const phase = normalizeTasksKernelPhase(rawPhase);
+  const doneAt = nullableTrimmedString(obj, 'done_at');
+  const cancelledAt = normalizeCancelledAt(phase, nullableTrimmedString(obj, 'cancelled_at'), doneAt);
+  const prio = parseCoreTaskPriorityField(obj['priority']);
   return {
     id,
     manager: asStr(obj, 'manager').trim(),
     title: asStr(obj, 'title'),
-    phase: normalizeTasksKernelPhase(rawPhase),
+    phase,
     rawPhase,
     updated_at: asStr(obj, 'updated_at').trim(),
     wait: parseTaskWait(obj['wait']),
-    idle: parseTaskIdle(obj['idle'])
+    idle: parseTaskIdle(obj['idle']),
+    role_pipeline: parseRolePipelineSummary(obj['role_pipeline']),
+    created_at: nullableTrimmedString(obj, 'created_at') || undefined,
+    done_at: doneAt || undefined,
+    cancelled_at: cancelledAt || undefined,
+    due_at: nullableTrimmedString(obj, 'due_at') || undefined,
+    project: nullableTrimmedString(obj, 'project') || undefined,
+    effective_direction_id: nullableTrimmedString(obj, 'effective_direction_id') || undefined,
+    effective_direction_name: nullableTrimmedString(obj, 'effective_direction_name') || undefined,
+    ask_pending: obj['ask_pending'] === true ? true : (obj['ask_pending'] === false ? false : undefined),
+    quiet: obj['quiet'] === true ? true : (obj['quiet'] === false ? false : undefined),
+    priority: prio.priority,
+    rawPriority: prio.rawPriority
+  };
+}
+
+export function parseTasksKernelWritten(raw: Object | undefined): TasksKernelWrittenReceipt | undefined {
+  const root = asObj(raw);
+  const taskObj = asObj(root ? root['task'] : undefined) || root;
+  if (!taskObj) return undefined;
+  const id = asStr(taskObj, 'id').trim();
+  if (!id) return undefined;
+  const hasPhase = taskObj['phase'] !== undefined && taskObj['phase'] !== null && asStr(taskObj, 'phase').trim() !== '';
+  const rawPhase = hasPhase ? asStr(taskObj, 'phase').trim() : undefined;
+  const phase = rawPhase !== undefined ? normalizeTasksKernelPhase(rawPhase) : undefined;
+  const hasDone = Object.keys(taskObj).includes('done_at');
+  const doneAt = hasDone ? nullableTrimmedString(taskObj, 'done_at') : undefined;
+  const hasCancelled = Object.keys(taskObj).includes('cancelled_at');
+  const rawCancelled = hasCancelled ? nullableTrimmedString(taskObj, 'cancelled_at') : undefined;
+  const cancelledAt = hasCancelled ? rawCancelled : undefined;
+  const hasPriority = Object.keys(taskObj).includes('priority');
+  const prio = hasPriority ? parseCoreTaskPriorityField(taskObj['priority']) : undefined;
+  return {
+    id,
+    manager: asStr(taskObj, 'manager').trim(),
+    title: Object.keys(taskObj).includes('title') ? asStr(taskObj, 'title') : undefined,
+    phase,
+    rawPhase,
+    updated_at: Object.keys(taskObj).includes('updated_at') ? nullableTrimmedString(taskObj, 'updated_at') : undefined,
+    done_at: doneAt,
+    cancelled_at: cancelledAt,
+    due_at: Object.keys(taskObj).includes('due_at') ? nullableTrimmedString(taskObj, 'due_at') : undefined,
+    project: Object.keys(taskObj).includes('project') ? nullableTrimmedString(taskObj, 'project') : undefined,
+    priority: prio ? prio.priority : undefined,
+    rawPriority: hasPriority ? (prio && prio.rawPriority !== undefined ? prio.rawPriority : '') : undefined,
+    quiet: typeof taskObj['quiet'] === 'boolean' ? (taskObj['quiet'] as boolean) : undefined
+  };
+}
+
+export function applyTaskWrittenToSummary(
+  row: TasksKernelItemSummary,
+  written: TasksKernelWrittenReceipt
+): TasksKernelItemSummary {
+  if (row.id !== written.id || (written.manager && row.manager && row.manager !== written.manager)) {
+    return row;
+  }
+  const nextPhase = written.phase !== undefined ? written.phase : row.phase;
+  const isTerminal = nextPhase === 'done' || nextPhase === 'cancelled';
+  const reopened = written.phase !== undefined && !isTerminal;
+  const nextDoneAt = written.done_at !== undefined
+    ? (written.done_at || undefined)
+    : (reopened ? undefined : row.done_at);
+  const nextCancelledRaw = written.cancelled_at !== undefined
+    ? written.cancelled_at
+    : (reopened ? '' : (row.cancelled_at || ''));
+  const nextCancelled = normalizeCancelledAt(nextPhase, nextCancelledRaw, nextDoneAt || '');
+  return {
+    id: row.id,
+    manager: written.manager || row.manager,
+    title: written.title !== undefined ? written.title : row.title,
+    phase: nextPhase,
+    rawPhase: written.rawPhase !== undefined ? written.rawPhase : row.rawPhase,
+    updated_at: written.updated_at !== undefined && written.updated_at !== '' ? written.updated_at : row.updated_at,
+    wait: row.wait,
+    idle: row.idle,
+    role_pipeline: row.role_pipeline,
+    created_at: row.created_at,
+    done_at: nextDoneAt,
+    cancelled_at: nextCancelled || undefined,
+    due_at: written.due_at !== undefined ? (written.due_at || undefined) : row.due_at,
+    project: written.project !== undefined ? (written.project || undefined) : row.project,
+    effective_direction_id: row.effective_direction_id,
+    effective_direction_name: row.effective_direction_name,
+    ask_pending: row.ask_pending,
+    quiet: written.quiet !== undefined ? written.quiet : row.quiet,
+    priority: written.priority !== undefined ? written.priority : (written.rawPriority !== undefined ? undefined : row.priority),
+    rawPriority: written.rawPriority !== undefined ? (written.rawPriority || undefined) : row.rawPriority
   };
 }
 
@@ -860,7 +1045,12 @@ export function parseCoreTaskDetailResponse(
     const optObj = asObj(rawOpt);
     const label = asStr(optObj, 'label').trim();
     if (label) {
-      askOptions.push({ label, leads_to: asStr(optObj, 'leads_to').trim() });
+      const execRaw = asObj(optObj?.['execution_permission']);
+      askOptions.push({
+        label,
+        leads_to: asStr(optObj, 'leads_to').trim(),
+        execution_permission: execRaw ? execRaw : undefined
+      });
     }
   }
   const askLinks = extractTaskAskDeliverables(askObj, id);
@@ -1027,6 +1217,10 @@ export function parseCoreTaskDetailResponse(
   }
   const deliverableLinks = extractTodoDetailDeliverables(taskObj, askObj, rawLinksObjs);
 
+  const detailPhase = normalizeTasksKernelPhase(rawPhase);
+  const detailDoneAt = nullableTrimmedString(taskObj, 'done_at');
+  const detailCancelledAt = normalizeCancelledAt(detailPhase, nullableTrimmedString(taskObj, 'cancelled_at'), detailDoneAt);
+  const detailPrio = parseCoreTaskPriorityField(taskObj['priority']);
   const viewObj = asObj(raw ? raw['view'] : undefined);
   return {
     task: {
@@ -1034,12 +1228,19 @@ export function parseCoreTaskDetailResponse(
       manager: asStr(taskObj, 'manager').trim(),
       title: asStr(taskObj, 'title'),
       notes: asStr(taskObj, 'notes'),
-      phase: normalizeTasksKernelPhase(rawPhase),
+      phase: detailPhase,
       rawPhase,
       updated_at: asStr(taskObj, 'updated_at').trim(),
-      created_at: asStr(taskObj, 'created_at').trim(),
-      done_at: asStr(taskObj, 'done_at').trim(),
-      cancelled_at: asStr(taskObj, 'cancelled_at').trim(),
+      created_at: nullableTrimmedString(taskObj, 'created_at'),
+      done_at: detailDoneAt,
+      cancelled_at: detailCancelledAt,
+      due_at: nullableTrimmedString(taskObj, 'due_at') || undefined,
+      project: nullableTrimmedString(taskObj, 'project') || undefined,
+      effective_direction_id: nullableTrimmedString(taskObj, 'effective_direction_id') || undefined,
+      effective_direction_name: nullableTrimmedString(taskObj, 'effective_direction_name') || undefined,
+      ask_pending: taskObj['ask_pending'] === true ? true : (taskObj['ask_pending'] === false ? false : undefined),
+      priority: detailPrio.priority,
+      rawPriority: detailPrio.rawPriority,
       start_error: asStr(taskObj, 'start_error').trim(),
       quiet: asBool(taskObj, 'quiet'),
       stage: asStr(taskObj, 'stage').trim(),
@@ -1048,7 +1249,10 @@ export function parseCoreTaskDetailResponse(
       idle: parseTaskIdle(taskObj['idle']),
       wait_state: waitState,
       external_run: externalRun,
-      ask
+      ask,
+      role_pipeline: parseRolePipelineSummary(taskObj['role_pipeline']),
+      delivery_gate: asStr(taskObj, 'delivery_gate').trim() || undefined,
+      delivery_verification: parseDeliveryVerificationFromTaskObject(taskObj, raw)
     },
     criteriaCount: criteriaRaw.length,
     criteriaMetCount: criteriaMet,
@@ -2301,10 +2505,6 @@ export function filterBlockerTaskCandidates(opts: {
     consider(found[i], false);
   }
   return out;
-}
-
-export function resolveCoreTasksTitleKey(tasksKernelEnabled: boolean): string {
-  return tasksKernelEnabled ? 'core_tasks_tab_tasks' : 'todo_filter_all';
 }
 
 /** Progress card entry count and empty progress message key (`#25549`). */

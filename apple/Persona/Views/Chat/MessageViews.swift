@@ -63,7 +63,7 @@ extension MarkdownUI.Theme {
                 ReplyQuote(config: config)
             }
             .table { config in FittedTable(config: config).oneBlockInLift() } // fits the width it gets; scrolls only when it cannot
-            .tableCell { config in FittedTableCell(config: config).runFonts() }
+            .tableCell { config in FittedTableCell(config: config).runFonts().formulaBaselines() }
     }
 }
 
@@ -110,25 +110,26 @@ extension MarkdownUI.Theme {
         .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
     }
 
-    /// The reply's paragraph (also `personaBilingual`'s, with a block's translation under it).
+    /// The reply's paragraph (also `personaBilingual`'s, with a block's translation under it). Its words and headings',
+    /// cells' and list items' (paragraphs too) are drawn with their inline formulas on the baseline (`formulaBaselines`).
     @MainActor static func personaParagraph(_ config: BlockConfiguration) -> some View {
         // Words a reading surface makes tappable for lookup (#10977, `textLookupSurface`); as they were elsewhere.
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().fixedSize(horizontal: false, vertical: true).relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().fixedSize(horizontal: false, vertical: true).relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
             .markdownMargin(top: 0, bottom: ReplyMetrics.paragraphBottom)
     }
 
     @MainActor static func personaHeading1(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading1.top, bottom: ReplyMetrics.heading1.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().markdownMargin(top: ReplyMetrics.heading1.top, bottom: ReplyMetrics.heading1.bottom)
             .markdownTextStyle { FontWeight(.bold); FontSize(.em(ReplyMetrics.heading1.size)) }
     }
 
     @MainActor static func personaHeading2(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading2.top, bottom: ReplyMetrics.heading2.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().markdownMargin(top: ReplyMetrics.heading2.top, bottom: ReplyMetrics.heading2.bottom)
             .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1)) }
     }
 
     @MainActor static func personaHeading3(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading3.top, bottom: ReplyMetrics.heading3.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().markdownMargin(top: ReplyMetrics.heading3.top, bottom: ReplyMetrics.heading3.bottom)
             .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1)) }
     }
 
@@ -136,7 +137,7 @@ extension MarkdownUI.Theme {
     /// below the third level (the secondary level's size), semibold in the quieter ink, more space above than below.
     /// Its label is built as heading1–3's are: a modifier theirs gains (the style's run fonts, say) belongs here too.
     @MainActor static func minorHeading(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading4.top, bottom: ReplyMetrics.heading4.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().markdownMargin(top: ReplyMetrics.heading4.top, bottom: ReplyMetrics.heading4.bottom)
             .markdownTextStyle {
                 FontWeight(.semibold)
                 FontSize(.em(ReplyMetrics.heading4.size))
@@ -332,7 +333,8 @@ struct UserBubble: View, Equatable {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("UserBubble")
         #endif
-        let d = RowMemo.user(RowMemo.key(memoScope, item.id)) { _ in UserRowText(item.text ?? "") } // once per message
+        let key = RowMemo.renderKey(memoScope, item)
+        let d = RowMemo.user(key) { _ in UserRowText(item.text ?? "") } // once per message
         let parsed = (refs: d.refs, rest: d.text)
         let shown = d.shown
         let images = d.images
@@ -343,7 +345,7 @@ struct UserBubble: View, Equatable {
             case .attached(let source):
                 VStack(alignment: .leading, spacing: Theme.Space.sm) {
                     CardReplyNote(id: item.id, text: shown, source: source, pathRefs: d.pathRefs, attached: true, cardLineID: nil)
-                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let note = d.side { SideRequestLine(note: note, key: key) }
                     if let branchSwitcher, let onBranchPrev, let onBranchNext {
                         BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
                     }
@@ -358,7 +360,7 @@ struct UserBubble: View, Equatable {
                     if !d.attached.isEmpty { AttachedFileCards(files: d.attached) }
                     if let openFile, !d.chips.isEmpty { FileChips(paths: d.chips, open: openFile.open) }
                     CardReplyNote(id: item.id, text: shown, source: source, pathRefs: d.pathRefs, attached: false, cardLineID: cardLineID)
-                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let note = d.side { SideRequestLine(note: note, key: key) }
                     if let branchSwitcher, let onBranchPrev, let onBranchNext {
                         BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
                     }
@@ -395,7 +397,7 @@ struct UserBubble: View, Equatable {
                         Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
                             .accessibilityIdentifier("assistant-card-source")
                     }
-                    if let note = d.side { SideRequestLine(note: note, key: RowMemo.key(memoScope, item.id)) }
+                    if let note = d.side { SideRequestLine(note: note, key: key) }
                     if let branchSwitcher, let onBranchPrev, let onBranchNext {
                         BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
                     }
@@ -466,7 +468,8 @@ struct PeerMessage: View {
 
     /// The message in its card (also what a long press lifts).
     var card: some View {
-        let d = RowMemo.assistant(RowMemo.key(memoScope, item.id)) { _ in AssistantRowText(item.text ?? "") } // once per message
+        let key = RowMemo.renderKey(memoScope, item)
+        let d = RowMemo.assistant(key) { _ in AssistantRowText(item.text ?? "") } // once per message
         return VStack(alignment: .leading, spacing: Theme.Space.sm) {
             Label("From \(from)", systemImage: "arrow.left.arrow.right.circle")
                 .font(Theme.Font.labelStrong)
@@ -474,10 +477,10 @@ struct PeerMessage: View {
                 .lineLimit(1)
             if Self.isHandback(from: from, agents: agents.values) {
                 // A subagent's report that came as a message: one line until opened, as in its card.
-                FoldedReport(id: pinKey, text: item.text ?? "", font: Theme.Font.secondary) { words(d) }
+                FoldedReport(id: pinKey, text: item.text ?? "", font: Theme.Font.secondary) { words(d, key: key) }
             } else {
                 // A long one: its first lines until opened, as many as an exchange shows (#2010).
-                LineFold(lines: ChatLayoutSettings.defaultLines, id: pinKey) { words(d) }
+                LineFold(lines: ChatLayoutSettings.defaultLines, id: pinKey) { words(d, key: key) }
             }
         }
         .padding(Theme.Space.m)
@@ -487,12 +490,12 @@ struct PeerMessage: View {
 
     private var pinKey: String { "peer-" + item.id }
 
-    private func words(_ d: AssistantRowText) -> some View {
+    private func words(_ d: AssistantRowText, key: String) -> some View {
         Markdown(d.markdown)
             .markdownSoftBreakMode(.lineBreak)
             .markdownTheme(.persona)
             .readingContent()
-            .environment(\.replyKey, RowMemo.key(memoScope, item.id)) // its quotes' folds, the lifted copy's too
+            .environment(\.replyKey, key) // its quotes' folds, the lifted copy's too
             .selectableInLift(item.text ?? "", as: .reply(quiet: false)) // #603
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -535,6 +538,9 @@ struct PendingBubble: View {
     var animatesTransition = true
     var retry: () -> Void
     var discard: () -> Void
+    /// A failed one's Resend can go now: a new conversation's first message waits while another start holds the page
+    /// (`AssistantStarts`, #31254), and its Resend shows so.
+    var canRetry = true
     @State private var showSendingClock = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.viewImages) private var viewImages
@@ -602,6 +608,7 @@ struct PendingBubble: View {
                 case .failed:
                     Menu {
                         Button(action: retry) { Label("Resend", systemImage: Theme.Icon.retry) }
+                            .disabled(!canRetry)
                         Button(role: .destructive, action: discard) { Label("Delete", systemImage: Theme.Icon.delete) }
                     } label: {
                         ThemedIcon(Theme.Icon.errorFilled).font(Theme.Font.body).foregroundStyle(Theme.danger)
@@ -612,7 +619,7 @@ struct PendingBubble: View {
                     .accessibilityLabel("Failed to send. Resend or delete.")
                     // The menu's items as actions too: VoiceOver's Actions rotor, and the Runtime CLI (`activate`
                     // `action:`), which cannot touch a menu's items.
-                    .accessibilityAction(named: Text("Resend"), retry)
+                    .accessibilityAction(named: Text("Resend")) { if canRetry { retry() } }
                     .accessibilityAction(named: Text("Delete"), discard)
                 }
             }
@@ -1087,8 +1094,7 @@ struct AssistantText: View, Equatable {
     }
 
     /// The answer's words, in their box when there is one (also what a long press lifts).
-    private func answer(_ d: AssistantRowText) -> some View {
-        let key = RowMemo.key(memoScope, item.id)
+    private func answer(_ d: AssistantRowText, key: String) -> some View {
         let translation = ReplyTranslations.shared.row(key)
         let splitBox = splitsCardsOutOfBox && translation.shown(for: item.text ?? "") == nil
         // Its translation in its place, or under its blocks, while one shows (#20662).
@@ -1101,7 +1107,7 @@ struct AssistantText: View, Equatable {
             .modifier(QuietMarkdown(on: quiet))
             .markdownTheme(.persona)
             .readingContent()
-            .environment(\.replyKey, RowMemo.key(memoScope, item.id)) // its quotes' folds, the lifted copy's too
+            .environment(\.replyKey, key) // its quotes' folds, the lifted copy's too
             .selectableInLift(item.text ?? "", as: .reply(quiet: quiet), translation: translation) // #603; what shows, #21598
             .frame(maxWidth: .infinity, alignment: .leading)
             .chatBoxed(Theme.ChatBox.persona, on: boxed && !splitBox)
@@ -1111,14 +1117,16 @@ struct AssistantText: View, Equatable {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("AssistantText")
         #endif
-        let d = RowMemo.assistant(RowMemo.key(memoScope, item.id)) { _ in AssistantRowText(item.text ?? "") } // once per message
+        let key = RowMemo.renderKey(memoScope, item)
+        let d = RowMemo.assistant(key) { _ in AssistantRowText(item.text ?? "") } // once per message
         VStack(alignment: .leading, spacing: Theme.Space.sm) {
-            answer(d)
+            answer(d, key: key)
                 .environment(\.pressesLinks, d.pressesLinks) // a long press on a link shows its address (#26211)
-                .task(id: item.id) { await Self.preloadLinks(item) }
+                .environment(\.drawsFormulas, d.drawsFormulas) // formulas on the baseline (#36057)
+                .task(id: key) { await Self.preloadLinks(item) }
                 .contentShape(.rect)
                 // A boxed answer is lifted in its own box, a bare one on a card.
-                .messageLongPress(id: item.id, card: !boxed) { answer(d) }
+                .messageLongPress(id: item.id, card: !boxed) { answer(d, key: key) }
             if let openFile {
                 // Pictures as thumbnails, documents as cards with their first page (#1543), the rest as chips; the files
                 // other than pictures folded past one (#25541).
@@ -1451,7 +1459,8 @@ struct NoticeRow: View {
     @Environment(\.chatPin) private var pin
 
     var body: some View {
-        if let r = item.modelRefusal { RefusalNotice(refusal: r) } // an upstream refusal (#4489)
+        if item.isModelSwitch { EmptyView() } // drawn on the next reply (#26534)
+        else if let r = item.modelRefusal { RefusalNotice(refusal: r) } // an upstream refusal (#4489)
         else if item.compact != nil { CompactDivider(item: item) }
         else if item.wake == true { wake } else if item.task != nil { TaskNoteRow(item: item) } else if Self.isShort(item.text ?? "") { plain } else { long }
     }
@@ -1728,6 +1737,7 @@ struct StreamingText: View {
 /// being written is parsed and laid out again.
 private struct StreamingMarkdown: View {
     var text: String
+    @Environment(\.rowMemoScope) private var memoScope
 
     var body: some View {
         #if DEBUG
@@ -1736,7 +1746,7 @@ private struct StreamingMarkdown: View {
         let parts = StreamChunks.split(AssistantCardText.replacingCards(text))
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(parts.done.enumerated()), id: \.offset) { i, chunk in
-                StreamChunk(text: chunk).equatable()
+                StreamChunk(text: chunk, scope: memoScope).equatable()
                     .padding(.top, i == 0 ? 0 : StreamChunks.gap(after: parts.done[i - 1], before: chunk))
             }
             Markdown(StreamTail.content(parts.tail))
@@ -1745,6 +1755,7 @@ private struct StreamingMarkdown: View {
         }
         .markdownSoftBreakMode(.lineBreak) // as the finished reply (`AssistantText`)
         .environment(\.replyStreaming, true) // its quotes fold once it is done
+        .environment(\.drawsFormulas, InlineFormula.mayBeIn(text)) // formulas on the baseline (#36057)
         .readingContent()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1853,12 +1864,13 @@ nonisolated enum StreamTail {
 /// A finished block of a streaming reply: the same text draws the same, so later deltas skip it.
 private struct StreamChunk: View, Equatable {
     var text: String
+    var scope: String
 
     var body: some View {
         // A finished block: its paths are written whole, so they are asked about and linked (the block still being
         // written is not: its last word may be half a path).
         let paths = MarkdownMemo.paths(text)
-        LinkedMarkdown(plain: MarkdownMemo.content(text), paths: paths, key: text)
+        LinkedMarkdown(plain: MarkdownMemo.content(text), paths: paths, key: RowMemo.key(scope, text))
             .markdownTheme(.persona)
             .lookUpFiles(paths.paths)
     }
@@ -1941,12 +1953,8 @@ struct LinkedMarkdown: View {
     }
 }
 
-/// What a chat row derives from its message (parsed Markdown, paths, links, the shown text), computed once per
-/// message and keyed by its session and its id (`key`): rows redraw constantly, and hashing a long text on every
-/// redraw was itself measurable. An item never changes its text under the same id — within its session. Ids are not
-/// unique across sessions: a runtime's are "<seq>#<block>" (DSH, pi), Codex lines without one are "line<seq>#<n>",
-/// and two branches of one DSH session share theirs up to where they part — keyed by the id alone, a branch showed
-/// the other branch's message in its place (#372).
+/// Stable row IDs keep scroll targets and receipts intact. Only derived output includes the
+/// input revision, so a late prewarm can populate only the old message's entry.
 nonisolated enum RowMemo {
     static let assistant = TextMemo<AssistantRowText>(limit: 20_000) // a very long session's worth of messages
     static let user = TextMemo<UserRowText>(limit: 20_000)
@@ -1954,43 +1962,51 @@ nonisolated enum RowMemo {
     /// The memo key of item `id` in the chat of `scope` (`scope(_:)`; "" outside a chat: the id alone).
     static func key(_ scope: String, _ id: String) -> String { MemoScope.key(scope, id) }
 
-    /// A chat's scope: its machine and session.
-    static func scope(_ key: SessionKey) -> String { MemoScope.of(machine: key.machineID, session: key.sessionID) }
+    static func scope(_ key: SessionKey) -> String { key.path }
 
-    /// Whether rows are prewarmed while the app's scene is in `phase`: not in the background, where nothing draws them
-    /// and the app may be running only for a recording; iOS kills an app that uses too much CPU there, and the
-    /// recording with it (#9108: a row's path detection did). Back in front, the chat prewarms what came meanwhile.
-    static func prewarms(in phase: ScenePhase) -> Bool { phase != .background }
+    /// Compute only for the individual row being drawn or warmed. Never walk the transcript
+    /// to construct a projection key. These keys live only in this process.
+    static func renderKey(_ scope: String, _ item: Item) -> String {
+        var revision = Hasher()
+        revision.combine(item.text)
+        revision.combine(item.toolName)
+        revision.combine(item.toolInput)
+        revision.combine(item.fullSize)
+        revision.combine(item.sourceFingerprint)
+        revision.combine(item.isWithdrawn)
+        return key(scope, item.id) + "\u{2}" + String(revision.finalize())
+    }
 
     /// Fills both memos off the main thread for messages just loaded (of the chat of `scope`), so a row scrolling
     /// into view only lays out.
     static func prewarm(_ items: [Item], scope: String) {
-        for it in items {
+        for it in items where !it.isWithdrawn {
             if Task.isCancelled { return }
             if it.botmux?.isInbound == true {
                 let shown = BotmuxPresentation.user(it)
-                _ = user(key(scope, shown.id)) { _ in UserRowText(shown.text ?? "") }
+                _ = user(renderKey(scope, shown)) { _ in UserRowText(shown.text ?? "") }
             }
             if let reply = it.botmux, reply.kind == "reply" {
                 let shown = BotmuxPresentation.reply(reply, from: it)
-                _ = assistant(key(scope, shown.id)) { _ in AssistantRowText(reply.text) }
+                _ = assistant(renderKey(scope, shown)) { _ in AssistantRowText(reply.text) }
             }
             for (index, reply) in (it.fold?.botmux ?? []).enumerated() where reply.kind == "reply" {
                 let shown = BotmuxPresentation.reply(reply, from: it, index: index)
-                _ = assistant(key(scope, shown.id)) { _ in AssistantRowText(reply.text) }
+                _ = assistant(renderKey(scope, shown)) { _ in AssistantRowText(reply.text) }
             }
             if it.kind == .toolUse { ToolDiffMemo.prewarm(it) }
             if it.kind == .toolUse || it.kind == .toolResult { ToolTextMemo.prewarm(it, scope: scope) }
             guard it.kind == .text else { continue }
             guard let text = it.text, !text.isEmpty else { continue }
+            let message = renderKey(scope, it)
             if it.role == "assistant" {
-                _ = assistant(key(scope, it.id)) { _ in AssistantRowText(text) }
+                _ = assistant(message) { _ in AssistantRowText(text) }
                 // A long answer's parts, as their rows draw them (`AssistantTextPart`).
                 for (n, part) in AnswerPartMemo.parts(text).enumerated() {
-                    _ = assistant(AnswerPartMemo.key(key(scope, it.id), n)) { _ in AssistantRowText(part.text) }
+                    _ = assistant(AnswerPartMemo.key(message, n)) { _ in AssistantRowText(part.text) }
                 }
             }
-            if it.role == "user" { _ = user(key(scope, it.id)) { _ in UserRowText(text) } }
+            if it.role == "user" { _ = user(message) { _ in UserRowText(text) } }
         }
     }
 }
@@ -2012,11 +2028,14 @@ nonisolated struct AssistantRowText {
     let chips: [String]
     /// It has a web link: its blocks read where their links are, for a long press on one (#26211, `pressableLinks`).
     let pressesLinks: Bool
+    /// It has an inline formula: its blocks are drawn with formulas on the baseline (#36057, `formulaBaselines`).
+    let drawsFormulas: Bool
     init(_ text: String) {
         pressesLinks = !Links.scan(text).isEmpty
         // Steps that go on at "5." under a line of text are a list (`ReplyBreaks`, #2088); bold next to CJK punctuation
         // closes (`CJKEmphasis`, #3863); links end where `Links` says, not at the next space; formulas as pictures.
         let source = Links.markdown(MathMarkdown.rewrite(CJKEmphasis.apply(InlineCodeGap.apply(ReplyImages.apply(ReplyBreaks.apply(text))))))
+        drawsFormulas = source.contains("](\(MathMarkdown.scheme):")
         markdown = MarkdownContent(SingleTildeEscape.apply(source))
         let paths = PathMarkdown(source)
         self.paths = paths

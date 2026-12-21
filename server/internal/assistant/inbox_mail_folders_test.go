@@ -72,6 +72,7 @@ func TestInboxMailFoldersOffPageAndRenumber(t *testing.T) {
 	}
 	h.in.mail = &fakeMail{bodies: map[uint32]assistantwire.InboxMailMessage{7: {Text: "body"}}, box: map[uint32]bool{}}
 	msg := seenMail(7, "CI failed", false, time.Minute, "me@example.test")
+	msg.MessageID = "original@example.test"
 	a := assistantwire.InboxMailAccount{ID: "acc", UIDValidity: 1, Messages: []assistantwire.InboxMailSummary{msg}}
 	f := assistantwire.InboxMailFolder{Name: "GitHub", UIDValidity: 8, Messages: []assistantwire.InboxMailSummary{msg}}
 	collect := func(folders ...assistantwire.InboxMailFolder) {
@@ -82,14 +83,11 @@ func TestInboxMailFoldersOffPageAndRenumber(t *testing.T) {
 	if len(h.in.mail.bodyAsks) != 2 || !slices.Contains(h.in.mail.bodyAsks, assistantwire.InboxMailRef{AccountID: a.ID, Mailbox: f.Name, UID: 7}) {
 		t.Fatalf("body targets = %+v", h.in.mail.bodyAsks)
 	}
-	var old, inbox *InboxItem
+	byBox := map[string]*InboxItem{}
 	for _, it := range h.Service.inbox.items {
-		if it.Mail.Mailbox == f.Name {
-			old = it
-		} else {
-			inbox = it
-		}
+		byBox[it.Mail.Mailbox] = it
 	}
+	old, inbox := byBox[f.Name], byBox["INBOX"]
 	if old == nil || inbox == nil {
 		t.Fatal("missing mail items")
 	}
@@ -103,7 +101,9 @@ func TestInboxMailFoldersOffPageAndRenumber(t *testing.T) {
 	if len(h.in.mail.flagAsks) != 1 || h.in.mail.flagAsks[0].Mailbox != f.Name || !slices.Equal(h.in.mail.flagAsks[0].UIDs, []uint32{7}) || !old.Read || inbox.Read {
 		t.Fatalf("off-page settled the wrong folder: %+v", h.in.mail.flagAsks)
 	}
-	f.UIDValidity, f.Messages = 9, []assistantwire.InboxMailSummary{msg}
+	replay := msg
+	replay.UID, msg.MessageID = 6, "new@example.test"
+	f.UIDValidity, f.Messages = 9, []assistantwire.InboxMailSummary{replay, msg}
 	collect(f)
 	collect(f)
 	if len(h.Service.inbox.items) != 3 || len(old.Mail.UIDs) != 0 || old.listed().Mail.UIDs == nil || mailTarget(*old) != nil || len(inbox.Mail.UIDs) != 1 || inbox.Read {

@@ -92,6 +92,7 @@ type PageStore interface {
 	GrantAssistantPageData(context.Context, db.AssistantPageGrantRow) (*db.AssistantPageGrantRow, error)
 	GrantAssistantPageSlots(context.Context, db.AssistantPageGrantRow, int64) (*db.AssistantPageGrantRow, error)
 	WithAssistantPageSlots(context.Context, string, string, func(context.Context, *db.AssistantPageRow, json.RawMessage) error) error
+	FillAssistantPageKeys(context.Context, string, db.PageKeyFill) (bool, error)
 	WithAssistantPageReading(context.Context, func(context.Context) (*db.AssistantPageRow, error)) error
 	BindAssistantPageRoutineWithGrant(context.Context, string, string, time.Time, string) (*db.AssistantPageRow, bool, error)
 	DiscardAssistantPageRefresh(context.Context, *db.AssistantPageRow) error
@@ -584,9 +585,9 @@ func pageOwnerTitle(raw string) (string, string) {
 
 // reservedPlaces are the keys (assistant-pages.json reserved_*) of the names of the app's own places, as the three
 // apps' sidebars name them (scripts/test/test_dashboards_reserved_names.py keeps them together).
-var reservedPlaces = []string{"agents", "agents_2", "assistant", "computers", "dashboards", "health", "history", "inbox", "inbox_2",
-	"knowledge", "machines", "main_chat", "main_conversation", "meetings", "messages", "needs_you", "overview", "persona",
-	"resources", "scheduled_tasks", "settings", "starred", "starred_messages", "todos", "workflow_board"}
+var reservedPlaces = []string{"agents", "agents_2", "assistant", "computers", "computers_2", "dashboards", "health", "history",
+	"inbox", "inbox_2", "knowledge", "machines", "main_chat", "main_conversation", "meetings", "messages", "needs_you",
+	"overview", "persona", "resources", "scheduled_tasks", "settings", "starred", "starred_messages", "todos", "workflow_board"}
 
 // reservedPageNames are the app's own places' names in every language the hub speaks.
 func reservedPageNames() []string {

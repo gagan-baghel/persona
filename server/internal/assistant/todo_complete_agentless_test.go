@@ -36,8 +36,7 @@ func TestTodoCompleteAgentlessSupervisor(t *testing.T) {
 			todo: Todo{ID: "todo_supervised", Title: "Memo", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"}},
 		},
 		{
-			name: "originating conversation without a supervision ledger",
-			todo: Todo{ID: "todo_origin", Title: "Memo", Origin: "conv1"},
+			name: "originating conversation without a supervision ledger", todo: Todo{ID: "todo_origin", Title: "Memo", Origin: "conv1"},
 		},
 		{
 			name: "planned task without an attached Agent",
@@ -46,9 +45,7 @@ func TestTodoCompleteAgentlessSupervisor(t *testing.T) {
 		{
 			name: "task with only released, dismissed, offline, or stopped Agents",
 			todo: Todo{
-				ID:     "todo_ended_agents",
-				Title:  "Finished work",
-				Origin: "conv1",
+				ID: "todo_ended_agents", Title: "Finished work", Origin: "conv1",
 				Agents: []TodoAgent{
 					{MachineID: "server", SessionID: "agent_released", ReleasedAt: &released},
 					{MachineID: "server", SessionID: "agent_dismissed", DismissedAt: &dismissed},
@@ -90,69 +87,47 @@ func TestTodoCompleteAgentlessSupervisor(t *testing.T) {
 		health           bool
 	}{
 		{
-			name: "another supervisor",
-			self: "conv1",
-			tool: "todo_complete",
+			name: "another supervisor", self: "conv1", tool: "todo_complete",
 			todo: Todo{ID: "todo_other_supervisor", Title: "Memo", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv2"}},
 		},
 		{
-			name: "another originating conversation",
-			self: "conv1",
-			tool: "todo_complete",
+			name: "another originating conversation", self: "conv1", tool: "todo_complete",
 			todo: Todo{ID: "todo_other_origin", Title: "Memo", Origin: "conv2"},
 		},
 		{
-			name: "unknown caller on originated task",
-			self: "",
-			tool: "todo_complete",
+			name: "unknown caller on originated task", self: "", tool: "todo_complete",
 			todo: Todo{ID: "todo_unknown_caller", Title: "Memo", Origin: "conv1"},
 		},
 		{
-			name:     "live running Agent",
-			self:     "conv1",
-			tool:     "todo_complete",
+			name: "live running Agent", self: "conv1", tool: "todo_complete",
 			todo:     Todo{ID: "todo_live_agent", Title: "Task", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"}, Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_live"}}},
 			sessions: []proto.Session{{SessionID: "agent_live", MachineID: "server", Status: proto.StatusWorking, State: proto.StateWorking}},
 		},
 		{
-			name:     "hanging blocked Agent",
-			self:     "conv1",
-			tool:     "todo_complete",
+			name: "hanging blocked Agent", self: "conv1", tool: "todo_complete",
 			todo:     Todo{ID: "todo_blocked_agent", Title: "Task", Origin: "conv1", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_blocked"}}},
 			sessions: []proto.Session{{SessionID: "agent_blocked", MachineID: "server", Status: proto.StatusBlocked, State: proto.StateNeedsYou}},
 		},
 		{
-			name:     "hanging idle Agent with open pane",
-			self:     "conv1",
-			tool:     "todo_complete",
+			name: "hanging idle Agent with open pane", self: "conv1", tool: "todo_complete",
 			todo:     Todo{ID: "todo_idle_agent", Title: "Task", Origin: "conv1", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_idle"}}},
 			sessions: []proto.Session{{SessionID: "agent_idle", MachineID: "server", Status: proto.StatusDone, PaneID: "%1"}},
 		},
 		{
-			name:         "unreachable machine with unreleased Agent",
-			self:         "conv1",
-			tool:         "todo_complete",
+			name: "unreachable machine with unreleased Agent", self: "conv1", tool: "todo_complete",
 			todo:         Todo{ID: "todo_unreachable_agent", Title: "Task", Origin: "conv1", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_remote"}}},
 			sessionsFail: true,
 		},
 		{
-			name: "reopen",
-			self: "conv1",
-			tool: "todo_reopen",
+			name: "reopen", self: "conv1", tool: "todo_reopen",
 			todo: Todo{ID: "todo_reopen", Title: "Memo", Origin: "conv1", DoneAt: &done, Supervision: &Supervision{Supervisor: "conv1"}},
 		},
 		{
-			name: "delete",
-			self: "conv1",
-			tool: "todo_delete",
-			todo: Todo{ID: "todo_delete_confirm", Title: "Memo", Origin: "conv1"},
+			name: "delete", self: "conv1", tool: "todo_delete", todo: Todo{ID: "todo_delete_confirm", Title: "Memo", Origin: "conv1"},
 		},
 		{
-			name:   "health-space outbound confirmation",
-			self:   "conv1",
-			tool:   "todo_complete",
-			todo:   Todo{ID: "todo_health", Title: "Memo", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"}},
-			health: true,
+			name: "health-space outbound confirmation", self: "conv1", tool: "todo_complete",
+			todo: Todo{ID: "todo_health", Title: "Memo", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"}}, health: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

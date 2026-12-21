@@ -1,4 +1,7 @@
 {
+  "projects": "関連プロジェクト：{projects}",
+  "space_activity": "スペースの状況：実行中のエージェント {active} 件。この会話の承認待ち {waiting} 件、未完了のタスク {open} 件。",
+  "verify_speaker": "発言者が不明です。前提とせず、まずユーザーに確認してください。",
   "merge_push_title": "Persona のメモリが 1 つになりました",
   "merge_push_body": "もう一方から取り込んだメモ：{added} 件。内容が異なっていたメモ：{conflicts} 件。一覧はアシスタントの「メモリ」ページの「メモリ統合レポート」にあります。",
   "merge_report_title": "メモリ統合レポート",

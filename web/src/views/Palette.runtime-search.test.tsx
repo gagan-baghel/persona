@@ -12,7 +12,7 @@ import { closePalette, openPalette, setPaletteQuery } from "../lib/palette";
 import { getState, reset } from "../lib/store";
 import { t } from "../i18n";
 import type { Session } from "../lib/types";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 import { mergeRuntimeSession } from "./palette/RuntimeSearchResults";
 // The asynchronous intent imports are cached, but still execute their production lifecycle in the mounted Palette.
 await import("../lib/agent-search");

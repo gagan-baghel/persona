@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -14,17 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-func rewindTurn(id string, texts ...string) codexRewindTurn {
-	items := []json.RawMessage{}
-	for _, text := range texts {
-		items = append(items, json.RawMessage(userItem("u-"+id, text)[1]))
-	}
-	b, _ := json.Marshal(map[string]any{"id": id, "status": "completed", "items": items})
-	var turn codexRewindTurn
-	_ = json.Unmarshal(b, &turn)
-	return turn
-}
 
 func TestCodexHistoryLineageExcludesAbandonedDatabaseRows(t *testing.T) {
 	home := t.TempDir()
@@ -335,7 +326,7 @@ func TestCodexRewindDismissesPendingPlan(t *testing.T) {
 			f.mu.Unlock()
 
 			codexRemotePendingPlan(t, c, hub)
-			if !n.activeAsks.active(id) {
+			if !n.activeAsks.Active(id) {
 				t.Fatal("expected pending plan card to be active before rewind")
 			}
 
@@ -345,7 +336,7 @@ func TestCodexRewindDismissesPendingPlan(t *testing.T) {
 				if err == nil || f.count("thread/revert") != 1 {
 					t.Fatalf("expected rewind to fail at thread/revert, got err=%v count=%d", err, f.count("thread/revert"))
 				}
-				if !n.activeAsks.active(id) {
+				if !n.activeAsks.Active(id) {
 					t.Fatal("failed rewind dismissed the pending plan card")
 				}
 				c.mu.Lock()
@@ -355,7 +346,7 @@ func TestCodexRewindDismissesPendingPlan(t *testing.T) {
 					t.Fatal("failed rewind cleared the pending plan")
 				}
 				answers <- proto.Resolution{Cancel: true}
-				waitFor(t, "canceled plan card cleared", func() bool { return !n.activeAsks.active(id) })
+				waitFor(t, "canceled plan card cleared", func() bool { return !n.activeAsks.Active(id) })
 				return
 			}
 			if tc.failAfterSync {
@@ -365,7 +356,7 @@ func TestCodexRewindDismissesPendingPlan(t *testing.T) {
 			} else if err != nil {
 				t.Fatalf("rewind failed: %v", err)
 			}
-			waitFor(t, "plan card withdrawn after rewind", func() bool { return !n.activeAsks.active(id) })
+			waitFor(t, "plan card withdrawn after rewind", func() bool { return !n.activeAsks.Active(id) })
 			c.mu.Lock()
 			plan := c.threads[remoteRaw].plan
 			c.mu.Unlock()

@@ -1,6 +1,6 @@
 // Which opened steps draw their own detail (StepDetail.tsx) instead of their input as text. Kept apart from that
 // component so the row (ActionRow) can ask on every render while the detail itself loads only when one opens.
-import { baseToolName, toolQuestions } from "../../lib/tool-detail";
+import { baseToolName, toolQuestions } from "../../lib/tool-detail-reads";
 import { canonicalMcpToolName, readPersonaToolCall } from "../../lib/persona-tool-call";
 import type { Item } from "../../lib/types";
 

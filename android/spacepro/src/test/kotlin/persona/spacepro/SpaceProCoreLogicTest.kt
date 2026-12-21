@@ -145,18 +145,16 @@ class SpaceProCoreLogicTest {
     }
 
     @Test
-    fun hubScreenPageKeepsTheTokenOnTheHubsOwnTransport() {
+    fun hubScreenPageKeepsTheTokenOutOfTheUrlOnTheHubsOwnTransport() {
         val url = HubScreenPage.url(
             hubBaseUrl = "https://hub.example.com/",
             machineId = "mac-1",
             machineName = "Studio Mac",
-            token = "secret+token",
         )
-        assertTrue(url.startsWith("https://hub.example.com/screen/mac-1#"))
-        assertTrue(url.contains("&embed=1"))
+        assertEquals("https://hub.example.com/screen/mac-1#name=Studio+Mac&embed=1", url)
+        assertFalse(url.contains("token="))
         assertFalse(url.contains("embedded="))
         assertFalse(url.contains("view_only="))
-        assertTrue(!url.substringBefore('#').contains("secret"))
 
         val fakeSpki = "spki-public-key-bytes-for-test".toByteArray()
         val expectedPin = Base64.getUrlEncoder().withoutPadding()
@@ -614,9 +612,9 @@ class SpaceProCoreLogicTest {
         for (dest in HubWebDestination.entries) {
             val built = SpatialAppController.buildAuthenticatedWebUrl(loopbackWeb, dest.routePath)
             assertNotNull("destination ${dest.name} must build valid URL", built)
-            assertTrue(built!!.startsWith("http://127.0.0.1:18660${dest.routePath}"))
-            assertTrue(built.contains("#token=jd_secret_live_token"))
-            assertFalse(built.substringBefore('#').contains("jd_secret"))
+            assertEquals("http://127.0.0.1:18660${dest.routePath}", built)
+            assertFalse(built!!.contains("token="))
+            assertFalse(built.contains("jd_secret"))
         }
         assertNull(SpatialAppController.buildAuthenticatedWebUrl(loopbackWeb, "//evil.example.com/steal"))
         assertNull(SpatialAppController.buildAuthenticatedWebUrl(loopbackWeb, "https://evil.example.com"))

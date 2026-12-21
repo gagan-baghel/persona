@@ -18,6 +18,7 @@ import {
 import { toastCenter } from '../models/ToastCenter';
 import { Haptics } from '../platform/Haptics';
 import { DictationListener, NativeDictation } from '../platform/NativeDictation';
+import type { HubDictationSocket } from '../core/HubDictationSession';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
@@ -27,7 +28,7 @@ export struct ComposerHoldHint {
   @Param minHeight: number = Tokens.touch;
 
   build() {
-    Row({ space: Tokens.spaceXs }) {
+    Row({ space: 4 }) {
       SymbolGlyph($r('sys.symbol.mic'))
         .fontSize('14vp')
         .fontColor([Colors.secondary])
@@ -38,12 +39,13 @@ export struct ComposerHoldHint {
         .fontColor(Colors.secondary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1)
     }
     .width('100%')
     .constraintSize({ minHeight: this.minHeight })
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+    .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
     .borderRadius(Tokens.radiusCapsule)
     .backgroundColor(this.pressed ? Colors.pressOverlay : Colors.control)
     .hitTestBehavior(HitTestMode.None)
@@ -247,6 +249,7 @@ export struct ComposerTalkCapsuleButton {
   @Event onEditText: (text: string, owner: string) => void = () => {};
   @Event onAbandonText: (text: string, owner: string) => void = () => {};
   @Event onSwitchKeyboard: () => void = () => {};
+  @Event prepareHubDictation: () => (() => HubDictationSocket | undefined) = () => (): HubDictationSocket | undefined => undefined;
 
   @Local private phase: TalkCapsulePhase = 'idle';
   @Local private zone: TalkReleaseZone = 'release-send';
@@ -423,7 +426,8 @@ export struct ComposerTalkCapsuleButton {
         }
       }
     };
-    const run = new NativeDictation(listener, owner);
+    const hubFactory = this.prepareHubDictation();
+    const run = new NativeDictation(listener, owner, hubFactory);
     this.dictation = run;
     run.start(context, language);
   }
@@ -580,6 +584,7 @@ export interface ComposerFieldHoldCallbacks {
   onEditText: (text: string, owner: string) => void;
   onAbandonText: (text: string, owner: string) => void;
   onSwitchKeyboard: () => void;
+  prepareHubDictation?: () => (() => HubDictationSocket | undefined);
 }
 
 /**
@@ -708,7 +713,8 @@ export class ComposerFieldHoldCatcher {
         }
       }
     };
-    const run = new NativeDictation(listener, owner);
+    const hubFactory = cb.prepareHubDictation ? cb.prepareHubDictation() : undefined;
+    const run = new NativeDictation(listener, owner, hubFactory);
     this.dictation = run;
     run.start(context, language);
     return true;

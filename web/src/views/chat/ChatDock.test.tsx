@@ -4,14 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Interaction, Item, Session } from "../../lib/types";
 import { getState, type AnsweredCard } from "../../lib/store";
-import { Header, spaceAgentsItem } from "./ChatView";
+import { Header, spaceAgentsItem } from "../shell/chat/ChatView";
 import { t } from "../../i18n";
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import { PendingCards, permissionFrom } from "./Interactions";
 import { restoreQueued } from "./queue-restore";
 import { getComposerFiles, removeFile } from "../../lib/composer-files";
-import { QueuePanel } from "./QueuePanel";
+import { QueuePanel } from "../shell/chat/QueuePanel";
 import { onDraftEvent, type DraftEvent } from "../../lib/drafts";
 import { getContexts, removeContext, withContexts } from "../../lib/links";
 import { parseQueued } from "../../lib/queue";
@@ -20,7 +20,7 @@ import { parseAPIError } from "../../lib/api-errors";
 import { ErrorBanner } from "./Lines";
 import { setSideFold } from "../../lib/side-fold";
 import { loadPages } from "../../lib/lazy-page";
-import { SidePanelView } from "../SidePanel";
+import { SidePanelView } from "../shell/overlays/SidePanel";
 
 await loadPages();
 
@@ -45,17 +45,17 @@ const header = (extra: Partial<Parameters<typeof Header>[0]> = {}) => renderToSt
 const bare = (html: string) => html.replace(/<img src="data:[^"]*"/g, "<img");
 
 describe("Header", () => {
-  it("puts the switch it is given in the middle on a narrow screen, in place of the title", () => {
+  it("keeps the title visible and wraps the navigation switch below it on phones", () => {
     const html = header({ topCenter: <span data-switch>助手 | Agents</span> });
     expect(html).toContain("data-switch");
-    expect(html).toMatch(/class="flex min-w-0 flex-1 justify-center lg:hidden"><span data-switch/);
-    expect(html).toMatch(/data-chat-title-row="true" class="flex min-w-0 flex-1 items-center gap-0.5 max-lg:hidden"/);
+    expect(html).toMatch(/class="flex min-w-0 flex-1 justify-center max-sm:order-last max-sm:basis-full lg:hidden"><span data-switch/);
+    expect(html).toMatch(/data-chat-title-row="true" class="flex min-w-0 flex-1 items-center gap-0.5"/);
     // the buttons either side sit in slots of one least width, which grow to fit them (#5036)
-    expect(html).toContain(`class="${HEADER_SLOT} ${HEADER_SLOT_START} lg:contents"`);
-    expect(html).toContain(`class="${HEADER_SLOT} ${HEADER_SLOT_END} lg:contents"`);
+    expect(html).toContain(`class="${HEADER_SLOT} ${HEADER_SLOT_START} max-sm:contents lg:contents"`);
+    expect(html).toContain(`class="${HEADER_SLOT} ${HEADER_SLOT_END} max-sm:contents lg:contents"`);
     // ⋯ sits once in the right-end slot at every width
     expect(html.match(/aria-label="更多操作"/g)).toHaveLength(1);
-    expect(html).toMatch(/justify-end lg:contents"[^]*<span class="relative flex shrink-0"(?: title="[^"]*")?><button[^>]*aria-label="更多操作"/);
+    expect(html).toMatch(/justify-end max-sm:contents lg:contents"[^]*<span class="relative flex shrink-0"(?: title="[^"]*")?><button[^>]*aria-label="更多操作"/);
   });
 
   it("is as before without one", () => {
@@ -498,7 +498,7 @@ describe("tap areas", () => {
     expect(hit(html, "关闭错误提示")).toBe(true);
     // 28 px tall, as cindy's: a height in className would not win over the button's own 32 px
     const retry = html.match(/<button[^>]*class="([^"]*)"[^>]*>(?:(?!<\/button>).)*重试<\/button>/)![1].split(" ");
-    expect(retry).toEqual(expect.arrayContaining(["touch-hit", "h-7"]));
+    expect(retry).toEqual(expect.arrayContaining(["touch-hit", "min-h-7"]));
     expect(retry).not.toContain("h-8");
   });
 });

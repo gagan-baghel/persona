@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="designsystem_tone_default">Default</string>
+    <string name="designsystem_tone_graphite">Graphite</string>
+    <string name="designsystem_tone_slate">Slate</string>
+    <string name="designsystem_tone_warm">Warm</string>
+    <string name="designsystem_tone_midnight">Midnight</string>
+    <string name="designsystem_tone_oled">OLED</string>
+    <string name="designsystem_tone_forest">Forest</string>
+    <string name="designsystem_tone_lavender">Lavender</string>
+    <string name="designsystem_tone_paper">Paper &amp; Ink</string>
+    <string name="designsystem_color_indigo">Indigo</string>
+    <string name="designsystem_color_rose">Rose</string>
+    <string name="designsystem_color_green">Green</string>
+    <string name="designsystem_text_size_small">Small</string>
+    <string name="designsystem_text_size_standard">Standard</string>
+    <string name="designsystem_text_size_large">Large</string>
+    <string name="designsystem_turn_loading_icon_auto">Auto</string>
+    <string name="designsystem_turn_loading_icon_persona">Avatar</string>
+    <string name="designsystem_turn_loading_icon_arc">Amber Arc</string>
+    <string name="designsystem_turn_loading_icon_ring">Minimal Ring</string>
+    <string name="designsystem_turn_loading_icon_grid">Pixel Grid</string>
+    <string name="designsystem_turn_loading_icon_pulse">Pulse Dot</string>
+    <string name="designsystem_turn_loading_surface_plain">None</string>
+    <string name="designsystem_turn_loading_surface_capsule">Capsule</string>
+    <string name="designsystem_turn_loading_surface_glow">Warm Glow</string>
+</resources>

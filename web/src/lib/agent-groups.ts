@@ -2,7 +2,7 @@ import { t } from "../i18n";
 import { activityOf, byAttention, stateOf, viewOf } from "./format";
 import { unseen } from "./seen-outbox";
 import { hubWaits } from "./work";
-import type { StatusMarkState, Machine, Session } from "./types";
+import { isBlockingBackground, type StatusMarkState, type Machine, type Session } from "./types";
 import { byTime } from "./times";
 import { phaseName } from "./state-labels";
 import type { AgentPhase } from "./agent-view-wire";
@@ -181,9 +181,13 @@ export function buildSpaces(live: Session[], machines: Machine[]): { spaces: Spa
   return { spaces: spaces.map(({ index: _index, ...sp }) => sp), loose: loose.sort(byAttention) };
 }
 
+function waitingForBackground(s: Session): boolean {
+  return Boolean(s.loop || s.background?.some(isBlockingBackground) || s.subagents?.some((a) => a.running));
+}
+
 export function isWaiting(s: Session): boolean {
   const waiting = typeof s.waiting === "boolean" ? s.waiting
-    : Boolean(s.loop || s.background?.length || s.subagents?.some((a) => a.running) || s.workflows?.some((w) => w.running) || hubWaits(s.work));
+    : waitingForBackground(s) || Boolean(s.workflows?.some((w) => w.running) || hubWaits(s.work));
   return ["idle", "unknown"].includes(activityOf(s)) && waiting;
 }
 
@@ -258,6 +262,22 @@ function isMuted(s: Session, mutes: AgentMutes): boolean {
 function byDate(a: Session, b: Session): number {
   const date = (s: Session) => (stateOf(s) === "working" ? s.state_since || s.updated_at : s.updated_at) ?? "";
   return byTime(date(b), date(a)) || a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
+}
+
+/** Shared by the two By-to-do sidebars. Within a rank, put the most recent session first. */
+export function todoSessionOrder(mutes: AgentMutes) {
+  const rank = (s: Session): number => {
+    const state = activityOf(s);
+    if (state === "needs_you") return 0;
+    const waiting = (state === "idle" || state === "unknown") && waitingForBackground(s);
+    const muted = mutes.sessions.includes(`${s.machine_id}/${s.session_id}`) ||
+      Boolean(s.space_name && mutes.spaces.includes(`${s.machine_id}/${s.space_name}`));
+    if (muted && (state === "working" || state === "unread" || waiting)) return 4;
+    if (state === "unread") return 1;
+    if (state === "working") return 2;
+    return waiting ? 3 : 5;
+  };
+  return (a: Session, b: Session) => rank(a) - rank(b) || byDate(a, b);
 }
 
 /** By status uses the manager's phase and rank, including on a mixed-version fleet. */

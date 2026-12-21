@@ -16,9 +16,9 @@
     <string name="agents_todo_image_too_long">「%1$s」过长，缩放至 %2$d 像素后将难以辨认，请裁剪或拆分为多张图片</string>
     <string name="agents_todo_image_not_prepared">无法处理「%1$s」：图片可能已损坏，或细节过多，压缩至 1 MiB 以内后将难以辨认</string>
     <string name="agents_todo_images_limit">最多添加 %1$d 张图片</string>
-    <string name="agents_todo_images_unsupported">当前 hub 不支持在待办中添加图片，请更新所有助手后再试。</string>
-    <string name="agents_todo_images_not_saved">hub 未能保存图片。你的草稿已保留，请重试。</string>
-    <string name="agents_todo_images_cleanup_failed">hub 已创建不含图片的待办且无法自动清理。你的草稿已保留，请前往待办列表检查。</string>
+    <string name="agents_todo_images_unsupported">当前 Persona 服务器不支持在待办中添加图片，请更新所有助手后再试。</string>
+    <string name="agents_todo_images_not_saved">Persona 服务器未能保存图片。你的草稿已保留，请重试。</string>
+    <string name="agents_todo_images_cleanup_failed">Persona 服务器已创建不含图片的待办且无法自动清理。你的草稿已保留，请前往待办列表检查。</string>
     <string name="agents_todo_image_remove">移除「%1$s」</string>
     <string name="agents_todo_image_remove_confirm_title">移除图片？</string>
     <string name="agents_todo_image_remove_confirm_body">要从这条待办草稿中移除「%1$s」吗？</string>
@@ -41,7 +41,7 @@
     <string name="agents_todo_graph_state_queued">排队中</string>
     <string name="agents_todo_graph_state_ready">就绪</string>
     <string name="agents_todo_graph_state_working">进行中</string>
-    <string name="agents_todo_graph_state_needs_you">等你处理</string>
+    <string name="agents_todo_graph_state_needs_you">需要你</string>
     <string name="agents_todo_graph_state_review">待验收</string>
     <string name="agents_todo_graph_state_stopped">待跟进</string>
     <string name="agents_todo_graph_state_done">已完成</string>
@@ -57,7 +57,7 @@
     <string name="agents_todo_causal_trace_loading">正在加载因果追踪…</string>
     <string name="agents_todo_causal_trace_failed">无法加载因果追踪：%1$s</string>
     <string name="agents_todo_causal_trace_empty">暂无因果追踪事件。</string>
-    <string name="agents_todo_causal_trace_unavailable">当前 Hub 暂不支持因果追踪。</string>
+    <string name="agents_todo_causal_trace_unavailable">当前 Persona 服务器暂不支持因果追踪。</string>
     <string name="agents_todo_causal_trace_retry">重试</string>
     <string name="agents_todo_causal_trace_open_link">打开链接</string>
     <string name="agents_todo_causal_trace_kind">事件：%1$s</string>

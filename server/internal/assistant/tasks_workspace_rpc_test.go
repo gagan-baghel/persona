@@ -23,7 +23,7 @@ func TestAssignPendingPlacementReducesWorkspaceAndRepoRPCs(t *testing.T) {
 		e := newPlacementTestEnv(t)
 		ctx := context.Background()
 		e.f.mu.Lock()
-		e.f.nodes = map[string]nodeAnswer{
+		e.f.Hub.(*fakeHub).nodes = map[string]nodeAnswer{
 			"worktree.status": func(_ string, raw json.RawMessage) (any, error) {
 				var in struct{ Cwd string }
 				_ = json.Unmarshal(raw, &in)
@@ -69,12 +69,12 @@ func TestAssignPendingPlacementReducesWorkspaceAndRepoRPCs(t *testing.T) {
 			t.Fatalf("assign = %d %s, want 200", rec.Code, rec.Body.String())
 		}
 		waitFor(t, "assigned writable task starts", func() bool {
-			return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0
+			return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0
 		})
 
-		fsStat := countDeviceCalls(e.f.fakeHub, "linux-idle", "fs.stat")
-		wtStatus := countDeviceCalls(e.f.fakeHub, "linux-idle", "worktree.status")
-		wsResolve := countDeviceCalls(e.f.fakeHub, "linux-idle", "workspace.resolve")
+		fsStat := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "fs.stat")
+		wtStatus := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "worktree.status")
+		wsResolve := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "workspace.resolve")
 		t.Logf("writable assign+admit RPCs: fs.stat=%d worktree.status=%d workspace.resolve=%d (total=%d)",
 			fsStat, wtStatus, wsResolve, fsStat+wtStatus+wsResolve)
 		if fsStat != 1 || wtStatus != 1 || wsResolve != 1 {
@@ -95,7 +95,7 @@ func TestAssignPendingPlacementReducesWorkspaceAndRepoRPCs(t *testing.T) {
 		e := newPlacementTestEnv(t)
 		ctx := context.Background()
 		e.f.mu.Lock()
-		e.f.nodes = map[string]nodeAnswer{
+		e.f.Hub.(*fakeHub).nodes = map[string]nodeAnswer{
 			"worktree.status": func(_ string, raw json.RawMessage) (any, error) {
 				var in struct{ Cwd string }
 				_ = json.Unmarshal(raw, &in)
@@ -129,18 +129,18 @@ func TestAssignPendingPlacementReducesWorkspaceAndRepoRPCs(t *testing.T) {
 		}
 		// Submission has its own preflight. A directory may change while the task waits,
 		// so dispatch must probe again and reuse that result only within the attempt.
-		preflightStats := countDeviceCalls(e.f.fakeHub, "linux-idle", "fs.stat")
+		preflightStats := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "fs.stat")
 		if preflightStats != 1 {
 			t.Fatalf("submission fs.stat calls = %d, want 1", preflightStats)
 		}
 		e.s.sweepPendingPlacement(ctx)
 		waitFor(t, "fallback task starts", func() bool {
-			return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0
+			return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0
 		})
 
-		fsStat := countDeviceCalls(e.f.fakeHub, "linux-idle", "fs.stat") - preflightStats
-		wtStatus := countDeviceCalls(e.f.fakeHub, "linux-idle", "worktree.status")
-		wsResolve := countDeviceCalls(e.f.fakeHub, "linux-idle", "workspace.resolve")
+		fsStat := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "fs.stat") - preflightStats
+		wtStatus := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "worktree.status")
+		wsResolve := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "workspace.resolve")
 		t.Logf("fallback assign+admit RPCs: fs.stat=%d worktree.status=%d workspace.resolve=%d (total=%d)",
 			fsStat, wtStatus, wsResolve, fsStat+wtStatus+wsResolve)
 		if fsStat != 1 || wtStatus != 1 || wsResolve != 1 {
@@ -153,7 +153,7 @@ func TestAssignPendingPlacementReducesWorkspaceAndRepoRPCs(t *testing.T) {
 		e := newPlacementTestEnv(t)
 		ctx := context.Background()
 		e.f.mu.Lock()
-		e.f.nodes = map[string]nodeAnswer{
+		e.f.Hub.(*fakeHub).nodes = map[string]nodeAnswer{
 			"worktree.status": func(_ string, raw json.RawMessage) (any, error) {
 				var in struct{ Cwd string }
 				_ = json.Unmarshal(raw, &in)
@@ -185,11 +185,11 @@ func TestAssignPendingPlacementReducesWorkspaceAndRepoRPCs(t *testing.T) {
 			}
 		}
 		waitFor(t, "both readonly tasks start", func() bool {
-			return len(taskStartMachines(e.f.fakeHub)) == 2 && e.s.taskStarting.Load() == 0
+			return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 2 && e.s.taskStarting.Load() == 0
 		})
-		fsStat := countDeviceCalls(e.f.fakeHub, "linux-idle", "fs.stat")
-		wtStatus := countDeviceCalls(e.f.fakeHub, "linux-idle", "worktree.status")
-		wsResolve := countDeviceCalls(e.f.fakeHub, "linux-idle", "workspace.resolve")
+		fsStat := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "fs.stat")
+		wtStatus := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "worktree.status")
+		wsResolve := countDeviceCalls(e.f.Hub.(*fakeHub), "linux-idle", "workspace.resolve")
 		// Separate HTTP assign requests each run a live fs.stat check (so deleted directories are never accepted),
 		// while sharing the cached structural worktree.status lookup.
 		if fsStat != 2 || wtStatus != 1 || wsResolve != 0 {
@@ -315,7 +315,7 @@ func TestResolveTaskWorkspaceAndRepoDeduplication(t *testing.T) {
 	t.Run("prefer-new-overlaps-resolve-and-prepare-and-preserves-fallbacks", func(t *testing.T) {
 		base := newFakeHub().withMachine()
 		base.sessions["box"] = nil
-		bh := &blockingHub{fakeHub: base}
+		bh := &blockingHub{Hub: base}
 		resolveEntered := make(chan struct{})
 		prepareEntered := make(chan struct{})
 		bothEntered := make(chan struct{})
@@ -596,7 +596,7 @@ func TestTaskDirectoryAndWorkspaceRPCSingleflightAndCancelSafety(t *testing.T) {
 	t.Run("concurrent-callers-coalesce-into-one-rpc", func(t *testing.T) {
 		base := newFakeHub().withMachine()
 		base.sessions["box"] = nil
-		bh := &blockingHub{fakeHub: base}
+		bh := &blockingHub{Hub: base}
 
 		release := make(chan struct{})
 		var statCalls, wtCalls, wsCalls atomic.Int32
@@ -706,7 +706,7 @@ func TestTaskDirectoryAndWorkspaceRPCSingleflightAndCancelSafety(t *testing.T) {
 	t.Run("canceled-waiter-does-not-poison-live-peer", func(t *testing.T) {
 		base := newFakeHub().withMachine()
 		base.sessions["box"] = nil
-		bh := &blockingHub{fakeHub: base}
+		bh := &blockingHub{Hub: base}
 
 		entered := make(chan struct{})
 		release := make(chan struct{})
@@ -760,7 +760,7 @@ func TestTaskDirectoryAndWorkspaceRPCSingleflightAndCancelSafety(t *testing.T) {
 	t.Run("last-waiter-cancel-aborts-flight-and-fresh-caller-retries", func(t *testing.T) {
 		base := newFakeHub().withMachine()
 		base.sessions["box"] = nil
-		bh := &blockingHub{fakeHub: base}
+		bh := &blockingHub{Hub: base}
 
 		firstEntered := make(chan struct{})
 		firstAborted := make(chan struct{})
@@ -824,17 +824,17 @@ func waitForWaiters[T any](t *testing.T, cache *taskMetaCache[T], key string, wa
 func newBlockingService(t *testing.T, bh *blockingHub) *Service {
 	t.Helper()
 	st := &memStore{}
-	return withSettings(t, bh.fakeHub, New(Options{Hub: bh, Store: func() Store { return st }, Logf: testLogf(t)}))
+	return withSettings(t, bh.Hub.(*fakeHub), New(Options{Hub: &hubOver{Hub: bh.Hub, deviceCall: bh.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 }
 
-// blockingHub wraps fakeHub to allow holding specific node RPCs open without holding fakeHub.mu.
+// blockingHub's deviceCall, handed to a hubOver over fakeHub, holds specific node RPCs open without holding fakeHub.mu.
 type blockingHub struct {
-	*fakeHub
+	Hub    Hub
 	mu     sync.Mutex
 	onCall func(ctx context.Context, p DeviceCall) (json.RawMessage, bool, error)
 }
 
-func (b *blockingHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (b *blockingHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	b.mu.Lock()
 	hook := b.onCall
 	b.mu.Unlock()
@@ -843,5 +843,5 @@ func (b *blockingHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMes
 			return out, err
 		}
 	}
-	return b.fakeHub.DeviceCall(ctx, p)
+	return b.Hub.DeviceCall(ctx, p)
 }

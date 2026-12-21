@@ -1,0 +1,11 @@
+📋 督办：你派出去的任务有 3 个要你处理
+（这是 Persona 的督办消息，不是用户发的。）
+<persona-supervision level="triage" />
+
+1. 「Import」（signal=bg_job_alert）：Background job needs attention. Check its status and address the cause.（Job status）
+
+
+2. 「Import」（signal=bg_job_escalated）：The job still needs attention. Follow up with its supervisor.（Job status）
+
+
+3. 「Import」（signal=bg_job_completed）：Background job completed. Verify the result.（Job status）

@@ -35,7 +35,7 @@ func TestWSSessionsUseFleetAfterRegistration(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			ws, _, err := websocket.Dial(ctx, server.URL+"/api/v1/ws?features="+features, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+			ws, _, err := websocket.Dial(ctx, server.URL+"/api/v1/ws?features="+features, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 			requireNoError(t, err)
 			defer ws.CloseNow()
 			receiveWithin(t, store.entered, time.Second, "registration")
@@ -247,7 +247,7 @@ func TestSubscribeItemsCannotCrossReplacementWatch(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		h.itemsToSubscribers("m", "s", []proto.Item{{Seq: 1, Text: strings.Repeat("x", wsRewriteBroadcastMaxBytes)}}, itemSpan{FromSeq: &start, ToSeq: &end, History: "generation"}, false)
+		h.itemsToSubscribers("m", "s", []proto.Item{{Seq: 1, Text: strings.Repeat("x", wsRewriteBroadcastMaxBytes)}}, itemSpan{FromSeq: &start, ToSeq: &end, History: "generation"}, false, false)
 	}()
 	receiveWithin(t, gate.entered, time.Second, "oversized rewrite encoding")
 	h.mu.Lock()

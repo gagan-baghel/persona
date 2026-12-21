@@ -125,6 +125,24 @@ func TestAdmissionChangeCardLines(t *testing.T) {
 		{"a line written out at its built-in value still reads as a change of where it comes from",
 			`{}`, `{"max_claude_procs":20}`,
 			[]string{"- Agents working at once, every computer: 20 (default) → 20"}},
+		{"per-computer free-disk 0 opt-out and dedicated capabilities",
+			`{"min_free_disk_bytes":53687091200}`,
+			`{"min_free_disk_bytes":53687091200,"machines":{"gpu-box":{"min_free_disk_bytes":0,"dedicated_capabilities":["GPU","release-signing"]}}}`,
+			[]string{
+				"- Free disk space an Agent’s start needs, gpu-box: 50.0 GiB (the line for every computer) → no line (exempt)",
+				"- Dedicated capabilities, gpu-box: shared (any task) → gpu, release-signing",
+			}},
+		{"removing per-computer free-disk 0 opt-out and dedicated capabilities",
+			`{"min_free_disk_bytes":53687091200,"machines":{"gpu-box":{"min_free_disk_bytes":0,"dedicated_capabilities":["gpu"]}}}`,
+			`{"min_free_disk_bytes":53687091200}`,
+			[]string{
+				"- Free disk space an Agent’s start needs, gpu-box: no line (exempt) → 50.0 GiB (the line for every computer)",
+				"- Dedicated capabilities, gpu-box: gpu → shared (any task)",
+			}},
+		{"global free-disk returns to no line via 0",
+			`{"min_free_disk_bytes":53687091200}`,
+			`{"min_free_disk_bytes":0}`,
+			[]string{"- Free disk space an Agent’s start needs, every computer: 50.0 GiB → no line"}},
 		{"only the way the setting is written changes",
 			`{}`, `{"machines":{"laptop":{}}}`,
 			[]string{"- No line changes its value; only the way the setting is written does"}},
@@ -138,6 +156,61 @@ func TestAdmissionChangeCardLines(t *testing.T) {
 				t.Errorf("card lines:\n%s\nwant:\n%s", strings.Join(got[1:], "\n"), strings.Join(c.want, "\n"))
 			}
 		})
+	}
+}
+
+func TestAdmissionChangeCardSessionMemory(t *testing.T) {
+	const sameLines = "No line changes its value; only the way the setting is written does"
+	for _, tc := range []struct {
+		name, before, after, want string
+	}{
+		{
+			name: "global only", before: `{}`, after: `{"session_memory_bytes":4294967296}`,
+			want: "Estimated memory reserved for one coding session, every computer: light 1.0 GiB, standard 2.5 GiB, heavy at least 6.0 GiB (default) → 4.0 GiB (heavy work still uses at least 6.0 GiB)",
+		},
+		{
+			name: "machine only", before: `{}`, after: `{"machines":{"worker":{"session_memory_bytes":5368709120}}}`,
+			want: "Estimated memory reserved for one coding session, worker: light 1.0 GiB, standard 2.5 GiB, heavy at least 6.0 GiB (default) → 5.0 GiB (heavy work still uses at least 6.0 GiB)",
+		},
+		{
+			name:   "remove machine override falls back to global",
+			before: `{"session_memory_bytes":3221225472,"machines":{"worker":{"session_memory_bytes":5368709120}}}`,
+			after:  `{"session_memory_bytes":3221225472}`,
+			want:   "Estimated memory reserved for one coding session, worker: 5.0 GiB (heavy work still uses at least 6.0 GiB) → 3.0 GiB (heavy work still uses at least 6.0 GiB) (the line for every computer)",
+		},
+		{
+			name: "at the heavy floor adds no caveat", before: `{}`, after: `{"session_memory_bytes":6442450944}`,
+			want: "→ 6.0 GiB",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := admissionCardFor(t, i18n.En, tc.before, tc.after, "")
+			got := strings.Join(lines[1:], "\n")
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("card does not show %q:\n%s", tc.want, got)
+			}
+			if strings.Contains(got, sameLines) {
+				t.Fatalf("a real session-budget change was collapsed into same_lines:\n%s", got)
+			}
+		})
+	}
+
+	after := `{"session_memory_bytes":4294967296,"machines":{"worker":{"session_memory_bytes":5368709120}}}`
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		got := strings.Join(admissionCardFor(t, lang, `{}`, after, ""), "\n")
+		if strings.ContainsAny(got, "{}") || strings.Contains(got, "assistant-settings_tool.") {
+			t.Fatalf("locale %s has an unfinished session-memory row:\n%s", lang, got)
+		}
+		wantFloor := i18n.T(lang, "assistant-settings_tool.admission_session_memory_heavy_floor", i18n.Args{
+			"value": HumanBytes(4 * 1024 * 1024 * 1024), "floor": HumanBytes(SessionMemoryHeavyBytes),
+		})
+		if !strings.Contains(got, wantFloor) {
+			t.Fatalf("locale %s does not explain the heavy-work floor %q:\n%s", lang, wantFloor, got)
+		}
+	}
+	atFloor := strings.Join(admissionCardFor(t, i18n.En, `{}`, `{"session_memory_bytes":6442450944}`, "")[1:], "\n")
+	if strings.Contains(atFloor, "heavy work still uses") {
+		t.Fatalf("a value at the heavy floor must not add the lower-override caveat:\n%s", atFloor)
 	}
 }
 
@@ -181,8 +254,8 @@ func TestAdmissionChangeCardInEveryLanguage(t *testing.T) {
 	before := `{"machines":{"old":{"load_per_core":2}},"direction_cap_by_project":{"docs":1},` +
 		`"launcher_groups":[{"name":"night","launchers":["codex"],"cap":1}]}`
 	after := `{"enabled":false,"load_per_core":6,"min_memory_bytes":1073741824,"max_claude_procs":12,` +
-		`"hub_min_memory_bytes":3221225472,"hub_max_claude_procs":4,"direction_cap":3,` +
-		`"direction_cap_by_direction":{"dir-9":4},"machines":{"hub":{"max_claude_procs":3},"laptop":{"min_memory_bytes":4294967296}},` +
+		`"hub_min_memory_bytes":3221225472,"hub_max_claude_procs":4,"direction_cap":3,"min_free_disk_bytes":53687091200,` +
+		`"direction_cap_by_direction":{"dir-9":4},"machines":{"hub":{"max_claude_procs":3},"laptop":{"min_memory_bytes":4294967296,"min_free_disk_bytes":0,"dedicated_capabilities":["gpu","signing"]}},` +
 		`"launcher_groups":[{"name":"shared","launchers":["claude"],"cap":2,"quota_pool":{"source":"team-pool","provider":"claude"}}]}`
 	want := len(admissionCardFor(t, i18n.En, before, after, "hub"))
 	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {

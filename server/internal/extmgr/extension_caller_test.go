@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
@@ -475,5 +476,28 @@ func TestRelayAcceptKeepAlive(t *testing.T) {
 	}
 	if got := rh.n.Load(); got != 1 {
 		t.Fatalf("dialed %d relay streams for sequential GET+POST, want 1", got)
+	}
+}
+
+func TestExtensionRelayRequiresIdentity(t *testing.T) {
+	manager, _ := callerTestManager(t)
+	_ = manager.routes()
+	for _, headers := range []http.Header{
+		nil,
+		{extwire.HeaderRole: {""}},
+		{extwire.HeaderRole: {"guest"}},
+		{extwire.HeaderRole: {"full", "guest"}},
+		{extwire.HeaderRole: {"full", "full"}},
+		{extwire.HeaderRole: {"full"}, extwire.HeaderExtension: {"caller"}},
+		{extwire.HeaderRole: {"full"}, extwire.HeaderDevice: {"extension:caller"}},
+		{extwire.HeaderRole: {"full"}, assistantwire.DeviceIDHeader: {"extension:caller"}},
+	} {
+		req := httptest.NewRequest("GET", "/api/v1/extensions/callee/echo", nil)
+		req.Header = headers
+		reply := httptest.NewRecorder()
+		manager.ServeHTTP(reply, req)
+		if reply.Code != http.StatusForbidden {
+			t.Errorf("relay with %v returned %d", headers, reply.Code)
+		}
 	}
 }

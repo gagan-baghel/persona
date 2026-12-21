@@ -20,7 +20,7 @@ import {
 import { moduleOn, useModuleStates } from "../../core/module-host";
 import { readModuleSwitches, subscribeModuleSwitches } from "../../core/module-switch";
 import { t } from "../../i18n";
-import { takeOverlayEntry } from "../../lib/back-close";
+import { backPastOverlays, navigateOverlay } from "../../lib/back-close";
 import { BASE, stripBase } from "../../lib/base";
 import { settingsTarget } from "../../lib/channels";
 import { lazyPage } from "../../lib/lazy-page";
@@ -52,6 +52,8 @@ import {
 } from "../../lib/settings-href";
 import { useStore } from "../../lib/store";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
+import { subscribeLocalUILab } from "../../lib/ui-lab-preferences";
+import { localUILabChoice } from "../../lib/labs-catalog";
 import { Button, cx, EASE, IconButton, Loading } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { NoticeDot } from "../../ui/NoticeDot";
@@ -94,6 +96,8 @@ const ContinuousScrollStream = lazyPage(() =>
 
 /** Minimum scroller width (px) to show the Settings v2 right-rail TOC without cramping forms or clipping labels. */
 export const SETTINGS_V2_TOC_RAIL_MIN_WIDTH = 840;
+
+const subscribeSidebarKeepPlaceLocal = (cb: () => void) => subscribeLocalUILab("sidebar_keep_place", cb);
 
 function readLoc(restored: URL | null = null) {
   const current = restored ?? location;
@@ -157,8 +161,8 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const namedManager = integration && integrationManager(integration.scope);
   const hasWebShells = useWebShells(integrationUnavailable).length > 0;
   const searchResults = useMemo(
-    () => searchV2Settings(query, hasInboxSources, hasWebShells, taskWorkspace),
-    [query, hasInboxSources, hasWebShells, taskWorkspace, moduleStates],
+    () => searchV2Settings(query, hasInboxSources, hasWebShells, taskWorkspace, assistantStore?.features),
+    [query, hasInboxSources, hasWebShells, taskWorkspace, moduleStates, assistantStore?.features],
   );
   const scroller = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -340,30 +344,58 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const navigateCategory = (cat: V2CategoryId, opts?: CategoryNavigationOptions) => {
     setLayoutReturn(cat === "interface-layout" ? null : (opts?.returnToLayout ?? null));
     const to = buildV2Href(cat, opts);
+    const fullTo = BASE + to;
     if (streamActive && !opts?.manager && !opts?.sub && !opts?.view && opts?.anchor !== "hub-recovery" && opts?.anchor !== "admission") {
-      history.replaceState(categoryState(history.state), "", BASE + to);
-      setLoc(readLoc());
-      setSpiedCategory(cat);
-      streamApiRef.current?.jumpTo(cat, opts?.anchor ? () => setLoc(readLoc()) : undefined);
+      const finish = () => {
+        setLoc(readLoc());
+        setSpiedCategory(cat);
+        streamApiRef.current?.jumpTo(cat, opts?.anchor ? () => setLoc(readLoc()) : undefined);
+      };
+      const nextState = categoryState(history.state);
+      if (!navigateOverlay(fullTo, nextState, true, finish)) {
+        history.replaceState(nextState, "", fullTo);
+        finish();
+      }
       return;
     }
 
-    if (listed) history.pushState({ [FROM_LIST]: true }, "", BASE + to);
-    else history.replaceState(categoryState(history.state), "", BASE + to);
-    setLoc(readLoc());
+    const syncLoc = () => setLoc(readLoc());
+    if (listed) {
+      if (!navigateOverlay(fullTo, { [FROM_LIST]: true }, false, syncLoc)) {
+        history.pushState({ [FROM_LIST]: true }, "", fullTo);
+        syncLoc();
+      }
+    } else {
+      const nextState = categoryState(history.state);
+      if (!navigateOverlay(fullTo, nextState, true, syncLoc)) {
+        history.replaceState(nextState, "", fullTo);
+        syncLoc();
+      }
+    }
   };
 
   const openIntegrationAddress = (destination: string, action: "push" | "replace" | "root" = "push") => {
     const to = preserveSafeUi(destination, location);
-    if (listed) history.pushState({ [FROM_LIST]: true }, "", BASE + to);
-    else if (action === "push" && integration && !integrationUnavailable) {
+    const fullTo = BASE + to;
+    const syncLoc = () => setLoc(readLoc());
+    if (listed) {
+      if (!navigateOverlay(fullTo, { [FROM_LIST]: true }, false, syncLoc)) {
+        history.pushState({ [FROM_LIST]: true }, "", fullTo);
+        syncLoc();
+      }
+    } else if (action === "push" && integration && !integrationUnavailable) {
       const child = integrationChildState(history.state, integration);
-      if (takeOverlayEntry()) history.replaceState(child, "", BASE + to);
-      else history.pushState(child, "", BASE + to);
+      if (!navigateOverlay(fullTo, child, false, syncLoc)) {
+        history.pushState(child, "", fullTo);
+        syncLoc();
+      }
     } else {
-      history.replaceState(action === "replace" ? history.state : categoryState(history.state), "", BASE + to);
+      const nextState = action === "replace" ? history.state : categoryState(history.state);
+      if (!navigateOverlay(fullTo, nextState, true, syncLoc)) {
+        history.replaceState(nextState, "", fullTo);
+        syncLoc();
+      }
     }
-    setLoc(readLoc());
   };
 
   const openIntegration = (next: IntegrationsRoute, action?: "push" | "replace" | "root") => {
@@ -409,9 +441,13 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   const toMobileList = () => {
     const steps = stepsToList(history.state);
-    if (steps) return steps === 1 ? history.back() : history.go(-steps);
-    history.replaceState(null, "", BASE + preserveSafeUi(href({ name: "settings" }), location));
-    setLoc(readLoc());
+    if (steps) return backPastOverlays(steps);
+    const fullTo = BASE + preserveSafeUi(href({ name: "settings" }), location);
+    const syncLoc = () => setLoc(readLoc());
+    if (!navigateOverlay(fullTo, null, true, syncLoc)) {
+      history.replaceState(null, "", fullTo);
+      syncLoc();
+    }
   };
 
   const parent = integration ? integrationParent(loc.state) : null;
@@ -427,7 +463,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const goBack = () => {
     if (isRecoverySubpage) return navigateCategory("hub");
     if (isAdmissionSubpage) return navigateCategory("automation", { manager: linkedManager });
-    if (parent) return history.back();
+    if (parent) return backPastOverlays(1);
     if (integration && (integration.view.kind !== "list" || (namedManager && namedManager !== targetManager))) {
       return openIntegration({ scope: integrationScope(), view: { kind: "list" }, filter: integrationUnavailable ? "all" : integration.filter }, "root");
     }
@@ -436,9 +472,14 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   // Lazy computation: only scan localStorage / assistant fields when the "Modified only" filter is turned ON.
   const hasHiddenModules = useSyncExternalStore(subscribeModuleSwitches, () => modifiedOnly && readModuleSwitches().some(Boolean));
+  const sidebarKeepPlaceLocal = useSyncExternalStore(
+    subscribeSidebarKeepPlaceLocal,
+    () => (modifiedOnly ? localUILabChoice("sidebar_keep_place") : null),
+    () => null,
+  );
   const modifiedSet = useMemo(
     () => (modifiedOnly ? detectModifiedCategories(assistantStore as unknown as Record<string, unknown> | null, hasHiddenModules) : null),
-    [modifiedOnly, assistantStore, hasHiddenModules, loc.search, scrollMode],
+    [modifiedOnly, assistantStore, hasHiddenModules, sidebarKeepPlaceLocal, loc.search, scrollMode],
   );
 
   // Integrations owns its detail routes and keeps their shared host mounted as the address changes.

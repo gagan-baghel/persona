@@ -26,11 +26,21 @@ internal val DeliveryState.pendingStatus: PendingStatus?
     }
 
 /** [RetryNow]: one still on its way (queued, waiting for the network) tries at once (iOS's Retry Now on a waiting message). */
-internal enum class DeliveryAction { Cancel, Edit, Retry, RetryNow, Delete, Discard, ConfirmDelivered, ConfirmNotDelivered }
+internal enum class DeliveryAction {
+    Cancel,
+    Edit,
+    Retry,
+    RetryNow,
+    Delete,
+    Discard,
+    ConfirmDelivered,
+    ConfirmNotDelivered,
+    StopBackgroundAndSend,
+}
 
 /** Sending and restoring text into a composer require an editable chat; cleanup and delivery review do not. */
 internal fun DeliveryAction.available(canSend: Boolean): Boolean = canSend ||
-    this !in setOf(DeliveryAction.Edit, DeliveryAction.Retry, DeliveryAction.RetryNow)
+    this !in setOf(DeliveryAction.Edit, DeliveryAction.Retry, DeliveryAction.RetryNow, DeliveryAction.StopBackgroundAndSend)
 
 /**
  * Cancel and edit are for what has not gone out yet; a refused message (refused by the computer, or confirmed as never
@@ -44,6 +54,7 @@ internal fun DeliveryState.allows(action: DeliveryAction, canSend: Boolean = tru
     DeliveryAction.Delete -> this == DeliveryState.Refused || this == DeliveryState.Rejected
     DeliveryAction.Retry -> this == DeliveryState.Refused || this == DeliveryState.Rejected || this == DeliveryState.NeedsConfirmation
     DeliveryAction.Discard, DeliveryAction.ConfirmDelivered, DeliveryAction.ConfirmNotDelivered -> resultUnknown
+    DeliveryAction.StopBackgroundAndSend -> false
 }
 
 /** Both the timeline and the sheet share the same in-flight guard and authoritative transitions. */
@@ -64,6 +75,7 @@ internal class ChatDeliveryActions(private val sender: MessageSender) {
                 DeliveryAction.Discard -> sender.discard(id)
                 DeliveryAction.ConfirmDelivered -> sender.confirm(id, delivered = true)
                 DeliveryAction.ConfirmNotDelivered -> sender.confirm(id, delivered = false)
+                DeliveryAction.StopBackgroundAndSend -> false
             }
             if (changed && action in setOf(DeliveryAction.Edit, DeliveryAction.ConfirmNotDelivered)) restore(message.text)
             if (changed && action in setOf(DeliveryAction.Cancel, DeliveryAction.Delete)) removed(message)

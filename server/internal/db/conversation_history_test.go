@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -51,7 +54,7 @@ func TestConversationHistoryDurabilityReplayOrderAndGeneration(t *testing.T) {
 	}
 	defer restarted.Close()
 	h, err := restarted.ConversationHistory(ctx, "box", "chat")
-	if err != nil || h == nil || h.TailSeq == nil || *h.TailSeq != 10 || !conversationlog.Covers(h.Coverage, 0, 10) {
+	if err != nil || h == nil || h.TailSeq == nil || *h.TailSeq != 10 || !logread.Covers(h.Coverage, 0, 10) {
 		t.Fatalf("durable coverage %+v, %v", h, err)
 	}
 	rows, err := restarted.ConversationItems(ctx, "box", "chat", "h1", 0, 10, 1, false)
@@ -90,7 +93,7 @@ func TestConversationHistoryPartialEmptyAndBoundedUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, err := d.ConversationHistory(ctx, "box", "chat")
-	if err != nil || conversationlog.Covers(h.Coverage, 0, 20) {
+	if err != nil || logread.Covers(h.Coverage, 0, 20) {
 		t.Fatalf("tail called complete: %+v %v", h, err)
 	}
 	rows, err := d.ConversationItems(ctx, "box", "chat", "h1", 0, 20, 100, false)
@@ -98,7 +101,7 @@ func TestConversationHistoryPartialEmptyAndBoundedUpgrade(t *testing.T) {
 		t.Fatalf("overflow not referenced: %+v %v", rows, err)
 	}
 	raw, _ := json.Marshal(rows[0].Item)
-	if len(raw) > conversationlog.MaxItemBytes || rows[0].SourceBytes < 100000 {
+	if len(raw) > logwire.MaxItemBytes || rows[0].SourceBytes < 100000 {
 		t.Fatal("unbounded stored payload or lost source size")
 	}
 	p.FromSeq, p.ThroughSeq, p.Tail = 0, 10, false
@@ -109,7 +112,7 @@ func TestConversationHistoryPartialEmptyAndBoundedUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, err = d.ConversationHistory(ctx, "box", "chat")
-	if err != nil || !conversationlog.Covers(h.Coverage, 0, 20) {
+	if err != nil || !logread.Covers(h.Coverage, 0, 20) {
 		t.Fatalf("prefix did not reconcile: %+v %v", h, err)
 	}
 	// A complete item upgrades a truncated page, and replay cannot downgrade it.
@@ -194,7 +197,7 @@ func TestConversationHistoryNonTailOlderRevisionMergesWithoutLosingTail(t *testi
 		t.Fatalf("older non-tail backfill rejected: %v", err)
 	}
 	h, err := d.ConversationHistory(ctx, "box", "chat")
-	if err != nil || h == nil || h.Revision != 200 || h.TailSeq == nil || *h.TailSeq != 10 || !conversationlog.Covers(h.Coverage, 0, 10) {
+	if err != nil || h == nil || h.Revision != 200 || h.TailSeq == nil || *h.TailSeq != 10 || !logread.Covers(h.Coverage, 0, 10) {
 		t.Fatalf("unexpected history after non-tail backfill: %+v %v", h, err)
 	}
 	// A zero-revision non-tail write must never downgrade the stored revision or drop tail_seq.
@@ -229,8 +232,64 @@ func TestConversationHistoryKeepsJSONToolBytesIncludingNUL(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Item.Text != it.Text || string(rows[0].Item.ToolInput) != string(it.ToolInput) {
 		t.Fatalf("tool bytes changed or JSONB rejected an escaped NUL: %+v %v", rows, err)
 	}
-	if _, err := d.pool.Exec(ctx, `UPDATE conversation_items SET payload=$1`, []byte(strings.Repeat("x", conversationlog.MaxItemBytes+1))); err == nil {
+	const want = `{"id":"tool-result","seq":1,"role":"user","kind":"tool_result","text":"literal \\u0000 and NUL \u0000 stay distinct","tool_input":{"literal":"\\u0000","nul":"\u0000","number":9007199254740993}}`
+	var stored []byte
+	if err := d.pool.QueryRow(ctx, `SELECT payload FROM conversation_items WHERE item_id='tool-result'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if string(stored) != want || rows[0].SourceBytes != len(want) || !rows[0].Complete {
+		t.Fatalf("stored %s, source bytes %d, complete %v", stored, rows[0].SourceBytes, rows[0].Complete)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE conversation_items SET payload=$1`, []byte(strings.Repeat("x", logwire.MaxItemBytes+1))); err == nil {
 		t.Fatal("database did not enforce the payload ceiling")
+	}
+}
+
+func TestConversationHighlightsFilterAndFence(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	const answer = "yes\x00"
+	p := ConversationPage{MachineID: "box", SessionID: "chat", History: "h1", ThroughSeq: 10, Tail: true, Items: []proto.Item{
+		historyItem("z", 1, "Question"), historyItem("a", 1, "Same line"),
+		{ID: "ordinary", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Answer"},
+		{ID: "call", Seq: 2, Kind: proto.KindToolUse, ToolName: "Read", ToolUseID: "read"},
+		{ID: "output", Seq: 3, Kind: proto.KindToolResult, ToolUseID: "read", Text: strings.Repeat("x", 60000) + "\x00"},
+		{ID: "decision", Seq: 4, Kind: proto.KindToolUse, ToolName: "mcp__persona__ask_user", ToolUseID: "ask"},
+		{ID: "answer", Seq: 5, Kind: proto.KindToolResult, ToolUseID: "ask", Text: answer},
+		{ID: "pending", Seq: 6, Kind: proto.KindToolUse, ToolName: "Write", ToolUseID: "write"},
+		{ID: "star", Seq: 7, Kind: proto.KindToolResult, ToolUseID: "read"},
+		{ID: "wake", Seq: 8, Kind: proto.KindNotice, Wake: true},
+		{ID: "promotion", Seq: 9, Kind: proto.KindNotice, SupervisionUser: true},
+		historyItem("later", 10, "Outside the window"),
+	}}
+	if err := d.PutConversationPage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.pool.Query(ctx, conversationHighlightsQuery, "box", "chat", 9, []string{"%ask_user"}, []string{"write"}, []string{"star"}, 0, []string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		row, err := logread.ScanItem(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, row.Item.ID)
+		if row.Item.ID == "answer" && row.Item.Text != answer {
+			t.Fatalf("decision result changed: %q", row.Item.Text)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"z", "a", "decision", "answer", "pending", "star", "wake", "promotion"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("candidates = %v, want %v", ids, want)
+	}
+	if _, err := d.ConversationHighlights(ctx, "box", "chat", "stale", 9, nil, nil); !errors.Is(err, ErrConversationHistoryChanged) {
+		t.Fatalf("wrong generation: %v", err)
 	}
 }
 
@@ -251,7 +310,7 @@ func TestConversationSummaryIsBoundedAndGenerationFenced(t *testing.T) {
 	if err := d.PutConversationSummary(ctx, "box", "chat", "h1", 9, "stale"); !errors.Is(err, ErrConversationHistoryChanged) {
 		t.Fatalf("stale summary accepted: %v", err)
 	}
-	if err := d.PutConversationSummary(ctx, "box", "chat", "h1", 10, strings.Repeat("x", conversationlog.MaxItemBytes+1)); err == nil {
+	if err := d.PutConversationSummary(ctx, "box", "chat", "h1", 10, strings.Repeat("x", logwire.MaxItemBytes+1)); err == nil {
 		t.Fatal("unbounded summary")
 	}
 	p.ExpectedHistory, p.History = "h1", "h2"
@@ -528,5 +587,155 @@ func TestConversationItemsContaining(t *testing.T) {
 
 	if _, err := d.ConversationItemsContaining(ctx, "box", "chat", "h-stale", 0, 4, []byte("feed_turn_target"), 10); !errors.Is(err, ErrConversationHistoryChanged) {
 		t.Fatalf("stale generation err = %v, want ErrConversationHistoryChanged", err)
+	}
+}
+
+// PutConversationPage fences observed tail_seq and tail regressions in the row-locked transaction, so two managers
+// writing the same generation/revision cannot hide a newer end behind a slower older delta.
+func TestConversationHistoryTailFenceAtomicCAS(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	seed := ConversationPage{
+		MachineID: "box", SessionID: "chat", History: "h1", Revision: 100,
+		FromSeq: 0, ThroughSeq: 6, Tail: true,
+	}
+	if err := d.PutConversationPage(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	observed6 := 6
+	next := ConversationPage{
+		MachineID: "box", SessionID: "chat", History: "h1", ExpectedHistory: "h1", Revision: 101,
+		FromSeq: 6, ThroughSeq: 7, Tail: true, ObservedTailSeq: &observed6,
+		Items: []proto.Item{historyItem("i7", 7, "seven")},
+	}
+	if err := d.PutConversationPage(ctx, next); err != nil {
+		t.Fatalf("observed tail write rejected: %v", err)
+	}
+	// A slower delta based on the old observed tail is rejected inside the transaction even when its observed
+	// tail advanced only to its own through seq.
+	stale := next
+	if err := d.PutConversationPage(ctx, stale); !errors.Is(err, ErrConversationHistoryChanged) {
+		t.Fatalf("stale observed tail accepted: %v", err)
+	}
+	h, err := d.ConversationHistory(ctx, "box", "chat")
+	if err != nil || h == nil || h.TailSeq == nil || *h.TailSeq != 7 || h.Revision != 101 {
+		t.Fatalf("stale write changed history: %+v %v", h, err)
+	}
+	// No same-generation tail write may move tail_seq backwards, even with a newer revision and no observed fence.
+	lower := ConversationPage{
+		MachineID: "box", SessionID: "chat", History: "h1", ExpectedHistory: "h1", Revision: 102,
+		FromSeq: 0, ThroughSeq: 5, Tail: true,
+	}
+	if err := d.PutConversationPage(ctx, lower); !errors.Is(err, ErrConversationHistoryChanged) {
+		t.Fatalf("tail regression accepted: %v", err)
+	}
+	h, err = d.ConversationHistory(ctx, "box", "chat")
+	if err != nil || h == nil || h.TailSeq == nil || *h.TailSeq != 7 || h.Revision != 101 {
+		t.Fatalf("tail regression changed history: %+v %v", h, err)
+	}
+	// A newer tail write advances normally, and older non-tail backfills still merge without touching the tail.
+	newer := ConversationPage{
+		MachineID: "box", SessionID: "chat", History: "h1", ExpectedHistory: "h1", Revision: 102,
+		FromSeq: 7, ThroughSeq: 9, Tail: true, Items: []proto.Item{historyItem("i9", 9, "nine")},
+	}
+	if err := d.PutConversationPage(ctx, newer); err != nil {
+		t.Fatalf("advancing tail rejected: %v", err)
+	}
+	older := ConversationPage{
+		MachineID: "box", SessionID: "chat", History: "h1", ExpectedHistory: "h1", Revision: 100,
+		FromSeq: 0, ThroughSeq: 5, Tail: false, Items: []proto.Item{historyItem("i2", 2, "earlier")},
+	}
+	if err := d.PutConversationPage(ctx, older); err != nil {
+		t.Fatalf("older non-tail backfill rejected: %v", err)
+	}
+	h, err = d.ConversationHistory(ctx, "box", "chat")
+	if err != nil || h == nil || h.TailSeq == nil || *h.TailSeq != 9 || h.Revision != 102 || !logread.Covers(h.Coverage, 0, 9) {
+		t.Fatalf("history after backfill = %+v %v", h, err)
+	}
+	// Two concurrent same-revision writers both observed tail 7; the transaction row lock lets exactly one advance
+	// and rejects the other with ErrConversationHistoryChanged.
+	for i := range 6 {
+		sid := fmt.Sprintf("cas-%d", i)
+		if err := d.PutConversationPage(ctx, ConversationPage{
+			MachineID: "box", SessionID: sid, History: "h1", Revision: 100,
+			FromSeq: 0, ThroughSeq: 7, Tail: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		observed := 7
+		start := make(chan struct{})
+		type outcome struct {
+			through int
+			err     error
+		}
+		outcomes := make(chan outcome, 2)
+		for _, through := range []int{8, 9} {
+			go func(through int) {
+				<-start
+				err := d.PutConversationPage(ctx, ConversationPage{
+					MachineID: "box", SessionID: sid, History: "h1", ExpectedHistory: "h1", Revision: 100,
+					FromSeq: 7, ThroughSeq: through, Tail: true, ObservedTailSeq: &observed,
+					Items: []proto.Item{historyItem(fmt.Sprintf("%s-i%d", sid, through), through, "concurrent")},
+				})
+				outcomes <- outcome{through: through, err: err}
+			}(through)
+		}
+		close(start)
+		successes, winner := 0, 0
+		for range 2 {
+			res := <-outcomes
+			if res.err == nil {
+				successes++
+				winner = res.through
+			} else if !errors.Is(res.err, ErrConversationHistoryChanged) {
+				t.Fatalf("concurrent CAS error = %v", res.err)
+			}
+		}
+		if successes != 1 {
+			t.Fatalf("concurrent CAS successes = %d, want 1", successes)
+		}
+		h, err := d.ConversationHistory(ctx, "box", sid)
+		if err != nil || h == nil || h.TailSeq == nil || *h.TailSeq != winner {
+			t.Fatalf("concurrent CAS tail = %+v %v, want %d", h, err, winner)
+		}
+	}
+}
+
+// A summary checkpoint is fenced to the exact tail it was read at, so a stale handoff summary cannot verify for a
+// newer same-generation compaction boundary.
+func TestConversationSummaryTailFence(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	p := ConversationPage{
+		MachineID: "box", SessionID: "chat", History: "h1", Revision: 10,
+		FromSeq: 0, ThroughSeq: 5, Tail: true,
+	}
+	if err := d.PutConversationPage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutConversationSummaryAtTail(ctx, "box", "chat", "h1", 10, 5, "tail five"); err != nil {
+		t.Fatalf("tail-matched summary rejected: %v", err)
+	}
+	compact := ConversationPage{
+		MachineID: "box", SessionID: "chat", History: "h1", ExpectedHistory: "h1", Revision: 10,
+		FromSeq: 5, ThroughSeq: 7, Tail: true,
+		Items: []proto.Item{{ID: "c", Seq: 7, Role: "system", Kind: "compact_boundary", Compact: &proto.Compact{Trigger: "auto"}}},
+	}
+	if err := d.PutConversationPage(ctx, compact); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutConversationSummaryAtTail(ctx, "box", "chat", "h1", 10, 5, "stale"); !errors.Is(err, ErrConversationHistoryChanged) {
+		t.Fatalf("stale tail summary accepted: %v", err)
+	}
+	h, err := d.ConversationHistory(ctx, "box", "chat")
+	if err != nil || h == nil || h.SummaryKnown || h.TailSeq == nil || *h.TailSeq != 7 {
+		t.Fatalf("stale summary changed history: %+v %v", h, err)
+	}
+	if err := d.PutConversationSummaryAtTail(ctx, "box", "chat", "h1", 10, 7, "fresh"); err != nil {
+		t.Fatal(err)
+	}
+	h, err = d.ConversationHistory(ctx, "box", "chat")
+	if err != nil || h == nil || !h.SummaryKnown || h.Summary != "fresh" {
+		t.Fatalf("tail-matched summary not stored: %+v %v", h, err)
 	}
 }

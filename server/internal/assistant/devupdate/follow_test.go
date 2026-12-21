@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/idleness"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -33,7 +36,17 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 	const program = "persona-manager"
 	version := fmt.Sprintf("%s\nchannel release, build %d\n", target.Version, target.Build)
 	bin := updatetest.CoreProgramSource(t, program, runtime.GOOS, runtime.GOARCH,
-		fmt.Sprintf("package main\nimport \"fmt\"\nfunc main(){fmt.Print(%q)}\n", version))
+		fmt.Sprintf(`package main
+import ("fmt"; "os")
+func main() {
+	if len(os.Args)==6 && os.Args[3]=="check-chain" {
+		proof:=os.Getenv("PERSONA_TEST_CHAIN_PROOF")
+		if proof=="unsupported" { os.Exit(2) }
+		fmt.Print(proof)
+		return
+	}
+	fmt.Print(%q)
+}`, version))
 	body, err := os.ReadFile(bin)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +57,7 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 	manifest := update.Manifest{Version: target.Version, Build: target.Build, Commit: target.Commit, Edition: nodeproto.EditionCore.Marker(),
 		Programs:     map[string]map[string]update.File{program: {platform: file}},
 		Files:        map[string]update.File{platform: {Name: update.PackageName("personad", platform)}},
-		HubPreflight: json.RawMessage(`{"format":1,"manager_from_generation":1}`)}
+		HubPreflight: json.RawMessage(`{"format":1,"manager_from_generation":2}`)}
 	var tampered, wrongEdition atomic.Bool
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture" {
@@ -72,7 +85,10 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 	d := devices.New(devices.Options{Edition: nodeproto.EditionCore, PackageHub: func() *bus.Client {
 		return &bus.Client{Hub: srv.URL, HTTPClient: srv.Client(), Token: "fixture"}
 	}})
-	d.Configure(devicewire.Config{HubVersion: target.Version, PublishedTarget: &target})
+	d.Configure(devicewire.Config{HubVersion: target.Version, PublishedTarget: &target, ManagerFromGeneration: 2})
+	if !d.ManagerPackagePreferred("previous") || d.ManagerPackagePreferred(target.Version) {
+		t.Fatal("the declared predecessor should schedule only a different Manager build")
+	}
 	dir := t.TempDir()
 	idle := func(context.Context) idleness.Report { return idleness.Report{} }
 	if image, err := prepareDevelopmentManager(t.Context(), dir, target, d, idle, nil, nil, nil); image != nil || err != nil {
@@ -90,9 +106,65 @@ func TestPublishedManagerFollowsVerifiedPackageAfterLocalRedeploy(t *testing.T) 
 	}
 	tampered.Store(false)
 	image, err := prepareDevelopmentManager(t.Context(), dir, target, d, idle, localRedeploy, nil, nil)
-	if err != nil || image == nil || image.Target != target || image.SHA256 != digest || image.FromGeneration != 1 {
+	if err != nil || image == nil || image.Target != target || image.SHA256 != digest || image.FromGeneration != 2 {
 		t.Fatalf("verified package after local Redeploy: %v, %v", image, err)
 	}
+	t.Run("standalone chain", func(t *testing.T) {
+		base := os.Getenv(dbtest.Env)
+		if base == "" {
+			t.Skip("requires a disposable PostgreSQL cluster")
+		}
+		raw, drop, err := dbtest.Own(t.Context(), base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer drop()
+		if raw == base {
+			t.Skip("requires an isolated database")
+		}
+		active, err := db.Open(t.Context(), raw, db.ManagerSet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer active.Close()
+		identity, err := active.Identity(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof := fmt.Sprintf(`{"format":1,"checked_chain":true,"manager":{"part":"manager","identity":%q,"from_generation":1,"to_generation":3}}`, identity)
+		for _, tc := range []struct{ name, launcher, proof string }{
+			{"legacy candidate", "service/1/a", "unsupported"},
+			{"no proof", "service/1/a", `{"format":1}`},
+			{"legacy launcher", "", proof},
+			{"replaced launcher", "service/2/b", proof},
+			{"matched launcher", "service/1/a", proof},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				store := filepath.Join(dir, "update", "development-manager")
+				if err := os.MkdirAll(store, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := update.Save(filepath.Join(store, "state.json"), map[string]string{"launcher": "service/1/a"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := update.Save(filepath.Join(dir, "manager.json"), map[string]string{"database_url": raw}); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PERSONA_DEVELOPMENT_MANAGER_WORKER", filepath.Join(store, "worker-fixture"))
+				t.Setenv("PERSONA_MANAGER_CHAIN_LAUNCHER", tc.launcher)
+				t.Setenv("PERSONA_TEST_CHAIN_PROOF", tc.proof)
+				got, err := prepareDevelopmentManager(t.Context(), dir, target, d, idle, localRedeploy, active, nil)
+				if tc.name != "matched launcher" {
+					if got != nil || err == nil || !strings.Contains(err.Error(), "bridge release") {
+						t.Fatalf("unsafe worker handoff: %v, %v", got, err)
+					}
+				} else if err != nil || got == nil || !got.CheckedChain || got.FromGeneration != 2 || got.ActiveDatabase != identity {
+					t.Fatalf("missing verified Manager handoff: %+v, %v", got, err)
+				}
+			})
+		}
+	})
 }
 
 func TestDevelopmentManagerChecksPolicyActivityAndConfirmedTarget(t *testing.T) {

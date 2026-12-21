@@ -1,4 +1,4 @@
-import { withoutEffortQualifier } from "./launcher-models";
+import { withoutEffortQualifier } from "./launcher-model-reads";
 
 /** Keep catalog order, putting siblings at the position of their first variant. */
 export function groupVariants<M>(models: readonly M[], baseOf: (model: M) => string | undefined): M[][] {

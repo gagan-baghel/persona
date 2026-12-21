@@ -165,18 +165,39 @@ internal fun ChannelPage(channels: ChannelManagement?, channelId: String, onBack
     JListPage(title = channel?.label ?: stringResource(R.string.settings_src_channels_title), onBack = onBack, largeTitle = false,
         refreshing = state.loading && detail != null, onRefresh = { scope.launch { model.load() } }) {
         header(res, channelId, state, onRetry = { scope.launch { model.load() } })
+        state.conflict?.let { conflict ->
+            item("channel-conflict") {
+                SettingsConflictRecoveryCard(
+                    bodyText = stringResource(R.string.settings_integ_v2_conflict_channel_body),
+                    latestLoaded = conflict.latestLoaded,
+                    busy = state.busy != null || state.loading,
+                    onApplyMine = {
+                        scope.launch {
+                            if (model.applyDraftToLatest()) feedback?.notice(res.getString(R.string.settings_integ_v2_channel_applied))
+                        }
+                    },
+                    onReloadKeepDraft = { scope.launch { model.reloadKeepingDraft() } },
+                    onDiscardUseLatest = {
+                        scope.launch {
+                            if (model.discardDraftAndReload()) feedback?.notice(res.getString(R.string.settings_integ_v2_channel_discarded))
+                        }
+                    },
+                    testTagPrefix = "channel-conflict",
+                )
+            }
+        }
         if (detail != null && channel != null) {
             val editable = ChannelText.editable(channel)
             if (editable) item("enabled") {
                 Column {
                     JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
-                        JSwitchRow(stringResource(R.string.settings_src_enable), channel.enabled, { on -> scope.launch { model.setEnabled(on) } }, enabled = state.busy == null)
+                        JSwitchRow(stringResource(R.string.settings_src_enable), state.effectiveEnabled, { on -> scope.launch { model.setEnabled(on) } }, enabled = state.busy == null)
                     }
                     ChannelNote(stringResource(if (channel.source == "plugin") R.string.settings_src_channel_off_note_plugin else R.string.settings_src_channel_off_note))
                 }
             }
             if (ChannelText.binds(channel)) binding(res, channel, state, model, onUnbind = { unbinding = true }, scope = scope)
-            if (editable && channel.target != null) target(res, channel, onPick = { picking = true }, busy = state.busy != null)
+            if (editable && state.effectiveTarget != null) target(res, state.effectiveTarget, onPick = { picking = true }, busy = state.busy != null)
             if (editable && channel.features.isNotEmpty()) features(channel, state, model, scope)
             recent(res, detail)
             abilities(res, channel)
@@ -202,10 +223,19 @@ internal fun ChannelPage(channels: ChannelManagement?, channelId: String, onBack
     }
     EmbeddedExternalSourcesOverlays(externalHost, onOpenTodo = onOpenTodo)
     if (picking && detail != null) {
-        val options = remember(detail, assistant) { targetOptions(detail, assistant) }
-        JActionSheet(options.map { option ->
-            JAction(option.label ?: ChannelText.targetText(res, option.target), checked = option.selected, onClick = { scope.launch { model.setTarget(option.target) } })
-        }, { picking = false }, title = stringResource(R.string.settings_src_channel_target_title), note = stringResource(R.string.settings_src_channel_target_note))
+        val effectiveTarget = state.effectiveTarget
+        val options = remember(detail, assistant, effectiveTarget) {
+            targetOptions(detail, assistant, selectedTarget = effectiveTarget)
+        }
+        JActionSheet(
+            actions = options.map { option ->
+                JAction(option.label ?: ChannelText.targetText(res, option.target), checked = option.selected, onClick = { scope.launch { model.setTarget(option.target) } })
+            },
+            onDismiss = { picking = false },
+            title = stringResource(R.string.settings_src_channel_target_title),
+            note = stringResource(R.string.settings_src_channel_target_note),
+            multilineActions = true,
+        )
     }
     if (unbinding && channel != null) JDialog(
         onDismiss = { unbinding = false }, title = stringResource(R.string.settings_src_channel_unbind_title, channel.label),
@@ -331,7 +361,7 @@ private fun BindStep(channel: HubChannel, prompt: BindPrompt, bind: BindState, m
                 Waiting(stringResource(R.string.settings_src_channel_waiting_confirm, channel.label))
                 JButton(stringResource(R.string.settings_src_cancel), model::cancelBind, Modifier.fillMaxWidth(), kind = JButtonKind.Secondary)
             }
-            StepView.Unknown, StepView.Incomplete, StepView.LoopbackOAuth -> CannotDrawStep(prompt, bind.sending, { pageScope.launch { model.startBind() } }, model::cancelBind)
+            StepView.Unknown, StepView.Incomplete, StepView.LoopbackOAuth, StepView.OAuth2 -> CannotDrawStep(prompt, bind.sending, { pageScope.launch { model.startBind() } }, model::cancelBind)
             StepView.Fields -> {
                 prompt.fields.forEach { field ->
                     JTextField(bind.values[field.name].orEmpty(), { model.setValue(field.name, it) }, Modifier.fillMaxWidth(),
@@ -360,12 +390,12 @@ private fun Waiting(text: String) {
     }
 }
 
-private fun LazyListScope.target(res: Resources, channel: HubChannel, onPick: () -> Unit, busy: Boolean) {
+private fun LazyListScope.target(res: Resources, target: persona.core.contracts.api.ChannelTarget?, onPick: () -> Unit, busy: Boolean) {
     item("target") {
         Column {
             JSectionHeader(stringResource(R.string.settings_src_channel_target_title))
             JGroupItem(GroupPosition.Single) {
-                JRow(stringResource(R.string.settings_src_channel_send_to), leadingIcon = PhIcons.ChatCircle, value = ChannelText.targetText(res, channel.target), enabled = !busy, onClick = onPick)
+                JRow(stringResource(R.string.settings_src_channel_send_to), leadingIcon = PhIcons.ChatCircle, value = ChannelText.targetText(res, target), enabled = !busy, onClick = onPick)
             }
             ChannelNote(stringResource(R.string.settings_src_channel_target_note))
         }
@@ -376,7 +406,7 @@ private fun LazyListScope.features(channel: HubChannel, state: ChannelState, mod
     item("features-title") { JSectionHeader(stringResource(R.string.settings_src_channel_features)) }
     itemsIndexed(channel.features, key = { _, it -> "feature-${it.id}" }) { index, feature ->
         JGroupItem(GroupPosition.of(index, channel.features.size)) {
-            JSwitchRow(feature.title.ifBlank { feature.id }, feature.on, { on -> scope.launch { model.setFeature(feature.id, on) } },
+            JSwitchRow(feature.title.ifBlank { feature.id }, state.effectiveFeatureOn(feature), { on -> scope.launch { model.setFeature(feature.id, on) } },
                 subtitle = feature.description?.takeIf { it.isNotBlank() }, enabled = state.busy == null)
         }
     }

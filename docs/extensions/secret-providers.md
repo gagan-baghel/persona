@@ -175,7 +175,7 @@ environment variable with the reference its value comes from (`{"GITHUB_TOKEN": 
 
 The assistant signs in to a site in the browser on a user's Mac (`browser_run`, ego lite) with values from the provider, and
 never holds them (#20352). Code: `server/internal/extmgr/browser_secrets.go` (the manager),
-`server/internal/assistant/secret_fill.go` (the card), `server/internal/node/browser_fill.go` (the node).
+`server/internal/assistant/secretfill/secret_fill.go` (the card), `server/internal/modules/computer-use/nodebrowser/browser_fill.go` (the node).
 
 ```js
 await page.fill("@12", {secret: "op://Personal/Example Login/username"});
@@ -220,7 +220,7 @@ await page.click("text=Verify");
   (`extension.FillSiteMatches`, the public-suffix rule included; never "the same registrable domain"), and the manager
   sent those websites (`browser.call`'s `frame_websites`; an older manager or node refuses such a field as before). The
   script's process only marks the frame's element. The node, from ego processes of its own
-  (`server/internal/node/browser_fill_frame.go`), names the frame and reads its document's `location.origin` in an
+  (`server/internal/modules/computer-use/nodebrowser/browser_fill_frame.go`), names the frame and reads its document's `location.origin` in an
   isolated world of the browser's debugging protocol (never the frame's `src`), checks it, then in one step checks it
   again and sets the value of the field focused in the frame from that isolated world (input and change events, as a
   password manager's extension does; never typed, so a frame that takes the focus meanwhile gets nothing). A frame of
@@ -254,7 +254,7 @@ whole period off (retry). Codes split over one box per digit are not filled. A s
 
 `computer_run` fills a sign-in form in an app on a user's Mac (Cua Driver's `run_steps`) the same way, and the assistant
 never holds the values either (#20352). Code: `server/internal/extmgr/computer_secrets.go` (the manager),
-`server/internal/assistant/secret_fill.go` (the card), `server/internal/node/computer_fill.go` (the node).
+`server/internal/assistant/secretfill/secret_fill.go` (the card), `server/internal/modules/computer-use/nodecua/computer_fill.go` (the node).
 
 ```json
 {"machine": "studio", "app": "Example Sign In", "steps": [

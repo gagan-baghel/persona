@@ -82,6 +82,73 @@ final class AssistantModelPickerUITests: XCTestCase {
         }
     }
 
+    /// MOCK_MODEL_PICK=switch MOCK_ASSISTANT_LAUNCHER_FIXTURE=1: Main chat runs on native `claude` (absent from
+    /// cases.json) behind the model-less `runtime` default. The missing-launcher card offers a direct Follow default
+    /// button and the `runtime` section renders a selectable Default row; both initiate the explicit switch to `runtime`.
+    @MainActor func testRuntimeDefaultRowAndMissingLauncherFollowDefault() throws {
+        guard try mock("model_pick")["switch_requests"] != nil else {
+            throw XCTSkip("needs mock_hub.py with MOCK_MODEL_PICK=switch MOCK_ASSISTANT_LAUNCHER_FIXTURE=1")
+        }
+        for scheme in ["light", "dark"] {
+            _ = try mock("model_pick?reset=1")
+            let app = launch(scheme, ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
+            defer { app.terminate() }
+
+            let modes = modelButton(app, scheme)
+            let change = changeModel(app)
+            modes.tap()
+            XCTAssertTrue(change.waitForExistence(timeout: 10), "\(scheme): no Change Model…:\n\(app.debugDescription)")
+            change.tap()
+
+            let missingCard = app.descendants(matching: .any)["assistantModel.missing.claude"].firstMatch
+            XCTAssertTrue(missingCard.waitForExistence(timeout: 15),
+                          "\(scheme): missing-launcher card absent; needs MOCK_ASSISTANT_LAUNCHER_FIXTURE=1:\n\(app.debugDescription)")
+            let followDefault = app.buttons["assistantModel.missing.followDefault"].firstMatch
+            XCTAssertTrue(followDefault.waitForExistence(timeout: 5),
+                          "\(scheme): Follow default button missing from missing-launcher card:\n\(app.debugDescription)")
+            XCTAssertTrue(followDefault.isEnabled, "\(scheme): Follow default button is disabled")
+
+            let runtimeDefault = app.buttons["assistantModel.runtime.default"].firstMatch
+            XCTAssertTrue(runtimeDefault.waitForExistence(timeout: 10),
+                          "\(scheme): runtime Default row missing:\n\(app.debugDescription)")
+            XCTAssertTrue(runtimeDefault.isEnabled, "\(scheme): runtime Default row is disabled")
+
+            let legacyPlaceholder = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label CONTAINS %@ OR value CONTAINS %@", "默认", "默认")).firstMatch
+            XCTAssertFalse(legacyPlaceholder.exists, "\(scheme): legacy placeholder leaked:\n\(app.debugDescription)")
+
+            try shot(app, scheme, "runtime-default")
+
+            // Exercise both recovery paths end-to-end: Follow default on the missing card (light) and the synthesized
+            // runtime Default row (dark). Both must present the switch confirmation and submit launcher="runtime", model=nil.
+            let trigger = scheme == "light" ? followDefault : runtimeDefault
+            if scheme == "dark" {
+                XCTAssertTrue(reveal(runtimeDefault, app))
+            }
+            trigger.tap()
+            let confirm = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ OR label == %@", "assistantModel.switch.confirm", "Switch connection")).firstMatch
+            XCTAssertTrue(confirm.waitForExistence(timeout: 5),
+                          "\(scheme): did not present switch confirmation:\n\(app.debugDescription)")
+            confirm.tap()
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+
+            // MOCK_MODEL_PICK=switch intentionally fails the first POST /switch with 504 so retry idempotency is covered.
+            let retry = app.buttons["assistantModel.switch.retry"].firstMatch
+            if retry.waitForExistence(timeout: 10) {
+                retry.tap()
+            }
+            XCTAssertTrue(runtimeDefault.waitForNonExistence(timeout: 15),
+                          "\(scheme): sheet did not close after confirming switch:\n\(app.debugDescription)")
+
+            let attempts = try XCTUnwrap(mock("model_pick")["switch_requests"] as? [[String: Any]])
+            XCTAssertEqual(attempts.count, 2, "\(scheme): expected initial attempt plus idempotent retry: \(attempts)")
+            XCTAssertEqual(attempts.first?["operation_id"] as? String, attempts.last?["operation_id"] as? String)
+            XCTAssertEqual(attempts.last?["launcher"] as? String, "runtime")
+            XCTAssertNil(attempts.last?["model"])
+        }
+    }
+
     /// MOCK_ASSISTANT_LAUNCHER_FIXTURE=1: the shared candidates in an English existing-conversation sheet, at the
     /// default and largest accessibility text sizes, light and dark. A team-api pick keeps the conversation's
     /// scope visible when the sheet reopens; no older-node placeholder or one-off label appears.

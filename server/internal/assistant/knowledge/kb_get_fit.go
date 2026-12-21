@@ -60,12 +60,18 @@ func runeQuarters(r rune) int {
 // links rank (importance, relevance, then last seen: kb.Rank), then the rest in stored order. It returns the line saying
 // how many there are and where the whole list is (metaPath), or meta as it is and "" when the project has no more people
 // than that, or meta.json is not an object with a list of ids.
-func FoldPeople(meta []byte, links []kb.Entry, metaPath string) ([]byte, string) {
+func FoldPeople(meta []byte, links []kb.Entry, metaPath string, priority ...[]string) ([]byte, string) {
 	var m struct {
 		People []string `json:"people"`
+		Slug   string   `json:"slug"`
+		ID     string   `json:"id"`
 	}
 	if json.Unmarshal(meta, &m) != nil || len(m.People) <= kbGetPeople {
 		return meta, ""
+	}
+	keyIDs, selfIDs := peoplePriority(priority)
+	if len(keyIDs) == 0 {
+		selfIDs = nil
 	}
 	listed := make(map[string]bool, len(m.People))
 	for _, id := range m.People {
@@ -73,11 +79,25 @@ func FoldPeople(meta []byte, links []kb.Entry, metaPath string) ([]byte, string)
 	}
 	shown := make([]string, 0, kbGetPeople)
 	taken := map[string]bool{}
-	take := func(id string) {
+	take := func(id string) bool {
 		if len(shown) < kbGetPeople && listed[id] && !taken[id] {
 			shown = append(shown, id)
 			taken[id] = true
+			return true
 		}
+		return false
+	}
+	keyShown := 0
+	for _, id := range keyIDs {
+		if keyShown >= 12 {
+			break
+		}
+		if take(id) {
+			keyShown++
+		}
+	}
+	for _, id := range selfIDs {
+		take(id)
 	}
 	for _, l := range links {
 		if l.Kind == kb.KindPerson {
@@ -95,7 +115,25 @@ func FoldPeople(meta []byte, links []kb.Entry, metaPath string) ([]byte, string)
 	if !ok {
 		return meta, ""
 	}
-	return out, prompts.RenderKBGetPeople(prompts.KBGetPeople{Shown: len(shown), Total: len(m.People), Meta: metaPath}) + "\n"
+	projectID := m.Slug
+	if projectID == "" {
+		projectID = m.ID
+	}
+	return out, prompts.RenderKBGetPeople(prompts.KBGetPeople{
+		Shown: len(shown), Total: len(m.People), Meta: metaPath, Key: keyShown, ID: projectID,
+	}) + "\n"
+}
+
+// peoplePriority separates relation-ranked people from self members. RenderKBGetTool passes at most two slices:
+// relation keys first and self second.
+func peoplePriority(priority [][]string) (key, self []string) {
+	if len(priority) > 0 {
+		key = priority[0]
+	}
+	if len(priority) > 1 {
+		self = priority[1]
+	}
+	return key, self
 }
 
 // replaceTopKey is obj, a JSON object, with the value of its top-level key replaced by value and every other byte as

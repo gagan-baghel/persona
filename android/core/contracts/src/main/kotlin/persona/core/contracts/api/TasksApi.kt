@@ -6,6 +6,7 @@ import persona.core.contracts.PushInterceptsResponse
 import persona.core.contracts.FeedResponse
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
+import persona.core.contracts.generated.TodoBoardProjection
 import persona.core.contracts.generated.TodoCounts
 import persona.core.contracts.generated.TodoSharedBlocker
 
@@ -28,6 +29,10 @@ data class TodoListSnapshot(
     val closedCursors: List<TodoHistoryCursor> = emptyList(),
     /** Monotonic to-do write high-water mark; null from an older or mixed-manager hub. */
     val todoWriteSeq: Long? = null,
+    /** Server-owned v2 board projection carried on `GET /api/v1/todos`; null on older hubs. */
+    val board: TodoBoardProjection? = null,
+    /** Per-manager v2 board projections on multi-manager hubs; null on single-manager or older hubs. */
+    val boardsByManager: Map<String, TodoBoardProjection>? = null,
 )
 
 /** An opaque continuation belongs to the manager whose list supplied it. */
@@ -108,6 +113,8 @@ interface TasksApi {
     suspend fun setTodoPriority(id: String, priority: String): Todo = error("setTodoPriority not implemented")
     /** The detail page's due date, reminder and priority, all three in one PATCH (#4636). */
     suspend fun setTodoPlan(id: String, plan: persona.core.contracts.TodoPlan): Todo = error("setTodoPlan not implemented")
+    /** Replaces a to-do's prerequisite ids (`PATCH /api/v1/todos/{id}` with `{"after": [...]}`; #26743 / #26774). */
+    suspend fun setTodoAfter(id: String, after: List<String>): Todo = error("setTodoAfter not implemented")
     suspend fun deleteTodo(id: String) = Unit
     suspend fun linkTodoAgent(todoId: String, machineId: String, sessionId: String) = Unit
     suspend fun unlinkTodoAgent(todoId: String, machineId: String, sessionId: String) = Unit
@@ -151,6 +158,20 @@ interface TasksApi {
     suspend fun startPlan(id: String, remember: Boolean): TaskPlan
     /** "Start" after "Edit": [tasks] replaces the plan's tasks by index with what the user changed (null: as planned). */
     suspend fun startPlan(id: String, remember: Boolean, tasks: List<persona.core.contracts.PlanTask>?): TaskPlan = startPlan(id, remember)
+    /** Previews resolved per-task execution permissions before starting a plan or resuming deferred tasks. */
+    suspend fun previewPlanPermissions(
+        id: String,
+        tasks: List<persona.core.contracts.PlanTask>? = null,
+    ): persona.core.contracts.generated.PlanPermissionReview =
+        throw UnsupportedOperationException("Plan permission preview unavailable")
+    /** Starts a plan (or resumes deferred tasks) with a confirmed permission snapshot. */
+    suspend fun startPlanWithPermissions(
+        id: String,
+        remember: Boolean,
+        tasks: List<persona.core.contracts.PlanTask>? = null,
+        permissions: List<persona.core.contracts.generated.TaskPermissionPreview> = emptyList(),
+        startReadyOnly: Boolean = false,
+    ): TaskPlan = if (tasks == null) startPlan(id, remember) else startPlan(id, remember, tasks)
     suspend fun dismissPlan(id: String): TaskPlan
     /**
      * "Retry" on a task whose agent did not start (#1396): the hub starts the same task again in the same todo and answers
@@ -174,10 +195,49 @@ interface TasksApi {
     /** Accept only the owner's displayed round, never a newer ask under the same todo id. */
     suspend fun acceptTask(todoId: String, askedAt: String): Unit = error("Task acceptance unavailable")
     /**
+     * Same accept route as [acceptTask] (`POST /api/v1/todos/{id}/accept`), preserving `delivered`
+     * (`202` `delivered: "pending"` with `delivery_ref`, or `200` `delivered: "none"`).
+     * Defaults to calling [acceptTask] and reporting [TaskAnswerDelivery.Delivered] so existing fakes stay compatible.
+     */
+    suspend fun acceptTaskWithDelivery(todoId: String, askedAt: String): TaskAnswerOutcome {
+        acceptTask(todoId, askedAt)
+        return TaskAnswerOutcome(TaskAnswerDelivery.Delivered)
+    }
+    /** Accept displayed plain verification rounds in the main conversation (`POST /api/v1/todos/accept-verifications`). */
+    suspend fun acceptVerifications(
+        conversation: String,
+        items: List<AcceptVerificationItem>,
+    ): AcceptVerificationsResponse = throw AcceptVerificationsUnsupportedException()
+    /**
      * Answer a decision's round through the same accept route (#3804, docs/assistant/todos.md "Decisions the owner can
      * answer"): one of its options, or a fixed answer that says the owner cannot answer it as asked.
      */
     suspend fun answerTask(todoId: String, askedAt: String, answer: AskAnswer): Unit = error("Task answers unavailable")
+    /**
+     * Same accept route as [answerTask], returning the delivery state (`delivered`: absent/`"yes"`, `"pending"`, or `"none"`).
+     * Defaults to calling [answerTask] and reporting [TaskAnswerDelivery.Delivered] so existing fakes stay compatible.
+     */
+    suspend fun answerTaskWithDelivery(todoId: String, askedAt: String, answer: AskAnswer): TaskAnswerDelivery {
+        answerTask(todoId, askedAt, answer)
+        return TaskAnswerDelivery.Delivered
+    }
+    /**
+     * Same accept route as [answerTaskWithDelivery], also returning the optional `delivery_ref` carried on
+     * `202 delivered: "pending"` responses.
+     */
+    suspend fun answerTaskWithOutcome(todoId: String, askedAt: String, answer: AskAnswer): TaskAnswerOutcome =
+        TaskAnswerOutcome(answerTaskWithDelivery(todoId, askedAt, answer))
+    /**
+     * Answer one of a to-do's own asks (`POST /api/v1/todos/{id}/asks/{ask}/answer`, #10465 / #25534), including
+     * `outcome: "decline"` on a blocked round (`200 answered`, `delivered: "none"`) and resending `chosen`.
+     */
+    suspend fun answerAsk(
+        todoId: String,
+        askId: String,
+        answer: persona.core.contracts.generated.TodoAskAnswer,
+        operationId: String? = null,
+    ): persona.core.contracts.generated.TodoAskAnswered =
+        throw UnsupportedOperationException("Task ask answers unavailable")
     /** Mark a question left for a briefing as handled (`POST /api/v1/later/{id}/handled`). */
     suspend fun markLaterHandled(questionId: String): Unit = error("Later-question handling unavailable")
     /**
@@ -189,6 +249,19 @@ interface TasksApi {
     suspend fun ruleNotNow(suggestionId: String): Unit = error("Rule suggestions unavailable")
     /** Sends text straight to a task's agent; the answer is the conversation's new `routed` item. */
     suspend fun route(conversation: String, todoId: String, text: String): FeedItem
+    /**
+     * Sends text to a task's Agent on `POST /api/v1/assistant/conversations/{id}/route`, optionally targeting a
+     * decision round via [askedAt] and tracking `X-Persona-Op-Id` via [operationId] (#10465 / #25289).
+     * Parses `delivered` (`"pending"` / `"none"` / absent) and optional `delivery_ref` without dropping `recorded: true`
+     * on `409` refusals. Defaults to [route] with [TaskAnswerDelivery.Delivered] for backward compatibility with fakes.
+     */
+    suspend fun routeWithDelivery(
+        conversation: String,
+        todoId: String,
+        text: String,
+        askedAt: String? = null,
+        operationId: String? = null,
+    ): RoutedAnswerResult = RoutedAnswerResult(route(conversation, todoId, text))
     /** The conversation's "Today" card for the user's day (made on the first call of the day). */
     suspend fun today(conversation: String): FeedItem
     /** The main assistant conversation's id (GET /api/v1/assistant `main`), null when there is none. */
@@ -223,8 +296,33 @@ interface TasksApi {
 
 /** An owner's answer to a decision (`POST /api/v1/todos/{id}/accept`): an option by its label, or a fixed response. */
 sealed interface AskAnswer {
-    data class Option(val label: String) : AskAnswer
+    data class Option(
+        val label: String,
+        val executionMode: String? = null,
+        val executionRevision: String? = null,
+    ) : AskAnswer
 
     /** [code]: `decide_yourself`, `not_what_i_asked` or `explain_first`. */
     data class Response(val code: String) : AskAnswer
+}
+
+/** Delivery settlement carried on a `200`/`202` decision answer response (`delivered` field, #25289 / #25534). */
+enum class TaskAnswerDelivery {
+    /** Reached the Agent (or nothing needed to be delivered). */
+    Delivered,
+    /** Recorded before delivery and still on its way to the Agent (`delivered: "pending"`). */
+    Pending,
+    /** Recorded and handed to the supervisor because no Agent could take it (`delivered: "none"`). */
+    RecordedForSupervisor,
+    /** Recorded on the hub, but delivery to the Agent was refused or settled as `failed` (`todo_send_state`). */
+    RecordedRefused,
+    ;
+
+    companion object {
+        fun fromWire(delivered: String?): TaskAnswerDelivery = when (delivered) {
+            "pending" -> Pending
+            "none" -> RecordedForSupervisor
+            else -> Delivered
+        }
+    }
 }

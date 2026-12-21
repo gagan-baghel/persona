@@ -1,0 +1,188 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "account_only_ignores_device_value",
+      "description": "An account-only preference uses the account value even when the device differs.",
+      "input": {
+        "enabled": true,
+        "preference": {
+          "key": "device.theme",
+          "policy": "account-only",
+          "account_value": "dark",
+          "device_value": "light",
+          "default_value": "system"
+        }
+      },
+      "expected": {
+        "key": "device.theme",
+        "effective_value": "dark",
+        "source": "account",
+        "reason": "account_only"
+      },
+      "expected_drift": true
+    },
+    {
+      "name": "device_only_ignores_account_value",
+      "description": "A device-only preference keeps the device value even when the account differs.",
+      "input": {
+        "enabled": true,
+        "preference": {
+          "key": "device.language",
+          "policy": "device-only",
+          "account_value": "en",
+          "device_value": "zh-Hans",
+          "default_value": "system"
+        }
+      },
+      "expected": {
+        "key": "device.language",
+        "effective_value": "zh-Hans",
+        "source": "device",
+        "reason": "device_only"
+      },
+      "expected_drift": true
+    },
+    {
+      "name": "follow_account_uses_matching_account_value",
+      "description": "A follow-account preference uses the account value and reports no drift when both snapshots agree.",
+      "input": {
+        "enabled": true,
+        "preference": {
+          "key": "device.text_size",
+          "policy": "follow-account",
+          "account_value": "large",
+          "device_value": "large",
+          "default_value": "standard"
+        }
+      },
+      "expected": {
+        "key": "device.text_size",
+        "effective_value": "large",
+        "source": "account",
+        "reason": "follow_account"
+      },
+      "expected_drift": false
+    },
+    {
+      "name": "follow_account_conflict_is_account_wins_without_repair",
+      "description": "A conflict selects the account value, states the conflict and leaves the differing device value untouched.",
+      "input": {
+        "enabled": true,
+        "preference": {
+          "key": "device.settings_scroll_mode",
+          "policy": "follow-account",
+          "account_value": "on",
+          "device_value": "off",
+          "default_value": "off"
+        }
+      },
+      "expected": {
+        "key": "device.settings_scroll_mode",
+        "effective_value": "on",
+        "source": "account",
+        "reason": "account_device_conflict"
+      },
+      "expected_drift": true
+    },
+    {
+      "name": "follow_account_falls_back_to_device",
+      "description": "A missing account value does not hide an existing device value.",
+      "input": {
+        "enabled": true,
+        "preference": {
+          "key": "device.theme",
+          "policy": "follow-account",
+          "device_value": "light",
+          "default_value": "system"
+        }
+      },
+      "expected": {
+        "key": "device.theme",
+        "effective_value": "light",
+        "source": "device",
+        "reason": "follow_account_device_fallback"
+      },
+      "expected_drift": false
+    },
+    {
+      "name": "account_only_falls_back_to_default_not_device",
+      "description": "Account-only resolution never silently turns a device value into an account value.",
+      "input": {
+        "enabled": true,
+        "preference": {
+          "key": "device.theme",
+          "policy": "account-only",
+          "device_value": "dark",
+          "default_value": "system"
+        }
+      },
+      "expected": {
+        "key": "device.theme",
+        "effective_value": "system",
+        "source": "default",
+        "reason": "account_only_default"
+      },
+      "expected_drift": false
+    },
+    {
+      "name": "device_only_falls_back_to_default",
+      "description": "A missing device value uses the reported default under device-only policy.",
+      "input": {
+        "enabled": true,
+        "preference": {
+          "key": "device.text_size",
+          "policy": "device-only",
+          "account_value": "large",
+          "default_value": "standard"
+        }
+      },
+      "expected": {
+        "key": "device.text_size",
+        "effective_value": "standard",
+        "source": "default",
+        "reason": "device_only_default"
+      },
+      "expected_drift": false
+    },
+    {
+      "name": "disabled_preserves_device_value",
+      "description": "The default-off switch ignores the account value and preserves the existing device result.",
+      "input": {
+        "enabled": false,
+        "preference": {
+          "key": "device.theme",
+          "policy": "follow-account",
+          "account_value": "light",
+          "device_value": "dark",
+          "default_value": "system"
+        }
+      },
+      "expected": {
+        "key": "device.theme",
+        "effective_value": "dark",
+        "source": "device",
+        "reason": "pref_scope_disabled"
+      },
+      "expected_drift": false
+    },
+    {
+      "name": "no_snapshot_value_is_explicit",
+      "description": "An entirely absent value has no source rather than inventing a fallback.",
+      "input": {
+        "enabled": true,
+        "preference": {
+          "key": "device.language",
+          "policy": "follow-account"
+        }
+      },
+      "expected": {
+        "key": "device.language",
+        "effective_value": "",
+        "source": "none",
+        "reason": "no_value"
+      },
+      "expected_drift": false
+    }
+  ]
+}

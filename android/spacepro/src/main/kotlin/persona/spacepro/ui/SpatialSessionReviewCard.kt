@@ -261,13 +261,14 @@ private fun SpatialReviewPill(
  * `session_review`. Toggles the per-session review bar & heterogeneous reviewer picker.
  */
 @Composable
-fun SpatialSessionReviewHeaderAction(
+internal fun SpatialSessionReviewHeaderAction(
+    toolbar: AgentToolbar,
     state: SpatialUiState,
     session: Session?,
     onTogglePicker: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (session == null || session.assistant || SESSION_REVIEW_FEATURE !in state.hubFeatures) return
+    if (session == null || !toolbar.canReview(state, session)) return
     val palette = LocalSpatialPalette.current
     val reviewState = state.sessionReviews[session.key]
     val active = reviewState?.pickerOpen == true
@@ -304,7 +305,11 @@ fun SpatialSessionReviewPickerBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (session == null || session.assistant || SESSION_REVIEW_FEATURE !in state.hubFeatures) return
+    if (session == null ||
+        session.assistant ||
+        persona.spacepro.state.SpatialSwarmBoardModel.isReadOnlySwarmStub(session) ||
+        SESSION_REVIEW_FEATURE !in state.hubFeatures
+    ) return
     val reviewState = state.sessionReviews[session.key] ?: return
     if (!reviewState.pickerOpen) return
     val palette = LocalSpatialPalette.current

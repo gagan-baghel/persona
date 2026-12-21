@@ -2,11 +2,6 @@ package extmgr
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"reflect"
-	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -17,101 +12,14 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-func TestGitHubModuleRestoresSavedPreferencesAndSource(t *testing.T) {
-	needsGitHubModule(t)
-	id := githubwire.ID
-	for _, choice := range []githubAuth{
-		{Source: githubwire.SourceDevice},
-		{Source: githubwire.SourceMachine, Machine: "preferred-computer"},
-	} {
-		t.Run(choice.Source, func(t *testing.T) {
-			ctx := t.Context()
-			h := newTestManager(t)
-			store := newKeepStore()
-			h.store = store
-			h.ctx = ctx
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				t.Errorf("the disabled connector reached GitHub: %s %s", r.Method, r.URL.Path)
-				w.WriteHeader(http.StatusUnauthorized)
-			}))
-			t.Cleanup(upstream.Close)
-			h.cfg.GitHub = &githubwire.Config{APIRoot: upstream.URL, Auth: githubwire.AuthConfig{FromMachine: "default-computer"}}
-			h.connectors = connector.NewRegistry(nil)
-			h.connectors.Start(ctx, h.connectorChanged, h.logf)
-			t.Cleanup(h.connectors.Stop)
-			prefs := connectorSettings{
-				Switch:  map[string]bool{id: false},
-				Archive: map[string]bool{id: false},
-				Options: map[string]json.RawMessage{id: json.RawMessage(`{"muted_repos":["example/project"]}`)},
-			}
-			if err := store.PutSetting(ctx, connectorSettingsKey, prefs); err != nil {
-				t.Fatal(err)
-			}
-			if err := store.PutSetting(ctx, githubAuthKey, choice); err != nil {
-				t.Fatal(err)
-			}
-			secret := []byte(`{"token":"fixture"}`)
-			if err := h.secretsFor(id).Save(ctx, secret); err != nil {
-				t.Fatal(err)
-			}
-			assertSaved := func() {
-				t.Helper()
-				var gotPrefs connectorSettings
-				if found, err := store.Setting(ctx, connectorSettingsKey, &gotPrefs); err != nil || !found || !reflect.DeepEqual(gotPrefs, prefs) {
-					t.Fatalf("saved connector preferences changed: %+v, %v", gotPrefs, err)
-				}
-				var gotChoice githubAuth
-				if found, err := store.Setting(ctx, githubAuthKey, &gotChoice); err != nil || !found || gotChoice != choice {
-					t.Fatalf("saved source changed: %+v, %v", gotChoice, err)
-				}
-				if got, err := h.secretsFor(id).Load(ctx); err != nil || string(got) != string(secret) {
-					t.Fatalf("stored device login changed: %v", err)
-				}
-			}
-			assertConnector := func() {
-				t.Helper()
-				c := h.githubConnector()
-				if c == nil || h.connectors.Enabled(id) || h.connectors.Feeds(id, connector.FeedArchive) {
-					t.Fatal("GitHub must be registered with its main and archive switches off")
-				}
-				if c.Source() != choice.Source || c.MachineID() != choice.Machine {
-					t.Fatalf("connector source = %s / %s, want %+v", c.Source(), c.MachineID(), choice)
-				}
-				var opts githubwire.InboxOptions
-				if err := json.Unmarshal(c.Options(), &opts); err != nil || !slices.Equal(opts.MutedRepos, []string{"example/project"}) {
-					t.Fatalf("connector options = %+v, %v", opts, err)
-				}
-			}
-
-			h.SyncModules(moduleswitch.Set{})
-			assertConnector()
-			h.SyncModules(moduleswitch.Off(id))
-			if c := h.connectors.Get(id); c != nil {
-				t.Fatalf("GitHub stayed registered while switched off: %T", c)
-			}
-			mux := http.NewServeMux()
-			h.githubAuthRoutes(mux)
-			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/connectors/github/auth", nil))
-			if w.Code != http.StatusNotFound {
-				t.Fatalf("auth while the module is off = %d", w.Code)
-			}
-			assertSaved()
-			h.SyncModules(moduleswitch.Set{})
-			assertConnector()
-			assertSaved()
-		})
-	}
-}
-
 type drainingGitHubWatcher struct {
-	githubwire.Connector
+	extensionGitHub
 	started, stopping, release chan struct{}
 }
 
 func (*drainingGitHubWatcher) Manifest() connector.Manifest {
 	return connector.Manifest{Capabilities: []connector.Capability{
-		connector.CapStatus, connector.CapOptions, connector.CapEvents,
+		connector.CapStatus, connector.CapEvents,
 	}}
 }
 
@@ -124,16 +32,14 @@ func (c *drainingGitHubWatcher) Watch(ctx context.Context, _ func(connector.Scop
 }
 
 func TestGitHubModuleJoinsWatcherBeforeRapidReenable(t *testing.T) {
-	needsGitHubModule(t)
 	synctest.Test(t, func(t *testing.T) {
 		h := newTestManager(t)
 		h.ctx = t.Context()
 		h.connectors = connector.NewRegistry(nil)
 		old := &drainingGitHubWatcher{
-			Connector: newTestGitHub(t, githubwire.Config{}, "", nil),
-			started:   make(chan struct{}),
-			stopping:  make(chan struct{}),
-			release:   make(chan struct{}),
+			started:  make(chan struct{}),
+			stopping: make(chan struct{}),
+			release:  make(chan struct{}),
 		}
 		if err := h.addConnector(old); err != nil {
 			t.Fatal(err)
@@ -144,9 +50,8 @@ func TestGitHubModuleJoinsWatcherBeforeRapidReenable(t *testing.T) {
 		defer release()
 		<-old.started
 
-		off := moduleswitch.Off(githubwire.ID)
 		disabled, reenabled := make(chan struct{}), make(chan struct{})
-		go func() { h.SyncModules(off); close(disabled) }()
+		go func() { h.removeExtensionConnector(githubwire.ID); close(disabled) }()
 		<-old.stopping
 		synctest.Wait()
 		if c := h.connectors.Get(githubwire.ID); c != nil {
@@ -157,32 +62,37 @@ func TestGitHubModuleJoinsWatcherBeforeRapidReenable(t *testing.T) {
 			t.Fatal("disable returned before the watcher exited")
 		default:
 		}
-		if h.moduleUpdates.TryLock() {
-			h.moduleUpdates.Unlock()
-			t.Fatal("module updates were released while the watcher was exiting")
+		if h.connectorChange(githubwire.ID).mu.TryLock() {
+			h.connectorChange(githubwire.ID).mu.Unlock()
+			t.Fatal("connector lock was released while the watcher was exiting")
 		}
+		next := proc.New(proc.Config{ID: githubwire.ID, Name: "GitHub", Manifest: connector.Manifest{Capabilities: []connector.Capability{connector.CapStatus}}})
 		requested := make(chan struct{})
 		go func() {
 			close(requested)
-			h.SyncModules(moduleswitch.Set{})
+			if err := h.addExtensionConnector(t.Context(), next, false); err != nil {
+				t.Error(err)
+			}
 			close(reenabled)
 		}()
 		<-requested
+		if h.connectors.Get(githubwire.ID) != nil {
+			t.Fatal("successor started before drain")
+		}
 		release()
 		<-disabled
 		<-reenabled
-		if h.githubConnector() == nil || !h.connectors.Enabled(githubwire.ID) {
-			t.Fatal("GitHub did not restart after the previous watcher exited")
+		if h.githubExtension() != next || !h.connectors.Enabled(githubwire.ID) {
+			t.Fatal("successor was not registered")
 		}
-		h.SyncModules(off)
-		if h.connectors.Get(githubwire.ID) != nil || h.modules().On(githubwire.ID) {
-			t.Fatal("the final off switch left GitHub active")
+		h.removeExtensionConnector(githubwire.ID)
+		if h.connectors.Get(githubwire.ID) != nil {
+			t.Fatal("unexpected fallback")
 		}
 	})
 }
 
 func TestGitHubModuleLeavesInstalledConnectorInPlace(t *testing.T) {
-	needsGitHubModule(t)
 	for _, fixture := range []struct {
 		name    string
 		startOn bool
@@ -223,8 +133,8 @@ func TestGitHubModuleLeavesInstalledConnectorInPlace(t *testing.T) {
 				h.SyncModules(on)
 				h.removeExtensionConnector(id)
 			}
-			if h.githubConnector() == nil {
-				t.Fatal("the enabled builtin did not return when the slot was free")
+			if h.connectors.Get(id) != nil {
+				t.Fatal("handback instantiated a second worker")
 			}
 		})
 	}

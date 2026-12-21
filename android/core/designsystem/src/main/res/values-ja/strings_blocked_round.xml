@@ -1,0 +1,11 @@
+<resources>
+    <string name="designsystem_blocked_round_recorded">「%1$s」を記録しましたが、Agent に届いていません</string>
+    <string name="designsystem_blocked_round_recorded_generic">選択は記録しましたが、Agent に届きませんでした</string>
+    <string name="designsystem_blocked_round_dialog_open">ターミナルにダイアログが開いています：%1$s</string>
+    <string name="designsystem_blocked_round_send_again">もう一度送信</string>
+    <string name="designsystem_blocked_round_open_terminal">ターミナルを開く</string>
+    <string name="designsystem_blocked_round_dont_handle">対応しない</string>
+    <string name="designsystem_blocked_round_dont_handle_detail">代わりに監督役が「%1$s」を引き継いで伝えます。元に戻せません</string>
+    <string name="designsystem_blocked_round_handed_to_supervisor">記録しました。Agent に届かなかったため、監督役が引き継いで伝えます</string>
+    <string name="designsystem_blocked_round_pending_delivery">選択を記録しました。Agent へ引き渡しています…</string>
+</resources>

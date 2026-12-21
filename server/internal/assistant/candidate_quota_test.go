@@ -105,14 +105,16 @@ func TestTaskPlanAccountQuotaReachesNodeAndCard(t *testing.T) {
 func TestTaskDispatchUsageWindows(t *testing.T) {
 	const claude, gemini = "claude-opus", "gemini-pro"
 	for _, tc := range []struct {
-		name, tier, launcher, model string
-		claudeUsed, geminiUsed      float64
-		stale, missing              bool
-		wantModel                   string
-		wait                        time.Duration
-		wantReason                  string
+		name, tier, launcher, model, scope string
+		claudeUsed, geminiUsed             float64
+		stale, missing                     bool
+		wantModel                          string
+		wait                               time.Duration
+		wantReason                         string
 	}{
 		{name: "single exhausted", tier: "single", claudeUsed: 100, wait: 3 * time.Hour},
+		{name: "stamped agy scope exhausted", tier: "single", scope: proto.RuntimeAccountQuotaScope("agy", "agy", "file:acct-a"), claudeUsed: 100, wait: 3 * time.Hour},
+		{name: "stamped agy scope ordered detour", tier: "ordered", scope: proto.RuntimeAccountQuotaScope("agy", "agy", "file:acct-a"), claudeUsed: 100, wantModel: gemini},
 		{name: "single healthy bucket", tier: "single", model: gemini, claudeUsed: 100, wantModel: gemini},
 		{name: "explicit exhausted", launcher: "agy", model: claude, claudeUsed: 100, wait: 3 * time.Hour},
 		{name: "explicit bypass", tier: "different", launcher: "agy", model: claude, claudeUsed: 100, wait: 3 * time.Hour},
@@ -125,7 +127,11 @@ func TestTaskDispatchUsageWindows(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, st := newProfileTaskService(t)
-			f.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", QuotaScope: proto.RuntimeQuotaScope("agy", "agy")}, {Name: "codex", Agent: "codex"}}
+			agyScope := tc.scope
+			if agyScope == "" {
+				agyScope = proto.RuntimeQuotaScope("agy", "agy")
+			}
+			f.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", QuotaScope: agyScope}, {Name: "codex", Agent: "codex"}}
 			putRcLaunchers(t, s, map[string][]proto.Launcher{"box": f.launcherList})
 			list := []models.TierCandidate{{Launcher: "agy", Model: claude}, {Launcher: "agy", Model: gemini}}
 			putTierProfiles(t, s, "economy", map[string]models.ModelTier{

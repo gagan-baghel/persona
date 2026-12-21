@@ -158,8 +158,13 @@ func TestGoldenVoicePrompts(t *testing.T) {
 			t.Errorf("instructions with Tags and without the avatar differ from instructions.bound_tts.%s", lang)
 		}
 		for name, got := range bound {
-			// The three marks, the measured sentence, and other people's words inside one block they cannot close.
-			for _, want := range instructionMarks[l] {
+			// The three marks (the controls' tools where they are declared, #33179), the measured sentence, and other
+			// people's words inside one block they cannot close.
+			marks := instructionMarks[l]
+			if name != "bound_plain" {
+				marks = controlTools
+			}
+			for _, want := range marks {
 				if !strings.Contains(got, want) {
 					t.Errorf("instructions.%s.%s lacks %q", name, lang, want)
 				}

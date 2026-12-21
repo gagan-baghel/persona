@@ -9,6 +9,7 @@ import {
   savePairing,
   savePendingPairing,
   saveShowSelectionButton,
+  saveContextMenusEnabled,
   saveUrlRules,
   toggleShowSelectionButton,
 } from "../lib/storage.js";
@@ -40,9 +41,10 @@ test("storage defaults, pairing persistence, unrevoked tracking, and toggle pref
     token: "",
     deviceId: "",
     unrevokedDeviceId: "",
-    showSelectionButton: true,
-    annotateEnabled: true,
-    inPageHotkeys: true,
+    showSelectionButton: false,
+    annotateEnabled: false,
+    inPageHotkeys: false,
+    contextMenusEnabled: false,
     urlRulesMode: "blacklist",
     urlRules: "",
   });
@@ -115,13 +117,39 @@ test("pending pairing persistence, expiration cleanup, and clearing on completio
   assert.equal(await readPendingPairing(area), null);
 });
 
+test("upgrades honor stored choices without backfilling new keys or changing site rules", async () => {
+  const area = memoryArea();
+  const legacy = {
+    "persona.showSelectionButton": true,
+    "persona.annotateEnabled": false,
+    "persona.inPageHotkeys": true,
+    "persona.urlRulesMode": "whitelist",
+    "persona.urlRulesList": "docs.example.com",
+  };
+  await area.set(legacy);
+  const state = await readState(area);
+  assert.equal(state.showSelectionButton, true);
+  assert.equal(state.annotateEnabled, false);
+  assert.equal(state.inPageHotkeys, true);
+  assert.equal(state.contextMenusEnabled, false);
+  assert.deepEqual(await area.get([...Object.keys(legacy), "persona.contextMenusEnabled"]), legacy);
+
+  await saveContextMenusEnabled(true, area);
+  assert.deepEqual(await readState(area), { ...state, contextMenusEnabled: true });
+  await saveContextMenusEnabled(false, area);
+  assert.deepEqual(await readState(area), state);
+  await area.set({ "persona.annotateEnabled": true, "persona.inPageHotkeys": "true" });
+  assert.equal((await readState(area)).annotateEnabled, true);
+  assert.equal((await readState(area)).inPageHotkeys, false);
+});
+
 test("toggleShowSelectionButton flips and persists the global enable flag", async () => {
   const area = memoryArea();
-  assert.equal((await readState(area)).showSelectionButton, true);
-  assert.equal(await toggleShowSelectionButton(area), false);
   assert.equal((await readState(area)).showSelectionButton, false);
   assert.equal(await toggleShowSelectionButton(area), true);
   assert.equal((await readState(area)).showSelectionButton, true);
+  assert.equal(await toggleShowSelectionButton(area), false);
+  assert.equal((await readState(area)).showSelectionButton, false);
 });
 
 test("url rules default to blacklist and persist mode plus raw rule text", async () => {

@@ -20,12 +20,15 @@ final class ChatFollowTests: XCTestCase {
         _ = try? Data(contentsOf: URL(string: hub + "/mock/reset")!)
     }
 
-    /// The chat the test opened ("<machine>/<session>"): in the shell both pages are alive, the other one's chat
-    /// (the Persona conversation behind the Agents page) has a probe too.
+    /// Both shell pages have a probe. Lifecycle fixtures select the Assistant by role.
     private var opened: String?
 
     @MainActor private func launch(_ open: [String], keepCache: Bool = false) -> XCUIApplication {
-        if let i = open.firstIndex(where: { $0 == "-openSession" || $0 == "-openAssistant" }), i + 1 < open.count { opened = open[i + 1] }
+        if open.contains("-composerBaseline") {
+            opened = "assistant=1"
+        } else if let index = open.firstIndex(where: { $0 == "-openSession" || $0 == "-openAssistant" }) {
+            opened = "key=" + open[index + 1]
+        }
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         // No chat kept on disk from an earlier run (unless `keepCache`, a cold start of this test's own): the mock starts
@@ -33,6 +36,15 @@ final class ChatFollowTests: XCTestCase {
         // this test's replies get; they did not show.
         app.launchArguments = ["-pairURL", pair, "-showScrollState", "YES", "-dev.openChat", ""]
             + (keepCache ? [] : ["-openChatsFresh", "YES"]) + open
+        if open.contains("-composerBaseline"), !keepCache {
+            app.launchArguments += ["-checkpointLongDraft", "YES"]
+            addTeardownBlock { @MainActor in
+                app.activate()
+                app.descendants(matching: .any)["shell-composer-field"].firstMatch.tap()
+                app.typeKey("a", modifierFlags: .command)
+                app.typeText(XCUIKeyboardKey.delete.rawValue)
+            }
+        }
         app.launchPinned()
         return app
     }
@@ -50,17 +62,19 @@ final class ChatFollowTests: XCTestCase {
 
     /// The probe's numbers: bottom, follows, frozen, arrow, newestShown, behind (lines below the lowest one on screen),
     /// withheld (items not shown because the list holds still).
-    @MainActor private func state(_ app: XCUIApplication) -> [String: Int] {
+    @MainActor private func fields(_ app: XCUIApplication) -> [String: String] {
         let probes = app.staticTexts.matching(identifier: "chat.scrollState")
-        let probe = opened.map { probes.matching(NSPredicate(format: "label ENDSWITH %@", "key=" + $0)).firstMatch } ?? probes.firstMatch
+        let probe = opened.map { probes.matching(NSPredicate(format: "label ENDSWITH %@", $0)).firstMatch } ?? probes.firstMatch
         guard probe.exists else { return [:] }
-        var out: [String: Int] = [:]
+        var out: [String: String] = [:]
         for pair in probe.label.split(separator: " ") {
             let kv = pair.split(separator: "=")
-            if kv.count == 2, let v = Int(kv[1]) { out[String(kv[0])] = v }
+            if kv.count == 2 { out[String(kv[0])] = String(kv[1]) }
         }
         return out
     }
+
+    @MainActor private func state(_ app: XCUIApplication) -> [String: Int] { fields(app).compactMapValues(Int.init) }
 
     /// Waits until `ok` holds for the probe; fails with what it last said.
     @MainActor private func expect(_ app: XCUIApplication, _ why: String, timeout: TimeInterval = 10,
@@ -72,8 +86,8 @@ final class ChatFollowTests: XCTestCase {
             if !last.isEmpty, ok(last) { return }
             usleep(250_000)
         }
-        shot(app, "failed-\(why.prefix(while: { $0 != ":" }))")
-        XCTFail("\(why): \(app.staticTexts["chat.scrollState"].exists ? app.staticTexts["chat.scrollState"].label : "no probe") \(last)")
+        if !app.launchArguments.contains("-composerBaseline") { shot(app, "failed-\(why.prefix(while: { $0 != ":" }))") }
+        XCTFail("\(why): \(last)")
     }
 
     /// A reply arrives (after `user`'s message); `stream`: as growing text first, like the Persona assistant's.
@@ -208,6 +222,48 @@ final class ChatFollowTests: XCTestCase {
         }?["id"] as? String)
     }
 
+    @MainActor func testLatestCheckpointAfterInactiveAndBackground() throws {
+        let app = launch(["-tab", "assistant", "-openAssistant", persona, "-composerBaseline", "YES", "-probes", "NO"])
+        expect(app, "latest control", timeout: 30) { $0["bottom"] == 1 && $0["newestShown"] == 1 }
+        let before = state(app)
+        try checkLongDraft(app)
+        let corner = app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.003))
+        corner.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.7)))
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let home = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.995))
+        home.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)))
+        expect(app, "inactive without a background checkpoint") {
+            ($0["inactive"] ?? 0) > (before["inactive"] ?? 0) && $0["latest"] == before["latest"]
+        }
+        // This mock sends one durable item only after the last delta. Keep the long draft through that handoff.
+        let items = try XCTUnwrap(state(app)["items"])
+        _ = try Data(contentsOf: URL(string: hub + "/mock/say?stream=1")!)
+        expect(app, "completed reply at latest", timeout: 30) {
+            $0["items"] == items + 1 && $0["newestShown"] == 1 && $0["bottom"] == 1
+        }
+        try checkLongDraft(app)
+        backgroundAndReturn(app)
+        expect(app, "background checkpoint at latest") {
+            ($0["latest"] ?? 0) > (before["latest"] ?? 0) && $0["saved"] == before["saved"]
+        }
+    }
+
+    @MainActor private func checkLongDraft(_ app: XCUIApplication) throws {
+        let field = app.descendants(matching: .any)["shell-composer-field"].firstMatch
+        let count = try XCTUnwrap((field.value as? String)?.count)
+        XCTAssertEqual(count, 4096)
+    }
+
+    @MainActor private func backgroundAndReturn(_ app: XCUIApplication) {
+        let leaving = ProcessInfo.processInfo.systemUptime
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        let returning = ProcessInfo.processInfo.systemUptime
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        print("Lifecycle driver: home_ms=\(Int((returning - leaving) * 1000)) activate_ms=\(Int((ProcessInfo.processInfo.systemUptime - returning) * 1000))")
+    }
+
     @MainActor func testPersonaChatFollows() throws {
         followAndReturn(launch(["-tab", "assistant", "-openAssistant", persona]), "persona", stream: true)
     }
@@ -216,28 +272,66 @@ final class ChatFollowTests: XCTestCase {
     /// place is saved as it goes to the background), end it, launch it again. It opens at the same place, not at the
     /// newest, with as many lines below it as before (within a line or two: the landing aligns the row's edge).
     @MainActor func testPersonaReopensWhereItWasLeft() throws {
-        let open = ["-tab", "assistant", "-openAssistant", persona]
+        let open = ["-tab", "assistant", "-openAssistant", persona, "-composerBaseline", "YES", "-probes", "NO"]
         let first = launch(open)
         expect(first, "persona-reopen: did not open at the newest", timeout: 20) { $0["bottom"] == 1 && $0["newestShown"] == 1 }
         sleep(2)
         readOlder(first, times: 4)
         expect(first, "persona-reopen: did not read up") { $0["bottom"] == 0 && $0["newestShown"] == 0 }
         sleep(1)
-        let before = state(first)["behind"] ?? 0
-        XCTAssertGreaterThan(before, 0, "persona-reopen: nothing below the place read: \(state(first))")
-        shot(first, "persona-reopen-left")
+        let settled = state(first)
+        XCTAssertEqual(settled["bottom"], 0)
+        XCTAssertEqual(settled["newestShown"], 0)
+        let before = try XCTUnwrap(settled["behind"])
+        XCTAssertGreaterThan(before, 0)
+        let anchor = try XCTUnwrap(fields(first)["top"])
+        XCTAssertNotEqual(anchor, "-")
+        let saved = try XCTUnwrap(settled["saved"])
+        try checkLongDraft(first)
+        backgroundAndReturn(first)
+        expect(first, "reading checkpoint persisted a visible line") {
+            ($0["saved"] ?? 0) > saved && $0["bottom"] == 0 && $0["newestShown"] == 0
+        }
+        XCTAssertEqual(fields(first)["checkpoint"], anchor)
+        XCTAssertEqual(state(first)["projections"], 0)
         XCUIDevice.shared.press(.home) // the app goes to the background: the place is saved
-        sleep(2)
+        XCTAssertTrue(first.wait(for: .runningBackground, timeout: 5) || first.state == .runningBackgroundSuspended,
+                      "controlled termination requires a background process (state \(first.state.rawValue))")
+        let terminating = ProcessInfo.processInfo.systemUptime
         first.terminate()
-
+        XCTAssertTrue(first.wait(for: .notRunning, timeout: 10))
+        let launching = ProcessInfo.processInfo.systemUptime
         let app = launch(open, keepCache: true)
         expect(app, "persona-reopen: did not land at the saved place (at the newest, or following)", timeout: 20) {
             $0["bottom"] == 0 && $0["newestShown"] == 0 && $0["follows"] == 0
         }
+        let restored = ProcessInfo.processInfo.systemUptime
+        print("Lifecycle driver: controlled_terminate_ms=\(Int((launching - terminating) * 1000)) relaunch_to_anchor_ms=\(Int((restored - launching) * 1000))")
         sleep(2)
-        let after = state(app)["behind"] ?? 0
+        XCTAssertEqual(fields(app)["restored"], anchor)
+        XCTAssertEqual(state(app)["restoredVisible"], 1)
+        let after = try XCTUnwrap(state(app)["behind"])
+        print("Reading checkpoint: behind before=\(before) reopened=\(after)")
         XCTAssertLessThanOrEqual(abs(after - before), 2, "persona-reopen: \(before) lines below before, \(after) after")
-        shot(app, "persona-reopen-landed")
+        try checkLongDraft(app)
+    }
+
+    @MainActor func testHiddenTabKeepsTheSameReadingAnchor() throws {
+        let app = launch(["-tab", "assistant", "-openAssistant", persona, "-composerBaseline", "YES", "-probes", "NO"])
+        expect(app, "opened at latest", timeout: 30) { $0["newestShown"] == 1 }
+        readOlder(app, times: 4)
+        expect(app, "settled reader") { $0["bottom"] == 0 && ($0["behind"] ?? 0) > 0 }
+        let anchor = try XCTUnwrap(fields(app)["top"])
+        XCTAssertNotEqual(anchor, "-")
+        app.buttons["shell-agents"].firstMatch.tap()
+        let back = app.buttons["shell-assistant"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        backgroundAndReturn(app)
+        back.tap()
+        expect(app, "retained reader visible") { $0["bottom"] == 0 && $0["projections"] == 0 }
+        XCTAssertEqual(fields(app)["checkpoint"], anchor)
+        XCTAssertEqual(fields(app)["top"], anchor)
+        try checkLongDraft(app)
     }
 
     // MARK: Against a real hub (screenshots before / after; skipped without PERSONA_REAL_PAIR)

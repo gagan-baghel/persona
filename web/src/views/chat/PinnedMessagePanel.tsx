@@ -24,7 +24,7 @@ import { exactTime } from "../../lib/relative-time";
 import type { ShareSelectionInput } from "../../lib/share-image";
 import { starrable, type StarOrigin } from "../../lib/starred-rows";
 import { getSession, getState, useStore } from "../../lib/store";
-import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { useMessageActions } from "../shell/chat/message-action-model";
 import { mediaMatches, NARROW, PHONE, useMedia } from "../../lib/viewport";
 import { cx, Menu, toast, type MenuItem } from "../../ui/atoms";
 import { copySelection } from "../../lib/selection-snapshot";
@@ -38,7 +38,7 @@ import { CommentMarks } from "./CommentMarks";
 import { LatestReplyId } from "./latest-message-time";
 import { LazyReplyFiles } from "./LazyFileCards";
 import { LazyReplyPorts } from "./LazyTurnExtras";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 import { replyTranslationId } from "../../lib/reply-translation-memory";
 import { resolveSelectionToolbarPlacements } from "./selection-toolbar-placements";
 
@@ -195,7 +195,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
 
   const fallbackShareMessage = useCallback(
     (pick: ForwardPick) => {
-      void import("./share-image").then(
+      void import("../shell/chat/share-image").then(
         ({ openShareMessage }) => openShareMessage(fallbackForwardChat(), pick),
         (err: unknown) => toast(errorText(err), "error"),
       );
@@ -205,7 +205,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
 
   const fallbackShareSelection = useCallback(
     (input: ShareSelectionInput) => {
-      void import("./share-image").then(
+      void import("../shell/chat/share-image").then(
         ({ openShareSelection }) => openShareSelection(fallbackForwardChat(), input),
         (err: unknown) => toast(errorText(err), "error"),
       );
@@ -461,7 +461,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
         actions={
           <div className="flex shrink-0 items-center gap-1">
             {showSwitcher && (
-              // ui-placement-ok: switches between messages in the pins panel
+              // switches between messages in the pins panel
               <button
                 type="button"
                 data-pinned-panel-switcher
@@ -480,7 +480,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
               </button>
             )}
             {canLocate && (
-              // ui-placement-ok: returns to the pinned message in the transcript
+              // returns to the pinned message in the transcript
               <button
                 type="button"
                 data-pinned-panel-locate=""
@@ -493,7 +493,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
               </button>
             )}
             {text.trim() && (
-              // ui-placement-ok: unpins or pins the message open in this panel
+              // unpins or pins the message open in this panel
               <button
                 type="button"
                 data-pinned-panel-pin
@@ -575,7 +575,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
       </ChatActionsContext.Provider>
 
       {switcherAnchor && switcherItems.length > 0 && (
-        // ui-placement-ok: lists the messages in the pins panel
+        // lists the messages in the pins panel
         <Menu anchor={switcherAnchor} onClose={() => setSwitcherAnchor(null)} items={switcherItems} width={280} />
       )}
 
@@ -599,9 +599,7 @@ function PinnedSelectionToolbar({
   onCopy: () => void;
   onShareImage?: () => void;
 }) {
-  const publicPlacements = usePublicUIPlacements();
-  const compact = useMedia(PHONE);
-  const resolved = resolveSelectionToolbarPlacements(publicPlacements, compact ? "compact" : "regular");
+  const resolved = useMessageActions(resolveSelectionToolbarPlacements, useMedia(PHONE));
   const visible = resolved.visible.filter(
     (id) => id === "core/message.selection-copy" || (id === "core/message.selection-share" && Boolean(onShareImage)),
   );
@@ -619,7 +617,7 @@ function PinnedSelectionToolbar({
     >
       {visible.map((id) =>
         id === "core/message.selection-copy" ? (
-          // ui-placement-ok: projected copy action for pinned message selection
+          // projected copy action for pinned message selection
           <button
             key={id}
             type="button"
@@ -633,7 +631,7 @@ function PinnedSelectionToolbar({
             <Icon name="copy" size={13} />
           </button>
         ) : (
-          // ui-placement-ok: projected share action for pinned message selection
+          // projected share action for pinned message selection
           <button
             key={id}
             type="button"

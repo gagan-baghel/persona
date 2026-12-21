@@ -177,6 +177,7 @@ struct InboxPage: View {
     @State private var ruling: InboxPolicyTarget? // a row's Rule for This Chat / Sender / Repository…
     @State private var todoRequest: InboxTodoRequest? // rows waiting for their to-do's due time (#6480)
     @State private var confirming = false // Clear All over many items asks first
+    @State private var listGeneration = 0 // the list's identity: a new one each time it empties (below the list)
     /// Selecting (#2059): the picked items' keys (`InboxItem.key`); nil when not selecting. Marking stays in Persona (done, with Undo).
     @State private var picked: Set<String>?
     private var store: InboxStore { .shared }
@@ -1200,6 +1201,15 @@ struct InboxPage: View {
                     }
                 }
             }
+        }
+        // A list that has just emptied is a new one: on an iPhone, Clear All from a group title stuck under the bar left
+        // the top scroll edge's film (#4218's) over the empty page, the section bar, the chips and the empty state, until
+        // the list was rebuilt. The film is the list's own (`ScrollEdgeEffectView` in its collection view), so a new list
+        // has none; with nothing in it there is no place to keep, and it opens at its top as the page does, its search
+        // field showing. Swapped, not cross-faded: a fade would draw the bar and the chips twice (docs/lessons/ios.md).
+        .id(listGeneration)
+        .onChange(of: empty == nil) { _, hasRows in
+            if !hasRows { withTransaction(\.disablesAnimations, true) { listGeneration &+= 1 } }
         }
         .listStyle(.plain)
         .onScrollPhaseChange { _, phase in if phase == .interacting { jumping?.cancel() } }
@@ -2251,7 +2261,8 @@ struct InboxDetailView: View {
             hasDoc: current.doc != nil,
             hasConnector: current.connector != nil,
             hasMoment: current.moment != nil,
-            hasNativeSource: item.larkConversation != nil || item.mailSummary != nil,
+            // Mail reads via BODY.PEEK without marking seen, so only Lark chats collapse to prevent silent read cursors.
+            hasNativeSource: current.larkConversation != nil,
             showsSlotSource: slot.showsSource
         )
     }
@@ -2295,7 +2306,7 @@ struct InboxDetailView: View {
             InboxConnectorDetailView(item: current, manager: model.itemManager(current.manager))
         } else if let m = current.moment {
             LarkMomentsPostView(postID: m.postID, pushed: true, manager: model.linkManager(current.manager)) // the post and its comments, as a shared Moments card opens
-        } else if item.larkConversation != nil || item.mailSummary != nil {
+        } else if current.larkConversation != nil || current.mailSummary != nil {
             #if os(iOS)
             if usesCollapsibleSource {
                 collapsibleSource
@@ -2306,16 +2317,18 @@ struct InboxDetailView: View {
             originalSource
             #endif
         } else {
-            EmptyStateView(symbol: "questionmark", title: item.title, message: item.preview)
+            EmptyStateView(symbol: "questionmark", title: current.title, message: current.preview)
         }
     }
 
     /// The unchanged source, opened directly on other platforms and by an extension, or explicitly expanded on iOS.
     @ViewBuilder private var originalSource: some View {
-        if let c = item.larkConversation {
+        if let c = current.larkConversation {
             LarkChatView(conversation: c, manager: model.linkManager(current.manager))
-        } else if let m = item.mailSummary {
-            MailReaderView(item: item, summary: m, accounts: accounts)
+        } else if let m = current.mailSummary {
+            MailReaderView(item: current, summary: m, accounts: accounts)
+                .navigationTitle(current.title)
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 

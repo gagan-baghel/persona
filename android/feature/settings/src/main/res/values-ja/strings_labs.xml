@@ -8,7 +8,7 @@
     <string name="settings_labs_device_scope_caption">このデバイスにのみ適用されます。いつでもオフにして元に戻せます。</string>
     <string name="settings_labs_terminal_native_vt_title">試験的なターミナル描画</string>
     <string name="settings_labs_terminal_native_vt_subtitle">デフォルトでオフです。オンにすると、このデバイスで実行中のターミナルの出力を新しい方式で描画します。次にターミナルの画面全体が更新されたとき、または開き直したときに反映されます。いつでもオフにして従来の描画方式に戻せます。</string>
-    <string name="settings_labs_timeline_highlights_title">チャットタイムラインで重要なやり取りを強調表示</string>
+    <string name="settings_labs_timeline_highlights_title">会話のタイムラインに重要な返信を表示</string>
     <string name="settings_labs_timeline_highlights_subtitle">デフォルトでオフです。要対応、エラー、お気に入り、確認済み、成果物のあるやり取りを強調表示します。いつでもオフにでき、履歴には影響しません。</string>
     <string name="settings_labs_agents_highlights_title">Agents おすすめタブ</string>
     <string name="settings_labs_agents_highlights_subtitle">デフォルトでオフです。エージェント一覧の先頭に「おすすめ」タブを追加し、要対応・最近の活動・ピン留め・進行中の作業で並べ替えます。いつでもオフにして隠せます。</string>

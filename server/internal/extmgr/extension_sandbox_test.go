@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -24,85 +25,51 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/egress"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
-	pserve "github.com/nwverse/persona/server/internal/extension/serve"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
-// serveBoxedExtensionForTest answers GET /probe on its HTTP side with what it may do from where it runs.
-func serveBoxedExtensionForTest() {
-	ln, err := net.Listen("unix", os.Getenv("PERSONA_EXTENSION_SOCKET"))
-	if err != nil {
-		os.Exit(1)
-	}
-	var mu sync.Mutex
-	var init extension.HubInfo
-	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		hub := init
-		mu.Unlock()
-		oomAdj := ""
-		if b, err := os.ReadFile("/proc/self/oom_score_adj"); err == nil {
-			oomAdj = strings.TrimSpace(string(b))
-		}
-		out := map[string]any{"home": os.Getenv("HOME"), "proxy": os.Getenv("HTTPS_PROXY"), "hub_url": os.Getenv("PERSONA_HUB_URL"),
-			"init_url": hub.URL, "gomemlimit": os.Getenv("GOMEMLIMIT"), "oom_score_adj": oomAdj}
-		get := func(u, token string) string {
-			req, _ := http.NewRequest("GET", u, nil)
-			if token != "" {
-				req.Header.Set("Authorization", "Bearer "+token)
-			}
-			c := &http.Client{Timeout: 10 * time.Second}
-			resp, err := c.Do(req)
-			if err != nil {
-				return "error"
-			}
-			resp.Body.Close()
-			return fmt.Sprint(resp.StatusCode)
-		}
-		out["hub"] = get(hub.URL+"/api/v1/kb-search?q=x", hub.Token)
-		out["denied"] = get("http://denied.example.org/", "")
-		c, err := net.DialTimeout("tcp", "192.0.2.1:80", 2*time.Second)
-		if c != nil {
-			c.Close()
-		}
-		out["dial"] = err == nil
-		// An agent runtime's way to the node (permissions.agent_runtimes): its socket, and the node's own path.
-		if sock := os.Getenv("PERSONA_RUNTIME_SOCKET"); sock != "" {
-			out["runtime"] = askLine(sock)
-		}
-		if p := r.URL.Query().Get("node"); p != "" {
-			out["node_direct"] = askLine(p)
-		}
-		_ = json.NewEncoder(w).Encode(out)
-	}))
-	_ = pserve.Serve(context.Background(), os.Stdin, os.Stdout, pserve.Program{ID: "boxed", Version: "1.0.0",
-		Init: func(_ context.Context, ip extension.InitializeParams, _ *pserve.Hub) (map[string]any, error) {
-			mu.Lock()
-			init = ip.Hub
-			mu.Unlock()
-			return nil, nil
-		}})
+// The program a sandboxed test package carries (a sandbox sees its package only): testdata/sandboxprogram, built once
+// per test run. The test binary itself, built with -race, is larger than a package may be (extension.PackageMost).
+var sandboxProgramBuild struct {
+	once sync.Once
+	dir  string
+	bin  []byte
+	err  error
 }
 
-// askLine sends a line on the unix socket at path and is the line answered, or "error".
-func askLine(path string) string {
-	c, err := net.DialTimeout("unix", path, 2*time.Second)
-	if err != nil {
-		return "error"
+// sandboxProgram is testdata/sandboxprogram built for this machine; PERSONA_TEST_PLUGIN says which of its programs runs.
+func sandboxProgram(t *testing.T) []byte {
+	t.Helper()
+	b := &sandboxProgramBuild
+	b.once.Do(func() {
+		if b.dir, b.err = os.MkdirTemp("", "extmgr-sandboxprogram-"); b.err != nil {
+			return
+		}
+		out := filepath.Join(b.dir, "sandboxprogram")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		build := exec.CommandContext(ctx, "go", "build", "-o", out, "./testdata/sandboxprogram")
+		build.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+		if output, err := build.CombinedOutput(); err != nil {
+			b.err = fmt.Errorf("%v: %s", err, output)
+			return
+		}
+		b.bin, b.err = os.ReadFile(out)
+	})
+	if b.err != nil {
+		t.Fatalf("building testdata/sandboxprogram: %v", b.err)
 	}
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := c.Write([]byte("ping\n")); err != nil {
-		return "error"
-	}
-	line, err := bufio.NewReader(c).ReadString('\n')
-	if err != nil {
-		return "error"
-	}
-	return strings.TrimSpace(line)
+	return b.bin
 }
 
-// boxedPackage is a package with this test binary in it (a sandbox sees its package only).
+// removeSandboxProgram removes what sandboxProgram built (TestMain, once the tests ran).
+func removeSandboxProgram() {
+	if dir := sandboxProgramBuild.dir; dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+// boxedPackage is a package with the boxed program of sandboxProgram in it (a sandbox sees its package only).
 func boxedPackage(t *testing.T) string {
 	return boxedPackageWith(t, `"hub": ["kb.read"], "network": ["allowed.example.org"]`)
 }
@@ -110,13 +77,8 @@ func boxedPackage(t *testing.T) string {
 // boxedPackageWith is boxedPackage with these permissions (the inside of the manifest's "permissions").
 func boxedPackageWith(t *testing.T, permissions string) string {
 	dir := t.TempDir()
-	self, _ := os.Executable()
-	b, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
 	_ = os.MkdirAll(filepath.Join(dir, "bin"), 0o755)
-	_ = os.WriteFile(filepath.Join(dir, "bin", "self"), b, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "bin", "self"), sandboxProgram(t), 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "bin", "boxed"), []byte("#!/bin/sh\nPERSONA_TEST_PLUGIN=boxed exec \"$(dirname \"$0\")/self\" \"$@\"\n"), 0o755)
 	manifest := fmt.Sprintf(`{"manifest_version": 1, "id": "boxed", "name": "Boxed", "version": "1.0.0",
 		"engines": {"plugin_protocol": 1}, "runtime": {"command": {%q: "bin/boxed"}, "http": true, "resources": {"memory_mb": 256}},

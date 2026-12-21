@@ -4,7 +4,7 @@
     <string name="agents_todo_repos_edit">編集</string>
     <string name="agents_todo_repos_empty">関連付けられたリポジトリはありません</string>
     <string name="agents_todo_repos_legacy_pr">Pull Request</string>
-    <string name="agents_todo_repos_legacy_note">旧バージョンの Hub では読み取り専用です</string>
+    <string name="agents_todo_repos_legacy_note">旧バージョンの Persona サーバーでは読み取り専用です</string>
     <string name="agents_todo_repos_load_failed">リポジトリの紐づけを読み込めませんでした</string>
     <string name="agents_todo_repos_retry">再試行</string>
     <string name="agents_todo_repos_ref_default">デフォルトブランチ</string>
@@ -16,7 +16,7 @@
     <string name="agents_todo_repos_state_provider_off">プロバイダーが無効です</string>
     <string name="agents_todo_repos_state_provider_missing">プロバイダーが利用できません</string>
     <string name="agents_todo_repos_role_delivery">成果物</string>
-    <string name="agents_todo_repos_role_reference">参照</string>
+    <string name="agents_todo_repos_role_reference">参考</string>
     <string name="agents_todo_repos_kind_issue">Issue</string>
     <string name="agents_todo_repos_kind_pr">PR</string>
     <string name="agents_todo_repos_pr_merged">マージ済み</string>

@@ -10,6 +10,7 @@ import { DeviceFeatures, deviceFeatures } from '../models/DeviceFeatures';
 import { UrgentCallCenter, urgentCallCenter } from '../models/UrgentCallCenter';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import { shellBannerMetrics } from '../models/ShellBannerMetrics';
 
 @ComponentV2
 export struct CallReturnPill {
@@ -31,6 +32,7 @@ export struct CallReturnPill {
   }
 
   aboutToDisappear(): void {
+    shellBannerMetrics.setCallPillHeight(0);
     if (this.ticker !== -1) {
       clearInterval(this.ticker);
       this.ticker = -1;
@@ -47,6 +49,10 @@ export struct CallReturnPill {
 
   private remoteCalls(): LiveCallRecord[] {
     return this.urgent.remoteLiveCalls();
+  }
+
+  private cancel(): void {
+    this.device.cancelStarterVoiceCall();
   }
 
   build() {
@@ -229,8 +235,9 @@ export struct CallReturnPill {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
             Button(tr('voice_end'), { type: ButtonType.Capsule })
+              .controlSize(ControlSize.SMALL)
               .constraintSize({ minHeight: 32 })
-              .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+              .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: 0, bottom: 0 })
               .responseRegion(ButtonStyles.barTouchRegion(32))
               .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
               .minFontScale(Tokens.typeMinScale('caption'))
@@ -246,19 +253,59 @@ export struct CallReturnPill {
           .width('100%')
           .padding({ left: Tokens.spaceM, right: Tokens.spaceS, top: 4, bottom: 4 })
           .backgroundColor(Colors.surface)
-          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-          .borderRadius(Tokens.radiusCapsule)
+          .borderRadius(20)
+          .clip(true)
           .border({
             width: PhoneStyle.surfaceEdgeWidth(0.5),
             color: PhoneStyle.floatingBorder(this.env.dark),
-            radius: Tokens.radiusCapsule
+            radius: 20
           })
           .shadow(PhoneStyle.cardElevation(this.env.dark))
         }, (live: LiveCallRecord) => live.id + ':' + (live.ending ? '1' : '0'))
       }
+
+      if (['opening', 'still_opening', 'binding'].includes(this.device.starterCallPhase) && !this.device.voiceActive) {
+        Row({ space: Tokens.spaceS }) {
+          Circle().width(8).height(8).fill(Colors.link)
+          Text(tr('starter_call_calling_label').replace('{label}', this.device.starterCallLabel || tr('persona')))
+            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .id('call.return.dialing.label')
+          Button(tr('cancel'), { type: ButtonType.Capsule })
+            .constraintSize({ minHeight: 32 })
+            .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+            .responseRegion(ButtonStyles.barTouchRegion(32))
+            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .backgroundColor(Colors.dangerWash)
+            .fontColor(Colors.danger)
+            .onClick(() => this.cancel())
+            .id('call.return.dialing.cancel')
+        }
+        .width('100%')
+        .padding({ left: Tokens.spaceM, right: Tokens.spaceS, top: 4, bottom: 4 })
+        .backgroundColor(Colors.surface)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+        .borderRadius(Tokens.radiusCapsule)
+        .border({
+          width: PhoneStyle.surfaceEdgeWidth(0.5),
+          color: Colors.link,
+          radius: Tokens.radiusCapsule
+        })
+        .shadow(PhoneStyle.cardElevation(this.env.dark))
+      }
     }
     .width('100%')
     .constraintSize({ maxWidth: Tokens.readingMax })
+    .onAreaChange((_old: Area, area: Area) => {
+      shellBannerMetrics.setCallPillHeight(Number(area.height));
+    })
     .id('call.return.container')
   }
 }

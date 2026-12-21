@@ -161,7 +161,7 @@ func TestRegistrySnapshotKeepsProcessState(t *testing.T) {
 // push.grading, assistant.start_defaults, decisions.raise, dispatch.guard and market.refresh_own); the install screen still lists each.
 func TestEveryScopeLeavesOutThePermissionMode(t *testing.T) {
 	every := EveryScope()
-	excluded := []string{ScopeKBImportStatus, ScopeKBPutSpeakerTurns, ScopeKBReadRecordingAudio, ScopeKBAckRecordingAudio, ScopeKBRegenerateRecap, ScopeAgentsArchiveIdle, ScopeAgentsPermissionMode, ScopePushGrading, ScopeAssistantStartDefaults, ScopeDecisionsRaise, ScopeDispatchGuard, ScopeMachinesPair, ScopeLaunchersRead, ScopeBrowserRun, ScopeMarketRefreshOwn, ScopeSpaces, ScopeTasksSchedule, ScopeLarkMessagesRead, ScopeBotsFeishuHandoff, ScopeHealthArchiveRead, ScopeAssistantEntriesWrite, ScopeConversationsQuietWrite, ScopeStyleWrite, ScopeAppointmentsRead, ScopeAppointmentsManage, ScopeAppointmentsCall,
+	excluded := []string{ScopeKBImportStatus, ScopeKBPutSpeakerTurns, ScopeKBReadRecordingAudio, ScopeKBAckRecordingAudio, ScopeKBRegenerateRecap, ScopeAgentsArchiveIdle, ScopeAgentsPermissionMode, ScopePushGrading, ScopeAssistantStartDefaults, ScopeDecisionsRaise, ScopeDispatchGuard, ScopeMachinesPair, ScopeMachinesExec, ScopeLaunchersRead, ScopeBrowserRun, ScopeMarketRefreshOwn, ScopeSpaces, ScopeTasksPlan, ScopeTasksSchedule, ScopeLarkMessagesRead, ScopeBotsFeishuHandoff, ScopeHealthArchiveRead, ScopeAssistantEntriesWrite, ScopeConversationsQuietWrite, ScopeStyleWrite, ScopeAppointmentsRead, ScopeAppointmentsManage, ScopeAppointmentsCall,
 		ScopeMachineUsageRead, ScopeReviewRun, ScopeSpeechProvide, ScopeActivityOwnerActivity, ScopeActivityOwnerWords, ScopeActivityAgentConclusions, ScopeActivityOwnerAgentWords, ScopeActivityChatDays, ScopeActivityProjectActivity, ScopeActivityMeetingMinutes}
 	for _, named := range excluded {
 		if slices.Contains(every, named) || !slices.Contains(HubScopes, named) || InEveryScope(named) {
@@ -181,10 +181,11 @@ func TestEveryScopeLeavesOutThePermissionMode(t *testing.T) {
 func TestFullHubGrantLeavesOutThePermissionMode(t *testing.T) {
 	r := NewRegistry(t.TempDir(), nil, nil, 1)
 	for id, grant := range map[string]Permissions{
-		"legacy":  {HubAPI: true},
-		"named":   {Hub: []string{ScopeAgentsPermissionMode}},
-		"grading": {Hub: []string{ScopePushGrading}},
-		"refresh": {Hub: []string{ScopeMarketRefreshOwn}},
+		"legacy":    {HubAPI: true},
+		"named":     {Hub: []string{ScopeAgentsPermissionMode}},
+		"grading":   {Hub: []string{ScopePushGrading}},
+		"refresh":   {Hub: []string{ScopeMarketRefreshOwn}},
+		"task-plan": {Hub: []string{ScopeTasksPlan}},
 	} {
 		m := &Manifest{ID: id, Version: "1.0.0", Permissions: grant,
 			Contributes: map[string]json.RawMessage{"events": json.RawMessage(`[{"id":"example","subscribe":["agent.finished"]}]`)}}
@@ -204,6 +205,9 @@ func TestFullHubGrantLeavesOutThePermissionMode(t *testing.T) {
 	}
 	if r.HubScopeAllowed("legacy", ScopePushGrading) || !r.HubScopeAllowed("grading", ScopePushGrading) {
 		t.Fatal("the full-hub grant and push grading")
+	}
+	if r.HubScopeAllowed("legacy", ScopeTasksPlan) || !r.HubScopeAllowed("task-plan", ScopeTasksPlan) || !r.HubScopeGranted("task-plan", ScopeTasksPlan) || r.HubScopeGranted("legacy", ScopeTasksPlan) {
+		t.Fatal("the full-hub grant and tasks.plan")
 	}
 	if ids := r.EventSubscribers("agent.finished", []string{ScopeAgentsPermissionMode}); !reflect.DeepEqual(ids, []string{"named"}) {
 		t.Fatalf("permission mode subscribers: %v", ids)

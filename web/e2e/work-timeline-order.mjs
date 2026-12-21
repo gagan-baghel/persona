@@ -116,7 +116,7 @@ try {
       if (state === "live") {
         assert.equal(await runs.first().getAttribute("aria-expanded"), "false");
         assert.equal(await runs.last().getAttribute("aria-expanded"), "true");
-        assert.equal(await detail.locator("[data-live-edit-diff]").count(), 1);
+        assert.equal(await detail.locator("[data-diff-line]").count(), 0, "an edit stays folded while its run is current (#32362)");
         assert.equal(await detail.locator('[data-tool-use="edit"] [data-tool-duration]').innerText(), "30s");
         assert.equal(await page.locator(".border-tool-rail").count(), 1, "one rail in the inspected trace");
       }
@@ -173,7 +173,7 @@ try {
         assert.match(await button.innerText(), /Worked for 1m 20s/);
         assert.equal(await count(b), 1);
         assert.equal(await count(d), 1);
-        assert.equal(await detail.locator("[data-live-edit-diff]").count(), 0);
+        assert.equal(await detail.locator("[data-diff-line]").count(), 0);
       }
       await page.waitForFunction(() => {
         const detail = document.querySelector("[data-work-detail]");

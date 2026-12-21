@@ -6,9 +6,8 @@ import (
 )
 
 // The freeze of the assistant toolNames literal: the assistant_tool_names row of centralLists (#13401). The four
-// kb_history_* tools left the literal in this slice and are declared by the knowledge-history module in its
-// module.json mcp_tools, listed and routed through the module's provider seam knowledgeuihost.Tools
-// (internal/knowledgeuihost); a kernel module instead adds its declared tools with modapi.Host.AddMCPTool, and an
+// kb_history_* tools stay behind the trusted history host (knowledgeuihost.Tools).
+// A kernel module adds declared tools with modapi.Host.AddMCPTool, and an
 // extension declares them in contributes.mcp_tools. So the literal in internal/assistant/tools.go takes no new name.
 
 // The row is appended from this file, as the proto_features and node_handle_method rows are, so that a PR adding
@@ -22,7 +21,7 @@ func init() {
 		names:  literalEntries("toolNames"),
 		seam: "do not add an assistant tool to toolNames: a module declares it in its module.json mcp_tools and adds " +
 			"it with modapi.Host.AddMCPTool (or lists it through its provider seam, as knowledgeuihost.Tools does for " +
-			"the knowledge-history module's kb_history_* tools), and an extension declares it in " +
+			"the existing kb_history_* tools), and an extension declares it in " +
 			"contributes.mcp_tools (docs/architecture/core-and-modules.md \"Slots\")",
 	})
 }

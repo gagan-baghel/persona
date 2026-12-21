@@ -82,7 +82,7 @@ function HistoryRow({ session, machines, active, now, pending, showResume, onRes
       <div className="min-w-0 flex-1"><WorkSessionRow session={{ ...session, harness_name: sessionAgentName(session) }} name={machineWithHub(session.machine_id, machines)} active={active} now={now} depth={0}
         onSelect={() => onSelect(session)} /></div>
       {available && (
-        /* ui-placement-ok: projected core/agents.history-resume action */
+        /* projected core/agents.history-resume action */
         <Button tone="quiet" busy={pending || resume.phase === "resuming"} data-ui-placement={AGENTS_HISTORY_RESUME} aria-label={t("session-history.resume_named", { title: sessionTitle(session) })}
           onClick={() => onResume(session)}>
           {t("session-terminalpanel.resume")}
@@ -190,7 +190,7 @@ export function HistoryBrowser({ activeSession }: { activeSession?: { machineId:
       {t("session-history.resume_named", { title: sessionTitle(pending.session) })}…
     </p>}
     {loading && <ListLoading />}
-    {error && <div role="alert" className="px-2 py-2 text-xs text-red">{error} {/* ui-placement-ok: host-protected retry for failed history read */}<Button tone="quiet" onClick={() => { retryFullAgentSessions(); void model.retry(); }}>{t("sidebar.retry")}</Button></div>}
+    {error && <div role="alert" className="px-2 py-2 text-xs text-red">{error} {/* host-protected retry for failed history read */}<Button tone="quiet" onClick={() => { retryFullAgentSessions(); void model.retry(); }}>{t("sidebar.retry")}</Button></div>}
     {groups.map(group => <section key={group.key} data-history-day={group.key}>
       <h2 className="flex items-baseline gap-2 bg-inset px-2 py-1.5 text-xs font-medium text-ink-2">
         <span className="min-w-0 flex-1">{group.date ? formatDate(group.date, { dateStyle: "full" }) : copy("earlier")}</span>
@@ -202,6 +202,6 @@ export function HistoryBrowser({ activeSession }: { activeSession?: { machineId:
           active={activeSession?.machineId === s.machine_id && activeSession.sessionId === s.session_id} />} />
     </section>)}
     {!pendingOutsideList && !loading && !error && !rows.length && <p className="px-2 py-2 text-xs text-ink-3">{effectiveQuery || effectiveMachine || effectiveAgent ? t("sidebar.no_match") : copy("empty")}</p>}
-    {effectiveQuery.trim() && capable && current && search.hasMore && <div className="px-2 py-2">{/* ui-placement-ok: host-protected pagination button */}<Button busy={search.loadingMore} onClick={() => void model.more()}>{t("paged-agents.more")}</Button></div>}
+    {effectiveQuery.trim() && capable && current && search.hasMore && <div className="px-2 py-2">{/* host-protected pagination button */}<Button busy={search.loadingMore} onClick={() => void model.more()}>{t("paged-agents.more")}</Button></div>}
   </section>;
 }

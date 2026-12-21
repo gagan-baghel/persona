@@ -11,9 +11,10 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// `assistant search-reindex` on a hub whose built-in manager has not moved: the index in the hub's database is
-// emptied and the reset counted (a running manager reads its chats again, searchindex); a database without the
-// index (a manager from before chat search) is refused and left as it is.
+// `assistant search-reindex` on a hub whose built-in manager has not moved: the reset is counted and an online
+// staged rebuild is requested while the live index keeps serving searches (a running manager rebuilds and swaps the
+// stage in, searchindex); a database without the index (a manager from before chat search) is refused and left as it
+// is.
 func TestSearchReindexEmptiesTheIndex(t *testing.T) {
 	ctx := context.Background()
 	url := newMigratedDatabase(t, db.ManagerSet)
@@ -38,16 +39,19 @@ func TestSearchReindexEmptiesTheIndex(t *testing.T) {
 	if err := SearchReindexCommand(ctx, nil, &out, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if cursors, err := d.SearchCursors(ctx); err != nil || len(cursors) != 0 {
-		t.Fatalf("cursors after search-reindex: %+v, %v", cursors, err)
+	if cursors, err := d.SearchCursors(ctx); err != nil || len(cursors) != 1 {
+		t.Fatalf("live cursors after search-reindex: %+v, %v", cursors, err)
 	}
-	if hits, err := d.SearchAssistantItems(ctx, []string{"server"}, []string{"trip"}, []string{"bluelane"}, 3); err != nil || len(hits) != 0 {
-		t.Fatalf("found after search-reindex: %+v, %v", hits, err)
+	if hits, err := d.SearchAssistantItems(ctx, []string{"server"}, []string{"trip"}, []string{"bluelane"}, 3); err != nil || len(hits) != 1 {
+		t.Fatalf("live hits after search-reindex: %+v, %v", hits, err)
 	}
 	if n, err := d.SearchReset(ctx); err != nil || n != 1 {
 		t.Fatalf("resets %d, %v; want 1", n, err)
 	}
-	if s := out.String(); !strings.Contains(s, "the built-in manager (database "+db.DatabaseName(url)+")") || !strings.Contains(s, "reads its chats again") {
+	if rb, ok, err := d.SearchRebuildState(ctx); err != nil || !ok || rb.TargetReset != 1 || rb.Generation != "reset-1" {
+		t.Fatalf("rebuild state %+v ok=%v err=%v; want reset-1", rb, ok, err)
+	}
+	if s := out.String(); !strings.Contains(s, "the built-in manager (database "+db.DatabaseName(url)+")") || !strings.Contains(s, "online rebuild") {
 		t.Fatalf("said %q", s)
 	}
 	if strings.Contains(out.String(), "@") || strings.Contains(out.String(), "postgres://") {

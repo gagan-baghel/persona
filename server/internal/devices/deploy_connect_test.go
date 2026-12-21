@@ -31,22 +31,39 @@ type buildNode struct {
 	calls   []string
 	updates int
 	rows    []proto.Session
+	onList  func(context.Context) ([]proto.Session, error)
 }
 
 func (n *buildNode) dial(context.Context) (net.Conn, error) {
 	managerSide, nodeSide := net.Pipe()
 	p := rpc.New("n", nodeSide)
-	p.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+	p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		n.mu.Lock()
-		defer n.mu.Unlock()
 		n.calls = append(n.calls, method)
+		info := n.info
+		rows := n.rows
+		onList := n.onList
+		if method == "node.update.begin" {
+			n.updates++
+		}
+		n.mu.Unlock()
 		switch method {
 		case "node.info":
-			return n.info, nil
+			return info, nil
 		case "sessions.list":
-			return map[string]any{"sessions": n.rows}, nil
+			if onList != nil {
+				got, err := onList(ctx)
+				if err != nil {
+					return nil, err
+				}
+				rows = got
+			}
+			// Mirror sessions.list's explicit empty array after a clean read.
+			if rows == nil {
+				rows = []proto.Session{}
+			}
+			return map[string]any{"sessions": rows}, nil
 		case "node.update.begin":
-			n.updates++
 			return map[string]any{"id": "update-one", "offset": 0}, nil
 		}
 		return map[string]any{"ok": true}, nil

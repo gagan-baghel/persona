@@ -106,14 +106,19 @@ export function SidebarGroup({ heading, children, className }: { heading: React.
 /** A sidebar group: its heading folds it. The heading selects no text, so a press-and-drag over the list paints no
  *  selection behind it (#6458); what a group holds, when its name does not say, is an ⓘ in `right` (InfoTip).
  *  `top`: one of the sidebar's top-level headings (Pages, Persona chats, Personal Agents), whose row is the Agents
- *  title row's box, `sidebar-heading` (#10637), whatever `right` carries; a group's heading inside a list keeps its own. */
-export function Section({ title, children, folded, onToggle, right, onMenu, first, top, pinned }: { title: React.ReactNode; children: React.ReactNode; folded: boolean; onToggle: () => void; right?: React.ReactNode; onMenu?: (at: MenuAt, el: HTMLElement) => void; first?: boolean; top?: boolean; /** Drawn under the heading whether the section is folded or not (Persona chats' main chat). */ pinned?: React.ReactNode }) {
+ *  title row's box, `sidebar-heading` (#10637), whatever `right` carries; a group's heading inside a list keeps its own.
+ *  `chevronOnHover`: `right` holds a ⌄ menu button of its own (Persona chats, #32810), so the open section's fold chevron
+ *  shows only while the heading is hovered or focused, and always when folded or on a touch screen: one row never shows
+ *  two identical arrows at rest. */
+export function Section({ title, children, folded, onToggle, right, onMenu, first, top, pinned, chevronOnHover }: { title: React.ReactNode; children: React.ReactNode; folded: boolean; onToggle: () => void; right?: React.ReactNode; onMenu?: (at: MenuAt, el: HTMLElement) => void; first?: boolean; top?: boolean; /** Drawn under the heading whether the section is folded or not (Persona chats' main chat). */ pinned?: React.ReactNode; chevronOnHover?: boolean }) {
   return (
     <SidebarGroup className={first ? "mt-1" : "mt-3"} heading={
       <div className={cx("group/sec relative flex select-none items-center gap-1 px-2 pb-1", top && "sidebar-heading")} {...(onMenu ? contextMenuProps(onMenu) : {})}>
         <button type="button" aria-expanded={!folded} onClick={onToggle} className="touch-hit relative z-10 flex min-w-0 flex-1 items-center gap-1 whitespace-nowrap text-left text-[11px] font-semibold text-ink-3 hover:text-ink-2">
           <span className="min-w-0 truncate">{title}</span>
-          <SidebarFoldChevron open={!folded} className="shrink-0 transition-transform" />
+          <SidebarFoldChevron open={!folded} className={chevronOnHover && !folded
+            ? "shrink-0 opacity-0 transition-[opacity,transform] group-hover/sec:opacity-100 group-focus-within/sec:opacity-100 [@media(hover:none)]:opacity-100"
+            : "shrink-0 transition-transform"} />
         </button>
         {right}
       </div>
@@ -151,7 +156,7 @@ export function NeedsCount({ n }: { n: number }) {
  *  rows), never a button's pill: the paged list's "Load more" looked like no other row (#6662, the owner). */
 export function ShowMoreRow({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="relative z-10 w-full whitespace-nowrap rounded-row px-2 py-1 text-left text-label text-ink-3 hover:text-ink-2 [@media(pointer:coarse)]:min-h-11">
+    <button type="button" onClick={onClick} className="relative z-10 w-full truncate rounded-row px-2 py-1 text-left text-label text-ink-3 hover:text-ink-2 [@media(pointer:coarse)]:min-h-11">
       {label}
     </button>
   );

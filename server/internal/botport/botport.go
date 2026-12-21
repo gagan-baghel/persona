@@ -21,8 +21,10 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkcommentwire"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
+	"github.com/nwverse/persona/server/internal/meetingwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -37,6 +39,8 @@ type Client interface {
 	Send(ctx context.Context, idType, id, msgType, content, uuid string) (string, error)
 	SendUser(ctx context.Context, openID, msgType, content, uuid string) (messageID, chatID string, err error)
 	Reply(ctx context.Context, messageID, msgType, content, uuid string, inThread bool) (string, error)
+	ReadDocumentComment(ctx context.Context, target larkcommentwire.Target, replyID larkcommentwire.ReplyID) (larkcommentwire.Comment, error)
+	ReplyDocumentComment(ctx context.Context, target larkcommentwire.Target, text string) (string, error)
 	AnswerContent(ctx context.Context, text string) (msgType, content string, err error)
 	UploadImage(ctx context.Context, filename string, data []byte) (string, error)
 	React(ctx context.Context, messageID, emoji string) (string, error)
@@ -101,6 +105,9 @@ type SyncHost interface {
 	SealSecret(plain string) (string, error)
 	OpenSecret(sealed string) (string, error)
 	PrimaryApp(ctx context.Context) (appID, secret, domain string)
+	// PrimaryTokens is the token source of the primary app when an extension supplies its tokens (secret is "" then),
+	// nil when it uses its app secret.
+	PrimaryTokens(ctx context.Context) larksyncwire.TokenSource
 	Registrar() SyncRegistrar
 	RegisteredDomain(region string) string
 	CanWrite(r *http.Request) bool
@@ -187,6 +194,31 @@ type MeetingService interface {
 	OnInvite(ctx context.Context, invite larkmeetingwire.Invite)
 	OnEnded(ctx context.Context, ended larkmeetingwire.Ended)
 	SetAttendance(ctx context.Context, recordingID, attendance string) (*botcard.CardResponse, error)
+
+	// The meeting the owner picks in Persona (docs/protocol/protocol.md "Joining a Feishu meeting the owner picks"):
+	// the bot joins that one by its number (POST /api/v1/meetings/lark/join), where it is (GET …/join/{id}), the
+	// owner's Feishu meetings to pick from (GET /api/v1/meetings/lark/upcoming), and the one-tap authorization to read
+	// their calendar (POST /api/v1/meetings/lark/calendar-grant). larkmeetingwire.ErrJoinOff: not here now.
+	JoinByNumber(ctx context.Context, req larkmeetingwire.LarkMeetingJoinRequest) (larkmeetingwire.LarkMeetingJoin, error)
+	// JoinByNumberFor is JoinByNumber under the meetings layer's order (its JoinThrough holds the assistant for the
+	// join, one meeting at a time across both routes): for the order's account and joining generation, the join taking
+	// its join id as the recording id.
+	JoinByNumberFor(ctx context.Context, req larkmeetingwire.LarkMeetingJoinRequest, order meetingwire.JoinOrder) (larkmeetingwire.LarkMeetingJoin, error)
+	// WaitRestored waits until the service restored what it kept before a restart (its meeting provider can tell from
+	// then on), or ctx ends; whether it has.
+	WaitRestored(ctx context.Context) bool
+	JoinStatus(ctx context.Context, id larkmeetingwire.LarkJoinRecordingID) (larkmeetingwire.LarkMeetingJoin, bool)
+	Upcoming(ctx context.Context) (larkmeetingwire.LarkUpcomingMeetings, error)
+	AskCalendarGrant(ctx context.Context) (larkmeetingwire.LarkCalendarGrant, error)
+	// ForgetOwner ends every join the owner picked that the service keeps, and forgets what it cached of the owner,
+	// telling nobody: the paired owner changed or left.
+	ForgetOwner(ctx context.Context)
+	// StopWaits ends every join still waiting for its meeting, telling nobody: joining meetings was switched off while
+	// the owner stays paired. The meetings the bot is in already go on.
+	StopWaits(ctx context.Context)
+	// MeetingProvider is the bot as a meeting provider of the meetings layer (internal/meetings, the core's
+	// meetingwire.Provider seam); nil when there is none.
+	MeetingProvider() meetingwire.Provider
 }
 
 // Provider is what the lark module provides.
@@ -194,6 +226,9 @@ type Provider struct {
 	// New is a client of the app on domain ("", "feishu", "lark" or a URL); httpClient replaces its HTTP client when
 	// not nil (tests).
 	New func(appID, appSecret, domain string, httpClient *http.Client) Client
+	// NewWithTokens is a client of the app whose tokens come from tokens instead of an app secret
+	// (docs/extensions/lark-token-providers.md); httpClient as New's.
+	NewWithTokens func(appID string, tokens botcard.TokenSource, domain string, httpClient *http.Client) Client
 	// NewConn is the long connection of a client New made, delivering events to handler.
 	NewConn func(api Client, handler botcard.Handler, logf func(string, ...any)) Conn
 	// NewRegistrar is a registrar of the clouds' accounts sites; host, when not "", replaces every region's (tests).
@@ -248,6 +283,15 @@ func NewWithHTTP(appID, appSecret, domain string, httpClient *http.Client) Clien
 	return provided.New(appID, appSecret, domain, httpClient)
 }
 
+// NewWithTokens is a client of the app whose tokens come from tokens (Provider.NewWithTokens); nil when the build has
+// none. httpClient, when not nil, replaces its HTTP client (tests).
+func NewWithTokens(appID string, tokens botcard.TokenSource, domain string, httpClient *http.Client) Client {
+	if provided == nil {
+		return nil
+	}
+	return provided.NewWithTokens(appID, tokens, domain, httpClient)
+}
+
 // NewConn is the long connection of api; nil when the build has none.
 func NewConn(api Client, handler botcard.Handler, logf func(string, ...any)) Conn {
 	if provided == nil {
@@ -299,6 +343,25 @@ func (nopMeetingService) OnEnded(context.Context, larkmeetingwire.Ended)   {}
 func (nopMeetingService) SetAttendance(context.Context, string, string) (*botcard.CardResponse, error) {
 	return nil, nil
 }
+func (nopMeetingService) JoinByNumber(context.Context, larkmeetingwire.LarkMeetingJoinRequest) (larkmeetingwire.LarkMeetingJoin, error) {
+	return larkmeetingwire.LarkMeetingJoin{}, larkmeetingwire.ErrJoinOff
+}
+func (nopMeetingService) JoinByNumberFor(context.Context, larkmeetingwire.LarkMeetingJoinRequest, meetingwire.JoinOrder) (larkmeetingwire.LarkMeetingJoin, error) {
+	return larkmeetingwire.LarkMeetingJoin{}, larkmeetingwire.ErrJoinOff
+}
+func (nopMeetingService) WaitRestored(context.Context) bool { return true }
+func (nopMeetingService) JoinStatus(context.Context, larkmeetingwire.LarkJoinRecordingID) (larkmeetingwire.LarkMeetingJoin, bool) {
+	return larkmeetingwire.LarkMeetingJoin{}, false
+}
+func (nopMeetingService) Upcoming(context.Context) (larkmeetingwire.LarkUpcomingMeetings, error) {
+	return larkmeetingwire.LarkUpcomingMeetings{}, larkmeetingwire.ErrJoinOff
+}
+func (nopMeetingService) AskCalendarGrant(context.Context) (larkmeetingwire.LarkCalendarGrant, error) {
+	return larkmeetingwire.LarkCalendarGrant{}, larkmeetingwire.ErrJoinOff
+}
+func (nopMeetingService) ForgetOwner(context.Context)           {}
+func (nopMeetingService) StopWaits(context.Context)             {}
+func (nopMeetingService) MeetingProvider() meetingwire.Provider { return nil }
 
 // NopMeetingService returns a no-op MeetingService used when no meeting session implementation is wired.
 func NopMeetingService() MeetingService { return nopMeetingService{} }

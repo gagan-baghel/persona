@@ -5,7 +5,7 @@ import { credentialOwner, subscribeCredentialOwner } from "./api";
 import { extIdOf, hubHasExt, newRoutes } from "./extension-api";
 import { applyBadge, inboxItemPlace, placeOf, placesOf, uiPlaces, type BadgeEvent, type SlotName, type UIPlace } from "./extension-ui-slots";
 import { feedCacheScope, scopedKey } from "./feed-cache";
-import { messageManager, useKnownDefault } from "./manager-choice";
+import { knownDefaultManager, messageManager, useKnownDefault } from "./manager-choice";
 import { isResumed } from "./reconnect";
 import { safeUiPage } from "./settings/safe-ui";
 import { getState, onHubEvent, useStore } from "./store";
@@ -200,4 +200,11 @@ export function useExtensionPlacesLoaded(manager?: string): boolean {
 export function useInboxItemPlace(source?: string, manager?: string): UIPlace | undefined {
   const items = useExtensionSlot("inbox_item", manager);
   return useMemo(() => inboxItemPlace(items, source), [items, source]);
+}
+
+/** One place as already discovered (no request, no subscription): what a press reads at once, inside the user's gesture
+ *  (an action's upload, lib/extension-upload.ts). */
+export function knownPlace(extension: string, id: string, manager?: string): UIPlace | undefined {
+  const target = manager || knownDefaultManager();
+  return target ? buckets.get(target)?.snapshot.places.find((u) => u.extension === extension && u.id === id) : undefined;
 }

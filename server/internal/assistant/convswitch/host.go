@@ -18,10 +18,33 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/assistant/ports"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// ConversationSwitch owns one conversation, including its execution, input queue and operation receipts.
+// The book journals an operation before Apply and observes that same operation after a restart.
+type ConversationSwitch interface {
+	Inspect(context.Context, OperationKey, proto.Session) (SwitchSnapshot, error)
+	Apply(context.Context, ConditionalSwitch) (Receipt, error)
+	Observe(context.Context, OperationKey) (Receipt, error)
+	CancelBeforeActivation(context.Context, OperationKey, string) (Receipt, error)
+	AcceptIdle(context.Context, OperationKey) (Receipt, error)
+}
+
+// SwitchModels supplies declarations and policy for planning. Only the conversation can change a pick.
+type SwitchModels interface {
+	ExecDecl(context.Context) models.ExecDecl
+	SameExecutionNow(context.Context, models.ConversationExecution, models.ConversationExecution) bool
+	ChatTargetExecution(context.Context, assistantwire.ChatModelSwitchReq, models.ConversationExecution) (models.ConversationExecution, []proto.ExecutionSpec, error)
+	LimitFallbackStillAllowed(context.Context, models.ConversationExecution, models.ConversationExecution, proto.Session) (allowed, known bool)
+}
+
+// RotationPolicy checks a queued rotation and records only committed results.
+type RotationPolicy interface {
+	Valid(context.Context, ConversationSwitchState, ConversationSwitchItem, ConversationSwitchAutoFresh) bool
+	Committed(ConversationSwitchBatch)
+}
 
 // Host is what the switch book takes from the rest of the assistant: the platform's base and routes, and what it asks
 // of the other parts, each the root Service's member it names (docs/server/architecture.md "The assistant root
@@ -29,40 +52,23 @@ import (
 type Host interface {
 	platform.Base
 	platform.Routes
+	AutoFresh() RotationPolicy
 
-	// AccessibleConversation is Service.accessibleConversation: conversation id as the tool's caller self may see
-	// it (1 uses).
-	AccessibleConversation(ctx context.Context, self string, id string) (proto.Session, error)
-	// AccessibleConversationOnMachine is Service.accessibleConversationOnMachine: the same, on a machine the caller
-	// named (1 uses).
+	// AccessibleConversationOnMachine checks caller access, searching configured machines when none is named.
 	AccessibleConversationOnMachine(ctx context.Context, machine string, self string, id string) (proto.Session, error)
-	// AfterLogicalSwitchCancel is Service.afterLogicalSwitchCancel: it rebinds a conversation whose switch was
-	// cancelled before activation (1 uses).
-	AfterLogicalSwitchCancel(ctx context.Context, st ports.LogicalSwitchStore, machine string, id string)
-	// BeginLogicalSwitch is Service.beginLogicalSwitch: an item's handoff, as the logical switch begins it (1 uses).
-	BeginLogicalSwitch(ctx context.Context, machine string, id string, p LogicalSwitchRequest) (any, error)
-	// BlockedInput is Service.logicalBlockedInput: the input an active switch holds up, if any (1 uses).
-	BlockedInput(ctx context.Context, st ports.LogicalSwitchStore, c *db.LogicalConversation) *db.ConversationInput
+	// ConversationSwitch is unavailable when the store does not support logical conversations.
+	ConversationSwitch() ConversationSwitch
 	// ConfirmOutbound is Service.confirmOutbound: the owner's confirmation of the tool's batch on the phone (1 uses).
 	ConfirmOutbound(ctx context.Context, machine string, self string, tool string, text string, summary string, input json.RawMessage) (bool, string, error)
-	// ConversationSwitchBusy is Service.conversationSwitchBusy: the conversation has a turn, a question or other work
-	// under way, so its item waits (1 uses).
-	ConversationSwitchBusy(machine string, id string, row proto.Session) bool
+	// ConversationSwitchBlocked is Service.conversationSwitchBlocked: work other than the active turn
+	// prevents a switch. needsYou separately identifies a pending question, approval or interaction so a fresh
+	// segment asks the person to answer it first instead of reporting generic background blockage.
+	ConversationSwitchBlocked(machine string, id string, row proto.Session, fresh bool) (blocked, needsYou bool)
 	// DirectionMachine is Service.directionMachineNow: the computer hosting conversation id, by the settings as they
 	// are (1 uses).
 	DirectionMachine(ctx context.Context, id string) string
-	// ExecutionNow is conversationExecutionNow: what a conversation runs on now (3 uses).
-	ExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) models.ConversationExecution
-	// FailoverEligibleOffline is Service.isFailoverEligibleOffline: an offline machine's conversation a failover may
-	// still move (1 uses).
-	FailoverEligibleOffline(ctx context.Context, machine string, sid string) bool
-	// FallbacksLocked moves the automatic batches on after the book ran their items, with the book held: the
-	// usage-limit fallbacks, the cross-machine failovers and the idle fresh_segment rotations. It says whether state
-	// changed (1 uses).
-	FallbacksLocked(ctx context.Context, state *ConversationSwitchState, now time.Time) bool
-	// GatewayFallbackStillStopped is Service.gatewayFallbackStillStopped: a gateway fallback's failed turn still
-	// stands (1 uses).
-	GatewayFallbackStillStopped(ctx context.Context, machine string, sid string, c proto.Session, failedAt time.Time) bool
+	// LimitFallbackStatus holds busy quota switches before a live or resume pick can commit.
+	LimitFallbackStatus(context.Context, ConversationSwitchItem, proto.Session, ConversationSwitchFallback) (valid, held bool)
 	// HistoryWake is Service.historyWake: the history loop looks again (3 uses).
 	HistoryWake()
 	// KnownSpace is Service.knownSpace: the conversation space of the tool's caller (1 uses).
@@ -78,21 +84,22 @@ type Host interface {
 	// MachineID is the assistant's own machine (its settings' MachineID), where a switch looks for a conversation no
 	// machine was named for (2 uses).
 	MachineID(ctx context.Context) string
-	// MachinePhysicallyOffline is Service.machinePhysicallyOffline (1 uses).
-	MachinePhysicallyOffline(ctx context.Context, machine string) bool
-	// Models is the models component (internal/assistant/models): executions, picks and the settings store (7 uses).
-	Models() *models.Component
+	Models() SwitchModels
 	// Refusal is logicalRefusal: the logical switch's refusal with code, which the apps and tools read as the
 	// switch's own (2 uses).
 	Refusal(ctx context.Context, code string) error
 }
 
-// Component is the switch book: its lock, its schedule and the idle fresh_segment rotation's cooldowns. A Service
-// gets it at its first use (the root's convswitch_wire.go).
+// Policy settles automatic batches on a private snapshot after the session steps.
+// It reports whether it changed the snapshot.
+type Policy func(context.Context, *ConversationSwitchState, time.Time) bool
+
+// Component coordinates batch progress and schedules background checks.
 type Component struct {
 	host                 Host
+	policies             []Policy
 	conversationSwitches conversationSwitchBook
 }
 
-// New is the switch book on h.
-func New(h Host) *Component { return &Component{host: h} }
+// New runs policies in order on each working copy.
+func New(h Host, policies ...Policy) *Component { return &Component{host: h, policies: policies} }

@@ -132,6 +132,11 @@ func (w *Writers) AudioClosed(id recordingwire.ID) { w.store().audioFileClosed(s
 // AskMinutes has recording id's minutes (a day recording's recap) made again at the next round.
 func (w *Writers) AskMinutes(id string) error { return w.engine().AskMinutes(id) }
 
+// AskMinutesSilent asks for a recap refresh with the optional no-new-push flag.
+func (w *Writers) AskMinutesSilent(id string, silent bool) error {
+	return w.engine().AskMinutesSilent(id, silent)
+}
+
 // SetMinutesTodos records the to-dos made of the actions of version of recording id's minutes.
 func (w *Writers) SetMinutesTodos(id string, version int, todos, byTask map[string]string) (*Minutes, error) {
 	return w.engine().SetMinutesTodos(id, version, todos, byTask)
@@ -151,6 +156,11 @@ func (w *Writers) PhotoAdd(rawID string, u PhotoUpload, queue bool) (Photo, bool
 }
 func (w *Writers) Photos(rawID string) ([]Photo, int64, error) { return w.engine().Photos(rawID) }
 func (w *Writers) PhotosRev(rawID string) int64                { return w.engine().PhotosRev(rawID) }
+
+// PhotoTexts are the words of recording rawID's listed photos, oldest first.
+// The engine reads the photos book through KBDoc ReadBook; the nil/empty
+// semantics match the historical MeetingStore.PhotoTexts.
+func (w *Writers) PhotoTexts(rawID string) []PhotoText { return w.engine().PhotoTexts(rawID) }
 func (w *Writers) PhotoDelete(rawID string, n int) (bool, error) {
 	return w.engine().PhotoDelete(rawID, n)
 }
@@ -288,6 +298,9 @@ func (w *Writers) MeetingMaterial(rawID, question string) (MeetingMaterial, erro
 func (w *Writers) EarlierMaterial(rawID, query string) ([]EarlierMeeting, error) {
 	return w.engine().EarlierMaterial(rawID, query)
 }
+
+// ReadOnly reports whether the store behind these writers was opened read-only.
+func (w *Writers) ReadOnly() bool { return w.core.ReadOnly() }
 
 // HasMinutes: recording id has minutes that can be read.
 func (w *Writers) HasMinutes(id string) bool { return w.store().HasMinutes(id) }

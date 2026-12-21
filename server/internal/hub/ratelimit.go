@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 )
 
 type authBucket struct {
@@ -225,12 +227,8 @@ func (h *Hub) securityError(w http.ResponseWriter, r *http.Request, status int, 
 	}
 	l.mu.Unlock()
 	if log {
-		// Only emit fixed protocol paths: arbitrary paths can contain secrets supplied by the caller.
-		path := "/api/"
-		if r.URL.Path == "/api/v1/ws" {
-			path = r.URL.Path
-		}
-		h.logf("auth source=%s path=%s status=%d code=%s failures=%d suppressed=%d", maskedSource(r), path, status, code, failures, suppressed)
+		// Only fixed protocol paths are logged: arbitrary paths can contain secrets supplied by the caller.
+		h.logf("auth source=%s path=%s status=%d code=%s failures=%d suppressed=%d", maskedSource(r), httpauth.SecurityLogPath(r.URL.Path), status, code, failures, suppressed)
 	}
 	message := map[string]string{
 		"tls_required":            "TLS is required for public requests",
@@ -245,9 +243,7 @@ func (h *Hub) securityError(w http.ResponseWriter, r *http.Request, status int, 
 		codeAuthorizeUnsure:       "a manager did not answer whose this token is: try again shortly",
 		codeTokenStoreUnavailable: "the hub could not check this token just now: try again shortly",
 	}[code]
-	if message == "" {
-		message = "invalid token"
-	}
+	message = cmp.Or(message, "invalid token")
 	writeErrCode(w, status, code, errors.New(message))
 }
 

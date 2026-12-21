@@ -5,7 +5,7 @@ import UIKit
 /// Record, New Chat and Inbox; the system shows four at most, so Agents is not among them (the tab bar has it).
 /// They only open a page; with no hub paired the app stays on its welcome page. Record starts recording a meeting too
 /// (docs/apple/recording.md「Meeting recordings」), with or without a hub: the text syncs once there is one.
-enum QuickAction: String, CaseIterable {
+enum QuickAction: String {
     /// The type is the item's identity: kept from when it was called Record a Meeting.
     case meetingRecording = "persona.meeting-recording"
     case newConversation = "persona.new-conversation"
@@ -40,7 +40,9 @@ enum QuickAction: String, CaseIterable {
     /// menu is published at launch and when the app leaves the front, so one tapped before it caught up is refused in
     /// words (`MeetingRecorder.startRefusal`).
     nonisolated static func offered(recording: RecordingAllowance, hidden: Set<HubNavigationPage> = []) -> [QuickAction] {
-        allCases.filter {
+        // Publishing a new shortcut is a separate decision from accepting its saved identifier.
+        let published: [QuickAction] = [.meetingRecording, .newConversation, .inbox]
+        return published.filter {
             switch $0 {
             case .meetingRecording: recording.offersWrites
             case .inbox: !hidden.contains(.inbox)

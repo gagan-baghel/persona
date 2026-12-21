@@ -1,0 +1,11 @@
+<resources>
+    <string name="designsystem_recorded_answer_pending">Answer recorded. Delivering it to the Agent…</string>
+    <string name="designsystem_recorded_answer_pending_choice">Recorded “%1$s”. Delivering it to the Agent…</string>
+    <string name="designsystem_recorded_answer_delivered">Delivered to the Agent</string>
+    <string name="designsystem_recorded_answer_delivered_choice">“%1$s” reached the Agent</string>
+    <string name="designsystem_recorded_answer_supervisor">Answer recorded. Couldn\'t reach the Agent, so the supervisor will pass it on</string>
+    <string name="designsystem_recorded_answer_refused">Answer recorded, but it didn\'t reach the Agent</string>
+    <string name="designsystem_recorded_answer_refused_choice">Recorded “%1$s”, but it didn\'t reach the Agent</string>
+    <string name="designsystem_recorded_answer_refused_reason">Reason: %1$s</string>
+    <string name="designsystem_recorded_answer_send_again">Send again</string>
+</resources>

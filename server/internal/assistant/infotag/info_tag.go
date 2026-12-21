@@ -48,6 +48,11 @@ const (
 	ByUser  = db.InfoCategoryByUser
 )
 
+// CategoryCapture is the info-category kind of a quick capture's tags; its ref is the capture id
+// (assistant_captures). It is re-exported here so the capture component names the kind through this
+// package without importing internal/db itself.
+const CategoryCapture = db.InfoCategoryCapture
+
 // NoneTagged is the category kept for a conversation tagged with none: it says the conversation was tagged, and is no
 // category (normalization leaves it out).
 const NoneTagged = ""
@@ -120,7 +125,9 @@ func (c *Component) TurnSettled(ctx context.Context, machine, sid string) {
 
 // Latest tags the latest turn of assistant conversation machine/sid within timeout: what the user said and the reply,
 // its first TurnText characters. It reports whether nothing is left to tag; a turn that cannot be read or tagged, or a
-// newer one at work, leaves the conversation's categories as they were and the conversation waiting.
+// newer one at work, leaves the conversation's categories as they were and the conversation waiting. It asks no model
+// when the answer cannot change anything (covers): the turn is settled with the categories the conversation carries,
+// its track's defaults kept as its own (keepFloor).
 func (c *Component) Latest(machine, sid string, timeout time.Duration) func(context.Context) bool {
 	return func(ctx context.Context) bool {
 		if _, durable := c.host.Store().(CategoryStore); !durable {
@@ -135,6 +142,15 @@ func (c *Component) Latest(machine, sid string, timeout time.Duration) func(cont
 		}
 		if sess.Status == proto.StatusWorking {
 			return false // a newer turn: tagged when it ends
+		}
+		if rows, err := c.rows(ctx, sid); err == nil {
+			if floor, ok := c.covers(ctx, sid, rows); ok {
+				if err := c.keepFloor(ctx, sid, floor, rows); err != nil {
+					c.host.Logf("info categories: tag %s: %v", sid, err)
+					return false
+				}
+				return true
+			}
 		}
 		ask, answer, turnItems, err := turnread.Last(ctx, c.host, machine, sid)
 		if err != nil {
@@ -184,6 +200,14 @@ func (c *Component) Latest(machine, sid string, timeout time.Duration) func(cont
 			cats, err = c.tagResolved(ctx, text, focus, timeout, fp, capKey)
 		}
 		if err != nil && !ai.IsNotConfigured(err) {
+			// A proven terminal model-unavailable answer is in the shared (provider, model) cooldown: the call was
+			// not sent. Do not burn this conversation's failure streak on a global model condition (that would cap
+			// every sid independently and delay recovery); leave the turn waiting so the settle path retries once
+			// the cooldown's half-open probe clears. The resolve gate itself makes this a cheap local skip.
+			if models.IsTerminalModelCooldown(err) {
+				c.host.Logf("info tag %s: model cooldown skip: %v", sid, Failure(err))
+				return false
+			}
 			shortDeadline := errors.Is(err, context.DeadlineExceeded) && timeout < turnTimeout
 			if fpErr == nil && !shortDeadline {
 				record := answers.RecordFailure
@@ -209,6 +233,56 @@ func (c *Component) Latest(machine, sid string, timeout time.Duration) func(cont
 		}
 		return true
 	}
+}
+
+// rows are conversation sid's category rows, removed ones included.
+func (c *Component) rows(ctx context.Context, sid string) ([]db.InfoCategory, error) {
+	st, _ := c.host.Store().(CategoryStore)
+	rctx, cancel := context.WithTimeout(ctx, StoreTimeout)
+	defer cancel()
+	rows, err := st.InfoCategories(rctx, db.InfoCategoryConversation, []string{sid})
+	return rows[sid], err
+}
+
+// covers reports whether a tagging of conversation sid, of rows, could add nothing: every category the manager knows
+// is its track's default (floor), already tagged, or taken away by the user, which no tagger but the user adds back.
+// A conversation whose track cannot be told, a track the registry does not know, or an empty catalogue covers nothing.
+func (c *Component) covers(ctx context.Context, sid string, rows []db.InfoCategory) (floor []string, covered bool) {
+	space, placed := c.host.ConversationSpace(ctx, sid)
+	floor, registered := c.host.TrackFloor(ctx, space)
+	if !placed || !registered || sid == "" {
+		return nil, false
+	}
+	have := slices.Clone(floor)
+	for _, r := range rows {
+		have = append(have, r.Category)
+	}
+	known, _ := c.host.Categories()
+	if len(known) == 0 {
+		return nil, false
+	}
+	for _, cat := range known {
+		if !slices.Contains(have, cat) {
+			return nil, false
+		}
+	}
+	return floor, true
+}
+
+// keepFloor keeps the track's default categories (floor) a covered conversation sid carries as its own rows, the ones
+// it does not have yet: what tagging could have found stays then if the track's defaults shrink or the conversation
+// moves to another track. With none to add, a conversation never tagged gets the marker that it was (NoneTagged).
+func (c *Component) keepFloor(ctx context.Context, sid string, floor []string, rows []db.InfoCategory) error {
+	var add []string
+	for _, cat := range floor {
+		if !slices.ContainsFunc(rows, func(r db.InfoCategory) bool { return r.Category == cat }) {
+			add = append(add, cat)
+		}
+	}
+	if len(add) == 0 && len(rows) > 0 {
+		return nil
+	}
+	return c.keepTurnTags(ctx, sid, add)
 }
 
 // keepTurnTags keeps what the model tagged of a turn of conversation sid: its categories, or that it was tagged with
@@ -287,4 +361,62 @@ func (c *Component) tagResolved(ctx context.Context, text string, focus []string
 	}
 	answers.Put(key, cats, cacheMax)
 	return cats, nil
+}
+
+// ExitTag classifies text leaving conversation sid of space within budget when enabled.
+// It reports the resolved categories, whether the space is registered (known), whether synchronous tagging completed
+// (tagged), and whether synchronous tagging was intentionally skipped for a main-space CLI launcher (cliSkipped).
+// When !tagged && !cliSkipped, synchronous tagging timed out or failed.
+func (c *Component) ExitTag(ctx context.Context, text, sid, space string, budget time.Duration, enabled bool) (cats []string, known, tagged, cliSkipped bool) {
+	floor, known := c.host.TrackFloor(ctx, space)
+	text = strings.TrimSpace(text)
+	if !known || len(floor) > 0 || text == "" || !enabled {
+		return floor, known, true, false
+	}
+	b, err := c.host.Models().ResolveModel(ctx, models.PurposeInfoTag)
+	if err != nil {
+		return floor, true, true, false
+	}
+	cfg, err := c.host.Models().ApiConfig(ctx, b)
+	if err != nil || !cfg.Configured() {
+		return floor, true, true, false
+	}
+	if space == "" && cfg.RunLauncher != "" {
+		return floor, true, false, true
+	}
+	clipped := text
+	if r := []rune(text); len(r) > TurnText {
+		clipped = string(r[:TurnText])
+	}
+	got, err := c.Tag(ctx, clipped, c.Focus(ctx, space), budget)
+	if err == nil || ai.IsNotConfigured(err) {
+		out, _ := c.normalize(append(got, floor...))
+		return out, true, true, false
+	}
+	c.host.Logf("info tag: a text leaving %q: %v", sid, Failure(err))
+	return floor, true, false, false
+}
+
+// KBWriteTag classifies text for a kb_update/kb_relations write in conversation sid of space:
+//   - synchronous tagging completion or unneeded call keeps known unchanged;
+//   - main-space CLI launcher skip falls back to the conversation's known CategoryState (allowing normal text when no
+//     sensitive category is attached, preserving known sensitive categories, and failing closed on store read errors);
+//   - real tagging timeout or model failure returns known=false so EvaluateKBWrite fails closed.
+func (c *Component) KBWriteTag(ctx context.Context, text, sid, space string, budget time.Duration, enabled bool) (cats []string, known bool) {
+	cats, known, tagged, cliSkipped := c.ExitTag(ctx, text, sid, space, budget, enabled)
+	if tagged {
+		return cats, known
+	}
+	if !cliSkipped {
+		return cats, false
+	}
+	if sid == "" {
+		return cats, known
+	}
+	stateCats, _, ok := c.CategoryStateIn(ctx, sid, space, known)
+	if !ok {
+		return cats, false
+	}
+	out, _ := c.normalize(append(stateCats, cats...))
+	return out, true
 }

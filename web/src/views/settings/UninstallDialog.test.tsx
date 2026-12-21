@@ -23,6 +23,7 @@ let host: HTMLDivElement, root: Root;
 let replies: { status?: number; body: unknown }[];
 let requests: { url: string; manager: string | null }[];
 let listed: { id: string; name: string }[];
+let detailBody: Record<string, unknown>;
 const done = vi.fn();
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
@@ -49,6 +50,7 @@ beforeEach(() => {
   done.mockClear();
   requests = [];
   listed = [];
+  detailBody = { id: "example", name: "示例扩展" };
   replies = [{ body: { ok: true, warnings } }];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     const manager = new Headers(init.headers).get("X-Persona-Manager");
@@ -61,7 +63,7 @@ beforeEach(() => {
     if (new URL(url, "http://hub.test").pathname === "/api/v1/extensions") {
       return Response.json({ extensions: manager === "work" ? listed : [{ id: "member-a", name: "Personal member" }] });
     }
-    return new Response(JSON.stringify({ id: "example", name: "示例扩展" }));
+    return new Response(JSON.stringify(detailBody));
   });
   host = document.createElement("div");
   document.body.append(host);
@@ -73,6 +75,19 @@ afterEach(() => {
   setRoster(null);
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe("what uninstalling takes away", () => {
+  it("reads the hub's turn-off warnings from the detail when the caller has none (the market's dialog)", async () => {
+    detailBody = { id: "example", name: "示例扩展", turn_off_warnings: ["The Lark bot gets its app's tokens from this extension."] };
+    await open();
+    expect(dialog()!.querySelector("[data-turn-off-warnings]")?.textContent).toBe("The Lark bot gets its app's tokens from this extension.");
+  });
+
+  it("says nothing more when the hub says nothing", async () => {
+    await open();
+    expect(dialog()!.querySelector("[data-turn-off-warnings]")).toBeNull();
+  });
 });
 
 describe("uninstall warnings", () => {

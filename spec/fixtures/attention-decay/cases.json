@@ -1,0 +1,62 @@
+[
+  {
+    "name": "grouped presentations and terminal outcomes",
+    "config": {"assistant": {"attention_decay": true}},
+    "now": "2026-02-01T00:00:00Z",
+    "events": [
+      {"source_key": "schedule", "kind": "routine_push", "outcome": "presented", "at": "2026-01-28T00:00:00Z"},
+      {"source_key": "assistant", "kind": "routine_push", "outcome": "presented", "at": "2026-01-28T00:00:00Z"},
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "presented", "at": "2026-01-28T00:00:00Z"},
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "acted", "at": "2026-01-28T00:01:00Z"},
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "presented", "at": "2026-01-29T00:00:00Z"},
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "dismissed", "at": "2026-01-29T00:01:00Z"},
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "presented", "at": "2026-01-30T00:00:00Z"},
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "timeout", "at": "2026-01-31T00:01:00Z"},
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "presented", "at": "2026-02-01T00:00:00Z"},
+      {"source_key": "schedule", "kind": "routine_push", "outcome": "acted", "at": "2026-02-01T00:00:00Z"}
+    ],
+    "want_stats": [
+      {"source_key": "assistant", "kind": "notify_user", "presented": 4, "acted": 1, "dismissed": 1, "timeout": 1, "ignore_rate": 0.6666666666666666},
+      {"source_key": "assistant", "kind": "routine_push", "presented": 1, "acted": 0, "dismissed": 0, "timeout": 0, "ignore_rate": null},
+      {"source_key": "schedule", "kind": "routine_push", "presented": 1, "acted": 1, "dismissed": 0, "timeout": 0, "ignore_rate": 0}
+    ],
+    "want_writes": 10,
+    "want_pruned": 0
+  },
+  {
+    "name": "prune only facts older than 30 days",
+    "config": {"assistant": {"attention_decay": true}},
+    "now": "2026-02-01T00:00:00Z",
+    "events": [
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "presented", "at": "2026-01-01T23:59:59Z"},
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "presented", "at": "2026-01-02T00:00:00Z"}
+    ],
+    "want_stats": [
+      {"source_key": "assistant", "kind": "notify_user", "presented": 1, "acted": 0, "dismissed": 0, "timeout": 0, "ignore_rate": null}
+    ],
+    "want_writes": 2,
+    "want_pruned": 1
+  },
+  {
+    "name": "missing flag makes no store calls",
+    "config": {},
+    "now": "2026-02-01T00:00:00Z",
+    "events": [
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "presented", "at": "2026-02-01T00:00:00Z"}
+    ],
+    "want_stats": [],
+    "want_writes": 0,
+    "want_pruned": 0
+  },
+  {
+    "name": "explicit false makes no store calls",
+    "config": {"assistant": {"attention_decay": false}},
+    "now": "2026-02-01T00:00:00Z",
+    "events": [
+      {"source_key": "assistant", "kind": "notify_user", "outcome": "acted", "at": "2026-02-01T00:00:00Z"}
+    ],
+    "want_stats": [],
+    "want_writes": 0,
+    "want_pruned": 0
+  }
+]

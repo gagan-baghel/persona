@@ -236,7 +236,7 @@ func TestManagerPushCarriesItsLink(t *testing.T) {
 		{"", ""},
 	} {
 		if _, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{ID: "ntf_link_" + strconv.Itoa(i),
-			Kind: assistantwire.NotifyPush, Title: "Your weekly review is ready", Link: c.sent}); err != nil {
+			Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Title: "Your weekly review is ready", Link: c.sent}); err != nil {
 			t.Fatal(err)
 		}
 		var push, notify map[string]any

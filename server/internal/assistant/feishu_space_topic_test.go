@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"path"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -88,19 +91,11 @@ func TestFeishuSpaceBoundTopicGroupOneConversationPerTopic(t *testing.T) {
 	prepared := append([]map[string]any(nil), e.f.prepared...)
 	sends := append([]map[string]any(nil), e.f.sends...)
 	e.f.mu.Unlock()
-	if len(prepared) == 0 {
-		t.Fatalf("expected assistant.prepare for space conversation")
-	}
 	wantDir := path.Join(compat.StateDir, "tracks/research")
-	foundSpacePrepare := false
-	for _, p := range prepared {
+	if !slices.ContainsFunc(prepared, func(p map[string]any) bool {
 		sp, _ := p["space"].(map[string]any)
-		if p["dir"] == wantDir && sp["slug"] == "research" {
-			foundSpacePrepare = true
-			break
-		}
-	}
-	if !foundSpacePrepare {
+		return p["dir"] == wantDir && sp["slug"] == "research"
+	}) {
 		t.Fatalf("assistant.prepare did not target space directory %q: %+v", wantDir, prepared)
 	}
 	if len(sends) != 1 {
@@ -130,19 +125,13 @@ func TestFeishuSpaceBoundTopicGroupOneConversationPerTopic(t *testing.T) {
 	if len(gotHandoffs) != 1 || gotHandoffs[0].session != sess1 || !strings.Contains(gotHandoffs[0].text, "Add latency numbers too") {
 		t.Fatalf("follow-up in topic 1 did not reuse %s: %+v", sess1, gotHandoffs)
 	}
-	e.f.mu.Lock()
-	sendsAfterReply := len(e.f.sends)
-	e.f.mu.Unlock()
-	if sendsAfterReply != 1 {
+	if sendsAfterReply := e.f.sent(); sendsAfterReply != 1 {
 		t.Fatalf("follow-up in topic 1 unexpectedly started a new conversation (sends=%d)", sendsAfterReply)
 	}
 
 	// Topic 2 first message -> starts a distinct isolated conversation in the same space.
 	e.deliver(spaceTopicEvent("om_t2_1", "omt_topic_2", "Draft next week's agenda", true))
-	e.f.mu.Lock()
-	sendsAfterTopic2 := len(e.f.sends)
-	e.f.mu.Unlock()
-	if sendsAfterTopic2 != 2 {
+	if sendsAfterTopic2 := e.f.sent(); sendsAfterTopic2 != 2 {
 		t.Fatalf("topic 2 did not start a second space conversation (sends=%d)", sendsAfterTopic2)
 	}
 	var sess2 string
@@ -200,5 +189,47 @@ func TestFeishuUnboundTopicWithoutSpaceKeepsMainChatRouting(t *testing.T) {
 	if notes := topicNotes(e.f); len(notes) != 0 {
 		b, _ := json.Marshal(notes)
 		t.Fatalf("unexpected notes: %s", string(b))
+	}
+}
+
+func TestFeishuModelTopicStart(t *testing.T) {
+	needsLarkLayer(t)
+	e, _ := newSpaceThreadEnv(t, "research")
+	ctx, h := t.Context(), larkHost{s: e.s}
+	putLaunchers(t, e.s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw", BaseURL: "https://gw.example", Model: "m1"}})
+	target := botTarget{Kind: targetPersona, Space: "research"}
+	rt, err := h.ResolveTarget(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(thread string, spec proto.ExecutionSpec) error {
+		return h.StartRun(ctx, rt, target, thread, "first", nil, "", "", map[string]string{"chat": testChat, "thread": thread}, &spec)
+	}
+	e.f.agentModels = map[string][]proto.AgentModel{"gw": {{ID: "m1", Efforts: []string{"high"}}, {ID: "cool"}}}
+	e.s.models().RecordModelCapacityCooldown(ctx, "server", "gw", "", "cool", "side", "capacity", time.Now())
+	for thread, spec := range map[string]proto.ExecutionSpec{
+		"bad":     {Runtime: "missing"},
+		"effort":  {Channel: "gw", Model: "m1", Effort: "low"},
+		"cooling": {Channel: "gw", Model: "cool"},
+	} {
+		if err := start(thread, spec); err == nil || e.f.sent() != 0 {
+			t.Fatalf("%s: invalid start accepted", thread)
+		}
+	}
+	if err := start("good", proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "m1", Effort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Topics map[string]json.RawMessage `json:"topic_sessions"`
+	}
+	if _, err := e.s.store().Setting(ctx, botStateKey, &st); err != nil || len(st.Topics) != 1 || st.Topics[testChat+"/good"] == nil {
+		t.Fatal(st, err)
+	}
+	runs := e.s.channelRuns(channel.Feishu)
+	if len(runs) != 1 {
+		t.Fatal(runs)
+	}
+	if p, ok := e.s.models().ModelPickOf(ctx, "server", runs[0].SessionID); !ok || p.Runtime != "claude" || p.Channel != "gw" || p.Model != "m1" || p.Effort != "high" {
+		t.Fatalf("start pick %+v %v", p, ok)
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,16 +18,14 @@ type fallbackModelsHost struct {
 
 func (host *fallbackModelsHost) Settings(context.Context) models.SettingsView { return host.settings }
 
-type fallbackSwitchHost struct {
-	fakeHost
-	models *models.Component
-}
-
-func (host fallbackSwitchHost) Models() *models.Component { return host.models }
+// Store reports no database: launcher discovery then takes the same empty-managed-launcher path as before.
+func (host *fallbackModelsHost) Store() platform.Store          { return nil }
+func (host *fallbackModelsHost) Lang(context.Context) i18n.Lang { return i18n.Lang("en") }
+func (host *fallbackModelsHost) Logf(string, ...any)            {}
 
 func TestLimitFallbackRechecksQueuedAgyToClaude(t *testing.T) {
 	host := &fallbackModelsHost{}
-	component := New(fallbackSwitchHost{models: models.New(host)})
+	component := models.New(host)
 	row := proto.Session{Launcher: "agy", TurnErrorKind: proto.TurnErrorUsageLimit}
 	target := models.ConversationExecution{Machine: "server", Launcher: "claude"}
 	for _, test := range []struct {
@@ -39,7 +39,7 @@ func TestLimitFallbackRechecksQueuedAgyToClaude(t *testing.T) {
 		{nil, true, true},
 	} {
 		host.settings = models.NewSettingsView("server", "", "", "agy", "", test.saved, false).WithAutomaticLimitFallbacks(test.automatic)
-		allowed, known := component.agyFallbackStillAllowed(t.Context(), "server", target, row)
+		allowed, known := component.LimitFallbackStillAllowed(t.Context(), models.ConversationExecution{Machine: "server", Launcher: "agy"}, target, row)
 		if !known || allowed != test.want {
 			t.Errorf("saved=%v automatic=%t: allowed=%t known=%t", test.saved, test.automatic, allowed, known)
 		}

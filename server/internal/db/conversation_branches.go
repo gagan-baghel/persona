@@ -10,7 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -69,7 +70,7 @@ type ArchivedBranchItem struct {
 }
 
 // CreatePendingBranch writes a pre-rewind snapshot in state='pending', bounding item count to
-// MaxBranchSnapshotItems (head + tail with partial=true) and each item payload via conversationlog.Bound.
+// MaxBranchSnapshotItems (head + tail with partial=true) and each item payload via logread.Bound.
 func (d *DB) CreatePendingBranch(ctx context.Context, snap ConversationBranchSnapshot) (ConversationBranch, error) {
 	if snap.ID == "" || snap.GroupID == "" || snap.MachineID == "" || snap.SessionID == "" || snap.ReplacedItemID == "" {
 		return ConversationBranch{}, errors.New("invalid conversation branch snapshot")
@@ -97,7 +98,7 @@ func (d *DB) CreatePendingBranch(ctx context.Context, snap ConversationBranchSna
 		partial = true
 	}
 
-	bounded := make([]conversationlog.Item, 0, len(items))
+	bounded := make([]logwire.Item, 0, len(items))
 	nextSeq := 1
 	for _, it := range items {
 		if it.Fold != nil {
@@ -112,7 +113,7 @@ func (d *DB) CreatePendingBranch(ctx context.Context, snap ConversationBranchSna
 		if it.ID == "" {
 			continue
 		}
-		row, err := conversationlog.Bound(it)
+		row, err := logread.Bound(it)
 		if err != nil {
 			return ConversationBranch{}, err
 		}

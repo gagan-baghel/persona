@@ -2,7 +2,7 @@ import Foundation
 
 // What the voice bar says (docs/assistant/voice.md 6.2): the first line's state beside the orb, and the second line about the
 // bound conversation, with the buttons that go with it. Pure: the bar only draws them, the tests hold them to the cases
-// (docs/assistant/voice.md 6.10「VoiceBarLine 的各种相位」).
+// (docs/assistant/voice.md 6.10 "Captions/state").
 
 /// The voice bar's second line: what the bound conversation does, what needs the user, or why the last instruction did
 /// not go, and what can be done about it. Every button is a single line; the bar puts the ones that do not fit in ⋯.

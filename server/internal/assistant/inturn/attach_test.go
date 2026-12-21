@@ -101,3 +101,16 @@ func TestTakeFittingKeepsFilteredEntriesAndDropsExpired(t *testing.T) {
 		t.Fatalf("filtered entry was lost or expired entry kept: %q", rest)
 	}
 }
+
+func TestPrefixMixedDelivery(t *testing.T) {
+	held := []string{"card"}
+	want := Merge([]string{"card", "relay"})
+	short := NewPrefix(held, len(want)-1)
+	if short.Add("relay") || !short.Blocked() || short.Add("x") || Merge(short.Texts()) != "card" {
+		t.Fatalf("lost the card or let a short relay pass a blocked one: %v", short.Texts())
+	}
+	exact := NewPrefix(held, len(want))
+	if !exact.Add("relay") || Merge(exact.Texts()) != want {
+		t.Fatalf("exact fit rejected: %v", exact.Texts())
+	}
+}

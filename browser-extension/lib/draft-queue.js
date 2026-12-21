@@ -250,7 +250,7 @@
     busy = false;
     if (result?.ok) {
       model.reset();
-      globalThis.dispatchEvent(new CustomEvent("persona:annotation-sent"));
+      globalThis.__personaAnnotationSent();
     } else notice = result?.error || text("errorSendUncertain");
     render();
   }

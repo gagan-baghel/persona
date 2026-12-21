@@ -1,14 +1,23 @@
+import type { EntryPreferences } from "./entry-preferences.js";
 import type { MenuItemConstructorOptions } from "electron";
+import { SHORTCUTS, TRAY, type NATIVE_ROLES, type ShortcutOn } from "./shell-actions.js";
 import type { DesktopStrings } from "./strings.js";
 
-/** The macOS menu keeps Electron's default roles and adds Persona's View action. */
+type AppItem = Omit<MenuItemConstructorOptions, "role" | "submenu"> & {
+  role?: typeof NATIVE_ROLES[number];
+  submenu?: AppItem[];
+};
+
+/** The macOS menu keeps Electron's default roles even when no shortcuts are enabled. */
 export function appMenuTemplate(
   platform: NodeJS.Platform,
   appName: string,
   strings: DesktopStrings,
-  actions?: { readonly locateInSidebar?: () => void },
+  entries: EntryPreferences,
+  actions: Readonly<Record<ShortcutOn<"view">, () => void>>,
 ): MenuItemConstructorOptions[] | null {
   if (platform !== "darwin") return null;
+  const showLocate = entries.enabled("locateInSidebar");
   return [
     {
       label: appName, role: "appMenu", type: "submenu", submenu: [
@@ -20,7 +29,7 @@ export function appMenuTemplate(
         { role: "hideOthers", type: "normal" },
         { role: "unhide", type: "normal" },
         { type: "separator" },
-        { label: strings.tray_quit ?? "Quit Persona", role: "quit", type: "normal" },
+        { label: strings[TRAY.quit] ?? "Quit Persona", role: "quit", type: "normal" },
       ],
     },
     {
@@ -68,8 +77,8 @@ export function appMenuTemplate(
         { role: "zoomOut", type: "normal" },
         { type: "separator" },
         { role: "togglefullscreen", type: "normal" },
-        { type: "separator" },
-        { label: strings.view_locate_in_sidebar ?? "Locate Current Conversation in Sidebar", type: "normal", click: () => actions?.locateInSidebar?.() },
+        { type: "separator", visible: showLocate },
+        { label: strings[SHORTCUTS.locateInSidebar.title] ?? "Locate Current Conversation in Sidebar", type: "normal", visible: showLocate, click: actions.locateInSidebar },
       ],
     },
     {
@@ -80,5 +89,5 @@ export function appMenuTemplate(
         { role: "front", type: "normal" },
       ],
     },
-  ];
+  ] satisfies AppItem[];
 }

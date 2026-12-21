@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 )
 
 // LogicalConversations reads every live conversation in one read-only snapshot, not one transaction per
@@ -29,7 +29,7 @@ func TestLogicalConversationsOneSnapshot(t *testing.T) {
 	if err := d.BeginConversationSwitch(ctx, "machine-0", "chat-6", op); err != nil {
 		t.Fatal(err)
 	}
-	var seg conversationlog.Segment
+	var seg logwire.Segment
 	seg.ID = "seg-0b"
 	seg.MachineID = "machine-9"
 	seg.SessionID = "chat-x"

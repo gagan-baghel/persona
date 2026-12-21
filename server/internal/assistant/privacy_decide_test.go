@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -15,10 +16,12 @@ import (
 // OwnerProposal). Handing text to one's own custody descendant stays inside the boundary even when tagged sensitive,
 // while the health space (whose default category is health) still confirms every hand-off including to its own child.
 func TestPrivacyDecideSpaceTimeoutAndCustodyBoundary(t *testing.T) {
-	ctx := context.Background()
-	s, f, _ := infoUseService(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	s, f, store := infoUseService(t)
 	s.noInfoTag = false
-	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "qa-machine", "qa-main" })
+	f.setHello(func(h *Hello) { h.Assistant.MachineID, h.Assistant.Machines = "qa-machine", []string{"qa-machine"} })
+	setSettings(t, s, func(v *Settings) { v.MachineID, v.MainMachineID, v.Main = "qa-machine", "qa-machine", "qa-main" })
 	f.setSessions("qa-machine",
 		proto.Session{SessionID: "qa-main", MachineID: "qa-machine", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "qa-plain-1", MachineID: "qa-machine", Assistant: true, Space: "qa-plain", Status: proto.StatusIdle},
@@ -32,8 +35,7 @@ func TestPrivacyDecideSpaceTimeoutAndCustodyBoundary(t *testing.T) {
 	s.recordSubagentLink("box", "child-plain", "qa-machine", "qa-plain-1", proto.SubagentOriginA2A)
 	s.recordSubagentLink("box", "child-health", "qa-machine", "qa-health-1", proto.SubagentOriginA2A)
 
-	// 1. Tagging failure/timeout in ordinary space -> uses default (general), no card, consistent across repeats
-	// (even outside the custody boundary).
+	// A tagging timeout in an ordinary space uses the general default.
 	f.mu.Lock()
 	f.infoTagFails = true
 	f.mu.Unlock()
@@ -59,40 +61,36 @@ func TestPrivacyDecideSpaceTimeoutAndCustodyBoundary(t *testing.T) {
 		t.Fatalf("sensitive text to own custody descendant got ok=%v outcome=%q err=%v", ok, outcome, err)
 	}
 
-	// 3. Same sensitive text handed to an unowned agent -> outside boundary, OwnerProposal card.
-	done := make(chan bool, 1)
-	go func() {
-		allowed, _, callErr := s.confirmOutboundTo(ctx, "qa-machine", "qa-plain-1", "box", "stranger-agent", false,
-			"agent_send", "Placeholder ID TEST-0001", "summary", nil)
-		done <- allowed && callErr == nil
-	}()
-	card, gotCard := awaitCard(s)
-	if !gotCard || !card.OwnerProposal || card.ToolName != "agent_send" {
-		t.Fatalf("expected OwnerProposal card for sensitive text outside boundary, got ok=%v card=%+v", gotCard, card)
+	if ok, _, err := s.confirmOutbound(ctx, "qa-machine", "qa-main", "task_create", "Local task", "summary", nil); err != nil || !ok {
+		space, known := s.selfSpace(context.Background(), "qa-main")
+		t.Fatalf("local task: allowed=%v err=%v space=%q known=%v", ok, err, space, known)
 	}
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
+	if err := store.AddInfoCategories(ctx, db.InfoCategoryConversation, "qa-main", []string{"legal_id"}, db.InfoCategoryByUser, ""); err != nil {
 		t.Fatal(err)
 	}
-	if <-done {
-		t.Fatal("declined outside-boundary sensitive send succeeded")
-	}
-
-	// 4. Health space (default category health) still confirms even when handing to its own custody descendant.
-	doneHealth := make(chan bool, 1)
-	go func() {
-		allowed, _, callErr := s.confirmOutboundTo(ctx, "qa-machine", "qa-health-1", "box", "child-health", false,
-			"agent_send", "Sleep duration 7h", "health summary", nil)
-		doneHealth <- allowed && callErr == nil
-	}()
-	hCard, gotHCard := awaitCard(s)
-	if !gotHCard || !hCard.OwnerProposal || hCard.SessionID != "qa-health-1" {
-		t.Fatalf("expected OwnerProposal card for health space to own child, got ok=%v card=%+v", gotHCard, hCard)
-	}
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: hCard.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
-		t.Fatal(err)
-	}
-	if <-doneHealth {
-		t.Fatal("declined health-space hand-off succeeded")
+	for _, tc := range []struct{ source, machine, target, tool, text string }{
+		{"qa-main", "", "", "task_create", "Placeholder ID TEST-0001"},
+		{"qa-plain-1", "box", "stranger-agent", "agent_send", "Placeholder ID TEST-0001"},
+		{"qa-health-1", "box", "child-health", "agent_send", "Sleep duration 7h"},
+		{"qa-health-1", "", "", "task_create", "Sleep duration 7h"},
+		{"qa-main", "qa-machine", "qa-health-1", "a2a_send", "Placeholder ID TEST-0001"},
+		{"qa-main", "", "", "message_send", "Placeholder ID TEST-0001"},
+	} {
+		done := make(chan bool, 1)
+		go func() {
+			allowed, _, callErr := s.confirmOutboundTo(ctx, "qa-machine", tc.source, tc.machine, tc.target, false, tc.tool, tc.text, "summary", nil)
+			done <- allowed && callErr == nil
+		}()
+		card, got := awaitCard(s)
+		if !got || !card.OwnerProposal || card.ToolName != tc.tool || card.SessionID != tc.source {
+			t.Fatalf("expected private approval for %+v, got %+v", tc, card)
+		}
+		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if <-done {
+			t.Fatalf("declined transfer succeeded for %+v", tc)
+		}
 	}
 }
 
@@ -120,7 +118,18 @@ func TestSpaceTaskPlanTimeoutAndCapabilityCeilingAutoStart(t *testing.T) {
 		proto.Session{SessionID: "space-member", MachineID: "server", Assistant: true, Space: "qa-plain", Status: proto.StatusIdle},
 		proto.Session{SessionID: "space-lead", MachineID: "server", Assistant: true, Space: "qa-plain", PermissionMode: "acceptEdits", Status: proto.StatusIdle},
 	)
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	spaceSupervised(s, "qa-plain", "space-lead")
+	task := PlanTask{UserRequested: true}
+	s.applyTaskDispatchDefaults(ctx, "space-lead", "space-lead", &task, nil)
+	if task.Audience != db.AudienceAutonomous || task.DirectionID != "" {
+		t.Fatal(task.Audience, task.DirectionID)
+	}
+	msg := relayMsg{Tool: superviseTool, Signals: encodeDigestSignals([]superviseSignal{{Kind: sigNeedsYou}})}
+	if space, _, _ := s.contextSpace(ctx, ContextParams{SessionID: "space-lead"}, false); space != "qa-plain" || !s.supervisionRoleOf(ctx, "space-lead").IsLeader() || s.liveSideSupervisor(ctx, "space-lead") || !s.shouldHoldSupervisionPushes(ctx, "space-lead", msg) || s.shouldHoldSupervisionPushes(ctx, "space-member", msg) {
+		t.Fatal("USM-02: space, role or push policy")
+	}
+
 	// 1. Read-only task_plan from an ordinary space conversation auto-starts even when tagging fails/times out.
 	roArgs := planArgsWithOverrides(t, map[string]any{
 		"title": "Read space notes", "cwd": "/code/space-ro", "readonly": true, "permission": "plan",
@@ -133,13 +142,7 @@ func TestSpaceTaskPlanTimeoutAndCapabilityCeilingAutoStart(t *testing.T) {
 		t.Fatalf("readonly space task_plan reverted to Start card on tagging timeout: %s", res)
 	}
 	// 2. Space lead with acceptEdits (workspace) ceiling auto-starts a workspace writable plan.
-	workspaceArgs, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
-		"title": "Edit space report", "prompt": "Update report draft", "machine": "box", "cwd": "/code/space-ws",
-		"role": "worker", "readonly": false, "why": "repository is on box", "permission": "default",
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	workspaceArgs := planArgsWithOverrides(t, map[string]any{"title": "Edit space report", "cwd": "/code/space-ws", "permission": "default"})
 	res, err = s.taskPlanFrom(ctx, "server", "space-lead", workspaceArgs, nil)
 	if err != nil {
 		t.Fatalf("space lead workspace task_plan: %v", err)

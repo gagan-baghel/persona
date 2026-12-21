@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -31,7 +33,7 @@ func TestInboxNativeChildMCPInheritsParentOrigin(t *testing.T) {
 	ask := mcpRelay(t, n, hub)
 	self := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 	n.mu.Lock()
-	n.procs["parent-session"] = &assistantProc{id: "parent-session", origin: originInbox, cmd: self}
+	n.processes.Register("parent-session", "", &assistantProc{id: "parent-session", origin: originInbox, cmd: self})
 	n.mu.Unlock()
 	call := mcpCall(true, "child-supplied-session")
 	got := ask(call)
@@ -50,7 +52,7 @@ func TestInboxCodexStartupKeyKeepsOrigin(t *testing.T) {
 	n, _ := testNode(t)
 	p := &assistantProc{id: "thread-session", origin: originInbox, cx: &codexConn{key: "proc-inbox"}}
 	n.mu.Lock()
-	n.akeys = map[string]*assistantProc{"proc-inbox": p}
+	n.processes.Register("", "proc-inbox", p)
 	n.mu.Unlock()
 	for _, id := range []string{"proc-inbox", "thread-session"} {
 		if got := n.assistantOrigin(id); got != originInbox {
@@ -434,25 +436,6 @@ func TestInboxClaudeSecretReadDenyOverridesBareAllow(t *testing.T) {
 	if argv := f.file("cli-argv"); !strings.Contains(argv, rule) {
 		t.Fatalf("launch argv lacks exact credential deny %q: %s", rule, argv)
 	}
-}
-
-// ownAssistantDir makes and returns n's own assistant directory, in its state directory (PERSONA_HOME for the test),
-// with links resolved so the fake CLI's $PWD matches it. Since #22244 a cold send or recovery resumes a Claude
-// conversation only from a directory the node owns (ownedCodexAssistantDir): a ".persona/assistant" anywhere else is no
-// longer this node's assistant, and session.send refuses it as a stopped Agent.
-func ownAssistantDir(t *testing.T, n *Node) string {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(n.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n.dir = dir
-	t.Setenv("PERSONA_HOME", dir)
-	cwd := filepath.Join(dir, "assistant")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return cwd
 }
 
 func inboxResumeTranscript(t *testing.T, n *Node, id string) {
@@ -1146,8 +1129,8 @@ func TestInboxLarkOutboundDeniedOrdinaryBypassPreserved(t *testing.T) {
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
-			n.procs[sid] = &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})}
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
+			n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})})
 			n.mu.Unlock()
 			n.persistModes(sid, proto.ModeBypass, "")
 			decision, reason, err := n.larkCheck(context.Background(), sid, t.TempDir(), tc.command,

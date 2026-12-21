@@ -16,12 +16,14 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// Switch all models (docs/assistant/model-config.md "Switch all models") changes the defaults only: the three roots,
-// optionally the explicit overrides under them, the scheduled tasks' own model fields and the active profile's Agent
-// presets. It plans with the same evaluator, compatibility check and compare-and-set write as the override reset
-// (models_override_plan.go) and returns the same signed undo receipt, so POST /api/v1/model-config/overrides/restore
-// undoes it. Conversations that run on a model of their own follow the defaults only when follow_defaults asks; that
-// part is not undone.
+// Switch all models (docs/assistant/model-config.md "Switch all models") changes the defaults only: the conversation
+// and Agent defaults (and background processing when include_background asks), optionally the explicit overrides under
+// them, the scheduled tasks' own model fields and the active profile's Agent presets. Background processing (kb and its
+// explicit overrides) stays unchanged by default because high-frequency background calls can trigger rate limits or risk
+// controls on sign-in subscription launchers. It plans with the same evaluator, compatibility check and compare-and-set
+// write as the override reset (models_override_plan.go) and returns the same signed undo receipt, so
+// POST /api/v1/model-config/overrides/restore undoes it. Conversations that run on a model of their own follow the
+// defaults only when follow_defaults asks; that part is not undone.
 
 var errSwitchAllRequest = i18n.Err("assistant-models.err_switch_all_request")
 
@@ -239,12 +241,12 @@ func (s *switchAllPlan) skip(kind assistantwire.ModelSwitchTargetKind, id, name 
 	if reason == "" {
 		reason = Mc(s.lang, "switch_skip_"+string(code))
 	}
-	s.out.Skipped = append(s.out.Skipped, assistantwire.ModelSwitchSkipped{Kind: kind, ID: id, Name: name, Code: code, Reason: reason})
+	s.out.Skipped = append(s.out.Skipped, assistantwire.ModelSwitchSkipped{Kind: kind, ID: assistantwire.ModelSwitchTargetID(id), Name: name, Code: code, Reason: reason})
 }
 
-// planPurposes plans the three defaults first, then (when asked) the explicit overrides under them parent first, then
-// the scheduled tasks' own model fields. A row whose change would leave an inheriting use unable to run is skipped,
-// so the rest of the switch still applies.
+// planPurposes plans the defaults first (keeping background processing unchanged unless include_background is set),
+// then (when asked) the explicit overrides under them parent first, then the scheduled tasks' own model fields. A row
+// whose change would leave an inheriting use unable to run is skipped, so the rest of the switch still applies.
 func (s *switchAllPlan) planPurposes() error {
 	byID := make(map[string]ModelPurpose, len(s.catalog.Purposes))
 	for _, row := range s.catalog.Purposes {
@@ -253,6 +255,10 @@ func (s *switchAllPlan) planPurposes() error {
 	for _, root := range assistantwire.ModelInheritanceRoots {
 		row, ok := byID[string(root)]
 		if !ok {
+			continue
+		}
+		if root == assistantwire.ModelInheritanceRootKb && !s.in.IncludeBackground {
+			s.skip(assistantwire.ModelSwitchTargetKindDefault, row.ID, row.Name, assistantwire.ModelSwitchSkipCodeBackgroundKept, "")
 			continue
 		}
 		if err := s.switchRow(row, assistantwire.ModelSwitchTargetKindDefault); err != nil {
@@ -275,6 +281,10 @@ func (s *switchAllPlan) planPurposes() error {
 	slices.SortStableFunc(overrides, func(a, b ModelPurpose) int { return cmp.Compare(inheritanceDepth(a), inheritanceDepth(b)) })
 	if s.in.IncludeOverrides {
 		for _, row := range overrides {
+			if row.Inheritance != nil && row.Inheritance.RootID == assistantwire.ModelInheritanceRootKb && !s.in.IncludeBackground {
+				s.skip(assistantwire.ModelSwitchTargetKindOverride, row.ID, row.Name, assistantwire.ModelSwitchSkipCodeBackgroundKept, "")
+				continue
+			}
 			if err := s.switchRow(row, assistantwire.ModelSwitchTargetKindOverride); err != nil {
 				return err
 			}
@@ -415,7 +425,7 @@ func (s *switchAllPlan) trySwitchRow(row ModelPurpose, kind assistantwire.ModelS
 	}
 	s.rowIDs = append(s.rowIDs, assistantwire.ModelPurposeID(id))
 	s.out.Changes = append(s.out.Changes, assistantwire.ModelSwitchChange{
-		Kind: kind, ID: id, Name: row.Name, Before: s.summary(row.Effective), After: s.summary(proposed.effective),
+		Kind: kind, ID: assistantwire.ModelSwitchTargetID(id), Name: row.Name, Before: s.summary(row.Effective), After: s.summary(proposed.effective),
 	})
 	return "", "", true, nil
 }
@@ -489,7 +499,7 @@ func (s *switchAllPlan) resetRoutine(row ModelPurpose) error {
 	p.changes[row.ID] = overrideChange{row: next, before: before}
 	s.rowIDs = append(s.rowIDs, assistantwire.ModelPurposeID(row.ID))
 	s.out.Changes = append(s.out.Changes, assistantwire.ModelSwitchChange{
-		Kind: assistantwire.ModelSwitchTargetKindRoutine, ID: row.ID, Name: row.Name, Before: s.summary(row.Effective), After: s.summary(proposed.effective),
+		Kind: assistantwire.ModelSwitchTargetKindRoutine, ID: assistantwire.ModelSwitchTargetID(row.ID), Name: row.Name, Before: s.summary(row.Effective), After: s.summary(proposed.effective),
 	})
 	return nil
 }

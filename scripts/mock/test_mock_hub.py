@@ -41,8 +41,8 @@ def planted(code):
 
 class SwitchFreezeTests(unittest.TestCase):
     def test_mock_hub_reads_only_listed_switches(self):
-        failures, notices = mock_hub_switches.check(mock_hub_switches.HUB.read_text(),
-                                                    mock_hub_switches.LIST.read_text())
+        failures, notices = mock_hub_switches.check(mock_hub_switches.HUB.read_text(encoding="utf-8"),
+                                                    mock_hub_switches.LIST.read_text(encoding="utf-8"))
         for notice in notices:
             print("notice:", notice, file=sys.stderr)
         if failures:
@@ -96,7 +96,7 @@ class SwitchFreezeTests(unittest.TestCase):
         self.assertEqual((failures, notices), ([], []))
 
     def test_the_list_is_sorted_unique_and_well_formed(self):
-        self.assertEqual(mock_hub_switches.read_list(mock_hub_switches.LIST.read_text())[1], [])
+        self.assertEqual(mock_hub_switches.read_list(mock_hub_switches.LIST.read_text(encoding="utf-8"))[1], [])
         for text, problem in (("MOCK_B\nMOCK_A\n", "line 2 (MOCK_A) is out of order"),
                               ("MOCK_A\nMOCK_A\n", "line 2 repeats MOCK_A (line 1)"),
                               ("MOCK_A\nmock_b\n", "line 2 is neither a MOCK_* name"),

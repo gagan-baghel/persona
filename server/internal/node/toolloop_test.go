@@ -132,7 +132,7 @@ func TestToolLoopHeadlessSession(t *testing.T) {
 	p := &assistantProc{id: sidA, cwd: cwd, agent: "claude", busy: true}
 	n.mu.Lock()
 	n.paths[sidA] = path
-	n.procs[sidA] = p
+	n.processes.Register(sidA, "", p)
 	n.mu.Unlock()
 	row := func() proto.Session {
 		t.Helper()

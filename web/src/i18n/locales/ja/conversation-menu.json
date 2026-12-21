@@ -39,5 +39,6 @@
   "direction_archive_confirm": "方向をアーカイブ（確認）",
   "direction_archive_confirm_detail": "アーカイブすると先にこの方向が終了します。進行中のタスクはメインチャットの監督への引き継ぎを試みます。",
   "move_to_direction": "方向へ移動…",
+  "direction_settings": "方向設定…",
   "open_in_new_tab": "新しいタブで開く"
 }

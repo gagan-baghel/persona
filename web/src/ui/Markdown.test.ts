@@ -20,6 +20,25 @@ vi.mock("react-markdown", async (orig) => {
   };
 });
 
+// How many finished blocks the compiler ran, and the size of each source it parsed (the synchronous fallback here).
+const compiles = vi.hoisted(() => ({ n: 0, sizes: [] as number[] }));
+vi.mock("./markdown-compile", async (orig) => {
+  const real = await orig<typeof import("./markdown-compile")>();
+  return {
+    ...real,
+    compileMarkdownSync: (...args: Parameters<typeof real.compileMarkdownSync>) => {
+      compiles.n++;
+      compiles.sizes.push(args[0].source.length);
+      return real.compileMarkdownSync(...args);
+    },
+    compileMarkdownAsync: (...args: Parameters<typeof real.compileMarkdownAsync>) => {
+      compiles.n++;
+      compiles.sizes.push(args[0].source.length);
+      return real.compileMarkdownAsync(...args);
+    },
+  };
+});
+
 describe("normalizeMath", () => {
   it("rewrites \\( \\) to inline dollars", () => {
     expect(normalizeMath("面积是 \\(\\pi r^2\\)。")).toBe("面积是 $\\pi r^2$。");
@@ -337,6 +356,19 @@ describe("Markdown tables (#5275)", () => {
   });
 });
 
+it("leaves room between linked code fragments in prose and in table cells", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const css = readFileSync(join(__dirname, "markdown-links.css"), "utf8");
+  // Streamed links may put the code inside a word-fade span.
+  const capsule = css.match(/\.prose-j :is\(a > code, a > \[data-wf-key\] > code\) \{([^}]+)\}/)?.[1];
+  expect(capsule).toContain("line-height: max(1lh, 1.9em);");
+  expect(capsule).toContain("padding: .08em .25em;");
+  expect(capsule).toContain("border-radius: var(--radius-chip);");
+  expect(capsule).toContain("box-decoration-break: clone;");
+  expect(css).toMatch(/\.prose-j td:has\(code\[data-wrap-code\]\) \{ min-width: 24ch; \}/);
+});
+
 // A table on a wide column (#9146): cells wrap at a reading length, not at a phone's 18em, and a short code chip in a
 // cell stays whole.
 describe("Markdown table cells on a wide column (#9146)", () => {
@@ -406,6 +438,9 @@ describe("Markdown table widths and the copy button (audit item 77)", () => {
     expect(rule(/\.prose-j td\[data-fit\]/)).toMatch(/min-width:\s*0;\s*white-space:\s*nowrap/);
     expect(rule(/\.prose-j th(?!,)/)).not.toContain("min-width");
     expect(rule(/\.prose-j \.md-table th:last-child/)).toMatch(/padding-right:\s*2\.25rem/);
+    expect(rule(/\.prose-j \.md-table:has\(\[data-table-share\]\) th:last-child/)).toMatch(/padding-right:\s*4\.25rem/);
+    expect(rule(/\.prose-j/)).toMatch(/min-width:\s*0/);
+    expect(rule(/\.prose-j/)).toMatch(/max-width:\s*100%/);
   });
 
   it("puts the copy button on a cap the header row's color, shown with it", async () => {
@@ -416,9 +451,20 @@ describe("Markdown table widths and the copy button (audit item 77)", () => {
     const cap = /<span data-table-copy="[^"]*" class="([^"]*)"><button[^>]*aria-label="复制表格"/.exec(html);
     expect(cap).not.toBeNull();
     expect(cap![1]).toContain("to-inset");
+    expect(cap![1]).toContain("dark:to-hover");
     expect(cap![1]).toContain("rounded-tr-card");
     expect(cap![1]).toContain("opacity-0");
     expect(cap![1]).toContain("[@media(hover:none)]:opacity-100");
+  });
+
+  it("lets code block bars wrap and grow under large text sizes without clipping buttons", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { Markdown } = await import("./Markdown");
+    const html = renderToStaticMarkup(createElement(Markdown, { text: "```swift\nlet x = 1\n```" }));
+    expect(html).toContain("min-h-8 flex-wrap");
+    expect(html).toContain("min-h-6");
+    expect(html).not.toMatch(/class="[^"]*(?:^|\s)h-8(?:\s|")[^"]*"[^>]*data-code-bar/);
   });
 });
 
@@ -443,7 +489,7 @@ describe("Markdown cache (#2465)", () => {
     const paragraph = "**plain** " + "x".repeat(250_000);
     const source = "const payload = " + "1".repeat(250_000);
     const text = "### Before\n" + paragraph + "\n### Between\n~~~js\n" + source + "\n~~~\n### After\n\n- **Still rich**\n\n" + paragraph + "\n\n> Kept quote\n\n2. Kept list";
-    const before = parses.n;
+    const before = compiles.n;
     const html = renderToStaticMarkup(createElement(Markdown, { text }));
     expect(html).toContain("<h3>Before</h3>");
     expect(html.includes(paragraph)).toBe(true);
@@ -456,7 +502,7 @@ describe("Markdown cache (#2465)", () => {
     expect(html).toContain("Kept quote");
     expect(html).toContain('<ol start="2">');
     expect(html).toContain("<li>Kept list</li>");
-    expect(parses.n - before).toBe(4);
+    expect(compiles.n - before).toBe(4);
   });
 
   it("keeps a normal quote separate from an oversized quote above it", async () => {
@@ -507,12 +553,13 @@ describe("Markdown cache (#2465)", () => {
     const before = "[Read the guide][guide]\n\n" + "x".repeat(125_000) + "\n\n";
     const text = before + "y".repeat(249_990 - before.length) +
       "\n\n~~~persona-view\n{}\n~~~\n\n[guide]: https://example.com/guide";
-    const parsed = parses.sizes.length;
+    const parsed = compiles.sizes.length;
     const html = renderToStaticMarkup(createElement(Markdown, { text }));
     expect(html.match(/<a [^>]+>Read the guide<\/a>/g)).toEqual([
       expect.stringContaining('href="https://example.com/guide"'),
     ]);
-    expect(parses.sizes.slice(parsed).every((size) => size <= 250_000)).toBe(true);
+    expect(compiles.sizes.slice(parsed).length).toBeGreaterThan(0);
+    expect(compiles.sizes.slice(parsed).every((size) => size <= 250_000)).toBe(true);
   });
 
   const CORPUS = [
@@ -571,28 +618,44 @@ describe("Markdown cache (#2465)", () => {
     forgetMarkdown();
     // each draw is a new root, as a conversation opened again mounts its replies anew (ChatView remounts)
     const open = () => CORPUS.map((text) => html({ text, mid: "mac", cwd: "/repo" }));
-    const before = parses.n;
+    const before = compiles.n;
     const first = open();
-    expect(parses.n - before).toBe(CORPUS.length);
+    expect(compiles.n - before).toBe(CORPUS.length);
     expect(open()).toEqual(first);
-    expect(parses.n - before).toBe(CORPUS.length);
+    expect(compiles.n - before).toBe(CORPUS.length);
   });
 
-  it("draws a block again without parsing it, and does not keep one block that would push out a chat", async () => {
-    const { cachedMarkdown, forgetMarkdown } = await import("./markdown-cache");
+  it("draws a block again without compiling it, and does not keep one block that would push out a chat", async () => {
+    const { getCompiledMarkdown, rememberCompiledMarkdown, forgetMarkdown, getPreparedMarkdown, rememberPreparedMarkdown } = await import("./markdown-cache");
     forgetMarkdown();
-    const parsed = vi.fn();
-    const plugins = [() => parsed];
-    const opts = (children: string, remarkPlugins = plugins) => ({ children, remarkPlugins });
-    const tree = cachedMarkdown("k", opts("# a"));
-    expect(cachedMarkdown("k", opts("# a"))).toBe(tree);
-    expect(parsed).toHaveBeenCalledTimes(1);
-    // another remark plugin list (a reply read line by line, say) is another tree under the same key
-    expect(cachedMarkdown("k", opts("# a", [...plugins]))).not.toBe(tree);
-    expect(parsed).toHaveBeenCalledTimes(2);
+    const tree = { type: "root" as const, children: [{ type: "text" as const, value: "a" }] };
+    expect(rememberCompiledMarkdown("k", tree)).toBe(tree);
+    expect(getCompiledMarkdown("k")).toBe(tree);
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { Markdown } = await import("./Markdown");
+    const before = compiles.n;
+    expect(renderToStaticMarkup(createElement(Markdown, { text: "# a" }))).toContain("<h1>a</h1>");
+    expect(renderToStaticMarkup(createElement(Markdown, { text: "# a" }))).toContain("<h1>a</h1>");
+    expect(compiles.n - before).toBe(1);
+    // a line-break reply is another key and compiles on its own
+    expect(renderToStaticMarkup(createElement(Markdown, { text: "# a", lineBreaks: true }))).toContain("<h1>a</h1>");
+    expect(compiles.n - before).toBe(2);
+    // a block over the per-block budget is drawn but not kept
     const long = "x".repeat(300_000);
-    expect(cachedMarkdown(long, opts(long))).not.toBe(cachedMarkdown(long, opts(long)));
-    expect(parsed).toHaveBeenCalledTimes(4);
+    expect(rememberCompiledMarkdown(long, tree)).toBe(tree);
+    expect(getCompiledMarkdown(long)).toBeUndefined();
+    // the LRU keeps at most MAX_CHARS of keys: the least recently drawn goes first
+    forgetMarkdown();
+    const chunk = "y".repeat(100_000);
+    rememberCompiledMarkdown("first" + chunk, tree);
+    for (let i = 0; i < 30; i++) rememberCompiledMarkdown(`k${i}` + chunk, tree);
+    expect(getCompiledMarkdown("first" + chunk)).toBeUndefined();
+    expect(getCompiledMarkdown("k29" + chunk)).toBe(tree);
+    rememberPreparedMarkdown("p", { paths: ["/tmp/a.ts"], hasMath: true });
+    expect(getPreparedMarkdown("p")).toEqual({ paths: ["/tmp/a.ts"], hasMath: true });
+    forgetMarkdown();
+    expect(getPreparedMarkdown("p")).toBeUndefined();
   });
 
   it("keys the machine, the directory and the path-link set", async () => {
@@ -616,15 +679,15 @@ describe("Markdown cache (#2465)", () => {
     const { html, forgetMarkdown } = await draw();
     forgetMarkdown();
     const text = "[Notes](/home/me/Documents/Health/sleep-diary.md)";
-    const before = parses.n;
+    const before = compiles.n;
     const writable = html({ text, mid: "mac", cwd: "/repo" });
-    expect(parses.n - before).toBe(1);
+    expect(compiles.n - before).toBe(1);
     expect(html({ text, mid: "mac", cwd: "/repo" })).toBe(writable);
-    expect(parses.n - before).toBe(1);
+    expect(compiles.n - before).toBe(1);
     const readOnly = html({ text, mid: "mac", cwd: "/repo", readOnly: true });
-    expect(parses.n - before).toBe(2);
+    expect(compiles.n - before).toBe(2);
     expect(html({ text, mid: "mac", cwd: "/repo", readOnly: true })).toBe(readOnly);
-    expect(parses.n - before).toBe(2);
+    expect(compiles.n - before).toBe(2);
   });
 
   it("decorates a verified authored file link while keeping its label and other links", async () => {

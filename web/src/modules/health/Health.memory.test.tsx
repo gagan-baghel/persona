@@ -25,7 +25,7 @@ vi.mock("../../lib/store", async (orig) => ({
     return () => void hub.hello.delete(l);
   },
 }));
-vi.mock("../../views/chat/ChatView", () => ({ ChatView: () => null }));
+vi.mock("../../views/shell/chat/ChatView", () => ({ ChatView: () => null }));
 
 import { HealthWorkspace as Health } from "./HealthWorkspace";
 import { t } from "../../i18n";

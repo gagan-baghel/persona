@@ -9,5 +9,9 @@
   "default": "{value}（默认）",
   "on": "开",
   "off": "关",
-  "list_separator": "、"
+  "list_separator": "、",
+  "list_default": "默认（{count} 项）",
+  "list_empty": "空列表（0 项）",
+  "list_count": "{count} 项",
+  "list_more": "…另有 {count} 项变更"
 }

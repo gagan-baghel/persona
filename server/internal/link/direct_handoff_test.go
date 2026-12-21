@@ -52,8 +52,12 @@ func serveDirectHandoffLink(t *testing.T, hub *sshTestHub, w http.ResponseWriter
 	if _, b, err := c.Read(r.Context()); err != nil || json.Unmarshal(b, &hello) != nil || hello.Type != "hello" {
 		return
 	}
-	sendJSON(t, c, `{"type":"endpoints","hub_name":"home"}`)
-	sendJSON(t, c, `{"type":"node","online":true}`)
+	if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"endpoints","hub_name":"home"}`)); err != nil {
+		return
+	}
+	if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"node","online":true}`)); err != nil {
+		return
+	}
 	hc := sshHubConn{hello: hello, conn: c, ended: make(chan struct{})}
 	hub.links <- hc
 	for {
@@ -260,9 +264,11 @@ func TestDirectRecoveryCancellationClosesUnadoptedCandidate(t *testing.T) {
 	receiveWithin(t, sshLink.ended, 5*time.Second, "cancellation did not close the SSH link")
 	runs := ssh.runs()
 	requireEqual(t, len(runs), 1)
-	waitCondition(t, 5*time.Second, "SSH process cleanup after cancelled handoff", func() bool {
-		return !osproc.AliveMine(runs[0].PID)
-	})
+	for _, run := range ssh.allRuns() {
+		waitCondition(t, 5*time.Second, "SSH process cleanup after cancelled handoff", func() bool {
+			return !osproc.AliveMine(run.PID)
+		})
+	}
 }
 
 type reviewBlockingIdleTransport struct {

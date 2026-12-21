@@ -628,7 +628,7 @@ func TestAStartThatCannotReadTheRecord(t *testing.T) {
 // and finishes; the new key is never deleted.
 func TestACommitWhoseAnswerWasLost(t *testing.T) {
 	r := newRotRig(t)
-	keyRotationReseal = func(ctx context.Context, d *db.DB, fn func(string) (string, db.ResealOutcome, error), expect string, rec *db.SealingKey) (db.ResealReport, error) {
+	keyRotationReseal = func(ctx context.Context, d *db.DB, fn db.ResealFunc, expect string, rec *db.SealingKey) (db.ResealReport, error) {
 		rep, err := d.ResealSecrets(ctx, fn, expect, rec)
 		if err == nil {
 			err = fmt.Errorf("%w: unexpected EOF", db.ErrCommitUnknown)
@@ -649,7 +649,7 @@ func TestACommitWhoseAnswerWasLost(t *testing.T) {
 // file goes, nothing changed, and the next start rotates.
 func TestACommitThatDidNotGoThrough(t *testing.T) {
 	r := newRotRig(t)
-	keyRotationReseal = func(context.Context, *db.DB, func(string) (string, db.ResealOutcome, error), string, *db.SealingKey) (db.ResealReport, error) {
+	keyRotationReseal = func(context.Context, *db.DB, db.ResealFunc, string, *db.SealingKey) (db.ResealReport, error) {
 		return db.ResealReport{}, fmt.Errorf("%w: unexpected EOF", db.ErrCommitUnknown)
 	}
 	if err := r.rotate(); err != nil {
@@ -670,7 +670,7 @@ func TestACommitThatDidNotGoThrough(t *testing.T) {
 }
 
 func restoreReseal() {
-	keyRotationReseal = func(ctx context.Context, d *db.DB, fn func(string) (string, db.ResealOutcome, error), expect string, rec *db.SealingKey) (db.ResealReport, error) {
+	keyRotationReseal = func(ctx context.Context, d *db.DB, fn db.ResealFunc, expect string, rec *db.SealingKey) (db.ResealReport, error) {
 		return d.ResealSecrets(ctx, fn, expect, rec)
 	}
 }

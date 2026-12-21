@@ -2,10 +2,10 @@ package topics
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/conversationtopics/conversationtopicsadapt"
 	"github.com/nwverse/persona/server/internal/assistant/topicsnapshot"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -29,24 +29,7 @@ type ContextStore interface {
 }
 
 func (s *Component) ReadPhysicalLogicalConversation(ctx context.Context, st ContextStore, machine, session string) (*db.LogicalConversation, error) {
-	var found *db.LogicalConversation
-	for _, alias := range s.host.PhysicalAliases(machine) {
-		c, err := st.LogicalConversation(ctx, alias, session)
-		if err != nil {
-			return nil, err
-		}
-		if c == nil {
-			continue
-		}
-		if c.Deleted {
-			return nil, db.ErrConversationDeleted
-		}
-		if found != nil && (found.MachineID != c.MachineID || found.SessionID != c.SessionID) {
-			return nil, db.ErrConversationEpoch
-		}
-		found = c
-	}
-	return found, nil
+	return conversationhistory.PhysicalConversation(ctx, st.LogicalConversation, s.host.PhysicalAliases(machine), session)
 }
 
 // conversationTopicsForContext loads the current logical conversation's durable topic board strictly within
@@ -64,11 +47,7 @@ func (s *Component) conversationTopicsForContext(ctx context.Context, machine, s
 	defer cancel()
 
 	c, err := s.ReadPhysicalLogicalConversation(readCtx, st, machine, session)
-	if errors.Is(err, db.ErrConversationDeleted) || c == nil || c.Deleted {
-		return nil, ""
-	}
-	if err != nil {
-		s.host.Logf("assistant: conversation topics lookup skipped for %s: %v", textfmt.Short(session), err)
+	if err != nil || c == nil {
 		return nil, ""
 	}
 	if space, known := s.host.LogicalConversationSpace(readCtx, c); known && space != expectedSpace {

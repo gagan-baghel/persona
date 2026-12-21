@@ -225,8 +225,17 @@ var builtinCommands = []string{"personad", compat.DaemonBinary}
 // IsBuiltinCommand says whether a runtime command names the hub's own binary.
 func IsBuiltinCommand(c string) bool { return slices.Contains(builtinCommands, c) }
 
+const (
+	admitPackage   = false
+	restorePackage = true
+)
+
 // Parse reads a manifest strictly (no unknown fields anywhere) and checks it (Validate).
 func Parse(data []byte) (*Manifest, error) {
+	return parseManifest(data, admitPackage)
+}
+
+func parseManifest(data []byte, installed bool) (*Manifest, error) {
 	if len(data) > ManifestMost {
 		return nil, fmt.Errorf("%s: %d bytes, more than %d", ManifestFile, len(data), ManifestMost)
 	}
@@ -234,7 +243,7 @@ func Parse(data []byte) (*Manifest, error) {
 	if err := strict(data, &m); err != nil {
 		return nil, fmt.Errorf("%s: %w", ManifestFile, err)
 	}
-	if err := m.Validate(); err != nil {
+	if err := m.validate(installed); err != nil {
 		return nil, err
 	}
 	if m.Permissions.Browser != nil {

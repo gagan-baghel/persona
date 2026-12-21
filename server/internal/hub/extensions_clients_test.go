@@ -44,9 +44,12 @@ func TestExtensionUIPlatformIsRelayedToTheManager(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		r.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		r.Header.Set(extwire.HeaderClient, tc.client)
 		r.Header.Set(extwire.HeaderUIPlatform, "untrusted")
+		r.Header.Add(extwire.HeaderUICapabilities, "future")
+		r.Header.Add(extwire.HeaderUICapabilities, "web_bundle, future")
+		r.Header.Set("Connection", extwire.HeaderUICapabilities)
 		res, err := srv.Client().Do(r)
 		if err != nil {
 			t.Fatal(err)
@@ -55,6 +58,9 @@ func TestExtensionUIPlatformIsRelayedToTheManager(t *testing.T) {
 		decodeErr := json.NewDecoder(res.Body).Decode(&headers)
 		res.Body.Close()
 		got := headers[http.CanonicalHeaderKey(extwire.HeaderUIPlatform)]
+		if caps := headers[http.CanonicalHeaderKey(extwire.HeaderUICapabilities)]; caps != "web_bundle" {
+			t.Errorf("%s: capabilities not normalized on relay: %q", tc.path, caps)
+		}
 		if res.StatusCode != http.StatusOK || decodeErr != nil || got != tc.want {
 			t.Errorf("%s from %q -> %d, platform %q, want %q (%v)", tc.path, tc.client, res.StatusCode, got, tc.want, decodeErr)
 		}
@@ -78,11 +84,22 @@ func TestExtensionUIKeptAnswersByPlatform(t *testing.T) {
 		"web/1":       "Web",
 	} {
 		r := request(path, client)
-		h.ext.kept[keptAnswerKey(r, manager, relayedUIPlatform(r))] = keptAnswer{body: []byte(body)}
+		h.ext.kept[keptAnswerKey(r, manager, relayedUIPlatform(r), "")] = keptAnswer{body: []byte(body)}
 	}
 	override := path + "&platform=ios"
 	r := request(override, "web/1")
-	h.ext.kept[keptAnswerKey(r, manager, relayedUIPlatform(r))] = keptAnswer{body: []byte("explicit iOS")}
+	h.ext.kept[keptAnswerKey(r, manager, relayedUIPlatform(r), "")] = keptAnswer{body: []byte("explicit iOS")}
+	h.ext.kept[keptAnswerKey(r, manager, "ios", extwire.UIWebBundle)] = keptAnswer{body: []byte("custom")}
+	h.ext.kept[keptAnswerKey(r, manager, "ios", extwire.UINone)] = keptAnswer{body: []byte("standard")}
+	for caps, expected := range map[string]string{"future, web_bundle": "custom", "none": "standard", "unknown": "standard", "": "standard"} {
+		req := request(override, "desktop/1")
+		req.Header.Set(extwire.HeaderUICapabilities, caps)
+		reply := httptest.NewRecorder()
+		h.relayTo(reply, req, false, manager)
+		if reply.Code != http.StatusOK || reply.Body.String() != expected {
+			t.Errorf("capabilities %q: got %d %s, want %s", caps, reply.Code, reply.Body, expected)
+		}
+	}
 	for _, tc := range []struct {
 		path, client, want string
 		status             int
@@ -161,7 +178,7 @@ func TestKeptRoutePrimedThroughGzipServesValidOfflineResponses(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+				req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 				if acceptEncoding != "" {
 					req.Header.Set("Accept-Encoding", acceptEncoding)
 				}

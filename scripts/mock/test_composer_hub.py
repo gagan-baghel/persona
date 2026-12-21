@@ -13,6 +13,7 @@ import time
 import unittest
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 
 ENTRY = Path(__file__).with_name("composer_hub.py")
@@ -104,12 +105,7 @@ def serving():
                     time.sleep(0.1)
             yield base
         finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+            mock_process.stop(process)
         if process.returncode != 0:
             raise AssertionError("composer mock exited with %d" % process.returncode)
 

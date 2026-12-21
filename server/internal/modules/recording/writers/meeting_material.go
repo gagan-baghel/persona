@@ -4,10 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"sort"
-	"strings"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -79,53 +77,16 @@ func (e *engine) MeetingMaterial(rawID, question string) (MeetingMaterial, error
 }
 
 // latestPhotos are the last photos with words, at most n runes of them all (caption, recognized text and note), oldest
-// first: the oldest one kept is cut to what is left, its caption first, then its text, then its note.
+// first: the oldest one kept is cut to what is left, its caption first, then its text, then its note. The pure rule
+// is livealgo.LatestPhotos.
 func latestPhotos(photos []PhotoText, n int) []PhotoText {
-	var out []PhotoText
-	for i := len(photos) - 1; i >= 0 && n > 0; i-- {
-		p := photos[i]
-		words := utf8.RuneCountInString(p.Caption) + utf8.RuneCountInString(p.Text) + utf8.RuneCountInString(p.Note)
-		if words == 0 {
-			continue
-		}
-		if words > n {
-			keep := func(s string) string {
-				c := utf8.RuneCountInString(s)
-				if c > n {
-					s, c = string([]rune(s)[:n]), n
-				}
-				n -= c
-				return s
-			}
-			p.Caption, p.Text, p.Note = keep(p.Caption), keep(p.Text), keep(p.Note)
-			words = 0
-		}
-		n -= words
-		out = append(out, p)
-	}
-	slices.Reverse(out)
-	return out
+	return fromAlgoPhotos(livealgo.LatestPhotos(toAlgoPhotos(photos), n))
 }
 
-// latestLines is the last live sentences with text, at most n runes of it, oldest first.
+// latestLines is the last live sentences with text, at most n runes of it, oldest first. The pure rule is
+// livealgo.LatestLines.
 func latestLines(segs []LiveSegment, n int) []LiveSegment {
-	var out []LiveSegment
-	for i := len(segs) - 1; i >= 0 && n > 0; i-- {
-		sg := segs[i]
-		if sg.Text == "" {
-			continue
-		}
-		if c := utf8.RuneCountInString(sg.Text); c > n {
-			r := []rune(sg.Text)
-			sg.Text = string(r[len(r)-n:])
-			n = 0
-		} else {
-			n -= c
-		}
-		out = append(out, sg)
-	}
-	slices.Reverse(out)
-	return out
+	return fromAlgoSegments(livealgo.LatestLines(toAlgoSegments(segs), n))
 }
 
 // earlierMeetings are the meetings the material may hold besides r, ranked for question. Eligible: another recording
@@ -133,18 +94,11 @@ func latestLines(segs []LiveSegment, n int) []LiveSegment {
 // private (a meeting with no mark counts as private), with minutes written. Never one that is a meeting only because
 // a calendar item overlapped it, and never a note.
 func (e *engine) earlierMeetings(r *Recording, question string) []EarlierMeeting {
-	here := meetingTerms{question: termsOf(question)}
-	for _, t := range []string{r.Title, calendarHintTitle(r)} {
-		if t = fold(strings.TrimSpace(t)); t != "" && !slices.Contains(here.titles, t) {
-			here.titles = append(here.titles, t)
-		}
-	}
-	here.titleTerms = termsOf(strings.Join(here.titles, " "))
+	var attendees []string
 	if r.Calendar != nil {
-		for _, a := range r.Calendar.Attendees {
-			here.attendees = append(here.attendees, fold(a))
-		}
+		attendees = r.Calendar.Attendees
 	}
+	here := livealgo.BuildMeetingTerms(question, r.Title, calendarHintTitle(r), attendees)
 	type ranked struct {
 		m     EarlierMeeting
 		score int
@@ -160,12 +114,12 @@ func (e *engine) earlierMeetings(r *Recording, question string) []EarlierMeeting
 		if err != nil {
 			continue
 		}
-		minutesSpanOf(mins, o, zone)
+		mins.ApplyRecordingSpan(o, zone)
 		// Named by its minutes only: the recording's name may be the summary's title, made from the transcript.
 		em := EarlierMeeting{ID: string(o.ID), Name: cmp.Or(mins.Title, mins.When), When: mins.When, Start: mins.Start, End: mins.End,
 			Minutes:  materialMinutes(mins),
 			Projects: e.materialProjects(o.Projects)}
-		all = append(all, ranked{m: em, score: here.score(&em), r: o})
+		all = append(all, ranked{m: em, score: here.ScoreEarlierMeeting(toAlgoEarlierMeeting(&em)), r: o})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		a, b := all[i], all[j]
@@ -185,29 +139,14 @@ func (e *engine) earlierMeetings(r *Recording, question string) []EarlierMeeting
 }
 
 // calendarHintTitle is the title of the phone's calendar hint only (calendarTitle falls back to the matched item).
+// The pure field extraction is livealgo.CalendarHintTitle.
 func calendarHintTitle(r *Recording) string {
-	if r.Calendar != nil {
-		return r.Calendar.Title
-	}
-	return ""
+	return livealgo.CalendarHintTitle(toAlgoCalendar(r.Calendar))
 }
 
-// materialMinutes is m reduced to what the material may hold.
+// materialMinutes is m reduced to what the material may hold. The reduction is livealgo.MaterialMinutes.
 func materialMinutes(m *Minutes) Minutes {
-	out := Minutes{Title: m.Title, When: m.When, Attendees: slices.Clone(m.Attendees)}
-	for _, p := range m.Points {
-		out.Points = append(out.Points, MinutesPoint{Text: p.Text, Who: p.Who})
-	}
-	for _, d := range m.Decisions {
-		out.Decisions = append(out.Decisions, MinutesItem{Text: d.Text})
-	}
-	for _, a := range m.Actions {
-		out.Actions = append(out.Actions, MinutesAction{Who: a.Who, What: a.What, By: a.By, DueDate: a.DueDate, TodoID: a.TodoID})
-	}
-	for _, o := range m.Open {
-		out.Open = append(out.Open, MinutesItem{Text: o.Text})
-	}
-	return out
+	return fromAlgoMinutes(livealgo.MaterialMinutes(toAlgoMinutes(m)))
 }
 
 // materialProjects are the projects of slugs that are active, paused or done (not ignored or merged): name and
@@ -223,112 +162,4 @@ func (e *engine) materialProjects(slugs []string) []EarlierProject {
 		out = append(out, EarlierProject{Slug: p.Slug, Name: p.Name, Status: p.Status})
 	}
 	return out
-}
-
-// meetingTerms is what ranks earlier meetings for a question asked in this one.
-type meetingTerms struct {
-	question   map[string]bool
-	titles     []string // this meeting's titles, folded (the user's, the calendar hint's)
-	titleTerms map[string]bool
-	attendees  []string // folded
-}
-
-// score ranks an earlier meeting: the question's terms its minutes or projects hold count most, then the same title
-// as this meeting, the title's terms, and the attendees both have. Recency breaks ties (earlierMeetings).
-func (t meetingTerms) score(m *EarlierMeeting) int {
-	var text strings.Builder
-	add := func(s ...string) {
-		for _, x := range s {
-			text.WriteString(x)
-			text.WriteByte('\n')
-		}
-	}
-	mm := &m.Minutes
-	add(mm.Title)
-	add(mm.Attendees...)
-	for _, p := range mm.Points {
-		add(p.Text, p.Who)
-	}
-	for _, d := range mm.Decisions {
-		add(d.Text)
-	}
-	for _, a := range mm.Actions {
-		add(a.Who, a.What, a.By)
-	}
-	for _, o := range mm.Open {
-		add(o.Text)
-	}
-	for _, p := range m.Projects {
-		add(p.Name)
-	}
-	has := termsOf(text.String())
-	score := 0
-	for w := range t.question {
-		if has[w] {
-			score += 3
-		}
-	}
-	title := fold(strings.TrimSpace(mm.Title))
-	if title != "" && slices.Contains(t.titles, title) {
-		score += 8
-	}
-	titleHas := termsOf(mm.Title)
-	for w := range t.titleTerms {
-		if titleHas[w] {
-			score += 2
-		}
-	}
-	for _, a := range mm.Attendees {
-		if slices.Contains(t.attendees, fold(a)) {
-			score += 2
-		}
-	}
-	return score
-}
-
-// termsOf is the terms of s for ranking, folded: words of letters and digits (two runes or more, a few function
-// words left out) and, for scripts written without spaces (Han, kana, Hangul), each pair of adjacent characters (a
-// lone one by itself).
-func termsOf(s string) map[string]bool {
-	out := map[string]bool{}
-	var word, run []rune
-	flushWord := func() {
-		if len(word) >= 2 && !stopTerms[string(word)] {
-			out[string(word)] = true
-		}
-		word = word[:0]
-	}
-	flushRun := func() {
-		if len(run) == 1 {
-			out[string(run)] = true
-		}
-		for i := 0; i+1 < len(run); i++ {
-			out[string(run[i:i+2])] = true
-		}
-		run = run[:0]
-	}
-	for _, c := range fold(s) {
-		switch {
-		case unicode.In(c, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul):
-			flushWord()
-			run = append(run, c)
-		case unicode.IsLetter(c) || unicode.IsDigit(c):
-			flushRun()
-			word = append(word, c)
-		default:
-			flushWord()
-			flushRun()
-		}
-	}
-	flushWord()
-	flushRun()
-	return out
-}
-
-// stopTerms are words too common to rank by.
-var stopTerms = map[string]bool{
-	"the": true, "and": true, "for": true, "what": true, "did": true, "does": true, "about": true, "was": true,
-	"were": true, "who": true, "how": true, "when": true, "with": true, "that": true, "this": true, "our": true,
-	"you": true, "are": true, "is": true, "of": true, "to": true, "in": true, "on": true, "we": true, "it": true,
-	"do": true, "an": true, "at": true, "be": true, "by": true, "or": true, "as": true, "last": true, "time": true,
 }

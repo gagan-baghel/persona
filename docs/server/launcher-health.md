@@ -54,6 +54,7 @@ runtime errors. Shell launchers, managed launchers and older runtimes keep their
   The main chat's conversations count as well (they run the computer's launcher under the same sign-in). Each turn a background task wakes meets the same limit again; it is recorded once.
 - Stored in the settings key `launchers.health` (Postgres), one entry per computer × launcher: success / failure, error text (redacted, truncated), error category,
   check time, consecutive failure count, repair log, state. It survives hub restarts.
+- **A `model_route` failure blocks its model, not the launcher** (#35897): the record keeps the model that could not be routed (`route_model`, from the result's model or the words after `Unknown model ID:`). A start that names another model (an explicit model, a preset's model) passes the health gates (`Component.LauncherUnusableFor`, `LauncherUnusableNowFor`, the launch resolver's unhealthy flags, the presets' `unavailable`), and the model's known aliases on the launcher count as that model. A start on the launcher's default, which is what a check runs, a failure that names no model, a second different model that cannot be routed, and every other kind (sign-in, the process, the channel) still block the whole launcher.
 - **Clean error text** (`internal/textfmt`): the check's output and a start's error arrive with the terminal's colour codes and prompt records (iTerm2 shell integration,
   zsh's `PROMPT_SP`) and with the shell's own startup noise (a gitstatus restart line, `Console output during zsh initialization`). The node strips the escapes before anything
   reads the text, then redacts and summarizes it to its error line, so a URL or IP that an escape wrapped is still redacted and the category is read off the error, not off a banner
@@ -174,7 +175,8 @@ It clears when a start with that launcher on that computer works (any of the sta
 local sign-in, nothing broken, so it is never `failing`, never repaired and never alerted. It is **unavailable** only while
 an explicit sign-in check found it signed out within the last hour (`LauncherHealth.SignedOut`, `HealthSignedOutTrust`):
 the node's zero-model sign-in pre-check (`claude auth status --json`, Codex's login status, Antigravity's token file; a
-check's `not_logged_in` flag) or a start the node refused by code (`claude_not_logged_in`, `codex_not_logged_in`). The
+check's `not_logged_in` flag; Codex's login status only for an OpenAI model provider, since it knows nothing of a custom
+provider's `env_key` or `auth` command, #32720) or a start the node refused by code (`claude_not_logged_in`, `codex_not_logged_in`). The
 check's time is kept with the records (`signed_out` in the stored book), never on the wire. A `not_logged_in` read off
 an error's words alone (a turn's or a start's "Not logged in · Please run /login", an older node's check) hides nothing
 and keeps no work off the channel until such a check confirms it, and a check that cannot tell (a timeout, a CLI too old
@@ -203,7 +205,7 @@ Without a reset it follows the usual rules: unavailable for 6 hours (an Agent's 
   and the "reason" in the answer / card says it switched and why (for a usage limit with a reset: `is at its subscription usage limit on <machine> (resets_at=…, in …)`); if no healthy one is found, start as originally planned and warn in the answer that the latest check failed. A task plan switches once when the card is produced and checks again when it actually starts.
   Flexible task plans verify the mapped directory with `fs.stat` on each candidate before changing the task, including during preview and retry. Only a confirmed directory qualifies; a missing path, file, unreadable response or unreachable node is skipped while other candidates are considered. If none qualifies after a failed start, the task keeps its original machine, directory and error; it does not retry that failure on the same machine. A passing follow-up probe clears health but does not by itself retry a failed start.
   Healthy first: last check passed > never checked; never checked is not treated as broken.
-- `task_plan` defaults to `machine_policy: "fixed"`, also for saved plans without the field. Preview, start and retry retain that machine and its directory. A known unusable launcher fails on that target without starting elsewhere, after the same on-the-spot probe a reroute runs (a passing probe starts it there); normal health recovery (a passing check, including Test availability on that computer) permits a later retry there. A terminal-shell `not_in_terminal` refusal can only be cleared by a real terminal start, so an explicit task retry rechecks that shell on the same computer; it still runs the normal native authentication and startup gates. Set `machine_policy: "flexible"` only for portable work that may move. A card edit that changes the machine pins the new target unless it explicitly chooses flexible placement.
+- `task_plan` treats an omitted or empty `machine_policy` as fixed for launcher health, quota-refusal and placement-health decisions, including saved plans without the field. Preview, start and retry retain that machine and its directory. A known unusable launcher fails on that target without starting elsewhere, after the same on-the-spot probe a reroute runs (a passing probe starts it there); normal health recovery (a passing check, including Test availability on that computer) permits a later retry there. A terminal-shell `not_in_terminal` refusal can only be cleared by a real terminal start, so an explicit task retry rechecks that shell on the same computer; it still runs the normal native authentication and startup gates. Set `machine_policy: "flexible"` only for portable work that may move. A card edit that changes the machine pins the new target unless it explicitly chooses flexible placement. An omitted policy and an explicit `fixed` value differ only for the separate refusal-spill rule below.
 - The tool answers `Queued` while asynchronous dispatch is pending. This is not proof of an Agent start: errors appear on the same task and its failure receipt. A missing or foreign session in a start response is rejected; a `starting` session is not recorded as a successful launcher check.
 
 ## A launcher the computer doesn't have (#2640)
@@ -341,7 +343,9 @@ Mac), keeping the check monotonic in `swap_used` and responsive to global and pe
 swap (none configured, or not readable) or a swap reading out of range skips the line; it never refuses. On non-macOS
 computers the load multiplier stays four by default (memory is the swap line's job, and a load line scaled by memory
 size would hold back CPU-light Agents on a small computer that has room); a non-macOS computer that needs a tighter
-load line sets `machines.<id>.load_per_core`. macOS skips the hard 1-minute load refusal (#22207).
+load line sets `machines.<id>.load_per_core`. macOS skips the hard 1-minute load refusal (#22207). A configured swap
+ceiling at or below the pressure-factor start of 50% is honored literally: the factor stays 1 below the ceiling and
+drops to 0 at or above it instead of being rewritten to the 80% default.
 
 The health line (#20496) refuses a computer whose latest sample carries a machine problem that would make every start
 fail there ([machines.md](machines.md) "Health problems"): the user's processes or the node's open files at their limit,
@@ -351,15 +355,16 @@ kind this manager does not know and an older node's sample (no problems) never r
 start's own directory and refuses `session.start` with `machine_unhealthy`. The line has no setting: switching the gate
 off removes it with the others.
 
-The free-disk line is optional: `min_free_disk_bytes`, for every computer and in `machines.<id>`, with no default. The
+The free-disk line is optional: `min_free_disk_bytes`, for every computer and in `machines.<id>`, with no default (unset or `0` disables the check globally, and `0` in `machines.<id>` opts that computer out of a global line; negative values are rejected, and time windows still require positive values). The
 health line above only acts when a disk is all but full (512 MiB), which is too late for work that writes tens of
-gigabytes. With the line set, a computer is refused while any writable disk in its latest sample (`disks`: the ones
+gigabytes. With a positive effective line, a computer is refused while any writable disk in its latest sample (`disks`: the ones
 holding Persona's data, the latest starts' directories, the home and temporary directories and Linux's root) has less
 free space than the line; the reason names the disk with the least ("Only 12.0 GiB free on the disk at /data, below its
-limit of 50.0 GiB"). It is a resource refusal like memory, swap and load: a flexible task moves to another computer, a
+limit of 50.0 GiB"). If the line is enabled and the sample carries no valid writable disk entry in `disks` (without falling back to `disk_used`/`disk_total`), the computer is also refused fail-closed ("No valid writable disk reading was reported; at least 50.0 GiB free is required."). It is a resource refusal like memory, swap and load: a flexible task moves to another computer, a
 pinned one waits in the queue and is retried. It is the measured free space, not a reservation, so starts in flight do
-not lower it. Without the line nothing changes; an older node's sample (no `disks`) skips the line rather than reading
-as no space, and a read-only disk is never listed.
+not lower it. Without the line (or on a computer explicitly opted out with `0`), nothing changes, and read-only disks are never listed.
+
+Dedicated-machine capability isolation is also optional (`machines.<id>.dedicated_capabilities`, empty by default; up to 16 trimmed, lowercased, deduplicated tags of at most 64 characters each, rejecting blank entries). A computer with non-empty `dedicated_capabilities` is skipped by automatic placement (including hub fallback), external scheduler assignments (`force_machine` does not bypass this kernel hard constraint), admission reroutes and fixed-refusal recommendations, health detours (including `agent_start`), machine/dispatch recommendations, and channel auto-selection unless the task requests at least one matching capability (case-insensitive intersection unlock) or explicitly targets that computer (directly via `machine` or by listing it in `placement_constraints.candidate_machines`). When no eligible computer remains, tasks stay queued with localized per-computer reasons. Shared computers with empty `dedicated_capabilities` keep their existing behavior.
 
 Automatic placement ranking also accounts for reported free disk headroom alongside available memory and active
 workload (deprioritizing computers with tight or low free disk space behind healthy-disk hosts and breaking memory ties
@@ -368,6 +373,105 @@ resource views (`GET /api/v1/assistant/machine-resources` and `machines_list`) e
 array ordered from most recommended eligible computer to least recommended followed by ineligible computers, with
 structured headroom metrics, localized summaries, and exclusion reasons. Automatic fallback placements record concrete
 headroom-based selection reasons and structured headroom fields.
+
+### Dynamic slots, spill and repository paths
+
+`dynamic_slots` is `off`, `shadow` (the default when omitted) or `on`. The slot estimate combines available memory,
+CPU load and cores, free disk, the workload's light/standard/heavy budget, recent-start reservations and swap pressure.
+`shadow` only computes and exposes the estimate; it does not refuse a start or change recommendation order, and an
+unset `max_claude_procs` keeps the legacy fixed process cap. `on` enforces the slot line and treats an unset process cap
+as automatic, while an explicitly configured cap remains a hard line. Machine placement recommendations expose the
+resolved estimate as `free_slots` in `headroom`; the legacy ratio used by other placement previews is not published as
+`free_slots`. Dispatch capacity can use the same fleet headroom while dynamic slots are on.
+
+`spill` is `off` (the default) or `on_refusal`; `proactive` is reserved and rejected. Spill has no effect unless
+`dynamic_slots` is `on`. On refusal, the existing immediate alternative-placement path may move only work that is
+otherwise allowed to move: explicit `flexible` tasks and non-local tasks whose stored `machine_policy` is omitted.
+Explicit `fixed`, local-bound, Space, prepared and other pinned work never spills. On the spill-only path, a task that
+named a dedicated source computer is not moved to an ordinary computer; ordinary explicit-flexible rerouting keeps its
+existing rules. Dedicated target isolation, Hub exclusion, OS/capability, launcher, runtime-pool and directory checks still run.
+
+The persistence detail matters for older plans: plans saved before the omitted-policy distinction was introduced have
+`machine_policy: "fixed"` and therefore stay on their named machine under `on_refusal`. New non-local plans may store
+the field omitted; those plans are still treated as fixed for quota refusal, launcher health and placement health, but
+are eligible for refusal spill. Editing a plan's target or choosing explicit `fixed` pins it. This asymmetry is
+deliberately conservative: enabling spill does not move historical default tasks.
+
+`repo_paths` maps a normalized repository remote to each computer's checkout path:
+
+```json
+{"repo_paths": {"github.com/example/app": {"box": "/srv/repos/app", "laptop": "/Users/me/src/app"}}}
+```
+
+Each path must be absolute (POSIX, Windows drive or UNC) and must not contain a `..` segment; `~` is not expanded.
+Common HTTPS, SSH and host/path remote spellings normalize to the same key. Matching accepts an exact normalized key,
+or lets a key that includes a host match a path-only remote; a short `owner/repo` key never matches a host-qualified
+remote, preventing the same path on another host from being selected. The Hub does not resolve symlinks itself: the
+target node resolves the path and the existing directory probe verifies it before selection or start. When the source
+workspace's Git remote is readable and a mapping exists, that path is tried before ordinary home re-homing for movable work.
+
+### Optional external memory signals
+
+The external signal paths belong to the **node**, not the Hub. A working computer reads its own files during the
+regular 10-second resource sample and sends a small summary in `MetricSample.external`; the Hub consumes the already
+retained in-memory sample and never opens those paths. Older nodes omit the field and keep the existing fail-open
+behavior. No path, host name or producer is built into the server.
+
+On each node, `PERSONA_EXTERNAL_SIGNAL_CONFIG` names a trusted local JSON file (version 1). Inject it through the
+node service environment, for example a systemd drop-in (`Environment=`) or launchd `EnvironmentVariables`; it is read when a sample is
+collected, so path changes do not require a node restart:
+
+```json
+{"version": 1,
+ "heavy_jobs_path": "/run/persona/heavy-jobs.json",
+ "heavy_jobs_ramp_seconds": 90,
+ "host_memory_path": "/run/persona/host-memory.json"}
+```
+
+The Hub-side `external_signals` map is keyed by computer id and carries the enable switch, freshness limits and the
+host freeze threshold:
+
+```json
+{"external_signals": {"machine-id": {
+  "enabled": true,
+  "heavy_jobs_max_age_seconds": 180,
+  "host_memory_min_available_bytes": 3221225472,
+  "host_memory_max_age_seconds": 30
+}}}
+```
+
+A heavy-jobs document has a sample timestamp and a `jobs` array:
+
+```json
+{"sample_unix": 1766078400, "jobs": [
+  {"id": "external-build-1", "state": "running", "started_unix": 1766078370,
+   "peak_bytes": 8589934592, "realized_memory_bytes": 2147483648, "ramp_seconds": 90}
+]}
+```
+
+`peak_bytes` (or `peak_memory_bytes` / `expected_peak_bytes`) is the expected peak. When a current/realized value is
+present (`realized_bytes`, `realized_memory_bytes`, `current_memory_bytes` or `used_memory_bytes`), the un-realized
+remainder `peak - realized` is reserved, capped by the same time-based ramp remainder so a static `realized_bytes: 0`
+cannot double-count memory already visible to the OS for the whole freshness window. Without a realized value, the
+reservation starts at the full peak at `started_unix` (or `started_at`, RFC3339) and decays linearly to zero over
+`ramp_seconds`; the job is ignored after that window because the ordinary resource sample should already include it. A per-job `ramp_seconds` overrides the node default. Repeated
+job ids are counted once. Only empty, `starting`, `admitted`, `active` and `running` states count; `done: true` and
+every unknown/terminal state are ignored. A start more than 60 seconds in the future (for example a millisecond
+timestamp in a seconds field) invalidates that job's reservation rather than pinning the full peak; smaller clock
+skew is clamped to age zero.
+
+The host-memory document carries `available_bytes` (or `available_memory_bytes` / `mem_available_bytes`) and the same
+sample timestamp fields. The Hub freezes new starts when a fresh node summary is strictly below
+`host_memory_min_available_bytes`, until a later sample recovers; this applies regardless of `dynamic_slots` mode.
+Equality passes and a zero threshold disables the freeze. Sample time comes from `sample_unix`, `timestamp_unix`,
+`updated_unix`, `sample_at`, `updated_at`, `timestamp`, or the file's modification time when none is present.
+
+Signal and node-config documents are capped at 1 MiB; signal files must be regular files and node-config paths must be
+absolute without `..`. Zero durations select 180 seconds for Hub heavy freshness, 90 seconds for the node ramp and 30
+seconds for Hub host freshness; configured ages may be up to 24 hours. Missing, unreadable, malformed, oversized or
+future-dated documents produce no node summary. At the Hub, stale summaries add no heavy reservation and never freeze
+admission. The admission decision resolves one external reading per fresh metric sample and reuses it for the hard
+memory and dynamic-slot lines; no file I/O or signal parsing happens under the admission lock.
 
 ### Time windows (#26889)
 
@@ -560,6 +664,18 @@ The model-list response optionally supplies `unavailable_models` (model ID to re
 Each failed model has a persisted cooldown: 5 minutes after its first quota failure, then 10, 20 and at most 30 minutes after subsequent failed probes. General health rounds skip it during cooldown and probe the earliest due model after expiry, even when general scans are disabled. The loop wakes at an earlier model cooldown boundary instead of adding another general five-minute tick. Actual completion still requires the computer to be online and the probe to finish. A successful probe or actual settled reply immediately clears that model's failure and backoff, including before an estimated reset or during cooldown. Other models' successes do not postpone it. Explicit user-requested tests remain available during cooldown.
 
 `resets_at` and per-model reset hints are estimates only: they neither hold a model until that date nor restore it at that date. Even a failure with an already-passed estimate remains evidence until a real success corrects it. Older records without cooldown metadata begin from their recorded check time; reading an old failed session does not restart its cooldown.
+
+A quota belongs to the account that used it up (#36260). The node folds the signed-in account into the native `agy` launcher's `quota_scope` (`server/internal/node/quota_scope.go`), so another OAuth account, or a switch between OAuth and a Gemini API key, changes the scope `launchers.list` reports. Each native Antigravity record remembers three things about the account:
+
+- `account_scope`: the account it last knew. This is the listed scope or, before any listing, the scope of the record's first evidence. A record stored before this field existed takes the native `quota_scope` it already carried. Evidence never moves it, because the node labels a republished old turn with the scope in force when it publishes it.
+- `account_seen_at`: the latest moment the hub knows that account was signed in. This is when the hub asked for a listing that named it, or the time of a usage-limit turn the hub read under that label.
+- `account_since`: the same moment for the account before. A turn no newer than it belongs to an earlier account, whatever scope it carries now.
+
+When the hub reads a list whose native scope differs from that account (`forgetPreviousAgyAccountQuota`), the switch happened after the previous account's `account_seen_at` and no later than this listing. The record takes the new account and scope, the old `account_seen_at` becomes `account_since`, and the record's revision advances, healthy or not, so a check that began before the switch cannot bring the previous account's answer in. A quota failure's model limits, resets and cooldowns are dropped, unless the new account met the limit itself: its evidence already carries the listed scope and is newer than `account_since`. Each model's success time is kept.
+
+A turn is an earlier account's (`earlierAgyAccountTurn`) when it is no newer than `account_since`, or when it carries another account's label and is no newer than `account_seen_at`. Such a turn neither restores a block nor counts as a live limit for automatic pulls (`QuotaRecoveredForSession`). A newer turn under the new label is the new account's own, even when the hub read it before the listing that showed the switch. A record whose account is unknown only learns the listed one, an unchanged account keeps its failures, and switching back does not bring an earlier account's failures back. Managed `agy@<id>` profiles already have a scope of their own.
+
+Two limits remain, because the node does not say which account ran a turn. When nothing dates the previous account (a record stored before `account_seen_at`, or one a check created since the last listing), `account_since` is the listing that showed the switch, and a limit the new account met before that listing is recorded only when it fails again. A turn of the previous account that the hub first reads after the switch, already relabelled and newer than `account_seen_at`, counts as the new account's.
 
 
 ### Manual quota query and recheck

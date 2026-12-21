@@ -2,29 +2,28 @@ package writers
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
-	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/extensions/recording/minutesalgo"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // Disagreements in meeting minutes (#16728, docs/assistant/meeting-minutes.md "Disagreements (#16728)"):
-// answerDebate decodes the model's debates leniently (reusing modelText, modelLine and modelList); buildDebates checks
-// citations (transcript lines only, never photos), enforces caps, links settled outcomes to kept decisions and drops
-// invalid entries without ever making the answer unusable; debateNotesForMerge carries part disagreements into the
-// merging call with their own quota; renderDebates writes the Markdown section for both layouts.
+// answerDebate decodes the model's debates leniently (reusing modelText, modelLine and modelList); the pure
+// verification, merge-note, clearing, remapping and Markdown algorithms moved to the recording extension's
+// minutesalgo package (Wave B2-3c, Tracking #34719). This file keeps the writers' JSON/wire types and the
+// Core-coupled speaker attribution/debate display, and exposes the original signatures as thin mapping delegates.
 
 const (
-	minutesDebatesMax       = 6   // disagreements kept per meeting
-	minutesDebatePosMin     = 2   // fewer valid positions drops the disagreement
-	minutesDebatePosMax     = 4   // positions kept per disagreement
-	minutesDebateAlsoMax    = 2   // supporting lines kept per position (#17674)
-	minutesDebateQRunes     = 200 // question at most, as conclusions
-	minutesMergeDebateTotal = 24  // total debate notes budget across parts (separate from minutesMergeItems)
+	minutesDebatesMax       = minutesalgo.DebatesMax
+	minutesDebatePosMin     = minutesalgo.DebatePosMin
+	minutesDebatePosMax     = minutesalgo.DebatePosMax
+	minutesDebateAlsoMax    = minutesalgo.DebateAlsoMax
+	minutesDebateQRunes     = minutesalgo.DebateQRunes
+	minutesMergeDebateTotal = 24 // total debate notes budget across parts (separate from minutesMergeItems)
 )
 
 // answerDebateAlso is an additional transcript line where another person explicitly backs the same position (#17674).
@@ -43,38 +42,15 @@ type answerDebatePosition struct {
 }
 
 // parseModelHolder reads a model-written speaker number ("S2", "S1?", "s3") as a lowercase hub SpeakerID ("s2", "s1",
-// "s3"), or "" for anything else.
+// "s3"), or "" for anything else. The algorithm is minutesalgo.ParseModelHolder.
 func parseModelHolder(raw string) SpeakerID {
-	s := strings.TrimSpace(raw)
-	s = strings.TrimSpace(strings.TrimSuffix(s, "?"))
-	if len(s) < 2 || len(s) > 10 {
-		return ""
-	}
-	if s[0] != 'S' && s[0] != 's' {
-		return ""
-	}
-	if s[1] < '1' || s[1] > '9' {
-		return ""
-	}
-	for i := 2; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return ""
-		}
-	}
-	return SpeakerID("s" + s[1:])
+	return SpeakerID(minutesalgo.ParseModelHolder(raw))
 }
 
 // formatPromptSpeaker renders a merged SpeakerID ("s2") as the uppercase label shown to the minutes model ("S2" or
-// "S2?"), or "" when absent.
+// "S2?"), or "" when absent. The algorithm is minutesalgo.FormatPromptSpeaker.
 func formatPromptSpeaker(id SpeakerID, unsure bool) string {
-	if id == "" {
-		return ""
-	}
-	tag := strings.ToUpper(string(id))
-	if unsure {
-		return tag + "?"
-	}
-	return tag
+	return minutesalgo.FormatPromptSpeaker(string(id), unsure)
 }
 
 // answerDebateOutcome is how a settled disagreement ended in the model's answer.
@@ -114,306 +90,84 @@ type answerDebate struct {
 // buildDebates checks the model's disagreements against lineByN (transcript lines read, never photos), links settled
 // outcomes to kept decisions citing the same transcript line, checks who with named, sets each debate's At to its
 // earliest position's At, sorts by At, and caps at minutesDebatesMax (and minutesDebatePosMax positions each).
-// When storeSpan is true (hub-transcribed meetings whose speakers are not cleared), each position keeps its cited
-// line's span and unreliable-timing flag so storeMinutes (or a later timeline) can compute speaker attribution under
-// the lock. When numbered is true (the model read speaker numbers), holder and up to minutesDebateAlsoMax supporting
-// lines are verified and stored as well. Disagreements never count towards the answer's usability citation check.
+// The algorithm is minutesalgo.BuildDebates; this maps the writers' types onto the extension value shapes.
 func buildDebates(raw []answerDebate, lineByN map[int]minutesLine, decisions []placed[MinutesItem], named func(string) string, storeSpan, numbered bool) []MinutesDebate {
-	if len(raw) == 0 {
-		return nil
+	extLines := make(map[int]minutesalgo.Line, len(lineByN))
+	for n, l := range lineByN {
+		extLines[n] = toExtLine(l)
 	}
-	decisionByLine := map[int]int{}
+	decisionLines := make([]int, len(decisions))
 	for i, d := range decisions {
-		if d.line > 0 {
-			if _, exists := decisionByLine[d.line]; !exists {
-				decisionByLine[d.line] = i
-			}
-		}
+		decisionLines[i] = d.line
 	}
-	seenQ := map[string]bool{}
-	var out []MinutesDebate
-	for _, d := range raw {
-		q := cardLine(string(d.Question), minutesDebateQRunes)
-		if q == "" {
-			continue
-		}
-		qKey := strings.ToLower(q)
-		if seenQ[qKey] {
-			continue
-		}
-		seenStance := map[string]bool{}
-		var positions []MinutesDebatePosition
-		for _, pos := range d.Positions {
-			if len(positions) == minutesDebatePosMax {
-				break
-			}
-			stance := cardLine(string(pos.Stance), minutesTextRunes)
-			if stance == "" || seenStance[stance] {
-				continue
-			}
-			ml, ok := lineByN[int(pos.Line)]
-			if !ok {
-				continue
-			}
-			seenStance[stance] = true
-			mp := MinutesDebatePosition{
-				Stance: stance,
-				At:     ml.At,
-				Who:    named(string(pos.Who)),
-			}
-			if storeSpan {
-				end := ml.End
-				if end < ml.At {
-					end = ml.At
-				}
-				mp.Span = &SpeakerSpan{ml.At, end}
-				mp.Est = ml.UnreliableTiming
-			}
-			if numbered {
-				mp.SaidBy = parseModelHolder(string(pos.Holder))
-				seenLines := map[int]bool{int(pos.Line): true}
-				for _, al := range pos.Also {
-					if len(mp.Also) == minutesDebateAlsoMax {
-						break
-					}
-					aln := int(al.Line)
-					if seenLines[aln] {
-						continue
-					}
-					aml, ok := lineByN[aln]
-					if !ok {
-						continue
-					}
-					seenLines[aln] = true
-					entry := MinutesDebateAlso{
-						At:     aml.At,
-						SaidBy: parseModelHolder(string(al.Holder)),
-					}
-					if storeSpan {
-						aEnd := aml.End
-						if aEnd < aml.At {
-							aEnd = aml.At
-						}
-						entry.Span = &SpeakerSpan{aml.At, aEnd}
-						entry.Est = aml.UnreliableTiming
-					}
-					mp.Also = append(mp.Also, entry)
-				}
-			}
-			positions = append(positions, mp)
-		}
-		if len(positions) < minutesDebatePosMin {
-			continue
-		}
-		slices.SortStableFunc(positions, func(x, y MinutesDebatePosition) int { return cmp.Compare(x.At, y.At) })
-		status := DebateOpen
-		if strings.EqualFold(strings.TrimSpace(stripMarks(string(d.Status))), string(DebateSettled)) {
-			status = DebateSettled
-		}
-		var outcome *MinutesDebateOutcome
-		if status == DebateSettled {
-			if o := d.Outcome.val; o != nil {
-				text := cardLine(string(o.Text), minutesTextRunes)
-				outLine := int(o.Line)
-				if oml, ok := lineByN[outLine]; ok && text != "" {
-					outcome = &MinutesDebateOutcome{Text: text, At: oml.At}
-					if idx, ok := decisionByLine[outLine]; ok {
-						i := idx
-						outcome.Decision = &i
-					}
-				}
-			}
-			if outcome == nil {
-				status = DebateOpen
-			}
-		}
-		seenQ[qKey] = true
-		out = append(out, MinutesDebate{
-			Question:  q,
-			Topic:     cardLine(string(d.Topic), minutesTopicRunes),
-			Status:    status,
-			At:        positions[0].At,
-			Positions: positions,
-			Outcome:   outcome,
-		})
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	slices.SortStableFunc(out, func(x, y MinutesDebate) int { return cmp.Compare(x.At, y.At) })
-	return firstN(out, minutesDebatesMax)
+	extRaw := toExtDebates(modelList[answerDebate](raw))
+	out := minutesalgo.BuildDebates(extRaw, extLines, decisionLines, named, storeSpan, numbered)
+	return fromExtStoredDebates(out)
 }
 
 // debateNotesForMerge extracts a chunk's disagreements for the merging call, keeping only transcript lines present in
-// lines (never photos), ordered by earliest position and capped to limit (separate from the other sections' per-part
-// quota). A single-position candidate from one part is kept in the notes so the merging call can pair it with the
-// opposing side from another part; final verification in buildDebates still requires at least two positions.
+// lines (never photos), ordered by earliest position and capped to limit. The algorithm is
+// minutesalgo.DebateNotesForMerge.
 func debateNotesForMerge(a minutesAnswer, lines map[int]int, lineByN map[int]minutesLine, limit int) []prompts.KBMinutesDebate {
-	if len(a.Debates) == 0 || limit <= 0 {
-		return nil
+	extLines := make(map[int]minutesalgo.Line, len(lineByN))
+	for n, l := range lineByN {
+		extLines[n] = toExtLine(l)
 	}
-	type placedDebate struct {
-		debate prompts.KBMinutesDebate
-		at     int
-	}
-	var list []placedDebate
-	for _, d := range a.Debates {
-		q := clipRunes(stripMarks(string(d.Question)), minutesNoteRunes)
-		if q == "" {
-			continue
-		}
-		var positions []prompts.KBMinutesDebatePosition
-		earliest := -1
-		for _, pos := range d.Positions {
-			if len(positions) == minutesDebatePosMax {
-				break
-			}
-			stance := clipRunes(stripMarks(string(pos.Stance)), minutesNoteRunes)
-			if stance == "" {
-				continue
-			}
-			at, ok := lines[int(pos.Line)]
-			if !ok {
-				continue
-			}
-			if earliest < 0 || at < earliest {
-				earliest = at
-			}
-			ml := lineByN[int(pos.Line)]
-			var also []prompts.KBMinutesDebateAlso
-			if len(pos.Also) > 0 {
-				seenLines := map[int]bool{int(pos.Line): true}
-				for _, al := range pos.Also {
-					if len(also) == minutesDebateAlsoMax {
-						break
-					}
-					aln := int(al.Line)
-					if seenLines[aln] {
-						continue
-					}
-					if _, ok := lines[aln]; !ok {
-						continue
-					}
-					seenLines[aln] = true
-					aml := lineByN[aln]
-					also = append(also, prompts.KBMinutesDebateAlso{
-						Line:    aln,
-						Speaker: formatPromptSpeaker(aml.Speaker, aml.Unsure),
-						Holder:  strings.ToUpper(string(parseModelHolder(string(al.Holder)))),
-					})
-				}
-			}
-			positions = append(positions, prompts.KBMinutesDebatePosition{
-				Line:    int(pos.Line),
-				Stance:  stance,
-				Who:     plainLine(string(pos.Who)),
-				Speaker: formatPromptSpeaker(ml.Speaker, ml.Unsure),
-				Holder:  strings.ToUpper(string(parseModelHolder(string(pos.Holder)))),
-				Also:    also,
-			})
-		}
-		if len(positions) == 0 {
-			continue
-		}
-		note := prompts.KBMinutesDebate{
-			Question:  q,
-			Topic:     cardLine(string(d.Topic), minutesTopicRunes),
-			Positions: positions,
-		}
-		if strings.EqualFold(strings.TrimSpace(stripMarks(string(d.Status))), string(DebateSettled)) && d.Outcome.val != nil {
-			outText := clipRunes(stripMarks(string(d.Outcome.val.Text)), minutesNoteRunes)
-			if _, ok := lines[int(d.Outcome.val.Line)]; ok && outText != "" {
-				note.Settled = true
-				note.OutcomeText = outText
-				note.OutcomeLine = int(d.Outcome.val.Line)
-			}
-		}
-		list = append(list, placedDebate{debate: note, at: earliest})
-	}
-	if len(list) == 0 {
-		return nil
-	}
-	slices.SortStableFunc(list, func(x, y placedDebate) int { return cmp.Compare(x.at, y.at) })
-	var out []prompts.KBMinutesDebate
-	for _, x := range firstN(list, limit) {
-		out = append(out, x.debate)
-	}
-	return out
+	out := minutesalgo.DebateNotesForMerge(toExtAnswer(a), lines, extLines, limit)
+	return fromExtMergeDebates(out)
 }
 
-// debates writes the Disagreements section of minutes.md, or nothing when list is empty (keeping minutes without
-// disagreements byte for byte unchanged).
-func (w *minutesMarkdown) debates(list []MinutesDebate) {
-	if len(list) == 0 {
-		return
-	}
-	b, l := &w.b, w.l
-	b.WriteString("\n## " + i18n.T(l, "kb-minutes.debates") + "\n")
-	for _, d := range list {
-		b.WriteString("\n### " + w.esc(d.Question))
-		switch d.Status {
-		case DebateOpen:
-			b.WriteString(i18n.T(l, "kb-minutes.debate_status", i18n.Args{"status": i18n.T(l, "kb-minutes.debate_open")}))
-		case DebateSettled:
-			b.WriteString(i18n.T(l, "kb-minutes.debate_status", i18n.Args{"status": i18n.T(l, "kb-minutes.debate_settled")}))
-		}
-		b.WriteByte('\n')
-		for _, p := range d.Positions {
-			b.WriteString("- " + w.at(p.At) + w.esc(p.Stance))
-			if w.debateWho != nil {
-				b.WriteString(w.debateWho(p, l, w.esc))
-			} else if p.Who != "" {
-				b.WriteString(i18n.T(l, "kb-minutes.who", i18n.Args{"who": w.esc(p.Who)}))
+// minutesDebateOptions builds the reused disagreement-section render options for the pure minutes Markdown renderer:
+// the translated labels and the Core speaker-who suffix stay here, while the structure and wording assembly are
+// minutesalgo.RenderDebatesMarkdown. The clock and layout escape are the minutes renderer's own.
+func minutesDebateOptions(l i18n.Lang, clock func(float64) string, esc func(string) string, debateWho func(MinutesDebatePosition, i18n.Lang, func(string) string) string) minutesalgo.DebateRenderOptions {
+	return minutesalgo.DebateRenderOptions{
+		Labels: minutesalgo.DebateLabels{
+			Heading:       i18n.T(l, "kb-minutes.debates"),
+			StatusOpen:    i18n.T(l, "kb-minutes.debate_status", i18n.Args{"status": i18n.T(l, "kb-minutes.debate_open")}),
+			StatusSettled: i18n.T(l, "kb-minutes.debate_status", i18n.Args{"status": i18n.T(l, "kb-minutes.debate_settled")}),
+			Outcome:       i18n.T(l, "kb-minutes.debate_outcome"),
+		},
+		Clock: clock,
+		Esc:   esc,
+		Who: func(p minutesalgo.StoredPosition) string {
+			wp := fromExtStoredPosition(p)
+			if debateWho != nil {
+				return debateWho(wp, l, esc)
 			}
-			b.WriteByte('\n')
-		}
-		if d.Status == DebateSettled && d.Outcome != nil && d.Outcome.Text != "" {
-			b.WriteString("- " + w.at(d.Outcome.At) + i18n.T(l, "kb-minutes.debate_outcome") + w.esc(d.Outcome.Text) + "\n")
-		}
+			if wp.Who != "" {
+				return i18n.T(l, "kb-minutes.who", i18n.Args{"who": esc(wp.Who)})
+			}
+			return ""
+		},
 	}
 }
 
 // clearDebateAttribution clears computed timeline attribution (over, speaker, speaker_unsure) while keeping span, est,
-// said_by and also so a later speaker timeline can still attribute positions without a model call.
+// said_by and also so a later speaker timeline can still attribute positions without a model call. The algorithm is
+// minutesalgo.ClearDebateAttribution.
 func clearDebateAttribution(m *Minutes) {
 	if m == nil {
 		return
 	}
-	for di := range m.Debates {
-		for pi := range m.Debates[di].Positions {
-			p := &m.Debates[di].Positions[pi]
-			p.Over = nil
-			p.Speaker = ""
-			p.SpeakerUnsure = false
-			for ai := range p.Also {
-				p.Also[ai].Over = nil
-				p.Also[ai].Speaker = ""
-				p.Also[ai].SpeakerUnsure = false
-			}
-		}
-	}
+	ext := toExtStoredDebates(m.Debates)
+	minutesalgo.ClearDebateAttribution(ext)
+	m.Debates = fromExtStoredDebates(ext)
 }
 
 // clearDebateSpeakerData removes all speaker attribution fields from m's debate positions once speakers are cleared.
+// The algorithm is minutesalgo.ClearDebateSpeakerData.
 func clearDebateSpeakerData(m *Minutes) {
 	if m == nil {
 		return
 	}
-	for di := range m.Debates {
-		for pi := range m.Debates[di].Positions {
-			p := &m.Debates[di].Positions[pi]
-			p.Span = nil
-			p.Est = false
-			p.Over = nil
-			p.SaidBy = ""
-			p.Speaker = ""
-			p.SpeakerUnsure = false
-			p.Also = nil
-		}
-	}
+	ext := toExtStoredDebates(m.Debates)
+	minutesalgo.ClearDebateSpeakerData(ext)
+	m.Debates = fromExtStoredDebates(ext)
 }
 
-// attributeDebates computes speaker attribution on every disagreement position in m under the store lock.
+// attributeDebates computes speaker attribution on every disagreement position in m under the store lock. This stays
+// in the writers because it calls the Core speaker domain service.
 func (e *engine) attributeDebates(m *Minutes, speakers *MeetingSpeakers, turns *SpeakerTurnsFile, timing TranscriptTiming, trimmed bool) {
 	if m == nil || len(m.Debates) == 0 {
 		return
@@ -449,7 +203,8 @@ func (e *engine) attributeDebates(m *Minutes, speakers *MeetingSpeakers, turns *
 }
 
 // debateWhoFunc returns the Markdown speaker-suffix formatter for disagreement positions when speakers is ready, or nil
-// otherwise (leaving no-timeline Markdown byte-for-byte unchanged).
+// otherwise (leaving no-timeline Markdown byte-for-byte unchanged). It stays in the writers because it resolves through
+// the Core speaker display service.
 func (e *engine) debateWhoFunc(speakers *MeetingSpeakers) func(MinutesDebatePosition, i18n.Lang, func(string) string) string {
 	if speakers == nil || speakers.State != SpeakerStateReady {
 		return nil
@@ -482,20 +237,207 @@ func (e *engine) debateWhoFunc(speakers *MeetingSpeakers) func(MinutesDebatePosi
 	}
 }
 
-// remapDebateDecisions updates each settled debate's Outcome.Decision index after photo-citing decisions leave
-// m.Decisions (dropPhotos): remap[old] is the new index, or -1 if that decision was removed.
-func remapDebateDecisions(m *Minutes, remap []int) {
-	for i := range m.Debates {
-		o := m.Debates[i].Outcome
-		if o == nil || o.Decision == nil {
-			continue
-		}
-		old := *o.Decision
-		if old < 0 || old >= len(remap) || remap[old] < 0 {
-			o.Decision = nil
-		} else {
-			n := remap[old]
-			o.Decision = &n
+// ---- writers stored-debate <-> minutesalgo strong value mapping ----
+
+func toExtStoredDebates(in []MinutesDebate) []minutesalgo.StoredDebate {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.StoredDebate, len(in))
+	for i, d := range in {
+		out[i] = toExtStoredDebate(d)
+	}
+	return out
+}
+
+func toExtStoredDebate(d MinutesDebate) minutesalgo.StoredDebate {
+	ed := minutesalgo.StoredDebate{
+		Question:  d.Question,
+		Topic:     d.Topic,
+		Status:    minutesalgo.DebateStatus(d.Status),
+		At:        d.At,
+		Positions: toExtStoredPositions(d.Positions),
+	}
+	if d.Outcome != nil {
+		ed.Outcome = &minutesalgo.StoredOutcome{Text: d.Outcome.Text, At: d.Outcome.At, Decision: d.Outcome.Decision}
+	}
+	return ed
+}
+
+func toExtStoredPositions(in []MinutesDebatePosition) []minutesalgo.StoredPosition {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesalgo.StoredPosition, len(in))
+	for i, p := range in {
+		out[i] = toExtStoredPosition(p)
+	}
+	return out
+}
+
+func toExtStoredPosition(p MinutesDebatePosition) minutesalgo.StoredPosition {
+	ep := minutesalgo.StoredPosition{
+		Stance:        p.Stance,
+		At:            p.At,
+		Est:           p.Est,
+		SaidBy:        minutesalgo.SpeakerID(p.SaidBy),
+		Speaker:       minutesalgo.SpeakerID(p.Speaker),
+		SpeakerUnsure: p.SpeakerUnsure,
+		Who:           p.Who,
+		Over:          toExtOver(p.Over),
+	}
+	if p.Span != nil {
+		sp := minutesalgo.Span(*p.Span)
+		ep.Span = &sp
+	}
+	if p.Also != nil {
+		ep.Also = make([]minutesalgo.StoredAlso, len(p.Also))
+		for i, a := range p.Also {
+			ea := minutesalgo.StoredAlso{
+				At:            a.At,
+				Est:           a.Est,
+				SaidBy:        minutesalgo.SpeakerID(a.SaidBy),
+				Speaker:       minutesalgo.SpeakerID(a.Speaker),
+				SpeakerUnsure: a.SpeakerUnsure,
+				Over:          toExtOver(a.Over),
+			}
+			if a.Span != nil {
+				sp := minutesalgo.Span(*a.Span)
+				ea.Span = &sp
+			}
+			ep.Also[i] = ea
 		}
 	}
+	return ep
+}
+
+func toExtOver(in map[SpeakerID]float64) map[minutesalgo.SpeakerID]float64 {
+	if in == nil {
+		return nil
+	}
+	out := make(map[minutesalgo.SpeakerID]float64, len(in))
+	for k, v := range in {
+		out[minutesalgo.SpeakerID(k)] = v
+	}
+	return out
+}
+
+func fromExtStoredDebates(in []minutesalgo.StoredDebate) []MinutesDebate {
+	if in == nil {
+		return nil
+	}
+	out := make([]MinutesDebate, len(in))
+	for i, d := range in {
+		out[i] = fromExtStoredDebate(d)
+	}
+	return out
+}
+
+func fromExtStoredDebate(d minutesalgo.StoredDebate) MinutesDebate {
+	wd := MinutesDebate{
+		Question:  d.Question,
+		Topic:     d.Topic,
+		Status:    DebateStatus(d.Status),
+		At:        d.At,
+		Positions: fromExtStoredPositions(d.Positions),
+	}
+	if d.Outcome != nil {
+		wd.Outcome = &MinutesDebateOutcome{Text: d.Outcome.Text, At: d.Outcome.At, Decision: d.Outcome.Decision}
+	}
+	return wd
+}
+
+func fromExtStoredPositions(in []minutesalgo.StoredPosition) []MinutesDebatePosition {
+	if in == nil {
+		return nil
+	}
+	out := make([]MinutesDebatePosition, len(in))
+	for i, p := range in {
+		out[i] = fromExtStoredPosition(p)
+	}
+	return out
+}
+
+func fromExtStoredPosition(p minutesalgo.StoredPosition) MinutesDebatePosition {
+	wp := MinutesDebatePosition{
+		Stance:        p.Stance,
+		At:            p.At,
+		Est:           p.Est,
+		SaidBy:        SpeakerID(p.SaidBy),
+		Speaker:       SpeakerID(p.Speaker),
+		SpeakerUnsure: p.SpeakerUnsure,
+		Who:           p.Who,
+		Over:          fromExtOver(p.Over),
+	}
+	if p.Span != nil {
+		sp := SpeakerSpan(*p.Span)
+		wp.Span = &sp
+	}
+	if p.Also != nil {
+		wp.Also = make([]MinutesDebateAlso, len(p.Also))
+		for i, a := range p.Also {
+			wa := MinutesDebateAlso{
+				At:            a.At,
+				Est:           a.Est,
+				SaidBy:        SpeakerID(a.SaidBy),
+				Speaker:       SpeakerID(a.Speaker),
+				SpeakerUnsure: a.SpeakerUnsure,
+				Over:          fromExtOver(a.Over),
+			}
+			if a.Span != nil {
+				sp := SpeakerSpan(*a.Span)
+				wa.Span = &sp
+			}
+			wp.Also[i] = wa
+		}
+	}
+	return wp
+}
+
+func fromExtOver(in map[minutesalgo.SpeakerID]float64) map[SpeakerID]float64 {
+	if in == nil {
+		return nil
+	}
+	out := make(map[SpeakerID]float64, len(in))
+	for k, v := range in {
+		out[SpeakerID(k)] = v
+	}
+	return out
+}
+
+func fromExtMergeDebates(in []minutesalgo.MergeDebate) []prompts.KBMinutesDebate {
+	if in == nil {
+		return nil
+	}
+	out := make([]prompts.KBMinutesDebate, len(in))
+	for i, d := range in {
+		wd := prompts.KBMinutesDebate{
+			Question:    d.Question,
+			Topic:       d.Topic,
+			Settled:     d.Settled,
+			OutcomeText: d.OutcomeText,
+			OutcomeLine: d.OutcomeLine,
+		}
+		if d.Positions != nil {
+			wd.Positions = make([]prompts.KBMinutesDebatePosition, len(d.Positions))
+			for j, p := range d.Positions {
+				wp := prompts.KBMinutesDebatePosition{
+					Line:    p.Line,
+					Stance:  p.Stance,
+					Who:     p.Who,
+					Speaker: p.Speaker,
+					Holder:  p.Holder,
+				}
+				if p.Also != nil {
+					wp.Also = make([]prompts.KBMinutesDebateAlso, len(p.Also))
+					for k, a := range p.Also {
+						wp.Also[k] = prompts.KBMinutesDebateAlso{Line: a.Line, Speaker: a.Speaker, Holder: a.Holder}
+					}
+				}
+				wd.Positions[j] = wp
+			}
+		}
+		out[i] = wd
+	}
+	return out
 }

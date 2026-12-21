@@ -3,7 +3,7 @@
 // continuity immediately, while loading the heavy background notification, desktop presence, Web Push, and Service
 // Worker reply runtime asynchronously (lib/attention-signals-runtime.ts). `<AttentionSignals>` is what App renders.
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { attentionSoundEnabled, badgeText, cardArrivalKey, onAttentionSoundChange, tabTitle } from "./attention";
+import { attentionSoundEnabled, badgeText, cardArrivalKey, onAttentionSoundChange, tabTitle } from "./attention-reads";
 import { homeKey } from "./folded-rows";
 import { activityOf, stateOf } from "./format";
 import { agentKey } from "./pins";

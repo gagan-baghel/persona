@@ -3,20 +3,20 @@ package hub
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 )
 
 const (
 	artifactModePath = "path"
 
-	artifactNetOffline  = "offline"
-	artifactNetStandard = "standard"
-	artifactNetOpen     = "open"
+	artifactNetOffline  = artifactrules.CSPOffline
+	artifactNetStandard = artifactrules.CSPStandard
+	artifactNetOpen     = artifactrules.CSPOpen
 )
 
 // ArtifactsConfig configures public static web-page publishing on a dedicated,
@@ -147,6 +147,13 @@ func (c ArtifactsLimitsConfig) effective() ArtifactsLimitsConfig {
 	return d
 }
 
+// artifactBundleLimits projects the effective quota config onto the pure bundle-rules Limits value object. The
+// bundle rules own no defaults; this keeps the same effective() defaults the moved root functions applied.
+func artifactBundleLimits(c ArtifactsLimitsConfig) artifactrules.Limits {
+	e := c.effective()
+	return artifactrules.NewLimits(e.MaxSiteBytes, e.MaxFileBytes, e.MaxFilesPerSite)
+}
+
 func defaultArtifactCDNHosts() []string {
 	return []string{
 		"https://cdnjs.cloudflare.com",
@@ -219,37 +226,11 @@ func validArtifactNetworkLevel(level string) bool {
 	}
 }
 
-func isLoopbackArtifactHost(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
-		return true
-	}
-	return false
-}
-
 // canonicalArtifactOrigin validates and normalizes an http(s)://host[:port] origin
-// for web publishing. Non-loopback origins must use https://.
+// for web publishing. Non-loopback origins must use https://. The pure rule and its
+// startup error text live in artifactrules.CanonicalArtifactOrigin.
 func canonicalArtifactOrigin(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", nil
-	}
-	orig := canonicalPreviewOrigin(s, false)
-	if orig == "" {
-		return "", fmt.Errorf("artifacts.public_origin %q: must be a canonical http(s)://host[:port] origin without path, query, fragment, or credentials", raw)
-	}
-	u, err := url.Parse(orig)
-	if err != nil {
-		return "", fmt.Errorf("artifacts.public_origin %q: %w", raw, err)
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if u.Scheme != "https" && !isLoopbackArtifactHost(host) {
-		return "", fmt.Errorf("artifacts.public_origin %q: non-loopback publishing origin must use https://", raw)
-	}
-	return orig, nil
+	return artifactrules.CanonicalArtifactOrigin(raw)
 }
 
 func normalizeArtifactHost(raw string) string {

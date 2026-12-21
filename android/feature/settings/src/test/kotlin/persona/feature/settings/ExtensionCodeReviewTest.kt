@@ -221,7 +221,7 @@ class ExtensionCodeReviewTest {
 
         // 2. quietly() returning a fresh view: loaded diff stays
         actionResult = ExtensionUiResult(view = unloaded)
-        model.quietly("more", emptyMap()) { it }
+        model.quietly(ExtensionViewAction("more"), emptyMap()) { it }
         assertEquals(listOf("+loaded"), model.state.value.view!!.sections[0].items[0].hunks!!.single().lines)
 
         // 3. press() returning a fresh view: loaded diff stays

@@ -1,0 +1,67 @@
+# The Agents display settings' mappings (internal/assistant/agentprefs, #7891): GET / PUT
+# /api/v1/agents/display-settings (docs/protocol/protocol.md "Agents display settings") with the herdr tab name choice
+# and the cached quiet mode for Agent-introduced Unread (#19545), and the fleet book's sub-book of the hub's notes the
+# manager keeps: the pins (#18806) and the deleted sessions (#21216). Replay it from server/ on the commit before the
+# move, after its preparation commit (agents_display.go's settings in agents_display_settings.go of their own, the
+# BotMux Owner Union ID's wire left in agents_display.go):
+#   go run ./scripts/assistant_extract -export-members -set agents_display_settings.go,fleet_deleted.go,fleet_pins.go \
+#     -field zzagentprefs -to internal/assistant/agentprefs \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/agentprefs.map rewrite
+# It runs without -tests: the root's tests run the settings, the pins and the notes through a whole Service and stay
+# with the root's names, but for the keys and the cache they reach through the hooks (below). The rewrite moves the
+# three files (git mv), turns s.store, s.hello, s.appCall and s.handle into the Host's platform.Base and its Handle,
+# the Service members below into Host methods, decodeBody and writeBodyErr into reqbody's, fullRole into
+# requestrole.Full, and exports what the rest of the package uses. Then the hand edits, which the move's commit lists:
+# - The fleet book's fields the three files kept their state in (hideAgentIntro, hideAgentIntroAt, pinsMu, pins,
+#   deletedMu, hubDeleted) become the component's own, so the tool's Host.Fleet goes and c.host.Fleet().x is c.x.
+#   fleet.go's fleetBook holds the component instead, in one field (prefs, an atomic pointer); the Service gains no
+#   field, and the tool's zzagentprefs field and its rewrites of the rest of the package go: every root file it
+#   rewrote comes back from the commit before the move.
+# - The generated zzagentprefs_wire.go goes. agents_display.go, the root's, keeps the BotMux Owner Union ID's wire
+#   (service.go's botmuxOwnerComp cites the file) and gains the accessor s.agentPrefs() (made on first use through
+#   the fleet book's pointer and CompareAndSwap, so a Service a test builds as a literal gets one too), the adapter
+#   agentPrefsHost over platform.Base and platform.Routes with the Service in a field, and one-line forwarders under
+#   the root's names for the root files that still call them: useHerdrTabName (agentnaming_wire.go, lark_chat.go,
+#   lark_push.go, session_titles.go, target_resolve.go), hideAgentIntroducedUnread (fleet_push.go, fleetlive_wire.go),
+#   setPins and setHubDeleted (bus.go, fleet_events.go), pinsNow (fleet_events.go, fleet_sessions.go),
+#   sessionHiddenByHubDeletion (agents_highlights.go, fleet_routes.go, fleet_sessions.go), withoutHubDeleted
+#   (agent_archives.go, fleet_sessions.go) and filterHubDeletedInPlace (agent_archives.go). agents_routes.go calls
+#   s.agentPrefs().Routes(), and agents_highlights.go its ReadDisplay and LoadPins, as the root's tests call its
+#   ReadDisplay.
+# - Host.FleetLive is narrowed to LiveChanged (fleetlive's LiveChanged, not forced, the only call the settings make),
+#   and Host.BotmuxOwner to the component's Owner interface (Read, Save, SyncToNodes), which botmuxowner's Component
+#   answers. The Host embeds platform.Routes for Handle.
+# - The answer's record, the root's agentsDisplay, is assistantwire.AgentsDisplay (assistantwire/agents_list_view.go,
+#   beside the list's words it carries): agents_display.go keeps its name, so git records no rename, and an
+#   exported-field record written new in the component would not be carried (TestDomainLayers).
+# - agentprefs/host.go (the package doc, the layer, the Host, Owner, Component with the state fields, New); the docs
+#   of ReadDisplay, UseHerdrTabName and Routes. agentprefs/hooks.go: the six settings keys the root's tests seed or
+#   read (agents_display_test.go, agents_list_view_test.go, agents_highlights_test.go, agent_naming_test.go,
+#   feishu_cards_test.go) and the quiet mode's cache, which agent_introduced_unread_test.go reads and sets.
+# - The root's tests decode assistantwire.AgentsDisplay. TestAgentsDisplayUnavailable and
+#   TestAgentsDisplayRouteContract, which ran only the route on a store, move into the component; its own tests
+#   (agents_display_settings_test.go, fleet_pins_test.go, fleet_deleted_test.go) run on a fake Host over
+#   platformtest.FakeBase. logical_devices_capabilities_test.go scans the component's directory too.
+# - Comments: botmuxowner/agents_botmux_owner.go and devices/content_search.go name the component.
+#
+# What stays in the root, and why: the BotMux Owner Union ID's wire (above); fleet_mutes.go, whose mutes a #19908 test
+# file writes in the fleet book directly; the root's tests that run the settings, the pins and the notes through a
+# whole Service. The debt: the forwarders under the old names, until their callers call the component. Each has a
+# caller this move does not edit: bus.go, fleet_events.go, fleet_sessions.go, fleet_routes.go, agent_archives.go and
+# lark_chat.go are held by open PRs, and #19908's notice of the read-view moves names fleet_push.go as a file they
+# leave unchanged.
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host.
+host botmuxOwner BotmuxOwner
+host fleetLive FleetLive
+host fleetOn FleetOn
+
+# Root objects: shared packages.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+
+# What the rest of the package uses of the set, under the component's names.
+export readAgentsDisplay ReadDisplay
+export agentsDisplayRoutes Routes

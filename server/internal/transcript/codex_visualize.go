@@ -14,10 +14,11 @@ import (
 // visualization item so every client can do the same; without this the marker is invisible and only the bare path
 // shows. The bytes stay on the node and are served through the session visualization route after path checks.
 const (
-	vizStart = '\ue200'
-	vizSep   = '\ue202'
-	vizEnd   = '\ue201'
-	vizTag   = "visualize"
+	vizStart            = '\ue200'
+	vizSep              = '\ue202'
+	vizEnd              = '\ue201'
+	vizTag              = "visualize"
+	personaVisualPrefix = "::persona-visual{"
 )
 
 // VisualizationModeWide is the marker's wide mode (up to 1024 px); any other mode or "" is the regular surface.
@@ -30,13 +31,47 @@ type VisualizationRef struct {
 	Title string
 }
 
+// SplitVisualizations removes well-formed inline visualization directives (both Codex private-use markers and
+// standalone `::persona-visual{file="..." title="..." mode="wide"}` lines outside Markdown code fences) from
+// text and returns the remaining prose plus the references in order. Malformed markers or fenced examples are
+// kept verbatim in the prose.
+func SplitVisualizations(text string) (string, []VisualizationRef) {
+	return splitVisualizations(text)
+}
+
 // splitVisualizations removes the well-formed visualize markers from text and returns the prose that remains plus
 // the references in order. A malformed marker (bad JSON, a missing or relative path, an unknown mode) is kept in the
 // text verbatim, so nothing the model wrote is silently dropped.
 func splitVisualizations(text string) (string, []VisualizationRef) {
-	if !strings.ContainsRune(text, vizStart) {
+	hasCodex := strings.ContainsRune(text, vizStart)
+	hasDirective := strings.Contains(text, personaVisualPrefix)
+	if !hasCodex && !hasDirective {
 		return text, nil
 	}
+	var refs []VisualizationRef
+	cur := text
+	if hasCodex {
+		cur, refs = splitCodexVisualizations(cur)
+	}
+	if hasDirective {
+		var dirRefs []VisualizationRef
+		cur, dirRefs = splitPersonaVisualDirectives(cur)
+		if len(dirRefs) > 0 {
+			refs = append(refs, dirRefs...)
+		}
+	}
+	if len(refs) == 0 {
+		return text, nil
+	}
+	clean := strings.TrimSpace(cur)
+	// A marker sits on its own line; removing it leaves blank lines behind. Collapse runs of them, never paragraphs.
+	for strings.Contains(clean, "\n\n\n") {
+		clean = strings.ReplaceAll(clean, "\n\n\n", "\n\n")
+	}
+	return clean, refs
+}
+
+func splitCodexVisualizations(text string) (string, []VisualizationRef) {
 	var refs []VisualizationRef
 	var b strings.Builder
 	b.Grow(len(text))
@@ -82,12 +117,180 @@ func splitVisualizations(text string) (string, []VisualizationRef) {
 		refs = append(refs, ref)
 		text = after
 	}
-	clean := strings.TrimSpace(b.String())
-	// A marker sits on its own line; removing it leaves blank lines behind. Collapse runs of them, never paragraphs.
-	for strings.Contains(clean, "\n\n\n") {
-		clean = strings.ReplaceAll(clean, "\n\n\n", "\n\n")
+	return b.String(), refs
+}
+
+// splitPersonaVisualDirectives extracts standalone `::persona-visual{file="..." title="..." mode="wide"}` lines
+// outside Markdown fenced code blocks. Malformed directives and fenced code examples stay verbatim.
+func splitPersonaVisualDirectives(text string) (string, []VisualizationRef) {
+	lines := strings.Split(text, "\n")
+	var (
+		out       []string
+		refs      []VisualizationRef
+		fenceChar byte
+		fenceLen  int
+	)
+	for _, line := range lines {
+		cleanLine := strings.TrimSuffix(line, "\r")
+		if ch, n := markdownFenceMarker(cleanLine); n >= 3 {
+			if fenceLen == 0 {
+				fenceChar, fenceLen = ch, n
+			} else if ch == fenceChar && n >= fenceLen && isClosingFence(cleanLine, ch, n) {
+				fenceChar, fenceLen = 0, 0
+			}
+			out = append(out, line)
+			continue
+		}
+		if fenceLen == 0 {
+			trimmed := strings.TrimSpace(cleanLine)
+			if strings.HasPrefix(trimmed, personaVisualPrefix) && strings.HasSuffix(trimmed, "}") {
+				inner := trimmed[len(personaVisualPrefix) : len(trimmed)-1]
+				if ref, ok := parsePersonaVisualDirective(inner); ok {
+					refs = append(refs, ref)
+					continue
+				}
+			}
+		}
+		out = append(out, line)
 	}
-	return clean, refs
+	if len(refs) == 0 {
+		return text, nil
+	}
+	return strings.Join(out, "\n"), refs
+}
+
+func markdownFenceMarker(line string) (byte, int) {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) || (line[i] != '`' && line[i] != '~') {
+		return 0, 0
+	}
+	ch := line[i]
+	n := 0
+	for i+n < len(line) && line[i+n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0
+	}
+	if ch == '`' && strings.IndexByte(line[i+n:], '`') >= 0 {
+		return 0, 0
+	}
+	return ch, n
+}
+
+func isClosingFence(line string, ch byte, n int) bool {
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) < n {
+		return false
+	}
+	for i := range len(trimmed) {
+		if trimmed[i] != ch {
+			return false
+		}
+	}
+	return true
+}
+
+func hasVisualExt(p string) bool {
+	low := strings.ToLower(p)
+	return strings.HasSuffix(low, ".html") || strings.HasSuffix(low, ".htm") || strings.HasSuffix(low, ".svg")
+}
+
+func parsePersonaVisualDirective(inner string) (VisualizationRef, bool) {
+	var (
+		ref      VisualizationRef
+		seenFile bool
+		seenMode bool
+		seenName bool
+	)
+	i := 0
+	for i < len(inner) {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t') {
+			i++
+		}
+		if i >= len(inner) {
+			break
+		}
+		keyStart := i
+		for i < len(inner) && inner[i] >= 'a' && inner[i] <= 'z' {
+			i++
+		}
+		key := inner[keyStart:i]
+		if key == "" || i >= len(inner) || inner[i] != '=' {
+			return VisualizationRef{}, false
+		}
+		i++ // '='
+		if i >= len(inner) || inner[i] != '"' {
+			return VisualizationRef{}, false
+		}
+		i++ // opening '"'
+		var val strings.Builder
+		closed := false
+		for i < len(inner) {
+			c := inner[i]
+			if c == '"' {
+				i++
+				closed = true
+				break
+			}
+			if c == '\\' {
+				i++
+				if i >= len(inner) || (inner[i] != '"' && inner[i] != '\\') {
+					return VisualizationRef{}, false
+				}
+				val.WriteByte(inner[i])
+				i++
+				continue
+			}
+			if c < 0x20 || c == 0x7f {
+				return VisualizationRef{}, false
+			}
+			val.WriteByte(c)
+			i++
+		}
+		if !closed {
+			return VisualizationRef{}, false
+		}
+		if i < len(inner) && inner[i] != ' ' && inner[i] != '\t' {
+			return VisualizationRef{}, false
+		}
+		s := val.String()
+		switch key {
+		case "file":
+			if seenFile {
+				return VisualizationRef{}, false
+			}
+			seenFile = true
+			ref.Path = s
+		case "mode":
+			if seenMode {
+				return VisualizationRef{}, false
+			}
+			seenMode = true
+			ref.Mode = s
+		case "title":
+			if seenName {
+				return VisualizationRef{}, false
+			}
+			seenName = true
+			ref.Title = s
+		default:
+			return VisualizationRef{}, false
+		}
+	}
+	if ref.Path == "" || !isAbsVisualizationPath(ref.Path) || !hasVisualExt(ref.Path) {
+		return VisualizationRef{}, false
+	}
+	if ref.Mode != "" && ref.Mode != VisualizationModeWide {
+		return VisualizationRef{}, false
+	}
+	if len(ref.Title) > 256 {
+		return VisualizationRef{}, false
+	}
+	return ref, true
 }
 
 // isAbsVisualizationPath reports whether p is an absolute path on either Unix (/...) or Windows (drive C:\... / C:/...

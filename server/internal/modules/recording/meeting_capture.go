@@ -14,7 +14,6 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/recordingwire"
@@ -24,17 +23,17 @@ import (
 // (such as the Feishu / Lark meeting bot) to upload recording state, stream 16 kHz mono PCM16 audio into hub
 // transcription, stop meetings, and manage capture metadata without device credentials.
 
-// putKBRecording stores an upload into knowledge base e through the same writer, transcription readiness, wake,
+// putKBRecording stores an upload through the same writer, transcription readiness, wake,
 // and hub-mode upload path as PUT /api/v1/recordings/{id}.
-func (s *Recordings) putKBRecording(e *kb.Engine, id string, u recordingwire.RecordingUpload) (recordingwire.RecordingPut, error) {
+func (s *Recordings) putKBRecording(store transcriptionStore, id string, u recordingwire.RecordingUpload) (recordingwire.RecordingPut, error) {
 	meeting := strings.EqualFold(strings.TrimSpace(string(u.Kind)), string(recordingwire.RecordingMeeting))
 	if meeting {
 		// Whether hub transcription is ready is read under the knowledge base's locks (the first upload naming the
 		// hub), as it stands: probed here first, and waited for while no answer stands (the choice just changed),
 		// so a probe in flight never makes a ready hub look unavailable.
-		s.transcriptionReadyAwait()
+		s.h.TranscriptionReadyAwait()
 	}
-	put, err := writersOf(e).PutRecording(id, u, time.Now())
+	put, err := store.writers.PutRecording(id, u, time.Now())
 	if err != nil {
 		return put, err
 	}
@@ -45,7 +44,7 @@ func (s *Recordings) putKBRecording(e *kb.Engine, id string, u recordingwire.Rec
 		s.kbWake()
 	}
 	if put.Status == recordingwire.RecordingStored && put.Transcription == recordingwire.TranscriptionHub {
-		s.hubUploaded(e, rid, put.Segments, u.Complete) // the timeline, the recorder's text (as stored), the fallback
+		s.hubUploaded(store, rid, put.Segments, u.Complete) // the timeline, the recorder's text (as stored), the fallback
 	}
 	return put, nil
 }
@@ -65,7 +64,7 @@ func (c capturePort) Put(ctx context.Context, id string, u recordingwire.Recordi
 	if !c.s.meetingWritable(ctx, e) {
 		return recordingwire.RecordingPut{}, kbwire.ErrReadOnly
 	}
-	return c.s.putKBRecording(e, id, u)
+	return c.s.putKBRecording(transcriptionOf(e), id, u)
 }
 
 func (c capturePort) OpenFeed(ctx context.Context, id string, cb recordingwire.CaptureCallbacks) (recordingwire.CaptureFeed, error) {
@@ -73,19 +72,20 @@ func (c capturePort) OpenFeed(ctx context.Context, id string, cb recordingwire.C
 	if err != nil {
 		return nil, err
 	}
-	aw, err := writersOf(e).AudioOpen(id)
-	if code := c.s.audioRefusal(ctx, e, err); code != "" {
+	store := transcriptionOf(e)
+	aw, err := store.writers.AudioOpen(id)
+	if code := c.s.audioRefusal(c.s.meetingWritable(ctx, e), err); code != "" {
 		if aw != nil {
 			_ = aw.Close()
 		}
 		return nil, &recordingwire.CaptureFeedError{Code: code, Err: audioRefusalErr(code, err)}
 	}
 	rid, _ := recordingwire.RecordingID(id)
-	if _, rec, err := writersOf(e).MeetingRead(rid); err == nil && rec.Stopped() {
+	if _, rec, err := store.writers.MeetingRead(rid); err == nil && rec.Stopped() {
 		_ = aw.Close()
 		return nil, &recordingwire.CaptureFeedError{Code: codeRecordingStopped, Err: recordingwire.ErrRecordingStopped}
 	}
-	run := c.s.hubRunFor(e, rid)
+	run := c.s.hubRunFor(store, rid)
 	if run == nil {
 		_ = aw.Close()
 		return nil, &recordingwire.CaptureFeedError{Code: codeTranscriptionFinal, Err: recordingwire.ErrTranscriptionFinal}
@@ -97,7 +97,7 @@ func (c capturePort) OpenFeed(ctx context.Context, id string, cb recordingwire.C
 	}
 	f := &captureFeed{
 		s:        c.s,
-		e:        e,
+		writers:  store.writers,
 		rid:      rid,
 		aw:       aw,
 		run:      run,
@@ -114,7 +114,7 @@ func (c capturePort) Stop(ctx context.Context, id string) (recordingwire.Capture
 	if err != nil {
 		return "", err
 	}
-	return c.s.stopMeeting(ctx, e, id)
+	return c.s.stopMeeting(ctx, transcriptionOf(e), id)
 }
 
 func (c capturePort) SetAttendance(ctx context.Context, id, attendance string) error {
@@ -197,7 +197,8 @@ func (c capturePort) AskFromCaptions(ctx context.Context, id, askID string, at f
 	if err != nil {
 		return recordingwire.LiveAsk{}, err
 	}
-	a, done, err := c.s.askStart(ctx, e, id, askRequest{ID: askID, At: &at, Captions: true}, string(c.s.lang(ctx)))
+	w := writersOf(e)
+	a, done, err := c.s.askStart(ctx, w, id, askRequest{ID: askID, At: &at, Captions: true}, string(c.s.lang(ctx)))
 	if err != nil {
 		return a, err
 	}
@@ -207,7 +208,7 @@ func (c capturePort) AskFromCaptions(ctx context.Context, id, askID string, at f
 		case <-ctx.Done():
 		}
 	}
-	if now, ok := c.s.askNow(e, id, a.ID); ok {
+	if now, ok := c.s.askNow(w, id, a.ID); ok {
 		a = now
 	}
 	return a, nil
@@ -266,10 +267,11 @@ func (c capturePort) LiveSnapshot(ctx context.Context, id string) (recordingwire
 		if rec.Conv.Capture != nil {
 			snap.CardMessageID = rec.Conv.Capture.CardMessageID
 			snap.CardChatID = rec.Conv.Capture.CardChatID
+			snap.Owner = rec.Conv.Capture.Owner
 		}
 	}
 	if rec.MinutesState == recordingwire.MinutesReady {
-		if m, merr := e.Store.ReadMinutes(string(rec.ID)); merr == nil && m != nil {
+		if m, merr := writers.ReadMinutesDoc(e.RecordingCore().KBDoc(), rec.ID); merr == nil && m != nil {
 			cp := *m
 			snap.Minutes = &cp
 		}
@@ -309,8 +311,48 @@ func (c capturePort) RegisterDocReader(kind recordingwire.CaptureKind, fn record
 	c.s.docReadersMu.Unlock()
 }
 
-// readCaptureDoc invokes registered read-only document readers (preferring rec's capture kind first) to read rawURL.
+func (c capturePort) RegisterWaitStopper(kind recordingwire.CaptureKind, fn recordingwire.CaptureWaitStopper) {
+	if c.s == nil || kind == "" {
+		return
+	}
+	c.s.waitStoppersMu.Lock()
+	if c.s.waitStoppers == nil {
+		c.s.waitStoppers = map[recordingwire.CaptureKind]recordingwire.CaptureWaitStopper{}
+	}
+	if fn == nil {
+		delete(c.s.waitStoppers, kind)
+	} else {
+		c.s.waitStoppers[kind] = fn
+	}
+	c.s.waitStoppersMu.Unlock()
+}
+
+// stopWaiting asks the registered capture kinds to end recording id, one they hold before it is written: whether one
+// did.
+func (s *Recordings) stopWaiting(ctx context.Context, id string) bool {
+	s.waitStoppersMu.RLock()
+	stoppers := make([]recordingwire.CaptureWaitStopper, 0, len(s.waitStoppers))
+	for _, fn := range s.waitStoppers {
+		if fn != nil {
+			stoppers = append(stoppers, fn)
+		}
+	}
+	s.waitStoppersMu.RUnlock()
+	for _, fn := range stoppers {
+		if fn(ctx, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// readCaptureDoc invokes registered read-only document readers (preferring rec's capture kind first) to read rawURL for
+// rec, and for whom rec's capture keeps it was recorded for (none known: only a session going on may say).
 func (s *Recordings) readCaptureDoc(ctx context.Context, rec recordingwire.Recording, rawURL string, allowOwnerFallback bool) (recordingwire.CaptureDoc, bool, error) {
+	in := recordingwire.CaptureDocRead{URL: rawURL, RecordingID: rec.ID, AllowOwnerFallback: allowOwnerFallback}
+	if rec.Conv != nil && rec.Conv.Capture != nil {
+		in.Owner = rec.Conv.Capture.Owner
+	}
 	preferred := captureKindForRecording(rec)
 	s.docReadersMu.RLock()
 	var readers []recordingwire.CaptureDocReader
@@ -326,7 +368,7 @@ func (s *Recordings) readCaptureDoc(ctx context.Context, rec recordingwire.Recor
 	}
 	s.docReadersMu.RUnlock()
 	for _, fn := range readers {
-		doc, ok, err := fn(ctx, rawURL, allowOwnerFallback)
+		doc, ok, err := fn(ctx, in)
 		if ok || err != nil {
 			return doc, ok, err
 		}
@@ -367,11 +409,10 @@ func (c capturePort) UpsertArtifact(ctx context.Context, id string, in recording
 		return recordingwire.Artifact{}, false, kbwire.ErrReadOnly
 	}
 	if in.UsedOwnerToken {
-		if docSensitiveInKB(e, in.URL) {
-			in.Content = ""
+		var sensitive bool
+		in.Content, sensitive = e.FilterMeetingDocument(in.Content, in.URL)
+		if sensitive {
 			in.UnreadableReason = sensitiveMeetingDocReason
-		} else if in.Content != "" {
-			in.Content = kb.WithoutPrivateProfile(in.Content)
 		}
 	}
 	art, material, err := writersOf(e).ArtifactUpsert(id, in)
@@ -692,12 +733,12 @@ func cloneGaps(v any) [][2]float64 {
 
 // captureFeed implements recordingwire.CaptureFeed over an attached capturePeer, AudioWriter, and hubRun.
 type captureFeed struct {
-	s    *Recordings
-	e    *kb.Engine
-	rid  string
-	aw   *writers.AudioWriter
-	run  *hubRun
-	peer *capturePeer
+	s       *Recordings
+	writers *writers.Writers
+	rid     string
+	aw      *writers.AudioWriter
+	run     *hubRun
+	peer    *capturePeer
 
 	mu        sync.Mutex
 	started   bool
@@ -738,7 +779,7 @@ func (f *captureFeed) Start(timeline *recordingwire.Timeline) error {
 		tl = &cp
 	}
 	from := f.aw.HeldTo()
-	held, _ := writersOf(f.e).AudioHeld(f.rid)
+	held, _ := f.writers.AudioHeld(f.rid)
 	gaps := recordingwire.GapsIn(held, 0, from)
 	if gaps == nil {
 		gaps = [][2]float64{}
@@ -950,7 +991,7 @@ func (f *captureFeed) End(at float64) error {
 	if ackDone != nil {
 		<-ackDone
 	}
-	f.s.audioEnd(f.e, f.run, f.peer, f.aw, f.rid, at)
+	f.s.audioEnd(f.writers, f.run, f.peer, f.aw, f.rid, at)
 	f.detach(true)
 	<-f.peer.done
 	if code := f.peer.errorCode(); code != "" {

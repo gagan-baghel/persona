@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -55,6 +56,33 @@ func storedSelection(t *testing.T, s *Service) *kb.Selection {
 		t.Fatal(err)
 	}
 	return sel
+}
+
+func TestHistoryStopNotification(t *testing.T) {
+	for _, mode := range []string{"sent", "held", "failed"} {
+		t.Run(mode, func(t *testing.T) {
+			s, hub := newQuietServiceOn(t, &memStore{})
+			switch mode {
+			case "failed":
+				hub.failNotify = 1
+			case "held":
+				hub.notifyResult = NotifyResult{OK: true, Held: true, Reason: "ln_p1_held"}
+			}
+			(knowledgeHost{s: s}).HistoryNotice(t.Context(), "Import paused", "Review the plan")
+			if pushes := hub.pushed(); mode != "failed" && (len(pushes) != 1 || pushes[0].Body != "Review the plan" || pushes[0].Link != "/kb") {
+				t.Fatal("missing push")
+			}
+			var saved struct {
+				Items []assistantwire.NotificationRecord
+			}
+			if ok, err := s.store().Setting(t.Context(), notifylog.LogSettingKey, &saved); !ok || err != nil {
+				t.Fatalf("saved notice: %v, %v", ok, err)
+			}
+			if entries := saved.Items; len(entries) != 1 || entries[0].Source != cardKBHistory || entries[0].DeliveryFailed != (mode == "failed") || (entries[0].DeliveryReason != "") != (mode == "failed") || entries[0].Held != (mode == "held") || entries[0].Body != "Review the plan" {
+				t.Errorf("unexpected history notification: %+v", entries)
+			}
+		})
+	}
 }
 
 // The tools: listing makes the plan (nothing approved, nothing run) grouped by what the selection reads; set changes
@@ -189,8 +217,12 @@ func TestHistoryTools(t *testing.T) {
 	fh.answerApp(AppConnectors, assistantwire.ConnectorsHistoryChats, func(json.RawMessage) (any, error) {
 		return assistantwire.HistoryChatsResult{Chats: append(renamed, connectorwire.HistoryChat{ID: "d2", Name: "Direct Two", Kind: "dm"})}, nil
 	})
+	pushes := len(fh.pushed())
 	out = runHistoryTool(t, s, "kb_history_plan", `{"source":"chat"}`)
 	p, _, _ = loadHistoryPlanErr(t, data, "chat")
+	if got := fh.pushed(); len(got) != pushes+1 || got[pushes].Title != i18n.T(l, "assistant-kb_history.plan_changed_title") {
+		t.Fatal("missing plan review push")
+	}
 	if p.ApprovedAt != nil || !strings.Contains(out, i18n.T(l, "assistant-kb_history.plan_changed", i18n.Args{"count": 1})) {
 		t.Fatalf("approval after new chats: %s", out)
 	}

@@ -139,11 +139,8 @@ func catalogClaudeEfforts(id string) []string {
 	if !strings.HasPrefix(normalizeCatalogID(id), "claude") {
 		return nil
 	}
-	c, ok := CatalogModel(id)
-	if !ok || c.NoEffort {
-		return nil
-	}
-	return proto.ProjectEfforts(c.Efforts, proto.EffortLevels)
+	// catalogEfforts also reads past a serving channel's suffix ("claude-opus-5-5-region").
+	return catalogEfforts(id)
 }
 
 // inheritedModel copies capabilities only. The name stays empty; price and routing are not catalog fields.

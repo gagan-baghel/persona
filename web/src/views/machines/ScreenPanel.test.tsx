@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
+import { SidePanelHeaderContext } from "../../lib/panel";
 import { getState, reset } from "../../lib/store";
 import type { Machine } from "../../lib/types";
 import { ScreenPanel } from "./ScreenPanel";
@@ -77,5 +78,56 @@ describe("the live screen's side panel", () => {
     act(() => button(t("sidepanel.screen_window"))!.click());
     expect(open).toHaveBeenCalledWith(expect.stringMatching(/\/screen\/mac$/), "persona-screen-mac", expect.any(String));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Under the workspace's Screen tab (#30419): the computer alone names it, a dropped connection is tried again, and the
+// picture it showed when it went is drawn, dimmed, until the screen is live again.
+describe("the Screen tab's screen", () => {
+  const inTab = (key: string) => (
+    <SidePanelHeaderContext.Provider value={{ compact: true }}>
+      <ScreenPanel key={key} mid="mac" onClose={() => {}} />
+    </SidePanelHeaderContext.Provider>
+  );
+  const rootOf = (doc: Document) => doc.body ?? doc.documentElement ?? doc.appendChild(doc.createElement("html"));
+  const drawScreen = (doc: Document) => {
+    const stage = doc.createElement("div");
+    stage.dataset.testid = "screen";
+    const canvas = doc.createElement("canvas");
+    canvas.width = 4;
+    canvas.height = 3;
+    canvas.toDataURL = () => "data:image/jpeg;base64,AAAA";
+    stage.append(canvas);
+    rootOf(doc).append(stage);
+  };
+
+  it("asks the page to retry and shows the last picture until the screen is live", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+    try {
+      act(() => root.render(inTab("first")));
+      const frame = host.querySelector("iframe")!;
+      expect(frame.getAttribute("src")).toMatch(/#panel=1&name=Mac%20Studio&retry=1$/);
+      expect(host.querySelector("[data-screen-last-frame]")).toBeNull();
+      drawScreen(frame.contentDocument!);
+      act(() => root.render(<></>));
+      act(() => root.render(inTab("again")));
+      const last = host.querySelector("[data-screen-last-frame]");
+      expect(last?.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
+      expect(last?.textContent).toBe(t("sidepanel.screen_reconnecting"));
+      const live = host.querySelector("iframe")!.contentDocument!;
+      const page = live.createElement("div");
+      page.dataset.screenPhase = "live";
+      rootOf(live).append(page);
+      act(() => vi.advanceTimersByTime(300));
+      expect(host.querySelector("[data-screen-last-frame]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the page as before outside the workspace", () => {
+    act(() => root.render(<ScreenPanel mid="mac" onClose={() => {}} />));
+    expect(host.querySelector("iframe")!.getAttribute("src")).not.toContain("retry");
+    expect(host.querySelector("[data-screen-last-frame]")).toBeNull();
   });
 });

@@ -188,3 +188,60 @@ func BenchmarkExchangeKnownLength(b *testing.B) {
 		}
 	}
 }
+
+func TestCLIAdmissionHTTPAndHello(t *testing.T) {
+	for _, tc := range []struct {
+		name, hello, code string
+	}{
+		{"compatible", `{"type":"hello","protocol":1,"min_client_protocol":2,"features":["ready"]}`, ""},
+		{"future protocol", `{"type":"hello","protocol":1,"min_client_protocol":3}`, "app_too_old"},
+		// The CLI has no native build number and is exempt from the single
+		// cross-platform min_app_build floor, even when the hub advertises one.
+		{"build floor ignored by CLI", `{"type":"hello","protocol":1,"min_app_build":999999999999}`, ""},
+		{"older hub", `{"type":"hello","protocol":0}`, "hub_too_old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Persona-Client") != "cli/dev" || r.Header.Get("X-Persona-Client-Protocol") != "2" ||
+					r.Header.Get("X-Persona-Min-Hub-Protocol") != "1" {
+					t.Errorf("missing CLI declaration on %s", r.URL.Path)
+				}
+				if r.URL.Path != "/api/v1/ws" {
+					io.WriteString(w, "{}")
+					return
+				}
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.CloseNow()
+				_ = conn.Write(r.Context(), websocket.MessageText, []byte(tc.hello))
+				if tc.code == "" {
+					_, _, _ = conn.Read(r.Context()) // A live Hub sends no second frame.
+					return
+				}
+				_ = conn.Write(r.Context(), websocket.MessageText, []byte(fmt.Sprintf(`{"type":"error","code":%q,"error":"incompatible"}`, tc.code)))
+				_ = conn.Close(websocket.StatusPolicyViolation, tc.code)
+			}))
+			defer srv.Close()
+			base, _ := BaseURL(srv.URL)
+			c := New(base, "test", i18n.En, 3*time.Second).WithManager("fixture")
+			if _, err := c.JSON(t.Context(), http.MethodGet, "/api/v1/machines", nil, 64, &struct{}{}); err != nil {
+				t.Fatal(err)
+			}
+			var hello struct{ Type string }
+			err := c.Hello(t.Context(), &hello)
+			if tc.code == "" {
+				if err != nil || hello.Type != "hello" {
+					t.Fatalf("compatible hello: %+v %v", hello, err)
+				}
+				return
+			}
+			var refusal *HTTPError
+			if !errors.As(err, &refusal) || refusal.Code != tc.code || hello.Type != "" {
+				t.Fatalf("rejected hello was exposed: %+v, error %v", hello, err)
+			}
+		})
+	}
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_tasks_panes_show_session">Show conversation</string>
+    <string name="agents_tasks_panes_hide_session">Hide conversation</string>
+    <string name="agents_tasks_panes_show_detail">Show task details</string>
+    <string name="agents_tasks_panes_hide_detail">Hide task details</string>
+    <string name="agents_tasks_panes_toggle_with_status">%1$s · %2$s</string>
+    <string name="agents_tasks_panes_session_label">Conversation</string>
+    <string name="agents_tasks_panes_subtasks">Subtasks</string>
+    <string name="agents_tasks_panes_empty">No Agent is working on this task yet</string>
+    <string name="agents_tasks_panes_empty_body">Hand this task to an Agent to follow the conversation here.</string>
+    <string name="agents_tasks_panes_agent_show_here">Show here</string>
+    <string name="agents_tasks_panes_showing_here">Showing</string>
+    <string name="agents_tasks_panes_select_title">Select a task</string>
+    <string name="agents_tasks_panes_select_body">Choose a task from the list to see its details and conversation.</string>
+</resources>

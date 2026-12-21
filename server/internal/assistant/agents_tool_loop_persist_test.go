@@ -217,40 +217,41 @@ func TestToolLoopDisabledStateDoesNotReturn(t *testing.T) {
 	}
 }
 
-type blockingLoopStore struct {
-	*workMemStore
+// loopSaveGate.hold, as a workMemStore's putSetting, holds the first tool loop write after block is set until release.
+type loopSaveGate struct {
 	block            atomic.Bool
 	entered, release chan struct{}
 }
 
-func (s *blockingLoopStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == toolLoopsSetting && s.block.CompareAndSwap(true, false) {
-		close(s.entered)
+func (g *loopSaveGate) hold(ctx context.Context, key string) error {
+	if key == toolLoopsSetting && g.block.CompareAndSwap(true, false) {
+		close(g.entered)
 		select {
-		case <-s.release:
+		case <-g.release:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return s.workMemStore.PutSetting(ctx, key, value)
+	return nil
 }
 
 func TestToolLoopInputDuringDecisionSavePreventsInterrupt(t *testing.T) {
-	_, f, original, _, card := persistentLoopFixture(t)
-	store := &blockingLoopStore{workMemStore: original, entered: make(chan struct{}), release: make(chan struct{})}
+	_, f, store, _, card := persistentLoopFixture(t)
+	gate := &loopSaveGate{entered: make(chan struct{}), release: make(chan struct{})}
+	store.putSetting = gate.hold
 	s := newServiceOn(t, f, store)
 	s.work.switches = &TriageSwitches{Enabled: true, ToolLoop: true}
 	if err := s.loadToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	store.block.Store(true)
+	gate.block.Store(true)
 	done := make(chan error, 1)
 	go func() {
 		_, err := s.toolLoopAnswer(context.Background(), card.ID, proto.Resolution{Answers: map[string]string{card.Questions[0].Question: card.Questions[0].Options[0].Label}})
 		done <- err
 	}()
 	select {
-	case <-store.entered:
+	case <-gate.entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("save did not start")
 	}
@@ -271,11 +272,11 @@ func TestToolLoopInputDuringDecisionSavePreventsInterrupt(t *testing.T) {
 		select {
 		case <-tick.C:
 		case <-deadline.C:
-			close(store.release)
+			close(gate.release)
 			t.Fatal("input did not invalidate the card")
 		}
 	}
-	close(store.release)
+	close(gate.release)
 	select {
 	case err := <-done:
 		if err != nil {

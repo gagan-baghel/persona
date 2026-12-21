@@ -2,12 +2,11 @@
 """Fetch pinned inputs and build the static Ghostty VT archive without network access."""
 import argparse
 from contextlib import contextmanager
-import fcntl
 from functools import cached_property
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import plistlib
 import re
@@ -15,7 +14,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
+import zipfile
+
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import msvcrt
+else:
+    import fcntl
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / "build"
@@ -25,6 +32,7 @@ PATCHES = sorted((ROOT / "patches").glob("*.patch"))
 SHA256_NAME = re.compile(r"[0-9a-f]{64}")
 APPLE_SDK_ENV = "PERSONA_TERMINAL_VT_APPLE_SDK"
 APPLE_TARGET = re.compile(r"^[^-]+-(?:driverkit|ios|maccatalyst|macos|tvos|visionos|watchos)(?:[.-]|$)")
+WINDOWS_TARGET = re.compile(r"^[^-]+-windows(?:[.-]|$)")
 
 
 def say(message):
@@ -60,19 +68,52 @@ def content_key(*values):
 
 
 def host():
-    cpu = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64"}.get(platform.machine())
-    system = {"Darwin": "macos", "Linux": "linux"}.get(platform.system())
+    cpu = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "AMD64": "x86_64"}.get(platform.machine())
+    system = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(platform.system())
     if cpu is None or system is None:
         raise ValueError(f"unsupported build host {platform.system()} {platform.machine()}")
     return f"{cpu}-{system}"
+
+
+def unzip_without_top_directory(archive, destination):
+    """Unpack a zip like tar --strip-components 1: Zig ships zips for Windows hosts, which GNU tar cannot read."""
+    with zipfile.ZipFile(archive) as bundle:
+        for member in bundle.infolist():
+            relative = PurePosixPath(*PurePosixPath(member.filename).parts[1:])
+            if not relative.parts:
+                continue
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"unsafe path {member.filename} in {archive}")
+            target = destination.joinpath(*relative.parts)
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(member) as source, target.open("wb") as output:
+                shutil.copyfileobj(source, output)
 
 
 @contextmanager
 def cache_lock(directory):
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+        if not WINDOWS:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+            return
+        # Windows has no flock: lock the file's first byte and wait as flock does (msvcrt's own wait gives up in 10 s).
+        lock.seek(0)
+        while True:
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except PermissionError:
+                time.sleep(0.2)
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def command(arguments, **kwargs):
@@ -94,8 +135,11 @@ class Build:
         elif custom_cache:
             self.cache = Path(custom_cache).expanduser().resolve()
         else:
-            parent = (Path.home() / "Library/Caches" if platform.system() == "Darwin"
-                      else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
+            if WINDOWS:
+                parent = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+            else:
+                parent = (Path.home() / "Library/Caches" if platform.system() == "Darwin"
+                          else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
             self.cache = (parent / "persona/terminal-vt").resolve()
 
     def __enter__(self):
@@ -156,7 +200,12 @@ class Build:
             entry.mkdir(parents=True, exist_ok=True)
             ready.unlink(missing_ok=True)
             with tempfile.TemporaryDirectory(dir=self.tmp, prefix="unpack.") as staging:
-                command(["tar", "-xf", archive, "--strip-components", "1", "-C", staging])
+                if pin["url"].endswith(".zip"):
+                    unzip_without_top_directory(archive, Path(staging))
+                else:
+                    # On Windows this is the system's tar.exe (bsdtar): Windows looks in its system directory before
+                    # PATH, so not Git Bash's GNU tar, which would take C:\ for a remote host.
+                    command(["tar", "-xf", archive, "--strip-components", "1", "-C", staging])
                 for patch in patches:
                     command(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", patch], cwd=staging)
                 if contents.exists():
@@ -167,7 +216,7 @@ class Build:
 
     @cached_property
     def zig(self):
-        return self.asset("zig", MANIFEST["zig"]["hosts"][host()]) / "zig"
+        return self.asset("zig", MANIFEST["zig"]["hosts"][host()]) / ("zig.exe" if WINDOWS else "zig")
 
     @cached_property
     def source(self):
@@ -260,10 +309,14 @@ class Build:
                 "-Dsimd=" + str(defaults["simd"]).lower(), "-Dstrip=" + str(strip).lower(),
             ], cwd=source, env=env)
 
-        return self.cached_artifact("ghostty-" + target, key, compile_archive) / "lib/libghostty-vt.a"
+        # Zig names a static library for Windows targets <name>.lib; Ghostty's is ghostty-vt-static.
+        archive = "lib/ghostty-vt-static.lib" if WINDOWS_TARGET.match(target) else "lib/libghostty-vt.a"
+        return self.cached_artifact("ghostty-" + target, key, compile_archive) / archive
 
 
 def main():
+    # The shell scripts read these lines: end them with LF on every host, not CRLF as Windows' text mode would.
+    sys.stdout.reconfigure(newline="\n")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tmp", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)

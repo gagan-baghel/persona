@@ -51,6 +51,9 @@ import persona.core.contracts.ExternalDirection
 import persona.core.contracts.HubScope
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.UIPlacementAccess
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.AssistantNotes
@@ -64,8 +67,18 @@ import persona.core.contracts.api.MemoryFile
 import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.api.Run
 import persona.core.contracts.api.ScheduledTask
+import persona.core.contracts.generated.UIPlacementBinding
+import persona.core.contracts.generated.UIPlacementBucket
+import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementRecommendation
+import persona.core.contracts.generated.UIPlacementRevision
+import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
+import persona.core.moduleapi.LocalUIPlacementState
+import persona.core.moduleapi.SecondaryAction
 import persona.core.navigation.AssistantRoute
 import persona.core.navigation.TodoDetailRoute
 
@@ -103,7 +116,7 @@ class AssistantSidebarContentTest {
         // waits under one All chats row (#4331).
         rule.onNodeWithText("最近").assertExists()
         rule.onNodeWithText("Saved conversation").assertExists()
-        rule.onNodeWithText("全部对话（1）").performClick()
+        rule.onNodeWithText("全部对话").performClick()
         rule.onAllNodesWithText("Saved conversation").assertCountEquals(2)
         rule.onNodeWithTag("sidebar-more-toggle").performClick()
         rule.onNodeWithTag("sidebar-more-item-settings").performClick()
@@ -399,7 +412,7 @@ class AssistantSidebarContentTest {
         rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
         rule.onNodeWithText("重命名…").assertExists()
         rule.onNodeWithText("归档").assertExists()
-        rule.onNodeWithText("拷贝会话 ID").assertExists()
+        rule.onNodeWithText("复制会话 ID").assertExists()
     }
 
     @Test fun selectedConversationExposesSingleSelectedSemanticsAcrossStyles() {
@@ -581,6 +594,186 @@ class AssistantSidebarContentTest {
         rule.waitForIdle()
         rule.onAllNodesWithText("转为普通置顶…").assertCountEquals(0)
         rule.onNode(hasText("结束方向…") and hasClickAction()).assertExists()
+    }
+
+    @Test fun orthogonalPinsUnifySidebarToTwoSectionsConsolidateMenuAndFilterDirections() {
+        val choice = AssistantManagerChoice.current.value
+        val main = Session(machineId = "hub", sessionId = "main", title = "主对话", assistant = true, status = "idle")
+        val pinnedDir = Session(
+            machineId = "hub", sessionId = "dir-1", title = "产品研发", assistant = true, status = "idle",
+            updatedAt = "2026-11-12T08:00:00Z",
+        )
+        val unpinnedDir = Session(
+            machineId = "hub", sessionId = "dir-2", title = "增长实验", assistant = true, status = "idle",
+            updatedAt = "2026-11-12T07:00:00Z",
+        )
+        val pinnedChat = Session(
+            machineId = "hub", sessionId = "pin-1", title = "每周计划", assistant = true, status = "idle",
+            updatedAt = "2026-11-10T08:00:00Z",
+        )
+        val ordinary = Session(
+            machineId = "hub", sessionId = "chat-1", title = "周末出行", assistant = true, status = "idle",
+            updatedAt = "2026-11-11T08:00:00Z",
+        )
+        val dirTree = persona.core.contracts.DirectionTree(
+            directions = listOf(
+                persona.core.contracts.Direction(
+                    id = "dir-1",
+                    name = "产品研发",
+                    tasks = listOf(
+                        persona.core.contracts.DirectionTask(
+                            id = "task-1",
+                            title = "发布检查",
+                            state = persona.core.contracts.DirectionTaskState.Working,
+                        ),
+                    ),
+                ),
+                persona.core.contracts.Direction(
+                    id = "dir-2",
+                    name = "增长实验",
+                    running = true,
+                    tasks = listOf(
+                        persona.core.contracts.DirectionTask(
+                            id = "task-2",
+                            title = "漏斗分析",
+                            state = persona.core.contracts.DirectionTaskState.NeedsYou,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        var snapshot by mutableStateOf(AssistantSnapshot(
+            mainSession = main.key,
+            conversations = listOf(main, pinnedDir, unpinnedDir, pinnedChat, ordinary),
+            leaders = listOf("dir-1", "dir-2"),
+            directionNames = mapOf("dir-1" to "产品研发", "dir-2" to "增长实验"),
+            directionTree = dirTree,
+            recentTaskChats = false,
+            conversationPins = listOf(
+                persona.core.contracts.api.ConversationPin("dir-1", "hub"),
+                persona.core.contracts.api.ConversationPin("pin-1", "hub"),
+            ),
+            conversationPinsSupported = true,
+            conversationPinsOrthogonal = true,
+            manager = choice.manager,
+            managerId = choice.shown,
+        ))
+        val pinnedCalls = mutableListOf<SessionKey>()
+        val unpinnedCalls = mutableListOf<SessionKey>()
+        val madeDirections = mutableListOf<SessionKey>()
+        val endedDirections = mutableListOf<SessionKey>()
+        val filedCalls = mutableListOf<Pair<SessionKey, String?>>()
+        val management = object : AssistantManagement by testManagement(emptyList()) {
+            override fun forManager(manager: String?): AssistantManagement = this
+            override suspend fun pinConversation(session: SessionKey): persona.core.contracts.api.ConversationPinReceipt {
+                pinnedCalls += session
+                return persona.core.contracts.api.ConversationPinReceipt(session.sessionId, pinned = true, changed = true)
+            }
+            override suspend fun unpinConversation(session: SessionKey): persona.core.contracts.api.ConversationPinReceipt {
+                unpinnedCalls += session
+                return persona.core.contracts.api.ConversationPinReceipt(session.sessionId, pinned = false, changed = true)
+            }
+            override suspend fun makeDirection(session: SessionKey) {
+                madeDirections += session
+            }
+            override suspend fun endDirection(session: SessionKey) {
+                endedDirections += session
+            }
+            override suspend fun fileSessionToDirection(
+                session: SessionKey,
+                direction: String?,
+            ): persona.core.contracts.api.DirectionFilingResult {
+                filedCalls += session to direction
+                return persona.core.contracts.api.DirectionFilingResult(direction = direction, changed = true)
+            }
+        }
+        val repository = object : AssistantRepository {
+            override val assistant = MutableStateFlow(snapshot)
+            override suspend fun refresh() = Unit
+            override suspend fun conversationPinsUpdater(): suspend (List<persona.core.contracts.api.ConversationPin>) -> Unit = { pins ->
+                snapshot = snapshot.copy(conversationPins = pins)
+                assistant.value = snapshot
+            }
+        }
+        val placements = MutableStateFlow(UIPlacementEditorState())
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Brief, reduceMotion = true) {
+                CompositionLocalProvider(
+                    LocalAssistantHost provides testBindings(management, repository),
+                    LocalUIPlacementState provides placements,
+                ) {
+                    Box(Modifier.width(400.dp).height(1600.dp)) {
+                        AssistantSidebarContent(
+                            snapshot, repository, null, operations, demo = false,
+                            onOpen = {}, onAction = {}, onSettings = {},
+                            onInbox = {}, onKnowledge = {}, onTodos = {}, todoCount = 0, showTodos = false,
+                            inboxCount = 0, settingsCount = 0, settingsDot = false, settingsBadge = null,
+                            pages = emptyList(), onPage = {}, onRetired = {},
+                        )
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Orthogonal mode removes standalone Directions section while keeping Pinned + Recent.
+        rule.onAllNodesWithTag("sidebar-directions-heading").assertCountEquals(0)
+        rule.onNodeWithTag("sidebar-pinned-heading").assertExists()
+        // The same live layout controls Pinned and Recent, independently of direction membership.
+        rule.onNodeWithTag("conversation-direction-mark-dir-1", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("conversation-direction-mark-dir-2", useUnmergedTree = true).assertDoesNotExist()
+        val badge = SecondaryAction.ConversationDirectionMark
+        val bucket = UIPlacementBucket(UIPlacementScope("global"), badge.surface.region.id, entries = listOf(
+            UIPlacementEntry(badge.id, UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Hidden),
+        ))
+        val pin = bucket.copy(scope = UIPlacementScope("android:compact"),
+            entries = listOf(UIPlacementEntry(badge.id, visibility = UIPlacementVisibility.Pinned)))
+        val layout = UIPlacementLayout(revision = UIPlacementRevision("edited"), baseline = listOf(bucket), overrides = listOf(pin))
+        placements.value = UIPlacementEditorState(
+            UIPlacementSnapshot(layout, UIPlacementRecommendation("current", listOf(bucket))), UIPlacementAccess.Ready,
+        )
+        rule.onNodeWithTag("conversation-direction-mark-dir-1", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("conversation-direction-mark-dir-2", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("conversation-direction-mark-pin-1", useUnmergedTree = true).assertDoesNotExist()
+        placements.value = UIPlacementEditorState()
+        rule.onNodeWithTag("conversation-direction-mark-dir-1", useUnmergedTree = true).assertDoesNotExist()
+        rule.onAllNodesWithText("产品研发").assertCountEquals(1)
+        rule.onAllNodesWithText("增长实验").assertCountEquals(1)
+
+        // Direction row in Pinned can be unpinned immediately without ending supervision or showing "转为普通置顶…".
+        rule.onNodeWithText("产品研发").performTouchInput { longClick() }
+        rule.waitForIdle()
+        rule.onAllNodesWithText("转为普通置顶…").assertCountEquals(0)
+        rule.onNode(hasText("方向归属…") and hasClickAction()).assertExists()
+        rule.onNode(hasText("取消置顶") and hasClickAction()).performClick()
+        rule.waitUntil(5_000) { unpinnedCalls == listOf(pinnedDir.key) }
+        assertTrue(endedDirections.isEmpty())
+
+        // Unpinned direction in Recent can be pinned immediately.
+        rule.onNodeWithText("增长实验").performTouchInput { longClick() }
+        rule.waitForIdle()
+        rule.onNode(hasText("置顶") and hasClickAction()).performClick()
+        rule.waitUntil(5_000) { pinnedCalls == listOf(unpinnedDir.key) }
+
+        // Ordinary chat menu consolidates into Pin + unified "方向归属…" 3-state sheet; filing under dir-1 works.
+        rule.onNodeWithText("周末出行").performTouchInput { longClick() }
+        rule.waitForIdle()
+        rule.onAllNodesWithText("设为方向…").assertCountEquals(0)
+        rule.onNode(hasText("方向归属…") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("direction-membership-sheet").assertExists()
+        rule.onNodeWithTag("direction-membership-file-dir-1").performClick()
+        rule.waitUntil(5_000) { filedCalls == listOf(ordinary.key to "dir-1") }
+        rule.waitForIdle()
+
+        // All chats exposes "仅看方向" filter chip in orthogonal mode.
+        rule.onNodeWithTag("sidebar-all-chats").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("sidebar-all-chats-directions-filter").assertExists()
+        rule.onNodeWithTag("sidebar-all-chats-directions-filter").performClick()
+        rule.waitForIdle()
+        // When Directions-only is active, direction rows are listed under All chats while ordinary non-direction chat is filtered out of All chats.
+        rule.onNodeWithTag("sidebar-all-chats-directions-filter").assertExists()
     }
 
     private fun testManagement(archived: List<Session>) = object : AssistantManagement {

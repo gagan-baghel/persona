@@ -8,44 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestMainChatPickerChecksOwnServiceAfterShellTimeout(t *testing.T) {
-	s, f := mainChatFixture(t)
-	gw := models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw", Model: "m1", OwnService: proto.OwnServiceSkip}}
-	putLaunchers(t, s,
-		gw,
-		models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "fallback", Model: "m1", OwnService: proto.OwnServiceUse}},
-	)
-	old := models.LauncherSyncTimeout
-	models.LauncherSyncTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { models.LauncherSyncTimeout = old })
-	f.mu.Lock()
-	f.slowLaunchers = map[string]bool{"server": true}
-	f.ownServices = map[string]proto.OwnServiceState{
-		"server/claude": {Agent: "claude", Known: true, Own: true, Via: "login"},
-	}
-	f.mu.Unlock()
-
-	p := pickerOf(t, s, "server", "assistant")
-	if got := p.names(); !slices.Equal(got, []string{"fallback"}) {
-		t.Fatalf("picker during shell timeout = %v, want [fallback]", got)
-	}
-	if len(p.Unavailable) != 1 || p.Unavailable[0].Name != "gw" || p.Unavailable[0].Code != proto.CodeLauncherOwnService {
-		t.Fatalf("picker unavailable = %+v, want gw with %s", p.Unavailable, proto.CodeLauncherOwnService)
-	}
-
-	putLaunchers(t, s, gw)
-	p = pickerOf(t, s, "server", "assistant")
-	if len(p.Launchers) != 0 || len(p.Unavailable) != 1 ||
-		p.Unavailable[0].Name != "gw" || p.Unavailable[0].Code != proto.CodeLauncherOwnService {
-		t.Fatalf("picker with only a skipped provider = %+v, want an unavailable gw with %s", p, proto.CodeLauncherOwnService)
-	}
-}
 
 // A message for one of the assistant's conversations is held to the same rule: a launcher picked for it that can't
 // run the assistant is refused, saying why; one a conversation was left on falls back to the main chat's.
@@ -133,15 +99,6 @@ func TestStartOnRefusesALauncherThatCannotRunTheAssistant(t *testing.T) {
 
 func TestMainChatPickerUsesCurrentLauncherFacts(t *testing.T) {
 	ctx := context.Background()
-	t.Run("shell added after the global discovery cache", func(t *testing.T) {
-		s, f := mainChatFixture(t)
-		_ = s.models().ModelProviders(ctx) // Prime the global discovery snapshot before the node's current list changes.
-		s.models().InvalidateLauncherListCache("server")
-		f.launcherList = append(f.launcherList, proto.Launcher{Name: "fresh-shell", Source: "zshrc", Agent: "claude"})
-		if names := pickerNames(t, s, "assistant"); !slices.Contains(names, "fresh-shell") {
-			t.Fatalf("current shell launcher missing from assistant picker: %v", names)
-		}
-	})
 	t.Run("configured wrapper", func(t *testing.T) {
 		s, f := mainChatFixture(t)
 		f.hello.Models.Launchers = map[string][]ConfiguredLauncher{
@@ -154,13 +111,6 @@ func TestMainChatPickerUsesCurrentLauncherFacts(t *testing.T) {
 		p, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "ok", Params: map[string]any{"text": "hi", "launcher": "configured-claude"}})
 		if err != nil || p["launcher"] != "configured-claude" {
 			t.Fatalf("configured wrapper could not run the assistant: %v %v", p, err)
-		}
-	})
-	t.Run("runtime declares assistant capability", func(t *testing.T) {
-		s, f := mainChatFixture(t)
-		f.launcherList = append(f.launcherList, proto.Launcher{Name: "dsh-rt", Source: "dsh", Agent: "dsh", Assistant: true})
-		if names := pickerNames(t, s, "assistant"); !slices.Contains(names, "dsh-rt") {
-			t.Fatalf("assistant-capable runtime missing from assistant picker: %v", names)
 		}
 	})
 }

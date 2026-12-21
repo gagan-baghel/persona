@@ -465,6 +465,10 @@ func (h *fakeHost) PrimaryApp(_ context.Context) (string, string, string) {
 	return h.primaryApp.AppID, h.primaryApp.AppSecret, h.primaryApp.Domain
 }
 
+func (h *fakeHost) PrimaryTokens(_ context.Context) larksyncwire.TokenSource {
+	return h.primaryApp.Tokens
+}
+
 func (h *fakeHost) Registrar() syncRegistrar { return h.registrar }
 
 func (h *fakeHost) RegisteredDomain(region string) string { return region }

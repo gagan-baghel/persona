@@ -21,5 +21,11 @@
   "other_body": "直接归属于「{topic}」、未划分至子主题的知识点",
   "topics_root": "知识",
   "topics_root_sub": "按主题",
-  "topics_root_sub_tree": "按主题，分层"
+  "topics_root_sub_tree": "按主题，分层",
+  "ask_context_title": "主题：{name}",
+  "ask_more": "……这个主题里还有 {count} 个点。",
+  "md_reason": "原因：{text}",
+  "md_cause": "起因：{text}",
+  "md_sources": "来自 {names}",
+  "md_confirmed": "确认于 {day}"
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -14,9 +15,12 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -33,6 +37,37 @@ const (
 	FailureRefused
 )
 
+// CodedCarrier is the root package's bus-wrapped coded error; the root
+// implements RelayCode so code extraction can live in this leaf package.
+type CodedCarrier interface{ RelayCode() string }
+
+// ErrorCode returns err's node/hub code: a bus-wrapped coded error, else an
+// rpc.Error; coded is false for a manager-local error with neither.
+func ErrorCode(err error) (string, bool) {
+	var ce CodedCarrier
+	if errors.As(err, &ce) {
+		return ce.RelayCode(), true
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		return re.Code, true
+	}
+	return "", false
+}
+
+// IsConversationBusy reports whether err is the conversation-busy refusal that
+// holds the whole conversation's queue rather than rotating around the gap.
+func IsConversationBusy(err error) bool {
+	code, _ := ErrorCode(err)
+	return code == assistantwire.CodeConversationBusy
+}
+
+// IsSteerTimeout reports whether err is the unsettled-interrupt refusal.
+func IsSteerTimeout(err error) bool {
+	code, _ := ErrorCode(err)
+	return code == CodeSteerTimeout
+}
+
 // Relay queue ranks returned by RelayRankIn / RelayRankInWith (lower goes first).
 const (
 	RankAnswer = iota
@@ -44,12 +79,23 @@ const (
 	RankOther
 )
 
+func isExplicitInDoubtCode(code string) bool {
+	return code == assistantwire.CodeAssistantInDoubt ||
+		code == assistantwire.CodeChannelSendInDoubt ||
+		code == "delivery_unknown"
+}
+
 // ReplyInDoubt reports whether a failed send may have landed without a clear answer.
 func ReplyInDoubt(err error) bool {
 	var re *rpc.Error
+	if errors.As(err, &re) && isExplicitInDoubtCode(re.Code) {
+		return true
+	}
+	if callerror.Delivered(err) == "none" {
+		return false
+	}
 	return errors.Is(err, rpc.ErrDropped) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.As(err, &re) && (re.Code == assistantwire.CodeAssistantInDoubt ||
-			re.Code == assistantwire.CodeChannelSendInDoubt || re.Code == "delivery_unknown" || callerror.Delivered(err) == "unknown")
+		(re != nil && callerror.Delivered(err) == "unknown")
 }
 
 // RelayInDoubt reports whether a failed relay send may have landed in its destination conversation.
@@ -62,10 +108,24 @@ func RelayInDoubt(err error) bool {
 		errors.As(err, &re) && retryableStartup(re.Code) && callerror.Delivered(err) == "yes"
 }
 
+var relayAuthRequiredRe = lazyre.New(`(?i)\bauth(?:entication)?[ _-]required\b`)
+
+// TerminalInputRefusal identifies a receipt that cannot accept this message again.
+func TerminalInputRefusal(err error, code string) bool {
+	if code == "message_identity_reused" || code == "input_dismissed" || errors.Is(err, db.ErrMessageIdentityReused) {
+		return true
+	}
+	// Older managers may forward only the original store error, possibly wrapped.
+	return (code == "" || code == "internal") && strings.HasSuffix(err.Error(), db.ErrMessageIdentityReused.Error())
+}
+
 // ClassifyRelayFailure classifies a non-nil relay send error into one of the Failure* classes.
 func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, machineOfflineCode, nodeClosedCode string) int {
 	if RelayInDoubt(err) {
 		return FailureInDoubt
+	}
+	if TerminalInputRefusal(err, code) {
+		return FailureRefused
 	}
 	if retryableStartup(code) {
 		return FailureNotNow
@@ -90,11 +150,18 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 		return FailureLocal
 	case code == "not_found":
 		return FailureGone
-	case code == "" || code == "internal" || code == machineOfflineCode || code == devicewire.CodeNodeReconnecting || code == nodeClosedCode:
+	case proto.IsAgySignInRefusal(code) || (code == "" && relayAuthRequiredRe.MatchString(err.Error())):
+		return FailureSetup
+	case code == "" || code == "internal":
+		if UnavailableSetupCode(err) != "" {
+			return FailureSetup
+		}
+		return FailureNotNow
+	case code == machineOfflineCode || code == devicewire.CodeNodeReconnecting || code == nodeClosedCode:
 		return FailureNotNow
 	case slices.Contains(RelayBusyCodes, code):
 		return FailureBusy
-	case slices.Contains(RelaySetupCodes, code):
+	case slices.Contains(RelaySetupCodes, code) || ToolSetupCode(code):
 		return FailureSetup
 	}
 	return FailureRefused
@@ -102,13 +169,16 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 
 // SendNotTaken reports whether a failed relay send provably did not reach its conversation.
 func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool {
+	unwritten := errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)
+	if failure == FailureInDoubt {
+		return unwritten
+	}
 	switch callerror.Delivered(err) {
 	case "none":
 		return true
 	case "unknown", "yes":
 		return false
 	}
-	unwritten := errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)
 	switch failure {
 	case FailureSetup, FailureGone:
 		return true
@@ -116,8 +186,6 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 		return unwritten || errors.Is(err, apierr.ErrOffline) || code == machineOfflineCode || code == devicewire.CodeNodeReconnecting
 	case FailureLocal:
 		return unwritten || !errors.Is(err, context.Canceled)
-	case FailureInDoubt:
-		return unwritten
 	}
 	return false
 }
@@ -125,6 +193,8 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 // RefusedBodyKey returns the i18n key for a permanent relay refusal notification body.
 func RefusedBodyKey(tool, superviseTool, code string, runtimeRefusal bool) string {
 	switch {
+	case code == proto.CodeOrchestratorOverrideUnsupported:
+		return "rpc-errors.orchestrator_override_unsupported"
 	case code == assistantwire.CodeSupervisionAccount:
 		return "rpc-errors.assistant_supervision_account"
 	case tool == superviseTool && runtimeRefusal:
@@ -145,6 +215,81 @@ func RelayMsgIDText(to, from, tool, state string, at time.Time, text string) str
 		h.Write([]byte{0})
 	}
 	return "relay-" + hex.EncodeToString(h.Sum(nil)[:12])
+}
+
+// QueuedReceiptCompletesSupervision requires an explicit handoff to a replayable queue.
+// Older nodes and process-local holds must still prove delivery in the transcript.
+func QueuedReceiptCompletesSupervision(isSupervise, queued, durable, inDoubt bool) bool {
+	return isSupervise && queued && durable && !inDoubt
+}
+
+// CheckTranscript checks once immediately. Only an ordinary successful send gets
+// short follow-up checks while its transcript catches up.
+func CheckTranscript(ctx context.Context, delays []time.Duration, check func() (bool, error)) (bool, error) {
+	landed, err := check()
+	for _, wait := range delays {
+		if landed || err != nil {
+			break
+		}
+		if wait > 0 {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		landed, err = check()
+	}
+	return landed, err
+}
+
+// TranscriptCutoffSince returns the earliest non-zero attempt timestamp so refreshing TriedAt on retry
+// never narrows the transcript scan window past an earlier in-doubt try.
+func TranscriptCutoffSince(triedAt, doubtedAt time.Time) time.Time {
+	switch {
+	case !doubtedAt.IsZero() && (triedAt.IsZero() || doubtedAt.Before(triedAt)):
+		return doubtedAt
+	default:
+		return triedAt
+	}
+}
+
+// PrepareRetryAttempt advances triedAt to now while preserving the earliest try in doubtedAt.
+// It reports whether this call is a retry of a prior attempt.
+func PrepareRetryAttempt(triedAt, doubtedAt *time.Time, now time.Time) bool {
+	isRetry := !triedAt.IsZero()
+	if isRetry && doubtedAt.IsZero() {
+		*doubtedAt = *triedAt
+	}
+	*triedAt = now
+	return isRetry
+}
+
+// AdvanceRelayLook advances a relay's poll schedule after an unconfirmed transcript check.
+// When an accepted DeliveryQueued wait exceeds maxWait, it clears DeliveryQueued and returns released=true.
+func AdvanceRelayLook(
+	deliveryQueued *bool,
+	looks *int,
+	lookAfter *time.Time,
+	triedAt, doubtedAt, queuedAt, at, now time.Time,
+	lookGap, maxWait time.Duration,
+	lookLimit int,
+) (wait time.Duration, releasedElapsed time.Duration, released bool) {
+	if *deliveryQueued {
+		since := DeliveryQueuedSince(triedAt, doubtedAt, queuedAt, at)
+		elapsed := DeliveryQueuedElapsed(since, now, maxWait)
+		if !DeliveryQueuedExpired(since, now, maxWait) {
+			wait = DeliveryQueuedGap(elapsed, lookGap, maxWait)
+			*lookAfter = now.Add(wait)
+			return wait, 0, false
+		}
+		*deliveryQueued = false
+		released = true
+		releasedElapsed = elapsed
+	}
+	*looks = min(*looks+1, lookLimit)
+	*lookAfter = now.Add(lookGap)
+	return lookGap, releasedElapsed, released
 }
 
 // DeliveryQueuedSince returns the earliest relevant timestamp for a queued delivery wait.
@@ -195,6 +340,54 @@ func DeliveryQueuedGap(elapsed, lookGap, maxWait time.Duration) time.Duration {
 		}
 	}
 	return gap
+}
+
+// HoldForSessionAt keeps supervision out of a stalled context or a conversation stopped on an
+// active usage limit, and avoids continuing a request the runtime may still be holding.
+func HoldForSessionAt(row *proto.Session, supervision, continuation bool, now time.Time) bool {
+	if supervision && row != nil {
+		if row.TurnErrorCode == proto.TurnErrorContextStalled {
+			return true
+		}
+		if row.Status != proto.StatusWorking && row.TurnErrorKind == proto.TurnErrorUsageLimit && row.TurnError != "" {
+			if reset, ok := usagelimit.Reset(*row); ok {
+				return now.Before(reset.Add(usagelimit.ResumeGrace))
+			}
+			return true
+		}
+	}
+	return continuation && row != nil && row.Status == proto.StatusBlocked
+}
+
+// HoldForSession keeps supervision out of a stalled context or an active usage limit and avoids
+// continuing a request the runtime may still be holding. Recheck on the next session update.
+func HoldForSession(row *proto.Session, supervision, continuation bool) bool {
+	return HoldForSessionAt(row, supervision, continuation, time.Now())
+}
+
+// HoldForSessionInto calls HoldForSessionAt and records any known usage-limit recovery delay in held[id].
+// UsageLimitUnknownRecheck bounds how long held supervision waits before re-checking a session stopped on
+// TurnErrorUsageLimit whose reset timestamp is absent or unparseable.
+const UsageLimitUnknownRecheck = 5 * time.Minute
+
+// HoldForSessionInto applies HoldForSessionAt and records the earliest retry wait in held when bounded by a usage
+// limit reset (or UsageLimitUnknownRecheck when the reset timestamp is absent/unparseable).
+func HoldForSessionInto(held map[string]time.Duration, id string, row *proto.Session, supervision, continuation bool, now time.Time) bool {
+	if !HoldForSessionAt(row, supervision, continuation, now) {
+		return false
+	}
+	if supervision && row != nil && row.TurnErrorKind == proto.TurnErrorUsageLimit {
+		wait := UsageLimitUnknownRecheck
+		if reset, ok := usagelimit.Reset(*row); ok {
+			wait = reset.Add(usagelimit.ResumeGrace).Sub(now)
+		}
+		if wait > 0 {
+			if prev := held[id]; prev == 0 || wait < prev {
+				held[id] = wait
+			}
+		}
+	}
+	return true
 }
 
 // DecisionWaiting reports whether a queued relay waits on a decision.
@@ -420,6 +613,29 @@ func RenderRelayQueueTimeout(
 	})
 }
 
+// RelayRetryDelay advances one message's consecutive retry delay. Local errors
+// never consume the permanent failure budget or retire a recoverable message.
+// The caller holds the queue lock and drops both records on success.
+func RelayRetryDelay(permanentFails *map[string]int, id string, failure int, permanent bool, gap, previous time.Duration) (time.Duration, int) {
+	if permanent {
+		if *permanentFails == nil {
+			*permanentFails = make(map[string]int)
+		}
+		(*permanentFails)[id]++
+		n := (*permanentFails)[id]
+		return SetupDelay(gap, math.MaxInt64, n), n
+	}
+	if (*permanentFails)[id] > 0 {
+		delete(*permanentFails, id)
+		previous = 0
+	}
+	if failure != FailureLocal || gap <= 0 {
+		return 0, 0
+	}
+	const limit = 30 * time.Minute
+	return max(gap, 2*min(previous, limit/2)), 0
+}
+
 // MsgBackoff returns how long a queued relay still waits under setup backoff or per-message retry backoff.
 func MsgBackoff(setupWait, retryGap, perMsgBackoff time.Duration, isStuck bool, stuckFailedAt, msgFailedAt, now time.Time) time.Duration {
 	if retryGap <= 0 {
@@ -626,4 +842,58 @@ func DeleteNested[V any](m map[string]map[string]V, outer, inner string) {
 			delete(m, outer)
 		}
 	}
+}
+
+// MissingSupervisors distinguishes an absent conversation from a failed inventory read.
+// A logical conversation may move between its home and its current execution node.
+func MissingSupervisors(ctx context.Context, primary string, machines, ids []string, sessions func(context.Context, string) ([]proto.Session, error), canonical func(string) string, resolve func(string) (string, string)) ([]proto.Session, map[string]bool) {
+	list, err := sessions(ctx, primary)
+	if err != nil {
+		return nil, nil
+	}
+	listed := map[string]bool{}
+	for _, row := range list {
+		listed[row.SessionID] = row.Status != proto.StatusOffline
+	}
+	homes := map[string][2]string{}
+	for _, id := range ids {
+		if _, ok := homes[id]; ok {
+			continue
+		}
+		home, execution := resolve(id)
+		homes[id] = [2]string{canonical(home), canonical(execution)}
+		machines = append(machines, home)
+		if home != execution {
+			machines = append(machines, execution)
+		}
+	}
+	seen := map[string]bool{canonical(primary): true}
+	unknown := map[string]bool{}
+	for _, mid := range machines {
+		key := canonical(mid)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		rows, err := sessions(ctx, mid)
+		if err != nil {
+			unknown[key] = !errors.Is(err, apierr.ErrOffline)
+			continue
+		}
+		for _, row := range rows {
+			listed[row.SessionID] = listed[row.SessionID] || row.Status != proto.StatusOffline
+		}
+	}
+	missing := map[string]bool{}
+	for id, pair := range homes {
+		missing[id] = !listed[id] && !unknown[pair[0]] && !unknown[pair[1]]
+	}
+	return list, missing
+}
+
+// ReviewRefusalRetryable requires evidence about all attempts, including a
+// logical queue acceptance that outlives the latest RPC. Older model refusal
+// codes without a delivery receipt cannot prove the supervisor saw nothing.
+func ReviewRefusalRetryable(code string, tried, doubted, queued, notTaken bool) bool {
+	return !tried && !doubted && !queued && (code != proto.CodeOrchestratorOverrideUnsupported || notTaken)
 }

@@ -17,6 +17,21 @@ class SidebarPagesTest {
         val group: SidebarPageGroup? = null,
     )
 
+    @Test fun publishingNeedsAnExplicitLocationAndOmissionsAlwaysWin() {
+        val keys = listOf("home", "published", "todos", "settings")
+        fun arrange(prefs: SidebarPrefs, omitted: List<String> = emptyList()) =
+            arrangeSidebarPages(keys, prefs, { it }, sidebarOmitted = omitted)
+
+        val reordered = SidebarPrefs(order = listOf("todos", "published", "home"))
+        assertEquals(listOf("settings"), arrange(SidebarPrefs.Empty).more)
+        assertEquals(listOf("settings"), arrange(reordered).more)
+        val shown = reordered.withSidebarPageShown("published", true)
+        assertEquals(listOf("todos", "published", "home"), arrange(shown).shown)
+        assertEquals(listOf("published", "settings"), arrange(reordered.withSidebarPageShown("published", false)).more)
+        assertEquals(arrange(shown), arrange(reordered.withSidebarPageGroup("published", "")))
+        assertEquals(arrange(reordered), arrange(shown, listOf("published")))
+    }
+
     @Test fun omissionsMaskOnlyDrawerEntriesWithoutChangingPlacementOrAvailablePages() {
         val work = SidebarPageGroup("work", "Work")
         val pages = listOf(Page("home"), Page("inbox"), Page("todos"), Page("kb"), Page("p:ext/a", work), Page("settings"))

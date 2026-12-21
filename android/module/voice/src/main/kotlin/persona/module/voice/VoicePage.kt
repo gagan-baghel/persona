@@ -1,5 +1,6 @@
 package persona.module.voice
 
+import android.view.Surface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -19,6 +20,8 @@ internal data class VoicePageState(
     val voicesError: String? = null,
     /** The voice picked on this phone for this extension, if any. */
     val voice: String? = null,
+    /** The avatar display mode persisted on this phone (null until explicitly chosen; default depends on screen width). */
+    val chosenAvatarMode: VoiceAvatarMode? = null,
 ) {
     /** The voice a conversation uses: the picked one while the extension still offers it; null is the extension's default. */
     val chosenVoice: String? get() = voice?.takeIf { picked -> voices == null || voices.voices.any { it.id == picked } }
@@ -35,9 +38,10 @@ internal data class VoicePageState(
 }
 
 /**
- * The voice page without the screen: reads the model from the hub's model configuration and the voices, keeps the
- * picked voice, and runs one [VoiceSession] at a time. Picking another voice starts a new conversation; starting again
- * reads the model configuration again (it applies from the next conversation, docs/assistant/model-config.md).
+ * The voice page without the screen: reads the model from the hub's model configuration, probes `/info` for protocol 2
+ * (falling back to protocol 1 when `/info` is absent or reports < 2), reads the voices, keeps the picked voice and
+ * avatar display mode, and runs one [VoiceSession] at a time. Picking another voice starts a new conversation; starting
+ * again reads the model configuration again (it applies from the next conversation, docs/assistant/model-config.md).
  */
 internal class VoicePage(
     private val extensions: VoiceExtensions,
@@ -45,17 +49,31 @@ internal class VoicePage(
     private val prefs: VoicePrefs,
     private val scope: CoroutineScope,
     private val text: VoiceText,
+    private val manager: String? = null,
+    private val identity: String = "",
+    private val defaultWide: Boolean = false,
+    private val explicitTarget: VoiceTarget? = null,
     private val audio: () -> VoiceAudio,
 ) {
-    private val mutable = MutableStateFlow(VoicePageState(voice = prefs.voice(extensionId)))
+    private val mutable = MutableStateFlow(
+        VoicePageState(
+            voice = prefs.voice(extensionId, manager),
+            chosenAvatarMode = prefs.avatarMode(),
+        ),
+    )
     val state: StateFlow<VoicePageState> = mutable.asStateFlow()
     private val current = MutableStateFlow<VoiceSession?>(null)
 
     /** The conversation running now or the last one; null while setting up. */
     val session: StateFlow<VoiceSession?> = current.asStateFlow()
     private var loading: Job? = null
+    private var protocol = 1
+    private var target: VoiceTarget? = null
+    private var pageVisible = true
+    private var deviceVideoAllowed = true
+    private var avatarSurface: Surface? = null
 
-    /** Reads the model configuration and the voices, then starts a conversation. Also "Start again" and "Retry". */
+    /** Reads the model configuration, protocol capabilities and voices, then starts a conversation. */
     fun begin() {
         loading?.cancel()
         current.value?.stop()
@@ -77,17 +95,47 @@ internal class VoicePage(
     }
 
     private suspend fun prepare(): VoiceSetup = coroutineScope {
-        val models = async { extensions.models(extensionId) }
-        val choice = async { extensions.modelChoice(extensionId) }
+        val models = async { extensions.models(extensionId, manager) }
+        val choice = async { extensions.modelChoice(extensionId, manager) }
+        val infoDeferred = async {
+            try {
+                extensions.info(extensionId, manager)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
         val catalog = models.await()
         mutable.update { it.copy(models = catalog) }
-        resolveVoiceModel(choice.await(), catalog, text)
+        val resolved = resolveVoiceModel(choice.await(), catalog, text)
+        val info = infoDeferred.await()
+        if (resolved is VoiceSetup.Ready && info != null && info.protocol >= 2) {
+            val bound = explicitTarget ?: try {
+                extensions.mainTarget(manager)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (bound != null) {
+                protocol = 2
+                target = bound
+            } else {
+                protocol = 1
+                target = null
+            }
+        } else {
+            protocol = 1
+            target = null
+        }
+        resolved
     }
 
     /** A voice list that cannot be read does not stop the conversation: the picked voice (or the default) is used. */
     private suspend fun loadVoices(model: String?) {
         try {
-            val voices = extensions.voices(extensionId, model)
+            val voices = extensions.voices(extensionId, model, manager)
             mutable.update { it.copy(voices = voices, voicesError = null) }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -96,8 +144,33 @@ internal class VoicePage(
         }
     }
 
-    private fun talk(model: String?) {
-        val session = VoiceSession(extensions, extensionId, state.value.chosenVoice, model, audio(), text)
+    private fun talk(model: String?, muted: Boolean = false) {
+        val useProtocol2 = protocol >= 2 && target != null
+        val mode = state.value.chosenAvatarMode ?: VoiceAvatarMode.defaultFor(defaultWide)
+        val cacheKey = buildString {
+            append(identity)
+            append('/')
+            append(VoicePrefs.key(extensionId, manager))
+        }
+        val session = VoiceSession(
+            extensions = extensions,
+            extensionId = extensionId,
+            voice = state.value.chosenVoice,
+            model = model,
+            audio = audio(),
+            text = text,
+            manager = manager,
+            protocol = if (useProtocol2) 2 else 1,
+            target = if (useProtocol2) target else null,
+            avatarOffer = if (useProtocol2) VoiceAvatarOffer() else null,
+            initialAvatarMode = mode,
+            initialPageVisible = pageVisible,
+            initialDeviceVideoAllowed = deviceVideoAllowed,
+            posterCacheKey = cacheKey,
+            externalScope = scope,
+        )
+        if (muted) session.setMuted(true)
+        avatarSurface?.let { session.attachAvatarSurface(it) }
         current.value = session
         session.start()
     }
@@ -106,20 +179,43 @@ internal class VoicePage(
     fun pickVoice(voice: String) {
         val before = state.value
         if (voice != before.voice) {
-            prefs.setVoice(extensionId, voice)
+            prefs.setVoice(extensionId, voice, manager)
             mutable.update { it.copy(voice = voice) }
         }
         if (voice == before.checkedVoice) return // the voice it already speaks with
         val setup = before.setup as? VoiceSetup.Ready ?: return
-        if (current.value == null) return // still setting up: it starts with the new voice
-        current.value?.stop()
-        talk(setup.model)
+        val previous = current.value ?: return // still setting up: it starts with the new voice
+        val call = previous.state.value
+        previous.stop()
+        talk(setup.model, muted = call.phase != VoiceState.Phase.Ended && call.muted)
     }
 
-    /** The app left the foreground: the conversation ends (nothing is recorded in the background). */
+    /** Selects the avatar presentation mode (`Full` / `Side` / `Voice`) and persists it on this phone. */
+    fun setAvatarMode(mode: VoiceAvatarMode) {
+        prefs.setAvatarMode(mode)
+        mutable.update { it.copy(chosenAvatarMode = mode) }
+        current.value?.setAvatarMode(mode)
+    }
+
+    /** Updates page visibility and device video eligibility (battery saver / reduced motion). */
+    fun setAvatarVisibility(pageVisible: Boolean = this.pageVisible, deviceVideoAllowed: Boolean = this.deviceVideoAllowed) {
+        this.pageVisible = pageVisible
+        this.deviceVideoAllowed = deviceVideoAllowed
+        current.value?.setAvatarVisibility(pageVisible = pageVisible, deviceVideoAllowed = deviceVideoAllowed)
+    }
+
+    /** Attaches or detaches the avatar video rendering [Surface]. */
+    fun attachAvatarSurface(surface: Surface?) {
+        avatarSurface = surface
+        current.value?.attachAvatarSurface(surface)
+    }
+
+    /** The app left the foreground: sends `avatar_view: false` and ends the conversation (no background recording). */
     fun pause() {
         val wasLoading = loading?.isActive == true
         loading?.cancel()
+        pageVisible = false
+        current.value?.setAvatarVisibility(pageVisible = false, deviceVideoAllowed = deviceVideoAllowed)
         current.value?.stop()
         if (wasLoading) mutable.update { it.copy(setup = VoiceSetup.Stopped) }
     }
@@ -127,6 +223,9 @@ internal class VoicePage(
     /** The page is gone. */
     fun close() {
         loading?.cancel()
+        pageVisible = false
+        current.value?.setAvatarVisibility(pageVisible = false, deviceVideoAllowed = deviceVideoAllowed)
         current.value?.stop()
+        avatarSurface = null
     }
 }

@@ -37,6 +37,7 @@ const rowBindingSource = readFileSync(new URL('../entry/src/main/ets/models/RowB
 const rowBindingCode = stripTypeScriptTypes(rowBindingSource.replace(/@ObservedV2\s*/g, '').replace(/@Trace\s*/g, '').replace(/\bexport\s+/g, ''));
 const { reconcileBoundRows } = new Function(rowBindingCode + '\nreturn { reconcileBoundRows };')();
 const { agentFamilySummary, agentRowPreview, agentRowTone, runningSubagents } = await import('../entry/src/main/ets/core/AgentRowPreview.ts');
+const { resolveAgentRowBrand, resolveDriverDisplayTitle } = await import('../entry/src/main/ets/core/DriverDescriptor.ts');
 
 function block(start, name) {
   const body = source.indexOf('{', start);
@@ -77,11 +78,13 @@ function pageClass(wire, translate) {
   const BoundAgentFamily = new Function('return ' + familyClass)();
   return new Function('BoundAgentRow', 'AgentRowPresentation', 'BoundAgentGroup', 'BoundAgentFamily', 'Wire', 'tr', 'Colors', 'reconcileBoundRows', 'sessionNeedsYouTime',
     'agentRowPreview', 'agentRowTone', 'runningSubagents', 'herdrTabName', 'agentFamilySummary', 'viewPhase', 'viewReason', 'viewStatusKey',
+    'resolveAgentRowBrand', 'resolveDriverDisplayTitle',
     stripTypeScriptTypes('class Page {\n' + ['isRowSelected','syncRowBindings','syncFamilyBindings', 'bindAgentRows', 'updateAgentRowPresentation', 'rowTime', 'rowStatus', 'rowStatusColor', 'needsStatusLabel', 'rowPlace','rowSpoken','subagentLine','rowTitle']
       .map(methodCode).join('\n') + '\n}\n') + '\nreturn Page;')(
         BoundAgentRow, AgentRowPresentation, BoundAgentGroup, BoundAgentFamily, wire, translate,
         { needs: 'needs', working: 'working', unread: 'unread', danger: 'danger', secondary: 'secondary' }, reconcileBoundRows, sessionNeedsYouTime,
-        agentRowPreview, agentRowTone, runningSubagents, herdrTabName, agentFamilySummary, viewPhase, viewReason, viewStatusKey);
+        agentRowPreview, agentRowTone, runningSubagents, herdrTabName, agentFamilySummary, viewPhase, viewReason, viewStatusKey,
+        resolveAgentRowBrand, resolveDriverDisplayTitle);
 }
 
 function methodsClass(names, globals) {
@@ -785,6 +788,9 @@ test('row brand keeps source-kind precedence over the agent field', () => {
   assert.equal(brand({ source_kind: 'codex_history', agent_type: 'claude' }), 'codex');
   assert.equal(brand({ agent_label: 'OpenAI Codex' }), 'codex');
   assert.equal(brand({ agent: 'claude' }), 'claude');
+  assert.equal(brand({ agent: 'agy' }), 'agy');
+  assert.equal(brand({ agent: 'traex' }), 'traex');
   assert.equal(brand({ agent: 'pi' }), '');
+  assert.equal(brand({ agent: 'my-claude-notes' }), '');
   assert.equal(brand({}), 'claude');
 });

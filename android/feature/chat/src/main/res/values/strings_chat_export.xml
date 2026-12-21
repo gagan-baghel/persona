@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Select messages from the long-press menu, Include questions, Copy and Export image (#9470). -->
+    <string name="chat_export_select_messages">Select messages</string>
+    <string name="chat_export_select_all">Select all</string>
+    <string name="chat_export_deselect_all">Clear</string>
+    <string name="chat_export_include_questions">Include questions</string>
+    <string name="chat_export_include_questions_hint">Each answer brings the question before it</string>
+    <string name="chat_export_goes_with_answer">Goes with its answer</string>
+    <string name="chat_export_copy">Copy</string>
+    <string name="chat_export_forward">Forward</string>
+    <string name="chat_export_image">Export image</string>
+    <string name="chat_export_select_limit">Up to %1$d messages at a time.</string>
+    <string name="chat_export_copied_author">%1$s:</string>
+    <string name="chat_export_copied_one">Copied 1 message</string>
+    <string name="chat_export_copied_other">Copied %1$d messages</string>
+    <string name="chat_export_copy_failed">Couldn\'t copy the messages</string>
+    <string name="chat_export_image_placeholder">[Image]</string>
+    <string name="chat_export_title">Export image</string>
+    <string name="chat_export_title_and_date">Title and date</string>
+    <string name="chat_export_page_of">Page %1$d of %2$d</string>
+    <string name="chat_export_page_label">Page %1$d</string>
+    <string name="chat_export_failed">Couldn\'t make the image</string>
+    <string name="chat_export_retry">Try again</string>
+    <string name="chat_export_share">Share</string>
+    <string name="chat_export_share_count">Share %1$d images</string>
+    <string name="chat_export_brand">Persona</string>
+    <string name="chat_export_on">On</string>
+    <string name="chat_export_off">Off</string>
+    <string name="chat_export_generating">Preparing image…</string>
+</resources>

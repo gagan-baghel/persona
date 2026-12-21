@@ -59,6 +59,7 @@
   "role_optional": "可选模型",
   "err_scope_none": "{provider} 只留在 Persona 服务器上，不会把 Key 给任何电脑。请在 设置 › 模型供应商 里修改它的“电脑”，或换一个供应商",
   "err_scope_machine": "{provider} 没有给 {machine} 用。请在 设置 › 模型供应商 里把这台电脑加到它的“电脑”中，或换一个供应商",
+  "err_scope_loopback": "{provider} 没有下发给 {machine}：它在那台电脑上只有回环地址 {url}，只有 Persona 服务器本机能连上。请给这个供应商配置那台电脑能访问的远端 Base URL（remote_base_url），或换一个供应商",
   "err_own_service": "{machine} 已经有自己的 {harness} 服务，而 {provider} 设置为跳过这样的电脑。请在它的“电脑”里打开“已有登录的电脑也用”，或换一个供应商",
   "err_pull_unknown": "{provider} 已经不是 Persona 里的模型供应商了",
   "err_share": "“电脑”只能是 all、selected 或 none",
@@ -67,5 +68,17 @@
   "err_scope_empty": "请至少给这个供应商选一台电脑",
   "err_scope_unknown_machine": "{machine} 不是你的电脑",
   "err_via_kind": "只有直接 API 接入才能通过电脑发送",
-  "err_via_machine": "{machine} 不是这位助手的电脑"
+  "err_via_machine": "{machine} 不是这位助手的电脑",
+  "err_fallback_targets_required": "降级组合供应商至少需要一个目标",
+  "err_fallback_targets_limit": "降级组合供应商最多配置 {max} 个目标",
+  "err_fallback_target_provider": "每个降级目标都必须指定供应商",
+  "err_fallback_self": "降级组合供应商 {name} 不能引用自身",
+  "err_fallback_cycle": "降级组合供应商 {name} 存在循环引用",
+  "err_fallback_depth": "降级组合供应商最多嵌套 {max} 层",
+  "err_fallback_duplicate": "降级目标 {target} 重复配置",
+  "err_fallback_model_invalid": "降级目标模型无效",
+  "err_fallback_effort": "不支持降级思考档位 {effort}",
+  "err_fallback_fields": "降级组合供应商仅支持 name、display_name 和 fallbacks",
+  "err_fallback_kind_change": "不能将降级组合供应商与其他接入类型互相转换",
+  "err_fallback_no_target": "降级组合供应商 {name} 当前没有可用目标"
 }

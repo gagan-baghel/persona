@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,4 +105,48 @@ func TestFitLauncherPrefersConfiguredDefaultFamily(t *testing.T) {
 			t.Fatalf("unknown wrapper fallback launcher=%v, want agy", params["launcher"])
 		}
 	})
+}
+
+func TestRetrySourceAgentWithoutInventory(t *testing.T) {
+	ctx := t.Context()
+	c, h := newRoleLaunchComponent(t)
+	c.models.Zshrc = nil
+	h.HandleCalls(func(_ context.Context, _, _ string, _ any) (any, error) { return nil, assistantwire.ErrNoDevice })
+	if list, known := c.LaunchersHere(ctx, "box"); known || len(list) > 0 {
+		t.Fatalf("expected no inventory, got %v", list)
+	}
+	for _, tc := range []struct{ launcher, agent string }{
+		{"codex", "codex"}, {"claude", "claude"}, {"agy", "agy"}, {"traex", "traex"},
+		{"cursor", "cursor"}, {"omp", "omp"}, {"pi", "pi"}, {"custom-wrap", ""}, {"", ""},
+	} {
+		if a := c.RetrySourceAgent(ctx, "box", tc.launcher); a.Agent != tc.agent {
+			t.Errorf("%q: runtime = %q, want %q", tc.launcher, a.Agent, tc.agent)
+		}
+	}
+	hello := h.Hello(ctx)
+	hello.Models.Launchers = map[string][]assistantwire.ConfiguredLauncher{"box": {{Launcher: proto.Launcher{Name: "codex", Source: "zshrc"}, AgentType: "claude"}}}
+	h.SetHello(hello)
+	if got := c.RetrySourceAgent(ctx, "box", "codex"); got.Agent != "claude" {
+		t.Fatalf("configured source lost to the built-in fallback: %+v", got)
+	}
+}
+
+// A Claude-type provider Persona manages is stored with no agent, and the live list then names it only by the Claude
+// compatibility default. The kind it is stored with proves it, so a plan's launch-time permission check can confirm a
+// mode for it; a shell wrapper the computer lists without a kind stays unproven.
+func TestManagedClaudeProviderProvesItsKind(t *testing.T) {
+	ctx := t.Context()
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "cc-wrap", Source: "zshrc"})
+	if err := h.MemStore().PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "relay"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if list, known := c.LaunchersHere(ctx, "box"); !known || !slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "relay" && l.Source == "persona" }) {
+		t.Fatalf("the managed provider is not in the live list: %v", list)
+	}
+	if got := c.RetrySourceAgent(ctx, "box", "relay"); got.Agent != "claude" || got.Snapshot != "claude" || got.Source != "persona" {
+		t.Fatalf("managed Claude provider = %+v, want agent and snapshot claude from persona", got)
+	}
+	if got := c.RetrySourceAgent(ctx, "box", "cc-wrap"); got.Snapshot != "" {
+		t.Fatalf("an unproven shell wrapper got snapshot %q", got.Snapshot)
+	}
 }

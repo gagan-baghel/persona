@@ -82,7 +82,9 @@ describe("Hand to AI: New agent…", () => {
     act(() => root.render(<HandOffDialog item={item} onClose={() => {}} />));
     const list = document.body.querySelector('[role="radiogroup"]')!;
     const rows = [...list.children];
-    expect(rows[2]).toBe(row());
+    expect(rows[2].textContent).toContain("更多对话");
+    expect(rows[3]).toBe(row());
+    expect(rows[4].textContent).toContain("更多 Agent");
     expect(row().textContent).toContain("新建 Agent…");
     expect(rows[0].getAttribute("aria-checked")).toBe("true");
   });

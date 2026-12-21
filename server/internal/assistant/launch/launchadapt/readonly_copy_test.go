@@ -34,3 +34,27 @@ func TestReadonlyRefusalCopyIsEntrySpecificAndStable(t *testing.T) {
 		t.Fatalf("task_plan wording lost its task context: %s", task.Message)
 	}
 }
+
+func TestReadonlyRefusalUsesVisibleControls(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		for _, entry := range []string{"task_plan", "agent_start"} {
+			d := assistantwire.LaunchFailureDetail{Machine: "box", Runtime: "codex"}
+			c := assistantwire.LaunchFailureContext{Lang: lang, EntryPoint: entry, AgentLabel: "Codex", Asked: "custom", ReadonlyAliasBlocked: true, ReadonlyLaunchers: []string{"safe-alias"}}
+			alias := formatReadonlyFailure(d, c)
+			if !strings.Contains(alias.Message, "custom") || !strings.Contains(alias.Message, "safe-alias") || strings.Contains(alias.Message, "no read-only mode") {
+				t.Errorf("%s %s: wrong alias message %q", lang, entry, alias.Message)
+			}
+			c.CollaborationRoles = true
+			for _, blocked := range []bool{true, false} {
+				c.ReadonlyAliasBlocked = blocked
+				if !blocked {
+					d.Runtime, c.AgentLabel, c.Asked = "agy", "Antigravity", "agy"
+				}
+				role := formatReadonlyFailure(d, c)
+				if role.Launchers != "" || strings.Contains(role.Message, "safe-alias") || !strings.Contains(role.Message, c.AgentLabel) || blocked && !strings.Contains(role.Message, "custom") {
+					t.Errorf("%s %s: wrong role message %+v", lang, entry, role)
+				}
+			}
+		}
+	}
+}

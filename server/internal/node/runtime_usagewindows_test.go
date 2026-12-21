@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -14,7 +16,8 @@ func TestRuntimeUsageWindows(t *testing.T) {
 	h := n.runtimes.add(nil)
 	h.ready = true
 	h.hello.Runtime = "agy"
-	host := &RuntimeHost{reg: n.runtimes, node: n}
+	host := &RuntimeHost{reg: n.runtimes}
+	host.hub.Bind(n)
 	now := time.Now().UTC().Truncate(time.Second)
 	account := func(used float64) proto.UsageAccount {
 		return proto.UsageAccount{

@@ -1,4 +1,4 @@
-Preview switches. `fresh_segment` needs idle (else `busy`); busy chats wait. Returns batch/restore IDs. Handoff switches run asynchronously: `switching`/`queued` (`settled: false`) is not done—poll `batch_id` until `outcome: "switched"` (`settled: true`, `phase: "accepted"`); report `refused` (`phase: "rejected"`) with `reason`.{{template "shared/mcp_language" .}}
+Preview switches. `fresh_segment` queues behind a turn. Pending decisions block it. If queued here, end this turn. Poll `batch_id` later for `outcome: "switched"` (`settled: true`, `phase: "accepted"`); report `refused` (`phase: "rejected"`) with `reason`.{{template "shared/mcp_language" .}}
 
 ```json
 {

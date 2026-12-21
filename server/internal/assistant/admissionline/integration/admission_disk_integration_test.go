@@ -28,12 +28,13 @@ import (
 const diskGiB = int64(1) << 30
 
 type diskTestHub struct {
-	mu       sync.Mutex
-	devices  []assistant.Device
-	sessions map[string][]proto.Session
-	cards    chan proto.Interaction
-	seenCard map[string]bool
-	starts   chan string
+	mu           sync.Mutex
+	helloMachine string
+	devices      []assistant.Device
+	sessions     map[string][]proto.Session
+	cards        chan proto.Interaction
+	seenCard     map[string]bool
+	starts       chan string
 }
 
 func newDiskTestHub() *diskTestHub {
@@ -51,8 +52,12 @@ func newDiskTestHub() *diskTestHub {
 	}
 }
 
-func (*diskTestHub) Hello(context.Context) (assistant.Hello, error) {
-	return assistant.Hello{Owner: "owner", Locale: "en", Assistant: assistant.Placement{MachineID: "busy"}}, nil
+func (h *diskTestHub) Hello(context.Context) (assistant.Hello, error) {
+	mid := h.helloMachine
+	if mid == "" {
+		mid = "busy"
+	}
+	return assistant.Hello{Owner: "owner", Locale: "en", Assistant: assistant.Placement{MachineID: mid}}, nil
 }
 
 func (h *diskTestHub) DeviceCall(_ context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
@@ -356,6 +361,23 @@ func (st *diskMemStore) TaskPlans(_ context.Context, conversation string) ([]db.
 	return out, nil
 }
 
+func (st *diskMemStore) FeedConversations(_ context.Context, _ []string, _ []string) (map[string][]string, error) {
+	return map[string][]string{}, nil
+}
+
+func (st *diskMemStore) TaskPlansQueued(_ context.Context, since time.Time) ([]db.TaskPlanRow, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var out []db.TaskPlanRow
+	for _, p := range st.plans {
+		if p.UpdatedAt.IsZero() || !p.UpdatedAt.Before(since) {
+			p.Tasks = slices.Clone(p.Tasks)
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func (st *diskMemStore) UpdateTaskPlan(_ context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -413,6 +435,12 @@ func diskRefusalText(mount string, freeGiB, limitGiB int64) string {
 	})
 }
 
+func diskUnknownRefusalText(limitGiB int64) string {
+	return i18n.T(i18n.En, admissionline.FreeDiskUnknownKey, i18n.Args{
+		"limit": admissionline.HumanBytes(limitGiB * diskGiB),
+	})
+}
+
 func TestAdmissionFreeDiskEndToEndGateAndOverrides(t *testing.T) {
 	ctx := context.Background()
 
@@ -437,22 +465,44 @@ func TestAdmissionFreeDiskEndToEndGateAndOverrides(t *testing.T) {
 		t.Fatal("expected start on busy")
 	}
 
-	// 2. Older node reporting no Disks skips the line even when min_free_disk_bytes is set.
+	// 2. When min_free_disk_bytes > 0, missing/empty sample.Disks refuses fail-closed without falling back to DiskUsed/DiskTotal.
 	svc, hub, devs, _ = newDiskService(t, settings.OrchestrationAutonomous, map[string]any{
 		"enabled":             true,
 		"min_free_disk_bytes": 50 * diskGiB,
 	})
-	devs.setBusyDisks() // empty disks slice
+	devs.mu.Lock()
+	s := healthySample()
+	s.DiskTotal = 500 * diskGiB
+	s.DiskUsed = 10 * diskGiB // 490 GiB system disk free, but sample.Disks is empty
+	devs.samples["busy"] = s
+	devs.mu.Unlock()
 	res = svc.Tool(ctx, assistant.ToolCall{
 		Name:      "agent_start",
 		MachineID: "busy",
 		SessionID: "main-sess",
 		Arguments: json.RawMessage(`{"machine":"busy","cwd":"/tmp/work","prompt":"Check status"}`),
 	})
-	if res.IsError {
-		t.Fatalf("older node without disks was refused: %+v", res)
+	if !res.IsError || !strings.Contains(res.Content[0].Text, diskUnknownRefusalText(50)) {
+		t.Fatalf("missing sample.Disks must refuse fail-closed with %q, got %+v", diskUnknownRefusalText(50), res)
 	}
-	<-hub.starts
+
+	// 2b. Per-computer min_free_disk_bytes: 0 explicitly opts out of the global floor (even with missing/low disks).
+	exemptSvc, exemptHub, exemptDevs, _ := newDiskService(t, settings.OrchestrationAutonomous, map[string]any{
+		"enabled":             true,
+		"min_free_disk_bytes": 50 * diskGiB,
+		"machines":            map[string]any{"busy": map[string]any{"min_free_disk_bytes": 0}},
+	})
+	exemptDevs.setBusyDisks()
+	res = exemptSvc.Tool(ctx, assistant.ToolCall{
+		Name:      "agent_start",
+		MachineID: "busy",
+		SessionID: "main-sess",
+		Arguments: json.RawMessage(`{"machine":"busy","cwd":"/tmp/work","prompt":"Check status"}`),
+	})
+	if res.IsError {
+		t.Fatalf("per-machine 0 opt-out refused missing disks: %+v", res)
+	}
+	<-exemptHub.starts
 
 	// 3. Multiple disks below the line name the disk with the least free space; exact-at-line passes.
 	devs.setBusyDisks(
@@ -626,25 +676,28 @@ func TestAdmissionFreeDiskValidationAndApprovalCard(t *testing.T) {
 	ctx := context.Background()
 	svc, hub, _, _ := newDiskService(t, settings.OrchestrationGuided, nil)
 
-	// Non-positive general or per-machine values are refused before any approval card.
-	for _, raw := range []string{
-		`{"min_free_disk_bytes":0}`,
-		`{"min_free_disk_bytes":-1}`,
-		`{"machines":{"m1":{"min_free_disk_bytes":0}}}`,
-		`{"machines":{"m1":{"min_free_disk_bytes":-1}}}`,
+	// Negative disk thresholds, zero window disk thresholds, and blank dedicated capability tags are refused before any approval card.
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"min_free_disk_bytes":-1}`, "min_free_disk_bytes"},
+		{`{"machines":{"m1":{"min_free_disk_bytes":-1}}}`, "min_free_disk_bytes"},
+		{`{"windows":[{"start":"09:00","end":"18:00","min_free_disk_bytes":0}]}`, "min_free_disk_bytes"},
+		{`{"machines":{"m1":{"dedicated_capabilities":["gpu","  "]}}}`, "dedicated_capabilities"},
 	} {
 		r := svc.Tool(ctx, assistant.ToolCall{
 			Name:      "persona_settings",
 			MachineID: "busy",
 			SessionID: "main-sess",
-			Arguments: json.RawMessage(`{"action":"set","key":"assistant.admission","value":` + raw + `}`),
+			Arguments: json.RawMessage(`{"action":"set","key":"assistant.admission","value":` + tc.raw + `}`),
 		})
-		if !r.IsError || !strings.Contains(r.Content[0].Text, "min_free_disk_bytes") {
-			t.Fatalf("expected non-positive refusal for %s, got %+v", raw, r)
+		if !r.IsError || !strings.Contains(r.Content[0].Text, tc.want) {
+			t.Fatalf("expected validation refusal (%s) for %s, got %+v", tc.want, tc.raw, r)
 		}
 	}
 
-	// Approval card renders general and per-machine free-disk changes.
+	// Approval card renders general, per-machine override, per-machine 0 opt-out, and dedicated capabilities changes.
 	checkCard := func(t *testing.T, before map[string]any, afterRaw, wantLine string) {
 		t.Helper()
 		s, h, _, _ := newDiskService(t, settings.OrchestrationGuided, before)
@@ -678,5 +731,11 @@ func TestAdmissionFreeDiskValidationAndApprovalCard(t *testing.T) {
 	checkCard(t, map[string]any{"min_free_disk_bytes": 50 * diskGiB},
 		`{"min_free_disk_bytes":53687091200,"machines":{"laptop":{"min_free_disk_bytes":10737418240}}}`,
 		"- Free disk space an Agent’s start needs, laptop: 50.0 GiB (the line for every computer) → 10.0 GiB")
+	checkCard(t, map[string]any{"min_free_disk_bytes": 50 * diskGiB},
+		`{"min_free_disk_bytes":53687091200,"machines":{"laptop":{"min_free_disk_bytes":0}}}`,
+		"- Free disk space an Agent’s start needs, laptop: 50.0 GiB (the line for every computer) → no line (exempt)")
+	checkCard(t, nil,
+		`{"machines":{"gpu-box":{"dedicated_capabilities":["GPU","release-signing"]}}}`,
+		"- Dedicated capabilities, gpu-box: shared (any task) → gpu, release-signing")
 	_ = hub
 }

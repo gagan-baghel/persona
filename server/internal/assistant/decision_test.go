@@ -235,7 +235,7 @@ func TestDeployedTurnDoesNotReplaceADecision(t *testing.T) {
 	}
 	asked := askOf(s, todo.ID).AskedAt
 	// Its agent says once more that the work is deployed (a wake-up, an answer to the supervisor).
-	s.askAcceptance(todoNow(s, todo.ID), "box", "s1", "已经部署到预发并验证通过，PR https://github.com/o/r/pull/7 已合并")
+	s.askAcceptance(context.Background(), todoNow(s, todo.ID), "box", "s1", "已经部署到预发并验证通过，PR https://github.com/o/r/pull/7 已合并")
 	a := askOf(s, todo.ID)
 	if a == nil || !decideAsk(a) || !a.AcceptedAt.IsZero() || !a.AskedAt.Equal(asked) || a.ByAssistant {
 		t.Fatalf("the decision was replaced: %+v", a)
@@ -247,7 +247,7 @@ func TestDeployedTurnDoesNotReplaceADecision(t *testing.T) {
 	if rec := answerAsk(s, todo.ID, map[string]string{"option": "先留着"}); rec.Code != http.StatusOK {
 		t.Fatalf("answer: %d %s", rec.Code, rec.Body.String())
 	}
-	s.askAcceptance(todoNow(s, todo.ID), "box", "s1", "已经部署，PR https://github.com/o/r/pull/7 已合并")
+	s.askAcceptance(context.Background(), todoNow(s, todo.ID), "box", "s1", "已经部署，PR https://github.com/o/r/pull/7 已合并")
 	if a := askOf(s, todo.ID); a == nil || a.Conclusion || !a.ByAssistant {
 		t.Fatalf("no \"Please verify\" round after the decision was answered: %+v", a)
 	}
@@ -630,9 +630,9 @@ func TestOptionChosenGoesToTheAgent(t *testing.T) {
 	if rec := answerAsk(s2, todo2.ID, map[string]string{"option": "先灰度 10%"}); rec.Code != http.StatusOK {
 		t.Fatalf("recommended option: %d %s", rec.Code, rec.Body.String())
 	}
-	want := i18n.T(s2.botLang(context.Background()), "assistant-reports.verdict_take_to_agent", i18n.Args{"option": "先灰度 10%"})
-	if got := sentToAgent(f2)[sent:]; len(got) != 1 || got[0] != want || sentSources(f2)[sent] == "" {
-		t.Fatalf("to the agent: %q", got)
+	got = sentToAgent(f2)[sent:]
+	if len(got) != 1 || sentSources(f2)[sent] == "" || !strings.Contains(got[0], "先灰度还是直接全量") || !strings.Contains(got[0], "今天放 10%，明天看数据再全量") {
+		t.Fatalf("to the agent lost card context: %q", got)
 	}
 }
 

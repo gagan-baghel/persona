@@ -8,7 +8,8 @@ import { activityOf, sessionCan, uuid } from "../../lib/format";
 import { openFromPage } from "../../lib/handoff";
 import { matches } from "../../lib/launcher-models";
 import { openNewAgent } from "../../lib/new-agent";
-import { adoptConversation, askPersonaOf, entryReason, outboxEntry, queueToSession } from "../../lib/outbox";
+import { askPersonaOf } from "../../lib/ask-persona";
+import { adoptConversation, entryReason, outboxEntry, queueToSession } from "../../lib/outbox";
 import { composing } from "../../lib/send-history";
 import { useFullAgentSessions } from "../../lib/sessions";
 import { refresh, refreshAssistant, refreshTodos, useStore } from "../../lib/store";
@@ -464,7 +465,7 @@ export function HandoverDialog({
                     key={target.key}
                     onClick={() => setSelectedPersonaKey(target.key)}
                     className={cx(
-                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-tree-row transition-colors pointer-coarse:min-h-11",
+                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-meta transition-colors pointer-coarse:min-h-11",
                       isSel ? "bg-accent-ink text-surface" : "hover:bg-hover text-ink",
                     )}
                     style={{ textRendering: "inherit" }}
@@ -498,7 +499,7 @@ export function HandoverDialog({
         {/* Tab 2: Existing Agent */}
         {tab === "existing" && (
           <div>
-            <label id={pickLabel} className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.pick_agent")}</label>
+            <label id={pickLabel} className="mb-1 block text-label font-medium text-ink-2">{t("todos.pick_agent")}</label>
             {/* The words go first, so a long list narrows before it is scrolled; focused on a wide screen, where the tab was
                 chosen to find an agent, not on a phone, whose keyboard would cover the rows. */}
             {eligibleSessions.length > 0 && (
@@ -512,9 +513,9 @@ export function HandoverDialog({
               />
             )}
             {eligibleSessions.length === 0 ? (
-              <div className="py-6 text-center text-[12.5px] text-ink-3">{t("todos.no_live_agents")}</div>
+              <div className="py-6 text-center text-meta text-ink-3">{t("todos.no_live_agents")}</div>
             ) : visibleSessions.length === 0 ? (
-              <p role="status" className="rounded-control border border-line py-6 text-center text-tree-row text-ink-3">{t("todos.no_matching_agents")}</p>
+              <p role="status" className="rounded-control border border-line py-6 text-center text-meta text-ink-3">{t("todos.no_matching_agents")}</p>
             ) : (
               // one radio group: Tab reaches the picked agent, the arrows move the pick
               <div role="radiogroup" aria-labelledby={pickLabel} onKeyDown={pickByArrow} className="max-h-44 overflow-y-auto rounded-control border border-line p-1">
@@ -533,7 +534,7 @@ export function HandoverDialog({
                       key={key}
                       onClick={() => setSelectedKey(key)}
                       className={cx(
-                        "flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-[12.5px] transition-colors pointer-coarse:min-h-11",
+                        "flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-meta transition-colors pointer-coarse:min-h-11",
                         isSel ? "bg-accent-ink text-surface" : "hover:bg-hover text-ink",
                       )}
                       // the page's text rendering, which a browser resets on a button: the rows look as they did as divs
@@ -549,7 +550,7 @@ export function HandoverDialog({
                           </span>
                         </span>
                         {st === "offline" && (
-                          <span className={cx("block text-[11px]", isSel ? "text-surface" : "text-ink-3")}>
+                          <span className={cx("block text-submeta", isSel ? "text-surface" : "text-ink-3")}>
                             {t("todos.closed_resume")}
                           </span>
                         )}
@@ -565,7 +566,7 @@ export function HandoverDialog({
 
         {/* Prompt Input */}
         <div>
-          <label className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.prompt_label")}</label>
+          <label className="mb-1 block text-label font-medium text-ink-2">{t("todos.prompt_label")}</label>
           <textarea
             rows={2}
             value={prompt}
@@ -580,20 +581,20 @@ export function HandoverDialog({
               else void submitExisting();
             }}
             placeholder={t("todos.prompt_placeholder")}
-            className="w-full resize-none rounded-control border border-line bg-canvas px-3 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
+            className="w-full resize-none rounded-control border border-line bg-canvas px-3 py-1.5 text-meta text-ink outline-none focus:border-accent"
           />
         </div>
 
         {/* Context Preview Card */}
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-ink-3">{t("todos.preview")}</label>
+          <label className="mb-1 block text-label font-medium text-ink-3">{t("todos.preview")}</label>
           <div className="flex flex-col gap-1 rounded-control bg-field p-2.5 shadow-hairline" aria-busy={!readyTodo && detail.loading}>
             <div className="rounded border-l-2 border-accent bg-surface px-2.5 py-1.5 text-left shadow-hairline">
-              <div className="text-[11.5px] font-medium text-ink-2">{kind === "task" ? t("todos.preview_task", { title: previewTodo.title }) : t("todos.preview_todo", { title: previewTodo.title })}</div>
-              {previewNotes && <div className="mt-0.5 line-clamp-2 text-[12px] text-ink-3">{previewNotes}</div>}
+              <div className="text-submeta font-medium text-ink-2">{kind === "task" ? t("todos.preview_task", { title: previewTodo.title }) : t("todos.preview_todo", { title: previewTodo.title })}</div>
+              {previewNotes && <div className="mt-0.5 line-clamp-2 text-submeta text-ink-3">{previewNotes}</div>}
             </div>
             {prompt.trim() && (
-              <div className="mt-1 px-1 text-[13px] whitespace-pre-wrap text-ink">{prompt.trim()}</div>
+              <div className="mt-1 px-1 text-meta whitespace-pre-wrap text-ink">{prompt.trim()}</div>
             )}
           </div>
           {!readyTodo && (detail.error != null || detail.data === null) && <div role="alert" className="flex items-center gap-2 text-meta text-ink-2">

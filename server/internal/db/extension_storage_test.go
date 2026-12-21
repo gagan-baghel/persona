@@ -16,11 +16,11 @@ import (
 
 func storageFixture(t *testing.T, d *DB, id string) (extension.Record, extension.StorageScope) {
 	t.Helper()
-	return storageFixtureAt(t, d, id, time.Now().UTC())
+	return StorageFixtureAt(t, d, id, time.Now().UTC())
 }
 
-// storageFixtureAt installs id with one write at at, as the registry writes a fresh installation.
-func storageFixtureAt(t *testing.T, d *DB, id string, at time.Time) (extension.Record, extension.StorageScope) {
+// StorageFixtureAt installs a fixture with a specified installation epoch.
+func StorageFixtureAt(t *testing.T, d *DB, id string, at time.Time) (extension.Record, extension.StorageScope) {
 	t.Helper()
 	grant := &extension.StoragePermission{Patterns: []string{"state/*", "queue/*", "media/*"}, Queues: true, Blobs: true}
 	r := extension.Record{ID: id, Source: extension.SourceInstalled, Origin: "market:example/" + id, MarketKey: "fixture-key", Version: "1.0.0", Manifest: json.RawMessage(`{"id":"` + id + `"}`), Granted: extension.Permissions{Storage: grant}, Enabled: true, InstalledAt: at, UpdatedAt: at}
@@ -261,7 +261,7 @@ func TestStorageReinstallClaimsOnlyTheReviewedRetention(t *testing.T) {
 	if err := database.PrepareExtensionReinstall(ctx, &candidate); err != nil {
 		t.Fatal(err)
 	}
-	replacement, _ := storageFixtureAt(t, database, row.ID, row.InstalledAt.Add(2*time.Second))
+	replacement, _ := StorageFixtureAt(t, database, row.ID, row.InstalledAt.Add(2*time.Second))
 	if err := database.DeleteExtensionRecordRetainingData(ctx, replacement, true); err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestStorageTimestampPrecisionMatchesPostgresWithoutLosingFences(t *testing.
 	// not move UpdatedAt past the stored revision gets a later one from the database (#16754), which leaves the
 	// record it was handed stale.
 	at := time.Now().UTC().Truncate(time.Microsecond).Add(731 * time.Nanosecond)
-	row, scope := storageFixtureAt(t, d, "fixture-storage-nanoseconds", at)
+	row, scope := StorageFixtureAt(t, d, "fixture-storage-nanoseconds", at)
 	cleanupStorageFixture(t, d, row.ID)
 	if _, err := d.ExtensionStorage(t.Context(), scope, fixtureInitial(), fixtureStorageUpdate("committed")); err != nil {
 		t.Fatal("fresh nanosecond registry record could not bind its real Postgres row", err)
@@ -508,5 +508,156 @@ func TestStorageTimestampPrecisionMatchesPostgresWithoutLosingFences(t *testing.
 	}
 	if err := d.DeleteExtensionRecordRetainingData(t.Context(), row, true); err != nil {
 		t.Fatal("nanosecond uninstall record could not match persisted precision", err)
+	}
+}
+
+func TestPurgeRetainedSpaceFencesRestoredGenerations(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	row, scope := storageFixture(t, d, "fixture-purge-generation")
+	cleanupStorageFixture(t, d, row.ID)
+	if _, err := d.ExtensionStorage(ctx, scope, fixtureInitial(), fixtureStorageUpdate("original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DeleteExtensionRecordRetainingData(ctx, row, true); err != nil {
+		t.Fatal(err)
+	}
+	target := extension.StorageScope{PublicID: row.ID, Owner: true, InstalledAt: row.InstalledAt}
+	rows, err := d.RetainedExtensionStorage(ctx, target)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	source := rows[0].ID
+	noMove := func(string) error { return errors.New("unexpected file move") }
+	for _, change := range []func(*extension.StorageScope){
+		func(s *extension.StorageScope) { s.Owner = false },
+		func(s *extension.StorageScope) { s.PublicID = "other" },
+		func(s *extension.StorageScope) { s.InstalledAt = s.InstalledAt.Add(time.Microsecond) },
+	} {
+		wrong := target
+		change(&wrong)
+		if _, err := d.PurgeRetainedSpace(ctx, wrong, source, noMove); !errors.Is(err, extension.ErrStorageScope) && !errors.Is(err, extension.ErrStorageDenied) {
+			t.Fatal("wrong identity reached purge", err)
+		}
+	}
+	newRow, fresh := StorageFixtureAt(t, d, row.ID, row.InstalledAt.Add(time.Second))
+	fresh.Owner = true
+	if err := d.RestoreExtensionStorage(ctx, fresh, source, "request", "fingerprint", fixtureInitial(), fixtureStorageUpdate("read")); err != nil {
+		t.Fatal(err)
+	}
+	stale := func() {
+		t.Helper()
+		if _, err := d.PurgeRetainedSpace(ctx, target, source, noMove); !errors.Is(err, extension.ErrStorageScope) {
+			t.Fatal("old purge applied to a restored space", err)
+		}
+	}
+	stale()
+	if err := d.DeleteExtensionRecordRetainingData(ctx, newRow, true); err != nil {
+		t.Fatal(err)
+	}
+	stale()
+	rows, err = d.RetainedExtensionStorage(ctx, target)
+	if err != nil || len(rows) != 1 || rows[0].ID != source || rows[0].Generation.UnixMicro() != newRow.InstalledAt.UnixMicro() {
+		t.Fatal("new retirement changed", rows, err)
+	}
+}
+
+func TestPurgeRetainedSpacePreservesOtherGenerations(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	const id = "fixture-purge-isolation"
+	cleanupStorageFixture(t, d, id)
+	master := mustKey(t)
+	install := func(value string) extension.Record {
+		t.Helper()
+		row, scope := secretFixture(t, d, id, "vault_key")
+		if _, err := putManagedFixture(ctx, d, scope, master, "vault_key", value); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	first := install("first")
+	if err := d.DeleteExtensionRecordRetainingData(ctx, first, true); err != nil {
+		t.Fatal(err)
+	}
+	target := extension.StorageScope{PublicID: id, Owner: true, InstalledAt: first.InstalledAt}
+	rows, err := d.RetainedExtensionStorage(ctx, target)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	second := install("second")
+	if err := d.DeleteExtensionRecordRetainingData(ctx, second, true); err != nil {
+		t.Fatal(err)
+	}
+	live := install("active")
+	if _, err = d.pool.Exec(ctx, `UPDATE plugins SET config='{"live":true}' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	reg := extension.NewRegistry(t.TempDir(), d, nil, 0)
+	for _, path := range []string{reg.DataDir(id), reg.BackupDir(id)} {
+		if err = os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []bool{true, false} {
+		removed, err := reg.PurgeRetainedSpace(ctx, target, rows[0].ID, "owner")
+		if err != nil || removed != want {
+			t.Fatal(removed, err)
+		}
+	}
+	for _, path := range []string{reg.DataDir(id), reg.BackupDir(id)} {
+		if _, err = os.Stat(path); err != nil {
+			t.Fatal("removed active directory", err)
+		}
+	}
+	var preserved bool
+	if err = d.pool.QueryRow(ctx, `SELECT
+		NOT EXISTS(SELECT FROM extension_storage_spaces WHERE id=$1)
+		AND NOT EXISTS(SELECT FROM extension_retained_secrets WHERE space_id=$1)
+		AND EXISTS(SELECT FROM extension_retained_secrets k JOIN extension_storage_spaces s ON s.id=k.space_id
+			WHERE s.extension_key=$2 AND s.retained_installed_at=$3)
+		AND EXISTS(SELECT FROM plugins p JOIN extension_storage_spaces s ON p.id=s.plugin JOIN extension_secrets k ON k.space_id=s.id
+			WHERE p.id=$2 AND p.enabled AND p.installed_at=$4 AND p.config='{"live":true}' AND s.runtime='fixture-run')`,
+		rows[0].ID, id, second.InstalledAt, live.InstalledAt).Scan(&preserved); err != nil || !preserved {
+		t.Fatal("purge crossed generations or left a secret", err)
+	}
+}
+
+func TestPurgeLegacySpaceCannotClaimUnlinkedSettings(t *testing.T) {
+	ctx := t.Context()
+	d := open(t)
+	row, _ := storageFixture(t, d, "fixture-legacy-purge")
+	cleanupStorageFixture(t, d, row.ID)
+	if err := d.DeleteExtensionRecordRetainingData(ctx, row, true); err != nil {
+		t.Fatal(err)
+	}
+	const legacy = "fixture-legacy-purge-id"
+	if _, err := d.pool.Exec(ctx, `INSERT INTO extension_storage_spaces(id,extension_key,retained,retired_at,state)
+		VALUES($1,$2,true,now(),'{}')`, legacy, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	target := extension.StorageScope{PublicID: row.ID, Owner: true}
+	items, err := d.RetainedExtensionStorage(ctx, target)
+	if err != nil || len(items) != 2 {
+		t.Fatal(items, err)
+	}
+	for _, source := range []string{legacy, "settings"} {
+		moved := false
+		for _, item := range items {
+			if item.ID != source {
+				continue
+			}
+			target.InstalledAt = item.Generation
+			removed, err := d.PurgeRetainedSpace(ctx, target, source, func(slot string) error {
+				moved = slot == row.StorageKey()
+				return nil
+			})
+			if err != nil || !removed || moved != (source == "settings") {
+				t.Fatal("incorrect ownership", item, moved, err)
+			}
+		}
+	}
+	if rows, err := d.RetainedExtensionStorage(ctx, target); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
 	}
 }

@@ -60,15 +60,17 @@ func storageRouteManager(t *testing.T) (*Manager, *storageRouteFixture, *http.Se
 	return h, backend, mux
 }
 
-func TestStorageRestoreRoutesRejectForgedOwnersAndNeverExposeRetainedMetadata(t *testing.T) {
+func TestStorageOwnerRoutesRejectForgedOwnersAndNeverExposeRetainedMetadata(t *testing.T) {
 	_, backend, mux := storageRouteManager(t)
 	for _, p := range []principal{{}, {ID: "fixture-phone", Role: roleFull}, {Owner: true, Extension: "malicious-extension"}, {ID: "fixture-paired", Role: roleFull, Paired: true}, {Role: roleAnswer}} {
-		for _, method := range []string{"GET", "POST"} {
-			path := "/api/v1/extensions/fixture-storage-ui/-/storage/retained"
-			body := ""
-			if method == "POST" {
-				path = "/api/v1/extensions/fixture-storage-ui/-/storage/restore"
-				body = `{"source":"fixture-opaque-retained","request_id":"fixture-request"}`
+		for _, action := range []string{"retained", "restore", "purge"} {
+			path := "/api/v1/extensions/fixture-storage-ui/-/storage/" + action
+			method, body := "GET", ""
+			switch action {
+			case "restore":
+				method, body = "POST", `{"source":"fixture-opaque-retained","request_id":"fixture-request"}`
+			case "purge":
+				method, body = "POST", `{"source":"fixture-opaque-retained","generation":"2026-01-01T01:00:00Z"}`
 			}
 			r := httptest.NewRequest(method, path, strings.NewReader(body))
 			r.Header.Set("X-Persona-Owner", "1")
@@ -76,7 +78,7 @@ func TestStorageRestoreRoutesRejectForgedOwnersAndNeverExposeRetainedMetadata(t 
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, r)
 			if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "fixture-opaque-retained") {
-				t.Fatal("unverified owner saw retained metadata or triggered restore", w.Code, w.Body.String())
+				t.Fatal("unverified owner reached an owner storage route", w.Code, w.Body.String())
 			}
 		}
 	}
@@ -102,6 +104,16 @@ func TestStorageOwnerMetadataAndStrictRestoreInput(t *testing.T) {
 		mux.ServeHTTP(w, r)
 		if w.Code != 400 || backend.called != 1 {
 			t.Fatal("invalid restore reached persistence", w.Code, w.Body.String())
+		}
+	}
+	const valid = `"source":"fixture-opaque-retained","generation":"2026-01-01T01:00:00Z"`
+	for _, body := range []string{`{}`, `{"source":"fixture-opaque-retained"}`, `{` + valid + `,"owner":true}`, `{` + valid + `}{}`, strings.Repeat("x", 4097)} {
+		r = httptest.NewRequest("POST", "/api/v1/extensions/fixture-storage-ui/-/storage/purge", strings.NewReader(body))
+		r = r.WithContext(withPrincipal(r.Context(), owner))
+		w = httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != 400 {
+			t.Fatal("invalid purge input accepted", w.Code, w.Body.String())
 		}
 	}
 	backend.failure = errors.New("PRIVATE-SQL-DIAGNOSTIC")
@@ -132,6 +144,9 @@ func TestStorageRuntimeContextOutlivesRestoreRequestAndEndsWithManager(t *testin
 
 func TestStoragePublicErrorCategoriesHaveAllThreeLocales(t *testing.T) {
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		if message := i18n.T(lang, "extension-storage.cleanup_failed", i18n.Args{"path": "fixture-path"}); !strings.Contains(message, "fixture-path") {
+			t.Fatal("missing cleanup path", lang, message)
+		}
 		for _, err := range []error{storage.ErrDenied, storage.ErrInvalid, storage.ErrQuota, storage.ErrConflict, storage.ErrNotFound, storage.ErrStale, storage.ErrExpired, storage.ErrCorrupt, storage.ErrUnavailable, context.Canceled, context.DeadlineExceeded, &extension.CommitUnknownError{Err: errors.New("secret SQL")}} {
 			value := storeError(i18n.With(t.Context(), lang), err)
 			if strings.Contains(value.Error(), "extension-storage.") || strings.Contains(value.Error(), "secret SQL") {

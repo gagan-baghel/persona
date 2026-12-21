@@ -441,7 +441,8 @@
 /* Appearance theme 3-way buttons & static token customization cards. */
 .sv2-theme-btn {
   display: flex;
-  flex: 1 1 0%;
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: center;
   justify-content: center;
   gap: 8px;

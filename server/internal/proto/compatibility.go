@@ -4,9 +4,30 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 )
+
+// IsAgySignInRefusal accepts the code sent by older Antigravity nodes during rolling upgrades.
+func IsAgySignInRefusal(code string) bool {
+	return code == CodeAgyNotLoggedIn || code == "auth_required"
+}
+
+var signInLauncherName = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}$`)
+})
+
+// SignInLauncher returns the first plain profile identifier, excluding paths and raw provider diagnostics.
+func SignInLauncher(names ...string) string {
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" && signInLauncherName().MatchString(name) {
+			return name
+		}
+	}
+	return ""
+}
 
 // Both keys carry the same value on all hub/node/manager boundaries. Old peers
 // ignore the canonical key. Presence, not boolean truth, gives it precedence.
@@ -115,6 +136,19 @@ func (k *startedKey) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 // error names the field's whole path now).
 func (s *Session) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	was := *s
+	if p := s.SessionPending; p != nil {
+		// Decode into copies so merging a row cannot change another copy of it.
+		cp := *p
+		if p.PendingSwitch != nil {
+			sw := *p.PendingSwitch
+			cp.PendingSwitch = &sw
+		}
+		if p.PendingModel != nil {
+			model := *p.PendingModel
+			cp.PendingModel = &model
+		}
+		s.SessionPending = &cp
+	}
 	in := sessionWireIn{sessionJSON: (*sessionJSON)(s)}
 	if s.Hierarchy != nil {
 		h := s.hierarchy() // decoded into a copy: the one s holds is shared with its other copies
@@ -126,6 +160,9 @@ func (s *Session) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	}
 	if s.Hierarchy = in.SessionHierarchy; s.Hierarchy != nil && s.Hierarchy.empty() {
 		s.Hierarchy = nil
+	}
+	if p := s.SessionPending; p != nil && p.PendingSwitch == nil && p.PendingModel == nil {
+		s.SessionPending = nil
 	}
 	key := in.LegacyStarted
 	if in.CurrentStarted.kind != 0 {

@@ -6,6 +6,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -85,7 +88,7 @@ class DbShTestCase(unittest.TestCase):
                "TEST_NETWORK": network, "TEST_LISTEN_PORT": str(listen_port), "TEST_CONTAINERS": containers,
                "TEST_VOLUMES": volumes, "TEST_TEST_DB": test_db, "TEST_RUN_FAILS": run_fails,
                "TEST_EXTRA_CONTAINERS": str(extra_containers), "TEST_EXTRA_ENV": str(extra_env)}
-        return subprocess.run(["bash", str(SCRIPTS / "db.sh")], env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run([host_bash.bash(), str(SCRIPTS / "db.sh")], env=env, capture_output=True, text=True, timeout=30)
 
     def calls(self):
         return self.log.read_text() if self.log.exists() else ""
@@ -306,7 +309,7 @@ class DbShTestCase(unittest.TestCase):
             "TEST_EXTRA_CONTAINERS": "",
             "TEST_EXTRA_ENV": "",
         }
-        result = subprocess.run(["bash", str(SCRIPTS / "db.sh")], env=env, capture_output=True, text=True, timeout=30)
+        result = subprocess.run([host_bash.bash(), str(SCRIPTS / "db.sh")], env=env, capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(hub.read_text(encoding="utf-8"), original,
                          "a failed write must not truncate or corrupt existing hub.json")

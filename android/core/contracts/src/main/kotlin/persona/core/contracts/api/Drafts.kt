@@ -1,6 +1,7 @@
 package persona.core.contracts.api
 
 import persona.core.contracts.HubScope
+import persona.core.contracts.generated.GroupID
 import persona.core.contracts.SessionKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
@@ -12,6 +13,8 @@ sealed interface DraftKey {
     data class Share(val id: String) : DraftKey
     data class LarkReply(val feedId: String, val threadId: String = "") : DraftKey
     data class InboxReply(val itemId: String) : DraftKey
+    /** The original pairing stays part of the id when meshes merge. A null group tracks an unresolved creation. */
+    data class Collab(val origin: HubScope, val storage: HubScope, val manager: String, val group: GroupID?) : DraftKey
 }
 
 /** [Video]: a video from the photo picker, sent as a `<persona-file kind="video">` tag (docs/protocol/protocol.md "Sending videos"). */
@@ -35,7 +38,16 @@ data class DraftAttachment(
     val duration: Double? = null,
     /** Scaled/staged JPEG byte count for an inline photo, used for hub body-budget accounting. */
     val scaledBytes: Long? = null,
+    /** A long picture's slice plan, so a restored draft keeps its picture count and its note (#35218); absent otherwise. */
+    val slices: DraftImageSlices? = null,
 )
+
+/**
+ * How a long picture is cut into ordered slices (#35106, docs/protocol/protocol.md "Pictures in a message"): slices
+ * [shortSide] px across at JPEG [quality] (percent), the first [kept] of [total] going in the message.
+ */
+@Serializable
+data class DraftImageSlices(val shortSide: Int, val quality: Int, val kept: Int, val total: Int)
 
 /** History changes on transcript replacement; list rev changes on ordinary messages too. */
 @Serializable

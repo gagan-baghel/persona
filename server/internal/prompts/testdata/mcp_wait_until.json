@@ -56,6 +56,18 @@
               "maximum": 120,
               "description": "Defaults to 30."
             },
+            "max_wait_s": {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 2592000,
+              "description": "Independent stall bound shorter than until; wake the supervisor if the wait lasts this long without a hit. 0 uses the hub default (4h); -1 disables."
+            },
+            "stall_after_s": {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 2592000,
+              "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."
+            },
             "trigger": {
               "type": "string",
               "enum": [
@@ -78,7 +90,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 2048,
-              "description": "Literal substring; use match_any or match_regex for alternatives."
+              "description": "Literal substring"
             },
             "match_any": {
               "type": "array",
@@ -200,6 +212,18 @@
               "maximum": 120,
               "description": "Defaults to 30."
             },
+            "max_wait_s": {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 2592000,
+              "description": "Independent stall bound shorter than until; wake the supervisor if the wait lasts this long without a hit. 0 uses the hub default (4h); -1 disables."
+            },
+            "stall_after_s": {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 2592000,
+              "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."
+            },
             "trigger": {
               "type": "string",
               "enum": [
@@ -222,7 +246,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 2048,
-              "description": "リテラル部分文字列。複数候補は match_any / match_regex。"
+              "description": "リテラル部分文字列"
             },
             "match_any": {
               "type": "array",
@@ -344,6 +368,18 @@
               "maximum": 120,
               "description": "Defaults to 30."
             },
+            "max_wait_s": {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 2592000,
+              "description": "Independent stall bound shorter than until; wake the supervisor if the wait lasts this long without a hit. 0 uses the hub default (4h); -1 disables."
+            },
+            "stall_after_s": {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 2592000,
+              "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."
+            },
             "trigger": {
               "type": "string",
               "enum": [
@@ -366,7 +402,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 2048,
-              "description": "字面量子串；多值用 match_any / match_regex。"
+              "description": "字面量子串"
             },
             "match_any": {
               "type": "array",

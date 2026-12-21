@@ -1,18 +1,13 @@
 package node
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
-	"os"
-	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -33,150 +28,103 @@ func (n *Node) sourcePermissionIn(pids []int, session, name string, args json.Ra
 
 // sourcePermissionWith is sourcePermissionIn with the process tree read through parent (tests give a fake one).
 func (n *Node) sourcePermissionWith(pids []int, parent func(int) (int, error), session, name string, args json.RawMessage) proto.SourcePermission {
-	switch name {
-	case "agent_send", "a2a_send", "report_to_supervisor", "task_review", "task_plan", "task_retry", "conversation_send":
-	default:
+	if session == "" || !nodekit.SourceTool(name) {
 		return proto.SourcePermission{}
 	}
-	if session == "" {
-		return proto.SourcePermission{}
-	}
-	live := n.liveClaudes()
-	liveByPID := make(map[int]claudeProc, len(live))
-	for _, c := range live {
-		if c.Spare || c.SessionID == "" {
-			continue
-		}
-		liveByPID[c.pid] = c
-	}
-	for _, pid := range pids {
-		if c, ok := n.liveClaudeForPID(pid); ok {
-			// Direct lookup checks pid's own CLAUDE_CONFIG_DIR first, so prefer it over
-			// a global scan entry if the scan missed a custom profile or wrapper binary.
-			liveByPID[pid] = c
+	owners := nodekit.Owners{}
+	live := map[int]claudeProc{}
+	for _, c := range n.liveClaudes() {
+		if !c.Spare && c.SessionID != "" {
+			live[c.pid] = c
 		}
 	}
-	// The nearest known Agent owns the socket's words. A nested Agent must not
-	// name its more privileged parent and inherit that parent's class.
 	roots := n.localAssistantRoots()
-	ambiguous := map[int]bool{}
-	for pid, c := range liveByPID {
-		if id, ok := roots[pid]; ok && id != c.SessionID {
-			ambiguous[pid] = true
-			continue
-		}
-		roots[pid] = c.SessionID
-	}
-	nearest, nearestPID := "", 0
 	for _, pid := range pids {
-		if ambiguous[pid] {
-			return proto.SourcePermission{}
+		// A direct lookup sees custom profiles that the global scan may miss.
+		if c, ok := n.liveClaudeForPID(pid); ok {
+			live[pid] = c
 		}
-		if id, ok := roots[pid]; ok {
-			nearest, nearestPID = id, pid
-			break
-		}
-	}
-	evidence := proto.SourcePermission{At: time.Now().UTC(), Session: session, Digest: proto.SourceCallDigest(name, args)}
-	if nearest == "" {
-		// No Claude and no assistant process of this node's in the line: an Antigravity assistant conversation's
-		// runtime worker may be (#25843).
-		if found, ok := n.runtimeAssistantEvidence(pids, parent, evidence); ok {
-			return found
-		}
-	}
-	// The Claude session the words are in, whose mode is read: the call's own, or its T3 Code thread's (t3codeThreadOf).
-	claude := session
-	if c, ok := liveByPID[nearestPID]; ok && nearest != session && n.t3codeThreadOf(c, parent) == session {
-		claude = nearest
-	}
-	if nearest != claude {
-		return proto.SourcePermission{}
-	}
-	n.mu.Lock()
-	p := n.procs[session]
-	managed := p != nil && p.agent == "claude" && p.cmd != nil && p.cmd.Process != nil && slices.Contains(pids, p.cmd.Process.Pid) && !p.born.IsZero()
-	n.mu.Unlock()
-	if managed && p.settingsMu.TryLock() {
-		select {
-		case <-p.exited:
-		default:
-			p.mu.Lock()
-			evidence.Class = permissionClass(p.mode)
-			p.mu.Unlock()
-			evidence.Generation = fmt.Sprintf("%d/%d", p.cmd.Process.Pid, p.born.UnixNano())
-		}
-		p.settingsMu.Unlock()
-	}
-	if managed {
-		if evidence.Valid() {
-			return evidence
-		}
-		return proto.SourcePermission{}
-	}
-	for _, pid := range pids {
-		c, ok := liveByPID[pid]
-		if !ok || c.SessionID != claude {
-			continue
-		}
-		mark := sourceGeneration(c.pid)
-		if !sourceRegistryMatches(c, mark) {
-			continue
-		}
-		evidence.Class = permissionClass(peerSessionModeAt(context.Background(), n, c, claude))
-		evidence.Generation = fmt.Sprintf("%d/%s", c.pid, mark)
-		// Recheck after reading the transcript: never attest a reused process id.
-		if evidence.Valid() && sourceGeneration(c.pid) == mark {
-			return evidence
+		c, listed := live[pid]
+		if id, managed := roots[pid]; managed {
+			if listed && c.SessionID != id {
+				owners.Bind(pid, nil)
+				continue
+			}
+			owners.Bind(pid, n.processAttestor(pid, id))
+		} else if listed {
+			owners.Bind(pid, nodekit.Claude(c.SessionID, func() string { return n.t3codeThreadOf(c, parent) },
+				func() string {
+					return secgate.SourceClaudeMode(n.isDispatchReadonly(c.SessionID), func() string { return peerSessionModeAt(context.Background(), n, c, c.SessionID) })
+				}, func() string { return sourceGeneration(pid) }, func(mark string) bool { return sourceRegistryMatches(c, mark) }))
 		}
 	}
-	return proto.SourcePermission{}
+	if n.runtimes != nil {
+		for _, w := range n.runtimes.allAssistantWorkersWithParent(parent) {
+			owners.Bind(w.pid, nodekit.Antigravity(w.session, w.procID.Start, w.runtimePID,
+				func() (string, string, bool, bool) {
+					if w.closed || w.revoked || w.host == nil || w.host.agent() != agyAgent || !runtimeWorkerLineageValid(w, parent) || !n.runtimeWorkerBoundToSession(w.host, w.session) {
+						return "", "", false, false
+					}
+					guest, _, _, _, _ := n.guestSessionInfo(w.session, "")
+					ack := n.runtimeModeAckOf(w.session)
+					return ack.mode, n.runtimePermissionMode(w.host, w.session), n.assistantOrigin(w.session) == originInbox, !guest && ack.host == w.host
+				}))
+		}
+	}
+	return owners.Proof(pids, session, name, args)
 }
 
-// runtimeAssistantEvidence is the source permission of a call made under an Antigravity runtime's assistant worker
-// (#25843). The nearest runtime worker in pids must be one the runtime attested (pid and process identity) and that
-// is bound to evidence's session, and the runtime connection it runs on must have confirmed the conversation's mode
-// (runtimeModeAck): what the node asked for (noteModes) is not enough, since a switch can fail. A session row that now
-// reports another class, a Guest conversation, an Inbox one in bypass, plan and any unknown mode give none. ok is
-// false only when pids holds no runtime worker at all; a worker that is there but does not qualify gives no evidence,
-// never one read further up the line.
-func (n *Node) runtimeAssistantEvidence(pids []int, parent func(int) (int, error), evidence proto.SourcePermission) (proto.SourcePermission, bool) {
-	if n.runtimes == nil {
-		return proto.SourcePermission{}, false
+func (n *Node) processAttestor(pid int, id string) nodekit.Attestor {
+	n.mu.Lock()
+	p := n.processes.Session(id)
+	n.mu.Unlock()
+	if p == nil || p.cmd == nil || p.cmd.Process == nil || p.cmd.Process.Pid != pid || p.born.IsZero() {
+		return nil
 	}
-	workers := map[int]runtimeAssistantWorker{}
-	for _, w := range n.runtimes.allAssistantWorkersWithParent(parent) {
-		workers[w.pid] = w
+	current := func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return n.processes.Session(id) == p && p.attributable() && !p.stopped.Load() && !p.guest
 	}
-	session := evidence.Session
-	for _, pid := range pids {
-		w, ok := workers[pid]
-		if !ok {
-			continue
-		}
-		if w.closed || w.revoked || w.host == nil || w.session != session || w.host.agent() != agyAgent ||
-			!runtimeWorkerLineageValid(w, parent) || !n.runtimeWorkerBoundToSession(w.host, session) {
-			return proto.SourcePermission{}, true
-		}
-		if isGuest, _, _, _, _ := n.guestSessionInfo(session, ""); isGuest {
-			return proto.SourcePermission{}, true
-		}
-		ack := n.runtimeModeAckOf(session)
-		class := permissionClass(ack.mode)
-		if ack.host != w.host || class == "" || class == peerModeBypass && n.assistantOrigin(session) == originInbox {
-			return proto.SourcePermission{}, true
-		}
-		if row := n.runtimePermissionMode(w.host, session); row != "" && permissionClass(row) != class {
-			return proto.SourcePermission{}, true
-		}
-		evidence.Class = class
-		evidence.Generation = fmt.Sprintf("%d/%s", w.pid, cmp.Or(w.procID.Start, "runtime-"+strconv.Itoa(w.runtimePID)))
-		if !evidence.Valid() {
-			return proto.SourcePermission{}, true
-		}
-		return evidence, true
+	switch p.agent {
+	case "claude":
+		return nodekit.Claude(id, nil, func() string {
+			return secgate.SourceClaudeMode(n.isDispatchReadonly(id), func() string {
+				if !p.settingsMu.TryLock() {
+					return ""
+				}
+				defer p.settingsMu.Unlock()
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.mode
+			})
+		}, func() string {
+			if !current() {
+				return ""
+			}
+			return strconv.FormatInt(p.born.UnixNano(), 10)
+		}, nil)
+	case "codex":
+		return nodekit.Codex(p.pidStart, procStartMarkOf, func() (nodekit.CodexPolicy, string, string, string, bool) {
+			c := p.cx
+			if c == nil || c.p != p || p.id != id || !current() || !p.settingsMu.TryLock() {
+				return nodekit.CodexPolicy{}, "", "", "", false
+			}
+			defer p.settingsMu.Unlock()
+			mode := n.codexPermissionMode(id)
+			if n.state != nil {
+				if st, ok := n.state.get(id); ok && (st.AppMode != "" && mode != st.AppMode || st.Guest != nil || st.SegmentRetired || st.Origin == originInbox) {
+					return nodekit.CodexPolicy{}, "", "", "", false
+				}
+			}
+			c.mu.Lock()
+			policy, thread, turn := c.policy, c.threadID, c.turnID
+			active := !c.closed && !c.refuseAsks && turn != c.endedTurnID
+			c.mu.Unlock()
+			return policy, thread, turn, mode, active && p.origin != originInbox && current()
+		})
 	}
-	return proto.SourcePermission{}, false
+	return nil
 }
 
 // runtimeSettledMode is the permission mode a runtime's session.send answer says the turn runs in, else sent.
@@ -190,15 +138,7 @@ func runtimeSettledMode(said json.RawMessage, sent string) string {
 	return sent
 }
 
-func permissionClass(mode string) string {
-	switch mode {
-	case "bypassPermissions":
-		return peerModeBypass
-	case "default", "acceptEdits", "auto", "dontAsk":
-		return peerModePrompting
-	}
-	return ""
-}
+func permissionClass(mode string) string { return nodekit.PermissionClass(mode) }
 
 func (n *Node) putSourcePermission(c net.Conn, params map[string]any, session, name string, args json.RawMessage) {
 	if p := n.sourcePermission(c, session, name, args); p.Valid() {
@@ -220,20 +160,6 @@ func withSourceDelivery(ctx context.Context, params json.RawMessage) context.Con
 	return ctx
 }
 
-// Registry data must describe this process generation, not a file left by a
-// previous holder of the PID. macOS Claude registries do not expose a comparable
-// procStart, so require a file written after the kernel creation timestamp.
 func sourceRegistryMatches(c claudeProc, mark string) bool {
-	if mark == "" {
-		return false
-	}
-	if strings.HasPrefix(mark, "darwin:") {
-		var sec, usec int64
-		if _, err := fmt.Sscanf(mark, "darwin:%d:%d", &sec, &usec); err != nil {
-			return false
-		}
-		st, err := os.Stat(filepath.Join(c.dir, strconv.Itoa(c.pid)+".json"))
-		return err == nil && !st.ModTime().Before(time.Unix(sec, usec*1000))
-	}
-	return c.ProcStart != "" && claudeFileStart(c.ProcStart) == mark
+	return nodekit.RegistryMatches(c.pid, c.dir, claudeFileStart(c.ProcStart), mark)
 }

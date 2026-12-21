@@ -62,6 +62,42 @@ My notes have this title too.
 	assertPromptTranscriptText(t, segment+"\n"+markup, markup)
 }
 
+// Transcripts saved before #32271 hold the segment handoff's shorter opening line. Both openings are hidden, and the
+// user's own words and cards around either stay.
+func TestAutomaticPromptContextEverySegmentOpening(t *testing.T) {
+	for _, lang := range []struct{ code, title, before string }{
+		{"en", "Conversation continuity", "This is a new execution session of the same conversation. Use the following as background and continue with the current message."},
+		{"zh-Hans", "接续对话", "这是同一个对话的新运行会话。以下内容只作背景，请按本次消息继续处理。"},
+		{"ja", "会話の続き", "同じ会話の別の実行セッションです。以下の内容を背景として、今回のメッセージに沿って続けてください。"},
+	} {
+		current := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: lang.code, Summary: "Earlier work"})
+		opening := strings.SplitN(current, "\n", 3)[1]
+		saved := strings.Replace(current, "\n"+opening+"\n", "\n"+lang.before+"\n", 1)
+		for _, tc := range []struct{ name, block string }{{"saved", saved}, {"current", current}} {
+			t.Run(lang.code+"/"+tc.name, func(t *testing.T) {
+				const user = "Please check the invoice."
+				assertPromptTranscriptText(t, tc.block, "")
+				assertPromptTranscriptText(t, tc.block+"\n"+user, user)
+				if got := Title(tc.block); got != "" {
+					t.Errorf("title of automatic context = %q, want empty", got)
+				}
+				clipped := strings.Replace(tc.block, "Earlier work", strings.Repeat("Earlier work. ", listTitleWindow), 1) + user
+				if got := ListTitle(clipped); got != "" {
+					t.Errorf("clipped automatic context title = %q, want empty", got)
+				}
+				kept := strings.Join([]string{
+					`<persona-context kind="context" title="` + lang.title + `" url="">` + "\nMy notes have this title too.\n</persona-context>",
+					`<persona-context kind="quote" title="Selected text" url="">An excerpt</persona-context>`,
+					`<persona-context kind="forward" title="A forwarded message" url="">` + tc.block + `</persona-context>`,
+					strings.TrimSpace(strings.Replace(tc.block, `url=""`, `url="https://example.com/quote"`, 1)),
+					user,
+				}, "\n")
+				assertPromptTranscriptText(t, tc.block+"\n"+kept, kept)
+			})
+		}
+	}
+}
+
 func TestAutomaticPromptContextInClippedTitle(t *testing.T) {
 	input := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{
 		Language: "en",

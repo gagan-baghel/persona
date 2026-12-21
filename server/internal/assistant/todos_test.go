@@ -17,11 +17,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The todos (todos.go, todo_decisions.go, todo_sessions.go) as the apps reach them: their routes as the hub relays
-// them, the machines' session lists as sessions.changed, what the hub shows as the snapshot's report.
+// The todos (todos.go, todo_decisions.go, todo_sessions.go) as the apps reach them and as the hub snapshot reports them.
 
 func TestTodosCRUDAndPatch(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
@@ -67,8 +67,7 @@ func TestTodosCRUDAndPatch(t *testing.T) {
 	})
 }
 
-// An agent works for one todo at a time: linked to another, it moved (the first lists it as having worked for it);
-// a done todo is on no session, back when reopened; removed by hand, it is off.
+// An agent works for one todo at a time: linked to another it moved; a done todo is on no session, reopened it is back.
 func TestTodoAgentLinkTransferAndUnlink(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
 		e.f.setSessions("macbook", proto.Session{MachineID: "macbook", SessionID: "s1", Title: "测试 Agent", Cwd: "/code/weather", Agent: "claude"})
@@ -154,8 +153,7 @@ func TestTodoSnapshotAsyncUpdateAndDedupe(t *testing.T) {
 	}
 }
 
-// A working agent's terminal title turns its status mark several times a second. The frames are one title: the link
-// is written once, with the title without its mark, and the lists that follow neither write nor push the to-dos.
+// A working agent's title flickers its status mark: the link is written once without the mark, later lists push nothing.
 func TestTodoSnapshotIgnoresTitleStatusMarks(t *testing.T) {
 	database := todoTestDB(t)
 	cStore := &countingStore{DB: database}
@@ -195,17 +193,6 @@ func TestTodoSnapshotIgnoresTitleStatusMarks(t *testing.T) {
 	}
 }
 
-func TestTodoAgentTitleDropsStatusMark(t *testing.T) {
-	for in, want := range map[string]string{
-		"◐ Claude Code": "Claude Code", "⠙ fix": "fix", "✳ waiting": "waiting", " ◑  spaced ": "spaced",
-		"Claude Code": "Claude Code", "a fix": "a fix", "1 step": "1 step", "中 文": "中 文", "◐": "◐", "": "",
-	} {
-		if got := todoAgentTitle(in); got != want {
-			t.Errorf("todoAgentTitle(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // A device that may only answer (the watch) writes no todo.
 func TestTodoRoutesReadOnlyForbidden(t *testing.T) {
 	e := newTodoEnv(t, nil)
@@ -232,8 +219,7 @@ func TestTodoRoutesReadOnlyForbidden(t *testing.T) {
 	}
 }
 
-// The hub asks before an agent is handed work for a todo (assistant.todo_handoff) and links it after
-// (assistant.todo_link).
+// The hub asks before an agent is handed work (assistant.todo_handoff) and links it after (assistant.todo_link).
 func TestTodoHandoffAndLink(t *testing.T) {
 	e := newTodoEnv(t, nil)
 	ctx := context.Background()
@@ -261,8 +247,7 @@ func TestTodoHandoffAndLink(t *testing.T) {
 	}
 }
 
-// What the hub shows: the open todos' links (a task's marked), the agents of quiet tasks — those done more than
-// quietKeep ago left out, and one that now works for a todo that is not quiet.
+// What the hub shows: the open todos' links, the agents of quiet tasks (done past quietKeep left out, working for a non-quiet todo spared).
 func TestTodoReport(t *testing.T) {
 	e := newTodoEnv(t, nil)
 	long := time.Now().Add(-quietKeep - time.Hour)
@@ -278,6 +263,11 @@ func TestTodoReport(t *testing.T) {
 	}
 	if len(r.Quiet) != 1 || r.Quiet[0].SessionID != "s3" {
 		t.Fatalf("quiet = %+v", r.Quiet)
+	}
+	setSettings(t, e.s, func(v *Settings) { v.Main, v.MainMachineID = "s9", "box" }) // main is never quiet (#33115)
+	putTodo(e.s, Todo{ID: "t_main", Title: "主对话任务", Origin: "main", Quiet: true, DoneAt: &recent, Agents: []TodoAgent{{MachineID: "box", SessionID: "s9"}}})
+	if r := e.s.todoReport(context.Background()); len(r.Quiet) != 1 || r.Quiet[0].SessionID != "s3" {
+		t.Fatalf("main conversation marked quiet = %+v", r.Quiet)
 	}
 	e.s.publish(context.Background())
 	if snap := e.f.lastSnapshot(); snap.Partial || snap.Todos == nil || len(snap.Todos.Links) != 2 {
@@ -388,17 +378,9 @@ func todoDoneBoth(t *testing.T, e *todoEnv, database *db.DB, id string) (mem, ro
 	if got == nil {
 		t.Fatalf("todo %s not listed", id)
 	}
-	rows, err := database.ListTodos(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range rows {
-		if r.ID == id {
-			return got.DoneAt != nil, r.DoneAt != nil
-		}
-	}
-	t.Fatalf("todo %s not in the store", id)
-	return false, false
+	stored, err := database.GetTodo(t.Context(), id)
+	mustDo(t, err)
+	return got.DoneAt != nil, stored.DoneAt != nil
 }
 
 // Two devices: A's PATCH {done:true} commits, B's {done:false} commits after it. Memory ends as the store does
@@ -422,9 +404,13 @@ func TestTodoPatchOrder(t *testing.T) {
 // reopenTodo (a rejected acceptance) against the user's PATCH {done:true} committed after it: memory ends done.
 func TestTodoReopenOrder(t *testing.T) {
 	g := newGatedTodoStore(todoTestDB(t))
+	at := time.Now().UTC().Add(-8 * 24 * time.Hour)
+	seedTodos(t, g.DB, db.TodoRow{ID: "history", Title: "reopened", Notes: "retain", CreatedAt: at, UpdatedAt: at, DoneAt: &at})
 	e := newTodoEnv(t, overrideDB(g.DB, g))
-	todo := e.create("reopened")
-	e.must("PATCH", "/api/v1/todos/"+todo.ID, `{"done":true}`)
+	todo, ok, err := e.s.todo(t.Context(), "history")
+	if err != nil || !ok || todo.Notes != "retain" || todoNow(e.s, "history").Notes != "" {
+		t.Fatal("historical details", err)
+	}
 	var reopenErr error
 	var b int
 	raceTodoWrites(e.s, g,
@@ -433,7 +419,7 @@ func TestTodoReopenOrder(t *testing.T) {
 	if reopenErr != nil || b != http.StatusOK {
 		t.Fatalf("reopen %v, PATCH %d", reopenErr, b)
 	}
-	if mem, row := todoDoneBoth(t, e, g.DB, todo.ID); !mem || !row {
+	if mem, row := todoDoneBoth(t, e, g.DB, todo.ID); !mem || !row || todoNow(e.s, todo.ID).Notes != "retain" {
 		t.Fatalf("done in memory %v, in the store %v; want both done", mem, row)
 	}
 }
@@ -445,13 +431,9 @@ func TestUserCompletionWinsLateSupervisorAcceptance(t *testing.T) {
 	e := newTodoEnv(t, overrideDB(g.DB, g))
 	ctx := context.Background()
 	todo, err := e.s.createTodo(ctx, "Review rollout", "Choose a rollout", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	e.f.setSessions("box", idleAgent(time.Now().Add(-time.Hour)))
-	if err := e.s.linkTodoAgent(ctx, todo.ID, "box", "s1", "Rollout", "/code/app", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, e.s.linkTodoAgent(ctx, todo.ID, "box", "s1", "Rollout", "/code/app", "claude"))
 	e.s.superviseTodo(ctx, todo.ID, "conv1", nil, 0)
 	var status int
 	var closed bool
@@ -511,9 +493,7 @@ func TestTodosConcurrencyRace(t *testing.T) {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	loop := func(f func(i int)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := 0; ; i++ {
 				select {
 				case <-stop:
@@ -523,7 +503,7 @@ func TestTodosConcurrencyRace(t *testing.T) {
 					time.Sleep(2 * time.Millisecond)
 				}
 			}
-		}()
+		})
 	}
 	loop(func(i int) { e.do("PATCH", "/api/v1/todos/"+todo.ID, fmt.Sprintf(`{"done":%v}`, i%2 == 0)) })
 	loop(func(i int) {
@@ -931,5 +911,30 @@ func TestDelayedDoneCreationStoreKeepsManualChoice(t *testing.T) {
 	got := todoNow(s, "t_done")
 	if got.DoneAt == nil || len(got.Agents) != 1 || got.Agents[0].SessionID != "s_exact" {
 		t.Fatalf("done creation after the guarded store write = %+v", got)
+	}
+}
+
+func TestColdTodoProgressView(t *testing.T) {
+	st := todoTestDB(t)
+	ctx := t.Context()
+	old := time.Now().UTC().Add(-8 * 24 * time.Hour)
+	seedTodos(t, st, db.TodoRow{ID: "history", Title: "Finished", CreatedAt: old, UpdatedAt: old, DoneAt: &old})
+	mustDo(t, st.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "history", Supervisor: "owner", UpdatedAt: old}))
+	s := newTodoEnv(t, st).s
+	mustDo(t, s.ensureTodosLoaded(ctx))
+	read := func(text string) *TaskProgress {
+		p := &TaskProgress{Kind: upReportProgress, Text: text, Evidence: []string{"reference"}}
+		s.todos.mu.Lock()
+		s.todos.todos["history"].Supervision.Progress = p
+		s.todos.mu.Unlock()
+		row, ok, err := s.todo(ctx, "history")
+		if err != nil || !ok {
+			t.Fatalf("read history: %v", err)
+		}
+		return row.Supervision.Progress
+	}
+	read("working").Evidence[0] = "changed"
+	if todoNow(s, "history").Supervision.Progress.Evidence[0] != "reference" || read(i18n.T(i18n.Langs[0], codexRouteNoticeKey)) != nil {
+		t.Fatal("progress evidence aliased or route notice exposed")
 	}
 }

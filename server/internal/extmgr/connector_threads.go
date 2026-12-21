@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -220,7 +222,8 @@ func (h *Manager) connectorThreadRoutes(api *http.ServeMux) {
 		}
 		raw, _ := json.Marshal(args)
 		var res proto.ToolResult
-		if byOwnDevice(r.Context()) {
+		ownDevice := byOwnDevice(r.Context())
+		if ownDevice {
 			res = h.connectors.Run(r.Context(), in.Action, raw)
 		} else {
 			res = h.callConnector(r.Context(), asker{}, in.Action, raw)
@@ -244,6 +247,9 @@ func (h *Manager) connectorThreadRoutes(api *http.ServeMux) {
 			writeErrCode(w, status, code, errors.New(text))
 			return
 		}
+		if ownDevice {
+			h.recordDirectThreadReply(r.Context(), c.ID(), in.Action, in.Thread, in.ReplyTo, in.Text)
+		}
 		var out json.RawMessage
 		if json.Valid([]byte(text)) {
 			out = json.RawMessage(text)
@@ -252,6 +258,36 @@ func (h *Manager) connectorThreadRoutes(api *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"ok": true, "result": out})
 	})
+}
+
+// recordDirectThreadReply records a successful own-device direct connector thread reply
+// as an owner-authored send fact without gating or blocking the reply UX.
+func (h *Manager) recordDirectThreadReply(ctx context.Context, connectorID, action, thread, replyTo, text string) {
+	where := map[string]string{
+		"chat":   shortValue(thread),
+		"thread": shortValue(thread),
+	}
+	if v := shortValue(replyTo); v != "" {
+		where["reply_to"] = v
+	}
+	origin := map[string]string{}
+	if dev := shortValue(principalOf(ctx).ID); dev != "" {
+		origin["device_id"] = dev
+	}
+	clean := cutRunes(cleanText(text), connector.SentTextMost)
+	row := db.SentAsUser{
+		At:         sentLedgerNow(),
+		Connector:  connectorID,
+		Action:     action,
+		Target:     mustJSON(where),
+		Text:       clean,
+		Summary:    cutRunes(oneLine(clean), sentSummaryMost),
+		Origin:     mustJSON(origin),
+		LetThrough: mustJSON(map[string]string{"kind": "user_direct", "surface": "composer", "outcome": string(connectorwire.SendFactOutcomeSent)}),
+		OriginKind: connectorwire.SentOriginDesktop,
+		Authored:   proto.SentAuthoredOwner,
+	}
+	h.writeSentRow(ctx, row, "direct thread reply through "+connectorID)
 }
 
 // The plugin supplies its original avatar references. Only the hub's response to an app adds

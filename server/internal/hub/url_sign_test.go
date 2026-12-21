@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,9 @@ func TestURLSignRoundTripAndScoping(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{"urls": urls})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/url-sign", bytes.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:41001"
-		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header = http.Header{"Authorization": {"Bearer " + bearer}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "X-Persona-Client": {"web/1"}}
+		req.Header.Set("X-Persona-Client-Protocol", "2")
+		req.Header.Set("X-Persona-Min-Hub-Protocol", "1")
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		routes.ServeHTTP(rec, req)
@@ -70,22 +73,28 @@ func TestURLSignRoundTripAndScoping(t *testing.T) {
 		t.Fatalf("signed URL missing v1 sig: %s", signedTarget)
 	}
 
-	// GET with signed URL succeeds without Authorization header.
-	getReq := httptest.NewRequest(http.MethodGet, signedTarget, nil)
-	getReq.RemoteAddr = "127.0.0.1:41001"
-	getRec := httptest.NewRecorder()
-	routes.ServeHTTP(getRec, getReq)
-	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET signed URL: got %d %s", getRec.Code, getRec.Body.String())
+	// Neither a replay header nor an arbitrary client declaration may replace the signed facts.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		got := admissionRequest(routes, method, signedTarget, "", http.Header{"X-Persona-Min-Hub-Protocol": {"99"}})
+		if got.Code != http.StatusOK {
+			t.Fatalf("%s signed URL: got %d %s", method, got.Code, got.Body)
+		}
+	}
+	p, ok, err := h.verifySignedURL(httptest.NewRequest(http.MethodGet, signedTarget, nil))
+	if err != nil || !ok || !p.signed.Web || p.signed.ClientProtocol != 2 || p.signed.MinHubProtocol != 1 || p.signed.Build != 0 {
+		t.Fatalf("signed web declaration: %+v, %v", p.signed, err)
 	}
 
-	// HEAD with signed URL also succeeds.
-	headReq := httptest.NewRequest(http.MethodHead, signedTarget, nil)
-	headReq.RemoteAddr = "127.0.0.1:41001"
-	headRec := httptest.NewRecorder()
-	routes.ServeHTTP(headRec, headReq)
-	if headRec.Code != http.StatusOK {
-		t.Fatalf("HEAD signed URL: got %d %s", headRec.Code, headRec.Body.String())
+	// A signed request must pass the current policy even with compatible replay headers.
+	newer, _, err := h.signURLForPrincipal(principal{Role: roleFull}, requestClient{ClientProtocol: 2, MinHubProtocol: proto.Protocol + 1}, target, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := admissionRequest(routes, http.MethodGet, newer, "", admissionHeaders()); got.Code != http.StatusConflict || errorResponse(t, got)["code"] != "hub_too_old" {
+		t.Fatalf("replaced signed Hub requirement: %d %s", got.Code, got.Body)
+	}
+	if got := admissionRequest(routes, http.MethodGet, signedTarget, devToken, http.Header{"X-Persona-Min-Hub-Protocol": {"99"}}); got.Code != http.StatusConflict {
+		t.Fatalf("signature overrode bearer: %d", got.Code)
 	}
 
 	// Tampering with path, query, or HTTP method must fail closed with 401.
@@ -147,10 +156,7 @@ func TestURLSignRoundTripAndScoping(t *testing.T) {
 	store.mu.Unlock()
 	h.revoked(devID)
 
-	revokedReq := httptest.NewRequest(http.MethodGet, signedTarget, nil)
-	revokedReq.RemoteAddr = "127.0.0.1:41001"
-	revokedRec := httptest.NewRecorder()
-	routes.ServeHTTP(revokedRec, revokedReq)
+	revokedRec := admissionRequest(routes, http.MethodGet, signedTarget, "", nil)
 	if revokedRec.Code != http.StatusUnauthorized {
 		t.Fatalf("GET signed URL after device revocation: got %d %s, want 401", revokedRec.Code, revokedRec.Body.String())
 	}
@@ -164,20 +170,17 @@ func TestURLSignExpiryAndReadOnlyEnforcement(t *testing.T) {
 	routes := h.routes()
 
 	// Expired signed URL fails with 401.
-	expiredURL, _, err := h.signURLForPrincipal(principal{Role: roleFull}, "/api/v1/machines", time.Now().UTC().Add(-urlSignTTL-time.Minute))
+	expiredURL, _, err := h.signURLForPrincipal(principal{Role: roleFull}, requestClient{}, "/api/v1/machines", time.Now().UTC().Add(-urlSignTTL-time.Minute))
 	if err != nil {
 		t.Fatalf("sign expired URL: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodGet, expiredURL, nil)
-	req.RemoteAddr = "127.0.0.1:41002"
-	rec := httptest.NewRecorder()
-	routes.ServeHTTP(rec, req)
+	rec := admissionRequest(routes, http.MethodGet, expiredURL, "", nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expired signed URL: got %d %s, want 401", rec.Code, rec.Body.String())
 	}
 
 	// Master-token signed URL is still rejected over public internet.
-	masterSigned, _, err := h.signURLForPrincipal(principal{Role: roleFull}, "/api/v1/machines", time.Now().UTC())
+	masterSigned, _, err := h.signURLForPrincipal(principal{Role: roleFull}, requestClient{}, "/api/v1/machines", time.Now().UTC())
 	if err != nil {
 		t.Fatalf("sign master URL: %v", err)
 	}
@@ -198,8 +201,7 @@ func TestURLSignExpiryAndReadOnlyEnforcement(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{"urls": targets})
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/url-sign", bytes.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:41002"
-		r.Header.Set("Authorization", "Bearer "+tok)
-		r.Header.Set("Content-Type", "application/json")
+		r.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		w := httptest.NewRecorder()
 		routes.ServeHTTP(w, r)
 		return w
@@ -215,10 +217,7 @@ func TestURLSignExpiryAndReadOnlyEnforcement(t *testing.T) {
 	if err := json.Unmarshal(okSign.Body.Bytes(), &okResp); err != nil || len(okResp.URLs) != 1 {
 		t.Fatalf("decode okSign: %v %s", err, okSign.Body.String())
 	}
-	roGet := httptest.NewRequest(http.MethodGet, okResp.URLs[0], nil)
-	roGet.RemoteAddr = "127.0.0.1:41002"
-	roRec := httptest.NewRecorder()
-	routes.ServeHTTP(roRec, roGet)
+	roRec := admissionRequest(routes, http.MethodGet, okResp.URLs[0], "", nil)
 	if roRec.Code != http.StatusOK {
 		t.Fatalf("GET view-link signed URL: got %d %s", roRec.Code, roRec.Body.String())
 	}
@@ -249,7 +248,7 @@ func TestWSSubprotocolAuthDoesNotLeakTokenInURLOrResponse(t *testing.T) {
 	srv := httptest.NewServer(h.routes())
 	defer srv.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws?features=sessions_list"
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws?features=sessions_list&client_protocol=2&min_hub_protocol=1"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -268,30 +267,10 @@ func TestWSSubprotocolAuthDoesNotLeakTokenInURLOrResponse(t *testing.T) {
 	if strings.Contains(resp.Header.Get("Sec-WebSocket-Protocol"), devToken) {
 		t.Fatalf("response subprotocol leaked token")
 	}
-	// Read hello frame and verify url_sign feature is advertised.
-	_, raw, err := conn.Read(ctx)
-	if err != nil {
-		t.Fatalf("read hello: %v", err)
-	}
-	var hello struct {
-		Type     string   `json:"type"`
-		Features []string `json:"features"`
-	}
-	if err := json.Unmarshal(raw, &hello); err != nil {
-		t.Fatalf("decode hello: %v", err)
-	}
-	if hello.Type != "hello" {
-		t.Fatalf("first message type = %q, want hello", hello.Type)
-	}
-	foundFeature := false
-	for _, f := range hello.Features {
-		if f == "url_sign" {
-			foundFeature = true
-			break
-		}
-	}
-	if !foundFeature {
-		t.Fatalf("hello features missing url_sign: %v", hello.Features)
+	hello := readFrame(t, ctx, conn)
+	var features []string
+	if frameType(hello) != "hello" || json.Unmarshal(hello["features"], &features) != nil || !slices.Contains(features, "url_sign") {
+		t.Fatalf("hello missing url_sign: %s", hello["features"])
 	}
 
 	// Malformed persona-auth subprotocol fails closed (does not fall back to ?token=).
@@ -324,16 +303,13 @@ func TestSessionImageRedirectResignsSignedURL(t *testing.T) {
 
 	// readOnlyFakeNode returns Image{Mime: "image/png", Data: ...} with Preview: 0, Version: ""
 	// so requesting ?preview=256 triggers the redirect fallback to the original URL.
-	signedPreview, _, err := h.signURLForPrincipal(principal{
+	signedPreview, expires, err := h.signURLForPrincipal(principal{
 		ID: "dev_img1", Role: roleFull, Kind: "web", registeredDevice: true,
-	}, "/api/v1/sessions/m1/s1/items/i1/image?preview=256&v=old", time.Now().UTC())
+	}, requestClient{ClientProtocol: 2, MinHubProtocol: 1, Build: 17}, "/api/v1/sessions/m1/s1/items/i1/image?preview=256&v=old", time.Now().Add(-time.Minute))
 	if err != nil {
 		t.Fatalf("sign preview URL: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodGet, signedPreview, nil)
-	req.RemoteAddr = "127.0.0.1:41003"
-	rec := httptest.NewRecorder()
-	routes.ServeHTTP(rec, req)
+	rec := admissionRequest(routes, http.MethodGet, signedPreview, "", nil)
 	if rec.Code != http.StatusFound {
 		t.Fatalf("preview fallback status = %d %s, want 302", rec.Code, rec.Body.String())
 	}
@@ -344,8 +320,11 @@ func TestSessionImageRedirectResignsSignedURL(t *testing.T) {
 	// Follow the re-signed redirect URL — it must authenticate and return 200 image/png!
 	followReq := httptest.NewRequest(http.MethodGet, loc, nil)
 	followReq.RemoteAddr = "127.0.0.1:41003"
-	followRec := httptest.NewRecorder()
-	routes.ServeHTTP(followRec, followReq)
+	p, ok, err := h.verifySignedURL(followReq)
+	if err != nil || !ok || *p.signed != (signedClient{Exp: expires.Unix(), ClientProtocol: 2, MinHubProtocol: 1, Build: 17}) {
+		t.Fatalf("redirect changed signed declaration or expiry: %+v, %v", p.signed, err)
+	}
+	followRec := admissionRequest(routes, http.MethodGet, loc, "", nil)
 	if followRec.Code != http.StatusOK {
 		t.Fatalf("follow re-signed redirect: got %d %s, want 200", followRec.Code, followRec.Body.String())
 	}
@@ -355,14 +334,13 @@ func TestSessionImageRedirectResignsSignedURL(t *testing.T) {
 	if cc := followRec.Header().Get("Cache-Control"); cc != signedNoStoreHeader {
 		t.Fatalf("follow Cache-Control = %q, want %q", cc, signedNoStoreHeader)
 	}
-	_ = proto.KindText
 }
 
 func TestURLSignRejectsManagerHeaderReplay(t *testing.T) {
 	t.Run("rejects_manager_headers_on_signed_request", func(t *testing.T) {
 		h := newTestHub(t)
 		routes := h.routes()
-		signed, _, err := h.signURLForPrincipal(principal{Role: roleFull}, "/api/v1/machines", time.Now().UTC())
+		signed, _, err := h.signURLForPrincipal(principal{Role: roleFull}, requestClient{}, "/api/v1/machines", time.Now().UTC())
 		if err != nil {
 			t.Fatalf("sign: %v", err)
 		}
@@ -391,7 +369,7 @@ func TestURLSignRejectsManagerHeaderReplay(t *testing.T) {
 
 		sign := func(target string) string {
 			t.Helper()
-			signed, _, err := h.signURLForPrincipal(principal{Role: roleFull}, target, time.Now().UTC())
+			signed, _, err := h.signURLForPrincipal(principal{Role: roleFull}, requestClient{ClientProtocol: 2, MinHubProtocol: 1}, target, time.Now().UTC())
 			if err != nil {
 				t.Fatalf("sign %s: %v", target, err)
 			}
@@ -454,26 +432,25 @@ func TestURLSignCacheControlPrivateNoStore(t *testing.T) {
 	p := principal{Role: roleFull}
 
 	do := func(target string, bearer string, extraHeaders map[string]string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, target, nil)
-		req.RemoteAddr = "127.0.0.1:41004"
-		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
-		}
+		headers := make(http.Header)
+		headers.Set("X-Persona-Client-Protocol", "2")
+		headers.Set("X-Persona-Min-Hub-Protocol", "1")
 		for k, v := range extraHeaders {
-			req.Header.Set(k, v)
+			headers.Set(k, v)
 		}
-		rec := httptest.NewRecorder()
-		routes.ServeHTTP(rec, req)
-		return rec
+		return admissionRequest(routes, http.MethodGet, target, bearer, headers)
 	}
 
-	signedDL, _, err := h.signURLForPrincipal(p, "/api/v1/machines/m1/file/download?path=photo.png&cwd=/work&inline=1", time.Now().UTC())
+	signedDL, _, err := h.signURLForPrincipal(p, requestClient{ClientProtocol: 2, MinHubProtocol: 1}, "/api/v1/machines/m1/file/download?path=photo.png&cwd=/work&inline=1", time.Now().UTC())
 	if err != nil {
 		t.Fatalf("sign download: %v", err)
 	}
 	dlRec := do(signedDL, "", nil)
 	if dlRec.Code != http.StatusOK || dlRec.Header().Get("Cache-Control") != signedNoStoreHeader {
 		t.Fatalf("signed download: status=%d Cache-Control=%q, want 200 %q", dlRec.Code, dlRec.Header().Get("Cache-Control"), signedNoStoreHeader)
+	}
+	if rec := do(signedDL, "", map[string]string{"Range": "bytes=0-4"}); rec.Code != http.StatusPartialContent || rec.Body.String() != "hello" || rec.Header().Get("Cache-Control") != signedNoStoreHeader {
+		t.Fatalf("signed range: %d %q", rec.Code, rec.Body.String())
 	}
 	// Two-machine swap: replaying m1's signature against m2 must fail with 401.
 	swappedMachine := strings.Replace(signedDL, "/machines/m1/", "/machines/m2/", 1)
@@ -482,7 +459,7 @@ func TestURLSignCacheControlPrivateNoStore(t *testing.T) {
 	}
 
 	thumbTarget := "/api/v1/machines/m1/file/thumb?path=photo.png&cwd=/work&size=256"
-	signedThumb, _, err := h.signURLForPrincipal(p, thumbTarget, time.Now().UTC())
+	signedThumb, _, err := h.signURLForPrincipal(p, requestClient{ClientProtocol: 2, MinHubProtocol: 1}, thumbTarget, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("sign thumb: %v", err)
 	}
@@ -503,22 +480,15 @@ func TestURLSignCacheControlPrivateNoStore(t *testing.T) {
 	hImg.byID = map[string]*Machine{imgNode.cfg.ID: imgNode}
 	imgRoutes := hImg.routes()
 	imgTarget := "/api/v1/sessions/m1/s1/items/i1/image"
-	signedImg, _, err := hImg.signURLForPrincipal(p, imgTarget, time.Now().UTC())
+	signedImg, _, err := hImg.signURLForPrincipal(p, requestClient{ClientProtocol: 2, MinHubProtocol: 1}, imgTarget, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("sign session image: %v", err)
 	}
-	signedImgReq := httptest.NewRequest(http.MethodGet, signedImg, nil)
-	signedImgReq.RemoteAddr = "127.0.0.1:41004"
-	signedImgRec := httptest.NewRecorder()
-	imgRoutes.ServeHTTP(signedImgRec, signedImgReq)
+	signedImgRec := admissionRequest(imgRoutes, http.MethodGet, signedImg, "", nil)
 	if signedImgRec.Code != http.StatusOK || signedImgRec.Header().Get("Cache-Control") != signedNoStoreHeader {
 		t.Fatalf("signed session image: status=%d Cache-Control=%q, want 200 %q", signedImgRec.Code, signedImgRec.Header().Get("Cache-Control"), signedNoStoreHeader)
 	}
-	bearerImgReq := httptest.NewRequest(http.MethodGet, imgTarget, nil)
-	bearerImgReq.RemoteAddr = "127.0.0.1:41004"
-	bearerImgReq.Header.Set("Authorization", "Bearer "+hImg.cfg.Token)
-	bearerImgRec := httptest.NewRecorder()
-	imgRoutes.ServeHTTP(bearerImgRec, bearerImgReq)
+	bearerImgRec := admissionRequest(imgRoutes, http.MethodGet, imgTarget, hImg.cfg.Token, http.Header{"X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}})
 	if bearerImgRec.Code != http.StatusOK || bearerImgRec.Header().Get("Cache-Control") != "private, max-age=31536000, immutable" {
 		t.Fatalf("bearer session image: status=%d Cache-Control=%q, want 200 immutable", bearerImgRec.Code, bearerImgRec.Header().Get("Cache-Control"))
 	}
@@ -545,7 +515,7 @@ func TestURLSignCacheControlPrivateNoStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		remoteTarget := "/api/v1/remote-image?size=512&url=" + url.QueryEscape("https://example.com/pic.png")
-		signedRemote, _, err := hb.signURLForPrincipal(p, remoteTarget, time.Now().UTC())
+		signedRemote, _, err := hb.signURLForPrincipal(p, requestClient{ClientProtocol: 2, MinHubProtocol: 1}, remoteTarget, time.Now().UTC())
 		if err != nil {
 			t.Fatalf("sign remote-image: %v", err)
 		}
@@ -559,7 +529,7 @@ func TestURLSignCacheControlPrivateNoStore(t *testing.T) {
 		}
 
 		bearerRemoteReq, _ := http.NewRequest(http.MethodGet, srv.URL+remoteTarget, nil)
-		bearerRemoteReq.Header.Set("Authorization", "Bearer "+hb.cfg.Token)
+		bearerRemoteReq.Header = http.Header{"Authorization": {"Bearer " + hb.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		bearerRemoteResp, err := srv.Client().Do(bearerRemoteReq)
 		if err != nil {
 			t.Fatal(err)

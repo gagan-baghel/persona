@@ -2,30 +2,31 @@
 // module's code and strings load when its page first opens.
 import "./modules";
 import { Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
-import { ApiError, clearTemporaryViewToken, errorText, getToken, handleUnauthorized, isTemporaryViewSession, setToken } from "./lib/api";
-import { isViewLinkToken, openLinkedToken, takeToken } from "./lib/auth";
+import { ApiError, clearTemporaryViewToken, errorText, getToken, handleUnauthorized, isTemporaryViewSession, isViewLinkToken, latestHttp401Diagnostics, setToken } from "./lib/api";
+import { takeToken } from "./lib/auth-token";
 import { useCloseOnBack } from "./lib/back-close";
 import { SCRIM_FADE, useLingers } from "./lib/lingers";
 import { PersonalTodosGate, TodosSplitGate } from "./views/TodosSplitGate";
 import { PageBoundary } from "./views/PageBoundary";
 import { PerAssistant } from "./views/PerAssistant";
 import { lazyDialog, OverlayBoundary, useOpened } from "./views/LazyOverlay";
-import { SidePanel } from "./views/side-panel-chunks";
+import type { RootOverlay } from "./views/shell/root-overlays";
+import { SidePanel } from "./views/shell/overlays/side-panel-chunks";
 import { navigationCrumb } from "./lib/error-hook";
-import { isMainFirstScreenPending, openFirstScreenGate, openFirstScreenGateForRoute, openRestCatalogGate } from "./lib/first-screen-gate";
-import { needFullInbox } from "./lib/inbox";
+import { openFirstScreenGate, openFirstScreenGateForRoute, openRestCatalogGate } from "./lib/first-screen-gate";
+import { needInboxPage } from "./lib/inbox";
 import { lazyPage, preloadPages } from "./lib/lazy-page";
 import type { ToastLiftProps } from "./ui/toast-lift";
 import { drawerA11y, focusBack, useDrawerDrag } from "./lib/drawer";
 import { acceptHubs, here, rememberHub, takeHubs } from "./lib/hubs";
 import { holdImportLink, takeImportLink } from "./lib/import-link";
 import { stripBase } from "./lib/base";
-import { useSessionPanels } from "./lib/panel-memory";
+import { useSessionPanels } from "./lib/panel-memory-session";
 import { paneRoute, resolveTab, tabOfSessionLink, tabPagePane } from "./lib/herdr-tree";
 import { askTeamWorker, isWorker } from "./lib/team";
 import { foldsUnderMachine } from "./lib/child-sessions";
 import { foldsUnder, isSide, sideFoldOn } from "./lib/side-fold";
-import { isAside } from "./lib/conversation-origins";
+import { isAside } from "./lib/conversation-origin-reads";
 import { askSide } from "./lib/side-panel";
 import { resolveSessionLink, sessionLinkRoute, type SessionLink } from "./lib/session-link";
 import { engineSwitchHome } from "./lib/engine-switch";
@@ -40,49 +41,53 @@ import { ConnectionPill } from "./views/ConnectionPill";
 import { NARROW, useKeyboardFrame, useMedia } from "./lib/viewport";
 import { usePhoneNavMode } from "./lib/phone-nav";
 import { connect, disconnect, getState, reset, subscribe, type State, useHubUnreachable, useStore } from "./lib/store";
+import { onMachineTitle } from "./lib/attention-reads";
 import { currentRoster, managerOf, onRoster, watchRoster } from "./lib/managers";
 import { onManagerChoice, shownManager, useChosenManager } from "./lib/manager-choice";
 import { startOutboxRechecks } from "./lib/outbox";
 import { formatDate, t } from "./i18n";
-import { Button, Collapse, cx, EASE, IconButton, Loading, PageLoading, Spinner, Toasts } from "./ui/atoms";
+import { Button, Collapse, cx, EASE, IconButton, Loading, PageLoading, Spinner, toast, Toasts } from "./ui/atoms";
 import { focusables, trapTabIn } from "./ui/overlay";
 import { Empty } from "./ui/Empty";
 import { AgentsPage } from "./views/AgentsPage";
-import { ChatView } from "./views/chat/ChatView";
+import { ChatView } from "./views/shell/chat/ChatView";
 import { preloadCloseout } from "./views/chat/closeout-chunks";
-import { PersonaAssistant } from "./views/PersonaAssistant";
-import { NewWorktreeHost } from "./views/NewWorktreeHost";
-import { CloseAgentLauncher } from "./views/CloseAgentLauncher";
-import { CloseSpaceHost } from "./views/CloseSpaceHost";
+import { PersonaAssistant } from "./views/shell/overlays/PersonaAssistant";
+import { NewWorktreeHost } from "./views/shell/overlays/NewWorktreeHost";
+import { CloseAgentLauncher } from "./views/shell/overlays/CloseAgentLauncher";
+import { CloseSpaceHost } from "./views/shell/overlays/CloseSpaceHost";
 import { WorktreeActionsHost } from "./views/WorktreeActions";
 import { openWorktreeActions } from "./lib/worktree-actions";
 import { selectWorkspace } from "./lib/workspace-selection";
 import { locateInSidebar, onSidebarLocate, setAgentGrouping, sidebarLocateTarget } from "./lib/sidebar-api";
 import type { WorkspaceTarget } from "./lib/workspace-target";
-import { ForwardHost } from "./views/chat/ForwardHost";
+import { ForwardHost } from "./views/shell/chat/ForwardHost";
 import { onOpenNewAgent, type NewAgentPreset } from "./lib/new-agent";
 import { closeHelp, useHelpOpen } from "./lib/shortcut-help";
 import { closePalette, openPalette, usePalette } from "./lib/palette";
 import { revealSidebar, sidebarRail, sidebarShown, useLayout } from "./lib/layout";
 import { useMacChromeMode } from "./lib/mac-chrome";
 import { useSidebarTransition, type MacContourDriver, type SidebarMode, preloadSidebarMotion } from "./lib/sidebar-transition";
-import { MacBayTools, MacMainContour } from "./views/MacChrome";
+import { MacBayTools, MacMainContour } from "./views/shell/overlays/MacChrome";
 import { SIDEBAR_LABEL, useShortcuts } from "./lib/use-shortcuts";
-import { Sidebar, SidebarRail } from "./views/Sidebar";
+import { Sidebar, SidebarRail } from "./views/shell/navigation/Sidebar";
 import { ShellLive } from "./core/ShellSlots";
-import { IncomingCallHost } from "./views/assistant/IncomingCallHost";
-import { NodePrompt } from "./views/NodePrompt";
+import { IncomingCallHost } from "./views/shell/overlays/IncomingCallHost";
+import { NodePrompt } from "./views/shell/overlays/NodePrompt";
 import { SidebarResize } from "./views/SidebarResize";
 import { SidebarRowHoverHost } from "./views/SidebarRowHover";
-import { closePanel, usePanel, useSidePanelHost } from "./lib/panel";
+import { closePanel, registerSidePanelPreloader, usePanel, useSidePanelHost } from "./lib/panel";
+import { registerTodoTriageLoader } from "./lib/todo-triage-loader";
+import { openMergePRs, supersededFailedStarts, triage } from "./lib/todo-triage";
+import { registerPhoneTabBarView, type PhoneTabBarPreviewProps } from "./ui/phone-preview";
 import { ExtensionNavPage } from "./views/extensions/ExtensionSlots";
 import { useExtensionPlace } from "./lib/extension-slots";
 import { AttentionSignals } from "./lib/attention-signals";
 import { clearDesktopIsland, DesktopIslandSignals } from "./lib/desktop-island";
-import { TextLookupHost } from "./text-lookup/host";
+import { TextLookupHost } from "./views/shell/overlays/TextLookupHost";
 import { openStartPage } from "./lib/start-page";
 import { conversationRoute, spacePage } from "./lib/conversation-page";
-import { useTrackTitle } from "./lib/tracks";
+import { useTrackTitle } from "./lib/tracks-store";
 import { homeSession } from "./lib/space-name";
 import { healthModuleOff, healthReadOnly } from "./lib/health-archive";
 import { connectModuleHub, moduleExtensionAt, moduleTitle, useModuleStates } from "./core/module-host";
@@ -106,13 +111,13 @@ connectModuleHub(getState, subscribe, {
 // The sign-in page is only for a browser that isn't signed in yet (#4603): every load after that would carry it on the
 // first screen for nothing. Its chunk (and its words, the login namespace) loads when it is drawn.
 const Login = lazyPage(() => import("./views/Login").then((m) => m.Login));
-// the folded sidebar unfolding over the page while the pointer rests on the rail (views/SidebarPeek.tsx)
+// the folded sidebar unfolding over the page while the pointer rests on the rail (views/shell/overlays/SidebarPeek.tsx)
 // (fetched when a pointer first comes onto the rail, which a peek has to rest on anyway; the idle tier has no room)
-const SidebarPeek = lazyPage(() => import("./views/SidebarPeek").then((m) => m.default));
+const SidebarPeek: RootOverlay<"SidebarPeek"> = lazyPage(() => import("./views/shell/overlays/SidebarPeek").then((m) => m.default));
 const AgentsView = lazyPage(() => import("./views/agents/AgentsView").then((m) => m.AgentsView), { routes: ["agents"] });
 const AgentArchives = lazyPage(() => import("./views/agents/AgentArchives").then((m) => m.AgentArchives), { routes: ["agent-archives"] });
 const CompareRuns = lazyPage(() => import("./views/CompareRuns").then((m) => m.CompareRuns), { routes: ["compare"] });
-const SplitStage = lazyPage(() => import("./views/SplitStage").then((m) => m.SplitStage), { routes: ["split"] });
+const SplitStage: RootOverlay<"core/shell.split-stage"> = lazyPage(() => import("./views/shell/overlays/SplitStage").then((m) => m.SplitStage), { routes: ["split"] });
 const RequestPage = lazyPage(() => import("./views/RequestPage").then((m) => m.RequestPage), { routes: ["request"] });
 const WorkspaceBoard = lazyPage(() => import("./views/WorkspaceBoard").then((m) => m.WorkspaceBoard), { routes: ["workspace-board"] });
 const Machines = lazyPage(() => import("./views/Machines").then((m) => m.Machines), { routes: ["machines", "machine"] });
@@ -121,6 +126,7 @@ const ShellPage = lazyPage(() => import("./views/terminal/ShellPage").then((m) =
 // Lark opens this callback in a new navigation after authorization.
 const LarkOAuthReturn = lazyPage(() => import("./views/settings/LarkOAuthReturn").then((m) => m.LarkOAuthReturn));
 const AuthorizeBrowser = lazyPage(() => import("./views/AuthorizeBrowser").then((m) => m.AuthorizeBrowser), { routes: ["authorize-browser"] });
+const ExtensionTerminalView = lazyPage(() => import("./views/extensions/ExtensionTerminalView").then((m) => m.ExtensionTerminalView), { routes: ["ext-terminal"] });
 const SubscriptionsPage = lazyPage(() => import("./views/subscriptions/SubscriptionsPage").then((m) => m.SubscriptionsPage), { routes: ["subscriptions"] });
 const SpacePage = lazyPage(() => import("./views/SpacePage").then((m) => m.SpacePage), { routes: ["space"] });
 const Settings = lazyPage(() => import("./views/Settings").then((m) => m.Settings), { routes: ["settings"] });
@@ -138,15 +144,17 @@ const StarredMessages = lazyPage(() => import("./views/StarredMessages").then((m
 const PublishedPages = lazyPage(() => import("./views/artifacts/PublishedPages").then((m) => m.PublishedPages), { routes: ["published"] });
 const ArtifactSignIn = lazyPage(() => import("./views/artifacts/ArtifactSignIn").then((m) => m.ArtifactSignIn));
 const FileOpenPage = lazyPage(() => import("./views/FileOpenPage").then((m) => m.FileOpenPage));
+const ReportPage = lazyPage(() => import("./views/ReportPage").then((m) => m.ReportPage));
 const Knowledge = lazyPage(() => import("./views/knowledge/Knowledge").then((m) => m.Knowledge), { routes: ["kb"] });
 const TasksBasicPage = lazyPage(() => import("./views/tasks/TasksBasicPage").then((m) => m.TasksBasicPage), { routes: ["tasks"] });
 const ScopedTasksPage = lazyPage(() => import("./views/TodosLinkPages").then((m) => m.ScopedTasksPage), { listed: false });
 // an address that is no page (lib/router.ts "not-found"): loaded only by one
 const NotFound = lazyPage(() => import("./views/NotFound").then((m) => m.NotFound));
-// Keep the shortcut palette warm. The new-agent dialog loads only when opened.
+
 // A closed side panel is not part of startup. Keep it mounted after first use so its hooks preserve focus and layout.
 function SidePanelHost() {
   useSidePanelHost();
+  useEffect(() => registerSidePanelPreloader(() => { void SidePanel.preload(); }), []);
   const open = Boolean(usePanel());
   if (!useOpened(open)) return null;
   return (
@@ -157,13 +165,21 @@ function SidePanelHost() {
     </OverlayBoundary>
   );
 }
-const Palette = lazyPage(() => import("./views/Palette").then((m) => m.Palette), { idle: true });
+// Keep the shortcut palette warm. The new-agent dialog loads only when opened.
+const Palette: RootOverlay<"core/shell.search-and-command-palette"> = lazyPage(() => import("./views/shell/overlays/Palette").then((m) => m.Palette), { idle: true });
 // Where the toasts sit on a narrow screen (ui/toast-lift.tsx): off the first screen and out of the idle tier, which a
 // wide screen loads too; Shell loads it once the screen is narrow. A load that fails leaves the toasts at the bottom of
 // the page until the next toast tries again.
-const ToastLift = lazyPage(() => import("./ui/toast-lift").then((m) => m.ToastLift));
+const ToastLift: RootOverlay<"ToastLift"> = lazyPage(() => import("./ui/toast-lift").then((m) => m.ToastLift));
 // the phone tab bar (lib/phone-nav.ts) loads only where it is drawn: a narrow screen that chose it
-const PhoneTabBar = lazyPage(() => import("./views/PhoneTabBar").then((m) => m.PhoneTabBar));
+const PhoneTabBar = lazyPage(() => import("./views/shell/navigation/PhoneTabBar").then((m) => m.PhoneTabBar));
+// The settings Interface Layout preview renders the pure view through the public contract; keep the host module lazy.
+const PhoneTabBarPreview = lazyPage(() => import("./views/shell/navigation/PhoneTabBar").then((m) => m.PhoneTabBarView));
+function PhoneTabBarPreviewBridge(props: PhoneTabBarPreviewProps) {
+  const { onNavigate, ...rest } = props;
+  return <PhoneTabBarPreview {...rest} onNavigate={onNavigate ? (event, to) => onNavigate(event, to) : undefined} />;
+}
+registerPhoneTabBarView(PhoneTabBarPreviewBridge);
 function PhoneToasts(props: ToastLiftProps) {
   return (
     <OverlayBoundary open onClose={() => {}}>
@@ -171,9 +187,9 @@ function PhoneToasts(props: ToastLiftProps) {
     </OverlayBoundary>
   );
 }
-const NewAgent = lazyPage(() => import("./views/NewAgent").then((m) => m.NewAgent));
+const NewAgent: RootOverlay<"NewAgent"> = lazyPage(() => import("./views/NewAgent").then((m) => m.NewAgent));
 const StartingAgent = lazyPage(() => import("./views/StartingAgent").then((m) => m.StartingAgent));
-const ShortcutHelpDialog = lazyDialog(() => import("./views/ShortcutHelp").then((m) => m.ShortcutHelp));
+const ShortcutHelpDialog: RootOverlay<"ShortcutHelpDialog"> = lazyDialog(() => import("./views/shell/overlays/ShortcutHelp").then((m) => m.ShortcutHelp));
 // The keyboard opener stays in the eager shell even before this dialog's first load.
 function ShortcutHelp() {
   return <ShortcutHelpDialog open={useHelpOpen()} onClose={closeHelp} />;
@@ -216,9 +232,12 @@ function openWorkspaceInTree(target: WorkspaceTarget) {
   navigate({ name: "agent-list" });
 }
 
-// The recorder in features/tasks/todo-view-shadow.ts can load before App. It reads triage here to keep
-// lib/todo-triage.ts in the first screen's chunk (docs/lessons/web.md #10226).
-export { openMergePRs, supersededFailedStarts, triage } from "./lib/todo-triage";
+// The recorder in features/tasks/todo-view-shadow.ts can load before App. Bind its triage loader to this same
+// first-screen module so lib/todo-triage.ts stays in the first screen's chunk (docs/lessons/web.md #10226) and the
+// shadow never imports App. The loader hands over the static bindings: a dynamic import of the module would keep every
+// one of its exports on the first screen.
+export { openMergePRs, supersededFailedStarts, triage };
+registerTodoTriageLoader(async () => ({ triage, supersededFailedStarts, openMergePRs }));
 
 // What the desktop app's tray can start (#21379): its own chunk, loaded only in an app that has the bridge's setLive.
 if (typeof window !== "undefined" && window.personaDesktop?.setLive) void import("./lib/desktop-live-offers").then((m) => m.startDesktopOffers());
@@ -227,6 +246,7 @@ export function App() {
   const route = useRoute();
   const isArtifactSignIn = route.name === "artifact-sign-in";
   const isFileOpen = route.name === "file-open";
+  const isReport = route.name === "report";
   const [authed, setAuthed] = useState(() => !linked?.token && Boolean(getToken()));
   const [joining, setJoining] = useState(() => Boolean(linked?.token));
   const [linkError, setLinkError] = useState("");
@@ -247,13 +267,17 @@ export function App() {
     setJoining(true);
     const viewLink = isViewLinkToken(token);
     try {
+      openRestCatalogGate();
+      const { openLinkedToken } = await import("./lib/auth");
       await openLinkedToken(token);
       setAuthed(true);
     } catch (err) {
       const msg = errorText(err);
       const invalid = (err instanceof ApiError && (err.status === 401 || err.status === 403)) || msg === "invalid token";
-      setLinkError(invalid ? t(viewLink ? "app.view_link_expired" : "app.link_token_invalid") : msg);
-      setAuthed(Boolean(getToken())); // still signed in from before: stay in
+      const signedIn = Boolean(getToken());
+      if (signedIn && viewLink && invalid) toast(t("app.view_link_expired"), "error");
+      if (!signedIn) setLinkError(invalid ? t(viewLink ? "app.view_link_expired" : "app.link_token_invalid") : msg);
+      setAuthed(signedIn);
     } finally {
       joinInFlight.current = false;
       setJoining(false);
@@ -281,9 +305,10 @@ export function App() {
   }, [joinToken]);
 
   useEffect(() => {
-    handleUnauthorized(() => {
+    handleUnauthorized((reason = "http_401") => {
       const wasTemporary = isTemporaryViewSession();
-      setToken("");
+      if (reason === "http_401") setToken("", undefined, reason, latestHttp401Diagnostics());
+      else setToken("", undefined, reason);
       reset();
       // and the notch island's agents (#7669), as signing out clears them: not left to the shell's unmount
       clearDesktopIsland();
@@ -324,6 +349,12 @@ export function App() {
           <PageBoundary page="file-open">
             <Suspense fallback={<PageLoading />}>
               <FileOpenPage route={route} />
+            </Suspense>
+          </PageBoundary>
+        ) : isReport ? (
+          <PageBoundary page="report">
+            <Suspense fallback={<PageLoading />}>
+              <ReportPage route={route} />
             </Suspense>
           </PageBoundary>
         ) : (
@@ -737,6 +768,9 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const trackTitle = useTrackTitle(route.name === "track" ? route.slug : "");
   // a computer's home space is My terminals in the tab title too, never the node's label for it
   const homeSpace = useStore((s) => route.name === "space" && (s.sessions[route.mid] ?? []).some((x) => x.space_name === route.space && homeSession(x)));
+  // the computer a page is about names it in the tab title (#34991)
+  const titleMid = route.name === "machine" || route.name === "space" ? route.mid : "";
+  const titleMachine = useStore((s) => (titleMid ? (s.machines.find((m) => m.id === titleMid)?.name ?? "") : ""));
   const extensionPicked = useChosenManager();
   const extensionSwitchRef = useRef(extensionPicked);
   const switchedExtension = route.name === "extension" && !moduleExtensionAt(route.extension) && extensionSwitchRef.current !== extensionPicked;
@@ -749,8 +783,8 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const extensionTitle = useExtensionPlace(route.name === "extension" ? route.extension : "", route.name === "extension" ? route.ui : "", extensionPicked ?? undefined)?.title;
   const title =
     inWorkView(route) || route.name === "terminal" ? t("work-entry.title") : route.name === "shell" ? t("sidebar.nav_shell") : pane ? agentTitle || "Agent" : route.name === "persona" ? "Persona" : route.name === "persona-new" ? t("app.title_new_chat") : route.name === "history" ? t("app.title_history") : route.name === "module" ? moduleTitle(route) ?? t("app.title_home") : route.name === "track" ? trackTitle || t("app.title_space") : route.name === "track-new" ? t("app.title_new_space") : route.name === "profile" ? t("app.title_profile") : route.name === "inbox" ? t("app.title_inbox") : route.name === "messages" ? t("app.title_messages") : route.name === "starred" ? t("starred.title") : route.name === "published" ? t("sidebar.nav_published")
-      : route.name === "request" ? t("app.title_request") : route.name === "routines" ? t("app.title_routines") : route.name === "kb" ? t("app.title_kb") : route.name === "workspace-board" ? t("app.title_workspace_board") : route.name === "todos" ? t("app.title_todos") : route.name === "tasks" ? t("sidebar.nav_tasks") : route.name === "machines" || route.name === "machine" ? t("app.title_machines") : route.name === "space" ? (homeSpace ? t("lib-terminals.my_terminals") : route.space) : route.name === "settings" || route.name === "lark-oauth" ? t("app.title_settings") : route.name === "authorize-browser" ? t("app.title_authorize_browser")
-      : route.name === "agents" ? t("app.title_agents") : route.name === "agent-list" ? "Agents" : route.name === "agent-archives" ? t("app.title_agent_archives") : route.name === "compare" ? t("app.title_compare_runs") : route.name === "split" ? t("app.title_split") : route.name === "extension" ? extensionTitle || t("app.title_extension") : route.name === "subscriptions" ? t("app.title_subscriptions") : route.name === "review-center" ? t("app.title_reviews") : route.name === "not-found" ? t("app.title_not_found") : t("app.title_home");
+      : route.name === "request" ? t("app.title_request") : route.name === "routines" ? t("app.title_routines") : route.name === "kb" ? t("app.title_kb") : route.name === "workspace-board" ? t("app.title_workspace_board") : route.name === "todos" ? t("app.title_todos") : route.name === "tasks" ? t("sidebar.nav_tasks") : route.name === "machines" ? t("app.title_machines") : route.name === "machine" ? titleMachine || t("app.title_machines") : route.name === "space" ? onMachineTitle(homeSpace ? t("lib-terminals.my_terminals") : route.space, titleMachine) : route.name === "settings" || route.name === "lark-oauth" ? t("app.title_settings") : route.name === "authorize-browser" ? t("app.title_authorize_browser")
+      : route.name === "agents" ? t("app.title_agents") : route.name === "agent-list" ? "Agents" : route.name === "agent-archives" ? t("app.title_agent_archives") : route.name === "compare" ? t("app.title_compare_runs") : route.name === "split" ? t("app.title_split") : route.name === "extension" ? extensionTitle || t("app.title_extension") : route.name === "ext-terminal" ? route.target : route.name === "subscriptions" ? t("app.title_subscriptions") : route.name === "review-center" ? t("app.title_reviews") : route.name === "not-found" ? t("app.title_not_found") : t("app.title_home");
 
   // never reached the hub: say so with a way to try again, instead of pages loading forever (kept through a retry); the
   // Agents list reads the same flag, so the two always agree
@@ -759,7 +793,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
     if (offline) openFirstScreenGate();
     else {
       // Selecting Inbox needs its full list even while the page's code is loading.
-      if (route.name === "inbox" && isMainFirstScreenPending()) needFullInbox();
+      if (route.name === "inbox") needInboxPage();
       openFirstScreenGateForRoute(route);
     }
   }, [offline, route]);
@@ -887,6 +921,9 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
       main = moduleExtensionAt(route.extension)
         ? <ModuleExtensionPage key={`${route.extension}/${route.ui}${location.search}`} extension={route.extension} ui={route.ui} onToggleSidebar={toggle} />
         : <ExtensionNavPage key={`${extensionPicked ?? ""}/${route.extension}/${route.ui}`} extension={route.extension} ui={route.ui} state={switchedExtension ? "" : (route.state ?? "")} onToggleSidebar={toggle} />;
+      break;
+    case "ext-terminal":
+      main = <ExtensionTerminalView key={`${route.extension}/${route.target}`} extension={route.extension} target={route.target} />;
       break;
     case "not-found":
       main = (
@@ -1019,6 +1056,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
         {narrow && phoneNav === "tabs" && <Suspense fallback={null}><PhoneTabBar route={route} /></Suspense>}
       </main>
       {macBay && <MacBayTools bay={macBay} onSearch={() => openPalette("jump")} />}
+      {/* Shell owns the global mounts in DOM order. Anchored overlays stay with their triggers. */}
       <SidebarRowHoverHost />
       <SidePanelHost />
       {/* an urgent call ringing this page (#20818): nothing until one does */}

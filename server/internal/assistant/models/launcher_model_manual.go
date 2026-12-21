@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // A manual action is shared across clients and both UI surfaces, with a 30-second completion debounce.
@@ -149,6 +150,9 @@ func (c *Component) runManualAGYQuota(ctx context.Context, machine, launcher str
 		result.manual = true
 		c.RecordHealth(ctx, machine, launcher, result)
 		if !result.Ok && ClassifyLauncherError(result.Err) != ErrKindUsageLimit {
+			if detail := textfmt.Clip(textfmt.OneLine(textfmt.LauncherErrorSummary(result.Err, 240)), 240); detail != "" {
+				return i18n.Err("assistant-start.manual_quota_failed_reason", i18n.Args{"reason": detail})
+			}
 			return i18n.Err("assistant-start.manual_quota_failed")
 		}
 	}

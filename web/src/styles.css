@@ -44,6 +44,10 @@
     background: var(--page);
   }
 
+  .dark [data-app-shell]:not([data-sidebar-hidden]) > main {
+    border-left-color: var(--line-strong);
+  }
+
   /* not the aside: its resize handle sits in the gutter outside it; its content div clips the corners below */
   [data-app-shell] > main {
     overflow: clip;
@@ -146,10 +150,11 @@
   --field: #efeff3;
   /* A dropdown's arrow (#2314, the select rule below): ui/icons.tsx `chevron` stroked in --ink-3. A background image
      cannot read var(), so the color is written out here; ui/select-chevron.test.tsx keeps it equal to --ink-3. */
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235a5a63' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235a5a63' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe: #49494913;
   --stripe-bg: #f5f5f5;
   --accent: #0285ff;
+  --user-bubble: #dceaff;
   --accent-ink: #0160c2;
   /* Semantic status tints stay pale; approvals and Needs you use explicit neutral surfaces.
      Selection and error fills remain neutral, including selected extension themes. */
@@ -228,10 +233,11 @@
   --line: #202024;
   --line-strong: #2e2e33;
   --field: #1b1b1e;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2392929b' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2392929b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe: #ffffff0e;
   --stripe-bg: #1b1c1e;
   --accent: #3d9aff;
+  --user-bubble: #1d3557;
   --accent-ink: #7ec0ff;
   --accent-tint: #252529;
   --green: #67d894;
@@ -370,6 +376,9 @@
   /* A media stage (the voice call's avatar frame): a share of its own width, so its corners keep their look as it
      resizes (about 24 px on the 304 px stage, 9 px on the 112 px compact one) and match the page's larger surfaces. */
   --radius-stage: 8%;
+  /* A square icon tile: a quarter of its side, so its corners follow its size (7 px on a 28 px extension logo tile,
+     4/5/6 px on 16/20/24 px role icons). */
+  --radius-tile: 25%;
   /* The sidebar's own two corners, for the sidebar only (docs/design/DESIGN_SYSTEM.md 2.4): a row and its highlight,
      and the fill a group of rows sits on (the row's 7 px plus the fill's 4 px padding, concentric). */
   --radius-row: 7px;
@@ -378,8 +387,8 @@
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-spring: cubic-bezier(0.22, 1.16, 0.36, 1);
   --ease-link: cubic-bezier(0.16, 1, 0.3, 1);
-  --sidebar-fold-open: 250ms;
-  --sidebar-fold-close: 200ms;
+  --sidebar-fold-open: 150ms;
+  --sidebar-fold-close: 120ms;
   --sidebar-fold-open-ease: ease-out;
   --sidebar-fold-close-ease: ease-in;
 
@@ -411,20 +420,21 @@ body {
    animationiteration event, and the page a style recalc, every cycle; at 100 turns that is once a minute or so, not every
    turn. --busy-cycles tells the reduced-motion rule below how many turns one cycle is. */
 @keyframes spin-long{to{transform:rotate(100turn)}}
+@keyframes orbit-dash-long{to{stroke-dashoffset:-10000}}
 @property --busy-cycles { syntax: "<number>"; inherits: false; initial-value: 1; }
 @keyframes indeterminate{0%{transform:translateX(-100%)}to{transform:translateX(300%)}}
 @keyframes pixel-on{0%,to{opacity:.15}18%,42%{opacity:1}62%{opacity:.15}}
 @layer components {
   .button-press {
     /* Tailwind v4 sets scale independently of transform. */
-    transition: scale var(--press, 220ms var(--ease-spring)),
-      background-color 150ms var(--default-transition-timing-function), color 150ms var(--default-transition-timing-function),
-      opacity 150ms var(--default-transition-timing-function), filter 150ms var(--default-transition-timing-function),
-      transform 150ms var(--default-transition-timing-function);
+    transition: scale var(--press, 110ms var(--ease-out-strong)),
+      background-color 80ms var(--default-transition-timing-function), color 80ms var(--default-transition-timing-function),
+      opacity 80ms var(--default-transition-timing-function), filter 80ms var(--default-transition-timing-function),
+      transform 80ms var(--default-transition-timing-function);
   }
 }
-.button-press:active { --press: 80ms var(--ease-out-strong); }
-.card-interactive { transition: box-shadow .15s, background-color .15s, transform .15s var(--ease-out-strong); }
+.button-press:active { --press: 60ms var(--ease-out-strong); }
+.card-interactive { transition: box-shadow 90ms, background-color 90ms, transform 90ms var(--ease-out-strong); }
 @media (hover: hover) {
   .card-interactive:hover:not(:focus-visible,:has(:focus-visible),:has(a:focus-visible)) { box-shadow: var(--shadow-btn); }
   .dark .card-interactive:hover { background-color: var(--hover); }
@@ -435,12 +445,14 @@ body {
 /* The Unread / Just finished dot is the documented state color (DESIGN_SYSTEM.md "Agent state colors", StatusPalette
    .unread.dot, #27865): light --green is a text green, too dark to tell from the idle dot at mark size. Dark keeps
    --green, which already reads clearly against --ink-3. */
-[data-terminal-scheme="light"], :root { --status-working: var(--orange); --status-waiting: color-mix(in srgb, var(--status-working) 55%, var(--ink-3)); --status-unread: #30a46c; --status-idle: var(--ink-3); --user-bubble: #dceaff; --neutral-bubble: #e8e8ed; --term-magenta: #a347ba; --term-cyan: #0f8a9c; --term-bg: #1b1c1f; --term-fg: #e6e7e9; }
-[data-terminal-scheme="dark"], .dark { --status-unread: var(--green); --user-bubble: #1d3557; --neutral-bubble: #222226; --term-magenta: #c678dd; --term-cyan: #4fb6c4; --term-bg: #141517; --term-fg: #e6e7e9; }
+[data-terminal-scheme="light"], :root { --status-working: var(--orange); --status-waiting: color-mix(in srgb, var(--status-working) 55%, var(--ink-3)); --status-arc: #bf600e; --status-unread: #218653; --status-idle: color-mix(in srgb, var(--ink-3) 78%, var(--canvas)); --neutral-bubble: #e8e8ed; --term-magenta: #8b31a3; --term-cyan: #0a6877; --term-bg: #1b1c1f; --term-fg: #e6e7e9; }
+[data-terminal-scheme="dark"], .dark { --status-arc: var(--status-working); --status-unread: var(--green); --status-idle: var(--ink-3); --neutral-bubble: #222226; --term-magenta: #d896ec; --term-cyan: #5ac3d1; --term-bg: #141517; --term-fg: #e6e7e9; }
 
 /* Tones (#19395, src/ui/tone.ts): each scheme's neutral palette, chosen separately for light and dark. They apply to the
    page; terminals with their own scheme keep the base palettes above. --tone-canvas / --tone-page are what frosted glass
    mixes, and --glass-floor the least opacity glass keeps over a tinted tone so the backdrop never muddies it. */
+
+:root[data-light-theme]:not(.dark) { --extension-logo-backing: var(--inset); }
 
 :root[data-light-theme="graphite"]:not(.dark) {
   --tone-canvas: #e8e8eb;
@@ -457,7 +469,7 @@ body {
   --ink: #18181b;
   --ink-2: #4a4a52;
   --ink-3: #56565e;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2356565e' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2356565e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #efeff1;
   --accent-tint: #e0e0e4;
   --red-tint: #eeeef0;
@@ -479,7 +491,7 @@ body {
   --ink: #0f1720;
   --ink-2: #46515f;
   --ink-3: #525e6c;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23525e6c' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23525e6c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f2f4f7;
   --accent-tint: #dce2ea;
   --red-tint: #f2f5f8;
@@ -488,6 +500,7 @@ body {
 }
 
 :root[data-light-theme="warm"]:not(.dark) {
+  --accent: #356da3;
   --tone-canvas: #f0ede4;
   --tone-page: #f9f8f4;
   --canvas: var(--tone-canvas);
@@ -502,7 +515,7 @@ body {
   --ink: #1f1e1b;
   --ink-2: #55524b;
   --ink-3: #5f5b53;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f5b53' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f5b53' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f5f3ec;
   --accent-tint: #e3dfd4;
   --red-tint: #f6f4ee;
@@ -525,7 +538,7 @@ body {
   --ink: #121528;
   --ink-2: #4a4e66;
   --ink-3: #555a72;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23555a72' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23555a72' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f2f3f9;
   --accent-tint: #dde0ef;
   --red-tint: #f3f4fa;
@@ -548,7 +561,7 @@ body {
   --ink: #0a0a0a;
   --ink-2: #444444;
   --ink-3: #545454;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23545454' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23545454' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f1f1f1;
   --accent-tint: #e0e0e0;
   --red-tint: #f2f2f2;
@@ -556,6 +569,7 @@ body {
 }
 
 :root[data-light-theme="forest"]:not(.dark) {
+  --accent: #356da3;
   --tone-canvas: #e7efe9;
   --tone-page: #f3f7f4;
   --canvas: var(--tone-canvas);
@@ -570,7 +584,7 @@ body {
   --ink: #101e16;
   --ink-2: #415448;
   --ink-3: #4d6255;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234d6255' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234d6255' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #eef4f0;
   --accent-tint: #d8e5dc;
   --red-tint: #edf3ef;
@@ -579,6 +593,7 @@ body {
 }
 
 :root[data-light-theme="lavender"]:not(.dark) {
+  --accent: #356da3;
   --tone-canvas: #efeaf7;
   --tone-page: #f7f5fc;
   --canvas: var(--tone-canvas);
@@ -593,7 +608,7 @@ body {
   --ink: #1b1629;
   --ink-2: #4e4766;
   --ink-3: #595273;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23595273' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23595273' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f3f0f9;
   --accent-tint: #e3def2;
   --red-tint: #f3f0fa;
@@ -602,6 +617,7 @@ body {
 }
 
 :root[data-light-theme="paper"]:not(.dark) {
+  --accent: #356da3;
   --tone-canvas: #efe8d8;
   --tone-page: #f7f3e8;
   --canvas: var(--tone-canvas);
@@ -613,10 +629,11 @@ body {
   --field: #efe8d8;
   --line: #e2d9c6;
   --line-strong: #cfc3ab;
+  --tree-guide: var(--line-strong);
   --ink: #1a1610;
   --ink-2: #4f4638;
   --ink-3: #5d5343;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d5343' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d5343' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #f3ece0;
   --accent-tint: #e9e0ce;
   --red-tint: #f3ede0;
@@ -639,7 +656,7 @@ body {
   --ink: #ececf0;
   --ink-2: #a8a8b2;
   --ink-3: #a0a0aa;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a0a0aa' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a0a0aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #242427;
   --accent-tint: #34343a;
   --red-tint: #1b1b1e;
@@ -663,7 +680,7 @@ body {
   --ink: #d6e0ea;
   --ink-2: #b0bccb;
   --ink-3: #a1aebd;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1aebd' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1aebd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #262c34;
   --accent-tint: #363e49;
   --red-tint: #1f242c;
@@ -689,7 +706,7 @@ body {
   --ink: #edeae3;
   --ink-2: #b4afa6;
   --ink-3: #aca79e;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aca79e' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aca79e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #292825;
   --accent-tint: #3b3935;
   --red-tint: #21201e;
@@ -715,7 +732,7 @@ body {
   --ink: #e6e9f5;
   --ink-2: #a9b0c9;
   --ink-3: #9aa2bf;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa2bf' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa2bf' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #161b2c;
   --accent-tint: #283049;
   --red-tint: #141a2c;
@@ -741,7 +758,7 @@ body {
   --ink: #f7f7f9;
   --ink-2: #a8a8b0;
   --ink-3: #96969f;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2396969f' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2396969f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #121215;
   --accent-tint: #212126;
   --red-tint: #0b0b0d;
@@ -765,7 +782,7 @@ body {
   --ink: #e8f2ec;
   --ink-2: #a8bfb1;
   --ink-3: #99b1a3;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2399b1a3' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2399b1a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #17251e;
   --accent-tint: #283b31;
   --red-tint: #101b16;
@@ -791,7 +808,7 @@ body {
   --ink: #eeeaf8;
   --ink-2: #b4acc9;
   --ink-3: #a49bbb;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a49bbb' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a49bbb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #1e1a2d;
   --accent-tint: #322b47;
   --red-tint: #171322;
@@ -817,7 +834,7 @@ body {
   --ink: #f3ede2;
   --ink-2: #bab0a0;
   --ink-3: #aba08f;
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aba08f' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aba08f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9c0 0-4.4 6-6 6S6 9 6 9'/%3E%3C/svg%3E");
   --stripe-bg: #1e1a16;
   --accent-tint: #322c25;
   --red-tint: #161310;
@@ -847,8 +864,8 @@ body {
 ::highlight(persona-comment-flash) { background-color: var(--accent-ink); color: var(--page); }
 /* The chat's trace (aligned with cindy's defaults, #1963): tool rows and their chevrons, the work group's rail, thought
    text, diff counts and the running status bar's accent. */
-[data-terminal-scheme="light"], :root { --tool-ink: #525252; --tool-rail: #ddd6cb; --thinking-ink: #a3a3a3; --diff-add-fg: #22863a; --diff-del-fg: #b31d28; --diff-add-bg: #e6ffec; --diff-del-bg: #ffebe9; --diff-add-word: #abf2bc; --diff-del-word: #ffcecb; --tool-hover: #ececec; }
-[data-terminal-scheme="dark"], .dark { --tool-ink: #a3a3a3; --tool-rail: #404040; --thinking-ink: #737373; --diff-add-fg: #7ee787; --diff-del-fg: #ff7b72; --diff-add-bg: #2ea04326; --diff-del-bg: #f8514926; --diff-add-word: #2ea04366; --diff-del-word: #f8514966; --tool-hover: #333436; }
+[data-terminal-scheme="light"], :root { --tool-ink: var(--ink-2); --tool-rail: #ddd6cb; --thinking-ink: var(--ink-3); --diff-add-fg: #146c2e; --diff-del-fg: #b31d28; --diff-add-bg: #e6ffec; --diff-del-bg: #ffebe9; --diff-add-word: #abf2bc; --diff-del-word: #ffcecb; --tool-hover: var(--hover); }
+[data-terminal-scheme="dark"], .dark { --tool-ink: var(--ink-2); --tool-rail: #404040; --thinking-ink: var(--ink-3); --diff-add-fg: #7ee787; --diff-del-fg: #ff8a82; --diff-add-bg: #2ea04326; --diff-del-bg: #f8514926; --diff-add-word: #2ea04366; --diff-del-word: #f8514966; --tool-hover: var(--hover); }
 :root, .dark { --work-step-ink: color-mix(in srgb, var(--ink) 74%, var(--ink-2)); }
 @theme inline { --color-tool-ink: var(--tool-ink); --color-work-step-ink: var(--work-step-ink); --color-tool-rail: var(--tool-rail); --color-thinking-ink: var(--thinking-ink); --color-diff-add-fg: var(--diff-add-fg); --color-diff-del-fg: var(--diff-del-fg); --color-diff-add-bg: var(--diff-add-bg); --color-diff-del-bg: var(--diff-del-bg); --color-diff-add-word: var(--diff-add-word); --color-diff-del-word: var(--diff-del-word); --color-tool-hover: var(--tool-hover); }
 /* The least a sidebar agent row's title keeps behind a tab's or an agent's name (Sidebar ROW_TITLE_MIN): about 4.5
@@ -858,9 +875,10 @@ body {
    language and script. 32px is the desktop sidebar row (macOS medium 28 + the web's larger 13px text); fingers get 44
    (touch-hit / min-h-11). */
 :root { --sidebar-row: 32px; --sidebar-row-pad: 4px; --space-indent-unit: 4px; --sidebar-indent: calc(var(--space-indent-unit) * 3); --sidebar-branch-chevron: 9px; --sidebar-branch-gap: --spacing(1.5); }
+@utility sidebar-guide { border-color: var(--tree-guide, var(--line)); }
 @utility sidebar-indent { padding-inline-start: var(--sidebar-indent); }
-/* Align non-branch rows inside an expanded direction body with TreeBranch's icon (pl-2 + 9px chevron + gap-1.5 = 23px). */
-@utility sidebar-branch-start { padding-inline-start: calc(--spacing(2) + var(--sidebar-branch-chevron) + var(--sidebar-branch-gap)); }
+/* Align branch-scoped footer links inside an expanded direction body with direction and task titles (24px + 20px + 8px = 52px). */
+@utility sidebar-branch-start { padding-inline-start: calc(--spacing(6) + --spacing(5) + --spacing(2)); }
 @utility sidebar-row { min-height: var(--sidebar-row); padding-block: var(--sidebar-row-pad); line-height: 18px; }
 :root { --sidebar-inline-menu-size: --spacing(5); }
 @media (hover: none) { :root { --sidebar-inline-menu-size: --spacing(11); } }
@@ -868,34 +886,40 @@ body {
 @media (pointer: coarse) and (width < 64rem) {
   [data-sidebar-root] { --sidebar-inline-menu-size: --spacing(7); }
 }
-/* Match the direction's trailing text: its link padding plus the wrapper padding and the in-flow menu, when present.
-   Both unpinned/single headers (direct child) and drag-wrapped pinned headers (inside [data-direction-drag-handle])
-   share the header edge without matching nested rows inside <Collapse>. */
-.sidebar-direction:has(> [data-sidebar-trailing="plain"], > [data-direction-drag-handle] > [data-sidebar-trailing="plain"]) { --sidebar-direction-end: --spacing(3); }
-.sidebar-direction:has(> [data-sidebar-trailing="menu"], > [data-direction-drag-handle] > [data-sidebar-trailing="menu"]) { --sidebar-direction-end: calc(--spacing(2.5) + var(--sidebar-inline-menu-size)); }
+/* Unified right baseline R0 (8px = --spacing(2)) on hover-capable desktops; touch devices reserve space for permanent ⋯. */
+.sidebar-direction:has(> [data-sidebar-trailing="plain"], > [data-direction-drag-handle] > [data-sidebar-trailing="plain"]) { --sidebar-direction-end: --spacing(2); }
+.sidebar-direction:has(> [data-sidebar-trailing="menu"], > [data-direction-drag-handle] > [data-sidebar-trailing="menu"]) { --sidebar-direction-end: --spacing(2); }
+@media (hover: none) {
+  .sidebar-direction:has(> [data-sidebar-trailing="menu"], > [data-direction-drag-handle] > [data-sidebar-trailing="menu"]) { --sidebar-direction-end: calc(--spacing(2.5) + var(--sidebar-inline-menu-size)); }
+}
 @utility sidebar-direction-end { padding-inline-end: var(--sidebar-direction-end, --spacing(2)); }
-:root { --sidebar-disclosure: 20px; --sidebar-persona-orbit: 22px; }
+/* Whole-header drag surface for reorderable pinned directions without floating outside the row capsule. */
+[data-direction-drag-handle] { position: relative; cursor: grab; }
+[data-direction-dragging] [data-direction-drag-handle] { cursor: grabbing; }
+:root { --sidebar-disclosure: 12px; --sidebar-persona-orbit: 22px; }
 .sidebar-conversation-disclosure { inline-size: var(--sidebar-disclosure); }
 .sidebar-conversation-children {
   position: relative;
-  padding-inline-start: calc(var(--sidebar-disclosure) + var(--sidebar-indent));
+  padding-inline-start: calc(--spacing(2) + var(--sidebar-disclosure) + --spacing(1));
 }
 .sidebar-conversation-children::before {
   content: "";
   position: absolute;
   inset-block: 0;
-  inset-inline-start: calc(var(--spacing) * 1.5 + var(--sidebar-disclosure) / 2);
-  border-inline-start: 1px solid var(--line);
+  inset-inline-start: calc(--spacing(2) + var(--sidebar-disclosure) / 2);
+  border-inline-start: 1px solid var(--tree-guide, var(--line));
   opacity: .65;
   pointer-events: none;
 }
+:root[data-light-theme="paper"]:not(.dark) .sidebar-conversation-children::before { opacity: 1; }
 @media (hover: hover) { .sidebar-conversation-children:hover::before { opacity: 1; } }
-[data-conv-indent] { --conv-heading-indent: calc(var(--space-indent-unit) * var(--conv-heading-u, 3)); --conv-row-indent: calc(var(--space-indent-unit) * var(--conv-row-u, 6)); }
+[data-conv-rows] { padding-inline-start: var(--conv-row-indent, 0px); }
+[data-conv-indent] { --conv-heading-indent: calc(var(--space-indent-unit) * var(--conv-heading-u, 0)); --conv-row-indent: calc(var(--space-indent-unit) * var(--conv-row-u, 0)); }
 [data-conv-indent], [data-conv-indent="dot"] [data-conv-leading], [data-conv-indent="dot"] [data-conv-leading] > span > :is(a, div) { padding-inline-start: 0; }
 [data-conv-indent] [data-conv-heading] { margin-inline-start: var(--conv-heading-indent); }
 [data-conv-indent] [data-conv-rows] { padding-inline-start: var(--conv-row-indent); }
-[data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 6))); }
-[data-conv-indent="dot"] [data-conv-leading] { margin-inline-start: calc(var(--sidebar-indent) * -1); }
+[data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 0))); }
+[data-conv-indent="dot"] [data-conv-leading] { width: auto; margin-inline-start: calc(var(--sidebar-indent) * -1); }
 [data-conv-indent="dot"] [data-conv-leading] > :first-child { inline-size: var(--sidebar-disclosure); }
 [data-conv-indent="dot"] .sidebar-conversation-children { padding-inline-start: var(--sidebar-disclosure); }
 [data-conv-indent="dot"] .sidebar-conversation-children::before { inset-inline-start: calc(8px - var(--sidebar-disclosure) / 2); }
@@ -1009,10 +1033,19 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 /* Subtle thin scrollbar for sidebars and directory trees: transparent track, muted thumb. */
 @utility scrollbar-thin {
   scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-color: var(--tree-thumb, var(--line-strong)) transparent;
   &::-webkit-scrollbar { width: 6px; height: 6px; }
   &::-webkit-scrollbar-track { background: transparent; }
-  &::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 9999px; }
+  &::-webkit-scrollbar-thumb { background: var(--tree-thumb, var(--line-strong)); border-radius: 9999px; }
+}
+[data-sidebar-scroller] { @apply scrollbar-thin; }
+.dark :is([data-sidebar-scroller], .scrollbar-thin) {
+  --tree-thumb: color-mix(in srgb, var(--ink-3) 78%, var(--canvas));
+  /* Chromium ignores the 6px WebKit rules when standard scrollbar properties are non-auto. */
+  @supports selector(::-webkit-scrollbar) {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
 }
 /* Conversation chrome: retain the native hit strip and drag behavior, with no opaque track or layout shift.
    Only enhanced browsers fade the thumb; forced colors and unsupported browsers keep the native bar. */
@@ -1047,7 +1080,7 @@ button:disabled { cursor: default; }
 }
 
 /* Assistant prose (react-markdown): reading first, no bubble. */
-.prose-j { font-size: 14px; line-height: 1.7; color: var(--ink); overflow-wrap: anywhere; }
+.prose-j { min-width: 0; max-width: 100%; font-size: 14px; line-height: 1.7; color: var(--ink); overflow-wrap: anywhere; }
 [data-work-detail] [data-answer] .prose-j { color: var(--ink-3); }
 [data-work-detail] [data-answer] .prose-j code { color: var(--ink-2); }
 [data-work-detail] [data-answer] .prose-j :is(a, pre) code { color: inherit; }
@@ -1078,7 +1111,8 @@ a.path-link { text-decoration-color: transparent; }
   .prose-j [data-reply-quote] { padding-right: max(2em, --spacing(11)); }
 }
 [data-export-sheet] .prose-j [data-reply-quote] { padding-right: 2em; }
-[data-export-sheet] .prose-j .md-table th:last-child { padding-right: 10px; }
+[data-export-sheet] .prose-j .md-table th:last-child,
+[data-export-sheet] .prose-j .md-table:has([data-table-share]) th:last-child { padding-right: 10px; }
 .share-ellipsis { color: var(--ink-3); user-select: none; }
 .share-list-shell { list-style: none; }
 .share-selection-body > :first-child { margin-top: 0; }
@@ -1092,15 +1126,19 @@ a.path-link { text-decoration-color: transparent; }
 .prose-j pre { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; }
 .prose-j pre code { font-family: var(--font-mono); font-size: inherit; }
 /* A code block with its title bar (#2984, CodeBar): the box is the wrap's, the pre sits in it. */
-.prose-j .code-block { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); overflow: clip; }
-.prose-j .code-block > pre { margin: 0; background: none; border-radius: 0; box-shadow: none; }
+.prose-j .code-block { margin: .7em 0; max-width: 100%; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); overflow: clip; }
+:where(.dark) .prose-j :is(pre, .code-block) {
+  border: 1px solid var(--line-strong);
+  box-shadow: none;
+}
+.prose-j .code-block > pre { margin: 0; border: 0; background: none; border-radius: 0; box-shadow: none; }
 /* Its head (the bar, and Put in terminal's notice under it) stays at the top of the area that scrolls while a long block
    passes under it, and leaves with the block's bottom edge (#25133). The block clips rather than hides its overflow: a box
    that hides it is a scroll box, the one a sticky child would stick to. The head is filled with the block's own color, so
    no code shows through it and the bar's tint reads as before. A scroll area with a sticky header of its own sets
    --sticky-top to that header's height, so the head stops under the header instead of going behind it. */
 .prose-j .code-block > [data-code-head] { position: sticky; top: var(--sticky-top, 0px); z-index: 1; background: inherit; }
-/* An exported image cuts a chat into pages with boxes that hide their overflow (views/chat/ExportImage.tsx), each a scroll
+/* An exported image cuts a chat into pages with boxes that hide their overflow (views/shell/chat/ExportImage.tsx), each a scroll
    box: a block running on from the page before would draw its head again over the code at the top of the next page. */
 [data-export-sheet] .prose-j .code-block > [data-code-head] { position: static; }
 /* The hand-written code views that bypass the shared CodeBlock (#25169): the Mermaid source strip, the extension
@@ -1142,6 +1180,10 @@ a.path-link { text-decoration-color: transparent; }
 .prose-j th { font-weight: 600; color: var(--ink-2); background: var(--inset); white-space: nowrap; }
 /* The copy button's room in the header row (Markdown.tsx TableBlock): its 24px, its inset and a gap. */
 .prose-j .md-table th:last-child { padding-right: 2.25rem; }
+.prose-j .md-table:has([data-table-share]) th:last-child { padding-right: 4.25rem; }
+:where(.dark) .prose-j table { border: 1px solid var(--line-strong); box-shadow: none; }
+:where(.dark) .prose-j th { background: var(--hover); color: var(--ink); border-bottom-color: var(--line-strong); }
+:where(.dark) .prose-j td { border-bottom-color: var(--line-strong); }
 .prose-j tr:last-child td { border-bottom: 0; }
 .prose-j input[type=checkbox] { margin-right: .4em; accent-color: var(--ink); }
 .prose-j img { max-width: 100%; border-radius: 8px; }
@@ -1168,9 +1210,11 @@ a.path-link { text-decoration-color: transparent; }
 /* The dock and the rows above it (the first message's readiness cards, a live call's bar) follow the composer. */
 .composing { max-width: var(--chat-composer-max); }
 /* A module's stage over the whole conversation (a live call's avatar Full screen, ChatSlots `cover`): only the dock stays
-   over it, narrower, floating; what is under it is out of sight and out of reach. */
-[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty)) > :first-child > :not([data-chat-dock]) { visibility: hidden; }
-[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty)) [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }
+   over it, narrower, floating; what is under it is out of sight and out of reach. `data-chat-covered` is set while the
+   cover holds anything (ui/chat-stage-cover.ts): a `:has()` on [data-chat-call] restyled the whole chat on every node
+   added inside it (#35633). */
+[data-chat-call][data-chat-covered] > :first-child > :not([data-chat-dock]) { visibility: hidden; }
+[data-chat-call][data-chat-covered] [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }
 /* The dock shares its height with the composer, card controls and choices. Leave room for them first. */
 [data-chat-dock] [data-question-body] {
   --question-body-limit: clamp(3lh, calc(var(--dock-max) - 22rem), 220px);
@@ -1255,18 +1299,6 @@ a.path-link { text-decoration-color: transparent; }
 /* The avatar's circle over the crop: everything outside it dimmed (a spread wider than any box; the box clips it), and
    its edge drawn as wide as a selected card's. */
 @utility crop-ring { border-radius: 9999px; box-shadow: 0 0 0 200vmax var(--crop-scrim), inset 0 0 0 1.5px var(--crop-edge); }
-/* Every exchange remembers the height it was last drawn at (only used while it skips drawing, below): one that starts
-   skipping off screen when a new exchange comes in keeps that height instead of the guess, and nothing on screen moves. */
-section[data-segment] { contain-intrinsic-block-size: auto var(--seg-est, 0px); }
-/* A finished exchange before the last two (SegmentView `offscreen`): off screen the browser skips its layout and paint,
-   and it takes its guessed height (--seg-est) until first drawn, then the drawn one. Not while it holds an open menu's
-   button, a full-screen overlay drawn inside it (a zoomed diagram) or the search hit; the selection, focus and the
-   browser's find keep it drawn by themselves. Its paint is clipped to its box, so the hover bar beside your bubble and
-   focus rings get 32 px around it. */
-.seg-cv:not(:has([aria-haspopup][aria-expanded="true"], [aria-modal="true"], [data-search-hit])) {
-  content-visibility: auto;
-  overflow-clip-margin: 32px;
-}
 /* A tap target of at least 44 × 44 on touch screens without changing how big the control looks: an invisible square
    centred on it (smaller only where the control is already bigger). */
 @utility touch-hit {
@@ -1349,7 +1381,7 @@ select:not([multiple], [size], .appearance-none) {
   --mark-glow: 6px; --mark-glow-mix: 50%; --mark-ring-gap: 1.5px; --mark-ring-mix: 40%; --mark-hollow: 1.5px;
   --mark-spin-dur: .9s;
   --status-offline: var(--ink-3);
-  --seg-track: color-mix(in srgb, var(--ink) 7%, transparent); --seg-dur: 220ms;
+  --seg-track: color-mix(in srgb, var(--ink) 7%, transparent); --seg-dur: 130ms;
 }
 @theme inline { --color-seg-track: var(--seg-track); }
 @theme inline { --color-switch-on: var(--switch-on); --color-switch-off: var(--switch-off); --shadow-knob: var(--shadow-knob); }
@@ -1370,14 +1402,24 @@ select:not([multiple], [size], .appearance-none) {
 .status-mark[data-shape="wait"] { --mark-clock-size: var(--mark-clock); display: inline-flex; width: var(--mark-clock-size); height: var(--mark-clock-size); margin: calc((var(--mark-size) - var(--mark-clock-size)) / 2); color: var(--mark-color); border-radius: 0; }
 .status-mark[data-shape="wait"][data-size="sm"] { --mark-clock-size: var(--mark-clock-sm); }
 .status-mark[data-shape="wait"] > svg { width: 100%; height: 100%; }
-.status-mark[data-shape="arc"] { width: var(--mark-spin-size); height: var(--mark-spin-size); margin: calc((var(--mark-size) - var(--mark-spin-size)) / 2); color: var(--mark-color); border-radius: 0; will-change: transform; --busy-cycles: 100; animation: spin-long calc(var(--mark-spin-dur) * 100) linear infinite; }
+.status-mark[data-shape="arc"] { width: var(--mark-spin-size); height: var(--mark-spin-size); margin: calc((var(--mark-size) - var(--mark-spin-size)) / 2); color: var(--status-arc); border-radius: 0; will-change: transform; --busy-cycles: 100; animation: spin-long calc(var(--mark-spin-dur) * 100) linear infinite; }
 .status-mark.sidebar-persona-orbit[data-shape="arc"] {
   --mark-color: var(--orange);
   --mark-spin-size: var(--sidebar-persona-orbit);
   position: absolute;
-  inset: calc((18px - var(--sidebar-persona-orbit)) / 2);
+  inset: calc((100% - var(--sidebar-persona-orbit)) / 2);
   margin: 0;
   pointer-events: none;
+}
+.status-mark.sidebar-persona-orbit[data-orbit-shape="tile"] {
+  --mark-spin-size: var(--sidebar-tile-orbit, 24px);
+  inset: calc((100% - var(--mark-spin-size)) / 2);
+  will-change: auto;
+  animation: none;
+}
+.sidebar-tile-orbit-track {
+  --busy-cycles: 100;
+  animation: orbit-dash-long calc(var(--mark-spin-dur) * 100) linear infinite;
 }
 /* Under reduced motion the arc carries .busy-motion (lib/busy-motion.ts): it turns at 2.4s instead of freezing. */
 /* A folded group's tally: the mark, then a monospace count (ui/StatusMark.tsx StateTally). */
@@ -1393,6 +1435,22 @@ select:not([multiple], [size], .appearance-none) {
 .range::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--hover-2) var(--fill, 0%)); }
 .range::-moz-range-track { height: 4px; border-radius: 999px; background: var(--hover-2); }
 .range::-moz-range-progress { height: 4px; border-radius: 999px; background: var(--accent); }
+
+/* ── Overlays under the macOS unified titlebar ──────────────────────────────────────────────────────────────── */
+/* Electron decides drag regions without z-index, so a menu, popover or dialog stacked over the titlebar's drag strip
+   would take clicks as window drags; the traffic lights also draw over it. Overlays keep their top edge below
+   --mac-titlebar-inset (lib/mac-chrome.ts MAC_TITLEBAR_PX, the placement code reads the same value) and are no-drag
+   wherever they end up. */
+:root {
+  --mac-titlebar-inset: 0px;
+}
+:root:has(:is([data-app-shell], [data-admin-shell])[data-mac-chrome="windowed"]) {
+  --mac-titlebar-inset: 44px;
+}
+:root:has(:is([data-app-shell], [data-admin-shell])[data-mac-chrome="windowed"]) :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [aria-modal="true"], [data-menu], [data-usage-popover]) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
 
 /* ── macOS unified titlebar + 44 px co-linear Apple G2 control bay (#16607) ────────────────────────────────── */
 /* Hub Admin's sidebar under the same titlebar takes the expanded sidebar's inset and drag strip (#16992). */
@@ -1476,6 +1534,7 @@ select:not([multiple], [size], .appearance-none) {
   --ink-2: #383840;
 }
 .dark [data-sidebar-column] {
+  border-right-color: var(--line-strong);
   --ink-2: #c8c8d0;
 }
 
@@ -1674,7 +1733,7 @@ select:not([multiple], [size], .appearance-none) {
 .range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--accent), var(--shadow-btn); }
 .range:disabled { opacity: 0.5; cursor: default; }
 
-/* The phone's tab bar (views/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
+/* The phone's tab bar (views/shell/navigation/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
 :root[data-kb] [data-phone-tabs] { display: none; }
 /* The Terminal page's bar on a touch screen (views/terminal/ShellPage.tsx: computer, tabs, "+") does the same. On a
    phone on its side (lib/viewport.ts SHORT) the page draws no bar: the three are in its header. */

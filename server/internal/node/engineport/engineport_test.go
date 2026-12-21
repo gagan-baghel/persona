@@ -2,6 +2,7 @@ package engineport
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -10,19 +11,15 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-type stubDriver string
-
-func (kind stubDriver) Kind() string { return string(kind) }
-
-func (kind stubDriver) Host(logf func(string, ...any)) host.Host {
-	if logf != nil {
-		logf(string(kind))
-	}
-	return &stubHost{kind: string(kind)}
-}
-
-func (kind stubDriver) Probe(ctx context.Context) proto.Engine {
-	return proto.Engine{ID: string(kind), Available: ctx.Err() == nil, Version: "1.2.3"}
+func stubDriver(kind string) Driver {
+	return NewDriver(kind, func(logf func(string, ...any)) *stubHost {
+		if logf != nil {
+			logf(kind)
+		}
+		return &stubHost{kind: kind}
+	}, func(ctx context.Context) (bool, string) {
+		return ctx.Err() == nil, "1.2.3"
+	})
 }
 
 type stubHost struct {
@@ -34,10 +31,10 @@ func (stub *stubHost) Kind() string { return stub.kind }
 
 func TestDriverLookup(t *testing.T) {
 	registry := moduleswitch.NewPort[Drivers]("node/engineport/test")
-	if empty, ok := registry.Get(moduleswitch.Set{}); ok || empty.Lookup("left") != nil {
+	if empty, ok := registry.Get(moduleswitch.Set{}); ok || empty.Open(host.Tern, nil) != nil {
 		t.Fatal("a build without drivers returned a host capability")
 	}
-	registry.Provide("example", NewDrivers(stubDriver("left"), stubDriver("right")))
+	registry.Provide("example", NewDrivers(stubDriver(host.Tern), stubDriver(host.Rex)))
 	for _, test := range []struct {
 		features []string
 		enabled  bool
@@ -48,52 +45,93 @@ func TestDriverLookup(t *testing.T) {
 		{[]string{moduleswitch.Marker, "module.example"}, true},
 	} {
 		drivers, on := registry.Get(moduleswitch.FromFeatures(test.features, []string{"example"}))
-		if on != test.enabled || drivers.Lookup("unknown") != nil {
-			t.Fatalf("features %v: enabled=%t, unknown=%v", test.features, on, drivers.Lookup("unknown"))
+		if on != test.enabled || drivers.Has("unknown") {
+			t.Fatalf("features %v: enabled=%t, unknown=%t", test.features, on, drivers.Has("unknown"))
 		}
-		for _, kind := range []string{"left", "right"} {
-			driver := drivers.Lookup(kind)
-			if (driver != nil) != test.enabled {
-				t.Fatalf("features %v: lookup %s = %v", test.features, kind, driver)
+		for _, kind := range []string{host.Tern, host.Rex} {
+			if drivers.Has(kind) != test.enabled {
+				t.Fatalf("features %v: unexpected registration for %s", test.features, kind)
 			}
-			if driver == nil {
-				continue
+			want := proto.Engine{ID: kind, Name: proto.EngineNames[kind]}
+			if test.enabled {
+				want.Available, want.Version = true, "1.2.3"
+			}
+			if got := drivers.Probe(t.Context(), kind); got != want {
+				t.Errorf("probe for %s: %+v, want %+v", kind, got, want)
 			}
 			var logged string
-			opened := driver.Host(func(format string, args ...any) { logged = format })
-			if opened.Kind() != kind || logged != kind || opened == driver.Host(nil) {
-				t.Errorf("factory for %s: host=%v log=%q", kind, opened, logged)
+			opened := drivers.Open(kind, func(format string, args ...any) { logged = format })
+			if !test.enabled {
+				if opened != nil || logged != "" {
+					t.Errorf("disabled factory for %s: host=%v log=%q", kind, opened, logged)
+				}
+				continue
 			}
-			if got := driver.Probe(t.Context()); got != (proto.Engine{ID: kind, Available: true, Version: "1.2.3"}) {
-				t.Errorf("probe for %s: %+v", kind, got)
+			if opened.Kind() != kind || logged != kind || opened == drivers.Open(kind, nil) {
+				t.Errorf("factory for %s: host=%v log=%q", kind, opened, logged)
 			}
 		}
 	}
 }
 
-func TestDuplicateDriverRejected(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("a second driver silently replaced the first")
-		}
-	}()
-	NewDrivers(stubDriver("same"), stubDriver("same"))
+func TestProbeDoesNotOpenHost(t *testing.T) {
+	drivers := NewDrivers(NewDriver(host.Rex, func(func(string, ...any)) *stubHost {
+		t.Fatal("probe opened a terminal host")
+		return nil
+	}, func(ctx context.Context) (bool, string) {
+		return ctx.Err() == nil, "preview"
+	}))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	want := proto.Engine{ID: host.Rex, Name: "Rex", Version: "preview"}
+	if got := drivers.Probe(ctx, host.Rex); got != want {
+		t.Errorf("canceled probe: %+v, want %+v", got, want)
+	}
+	if got := drivers.Probe(t.Context(), host.Tern); got != (proto.Engine{ID: host.Tern, Name: "Tern"}) {
+		t.Errorf("missing driver: %+v", got)
+	}
+}
+
+func TestDriverKindConflicts(t *testing.T) {
+	for _, test := range []struct {
+		kind   string
+		reason string
+	}{
+		{"", "invalid"},
+		{" tern", "invalid"},
+		{"unknown", "invalid"},
+		{proto.EngineHerdrBoth, "invalid"}, // a set, not a host
+		{proto.EnginePaseo, "invalid"},     // no terminal panes
+		{host.Tmux, "invalid"},             // panes, but not selectable
+		{host.Tern, "duplicate"},
+		{host.Rex, "duplicate"},
+	} {
+		t.Run(test.reason+"_"+test.kind, func(t *testing.T) {
+			defer func() {
+				want := fmt.Sprintf("engineport: %s driver kind %q", test.reason, test.kind)
+				if got := recover(); got != want {
+					t.Fatalf("registration panic = %v, want %s", got, want)
+				}
+			}()
+			NewDrivers(stubDriver(host.Tern), stubDriver(host.Rex), stubDriver(test.kind))
+		})
+	}
 }
 
 func TestConcurrentDriverLookup(t *testing.T) {
 	registry := moduleswitch.NewPort[Drivers]("node/engineport/concurrent")
-	registry.Provide("example", NewDrivers(stubDriver("test")))
+	registry.Provide("example", NewDrivers(stubDriver(host.Rex)))
 	var group sync.WaitGroup
 	for _, disabled := range []string{"example", "another"} {
 		group.Go(func() {
 			for range 100 {
 				drivers, on := registry.Get(moduleswitch.Off(disabled))
-				driver := drivers.Lookup("test")
-				if on != (disabled != "example") || (driver != nil) != on {
-					t.Errorf("disabled %s: on=%t driver=%v", disabled, on, driver)
+				registered := drivers.Has(host.Rex)
+				if on != (disabled != "example") || registered != on {
+					t.Errorf("disabled %s: on=%t registered=%t", disabled, on, registered)
 					return
 				}
-				if on && driver.Probe(t.Context()).ID != driver.Host(nil).Kind() {
+				if on && drivers.Probe(t.Context(), host.Rex).ID != drivers.Open(host.Rex, nil).Kind() {
 					t.Error("probe and host disagree")
 				}
 			}

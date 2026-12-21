@@ -9,37 +9,36 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// settingFailing is the fleet's store whose reads of some settings fail while their key is in fail.
-type settingFailing struct {
-	*fleetMem
-	mu   sync.Mutex
-	fail map[string]bool
-}
-
-func (m *settingFailing) Setting(ctx context.Context, key string, out any) (bool, error) {
-	m.mu.Lock()
-	failing := m.fail[key]
-	m.mu.Unlock()
-	if failing {
-		return false, errors.New("database hiccup")
+// settingFailing is the fleet's store whose reads of a setting fail while its key is among those setFail was last
+// given, and setFail.
+func settingFailing() (*fleetOver, func(keys ...string)) {
+	var mu sync.Mutex
+	var fail map[string]bool
+	m := &fleetOver{fleetMem: newFleetMem()}
+	m.setting = func(ctx context.Context, key string, out any) (bool, error) {
+		mu.Lock()
+		failing := fail[key]
+		mu.Unlock()
+		if failing {
+			return false, errors.New("database hiccup")
+		}
+		return m.fleetMem.Setting(ctx, key, out)
 	}
-	return m.fleetMem.Setting(ctx, key, out)
-}
-
-func (m *settingFailing) setFail(keys ...string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.fail = map[string]bool{}
-	for _, k := range keys {
-		m.fail[k] = true
+	return m, func(keys ...string) {
+		mu.Lock()
+		defer mu.Unlock()
+		fail = map[string]bool{}
+		for _, k := range keys {
+			fail[k] = true
+		}
 	}
 }
 
 // newSettingsHiccup is a manager on machine "mac" whose saved settings name m1 the main conversation, read once;
 // fail makes the next read of the settings fail (their cache is past settingsFresh).
-func newSettingsHiccup(t *testing.T) (ft *fleetTest, st *settingFailing, fail func()) {
+func newSettingsHiccup(t *testing.T) (ft *fleetTest, st *fleetOver, fail func()) {
 	t.Helper()
-	st = &settingFailing{fleetMem: newFleetMem()}
+	st, setFail := settingFailing()
 	if err := st.PutSetting(context.Background(), settingsKey, Settings{MachineID: "mac", Main: "m1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +52,7 @@ func newSettingsHiccup(t *testing.T) (ft *fleetTest, st *settingFailing, fail fu
 		t.Fatalf("main = %q, want m1", got)
 	}
 	return ft, st, func() {
-		st.setFail(settingsKey)
+		setFail(settingsKey)
 		s.prefs.profile.Expire() // past settingsFresh: the next use reads them again
 	}
 }
@@ -99,9 +98,9 @@ func TestArchiveMainRefusedOnSettingsReadFailure(t *testing.T) {
 
 // Settings never read yet are no older settings to serve: what failed to read is still the defaults.
 func TestSettingsUnreadAtStartAreDefaults(t *testing.T) {
-	st := &settingFailing{fleetMem: newFleetMem()}
+	st, setFail := settingFailing()
 	_ = st.PutSetting(context.Background(), settingsKey, Settings{MachineID: "mac", Main: "m1"})
-	st.setFail(settingsKey)
+	setFail(settingsKey)
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Logf: testLogf(t)})
 	if got := s.settings(context.Background()).Main; got != "" {
 		t.Fatalf("main = %q before any read went through", got)

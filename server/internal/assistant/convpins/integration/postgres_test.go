@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -20,7 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -30,7 +31,7 @@ func postgres(t *testing.T) (*repositorystore.Store, *pgx.Conn, string) {
 	t.Helper()
 	database, observer, url := pooltest.OpenObserved(t, pooltest.Migrated(t, db.ManagerSet, true))
 	store := repositorystore.New(database)
-	seed(t, store, assistant.Settings{})
+	seed(t, store, assistant.Settings{PinnedDirectionsMigrated: true})
 	return store, observer, url
 }
 
@@ -45,12 +46,46 @@ func observed(t *testing.T, observer *pgx.Conn) [3]g.Row {
 	return rows
 }
 
+func TestPostgresPinOrdinaryClaudeInventory(t *testing.T) {
+	const managerID = "m-010203"
+	store, _, _ := postgres(t)
+	host := g.Inventory("mac", g.Main, g.Other, second)
+	origins := map[string]any{}
+	for i, status := range []string{proto.StatusDone, proto.StatusOffline} {
+		row := &host.Rows[i+1]
+		// The manager sets Assistant on the public row. The device inventory has the headless Claude row.
+		row.Assistant = false
+		row.Cwd = "/home/u/.persona/assistant-" + managerID
+		row.Status = status
+		row.Launcher = "claude"
+		row.StartedByPersona = true
+		origins[row.SessionID] = map[string]string{"machine_id": host.Machine, "origin": assistant.OriginUser, "by": "start"}
+	}
+	g.Put(t, store, "assistant.origins", origins)
+	service := assistant.New(assistant.Options{ID: managerID, Store: func() assistant.Store { return store }, Hub: g.ObservedHub{Hub: host}, Devices: host.Fleet(), Modules: []modapi.Module{}})
+	for _, row := range host.Rows[1:] {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, g.Root+"/conversations/"+row.SessionID+"/pin", nil)
+		request.Header.Set(w.RoleHeader, "full")
+		request.Header.Set(w.ManagerHeader, managerID)
+		result := httptest.NewRecorder()
+		service.ServeHTTP(result, request)
+		if result.Code != http.StatusOK {
+			t.Fatalf("pin %s conversation: got %d %s, want 200", row.Status, result.Code, result.Body)
+		}
+		var receipt w.ConversationPinReceipt
+		if err := json.Unmarshal(result.Body.Bytes(), &receipt); err != nil || string(receipt.ConversationID) != row.SessionID || !receipt.Pinned || !receipt.Changed {
+			t.Fatalf("pin %s conversation: unexpected receipt %s", row.Status, result.Body)
+		}
+	}
+	wantPins(t, profile(t, store), second, g.Other)
+}
+
 func TestPostgresArchiveRollback(t *testing.T) {
 	for _, target := range []string{settings.ProfileKey, convpins.ArchiveKey} {
 		t.Run(target, func(t *testing.T) {
 			store, observer, _ := postgres(t)
 			service, _ := manager(store)
-			edit(t, service, "POST", pin, true)
+			new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
 			before := observed(t, observer)
 			if _, err := observer.Exec(t.Context(), `ALTER TABLE settings ADD CONSTRAINT reject_write CHECK (key <> '`+target+`' OR value ? 'pinned_conversations')`); err != nil {
 				t.Fatal(err)
@@ -71,6 +106,8 @@ func TestPostgresArchiveRollback(t *testing.T) {
 				t.Fatal("archive did not commit both rows exactly once")
 			}
 			wantPins(t, profile(t, store))
+			wantActiveDirection(t, service, g.Other, false)
+			wantStoredDirectionIDs(t, store)
 			new(g.Trace).Refusal(t, service, "POST", pin, "")
 			new(g.Trace).Do(t, service, "POST", chat+"/unarchive", "", 200)
 			wantPins(t, profile(t, store))
@@ -113,7 +150,9 @@ func TestPostgresCompetingManagers(t *testing.T) {
 			if committed[0].Rev == 0 || observed(t, observer) != committed {
 				t.Fatal("losing request overwrote the winner")
 			}
-			if test.winner == otherPin {
+			if test.loser == convert {
+				wantPins(t, view(t, loser, "full", true, true), second, g.Other)
+			} else if test.winner == otherPin {
 				wantPins(t, view(t, loser, "full", true, true), second)
 			}
 			if test.loser == convert && !slices.Contains(profile(t, store).Leaders, g.Other) {
@@ -203,6 +242,7 @@ func TestPostgresApprovalRevalidatesIdentity(t *testing.T) {
 			defer cancel()
 			done := make(chan proto.ToolResult, 1)
 			go func() {
+				// Supervisor setting changes (assistant.leaders) require the owner card even on an untainted guided turn.
 				done <- service.Tool(ctx, assistant.ToolCall{Name: "persona_settings", MachineID: "mac", SessionID: g.Main, Arguments: json.RawMessage(`{"action":"set","key":"assistant.leaders","value":["` + g.Other + `"]}`)})
 			}()
 			var card proto.Interaction
@@ -225,8 +265,9 @@ func TestPostgresApprovalRevalidatesIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := service.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: answer}); err != nil {
-				t.Fatal(err)
+			res, err := service.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: answer})
+			if wantEnded := mutation != "approved"; (err != nil) != wantEnded || (wantEnded && res.OK) {
+				t.Fatalf("answer mutation=%q res=%+v err=%v", mutation, res, err)
 			}
 			select {
 			case result := <-done:
@@ -243,7 +284,7 @@ func TestPostgresApprovalRevalidatesIdentity(t *testing.T) {
 				return
 			}
 			actual := profile(t, store)
-			wantPins(t, actual, second)
+			wantPins(t, actual, second, g.Other)
 			if !slices.Equal(actual.Leaders, []string{g.Other}) {
 				t.Fatal(actual.Leaders)
 			}
@@ -329,17 +370,17 @@ func (devices aliases) Canonical(id string) string {
 func TestPostgresExplicitKeepSurvivesSegmentChangeAndExtraLimit(t *testing.T) {
 	backend, _, _ := postgres(t)
 	store := &logicalStore{Store: backend}
-	segment := func(machine, id, session, state string, ordinal int) conversationlog.Segment {
-		var row conversationlog.Segment
+	segment := func(machine, id, session, state string, ordinal int) logwire.Segment {
+		var row logwire.Segment
 		row.MachineID, row.ID, row.SessionID, row.State, row.Ordinal = machine, id, session, state, ordinal
 		return row
 	}
-	store.rows = append(store.rows, db.LogicalConversation{MachineID: "old-mac", SessionID: g.Other, Segments: []conversationlog.Segment{
+	store.rows = append(store.rows, db.LogicalConversation{MachineID: "old-mac", SessionID: g.Other, Segments: []logwire.Segment{
 		segment("old-mac", "first", g.Other, "retired", 1), segment("old-mac", "next", "active-segment", "active", 2),
 	}})
 	for index := range logicalrow.MaxExtraLogicalKeep + 10 {
 		id := fmt.Sprintf("extra-%03d", index)
-		store.rows = append(store.rows, db.LogicalConversation{MachineID: "mac", SessionID: id, UpdatedAt: time.Unix(int64(index+1), 0), Segments: []conversationlog.Segment{segment("mac", id, id, "active", 1)}})
+		store.rows = append(store.rows, db.LogicalConversation{MachineID: "mac", SessionID: id, UpdatedAt: time.Unix(int64(index+1), 0), Segments: []logwire.Segment{segment("mac", id, id, "active", 1)}})
 	}
 	seed(t, store, assistant.Settings{PinnedConversations: []w.ConversationPin{{MachineID: "mac", ConversationID: g.Other}}})
 	host := &node{Node: g.Inventory("mac", g.Main, second, "active-segment")}
@@ -359,4 +400,92 @@ func TestPostgresExplicitKeepSurvivesSegmentChangeAndExtraLimit(t *testing.T) {
 	if extras != logicalrow.MaxExtraLogicalKeep {
 		t.Fatalf("explicit pin displaced an extra: %d", extras)
 	}
+}
+
+func TestPostgresDirectionsMigrateOnce(t *testing.T) {
+	store, observer, url := postgres(t)
+	ids := []string{g.Other, "outside", "archived", "deleted", "remote", "pin-0", g.Main, "supervisor", "invalid/id"}
+	initial := fullProfile(ids...)
+	initial.BackgroundSupervisor = "supervisor"
+	initial.Main, initial.MachineID = g.Main, "mac"
+	if err := store.CreateOutsideDirection(t.Context(), "outside", db.OutsideDirection{}, map[string]any{
+		settings.ProfileKey:    initial,
+		settings.DirectionsKey: map[string]any{"outside": map[string]any{"name": "Outside"}, "remote": map[string]any{"machine_id": "other"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g.Put(t, store, convpins.ArchiveKey, map[string]any{"archived": map[string]string{"machine_id": "mac"}})
+	g.Put(t, store, db.ConversationDeletionsKey, map[string]any{g.JSON(t, []string{"mac", "deleted"}): map[string]string{"machine_id": "mac", "session_id": "deleted"}})
+	before := observed(t, observer)
+	service, _ := manager(store)
+	got := view(t, service, "full", true, true)
+	want := append(slices.Clone(initial.PinnedConversations), w.ConversationPin{ConversationID: g.Other, MachineID: "mac"}, w.ConversationPin{ConversationID: "remote", MachineID: "other"})
+	after := observed(t, observer)
+	saved := profile(t, store)
+	wantStoredDirectionIDs(t, store, ids...)
+	if !slices.Equal(got.PinnedConversations, want) || !slices.Equal(saved.PinnedConversations, want) || !saved.PinnedDirectionsMigrated || after[0].Rev != before[0].Rev+1 {
+		t.Fatalf("migration lost order, rewrote leaders or failed to persist in one edit: %+v, migrated=%t", got.PinnedConversations, saved.PinnedDirectionsMigrated)
+	}
+	answer := new(g.Trace).Do(t, service, "POST", otherPin, "", 409)
+	if !strings.Contains(answer.Body.String(), "conversation_pin_limit") {
+		t.Fatal(answer.Body)
+	}
+	edit(t, service, "DELETE", pin, true)
+	for _, method := range []string{"PUT", "PATCH"} {
+		new(g.Trace).Do(t, service, method, g.Root, `{"pinned_directions_migrated":false,"pinned_conversations":[],"notes":"stale"}`, 200)
+	}
+	before = observed(t, observer)
+	peer, _, _ := pooltest.OpenObserved(t, url)
+	restarted, _ := manager(repositorystore.New(peer))
+	got = view(t, restarted, "full", true, true)
+	wantStoredDirectionIDs(t, store, ids...)
+	if !slices.Equal(got.PinnedConversations, slices.Delete(want, convpins.Limit, convpins.Limit+1)) || observed(t, observer) != before || !profile(t, store).PinnedDirectionsMigrated {
+		t.Fatal("restart repeated migration or changed supervision")
+	}
+	edit(t, restarted, "POST", g.Root+"/directions/remote/end-and-pin", true)
+	wantStoredDirectionIDs(t, store, slices.DeleteFunc(ids, func(id string) bool { return id == "remote" })...)
+}
+
+func TestPostgresPinEditsKeepDirectionTasks(t *testing.T) {
+	store, _, _ := postgres(t)
+	ctx, now := t.Context(), time.Now().UTC()
+	service, _ := manager(store)
+	new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
+	edit(t, service, "DELETE", pin, true)
+	if err := store.CreateTodo(ctx, db.TodoRow{ID: "task", Title: "Make a plan", ItemType: db.ItemTypeTask, Origin: g.Other, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "task", Supervisor: g.Other, SupervisorSource: "manual", DoneWhen: []string{"Plan ready"}, Reviews: json.RawMessage(`[]`), UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"POST", "DELETE"} {
+		edit(t, service, method, pin, true)
+		supervision, err := store.ListTodoSupervision(ctx)
+		wantActiveDirection(t, service, g.Other, true)
+		wantStoredDirectionIDs(t, store, g.Other)
+		if err != nil || len(supervision) != 1 || supervision[0].Supervisor != g.Other {
+			t.Fatalf("%s changed supervision: %+v, %v", method, supervision, err)
+		}
+	}
+}
+
+func TestPostgresMigrationConflictsWithArchive(t *testing.T) {
+	store, observer, url := postgres(t)
+	seed(t, store, assistant.Settings{Leaders: []string{g.Other, second}})
+	peer, _, _ := pooltest.OpenObserved(t, url)
+	other := repositorystore.New(peer)
+	before := observed(t, observer)
+	service, _ := manager(&intercepted{Store: store, before: func() {
+		g.Put(t, other, convpins.ArchiveKey, map[string]any{g.Other: map[string]string{"machine_id": "mac"}})
+	}})
+	request := httptest.NewRequest("GET", g.Root, nil)
+	request.Header.Set(w.RoleHeader, "full")
+	request.Header.Set(w.ConversationPinsHeader, "1")
+	response := httptest.NewRecorder()
+	service.ServeHTTP(response, request)
+	if response.Code != 503 || observed(t, observer)[0] != before[0] {
+		t.Fatal("migration committed against stale archive evidence")
+	}
+	restarted, _ := manager(store)
+	wantPins(t, view(t, restarted, "full", true, true), second)
 }

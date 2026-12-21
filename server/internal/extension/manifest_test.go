@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -100,6 +101,60 @@ func TestConnectorWritePolicies(t *testing.T) {
 	got := m.Connectors()[0].WritePolicies
 	if len(got) != 1 || got[0].Action != "examplenotes_rule_upsert" || !got[0].Reversible || got[0].ResourceArg != "book" || got[0].Ledger != "rulebook" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestConnectorVisibleWriteMetadata(t *testing.T) {
+	m, err := Parse(with(t, func(m map[string]any) {
+		c := m["contributes"].(map[string]any)["connectors"].([]any)[0].(map[string]any)
+		c["visible_writes"] = []any{
+			map[string]any{
+				"action":              "examplenotes_comment",
+				"audience":            "human_external",
+				"format":              "markdown",
+				"visible_text_fields": []any{"body", "operations[].text"},
+			},
+		}
+		c["handle_prefixes"] = []any{"ch_", "usr_"}
+		c["autolinks"] = []any{"#"}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := m.Connectors()[0]
+	if len(conn.VisibleWrites) != 1 || conn.VisibleWrites[0].Action != "examplenotes_comment" ||
+		conn.VisibleWrites[0].Audience != "human_external" || conn.VisibleWrites[0].Format != "markdown" ||
+		len(conn.VisibleWrites[0].VisibleTextFields) != 2 {
+		t.Fatalf("VisibleWrites: %+v", conn.VisibleWrites)
+	}
+	if len(conn.HandlePrefixes) != 2 || conn.HandlePrefixes[0] != "ch_" || len(conn.Autolinks) != 1 || conn.Autolinks[0] != "#" {
+		t.Fatalf("HandlePrefixes=%v Autolinks=%v", conn.HandlePrefixes, conn.Autolinks)
+	}
+
+	// Refuse read_only in connector visible_writes and delimiter-less handle_prefixes in both Parse and schema validation.
+	for _, tc := range []struct {
+		name   string
+		mutate func(c map[string]any)
+	}{
+		{"read_only_write_action", func(c map[string]any) {
+			c["visible_writes"] = []any{map[string]any{"action": "examplenotes_comment", "audience": "read_only"}}
+		}},
+		{"delimiterless_handle_prefix", func(c map[string]any) {
+			c["handle_prefixes"] = []any{"in"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := with(t, func(m map[string]any) {
+				c := m["contributes"].(map[string]any)["connectors"].([]any)[0].(map[string]any)
+				tc.mutate(c)
+			})
+			if _, err := Parse(raw); err == nil {
+				t.Fatalf("Parse accepted invalid %s", tc.name)
+			}
+			if err := wire.ValidateJSON("Manifest", raw); err == nil {
+				t.Fatalf("schema ValidateJSON accepted invalid %s", tc.name)
+			}
+		})
 	}
 }
 

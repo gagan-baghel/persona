@@ -161,12 +161,12 @@ export function FileOpenPage({ route }: { route: FileOpenRoute }) {
             <p className="text-meta text-ink-2">{t("file-open.download_started")}</p>
             <p className="text-submeta text-ink-3">{t("file-open.download_hint")}</p>
             <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-              {/* ui-placement-ok: primary retry-download handoff action on standalone /file page */}
+              {/* primary retry-download handoff action on standalone /file page */}
               <Button tone="primary" icon="download" busy={downloading} onClick={() => void redownload()}>
                 {t("file-open.download_again")}
               </Button>
               {resolved?.machine && (
-                // ui-placement-ok: standalone /file handoff return-to-app navigation
+                // standalone /file handoff return-to-app navigation
                 <Button tone="secondary" icon="folder" onClick={openInApp}>
                   {t("file-open.open_in_app")}
                 </Button>
@@ -178,7 +178,7 @@ export function FileOpenPage({ route }: { route: FileOpenRoute }) {
           <div className="flex flex-col items-center gap-3">
             <Icon name="info" size={20} className="text-ink-3" />
             <p className="text-meta text-ink-2">{t("file-open.invalid_link")}</p>
-            {/* ui-placement-ok: invalid-link recovery navigation */}
+            {/* invalid-link recovery navigation */}
             <Button tone="secondary" onClick={() => navigate({ name: "home" }, true)}>
               {t("file-open.back_home")}
             </Button>
@@ -189,11 +189,11 @@ export function FileOpenPage({ route }: { route: FileOpenRoute }) {
             <Icon name="info" size={20} className="text-red" />
             <p className="text-meta text-red" role="alert">{t("file-open.open_failed", { error: phase.message })}</p>
             <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-              {/* ui-placement-ok: error recovery retry on standalone /file page */}
+              {/* error recovery retry on standalone /file page */}
               <Button tone="primary" onClick={() => setAttempt((n) => n + 1)}>
                 {t("file-open.retry")}
               </Button>
-              {/* ui-placement-ok: error recovery navigation back home */}
+              {/* error recovery navigation back home */}
               <Button tone="secondary" onClick={() => navigate({ name: "home" }, true)}>
                 {t("file-open.back_home")}
               </Button>

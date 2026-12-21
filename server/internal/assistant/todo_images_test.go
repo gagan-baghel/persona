@@ -198,11 +198,7 @@ func TestTodoImageCreateReadOnlyCreatesNothing(t *testing.T) {
 // Repository-enabled creation uses the same image contract and the same atomic write as ordinary creation. A bad
 // association cannot leave a to-do whose pictures need later reconciliation; a good one survives a manager restart.
 func TestTodoRepositoryImagesCreateAtomically(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _ := repositoryService(t, database)
 	w := placeDo(s, "", http.MethodPost, repoBase, `{"url":"https://github.com/example/web"}`)
 	var saved struct{ Repository RepositoryBinding }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ViewLayer } from "./ViewLayer";
+import { KeptPanelShownContext, useKeptPanelShown } from "../KeptPanelShown";
 
 const layer = (props: Partial<Parameters<typeof ViewLayer>[0]> = {}) =>
   renderToStaticMarkup(<ViewLayer on from="start" {...props}><p>body</p></ViewLayer>);
@@ -35,5 +36,18 @@ describe("ViewLayer", () => {
   it("turns visible at once on the way in and after the fade on the way out", () => {
     expect(layer()).toContain("visibility 0s linear 0ms");
     expect(layer({ on: false })).toContain("visibility 0s linear 200ms");
+  });
+  it("propagates KeptPanelShownContext to children so hidden terminal layers pause rendering", () => {
+    function Probe() {
+      return <span>{String(useKeptPanelShown())}</span>;
+    }
+    expect(renderToStaticMarkup(<ViewLayer on from="end"><Probe /></ViewLayer>)).toContain("<span>true</span>");
+    expect(renderToStaticMarkup(<ViewLayer on={false} from="end"><Probe /></ViewLayer>)).toContain("<span>false</span>");
+    expect(renderToStaticMarkup(<ViewLayer on={false} bare from="end"><Probe /></ViewLayer>)).toBe("<span>true</span>");
+    expect(renderToStaticMarkup(
+      <KeptPanelShownContext.Provider value={false}>
+        <ViewLayer on from="end"><Probe /></ViewLayer>
+      </KeptPanelShownContext.Provider>,
+    )).toContain("<span>false</span>");
   });
 });

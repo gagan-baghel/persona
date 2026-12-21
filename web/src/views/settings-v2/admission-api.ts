@@ -35,6 +35,7 @@ export interface MachineAdmission {
   load_per_core?: number;
   max_swap_percent?: number;
   min_free_disk_bytes?: number;
+  dedicated_capabilities?: string[];
   windows?: AdmissionWindow[];
   timezone?: string;
 }
@@ -84,6 +85,7 @@ export interface AdmissionMachineView {
   os?: string;
   is_hub: boolean;
   effective: AdmissionEffective;
+  dedicated_capabilities?: string[];
   active_window?: string;
   timezone?: string;
   timezone_source?: AdmissionTimezoneSource | string;
@@ -234,6 +236,11 @@ function toWindowDraft(w: AdmissionWindow): WindowDraft {
   });
 }
 
+function diskBytesToGiBString(bytes?: number | null, allowZero = false): string {
+  if (allowZero && bytes === 0) return "0";
+  return bytesToGiBString(bytes);
+}
+
 function toMachineDraft(m?: MachineAdmission): MachineDraft {
   if (!m) return emptyMachineDraft();
   return {
@@ -241,7 +248,7 @@ function toMachineDraft(m?: MachineAdmission): MachineDraft {
     maxProcs: formatPositiveNumber(m.max_claude_procs),
     loadPerCore: formatPositiveNumber(m.load_per_core),
     maxSwapPercent: formatPositiveNumber(m.max_swap_percent),
-    minFreeDiskGiB: bytesToGiBString(m.min_free_disk_bytes),
+    minFreeDiskGiB: diskBytesToGiBString(m.min_free_disk_bytes, true),
     timezone: m.timezone ?? "",
     windows: Array.isArray(m.windows) ? m.windows.map(toWindowDraft) : [],
   };
@@ -294,11 +301,13 @@ function parseSwapPercent(raw: string): { ok: true; value?: number } | { ok: fal
   return parsed;
 }
 
-function parseGiBBytes(raw: string): { ok: true; value?: number } | { ok: false } {
-  const parsed = parsePositiveFloat(raw);
-  if (!parsed.ok) return { ok: false };
-  if (parsed.value === undefined) return { ok: true, value: undefined };
-  const bytes = Math.round(parsed.value * BYTES_PER_GIB);
+function parseGiBBytes(raw: string, allowZero = false): { ok: true; value?: number } | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || (allowZero ? n < 0 : n <= 0)) return { ok: false };
+  if (n === 0) return { ok: true, value: 0 };
+  const bytes = Math.round(n * BYTES_PER_GIB);
   if (!Number.isFinite(bytes) || bytes <= 0) return { ok: false };
   return { ok: true, value: bytes };
 }
@@ -447,7 +456,8 @@ function validateThresholds(
   if (!swap.ok) issues.push({ scope, windowId, code: "swap_range", field: "max_swap_percent" });
   else if (swap.value !== undefined) out.max_swap_percent = swap.value;
 
-  const disk = parseGiBBytes(draft.minFreeDiskGiB);
+  const allowDiskZero = !windowId && scope !== "global";
+  const disk = parseGiBBytes(draft.minFreeDiskGiB, allowDiskZero);
   if (!disk.ok) issues.push({ scope, windowId, code: "positive", field: "min_free_disk_bytes" });
   else if (disk.value !== undefined) out.min_free_disk_bytes = disk.value;
 
@@ -561,6 +571,7 @@ function isEmptyMachineAdmission(m: MachineAdmission): boolean {
     m.load_per_core === undefined &&
     m.max_swap_percent === undefined &&
     m.min_free_disk_bytes === undefined &&
+    (!m.dedicated_capabilities || m.dedicated_capabilities.length === 0) &&
     !m.timezone &&
     (!m.windows || m.windows.length === 0)
   );
@@ -596,6 +607,10 @@ export function buildValidatedSettings(
     const trimmedId = id.trim();
     if (!trimmedId) continue;
     const serialized = validateAndSerializeLevel(mDraft, trimmedId, issues);
+    const prevDedicated = baseSettings?.machines?.[trimmedId]?.dedicated_capabilities;
+    if (Array.isArray(prevDedicated) && prevDedicated.length > 0) {
+      serialized.dedicated_capabilities = [...prevDedicated];
+    }
     if (!isEmptyMachineAdmission(serialized)) {
       machinesOut[trimmedId] = serialized;
     }

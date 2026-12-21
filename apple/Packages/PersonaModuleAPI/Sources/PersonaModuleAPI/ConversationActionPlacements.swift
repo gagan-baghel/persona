@@ -15,6 +15,19 @@ public enum MessageFooterPlacement: String, CaseIterable, Sendable {
     case rewindConversation = "core/message.rewind-conversation"
     case rewindCode = "core/message.rewind-code"
     case delete = "core/message.delete"
+    case selectMessages = "core/message.select-messages"
+
+    /// Only actions already offered by the native long press have a fallback on older hubs.
+    private static let nativeMenu: Set<Self> = [
+        .copy, .fork, .quote, .translate, .turnUsage, .forward, .shareImage, .star, .edit,
+        .selectText, .rewindConversation, .rewindCode, .delete, .selectMessages,
+    ]
+
+    public var nativeVisibility: UIPlacementVisibility { Self.nativeMenu.contains(self) ? .more : .hidden }
+
+    public func visibility(in projection: UIPlacementProjection?) -> UIPlacementVisibility {
+        projection?.deviceVisibility(of: id) ?? nativeVisibility
+    }
 
     public var id: UIPlacementID { UIPlacementID(rawValue) }
 
@@ -32,6 +45,15 @@ public enum ComposerActionPlacement: String, CaseIterable, Sendable {
     case attachLocal = "core/composer.attach-local"
     case referenceFile = "core/composer.reference-file"
     case referenceSession = "core/composer.reference-session"
+    case referenceKnowledge = "core/composer.reference-knowledge"
+    case referenceTodo = "core/composer.reference-todo"
+    case referenceInbox = "core/composer.reference-inbox"
+    case camera = "core/composer.camera"
+    case scanDocument = "core/composer.scan-document"
+    case glassesPhoto = "module/glasses/photo"
+    case extensionPrompts = "core/composer.extension-prompts"
+    case voiceCall = "module/voice/call"
+    case pinConversationModel = "core/composer.pin-conversation-model"
 
     public var id: UIPlacementID { UIPlacementID(rawValue) }
 
@@ -39,7 +61,31 @@ public enum ComposerActionPlacement: String, CaseIterable, Sendable {
         switch self {
         case .openAttachments, .model, .dictation, .expand: .pinned
         case .attachLocal, .referenceFile, .referenceSession: .more
+        case .referenceKnowledge, .referenceTodo, .referenceInbox, .camera, .scanDocument,
+             .glassesPhoto, .extensionPrompts, .voiceCall, .pinConversationModel: .hidden
         }
+    }
+
+    /// The catalog starts new bindings hidden. Registering a control that already shipped must
+    /// preserve its native position until the owner makes a choice for this device.
+    public var fixedPosition: UIPlacementVisibility? {
+        switch self {
+        case .referenceKnowledge, .referenceTodo, .referenceInbox, .camera, .scanDocument,
+             .glassesPhoto, .extensionPrompts: .more
+        case .voiceCall, .pinConversationModel: .pinned
+        default: nil
+        }
+    }
+
+    public var nativeVisibility: UIPlacementVisibility { fixedPosition ?? defaultVisibility }
+
+    public func shows(in projection: UIPlacementProjection?) -> Bool {
+        (projection?.deviceVisibility(of: id) ?? nativeVisibility) != .hidden
+    }
+
+    public static func attachment(module: ModuleID, action: String) -> Self? {
+        guard module == "glasses", action == "glasses" else { return nil }
+        return .glassesPhoto
     }
 
     public static let region = UIPlacementRegion(
@@ -69,4 +115,22 @@ public enum ComposerModelVariant: String, CaseIterable, Sendable {
 public enum PhoneTabPlacement {
     public static let messages = UIPlacementID("core/navigation.phone-messages")
     public static let region = UIPlacementRegion(id: UIPlacementRegionID("core/navigation.mobile-tab-bar"), entries: [messages])
+}
+
+/// The optional Antigravity account-management shortcut in the iOS account picker. Selecting an
+/// account is the essential model path; opening the management sheet is optional and starts hidden.
+public enum AgyAccountsPlacement: String, CaseIterable, Sendable {
+    case manageAccounts = "core/model.agy-manage-accounts"
+
+    public var id: UIPlacementID { UIPlacementID(rawValue) }
+
+    public static let region = UIPlacementRegion(
+        id: UIPlacementRegionID("core/model.agy-accounts"), entries: Set(allCases.map(\.id))
+    )
+
+    /// Whether the shortcut is shown. A projection without the entry predates the region and keeps
+    /// the shipped shortcut, matching the Web projection's legacy exposure.
+    public func shows(in projection: UIPlacementProjection?) -> Bool {
+        projection?.visibility(of: id) != .hidden
+    }
 }

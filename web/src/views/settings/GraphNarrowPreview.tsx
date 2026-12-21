@@ -4,6 +4,7 @@
 // Nothing moves, so reduced motion needs nothing of its own.
 import { t } from "../../i18n";
 import { cx } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 
 const surface = "mt-2 rounded-control border border-line bg-inset p-2.5 text-submeta leading-snug text-ink-2";
 const STEPS = ["graph_preview_step_1", "graph_preview_step_2", "graph_preview_step_3"] as const;
@@ -38,10 +39,7 @@ function Down() {
       {STEPS.map((key, i) => (
         <span key={key} className="flex flex-col items-center">
           {i > 0 && (
-            <svg width="8" height="12" viewBox="0 0 8 12" className="text-ink-3">
-              <path d="M4 0V7" stroke="currentColor" strokeWidth="1" fill="none" />
-              <path d="M1 6L4 11L7 6Z" fill="currentColor" />
-            </svg>
+            <Icon name="arrow-down" size={12} className="text-ink-3" />
           )}
           <Node text={t(`settings-labs.${key}`)} wrap />
         </span>

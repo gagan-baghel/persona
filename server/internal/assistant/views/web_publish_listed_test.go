@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -21,6 +22,7 @@ type webPublishViewsHost struct {
 	guestErr    error
 	outward     bool
 	pageRoutine bool
+	routineErr  error
 }
 
 func (h webPublishViewsHost) AssistantID() string { return h.assistantID }
@@ -34,13 +36,16 @@ func (h webPublishViewsHost) OutwardReader(context.Context, string, string) bool
 	return h.outward
 }
 func (h webPublishViewsHost) PageRoutineOf(context.Context, string, string) (string, string, bool, error) {
+	if h.routineErr != nil {
+		return "", "", false, h.routineErr
+	}
 	if h.pageRoutine {
 		return "rt_dash", "pg_dash", true, nil
 	}
 	return "", "", false, nil
 }
-func (h webPublishViewsHost) PageRoutineGrant(context.Context, string, string, string, string, string, string, bool) (*db.AssistantPageRow, string, string, error) {
-	return nil, "", "", errors.New("denied")
+func (h webPublishViewsHost) PageRoutineGrant(context.Context, string, string, string, string, string, string, bool) (*db.AssistantPageRow, string, string, string, error) {
+	return nil, "", "", "", errors.New("denied")
 }
 func (h webPublishViewsHost) SameMachine(a, b string) bool { return a == b }
 
@@ -137,6 +142,39 @@ func TestPageToolListedFiltersWebPublishForExcludedConversations(t *testing.T) {
 				t.Fatalf("web_publish listed=%v, want %v (tools=%v)", hasToolNamed(got, assistantwire.ArtifactToolName), tc.wantListed, got)
 			}
 		})
+	}
+}
+
+// TestPageToolListedIdentityFailureKeepsOtherTools: when the page routine lookup fails, only the tools whose listing
+// depends on it fail closed, every other tool stays listed, an attested routine gets no list, and a page write is
+// still refused (#34674).
+func TestPageToolListedIdentityFailureKeepsOtherTools(t *testing.T) {
+	identityErr := sessionauth.PageRoutineUnavailable("identity_read", errors.New("page routine startup identity is unavailable"))
+	var tools []proto.Tool
+	for _, name := range []string{"kb_search", PageToolName, "notify_user", "inbox_post", "phone_notify", assistantwire.ArtifactToolName, "todo_list"} {
+		tools = append(tools, proto.Tool{Name: name})
+	}
+	c := New(webPublishViewsHost{onStore: onStore{fakeHub: newFakeHub().withMachine(), store: &fakeViewsStore{}},
+		assistantID: assistantwire.AssistantID, routineErr: identityErr})
+	ctx := context.Background()
+	got, err := c.PageToolListedChecked(ctx, "mac-1", "conv-1", tools)
+	var names []string
+	for _, tool := range got {
+		names = append(names, tool.Name)
+	}
+	if !errors.Is(err, identityErr) || !slices.Equal(names, []string{"kb_search", "todo_list"}) {
+		t.Fatalf("listed %v err=%v, want the tools that do not depend on the page routine and the identity error", names, err)
+	}
+	if fallback := PageRoutineIdentityFailure(ctx, err, tools, "en")["tools"].([]proto.Tool); len(fallback) != 2 {
+		t.Fatalf("discovery fallback = %v, want the same two tools", fallback)
+	}
+	attested := sessionauth.WithPageRoutineAttestation(ctx, true, "rt_dash")
+	if got, err := c.PageToolListedChecked(attested, "mac-1", "conv-1", tools); got != nil || !errors.Is(err, identityErr) {
+		t.Fatalf("attested routine listed %v err=%v, want no list", got, err)
+	}
+	patch := json.RawMessage(`{"action":"patch","id":"pg_0000000000000001","reading":{"value":1}}`)
+	if _, err := c.ToolPage(ctx, "mac-1", "conv-1", patch); !errors.Is(err, identityErr) {
+		t.Fatalf("page write err = %v, want the identity refusal", err)
 	}
 }
 

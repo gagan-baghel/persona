@@ -109,10 +109,10 @@ func checkedWebShellDirs(m *Manifest, root string) ([]string, error) {
 	return dirs, nil
 }
 
-func scanUndeclaredWebAssets(ctx context.Context, m *Manifest, root string, shells []string, sealed webBundleSnapshots) error {
-	declared := make(map[string]bool, len(sealed))
-	for id, page := range sealed {
-		declared["web/"+string(page.Tier())+"/"+id] = true
+func scanUndeclaredWebAssets(ctx context.Context, m *Manifest, root string, shells []string) error {
+	declared := make(map[string]bool)
+	for _, item := range m.WebBundleItems() {
+		declared[item.WebBundleDir()] = true
 	}
 	var backend string
 	if m.Runtime.IsDeno() {
@@ -519,7 +519,7 @@ var (
 	externalWebURL = lazyre.New(`(?i)(?:\b(?:https?|wss?)://|(?:^|[\s"'=(,])//)[a-z0-9\[]`)
 	dynamicJS      = lazyre.New(`\b(?:eval\s*\(|new\s+Function\s*\(|WebAssembly\b)`)
 	bridgeJS       = lazyre.New(`(?i)\b(?:persona(?:Privileged)?Bridge|__persona_bridge__|persona:action)\b|\bpersona\s*(?:\.\s*(?:actions?|callAction|invokeAction|call|invoke|rpc)\b|\[\s*["'](?:actions?|callAction|invokeAction|call|invoke|rpc)["']\s*\])`)
-	cssReference   = lazyre.New(`(?i)url\(\s*([^)]+)\)|@import\s+(["'][^"']+["'])`)
+	cssReference   = lazyre.New(`(?i)(?:@import\s+)?url\(\s*([^)]+)\)|@import\s+(["'][^"']+["'])`)
 	jsReference    = lazyre.New(`(?:(?:^|[}\s*])from\s*|\bimport\s*(?:\(\s*)?|\b(?:fetch|new\s+URL)\s*\(\s*)(["'][^"'\r\n]+["'])`)
 )
 
@@ -634,6 +634,8 @@ func (s webFileScan) markupDepth(body string, depth int) {
 					for value := range strings.SplitSeq(attr.Val, ";") {
 						s.referenceDepth(value, depth, false)
 					}
+				case key == "href" && strings.HasPrefix(attr.Val, "#") && (tag == "a" || tag == "use" || webKindByName(s.name) == webSVG):
+					continue
 				case key == "src" || key == "href" || key == "action" || key == "formaction" || key == "poster" ||
 					key == "data" && tag == "object" || (key == "to" || key == "from") && strings.Contains(attr.Val, ":"):
 					s.referenceDepth(attr.Val, depth, tag == "script" && key == "src")
@@ -691,7 +693,10 @@ func (s webFileScan) css(code string) {
 		if match[i] < 0 {
 			i = 4
 		}
-		s.reference(strings.Trim(strings.TrimSpace(code[match[i]:match[i+1]]), "\"'"))
+		ref := strings.Trim(strings.TrimSpace(code[match[i]:match[i+1]]), "\"'")
+		if code[match[0]] == '@' || !strings.HasPrefix(ref, "#") {
+			s.reference(ref)
+		}
 		code = code[match[1]:]
 	}
 }
@@ -720,6 +725,18 @@ func (s webFileScan) reference(raw string) {
 	s.referenceDepth(raw, 0, false)
 }
 
+func (s webFileScan) listedReference(raw string) bool {
+	const pathMost = 4096
+	if len(raw) > pathMost {
+		return false
+	}
+	dir, _ := path.Split(s.name)
+	parts := slices.DeleteFunc(strings.Split(raw, "/"), func(part string) bool { return part == "." })
+	resolved := dir + strings.Join(parts, "/")
+	_, listed := s.listed[resolved]
+	return listed && len(resolved) <= pathMost
+}
+
 func (s webFileScan) referenceDepth(raw string, depth int, isScriptSrc bool) {
 	value := normalizeWebURL(raw)
 	scheme, code, hasScheme := strings.Cut(value, ":")
@@ -740,8 +757,12 @@ func (s webFileScan) referenceDepth(raw string, depth int, isScriptSrc bool) {
 		return
 	}
 	normalized := strings.ReplaceAll(value, "\\", "/")
-	if s.listed != nil && (hasURLSchemePrefix(normalized) || strings.HasPrefix(normalized, "//")) {
-		s.found[StaticExternalURL] = true
+	if s.listed != nil {
+		if hasURLSchemePrefix(normalized) || strings.HasPrefix(normalized, "//") {
+			s.found[StaticExternalURL] = true
+		} else if !s.listedReference(raw) {
+			s.found[StaticCrossBundle] = true
+		}
 		return
 	}
 	var p string
@@ -766,13 +787,6 @@ func (s webFileScan) referenceDepth(raw string, depth int, isScriptSrc bool) {
 		}
 	}
 	p = strings.ReplaceAll(p, "\\", "/")
-	if s.listed != nil {
-		_, listed := s.listed[path.Join(path.Dir(s.name), p)]
-		if !listed || strings.HasPrefix(p, "/") || strings.Contains(value, "\\") || slices.Contains(strings.Split(p, "/"), "..") {
-			s.found[StaticCrossBundle] = true
-		}
-		return
-	}
 	if strings.HasPrefix(p, "/") {
 		full := strings.TrimPrefix(path.Clean(p), "/")
 		if webTierPath(full) && full != s.dir && !strings.HasPrefix(full, s.dir+"/") {

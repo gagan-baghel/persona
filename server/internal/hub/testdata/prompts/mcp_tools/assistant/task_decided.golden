@@ -15,7 +15,7 @@
       },
       "option": {
         "type": "string",
-        "description": "exact option label"
+        "description": "exact option label; \"\" = said is their own answer (needs quote)"
       },
       "said": {
         "type": "string",

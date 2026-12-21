@@ -116,7 +116,13 @@ func (s *Service) assistantTurnSettled(ctx context.Context, machine, sid string)
 	}
 	s.spawnedTurnSettled(ctx, sess, failed)
 	s.recoverCardWakes(ctx, machine, sess)
-	s.recoverMissingReply(ctx, machine, sess)
+	s.turnResumeComponent().SettleLedger(ctx, machine, sess.SessionID, failed)
+	// Recover first: with relay messages still queued it stands down so the next
+	// queued input owns the turn. Then release that queue now instead of waiting for
+	// the 30s held-relay sweep; a resumed continuation can end on the
+	// "No response requested." placeholder while cross-conversation messages waited.
+	s.missingReply().Recover(ctx, machine, sess)
+	s.drainIfIdle(ctx, machine, sess.SessionID)
 	if !failed {
 		s.inboxPostEvery(ctx, machine, sid) // a task set to put every run in the Inbox (inbox_post.go)
 	}
@@ -181,10 +187,11 @@ func (s *Service) relayOrQueueOn(ctx context.Context, machine, to string, msg re
 		machine = s.directionMachine(ctx, s.settings(ctx), to)
 	}
 	c, ok := s.session(ctx, machine, to)
-	if !ok || c.Status == proto.StatusWorking || c.Starting || s.relayWaits(to, msg) {
+	suppress := ok && s.conversationExecutionView(machine, to, c, false).SuppressDirectSend()
+	if !ok || c.Status == proto.StatusWorking || c.Starting || suppress || s.relayWaits(to, msg) {
 		if s.queueRelay(to, msg) > 0 {
 			s.publish(ctx) // shown waiting above its composer
-			if ok {
+			if ok && !suppress {
 				if c.Status != proto.StatusWorking && !c.Starting {
 					s.drainRelays(machine, []proto.Session{c})
 				} else {
@@ -206,20 +213,20 @@ func (s *Service) relayOrQueueOn(ctx context.Context, machine, to string, msg re
 	}
 }
 
-// taskEndedNotice tells the conversation that planned task t, when another conversation supervised it (#4669; a
-// conversation that supervises its own work gets none), that t ended: accepted or cancelled, with its link and who
-// reviewed it. This is the planning conversation's record, so it is no hop and is not pushed.
+// taskEndedNotice records another conversation's review in the planning chat without a push or relay hop (#4669).
 func (s *Service) taskEndedNotice(ctx context.Context, t Todo, accepted bool, note string) {
-	v := t.Supervision
-	if t.Origin == "" || v == nil || v.Supervisor == "" || v.Supervisor == t.Origin || s.isMain(ctx, t.Origin) {
+	id, verdict, by := supervisorOf(t), reviewCancelled, ""
+	if t.Origin == "" || id == "" || id == t.Origin || s.isMain(ctx, t.Origin) {
 		return
 	}
-	verdict, by := reviewCancelled, ""
 	if accepted {
 		verdict = reviewAccepted
 	}
-	if !s.isMain(ctx, v.Supervisor) {
-		by = cmp.Or(s.conversationTitle(ctx, s.directionMachine(ctx, s.settings(ctx), v.Supervisor), v.Supervisor), short(v.Supervisor))
+	if !s.isMain(ctx, id) {
+		titles, _ := s.conversationTitles()
+		if by = oneLine(titles[id].title); by == "" {
+			by = cmp.Or(s.conversationTitle(ctx, s.directionMachine(ctx, s.settings(ctx), id), id), short(id))
+		}
 	}
 	text := prompts.RenderTaskEnded(prompts.TaskEnded{ID: t.ID, Title: t.Title, Link: todoLink(s.webBase(ctx), t.ID), Verdict: verdict,
 		Note: clip(oneLine(note), 200), Supervisor: by, Language: answerLanguage(s.hello(ctx).Locale)})

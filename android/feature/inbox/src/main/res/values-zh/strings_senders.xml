@@ -10,7 +10,7 @@
     <string name="inbox_sender_pick_prompt">请先选择发送身份，再发送。</string>
     <string name="inbox_sender_personal_hint">这会代你发送消息或回复。</string>
     <string name="inbox_sender_refreshed_notice">发送身份已变更或不可用，已刷新列表，请重新选择后再发送。</string>
-    <string name="inbox_sender_scope_owner_dm">以你身份发私聊</string>
+    <string name="inbox_sender_scope_owner_dm">本人 1:1 私聊</string>
     <string name="inbox_sender_scope_bot_dm">机器人私聊</string>
     <string name="inbox_sender_scope_group">群聊</string>
 </resources>

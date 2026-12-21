@@ -1,0 +1,20 @@
+{
+  "hub_title": "Persona server connection",
+  "hub_hint": "Check the server address and make sure the server is running.",
+  "model_launcher_title": "Assistant model and launcher",
+  "model_launcher_hint": "Open Model settings and check the model selected for Assistant.",
+  "channel_title": "Channels",
+  "channel_hint": "Open Channels and check the services you want to use.",
+  "connector_title": "Connectors",
+  "connector_hint": "Open Connectors and check the accounts you want to use.",
+  "notification_permission_title": "Notification permission",
+  "notification_permission_hint": "Open this device’s notification settings and check whether Persona can send notifications.",
+  "push_title": "Notification delivery",
+  "push_hint": "Open Persona on your device and check its notification setup.",
+  "device_pairing_title": "Computer pairing",
+  "device_pairing_hint": "Open Devices to add or confirm the computer you want to use with Assistant.",
+  "ok": "No setup problems were reported.",
+  "needs_attention": "This part of setup may need your attention.",
+  "unverified": "There isn’t enough information to check this yet.",
+  "broken": "A setup problem was reported."
+}

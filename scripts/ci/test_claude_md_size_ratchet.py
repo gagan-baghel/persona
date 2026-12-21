@@ -133,7 +133,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("under the baseline", out)
         self.assertEqual(self.run_main(root, "--update")[0], 0)
-        self.assertEqual(json.loads((root / ratchet.BASELINE_REL).read_text()), counts(2, 4))
+        self.assertEqual(json.loads((root / ratchet.BASELINE_REL).read_text(encoding="utf-8")), counts(2, 4))
         (root / "CLAUDE.md").write_text("a\nb\nc\n", encoding="utf-8")
         code, _, err = self.run_main(root, "--update")
         self.assertEqual(code, 1)

@@ -32,6 +32,15 @@ const (
 	messageEdit   assistantwire.UIPlacementID       = "core/message.edit"
 )
 
+// messageBackgroundActivity is the unified non-user background-activity fold toggle (#36137). It is a two-state
+// switch rather than the usual pinned/more/hidden menu: hidden folds background rounds into a compact row (the
+// default, matching assistant.main_background_folded's unset/on default), pinned expands them in full. Its single
+// truth is bridged to assistant.main_background_folded by background_activity_bridge.go.
+const messageBackgroundActivity assistantwire.UIPlacementID = "core/message.background-activity"
+
+// messageProcessBlocks is the region hosting the background-activity fold switch.
+const messageProcessBlocks assistantwire.UIPlacementRegionID = "core/message.process-blocks"
+
 func globalChatBuckets() []assistantwire.UIPlacementBucket {
 	return []assistantwire.UIPlacementBucket{
 		{
@@ -47,12 +56,14 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/conversation.knowledge", more, "web", "android", "ios"),
 				hostedPlacement("core/conversation.ask-on-side", more, "web", "harmony"),
 				hostedPlacement("core/conversation.rename", more, "web", "android", "ios"),
+				web("core/conversation.auto-rename", hidden),
 				hostedPlacement("core/conversation.export", more, "web", "harmony"),
 				web("core/conversation.archive", more),
 				hostedPlacement(conversationTopics, more, "android", "harmony"),
 				// Web places this menu entry alongside its independent terminal switch.
 				hostedPlacement(conversationTerminal, more, "web", "android", "ios", "macos"),
 				web("core/conversation.compact", more),
+				web("core/conversation.new-segment", more),
 				web("core/conversation.clear", more),
 				web("core/conversation.new-main", more),
 				web("core/conversation.pin", more),
@@ -63,6 +74,58 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				web("core/conversation.delete", more),
 				web("core/conversation.move-direction", more),
 				web("core/conversation.background-activity", more),
+				web("core/conversation.direction-handoff", hidden),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/conversation.header-actions",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.team", hidden),
+				web("core/conversation.screen", hidden),
+				web("core/conversation.open-spatial", hidden),
+				web("core/conversation.terminal-switch", hidden),
+				web("core/conversation.takeover-button", hidden),
+				web("core/conversation.space-actions", hidden),
+				web("core/conversation.module-actions", hidden),
+				web("core/conversation.panel-open-page", hidden),
+				web("core/conversation.panel-beside", hidden),
+				web("core/conversation.panel-lead", hidden),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/conversation.header-overflow",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.panel-open-window", hidden),
+				web("core/conversation.panel-remove-task", hidden),
+				web("core/conversation.mark-read", hidden),
+				web("core/conversation.space-agents", hidden),
+				web("core/conversation.assistant-profile", hidden),
+				web("core/conversation.assistant-info-copy", hidden),
+				web("core/conversation.manage-reviews", hidden),
+				web("core/conversation.todo-detail", hidden),
+				web("core/conversation.link-todo", hidden),
+				web("core/conversation.relink-todo", hidden),
+				web("core/conversation.unlink-todo", hidden),
+				web("core/conversation.attach-live", hidden),
+				web("core/conversation.side-sessions", hidden),
+				web("core/conversation.resume-terminal", hidden),
+				web("core/conversation.take-over", hidden),
+				web("core/conversation.continue-takeover", hidden),
+				web("core/conversation.review-session", hidden),
+				web("core/conversation.review-session-with", hidden),
+				web("core/conversation.compare-runs", hidden),
+				web("core/conversation.preview", hidden),
+				web("core/conversation.open-in-lark", hidden),
+				web("core/conversation.important-turns", hidden),
+				web("core/conversation.session-info", hidden),
+				web("core/conversation.rename-space", hidden),
+				web("core/conversation.copy-folder", hidden),
+				web("core/conversation.copy-resume-command", hidden),
+				web("core/conversation.restore", hidden),
+				web("core/conversation.close", hidden),
+				web("core/conversation.project", hidden),
+				web("core/conversation.back-to-main", hidden),
+				web("core/conversation.mark-seen", hidden),
 			},
 		},
 		{
@@ -75,6 +138,35 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				web("core/conversation.goal-bar", pinned),
 				web("core/conversation.running-status-bar", pinned),
 				web("core/conversation.queue-strip", pinned),
+			},
+		},
+		{
+			// The checkpoint-fork candidate bar is itself gated by the beta
+			// workspace_checkpoint_rewind capability. Its adopt/discard decisions are
+			// new optional entries, so they default hidden and stay reachable on feeds
+			// that predate the region (the Web projection preserves that exposure).
+			Scope: "global", RegionID: "core/conversation.checkpoint-fork",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.checkpoint-fork-adopt", hidden),
+				web("core/conversation.checkpoint-fork-discard", hidden),
+			},
+		},
+		{
+			// Detached background-activity drawer controls (#24004): opt-in behind
+			// assistant.main_background_to_notifications and registered hidden by default.
+			Scope: "global", RegionID: "core/conversation.background-drawer",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.background-mark-seen", hidden),
+				web("core/conversation.background-open-routines", hidden),
+			},
+		},
+		{
+			// AGY multi-account picker: selecting an account is the essential model
+			// path, while the shortcut to the machine account-management destination
+			// is an optional entry that defaults hidden on Web and iOS.
+			Scope: "global", RegionID: "core/model.agy-accounts",
+			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement("core/model.agy-manage-accounts", hidden, "web", "ios"),
 			},
 		},
 		{
@@ -110,12 +202,28 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/message.use-as-context", more, "web", "android", "harmony"),
 				hostedPlacement("core/message.rewind-conversation", more, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/message.rewind-code", more, "web", "android", "harmony", "ios"),
+				web("core/message.rewind-fork", hidden),
 				hostedPlacement("core/message.delete", more, "web", "android", "ios"),
+				hostedPlacement("core/message.select-messages", hidden, "android", "ios"),
+				hostedPlacement("core/message.export-image", hidden, "android"),
+				hostedPlacement("core/message.ask-on-side", hidden, "harmony"),
+				hostedPlacement("core/message.send-to-main", hidden, "harmony"),
 			},
 		},
 		{
-			Scope: "global", RegionID: "core/message.process-blocks",
+			Scope: "global", RegionID: "core/message.more",
 			Entries: []assistantwire.UIPlacementEntry{
+				web("core/message.read-side-threads", hidden),
+				web("core/message.send-to-parent", hidden),
+				web("core/message.promote-side-question", hidden),
+				web("core/message.publish-review", hidden),
+				web("core/message.pick-for-forward", hidden),
+			},
+		},
+		{
+			Scope: "global", RegionID: messageProcessBlocks,
+			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement(messageBackgroundActivity, hidden, "web", "ios", "macos", "android", "harmony"),
 				hostedPlacement("core/message.thinking-block", pinned, "web", "ios"),
 				hostedPlacement("core/message.work-steps", pinned, "web", "ios"),
 				hostedPlacement("core/message.answer-body", pinned, "web", "ios", "macos"),
@@ -147,6 +255,33 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement("core/composer.reference-session", more, "web", "android", "harmony", "ios"),
 				web("core/composer.reference-skill", more),
 				web("core/composer.permission-mode", pinned),
+				web("core/composer.follow-up-mode", hidden),
+				hostedPlacement("core/composer.reference-knowledge", hidden, "harmony", "ios"),
+				hostedPlacement("core/composer.reference-todo", hidden, "harmony", "ios"),
+				hostedPlacement("core/composer.reference-inbox", hidden, "harmony", "ios"),
+				hostedPlacement("core/composer.ask-on-side", hidden, "harmony"),
+				hostedPlacement("core/composer.mention", hidden, "harmony"),
+				hostedPlacement("core/composer.camera", hidden, "ios"),
+				hostedPlacement("core/composer.scan-document", hidden, "ios"),
+				hostedPlacement("module/glasses/photo", hidden, "ios"),
+				hostedPlacement("core/composer.extension-prompts", hidden, "ios"),
+				hostedPlacement("module/voice/call", hidden, "ios"),
+				hostedPlacement("core/composer.pin-conversation-model", hidden, "ios"),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/composer.trailing-actions",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/voice/call", hidden),
+			},
+		},
+		{
+			Scope: "global", RegionID: "core/composer.attachments-menu",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/composer.reference-role", hidden),
+				web("core/composer.reference-workspace", hidden),
+				web("core/composer.reference-direction", hidden),
+				web("core/composer.reference-repository", hidden),
 			},
 		},
 		{
@@ -166,6 +301,9 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 	const composerRegion = "core/composer.actions"
 	rec := assistantwire.UIPlacementRecommendation{
 		Baseline: uiplacementsadapt.ComposerBaseline(public.Baseline), IndentChoices: navigationIndentChoices(),
+		// The preset catalog is owner-level content and survives the negotiated presentation projection; the final
+		// withDigest below covers it.
+		Presets: public.Presets,
 	}
 	menu := []assistantwire.UIPlacementVisibility{pinned, more, hidden}
 	toggle := []assistantwire.UIPlacementVisibility{pinned, hidden}
@@ -218,6 +356,9 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 			Visibilities: menu,
 		})
 	}
+	// The background-activity fold is one global two-state switch (#36137): hidden folds, pinned expands. The global
+	// choice layers onto every host/form-factor scope and is validated on the negotiated PATCH path.
+	rec.EntryChoices = append(rec.EntryChoices, backgroundActivityChoice())
 	return withDigest(rec)
 }
 

@@ -4,8 +4,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LANES = ["server-build", "server-managers", "server-node", "server-other", "server-core-node", "server-core-managers", "server-core-other", "web", "scripts"]
@@ -32,7 +36,7 @@ class FullTests(unittest.TestCase):
 
     def full(self, *lanes, **env):
         clean = {k: v for k, v in os.environ.items() if not k.startswith("PERSONA_CI_FULL_")}
-        result = subprocess.run(["bash", "scripts/ci/full.sh", *lanes], cwd=self.tree, capture_output=True, text=True,
+        result = subprocess.run([host_bash.bash(), "scripts/ci/full.sh", *lanes], cwd=self.tree, capture_output=True, text=True,
                                 env=dict(clean, RAN=str(self.ran), **env), timeout=60)
         events = self.ran.read_text().split("\n")[:-1] if self.ran.exists() else []
         return result, events

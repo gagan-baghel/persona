@@ -2,12 +2,12 @@
 // (`PUT /api/v1/assistant/sessions/{mid}/{sid}/direction`) and reading one direction in a single call
 // (`GET /api/v1/assistant/directions/{id}`), gated behind the hub's `direction_sessions` feature.
 import { api, enc } from "./api";
-import { conversationPage } from "./conversation-page";
 import {
   isDirectionSessionsRouteMissing,
   markDirectionSessionsMissing,
   resetDirectionSessionsGate,
 } from "./direction-sessions-gate";
+export { filedSessionRoute } from "./filed-session-route";
 import {
   directionTreeNow,
   leaderDirections,
@@ -16,7 +16,6 @@ import {
   type DirectionTree,
 } from "./direction-tree";
 import { sessionTitle } from "./format";
-import type { Route } from "./router";
 import type { AgentState, Session } from "./types";
 
 export {
@@ -204,22 +203,6 @@ export function filedSessionTitle(
     if (derived) return derived;
   }
   return fallback;
-}
-
-/** Navigation target for a filed session: `/persona/<sid>` for a Persona conversation, `/s/<mid>/<sid>` otherwise. */
-export function filedSessionRoute(
-  session: Pick<DirectionFiledSession, "machine_id" | "session_id">,
-  live?: Session,
-  conversations?: readonly Session[],
-): Route {
-  if (live?.assistant) {
-    return conversationPage(live.session_id, live.machine_id, live.manager);
-  }
-  const conv = conversations?.find((c) => c.session_id === session.session_id);
-  if (conv) {
-    return conversationPage(conv.session_id, conv.machine_id, conv.manager);
-  }
-  return { name: "session", mid: session.machine_id, sid: session.session_id };
 }
 
 /** Finds the direction id currently listing this session in the live tree, if any. */

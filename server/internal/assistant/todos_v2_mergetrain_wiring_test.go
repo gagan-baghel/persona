@@ -5,16 +5,15 @@ package assistant
 import (
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func readMergeTrainSnapshot(t *testing.T, s *Service) mergetrain.Snapshot {
 	t.Helper()
-	snap, err := s.projectMergeTrain(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	snap, err := taskWorkspaceOf(s).ProjectMergeTrain(t.Context())
+	mustDo(t, err)
 	return snap
 }
 
@@ -37,12 +36,12 @@ func TestTodosV2MergeTrainSnapshotTracksSiblingPRs(t *testing.T) {
 	observeMergeTrainPR(t, s, task, TodoPRStatus{URL: first, State: "open"})
 	s.setTaskStage(t.Context(), task.ID, "review", second)
 	observeMergeTrainPR(t, s, task, TodoPRStatus{URL: second, State: "open"})
-	snap := buildMergeTrainSnapshotResponse(readMergeTrainSnapshot(t, s), nil)
+	snap := workspace.MergeTrainSnapshotResponse(readMergeTrainSnapshot(t, s), nil)
 	if b := snap.ByTodo[assistantwire.TaskID(task.ID)]; b.Position != 1 {
 		t.Fatalf("sibling PR overwrote the head badge: %+v", b)
 	}
 	observeMergeTrainPR(t, s, task, TodoPRStatus{URL: first, State: "merged"})
-	after := buildMergeTrainSnapshotResponse(readMergeTrainSnapshot(t, s), nil)
+	after := workspace.MergeTrainSnapshotResponse(readMergeTrainSnapshot(t, s), nil)
 	if len(after.Repos) != 1 || after.Repos[0].Head == nil || after.Repos[0].Head.PRURL != second || len(after.Repos[0].Queue) != 0 {
 		t.Fatalf("snapshot after a sibling merged: %+v", after)
 	}

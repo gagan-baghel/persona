@@ -1,9 +1,14 @@
 import type { Item } from "./types";
 
 const LAUNCHED = /(?:running in background with ID:?|agentId:|Monitor started \(task:?|moved to the background \(ID:?)\s*([A-Za-z0-9_-]+)/;
+const AGY_SUBAGENT_RECEIPT = /(?:^|\n)\s*(?:Created the following subagent:|Subagent started:|Subagent conversationId:)/;
+const AGY_CONVERSATION_ID = /["']?conversationId["']?\s*[:=]\s*["']?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
 export function launchedTaskID(text: string): string | undefined {
-  return LAUNCHED.exec(text)?.[1];
+  const direct = LAUNCHED.exec(text)?.[1];
+  if (direct) return direct;
+  if (AGY_SUBAGENT_RECEIPT.test(text)) return AGY_CONVERSATION_ID.exec(text)?.[1]?.toLowerCase();
+  return undefined;
 }
 
 /** Pure association for paging/cache code; importing it does not load task presentation or localization. */

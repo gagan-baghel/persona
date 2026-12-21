@@ -18,7 +18,7 @@ import { Group, Row, SettingsHint } from "../SettingsParts";
 import type { ChannelController } from "../useChannelController";
 
 const DOT: Record<ChannelTone, string> = { green: "bg-green", red: "bg-red", idle: "bg-line-strong" };
-const fieldClass = "h-8 w-full rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+const fieldClass = "h-8 w-full rounded-control bg-field px-2.5 text-tree-row text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
 
 function targetOverrideText(override: ChannelTargetOverride): string {
   switch (override.mode) {
@@ -219,8 +219,8 @@ function TargetPicker({ open, current, onClose, onPick }: { open: boolean; curre
   const option = (key: string, label: string, hint: string | undefined, on: boolean, target: ChannelTarget) => (
     <button key={key} type="button" onClick={() => onPick(target)} className="flex w-full items-center gap-3 px-5 py-2.5 text-left transition-colors hover:bg-hover">
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] text-ink">{label}</div>
-        {hint && <div className="mt-0.5 truncate text-[11.5px] text-ink-3">{hint}</div>}
+        <div className="truncate text-meta text-ink">{label}</div>
+        {hint && <div className="mt-0.5 truncate text-submeta text-ink-3">{hint}</div>}
       </div>
       {on && <Icon name="check" size={14} stroke={2.2} className="shrink-0 text-accent" />}
     </button>
@@ -332,8 +332,8 @@ export function BindSteps({ c, bind, onDone, title, footer: startFooter, startLa
     <Group title={title ?? bindTitle(c)}>
       {(prompt.hint || prompt.error) && (
         <div className="flex flex-col gap-1 px-4 py-2.5">
-          {prompt.hint && <p className="text-[12.5px] leading-relaxed text-ink-2">{prompt.hint}</p>}
-          {prompt.error && <p role="alert" className="text-[12px] text-red">{prompt.error}</p>}
+          {prompt.hint && <p className="text-tree-row leading-relaxed text-ink-2">{prompt.hint}</p>}
+          {prompt.error && <p role="alert" className="text-label text-red">{prompt.error}</p>}
         </div>
       )}
       {promptLink && (
@@ -342,7 +342,7 @@ export function BindSteps({ c, bind, onDone, title, footer: startFooter, startLa
             href={promptLink}
             target="_blank"
             rel="noopener noreferrer"
-            className="touch-hit inline-flex items-center gap-1 self-start whitespace-nowrap text-[12.5px] font-medium text-accent hover:underline"
+            className="touch-hit inline-flex items-center gap-1 self-start whitespace-nowrap text-tree-row font-medium text-accent hover:underline"
           >
             {prompt.link_text || promptLink}
             <Icon name="logout" size={12} />
@@ -361,7 +361,7 @@ export function BindSteps({ c, bind, onDone, title, footer: startFooter, startLa
               onClick={() => void copyText(prompt.user_code ?? "", { done: t("settings-channels.copied"), failed: t("settings-channels.copy_failed") })}
             />
           </div>
-          <p className="flex items-center gap-2 text-[12.5px] text-ink-3">
+          <p className="flex items-center gap-2 text-tree-row text-ink-3">
             <Spinner size={11} />
             {prompt.kind === "pair_code" ? t("settings-channels.waiting_pair", { name: c.name }) : t("settings-channels.waiting_auth")}
           </p>
@@ -381,7 +381,7 @@ export function BindSteps({ c, bind, onDone, title, footer: startFooter, startLa
             const input = fieldInput(f);
             return (
               <label key={f.name} className="flex items-center gap-3 border-b border-line px-4 py-2">
-                <span className="w-[96px] shrink-0 truncate text-[13px] text-ink">{f.label}</span>
+                <span className="w-[96px] shrink-0 truncate text-meta text-ink">{f.label}</span>
                 <input
                   value={values[f.name] ?? ""}
                   onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))}

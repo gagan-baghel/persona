@@ -193,6 +193,9 @@ struct UsageAccountBlock: View {
     var now: Date
 
     var body: some View {
+        #if DEBUG || PERF_SIGNPOST
+        let _ = PerfTrace.body("UsageAccountBlock")
+        #endif
         let a = account
         let from = UsageWindows.sourceNames(a)
         let plan = UsageWindows.planNote(a)
@@ -266,6 +269,7 @@ struct UsageWindowRow: View {
 
 /// One account type's card (#13173): its name, how many accounts and when the newest was read, then every account of it
 /// in 7-day-reset order, divided.
+/// Each account and its divider form one lazy row to limit layout work for large pools (#32560, P6).
 struct UsageProviderCard: View {
     var group: UsageProviderGroup
     var now: Date
@@ -282,9 +286,13 @@ struct UsageProviderCard: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            ForEach(Array(group.accounts.enumerated()), id: \.element.id) { i, a in
-                if i > 0 { Divider() }
-                UsageAccountBlock(account: a, now: now)
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(group.accounts) { account in
+                    VStack(alignment: .leading, spacing: Theme.Space.m) {
+                        if account.id != group.accounts.first?.id { Divider() }
+                        UsageAccountBlock(account: account, now: now)
+                    }
+                }
             }
             let rows = UsageWindows.timelineRows(group.accounts, now: now)
             if !rows.isEmpty {

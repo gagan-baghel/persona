@@ -41,7 +41,7 @@ type Runtime = {
 
 const RUNTIMES: Runtime[] = [
   { id: "claude", label: "Claude Code", kind: "launcher", agent: "claude", api: "messages", hint: "headers_runtime_claude" },
-  { id: "codex", label: "Codex", kind: "launcher", agent: "codex", api: "messages", hint: "headers_runtime_codex" },
+  { id: "codex", label: "Codex", kind: "launcher", agent: "codex", api: "responses", hint: "headers_runtime_codex" },
   { id: "agy", label: "Antigravity", kind: "launcher", agent: "agy", api: "messages", hint: "headers_runtime_agy" },
   { id: "omp", label: "omp", kind: "launcher", agent: "omp", api: "messages", hint: "headers_runtime_omp" },
   { id: "messages", label: "Anthropic Messages", kind: "api", api: "messages", hint: "headers_runtime_direct" },

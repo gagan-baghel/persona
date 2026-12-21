@@ -1,4 +1,4 @@
-// A new conversation's start from the new-conversation page (views/PersonaAssistant.tsx `Starter`): with its first
+// A new conversation's start from the new-conversation page (views/shell/overlays/PersonaAssistant.tsx `Starter`): with its first
 // message, or with none for a call (the voice module's `starter.trailingAction`, docs/assistant/voice.md 6.14), and what
 // the page shows while a first message's start is on its way (StartPending.tsx). The page asks for this as it shows, and
 // runs it once a start's local feedback is on screen: none of it is on the first screen.
@@ -16,7 +16,7 @@ import { getState, hubHas, refreshAssistant } from "../../lib/store";
 import { reportError } from "../../lib/error-hook";
 import type { AssistantInfo, Session } from "../../lib/types";
 import { t } from "../../i18n";
-import type { Outgoing } from "../chat/Composer";
+import type { Outgoing } from "../../lib/composer-outgoing";
 
 export { StartPending } from "./StartPending";
 

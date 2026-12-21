@@ -123,7 +123,7 @@ class AgentsParityShotsTest {
             val expected = when (p) {
                 Page.List -> listOf("飞书群", "在标签页中")
                 Page.FilterEmpty -> listOf("没有需要你的会话", "看全部")
-                Page.SearchEmpty -> listOf("没有找到「deploy」")
+                Page.SearchEmpty -> listOf("未找到「deploy」")
                 Page.Herdr -> listOf("MacBook Pro 上的 Agent 服务（herdr）已停止", "这台电脑缺少 Agent 服务（herdr）")
             }
             for (s in AppStyle.entries) for (d in listOf(false, true)) {

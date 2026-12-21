@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
@@ -18,6 +19,246 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// A directory read during a hub outage must not stop a later read from seeing the still-connected runtime.
+func TestModelRunViewAfterHubReconnect(t *testing.T) {
+	s, f, _ := modelServiceL3(t)
+	ctx := t.Context()
+	f.devices = []assistantwire.Device{}
+	_ = s.ZshrcLaunchers(ctx, true)
+
+	f.devices = []assistantwire.Device{{ID: "server", Online: true}}
+	f.zshrc = map[string][]proto.Launcher{
+		"server": {{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true, ModelRun: true}},
+	}
+	binding := assistantwire.ModelBinding{Provider: "launcher.agy"}
+	if cfg, err := s.ApiConfig(ctx, binding); err != nil || cfg.RunLauncher != "agy" || cfg.ViaMachine != "server" {
+		t.Fatalf("resolved after reconnect: %+v, %v", cfg, err)
+	}
+	var saved map[string][]proto.Launcher
+	if found, err := s.host.Store().Setting(ctx, LaunchersZshrcKey, &saved); err != nil || !found || len(saved["server"]) != 1 ||
+		!saved["server"][0].ModelRun || !saved["server"][0].BuiltinCompanion {
+		t.Fatalf("saved launcher snapshot = %+v, %v", saved, err)
+	}
+}
+
+func TestModelRunViewRefreshesWarmSnapshotAfterReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f, _ := modelServiceL3(t)
+		ctx := t.Context()
+		f.zshrc = map[string][]proto.Launcher{"server": {}}
+		_ = s.ZshrcLaunchers(ctx, true)
+		f.zshrc["server"] = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true}}
+
+		s.RefreshLaunchersAfterReconnect(ctx)
+		synctest.Wait()
+		if cfg, err := s.ApiConfig(ctx, assistantwire.ModelBinding{Provider: "launcher.agy"}); err != nil || cfg.RunLauncher != "agy" {
+			t.Fatalf("resolved after refreshing the warm snapshot: %+v, %v", cfg, err)
+		}
+	})
+}
+
+func TestModelRunViewLeavesColdSnapshotForFirstReadAfterReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f, _ := modelServiceL3(t)
+		ctx := t.Context()
+		f.zshrc = map[string][]proto.Launcher{"server": {}}
+
+		s.RefreshLaunchersAfterReconnect(ctx)
+		synctest.Wait()
+		if got := countLauncherListRPCsL2(f, ""); got != 0 {
+			t.Fatalf("launcher list calls on cold reconnect = %d, want 0", got)
+		}
+		f.zshrc["server"] = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true}}
+		if cfg, err := s.ApiConfig(ctx, assistantwire.ModelBinding{Provider: "launcher.agy"}); err != nil || cfg.RunLauncher != "agy" {
+			t.Fatalf("resolved on the first read after reconnect: %+v, %v", cfg, err)
+		}
+		if got := countLauncherListRPCsL2(f, "server"); got != 1 {
+			t.Fatalf("launcher list calls after the first read = %d, want 1", got)
+		}
+	})
+}
+
+func TestModelRunKnownLauncherMissingFromInventory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f, _ := modelServiceL3(t)
+		ctx := t.Context()
+		devices := f.DeviceList(ctx)
+		f.zshrc = map[string][]proto.Launcher{
+			"server": {{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true, ModelRun: true}},
+		}
+		_ = s.ZshrcLaunchers(ctx, true)
+		synctest.Wait()
+		before := countLauncherListRPCsL2(f, "")
+		now := time.Now()
+		s.models.launcherRecoveryNow = func() time.Time { return now }
+
+		f.devices = []assistantwire.Device{}
+		binding := assistantwire.ModelBinding{Provider: "launcher.agy"}
+		_, err := s.ApiConfig(ctx, binding)
+		var msg *i18n.Message
+		if !errors.As(err, &msg) || msg.Key != "assistant-models.err_run_unavailable" || msg.Args["launcher"] != "agy" {
+			t.Fatalf("missing machine: got %v, want err_run_unavailable naming agy", err)
+		}
+		synctest.Wait()
+		if got := countLauncherListRPCsL2(f, "") - before; got != 0 {
+			t.Fatalf("launcher list refreshes with an empty inventory = %d, want 0", got)
+		}
+
+		// Restoring the machine exposes the warm snapshot again, so probe the recovery path directly.
+		f.devices = devices
+		now = now.Add(29 * time.Minute)
+		s.refreshModelRunLauncher(ctx, "server", "agy", false)
+		synctest.Wait()
+		if got := countLauncherListRPCsL2(f, "server") - before; got != 0 {
+			t.Fatalf("launcher list refreshes during cooldown = %d, want 0", got)
+		}
+		now = now.Add(2 * time.Minute)
+		s.refreshModelRunLauncher(ctx, "server", "agy", false)
+		synctest.Wait()
+		if got := countLauncherListRPCsL2(f, "server") - before; got != 1 {
+			t.Fatalf("launcher list refreshes after cooldown = %d, want 1", got)
+		}
+		if cfg, err := s.ApiConfig(ctx, binding); err != nil || cfg.RunLauncher != "agy" || cfg.ViaMachine != "server" {
+			t.Fatalf("resolved after the machine returned: %+v, %v", cfg, err)
+		}
+	})
+}
+
+func TestModelRunLauncherKnownOnlyOnAnotherMachine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f, st := modelServiceL3(t)
+		ctx := t.Context()
+		discovered := map[string][]proto.Launcher{
+			"away": {{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true}},
+			"server": {
+				{Name: "other-account", Agent: "agy", Source: "agy"},
+				{Name: "remote-pane", Agent: "agy", Source: "agy", ModelRun: true, RemoteAgent: true},
+				{Name: "other-runtime", Agent: "agy", Source: "paseo", ModelRun: true},
+				{Name: "unsupported-cli", Agent: "cursor", Source: "path"},
+				{Name: "deleted", Agent: "agy", Source: "agy", BuiltinCompanion: true},
+			},
+		}
+		if err := st.PutSetting(ctx, LaunchersZshrcKey, discovered); err != nil {
+			t.Fatal(err)
+		}
+		f.zshrc = map[string][]proto.Launcher{"server": discovered["server"][:4]}
+		_ = s.ZshrcLaunchers(ctx, true)
+		assertNotCallable := func(names ...string) {
+			t.Helper()
+			for _, name := range names {
+				_, err := s.ApiConfig(ctx, assistantwire.ModelBinding{Provider: LauncherProvider(name)})
+				var msg *i18n.Message
+				if !errors.As(err, &msg) || msg.Key != "assistant-models.err_not_callable" {
+					t.Errorf("%s: got %v, want err_not_callable", name, err)
+				}
+			}
+		}
+		synctest.Wait()
+		before := countLauncherListRPCsL2(f, "server")
+		assertNotCallable("other-account", "remote-pane", "other-runtime", "unsupported-cli")
+		synctest.Wait()
+		if got := countLauncherListRPCsL2(f, "server") - before; got != 0 {
+			t.Errorf("launcher list refreshes after definitive refusal = %d, want 0", got)
+		}
+		f.zshrc["server"] = append(slices.Clone(f.zshrc["server"]), discovered["away"][0])
+		assertNotCallable("agy")
+		synctest.Wait()
+		if got := countLauncherListRPCsL2(f, "server") - before; got != 1 {
+			t.Fatalf("launcher list refreshes for a launcher known only on another machine = %d, want 1", got)
+		}
+		binding := assistantwire.ModelBinding{Provider: "launcher.agy"}
+		if cfg, err := s.ApiConfig(ctx, binding); err != nil || cfg.RunLauncher != "agy" {
+			t.Fatalf("resolved after background refresh: %+v, %v", cfg, err)
+		}
+		assertNotCallable("deleted", "never-listed")
+		synctest.Wait()
+	})
+}
+
+func TestModelRunUnlistedLauncherRefreshIsRateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f, _ := modelServiceL3(t)
+		ctx := t.Context()
+		f.zshrc = map[string][]proto.Launcher{"server": {}}
+		_ = s.ZshrcLaunchers(ctx, true)
+		synctest.Wait()
+		before := countLauncherListRPCsL2(f, "server")
+		now := time.Now()
+		s.models.launcherRecoveryNow = func() time.Time { return now }
+		binding := assistantwire.ModelBinding{Provider: "launcher.agy"}
+		checkUnlisted := func(wantRefreshes int) {
+			t.Helper()
+			_, err := s.ApiConfig(ctx, binding)
+			var msg *i18n.Message
+			if !errors.As(err, &msg) || msg.Key != "assistant-models.err_not_callable" {
+				t.Fatalf("unlisted launcher: got %v, want err_not_callable", err)
+			}
+			synctest.Wait()
+			if got := countLauncherListRPCsL2(f, "server") - before; got != wantRefreshes {
+				t.Fatalf("launcher list refreshes = %d, want %d", got, wantRefreshes)
+			}
+		}
+
+		checkUnlisted(1)
+		f.zshrc["server"] = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true, ModelRun: true}}
+		now = now.Add(29 * time.Minute)
+		checkUnlisted(1)
+		now = now.Add(time.Minute)
+		checkUnlisted(2)
+		if cfg, err := s.ApiConfig(ctx, binding); err != nil || cfg.RunLauncher != "agy" || cfg.ViaMachine != "server" {
+			t.Fatalf("resolved after launcher returned: %+v, %v", cfg, err)
+		}
+	})
+}
+
+func TestModelRunUnknownModelRefreshIsRateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f, _ := modelServiceL3(t)
+		now := time.Now()
+		s.models.launcherRecoveryNow = func() time.Time { return now }
+		f.sessions["another"] = nil
+		cfg := ai.Config{ViaMachine: "server", RunLauncher: "agy"}
+		cause := &rpc.Error{Message: "model.run: Unknown model ID: retired-model"}
+		fail := func(cfg ai.Config) {
+			err := s.ModelRunErr(t.Context(), cfg, cause)
+			want := i18n.T(f.Lang(t.Context()), "assistant-models.err_run_unavailable", i18n.Args{"launcher": cfg.RunLauncher})
+			if !errors.Is(err, cause) || !strings.Contains(err.Error(), cause.Error()) || !strings.Contains(err.Error(), want) {
+				t.Errorf("unknown model: got %v, want %q and the original cause", err, want)
+			}
+		}
+		count := func(want int) {
+			t.Helper()
+			synctest.Wait()
+			var n int
+			for _, call := range f.calls {
+				if call.Method == assistantwire.DeviceLaunchersModels {
+					n++
+					if !strings.Contains(string(call.Params), `"refresh":true`) {
+						t.Errorf("model refresh did not bypass the catalog cache: %s", call.Params)
+					}
+				}
+			}
+			if n != want {
+				t.Fatalf("model catalog calls = %d, want %d", n, want)
+			}
+		}
+		for range 5 {
+			go fail(cfg)
+		}
+		count(1)
+		now = now.Add(29 * time.Minute)
+		fail(cfg)
+		count(1)
+		other := cfg
+		other.ViaMachine = "another"
+		fail(other)
+		count(2)
+		now = now.Add(time.Minute)
+		fail(cfg)
+		count(3)
+	})
+}
 
 // modelRunErrHub counts the machine-list reads made with an expired context. The root's wrapper counted the hub's
 // devices.list calls, which every root reader of the machine list ends in; on the host those readers are Device,
@@ -765,7 +1006,8 @@ func TestModelRunPropagatesTruncatedRefusedEmptyAndCLIErrors(t *testing.T) {
 func TestModelRunTimeoutTripsSharedRunGate(t *testing.T) {
 	ai.SetBusyPauseForTest(t, time.Hour)
 	s, _, _ := modelServiceL3(t)
-	devs := &runDevsL3{viaDevs: viaDevs{err: &rpc.Error{Code: proto.CodeModelRunTimeout, Message: "timed out"}}}
+	cause := &rpc.Error{Code: proto.CodeModelRunTimeout, Message: "timed out waiting for the launcher"}
+	devs := &runDevsL3{viaDevs: viaDevs{err: cause}}
 	s.host.(*serviceHost).devs = devs
 
 	model := fmt.Sprintf("m-gate-timeout-e2e-%d", time.Now().UnixNano())
@@ -776,8 +1018,8 @@ func TestModelRunTimeoutTripsSharedRunGate(t *testing.T) {
 	ctx := context.Background()
 
 	// First timeout preserves DeadlineExceeded and leaves the gate open.
-	if _, err := s.PurposeModel("kb.compress").Complete(ctx, "", "first", 16); !errors.Is(err, context.DeadlineExceeded) || ai.IsPaused(err) {
-		t.Fatalf("first timeout = %v; want DeadlineExceeded without pause", err)
+	if _, err := s.PurposeModel("kb.compress").Complete(ctx, "", "first", 16); !errors.Is(err, context.DeadlineExceeded) || ai.IsPaused(err) || !strings.Contains(err.Error(), cause.Message) {
+		t.Fatalf("first timeout = %v; want DeadlineExceeded and the node's cause without pause", err)
 	}
 	if p := ai.Held(cfg); p != nil {
 		t.Fatalf("Held after single timeout = %+v; want nil", p)

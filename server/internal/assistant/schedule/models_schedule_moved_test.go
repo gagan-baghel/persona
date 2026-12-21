@@ -44,9 +44,9 @@ func TestSixModelCategoriesCatalog(t *testing.T) {
 			if p.CategoryID != "agent.new" || p.Parent != "agent.new" || len(p.Fields) == 0 {
 				t.Fatalf("%s missing independent editor: %+v", p.ID, p)
 			}
-		} else if p.ID == models.PurposeLarkAgent {
+		} else if p.ID == models.PurposeLarkAgent || p.ID == models.PurposeLarkxGuest {
 			if p.CategoryID != "assistant" || p.Parent != "assistant" || len(p.Fields) == 0 {
-				t.Fatalf("lark.agent must follow conversation defaults: %+v", p)
+				t.Fatalf("%s must follow conversation defaults: %+v", p.ID, p)
 			}
 		} else if p.ID == models.PurposeMain || p.ID == models.PurposeSupervise || p.ID == kb.PurposeMeetingRoom {
 			if p.CategoryID != "assistant" || p.Parent != "assistant" || p.Launch != "headless" || len(p.Uses) != 0 || len(p.Fields) == 0 {
@@ -60,9 +60,9 @@ func TestSixModelCategoriesCatalog(t *testing.T) {
 			t.Fatalf("category missing scope or editor: %+v", p)
 		}
 	}
-	want := []string{"assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate", models.PurposeAgent, models.PurposeLarkAgent, models.PurposeSupervise, kb.PurposeMeetingRoom, kb.PurposeMeetingMinutes, models.PurposeMain, models.PurposeReviewCode, models.PurposeReviewPlan}
+	want := []string{"assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate", models.PurposeAgent, models.PurposeLarkAgent, models.PurposeLarkxGuest, models.PurposeSupervise, kb.PurposeMeetingRoom, kb.PurposeMeetingMinutes, models.PurposeMain, models.PurposeReviewCode, models.PurposeReviewPlan}
 	if !reflect.DeepEqual(ids, want) || !reflect.DeepEqual(ids, models.ModelConfigIDs) {
-		t.Fatalf("catalog is not the ordered categories, the AI twin, Lark /agent, the background supervisor and the two meeting purposes: %v", ids)
+		t.Fatalf("catalog is not the ordered categories, the AI twin, Lark /agent, the private-chat guest research, the background supervisor and the two meeting purposes: %v", ids)
 	}
 }
 

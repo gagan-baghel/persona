@@ -42,7 +42,7 @@ def package_go_paths(line, names):
 def missing_package_go_paths(doc, names):
     """Return doc:line: path for every package-relative Go path in doc that is not under server/internal."""
     found = []
-    for number, line in enumerate(doc.read_text(errors="ignore").splitlines(), 1):
+    for number, line in enumerate(doc.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
         if "github.com/" in line:  # a path inside another project, quoted with its source
             continue
         found += [f"{doc.relative_to(ROOT).as_posix()}:{number}: {path}" for path in package_go_paths(line, names)
@@ -63,12 +63,12 @@ class DocGoPathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="doc-go-paths-") as directory:
             root = Path(directory)
             (root / "server/internal/devices").mkdir(parents=True)
-            (root / "server/internal/devices/deploy.go").write_text("package devices\n")
+            (root / "server/internal/devices/deploy.go").write_text("package devices\n", encoding="utf-8")
             (root / "server/internal/hub").mkdir()
             doc = root / "docs/operations/hub-update.md"
             doc.parent.mkdir(parents=True)
             doc.write_text("「重新部署」（`hub/deploy.go`）\n`devices/deploy.go`\n"
-                           "see `hub/deploy.go` in https://github.com/example/other\n")
+                           "see `hub/deploy.go` in https://github.com/example/other\n", encoding="utf-8")
             with patch(__name__ + ".ROOT", root):
                 self.assertEqual({"devices", "hub"}, packages())
                 self.assertEqual(["docs/operations/hub-update.md:1: hub/deploy.go"], missing_package_go_paths(doc, packages()))

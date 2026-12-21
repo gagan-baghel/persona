@@ -200,5 +200,13 @@ class ShellHubLinksTest {
         val terminal = resolveHubRoute("$hub/terminal/m1/pane%3Ap-1", listOf(hub), "gcafe00a1", emptyList(), assistant)
         assertEquals(AppTab.Agents, terminal?.tab)
         assertEquals(TerminalRoute("m1~gcafe00a1", "pane:p-1"), terminal?.key)
+
+        val fileRoute = resolveHubRoute("$hub/file?machine=m1&path=report.pdf&cwd=%2Frepo", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Persona, fileRoute?.tab)
+        assertEquals(HubFileRoute(machineId = "m1~gcafe00a1", path = "report.pdf", cwd = "/repo"), fileRoute?.key)
+
+        val targetFileRoute = resolveHubRoute("$hub/file?target=%2Fapi%2Fv1%2Fsessions%2Fs1%2Fimage%3Fname%3Da.png", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Persona, targetFileRoute?.tab)
+        assertEquals(HubFileRoute(targetApiPath = "/api/v1/sessions/s1/image?name=a.png"), targetFileRoute?.key)
     }
 }

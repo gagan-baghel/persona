@@ -12,6 +12,12 @@ const CUSTOM_MODEL_RE = /^custom\s+model(?:\s*\(([^)]+)\))?$/i;
 const SERVED_THROUGH_GATEWAY_RE = /^served through the\s+(.+?)\s+gateway\.?$/i;
 const PRICE_PER_MTOK_RE = /^(\$[0-9.,]+\s*\/\s*\$[0-9.,]+)\s+per\s+mtok$/i;
 
+/** Keep the gateway's reported owner distinct from the model ID and the connection name. */
+export function withModelSource(owner: string | undefined, detail?: string): string {
+  if (!owner) return detail ?? "";
+  return [t("ui-modelpanel.model_source", { owner }), detail].filter(Boolean).join(" · ");
+}
+
 /** Localizes Claude Code's synthetic "Default (recommended)" name while leaving concrete model names untouched. */
 export function localizeModelName(name: string, id?: string): string {
   const trimmed = name.trim();

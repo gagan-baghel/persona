@@ -25,7 +25,7 @@ export function WorktreeActionsButton({ target }: { target: WorkspaceTarget }) {
   if (vis === "hidden") return null;
   return (
     <span data-ui-placement={WORKSPACE_WORKTREE_MENU} className="inline-flex shrink-0 items-center">
-      {/* ui-placement-ok: projected core/files.worktree-menu trigger */}
+      {/* projected core/files.worktree-menu trigger */}
       <IconButton icon="more" label={t("worktree-actions.actions")} onClick={(event) => openWorktreeActions(target, event.currentTarget)} />
     </span>
   );
@@ -51,11 +51,11 @@ export function WorktreeActionsHost(props: WorktreeActionsHostProps) {
   const close = () => closeWorktreeActions(request.id);
   return <OverlayBoundary open onClose={close}>
     <Suspense fallback={
-      /* ui-placement-ok: loading placeholder menu for lazy projected worktree actions */
+      /* loading placeholder menu for lazy projected worktree actions */
       <Menu anchor={request.at?.anchor || request.anchor} point={request.at?.point} onClose={close} align="right"
         header={request.target.label || t("worktree-actions.worktree")} headerAsWritten={Boolean(request.target.label)}
         items={[
-          // ui-placement-ok: loading status row while worktree actions chunk loads
+          // loading status row while worktree actions chunk loads
           { key: "loading", label: t("worktree-actions.checking_access"), note: true, onSelect: () => {} },
         ]} />
     }>

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -69,9 +70,7 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if !ok || parent.Assistant || parent.Cwd == "" || parent.Launcher == "" {
 		return "", errors.New("Persona cannot verify this Agent's directory and launcher; ask your supervisor, nothing was started")
 	}
-	// Unknown permission is read-only, never the owner's writable default. Codex does not expose PermissionMode, so
-	// the persisted assignment supplies it when this is that assignment's original Agent.
-	mode := parent.PermissionMode
+	ceiling, source := s.callerCapabilityCeiling(ctx, machine, session)
 	assigned := false
 	for _, agent := range t.Agents {
 		if agent.MachineID == machine && agent.SessionID == session && agent.active() &&
@@ -83,17 +82,14 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if assigned && planErr == nil && planIndex >= 0 && planIndex < len(plan.Tasks) && plan.Tasks[planIndex].Machine == machine {
 		assignment = &plan.Tasks[planIndex]
 	}
-	if mode == "" {
-		mode = "plan"
-		if assignment != nil {
-			// Prefer durable evidence of the assignment's actual start. Falling back to its caller-owned mode is
-			// conservative; inferring Allow all from the launcher could broaden a real plan-mode parent.
-			mode = firstNonEmpty(assignment.StartPermission, assignment.Permission, mode)
-		}
-	}
 	if roleReadonly {
-		mode = "plan"
+		ceiling = "readonly"
 	}
+	assignedMode := ""
+	if assignment != nil {
+		assignedMode = firstNonEmpty(assignment.StartPermission, assignment.Permission)
+	}
+	mode := dispatchcap.SpawnMode(ceiling, parent.PermissionMode, assignedMode)
 	project := t.Project
 	if project == "" {
 		if _, d, ok := s.directionForTodo(ctx, t); ok {
@@ -123,11 +119,7 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if launcherDefault {
 		parentDefaults.Model = ""
 	}
-	ceiling := mode
-	if roleReadonly {
-		ceiling = "readonly"
-	}
-	caller := assistantwire.LaunchCallerInput{Ceiling: ceiling, ParentMachine: machine, ParentSession: session, Outbound: "allowed"}
+	caller := assistantwire.LaunchCallerInput{Ceiling: ceiling, CeilingSource: source, ParentMachine: machine, ParentSession: session, Outbound: "allowed"}
 	child := PlanTask{TodoID: t.ID, Project: project, Supervisor: t.Supervision.Supervisor,
 		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd,
 		Launcher: parent.Launcher, Model: parentDefaults.Model, Effort: parent.Effort,
@@ -135,6 +127,10 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		LauncherDefaultModel: launcherDefault}
 	if roleReadonly {
 		child.Capability = "readonly"
+	}
+	child.DelegatedReadScopes, err = readAccess(s).Grant(ctx, machine, session, false, a.ReadScopes)
+	if err != nil {
+		return "", err
 	}
 	child.Tier = a.Tier
 	override := a.OverridesExecution()
@@ -156,12 +152,14 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		child.Launcher = firstNonEmpty(resolved.LegacyLauncher, parent.Launcher)
 		child.Model, child.Effort = firstNonEmpty(parentDefaults.Model, resolved.EffectiveModel()), resolved.Effort
 	}
+	if err := checkStopLossStart(s, ctx, t.ID, machine, child.Launcher, child.Model); err != nil {
+		return "", fmt.Errorf("task_spawn: %w", err)
+	}
 	// A caller disconnecting must not abandon a start before its ownership is recorded.
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
-	if override {
-		startCtx = context.WithValue(startCtx, taskSpawnLaunchKey{}, caller)
-	}
+	startCtx = context.WithValue(startCtx, taskSpawnLaunchKey{}, caller)
+	startCtx = budgetRuntime(s).WithChildTodoScope(startCtx, t.ID, t.Origin)
 	mid, sid, err := s.startTaskAgent(startCtx, &child, false)
 	// This path is not wrapped by runPlanTaskStart, so release the gate's claim itself once the child is linked or the
 	// start has failed for good (by then the ledger carries the linked agent, or nothing runs).

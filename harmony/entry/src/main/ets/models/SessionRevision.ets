@@ -956,6 +956,11 @@ export class SessionRevision {
     const assistant = row.kind === 'conversation' || Wire.bool(sessData, 'assistant') || Wire.bool(convData, 'assistant');
     const agent = Wire.text(sessData, 'agent') || Wire.text(sessData, 'launcher') ||
       Wire.text(convData, 'agent') || Wire.text(convData, 'launcher');
+    // Pass the raw driver descriptor through into the eligibility snapshot so the
+    // RewindEdit branch can parse descriptor-declared behaviors (e.g. behaviors.rewind).
+    const driver = Object.keys(Wire.object(sessData, 'driver')).length > 0
+      ? Wire.object(sessData, 'driver')
+      : (Object.keys(Wire.object(convData, 'driver')).length > 0 ? Wire.object(convData, 'driver') : undefined);
     const rawSource = Wire.text(sessData, 'source_kind') || Wire.text(convData, 'source_kind');
     const sourceKind = rawSource ? rawSource : null;
     const isSubagent = Wire.bool(sessData, 'is_subagent') || Wire.bool(convData, 'is_subagent') || sid.includes('@');
@@ -1018,6 +1023,7 @@ export class SessionRevision {
       switching,
       localSending,
       capabilities: caps,
+      driver,
     };
   }
 

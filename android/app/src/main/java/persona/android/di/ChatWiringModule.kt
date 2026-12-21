@@ -77,7 +77,8 @@ object ChatWiringModule {
             }
             val host = AssistantHostBindings(active.scope.path, active.assistantManagement, active.drafts,
                 active.coroutineScope, available, machines, conversations, active.mainSender, hello = active.connection.currentHello,
-                connection = active.connection, chatContent = { key, options ->
+                connection = active.connection, agentShares = active.agentShares, knowledge = session?.knowledge,
+                swarmBoard = active.swarmBoard, chatContent = { key, options ->
                 ChatDestination(ChatRoute(key.machineId, key.sessionId,
                     kind = if (options.assistant) ConversationKind.Assistant else ConversationKind.Agent), navigator,
                     renderStyle = if (options.assistant) ChatRenderStyle.Assistant else ChatRenderStyle.Agent,
@@ -86,7 +87,8 @@ object ChatWiringModule {
                     historyReadOnly = options.readOnlyNote != null,
                     healthChat = options.healthChat,
                     onLatestItemChanged = options.onLatestItemChanged,
-                    historyFooter = options.readOnlyNote?.let { note -> { persona.core.designsystem.JNotice(note, status = persona.core.designsystem.Status.Offline) } })
+                    historyFooter = options.readOnlyNote?.let { note -> { persona.core.designsystem.JNotice(note, status = persona.core.designsystem.Status.Offline) } },
+                    terminalPanes = session?.panes.takeIf { session?.demo == null })
             })
             CompositionLocalProvider(LocalAssistantHost provides host, LocalAssistantManagers provides managers) { key(active.scope.path) { content() } }
         }
@@ -132,13 +134,37 @@ internal suspend fun createChatWiring(
         usage = usage,
         // Recent targets of Forward live in the pairing's own preferences, erased with it (#3901).
         forwardMemory = PreferencesForwardMemory(data.listPreferences),
-        tasks = persona.core.domain.tasks.TasksStore(persona.core.hub.HttpTasksApi(connection), group, data.coroutineScope,
-            repositories.snapshots.todoCache(), quickResults = quickResults),
+        tasks = persona.core.domain.tasks.TasksStore(
+            persona.core.hub.HttpTasksApi(connection),
+            group,
+            data.coroutineScope,
+            repositories.snapshots.todoCache(),
+            quickResults = quickResults,
+            answerDeliveryTracker = repositories.todoSendReceipts.tracker,
+            externalTodoSendSettlements = repositories.todoSendReceipts.settlements,
+        ),
         execution = persona.core.hub.HttpExecutionConfig(connection),
         review = persona.core.hub.HttpReviewApi(connection, ::current),
         uiPlacements = persona.core.hub.UIPlacementsReader(data.coroutineScope, connection),
         translation = HttpTranslationTransport(connection),
-        translationSettings = translationSettings)
+        translationSettings = translationSettings,
+        skillCatalog = HttpSkillCatalogApi(connection, ::current),
+        swarmBoard = HttpSwarmBoardApi(connection, ::current),
+        artifacts = HttpArtifactsApi(connection, ::current),
+        artifactsHubOrigins = {
+            buildSet {
+                connection.route.value?.endpoint?.url?.let {
+                    persona.core.domain.artifacts.ArtifactOriginSecurity.normalizeOrigin(it)?.let(::add)
+                }
+                persona.core.domain.artifacts.ArtifactOriginSecurity.normalizeOrigin(data.credentials.hubAddress)?.let(::add)
+                for (address in data.credentials.candidateAddresses) {
+                    persona.core.domain.artifacts.ArtifactOriginSecurity.normalizeOrigin(address)?.let(::add)
+                }
+                for (address in connection.knownAddresses()) {
+                    persona.core.domain.artifacts.ArtifactOriginSecurity.normalizeOrigin(address)?.let(::add)
+                }
+            }
+        })
 }
 
 /** Resolve each operation against the current route and reject late replies from a previous route. */
@@ -184,10 +210,28 @@ private class RoutedAssistantManagement(
         api().submitConversationSwitch(session, request)
     override suspend fun endConversation(session: SessionKey) = api().endConversation(session)
     override suspend fun compactConversation(session: SessionKey) = api().compactConversation(session)
+    override suspend fun deliverQuietRelays(session: SessionKey) = api().deliverQuietRelays(session)
     override suspend fun archiveConversation(session: SessionKey) = api().archiveConversation(session)
     override suspend fun unarchiveConversation(session: SessionKey) = api().unarchiveConversation(session)
     override suspend fun deleteConversation(session: SessionKey) = api().deleteConversation(session)
     override suspend fun setConversationTags(session: SessionKey, tags: List<String>) = api().setConversationTags(session, tags)
+    override suspend fun conversationProject(session: SessionKey) = api().conversationProject(session)
+    override suspend fun setConversationProject(session: SessionKey, project: String) = api().setConversationProject(session, project)
+    override suspend fun saveConversationGroups(
+        groups: List<ConversationGroup>,
+        expected: List<ConversationGroup>,
+    ) = api().saveConversationGroups(groups, expected)
+    override suspend fun setConversationGroup(
+        session: SessionKey,
+        group: String,
+        color: String?,
+        expected: List<ConversationGroup>?,
+    ) = api().setConversationGroup(session, group, color, expected)
+    override suspend fun renameConversationGroup(
+        from: String,
+        to: String,
+        expected: List<ConversationGroup>?,
+    ) = api().renameConversationGroup(from, to, expected)
     override suspend fun archivedConversations() = api().archivedConversations()
     override suspend fun searchChats(query: String, limit: Int) = api().searchChats(query, limit)
     override suspend fun renameConversation(session: SessionKey, title: String) = api().renameConversation(session, title)
@@ -196,11 +240,14 @@ private class RoutedAssistantManagement(
     override suspend fun pinConversation(session: SessionKey) = api().pinConversation(session)
     override suspend fun unpinConversation(session: SessionKey) = api().unpinConversation(session)
     override suspend fun endDirectionAndPin(session: SessionKey) = api().endDirectionAndPin(session)
+    override suspend fun fileSessionToDirection(session: SessionKey, direction: String?) = api().fileSessionToDirection(session, direction)
     override suspend fun newMainConversation(carrySummary: Boolean, expect: String?) =
         api().newMainConversation(carrySummary, expect)
     override suspend fun clearMainConversation(expect: String?) = api().clearMainConversation(expect)
     override suspend fun tasks() = api().tasks()
+    override suspend fun tasks(tag: String?) = api().tasks(tag)
     override suspend fun saveTask(task: ScheduledTask) = api().saveTask(task)
+    override suspend fun patchTask(id: String, patch: ScheduledTaskPatch) = api().patchTask(id, patch)
     override suspend fun deleteTask(id: String) = api().deleteTask(id)
     override suspend fun runTask(id: String) = api().runTask(id)
     override suspend fun freshTask(id: String) = api().freshTask(id)
@@ -224,6 +271,9 @@ private class RoutedAssistantManagement(
     override suspend fun revokeAlwaysGrant(session: SessionKey, keyHash: String) = api().revokeAlwaysGrant(session, keyHash)
     override suspend fun standingAuthorizations() = api().standingAuthorizations()
     override suspend fun revokeStandingAuthorization(id: String) = api().revokeStandingAuthorization(id)
+    override suspend fun outboundMessages() = api().outboundMessages()
+    override suspend fun setAgentCommunication(enabled: Boolean) = api().setAgentCommunication(enabled)
+    override suspend fun outboundApprovalStatus(approvalId: String) = api().outboundApprovalStatus(approvalId)
     override suspend fun watches() = api().watches()
     override suspend fun pauseWatch(id: String) = api().pauseWatch(id)
     override suspend fun resumeWatch(id: String) = api().resumeWatch(id)
@@ -250,4 +300,18 @@ private class RoutedAssistantManagement(
     override suspend fun updateRepository(id: String, input: RepositoryInput) = api().updateRepository(id, input)
     override suspend fun deleteRepository(id: String) = api().deleteRepository(id)
     override suspend fun restoreRepository(id: String, receipt: String) = api().restoreRepository(id, receipt)
+    override suspend fun capabilityUsage(window: CapabilityWindow, scene: CapabilityScene) =
+        api().capabilityUsage(window, scene)
+    override suspend fun capabilityPinning() = api().capabilityPinning()
+    override suspend fun updateCapabilityPinning(update: CapabilityPinUpdate) =
+        api().updateCapabilityPinning(update)
+    override suspend fun toolVisibility() = api().toolVisibility()
+    override suspend fun updateToolVisibility(policies: ToolVisibilityPolicies) =
+        api().updateToolVisibility(policies)
+    override suspend fun toolSurface() = api().toolSurface()
+    override suspend fun updateToolSurface(mode: ToolSurfaceMode, expectedMode: ToolSurfaceMode) =
+        api().updateToolSurface(mode, expectedMode)
+    override suspend fun managedMcpServers() = api().managedMcpServers()
+    override suspend fun updateManagedMcpServer(update: McpServerUpdate) =
+        api().updateManagedMcpServer(update)
 }

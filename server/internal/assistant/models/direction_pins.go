@@ -127,6 +127,45 @@ func (c *Component) writeDirectionPin(ctx context.Context, dir string, pin *assi
 	return false, ErrModelConflict
 }
 
+// MigrateDirectionPin moves a direction model pin from old direction conversation from to replacement to
+// when from has a pin and to does not. A store without revision checks is a no-op.
+func (c *Component) MigrateDirectionPin(ctx context.Context, from, to string) error {
+	from, to = strings.TrimSpace(from), strings.TrimSpace(to)
+	if from == "" || to == "" || from == to {
+		return nil
+	}
+	store, ok := c.host.Store().(overrideStore)
+	if !ok {
+		return nil
+	}
+	for range 2 {
+		pins, revision, err := c.readDirectionPins(ctx)
+		if err != nil {
+			return err
+		}
+		pin, had := pins[from]
+		if !had || pin.Provider == "" {
+			return nil
+		}
+		next := maps.Clone(pins)
+		delete(next, from)
+		if existing, exists := next[to]; !exists || existing.Provider == "" {
+			pin.DirectionID = wireids.SessionID(to)
+			next[to] = pin
+		}
+		_, updated, err := store.CompareSettingsRevisions(ctx, map[string]int64{DirectionPinsKey: revision}, map[string]any{DirectionPinsKey: next})
+		if err != nil {
+			return err
+		}
+		if updated {
+			c.dropDirectionPinCache()
+			c.host.Publish(ctx)
+			return nil
+		}
+	}
+	return ErrModelConflict
+}
+
 func (c *Component) directionPinList(ctx context.Context) (assistantwire.ModelDirectionPins, error) {
 	pins, _, err := c.readDirectionPins(ctx)
 	if err != nil {

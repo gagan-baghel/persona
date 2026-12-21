@@ -34,7 +34,7 @@ class RatchetTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
 
     def write(self, metrics, exceptions=None, wide=None):
-        (self.root / w.BASELINE_REL).write_text(baseline(metrics, exceptions, wide))
+        (self.root / w.BASELINE_REL).write_text(baseline(metrics, exceptions, wide), encoding="utf-8")
 
     def counter(self, counts, wide=None):
         # The wide counts cover the contract packages too, so by default they are at least the contract counts.
@@ -49,7 +49,7 @@ class RatchetTests(unittest.TestCase):
                                wide={"bare-id": {"A.ID": 1, "Recording.MachineID": 1}})
         self.assertEqual([], w.check(self.root, counter=counter))
         self.assertEqual([], w.update(self.root, counter=counter))
-        metrics, _, wide = w.parse_baseline((self.root / w.BASELINE_REL).read_text())
+        metrics, _, wide = w.parse_baseline((self.root / w.BASELINE_REL).read_text(encoding="utf-8"))
         self.assertEqual({"bare-id": {"A.ID": 1}}, metrics)  # not added; its wide entry keeps letting it through
         self.assertEqual({"bare-id": {"A.ID": 1, "Recording.MachineID": 1}}, wide)
 
@@ -74,7 +74,7 @@ class RatchetTests(unittest.TestCase):
         self.write({}, wide={"bare-id": {"A.ID": 2, "B.ID": 1}})
         counter = self.counter({}, wide={"bare-id": {"A.ID": 1, "C.ID": 1}})
         self.assertEqual([], w.update(self.root, counter=counter))
-        self.assertEqual({"bare-id": {"A.ID": 1}}, w.parse_baseline((self.root / w.BASELINE_REL).read_text())[2])
+        self.assertEqual({"bare-id": {"A.ID": 1}}, w.parse_baseline((self.root / w.BASELINE_REL).read_text(encoding="utf-8"))[2])
 
     def test_the_wide_counts_may_not_rise_against_the_previous_baseline(self):
         found = w.raised_against({}, {}, "base", {"bare-id": {"A.ID": 2}}, {"bare-id": {"A.ID": 1}})
@@ -161,15 +161,15 @@ class RatchetTests(unittest.TestCase):
     def test_update_lowers_and_drops_gone_names(self):
         self.write({"bare-id": {"A.ID": 2, "B.ID": 1}, "map-any": {"C.X": 1}})
         self.assertEqual([], w.update(self.root, counter=self.counter({"bare-id": {"A.ID": 1}})))
-        metrics = w.parse_baseline((self.root / w.BASELINE_REL).read_text())[0]
+        metrics = w.parse_baseline((self.root / w.BASELINE_REL).read_text(encoding="utf-8"))[0]
         self.assertEqual({"bare-id": {"A.ID": 1}}, metrics)
 
     def test_update_refuses_to_raise_or_add(self):
         self.write({"bare-id": {"A.ID": 1}})
-        before = (self.root / w.BASELINE_REL).read_text()
+        before = (self.root / w.BASELINE_REL).read_text(encoding="utf-8")
         refusals = w.update(self.root, counter=self.counter({"bare-id": {"A.ID": 1, "B.ID": 1}}))
         self.assertIn("B.ID (new)", refusals[0])
-        self.assertEqual(before, (self.root / w.BASELINE_REL).read_text())
+        self.assertEqual(before, (self.root / w.BASELINE_REL).read_text(encoding="utf-8"))
 
     def test_the_baseline_may_not_rise_against_the_base(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -178,7 +178,7 @@ class RatchetTests(unittest.TestCase):
         self.write({"bare-id": {"A.ID": 1}})
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "base"], check=True)
-        base = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], capture_output=True, text=True,
+        base = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], capture_output=True, encoding="utf-8",
                               check=True).stdout.strip()
         self.write({"bare-id": {"A.ID": 1, "B.ID": 1}})
         counter = self.counter({"bare-id": {"A.ID": 1, "B.ID": 1}})
@@ -198,12 +198,12 @@ class CounterTests(unittest.TestCase):
             for name in ("kbwire", "recordingwire"):
                 (server / "internal" / name).mkdir(parents=True)
             (server / "internal/archguard/testdata").mkdir(parents=True)
-            (server / "internal/archguard/testdata/contracts.txt").write_text("# c\ninternal/kbwire\ninternal/recordingwire\n")
+            (server / "internal/archguard/testdata/contracts.txt").write_text("# c\ninternal/kbwire\ninternal/recordingwire\n", encoding="utf-8")
             src = "package {0}\ntype Clip struct {{ State string }}\n"
-            (server / "internal/kbwire/a.go").write_text(src.format("kbwire"))
+            (server / "internal/kbwire/a.go").write_text(src.format("kbwire"), encoding="utf-8")
             before = w.run_counter_in(server)
             (server / "internal/kbwire/a.go").unlink()
-            (server / "internal/recordingwire/a.go").write_text(src.format("recordingwire"))
+            (server / "internal/recordingwire/a.go").write_text(src.format("recordingwire"), encoding="utf-8")
             after = w.run_counter_in(server)
         self.assertEqual({"bare-enum-state": {"Clip.State": 1}}, before["metrics"])
         self.assertEqual(before, after)
@@ -214,13 +214,13 @@ class CounterTests(unittest.TestCase):
             for name in ("hub", "assistant", "devices", "extmgr", "kb", "recordingwire", "modules/recording"):
                 (server / "internal" / name).mkdir(parents=True)
             (server / "internal/archguard/testdata").mkdir(parents=True)
-            (server / "internal/archguard/testdata/contracts.txt").write_text("internal/recordingwire\n")
-            (server / "internal/kb/a.go").write_text("package kb\ntype Clip struct { MachineID string }\n")
-            (server / "internal/modules/recording/a.go").write_text("package recording\ntype Pic struct { ID string }\n")
-            (server / "internal/kb/a_test.go").write_text("package kb\ntype T struct { OwnerID string }\n")
+            (server / "internal/archguard/testdata/contracts.txt").write_text("internal/recordingwire\n", encoding="utf-8")
+            (server / "internal/kb/a.go").write_text("package kb\ntype Clip struct { MachineID string }\n", encoding="utf-8")
+            (server / "internal/modules/recording/a.go").write_text("package recording\ntype Pic struct { ID string }\n", encoding="utf-8")
+            (server / "internal/kb/a_test.go").write_text("package kb\ntype T struct { OwnerID string }\n", encoding="utf-8")
             before = w.run_counter_in(server)
-            (server / "internal/kb/a.go").write_text("package kb\nimport \"x/recordingwire\"\ntype Clip = recordingwire.Clip\n")
-            (server / "internal/recordingwire/a.go").write_text("package recordingwire\ntype Clip struct { MachineID string }\n")
+            (server / "internal/kb/a.go").write_text("package kb\nimport \"x/recordingwire\"\ntype Clip = recordingwire.Clip\n", encoding="utf-8")
+            (server / "internal/recordingwire/a.go").write_text("package recordingwire\ntype Clip struct { MachineID string }\n", encoding="utf-8")
             after = w.run_counter_in(server)
         self.assertEqual({}, before["metrics"])
         self.assertEqual({"bare-id": {"Clip.MachineID": 1, "Pic.ID": 1}}, before["wide"])
@@ -236,9 +236,9 @@ class CounterTests(unittest.TestCase):
             for name in ("hub", "assistant", "devices", "extmgr"):
                 (server / "internal" / name).mkdir(parents=True)
             (server / "internal/archguard/testdata").mkdir(parents=True)
-            (server / "internal/archguard/testdata/contracts.txt").write_text("internal/kbwire\n")
+            (server / "internal/archguard/testdata/contracts.txt").write_text("internal/kbwire\n", encoding="utf-8")
             (server / "internal/kbwire/a.go").write_text(
-                "package kbwire\ntype Clip struct { State string }\n")
+                "package kbwire\ntype Clip struct { State string }\n", encoding="utf-8")
             counts = w.run_counter_in(server)
             document = Path(tmp) / "counts.json"
             document.write_text(json.dumps({"metrics": counts["metrics"], "wide": counts["wide"]}), encoding="utf-8")
@@ -260,21 +260,21 @@ class MergeGateTests(unittest.TestCase):
         server = self.root / "server/internal"
         for name in ("hub", "assistant", "devices", "extmgr", "proto"):
             (server / name).mkdir(parents=True)
-            (server / name / "doc.go").write_text("package " + name + "\n")  # git keeps no empty directory
+            (server / name / "doc.go").write_text("package " + name + "\n", encoding="utf-8")  # git keeps no empty directory
         (server / "archguard/testdata").mkdir(parents=True)
-        (server / "archguard/testdata/contracts.txt").write_text("internal/proto\n")
-        (server / "proto/a.go").write_text("package proto\ntype Session struct { MachineID string }\n")
+        (server / "archguard/testdata/contracts.txt").write_text("internal/proto\n", encoding="utf-8")
+        (server / "proto/a.go").write_text("package proto\ntype Session struct { MachineID string }\n", encoding="utf-8")
         (self.root / "scripts/ci").mkdir(parents=True)
         (self.root / w.BASELINE_REL).write_text(baseline({"bare-id": {"Session.MachineID": 1}},
-                                                         wide={"bare-id": {"Session.MachineID": 1}}))
-        (self.root / "README.md").write_text("x\n")
+                                                         wide={"bare-id": {"Session.MachineID": 1}}), encoding="utf-8")
+        (self.root / "README.md").write_text("x\n", encoding="utf-8")
         self.git("init", "-q", "-b", "main")
         self.commit("base")
         self.base = self.git("rev-parse", "HEAD")
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-                              capture_output=True, text=True, check=True).stdout.strip()
+                              capture_output=True, encoding="utf-8", check=True).stdout.strip()
 
     def commit(self, message):
         self.git("add", "-A")
@@ -294,49 +294,49 @@ class MergeGateTests(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/main", self.base)
         head = self.git("rev-parse", "HEAD")
         by_sha = subprocess.run(command + ["--base", self.base, "--head", head],
-                                capture_output=True, text=True, timeout=60)
+                                capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(code, by_sha.returncode, by_sha.stderr)
         self.assertIn(message, by_sha.stdout + by_sha.stderr)
         for base_ref, head_ref in (("origin/main", "HEAD"), ("HEAD^", branch)):
             with self.subTest(base=base_ref, head=head_ref):
                 result = subprocess.run(command + ["--base", base_ref, "--head", head_ref],
-                                        capture_output=True, text=True, timeout=60)
+                                        capture_output=True, encoding="utf-8", timeout=60)
                 self.assertEqual((by_sha.returncode, by_sha.stdout, by_sha.stderr),
                                  (result.returncode, result.stdout, result.stderr))
 
     def test_a_new_weak_field_is_refused(self):
         self.branch("weak")
         (self.root / "server/internal/proto/a.go").write_text(
-            "package proto\ntype Session struct { MachineID string; OwnerSessionID string }\n")
+            "package proto\ntype Session struct { MachineID string; OwnerSessionID string }\n", encoding="utf-8")
         self.commit("weak")
         self.assert_cli_verdict("weak", 1, "Session.OwnerSessionID (new)")
 
     def test_a_typed_field_merges(self):
         self.branch("typed")
         (self.root / "server/internal/proto/a.go").write_text(
-            "package proto\ntype SessionID string\ntype Session struct { MachineID string; Owner SessionID }\n")
+            "package proto\ntype SessionID string\ntype Session struct { MachineID string; Owner SessionID }\n", encoding="utf-8")
         self.commit("typed")
         self.assert_cli_verdict("typed", 0, "the merge adds no weak type")
 
     def test_an_exception_that_adds_room_is_refused(self):
         self.branch("exception")
         (self.root / "server/internal/proto/a.go").write_text(
-            "package proto\ntype Session struct { MachineID string; OwnerSessionID string }\n")
+            "package proto\ntype Session struct { MachineID string; OwnerSessionID string }\n", encoding="utf-8")
         (self.root / w.BASELINE_REL).write_text(baseline(
             {"bare-id": {"Session.MachineID": 1}}, wide={"bare-id": {"Session.MachineID": 1}},
-            exceptions={"bare-id": {"Session.OwnerSessionID": {"count": 1, "pr": "#1", "why": "x"}}}))
+            exceptions={"bare-id": {"Session.OwnerSessionID": {"count": 1, "pr": "#1", "why": "x"}}}), encoding="utf-8")
         self.commit("exception")
         lines, _ = self.run_gate()
         self.assertTrue(any("add room" in line for line in lines), lines)
 
     def test_a_failure_already_on_the_base_is_not_the_prs(self):
         (self.root / "server/internal/proto/a.go").write_text(
-            "package proto\ntype Session struct { MachineID string; StaleID string }\n")
+            "package proto\ntype Session struct { MachineID string; StaleID string }\n", encoding="utf-8")
         self.git("checkout", "-q", "main")
         self.commit("main went red")
         self.base = self.git("rev-parse", "HEAD")
         self.branch("other")
-        (self.root / "server/internal/proto/b.go").write_text("package proto\ntype Other struct{ N int }\n")
+        (self.root / "server/internal/proto/b.go").write_text("package proto\ntype Other struct{ N int }\n", encoding="utf-8")
         self.commit("unrelated go change")
         lines, notes = self.run_gate()
         self.assertEqual([], lines)
@@ -344,7 +344,7 @@ class MergeGateTests(unittest.TestCase):
 
     def test_a_pr_without_go_changes_is_not_counted(self):
         self.branch("docs")
-        (self.root / "README.md").write_text("y\n")
+        (self.root / "README.md").write_text("y\n", encoding="utf-8")
         self.commit("docs")
         lines, notes = self.run_gate()
         self.assertEqual([], lines)

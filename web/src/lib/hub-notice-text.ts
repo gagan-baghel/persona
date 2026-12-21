@@ -14,6 +14,11 @@ export function hubNoticeText(notice: HubNotice): string {
       ? t("lib-hub-update.notice_client_compat_paused_count", { count: notice.count })
       : t("lib-hub-update.notice_client_compat_paused");
   }
+  if (notice.kind === "client_compat_warning") {
+    return notice.count > 0
+      ? t("lib-hub-update.notice_client_compat_warning_count", { count: notice.count })
+      : t("lib-hub-update.notice_client_compat_warning");
+  }
   if (notice.kind === "available" && isWebDevVersion(notice.version)) {
     return t("lib-hub-update.notice_available_dev");
   }
@@ -28,6 +33,10 @@ export function hubNoticeTitle(notice: HubNotice): string {
       ? (notice.count > 0
         ? t("lib-hub-update.notice_detail_client_compat_paused_count", { version: notice.version, count: notice.count })
         : t("lib-hub-update.notice_detail_client_compat_paused", { version: notice.version }))
-      : t(`lib-hub-update.notice_detail_${notice.kind}`, notice);
+      : notice.kind === "client_compat_warning"
+        ? (notice.count > 0
+          ? t("lib-hub-update.notice_detail_client_compat_warning_count", { version: notice.version, count: notice.count })
+          : t("lib-hub-update.notice_detail_client_compat_warning", { version: notice.version }))
+        : t(`lib-hub-update.notice_detail_${notice.kind}`, notice);
   return `${detail} · ${t("lib-hub-update.notice_open")}`;
 }

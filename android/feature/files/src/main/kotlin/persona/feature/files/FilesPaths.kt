@@ -105,6 +105,43 @@ internal object FilesPaths {
 
     /** [s] cut from the start to at most [max] characters ("…/b/c"): a path keeps its informative end. */
     fun keepEnd(s: String, max: Int = 48): String = if (s.length <= max) s else "…" + s.takeLast(max - 1)
+
+    /**
+     * Whether [path] is writable according to `docs/protocol/protocol.md` ("Changing files"):
+     * inside the computer's home folder, excluding `~/.persona` and `~/Library`.
+     * When [home] is unknown (null/blank), only explicit `~/.persona` and `~/Library` are treated as read-only
+     * and the node remains the authority on writes.
+     */
+    fun isWritable(path: String, home: String?): Boolean {
+        val normPath = normalize(path)
+        if (isHome(normPath)) {
+            val rel = normPath.removePrefix("~")
+            return !isBlockedHomeSubpath(rel)
+        }
+        val cleanHome = home?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        val normHome = normalize(cleanHome)
+        if (!isWithin(normPath, normHome)) return false
+        val rel = if (normPath == normHome) "" else normPath.removePrefix(normHome.trimEnd('/'))
+        return !isBlockedHomeSubpath(rel)
+    }
+
+    private fun isBlockedHomeSubpath(rel: String): Boolean =
+        rel == "/.persona" || rel.startsWith("/.persona/") || rel == "/Library" || rel.startsWith("/Library/")
+
+    /** Ensures [name] carries a `.zip` suffix (case-insensitive). */
+    fun ensureZipExtension(name: String): String {
+        val trimmed = name.trim()
+        return if (trimmed.lowercase(Locale.ROOT).endsWith(".zip")) trimmed else "$trimmed.zip"
+    }
+
+    /** Suggests a `.zip` archive name for compressing or downloading [names] (single item stem + `.zip`, or [fallback]). */
+    fun defaultArchiveName(names: List<String>, fallback: String, isDir: Boolean = false): String {
+        val single = names.singleOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return ensureZipExtension(fallback)
+        if (isDir) return ensureZipExtension(single)
+        val dot = single.lastIndexOf('.')
+        val stem = if (dot > 0) single.substring(0, dot) else single
+        return ensureZipExtension(stem)
+    }
 }
 
 /** 1023 B, 1.5 KB, 12 MB (binary units, one decimal under 10), the number in [locale]'s digits and decimal mark. */

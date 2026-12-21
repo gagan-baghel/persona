@@ -109,3 +109,176 @@ func TestDispatchHeadroomSelectsLocalProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayQuotaTierDispatch(t *testing.T) {
+	for _, scope := range []string{"account-a", ""} {
+		t.Run("scope="+scope, func(t *testing.T) {
+			ctx := t.Context()
+			f := newFakeHub().withMachine()
+			f.ownModels = true
+			withRootHostL2(f)
+			s := newTestService(t, f)
+			putTierProfilesL3(t, s, "economy", map[string]ModelTier{"dev": {Candidates: []TierCandidate{
+				{Launcher: "gateway", Model: "opus"}, {Launcher: "gateway", Model: "sonnet"},
+			}}}, nil)
+			f.launcherList = append(f.launcherList, proto.Launcher{Name: "gateway", Agent: "claude", QuotaScope: scope})
+			d := newFleetDevsT5()
+			d.add("server", "server")
+			f.setDevsT5(d)
+			now := time.Now().UTC()
+			reset := now.Add(time.Hour).Truncate(time.Minute)
+			row := proto.Session{SessionID: "limited", Launcher: "gateway", Agent: "claude", Model: "opus", UpdatedAt: now,
+				TurnError: "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at " + reset.Format("2006-01-02 15:04") + " UTC (in 60m)", TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset}
+			row.SetQuotaScope(scope)
+			check := func(stage string) {
+				pick, err := s.PickTierCandidate(ctx, "dev", TierFacts{Machine: "server", TaskDispatch: true})
+				if err != nil || pick.QuotaBlocked || pick.Tier.Model != "sonnet" || len(pick.Checks) != 2 || pick.Checks[0].Available || !pick.Checks[0].QuotaReset.Equal(reset) || !pick.Checks[1].Available {
+					t.Errorf("%s: want opus blocked until %v and sonnet dispatched, got model=%s blocked=%v checks=%+v", stage, reset, pick.Tier.Model, pick.QuotaBlocked, pick.Checks)
+				}
+			}
+			d.setSessions("server", []proto.Session{row})
+			check("cached session")
+			d.setSessions("server", nil)
+			reload := func() {
+				s.health.Mu.Lock()
+				s.health.Loaded = false
+				s.health.Mu.Unlock()
+			}
+			reload()
+			check("reload")
+			s.RecordLauncherSessionLimit(ctx, "server", row)
+			reload()
+			check("record and reload")
+			if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "gateway", "opus"); !blocked {
+				t.Error("explicit start lost the limited model")
+			}
+			if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "gateway", "sonnet"); blocked {
+				t.Error("explicit start blocked the other model")
+			}
+			if _, limits := s.LauncherHealthSnapshot(ctx); len(limits) != 0 {
+				t.Error("model limit reported as account-wide")
+			}
+			s.RecordHealth(ctx, "server", "gateway", HealthResult{Ok: true, Agent: "claude", Model: "sonnet", Scope: scope, Source: HealthSourceCheck})
+			check("other model succeeded")
+			s.RecordHealth(ctx, "server", "gateway", HealthResult{NotLoggedIn: true, Agent: "claude", Scope: scope, Source: HealthSourceCheck, Err: "not logged in"})
+			s.RecordLauncherSessionLimit(ctx, "server", row)
+			if h, bad := s.CandidateLauncherHealth(ctx, "server", "gateway", scope); !bad || h.Kind != ErrKindAuth {
+				t.Errorf("sign-in fault masked: %+v", h)
+			}
+			s.RecordHealth(ctx, "server", "gateway", HealthResult{Ok: true, Agent: "claude", Model: "sonnet", Scope: scope, Source: HealthSourceCheck})
+			shared := row
+			shared.UpdatedAt = time.Now()
+			shared.TurnError = "You've hit your session limit."
+			earlier := now.Add(30 * time.Minute)
+			shared.TurnErrorResetsAt = &earlier
+			s.RecordLauncherSessionLimit(ctx, "server", shared)
+			s.RecordLauncherSessionLimit(ctx, "server", row)
+			reload()
+			if got := s.TaskQuotaCheck(ctx, "server", "gateway", "sonnet"); got.Available || !got.QuotaReset.Equal(earlier) {
+				t.Errorf("shared quota lost: %+v", got)
+			}
+		})
+	}
+}
+
+func TestGatewayQuotaBeforeDispatch(t *testing.T) {
+	ctx := t.Context()
+	const limited = "claude-haiku-5-5"
+	const other = "claude-opus-5-5"
+	s, f := pickerServiceL2(t, map[string]ModelTier{"dev": {Candidates: []TierCandidate{
+		{Launcher: "gateway", Model: limited}, {Launcher: "gateway", Model: other},
+	}}})
+	f.launcherList = append(f.launcherList, proto.Launcher{Name: "gateway", Agent: "claude", QuotaScope: "account-a"})
+	d := newFleetDevsT5()
+	d.add("server", "server")
+	f.setDevsT5(d)
+	now := time.Now().UTC()
+	reset := now.Add(time.Hour).Truncate(time.Minute)
+	row := proto.Session{SessionID: "limited", Launcher: "gateway", Agent: "claude", Model: limited, UpdatedAt: now,
+		TurnError: "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at " + reset.Format("15:04") + " UTC (in 60m)", TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset}
+	row.SetQuotaScope("account-a")
+	d.setSessions("server", []proto.Session{row})
+	if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "gateway", limited); !blocked {
+		t.Error("explicit start ignored the cached session before tier dispatch")
+	}
+	if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "gateway", other); blocked {
+		t.Error("explicit start blocked the configured alternative")
+	}
+	pick, err := s.PickTierCandidate(ctx, "dev", TierFacts{Machine: "server", TaskDispatch: true})
+	if err != nil || pick.QuotaBlocked || pick.Tier.Model != other || len(pick.Checks) != 2 || pick.Checks[0].Available || !pick.Checks[0].QuotaReset.Equal(reset) || !pick.Checks[1].Available {
+		t.Fatalf("preset disagrees with explicit starts: %+v, %v", pick, err)
+	}
+	s.RecordLauncherSessionLimit(ctx, "server", row)
+	for _, model := range []string{limited, other, ""} {
+		if _, blocked := s.FallbackRestoreBlocked(ctx, "server", "gateway", model); blocked != (model == limited) {
+			t.Errorf("restore %q blocked=%v", model, blocked)
+		}
+	}
+	if _, blocked := s.candidateHealth(ctx, "server", "alias", "account-a", limited); !blocked {
+		t.Error("alias lost the model limit")
+	}
+	if _, blocked := s.candidateHealth(ctx, "server", "gateway", "account-b", limited); blocked {
+		t.Error("another account inherited the model limit")
+	}
+}
+
+func TestGatewayQuotaUnknownAndExpired(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	for _, scope := range []string{"account-a", ""} {
+		s, f := pickerServiceL2(t, map[string]ModelTier{})
+		f.launcherList = append(f.launcherList, proto.Launcher{Name: "gateway", Agent: "claude", QuotaScope: scope})
+		reset := now.Add(-time.Minute)
+		row := proto.Session{SessionID: "limited", Launcher: "gateway", Agent: "claude", Model: "opus", UpdatedAt: now.Add(-time.Hour),
+			TurnError: "Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at " + reset.Format("15:04") + " UTC (in 1h)", TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset}
+		row.SetQuotaScope(scope)
+		s.RecordLauncherSessionLimit(ctx, "server", row)
+		if _, blocked := s.candidateHealth(ctx, "server", "gateway", scope, "opus"); blocked {
+			t.Errorf("expired limit held scope %q", scope)
+		}
+		if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "gateway", "opus"); blocked {
+			t.Errorf("explicit start kept expired limit for %q", scope)
+		}
+		reset = now.Add(time.Hour)
+		row.Model = " "
+		row.TurnError = "Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at " + reset.Format("15:04") + " UTC (in 1h)"
+		s.RecordLauncherSessionLimit(ctx, "server", row)
+		if _, blocked := s.candidateHealth(ctx, "server", "gateway", scope, "sonnet"); !blocked {
+			t.Errorf("unattributed limit lost for scope %q", scope)
+		}
+		if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "gateway", "sonnet"); !blocked {
+			t.Errorf("explicit start lost unattributed limit for %q", scope)
+		}
+	}
+}
+
+func TestGatewayQuotaLegacyStore(t *testing.T) {
+	ctx := t.Context()
+	s, f := pickerServiceL2(t, map[string]ModelTier{})
+	f.launcherList = append(f.launcherList, proto.Launcher{Name: "gateway", Agent: "claude", QuotaScope: "account-a"}, proto.Launcher{Name: "expired", Agent: "claude", QuotaScope: "account-b"})
+	now := time.Now()
+	legacy := HealthStore{QuotaLimits: []AccountQuotaLimit{
+		{AccountQuotaKey: AccountQuotaKey{Machine: "server", Scope: "account-a"}, Launcher: "gateway", At: now, Reset: now.Add(time.Hour), Error: "You've hit your session limit."},
+		{AccountQuotaKey: AccountQuotaKey{Machine: "server", Scope: "account-b"}, Launcher: "gateway", At: now.Add(-time.Hour), Reset: now.Add(-time.Minute), Error: "You've hit your session limit."},
+	}}
+	if err := s.host.Store().PutSetting(ctx, LaunchersHealthKey, legacy); err != nil {
+		t.Fatal(err)
+	}
+	s.health.Mu.Lock()
+	s.health.Loaded = false
+	s.health.Mu.Unlock()
+	for _, model := range []string{"opus", "sonnet"} {
+		if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "gateway", model); !blocked {
+			t.Errorf("explicit start lost legacy limit for %s", model)
+		}
+		if _, blocked := s.ModelQuotaUnavailable(ctx, "server", "expired", model); blocked {
+			t.Errorf("explicit start kept expired legacy limit for %s", model)
+		}
+		if _, blocked := s.candidateHealth(ctx, "server", "gateway", "account-a", model); !blocked {
+			t.Errorf("legacy shared limit lost for %s", model)
+		}
+		if _, blocked := s.candidateHealth(ctx, "server", "gateway", "account-b", model); blocked {
+			t.Errorf("expired legacy limit held %s", model)
+		}
+	}
+}

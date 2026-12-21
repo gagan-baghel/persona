@@ -550,7 +550,7 @@ struct AssistantHTMLSecurityTests {
 
     // MARK: One loopback HTTP listener per test, with bounded receives and unconditional cancellation
 
-    private final class LocalHTTPServer: @unchecked Sendable {
+    final class LocalHTTPServer: @unchecked Sendable {
         struct Request: Sendable { let method: String; let path: String }
         let listener: NWListener
         private let queue = DispatchQueue(label: "persona.html-security.loopback")

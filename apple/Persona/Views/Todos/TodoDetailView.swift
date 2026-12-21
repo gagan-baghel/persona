@@ -413,6 +413,11 @@ struct TodoDetailView: View {
 
             TodoDecisionsSection(todo: todo, lookup: lookup, decisions: decisions)
 
+            AgentCommunicationGrantsSection(
+                filter: .task(todoID: todo.id),
+                api: model.api
+            )
+
             TodoSpacesSection(todo: todo, sessions: sessions, machineName: machineName, hubGroup: model.hub?.group,
                               machineOnline: { model.machine(model.hubRef($0), inFront: inFront)?.online ?? false })
 

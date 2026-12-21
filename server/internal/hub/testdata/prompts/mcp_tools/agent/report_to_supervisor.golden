@@ -1,6 +1,6 @@
 {
   "name": "report_to_supervisor",
-  "description": "Report to the Persona assistant that handed you this task and reviews it (your supervisor), not the user: a decision you need (question), stuck (blocked), finished with evidence per acceptance criterion (done), or progress on a long task. It reads within minutes and answers or redirects you by message. Only for a task Persona supervises; elsewhere nobody receives it and it says so. Do not use it for every small step; ask the user what only the user can decide. A question that does not block you can use `urgent: false`: nobody is woken, the owner sees it in the next briefing under \"Can wait\" (or it is sent urgently if no briefing is on), and answers in your chat. `urgent` is for kind `question` only.\n\nOmitted criteria keep their state. Pending resets a criterion. Updates persist immediately and reach the supervisor for review.\n\nFor a to-do handoff, copy handoff_receipt from the request and report the head or artifact_ref you checked. Use done with the result and evidence, or blocked for a failed check. The report goes to the originating to-do’s supervisor.\n\nUse phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved external waits default to a 2h recheck; prefer an approved blocked watch. If only suggested manual checks or an unobserved page remain, use kind done and phase done. Omit wait_state and put follow-ups in text or evidence. A non-waiting phase clears the wait. Use delivery_pr for the actual delivery PR. Verify merge and deployment independently.",
+  "description": "Report to the supervisor that assigned and reviews it, not the user: `question` (a decision needed), `blocked` (stuck), `done` (finished with evidence per acceptance criterion), or `progress` (a long task). It replies or redirects you within minutes. Only Persona-supervised tasks reach it; otherwise nobody does. Do not report every small step; ask the user what only they can decide. A non-blocking question may set `urgent: false`: no wake, shown in the next briefing under \"Can wait\" (urgent if none), answered in chat.\n\nOmitted criteria keep their state; `pending` resets one. Updates persist immediately and reach the supervisor for review.\n\nFor a to-do handoff, copy `handoff_receipt` and report the checked `head`/`artifact_ref`: `done` with result and evidence, or `blocked` on failure; the report goes to the originating to-do's supervisor.\n\nUse `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved external waits default to a 2h recheck; prefer an approved blocked watch. If only manual checks or an unobserved page remain, use `kind: done`, `phase: done`, omit `wait_state`, and put follow-ups in `text`/`evidence`; any non-waiting phase clears the wait. Set `delivery_pr` to the real delivery PR; verify merge and deployment independently.\n\nFor a genuinely output-free stretch (long build/test/migration), set `quiet_until` to when (RFC 3339) you expect to report again: working-Agent stalled/no-progress alerts pause until then; stopped/gone, owner-wait, review and overdue signals still fire. Cap: 2h/declaration, 4h cumulative/round, then real progress is required (later round/resume resets). Expired/invalid values are ignored; the report is accepted. Never hide stalls or wait indefinitely; decisions/answers go via `question`.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -19,7 +19,7 @@
       },
       "text": {
         "type": "string",
-        "description": "what you report, in a few lines: the question with its options, what blocks you, what you did"
+        "description": "A few lines: the question with options, the blocker, or what you did."
       },
       "evidence": {
         "type": "array",
@@ -27,7 +27,7 @@
         "items": {
           "type": "string"
         },
-        "description": "links, command output, file paths that show it (a PR, CI, a screenshot)"
+        "description": "Proof: links, command output or paths (PR, CI, screenshot)."
       },
       "phase": {
         "type": "string",
@@ -47,7 +47,7 @@
           "target",
           "wake"
         ],
-        "description": "blocked reports only: park your own task with a bounded command watch; same risk admission and owner approval as task_review",
+        "description": "Blocked only: bounded command watch; same approval as task_review.",
         "properties": {
           "condition": {
             "type": "object",
@@ -75,6 +75,18 @@
                 "maximum": 120,
                 "default": 30
               },
+              "max_wait_s": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 2592000,
+                "description": "Stall bound below until: wake the supervisor after this long without a hit (0 = 4h, -1 = off)."
+              },
+              "stall_after_s": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 2592000,
+                "description": "Wake early once readings keep the same output hash this long (0 = 90m, -1 = off)."
+              },
               "trigger": {
                 "type": "string",
                 "enum": [
@@ -95,24 +107,17 @@
               "match": {
                 "type": "string",
                 "maxLength": 2048,
-                "description": "字面量子串；多值用 match_any / match_regex。"
+                "description": "字面量子串"
               },
               "match_any": {
                 "type": "array",
-                "minItems": 1,
-                "maxItems": 32,
                 "items": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 2048
-                },
-                "description": "Any literal substring"
+                  "type": "string"
+                }
               },
               "match_regex": {
                 "type": "string",
-                "minLength": 1,
-                "maxLength": 2048,
-                "description": "Go RE2; output \u003c= 1 MiB"
+                "description": "Go RE2"
               }
             }
           },
@@ -163,7 +168,7 @@
               },
               "ref": {
                 "type": "string",
-                "description": "exact reference, or a name if kind is omitted"
+                "description": "Exact reference, or name if kind omitted."
               },
               "summary": {
                 "type": "string"
@@ -175,13 +180,29 @@
           },
           "until": {
             "type": "string",
-            "description": "RFC 3339 time, when known"
+            "description": "RFC 3339 time, when known."
           }
         }
       },
       "delivery_pr": {
         "type": "string",
-        "description": "full URL of the bound or owned delivery PR"
+        "description": "Delivery PR's full URL."
+      },
+      "head": {
+        "type": "string",
+        "description": "Pipeline stage only: full 40/64-char SHA produced (implement) or exact commit checked (review)."
+      },
+      "artifact_ref": {
+        "type": "string",
+        "description": "Pipeline stage only: verifiable handoff reference (path, PR, issue, document)."
+      },
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "pass",
+          "changes"
+        ],
+        "description": "Review only: pass the exact commit, or changes with blockers in evidence."
       },
       "handoff_receipt": {
         "type": "object",
@@ -200,11 +221,11 @@
           },
           "head": {
             "type": "string",
-            "description": "the handoff's commit head, when it has one"
+            "description": "Commit head, if any."
           },
           "artifact_ref": {
             "type": "string",
-            "description": "the handoff's artifact_ref, for a non-code gate"
+            "description": "Ref for a non-code gate."
           },
           "check": {
             "type": "string"
@@ -213,7 +234,7 @@
       },
       "findings": {
         "type": "array",
-        "description": "Only for a task started with multi_issue_report: true. On a done/blocked report, declare actionable findings or [] when the current report adds none. Ordinary tasks refuse non-empty findings. Keep IDs stable across reports.",
+        "description": "Required on done for read-only or multi-issue tasks ([] if none); keep stable IDs on updates.",
         "maxItems": 30,
         "items": {
           "type": "object",
@@ -246,7 +267,7 @@
       "criteria": {
         "type": "array",
         "maxItems": 6,
-        "description": "only the done_when entries you are updating; does not accept or close the task",
+        "description": "Only done_when entries you update; this does not accept or close the task.",
         "items": {
           "type": "object",
           "required": [
@@ -257,7 +278,7 @@
             "number": {
               "type": "integer",
               "minimum": 1,
-              "description": "one-based position in the task's done_when"
+              "description": "One-based done_when position."
             },
             "state": {
               "type": "string",
@@ -270,12 +291,12 @@
             "evidence": {
               "type": "string",
               "maxLength": 600,
-              "description": "required for met/not_met; command + output, link, or what is missing"
+              "description": "Required for met/not_met: command+output, link, or missing."
             },
             "artifacts": {
               "type": "array",
               "maxItems": 8,
-              "description": "Optional proof. PR head_oid/deploy build identify the checked version; live fields are server-only.",
+              "description": "Optional proof; PR head_oid/deploy build identify the version, live fields server-only.",
               "items": {
                 "type": "object",
                 "required": [
@@ -318,15 +339,19 @@
       },
       "step": {
         "type": "integer",
-        "description": "the step you are on (progress)"
+        "description": "Current step (progress)."
       },
       "steps": {
         "type": "integer",
-        "description": "how many steps there are in all"
+        "description": "Total number of steps."
+      },
+      "quiet_until": {
+        "type": "string",
+        "description": "Optional RFC 3339 time; rules above."
       },
       "urgent": {
         "type": "boolean",
-        "description": "question only; default true. false: it can wait for the owner's next morning or evening briefing and you go on meanwhile; nobody is woken"
+        "description": "Question only; default true."
       }
     }
   }

@@ -110,7 +110,7 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
   const actions = (level: 3 | 4) => <ActionItems key={`${detail.id}:${minutes?.version}`} level={level} title={t("recording.minutes_actions")} actions={minutes?.actions} disabled={disabled} time={(_at, action) => cite(action)} onAdd={(ids) => void run(ids)} />;
   const points = (title: string, items?: MinutesPoint[], itemId?: (index: number) => string) => items?.length ? (
     <div className="px-4 py-3.5">
-      <h4 className="mb-2 text-[13px] font-semibold text-ink">{title}</h4>
+      <h4 className="mb-2 text-meta font-semibold text-ink">{title}</h4>
       <PointList items={items} time={time} cite={cite} itemId={itemId} highlighted={highlighted} />
     </div>
   ) : null;
@@ -125,13 +125,13 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
           </Button>}
         </div>
       } />
-      {rec.trimmedAt && <p data-minutes-kept className="mb-2 px-1 text-[12.5px] leading-relaxed text-ink-3">
+      {rec.trimmedAt && <p data-minutes-kept className="mb-2 px-1 text-tree-row leading-relaxed text-ink-3">
         {minutesDays === 0 ? t("recording.minutes_kept_forever") : keptUntil ? t("recording.minutes_kept_until", { date: keptUntil }) : t("recording.minutes_transcript_expired")}
       </p>}
-      {!rec.trimmedAt && (state === "pending" || state === "failed") && <p role="status" className="mb-2 px-1 text-[12.5px] leading-relaxed text-ink-3">
+      {!rec.trimmedAt && (state === "pending" || state === "failed") && <p role="status" className="mb-2 px-1 text-tree-row leading-relaxed text-ink-3">
         {state === "failed" ? minutesFailedText(detail.meta?.minutes_fail_reason) : minutes ? t("recording.minutes_updating") : waitText}
       </p>}
-      {!minutes && !state && rec.partial && <p className="px-1 text-[12.5px] text-ink-3">{t("recording.minutes_waiting")}</p>}
+      {!minutes && !state && rec.partial && <p className="px-1 text-tree-row text-ink-3">{t("recording.minutes_waiting")}</p>}
       {needsRefresh && !busy && <div className="mb-2 px-1">
         <Button tone="secondary" onClick={() => void run(undefined, true)}>{t("recording.minutes_retry_refresh")}</Button>
       </div>}
@@ -151,12 +151,12 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
       {minutes && !overview && <Card>
         <div className="px-4 py-3.5">
           <h3 className="break-words text-[14px] font-semibold leading-relaxed text-ink">{minutes.title}</h3>
-          <div className="mt-1.5 space-y-1 break-words text-[12.5px] leading-relaxed text-ink-2">
+          <div className="mt-1.5 space-y-1 break-words text-tree-row leading-relaxed text-ink-2">
             {(minutes.start || minutes.when) && <p data-minutes-when>{formatSpan(minutes.start, minutes.end, minutes.when)}</p>}
             {minutes.where && <p>{t("recording.minutes_where", { where: minutes.where })}</p>}
             {!!minutes.attendees?.length && <p>{t("recording.minutes_attendees", { attendees: minutes.attendees.join(" · ") })}</p>}
           </div>
-          {minutes.partial && <p className="mt-2 text-[12.5px] leading-relaxed text-ink-3">{t("recording.minutes_partial")}</p>}
+          {minutes.partial && <p className="mt-2 text-tree-row leading-relaxed text-ink-3">{t("recording.minutes_partial")}</p>}
           {minutes.materials_truncated && <p className="mt-2 text-label leading-relaxed text-ink-3">{t("recording.minutes_materials_truncated")}</p>}
         </div>
         {points(t("recording.minutes_points"), minutes.points)}
@@ -330,7 +330,7 @@ export function TranscriptTime({ rec, at, onJump }: { rec: RecordingView; at: nu
       aria-controls={target}
       disabled={!target}
       onClick={() => { if (target) onJump(target); }}
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-control text-[11.5px] text-accent-ink tabular-nums hover:bg-hover disabled:text-ink-3"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-control text-submeta text-accent-ink tabular-nums hover:bg-hover disabled:text-ink-3"
     >
       <Icon name="clock" size={12} />{clock}
     </button>
@@ -355,7 +355,7 @@ export function PointList({ items, time, cite, itemId, highlighted }: {
             id={id}
             tabIndex={id ? -1 : undefined}
             className={cx(
-              "flex flex-wrap gap-x-3 gap-y-1 text-[13px] leading-relaxed",
+              "flex flex-wrap gap-x-3 gap-y-1 text-meta leading-relaxed",
               citedPhoto(item) ? "items-center" : "items-baseline",
               id && "rounded-control outline-none transition-colors",
               id && highlighted === id && "bg-accent-tint",

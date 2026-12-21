@@ -24,12 +24,11 @@ struct RowPrewarmTests {
         #expect(found == ["apple/Persona/Recording/MeetingRecorder.swift"])
     }
 
-    /// Rows are prewarmed in front and while the scene is inactive (a banner, Control Center), never in the background,
-    /// where a recording may be what keeps the app running.
-    @Test func noPrewarmingInTheBackground() {
-        #expect(RowMemo.prewarms(in: .active))
-        #expect(RowMemo.prewarms(in: .inactive))
-        #expect(!RowMemo.prewarms(in: .background))
+    /// The tab-active task that starts row prewarming stops as soon as the phone scene loses focus.
+    @Test func prewarmingRequiresAnActiveScene() {
+        #expect(VisibleScenePolicy.permits(.active))
+        #expect(!VisibleScenePolicy.permits(.inactive))
+        #expect(!VisibleScenePolicy.permits(.background))
     }
 
     /// Prewarming a chat with that message in it ends at once too (it went on for minutes before).

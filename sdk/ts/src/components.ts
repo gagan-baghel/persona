@@ -1,10 +1,10 @@
 import type * as Wire from "./wire.ts";
 
 /** Extension actions retain native confirmation/submit/navigation metadata. */
-export type ActionOptions = Omit<Wire.Action, "id" | "reply" | "open" | "pop" | "push"> & {
+export type ActionOptions = Omit<Wire.Action, "id" | "reply" | "open" | "pop" | "push" | "copy"> & {
   push?: Omit<Wire.Push, "page">;
 };
-export type NativeAction = ActionOptions & Pick<Wire.Action, "id">;
+export type NativeAction = ActionOptions & Pick<Wire.Action, "id" | "copy">;
 export type Values = Readonly<Record<string, string>>;
 export interface ActionContext { readonly signal: AbortSignal }
 export const callbackTag: unique symbol = Symbol("callback");

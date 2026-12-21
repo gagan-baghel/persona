@@ -105,8 +105,9 @@ func TestToolLoopDisableBatchReplacesDedupSnapshot(t *testing.T) {
 }
 
 func TestToolLoopSnapshotDedupConcurrentChanges(t *testing.T) {
-	_, f, base, _, _ := persistentLoopFixture(t)
-	store := &blockingLoopStore{workMemStore: base, entered: make(chan struct{}), release: make(chan struct{})}
+	_, f, store, _, _ := persistentLoopFixture(t)
+	gate := &loopSaveGate{entered: make(chan struct{}), release: make(chan struct{})}
+	store.putSetting = gate.hold
 	s := newServiceOn(t, f, store)
 	if err := s.loadToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
@@ -115,11 +116,11 @@ func TestToolLoopSnapshotDedupConcurrentChanges(t *testing.T) {
 	s.work.mu.Lock()
 	s.work.loops[k].checks = 3
 	s.work.mu.Unlock()
-	store.block.Store(true)
+	gate.block.Store(true)
 	first := make(chan error, 1)
 	go func() { first <- s.saveToolLoops(context.Background()) }()
 	select {
-	case <-store.entered:
+	case <-gate.entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("first save did not start")
 	}
@@ -128,7 +129,7 @@ func TestToolLoopSnapshotDedupConcurrentChanges(t *testing.T) {
 	s.work.mu.Unlock()
 	second := make(chan error, 1)
 	go func() { second <- s.saveToolLoops(context.Background()) }()
-	close(store.release)
+	close(gate.release)
 	for _, done := range []chan error{first, second} {
 		select {
 		case err := <-done:
@@ -143,11 +144,11 @@ func TestToolLoopSnapshotDedupConcurrentChanges(t *testing.T) {
 	if _, err := store.Setting(context.Background(), toolLoopsSetting, &rows); err != nil || len(rows) != 1 || rows[0].Checks != 4 {
 		t.Fatalf("newer snapshot was lost: %+v, %v", rows, err)
 	}
-	before := loopSettingPuts(base)
+	before := loopSettingPuts(store)
 	if err := s.saveToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if loopSettingPuts(base) != before {
+	if loopSettingPuts(store) != before {
 		t.Fatal("completed concurrent snapshot was written again")
 	}
 }

@@ -181,6 +181,8 @@ type legacyUIPlace struct {
 	WebBundle     *extwire.WebBundlePlace `json:"-"`
 	FallbackUI    string                  `json:"-"`
 	DefaultHidden bool                    `json:"-"`
+	// Upload as on the new path; an app old enough for these keys never uploads
+	Upload *extension.UIUpload `json:"-"`
 }
 
 func legacyUIPlaces(us []UIPlace) []legacyUIPlace {

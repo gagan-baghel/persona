@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +20,8 @@ import (
 // memBlockerStore (todoBlockerStore) so sweepAdmissionQueue and blocker persistence work in memory.
 type memBlockerQueueStore struct {
 	*profileTaskStore
-	b *memBlockerStore
+	b      *memBlockerStore
+	sweeps atomic.Int32 // TaskPlansQueued calls
 }
 
 func newMemBlockerQueueStore() *memBlockerQueueStore {
@@ -33,6 +35,7 @@ func newMemBlockerQueueStore() *memBlockerQueueStore {
 }
 
 func (m *memBlockerQueueStore) TaskPlansQueued(_ context.Context, _ time.Time) ([]db.TaskPlanRow, error) {
+	m.sweeps.Add(1)
 	m.planMu.Lock()
 	defer m.planMu.Unlock()
 	out := make([]db.TaskPlanRow, 0, len(m.plans))

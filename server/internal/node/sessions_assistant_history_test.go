@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -7,7 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 // B4: the assistant history window (sessions.history with assistant:true) must list the Codex assistant
@@ -45,7 +47,7 @@ func TestAssistantHistoryIncludesArchivedCodexAssistant(t *testing.T) {
 
 	since := time.Now().Add(-120 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	ans := historyCall(t, n, map[string]any{"assistant": true, "since": since, "limit": 200})
-	var row *sessionhistory.Row
+	var row *historywire.Row
 	for i := range ans.Rows {
 		if ans.Rows[i].Session.SessionID == id {
 			row = &ans.Rows[i]
@@ -90,7 +92,7 @@ func TestAssistantHistoryListsClaudeAssistantTranscripts(t *testing.T) {
 		"since":     now.Add(-90 * 24 * time.Hour).UTC().Format(time.RFC3339Nano),
 		"limit":     200,
 	})
-	var found *sessionhistory.Row
+	var found *historywire.Row
 	for i := range ans.Rows {
 		if ans.Rows[i].Session.SessionID == id {
 			found = &ans.Rows[i]
@@ -99,7 +101,7 @@ func TestAssistantHistoryListsClaudeAssistantTranscripts(t *testing.T) {
 	if found == nil {
 		t.Fatalf("old Claude assistant transcript missing: %+v", ans.Rows)
 	}
-	if !found.Session.Assistant || found.Source != sessionhistory.SourceClaude {
+	if !found.Session.Assistant || found.Source != historywire.SourceClaude {
 		t.Errorf("row = assistant=%v source=%q", found.Session.Assistant, found.Source)
 	}
 	if found.Session.Cwd != identity.AssistantDir(n.home) {

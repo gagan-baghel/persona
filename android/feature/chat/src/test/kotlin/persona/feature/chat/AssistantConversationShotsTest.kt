@@ -276,7 +276,7 @@ class AssistantConversationShotsTest {
                 // Read-only audit cards never render interactive action buttons.
                 rule.onNodeWithText("开始", substring = false).assertDoesNotExist()
                 rule.onNodeWithText("编辑", substring = false).assertDoesNotExist()
-                rule.onNodeWithText("不开", substring = false).assertDoesNotExist()
+                rule.onNodeWithText("暂不启动", substring = false).assertDoesNotExist()
                 rule.onNodeWithText("发送", substring = false).assertDoesNotExist()
                 // Structured audit cards render readable content in newest-first order.
                 rule.onNodeWithTag("background-audit-card-notice-feed").assertIsDisplayed()

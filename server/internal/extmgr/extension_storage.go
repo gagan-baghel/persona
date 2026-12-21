@@ -26,10 +26,10 @@ type businessStorage interface {
 }
 
 func (ps *extensions) storageScope(p *extension.Extension, run string) (storage.Scope, error) {
-	if p == nil || !p.Record.UsesPublicRuntime() || p.Record.Granted.Storage == nil || run == "" {
+	if p == nil || !p.Record.UsesPublicRuntime() || p.Record.Granted.Storage == nil && p.Record.Granted.Secrets == nil || run == "" {
 		return storage.Scope{}, storage.ErrDenied
 	}
-	return storage.Scope{Plugin: p.Record.StorageKey(), PublicID: p.Record.ID, InstalledAt: p.Record.InstalledAt, UpdatedAt: p.Record.UpdatedAt, Run: run, Granted: p.Record.Granted.Storage}, nil
+	return storage.Scope{Plugin: p.Record.StorageKey(), PublicID: p.Record.ID, InstalledAt: p.Record.InstalledAt, UpdatedAt: p.Record.UpdatedAt, Run: run, Granted: p.Record.Granted.Storage, Secrets: p.Record.Granted.Secrets}, nil
 }
 
 func loadBusinessStorage(data json.RawMessage) (storage.State, error) {
@@ -91,8 +91,8 @@ func (ps *extensions) storageCall(ctx context.Context, p *extension.Extension, m
 		return nil, storeError(ctx, err)
 	}
 	scope, err := ps.storageScope(p, host.InvocationRun(ctx))
-	if err != nil {
-		return nil, storeError(ctx, err)
+	if err != nil || scope.Granted == nil {
+		return nil, storeError(ctx, storage.ErrDenied)
 	}
 	if wire.ValidateParams(method, params) != nil {
 		return nil, storeError(ctx, storage.ErrInvalid)
@@ -137,7 +137,7 @@ func storageCallUpdate(scope storage.Scope, method string, params json.RawMessag
 // storageStart binds the run in the same initialize attempt before any guest
 // storage access. Replacing a run fences previous queue leases as unknown.
 func (ps *extensions) storageStart(ctx context.Context, p *extension.Extension) error {
-	if p.Record.Granted.Storage == nil {
+	if p.Record.Granted.Storage == nil && p.Record.Granted.Secrets == nil {
 		return nil
 	}
 	backend, err := ps.storageBackend()
@@ -174,25 +174,16 @@ func (h *Manager) storageRoutes(api *http.ServeMux) {
 	owner := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			p := principalOf(r.Context())
-			if !p.Owner || p.Extension != "" || h.extensions == nil {
+			if !p.Owner || p.Extension != "" || p.Paired || p.Role == roleAnswer || h.extensions == nil {
 				writeExtensionResponseError(w, r, http.StatusForbidden, "permission_denied", i18n.Err("extension-storage.denied"))
 				return
 			}
 			next(w, r)
 		}
 	}
-	scopeOf := func(r *http.Request) (storage.Scope, businessStorage, error) {
-		p := h.extensions.reg.SnapshotExact(r.PathValue("id"))
-		scope, err := h.extensions.storageScope(p, "owner-restore")
-		if err != nil {
-			return scope, nil, err
-		}
-		scope.Owner = true
-		backend, err := h.extensions.storageBackend()
-		return scope, backend, err
-	}
 	api.HandleFunc("GET /api/v1/extensions/{id}/-/storage/retained", owner(func(w http.ResponseWriter, r *http.Request) {
-		scope, backend, err := scopeOf(r)
+		scope := storage.Scope{PublicID: r.PathValue("id"), Owner: true}
+		backend, err := h.extensions.storageBackend()
 		if err != nil {
 			writeStorageHTTPError(w, r, err)
 			return
@@ -206,23 +197,51 @@ func (h *Manager) storageRoutes(api *http.ServeMux) {
 		}
 		writeExtensionJSON(w, r, map[string]any{"items": rows})
 	}))
+	api.HandleFunc("POST /api/v1/extensions/{id}/-/storage/purge", owner(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Source     string    `json:"source"`
+			Generation time.Time `json:"generation"`
+		}
+		if !readStorageRequest(w, r, &in) || in.Source == "" || len(in.Source) > 80 || in.Generation.IsZero() {
+			writeStorageHTTPError(w, r, storage.ErrInvalid)
+			return
+		}
+		scope := storage.Scope{PublicID: r.PathValue("id"), InstalledAt: in.Generation, Owner: true}
+		ps := h.extensions
+		ps.packageMu.Lock()
+		defer ps.packageMu.Unlock()
+		purged, err := ps.reg.PurgeRetainedSpace(r.Context(), scope, in.Source, actorOr(r, "owner"))
+		var left *extension.LeftoverError
+		if errors.As(err, &left) {
+			h.logf("extensions: removing retained files in %s: %v", left.Path, left.Err)
+			writeExtensionResponseError(w, r, http.StatusInternalServerError, "cleanup_failed",
+				i18n.Err("extension-storage.cleanup_failed", i18n.Args{"path": left.Path}))
+			return
+		}
+		if err != nil {
+			h.logf("extensions: purging retained data for %s: %v", scope.PublicID, err)
+			writeStorageHTTPError(w, r, err)
+			return
+		}
+		writeExtensionJSON(w, r, map[string]bool{"purged": purged})
+	}))
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/storage/restore", owner(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Source    string `json:"source"`
 			RequestID string `json:"request_id"`
 		}
-		reader := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-		reader.DisallowUnknownFields()
-		if reader.Decode(&in) != nil || in.Source == "" || len(in.Source) > 80 || len(in.RequestID) > 80 || in.RequestID == "" {
+		if !readStorageRequest(w, r, &in) || in.Source == "" || len(in.Source) > 80 || len(in.RequestID) > 80 || in.RequestID == "" {
 			writeStorageHTTPError(w, r, storage.ErrInvalid)
 			return
 		}
-		var extra any
-		if reader.Decode(&extra) != io.EOF {
-			writeStorageHTTPError(w, r, storage.ErrInvalid)
+		p := h.extensions.reg.SnapshotExact(r.PathValue("id"))
+		scope, err := h.extensions.storageScope(p, "owner-restore")
+		if err != nil {
+			writeStorageHTTPError(w, r, err)
 			return
 		}
-		scope, backend, err := scopeOf(r)
+		scope.Owner = true
+		backend, err := h.extensions.storageBackend()
 		if err != nil {
 			writeStorageHTTPError(w, r, err)
 			return
@@ -254,6 +273,12 @@ func (h *Manager) storageRoutes(api *http.ServeMux) {
 		h.extensions.apply(h.extensions.storageRuntimeContext(), scope.PublicID)
 		writeExtensionJSON(w, r, map[string]bool{"restored": true})
 	}))
+}
+
+func readStorageRequest(w http.ResponseWriter, r *http.Request, in any) bool {
+	reader := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	reader.DisallowUnknownFields()
+	return reader.Decode(in) == nil && reader.Decode(new(any)) == io.EOF
 }
 
 func writeStorageHTTPError(w http.ResponseWriter, r *http.Request, err error) {

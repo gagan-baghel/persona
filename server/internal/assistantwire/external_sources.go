@@ -106,6 +106,7 @@ type ExternalWatchInput struct {
 	SessionID       ExternalWatchSessionID `json:"session_id,omitempty"`
 	NewConversation bool                   `json:"new_conversation,omitempty"`
 	Space           string                 `json:"space,omitempty"`
+	AckText         string                 `json:"ack_text,omitempty"`
 }
 
 // ExternalWatch is a persisted deterministic watch rule.
@@ -142,10 +143,17 @@ type ExternalPolicy struct {
 }
 
 type ExternalPreFilter struct {
+	Kinds    []string `json:"kinds,omitempty"`
 	Keywords []string `json:"keywords,omitempty"`
 	Mentions []string `json:"mentions,omitempty"`
 	Senders  []string `json:"senders,omitempty"`
 }
+
+const (
+	ExternalMentionMe     = "me"
+	ExternalMentionAll    = "all"
+	ExternalMentionDirect = "dm"
+)
 
 type ExternalScopedPolicy struct {
 	ExternalRef ExternalRef    `json:"external_ref"`
@@ -282,6 +290,11 @@ type ExternalInboxSignal string
 
 const ExternalInboxSignalAction ExternalInboxSignal = "code_action"
 
+// ExternalEventKind is the source's structured kind for one observed event (for example
+// "review_requested" or "comment"). The vocabulary is provider-defined and open; an empty
+// value means the source gave no kind. Watch pre-filters match it case-insensitively.
+type ExternalEventKind string
+
 // ExternalInboxEvent is the durable routing input for one observed source event.
 type ExternalInboxEvent struct {
 	Key          string              `json:"key"`
@@ -292,6 +305,7 @@ type ExternalInboxEvent struct {
 	Cursor       string              `json:"cursor"`
 	Title        string              `json:"title"`
 	Summary      string              `json:"summary"`
+	Kind         ExternalEventKind   `json:"kind,omitempty"`
 	Senders      []string            `json:"senders,omitempty"`
 	Mentions     []string            `json:"mentions,omitempty"`
 	URL          string              `json:"url,omitempty"`

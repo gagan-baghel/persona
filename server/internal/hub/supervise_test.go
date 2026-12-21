@@ -57,7 +57,7 @@ func TestSupervisedTaskOverTheBus(t *testing.T) {
 	editSessions(n.m, func([]proto.Session) []proto.Session {
 		return []proto.Session{{SessionID: "main-1", Cwd: convDir, Title: "Persona", UpdatedAt: time.Now().UTC()}}
 	})
-	n.known["main-1"] = true
+	n.known["main-1"], n.items = true, []proto.Item{{Role: "user", Kind: proto.KindText, Text: "部署 hub"}}
 	box := connectTaskNode(t, h, "box")
 	// The main conversation supervises its own tasks here: the background supervisor that takes them by default (#4927)
 	// is internal/assistant/supervise_background_test.go's.
@@ -249,7 +249,7 @@ func TestSupervisedTaskOverTheBusUnconfirmedTranscriptReleasesHold(t *testing.T)
 	editSessions(n.m, func([]proto.Session) []proto.Session {
 		return []proto.Session{{SessionID: "main-1", Cwd: convDir, Title: "Persona", UpdatedAt: time.Now().UTC()}}
 	})
-	n.known["main-1"] = true
+	n.known["main-1"], n.items = true, []proto.Item{{Role: "user", Kind: proto.KindText, Text: "部署 hub"}}
 	box := connectTaskNode(t, h, "box")
 	mainSupervises := true
 	if err := store.PutSetting(ctx, "assistant", assistant.Settings{MachineID: "server", Main: "main-1", Timezone: "Asia/Shanghai",

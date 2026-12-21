@@ -6,11 +6,12 @@
 // trailing control; the arrow keys, Home and End move along it and choose, as in a radio group.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type RefObject } from "react";
 import { t } from "../../i18n";
-import { TIERS } from "../../lib/inbox";
+import { TIERS } from "../../lib/inbox-list";
 import { type BarChoice, type BarEntry } from "../../lib/inbox-bar";
 import type { Grouping } from "../../lib/inbox-groups";
 import { cx, Menu, useMenu } from "../../ui/atoms";
 import { CountBadge } from "../../ui/CountBadge";
+import { Icon } from "../../ui/icons";
 import { nextTab } from "../../ui/roving";
 import { useSidewaysRow } from "../../ui/use-sideways-row";
 
@@ -59,9 +60,8 @@ function useBeyond(ref: RefObject<HTMLElement | null>, key: string): { left: num
   return { ...beyond, measure };
 }
 
-// How a list's rows are grouped (Lucide's list-tree), not which show: apart from the filter mark, as iOS keeps its
-// capsule's grouping control apart from its filter (DESIGN_SYSTEM 3.4 "List controls").
-const GROUPING_MARK = "M21 12h-8M21 6H8M21 18h-8M3 6v4c0 1.1.9 2 2 2h3M3 10v6c0 1.1.9 2 2 2h3";
+// How a list's rows are grouped (the icon library's list-tree), not which show: apart from the filter mark, as iOS keeps
+// its capsule's grouping control apart from its filter (DESIGN_SYSTEM 3.4 "List controls").
 
 /** The grouping menu's button: IconButton's look and size, the menu said to assistive technology, drawn here as the
  *  Agents list draws its own list menu button (Sidebar's ListMenuButton). Not IconButton with a mark in the icon set:
@@ -69,7 +69,7 @@ const GROUPING_MARK = "M21 12h-8M21 6H8M21 18h-8M3 6v4c0 1.1.9 2 2 2h3M3 10v6c0 
 function GroupingButton({ open, onClick }: { open: boolean; onClick: MouseEventHandler<HTMLButtonElement> }) {
   const label = t("inbox-inboxlist.grouping");
   return (
-    // ui-placement-ok: opens the local Inbox list grouping menu
+    // opens the local Inbox list grouping menu
     <button
       type="button"
       aria-label={label}
@@ -83,9 +83,7 @@ function GroupingButton({ open, onClick }: { open: boolean; onClick: MouseEventH
       )}
       style={{ width: 24, height: 24 }}
     >
-      <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d={GROUPING_MARK} />
-      </svg>
+      <Icon name="list-tree" size={13} />
     </button>
   );
 }
@@ -126,7 +124,7 @@ export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGroup
     const name = barChoiceName(e.id);
     const n = e.count ?? 0;
     return (
-      // ui-placement-ok: selects the active Inbox section tab in the section bar
+      // selects the active Inbox section tab in the section bar
       <button
         key={e.id}
         ref={(el) => {
@@ -183,7 +181,7 @@ export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGroup
         <GroupingButton open={Boolean(menu.anchor)} onClick={menu.open} />
       </div>
       {menu.anchor && groupable && (
-        // ui-placement-ok: lists Inbox list grouping options
+        // lists Inbox list grouping options
         <Menu anchor={menu.anchor} onClose={menu.close} align="right" width={180} header={t("inbox-inboxlist.grouping")}
           items={(["source", "channel", "time"] as const).filter((g) => g !== "channel" || channels || grouping === "channel").map((g) => ({
             key: g,

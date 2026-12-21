@@ -33,7 +33,10 @@ final class SlashMenuTests: XCTestCase {
         field.typeText("/")
         let menu = app.descendants(matching: .any)["slash-menu"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5), "no / list:\n\(app.debugDescription)")
-        XCTAssertTrue(app.buttons["slash-menu./compact"].exists)
+        let compact = app.buttons["slash-menu./compact"]
+        XCTAssertTrue(compact.exists)
+        XCTAssertLessThanOrEqual(menu.frame.maxY, field.frame.minY + 1, "slash menu must stay above the editor")
+        XCTAssertTrue(compact.isHittable, "slash menu item above the editor must be reachable")
         shot(app, "open")
 
         field.typeText("co") // filters: /compact and /context, not the quick messages
@@ -70,6 +73,24 @@ final class SlashMenuTests: XCTestCase {
         XCTAssertEqual(field.value as? String, "/context")
         // "/context" is still a lone "/" word: the list must not open again for the draft it was picked into.
         XCTAssertFalse(app.descendants(matching: .any)["slash-menu"].firstMatch.exists, "the list opened again on the picked command")
+        clear(field)
+    }
+
+    @MainActor func testTappingTranscriptOutsideSlashMenuDismissesCleanly() {
+        let app = launch()
+        let field = composer(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 20), "no composer:\n\(app.debugDescription)")
+        field.tap()
+        clear(field)
+        field.typeText("/")
+        let menu = app.descendants(matching: .any)["slash-menu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "no / list:\n\(app.debugDescription)")
+        XCTAssertTrue(app.buttons["slash-menu./compact"].isHittable)
+
+        // Tap transcript area above the nonmodal menu: dismisses menu cleanly while preserving draft.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5), "tapping transcript did not dismiss slash menu")
+        XCTAssertEqual(field.value as? String, "/", "dismissing slash menu must preserve draft text")
         clear(field)
     }
 

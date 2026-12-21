@@ -26,7 +26,6 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -51,6 +50,8 @@ type extensionNodes struct {
 	mu sync.Mutex
 	// states: plugin id → machine id → how it is there (what the apps show).
 	states map[string]map[string]proto.PluginNodeState
+	// grants: last lease deadline on known readiness. Withdrawal retires it with the state.
+	grants map[string]map[string]time.Time
 	// packages: "<id>/<version>/<platform>" → the package file sent to machines of that platform.
 	packages map[string]nodePackage
 	// pkgLocks holds the build locks for keys with active or waiting builders.
@@ -119,11 +120,23 @@ func (ps *extensions) keepNodeState(id, version, machine string, st proto.Plugin
 	pn := &ps.nodes
 	pn.mu.Lock()
 	defer pn.mu.Unlock()
+	ps.keepNodeStateLocked(id, version, machine, st)
+}
+
+func (ps *extensions) keepNodeStateLocked(id, version, machine string, st proto.PluginNodeState) {
 	current := ps.reg.SnapshotExact(id)
 	if !nodeRevisionActive(current, st.Revision) || version != "" && current.Record.Version != version {
 		return
 	}
-	pn.set(id, machine, st)
+	if id == imessageExtensionID {
+		if imessageRowPickedMac(current) != machine {
+			return
+		}
+		if st.State == "lease_expired" && ps.nodes.states[id][machine].State != st.State {
+			ps.h.imessageArchive.rotate()
+		}
+	}
+	ps.nodes.set(id, machine, st)
 }
 
 // set records st; pn.mu is held.
@@ -144,10 +157,12 @@ func (ps *extensions) forgetNodeState(pluginID, machine string) {
 	pn := &ps.nodes
 	pn.mu.Lock()
 	defer pn.mu.Unlock()
+	delete(pn.grants[pluginID], machine)
 	keep := ps.nodeMachines(ps.reg.SnapshotExact(pluginID))
 	for m := range pn.states[pluginID] {
 		if m == machine || !slices.Contains(keep, m) {
 			delete(pn.states[pluginID], m)
+			delete(pn.grants[pluginID], m)
 		}
 	}
 }
@@ -166,6 +181,7 @@ func (ps *extensions) dropNodePackages(id string) {
 	}
 	if keepVersion == "" {
 		delete(pn.states, id)
+		delete(pn.grants, id)
 	}
 	for key, pkg := range pn.packages {
 		rest, ok := strings.CutPrefix(key, id+"/")
@@ -296,10 +312,11 @@ func (ps *extensions) nodeMachines(p *extension.Extension) []string {
 // nodeRunsOn says whether p's program should run on m now: the plugin is on and set up, m is picked, and the program
 // has a build for m's platform.
 func (ps *extensions) nodeRunsOn(ctx context.Context, p *extension.Extension, m *Machine) bool {
-	if p.Manifest.NodeProgram() == nil || !p.Record.Enabled || p.Problem != "" || len(ps.reg.Missing(ctx, p)) > 0 {
-		return false
-	}
-	if !slices.Contains(ps.nodeMachines(p), m.cfg.ID) {
+	return ps.nodeSelected(p, m) && len(ps.reg.Missing(ctx, p)) == 0
+}
+
+func (ps *extensions) nodeSelected(p *extension.Extension, m *Machine) bool {
+	if p.Manifest.NodeProgram() == nil || !p.Record.Enabled || p.Problem != "" || !slices.Contains(ps.nodeMachines(p), m.cfg.ID) {
 		return false
 	}
 	m.mu.Lock()
@@ -497,7 +514,7 @@ func (ps *extensions) nodeInit(ctx context.Context, p *extension.Extension) (jso
 		Active: map[string][]string{}}
 	if ps.h != nil {
 		params.Hub.Build = ps.h.build.Number
-		params.Hub.Timezone = ps.h.userLocation().String()
+		params.Hub.Timezone = ps.h.userWireTZName()
 	}
 	return json.Marshal(params)
 }
@@ -674,10 +691,20 @@ func (h *Manager) syncExtensionNodes(ctx context.Context, m *Machine) error {
 	if programs == nil {
 		programs = []proto.PluginNodeProgram{}
 	}
+	var states proto.PluginNodeStates
+	// Pre-identity nodes may still support programs. Confirm that before
+	// sending a sync, even when the desired set is empty.
+	if !identityAware {
+		if err := m.call(ctx, "plugin.node.status", nil, &states); err != nil {
+			if nodeOutdated(err) {
+				return nil
+			}
+			return err
+		}
+	}
 	if !ps.nodeSnapshotCurrent(all) {
 		return nil
 	}
-	var states proto.PluginNodeStates
 	if err := m.call(ctx, "plugin.node.sync", proto.PluginNodeSync{Revision: syncRevision, Programs: programs, Installed: installed, InstalledSlots: slots, Identity: identityAware}, &states); err != nil &&
 		!nodeOutdated(err) {
 		h.logf("[%s] plugins' programs: %v", m.cfg.ID, err)
@@ -692,7 +719,16 @@ func (h *Manager) syncExtensionNodes(ctx context.Context, m *Machine) error {
 func (h *Manager) syncExtensionNode(ctx context.Context, p *extension.Extension, m *Machine, online bool) *proto.PluginNodeProgram {
 	ps := h.extensions
 	id := p.Record.ID
-	if !ps.nodeRunsOn(ctx, p, m) {
+	if !ps.nodeSelected(p, m) {
+		ps.forgetNodeState(id, m.cfg.ID)
+		return nil
+	}
+	if missing, err := ps.reg.MissingWithReadError(ctx, p); err != nil || len(missing) != 0 {
+		// A failed read cannot revoke a known lease. Keep just this version
+		// through sync, without a start, new secrets or a longer deadline.
+		if until, _ := h.leaseGrant(m.cfg.ID, id); err != nil && until.After(h.leaseNow()) {
+			return nodeProgram(p, "")
+		}
 		ps.forgetNodeState(id, m.cfg.ID)
 		return nil
 	}
@@ -706,13 +742,17 @@ func (h *Manager) syncExtensionNode(ctx context.Context, p *extension.Extension,
 		// an older node keeps its built-in reader and the row shows the existing update-personad state.
 		blocked := proto.PluginNodeState{ID: proto.PluginNodeExtensionID(id), Version: p.Record.Version, Revision: extensionNodeRevision(p)}
 		switch {
-		case !approvedIMessageProvider(p.Record, h.marketSpec):
+		case !h.approvedIMessageReader(p.Record, p.Manifest):
 			blocked.State, blocked.Error = "error", i18n.T(h.contextLang(ctx), "hub-imessage.reader_not_official")
 			ps.keepNodeState(id, p.Record.Version, m.cfg.ID, blocked)
 			return nil
 		case !m.handsOff(id):
 			blocked.State, blocked.Error = extensionNodeOutdated, i18n.T(h.contextLang(ctx), "hub-extension_nodes.node_outdated")
 			ps.keepNodeState(id, p.Record.Version, m.cfg.ID, blocked)
+			return nil
+		}
+		reader := h.imessageProvider.Load()
+		if reader == nil || reader.Machine() != m.cfg.ID || !reader.revision.Equal(p.Record.UpdatedAt) {
 			return nil
 		}
 	}
@@ -722,6 +762,11 @@ func (h *Manager) syncExtensionNode(ctx context.Context, p *extension.Extension,
 	// writes none was such an answer (#13643); a sync asked after a report records a newer state, as it should.
 	ps.keepNodeState(id, p.Record.Version, m.cfg.ID, st)
 	return prog
+}
+
+func nodeProgram(p *extension.Extension, digest string) *proto.PluginNodeProgram {
+	return &proto.PluginNodeProgram{ID: proto.PluginNodeExtensionID(p.Record.ID), Version: p.Record.Version, Digest: digest,
+		StorageID: proto.PluginNodeStorageID(p.Record.StorageID), Revision: extensionNodeRevision(p)}
 }
 
 // startExtensionNode sends m p's package (unless it has it) and starts it; the program to keep there, nil when the node
@@ -754,8 +799,8 @@ func (h *Manager) startExtensionNode(ctx context.Context, p *extension.Extension
 	if err != nil {
 		return fail(err)
 	}
-	prog := proto.PluginNodeProgram{ID: proto.PluginNodeExtensionID(id), Version: p.Record.Version, Digest: pkg.digest, StorageID: proto.PluginNodeStorageID(p.Record.StorageID), Revision: extensionNodeRevision(p)}
-	if err := putNodePackage(ctx, m, prog, pkg, func() (*os.File, error) {
+	prog := nodeProgram(p, pkg.digest)
+	if err := putNodePackage(ctx, m, *prog, pkg, func() (*os.File, error) {
 		return ps.openNodePackage(p, platform, pkg)
 	}); err != nil {
 		return fail(err)
@@ -774,18 +819,22 @@ func (h *Manager) startExtensionNode(ctx context.Context, p *extension.Extension
 		keep = extension.KeepLease
 	}
 	start := proto.PluginNodeStart{ID: proto.PluginNodeExtensionID(id), StorageID: proto.PluginNodeStorageID(p.Record.StorageID), Revision: extensionNodeRevision(p), Name: p.Manifest.Name, Version: p.Record.Version, Command: cmd, Args: n.Args, Env: n.Env,
-		RPC: n.SpeaksRPC(), HTTP: n.HTTP, Keep: keep, LeaseSeconds: int(extensionLease / time.Second), Init: proto.PluginNodeInitPayload(init)}
+		RPC: n.SpeaksRPC(), HTTP: n.HTTP, AgentRuntimes: n.Permissions.AgentRuntimes, Keep: keep, LeaseSeconds: int(extensionLease / time.Second), Init: proto.PluginNodeInitPayload(init)}
 	granted := h.leaseNow().Add(extensionLease)
 	if err := m.call(ctx, "plugin.node.start", start, &st); err != nil {
 		st.Version = p.Record.Version
 		if !nodeOutdated(err) {
 			st.State, st.Error = "error", err.Error()
-			return st, &prog // keep the package there: the version before it may be running (a rollback)
+			return st, prog // keep the package there: the version before it may be running (a rollback)
 		}
 		return fail(err)
 	}
-	h.noteLeaseGrant(m.cfg.ID, id, granted) // started on known readiness: its first lease
-	return st, &prog
+	ps.nodes.mu.Lock()
+	if sameExtensionRevision(ps.reg.SnapshotExact(id), p) {
+		ps.nodes.grant(id, m.cfg.ID, granted)
+	}
+	ps.nodes.mu.Unlock()
+	return st, prog
 }
 
 // nodeOutdated says whether err is a node that does not know plugins' programs (before #1830: its handle answers
@@ -864,10 +913,10 @@ func (h *Manager) renewExtensionLeases(ctx context.Context) {
 		var left time.Duration
 		for _, p := range snaps {
 			id := p.Record.ID
-			switch eligible, unknownNow := ps.leaseEligibility(p, m, ready, readErr); {
-			case eligible:
-				known = append(known, id)
-			case unknownNow:
+			switch {
+			case !ps.nodeSelected(p, m) || readErr == nil && !ready[id]:
+				h.forgetLeaseGrant(m.cfg.ID, id)
+			case readErr != nil:
 				if until, ok := h.leaseGrant(m.cfg.ID, id); ok && until.Sub(now) >= time.Second {
 					unknown = append(unknown, id)
 					if rest := until.Sub(now); left == 0 || rest < left {
@@ -875,7 +924,7 @@ func (h *Manager) renewExtensionLeases(ctx context.Context) {
 					}
 				}
 			default:
-				h.forgetLeaseGrant(m.cfg.ID, id)
+				known = append(known, id)
 			}
 		}
 		if len(known) == 0 && len(unknown) == 0 {
@@ -912,39 +961,84 @@ func (h *Manager) renewMachineLeases(ctx context.Context, m *Machine, known, unk
 		}
 		return err == nil
 	}
-	if renew(known, extensionLease) {
-		for _, id := range known {
-			h.noteLeaseGrant(m.cfg.ID, id, now.Add(extensionLease))
-		}
+	// A withdrawal can overtake either the renew or the status reply.
+	pending := make(map[string]uint64, len(known))
+	for _, id := range known {
+		_, pending[id] = h.extensions.reg.SnapshotExactWithSettingsEpoch(id)
 	}
+	renewed := renew(known, extensionLease)
 	renew(unknown, left) // the grant stays what it was: nothing is extended on unknown readiness
-	if m.nodePackageRetryDue() {
+	expired := renewed && h.confirmRenewals(renewCtx, m, pending, now)
+	if expired || m.nodePackageRetryDue() || h.extensions.machineHasLeaseExpired(m.cfg.ID, known) {
 		go h.syncExtensionNodes(ctx, m)
 	}
 }
 
-// leaseEligibility is nodeRunsOn with the registry's readiness from memory (ready): eligible, or unknown when the
-// readiness could not be read (readErr) for a program that would otherwise run on m; neither: it does not.
-func (ps *extensions) leaseEligibility(p *extension.Extension, m *Machine, ready map[string]bool, readErr error) (eligible, unknown bool) {
-	if p.Manifest.NodeProgram() == nil || !p.Record.Enabled || p.Problem != "" || !slices.Contains(ps.nodeMachines(p), m.cfg.ID) {
-		return false, false
+// A node acknowledges renew even for an expired run. Only after a gap
+// (including a manager restart) ask once for status. A lost reply leaves the
+// grant lapsed so the next round retries. Only sync can restart a program.
+func (h *Manager) confirmRenewals(ctx context.Context, m *Machine, pending map[string]uint64, now time.Time) bool {
+	ps := h.extensions
+	pn := &ps.nodes
+	// A slow renewal can itself cross the old deadline.
+	received := h.leaseNow()
+	pn.mu.Lock()
+	for id, epoch := range pending {
+		if ps.reg.SettingsMoved(id, epoch) {
+			delete(pending, id)
+		} else if pn.grants[id][m.cfg.ID].After(received) {
+			pn.grants[id][m.cfg.ID] = now.Add(extensionLease)
+			delete(pending, id)
+		}
 	}
-	m.mu.Lock()
-	goos, goarch := m.info.OS, m.info.Arch
-	m.mu.Unlock()
-	if !p.Manifest.NodeRuns(goos, goarch) {
-		return false, false
+	pn.mu.Unlock()
+	if len(pending) == 0 {
+		return false
 	}
-	if readErr != nil {
-		return false, true
+	var states proto.PluginNodeStates
+	if err := m.call(ctx, "plugin.node.status", nil, &states); err != nil {
+		return false
 	}
-	return ready[p.Record.ID], false
+	pn.mu.Lock()
+	defer pn.mu.Unlock()
+	expired := false
+	for _, st := range states.Programs {
+		id := st.ID.String()
+		// Revision zero survives a machine or secret withdrawal on older nodes.
+		epoch, requested := pending[id]
+		if !requested || ps.reg.SettingsMoved(id, epoch) {
+			continue
+		}
+		p := ps.reg.SnapshotExact(id)
+		if !nodeRevisionActive(p, st.Revision) || p.Record.Version != st.Version {
+			continue
+		}
+		switch st.State {
+		case "lease_expired":
+			if id == imessageExtensionID {
+				ps.keepNodeStateLocked(id, st.Version, m.cfg.ID, st)
+			}
+			expired = true
+		case "running", "starting":
+			pn.grant(id, m.cfg.ID, now.Add(extensionLease))
+		}
+	}
+	return expired
 }
 
-// leaseGrants are, by machine and plugin, until when the last lease granted on known readiness runs.
-type leaseGrants struct {
-	mu sync.Mutex
-	m  map[string]map[string]time.Time
+func (ps *extensions) machineHasLeaseExpired(machine string, ids []string) bool {
+	if ps == nil {
+		return false
+	}
+	pn := &ps.nodes
+	pn.mu.Lock()
+	defer pn.mu.Unlock()
+	for _, id := range ids {
+		if pn.states[id][machine].State == "lease_expired" {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Manager) leaseNow() time.Time {
@@ -954,32 +1048,30 @@ func (h *Manager) leaseNow() time.Time {
 	return time.Now()
 }
 
-func (h *Manager) noteLeaseGrant(machine, id string, until time.Time) {
-	g := &h.leaseGrants
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.m == nil {
-		g.m = map[string]map[string]time.Time{}
+// grant records the deadline on known readiness. pn.mu is held.
+func (pn *extensionNodes) grant(id, machine string, until time.Time) {
+	if pn.grants == nil {
+		pn.grants = map[string]map[string]time.Time{}
 	}
-	if g.m[machine] == nil {
-		g.m[machine] = map[string]time.Time{}
+	if pn.grants[id] == nil {
+		pn.grants[id] = map[string]time.Time{}
 	}
-	g.m[machine][id] = until
+	pn.grants[id][machine] = until
 }
 
 func (h *Manager) leaseGrant(machine, id string) (time.Time, bool) {
-	g := &h.leaseGrants
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	until, ok := g.m[machine][id]
+	pn := &h.extensions.nodes
+	pn.mu.Lock()
+	defer pn.mu.Unlock()
+	until, ok := pn.grants[id][machine]
 	return until, ok
 }
 
 func (h *Manager) forgetLeaseGrant(machine, id string) {
-	g := &h.leaseGrants
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.m[machine], id)
+	pn := &h.extensions.nodes
+	pn.mu.Lock()
+	defer pn.mu.Unlock()
+	delete(pn.grants[id], machine)
 }
 
 // refreshLeaseReadiness reads the registry's readiness again after a change, so the next lease round answers from
@@ -1003,9 +1095,15 @@ func (h *Manager) extensionNodeEvent(m *Machine, event string, params json.RawMe
 	switch event {
 	case "plugin.node.state":
 		var st proto.PluginNodeState
-		// A late word from a machine of a plugin that is gone (its "stopped" after the uninstall) is not kept.
-		if json.Unmarshal(params, &st) == nil && st.ID != "" && h.extensions.reg != nil {
-			h.extensions.keepNodeState(st.ID.String(), st.Version, m.cfg.ID, st)
+		if json.Unmarshal(params, &st) != nil || st.ID == "" || h.extensions.reg == nil {
+			return
+		}
+		// Reports can update a tracked run, never recreate one after withdrawal.
+		pn := &h.extensions.nodes
+		pn.mu.Lock()
+		defer pn.mu.Unlock()
+		if _, tracked := pn.states[st.ID.String()][m.cfg.ID]; tracked {
+			h.extensions.keepNodeStateLocked(st.ID.String(), st.Version, m.cfg.ID, st)
 		}
 	case "plugin.node.event":
 		var e proto.PluginNodeEvent
@@ -1013,7 +1111,8 @@ func (h *Manager) extensionNodeEvent(m *Machine, event string, params json.RawMe
 			return
 		}
 		id := e.ID.String()
-		if !nodeRevisionActive(h.extensions.reg.SnapshotExact(id), e.Revision) {
+		// The Messages node only answers reads. It cannot originate events.
+		if id == imessageExtensionID || !nodeRevisionActive(h.extensions.reg.SnapshotExact(id), e.Revision) {
 			return
 		}
 		if hp := h.extensions.get(id); hp != nil && hp.proc != nil && hp.proc.Spec().RPC {
@@ -1033,7 +1132,19 @@ func (h *Manager) nodesCall(ctx context.Context, id string, params json.RawMessa
 	if err := json.Unmarshal(params, &p); err != nil || p.Machine == "" || p.Method == "" {
 		return nil, &rpc.Error{Code: extension.CodeUnsupported, Message: "nodes.call: machine and method"}
 	}
-	pl := h.extensions.reg.GetExact(id)
+	pl := h.extensions.reg.SnapshotExact(id)
+	if id == imessageExtensionID && pl != nil && pl.Record.Source == extension.SourceBuiltin {
+		reader := h.imessageProvider.Load()
+		if reader == nil || reader.machineID != p.Machine || !reader.revision.Equal(pl.Record.UpdatedAt) || h.imessageMachine(pl) != p.Machine {
+			return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "nodes.call: not the selected Mac"}
+		}
+		if err := h.authorizeIMessageCall(p.Method, p.Params); err != nil {
+			return nil, err
+		}
+		var out json.RawMessage
+		err := h.callIMessageMac(ctx, p.Machine, h.imessageEpoch.Load(), p.Method, p.Params, &out)
+		return out, err
+	}
 	if pl == nil || pl.Manifest.NodeProgram() == nil {
 		return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "nodes.call: the plugin has no program on computers"}
 	}
@@ -1045,24 +1156,16 @@ func (h *Manager) nodesCall(ctx context.Context, id string, params json.RawMessa
 	if m == nil || !h.extensions.nodeRunsOn(ctx, pl, m) {
 		return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: fmt.Sprintf("nodes.call: not switched on for machine %s", p.Machine)}
 	}
+	var generation *string
 	if builtinNodeHandoff(id) {
+		generation = h.imessageArchive.generation.Load()
 		// #16271: only the approved official Messages package may use the imessage node contract, and its calls are
 		// scoped to the reader's list and contact-scoped content reads (imessageNodeCallScope).
-		if !approvedIMessageProvider(pl.Record, h.marketSpec) {
+		if !h.approvedIMessageReader(pl.Record, pl.Manifest) {
 			return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "nodes.call: only the official Messages extension may read Messages"}
 		}
-		if err := imessageNodeCallScope(p.Method, p.Params); err != nil {
+		if err := h.authorizeIMessageCall(p.Method, p.Params); err != nil {
 			return nil, err
-		}
-		// Hand to Persona is enforced by the host, not trusted to the package (design §5):
-		// imessageContentHanded is a lock-free atomic snapshot of the bridge (presence + the live Hand-to-Persona
-		// AI flag), the live visibility config combined with the record's published capability bit, and the derived
-		// Package record E (the switch applied to the registry under the per-id lock). It never takes the connector
-		// Registry lock, so an off AI/visibility flip closes the gate before its reconcile runs. Otherwise the four
-		// content reads answer not_handed (including the pre-reconciliation window and a generic switch changed
-		// while held). connector.list stays allowed via scope.
-		if imessageContentMethod(p.Method) && !h.imessageContentHanded() {
-			return nil, &rpc.Error{Code: imessagewire.CodeNotHanded, Message: "Hand to Persona is off for Messages"}
 		}
 	}
 	if !m.isOnline() {
@@ -1080,8 +1183,10 @@ func (h *Manager) nodesCall(ctx context.Context, id string, params json.RawMessa
 		cctx, cancel := context.WithTimeout(ctx, opAuthorizeCallBudget)
 		defer cancel()
 		ctx = cctx
-		// Refuse a stale node program that predates the Hub's package revision instead of letting it answer with the
-		// old quiet-refresh behavior. Nodes too old for these fields ignore them; unknown_method below covers those.
+	}
+	if authorize || id == imessageExtensionID {
+		// A previous release must not answer after a package switch. Older
+		// nodes ignore these fields and the host checks again on return.
 		call.Version = pl.Record.Version
 		call.Revision = extensionNodeRevision(pl)
 	}
@@ -1090,6 +1195,10 @@ func (h *Manager) nodesCall(ctx context.Context, id string, params json.RawMessa
 			return nil, opAuthorizeUpdateRequiredError()
 		}
 		return nil, err
+	}
+	if id == imessageExtensionID && (!m.isOnline() || !sameExtensionRevision(h.imessageRow(), pl) || generation != h.imessageArchive.generation.Load() ||
+		imessageContentMethod(p.Method) && !h.imessageContentHanded()) {
+		return nil, errIMessageArchiveRetired
 	}
 	if authorize {
 		if _, err := parseOpAuthorizeAnswer(out); err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Regression for #21106: two concurrent exclusive task starts targeting the same
@@ -240,7 +241,7 @@ func TestBackendWorkspacePreservesAgyRefusalAndReconcilesLateRuntimeSession(t *t
 		t.Fatal(err)
 	}
 	journal.Launch = &taskworkspace.Launch{UseID: req.UseID, TaskDispatch: true}
-	if err := workspaceWrite(receiptPath, &journal); err != nil {
+	if err := localws.WriteReceipt(receiptPath, &journal); err != nil {
 		t.Fatal(err)
 	}
 	if err := rt.peer.Notify("runtime.sessions", map[string]any{

@@ -7,9 +7,9 @@ const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf
 
 describe("board-sidebar-tree", () => {
   it("keeps the v2 board adapter and goal folding behind the sidebar's dynamic import", () => {
-    const sidebar = read("../../views/Sidebar.tsx");
+    const sidebar = read("../../views/shell/navigation/Sidebar.tsx");
     expect(/^import\s+(?!type\b)[^;]*from\s+["'](\.\.\/)+features\/tasks\/board-sidebar-tree["']/m.test(sidebar)).toBe(false);
-    expect(sidebar).toMatch(/import\(["']\.\.\/features\/tasks\/board-sidebar-tree["']\)/);
+    expect(sidebar).toMatch(/import\(["'](?:\.\.\/)+features\/tasks\/board-sidebar-tree["']\)/);
     expect(read("../../lib/todo-tree.ts")).not.toContain("foldTreeGoals");
   });
 

@@ -3,7 +3,7 @@
     <string name="settings_home_models">模型</string>
     <string name="settings_home_models_detail">为对话和各项功能选择模型</string>
     <string name="settings_home_agents">Agent</string>
-    <string name="settings_home_agents_detail">编码 Agent 与会话分诊</string>
+    <string name="settings_home_agents_detail">编码 Agent 与 Agent 自动跟进</string>
     <string name="settings_home_channels_detail">选择与助手对话的渠道</string>
     <string name="settings_notification_background_title">通知与后台</string>
     <string name="settings_notification_background_checks_header">手机检查</string>
@@ -16,14 +16,14 @@
     <string name="settings_search_empty">没有找到相关设置</string>
     <string name="settings_search_empty_detail">换个名称搜索，或清空搜索内容。</string>
     <string name="settings_search_models_aliases">供应商 模型配置 模型设置 模型方案 方案 模型档位 档位 思考深度 思考强度 用途 密钥 API Key 运行方式</string>
-    <string name="settings_search_agents_aliases">Claude Code Codex Antigravity agy 会话分诊 编码 运行时 herdr 标签名 会话名</string>
-    <string name="settings_search_notifications_aliases">通知设置 通知 通知渠道 电池 保活 自启动 胶囊 悬浮 静音 电脑 锁屏 后台</string>
+    <string name="settings_search_agents_aliases">Claude Code Codex Antigravity agy Agent 自动跟进 会话分诊 编码 运行时 herdr 标签名 会话名 填入终端 放进终端 终端 命令 代码块</string>
+    <string name="settings_search_notifications_aliases">通知设置 只在需要时提醒我 推送分级 通知 通知渠道 电池 保活 自启动 胶囊 悬浮 静音 电脑 锁屏 后台</string>
     <string name="settings_search_connectors_aliases">邮箱 邮件 手机 飞书 Lark 以你的名义发出</string>
     <string name="settings_search_extensions_aliases">扩展 插件 市场</string>
     <string name="settings_search_about_aliases">App 版本 检查更新 APK 安装</string>
     <string name="settings_search_connection_aliases">Hub hub 服务器 状态 诊断 网络 配对 地址</string>
     <string name="settings_search_appearance_aliases">风格 主题 颜色 深色 浅色 外观 密度 紧凑 边距 侧边栏 分开 合并 侧栏图标 侧边栏图标 单色 彩色 图标与导航 侧栏展开对话任务与 Agent 要你处理 自动展开 主对话 回车 回车键 键盘 发送 生成速度 速度 TPS tok/s 吐字速度</string>
-    <string name="settings_search_assistant_aliases">助手资料 记忆 自动整理 关于我 人设 定时任务 自动督办消息 任务跟进 常驻记忆 记忆容量 4 KB 8 KB 16 KB 时区 通知</string>
+    <string name="settings_search_assistant_aliases">助手资料 助手自主推进程度 按步骤推进 全权代办 记忆 自动整理 关于我 人设 定时任务 自动督办消息 任务跟进 常驻记忆 记忆容量 4 KB 8 KB 16 KB 时区 通知 验收落地 守卫 后续待办 跨对话交接 结构化交接</string>
     <string name="settings_model_add_provider">添加供应商</string>
     <string name="settings_model_how_runs">模型运行方式</string>
     <string name="settings_model_how_runs_detail">在模型供应商中管理凭据和连接方式。更换模型不会改变界面或已开启的功能。</string>
@@ -31,7 +31,7 @@
     <string name="settings_home_connectors_detail">邮件、消息与手机数据</string>
     <!-- Inbox Sources (#5308): the same words as iOS and the web. -->
     <string name="settings_inbox_sources">收件箱来源</string>
-    <string name="settings_inbox_sources_detail">哪些来源会往收件箱里放新东西</string>
+    <string name="settings_inbox_sources_detail">管理哪些来源会向收件箱推送新内容</string>
     <string name="settings_search_inbox_sources_aliases">收件箱 来源 订阅 推荐订阅 邮件 静音</string>
     <string name="settings_digital_assistant_title">默认数字助理</string>
     <string name="settings_digital_assistant_detail">侧键长按或手势唤起，附带当前截屏提问</string>
@@ -56,9 +56,9 @@
     <string name="settings_home_prompts">常用提示词</string>
     <string name="settings_home_prompts_detail">可在任意对话中通过 / 调用的提示词</string>
     <string name="settings_search_prompts_aliases">常用提示词 已保存的提示词 提示词 斜杠 / 模板 快捷指令</string>
-    <string name="settings_home_general">通用</string>
+    <string name="settings_home_general">常规</string>
     <string name="settings_home_general_detail">语言、侧边栏、翻译与关于</string>
-    <string name="settings_search_general_aliases">通用 语言 侧边栏 导航 翻译 关于 更新 版本</string>
+    <string name="settings_search_general_aliases">常规 通用 语言 侧边栏 导航 翻译 关于 更新 版本</string>
     <string name="settings_home_advanced">高级</string>
     <string name="settings_home_advanced_detail">助手与已配对设备</string>
     <string name="settings_search_advanced_aliases">高级 助手管理 助手 设备 配对</string>
@@ -95,14 +95,14 @@
     <string name="settings_group_system">系统</string>
     <string name="settings_group_system_footer">无论当前是哪个助手，这些设置都适用于本设备和 Hub。</string>
     <string name="settings_home_automation">自动化</string>
-    <string name="settings_home_automation_detail">会话分诊与自动跟进</string>
-    <string name="settings_search_automation_aliases">自动化 分拣 会话分诊 自动跟进 自动继续 定时唤醒 收尾 定时任务</string>
+    <string name="settings_home_automation_detail">Agent 自动跟进与任务自动化</string>
+    <string name="settings_search_automation_aliases">自动化 Agent 自动跟进 分拣 会话分诊 自动跟进 自动继续 定时唤醒 收尾 定时任务</string>
     <string name="settings_home_permissions_detail">长期权限与安全边界</string>
     <string name="settings_search_sent_aliases">以你的名义发出 外发记录 发送记录 权限 安全 审计</string>
     <string name="settings_home_repositories">仓库</string>
     <string name="settings_home_repositories_detail">绑定的代码仓库与任务工作流</string>
     <string name="settings_search_repositories_aliases">仓库 代码仓库 仓库绑定 Git GitHub GitLab 代码库 工作流</string>
-    <string name="settings_home_skills">技能</string>
+    <string name="settings_home_skills">技能与工具</string>
     <string name="settings_home_skills_detail">当前助手可用的内置与自定义技能</string>
-    <string name="settings_search_skills_aliases">技能 内置技能 自定义技能 CLI 常用提示词</string>
+    <string name="settings_search_skills_aliases">技能与工具 技能 工具 MCP 内置技能 自定义技能 CLI 常用提示词</string>
 </resources>

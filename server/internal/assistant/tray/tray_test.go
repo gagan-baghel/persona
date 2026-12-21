@@ -85,7 +85,7 @@ func TestTheSplitIsTheWebsSplit(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			in := c.Input
 			b := newBook(pointers(in.Sessions), in.Interactions, in.Now, in.SideFold)
-			e := b.split(&in, time.UTC)
+			e := b.splitAnalysis(&in, time.UTC, Analyze(in.Todos, in.Now))
 			web := slices.Concat(c.Expected.Review, c.Expected.Parked, c.Expected.Verify)
 			shared := func(list []string) []string {
 				out := []string{}

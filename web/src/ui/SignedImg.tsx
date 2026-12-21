@@ -2,7 +2,7 @@
 // Non-hub URLs (data:, blob:, https:, static assets) render immediately on the first frame without touching hooks.
 // While signing a hub URL, omitting `src` with empty `alt` sends no network request and preserves layout/attributes.
 import { forwardRef, type ComponentPropsWithoutRef } from "react";
-import { isHubApiURL, useSignedURL } from "../lib/url-sign";
+import { isHubApiURL, useSignedURL } from "../lib/url-sign-reads";
 
 const SignedHubImg = forwardRef<HTMLImageElement, ComponentPropsWithoutRef<"img"> & { src: string }>(
   function SignedHubImg({ src, alt, ...rest }, ref) {

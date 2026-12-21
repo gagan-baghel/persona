@@ -12,7 +12,7 @@ import {
   type UIPlacementEntry,
   type UIPlacementVisibility,
 } from "../../lib/ui-placements-wire";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import {
   CONVERSATION_CHROME_REGION,
   CONVERSATION_GOAL_BAR,
@@ -76,9 +76,8 @@ describe("core/conversation.chrome placements (#28869 Phase 8-2)", () => {
     host.remove();
   });
 
-  it("defaults all 7 chrome slots to shown when unadopted or undefined", () => {
-    expect(projectConversationChrome(undefined, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
-    expect(projectConversationChrome(makeChromeSnapshot(), "regular")).toEqual({
+  it("defaults the 7 chrome slots to shown across cold start, new install, upgrade, and old hub", () => {
+    expect(DEFAULT_CONVERSATION_CHROME).toEqual({
       showNavRail: true,
       showRelationBar: true,
       showTopicsBar: true,
@@ -87,9 +86,39 @@ describe("core/conversation.chrome placements (#28869 Phase 8-2)", () => {
       showRunningStatusBar: true,
       showQueueStrip: true,
     });
+    // Cold start / placements not fetched yet
+    expect(projectConversationChrome(undefined, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
+    // Fresh install
+    expect(projectConversationChrome(makeChromeSnapshot(), "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
+    // Older Hub with empty chrome region
+    const emptyHub: PublicPlacements = {
+      layout: { owner, revision: uIPlacementRevision("rev-old"), baseline: [], overrides: [] },
+      recommendation: { digest: "digest-old", baseline: [] },
+    };
+    expect(projectConversationChrome(emptyHub, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
   });
 
-  it("hides each of the 7 chrome slots independently when overridden to hidden", () => {
+  it("ignores a historical core/conversation.leader-timeline override left in an old layout (#35466)", () => {
+    // Old hubs/accounts may still carry a pinned or hidden leader-timeline entry. The leaf is retired and the bar is
+    // gone, so the stale entry must neither throw nor change any live chrome slot.
+    const stalePinned = webEntry("core/conversation.leader-timeline", "pinned");
+    const snap = makeChromeSnapshot([stalePinned]);
+    expect(projectConversationChrome(snap, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
+
+    const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
+    const legacyOnly: PublicPlacements = {
+      layout: {
+        owner,
+        revision: uIPlacementRevision("rev-legacy"),
+        baseline: [{ scope: uIPlacementScope("global"), region_id, entries: [stalePinned] }],
+        overrides: [],
+      },
+      recommendation: { digest: "digest-legacy", baseline: [] },
+    };
+    expect(projectConversationChrome(legacyOnly, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
+  });
+
+  it("hides each of the 7 existing chrome slots independently when overridden to hidden", () => {
     const snap = makeChromeSnapshot([
       { id: uIPlacementID(CONVERSATION_NAV_RAIL), visibility: "hidden" },
       { id: uIPlacementID(CONVERSATION_RELATION_BAR), visibility: "hidden" },

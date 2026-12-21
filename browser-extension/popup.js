@@ -9,6 +9,8 @@ import {
   startBrowserLogin,
 } from "./lib/hub-client.js";
 import { renderQrSvg } from "./lib/qr-render.js";
+import "./lib/actions.js";
+import "./lib/hotkeys.js";
 import "./lib/extension-theme.js";
 import "./lib/destination-picker.js";
 // Side-effect module: installs globalThis.PersonaUrlRules (classic + ESM shared).
@@ -26,6 +28,7 @@ import {
   saveShowSelectionButton,
   saveAnnotateEnabled,
   saveInPageHotkeys,
+  saveContextMenusEnabled,
   saveUrlRules,
 } from "./lib/storage.js";
 
@@ -40,58 +43,50 @@ function msg(key, substitutions) {
 function applyI18n() {
   for (const el of document.querySelectorAll("[data-i18n]")) {
     const key = el.getAttribute("data-i18n");
-    if (key) el.textContent = msg(key);
+    if (el.type === "submit" && el.tagName === "INPUT") el.value = msg(key);
+    else el.textContent = msg(key);
   }
   const urlInput = document.getElementById("hub-url-input");
   if (urlInput) urlInput.placeholder = msg("popupServerPlaceholder");
 }
+
+const { popup, shortcuts, tools } = globalThis.PersonaActions;
+const {
+  webAuthSetupBtn, connectForm, connectBtn, confirmForm, confirmBtn, qrWebAuthBtn, qrBackBtn, qrRefreshBtn,
+  commentForm, pickElementBtn, pickElementRetry, openPersonaBtn, shortcutsSettingsBtn,
+  signOutBtn, signOutCancelBtn, signOutYesBtn, toggleSelectionBtn, toggleContextMenus,
+  toggleAnnotateBtn, toggleInPageHotkeys, urlRuleCurrentSiteBtn,
+} = Object.fromEntries(Object.entries(popup).map(([name, { elementId }]) => [name, document.getElementById(elementId)]));
 
 const viewSetup = document.getElementById("view-setup");
 const viewQr = document.getElementById("view-qr");
 const viewConnected = document.getElementById("view-connected");
 const connectedBadge = document.getElementById("connected-badge");
 
-const connectForm = document.getElementById("connect-form");
 const hubUrlInput = document.getElementById("hub-url-input");
 const setupError = document.getElementById("setup-error");
-const webAuthSetupBtn = document.getElementById("web-auth-setup-btn");
-const connectBtn = document.getElementById("connect-btn");
 
 const qrBox = document.getElementById("qr-box");
-const confirmForm = document.getElementById("confirm-form");
 const confirmNumber = document.getElementById("confirm-number");
-const confirmBtn = document.getElementById("confirm-btn");
 const qrStatus = document.getElementById("qr-status");
 const qrError = document.getElementById("qr-error");
-const qrWebAuthBtn = document.getElementById("qr-web-auth-btn");
-const qrBackBtn = document.getElementById("qr-back-btn");
-const qrRefreshBtn = document.getElementById("qr-refresh-btn");
 
 const hubNameEl = document.getElementById("hub-name");
 const hubUrlDisplay = document.getElementById("hub-url-display");
-const toggleSelectionBtn = document.getElementById("toggle-selection-btn");
+const commentError = document.getElementById("comment-selection-error");
+const shortcutsHint = document.querySelector(".shortcuts-hint");
 const urlRulesMode = document.getElementById("url-rules-mode");
 const urlRulesList = document.getElementById("url-rules-list");
 const urlRulesSaved = document.getElementById("url-rules-saved");
 const urlRulesChips = document.getElementById("url-rules-chips");
 const urlRulesEmpty = document.getElementById("url-rules-empty");
-const urlRuleCurrentSiteBtn = document.getElementById("url-rule-current-site");
-const shortcutToggleKeys = document.getElementById("shortcut-toggle-keys");
-const shortcutAnnotateKeys = document.getElementById("shortcut-annotate-keys");
-const shortcutsSettingsBtn = document.getElementById("shortcuts-settings-btn");
-const toggleAnnotateBtn = document.getElementById("toggle-annotate-btn");
-const toggleInPageHotkeys = document.getElementById("toggle-inpage-hotkeys");
-const pickElementBtn = document.getElementById("pick-element-btn");
+const shortcutToggleKeys = document.getElementById(shortcuts.toggle.label);
+const shortcutAnnotateKeys = document.getElementById(shortcuts.annotate.label);
 const pickElementStatus = document.getElementById("pick-element-status");
 const pickElementStatusText = document.getElementById("pick-element-status-text");
-const pickElementRetry = document.getElementById("pick-element-retry");
-const openPersonaBtn = document.getElementById("open-persona-btn");
-const signOutBtn = document.getElementById("signout-btn");
 const connectedActions = document.getElementById("connected-actions");
 const signOutConfirm = document.getElementById("signout-confirm");
 const signOutMessage = document.getElementById("signout-message");
-const signOutCancelBtn = document.getElementById("signout-cancel-btn");
-const signOutYesBtn = document.getElementById("signout-yes-btn");
 
 let state = null;
 let activeChallenge = null;
@@ -103,6 +98,17 @@ let forceLocalSignOut = false;
 function stopPolling() {
   clearTimeout(pollTimer);
   pollTimer = null;
+}
+
+function stopLoginForUpgrade(messageKey) {
+  // A poll and a confirmation can be in flight together. Ignore the other reply
+  // and prevent the popup from resuming this challenge when it reopens.
+  flowSeq++;
+  stopPolling();
+  activeChallenge = null;
+  showView("setup");
+  showSetupError(msg(messageKey));
+  return clearPendingPairing();
 }
 
 function showView(name) {
@@ -164,10 +170,11 @@ function renderConnected(current) {
   state = current;
   hubNameEl.textContent = current.hubName || current.hubUrl;
   hubUrlDisplay.textContent = current.hubUrl;
-  toggleSelectionBtn.checked = current.showSelectionButton;
-  if (toggleAnnotateBtn) toggleAnnotateBtn.checked = current.annotateEnabled !== false;
-  if (toggleInPageHotkeys) toggleInPageHotkeys.checked = current.inPageHotkeys !== false;
-  setPickerCtaEnabled(current.annotateEnabled !== false);
+  toggleSelectionBtn.checked = tools.selection(current);
+  toggleContextMenus.checked = tools.menus(current);
+  toggleAnnotateBtn.checked = tools.picker(current);
+  toggleInPageHotkeys.checked = tools.shortcuts(current);
+  renderPageTools();
   urlRulesMode.value = current.urlRulesMode === "whitelist" ? "whitelist" : "blacklist";
   if (document.activeElement !== urlRulesList) {
     urlRulesList.value = current.urlRules || "";
@@ -175,7 +182,6 @@ function renderConnected(current) {
   renderRuleChips(current.urlRules || "");
   refreshCurrentSiteButton();
   void refreshAnnotationDestination();
-  refreshShortcutLabel();
   forceLocalSignOut = false;
   signOutConfirm.hidden = true;
   connectedActions.hidden = false;
@@ -225,35 +231,28 @@ function refreshCurrentSiteButton() {
   });
 }
 
+function renderPageTools() {
+  pickElementBtn.hidden = !toggleAnnotateBtn.checked;
+  const enabled = toggleInPageHotkeys.checked;
+  shortcutToggleKeys.closest(".shortcut-line").hidden = !enabled;
+  shortcutAnnotateKeys.closest(".shortcut-line").hidden = !enabled || !toggleAnnotateBtn.checked;
+  shortcutsHint.hidden = !enabled;
+  if (enabled) refreshShortcutLabel();
+}
+
 function refreshShortcutLabel() {
-  if (typeof chrome === "undefined" || !chrome.commands?.getAll) return;
-  const isMac = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
-  const fallbackKey = (name) => {
-    if (name === "toggle-persona") return isMac ? "⌘⇧P" : "Ctrl+Shift+P";
-    return isMac ? "⌘⇧E" : "Ctrl+Shift+E";
+  const render = (commands) => {
+    for (const shortcut of Object.values(shortcuts)) {
+      const el = document.getElementById(shortcut.label);
+      const { text, fallback } = globalThis.PersonaHotkeys.shortcutFor(shortcut, commands);
+      el.textContent = text;
+      el.classList.toggle("is-fallback", fallback);
+      el.title = fallback ? msg("popupShortcutFallbackTitle") : "";
+    }
   };
-  chrome.commands.getAll((commands) => {
-    if (chrome.runtime?.lastError || !Array.isArray(commands)) return;
-    // When the browser bound the command, show its real binding. When unbound
-    // (CDP test installs, Dia not applying suggested_key), the in-page fallback
-    // still listens for the default chord, so show that with a "fallback" style
-    // rather than an alarming "Not set".
-    const bindKey = (el, name) => {
-      if (!el) return;
-      const cmd = commands.find((c) => c.name === name);
-      if (cmd?.shortcut) {
-        el.textContent = cmd.shortcut;
-        el.classList.remove("is-unset", "is-fallback");
-        el.title = "";
-      } else {
-        el.textContent = fallbackKey(name);
-        el.classList.add("is-fallback");
-        el.classList.remove("is-unset");
-        el.title = msg("popupShortcutFallbackTitle", "Browser command unbound; Persona listens for this chord directly on web pages. Click Change shortcuts to bind it globally.");
-      }
-    };
-    bindKey(shortcutToggleKeys, "toggle-persona");
-    bindKey(shortcutAnnotateKeys, "annotate-page");
+  render([]);
+  chrome.commands?.getAll?.((commands) => {
+    if (!chrome.runtime?.lastError && Array.isArray(commands)) render(commands);
   });
 }
 
@@ -383,6 +382,7 @@ async function pollOnce(seq) {
     schedulePoll(seq);
   } catch (err) {
     if (seq !== flowSeq) return;
+    if (err.upgradeMessageKey) return stopLoginForUpgrade(err.upgradeMessageKey);
     if (err instanceof HubRequestError && err.status === 410) {
       await clearPendingPairing();
       qrBox.hidden = true;
@@ -457,6 +457,7 @@ async function beginAuthFlow(rawUrl, { openWebAuth = false } = {}) {
   } catch (err) {
     if (seq !== flowSeq) return;
     setSetupBusy(false);
+    if (err.upgradeMessageKey) return stopLoginForUpgrade(err.upgradeMessageKey);
     showSetupError(err?.message || "Connection failed");
   }
 }
@@ -515,6 +516,7 @@ confirmForm.addEventListener("submit", async (e) => {
     confirmBtn.textContent = msg("popupQrConfirm");
   } catch (err) {
     if (seq !== flowSeq) return;
+    if (err.upgradeMessageKey) return stopLoginForUpgrade(err.upgradeMessageKey);
     confirmBtn.disabled = false;
     confirmBtn.textContent = msg("popupQrConfirm");
     if (err instanceof HubRequestError && err.state === "voided") {
@@ -537,60 +539,46 @@ confirmForm.addEventListener("submit", async (e) => {
   }
 });
 
-toggleSelectionBtn.addEventListener("change", async () => {
-  await saveShowSelectionButton(toggleSelectionBtn.checked);
+commentForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  commentError.hidden = true;
+  let key = "errorContextInvalidated";
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || !/^https?:/i.test(tab.url || "")) {
+      key = "popupPickElementUnsupportedPage";
+    } else {
+      const reply = await chrome.tabs.sendMessage(tab.id, { type: popup.commentForm.message });
+      if (reply?.ok) {
+        window.close();
+        return;
+      }
+      if (reply?.reason === "no-selection") key = "errorNoSelection";
+      if (reply?.reason === "url-blocked") key = "popupPickElementBlockedSite";
+    }
+  } catch { /* The tab may not have a content script after an update. */ }
+  commentError.textContent = msg(key);
+  commentError.hidden = false;
 });
 
-if (toggleAnnotateBtn) {
-  toggleAnnotateBtn.addEventListener("change", async () => {
-    await saveAnnotateEnabled(toggleAnnotateBtn.checked);
-    setPickerCtaEnabled(toggleAnnotateBtn.checked);
-    if (toggleAnnotateBtn.checked) hidePickerStatus();
-  });
-}
+toggleSelectionBtn.addEventListener("change", () => saveShowSelectionButton(toggleSelectionBtn.checked));
+toggleContextMenus.addEventListener("change", () => saveContextMenusEnabled(toggleContextMenus.checked));
+toggleAnnotateBtn.addEventListener("change", async () => {
+  await saveAnnotateEnabled(toggleAnnotateBtn.checked);
+  hidePickerStatus();
+  renderPageTools();
+});
+toggleInPageHotkeys.addEventListener("change", async () => {
+  await saveInPageHotkeys(toggleInPageHotkeys.checked);
+  renderPageTools();
+});
 
-if (toggleInPageHotkeys) {
-  toggleInPageHotkeys.addEventListener("change", async () => {
-    await saveInPageHotkeys(toggleInPageHotkeys.checked);
-  });
-}
-
-// Primary no-shortcut entry: tell the active tab to open the tree picker.
-// Failures must stay visible: closing the popup on an undelivered message (a
-// tab whose content script lost context after reload, chrome:// pages, a gate)
-// produced the "button closes the popup and nothing happens" report on Dia.
 let pickerTargetTabId = null;
 
-// Keep the CTA clickable while "off" (aria-disabled, not the native disabled
-// property): a natively disabled button fires no click, so the inline
-// "turn the switch on first" guidance was unreachable and the control looked
-// dead — the exact silent-failure class this CTA was reworked to remove.
-function setPickerCtaEnabled(on) {
-  if (!pickElementBtn) return;
-  pickElementBtn.classList.toggle("is-off", !on);
-  pickElementBtn.setAttribute("aria-disabled", on ? "false" : "true");
-  pickElementBtn.removeAttribute("disabled");
-  pickElementBtn.tabIndex = 0;
-}
-
-function showPickerStatus(messageKey, fallback, { retry = false, focusToggle = false } = {}) {
-  if (!pickElementStatus || !pickElementStatusText) return;
-  pickElementStatusText.textContent = msg(messageKey, fallback);
+function showPickerStatus(messageKey, { retry = false } = {}) {
+  pickElementStatusText.textContent = msg(messageKey);
   pickElementStatus.hidden = false;
-  if (pickElementRetry) pickElementRetry.hidden = !retry;
-  if (focusToggle && toggleAnnotateBtn) {
-    try {
-      toggleAnnotateBtn.focus();
-      // Briefly pulse the row so the user sees which switch to turn on.
-      const row = toggleAnnotateBtn.closest(".toggle-row");
-      if (row) {
-        row.classList.remove("row-attention");
-        // Restart the CSS animation even on repeat clicks.
-        void row.offsetWidth;
-        row.classList.add("row-attention");
-      }
-    } catch { /* focus is best-effort */ }
-  }
+  pickElementRetry.hidden = !retry;
 }
 
 function hidePickerStatus() {
@@ -599,7 +587,8 @@ function hidePickerStatus() {
 }
 
 function sendPickerStart(tabId, attempt = 0) {
-  chrome.tabs.sendMessage(tabId, { type: "persona.startAnnotationFromPopup" }, (res) => {
+  if (!toggleAnnotateBtn.checked) return;
+  chrome.tabs.sendMessage(tabId, { type: popup.pickElementBtn.message }, (res) => {
     const err = chrome.runtime?.lastError;
     if (err || !res) {
       // Right after a reload the content script is not listening yet; retry briefly.
@@ -607,11 +596,7 @@ function sendPickerStart(tabId, attempt = 0) {
         setTimeout(() => sendPickerStart(tabId, attempt + 1), 250);
         return;
       }
-      showPickerStatus(
-        "popupPickElementStaleHint",
-        "This page needs a refresh before Persona can start. Reload it and try again.",
-        { retry: true },
-      );
+      showPickerStatus("popupPickElementStaleHint", { retry: true });
       return;
     }
     if (res.ok) {
@@ -620,55 +605,34 @@ function sendPickerStart(tabId, attempt = 0) {
       return;
     }
     if (res.reason === "url-blocked") {
-      showPickerStatus("popupPickElementBlockedSite", "Persona is turned off on this site.");
+      showPickerStatus("popupPickElementBlockedSite");
     } else if (res.reason === "disabled") {
-      // The popup switch and content can disagree only transiently; make sure the
-      // inline switch reflects the off state, then point the user at it.
-      if (toggleAnnotateBtn) toggleAnnotateBtn.checked = false;
-      setPickerCtaEnabled(false);
-      showPickerStatus(
-        "popupPickElementDisabledHint",
-        "Turn on “Element picker & annotation” below first.",
-        { focusToggle: true },
-      );
+      showPickerStatus("popupPickElementDisabledHint");
     } else {
-      showPickerStatus(
-        "popupPickElementStaleHint",
-        "This page needs a refresh before Persona can start. Reload it and try again.",
-        { retry: true },
-      );
+      showPickerStatus("popupPickElementStaleHint", { retry: true });
     }
   });
 }
 
 function launchPickerForActiveTab() {
   hidePickerStatus();
-  // aria-disabled CTA is still clickable: explain and point at the switch
-  // instead of swallowing the click (a native-disabled button cannot do this).
-  if (toggleAnnotateBtn && !toggleAnnotateBtn.checked) {
-    showPickerStatus(
-      "popupPickElementDisabledHint",
-      "Turn on “Element picker & annotation” below first.",
-      { focusToggle: true },
-    );
-    return;
-  }
+  if (!toggleAnnotateBtn.checked) return;
   try {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const tab = tabs?.[0];
       if (!tab?.id) {
-        showPickerStatus("popupPickElementNoTab", "No active web page found.");
+        showPickerStatus("popupPickElementNoTab");
         return;
       }
       if (!/^https?:/i.test(tab.url || "")) {
-        showPickerStatus("popupPickElementUnsupportedPage", "Open the picker on a normal http(s) web page.");
+        showPickerStatus("popupPickElementUnsupportedPage");
         return;
       }
       pickerTargetTabId = tab.id;
       sendPickerStart(tab.id);
     });
   } catch {
-    showPickerStatus("popupPickElementStaleHint", "Could not reach this page. Reload it and try again.", { retry: true });
+    showPickerStatus("popupPickElementStaleHint", { retry: true });
   }
 }
 
@@ -684,14 +648,14 @@ if (pickElementRetry) {
     try {
       chrome.tabs.reload(tabId, () => {
         if (chrome.runtime?.lastError) {
-          showPickerStatus("popupPickElementStaleHint", "Could not reload this page. Reload it manually and try again.", { retry: true });
+          showPickerStatus("popupPickElementStaleHint", { retry: true });
           return;
         }
         // Give the reloaded document time to reach document_idle, then poll.
         setTimeout(() => sendPickerStart(tabId), 700);
       });
     } catch {
-      showPickerStatus("popupPickElementStaleHint", "Could not reload this page. Reload it manually and try again.", { retry: true });
+      showPickerStatus("popupPickElementStaleHint", { retry: true });
     }
   });
 }
@@ -769,7 +733,9 @@ signOutYesBtn.addEventListener("click", async () => {
     return;
   }
   forceLocalSignOut = true;
-  signOutMessage.textContent = msg("popupSignOutRevokeFailed", [revoke.error || "Network error"]);
+  signOutMessage.textContent = revoke.upgradeMessageKey
+    ? msg("popupSignOutUpgrade", [msg(revoke.upgradeMessageKey)])
+    : msg("popupSignOutRevokeFailed", [revoke.error || "Network error"]);
   signOutYesBtn.textContent = msg("popupSignOutAnyway");
 });
 

@@ -16,8 +16,6 @@ The Swift names and titles of public App Intents may be updated and the system `
 
 The old Control Center kinds stay registered and share the same drawing and action recipes. For Live Activities, both the old real attributes type and the intermediate versions' new type are registered; newly created and push-to-start activities use the stable types the old hub knows. A Swift alias or a successful compile is not system acceptance: the actual IDs of old activities after an in-place upgrade and their update results must be checked. Session snapshots keep the old started-by fields so the old App and the watch can read them. Merging code does not authorize deployment, a production restart, running a maintenance apply, or publishing to TestFlight.
 
-<a id="源码位置构建入口与兼容名字"></a>
-
 ## Canonical source and build entry points
 
 | Category | Canonical name |
@@ -54,8 +52,6 @@ The runtime uses the explicit `PERSONA_HOME` or its supported former-name equiva
 Agents never run with the node's environment, so the node writes its root into everything it hands them: `PERSONA_HOME` in the `env` of `mcp.json`'s server, in front of the hook command, and in front of the commands it types into a pane (`docs/integrations/engines.md`, "What a start types").
 
 `PERSONA_CONFIG` selects the build/deploy config. The build tools use the current default config path when it exists and fall back to the former default path. They also accept the former environment override as described in the [compatibility matrix](../protocol/rolling-upgrade-compatibility.md).
-
-<a id="部署脚本按服务恢复运行目录"></a>
 
 ## Recover the runtime directory per service
 

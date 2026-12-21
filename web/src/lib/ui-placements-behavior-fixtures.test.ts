@@ -26,6 +26,7 @@ const fixture: {
     choices: { id: UIPlacementID; variants: UIPlacementEntryVariantID[] }[];
     entry_choices: Required<Pick<UIPlacementEntryChoices, "region_id" | "id" | "variants" | "visibilities">>[];
     overflow: string[];
+    hidden: string[];
   };
   model: UIPlacementEntry;
   mobile: { scopes: UIPlacementScope[]; variants: UIPlacementEntryVariantID[] };
@@ -155,10 +156,12 @@ describe.each(fixture.web.scopes)("%s Composer behavior", (scope) => {
       const original = resolveComposerLayout(legacy, factor, scene);
       expect(resolveComposerLayout(before, factor, scene)).toEqual(original);
       const saved = resolveComposerLayout(after, factor, scene);
-      expect(ids(saved.inComposer)).toEqual(sample.inComposer);
+      // The dock inventory includes the hidden tail. It must not shift any visible controls.
+      expect(ids(saved.inComposer)).toEqual(sample.inComposer.filter((id) => !fixture.web.hidden.includes(id)));
       expect(ids(saved.bottomBar)).toEqual(scene === "agent" ? sample.bottomBar : ["core/composer.status-source", fixture.edit.id]);
       expect(ids(saved.overflow)).toEqual(fixture.web.overflow);
-      expect(saved.hidden).toEqual([]);
+      expect(ids(saved.hidden)).toEqual(fixture.web.hidden);
+      expect(ids(original.hidden)).toEqual(fixture.web.hidden);
       expect(saved.variants).toEqual({ [fixture.edit.id]: fixture.edit.variant });
       expect(ids(saved.bottomBar)).toEqual(ids(original.bottomBar));
       expect(saved.inComposer).toEqual(original.inComposer);

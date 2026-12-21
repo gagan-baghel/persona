@@ -39,6 +39,7 @@ internal fun RequestCard(
     readOnly: Boolean = false, space: String? = null,
     /** False when the session's source does not let the phone approve (a Codex thread not joined live). */
     approvable: Boolean = true,
+    onInterrupt: ((Interaction) -> Unit)? = null,
 ) {
     val expired = request.expired(now)
     val supervisorHeld = request.isSupervisorHeld
@@ -62,7 +63,7 @@ internal fun RequestCard(
         kind = request.decisionKind, headline = request.cardTitle(res), title = request.sessionTitle ?: stringResource(R.string.agents_request_session),
         modifier = Modifier.padding(bottom = 12.dp.dense), source = source.takeIf { it.isNotBlank() },
         expires = if (readOnly) stringResource(R.string.agents_request_handled) else countdown(request.expiresAt, now),
-        summary = markdownPreview(cardSummary).lineSequence().firstOrNull(), onOpen = onOpen,
+        summary = request.oneLineCardSummary(res), onOpen = onOpen,
         note = blockedNote, expandedByDefault = false,
         body = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp.dense)) {
@@ -71,21 +72,22 @@ internal fun RequestCard(
                     "permission" -> if (request.isSecretRun) SecretRunSummary(request)
                     else if (request.isSecretHandoff) SecretHandoffSummary(request) else {
                         val summary = request.permissionSummary()
+                        val wholeLinks = request.hasEditableText || request.hasSenderOptions || request.lintReport != null || request.ownerProposal == true
                         val input = request.toolInput as? JsonObject
                         val command = (input?.get("command") as? JsonPrimitive)?.takeIf { it.isString }?.content
                         if (request.toolName == "Bash" && !command.isNullOrBlank()) {
                             JCodeBlock(command, maxLines = 6)
                             val purpose = (input?.get("description") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                            purpose?.takeIf { it.isNotBlank() }?.let { Text(it, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2) }
+                            purpose?.takeIf { it.isNotBlank() }?.let { Text(cardLinkAnnotatedString(it, whole = wholeLinks), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2) }
                             val text = summary.text.text()
-                            if (text != command && text != purpose) Text(text, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+                            if (text != command && text != purpose) Text(cardLinkAnnotatedString(text, whole = wholeLinks), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
                         } else {
-                            Text(summary.text.text(), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                            summary.description?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2) }
+                            Text(cardLinkAnnotatedString(summary.text.text(), whole = wholeLinks), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                            summary.description?.let { Text(cardLinkAnnotatedString(it, whole = wholeLinks), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2) }
                         }
                     }
                     "question" -> {
-                        Text(markdownPreview(cardSummary), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        Text(cardLinkAnnotatedString(markdownPreview(cardSummary), inlineCodeStyle = true), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink, maxLines = 4, overflow = TextOverflow.Ellipsis)
                         question?.options?.forEachIndexed { index, option ->
                             val label = AnswerBuilder.display(option.label)
                             DecisionOption(label.text, { onAnswer(request, AnswerAction.PickOption, AnswerDraft(optionIndex = index), false) },
@@ -93,7 +95,9 @@ internal fun RequestCard(
                                 position = index + 1 to question.options.size)
                         }
                     }
-                    else -> Text(markdownPreview(cardSummary), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink,
+                    "screen" -> Text(cardSummary, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink,
+                        maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    else -> Text(cardLinkAnnotatedString(markdownPreview(cardSummary), inlineCodeStyle = true), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink,
                         maxLines = 4, overflow = TextOverflow.Ellipsis)
                 }
                 request.sourceLabel(res, metadata)?.let { Text(it.replaceFirst("来自子 Agent · ", "来自子 Agent，"), // i18n-ignore: rewrites core:domain's source line
@@ -107,7 +111,12 @@ internal fun RequestCard(
                 if (request.hasVoiceLintHardBlocks && !request.isSecretRun && !request.isSecretHandoff && approvable && !effectiveReadOnly) Text(stringResource(R.string.agents_request_voice_lint_elsewhere),
                     style = PersonaTheme.type.caption, color = PersonaTheme.palette.danger.text)
                 if (request.answerDeliveryState == null) delivery?.let { RequestDeliveryStatus(it) }
-                AnswerDeliveryLine(request)
+                val canInterrupt = online && !effectiveReadOnly && approvable && !expired && request.canInterruptQueuedAnswer
+                AnswerDeliveryLine(
+                    request,
+                    onInterrupt = if (canInterrupt && onInterrupt != null) ({ onInterrupt(request) }) else null,
+                    interrupting = RequestDeliveries.locks(delivery),
+                )
             }
         },
         actions = if (effectiveReadOnly) null else ({
@@ -200,6 +209,7 @@ internal fun RequestDetail(
     /** False for a session without a terminal: no "handle in terminal" note in the request. */
     terminalHelp: Boolean = true,
     refusal: String? = null,
+    onInterrupt: ((Interaction) -> Unit)? = null,
 ) {
     var linkVisible by remember(request) { mutableStateOf(false) }
     val feedback = LocalAppFeedback.current
@@ -221,6 +231,7 @@ internal fun RequestDetail(
                         persona.feature.chat.RequestEditor(request, machine, busy = RequestDeliveries.locks(delivery), uncertain = delivery == RequestDelivery.Unknown,
                             online = online, readOnly = readOnly, onTerminal = onTerminal, linkVisible = linkVisible,
                             blockedReason = blockedReason, terminalHelp = terminalHelp, refusal = refusal,
+                            onInterrupt = if (!readOnly && !request.isSupervisorHeld && blockedReason == null && onInterrupt != null) ({ onInterrupt(request) }) else null,
                             onAnswer = { action, draft, read -> if (!readOnly && !request.isSupervisorHeld) onAnswer(request, action, draft, read) })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp.dense)) {

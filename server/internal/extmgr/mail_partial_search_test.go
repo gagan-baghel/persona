@@ -110,7 +110,7 @@ func TestMailSubscriptionRejectsIncompleteSearch(t *testing.T) {
 	h, s := managerWithMail(t)
 	importSubscriptionAccount(t, s, "account_a", portA, "secret")
 	importSubscriptionAccount(t, s, "account_b", portB, "synthetic-wrong")
-	c := mailConnector{h: h}
+	c := mailFixture{h: h}
 	store := subscriptions.NewMemStore()
 	clock := &subscriptionMailClock{now: time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)}
 	subs := subscriptions.New(subscriptions.Options{Store: store, Clock: clock, Connectors: subscriptionMailConnectors{conn: c}})

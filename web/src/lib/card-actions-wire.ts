@@ -26,12 +26,12 @@ export function parsePendingCardClass(raw: string): PendingCardClass | UnknownPe
 
 /**
  * A secondary action of a pending card, beside its answer: later, put it aside for now; dismiss, do not handle it;
- * ask_in_main, answer it in the main chat instead; skip, decline to answer a question; hand_back, answer it on the
- * computer instead; write_other, write an answer of one's own. The words and where a client draws them are the
- * client's.
+ * ask_in_main, answer it in the main chat instead; ask_in_direction, answer it in the direction (leader) chat the
+ * task belongs to; skip, decline to answer a question; hand_back, answer it on the computer instead; write_other,
+ * write an answer of one's own. The words and where a client draws them are the client's.
  */
-export type PendingCardActionKey = "later" | "dismiss" | "ask_in_main" | "skip" | "hand_back" | "write_other";
-export const PENDING_CARD_ACTION_KEYS: readonly PendingCardActionKey[] = ["later", "dismiss", "ask_in_main", "skip", "hand_back", "write_other"];
+export type PendingCardActionKey = "later" | "dismiss" | "ask_in_main" | "ask_in_direction" | "skip" | "hand_back" | "write_other";
+export const PENDING_CARD_ACTION_KEYS: readonly PendingCardActionKey[] = ["later", "dismiss", "ask_in_main", "ask_in_direction", "skip", "hand_back", "write_other"];
 
 /** A PendingCardActionKey this app does not know, kept as it came. */
 export interface UnknownPendingCardActionKey {
@@ -58,6 +58,12 @@ export interface PendingCardAction {
    * usable. A client's own reasons (a request under way, a device that may not answer) still apply on top.
    */
   disabled?: boolean;
+  /**
+   * The conversation id the action opens, when the hub knows the destination: ask_in_direction names the current
+   * direction (leader) conversation the task belongs to. Absent when the action has no fixed destination (ask_in_main
+   * resolves the current main chat on the client).
+   */
+  target?: string;
 }
 
 /**

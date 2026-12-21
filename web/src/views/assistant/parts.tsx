@@ -1,7 +1,7 @@
 // Small controls the assistant pages share ("Scheduled tasks", "All chats", Settings › Assistant). Tokens only (src/styles.css).
 import { cx, Switch as AtomSwitch } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
-import { SegmentedTrack } from "../../ui/Segmented";
+import { onSegmentKey, SegmentedTrack } from "../../ui/Segmented";
 
 export const fieldClass =
   "h-9 rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
@@ -35,19 +35,10 @@ export function Segmented<T extends string>({ value, options, onChange, label, c
           data-selected={value === o.v}
           data-testid={o.testId}
           onClick={() => { if (!disabled) onChange(o.v); }}
-          onKeyDown={(e) => {
-            if (disabled) return;
-            const n = options.length;
-            const k = e.key;
-            const next = k === "ArrowRight" || k === "ArrowDown" ? (i + 1) % n : k === "ArrowLeft" || k === "ArrowUp" ? (i - 1 + n) % n : k === "Home" ? 0 : k === "End" ? n - 1 : -1;
-            if (next < 0) return;
-            e.preventDefault();
-            onChange(options[next].v);
-            e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
-          }}
+          onKeyDown={(e) => onSegmentKey(e, i, options.length, (j) => onChange(options[j]!.v))}
           className={cx(
             "relative z-[1] whitespace-nowrap rounded-[6px] text-[12.5px] transition-colors duration-150 disabled:cursor-default",
-            o.swatch ? "inline-flex min-h-11 min-w-11 flex-auto items-center justify-center gap-1.5" : "h-7 flex-1",
+            o.swatch ? "inline-flex min-h-11 min-w-11 flex-auto items-center justify-center gap-1.5" : "min-h-7 flex-1 py-1",
             compact ? "px-2.5" : "px-3",
             value === o.v ? "font-medium text-ink" : "text-ink-3 hover:text-ink-2",
           )}

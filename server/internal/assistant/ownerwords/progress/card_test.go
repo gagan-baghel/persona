@@ -195,6 +195,120 @@ func TestTheCardFollowsTheTasksViews(t *testing.T) {
 	}
 }
 
+// The card's In progress section reads the main chat tray's running entry (#23240, #25810 D6), never the To-dos list's
+// Working/Waiting views once a tray is known: parked, Persona reviewing, shelved and uncounted (not started) tasks stay
+// out; subtasks fold onto their root task so the section matches the In progress chip's count; a known empty tray stays
+// empty rather than falling back; and a refresh drops a task that leaves the tray's running entry.
+func TestInProgressFollowsMainChatTray(t *testing.T) {
+	w := newWorld(t)
+	w.task("todo_active", "Fix checkout latency", nil)
+	w.task("todo_parked", "Wait for PR merge", nil)
+	w.task("todo_review", "Supervisor review task", nil)
+	w.task("todo_shelved", "Idle older task", nil)
+	w.task("todo_not_started", "Unstarted draft task", nil)
+	w.task("todo_parent", "Ship Q4 release", nil)
+	w.task("todo_child", "Update release checklist", nil)
+	w.task("todo_shelved_parent", "Migrate legacy queue", nil)
+	w.task("todo_child_active", "Run migration dry run", nil)
+	at := time.Now().UTC()
+	for id, summary := range map[string]string{
+		"todo_active":         "Profiling checkout handler.",
+		"todo_parked":         "Waiting on open PR #99.",
+		"todo_review":         "Waiting for supervisor review.",
+		"todo_shelved":        "No activity for three days.",
+		"todo_not_started":    "Planned but not started.",
+		"todo_parent":         "Coordinating release tasks.",
+		"todo_child":          "Checking items off.",
+		"todo_shelved_parent": "Parent is idle while child runs.",
+		"todo_child_active":   "Dry run in progress.",
+	} {
+		if err := w.st.WriteProgress(t.Context(), db.ProgressWrite{TaskID: id, Progress: &db.TaskProgressRow{Summary: summary, State: db.ProgressWorking, At: at}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// On the To-dos list, parked (Waiting), Persona reviewing (Working), shelved (Working), parent and children all look
+	// like Working or Waiting, while the main chat tray separates Parked, Review, Shelved, Uncounted and folds subtasks.
+	for id, section := range map[string]assistantwire.TodoListSection{
+		"todo_active":         assistantwire.TodoListSectionWorking,
+		"todo_parked":         assistantwire.TodoListSectionWaiting,
+		"todo_review":         assistantwire.TodoListSectionWorking,
+		"todo_shelved":        assistantwire.TodoListSectionWorking,
+		"todo_not_started":    assistantwire.TodoListSectionTodo,
+		"todo_parent":         assistantwire.TodoListSectionWorking,
+		"todo_child":          assistantwire.TodoListSectionWorking,
+		"todo_shelved_parent": assistantwire.TodoListSectionTodo,
+		"todo_child_active":   assistantwire.TodoListSectionWorking,
+	} {
+		w.view(id, section)
+	}
+	w.host.SetRunning(&assistantwire.ConversationTrayEntry{
+		N: 4, // 3 task groups + 1 standalone Agent
+		Rows: []assistantwire.ConversationTrayRow{
+			{Key: "task:todo_active"},
+			{Key: "task:todo_not_started", Uncounted: true},
+			{Key: "task:todo_parent"},
+			{Key: "task:todo_child", Root: "task:todo_parent"},
+			{Key: "task:todo_child_active", Root: "task:todo_shelved_parent"},
+			{Key: "agent:mac-1/standalone-1"},
+		},
+		Shelved: []assistantwire.ConversationTrayRow{
+			{Key: "task:todo_shelved"},
+			{Key: "task:todo_shelved_parent"},
+		},
+	})
+	w.run(2 * time.Hour)
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	w.waitFor("the card", func() bool { return len(w.host.Cards()) == 1 })
+	progress.Settle(w.p)
+
+	workingTitles := func(v wire.View) []string {
+		var out []string
+		for _, s := range v.Sections {
+			if s.Key != "working" {
+				continue
+			}
+			for _, it := range s.Items {
+				out = append(out, it.Title)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	want := []string{"Fix checkout latency", "Migrate legacy queue", "Ship Q4 release"}
+	if got := workingTitles(w.card()); !slices.Equal(got, want) {
+		t.Fatalf("working section = %v, want %v (parked/review/shelved/uncounted/folded child excluded)", got, want)
+	}
+
+	// Moving todo_active out of tray.Running (e.g. parked on a PR while its To-dos view stays Waiting) removes it on refresh.
+	w.p.Presence(time.Now().UTC(), modapi.OwnerPresenceOnline)
+	w.view("todo_active", assistantwire.TodoListSectionWaiting)
+	w.host.SetRunning(&assistantwire.ConversationTrayEntry{
+		N:    1,
+		Rows: []assistantwire.ConversationTrayRow{{Key: "task:todo_parent"}},
+	})
+	progress.Refresh(w.p)
+	if got := workingTitles(w.card()); !slices.Equal(got, []string{"Ship Q4 release"}) {
+		t.Fatalf("after refresh when task left tray.Running: working = %v, want [Ship Q4 release]", got)
+	}
+
+	// A known empty tray (N=0, no rows) leaves In progress empty instead of falling back to Working/Waiting views.
+	w.host.SetRunning(&assistantwire.ConversationTrayEntry{N: 0})
+	progress.Refresh(w.p)
+	if got := workingTitles(w.card()); len(got) != 0 {
+		t.Fatalf("with known empty tray: working = %v, want empty", got)
+	}
+
+	// Before the manager's first tray round (nil running), falls back to Working/Waiting views.
+	w.host.SetRunning(nil)
+	progress.Refresh(w.p)
+	if got := workingTitles(w.card()); !slices.Contains(got, "Wait for PR merge") {
+		t.Fatalf("with unknown tray (fallback): working = %v, want fallback to include Waiting task", got)
+	}
+}
+
 // everySection is the card of a run that left something in each section, drawn in lang while the run is still on (its
 // status line says how many tasks it reads, never a time), with its world: a decision on the login task and one of its
 // lines with no answer, the docs done, CI stuck, and a task the triage opened and a line it was unsure of, both to sort;
@@ -244,7 +358,7 @@ func everySection(t *testing.T, lang i18n.Lang) (*world, wire.View) {
 		proto.Item{ID: "a1", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "Fixed the redirect. Merge it now, or wait for review?"})
 	w.readingModel(`{"lines":[],"task":{"digest":"fixed, asks to merge","suggested_state":"waiting_on_you"}}`)
 	w.run(2 * time.Hour)
-	if _, err := w.p.Start(t.Context()); err != nil {
+	if _, err := w.p.Start(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	s := w.started()

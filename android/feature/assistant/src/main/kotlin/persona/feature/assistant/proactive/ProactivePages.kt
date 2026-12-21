@@ -31,6 +31,7 @@ internal class ProactiveActions(
     val allFollowups: () -> Unit,
     val allRuns: (String?) -> Unit,
     val openWatches: (() -> Unit)? = null,
+    val selectTag: (String?) -> Unit = {},
 )
 
 /** How many one-offs and runs the overview shows before "All …". */
@@ -46,13 +47,15 @@ internal fun OverviewPage(
     state: ProactiveState, machines: List<Machine>, now: Instant, zone: ZoneId, onBack: (() -> Unit)?, actions: ProactiveActions,
 ) {
     val tasks = state.shownTasks
-    val repeating = state.repeating
-    val oneOff = state.oneOff
+    val activeTag = state.selectedTag
+    val filteredTasks = state.filteredTasks
+    val repeating = state.filteredRepeating
+    val oneOff = state.filteredOneOff
     val runs = state.runList
     val say = rememberProactiveText()
     val retry = stringResource(R.string.assistant_proactive_retry)
     val timeline = remember(tasks, machines, say) { upcoming(say, tasks.orEmpty(), now, zone, machines) }
-    val coming = timeline.filter { it.at.isAfter(now.minusSeconds(60)) }.take(4)
+    val coming = if (activeTag == null) timeline.filter { it.at.isAfter(now.minusSeconds(60)) }.take(4) else emptyList()
     JListPage(
         title = stringResource(R.string.assistant_proactive_title), summary = summaryLine(say, tasks, now, zone), onBack = onBack,
         largeTitle = true, actions = { JIconButton(PhIcons.Plus, stringResource(R.string.assistant_proactive_new_routine), actions.newTask) },
@@ -70,11 +73,36 @@ internal fun OverviewPage(
         state.tasks.error?.let { error ->
             item("tasks-error") { JNotice(error, status = Status.NeedsYou, icon = PhIcons.WarningCircle, actionLabel = retry, onAction = actions.refresh) }
         }
+        if (state.hasTagFilterBar) {
+            item("tag-filter") {
+                ScheduleTagFilterBar(
+                    tags = state.filterTags,
+                    selectedTag = activeTag,
+                    onSelect = actions.selectTag,
+                    modifier = Modifier.padding(bottom = Tokens.Space.s),
+                )
+            }
+        }
         if (tasks.isNullOrEmpty()) item("empty") {
             JEmptyState(
                 stringResource(R.string.assistant_proactive_empty_title), stringResource(R.string.assistant_proactive_empty_body),
                 icon = PhIcons.CalendarBlank,
                 action = { JButton(stringResource(R.string.assistant_proactive_new_routine), actions.newTask, icon = PhIcons.Plus) },
+            )
+        } else if (activeTag != null && filteredTasks.isNullOrEmpty()) item("tag-empty") {
+            JEmptyState(
+                title = stringResource(R.string.assistant_proactive_tags_empty_title),
+                description = stringResource(R.string.assistant_proactive_tags_empty_body, activeTag),
+                icon = PersonaIcons.filter,
+                modifier = Modifier.testTag("proactive-tag-empty"),
+                action = {
+                    JButton(
+                        text = stringResource(R.string.assistant_proactive_tags_clear_filter),
+                        onClick = { actions.selectTag(null) },
+                        modifier = Modifier.testTag("proactive-tag-clear-filter"),
+                        kind = JButtonKind.Secondary,
+                    )
+                },
             )
         }
         if (coming.isNotEmpty()) {
@@ -122,7 +150,7 @@ internal fun OverviewPage(
             val latest = runs.take(RunsShown)
             itemsIndexed(latest, key = { index, run -> "run-$index-${run.id}" }) { index, run ->
                 RunRow(run, run.displayTitle(say), parseTime(run.at)?.let { say.moment(it, now, zone) }.orEmpty(),
-                    GroupPosition(first = index == 0, last = false), run.conversation(state.assistantMachine), say, actions.openConversation)
+                    GroupPosition(first = index == 0, last = false), run.chatTarget(state.assistantMachine), say, actions.openConversation)
             }
             item("runs-more") { MoreRow(stringResource(R.string.assistant_proactive_all_runs), GroupPosition(first = false, last = true)) { actions.allRuns(null) } }
         } else state.runs.error?.let { error ->
@@ -202,7 +230,7 @@ internal fun RunsPage(
                 itemsIndexed(list, key = { index, run -> "run-$day-$index-${run.id}" }) { index, run ->
                     val time = parseTime(run.at)?.let { say.hm(it, zone) }.orEmpty()
                     RunRow(run, if (ref == null) run.displayTitle(say) else time.ifBlank { run.displayTitle(say) }, if (ref == null) time else "",
-                        GroupPosition.of(index, list.size), run.conversation(state.assistantMachine), say, actions.openConversation)
+                        GroupPosition.of(index, list.size), run.chatTarget(state.assistantMachine), say, actions.openConversation)
                 }
             }
         }

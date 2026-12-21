@@ -184,7 +184,12 @@ struct OverviewTodaySection: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            if let endText = row.endText, !isAllDay {
+            if let statusText = row.statusText {
+                Text(statusText)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(Self.statusTextColor(row.statusTone))
+                    .lineLimit(1)
+            } else if let endText = row.endText, !isAllDay {
                 Text(endText)
                     .font(Theme.Font.label.monospacedDigit())
                     .foregroundStyle(.tertiary)
@@ -205,6 +210,15 @@ struct OverviewTodaySection: View {
     }
 
     private static func iconColor(_ row: OverviewTimelineRow) -> Color {
+        if let tone = row.statusTone {
+            switch tone {
+            case .positive: return Theme.positive
+            case .working: return StatusPalette.working.dot
+            case .caution: return Theme.caution
+            case .danger: return Theme.danger
+            case .neutral: return .secondary
+            }
+        }
         if row.isOngoing { return Theme.accent }
         if row.isPast { return .secondary }
         switch row.kind {
@@ -212,6 +226,16 @@ struct OverviewTodaySection: View {
         case .todo: return Theme.Hue.blue
         case .routine: return Theme.Hue.purple
         case .event: return Theme.Hue.orange
+        }
+    }
+
+    private static func statusTextColor(_ tone: OverviewRowTone?) -> Color {
+        switch tone {
+        case .positive: return Theme.positive
+        case .working: return StatusPalette.working.text
+        case .caution: return Theme.cautionText
+        case .danger: return Theme.danger
+        case .neutral, nil: return .secondary
         }
     }
 }

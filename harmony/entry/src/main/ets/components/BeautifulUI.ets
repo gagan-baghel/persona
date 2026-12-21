@@ -25,6 +25,7 @@ import {
   toggleApprovalChoice
 } from '../core/VisualCraft';
 import {
+  accessibleToolState,
   recordedAction,
   workStatusFailed,
   workTarget,
@@ -38,6 +39,7 @@ import { CraftDualShadowUnderlay, CraftSpecularTopRim, PhoneStyle } from '../des
 import { Symbols } from '../design/Symbols';
 import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
+import { ToolGlyph } from '../design/ToolGlyph';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { AssistantPickTag } from './DelegateViews';
@@ -537,6 +539,7 @@ export struct BeautifulThinkingRail {
 export struct BeautifulToolChipGroup {
   @Require @Param tools: readonly ToolInspectionStep[];
   @Param live: boolean = false;
+  @Param awaitingStepIds: readonly string[] = [];
   @Param expanded: boolean = false;
   @Param identity: string = 'bui.tool_chip_group';
   @Event onInspect: (step: ToolInspectionStep) => void = (_step: ToolInspectionStep) => {};
@@ -544,8 +547,12 @@ export struct BeautifulToolChipGroup {
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private pressedChipId: string = '';
 
+  private stepStatus(step: ToolInspectionStep): string {
+    return workToolStatus(step, this.live, this.awaitingStepIds.includes(step.id));
+  }
+
   @Computed get anyRunning(): boolean {
-    return this.tools.some((step: ToolInspectionStep) => workToolStatus(step, this.live) === 'working');
+    return this.tools.some((step: ToolInspectionStep) => this.stepStatus(step) === 'working');
   }
 
   @Computed get overflowCount(): number {
@@ -553,25 +560,34 @@ export struct BeautifulToolChipGroup {
   }
 
   private dotColor(step: ToolInspectionStep): ResourceColor {
-    const status = workToolStatus(step, this.live);
-    if (status === 'working') return Colors.working;
+    const status = this.stepStatus(step);
+    if (status === 'working' || status === 'work_awaiting_approval') return Colors.working;
     if (workStatusFailed(status) || status === 'work_denied') return Colors.danger;
+    if (status === 'work_no_result') return Colors.secondary;
     return Colors.positive;
   }
 
   private chipFailed(step: ToolInspectionStep): boolean {
-    const status = workToolStatus(step, this.live);
+    const status = this.stepStatus(step);
     return workStatusFailed(status) || status === 'work_denied';
+  }
+
+  private chipAwaiting(step: ToolInspectionStep): boolean {
+    return this.stepStatus(step) === 'work_awaiting_approval';
   }
 
   @Builder toolPill(step: ToolInspectionStep) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 5 }) {
-        Circle()
-          .width(6)
-          .height(6)
-          .fill(this.dotColor(step))
-          .flexShrink(0)
+        if (this.chipAwaiting(step)) {
+          ToolGlyph({ name: 'wait', glyphSize: 12, ink: Colors.working })
+        } else {
+          Circle()
+            .width(6)
+            .height(6)
+            .fill(this.dotColor(step))
+            .flexShrink(0)
+        }
         Text(recordedAction(step, tr))
           .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('label'))
@@ -602,7 +618,7 @@ export struct BeautifulToolChipGroup {
     .borderRadius(Tokens.radiusBadge + 2)
     .border({
       width: 1,
-      color: this.chipFailed(step) ? Colors.danger : Colors.beautifulCardRing,
+      color: this.chipFailed(step) ? Colors.danger : this.chipAwaiting(step) ? Colors.working : Colors.beautifulCardRing,
       radius: Tokens.radiusBadge + 2
     })
     .responseRegion(ButtonStyles.barTouchRegion(28))
@@ -613,7 +629,7 @@ export struct BeautifulToolChipGroup {
         this.pressedChipId = pressed ? step.id : '';
       });
     })
-    .accessibilityText(recordedAction(step, tr) + (workTarget(step.use) ? ' ' + workTarget(step.use) : ''))
+    .accessibilityText([recordedAction(step, tr), workTarget(step.use), accessibleToolState(this.stepStatus(step), tr)].filter((part: string) => part.length > 0).join(' · '))
     .onClick(() => {
       Haptics.tap();
       this.onInspect(step);

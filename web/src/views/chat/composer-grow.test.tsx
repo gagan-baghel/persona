@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { onOverlayEntry } from "../../lib/back-close";
 import { loadPages } from "../../lib/lazy-page";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import { COMPOSER_LINES, lineCount, offersExpand } from "./composer-grow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -160,6 +160,85 @@ describe("the phone composer", () => {
   });
 });
 
+describe("measuring the composer", () => {
+  // A collapse-and-measure writes height 0px and then the measured height: count the writes that leave 0px behind.
+  let collapses: () => number;
+  beforeEach(() => {
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 0; },
+    });
+  });
+  afterEach(() => {
+    delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+  });
+  const watch = () => {
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((list) => records.push(...list));
+    observer.observe(box(), { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    collapses = () => {
+      records.push(...observer.takeRecords());
+      return records.filter((r) => r.oldValue?.includes("height: 0px")).length;
+    };
+  };
+
+  it("keeps its height without collapsing while added words still fit, and measures a new line, a deletion and another chat", () => {
+    phone = false;
+    act(() => root.render(<Composer draftKey="m1" placeholder="" onSend={async () => true} />));
+    type("a");
+    watch();
+    for (const value of ["ab", "abc", "abcd"]) type(value);
+    expect(collapses()).toBe(0);
+    expect(box().style.height).toBe("24px");
+
+    type("abcd\ne");
+    expect(collapses()).toBe(1);
+    expect(box().style.height).toBe(`${2 * 24}px`);
+    type("abcd\nef");
+    expect(collapses()).toBe(1);
+
+    type("abcd");
+    expect(collapses()).toBe(2);
+    expect(box().style.height).toBe("24px");
+
+    act(() => root.render(<Composer draftKey="m2" placeholder="" onSend={async () => true} />));
+    watch();
+    type("x\ny\nz");
+    expect(collapses()).toBe(1);
+    expect(box().style.height).toBe(`${3 * 24}px`);
+  });
+
+  it("lays the page out twice when it measures (another chat): every read before its first write, no scroll offset written at the top (#36378)", () => {
+    phone = false;
+    act(() => root.render(<Composer draftKey="r1" placeholder="" onSend={async () => true} />));
+    type("a\nb");
+    // reads and writes of this box and its holder only, in order; a read right after a write lays the page out
+    const ops: string[] = [];
+    const el = box();
+    const holder = el.parentElement!;
+    const keep = (target: object, name: string, wrap: (d: PropertyDescriptor) => PropertyDescriptor) => {
+      let proto = target;
+      let d: PropertyDescriptor | undefined;
+      while (proto && !(d = Object.getOwnPropertyDescriptor(proto, name))) proto = Object.getPrototypeOf(proto);
+      Object.defineProperty(target, name, { configurable: true, ...wrap(d!) });
+    };
+    keep(el, "scrollHeight", (d) => ({ get() { ops.push("read"); return d.get!.call(el); } }));
+    keep(el, "scrollTop", (d) => ({ get() { ops.push("read"); return d.get!.call(el); }, set(v: number) { ops.push("scroll"); d.set!.call(el, v); } }));
+    for (const [style, name] of [[el.style, "height"], [holder.style, "minHeight"]] as const) {
+      keep(style, name, (d) => ({ get() { return d.get!.call(style); }, set(v: string) { ops.push("write"); d.set!.call(style, v); } }));
+    }
+    const rect = holder.getBoundingClientRect.bind(holder);
+    holder.getBoundingClientRect = () => (ops.push("read"), rect());
+    const computed = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((e, p) => (e === el && ops.push("read"), computed(e, p)));
+    act(() => root.render(<Composer draftKey="r2" placeholder="" onSend={async () => true} />));
+    const layouts = ops.filter((op, i) => op === "scroll" || (op === "read" && ops[i - 1] !== "read")).length;
+    expect(ops.length).toBeGreaterThan(0);
+    expect(layouts).toBe(2);
+    expect(box().style.height).toBe("24px");
+  });
+});
+
 describe("the expanded composer keyboard", () => {
   const open = (onSend: (m: { text: string; images: { mime: string; data: string }[] }) => Promise<boolean>, blocked?: ComponentProps<typeof Composer>["blocked"]) => {
     act(() => root.render(<Composer draftKey="expanded-keyboard" placeholder="" onSend={onSend} blocked={blocked} />));
@@ -259,7 +338,7 @@ describe("the expanded composer chunk", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: DeferredComposer } = await import("./Composer");
+      const { Composer: DeferredComposer } = await import("../shell/chat/Composer");
       await act(async () => {
         root.render(<DeferredComposer draftKey="deferred-expand" placeholder="" onSend={async () => true} />);
       });

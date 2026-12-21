@@ -2,6 +2,8 @@ package assistantwire
 
 import (
 	"encoding/json"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -54,6 +56,19 @@ type KBEntityID string
 
 // String returns the ID as it is on the wire.
 func (id KBEntityID) String() string { return string(id) }
+
+// A topic's organizing batch, the user's to confirm, reject or undo, and the user's list of every batch (the
+// assistant's kb_routes.go, docs/assistant/knowledge.md "Organizing topics").
+func init() {
+	Routes = append(Routes, "PUT /api/v1/kb/topics/{id}/organizing", "GET /api/v1/kb-organizing")
+}
+
+// The organizing switch with its limits, the user's to read and change (the assistant's kb_organizing_settings.go,
+// docs/assistant/knowledge.md "Daily tidying of topics (Labs)"). The central Routes literal in bus.go takes no new name,
+// so they are appended here, from the domain's own file.
+func init() {
+	Routes = append(Routes, "GET /api/v1/kb/organizing/settings", "PUT /api/v1/kb/organizing/settings")
+}
 
 var (
 	KBListMethod            = buswire.Method[KBListParams, KBListResult]{Name: MethodKBList}
@@ -109,18 +124,24 @@ type KBConflict struct {
 }
 
 type KBListParams struct {
-	Kind   KBEntityKind `json:"kind"`
-	Tag    string       `json:"tag,omitempty"`
-	Limit  int          `json:"limit,omitempty"`  // default 30, at most 200
-	Offset int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
-	Since  string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
+	BodyState       []string     `json:"body_state,omitempty"`
+	IncludeUntitled bool         `json:"include_untitled,omitempty"`
+	Kind            KBEntityKind `json:"kind,omitempty"`
+	Tag             string       `json:"tag,omitempty"`
+	Limit           int          `json:"limit,omitempty"`  // default 30, at most 200; bodyless_only defaults to 500 and allows 2000
+	Offset          int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
+	Since           string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
+	BodylessOnly    bool         `json:"bodyless_only,omitempty"`
+	ObservedSince   string       `json:"observed_since,omitempty"` // RFC 3339: inclusive lower bound on max(event/update time, first seen)
+	ExcludeSource   string       `json:"exclude_source,omitempty"` // bodyless_only: optional source id to skip
 }
 
 type KBListResult struct {
-	Items      []kbwire.Entry `json:"items"`
-	Tags       []string       `json:"tags"`
-	Total      int            `json:"total"`
-	NextOffset *int           `json:"next_offset,omitempty"`
+	Items        []kbwire.Entry `json:"items"`
+	Tags         []string       `json:"tags"`
+	Total        int            `json:"total"`
+	NextOffset   *int           `json:"next_offset,omitempty"`
+	BodylessOnly bool           `json:"bodyless_only,omitempty"`
 }
 
 type KBRecentParams struct {
@@ -139,13 +160,48 @@ type KBRecentResult struct {
 }
 
 type KBGetParams struct {
-	Kind        KBEntityKind `json:"kind"`
-	ID          KBEntityID   `json:"id"`
-	RecentChars *int         `json:"recent_chars,omitempty"` // default 12000; 0 omits recent messages; at most 20000
+	Kind        KBEntityKind   `json:"kind"`
+	ID          KBEntityID     `json:"id,omitempty"`
+	IDs         []wire.KBDocID `json:"ids,omitempty"`
+	IncludeBody bool           `json:"include_body,omitempty"`
+	RecentChars *int           `json:"recent_chars,omitempty"` // default 12000; 0 omits recent messages; at most 20000
 }
 
+// Validate distinguishes a single entity from an ordered document batch.
+func (p *KBGetParams) Validate() string {
+	if p.IDs != nil {
+		if p.Kind != "docs" || p.ID != "" || p.RecentChars != nil || len(p.IDs) == 0 || len(p.IDs) > 32 {
+			return "expected docs with 1 to 32 ids and no id or recent_chars"
+		}
+		for _, id := range p.IDs {
+			if strings.TrimSpace(string(id)) == "" || utf8.RuneCountInString(string(id)) > 256 {
+				return "each document id must have 1 to 256 characters"
+			}
+		}
+		return ""
+	}
+	if !p.Kind.Valid() || strings.TrimSpace(p.ID.String()) == "" {
+		return "kind and id are required"
+	}
+	if p.IncludeBody {
+		return "include_body requires ids"
+	}
+	if p.RecentChars == nil {
+		n := 12000
+		p.RecentChars = &n
+	}
+	if *p.RecentChars < 0 || *p.RecentChars > 20000 {
+		return "recent_chars must be between 0 and 20000"
+	}
+	return ""
+}
+
+type KBGetDocument = wire.KBGetDocument
+type KBDocID = wire.KBDocID
+
 type KBGetResult struct {
-	Detail *kbwire.Detail `json:"detail"`
+	Detail    *kbwire.Detail       `json:"detail"`
+	Documents []wire.KBGetDocument `json:"documents,omitempty"`
 }
 
 type KBDayParams struct {
@@ -175,6 +231,8 @@ type KBUpdateParams struct {
 	Kind KBEntityKind `json:"kind"`
 	ID   KBEntityID   `json:"id"`
 	kbwire.Update
+	// TopicOrganize (topics only): an organizing pass's edits of the topic and how they apply (kbwire.TopicOrganize).
+	kbwire.TopicOrganize
 	// Evidence: what the written values rest on, kept as the provenance of the fields this write holds (at most 20).
 	Evidence []kbwire.Evidence `json:"evidence,omitempty"`
 	// Unlock: fields this extension holds that it hands back to the built-in pipeline (unlocking pinned clears it).
@@ -188,6 +246,8 @@ type KBUpdateResult struct {
 	Before map[string]json.RawMessage `json:"before,omitempty"`
 	// Ignored: fields the update carried that its kind does not use, not applied, each with why.
 	Ignored []kbwire.IgnoredField `json:"ignored,omitempty"`
+	// Organize: what an organizing call on a topic did, edit by edit.
+	Organize *kbwire.TopicOrganizeResult `json:"organize,omitempty"`
 }
 
 // KBBodylessItemsParams asks for stored items carrying a URL without body content.
@@ -195,6 +255,7 @@ type KBBodylessItemsParams struct {
 	Kinds         []KBEntityKind `json:"kinds,omitempty"`          // default: docs, meetings
 	ExcludeSource string         `json:"exclude_source,omitempty"` // optional connector/source id to skip
 	Limit         int            `json:"limit,omitempty"`          // default 500, at most 2000
+	ObservedSince string         `json:"observed_since,omitempty"` // optional RFC 3339 inclusive lower bound on max(event/update time, first seen)
 }
 
 // KBBodylessItem is one link-only knowledge-base item returned by kb.bodyless_items.
@@ -203,7 +264,8 @@ type KBBodylessItem struct {
 	ID     KBEntityID   `json:"id"`
 	Source string       `json:"source,omitempty"`
 	URL    string       `json:"url"`
-	At     string       `json:"at,omitempty"` // RFC 3339 UTC when known
+	At     string       `json:"at,omitempty"`   // RFC 3339 UTC when known
+	Seen   string       `json:"seen,omitempty"` // first discovery in the KB, RFC 3339 UTC when known
 }
 
 // KBBodylessItemsResult is kb.bodyless_items' answer.

@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/hubclient"
 )
 
 //go:embed testdata/mixed_meeting.json
@@ -75,7 +76,7 @@ func (c *client) do(method, path string, body any) (int, []byte, http.Header) {
 		r = bytes.NewReader(b)
 	}
 	req, _ := http.NewRequest(method, c.base+path, r)
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header = hubclient.Headers(c.token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -491,8 +492,7 @@ func run(c *client, m *meeting, pcm []byte, lang, role string, files hubFiles, o
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h := http.Header{}
-	h.Set("Authorization", "Bearer "+c.token)
+	h := hubclient.Headers(c.token)
 	ws, res, err := websocket.Dial(ctx, strings.Replace(c.base, "http", "ws", 1)+"/api/v1/recordings/"+id+"/audio",
 		&websocket.DialOptions{HTTPHeader: h, HTTPClient: c.http})
 	if err != nil {

@@ -1,3 +1,4 @@
 {
+  "grant_switch": "同时允许此对话在 24 小时内再切换 {key} 最多 8 次。",
   "write_card": "{extension}：{summary}"
 }

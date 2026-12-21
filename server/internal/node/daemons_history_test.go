@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 // daemonReady waits until the daemon id said hello through its link.
@@ -51,7 +51,7 @@ func TestDaemonHistoryIsListedInFullUnderItsIDs(t *testing.T) {
 	}
 
 	since := now.Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
-	var got []sessionhistory.Row
+	var got []historywire.Row
 	cursor, pages := "", 0
 	for {
 		ans := historyCall(t, n, map[string]any{"since": since, "source": "runtime", "limit": 100, "cursor": cursor})
@@ -75,7 +75,7 @@ func TestDaemonHistoryIsListedInFullUnderItsIDs(t *testing.T) {
 		if want := fmt.Sprintf("acme.s%03d", i); r.Session.SessionID != want {
 			t.Fatalf("row %d is %q, want %q (prefixed, newest first)", i, r.Session.SessionID, want)
 		}
-		if r.Runtime != "acme" || r.Source != sessionhistory.SourceRuntime || r.Session.PaneID != "" || r.Session.SpaceID != "acme:w" || r.Session.Agent != "acme" {
+		if r.Runtime != "acme" || r.Source != historywire.SourceRuntime || r.Session.PaneID != "" || r.Session.SpaceID != "acme:w" || r.Session.Agent != "acme" {
 			t.Fatalf("row %d: %+v (runtime %q)", i, r.Session, r.Runtime)
 		}
 	}
@@ -97,7 +97,7 @@ func TestDaemonWithoutHistoryIsUnsupported(t *testing.T) {
 	n, _ := runtimeNodeOn(t, rh)
 	daemonReady(t, rh, "acme")
 	ans := historyCall(t, n, map[string]any{"since": time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano), "source": "runtime"})
-	if len(ans.Sources) != 1 || ans.Sources[0].Runtime != "acme" || ans.Sources[0].Honored || ans.Sources[0].Reason != sessionhistory.ReasonUnsupported || ans.Complete {
+	if len(ans.Sources) != 1 || ans.Sources[0].Runtime != "acme" || ans.Sources[0].Honored || ans.Sources[0].Reason != historywire.ReasonUnsupported || ans.Complete {
 		t.Fatalf("sources: %+v (complete %v)", ans.Sources, ans.Complete)
 	}
 	if len(ans.Rows) != 0 || len(d.got("sessions.history")) != 0 {

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/modules/recording/writers/writerstest"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -26,8 +27,8 @@ func TestGoldenDayRecapMerge(t *testing.T) {
 			{FromLine: 90, ToLine: 120, Kind: "outside", Title: "午饭", Points: []prompts.KBMinutesNote{{Line: 95, Text: "聊到下周出差"}}},
 		}, Actions: []prompts.KBMinutesNote{{Line: 101, Text: "订周一的机票"}}},
 	}}
-	golden(t, "day_recap_merge.system", prompts.RenderKBDayRecapMerge(prompts.KBOwner{Owner: "示例用户"}))
-	golden(t, "day_recap_merge.user", prompts.RenderKBDayRecapMergeInput(in))
+	writerstest.Golden(t, ".", "day_recap_merge.system", prompts.RenderKBDayRecapMerge(prompts.KBOwner{Owner: "示例用户"}))
+	writerstest.Golden(t, ".", "day_recap_merge.user", prompts.RenderKBDayRecapMergeInput(in))
 	in.Meetings, in.Partial, in.Day = nil, false, prompts.KBDayRecapDay{Day: "2026-11-11", Weekday: "周三", Zone: "Asia/Shanghai"}
-	golden(t, "day_recap_merge.no_meetings.user", prompts.RenderKBDayRecapMergeInput(in))
+	writerstest.Golden(t, ".", "day_recap_merge.no_meetings.user", prompts.RenderKBDayRecapMergeInput(in))
 }

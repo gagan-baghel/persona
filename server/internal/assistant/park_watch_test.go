@@ -30,6 +30,7 @@ func TestParkWatchPatternAdmissionThroughTools(t *testing.T) {
 				setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MainMachineID = "box" })
 				condition := map[string]any{"machine": "box", "command": "gh run list", "trigger": trigger, trigger: pattern}
 				if tool == "task_review" {
+					s.todos.todos[task.ID].Supervision.Investigation = &investigationFindings{Version: 1, Items: []recordedFinding{{investigationFinding: investigateLogs}}}
 					a := parkEvidenceArgs("watch")
 					a["waiting_on"] = parkExternalEvent
 					a["evidence"].(map[string]any)["watch"] = condition
@@ -46,9 +47,8 @@ func TestParkWatchPatternAdmissionThroughTools(t *testing.T) {
 						t.Fatal(resultText(res))
 					}
 				}
-				p := todoNow(s, task.ID).Supervision.parking()
-				if p == nil || p.Evidence == nil || p.Evidence.Watch == nil || p.Evidence.Watch.Trigger != trigger {
-					t.Fatalf("watch %s not persisted", trigger)
+				if p := todoNow(s, task.ID).Supervision.parking(); p == nil || p.Evidence == nil || p.Evidence.Watch == nil || p.Evidence.Watch.Trigger != trigger || tool == "task_review" && len(todoNow(s, task.ID).Supervision.Investigation.Items) != 1 {
+					t.Fatalf("watch %s not persisted or the unconfirmed finding was not retained", trigger)
 				}
 			})
 		}
@@ -99,6 +99,7 @@ type parkWatchTestStore struct {
 	row        db.ParkWatchRow
 	writes     int
 	controlErr error
+	granted    map[string]bool // computer + "\n" + command → approved; only a set map keeps ApproveParkWatch's grants
 }
 
 func (st *parkWatchTestStore) PutParkWatch(_ context.Context, r db.ParkWatchRow) error {
@@ -113,10 +114,13 @@ func (st *parkWatchTestStore) FinishParkWatch(_ context.Context, r db.ParkWatchR
 	st.writes++
 	return true, nil
 }
-func (st *parkWatchTestStore) ParkWatchApproved(context.Context, string, string) (bool, error) {
-	return false, nil
+func (st *parkWatchTestStore) ParkWatchApproved(_ context.Context, machine, command string) (bool, error) {
+	return st.granted[machine+"\n"+command], nil
 }
-func (st *parkWatchTestStore) ApproveParkWatch(context.Context, string, string, string, time.Time) error {
+func (st *parkWatchTestStore) ApproveParkWatch(_ context.Context, machine, command, _ string, _ time.Time) error {
+	if st.granted != nil {
+		st.granted[machine+"\n"+command] = true
+	}
 	return nil
 }
 func (st *parkWatchTestStore) ControlParkWatch(context.Context, string, time.Time, bool, time.Time) (bool, error) {

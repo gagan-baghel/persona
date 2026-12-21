@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import references from "../../../../spec/fixtures/web-bundle-references.json";
 import { buildVerifiedBundleAssets, detectImageMediaType, normalizeBundleAssetPath, relativeAssets, resolveBundlePath, verifyBundleImageDataUrl, workerResources } from "./bundle-assets";
 import { frameMessageFits, guestEvent } from "./host";
 import {
@@ -15,6 +16,11 @@ const VALID_JPEG_DATA_URL = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/
 const VALID_WEBP_DATA_URL = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
 
 describe("bundle asset path normalization and raster verification", () => {
+  it.each(references)("matches the seal for $ref", ({ ref, path }) => {
+    expect(normalizeBundleAssetPath(ref)).toBe(path);
+    expect(resolveBundlePath("chunks/index.js", ref)).toBe(path && `chunks/${path}`);
+  });
+
   it("normalizes clean relative bundle paths and rejects traversal, schemes, and queries", () => {
     expect(normalizeBundleAssetPath("assets/tiles/5m.png")).toBe("assets/tiles/5m.png");
     expect(normalizeBundleAssetPath("./assets/tiles/5m.png")).toBe("assets/tiles/5m.png");

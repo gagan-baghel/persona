@@ -7,6 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.hub.HubError
 import persona.core.hub.HubFailure
+import persona.core.contracts.AgentCommunicationScope
+import persona.core.contracts.MessageAuthorization
+import persona.core.contracts.OutboundApprovalResult
+import persona.core.contracts.OutboundApprovalStatus
+import persona.core.contracts.OutboundMessagesState
 import persona.core.contracts.SessionKey
 import persona.core.contracts.StandingAuthorization
 import persona.core.contracts.StandingAuthorizationList
@@ -36,10 +41,41 @@ class SelectedGroupStandingAuthorizationsTest {
         override suspend fun deleteMemory(name: String) = error("unused")
         override suspend fun standingAuthorizations(): StandingAuthorizationList {
             calls += "$label list"
-            return StandingAuthorizationList(1, listOf(StandingAuthorization(id = "sa", machineId = "mac-mini")))
+            return StandingAuthorizationList(
+                1,
+                listOf(
+                    StandingAuthorization(id = "sa", machineId = "mac-mini"),
+                    StandingAuthorization(
+                        id = "sa_comm",
+                        actions = listOf("send"),
+                        messages = MessageAuthorization(
+                            channel = "larkcli",
+                            identity = "bot",
+                            delegation = AgentCommunicationScope(
+                                machineId = "mac-mini",
+                                sessionId = "sess-1",
+                                recipients = listOf("oc_chat"),
+                                topic = "Status updates",
+                            ),
+                        ),
+                    ),
+                ),
+            )
         }
         override suspend fun revokeStandingAuthorization(id: String) {
             calls += "$label revoke $id"
+        }
+        override suspend fun outboundMessages(): OutboundMessagesState {
+            calls += "$label outbound"
+            return OutboundMessagesState(identity = "bot", agentCommunication = false)
+        }
+        override suspend fun setAgentCommunication(enabled: Boolean): OutboundApprovalResult {
+            calls += "$label toggle $enabled"
+            return OutboundApprovalResult(OutboundApprovalStatus.Pending, "ix_outbound_settings_1")
+        }
+        override suspend fun outboundApprovalStatus(approvalId: String): OutboundApprovalStatus {
+            calls += "$label poll $approvalId"
+            return OutboundApprovalStatus.Approved
         }
     }
 
@@ -49,12 +85,19 @@ class SelectedGroupStandingAuthorizationsTest {
         val source = SelectedGroupStandingAuthorizations({ hub }, MutableStateFlow("hub-a"))
         val pinned = source.forManager("work").pinned()
         val list = pinned.list()
-        assertEquals("mac-mini~g0a1b2c3d", list.authorizations.single().machineId)
+        assertEquals("mac-mini~g0a1b2c3d", list.authorizations[0].machineId)
+        assertEquals("mac-mini~g0a1b2c3d", list.authorizations[1].messages?.delegation?.machineId)
+        assertEquals(false, pinned.outboundMessages().agentCommunication)
+        assertEquals(OutboundApprovalStatus.Pending, pinned.setAgentCommunication(true).status)
+        assertEquals(OutboundApprovalStatus.Approved, pinned.outboundApprovalStatus("ix_outbound_settings_1"))
         hub = StandingHub("hub-b", GroupNames("g0b0b0b0b"), HubApi("B", calls))
         pinned.revoke("sa")
         val later = source.pinned()
-        assertEquals("mac-mini~g0b0b0b0b", later.list().authorizations.single().machineId)
-        assertEquals(listOf("A list", "A revoke sa", "B list"), calls)
+        assertEquals("mac-mini~g0b0b0b0b", later.list().authorizations[0].machineId)
+        assertEquals(
+            listOf("A list", "A outbound", "A toggle true", "A poll ix_outbound_settings_1", "A revoke sa", "B list"),
+            calls,
+        )
     }
 
     @Test fun thePrimaryGroupKeepsTheHubsOwnId() = runBlocking {
@@ -63,7 +106,9 @@ class SelectedGroupStandingAuthorizationsTest {
             { StandingHub("hub-a", GroupNames(null), HubApi("A", calls)) },
             MutableStateFlow("hub-a"),
         )
-        assertEquals("mac-mini", source.pinned().list().authorizations.single().machineId)
+        val rows = source.pinned().list().authorizations
+        assertEquals("mac-mini", rows[0].machineId)
+        assertEquals("mac-mini", rows[1].messages?.delegation?.machineId)
     }
 
     @Test fun noSelectedStackPinsAnOfflineSource() = runBlocking {

@@ -1,5 +1,6 @@
 {
-  "identify": "Step 1 of 3 · Add an isolated account",
+  "identify": "Add a separate Antigravity account on {machine}",
+  "isolation": "Credentials use a separate folder and leave the local Keychain untouched.",
   "sign_in": "Step 2 of 3 · Sign in on your computer",
   "verify": "Step 3 of 3 · Account verified",
   "run_command": "Run this command in a terminal on the computer you selected.",

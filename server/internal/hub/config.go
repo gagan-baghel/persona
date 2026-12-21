@@ -223,6 +223,8 @@ type Config struct {
 	Mesh MeshConfig `json:"mesh,omitempty"`
 	// Link tunes the heartbeat with the computers' Persona Links (config_link.go, docs/operations/link.md "Heartbeat").
 	Link LinkConfig `json:"link,omitzero"`
+	// Telemetry holds OTEL_* settings by their names, under the environment's (telemetry.Start): off without an endpoint.
+	Telemetry map[string]string `json:"telemetry,omitempty"`
 	// Personas tunes the looks: whose level a tiered look shows (persona_tiers.go, docs/apple/persona.md).
 	Personas PersonasConfig `json:"personas,omitempty"`
 
@@ -536,7 +538,7 @@ func (c *Config) requestPairCodeWithLang(ctx context.Context, reqBody map[string
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header = managerconf.CLIHubHeaders(req.URL.Path, c.Token)
 	req.Header.Set("Accept-Language", string(l))
 	transport := &http.Transport{Proxy: nil, DialContext: managerconf.CLIDial}
 	defer transport.CloseIdleConnections()

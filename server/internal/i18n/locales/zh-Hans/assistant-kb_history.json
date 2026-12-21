@@ -127,5 +127,13 @@
   "plan_back_rules": "往回补到各条规则保留的天数为止。",
   "selection_unavailable": "知识库的选择设置暂时读不出来，所以什么都没有列出、批准或修改。请过一分钟再试。",
   "state_selection_unavailable": "等待读取选择设置",
+  "reason_not_approved": "导入计划需要你确认",
+  "reason_no_plan": "尚未生成导入计划",
+  "reason_plan_gone": "原导入计划已不存在",
+  "reason_plan_unreadable": "无法读取导入计划",
+  "reason_disabled": "历史导入已关闭",
+  "reason_not_listed": "该来源已移出历史导入配置",
+  "reason_error": "部分会话导入失败",
+  "approval_needed_body": "请查看并确认 {source} 的导入计划，确认后开始导入。",
   "reason_selection_unavailable": "选择设置读不出来，批准仍然保留"
 }

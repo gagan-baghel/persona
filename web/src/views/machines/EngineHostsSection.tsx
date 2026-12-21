@@ -141,14 +141,14 @@ export function EngineHostsSection({ machine, heading }: { machine: Machine; hea
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-baseline gap-2">
-                      <span className="truncate text-[13px] font-medium text-ink">{o.name}</span>
-                      {detail && <span className="hidden min-w-0 truncate text-[11.5px] text-ink-3 sm:inline">{detail}</span>}
+                      <span className="truncate text-meta font-medium text-ink">{o.name}</span>
+                      {detail && <span className="hidden min-w-0 truncate text-submeta text-ink-3 sm:inline">{detail}</span>}
                     </span>
-                    <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
+                    <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-submeta text-ink-3">
                       <span className={cx("size-1.5 shrink-0 rounded-full", found && found.available ? "bg-green" : "bg-line-strong")} />
                       <span className="truncate">{detectionText(o.id, machine)}</span>
                     </span>
-                    {o.note && <span className="mt-0.5 block truncate text-[11.5px] text-orange" title={o.note}>{o.note}</span>}
+                    {o.note && <span className="mt-0.5 block truncate text-submeta text-orange" title={o.note}>{o.note}</span>}
                   </span>
                 </button>
                 {isDefault && (
@@ -167,7 +167,7 @@ export function EngineHostsSection({ machine, heading }: { machine: Machine; hea
         </div>
         {(dirty || error) && (
           <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-2.5">
-            <p className={cx("min-w-0 flex-1 text-[12px]", error ? "text-red" : "text-ink-2")} role={error ? "alert" : undefined}>
+            <p className={cx("min-w-0 flex-1 text-label", error ? "text-red" : "text-ink-2")} role={error ? "alert" : undefined}>
               {error || t("machines-enginesection.change_to", { engine: hostsName(choice, machine) })}
             </p>
             <Button tone="quiet" disabled={saving} onClick={() => change(current)}>
@@ -180,11 +180,11 @@ export function EngineHostsSection({ machine, heading }: { machine: Machine; hea
         )}
       </div>
       {machine.engine_sets_unsupported && (
-        <p className="mt-2 px-1 text-[11.5px] leading-relaxed text-orange" role="status">
+        <p className="mt-2 px-1 text-submeta leading-relaxed text-orange" role="status">
           {t("lib-engines.sets_unsupported")}
         </p>
       )}
-      <p className="mt-2 px-1 text-[11.5px] leading-relaxed text-ink-3">{hostsFooter(choice, machine.online)}</p>
+      <p className="mt-2 px-1 text-submeta leading-relaxed text-ink-3">{hostsFooter(choice, machine.online)}</p>
       <OrcaChatStarts machine={machine} />
     </section>
   );

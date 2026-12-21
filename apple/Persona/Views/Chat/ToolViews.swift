@@ -830,14 +830,14 @@ nonisolated enum ToolTextMemo {
 
     /// The call's input as shown, once per call — keyed by its chat and id, as `RowMemo` is (ids repeat across chats).
     static func input(_ item: Item, scope: String) -> String {
-        inputs(RowMemo.key(scope, item.id)) { _ in (item.toolInput ?? .object([:])).pretty }
+        inputs(RowMemo.renderKey(scope, item)) { _ in (item.toolInput ?? .object([:])).pretty }
     }
 
     static func codeLines(_ text: String) -> [String] { lines(text) { $0.components(separatedBy: "\n") } }
 
     /// An unknown tool's input as its detail lists it (`ToolArgumentsDetail`), once per call, keyed as `input`.
     static func arguments(_ item: Item, scope: String) -> [ToolNaming.Argument] {
-        argumentRows(RowMemo.key(scope, item.id)) { _ in ToolNaming.arguments(ToolCall(use: item, result: nil).input) }
+        argumentRows(RowMemo.renderKey(scope, item)) { _ in ToolNaming.arguments(ToolCall(use: item, result: nil).input) }
     }
 
     static func prewarm(_ item: Item, scope: String) {

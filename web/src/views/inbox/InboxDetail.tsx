@@ -5,15 +5,19 @@
 // An event (a hub that sends this phase's fields, lib/inbox-events.ts) opens on its event body instead (InboxEvent.tsx:
 // summary, recap, the suggestion, the handling chain); "Original" and the chain's source entries open the thing itself,
 // "Handling" goes back, and browser Back follows the same step. A chat item's event sits above its chat and a mail event
-// above its message instead. Their original starts collapsed and unmounted so merely opening the event cannot report it
-// read; Original expands it, and the chain's source entries expand it before focusing a message (#3262, #5471). An item
+// above its message instead. A chat original starts collapsed and unmounted so merely opening the event cannot report it
+// read; a mail original fetches read-only (BODY.PEEK) without mutating IMAP \Seen, so it expands inline by default and
+// can still be collapsed on demand (#3262, #5471, #36556). An item
 // from a chat the knowledge base has opens that chat's page too ("Knowledge page", InboxKBChat.tsx, #15356).
 // Along the bottom, Hand to AI's bar (InboxHandOff.tsx): one-tap asks and Draft reply, where it goes, one's own words. The
 // page's single keys (lib/inbox-keys.ts): E Done, T Add to to-dos, B Look into it, R Draft reply, A the bar's field.
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ItemManager, useKnownDefault } from "../../lib/manager-choice";
 import { hasEvent, itemAtUid } from "../../lib/inbox-events";
-import { agentDraft, isDone, itemKey, itemRoute, kindLabel, muteItem, sameItem, setAllDone, setDone, useInbox, useUnsentReply, type InboxItem } from "../../lib/inbox";
+import { isDone, itemKey, itemRoute, sameItem, useInbox, type InboxItem } from "../../lib/inbox";
+import { agentDraft, setDone, useUnsentReply } from "../../lib/inbox-more";
+import { muteItem, setAllDone } from "../../lib/inbox-writes";
+import { kindLabel } from "../../lib/inbox-list";
 import type { InboxChatStack } from "../../lib/inbox-groups";
 import { lineSummary } from "../../lib/inbox-markdown";
 import { agentWorking, canDraft, labelIsUrgent, muteShortName, muteTitle, openTitle, openURL, policyMenuTitle, sourceLine } from "../../lib/inbox-page";
@@ -123,7 +127,7 @@ function ChatItemSwitcher({ items, current }: { items: InboxItem[]; current: Inb
             );
           })}
         </nav>
-        {/* ui-placement-ok: completes all stacked messages in the active chat switcher */}
+        {/* completes all stacked messages in the active chat switcher */}
         <Button tone="quiet" size="sm" className="min-h-11" onClick={() => {
           void setAllDone(items, "done");
           backToInboxList();
@@ -144,15 +148,19 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
   const view = useInboxView();
   const originalKey = item ? itemKey(item) : "";
   const revision = view.revision;
-  const [originalOpen, setOriginalOpen] = useState(() => Boolean(item && view.originalOpen(originalKey)));
-  const [originalSeen, setOriginalSeen] = useState({ key: originalKey, revision });
-  if (originalSeen.key !== originalKey || originalSeen.revision !== revision) {
-    setOriginalSeen({ key: originalKey, revision });
-    setOriginalOpen(view.originalOpen(originalKey));
+  const defaultOriginalOpen = Boolean(item && (item.now || hasEvent(item)) && item.mail && !item.lark && !item.doc && !item.moment && !item.connector);
+  const readOriginalOpen = (key: string, fallback: boolean) =>
+    view.originalOpenState ? (view.originalOpenState(key) ?? fallback) : (fallback || view.originalOpen(key));
+  const [originalOpen, setOriginalOpen] = useState(() => (item ? readOriginalOpen(originalKey, defaultOriginalOpen) : false));
+  const [originalSeen, setOriginalSeen] = useState({ key: originalKey, revision, defaultOpen: defaultOriginalOpen });
+  if (originalSeen.key !== originalKey || originalSeen.revision !== revision || originalSeen.defaultOpen !== defaultOriginalOpen) {
+    setOriginalSeen({ key: originalKey, revision, defaultOpen: defaultOriginalOpen });
+    setOriginalOpen(item ? readOriginalOpen(originalKey, defaultOriginalOpen) : false);
   }
-  useEffect(() => {
-    if (originalKey) view.setOriginalOpen(originalKey, originalOpen);
-  }, [view, originalKey, originalOpen]);
+  const persistOriginalOpen = (open: boolean) => {
+    setOriginalOpen(open);
+    if (originalKey) view.setOriginalOpen(originalKey, open);
+  };
   useEffect(() => {
     setPins(false);
     setSource(null);
@@ -207,7 +215,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
     if (chatShown) asideShown.current = true;
     else if (asideShown.current && !panel) {
       asideShown.current = false;
-      setOriginalOpen(false);
+      persistOriginalOpen(false);
     }
   }, [chatAside, chatShown, panel]);
   // the page moving on (another item, another page) takes the item's chat with it
@@ -232,7 +240,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
   if (!item) {
     return (
       <div className="flex h-full items-center justify-center p-6">
-        {loaded ? <p className="text-[13px] text-ink-3">{t("inbox-inboxdetail.gone")}</p> : <Loading />}
+        {loaded ? <p className="text-meta text-ink-3">{t("inbox-inboxdetail.gone")}</p> : <Loading />}
       </div>
     );
   }
@@ -260,20 +268,20 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
   const toggleOriginal = () => {
     if (chatAside) {
       if (chatShown) {
-        setOriginalOpen(false);
+        persistOriginalOpen(false);
         hideInboxChat(originalKey);
       } else if (originalOpen && chat) showInboxChat(originalKey, { chat, pins, onPins: setPins });
-      else setOriginalOpen(true);
+      else persistOriginalOpen(true);
       return;
     }
-    setOriginalOpen(!originalOpen);
+    persistOriginalOpen(!originalOpen);
     if (originalOpen) setSource(null);
   };
   // whether the item's own page shows: under the event, or beside it in the panel
   const ownOpen = chatAside ? chatShown : originalOpen;
   const viewOwn = chatAside ? t("inbox-inboxdetail.view_chat") : t("inbox-inboxdetail.view_source");
   const sourceToggle = event ? (
-    // ui-placement-ok: toggles between the Inbox event summary and original thread/message body
+    // toggles between the Inbox event summary and original thread/message body
     <Button tone="quiet" size="sm" className="-my-1 ml-auto shrink-0" testId="inbox-original-toggle" expanded={embed ? ownOpen : undefined}
       icon={embed ? (ownOpen && !chatAside ? "list" : item.mail ? "mail" : "chat") : showEvent ? (item.mail ? "mail" : "chat") : "list"}
       onClick={embed ? toggleOriginal : () => setSource(showEvent ? {} : null)}>
@@ -302,23 +310,23 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
     switch (entryId) {
       case INBOX_LINK_TASK:
         return offerTaskLink
-          ? // ui-placement-ok: projected overflow entry for core/inbox.link-task
+          ? // projected overflow entry for core/inbox.link-task
             { key: "task-link", label: t("inbox-task-link.action_short"), icon: "link" as const, children: taskActionMenu([item]), onSelect: () => openLinkTaskDialog([item]) }
           : null;
       case INBOX_CREATE_TODO:
         return offerTodo
-          ? // ui-placement-ok: projected overflow entry for core/inbox.create-todo
+          ? // projected overflow entry for core/inbox.create-todo
             { key: "todo", label: t("inbox-inboxlist.todo_add_short"), icon: "todo" as const, children: dueMenu([item], { personalTodos: workScope.personalTodos }), onSelect: () => openTodoDialog([item]) }
           : null;
       case INBOX_OPEN_SOURCE:
         // answered in the source's own app (a CI run has nothing to answer)
         return openTarget
-          ? // ui-placement-ok: projected overflow entry for core/inbox.open-source
+          ? // projected overflow entry for core/inbox.open-source
             { key: "open", label: openSourceLabel, icon: "external" as const, onSelect: () => openSystem(openTarget.href) }
           : null;
       case INBOX_HAND_OFF:
         return handOff
-          ? // ui-placement-ok: projected overflow entry for core/inbox.hand-off
+          ? // projected overflow entry for core/inbox.hand-off
             { key: "handoff", label: t("inbox-quick.hand_to_ai_more"), icon: "spark" as const, onSelect: () => setDialog("handoff") }
           : null;
     }
@@ -327,26 +335,26 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
   const moreRows: MenuItem[] = [
     ...detailPlacement.moreHeader.map(moreRowFor).filter((row): row is MenuItem => row !== null),
     ...(kbPath ? [
-      // ui-placement-ok: module-owned knowledge chat link (core/inbox.knowledge pending in module phase)
+      // module-owned knowledge chat link (core/inbox.knowledge pending in module phase)
       { key: "kb", label: t("inbox-inboxdetail.open_kb_chat"), icon: "book" as const, onSelect: () => navigate(kbPath) },
     ] : []),
     ...(ref ? [
-      // ui-placement-ok: binds the item's external source
+      // binds the item's external source
       { key: "connect-source", label: t("external-sources.inbox_action"), icon: "target" as const, onSelect: connectSource },
     ] : []),
     ...(canPin ? [
-      // ui-placement-ok: opens pinned messages in the Lark chat body
-      { key: "pins", label: t("inbox-inboxdetail.pin_messages"), icon: "pin" as const, divider: true, onSelect: () => { setPins(true); if (chatAside) setOriginalOpen(true); } },
+      // opens pinned messages in the Lark chat body
+      { key: "pins", label: t("inbox-inboxdetail.pin_messages"), icon: "pin" as const, divider: true, onSelect: () => { setPins(true); if (chatAside) persistOriginalOpen(true); } },
     ] : []),
     ...muteRows.map((r, i) => (i === 0 ? { ...r, divider: true } : r)),
     ...(foldersShown ? [
-      // ui-placement-ok: moves this Inbox item to a folder
+      // moves this Inbox item to a folder
       { key: "folder", label: item.folder ? t("inbox-folders.move_from", { folder: item.folder }) : t("inbox-folders.move_menu"), icon: "folder" as const, divider: true, onSelect: () => openFolderDialog(item) },
     ] : []),
-    // ui-placement-ok: shows related items for the same matter
+    // shows related items for the same matter
     { key: "same", label: t("inbox-inboxline.same"), icon: "link" as const, divider: !foldersShown, onSelect: () => setDialog("same") },
     ...(!phone ? [
-      // ui-placement-ok: opens the Inbox keyboard shortcuts dialog
+      // opens the Inbox keyboard shortcuts dialog
       { key: "keys", label: t("inbox-quick.keys_title"), hint: "?", icon: "keyboard" as const, divider: true, onSelect: openInboxShortcuts },
     ] : []),
   ];
@@ -365,7 +373,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
   // (a chain entry opens the chat at its message, the mail at its uid)
   const at = source ?? {};
   const openSource = (at: SourceAt) => {
-    if (embed && !originalOpen) setOriginalOpen(true);
+    if (embed && !originalOpen) persistOriginalOpen(true);
     setSource(at);
   };
   const own = () => (
@@ -395,7 +403,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
                     time right after where it came from, "Lark · DM · 3 hours ago": the words take only their width, so the
                     time no longer sits at the far end as a stray " · 3 hours ago" (audit item 60), and on a narrow screen the
                     words are cut before it, which stays whole */}
-                <p className="mt-0.5 flex min-w-0 items-center text-[12px] text-ink-3" data-detail-meta>
+                <p className="mt-0.5 flex min-w-0 items-center text-label text-ink-3" data-detail-meta>
                   <span className="min-w-0 truncate">{detailMeta}</span>
                   {!item.where && when(item.updated_at) && <span className="shrink-0 whitespace-pre">{detailMeta && " · "}<When at={item.updated_at} /></span>}
                   {sourceToggle}
@@ -406,7 +414,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
                   if (entryId === INBOX_LINK_TASK && offerTaskLink) {
                     return (
                       <span key={entryId} data-ui-placement={INBOX_LINK_TASK} className="inline-flex">
-                        {/* ui-placement-ok: renders projected core/inbox.link-task button */}
+                        {/* renders projected core/inbox.link-task button */}
                         <Button
                           ref={taskButton}
                           tone="secondary"
@@ -424,7 +432,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
                   if (entryId === INBOX_CREATE_TODO && offerTodo) {
                     return (
                       <span key={entryId} data-ui-placement={INBOX_CREATE_TODO} className="inline-flex">
-                        {/* ui-placement-ok: renders projected core/inbox.create-todo button */}
+                        {/* renders projected core/inbox.create-todo button */}
                         <Button ref={todoButton} tone="secondary" icon="todo" expanded={Boolean(todoMenu.anchor)} testId="inbox-add-todo-trigger" title={withKey(t("inbox-inboxlist.todo_add_short"), "T")} onClick={() => openTodoDropdown(todoMenu.anchor ? null : todoButton.current)}>
                           {t("inbox-inboxlist.todo_add_short")}
                           <Icon name="chevron" size={11} className="-mr-0.5 text-ink-3" />
@@ -435,7 +443,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
                   if (entryId === INBOX_OPEN_SOURCE && openTarget) {
                     return (
                       <span key={entryId} data-ui-placement={INBOX_OPEN_SOURCE} className="inline-flex">
-                        {/* ui-placement-ok: renders projected core/inbox.open-source button */}
+                        {/* renders projected core/inbox.open-source button */}
                         <Button tone="secondary" icon="external" testId="inbox-open-source-trigger" onClick={() => openSystem(openTarget.href)}>
                           {openSourceLabel}
                         </Button>
@@ -445,7 +453,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
                   if (entryId === INBOX_HAND_OFF && handOff) {
                     return (
                       <span key={entryId} data-ui-placement={INBOX_HAND_OFF} className="inline-flex">
-                        {/* ui-placement-ok: renders projected core/inbox.hand-off button */}
+                        {/* renders projected core/inbox.hand-off button */}
                         <Button tone="secondary" icon="spark" testId="inbox-hand-off-trigger" onClick={() => setDialog("handoff")}>
                           {t("inbox-quick.hand_to_ai_more")}
                         </Button>
@@ -455,33 +463,33 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
                   return null;
                 })}
                 {offerTaskLink && taskMenu.anchor && (
-                  // ui-placement-ok: task linking choices for the projected core/inbox.link-task button
+                  // task linking choices for the projected core/inbox.link-task button
                   <Menu anchor={taskMenu.anchor} onClose={taskMenu.close} align="right" width={200} items={taskActionMenu([item])} />
                 )}
                 {offerTodo && todoMenu.anchor &&
-                  // ui-placement-ok: due date choices for the projected core/inbox.create-todo button
+                  // due date choices for the projected core/inbox.create-todo button
                   <Menu anchor={todoMenu.anchor} onClose={todoMenu.close} align="right" width={216} items={dueMenu([item], { personalTodos: workScope.personalTodos })} />}
                 <span className="inline-flex items-center gap-1.5" data-ui-protected="true" data-inbox-detail-protected>
                   {done ? (
-                    // ui-placement-ok: host-protected primary Inbox item reopen action
+                    // host-protected primary Inbox item reopen action
                     <Button tone="secondary" icon="inbox" onClick={() => void setDone(item, false)}>{t("inbox-inboxdetail.move_back")}</Button>
                   ) : (
-                    // ui-placement-ok: host-protected primary Inbox item completion action
+                    // host-protected primary Inbox item completion action
                     <Button tone="primary" icon="check" title={withKey(t("inbox-inboxdetail.done"), "E")} onClick={markDone}>
                       {t("inbox-inboxdetail.done")}
                     </Button>
                   )}
-                  {/* ui-placement-ok: host-protected overflow trigger holding tucked Inbox detail actions */}
+                  {/* host-protected overflow trigger holding tucked Inbox detail actions */}
                   <IconButton icon="more" label={t("inbox-inboxdetail.more")} onClick={moreMenu.open} active={Boolean(moreMenu.anchor)} size={32} />
                 </span>
                 {moreMenu.anchor &&
-                  // ui-placement-ok: overflow menu rendering projected tucked actions and item-local controls
+                  // overflow menu rendering projected tucked actions and item-local controls
                   <Menu anchor={moreMenu.anchor} onClose={moreMenu.close} align="right" width={240} items={moreRows} />}
               </div>
             </div>
             <InboxTaskLinks item={item} scope={workScope} onRouteClick={openTaskLinkFromInbox} />
             {item.summary && !showEvent && (
-              <p className="mt-3 text-[13px] leading-relaxed text-ink">
+              <p className="mt-3 text-meta leading-relaxed text-ink">
                 <Spark />
                 {lineSummary(item)}
               </p>
@@ -496,7 +504,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
             {!ownOpen && (
               <div className="shrink-0 border-b border-line px-4 py-1 sm:px-6">
                 <div className="mx-auto max-w-[760px]">
-                  {/* ui-placement-ok: expands the embedded original chat or mail body */}
+                  {/* expands the embedded original chat or mail body */}
                   <Button tone="quiet" size="sm" testId="inbox-original-row-toggle" expanded={false} icon={item.mail ? "mail" : "chat"} onClick={toggleOriginal}>
                     {viewOwn}
                   </Button>
@@ -523,7 +531,7 @@ export function DetailPlaceholder() {
         <Icon name="inbox" size={18} />
       </span>
       <p className="text-[13.5px] font-medium text-ink">{t("inbox-inboxdetail.placeholder_title")}</p>
-      <p className="text-[12.5px] text-ink-3">{t("inbox-inboxdetail.placeholder_hint")}</p>
+      <p className="text-tree-row text-ink-3">{t("inbox-inboxdetail.placeholder_hint")}</p>
     </div>
   );
 }

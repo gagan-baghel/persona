@@ -40,7 +40,7 @@ import (
 // owner's quoted words, still kept, and to is a direction's lead, the lead waits from now, saved before the send
 // leaves. done takes the try's outcome: a try definitely not taken (sendNotTaken) takes back a mark this try set.
 func (s *Service) holdForHandover(to string, msg relayMsg) (done func(err error)) {
-	if msg.Handover == "" || !s.isLeader(context.Background(), to) || !s.handoverKept(msg.Handover) {
+	if msg.Handover == "" || !s.supervisionRoleOf(context.Background(), to).IsLeader() || !s.handoverKept(msg.Handover) {
 		return func(error) {}
 	}
 	now := time.Now().UTC()
@@ -77,7 +77,7 @@ func (s *Service) holdForHandover(to string, msg relayMsg) (done func(err error)
 // noteHandedOver: message msg went into conversation to (relayDelivered). A hand-over that went into a lead marks it,
 // also when its try was sent by a version that did not mark it before the send.
 func (s *Service) noteHandedOver(to string, msg relayMsg) {
-	if msg.Handover == "" || !s.isLeader(context.Background(), to) {
+	if msg.Handover == "" || !s.supervisionRoleOf(context.Background(), to).IsLeader() {
 		return
 	}
 	if e, ok := s.handoverEntry(msg.Handover); !ok || e.To != to || e.State != handoverDelivered && e.State != handoverAnswered {
@@ -135,48 +135,6 @@ func (s *Service) handoverKept(id string) bool {
 	}
 	e, ok := b.m[id]
 	return ok && time.Since(e.At) <= handoverMemory
-}
-
-// heldOutsideOwnKinds takes user_requested off the tasks of a plan from held lead lead (handedOver) that neither carry
-// the owner's verified words of a hand-over delivered into it (handedWords) nor are of a kind a started plan of that lead
-// ran (trustKey, or trustFolderKey from before the repository was known): those wait for the owner's Start. A continuation
-// keeps its inherited brief, but may instead carry the verified hand-over in the current conversation, as todo_id does.
-func (s *Service) heldOutsideOwnKinds(ctx context.Context, machine, lead string, tasks []PlanTask) {
-	var own map[string]bool
-	var current *briefRecord
-	for i := range tasks {
-		t := tasks[i]
-		if !t.UserRequested || t.Brief != nil && s.handedWords(lead, t.Brief.Request) {
-			continue
-		}
-		if t.Continues != "" {
-			if current == nil {
-				origin := s.briefOrigin(ctx, machine, lead)
-				current = &origin
-			}
-			if s.handedWords(lead, current.Request) {
-				continue
-			}
-		}
-		if own == nil {
-			own = map[string]bool{}
-			plans, err := s.conversationPlans(ctx, lead)
-			if err != nil {
-				s.logf("lead %s: its started plans: %v", short(lead), err) // read nothing: a place is new to the lead
-			}
-			for _, p := range plans {
-				if p.State != planStarted {
-					continue
-				}
-				for _, pt := range p.Tasks {
-					own[trustKey(pt)], own[trustFolderKey(pt)] = true, true
-				}
-			}
-		}
-		if !own[trustKey(t)] && !own[trustFolderKey(t)] {
-			tasks[i].UserRequested = false
-		}
-	}
 }
 
 // handedWords: request r is the owner's message of a kept hand-over that was delivered into conversation lead (a quoted

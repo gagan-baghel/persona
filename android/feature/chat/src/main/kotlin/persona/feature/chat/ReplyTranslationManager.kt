@@ -464,7 +464,7 @@ internal class ReplyTranslationManager(
     private fun cancelOnHub(hubId: String) {
         scope.launch {
             withContext(NonCancellable) {
-                runCatching { transport.cancelReplyTranslation(hubId) }
+                val _ = runCatching { transport.cancelReplyTranslation(hubId) }
             }
         }
     }

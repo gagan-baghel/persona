@@ -86,22 +86,37 @@ class CoreOnlyHubLiveTest {
                 val carried = Modules.carried.modules.map { it.id }.toSet()
                 assertEquals("The live check must carry every module", Modules.known.map { it.first }.toSet(), carried)
                 assertTrue("The live check requires the default module build", carried.isNotEmpty())
+                val defaultOff = fixture["default_off_modules"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet() ?: emptySet()
+                val expectedActive = if (expectModules) carried - defaultOff else emptySet()
                 val active = Modules.carried.active(features).map { it.id }.toSet()
-                assertEquals(if (expectModules) carried else emptySet(), active)
-                val allSettingsPages = Modules.carried.modules.flatMap { module -> module.settingsPages().map { it.id } }.toSet()
-                assertEquals(if (expectModules) allSettingsPages else emptySet(),
-                    Modules.carried.settingsPages(features).map { it.id }.toSet())
+                assertEquals(expectedActive, active)
+                val expectedSettingsPages = Modules.carried.modules
+                    .filter { it.id in expectedActive }
+                    .flatMap { module -> module.settingsPages().map { it.id } }
+                    .toSet()
+                assertEquals(expectedSettingsPages, Modules.carried.settingsPages(features).map { it.id }.toSet())
                 for (module in HubModule.entries) {
                     if (expectModules) assertTrue("$edition ${module.feature}", ModuleRegistry.isActive(module, features))
                     else assertFalse("$edition ${module.feature}", ModuleRegistry.isActive(module, features))
                 }
 
-                // Register exactly what the real registry makes active. Core-only must leave every debug page the
-                // modules expose to the shell's unavailable-page fallback; the full control registers those same pages.
+                // Register only what the real registry makes active. Core-only must leave every carried debug page
+                // unregistered; the full control registers every default-on module's debug pages and leaves
+                // default-off standard extensions unregistered in active(features).
                 val debugPages = Modules.carried.debugPages()
                 assertTrue("The carried modules expose no pages to check", debugPages.isNotEmpty())
+                val activeDebugPages = Modules.carried.modules
+                    .filter { it.id in expectedActive }
+                    .flatMap { it.debugPages().values }
+                    .toSet()
+                val inactiveDebugPages = Modules.carried.modules
+                    .filter { it.id !in expectedActive }
+                    .flatMap { it.debugPages().values }
+                    .toSet()
                 val unregistered = unregistered(Modules.carried, features, debugPages.values)
-                assertEquals(if (expectModules) emptySet() else debugPages.values.toSet(), unregistered.toSet())
+                val unregisteredActive = unregistered.filter { it in activeDebugPages }
+                assertEquals(emptyList<NavKey>(), unregisteredActive)
+                assertEquals(inactiveDebugPages, unregistered.toSet())
 
                 // Use the issued credential through the production connection and typed adapters for core reads.
                 val roster = HttpHubManagers(connection).roster()
@@ -137,6 +152,8 @@ class CoreOnlyHubLiveTest {
                     put("carried_modules", kotlinx.serialization.json.JsonArray(carried.sorted().map { kotlinx.serialization.json.JsonPrimitive(it) }))
                     put("active_modules", kotlinx.serialization.json.JsonArray(active.sorted().map { kotlinx.serialization.json.JsonPrimitive(it) }))
                     put("unregistered_module_debug_pages", unregistered.size)
+                    put("unregistered_active_module_debug_pages", unregisteredActive.size)
+                    put("inactive_module_debug_pages", inactiveDebugPages.size)
                     putJsonObject("hub_modules") {
                         HubModule.entries.forEach { module -> put(module.id, ModuleRegistry.isActive(module, features)) }
                     }

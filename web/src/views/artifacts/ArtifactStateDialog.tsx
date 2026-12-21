@@ -686,7 +686,7 @@ export function ArtifactStateDialog({
         ) : !items.length ? (
           <div className="flex flex-col items-center gap-1.5 rounded-control border border-line bg-inset px-4 py-8 text-center">
             <Icon name={appliedPrefix ? "search" : "layers"} size={22} className="text-ink-3" />
-            <p className="text-sm font-medium text-ink">
+            <p className="text-meta font-medium text-ink">
               {appliedPrefix ? t("artifacts.state_empty_filtered") : t("artifacts.state_empty_title")}
             </p>
             {!appliedPrefix && (

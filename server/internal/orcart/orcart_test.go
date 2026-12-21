@@ -526,6 +526,10 @@ func orcaEnv(t *testing.T) (home string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	// Windows' places for the desktop app's file and its install: without them TestMetaPathNewestFile overwrote the
+	// real %APPDATA%\orca\orca-runtime.json (#32462).
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	return home
 }
 

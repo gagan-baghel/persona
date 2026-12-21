@@ -55,6 +55,10 @@ enum AssistantProfileRoute: String, Hashable, CaseIterable, Sendable {
             self = .places
         case "prompts", "prompt", "newPrompt":
             self = .prompts
+        #if os(iOS)
+        case "preferences":
+            self = .preferences
+        #endif
         case "replySpeech":
             self = .replySpeech
         case "ownerApproval":
@@ -547,10 +551,10 @@ struct AssistantProfileView: View {
     /// The main conversation and the leader conversations fold their background rounds (docs/apple/ios.md
     /// "Background rounds", #6595); nil (no switch) from a hub without the setting.
     private var backgroundFolded: Binding<Bool>? {
-        guard let on = model.assistantConfig?.mainBackgroundFolded else { return nil }
-        return Binding(get: { on }, set: { v in Task { await model.setMainBackgroundFolded(v) } })
+        guard model.assistantConfig?.mainBackgroundFolded != nil else { return nil }
+        return Binding(get: { model.mainBackgroundFolded }, set: { v in Task { await model.setMainBackgroundFolded(v) } })
     }
-    /// How follow-up messages sent while Persona is still replying behave (#3278, #23266); nil (hidden) on older hubs.
+    /// Follow-ups in Assistant and Agents. Hidden when the hub omits the preference.
     private var followUpBehavior: Binding<Bool>? {
         guard let on = model.assistantConfig?.interjectBackground else { return nil }
         return Binding(get: { model.assistantConfig?.interjectBackground ?? on }, set: { value in
@@ -562,10 +566,10 @@ struct AssistantProfileView: View {
             }
         })
     }
-    private static let followUpTitle = String(localized: "Follow-up Messages")
+    private static let followUpTitle = String(localized: "While Replying")
     private static let followUpQueueLabel = String(localized: "Queue (Default)")
-    private static let followUpImmediateLabel = String(localized: "Send Immediately")
-    private static let followUpFooter = String(localized: "Choose what happens when you send another message while Persona is still replying. Queue waits until the current reply finishes; Send immediately delivers it right away.")
+    private static let followUpImmediateLabel = String(localized: "Steer")
+    private static let followUpFooter = String(localized: "Applies to Assistant and coding Agents. Queue waits for the current reply to finish. Steer guides the reply right away when supported, or stops it and sends your message. Messages wait while a question or approval is pending.")
     private var routineRelayReplies: Binding<Bool>? {
         guard let current = model.assistantConfig?.foldRoutineRelayReplies else { return nil }
         return Binding(get: { current }, set: { value in
@@ -765,26 +769,91 @@ struct AssistantUpcomingRow: View {
 // MARK: - Run History
 
 enum AssistantRunText {
+    static func statusWord(_ phase: ScheduledRunPhase, quiet: Bool = false, ownerSkipped: Bool = false) -> String {
+        switch phase {
+        case .accepted: String(localized: "Received [Schedule Phase]")
+        case .running: String(localized: "Running [Schedule Phase]")
+        case .unconfirmed, .unknown: String(localized: "Result unconfirmed [Schedule Phase]")
+        case .succeeded:
+            quiet ? String(localized: "Nothing to report [Schedule Phase]") : String(localized: "Completed [Schedule Phase]")
+        case .failed: String(localized: "Failed")
+        case .skipped:
+            ownerSkipped ? String(localized: "Skipped by you [Schedule Phase]") : String(localized: "Skipped")
+        case .legacyRan: String(localized: "Ran")
+        }
+    }
+
     static func statusWord(_ r: APIClient.ScheduleRun) -> String {
-        switch r.status {
-        case "ok": String(localized: "Ran")
-        case "skipped": String(localized: "Skipped")
-        default: String(localized: "Failed")
+        statusWord(r.resolvedPhase, quiet: r.quiet == true, ownerSkipped: r.ownerSkipped == true)
+    }
+
+    /// Semantic SF Symbol and tint for each scheduled run phase.
+    /// Only `.succeeded` earns the green checkmark; receipt, running, unconfirmed/unknown, skipped, and legacy `ok`
+    /// remain clearly distinct from both confirmed success and definite failure.
+    static func symbol(_ phase: ScheduledRunPhase) -> (String, Color) {
+        switch phase {
+        case .succeeded: (Theme.Icon.successFilled, Theme.positive)
+        case .running: (Theme.Icon.inProgress, StatusPalette.working.dot)
+        case .accepted: (Theme.Icon.time, .secondary)
+        case .unconfirmed, .unknown: (Theme.Icon.infoFilled, Theme.caution)
+        case .failed: (Theme.Icon.errorFilled, Theme.danger)
+        case .skipped: (Theme.Icon.skipped, .secondary)
+        case .legacyRan: (Theme.Icon.time, .secondary)
         }
     }
 
     static func symbol(_ r: APIClient.ScheduleRun) -> (String, Color) {
-        switch r.status {
-        case "ok": (Theme.Icon.successFilled, Theme.positive)
-        case "skipped": ("forward.end.circle.fill", .secondary)
-        default: (Theme.Icon.errorFilled, Theme.danger)
+        symbol(r.resolvedPhase)
+    }
+
+    /// Readable text color for a phase's status/detail line.
+    static func detailColor(_ phase: ScheduledRunPhase) -> Color {
+        switch phase {
+        case .failed: Theme.danger
+        case .unconfirmed, .unknown: Theme.cautionText
+        case .running: StatusPalette.working.text
+        case .succeeded, .accepted, .skipped, .legacyRan: .secondary
         }
     }
 
-    /// "On time" / "21 s late" / "Run manually" / the error.
-    static func detail(_ r: APIClient.ScheduleRun) -> String {
-        if r.manual == true { return String(localized: "Run manually") }
-        if r.status != "ok" { return r.error ?? statusWord(r) }
+    /// "Completed · On time" / "Received" / "Running" / "Result unconfirmed" / "On time" (legacy) / "Run manually" / error.
+    static func detail(_ r: APIClient.ScheduleRun, isSourceChat: Bool = false) -> String {
+        let phase = r.resolvedPhase
+        let word = statusWord(r)
+        let manual = r.manual == true
+        let trimmedError = r.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let errorText = trimmedError?.isEmpty == false ? trimmedError : nil
+        let trimmedSummary = r.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summaryText = trimmedSummary?.isEmpty == false ? trimmedSummary : nil
+
+        let base: String
+        switch phase {
+        case .accepted, .running, .unconfirmed, .unknown:
+            base = manual ? "\(word) · \(String(localized: "Run manually"))" : word
+        case .succeeded:
+            if r.quiet == true {
+                base = summaryText.map { "\(word) · \($0)" } ?? word
+            } else if manual {
+                base = "\(word) · \(String(localized: "Run manually"))"
+            } else {
+                base = "\(word) · \(timing(r))"
+            }
+        case .legacyRan:
+            base = manual ? String(localized: "Run manually") : timing(r)
+        case .failed:
+            let reason = errorText ?? word
+            base = manual ? "\(reason) · \(String(localized: "Run manually"))" : reason
+        case .skipped:
+            base = r.ownerSkipped == true ? word : (errorText ?? word)
+        }
+
+        if isSourceChat {
+            return "\(base) · \(String(localized: "Open original chat [Schedule Phase]"))"
+        }
+        return base
+    }
+
+    private static func timing(_ r: APIClient.ScheduleRun) -> String {
         let late = r.at.timeIntervalSince(r.due)
         if late < 5 { return String(localized: "On time") }
         if late < 120 { return String(localized: "\(Int(late)) seconds late") }
@@ -852,65 +921,90 @@ struct AssistantRunRow: View {
     /// Inside one routine's page the title is the page's.
     var showTitle = true
 
+    private var chatTarget: APIClient.ScheduleRun.ChatTarget? {
+        run.chatTarget(fallbackMachine: model.assistantConfig?.machineID ?? model.hubMachineID)
+    }
+
     var body: some View {
         if AppStyle.current.usesBeautifulUI { beautiful } else { plain }
     }
 
-    /// BeautifulUI's task row: the green check, the red cross, or an empty ring for a skipped run; what ran and how
-    /// (On time / 21 s late / the error) under it; the chevron when it has a conversation to open.
+    /// BeautifulUI's task row: only confirmed `.succeeded` earns the green check; receipt, running, unconfirmed/unknown,
+    /// skipped, and legacy records use calm, honest cues and keep execution or labeled source chats openable.
     @ViewBuilder private var beautiful: some View {
+        let phase = run.resolvedPhase
+        let target = chatTarget
+        let detail = AssistantRunText.detail(run, isSourceChat: target?.isSource == true)
+        let (symbol, tint) = AssistantRunText.symbol(phase)
+        let itemStatus: TaskItem.Status = switch phase {
+        case .succeeded: .completed
+        case .failed: .failed
+        default: .pending(step: 0)
+        }
         let row = TaskRow(TaskItem(id: run.id, title: showTitle ? run.title : AssistantScheduleText.moment(run.at),
-                                   subtitle: showTitle ? "\(AssistantScheduleText.hm(run.at)) · \(AssistantRunText.detail(run))" : AssistantRunText.detail(run),
-                                   status: run.status == "ok" ? .completed : .failed),
-                          shape: .plain, accessory: run.key != nil ? .disclosure : .none, subtitleLines: 2) {
-            if run.status == "skipped" {
-                Circle().strokeBorder(Theme.cardStroke, lineWidth: Theme.Size.rule).frame(width: Theme.Size.badge, height: Theme.Size.badge)
-            } else {
-                TaskBadge(run.status == "ok" ? .completed : .failed)
+                                   subtitle: showTitle ? "\(AssistantScheduleText.hm(run.at)) · \(detail)" : detail,
+                                   status: itemStatus),
+                          shape: .plain, accessory: target != nil ? .disclosure : .none, subtitleLines: 2) {
+            switch phase {
+            case .succeeded:
+                TaskBadge(.completed)
+            case .failed:
+                TaskBadge(.failed)
+            case .skipped:
+                Circle().strokeBorder(Theme.cardStroke, lineWidth: Theme.Size.rule)
+                    .scaledFrame(width: Theme.Size.badge, height: Theme.Size.badge)
+            case .accepted, .running, .unconfirmed, .unknown, .legacyRan:
+                ThemedIcon(symbol).font(Theme.Font.heading).foregroundStyle(tint)
+                    .scaledFrame(width: Theme.Size.badge, height: Theme.Size.badge)
             }
         } trailing: {
             EmptyView()
         } detail: {
             EmptyView()
         }
-        if let key = run.key {
+        if let target {
             Button {
-                model.selectedTab = .assistant
-                model.assistantCurrent = model.inHub(key)
+                model.openAssistantConversation(model.inHub(target.key))
             } label: { row }
             .buttonStyle(.plain)
-            .accessibilityHint("Opens this run's chat")
+            .accessibilityHint(target.isSource ? String(localized: "Opens the original chat [Schedule Phase]") : String(localized: "Opens this run's chat"))
+            .accessibilityIdentifier("assistant-run-\(run.id)")
         } else {
             row
+                .accessibilityIdentifier("assistant-run-\(run.id)")
         }
     }
 
     @ViewBuilder private var plain: some View {
-        let (symbol, tint) = AssistantRunText.symbol(run)
+        let phase = run.resolvedPhase
+        let target = chatTarget
+        let (symbol, tint) = AssistantRunText.symbol(phase)
+        let detail = AssistantRunText.detail(run, isSourceChat: target?.isSource == true)
         let content = HStack(spacing: Theme.Space.m) {
             ThemedIcon(symbol).font(Theme.Font.title).foregroundStyle(tint)
+                .accessibilityLabel(AssistantRunText.statusWord(run))
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(showTitle ? run.title : AssistantScheduleText.moment(run.at))
                     .font(Theme.Font.heading).foregroundStyle(Color.primary).lineLimit(1)
-                Text(showTitle ? "\(AssistantScheduleText.hm(run.at)) · \(AssistantRunText.detail(run))"
-                     : AssistantRunText.detail(run))
+                Text(showTitle ? "\(AssistantScheduleText.hm(run.at)) · \(detail)" : detail)
                     .font(Theme.Font.label)
-                    .foregroundStyle(run.status == "failed" ? Theme.danger : Color.secondary)
+                    .foregroundStyle(AssistantRunText.detailColor(phase))
                     .lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if run.key != nil {
+            if target != nil {
                 ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.captionStrong).foregroundStyle(Color(uiColor: .tertiaryLabel))
             }
         }
-        if let key = run.key {
+        if let target {
             Button {
-                model.selectedTab = .assistant
-                model.assistantCurrent = model.inHub(key)
+                model.openAssistantConversation(model.inHub(target.key))
             } label: { content }
-            .accessibilityHint("Opens this run's chat")
+            .accessibilityHint(target.isSource ? String(localized: "Opens the original chat [Schedule Phase]") : String(localized: "Opens this run's chat"))
+            .accessibilityIdentifier("assistant-run-\(run.id)")
         } else {
             content
+                .accessibilityIdentifier("assistant-run-\(run.id)")
         }
     }
 }

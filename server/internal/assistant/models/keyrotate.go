@@ -58,7 +58,7 @@ var resealTimeout = 10 * time.Minute
 var keyRotationStep = func(step string) error { return nil }
 
 // keyRotationReseal is the rotation's re-seal: tests lose its answer, or fail it, there.
-var keyRotationReseal = func(ctx context.Context, d *db.DB, fn func(string) (string, db.ResealOutcome, error), expect string, rec *db.SealingKey) (db.ResealReport, error) {
+var keyRotationReseal = func(ctx context.Context, d *db.DB, fn db.ResealFunc, expect string, rec *db.SealingKey) (db.ResealReport, error) {
 	return d.ResealSecrets(ctx, fn, expect, rec)
 }
 
@@ -72,7 +72,7 @@ var errStopped = errors.New("stopped")
 // errRotatedElsewhere: another process rotated while this one staged (db.ErrSealingKeyChanged); run goes on from that.
 var errRotatedElsewhere = errors.New("another process rotated the key meanwhile")
 
-// legacyMailFile is the mail accounts file of old builds, imported once when the mail service starts (internal/modules/mail):
+// legacyMailFile is the mail accounts file of old builds, imported once on the first verified account load (internal/extmgr/mailhost):
 // its passwords are sealed with the old key.
 const legacyMailFile = "mail_accounts.json"
 
@@ -154,9 +154,9 @@ func (r *keyRotation) ResealRemembered(ctx context.Context) {
 	}
 	need := false
 	for _, v := range vals {
-		if _, err := secretkey.OpenWith(cur, v); err != nil {
+		if _, err := secretkey.OpenWithAAD(cur, v.Sealed, v.AAD); err != nil {
 			for _, k := range r.OldKeys {
-				if _, err := secretkey.OpenWith(k, v); err == nil {
+				if _, err := secretkey.OpenWithAAD(k, v.Sealed, v.AAD); err == nil {
 					need = true
 				}
 			}
@@ -545,21 +545,21 @@ func (r *keyRotation) say(f string, a ...any) {
 
 // resealWith is a re-seal's step for one value (db.ResealSecrets): kept when key opens it, else sealed again with key
 // when one of olds opens it, else left as it is.
-func resealWith(key []byte, olds [][]byte) func(string) (string, db.ResealOutcome, error) {
-	return func(v string) (string, db.ResealOutcome, error) {
-		if _, err := secretkey.OpenWith(key, v); err == nil {
-			return v, db.ResealKept, nil
+func resealWith(key []byte, olds [][]byte) db.ResealFunc {
+	return func(value db.SealedValue) (string, db.ResealOutcome, error) {
+		if _, err := secretkey.OpenWithAAD(key, value.Sealed, value.AAD); err == nil {
+			return value.Sealed, db.ResealKept, nil
 		}
-		for _, k := range olds {
-			if plain, err := secretkey.OpenWith(k, v); err == nil {
-				s, err := secretkey.SealWith(key, plain)
+		for _, old := range olds {
+			if plain, err := secretkey.OpenWithAAD(old, value.Sealed, value.AAD); err == nil {
+				sealed, err := secretkey.SealWithAAD(key, plain, value.AAD)
 				if err != nil {
-					return v, db.ResealUnreadable, err
+					return value.Sealed, db.ResealUnreadable, err
 				}
-				return s, db.ResealDone, nil
+				return sealed, db.ResealDone, nil
 			}
 		}
-		return v, db.ResealUnreadable, nil
+		return value.Sealed, db.ResealUnreadable, nil
 	}
 }
 

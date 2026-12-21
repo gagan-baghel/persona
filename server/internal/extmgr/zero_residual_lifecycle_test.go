@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -49,6 +50,49 @@ func lifecyclePackage(t *testing.T) string {
 func TestZeroResidualLifecycle(t *testing.T) {
 	t.Run("uninstall", func(t *testing.T) { checkZeroResidualLifecycle(t, false) })
 	t.Run("purge", func(t *testing.T) { checkZeroResidualLifecycle(t, true) })
+}
+
+func TestZeroResidualManagedSecretsPostgres(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		t.Run(fmt.Sprintf("keep=%t", keep), func(t *testing.T) {
+			ctx := t.Context()
+			database := isolatedExtensionStore(t)
+			manager, process := managedProcess(t, database)
+			if _, err := manager.secret.Key(); err != nil {
+				t.Fatal(err)
+			}
+			if err := storageProcessCall(t, process, "secrets.put", wire.SecretsPutParams{Key: "vault_key", Value: "lifecycle-fixture"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			const id = "fixture-storage"
+			check := func(active, retained int) {
+				t.Helper()
+				var live, kept int
+				if err := database.QueryRow(ctx, `SELECT (SELECT count(*) FROM extension_secrets WHERE plugin=$1),
+					(SELECT count(*) FROM extension_retained_secrets WHERE plugin=$1)`, id).Scan(&live, &kept); err != nil || live != active || kept != retained {
+					t.Fatalf("managed rows active=%d, retained=%d: %v", live, kept, err)
+				}
+			}
+			registry := manager.extensions.reg
+			if err := registry.SetEnabled(ctx, id, false, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if process.Ready() {
+				t.Fatal("disabled program still ready")
+			}
+			check(1, 0)
+			if err := registry.Uninstall(ctx, id, keep, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if keep {
+				check(0, 1)
+				if err := registry.PurgeRetained(ctx, id, "owner"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(0, 0)
+		})
+	}
 }
 
 func checkZeroResidualLifecycle(t *testing.T, purge bool) {
@@ -99,7 +143,7 @@ func checkZeroResidualLifecycle(t *testing.T, purge bool) {
 		if exists != installed || (exists && row.PausedAt.IsZero()) != active {
 			t.Fatalf("schedule: active=%v installed=%v row=%+v", active, installed, row)
 		}
-		nav := slices.ContainsFunc(plugins.uiPlaces("nav_page", "", ""), func(place UIPlace) bool { return place.Extension == id })
+		nav := slices.ContainsFunc(plugins.uiPlaces("nav_page", "", "", ""), func(place UIPlace) bool { return place.Extension == id })
 		widget := slices.ContainsFunc(plugins.widgetPlaces(""), func(place WidgetPlace) bool { return place.Extension == id })
 		tool := manager.ExtensionAssistantTool("lifecycle_read")
 		prompt := strings.Contains(plugins.extensionInstructions(ctx, ""), "Lifecycle instructions.")
@@ -629,5 +673,106 @@ func TestLifecycleReinstallPostgres(t *testing.T) {
 	}
 	if got := reg.Snapshot(id).Record.Config; !sameValue(got, []byte(`{}`)) {
 		t.Fatalf("purged preferences: %s", got)
+	}
+}
+
+func TestPurgeRetainedFailuresPostgres(t *testing.T) {
+	ctx := t.Context()
+	store := isolatedExtensionStore(t)
+	manager, process := managedProcess(t, store)
+	if _, err := manager.secret.Key(); err != nil {
+		t.Fatal(err)
+	}
+	if err := storageProcessCall(t, process, "secrets.put", wire.SecretsPutParams{Key: "vault_key", Value: "history"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const id = "fixture-storage"
+	const path = "/api/v1/extensions/" + id + "/-/storage/purge"
+	reg := manager.extensions.reg
+	data := filepath.Join(reg.DataDir(id), "notes")
+	backup := filepath.Join(reg.BackupDir(id), "locked", "snapshot")
+	for _, name := range []string{data, backup} {
+		mustWrite(t, name, "kept")
+	}
+	if err := reg.Uninstall(ctx, id, true, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.RetainedExtensionStorage(ctx, extension.StorageScope{Owner: true, PublicID: id})
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	body := fmt.Sprintf(`{"source":%q,"generation":%q}`, items[0].ID, items[0].Generation.Format(time.RFC3339Nano))
+	purge := func(want int) map[string]any {
+		t.Helper()
+		code, out := call(t, manager.routes(), "POST", path, manager.cfg.Token, body)
+		if code != want {
+			t.Fatalf("purge returned %d, want %d: %v", code, want, out)
+		}
+		return out
+	}
+	check := func(want int) {
+		t.Helper()
+		var spaces, settings, sealed int
+		if err := store.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM extension_storage_spaces WHERE id=$1 AND retained),
+			(SELECT count(*) FROM extension_retained_settings WHERE extension_key=$2),
+			(SELECT count(*) FROM extension_retained_secrets WHERE space_id=$1)`, items[0].ID, id).Scan(&spaces, &settings, &sealed); err != nil || spaces != want || settings != want || sealed != want {
+			t.Fatalf("spaces=%d settings=%d sealed=%d want %d: %v", spaces, settings, sealed, want, err)
+		}
+		if want != 0 {
+			for _, name := range []string{data, backup} {
+				if b, err := os.ReadFile(name); err != nil || string(b) != "kept" {
+					t.Fatal("retained files changed", name, err)
+				}
+			}
+		}
+	}
+	ddl := func(query string) {
+		t.Helper()
+		if err := store.Transaction(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, query)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Reject COMMIT after both directories have moved.
+	ddl(`CREATE FUNCTION refuse_purge() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture failure'; END $$;
+		CREATE CONSTRAINT TRIGGER refuse_purge AFTER DELETE ON extension_retained_settings
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_purge()`)
+	purge(503)
+	check(1)
+	ddl(`DROP TRIGGER refuse_purge ON extension_retained_settings`)
+
+	// Refuse the second rename. The first directory must move back.
+	parent := filepath.Dir(reg.BackupDir(id))
+	if err := os.Chmod(parent, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(parent, 0700)
+	purge(503)
+	check(1)
+	if err := os.Chmod(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// A read-only backup moves successfully but removal after commit fails.
+	locked, err := os.Open(filepath.Dir(backup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locked.Close()
+	defer locked.Chmod(0700)
+	if err = locked.Chmod(0500); err != nil {
+		t.Fatal(err)
+	}
+	out := purge(500)
+	check(0)
+	if out["code"] != "cleanup_failed" || !strings.Contains(fmt.Sprint(out), "uninstall-"+id) {
+		t.Fatal("lost the path for manual cleanup", out)
+	}
+	left, err := locked.ReadDir(-1)
+	if err != nil || len(left) != 1 || left[0].Name() != "snapshot" {
+		t.Fatal("unremovable backup missing", err)
 	}
 }

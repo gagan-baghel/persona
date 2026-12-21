@@ -108,6 +108,7 @@ func TestCoreTaskReadsShareTheTodoLedger(t *testing.T) {
 			t.Fatal("a Core read changed the legacy board list or its revision")
 		}
 		e.must(http.MethodPatch, oldPath, `{"done":false,"title":"Reopened task"}`)
+		core.Task.DoneAt = nil // open detail omits done_at; an absent key does not clear the reused pointer
 		if err := json.Unmarshal(e.must(http.MethodGet, newPath, "").Body.Bytes(), &core); err != nil || core.Task.DoneAt != nil || core.Task.Title != "Reopened task" || core.Task.Phase == assistantwire.CoreTaskPhaseDone {
 			t.Fatalf("old write is not visible in task detail: %+v (%v)", core.Task, err)
 		}
@@ -667,14 +668,10 @@ func TestCoreTaskReadsRetryIncompleteExtensionLists(t *testing.T) {
 	}
 }
 
-type coreTaskDetailTestStore struct{ *memStore }
-
-func (*coreTaskDetailTestStore) FeedByRef(context.Context, string, []string, int) ([]db.FeedRow, error) {
-	return nil, nil
-}
-
 func TestCoreTaskDetailExposesDecisionReviewDismissal(t *testing.T) {
-	st := &coreTaskDetailTestStore{memStore: &memStore{}}
+	st := &memOver{memStore: &memStore{}, feedByRef: func(context.Context, string, []string, int) ([]db.FeedRow, error) {
+		return nil, nil
+	}}
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	e := newTodoEnv(t, st)
 	e.s.todos.loaded = true

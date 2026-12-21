@@ -94,6 +94,12 @@ func (c *Component) ManagedForNodes(ctx context.Context) ([]proto.ManagedLaunche
 	if err != nil {
 		return nil, err
 	}
+	for i, l := range stored {
+		stored[i], err = resolveLauncherFamilyAliases(l)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return c.NodeLaunchers(stored)
 }
 
@@ -102,7 +108,7 @@ func (c *Component) ManagedForNodes(ctx context.Context) ([]proto.ManagedLaunche
 func (c *Component) NodeLaunchers(stored []StoredLauncher) ([]proto.ManagedLauncher, error) {
 	out := []proto.ManagedLauncher{}
 	for _, l := range stored {
-		if l.Kind == "api" && !MessagesAPI(l.API) {
+		if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) {
 			continue
 		}
 		m, err := c.OpenStoredLauncher(l)
@@ -202,25 +208,40 @@ func (c *Component) ZshrcLaunchersLastSeen(ctx context.Context, preloaded ...ass
 	if snapshot, ok := inheritanceSnapshotFrom(ctx); ok {
 		return snapshot.launchers, snapshot.known
 	}
+	store := c.host.Store()
 	st := &c.models
 	st.ZshrcMu.Lock()
+	startGen := st.zshrcGen
 	seen, states := st.Zshrc, st.ZshrcSync
+	missAge := time.Since(st.zshrcMissAt)
+	missHit := seen == nil && store != nil && !st.zshrcMissAt.IsZero() && missAge >= 0 && missAge < managedLaunchersCacheTTL &&
+		st.zshrcMissComparable && st.zshrcMissStore == store
 	st.ZshrcMu.Unlock()
 	cached := seen != nil
+	fleetTurn := ctx.Value(fleetTurnInventoryKey{}) == true
 	devices := preloaded
 	if len(devices) == 0 {
-		if seen == nil {
+		if seen == nil && !missHit && !fleetTurn {
 			// Restoring offline labels needs the hub's latest connection state.
 			ctx, _ = devicelist.LiveContext(ctx)
 		}
 		devices = c.host.DeviceList(ctx)
 	}
-	if seen == nil {
+	if seen == nil && fleetTurn {
+		// Pacing needs launcher definitions. Leave the cold sync labels for a live settings read.
+		if store := c.host.Store(); store != nil {
+			cached, _ = MemoSetting(ctx, store, LaunchersZshrcKey, &seen)
+		}
+		return zshrcLauncherSnapshot(devices, seen, nil), cached
+	}
+	if seen == nil && !missHit {
 		seen = map[string][]proto.Launcher{}
 		meta := map[string]launcherMeta{}
-		if store := c.host.Store(); store != nil {
-			found, _ := store.Setting(ctx, LaunchersZshrcKey, &seen)
-			foundMeta, _ := store.Setting(ctx, launchersMetaKey, &meta)
+		var errSeen, errMeta error
+		if store != nil {
+			var found, foundMeta bool
+			found, errSeen = store.Setting(ctx, LaunchersZshrcKey, &seen)
+			foundMeta, errMeta = store.Setting(ctx, launchersMetaKey, &meta)
 			cached = found || foundMeta
 		}
 		states = map[string]LauncherSync{}
@@ -242,8 +263,13 @@ func (c *Component) ZshrcLaunchersLastSeen(ctx context.Context, preloaded ...ass
 		if st.Zshrc != nil {
 			seen, states = st.Zshrc, st.ZshrcSync
 			cached = true
-		} else if cached {
+		} else if cached && errSeen == nil && errMeta == nil && st.zshrcGen == startGen {
 			st.Zshrc, st.ZshrcSync = seen, states
+			st.zshrcMissAt, st.zshrcMissStore, st.zshrcMissComparable = time.Time{}, nil, false
+		} else if !cached && st.zshrcGen == startGen && store != nil && errSeen == nil && errMeta == nil && storeIsComparable(store) {
+			st.zshrcMissAt = time.Now()
+			st.zshrcMissStore = store
+			st.zshrcMissComparable = true
 		}
 		st.ZshrcMu.Unlock()
 	}
@@ -252,17 +278,41 @@ func (c *Component) ZshrcLaunchersLastSeen(ctx context.Context, preloaded ...ass
 
 // RefreshZshrcLaunchers runs one bounded refresh behind the request; its result is visible to a later read.
 func (c *Component) RefreshZshrcLaunchers(ctx context.Context, only ...string) {
+	c.refreshZshrcLaunchers(ctx, false, only...)
+}
+
+// RefreshLaunchersAfterReconnect refreshes a warm snapshot even if the nodes stayed connected (#31796).
+// The first read of a cold snapshot already asks the nodes.
+func (c *Component) RefreshLaunchersAfterReconnect(ctx context.Context) {
 	st := &c.models
 	st.ZshrcMu.Lock()
+	warm := st.Zshrc != nil
+	st.ZshrcMu.Unlock()
+	if warm {
+		c.refreshZshrcLaunchers(ctx, true)
+	}
+}
+
+func (c *Component) refreshZshrcLaunchers(ctx context.Context, queueIfBusy bool, only ...string) {
+	st := &c.models
+	st.ZshrcMu.Lock()
+	defer st.ZshrcMu.Unlock()
 	if st.ZshrcRefreshing {
-		st.ZshrcMu.Unlock()
+		st.ZshrcRefreshAgain = st.ZshrcRefreshAgain || queueIfBusy
 		return
 	}
+	c.startLauncherRefreshLocked(ctx, LauncherSyncTimeout+5*time.Second, func(ctx context.Context) {
+		c.ZshrcLaunchers(ctx, true, only...)
+	})
+}
+
+// startLauncherRefreshLocked shares one background refresh slot between launcher lists and model.run recovery.
+func (c *Component) startLauncherRefreshLocked(ctx context.Context, timeout time.Duration, refresh func(context.Context)) {
+	st := &c.models
 	st.ZshrcRefreshing = true
-	st.ZshrcMu.Unlock()
 	go func() {
 		live, _ := devicelist.LiveContext(ctx)
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.host.WithoutRequestDeviceMemo(live)), LauncherSyncTimeout+5*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.host.WithoutRequestDeviceMemo(live)), timeout)
 		defer cancel()
 		defer func() {
 			st.ZshrcMu.Lock()
@@ -270,16 +320,16 @@ func (c *Component) RefreshZshrcLaunchers(ctx context.Context, only ...string) {
 			st.ZshrcRefreshing, st.ZshrcRefreshAgain = false, false
 			st.ZshrcMu.Unlock()
 			if again {
-				c.RefreshZshrcLaunchers(ctx)
+				c.refreshZshrcLaunchers(ctx, true)
 			}
 		}()
-		c.ZshrcLaunchers(ctx, true, only...)
+		refresh(ctx)
 	}()
 }
 
 // ZshrcLaunchers is every machine's rc-file launchers (~/.zshrc, ~/.bashrc) in the machines' order: as last seen (an
 // offline one's from the last time, kept in settings launchers.zshrc), or asked of the online nodes again first
-// (refresh, or nothing seen since the assistant started; the node caches a minute). Each machine gets
+// (refresh, or nothing seen since the assistant started). Each machine gets
 // launcherSyncTimeout, and its Sync says whether its list came in now.
 func (c *Component) ZshrcLaunchers(ctx context.Context, refresh bool, only ...string) []ZshrcLaunchers {
 	if snapshot, ok := inheritanceSnapshotFrom(ctx); ok {
@@ -290,6 +340,10 @@ func (c *Component) ZshrcLaunchers(ctx context.Context, refresh bool, only ...st
 	seen, states := st.Zshrc, st.ZshrcSync
 	st.ZshrcMu.Unlock()
 	devices := c.host.DeviceList(ctx)
+	if len(devices) == 0 {
+		// The hub may be between connections. An empty inventory must not warm the launcher cache (#31796).
+		return zshrcLauncherSnapshot(devices, seen, states)
+	}
 	selected := func(d assistantwire.Device) bool { return len(only) == 0 || only[0] == "" || d.ID == only[0] }
 	if seen == nil || refresh {
 		if slices.ContainsFunc(devices, func(d assistantwire.Device) bool { return selected(d) && d.ExternalInventory }) {
@@ -306,23 +360,10 @@ func (c *Component) ZshrcLaunchers(ctx context.Context, refresh bool, only ...st
 				}
 			}
 		}
-		seen = map[string][]proto.Launcher{}
-		meta := map[string]launcherMeta{}
-		if store := c.host.Store(); store != nil {
-			_, _ = store.Setting(ctx, LaunchersZshrcKey, &seen)
-			_, _ = store.Setting(ctx, launchersMetaKey, &meta)
-		}
-		if len(only) > 0 {
-			states = maps.Clone(states)
-		} else {
-			states = nil
-		}
-		if states == nil {
-			states = map[string]LauncherSync{}
-		}
+		synced := map[string]LauncherListing{}
+		updates := map[string]LauncherSync{}
 		var mu sync.Mutex
 		var wg sync.WaitGroup
-		changed := false
 		for _, d := range devices {
 			if !selected(d) {
 				continue
@@ -337,32 +378,58 @@ func (c *Component) ZshrcLaunchers(ctx context.Context, refresh bool, only ...st
 				if err != nil {
 					state.State, state.Error = launcherSyncState(ctx, err)
 				} else {
-					seen[d.ID] = mergeLauncherSource(seen[d.ID], res.Launchers, false)
-					meta[d.ID], changed = launcherMeta{Shell: res.Shell, RCFile: res.RCFile, SyncedAt: time.Now()}, true
+					synced[d.ID] = res
 				}
-				if m, ok := meta[d.ID]; ok {
-					metadata := launcherSyncMetadata(d, m)
-					metadata.State, metadata.Error = state.State, state.Error
-					state = metadata
-				}
-				states[d.ID] = state
+				updates[d.ID] = state
 			}()
 		}
 		wg.Wait()
 		st.zshrcWrite.Lock()
 		st.ZshrcMu.Lock()
-		for _, d := range devices {
-			if current, ok := st.Zshrc[d.ID]; ok {
-				seen[d.ID] = mergeLauncherSource(seen[d.ID], current, true)
-			}
-		}
+		seen, states = maps.Clone(st.Zshrc), maps.Clone(st.ZshrcSync)
 		st.ZshrcMu.Unlock()
-		if store := c.host.Store(); changed && store != nil {
+		store := c.host.Store()
+		meta := map[string]launcherMeta{}
+		loaded := true
+		if store != nil {
+			if seen == nil {
+				_, err := store.Setting(ctx, LaunchersZshrcKey, &seen)
+				loaded = err == nil
+			}
+			_, _ = store.Setting(ctx, launchersMetaKey, &meta)
+		}
+		if seen == nil {
+			// The snapshot can be empty when the store has none and no nodes answer.
+			seen = map[string][]proto.Launcher{}
+		}
+		if states == nil {
+			states = map[string]LauncherSync{}
+		}
+		for _, d := range devices {
+			state, asked := updates[d.ID]
+			if !asked {
+				continue
+			}
+			if res, ok := synced[d.ID]; ok {
+				seen[d.ID] = mergeLauncherSource(seen[d.ID], res.Launchers, false)
+				meta[d.ID] = launcherMeta{Shell: res.Shell, RCFile: res.RCFile, SyncedAt: time.Now()}
+			}
+			if m, ok := meta[d.ID]; ok {
+				metadata := launcherSyncMetadata(d, m)
+				metadata.State, metadata.Error = state.State, state.Error
+				state = metadata
+			}
+			states[d.ID] = state
+		}
+		if store != nil && loaded && len(synced) > 0 {
 			_ = store.PutSetting(ctx, LaunchersZshrcKey, seen)
 			_ = store.PutSetting(ctx, launchersMetaKey, meta)
 		}
 		st.ZshrcMu.Lock()
-		st.Zshrc, st.ZshrcSync = seen, states
+		if loaded {
+			st.Zshrc, st.ZshrcSync = seen, states
+			st.zshrcMissAt, st.zshrcMissStore, st.zshrcMissComparable = time.Time{}, nil, false
+		}
 		st.ZshrcMu.Unlock()
 		st.zshrcWrite.Unlock()
 	}

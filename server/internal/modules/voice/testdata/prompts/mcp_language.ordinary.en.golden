@@ -2,7 +2,7 @@
   {
     "type": "function",
     "name": "search_knowledge",
-    "description": "Search the user's knowledge base: archived chats, people, groups, projects, documents, meeting summaries and minutes of recorded meetings. Returns matching lines, newest first. Separate keywords with spaces; every keyword must match. Use specific terms such as a person, project or group name. For past recorded meetings (decisions, responsibilities or unresolved points), set kind=recordings and search by meeting title or words spoken in it.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Search the user's knowledge base: archived chats, people, groups, projects, documents, meeting summaries and minutes of recorded meetings. Returns the best-matching entries first, each as kind/id, its name and a few matching lines; read one in full with kb_get. Separate keywords with spaces; use specific terms such as a person, project or group name. For past recorded meetings (decisions, responsibilities or unresolved points), set kind=recordings and search by meeting title or words spoken in it.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "parameters": {
       "type": "object",
       "required": [
@@ -32,6 +32,61 @@
   },
   {
     "type": "function",
+    "name": "kb_get",
+    "description": "Read one knowledge base entry in full (a person, project, group chat, document, meeting, recorded meeting or topic) by the kind and id a search_knowledge result names (\"kind/id\" before its name). Use it right after search_knowledge when the matching lines are not enough to answer. Only reads; nothing is changed or sent.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "projects",
+            "chats",
+            "people",
+            "docs",
+            "meetings",
+            "events",
+            "recordings",
+            "topics"
+          ],
+          "description": "The entry's kind, as the search result names it"
+        },
+        "id": {
+          "type": "string",
+          "description": "The entry's id, as the search result names it"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "name": "todo_list",
+    "description": "List the user's open to-dos, newest first: title, state and due time when set. Use it when the user asks what is on their list, what is due or what is still open, then answer in your own words. Only reads; to add, change or finish a to-do, hand it over with delegate_task.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Optional words a to-do's title should contain; omit for all open to-dos"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "name": "schedule_list",
+    "description": "List what Persona has scheduled for the user: upcoming follow-ups and reminders, soonest first, with when each runs. Use it when the user asks what is coming up or what Persona will remind them of. It is not the user's calendar: for meetings and events in the calendar, hand it over with delegate_task. Only reads.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "type": "function",
     "name": "list_agents",
     "description": "List the coding Agents (Claude Code / Codex) on the user's computers: computer, title, status (needs you / working / finished unread / idle) and last words.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "parameters": {
@@ -42,7 +97,7 @@
   {
     "type": "function",
     "name": "send_to_agent",
-    "description": "Send a message to an Agent, as if the user typed it into its input and pressed Enter. Use only when the user explicitly asks. If the recipient and content are clear, send directly without repeating them or waiting for confirmation; ask first if you are unsure which Agent. machine_id and session_id come from list_agents.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Send a message to an Agent, as if the user typed it into its input and pressed Enter. Use it when the work clearly belongs to one Agent (its code, its repository, its computer), whether or not the user named it. If the recipient and content are clear, send directly without repeating them or waiting for confirmation; ask first if you are unsure which Agent. machine_id and session_id come from list_agents.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "parameters": {
       "type": "object",
       "required": [

@@ -171,16 +171,16 @@ func (h ownerWordsHost) DrawCard(ctx context.Context, machine, conversation, id 
 	return err
 }
 
-// TaskViews are ids' to-do views as a list read works them out, with the to-dos they read (ownerwords/progress, #23246).
-func (h ownerWordsHost) TaskViews(ctx context.Context, ids map[string]bool) (map[string]assistantwire.TodoSummary, error) {
+// TaskViews are ids' to-do views and the main chat tray's In progress entry (ownerwords/progress, #23246, #23240).
+func (h ownerWordsHost) TaskViews(ctx context.Context, ids map[string]bool) (map[string]assistantwire.TodoSummary, *assistantwire.ConversationTrayEntry, error) {
 	if err := h.s.ensureTodosLoaded(ctx); err != nil || len(ids) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	h.s.todos.mu.RLock()
 	around := h.s.todosAroundLocked(ids)
 	h.s.todos.mu.RUnlock()
 	p, err := h.s.todoViewsOf(ctx, around, h.s.todoViewNow())
-	return p.byID(), err
+	return p.byID(), h.s.fleet.live.trays.RunningOf(h.s.settings(ctx).Main), err
 }
 
 func (h ownerWordsHost) StartConversation(ctx context.Context, text string, src *proto.MessageSource, title string) (string, string, error) {

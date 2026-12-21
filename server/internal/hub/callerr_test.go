@@ -69,7 +69,7 @@ func testGETReadCancellation(t *testing.T, h *Hub, path string, failureStatus in
 			}
 			r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 			r.RemoteAddr = "127.0.0.1:12345"
-			r.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+			r.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
 			if w.Code != tc.status {
@@ -161,22 +161,6 @@ func TestRequestID(t *testing.T) {
 	for _, bad := range []string{"", "x", "id with spaces", strings.Repeat("a", 40), "token=secret"} {
 		if id := requestID(bad); id == bad || len(id) != 8 {
 			t.Fatalf("%q -> %q", bad, id)
-		}
-	}
-}
-
-func TestNodeMismatch(t *testing.T) {
-	for _, c := range []struct {
-		hub, node string
-		want      bool
-	}{
-		{"a1b2c3d-202610290900", "a1b2c3d-202610290900", false},
-		{"a1b2c3d-202610290900", "9f8e7d6-202610281200", true},
-		{"dev", "9f8e7d6-202610281200", false},
-		{"a1b2c3d-202610290900", "", false}, // offline / unknown
-	} {
-		if got := nodeMismatch(c.hub, c.node); got != c.want {
-			t.Errorf("%q vs %q: %v", c.hub, c.node, got)
 		}
 	}
 }

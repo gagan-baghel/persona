@@ -10,7 +10,7 @@ import {
 import { chooseManager, resetManagerChoice } from "../lib/manager-choice";
 import { getState, refreshAssistant, reset } from "../lib/store";
 import { warmMarkdown } from "../ui/MarkdownOnDemand";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -20,9 +20,9 @@ vi.hoisted(() => {
     IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } },
   });
 });
-vi.mock("./chat/ChatView", () => ({
-  ChatView: (p: { mid: string; sid: string; mainCache?: unknown; onNewestItemsRequested?: () => void; onFirstItemsRead?: () => void; refreshError?: string; onRefresh?: () => void }) => (
-    <div data-chat={`${p.mid}/${p.sid}`} data-cache={Boolean(p.mainCache)} data-first-read={Boolean(p.onFirstItemsRead)}
+vi.mock("./shell/chat/ChatView", () => ({
+  ChatView: (p: { mid: string; sid: string; mainCache?: unknown; cache?: { main?: boolean }; onNewestItemsRequested?: () => void; onFirstItemsRead?: () => void; refreshError?: string; onRefresh?: () => void }) => (
+    <div data-chat={`${p.mid}/${p.sid}`} data-cache={Boolean(p.cache || p.mainCache)} data-cache-main={String(p.cache?.main ?? Boolean(p.mainCache))} data-first-read={Boolean(p.onFirstItemsRead)}
       data-items-cap={p.onNewestItemsRequested === startFirstScreenItemsCap}>
       {p.refreshError}<button onClick={p.onRefresh}>Reload</button>
     </div>
@@ -181,6 +181,20 @@ it("does not reuse the cache for another conversation, a new chat, or a differen
   act(() => chooseManager("other-manager"));
   render();
   expect(host.querySelector('[data-chat]')).toBeNull();
+});
+
+it("passes the unified multi-session cache to every Assistant conversation, not only main", () => {
+  Object.assign(getState(), { assistant: { machine_id: "hub", main: "main-chat", conversations: [] } });
+  for (const sid of ["pinned-chat", "direction-chat", "recent-chat"]) {
+    render({ sid });
+    const chat = host.querySelector(`[data-chat="hub/${sid}"]`);
+    expect(chat?.getAttribute("data-cache")).toBe("true");
+    expect(chat?.getAttribute("data-cache-main")).toBe("false");
+  }
+  render();
+  const main = host.querySelector('[data-chat="hub/main-chat"]');
+  expect(main?.getAttribute("data-cache")).toBe("true");
+  expect(main?.getAttribute("data-cache-main")).toBe("true");
 });
 
 it("does not render cached content after logout", () => {

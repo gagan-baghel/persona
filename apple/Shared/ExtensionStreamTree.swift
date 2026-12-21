@@ -47,6 +47,7 @@ nonisolated struct ExtensionStreamTree: Equatable, Sendable {
                 for (name, child) in object {
                     let nextEvent = ["search", "filter", "tabs", "control"].contains(name) ? "change" :
                         (name == "buttons" && (review || object["type"]?.string == "composer") ? "submit" : ownEvent)
+                    if child["copy"] != nil { continue }
                     if child["id"]?.string == action, name != "push" {
                         result.append((key, nextEvent, child))
                     } else { visit(child, owner: key, event: nextEvent, review: name == "review") }

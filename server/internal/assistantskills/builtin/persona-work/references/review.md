@@ -10,7 +10,7 @@ Choose the handoff primitive by what should happen after the result:
 
 Record the outcome within your supervision role using [task_review fields](task-review.md). Include evidence per criterion for acceptance or actionable gaps for rework. Put project conclusions in the existing timeline.
 
-- `task_decided(todo_id, option, said, quote?, told_agent?)` — use the exact option and owner's words. Set `told_agent: true` if already relayed. Owner-only cancellation needs a verified `quote`.
+- `task_decided(todo_id, option, said, quote?, told_agent?)` — use the exact option and owner's words; `option: ""` with a verified `quote` when their words fit no option. Set `told_agent: true` if already relayed. Owner-only cancellation needs a verified `quote`.
 - When external information arrives on a pending `needs_user`, use `supervision_finish(visibility="silent")` if the owner still must decide. If the information settles it, use `task_review` with the reason to supersede the stale card.
 
 ## Active-work closure

@@ -31,6 +31,7 @@ internal class GovernanceActions(
     val onReadonlyMode: (String) -> Unit,
     val onStartRequestedTasks: (Boolean) -> Unit,
     val onDeliveryGate: (String) -> Unit,
+    val onAcceptLandingGuard: (AcceptLandingGuardSwitch, Boolean) -> Unit = { _, _ -> },
     val onWorkspacePreference: (String) -> Unit,
     val onTaskLessons: (Boolean) -> Unit,
     val onAgentTasks: (Boolean) -> Unit,
@@ -106,6 +107,7 @@ internal fun LazyListScope.assistantGovernanceSections(
 
     val hasTaskGovernance = config.readonlyMode != null ||
         config.deliveryGate != null ||
+        AcceptLandingGuardSwitch.entries.any { it.value(config) != null } ||
         config.taskWorkspacePreference != null ||
         config.startRequestedTasks != null ||
         config.taskLessons != null ||
@@ -167,6 +169,41 @@ internal fun LazyListScope.assistantGovernanceSections(
                     )
                 }
                 Caption(stringResource(R.string.assistant_governance_delivery_caption))
+            }
+        }
+
+        val landingGuards = AcceptLandingGuardSwitch.entries.mapNotNull { guard ->
+            guard.value(config)?.let { guard to it }
+        }
+        if (landingGuards.isNotEmpty()) {
+            val canToggleGuards = !busy && (config.manager.isNullOrBlank() || config.manager == owner)
+            if (config.readonlyMode != null || config.deliveryGate != null) {
+                item("governance-accept-landing-spacer") { Spacer(Modifier.height(Tokens.Space.s)) }
+            }
+            landingGuards.forEachIndexed { index, (guard, on) ->
+                item("governance-accept-landing-$index") {
+                    JGroupItem(GroupPosition.of(index, landingGuards.size)) {
+                        JSwitchRow(
+                            title = stringResource(guard.title),
+                            checked = on,
+                            onCheckedChange = { actions.onAcceptLandingGuard(guard, it) },
+                            subtitle = stringResource(guard.subtitle),
+                            leadingIcon = guard.icon(),
+                            enabled = canToggleGuards,
+                            titleLines = Int.MAX_VALUE,
+                            subtitleLines = Int.MAX_VALUE,
+                            modifier = Modifier.testTag(guard.tag),
+                        )
+                    }
+                }
+            }
+            if (state.savingAcceptLandingGuard != null) {
+                item("governance-accept-landing-saving") {
+                    Caption(
+                        stringResource(R.string.assistant_governance_saving),
+                        Modifier.testTag("governance-accept-landing-saving"),
+                    )
+                }
             }
         }
 

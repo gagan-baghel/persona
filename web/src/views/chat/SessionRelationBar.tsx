@@ -4,6 +4,7 @@ import { conversationPage, spacePage } from "../../lib/conversation-page";
 import { machineWithHub } from "../../lib/mesh";
 import { href, navigate, onLinkClick, type Route } from "../../lib/router";
 import { resolveSessionRelations, sessionRelationParent, type RelatedSession, type SessionRelationLink } from "../../lib/session-relations";
+import { useTaskChatFallback } from "../../lib/task-chat-origins";
 import { useStore } from "../../lib/store";
 import type { AssistantInfo, Session } from "../../lib/types";
 import { useChildSessions } from "../../lib/use-child-sessions";
@@ -32,24 +33,29 @@ export interface SessionRelationBarProps {
   assistant: AssistantInfo | null;
 }
 
+const NO_CONVERSATIONS: Session[] = [];
+
 export function SessionRelationBar({ session, assistant }: SessionRelationBarProps) {
   const cached = useStore((s) => Object.values(s.sessions).flat());
   const summaries = useStore((s) => s.sessionSummaries);
   const todos = useStore((s) => s.todos);
   const machines = useStore((s) => s.machines);
+  const conversations = assistant?.conversations ?? NO_CONVERSATIONS;
   const parent = sessionRelationParent(session);
   const readSiblings = Boolean(parent && !session.todo);
   const { rows: children } = useChildSessions(parent?.mid ?? "", parent?.sid ?? "", readSiblings, readSiblings);
   const machineNames = useMemo(() => new Map(machines.map((m) => [m.id, machineWithHub(m.id, machines)])), [machines]);
+  const taskChats = useTaskChatFallback(conversations, assistant?.main, assistant?.background_supervisor);
   const relations = useMemo(() => resolveSessionRelations({
     session,
     sessions: [...cached, ...summaries, ...children],
-    conversations: assistant?.conversations ?? [],
+    conversations,
     todos,
     main: assistant?.main ? { sid: assistant.main, mid: assistant.main_machine_id || assistant.machine_id, manager: assistant.manager } : undefined,
     background: assistant?.background_supervisor,
+    taskChats,
     machineNames,
-  }), [session, cached, summaries, children, assistant, todos, machineNames]);
+  }), [session, cached, summaries, children, conversations, assistant, todos, taskChats, machineNames]);
   const { root, parent: direct, todo, currentKey, siblingsTotal, recentAndActive, older, prevSibling, nextSibling, derivedTodos, derivedTotal, derivedActiveCount, derivedRecentAndActive, derivedOlder } = relations;
   const menu = useMenu();
   const derivedMenu = useMenu();

@@ -4,7 +4,7 @@ package kb
 // practices, pitfalls, facts, open questions) is pulled out of the projects' timelines and the chats' summaries
 // (topic_distill.go) and filed by subject: a topic (a system, a product, an area) holds points under subtopics, at any
 // depth, merged into it by the model one edit at a time (topic_merge.go). A topic may sit under another topic, its
-// parent, which only the user sets (topic_tree.go).
+// parent (topic_tree.go); organizing passes arrange the tree and the subtopics through topic_organize.go.
 //
 // On disk, topics/<slug>/:
 //   - meta.json: the Topic (name, one line, aliases, counts, the entries its points came from, tagging);
@@ -12,6 +12,7 @@ package kb
 //   - summary.md: the points as Markdown, written from points.json after every change (what search and the assistant read).
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"slices"
@@ -56,15 +57,21 @@ type Topic struct {
 	// Note: one line on what the topic is (the merge writes it; a hand edit locks it).
 	Note    string   `json:"note,omitempty"`
 	Aliases []string `json:"aliases,omitempty"`
-	// Parent: the slug of the topic this one sits under ("" at the top level); only the user sets it (topic_tree.go).
+	// Parent: the slug of the topic this one sits under ("" at the top level): the user's, or an organizing pass's
+	// (topic_tree.go, topic_organize.go).
 	Parent string `json:"parent,omitempty"`
 	Points int    `json:"points"` // how many points points.json holds
 	// Projects and Chats: the entries the points came from (most points first), shown as the topic's links.
-	Projects []string  `json:"projects,omitempty"`
-	Chats    []string  `json:"chats,omitempty"`
-	Dirty    bool      `json:"dirty,omitempty"` // has candidates not merged yet
-	Created  time.Time `json:"created"`
-	Updated  time.Time `json:"updated"`
+	Projects      []string  `json:"projects,omitempty"`
+	Chats         []string  `json:"chats,omitempty"`
+	Dirty         bool      `json:"dirty,omitempty"` // has candidates not merged yet
+	SummaryOrigin string    `json:"summary_origin,omitempty"`
+	Created       time.Time `json:"created"`
+	Updated       time.Time `json:"updated"`
+	// Waiting and WaitingSince: how many candidates wait for the merge, and since when the oldest of them has (the
+	// merge's batch rule, pacing.go). Zero on a topic written before them: its candidates are merged as before.
+	Waiting      int       `json:"waiting,omitempty"`
+	WaitingSince time.Time `json:"waiting_since,omitempty"`
 	Tagging
 }
 
@@ -86,13 +93,32 @@ func (s *Store) Topic(slug string) (*Topic, bool) {
 }
 
 func (s *Store) Topics() []*Topic {
+	out, _ := s.TopicsContext(context.Background())
+	return out
+}
+
+// TopicsContext lists topics with cancellation between metadata files.
+func (s *Store) TopicsContext(ctx context.Context) ([]*Topic, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ids, _ := s.entityIDs(KindTopic)
 	var out []*Topic
-	for _, id := range s.IDs(KindTopic) {
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		if strings.HasPrefix(id, ".") { // the organizing log (topic_organize_log.go) is no topic; SafeID would read ".organize" as "organize"
+			continue
+		}
 		if t, ok := s.Topic(id); ok {
 			out = append(out, t)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // topicFile reads a topic's points.json (empty when it has none yet). Callers hold topicMu.
@@ -132,6 +158,15 @@ func (s *Store) writeTopic(t *Topic, f topicFile, now time.Time) error {
 	t.Points = len(f.Points)
 	t.Projects, t.Chats = topicLinks(f.Points)
 	t.Dirty = len(f.Pending) > 0
+	// The oldest candidate's time stays while any wait: a merge that takes the oldest batch leaves newer ones, so the
+	// rest is merged at the oldest's wait at the latest, never later.
+	switch t.Waiting = len(f.Pending); {
+	case t.Waiting == 0:
+		t.WaitingSince = time.Time{}
+	case t.WaitingSince.IsZero():
+		t.WaitingSince = now
+	}
+	t.SummaryOrigin = OriginAgent
 	t.Updated = now
 	if t.Created.IsZero() {
 		t.Created = now
@@ -334,26 +369,41 @@ func mergeSources(into []TopicSource, from ...TopicSource) []TopicSource {
 
 // topicEntry is a topic as lists show it: Extra is how many points it holds.
 func topicEntry(t *Topic) Entry {
-	return Entry{Kind: KindTopic, ID: t.Slug, Name: t.Name, OneLine: t.Note, Importance: t.Importance, Relevance: t.Relevance,
+	en := Entry{Kind: KindTopic, ID: t.Slug, Name: t.Name, OneLine: t.Note, Importance: t.Importance, Relevance: t.Relevance,
 		Tags: t.Tags, Updated: t.Updated, Extra: strconv.Itoa(t.Points)}
+	sens, cat := SensitivityOfTagging(t.Tagging)
+	applyEntrySensitivity(&en, sens, cat)
+	return en
 }
 
 // listTopics are the topics that hold points, those with the most first (they have no importance of their own).
 func (e *Engine) listTopics(has func([]string) bool) []Entry {
-	var topics []*Topic
-	for _, t := range e.Store.Topics() {
+	out, _ := e.listTopicsContext(context.Background(), has)
+	return out
+}
+
+func (e *Engine) listTopicsContext(ctx context.Context, has func([]string) bool) ([]Entry, error) {
+	topics, err := e.Store.TopicsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var kept []*Topic
+	for _, t := range topics {
 		if t.Points > 0 && has(t.Tags) {
-			topics = append(topics, t)
+			kept = append(kept, t)
 		}
 	}
-	sort.SliceStable(topics, func(i, j int) bool {
-		if topics[i].Points != topics[j].Points {
-			return topics[i].Points > topics[j].Points
+	sort.SliceStable(kept, func(i, j int) bool {
+		if kept[i].Points != kept[j].Points {
+			return kept[i].Points > kept[j].Points
 		}
-		return topics[i].Updated.After(topics[j].Updated)
+		return kept[i].Updated.After(kept[j].Updated)
 	})
-	out := make([]Entry, 0, len(topics))
-	for _, t := range topics {
+	out := make([]Entry, 0, len(kept))
+	for _, t := range kept {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		entry := topicEntry(t)
 		if entry.Importance == "" && entry.Relevance == 0 && !t.Locked {
 			if imp, rel, ok := e.Store.deriveTopicTagging(t); ok {
@@ -362,14 +412,15 @@ func (e *Engine) listTopics(has func([]string) bool) []Entry {
 		}
 		out = append(out, entry)
 	}
-	return out
+	return out, nil
 }
 
 // forgetTopicSources takes deleted sources out of the knowledge points: the forgotten chats, and the timelines of the
 // projects that lost lines to the forgetting (a point does not say which line it came from, so every point of such a
 // project's timeline loses it; the project's mark goes back to zero and what is left of its timeline is distilled
-// again). A point or candidate left with no source goes, and a topic left with neither is removed; its slug is
-// returned so its index row goes too. Callers hold neither topicMu nor metaMu.
+// again). A point or candidate left with no source goes, and a topic left with neither is removed, unless it is held as
+// a group (topic_organize_group.go), which stays with nothing in it; the slug of a topic removed is returned so its
+// index row goes too. Callers hold neither topicMu nor metaMu.
 func (e *Engine) forgetTopicSources(chats, projects []string, unindex func(string, []string) error) ([]string, error) {
 	if len(chats) == 0 && len(projects) == 0 {
 		return nil, nil
@@ -409,6 +460,12 @@ func (e *Engine) forgetTopicSources(chats, projects []string, unindex func(strin
 			continue
 		}
 		if len(f.Points) == 0 && len(f.Pending) == 0 {
+			if heldBy(&t.Tagging, groupField) != "" { // a group stays with nothing in it: topics sit under it (topic_organize_group.go)
+				if err := s.writeTopic(t, f, now); err != nil {
+					return removed, err
+				}
+				continue
+			}
 			if unindex != nil {
 				if err := unindex(KindTopic, []string{t.Slug}); err != nil {
 					return removed, err
@@ -428,6 +485,11 @@ func (e *Engine) forgetTopicSources(chats, projects []string, unindex func(strin
 		if err := s.putTopicMark(KindProject, slug, topicMark{}); err != nil {
 			return removed, err
 		}
+	}
+	// Pending organizing batches about nothing now (topic_organize_log.go). The topics are gone already: a failure here
+	// is logged and leaves the batches waiting, and the forgetting goes on.
+	if err := e.topicsRemoved(removed, now); err != nil {
+		e.logf("forgetting topics %v: their organizing batches stay as they are: %v", removed, err)
 	}
 	return removed, nil
 }

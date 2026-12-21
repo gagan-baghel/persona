@@ -10,8 +10,8 @@ const mapOf = (raw: unknown) => readView({ sections: [{ items: [raw] }] }).secti
 
 describe("UI 12: map component reading and validation", () => {
   it("asks for UI version 12 or later, draws scenes too (nothing unsupported), and includes map icon", () => {
-    expect(UI_VERSION).toBe(17);
-    expect(uiContext().ui_version).toBe(17);
+    expect(UI_VERSION).toBe(18);
+    expect(uiContext().ui_version).toBe(18);
     // scenes render since #13172 (ViewBody11.tsx), so nothing is reported unsupported
     expect(uiContext().unsupported).toBeUndefined();
     expect(UI_ICONS).toContain("map");

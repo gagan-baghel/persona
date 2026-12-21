@@ -57,5 +57,10 @@
   "by_tag": "按标签",
   "drop_top": "拖放至此：顶层",
   "close": "关闭",
-  "deep_hint": "这里已有 {levels} 层。支持多层，但建议控制在 {suggested} 层以内以方便浏览。"
+  "deep_hint": "这里已有 {levels} 层。支持多层，但建议控制在 {suggested} 层以内以方便浏览。",
+  "ask": "就这个主题问 Persona",
+  "ask_title": "把这个主题的知识点作为上下文带到 Persona 的对话里",
+  "sources_count_other": "{count} 个来源",
+  "support_title": "依据",
+  "support_open": "打开 {name}"
 }

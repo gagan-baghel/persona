@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -213,10 +214,9 @@ func TestClientHelloAskingForLinkDesktopsGetsThem(t *testing.T) {
 func TestWSNotifyMuteWhileLinkDesktop(t *testing.T) {
 	h := newTestHub(t)
 	disablePushGradingForTest(t, h.push)
+	setGradingClock(h, time.Now()) // the burst caps' clock, moved past their window below
 	phone := &client{device: "test-device", out: make(chan []byte, 16)}
-	h.mu.Lock()
-	h.clients[phone] = struct{}{}
-	h.mu.Unlock()
+	addTestClient(h, phone)
 	h.onClientMessage(context.Background(), phone, []byte(`{"type":"client_hello","features":["ws_notify"]}`))
 	if err := h.push.setPrefs(phone.device, NotifyPrefs{Input: true, Done: DoneAlways, MuteWhileDesktop: true}); err != nil {
 		t.Fatal(err)
@@ -271,6 +271,7 @@ func TestWSNotifyMuteWhileLinkDesktop(t *testing.T) {
 	if err := h.push.setPrefs(phone.device, NotifyPrefs{Input: true, Done: DoneAlways}); err != nil {
 		t.Fatal(err)
 	}
+	moveGradingClock(h, h.push.now().Add(pushburst.DefaultWindow)) // ix1 rang twice: a third would hit the per-card cap
 	everything()
 	if got := kinds(); len(got) != 4 {
 		t.Fatalf("Phone Muted off: %v", got)
@@ -399,7 +400,7 @@ func TestLinkDesktopsFollowTheMachinesOrder(t *testing.T) {
 		since: time.Now(), until: time.Now().Add(time.Minute)})
 	h.mu.Unlock()
 	sendDesktops(h, devicesOwner) // the manager connected again: none of its computers is a desktop now
-	if h.linkDesktopOnline(devicesOwner) || !h.linkDesktopOnline("m-other") {
-		t.Fatal("a manager's new list did not replace its own, or took another's")
+	if h.linkDesktopOnline(devicesOwner) || !h.linkDesktopOnline("m-other") || h.linkDesktopOnline("") || !h.anyLinkDesktopOnline() {
+		t.Fatal("a manager's new list did not replace its own, took another's, or misreported empty/any owner")
 	}
 }

@@ -7,7 +7,7 @@ import { useStore } from "./store";
 // older build), there is nothing to merge and the local filter is the whole answer, as before.
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api, ApiError, credentialOwner, enc, isAbort, subscribeCredentialOwner } from "./api";
-import { shownManager, useShownManager } from "./manager-choice";
+import { ownerHeaders, shownManager, useShownManager } from "./manager-choice";
 
 export const ASSISTANT_SEARCH_FEATURE = "assistant_search";
 
@@ -46,20 +46,20 @@ export const SEARCH_SETTLE_MS = 200;
 
 /** The managers that answered 404 (a build from before the search), by the manager the request named. */
 const unsupported = new Set<string>();
-const searchScope = () => JSON.stringify([credentialOwner(), conversationDeletionScope(), shownManager()]);
+const searchScope = (manager?: string) => JSON.stringify([credentialOwner(), conversationDeletionScope(), manager ?? shownManager()]);
 const liveAnswer = (answer: AssistantSearchAnswer): AssistantSearchAnswer => ({ ...answer, results: answer.results.filter((r) => !conversationDeleted(r.machine_id, r.session_id)) });
 
-/** Asks the current assistant's manager; null when it cannot (no such route). */
-export async function searchAssistantChats(query: string, signal?: AbortSignal): Promise<AssistantSearchAnswer | null> {
-  const key = searchScope();
+/** Asks the named manager or the current assistant's manager; null when it cannot (no such route). */
+export async function searchAssistantChats(query: string, signal?: AbortSignal, manager?: string): Promise<AssistantSearchAnswer | null> {
+  const key = searchScope(manager);
   if (unsupported.has(key)) return null;
   try {
-    const a = await api<AssistantSearchAnswer>(`/assistant/search?q=${enc(query)}&limit=30`, { signal });
-    if (signal?.aborted || key !== searchScope()) return null;
+    const a = await api<AssistantSearchAnswer>(`/assistant/search?q=${enc(query)}&limit=30`, { signal, headers: manager ? ownerHeaders(manager) : undefined });
+    if (signal?.aborted || key !== searchScope(manager)) return null;
     return liveAnswer({ results: a?.results ?? [], partial: Boolean(a?.partial), indexed: a?.indexed });
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
-      if (!signal?.aborted && key === searchScope()) unsupported.add(key);
+      if (!signal?.aborted && key === searchScope(manager)) unsupported.add(key);
       return null;
     }
     throw e;
@@ -67,10 +67,11 @@ export async function searchAssistantChats(query: string, signal?: AbortSignal):
 }
 
 /** The server's answer for `query` (trimmed) while `on`: undefined until it comes, and while nothing is typed. */
-export function useAssistantSearch(query: string, on: boolean): { answer?: AssistantSearchAnswer; searching: boolean } {
+export function useAssistantSearch(query: string, on: boolean, ownerManager?: string): { answer?: AssistantSearchAnswer; searching: boolean } {
   const q = query.trim();
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
-  const manager = useShownManager();
+  const shown = useShownManager();
+  const manager = ownerManager ?? shown;
   const epoch = useStore(conversationDeletionScope);
   const revision = useStore(conversationDeletionRevision);
   const scope = JSON.stringify([owner, epoch, manager]);
@@ -80,13 +81,13 @@ export function useAssistantSearch(query: string, on: boolean): { answer?: Assis
     if (!on || !q) return;
     const ctrl = new AbortController();
     const id = window.setTimeout(() => {
-      searchAssistantChats(q, ctrl.signal).then(
-        (answer) => { if (!ctrl.signal.aborted && scope === searchScope()) setState({ q, scope, answer: answer ?? undefined }); },
-        (e) => { if (!isAbort(e) && !ctrl.signal.aborted && scope === searchScope()) setState({ q, scope }); },
+      searchAssistantChats(q, ctrl.signal, ownerManager).then(
+        (answer) => { if (!ctrl.signal.aborted && scope === searchScope(ownerManager)) setState({ q, scope, answer: answer ?? undefined }); },
+        (e) => { if (!isAbort(e) && !ctrl.signal.aborted && scope === searchScope(ownerManager)) setState({ q, scope }); },
       );
     }, SEARCH_SETTLE_MS);
     return () => { clearTimeout(id); ctrl.abort(); };
-  }, [q, on, scope]);
+  }, [q, on, scope, ownerManager]);
   useEffect(() => { setState((s) => s.answer ? { ...s, answer: liveAnswer(s.answer) } : s); }, [revision]);
   const current = on && q && state.q === q && state.scope === scope;
   const answer = useMemo(() => current && state.answer ? liveAnswer(state.answer) : undefined, [current, state.answer, revision]);

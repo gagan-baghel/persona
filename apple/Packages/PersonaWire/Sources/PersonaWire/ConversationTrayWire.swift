@@ -11,10 +11,10 @@ public nonisolated struct ConversationTray: Codable, Hashable, Sendable {
     public var rev: Int
     /// When the manager sorted the tray, in Unix milliseconds: only to say how old a kept tray is, never a reason to
     /// draw it differently.
-    public var asOf: Int
+    public var asOf: Int64
     public var entries: ConversationTrayEntries
 
-    public init(epoch: ConversationTrayEpoch = ConversationTrayEpoch(""), rev: Int = 0, asOf: Int = 0, entries: ConversationTrayEntries = ConversationTrayEntries()) {
+    public init(epoch: ConversationTrayEpoch = ConversationTrayEpoch(""), rev: Int = 0, asOf: Int64 = 0, entries: ConversationTrayEntries = ConversationTrayEntries()) {
         self.epoch = epoch
         self.rev = rev
         self.asOf = asOf
@@ -32,7 +32,7 @@ public nonisolated struct ConversationTray: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.epoch = (try? c.decodeIfPresent(ConversationTrayEpoch.self, forKey: .epoch)) ?? ConversationTrayEpoch("")
         self.rev = (try? c.decodeIfPresent(Int.self, forKey: .rev)) ?? 0
-        self.asOf = (try? c.decodeIfPresent(Int.self, forKey: .asOf)) ?? 0
+        self.asOf = (try? c.decodeIfPresent(Int64.self, forKey: .asOf)) ?? 0
         self.entries = (try? c.decodeIfPresent(ConversationTrayEntries.self, forKey: .entries)) ?? ConversationTrayEntries()
     }
 }

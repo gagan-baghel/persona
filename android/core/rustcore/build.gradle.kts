@@ -2,6 +2,7 @@
 // persona-core-typegen generates from the core's wire types. Unit tests load a host build of the same library.
 import persona.buildlogic.FileContentProperty
 import persona.buildlogic.HostCoreLibrary
+import persona.buildlogic.RustHostToolchain
 import persona.buildlogic.hostLibraryName
 
 plugins {
@@ -60,6 +61,10 @@ tasks.withType<HostCoreLibrary>().configureEach {
     for (name in listOf("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")) {
         rustFlags.put(name, providers.environmentVariable(name).orElse(""))
     }
+    // Only on Windows without MSVC's linker: the pinned version's GNU host (docs/android/android.md, "Windows host").
+    toolchain.set(providers.of(RustHostToolchain::class) {
+        parameters.toolchainFile.set(coreWorkspace.file("rust-toolchain.toml"))
+    })
     workspace.set(coreWorkspace)
 }
 

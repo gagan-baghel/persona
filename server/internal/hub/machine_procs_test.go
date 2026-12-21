@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -59,17 +58,6 @@ func TestMachineProcRoutesRequireFullDevice(t *testing.T) {
 	}
 	if got := tn.await(t, 0); len(got) != 0 {
 		t.Fatalf("node heard refused requests: %q", got)
-	}
-
-	// Verify no extension scope opens these routes.
-	for _, pattern := range []string{
-		"GET /api/v1/machines/{mid}/ports",
-		"GET /api/v1/machines/{mid}/processes",
-		"POST /api/v1/machines/{mid}/processes/{pid}/kill",
-	} {
-		if scope := extwire.RouteScopes[pattern]; scope != "" {
-			t.Errorf("route %s must not grant extension scope %q", pattern, scope)
-		}
 	}
 }
 

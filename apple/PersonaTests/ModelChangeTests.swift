@@ -59,6 +59,13 @@ struct ModelChangeTests {
             switch line.content {
             case .modelChange: [line]
             case .supervision(_, let children, _, _): modelLines(children)
+            case .backgroundGroup(_, let members, _, _):
+                members.flatMap { member -> [ChatLine] in
+                    if case .round(let round) = member, case .supervision(_, let children, _, _) = round.content {
+                        return modelLines(children)
+                    }
+                    return []
+                }
             default: []
             }
         }
@@ -164,8 +171,15 @@ struct ModelChangeTests {
             user(1, "first"), answer(2, Self.opus), supervise, hiddenSupervision, scheduled, hiddenBackground,
             user(7, "second"), answer(8, Self.sonnet),
         ], folded: true)
-        #expect(lines.filter { if case .supervision = $0.content { true } else { false } }.count == 2,
-                "the fixture really folded both hidden rounds")
+        let foldedRounds = lines.flatMap { line -> [ChatLine] in
+            switch line.content {
+            case .supervision: return [line]
+            case .backgroundGroup(_, let members, _, _):
+                return members.compactMap { member in if case .round(let round) = member { return round } else { return nil } }
+            default: return []
+            }
+        }
+        #expect(foldedRounds.count == 2, "the fixture really folded both hidden rounds into the unified background group")
         #expect(changes(lines) == ["\(Self.opus) → \(Self.sonnet)"])
         #expect(changeIDs(lines) == ["mc-7#0"], "neither folded model replaces Opus as the previous visible reply")
     }
@@ -281,11 +295,10 @@ struct ModelChangeTests {
         #expect(changeIDs(changed) == ["mc-20#0"])
     }
 
-    @Test func contextWindowSuffixRemainsADifferentModel() {
+    @Test func contextWindowSuffixKeepsBareIdentityAndFriendlyNameDropsMarker() {
         let larger = "claude-opus-5-5-20260101[1m]"
-        let lines = marked([user(1), answer(2, Self.opus), user(3), answer(4, larger)])
-        #expect(changes(lines) == ["\(Self.opus) → \(larger)"])
-        #expect(replyModelName(larger) == "Opus 5.5 1M")
+        #expect(bareModel(larger) == "claude-opus-5-5[1m]")
+        #expect(replyModelName(larger) == "Opus 5.5")
         #expect(bareModel("deepseek-v3") == "deepseek-v3", "a version in the name is not Bedrock's suffix")
     }
 
@@ -295,7 +308,8 @@ struct ModelChangeTests {
         #expect(replyModelName("us.anthropic.claude-sonnet-4-5-20250929-v1:0") == "Sonnet 4.5")
         #expect(replyModelName("claude-sonnet-4-5@20250929") == "Sonnet 4.5")
         #expect(replyModelName("gpt-6.1-sol") == "GPT-6.1 Sol")
-        #expect(replyModelName("vendor/glm-5.1") == "glm-5.1")
+        #expect(replyModelName("vendor/glm-5.1") == "GLM 5.1")
+        #expect(replyModelName("model_api/seed-serving-dev-test-20261128") == "Seed Serving Dev Test")
     }
 
     /// A latest page has no invisible predecessor to compare. Once its older page arrives, the first exchange of that

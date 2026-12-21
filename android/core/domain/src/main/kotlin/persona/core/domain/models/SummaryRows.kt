@@ -14,6 +14,7 @@ fun Session.keepingDetails(old: Session?): Session {
     if (waiting == null || old == null || old.key != key) return this
     return copy(
         launcher = launcher ?: old.launcher,
+        requestedModel = requestedModel ?: old.requestedModel,
         permissionMode = permissionMode ?: old.permissionMode,
         bypassAvailable = if (permissionMode == null) old.bypassAvailable else bypassAvailable,
         effort = effort ?: old.effort,
@@ -26,6 +27,7 @@ fun Session.keepingDetails(old: Session?): Session {
         workflows = workflows ?: old.workflows,
         queued = queued ?: old.queued,
         queuedRelayed = if (queued == null) old.queuedRelayed else queuedRelayed,
+        withdrawnQueuedIds = withdrawnQueuedIds ?: old.withdrawnQueuedIds,
         ports = ports ?: old.ports,
         suggestion = suggestion ?: old.suggestion,
         suggestionRisky = if (suggestion == null) old.suggestionRisky else suggestionRisky,

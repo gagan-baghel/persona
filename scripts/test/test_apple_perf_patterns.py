@@ -121,8 +121,8 @@ def scan():
     for rel in swift_files():
         found = calls((ROOT / rel).read_text(encoding="utf-8", errors="replace"))
         if found:
-            counts[str(rel)] = dict(sorted(Counter(rule for rule, _ in found).items()))
-            sites += [f"{rel}:{line} {rule}" for rule, line in found]
+            counts[rel.as_posix()] = dict(sorted(Counter(rule for rule, _ in found).items()))
+            sites += [f"{rel.as_posix()}:{line} {rule}" for rule, line in found]
     return dict(sorted(counts.items())), sites
 
 

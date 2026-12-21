@@ -4,9 +4,10 @@
     <string name="agents_tasks_kernel_detail_title">Task</string>
     <string name="agents_tasks_kernel_personal_title">Personal To-dos</string>
     <string name="agents_tasks_kernel_personal_detail_title">Personal To-do</string>
+    <string name="agents_tasks_kernel_workspace_title">Workspace</string>
 
     <string name="agents_tasks_kernel_upgrade_title">Update assistant to use Tasks</string>
-    <string name="agents_tasks_kernel_upgrade_body">This assistant or hub does not support the current Tasks contract yet. Update the hub and assistant to view and manage tasks here.</string>
+    <string name="agents_tasks_kernel_upgrade_body">This assistant or Persona server does not support the current Tasks contract yet. Update the Persona server and assistant to view and manage tasks here.</string>
     <string name="agents_tasks_kernel_checking_capabilities">Checking assistant capabilities…</string>
     <string name="agents_tasks_kernel_offline_title">Assistant is offline</string>
     <string name="agents_tasks_kernel_offline_body">Reconnect this assistant to view or update its tasks.</string>
@@ -34,10 +35,10 @@
     <string name="agents_tasks_kernel_idle_stopped">Stopped</string>
     <string name="agents_tasks_kernel_idle_computer_offline">Computer offline</string>
 
-    <string name="agents_tasks_kernel_blocked_by_single">Waiting on %1$s</string>
-    <string name="agents_tasks_kernel_blocked_by_more">Waiting on %1$s and %2$d more</string>
+    <string name="agents_tasks_kernel_blocked_by_single">Blocked by %1$s</string>
+    <string name="agents_tasks_kernel_blocked_by_more">Blocked by %1$s (+%2$d more)</string>
     <string name="agents_tasks_kernel_wait_user">Waiting on you</string>
-    <string name="agents_tasks_kernel_wait_dependency">Waiting on a blocker</string>
+    <string name="agents_tasks_kernel_wait_dependency">Waiting on a prerequisite</string>
     <string name="agents_tasks_kernel_wait_date">Scheduled for later</string>
     <string name="agents_tasks_kernel_wait_external">Waiting on an external check</string>
     <string name="agents_tasks_kernel_wait_agent">Waiting on an Agent</string>
@@ -109,11 +110,11 @@
     <string name="agents_tasks_kernel_blocks_hint">Waiting on this task</string>
     <string name="agents_tasks_kernel_add_blocker">Add blocker</string>
     <string name="agents_tasks_kernel_remove_blocker">Remove blocker</string>
-    <string name="agents_tasks_kernel_mark_blocker_done">Mark blocker done</string>
+    <string name="agents_tasks_kernel_mark_blocker_done">Mark as done</string>
     <string name="agents_tasks_kernel_deleted_task">Deleted task</string>
     <string name="agents_tasks_kernel_blocker_status_open">Open</string>
-    <string name="agents_tasks_kernel_pr_blocker_hint">Pull request</string>
-    <string name="agents_tasks_kernel_manual_blocker_hint">Manual wait</string>
+    <string name="agents_tasks_kernel_pr_blocker_hint">Starts once it merges</string>
+    <string name="agents_tasks_kernel_manual_blocker_hint">You mark it done</string>
     <string name="agents_tasks_kernel_blocker_kind_task">Task</string>
     <string name="agents_tasks_kernel_blocker_kind_pr">Pull request</string>
     <string name="agents_tasks_kernel_blocker_kind_manual">Manual</string>

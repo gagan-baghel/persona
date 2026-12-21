@@ -35,6 +35,8 @@ class HubChatTransport internal constructor(
     private val hierarchy: () -> Boolean = { false },
     private val crossMachineHierarchy: () -> Boolean = { false },
     private val spaceOrder: () -> Boolean = { false },
+    private val sessionsSearch: () -> Boolean = { false },
+    private val agentSessionArchives: () -> Boolean = { false },
     private val snapshotPageBytes: Long = 16L shl 20,
 ) : ChatTransport {
     constructor(connection: OkHttpHubConnection) : this(
@@ -43,6 +45,8 @@ class HubChatTransport internal constructor(
         hierarchy = { "sessions_hierarchy" in connection.serverFeatures.value },
         crossMachineHierarchy = { SESSIONS_CROSS_MACHINE_HIERARCHY in connection.serverFeatures.value },
         spaceOrder = { SESSIONS_SPACE_ORDER in connection.serverFeatures.value },
+        sessionsSearch = { SESSIONS_SEARCH_FEATURE in connection.serverFeatures.value },
+        agentSessionArchives = { AgentArchives.FEATURE in connection.serverFeatures.value },
     )
 
     /** Fixed origins are only available to tests in this module. */
@@ -77,6 +81,42 @@ class HubChatTransport internal constructor(
     override suspend fun sessionCounts(filter: SessionListFilter): SessionListCounts =
         bounded(sessionListPath(filter, counts = true), setOf("total", "machine", "project", "group", "state"))
 
+    override suspend fun searchAgentSessions(
+        query: String,
+        limit: Int,
+        includeArchived: Boolean,
+    ): List<Session>? {
+        val trimmed = query.trim()
+        if (!sessionsSearch() || trimmed.isEmpty() || trimmed.toByteArray(Charsets.UTF_8).size > 1024) return null
+        val url = path("sessions").apply {
+            addQueryParameter("search", trimmed)
+            addQueryParameter("summary", "1")
+            addQueryParameter("limit", limit.coerceIn(1, 100).toString())
+            if (hierarchy()) {
+                addQueryParameter("roots", "1")
+                if (crossMachineHierarchy()) addQueryParameter("cross_machine_hierarchy", "1")
+            }
+            if (includeArchived && agentSessionArchives()) addQueryParameter("include_archived", "1")
+        }.build()
+        val element = try {
+            request(url.encodedPath + "?" + url.encodedQuery, "GET", null).use { response ->
+                if (!response.isSuccessful) throw HubFailure.from(response)
+                decodePage<kotlinx.serialization.json.JsonElement>(response.body!!)
+            }
+        } catch (failure: HubFailure) {
+            if (failure.status in setOf(404, 405, 501) || failure.code == "not_supported") return null
+            throw failure
+        }
+        val obj = element as? JsonObject ?: return null
+        if (obj["search_hits"] !is JsonObject) return null
+        val rows = obj["sessions"] as? JsonArray ?: return null
+        return try {
+            rows.map { JsonCodec.decodeFromJsonElement<Session>(it) }.filterNot { it.assistant }
+        } catch (error: Exception) {
+            throw HubFailure(HubError.Protocol, retryable = false, cause = error)
+        }
+    }
+
     private fun sessionListPath(
         filter: SessionListFilter,
         cursor: String? = null,
@@ -110,6 +150,7 @@ class HubChatTransport internal constructor(
             filter.source?.let { addQueryParameter("source", it) }
             filter.provider?.let { addQueryParameter("provider", it) }
             if (null in filter.hiddenBotmuxHubs) addQueryParameter("exclude_pane_source", "feishu")
+            if (filter.includeHidden) addQueryParameter("include_hidden", "1")
             if (filter.query.isNotEmpty()) addQueryParameter("q", filter.query)
             cursor?.let { addQueryParameter("cursor", it) }
             since?.let { addQueryParameter("since", it) }
@@ -142,20 +183,7 @@ class HubChatTransport internal constructor(
 
     override suspend fun items(session: SessionKey, query: ItemsQuery): ItemsResponse {
         val url = path("sessions", session.machineId, session.sessionId, "items").apply {
-            addQueryParameter("lazy_images", "1")
-            when {
-                query.afterSeq != null -> addQueryParameter("after_seq", query.afterSeq.toString())
-                query.fromSeq != null -> {
-                    addQueryParameter("from_seq", query.fromSeq.toString())
-                    addQueryParameter("through_seq", query.throughSeq.toString())
-                    query.history?.let { addQueryParameter("history", it) }
-                }
-                else -> {
-                    addQueryParameter("turns", "2")
-                    addQueryParameter("fold_work", "1")
-                    query.beforeSeq?.let { addQueryParameter("before_seq", it.toString()) }
-                }
-            }
+            itemsQueryParameters(query).forEach { (name, value) -> addQueryParameter(name, value) }
         }.build()
         return try { getPage(url.encodedPath + "?" + url.encodedQuery, ToolViewsHeader) }
         catch (failure: HubFailure) {
@@ -310,6 +338,31 @@ class HubChatTransport internal constructor(
 
     companion object {
         private const val PAGE_TOO_LARGE = "snapshot_page_too_large"
+
+        /**
+         * Ordered `/items` query parameters for [query] (#35466). The order is part of the wire contract asserted by the
+         * routing tests; keeping it a pure list lets the fold flags be unit-tested without a server.
+         */
+        internal fun itemsQueryParameters(query: ItemsQuery): List<Pair<String, String>> = buildList {
+            add("lazy_images" to "1")
+            when {
+                query.afterSeq != null -> add("after_seq" to query.afterSeq.toString())
+                query.fromSeq != null -> {
+                    add("from_seq" to query.fromSeq.toString())
+                    add("through_seq" to query.throughSeq.toString())
+                    query.history?.let { add("history" to it) }
+                    // Expanding a server background fold asks the hub to keep inner work folded (#35466).
+                    if (query.foldWork) add("fold_work" to "1")
+                }
+                else -> {
+                    add("turns" to "2")
+                    add("fold_work" to "1")
+                    // Server-side heterogeneous background folding for the default-folded main/direction chats.
+                    if (query.foldBackground) add("fold_background" to "1")
+                    query.beforeSeq?.let { add("before_seq" to it.toString()) }
+                }
+            }
+        }
         private val ToolViewsHeader = mapOf("X-Persona-Features" to ExtensionHubCapability.TOOL_VIEWS)
         private val MODE_CHANGE_KINDS = setOf("set", "restart_done", "restart_failed", "restart_dropped")
         const val OP_ID_HEADER = "X-Persona-Op-Id"

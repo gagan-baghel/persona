@@ -5,6 +5,12 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import persona.core.contracts.BuiltinDrivers
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverDispatchWire
+import persona.core.contracts.DriverEffortLevel
+import persona.core.contracts.DriverFamily
+import persona.core.contracts.DriverPermissionMode
 import persona.core.contracts.Session
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,8 +54,8 @@ class SessionModesTest {
     @Test fun aCodexThreadOffersItsOwnLevels() {
         val codex = Session(sessionId = "s", agent = "codex", effort = "high", efforts = listOf("low", "high", "ultra", "turbo"))
         assertEquals(listOf("low", "high", "ultra", "turbo"), SessionModes.effortOptions(codex).map { it.id })
-        assertEquals(listOf("低", "高", "极高", "turbo"), SessionModes.effortOptions(codex).map { it.title(res) })
-        assertEquals("极低", SessionModes.effortLabel("minimal", res))
+        assertEquals(listOf("低", "高", "Ultra", "turbo"), SessionModes.effortOptions(codex).map { it.title(res) })
+        assertEquals("Minimal", SessionModes.effortLabel("minimal", res))
         // Claude Code's sessions keep Claude's levels.
         assertEquals(SessionModes.effortLevels, SessionModes.effortOptions(Session(sessionId = "s")))
     }
@@ -113,7 +119,7 @@ class SessionModesTest {
         assertTrue(Ultracode.shownOn(queued, answered))
         assertFalse(Ultracode.spent(queued, answered))
         assertEquals("下一轮生效", Ultracode.line(queued, answered, res))
-        assertEquals("有一次切换在排队，这一轮结束后生效", Ultracode.line(queued, null, res))
+        assertEquals("已有切换请求正在等待，将于本轮结束后生效", Ultracode.line(queued, null, res))
         assertEquals("下一轮生效，等这一轮结束", Ultracode.line(queued.copy(ultracodeNote = "等这一轮结束"), answered, res))
         // The request came back before the push: still where it was put, until the session moves.
         val back = Ultracode.Ask(true, sending = false, answered = off)
@@ -125,7 +131,7 @@ class SessionModesTest {
         val refused = off.copy(ultracodeNote = "模型不支持")
         assertFalse(Ultracode.shownOn(refused, Ultracode.Ask(true, sending = false, answered = refused)))
         assertEquals("模型不支持", Ultracode.line(refused, null, res))
-        assertEquals("每个任务都编排多 Agent workflow · 很费额度 · 只对本会话", Ultracode.line(off, null, res))
+        assertEquals("每个任务都将以多 Agent 工作流运行 · 消耗较多额度 · 仅对当前会话生效", Ultracode.line(off, null, res))
     }
 
     @Test fun theHintNamesWhatIsNotTheDefault() {
@@ -229,5 +235,44 @@ class SessionModesTest {
         assertNull(chatModeHint(codex.copy(serviceTier = "default"), res))
         assertEquals("Fast", chatModeHint(codex.copy(serviceTier = "priority"), res))
         assertEquals("超快", chatModeHint(codex.copy(serviceTier = "ultrafast"), res))
+    }
+
+    @Test fun driverDescriptorControlsEffortsModesAndCompanionConfirmation() {
+        val futureDriver = DriverDescriptorWire(
+            family = DriverFamily.Unknown("future-driver"),
+            displayName = "Future Agent",
+            permissionModes = listOf(
+                DriverPermissionMode.Default,
+                DriverPermissionMode.Plan,
+                DriverPermissionMode.Unknown("future-mode"),
+            ),
+            effortLevels = listOf(
+                DriverEffortLevel.Low,
+                DriverEffortLevel.High,
+                DriverEffortLevel.Unknown("quantum"),
+            ),
+            dispatch = DriverDispatchWire(companion = true),
+        )
+        val futureSession = Session(
+            sessionId = "s-future",
+            agent = "future-driver",
+            status = "idle",
+            permissionMode = "default",
+            driver = futureDriver,
+            capabilities = persona.core.contracts.SessionCapabilities(read = true, send = true, modes = true),
+        )
+        // Unknown permission and effort tokens are filtered safely.
+        assertEquals(listOf("default", "plan"), SessionModes.switchable(futureSession).map { it.id })
+        assertEquals(listOf("low", "high"), SessionModes.effortOptions(futureSession).map { it.id })
+        // Companion descriptor suppresses bypass confirmation just like AGY.
+        assertNull(SessionModes.confirmation(futureSession, SessionModes.BYPASS))
+
+        // Unknown driver without advertised effort levels degrades to empty instead of Claude defaults.
+        val sparseUnknown = futureSession.copy(driver = DriverDescriptorWire(family = DriverFamily.Unknown("empty-driver")))
+        assertTrue(SessionModes.effortOptions(sparseUnknown).isEmpty())
+
+        // Built-in TraeX descriptor exposes Codex's 7 effort levels when session.efforts is empty.
+        val traexSession = Session(sessionId = "s-traex", agent = "traex", driver = BuiltinDrivers.Traex)
+        assertEquals(DriverEffortLevel.CODEX_DEFAULTS.map { it.raw }, SessionModes.effortOptions(traexSession).map { it.id })
     }
 }

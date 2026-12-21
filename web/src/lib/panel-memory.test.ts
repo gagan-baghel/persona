@@ -548,6 +548,31 @@ describe("moving between Persona chats", () => {
     expect(getPanel()).toEqual(screen);
   });
 
+  it("keeps an extension's side panel page open across chats, sessions and other pages, never kept with a chat", () => {
+    const reader: Panel = { kind: "extension", extension: "bookshelf", ui: "reader" };
+    const RoutePage = ({ at, pane, chat }: { at: string; pane: { mid: string; sid: string } | null; chat?: string }) => {
+      useSessionPanels(at, pane, chat);
+      return null;
+    };
+    const go = (at: string, pane: { mid: string; sid: string } | null, chat?: string) =>
+      act(() => root.render(createElement(RoutePage, { at, pane, chat })));
+    go("chat:A", null, "A");
+    act(() => openPanel(reader));
+    go("chat:B", null, "B");
+    expect(getPanel()).toEqual(reader);
+    go("m1/a:chat", A);
+    expect(getPanel()).toEqual(reader);
+    go("inbox", null);
+    expect(getPanel()).toEqual(reader);
+    go("extension/bookshelf/shelf", null);
+    expect(getPanel()).toEqual(reader);
+    // ownerless: no chat keeps it to bring back after it was closed
+    act(() => closePanel());
+    go("chat:A", null, "A");
+    expect(getPanel()).toBeNull();
+    expect(ownPanel(reader, null)).toBeNull();
+  });
+
   it("closes a Persona chat's message reading panel on switching to another chat (#25420)", () => {
     const msgA: Panel = { kind: "message", mid: "persona", sid: "A", id: "a1#0", text: "Reference answer" };
     show("A");

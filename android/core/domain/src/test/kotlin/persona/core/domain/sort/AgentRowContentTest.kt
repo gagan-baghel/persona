@@ -74,7 +74,7 @@ class AgentRowContentTest {
     @Test fun theModelIsNamedByItsShortNameElseTheLaunchers() {
         // Never the raw id (DESIGN_SYSTEM.md 3.4), unlike iOS's row.
         assertEquals("Sonnet 4.5", row { copy(model = " claude-sonnet-4-5 ", launcher = "deepseek") }.rowContent().model)
-        assertEquals("Deepseek", row { copy(launcher = "deepseek") }.rowContent().model)
+        assertEquals("DeepSeek", row { copy(launcher = "deepseek") }.rowContent().model)
         assertNull(row { copy(model = " ") }.rowContent().model)
         assertNull(row().rowContent().model)
     }

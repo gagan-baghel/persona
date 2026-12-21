@@ -215,11 +215,7 @@ func TestModelProfileMCPSharedRestrictions(t *testing.T) {
 		{"unknown guest", "unknown", true, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			raw, _ := json.Marshal(map[string]any{"session_id": tt.session, "assistant": tt.assistant, "guest": tt.guest})
-			out, handled, err := s.NodeRequest(context.Background(), "server", "mcp.tools", raw)
-			if err != nil || !handled {
-				t.Fatalf("mcp.tools: handled=%v err=%v", handled, err)
-			}
+			out := privacyRequest(t, s, "server", "mcp.tools", map[string]any{"session_id": tt.session, "assistant": tt.assistant, "guest": tt.guest})
 			for _, tool := range out.(map[string]any)["tools"].([]proto.Tool) {
 				if slices.Contains(tools, tool.Name) {
 					t.Fatalf("restricted caller discovered %s", tool.Name)

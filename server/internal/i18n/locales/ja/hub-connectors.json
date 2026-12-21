@@ -36,8 +36,5 @@
   "doc_comment_label": "ドキュメントのコメント",
   "doc_comment_rule": "ルール：ドキュメントのコメントでメンションされた、または参加したスレッドへの返信です。",
   "doc_mention_placeholder": "@誰か",
-  "larkcli_name": "Lark · 自分のメッセージ",
-  "github_rate_low": "今期の GitHub リクエスト枠が残り少なくなっています。約 {minutes} 分間は通知のみ取得します",
-  "github_paused": "GitHub から一時停止を要求されたため、約 {minutes} 分間は取得を行いません",
-  "github_account_before": "GitHub：アカウントが切り替わりました。これは以前のアカウントの項目です"
+  "larkcli_name": "Lark · 自分のメッセージ"
 }

@@ -38,7 +38,9 @@ func (s *roleHeaderArchiveStore) HealthArchiveWrite(context.Context, assistantwi
 
 func (s *roleHeaderArchiveStore) HealthArchiveBatchStatus(context.Context, assistantwire.HealthArchiveBatchID) (assistantwire.HealthArchiveBatchStatus, bool, error) {
 	s.bumpArchive()
-	return assistantwire.HealthArchiveBatchStatus{Batch: "b1", Inserted: 1}, true, nil
+	return assistantwire.HealthArchiveBatchStatus{
+		HealthArchiveBatchResult: assistantwire.HealthArchiveBatchResult{Batch: "b1", Inserted: 1},
+	}, true, nil
 }
 
 func (s *roleHeaderArchiveStore) HealthArchiveChanges(context.Context, assistantwire.HealthArchiveSeq, int, []assistantwire.HealthArchiveSampleType) (assistantwire.HealthArchiveChanges, error) {

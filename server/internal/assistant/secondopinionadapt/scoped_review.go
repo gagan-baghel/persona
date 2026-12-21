@@ -67,6 +67,9 @@ var (
 	reviewDenied      = &rpc.Error{Code: "permission_denied", Message: "review source is not available to this caller"}
 	reviewUnavailable = &rpc.Error{Code: "review_unavailable", Message: "review is unavailable"}
 	reviewTooLarge    = &rpc.Error{Code: "review_budget_exceeded", Message: "review exceeds its size or token limit"}
+	// reviewTruncated is a reply that reached its output limit before any review text, for example one that spent
+	// its whole budget on thinking: the reviewer answered, so it is not an unavailable reviewer (#34734).
+	reviewTruncated = &rpc.Error{Code: "review_truncated", Message: "review reply reached its output limit before any review text"}
 )
 
 func validInstructions(request wire.ReviewRunParams) bool {
@@ -88,35 +91,35 @@ func (p *Client) RunScopedReview(ctx context.Context, machine wireids.MachineID,
 		}
 	}
 	scope := &ReviewScope{machine, session, owner, current}
-	target := assistantwire.SecondOpinionRequest{Kind: assistantwire.SecondOpinionKindDecision, TodoID: wireids.TodoID(source.TodoID)}
+	input := assistantwire.SecondOpinionRequest{Kind: assistantwire.SecondOpinionKindDecision, TodoID: wireids.TodoID(source.TodoID)}
 	if source.PlanID != "" {
-		target.Kind, target.PlanID = assistantwire.SecondOpinionKindPlan, assistantwire.PlanID(source.PlanID)
+		input.Kind, input.PlanID = assistantwire.SecondOpinionKindPlan, assistantwire.PlanID(source.PlanID)
 	}
 	state, legacy := ctx.Value(callKey{}).(callState)
 	if legacy {
-		target.Focus = state.request.Focus
+		input.Focus = state.request.Focus
 	}
-	document, hash, direction, err := p.assembleTarget(ctx, target, scope)
+	target, err := p.assembleTarget(ctx, input, scope)
 	if err != nil || !current() {
 		return empty, reviewDenied
 	}
-	if len(document)+len(request.Instructions) > reviewInputBytes {
+	if len(target.document)+len(request.Instructions) > reviewInputBytes {
 		return empty, reviewTooLarge
 	}
-	binding, cfg, fingerprint, err := p.host.ResolveReviewPlan(ctx)
-	if err != nil || binding.Provider == "" || cfg.RunLauncher != "" || !cfg.Configured() {
+	model, ok := p.directModel(ctx)
+	if !ok {
 		return empty, reviewUnavailable
 	}
 	var files []proto.WorktreeTrackedFile
 	var allowed []string
 	if len(source.ContextFiles) != 0 {
 		p.mu.Lock()
-		budget, err := p.reviewBudgetLocked(ctx, direction)
+		budget, err := p.reviewBudgetLocked(ctx, target.direction)
 		p.mu.Unlock()
 		if err != nil {
 			return empty, err
 		}
-		allowed = budget.policy.ProviderRepoAllowlist[binding.Provider]
+		allowed = budget.policy.ProviderRepoAllowlist[model.binding.Provider]
 		if len(allowed) == 0 || !current() {
 			return empty, reviewDenied
 		}
@@ -125,7 +128,6 @@ func (p *Client) RunScopedReview(ctx context.Context, machine wireids.MachineID,
 			return empty, reviewDenied
 		}
 	}
-	snapshot := wire.ReviewSnapshot{Kind: wire.ReviewSourceKind(target.Kind), ContentHash: hash, Files: make([]wire.ReviewFileReceipt, len(files))}
 	total := 0
 	for index, file := range files {
 		total += len(file.Content)
@@ -136,31 +138,27 @@ func (p *Client) RunScopedReview(ctx context.Context, machine wireids.MachineID,
 		if file.Path != source.ContextFiles[index] || len(file.Content) != file.BytesRead || file.SHA256 != hex.EncodeToString(digest[:]) {
 			return empty, reviewDenied
 		}
-		snapshot.Files[index] = wire.ReviewFileReceipt{Path: file.Path, Sha256: file.SHA256, BytesRead: file.BytesRead, Truncated: file.Truncated}
+		target.snapshot.Files = append(target.snapshot.Files, wire.ReviewFileReceipt{Path: file.Path, Sha256: file.SHA256, BytesRead: file.BytesRead, Truncated: file.Truncated})
 	}
-	input := buildUserPayload(document, files)
-	if len(input)+len(request.Instructions) > reviewInputBytes {
+	payload := buildUserPayload(target.document, files)
+	if len(payload)+len(request.Instructions) > reviewInputBytes {
 		return empty, reviewTooLarge
 	}
 	var record receipt
 	if legacy {
-		receipts := make([]assistantwire.SecondOpinionFileReceipt, len(files))
-		for index, file := range files {
-			receipts[index] = assistantwire.SecondOpinionFileReceipt{Path: file.Path, SHA256: file.SHA256, BytesRead: file.BytesRead, Truncated: file.Truncated}
-		}
-		key := computeCacheKey(target.Kind, document, receipts, fingerprint, target.Focus, state.lang)
-		record, err = p.lookup(ctx, state.request, key, hash, direction)
+		record, err = p.lookup(ctx, state.request, target, model.fingerprint, state.lang)
 		if err != nil {
 			return empty, err
 		}
-		record.files = receipts
 		if cached := record.cached; cached != nil {
 			state.receipt <- record
 			text, _ := json.Marshal(map[string]any{"outcome": cached.Outcome, "summary": cached.Summary, "findings": cached.Findings, "uncovered_scope": cached.UncoveredScope})
-			return wire.ReviewRunResult{Snapshot: snapshot, Text: string(text), Provider: cached.Provider, Model: cached.Model, Used: record.quota.Used, Limit: record.quota.Limit, ResetsAt: record.quota.ResetsAt}, nil
+			return wire.ReviewRunResult{Snapshot: target.snapshot, Text: string(text), Provider: cached.Provider, Model: cached.Model, Used: record.quota.Used, Limit: record.quota.Limit, ResetsAt: record.quota.ResetsAt}, nil
 		}
 	}
-	result, err := p.runModel(ctx, scope, direction, binding, cfg, allowed, snapshot, input, request)
+	// The cache key covers the original document and file receipts. Only the model gets the file contents.
+	target.document = payload
+	result, err := p.runModel(ctx, scope, target, model, allowed, request)
 	if legacy && err == nil && !result.Truncated {
 		record.bind(result)
 		state.receipt <- record
@@ -168,10 +166,11 @@ func (p *Client) RunScopedReview(ctx context.Context, machine wireids.MachineID,
 	return result, err
 }
 
-func (p *Client) runModel(ctx context.Context, scope *ReviewScope, direction assistantwire.SecondOpinionDirectionID, binding assistantwire.ModelBinding, cfg ai.Config, allowed []string, snapshot wire.ReviewSnapshot, input string, request wire.ReviewRunParams) (wire.ReviewRunResult, error) {
+func (p *Client) runModel(ctx context.Context, scope *ReviewScope, target reviewTarget, model reviewModel, allowed []string, request wire.ReviewRunParams) (wire.ReviewRunResult, error) {
 	var empty wire.ReviewRunResult
 	current := scope.current
-	result, err := p.reserveReview(ctx, direction, binding.Provider, allowed, current)
+	binding, cfg := model.binding, model.cfg
+	result, err := p.reserveReview(ctx, target.direction, binding.Provider, allowed, current)
 	if err != nil {
 		return empty, err
 	}
@@ -182,11 +181,16 @@ func (p *Client) runModel(ctx context.Context, scope *ReviewScope, direction ass
 		return cfg, nil
 	}, p.host.AIClient)
 	reply, err := reviewer.Review(ctx, assistantwire.IsolatedReviewRequest{
-		System: request.Instructions, User: input, BoundOutput: true,
-		MaxTokens: min(request.MaxOutputTokens, isolatedreview.DynamicMaxTokens(cfg, 4096, 16384)),
+		System: request.Instructions, User: target.document, BoundOutput: true,
+		// An unknown model limit (common behind relays) keeps the extension's budget; only a reported smaller
+		// limit lowers it (#34734).
+		MaxTokens: min(request.MaxOutputTokens, isolatedreview.DynamicMaxTokens(cfg, request.MaxOutputTokens, 16384)),
 	})
 	if !current() {
 		return empty, reviewDenied
+	}
+	if err == nil && strings.TrimSpace(reply.Text) == "" && reply.Truncated {
+		return empty, reviewTruncated
 	}
 	if err != nil || strings.TrimSpace(reply.Text) == "" {
 		return empty, reviewUnavailable
@@ -194,10 +198,10 @@ func (p *Client) runModel(ctx context.Context, scope *ReviewScope, direction ass
 	if len(reply.Text) > reviewReplyBytes {
 		return empty, reviewTooLarge
 	}
-	result.Snapshot, result.Text, result.Truncated = snapshot, reply.Text, reply.Truncated
+	result.Snapshot, result.Text, result.Truncated = target.snapshot, reply.Text, reply.Truncated
 	result.Provider, result.Model = binding.Provider, cmp.Or(reply.Model, cfg.Model, binding.Model)
 	p.host.RecordWorkEvent(ctx, db.WorkEvent{At: p.now(), MachineID: string(scope.machine), SessionID: string(scope.session), Kind: "review_completed",
-		Detail: map[string]any{"kind": snapshot.Kind, "content_hash": snapshot.ContentHash, "file_count": len(snapshot.Files), "truncated": reply.Truncated}})
+		Detail: map[string]any{"kind": target.snapshot.Kind, "content_hash": target.snapshot.ContentHash, "file_count": len(target.snapshot.Files), "truncated": reply.Truncated}})
 	return result, nil
 }
 

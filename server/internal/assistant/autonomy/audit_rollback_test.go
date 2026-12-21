@@ -127,10 +127,10 @@ func TestSettingsRollbackDirtyWriteIdempotencyAndNoReEscalation(t *testing.T) {
 
 	var applyCalls atomic.Int32
 	hooks := NewRollbackHooks(
-		func(_ context.Context, mutate func([]byte) ([]byte, error)) error {
+		func(_ context.Context, edit ProfileRollback) error {
 			liveMu.Lock()
 			defer liveMu.Unlock()
-			next, err := mutate(liveSettings)
+			next, err := edit.Mutate(liveSettings)
 			if err != nil {
 				return err
 			}
@@ -239,7 +239,7 @@ func TestConcurrentRollbackRaceSafety(t *testing.T) {
 	started := make(chan struct{}, 1)
 	var execCount atomic.Int32
 
-	hooks := NewRollbackHooks(func(_ context.Context, mutate func([]byte) ([]byte, error)) error {
+	hooks := NewRollbackHooks(func(_ context.Context, edit ProfileRollback) error {
 		select {
 		case started <- struct{}{}:
 		default:
@@ -247,7 +247,7 @@ func TestConcurrentRollbackRaceSafety(t *testing.T) {
 		<-gate
 		mu.Lock()
 		defer mu.Unlock()
-		next, err := mutate(cur)
+		next, err := edit.Mutate(cur)
 		if err != nil {
 			return err
 		}
@@ -397,8 +397,8 @@ func TestAutonomyAuditHTTPRoutes(t *testing.T) {
 
 	mux := http.NewServeMux()
 	RegisterRoutes(func(pattern string, fn http.HandlerFunc) { mux.HandleFunc(pattern, fn) }, eng, func() SettingStore { return st }, func() RollbackHooks {
-		return NewRollbackHooks(func(_ context.Context, mutate func([]byte) ([]byte, error)) error {
-			next, err := mutate(cur)
+		return NewRollbackHooks(func(_ context.Context, edit ProfileRollback) error {
+			next, err := edit.Mutate(cur)
 			if err != nil {
 				return err
 			}

@@ -16,6 +16,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import kotlinx.coroutines.launch
+import persona.core.domain.navigation.needsSidebarOptIn
+import persona.core.domain.navigation.sidebarOmissions
+import persona.core.domain.navigation.withTurnedOnSidebarPage
 import persona.core.contracts.api.SidebarNavigationState
 import persona.core.contracts.api.SidebarNavigationStore
 import persona.core.contracts.api.canOmitSidebarPage
@@ -50,16 +53,21 @@ internal fun rememberSidebarVisibility(
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
     var saving by remember(store) { mutableStateOf<String?>(null) }
-    val hidden = remember(pages, state.sidebarOmitted) {
+    val hidden = remember(pages, state.prefs, state.sidebarOmitted) {
         val available = pages.associateBy { canonicalSidebarPageKey(it.key) }
-        state.sidebarOmitted.filter(::canOmitSidebarPage).mapNotNull { available[it] }
+        state.prefs.sidebarOmissions(state.sidebarOmitted).filter(::canOmitSidebarPage).mapNotNull { available[it] }
     }
     return SidebarVisibility(hidden, state.canEditVisibility, saving) { page, omitted ->
         if (saving == null) {
             saving = page.key
             scope.launch {
                 try {
-                    val saved = store.setOmitted(page.key, omitted)
+                    val current = store.state.value
+                    val saved = if (!omitted && current.prefs.needsSidebarOptIn(page.key)) {
+                        // Removing a default omission needs an explicit location, even after a reset.
+                        store.update(current.prefs.withTurnedOnSidebarPage(page.key)) &&
+                            (page.key !in current.sidebarOmitted || store.setOmitted(page.key, false))
+                    } else store.setOmitted(page.key, omitted)
                     val message = when {
                         !saved -> R.string.settings_sidebar_visibility_failed
                         omitted -> R.string.settings_sidebar_hidden_done

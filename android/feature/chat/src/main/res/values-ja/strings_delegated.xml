@@ -12,12 +12,12 @@
     <string name="chat_reanswer_send">送信</string>
     <string name="chat_reanswer_sent">新しい回答をエージェントに送りました</string>
     <string name="chat_reanswer_answer_only">このデバイスはカードの選択肢でしか回答できないため、回答を変更できません</string>
-    <string name="chat_reanswer_not_delegated">この質問はアシスタントが回答したものではないため、ここでは変更できません</string>
+    <string name="chat_reanswer_not_delegated">この質問はアシスタントが代理回答したものではないため、ここでは変更できません</string>
     <string name="chat_reanswer_empty">先に回答を選んでください</string>
     <string name="chat_reanswer_not_sent">新しい回答をエージェントに送れませんでした：%1$s</string>
     <string name="chat_reanswer_offline">アシスタントがオフラインです。しばらくしてからもう一度お試しください</string>
-    <string name="chat_reanswer_old_hub">このハブはまだ回答の変更に対応していません。先にハブを更新してください</string>
-    <string name="chat_reanswer_unreachable">ハブに接続できないため、操作は反映されていません</string>
+    <string name="chat_reanswer_old_hub">この Persona サーバーはまだ回答の変更に対応していません。先に Persona サーバーを更新してください</string>
+    <string name="chat_reanswer_unreachable">Persona サーバーに接続できないため、操作は反映されていません</string>
     <string name="chat_reanswer_failed">回答を変更できませんでした：%1$s</string>
     <string name="chat_delegate_looking">アシスタントが確認中</string>
     <string name="chat_delegate_looking_hint">アシスタントが代わりに答えられるか判断しているところで、まだ通知していません。ここで答えることもでき、先に届いた回答が使われます。</string>

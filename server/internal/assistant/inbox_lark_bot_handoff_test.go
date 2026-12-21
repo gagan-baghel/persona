@@ -99,13 +99,13 @@ func TestLarkBotHandoffPrompt(t *testing.T) {
 }
 
 type blockedLarkHandoffHub struct {
-	Hub
+	Hub     Hub
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (h *blockedLarkHandoffHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *blockedLarkHandoffHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionSendOnce {
 		h.once.Do(func() {
 			close(h.entered)
@@ -121,7 +121,7 @@ func (h *blockedLarkHandoffHub) DeviceCall(ctx context.Context, p DeviceCall) (j
 func TestLarkBotHandoffConcurrentReplayWaitsForGlobalSnapshot(t *testing.T) {
 	h, first := larkBotHandoffHub(t)
 	blocked := &blockedLarkHandoffHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
-	h.Service.hub = blocked
+	h.Service.hub = &hubOver{Hub: h.f, deviceCall: blocked.deviceCall}
 	release := sync.OnceFunc(func() { close(blocked.release) })
 	defer release()
 	ctx, cancel := context.WithCancel(context.Background())

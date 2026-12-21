@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -112,23 +114,19 @@ func memoryExtensionMergeReported(reads []extmgr.MemorySourceRead) (memoryExtens
 			failed = true
 			continue
 		}
-		b, drops := memoryExtensionBatchOfReported(r.Pages)
+		entries, tagged, budget, drops := memoryapp.BatchOf(r.Pages)
 		out.Drops = memoryapp.MergeDrops(out.Drops, memoryapp.PrefixDrops(r.Extension, r.Drops))
 		sourceDrops := memoryapp.PrefixDrops(r.Extension, drops)
 		semantic = memoryapp.MergeDrops(semantic, sourceDrops)
 		out.Drops = memoryapp.MergeDrops(out.Drops, sourceDrops)
-		out.StandingBytes = max(out.StandingBytes, b.StandingBytes)
+		out.StandingBytes = max(out.StandingBytes, budget)
 		added := false
-		for _, e := range b.Entries {
-			if seen[e.ID] {
+		for _, e := range entries {
+			if seen[e.ID()] {
 				continue
 			}
-			seen[e.ID] = true
-			if !b.Tagged {
-				e.OriginSpace = entryTrackUnknown
-			}
-			e.Source = r.Extension
-			out.Entries = append(out.Entries, e)
+			seen[e.ID()] = true
+			out.Entries = append(out.Entries, e.AtSource(r.Extension, tagged, r.SceneMatched))
 			added = true
 		}
 		if added && r.Name != "" {
@@ -140,13 +138,8 @@ func memoryExtensionMergeReported(reads []extmgr.MemorySourceRead) (memoryExtens
 
 // standingOnly is b with its standing entries only: only those are meant for a standing channel; the others come in by relevance in a recall, a hand-off or the Inbox.
 func (b memoryExtensionBatch) standingOnly() memoryExtensionBatch {
-	out := memoryExtensionBatch{Tagged: b.Tagged, Names: b.Names, StandingBytes: b.StandingBytes, Drops: b.Drops}
-	for _, e := range b.Entries {
-		if e.Standing {
-			out.Entries = append(out.Entries, e)
-		}
-	}
-	return out
+	b.Entries = memoryapp.StandingOnly(b.Entries)
+	return b
 }
 
 // assembleExtension assembles only b's extension entries under f; the ledger is assembled separately.
@@ -154,7 +147,7 @@ func (s *Service) assembleExtension(ctx context.Context, f assembleFor, b memory
 	if f.Role == assembleStanding {
 		b = b.standingOnly()
 	}
-	all, info := s.memorySources(ctx, nil, b)
+	all, info := s.memorySources(ctx, nil, b, f)
 	if len(all) == 0 {
 		return assembled{}
 	}
@@ -186,6 +179,45 @@ func (s *Service) cachedExtensionMemoryBatch(ctx context.Context) memoryExtensio
 	return s.extensionMemoryBatch(ctx)
 }
 
+// Scene reads are bounded separately from the asynchronous full pool refresh.
+func (s *Service) sceneBatch(ctx context.Context, scene memoryapp.Scene, auto bool, pool memoryExtensionBatch) memoryExtensionBatch {
+	c, ok := s.memoryExtension.(*memoryExtensionCache)
+	if !ok {
+		return pool
+	}
+	reader, ok := c.r.(interface {
+		MemorySceneReads(context.Context, extmgr.MemoryReadBounds, wire.MemoryEntriesParams) []extmgr.MemorySourceRead
+	})
+	if !ok {
+		return pool
+	}
+	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	gen := c.r.MemorySourcesGeneration()
+	reads := reader.MemorySceneReads(ctx, memoryReadBounds(), scene.Request(auto))
+	if gen != c.r.MemorySourcesGeneration() {
+		return memoryExtensionBatch{}
+	}
+	if !slices.ContainsFunc(reads, func(r extmgr.MemorySourceRead) bool { return r.Err == nil && len(r.Pages) > 0 }) {
+		return pool
+	}
+	b, _ := memoryExtensionMerge(reads)
+	// A cold cache has no trust decision yet.
+	if pool.Entries == nil && pool.Names == nil && pool.Drops == nil && pool.StandingBytes == 0 {
+		return b
+	}
+	b.Tagged = b.Tagged && pool.Tagged
+	b.Entries = memoryapp.Combine(b.Entries, pool.Entries)
+	b.StandingBytes = max(b.StandingBytes, pool.StandingBytes)
+	b.Drops = memoryapp.MergeDrops(b.Drops, pool.Drops)
+	for _, name := range pool.Names {
+		if !slices.Contains(b.Names, name) {
+			b.Names = append(b.Names, name)
+		}
+	}
+	return b
+}
+
 // ownersPersonal says whether session on machine is the owner's own non-guest conversation.
 func (s *Service) ownersPersonal(ctx context.Context, machine, session string) bool {
 	if machine == "" || machine != s.settings(ctx).MachineID {
@@ -195,6 +227,10 @@ func (s *Service) ownersPersonal(ctx context.Context, machine, session string) b
 	return err == nil && !guest
 }
 
+func (s *Service) canReadPersonalMemory(ctx context.Context, machine, session string) bool {
+	return !isOutwardReader(ctx) && s.ownersPersonal(ctx, machine, session) && !s.outwardReader(ctx, machine, session)
+}
+
 // standingMemorySection renders session's standing extension entries, or "" when none/owner-personal is not allowed.
 func (s *Service) standingMemorySection(ctx context.Context, machine, session string) string {
 	return s.standingMemorySectionWith(ctx, machine, session, nil)
@@ -202,24 +238,25 @@ func (s *Service) standingMemorySection(ctx context.Context, machine, session st
 
 func (s *Service) standingMemorySectionWith(ctx context.Context, machine, session string, dedup *memrecall.TurnDedup) string {
 	// The cheap checks first: a guest's conversation or a work computer never takes the batch.
-	if !s.ownersPersonal(ctx, machine, session) {
+	if !s.canReadPersonalMemory(ctx, machine, session) {
 		return ""
 	}
-	b := s.cachedExtensionMemoryBatch(ctx).standingOnly()
+	b := s.cachedExtensionMemoryBatch(ctx)
+	version := s.live.standing.Open(machine, session, "")
+	b.Entries = version.Select(b.Entries)
 	if len(b.Entries) == 0 {
 		return ""
 	}
-	a := s.assembleExtension(ctx, s.assembleForConversation(ctx, session, assembleStanding), b)
-	if len(a.Entries) == 0 {
-		return ""
-	}
-	s.journalMemory(ctx, session, "", "standing", a.Entries)
-	d := prompts.StandingMemory{Language: answerLanguage(s.hello(ctx).Locale)}
-	for _, e := range a.Entries {
+	f := s.assembleForConversation(ctx, session, assembleStanding)
+	f.renderStanding = true
+	a := s.assembleExtension(ctx, f, b)
+	section, entries := memoryapp.Standing(a.Entries, f.MemoryLang, b.standingBudget(s.memoryExtensionStandingBytes(ctx)))
+	version.Remember(b.Entries, entries)
+	s.journalMemory(ctx, session, "", "standing", entries)
+	for _, e := range entries {
 		dedup.Add(string(e.ID), normalizeMemoryLine(e.Text))
-		d.Entries = append(d.Entries, prompts.MemoryEntry{Text: oneLine(prompts.ContextBody(e.Text))})
 	}
-	return prompts.RenderStandingMemory(d)
+	return section
 }
 
 // withStandingMemory is snapshot with the standing memory section after it (standingMemorySection).
@@ -228,7 +265,12 @@ func (s *Service) withStandingMemory(ctx context.Context, machine, session, snap
 }
 
 func (s *Service) withStandingMemoryWith(ctx context.Context, machine, session, snapshot string, dedup *memrecall.TurnDedup) string {
-	return appendSnapshotSection(snapshot, s.standingMemorySectionWith(ctx, machine, session, dedup))
+	snapshot = appendSnapshotSection(snapshot, s.standingMemorySectionWith(ctx, machine, session, dedup))
+	// Space contexts return before the direction snapshot adds its rulebooks.
+	if seat, _ := s.activeSupervisor(ctx, session); seat.IsSpace() {
+		snapshot = appendSnapshotSection(snapshot, s.leaderRulebooksSectionWith(ctx, machine, session, dedup))
+	}
+	return snapshot
 }
 
 // agentStartMemory is the memory block for an Agent started outside a plan: general query-selected entries on the owner's computer, never sensitive ones.
@@ -282,7 +324,7 @@ type recalledMemory struct {
 
 // resolveRecallProject determines the effective project filter for a recall call: explicitProject always wins; leaders fall back to their bound project; non-leader sessions auto-fill only when bindings or the turn message uniquely hit one known project.
 func (s *Service) resolveRecallProject(ctx context.Context, machine, session, explicitProject, tag string) (string, string) {
-	isLeader := s.isLeader(ctx, session)
+	isLeader := s.supervisionRoleOf(ctx, session).IsLeader()
 	if isLeader || memrecall.NormalizeProject(explicitProject) != "" || memrecall.IsExplicitGlobalProject(explicitProject) {
 		var boundSlug, boundName string
 		if isLeader {
@@ -303,7 +345,7 @@ func (s *Service) nonLeaderProjectContext(ctx context.Context, machine, session,
 		}
 	}
 	canon := s.canonical(machine)
-	if parent, side, _, _ := s.asideParent(ctx, canon, session); side && s.isLeader(ctx, parent) {
+	if parent, side, _, _ := s.asideParent(ctx, canon, session); side && s.supervisionRoleOf(ctx, parent).IsLeader() {
 		if slug, name := s.leaderBoundProject(ctx, parent); slug != "" || name != "" {
 			bound = append(bound, memrecall.NewKnownProject(slug, name))
 		}
@@ -341,34 +383,30 @@ func (s *Service) nonLeaderProjectContext(ctx context.Context, machine, session,
 
 // recallExtensionMemory recalls extension memory entries for session with an optional explicit project slug.
 func (s *Service) recallExtensionMemory(ctx context.Context, session, tag, project string) []recalledMemory {
-	return s.recallExtensionMemoryFor(ctx, session, tag, project, "")
+	return s.recallExtensionMemoryFor(ctx, session, memrecall.Automatic(tag), project, "")
 }
 
 // recallExtensionMemoryFor recalls extension memory entries for session (scene 2), applying visibility checks, unchanged memoryRecallMax byte budget, and thin delegation to memrecall (legacy linear scoring by default, or tiered SNR/quota selection when PERSONA_MEMRECALL_SNR is enabled).
-func (s *Service) recallExtensionMemoryFor(ctx context.Context, session, tag, projectSlug, projectName string) []recalledMemory {
-	b := s.extensionMemoryBatch(ctx)
-	if len(b.Entries) == 0 {
+func (s *Service) recallExtensionMemoryFor(ctx context.Context, session string, q memrecall.Query, projectSlug, projectName string) []recalledMemory {
+	f := s.assembleForConversation(ctx, session, assembleRecall)
+	if !f.Scene.NarrowRecall(q, projectSlug) {
 		return nil
 	}
-	// Enforce visibility and category checks before scoring so hidden or sensitive entries never leak.
-	a := s.assembleExtension(ctx, s.assembleForConversation(ctx, session, assembleRecall), b)
+	f.Scene = f.Scene.WithQuery(q.Tag())
+	if slug := memrecall.NormalizeProject(projectSlug); slug != "" {
+		f.MemoryPlace[memoryapp.PlaceProject] = slug
+	}
+	b := s.extensionMemoryBatch(ctx)
+	if f.Scene.InSpace() || len(q.Layers()) > 0 || q.Domain() != "" {
+		b = s.sceneBatch(ctx, f.Scene, false, b)
+	}
+	a := s.assembleExtension(ctx, f, b)
 	if len(a.Entries) == 0 {
 		return nil
 	}
-	byID := make(map[string]memoryExtensionEntry, len(b.Entries))
-	for _, orig := range b.Entries {
-		byID[memoryExtensionIDPrefix+orig.ID] = orig
-	}
-	candidates := make([]memrecall.RecallEntry, 0, len(a.Entries))
-	for idx, e := range a.Entries {
-		orig := byID[string(e.ID)]
-		candidates = append(candidates, memrecall.NewRecallEntry(
-			string(e.ID), orig.ID, e.Text, orig.Facet, orig.Tags, orig.Categories, e.MemoryExtension, orig.Rank, idx,
-		).WithMatchText(orig.Text))
-	}
-	picked := memrecall.SelectRecallOrRecent(
-		memrecall.RecallSNREnabled(os.Getenv),
-		candidates, tag, projectSlug, projectName,
+	candidates := memoryapp.RecallCandidates(b.Entries, a.Entries)
+	picked := q.InSpace(f.Space, f.SpaceKnown, candidates).Select(
+		memrecall.RecallSNREnabled(os.Getenv), candidates, projectSlug, projectName,
 		&s.live.turnRecall, session, memoryRecallMax, normalizeMemoryLine,
 	)
 	var out []recalledMemory

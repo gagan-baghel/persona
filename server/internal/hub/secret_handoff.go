@@ -115,16 +115,18 @@ func personSent(ctx context.Context) bool {
 }
 
 // originDeviceID returns the hub-authenticated paired user device ID for ctx, or "" when the caller is not a
-// paired user device (master token, extension, pairing code, machine link, peer, or read-only session).
+// paired user device (master token, extension, pairing code, machine link, peer, or read-only session),
+// unless the hub verified an active live voice call for that paired device on a voice delegation route
+// (voice_origin.go).
 func originDeviceID(ctx context.Context) string {
 	p := principalOf(ctx)
-	if p.ID == "" || p.PairHash != "" {
-		return ""
+	if p.ID != "" && p.PairHash == "" && (p.Role == roleFull || p.Role == roleAnswer) {
+		return p.ID
 	}
-	if p.Role != roleFull && p.Role != roleAnswer {
-		return ""
+	if dev, _ := ctx.Value(voiceOriginDeviceKey{}).(string); dev != "" {
+		return dev
 	}
-	return p.ID
+	return ""
 }
 
 // legacyAppOwner checks the direct HTTP request's authenticated owner. principalOf also returns a full role for
@@ -252,14 +254,14 @@ func (h *Hub) refuseHandoff(w http.ResponseWriter, r *http.Request, ix proto.Int
 	case p.ID != "":
 		actor = "non_device"
 	}
-	detail := map[string]any{"interaction_id": rowText(ix.ID, 128), "machine_id": rowText(ix.MachineID, 128),
-		"session_id": rowText(ix.SessionID, 128), "role": p.Role, "reason": why}
+	detail := map[string]any{"interaction_id": proto.BoundedListText(ix.ID, 128), "machine_id": proto.BoundedListText(ix.MachineID, 128),
+		"session_id": proto.BoundedListText(ix.SessionID, 128), "role": p.Role, "reason": why}
 	if p.Name != "" && p.registeredDevice && p.Role != roleExtension && p.Extension == "" && p.PairHash == "" {
-		detail["device_name"] = rowText(p.Name, 128)
+		detail["device_name"] = proto.BoundedListText(p.Name, 128)
 	}
 	defer writeErrCode(w, http.StatusForbidden, proto.CodeSecretHandoffElsewhere,
 		errors.New(i18n.T(h.requestLang(r), "hub-secret_handoff.approve_elsewhere")))
-	key := rowText(ix.ID, 128) + "\x00" + rowText(actor, 160) + "\x00" + why
+	key := proto.BoundedListText(ix.ID, 128) + "\x00" + proto.BoundedListText(actor, 160) + "\x00" + why
 	if !h.handoffRecorded.first(key, time.Now()) {
 		return // recorded lately
 	}
@@ -299,7 +301,7 @@ func handoffProviders(ix proto.Interaction) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, v := range in.Variables {
-		prov := rowText(v.Provider, 128)
+		prov := proto.BoundedListText(v.Provider, 128)
 		if prov == "" || seen[prov] {
 			continue
 		}

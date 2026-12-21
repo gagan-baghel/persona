@@ -89,12 +89,23 @@ final class LegacyMigrationTests: XCTestCase {
         return dir
     }
 
-    private func makeBundle(in root: URL, withPlists: Bool = true) throws -> URL {
+    private func makeBundle(
+        in root: URL,
+        withPlists: Bool = true,
+        updaterInfo: [String: Any]? = [
+            "SUFeedURL": "https://github.com/nwverse/persona/releases/latest/download/appcast.xml",
+            "SUPublicEDKey": "dGVzdC1wdWJsaWMta2V5",
+        ]
+    ) throws -> URL {
         let fm = FileManager.default
         let app = root.appendingPathComponent("Persona Link.app", isDirectory: true)
         let helpers = app.appendingPathComponent("Contents/Helpers", isDirectory: true)
         let launchAgents = app.appendingPathComponent("Contents/Library/LaunchAgents", isDirectory: true)
         try fm.createDirectory(at: helpers, withIntermediateDirectories: true)
+        if let updaterInfo {
+            let infoData = try PropertyListSerialization.data(fromPropertyList: updaterInfo, format: .xml, options: 0)
+            try infoData.write(to: app.appendingPathComponent("Contents/Info.plist"))
+        }
         for name in ["persona-node", "persona-link"] {
             let helper = helpers.appendingPathComponent(name)
             try Data("#!/bin/sh\necho \(name)\n".utf8).write(to: helper)
@@ -783,5 +794,161 @@ final class LegacyMigrationTests: XCTestCase {
         XCTAssertTrue(reason.contains("did not become ready"))
         XCTAssertEqual(controller.statuses[.connector], .notRegistered)
         XCTAssertEqual(controller.statuses[.node], .notRegistered)
+    }
+
+    func testSkipsMigrationWhenBundleHasNoConfiguredSparkleUpdater() throws {
+        let tmp = try makeTempDir("local-unconfigured")
+        let home = tmp.appendingPathComponent("home", isDirectory: true)
+        let xdg = tmp.appendingPathComponent("xdg", isDirectory: true)
+        let customHome = tmp.appendingPathComponent("custom-persona", isDirectory: true)
+        let fm = FileManager.default
+        let binDir = customHome.appendingPathComponent("bin", isDirectory: true)
+        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let nodeBin = binDir.appendingPathComponent("persona-node")
+        try Data("standalone-node".utf8).write(to: nodeBin)
+
+        let launchAgentsDir = home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        let nodePlist = try writePlist(
+            in: launchAgentsDir,
+            filename: "com.persona.node.plist",
+            label: "com.persona.node",
+            env: ["PERSONA_HOME": customHome.path]
+        )
+
+        let bundleURL = try makeBundle(
+            in: tmp,
+            updaterInfo: [
+                "SUFeedURL": "",
+                "SUPublicEDKey": "",
+            ]
+        )
+        let controller = MigrationMockController()
+        let recorder = CommandRecorder()
+        let migration = LegacyMigration(
+            home: home,
+            bundleURL: bundleURL,
+            environment: ["XDG_CONFIG_HOME": xdg.path],
+            uid: 501,
+            serviceManager: ServiceManager(controller: controller, bundleURL: bundleURL),
+            runCommand: { cmd, args in
+                recorder.record([cmd] + args)
+                return LegacyMigration.CommandResult(exitCode: 0)
+            },
+            isOfficialSigned: { _ in false },
+            verifyStartup: { _ in true },
+            rollbackBootstrapRetryDelay: 0
+        )
+
+        XCTAssertEqual(migration.migrate(), .unsupportedBundle)
+        XCTAssertTrue(fm.fileExists(atPath: nodePlist.path))
+        XCTAssertEqual(try Data(contentsOf: nodeBin), Data("standalone-node".utf8))
+        XCTAssertEqual(controller.registerCalls, [])
+        XCTAssertEqual(recorder.all, [])
+    }
+
+    func testSkipsMigrationWhenInfoPlistIsMissing() throws {
+        let tmp = try makeTempDir("missing-info-plist")
+        let home = tmp.appendingPathComponent("home", isDirectory: true)
+        let xdg = tmp.appendingPathComponent("xdg", isDirectory: true)
+        let launchAgentsDir = home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        let nodePlist = try writePlist(
+            in: launchAgentsDir,
+            filename: "com.persona.node.plist",
+            label: "com.persona.node",
+            env: [:]
+        )
+
+        let bundleURL = try makeBundle(in: tmp, updaterInfo: nil)
+        let controller = MigrationMockController()
+        let recorder = CommandRecorder()
+        let migration = LegacyMigration(
+            home: home,
+            bundleURL: bundleURL,
+            environment: ["XDG_CONFIG_HOME": xdg.path],
+            uid: 501,
+            serviceManager: ServiceManager(controller: controller, bundleURL: bundleURL),
+            runCommand: { cmd, args in
+                recorder.record([cmd] + args)
+                return LegacyMigration.CommandResult(exitCode: 0)
+            },
+            isOfficialSigned: { _ in false },
+            verifyStartup: { _ in true },
+            rollbackBootstrapRetryDelay: 0
+        )
+
+        XCTAssertEqual(migration.migrate(), .unsupportedBundle)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: nodePlist.path))
+        XCTAssertEqual(controller.registerCalls, [])
+        XCTAssertEqual(recorder.all, [])
+    }
+
+    func testAutoMigrationGuardSkipsUnconfiguredBundle() throws {
+        let tmp = try makeTempDir("auto-guard")
+        let home = tmp.appendingPathComponent("home", isDirectory: true)
+        _ = try writePlist(
+            in: home.appendingPathComponent("Library/LaunchAgents", isDirectory: true),
+            filename: "com.persona.node.plist",
+            label: "com.persona.node",
+            env: [:]
+        )
+
+        let controller = MigrationMockController()
+        let unconfiguredBundle = try makeBundle(
+            in: tmp.appendingPathComponent("local", isDirectory: true),
+            updaterInfo: [
+                "SUFeedURL": "",
+                "SUPublicEDKey": "",
+            ]
+        )
+        let configuredBundle = try makeBundle(in: tmp.appendingPathComponent("release", isDirectory: true))
+
+        XCTAssertFalse(
+            LinkModel.shouldAutoMigrateBundledAgents(
+                serviceManager: ServiceManager(controller: controller, bundleURL: unconfiguredBundle),
+                home: home
+            )
+        )
+        XCTAssertTrue(
+            LinkModel.shouldAutoMigrateBundledAgents(
+                serviceManager: ServiceManager(controller: controller, bundleURL: configuredBundle),
+                home: home
+            )
+        )
+    }
+
+    func testHelperURLPrefersInstalledHelperWhenBundledAgentsNotRegistered() throws {
+        let tmp = try makeTempDir("helper-url")
+        let bundleURL = try makeBundle(
+            in: tmp,
+            updaterInfo: [
+                "SUFeedURL": "",
+                "SUPublicEDKey": "",
+            ]
+        )
+        let bundled = bundleURL.appendingPathComponent("Contents/Helpers/persona-link")
+        let installed = tmp.appendingPathComponent("installed/persona-link")
+
+        let controller = MigrationMockController()
+        let manager = ServiceManager(controller: controller, bundleURL: bundleURL)
+        XCTAssertEqual(
+            LinkModel.resolvedHelperURL(
+                serviceManager: manager,
+                bundledHelperURL: bundled,
+                installedHelperURL: installed,
+                isExecutable: { _ in true }
+            ),
+            installed
+        )
+
+        controller.statuses[.connector] = .enabled
+        XCTAssertEqual(
+            LinkModel.resolvedHelperURL(
+                serviceManager: manager,
+                bundledHelperURL: bundled,
+                installedHelperURL: installed,
+                isExecutable: { _ in true }
+            ),
+            bundled
+        )
     }
 }

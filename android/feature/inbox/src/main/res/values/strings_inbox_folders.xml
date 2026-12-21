@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_folders_bar">Folders</string>
+    <string name="inbox_folders_all">All folders</string>
+    <string name="inbox_folders_unfiled">Unfiled</string>
+    <string name="inbox_folders_subfolders">Subfolders</string>
+    <string name="inbox_folders_badge_cd">Folder: %1$s</string>
+    <string name="inbox_folders_move_menu">Move to folder…</string>
+    <string name="inbox_folders_move_from">Move to folder (now in %1$s)</string>
+    <string name="inbox_folders_move_title">Move to folder</string>
+    <string name="inbox_folders_move_confirm">Move</string>
+    <string name="inbox_folders_path_label">Folder path</string>
+    <string name="inbox_folders_path_placeholder">e.g. work/alerts/engine</string>
+    <string name="inbox_folders_path_hint">Use / between levels. AI won\'t move it again once you file it.</string>
+    <string name="inbox_folders_path_preview">Will file under: %1$s</string>
+    <string name="inbox_folders_path_invalid">Enter a valid folder path.</string>
+    <string name="inbox_folders_suggestions">Folders in use</string>
+    <string name="inbox_folders_auto">Let AI decide</string>
+    <string name="inbox_folders_none">No folder</string>
+    <string name="inbox_folders_quick_actions_hint">No folder keeps it out of every folder and stops AI from moving it. Let AI decide lets automatic filing place it.</string>
+    <string name="inbox_folders_moved">Moved to %1$s</string>
+    <string name="inbox_folders_moved_none">Taken out of its folder</string>
+    <string name="inbox_folders_moved_auto">AI will file it</string>
+    <string name="inbox_folders_move_failed">Couldn\'t move item. Please try again.</string>
+    <string name="inbox_folders_settings_menu">Folders…</string>
+    <string name="inbox_folders_settings_title">Folders</string>
+    <string name="inbox_folders_auto_title">File items automatically</string>
+    <string name="inbox_folders_auto_about">AI puts each new item in a folder such as work/alerts/engine, reusing the folders you already have.</string>
+    <string name="inbox_folders_rules_label">Folder rules</string>
+    <string name="inbox_folders_rules_placeholder">e.g. Build alerts go to work/builds; reviews go to projects/reviews</string>
+    <string name="inbox_folders_rules_hint">In your own words. They come before AI\'s own choices.</string>
+    <string name="inbox_folders_save">Save</string>
+    <string name="inbox_folders_saved">Folder settings saved</string>
+    <string name="inbox_folders_load_failed">Couldn\'t load folder settings.</string>
+    <string name="inbox_folders_save_failed">Couldn\'t save folder settings.</string>
+    <string name="inbox_folders_unsupported">This Persona server does not support folders yet.</string>
+</resources>

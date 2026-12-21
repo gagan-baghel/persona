@@ -612,31 +612,24 @@ func TestQuietTurnStopIsTheInterruptedTurns(t *testing.T) {
 	}
 }
 
-// ledgerWrites is a store with the task plans and the feed in memory that keeps every write of the turns ledger, as
-// it was written.
-type ledgerWrites struct {
-	planUpdateStore
-	wmu    sync.Mutex
-	writes []taskTurnsDoc
-}
-
-func (r *ledgerWrites) PutSetting(ctx context.Context, key string, v any) error {
-	if key == taskTurnsKey {
-		b, _ := json.Marshal(v)
-		var doc taskTurnsDoc
-		_ = json.Unmarshal(b, &doc)
-		r.wmu.Lock()
-		r.writes = append(r.writes, doc)
-		r.wmu.Unlock()
-	}
-	return r.planUpdateStore.PutSetting(ctx, key, v)
-}
-
 // A verdict written by a real turn end outlives the manager: the very write of the ledger that takes the turn up has
 // it (a manager that stopped right after that write would have both or neither), and a manager started again on that
 // write puts it back on the row once it reads the ledger.
 func TestQuietTurnVerdictWrittenSurvivesARestart(t *testing.T) {
-	st := &ledgerWrites{planUpdateStore: planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}}
+	// A store with the task plans and the feed in memory that keeps every write of the turns ledger in writes, as it
+	// was written.
+	var wmu sync.Mutex
+	var writes []taskTurnsDoc
+	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}, onPut: func(key string, v any) {
+		if key == taskTurnsKey {
+			b, _ := json.Marshal(v)
+			var doc taskTurnsDoc
+			_ = json.Unmarshal(b, &doc)
+			wmu.Lock()
+			writes = append(writes, doc)
+			wmu.Unlock()
+		}
+	}}}
 	f, d := newFakeHub(), newFleetDevs()
 	d.add("mac", "Mac")
 	ft := fleetTaskTest(t, &fleetTest{t: t, s: New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Devices: d}),
@@ -651,14 +644,14 @@ func TestQuietTurnVerdictWrittenSurvivesARestart(t *testing.T) {
 		t.Fatalf("receipt %+v", rb)
 	}
 	var first *taskTurnsDoc // the first write that has the turn: the one that took it up
-	st.wmu.Lock()
-	for i := range st.writes {
-		if _, ok := st.writes[i].Turns[id]; ok {
-			first = &st.writes[i]
+	wmu.Lock()
+	for i := range writes {
+		if _, ok := writes[i].Turns[id]; ok {
+			first = &writes[i]
 			break
 		}
 	}
-	st.wmu.Unlock()
+	wmu.Unlock()
 	if first == nil {
 		t.Fatal("the ledger was never written with the turn")
 	}

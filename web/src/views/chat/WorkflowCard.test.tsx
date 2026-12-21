@@ -29,7 +29,7 @@ import type { ToolStep } from "../../lib/work-groups";
 import { NO_WORKFLOW_CALLS, workflowCalls } from "../../lib/workflows";
 import { TWEEN_MS } from "../../ui/motion";
 import { ChatContext, type ChatContextValue } from "./chat-context";
-import { RunningStatusView } from "./RunningStatusBar";
+import { RunningStatusView } from "../shell/chat/RunningStatusBar";
 import { SegmentView } from "./SegmentView";
 import { WorkflowCallCard } from "./WorkflowCard";
 import { WorkflowCard } from "./WorkflowRun";

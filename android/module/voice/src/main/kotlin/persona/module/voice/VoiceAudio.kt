@@ -43,6 +43,12 @@ internal interface VoiceAudio {
     /** Plays [pcm] (PCM16 mono at the output rate) after what is already queued. */
     fun play(pcm: ByteArray)
 
+    /** Plays [pcm] stamped with its avatar timeline position [stamp] (default delegates to [play]). */
+    fun playTimed(pcm: ByteArray, stamp: VoiceMediaStamp) = play(pcm)
+
+    /** Current heard position on the avatar's audio timeline, or null when no avatar audio is playing. */
+    fun playhead(): VoiceMediaStamp? = null
+
     /** Drops what has not been played yet. */
     fun clear()
 
@@ -76,6 +82,83 @@ internal fun legacySpeakerphone(types: List<Int>): Boolean =
     preferredRoute(types)?.let { types[it] !in Headsets } ?: true
 
 /**
+ * Tracks the heard `pts_us` position of timed PCM chunks written to an [AudioTrack].
+ *
+ * `AudioTrack.pause(); flush(); play()` does **not** reset `playbackHeadPosition` to 0 on Android,
+ * so after a `clear()`, [writtenFrames] is re-anchored to the track's actual post-flush head position
+ * while [clearEpoch] rejects any stale in-flight write that started before `clear()`.
+ * Pure Kotlin for deterministic JVM unit testing.
+ */
+internal class VoicePlayheadClock(initialRateHz: Int = 24_000) {
+    private data class PlayedSegment(val startFrame: Long, val frameCount: Long, val stamp: VoiceMediaStamp)
+
+    private val lock = Any()
+    private var outputRateHz = initialRateHz.coerceAtLeast(1)
+    private var clearEpoch = 0L
+    private var writtenFrames = 0L
+    private val segments = ArrayDeque<PlayedSegment>()
+
+    fun currentEpoch(): Long = synchronized(lock) { clearEpoch }
+
+    /** Resets for a fresh [AudioTrack] starting at frame 0. */
+    fun reset(rateHz: Int) = synchronized(lock) {
+        outputRateHz = rateHz.coerceAtLeast(1)
+        clearEpoch++
+        writtenFrames = 0L
+        segments.clear()
+    }
+
+    /**
+     * Marks a clear immediately before flushing the queue/track so any concurrent write from an older
+     * epoch is ignored. Call [reanchorAfterClear] once `pause(); flush(); play()` finishes.
+     */
+    fun beginClear(): Long = synchronized(lock) {
+        clearEpoch++
+        segments.clear()
+        clearEpoch
+    }
+
+    /** Aligns [writtenFrames] to the track's actual [playbackHeadPosition] after `pause(); flush(); play()`. */
+    fun reanchorAfterClear(epoch: Long, actualHeadPosition: Long) = synchronized(lock) {
+        if (clearEpoch != epoch) return@synchronized
+        segments.clear()
+        writtenFrames = actualHeadPosition.coerceAtLeast(0L)
+    }
+
+    /**
+     * Records [frames] PCM frames written for [chunkEpoch]. Returns false and ignores the write when
+     * [chunkEpoch] belongs to a cleared epoch.
+     */
+    fun onWritten(chunkEpoch: Long, frames: Long, stamp: VoiceMediaStamp?): Boolean = synchronized(lock) {
+        if (chunkEpoch != clearEpoch || frames <= 0L) return false
+        if (stamp != null) {
+            segments.addLast(PlayedSegment(writtenFrames, frames, stamp))
+            while (segments.size > MaxClockSegments) segments.removeFirst()
+        }
+        writtenFrames += frames
+        true
+    }
+
+    /** Returns the avatar timeline stamp currently being heard at [actualHeadPosition], or null if none. */
+    fun playhead(actualHeadPosition: Long): VoiceMediaStamp? = synchronized(lock) {
+        val head = actualHeadPosition.coerceAtLeast(0L)
+        if (segments.isEmpty() || outputRateHz <= 0) return null
+        while (segments.size > 1 && segments.first().let { it.startFrame + it.frameCount <= head }) {
+            segments.removeFirst()
+        }
+        val current = segments.firstOrNull { head in it.startFrame until (it.startFrame + it.frameCount) }
+            ?: return null
+        val offsetFrames = (head - current.startFrame).coerceAtLeast(0L)
+        val offsetUs = (offsetFrames * 1_000_000L) / outputRateHz
+        return current.stamp.advancedByUs(offsetUs)
+    }
+
+    private companion object {
+        const val MaxClockSegments = 128
+    }
+}
+
+/**
  * The real thing: `VOICE_COMMUNICATION` recording with the system's echo canceller and noise suppressor (on the
  * loudspeaker the model must not hear itself), communication mode routed to a headset or the loudspeaker, the audio as
  * a conversation from the core's broker ([focus], which takes Android's audio focus for it), and a stream player for what
@@ -90,11 +173,14 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
     private var startedSco = false
     private var grant: AudioGrant? = null
     private var effects = emptyList<AudioEffect>()
+    private class AudioChunk(val pcm: ByteArray, val stamp: VoiceMediaStamp? = null, val epoch: Long = 0L)
+
     private var track: AudioTrack? = null
     private var recorder: AudioRecord? = null
     private var mic: Thread? = null
     private var player: Thread? = null
-    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val queue = LinkedBlockingQueue<AudioChunk>()
+    private val playheadClock = VoicePlayheadClock()
     @Volatile private var lastAudioAt = 0L
 
     private val attributes = AudioAttributes.Builder()
@@ -164,6 +250,7 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
     }
 
     private fun startPlayer(rate: Int, listener: VoiceAudio.Listener): AudioTrack {
+        playheadClock.reset(rate)
         val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val output = AudioTrack.Builder().setAudioAttributes(attributes)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
@@ -175,10 +262,16 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
             try {
                 while (!closed) {
                     val chunk = try { queue.poll(100, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { break }
+                    val validChunk = chunk?.takeIf { it.epoch == playheadClock.currentEpoch() }
                     // Speaking while chunks keep coming, and a moment after the last: writes block at the speed of playback.
-                    val playing = chunk != null || SystemClock.elapsedRealtime() - lastAudioAt < SpeakingTailMillis
+                    val playing = validChunk != null || SystemClock.elapsedRealtime() - lastAudioAt < SpeakingTailMillis
                     if (playing != speaking) { speaking = playing; listener.onSpeaking(playing) }
-                    if (chunk != null) output.write(chunk, 0, chunk.size)
+                    if (validChunk != null) {
+                        val writtenBytes = output.write(validChunk.pcm, 0, validChunk.pcm.size)
+                        if (writtenBytes > 0) {
+                            playheadClock.onWritten(validChunk.epoch, (writtenBytes / 2).toLong(), validChunk.stamp)
+                        }
+                    }
                 }
             } finally {
                 val _ = runCatching { output.pause(); output.flush(); output.stop() }
@@ -242,15 +335,33 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
 
     override fun play(pcm: ByteArray) {
         if (closed) return
+        val epoch = playheadClock.currentEpoch()
         lastAudioAt = SystemClock.elapsedRealtime()
-        queue.offer(pcm)
+        queue.offer(AudioChunk(pcm, stamp = null, epoch = epoch))
+    }
+
+    override fun playTimed(pcm: ByteArray, stamp: VoiceMediaStamp) {
+        if (closed) return
+        val epoch = playheadClock.currentEpoch()
+        lastAudioAt = SystemClock.elapsedRealtime()
+        queue.offer(AudioChunk(pcm, stamp = stamp, epoch = epoch))
+    }
+
+    override fun playhead(): VoiceMediaStamp? {
+        val head = currentPlaybackHead() ?: return null
+        return playheadClock.playhead(head)
     }
 
     override fun clear() {
+        val epoch = playheadClock.beginClear()
         queue.clear()
         lastAudioAt = 0
         // Pausing cuts a write in progress short; what it had not written is dropped with the queue.
-        track?.let { runCatching { it.pause(); it.flush(); it.play() } }
+        // Re-anchor writtenFrames to AudioTrack's actual post-flush playbackHeadPosition (flush does not zero it).
+        track?.let {
+            val _ = runCatching { it.pause(); it.flush(); it.play() }
+        }
+        playheadClock.reanchorAfterClear(epoch, currentPlaybackHead() ?: 0L)
     }
 
     override fun stop() {
@@ -259,6 +370,7 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
             closed = true
             listOfNotNull(mic, player) to effects
         }
+        playheadClock.beginClear()
         queue.clear()
         threads.forEach { it.interrupt() }
         held.forEach { val _ = runCatching { it.release() } }
@@ -269,6 +381,15 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
         savedMode?.let { mode ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) manager.clearCommunicationDevice() else restoreLegacyRoute()
             manager.mode = mode
+        }
+    }
+
+    private fun currentPlaybackHead(): Long? {
+        val active = track ?: return null
+        return try {
+            active.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
+        } catch (_: Exception) {
+            null
         }
     }
 

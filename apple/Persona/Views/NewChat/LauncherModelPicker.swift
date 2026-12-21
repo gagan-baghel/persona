@@ -161,13 +161,18 @@ nonisolated struct LauncherModelChoice: Equatable {
 }
 
 extension AgentModel {
-    /// A separate name is a custom alias and takes precedence over GPT id formatting. Stored/wire fields stay raw.
+    /// A separate name is a custom alias and takes precedence over id formatting (without a trailing context-window
+    /// qualifier, #26534). When the catalog names a row only by its raw or bare id, format it through `ModelNames`.
+    /// Stored and wire fields stay raw.
     nonisolated var displayName: String {
         let raw = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let bareID = Fmt.model(id) ?? id
         guard raw.isEmpty || raw.caseInsensitiveCompare(id) == .orderedSame
-                || raw.caseInsensitiveCompare(bareID) == .orderedSame else { return name }
-        return SessionModes.gptModelName(id) ?? (raw.isEmpty ? id : name)
+                || raw.caseInsensitiveCompare(bareID) == .orderedSame else {
+            return ModelNames.withoutContextQualifier(name).name
+        }
+        let formatted = ModelNames.displayName(id)
+        return formatted.isEmpty ? (raw.isEmpty ? id : name) : formatted
     }
 
     /// Its second line: the id when the displayed name is another word for it, and the model an alias stands for.
@@ -201,6 +206,7 @@ nonisolated func launcherModelRowDetail(owner: String?, detail: String?) -> Stri
 /// The list behind New Agent's Model row: Default first, then every model the launcher's agent offers, the IDs typed
 /// before (each can be forgotten), and "Other Model…" for one the list doesn't have (#1644); searchable.
 struct LauncherModelPicker: View {
+    @Environment(AppModel.self) private var app
     var choice: LauncherModelChoice
     @Binding var picked: String
     /// Asks the CLI again (pull to refresh).
@@ -211,11 +217,12 @@ struct LauncherModelPicker: View {
     var allowsCustom = false
     /// New Agent: "Other Model…" opens a field for a model ID (`TypedModelSheet`), and a typed pick stays shown.
     var offersTyping = false
+    var agyProfiles: AgyProfilesModel? = nil
     /// The startLauncher wrapped in `choice` (or nil on a bare model settings page); convenience to detect Agy.
     private var boundLauncher: Launcher? { choice.startLauncher }
     private var isAgyLauncher: Bool {
         guard let l = boundLauncher else { return false }
-        return l.runtimeAgent == "agy" || l.name == "agy" || l.name.hasPrefix("agy@")
+        return AgyAccountChoice.matches(l.name)
     }
     /// Forgets an ID typed before (`DELETE …/models/custom`); nil: those rows can't be forgotten here.
     var forget: ((String) async -> Void)? = nil
@@ -388,27 +395,15 @@ extension LauncherModelPicker {
     /// When New Agent runs on an Antigravity launcher, surface the bound profile plus pool_mode context under the model list.
     /// Antigravity's pool mode is a scheduling hint, not storage isolation — the wording keeps that distinction explicit.
     @ViewBuilder private func agyFooter(_ launcher: Launcher) -> some View {
-        let active = launcher.activeSessions ?? 0
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            HStack(spacing: Theme.Space.sm) {
-                if let profile = launcher.profileID, !profile.isEmpty {
-                    Chip(text: String(localized: "Profile: \(profile)"), look: .neutral)
-                    if let isolation = launcher.isolationMode, !isolation.isEmpty {
-                        Chip(text: isolation.isolationModeLabel, look: .neutral)
-                    }
-                }
-                if active > 0 {
-                    Chip(text: active == 1
-                         ? String(localized: "\(active) active session")
-                         : String(localized: "\(active) active sessions"), look: .neutral)
-                }
-            }
-            Text(String(localized: "Antigravity bound this launcher to one profile. Antigravity's pool mode decides how sessions are scheduled across profiles — it never moves or shares profile files between runs."))
-                .font(Theme.Font.label)
-                .foregroundStyle(.secondary)
-        }
-        .padding(Theme.Space.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        let list = agyProfiles?.list
+        let profile = list?.profiles.first { $0.launcher == launcher.name }
+        let identity = launcher.name == "agy" ? String(localized: "Default account") : launcher.name
+        let mode = (list?.poolMode ?? profile?.poolMode)?.schedulingLabel ?? String(localized: "Unknown scheduling mode")
+        Text(verbatim: "\(identity) · \(mode)")
+            .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+            .padding(Theme.Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: agyProfiles?.machine) { await agyProfiles?.load(app) }
     }
 }
 

@@ -1,3 +1,4 @@
+import { EntryPreferences } from "../src/entry-preferences.js";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -69,7 +70,10 @@ test("localFile rejects non-POSIX and non-normalized paths on every platform", a
 });
 
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
-function fixture() {
+function fixture(enabled = true) {
+  const entries = new EntryPreferences("darwin", { update: async () => {} }, { fileMenu: enabled });
+  let probes = 0;
+  let intercepted = 0;
   const frame = {};
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, getURL: () => pageURL, isDestroyed: () => false });
   const window = { webContents: contents, isDestroyed: () => false } as unknown as BrowserWindow;
@@ -86,12 +90,13 @@ function fixture() {
     dialog: { showMessageBox: () => actions.push("error") },
   };
   installFileMenu(window, () => hub, { file_play_browser: "Browser", file_play_default: "Player", file_show_finder: "Finder" },
-    native as unknown as Parameters<typeof installFileMenu>[3], async () => local);
+    native as unknown as Parameters<typeof installFileMenu>[3], entries, async () => { probes++; return local; });
   return {
+    entries, probes: () => probes, intercepted: () => intercepted,
     actions, contents, setRemote: () => { local = false; },
     async show(source: object) {
       items = [];
-      contents.emit("context-menu", { preventDefault() {} }, { pageURL, frame, ...source });
+      contents.emit("context-menu", { preventDefault() { intercepted++; } }, { pageURL, frame, ...source });
       await turn();
       return items.filter(i => i.click).map(i => i.label);
     },
@@ -127,4 +132,20 @@ test("subframes, changed documents and a changed local identity cannot dispatch 
   await f.choose("Finder");
   await f.choose("Browser");
   assert.deepEqual(f.actions, ["error"]);
+});
+
+test("the Mac file menu leaves right-click alone until enabled and does not dispatch after opt-out", async () => {
+  const f = fixture(false);
+  assert.deepEqual(await f.show(link), []);
+  assert.equal(f.probes(), 0);
+  assert.equal(f.intercepted(), 0);
+  await f.entries.setShortcut("fileMenu", true);
+  assert.deepEqual(await f.show(video), ["Browser", "Player", "Finder"]);
+  await f.entries.setShortcut("fileMenu", false);
+  await f.choose("Player");
+  await f.choose("Browser");
+  assert.deepEqual(f.actions, []);
+  assert.deepEqual(await f.show(video), []);
+  assert.equal(f.probes(), 1);
+  assert.equal(f.intercepted(), 1);
 });

@@ -7,7 +7,11 @@
 //persona:layer library
 package dispatchlimit
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
+)
 
 // DefaultLimit is the cap used when the deployment configuration does not set
 // agents.dispatch.max_active. It matches DispatchConfig.Limit in assistantwire.
@@ -42,4 +46,48 @@ func Advertised(configured int) int {
 		return DefaultLimit
 	}
 	return configured
+}
+
+// AdvertisedHeadroom resolves the per-conversation dispatch cap from the configured floor and the
+// fleet's total new admission slots. The second result is the published basis: "configured" while
+// the floor binds and "fleet_headroom" once spare capacity raises the cap.
+func AdvertisedHeadroom(configured, fleetFreeSlots int) (int, string) {
+	limit, basis := loadadmit.DispatchLimit(configured, fleetFreeSlots)
+	return limit, basis
+}
+
+// BasisConfigured and BasisFleetHeadroom are the advertised dispatch_limit_basis values.
+const (
+	BasisConfigured    = loadadmit.BasisConfigured
+	BasisFleetHeadroom = loadadmit.BasisFleetHeadroom
+)
+
+// A2AStatus maps an A2A task state and disconnect flag into the human status label shown by dispatch_read.
+func A2AStatus(state string, disconnected, terminal bool) string {
+	if disconnected && !terminal {
+		return "computer offline"
+	}
+	switch state {
+	case "submitted", "working":
+		return "working"
+	case "input_required":
+		return "waiting for your input"
+	case "auth_required":
+		return "waiting for the user"
+	case "completed":
+		return "stopped"
+	default:
+		return state
+	}
+}
+
+// A2AResult formats a dispatched A2A task summary with optional unconfirmed-start and latest status notes.
+func A2AResult(taskID, state, firstDelivery, latestStatus, head string) string {
+	if state == "submitted" && firstDelivery == "uncertain" {
+		head += " The start or first message is awaiting confirmation."
+	}
+	if latestStatus != "" {
+		head += "\n\n" + latestStatus
+	}
+	return fmt.Sprintf("%s\n\nA2A task %s.", head, taskID)
 }

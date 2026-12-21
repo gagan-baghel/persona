@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_overview_title">会话概览</string>
-    <string name="chat_overview_section_environment">环境</string>
+    <string name="chat_overview_section_environment">运行环境</string>
     <string name="chat_overview_section_context">上下文</string>
-    <string name="chat_overview_section_subagents">子智能体</string>
+    <string name="chat_overview_section_subagents">子 Agent</string>
     <string name="chat_overview_section_background">后台任务</string>
     <string name="chat_overview_computer">电脑</string>
     <string name="chat_overview_subagents_running_count">%1$d 个运行中</string>
     <string name="chat_overview_subagents_ended_count">%1$d 个已结束</string>
     <string name="chat_overview_subagents_running_group">进行中 · %1$d</string>
     <string name="chat_overview_subagents_ended_group">已结束 · %1$d</string>
-    <string name="chat_overview_subagents_needs_you">等你确认</string>
-    <string name="chat_overview_subagents_button_running">子智能体：%1$d 个运行中</string>
-    <string name="chat_overview_subagents_button_needs_you">子智能体：%1$d 个等你确认</string>
+    <string name="chat_overview_subagents_needs_you">需要你</string>
+    <string name="chat_overview_subagents_button_running">子 Agent：%1$d 个进行中</string>
+    <string name="chat_overview_subagents_button_needs_you">子 Agent：%1$d 个需要你</string>
     <string name="chat_overview_background_open_all">查看全部后台任务</string>
-    <string name="chat_subagent_view_full">查看完整</string>
+    <string name="chat_subagent_view_full">查看完整内容</string>
     <string name="chat_topics_title">本次聊了什么</string>
     <string name="chat_topics_entry_pending">会话回顾：%1$d 项待处理</string>
     <string name="chat_topics_entry_available">会话回顾</string>
@@ -36,7 +36,7 @@
     <string name="chat_topics_refresh">重新整理</string>
     <string name="chat_topics_refreshing">整理中…</string>
     <string name="chat_topics_add">补充遗漏</string>
-    <string name="chat_topics_add_title">补充遗漏议题</string>
+    <string name="chat_topics_add_title">补充遗漏</string>
     <string name="chat_topics_add_field_title">议题</string>
     <string name="chat_topics_add_field_title_placeholder">聊到了什么或还有什么待处理？</string>
     <string name="chat_topics_add_field_resolution">结论备注</string>
@@ -44,7 +44,7 @@
     <string name="chat_topics_add_submit">添加</string>
     <string name="chat_topics_resolve">标为已了结</string>
     <string name="chat_topics_resolve_title">标为已了结</string>
-    <string name="chat_topics_resolve_done_preset">已落实</string>
+    <string name="chat_topics_resolve_done_preset">已完成</string>
     <string name="chat_topics_resolve_wont_do_preset">决定不做</string>
     <string name="chat_topics_resolve_confirm">保存</string>
     <string name="chat_topics_reopen">重新打开</string>
@@ -52,11 +52,11 @@
     <string name="chat_topics_delete_title">删除这条议题？</string>
     <string name="chat_topics_delete_message">删除后将从回顾中移除，后续自动整理不会将其恢复。</string>
     <string name="chat_topics_more_actions">议题操作</string>
-    <string name="chat_topics_jump_source">看原文</string>
-    <string name="chat_topics_source_missing">原消息暂不可用</string>
+    <string name="chat_topics_jump_source">回看原文</string>
+    <string name="chat_topics_source_missing">原文不可用</string>
     <string name="chat_topics_open_todo">查看待办</string>
     <string name="chat_topics_todo_needs_you">需要你</string>
-    <string name="chat_topics_todo_working">工作中</string>
+    <string name="chat_topics_todo_working">进行中</string>
     <string name="chat_topics_todo_waiting">等待中</string>
     <string name="chat_topics_todo_ready">刚做完待看</string>
     <string name="chat_topics_todo_done">已完成</string>

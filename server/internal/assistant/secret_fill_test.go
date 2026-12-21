@@ -5,17 +5,15 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Filling secrets into a page (secret_fill.go): the extensions' browser_run asks here for its hand-off card.
-
+// Filling secrets into a page (secret_fill.go, internal/assistant/secretfill): browser_run asks for its hand-off card.
 const fillSiteForTest = "https://login.example.com"
 
 func fillCardForTest() proto.SecretHandoffInput {
@@ -40,7 +38,6 @@ func (r *handoffRig) approveFill() chan [3]string {
 	}()
 	return done
 }
-
 func waitFill(t *testing.T, done chan [3]string) [3]string {
 	t.Helper()
 	select {
@@ -51,7 +48,6 @@ func waitFill(t *testing.T, done chan [3]string) [3]string {
 		return [3]string{}
 	}
 }
-
 func TestSecretFillCardApprovedOnlyByAVouchedDevice(t *testing.T) {
 	r := newHandoffRig(t)
 	if err := r.s.SecretFillReady(context.Background(), "box"); err != nil {
@@ -94,7 +90,6 @@ func TestSecretFillCardApprovedOnlyByAVouchedDevice(t *testing.T) {
 		t.Fatal("a fill rule covers an Agent hand-off")
 	}
 }
-
 func TestSecretFillCardDeclined(t *testing.T) {
 	r := newHandoffRig(t)
 	done := r.approveFill()
@@ -107,7 +102,6 @@ func TestSecretFillCardDeclined(t *testing.T) {
 		t.Fatalf("declined = %q, rules %+v", got, r.secrets.rules)
 	}
 }
-
 func TestSecretFillReadyNeedsTheGateAndTheNode(t *testing.T) {
 	r := newHandoffRig(t)
 	// Each in turn, the answer and machines_list's secret_fill say which case applies and what fixes it: a resident node
@@ -131,7 +125,7 @@ func TestSecretFillReadyNeedsTheGateAndTheNode(t *testing.T) {
 		if err := r.s.SecretFillReady(context.Background(), "box"); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%v, want %q", err, c.want)
 		}
-		if f := r.s.secretFillFact(r.f.devices[1]); f.Reason() != c.fact || f.Value() == true {
+		if f := r.s.secretFill().Fact(r.f.devices[1]); f.Reason() != c.fact || f.Value() == true {
 			t.Fatalf("secret_fill %+v, want %s", f, c.fact)
 		}
 	}

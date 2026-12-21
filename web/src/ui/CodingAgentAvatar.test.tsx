@@ -13,7 +13,7 @@ import {
 } from "../lib/coding-agent-avatar";
 import { avatarParts, CodingAgentAvatar } from "./CodingAgentAvatar";
 import { HostingEngineBadge } from "./coding-agent-avatar-parts";
-import { AgentDeviceMark } from "../views/chat/ChatView";
+import { AgentDeviceMark } from "../views/shell/chat/ChatView";
 import type { Session } from "../lib/types";
 
 // the tables an avatar draws its mark and badge with come in a chunk of their own (#18057): in before these render

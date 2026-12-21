@@ -8,6 +8,7 @@ import persona.android.navigation.LaunchInput
 import persona.android.navigation.notificationRoute
 import persona.android.navigation.open
 import persona.android.navigation.terminalLink
+import persona.core.navigation.HomeTerminalRoute
 import persona.core.navigation.MachinesRoute
 import persona.core.navigation.TerminalPanesRoute
 import persona.core.navigation.RouteInput
@@ -22,6 +23,7 @@ import java.net.URI
 private val pages = mapOf(
     "machines" to ResolvedRoute(AppTab.Agents, MachinesRoute),
     "terminals" to ResolvedRoute(AppTab.Agents, TerminalPanesRoute),
+    "shell" to ResolvedRoute(AppTab.Agents, HomeTerminalRoute()),
     "knowledge" to ResolvedRoute(AppTab.Persona, KnowledgeRoute),
     "inbox" to ResolvedRoute(AppTab.Persona, persona.core.navigation.InboxRoute),
     "settings" to ResolvedRoute(AppTab.Persona, persona.core.navigation.SettingsRoute),
@@ -39,6 +41,7 @@ private val pages = mapOf(
     "connectors/sent" to ResolvedRoute(AppTab.Persona, persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Sent)),
     "sent" to ResolvedRoute(AppTab.Persona, persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Sent)),
     "hub-update" to ResolvedRoute(AppTab.Persona, persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.HubUpdate)),
+    "sharing-links" to ResolvedRoute(AppTab.Persona, persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.SharingLinks)),
     "translate" to ResolvedRoute(AppTab.Persona, persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Translation)),
     "triage" to ResolvedRoute(AppTab.Persona, persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Triage)),
 )

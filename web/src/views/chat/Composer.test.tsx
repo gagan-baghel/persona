@@ -11,8 +11,8 @@ import { addQuote, getQuotes, parseQuotes, sendDraft, setQuotes, splitQuotes, st
 import { addContext, newContext, removeContext } from "../../lib/links";
 import { addComposerPasted, getComposerPasted, removeComposerPasted } from "../../lib/composer-pasted";
 import { toast } from "../../ui/atoms";
-import { Composer, type Outgoing } from "./Composer";
-import { CollapsibleComposer } from "./CollapsibleComposer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import { CollapsibleComposer } from "../shell/chat/CollapsibleComposer";
 import { onPermissionPicker } from "../../lib/permissions-command";
 import { t } from "../../i18n";
 import { setPublishedImageLimits } from "../../lib/image-limits";
@@ -1319,7 +1319,7 @@ describe("sending while another send is in flight", () => {
 describe("the trailing slot", () => {
   it("draws what it is given right before voice and send, inside the composer container", () => {
     localStorage.setItem("draft:trailing", "hello"); // a draft: voice is the small icon, send stays
-    act(() => root.render(<Composer draftKey="trailing" placeholder="" onSend={async () => true} footer={<span data-footer />} trailing={<span data-pill />} action={{ icon: "voice", name: "Voice", label: "voice", primary: false, onClick: () => {}, attributes: { "data-testid": "composer-voice" } }} />));
+    act(() => root.render(<Composer draftKey="trailing" placeholder="" onSend={async () => true} footer={<span data-footer />} trailing={<span data-pill />} action={{ placementId: "module/voice/call", icon: "voice", name: "Voice", label: "voice", primary: false, onClick: () => {}, attributes: { "data-testid": "composer-voice" } }} />));
     const pill = host.querySelector("[data-pill]")!;
     const row = pill.parentElement!;
     const order = [...row.children].map((c) => (c.matches("[data-pill]") ? "pill" : c.querySelector("[data-footer]") ? "footer" : c.getAttribute("data-testid") ?? c.getAttribute("aria-label") ?? c.tagName));
@@ -1454,7 +1454,7 @@ describe("the / palette", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: DeferredComposer } = await import("./Composer");
+      const { Composer: DeferredComposer } = await import("../shell/chat/Composer");
       await act(async () => {
         root.render(<DeferredComposer
           draftKey="assistant-chunk"
@@ -1509,7 +1509,7 @@ describe("Composer suggestion chunk", () => {
     try {
       const { initI18n } = await import("../../i18n");
       await initI18n("zh-Hans");
-      const { Composer: DeferredComposer } = await import("./Composer");
+      const { Composer: DeferredComposer } = await import("../shell/chat/Composer");
       await act(async () => {
         root.render(<DeferredComposer draftKey="deferred-pill" placeholder="" suggestion="late suggestion" onSend={async () => true} />);
       });

@@ -27,7 +27,7 @@ var builtinConnected = []func(h *Manager, ctx context.Context, m *Machine){
 	func(h *Manager, ctx context.Context, m *Machine) { h.tellCursor(ctx, m) },      // cua's "Show the agent's cursor" (computer_cursor.go)
 	func(h *Manager, ctx context.Context, m *Machine) { h.refreshBrowser(ctx, m) },  // ego (browser.go)
 	func(h *Manager, ctx context.Context, m *Machine) { h.refreshIPhone(ctx, m) },   // iphone (iphone.go)
-	func(h *Manager, ctx context.Context, m *Machine) { h.refreshDesktop(ctx, m) },  // a Linux desktop's VNC (desktop.go)
+	func(h *Manager, ctx context.Context, m *Machine) { h.refreshDesktop(ctx, m) },  // a Linux or Windows desktop's VNC (desktop.go)
 }
 
 // reconcileNodePrograms brings a machine that just connected in line with what should run on it: the built-in
@@ -86,17 +86,17 @@ func (m *Machine) callBuiltinProgram(ctx context.Context, id, method string, par
 	return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: proto.PluginNodeExtensionID(id), Method: method, Params: proto.PluginNodeCallParams(raw)}, out)
 }
 
-// builtinProgramModules are the built-in node programs a module provides (internal/modules/all/node): the program's id
-// in node.info's builtin_programs and the module's id. cua and ego are the core's.
-var builtinProgramModules = map[string]string{iphoneExtensionID: "phone-extra", imessageExtensionID: "imessage"}
-
 // switchedInfo is a node's node.info as the manager uses it: without the built-in programs of the modules its
 // `modules` setting switched off (moduleswitch), so it offers and calls none of them, as for a node built without
-// them. The node learns the switch too (from the hub's features), but only at its next node.configure, after its
-// first node.info.
+// them. The program→module ownership comes from the generic registration seam (RegisterBuiltinProgramModule), not a
+// Core hardcoded module table. The node learns the switch too (from the hub's features), but only at its next
+// node.configure, after its first node.info.
 func (h *Manager) switchedInfo(info proto.NodeInfo) proto.NodeInfo {
 	s := h.modules()
-	off := func(id string) bool { m, ok := builtinProgramModules[id]; return ok && !s.On(m) }
+	off := func(id string) bool {
+		mod, ok := builtinProgramModule(id)
+		return ok && !s.On(mod)
+	}
 	if !slices.ContainsFunc(info.BuiltinPrograms, off) {
 		return info
 	}

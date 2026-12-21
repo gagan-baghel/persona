@@ -403,4 +403,163 @@ class AssistantConfigTest {
             assertEquals(true, saved.interjectBackground)
         }
     }
+
+    @Test fun autoCompactSettingsRoundTripSparselyIncludingZeroResetAndLegacyHub(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
+
+            // 1. Full GET decodes all 8 fields and manager identity.
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"manager":"work","main_compact_window":500000,"idle_auto_compact":true,"idle_auto_compact_minutes":30,"idle_auto_compact_tokens":300000,"agy_idle_auto_compact":true,"agy_idle_auto_compact_minutes":10,"agy_idle_auto_compact_tokens":200000,"idle_release_minutes":20}""",
+                ),
+            )
+            val full = api.config()
+            val getReq = server.takeRequest()
+            assertEquals("GET", getReq.method)
+            assertEquals("work", getReq.getHeader(ManagerHeader))
+            assertEquals("work", getReq.requestUrl?.queryParameter(ManagerQuery))
+            assertEquals("work", full.manager)
+            assertEquals(500_000, full.mainCompactWindow)
+            assertEquals(true, full.idleAutoCompact)
+            assertEquals(30, full.idleAutoCompactMinutes)
+            assertEquals(300_000, full.idleAutoCompactTokens)
+            assertEquals(true, full.agyIdleAutoCompact)
+            assertEquals(10, full.agyIdleAutoCompactMinutes)
+            assertEquals(200_000, full.agyIdleAutoCompactTokens)
+            assertEquals(20, full.idleReleaseMinutes)
+            assertTrue(full.hasAutoCompactSettings)
+
+            // 2. Legacy hub omitting all 8 fields decodes safely without error.
+            server.enqueue(MockResponse().setBody("""{"manager":"work","machine_id":"laptop"}"""))
+            val legacy = api.config()
+            server.takeRequest()
+            assertFalse(legacy.hasAutoCompactSettings)
+            assertNull(legacy.mainCompactWindow)
+            assertNull(legacy.idleAutoCompact)
+            assertNull(legacy.idleReleaseMinutes)
+
+            // 3. Sparse PUT sends only modified fields and decodes echoed response.
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"manager":"work","idle_auto_compact":false,"idle_auto_compact_minutes":30,"idle_auto_compact_tokens":300000,"agy_idle_auto_compact":true,"agy_idle_auto_compact_minutes":15,"agy_idle_auto_compact_tokens":250000,"idle_release_minutes":35}""",
+                ),
+            )
+            val updated = api.updateConfig(
+                AssistantConfigUpdate(
+                    idleAutoCompact = false,
+                    agyIdleAutoCompactMinutes = 15,
+                    agyIdleAutoCompactTokens = 250_000,
+                    idleReleaseMinutes = 35,
+                ),
+            )
+            val sparseReq = server.takeRequest()
+            assertEquals("PUT", sparseReq.method)
+            assertEquals("work", sparseReq.getHeader(ManagerHeader))
+            assertEquals(
+                """{"idle_auto_compact":false,"agy_idle_auto_compact_minutes":15,"agy_idle_auto_compact_tokens":250000,"idle_release_minutes":35}""",
+                sparseReq.body.readUtf8(),
+            )
+            assertEquals(false, updated.idleAutoCompact)
+            assertEquals(15, updated.agyIdleAutoCompactMinutes)
+            assertEquals(250_000, updated.agyIdleAutoCompactTokens)
+            assertEquals(35, updated.idleReleaseMinutes)
+
+            // 4. Explicit main_compact_window = 0 is serialized on wire (never skipped) and decoded back as 0.
+            server.enqueue(MockResponse().setBody("""{"manager":"work","main_compact_window":0,"idle_release_minutes":35}"""))
+            val zeroed = api.updateConfig(AssistantConfigUpdate(mainCompactWindow = 0))
+            val zeroReq = server.takeRequest()
+            assertEquals("""{"main_compact_window":0}""", zeroReq.body.readUtf8())
+            assertEquals(0, zeroed.mainCompactWindow)
+
+            // 5. Incomplete echo (main_compact_window omitted) and wrong manager identity decode accurately for caller rejection.
+            server.enqueue(MockResponse().setBody("""{"manager":"assistant","idle_release_minutes":20}"""))
+            val mismatched = api.updateConfig(AssistantConfigUpdate(mainCompactWindow = 600_000, idleReleaseMinutes = 40))
+            val mismatchReq = server.takeRequest()
+            assertEquals("""{"main_compact_window":600000,"idle_release_minutes":40}""", mismatchReq.body.readUtf8())
+            assertEquals("assistant", mismatched.manager)
+            assertNull(mismatched.mainCompactWindow)
+            assertEquals(20, mismatched.idleReleaseMinutes)
+        }
+    }
+
+    @Test fun acceptLandingGuardsRoundTripSparselyWithScopedManagerAndLegacyHub(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
+
+            // 1. Modern hub reports all three guards default-off alongside other assistant settings.
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"manager":"work","machine_id":"laptop","delivery_gate":"merged","accept_goal_landing_check":false,"accept_unlanded_followup_required":false,"handoff_requires_structure":false}""",
+                ),
+            )
+            val initial = api.config()
+            val getReq = server.takeRequest()
+            assertEquals("GET", getReq.method)
+            assertEquals("work", getReq.getHeader(ManagerHeader))
+            assertEquals("work", getReq.requestUrl?.queryParameter(ManagerQuery))
+            assertEquals("merged", initial.deliveryGate)
+            assertEquals(false, initial.acceptGoalLandingCheck)
+            assertEquals(false, initial.acceptUnlandedFollowupRequired)
+            assertEquals(false, initial.handoffRequiresStructure)
+
+            // 2. Toggling each guard sends ONLY that single field and preserves every other setting.
+            val cases = listOf(
+                Triple(
+                    AssistantConfigUpdate(acceptGoalLandingCheck = true),
+                    """{"accept_goal_landing_check":true}""",
+                    """{"manager":"work","delivery_gate":"merged","accept_goal_landing_check":true,"accept_unlanded_followup_required":false,"handoff_requires_structure":false}""",
+                ),
+                Triple(
+                    AssistantConfigUpdate(acceptUnlandedFollowupRequired = true),
+                    """{"accept_unlanded_followup_required":true}""",
+                    """{"manager":"work","delivery_gate":"merged","accept_goal_landing_check":true,"accept_unlanded_followup_required":true,"handoff_requires_structure":false}""",
+                ),
+                Triple(
+                    AssistantConfigUpdate(handoffRequiresStructure = true),
+                    """{"handoff_requires_structure":true}""",
+                    """{"manager":"work","delivery_gate":"merged","accept_goal_landing_check":true,"accept_unlanded_followup_required":true,"handoff_requires_structure":true}""",
+                ),
+                Triple(
+                    AssistantConfigUpdate(acceptGoalLandingCheck = false),
+                    """{"accept_goal_landing_check":false}""",
+                    """{"manager":"work","delivery_gate":"merged","accept_goal_landing_check":false,"accept_unlanded_followup_required":true,"handoff_requires_structure":true}""",
+                ),
+            )
+            for ((update, expectedWire, responseBody) in cases) {
+                server.enqueue(MockResponse().setBody(responseBody))
+                val saved = api.updateConfig(update)
+                val putReq = server.takeRequest()
+                assertEquals("PUT", putReq.method)
+                assertEquals("/api/v1/assistant?manager=work", putReq.path)
+                assertEquals("work", putReq.getHeader(ManagerHeader))
+                assertEquals(expectedWire, putReq.body.readUtf8())
+                assertEquals("merged", saved.deliveryGate)
+                update.acceptGoalLandingCheck?.let { assertEquals(it, saved.acceptGoalLandingCheck) }
+                update.acceptUnlandedFollowupRequired?.let { assertEquals(it, saved.acceptUnlandedFollowupRequired) }
+                update.handoffRequiresStructure?.let { assertEquals(it, saved.handoffRequiresStructure) }
+            }
+
+            // 3. Server refusal surfaces cleanly as HubFailure so the settings controller can roll back.
+            server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"database busy"}"""))
+            val failure = runCatching {
+                api.updateConfig(AssistantConfigUpdate(handoffRequiresStructure = false))
+            }.exceptionOrNull()
+            assertTrue(failure is HubFailure)
+            assertEquals(500, (failure as HubFailure).status)
+            assertEquals("""{"handoff_requires_structure":false}""", server.takeRequest().body.readUtf8())
+
+            // 4. Older hub omitting the three fields decodes safely to null with effective default false.
+            server.enqueue(MockResponse().setBody("""{"manager":"work","delivery_gate":"merged"}"""))
+            val older = api.config()
+            server.takeRequest()
+            assertNull(older.acceptGoalLandingCheck)
+            assertNull(older.acceptUnlandedFollowupRequired)
+            assertNull(older.handoffRequiresStructure)
+            assertFalse(older.acceptGoalLandingCheckEnabled)
+            assertFalse(older.acceptUnlandedFollowupRequiredEnabled)
+            assertFalse(older.handoffRequiresStructureEnabled)
+            Unit
+        }
+    }
 }

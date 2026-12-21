@@ -5,6 +5,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import persona.core.contracts.ModelNames
 import persona.core.contracts.ModelPick
 import persona.core.contracts.Session
 import persona.core.contracts.api.*
@@ -74,6 +75,7 @@ internal fun resolveConversationLauncherState(
     }
     val effective = activePick?.launcher?.takeIf(String::isNotBlank) ?: baseLauncher
     val activeModel = activePick?.model?.takeIf(String::isNotBlank)
+        ?: session?.requestedModel?.takeIf(String::isNotBlank)
     val overridden = if (synced) activePick != null else (pagePickedLauncher != null || pagePickedModel != null)
     val showChip = isMain || open || (synced && overridden)
     return ConversationLauncherState(
@@ -96,7 +98,8 @@ internal fun conversationLauncherChipModelText(
     val id = modelId?.takeIf(String::isNotBlank) ?: return null
     val listed = listedAgentModel(models, id)
     if (listed != null) return listed.label
-    return if (synced) id else fallbackSelected
+    val friendly = ModelNames.display(id).ifEmpty { id }
+    return if (synced) friendly else fallbackSelected
 }
 
 internal fun planClearToDefault(): ConversationLauncherAction = ConversationLauncherAction.ClearToDefault

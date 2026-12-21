@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -126,9 +127,10 @@ func launcherKindSnapshot(discovered, overrides []assistantwire.ConfiguredLaunch
 		}
 	}
 	if kind == "" {
-		switch name {
-		case "claude", "codex", "traex", "agy":
-			kind = name
+		// The descriptor table is the single source of recognized built-in
+		// names (canonical names and aliases); an unknown wrapper stays unproven.
+		if d, ok := agentdesc.DescriptorForFamily(name); ok {
+			kind = string(d.Identity.Family)
 		}
 	}
 	return kind
@@ -193,6 +195,21 @@ func (c *Component) FitLauncher(ctx context.Context, m assistantwire.Device, own
 	}
 	c.ApplyResolvedToParams(ctx, resolved, params)
 	return FormatLaunchNotices(resolved, c.host.Lang(ctx)), agent, nil
+}
+
+// RetrySourceAgent identifies what ran on the original machine. A failed
+// launcher can still identify its runtime and permission policy. This lookup
+// does not decide whether the source or destination is healthy enough to start.
+func (c *Component) RetrySourceAgent(ctx context.Context, machine, launcher string) StartAgent {
+	if launcher == "" || proto.IsExternalLauncher(launcher) {
+		return StartAgent{}
+	}
+	list, known := c.LaunchersHere(WithUnhidden(WithLauncherStartRead(ctx), launcher), machine)
+	source := c.resolvedStartAgent(ctx, machine, list, known, assistantwire.ResolvedLaunchWire{LegacyLauncher: launcher})
+	// An unavailable inventory still leaves the canonical built-in names
+	// identifiable. Keep overrides and discovered runtimes ahead of that hint.
+	source.Agent = cmp.Or(source.Agent, source.Snapshot, viewAgent(LauncherView{Name: launcher}))
+	return source
 }
 
 // LastSeenAgent is what launcher name runs on machine by the last launcher list the hub saw there (the persisted

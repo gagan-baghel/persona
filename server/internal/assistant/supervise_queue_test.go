@@ -25,9 +25,7 @@ func TestQueuedRoutineSignalsStayQuietWhenTaskWaitsForUser(t *testing.T) {
 	}
 	drainQueuedDigest(t, s, f)
 	got := strings.Join(f.noticesTo("conv1"), "\n")
-	if strings.Contains(got, "Waiting for owner") || !strings.Contains(got, "Still active") {
-		t.Fatalf("queued digest did not follow the current task states: %s", got)
-	}
+	failSupervisionIf(t, strings.Contains(got, "Waiting for owner") || !strings.Contains(got, "Still active"), "queued digest did not follow the current task states: %s", got)
 }
 
 func TestQueuedDigestDropsAcceptedTasks(t *testing.T) {
@@ -58,12 +56,8 @@ func TestReportWakeAfterReview(t *testing.T) {
 			setSuperviseTimings(s, superviseTimings{gather: time.Nanosecond, every: time.Nanosecond, urgent: time.Nanosecond})
 			ctx := t.Context()
 			todo, err := s.createTodo(ctx, "Check the release", "", "conv1", "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.superviseTodo(ctx, todo.ID, "conv1", nil, 0); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, err)
+			requireSupervisionOK(t, s.superviseTodo(ctx, todo.ID, "conv1", nil, 0))
 			at := time.Now().UTC().Add(-time.Minute)
 			s.signal(superviseSignal{Todo: todo.ID, Kind: sigAgentSendReplies, Key: "reply", At: at, To: "conv1", Detail: "The Agent replied"})
 			s.sendDigest(ctx)
@@ -110,19 +104,13 @@ func TestQueuedReportRecheckedAfterParking(t *testing.T) {
 	ctx := t.Context()
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
 	todo, err := s.createTodo(ctx, "Check the release", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.superviseTodo(ctx, todo.ID, "conv1", nil, 0); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
+	requireSupervisionOK(t, s.superviseTodo(ctx, todo.ID, "conv1", nil, 0))
 	at := time.Now().UTC().Add(-time.Minute)
 	g := superviseSignal{Todo: todo.ID, Kind: sigReport, Report: upReportDone, Key: at.Format(time.RFC3339Nano), At: at, Detail: "Earlier Agent report"}
 	s.signal(g)
 	s.sendDigest(ctx)
-	if s.queuedFor("conv1") != 1 {
-		t.Fatal("the busy supervisor did not queue the report")
-	}
+	failSupervisionIf(t, s.queuedFor("conv1") != 1, "the busy supervisor did not queue the report")
 	review := waitingPark()
 	review["todo_id"] = todo.ID
 	if _, err := runJSON(t, s, "conv1", "task_review", review); err != nil {
@@ -139,12 +127,8 @@ func TestQueuedDigestOnlySendsActionableTasks(t *testing.T) {
 	closeTodo(t, s, tasks[0].ID)
 	drainQueuedDigest(t, s, f)
 	notices := f.notices()
-	if len(notices) != 1 || strings.Contains(notices[0], "Accepted example") || !strings.Contains(notices[0], "Actionable example") {
-		t.Fatalf("mixed digest: %q", notices)
-	}
-	if s.queuedFor("conv1") != 0 {
-		t.Fatal("delivered digest remains queued")
-	}
+	failSupervisionIf(t, len(notices) != 1 || strings.Contains(notices[0], "Accepted example") || !strings.Contains(notices[0], "Actionable example"), "mixed digest: %q", notices)
+	failSupervisionIf(t, s.queuedFor("conv1") != 0, "delivered digest remains queued")
 }
 
 func TestQueuedDigestRechecksAfterRestart(t *testing.T) {
@@ -152,9 +136,7 @@ func TestQueuedDigestRechecksAfterRestart(t *testing.T) {
 	closeTodo(t, s, tasks[0].ID)
 	s.relays.mu.Lock()
 	raw, err := json.Marshal(s.relays.st)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	if err = json.Unmarshal(raw, &s.relays.st); err != nil {
 		t.Fatal(err)
 	}
@@ -215,17 +197,13 @@ func TestQueuedDigestKeepsUnreadableTasks(t *testing.T) {
 	s.todos.mu.Unlock()
 	// The relay book is already loaded; the task read is the only failed dependency.
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || s.queuedFor("conv1") != 1 {
-		t.Fatal("unknown task state sent or dropped")
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || s.queuedFor("conv1") != 1, "unknown task state sent or dropped")
 	s.setStore(oldStore)
 	s.todos.mu.Lock()
 	s.todos.loaded = true
 	s.todos.mu.Unlock()
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 1 || s.queuedFor("conv1") != 0 {
-		t.Fatal("pending work did not recover")
-	}
+	failSupervisionIf(t, len(f.notices()) != 1 || s.queuedFor("conv1") != 0, "pending work did not recover")
 }
 
 func TestQueuedDigestKeepsFailedCheckpoint(t *testing.T) {
@@ -236,14 +214,10 @@ func TestQueuedDigestKeepsFailedCheckpoint(t *testing.T) {
 	oldStore := s.storeAccessor()
 	s.setStore(func() Store { return st })
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 0 || s.queuedFor("conv1") != 1 {
-		t.Fatal("failed checkpoint sent or lost work")
-	}
+	failSupervisionIf(t, len(f.notices()) != 0 || s.queuedFor("conv1") != 1, "failed checkpoint sent or lost work")
 	s.setStore(oldStore)
 	drainQueuedDigest(t, s, f)
-	if len(f.notices()) != 1 || strings.Contains(f.notices()[0], "Accepted example") {
-		t.Fatal("checkpoint recovery failed")
-	}
+	failSupervisionIf(t, len(f.notices()) != 1 || strings.Contains(f.notices()[0], "Accepted example"), "checkpoint recovery failed")
 }
 
 func TestQueuedDigestKeepsFollowingOwnerMessage(t *testing.T) {
@@ -254,9 +228,7 @@ func TestQueuedDigestKeepsFollowingOwnerMessage(t *testing.T) {
 	waitFor(t, "following owner message", func() bool { return len(f.notices()) == 1 })
 	// The owner answer can rank ahead of the digest; drain its next idle turn too.
 	drainQueuedDigest(t, s, f)
-	if s.queuedFor("conv1") != 0 {
-		t.Fatal("obsolete digest remains after next idle turn")
-	}
+	failSupervisionIf(t, s.queuedFor("conv1") != 0, "obsolete digest remains after next idle turn")
 	if !strings.Contains(f.notices()[0], "Keep this answer") || strings.Contains(f.notices()[0], "Accepted example") {
 		t.Fatalf("following message: %q", f.notices())
 	}
@@ -265,18 +237,14 @@ func TestQueuedDigestKeepsFollowingOwnerMessage(t *testing.T) {
 func TestQueuedDigestPersistsAcrossServiceRestart(t *testing.T) {
 	ctx := context.Background()
 	database, err := db.Open(ctx, newMigratedDatabase(t, db.AllSets), db.AllSets)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	defer database.Close()
 	s, f := newQuietServiceOn(t, database)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	busy := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking}
 	f.setSessions("server", busy)
 	task, err := s.createTodo(ctx, "Persisted example", "Verify restart", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, task.ID, "conv1", []string{"Verified"}, 0)
 	signals := []superviseSignal{{Todo: task.ID, Kind: sigInterrupted, Key: "cut-off", Detail: "Capacity unavailable"}, {Todo: task.ID, Kind: sigUnjudged, Key: "review", Detail: "Needs review"}}
 	s.updateSupervisePending(func(pending map[string]superviseSignal) {
@@ -284,9 +252,7 @@ func TestQueuedDigestPersistsAcrossServiceRestart(t *testing.T) {
 			pending[g.id()] = g
 		}
 	})
-	if !s.deliverDigest(ctx, s.settings(ctx), "conv1", signals, "", time.Now(), time.Time{}) {
-		t.Fatal("not queued")
-	}
+	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", signals, "", time.Now(), time.Time{}), "not queued")
 	done := true
 	if _, err := database.UpdateTodo(ctx, task.ID, nil, nil, &done, time.Now()); err != nil {
 		t.Fatal(err)
@@ -294,16 +260,12 @@ func TestQueuedDigestPersistsAcrossServiceRestart(t *testing.T) {
 	again, hub := newQuietServiceOn(t, database)
 	again.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	drainQueuedDigest(t, again, hub)
-	if len(hub.notices()) != 0 || again.queuedFor("conv1") != 0 {
-		t.Fatal("persisted accepted task sent or retained")
-	}
+	failSupervisionIf(t, len(hub.notices()) != 0 || again.queuedFor("conv1") != 0, "persisted accepted task sent or retained")
 	var saved relayState
 	if _, err := database.Setting(ctx, relayKey, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if len(saved.Queue["conv1"]) != 0 {
-		t.Fatal("obsolete queue still on disk")
-	}
+	failSupervisionIf(t, len(saved.Queue["conv1"]) != 0, "obsolete queue still on disk")
 }
 
 func TestQueuedDigestUncertainDeliveryKeepsIdentity(t *testing.T) {
@@ -321,25 +283,17 @@ func TestQueuedDigestUncertainDeliveryKeepsIdentity(t *testing.T) {
 			}
 			closeTodo(t, s, tasks[0].ID)
 			drainQueuedDigest(t, s, f)
-			if len(f.notices()) != 0 {
-				t.Fatal("uncertain send repeated under a new identity")
-			}
+			failSupervisionIf(t, len(f.notices()) != 0, "uncertain send repeated under a new identity")
 			if landed {
-				if s.queuedFor("conv1") != 0 {
-					t.Fatal("confirmed old delivery remains queued")
-				}
+				failSupervisionIf(t, s.queuedFor("conv1") != 0, "confirmed old delivery remains queued")
 			} else {
 				s.relays.mu.Lock()
 				defer s.relays.mu.Unlock()
 				q := s.relays.st.Queue["conv1"]
-				if len(q) != 1 || q[0].Looks != relayLookLimit || q[0].LookAfter.IsZero() {
-					t.Fatalf("want an uncertain payload after the final check, got %+v", q)
-				}
+				failSupervisionIf(t, len(q) != 1 || q[0].Looks != relayLookLimit || q[0].LookAfter.IsZero(), "want an uncertain payload after the final check, got %+v", q)
 				got := q[0]
 				got.Looks, got.LookAfter = msg.Looks, msg.LookAfter
-				if got != msg {
-					t.Fatal("uncertain payload changed")
-				}
+				failSupervisionIf(t, got != msg, "uncertain payload changed")
 			}
 		})
 	}
@@ -348,9 +302,7 @@ func TestQueuedDigestUncertainDeliveryKeepsIdentity(t *testing.T) {
 func TestQueuedDigestDoesNotRememberDrainedSignals(t *testing.T) {
 	s, f, _ := queuedDigestFixture(t, "Reviewed example")
 	drainQueuedDigest(t, s, f)
-	if len(s.queuedDigestSignals("conv1")) != 0 {
-		t.Fatal("already delivered signals could be merged into a later digest")
-	}
+	failSupervisionIf(t, len(s.queuedDigestSignals("conv1")) != 0, "already delivered signals could be merged into a later digest")
 }
 
 func TestLegacyQueuedDigestDoesNotHoldRelayWhileWaitingForSupervise(t *testing.T) {
@@ -406,17 +358,13 @@ func TestQueuedDigestRefreshKeepsPersistedDeliveryID(t *testing.T) {
 	drainQueuedDigest(t, s, f)
 	s.relays.mu.Lock()
 	raw, err := json.Marshal(s.relays.st)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	if err = json.Unmarshal(raw, &s.relays.st); err != nil {
 		t.Fatal(err)
 	}
 	refreshed := s.relays.st.Queue["conv1"][0]
 	s.relays.mu.Unlock()
-	if refreshed.Text == original.Text || relayMsgID("conv1", refreshed) != relayMsgID("conv1", original) {
-		t.Fatal("refresh changed the persisted once-only delivery identity")
-	}
+	failSupervisionIf(t, refreshed.Text == original.Text || relayMsgID("conv1", refreshed) != relayMsgID("conv1", original), "refresh changed the persisted once-only delivery identity")
 	if ids := triesOf(f, tries); len(ids) != 1 || ids[0] != relayMsgID("conv1", original) {
 		t.Fatalf("delivery ids: %q", ids)
 	}

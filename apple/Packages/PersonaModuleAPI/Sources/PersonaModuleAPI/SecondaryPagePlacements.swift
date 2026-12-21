@@ -6,14 +6,16 @@ public protocol SecondaryPlacementAction: RawRepresentable, CaseIterable, Sendab
     static var region: SecondaryPlacementRegion { get }
     var defaultVisibility: UIPlacementVisibility { get }
     var isHostedOnMac: Bool { get }
+    var macDefaultVisibility: UIPlacementVisibility { get }
 }
 
 public extension SecondaryPlacementAction {
     var id: UIPlacementID { UIPlacementID(rawValue) }
     var isHostedOnMac: Bool { false }
+    var macDefaultVisibility: UIPlacementVisibility { defaultVisibility }
 
     func defaultVisibility(on scope: AppleUIPlacementScope) -> UIPlacementVisibility {
-        scope == .mac && isHostedOnMac ? .pinned : defaultVisibility
+        scope == .mac && isHostedOnMac ? macDefaultVisibility : defaultVisibility
     }
 
     /// A secondary page follows its native layout until a person chooses a placement for this device.
@@ -23,6 +25,7 @@ public extension SecondaryPlacementAction {
 }
 
 public enum SecondaryPlacementRegion: String, CaseIterable, Sendable {
+    case sidebarConversations = "core/navigation.sidebar-conversations"
     case inboxList = "core/inbox.list-toolbar"
     case inboxDetail = "core/inbox.detail-toolbar"
     case taskBoard = "core/tasks.board-toolbar"
@@ -53,6 +56,7 @@ public enum SecondaryPlacementRegion: String, CaseIterable, Sendable {
 
     private var allActions: [any SecondaryPlacementAction] {
         switch self {
+        case .sidebarConversations: SidebarConversationPlacement.allCases
         case .inboxList: InboxListPlacement.allCases
         case .inboxDetail: InboxDetailPlacement.allCases
         case .taskBoard: TaskBoardPlacement.allCases
@@ -67,6 +71,18 @@ public enum SecondaryPlacementRegion: String, CaseIterable, Sendable {
         case .filePreview: FilePreviewPlacement.allCases
         case .webPreview: WebPreviewPlacement.allCases
         }
+    }
+}
+
+public enum SidebarConversationPlacement: String, CaseIterable, SecondaryPlacementAction {
+    case directionBadge = "core/navigation.conversation-row-direction-badge"
+
+    public static let region = SecondaryPlacementRegion.sidebarConversations
+    public var defaultVisibility: UIPlacementVisibility { .hidden }
+    public var isHostedOnMac: Bool { true }
+
+    public func shows(in projection: UIPlacementProjection?) -> Bool {
+        visibility(in: projection, native: defaultVisibility) == .pinned
     }
 }
 
@@ -141,6 +157,7 @@ public enum AgentDirectoryPlacement: String, CaseIterable, SecondaryPlacementAct
         }
     }
     public var isHostedOnMac: Bool { self == .search || self == .filters }
+    public var macDefaultVisibility: UIPlacementVisibility { .pinned }
 }
 
 public enum AgentRowPlacement: String, CaseIterable, SecondaryPlacementAction {

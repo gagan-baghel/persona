@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settingcard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -59,6 +60,19 @@ func (r BatchRequest) Reason() string         { return r.reason }
 func (r BatchRequest) UserQuote() string      { return r.userQuote }
 func (r BatchRequest) Raw() json.RawMessage   { return r.raw }
 
+// PrepareBatchProfile rereads the profile for a menu proposal without expiring
+// the published profile or its pairing. Other batches keep their lazy reload.
+func (b *ProfileCache[P]) PrepareBatchProfile(ctx context.Context, req BatchRequest, store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any), unread error) error {
+	if !slices.ContainsFunc(req.changes, func(c BatchChange) bool { return c.key == "labs."+mainContextMenu.id }) {
+		b.Expire()
+		return nil
+	}
+	if _, ok := b.load(ctx, store, withDigest, logf, true); !ok {
+		return unread
+	}
+	return nil
+}
+
 // BatchCardEntry describes one effective change rendered onto a batch approval card.
 type BatchCardEntry struct {
 	title     string
@@ -95,6 +109,7 @@ func (e BatchCardEntry) Preview() *Preview { return e.preview }
 
 // PreparedSetting is the opaque dry-run result of preparing one non-tasks.trust managed setting.
 type PreparedSetting struct {
+	layoutRestore       json.RawMessage
 	changed             bool
 	noopSummary         string
 	entry               BatchCardEntry
@@ -110,6 +125,9 @@ func NewPreparedSettingNoop(summary string) PreparedSetting {
 
 // NewPreparedSetting builds an effective prepared setting result.
 func NewPreparedSetting(entry BatchCardEntry, class proto.DecisionClass, applyChecksProposal bool, apply func(context.Context) (string, error)) PreparedSetting {
+	if !class.Valid() {
+		class = proto.SettingDecisionClass(entry.key, entry.action, false)
+	}
 	return PreparedSetting{
 		changed:             true,
 		entry:               entry,
@@ -119,9 +137,15 @@ func NewPreparedSetting(entry BatchCardEntry, class proto.DecisionClass, applyCh
 	}
 }
 
+// WithLayoutRestore binds the inverse to the exact proposal ApplyBatch will execute.
+func (p PreparedSetting) WithLayoutRestore(restore json.RawMessage) PreparedSetting {
+	p.layoutRestore = restore
+	return p
+}
+
 // BatchHooks bridges pure batch orchestration to the assistant service without widening Host.
 type BatchHooks struct {
-	withPlanCtx       func(context.Context) context.Context
+	withPlanCtx       func(context.Context, BatchRequest) (context.Context, error)
 	checkLocation     func(context.Context, string, string, json.RawMessage) error
 	loadTrust         func(context.Context) (map[string]bool, map[string]TrustHome, error)
 	lookupTrustDevice func(context.Context, string) TrustDevice
@@ -132,7 +156,7 @@ type BatchHooks struct {
 
 // NewBatchHooks constructs a BatchHooks value.
 func NewBatchHooks(
-	withPlanCtx func(context.Context) context.Context,
+	withPlanCtx func(context.Context, BatchRequest) (context.Context, error),
 	checkLocation func(context.Context, string, string, json.RawMessage) error,
 	loadTrust func(context.Context) (map[string]bool, map[string]TrustHome, error),
 	lookupTrustDevice func(context.Context, string) TrustDevice,
@@ -161,6 +185,7 @@ type batchPlanItem struct {
 
 // BatchPlan holds a completely validated batch ready for confirmation or execution.
 type BatchPlan struct {
+	layoutRestore json.RawMessage
 	items         []batchPlanItem
 	entries       []BatchCardEntry
 	skipped       []string
@@ -206,7 +231,11 @@ func (p *BatchPlan) ReplacementKey() string {
 func PrepareBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchHooks) (*BatchPlan, error) {
 	planCtx := ctx
 	if hooks.withPlanCtx != nil {
-		planCtx = hooks.withPlanCtx(ctx)
+		var err error
+		planCtx, err = hooks.withPlanCtx(ctx, req)
+		if err != nil {
+			return nil, err
+		}
 	}
 	seenNonTrust := map[string]struct{ key, action, value string }{}
 	type pendingTrust struct {
@@ -218,6 +247,7 @@ func PrepareBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks Batc
 	var trustHomes map[string]TrustHome
 	var trustSteps []pendingTrust
 	var items []batchPlanItem
+	var layoutRestore json.RawMessage
 	var skipped []string
 	var batchClass proto.DecisionClass
 	anySensitive := false
@@ -333,6 +363,9 @@ func PrepareBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks Batc
 			skipped = append(skipped, msg)
 			continue
 		}
+		if c.key == UIPlacementsKey {
+			layoutRestore = prep.layoutRestore
+		}
 		batchClass = proto.HigherDecisionClass(batchClass, prep.decisionClass)
 		anySensitive = anySensitive || prep.entry.sensitive
 		items = append(items, batchPlanItem{
@@ -370,6 +403,7 @@ func PrepareBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks Batc
 		extraDigest = TrustDigest(initialTrust, workingTrust)
 	}
 	return &BatchPlan{
+		layoutRestore: layoutRestore,
 		items:         items,
 		entries:       entries,
 		skipped:       skipped,
@@ -419,6 +453,11 @@ func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchH
 			if appliedCount == 0 {
 				return "", runErr
 			}
+			// The approval coordinator interprets these sentinels as "nothing
+			// applied". After a successful item they describe only the failed item.
+			if errors.Is(runErr, approval.ErrStale) || errors.Is(runErr, approval.ErrNotApplied) {
+				runErr = errors.New(runErr.Error())
+			}
 			return "", fmt.Errorf("applied %d of %d changes before %s failed: %w", appliedCount, len(fresh.items), it.entry.key, runErr)
 		}
 		appliedCount++
@@ -428,7 +467,7 @@ func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchH
 }
 
 // RunBatch validates req, asks for a single approval card when changes are needed, and applies
-// all changes atomically on approval.
+// the approved changes in order, reporting partial completion across resources.
 func RunBatch(
 	ctx context.Context,
 	h approvalHost,
@@ -471,10 +510,11 @@ func RunBatch(
 		durable = buildDurable(card, replacement, deniedText, unansweredText, plan)
 	}
 	op := approval.Operation{
-		Replacement: replacement,
-		Denied:      deniedText,
-		Unanswered:  unansweredText,
-		Durable:     durable,
+		LayoutRestore: plan.layoutRestore,
+		Replacement:   replacement,
+		Denied:        deniedText,
+		Unanswered:    unansweredText,
+		Durable:       durable,
 		Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
 			return ApplyBatch(ctx, req, l, hooks, plan, plan.Summary(), plan.Digest())
 		},

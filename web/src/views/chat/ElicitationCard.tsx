@@ -3,6 +3,7 @@
 // What the agent is waiting on (questions, plans, permissions, terminal dialogs, MCP forms and links), as Beautiful UI's Approval Card.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Choice } from "./Choice";
+import { cardLinkWords } from "./card-links";
 import { offersHandBack } from "../../lib/card-actions";
 import type { Interaction } from "../../lib/types";
 import { defaults, elicitationDraft, elicitationResolution, elicitationSource, fields, numberInputMode, saveElicitationDraft, urlHost, urlTarget, validate, type ElicitationAction, type Field, type Values } from "../../lib/elicitation";
@@ -139,7 +140,7 @@ function ElicitationField({ field: f, value, error, onChange }: { field: Field; 
   return (
     <div role={text ? undefined : "group"} aria-labelledby={text ? undefined : `${id}-label`} className="flex flex-col gap-1">
       <label id={`${id}-label`} htmlFor={text ? id : undefined} className="text-tree-row font-medium text-ink">{label}</label>
-      {f.description && <span className="text-label leading-snug text-ink-3">{f.description}</span>}
+      {f.description && <span className="text-label leading-snug [overflow-wrap:anywhere] text-ink-3">{cardLinkWords(f.description)}</span>}
       {f.type === "boolean" ? (
         <div className="flex gap-3">
           {([true, false] as const).map((b) => (

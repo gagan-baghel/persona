@@ -487,11 +487,11 @@ class ComposerImageLimitsTest {
     @Test fun chineseImageLimitStringsFormatCleanly() {
         assertEquals("一次最多 20 张", context.getString(R.string.chat_composer_photo_limit, 20))
         assertEquals("一次最多 4 个视频", context.getString(R.string.chat_composer_video_limit, 4))
-        assertEquals("这些图加起来太大了，没法一起发送", context.getString(R.string.chat_composer_photos_too_large))
-        assertEquals("一条消息最多 20 张图，另外 1 张作为文件发送", context.getString(R.string.chat_composer_photos_as_files_one, 20))
-        assertEquals("一条消息最多 20 张图，另外 3 张作为文件发送", context.getString(R.string.chat_composer_photos_as_files_other, 20, 3))
-        assertEquals("这些图加起来太大了，其中 1 张作为文件发送", context.getString(R.string.chat_composer_photos_bytes_as_files_one))
-        assertEquals("这些图加起来太大了，其中 2 张作为文件发送", context.getString(R.string.chat_composer_photos_bytes_as_files_other, 2))
+        assertEquals("所选图片总大小超出限制，无法一起发送。", context.getString(R.string.chat_composer_photos_too_large))
+        assertEquals("单条消息最多包含 20 张图片，其余 1 张将作为文件发送。", context.getString(R.string.chat_composer_photos_as_files_one, 20))
+        assertEquals("单条消息最多包含 20 张图片，其余 3 张将作为文件发送。", context.getString(R.string.chat_composer_photos_as_files_other, 20, 3))
+        assertEquals("所选图片总大小超出限制，其中 1 张将作为文件发送。", context.getString(R.string.chat_composer_photos_bytes_as_files_one))
+        assertEquals("所选图片总大小超出限制，其中 2 张将作为文件发送。", context.getString(R.string.chat_composer_photos_bytes_as_files_other, 2))
     }
 
     @Config(qualifiers = "ja")

@@ -19,9 +19,9 @@ afterEach(() => {
   host.remove();
 });
 
-function Demo() {
+function Demo({ disabled = false }: { disabled?: boolean }) {
   const [v, setV] = useState("a");
-  return <Segmented label="pick" value={v} onChange={setV} options={[{ v: "a", label: "A" }, { v: "b", label: "B" }]} />;
+  return <Segmented label="pick" value={v} onChange={setV} disabled={disabled} options={[{ v: "a", label: "A" }, { v: "b", label: "B" }]} />;
 }
 const radio = (name: string) => Array.from(host.querySelectorAll<HTMLElement>('[role="radio"]')).find((e) => e.textContent === name)!;
 
@@ -31,6 +31,18 @@ describe("segmented control", () => {
     expect(host.querySelector('[role="radiogroup"]')?.getAttribute("aria-label")).toBe("pick");
     expect(radio("A").getAttribute("aria-checked")).toBe("true");
     act(() => radio("B").click());
+    expect(radio("B").getAttribute("aria-checked")).toBe("true");
+    expect(radio("A").getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("uses the shared arrow navigation and ignores keys while the whole group is disabled", () => {
+    act(() => root.render(<Demo />));
+    radio("A").focus();
+    act(() => radio("A").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
+    expect(radio("B").getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(radio("B"));
+    act(() => root.render(<Demo disabled />));
+    act(() => radio("B").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
     expect(radio("B").getAttribute("aria-checked")).toBe("true");
     expect(radio("A").getAttribute("aria-checked")).toBe("false");
   });
@@ -118,6 +130,34 @@ describe("segmented track resize observer", () => {
     expect(ro.watched.has(seg("a")) && ro.watched.has(c)).toBe(true);
   });
 
+  it("reads no layout when it re-renders with the same segment chosen, and measures once another one is chosen (#36378)", async () => {
+    await act(async () => root.render(<Track segs={["a", "b"]} sel="a" tick={0} />));
+    let reads = 0;
+    for (const [name, box] of [["a", { x: 2, w: 40 }], ["b", { x: 44, w: 52 }]] as const) {
+      Object.defineProperty(seg(name), "offsetWidth", { configurable: true, get: () => (reads++, box.w) });
+      Object.defineProperty(seg(name), "offsetLeft", { configurable: true, value: box.x });
+    }
+    for (let i = 1; i <= 3; i++) await act(async () => root.render(<Track segs={["a", "b"]} sel="a" tick={i} />));
+    expect(reads).toBe(0);
+    await act(async () => root.render(<Track segs={["a", "b"]} sel="b" tick={4} />));
+    expect(reads).toBeGreaterThan(0);
+    expect(host.querySelector<HTMLElement>('[data-testid="seg-thumb"]')!.style.transform).toBe("translate(44px, 0px)");
+  });
+
+  it("measures again when a segment before the chosen one goes", async () => {
+    await act(async () => root.render(<Track segs={["a", "b", "c"]} sel="c" />));
+    lay(seg("a"), { x: 2, w: 40 });
+    lay(seg("b"), { x: 44, w: 40 });
+    const c = { x: 86, w: 40 };
+    lay(seg("c"), c);
+    await act(async () => FakeResizeObserver.all[0].fire());
+    const thumb = () => host.querySelector<HTMLElement>('[data-testid="seg-thumb"]')!;
+    expect(thumb().style.transform).toBe("translate(86px, 2px)");
+    c.x = 44;
+    await act(async () => root.render(<Track segs={["a", "c"]} sel="c" />));
+    expect(thumb().style.transform).toBe("translate(44px, 2px)");
+  });
+
   it("moves the thumb when a segment is resized", async () => {
     await act(async () => root.render(<Track segs={["a", "b"]} sel="b" />));
     const a = { x: 2, w: 40 };
@@ -140,7 +180,7 @@ describe("segmented track resize observer", () => {
 
 // A value picked in a row that is not the shared Segmented (the sidebar's computers, a map's routes): the same keys
 // through onSegmentKey (#24539).
-function Picker({ onPick }: { onPick: (v: string) => void }) {
+function Picker({ onPick, disabled = [] }: { onPick: (v: string) => void; disabled?: string[] }) {
   const ids = ["all", "mac", "nas"];
   const [v, setV] = useState("all");
   const choose = (id: string) => { setV(id); onPick(id); };
@@ -148,6 +188,7 @@ function Picker({ onPick }: { onPick: (v: string) => void }) {
     <SegmentedTrack role="radiogroup" label="computers" thumbClassName="">
       {ids.map((id, i) => (
         <button key={id} type="button" role="radio" aria-checked={v === id} tabIndex={v === id ? 0 : -1} data-selected={v === id}
+          disabled={disabled.includes(id)} aria-disabled={disabled.includes(id) || undefined}
           onClick={() => choose(id)} onKeyDown={(e) => onSegmentKey(e, i, ids.length, (j) => choose(ids[j]!))}>{id}</button>
       ))}
     </SegmentedTrack>
@@ -155,10 +196,13 @@ function Picker({ onPick }: { onPick: (v: string) => void }) {
 }
 
 describe("onSegmentKey", () => {
+  const press = (k: string) => act(() => {
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  });
+
   it("chooses with Arrow keys, Home and End, wrapping, and moves the focus with the choice", () => {
     const picked = vi.fn();
     act(() => root.render(<Picker onPick={picked} />));
-    const press = (k: string) => act(() => { (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })); });
     radio("all").focus();
     press("ArrowRight");
     expect(document.activeElement).toBe(radio("mac"));
@@ -172,5 +216,32 @@ describe("onSegmentKey", () => {
     press("Enter");
     expect(picked.mock.calls.map(([v]) => v)).toEqual(["mac", "nas", "all", "nas", "all", "nas"]);
     expect([...host.querySelectorAll<HTMLElement>('[role="radio"]')].map((r) => r.tabIndex)).toEqual([-1, -1, 0]);
+  });
+
+  it("skips native-disabled and aria-disabled segments in both directions and at both edges", () => {
+    const picked = vi.fn();
+    act(() => root.render(<Picker onPick={picked} disabled={["mac"]} />));
+    radio("all").focus();
+    press("ArrowRight");
+    expect(document.activeElement).toBe(radio("nas"));
+    expect(radio("nas").getAttribute("aria-checked")).toBe("true");
+    press("ArrowRight");
+    expect(document.activeElement).toBe(radio("all"));
+    press("ArrowLeft");
+    expect(document.activeElement).toBe(radio("nas"));
+    press("Home");
+    expect(document.activeElement).toBe(radio("all"));
+    press("End");
+    expect(document.activeElement).toBe(radio("nas"));
+    act(() => root.render(<Picker onPick={picked} disabled={["all"]} />));
+    radio("nas").focus();
+    press("Home");
+    expect(document.activeElement).toBe(radio("mac"));
+    radio("all").focus();
+    act(() => root.render(<Picker onPick={picked} disabled={["mac", "nas"]} />));
+    press("End");
+    expect(document.activeElement).toBe(radio("all"));
+    expect(picked.mock.calls.map(([v]) => v)).toEqual(["nas", "all", "nas", "all", "nas", "mac", "all"]);
+    expect(radio("mac").getAttribute("aria-checked")).toBe("false");
   });
 });

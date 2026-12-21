@@ -87,7 +87,7 @@ class AgentListFixtureTest internal constructor(private val fixture: ListFixture
     private fun fiveSections(expected: JsonObject, input: JsonObject): JsonElement {
         val byId = input.sessions().associateBy { it.id }
         val keys = listOf("error", "needs", "done", "working", "idle")
-        val titles = mapOf("needs" to "需要你", "error" to "出错", "working" to "工作中", "done" to "已完成", "idle" to "空闲")
+        val titles = mapOf("needs" to "需要你", "error" to "出错", "working" to "进行中", "done" to "已完成", "idle" to "空闲")
         val settings = input.obj("settings")
         val folds = settings.strings("folded").toSet()
         val groups = expected.objects("groups")

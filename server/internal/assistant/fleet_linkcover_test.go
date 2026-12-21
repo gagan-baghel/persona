@@ -75,10 +75,10 @@ func (cf *coverFlow) raise(t *testing.T, ix proto.Interaction) {
 // appRings is the desktop's app given the last summary: it hands the notification of every card listed as notifying to
 // Notification Center and confirms it (a card in More, or one no summary lists, it has nothing to show of).
 func (cf *coverFlow) appRings() {
-	all := cf.d.handedAttention()
+	all := handedAttention(cf.d)
 	for _, it := range all[len(all)-1].Items {
 		if it.Notify && it.InteractionID != "" {
-			cf.d.confirm(it.InteractionID)
+			confirmCards(cf.d, it.InteractionID)
 		}
 	}
 }

@@ -33,7 +33,12 @@ var linkRestart, nodeRestart = 5 * time.Second, 10 * time.Second
 // ending the task (install, uninstall, signing out) ends them too, and a supervisor the task starts again never finds
 // the old ones still running. It writes what it does to link-service.log, persona-link's own errors included; the
 // node's log goes to node-attach.log, as on Linux.
+// Like every other command it goes by e.goos: an env that is not a Windows computer (a test's) gets the answer of
+// supervise_other.go, never this computer's run lock, job object and restart loops, which do not return (#32502).
 func supervise(e *env, args []string) error {
+	if e.goos != "windows" {
+		return link.NewTextError("link-cli.supervise_not_windows", nil)
+	}
 	withNode := true
 	for _, a := range args {
 		if a != "--no-node" {

@@ -404,7 +404,7 @@ func TestDeleteRouteSweepUsesModuleLifecycle(t *testing.T) {
 	runCtx, stopRun := context.WithCancel(context.Background())
 	h := &shutdownRouteHost{Service: r.s, ctx: runCtx, mux: http.NewServeMux(), entered: make(chan struct{}), probe: make(chan struct{}),
 		requestErr: make(chan error, 1), finished: make(chan error, 1), release: make(chan struct{})}
-	s := New(h)
+	s := New(h, h.knobs)
 	s.Routes(r.s.engineFor)
 	defer func() {
 		h.releaseCall()

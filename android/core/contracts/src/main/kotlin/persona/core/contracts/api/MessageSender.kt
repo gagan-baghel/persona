@@ -61,6 +61,15 @@ interface MessageSender : MessageSendReceiptSource {
         require(images.isEmpty()) { "Inline image attachments are not supported" }
         send(session, text, clientMessageId, clearDraft, launcher, model, via)
     }
+
+    /** Sends with optional explicit [steer] intent (`true` = steer, `false` = queue, `null` = omit). */
+    suspend fun send(
+        session: SessionKey, text: String, clientMessageId: String, clearDraft: String?,
+        launcher: String?, model: String?, via: String?, images: List<ImagePayload>,
+        steer: Boolean?,
+    ) {
+        send(session, text, clientMessageId, clearDraft, launcher, model, via, images)
+    }
     /**
      * [send] for the user's own message from a chat whose session shows a launcher switch waiting
      * (`pending_switch`, docs/protocol/protocol.md "Switching a running Agent to another provider"): it goes with

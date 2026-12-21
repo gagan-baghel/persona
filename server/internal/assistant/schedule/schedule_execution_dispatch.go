@@ -10,12 +10,78 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// WorkoutRouting is the destination policy for one automatic workout report. Its fields stay private so the
+// package's application records keep a stable shape; callers read the policy through its methods. The zero value
+// uses ordinary scheduling and has no destination to save or release.
+type WorkoutRouting struct {
+	ongoing bool
+	release func()
+	keep    func(ref assistantwire.SessionRef, replacedSource bool)
+}
+
+// nativeThreadStartedError is a briefing's failure to send its prompt after its native thread was made
+// (startBriefingInNativeSession): a retry of the run would make another empty thread, so the node's preparation timeout
+// is not retried there (isTransientPreDeliveryError).
+type nativeThreadStartedError struct{ error }
+
+func (e nativeThreadStartedError) Unwrap() error { return e.error }
+
+// DailyWorkoutRouting saves a workout chat for the report's training day.
+func DailyWorkoutRouting(keep func(assistantwire.SessionRef, bool)) WorkoutRouting {
+	return WorkoutRouting{keep: keep}
+}
+
+// OngoingWorkoutRouting holds the ongoing chat selection until the scheduled attempt ends.
+func OngoingWorkoutRouting(release func(), keep func(assistantwire.SessionRef, bool)) WorkoutRouting {
+	return WorkoutRouting{ongoing: true, release: release, keep: keep}
+}
+
+// UsesOngoingChat reports whether the report must continue the persisted ongoing main chat.
+func (r WorkoutRouting) UsesOngoingChat() bool { return r.ongoing }
+
+// Release frees the ongoing chat selection. It is safe to call on a zero value and more than once is the caller's
+// concern (the lock token itself is one-shot).
+func (r WorkoutRouting) Release() {
+	if r.release != nil {
+		r.release()
+	}
+}
+
+// Keep records the conversation that actually carried the report.
+func (r WorkoutRouting) Keep(ref assistantwire.SessionRef, replacedSource bool) {
+	if r.keep != nil {
+		r.keep(ref, replacedSource)
+	}
+}
+
+func (t Task) HealthWorkoutReport() bool {
+	return t.WorkoutID != "" && t.Space == identity.SpaceHealth
+}
+
+func ongoingWorkoutUnavailable(err error, sid string) bool {
+	var refusal *rpc.Error
+	return err != nil && (err.Error() == "conversation "+sid+" is gone" ||
+		errors.Is(err, assistantwire.ErrNoDevice) || errors.Is(err, db.ErrConversationDeleted) ||
+		errors.As(err, &refusal) && refusal.Code == "conversation_deleted")
+}
+
+// followupCompact reports whether a follow-up into machine/sid should ask the runtime to compact before the text
+// goes in: the conversation's latest reply filled most of its context window, so a message sent into it as it is can
+// be refused by the model service (a bare 400) and replayed for nothing. A runtime that cannot compact ignores the
+// ask, and a conversation whose context is unknown or has headroom keeps the send exactly as before.
+func (c *Component) followupCompact(ctx context.Context, machine, sid string) bool {
+	sess, ok := c.host.Session(ctx, machine, sid)
+	return ok && proto.ContextNearlyFull(int(sess.ContextTokens), int(sess.ContextWindow))
+}
 
 // Task-specific wire parameters and execution evidence stay together; runTask owns the scheduling lifecycle.
 func (c *Component) taskSourceParams(ctx context.Context, t Task, text, cwd string, lang i18n.Lang) (map[string]any, error) {
@@ -23,15 +89,27 @@ func (c *Component) taskSourceParams(ctx context.Context, t Task, text, cwd stri
 	if cwd != "" {
 		params["cwd"], params["task_execution"] = cwd, true
 	}
+	if c.followupCompact(ctx, t.MachineID, t.SessionID) {
+		params["compact_if_full"] = true
+	}
 	err := c.host.SendModel(ctx, t.MachineID, t.SessionID, params, lang)
 	params["model_source"] = modelhttp.Source{Role: "routine", Todo: t.TodoID, Routine: t.ID}.Safe()
 	return params, err
 }
 
 func TaskResumeParams(t Task, text string, ex TaskExecution) map[string]any {
+	return TaskResumeParamsFor(t, text, ex, false)
+}
+
+// TaskResumeParamsFor is TaskResumeParams with the compaction fallback: compactIfFull asks the node to compact a
+// nearly full conversation with the runtime's own command before the text goes in (a followupCompact result).
+func TaskResumeParamsFor(t Task, text string, ex TaskExecution, compactIfFull bool) map[string]any {
 	params := map[string]any{"model_source": modelhttp.Source{Role: "routine", Todo: t.TodoID, Routine: t.ID}, "session_id": t.RunSessionID, "text": text, "message_source": TaskMessageSource(t), "permission_mode": t.PermissionMode, "resume_only": true, "cwd": ex.Cwd, "task_execution": true}
 	if ex.LegacyCompatible {
 		params[devicewire.LegacyTaskExecution] = true
+	}
+	if compactIfFull {
+		params["compact_if_full"] = true
 	}
 	return params
 }
@@ -48,7 +126,7 @@ func (c *Component) startScheduledConversation(ctx context.Context, task, snapsh
 		if clean {
 			c.NoteCleanRound(newID, task.ID)
 		}
-		c.NoteRound(ex.MachineID, newID, task.ID, task.RunGrantBasis, startedAt, snapshot)
+		c.noteRunRound(ex.MachineID, newID, task.ID, task.RunGrantBasis, task.promptRunID, startedAt, snapshot)
 	}
 	sess, err := c.host.StartTaskConversation(ctx, task, text, ex, newID)
 	matched := newID != "" && sess.SessionID == newID && sess.MachineID == ex.MachineID
@@ -56,7 +134,7 @@ func (c *Component) startScheduledConversation(ctx context.Context, task, snapsh
 		c.EndRound(ex.MachineID, newID, task.ID)
 	}
 	if err == nil && !matched {
-		c.NoteRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, startedAt, snapshot)
+		c.noteRunRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, task.promptRunID, startedAt, snapshot)
 	}
 	return sess, err != nil && c.host.SendUnknown(err), err
 }
@@ -70,7 +148,7 @@ func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snap
 		return sess, false, errors.New("briefing startup did not identify a session on the selected machine")
 	}
 	task.RunSessionID = sess.SessionID
-	params := TaskResumeParams(task, text, ex)
+	params := TaskResumeParamsFor(task, text, ex, c.followupCompact(ctx, sess.MachineID, sess.SessionID))
 	if dispatch.onceID != "" {
 		params["once_id"] = dispatch.onceID
 	}
@@ -78,10 +156,10 @@ func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snap
 	if err := c.host.Models().FinishModel(ctx, "task."+task.ID, params, launched); err != nil {
 		return sess, false, err
 	}
-	c.NoteRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, time.Now(), snapshot)
+	c.noteRunRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, task.promptRunID, time.Now(), snapshot)
 	if err := c.resumeOwn(ctx, sess.MachineID, sess.SessionID, params, task.PromptSelections, dispatch); err != nil {
 		c.EndRound(sess.MachineID, sess.SessionID, task.ID)
-		return sess, c.host.SendUnknown(err), err
+		return sess, c.host.SendUnknown(err), nativeThreadStartedError{err}
 	}
 	sess.Status, sess.State = proto.StatusWorking, proto.StateWorking
 	return sess, false, nil

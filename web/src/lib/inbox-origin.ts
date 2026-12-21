@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
-import { loadRoutedItem, useInbox, type InboxItem } from "./inbox";
+import { useInbox, type InboxItem } from "./inbox";
+import { loadRoutedItem } from "./inbox-more";
 import { sameManager } from "./manager-choice";
 import { useStore } from "./store";
 import type { AssistantInfo, Session } from "./types";
@@ -105,16 +106,18 @@ export function inboxOriginForSession(mid: string, sid: string, input: InboxOrig
 export function useInboxOrigin(mid: string, sid: string, session: Session | undefined): InboxOrigin | undefined {
   const sessions = useStore((state) => state.sessions);
   const assistant = useStore((state) => state.assistant);
-  const items = useInbox((state) => state.items);
-  const history = useInbox((state) => state.history);
-  const loaded = useInbox((state) => state.loaded);
+  // A named origin is authoritative. Only older sessions lacking a direct reference need the reverse
+  // lookup through handling and chain links.
+  const direct = session?.origin === "inbox" && Boolean(nonEmptyRef(session.origin_ref));
+  const items = useInbox((state) => state.items, !direct);
+  const history = useInbox((state) => state.history, false);
   const origin = useMemo(() => inboxOriginForSession(mid, sid, { session, sessions, assistant, items, history }),
     [mid, sid, session, sessions, assistant, items, history]);
   const id = origin?.id;
   const manager = origin?.manager;
   const found = origin && [items, history].some((rows) => rows.some((row) => row.id === id && sameManager(row.manager, manager)));
   useEffect(() => {
-    if (id && loaded && !found) void loadRoutedItem(id, manager);
-  }, [id, manager, loaded, found]);
+    if (id && !found) void loadRoutedItem(id, manager);
+  }, [id, manager, found]);
   return origin;
 }

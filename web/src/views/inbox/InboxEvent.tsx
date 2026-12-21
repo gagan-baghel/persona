@@ -7,7 +7,8 @@ import {
   actOnSuggestion, autoStartNotice, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, isContinueAgentSuggestion, preparing, safeSuggestionLinks, suggestionButtons, suggestionTitle,
   type AgentConfirmOptions, type ChainEntry, type ChainTap, type InboxSuggestion, type InboxSuggestionLink,
 } from "../../lib/inbox-events";
-import { getInbox, handOffToMain, isDone, itemKey, itemPath, itemRequest, itemRoute, reloadInbox, replaceItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { isDone, itemKey, itemRoute, reloadInbox, sameItem, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { getInbox, handOffToMain, itemPath, itemRequest, replaceItem, suggestionAct } from "../../lib/inbox-more";
 import { conversationRoute } from "../../lib/conversation-page";
 import { api, ApiError, errorText } from "../../lib/api";
 import { markdownBody, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
@@ -308,7 +309,7 @@ export function EventBody({ item, onSource, embedded = false, scope, resolveHref
       <div className={cx("mx-auto flex max-w-[760px] flex-col px-4 sm:px-6", embedded ? "gap-3 py-3" : "gap-4 py-4")}>
         {(!done || now !== undefined || hasConversation) && <HandlingLine key={itemKey(item)} item={item} now={now} scope={scope} resolveHref={resolveHref} onRouteClick={onRouteClick} />}
         {done && now === undefined && item.done_by === "manager" && !hasConversation && (
-          <p className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2" data-event-manager-done>
+          <p className="flex flex-wrap items-center gap-2 text-tree-row text-ink-2" data-event-manager-done>
             <Icon name="check" size={13} stroke={2.4} className="shrink-0 text-green" />
             {t("inbox-inboxevent.manager_done")}
             {threadState && <ThreadStateBadge state={threadState} />}
@@ -543,7 +544,7 @@ function HandlingLine({ item, now, scope, resolveHref, onRouteClick }: { item: I
   return (
     <div className="flex flex-col gap-2">
       {showPreparing ? (
-        <div className="flex min-w-0 flex-col gap-2 rounded-[10px] bg-inset p-3 text-[12.5px] shadow-hairline sm:flex-row sm:items-center" data-event-preparing>
+        <div className="flex min-w-0 flex-col gap-2 rounded-[10px] bg-inset p-3 text-tree-row shadow-hairline sm:flex-row sm:items-center" data-event-preparing>
           <div className="flex min-w-0 items-center gap-2 sm:flex-1">
             <Spinner size={12} />
             <Shimmer className="min-w-0 truncate">{now ?? t("inbox-inboxevent.preparing")}</Shimmer>
@@ -552,7 +553,7 @@ function HandlingLine({ item, now, scope, resolveHref, onRouteClick }: { item: I
           {actions}
         </div>
       ) : failed ? (
-        <div className="flex min-w-0 flex-col gap-2 rounded-[10px] bg-red-tint p-3 text-[12.5px] text-red sm:flex-row sm:items-start" role="status" data-event-failed>
+        <div className="flex min-w-0 flex-col gap-2 rounded-[10px] bg-red-tint p-3 text-tree-row text-red sm:flex-row sm:items-start" role="status" data-event-failed>
           <div className="flex min-w-0 items-start gap-2 sm:flex-1">
             <Icon name="warning" size={14} className="mt-px shrink-0" />
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -563,7 +564,7 @@ function HandlingLine({ item, now, scope, resolveHref, onRouteClick }: { item: I
           {actions}
         </div>
       ) : word ? (
-        <div className="flex min-w-0 flex-col gap-2 text-[12.5px] text-ink-2 sm:flex-row sm:items-center" data-event-handling={h?.state ?? (done ? "done" : undefined)} data-event-now={effectiveNow === undefined ? undefined : item.now} data-follow-target={waitingTarget?.kind}>
+        <div className="flex min-w-0 flex-col gap-2 text-tree-row text-ink-2 sm:flex-row sm:items-center" data-event-handling={h?.state ?? (done ? "done" : undefined)} data-event-now={effectiveNow === undefined ? undefined : item.now} data-follow-target={waitingTarget?.kind}>
           <div className="flex min-w-0 items-center gap-2 sm:flex-1">
             {done ? <Icon name="check" size={13} stroke={2.4} className="shrink-0 text-green" /> : (waiting || h?.state === "waiting") ? <Icon name="clock" size={13} className="shrink-0 text-ink-3" /> : working ? <Spinner size={12} /> : null}
             <div className={cx("flex min-w-0 items-center gap-2", (effectiveNow !== undefined || waitingTarget) && "flex-wrap")}>
@@ -610,7 +611,7 @@ function HandlingLine({ item, now, scope, resolveHref, onRouteClick }: { item: I
               disabled={acting}
               placeholder={t("inbox-inboxevent.say_placeholder")}
               aria-label={t("inbox-inboxdetail.say_something")}
-              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3"
+              className="min-w-0 flex-1 bg-transparent text-tree-row text-ink outline-none placeholder:text-ink-3"
               data-event-say-input
               {...ime.handlers}
               onBlur={ime.onBlur}
@@ -997,7 +998,7 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
                 disabled={busy}
                 placeholder={t("inbox-inboxevent.say_placeholder")}
                 aria-label={t("inbox-inboxevent.say")}
-                className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3"
+                className="min-w-0 flex-1 bg-transparent text-tree-row text-ink outline-none placeholder:text-ink-3"
                 data-suggestion-say
                 {...ime.handlers}
                 onBlur={ime.onBlur}
@@ -1217,7 +1218,7 @@ function ChainRow({ item, e, tap, onTap, agentState }: { item: InboxItem; e: Cha
           onClick={press}
           disabled={!goes && !expandable}
           aria-expanded={!goes && expandable ? open : undefined}
-          className={cx("flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[12.5px]", goes || expandable ? cx("hover:bg-field", reported ? "text-ink-2" : "text-ink") : cx("cursor-default", reported ? "text-ink-2" : "text-ink"))}
+          className={cx("flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-tree-row", goes || expandable ? cx("hover:bg-field", reported ? "text-ink-2" : "text-ink") : cx("cursor-default", reported ? "text-ink-2" : "text-ink"))}
         >
           <span className="min-w-[34px] shrink-0 text-submeta whitespace-nowrap text-ink-3 tabular-nums">{chainTime(e.at)}</span>
           <ChainIcon item={item} e={e} />
@@ -1236,7 +1237,7 @@ function ChainRow({ item, e, tap, onTap, agentState }: { item: InboxItem; e: Cha
         )}
       </div>
       {open && (
-        <div className="mx-1.5 mb-1 flex flex-col gap-1 rounded-[10px] bg-inset px-3 py-2 text-[12.5px] leading-relaxed text-ink-2" data-chain-detail>
+        <div className="mx-1.5 mb-1 flex flex-col gap-1 rounded-[10px] bg-inset px-3 py-2 text-tree-row leading-relaxed text-ink-2" data-chain-detail>
           {e.detail && <p className="whitespace-pre-wrap">{e.detail}</p>}
           {(e.messages ?? []).map((m, i) => (
             // an assistant row's message: its whole text is above (#9041), so three lines say which
@@ -1263,7 +1264,7 @@ function Related({ item }: { item: InboxItem }) {
       <ul className="flex flex-col gap-0.5">
         {list.map((r) => (
           <li key={r.id}>
-            <button type="button" onClick={() => openFromInbox(itemRoute({ id: r.id, manager: item.manager }))} className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] whitespace-nowrap text-ink hover:bg-field">
+            <button type="button" onClick={() => openFromInbox(itemRoute({ id: r.id, manager: item.manager }))} className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-tree-row whitespace-nowrap text-ink hover:bg-field">
               <Icon name={r.source === "mail" ? "mail" : "link"} size={12} className="shrink-0 text-ink-3" />
               <span className="truncate">{r.title}</span>
             </button>

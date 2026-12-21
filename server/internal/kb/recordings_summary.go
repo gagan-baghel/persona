@@ -214,7 +214,7 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 			if err := st.AppendLog(pr.Slug, now, "录音 · "+cur.Name, u); err != nil {
 				e.logf("project %s: %v", pr.Slug, err)
 			} else {
-				pr.Dirty = true
+				pr.markDirty()
 			}
 		}
 		_ = st.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, false)

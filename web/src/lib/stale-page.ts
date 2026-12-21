@@ -101,6 +101,11 @@ export class RevWatch {
   get unread(): boolean {
     return this.moves > this.read;
   }
+
+  /** The latest revision heard, if any. */
+  get value(): number | undefined {
+    return this.rev ?? undefined;
+  }
 }
 
 /** What the asks so far say about the stream. */

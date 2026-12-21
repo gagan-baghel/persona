@@ -22,14 +22,16 @@ describe("the delegated-answer card", () => {
 
   it("loads the chat-delegate words its readers need before they run, and only those", () => {
     // Interactions.tsx is an early entry (#23535): its import waits for the early catalog, so the words it reads are
-    // eager through either list. The card's own words are in neither: its chunk waits for the whole catalog.
+    // eager through either list. The card's own words are in neither: its chunk waits for the whole catalog. Since
+    // #31985 the early entry reads the question card's lines from lib/delegate-lines.ts; the rest of lib/delegate.ts
+    // (the answer-again form and its error words) loads only with the card, so its words are the card's own.
     const eager = startupMatcher([...startup, ...early]);
     expect(startup).not.toContain("chat-delegate");
     expect(early).not.toContain("chat-delegate");
-    const readers = ["./Interactions.tsx", "../../lib/delegate.ts", "../../lib/card-answer.ts", "../../ui/RecommendedTag.tsx"].flatMap((f) => keys(read(f)));
+    const readers = ["./Interactions.tsx", "../../lib/delegate-lines.ts", "../../lib/card-answer.ts", "../../ui/RecommendedTag.tsx"].flatMap((f) => keys(read(f)));
     expect(readers.length).toBeGreaterThan(10);
     for (const k of readers) expect(eager(k), k).toBe(true);
-    const own = keys(read("./Delegated.tsx")).filter((k) => !readers.includes(k));
+    const own = ["./Delegated.tsx", "../../lib/delegate.ts"].flatMap((f) => keys(read(f))).filter((k) => !readers.includes(k));
     expect(own.length).toBeGreaterThan(5);
     for (const k of own) expect(eager(k), k).toBe(false);
   });

@@ -12,7 +12,8 @@ import { resetChatTapGuardForTest } from "./card-tap-guard";
 import { InteractionCard } from "./Interactions";
 
 const api = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[], gone: false }));
-vi.mock("../../lib/ops", () => ({ apiOp: vi.fn(async (_: string, init: { json: Record<string, unknown> }) => {
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/ops")>(), apiOp: vi.fn(async (_: string, init: { json: Record<string, unknown> }) => {
   api.calls.push(init.json);
   if (api.gone) throw new ApiError(410, "The caller stopped waiting", { status: "cancelled" });
   return {};

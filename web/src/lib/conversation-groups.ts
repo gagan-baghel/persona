@@ -93,7 +93,30 @@ const subscribe = (fn: () => void) => {
   return () => listeners.delete(fn);
 };
 
-export const groupPreview = (profile: AssistantInfo | null | undefined) => preview.profile === profile ? preview : empty;
+const groupSnapshots = new WeakMap<AssistantInfo, object>();
+const groupSnapshot = (profile: AssistantInfo) => groupSnapshots.get(profile) ?? profile;
+
+export function withRuntimeConversations(profile: AssistantInfo, conversations: Session[]): AssistantInfo {
+  const next = { ...profile, conversations };
+  if (conversations.length === profile.conversations.length && conversations.every((row, index) => {
+    const before = profile.conversations[index];
+    return row === before || (row.machine_id === before.machine_id && row.session_id === before.session_id
+      && row.manager === before.manager && row.assistant === before.assistant && row.origin === before.origin
+      && row.archived === before.archived && row.deleted === before.deleted && sameTags(row.tags, before.tags));
+  })) {
+    const snapshot = groupSnapshots.get(profile) ?? {};
+    groupSnapshots.set(profile, snapshot);
+    groupSnapshots.set(next, snapshot);
+  }
+  return next;
+}
+
+export function sameGroupProfile(profile: AssistantInfo, current: AssistantInfo) {
+  return groupSnapshot(profile) === groupSnapshot(current);
+}
+
+export const groupPreview = (profile: AssistantInfo | null | undefined) =>
+  profile && preview.profile && sameGroupProfile(profile, preview.profile) ? preview : empty;
 export function useGroupPreview(profile: AssistantInfo | null | undefined) {
   const read = () => groupPreview(profile);
   return useSyncExternalStore(subscribe, read, read);

@@ -17,7 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -26,12 +26,12 @@ import (
 )
 
 type devicesCacheHub struct {
-	Hub
+	Hub   Hub
 	reads atomic.Int32
 	list  func(read int32) (json.RawMessage, error)
 }
 
-func (h *devicesCacheHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *devicesCacheHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Device == DeviceAll && p.Method == DeviceDevicesList {
 		read := h.reads.Add(1)
 		if h.list != nil {
@@ -44,7 +44,7 @@ func (h *devicesCacheHub) DeviceCall(ctx context.Context, p DeviceCall) (json.Ra
 func newDevicesCacheService(t *testing.T) (*Service, *devicesCacheHub, *fakeHub) {
 	t.Helper()
 	h := &devicesCacheHub{Hub: newFakeHub()}
-	s := New(Options{Hub: h, Logf: testLogf(t)})
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, deviceCall: h.deviceCall}, Logf: testLogf(t)})
 	freezeDeviceListCache(s)
 	return s, h, h.Hub.(*fakeHub)
 }
@@ -187,17 +187,21 @@ func TestDevicesListCacheBusUpdates(t *testing.T) {
 	params := json.RawMessage(`{}`)
 	requireCachedDevice(t, s, cached, "first", true)
 	name = "after config"
-	b.Client().OnConnecting()(devicewire.EventConfig, params)
+	events, _ := b.Client().OnConnecting()
+	events(devicewire.EventConfig, params)
 	requireCachedDevice(t, s, cached, name, true)
 	name = "after update"
-	if err := b.event(ctx, busEvent{name: assistantwire.EventUpdated, params: params}); err != nil {
+	if err := b.event(ctx, busEvent{name: assistantwire.EventUpdated, params: json.RawMessage(`{"assistant":{"machines":["machine"]}}`)}); err != nil {
 		t.Fatal(err)
 	}
 	requireCachedDevice(t, s, cached, name, true)
 	name = "after hello"
-	if err := b.onHello(params); err != nil {
+	_, hello := b.Client().OnConnecting()
+	if err := hello(params); err != nil {
 		t.Fatal(err)
 	}
+	requireCachedDevice(t, s, cached, name, true)
+	events(devicewire.EventConfig, params) // late configuration on the retired connection
 	requireCachedDevice(t, s, cached, name, true)
 	if got := h.reads.Load(); got != 4 {
 		t.Fatalf("devices.list calls = %d; want one read per inventory state", got)
@@ -393,7 +397,7 @@ func TestDevicesListCacheItemsRelay(t *testing.T) {
 				seg := reloadSegment("one", 1, "main-chat", "claude", "claude", "active")
 				seg.SourceHistory = "h1"
 				logical := &memLogicalStore{convs: map[[2]string]*db.LogicalConversation{
-					{"server", "main-chat"}: {MachineID: "server", SessionID: "main-chat", History: variant.history, Epoch: 1, Segments: []conversationlog.Segment{seg}},
+					{"server", "main-chat"}: {MachineID: "server", SessionID: "main-chat", History: variant.history, Epoch: 1, Segments: []logwire.Segment{seg}},
 				}}
 				s.setStore(func() Store {
 					return struct {

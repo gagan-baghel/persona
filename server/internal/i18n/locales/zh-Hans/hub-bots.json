@@ -36,5 +36,13 @@
   "meeting_config_bot_capability": "请先在开发者后台为应用开启机器人能力，然后再开通会议权限。",
   "meeting_config_incompatible": "当前应用无法通过接口自动开通会议能力。请尝试使用申请链接，或在开发者后台手工创建一个企业自建应用重新配对。",
   "meeting_config_unreachable": "暂时无法连接开放平台更新会议权限，请稍后重试，或使用申请链接在开发者后台手动开通。",
-  "meeting_config_skipped": "私有部署环境不支持自动配置应用权限。请在你的开放平台后台手动添加会议权限和事件并发布版本。"
+  "meeting_config_skipped": "私有部署环境不支持自动配置应用权限。请在你的开放平台后台手动添加会议权限和事件并发布版本。",
+  "token_source_choose_again": "这个应用的令牌由扩展提供。要换成别的应用或换区域，请为它重新选择令牌来源，或填写它的 App Secret。",
+  "token_provider_needed": "请选择提供令牌的扩展",
+  "token_source_needs_app": "请先填写应用的 App ID",
+  "token_source_failed": "扩展没能为这个应用拿到可用的令牌，设置未改动：{error}",
+  "token_source_no_register": "这个机器人的令牌由扩展提供，不能在这里新建应用。请先把机器人切回 App Secret。",
+  "token_source_not_extension": "这个机器人用的是 App Secret，没有可测试的扩展。",
+  "token_source_test_failed": "扩展没能为这个应用拿到可用的令牌：{error}",
+  "token_source_app_locked": "令牌由扩展提供期间，App ID 和平台保持不变。要换成别的应用，请先切回它的 App Secret，或先清除这个应用。"
 }

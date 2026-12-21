@@ -5,7 +5,9 @@ import test from 'node:test';
 
 registerHooks({
   resolve(specifier,context,next) {
-    if (specifier.endsWith('/core/PhoneSettingsPermissions')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/PhoneSettingsPermissions') || specifier.endsWith('/core/IdleCloseSettings') || specifier.endsWith('/core/AutomationGovernanceGuards')) {
+      return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    }
     if (context.parentURL?.endsWith('/PhoneAgentSettings.ets') && specifier==='./Wire')
       return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
     return next(specifier,context);
@@ -165,5 +167,36 @@ test('a delayed string acknowledgement cannot clear newer typing, identical rety
     assert.equal(writes(),1);
     if(edit==='same-again'){await draft.save(form,target);assert.equal(draft.key,'');assert.equal(writes(),1);}
     if(edit==='another-owner'){await draft.save(form,target);assert.ok(draft.isEditing(current,'model'));assert.equal(writes(),1);}
+  }
+});
+
+test('Wave 63 R8 (Reviewer B s24 P1): setDoneCloseMinutes rolls back optimistic value when manager changes mid-flight', async () => {
+  for (const outcome of ['resolve', 'reject']) {
+    let entered, release, rejectPut;
+    const sending = new Promise((r) => { entered = r; });
+    const gate = new Promise((res, rej) => { release = res; rejectPut = rej; });
+    const env = harness(async (path, method) => {
+      if (path === '/api/v1/assistant' && method === 'PUT') {
+        entered();
+        await gate;
+        return { done_close_minutes: 60, manager: 'mgr-a', owner_editable: true };
+      }
+      return { done_close_minutes: 30, manager: 'mgr-a', owner_editable: true };
+    });
+    env.model.profile.manager = '';
+    env.model.rosterDefaultId = 'mgr-a';
+    const form = new PhoneAgentSettings();
+    await form.open(env.model, 'phone_agent_followup');
+    assert.equal(form.doneCloseMinutes(), 30);
+    const pending = form.setDoneCloseMinutes(60);
+    await sending;
+    assert.equal(form.doneCloseMinutes(), 60);
+    // Simulate rosterDefaultId changing mid-flight (live() becomes false while ownsSlot() stays true).
+    env.model.rosterDefaultId = 'mgr-b';
+    if (outcome === 'resolve') release();
+    else rejectPut(new Error('network_fail'));
+    assert.equal(await pending, false);
+    assert.equal(form.doneCloseMinutes(), 30, `must roll back optimistic value on ${outcome}`);
+    assert.equal(form.saving, false);
   }
 });

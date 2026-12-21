@@ -1,4 +1,0 @@
-{
-  "description": "Approved policy exceptions only. Each record names a rule, target ID, reason, issue URL, UTC expiry date (expires) and approval link. This is not a source of legacy exemptions.",
-  "exceptions": []
-}

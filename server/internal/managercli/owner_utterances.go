@@ -81,7 +81,7 @@ func localHub(ctx context.Context, method, path string, body []byte) (int, []byt
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	req.Header = managerconf.CLIHubHeaders(req.URL.Path, cfg.Token)
 	req.Header.Set("Accept-Language", string(i18n.Terminal().Or(i18n.En)))
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

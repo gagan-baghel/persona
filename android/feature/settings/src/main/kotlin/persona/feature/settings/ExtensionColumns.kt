@@ -1,5 +1,6 @@
 package persona.feature.settings
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,10 +15,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -29,7 +36,9 @@ import androidx.compose.ui.unit.Dp
 import persona.core.contracts.api.ExtensionView
 import persona.core.contracts.api.ExtensionViewItem
 import persona.core.contracts.api.ExtensionViewSection
+import persona.core.contracts.generated.ExtensionComponentSpan
 import persona.core.designsystem.*
+import persona.core.designsystem.icons.PersonaIcons
 import kotlin.math.floor
 
 // UI version 8 (#9158, docs/extensions/extensions.md "UI version 8"): a dashboard page's columns layout, and a section's
@@ -79,12 +88,26 @@ internal object ExtensionColumns {
         return if (asked == 1) 1 else count(width, gap = Tokens.Space.flush).coerceAtMost(asked)
     }
 
-    /** A run of a section's items in lines of [perLine] rows, in reading order; anything but a row takes a line of its own. */
+    fun singleColumn(item: ExtensionViewItem): Boolean = when (item.span) {
+        ExtensionComponentSpan.Full -> false
+        ExtensionComponentSpan.Auto -> true
+        else -> item.type == "row" || item.type == "field"
+    }
+
+    fun inRun(section: ExtensionViewSection, item: ExtensionViewItem): Boolean =
+        ExtensionViewText.grouped(item) || sideBySide(section) && (item.type == "field" || item.span == ExtensionComponentSpan.Auto)
+
+    fun runEnd(section: ExtensionViewSection, items: List<ExtensionViewItem>, start: Int): Int {
+        var end = start + 1
+        if (inRun(section, items[start])) while (end < items.size && inRun(section, items[end])) end++
+        return end
+    }
+
     fun lines(items: List<ExtensionViewItem>, perLine: Int): List<List<ExtensionViewItem>> {
         val out = mutableListOf<List<ExtensionViewItem>>()
         var line = mutableListOf<ExtensionViewItem>()
         items.forEach { item ->
-            if (item.type != "row") {
+            if (!singleColumn(item)) {
                 if (line.isNotEmpty()) out += line.also { line = mutableListOf() }
                 out += listOf(item)
             } else {
@@ -97,7 +120,7 @@ internal object ExtensionColumns {
     }
 
     /** The section has a head beyond its plain title: an icon or a link. */
-    fun head(section: ExtensionViewSection): Boolean = !section.icon.isNullOrBlank() || hasLink(section)
+    fun head(section: ExtensionViewSection): Boolean = section.collapsible == true || !section.icon.isNullOrBlank() || hasLink(section)
 
     /** A link that can be pressed: words and an action (or a page it pushes or opens). */
     fun hasLink(section: ExtensionViewSection): Boolean =
@@ -124,8 +147,11 @@ internal fun extensionPageContentWidth(maxWidth: Dp): Dp {
 internal fun ExtensionPageWidth(view: ExtensionView?, content: @Composable (columns: Int, fullWidth: Boolean) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columnsView = view?.layout == "columns"
-        val columns = if (columnsView) ExtensionColumns.count(extensionPageContentWidth(maxWidth)) else 1
-        content(columns, columnsView)
+        val width = extensionPageContentWidth(maxWidth)
+        val wideForm = view?.sections?.any { section ->
+            ExtensionColumns.perLine(section.columns, width) == 3 && section.items.any { it.type == "field" }
+        } == true
+        content(if (columnsView) ExtensionColumns.count(width) else 1, columnsView || wideForm)
     }
 }
 
@@ -165,13 +191,26 @@ internal fun SectionLink(section: ExtensionViewSection, state: ExtensionViewStat
  * its end (UI version 8). A section with neither is drawn exactly as before.
  */
 @Composable
-internal fun SectionHead(section: ExtensionViewSection, state: ExtensionViewState, handle: ExtensionViewHandle, modifier: Modifier = Modifier) {
-    val title = section.title?.takeIf { it.isNotBlank() }.orEmpty()
+internal fun SectionHead(section: ExtensionViewSection, state: ExtensionViewState, handle: ExtensionViewHandle,
+                         fold: MutableState<Boolean>?, modifier: Modifier = Modifier) {
+    val title = section.title?.takeIf { it.isNotBlank() } ?: if (fold != null) stringResource(R.string.settings_ext_section) else ""
     val icon = !section.icon.isNullOrBlank()
     val link = ExtensionColumns.hasLink(section)
-    JSectionHeader(title, modifier, leading = if (icon) ({ SectionIcon(section) }) else null,
+    JSectionHeader(title, modifier, open = fold?.value?.not(), onClick = fold?.let { { it.value = !it.value } },
+        leading = if (fold != null || icon) ({
+            if (fold != null) {
+                val turn by animateFloatAsState(if (fold.value) 0f else 90f,
+                    PersonaTheme.motion.enter(), label = "section fold")
+                JIcon(PersonaIcons.disclosure, null, Modifier.rotate(turn), size = Tokens.Space.m, tint = PersonaTheme.palette.ink2, decorative = true)
+            }
+            if (icon) SectionIcon(section)
+        }) else null,
         action = if (link) ({ SectionLink(section, state, handle) }) else null)
 }
+
+@Composable
+internal fun rememberFold(section: ExtensionViewSection): MutableState<Boolean>? =
+    if (section.collapsible == true) rememberSaveable(section.key, section.title) { mutableStateOf(section.collapsed == true) } else null
 
 /**
  * A section's title in a card (an overview card, an assistant's view, a card of a columns view): its icon, the title
@@ -217,11 +256,19 @@ internal fun SideBySideRows(section: ExtensionViewSection, items: List<Extension
                 val draw: @Composable () -> Unit = {
                     // the gap keeps rows apart where a style's rows have no side padding of their own (brief)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
-                        line.forEach { item -> Box(Modifier.weight(1f)) { key(item.key) { GroupedItem(item, state, handle.of(item)) } } }
-                        if (line.first().type == "row") repeat(per - line.size) { Spacer(Modifier.weight(1f)) }
+                        line.forEach { item -> Box(Modifier.weight(1f)) {
+                            key(item.key ?: item.name) {
+                                if (ExtensionViewText.grouped(item)) GroupedItem(item, state, handle.of(item))
+                                else StandaloneItem(item, state, handle.of(item), first = true)
+                            }
+                        } }
+                        if (ExtensionColumns.singleColumn(line.first())) repeat(per - line.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
-                if (card) CardDivided(index, draw) else JGroupItem(GroupPosition.of(index, lines.size)) { draw() }
+                if (line.any { !ExtensionViewText.grouped(it) }) {
+                    if (index > 0) Spacer(Modifier.padding(top = Tokens.Space.s))
+                    draw()
+                } else if (card) CardDivided(index, draw) else JGroupItem(GroupPosition.of(index, lines.size)) { draw() }
             }
         }
     }
@@ -233,10 +280,10 @@ private fun CardItems(section: ExtensionViewSection, items: List<ExtensionViewIt
     var i = 0
     while (i < items.size) {
         val start = i
-        if (ExtensionViewText.grouped(items[i])) while (i < items.size && ExtensionViewText.grouped(items[i])) i++ else i++
+        i = ExtensionColumns.runEnd(section, items, start)
         val run = items.subList(start, i)
         val top = if (start == 0) Modifier else Modifier.padding(top = Tokens.Space.s)
-        if (ExtensionViewText.grouped(run.first())) {
+        if (ExtensionColumns.inRun(section, run.first())) {
             if (ExtensionColumns.sideBySide(section)) SideBySideRows(section, run, state, handle, top, card = true)
             else Column(top.fillMaxWidth()) { run.forEachIndexed { index, item -> key(item.key) { CardDivided(index) { GroupedItem(item, state, handle.of(item)) } } } }
         } else run.forEach { item ->
@@ -261,7 +308,11 @@ internal fun ExtensionSectionCard(index: Int, section: ExtensionViewSection, sta
     val items = state.visibleItems(section).filter { stream || ExtensionViewText.drawable(it) }
     CompositionLocalProvider(LocalExtensionCard provides true) {
         Column(Modifier.fillMaxWidth().padding(bottom = Tokens.Space.s), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-            SectionCardHead(section, state, sectionHandle, Modifier.padding(start = rowPadding, end = rowPadding, top = Tokens.Space.s), card = true)
+            val fold = handle.fold(section, index)
+            val header = Modifier.padding(start = rowPadding, end = rowPadding, top = Tokens.Space.s)
+            if (fold == null) SectionCardHead(section, state, sectionHandle, header, card = true)
+            else SectionHead(section, state, sectionHandle, fold, header)
+            if (fold?.value == true) return@Column
             if (items.isNotEmpty()) Column(Modifier.fillMaxWidth()) { CardItems(section, items, state, handle) }
             if (section.more?.action?.id?.isNotEmpty() == true) {
                 JDivider(Modifier.padding(horizontal = rowPadding))

@@ -33,22 +33,22 @@ func conversationsInvalid(method, message string) error {
 	return &rpc.Error{Code: bus.CodeInvalidParams, Message: method + ": " + message}
 }
 
-// entrySourceID is a ledger entry's id derived from parts, the same for the same parts (the root's
-// entries_sources.go).
+// entrySourceID is a ledger entry's id derived from parts, the same for the same parts (entries_sources.go, which
+// moved from the root to internal/assistant/entrysources and keeps its own there).
 func entrySourceID(parts ...string) string {
 	b, _ := json.Marshal(parts)
 	sum := sha256.Sum256(b)
 	return "entry_" + hex.EncodeToString(sum[:16])
 }
 
-// entriesStore is the ledger as the store has it (the root's entries.go).
+// entriesStore is the ledger as the store has it (internal/assistant/entries's Ledger).
 type entriesStore interface {
 	AppendAssistantEntry(context.Context, proto.AssistantEntry) (proto.AssistantEntry, error)
 	ListAssistantEntries(context.Context, proto.AssistantEntriesParams, bool) (proto.AssistantEntriesResult, error)
 	AssistantEntry(context.Context, string) (proto.AssistantEntry, error)
 }
 
-// entriesDB is the store's ledger; nil without the manager database (the root's entries.go).
+// entriesDB is the store's ledger; nil without the manager database (internal/assistant/entries's DB).
 func (c *Component) entriesDB() entriesStore {
 	st, _ := c.host.Store().(entriesStore)
 	return st

@@ -21,10 +21,10 @@ type ChannelStore struct {
 func (store *ChannelStore) HasChannelAdmission(_ context.Context, id, messageID string) (bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	return store.hasChannelAdmissionLocked(id, messageID), nil
+	return hasChannelAdmissionLocked(store, id, messageID), nil
 }
 
-func (store *ChannelStore) hasChannelAdmissionLocked(id, messageID string) bool {
+func hasChannelAdmissionLocked(store *ChannelStore, id, messageID string) bool {
 	for _, row := range store.admissions {
 		if row.Channel == id && row.MessageID == messageID {
 			return true
@@ -36,7 +36,7 @@ func (store *ChannelStore) hasChannelAdmissionLocked(id, messageID string) bool 
 func (store *ChannelStore) InsertChannelAdmission(ctx context.Context, row db.ChannelAdmission, settings map[string]any) (int64, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if store.hasChannelAdmissionLocked(row.Channel, row.MessageID) {
+	if hasChannelAdmissionLocked(store, row.Channel, row.MessageID) {
 		return 0, nil
 	}
 	if err := store.PutSettings(ctx, settings); err != nil {

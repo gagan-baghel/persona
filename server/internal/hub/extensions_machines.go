@@ -8,6 +8,9 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/extterminal"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -141,6 +144,43 @@ func (h *Hub) hubMachinesStatus(from string, raw json.RawMessage) (wire.Machines
 		break
 	}
 	return res, nil
+}
+
+// execMachines is what machines.exec (hub/extterminal) reads of this hub's computers.
+func (h *Hub) execMachines() extterminal.Machines {
+	return extterminal.NewMachines(h.entryOwnerKnown, h.machinePending, func(id string) (extterminal.Machine, bool) {
+		m := h.localMachine(id)
+		if m == nil {
+			return extterminal.Machine{}, false
+		}
+		return extterminal.NewMachine(m.cfg.ID, m.isOnline(), m.hasCapability, m.call), true
+	})
+}
+
+// extTerminalCall hands a client's extension terminal frame to its manager (hub/extterminal).
+func (h *Hub) extTerminalCall(c *client) extterminal.Call {
+	return func(ctx context.Context, manager string, env extwire.ExtTerminalClientEnvelope) error {
+		_, err := buswire.Call(ctx, h.managerCaller(manager), extwire.ExtTerminalMethod, extwire.ExtTerminalCall{Who: h.uiPrincipal(c), Envelope: env})
+		return err
+	}
+}
+
+// A manager's frame for one connection: queued there only, never broadcast or kept for replay.
+func init() {
+	handleBusEvent(extwire.EventExtTerminal, func(h *Hub, bus *busConn, params json.RawMessage) {
+		who, frame, ok := extterminal.Event(params, h.hubID(), bus.managerID())
+		if !ok {
+			return
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for c := range h.clients {
+			if p := h.uiPrincipal(c); p.Connection == who.Connection && p.Principal == who.Principal && c.role == roleFull && c.extTerm.Asked(bus.managerID()) {
+				c.queue(frame)
+				return
+			}
+		}
+	})
 }
 
 func mapAddMachineRPCError(err error) error {

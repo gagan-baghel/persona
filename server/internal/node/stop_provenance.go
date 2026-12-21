@@ -6,20 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-func (s *stateFile) stopped(id string, cause proto.StopCause) {
+func (s *stateFile) stopped(id string, cause proto.StopCause) (at int64) {
 	s.update(id, func(v *sessionState) bool {
 		v.StopCause = cause
-		v.StopCauseAt = max(time.Now().UnixNano(), v.StopCauseAt+1)
+		at = max(time.Now().UnixNano(), v.StopCauseAt+1)
+		v.StopCauseAt = at
 		return true
 	})
+	return at
 }
 
 // clearStopAfterAssistantInput retires the Stop or Exit from before an accepted input.
@@ -37,7 +39,7 @@ func (s *stateFile) clearStopAfterAssistantInput(id string, previousStopAt int64
 
 // A new running observation invalidates the previous stopped-session capability.
 func (n *Node) observedRunning(id string) {
-	release, ok := n.recovery.tryLock(id)
+	release, ok := n.execution().Recovery().TryTake(id)
 	if !ok {
 		return // Never clear a user stop while its close/quit is still in progress.
 	}
@@ -52,11 +54,8 @@ func (n *Node) recordRunning(id string) {
 	delete(n.freshForks, id) // a branch seen running has run, whichever way it started (a Resume as well as a message)
 	n.mu.Unlock()
 	n.state.update(id, func(v *sessionState) bool {
-		changed := false
-		if v.FreshFork {
-			v.FreshFork = false
-			changed = true
-		}
+		changed := v.FreshFork
+		v.FreshFork = false
 		if v.StopCause != proto.StopUnknown {
 			v.StopCause = proto.StopUnknown
 			v.StopCauseAt = max(now.UnixNano(), v.StopCauseAt+1)
@@ -78,25 +77,25 @@ const (
 	restartWindow = 2 * ranAtEvery
 )
 
-// state.put is one-way. Verify the cause before closing or consuming a stopped
-// capability: a failed save must not revive old recovery permission after a restart.
+// Verify the exact revision sent by state.put before changing the terminal or consuming a resume.
 func (n *Node) saveStopCause(ctx context.Context, id string, cause proto.StopCause) error {
 	if cause == proto.StopUser {
 		n.noteAgyStopped(id) // an agy pane's conversation is listed as stopped next (agystopped.go)
 	}
-	n.state.stopped(id, cause)
-	want, known := n.state.get(id)
-	if !known || n.peer == nil {
+	at := n.state.stopped(id, cause)
+	if _, known := n.state.get(id); (at == 0 && !known) || n.peer == nil {
 		return nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, stateLoadTimeout)
 	defer cancel()
-	var saved struct {
-		Sessions map[string]sessionState `json:"sessions"`
-	}
-	err := n.peer.Call(cctx, "state.load", map[string]any{}, &saved)
+	var saved stateFile
+	err := n.peer.Call(cctx, "state.load", map[string]string{"stop_session_id": id}, &saved)
 	got, ok := saved.Sessions[id]
-	if err != nil || !ok || got.StopCause != cause || got.StopCauseAt != want.StopCauseAt {
+	cur, _ := n.state.get(id)
+	if err != nil || !ok || at == 0 || got.StopCause != cause || got.StopCauseAt != at ||
+		cur.StopCause != cause || cur.StopCauseAt != at {
+		n.logf("session %s: stop_not_saved err=%v found=%t saved=%s@%d want=%s@%d local=%s@%d",
+			short(id), err, ok, got.StopCause, got.StopCauseAt, cause, at, cur.StopCause, cur.StopCauseAt)
 		return refusal("stop_not_saved", "The stop state could not be saved. Nothing was started, stopped or closed; try again.", nil)
 	}
 	return nil
@@ -145,7 +144,7 @@ func (n *Node) noteGatewayRunning(s *proto.Session) {
 	if kind == "" || (s.TurnErrorKind != "" && s.TurnErrorKind != kind) || s.UpdatedAt.IsZero() || s.UpdatedAt.After(time.Now()) {
 		return
 	}
-	release, ok := n.recovery.tryLock(s.SessionID)
+	release, ok := n.execution().Recovery().TryTake(s.SessionID)
 	if !ok {
 		return
 	}
@@ -176,7 +175,7 @@ func (n *Node) noteGatewayStop(s *proto.Session) {
 	default:
 		return
 	}
-	release, ok := n.recovery.tryLock(s.SessionID)
+	release, ok := n.execution().Recovery().TryTake(s.SessionID)
 	if !ok {
 		return
 	}
@@ -277,49 +276,22 @@ const resumeSettle = 5 * time.Minute
 
 // resumeStarts remembers, in memory, the resumes whose outcome was uncertain. A node that starts again forgets them:
 // by then its listing shows whether the Agent came up.
-type resumeStarts struct {
-	mu sync.Mutex
-	at map[string]time.Time
-}
+type resumeStarts struct{ sessionexec.RecentStarts }
 
 // begin notes a resume of id starting at now. done ends it: a start that ran nothing for sure lets the next resume go
 // at once. Any other is kept until the Agent is seen running (seen), a stop cause is recorded after it (the node's
 // guard reads only an unknown cause as unsettled), or resumeSettle passes.
 func (r *resumeStarts) begin(id string, now time.Time) (done func(err error)) {
-	r.mu.Lock()
-	if r.at == nil {
-		r.at = map[string]time.Time{}
-	}
-	for k, t := range r.at {
-		if now.Sub(t) >= resumeSettle {
-			delete(r.at, k)
-		}
-	}
-	r.at[id] = now
-	r.mu.Unlock()
+	drop := r.Begin(id, now, resumeSettle)
 	return func(err error) {
-		if err == nil || !startFailedForSure(err) {
-			return
+		if err != nil && startFailedForSure(err) {
+			drop()
 		}
-		r.mu.Lock()
-		if r.at[id].Equal(now) {
-			delete(r.at, id)
-		}
-		r.mu.Unlock()
 	}
 }
 
-// seen: id's Agent was seen running, so whatever start brought it up has settled.
-func (r *resumeStarts) seen(id string) {
-	r.mu.Lock()
-	delete(r.at, id)
-	r.mu.Unlock()
-}
+func (r *resumeStarts) seen(id string) { r.Seen(id) }
 
-// settling: a resume of id started less than resumeSettle before now and its outcome was uncertain.
 func (r *resumeStarts) settling(id string, now time.Time) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t, ok := r.at[id]
-	return ok && now.Sub(t) < resumeSettle
+	return r.Within(id, now, resumeSettle, 0)
 }

@@ -258,12 +258,12 @@ export function CompareRunsView({
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
-        {/* ui-placement-ok: host-protected sidebar toggle */}
+        {/* host-protected sidebar toggle */}
         <IconButton icon="sidebar" label={t("assistant-history.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{t("compare-runs.title")}</h1>
         {group && onRefresh && showRefresh && (
           <span data-ui-placement={AGENTS_HISTORY_REFRESH} className="inline-flex shrink-0 items-center">
-            {/* ui-placement-ok: projected core/agents.history-refresh button */}
+            {/* projected core/agents.history-refresh button */}
             <IconButton icon="retry" label={t("compare-runs.refresh")} onClick={onRefresh} />
           </span>
         )}
@@ -311,7 +311,7 @@ export function CompareRunsView({
               icon="branch"
               title={t("compare-runs.not_found_title")}
               action={
-                /* ui-placement-ok: host-protected return link to Agents directory */
+                /* host-protected return link to Agents directory */
                 <Button tone="secondary" onClick={onGoAgents}>{t("compare-runs.go_agents")}</Button>
               }
             >
@@ -732,10 +732,10 @@ function Actions({
     const s = status.session;
     return (
       <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
-        {/* ui-placement-ok: host-protected open action for started run */}
+        {/* host-protected open action for started run */}
         <Button tone="secondary" icon="chat" onClick={() => onOpenSession?.(s)}>{t("compare-runs.open")}</Button>
         {reviews && (
-          /* ui-placement-ok: projected core/agents.history-compare-runs review action */
+          /* projected core/agents.history-compare-runs review action */
           <Button tone="quiet" icon="fileDiff" data-ui-placement={AGENTS_HISTORY_COMPARE_RUNS} onClick={() => onReviewSession?.(s)}>
             {t("compare-runs.review")}
           </Button>
@@ -750,11 +750,11 @@ function Actions({
   return (
     <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
       {retry && (
-        /* ui-placement-ok: host-protected retry for failed or stopped run */
+        /* host-protected retry for failed or stopped run */
         <Button tone="secondary" icon="retry" busy={retrying} onClick={() => onRetryRun?.(run)}>{t("compare-runs.retry")}</Button>
       )}
       {launchPage && (
-        /* ui-placement-ok: host-protected open launch page for uncertain run */
+        /* host-protected open launch page for uncertain run */
         <Button tone="secondary" icon="chat" onClick={() => onOpenLaunch?.(run)}>{t("compare-runs.open")}</Button>
       )}
     </div>

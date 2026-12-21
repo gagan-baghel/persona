@@ -107,6 +107,15 @@ binds it to HarmonyOS. Compact and regular follow the native shell's layout mode
 existing More item. Older Hubs and cold offline starts use the bundled menu immediately. During the session the
 client can reuse a cached layout for the same Hub and public placement owner while reconnecting.
 
+Message and attachment menus check placement both when listing choices and when handling a tap. Side questions,
+sending a reply to the main chat, context sources and mentions keep their existing menu positions until the Hub
+accepts a binding. The new recommendations start hidden. Read Aloud, text recognition and document scanning
+use per-device switches in the layout editor. Send and Stop remain available independently of this layout.
+
+Live View requires a saved opt-in on this device. The same switch covers session updates, recordings and quick
+previews. Turning it off ends both kinds of active view. Home screen cards and floating windows still require
+a separate action to add or open them.
+
 The same layout editor groups the optional actions for Inbox, Tasks, Agents, Terminal, and Files. It writes only the
 active HarmonyOS window class. A first edit can accept a missing binding and its native default in the same transaction.
 Reset clears the group's overrides in that window class. The session's Files shortcut uses the conversation header

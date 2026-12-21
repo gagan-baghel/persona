@@ -1,17 +1,5 @@
 package extmgr
 
-// Round-1 GPT-verifier fixes for slice T16271-6 (PR #23026):
-//
-//   - Surface ownership arbitration: imessageSurfaceLocked must select moduleIMessageSurface only for the built-in
-//     row and providerReader only when an enabled, approved row owns the connector actively registered under id
-//     imessage. The three fail-closed states are covered here: a rejected package registration leaves the stale
-//     module Remote as the live connector (module build); a missing package connector leaves no live connector with
-//     the bridge pointer set (every build tag); a disabled/absent connector contribution registers no package
-//     connector while the approved row still fills the bridge (every build tag). In every state the routes answer
-//     404 not_configured instead of serving direct provider reads or a stale built-in Remote.
-//   - Provider lifecycle: the providerReader status loop is parented to the Manager.Run context and Run's shutdown
-//     cancels and clears h.imessageProvider, so the loop does not outlive the manager and keep polling the Mac.
-
 import (
 	"context"
 	"encoding/json"
@@ -52,21 +40,59 @@ func imessageRoutesWantNotConfigured(t *testing.T, h *Manager) {
 	}
 }
 
-// TestIMessageSurfaceArbitrationRejectedRegistration is the rejected-registration half of the ownership finding, on
-// a build that includes the iMessage module: the built-in hub has the module Remote serving "mac"; the approved
-// official row is then staged over the built-in slot and applyIMessage's installed branch fills the provider bridge,
-// but the package connector never replaces the Remote (the same state a failed addExtensionConnector swap leaves,
-// covered by TestIMessageProviderConnectorSwapFailurePreservesRemote). The live connector is the module Remote, which
-// no extension row owns, so the arbitration must return no surface: the stale built-in must not serve under the
-// installed package row and the bridge must not serve without its live package connector.
+type imessageSwitchStore struct {
+	*extensionStore
+	beforeDisable func()
+}
+
+func (s *imessageSwitchStore) PutExtension(ctx context.Context, row extension.Record) error {
+	if row.ID == imessagewire.ID && !row.Enabled && s.beforeDisable != nil {
+		s.beforeDisable()
+	}
+	return s.extensionStore.PutExtension(ctx, row)
+}
+
+func TestIMessageSurfaceDuringSettingsWrite(t *testing.T) {
+	needsIMessageModule(t)
+	h := newTestManager(t)
+	store := &imessageSwitchStore{extensionStore: newExtensionStore()}
+	h.store = store
+	imessageNode(t, h, imessageConnectorAnswer)
+	h.cfg.IMessage = &imessagewire.Config{Machine: "mac"}
+	startTestExtensions(t, h)
+	stopIMessageProviderOnCleanup(t, h)
+	c := requireOneIMessage(t, h)
+	if imessageMacOf(h) != "mac" || !h.imessageSharingAllowed(c) {
+		t.Fatal("expected the selected Mac to serve owner and shared reads")
+	}
+
+	// The old row still matches the running program until the write returns.
+	checked := false
+	store.beforeDisable = func() {
+		checked = true
+		h.applyIMessageHold(t.Context())
+		if h.imessageSurface() != nil || h.imessageSharingAllowed(c) || h.connectors.Enabled(imessagewire.ID) {
+			t.Error("the previous reader remained available during disable")
+		}
+	}
+	reg := h.extensions.reg
+	if err := reg.SetEnabled(t.Context(), imessagewire.ID, false, "test"); err != nil || !checked {
+		t.Fatalf("disable reached store = %t, err = %v", checked, err)
+	}
+	if err := reg.SetEnabled(t.Context(), imessagewire.ID, true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if imessageMacOf(h) != "mac" || !h.imessageSharingAllowed(requireOneIMessage(t, h)) || h.imessageSharingAllowed(c) {
+		t.Fatal("only the new revision should serve reads on the same Mac")
+	}
+}
+
+// A staged row whose replacement failed owns no connector. The previous
+// program may still occupy the slot but can no longer serve owner requests.
 func TestIMessageSurfaceArbitrationRejectedRegistration(t *testing.T) {
 	needsIMessageModule(t)
 	h := builtinIMessageConnectorHub(t, "")
 	before := requireOneIMessage(t, h)
-	if _, ok := before.(imessagewire.Remote); !ok {
-		t.Fatalf("precondition: the built-in connector is %T, want imessagewire.Remote", before)
-	}
-
 	stageOfficialIMessageRow(t, h, `{"machines":["mac"]}`)
 	stopIMessageProviderOnCleanup(t, h)
 	h.applyIMessage() // the row-change tail: installed row -> applyIMessageProvider fills the bridge
@@ -74,14 +100,9 @@ func TestIMessageSurfaceArbitrationRejectedRegistration(t *testing.T) {
 	if p := h.imessageProvider.Load(); p == nil {
 		t.Fatal("precondition: the approved row filled the provider bridge")
 	}
-	live := requireOneIMessage(t, h)
-	if _, ok := live.(imessagewire.Remote); !ok {
-		t.Fatalf("precondition: the retained incumbent is %T, want the module Remote", live)
+	if requireOneIMessage(t, h) != before || !imessageOneConnectorIs(h, false) {
+		t.Fatal("unregistered package replaced the built-in")
 	}
-	if owner := h.extensions.ownerOf(live); owner != nil {
-		t.Fatalf("the retained module Remote must have no extension owner, got %+v", owner)
-	}
-
 	if s := h.imessageSurface(); s != nil {
 		t.Fatalf("surface after a rejected package registration = %T, want nil", s)
 	}
@@ -89,7 +110,7 @@ func TestIMessageSurfaceArbitrationRejectedRegistration(t *testing.T) {
 }
 
 // TestIMessageSurfaceArbitrationMissingConnector is the missing-connector half, run on every build tag (including
-// persona_core_only where no module Remote exists): the approved row and its picked Mac fill h.imessageProvider, but
+// persona_core_only where no built-in connector exists): the approved row and its picked Mac fill h.imessageProvider, but
 // no imessage connector is registered at all (the package program/connector never came up). The bridge pointer alone
 // must not expose direct provider reads.
 func TestIMessageSurfaceArbitrationMissingConnector(t *testing.T) {
@@ -170,8 +191,8 @@ func TestIMessageSurfaceArbitrationDisabledContribution(t *testing.T) {
 	h.imessageSettingsMu.lock(context.Background())
 	p := h.imessageProvider.Load()
 	h.imessageSettingsMu.unlock()
-	if p == nil {
-		t.Fatal("precondition: the enabled approved row still fills the provider bridge")
+	if p != nil {
+		t.Fatal("disabled contribution started a reader")
 	}
 	if s := h.imessageSurface(); s != nil {
 		t.Fatalf("surface with a disabled connector contribution = %T, want nil", s)

@@ -85,7 +85,7 @@ async function runParent() {
 
 async function runElectronChild() {
   const { app, BrowserWindow, session, shell } = await import("electron");
-  const { HtmlSandboxController, HTML_SANDBOX_PARTITION, isSandboxedWindowOpen } = await import(pathToFileURL(join(root, "dist", "html-sandbox.js")).href);
+  const { HtmlSandboxController, HTML_SANDBOX_PARTITION, allowHubSessionRequest, isSandboxedWindowOpen } = await import(pathToFileURL(join(root, "dist", "html-sandbox.js")).href);
   const { installDesktopIPC, DesktopNotifications } = await import(pathToFileURL(join(root, "dist", "ipc.js")).href);
   const { PageRoutes } = await import(pathToFileURL(join(root, "dist", "page-routes.js")).href);
   const { hubPartition } = await import(pathToFileURL(join(root, "dist", "sessions.js")).href);
@@ -107,6 +107,42 @@ async function runElectronChild() {
 
   app.on("window-all-closed", () => {});
   await app.whenReady();
+
+  const bundleOrigin = process.env.PERSONA_WEB_BUNDLE_E2E_ORIGIN;
+  if (bundleOrigin) {
+    const bundleHub = parseHubAddress(bundleOrigin);
+    const win = createHubWindow(hubPartition(bundleHub));
+    const contents = win.webContents;
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const trace = { requests: [], navigations: [] };
+    const requests = contents.session.webRequest;
+    const register = requests.onBeforeRequest.bind(requests);
+    requests.onBeforeRequest = handler => register((details, callback) => handler(details, verdict => {
+      const { url, resourceType, frame } = details;
+      if (frame?.parent || url.startsWith("blob:")) {
+        trace.requests.push({ url, resourceType, frame: frame && { name: frame.name, url: frame.url, origin: frame.origin }, cancel: verdict.cancel });
+      }
+      callback(verdict);
+    }));
+    const controller = new HtmlSandboxController(win);
+    assert.equal(controller.install().verified, true);
+    wireMinimalIPC(win, controller, bundleHub);
+    contents.on("will-frame-navigate", event => {
+      if (event.initiator?.parent) trace.navigations.push({ url: event.url, blocked: event.defaultPrevented });
+    });
+    globalThis.bundleSandbox = {
+      trace,
+      replayModulePolicy(urls) {
+        const frame = contents.mainFrame.frames.find(child => child.name === "persona-html-sandbox:web-bundle");
+        assert.ok(frame);
+        return urls.every(url => allowHubSessionRequest({ frame, resourceType: "script", url }, undefined));
+      },
+    };
+    win.setContentSize(1440, 900);
+    win.show();
+    await win.loadURL("about:blank");
+    return;
+  }
 
   // 1. Local Observer server (counts EVERY HTTP request and WebSocket upgrade).
   const observerHits = [];
@@ -179,9 +215,9 @@ async function runElectronChild() {
     });
   }
 
-  function wireMinimalIPC(win, htmlSandbox) {
+  function wireMinimalIPC(win, htmlSandbox, address) {
     return installDesktopIPC(win, {
-      hub: () => hub,
+      hub: () => address,
       notifications: new DesktopNotifications(() => {}),
       presence: () => ({ active: true, notifies: true }),
       openLocalSettings: () => {},
@@ -228,7 +264,7 @@ async function runElectronChild() {
     });
     mainSandbox = new HtmlSandboxController(mainWin);
     const installedStatus = mainSandbox.install();
-    cleanupMainIPC = wireMinimalIPC(mainWin, mainSandbox);
+    cleanupMainIPC = wireMinimalIPC(mainWin, mainSandbox, hub);
     await mainWin.loadURL(HUB_URL);
 
     // Case 2: Verified bridge capability exposed via preload.
@@ -470,7 +506,7 @@ async function runElectronChild() {
       });
       const status = failingSandbox.install();
       assert.equal(status.verified, false);
-      const cleanupFallbackIPC = wireMinimalIPC(fallbackWin, failingSandbox);
+      const cleanupFallbackIPC = wireMinimalIPC(fallbackWin, failingSandbox, hub);
       try {
         await fallbackWin.loadURL(HUB_URL);
         const seen = await fallbackWin.webContents.executeJavaScript(`({

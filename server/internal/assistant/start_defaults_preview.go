@@ -278,7 +278,7 @@ func (s *Service) previewStartDefaults(ctx context.Context, policy *StartDefault
 
 	// The goal follows startGoalSource for that agent, with or without a fitting rule. A built-in Codex default is
 	// omitted where the real start already knows the launcher cannot accept one; a rule's explicit goal still applies.
-	goal, byDefault := startGoalSource(d, matched, agent, false, facts.DoneWhen)
+	goal, byDefault := startdefaults.GoalSource(d.Goal, matched, agent, false, facts.DoneWhen)
 	if byDefault {
 		if m, ok := s.machineByName(ctx, facts.Machine); ok && defaultGoalRefusedOn(m, params, fit) {
 			goal = false

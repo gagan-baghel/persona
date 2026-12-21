@@ -7,9 +7,10 @@
   "x-out": {
     "go": "server/internal/assistantwire/integrations_projection_gen.go",
     "ts": "web/src/lib/integrations-projection-wire.ts",
-    "swift": "apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/IntegrationsProjectionWire.swift"
+    "swift": "apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/IntegrationsProjectionWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/IntegrationsProjectionWire.kt"
   },
-  "x-guard": ["kotlin", "arkts", "rust"],
+  "x-guard": ["arkts", "rust"],
   "$defs": {
     "IntegrationManagerID": { "type": "string", "x-id": "IntegrationManagerID" },
     "IntegrationResourceID": { "type": "string", "x-id": "IntegrationResourceID" },

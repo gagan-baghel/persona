@@ -316,6 +316,19 @@ describe("backgroundCommandLine (#7341)", () => {
   const s = session({ background_working: true, state_since: "2026-11-05T12:00:00Z",
     background: [first, { id: "b2", kind: "monitor", description: "tail the log", started_at: "2026-11-05T13:02:00Z" }, { id: "b3", kind: "agent" }] });
 
+  it("keeps daemons in the panel and off the command and wait lines", () => {
+    const daemon = { id: "cron", kind: "monitor", daemon: true, description: "Recurring check" };
+    const only = { ...s, background: [daemon] };
+    expect(otherBackground(only)).toEqual([daemon]);
+    expect(backgroundCount(only)).toBe(1);
+    expect(activeBackgroundCommands(only)).toEqual([]);
+    expect(backgroundCommandLine(only)).toBeNull();
+    expect(backgroundWaitLine({ ...only, background_waiting: true })).toBeNull();
+    const mixed = { ...s, background: [daemon, first] };
+    expect(backgroundCommandLine(mixed)).toEqual({ what: "make release", more: 0, since: first.started_at });
+    expect(backgroundWaitLine({ ...mixed, background_waiting: true })).toEqual({ what: "make release", more: 0, since: s.state_since });
+  });
+
   it("uses the first shell or Monitor, one command line, N more and that command's own start", () => {
     expect(backgroundCommandLine(s)).toEqual({ what: "make release", more: 1, since: first.started_at });
     expect(backgroundCommandLine({ ...s, background: [{ ...first, description: "Package the release" }] })).toEqual({ what: "Package the release", more: 0, since: first.started_at });

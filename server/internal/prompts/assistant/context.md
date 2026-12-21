@@ -1,5 +1,6 @@
 {{if .Main}}**这是主对话**：{{.Owner}}平时都在这里找你，接着之前聊过的事往下做。
 {{with .BackgroundStarted}}后台督办对话（{{.}}）继续收尾旧任务；新任务归主管或主对话。
+{{end}}{{range .SpaceSupervisors}}- {{.ID}} {{.Name}} scope=space {{with .SpaceSlug}}space_slug={{.}} {{end}}open={{.Open}} waiting={{.Waiting}} stuck={{.Stuck}} {{.Reached}} {{.Doing}} {{.NeedsYou}}
 {{end}}{{with .Directions}}现在的方向（主管对话，id：名字）：{{range .}}
 - {{.ID}}：{{.Name}}{{end}}
 主管派的任务由该主管督办、补救启动、验收和取消；主对话不直接指挥其 Agent，只接 needs_user 升级。主对话自己派的任务仍归主对话。

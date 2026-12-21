@@ -116,7 +116,7 @@ test('hello names the runtime and declares only the caps whose driver methods ex
   assert.equal(n.hello.name, 'Toy')
   assert.equal(n.hello.agent, 'claude')
   assert.deepEqual(n.hello.caps, { start: false, send: true, interrupt: false, rename: false, close: false, assistant: false,
-    queue_edit: false, queue_send_now: false })
+    queue_edit: false, queue_send_now: false, check_idle: true })
   assert.equal(n.hello.launcher, undefined, 'no launcher without start')
   await until('list', () => n.last('runtime.sessions'))
   await n.peer.call('session.send', { session_id: 's1', text: 'x' })
@@ -154,6 +154,41 @@ test('queue capabilities forward edits and steering, and publish both changes', 
   await until('edit published', () => node.last('runtime.sessions').sessions[0].queued?.length === 1)
   assert.deepEqual(await node.peer.call('session.queue.send_now', { session_id }), { sent: true })
   await until('send-now published', () => node.last('runtime.sessions').sessions[0].queued?.length === 0)
+})
+
+test('session.send deduplicates retries by independent once_id and preserves queued receipt', async (t) => {
+  const node = await startFakeNode(t)
+  const received = []
+  const rt = createRuntime(minimal({
+    send: async (params) => {
+      received.push(params)
+      return params.once_id ? { queued: true, queued_durable: true } : { queued: true }
+    },
+  }), { runtime: 'toy', socketPath: node.path, pushDelayMs: 5, refreshMs: 0 })
+  t.after(() => rt.stop())
+  await rt.start()
+  await node.ready
+
+  const first = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-x' })
+  const retry = await node.peer.call('session.send', { session_id: 's1', text: 'digest', once_id: 'relay-x' })
+  assert.deepEqual(first, { ok: true, queued: true, queued_durable: true })
+  assert.deepEqual(retry, { ok: true, queued: true, queued_durable: true })
+  assert.equal(received.length, 1)
+  assert.equal(received[0].once_id, 'relay-x')
+  assert.equal(received[0].client_msg_id, undefined)
+
+  // A client_msg_id with the same raw string uses a separate namespace from once_id.
+  const owner = await node.peer.call('session.send', { session_id: 's1', text: 'owner', client_msg_id: 'relay-x' })
+  assert.deepEqual(owner, { ok: true, queued: true })
+  assert.equal(received.length, 2)
+
+  // A client can supply a string that looks exactly like the internal relay cache key.
+  const collision = { session_id: 's1', text: 'another input', client_msg_id: 'once:relay-x' }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await node.peer.call('session.send', collision), owner)
+  }
+  assert.equal(received.length, 3)
+  assert.equal(received[2].text, collision.text)
 })
 
 test('fork advertises native support and returns the driver response', async (t) => {
@@ -613,6 +648,38 @@ test('a capped watch catch-up says there is more after its last batch', async (t
   assert.equal(batches.at(-1).to_seq, 4001)
   assert.equal(batches.at(-1).more_after, true, 'the client must fetch the 500 items still missing')
   assert.ok(batches.slice(0, -1).every((b) => b.more_after === undefined), 'only the capped batch needs client recovery')
+})
+
+test('watch catch-up separates internal batch continuation from client more_after and forwards commit watermark', async (t) => {
+  const n = await startFakeNode(t)
+  const rt = createRuntime(minimal({
+    items: async (params) => {
+      if (params.after_seq === 1) {
+        return {
+          items: [{ id: 'i2#0', seq: 2, role: 'assistant', kind: 'text', text: 'two' }],
+          history: 'h', from_seq: 1, to_seq: 2, more_after: true, committed_to_seq: 2,
+        }
+      }
+      return {
+        items: [{ id: 'i3#0', seq: 3, role: 'assistant', kind: 'text', text: 'three' }],
+        history: 'h', from_seq: 2, to_seq: 3, more_after: false, committed_to_seq: 3,
+      }
+    },
+  }), { runtime: 'toy', socketPath: n.path, retryMs: 20, refreshMs: 0 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await n.peer.call('session.watch', { session_id: 's1', since_seq: 1 })
+  await until('two catch-up batches', () => n.all('session.items').length === 2)
+  const [first, second] = n.all('session.items')
+  // Internal continuation is truthfully reported on every page that has a next page.
+  assert.equal(first.batch_more, true, 'the hub cache must know another catch-up page follows')
+  assert.equal(first.more_after, undefined, 'intermediate pages must not ask clients to page again')
+  assert.equal(first.committed_to_seq, 2, 'the commit watermark must reach the hub')
+  // The terminal page proves the end: no continuation hint and no client recovery flag.
+  assert.equal(second.batch_more, undefined)
+  assert.equal(second.more_after, undefined)
+  assert.equal(second.committed_to_seq, 3)
 })
 
 test('content committed while a watch catches up is held, then sent once without repeats', async (t) => {
@@ -1682,9 +1749,10 @@ test('send_and_interrupt_say_queued_and_settled_as_the_driver_does', async (t) =
   const n = await startFakeNode(t)
   let queue = false
   let settle = false
+  let cancelling = false
   const rt = createRuntime(minimal({
     send: async () => (queue ? { queued: true } : undefined),
-    interrupt: async () => (settle ? { settled: true } : undefined),
+    interrupt: async () => (settle ? { settled: true } : cancelling ? { settled: false, state: 'cancelling' } : undefined),
   }), { runtime: 'toy', socketPath: n.path, retryMs: 20, pushDelayMs: 5 })
   t.after(() => rt.stop())
   rt.start()
@@ -1693,6 +1761,9 @@ test('send_and_interrupt_say_queued_and_settled_as_the_driver_does', async (t) =
   queue = true
   assert.deepEqual(await n.peer.call('session.send', { session_id: 's1', text: 'b' }), { ok: true, queued: true })
   assert.deepEqual(await n.peer.call('session.interrupt', { session_id: 's1' }), { ok: true }, 'a stop not confirmed says nothing more')
+  cancelling = true
+  assert.deepEqual(await n.peer.call('session.interrupt', { session_id: 's1' }), { ok: true, state: 'cancelling' }, 'an acknowledged cancel reaches the node')
+  cancelling = false
   settle = true
   assert.deepEqual(await n.peer.call('session.interrupt', { session_id: 's1' }), { ok: true, settled: true })
 })
@@ -1747,9 +1818,10 @@ test('supervision_policy and assistant_environment are explicit assistant-only c
   assert.equal(noSend.hello.caps.assistant_environment, undefined)
 })
 
-test('session.send passes on context_reset and queued, and nothing else the driver returns', async (t) => {
+test('session.send passes on context_reset, queued and the timing marks, and nothing else the driver returns', async (t) => {
   const node = await startFakeNode(t)
-  const answers = [{ context_reset: true }, { queued: true, context_reset: true }, { context_reset: 'yes', secret: 1 }, undefined]
+  const answers = [{ context_reset: true, queued_durable: true }, { queued: true, context_reset: true, queued_durable: 'yes' }, { context_reset: 'yes', secret: 1 }, undefined,
+    { timing: { turn: 1, worker: 5.5, ready: 9, label: 'x', lost: Infinity } }, { timing: 'soon' }]
   const rt = createRuntime(minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => answers.shift() }),
     { runtime: 'reset-like', socketPath: node.path, retryMs: 20, assistant: true })
   t.after(() => rt.stop())
@@ -1759,6 +1831,8 @@ test('session.send passes on context_reset and queued, and nothing else the driv
   assert.deepEqual(await send(), { ok: true, context_reset: true })
   assert.deepEqual(await send(), { ok: true, queued: true, context_reset: true })
   assert.deepEqual(await send(), { ok: true })
+  assert.deepEqual(await send(), { ok: true })
+  assert.deepEqual(await send(), { ok: true, timing: { turn: 1, worker: 5.5, ready: 9 } }, 'numbers only (#36136)')
   assert.deepEqual(await send(), { ok: true })
 })
 
@@ -2503,4 +2577,233 @@ test('hostPids, caps.verify_session, and caps.resolve_call flow across hello, up
   n.peer.close(new Error('drop for reconnect'))
   await until('reconnected with updated host_pids in hello', () => n.hellos > prevHellos)
   assert.deepEqual(n.hello.host_pids, [4300])
+})
+
+test('enforceReadonly advertises caps.enforce_readonly and captures readonlySandbox from hello', async (t) => {
+  const sb = ['/usr/bin/sandbox-exec', '-p', '(version 1)']
+  const n = await startFakeNode(t, {
+    features: ['prefer_running', 'enforce_readonly'],
+    readonlySandbox: sb,
+  })
+  const starts = []
+  const rt = createRuntime(minimal({
+    start: async (p) => { starts.push(p); return { session: { session_id: 's-ro', status: 'idle' } } },
+  }), {
+    runtime: 'agy',
+    socketPath: n.path,
+    enforceReadonly: true,
+    retryMs: 20,
+    refreshMs: 0,
+  })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await until('runtime ready', () => rt.ready)
+
+  assert.equal(n.hello.caps.enforce_readonly, true)
+  assert.deepEqual(rt.readonlySandbox, sb)
+  assert.equal(rt.nodeHas('enforce_readonly'), true)
+
+  const res = await n.peer.call('session.start', { cwd: '/tmp', enforce_readonly: true })
+  assert.equal(res.session.session_id, 's-ro')
+  assert.equal(starts[0].enforce_readonly, true)
+})
+
+test('dataDirChanged republishes identical sessions and retains per-profile send receipts across A->B->A', async (t) => {
+  const n = await startFakeNode(t)
+  let profile = '/profile/a'
+  const sends = []
+  const row = { session_id: 'desktop-agy-11111111-2222-4333-8444-555555555555', status: 'idle', cwd: '/w/app' }
+  const rt = createRuntime(minimal({
+    listSessions: async () => [{ ...row }],
+    syncProfile: async () => { rt.dataDirChanged(profile) },
+    send: async (p) => { sends.push({ profile, id: p.session_id, key: p.client_msg_id }); return { ok: true } },
+  }), {
+    runtime: 'antigravity-desktop',
+    agent: 'antigravity-desktop',
+    dataDir: profile,
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    refreshMs: 0,
+  })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await until('initial list', () => n.all('runtime.sessions').length >= 1)
+
+  // Send on profile A -> delivered once.
+  await n.peer.call('session.send', { session_id: row.session_id, text: 'hi', client_msg_id: 'msg-1' })
+  assert.equal(sends.length, 1)
+
+  // Switch to profile B with byte-identical session list -> must republish runtime.sessions AND deliver new send to B.
+  const listsBefore = n.all('runtime.sessions').length
+  profile = '/profile/b'
+  assert.equal(rt.dataDirChanged(profile), true)
+  rt.listNow()
+  await until('profile B republished identical list', () => n.all('runtime.sessions').length > listsBefore)
+  await until('runtime.data_dir emitted', () => n.last('runtime.data_dir')?.data_dir === '/profile/b')
+
+  await n.peer.call('session.send', { session_id: row.session_id, text: 'hi', client_msg_id: 'msg-1' })
+  assert.equal(sends.length, 2)
+  assert.equal(sends[1].profile, '/profile/b')
+
+  // 505 unique sends on profile B must NOT evict profile A's cached receipt (per-profile bounded map).
+  for (let i = 0; i < 505; i++) {
+    await n.peer.call('session.send', { session_id: row.session_id, text: 'b', client_msg_id: `b-${i}` })
+  }
+  const sendsAfterB = sends.length
+  assert.equal(sendsAfterB, 507)
+
+  // Switch back to profile A: BEFORE A publishes replacement inventory, even a cached receipt MUST reject.
+  profile = '/profile/a'
+  assert.equal(rt.dataDirChanged(profile), true)
+  await assert.rejects(
+    n.peer.call('session.send', { session_id: row.session_id, text: 'hi', client_msg_id: 'msg-1' }),
+    (err) => err?.code === 'cancelled',
+  )
+  const listsBeforeA = n.all('runtime.sessions').length
+  await rt.listNow()
+  await until('profile A republished', () => n.all('runtime.sessions').length > listsBeforeA)
+
+  // After A publishes, A's receipt is STILL preserved (no duplicate native send despite 505 B sends).
+  await n.peer.call('session.send', { session_id: row.session_id, text: 'hi', client_msg_id: 'msg-1' })
+  assert.equal(sends.length, sendsAfterB)
+
+  // R10-01: suspended syncProfile during A-originated session.send and session.send_unseen while B switches & publishes MUST reject.
+  for (const method of ['session.send', 'session.send_unseen']) {
+    let releaseSync, syncEntered
+    const entered = new Promise((r) => { syncEntered = r })
+    const held = new Promise((r) => { releaseSync = r })
+    let holdOnce = true
+    const origSync = rt
+    void origSync
+    // Switch to B while syncProfile is held (using a fresh driver hook below).
+    let sends2 = 0
+    let p2 = '/p/a'
+    const n2 = await startFakeNode(t)
+    const rt2 = createRuntime(minimal({
+      listSessions: async () => [{ ...row }],
+      syncProfile: async () => {
+        if (holdOnce) { holdOnce = false; syncEntered(); await held }
+        rt2.dataDirChanged(p2)
+      },
+      send: async () => { sends2++; return { ok: true } },
+    }), { runtime: 'antigravity-desktop', agent: 'antigravity-desktop', dataDir: p2, socketPath: n2.path, retryMs: 20, pushDelayMs: 5, refreshMs: 0 })
+    t.after(() => rt2.stop())
+    rt2.start()
+    await n2.ready
+    await until('rt2 initial list', () => n2.all('runtime.sessions').length >= 1)
+    const sendPromise = n2.peer.call(method, { session_id: row.session_id, text: 'a-msg', client_msg_id: `r10-${method}` })
+    await entered
+    p2 = '/p/b'
+    rt2.dataDirChanged(p2)
+    const bLists = n2.all('runtime.sessions').length
+    await rt2.listNow()
+    await until('rt2 B published', () => n2.all('runtime.sessions').length > bLists)
+    releaseSync()
+    await assert.rejects(sendPromise, (err) => err?.code === 'cancelled')
+    assert.equal(sends2, 0, `${method} must NOT deliver A-originated message to profile B`)
+    rt2.stop()
+  }
+})
+
+test('session.archive_guarded rejects without fallback and sendGuard fences syncProfile', async (t) => {
+  const row = { session_id: 'desktop-agy-r15-sdk', name: 'r15', status: 'idle', updated_at: 10 }
+
+  // 1. Driver with archive but NO archiveGuarded -> session.archive_guarded rejects with unsupported and NEVER calls archive.
+  let plainArchiveCalls = 0
+  const n1 = await startFakeNode(t)
+  const rt1 = createRuntime(minimal({
+    listSessions: async () => [{ ...row }],
+    archive: async () => { plainArchiveCalls++; return { ok: true } },
+  }), { runtime: 'antigravity-desktop', agent: 'antigravity-desktop', socketPath: n1.path, retryMs: 20, pushDelayMs: 5, refreshMs: 0 })
+  t.after(() => rt1.stop())
+  rt1.start()
+  await n1.ready
+  await until('rt1 listed', () => n1.all('runtime.sessions').length >= 1)
+  await assert.rejects(
+    n1.peer.call('session.archive_guarded', { session_id: row.session_id, retirement_token: 'tok-1' }),
+    (err) => err?.code === 'unsupported',
+  )
+  assert.equal(plainArchiveCalls, 0, 'session.archive_guarded must NEVER fall back to plain archive')
+  rt1.stop()
+
+  // 2. Driver with archiveGuarded + captureSendGuard/sendGuardValid.
+  let guardedParams = null
+  let guardValid = true
+  let sendCalls = 0
+  let releaseSync, syncEntered
+  const entered = new Promise((r) => { syncEntered = r })
+  const held = new Promise((r) => { releaseSync = r })
+  const n2 = await startFakeNode(t)
+  const rt2 = createRuntime(minimal({
+    listSessions: async () => [{ ...row }],
+    archiveGuarded: async (params, opts) => {
+      guardedParams = { params, hasSignal: Boolean(opts?.signal) }
+      return { ok: true, native: 'updated' }
+    },
+    captureSendGuard: () => ({ gen: 1 }),
+    sendGuardValid: () => guardValid,
+    syncProfile: async () => { syncEntered(); await held },
+    send: async () => { sendCalls++; return { ok: true } },
+  }), { runtime: 'antigravity-desktop', agent: 'antigravity-desktop', socketPath: n2.path, retryMs: 20, pushDelayMs: 5, refreshMs: 0 })
+  t.after(() => rt2.stop())
+  rt2.start()
+  await n2.ready
+  await until('rt2 listed', () => n2.all('runtime.sessions').length >= 1)
+
+  const res = await n2.peer.call('session.archive_guarded', { session_id: row.session_id, retirement_token: 'tok-2' })
+  assert.equal(res.ok, true)
+  assert.equal(guardedParams?.params?.retirement_token, 'tok-2')
+  assert.equal(guardedParams?.hasSignal, true)
+
+  const sp = n2.peer.call('session.send', { session_id: row.session_id, text: 'late', client_msg_id: 'r15-late-1' })
+  await entered
+  guardValid = false
+  releaseSync()
+  await assert.rejects(sp, (err) => err?.code === 'cancelled')
+  assert.equal(sendCalls, 0, 'invalidated sendGuard during syncProfile must cancel before driver.send')
+  rt2.stop()
+})
+
+test('an idle probe reads the driver again and checks native activity even when the visible list is empty', async t => {
+  const n = await startFakeNode(t)
+  let rows = [{ session_id: 's', status: 'idle' }]
+  let busy = false
+  const rt = createRuntime(minimal({ listSessions: async () => rows, checkIdle: () => !busy }),
+    { runtime: 'toy', name: 'Toy', agent: 'claude', socketPath: n.path, retryMs: 20 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await until('list', () => n.last('runtime.sessions'))
+  const check = () => n.peer.call('runtime.check_idle', {})
+  assert.deepEqual(await check(), { idle: true })
+  for (const patch of [{ status: 'working' }, { status: 'unknown' }, { status: undefined }, { state: 'unknown' },
+    { compaction: {} }, { compaction: { state: 'future' } }, { compaction: null },
+    { state: null }, { state: false }, { queued: {} }, { subagents: [null] }, { workflows: [null] },
+    { workflows: [{ status: 'stalled' }] }, { workflows: [{ status: 'failed', phase_stats: [{ running: 1 }] }] },
+    { workflows: [{ status: 'completed', agents: [{ status: 'running' }] }] },
+    { background_working: true }, { background_waiting: true }, { pending_switch: {} }, { compaction: { state: 'running' } },
+    { workflows: [{ running: true, status: 'completed' }] }, { workflows: [{ status: 'running' }] },
+    { workflows: [{ status: 'completed', agents_running: 1 }] }, { workflows: [{ status: 'future' }] },
+    { pending_interactions: 1 }, { queued: ['queued'] }, { background: [{}] }, { subagents: [{ running: true }] }]) {
+    rows = [{ session_id: 's', status: 'idle', ...patch }]
+    assert.deepEqual(await check(), { idle: false })
+  }
+  rows = [{ session_id: 's', status: 'interrupted', state: '', workflows: [{ status: 'completed', agents: [{ status: 'done' }] }] }]
+  assert.deepEqual(await check(), { idle: true })
+  for (const state of ['done', 'failed']) {
+    rows[0].compaction = { state }
+    assert.deepEqual(await check(), { idle: true })
+  }
+  rows[0].workflows[0].running = true
+  assert.deepEqual(await check(), { idle: false })
+  rows = null
+  assert.deepEqual(await check(), { idle: false })
+  rows = []
+  busy = true
+  assert.deepEqual(await check(), { idle: false })
+  busy = false
+  assert.deepEqual(await check(), { idle: true })
 })

@@ -3,7 +3,10 @@ import { findLeadingContextBlocks } from "./compatibility";
 import type { Injected, Item, MessageSource } from "./types";
 
 const RELAY_TITLE = /\btitle="来自对话「(.*?)」"/u; // i18n-ignore: canonical relay template
-const RELAY_BODY = /^这条消息不是用户本人发的，是 Persona 的另一段对话（([^\s（）]+)）用 (conversation_send|conversation_new) 发来的，第 ([0-9]+) 跳（最多 ([0-9]+) 跳）。\n按里面说的做。要把结果告诉那段对话就用 conversation_send 发回 ([^\s；]+)；只是确认收到就不要回，免得两段对话来回发。$/u; // i18n-ignore: canonical relay template
+const RELAY_BODY = /^这条消息不是用户本人发的，是 Persona 的另一段对话（([^\s（）]+)）用 ([a-z][a-z0-9_]*) 发来的，第 ([0-9]+) 跳（最多 ([0-9]+) 跳）。\n按里面说的做。要把结果告诉那段对话就用 conversation_send 发回 ([^\s；]+)；只是确认收到就不要回，免得两段对话来回发。$/u; // i18n-ignore: canonical relay template
+const A2A_DELIVERY_PREFIX = "persona-a2a-";
+const SEGMENT_ONCE_PREFIX = "segment-once:";
+const SEGMENT_ONCE_RELAY_PREFIX = "segment-once:relay-";
 
 function* leadingContexts(raw: string): Generator<{ attrs: string; text: string }> {
   for (const block of findLeadingContextBlocks(raw).blocks) {
@@ -81,19 +84,39 @@ export function hasOwnerRequestContext(raw: string): boolean {
   return false;
 }
 
-/** Explicit provenance wins, then durable metadata, injected compatibility, and complete legacy relay templates. */
-export function sourceOf(item: Item, injected: Injected | null): MessageSource | undefined {
-  if (item.source && typeof item.source.kind === "string" && item.source.kind.trim()) return item.source;
-  if (item.client_msg_id || item.from) return undefined;
-  const metadata = sourceMetadata(item.text ?? "");
-  if (metadata.found) return metadata.source;
-  if (injected?.state === "supervise") return { kind: "supervision", title: injected.title };
-  if (injected?.kind === "followup") return {
+function sourceFromInjected(injected: Injected | null | undefined): MessageSource | undefined {
+  if (!injected) return undefined;
+  if (injected.state === "supervise") return { kind: "supervision", title: injected.title };
+  if (injected.kind === "followup") return {
     kind: injected.state === "daily" || injected.state === "interval" ? "patrol" : "followup",
     title: injected.title,
   };
-  if (injected?.kind === "extension_event") return { kind: "extension" };
-  return legacyConversationSource(item.text ?? "");
+  if (injected.kind === "extension_event") return { kind: "extension" };
+  return undefined;
+}
+
+/** Explicit provenance wins, then durable metadata, injected compatibility, and complete legacy relay templates. */
+export function sourceOf(item: Item, injected: Injected | null): MessageSource | undefined {
+  if (item.source && typeof item.source.kind === "string" && item.source.kind.trim()) return item.source;
+  if (item.from) return undefined;
+  const raw = item.text ?? "";
+  if (item.client_msg_id) {
+    if (item.client_msg_id.startsWith(A2A_DELIVERY_PREFIX)) {
+      const metadata = sourceMetadata(raw);
+      if (metadata.found && metadata.relayId === item.client_msg_id && metadata.source?.kind === "conversation") return metadata.source;
+    }
+    if (item.client_msg_id.startsWith(SEGMENT_ONCE_RELAY_PREFIX)) {
+      const metadata = sourceMetadata(raw);
+      if (metadata.found && metadata.source && (!metadata.relayId || item.client_msg_id === `${SEGMENT_ONCE_PREFIX}${metadata.relayId}`)
+          && (metadata.source.kind === "supervision" || Boolean(metadata.relayId) && metadata.source.kind === "notice" && metadata.source.owner_subscribed === true)) {
+        return metadata.source;
+      }
+    }
+    return sourceFromInjected(item.injected);
+  }
+  const metadata = sourceMetadata(raw);
+  if (metadata.found) return metadata.source;
+  return sourceFromInjected(injected) ?? legacyConversationSource(raw);
 }
 
 /** Hub placeholders carry no useful identity. Drop any leading mention mark on a source's display title. */

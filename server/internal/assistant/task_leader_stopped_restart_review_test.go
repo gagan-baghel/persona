@@ -39,8 +39,7 @@ func checkLeaderReviewDelivery(t *testing.T, status string, confirmed bool) {
 	startTaskLeader(t, s, f)
 	w := planWorker(t, s, f, nil)
 	worker := w.Agents[0].SessionID
-	// Initialize the persisted turn ledger before the worker's turn, as the
-	// manager's normal supervision sweep does.
+	// Initialize the persisted turn ledger before the worker's turn, as the manager's normal supervision sweep does.
 	s.superviseWatch(ctx, time.Now())
 
 	f.setSessions("box",

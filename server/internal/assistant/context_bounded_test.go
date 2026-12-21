@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -108,9 +109,9 @@ func TestSnapshotBoundsAmbientDetail(t *testing.T) {
 
 // The same oversized input for a conversation with no tier lookup in its tool list (a background supervisor's round):
 // what each tier runs on and is for stays, since the round picks a tier by it; the block still ends within the budget,
-// and the agents that need the user come before anything is cut.
+// and the global agent counts stay out of background rounds.
 func TestSnapshotKeepsTierPurposesWithoutALookup(t *testing.T) {
-	s := backgroundSnapshot(scopeSnapshot(oversizedSnapshot(fitNow, ""), ""))
+	s := scopeSnapshot(livesnapshot.Background(oversizedSnapshot(fitNow, "")), "")
 	raw := runes(prompts.RenderSnapshot(s))
 	got := fitSnapshot(s)
 	t.Logf("oversized input, a round without a tier lookup: %d characters rendered, %d fitted (budget %d)", raw, runes(got), snapshotBudget)
@@ -121,7 +122,6 @@ func TestSnapshotKeepsTierPurposesWithoutALookup(t *testing.T) {
 		"tier-00 = launcher-gateway · provider/model-name-00 · high · fast · acceptEdits，另有 5 个候选，旧名 old-name-00-0、",
 		"tier-11 = launcher-gateway · provider/model-name-11",
 		"（" + strings.Repeat("适合这一类活的用途说明", 3),
-		"  - 需要你：",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
@@ -130,7 +130,7 @@ func TestSnapshotKeepsTierPurposesWithoutALookup(t *testing.T) {
 	if n := strings.Count(got, "适合这一类活的用途说明"); n < models.MaxModelTiers*10 {
 		t.Errorf("%d tier descriptions' worth of text stayed, want every tier's:\n%s", n, got)
 	}
-	for _, unwanted := range []string{"做完没看的任务", "一天内做完的任务", "session_id=f0", "普通闲聊群", "model_profiles_list 查", "model_profile_get 查"} {
+	for _, unwanted := range []string{"- Agents", "  - 需要你：", "做完没看的任务", "一天内做完的任务", "session_id=f0", "普通闲聊群", "model_profiles_list 查", "model_profile_get 查"} {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("%q is in a round's snapshot:\n%s", unwanted, got)
 		}

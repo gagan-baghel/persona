@@ -115,7 +115,7 @@
     <string name="settings_notify_prefs_header">このデバイスの通知設定</string>
     <string name="settings_notify_prefs_unavailable">通知の設定は利用できません</string>
     <string name="settings_notify_needs_you">対応が必要なとき</string>
-    <string name="settings_notify_done_header">エージェントが終わったとき</string>
+    <string name="settings_notify_done_header">エージェントが完了したとき</string>
     <string name="settings_notify_done_off">通知しない</string>
     <string name="settings_notify_done_long">長いタスクのみ</string>
     <string name="settings_notify_done_always">毎回通知</string>
@@ -130,10 +130,10 @@
     <string name="settings_notify_quiet_end">終了</string>
     <string name="settings_notify_quiet_footer">この時間帯は、エージェントの完了は通知しません（朝の「今日の確認事項」カードにまとまります）。対応が必要なものは音を鳴らさずに届きます。アシスタントに頼んだリマインダーはいつもどおり届きます。いずれかのデバイスがおやすみ時間の間は、チャットボットからの未回答カードのお知らせも後回しにします。このスマートフォンのタイムゾーンで判断します。</string>
     <string name="settings_notify_quiet_footer_zone">この時間帯は、エージェントの完了は通知しません（朝の「今日の確認事項」カードにまとまります）。対応が必要なものは音を鳴らさずに届きます。アシスタントに頼んだリマインダーはいつもどおり届きます。いずれかのデバイスがおやすみ時間の間は、チャットボットからの未回答カードのお知らせも後回しにします。現在は設定した場所の%1$sで判断します。ここで変更すると、このスマートフォンのタイムゾーンで判断します。</string>
-    <string name="settings_notify_low_distraction">プッシュ通知の優先度フィルター</string>
+    <string name="settings_notify_low_distraction">必要なときだけ通知する</string>
     <string name="settings_notify_low_distraction_subtitle">対応が必要なことだけ通知し、ほかはブリーフィングに回します</string>
-    <string name="settings_notify_low_distraction_footer">全デバイスに適用され、既定でオンです。オンの間は、質問、承認、あなたにしかできない判断、設定または依頼したリマインダー、緊急通知が届きます。通常の進捗、タスク結果、「確認してください」の依頼はブリーフィングと「保留された通知」に回り、エージェント完了は通知されません。</string>
-    <string name="settings_notify_low_distraction_save_failed">保存できなかったため、プッシュ通知の優先度フィルターを元に戻しました。</string>
+    <string name="settings_notify_low_distraction_footer">全デバイスに適用（既定でオン）。質問、承認、あなたにしかできない判断、設定や依頼したリマインダー、緊急通知はそのまま届き、通常の進捗、タスク結果、「確認してください」の依頼はブリーフィングと「保留された通知」に回り、エージェント完了は通知されません。</string>
+    <string name="settings_notify_low_distraction_save_failed">保存できなかったため、全デバイス共通の通知ルールを元に戻しました。</string>
     <string name="settings_reading">読み込み中</string>
     <string name="settings_retry_read">再読み込み</string>
     <string name="settings_saving">保存中…</string>
@@ -286,7 +286,9 @@
     <string name="settings_update_none">利用できるアップデートはまだありません。</string>
     <string name="settings_update_check_failed">アップデートを確認できませんでした。あとでもう一度お試しください。</string>
     <string name="settings_update_up_to_date">最新です</string>
+    <string name="settings_update_app_too_old_title">アプリの更新が必要です</string>
     <string name="settings_update_no_apk">hub に APK がありません</string>
+    <string name="settings_update_no_apk_detail">このハブでは Android APK が配信されていません。GitHub Releases または利用中の配布元から最新の Persona APK をダウンロードしてインストールし、アプリを開き直してください。</string>
     <string name="settings_update_package_mismatch">別のアプリ</string>
     <string name="settings_update_package_mismatch_detail">Release APK は別の Android アプリ用です。このインストールを更新できません。</string>
     <string name="settings_update_signature_mismatch">署名が一致しません</string>
@@ -352,7 +354,7 @@
     <string name="settings_row_models">モデル設定</string>
     <string name="settings_row_models_subtitle">チャット、振り分け、翻訳など、すべてのAI機能のモデルをまとめて選択</string>
     <string name="settings_row_translation_subtitle">メールと選んだLarkのチャットを自動で翻訳</string>
-    <string name="settings_row_triage_subtitle">エージェントが止まったら、完了したか何を待っているかを判断</string>
+    <string name="settings_row_triage_subtitle">各 Agent が何を待っているかを表示します。完了したセッションは未読件数から外れます。</string>
     <string name="settings_section_extensions">拡張機能</string>
     <string name="settings_row_extensions_subtitle">オン・オフ、設定、キー</string>
     <string name="settings_section_computers">コンピューター</string>
@@ -451,12 +453,12 @@
     <string name="settings_translation_chats_none">翻訳しない</string>
     <string name="settings_list_separator">、</string>
     <string name="settings_not_configured">未設定</string>
-    <string name="settings_triage_title">セッションの振り分け</string>
-    <string name="settings_triage_demo">デモモードではセッションを振り分けしません。</string>
+    <string name="settings_triage_title">Agent の自動フォローアップ</string>
+    <string name="settings_triage_demo">デモモードでは Agent の自動フォローアップは利用できません。</string>
     <string name="settings_triage_read_failed">ハブの設定を読み込めません：%1$s</string>
     <string name="settings_triage_save_failed">変更できませんでした：%1$s</string>
-    <string name="settings_triage_model">振り分けモデル</string>
-    <string name="settings_triage_about">エージェントが止まるたびに、ハブが振り分けモデルで最後の返信を読み（1ターンに1回）、終わったことや待っていることを一覧に書きます。終わったものは未確認に数えません。</string>
+    <string name="settings_triage_model">自動フォローアップのモデル</string>
+    <string name="settings_triage_about">エージェントが止まるたびに、Persona サーバーが自動フォローアップのモデルで最後の返信を確認し（1ターンに1回）、完了した内容や待機理由を一覧に表示します。完了したセッションは未読件数から外れます。</string>
     <string name="settings_triage_actions_header">ハブが代わりに行うこと</string>
     <string name="settings_triage_decide">判断が必要ならカード</string>
     <string name="settings_triage_continue">エラー時に自動続行</string>
@@ -466,7 +468,7 @@
     <string name="settings_triage_closeout_about">作業したエージェントが、完了したか、マージとデプロイの有無、不足しているものを報告せずに止まったとき、一度だけ停止を保留してその記録を求めます。エージェント自身のモデルで短い1ターンを余分に使います</string>
     <string name="settings_triage_closeout_ask">あとから状況を聞く</string>
     <string name="settings_triage_closeout_ask_about">誰も監督していないエージェントが作業後に止まり、クローズアウトもなく完了したかも分からないとき、Persona がすでに行った作業の状況を一度だけ尋ねます。エージェント自身のモデルで1ターンを使います</string>
-    <string name="settings_triage_reply_reminder">既読で未返信なら通知</string>
+    <string name="settings_triage_reply_reminder">未返信のときに通知</string>
     <string name="settings_triage_reply_reminder_about">エージェントに質問され、見てから30分返信していないと1回だけ通知します。ルールだけで判断し、トークンは使いません。</string>
     <plurals name="settings_notify_long_turn">
         <item quantity="other">ハブで設定された長いタスクのしきい値：%1$d秒</item>
@@ -509,6 +511,11 @@
     <string name="settings_ready_phone_header">このスマホ</string>
     <string name="settings_layout_message_actions">メッセージ操作</string>
     <string name="settings_layout_composer_tools">入力ツール</string>
+    <string name="settings_layout_message_process_blocks">メッセージ処理ブロック</string>
+    <string name="settings_layout_background_activity">バックグラウンド活動</string>
+    <string name="settings_layout_background_activity_hint">完了したバックグラウンドのラウンドやタスク概要を1行にまとめます。質問・承認カード・エラーは常に表示されます。</string>
+    <string name="settings_layout_background_collapsed">折りたたむ</string>
+    <string name="settings_layout_background_expanded">展開する</string>
     <string name="settings_layout_model_full">名前を表示</string>
     <string name="settings_layout_model_compact">コンパクト</string>
     <string name="settings_layout_model_restore">モデルの表示を元に戻す</string>
@@ -516,6 +523,15 @@
     <string name="settings_layout_model_provider_example">Claude</string>
     <string name="settings_layout_toolbar">ツールバーに表示</string>
     <string name="settings_layout_restore_section">このセクションを既定に戻す</string>
+    <string name="settings_layout_undo_last_change">最後のレイアウト変更を元に戻す</string>
+    <string name="settings_layout_undo_preset_compact_focus">「コンパクト集中」を元に戻す</string>
+    <string name="settings_layout_preset_compact_focus">コンパクト集中</string>
+    <string name="settings_layout_preset_compact_focus_hint">ヘッダーの固定操作を減らし、バックグラウンド活動を1行に折りたたんで、会話画面をすっきりさせます。</string>
+    <string name="settings_layout_preset_compact_focus_confirm_title">「コンパクト集中」を適用しますか？</string>
+    <string name="settings_layout_preset_compact_focus_confirm_body">このPersonaサーバー上で、この画面サイズ（コンパクトまたはレギュラー）を使うすべてのAndroidデバイスに「コンパクト集中」レイアウトを適用します。ワンタップで元のレイアウトに戻せます。</string>
+    <string name="settings_layout_preset_compact_focus_confirm_global">「バックグラウンド活動」は全体設定です。すべてのデバイスとプラットフォームで変更され、旧値を維持する古い画面サイズ別の上書きは削除されます。</string>
+    <string name="settings_layout_preset_compact_focus_apply">適用</string>
+    <string name="settings_layout_preset_compact_focus_applied">「コンパクト集中」は適用済みです</string>
     <string name="settings_layout_move_up">上へ移動</string>
     <string name="settings_layout_move_down">下へ移動</string>
 </resources>

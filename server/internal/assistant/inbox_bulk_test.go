@@ -297,9 +297,19 @@ type inboxPutFailStore struct {
 	fail     map[string]bool
 	failOnce map[string]bool // the next single write of the id fails once
 	failHook func(id string) // runs inside the failing write (b.saving held, b.mu free)
+	// beforeContext, then before, run first in each single write, failing or not (nil: none): they observe the real
+	// per-row persistence boundary, including batch fallback and delivery saves.
+	beforeContext func(context.Context)
+	before        func(id string, data []byte)
 }
 
 func (s *inboxPutFailStore) PutInboxItem(ctx context.Context, id string, data []byte, updatedAt time.Time, doneAt *time.Time) error {
+	if s.beforeContext != nil {
+		s.beforeContext(ctx)
+	}
+	if s.before != nil {
+		s.before(id, data)
+	}
 	fail := s.failAll || s.fail[id]
 	if s.failOnce[id] {
 		delete(s.failOnce, id)

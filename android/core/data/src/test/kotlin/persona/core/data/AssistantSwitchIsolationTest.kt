@@ -103,6 +103,48 @@ class AssistantSwitchIsolationTest {
         assertEquals(listOf("second", "first"), repository.assistant.value.conversationTagFilters.entries)
     }
 
+    @Test fun conversationGroupsReadAbsentNullEmptyAndConditional() = runTest {
+        val transport = Transport()
+        val repository = RealAssistantRepository(Connection(transport), Sessions(), backgroundScope)
+        runCurrent()
+        assertEquals(ConversationGroupsSetting.Unsupported, repository.assistant.value.conversationGroups)
+        assertFalse(repository.assistant.value.conversationGroupsConditional)
+
+        fun response(value: JsonElement, conditional: Boolean) = JsonObject(config(null).toMutableMap().apply {
+            put("conversation_groups", value)
+            put("conversation_groups_conditional", JsonPrimitive(conditional))
+        })
+        transport.read = { response(JsonNull, conditional = true) }
+        repository.refresh()
+        assertTrue(repository.assistant.value.conversationGroups.supported)
+        assertNull(repository.assistant.value.conversationGroups.entries)
+        assertTrue(repository.assistant.value.conversationGroupsConditional)
+
+        transport.read = { response(JsonArray(emptyList()), conditional = true) }
+        repository.refresh()
+        assertEquals(ConversationGroupsSetting(emptyList()), repository.assistant.value.conversationGroups)
+
+        val ordered = JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("tag", "Planning")
+                    put("color", "blue")
+                },
+                buildJsonObject {
+                    put("tag", "Trips")
+                    put("color", "teal")
+                },
+            ),
+        )
+        transport.read = { response(ordered, conditional = false) }
+        repository.refresh()
+        assertEquals(
+            listOf(ConversationGroup("Planning", "blue"), ConversationGroup("Trips", "teal")),
+            repository.assistant.value.conversationGroups.entries,
+        )
+        assertFalse(repository.assistant.value.conversationGroupsConditional)
+    }
+
     @Test fun recentTaskChatsApplyLocallyAndFollowTheNextRefresh() = runTest {
         val transport = Transport()
         val repository = RealAssistantRepository(Connection(transport), Sessions(), backgroundScope)

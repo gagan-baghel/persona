@@ -11,6 +11,7 @@ const motion = vi.hoisted(() => {
   return state;
 });
 import type { UIItem } from "../../lib/extension-ui";
+import { labelWidth } from "../../lib/extension-ui-presentation";
 import { ExtensionChart } from "./ExtensionChart";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -131,5 +132,14 @@ describe("a line chart's hover read-out", () => {
     act(() => root.render(<ExtensionChart item={{ ...cpu, kind: "area", stacked: true }} />));
     hoverAt(xAt(1));
     expect([...tip()!.children].slice(1).map((r) => r.children[1]!.textContent)).toEqual(["alpha", "bravo", "charlie"]);
+  });
+
+  it("ellipsizes an x label wider than the plot instead of clipping its start", () => {
+    const long = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十";
+    const item: UIItem = { type: "chart", kind: "line", series: [{ name: "s", points: [{ label: "B", value: 3 }, { label: long, value: 4 }] }] };
+    act(() => root.render(<ExtensionChart item={item} />));
+    const shown = [...svg().querySelectorAll("text")].map((n) => n.textContent ?? "").find((t) => t.includes("…"));
+    expect(shown).toBeTruthy();
+    expect(labelWidth(shown!, 10.5)).toBeLessThanOrEqual(Number(hit().getAttribute("width")) - 12);
   });
 });

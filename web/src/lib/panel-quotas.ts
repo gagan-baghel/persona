@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, pastHub } from "./api";
 import { isExecutionProviderId } from "./execution-id";
+import { isAgyAccount } from "./agy-account-group";
 import type { LauncherQuotaAnswer, QuotaPoolSummary } from "./quota";
 import { useStore } from "./store";
 import { canonicalUsageProvider, liveAccounts, remainingPercent, tightestRemaining, useUsageWindows, type UsageAccount, type UsageWindow } from "./usage-windows";
@@ -229,7 +230,7 @@ export function usePanelQuotas(
     setFetched({});
     for (const name of JSON.parse(providerIDs) as string[]) {
       const launcher = launchersRef.current?.find((x) => x.name === name);
-      if (quotaFetchSkipped(name, launcher)) continue; // unsupported source: the local subscription fallback draws the rail
+      if (isAgyAccount(name) || quotaFetchSkipped(name, launcher)) continue;
       // No refresh=1: the hub's one-minute answer is the cheap read; unsupported gateways simply draw no bar.
       api<LauncherQuotaAnswer>(`/launchers/${enc(name)}/quota?machine=${enc(mid)}`, { timeout: pastHub(45_000) })
         .then((answer) => {
@@ -256,7 +257,7 @@ export function usePanelQuotas(
     const out: Record<string, LauncherQuotaAnswer> = { ...fetched };
     for (const p of providers) {
       const { id } = p;
-      if (!id || isExecutionProviderId(id) || out[id]?.quota) continue;
+      if (!id || isAgyAccount(id) || isExecutionProviderId(id) || out[id]?.quota) continue;
       const l = launchers?.find((x) => x.name === id);
       if (l?.base_url) continue;
       const model = activeModelForProvider(p, targets);

@@ -106,7 +106,8 @@ class AssistantDraftScopeTest {
             default = LauncherDefault("default", "opus", "high"),
         )
         override suspend fun launcherModels(machineId: String, launcher: String) = when (launcher) {
-            "codex-test" -> LauncherModels("codex", listOf(AgentModel("default", "Codex Branch", isDefault = true)))
+            // Use a concrete model ID rather than the reserved synthetic "default" entry, which ModelPanel renders as "Default model".
+            "codex-test" -> LauncherModels("codex", listOf(AgentModel("codex-branch", "Codex Branch", isDefault = true)))
             else -> LauncherModels("claude", listOf(AgentModel("opus", "Opus 5.5", isDefault = true)))
         }
         override suspend fun notes() = AssistantNotes(machineId = "mac")

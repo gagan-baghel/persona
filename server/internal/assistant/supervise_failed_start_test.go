@@ -38,17 +38,11 @@ func TestTaskReviewClosesAFailedStart(t *testing.T) {
 				s, f, st := failedStartReviewService(t, withStore)
 				todo := reviewTestTask(t, s, f, nil, errors.New("synthetic start failure"))
 				before := todoNow(s, todo.ID)
-				if before.StartError == "" || before.DoneAt == nil || before.DoneBy != "" {
-					t.Fatalf("failed-start fixture = %+v", before)
-				}
+				failSupervisionIf(t, before.StartError == "" || before.DoneAt == nil || before.DoneBy != "", "failed-start fixture = %+v", before)
 				p, i, err := s.currentPlanAssignment(t.Context(), before)
-				if err != nil || s.planWithSpace(t.Context(), p).Tasks[i].Error == "" {
-					t.Fatalf("open failure projection: plan=%+v error=%v", p, err)
-				}
+				failSupervisionIf(t, err != nil || s.planWithSpace(t.Context(), p).Tasks[i].Error == "", "open failure projection: plan=%+v error=%v", p, err)
 				tr := triageTodo(listedTodo{Todo: before}, noSessions, time.Now(), time.Time{}, time.UTC, false)
-				if tr.Section != triageWaiting || tr.Rule != ruleFailedStart {
-					t.Fatalf("unreviewed failed start is not actionable: %+v", tr)
-				}
+				failSupervisionIf(t, tr.Section != triageWaiting || tr.Rule != ruleFailedStart, "unreviewed failed start is not actionable: %+v", tr)
 				waitFor(t, "the original failed-start report", func() bool {
 					s.reports.mu.Lock()
 					defer s.reports.mu.Unlock()
@@ -84,12 +78,8 @@ func TestTaskReviewClosesAFailedStart(t *testing.T) {
 				if wire := s.planWithSpace(t.Context(), p).Tasks[i]; wire.Error != "" || wire.ErrorCode != "" || wire.WorkspaceError != nil || wire.RetryWith != nil {
 					t.Fatalf("closed task still advertises the previous failure: %+v", wire)
 				}
-				if strings.Count(f.eventTypes(), "task_plan") <= planEvents {
-					t.Fatal("connected clients were not told to replace the stale plan")
-				}
-				if p.Tasks[i].Error == "" {
-					t.Fatal("client projection erased the historical failed attempt")
-				}
+				failSupervisionIf(t, strings.Count(f.eventTypes(), "task_plan") <= planEvents, "connected clients were not told to replace the stale plan")
+				failSupervisionIf(t, p.Tasks[i].Error == "", "client projection erased the historical failed attempt")
 				if database, ok := st.(*db.DB); ok {
 					stored, err := database.GetTodo(context.Background(), todo.ID)
 					if err != nil || stored.StartError != got.StartError || stored.DoneBy != got.DoneBy || stored.DoneAt == nil || !stored.DoneAt.Equal(*got.DoneAt) {
@@ -97,9 +87,7 @@ func TestTaskReviewClosesAFailedStart(t *testing.T) {
 					}
 				}
 				tr = triageTodo(listedTodo{Todo: got}, noSessions, time.Now(), time.Time{}, time.UTC, false)
-				if tr.Section == triageWaiting || tr.Rule == ruleFailedStart {
-					t.Fatalf("the reviewed failed start still asks for action: %+v", tr)
-				}
+				failSupervisionIf(t, tr.Section == triageWaiting || tr.Rule == ruleFailedStart, "the reviewed failed start still asks for action: %+v", tr)
 
 				s.reports.mu.Lock()
 				afterReport := s.reports.pending[todo.ID]
@@ -118,9 +106,7 @@ func TestTaskReviewClosesAFailedStart(t *testing.T) {
 					outcome = outcome || strings.HasPrefix(key, "outcome:"+todo.ID+":")
 				}
 				s.tasks.mu.Unlock()
-				if outcome {
-					t.Fatal("an outcome was recorded for a task that never started")
-				}
+				failSupervisionIf(t, outcome, "an outcome was recorded for a task that never started")
 			})
 		}
 	}
@@ -140,19 +126,11 @@ func TestCancelledFailedStartWithParkedContinuation(t *testing.T) {
 			first := reviewTestTask(t, s, f, map[string]any{"title": title}, errors.New("synthetic start failure"))
 			// Reconstruct a historical successor chain. New continues calls now reopen first in place.
 			second, err := s.createTaskTodo(context.Background(), title, "Continue the original fix", "conv1", "", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, err)
 			brief, err := s.ensureTaskBrief(context.Background(), first)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.linkTaskBrief(context.Background(), brief.ID, second.ID, first.ID, "the first Agent did not start"); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.linkTodoAgent(context.Background(), second.ID, "box", "legacy-agent", title, "/code/app", "claude"); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, err)
+			requireSupervisionOK(t, s.linkTaskBrief(context.Background(), brief.ID, second.ID, first.ID, "the first Agent did not start"))
+			requireSupervisionOK(t, s.linkTodoAgent(context.Background(), second.ID, "box", "legacy-agent", title, "/code/app", "claude"))
 			stoppedAt := time.Now().Add(-time.Minute)
 			s.todos.mu.Lock()
 			s.todos.todos[second.ID].Agents[0].ReleasedAt = &stoppedAt
@@ -160,9 +138,7 @@ func TestCancelledFailedStartWithParkedContinuation(t *testing.T) {
 			s.superviseTodo(context.Background(), second.ID, "conv1", brief.Criteria, brief.ExpectNow)
 
 			raw, err := s.todoView(context.Background(), second.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, err)
 			var view struct {
 				Lineage []LineageStep `json:"lineage"`
 			}
@@ -186,15 +162,11 @@ func TestCancelledFailedStartWithParkedContinuation(t *testing.T) {
 				t.Fatalf("continuation is no longer parked without a decision: %+v, ask=%+v", secondNow, askOf(s, second.ID))
 			}
 			secondTriage := triageTodo(listedTodo{Todo: secondNow, Ask: reviewTestAsk(s, second.ID)}, noSessions, time.Now(), time.Time{}, time.UTC, false)
-			if secondTriage.Section == triageWaiting || secondTriage.Rule == ruleOwnerDecides {
-				t.Fatalf("parked continuation asks for action: %+v", secondTriage)
-			}
+			failSupervisionIf(t, secondTriage.Section == triageWaiting || secondTriage.Rule == ruleOwnerDecides, "parked continuation asks for action: %+v", secondTriage)
 			staleAgent := proto.Session{MachineID: "box", SessionID: secondNow.Agents[0].SessionID, State: proto.StateWorking,
 				Status: proto.StatusWorking, UpdatedAt: time.Now().Add(-6 * time.Hour)}
 			signals := watchSignals(secondNow, []proto.Session{staleAgent}, time.Now().Add(24*time.Hour))
-			if len(signals) != 1 || signals[0].Kind != sigParkContactDue {
-				t.Fatalf("parked continuation should raise only supervisor contact follow-up: %+v", signals)
-			}
+			failSupervisionIf(t, len(signals) != 1 || signals[0].Kind != sigParkContactDue, "parked continuation should raise only supervisor contact follow-up: %+v", signals)
 		})
 	}
 }
@@ -206,17 +178,13 @@ func TestCancelledFailedStartWithParkedContinuation(t *testing.T) {
 func TestReviewedFailedStartAndLateAgentWork(t *testing.T) {
 	t.Run("accepted", func(t *testing.T) {
 		s, f, todo := newSupervisedService(t)
-		if err := s.failTodo(context.Background(), todo.ID, "synthetic start failure"); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, s.failTodo(context.Background(), todo.ID, "synthetic start failure"))
 		if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": reviewAccepted, "note": "accept the recorded outcome",
 			"checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 			t.Fatal(err)
 		}
 		got := todoNow(s, todo.ID)
-		if got.StartError != "" || got.DoneBy != db.DoneByReview || got.DoneAt == nil {
-			t.Fatalf("accepted failed start = %+v", got)
-		}
+		failSupervisionIf(t, got.StartError != "" || got.DoneBy != db.DoneByReview || got.DoneAt == nil, "accepted failed start = %+v", got)
 		agentTurn(s, f, proto.StatusDone, "a receipt from the old turn", 0)
 		if got = todoNow(s, todo.ID); got.DoneAt == nil || got.ReopenedAt != nil {
 			t.Fatalf("an old receipt reopened the task: %+v", got)
@@ -232,16 +200,12 @@ func TestReviewedFailedStartAndLateAgentWork(t *testing.T) {
 		}
 		agentTurn(s, f, proto.StatusWorking, "", 0)
 		got = todoNow(s, todo.ID)
-		if got.DoneAt != nil || got.ReopenedAt == nil || got.StartError != "" || got.DoneBy != "" {
-			t.Fatalf("a turn its conversation sent did not reopen the accepted task: %+v", got)
-		}
+		failSupervisionIf(t, got.DoneAt != nil || got.ReopenedAt == nil || got.StartError != "" || got.DoneBy != "", "a turn its conversation sent did not reopen the accepted task: %+v", got)
 		f.judge = `{"verdict":"done","reason":"the new work is complete"}`
 		agentTurn(s, f, proto.StatusDone, "the new turn is complete", 0)
 		waitFor(t, "review of the new turn", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
 		got = todoNow(s, todo.ID)
-		if got.DoneAt != nil || got.Supervision.State != reviewPending {
-			t.Fatalf("the new turn did not wait for review: %+v", got)
-		}
+		failSupervisionIf(t, got.DoneAt != nil || got.Supervision.State != reviewPending, "the new turn did not wait for review: %+v", got)
 		if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": reviewAccepted, "note": "accept the new turn",
 			"checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 			t.Fatal(err)
@@ -253,16 +217,12 @@ func TestReviewedFailedStartAndLateAgentWork(t *testing.T) {
 
 	t.Run("cancelled", func(t *testing.T) {
 		s, f, todo := newSupervisedService(t)
-		if err := s.failTodo(context.Background(), todo.ID, "synthetic start failure"); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, s.failTodo(context.Background(), todo.ID, "synthetic start failure"))
 		if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": reviewCancelled, "note": "no more work"}); err != nil {
 			t.Fatal(err)
 		}
 		got := todoNow(s, todo.ID)
-		if got.StartError != "" || got.DoneBy != db.DoneByCancelled || got.DoneAt == nil {
-			t.Fatalf("cancelled failed start = %+v", got)
-		}
+		failSupervisionIf(t, got.StartError != "" || got.DoneBy != db.DoneByCancelled || got.DoneAt == nil, "cancelled failed start = %+v", got)
 		agentTurn(s, f, proto.StatusWorking, "", 0)
 		if got = todoNow(s, todo.ID); got.DoneAt == nil || got.DoneBy != db.DoneByCancelled || got.ReopenedAt != nil {
 			t.Fatalf("a late turn reopened the cancelled task: %+v", got)
@@ -275,13 +235,9 @@ func TestPendingReviewAndNeedsUserRemainActionable(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "the requested work is ready for review")
 	got := todoNow(s, todo.ID)
-	if got.DoneAt != nil || got.Supervision.State != reviewPending {
-		t.Fatalf("pending-review fixture = %+v", got)
-	}
+	failSupervisionIf(t, got.DoneAt != nil || got.Supervision.State != reviewPending, "pending-review fixture = %+v", got)
 	tr := triageTodo(listedTodo{Todo: got, Ask: reviewTestAsk(s, todo.ID)}, noSessions, time.Now(), time.Time{}, time.UTC, false)
-	if tr.Section != triageJustDone || tr.Rule != ruleFinishedUnseen {
-		t.Fatalf("pending review is no longer visible: %+v", tr)
-	}
+	failSupervisionIf(t, tr.Section != triageJustDone || tr.Rule != ruleFinishedUnseen, "pending review is no longer visible: %+v", tr)
 	if _, err := reviewErr(s, todo.ID, rolloutDecision()); err != nil {
 		t.Fatal(err)
 	}
@@ -290,9 +246,7 @@ func TestPendingReviewAndNeedsUserRemainActionable(t *testing.T) {
 		t.Fatalf("needs-user fixture = %+v, ask=%+v", got, askOf(s, todo.ID))
 	}
 	tr = triageTodo(listedTodo{Todo: got, Ask: reviewTestAsk(s, todo.ID)}, noSessions, time.Now(), time.Time{}, time.UTC, false)
-	if tr.Section != triageWaiting || tr.Rule != ruleOwnerDecides {
-		t.Fatalf("needs user is no longer actionable: %+v", tr)
-	}
+	failSupervisionIf(t, tr.Section != triageWaiting || tr.Rule != ruleOwnerDecides, "needs user is no longer actionable: %+v", tr)
 }
 
 func TestLeaderCancelsAFailedWorkerStart(t *testing.T) {
@@ -300,40 +254,26 @@ func TestLeaderCancelsAFailedWorkerStart(t *testing.T) {
 	startTaskLeader(t, s, f)
 	f.setFailStart(errors.New("synthetic worker start failure"))
 	res := s.mcpCall(context.Background(), "box", "s1", "task_plan", workerArgs(nil), false)
-	if res.IsError {
-		t.Fatalf("plan the failed worker: %+v", res)
-	}
+	failSupervisionIf(t, res.IsError, "plan the failed worker: %+v", res)
 	gotMessage(t, f, "its agent did not start")
 	workers := todosOpenedBy(s, "box/s1")
-	if len(workers) != 1 || workers[0].StartError == "" || workers[0].DoneAt == nil {
-		t.Fatalf("failed worker fixture = %+v", workers)
-	}
+	failSupervisionIf(t, len(workers) != 1 || workers[0].StartError == "" || workers[0].DoneAt == nil, "failed worker fixture = %+v", workers)
 	worker := workers[0]
 	raw, _ := json.Marshal(map[string]any{"todo_id": worker.ID, "verdict": reviewCancelled, "note": "stop the failed worker"})
 	res = s.mcpCall(context.Background(), "box", "s1", "task_review", raw, false)
-	if res.IsError {
-		t.Fatalf("leader cancellation: %+v", res)
-	}
+	failSupervisionIf(t, res.IsError, "leader cancellation: %+v", res)
 	got := todoNow(s, worker.ID)
-	if got.StartError != "" || got.DoneBy != db.DoneByCancelled || got.DoneAt == nil {
-		t.Fatalf("leader-cancelled worker = %+v", got)
-	}
+	failSupervisionIf(t, got.StartError != "" || got.DoneBy != db.DoneByCancelled || got.DoneAt == nil, "leader-cancelled worker = %+v", got)
 	tr := triageTodo(listedTodo{Todo: got}, noSessions, time.Now(), time.Time{}, time.UTC, false)
-	if tr.Section == triageWaiting || tr.Rule == ruleFailedStart {
-		t.Fatalf("leader-cancelled worker still asks for action: %+v", tr)
-	}
+	failSupervisionIf(t, tr.Section == triageWaiting || tr.Rule == ruleFailedStart, "leader-cancelled worker still asks for action: %+v", tr)
 }
 
 func TestFailedStartPlanErrorClearedOnEditCloseAndAgentStart(t *testing.T) {
 	t.Run("editTodo close republishes cleared plan", func(t *testing.T) {
 		s, f, todo := newSupervisedService(t)
-		if err := s.failTodo(context.Background(), todo.ID, "task_workspace_worktree_in_use"); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, s.failTodo(context.Background(), todo.ID, "task_workspace_worktree_in_use"))
 		p, i, err := s.currentPlanAssignment(t.Context(), todoNow(s, todo.ID))
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, err)
 		if err := s.patchPlanTask(t.Context(), p.ID, i, func(pt *PlanTask) {
 			pt.Error = "task_workspace_worktree_in_use"
 			pt.ErrorCode = "worktree_in_use"
@@ -346,26 +286,18 @@ func TestFailedStartPlanErrorClearedOnEditCloseAndAgentStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		loaded, err := s.loadPlan(t.Context(), p.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, err)
 		if wire := s.planWithSpace(t.Context(), loaded).Tasks[i]; wire.Error != "" || wire.ErrorCode != "" || wire.WorkspaceError != nil {
 			t.Fatalf("closed task still projects stale start error: %+v", wire)
 		}
-		if strings.Count(f.eventTypes(), "task_plan") <= planEvents {
-			t.Fatal("editTodo close did not publish refreshed task_plan to clients")
-		}
-		if loaded.Tasks[i].Error == "" {
-			t.Fatal("plan projection erased stored historical error")
-		}
+		failSupervisionIf(t, strings.Count(f.eventTypes(), "task_plan") <= planEvents, "editTodo close did not publish refreshed task_plan to clients")
+		failSupervisionIf(t, loaded.Tasks[i].Error == "", "plan projection erased stored historical error")
 	})
 
 	t.Run("open task with started agent projects no stale error", func(t *testing.T) {
 		s, _, todo := newSupervisedService(t)
 		p, i, err := s.currentPlanAssignment(t.Context(), todo)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, err)
 		if err := s.patchPlanTask(t.Context(), p.ID, i, func(pt *PlanTask) {
 			pt.Error = "task_workspace_operation_unknown"
 			pt.ErrorCode = "operation_unknown"
@@ -373,14 +305,10 @@ func TestFailedStartPlanErrorClearedOnEditCloseAndAgentStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		loaded, err := s.loadPlan(t.Context(), p.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, err)
 		if wire := s.planWithSpace(t.Context(), loaded).Tasks[i]; wire.Error != "" || wire.ErrorCode != "" || wire.WorkspaceError != nil {
 			t.Fatalf("open task with started agent still projects stale error: %+v", wire)
 		}
-		if loaded.Tasks[i].Error == "" {
-			t.Fatal("plan projection erased stored historical error")
-		}
+		failSupervisionIf(t, loaded.Tasks[i].Error == "", "plan projection erased stored historical error")
 	})
 }

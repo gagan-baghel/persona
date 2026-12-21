@@ -22,14 +22,9 @@ ROOT = Path(__file__).resolve().parents[2]
 ANDROID = ROOT / "android"
 RETURN_VALUES = ANDROID / "build-logic/convention/src/main/kotlin/persona/buildlogic/ReturnValues.kt"
 SETTINGS = ANDROID / "settings.gradle.kts"
-# What stillWarnings listed when the error was turned on (#13024), each module with its sites. One may leave; none may
-# join. #13128 tracks the last module out.
-FROZEN = {
-    ":feature:chat": frozenset({
-        "src/main/kotlin/persona/feature/chat/ComposerAttachments.kt: "
-        "runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }",
-    }),
-}
+# What stillWarnings listed when the error was turned on (#13024), each module with its sites, less the modules that
+# have left since. One may leave; none may join. Empty since #13128 moved :feature:chat, the last module, to errors.
+FROZEN = {}
 
 _MAP = re.compile(r"^private val stillWarnings: Map<String, List<String>> = mapOf\($(.*?)^\)$", re.M | re.S)
 # Kotlin tokens of the map: a string literal, a word, one punctuation character; whitespace and // comments between.
@@ -117,7 +112,7 @@ def problems(source, settings, read, frozen=None):
         if module not in frozen:
             found.append("%s is not one of the modules listed when the error was turned on (%s): the list may only "
                          "shrink, so fix its dropped results instead (val _ = call() for one dropped on purpose)"
-                         % (module, ", ".join(sorted(frozen))))
+                         % (module, ", ".join(sorted(frozen)) or "none is left"))
         if '"%s"' % module not in settings:
             found.append("%s is not a module in android/settings.gradle.kts: drop it from stillWarnings" % module)
         if not sites:
@@ -256,6 +251,14 @@ class RepositoryTests(unittest.TestCase):
     def test_still_warnings_only_shrinks_and_every_site_is_still_there(self):
         found = problems(RETURN_VALUES.read_text(encoding="utf-8"), SETTINGS.read_text(encoding="utf-8"), read_android)
         self.assertEqual(found, [], "\n".join(["stillWarnings in %s:" % RETURN_VALUES.relative_to(ROOT)] + found))
+
+    def test_no_module_may_come_back(self):
+        # FROZEN is empty (#13128): listing any module again, :feature:chat included, fails.
+        self.assertEqual(entries(RETURN_VALUES.read_text(encoding="utf-8")), ([], []))
+        found = problems(SOURCE, SETTINGS_TEXT, FILES.get)
+        self.assertEqual(found, [":feature:chat is not one of the modules listed when the error was turned on (none is "
+                                 "left): the list may only shrink, so fix its dropped results instead (val _ = call() "
+                                 "for one dropped on purpose)"])
 
 
 if __name__ == "__main__":

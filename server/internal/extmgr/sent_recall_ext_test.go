@@ -51,10 +51,17 @@ func serveRecallExtensionForTest() {
 				}
 				_ = json.Unmarshal(params, &p)
 				return map[string]string{"text": "sent", "message_ref": p.Args.Ref}, nil
-			case "recall":
-				if f, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			case "recall.can", "recall":
+				path := logFile
+				if method == "recall.can" {
+					path += ".can"
+				}
+				if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 					_, _ = f.Write(append(append([]byte{}, params...), '\n'))
 					f.Close()
+				}
+				if method == "recall.can" {
+					return nil, pserve.UnknownMethod(method) // This program only supports legacy recall.
 				}
 				var p struct {
 					MessageRef string `json:"message_ref"`
@@ -305,17 +312,24 @@ func TestRecallSentAsksTheExtensionOfEachSource(t *testing.T) {
 		{"a send the extension recorded", recordedBy(t, h, led, "ext-a", "lark", "ok"), "sent.record"},
 		{"a write the node's gate reports", reportedByGate(t, h, led, "examplecli", "ok"), "POST /conversations/c3/messages"},
 	}
+	page := ledgerPage(t, h)
 	for asked, row := range rows {
+		if page[row.id]["can_recall"] != true {
+			t.Errorf("%s: legacy recall missing from the ledger", row.name)
+		}
 		confirmed := 0
 		got, err := h.RecallSent(context.Background(), row.id, func(context.Context, db.SentAsUser) error {
 			confirmed++
-			if n := len(asksOf(t, logFile)); n != asked {
+			if len(asksOf(t, logFile+".can")) != asked || len(asksOf(t, logFile)) != asked {
 				t.Errorf("%s: the program was asked before the user agreed", row.name)
 			}
 			return nil
 		})
 		if err != nil || got.RecalledAt == nil || recalledAtOf(led, row.id) == nil || confirmed != 1 {
 			t.Fatalf("%s: %v, marked %v, confirmed %d", row.name, err, recalledAtOf(led, row.id), confirmed)
+		}
+		if checks := asksOf(t, logFile+".can"); len(checks) != asked+1 || rawString(checks[asked], "action") != row.action {
+			t.Fatalf("%s: unexpected preflight calls %v", row.name, checks)
 		}
 		asks := asksOf(t, logFile)
 		if len(asks) != asked+1 {

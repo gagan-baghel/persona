@@ -65,6 +65,7 @@ type Host interface {
 // Store is what the triage reads and writes of the manager's database (db/task_workspace_words.go,
 // db/owner_utterances.go).
 type Store interface {
+	RetainedOwnerUtterances(ctx context.Context, ids []int64, task string) (map[int64]bool, error)
 	PendingOwnerUtterances(ctx context.Context, since time.Time, limit int) ([]db.OwnerUtteranceRow, error)
 	PendingOwnerUtteranceCount(ctx context.Context, since time.Time) (int, error)
 	OwnerUtterances(ctx context.Context, q db.OwnerUtteranceQuery) ([]db.OwnerUtteranceRow, error)
@@ -80,6 +81,8 @@ type Store interface {
 	SuggestedOwnerUtterances(ctx context.Context, since time.Time, limit int) ([]db.OwnerUtteranceRow, error)
 	PruneTaskWords(ctx context.Context) error
 	GetTodo(ctx context.Context, id string) (*db.TodoRow, error)
+	// ReadTodoState reads whether a task has an owner ask open (wake.go waitsOnOwner, #33400).
+	ReadTodoState(ctx context.Context, id string) (db.TodoStateRow, error)
 	AcquireManagerBackgroundLease(ctx context.Context, name, holder string, ttl time.Duration) (*db.ManagerBackgroundLease, error)
 	RenewManagerBackgroundLease(ctx context.Context, l *db.ManagerBackgroundLease, ttl time.Duration) error
 	ReleaseManagerBackgroundLease(ctx context.Context, l *db.ManagerBackgroundLease) error
@@ -136,7 +139,11 @@ func (t *Triage) Run(ctx context.Context) error {
 	defer func() {
 		t.wmu.Lock()
 		t.loop = nil
+		win := t.win
 		t.wmu.Unlock()
+		if win != nil {
+			<-win.done // unload joins the window, including its lease release
+		}
 	}()
 	tk := time.NewTicker(t.tick)
 	defer tk.Stop()
@@ -327,4 +334,32 @@ func withTimeout[T any](ctx context.Context, step func(context.Context) (T, erro
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	return step(ctx)
+}
+
+// retained filters a private copy of a window or delayed notification before
+// disclosure. The source or its task attachment may have gone away in between.
+func retained[T any](ctx context.Context, st Store, task string, lines []T, id func(T) int64) ([]T, error) {
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	if st == nil {
+		return nil, errNoStore
+	}
+	ids := make([]int64, len(lines))
+	for i, line := range lines {
+		ids[i] = id(line)
+	}
+	kept, err := withTimeout(ctx, func(ctx context.Context) (map[int64]bool, error) {
+		return st.RetainedOwnerUtterances(ctx, ids, task)
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := lines[:0]
+	for i, line := range lines {
+		if kept[ids[i]] {
+			out = append(out, line)
+		}
+	}
+	return out, nil
 }

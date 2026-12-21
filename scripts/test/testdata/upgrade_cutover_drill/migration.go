@@ -2,7 +2,6 @@ package upgrade
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,27 +11,24 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-//go:embed cutover_drill_target.sql
-var drillTargetSQL string
-
-// Model the split-table reference tests with the real personad entry points.
-// Only a drill candidate built through the temporary overlay registers these units.
-func drillRegistry() Registry {
-	var registry Registry
-	for _, track := range []db.MigrationTrack{db.HubMigrationTrack(), db.ManagerMigrationTrack()} {
-		unit := db.ControlledMigration{
-			Track: track, ID: "split-drill-entries", FromGeneration: db.BaselineGeneration,
-			Transform: drillSplit,
-			Assert:    drillAssert,
-		}
-		if err := registry.RegisterMigration(NewMigrationUnit(unit, true)); err != nil {
-			panic(err)
+// Only stopped upgrades go through the registry. Fresh databases run the
+// same SQL from the catalog without a switch journal.
+func HubMigrationRegistry() Registry {
+	registry := registryFromCatalog(db.MigrationSteps)
+	for i := range registry.units {
+		unit := &registry.units[i].migration
+		transform := unit.Transform
+		unit.Transform = func(ctx context.Context, sql db.MigrationSQL) error {
+			if err := drillFence(ctx, sql); err != nil {
+				return err
+			}
+			return transform(ctx, sql)
 		}
 	}
 	return registry
 }
 
-func drillSplit(ctx context.Context, sql db.MigrationSQL) error {
+func drillFence(ctx context.Context, sql db.MigrationSQL) error {
 	var database string
 	if err := sql.QueryRow(ctx, `SELECT current_database()`).Scan(&database); err != nil {
 		return err
@@ -56,34 +52,5 @@ func drillSplit(ctx context.Context, sql db.MigrationSQL) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "drill observed may_commit for %s\n", database)
-	if database == "hub" {
-		if err := db.RetireWebBundleReviews().Transform(ctx, sql); err != nil {
-			return err
-		}
-	}
-	if _, err := sql.Exec(ctx, drillTargetSQL); err != nil {
-		return err
-	}
-	_, err = sql.Exec(ctx, `
-		INSERT INTO upgrade_drill_headers SELECT id FROM upgrade_drill_entries;
-		INSERT INTO upgrade_drill_bodies SELECT id, body FROM upgrade_drill_entries;
-		DROP TABLE upgrade_drill_entries`)
-	return err
-}
-
-func drillAssert(ctx context.Context, sql db.MigrationSQL) error {
-	var database string
-	var count int
-	if err := sql.QueryRow(ctx, `
-		SELECT current_database(), count(*)
-		FROM upgrade_drill_headers JOIN upgrade_drill_bodies USING (id)`).Scan(&database, &count); err != nil {
-		return err
-	}
-	if count != 2 || os.Getenv("CUTOVER_DRILL_FAIL_DATABASE") == database {
-		return errors.New("drill split-table assertion failed after may_commit")
-	}
-	if database == "hub" {
-		return db.RetireWebBundleReviews().Assert(ctx, sql)
-	}
 	return nil
 }

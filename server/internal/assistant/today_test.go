@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -374,9 +375,10 @@ func TestMissedRunsAcrossTodayBriefAndSnapshot(t *testing.T) {
 			loc := e.s.location(ctx)
 			n := now.In(loc)
 			since := time.Date(n.Year(), n.Month(), n.Day()-1, 18, 0, 0, 0, loc)
-			sc := e.s.schedule().LoadSchedule(ctx)
+			sc := setTasks(e.s, schedule.Task{ID: "synthetic-task"}, schedule.Task{ID: "other"})
 			sc.Mu.Lock()
 			for i, r := range tc.runs {
+				r.SpaceAtRun = new("")
 				if r.RefID == "" {
 					r.RefID = "synthetic-task"
 				}
@@ -388,9 +390,10 @@ func TestMissedRunsAcrossTodayBriefAndSnapshot(t *testing.T) {
 			if len(failed) != tc.want || total != tc.want {
 				t.Fatalf("Today: %v, total %d, want %d", failed, total, tc.want)
 			}
-			_, _, _, _, misses, total := e.s.snapshotSchedule(ctx, loc, now)
-			if len(misses) != tc.want || total != tc.want {
-				t.Fatalf("snapshot: %v, total %d, want %d", misses, total, tc.want)
+			snap := prompts.Snapshot{Now: now.In(loc)}
+			e.s.schedule().FillSnapshot(ctx, "", &snap)
+			if len(snap.Missed) != tc.want || snap.MissedTotal != tc.want {
+				t.Fatalf("snapshot: %v, total %d, want %d", snap.Missed, snap.MissedTotal, tc.want)
 			}
 			facts := e.s.briefFactsAt(ctx, now, "")
 			if len(facts.Failed) != tc.want || facts.FailedTotal != tc.want {

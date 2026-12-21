@@ -185,10 +185,10 @@ class RepositoryTests(unittest.TestCase):
         (self.root / "server/internal/archguard").mkdir(parents=True)
         (self.root / "server/internal/assistant").mkdir(parents=True)
         (self.root / "server/internal/archguard/testdata").mkdir()
-        (self.root / m.RATCHET_FILES[0]).write_text(self.RATCHET)
-        (self.root / m.RATCHET_FILES[1]).write_text("src_files 1\n")
-        (self.root / m.RATCHET_FILES[2]).write_text("cutoff 9\n")
-        (self.root / "server/internal/assistant/a.go").write_text("package assistant\n")
+        (self.root / m.RATCHET_FILES[0]).write_text(self.RATCHET, encoding="utf-8")
+        (self.root / m.RATCHET_FILES[1]).write_text("src_files 1\n", encoding="utf-8")
+        (self.root / m.RATCHET_FILES[2]).write_text("cutoff 9\n", encoding="utf-8")
+        (self.root / "server/internal/assistant/a.go").write_text("package assistant\n", encoding="utf-8")
         git("add", "-A")
         git("commit", "-q", "-m", "base")
         self.base = self.sha("HEAD")
@@ -198,14 +198,14 @@ class RepositoryTests(unittest.TestCase):
 
     def sha(self, rev):
         return subprocess.run(["git", "-C", str(self.root), "rev-parse", rev], check=True, capture_output=True,
-                              text=True).stdout.strip()
+                              encoding="utf-8").stdout.strip()
 
     def commit(self, path, text, *more):
         """The head of a PR on the base that writes path (and more's path, text pairs)."""
         self.git("checkout", "-q", "-B", "pr", self.base)
         for path, text in [(path, text)] + list(zip(more[::2], more[1::2])):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / path).write_text(text)
+            (self.root / path).write_text(text, encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "pr")
         return self.sha("HEAD")
@@ -269,7 +269,7 @@ class RepositoryTests(unittest.TestCase):
         head = self.sha("HEAD")
         self.git("checkout", "-q", "main")
         (self.root / "docs").mkdir(exist_ok=True)
-        (self.root / "docs/later.md").write_text("x\n")
+        (self.root / "docs/later.md").write_text("x\n", encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "later")
         self.git("config", "core.hooksPath", "scripts/hooks")
@@ -292,7 +292,7 @@ class RepositoryTests(unittest.TestCase):
         seen = []
 
         def runner(tree, base):
-            seen.append(((Path(tree) / m.RATCHET_FILES[1]).read_text(), base))
+            seen.append(((Path(tree) / m.RATCHET_FILES[1]).read_text(encoding="utf-8"), base))
             return (1, LOWERED + "FAIL\n") if len(seen) == 1 else (0, "ok\n")
         lines = m.check(self.root, self.base, head, runner=runner, trusted=lambda t, w: self.fail("no merge test"),
                         out=lambda s: None)
@@ -308,7 +308,7 @@ class RepositoryTests(unittest.TestCase):
 
         def runner(tree, base):
             runs.append(base)
-            (Path(tree) / "server/internal/archguard/zz_left_test.go").write_text("package archguard\n")
+            (Path(tree) / "server/internal/archguard/zz_left_test.go").write_text("package archguard\n", encoding="utf-8")
             return 1, LOWERED + "FAIL\n"
         with self.assertRaises(m.CheckError) as caught:
             m.check(self.root, self.base, head, runner=runner, trusted=lambda t, w: self.fail("no merge test"),
@@ -324,7 +324,7 @@ class RepositoryTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.git("checkout", "-q", "-B", "pr", self.base)
                 target = self.root / (path + ".txt")
-                target.write_text((self.root / path).read_text() + "// more\n" * 50)
+                target.write_text((self.root / path).read_text(encoding="utf-8") + "// more\n" * 50, encoding="utf-8")
                 (self.root / path).unlink()
                 os.symlink(target.name, self.root / path)
                 self.git("add", "-A")
@@ -365,11 +365,11 @@ class TrustedCopyTests(RepositoryTests):
         def trusted(tree, work):
             tree, work = Path(tree), Path(work)
             seen.append({
-                "code": (tree / m.RATCHET_FILES[0]).read_text(),
+                "code": (tree / m.RATCHET_FILES[0]).read_text(encoding="utf-8"),
                 "planted": (tree / "server/internal/archguard/main_test.go").exists(),
                 "base": sorted(p.name for p in (work / "base/internal/assistant").iterdir()),
                 "merged": sorted(p.name for p in (work / "merged/internal/assistant").iterdir()),
-                "lists": [(work / side / "internal/archguard/testdata/assistant_root.txt").read_text()
+                "lists": [(work / side / "internal/archguard/testdata/assistant_root.txt").read_text(encoding="utf-8")
                           for side in ("base", "merged")],
             })
             return 1, MERGE_FAIL
@@ -419,8 +419,8 @@ class TrustedCopyTests(RepositoryTests):
 
         def trusted(tree, work):
             tree, work = Path(tree), Path(work)
-            seen.append((work.name, (tree / m.RATCHET_FILES[0]).read_text(),
-                         [(work / side / "internal/archguard/testdata/assistant_root.txt").read_text()
+            seen.append((work.name, (tree / m.RATCHET_FILES[0]).read_text(encoding="utf-8"),
+                         [(work / side / "internal/archguard/testdata/assistant_root.txt").read_text(encoding="utf-8")
                           for side in ("base", "merged")]))
             return (1, merge_fail(LOWERED)) if work.name == "trees" else (0, MERGE_PASS)
         lines = m.check(self.root, self.base, head, runner=lambda t, b: self.fail("the PR's own ratchet ran"),
@@ -500,7 +500,7 @@ class TrustedCopyTests(RepositoryTests):
         def leaves_a_file(root, *args, **kwargs):
             result = git(root, *args, **kwargs)
             if args[:1] == ("checkout",):
-                (Path(root) / "server/internal/archguard/zz_left_test.go").write_text("package archguard\n")
+                (Path(root) / "server/internal/archguard/zz_left_test.go").write_text("package archguard\n", encoding="utf-8")
             return result
         with mock.patch.object(m, "git", leaves_a_file), self.assertRaises(m.CheckError) as caught:
             m.check(self.root, self.base, head, trusted=lambda t, w: self.fail("the base's ratchet ran"),
@@ -516,7 +516,7 @@ class TrustedCopyTests(RepositoryTests):
                 (self.root / path).unlink()
                 continue
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / path).write_text(text)
+            (self.root / path).write_text(text, encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "main")
         self.base = self.sha("HEAD")
@@ -531,7 +531,7 @@ class TrustedCopyTests(RepositoryTests):
     def test_a_base_that_counts_merges_from_outside_never_falls_back(self):
         # The base's own copy of this script counts merges with the base's ratchet: a ratchet that lost the flag (a
         # rename, a move out of archguard) cannot count the merge, and the PR's own copy does not count it instead.
-        self.advance(m.RATCHET_FILES[0], "package archguard\n", m.SCRIPT, (ROOT / m.SCRIPT).read_text())
+        self.advance(m.RATCHET_FILES[0], "package archguard\n", m.SCRIPT, (ROOT / m.SCRIPT).read_text(encoding="utf-8"))
         head = self.commit("server/internal/assistant/x.go", "package assistant\n")
         with self.assertRaises(m.CheckError) as caught:
             m.check(self.root, self.base, head, runner=lambda t, b: self.fail("the merge's own ratchet ran"),
@@ -558,7 +558,7 @@ class RealRatchetTests(unittest.TestCase):
             # HEAD as its own merge: within its limits, or failing by itself (then the base's failure).
             self.assertEqual(m.verdict(code, alone, lambda: alone)[0], [], alone[-3000:])
             planted = Path(temp, "merged/internal/assistant/zz_planted.go")
-            planted.write_text("package assistant\n\nfunc planted() {}\n")
+            planted.write_text("package assistant\n\nfunc planted() {}\n", encoding="utf-8")
             code, output = m.run_trusted(ROOT, temp)
             self.assertRegex(output, m.MERGE_RAN)
             lines, _ = m.verdict(code, output, lambda: alone)
@@ -568,7 +568,7 @@ class RealRatchetTests(unittest.TestCase):
             # rises, and the merge is refused whether HEAD passes src_lines by itself or fails it by less.
             planted.unlink()
             lists = Path(temp, "merged/internal/archguard/testdata/assistant_root.txt")
-            lists.write_text(re.sub(r"(?m)^src_lines(\s+)\d+", r"src_lines\g<1>1", lists.read_text(), count=1))
+            lists.write_text(re.sub(r"(?m)^src_lines(\s+)\d+", r"src_lines\g<1>1", lists.read_text(encoding="utf-8"), count=1), encoding="utf-8")
             code, output = m.run_trusted(ROOT, temp)
             self.assertRegex(output, m.MERGE_RAN)
             lines, _ = m.verdict(code, output, lambda: alone)
@@ -586,7 +586,7 @@ class RealRatchetTests(unittest.TestCase):
             code, output = m.run_trusted(ROOT, temp)
             counted = re.search(r"\bsrc_files (\d+) \(baseline \d+(?: \+ (\d+) allowances in the tree)?", output)
             count, admitted = int(counted.group(1)), int(counted.group(2) or 0)
-            rows = Path(temp, "base/internal/archguard/testdata/assistant_root_pending.txt").read_text()
+            rows = Path(temp, "base/internal/archguard/testdata/assistant_root_pending.txt").read_text(encoding="utf-8")
             name = sorted(p.name for p in Path(temp, "base/internal/assistant").iterdir()
                           if not p.name.endswith("_test.go") and p.name not in rows)[0]
             # The base: at its limit with one more row in the tree, the name's (count = baseline + admitted + 1).
@@ -594,15 +594,15 @@ class RealRatchetTests(unittest.TestCase):
                 lists = Path(temp, side, "internal/archguard/testdata")
                 baseline = lists / "assistant_root.txt"
                 baseline.write_text(re.sub(r"(?m)^src_files(\s+)\d+",
-                                           r"src_files\g<1>{0}".format(count - admitted - 1), baseline.read_text(),
-                                           count=1))
+                                           r"src_files\g<1>{0}".format(count - admitted - 1), baseline.read_text(encoding="utf-8"),
+                                           count=1), encoding="utf-8")
                 pending = lists / "assistant_root_pending.txt"
-                pending.write_text(pending.read_text() + "src_files 1 {0}\n".format(name))
+                pending.write_text(pending.read_text(encoding="utf-8") + "src_files 1 {0}\n".format(name), encoding="utf-8")
             code, alone = m.run_trusted(ROOT, temp)
             self.assertRegex(alone, m.MERGE_RAN)
             self.assertNotIn("RULE assistant-root-files ", alone)
             pending = Path(temp, "merged/internal/archguard/testdata/assistant_root_pending.txt")
-            pending.write_text(pending.read_text().replace("src_files 1 {0}\n".format(name), ""))
+            pending.write_text(pending.read_text(encoding="utf-8").replace("src_files 1 {0}\n".format(name), ""), encoding="utf-8")
             code, output = m.run_trusted(ROOT, temp)
             self.assertRegex(output, m.MERGE_RAN)
             lines, _ = m.verdict(code, output, lambda: alone)
@@ -619,7 +619,7 @@ class RealRatchetTests(unittest.TestCase):
             for side in ("base", "merged"):
                 m.write_side(repo, "HEAD", temp, side)
                 # The ratchet parses a file that declares a type or names Service: this one does not parse.
-                Path(temp, side, "internal/assistant/zz_broken.go").write_text("package assistant\n\ntype {\n")
+                Path(temp, side, "internal/assistant/zz_broken.go").write_text("package assistant\n\ntype {\n", encoding="utf-8")
             code, output = m.run_trusted(ROOT, temp)
             self.assertNotEqual(code, 0, output[-3000:])
             self.assertRegex(output, m.MERGE_RAN)

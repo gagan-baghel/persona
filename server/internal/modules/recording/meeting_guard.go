@@ -65,7 +65,8 @@ func (g *meetingGuard) remind(reason string, now time.Time) {
 // guardCheck looks at the run's reminders at now: the owner's settings are read outside the run's lock, the reminders
 // due go to the socket under it, and the push and the auto-end follow outside it.
 func (r *hubRun) guardCheck(now time.Time) {
-	quiet, limit, autoEnd := r.s.h.MeetingGuard(r.ctx)
+	policy := r.s.meetingPolicy(r.ctx)
+	quiet, limit, autoEnd := policy.GuardQuiet, policy.GuardLimit, policy.GuardAutoEnd
 	if quiet <= 0 && limit <= 0 {
 		return
 	}
@@ -178,7 +179,7 @@ func (s *Recordings) remindPush(ctx context.Context, id string, d reminder) {
 	n := Notification{ID: "ntf_meeting_" + d.reason + "_" + id + "_" + strconv.FormatInt(time.Now().Unix(), 10), Kind: NotifyPush,
 		Title: i18n.T(l, "assistant-meeting.reminder_title"), Body: body, DeviceID: set.MachineID, SessionID: set.Main,
 		RecordingID: id, Link: "/meetings", Level: assistantwire.LevelP1, RelatedKey: assistantwire.MeetingReminderKeyPrefix + id + ":" + d.reason}
-	if err := s.h.Notify(ctx, n); err != nil {
+	if _, err := s.h.Notify(ctx, n); err != nil {
 		s.logf("recording %s: reminder push: %v", id, err)
 	}
 }

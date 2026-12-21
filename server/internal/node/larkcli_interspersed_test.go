@@ -68,11 +68,11 @@ func TestParseLarkCLIInterspersedCommandWords(t *testing.T) {
 			args:     []string{"docs", "comments", "--as", "user", "create", "--file-token", "f1"},
 			wantPath: "/docs/comments/create", wantUser: true,
 		},
-		{
-			name:     "bot exemption still works when interspersed",
-			args:     []string{"im", "--as", "bot", "+messages-send", "--chat-id", "oc_1", "--text", "hi"},
-			wantPath: "/im/+messages-send", wantBot: true,
-		},
+		// Both parse to the same path. Only the shortcut has method CLI.
+		{name: "bot shortcut with interspersed flags", wantPath: "/im/+messages-send", wantBot: true,
+			args: []string{"im", "--as", "bot", "+messages-send", "--chat-id", "oc_1", "--text", "hi"}},
+		{name: "raw API using shortcut path", wantPath: "/im/+messages-send",
+			args: []string{"api", "POST", "/im/+messages-send", "--as", "bot"}},
 		{
 			name:     "bool flag between words does not consume the verb",
 			args:     []string{"im", "--json", "+messages-send", "--as", "user"},

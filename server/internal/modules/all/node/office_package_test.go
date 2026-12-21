@@ -32,9 +32,11 @@ func buildOfficeSkill(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	skills := manifest.AgentSkills()
-	if manifest.ID != "office" || manifest.Runtime != nil || manifest.Node != nil || len(skills) != 1 || skills[0].ID != "persona-office" {
-		t.Fatalf("expected a local Office skill, got %s", raw)
+	skills := manifest.Skills()
+	if manifest.ID != "office" || manifest.Runtime != nil || manifest.Node != nil || len(manifest.Contributes) != 1 ||
+		len(skills) != 1 || skills[0].ID != "persona-office" || !skills[0].Agents || skills[0].FromData() ||
+		skills[0].Dir != "skills/persona-office" || len(skills[0].Programs) != 1 || len(skills[0].Programs["office"].ByPlatform) != 6 {
+		t.Fatalf("expected one local Office skill with one program for six platforms, got %s", raw)
 	}
 	if _, err := os.Stat(filepath.Join(source, skills[0].Dir, "SKILL.md")); err != nil {
 		t.Fatal(err)

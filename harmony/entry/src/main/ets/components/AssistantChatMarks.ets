@@ -10,6 +10,7 @@ export function assistantSourceSymbol(key: string): Resource {
   switch (key) {
     case 'all': return $r('sys.symbol.list_bullet_square');
     case 'mine': return $r('sys.symbol.person');
+    case 'directions': return $r('sys.symbol.compass');
     case 'inbox': return $r('sys.symbol.inbox');
     case 'task': return $r('sys.symbol.alarm');
     case 'lark_agent': return $r('sys.symbol.text_bubble_left_2');
@@ -23,11 +24,16 @@ export function assistantSourceSymbol(key: string): Resource {
 export struct AssistantChatTitle {
   @Require @Param title: string;
   @Param source: string = '';
+  @Require @Param isDirection: boolean;
+  @Require @Param showDirectionBadges: boolean;
   @Param gap: number = 4;
   @Param identity: string = '';
   @Local private env: NativeEnvironment = nativeEnvironment;
   build() {
     Flex({direction:FlexDirection.Row,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(this.gap)}}) {
+      if (this.showDirectionBadges && this.isDirection) SymbolGlyph($r('sys.symbol.compass'))
+        .fontSize(Tokens.interfaceFontVp(13,nativeEnvironment.fontScale)).fontColor([Colors.link])
+        .flexShrink(0).accessibilityLevel('no').id(this.identity+'.direction')
       Text() {
         Span(assistantChatTitleParts(this.title)[0]).fontColor(Colors.secondary)
         Span(assistantChatTitleParts(this.title)[1]).fontColor(Colors.ink)

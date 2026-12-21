@@ -358,8 +358,7 @@ func assertVoiceEndpointsOrigin(t *testing.T, baseURL, token, wantOrigin string,
 		{"voices", "/api/v1/extensions/voice/voices?model=live/live-1"},
 	} {
 		req, _ := http.NewRequest(http.MethodGet, baseURL+tc.path, nil)
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Accept-Encoding", "gzip")
+		req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Encoding": {"gzip"}}
 		for k, v := range extraHeaders {
 			req.Header.Set(k, v)
 		}
@@ -381,8 +380,7 @@ func assertVoiceEndpointsOrigin(t *testing.T, baseURL, token, wantOrigin string,
 
 	// POST /speak: verify body is intact and full 640 KiB PCM stream arrives from wantOrigin.
 	req, _ := http.NewRequest(http.MethodPost, baseURL+"/api/v1/extensions/voice/speak", strings.NewReader(`{"text":"hello standby"}`))
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
 	}
@@ -413,7 +411,7 @@ func assertVoiceEndpointsOrigin(t *testing.T, baseURL, token, wantOrigin string,
 	for _, mode := range []string{"", "dictation"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		wsURL := "wss" + strings.TrimPrefix(baseURL, "https") + "/api/v1/extensions/voice/ws" + wsQuery
-		hdr := http.Header{"Authorization": {"Bearer " + token}}
+		hdr := http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		for k, v := range extraHeaders {
 			hdr.Set(k, v)
 		}
@@ -544,7 +542,7 @@ func TestMemberVoiceFallbackWhenCenterUnreachable(t *testing.T) {
 		{"/api/v1/plugins", "plugins"},
 	} {
 		req, _ := http.NewRequest(http.MethodGet, memberPub.URL+tc.path, nil)
-		req.Header.Set("Authorization", "Bearer "+memberTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + memberTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := h2.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", tc.path, err)
@@ -564,7 +562,7 @@ func TestMemberVoiceFallbackWhenCenterUnreachable(t *testing.T) {
 	t.Run("auth_boundaries_during_outage", func(t *testing.T) {
 		// Member's answer-only device is refused with 403.
 		req, _ := http.NewRequest(http.MethodGet, memberPub.URL+"/api/v1/extensions/voice/info", nil)
-		req.Header.Set("Authorization", "Bearer "+memberAnswerTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + memberAnswerTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := h2.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -634,7 +632,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 		member.waitCenter(t, hubB)
 		center.waitCenter(t, hubB)
 
-		centerTok, _ := center.deviceToken(t, roleFull)
+		centerTok, centerID := center.deviceToken(t, roleFull)
 		centerAnswerTok, _ := center.deviceToken(t, roleAnswer)
 
 		eventually(t, 15*time.Second, "member sees center reachable", func() bool {
@@ -647,7 +645,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 
 		// Discovery via member supplements the missing voice extension with member's local running voice.
 		req, _ := http.NewRequest(http.MethodGet, memberPub.URL+"/api/v1/extensions", nil)
-		req.Header.Set("Authorization", "Bearer "+centerTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + centerTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := h2.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -656,6 +654,22 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || !hasRunningVoiceExtension(b, "extensions") {
 			t.Errorf("GET /api/v1/extensions = %d %s, want running local voice supplemented", resp.StatusCode, b)
+		}
+
+		signed, _, err := center.h.signURLForPrincipal(principal{ID: centerID, Role: roleFull, registeredDevice: true},
+			requestClient{Platform: "web", ClientProtocol: 2, MinHubProtocol: 1}, "/api/v1/extensions/voice/info", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ = http.NewRequest(http.MethodGet, memberPub.URL+signed, nil)
+		req.Header.Set("X-Persona-Min-Hub-Protocol", "99")
+		resp, err = h2.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != signedNoStoreHeader {
+			t.Fatalf("signed voice fallback: %d, %q", resp.StatusCode, resp.Header.Get("Cache-Control"))
 		}
 
 		// Both memberTok and never-before-seen centerTok fall back to member's local voice.
@@ -675,7 +689,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 			{"center_master_public", center.h.cfg.Token, http.StatusForbidden},
 		} {
 			req, _ := http.NewRequest(http.MethodGet, memberPub.URL+"/api/v1/extensions/voice/info", nil)
-			req.Header.Set("Authorization", "Bearer "+tc.tok)
+			req.Header = http.Header{"Authorization": {"Bearer " + tc.tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 			resp, err := h2.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -688,7 +702,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 
 		// A missing non-voice extension must stay 404 (must not alias to local voice).
 		req, _ = http.NewRequest(http.MethodGet, memberPub.URL+"/api/v1/extensions/not-voice/info", nil)
-		req.Header.Set("Authorization", "Bearer "+memberTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + memberTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err = h2.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -730,7 +744,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 		centerVoice.setMode("400")
 		memberVoice.reset()
 		req, _ := http.NewRequest(http.MethodPost, memberPub.URL+"/api/v1/extensions/voice/speak", strings.NewReader(`{"text":"hi"}`))
-		req.Header.Set("Authorization", "Bearer "+memberTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + memberTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := h2.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -789,7 +803,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 		wsURL := "wss" + strings.TrimPrefix(memberPub.URL, "https") + "/api/v1/extensions/voice/ws"
 		conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 			HTTPClient: h1,
-			HTTPHeader: http.Header{"Authorization": {"Bearer " + memberTok}},
+			HTTPHeader: http.Header{"Authorization": {"Bearer " + memberTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}},
 		})
 		if err != nil {
 			cancel()
@@ -851,7 +865,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 
 		// Center 404 preserved when member has no local voice.
 		req, _ := http.NewRequest(http.MethodGet, memberPub.URL+"/api/v1/extensions/voice/info", nil)
-		req.Header.Set("Authorization", "Bearer "+memberTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + memberTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := h2.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -868,7 +882,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 		})
 		for _, path := range []string{"/api/v1/extensions", "/api/v1/extensions/voice/info"} {
 			req, _ := http.NewRequest(http.MethodGet, memberPub.URL+path, nil)
-			req.Header.Set("Authorization", "Bearer "+memberTok)
+			req.Header = http.Header{"Authorization": {"Bearer " + memberTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 			resp, err := h2.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -903,7 +917,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 
 		// Verify normal forwarded response works and never leaks internal peer auth headers.
 		req, _ := http.NewRequest(http.MethodGet, memberPub.URL+"/api/v1/extensions/voice/info", nil)
-		req.Header.Set("Authorization", "Bearer "+centerTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + centerTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := h2.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -930,7 +944,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 			return !member.h.centerReachable()
 		})
 		req, _ = http.NewRequest(http.MethodGet, memberPub.URL+"/api/v1/extensions/voice/info", nil)
-		req.Header.Set("Authorization", "Bearer "+centerTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + centerTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err = h2.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -959,7 +973,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 		// Member's local voice subprocess calls member's loopback HTTP URL with member.h.cfg.Token.
 		// When center is online, session/machine lookups must succeed (instead of 401 from mismatched master tokens).
 		req, _ := http.NewRequest(http.MethodGet, member.plain.URL+"/api/v1/machines", nil)
-		req.Header.Set("Authorization", "Bearer "+member.h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + member.h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -972,8 +986,7 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 
 		// Owner-only code installation on center must remain forbidden for forwarded member-local requests.
 		req, _ = http.NewRequest(http.MethodPost, member.plain.URL+"/api/v1/extensions/-/preview", strings.NewReader(`{"source":"dir:/tmp"}`))
-		req.Header.Set("Authorization", "Bearer "+member.h.cfg.Token)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + member.h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		resp, err = http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -1019,7 +1032,7 @@ func dialAvatarVideo(t *testing.T, h1 *http.Client, baseURL, token, call string)
 	u := "wss" + strings.TrimPrefix(baseURL, "https") + "/api/v1/extensions/voice/avatar/ws?call=" + call
 	conn, res, err := websocket.Dial(ctx, u, &websocket.DialOptions{
 		HTTPClient: h1,
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}},
 	})
 	if err != nil {
 		if res == nil {
@@ -1158,10 +1171,10 @@ func TestPeerLocalHeaderMustMatchAuthenticatedPeer(t *testing.T) {
 	})
 
 	linkA := memberA.h.peerLinkTo(hubC)
-	if linkA == nil || linkA.transport == nil {
+	if linkA == nil || linkA.Transport == nil {
 		t.Fatal("memberA has no peer transport to center")
 	}
-	peerClient := &http.Client{Transport: linkA.transport}
+	peerClient := &http.Client{Transport: linkA.Transport}
 
 	// Spoofed identity: memberA's authenticated peer link claims X-Persona-Peer-Local=hubB with no Authorization.
 	// Center must reject this as unauthenticated (401), never granting roleFull.
@@ -1184,6 +1197,8 @@ func TestPeerLocalHeaderMustMatchAuthenticatedPeer(t *testing.T) {
 	selfReq.Header.Set(hdrPeerTTL, itoa(meshTTL))
 	selfReq.Header.Set(hdrPeerSource, "lan 127.0.0.1 plain")
 	selfReq.Header.Set(hdrPeerLocal, hubA)
+	selfReq.Header.Set("X-Persona-Client-Protocol", "2")
+	selfReq.Header.Set("X-Persona-Min-Hub-Protocol", "1")
 	selfResp, err := peerClient.Do(selfReq)
 	if err != nil {
 		t.Fatal(err)
@@ -1227,10 +1242,10 @@ func TestPeerLocalHeaderMustMatchAuthenticatedPeer(t *testing.T) {
 		})
 
 		linkBA := transitB.h.peerLinkTo(hubA)
-		if linkBA == nil || linkBA.transport == nil {
+		if linkBA == nil || linkBA.Transport == nil {
 			t.Fatal("transitB has no peer transport to transitA")
 		}
-		transitClient := &http.Client{Transport: linkBA.transport}
+		transitClient := &http.Client{Transport: linkBA.Transport}
 		req, _ := http.NewRequest(http.MethodGet, "http://peer/api/v1/machines", nil)
 		req.Header.Set(hdrPeerTTL, itoa(meshTTL))
 		req.Header.Set(hdrPeerSource, "lan 127.0.0.1 plain")

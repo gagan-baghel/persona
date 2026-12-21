@@ -30,6 +30,8 @@ exec claude --settings "$HOME/.claude/providers/demo.settings.json" \
   --effort max "$@"
 `
 
+// writeScript writes a script the node reads and does not run: a script launcher's probe and wrapper parsing read its
+// text. A fake tool the node runs is written with fakeexe.Write, which Windows starts too (#32726).
 func writeScript(t *testing.T, path, body string, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -206,6 +208,7 @@ cc_fn() { echo not claude; }
 // A launcher the shell finds as a file is reported by the probe, never run: whether the list has it as a script or
 // not (a ~/.zshrc helper still printing the name of a function since replaced by a script, a list not read yet).
 func TestProbeReportsAFileWithoutRunningIt(t *testing.T) {
+	skipPOSIXOnWindows(t, "the launcher probe in bash and zsh login shells")
 	bin := t.TempDir()
 	ran := filepath.Join(t.TempDir(), "ran")
 	writeScript(t, filepath.Join(bin, "claude-demo"), "#!/bin/sh\ntouch "+ran+"\nexec claude \"$@\"\n", 0o755)

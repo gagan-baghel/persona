@@ -1,23 +1,28 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import fs, { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
+import { CONTEXT_NAMES } from '../../runtime-sdk/lib/compat.js'
 import { AgyAcpClient } from '../lib/acp.js'
-import { toPersonaId } from '../lib/map.js'
-import { PromptSession } from '../lib/prompt-session.js'
+import { cleanUserText, stepsToItems, toPersonaId } from '../lib/map.js'
+import { createQueuedInputs } from '../lib/queued-inputs.js'
+import { buildPromptBlocks, comparablePromptText, createPromptRetries, PromptSession } from '../lib/prompt-session.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const FAKE_REWIND = fileURLToPath(new URL('./fake-acp-rewind.mjs', import.meta.url))
 
 const SESSION = '22222222-3333-4444-8555-666666666666'
 const SLOW = 15_000
+const BACKGROUND_BUSY = { code: 'busy', data: { delivered: 'none', reason: 'background_tasks', retryable: true } }
 
 const FAKE_ACP_SOURCE = `
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
@@ -34,7 +39,9 @@ const configState = {
   'orchestrator.planner': 'test-model',
   'orchestrator.executor': 'test-model',
 }
-const allConfigOptions = () => Object.entries(configState).map(([id, currentValue]) => ({ id, currentValue }))
+const allConfigOptions = ctrl => Object.entries(configState)
+  .filter(([id]) => !ctrl.omitOptions?.includes(id))
+  .map(([id, currentValue]) => ({ id, currentValue, options: ctrl.choices?.[id], readOnly: ctrl.readOnly?.includes(id) }))
 
 let promptIds = []
 let consumed = 0
@@ -58,6 +65,23 @@ setInterval(() => {
       const id = update.replyTo
       promptIds = promptIds.filter(pending => pending !== id)
       send(update.error ? { id, error: update.error } : { id, result: { stopReason: 'end_turn' } })
+    } else if (update.raisePermission) {
+      // Simulate a background command inside the already-held prompt asking the owner
+      // for permission AFTER the foreground turn released (#32423 unsafe-cancel arm).
+      const permId = \`perm-late-\${nextPermId++}\`
+      openPerms.add(permId)
+      send({
+        id: permId,
+        method: 'session/request_permission',
+        params: {
+          sessionId: target,
+          toolCall: { toolCallId: \`call-\${permId}\`, title: 'run_command', rawInput: { command: 'ls' } },
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+        },
+      })
     } else if (!update.end) {
       send({ method: 'session/update', params: { sessionId: target, update } })
     }
@@ -68,7 +92,7 @@ setInterval(() => {
 const input = createInterface({ input: process.stdin })
 input.on('line', (line) => {
   const req = JSON.parse(line)
-  appendFileSync(\`\${dir}/calls.jsonl\`, JSON.stringify({ ...req, worker_pid: process.pid }) + '\\n')
+  appendFileSync(\`\${dir}/calls.jsonl\`, JSON.stringify({ ...req, worker_pid: process.pid, receiptDir: process.env.PERSONA_AGY_RECEIPT_DIR }) + '\\n')
   const ctrl = readControl()
   if (req.method === 'initialize') {
     send({ id: req.id, result: { agentCapabilities: { sessionCapabilities: { additionalDirectories: true } } } })
@@ -78,20 +102,34 @@ input.on('line', (line) => {
     const resolvedId = req.method === 'session/resume'
       ? (req.params?.sessionId || sessionId)
       : (ctrl.nextSessionId || sessionId)
+    // Stand in for the live mcp-proxy: write this worker's pid into the receipt the runtime hands us.
+    if (ctrl.confirmMcp) {
+      for (const server of req.params?.mcpServers || []) {
+        const args = server?.args || []
+        const receiptAt = args.indexOf('--receipt')
+        if (receiptAt >= 0 && args[receiptAt + 1]) {
+          writeFileSync(join(process.env.PERSONA_AGY_RECEIPT_DIR, args[receiptAt + 1]), ctrl.badMcp ? 'proxy_exited' : String(process.pid))
+        }
+      }
+    }
     send({
       id: req.id,
       result: {
         sessionId: resolvedId,
         modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] },
         models: { currentModelId: 'test-model', availableModels: [{ modelId: 'test-model', name: 'Test Model' }, { modelId: 'other-model', name: 'Other Model' }] },
-        configOptions: allConfigOptions(),
+        configOptions: req.method === 'session/resume' && ctrl.omitOnResume ? undefined : allConfigOptions(ctrl),
       },
     })
     return
   }
   if (req.method === 'session/set_config_option') {
-    if (req.params?.configId) configState[req.params.configId] = req.params.value
-    send({ id: req.id, result: { configOptions: allConfigOptions() } })
+    if (ctrl.failOption && req.params.configId === ctrl.failOption) {
+      send({ id: req.id, error: { code: -32000, message: 'Option refused before prompt' } })
+      return
+    }
+    if (req.params?.configId && req.params.configId !== ctrl.ignoreOption) configState[req.params.configId] = req.params.value
+    send({ id: req.id, result: { configOptions: allConfigOptions(ctrl) } })
     return
   }
   if (req.method === 'session/set_mode') {
@@ -150,7 +188,7 @@ input.on('line', (line) => {
 })
 `
 
-async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
+async function startFixture(t, initialControl = {}, runtimeOpts = {}, nodeFeatures = []) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-q-handoff-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const fakeScript = join(dir, 'fake-acp.mjs')
@@ -165,7 +203,7 @@ async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
   writeFileSync(agyBin, `#!/bin/sh\nexec '${process.execPath}' '${fakeScript}' '${dir}' "$@"\n`)
   chmodSync(agyBin, 0o755)
 
-  const n = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const n = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp', ...nodeFeatures] })
   let a2aTokenRequests = 0
   n.a2aMcpToken = (id) => {
     a2aTokenRequests++
@@ -174,6 +212,7 @@ async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
   const personadBin = join(dir, 'personad')
   writeFileSync(personadBin, '#!/bin/sh\nexit 0\n')
   chmodSync(personadBin, 0o755)
+  const rejections = []
   const makeRuntime = () => createAgyRuntime({
     agyBin,
     agyDir,
@@ -181,8 +220,14 @@ async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
     home: dir,
     socketPath: n.path,
     exportPollMs: 50,
-    log: () => {},
+    log: line => {
+      if (line.includes('"agy_queue_rpc_rejected"')) rejections.push(JSON.parse(line))
+    },
     ...runtimeOpts,
+    // identity.stateDir honors PERSONA_HOME. Default it to empty so the boundary record resolves
+    // under the fixture home instead of a developer machine's real state root; a test may override
+    // via runtimeOpts.env to exercise a custom state root.
+    env: { ...process.env, PERSONA_HOME: '', ...(runtimeOpts.env || {}) },
   })
   let runtime = makeRuntime()
   t.after(() => runtime.stop())
@@ -208,11 +253,26 @@ async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
     runtime.start()
     await until('inventory from the new companion', () => n.all('runtime.sessions').length > before && row(), SLOW)
   }
-  return { dir, agyBin, agyDir, personadBin, get runtime() { return runtime }, restart, n, pid, calls, pushUpdate, setControl, row, pushedItems, a2aTokenRequests: () => a2aTokenRequests }
+  return { rejections, dir, agyBin, agyDir, personadBin, get runtime() { return runtime }, restart, n, pid, calls, pushUpdate, setControl, row, pushedItems, a2aTokenRequests: () => a2aTokenRequests }
 }
 
 function appendJsonLine(path, value) {
   appendFileSync(path, JSON.stringify(value) + '\n')
+}
+
+function receiptPaths(fx) {
+  return fx.calls().flatMap((call) => {
+    if (call.method !== 'session/resume' && call.method !== 'session/new') return []
+    return (call.params?.mcpServers || []).flatMap((server) => {
+      const args = server?.args || []
+      const at = args.indexOf('--receipt')
+      return at >= 0 && args[at + 1] ? [join(call.receiptDir, args[at + 1])] : []
+    })
+  })
+}
+
+function removeAllReceipts(fx) {
+  for (const path of receiptPaths(fx)) rmSync(path, { force: true })
 }
 
 function heldPromptExport(fx) {
@@ -220,16 +280,17 @@ function heldPromptExport(fx) {
   const log = join(brain, '.system_generated', 'logs', 'transcript_full.jsonl')
   const marker = join(brain, '.persona-turn-completion')
   let stepIndex = 0
-  const step = (type, source, content, client_msg_id) => appendJsonLine(log, {
+  const step = (type, source, content, client_msg_id, media) => appendJsonLine(log, {
     step_index: stepIndex++, type, source, content, status: 'DONE', created_at: new Date().toISOString(),
-    client_msg_id: typeof client_msg_id === 'string' ? client_msg_id : undefined,
+    client_msg_id: typeof client_msg_id === 'string' ? client_msg_id : undefined, media,
   })
   const promptRequests = () => fx.calls().filter(call => call.method === 'session/prompt')
   writeFileSync(log, '')
   return {
     marker: () => readFileSync(marker, 'utf8').trim(),
-    input: (text, id) => step('USER_INPUT', 'USER_EXPLICIT', text, id),
+    input: (text, id, media) => step('USER_INPUT', 'USER_EXPLICIT', text, id, media),
     reply: text => step('PLANNER_RESPONSE', 'MODEL', text),
+    checkpoint: () => step('CHECKPOINT', 'SYSTEM', '# Resuming from compaction'),
     prompts: () => promptRequests().map(call => call.params.prompt[0].text),
     respond: (index, error) => {
       const { id, worker_pid } = promptRequests()[index]
@@ -238,8 +299,12 @@ function heldPromptExport(fx) {
   }
 }
 
-async function heldQueue(t) {
-  const fx = await startFixture(t)
+function rejection(op, code, detail, queue_len) {
+  return { event: 'agy_queue_rpc_rejected', op, code, detail, queue_len }
+}
+
+async function heldQueue(t, options, nodeFeatures = [], control = {}) {
+  const fx = await startFixture(t, control, options, nodeFeatures)
   const history = heldPromptExport(fx)
   const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
   const queue = async (text, id, options) => {
@@ -262,6 +327,146 @@ async function heldQueue(t) {
   }
   return { fx, history, call, queue, journal, blockWrites }
 }
+
+const unsupportedOrchestrator = {
+  code: 'orchestrator_override_unsupported', data: { delivered: 'none', retryable: false },
+}
+
+test('a busy Orchestrator rejects an incompatible relay before enqueue and accepts a corrected same-ID send', async t => {
+  const { fx, history, call } = await heldQueue(t, {}, [], { omitOptions: ['orchestrator.executor'] })
+  const path = join(fx.agyDir, 'settings.json')
+  writeFileSync(path, JSON.stringify({ orchestrator: { executor: 'Test Model' } }))
+  const roles = { planner: 'other-model', executor: 'other-model' }
+  const probe = (args = {}) => call('launchers.orchestrator.check', { orchestrator: roles, ...args })
+  const send = (orchestrator) => call('session.send', {
+    assistant: true, text: 'Review', client_msg_id: 'follow-up', once_id: 'relay-one', steer: true, orchestrator,
+  })
+  const changes = () => fx.calls().filter(c => c.method === 'session/set_config_option' && c.params.configId.startsWith('orchestrator.'))
+  const before = fx.calls().length
+  assert.deepEqual(await probe({ session_id: undefined }), { ok: true, agent: 'agy', orchestrator_checked: false })
+  assert.equal((await probe({ model: 'another-model' })).orchestrator_checked, false)
+  assert.equal((await probe({ channel: { id: 'different', auth_mode: 'oauth' } })).orchestrator_checked, false)
+  await assert.rejects(probe(), unsupportedOrchestrator)
+  await assert.rejects(send(roles), unsupportedOrchestrator)
+  assert.equal(fx.calls().length, before, 'no ACP call for the probe or refusal')
+  assert.equal(fx.row()?.queued, undefined)
+  const corrected = { planner: 'other-model', executor: 'test-model' }
+  assert.equal((await probe({ orchestrator: corrected })).orchestrator_checked, true)
+  const queued = { ok: true, queued: true }
+  assert.deepEqual(await send(corrected), queued)
+  assert.deepEqual(await send(roles), queued, 'an existing receipt takes priority over a new validation error')
+  assert.deepEqual(changes(), [], 'the busy worker is unchanged until dispatch')
+  history.reply('Opening reply')
+  history.respond(0)
+  await until('the corrected relay reaches ACP exactly once', () => history.prompts().length === 2, SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Review'])
+  assert.deepEqual(changes().map(c => [c.params.configId, c.params.value]), [['orchestrator.planner', 'other-model']])
+})
+
+test('a live Orchestrator checks advertised role values and resolves native option labels', async t => {
+  const { fx, call } = await heldQueue(t, {}, [], { choices: {
+    'orchestrator.planner': [{ value: 'other-model', name: 'Alternate planner' }],
+    'orchestrator.executor': [{ group: 'Models', options: [{ value: 'test-model', name: 'Test Model' }] }],
+  } })
+  const check = orchestrator => call('launchers.orchestrator.check', { orchestrator, model: 'test-model' })
+  const params = { planner: 'Alternate planner', executor: 'Test Model' }
+  assert.equal((await check(params)).orchestrator_checked, true)
+  const incompatible = { ...params, executor: 'other-model' }
+  await assert.rejects(check(incompatible), unsupportedOrchestrator)
+  await assert.rejects(call('session.modes', { orchestrator: incompatible }), unsupportedOrchestrator)
+  const writes = () => fx.calls().filter(c => c.method === 'session/set_config_option')
+  assert.deepEqual(writes(), [], 'a failed second check must not write the first option')
+  await call('session.modes', { orchestrator: params })
+  assert.deepEqual(writes().map(c => c.params.value), ['other-model', 'test-model'])
+})
+
+test('a resume without configOptions leaves the probe undecided and preserves known controls on that worker', async t => {
+  const { fx, call } = await heldQueue(t, {}, [], { omitOnResume: true })
+  assert.ok(fx.calls().some(c => c.method === 'session/resume'))
+  const params = { orchestrator: { planner: 'other-model' } }
+  assert.equal((await call('launchers.orchestrator.check', params)).orchestrator_checked, false)
+  await call('session.modes', params)
+  const changes = fx.calls().filter(c => c.method === 'session/set_config_option')
+  assert.deepEqual(changes.map(c => [c.params.configId, c.params.value]), [['orchestrator.planner', 'other-model']])
+})
+
+test('a read-only role must already match and incomplete option metadata cannot prove a conflict', async t => {
+  const { fx, call } = await heldQueue(t, {}, [], {
+    readOnly: ['orchestrator.executor'], choices: { 'orchestrator.planner': [{ name: 'label without an ID' }] },
+  })
+  const check = executor => call('launchers.orchestrator.check', { orchestrator: { planner: 'other-model', executor } })
+  await assert.rejects(check('other-model'), unsupportedOrchestrator)
+  await check('test-model')
+  await call('session.modes', { orchestrator: { planner: 'other-model', executor: 'test-model' } })
+  const changes = fx.calls().filter(c => c.method === 'session/set_config_option')
+  assert.deepEqual(changes.map(c => c.params.configId), ['orchestrator.planner'])
+})
+
+test('a changed Orchestrator default after queue admission preserves the draft with a repairable reason', async t => {
+  const { fx, history, call, queue } = await heldQueue(t, {}, [], { omitOptions: ['orchestrator.planner'] })
+  const settings = planner => writeFileSync(join(fx.agyDir, 'settings.json'), JSON.stringify({ orchestrator: { planner } }))
+  settings('test-model')
+  await queue('Keep me', 'review', { orchestrator: { planner: 'test-model' } })
+  settings('other-model')
+  history.reply('Opening reply')
+  history.respond(0)
+  await until('the queue reports a role error', () => fx.runtime.idle() && fx.row()?.turn_error, SLOW)
+  assert.equal(fx.row().turn_error_code, 'orchestrator_override_unsupported')
+  assert.deepEqual(fx.row().queued, ['Keep me'])
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+  settings('test-model')
+  await call('session.queue.send_now')
+  await until('the retained input is delivered after repair', () => history.prompts().length === 2, SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Keep me'])
+})
+
+test('a successful ACP reply that reports a different role must not send or cache the selection', async t => {
+  const fx = await startFixture(t, { ignoreOption: 'orchestrator.executor' })
+  await fx.n.peer.call('session.start', { cwd: fx.dir })
+  const send = () => fx.n.peer.call('session.send', {
+    session_id: fx.pid, client_msg_id: 'one', text: 'Review', orchestrator: { executor: 'other-model' },
+  })
+  const prompts = () => fx.calls().filter(c => c.method === 'session/prompt')
+  await assert.rejects(send(), unsupportedOrchestrator)
+  assert.equal(prompts().length, 0)
+  fx.setControl({})
+  await send()
+  await until('the corrected role was applied once', () => prompts().length === 1, SLOW)
+})
+
+test('Orchestrator restores the first ACP role when the second write fails', async t => {
+  const fx = await startFixture(t, { failOption: 'orchestrator.executor' })
+  await fx.n.peer.call('session.start', { cwd: fx.dir })
+  const params = { session_id: fx.pid, orchestrator: { planner: 'other-model', executor: 'other-model' } }
+  await assert.rejects(fx.n.peer.call('session.modes', params), /Option refused before prompt/)
+  const changes = () => fx.calls().filter(c => c.method === 'session/set_config_option')
+    .map(c => [c.params.configId, c.params.value])
+  assert.deepEqual(changes(), [
+    ['orchestrator.planner', 'other-model'], ['orchestrator.executor', 'other-model'], ['orchestrator.planner', 'test-model'],
+  ])
+  fx.setControl({})
+  await fx.n.peer.call('session.modes', params)
+  assert.deepEqual(changes().slice(3), [['orchestrator.planner', 'other-model'], ['orchestrator.executor', 'other-model']])
+})
+
+test('only replayable journaled relays acknowledge durable admission, including after restart', async t => {
+  const { fx, call, journal, blockWrites } = await heldQueue(t)
+  const send = (once_id, options) => call('session.send', { assistant: true, text: 'Review', once_id, ...options })
+  const durable = { ok: true, queued: true, queued_durable: true }
+  assert.deepEqual(await send('relay-one'), durable)
+  const [input] = JSON.parse(readFileSync(journal(), 'utf8')).inputs
+  assert.equal(input.onceId, 'relay-one')
+  assert.ok(input.resumeKey)
+  const unblock = blockWrites()
+  await assert.rejects(send('relay-two'), { code: 'queue_unavailable' })
+  unblock()
+  assert.deepEqual(await send('relay-three', { context: 'ephemeral' }), { ok: true, queued: true })
+  assert.deepEqual(await send('relay-four', { orchestrator: { planner: 'test-model' } }), { ok: true, queued: true })
+  await fx.restart()
+  assert.deepEqual(await send('relay-one'), durable)
+  assert.deepEqual(await send('relay-three'), { ok: true, queued: true })
+  assert.deepEqual(await send('relay-four'), { ok: true, queued: true })
+})
 
 test('cold queue retains both acknowledged follow-ups and resumes them once in FIFO order', async t => {
   const { fx, history, call, queue } = await heldQueue(t)
@@ -340,7 +545,3245 @@ test('cold queue retains edits, equal text with distinct IDs and photo-only inpu
   assert.deepEqual(history.prompts(), ['Opening turn'])
 })
 
-test('cold queue blocks uncertain dispatch until a matching native export arrives', async t => {
+// Baseline JPEG with a quantization table, frame and scan.
+const jpeg = Buffer.from('ffd8ffdb0043' + '00'.repeat(65) + 'ffc0000b' + '00'.repeat(9) +
+  'ffda000a' + '00'.repeat(8) + '12ff0034ffd9', 'hex')
+const photo = { mime: 'image/jpeg', data: jpeg.toString('base64') }
+
+test('native image receipts require the cursor, caption and every image in order, including late files', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'queue-media-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const q = createQueuedInputs(dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+  const second = { ...photo, data: Buffer.concat([jpeg, Buffer.from('two')]).toString('base64') }
+  const input = { text: 'Compare', images: [photo, second], clientMsgId: 'photos' }
+  q.replace(SESSION, [], [input])
+  q.dispatch(SESSION, input, 1, 10)
+  const media = input.images.map(({ mime, data }) => ({ mime_type: mime, data }))
+  const step = { type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', content: input.text, media,
+    step_index: 11, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }
+  const check = steps => q.reconcile(SESSION, steps, () => false)
+  for (const change of [{ status: 'RUNNING' }, { step_index: 10 }, { created_at: new Date(0).toISOString() },
+    { source: 'MODEL' }, { content: '' }, { media: [] }, { media: media.slice(1) }, { media: media.toReversed() },
+    { client_msg_id: 'other' }]) {
+    assert.equal(await check([{ ...step, ...change }]), undefined)
+  }
+  assert.equal(await check([{ ...step, content: 'Earlier' }, step]), undefined)
+  const late = [{ ...step, media: [media[0], { mime_type: photo.mime, uri: 'late.jpg' }] }]
+  assert.equal(await check(late), undefined)
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'uncertain')
+  writeFileSync(join(dir, 'brain', SESSION, 'late.jpg'), Buffer.from(second.data, 'base64'))
+  assert.deepEqual(await check(late), [])
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
+})
+
+function nativeQueue(t, text, images = [], options) {
+  const dir = mkdtempSync(join(tmpdir(), 'queue-text-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const events = []
+  const q = createQueuedInputs(dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' }, {
+    ...options,
+    log: line => events.push(JSON.parse(line)),
+  })
+  const input = { text, images, clientMsgId: 'relay' }
+  q.replace(SESSION, [], [input])
+  q.dispatch(SESSION, input, 1, 10)
+  const step = { type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', content: text,
+    step_index: 11, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }
+  const brain = join(dir, 'brain', SESSION)
+  const logs = join(brain, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  return { events, dir, brain, q, input, step, logs, check: steps => q.reconcile(SESSION, steps, () => false) }
+}
+
+// The node tests verify the same vectors with the real encoder. Keep the companion suite Node-only.
+const jpegEchoes = JSON.parse(readFileSync(new URL('./fixtures/jpeg-echo.json', import.meta.url)))
+const jpegDigest = async ({ mime, data }) => {
+  const sample = jpegEchoes.find(s => s.mime === mime && s.data === data)
+  return sample && createHash('sha256').update('image/jpeg\0' + sample.jpeg).digest('hex')
+}
+
+for (const { mime, data, jpeg: encoded } of jpegEchoes) {
+  test(`queued ${mime} confirms only its exact JPEG transcode and pins the receipt across restart`, async t => {
+    const { events, q, dir, brain, step, check } = nativeQueue(t, 'Compare', [{ mime, data }], { jpegDigest })
+    const uri = '.user_uploaded/photo.jpg'
+    const path = join(brain, uri)
+    mkdirSync(join(brain, '.user_uploaded'))
+    const other = jpegEchoes.find(s => s.mime !== mime).jpeg
+    const media = [{ mime_type: 'image/jpeg', uri }]
+    const native = { ...step, media }
+    writeFileSync(path, Buffer.from(other, 'base64')) // Same dimensions and encoder, different pixels.
+    assert.equal(await check([native]), undefined)
+    assert.equal(q.hasDispatch(SESSION), true)
+    assert.equal(events.at(-1).reason, 'mismatch')
+    writeFileSync(path, Buffer.from(encoded, 'base64'))
+    assert.equal(await check([{ ...step, media: [...media, ...media] }]), undefined)
+    assert.equal(await check([{ ...step, media: [{ mime_type: 'image/jpeg', data: encoded }] }]), undefined)
+    assert.deepEqual(await check([native]), [])
+    assert.equal(q.hasDispatch(SESSION), false)
+    const id = queue => queue.clientMsgId(SESSION, 11, step.content, 1, step.created_at, undefined, native)
+    assert.equal(id(q), 'relay')
+    const restarted = createQueuedInputs(dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    restarted.restore(SESSION)
+    await restarted.reconcile(SESSION, [native], () => false)
+    assert.equal(id(restarted), 'relay')
+    writeFileSync(path, Buffer.from(other, 'base64'))
+    assert.equal(id(restarted), undefined)
+    await restarted.reconcile(SESSION, [native], () => false)
+    assert.equal(id(restarted), undefined)
+  })
+}
+
+test('a missing encoder or a file swap during encoding cannot confirm an upload', async t => {
+  const [{ mime, data, jpeg: encoded }, other] = jpegEchoes
+  for (const swap of [false, true]) {
+    const uri = '.user_uploaded/image.jpg'
+    const { q, brain, step, check } = nativeQueue(t, '', [{ mime, data }], swap ? {
+      jpegDigest: async image => {
+        writeFileSync(join(brain, uri), Buffer.from(other.jpeg, 'base64'))
+        return jpegDigest(image)
+      },
+    } : {})
+    mkdirSync(join(brain, '.user_uploaded'))
+    writeFileSync(join(brain, uri), Buffer.from(encoded, 'base64'))
+    const native = { ...step, media: [{ mime_type: 'image/jpeg', uri }] }
+    assert.equal(await check([native]), undefined)
+    assert.equal(q.lookup(SESSION, 'relay'), 'uncertain')
+  }
+})
+
+test('compact and full exports must agree byte for byte on a transcoded upload', async t => {
+  for (const explicit of [false, true]) {
+    const [{ mime, data, jpeg: encoded }, other] = jpegEchoes
+    const { q, brain, logs, step, check } = nativeQueue(t, 'abcdef', [{ mime, data }], { jpegDigest })
+    mkdirSync(join(brain, '.user_uploaded'))
+    const uri = '.user_uploaded/image.jpg'
+    writeFileSync(join(brain, uri), Buffer.from(encoded, 'base64'))
+    const compact = { ...step, content: 'a<truncated 4 bytes>f', truncated_fields: ['content'],
+      media: [{ mime_type: 'image/jpeg', uri }], ...(explicit ? { client_msg_id: 'relay' } : {}) }
+    const full = { ...step, media: [{ mime_type: 'image/jpeg', data: encoded }] }
+    const log = join(logs, 'transcript_full.jsonl')
+    if (!explicit) {
+      writeFileSync(log, JSON.stringify({ ...step, media: [{ mime_type: 'image/jpeg', data: other.jpeg }] }) + '\n')
+      assert.equal(await check([compact]), undefined)
+    }
+    writeFileSync(log, JSON.stringify(full) + '\n')
+    assert.deepEqual(await check([compact]), [])
+    for (const s of [compact, full]) {
+      assert.equal(q.clientMsgId(SESSION, 11, s.content, 1, s.created_at, undefined, s), 'relay')
+    }
+  }
+})
+
+test('a shifted dispatch still reconciles on a live history read without marking the queued tail', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t, { exportPollMs: 60_000 })
+  await queue('First', 'first')
+  await queue('Later', 'later')
+  await call('session.queue.send_now')
+  await until('only the unsent tail is visible', () => history.prompts().length === 2 && fx.row()?.queued?.length === 1, SLOW)
+  assert.deepEqual(fx.row().queued, ['Later'])
+  assert.equal(fx.row().queued_unconfirmed, undefined)
+  const snapshot = () => JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.ok(snapshot().inputs[0].dispatch)
+  await call('session.queue.edit', { keep: [0], expected_queue: ['Later'], expected_unconfirmed: [] })
+  await call('session.items')
+  history.input('First')
+  await call('session.items')
+  assert.deepEqual(snapshot().inputs.map(i => i.clientMsgId), ['later'])
+  assert.deepEqual(snapshot().receipts.map(r => r.clientMsgId), ['first'])
+  assert.deepEqual(history.prompts(), ['Opening turn', 'First'])
+})
+
+test('queue diagnostics redact payloads and log once per dispatch and reason', async t => {
+  const { events, brain, q, input, step, check } = nativeQueue(t, 'Private prompt', [photo])
+  const file = join(brain, 'private.jpg')
+  const candidate = { ...step, media: [{ mime_type: photo.mime, uri: 'private.jpg' }] }
+  const poll = async () => {
+    await check([candidate])
+    await check([{ ...candidate }])
+  }
+  await poll()
+  writeFileSync(file, 'invalid image')
+  await poll()
+  writeFileSync(file, Buffer.concat([jpeg, Buffer.from('different')]))
+  await poll()
+  unlinkSync(file)
+  await poll()
+  const images = { count: 1, mimes: [photo.mime] }
+  assert.deepEqual(events, ['missing', 'invalid', 'mismatch', 'missing'].map(reason => ({
+    event: 'agy_queue_reconcile_blocked', reason, input_images: images, step_images: images, pending_dispatches: 1,
+  })))
+
+  writeFileSync(file, jpeg)
+  const journal = join(brain, readdirSync(brain).find(name => name.startsWith('.persona-queue-')))
+  renameSync(journal, journal + '.saved')
+  mkdirSync(journal)
+  await assert.rejects(check([candidate]))
+  await assert.rejects(check([candidate]))
+  assert.equal(events.length, 5)
+  assert.deepEqual(events.at(-1), { ...events[0], reason: 'checkpoint_error' })
+  rmSync(journal, { recursive: true })
+  renameSync(journal + '.saved', journal)
+  assert.deepEqual(await check([candidate]), [])
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
+
+  const next = { text: input.text, images: [{ ...photo, mime: 'image/private/path' }] }
+  q.replace(SESSION, [], [next])
+  q.dispatch(SESSION, next, 1, 10)
+  await poll()
+  assert.deepEqual(events.at(-1), { ...events[2], input_images: { count: 1, mimes: ['unknown'] } })
+  q.clear(SESSION)
+  q.replace(SESSION, [], [next])
+  await poll()
+  assert.equal(events.length, 7)
+})
+
+test('queue diagnostics track simultaneous dispatches independently', async t => {
+  const { events, q, input, step, check } = nativeQueue(t, 'First')
+  const other = { text: 'Second', images: [], clientMsgId: 'second' }
+  q.replace(SESSION, [input], [input, other])
+  q.dispatch(SESSION, other, 2, 10)
+  await check([])
+  await check([])
+  assert.deepEqual(events.map(e => [e.reason, e.pending_dispatches]), [['missing', 2], ['missing', 2]])
+  await check([step])
+  await check([step])
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
+  assert.equal(events.length, 2)
+  await check([step, { ...step, step_index: 12 }])
+  assert.deepEqual(events.at(-1), {
+    event: 'agy_queue_reconcile_blocked', reason: 'mismatch', pending_dispatches: 1,
+    input_images: { count: 0, mimes: [] }, step_images: { count: 0, mimes: [] },
+  })
+})
+
+test('a whole-file snapshot echo confirms exactly the queued text', async t => {
+  const { q, input, step, check } = nativeQueue(t, 'Review @[report.pdf]')
+  const refs = '@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'
+  const content = `<USER_REQUEST>\n${input.text}${refs}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>live</ADDITIONAL_METADATA>`
+  assert.deepEqual(await check([{ ...step, content }]), [])
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
+})
+
+test('a native echo without an ID confirms delivery despite an injected compaction recovery block', async t => {
+  const { q, input, step, check } = nativeQueue(t, 'Check progress on the release')
+  const recovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">\nEarlier work, summarized\n</persona-context>'
+  assert.equal(await check([{ ...step, content: `Check progress on the release, then stop\n\n${recovery}` }]), undefined)
+  assert.equal(await check([{ ...step, content: recovery }]), undefined)
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'uncertain')
+  assert.deepEqual(await check([{ ...step, content: `${input.text}\n\n${recovery}` }]), [])
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
+})
+
+test('a truncated compact echo confirms a long prompt only from the matching full export step', async t => {
+  const text = 'Plan the trip. ' + 'Compare every option in detail. '.repeat(400)
+  const { q, input, step, logs, check } = nativeQueue(t, text)
+  const compact = { ...step, content: `${text.slice(0, 200)}<truncated ${Buffer.byteLength(text) - 400} bytes>${text.slice(-200)}`,
+    truncated_fields: ['content'] }
+  const full = join(logs, 'transcript_full.jsonl')
+  writeFileSync(full, JSON.stringify({ ...step, content: text.replace('Plan the trip.', 'Plan the move, too.') }) + '\n')
+  assert.equal(await check([compact]), undefined)
+  writeFileSync(full, JSON.stringify({ ...step, step_index: 112, content: text }) + '\n')
+  assert.equal(await check([compact]), undefined)
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'uncertain')
+  writeFileSync(full, JSON.stringify({ ...step, content: text }) + '\n')
+  assert.deepEqual(await check([compact]), [])
+  assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
+})
+
+test('buildPromptBlocks routes ephemeral typed context to file:///.persona-snapshot and only durable context to persona-context:///typed.txt', () => {
+  const snapshot = '<persona-context>\nClock: 10:01\n</persona-context>'
+  const recovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">\nEarlier work\n</persona-context>'
+  const skillInst = '<persona-context kind="skill-instructions">Use skill X</persona-context>'
+  const fileInst = '<persona-context kind="file-instructions">Read file Y</persona-context>'
+  const pinnedSkills = '<persona-context kind="pinned-shared-skills">Shared skills</persona-context>'
+  const transientCtx = '<persona-context kind="context" title="Background">Transient note</persona-context>'
+  const larkCtx = '<persona-context kind="lark" chat="oc_1">Connector note</persona-context>'
+  const quote = '<persona-context kind="quote" title="Prev">Quoted line</persona-context>'
+  const msgSource = '<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>'
+  const fileResource = text => ({ type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text } })
+  const typedResource = text => ({ type: 'resource', resource: { uri: 'persona-context:///typed.txt', mimeType: 'text/plain', text } })
+  const ephemeralCombined = [recovery, skillInst, fileInst, pinnedSkills, transientCtx, larkCtx, snapshot].join('\n\n')
+  const durableCombined = `${quote}\n\n${snapshot}`
+
+  // Whole-file live snapshots and ephemeral typed context (recovery, skill/file instructions, transient
+  // context/connector envelopes) travel via file:///.persona-snapshot and need no extra newline.
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: snapshot }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(snapshot),
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: ephemeralCombined }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(ephemeralCombined),
+  ])
+  // Standalone ephemeral typed blocks stay cleanly tagged without redundant outer <persona-context> wrapping.
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: recovery }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(recovery),
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: skillInst }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(skillInst),
+  ])
+  // Trailing persona-context:// resources (durable quote/provenance records) get a trailing newline boundary.
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: durableCombined }, []), [
+    { type: 'text', text: 'Check progress\n' },
+    typedResource(quote),
+    fileResource(snapshot),
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: 'Already ends with newline\n', context: durableCombined }, []), [
+    { type: 'text', text: 'Already ends with newline\n' },
+    typedResource(quote),
+    fileResource(snapshot),
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: 'CRLF ending\r\n', context: durableCombined }, []), [
+    { type: 'text', text: 'CRLF ending\r\n' },
+    typedResource(quote),
+    fileResource(snapshot),
+  ])
+  // Mixed durable + ephemeral context keeps durable records in persona-context:///typed.txt and folds
+  // remaining live + ephemeral blocks into a single file:///.persona-snapshot without blank-line bloat.
+  assert.deepEqual(buildPromptBlocks({
+    text: 'Check progress',
+    context: [snapshot, quote, recovery, msgSource, transientCtx, larkCtx].join('\n\n'),
+  }, []), [
+    { type: 'text', text: 'Check progress\n' },
+    typedResource(quote),
+    typedResource(msgSource),
+    fileResource([snapshot, recovery, transientCtx, larkCtx].join('\n\n')),
+  ])
+  // Attribute edge cases: data-kind spoofing, Kelvin U+212A, and mismatched closing tags never enter typed.txt.
+  const spoofed = [
+    '<persona-context data-kind="quote">spoof</persona-context>',
+    '<persona-context \u212aind="quote">kelvin</persona-context>',
+    '<persona-context kind="quote">mismatch</jarvis-context>',
+  ].join('\n\n')
+  assert.deepEqual(buildPromptBlocks({ text: 'Check progress', context: spoofed }, []), [
+    { type: 'text', text: 'Check progress' },
+    fileResource(spoofed),
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: 'No context here' }, []), [
+    { type: 'text', text: 'No context here' },
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: 'Whitespace context only', context: '   \n  ' }, []), [
+    { type: 'text', text: 'Whitespace context only' },
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: ephemeralCombined }, []), [
+    fileResource(ephemeralCombined),
+    { type: 'text', text: '/tmp/report.md' },
+  ])
+  assert.deepEqual(buildPromptBlocks({ text: '/tmp/report.md', context: durableCombined }, []), [
+    typedResource(quote),
+    fileResource(snapshot),
+    { type: 'text', text: '/tmp/report.md' },
+  ])
+})
+
+test('a native echo with a zero-separator fused trailing snapshot confirms delivery, preserves client_msg_id, and handles compaction recovery and truncation', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const recovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">\nEarlier work, summarized\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>`
+
+  // 1. Plain fused trailing snapshot confirms and preserves clientMsgId.
+  {
+    const { q, input, step, check } = nativeQueue(t, 'Check progress on the release')
+    const fused = wrap(`${input.text}${label}${snapshot}`)
+    assert.deepEqual(await check([{ ...step, content: fused }]), [])
+    assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed')
+    assert.equal(q.clientMsgId(SESSION, step.step_index, cleanUserText(fused), 1, step.created_at), input.clientMsgId)
+  }
+
+  // 2. Fused trailing snapshot combined with compaction-recovery (both orders).
+  for (const [name, content] of [
+    ['recovery before fused snapshot', wrap(`Check progress on the release\n\n${recovery}${label}${snapshot}`)],
+    ['recovery after fused snapshot', wrap(`Check progress on the release${label}${snapshot}\n\n${recovery}`)],
+  ]) {
+    const { q, input, step, check } = nativeQueue(t, 'Check progress on the release')
+    assert.deepEqual(await check([{ ...step, content }]), [], name)
+    assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed', name)
+    assert.equal(q.clientMsgId(SESSION, step.step_index, cleanUserText(content), 1, step.created_at), input.clientMsgId, name)
+  }
+
+  // 3. Truncated compact export with fused trailing snapshot resolves full export and preserves clientMsgId on BOTH compact and full representations (with and without explicit step.client_msg_id).
+  for (const explicitId of [false, true]) {
+    const text = 'A' + 'a'.repeat(100) + 'Z'
+    const { q, input, step, logs, check } = nativeQueue(t, text)
+    const fullExport = wrap(`${text}${label}${snapshot}`)
+    const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+    const compact = {
+      ...step,
+      content: compactContent,
+      truncated_fields: ['content'],
+      ...(explicitId ? { client_msg_id: input.clientMsgId } : {}),
+    }
+    writeFileSync(join(logs, 'transcript_full.jsonl'), JSON.stringify({ ...step, content: fullExport }) + '\n')
+    assert.deepEqual(await check([compact]), [], `explicitId=${explicitId}`)
+    assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed', `explicitId=${explicitId}`)
+    // Both compact and full cleaned step representations resolve the same client_msg_id.
+    assert.equal(q.clientMsgId(SESSION, step.step_index, cleanUserText(compactContent), 1, step.created_at), input.clientMsgId, `compact lookup explicitId=${explicitId}`)
+    assert.equal(q.clientMsgId(SESSION, step.step_index, cleanUserText(fullExport), 1, step.created_at), input.clientMsgId, `full lookup explicitId=${explicitId}`)
+    // Index, timestamp, and content mismatch guards stay enforced.
+    assert.equal(q.clientMsgId(SESSION, step.step_index + 1, cleanUserText(fullExport), 1, step.created_at), undefined, `wrong index explicitId=${explicitId}`)
+    assert.equal(q.clientMsgId(SESSION, step.step_index, cleanUserText(fullExport), 1, new Date(0).toISOString()), undefined, `wrong created_at explicitId=${explicitId}`)
+    assert.equal(q.clientMsgId(SESSION, step.step_index, text + '!', 1, step.created_at), undefined, `wrong text explicitId=${explicitId}`)
+
+    // Persisted journal reloads dual-digest receipts cleanly, and legacy single-digest receipts stay readable.
+    const brain = join(logs, '..', '..')
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    assert.ok(Array.isArray(raw.receipts[0].echo.digests) && raw.receipts[0].echo.digests.length === 1)
+    const reloaded = createQueuedInputs(join(brain, '..', '..'), { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    reloaded.restore(SESSION)
+    assert.equal(reloaded.clientMsgId(SESSION, step.step_index, cleanUserText(compactContent), 1, step.created_at), input.clientMsgId)
+    assert.equal(reloaded.clientMsgId(SESSION, step.step_index, cleanUserText(fullExport), 1, step.created_at), input.clientMsgId)
+    delete raw.receipts[0].echo.digests
+    delete raw.receipts[0].echo.textDigest
+    delete raw.receipts[0].echo.paired
+    writeFileSync(join(brain, queueFile), JSON.stringify(raw))
+    const legacy = createQueuedInputs(join(brain, '..', '..'), { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    legacy.restore(SESSION)
+    assert.equal(legacy.clientMsgId(SESSION, step.step_index, cleanUserText(compactContent), 1, step.created_at), input.clientMsgId)
+  }
+
+  // 4. Producer -> native export -> cleanUserText -> queue reconcile -> withoutRetriedInputs round-trip
+  // for BOTH legacy fused nested snapshot resources and #32955 typed recovery + whole-file virtual editor mentions.
+  for (const [variant, nativeExport] of [
+    ['legacy nested snapshot resource', wrap(`Check${label}<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>`)],
+    ['ephemeral recovery + file snapshot producer round-trip', (() => {
+      const blocks = buildPromptBlocks({ text: 'Check', context: `${recovery}\n\n<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>` }, [])
+      assert.equal(blocks.some(b => b.type === 'resource' && b.resource.uri === 'persona-context:///typed.txt'), false)
+      return wrap(blocks.map(b => b.type !== 'resource' ? b.text
+        : b.resource.uri === 'file:///.persona-snapshot' ? '@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'
+        : `Content of ${b.resource.uri}:\n${b.resource.text}`).join(''))
+    })()],
+    ['fused typed recovery + file snapshot', wrap(`CheckContent of persona-context:///typed.txt:\n${recovery}@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]`)],
+    ['typed skill-instructions + file snapshot', wrap('Check\nContent of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]')],
+  ]) {
+    const text = 'Check'
+    assert.equal(cleanUserText(nativeExport), text, variant)
+
+    const { q, input, step, check } = nativeQueue(t, text)
+    assert.deepEqual(await check([{ ...step, content: nativeExport }]), [], variant)
+    assert.equal(q.lookup(SESSION, input.clientMsgId), 'confirmed', variant)
+    assert.equal(q.clientMsgId(SESSION, step.step_index, cleanUserText(nativeExport), 1, step.created_at), input.clientMsgId, variant)
+
+    const baseAt = Date.parse('2026-12-15T08:00:00.000Z')
+    const steps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt).toISOString(), content: nativeExport },
+      { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt + 2000).toISOString(), content: nativeExport },
+    ]
+    const retries = createPromptRetries({ exported: () => steps, signInRequired: /$^/, delayMs: 0 })
+    retries.promptRetries.set(SESSION, [{ base: 0, inputCount: 1, text, startedAt: baseAt, retriedAt: baseAt + 1000, endedAt: baseAt + 5000 }])
+    assert.deepEqual(retries.withoutRetriedInputs(SESSION, steps).map(s => s.step_index), [1], variant)
+  }
+
+  // 5. Attributed quote inside USER_REQUEST (both fused and newline-preceded) stays intact, never falsely confirms shorter queued prompt, and never falsely deduplicates retries.
+  for (const [variant, quoteText] of [
+    ['fused', `Explain ${label}<persona-context kind="quote">keep</persona-context>`],
+    ['newline-preceded', `Explain\n${label}<persona-context kind="quote">keep</persona-context>`],
+    ['newline-preceded url attr', `Explain\n${label}<persona-context url="u">keep</persona-context>`],
+  ]) {
+    const exportedQuote = wrap(quoteText)
+    assert.equal(cleanUserText(exportedQuote), quoteText, variant)
+
+    const shorter = nativeQueue(t, 'Explain')
+    assert.equal(await shorter.check([{ ...shorter.step, content: exportedQuote }]), undefined, variant)
+    assert.equal(shorter.q.lookup(SESSION, shorter.input.clientMsgId), 'uncertain', variant)
+
+    const exact = nativeQueue(t, quoteText)
+    assert.deepEqual(await exact.check([{ ...exact.step, content: exportedQuote }]), [], variant)
+    assert.equal(exact.q.lookup(SESSION, exact.input.clientMsgId), 'confirmed', variant)
+    assert.equal(exact.q.clientMsgId(SESSION, exact.step.step_index, cleanUserText(exportedQuote), 1, exact.step.created_at), exact.input.clientMsgId, variant)
+
+    const baseAt = Date.parse('2026-12-15T08:00:00.000Z')
+    const steps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt).toISOString(), content: wrap('Explain') },
+      { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt + 2000).toISOString(), content: exportedQuote },
+    ]
+    const retries = createPromptRetries({ exported: () => steps, signInRequired: /$^/, delayMs: 0 })
+    retries.promptRetries.set(SESSION, [{ base: 0, inputCount: 1, text: 'Explain', startedAt: baseAt, retriedAt: baseAt + 1000, endedAt: baseAt + 5000 }])
+    assert.deepEqual(retries.withoutRetriedInputs(SESSION, steps).map(s => s.step_index), [1, 2], variant)
+  }
+
+  // 6. Malformed <persona-view-errors> (including mixed-case inner open) preserves user prose, never falsely confirms a shorter queued prompt, and never deduplicates retries.
+  for (const [labelCase, inner] of [
+    ['lowercase inner', 'Explain\n<persona-view-errors>open\nKeep this user prose <persona-view-errors>second</persona-view-errors>'],
+    ['mixed-case inner', 'Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>'],
+  ]) {
+    const malformed = wrap(inner)
+    assert.equal(cleanUserText(malformed), 'Explain\n<persona-view-errors>open\nKeep this user prose', labelCase)
+    const shorter = nativeQueue(t, 'Explain')
+    assert.equal(await shorter.check([{ ...shorter.step, content: malformed }]), undefined, labelCase)
+    assert.equal(shorter.q.lookup(SESSION, shorter.input.clientMsgId), 'uncertain', labelCase)
+
+    const baseAt = Date.parse('2026-12-15T08:00:00.000Z')
+    const steps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt).toISOString(), content: wrap('Explain') },
+      { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt + 2000).toISOString(), content: malformed },
+    ]
+    const retries = createPromptRetries({ exported: () => steps, signInRequired: /$^/, delayMs: 0 })
+    retries.promptRetries.set(SESSION, [{ base: 0, inputCount: 1, text: 'Explain', startedAt: baseAt, retriedAt: baseAt + 1000, endedAt: baseAt + 5000 }])
+    assert.deepEqual(retries.withoutRetriedInputs(SESSION, steps).map(s => s.step_index), [1, 2], labelCase)
+  }
+
+  // 6b. comparablePromptText only strips strictly balanced standalone kind="compaction-recovery" blocks,
+  // preserving data-kind='compaction-recovery' quotes, quoted ">", U+212A Kelvin kind, mismatched nested tags,
+  // and unclosed compaction-recovery tags across queue and retry checks.
+  {
+    const [canonicalCtx, legacyCtx] = CONTEXT_NAMES
+    const nestedSnapshot = '<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>'
+    const dataKindQuote = "<persona-context kind=\"quote\" data-kind='compaction-recovery'>keep</persona-context>"
+    const titleAttrQuote = `<persona-context title='x kind="compaction-recovery"'>keep</persona-context>`
+    const quotedGtQuote = `<persona-context kind="quote" title='x kind="compaction-recovery" > y'>keep</persona-context>`
+    const kelvinKindQuote = `<persona-context \u212Aind="compaction-recovery">keep</persona-context>`
+    const nestedMismatchRecovery = `<${canonicalCtx} kind="compaction-recovery"><${canonicalCtx}>inner</${legacyCtx}></${canonicalCtx}>`
+    const unclosedRecoveryWithQuote = "<persona-context kind='compaction-recovery'>open\nKeep prose <persona-context kind=\"quote\">q</persona-context>"
+    const nestedRealRecovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">Summary <persona-context kind="note">inner</persona-context> end</persona-context>'
+
+    assert.equal(comparablePromptText(wrap(`Explain\n${label}${nestedSnapshot}\n\n${nestedRealRecovery}`)), 'Explain')
+    for (const [name, exported, expected] of [
+      ['data-kind quote after nested snapshot', wrap(`Explain\n${label}${nestedSnapshot}\n\n${dataKindQuote}`), `Explain\n\n${dataKindQuote}`],
+      ['title attr quote after nested snapshot', wrap(`Explain\n${label}${nestedSnapshot}\n\n${titleAttrQuote}`), `Explain\n\n${titleAttrQuote}`],
+      ['quoted greater-than in title with embedded kind', wrap(`Explain\n${quotedGtQuote}`), `Explain\n${quotedGtQuote}`],
+      ['unicode Kelvin sign kind attribute', wrap(`Explain\n${kelvinKindQuote}`), `Explain\n${kelvinKindQuote}`],
+      ['nested canonical/legacy tag mismatch inside compaction-recovery', wrap(`Explain\n${nestedMismatchRecovery}`), `Explain\n${nestedMismatchRecovery}`],
+      ['unclosed recovery before quote', wrap(`Explain\n\n${unclosedRecoveryWithQuote}`), `Explain\n\n${unclosedRecoveryWithQuote}`],
+      ['unclosed recovery before real recovery keeps prose', wrap(`Explain\n<persona-context kind='compaction-recovery'>open\nKeep prose\n${nestedRealRecovery}`), "Explain\n<persona-context kind='compaction-recovery'>open\nKeep prose"],
+    ]) {
+      assert.equal(comparablePromptText(exported), expected, name)
+      const shorter = nativeQueue(t, 'Explain')
+      assert.equal(await shorter.check([{ ...shorter.step, content: exported }]), undefined, name)
+      assert.equal(shorter.q.lookup(SESSION, shorter.input.clientMsgId), 'uncertain', name)
+
+      const baseAt = Date.parse('2026-12-15T08:00:00.000Z')
+      const steps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt).toISOString(), content: wrap('Explain') },
+        { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt + 2000).toISOString(), content: exported },
+      ]
+      const retries = createPromptRetries({ exported: () => steps, signInRequired: /$^/, delayMs: 0 })
+      retries.promptRetries.set(SESSION, [{ base: 0, inputCount: 1, text: 'Explain', startedAt: baseAt, retriedAt: baseAt + 1000, endedAt: baseAt + 5000 }])
+      assert.deepEqual(retries.withoutRetriedInputs(SESSION, steps).map(s => s.step_index), [1, 2], name)
+    }
+  }
+
+  // 7. withoutRetriedInputs and retryPrompt match retried native steps carrying fused snapshots or nested snapshot + compaction-recovery.
+  {
+    const baseAt = Date.parse('2026-12-15T08:00:00.000Z')
+    const fused = wrap(`Retry me${label}${snapshot}`)
+    const steps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt).toISOString(), content: fused },
+      { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(baseAt + 2000).toISOString(), content: fused },
+    ]
+    const retries = createPromptRetries({ exported: () => steps, signInRequired: /$^/, delayMs: 0 })
+    retries.promptRetries.set(SESSION, [{ base: 0, inputCount: 1, text: 'Retry me', startedAt: baseAt, retriedAt: baseAt + 1000, endedAt: baseAt + 5000 }])
+    assert.deepEqual(retries.withoutRetriedInputs(SESSION, steps).map(s => s.step_index), [1])
+
+    // Nested snapshot + compaction-recovery through retryPrompt() -> withoutRetriedInputs().
+    const nestedSnapshot = '<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>'
+    const nestedWithRecovery = wrap(`Check\n${label}${nestedSnapshot}\n\n${recovery}`)
+    const now = Date.now()
+    const exportedSteps = [
+      { step_index: 11, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(now).toISOString(), content: nestedWithRecovery },
+    ]
+    const retryHarness = createPromptRetries({ exported: () => exportedSteps, signInRequired: /$^/, delayMs: 0 })
+    const turn = {
+      userText: 'Check',
+      streamingText: '',
+      exportedBaseMax: 10,
+      inputCount: 1,
+      priorPending: [],
+      liveSteps: [{ step_index: 11, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', content: 'Check' }],
+      startedIso: new Date(now).toISOString(),
+      activeThoughtStep: null,
+      pendingThought: '',
+    }
+    await retryHarness.retryPrompt(SESSION, turn, {
+      result: { stopReason: 'end_turn' },
+      cancelled: () => false,
+      closeError: () => undefined,
+      allowAuthRetry: false,
+      send: async () => {
+        exportedSteps.push({
+          step_index: 12, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+          created_at: new Date(Date.now()).toISOString(), content: nestedWithRecovery,
+        })
+        return { result: { stopReason: 'end_turn' } }
+      },
+    })
+    assert.deepEqual(retryHarness.withoutRetriedInputs(SESSION, exportedSteps).map(s => s.step_index), [11])
+
+    // P2-3: retry.text must not be double-normalized in withoutRetriedInputs() (e.g. "/plan /plan task").
+    const planNow = Date.now()
+    const planSteps = [
+      { step_index: 11, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date(planNow).toISOString(), content: wrap('/plan /plan task') },
+    ]
+    const planRetries = createPromptRetries({ exported: () => planSteps, signInRequired: /$^/, delayMs: 0 })
+    const planTurn = {
+      userText: '/plan /plan task',
+      streamingText: '',
+      exportedBaseMax: 10,
+      inputCount: 1,
+      priorPending: [],
+      liveSteps: [{ step_index: 11, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', content: '/plan /plan task' }],
+      startedIso: new Date(planNow).toISOString(),
+      activeThoughtStep: null,
+      pendingThought: '',
+    }
+    await planRetries.retryPrompt(SESSION, planTurn, {
+      result: { stopReason: 'end_turn' },
+      cancelled: () => false,
+      closeError: () => undefined,
+      allowAuthRetry: false,
+      send: async () => {
+        planSteps.push({
+          step_index: 12, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+          created_at: new Date(Date.now()).toISOString(), content: wrap('/plan /plan task'),
+        })
+        return { result: { stopReason: 'end_turn' } }
+      },
+    })
+    assert.deepEqual(planRetries.withoutRetriedInputs(SESSION, planSteps).map(s => s.step_index), [11])
+  }
+})
+
+test('dual-digest fullContent rejects mismatched identity, source, status, and truncation, supports late exports, legacy receipts, and digest bounds', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const text = 'A' + 'a'.repeat(100) + 'Z'
+  const fullExport = wrap(`${text}${label}${snapshot}`)
+  const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+
+  // 1. All four P1-2 cross-message misattribution counterexamples must be rejected.
+  {
+    // 1a. Compact (no ID, truncated) + Full (same text, foreign client_msg_id).
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, client_msg_id: 'not-relay' }) + '\n')
+    assert.equal(await fx.check([compact]), undefined)
+    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+  }
+  {
+    // 1b. Compact (no ID, truncated) + Full (same text, source: SYSTEM).
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, source: 'SYSTEM' }) + '\n')
+    assert.equal(await fx.check([compact]), undefined)
+    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+  }
+  {
+    // 1c. Compact (no ID, truncated) + Full (same text, cancelled status in short or Cortex enum form).
+    {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, status: 'CANCELLED' }) + '\n')
+      assert.equal(await fx.check([compact]), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    }
+    for (const status of ['CANCELLED', 'CANCELED', 'CORTEX_STEP_STATUS_CANCELLED', 'CORTEX_STEP_STATUS_CANCELED']) {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], status }
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, status }) + '\n')
+      assert.equal(await fx.check([compact]), undefined, status)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain', status)
+
+      // Full step with explicit client_msg_id and cancelled status must not pair with a compact record via compatibleFullRecord.
+      const fxFull = nativeQueue(t, text)
+      writeFileSync(join(fxFull.logs, 'transcript.jsonl'), JSON.stringify({ ...fxFull.step, content: compactContent, truncated_fields: ['content'], status }) + '\n')
+      const fullStep = { ...fxFull.step, content: fullExport, status, client_msg_id: fxFull.input.clientMsgId }
+      assert.deepEqual(await fxFull.check([fullStep]), [], status)
+      assert.equal(fxFull.q.clientMsgId(SESSION, fxFull.step.step_index, cleanUserText(compactContent), 1, fxFull.step.created_at), undefined, `${status} must not attach compact digest`)
+    }
+  }
+  {
+    // 1d. Compact (explicit ID, truncated) + Full (no ID, completely different text): confirms compact only, never attaches unrelated full text digest.
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    const unrelated = wrap(`Completely different prompt${label}${snapshot}`)
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: unrelated }) + '\n')
+    assert.deepEqual(await fx.check([compact]), [])
+    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'confirmed')
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(unrelated), 1, fx.step.created_at), undefined)
+  }
+
+  // 2. Late full export (no ID) reusing the exact same steps array reference resolves once transcript_full.jsonl arrives.
+  {
+    const fx = nativeQueue(t, text)
+    const steps = [{ ...fx.step, content: compactContent, truncated_fields: ['content'] }]
+    assert.equal(await fx.check(steps), undefined)
+    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport }) + '\n')
+    assert.deepEqual(await fx.check(steps), [])
+    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'confirmed')
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+  }
+
+  // 3. Late full export (explicit ID): compact confirms before transcript_full.jsonl exists, later reconcile attaches validated full digest.
+  for (const passFull of [false, true]) {
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    const compactSteps = [compact]
+    if (passFull) writeFileSync(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compact) + '\n')
+    assert.deepEqual(await fx.check(compactSteps), [], `passFull=${passFull}`)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), undefined)
+
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport }) + '\n')
+    const nextSteps = passFull ? [{ ...fx.step, content: fullExport }] : compactSteps
+    assert.equal(fx.q.needsReconcile(SESSION, nextSteps), true, `needsReconcile passFull=${passFull}`)
+    assert.deepEqual(await fx.check(nextSteps), [], `amend passFull=${passFull}`)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+  }
+
+  // 4. Full arrives first, compact arrives later: attaches validated compact digest.
+  {
+    const fx = nativeQueue(t, text)
+    const fullStep = { ...fx.step, content: fullExport }
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify(fullStep) + '\n')
+    assert.deepEqual(await fx.check([fullStep]), [])
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), undefined)
+
+    const compactStep = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
+    assert.equal(fx.q.needsReconcile(SESSION, [compactStep]), true)
+    assert.deepEqual(await fx.check([compactStep]), [])
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+  }
+
+  // 5. Legacy leaked-label receipt migration (P2-2): exact step_index + created_at + fused label migrates cleanly.
+  {
+    const fx = nativeQueue(t, 'Check')
+    const fused = wrap(`Check${label}${snapshot}`)
+    assert.deepEqual(await fx.check([{ ...fx.step, content: fused }]), [])
+    const brain = join(fx.logs, '..', '..')
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    const legacyDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, 'CheckContent of persona-context:///snapshot.txt:', fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: legacyDigest }
+    writeFileSync(join(brain, queueFile), JSON.stringify(raw))
+
+    const upgraded = createQueuedInputs(join(brain, '..', '..'), { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    upgraded.restore(SESSION)
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, 'Check', 1, fx.step.created_at), undefined)
+    // Wrong step_index, wrong created_at, or non-fused rewrite must NOT migrate.
+    assert.equal(await upgraded.reconcile(SESSION, [{ ...fx.step, step_index: fx.step.step_index + 1, content: fused }], () => false), undefined)
+    assert.equal(await upgraded.reconcile(SESSION, [{ ...fx.step, created_at: new Date(0).toISOString(), content: fused }], () => false), undefined)
+    assert.equal(await upgraded.reconcile(SESSION, [{ ...fx.step, content: wrap('Check') }], () => false), undefined)
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, 'Check', 1, fx.step.created_at), undefined)
+
+    // Exact fused step migrates cleanly and restores clientMsgId.
+    const fusedSteps = [{ ...fx.step, content: fused }]
+    assert.equal(upgraded.needsReconcile(SESSION, fusedSteps), true)
+    assert.deepEqual(await upgraded.reconcile(SESSION, fusedSteps, () => false), [])
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, 'Check', 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(upgraded.needsReconcile(SESSION, fusedSteps), false)
+  }
+
+  // 6. Persisted echo validation rejects invalid digests, >2 extra digests, invalid textDigest, or non-boolean paired.
+  for (const [labelCase, mutate] of [
+    ['non-hex digest', echo => { echo.digests = ['not-a-sha256'] }],
+    ['more than two extra digests', echo => { echo.digests = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)] }],
+    ['invalid textDigest', echo => { echo.textDigest = 'not-a-sha256' }],
+    ['non-boolean paired', echo => { echo.paired = 'yes' }],
+  ]) {
+    const fx = nativeQueue(t, 'Check')
+    assert.deepEqual(await fx.check([{ ...fx.step, content: wrap('Check') }]), [])
+    const brain = join(fx.logs, '..', '..')
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    mutate(raw.receipts[0].echo)
+    writeFileSync(join(brain, queueFile), JSON.stringify(raw))
+    const reloaded = createQueuedInputs(join(brain, '..', '..'), { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    reloaded.restore(SESSION)
+    assert.equal(reloaded.unavailable(SESSION), true, labelCase)
+  }
+
+  // 7. Equal-length same-prefix/suffix full collision (Aaaa...Z vs Abbb...Z) must NEVER be authorized
+  // across immediate, late-full, reverse completion, or pre-fix receipts lacking textDigest (P1-1).
+  const collidingText = 'A' + 'b'.repeat(100) + 'Z'
+  const collidingFullExport = wrap(`${collidingText}${label}${snapshot}`)
+  const atomicReplace = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  {
+    // 7a. Immediate confirmation with explicit ID on compact + colliding full (no ID):
+    // confirms compact only, never grants clientMsgId to Abbb...Z, and later accepts genuine Aaaa...Z.
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    const compactSteps = [compact]
+    atomicReplace(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: collidingFullExport }) + '\n')
+    assert.deepEqual(await fx.check(compactSteps), [])
+    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'confirmed')
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(collidingFullExport), 1, fx.step.created_at), undefined)
+
+    atomicReplace(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport }) + '\n')
+    assert.equal(fx.q.needsReconcile(SESSION, compactSteps), true)
+    assert.deepEqual(await fx.check(compactSteps), [])
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(collidingFullExport), 1, fx.step.created_at), undefined)
+  }
+  {
+    // 7b. Late-full completion: compact confirms before full exists, colliding Abbb...Z arrives first (rejected),
+    // then genuine Aaaa...Z arrives (accepted).
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    const compactSteps = [compact]
+    assert.deepEqual(await fx.check(compactSteps), [])
+
+    atomicReplace(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: collidingFullExport }) + '\n')
+    assert.equal(await fx.check(compactSteps), undefined)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(collidingFullExport), 1, fx.step.created_at), undefined)
+
+    atomicReplace(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport }) + '\n')
+    assert.equal(fx.q.needsReconcile(SESSION, compactSteps), true)
+    assert.deepEqual(await fx.check(compactSteps), [])
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+  }
+  {
+    // 7c. Reverse completion: compact confirms first, colliding full step passed directly (rejected),
+    // genuine full step passed directly (accepted).
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    writeFileSync(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compact) + '\n')
+    assert.deepEqual(await fx.check([compact]), [])
+
+    assert.equal(await fx.check([{ ...fx.step, content: collidingFullExport }]), undefined)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(collidingFullExport), 1, fx.step.created_at), undefined)
+
+    assert.deepEqual(await fx.check([{ ...fx.step, content: fullExport }]), [])
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+  }
+  {
+    // 7d. Older persisted receipt lacking textDigest must never blindly attach unverified full text.
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    writeFileSync(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compact) + '\n')
+    assert.deepEqual(await fx.check([compact]), [])
+    const brain = join(fx.logs, '..', '..')
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    delete raw.receipts[0].echo.textDigest
+    delete raw.receipts[0].echo.paired
+    writeFileSync(join(brain, queueFile), JSON.stringify(raw))
+
+    const reloaded = createQueuedInputs(join(brain, '..', '..'), { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    reloaded.restore(SESSION)
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: collidingFullExport }) + '\n')
+    assert.equal(await reloaded.reconcile(SESSION, [compact], () => false), undefined)
+    assert.equal(await reloaded.reconcile(SESSION, [{ ...fx.step, content: collidingFullExport }], () => false), undefined)
+    assert.equal(reloaded.clientMsgId(SESSION, fx.step.step_index, cleanUserText(collidingFullExport), 1, fx.step.created_at), undefined)
+  }
+
+  // 8. Conflicting client_msg_id against receipt.clientMsgId rejects forward completion,
+  // reverse completion, and legacy receipt migration (P1-2).
+  {
+    // 8a. Forward completion: compact later carries conflicting client_msg_id (or full carries conflicting ID).
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    assert.deepEqual(await fx.check([compact]), [])
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport }) + '\n')
+    assert.equal(await fx.check([{ ...compact, client_msg_id: 'not-relay' }]), undefined)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), undefined)
+
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, client_msg_id: 'not-relay' }) + '\n')
+    assert.equal(await fx.check([{ ...fx.step, content: compactContent, truncated_fields: ['content'] }]), undefined)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), undefined)
+  }
+  {
+    // 8b. Reverse completion: transcript.jsonl compact record carries conflicting client_msg_id,
+    // or incoming full step carries conflicting client_msg_id.
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    assert.deepEqual(await fx.check([compact]), [])
+    writeFileSync(join(fx.logs, 'transcript.jsonl'), JSON.stringify({ ...compact, client_msg_id: 'not-relay' }) + '\n')
+    assert.equal(await fx.check([{ ...fx.step, content: fullExport }]), undefined)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), undefined)
+
+    writeFileSync(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compact) + '\n')
+    assert.equal(await fx.check([{ ...fx.step, content: fullExport, client_msg_id: 'not-relay' }]), undefined)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), undefined)
+  }
+  {
+    // 8c. Legacy receipt migration: fused step carrying conflicting client_msg_id must NOT migrate.
+    const fx = nativeQueue(t, 'Check')
+    const fused = wrap(`Check${label}${snapshot}`)
+    assert.deepEqual(await fx.check([{ ...fx.step, content: fused }]), [])
+    const brain = join(fx.logs, '..', '..')
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    const legacyDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, 'CheckContent of persona-context:///snapshot.txt:', fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: legacyDigest }
+    writeFileSync(join(brain, queueFile), JSON.stringify(raw))
+
+    const upgraded = createQueuedInputs(join(brain, '..', '..'), { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    upgraded.restore(SESSION)
+    assert.equal(await upgraded.reconcile(SESSION, [{ ...fx.step, content: fused, client_msg_id: 'not-relay' }], () => false), undefined)
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, 'Check', 1, fx.step.created_at), undefined)
+  }
+
+  // 9. Late export & reverse completion edge cases (P2-1).
+  {
+    // 9a. Compact has NO client_msg_id while full carries matching input.clientMsgId -> confirms and maps both.
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, client_msg_id: fx.input.clientMsgId }) + '\n')
+    assert.deepEqual(await fx.check([compact]), [])
+    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'confirmed')
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+  }
+  {
+    // 9b. Compact confirmed -> fullSteps read before transcript.jsonl exists (must NOT permanently cache checked)
+    // -> transcript.jsonl arrives later -> needsReconcile() returns true and same fullSteps reference completes.
+    const fx = nativeQueue(t, text)
+    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    assert.deepEqual(await fx.check([compact]), [])
+
+    const fullSteps = [{ ...fx.step, content: fullExport }]
+    assert.equal(fx.q.needsReconcile(SESSION, fullSteps), true)
+    assert.equal(await fx.check(fullSteps), undefined)
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), undefined)
+
+    writeFileSync(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compact) + '\n')
+    assert.equal(fx.q.needsReconcile(SESSION, fullSteps), true)
+    assert.deepEqual(await fx.check(fullSteps), [])
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(fx.q.needsReconcile(SESSION, fullSteps), false)
+  }
+  {
+    // 9c. Compact lacks truncated_fields metadata (only <truncated N bytes> marker): does not permanently
+    // cache checked while transcript_full.jsonl is absent, and completes once full arrives (with/without ID).
+    for (const explicitId of [false, true]) {
+      const fx = nativeQueue(t, text)
+      const compactNoMeta = {
+        ...fx.step,
+        content: compactContent,
+        ...(explicitId ? { client_msg_id: fx.input.clientMsgId } : {}),
+      }
+      const compactSteps = [compactNoMeta]
+      if (explicitId) {
+        assert.deepEqual(await fx.check(compactSteps), [], 'explicit confirm without truncated_fields')
+        assert.equal(await fx.check(compactSteps), undefined, 'still pending before full arrives')
+      } else {
+        assert.equal(await fx.check(compactSteps), undefined, 'no-id uncertain before full arrives')
+      }
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport }) + '\n')
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), true, `needsReconcile explicitId=${explicitId}`)
+      assert.deepEqual(await fx.check(compactSteps), [], `reconcile explicitId=${explicitId}`)
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+    }
+  }
+
+  // 10. Combined legacy HEAD^ receipt migration scenarios (P2-2).
+  {
+    // 10a. Fused snapshot followed by <truncated 123 bytes>/compact (HEAD^ kept /compact after <truncated>).
+    const fx = nativeQueue(t, 'Check progress')
+    const fusedTruncCompact = wrap(`Check progress${label}${snapshot}<truncated 123 bytes>/compact`)
+    assert.equal(cleanUserText(fusedTruncCompact), 'Check progress\n\n<truncated 123 bytes>')
+    assert.deepEqual(await fx.check([{ ...fx.step, content: wrap('Check progress') }]), [])
+    const brain = join(fx.logs, '..', '..')
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    const headParentText = 'Check progressContent of persona-context:///snapshot.txt:\n<truncated 123 bytes>/compact'
+    const legacyDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, headParentText, fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: legacyDigest }
+    writeFileSync(join(brain, queueFile), JSON.stringify(raw))
+
+    const upgraded = createQueuedInputs(join(brain, '..', '..'), { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    upgraded.restore(SESSION)
+    const steps = [{ ...fx.step, content: fusedTruncCompact, truncated_fields: ['content'] }]
+    assert.equal(upgraded.needsReconcile(SESSION, steps), true)
+    assert.deepEqual(await upgraded.reconcile(SESSION, steps, () => false), [])
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fusedTruncCompact), 1, fx.step.created_at), fx.input.clientMsgId)
+  }
+  {
+    // 10b. Legacy compact receipt (no textDigest) migrates first (digests now has 1 entry, paired still false),
+    // then late full arrives later: needsReconcile() must NOT infer completion from digests.length and must
+    // still attach the authorized full digest. Current-version receipts (with textDigest) attach via textDigest.
+    {
+      const fx = nativeQueue(t, text)
+      assert.deepEqual(await fx.check([{ ...fx.step, content: fullExport }]), [])
+      const brain = join(fx.logs, '..', '..')
+      const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+      const raw = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+      const headParentCompact = `A<truncated 100 bytes>ZContent of persona-context:///snapshot.txt:`
+      const legacyCompactDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, headParentCompact, fx.step.created_at])).digest('hex')
+      raw.receipts[0].echo = { ordinal: 1, digest: legacyCompactDigest }
+      writeFileSync(join(brain, queueFile), JSON.stringify(raw))
+
+      const upgraded = createQueuedInputs(join(brain, '..', '..'), { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      upgraded.restore(SESSION)
+      const compactSteps = [{ ...fx.step, content: compactContent, truncated_fields: ['content'] }]
+      // Phase 1: pre-fix compact migrates before transcript_full.jsonl exists (digests now has 1 entry).
+      assert.deepEqual(await upgraded.reconcile(SESSION, compactSteps, () => false), [], 'phase1 legacy')
+      assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), fx.input.clientMsgId)
+
+      // Phase 2: late full arrives with matching explicit client_msg_id on legacy receipt.
+      atomicReplace(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, client_msg_id: fx.input.clientMsgId }) + '\n')
+      assert.equal(upgraded.needsReconcile(SESSION, compactSteps), true, 'phase2 needsReconcile legacy')
+      assert.deepEqual(await upgraded.reconcile(SESSION, compactSteps, () => false), [], 'phase2 reconcile legacy')
+      assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+      assert.equal(upgraded.needsReconcile(SESSION, compactSteps), false, 'settled legacy')
+    }
+    {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+      const compactSteps = [compact]
+      assert.deepEqual(await fx.check(compactSteps), [])
+      // Phase 2: late un-IDd full arrives on current-version receipt (authorized via textDigest).
+      atomicReplace(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport }) + '\n')
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), true, 'phase2 needsReconcile current')
+      assert.deepEqual(await fx.check(compactSteps), [], 'phase2 reconcile current')
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), false, 'settled current')
+    }
+  }
+})
+
+test('un-IDd truncated previews never fall back, media digests gate pairing, companion-versioned cache recovers without repolling, and HEAD^ nested snapshots migrate', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+
+  // 1. P1-1: Un-IDd truncated compact step must NEVER fall back to compact preview when full is missing,
+  // carries a conflicting client_msg_id, or reveals hidden user prose; literal user <truncated N bytes> still confirms.
+  {
+    const leakedMiddle = '</persona-context>\n\nWhy did this leak?\nContent of persona-context:///snapshot.txt:\n<persona-context>'
+    const omitted = Buffer.byteLength(leakedMiddle, 'utf8')
+    const compactHidden = wrap(`Check${label}<persona-context>abc<truncated ${omitted} bytes>xyz</persona-context>`)
+    const fullLeaked = wrap(`Check${label}<persona-context>abc${leakedMiddle}xyz</persona-context>`)
+    assert.equal(cleanUserText(compactHidden), 'Check')
+    assert.equal(cleanUserText(fullLeaked), 'CheckContent of persona-context:///snapshot.txt:\nWhy did this leak?')
+
+    // 1a. truncated_fields: ['content'] + missing full -> stays uncertain.
+    {
+      const fx = nativeQueue(t, 'Check')
+      assert.equal(await fx.check([{ ...fx.step, content: compactHidden, truncated_fields: ['content'] }]), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    }
+    // 1b. truncated_fields: ['content'] + conflicting client_msg_id on full -> stays uncertain.
+    {
+      const fx = nativeQueue(t, 'Check')
+      const fullForeign = wrap(`Check${label}<persona-context>abc${'x'.repeat(omitted)}xyz</persona-context>`)
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullForeign, client_msg_id: 'not-relay' }) + '\n')
+      assert.equal(await fx.check([{ ...fx.step, content: compactHidden, truncated_fields: ['content'] }]), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    }
+    // 1c. truncated_fields: ['content'] + leaked user text in full -> stays uncertain.
+    {
+      const fx = nativeQueue(t, 'Check')
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullLeaked }) + '\n')
+      assert.equal(await fx.check([{ ...fx.step, content: compactHidden, truncated_fields: ['content'] }]), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    }
+    // 1d. No truncated_fields, but <truncated> marker was stripped inside snapshot -> stays uncertain without full.
+    {
+      const fx = nativeQueue(t, 'Check')
+      assert.equal(await fx.check([{ ...fx.step, content: compactHidden }]), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    }
+    // 1e. Literal user prompt containing <truncated 100 bytes> (no truncated_fields) confirms cleanly without full
+    // and with matching full, but stays uncertain if full carries a conflicting client_msg_id.
+    {
+      const literal = 'Check <truncated 100 bytes> literal'
+      const fx1 = nativeQueue(t, literal)
+      assert.deepEqual(await fx1.check([{ ...fx1.step, content: wrap(literal) }]), [])
+      assert.equal(fx1.q.lookup(SESSION, fx1.input.clientMsgId), 'confirmed')
+
+      const fx2 = nativeQueue(t, literal)
+      writeFileSync(join(fx2.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx2.step, content: wrap(literal), client_msg_id: 'not-relay' }) + '\n')
+      assert.equal(await fx2.check([{ ...fx2.step, content: wrap(literal) }]), undefined)
+      assert.equal(fx2.q.lookup(SESSION, fx2.input.clientMsgId), 'uncertain')
+    }
+  }
+
+  // 2. P1-4: Compact and full media bytes/digests must match across immediate, late-full, reverse completion, and restart.
+  {
+    const text = 'A' + 'a'.repeat(100) + 'Z'
+    const fullExport = wrap(`${text}${label}${snapshot}`)
+    const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+    const jpeg2 = Buffer.concat([jpeg, Buffer.from('second-image-bytes')])
+    const photo2 = { mime: 'image/jpeg', data: jpeg2.toString('base64') }
+    const setupPhotos = (brain) => {
+      const p1 = join(brain, 'img1.jpg')
+      const p2 = join(brain, 'img2.jpg')
+      writeFileSync(p1, jpeg)
+      writeFileSync(p2, jpeg2)
+      return {
+        m1: [{ mime_type: photo.mime, uri: pathToFileURL(p1).href }],
+        m2: [{ mime_type: photo2.mime, uri: pathToFileURL(p2).href }],
+      }
+    }
+
+    // 2a. Immediate no-ID compact (img1) + full (img2) -> stays uncertain (no confirm, no paired).
+    {
+      const fx = nativeQueue(t, text, [photo])
+      const { m1, m2 } = setupPhotos(fx.brain)
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, media: m2 }) + '\n')
+      assert.equal(await fx.check([{ ...fx.step, content: compactContent, truncated_fields: ['content'], media: m1 }]), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    }
+
+    // 2b. Explicit-ID compact (img1) + immediate wrong-image full (img2) -> confirms compact ONLY, rejects full binding across restart,
+    // then binds cleanly once full carries img1 (and never binds without passing a verified step).
+    {
+      const fx = nativeQueue(t, text, [photo])
+      const { m1, m2 } = setupPhotos(fx.brain)
+      const compactStep = { ...fx.step, content: compactContent, truncated_fields: ['content'], media: m1, client_msg_id: fx.input.clientMsgId }
+      const fullStepM1 = { ...fx.step, content: fullExport, media: m1 }
+      const fullStepM2 = { ...fx.step, content: fullExport, media: m2 }
+      atomicWrite(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify(fullStepM2) + '\n')
+      assert.deepEqual(await fx.check([compactStep]), [])
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'confirmed')
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at, undefined, compactStep), fx.input.clientMsgId)
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(compactContent), 1, fx.step.created_at), undefined)
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at, undefined, fullStepM2), undefined)
+
+      // Reload across restart: persisted mediaDigests still rejects wrong-image full (even if full had matching explicit ID).
+      const reloaded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      reloaded.restore(SESSION)
+      const compactSteps = [compactStep]
+      assert.equal(await reloaded.reconcile(SESSION, compactSteps, () => false), undefined)
+      assert.equal(reloaded.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at, undefined, fullStepM2), undefined)
+
+      // Fix transcript_full.jsonl to img1 -> same compactSteps reference now binds cleanly and persists across restart.
+      atomicWrite(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify(fullStepM1) + '\n')
+      assert.equal(reloaded.needsReconcile(SESSION, compactSteps), true)
+      assert.deepEqual(await reloaded.reconcile(SESSION, compactSteps, () => false), [])
+      assert.equal(reloaded.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at, undefined, fullStepM1), fx.input.clientMsgId)
+
+      const reloaded2 = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      reloaded2.restore(SESSION)
+      const freshFull = { ...fx.step, content: fullExport, media: m1 }
+      assert.equal(reloaded2.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at, undefined, freshFull), undefined)
+      assert.equal(reloaded2.needsReconcile(SESSION, [freshFull]), true)
+      assert.equal(await reloaded2.reconcile(SESSION, [freshFull], () => false), undefined)
+      assert.equal(reloaded2.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at, undefined, freshFull), fx.input.clientMsgId)
+      assert.equal(reloaded2.needsReconcile(SESSION, [freshFull]), false)
+    }
+
+    // 2c. Reverse completion: compact (img1) confirmed -> inspecting full (img2) must NOT bind.
+    {
+      const fx = nativeQueue(t, text, [photo])
+      const { m1, m2 } = setupPhotos(fx.brain)
+      const compactStep = { ...fx.step, content: compactContent, truncated_fields: ['content'], media: m1, client_msg_id: fx.input.clientMsgId }
+      assert.deepEqual(await fx.check([compactStep]), [])
+      writeFileSync(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compactStep) + '\n')
+      assert.equal(await fx.check([{ ...fx.step, content: fullExport, media: m2 }]), undefined)
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), undefined)
+    }
+
+    // 2d. Persisted mediaDigests validation rejects malformed hex, >16 digests, and non-arrays.
+    for (const [labelCase, mutate] of [
+      ['invalid mediaDigests hex', echo => { echo.mediaDigests = ['not-hex'] }],
+      ['too many mediaDigests', echo => { echo.mediaDigests = Array.from({ length: 17 }, () => 'a'.repeat(64)) }],
+      ['non-array mediaDigests', echo => { echo.mediaDigests = 'a'.repeat(64) }],
+    ]) {
+      const fx = nativeQueue(t, text, [photo])
+      const { m1 } = setupPhotos(fx.brain)
+      atomicWrite(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, media: m1 }) + '\n')
+      assert.deepEqual(await fx.check([{ ...fx.step, content: compactContent, truncated_fields: ['content'], media: m1 }]), [])
+      const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+      const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      mutate(raw.receipts[0].echo)
+      writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+      const reloaded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      reloaded.restore(SESSION)
+      assert.equal(reloaded.unavailable(SESSION), true, labelCase)
+    }
+  }
+
+  // 3. P2-1: Companion-version-aware checked cache recovers on SAME steps array when companion file changes,
+  // and avoids repeated polling while companion file is unchanged.
+  {
+    const text = 'A' + 'a'.repeat(100) + 'Z'
+    const fullExport = wrap(`${text}${label}${snapshot}`)
+    const wrongFullExport = wrap(`${'A' + 'b'.repeat(100) + 'Z'}${label}${snapshot}`)
+    const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+
+    // 3a. Conflicting compact ID in transcript.jsonl corrected later on SAME fullSteps reference -> recovers relay.
+    {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+      assert.deepEqual(await fx.check([compact]), [])
+
+      atomicWrite(join(fx.logs, 'transcript.jsonl'), JSON.stringify({ ...compact, client_msg_id: 'not-relay' }) + '\n')
+      const fullSteps = [{ ...fx.step, content: fullExport }]
+      assert.equal(fx.q.needsReconcile(SESSION, fullSteps), true)
+      assert.equal(await fx.check(fullSteps), undefined)
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), undefined)
+      // Unchanged companion file -> cached (0 repeated opens).
+      assert.equal(fx.q.needsReconcile(SESSION, fullSteps), false)
+
+      // Fix transcript.jsonl atomically -> SAME fullSteps reference immediately re-reconciles and recovers relay.
+      atomicWrite(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compact) + '\n')
+      assert.equal(fx.q.needsReconcile(SESSION, fullSteps), true)
+      assert.deepEqual(await fx.check(fullSteps), [])
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+      assert.equal(fx.q.needsReconcile(SESSION, fullSteps), false)
+    }
+
+    // 3b. Wrong equal-length full corrected later on SAME compactSteps reference -> confirms relay.
+    {
+      const fx = nativeQueue(t, text)
+      const compactSteps = [{ ...fx.step, content: compactContent, truncated_fields: ['content'] }]
+      atomicWrite(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: wrongFullExport }) + '\n')
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), true)
+      assert.equal(await fx.check(compactSteps), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+      // Unchanged transcript_full.jsonl -> cached (0 repeated opens).
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), false)
+
+      // Fix transcript_full.jsonl atomically -> SAME compactSteps reference immediately confirms relay.
+      atomicWrite(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport }) + '\n')
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), true)
+      assert.deepEqual(await fx.check(compactSteps), [])
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'confirmed')
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullExport), 1, fx.step.created_at), fx.input.clientMsgId)
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), false)
+    }
+
+    // 3c. Legacy receipt without textDigest + permanent un-IDd full mismatch over 10 consecutive polls:
+    // needsReconcile() stays false on polls 2..10 (no infinite repolling).
+    {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+      assert.deepEqual(await fx.check([compact]), [])
+      const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+      const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      delete raw.receipts[0].echo.textDigest
+      delete raw.receipts[0].echo.paired
+      writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+
+      atomicWrite(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: wrongFullExport }) + '\n')
+      const reloaded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      reloaded.restore(SESSION)
+      const compactSteps = [{ ...fx.step, content: compactContent, truncated_fields: ['content'] }]
+      assert.equal(reloaded.needsReconcile(SESSION, compactSteps), true)
+      assert.equal(await reloaded.reconcile(SESSION, compactSteps, () => false), undefined)
+      for (let poll = 2; poll <= 10; poll++) {
+        assert.equal(reloaded.needsReconcile(SESSION, compactSteps), false, `poll ${poll} must reuse companion-versioned cache`)
+      }
+    }
+  }
+
+  // 4. P2-2: Faithful HEAD^ migration for nested snapshot with blank line.
+  {
+    const fx = nativeQueue(t, 'Check')
+    const nestedRaw = wrap(`Check\n${label}<persona-context>\n<persona-context>foo</persona-context>\n\nSnapshot detail\n</persona-context>`)
+    assert.equal(cleanUserText(nestedRaw), 'Check')
+    assert.equal(cleanUserText(nestedRaw, { legacyCompat: true }), 'Check\n\nSnapshot detail\n</persona-context>')
+    assert.deepEqual(await fx.check([{ ...fx.step, content: wrap('Check') }]), [])
+    const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    const legacyDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, 'Check\n\nSnapshot detail\n</persona-context>', fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: legacyDigest }
+    writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+
+    const upgraded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    upgraded.restore(SESSION)
+    const steps = [{ ...fx.step, content: nestedRaw }]
+    assert.equal(upgraded.needsReconcile(SESSION, steps), true)
+    assert.deepEqual(await upgraded.reconcile(SESSION, steps, () => false), [])
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, 'Check', 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(upgraded.needsReconcile(SESSION, steps), false)
+  }
+})
+
+test('hidden comparablePromptText truncation, step-level mediaDigests binding, current-version legacy guard, and HEAD^ title="a/>b" migration', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+
+  // 1. P1-1: Truncation markers hidden inside compaction-recovery or <attached_images> (stripped by
+  // comparablePromptText, not cleanUserText) must stay uncertain without a matching full step, while
+  // literal user <truncated N bytes> present in input.text still confirms.
+  {
+    const recoveryHidden = 'Check\n<persona-context kind="compaction-recovery">abc<truncated 83 bytes>xyz</persona-context>'
+    const attachedHidden = 'Check\n<attached_images>abc<truncated 56 bytes>xyz</attached_images>'
+    for (const [name, content] of [['compaction-recovery', recoveryHidden], ['attached_images', attachedHidden]]) {
+      const fx = nativeQueue(t, 'Check')
+      assert.equal(await fx.check([{ ...fx.step, content }]), undefined, name)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain', name)
+    }
+    const literal = 'Explain <truncated 100 bytes> verbatim'
+    const fxLit = nativeQueue(t, literal)
+    assert.deepEqual(await fxLit.check([{ ...fxLit.step, content: wrap(literal) }]), [])
+    assert.equal(fxLit.q.lookup(SESSION, fxLit.input.clientMsgId), 'confirmed')
+  }
+
+  // 2. P1-2: Same cleaned text digest must never bypass mediaDigests verification in clientMsgId() / stepsToItems().
+  {
+    const omitted = Buffer.byteLength('Expanded snapshot payload', 'utf8')
+    const compactSnap = wrap(`Check${label}<persona-context>abc<truncated ${omitted} bytes>xyz</persona-context>`)
+    const fullSnap = wrap(`Check${label}<persona-context>abcExpanded snapshot payloadxyz</persona-context>`)
+    assert.equal(cleanUserText(compactSnap), 'Check')
+    assert.equal(cleanUserText(fullSnap), 'Check')
+    const jpeg2 = Buffer.concat([jpeg, Buffer.from('different-image-payload')])
+    const fx = nativeQueue(t, 'Check', [photo])
+    const p1 = join(fx.brain, 'img1.jpg')
+    const p2 = join(fx.brain, 'img2.jpg')
+    const pMissing = join(fx.brain, 'does-not-exist.jpg')
+    writeFileSync(p1, jpeg)
+    writeFileSync(p2, jpeg2)
+    const m1 = [{ mime_type: photo.mime, uri: pathToFileURL(p1).href }]
+    const m2 = [{ mime_type: photo.mime, uri: pathToFileURL(p2).href }]
+    const mMissing = [{ mime_type: photo.mime, uri: pathToFileURL(pMissing).href }]
+
+    // Confirm compact (img1, explicit relay) with mismatched full (img2) on disk.
+    const compactStep = { ...fx.step, content: compactSnap, truncated_fields: ['content'], media: m1, client_msg_id: fx.input.clientMsgId }
+    atomicWrite(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullSnap, media: m2 }) + '\n')
+    assert.deepEqual(await fx.check([compactStep]), [])
+    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'confirmed')
+
+    // After restart: un-IDd full carrying img2 has the EXACT same cleaned text ("Check") and digest,
+    // yet clientMsgId() and stepsToItems() MUST return undefined.
+    const changed = []
+    const reloaded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' }, {
+      onMediaChanged: id => changed.push(id),
+    })
+    reloaded.restore(SESSION)
+    const msgIdFor = (index, text, ordinal, createdAt, step) =>
+      reloaded.clientMsgId(SESSION, index, text, ordinal, createdAt, undefined, step)
+
+    const fullImg2Step = { ...fx.step, content: fullSnap, media: m2 }
+    assert.equal(stepsToItems([fullImg2Step], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, undefined)
+    assert.equal(reloaded.needsReconcile(SESSION, [fullImg2Step]), true)
+    assert.equal(await reloaded.reconcile(SESSION, [fullImg2Step], () => false), undefined)
+    assert.equal(stepsToItems([fullImg2Step], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, undefined)
+    assert.equal(reloaded.needsReconcile(SESSION, [fullImg2Step]), false)
+    assert.deepEqual(changed, [])
+
+    // Matching img1 full step: unverified -> needsReconcile -> verify + onMediaChanged -> binds relay, 0 repoll.
+    const fullImg1Step = { ...fx.step, content: fullSnap, media: m1 }
+    assert.equal(stepsToItems([fullImg1Step], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, undefined)
+    assert.equal(reloaded.needsReconcile(SESSION, [fullImg1Step]), true)
+    assert.equal(await reloaded.reconcile(SESSION, [fullImg1Step], () => false), undefined)
+    assert.deepEqual(changed, [SESSION])
+    assert.equal(stepsToItems([fullImg1Step], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, fx.input.clientMsgId)
+    assert.equal(reloaded.needsReconcile(SESSION, [fullImg1Step]), false)
+
+    // Replacing img1 on disk with img2 bytes immediately stops returning relay.
+    atomicWrite(p1, jpeg2)
+    assert.equal(stepsToItems([fullImg1Step], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, undefined)
+    assert.equal(reloaded.needsReconcile(SESSION, [fullImg1Step]), true)
+    assert.equal(changed.length, 2)
+    assert.equal(await reloaded.reconcile(SESSION, [fullImg1Step], () => false), undefined)
+    assert.equal(stepsToItems([fullImg1Step], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, undefined)
+    assert.equal(reloaded.needsReconcile(SESSION, [fullImg1Step]), false)
+
+    // Restoring img1 bytes recovers relay cleanly, then deleting img1 immediately revokes relay.
+    atomicWrite(p1, jpeg)
+    assert.equal(reloaded.needsReconcile(SESSION, [fullImg1Step]), true)
+    assert.equal(await reloaded.reconcile(SESSION, [fullImg1Step], () => false), undefined)
+    assert.equal(stepsToItems([fullImg1Step], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, fx.input.clientMsgId)
+    rmSync(p1)
+    assert.equal(stepsToItems([fullImg1Step], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, undefined)
+
+    // Pointing to a nonexistent file never binds relay and settles without infinite repolling.
+    const fullMissingStep = { ...fx.step, content: fullSnap, media: mMissing }
+    assert.equal(reloaded.needsReconcile(SESSION, [fullMissingStep]), true)
+    assert.equal(await reloaded.reconcile(SESSION, [fullMissingStep], () => false), undefined)
+    assert.equal(stepsToItems([fullMissingStep], { clientMsgIdFor: msgIdFor }).items[0].client_msg_id, undefined)
+    assert.equal(reloaded.needsReconcile(SESSION, [fullMissingStep]), false)
+
+    // Current-version text-only receipt (with textDigest, no mediaDigests) must never bind an image-carrying step.
+    const fxText = nativeQueue(t, 'Check')
+    assert.deepEqual(await fxText.check([{ ...fxText.step, content: wrap('Check') }]), [])
+    assert.equal(fxText.q.clientMsgId(SESSION, fxText.step.step_index, 'Check', 1, fxText.step.created_at, undefined, { ...fxText.step, content: wrap('Check') }), fxText.input.clientMsgId)
+    assert.equal(fxText.q.clientMsgId(SESSION, fxText.step.step_index, 'Check', 1, fxText.step.created_at, undefined, { ...fxText.step, content: wrap('Check'), media: m2 }), undefined)
+  }
+
+  // 3. P1-3: Current-version receipts (with textDigest) must NEVER enter legacyDigestIfMatched().
+  {
+    const omittedText = `</persona-context>\n${label}<persona-context kind="quote">`
+    const omitted = Buffer.byteLength(omittedText, 'utf8')
+    assert.equal(omitted, 93)
+    const compactQuoteLeak = wrap(`Check\n${label}<persona-context>a<truncated ${omitted} bytes>KEEP</persona-context>`)
+    const fullQuoteLeak = wrap(`Check\n${label}<persona-context>a${omittedText}KEEP</persona-context>`)
+    assert.equal(cleanUserText(compactQuoteLeak), 'Check')
+    assert.notEqual(cleanUserText(fullQuoteLeak), 'Check')
+    assert.equal(cleanUserText(fullQuoteLeak, { legacyCompat: true }), 'Check')
+
+    const fx = nativeQueue(t, 'Check')
+    const compactStep = { ...fx.step, content: compactQuoteLeak, truncated_fields: ['content'], client_msg_id: fx.input.clientMsgId }
+    atomicWrite(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compactStep) + '\n')
+    atomicWrite(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullQuoteLeak }) + '\n')
+    assert.deepEqual(await fx.check([compactStep]), [])
+    assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullQuoteLeak), 1, fx.step.created_at), undefined)
+
+    // Across restart, reverse-reconciling the full step must NOT enter legacyDigestIfMatched, set paired, or bind relay.
+    const reloaded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    reloaded.restore(SESSION)
+    assert.equal(await reloaded.reconcile(SESSION, [{ ...fx.step, content: fullQuoteLeak }], () => false), undefined)
+    assert.equal(reloaded.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullQuoteLeak), 1, fx.step.created_at), undefined)
+    const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+    const saved = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    assert.equal(saved.receipts[0].echo.paired, undefined)
+  }
+
+  // 4. P2-2: Faithful HEAD^ migration for quoted attribute containing "/>" followed by bare context block.
+  {
+    const rawQuote = 'Check\n<persona-context kind="quote" title="a/>b">keep <persona-context>literal</persona-context></persona-context>'
+    const headParentCleaned = 'Check\n<persona-context kind="quote" title="a/>b">keep </persona-context>'
+    assert.equal(cleanUserText(rawQuote), rawQuote)
+    assert.equal(cleanUserText(rawQuote, { legacyCompat: true }), headParentCleaned)
+
+    const fx = nativeQueue(t, rawQuote)
+    assert.deepEqual(await fx.check([{ ...fx.step, content: rawQuote }]), [])
+    const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    const legacyDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, headParentCleaned, fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: legacyDigest }
+    writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+
+    const upgraded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    upgraded.restore(SESSION)
+    const steps = [{ ...fx.step, content: rawQuote }]
+    assert.equal(upgraded.needsReconcile(SESSION, steps), true)
+    assert.deepEqual(await upgraded.reconcile(SESSION, steps, () => false), [])
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, rawQuote, 1, fx.step.created_at), fx.input.clientMsgId)
+    assert.equal(upgraded.needsReconcile(SESSION, steps), false)
+  }
+})
+
+test('projection cache hits with promptNotices or promptRetries still reconcile companion file updates', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const text = 'A' + 'a'.repeat(100) + 'Z'
+  const fullExport = wrap(`${text}${label}${snapshot}`)
+  const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+
+  for (const mode of ['promptNotices', 'promptRetries']) {
+    const fx = await startFixture(t, {}, { transient401RetryDelayMs: 10 })
+    const logs = join(fx.agyDir, 'brain', SESSION, '.system_generated', 'logs')
+    const fullLog = join(logs, 'transcript_full.jsonl')
+    const compactLog = join(logs, 'transcript.jsonl')
+    const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
+    const promptRequests = () => fx.calls().filter(c => c.method === 'session/prompt')
+    const respond = (index, error) => {
+      const { id, worker_pid } = promptRequests()[index]
+      fx.pushUpdate({ replyTo: id, worker_pid, error })
+    }
+
+    // Turn 1: Opening turn held while queuing 'relay'.
+    await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Opening turn', client_msg_id: 'open' })
+    await until(`turn 1 held (${mode})`, () => promptRequests().length === 1, SLOW)
+    const step0 = { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: 'Opening turn' }
+    const step1 = { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), content: 'Ready' }
+    atomicWrite(compactLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n`)
+    assert.deepEqual(await call('session.send', { assistant: true, text, client_msg_id: 'relay' }), { ok: true, queued: true })
+    respond(0)
+
+    // Turn 2: 'relay' dispatches; export compact ONLY so receipt confirms on compact (unpaired).
+    await until(`turn 2 dispatched (${mode})`, () => promptRequests().length === 2, SLOW)
+    const t2 = new Date().toISOString()
+    const compactStep2 = { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: t2, content: compactContent, truncated_fields: ['content'], client_msg_id: 'relay' }
+    const replyStep3 = { step_index: 3, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), content: 'Checked' }
+    atomicWrite(compactLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n${JSON.stringify(compactStep2)}\n${JSON.stringify(replyStep3)}\n`)
+    respond(1)
+    await until(`turn 2 confirmed on compact (${mode})`, () => fx.runtime.idle() && !fx.row()?.queued, SLOW)
+
+    // Turn 3: Populate promptNotices (cancelled empty turn) or promptRetries (transient 401 retry).
+    const fullStep2 = { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: t2, content: fullExport }
+    const badCompactStep2 = { ...compactStep2, client_msg_id: 'not-relay' }
+    let step4
+    if (mode === 'promptNotices') {
+      const sendPromise = call('session.send', { assistant: true, text: `Trigger ${mode}`, client_msg_id: 't3' })
+      await until('turn 3 held for cancel', () => promptRequests().length === 3, SLOW)
+      step4 = { step_index: 4, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: `Trigger ${mode}` }
+      atomicWrite(compactLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n${JSON.stringify(badCompactStep2)}\n${JSON.stringify(replyStep3)}\n${JSON.stringify(step4)}\n`)
+      atomicWrite(fullLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n${JSON.stringify(fullStep2)}\n${JSON.stringify(replyStep3)}\n${JSON.stringify(step4)}\n`)
+      await call('session.interrupt')
+      await sendPromise.catch(() => {})
+      await until('turn 3 cancelled idle', () => fx.runtime.idle(), SLOW)
+    } else {
+      const sendPromise = call('session.send', { assistant: true, text: `Trigger ${mode}`, client_msg_id: 't3' })
+      await until('turn 3 attempt 1 held', () => promptRequests().length === 3, SLOW)
+      step4 = { step_index: 4, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: `Trigger ${mode}` }
+      respond(2, { code: -32000, message: 'UNAUTHENTICATED (code 401): Request is missing required authentication credential.' })
+      await until('turn 3 retry attempt 2 sent', () => promptRequests().length === 4, SLOW)
+      const step5 = { step_index: 5, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: new Date().toISOString(), content: `Trigger ${mode}` }
+      const step6 = { step_index: 6, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: new Date().toISOString(), content: 'Retried ok' }
+      atomicWrite(compactLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n${JSON.stringify(badCompactStep2)}\n${JSON.stringify(replyStep3)}\n${JSON.stringify(step4)}\n${JSON.stringify(step5)}\n${JSON.stringify(step6)}\n`)
+      atomicWrite(fullLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n${JSON.stringify(fullStep2)}\n${JSON.stringify(replyStep3)}\n${JSON.stringify(step4)}\n${JSON.stringify(step5)}\n${JSON.stringify(step6)}\n`)
+      respond(3)
+      await sendPromise
+      await until('turn 3 retry idle', () => fx.runtime.idle(), SLOW)
+    }
+
+    // First session.items populates exportedProjections cache (with promptNotices/promptRetries) and fails
+    // reverse pairing against the conflicting transcript.jsonl.
+    const beforePage = await call('session.items')
+    if (mode === 'promptNotices') {
+      assert.ok(beforePage.items.some(it => it.kind === 'notice'), 'expected promptNotices projection active')
+    } else {
+      assert.equal(beforePage.items.filter(it => it.role === 'user' && it.text === `Trigger ${mode}`).length, 1, 'expected promptRetries projection active')
+    }
+    const relayBefore = beforePage.items.find(it => it.role === 'user' && it.text === text)
+    assert.ok(relayBefore, `expected full user item (${mode})`)
+    assert.equal(relayBefore.client_msg_id, undefined, `conflicting compact must not bind (${mode})`)
+
+    // Fix transcript.jsonl atomically while leaving transcript_full.jsonl completely untouched:
+    // the next session.items hits exportedProjections cache and MUST still trigger reconcileQueue().
+    atomicWrite(compactLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n${JSON.stringify(compactStep2)}\n${JSON.stringify(replyStep3)}\n${JSON.stringify(step4)}\n`)
+    await until(`projection cache hit reconciles companion update (${mode})`, async () => {
+      const page = await call('session.items')
+      const item = page.items.find(it => it.role === 'user' && it.text === text)
+      return item?.client_msg_id === 'relay'
+    }, SLOW)
+  }
+})
+
+function cleanupRuntimeDir(t, dir, beforeStop) {
+  let runtime
+  t.after(async () => {
+    try {
+      beforeStop?.()
+    } finally {
+      try {
+        await runtime?.stop()
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+  return rt => {
+    runtime = rt
+    return rt
+  }
+}
+
+test('history caches invalidate on media swap/deletion, normal-session companion repair, and single EMFILE without restart', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const jpeg2 = Buffer.concat([jpeg, Buffer.from('replacement-image-bytes')])
+  const img1Digest = createHash('sha256').update(`${photo.mime}\0${photo.data}`).digest('hex')
+
+  // 1. P1-1a & P1-1b: Valid paired Image-1 receipt cached in rollingTails + coldHistory + navHighlightIndexes ->
+  //    atomic image swap, restore, and image deletion must take effect immediately in session.items without restart.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-cache-media-'))
+    const trackRuntime = cleanupRuntimeDir(t, dir)
+    const agyDir = join(dir, '.gemini', 'antigravity-cli')
+    const brain = join(agyDir, 'brain', SESSION)
+    const logs = join(brain, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const imgPath = join(brain, 'img1.jpg')
+    writeFileSync(imgPath, jpeg)
+
+    const text = 'Check attached photo'
+    const createdAt = '2026-12-15T08:00:00.000Z'
+    const fullContent = wrap(`${text}${label}${snapshot}`)
+    const step0 = {
+      step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+      created_at: createdAt, content: fullContent,
+      media: [{ mime_type: photo.mime, uri: 'img1.jpg' }],
+    }
+    const step1 = {
+      step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+      created_at: '2026-12-15T08:00:01.000Z', content: 'Looks good',
+    }
+    const fullLog = join(logs, 'transcript_full.jsonl')
+    writeFileSync(fullLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n`)
+    const settledTime = new Date(Date.now() - 10_000)
+    utimesSync(fullLog, settledTime, settledTime)
+    const db = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+    db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+    db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, 2, ?, ?, ?)').run(SESSION, 'CASCADE_RUN_STATUS_IDLE', 'Photo chat', JSON.stringify([`file://${dir}`]), createdAt)
+    db.close()
+
+    // Persist a valid paired Image-1 receipt via createQueuedInputs.
+    const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    const input = { text, images: [photo], clientMsgId: 'relay' }
+    qSeed.replace(SESSION, [], [input])
+    qSeed.dispatch(SESSION, input, 1, -1)
+    assert.deepEqual(await qSeed.reconcile(SESSION, [{ ...step0, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }], () => false), [])
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const saved = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    const cleanDigest = createHash('sha256').update(JSON.stringify([0, text, createdAt])).digest('hex')
+    saved.receipts[0].echo = {
+      ordinal: 1,
+      digest: cleanDigest,
+      textDigest: createHash('sha256').update(text).digest('hex'),
+      mediaDigests: [img1Digest],
+      paired: true,
+    }
+    writeFileSync(join(brain, queueFile), JSON.stringify(saved))
+
+    const node = await startFakeNode(t)
+    const runtime = trackRuntime(createAgyRuntime({ home: dir, agyDir, agyBin: 'agy', socketPath: node.path, log: () => {}, coldStartGateMs: 0 }))
+    await runtime.start()
+    await node.ready
+    const session_id = toPersonaId(SESSION)
+
+    // Warm rollingTails, navHighlightIndexes, and coldHistory tip (advance clock past settled grace).
+    const origNow = Date.now
+    let clockOffset = 5000
+    Date.now = () => origNow() + clockOffset
+    try {
+      const page1 = await node.peer.call('session.items', { session_id })
+      const user1 = page1.items.find(it => it.role === 'user')
+      assert.equal(user1?.text, text)
+      assert.equal(user1?.client_msg_id, 'relay')
+      assert.equal(runtime._debugStats().rollingTailCount, 1)
+      assert.equal(runtime._debugStats().navHighlightCount, 1)
+
+      const page2 = await node.peer.call('session.items', { session_id })
+      assert.equal(page2.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+      assert.ok(runtime._debugStats().coldTipCount >= 1, 'expected coldHistory tip cached')
+      const page3 = await node.peer.call('session.items', { session_id })
+      assert.equal(page3.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+      const nav1 = await node.peer.call('session.items', { session_id, user_inputs: true, compact_events: true })
+      assert.equal(nav1.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+      const item1 = await node.peer.call('session.item', { session_id, item_id: user1.id })
+      assert.equal(item1.client_msg_id, 'relay')
+
+      // Atomically replace img1 with img2 bytes -> session.items, nav, and session.item immediately drop relay without restart.
+      atomicWrite(imgPath, jpeg2)
+      const afterSwap = await node.peer.call('session.items', { session_id })
+      assert.equal(afterSwap.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+      const navAfterSwap = await node.peer.call('session.items', { session_id, user_inputs: true, compact_events: true })
+      assert.equal(navAfterSwap.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+      const itemAfterSwap = await node.peer.call('session.item', { session_id, item_id: user1.id })
+      assert.equal(itemAfterSwap.client_msg_id, undefined)
+
+      // Restore img1 bytes -> session.items and session.item immediately recover relay without restart.
+      atomicWrite(imgPath, jpeg)
+      const afterRestore = await node.peer.call('session.items', { session_id })
+      assert.equal(afterRestore.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+      // Populate rolling tail and cold tip again before testing deletion.
+      const afterRestoreWarm = await node.peer.call('session.items', { session_id })
+      assert.equal(afterRestoreWarm.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+      assert.equal(runtime._debugStats().rollingTailCount, 1)
+      assert.ok(runtime._debugStats().coldTipCount >= 1)
+
+      // Delete img1 from disk -> session.items immediately drops relay without restart.
+      unlinkSync(imgPath)
+      const afterDelete = await node.peer.call('session.items', { session_id })
+      assert.equal(afterDelete.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+
+      // Recreate img1 on disk -> session.items recovers relay without restart.
+      atomicWrite(imgPath, jpeg)
+      const afterRecreate = await node.peer.call('session.items', { session_id })
+      assert.equal(afterRecreate.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+    } finally {
+      Date.now = origNow
+    }
+  }
+
+  // 2. P1-1c: Normal session (no promptNotices, no promptRetries) hitting rollingTails ->
+  //    fixing transcript.jsonl from not-relay to relay while transcript_full.jsonl is untouched recovers relay without restart.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-cache-companion-'))
+    const trackRuntime = cleanupRuntimeDir(t, dir)
+    const agyDir = join(dir, '.gemini', 'antigravity-cli')
+    const brain = join(agyDir, 'brain', SESSION)
+    const logs = join(brain, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+
+    const text = 'A' + 'a'.repeat(100) + 'Z'
+    const fullExport = wrap(`${text}${label}${snapshot}`)
+    const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+    const createdAt = '2026-12-15T08:05:00.000Z'
+    const fullStep0 = {
+      step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+      created_at: createdAt, content: fullExport,
+    }
+    const badCompactStep0 = {
+      step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+      created_at: createdAt, content: compactContent, truncated_fields: ['content'], client_msg_id: 'not-relay',
+    }
+    const goodCompactStep0 = { ...badCompactStep0, client_msg_id: 'relay' }
+    const step1 = {
+      step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+      created_at: '2026-12-15T08:05:01.000Z', content: 'Done',
+    }
+    writeFileSync(join(logs, 'transcript_full.jsonl'), `${JSON.stringify(fullStep0)}\n${JSON.stringify(step1)}\n`)
+    writeFileSync(join(logs, 'transcript.jsonl'), `${JSON.stringify(badCompactStep0)}\n${JSON.stringify(step1)}\n`)
+
+    // Persist an unpaired compact-only receipt for 'relay'.
+    const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    const input = { text, images: [], clientMsgId: 'relay' }
+    qSeed.replace(SESSION, [], [input])
+    qSeed.dispatch(SESSION, input, 1, -1)
+    assert.deepEqual(await qSeed.reconcile(SESSION, [{ ...goodCompactStep0, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }], () => false), [])
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const saved = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    const compactCleanDigest = createHash('sha256').update(JSON.stringify([0, 'A<truncated 100 bytes>Z', createdAt])).digest('hex')
+    saved.receipts[0].echo = {
+      ordinal: 1,
+      digest: compactCleanDigest,
+      textDigest: createHash('sha256').update(text).digest('hex'),
+    }
+    writeFileSync(join(brain, queueFile), JSON.stringify(saved))
+
+    const node = await startFakeNode(t)
+    const runtime = trackRuntime(createAgyRuntime({ home: dir, agyDir, agyBin: 'agy', socketPath: node.path, log: () => {}, coldStartGateMs: 0 }))
+    await runtime.start()
+    await node.ready
+    const session_id = toPersonaId(SESSION)
+
+    // Warm rollingTails with conflicting transcript.jsonl -> no relay yet.
+    const before1 = await node.peer.call('session.items', { session_id })
+    assert.equal(before1.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+    assert.equal(runtime._debugStats().rollingTailCount, 1)
+    const before2 = await node.peer.call('session.items', { session_id })
+    assert.equal(before2.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+
+    // Fix transcript.jsonl atomically while leaving transcript_full.jsonl untouched -> recovers relay without restart.
+    atomicWrite(join(logs, 'transcript.jsonl'), `${JSON.stringify(goodCompactStep0)}\n${JSON.stringify(step1)}\n`)
+    const afterFix = await node.peer.call('session.items', { session_id })
+    assert.equal(afterFix.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+  }
+
+  // 3. P2-3 end-to-end: Single EMFILE on fs.promises.open() during first runtime session.items recovers relay on next call without restart.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-cache-emfile-'))
+    const trackRuntime = cleanupRuntimeDir(t, dir)
+    const agyDir = join(dir, '.gemini', 'antigravity-cli')
+    const brain = join(agyDir, 'brain', SESSION)
+    const logs = join(brain, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const imgPath = join(brain, 'emfile.jpg')
+    writeFileSync(imgPath, jpeg)
+
+    const text = 'Check transient open error'
+    const createdAt = '2026-12-15T08:10:00.000Z'
+    const step0 = {
+      step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+      created_at: createdAt, content: wrap(text),
+      media: [{ mime_type: photo.mime, uri: 'emfile.jpg' }],
+    }
+    const step1 = {
+      step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+      created_at: '2026-12-15T08:10:01.000Z', content: 'Ack',
+    }
+    const fullLog = join(logs, 'transcript_full.jsonl')
+    writeFileSync(fullLog, `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n`)
+    const settledTime = new Date(Date.now() - 10_000)
+    utimesSync(fullLog, settledTime, settledTime)
+    const db = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+    db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+    db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, 2, ?, ?, ?)').run(SESSION, 'CASCADE_RUN_STATUS_IDLE', 'Photo chat', JSON.stringify([`file://${dir}`]), createdAt)
+    db.close()
+
+    const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    const input = { text, images: [photo], clientMsgId: 'relay' }
+    qSeed.replace(SESSION, [], [input])
+    qSeed.dispatch(SESSION, input, 1, -1)
+    assert.deepEqual(await qSeed.reconcile(SESSION, [{ ...step0, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }], () => false), [])
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const saved = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    saved.receipts[0].echo = {
+      ordinal: 1,
+      digest: createHash('sha256').update(JSON.stringify([0, text, createdAt])).digest('hex'),
+      textDigest: createHash('sha256').update(text).digest('hex'),
+      mediaDigests: [img1Digest],
+      paired: true,
+    }
+    writeFileSync(join(brain, queueFile), JSON.stringify(saved))
+
+    const node = await startFakeNode(t)
+    const runtime = trackRuntime(createAgyRuntime({ home: dir, agyDir, agyBin: 'agy', socketPath: node.path, log: () => {}, coldStartGateMs: 0 }))
+    await runtime.start()
+    await node.ready
+    const session_id = toPersonaId(SESSION)
+
+    const origOpen = fs.promises.open
+    let injected = false
+    fs.promises.open = async (...args) => {
+      if (!injected && String(args[0]).endsWith('emfile.jpg')) {
+        injected = true
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' })
+      }
+      return origOpen(...args)
+    }
+    try {
+      const first = await node.peer.call('session.items', { session_id })
+      assert.equal(injected, true)
+      assert.equal(first.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+      const second = await node.peer.call('session.items', { session_id })
+      assert.equal(second.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+    } finally {
+      fs.promises.open = origOpen
+    }
+  }
+})
+
+test('legacy HEAD^ image receipts backfill mediaDigests, image-only edits retrigger pairing/confirm, and transient EMFILE errors recover cleanly', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const jpeg2 = Buffer.concat([jpeg, Buffer.from('second-distinct-image')])
+  const img1Digest = createHash('sha256').update(`${photo.mime}\0${photo.data}`).digest('hex')
+
+  // 1. P2-1: Pre-fix HEAD^ legacy receipts WITH Image 1 (truncated A...Z, title="a/>b", and fused snapshot)
+  //    must backfill BOTH textDigest and mediaDigests, preserving relay before/after migration and across restart,
+  //    while rejecting Image 2 and never turning a missing-media legacy receipt into text-only.
+  {
+    const cases = [
+      {
+        name: 'truncated A...Z with Image 1',
+        text: 'A' + 'a'.repeat(100) + 'Z',
+        fullContent: wrap(`${'A' + 'a'.repeat(100) + 'Z'}${label}${snapshot}`),
+        compactContent: wrap(`A<truncated 100 bytes>Z${label}${snapshot}`),
+        truncated: true,
+      },
+      {
+        name: 'title="a/>b" with Image 1',
+        text: 'Check\n<persona-context kind="quote" title="a/>b">keep <persona-context>literal</persona-context></persona-context>',
+        fullContent: 'Check\n<persona-context kind="quote" title="a/>b">keep <persona-context>literal</persona-context></persona-context>',
+        truncated: false,
+      },
+      {
+        name: 'fused snapshot with Image 1',
+        text: 'Check photo',
+        fullContent: wrap(`Check photo${label}${snapshot}`),
+        truncated: false,
+      },
+    ]
+
+    for (const tc of cases) {
+      const fx = nativeQueue(t, tc.text, [photo])
+      const img1Path = join(fx.brain, 'legacy-img1.jpg')
+      const img2Path = join(fx.brain, 'legacy-img2.jpg')
+      writeFileSync(img1Path, jpeg)
+      writeFileSync(img2Path, jpeg2)
+      const m1 = [{ mime_type: photo.mime, uri: 'legacy-img1.jpg' }]
+      const m2 = [{ mime_type: photo.mime, uri: 'legacy-img2.jpg' }]
+
+      // Seed queue file, then overwrite receipt echo with exact HEAD^ legacy shape (no textDigest, no mediaDigests).
+      assert.deepEqual(await fx.check([{ ...fx.step, content: tc.fullContent, media: m1 }]), [])
+      const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+      const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      const legacyClean = cleanUserText(tc.fullContent, { legacyCompat: true })
+      const legacyDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, legacyClean, fx.step.created_at])).digest('hex')
+      raw.receipts[0].echo = { ordinal: 1, digest: legacyDigest }
+      writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+
+      if (tc.truncated) {
+        writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: tc.fullContent, media: m1 }) + '\n')
+      }
+
+      const upgraded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      upgraded.restore(SESSION)
+      const step = tc.truncated
+        ? { ...fx.step, content: tc.compactContent, truncated_fields: ['content'], media: m1 }
+        : { ...fx.step, content: tc.fullContent, media: m1 }
+      assert.equal(upgraded.needsReconcile(SESSION, [step]), true, `${tc.name}: needs migration`)
+      assert.deepEqual(await upgraded.reconcile(SESSION, [step], () => false), [], `${tc.name}: migrates cleanly`)
+
+      const persisted = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      assert.equal(persisted.receipts[0].echo.textDigest, createHash('sha256').update(tc.text).digest('hex'), `${tc.name}: textDigest backfilled`)
+      assert.deepEqual(persisted.receipts[0].echo.mediaDigests, [img1Digest], `${tc.name}: mediaDigests backfilled`)
+      assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, cleanUserText(step.content), 1, fx.step.created_at, undefined, step), 'relay', `${tc.name}: relay preserved after migration`)
+
+      // Reload across restart: relay preserved for Image 1, rejected for Image 2.
+      const restarted = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      restarted.restore(SESSION)
+      const fullStep = { ...fx.step, content: tc.fullContent, media: m1 }
+      assert.equal(await restarted.reconcile(SESSION, [fullStep], () => false), undefined)
+      assert.equal(restarted.clientMsgId(SESSION, fx.step.step_index, cleanUserText(fullStep.content), 1, fx.step.created_at, undefined, fullStep), 'relay', `${tc.name}: relay preserved after restart`)
+      const wrongStep = { ...fx.step, content: tc.fullContent, media: m2 }
+      assert.equal(restarted.clientMsgId(SESSION, fx.step.step_index, cleanUserText(wrongStep.content), 1, fx.step.created_at, undefined, wrongStep), undefined, `${tc.name}: wrong image rejected after migration`)
+    }
+
+    // Legacy image receipt with temporarily missing file must NOT backfill textDigest without mediaDigests;
+    // once the image appears on disk, it migrates atomically with both textDigest and mediaDigests.
+    {
+      const text = 'Delayed legacy photo'
+      const fullContent = wrap(`${text}${label}${snapshot}`)
+      const fx = nativeQueue(t, text, [photo])
+      const imgPath = join(fx.brain, 'missing-then-arrives.jpg')
+      writeFileSync(imgPath, jpeg)
+      const m1 = [{ mime_type: photo.mime, uri: 'missing-then-arrives.jpg' }]
+      assert.deepEqual(await fx.check([{ ...fx.step, content: fullContent, media: m1 }]), [])
+      const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+      const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      const legacyDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, cleanUserText(fullContent, { legacyCompat: true }), fx.step.created_at])).digest('hex')
+      raw.receipts[0].echo = { ordinal: 1, digest: legacyDigest }
+      writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+      unlinkSync(imgPath)
+
+      const upgraded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      upgraded.restore(SESSION)
+      const steps = [{ ...fx.step, content: fullContent, media: m1 }]
+      assert.equal(await upgraded.reconcile(SESSION, steps, () => false), undefined)
+      const stillLegacy = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      assert.equal(stillLegacy.receipts[0].echo.textDigest, undefined, 'must never backfill textDigest without mediaDigests')
+      assert.equal(stillLegacy.receipts[0].echo.mediaDigests, undefined)
+      assert.equal(upgraded.needsReconcile(SESSION, steps), false)
+
+      // Write missing image -> needsReconcile immediately flips true and migrates with both textDigest + mediaDigests.
+      atomicWrite(imgPath, jpeg)
+      assert.equal(upgraded.needsReconcile(SESSION, steps), true)
+      assert.deepEqual(await upgraded.reconcile(SESSION, steps, () => false), [])
+      const migrated = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      assert.equal(migrated.receipts[0].echo.textDigest, createHash('sha256').update(text).digest('hex'))
+      assert.deepEqual(migrated.receipts[0].echo.mediaDigests, [img1Digest])
+      assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, steps[0]), 'relay')
+    }
+
+    // Current-version text-only receipt (with textDigest, no mediaDigests) STILL rejects an image-carrying step.
+    {
+      const fxText = nativeQueue(t, 'Pure text')
+      const m1 = [{ mime_type: photo.mime, data: photo.data }]
+      assert.deepEqual(await fxText.check([{ ...fxText.step, content: wrap('Pure text') }]), [])
+      assert.equal(fxText.q.clientMsgId(SESSION, fxText.step.step_index, 'Pure text', 1, fxText.step.created_at, undefined, { ...fxText.step, content: wrap('Pure text'), media: m1 }), undefined)
+    }
+  }
+
+  // 2. P2-2: Overwriting ONLY the image file on disk (leaving JSONLs and steps reference identical)
+  //    must invalidate checked and trigger forward pairing, reverse pairing, and unconfirmed confirmation.
+  {
+    const text = 'A' + 'a'.repeat(100) + 'Z'
+    const fullExport = wrap(`${text}${label}${snapshot}`)
+    const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+
+    // 2a. Forward pairing on same compactSteps after image-only replacement.
+    {
+      const fx = nativeQueue(t, text, [photo])
+      const img1Path = join(fx.brain, 'fwd-1.jpg')
+      const img2Path = join(fx.brain, 'fwd-2.jpg')
+      writeFileSync(img1Path, jpeg)
+      writeFileSync(img2Path, jpeg2)
+      const m1 = [{ mime_type: photo.mime, uri: 'fwd-1.jpg' }]
+      const m2 = [{ mime_type: photo.mime, uri: 'fwd-2.jpg' }]
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, media: m2 }) + '\n')
+      const compactSteps = [{ ...fx.step, content: compactContent, truncated_fields: ['content'], media: m1, client_msg_id: 'relay' }]
+      assert.deepEqual(await fx.check(compactSteps), [])
+      // Second pass caches checked with companions including fwd-2.jpg.
+      assert.equal(await fx.check(compactSteps), undefined)
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), false)
+
+      // Overwrite ONLY fwd-2.jpg with img1 bytes -> same compactSteps immediately re-reconciles and pairs!
+      atomicWrite(img2Path, jpeg)
+      assert.equal(fx.q.needsReconcile(SESSION, compactSteps), true)
+      assert.deepEqual(await fx.check(compactSteps), [])
+      const fullStep = { ...fx.step, content: fullExport, media: m2 }
+      assert.equal(await fx.check([fullStep]), undefined)
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, fullStep), 'relay')
+    }
+
+    // 2b. Reverse pairing on same fullSteps after image-only replacement.
+    {
+      const fx = nativeQueue(t, text, [photo])
+      const img1Path = join(fx.brain, 'rev-1.jpg')
+      const img2Path = join(fx.brain, 'rev-2.jpg')
+      writeFileSync(img1Path, jpeg)
+      writeFileSync(img2Path, jpeg2)
+      const m1 = [{ mime_type: photo.mime, uri: 'rev-1.jpg' }]
+      const m2 = [{ mime_type: photo.mime, uri: 'rev-2.jpg' }]
+      const compactStep = { ...fx.step, content: compactContent, truncated_fields: ['content'], media: m1, client_msg_id: 'relay' }
+      writeFileSync(join(fx.logs, 'transcript.jsonl'), JSON.stringify(compactStep) + '\n')
+      assert.deepEqual(await fx.check([compactStep]), [])
+
+      const fullSteps = [{ ...fx.step, content: fullExport, media: m2 }]
+      assert.equal(await fx.check(fullSteps), undefined)
+      assert.equal(fx.q.needsReconcile(SESSION, fullSteps), false)
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, fullSteps[0]), undefined)
+
+      // Overwrite ONLY rev-2.jpg with img1 bytes -> same fullSteps immediately re-reconciles and pairs!
+      atomicWrite(img2Path, jpeg)
+      assert.equal(fx.q.needsReconcile(SESSION, fullSteps), true)
+      assert.deepEqual(await fx.check(fullSteps), [])
+      assert.equal(fx.q.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, fullSteps[0]), 'relay')
+    }
+
+    // 2c. Unconfirmed input confirmation (truncated compact+full AND non-truncated) after image-only replacement.
+    {
+      const fxTrunc = nativeQueue(t, text, [photo])
+      const img1Path = join(fxTrunc.brain, 'unc-1.jpg')
+      const img2Path = join(fxTrunc.brain, 'unc-2.jpg')
+      writeFileSync(img1Path, jpeg)
+      writeFileSync(img2Path, jpeg2)
+      const m1 = [{ mime_type: photo.mime, uri: 'unc-1.jpg' }]
+      const m2 = [{ mime_type: photo.mime, uri: 'unc-2.jpg' }]
+      writeFileSync(join(fxTrunc.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fxTrunc.step, content: fullExport, media: m2 }) + '\n')
+      const compactSteps = [{ ...fxTrunc.step, content: compactContent, truncated_fields: ['content'], media: m1 }]
+      assert.equal(await fxTrunc.check(compactSteps), undefined)
+      assert.equal(fxTrunc.q.lookup(SESSION, 'relay'), 'uncertain')
+      assert.equal(fxTrunc.q.needsReconcile(SESSION, compactSteps), false)
+
+      atomicWrite(img2Path, jpeg)
+      assert.equal(fxTrunc.q.needsReconcile(SESSION, compactSteps), true)
+      assert.deepEqual(await fxTrunc.check(compactSteps), [])
+      assert.equal(fxTrunc.q.lookup(SESSION, 'relay'), 'confirmed')
+
+      const fxPlain = nativeQueue(t, 'Plain image confirm', [photo])
+      const plainImgPath = join(fxPlain.brain, 'plain-img.jpg')
+      writeFileSync(plainImgPath, jpeg2)
+      const plainSteps = [{ ...fxPlain.step, content: wrap('Plain image confirm'), media: [{ mime_type: photo.mime, uri: 'plain-img.jpg' }] }]
+      assert.equal(await fxPlain.check(plainSteps), undefined)
+      assert.equal(fxPlain.q.lookup(SESSION, 'relay'), 'uncertain')
+      assert.equal(fxPlain.q.needsReconcile(SESSION, plainSteps), false)
+
+      atomicWrite(plainImgPath, jpeg)
+      assert.equal(fxPlain.q.needsReconcile(SESSION, plainSteps), true)
+      assert.deepEqual(await fxPlain.check(plainSteps), [])
+      assert.equal(fxPlain.q.lookup(SESSION, 'relay'), 'confirmed')
+    }
+  }
+
+  // 3. P2-3: Single EMFILE never poisons WeakMap/LRU and recovers without restart;
+  //    deterministic corrupt image caches with 0 repeated opens and still recovers if repaired.
+  {
+    const fx = nativeQueue(t, 'Check transient recovery', [photo])
+    const imgPath = join(fx.brain, 'transient.jpg')
+    writeFileSync(imgPath, jpeg)
+    const m1 = [{ mime_type: photo.mime, uri: 'transient.jpg' }]
+    const step = { ...fx.step, content: wrap('Check transient recovery'), media: m1 }
+    assert.deepEqual(await fx.check([step]), [])
+
+    // Reload after restart with single EMFILE on first open().
+    const reloaded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    reloaded.restore(SESSION)
+    const origOpen = fs.promises.open
+    let openCount = 0
+    let failOnce = true
+    fs.promises.open = async (...args) => {
+      if (String(args[0]).endsWith('transient.jpg')) {
+        openCount++
+        if (failOnce) {
+          failOnce = false
+          throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' })
+        }
+      }
+      return origOpen(...args)
+    }
+    try {
+      const s1 = [{ ...step }]
+      assert.equal(await reloaded.reconcile(SESSION, s1, () => false), undefined)
+      assert.equal(openCount, 1)
+      assert.equal(reloaded.clientMsgId(SESSION, step.step_index, 'Check transient recovery', 1, step.created_at, undefined, s1[0]), undefined)
+      // Immediate retry succeeds without restart on both same and fresh steps arrays.
+      assert.equal(reloaded.needsReconcile(SESSION, s1), true)
+      assert.equal(await reloaded.reconcile(SESSION, s1, () => false), undefined)
+      assert.equal(openCount, 2)
+      assert.equal(reloaded.clientMsgId(SESSION, step.step_index, 'Check transient recovery', 1, step.created_at, undefined, s1[0]), 'relay')
+      // Fresh steps array reuses LRU with 0 extra opens.
+      const s2 = [{ ...step }]
+      assert.equal(reloaded.needsReconcile(SESSION, s2), false)
+      assert.equal(reloaded.clientMsgId(SESSION, step.step_index, 'Check transient recovery', 1, step.created_at, undefined, s2[0]), 'relay')
+      assert.equal(openCount, 2)
+
+      // Deterministic corrupt file caches digests:null with 0 repeated opens across 5 fresh steps arrays,
+      // then recovers when repaired with valid JPEG bytes.
+      atomicWrite(imgPath, Buffer.from('not-a-valid-jpeg-signature'))
+      const corruptSteps = () => [{ ...step }]
+      const c1 = corruptSteps()
+      assert.equal(reloaded.needsReconcile(SESSION, c1), true)
+      assert.equal(await reloaded.reconcile(SESSION, c1, () => false), undefined)
+      const opensAfterCorrupt = openCount
+      assert.equal(opensAfterCorrupt, 3)
+      for (let i = 0; i < 5; i++) {
+        const fresh = corruptSteps()
+        assert.equal(reloaded.needsReconcile(SESSION, fresh), false)
+        assert.equal(await reloaded.reconcile(SESSION, fresh, () => false), undefined)
+        assert.equal(reloaded.clientMsgId(SESSION, step.step_index, 'Check transient recovery', 1, step.created_at, undefined, fresh[0]), undefined)
+      }
+      assert.equal(openCount, opensAfterCorrupt, 'deterministic bad image must cache with 0 repeated opens')
+
+      // Repairing the corrupt file invalidates the cached null entry and restores relay.
+      atomicWrite(imgPath, jpeg)
+      const repaired = corruptSteps()
+      assert.equal(reloaded.needsReconcile(SESSION, repaired), true)
+      assert.equal(await reloaded.reconcile(SESSION, repaired, () => false), undefined)
+      assert.equal(reloaded.clientMsgId(SESSION, step.step_index, 'Check transient recovery', 1, step.created_at, undefined, repaired[0]), 'relay')
+
+      // Repeated EMFILE respects bounded retry backoff + cap on unchanged file sig, then resets immediately when file sig changes.
+      const capFx = nativeQueue(t, 'Bounded transient retries', [photo])
+      const capImgPath = join(capFx.brain, 'bounded-emfile.jpg')
+      writeFileSync(capImgPath, jpeg)
+      const capStep = { ...capFx.step, content: wrap('Bounded transient retries'), media: [{ mime_type: photo.mime, uri: 'bounded-emfile.jpg' }] }
+      assert.deepEqual(await capFx.check([capStep]), [])
+      const capReloaded = createQueuedInputs(capFx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      capReloaded.restore(SESSION)
+      let capOpens = 0
+      let alwaysEmfile = true
+      fs.promises.open = async (...args) => {
+        if (String(args[0]).endsWith('bounded-emfile.jpg')) {
+          capOpens++
+          if (alwaysEmfile) throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' })
+        }
+        return origOpen(...args)
+      }
+      const origNow = Date.now
+      let fakeNow = origNow()
+      Date.now = () => fakeNow
+      try {
+        // Initial failure + 5 bounded retries = 6 opens total before exhausting retry budget for unchanged sig.
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const s = [{ ...capStep }]
+          if (capReloaded.needsReconcile(SESSION, s)) {
+            await capReloaded.reconcile(SESSION, s, () => false)
+          }
+          fakeNow += 2000
+        }
+        assert.equal(capOpens, 6, 'bounded transient retry cap must stop spinning after 5 retries on unchanged file sig')
+        assert.equal(capReloaded.needsReconcile(SESSION, [{ ...capStep }]), false)
+
+        // Changing the file sig resets the transient retry budget immediately and recovers relay once EMFILE clears.
+        alwaysEmfile = false
+        atomicWrite(capImgPath, jpeg)
+        const afterReset = [{ ...capStep }]
+        assert.equal(capReloaded.needsReconcile(SESSION, afterReset), true)
+        assert.equal(await capReloaded.reconcile(SESSION, afterReset, () => false), undefined)
+        assert.equal(capReloaded.clientMsgId(SESSION, capStep.step_index, 'Bounded transient retries', 1, capStep.created_at, undefined, afterReset[0]), 'relay')
+      } finally {
+        Date.now = origNow
+      }
+    } finally {
+      fs.promises.open = origOpen
+    }
+  }
+
+  // 4. Settled pure-text session has empty watchedDeps (0 stat / 0 open in checkTrackedFiles).
+  {
+    const fx = nativeQueue(t, 'Pure text settled')
+    const steps = [{ ...fx.step, content: wrap('Pure text settled') }]
+    assert.deepEqual(await fx.check(steps), [])
+    assert.equal(fx.q.needsReconcile(SESSION, steps), false)
+    assert.deepEqual(fx.q.checkTrackedFiles(SESSION), { staleMedia: false, needsReconcile: false, changedSeqs: [] })
+  }
+})
+
+test('multi-image read races and mid-read atomic repairs preserve unconfirmed queue safety and recover immediately', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const jpeg2 = Buffer.concat([jpeg, Buffer.from('distinct-second-jpeg-payload')])
+  const img1Digest = createHash('sha256').update(`${photo.mime}\0${photo.data}`).digest('hex')
+
+  // 1. P1-1: Queued input requires [Image 1, Image 1]. Disk starts [Image 1, Image 2];
+  //    after reading image 0, disk atomically swaps to [Image 2, Image 2] then [Image 2, Image 1].
+  //    Disk never held [Image 1, Image 1]: reconcile MUST NOT confirm or remove the queued input,
+  //    and real runtime session.items MUST NOT bind relay.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-p1-race-'))
+    const trackRuntime = cleanupRuntimeDir(t, dir)
+    const agyDir = join(dir, '.gemini', 'antigravity-cli')
+    const brain = join(agyDir, 'brain', SESSION)
+    const logs = join(brain, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const imgA = join(brain, 'slot-a.jpg')
+    const imgB = join(brain, 'slot-b.jpg')
+    writeFileSync(imgA, jpeg)
+    writeFileSync(imgB, jpeg2)
+
+    const text = 'Two identical photos'
+    const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    const input = { text, images: [photo, photo], clientMsgId: 'relay' }
+    qSeed.replace(SESSION, [], [input])
+    qSeed.dispatch(SESSION, input, 1, -1)
+    const createdAt = new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString()
+    const step0 = {
+      step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+      created_at: createdAt, content: wrap(text),
+      media: [
+        { mime_type: photo.mime, uri: 'slot-a.jpg' },
+        { mime_type: photo.mime, uri: 'slot-b.jpg' },
+      ],
+    }
+    const step1 = {
+      step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+      created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000 + 1000).toISOString(), content: 'Noted',
+    }
+    writeFileSync(join(logs, 'transcript_full.jsonl'), `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n`)
+
+    const origOpen = fs.promises.open
+    let hooked = false
+    let swapped = false
+    fs.promises.open = async (...args) => {
+      const target = String(args[0])
+      const handle = await origOpen(...args)
+      if (!hooked && target.endsWith('slot-a.jpg')) {
+        hooked = true
+        // Wait until slot-a is read and closed, then atomically swap disk [1,2] -> [2,2] -> [2,1] before slot-b opens.
+        const origClose = handle.close.bind(handle)
+        handle.close = async (...cArgs) => {
+          const out = await origClose(...cArgs)
+          atomicWrite(imgA, jpeg2)
+          atomicWrite(imgB, jpeg)
+          swapped = true
+          return out
+        }
+      }
+      return handle
+    }
+    try {
+      const node = await startFakeNode(t)
+      const runtime = trackRuntime(createAgyRuntime({ home: dir, agyDir, agyBin: 'agy', socketPath: node.path, log: () => {}, coldStartGateMs: 0 }))
+      await runtime.start()
+      await node.ready
+      const session_id = toPersonaId(SESSION)
+      const page = await node.peer.call('session.items', { session_id })
+      assert.equal(swapped, true)
+      assert.equal(page.items.find(it => it.role === 'user')?.client_msg_id, undefined, 'raced multi-image step must not bind relay')
+
+      const qCheck = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      const remaining = qCheck.restore(SESSION)
+      assert.equal(remaining.length, 1, 'unsent queued input must remain in journal after multi-image read race')
+      assert.notEqual(qCheck.lookup(SESSION, 'relay'), 'confirmed')
+    } finally {
+      fs.promises.open = origOpen
+    }
+  }
+
+  // 2. P1-1 (truncated+full branch): race during compact verification must NOT confirm queued input either.
+  {
+    const text = 'A' + 'a'.repeat(100) + 'Z'
+    const fullExport = wrap(`${text}${label}${snapshot}`)
+    const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+    const fx = nativeQueue(t, text, [photo, photo])
+    const imgA = join(fx.brain, 't-a.jpg')
+    const imgB = join(fx.brain, 't-b.jpg')
+    writeFileSync(imgA, jpeg)
+    writeFileSync(imgB, jpeg2)
+    const media = [
+      { mime_type: photo.mime, uri: 't-a.jpg' },
+      { mime_type: photo.mime, uri: 't-b.jpg' },
+    ]
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, media }) + '\n')
+    const compactStep = { ...fx.step, content: compactContent, truncated_fields: ['content'], media }
+
+    const origOpen = fs.promises.open
+    let hooked = false
+    let swapped = false
+    fs.promises.open = async (...args) => {
+      const target = String(args[0])
+      const handle = await origOpen(...args)
+      if (!hooked && target.endsWith('t-a.jpg')) {
+        hooked = true
+        const origClose = handle.close.bind(handle)
+        handle.close = async (...cArgs) => {
+          const out = await origClose(...cArgs)
+          atomicWrite(imgA, jpeg2)
+          atomicWrite(imgB, jpeg)
+          swapped = true
+          return out
+        }
+      }
+      return handle
+    }
+    try {
+      assert.equal(await fx.check([compactStep]), undefined)
+      assert.equal(swapped, true)
+      assert.deepEqual(fx.events.map(e => e.reason), ['raced'])
+      assert.equal(fx.q.lookup(SESSION, 'relay'), 'uncertain')
+    } finally {
+      fs.promises.open = origOpen
+    }
+  }
+
+  // 3. P2-1: Atomic image repair in flight during async read MUST NOT cache stale negative result;
+  //    real runtime recovers relay immediately without a second file write or restart (reverse pairing + unconfirmed input).
+  {
+    // 3a. Reverse pairing: compact -> img1, full -> img2; while full's first read is in flight, atomically replace img2 with img1.
+    const dir = mkdtempSync(join(tmpdir(), 'agy-p2-1-rev-'))
+    const trackRuntime = cleanupRuntimeDir(t, dir)
+    const agyDir = join(dir, '.gemini', 'antigravity-cli')
+    const brain = join(agyDir, 'brain', SESSION)
+    const logs = join(brain, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const img1Path = join(brain, 'rev-race-1.jpg')
+    const img2Path = join(brain, 'rev-race-2.jpg')
+    writeFileSync(img1Path, jpeg)
+    writeFileSync(img2Path, jpeg2)
+
+    const text = 'A' + 'a'.repeat(100) + 'Z'
+    const fullExport = wrap(`${text}${label}${snapshot}`)
+    const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+    const createdAt = '2026-12-15T08:15:00.000Z'
+    const m1 = [{ mime_type: photo.mime, uri: 'rev-race-1.jpg' }]
+    const m2 = [{ mime_type: photo.mime, uri: 'rev-race-2.jpg' }]
+    const compactStep0 = {
+      step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+      created_at: createdAt, content: compactContent, truncated_fields: ['content'], media: m1, client_msg_id: 'relay',
+    }
+    const fullStep0 = {
+      step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+      created_at: createdAt, content: fullExport, media: m2,
+    }
+    const step1 = {
+      step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+      created_at: '2026-12-15T08:15:01.000Z', content: 'Ack',
+    }
+    writeFileSync(join(logs, 'transcript.jsonl'), `${JSON.stringify(compactStep0)}\n${JSON.stringify(step1)}\n`)
+    writeFileSync(join(logs, 'transcript_full.jsonl'), `${JSON.stringify(fullStep0)}\n${JSON.stringify(step1)}\n`)
+
+    const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    const input = { text, images: [photo], clientMsgId: 'relay' }
+    qSeed.replace(SESSION, [], [input])
+    qSeed.dispatch(SESSION, input, 1, -1)
+    assert.deepEqual(await qSeed.reconcile(SESSION, [{ ...compactStep0, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }], () => false), [])
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const saved = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    saved.receipts[0].echo = {
+      ordinal: 1,
+      digest: createHash('sha256').update(JSON.stringify([0, 'A<truncated 100 bytes>Z', createdAt])).digest('hex'),
+      textDigest: createHash('sha256').update(text).digest('hex'),
+      mediaDigests: [img1Digest],
+    }
+    writeFileSync(join(brain, queueFile), JSON.stringify(saved))
+
+    const origOpen = fs.promises.open
+    let hooked = false
+    let repairedMidRead = false
+    fs.promises.open = async (...args) => {
+      const target = String(args[0])
+      const handle = await origOpen(...args)
+      if (!hooked && target.endsWith('rev-race-2.jpg')) {
+        hooked = true
+        const origClose = handle.close.bind(handle)
+        handle.close = async (...cArgs) => {
+          const out = await origClose(...cArgs)
+          atomicWrite(img2Path, jpeg)
+          repairedMidRead = true
+          return out
+        }
+      }
+      return handle
+    }
+    try {
+      const node = await startFakeNode(t)
+      const runtime = trackRuntime(createAgyRuntime({ home: dir, agyDir, agyBin: 'agy', socketPath: node.path, log: () => {}, coldStartGateMs: 0 }))
+      await runtime.start()
+      await node.ready
+      const session_id = toPersonaId(SESSION)
+
+      await node.peer.call('session.items', { session_id })
+      assert.equal(repairedMidRead, true)
+      // Without any second file write or restart, the very next call recovers relay!
+      const second = await node.peer.call('session.items', { session_id })
+      assert.equal(second.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+    } finally {
+      fs.promises.open = origOpen
+    }
+
+    // 3b. Unconfirmed input: file starts as Image 2; while first read is in flight, atomically replace with Image 1 -> next call confirms!
+    const fxUnc = nativeQueue(t, 'Mid-read repair unconfirmed', [photo])
+    const uncImg = join(fxUnc.brain, 'unc-race.jpg')
+    writeFileSync(uncImg, jpeg2)
+    const uncSteps = [{ ...fxUnc.step, content: wrap('Mid-read repair unconfirmed'), media: [{ mime_type: photo.mime, uri: 'unc-race.jpg' }] }]
+    let uncHooked = false
+    let uncRepaired = false
+    fs.promises.open = async (...args) => {
+      const target = String(args[0])
+      const handle = await origOpen(...args)
+      if (!uncHooked && target.endsWith('unc-race.jpg')) {
+        uncHooked = true
+        const origClose = handle.close.bind(handle)
+        handle.close = async (...cArgs) => {
+          const out = await origClose(...cArgs)
+          atomicWrite(uncImg, jpeg)
+          uncRepaired = true
+          return out
+        }
+      }
+      return handle
+    }
+    try {
+      assert.equal(await fxUnc.check(uncSteps), undefined)
+      assert.equal(uncRepaired, true)
+      assert.equal(fxUnc.q.lookup(SESSION, 'relay'), 'uncertain')
+      assert.equal(fxUnc.q.needsReconcile(SESSION, uncSteps), true)
+      assert.deepEqual(await fxUnc.check(uncSteps), [])
+      assert.equal(fxUnc.q.lookup(SESSION, 'relay'), 'confirmed')
+    } finally {
+      fs.promises.open = origOpen
+    }
+  }
+})
+
+test('legacy HEAD^ image receipts backfill mediaDigests when matchesRaw is true, after corrupt repair, or when truncated without full', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const jpeg2 = Buffer.concat([jpeg, Buffer.from('legacy-second-image')])
+  const img1Digest = createHash('sha256').update(`${photo.mime}\0${photo.data}`).digest('hex')
+
+  // 1. Unchanged-text normal image message (matchesRaw === true) with real HEAD^ { ordinal, digest } receipt:
+  //    must backfill textDigest + mediaDigests, then drop relay on swap to Image 2 or delete.
+  {
+    const text = 'Normal unchanged photo prompt'
+    const fx = nativeQueue(t, text, [photo])
+    const imgPath = join(fx.brain, 'normal-legacy.jpg')
+    writeFileSync(imgPath, jpeg)
+    const m1 = [{ mime_type: photo.mime, uri: 'normal-legacy.jpg' }]
+    assert.deepEqual(await fx.check([{ ...fx.step, content: wrap(text), media: m1 }]), [])
+    const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    const rawDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, text, fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: rawDigest }
+    writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+
+    const upgraded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    upgraded.restore(SESSION)
+    const steps = [{ ...fx.step, content: wrap(text), media: m1 }]
+    assert.equal(upgraded.needsReconcile(SESSION, steps), true)
+    assert.deepEqual(await upgraded.reconcile(SESSION, steps, () => false), [])
+
+    const migrated = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    assert.equal(migrated.receipts[0].echo.textDigest, createHash('sha256').update(text).digest('hex'))
+    assert.deepEqual(migrated.receipts[0].echo.mediaDigests, [img1Digest])
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, steps[0]), 'relay')
+
+    // Swap to Image 2 -> drops relay.
+    atomicWrite(imgPath, jpeg2)
+    assert.equal(upgraded.checkTrackedFiles(SESSION).staleMedia, true)
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, steps[0]), undefined)
+
+    // Restore Image 1 -> recovers relay; delete -> drops relay.
+    atomicWrite(imgPath, jpeg)
+    assert.equal(upgraded.checkTrackedFiles(SESSION).staleMedia, true)
+    assert.equal(await upgraded.reconcile(SESSION, steps, () => false), undefined)
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, steps[0]), 'relay')
+    unlinkSync(imgPath)
+    assert.equal(upgraded.checkTrackedFiles(SESSION).staleMedia, true)
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, steps[0]), undefined)
+  }
+
+  // 2. Fused-snapshot HEAD^ image message starting with corrupt image:
+  //    migrates rawDigest while preserving legacy compatibility (0 repeated opens while corrupt),
+  //    then repairing image on disk backfills BOTH textDigest and mediaDigests, and swap/delete drops relay.
+  {
+    const text = 'Fused corrupt then repaired'
+    const fullContent = wrap(`${text}${label}${snapshot}`)
+    const fx = nativeQueue(t, text, [photo])
+    const imgPath = join(fx.brain, 'corrupt-legacy.jpg')
+    writeFileSync(imgPath, jpeg)
+    const m1 = [{ mime_type: photo.mime, uri: 'corrupt-legacy.jpg' }]
+    assert.deepEqual(await fx.check([{ ...fx.step, content: fullContent, media: m1 }]), [])
+    const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    const legacyDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, cleanUserText(fullContent, { legacyCompat: true }), fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: legacyDigest }
+    writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+    atomicWrite(imgPath, Buffer.from('corrupt-jpeg-bytes'))
+
+    const origOpen = fs.promises.open
+    let opens = 0
+    fs.promises.open = async (...args) => {
+      if (String(args[0]).endsWith('corrupt-legacy.jpg')) opens++
+      return origOpen(...args)
+    }
+    try {
+      const upgraded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+      upgraded.restore(SESSION)
+      const step = { ...fx.step, content: fullContent, media: m1 }
+      assert.equal(upgraded.needsReconcile(SESSION, [step]), true)
+      assert.deepEqual(await upgraded.reconcile(SESSION, [step], () => false), [])
+      assert.equal(opens, 1)
+
+      const afterFirst = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      assert.equal(afterFirst.receipts[0].echo.textDigest, undefined)
+      assert.equal(afterFirst.receipts[0].echo.mediaDigests, undefined)
+      assert.equal(afterFirst.receipts[0].echo.digests.length, 1)
+      // Legacy compatibility kept while permanently unreadable.
+      assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, step), 'relay')
+
+      // Repeated checks across fresh steps arrays do 0 opens while still corrupt.
+      for (let i = 0; i < 6; i++) {
+        const fresh = [{ ...step }]
+        assert.equal(upgraded.needsReconcile(SESSION, fresh), false)
+        assert.equal(await upgraded.reconcile(SESSION, fresh, () => false), undefined)
+      }
+      assert.equal(opens, 1, 'corrupt legacy image must stay cached with 0 repeated opens')
+
+      // Repair image on disk -> checkTrackedFiles invalidates -> backfills BOTH textDigest and mediaDigests!
+      atomicWrite(imgPath, jpeg)
+      const tracked = upgraded.checkTrackedFiles(SESSION)
+      assert.equal(tracked.staleMedia, true)
+      assert.equal(tracked.needsReconcile, true)
+      const afterRepairSteps = [{ ...step }]
+      assert.equal(upgraded.needsReconcile(SESSION, afterRepairSteps), true)
+      assert.deepEqual(await upgraded.reconcile(SESSION, afterRepairSteps, () => false), [])
+
+      const backfilled = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+      assert.equal(backfilled.receipts[0].echo.textDigest, createHash('sha256').update(text).digest('hex'))
+      assert.deepEqual(backfilled.receipts[0].echo.mediaDigests, [img1Digest])
+      assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, afterRepairSteps[0]), 'relay')
+
+      // Swapping to Image 2 or deleting now drops relay.
+      atomicWrite(imgPath, jpeg2)
+      assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, afterRepairSteps[0]), undefined)
+      unlinkSync(imgPath)
+      assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, afterRepairSteps[0]), undefined)
+    } finally {
+      fs.promises.open = origOpen
+    }
+  }
+
+  // 3. Truncated HEAD^ image receipt without full transcript: backfills ONLY mediaDigests (never hashes truncated text into textDigest).
+  {
+    const compactText = 'A<truncated 100 bytes>Z'
+    const fx = nativeQueue(t, 'A' + 'a'.repeat(100) + 'Z', [photo])
+    const imgPath = join(fx.brain, 'trunc-legacy.jpg')
+    writeFileSync(imgPath, jpeg)
+    const m1 = [{ mime_type: photo.mime, uri: 'trunc-legacy.jpg' }]
+    assert.deepEqual(await fx.check([{ ...fx.step, content: wrap('A' + 'a'.repeat(100) + 'Z'), media: m1 }]), [])
+    const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    const compactDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, compactText, fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: compactDigest }
+    writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+
+    const upgraded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    upgraded.restore(SESSION)
+    const step = { ...fx.step, content: wrap(compactText), truncated_fields: ['content'], media: m1 }
+    assert.equal(upgraded.needsReconcile(SESSION, [step]), true)
+    assert.deepEqual(await upgraded.reconcile(SESSION, [step], () => false), [])
+
+    const migrated = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    assert.equal(migrated.receipts[0].echo.textDigest, undefined, 'must never write truncated text digest into textDigest')
+    assert.deepEqual(migrated.receipts[0].echo.mediaDigests, [img1Digest])
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, compactText, 1, fx.step.created_at, undefined, step), 'relay')
+    atomicWrite(imgPath, jpeg2)
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, compactText, 1, fx.step.created_at, undefined, step), undefined)
+  }
+
+  // 4. Legacy receipt with >16 images keeps textDigest unset (never turned text-only).
+  {
+    const text = 'Seventeen legacy images'
+    const fx = nativeQueue(t, text, Array.from({ length: 17 }, () => photo))
+    const imgPath = join(fx.brain, 'many.jpg')
+    writeFileSync(imgPath, jpeg)
+    const manyMedia = Array.from({ length: 17 }, () => ({ mime_type: photo.mime, uri: 'many.jpg' }))
+    assert.deepEqual(await fx.check([{ ...fx.step, content: wrap(text), media: manyMedia }]), [])
+    const queueFile = readdirSync(fx.brain).find(name => name.startsWith('.persona-queue-'))
+    const raw = JSON.parse(readFileSync(join(fx.brain, queueFile), 'utf8'))
+    const rawDigest = createHash('sha256').update(JSON.stringify([fx.step.step_index, text, fx.step.created_at])).digest('hex')
+    raw.receipts[0].echo = { ordinal: 1, digest: rawDigest }
+    writeFileSync(join(fx.brain, queueFile), JSON.stringify(raw))
+
+    const upgraded = createQueuedInputs(fx.dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+    upgraded.restore(SESSION)
+    const step = { ...fx.step, content: wrap(text), media: manyMedia }
+    assert.equal(upgraded.needsReconcile(SESSION, [step]), false)
+    assert.equal(upgraded.clientMsgId(SESSION, fx.step.step_index, text, 1, fx.step.created_at, undefined, step), 'relay')
+  }
+})
+
+test('unconfirmed inputs and paired authorization obey transient EMFILE backoff/cap and corrupt-image LRU cache', async t => {
+  const label = 'Content of persona-context:///snapshot.txt:\n'
+  const snapshot = '<persona-context>\nTask snapshot\n</persona-context>'
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const origOpen = fs.promises.open
+  const origNow = Date.now
+
+  // 1. Unconfirmed input + persistent EMFILE across 12 fresh steps arrays at fixed clock -> <= 2 opens,
+  //    then advancing clock obeys exact 6-open retry cap; changing file sig resets and confirms.
+  {
+    const fx = nativeQueue(t, 'Pending EMFILE image', [photo])
+    const imgPath = join(fx.brain, 'pending-emfile.jpg')
+    writeFileSync(imgPath, jpeg)
+    const m1 = [{ mime_type: photo.mime, uri: 'pending-emfile.jpg' }]
+    let opens = 0
+    let failEmfile = true
+    let fakeNow = origNow()
+    Date.now = () => fakeNow
+    fs.promises.open = async (...args) => {
+      if (String(args[0]).endsWith('pending-emfile.jpg')) {
+        opens++
+        if (failEmfile) throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' })
+      }
+      return origOpen(...args)
+    }
+    try {
+      for (let i = 0; i < 12; i++) {
+        const fresh = [
+          { ...fx.step, content: wrap('Pending EMFILE image'), media: m1 },
+          { step_index: i + 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: fx.step.created_at, content: `reply ${i}` },
+        ]
+        assert.equal(await fx.q.reconcile(SESSION, fresh, () => false), undefined)
+      }
+      assert.deepEqual(fx.events.map(e => e.reason), ['transient'])
+      assert.ok(opens <= 2, `expected <= 2 opens at fixed clock, got ${opens}`)
+      assert.equal(fx.q.lookup(SESSION, 'relay'), 'uncertain')
+
+      for (let i = 0; i < 8; i++) {
+        fakeNow += 2000
+        const fresh = [{ ...fx.step, content: wrap('Pending EMFILE image'), media: m1 }]
+        await fx.q.reconcile(SESSION, fresh, () => false)
+      }
+      assert.equal(opens, 6, 'unconfirmed input EMFILE retries must stop at 6 opens total on unchanged sig')
+
+      failEmfile = false
+      atomicWrite(imgPath, jpeg)
+      assert.deepEqual(await fx.q.reconcile(SESSION, [{ ...fx.step, content: wrap('Pending EMFILE image'), media: m1 }], () => false), [])
+      assert.equal(fx.q.lookup(SESSION, 'relay'), 'confirmed')
+    } finally {
+      Date.now = origNow
+      fs.promises.open = origOpen
+    }
+  }
+
+  // 2. Pairing + authorization persistent EMFILE across 10 requests at fixed clock -> no 3x open storm;
+  //    obeys exact <= 2 opens at fixed clock and <= 6 opens total across clock advance.
+  {
+    const text = 'A' + 'a'.repeat(100) + 'Z'
+    const fullExport = wrap(`${text}${label}${snapshot}`)
+    const compactContent = wrap(`A<truncated 100 bytes>Z${label}${snapshot}`)
+    const fx = nativeQueue(t, text, [photo])
+    const imgCompact = join(fx.brain, 'pair-auth-c.jpg')
+    const imgFull = join(fx.brain, 'pair-auth-f.jpg')
+    writeFileSync(imgCompact, jpeg)
+    writeFileSync(imgFull, jpeg)
+    const mC = [{ mime_type: photo.mime, uri: 'pair-auth-c.jpg' }]
+    const mF = [{ mime_type: photo.mime, uri: 'pair-auth-f.jpg' }]
+    const compactStep = { ...fx.step, content: compactContent, truncated_fields: ['content'], media: mC, client_msg_id: 'relay' }
+    assert.deepEqual(await fx.check([compactStep]), [])
+    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, media: mF }) + '\n')
+
+    let fullOpens = 0
+    let fakeNow = origNow()
+    Date.now = () => fakeNow
+    fs.promises.open = async (...args) => {
+      if (String(args[0]).endsWith('pair-auth-f.jpg')) {
+        fullOpens++
+        throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' })
+      }
+      return origOpen(...args)
+    }
+    try {
+      for (let i = 0; i < 10; i++) {
+        const fresh = [
+          { ...compactStep },
+          { step_index: i + 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: fx.step.created_at, content: `r${i}` },
+        ]
+        assert.equal(await fx.q.reconcile(SESSION, fresh, () => false), undefined)
+      }
+      assert.ok(fullOpens <= 2, `expected <= 2 full opens at fixed clock across 10 requests, got ${fullOpens}`)
+
+      for (let i = 0; i < 8; i++) {
+        fakeNow += 2000
+        await fx.q.reconcile(SESSION, [{ ...compactStep }], () => false)
+      }
+      assert.equal(fullOpens, 6, 'paired authorization EMFILE must cap at 6 opens on unchanged sig')
+    } finally {
+      Date.now = origNow
+      fs.promises.open = origOpen
+    }
+  }
+
+  // 3. Unconfirmed input + deterministic corrupt image across 12 fresh steps arrays -> EXACTLY 1 open total,
+  //    then repairing image on disk invalidates LRU and confirms immediately!
+  {
+    const fx = nativeQueue(t, 'Pending corrupt image', [photo])
+    const imgPath = join(fx.brain, 'pending-corrupt.jpg')
+    writeFileSync(imgPath, Buffer.from('not-a-valid-jpeg'))
+    const m1 = [{ mime_type: photo.mime, uri: 'pending-corrupt.jpg' }]
+    let opens = 0
+    fs.promises.open = async (...args) => {
+      if (String(args[0]).endsWith('pending-corrupt.jpg')) opens++
+      return origOpen(...args)
+    }
+    try {
+      for (let i = 0; i < 12; i++) {
+        const fresh = [
+          { ...fx.step, content: wrap('Pending corrupt image'), media: m1 },
+          { step_index: i + 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: fx.step.created_at, content: `r${i}` },
+        ]
+        assert.equal(await fx.q.reconcile(SESSION, fresh, () => false), undefined)
+      }
+      assert.equal(opens, 1, 'corrupt pending input must hit LRU with 0 repeated opens across 12 fresh steps arrays')
+      assert.equal(fx.q.lookup(SESSION, 'relay'), 'uncertain')
+
+      atomicWrite(imgPath, jpeg)
+      const repaired = [{ ...fx.step, content: wrap('Pending corrupt image'), media: m1 }]
+      assert.equal(fx.q.checkTrackedFiles(SESSION).needsReconcile, true)
+      assert.deepEqual(await fx.q.reconcile(SESSION, repaired, () => false), [])
+      assert.equal(opens, 2)
+      assert.equal(fx.q.lookup(SESSION, 'relay'), 'confirmed')
+    } finally {
+      fs.promises.open = origOpen
+    }
+  }
+})
+
+test('subscribed session.watch clients receive incremental update:true pushes when image verification toggles client_msg_id', { timeout: 20_000 }, async t => {
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const jpeg2 = Buffer.concat([jpeg, Buffer.from('watch-distinct-image-2')])
+  const img1Digest = createHash('sha256').update(`${photo.mime}\0${photo.data}`).digest('hex')
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-watch-media-'))
+  const trackRuntime = cleanupRuntimeDir(t, dir)
+  const agyDir = join(dir, '.gemini', 'antigravity-cli')
+  const brain = join(agyDir, 'brain', SESSION)
+  const logs = join(brain, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  const imgPath = join(brain, 'watch-photo.jpg')
+  writeFileSync(imgPath, jpeg)
+
+  const text = 'Watched photo prompt'
+  const createdAt = '2026-12-15T08:20:00.000Z'
+  const step0 = {
+    step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+    created_at: createdAt, content: wrap(text),
+    media: [{ mime_type: photo.mime, uri: 'watch-photo.jpg' }],
+  }
+  const step1 = {
+    step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+    created_at: '2026-12-15T08:20:01.000Z', content: 'Ready',
+  }
+  writeFileSync(join(logs, 'transcript_full.jsonl'), `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n`)
+
+  const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+  const input = { text, images: [photo], clientMsgId: 'relay' }
+  qSeed.replace(SESSION, [], [input])
+  qSeed.dispatch(SESSION, input, 1, -1)
+  assert.deepEqual(await qSeed.reconcile(SESSION, [{ ...step0, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }], () => false), [])
+  const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+  const saved = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+  saved.receipts[0].echo = {
+    ordinal: 1,
+    digest: createHash('sha256').update(JSON.stringify([0, text, createdAt])).digest('hex'),
+    textDigest: createHash('sha256').update(text).digest('hex'),
+    mediaDigests: [img1Digest],
+    paired: true,
+  }
+  writeFileSync(join(brain, queueFile), JSON.stringify(saved))
+
+  const node = await startFakeNode(t)
+  const runtime = trackRuntime(createAgyRuntime({
+    home: dir, agyDir, agyBin: 'agy', socketPath: node.path,
+    watchPollMs: 40, watchIdleMaxMs: 80, log: () => {}, coldStartGateMs: 0,
+  }))
+  await runtime.start()
+  await node.ready
+  const session_id = toPersonaId(SESSION)
+
+  // Warm initial items & subscribe session.watch at tip.
+  const initial = await node.peer.call('session.items', { session_id })
+  assert.equal(initial.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+  await node.peer.call('session.watch', { session_id, since_seq: initial.to_seq, history: initial.history })
+
+  // Let a couple of idle watch ticks run: 0 spurious pushes.
+  await new Promise(resolve => setTimeout(resolve, 160))
+  assert.equal(node.all('session.items').length, 0, 'idle watch polls must emit 0 pushes')
+
+  // 1. Swap Image 1 -> Image 2: watch pushes incremental update:true WITHOUT relay and without reset.
+  const beforeSwap = node.all('session.items').length
+  atomicWrite(imgPath, jpeg2)
+  const swapBatch = await until('watch push removing relay on image swap', () =>
+    node.all('session.items').slice(beforeSwap).find(b =>
+      b.update === true && !b.reset &&
+      (b.items ?? []).some(it => it.role === 'user' && it.seq === 1 && it.client_msg_id === undefined)),
+  5_000)
+  assert.equal(swapBatch.reset, undefined)
+
+  // Wait across idle polls: 0 extra spurious pushes.
+  const afterSwapCount = node.all('session.items').length
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.equal(node.all('session.items').length, afterSwapCount, 'no spurious pushes while swapped image stays unchanged')
+
+  // 2. Restore Image 1: watch pushes incremental update:true WITH relay and without reset.
+  const beforeRestore = node.all('session.items').length
+  atomicWrite(imgPath, jpeg)
+  const restoreBatch = await until('watch push restoring relay on image restore', () =>
+    node.all('session.items').slice(beforeRestore).find(b =>
+      b.update === true && !b.reset &&
+      (b.items ?? []).some(it => it.role === 'user' && it.seq === 1 && it.client_msg_id === 'relay')),
+  5_000)
+  assert.equal(restoreBatch.reset, undefined)
+
+  // Wait across idle polls: 0 extra spurious pushes.
+  const afterRestoreCount = node.all('session.items').length
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.equal(node.all('session.items').length, afterRestoreCount, 'no spurious pushes while restored image stays unchanged')
+
+  // 3. RPC session.items detecting deletion while watched STILL triggers watch push!
+  const beforeDelete = node.all('session.items').length
+  unlinkSync(imgPath)
+  const rpcDeleted = await node.peer.call('session.items', { session_id })
+  assert.equal(rpcDeleted.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+  const deleteBatch = await until('watch push after RPC-detected delete', () =>
+    node.all('session.items').slice(beforeDelete).find(b =>
+      b.update === true && !b.reset &&
+      (b.items ?? []).some(it => it.role === 'user' && it.seq === 1 && it.client_msg_id === undefined)),
+  5_000)
+  assert.equal(deleteBatch.reset, undefined)
+
+  // 4. Unwatched session emits 0 pushes on image restore.
+  await node.peer.call('session.unwatch', { session_id })
+  const afterUnwatchCount = node.all('session.items').length
+  atomicWrite(imgPath, jpeg)
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.equal(node.all('session.items').length, afterUnwatchCount, 'unwatched session must emit 0 pushes')
+})
+
+test('same file path reused across multiple steps in one reconcile pass does not overwrite earlier failed signature', { timeout: 20_000 }, async t => {
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const jpeg1 = Buffer.from(jpeg)
+  const jpeg2 = Buffer.concat([jpeg, Buffer.from('same-path-img-2')])
+  const jpeg3 = Buffer.concat([jpeg, Buffer.from('same-path-img-3')])
+  const p1 = { mime: 'image/jpeg', data: jpeg1.toString('base64') }
+  const p2 = { mime: 'image/jpeg', data: jpeg2.toString('base64') }
+  const p3 = { mime: 'image/jpeg', data: jpeg3.toString('base64') }
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-same-path-race-'))
+  const origOpen = fs.promises.open
+  const trackRuntime = cleanupRuntimeDir(t, dir, () => { fs.promises.open = origOpen })
+  const agyDir = join(dir, '.gemini', 'antigravity-cli')
+  const brain = join(agyDir, 'brain', SESSION)
+  const logs = join(brain, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  const pathA = join(brain, 'a.jpg')
+  const pathB = join(brain, 'b.jpg')
+  writeFileSync(pathA, jpeg2)
+  writeFileSync(pathB, jpeg3)
+
+  const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+  const in1 = { text: 'First', images: [p1], clientMsgId: 'relay-1' }
+  const in2 = { text: 'Second', images: [p2], clientMsgId: 'relay-2' }
+  const in3 = { text: 'Third', images: [p3], clientMsgId: 'relay-3' }
+  qSeed.replace(SESSION, [], [in1, in2, in3])
+  qSeed.dispatch(SESSION, in1, 1, -1)
+  qSeed.dispatch(SESSION, in2, 2, 0)
+  qSeed.dispatch(SESSION, in3, 3, 1)
+  const createdAt = new Date(Math.floor(in3.dispatch.at / 1000) * 1000 + 1000).toISOString()
+
+  const steps = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: createdAt, content: wrap('First'), media: [{ mime_type: p1.mime, uri: 'a.jpg' }] },
+    { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: createdAt, content: wrap('Second'), media: [{ mime_type: p2.mime, uri: 'b.jpg' }] },
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: createdAt, content: wrap('Third'), media: [{ mime_type: p3.mime, uri: 'a.jpg' }] },
+  ]
+  writeFileSync(join(logs, 'transcript_full.jsonl'), steps.map(s => JSON.stringify(s)).join('\n') + '\n')
+
+  let repairedA = false
+  fs.promises.open = async (...args) => {
+    const handle = await origOpen(...args)
+    if (!repairedA && String(args[0]).endsWith('b.jpg')) {
+      repairedA = true
+      atomicWrite(pathA, jpeg1)
+    }
+    return handle
+  }
+
+  const node = await startFakeNode(t)
+  const runtime = trackRuntime(createAgyRuntime({
+    home: dir, agyDir, agyBin: 'agy', socketPath: node.path, log: () => {}, coldStartGateMs: 0,
+  }))
+  await runtime.start()
+  await node.ready
+  const session_id = toPersonaId(SESSION)
+
+  // First RPC: step 1 reads old a.jpg (img2), step 2 reads b.jpg and repairs a.jpg -> img1,
+  // step 3 reads new a.jpg (img1 != img3) and must NOT overwrite step 1's failed signature.
+  const first = await node.peer.call('session.items', { session_id })
+  assert.equal(repairedA, true)
+  assert.equal(first.items.find(it => it.seq === 1)?.client_msg_id, undefined)
+
+  // Immediate next RPC without appending any assistant turn: step 1 must recover immediately!
+  const second = await node.peer.call('session.items', { session_id })
+  assert.equal(second.items.find(it => it.seq === 1)?.client_msg_id, 'relay-1')
+  const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+  const saved = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+  assert.deepEqual(saved.inputs.map(i => i.clientMsgId), ['relay-2', 'relay-3'])
+  assert.deepEqual(saved.receipts.map(r => r.clientMsgId), ['relay-1'])
+})
+
+test('session.interrupt preserves confirmed receipt media tracking across items and watch while clearing pending-only deps', { timeout: 20_000 }, async t => {
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const jpeg2 = Buffer.concat([jpeg, Buffer.from('interrupt-image-2')])
+  const img1Digest = createHash('sha256').update(`${photo.mime}\0${photo.data}`).digest('hex')
+
+  // Part 1: Confirmed receipt survives session.interrupt -> swap, delete, and restore all invalidate immediately.
+  const dir = mkdtempSync(join(tmpdir(), 'agy-interrupt-media-'))
+  const trackRuntime = cleanupRuntimeDir(t, dir)
+  const agyDir = join(dir, '.gemini', 'antigravity-cli')
+  const brain = join(agyDir, 'brain', SESSION)
+  const logs = join(brain, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  const imgPath = join(brain, 'interrupt-photo.jpg')
+  writeFileSync(imgPath, jpeg)
+
+  const text = 'Confirmed before interrupt'
+  const createdAt = '2026-12-15T08:30:00.000Z'
+  const step0 = {
+    step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+    created_at: createdAt, content: wrap(text),
+    media: [{ mime_type: photo.mime, uri: 'interrupt-photo.jpg' }],
+  }
+  const step1 = {
+    step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+    created_at: '2026-12-15T08:30:01.000Z', content: 'Done',
+  }
+  writeFileSync(join(logs, 'transcript_full.jsonl'), `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n`)
+
+  const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+  const input = { text, images: [photo], clientMsgId: 'relay' }
+  qSeed.replace(SESSION, [], [input])
+  qSeed.dispatch(SESSION, input, 1, -1)
+  assert.deepEqual(await qSeed.reconcile(SESSION, [{ ...step0, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }], () => false), [])
+  const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+  const saved = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+  saved.receipts[0].echo = {
+    ordinal: 1,
+    digest: createHash('sha256').update(JSON.stringify([0, text, createdAt])).digest('hex'),
+    textDigest: createHash('sha256').update(text).digest('hex'),
+    mediaDigests: [img1Digest],
+    paired: true,
+  }
+  writeFileSync(join(brain, queueFile), JSON.stringify(saved))
+
+  const node = await startFakeNode(t)
+  const runtime = trackRuntime(createAgyRuntime({
+    home: dir, agyDir, agyBin: 'agy', socketPath: node.path,
+    watchPollMs: 40, watchIdleMaxMs: 80, log: () => {}, coldStartGateMs: 0,
+  }))
+  await runtime.start()
+  await node.ready
+  const session_id = toPersonaId(SESSION)
+
+  // Warm session.items and subscribe session.watch.
+  const initial = await node.peer.call('session.items', { session_id })
+  assert.equal(initial.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+  await node.peer.call('session.watch', { session_id, since_seq: initial.to_seq, history: initial.history })
+
+  // Interrupt the session (calls queuedInputs.clear(rawId) while receipt survives).
+  await node.peer.call('session.interrupt', { session_id })
+
+  // Swap Image 1 -> Image 2: both session.items and session.watch must drop relay immediately.
+  const beforeSwap = node.all('session.items').length
+  atomicWrite(imgPath, jpeg2)
+  const afterSwap = await node.peer.call('session.items', { session_id })
+  assert.equal(afterSwap.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+  await until('watch push after interrupt + image swap', () =>
+    node.all('session.items').slice(beforeSwap).some(b =>
+      b.update === true && !b.reset &&
+      (b.items ?? []).some(it => it.role === 'user' && it.seq === 1 && it.client_msg_id === undefined)),
+  5_000)
+
+  // Delete image: relay stays absent.
+  unlinkSync(imgPath)
+  const afterDelete = await node.peer.call('session.items', { session_id })
+  assert.equal(afterDelete.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+
+  // Restore Image 1: both session.items and session.watch recover relay immediately.
+  const beforeRestore = node.all('session.items').length
+  atomicWrite(imgPath, jpeg)
+  const afterRestore = await node.peer.call('session.items', { session_id })
+  assert.equal(afterRestore.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+  await until('watch push after interrupt + image restore', () =>
+    node.all('session.items').slice(beforeRestore).some(b =>
+      b.update === true && !b.reset &&
+      (b.items ?? []).some(it => it.role === 'user' && it.seq === 1 && it.client_msg_id === 'relay')),
+  5_000)
+
+  // Part 2: Pending-only session (no confirmed receipts) deletes watchedDeps on clear().
+  const fxPending = nativeQueue(t, 'Pending only', [photo])
+  const pendingImg = join(fxPending.brain, 'pending-only.jpg')
+  writeFileSync(pendingImg, jpeg2)
+  const pendingSteps = [{ ...fxPending.step, content: wrap('Pending only'), media: [{ mime_type: photo.mime, uri: 'pending-only.jpg' }] }]
+  assert.equal(await fxPending.q.reconcile(SESSION, pendingSteps, () => false), undefined)
+  fxPending.q.clear(SESSION)
+  atomicWrite(pendingImg, jpeg)
+  assert.deepEqual(fxPending.q.checkTrackedFiles(SESSION), { staleMedia: false, needsReconcile: false, changedSeqs: [] })
+})
+
+test('session.unwatch immediately clears pending media projection handoffs with zero leak and zero duplicate re-watch pushes', { timeout: 20_000 }, async t => {
+  const wrap = inner => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+  const atomicWrite = (target, content) => {
+    const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmp, content)
+    renameSync(tmp, target)
+  }
+  const jpeg2 = Buffer.concat([jpeg, Buffer.from('unwatch-image-2')])
+  const img1Digest = createHash('sha256').update(`${photo.mime}\0${photo.data}`).digest('hex')
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-unwatch-handoffs-'))
+  const trackRuntime = cleanupRuntimeDir(t, dir)
+  const agyDir = join(dir, '.gemini', 'antigravity-cli')
+  const sessionIds = [
+    '11111111-1111-4111-8111-111111111111',
+    '22222222-2222-4222-8222-222222222222',
+    '33333333-3333-4333-8333-333333333333',
+    '44444444-4444-4444-8444-444444444444',
+  ]
+  const imgPaths = new Map()
+  const qSeed = createQueuedInputs(agyDir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+  const createdAt = '2026-12-15T08:40:00.000Z'
+
+  for (const sid of sessionIds) {
+    const brain = join(agyDir, 'brain', sid)
+    const logs = join(brain, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const imgPath = join(brain, 'photo.jpg')
+    writeFileSync(imgPath, jpeg)
+    imgPaths.set(sid, imgPath)
+    const text = `Watched ${sid.slice(0, 8)}`
+    const step0 = {
+      step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+      created_at: createdAt, content: wrap(text),
+      media: [{ mime_type: photo.mime, uri: 'photo.jpg' }],
+    }
+    const step1 = {
+      step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE',
+      created_at: '2026-12-15T08:40:01.000Z', content: 'Ready',
+    }
+    writeFileSync(join(logs, 'transcript_full.jsonl'), `${JSON.stringify(step0)}\n${JSON.stringify(step1)}\n`)
+    const input = { text, images: [photo], clientMsgId: 'relay' }
+    qSeed.replace(sid, [], [input])
+    qSeed.dispatch(sid, input, 1, -1)
+    assert.deepEqual(await qSeed.reconcile(sid, [{ ...step0, created_at: new Date(Math.floor(input.dispatch.at / 1000) * 1000).toISOString() }], () => false), [])
+    const queueFile = readdirSync(brain).find(name => name.startsWith('.persona-queue-'))
+    const saved = JSON.parse(readFileSync(join(brain, queueFile), 'utf8'))
+    saved.receipts[0].echo = {
+      ordinal: 1,
+      digest: createHash('sha256').update(JSON.stringify([0, text, createdAt])).digest('hex'),
+      textDigest: createHash('sha256').update(text).digest('hex'),
+      mediaDigests: [img1Digest],
+      paired: true,
+    }
+    writeFileSync(join(brain, queueFile), JSON.stringify(saved))
+  }
+
+  const node = await startFakeNode(t)
+  const runtime = trackRuntime(createAgyRuntime({
+    home: dir, agyDir, agyBin: 'agy', socketPath: node.path,
+    watchPollMs: 500, watchIdleMaxMs: 500, log: () => {}, coldStartGateMs: 0,
+  }))
+  await runtime.start()
+  await node.ready
+
+  for (const sid of sessionIds) {
+    const pid = toPersonaId(sid)
+    const initial = await node.peer.call('session.items', { session_id: pid })
+    assert.equal(initial.items.find(it => it.role === 'user')?.client_msg_id, 'relay')
+    await node.peer.call('session.watch', { session_id: pid, since_seq: initial.to_seq, history: initial.history })
+    atomicWrite(imgPaths.get(sid), jpeg2)
+    const afterSwap = await node.peer.call('session.items', { session_id: pid })
+    assert.equal(afterSwap.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+    assert.equal(runtime._debugStats().mediaProjectionHandoffCount, 1)
+    await node.peer.call('session.unwatch', { session_id: pid })
+    assert.equal(runtime._debugStats().mediaProjectionHandoffCount, 0)
+  }
+
+  // Wait past the 500ms watch poll interval: map stays empty at 0.
+  await new Promise(resolve => setTimeout(resolve, 630))
+  assert.equal(runtime._debugStats().mediaProjectionHandoffCount, 0)
+
+  // Re-fetch latest page and re-watch session 1: must emit 0 redundant update:true pushes.
+  const s1 = sessionIds[0]
+  const pid1 = toPersonaId(s1)
+  const latest = await node.peer.call('session.items', { session_id: pid1 })
+  assert.equal(latest.items.find(it => it.role === 'user')?.client_msg_id, undefined)
+  const beforeRewatch = node.all('session.items').length
+  await node.peer.call('session.watch', { session_id: pid1, since_seq: latest.to_seq, history: latest.history })
+  await new Promise(resolve => setTimeout(resolve, 650))
+  assert.equal(node.all('session.items').length, beforeRewatch, 're-watching after unwatch + fresh items must emit 0 duplicate update:true pushes')
+
+  // Live updates still work after re-watch: restoring Image 1 pushes update:true with relay.
+  atomicWrite(imgPaths.get(s1), jpeg)
+  await until('re-watched session still pushes subsequent media restore', () =>
+    node.all('session.items').slice(beforeRewatch).some(b =>
+      b.update === true && !b.reset &&
+      (b.items ?? []).some(it => it.role === 'user' && it.seq === 1 && it.client_msg_id === 'relay')),
+  5_000)
+})
+
+test('resubscribing with a pre-fix content-v3 history cursor triggers a content-v4 history reset for cleaned snapshots', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-history-v4-'))
+  const trackRuntime = cleanupRuntimeDir(t, dir)
+  const agyDir = join(dir, '.gemini', 'antigravity-cli')
+  const logs = join(agyDir, 'brain', SESSION, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  const fused = '<USER_REQUEST>\nCheckContent of persona-context:///snapshot.txt:\n<persona-context>\nSnapshot\n</persona-context>\n</USER_REQUEST>'
+  writeFileSync(join(logs, 'transcript_full.jsonl'), JSON.stringify({
+    step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+    created_at: '2026-12-15T08:00:00.000Z', content: fused,
+  }) + '\n')
+
+  const node = await startFakeNode(t)
+  const runtime = trackRuntime(createAgyRuntime({ home: dir, agyDir, agyBin: 'agy', socketPath: node.path, log: () => {}, coldStartGateMs: 0 }))
+  await runtime.start()
+  await node.ready
+
+  const session_id = toPersonaId(SESSION)
+  const page = await node.peer.call('session.items', { session_id })
+  assert.match(page.history, /:content-v4:/)
+  assert.equal(page.items[0].text, 'Check')
+
+  const oldHistory = page.history.replace(':content-v4:', ':content-v3:')
+  assert.notEqual(oldHistory, page.history)
+  const before = node.all('session.items').length
+  await node.peer.call('session.watch', { session_id, since_seq: 1, history: oldHistory })
+  await until('content-v4 reset emitted for stale content-v3 cursor', () =>
+    node.all('session.items').slice(before).some(m => m.history === page.history), SLOW)
+})
+
+test('cold queue reconciles already-exported zero-separator fused trailing snapshot echoes across restart', async t => {
+  const { fx, history, call, queue } = await heldQueue(t)
+  const recovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">\nEarlier work\n</persona-context>'
+  const snapshot = '<persona-context>\nLive task snapshot\n</persona-context>'
+  await queue('Check queue handoff', 'fused-q', { context: `${recovery}\n\n${snapshot}` })
+  await call('session.queue.send_now')
+  await until('queued follow-up sent with context', () => history.prompts().length === 2, SLOW)
+  const sentBlocks = fx.calls().filter(c => c.method === 'session/prompt')[1].params.prompt
+  assert.deepEqual(sentBlocks, [
+    { type: 'text', text: 'Check queue handoff' },
+    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: `${recovery}\n\n${snapshot}` } },
+  ])
+
+  await fx.runtime.stop()
+  // Simulate an already-exported native agy 1.5.14 record where [text, resource] was fused with no separator.
+  history.input(`<USER_REQUEST>\nCheck queue handoffContent of persona-context:///snapshot.txt:\n${snapshot}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>`)
+  history.reply('All clear')
+  await fx.restart()
+
+  assert.equal(fx.row().queued, undefined)
+  assert.equal(fx.row().queued_unconfirmed, undefined)
+  assert.equal(fx.row().turn_error, undefined)
+  const users = (await call('session.items')).items.filter(item => item.role === 'user')
+  assert.deepEqual(users.at(-1).text, 'Check queue handoff')
+  assert.equal(users.at(-1).client_msg_id, 'fused-q')
+  assert.equal(users.at(-1).queued, true)
+})
+
+test('cold queue reconciles supervision and native JPEG echoes without IDs and preserves the unsent photo', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  const path = join(fx.agyDir, 'brain', SESSION, 'photo one.jpg')
+  writeFileSync(path, jpeg)
+  const media = [{ mime_type: photo.mime, uri: pathToFileURL(path).href }]
+  await queue('Check progress', 'supervision', { context: 'Supervision update' })
+  await queue('Compare this', 'caption', { images: [photo] })
+  await queue('', 'fresh', { images: [photo] })
+  await call('session.queue.send_now')
+  await until('supervision sent', () => history.prompts().length === 2, SLOW)
+  await call('session.queue.send_now')
+  await until('caption sent', () => history.prompts().length === 3, SLOW)
+  await fx.runtime.stop()
+  history.input('Check progress')
+  history.input('Compare this', undefined, media)
+  history.reply('Compared')
+  await fx.restart()
+  assert.deepEqual(fx.row().queued, [''])
+  assert.equal(fx.row().turn_error, undefined)
+  const snapshot = () => JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.deepEqual(snapshot().inputs.map(i => [i.clientMsgId, i.images, i.dispatch]), [['fresh', [photo], undefined]])
+  assert.deepEqual(snapshot().receipts.map(r => r.clientMsgId), ['supervision', 'caption'])
+  await call('session.queue.send_now')
+  await until('photo-only input written', () => history.prompts().length === 4, SLOW)
+  assert.deepEqual(fx.calls().filter(c => c.method === 'session/prompt').at(-1).params.prompt,
+    [{ type: 'image', mimeType: photo.mime, data: photo.data }])
+  await fx.runtime.stop()
+  history.input('', undefined, [{ ...media[0], uri: 'photo one.jpg' }])
+  history.reply('Received')
+  await fx.restart()
+  assert.equal(fx.row().queued, undefined)
+  assert.deepEqual(snapshot().receipts.map(r => r.clientMsgId), ['supervision', 'caption', 'fresh'])
+  await call('session.send', { text: '', client_msg_id: 'fresh', images: [photo] })
+  assert.equal(history.prompts().length, 4)
+})
+
+test('mismatched native bytes require review while a fresh row can resume and steer independently', async t => {
+  const { fx, history, call, queue } = await heldQueue(t)
+  await queue('Review', 'old', { images: [photo], context: 'Private context' })
+  await queue('Resume', 'next')
+  await call('session.queue.send_now')
+  await until('first steer written', () => history.prompts().length === 2, SLOW)
+  const other = Buffer.concat([jpeg, Buffer.from('different')])
+  history.input('Review', undefined, [{ mime_type: photo.mime, data: other.toString('base64') }])
+  await fx.restart()
+  assert.deepEqual(fx.row().queued_unconfirmed, [0])
+  assert.equal(fx.row().turn_error, undefined)
+  await call('session.queue.send_now')
+  await until('next input resumed', () => history.prompts().length === 3, SLOW)
+  await queue('Steer', 'steer')
+  await call('session.queue.send_now')
+  await until('fresh steer written', () => history.prompts().length === 4, SLOW)
+  await until('only unknown remains', () => fx.row()?.queued?.length === 1)
+  assert.deepEqual(fx.row().queued, ['Review'])
+  await assert.rejects(call('session.queue.send_now'), { code: 'echo_unconfirmed' })
+  await assert.rejects(call('session.send', { text: 'Review', client_msg_id: 'old' }), { code: 'echo_unconfirmed' })
+  await queue('Retained', 'tail', { images: [photo] })
+  const expected_queue = ['Review', 'Retained']
+  await assert.rejects(call('session.queue.edit', { keep: [1], expected_queue, expected_unconfirmed: [1] }), { code: 'queue_changed' })
+  assert.deepEqual(fx.rejections, [
+    rejection('send_now', 'echo_unconfirmed', 'no_sendable_head', 1),
+    rejection('send', 'echo_unconfirmed', 'pending_dispatch', 1),
+    rejection('edit_queue', 'queue_changed', 'stale_snapshot', 2),
+  ])
+  assert.deepEqual(await call('session.queue.edit', { keep: [1], expected_queue, expected_unconfirmed: [0] }), {
+    queue: ['Review', 'Retained'], images: [[photo], [photo]],
+  })
+  history.input('Resume', 'next')
+  history.input('Steer', 'steer')
+  await fx.restart()
+  assert.deepEqual(fx.row().queued, ['Retained'])
+  assert.equal(fx.row().queued_unconfirmed, undefined)
+  await assert.rejects(call('session.send', { text: 'Review', client_msg_id: 'old' }), { code: 'cancelled' })
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Review', 'Resume', 'Steer'])
+})
+
+test('cold queue isolates uncertain dispatch until a matching native export arrives', async t => {
   const { fx, history, call, queue } = await heldQueue(t)
   await queue('Opening turn', 'repeat')
   await queue('Do this later', 'later')
@@ -349,10 +3792,10 @@ test('cold queue blocks uncertain dispatch until a matching native export arrive
   await until('head written without native echo', () => history.prompts().length === 2, SLOW)
   await fx.restart()
   assert.deepEqual(fx.row().queued, ['Opening turn', 'Do this later'])
-  assert.ok(fx.row().turn_error)
+  assert.equal(fx.row().turn_error, undefined)
+  assert.deepEqual(fx.row().queued_unconfirmed, [0])
   // Prime the rolling history cache before the late native append.
   assert.equal((await call('session.items')).items.filter(item => item.role === 'user').length, 1)
-  await assert.rejects(call('session.queue.send_now'), { code: 'echo_unconfirmed' })
   await assert.rejects(call('session.send', { text: 'Opening turn', client_msg_id: 'repeat' }),
     { code: 'echo_unconfirmed', data: { delivered: 'unknown' } })
   await queue('Do this last', 'last')
@@ -360,6 +3803,9 @@ test('cold queue blocks uncertain dispatch until a matching native export arrive
   history.input('Opening turn', 'repeat')
   await call('session.items')
   await until('late export reconciled without another restart', () => fx.row()?.queued?.[0] === 'Do this later', SLOW)
+  await assert.rejects(call('session.queue.edit', {
+    keep: [1, 2], expected_queue: ['Opening turn', 'Do this later', 'Do this last'], expected_unconfirmed: [0],
+  }), { code: 'queue_changed' })
   await call('session.send_unseen', { text: 'Opening turn', client_msg_id: 'repeat' })
   await fx.restart()
   assert.deepEqual(fx.row().queued, ['Do this later', 'Do this last'])
@@ -411,6 +3857,26 @@ for (const path of ['steer', 'handoff']) {
   })
 }
 
+test('Send Now logs only the busy or orchestrator guard on a recovered queue', async t => {
+  const { fx, call, queue } = await heldQueue(t)
+  await queue('Private prompt', 'private', { orchestrator: { planner: 'test-model' } })
+  await fx.runtime.stop()
+  const db = new DatabaseSync(join(fx.agyDir, 'conversation_summaries.db'))
+  t.after(() => db.close())
+  db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, 1, ?, ?, ?)').run(
+    SESSION, 'CASCADE_RUN_STATUS_RUNNING', 'Private title', JSON.stringify([`file://${fx.dir}`]), new Date().toISOString())
+  await fx.restart()
+  await assert.rejects(call('session.queue.send_now'), { code: 'busy' })
+  db.exec("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE'")
+  await fx.restart()
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed' })
+  assert.deepEqual(fx.rejections, [
+    rejection('send_now', 'agy_prompt_busy', 'live_work', 1),
+    rejection('send_now', 'queue_changed', 'orchestrator_key', 1),
+  ])
+})
+
 test('cold queue preserves input for editing without serializing the original execution context', async t => {
   const { fx, history, call, queue, journal } = await heldQueue(t)
   const image = { mime: 'image/png', data: 'aW1hZ2U=' }
@@ -422,12 +3888,300 @@ test('cold queue preserves input for editing without serializing the original ex
   assert.doesNotMatch(readFileSync(journal(), 'utf8'), /ephemeral/)
   await fx.restart()
   await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed', data: { delivered: 'none' } })
+  assert.deepEqual(fx.rejections, [rejection('send_now', 'queue_changed', 'review_key', 2)])
   assert.deepEqual(await call('session.queue.edit', { keep: [] }), {
     queue: ['Plain head', 'Keep the input'], images: [null, [image]],
   })
   await fx.restart()
   assert.equal(fx.row().queued, undefined)
   assert.deepEqual(history.prompts(), ['Opening turn'])
+})
+
+test('routine Assistant env and native channel produce a fingerprint and Send Now recovers', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  // The node injects a session-scoped Assistant environment and native channel on every send.
+  // Env values never reach the journal and the ACP layer rebuilds the worker env on spawn, so
+  // this ordinary dimension must not veto recovery (the write/context authority keys still do).
+  await queue('With runtime env', 'env-one', {
+    env: { PERSONA_SPACE: 'assistant-space', PERSONA_ASSISTANT_BIN: '/tmp/persona-bin', PATH: '/usr/bin' },
+    channel: { id: 'native', auth_mode: 'oauth' },
+  })
+  await queue('Second plain', 'env-two')
+  await until('both queued before shutdown', () => fx.row()?.queued?.length === 2)
+  const snapshot = () => JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.ok(snapshot().inputs.every(i => typeof i.resumeKey === 'string' && i.resumeKey.length === 64))
+  assert.doesNotMatch(readFileSync(journal(), 'utf8'), /assistant-space|persona-bin/)
+  await fx.restart()
+  assert.deepEqual(fx.row().queued, ['With runtime env', 'Second plain'])
+  await call('session.queue.send_now')
+  await until('env-bearing head resumed', () => history.prompts().length === 2, SLOW)
+  history.input('With runtime env')
+  history.reply('Env ok')
+  history.respond(1)
+  await until('second head resumed', () => history.prompts().length === 3, SLOW)
+  history.input('Second plain')
+  history.reply('Plain ok')
+  history.respond(2)
+  await until('queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'With runtime env', 'Second plain'])
+})
+
+test('legacy keyless journal entries migrate on explicit Send Now once the Node boundary is off', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  await queue('Legacy one', 'legacy-one')
+  await queue('Legacy two', 'legacy-two')
+  await until('both queued before shutdown', () => fx.row()?.queued?.length === 2)
+  // Reproduce journals written before routine Assistant settings earned a resume key: strip every key.
+  await fx.runtime.stop()
+  const path = journal()
+  const legacy = JSON.parse(readFileSync(path, 'utf8'))
+  assert.ok(legacy.inputs.length === 2)
+  for (const input of legacy.inputs) delete input.resumeKey
+  writeFileSync(path, JSON.stringify(legacy))
+  await fx.restart()
+  assert.deepEqual(fx.row().queued, ['Legacy one', 'Legacy two'])
+  // ma-review P1: a missing key may hide unpersisted env/authority, so with no Node policy record
+  // the explicit Send Now stays fail-closed instead of migrating blindly.
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed', data: { delivered: 'none' } })
+  assert.deepEqual(fx.rejections, [rejection('send_now', 'queue_changed', 'keyless_boundary_unknown', 2)])
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+  // The Node's persisted record proves the write boundary is off; the owner's next Send Now migrates.
+  mkdirSync(join(fx.dir, '.persona'), { recursive: true })
+  writeFileSync(join(fx.dir, '.persona', 'write-boundary.json'),
+    JSON.stringify({ manager_id: 'm', write_boundary: {} }), { mode: 0o600 })
+  await call('session.queue.send_now')
+  await until('legacy head sent after migration', () => history.prompts().length === 2, SLOW)
+  history.input('Legacy one')
+  history.reply('One')
+  history.respond(1)
+  await until('legacy second sent', () => history.prompts().length === 3, SLOW)
+  history.input('Legacy two')
+  history.reply('Two')
+  history.respond(2)
+  await until('legacy queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Legacy one', 'Legacy two'])
+})
+
+test('interleaved historical review and keyless context queues drain when the Node boundary is off', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  // Reproduce the live 08fa5e8b journal shape: keyless plain entries, #34537 review markers
+  // (many produced by the Node's per-send context snapshot), interleaved in FIFO order.
+  const envelope = kind => `<persona-context kind="message-source" title="">{"kind":"${kind}"}</persona-context>\n`
+  const texts = [
+    envelope('supervision') + 'plain one',
+    envelope('supervision') + 'plain two',
+    envelope('conversation') + 'plain three',
+    envelope('supervision') + 'review one',
+    envelope('conversation') + 'review two',
+    envelope('supervision') + 'plain four',
+    envelope('supervision') + 'review three',
+  ]
+  for (let i = 0; i < texts.length; i++) await queue(texts[i], `mix-${i}`)
+  await until('all queued before shutdown', () => fx.row()?.queued?.length === texts.length)
+  await fx.runtime.stop()
+  const path = journal()
+  const data = JSON.parse(readFileSync(path, 'utf8'))
+  assert.equal(data.inputs.length, texts.length)
+  // Force the exact field pattern observed on the production journal (P/R interleaving).
+  const pattern = ['P', 'P', 'P', 'R', 'R', 'P', 'R']
+  data.inputs.forEach((input, i) => {
+    if (pattern[i] === 'P') delete input.resumeKey
+    else input.resumeKey = 'persona-resume-review:v1'
+  })
+  writeFileSync(path, JSON.stringify(data))
+  await fx.restart()
+  assert.deepEqual(fx.row().queued, texts)
+  // With no Node policy record the first review marker locks the whole queue (fail closed).
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed', data: { delivered: 'none' } })
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+  // The Node's persisted off boundary is the authority gate; every interleaved entry drains in order.
+  mkdirSync(join(fx.dir, '.persona'), { recursive: true })
+  writeFileSync(join(fx.dir, '.persona', 'write-boundary.json'),
+    JSON.stringify({ manager_id: 'm', write_boundary: {} }), { mode: 0o600 })
+  await call('session.queue.send_now')
+  for (let i = 0; i < texts.length; i++) {
+    await until(`mixed prompt ${i + 1} sent`, () => history.prompts().length === i + 2, SLOW)
+    history.input(texts[i])
+    history.reply(`mixed reply ${i}`)
+    history.respond(i + 1)
+  }
+  await until('mixed queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', ...texts])
+})
+
+test('historical mixed queues recover from the persisted off write-boundary without a Node resume block', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  // The fixture home is fx.dir; personad writes the node policy record under <home>/.persona.
+  const personaDir = join(fx.dir, '.persona')
+  mkdirSync(personaDir, { recursive: true })
+  const boundaryFile = join(personaDir, 'write-boundary.json')
+  const envelope = kind => `<persona-context kind="message-source" title="">{"kind":"${kind}"}</persona-context>\n`
+  const texts = [envelope('supervision') + 'off one', envelope('conversation') + 'off two', envelope('supervision') + 'off three']
+  for (let i = 0; i < texts.length; i++) await queue(texts[i], `off-${i}`)
+  await until('queued', () => fx.row()?.queued?.length === texts.length)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  data.inputs[1].resumeKey = 'persona-resume-review:v1'
+  delete data.inputs[2].resumeKey
+  writeFileSync(journal(), JSON.stringify(data))
+  // The live machine record is {"write_boundary":{}} (mode absent => off).
+  writeFileSync(boundaryFile, JSON.stringify({ manager_id: 'm', write_boundary: {}, updated_at: new Date().toISOString() }), { mode: 0o600 })
+  await fx.restart()
+  // No `resume` field is sent by an older/current Node path: the persisted record is the gate.
+  await call('session.queue.send_now')
+  for (let i = 0; i < texts.length; i++) {
+    await until(`off prompt ${i + 1} sent`, () => history.prompts().length === i + 2, SLOW)
+    history.input(texts[i])
+    history.reply(`off reply ${i}`)
+    history.respond(i + 1)
+  }
+  await until('off queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', ...texts])
+})
+
+test('a persisted enabled write boundary keeps historical review queues gated', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  const personaDir = join(fx.dir, '.persona')
+  mkdirSync(personaDir, { recursive: true })
+  await queue('Protected one', 'prot-1', { context: 'live snapshot', assistant_write_boundary: false, assistant_write_generation: 7 })
+  await until('queued', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.equal(data.inputs[0].resumeKey, 'persona-resume-review:v1')
+  writeFileSync(journal(), JSON.stringify(data))
+  // An enabled/confirm boundary record must fail closed even though the journal marker is opaque.
+  writeFileSync(join(personaDir, 'write-boundary.json'), JSON.stringify({
+    manager_id: 'm', write_boundary: { mode: 'enforce', ossandbox: false },
+  }), { mode: 0o600 })
+  await fx.restart()
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed', data: { delivered: 'none' } })
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+})
+
+test('a failed whole-queue migration does not persist upgraded keys before the blocking entry is edited away', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  const personaDir = join(fx.dir, '.persona')
+  mkdirSync(personaDir, { recursive: true })
+  // Two historical review heads followed by an un-recoverable orchestrator tail.
+  await queue('Review head one', 'partial-one')
+  await queue('Review head two', 'partial-two')
+  await queue('Orchestrator tail', 'partial-three', { orchestrator: { planner: 'p' } })
+  await until('three queued before shutdown', () => fx.row()?.queued?.length === 3)
+  await fx.runtime.stop()
+  const path = journal()
+  const data = JSON.parse(readFileSync(path, 'utf8'))
+  assert.equal(data.inputs.length, 3)
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  data.inputs[1].resumeKey = 'persona-resume-review:v1'
+  data.inputs[2].resumeKey = 'persona-resume-review:orchestrator:v1'
+  writeFileSync(path, JSON.stringify(data))
+  // The Node record currently proves the boundary is off, so the first two heads are eligible.
+  writeFileSync(join(personaDir, 'write-boundary.json'),
+    JSON.stringify({ manager_id: 'm', write_boundary: {} }), { mode: 0o600 })
+  await fx.restart()
+  // The orchestrator tail fails the all-or-nothing validation; nothing is dispatched.
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed', data: { delivered: 'none' } })
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+  // Remove only the blocking tail through queue.edit, exactly as the UI recovery path does.
+  await call('session.queue.edit', { keep: [0, 1] })
+  // The earlier review markers must survive the failed migration and the edit persistence.
+  const afterEdit = JSON.parse(readFileSync(path, 'utf8'))
+  assert.equal(afterEdit.inputs.length, 2)
+  assert.equal(afterEdit.inputs[0].resumeKey, 'persona-resume-review:v1')
+  assert.equal(afterEdit.inputs[1].resumeKey, 'persona-resume-review:v1')
+  // If the off proof is later revoked (boundary enabled) and the companion restarts, the two heads
+  // must still be review-gated rather than accepted as fingerprints migrated during the failed pass.
+  writeFileSync(join(personaDir, 'write-boundary.json'),
+    JSON.stringify({ manager_id: 'm', write_boundary: { mode: 'enforce' } }), { mode: 0o600 })
+  await fx.restart()
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed', data: { delivered: 'none' } })
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+})
+
+test('the write-boundary record resolves through PERSONA_HOME like the Node state directory', async t => {
+  const customRoot = join(tmpdir(), `agy-custom-home-${process.pid}-${Date.now()}`)
+  mkdirSync(customRoot, { recursive: true })
+  t.after(() => rmSync(customRoot, { recursive: true, force: true }))
+  // The fixture passes env to createAgyRuntime; identity.stateDir honors PERSONA_HOME. The default
+  // fixture home record below says enforce (the old hard-coded path), while the PERSONA_HOME root the
+  // Node actually writes says off and must be the one read.
+  const fx = await startFixture(t, {}, { env: { PERSONA_HOME: customRoot } })
+  const history = heldPromptExport(fx)
+  const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Opening turn', client_msg_id: 'open' })
+  await until('first prompt held by ACP', () => history.prompts().length === 1, SLOW)
+  history.input('Opening turn')
+  const brain = join(fx.agyDir, 'brain', SESSION)
+  const journal = () => join(brain, readdirSync(brain).find(name => name.startsWith('.persona-queue-')))
+  // Wrong-root record (must not be read): enforce under the fixture home's default state root.
+  mkdirSync(join(fx.dir, '.persona'), { recursive: true })
+  writeFileSync(join(fx.dir, '.persona', 'write-boundary.json'),
+    JSON.stringify({ manager_id: 'm', write_boundary: { mode: 'enforce' } }), { mode: 0o600 })
+  // Correct PERSONA_HOME record: off.
+  writeFileSync(join(customRoot, 'write-boundary.json'),
+    JSON.stringify({ manager_id: 'm', write_boundary: {} }), { mode: 0o600 })
+  await call('session.send', { assistant: true, text: 'Custom root head', client_msg_id: 'custom-1' })
+  await until('custom-root head queued', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  await call('session.queue.send_now')
+  await until('head recovered via PERSONA_HOME off record', () => history.prompts().length === 2, SLOW)
+  history.input('Custom root head')
+  history.reply('Ok')
+  history.respond(1)
+  await until('custom-root queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Custom root head'])
+  rmSync(customRoot, { recursive: true, force: true })
+})
+
+test('a stored resumeKey that no longer matches current settings still refuses Send Now for review', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  await queue('Settings drifted', 'drift-one')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const path = journal()
+  const data = JSON.parse(readFileSync(path, 'utf8'))
+  assert.match(data.inputs[0].resumeKey, /^[0-9a-f]{64}$/)
+  data.inputs[0].resumeKey = '0'.repeat(64) // A different settings/authority fingerprint.
+  writeFileSync(path, JSON.stringify(data))
+  await fx.restart()
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed', data: { delivered: 'none' } })
+  assert.deepEqual(fx.rejections, [rejection('send_now', 'queue_changed', 'fingerprint_mismatch', 1)])
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+})
+
+test('the original six-element #31491 fingerprint stays valid after the seven-element upgrade', async t => {
+  const { fx, history, call, queue, journal } = await heldQueue(t)
+  await queue('Old fingerprint entry', 'old-key-one')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const path = journal()
+  const data = JSON.parse(readFileSync(path, 'utf8'))
+  const { createHash } = await import('node:crypto')
+  const { readFileSync: rf } = await import('node:fs')
+  const sessionState = JSON.parse(rf(join(fx.agyDir, 'brain', SESSION, '.persona-session.json'), 'utf8'))
+  // restoreQueue rebuilds params without effort; the fingerprint falls back to the mode the fake
+  // ACP reports (its fixed thought_level is "medium"). Model is absent -> JSON null.
+  const legacy = createHash('sha256')
+    .update(JSON.stringify([sessionState.cwd, true, '', 'default', null, 'medium']))
+    .digest('hex')
+  assert.match(legacy, /^[0-9a-f]{64}$/)
+  data.inputs[0].resumeKey = legacy
+  writeFileSync(path, JSON.stringify(data))
+  await fx.restart()
+  assert.deepEqual(fx.row().queued, ['Old fingerprint entry'])
+  // The old encoding must be accepted without a Node resume block and canonicalized to the new one.
+  await call('session.queue.send_now')
+  await until('old-fingerprint head sent', () => history.prompts().length === 2, SLOW)
+  history.input('Old fingerprint entry')
+  history.reply('Recovered')
+  history.respond(1)
+  await until('queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Old fingerprint entry'])
 })
 
 test('cold queue returns main Assistant inputs for a fresh node request in order', async t => {
@@ -474,6 +4228,10 @@ test('cold queue never acknowledges a failed write, edits only after commit and 
   const failure = { code: 'queue_unavailable', data: { delivered: 'none' } }
   await assert.rejects(call('session.send', { text: 'No receipt', client_msg_id: 'failed' }), failure)
   await assert.rejects(call('session.queue.edit', { keep: [1] }), failure)
+  assert.deepEqual(fx.rejections, [
+    rejection('send', 'queue_unavailable', 'checkpoint_error', 2),
+    rejection('edit_queue', 'queue_unavailable', 'checkpoint_error', 2),
+  ])
   history.reply('Done')
   history.respond(0)
   await until('failed head stopped without draining the tail', () => fx.runtime.idle() && fx.row()?.turn_error, SLOW)
@@ -510,6 +4268,7 @@ test('cold queue rejects a symlink even if the target contains a valid backup', 
   assert.equal(fx.row().queued, undefined)
   await assert.rejects(call('session.queue.send_now'), { code: 'queue_unavailable' })
   await assert.rejects(call('session.send', { text: 'A new request' }), { code: 'queue_unavailable' })
+  assert.deepEqual(fx.rejections, Array(2).fill(rejection('check_queue', 'queue_unavailable', 'unreadable_snapshot', 0)))
   assert.match(readFileSync(backup, 'utf8'), /Keep this input/)
 })
 
@@ -606,7 +4365,10 @@ test('a late reply to the held first ACP prompt cannot settle or displace the ha
   assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
 })
 
-test('incompatible queue heads get a retryable undelivered receipt while the native prompt stays open', async (t) => {
+// #32474: background work holds the native request open and the message cannot join it. The refusal says so
+// (reason background_tasks, which the node words with the session's background tasks) and is not a failed turn, and
+// the Persona message leaves the queue: the hub keeps it and sends it again once the work ends.
+test('incompatible queue heads are refused for background work and left to the hub while the native prompt stays open', async (t) => {
   for (const [boundary, change, rpc] of [
     ['model', { model: 'other-model' }, 'session/set_model'],
     ['permission mode', { mode: 'plan' }, 'session/set_mode'],
@@ -627,20 +4389,18 @@ test('incompatible queue heads get a retryable undelivered receipt while the nat
       const writes = fx.calls().filter(call => call.method === rpc).length
       const text = 'Keep this message for safe delivery.'
       const params = { session_id: fx.pid, assistant: true, text, client_msg_id: 'queued-example', ...change }
-      const busy = {
-        code: 'busy', data: { delivered: 'none', reason: 'agy_prompt_busy', retryable: true },
-      }
-      await assert.rejects(fx.n.peer.call('session.send', params), busy)
-      await until('the queue retains the undelivered message', () => fx.row()?.queued?.[0] === text)
-      assert.equal(fx.row().status, 'done')
+      await assert.rejects(fx.n.peer.call('session.send', params), BACKGROUND_BUSY)
+      await until('the refused message leaves the queue', () => fx.row()?.status === 'done' && !fx.row().queued)
+      assert.equal(fx.row().turn_error, undefined, 'waiting for background work is not a failed model request')
       assert.equal(fx.calls().filter(call => call.method === rpc).length, writes)
       assert.deepEqual(history.prompts(), ['Hold the native request'])
-      await assert.rejects(fx.n.peer.call('session.queue.send_now', { session_id: fx.pid }), busy)
       assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
 
-      assert.equal((await fx.n.peer.call('session.send', params)).queued, true, 'same message id still names the retained head')
       history.respond(0)
-      await until('the retained head enters after the native request ends', () => history.prompts().length === 2, SLOW)
+      await until('the native request ends', () => fx.runtime.idle(), SLOW)
+      const sent = fx.n.peer.call('session.send', params)
+      await until('the kept message enters as a new turn', () => history.prompts().length === 2, SLOW)
+      await sent
       assert.deepEqual(history.prompts(), ['Hold the native request', text])
       assert.ok(fx.calls().filter(call => call.method === rpc).length > writes, 'the new configuration is applied before delivery')
       history.input(text)
@@ -648,8 +4408,286 @@ test('incompatible queue heads get a retryable undelivered receipt while the nat
       await until('retained message settles', () => fx.row()?.status === 'done' && history.marker() && history.marker() !== original)
       const items = (await fx.n.peer.call('session.items', { session_id: fx.pid, limit: 20 })).items
       assert.deepEqual(items.filter(item => item.text === text).map(item => item.client_msg_id), ['queued-example'])
+      assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
     })
   }
+})
+
+// #33670: when an incompatible assistant head expires and leaves the queue, PromptSession.next() must immediately
+// re-evaluate the newly promoted head so a compatible follow-up hands off instead of parking without a timer.
+test('compatible follow-up hands off immediately after an incompatible assistant head expires', async (t) => {
+  const fx = await startFixture(t, {}, {
+    promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Hold the native request' })
+  await until('initial prompt written', () => history.prompts().length === 1)
+  history.input('Hold the native request')
+  history.reply('The foreground reply is complete.')
+  await until('foreground releases before the native reply', () => fx.row()?.status === 'done' && history.marker())
+
+  const firstText = 'Incompatible head.'
+  const secondText = 'Compatible follow-up.'
+  const first = fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text: firstText, client_msg_id: 'q-incompat', model: 'other-model',
+  })
+  await until('incompatible head queued', () => fx.row()?.queued?.[0] === firstText)
+  const second = fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text: secondText, client_msg_id: 'q-compat',
+  })
+
+  await assert.rejects(first, BACKGROUND_BUSY)
+  await until('compatible follow-up hands off onto the open prompt', () => history.prompts().length === 2, 1_500)
+  await second
+  assert.deepEqual(history.prompts(), ['Hold the native request', secondText])
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+
+  history.input(secondText)
+  history.reply('Follow-up finished.')
+  await until('follow-up settles', () => fx.row()?.status === 'done' && !fx.row().queued)
+  history.respond(0)
+  await until('the native request ends', () => fx.runtime.idle(), SLOW)
+})
+
+// #32423: a message already answered queued stays behind background work. A plain Send now no longer
+// throws background_tasks when the held prompt can be cancelled safely: it cancels the hold once and the
+// unchanged FIFO pump admits the preserved head as a new turn (the head carries its own model). The
+// explicit stop_background path converges on the same result. If the owner simply lets the work finish,
+// the natural completion releases the head with no cancellation.
+test('Send now behind background work cancels the safe hold and admits the FIFO head; stop_background and natural end converge', async (t) => {
+  for (const trigger of ['send_now', 'stop_background', 'natural_end']) {
+    await t.test(trigger, async (t) => {
+      const fx = await startFixture(t, {}, {
+        promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+      })
+      const history = heldPromptExport(fx)
+      await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Start background work' })
+      await until('initial prompt written', () => history.prompts().length === 1)
+      const text = 'Use the other model next.'
+      const queued = await fx.n.peer.call('session.send', { session_id: fx.pid, assistant: true, text, client_msg_id: 'q-other', model: 'other-model' })
+      assert.equal(queued.queued, true)
+      history.input('Start background work')
+      history.reply('Started; it keeps running in the background.')
+      await until('foreground releases with the head waiting', () => fx.row()?.status === 'done' && fx.row().queued?.[0] === text && history.marker())
+      await new Promise(resolve => setTimeout(resolve, 200)) // past the settle window: the head cannot join
+      assert.equal(fx.row().turn_error, undefined)
+      const cancelCount = () => fx.calls().filter(call => call.method === 'session/cancel').length
+      const cancelsBefore = cancelCount()
+
+      if (trigger === 'send_now') {
+        // The #32423 escape: resolves instead of rejecting, cancels the held wait once.
+        await fx.n.peer.call('session.queue.send_now', { session_id: fx.pid })
+        await until('send_now records exactly one session/cancel', () => cancelCount() === cancelsBefore + 1, SLOW)
+      } else if (trigger === 'stop_background') {
+        await fx.n.peer.call('session.queue.send_now', { session_id: fx.pid, stop_background: true })
+        await until('stop_background records exactly one session/cancel', () => cancelCount() === cancelsBefore + 1, SLOW)
+      } else {
+        // Owner declines the forced stop: let the held native request finish naturally.
+        history.respond(0)
+      }
+      await until('the head enters as a new turn', () => history.prompts().length === 2, SLOW)
+      assert.deepEqual(history.prompts(), ['Start background work', text])
+      assert.equal(cancelCount(),
+        trigger === 'natural_end' ? cancelsBefore : cancelsBefore + 1)
+      assert.ok(fx.calls().some(call => call.method === 'session/set_model'), 'the head runs on its own model')
+      history.input(text, 'q-other')
+      history.reply('Now on the other model.')
+      await until('the new turn settles', () => fx.row()?.status === 'done' && !fx.row().queued && !fx.row().turn_error, SLOW)
+    })
+  }
+})
+
+// The busy rejection survives only when the held wait cannot be cancelled safely, e.g. an owner question
+// is outstanding on the background-held prompt. The pure decision matrix is covered in turn-machine.test.js;
+// this pins the RPC contract. The head is enqueued before the foreground reply (so it carries no delivery
+// reject and survives the native compatibility timeout) and uses another model, so it cannot be handed off.
+test('Send now stays busy behind an unsafe-to-cancel held prompt with an open permission ask', async (t) => {
+  const fx = await startFixture(t, {}, {
+    promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Start a question' })
+  await until('initial prompt written', () => history.prompts().length === 1)
+  const text = 'Queued while the question waits.'
+  const queued = await fx.n.peer.call('session.send', { session_id: fx.pid, assistant: true, text, client_msg_id: 'q-ask', model: 'other-model' })
+  assert.equal(queued.queued, true)
+  history.input('Start a question')
+  history.reply('Foreground done; a background permission question is pending.')
+  await until('foreground releases with the held prompt open and the head queued', () =>
+    fx.row()?.status === 'done' && fx.row().queued?.[0] === text && history.marker(), SLOW)
+  // The held background request raises an owner question after release. Hang the hub answer so the ask
+  // remains in the runtime's permission map (cancel is unsafe while it is outstanding).
+  fx.n.resolve = () => new Promise(() => {})
+  fx.pushUpdate({ raisePermission: true })
+  await until('permission card raised for the held request', () => fx.n.asked.length === 1, SLOW)
+  await new Promise(resolve => setTimeout(resolve, 200))
+  await assert.rejects(fx.n.peer.call('session.queue.send_now', { session_id: fx.pid }), BACKGROUND_BUSY)
+  assert.equal(fx.row().queued?.[0], text, 'an unsafe Send now keeps the message queued')
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+})
+
+// The hub keeps a refused Persona message, so the runtime's queue can be empty when the owner stops the background
+// work: stop_background still ends the held request, and the message the hub sends again starts a new turn.
+test('stop_background with nothing queued ends the held request so the kept message goes in next', async (t) => {
+  const fx = await startFixture(t, {}, {
+    promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Hold the native request' })
+  await until('initial prompt written', () => history.prompts().length === 1)
+  history.input('Hold the native request')
+  history.reply('Done in the foreground.')
+  await until('foreground releases', () => fx.row()?.status === 'done' && history.marker())
+  const params = { session_id: fx.pid, assistant: true, text: 'Kept by the hub', client_msg_id: 'kept-1', mode: 'plan' }
+  await assert.rejects(fx.n.peer.call('session.send', params), BACKGROUND_BUSY)
+  await until('nothing stays queued', () => !fx.row()?.queued)
+
+  await fx.n.peer.call('session.queue.send_now', { session_id: fx.pid, stop_background: true })
+  await until('the held request ends', () => fx.runtime.idle(), SLOW)
+  assert.equal(fx.calls().filter(call => call.method === 'session/cancel').length, 1)
+  const sent = fx.n.peer.call('session.send', params)
+  await until('the kept message starts a new turn', () => history.prompts().length === 2, SLOW)
+  await sent
+  assert.deepEqual(history.prompts(), ['Hold the native request', 'Kept by the hub'])
+  await fx.n.peer.call('session.queue.send_now', { session_id: fx.pid, stop_background: true })
+  assert.equal(fx.calls().filter(call => call.method === 'session/cancel').length, 1, 'a turn that runs is not stopped this way')
+})
+
+test('compaction checkpoint with an open native prompt keeps the queued continuation on the live MCP receipt and resumes only on the first independent turn', async (t) => {
+  const fx = await startFixture(t, { confirmMcp: true }, {
+    verifyPersonaMcp: true, promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  const send = (text, id) => fx.n.peer.call('session.send', { session_id: fx.pid, assistant: true, text, client_msg_id: id })
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Open background work' })
+  await until('turn 1 prompt held by ACP', () => history.prompts().length === 1, SLOW)
+  await until('initial MCP receipt is live', () => receiptPaths(fx).some(p => existsSync(p)), SLOW)
+
+  // Turn 1 exports a compaction checkpoint and its foreground reply releases while the ACP prompt stays held.
+  history.input('Open background work')
+  history.reply('Foreground answer.')
+  history.checkpoint()
+  await until('turn 1 releases while the native prompt stays open', () => fx.row()?.status === 'done' && history.marker(), SLOW)
+  // Let the scheduler park on the open PromptSession with the deferred finish pending.
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  // Queue turn 2 after release: native.next admits it as a continuation before the deferred finish() runs,
+  // which is exactly the ordering that used to delete the live receipt and poison the head.
+  const turn2Sent = send('Queued continuation', 'q-cont')
+  await until('queued turn 2 is sent as a continuation', () => history.prompts().length === 2, SLOW)
+  assert.equal(history.prompts()[1], 'Queued continuation')
+  await turn2Sent
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+  assert.equal((fx.row()?.turn_error || '').includes('Persona tools'), false)
+
+  // Complete turn 2's own request; the held first request (the background keepalive) still keeps native open.
+  history.input('Queued continuation')
+  history.reply('Continuation answer.')
+  history.respond(1)
+  await new Promise((resolve) => setTimeout(resolve, 120))
+
+  // Closing the held native prompt flushes the deferred invalidation; the next message is an independent turn.
+  const resumesBeforeClose = fx.calls().filter(call => call.method === 'session/resume').length
+  history.respond(0)
+  await until('runner drains after the native prompt closes', () => fx.runtime.idle(), SLOW)
+  const resumesAtClose = fx.calls().filter(call => call.method === 'session/resume').length
+  assert.ok(resumesAtClose >= resumesBeforeClose)
+
+  const turn3 = send('Independent after close', 'q-indep')
+  await until('independent turn 3 is sent', () => history.prompts().length === 3, SLOW)
+  await turn3
+  assert.ok(
+    fx.calls().filter(call => call.method === 'session/resume').length > resumesAtClose,
+    'the first independent turn must session/resume to reconfirm MCP',
+  )
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+  assert.equal((fx.row()?.turn_error || '').includes('Persona tools'), false)
+
+  history.input('Independent after close')
+  history.reply('Recovered answer.')
+  history.respond(2)
+  await until('independent turn settles', () => fx.runtime.idle(), SLOW)
+})
+
+test('a compaction checkpoint with no queued turn invalidates after the native prompt closes and the next message resumes MCP', async (t) => {
+  const fx = await startFixture(t, { confirmMcp: true }, {
+    verifyPersonaMcp: true, promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Compact then idle' })
+  await until('turn 1 prompt held by ACP', () => history.prompts().length === 1, SLOW)
+  await until('initial MCP receipt is live', () => receiptPaths(fx).some(p => existsSync(p)), SLOW)
+
+  history.input('Compact then idle')
+  history.reply('Answer before compaction.')
+  history.checkpoint()
+  await until('turn 1 releases with a checkpoint', () => fx.row()?.status === 'done' && history.marker(), SLOW)
+
+  const resumesBeforeClose = fx.calls().filter(call => call.method === 'session/resume').length
+  history.respond(0)
+  await until('runner drains after close', () => fx.runtime.idle(), SLOW)
+
+  await fx.n.peer.call('session.send', { session_id: fx.pid, assistant: true, text: 'Next message', client_msg_id: 'next-1' })
+  await until('next turn is sent', () => history.prompts().length === 2, SLOW)
+  assert.ok(
+    fx.calls().filter(call => call.method === 'session/resume').length > resumesBeforeClose,
+    'the next independent turn must session/resume to reconfirm MCP',
+  )
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+
+  history.input('Next message')
+  history.reply('Next answer.')
+  history.respond(1)
+  await until('next turn settles', () => fx.runtime.idle(), SLOW)
+})
+
+test('a dead MCP receipt while the native prompt is open returns retryable busy instead of poisoning a continuation, then resumes after close', async (t) => {
+  const fx = await startFixture(t, { confirmMcp: true }, {
+    verifyPersonaMcp: true, promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Hold with a failing proxy' })
+  await until('turn 1 prompt held by ACP', () => history.prompts().length === 1, SLOW)
+  await until('initial MCP receipt is live', () => receiptPaths(fx).some(p => existsSync(p)), SLOW)
+
+  history.input('Hold with a failing proxy')
+  history.reply('Foreground answer.')
+  await until('turn 1 releases while the native prompt stays open', () => fx.row()?.status === 'done' && history.marker(), SLOW)
+
+  // The proxy dies / its receipt is invalid while the session is still open.
+  fx.setControl({ confirmMcp: true, badMcp: true })
+  for (const path of receiptPaths(fx)) writeFileSync(path, 'proxy_exited')
+
+  const params = { session_id: fx.pid, assistant: true, text: 'Deliver despite the proxy', client_msg_id: 'dead-receipt' }
+  const busyStarted = Date.now()
+  await assert.rejects(fx.n.peer.call('session.send', params), BACKGROUND_BUSY)
+  const busyElapsed = Date.now() - busyStarted
+  // The eligibility gate must hold the head for the settle window and only then return the retryable busy,
+  // rather than wrongly dispatching a continuation that fails verifyMcp and poisons steerFailed.
+  assert.ok(busyElapsed >= 90, `expected the scheduler settle delay (~120ms), got ${busyElapsed}ms`)
+  await until('the refused message is left to the hub that keeps it (#32474)', () => !fx.row()?.queued, SLOW)
+  assert.equal(history.prompts().length, 1, 'the head must never be sent as a doomed continuation')
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+
+  // Restore a healthy proxy for the resume that follows the native prompt closing.
+  fx.setControl({ confirmMcp: true })
+  const resumesBeforeClose = fx.calls().filter(call => call.method === 'session/resume').length
+  history.respond(0)
+  await until('the native prompt closes', () => fx.runtime.idle(), SLOW)
+  const sent = fx.n.peer.call('session.send', params)
+  await until('the kept message is delivered as an independent turn', () => history.prompts().length === 2, SLOW)
+  await sent
+  assert.ok(
+    fx.calls().filter(call => call.method === 'session/resume').length > resumesBeforeClose,
+    'closing the native prompt must resume and reconfirm MCP',
+  )
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+
+  history.input('Deliver despite the proxy')
+  history.reply('Recovered delivery.')
+  history.respond(1)
+  await until('recovered turn settles', () => fx.runtime.idle(), SLOW)
+  assert.equal((fx.row()?.turn_error || '').includes('Persona tools'), false)
 })
 
 test('flushes turn 1 output immediately and publishes synthetic USER_INPUT for queued turn 2 before delayed setup completes', async (t) => {
@@ -850,7 +4888,10 @@ test('keeps steering after a foreground reply settles while a background command
 
   const sendSteer = (text) => fx.n.peer.call('session.send', { session_id: fx.pid, text, steer: true, ...opts })
   const first = 'Tell me the next step.'
-  assert.deepEqual(await sendSteer(first), { ok: true })
+  // handed to the open prompt, it is answered once sent, with its marks on the way (#36136)
+  const { timing: steerTiming, ...steered } = await sendSteer(first)
+  assert.deepEqual(steered, { ok: true })
+  assert.equal(typeof steerTiming?.sent, 'number')
   await until('first steer reached ACP', () => prompts().length === 2)
   assert.equal(readFileSync(marker, 'utf8').trim(), '', 'the old reply must stop settling the resumed turn')
   const resumedReply = 'Review the output.'
@@ -955,9 +4996,11 @@ test('publishes foreground completion after repeated background task wakes and a
   assert.equal(fx.runtime.idle(), false, 'the ACP request still owns the background command')
 
   const relay = 'Please summarize both reports.'
-  assert.deepEqual(await fx.n.peer.call('session.send', {
+  const { timing: relayTiming, ...relayed } = await fx.n.peer.call('session.send', {
     session_id: fx.pid, text: relay, client_msg_id: 'relay-example', ...opts,
-  }), { ok: true })
+  })
+  assert.deepEqual(relayed, { ok: true })
+  assert.equal(typeof relayTiming?.sent, 'number', 'handed to the open prompt, it is answered once sent (#36136)')
   await until('the relay reaches the same ACP as the first prompt', () => prompts().length === 2)
   const queued = ['Compare the reports.', 'List any follow-up actions.']
   for (const text of queued) {
@@ -2327,3 +6370,115 @@ test('mid-turn session.modes keeps active turn steer options in sync', async (t)
   })
 })
 
+test('Send Now verified-off profile injection clears historical markers without a disk record', async t => {
+  // P1 follow-up to #34785/#35093: after a cold companion restart the Node sends the current
+  // verified write-boundary profile on session.queue.send_now. A verified-off profile (false +
+  // positive generation) is fresh authority, so review/keyless markers migrate without any
+  // persisted write-boundary record.
+  const { fx, history, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Fresh off one', 'fresh-off-1')
+  await queue('Fresh off two', 'fresh-off-2')
+  await until('both queued before shutdown', () => fx.row()?.queued?.length === 2)
+  await fx.runtime.stop()
+  const path = journal()
+  const data = JSON.parse(readFileSync(path, 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  delete data.inputs[1].resumeKey
+  writeFileSync(path, JSON.stringify(data))
+  await fx.restart()
+  await call('session.queue.send_now', { assistant_write_boundary: false, assistant_write_generation: 42 })
+  await until('first head drained with fresh off authority', () => history.prompts().length === 2, SLOW)
+  history.input('Fresh off one')
+  history.reply('One')
+  history.respond(1)
+  await until('second head drained', () => history.prompts().length === 3, SLOW)
+  history.input('Fresh off two')
+  history.reply('Two')
+  history.respond(2)
+  await until('queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Fresh off one', 'Fresh off two'])
+  const migrated = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.ok(migrated.inputs.every(i => typeof i.resumeKey === 'string' && i.resumeKey.length === 64))
+})
+
+test('Send Now verified-enforce profile migrates markers and drains into the write gate', async t => {
+  // A fresh verified-enforce profile is current authority: the stale marker clears and the queue
+  // drains; execution keeps the write gate (the dedicated permission test pins the card path).
+  const { fx, history, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Enforced drain', 'enforced-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  await call('session.queue.send_now', { assistant_write_boundary: true, assistant_write_generation: 7 })
+  await until('enforced head sent after migration', () => history.prompts().length === 2, SLOW)
+  history.input('Enforced drain')
+  history.reply('Done')
+  history.respond(1)
+  await until('enforced queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Enforced drain'])
+  const migrated = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.ok(migrated.inputs.every(i => typeof i.resumeKey === 'string' && i.resumeKey.length === 64))
+})
+
+test('Send Now unverified false profile without generation stays fail-closed', async t => {
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  await queue('Unverified off', 'unverified-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  await assert.rejects(
+    call('session.queue.send_now', { assistant_write_boundary: false }),
+    { code: 'queue_changed', data: { delivered: 'none' } },
+  )
+  assert.deepEqual(fx.rejections.at(-1), rejection('send_now', 'queue_changed', 'review_key', 1))
+})
+
+
+test('verified-off Send Now restores transparent bypass without a Hub permission card', async t => {
+  // P1 contract: a verified-off profile on Send Now clears the stale-seed gate AND keeps the
+  // owner's silent bypass draining (no per-write Hub card). The fake ACP asks once for a command
+  // write; the runtime answers from bypass locally instead of calling interaction.create.
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  writeFileSync(join(fx.agyDir, 'settings.json'), JSON.stringify({ agentMode: 'bypassPermissions' }))
+  await queue('Bypass drain', 'bypass-drain-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  const askedBefore = fx.n.asked.length
+  fx.setControl({ askPermission: true })
+  await call('session.queue.send_now', { assistant_write_boundary: false, assistant_write_generation: 42 })
+  await until('bypass permission answered locally', () => fx.calls().some(c => typeof c.id === 'string' && c.id.startsWith('perm-')), SLOW)
+  assert.equal(fx.n.asked.length, askedBefore, 'verified-off bypass must not raise a Hub card')
+  const answer = fx.calls().findLast(c => typeof c.id === 'string' && c.id.startsWith('perm-'))
+  assert.deepEqual(answer?.result?.outcome, { outcome: 'selected', optionId: 'allow' })
+})
+
+test('enforced Send Now still routes writes through the Node permission gate', async t => {
+  // In bypassPermissions mode a current enforce profile keeps gateWrite on: the write reaches
+  // interaction.create (a real Hub card) rather than the local bypass shortcut.
+  const { fx, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary', 'assistant_write_profiles'])
+  writeFileSync(join(fx.agyDir, 'settings.json'), JSON.stringify({ agentMode: 'bypassPermissions' }))
+  await queue('Enforced drain', 'enforced-drain-1')
+  await until('queued before shutdown', () => fx.row()?.queued?.length === 1)
+  await fx.runtime.stop()
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  data.inputs[0].resumeKey = 'persona-resume-review:v1'
+  writeFileSync(journal(), JSON.stringify(data))
+  await fx.restart()
+  const askedBefore = fx.n.asked.length
+  fx.setControl({ askPermission: true })
+  await call('session.queue.send_now', { assistant_write_boundary: true, assistant_write_generation: 7 })
+  await until('enforced write reached the Hub gate', () => fx.n.asked.length > askedBefore, SLOW)
+  const card = fx.n.asked.at(-1)
+  assert.equal(card.session_id, fx.pid)
+  assert.ok(card.tool_name)
+})

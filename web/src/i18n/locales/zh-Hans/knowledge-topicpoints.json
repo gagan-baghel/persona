@@ -13,5 +13,9 @@
   "point_question": "待定",
   "point_plain": "知识点",
   "deep_hint": "这里已有 {levels} 层。支持多层，但建议控制在 {suggested} 层以内以方便浏览。",
-  "deep_crumb": "位于 {path}"
+  "deep_crumb": "位于 {path}",
+  "ask": "就此提问",
+  "ask_title": "把这个子主题的知识点作为上下文带到 Persona 的对话里",
+  "support_other": "{points}，来自 {count} 个来源",
+  "support_points_other": "{count} 条"
 }

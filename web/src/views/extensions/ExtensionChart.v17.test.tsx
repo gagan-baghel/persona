@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UIItem } from "../../lib/extension-ui";
+import { labelWidth } from "../../lib/extension-ui-presentation";
 import { ExtensionChart } from "./ExtensionChart";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -292,5 +293,96 @@ describe("v17 touch behavior and legacy routing", () => {
     draw({ type: "chart", kind: "line", unit: "kg", series: [{ name: "Weight", points: points([68, 68.2, 68.1, 67.9, 67.8, 67.7, 67.6]) }] });
     expect(svg().querySelector("[data-lines]")).toBeNull();
     expect(svg().querySelector("[data-chart-hit]")).not.toBeNull();
+  });
+});
+
+describe("narrow screens, a11y and defensive reading", () => {
+  it("walks the labels with the arrow keys and clears the read-out with Escape", () => {
+    draw(combo);
+    act(() => svg().focus());
+    const key = (k: string) => act(() => svg().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })));
+    key("ArrowRight");
+    expect(tip()?.textContent).toContain("D1");
+    key("ArrowRight");
+    expect(tip()?.textContent).toContain("D2");
+    key("ArrowLeft");
+    expect(tip()?.textContent).toContain("D1");
+    key("Escape");
+    expect(tip()).toBeNull();
+  });
+
+  it("draws a right-axis zero line in compact mode and both zero lines when both axes cross zero", () => {
+    draw({ type: "chart", kind: "line", right_unit: "bpm", series: [{ name: "h", axis: "right", points: points([-2, 1, -1, 2, 0, 1, -1]) }] }, true);
+    expect(svg().querySelectorAll("[data-compact-zero]")).toHaveLength(1);
+    expect(svg().querySelector("[data-compact-zero]")?.getAttribute("data-compact-zero")).toBe("right");
+    draw({ type: "chart", kind: "bar", right_unit: "bpm", series: [
+      { name: "d", kind: "bar", points: points([-3, 2, -1, 4, -2, 1, 0]) },
+      { name: "h", kind: "line", axis: "right", points: points([-62, 63, -61, 60, -59, 58, -61]) },
+    ] }, true);
+    expect(svg().querySelectorAll("[data-compact-zero]")).toHaveLength(2);
+  });
+
+  it("draws a right-axis band even without a right-axis series", () => {
+    draw({ type: "chart", kind: "line", reference_bands: [{ from: 55, to: 65, axis: "right", label: "Normal" }], series: [{ name: "w", points: points([68, 68.2, 68.1, 68.4, 68.3, 68.2, 68.5]) }] });
+    expect(svg().querySelector("[data-reference-band]")?.getAttribute("data-axis")).toBe("right");
+    const ticks = [...svg().querySelectorAll("[data-right-axis]")].map((n) => Number(n.textContent));
+    expect(Math.min(...ticks)).toBeLessThanOrEqual(55);
+    expect(Math.max(...ticks)).toBeGreaterThanOrEqual(65);
+  });
+
+  it("hugs an all-negative line instead of adding zero", () => {
+    draw({ type: "chart", kind: "line", series: [{ name: "t", points: points([-62, -60, -61, -59, -60, -61, -62]) }] });
+    const ticks = [...svg().querySelectorAll("[data-right-axis]")].map((n) => Number(n.textContent));
+    expect(Math.max(...ticks)).toBeLessThan(0);
+  });
+
+  it("draws a single-point line as one dot without a path", () => {
+    draw({ type: "chart", kind: "line", reference_lines: [{ value: 68 }], series: [{ name: "w", points: [{ label: "Today", value: 68.2 }] }] });
+    expect(svg().querySelectorAll("g[data-line-dots] circle")).toHaveLength(1);
+    expect(svg().querySelectorAll("g[data-line-series]")).toHaveLength(0);
+    expect(svg().innerHTML).not.toContain("NaN");
+  });
+
+  it("reads series of different lengths without NaN and keeps the first series' labels", () => {
+    draw({ type: "chart", kind: "line", series: [
+      { name: "long", kind: "line", points: points([1, 2, 3, 4, 5, 6, 7]) },
+      { name: "short", points: points([1, 2]) },
+      { name: "one", points: [{ label: "D1", value: 4 }] },
+    ] });
+    expect(svg().innerHTML).not.toContain("NaN");
+    pointer("pointerdown", lineX(6) - plot().x);
+    expect(tip()?.textContent).toContain("D7");
+    expect(tip()?.textContent).not.toContain("short");
+  });
+
+  it("names each axis's unit in the screen-reader table and writes a gap as a dash", () => {
+    draw({ type: "chart", kind: "bar", unit: "steps", right_unit: "bpm", series: [
+      { kind: "bar", points: points([1, 2, 3, 4, 5, 6, 7], [2]) },
+      { kind: "line", axis: "right", points: points([60, 61, 62, 63, 64, 65, 66]) },
+    ] });
+    const heads = [...host.querySelectorAll("table thead th")].map((n) => n.textContent);
+    expect(heads).toContain("steps");
+    expect(heads).toContain("bpm");
+    const cells = [...host.querySelectorAll("table tbody tr")[2].querySelectorAll("td")].map((n) => n.textContent);
+    expect(cells).toContain("—");
+  });
+
+  it("ellipsizes an x label wider than the plot instead of clipping its start", () => {
+    const long = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十";
+    draw({ type: "chart", kind: "line", series: [{ name: "s", points: [{ label: "B", value: 3 }, { label: long, value: 4 }] }] });
+    const shown = [...svg().querySelectorAll("text")].map((n) => n.textContent ?? "").find((t) => t.includes("…"));
+    expect(shown).toBeTruthy();
+    expect(labelWidth(shown!, 10.5)).toBeLessThanOrEqual(plot().width - 12);
+  });
+
+  it("truncates a long series name in the legend instead of overflowing the card", () => {
+    const long = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十";
+    draw({ type: "chart", kind: "line", series: [
+      { name: long, points: points([1, 2, 3, 4, 5, 6, 7]) },
+      { name: "B", points: points([2, 3, 4, 5, 6, 7, 8]) },
+    ] });
+    const name = [...host.querySelectorAll("span")].find((s) => s.textContent === long && s.children.length === 0);
+    expect(name?.className).toContain("truncate");
+    expect(name?.className).toContain("min-w-0");
   });
 });

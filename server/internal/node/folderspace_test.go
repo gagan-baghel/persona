@@ -208,7 +208,7 @@ func TestPlaceInFolders(t *testing.T) {
 	for i := range list {
 		kinds[i] = list[i].SpaceKind
 	}
-	placeInFolders(list, workspaces, host.Herdr, physical)
+	placeInFolders(list, workspaces, host.Herdr, physical, nil)
 	for i, w := range want {
 		s := list[i]
 		if s.SpaceID != w.id || s.SpaceName != w.name || s.SpaceIndex != w.index || s.ParentSpaceID != w.parent || s.SpaceKind != kinds[i] {
@@ -220,7 +220,7 @@ func TestPlaceInFolders(t *testing.T) {
 	// A list with no session whose space stands for a folder is not looked at: no workspace, no path.
 	n, _ := testNode(t)
 	quiet := []proto.Session{space(host.Herdr, "w1", "app"), {SessionID: "none"}}
-	n.joinFolderSpaces(quiet)
+	n.joinFolderSpaces(quiet, nil)
 	if quiet[0].SpaceID != "w1" || quiet[1].SpaceID != "" {
 		t.Errorf("a list with no folder space changed: %+v", quiet)
 	}

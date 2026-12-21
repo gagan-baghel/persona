@@ -1,4 +1,10 @@
 import { Decision, DecisionField, Wire } from './Wire';
+import {
+  DRIVER_FAMILY_CLAUDE,
+  extractDriverDescriptor,
+  resolveDriver,
+  resolveDriverDisplayTitle
+} from '../core/DriverDescriptor';
 import type {
   VoiceAutoFixCode,
   VoiceLintEditReason,
@@ -11,6 +17,7 @@ import type {
 } from './VoiceLintWire';
 import { VOICE_LINT_EDIT_REASONS } from './VoiceLintWire';
 import type {
+  ActionBatchCardView,
   OutboundSenderState,
   PermissionAnsweredEcho,
   SenderOption
@@ -18,14 +25,18 @@ import type {
 import {
   canUsePermissionOwnerPhrase,
   draftSha256,
+  isActionBatchExpired,
+  isActionBatchProposalInteraction,
   isPermissionEditedTextBlank,
   isPermissionTextEdited,
   MAX_DENY_REASON_LENGTH,
   outboundSenderErrorKey,
+  parseActionBatchSummary,
   parseSenderOptions,
   permissionAnsweredEcho,
   permissionOccurrenceKey,
   permissionOffersAlways,
+  PROPOSE_EXTERNAL_ACTIONS_TOOL,
   resolveOutboundSenderState
 } from '../core/OutboundSenders';
 import type {
@@ -70,7 +81,7 @@ export function extractOwnerApprovalPhrase(raw: Record<string, Object>): string 
   const nested = Wire.object(raw, 'interaction');
   const ix = Object.keys(nested).length > 0 ? nested : raw;
   if (Wire.text(ix, 'kind') !== 'permission' || !Wire.bool(ix, 'owner_proposal')) return '';
-  if (Wire.text(ix, 'approval_batch_id').trim()) return '';
+  if (Wire.text(ix, 'approval_batch_id').trim() || Wire.text(ix, 'tool_name').trim() === PROPOSE_EXTERNAL_ACTIONS_TOOL) return '';
   const phrases = ix['owner_approval_phrases'];
   if (!Array.isArray(phrases)) return '';
   for (const entry of phrases as Object[]) {
@@ -228,6 +239,23 @@ export function interactionIsSecretRun(request: Decision): boolean {
 
 export function interactionIsSessionReview(request: Decision): boolean {
   return request.kind === 'question' && interactionToolName(request) === SESSION_REVIEW_TOOL;
+}
+
+export function interactionIsActionBatchProposal(request: Decision): boolean {
+  return request.kind === 'permission' && isActionBatchProposalInteraction(rawInteraction(request));
+}
+
+export function interactionExpiresAt(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'expires_at').trim();
+}
+
+export function interactionActionBatchView(request: Decision, nowMs: number = Date.now()): ActionBatchCardView | undefined {
+  if (!interactionIsActionBatchProposal(request)) return undefined;
+  return parseActionBatchSummary(interactionSummary(request), interactionExpiresAt(request), nowMs);
+}
+
+export function interactionIsActionBatchExpired(request: Decision, nowMs: number = Date.now()): boolean {
+  return interactionIsActionBatchProposal(request) && isActionBatchExpired(interactionExpiresAt(request), nowMs);
 }
 
 export function interactionSummary(request: Decision): string {
@@ -675,40 +703,57 @@ export function interactionQuestionHeading(
   const sessionLabel = Wire.text(session, 'agent_label').trim();
   const sessionLauncher = Wire.text(session, 'launcher').trim();
   const taskLabel = taskAgent ? (Wire.text(taskAgent, 'agent_label') || Wire.text(taskAgent, 'agent')).trim() : '';
+  const driver = extractDriverDescriptor(data) || extractDriverDescriptor(session);
 
   if (request.kind === 'question') {
     if (tool === 'ask_user' || tool.endsWith('__ask_user') || tool === 'persona_triage' ||
       tool === 'persona_tool_loop' || tool === SESSION_REVIEW_TOOL) {
       return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
     }
-    if (rawAgentLower === 'claude' || rawAgentLower === 'claude_code') {
+    if (tool === 'AskUserQuestion' && !rawAgent && !taskLabel && !driver) {
       return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
     }
-    if (rawAgentLower === 'codex') {
-      return { isClaude: false, isPersona: false, agentDisplay: 'Codex' };
-    }
-    if (tool === 'AskUserQuestion' && !rawAgent && !taskLabel) {
-      return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
-    }
-    if (!tool && !rawAgent && !rawLabel && !sessionLabel && !sessionLauncher && !taskLabel) {
+    if (!tool && !rawAgent && !rawLabel && !sessionLabel && !sessionLauncher && !taskLabel && !driver) {
       return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
     }
   }
   if (tool === 'ask_user' || tool.endsWith('__ask_user')) {
     return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
   }
-  if (rawAgentLower === 'claude' || rawAgentLower === 'claude_code') {
-    return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
-  }
-  if (rawAgentLower === 'codex') {
-    return { isClaude: false, isPersona: false, agentDisplay: 'Codex' };
-  }
   if (rawAgentLower === 'paseo' && (!rawLabel || rawLabel.toLowerCase() === 'paseo')) {
-    const resolved = sessionLabel || sessionLauncher || rawLabel || rawAgent;
-    return { isClaude: resolved.toLowerCase() === 'claude', isPersona: false, agentDisplay: resolved };
+    const resolvedName = resolveDriverDisplayTitle({
+      agent: rawAgent,
+      agentLabel: sessionLabel || rawLabel,
+      launcher: sessionLauncher,
+      driver
+    }, 'compact') || sessionLabel || sessionLauncher || rawLabel || rawAgent;
+    const isClaude = resolveDriver({ agent: resolvedName, driver }).family === DRIVER_FAMILY_CLAUDE;
+    return { isClaude, isPersona: false, agentDisplay: resolvedName };
+  }
+  if (rawAgent || driver) {
+    const resolved = resolveDriver({
+      agent: rawAgent,
+      agentLabel: rawLabel,
+      launcher: sessionLauncher,
+      driver
+    });
+    if (resolved.source === 'descriptor' && resolved.descriptor?.display_name) {
+      return {
+        isClaude: resolved.family === DRIVER_FAMILY_CLAUDE,
+        isPersona: false,
+        agentDisplay: resolved.descriptor.display_name
+      };
+    }
+    if (resolved.knownCore) {
+      return {
+        isClaude: resolved.family === DRIVER_FAMILY_CLAUDE,
+        isPersona: false,
+        agentDisplay: resolved.shortName
+      };
+    }
   }
   const fallback = rawLabel || taskLabel || rawAgent;
-  if (fallback.toLowerCase() === 'claude') {
+  if (fallback && resolveDriver(fallback).family === DRIVER_FAMILY_CLAUDE) {
     return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
   }
   return { isClaude: false, isPersona: !fallback, agentDisplay: fallback || 'Persona' };
@@ -740,7 +785,7 @@ export function interactionPermissionSubject(request:Decision):string {
 
 export function interactionSessionAllowance(request:Decision):boolean {
   const data=rawInteraction(request), agent=Wire.text(data,'agent');
-  if (request.kind!=='permission' || ['secret_run','secret_handoff'].includes(Wire.text(data,'tool_name'))) return false;
+  if (request.kind!=='permission' || ['secret_run','secret_handoff', PROPOSE_EXTERNAL_ACTIONS_TOOL].includes(Wire.text(data,'tool_name'))) return false;
   if (interactionHasSenderOptions(request) || interactionHasEditableText(request) || interactionHasVoiceLintHardBlocks(request)) return false;
   if (Wire.has(data,'always_honored')) return Wire.bool(data,'always_honored');
   if (agent && agent!=='claude') return !!Wire.text(data,'always_label').trim();

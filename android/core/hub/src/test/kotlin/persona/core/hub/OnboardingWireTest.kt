@@ -18,6 +18,7 @@ import okhttp3.mockwebserver.MockResponse
 import persona.core.hub.ProtocolCompatibilityMockServer as MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.InetAddress
 
 /**
  * The wire of the onboarding pieces (docs/assistant/onboarding.md 5.3 / 5.4): a provider from a preset with assign, the key test and
@@ -87,7 +88,10 @@ class OnboardingWireTest {
     }
 
     @Test fun aCodeForAnotherDeviceAsksForTheBrowserLinkAtTheHubsAddress() = withHub { server, http ->
-        val api = HttpDeviceSettings(server.url("/sub/").toString(), "example-token", "phone", http)
+        // The loopback IP literal, not MockWebServer's host name: that is the reverse lookup of 127.0.0.1, whatever
+        // name the hosts file gives it first (Docker Desktop adds kubernetes.docker.internal, #32438).
+        val hub = server.url("/sub/").newBuilder().host(InetAddress.getLoopbackAddress().hostAddress!!).build().toString()
+        val api = HttpDeviceSettings(hub, "example-token", "phone", http)
         val qr = """{"size":2,"rows":["10","01"]}"""
         server.enqueue(MockResponse().setBody("""{"token":"jp_example","expires_at":"2026-11-06T10:10:00+08:00","pair_url":"persona://pair?token=jp_example",
             "qr":$qr,"web_url":"https://hub.example.com/sub/#token=jp_example","web_qr":$qr}"""))
@@ -95,7 +99,7 @@ class OnboardingWireTest {
         val request = server.takeRequest()
         assertEquals("POST", request.method)
         assertEquals("/sub/api/v1/auth/pair-codes", request.path)
-        assertEquals(server.url("/sub/").toString(), JsonCodec.parseToJsonElement(request.body.readUtf8()).jsonObject["web"]!!.jsonPrimitive.content)
+        assertEquals(hub, JsonCodec.parseToJsonElement(request.body.readUtf8()).jsonObject["web"]!!.jsonPrimitive.content)
         assertEquals("persona://pair?token=jp_example", code.pairUrl)
         assertEquals(java.time.OffsetDateTime.parse("2026-11-06T10:10:00+08:00").toInstant().toEpochMilli(), code.expiresAt)
         assertEquals(listOf("10", "01"), code.qr?.rows)

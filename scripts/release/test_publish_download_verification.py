@@ -6,9 +6,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -103,7 +107,7 @@ class PublishDownloadVerificationTests(unittest.TestCase):
         }
         if fail_get:
             env["FAIL_GET"] = fail_get
-        result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=10)
+        result = subprocess.run([host_bash.bash(), "-c", script], env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(list((self.root / "tmp").iterdir()), [], "the check left temporary download files")
         return result
 
@@ -329,7 +333,7 @@ class SiteOnlyCorePreservationTests(unittest.TestCase):
             "TEST_DEPLOYED": str(self.deployed_marker),
         }
         return subprocess.run(
-            ["bash", str(self.repo / "scripts/release/publish.sh")],
+            [host_bash.bash(), str(self.repo / "scripts/release/publish.sh")],
             cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
         )
 
@@ -466,7 +470,7 @@ class FullPublishServedStateProbeTests(unittest.TestCase):
             "OUT": str(self.out),
             "TMPDIR": str(self.tmpdir),
         }
-        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run([host_bash.bash(), "-c", script], env=env, capture_output=True, text=True, timeout=30)
 
     def run_slot_probe(self, url=None, with_exit_trap=False):
         lines = [
@@ -483,7 +487,7 @@ class FullPublishServedStateProbeTests(unittest.TestCase):
             "OUT": str(self.out),
             "TMPDIR": str(self.tmpdir),
         }
-        return subprocess.run(["bash", "-c", "\n".join(lines)], env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run([host_bash.bash(), "-c", "\n".join(lines)], env=env, capture_output=True, text=True, timeout=30)
 
     def test_served_manifest_probe_accepts_200_and_404(self):
         manifest = b'{"build":202612010000,"commit":"abc123"}\n'

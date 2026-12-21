@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -81,30 +81,22 @@ func TestDirectSupervisionConfirmBypassesStaleHistoryCache(t *testing.T) {
 		_, g := directSupervisionTask(t, s, f, "conv2", "Stale durable cache direct supervision")
 		tries := relayTries(f, "conv2")
 
-		if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
-			t.Fatal("direct supervision digest was not accepted")
-		}
+		failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "direct supervision digest was not accepted")
 		stopRelayTimer(s, "conv2")
 
 		liveMu.Lock()
 		gotReads := liveReads
 		liveMu.Unlock()
-		if gotReads == 0 {
-			t.Fatal("supervision confirmation hit stale durable history cache instead of reading live transcript")
-		}
+		failSupervisionIf(t, gotReads == 0, "supervision confirmation hit stale durable history cache instead of reading live transcript")
 		if q := s.queuedFor("conv2"); q != 0 {
 			t.Fatalf("confirmed supervision send was falsely queued: queued=%d", q)
 		}
 		if got := triesOf(f, tries); len(got) != 1 || got[0] == "" {
 			t.Fatalf("direct sends = %q, want one send with once_id", got)
 		}
-		if !s.supervising("conv2") {
-			t.Fatal("confirmed supervision send lost its push hold")
-		}
+		failSupervisionIf(t, !s.supervising("conv2"), "confirmed supervision send lost its push hold")
 		receipt, err := s.toolSupervisionFinish(ctx, "conv2", json.RawMessage(`{"visibility":"silent","summary":"Reviewed task cleanly."}`))
-		if err != nil || !strings.Contains(receipt, `"visibility":"silent"`) {
-			t.Fatalf("supervision_finish failed after confirmed send: receipt=%q err=%v", receipt, err)
-		}
+		failSupervisionIf(t, err != nil || !strings.Contains(receipt, `"visibility":"silent"`), "supervision_finish failed after confirmed send: receipt=%q err=%v", receipt, err)
 	})
 
 	t.Run("logical_switched_agy_segment_keeps_retired_segment_cached", func(t *testing.T) {
@@ -114,12 +106,8 @@ func TestDirectSupervisionConfirmBypassesStaleHistoryCache(t *testing.T) {
 		active := placeholderSegment("seg-2", 2, "server", "agy-seg2", "agy", "active")
 		active.Launcher, active.SourceHistory, active.Offset = "agy", "h-agy-2", 2
 		logicalConv := db.LogicalConversation{
-			MachineID: "server",
-			SessionID: "conv2",
-			Epoch:     2,
-			History:   "logical-h2",
-			Revision:  50,
-			Segments:  []conversationlog.Segment{retired, active},
+			MachineID: "server", SessionID: "conv2", Epoch: 2, History: "logical-h2", Revision: 50,
+			Segments: []logwire.Segment{retired, active},
 		}
 		store := newLogicalHistoryMemStore(logicalConv)
 		s, f := newQuietServiceOn(t, store)
@@ -202,34 +190,22 @@ func TestDirectSupervisionConfirmBypassesStaleHistoryCache(t *testing.T) {
 
 		_, g := directSupervisionTask(t, s, f, "conv2", "Switched agy supervision")
 
-		if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
-			t.Fatal("logical supervision digest was not accepted")
-		}
+		failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "logical supervision digest was not accepted")
 		stopRelayTimer(s, "conv2")
 
 		liveMu.Lock()
 		gotActiveReads, gotRetiredReads := activeNodeReads, retiredNodeReads
 		gotSends := slices.Clone(activeSends)
 		liveMu.Unlock()
-		if gotActiveReads == 0 {
-			t.Fatal("active agy segment confirmation did not bypass stale durable history cache")
-		}
-		if gotRetiredReads != 0 {
-			t.Fatalf("retired frozen segment bypassed durable history cache: node reads=%d", gotRetiredReads)
-		}
+		failSupervisionIf(t, gotActiveReads == 0, "active agy segment confirmation did not bypass stale durable history cache")
+		failSupervisionIf(t, gotRetiredReads != 0, "retired frozen segment bypassed durable history cache: node reads=%d", gotRetiredReads)
 		if q := s.queuedFor("conv2"); q != 0 {
 			t.Fatalf("confirmed logical agy supervision was falsely queued: queued=%d", q)
 		}
-		if len(gotSends) != 1 || gotSends[0] == "" {
-			t.Fatalf("active segment sends = %q, want 1 send with once_id", gotSends)
-		}
-		if !s.supervising("conv2") {
-			t.Fatal("confirmed logical agy supervision lost its push hold")
-		}
+		failSupervisionIf(t, len(gotSends) != 1 || gotSends[0] == "", "active segment sends = %q, want 1 send with once_id", gotSends)
+		failSupervisionIf(t, !s.supervising("conv2"), "confirmed logical agy supervision lost its push hold")
 		receipt, err := s.toolSupervisionFinish(ctx, "conv2", json.RawMessage(`{"visibility":"silent","summary":"Handled silently on agy."}`))
-		if err != nil || !strings.Contains(receipt, `"visibility":"silent"`) {
-			t.Fatalf("supervision_finish failed after confirmed logical send: receipt=%q err=%v", receipt, err)
-		}
+		failSupervisionIf(t, err != nil || !strings.Contains(receipt, `"visibility":"silent"`), "supervision_finish failed after confirmed logical send: receipt=%q err=%v", receipt, err)
 	})
 }
 
@@ -290,9 +266,7 @@ func TestQueuedSupervisionConfirmBypassesStaleHistoryCache(t *testing.T) {
 	f.mu.Unlock()
 
 	_, g := directSupervisionTask(t, s, f, "conv2", "Queued stale cache supervision")
-	if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
-		t.Fatal("supervision digest was not queued while conversation was working")
-	}
+	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "supervision digest was not queued while conversation was working")
 	if q := s.queuedFor("conv2"); q != 1 {
 		t.Fatalf("queued count while working = %d, want 1", q)
 	}
@@ -311,29 +285,15 @@ func TestQueuedSupervisionConfirmBypassesStaleHistoryCache(t *testing.T) {
 	liveMu.Lock()
 	gotReads := liveReads
 	liveMu.Unlock()
-	if gotReads == 0 {
-		t.Fatal("queued supervision confirmation hit stale durable history cache")
-	}
+	failSupervisionIf(t, gotReads == 0, "queued supervision confirmation hit stale durable history cache")
 	if q := s.queuedFor("conv2"); q != 0 {
 		t.Fatalf("confirmed queued supervision remained queued: %d", q)
 	}
-	if !s.supervising("conv2") {
-		t.Fatal("confirmed queued supervision lost its push hold")
-	}
+	failSupervisionIf(t, !s.supervising("conv2"), "confirmed queued supervision lost its push hold")
 }
 
 func TestDirectSupervisionConfirmWaitsBrieflyForAsyncTranscriptFlush(t *testing.T) {
-	store := &memStore{}
-	s, f := newQuietServiceOn(t, store)
-	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
-
-	conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		conv2,
-	)
+	_, s, f, ctx, _ := conv2RelayHub(t)
 
 	// Simulate an async transcript writer (or coalesced pre-send snapshot) where
 	// assistant.send succeeds, the first two session.items reads miss, and the
@@ -375,54 +335,34 @@ func TestDirectSupervisionConfirmWaitsBrieflyForAsyncTranscriptFlush(t *testing.
 	_, g := directSupervisionTask(t, s, f, "conv2", "Delayed flush direct supervision")
 	tries := relayTries(f, "conv2")
 
-	if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
-		t.Fatal("delayed-flush direct supervision was not accepted")
-	}
+	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "delayed-flush direct supervision was not accepted")
 	stopRelayTimer(s, "conv2")
 
 	mu.Lock()
 	gotReads := reads
 	mu.Unlock()
-	if gotReads != 3 {
-		t.Fatalf("transcript reads = %d, want 3 (initial miss + settle checks)", gotReads)
-	}
+	failSupervisionIf(t, gotReads != 3, "transcript reads = %d, want 3 (initial miss + settle checks)", gotReads)
 	if q := s.queuedFor("conv2"); q != 0 {
 		t.Fatalf("delayed-flush supervision was falsely queued: queued=%d", q)
 	}
 	if got := triesOf(f, tries); len(got) != 1 || got[0] == "" {
 		t.Fatalf("direct sends = %q, want 1 send with once_id", got)
 	}
-	if !s.supervising("conv2") {
-		t.Fatal("delayed-flush confirmed supervision lost its push hold")
-	}
+	failSupervisionIf(t, !s.supervising("conv2"), "delayed-flush confirmed supervision lost its push hold")
 	receipt, err := s.toolSupervisionFinish(ctx, "conv2", json.RawMessage(`{"visibility":"silent","summary":"Flushed and confirmed."}`))
-	if err != nil || !strings.Contains(receipt, `"visibility":"silent"`) {
-		t.Fatalf("supervision_finish failed after settle confirmation: receipt=%q err=%v", receipt, err)
-	}
+	failSupervisionIf(t, err != nil || !strings.Contains(receipt, `"visibility":"silent"`), "supervision_finish failed after settle confirmation: receipt=%q err=%v", receipt, err)
 }
 
 func TestDirectSupervisionConfirmRealFailurePreservesQueueAndRetryInvariants(t *testing.T) {
 	t.Run("silent_loss_keeps_looks_1_and_retries_under_same_once_id", func(t *testing.T) {
-		store := &memStore{}
-		s, f := newQuietServiceOn(t, store)
-		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-		ctx := context.Background()
-
-		conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-		f.setSessions("server",
-			proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-			conv2,
-		)
+		store, s, f, ctx, conv2 := conv2RelayHub(t)
 		_, g := directSupervisionTask(t, s, f, "conv2", "Real silent drop task")
 		tries := relayTries(f, "conv2")
 		f.mu.Lock()
 		f.omitSentItems = true
 		f.mu.Unlock()
 
-		if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
-			t.Fatal("unconfirmed direct supervision was not persisted")
-		}
+		failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "unconfirmed direct supervision was not persisted")
 		stopRelayTimer(s, "conv2")
 
 		got := triesOf(f, tries)
@@ -430,9 +370,7 @@ func TestDirectSupervisionConfirmRealFailurePreservesQueueAndRetryInvariants(t *
 		if len(got) != 1 || msg.OnceID != got[0] || msg.TriedAt.IsZero() || msg.DoubtedAt.IsZero() || msg.Looks != 1 || msg.LookAfter.IsZero() {
 			t.Fatalf("persisted silent-drop relay = %+v, tries=%q, want Looks=1 and same once_id", msg, got)
 		}
-		if s.supervising("conv2") {
-			t.Fatal("truly unconfirmed supervision kept push hold active")
-		}
+		failSupervisionIf(t, s.supervising("conv2"), "truly unconfirmed supervision kept push hold active")
 
 		// Look 2 still misses without early resend.
 		advanceRelayLook(t, s, "conv2", 1)
@@ -456,33 +394,19 @@ func TestDirectSupervisionConfirmRealFailurePreservesQueueAndRetryInvariants(t *
 	})
 
 	t.Run("read_error_stops_immediately_without_settle_spin", func(t *testing.T) {
-		store := &memStore{}
-		s, f := newQuietServiceOn(t, store)
-		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-		ctx := context.Background()
-
-		conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-		f.setSessions("server",
-			proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-			conv2,
-		)
+		store, s, f, ctx, _ := conv2RelayHub(t)
 		_, g := directSupervisionTask(t, s, f, "conv2", "Unreadable transcript stop check")
 		f.mu.Lock()
 		f.itemsFail = 1
 		f.mu.Unlock()
 
-		if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
-			t.Fatal("unreadable transcript send was not persisted")
-		}
+		failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}), "unreadable transcript send was not persisted")
 		stopRelayTimer(s, "conv2")
 
 		f.mu.Lock()
 		reads := f.itemReads
 		f.mu.Unlock()
-		if reads != 1 {
-			t.Fatalf("transcript reads on error = %d, want 1 (no settle spin on read error)", reads)
-		}
+		failSupervisionIf(t, reads != 1, "transcript reads on error = %d, want 1 (no settle spin on read error)", reads)
 		msg := savedRelay(t, store, "conv2")
 		if msg.Looks != 1 || s.queuedFor("conv2") != 1 {
 			t.Fatalf("persisted relay on read error = %+v queued=%d, want Looks=1 queued=1", msg, s.queuedFor("conv2"))

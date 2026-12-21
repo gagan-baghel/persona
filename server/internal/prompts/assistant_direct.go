@@ -23,6 +23,25 @@ func RenderSupervisionPointer(p SupervisionParts) string {
 	return render("assistant/supervision_pointer", supervisionPointer{File: SupervisionReferenceFile, Autonomous: p.Autonomous})
 }
 
+// RenderSupervisionPointerInline renders the direct supervision pointer without instructing the model to read
+// SupervisionReferenceFile from disk. Runtimes such as Antigravity enforce hardcoded protection boundaries on
+// supervision paths and inline supervision rules via AGENTS.md instead.
+func RenderSupervisionPointerInline(p SupervisionParts) string {
+	return render("assistant/supervision_pointer", supervisionPointer{Autonomous: p.Autonomous})
+}
+
+// MatchSupervisionPointer reports whether policy is a file-backed direct supervision pointer rendered by
+// RenderSupervisionPointer, returning whether it is the autonomous variant.
+func MatchSupervisionPointer(policy string) (autonomous bool, ok bool) {
+	if policy == RenderSupervisionPointer(SupervisionParts{Autonomous: true}) {
+		return true, true
+	}
+	if policy == RenderSupervisionPointer(SupervisionParts{}) {
+		return false, true
+	}
+	return false, false
+}
+
 type snapshotDirect struct {
 	Snapshot
 	Language string

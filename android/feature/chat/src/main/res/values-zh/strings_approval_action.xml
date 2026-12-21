@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_approval_action_sentence">%1$s。</string>
+    <string name="chat_approval_action_list_separator">、</string>
+    <string name="chat_approval_action_list_and">并</string>
+    <string name="chat_approval_action_local_read">本地查看</string>
+    <string name="chat_approval_action_local_change">本地更改</string>
+
+    <string name="chat_approval_action_read_files">查看本地文件</string>
+    <string name="chat_approval_action_edit_files">修改文件</string>
+    <string name="chat_approval_action_write_files">写入文件或文件夹</string>
+    <string name="chat_approval_action_delete_files">删除文件或文件夹</string>
+    <string name="chat_approval_action_move_files">移动或重命名文件</string>
+    <string name="chat_approval_action_file_access">更改文件权限或所有者</string>
+    <string name="chat_approval_action_run_tests">运行测试或检查</string>
+    <string name="chat_approval_action_elevated_command">以管理员权限运行命令</string>
+    <string name="chat_approval_action_display_text">显示文本</string>
+    <string name="chat_approval_action_change_directory">切换工作目录</string>
+    <string name="chat_approval_action_remote_command">连接另一台电脑以运行命令或传输文件</string>
+    <string name="chat_approval_action_remote_read">从远程服务读取数据</string>
+    <string name="chat_approval_action_remote_request">发送可能上传数据或更改远程服务的请求</string>
+    <string name="chat_approval_action_remote_change">更改远程服务中的数据</string>
+    <string name="chat_approval_action_download">将远程数据下载到本地文件</string>
+    <string name="chat_approval_action_git_reset">重置 Git 更改或分支历史</string>
+    <string name="chat_approval_action_git_rebase">改写 Git 提交历史</string>
+    <string name="chat_approval_action_git_checkout">切换 Git 分支或还原文件</string>
+    <string name="chat_approval_action_git_read">查看 Git 更改或历史</string>
+    <string name="chat_approval_action_git_edit">更改本地 Git 仓库</string>
+    <string name="chat_approval_action_git_pull">拉取并合并 Git 更改</string>
+    <string name="chat_approval_action_push">将 Git 更改推送到远程仓库</string>
+    <string name="chat_approval_action_publish">发布软件包、镜像或版本</string>
+    <string name="chat_approval_action_deploy">部署或更改正在运行的服务</string>
+    <string name="chat_approval_action_send">发送或发布消息</string>
+    <string name="chat_approval_action_external">在外部服务中进行更改</string>
+    <string name="chat_approval_action_money">执行涉及资金的操作</string>
+    <string name="chat_approval_action_in_person">进行线下操作</string>
+    <string name="chat_approval_action_irreversible">进行可能无法撤销的更改</string>
+    <string name="chat_approval_action_settings">更改设置</string>
+    <string name="chat_approval_action_create_todo">创建待办</string>
+    <string name="chat_approval_action_edit_todo">更新待办</string>
+    <string name="chat_approval_action_delete_todo">删除待办</string>
+    <string name="chat_approval_action_calendar">更改日历日程</string>
+    <string name="chat_approval_action_calendar_delete">删除日历日程</string>
+    <string name="chat_approval_action_reminder">更改提醒</string>
+    <string name="chat_approval_action_move_mail">将邮件移到另一个文件夹</string>
+    <string name="chat_approval_action_transfer">在电脑之间传输文件</string>
+    <string name="chat_approval_action_unknown">执行需要核查影响的操作</string>
+
+    <string name="chat_approval_impact_push">这会把代码推送到共享仓库，有访问权限的人可以看到。</string>
+    <string name="chat_approval_impact_publish">这会发布更改，可能影响其他人。</string>
+    <string name="chat_approval_impact_deploy">这会更改共享环境，可能影响正在使用它的人。</string>
+    <string name="chat_approval_impact_remote_read">这会查询共享部署环境中的信息。</string>
+    <string name="chat_approval_impact_send">这会代你发送消息或回复。</string>
+    <string name="chat_approval_impact_external">这会以你的身份影响其他人，或更改外部共享系统。</string>
+    <string name="chat_approval_impact_money">这项更改可能影响你的费用。</string>
+    <string name="chat_approval_impact_irreversible">这项更改可能无法撤销。</string>
+    <string name="chat_approval_impact_in_person">这项更改需要你本人确认。</string>
+    <string name="chat_approval_impact_unknown">Persona 无法自动判断这项操作的影响范围。请先核对请求详情（如命令或参数），再决定是否允许。</string>
+    <string name="chat_approval_impact_confirm">确认允许</string>
+    <string name="chat_approval_impact_confirm_always">确认始终允许</string>
+    <string name="chat_approval_impact_cancel">取消</string>
+</resources>

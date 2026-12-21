@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -16,6 +18,7 @@ import (
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -32,8 +35,7 @@ func TestOrcaBackendWorkspaceLaunchCwd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, _, o, procs, home := orcaNode(t)
-			home = resolved(t, home)
-			n.home, n.dir = home, filepath.Join(home, ".persona")
+			home = moveHome(t, n, home)
 			n.shellSettled, n.readyPoll = true, time.Millisecond
 			n.claudeStart, n.claudeReady = 5*time.Second, 5*time.Second
 			h := n.hosts.Get(host.Orca).(*orcaHost)
@@ -137,7 +139,7 @@ func TestOrcaBackendWorkspaceLaunchCwd(t *testing.T) {
 				if receipt.Launch != nil {
 					t.Fatalf("closed mismatch kept a launch receipt: %+v", receipt.Launch)
 				}
-				if _, lock, err := n.pinBackendSession(t.Context(), startID, root, true); err == nil {
+				if _, lock, err := n.localWorkspace().PinBackendSession(t.Context(), startID, root, true); err == nil {
 					if lock != nil {
 						lock.Close()
 					}
@@ -176,8 +178,7 @@ func TestBackendWorkspaceLaunchAndRepositoryRouting(t *testing.T) {
 			n, f, home, runtimeHost := piHerdrNode(t)
 			// A workspace root may not pass through a symlink (managedworkspace.NoLinks), and macOS keeps t.TempDir() behind
 			// /var: take the home resolved, as workspaceTemp does for the other backend workspace tests.
-			home = resolved(t, home)
-			n.home, n.dir = home, filepath.Join(home, ".persona")
+			home = moveHome(t, n, home)
 			var urls []string
 			for _, branch := range tc.branches {
 				urls = append(urls, workspaceRemote(t, branch))
@@ -259,7 +260,7 @@ func TestBackendWorkspaceLaunchAndRepositoryRouting(t *testing.T) {
 			if r := workspaceCall(t, n, "cleanup", req); r.State != "ready" || r.Error == nil || r.Error.Code != "worktree_in_use" {
 				t.Fatal("cleanup did not preserve the active workspace", r.State, r.Error)
 			}
-			if err := n.guardBackendDeletion(root); err == nil {
+			if err := n.localWorkspace().GuardBackendDeletion(root); err == nil {
 				t.Fatal("native cleanup can remove the backend root")
 			}
 			for _, repo := range ready.Repositories {
@@ -337,8 +338,7 @@ func TestBackendWorkspaceLaunchAndRepositoryRouting(t *testing.T) {
 
 func TestBackendWorkspaceSameUseRetryRecoversConfirmedStop(t *testing.T) {
 	n, f, home, _ := piHerdrNode(t)
-	home = resolved(t, home)
-	n.home, n.dir = home, filepath.Join(home, ".persona")
+	home = moveHome(t, n, home)
 	source := localWorkspaceSource(t, n, workspaceRemote(t, "trunk"), "")
 	plan := localWorkspacePlan(t, n, source, "")
 	req := taskworkspace.Request{WorkspaceID: "ws_retry", OperationID: "op_retry", UseID: "launch_slot", Plan: plan, TaskDispatch: true}
@@ -398,7 +398,7 @@ func TestBackendWorkspaceSameUseRetryRecoversConfirmedStop(t *testing.T) {
 		t.Fatalf("same-use retry after confirmed stop failed: %v", second)
 	}
 
-	// Simulate an unconfirmed Launch receipt with only ExpectedSessionID (e.g. failure after beforeDispatch).
+	// Simulate an unconfirmed Launch receipt with only ExpectedSessionID (e.g. failure after BeforeDispatch).
 	n.state.stopped(retryID, proto.StopTaskCompleted)
 	if r := workspaceCall(t, n, "release", req); r.Error != nil || r.Launch != nil {
 		t.Fatalf("release after stop: %+v", r)
@@ -417,7 +417,7 @@ func TestBackendWorkspaceSameUseRetryRecoversConfirmedStop(t *testing.T) {
 	}
 	const expectedOnly = "33333333-3333-4333-8333-333333333333"
 	journal.Launch = &taskworkspace.Launch{UseID: req.UseID, ExpectedSessionID: expectedOnly, TaskDispatch: true}
-	if err := workspaceWrite(receiptPath, &journal); err != nil {
+	if err := localws.WriteReceipt(receiptPath, &journal); err != nil {
 		t.Fatal(err)
 	}
 
@@ -440,8 +440,7 @@ func TestBackendWorkspaceSameUseRetryRecoversConfirmedStop(t *testing.T) {
 func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) {
 	t.Run("unprepared codex confirmed close clears launch and allows launcher switch retry", func(t *testing.T) {
 		n, f, home, runtimeHost := piHerdrNode(t)
-		home = resolved(t, home)
-		n.home, n.dir = home, filepath.Join(home, ".persona")
+		home = moveHome(t, n, home)
 		n.shellSettled, n.readyPoll = true, time.Millisecond
 		withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
 
@@ -534,8 +533,7 @@ func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) 
 
 	t.Run("unprepared codex failed close stays fail-closed with operation_unknown", func(t *testing.T) {
 		n, f, home, _ := piHerdrNode(t)
-		home = resolved(t, home)
-		n.home, n.dir = home, filepath.Join(home, ".persona")
+		home = moveHome(t, n, home)
 		n.shellSettled, n.readyPoll = true, time.Millisecond
 		withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
 
@@ -606,10 +604,9 @@ func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) 
 		}
 	})
 
-	t.Run("rejectLaunch empty ID skips session index and pinned resume stays intact", func(t *testing.T) {
+	t.Run("RejectLaunch empty ID skips session index and pinned resume stays intact", func(t *testing.T) {
 		n, _, home, _ := piHerdrNode(t)
-		home = resolved(t, home)
-		n.home, n.dir = home, filepath.Join(home, ".persona")
+		home = moveHome(t, n, home)
 		source := localWorkspaceSource(t, n, workspaceRemote(t, "trunk"), "")
 		plan := localWorkspacePlan(t, n, source, "")
 		req := taskworkspace.Request{
@@ -625,29 +622,29 @@ func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) 
 		if acq := workspaceCall(t, n, "acquire", req); acq.Error != nil {
 			t.Fatalf("acquire: %v", acq.Error)
 		}
-		e, lock, err := n.lockBackendReceipt(req.WorkspaceID, "start", "")
+		e, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "start", "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer lock.Close()
 
-		b := &backendLaunch{executor: e, use: req.UseID, taskDispatch: true}
-		if err := b.beforeDispatch(""); err != nil {
+		b := e.Launch(req.UseID, true, false)
+		if err := b.BeforeDispatch(""); err != nil {
 			t.Fatal(err)
 		}
 		// Unclosed rejection with empty ID leaves Launch intact and writes no empty index.
-		if err := e.rejectLaunch("", false); err != nil {
+		if err := e.RejectLaunch("", false); err != nil {
 			t.Fatal(err)
 		}
-		if e.journal.Launch == nil {
-			t.Fatal("unclosed rejectLaunch cleared Launch")
+		if e.RecordedLaunch() == nil {
+			t.Fatal("unclosed RejectLaunch cleared Launch")
 		}
 		// Confirmed close with empty ID clears Launch and writes no empty index.
-		if err := b.clearConfirmedClosedLaunch(""); err != nil {
+		if err := b.ClearConfirmedClosedLaunch(""); err != nil {
 			t.Fatal(err)
 		}
-		if e.journal.Launch != nil {
-			t.Fatalf("confirmed close kept Launch: %+v", e.journal.Launch)
+		if e.RecordedLaunch() != nil {
+			t.Fatalf("confirmed close kept Launch: %+v", e.RecordedLaunch())
 		}
 		emptyIndex := filepath.Join(n.dir, "task-workspaces", "sessions", taskworkspace.Hash("")+".json")
 		if _, statErr := os.Stat(emptyIndex); !os.IsNotExist(statErr) {
@@ -655,18 +652,18 @@ func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) 
 		}
 
 		// Pinned resume must never clear an existing committed Launch receipt.
-		if err := b.beforeDispatch(startID); err != nil {
+		if err := b.BeforeDispatch(startID); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.recordLaunchSession(startID); err != nil {
+		if err := e.RecordLaunchSession(startID); err != nil {
 			t.Fatal(err)
 		}
-		pinned := &backendLaunch{executor: e, use: req.UseID, taskDispatch: true, pinned: true}
-		if err := pinned.clearConfirmedClosedLaunch(startID); err != nil {
+		pinned := e.Launch(req.UseID, true, true)
+		if err := pinned.ClearConfirmedClosedLaunch(startID); err != nil {
 			t.Fatal(err)
 		}
-		if e.journal.Launch == nil || e.journal.Launch.SessionID != startID {
-			t.Fatalf("pinned resume cleared committed launch: %+v", e.journal.Launch)
+		if e.RecordedLaunch() == nil || e.RecordedLaunch().SessionID != startID {
+			t.Fatalf("pinned resume cleared committed launch: %+v", e.RecordedLaunch())
 		}
 	})
 }
@@ -675,8 +672,7 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 	setupWorkspace := func(t *testing.T, wsID, opID, useID string) (*Node, *fakeHerdr, *RuntimeHost, taskworkspace.Request) {
 		t.Helper()
 		n, f, home, rh := piHerdrNode(t)
-		home = resolved(t, home)
-		n.home, n.dir = home, filepath.Join(home, ".persona")
+		home = moveHome(t, n, home)
 		plan := workspacePlan(t, home, repository.LayoutContainer)
 		req := taskworkspace.Request{
 			WorkspaceID:  wsID,
@@ -706,7 +702,7 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		journal.Launch = launch
-		if err := workspaceWrite(path, &journal); err != nil {
+		if err := localws.WriteReceipt(path, &journal); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -921,7 +917,7 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		journal.Uses = []string{"launch_active", "launch_stale"}
-		if err := workspaceWrite(path, &journal); err != nil {
+		if err := localws.WriteReceipt(path, &journal); err != nil {
 			t.Fatal(err)
 		}
 		f.reply("session.snapshot", snapshot(nil, nil, []any{
@@ -1150,7 +1146,7 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("observedLaunch ignores other todo creation_id", func(t *testing.T) {
+	t.Run("ObservedLaunch ignores other todo creation_id", func(t *testing.T) {
 		n, f, rh, req := setupWorkspace(t, "ws_obs_cid", "op_obs_cid", "launch_obs_cid")
 		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 		writeLaunch(t, n, req, &taskworkspace.Launch{UseID: req.UseID, TaskDispatch: true})
@@ -1184,17 +1180,17 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 			return false
 		})
 
-		exec, lock, err := n.lockBackendReceipt(req.WorkspaceID, "inspect", "")
+		exec, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "inspect", "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer lock.Close()
-		if got := exec.observedLaunch(t.Context()); got != nil {
-			t.Fatalf("observedLaunch adopted another to-do's session: %+v", got)
+		if got := exec.ObservedLaunch(t.Context()); got != nil {
+			t.Fatalf("ObservedLaunch adopted another to-do's session: %+v", got)
 		}
 	})
 
-	t.Run("inspectWorkspaceOccupancy includes detail reason", func(t *testing.T) {
+	t.Run("InspectWorkspaceOccupancy includes detail reason", func(t *testing.T) {
 		n, f, rh, req := setupWorkspace(t, "ws_occ_reason", "op_occ_reason", "launch_occ_reason")
 		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 
@@ -1224,17 +1220,26 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 			return false
 		})
 
-		exec, lock, err := n.lockBackendReceipt(req.WorkspaceID, "inspect", "")
+		exec, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "inspect", "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer lock.Close()
-		prob := exec.inspectWorkspaceOccupancy(t.Context())
+		prob := exec.InspectWorkspaceOccupancy(t.Context())
 		if prob == nil || prob.Code != "worktree_in_use" {
-			t.Fatalf("inspectWorkspaceOccupancy = %+v, want worktree_in_use", prob)
+			t.Fatalf("InspectWorkspaceOccupancy = %+v, want worktree_in_use", prob)
 		}
 		if !strings.Contains(prob.Reason, "agy-holder-1") || !strings.Contains(prob.Reason, req.Plan.RootPath) {
 			t.Fatalf("worktree_in_use reason = %q, want session id and path", prob.Reason)
 		}
 	})
+}
+
+// moveHome moves n to home, resolved (a workspace root may not pass through a symlink), with the generated settings a
+// start reads.
+func moveHome(t *testing.T, n *Node, home string) string {
+	home = resolved(t, home)
+	n.home, n.dir = home, filepath.Join(home, ".persona")
+	writeNodeClaudeSettings(t, n.dir, n.bin)
+	return home
 }

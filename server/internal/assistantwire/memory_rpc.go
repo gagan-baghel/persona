@@ -7,6 +7,9 @@ import (
 )
 
 const (
+	RouteGetMemoryQualitySettings   = "GET /api/v1/assistant/memory/settings"
+	RoutePutMemoryQualitySettings   = "PUT /api/v1/assistant/memory/settings"
+	RouteGetMemoryQualityReport     = "GET /api/v1/assistant/memory/quality-report"
 	RouteGetMemoryDreams            = "GET /api/v1/assistant/memory/dreams"
 	RouteUndoMemoryDream            = "POST /api/v1/assistant/memory/dreams/{id}/undo"
 	RouteGetMemoryDreamProposals    = "GET /api/v1/assistant/memory/dreams/proposals"
@@ -17,6 +20,9 @@ const (
 func init() {
 	Routes = append(Routes,
 		"PATCH /api/v1/assistant/memory/{name}",
+		RouteGetMemoryQualitySettings,
+		RoutePutMemoryQualitySettings,
+		RouteGetMemoryQualityReport,
 		RouteGetMemoryDreams,
 		RouteUndoMemoryDream,
 		RouteGetMemoryDreamProposals,

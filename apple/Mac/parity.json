@@ -26,6 +26,10 @@
       "status": "web",
       "note": "Extension UIs are web content."
     },
+    "ext-terminal": {
+      "status": "web",
+      "note": "Extension interactive terminal page opened on the web after owner confirmation."
+    },
     "file-open": {
       "status": "web",
       "note": "A tokenless hub file link (/file?…, #27877): the browser signs it with its own credential, so the Mac's token never goes into the address."
@@ -88,6 +92,10 @@
     "published": {
       "status": "web",
       "note": "Published pages: no Mac screen; listing, previewing and confirming drafts open on the web."
+    },
+    "report": {
+      "status": "web",
+      "note": "A task's Markdown report opened from a decision or acceptance card; no Mac screen."
     },
     "request": {
       "status": "web",

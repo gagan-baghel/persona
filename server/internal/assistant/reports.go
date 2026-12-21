@@ -266,7 +266,7 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 					return
 				}
 				if s.applyTaskReplyStage(ctx, current, machine, session, text, stage, link, len(accepted) > 0, legacy) {
-					go s.askAcceptance(current, machine, session, text)
+					s.tasks.turns.judging.Go(ctx, t.ID, func(ctx context.Context) { s.askAcceptance(ctx, current, machine, session, text) })
 				}
 			})
 		if err != nil {
@@ -426,6 +426,16 @@ func (st todoStage) otherPRFacts() []TodoPRStatus {
 
 const reportStagesKey = db.TodoStagesKey
 
+// putStages keeps the tasks' stages through the gate of task supervision's writes (roundbind.Judging.Write): none
+// once stopped for good, whatever context the caller has (stopTasks).
+func (s *Service) putStages(ctx context.Context, stages map[string]todoStage) error {
+	st := s.store()
+	if st == nil {
+		return nil
+	}
+	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return st.PutSetting(ctx, reportStagesKey, stages) })
+}
+
 // empty: st keeps nothing (its row can go).
 func (st todoStage) empty() bool {
 	return st.Stage == "" && st.Kind == "" && !st.Readonly && !st.ReadonlyOrigin && !st.Change && st.PR == "" && len(st.PRs) == 0 && st.Delivery == nil &&
@@ -478,8 +488,7 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 		cur.PR = replacement
 		if replacement != "" {
 			cur.PRs = slices.DeleteFunc(cur.PRs, func(p string) bool { return p == replacement })
-		}
-		if cur.PR == "" {
+		} else {
 			cur.PRs = nil
 		}
 		if cur.PRStatus != nil && (cur.PR == "" || cur.PRStatus.URL == pr) {
@@ -493,14 +502,14 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 	if removedWatch {
 		cur.Deploy, changed = nil, true
 	}
-	if (removed || removedWatch) && cur.Delivery != nil &&
-		(cur.Delivery.State == deliveryPR || cur.Delivery.State == deliveryMerged) {
+	if (removed || removedWatch) && cur.Delivery != nil && (cur.Delivery.State == deliveryPR || cur.Delivery.State == deliveryMerged) {
 		cur.Delivery = nil
 	}
 	if !changed {
 		b.mu.Unlock()
 		return nil
 	}
+	cur.Check = clearCheckEvidence(cur.Check)
 	cur.pruneDeployments()
 	if err := s.keepTodoStageLocked(ctx, id, cur); err != nil {
 		b.mu.Unlock()
@@ -706,7 +715,7 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 		t.Delivery = cur.Delivery
 		cur.applyRuntime(t)
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.todosChanged(ctx)
 	return true
 }
@@ -769,6 +778,18 @@ func (s *Service) loadStagesLocked(ctx context.Context) bool {
 	return true
 }
 
+// readonlyStage reads one persisted dispatch flag. A failed load must not
+// silently turn a read-only report into an ordinary one.
+func (s *Service) readonlyStage(ctx context.Context, id string) (bool, error) {
+	b := &s.reports
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.loadStagesLocked(ctx) {
+		return false, fmt.Errorf("could not verify the task mode; retry the report or review")
+	}
+	return b.stages[id].Readonly, nil
+}
+
 // todoStages are the kept stages, for the todos as they are read.
 func (s *Service) todoStages(ctx context.Context) map[string]todoStage {
 	b := &s.reports
@@ -803,7 +824,7 @@ func (s *Service) sendReports() {
 	if len(items) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), 60*time.Second) // none sent once stopped for good
 	defer cancel()
 	f, ready := s.chat().Features(ctx)
 	if !ready || !f.Reports {

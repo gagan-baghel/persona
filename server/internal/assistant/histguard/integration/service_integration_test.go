@@ -18,7 +18,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -36,7 +37,7 @@ type memHistoryLogicalStore struct {
 	mu          sync.Mutex
 	convs       map[[2]string]*db.LogicalConversation
 	histories   map[[2]string]*db.ConversationHistory
-	items       map[[2]string][]conversationlog.Item
+	items       map[[2]string][]logwire.Item
 	putNotify   chan error
 	putPageHook func(db.ConversationPage) error
 	histReadCh  chan string
@@ -47,7 +48,7 @@ func newMemHistoryLogicalStore() *memHistoryLogicalStore {
 		MemStore:  &platformtest.MemStore{},
 		convs:     map[[2]string]*db.LogicalConversation{},
 		histories: map[[2]string]*db.ConversationHistory{},
-		items:     map[[2]string][]conversationlog.Item{},
+		items:     map[[2]string][]logwire.Item{},
 	}
 }
 
@@ -110,7 +111,7 @@ func (s *memHistoryLogicalStore) CheckConversationEpoch(context.Context, string,
 func (s *memHistoryLogicalStore) BeginConversationSwitch(context.Context, string, string, db.ConversationSwitch) error {
 	return nil
 }
-func (s *memHistoryLogicalStore) PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error {
+func (s *memHistoryLogicalStore) PrepareConversationSegment(context.Context, string, string, string, logwire.Segment, db.SegmentRoute, int) error {
 	return nil
 }
 func (s *memHistoryLogicalStore) ActivateConversationSegment(context.Context, string, string, string, int64) error {
@@ -226,15 +227,15 @@ func (s *memHistoryLogicalStore) PutConversationPage(_ context.Context, p db.Con
 		if p.Revision > h.Revision {
 			h.Revision = p.Revision
 		}
-		var r conversationlog.Range
+		var r logwire.Range
 		r.From, r.Through = p.FromSeq, p.ThroughSeq
-		h.Coverage = conversationlog.MergeRanges(h.Coverage, r)
+		h.Coverage = logread.MergeRanges(h.Coverage, r)
 		if p.Tail {
 			end := p.ThroughSeq
 			h.TailSeq = &end
 		}
 		for _, it := range p.Items {
-			row, err := conversationlog.Bound(it)
+			row, err := logread.Bound(it)
 			if err != nil {
 				retErr = err
 				break
@@ -251,7 +252,7 @@ func (s *memHistoryLogicalStore) PutConversationPage(_ context.Context, p db.Con
 				s.items[k] = append(s.items[k], row)
 			}
 		}
-		slices.SortFunc(s.items[k], func(a, b conversationlog.Item) int {
+		slices.SortFunc(s.items[k], func(a, b logwire.Item) int {
 			if a.Item.Seq != b.Item.Seq {
 				return a.Item.Seq - b.Item.Seq
 			}
@@ -268,7 +269,7 @@ func (s *memHistoryLogicalStore) PutConversationPage(_ context.Context, p db.Con
 	return retErr
 }
 
-func (s *memHistoryLogicalStore) ConversationItems(_ context.Context, machine, session, history string, after, through, limit int, newest bool) ([]conversationlog.Item, error) {
+func (s *memHistoryLogicalStore) ConversationItems(_ context.Context, machine, session, history string, after, through, limit int, newest bool) ([]logwire.Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := [2]string{machine, session}
@@ -276,7 +277,7 @@ func (s *memHistoryLogicalStore) ConversationItems(_ context.Context, machine, s
 	if h == nil || h.History != history {
 		return nil, db.ErrConversationHistoryChanged
 	}
-	var matched []conversationlog.Item
+	var matched []logwire.Item
 	for _, row := range s.items[k] {
 		if row.Item.Seq > after && row.Item.Seq <= through {
 			matched = append(matched, row)
@@ -292,7 +293,7 @@ func (s *memHistoryLogicalStore) ConversationItems(_ context.Context, machine, s
 	return matched, nil
 }
 
-func (s *memHistoryLogicalStore) ConversationItem(_ context.Context, machine, session, history, itemID string) (*conversationlog.Item, error) {
+func (s *memHistoryLogicalStore) ConversationItem(_ context.Context, machine, session, history, itemID string) (*logwire.Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := [2]string{machine, session}
@@ -551,8 +552,8 @@ func (h *historyTestHarness) callNode(t *testing.T, machine, method string, para
 	}
 }
 
-func makeSegment(id string, ordinal int, machine, session, engine, sourceHistory string, offset int, frozenEnd *int, state string) conversationlog.Segment {
-	var seg conversationlog.Segment
+func makeSegment(id string, ordinal int, machine, session, engine, sourceHistory string, offset int, frozenEnd *int, state string) logwire.Segment {
+	var seg logwire.Segment
 	seg.ID = id
 	seg.Ordinal = ordinal
 	seg.MachineID = machine
@@ -586,7 +587,7 @@ func TestRetiredFrozenSegmentServesItemsAndFullItemFromDurableStore(t *testing.T
 		Epoch:     2,
 		Revision:  999,
 		History:   "logical-h1",
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeSegment("seg-1", 1, "server", "side-chat", "agy", "h1", 0, &frozenEnd, "retired"),
 			makeSegment("seg-2", 2, "server", "target-chat", "codex", "h2", 6, nil, "active"),
 		},
@@ -732,7 +733,7 @@ func TestLogicalBackwardPagingTurnsAndLimitNeverSkipUnreadSegmentItems(t *testin
 		Epoch:     2,
 		Revision:  200,
 		History:   "logical-h1",
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeSegment("seg-1", 1, "server", "side-chat", "agy", "h1", 0, &frozenEnd, "retired"),
 			makeSegment("seg-2", 2, "server", "target-chat", "agy", "h2", 6, nil, "active"),
 		},
@@ -1000,7 +1001,7 @@ func TestLogicalBackwardPagingShortCircuitsAutomatedOnlySession(t *testing.T) {
 		Epoch:     2,
 		Revision:  100,
 		History:   "logical-cron",
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeSegment("seg-1", 1, "server", "cron-chat", "agy", "h1", 0, &frozenEnd, "retired"),
 			makeSegment("seg-2", 2, "server", "cron-seg2", "agy", "h2", 4, nil, "active"),
 		},

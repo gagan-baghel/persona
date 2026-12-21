@@ -17,22 +17,31 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const projectReviewNoChange = "review_receipt_no_change"
 
-func TestProjectReviewAuthenticatedAppIngress(t *testing.T) {
+func newProjectReviewBusHub(t *testing.T, cfg string) (*Hub, *httptest.Server, *db.DB, *db.DB, string) {
+	t.Helper()
+	if base := os.Getenv(dbtest.Env); base != "" {
+		own, drop, err := dbtest.Own(context.Background(), base)
+		requireNoError(t, err)
+		t.Cleanup(drop)
+		t.Setenv(dbtest.Env, own)
+	}
 	h, server, store := newBusHub(t)
 	manager, _ := managerDBOf(t, h)
+	path := filepath.Join(t.TempDir(), "manager.json")
+	requireNoError(t, os.WriteFile(path, []byte(cfg), 0600))
+	return h, server, store, manager, path
+}
+
+func TestProjectReviewAuthenticatedAppIngress(t *testing.T) {
+	h, server, store, manager, config := newProjectReviewBusHub(t, `{"project_review":{"enabled":true,"model":"gpt-6.2-sol","target":{"machine_id":"box","session_id":"review"},"app_inputs":true,"projects":["project-one"]}}`)
 	ctx := context.Background()
-	config := filepath.Join(t.TempDir(), "manager.json")
-	if err := os.WriteFile(config, []byte(`{"project_review":{"enabled":true,"model":"gpt-6.2-sol",
-		"target":{"machine_id":"box","session_id":"review"},
-		"app_inputs":true,"projects":["project-one"]}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	start := func() *testAssistant {
 		return dialAssistantWithStore(t, h, server.URL, false, manager, func(o *assistant.BusOptions) {
 			o.ConfigFile, o.Outbox = config, manager
@@ -54,8 +63,7 @@ func TestProjectReviewAuthenticatedAppIngress(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+auth)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + auth}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		res, err := server.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -174,14 +182,8 @@ func (relayDownStore) SettleProjectReviewOwner(context.Context, db.ProjectReview
 // A failed review notice never costs the send its receipt: the same id retried is answered as delivered, not
 // "unknown", and nothing is typed twice.
 func TestProjectReviewRelayFailureKeepsSendReceipt(t *testing.T) {
-	h, server, store := newBusHub(t)
-	manager, _ := managerDBOf(t, h)
+	h, server, store, manager, config := newProjectReviewBusHub(t, `{"project_review":{"enabled":true,"model":"gpt-6.2-sol","target":{"machine_id":"box","session_id":"review"},"app_inputs":true,"projects":["project-one"]}}`)
 	ctx := context.Background()
-	config := filepath.Join(t.TempDir(), "manager.json")
-	if err := os.WriteFile(config, []byte(`{"project_review":{"enabled":true,"model":"gpt-6.2-sol",
-		"target":{"machine_id":"box","session_id":"review"},"app_inputs":true,"projects":["project-one"]}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	h.store = relayDownStore{store}
 	dialAssistantWithStore(t, h, server.URL, false, manager, func(o *assistant.BusOptions) { o.ConfigFile, o.Outbox = config, manager })
 	const token = "relay-down-device-token"
@@ -196,8 +198,7 @@ func TestProjectReviewRelayFailureKeepsSendReceipt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		res, err := server.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -225,13 +226,7 @@ func (appInputsDownStore) SetProjectReviewAppInputs(context.Context, string, boo
 
 // The App-input switch is optional: failing to save it does not cost the manager its connection.
 func TestProjectReviewAppInputsWriteFailureKeepsManager(t *testing.T) {
-	h, server, store := newBusHub(t)
-	manager, _ := managerDBOf(t, h)
-	config := filepath.Join(t.TempDir(), "manager.json")
-	if err := os.WriteFile(config, []byte(`{"project_review":{"enabled":true,"model":"gpt-6.2-sol",
-		"target":{"machine_id":"box","session_id":"review"},"app_inputs":true,"projects":["project-one"]}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	h, server, store, manager, config := newProjectReviewBusHub(t, `{"project_review":{"enabled":true,"model":"gpt-6.2-sol","target":{"machine_id":"box","session_id":"review"},"app_inputs":true,"projects":["project-one"]}}`)
 	h.store = appInputsDownStore{store}
 	dialAssistantWithStore(t, h, server.URL, false, manager, func(o *assistant.BusOptions) { o.ConfigFile, o.Outbox = config, manager })
 	if !h.managerCan(assistantwire.AssistantID, assistantwire.CapabilityProjectReview) {
@@ -241,17 +236,11 @@ func TestProjectReviewAppInputsWriteFailureKeepsManager(t *testing.T) {
 
 func TestProjectReviewMainAndFirstAppInput(t *testing.T) {
 	ctx := context.Background()
-	h, server, hubDB := newBusHub(t)
-	manager, _ := managerDBOf(t, h)
+	h, server, hubDB, manager, config := newProjectReviewBusHub(t, `{"project_review":{"enabled":true,"app_inputs":true,"model":"gpt-6.2-sol","target":{"machine_id":"server","session_id":"review"},"projects":["alpha","beta"]}}`)
 	node := newAssistantNode(t, h)
 	node.m.info.Home = "/home/me"
 	node.m.online = true
 	if err := manager.PutSetting(ctx, "assistant", assistant.Settings{MachineID: "server"}); err != nil {
-		t.Fatal(err)
-	}
-	config := filepath.Join(t.TempDir(), "manager.json")
-	if err := os.WriteFile(config, []byte(`{"project_review":{"enabled":true,"app_inputs":true,"model":"gpt-6.2-sol",
-		"target":{"machine_id":"server","session_id":"review"},"projects":["alpha","beta"]}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	a := dialAssistantWithStore(t, h, server.URL, false, manager, func(o *assistant.BusOptions) {
@@ -275,9 +264,7 @@ func TestProjectReviewMainAndFirstAppInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+auth)
-		req.Header.Set("X-Persona-Op-Id", op)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + auth}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "X-Persona-Op-Id": {op}, "Content-Type": {"application/json"}}
 		resp, err := server.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -364,19 +351,13 @@ func TestProjectReviewMainAndFirstAppInput(t *testing.T) {
 
 func TestProjectReviewReceiptThroughBus(t *testing.T) {
 	ctx := context.Background()
-	h, server, hubDB := newBusHub(t)
-	manager, _ := managerDBOf(t, h)
+	h, server, hubDB, manager, config := newProjectReviewBusHub(t, `{"project_review":{"enabled":true,"app_inputs":true,"model":"gpt-6.2-sol","target":{"machine_id":"server","session_id":"review"}}}`)
 	node := newAssistantNode(t, h)
 	node.m.online = true
 	editSessions(node.m, func([]proto.Session) []proto.Session {
 		return []proto.Session{{SessionID: "review", Agent: "codex", Model: "gpt-6.2-sol", Status: proto.StatusIdle},
 			{SessionID: "work", Agent: "codex", Model: "gpt-6.2-sol", Status: proto.StatusIdle}}
 	})
-	config := filepath.Join(t.TempDir(), "manager.json")
-	if err := os.WriteFile(config, []byte(`{"project_review":{"enabled":true,"app_inputs":true,"model":"gpt-6.2-sol",
-		"target":{"machine_id":"server","session_id":"review"}}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	start := func() *testAssistant {
 		return dialAssistantWithStore(t, h, server.URL, true, manager, func(o *assistant.BusOptions) {
 			o.ConfigFile, o.Outbox = config, manager
@@ -392,7 +373,7 @@ func TestProjectReviewReceiptThroughBus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := server.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -513,13 +494,7 @@ func (s linkOrderStore) RecordProjectReviewOwnerInput(ctx context.Context, p db.
 // 3 s, and an input it delivers before the link would find no task (assistant/project_review.go).
 func TestProjectReviewFirstInputAfterTodoLink(t *testing.T) {
 	ctx := context.Background()
-	h, server, hubDB := newBusHub(t)
-	manager, _ := managerDBOf(t, h)
-	config := filepath.Join(t.TempDir(), "manager.json")
-	if err := os.WriteFile(config, []byte(`{"project_review":{"enabled":true,"app_inputs":true,"model":"gpt-6.2-sol",
-		"target":{"machine_id":"server","session_id":"review"},"projects":["alpha"]}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	h, server, hubDB, manager, config := newProjectReviewBusHub(t, `{"project_review":{"enabled":true,"app_inputs":true,"model":"gpt-6.2-sol","target":{"machine_id":"server","session_id":"review"},"projects":["alpha"]}}`)
 	dialAssistantWithStore(t, h, server.URL, false, manager, func(o *assistant.BusOptions) { o.ConfigFile, o.Outbox = config, manager })
 	startReceiptNode(t, h, func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"session": proto.Session{SessionID: "linked-agent", Agent: "codex"}}, nil
@@ -547,9 +522,7 @@ func TestProjectReviewFirstInputAfterTodoLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Persona-Op-Id", "10000000-0100-4000-8000-000000000009")
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "X-Persona-Op-Id": {"10000000-0100-4000-8000-000000000009"}, "Content-Type": {"application/json"}}
 	resp, err := server.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -573,8 +546,7 @@ func appPost(t *testing.T, server *httptest.Server, id, auth, path string, extra
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+auth)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + auth}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	res, err := server.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -587,13 +559,9 @@ func appPost(t *testing.T, server *httptest.Server, id, auth, path string, extra
 
 // reviewManager connects the default manager with project review and App inputs on; deviceToken is a full device's.
 func reviewManager(t *testing.T) (h *Hub, server *httptest.Server, store *db.DB, start func() *testAssistant, deviceToken string) {
-	h, server, store = newBusHub(t)
-	manager, _ := managerDBOf(t, h)
-	config := filepath.Join(t.TempDir(), "manager.json")
-	if err := os.WriteFile(config, []byte(`{"project_review":{"enabled":true,"model":"gpt-6.2-sol",
-		"target":{"machine_id":"box","session_id":"review"},"app_inputs":true,"projects":["project-one"]}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	var manager *db.DB
+	var config string
+	h, server, store, manager, config = newProjectReviewBusHub(t, `{"project_review":{"enabled":true,"model":"gpt-6.2-sol","target":{"machine_id":"box","session_id":"review"},"app_inputs":true,"projects":["project-one"]}}`)
 	start = func() *testAssistant {
 		return dialAssistantWithStore(t, h, server.URL, false, manager, func(o *assistant.BusOptions) { o.ConfigFile, o.Outbox = config, manager })
 	}

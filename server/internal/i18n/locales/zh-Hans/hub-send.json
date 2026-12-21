@@ -1,6 +1,7 @@
 {
   "guard_need_id": "发送到这个会话必须带消息标识，避免断线后重复发送",
   "guard_no_record": "无法记录消息标识，没有向这个会话发送",
+  "invalid_steer": "steer 必须为 true 或 false。",
   "lost_before": "这条消息之前发送时连接断了",
   "lost_during": "发送途中和电脑的连接断了",
   "reserved_id": "这个消息 ID 由 Persona 自己使用，请重新发送这条消息。",

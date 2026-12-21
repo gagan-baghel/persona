@@ -4,7 +4,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { fullItem } from "../../lib/api";
 import { bytes } from "../../lib/format";
-import { withoutCutMark } from "../../lib/tool-detail";
+import { withoutCutMark } from "../../lib/tool-detail-reads";
 import type { Item } from "../../lib/types";
 import { cx, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";

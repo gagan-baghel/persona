@@ -109,6 +109,24 @@ func TestSpaceClaudeMDRules(t *testing.T) {
 	}
 }
 
+func TestSpaceClaudeMDRequiresValidGeneralProfile(t *testing.T) {
+	f := healthHub()
+	f.hello.OwnerNotes = "private notes sentinel"
+	s := newTestService(t, f)
+	e := trackEntry{Slug: "team", DirName: "tracks/team"}
+	for _, tc := range []struct {
+		domain, mode string
+		want         bool
+	}{
+		{"", "", false}, {"work", "", false}, {"invalid", "", false}, {"general", "broken", false}, {"general", "", true},
+	} {
+		e.Config.Domain, e.Config.Context = tc.domain, tc.mode
+		if strings.Contains(s.spaceClaudeMD(t.Context(), "server", e, false), f.hello.OwnerNotes) != tc.want {
+			t.Fatalf("unexpected notes visibility for %+v", tc)
+		}
+	}
+}
+
 // The space baseline and the first SPACE.md, in each language (#13472).
 func TestGoldenSpaceClaudeMD(t *testing.T) {
 	ctx := context.Background()

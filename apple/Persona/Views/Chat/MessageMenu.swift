@@ -499,6 +499,13 @@ private struct MessageActionBarHost: ViewModifier {
     #if os(iOS)
     @Environment(\.messagePlacementHub) private var hub
     #endif
+    private var placement: UIPlacementProjection? {
+        #if os(iOS)
+        hub?.messageShellPlacements.messages
+        #else
+        nil
+        #endif
+    }
     @State private var drag: CGFloat = 0
     @State private var armed = false
 
@@ -517,7 +524,7 @@ private struct MessageActionBarHost: ViewModifier {
         } else {
             content.contextMenu {
                 CopyButton(text: bar.text, asMarkdown: !bar.isUser)
-                if let delete = bar.delete {
+                if let delete = bar.delete, MessageFooterPlacement.delete.visibility(in: placement) != .hidden {
                     Button(role: .destructive, action: delete.run) { Label(delete.title, systemImage: Theme.Icon.delete) }
                 }
             }
@@ -527,7 +534,7 @@ private struct MessageActionBarHost: ViewModifier {
     @ViewBuilder private func row(_ content: Content, _ menu: MessageMenu) -> some View {
         #if os(iOS)
         if bar.showsShortcuts,
-           let placement = hub?.uiPlacementProjection(in: MessageFooterPlacement.region.id),
+           let placement,
            !placement.pinnedDeviceEntries.isEmpty {
             VStack(alignment: bar.isUser ? .trailing : .leading, spacing: Theme.Space.flush) {
                 swipeable(content, menu)
@@ -668,9 +675,10 @@ struct MessageActionBar: View {
 
     /// Select Messages, a row of its own under the actions (#9468, as Telegram's menu ends in Select): on iPhone and iPad,
     /// for a message in the transcript of a chat that selects.
-    static func selects(id: String, menu: MessageMenu, pending: Bool) -> Bool {
+    static func selects(id: String, menu: MessageMenu, pending: Bool, placement: UIPlacementProjection? = nil) -> Bool {
         #if os(iOS)
-        return !pending && menu.select != nil && menu.selectable(id)
+        return !pending && menu.select != nil && MessageFooterPlacement.selectMessages.visibility(in: placement) != .hidden
+            && menu.selectable(id)
         #else
         return false
         #endif
@@ -692,21 +700,23 @@ struct MessageActionBar: View {
 
     /// The lift and the message's shortcuts use the same actions and eligibility checks.
     struct Action: Identifiable {
-        var placement: MessageFooterPlacement? = nil
+        let placement: MessageFooterPlacement
         var title: String
         var symbol: String
         var closes = true
         var tint: Color? = nil
         var dimmed = false
         var perform: () -> Void
-        var id: String { placement?.rawValue ?? title }
+        var id: String { placement.rawValue }
     }
 
     static func actions(for bar: MessageBarInfo, menu: MessageMenu, placement: UIPlacementProjection?,
-                        pinned: Bool = false, translate: (() -> Void)? = nil,
+                        memoScope: String = "", pinned: Bool = false, translate: (() -> Void)? = nil,
                         usage: ReplyUsageView? = nil, star: StarredMenuAction? = nil) -> [Action] {
         func choice(_ action: MessageFooterPlacement) -> UIPlacementVisibility? { placement?.deviceVisibility(of: action.id) }
-        func shows(_ action: MessageFooterPlacement) -> Bool { (choice(action) ?? .more) == (pinned ? .pinned : .more) }
+        func shows(_ action: MessageFooterPlacement) -> Bool {
+            (choice(action) ?? action.nativeVisibility) == (pinned ? .pinned : .more)
+        }
         let id = bar.id
         let text = bar.text
         let isUser = bar.isUser
@@ -714,7 +724,9 @@ struct MessageActionBar: View {
         var all: [Action] = []
         if shows(.copy) {
             all.append(Action(placement: .copy, title: String(localized: "Copy [Message Menu 63d90d]"), symbol: Theme.Icon.copy) {
-                menu.copy(isUser ? text : ReplyTranslations.shared.copied(text: text), asMarkdown: !isUser)
+                let reply = isUser ? nil : bar.starItem
+                let copied = reply.map { ReplyTranslations.shared.copied(row: RowMemo.renderKey(memoScope, $0), text: text) }
+                menu.copy(copied ?? text, asMarkdown: !isUser)
             })
         }
         if shows(.selectText) {
@@ -776,21 +788,16 @@ struct MessageActionBar: View {
         }
         if showsRewind, mayEdit, rewinds(id: id, menu: menu, eligibility: eligibility) {
             let custom = choice(.rewindConversation) != nil || choice(.rewindCode) != nil
-            if !custom {
-                all.append(Action(title: String(localized: "Rewind"), symbol: Theme.Icon.rewindChat) {
-                    menu.rewinding = RewindAsk(id: id, text: text)
+            if shows(.rewindConversation) {
+                let title = custom ? Rewind.Restore.conversation.title : String(localized: "Rewind")
+                all.append(Action(placement: .rewindConversation, title: title, symbol: Theme.Icon.rewindChat) {
+                    menu.rewinding = RewindAsk(id: id, text: text, restore: custom ? .conversation : nil)
                 })
-            } else {
-                if shows(.rewindConversation) {
-                    all.append(Action(placement: .rewindConversation, title: Rewind.Restore.conversation.title, symbol: Theme.Icon.rewindChat) {
-                        menu.rewinding = RewindAsk(id: id, text: text, restore: .conversation)
-                    })
-                }
-                if shows(.rewindCode), menu.rewindOffer().code {
-                    all.append(Action(placement: .rewindCode, title: Rewind.Restore.codeAndConversation.title, symbol: Theme.Icon.rewindChat) {
-                        menu.rewinding = RewindAsk(id: id, text: text, restore: .codeAndConversation)
-                    })
-                }
+            }
+            if custom, shows(.rewindCode), menu.rewindOffer().code {
+                all.append(Action(placement: .rewindCode, title: Rewind.Restore.codeAndConversation.title, symbol: Theme.Icon.rewindChat) {
+                    menu.rewinding = RewindAsk(id: id, text: text, restore: .codeAndConversation)
+                })
             }
         }
         if shows(.fork), forks(id: id, isUser: isUser, menu: menu) {
@@ -805,7 +812,7 @@ struct MessageActionBar: View {
             all.append(Action(placement: .delete, title: delete.title, symbol: Theme.Icon.delete, tint: Theme.danger, perform: delete.run))
         }
         if pinned, let placement {
-            let byID = Dictionary(uniqueKeysWithValues: all.compactMap { action in action.placement.map { ($0.id, action) } })
+            let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.placement.id, $0) })
             return placement.pinnedDeviceEntries.compactMap { byID[$0] }
         }
         return all
@@ -915,7 +922,7 @@ private struct MessagePinnedActions: View {
         let translate = pins(.translate) ? ReplyTranslations.shared.menuAction(
             for: bar, group: translationGroup, memoScope: rowScope, finished: answers.contains(bar.id), includesFooter: true
         ) : nil
-        let actions = MessageActionBar.actions(for: bar, menu: menu, placement: placement, pinned: true,
+        let actions = MessageActionBar.actions(for: bar, menu: menu, placement: placement, memoScope: rowScope, pinned: true,
                                                translate: translate, usage: pins(.turnUsage) ? usage[bar.id] : nil,
                                                star: pins(.star) ? starred?.action(for: bar) : nil)
         if !actions.isEmpty {

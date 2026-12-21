@@ -8,6 +8,7 @@ import persona.core.contracts.agentView
 import persona.core.contracts.generated.AgentPhase
 import persona.core.contracts.generated.AgentView
 import persona.core.contracts.generated.ReasonAsks
+import persona.core.contracts.generated.ReasonBackground
 import persona.core.contracts.generated.ReasonJustFinished
 import persona.core.contracts.parseTime
 import persona.core.contracts.waitsInBackgroundView
@@ -53,13 +54,24 @@ data class AgentSession(
     /** Working, but all it still runs in the background only waits (#6045): the view's `background` reason, `waiting`. */
     val waitsInBackground: Boolean get() = session.waitsInBackgroundView
     /**
-     * Working while its turn has ended, because a workflow runs (iOS `Session.isBackgroundWorking`, #2935): its state is written
-     * "Working (Background)" where a state is spelled out ([stateWord]). iOS reads it off the running workflows, not off the
-     * hub's `background_working`, and not for the assistant's own conversation.
+     * Working while its turn has ended, because background tasks or a workflow still run (#2935, #25145): its state is
+     * written "Working (Background)" where a state is spelled out ([stateWord]). Assistant conversations honor the hub's
+     * `background_working` / `view` (and legacy idle-turn `background` tasks), while Agent sessions keep their workflow
+     * detection.
      */
-    val isBackgroundWorking: Boolean get() = !session.assistant && state == AgentState.Working &&
+    val isBackgroundWorking: Boolean get() {
+        if (state != AgentState.Working || waitsInBackground) return false
+        if (session.assistant) {
+            val backgroundReason = (session.view?.reason as? ReasonBackground)?.let { it.waiting != true } == true
+            val legacyBackgroundOnly = session.backgroundWorking == null &&
+                session.view == null &&
+                session.status != "working" &&
+                !session.background.isNullOrEmpty()
+            return session.backgroundWorking == true || backgroundReason || legacyBackgroundOnly
+        }
         // a summary row's count also covers a run it sends no progress for (an older runtime's background entry, #5888)
-        (session.runningWorkflows.isNotEmpty() || (session.waiting != null && (session.runningWorkflowsCount ?: 0) > 0))
+        return session.runningWorkflows.isNotEmpty() || (session.waiting != null && (session.runningWorkflowsCount ?: 0) > 0)
+    }
     /** The manager already weighed the mutes into a view it sent; an older manager's row is muted here, as before. */
     fun awaitsReply(mutes: AgentPreferences): Boolean = asksYou && (session.view != null || !mutes.mutes(this))
     fun justFinished(mutes: AgentPreferences): Boolean = justFinished && (session.view != null || !mutes.mutes(this))

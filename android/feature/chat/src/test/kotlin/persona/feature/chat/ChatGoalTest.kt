@@ -17,7 +17,7 @@ class ChatGoalTest {
     @Test fun everyStatusHasItsWords() {
         val labels = listOf("active", "complete", "paused", "blocked", "usage_limited", "budget_limited", "later")
             .map { goalStatusLabel(res, GoalInfo(objective = "x", status = it)) }
-        assertEquals(listOf("进行中", "已达成", "已暂停", "受阻", "用量到上限", "预算用完", "later"), labels)
+        assertEquals(listOf("进行中", "已达成", "已暂停", "受阻", "已达用量上限", "预算已用完", "later"), labels)
     }
 
     @Test fun usageSaysTokensBudgetAndTime() {

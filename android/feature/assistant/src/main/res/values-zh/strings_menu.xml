@@ -2,11 +2,13 @@
 <!-- The title menu's items and what they copy (iOS AssistantTopBar, AssistantCopyText). -->
 <resources>
     <string name="assistant_details">详细信息</string>
+    <string name="assistant_share">分享对话</string>
+    <string name="assistant_developer">开发者</string>
     <string name="assistant_connection_details">连接详情</string>
-    <string name="assistant_copy_directory">拷贝目录</string>
-    <string name="assistant_copy_info">拷贝信息</string>
-    <string name="assistant_directory_copied">已拷贝工作目录</string>
-    <string name="assistant_info_copied">已拷贝对话信息</string>
+    <string name="assistant_copy_directory">复制目录</string>
+    <string name="assistant_copy_info">复制信息</string>
+    <string name="assistant_directory_copied">已复制工作目录</string>
+    <string name="assistant_info_copied">已复制对话信息</string>
     <string name="assistant_interrupt">中断</string>
     <string name="assistant_menu_title_new">新对话 · %1$s</string>
     <string name="assistant_copy_info_quoted">「%1$s」</string>

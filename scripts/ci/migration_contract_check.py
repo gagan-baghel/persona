@@ -2,7 +2,7 @@
 """Fail when a SQL migration introduces destructive / contract DDL that breaks N-1 compatibility.
 
 Blue-green cutover and rolling upgrades run the previous release (N-1) alongside the new schema until
-traffic switches cleanly. Every migration under server/internal/db/migrations/{hub,manager} must therefore
+traffic switches cleanly. Every ordinary migration directly under server/internal/db/migrations/{hub,manager} must therefore
 be expand-only:
 
 - No DROP TABLE (except temporary tables created in the same migration)
@@ -20,7 +20,9 @@ Gap rules, for every migration not on the base ref (an unshipped migration, what
 cover forms the rules above do not see), on tables N-1 already has (a table a gap-checked migration creates is exempt):
 
 - No ADD CONSTRAINT ... UNIQUE / FOREIGN KEY / EXCLUDE, and no new CHECK (ALTER TABLE, or ADD COLUMN ... CHECK)
-- No CREATE UNIQUE INDEX, CREATE TRIGGER, CREATE OR REPLACE FUNCTION/PROCEDURE, DROP FUNCTION/TRIGGER
+- No CREATE UNIQUE INDEX or CREATE TRIGGER
+- No CREATE OR REPLACE FUNCTION/PROCEDURE or DROP FUNCTION/TRIGGER of one an earlier migration created (one no earlier
+  migration created is new to N-1, like a new table)
 - No DELETE FROM, and no UPDATE of a column the same migration did not add (data backfills)
 
 Five historical migrations that predate this guard are frozen in HISTORICAL_ALLOWLIST and never grow.
@@ -91,7 +93,7 @@ STRING_LITERAL_RE = re.compile(r"'((?:[^']|'')*)'")
 # Gap forms: constraints, unique indexes, triggers, function bodies and data backfills that can break an N-1 build on
 # an EXISTING table. A table created by a migration the gap rules check is new to N-1 and exempt from them.
 RE_CREATE_TRIGGER = re.compile(
-    r"^\s*create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+(?:\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_$]*)\s+"
+    r"^\s*create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+" + IDENT_RE + r"\s+"
     r".*?\bon\s+(?:only\s+)?" + TABLE_NAME,
     re.IGNORECASE | re.DOTALL,
 )
@@ -102,6 +104,18 @@ RE_CREATE_UNIQUE_INDEX = re.compile(
 )
 RE_REPLACE_FUNCTION = re.compile(r"^\s*create\s+or\s+replace\s+(?:function|procedure)\b", re.IGNORECASE)
 RE_DROP_FUNCTION_OR_TRIGGER = re.compile(r"^\s*drop\s+(?:function|procedure|trigger)\b", re.IGNORECASE)
+RE_CREATE_ROUTINE = re.compile(
+    r"^\s*create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+" + TABLE_NAME + r"\s*\(", re.IGNORECASE)
+RE_DROP_ROUTINES = re.compile(
+    r"^\s*drop\s+(?:function|procedure)\s+(?:if\s+exists\s+)?(.*?)(?:\s+(?:cascade|restrict))?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+RE_ROUTINE_REF = re.compile(r"^\s*" + TABLE_NAME + r"\s*(?:\(.*\))?\s*$", re.DOTALL)
+RE_DROP_TRIGGER = re.compile(
+    r"^\s*drop\s+trigger\s+(?:if\s+exists\s+)?" + IDENT_RE + r"\s+on\s+(?:only\s+)?" + TABLE_NAME
+    + r"(?:\s+(?:cascade|restrict))?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
 RE_DELETE_FROM = re.compile(r"^\s*delete\s+from\s+(?:only\s+)?" + TABLE_NAME, re.IGNORECASE)
 RE_UPDATE = re.compile(r"^\s*update\s+(?:only\s+)?" + TABLE_NAME + r"\s+set\s+(.*)$", re.IGNORECASE | re.DOTALL)
 RE_UPDATE_CLAUSE_END = re.compile(r"\b(?:where|from|returning)\b", re.IGNORECASE)
@@ -339,6 +353,9 @@ class _TableState:
 class _ContractChecker:
     def __init__(self):
         self.tables = {}
+        # The functions ("routine:<name>") and triggers ("trigger:<table>.<name>") the migrations so far have created.
+        # N-1 has only these, so replacing or dropping anything else changes nothing it depends on.
+        self.objects = set()
 
     def _table(self, name):
         table = self.tables.get(name)
@@ -364,6 +381,34 @@ class _ContractChecker:
             """True when N-1 may already read tname: the gap rules apply and the table is not new in this chain."""
             table = self.tables.get(tname)
             return gap and (table is None or not table.fresh)
+
+        # A function or trigger no earlier migration created is new to N-1, as a table is. Replacing or dropping it in
+        # this file (a DROP ... IF EXISTS ahead of its CREATE included) changes nothing N-1 depends on. One an earlier
+        # migration created is checked, since that migration may have shipped.
+        new_here = set()
+
+        def created(key):
+            if key not in self.objects:
+                self.objects.add(key)
+                new_here.add(key)
+
+        def had_before(key):
+            return key in self.objects and key not in new_here
+
+        def drops_old(code):
+            """The DROP FUNCTION / PROCEDURE / TRIGGER removes one an earlier migration created, or names one in a
+            form this checker cannot read."""
+            trigger = RE_DROP_TRIGGER.match(code)
+            if trigger:
+                return had_before("trigger:{0}.{1}".format(_bare(trigger.group(2)), _ident(trigger.group(1))))
+            routines = RE_DROP_ROUTINES.match(code)
+            if not routines:
+                return True
+            for item in split_top(routines.group(1)):
+                ref = RE_ROUTINE_REF.match(item)
+                if not ref or had_before("routine:" + _bare(ref.group(1))):
+                    return True
+            return False
 
         def record_column(table, definition, check_not_null):
             match = re.match(r"^\s*" + IDENT_RE + r"\s+(.*)$", definition, re.DOTALL)
@@ -398,9 +443,15 @@ class _ContractChecker:
 
         def handle_statement(raw_stmt):
             code = strip_comments(raw_stmt).strip()
-            if gap and RE_REPLACE_FUNCTION.match(code):
+            routine = RE_CREATE_ROUTINE.match(code)
+            if routine:
+                key = "routine:" + _bare(routine.group(1))
+                if gap and RE_REPLACE_FUNCTION.match(code) and had_before(key):
+                    add("replace_function", "CREATE OR REPLACE FUNCTION changes behaviour N-1 depends on")
+                created(key)
+            elif gap and RE_REPLACE_FUNCTION.match(code):
                 add("replace_function", "CREATE OR REPLACE FUNCTION changes behaviour N-1 depends on")
-            if gap and RE_DROP_FUNCTION_OR_TRIGGER.match(code):
+            if gap and RE_DROP_FUNCTION_OR_TRIGGER.match(code) and drops_old(code):
                 add("drop_function_or_trigger", "DROP FUNCTION / TRIGGER removes behaviour N-1 depends on")
             if not code or CREATE_FUNC_RE.match(code):
                 return
@@ -445,8 +496,10 @@ class _ContractChecker:
                 return
 
             trigger = RE_CREATE_TRIGGER.match(code)
-            if trigger and old_table(_bare(trigger.group(1))):
-                add("create_trigger", "CREATE TRIGGER on {0} changes writes N-1 makes".format(_bare(trigger.group(1))))
+            if trigger:
+                created("trigger:{0}.{1}".format(_bare(trigger.group(2)), _ident(trigger.group(1))))
+            if trigger and old_table(_bare(trigger.group(2))):
+                add("create_trigger", "CREATE TRIGGER on {0} changes writes N-1 makes".format(_bare(trigger.group(2))))
                 return
             unique_index = RE_CREATE_UNIQUE_INDEX.match(code)
             if unique_index and old_table(_bare(unique_index.group(1))):
@@ -736,13 +789,13 @@ def base_tip(root, base=None):
 
 
 def migration_keys_at(root, commit):
-    """part/name for every migration file in commit's tree."""
+    """part/name for ordinary SQL only. Controlled payloads are frozen separately."""
     raw = migration_freeze._git(root, ["ls-tree", "-r", "-z", "--name-only", commit, "--",
                                        *("{0}/{1}".format(MIGRATIONS, part) for part in SETS)]).stdout
     keys = set()
     prefix = MIGRATIONS + "/"
     for path in raw.decode("utf-8", "surrogateescape").split("\0"):
-        if path.startswith(prefix) and path.endswith(".sql") and VERSION.match(path.rsplit("/", 1)[1]):
+        if migration_freeze.MIGRATION_PATH.match(path) and VERSION.match(path.rsplit("/", 1)[1]):
             keys.add(path[len(prefix):])
     return keys
 
@@ -791,7 +844,10 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 2
     if violations:
-        print("\n".join(violations), file=sys.stderr)
+        print("Violated: " + "\n  ".join(violations), file=sys.stderr)
+        print("Fix: Restore shipped files. Use a new expand-only migration compatible with N-1. "
+              "Never edit committed SQL.", file=sys.stderr)
+        print("Verify: python3 scripts/ci/migration_contract_check.py --base origin/main", file=sys.stderr)
         return 1
     total = sum(len(migration_files(args.root, part)) for part in SETS)
     print("migration contract: {0} migration(s) verified expand-only (grandfathered: {1})".format(

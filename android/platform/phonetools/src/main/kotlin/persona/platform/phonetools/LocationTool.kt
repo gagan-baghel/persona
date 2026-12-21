@@ -21,6 +21,12 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
+/** Where the phone is, or Android refusing to say (see [locationRefused]). */
+internal sealed interface LocationFix {
+    class Found(val location: Location) : LocationFix
+    data object Refused : LocationFix
+}
+
 /** phone_location_current, answering as the iOS app's LocationTool does, plus which coordinate system it is in. */
 internal class LocationTool(
     private val context: Context,
@@ -28,8 +34,32 @@ internal class LocationTool(
     private val freshFix: (suspend (LocationManager, String) -> Location?)? = null,
     private val lastKnownFix: ((LocationManager, String) -> Location?)? = null,
 ) {
-    @Suppress("MissingPermission") // PhoneToolRegistry checks the location permission before any call gets here.
     suspend fun current(): PhoneToolResult {
+        val location = when (val fix = fix()) {
+            LocationFix.Refused -> return locationRefused(context)
+            is LocationFix.Found -> fix.location
+        }
+        val address = try { geocode(location) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { buildJsonObject { put("note", "Reverse geocoding failed: ${error.message ?: error.javaClass.simpleName}") } }
+        return PhoneToolResult.text(buildJsonObject {
+            put("latitude", location.latitude); put("longitude", location.longitude)
+            put("accuracy_meters", location.accuracy.toDouble())
+            if (location.hasAltitude()) put("altitude_meters", location.altitude)
+            put("timestamp", iso(location.time)); put("timezone", ZoneId.systemDefault().id)
+            address?.let { put("address", it) }
+            put("provider", location.provider.orEmpty())
+            put("coordinate_system", if (location.provider == LocationManager.GPS_PROVIDER) "WGS-84" else "provider_defined")
+            put("coordinate_note", "GPS 使用 WGS-84；厂商融合或网络定位的坐标系须由地图侧核对，未转换为 GCJ-02。")  // i18n-ignore: tool result for the model
+        }.toString())
+    }
+
+    /**
+     * A fresh fix within 15 seconds, else the newest one any provider still has (phone_location_current, and
+     * phone_maps_search_nearby's center). Throws [PhoneToolFailure] when location is off or there is no fix at all.
+     */
+    @Suppress("MissingPermission") // PhoneToolRegistry checks the location permission before any call gets here.
+    suspend fun fix(): LocationFix {
         val manager = context.getSystemService(LocationManager::class.java)
         if (!manager.isLocationEnabled) unavailable("定位服务已关闭 / Location services are turned off on the phone.")  // i18n-ignore: tool result for the model
         val enabled = manager.getProviders(true)
@@ -60,20 +90,8 @@ internal class LocationTool(
                 catch (_: SecurityException) { refused.set(true); null }
                 catch (_: Exception) { null }
             }.maxByOrNull { it.time }
-            ?: if (refused.get()) return locationRefused(context) else unavailable("15 秒内没拿到定位 / No location fix within 15 seconds. The phone may be indoors or location services may be off.")  // i18n-ignore: tool result for the model
-        val address = try { geocode(location) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { buildJsonObject { put("note", "Reverse geocoding failed: ${error.message ?: error.javaClass.simpleName}") } }
-        return PhoneToolResult.text(buildJsonObject {
-            put("latitude", location.latitude); put("longitude", location.longitude)
-            put("accuracy_meters", location.accuracy.toDouble())
-            if (location.hasAltitude()) put("altitude_meters", location.altitude)
-            put("timestamp", iso(location.time)); put("timezone", ZoneId.systemDefault().id)
-            address?.let { put("address", it) }
-            put("provider", location.provider.orEmpty())
-            put("coordinate_system", if (location.provider == LocationManager.GPS_PROVIDER) "WGS-84" else "provider_defined")
-            put("coordinate_note", "GPS 使用 WGS-84；厂商融合或网络定位的坐标系须由地图侧核对，未转换为 GCJ-02。")  // i18n-ignore: tool result for the model
-        }.toString())
+            ?: if (refused.get()) return LocationFix.Refused else unavailable("15 秒内没拿到定位 / No location fix within 15 seconds. The phone may be indoors or location services may be off.")  // i18n-ignore: tool result for the model
+        return LocationFix.Found(location)
     }
 
     /** The address in iOS's shape; null when the phone has no geocoder or found nothing there. */
@@ -130,7 +148,11 @@ internal fun addressJson(place: Address): JsonObject = buildJsonObject {
     opt("country", place.countryName); opt("province", place.adminArea); opt("city", place.locality)
     opt("district", place.subLocality); opt("street", place.thoroughfare); opt("street_number", place.subThoroughfare)
     opt("postal_code", place.postalCode)
-    val parts = listOf(place.countryName, place.adminArea, place.locality, place.subLocality, place.thoroughfare, place.subThoroughfare)
-        .filterNot { it.isNullOrBlank() }
-    opt("formatted", place.getAddressLine(0)?.takeIf { it.isNotBlank() } ?: parts.joinToString("").ifEmpty { place.featureName })
+    opt("formatted", formattedAddress(place) ?: place.featureName)
 }
+
+/** The geocoder's own one-line address, else the parts joined as iOS `formatted` joins them; null when it has none. */
+internal fun formattedAddress(place: Address): String? =
+    place.getAddressLine(0)?.takeIf { it.isNotBlank() }
+        ?: listOf(place.countryName, place.adminArea, place.locality, place.subLocality, place.thoroughfare, place.subThoroughfare)
+            .filterNot { it.isNullOrBlank() }.joinToString("").ifEmpty { null }

@@ -47,6 +47,12 @@ data class ChatTaps(
     fun canTap(interaction: Interaction, pending: List<Interaction>, now: Instant): Boolean =
         answerable(interaction, now) && pending.any { it == interaction }
 
+    /** Whether [interaction] can send `interrupt_and_deliver` at [now] while its answer waits in the queue. */
+    fun canInterrupt(interaction: Interaction, pending: List<Interaction>, now: Instant): Boolean =
+        busyId == null && interaction.canInterruptQueuedAnswer && !interaction.isSupervisorHeld &&
+            interaction.id !in resolved && !RequestExpiry.expired(interaction.expiresAt, now) &&
+            pending.any { it == interaction }
+
     /** A card was tapped (answered or discarded): its request is in flight. */
     fun tapped(id: String): ChatTaps = copy(busyId = id)
 
@@ -84,9 +90,15 @@ fun chatBubbles(
     session: SessionKey,
     items: List<Item>,
     queued: List<String> = emptyList(),
+    withdrawnQueuedIds: List<String> = emptyList(),
 ): List<OutboxMessage> {
+    val withdrawn = withdrawnQueuedIds
+        .mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }
+        .toHashSet()
     val pending = outbox.filter { message ->
         message.session == session &&
+            message.clientMessageId.lowercase() !in withdrawn &&
+            message.opId?.lowercase()?.let { it !in withdrawn } != false &&
             items.none { item ->
                 item.id == message.clientMessageId ||
                     MessageEcho.tag(item)?.equals(message.clientMessageId, ignoreCase = true) == true

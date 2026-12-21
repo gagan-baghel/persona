@@ -27,7 +27,7 @@ func TestChangedSeesWhatRefreshWould(t *testing.T) {
 		t.Fatal("a file read to its end is no change")
 	}
 	fresh, rest, err := f.RefreshSpan()
-	if err != nil || len(fresh) != 0 || rest != (Span{first.History, 1, 1}) {
+	if err != nil || len(fresh) != 0 || rest != (Span{History: first.History, From: 1, To: 1}) {
 		t.Fatalf("a refresh at rest = %v, %+v, %v; want nothing, {%s 1 1}", fresh, rest, err, first.History)
 	}
 

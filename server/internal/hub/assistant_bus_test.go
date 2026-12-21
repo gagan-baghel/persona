@@ -16,19 +16,20 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/hub/setuproutestest"
 )
 
-// Tests never start the assistant's process (the test binary would run itself again).
-// A test without an assistant does not wait for its tools either.
+// Tests use an in-process assistant and never wait for tools without one.
 func init() {
 	assistantCommand = func(context.Context) (*exec.Cmd, error) { return nil, errors.New("no assistant process in tests") }
 	assistantToolsWait = 0
 }
 
-// testAssistant is the assistant (internal/assistant) on the hub's bus, run in the test's process the way `personad
-// assistant` runs it: its own Service, its own store (assistantStoreOf), a real WebSocket connection to the hub.
+// testAssistant runs a real assistant Service and store over a real WebSocket bus connection.
 type testAssistant struct {
 	svc   *assistant.Service
 	bh    *assistant.BusHub
@@ -37,13 +38,11 @@ type testAssistant struct {
 	token string // its bus token (the manager's relay dials with it too)
 }
 
-// connectAssistant connects the assistant to h, on a server with h's bus endpoint alone (identities in memory when
-// the hub has no database), and waits until the hub has its tools and its snapshot.
+// connectAssistant connects h's assistant over a bus-only test server and waits for readiness.
 func connectAssistant(t *testing.T, h *Hub, stores ...assistant.Store) *testAssistant {
 	t.Helper()
 	return connectAssistantWithModulesOff(t, h, nil, stores...)
 }
-
 func connectAssistantWithModulesOff(t *testing.T, h *Hub, modulesOff []string, stores ...assistant.Store) *testAssistant {
 	t.Helper()
 	if h.busStore() == nil {
@@ -59,19 +58,34 @@ func connectAssistantWithModulesOff(t *testing.T, h *Hub, modulesOff []string, s
 	}
 	return dialAssistantWithModulesOff(t, h, srv.URL, false, store, modulesOff)
 }
+func TestSetupRoutesThroughHub(t *testing.T) {
+	h := newTestHub(t)
+	tokens := newPreviewTokenStore()
+	h.store = tokens
+	fullOne := addTestDeviceToken(t, tokens, "device-full-one", "", roleFull)
+	fullTwo := addTestDeviceToken(t, tokens, "device-full-two", "", roleFull)
+	answer := addTestDeviceToken(t, tokens, "device-answer", "", roleAnswer)
+	store := &platformtest.MemStore{}
+	extensionToken := fakeExtOf(h).issue("setup-test", "Setup Test", extension.HubScopes)
+	connectAssistant(t, h, store)
+	srv := httptest.NewServer(h.routes())
+	t.Cleanup(srv.Close)
+	setuproutestest.CheckRoutes(t, setuproutestest.Fixture{
+		Client: srv.Client(), URL: srv.URL, Store: store,
+		FullOne: fullOne, FullTwo: fullTwo, Answer: answer,
+		Master: h.cfg.Token, Extension: extensionToken,
+	})
+}
 
-// dialAssistant runs the assistant against the hub at url with a new token, and waits as connectAssistant does.
-// schedule runs its schedule loop too (as `personad assistant` does; the other tests run due tasks themselves).
+// dialAssistant connects an assistant; schedule also runs its schedule loop.
 func dialAssistant(t *testing.T, h *Hub, url string, schedule bool, opts ...func(*assistant.BusOptions)) *testAssistant {
 	t.Helper()
 	return dialAssistantWithStore(t, h, url, schedule, nil, opts...)
 }
-
 func dialAssistantWithStore(t *testing.T, h *Hub, url string, schedule bool, store assistant.Store, opts ...func(*assistant.BusOptions)) *testAssistant {
 	t.Helper()
 	return dialAssistantWithModulesOff(t, h, url, schedule, store, nil, opts...)
 }
-
 func dialAssistantWithModulesOff(t *testing.T, h *Hub, url string, schedule bool, store assistant.Store, modulesOff []string, opts ...func(*assistant.BusOptions)) *testAssistant {
 	t.Helper()
 	tok, err := h.createBusToken(context.Background(), assistantwire.AssistantID, "助手")
@@ -87,8 +101,7 @@ func dialAssistantWithModulesOff(t *testing.T, h *Hub, url string, schedule bool
 			t.Logf(format, args...)
 		}
 	}
-	// The hub's test machines are its devices unless the test gives it the real ones (startTestManager): what comes
-	// from the nodes is the manager's (fleet_mirror_test.go); its extensions are faked (extensions_fake_test.go).
+	// Test machines come from h unless real ones are supplied; extensions stay fake.
 	o := assistant.BusOptions{Hub: url, Token: tok, Backoff: 50 * time.Millisecond, Version: "test", Deploy: "test", Logf: logf,
 		Devices: mirrorOf(h), Extensions: fakeExtOf(h), ConfigFile: managerFileOf(t, h)}
 	for _, f := range opts {
@@ -172,8 +185,7 @@ func restartAssistant(t *testing.T, h *Hub) *testAssistant {
 	return connectAssistant(t, h)
 }
 
-// helloChanged tells h's assistant its hello answer now (manager.updated), for a test that changed what it says
-// behind the hub's back (its store, its machines), and waits until it took it.
+// helloChanged sends the current hello and waits until the assistant applies it.
 func helloChanged(t *testing.T, h *Hub) {
 	t.Helper()
 	hello, _ := assistantLink{h}.Hello(context.Background())
@@ -183,10 +195,8 @@ func helloChanged(t *testing.T, h *Hub) {
 	settleAssistant(h)
 }
 
-// managerStores are, by hub, the test databases whose assistant keeps its state on a handle of its own
-// (useManagerDB): one opened for the manager's set, as the default manager has on a database it shares with the hub.
+// managerStores holds per-Hub manager database handles used by useManagerDB.
 var managerStores sync.Map // *Hub → *managerHandle
-
 type managerHandle struct {
 	url  string
 	once sync.Once
@@ -194,9 +204,7 @@ type managerHandle struct {
 	err  error
 }
 
-// useManagerDB makes the database at url, which h.store has opened for the hub's set alone, where h's assistant
-// keeps its state: it is opened for the manager's set when a test first needs it (a hub test without an assistant
-// sees the hub's tables alone).
+// useManagerDB selects the manager-set database for h's assistant.
 func useManagerDB(t *testing.T, h *Hub, url string) {
 	t.Helper()
 	managerStores.Store(h, &managerHandle{url: url})
@@ -224,8 +232,7 @@ func managerDBOf(t *testing.T, h *Hub) (*db.DB, bool) {
 	return m.db, true
 }
 
-// assistantStoreOf is where h's test assistant keeps its state: the manager-set handle of its database
-// (useManagerDB), else h.store (a test's in-memory store, or a database opened for both sets).
+// assistantStoreOf returns the manager database, else h's shared or in-memory store.
 func assistantStoreOf(t *testing.T, h *Hub) Store {
 	t.Helper()
 	if m, ok := managerDBOf(t, h); ok {
@@ -234,9 +241,7 @@ func assistantStoreOf(t *testing.T, h *Hub) Store {
 	return h.store
 }
 
-// managerDB is the database the assistant of h (a hub from newBusHub) keeps its state in: the same one, opened for
-// the manager's set (its tables, its settings in settings); h.store is the hub's (hub_settings). A test seeds and
-// reads the assistant's state here.
+// managerDB returns the manager-set database used by a newBusHub assistant.
 func managerDB(t *testing.T, h *Hub) *db.DB {
 	t.Helper()
 	m, ok := managerDBOf(t, h)
@@ -246,10 +251,7 @@ func managerDB(t *testing.T, h *Hub) *db.DB {
 	return m
 }
 
-// clearAssistantSettings deletes every assistant setting (including assistant.task_owner_input,
-// assistant.task_turns, etc.) left behind by earlier tests sharing this process's dbtest database.
-// Using TakeSetting deletes the rows instead of storing JSON "null" tombstones, so readers that
-// distinguish absent keys from null values (such as default routines in loadSchedule) stay clean.
+// clearAssistantSettings deletes assistant rows so shared test databases start clean.
 func clearAssistantSettings(store *db.DB) {
 	ctx := context.Background()
 	var raw json.RawMessage
@@ -263,7 +265,6 @@ func clearAssistantSettings(store *db.DB) {
 
 // testAssistants are the connected ones, by hub.
 var testAssistants sync.Map // *Hub → *testAssistant
-
 // assistantOf is h's connected assistant (connectAssistant).
 func assistantOf(t *testing.T, h *Hub) *testAssistant {
 	t.Helper()
@@ -274,8 +275,7 @@ func assistantOf(t *testing.T, h *Hub) *testAssistant {
 	return a.(*testAssistant)
 }
 
-// settleAssistant waits until h's assistant took the events the hub sent it so far: a call to it is read after them
-// (the same connection, in order), and then its event worker is waited for. Nothing when none is connected.
+// settleAssistant waits until the assistant has handled events already sent by h.
 func settleAssistant(h *Hub) {
 	v, ok := testAssistants.Load(h)
 	if !ok {
@@ -344,15 +344,13 @@ func (m *memIdents) DeleteBusIdentity(_ context.Context, id string) (bool, error
 	return ok, nil
 }
 
-// useModel makes c the manager's "ai" (its manager.json), the baseline of the assistant's API purposes, telling a
-// connected assistant.
+// useModel updates the manager's AI baseline and notifies its assistant.
 func useModel(t *testing.T, h *Hub, c ai.Config) {
 	t.Helper()
 	setManagerJSON(t, h, "ai", c)
 }
 
-// managerFiles are the test managers' manager.json, by hub: the sections the hub used to hand over (read by
-// assistant/ownconfig).
+// managerFiles holds each test Hub's manager.json path.
 var managerFiles sync.Map // *Hub → string
 
 // managerFileOf is h's test manager's manager.json (made empty the first time).
@@ -366,8 +364,7 @@ func managerFileOf(t *testing.T, h *Hub) string {
 	return f.(string)
 }
 
-// setManagerJSON sets key ("section" or "section.key") of h's test manager's manager.json to v, and tells a connected
-// manager (it reads the file again at the hello).
+// setManagerJSON changes one manager.json value and notifies a connected assistant.
 func setManagerJSON(t *testing.T, h *Hub, key string, v any) {
 	t.Helper()
 	file := managerFileOf(t, h)

@@ -8,9 +8,7 @@
 //
 // These are not the platform's ports (internal/assistant/platform): those are what the assistant gives its
 // components, and the root's *Service implements them; these are what the assistant takes from outside, and other
-// packages implement them. The package declares interfaces only. It is application rather than library because the
-// store's interface names a core's type (conversationlog.Segment), which a library may not import; the effect it
-// shows is the HTTP handler Devices serves.
+// packages implement them. The package declares interfaces only, including the HTTP handler Devices serves.
 //
 //persona:layer application
 package ports
@@ -22,7 +20,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -150,7 +148,7 @@ type LogicalConversationStore interface {
 	ReleaseConversationLease(context.Context, *db.ConversationLease) error
 	CheckConversationEpoch(context.Context, string, string, int64) (*db.LogicalConversation, error)
 	BeginConversationSwitch(context.Context, string, string, db.ConversationSwitch) error
-	PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error
+	PrepareConversationSegment(context.Context, string, string, string, logwire.Segment, db.SegmentRoute, int) error
 	ActivateConversationSegment(context.Context, string, string, string, int64) error
 	ConversationSwitch(context.Context, string, string, string) (*db.ConversationSwitch, error)
 	ObserveConversationSource(context.Context, string, string, string) error

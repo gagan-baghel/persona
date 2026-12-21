@@ -211,3 +211,10 @@ func TestKVStringListMigrationAndRollback(t *testing.T) {
 		t.Fatal("expected rollback refusal for dir containing comma")
 	}
 }
+
+func TestObjectListSecretWarning(t *testing.T) {
+	m := Manifest{Configuration: json.RawMessage(`{"type":"object","properties":{"rows":{"type":"array","maxItems":2,"items":{"type":"object","properties":{"password":{"type":"string"}}}}}}`)}
+	if !strings.Contains(strings.Join(m.Lint(), " "), "rows[].password") {
+		t.Fatal("missing plaintext warning")
+	}
+}

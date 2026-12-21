@@ -7,7 +7,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/imessagewire"
 )
 
 type identifiedTestConnector struct {
@@ -74,6 +73,7 @@ func TestListedConnectorsConfigSourceAndAuthMode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	h.addStandardBuiltins(ps.reg)
 	builtinM, _ := makeManifest("builtin-ext", false)
 	if err := ps.reg.AddBuiltin(builtinM, "", true); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestListedConnectorsConfigSourceAndAuthMode(t *testing.T) {
 
 	connectors := []connector.Connector{
 		&exampleConnector{},
-		newTestIMessage(t, imessagewire.Config{Machine: "mac"}, "Mac", nil),
+		newTestIMessage(t),
 		&identifiedTestConnector{
 			id:     "publicstore",
 			status: connector.Status{State: connector.StateOK, Via: "public-store"},
@@ -137,7 +137,7 @@ func TestListedConnectorsConfigSourceAndAuthMode(t *testing.T) {
 
 	want := map[string][2]string{
 		"example":     {connector.ConfigSourceHubConfig, connector.AuthModeAccount},
-		"imessage":    {connector.ConfigSourceHubConfig, connector.AuthModeNone},
+		"imessage":    {connector.ConfigSourceExtension, connector.AuthModeNone},
 		"publicstore": {connector.ConfigSourceExtension, connector.AuthModeNone},
 		"hostauth":    {connector.ConfigSourceExtension, connector.AuthModeAccount},
 		"builtinpub":  {connector.ConfigSourceExtension, connector.AuthModeNone},

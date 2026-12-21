@@ -131,7 +131,13 @@ extension AppModel {
     /// one the last launch kept.
     var rosterAsked: Bool {
         guard let group = hub?.group else { return false }
-        return managerRosters[group] != nil && !rostersKept.contains(group)
+        return rosterAnswered(for: group)
+    }
+
+    /// Whether `group`'s hub answered its roster in this run (`managerRosters` holds a fresh one, not a kept snapshot).
+    /// Each group's freshness is its own: selecting another hub never makes this group's kept roster name requests.
+    func rosterAnswered(for group: String) -> Bool {
+        managerRosters[group] != nil && !rostersKept.contains(group)
     }
 
     /// The current assistant where a request or a stamp names it outright (Done's history, a new to-do): its id once

@@ -2,6 +2,7 @@ package devices
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"strconv"
 	"strings"
@@ -17,24 +19,79 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // loginShells are the shells on this machine an ssh target's login shell could be: sshd hands the remote command to
 // it as `<shell> -c <command>`, so a remote command must mean the same in each (fish and csh are not POSIX shells).
+// On Windows a bare bash is WSL's launcher, which ran these scripts in the user's Linux distro without the test's HOME
+// and PATH (#33154): sh and bash there are Git for Windows', as the node chooses them (osproc.BashCommand), and no
+// program of Windows itself is ever returned.
 func loginShells(t *testing.T) []string {
 	t.Helper()
 	var found []string
 	for _, sh := range []string{"sh", "bash", "zsh", "dash", "fish", "csh", "tcsh"} {
-		if p, err := exec.LookPath(sh); err == nil {
+		if p, ok := loginShell(sh); ok {
 			found = append(found, p)
+		}
+	}
+	for _, p := range found {
+		if windowsSystemShell(p) {
+			t.Fatalf("%s is Windows' own (WSL's launcher or a Store alias), not a shell of this computer", p)
 		}
 	}
 	if len(found) == 0 {
 		t.Skip("no shell")
 	}
 	return found
+}
+
+func loginShell(name string) (string, bool) {
+	if runtime.GOOS == "windows" && (name == "sh" || name == "bash") {
+		bash := osproc.BashCommand(context.Background()) // never started: only its program, Git Bash's bin\bash.exe
+		if bash.Err != nil {
+			return "", false
+		}
+		if name == "bash" {
+			return bash.Path, true
+		}
+		sh := filepath.Join(filepath.Dir(bash.Path), "sh.exe")
+		_, err := os.Stat(sh)
+		return sh, err == nil
+	}
+	p, err := exec.LookPath(name)
+	return p, err == nil && !windowsSystemShell(p)
+}
+
+// windowsSystemShell says whether path is a program of Windows itself: one under %SystemRoot% (System32\bash.exe) or
+// a Microsoft Store app alias in WindowsApps (bash.exe there), both of which start WSL.
+func windowsSystemShell(path string) bool {
+	systemRoot := cmp.Or(os.Getenv("SystemRoot"), os.Getenv("windir"), `C:\Windows`)
+	return runtime.GOOS == "windows" && underWindowsSystem(path, systemRoot)
+}
+
+func underWindowsSystem(path, systemRoot string) bool {
+	path = strings.ToLower(strings.ReplaceAll(path, "/", `\`))
+	systemRoot = strings.TrimRight(strings.ToLower(strings.ReplaceAll(systemRoot, "/", `\`)), `\`)
+	return strings.HasPrefix(path, systemRoot+`\`) || strings.Contains(path, `\windowsapps\`)
+}
+
+// The guard in loginShells knows WSL's launcher and the Store's alias from a shell installed on the computer (#33154).
+func TestUnderWindowsSystem(t *testing.T) {
+	for path, want := range map[string]bool{
+		`C:\WINDOWS\system32\bash.exe`:                             true,
+		`c:/windows/System32/wsl.exe`:                              true,
+		`C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe`: true,
+		`C:\Program Files\Git\bin\bash.exe`:                        false,
+		`C:\Program Files\Git\usr\bin\dash.exe`:                    false,
+		`C:\WindowsTools\bash.exe`:                                 false,
+	} {
+		if got := underWindowsSystem(path, `C:\Windows\`); got != want {
+			t.Errorf("%s: %v, want %v", path, got, want)
+		}
+	}
 }
 
 // The command the hub runs over ssh installs the gzipped binary from stdin at the node's path (~ expanded, a path

@@ -300,14 +300,26 @@ type historyMutation struct {
 	} `json:"display_completions"`
 }
 
+func isCodexResponseItemLine(line []byte) bool {
+	idx := bytes.Index(line, []byte(`"type":"response_item"`))
+	if idx <= 0 || idx > 160 {
+		return false
+	}
+	prefix := line[:idx]
+	return !bytes.Contains(prefix, []byte(`"payload"`)) && !bytes.Contains(prefix, []byte(`"text"`)) && !bytes.Contains(prefix, []byte(`"content"`))
+}
+
 func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
+	if len(meta.codexPlanCalls) == 0 && isCodexResponseItemLine(line) && !bytes.Contains(line, []byte("update_plan")) {
+		return nil
+	}
 	var l codexLine
-	if json.Unmarshal(line, &l) != nil {
+	if unmarshalLine(line, &l) != nil {
 		return nil
 	}
 	if l.Type == "history_mutation" {
 		var h historyMutation
-		if json.Unmarshal(l.Payload, &h) != nil {
+		if unmarshalLine(l.Payload, &h) != nil {
 			return nil
 		}
 		var out []proto.Item
@@ -323,7 +335,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return meta.codexPlanResponse(seq, l)
 	}
 	var p codexChatPayload
-	if json.Unmarshal(l.Payload, &p) != nil {
+	if unmarshalLine(l.Payload, &p) != nil {
 		return nil
 	}
 	switch l.Type {

@@ -205,11 +205,11 @@ func TestInboxFolderTools(t *testing.T) {
 	}
 
 	// a failed write is said, and the item stays where it was
-	h.st.writeFails(true)
+	inboxWriteFails(h.st, true)
 	if _, err := run("inbox_move", `{"items":["f2"],"folder":"elsewhere"}`); err == nil || !strings.Contains(err.Error(), "not moved: f2") {
 		t.Errorf("failed write: %v", err)
 	}
-	h.st.writeFails(false)
+	inboxWriteFails(h.st, false)
 	if it := h.Service.inbox.items["f2"]; it.Folder != "work/alerts/ci" {
 		t.Errorf("after a failed write: %q", it.Folder)
 	}
@@ -260,11 +260,11 @@ func TestInboxFolderRoutes(t *testing.T) {
 		t.Errorf("unknown item: %d", code)
 	}
 	// a failed write puts the item back
-	h.st.writeFails(true)
+	inboxWriteFails(h.st, true)
 	if code, _ := inboxCall(t, r, "PUT", "/api/v1/inbox/f2/folder", `{"folder":"elsewhere"}`); code != 500 {
 		t.Errorf("failed write: %d", code)
 	}
-	h.st.writeFails(false)
+	inboxWriteFails(h.st, false)
 	if it := h.Service.inbox.items["f2"]; it.Folder != "work/alerts/ci" || it.FolderBy != FolderByUser {
 		t.Errorf("after a failed write: %q by %q", it.Folder, it.FolderBy)
 	}

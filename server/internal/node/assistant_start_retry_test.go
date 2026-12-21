@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -49,7 +51,7 @@ func TestAssistantSendRetriesWhileClaudeIsMissing(t *testing.T) {
 		t.Fatalf("claude came back while the send retried, it still failed: %v", err)
 	}
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil || !p.alive() {
 		t.Fatal("the process that started is not the conversation's")
@@ -87,7 +89,7 @@ func TestAssistantSendSaysTheCommandIsMissing(t *testing.T) {
 		t.Fatalf("gave up after %v, before its %d retries", elapsed, assistantStartRetries)
 	}
 	n.mu.Lock()
-	left := len(n.procs)
+	left := n.processes.Count()
 	n.mu.Unlock()
 	if left != 0 {
 		t.Fatal("a dead process is still kept")

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_t3codebridge
+
 package node
 
 import (
@@ -17,13 +19,7 @@ import (
 // a model T3 Code offers, where it used to fail with T3 Code's "Pass modelSelection: the project has no default model".
 func TestT3CodeFirstMessageStartsWithAModelWhenTheProjectHasNone(t *testing.T) {
 	f := newFakeT3Code(t)
-	useFakeT3Code(t, f)
-	n, _ := runtimeNode(t)
-	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
-	waitFor(t, "T3 Code threads listed", func() bool { return listed(t, n)["t3code-thr-1"].SessionID != "" })
+	n := startT3CodeTitles(t, f)
 
 	first := func(start map[string]any, text string) string {
 		t.Helper()
@@ -67,19 +63,19 @@ func TestT3CodeFirstMessageStartsWithAModelWhenTheProjectHasNone(t *testing.T) {
 func t3codeTestBridge(t *testing.T, f *fakeT3Code) *t3codeBridge {
 	t.Helper()
 	m := newT3CodeMCP(f.srv.URL+"/mcp", f.token)
-	if err := m.initialize(context.Background()); err != nil {
+	if err := m.InitializeForTest(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	b := newT3CodeBridge(m, nil, t.Logf)
 	if st, ok := t3codeServerOf(t3codeHome()); ok {
-		b.settings = st.settings // as runT3CodeBridge
+		b.SetSettingsForTest(st.Settings()) // as runT3CodeBridge
 	}
-	b.namesAtLaunch = m.toolTakes(context.Background(), "t3_thread_launch", "generateTitle") // as run
-	projects, err := b.listProjects(context.Background())
+	b.SetNamesAtLaunchForTest(m.ToolTakesForTest(context.Background(), "t3_thread_launch", "generateTitle")) // as run
+	projects, err := b.ListProjectsForTest(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.projects = projects
+	b.SetProjectsForTest(projects)
 	return b
 }
 
@@ -118,7 +114,7 @@ func TestT3CodeModelRules(t *testing.T) {
 			f.defaults = c.defaults
 			b := t3codeTestBridge(t, f)
 			params, _ := json.Marshal(map[string]any{"cwd": c.cwd, "prompt": "go", "launcher": c.launcher, "agent_type": c.kind, "model": c.mo})
-			if _, err := b.request(context.Background(), "session.start", params); err != nil {
+			if _, err := b.RequestForTest(context.Background(), "session.start", params); err != nil {
 				t.Fatalf("start: %v", err)
 			}
 			f.mu.Lock()
@@ -138,11 +134,11 @@ func TestT3CodeStartsWithTheProjectDefaultWhenProvidersAreNotListed(t *testing.T
 	f.noCaps = true
 	b := t3codeTestBridge(t, f)
 	params, _ := json.Marshal(map[string]any{"cwd": "/code/demo/docs", "prompt": "go", "launcher": "claude"})
-	if _, err := b.request(context.Background(), "session.start", params); err != nil {
+	if _, err := b.RequestForTest(context.Background(), "session.start", params); err != nil {
 		t.Fatalf("a start in a project with a default model: %v", err)
 	}
 	params, _ = json.Marshal(map[string]any{"cwd": "/code/demo", "prompt": "go", "launcher": "claude"})
-	if _, err := b.request(context.Background(), "session.start", params); err == nil {
+	if _, err := b.RequestForTest(context.Background(), "session.start", params); err == nil {
 		t.Fatal("a start in a project with no default model was taken with no providers listed")
 	}
 	f.mu.Lock()
@@ -160,7 +156,7 @@ func TestT3CodeRefusesALauncherItHasNoProviderFor(t *testing.T) {
 	b := t3codeTestBridge(t, f)
 	start := func(params map[string]any) (map[string]any, error) {
 		raw, _ := json.Marshal(params)
-		res, err := b.request(context.Background(), "session.start", raw)
+		res, err := b.RequestForTest(context.Background(), "session.start", raw)
 		row, _ := res.(map[string]any)
 		return row, err
 	}
@@ -183,9 +179,9 @@ func TestT3CodeRefusesALauncherItHasNoProviderFor(t *testing.T) {
 	// A kind T3 Code has no driver for, with its first message.
 	_, err = start(map[string]any{"cwd": "/code/demo", "launcher": "traex", "prompt": "go"})
 	refused(err, "traex")
-	b.mu.Lock()
-	waiting := len(b.waiting)
-	b.mu.Unlock()
+	b.MuLockForTest()
+	waiting := len(b.WaitingForTest())
+	b.MuUnlockForTest()
 
 	// A session opened for Codex whose provider is turned off before its first message.
 	res, err := start(map[string]any{"cwd": "/code/demo", "launcher": "codex"})
@@ -200,12 +196,34 @@ func TestT3CodeRefusesALauncherItHasNoProviderFor(t *testing.T) {
 	}
 	f.mu.Unlock()
 	send, _ := json.Marshal(map[string]any{"session_id": sid, "text": "hello"})
-	_, err = b.request(context.Background(), "session.send", send)
+	_, err = b.RequestForTest(context.Background(), "session.send", send)
 	refused(err, "codex", "在 T3 Code 的设置里打开")
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if waiting != 0 || len(f.starts) != 0 || len(f.startModels) != 0 {
 		t.Errorf("waiting sessions = %d, starts = %q, started with %q: want none", waiting, f.starts, f.startModels)
+	}
+}
+
+// A thread seen in Persona is visited in T3 Code (node/t3codevisit): the bridge says it keeps a read mark (caps.seen),
+// so the node tells it, and it sends the visit with a session of its own, revoked when the bridge stops.
+func TestT3CodeThreadSeenInPersonaIsVisitedInT3Code(t *testing.T) {
+	f := newFakeT3Code(t)
+	f.threads = []map[string]any{{"threadId": "thr-1", "projectId": "proj-1", "title": "A thread", "status": "completed", "itemCount": 4},
+		{"threadId": "thr-gone", "projectId": "proj-1", "title": "Deleted in T3 Code since", "status": "completed", "itemCount": 4}}
+	n := startT3CodeTitles(t, f)
+	if _, err := nodeCall(t, n, "session.seen", map[string]any{"session_id": "t3code-thr-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeCall(t, n, "session.seen", map[string]any{"session_id": "t3code-thr-gone"}); err == nil {
+		t.Fatal("a visit T3 Code refused (the thread is gone there) was answered as done") // the manager logs the error
+	}
+	if got := f.seen.Threads(); !slices.Equal(got, []string{"thr-1"}) || f.seen.Live() != 1 {
+		t.Fatalf("visited in T3 Code: %q with %d sessions, want thr-1 with one", got, f.seen.Live())
+	}
+	n.runtimeHost.setT3CodeBridge(false)
+	if f.seen.Live() != 0 {
+		t.Fatal("the session the visit was sent with was not revoked when the bridge stopped")
 	}
 }

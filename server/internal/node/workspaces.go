@@ -13,9 +13,12 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 const workspaceDirectoryCacheTTL = 30 * time.Second
+
+var errWorkspaceNotDirectory = errors.New("workspace path is not a directory")
 
 type workspaceDirectoryEntry struct {
 	cwd string
@@ -54,6 +57,19 @@ func (n *Node) sessionWorkspaceCwd(cwd string) string {
 	}
 	c.entries[path] = workspaceDirectoryEntry{cwd: real, at: time.Now()}
 	return real
+}
+
+// cachedSessionWorkspaceCwd is sessionWorkspaceCwd's last answer for cwd, however old, without reading the
+// filesystem: "" when nothing was cached (#29180, personal_folders.go).
+func (n *Node) cachedSessionWorkspaceCwd(cwd string) string {
+	path := n.resolvePath(cwd, "")
+	if path == "" || inICloud(path) {
+		return ""
+	}
+	c := &n.workspaceDirs
+	c.Lock()
+	defer c.Unlock()
+	return c.entries[path].cwd
 }
 
 // fillSpaceDirectories uses actual pane directories only when they agree. A
@@ -247,13 +263,13 @@ func (n *Node) resolveWorkspace(asked string, terminal bool) (proto.Workspace, e
 		return proto.Workspace{}, fmt.Errorf("stat workspace directory: %w", err)
 	}
 	if !st.IsDir() {
-		return proto.Workspace{}, fmt.Errorf("workspace path is not a directory")
+		return proto.Workspace{}, errWorkspaceNotDirectory
 	}
 	cwd := real
 	if terminal {
 		cwd = n.visiblePath(real)
-		if top := worktreeTop(real); top != "" {
-			n.portableWorktreeLinks(top)
+		if top := localws.WorktreeTop(real); top != "" {
+			n.localWorkspace().PortableWorktreeLinks(top)
 		}
 	}
 	return proto.Workspace{ID: real, Source: "directory", SourceID: real, Title: filepath.Base(real),

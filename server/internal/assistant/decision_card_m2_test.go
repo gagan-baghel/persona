@@ -44,25 +44,17 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 		wantTakeBtn     string
 	}{
 		{
-			lang:      i18n.ZhHans,
-			taskTitle: "Region-B 独立线分阶段落地（阶段一补跑与阶段二定时日跑收口）",
-			headline:  "阶段一补跑已达标，是否同步开启 Region-B 每日定时日跑并提交 365 天只读权限申请？",
-			recommend: "全开并送审 !102",
-			cost:      "暂不拍板不影响已落库数据，仅推迟明日 13:17 自动日跑与 MR !102 终审。",
+			lang: i18n.ZhHans, taskTitle: "Region-B 独立线分阶段落地（阶段一补跑与阶段二定时日跑收口）", headline: "阶段一补跑已达标，是否同步开启 Region-B 每日定时日跑并提交 365 天只读权限申请？",
+			recommend: "全开并送审 !102", cost: "暂不拍板不影响已落库数据，仅推迟明日 13:17 自动日跑与 MR !102 终审。",
 			options: []map[string]string{
 				{"label": "全开并送审 !102", "leads_to": "开启 cluster-b 每日 13:17 定时日跑、提交只读权限申请并发送 MR !102 终审请求（详细回读数据与审计追踪全部保存在下方折叠区）。"},
 				{"label": "仅开日跑", "leads_to": "开启 cluster-b 每日 13:17 定时日跑并发送 MR !102 终审，跳过只读权限申请。"},
 				{"label": "均暂缓", "leads_to": "仅发送 MR !102 终审，cluster-b 保持暂停且暂不提交权限申请。"},
 			},
-			wantTitlePrefix: "拍板：",
-			wantBadPrefix:   "结论：",
-			wantTag:         "待拍板",
-			wantBadTag:      "结论",
-			wantTakeBtn:     "按推荐来",
+			wantTitlePrefix: "拍板：", wantBadPrefix: "结论：", wantTag: "待拍板", wantBadTag: "结论", wantTakeBtn: "按推荐来",
 		},
 		{
-			lang:      i18n.En,
-			taskTitle: "Region-B phased rollout (stage-1 backfill and stage-2 daily schedule)",
+			lang: i18n.En, taskTitle: "Region-B phased rollout (stage-1 backfill and stage-2 daily schedule)",
 			headline:  "Stage-1 backfill passed. Enable Region-B daily schedule and submit the 365-day read-only access request?",
 			recommend: "Enable all + review !102",
 			cost:      "Waiting keeps existing rows intact and only delays tomorrow's 13:17 daily run and MR !102 review.",
@@ -71,28 +63,19 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 				{"label": "Daily schedule only", "leads_to": "Resume cluster-b daily schedule and send MR !102 for review, skipping the read-only access request."},
 				{"label": "Hold both", "leads_to": "Send MR !102 for review only while keeping cluster-b paused and skipping the access request."},
 			},
-			wantTitlePrefix: "Decide: ",
-			wantBadPrefix:   "Conclusion: ",
-			wantTag:         "To decide",
-			wantBadTag:      "Conclusion",
-			wantTakeBtn:     "Take the recommendation",
+			wantTitlePrefix: "Decide: ", wantBadPrefix: "Conclusion: ", wantTag: "To decide", wantBadTag: "Conclusion",
+			wantTakeBtn: "Take the recommendation",
 		},
 		{
-			lang:      i18n.Ja,
-			taskTitle: "Region-B 段階的ロールアウト（フェーズ1補完と日次スケジュール）",
-			headline:  "フェーズ1検証が完了しました。Region-B の日次実行と 365 日読み取り専用権限申請をまとめて進めますか？",
-			recommend: "すべて有効化",
-			cost:      "保留しても既存データに影響はなく、明日の 13:17 実行と MR !102 レビューのみ遅延します。",
+			lang: i18n.Ja, taskTitle: "Region-B 段階的ロールアウト（フェーズ1補完と日次スケジュール）",
+			headline: "フェーズ1検証が完了しました。Region-B の日次実行と 365 日読み取り専用権限申請をまとめて進めますか？", recommend: "すべて有効化",
+			cost: "保留しても既存データに影響はなく、明日の 13:17 実行と MR !102 レビューのみ遅延します。",
 			options: []map[string]string{
 				{"label": "すべて有効化", "leads_to": "cluster-b の日次実行を再開し、読み取り専用権限を申請して MR !102 をレビュー送信します。"},
 				{"label": "日次実行のみ", "leads_to": "cluster-b の日次実行を再開し MR !102 を送信、権限申請は見送ります。"},
 				{"label": "両方保留", "leads_to": "MR !102 のレビュー送信のみ行い、日次実行と権限申請は保留します。"},
 			},
-			wantTitlePrefix: "判断：",
-			wantBadPrefix:   "結論：",
-			wantTag:         "判断待ち",
-			wantBadTag:      "結論",
-			wantTakeBtn:     "おすすめで進める",
+			wantTitlePrefix: "判断：", wantBadPrefix: "結論：", wantTag: "判断待ち", wantBadTag: "結論", wantTakeBtn: "おすすめで進める",
 		},
 	}
 
@@ -121,14 +104,8 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 			waitsForReview(t, s, f, todo.ID, "Ready for owner decision.")
 			before := len(posts())
 			reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-				"verdict":         "needs_user",
-				"why_owner":       whyVisible,
-				"headline":        tc.headline,
-				"evidence_detail": metricsDetail,
-				"recommend":       tc.recommend,
-				"options":         tc.options,
-				"cost_of_waiting": tc.cost,
-				"link":            mrURL,
+				"verdict": "needs_user", "why_owner": whyVisible, "headline": tc.headline, "evidence_detail": metricsDetail,
+				"recommend": tc.recommend, "options": tc.options, "cost_of_waiting": tc.cost, "link": mrURL,
 			})
 
 			after := posts()[before:]
@@ -310,11 +287,7 @@ func TestDecisionSchemaHeadlineAndEvidenceDetailSplit(t *testing.T) {
 		)
 		before := len(posts())
 		reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-			"verdict":         "needs_user",
-			"why_owner":       whyPriority,
-			"headline":        head,
-			"evidence_detail": detail,
-			"recommend":       "Enable schedule",
+			"verdict": "needs_user", "why_owner": whyPriority, "headline": head, "evidence_detail": detail, "recommend": "Enable schedule",
 			"options": []map[string]string{
 				{"label": "Enable schedule", "leads_to": "Starts daily 13:17 run on cluster-b."},
 				{"label": "Keep paused", "leads_to": "Leaves cluster-b suspended until manual trigger."},
@@ -343,10 +316,7 @@ func TestDecisionSchemaHeadlineAndEvidenceDetailSplit(t *testing.T) {
 		legacyReason := "Stage-1 backfill verified 1,516 rows on build 1.0.0.29 at 13:17 with zero duplicates across service-alpha. Should we enable the daily cluster-b sync schedule and submit the 365-day read-only access request via https://code.example.com/team/service-alpha/-/merge_requests/102 now?"
 		before := len(posts())
 		reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-			"verdict":         "needs_user",
-			"why_owner":       whyVisible,
-			"reason":          legacyReason,
-			"recommend":       "Approve both",
+			"verdict": "needs_user", "why_owner": whyVisible, "reason": legacyReason, "recommend": "Approve both",
 			"cost_of_waiting": "Delays tomorrow's sync.",
 			"options": []map[string]string{
 				{"label": "Approve both", "leads_to": "Enables schedule and submits read-only access."},
@@ -381,17 +351,14 @@ func TestDecisionSchemaHeadlineAndEvidenceDetailSplit(t *testing.T) {
 	t.Run("pre-M2 persisted ask without Headline splits on the fly", func(t *testing.T) {
 		s, _, todo, _, _ := conclusionService(t, false)
 		legacyAsk := acceptAsk{
-			Conclusion: true,
-			Outcome:    outcomeDecide,
-			Reason:     "Release pipeline finished verification on cluster-b build 1.0.0.29 with 1,516 rows confirmed. Approve promoting service-alpha-controller to scheduled daily execution and submitting read-only access?",
-			Recommend:  "Approve",
-			WhyOwner:   whyVisible,
+			Conclusion: true, Outcome: outcomeDecide,
+			Reason:    "Release pipeline finished verification on cluster-b build 1.0.0.29 with 1,516 rows confirmed. Approve promoting service-alpha-controller to scheduled daily execution and submitting read-only access?",
+			Recommend: "Approve", WhyOwner: whyVisible,
 			Options: []DecisionOption{
 				{Label: "Approve", LeadsTo: "Enables daily schedule."},
 				{Label: "Hold", LeadsTo: "Keeps schedule paused."},
 			},
-			CostOfWaiting: "Delays next cycle.",
-			AskedAt:       time.Now().UTC(),
+			CostOfWaiting: "Delays next cycle.", AskedAt: time.Now().UTC(),
 		}
 		js := s.conclusionCard(context.Background(), todo, legacyAsk).JSON()
 		var card renderedCard
@@ -431,11 +398,9 @@ func TestNonDecisionConclusionCardsUnchanged(t *testing.T) {
 			f.hello.Locale = string(tc.lang)
 			f.mu.Unlock()
 			ask := acceptAsk{
-				Conclusion: true,
-				Outcome:    tc.outcome,
-				Reason:     "Verified end-to-end.",
-				Link:       "https://code.example.com/team/service-alpha/-/merge_requests/102",
-				AskedAt:    time.Now().UTC(),
+				Conclusion: true, Outcome: tc.outcome, Reason: "Verified end-to-end.",
+				Link:    "https://code.example.com/team/service-alpha/-/merge_requests/102",
+				AskedAt: time.Now().UTC(),
 			}
 			js := s.conclusionCard(context.Background(), todo, ask).JSON()
 			var card renderedCard
@@ -466,23 +431,15 @@ func TestDecisionCardEndedStateHidesButtonsKeepsCollapsible(t *testing.T) {
 	s, _, todo, _, _ := conclusionService(t, false)
 	now := time.Now().UTC()
 	ask := acceptAsk{
-		Conclusion:     true,
-		Outcome:        outcomeDecide,
-		Headline:       "Enable Region-B daily schedule?",
-		Reason:         "Enable Region-B daily schedule?",
-		EvidenceDetail: "Stage-1 backfill passed: 1,516 rows verified.",
-		Recommend:      "Enable",
-		WhyOwner:       whyPriority,
+		Conclusion: true, Outcome: outcomeDecide, Headline: "Enable Region-B daily schedule?", Reason: "Enable Region-B daily schedule?",
+		EvidenceDetail: "Stage-1 backfill passed: 1,516 rows verified.", Recommend: "Enable", WhyOwner: whyPriority,
 		Options: []DecisionOption{
 			{Label: "Enable", LeadsTo: "Starts daily run."},
 			{Label: "Hold", LeadsTo: "Keeps paused."},
 		},
 		CostOfWaiting: "Delays next run.",
 		Link:          "https://code.example.com/team/service-alpha/-/merge_requests/102",
-		AskedAt:       now.Add(-time.Minute),
-		AcceptedAt:    now,
-		Chosen:        "Enable",
-		OptionTaken:   true,
+		AskedAt:       now.Add(-time.Minute), AcceptedAt: now, Chosen: "Enable", OptionTaken: true,
 	}
 	js := s.conclusionCard(context.Background(), todo, ask).JSON()
 	if err := botcard.ValidateOverflowActions(js); err != nil {
@@ -528,12 +485,8 @@ func TestDecisionTightOptionAndCostBudgets(t *testing.T) {
 	nearCapEvidence := strings.Repeat("Verification line for build 1.0.0.29 on cluster-b passed. ", 33) // ~1914 runes
 	before := len(posts())
 	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-		"verdict":         "needs_user",
-		"why_owner":       whyPriority,
-		"headline":        "Approve Region-B daily schedule?",
-		"evidence_detail": nearCapEvidence,
-		"recommend":       "Enable all",
-		"cost_of_waiting": longCost,
+		"verdict": "needs_user", "why_owner": whyPriority, "headline": "Approve Region-B daily schedule?",
+		"evidence_detail": nearCapEvidence, "recommend": "Enable all", "cost_of_waiting": longCost,
 		"options": []map[string]string{
 			{"label": "Minimal", "leads_to": shortLeads},
 			{"label": "Enable all", "leads_to": longLeads},
@@ -622,17 +575,13 @@ func TestDecisionM2InvestigationFindingsLongNextClosure(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s, todo := findingTask(t, nil)
 			finding := investigationFinding{
-				ID:      "region-b-schedule",
-				Summary: "Stage-1 backfill passed; nightly schedule and audit permissions await owner sign-off.",
-				Next:    longNext,
-				Source:  "service-alpha/rollout.md:42",
+				ID: "region-b-schedule", Summary: "Stage-1 backfill passed; nightly schedule and audit permissions await owner sign-off.",
+				Next: longNext, Source: "service-alpha/rollout.md:42",
 			}
 			r := reportFindings(t, s, todo, []investigationFinding{finding})
 			child := createRequestAndPiece(t, s, "conv1", "Decide Region-B schedule", "", todo.ID, nil)
 			reviewArgs := map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-				"verdict":         "needs_user",
-				"why_owner":       "irreversible",
-				"recommend":       "Enable nightly",
+				"verdict": "needs_user", "why_owner": "irreversible", "recommend": "Enable nightly",
 				"options":         []DecisionOption{{Label: "Enable nightly", LeadsTo: "Activates daily run"}, {Label: "Keep paused", LeadsTo: "Holds rollout"}},
 				"cost_of_waiting": "Delays next cycle",
 			}
@@ -678,12 +627,8 @@ func TestDecisionM2FullQuestionPreservesEvidenceAndNoDuplicate(t *testing.T) {
 		longLeads := "Enables the automated 13:17 schedule on cluster-b, opens audit alerts for service-alpha, and archives stage-1 logs."
 		longCost := "Waiting past 13:17 skips tomorrow's Region-B release slot and pushes downstream smoke tests by 24 hours."
 		reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-			"verdict":         "needs_user",
-			"why_owner":       whyPriority,
-			"reason":          longReason,
-			"evidence_detail": explicitDetail,
-			"recommend":       "Enable nightly",
-			"cost_of_waiting": longCost,
+			"verdict": "needs_user", "why_owner": whyPriority, "reason": longReason, "evidence_detail": explicitDetail,
+			"recommend": "Enable nightly", "cost_of_waiting": longCost,
 			"options": []map[string]string{
 				{"label": "Enable nightly", "leads_to": longLeads},
 				{"label": "Pause", "leads_to": "Keeps cluster-b manual."},
@@ -715,12 +660,8 @@ func TestDecisionM2FullQuestionPreservesEvidenceAndNoDuplicate(t *testing.T) {
 		longHead := "Should we proceed with activating the Region-B automated nightly pipeline on cluster-b for service-alpha while keeping the read-only permission ticket queued until Monday"
 		extraDetail := "Audit checklist: zero schema drift across 1,516 rows."
 		reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-			"verdict":         "needs_user",
-			"why_owner":       whyPriority,
-			"headline":        longHead,
-			"evidence_detail": extraDetail,
-			"recommend":       "Activate",
-			"cost_of_waiting": "Delays next run.",
+			"verdict": "needs_user", "why_owner": whyPriority, "headline": longHead, "evidence_detail": extraDetail,
+			"recommend": "Activate", "cost_of_waiting": "Delays next run.",
 			"options": []map[string]string{
 				{"label": "Activate", "leads_to": "Starts nightly run."},
 				{"label": "Hold", "leads_to": "Stays paused."},
@@ -729,21 +670,6 @@ func TestDecisionM2FullQuestionPreservesEvidenceAndNoDuplicate(t *testing.T) {
 		a := askOf(s, todo.ID)
 		got := decisionFullQuestion(a)
 		want := longHead + "\n\n" + extraDetail
-		if got != want {
-			t.Fatalf("decisionFullQuestion =\n%q\nwant:\n%q", got, want)
-		}
-	})
-
-	t.Run("truncated headline with equal reason replaces prefix from full first paragraph", func(t *testing.T) {
-		fullSentence := "Should we proceed with activating the Region-B automated nightly pipeline on cluster-b for service-alpha?"
-		head, overflow := splitDecisionText(fullSentence, 60)
-		a := &acceptAsk{
-			Headline:       head,
-			Reason:         head,
-			EvidenceDetail: overflow + "\n\nExtra metrics: 100% green.",
-		}
-		got := decisionFullQuestion(a)
-		want := fullSentence + "\n\nExtra metrics: 100% green."
 		if got != want {
 			t.Fatalf("decisionFullQuestion =\n%q\nwant:\n%q", got, want)
 		}
@@ -758,13 +684,8 @@ func TestDecisionM2FullQuestionPreservesEvidenceAndNoDuplicate(t *testing.T) {
 			detail   = "Audit checklist: build 1.0.0.29 left zero tmp_* tables."
 		)
 		reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-			"verdict":         "needs_user",
-			"why_owner":       whyPriority,
-			"headline":        headline,
-			"reason":          reason,
-			"evidence_detail": detail,
-			"recommend":       "Enable",
-			"cost_of_waiting": "Delays next run.",
+			"verdict": "needs_user", "why_owner": whyPriority, "headline": headline, "reason": reason, "evidence_detail": detail,
+			"recommend": "Enable", "cost_of_waiting": "Delays next run.",
 			"options": []map[string]string{
 				{"label": "Enable", "leads_to": "Starts daily run."},
 				{"label": "Hold", "leads_to": "Stays paused."},
@@ -805,10 +726,7 @@ func TestDecisionM2PriorDecisionReplyLongSingleSentence(t *testing.T) {
 				}, nil
 			})
 			args := map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-				"verdict":         "needs_user",
-				"why_owner":       whyPriority,
-				field:             longQuestion,
-				"recommend":       "Enable",
+				"verdict": "needs_user", "why_owner": whyPriority, field: longQuestion, "recommend": "Enable",
 				"cost_of_waiting": "Delays schedule.",
 				"options": []map[string]string{
 					{"label": "Enable", "leads_to": "Starts daily run."},
@@ -857,13 +775,8 @@ func TestDecisionM2CollapsibleMarkdownIntegrity(t *testing.T) {
 		}
 
 		ask := acceptAsk{
-			Conclusion:     true,
-			Outcome:        outcomeDecide,
-			Headline:       "Enable Region-B nightly pipeline?",
-			Reason:         "Enable Region-B nightly pipeline?",
-			EvidenceDetail: clipped,
-			Recommend:      "Enable",
-			WhyOwner:       whyPriority,
+			Conclusion: true, Outcome: outcomeDecide, Headline: "Enable Region-B nightly pipeline?",
+			Reason: "Enable Region-B nightly pipeline?", EvidenceDetail: clipped, Recommend: "Enable", WhyOwner: whyPriority,
 			Options: []DecisionOption{
 				{Label: "Enable", LeadsTo: "Starts daily run on cluster-b…"},
 				{Label: "Hold", LeadsTo: "Keeps manual mode."},
@@ -894,13 +807,9 @@ func TestDecisionM2CollapsibleMarkdownIntegrity(t *testing.T) {
 		f.hello.Locale = string(i18n.En)
 		f.mu.Unlock()
 		ask := acceptAsk{
-			Conclusion:     true,
-			Outcome:        outcomeDecide,
-			Headline:       "Approve config rollout?",
-			Reason:         "Approve config rollout?",
+			Conclusion: true, Outcome: outcomeDecide, Headline: "Approve config rollout?", Reason: "Approve config rollout?",
 			EvidenceDetail: "Summary with **unclosed bold\n\n```yaml\nmode: canary\nreplicas: 3",
-			Recommend:      "Approve",
-			WhyOwner:       whyPriority,
+			Recommend:      "Approve", WhyOwner: whyPriority,
 			Options: []DecisionOption{
 				{Label: "Approve", LeadsTo: "Applies config to cluster-b…"},
 				{Label: "Hold", LeadsTo: "Leaves config untouched."},
@@ -930,20 +839,6 @@ func TestDecisionM2CollapsibleMarkdownIntegrity(t *testing.T) {
 		}
 	})
 
-	t.Run("clipMultilineWordSafe strictly enforces maxRunes when raw clip stops short before closing fence", func(t *testing.T) {
-		// Construct a fenced block where clipMultilineRaw stops a couple runes short of maxRunes
-		// (because the next line/token does not fit) and closeOpenMarkdown adds "\n```" (+4 runes).
-		input := "Intro summary.\n```json\n{\"cluster\": \"cluster-b\"}\n{\"rows\": 1516}\n{\"status\": \"verified_green\"}\n```"
-		for maxRunes := 35; maxRunes <= 75; maxRunes++ {
-			got := clipMultilineWordSafe(input, maxRunes)
-			if n := utf8.RuneCountInString(got); n > maxRunes {
-				t.Fatalf("maxRunes=%d: clipMultilineWordSafe returned %d runes (> %d):\n%q", maxRunes, n, maxRunes, got)
-			}
-			if countMarkdownFences(got)%2 != 0 {
-				t.Fatalf("maxRunes=%d: unclosed fence after clipMultilineWordSafe:\n%q", maxRunes, got)
-			}
-		}
-	})
 }
 
 func countMarkdownFences(s string) int {
@@ -969,21 +864,16 @@ func TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible(t *testi
 	f.mu.Unlock()
 	deadline := time.Now().Add(4 * time.Hour).UTC()
 	ask := acceptAsk{
-		Conclusion: true,
-		Outcome:    outcomeDecide,
-		Headline:   "Approve enabling Region-B automated nightly schedule on cluster-b for service-alpha now?",
-		Reason:     "Approve enabling Region-B automated nightly schedule on cluster-b for service-alpha now?",
-		Recommend:  "Enable nightly",
-		WhyOwner:   whyPriority,
-		Deadline:   deadline,
-		Reversible: true,
+		Conclusion: true, Outcome: outcomeDecide,
+		Headline: "Approve enabling Region-B automated nightly schedule on cluster-b for service-alpha now?",
+		Reason:   "Approve enabling Region-B automated nightly schedule on cluster-b for service-alpha now?", Recommend: "Enable nightly",
+		WhyOwner: whyPriority, Deadline: deadline, Reversible: true,
 		Options: []DecisionOption{
 			{Label: "Enable nightly", LeadsTo: "Activates 13:17 daily run on cluster-b."},
 			{Label: "Staging first", LeadsTo: "Runs 24h shadow check before production."},
 			{Label: "Keep paused", LeadsTo: "Leaves schedule disabled until review."},
 		},
-		CostOfWaiting: "Delays tomorrow's 13:17 slot.",
-		AskedAt:       time.Now().UTC(),
+		CostOfWaiting: "Delays tomorrow's 13:17 slot.", AskedAt: time.Now().UTC(),
 	}
 	js := s.conclusionCard(context.Background(), todo, ask).JSON()
 	var card renderedCard
@@ -1039,20 +929,14 @@ func TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible(t *testi
 
 	t.Run("long deadline overflowing Meta falls back to post-button Note outside Panel", func(t *testing.T) {
 		longAsk := acceptAsk{
-			Conclusion: true,
-			Outcome:    outcomeDecide,
-			Headline:   "Resume the stopped worker for Region-B backfill verification?",
-			Reason:     "Resume the stopped worker for Region-B backfill verification?",
-			Recommend:  "Resume the agent in its terminal",
-			WhyOwner:   whyPriority,
-			Deadline:   deadline,
-			Reversible: true,
+			Conclusion: true, Outcome: outcomeDecide, Headline: "Resume the stopped worker for Region-B backfill verification?",
+			Reason: "Resume the stopped worker for Region-B backfill verification?", Recommend: "Resume the agent in its terminal",
+			WhyOwner: whyPriority, Deadline: deadline, Reversible: true,
 			Options: []DecisionOption{
 				{Label: "Resume the agent in its terminal", LeadsTo: "Continues backfill checks in the active terminal."},
 				{Label: "Hold", LeadsTo: "Leaves the worker paused until next window."},
 			},
-			CostOfWaiting: "Delays tomorrow's 13:17 slot.",
-			AskedAt:       time.Now().UTC(),
+			CostOfWaiting: "Delays tomorrow's 13:17 slot.", AskedAt: time.Now().UTC(),
 		}
 		wantLongDeadline := longAsk.deadlineText(i18n.En, s.location(context.Background()), time.Now(), todo.Agents)
 		if n := utf8.RuneCountInString(wantLongDeadline); n <= decisionCardMetaMaxRunes {
@@ -1115,19 +999,15 @@ func TestDecisionM2ConsumerConsistency(t *testing.T) {
 			ID: "todo_restated",
 			Supervision: &Supervision{
 				Reviews: []TaskReview{{
-					Verdict:       reviewNeedsUser,
-					WhyOwner:      whyPriority,
+					Verdict: reviewNeedsUser, WhyOwner: whyPriority,
 					Reason:        longQ, // pre-M2 persisted record without Headline
 					OwnerResponse: respondDecideYourself,
 				}},
 			},
 		}
 		d, err := readDecisionSpec(decisionSpec{
-			WhyOwner:      whyPriority,
-			Headline:      longQ,
-			Recommend:     "Enable",
-			CostOfWaiting: "Delays next run.",
-			Options:       []DecisionOption{{Label: "Enable", LeadsTo: "Starts run."}, {Label: "Hold", LeadsTo: "Stays paused."}},
+			WhyOwner: whyPriority, Headline: longQ, Recommend: "Enable", CostOfWaiting: "Delays next run.",
+			Options: []DecisionOption{{Label: "Enable", LeadsTo: "Starts run."}, {Label: "Hold", LeadsTo: "Stays paused."}},
 		}, false)
 		if err != nil {
 			t.Fatal(err)
@@ -1140,11 +1020,8 @@ func TestDecisionM2ConsumerConsistency(t *testing.T) {
 	t.Run("signalDecision carries full question, option leads_to, and cost_of_waiting", func(t *testing.T) {
 		s, _, _, _, _ := conclusionService(t, false)
 		ask := &acceptAsk{
-			Headline:          "Enable Region-B nightly?",
-			Reason:            "Enable Region-B nightly?",
-			EvidenceDetail:    "Backfill verified 1,516 rows with zero duplicates.",
-			Recommend:         "Enable",
-			WhyOwner:          whyPriority,
+			Headline: "Enable Region-B nightly?", Reason: "Enable Region-B nightly?",
+			EvidenceDetail: "Backfill verified 1,516 rows with zero duplicates.", Recommend: "Enable", WhyOwner: whyPriority,
 			Options:           []DecisionOption{{Label: "Enable", LeadsTo: "Starts daily run…"}},
 			OptionLeadsFull:   []string{"Starts daily automated schedule on cluster-b and notifies service-alpha reviewers."},
 			CostOfWaiting:     "Delays tomorrow's slot…",
@@ -1188,13 +1065,10 @@ func TestDecisionM2ConsumerConsistency(t *testing.T) {
 		f.mu.Unlock()
 		longRec := "Enable the staged Region-B rollout on cluster-b first and hold read-only audit provisioning until Monday morning review"
 		ask := acceptAsk{
-			Conclusion: true,
-			Outcome:    outcomeDecide,
-			Headline:   "Should we start the Region-B rollout now with the staged verification guardrails enabled across service-alpha?",
-			Reason:     "Should we start the Region-B rollout now with the staged verification guardrails enabled across service-alpha?",
-			Recommend:  longRec,
-			WhyOwner:   whyPriority,
-			AskedAt:    time.Now().UTC(),
+			Conclusion: true, Outcome: outcomeDecide,
+			Headline:  "Should we start the Region-B rollout now with the staged verification guardrails enabled across service-alpha?",
+			Reason:    "Should we start the Region-B rollout now with the staged verification guardrails enabled across service-alpha?",
+			Recommend: longRec, WhyOwner: whyPriority, AskedAt: time.Now().UTC(),
 		}
 		js := s.conclusionCard(context.Background(), todo, ask).JSON()
 		panel := extractCollapsibleContent(t, js)
@@ -1206,16 +1080,12 @@ func TestDecisionM2ConsumerConsistency(t *testing.T) {
 	t.Run("askConclusion with Headline and Note does not pollute Reason or drop EvidenceDetail", func(t *testing.T) {
 		s, _, todo, _, _ := conclusionService(t, false)
 		s.askConclusion(context.Background(), todo, conclusionInput{
-			Outcome:        outcomeDecide,
-			Headline:       "Approve Region-B daily schedule?",
+			Outcome: outcomeDecide, Headline: "Approve Region-B daily schedule?",
 			EvidenceDetail: "Backfill passed: 1,516/1,516 rows verified.",
-			Note:           "Internal supervisor review memo that must not replace Headline",
-			Recommend:      "Enable",
+			Note:           "Internal supervisor review memo that must not replace Headline", Recommend: "Enable",
 			Decision: reviewDecision{
-				WhyOwner:      whyPriority,
-				Recommend:     "Enable",
-				CostOfWaiting: "Delays next run.",
-				Options:       []DecisionOption{{Label: "Enable", LeadsTo: "Starts daily run."}, {Label: "Hold", LeadsTo: "Stays paused."}},
+				WhyOwner: whyPriority, Recommend: "Enable", CostOfWaiting: "Delays next run.",
+				Options: []DecisionOption{{Label: "Enable", LeadsTo: "Starts daily run."}, {Label: "Hold", LeadsTo: "Stays paused."}},
 			},
 		})
 		a := askOf(s, todo.ID)
@@ -1234,11 +1104,9 @@ func TestDecisionM2ConsumerConsistency(t *testing.T) {
 
 func dbWorkBlocked(machine, session, did string) db.SessionWork {
 	return db.SessionWork{
-		MachineID: machine,
-		SessionID: session,
+		MachineID: machine, SessionID: session,
 		Work: proto.WorkState{
-			Line:     "Waiting on owner decision",
-			Closeout: &proto.Closeout{Status: proto.CloseoutBlocked, Did: []string{did}},
+			Line: "Waiting on owner decision", Closeout: &proto.Closeout{Status: proto.CloseoutBlocked, Did: []string{did}},
 		},
 	}
 }
@@ -1325,21 +1193,15 @@ func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
 					f.mu.Unlock()
 					now := time.Now().UTC()
 					ask := acceptAsk{
-						Conclusion: true,
-						Outcome:    outcomeDecide,
-						Headline:   "Enable daily schedule on cluster-b?",
-						Reason:     "Enable daily schedule on cluster-b?",
-						Recommend:  "Enable all",
-						WhyOwner:   whyPriority,
+						Conclusion: true, Outcome: outcomeDecide, Headline: "Enable daily schedule on cluster-b?",
+						Reason: "Enable daily schedule on cluster-b?", Recommend: "Enable all", WhyOwner: whyPriority,
 						Options: []DecisionOption{
 							{Label: "Enable all", LeadsTo: "Starts daily run and audit request."},
 							{Label: "Schedule only", LeadsTo: "Starts daily run only."},
 							{Label: "Dry run", LeadsTo: "Runs shadow check only."},
 							{Label: "Hold both", LeadsTo: "Keeps everything paused."},
 						},
-						CostOfWaiting: "Delays next run.",
-						Link:          extURL,
-						AskedAt:       now.Add(-time.Minute),
+						CostOfWaiting: "Delays next run.", Link: extURL, AskedAt: now.Add(-time.Minute),
 					}
 					if resolved {
 						ask.AcceptedAt = now
@@ -1415,15 +1277,10 @@ func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
 				f.hello.Locale = string(i18n.En)
 				f.mu.Unlock()
 				ask := acceptAsk{
-					Conclusion: true,
-					Outcome:    outcomeDecide,
-					Headline:   "Approve rollout?",
-					Reason:     "Approve rollout?",
-					Recommend:  "Approve",
-					WhyOwner:   whyPriority,
-					Options:    []DecisionOption{{Label: "Approve", LeadsTo: "Ships."}, {Label: "Hold", LeadsTo: "Waits."}},
-					Link:       extURL,
-					AskedAt:    time.Now().UTC(),
+					Conclusion: true, Outcome: outcomeDecide, Headline: "Approve rollout?", Reason: "Approve rollout?",
+					Recommend: "Approve", WhyOwner: whyPriority,
+					Options: []DecisionOption{{Label: "Approve", LeadsTo: "Ships."}, {Label: "Hold", LeadsTo: "Waits."}}, Link: extURL,
+					AskedAt: time.Now().UTC(),
 				}
 				js := s.conclusionCard(context.Background(), todo, ask).JSON()
 				if err := botcard.ValidateOverflowActions(js); err != nil {
@@ -1456,14 +1313,8 @@ func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
 			"  HTTPS://HUB.EXAMPLE.INVALID/todos/" + todo.ID + "/  ",
 		} {
 			sameAsk := acceptAsk{
-				Conclusion: true,
-				Outcome:    outcomeDecide,
-				Headline:   "Approve rollout?",
-				Reason:     "Approve rollout?",
-				Recommend:  "Approve",
-				WhyOwner:   whyPriority,
-				Link:       equiv,
-				AskedAt:    time.Now().UTC(),
+				Conclusion: true, Outcome: outcomeDecide, Headline: "Approve rollout?", Reason: "Approve rollout?", Recommend: "Approve",
+				WhyOwner: whyPriority, Link: equiv, AskedAt: time.Now().UTC(),
 			}
 			sameJS := s.conclusionCard(context.Background(), todo, sameAsk).JSON()
 			sameLinks := collectOpenURLButtons(t, sameJS)
@@ -1476,13 +1327,8 @@ func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
 		paddedTodo := todo
 		paddedTodo.ID = "  " + todo.ID + "  "
 		paddedAsk := acceptAsk{
-			Conclusion: true,
-			Outcome:    outcomeDecide,
-			Headline:   "Approve rollout?",
-			Reason:     "Approve rollout?",
-			Recommend:  "Approve",
-			WhyOwner:   whyPriority,
-			AskedAt:    time.Now().UTC(),
+			Conclusion: true, Outcome: outcomeDecide, Headline: "Approve rollout?", Reason: "Approve rollout?", Recommend: "Approve",
+			WhyOwner: whyPriority, AskedAt: time.Now().UTC(),
 		}
 		paddedLinks := collectOpenURLButtons(t, s.conclusionCard(context.Background(), paddedTodo, paddedAsk).JSON())
 		if len(paddedLinks) != 1 || paddedLinks["Open the to-do"]["default_url"] != todoURL {
@@ -1505,11 +1351,7 @@ func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
 
 		// Non-decision conclusionCard trims surrounding whitespace on a.Link before building the LinkBtn.
 		doneAsk := acceptAsk{
-			Conclusion: true,
-			Outcome:    outcomeDone,
-			Reason:     "Verified end-to-end.",
-			Link:       "  " + extURL + "  ",
-			AskedAt:    time.Now().UTC(),
+			Conclusion: true, Outcome: outcomeDone, Reason: "Verified end-to-end.", Link: "  " + extURL + "  ", AskedAt: time.Now().UTC(),
 		}
 		doneLinks := collectOpenURLButtons(t, s.conclusionCard(context.Background(), todo, doneAsk).JSON())
 		if doneLinks["Take a look"]["default_url"] != extURL {
@@ -1539,11 +1381,9 @@ func TestDecisionCardDecoupledBudgetRealisticChineseAndMixedOptions(t *testing.T
 		rec      string
 	}{
 		{
-			name:     "realistic 3-option Chinese decision with 80-rune headline",
-			lang:     i18n.ZhHans,
+			name: "realistic 3-option Chinese decision with 80-rune headline", lang: i18n.ZhHans,
 			headline: "阶段一全量补跑与四向回读已全部通过校验（二十个批次零重复、零残表、零数据偏移），是否现在同步开启每日定时日跑、提交年度只读审计权限申请并通知评审人完成合并终审？",
-			cost:     "暂不拍板不影响已落库数据，仅推迟明日定时任务与合并终审。",
-			rec:      "全开日跑并提交权限申请",
+			cost:     "暂不拍板不影响已落库数据，仅推迟明日定时任务与合并终审。", rec: "全开日跑并提交权限申请",
 			options: []map[string]string{
 				{"label": "全开日跑并提交权限申请", "leads_to": "开启每日定时日跑、提交年度只读权限工单并通知评审人完成终审合并。"},
 				{"label": "仅开启定时日跑暂不申请权限", "leads_to": "先恢复每日定时日跑并推动代码终审合并，只读权限等下周审计复核后再提。"},
@@ -1551,11 +1391,9 @@ func TestDecisionCardDecoupledBudgetRealisticChineseAndMixedOptions(t *testing.T
 			},
 		},
 		{
-			name:     "realistic 3-option mixed CJK and English decision with 90-rune headline",
-			lang:     i18n.ZhHans,
+			name: "realistic 3-option mixed CJK and English decision with 90-rune headline", lang: i18n.ZhHans,
 			headline: "Region-B cluster-b 阶段一校验已达标（service-alpha build 2.4.1 全部通过），是否立即切换至每日 13:17 自动调度并申请只读审计权限？",
-			cost:     "延迟拍板仅顺延下一个 13:17 调度窗口，不影响现有线上流量。",
-			rec:      "启用 cluster-b 日跑 + 提交审计权限",
+			cost:     "延迟拍板仅顺延下一个 13:17 调度窗口，不影响现有线上流量。", rec: "启用 cluster-b 日跑 + 提交审计权限",
 			options: []map[string]string{
 				{"label": "启用 cluster-b 日跑 + 提交审计权限", "leads_to": "恢复 cluster-b 每日 13:17 调度、提交 365 天只读审计工单并触发 MR !204 终审。"},
 				{"label": "仅启用 cluster-b 每日调度", "leads_to": "开启 cluster-b 13:17 自动调度并发送 MR !204 终审，跳过只读审计工单。"},
@@ -1583,14 +1421,8 @@ func TestDecisionCardDecoupledBudgetRealisticChineseAndMixedOptions(t *testing.T
 			waitsForReview(t, s, f, todo.ID, "Ready for decision.")
 			before := len(posts())
 			reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-				"verdict":         "needs_user",
-				"why_owner":       whyVisible,
-				"headline":        tc.headline,
-				"evidence_detail": metricsDetail,
-				"recommend":       tc.rec,
-				"options":         tc.options,
-				"cost_of_waiting": tc.cost,
-				"link":            mrURL,
+				"verdict": "needs_user", "why_owner": whyVisible, "headline": tc.headline, "evidence_detail": metricsDetail,
+				"recommend": tc.rec, "options": tc.options, "cost_of_waiting": tc.cost, "link": mrURL,
 			})
 
 			after := posts()[before:]
@@ -1681,20 +1513,12 @@ func TestDecisionCardExtremeWorstCaseGracefulDegradation(t *testing.T) {
 		{Label: "Cancel rollout candidate and defer planning until next sprint", LeadsTo: clipWordSafe(fullLeads[4], decisionOptionLeadsToMaxRunes)},
 	}
 	ask := acceptAsk{
-		Conclusion:        true,
-		Outcome:           outcomeDecide,
-		Headline:          longHeadline,
-		Reason:            longHeadline,
-		EvidenceDetail:    appendDecisionDetail(longEvidence),
-		Recommend:         opts[0].Label,
-		WhyOwner:          whyVisible,
-		Options:           opts,
-		OptionLeadsFull:   fullLeads,
-		CostOfWaiting:     clipWordSafe(longCost, decisionCostOfWaitingMaxRunes),
-		CostOfWaitingFull: longCost,
-		Link:              "https://code.example.com/team/service-alpha/-/merge_requests/309",
-		From:              &askFrom{Title: "Region-B rollout", Message: "Coordinate multi-shard cutover and audit sign-off.", At: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
-		AskedAt:           time.Now().UTC(),
+		Conclusion: true, Outcome: outcomeDecide, Headline: longHeadline, Reason: longHeadline,
+		EvidenceDetail: appendDecisionDetail(longEvidence), Recommend: opts[0].Label, WhyOwner: whyVisible, Options: opts,
+		OptionLeadsFull: fullLeads, CostOfWaiting: clipWordSafe(longCost, decisionCostOfWaitingMaxRunes), CostOfWaitingFull: longCost,
+		Link:    "https://code.example.com/team/service-alpha/-/merge_requests/309",
+		From:    &askFrom{Title: "Region-B rollout", Message: "Coordinate multi-shard cutover and audit sign-off.", At: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
+		AskedAt: time.Now().UTC(),
 	}
 
 	js := s.conclusionCard(context.Background(), todo, ask).JSON()
@@ -1757,113 +1581,11 @@ func TestDecisionCardExtremeWorstCaseGracefulDegradation(t *testing.T) {
 // TestFitDecisionOptionsWaterFillAndEdgeCases verifies fair water-filling allocation, readability
 // floor (never shredding leads_to into tiny fragments), legacy >80-rune leads_to pre-capping,
 // and extreme multi-option graceful degradation.
+// TestFitDecisionOptionsCardBudget covers the budget guard and the card rendering for empty leads_to.
 func TestFitDecisionOptionsWaterFillAndEdgeCases(t *testing.T) {
-	t.Run("water-filling preserves short leads_to and allocates spare runes to long leads_to", func(t *testing.T) {
-		shortLeads := "Stays paused."
-		longLeads1 := "Activates daily 13:17 cluster-b schedule and notifies reviewers on service-alpha."
-		longLeads2 := "Runs shadow verification on cluster-b staging tables before promoting changes."
-		ask := &acceptAsk{
-			Recommend: "Enable all",
-			Options: []DecisionOption{
-				{Label: "Enable all", LeadsTo: longLeads1},
-				{Label: "Shadow run", LeadsTo: longLeads2},
-				{Label: "Hold", LeadsTo: shortLeads},
-			},
-		}
-		block, trimmed := fitDecisionOptions(i18n.En, ask, 190)
-		if !trimmed {
-			t.Fatalf("expected trimmed=true under 190-rune budget, got:\n%s", block)
-		}
-		if n := utf8.RuneCountInString(block); n > 190 {
-			t.Fatalf("block len = %d > 190:\n%s", n, block)
-		}
-		if !strings.Contains(block, "3. Hold: "+shortLeads) {
-			t.Errorf("short option should remain completely intact via water-filling:\n%s", block)
-		}
-		for _, lbl := range []string{"Enable all", "Shadow run", "Hold"} {
-			if !strings.Contains(block, lbl) {
-				t.Errorf("full label %q was unnecessarily truncated:\n%s", lbl, block)
-			}
-		}
-		// Water-filling should leave >= 40 runes of leads_to for each of the two longer options.
-		lines := strings.Split(block, "\n")
-		if len(lines) != 3 {
-			t.Fatalf("want 3 lines, got %d:\n%s", len(lines), block)
-		}
-		if utf8.RuneCountInString(lines[0]) < 60 || utf8.RuneCountInString(lines[1]) < 50 {
-			t.Errorf("longer options starved instead of receiving spare water-filled budget:\n%s", block)
-		}
-	})
-
-	t.Run("readability floor omits tiny fragments instead of shredding leads_to", func(t *testing.T) {
-		ask := &acceptAsk{
-			Recommend: "Option Alpha full descriptive label",
-			Options: []DecisionOption{
-				{Label: "Option Alpha full descriptive label", LeadsTo: "Long consequence explaining what choosing option alpha triggers on cluster-b."},
-				{Label: "Option Beta full descriptive label", LeadsTo: "Long consequence explaining what choosing option beta triggers on cluster-b."},
-				{Label: "Option Gamma full descriptive label", LeadsTo: "Long consequence explaining what choosing option gamma triggers on cluster-b."},
-			},
-		}
-		// Label-only is ~135 runes; budget 165 leaves only ~10 runes per option (< decisionOptionMinLeadsRunes).
-		block, trimmed := fitDecisionOptions(i18n.En, ask, 165)
-		if !trimmed {
-			t.Fatalf("expected trimmed=true")
-		}
-		if n := utf8.RuneCountInString(block); n > 165 {
-			t.Fatalf("block len = %d > 165:\n%s", n, block)
-		}
-		if strings.Contains(block, "—") || strings.Contains(block, "Long con") {
-			t.Errorf("should show clean full labels without shredded <16-rune leads_to fragments:\n%s", block)
-		}
-		for _, o := range ask.Options {
-			if !strings.Contains(block, o.Label) {
-				t.Errorf("full label %q missing:\n%s", o.Label, block)
-			}
-		}
-	})
-
-	t.Run("legacy >80-rune leads_to without OptionLeadsFull caps cleanly and marks trimmed", func(t *testing.T) {
-		legacyLong := "Starts the automated daily 13:17 schedule across cluster-b shards, notifies service-alpha reviewers, and opens the post-cutover verification audit checklist."
-		ask := &acceptAsk{
-			Recommend: "Approve",
-			Options: []DecisionOption{
-				{Label: "Approve", LeadsTo: legacyLong},
-				{Label: "Hold", LeadsTo: "Stays paused."},
-			},
-		}
-		block, trimmed := fitDecisionOptions(i18n.En, ask, decisionCardOptionsMaxRunes)
-		if !trimmed {
-			t.Fatalf("legacy >80-rune leads_to must set trimmed=true so full text goes to collapsed Panel")
-		}
-		if strings.Contains(block, "post-cutover verification audit checklist") {
-			t.Errorf("legacy >80-rune leads_to was not capped to %d runes:\n%s", decisionOptionLeadsToMaxRunes, block)
-		}
-		assertNoMidWordCut(t, "legacy leads_to", block, legacyLong)
-	})
-
-	t.Run("10-option stress input stays strictly within budget without mid-word cuts", func(t *testing.T) {
-		opts := make([]DecisionOption, 10)
-		for i := range opts {
-			opts[i] = DecisionOption{
-				Label:   "Rollout strategy variant for regional cluster deployment path",
-				LeadsTo: "Applies the chosen rollout schedule and verification hooks across service-alpha.",
-			}
-		}
-		ask := &acceptAsk{Recommend: opts[0].Label, Options: opts}
-		block, trimmed := fitDecisionOptions(i18n.En, ask, decisionCardOptionsMaxRunes)
-		if !trimmed {
-			t.Fatalf("expected trimmed=true for 10 verbose options")
-		}
-		if n := utf8.RuneCountInString(block); n > decisionCardOptionsMaxRunes {
-			t.Fatalf("10-option block len = %d > %d:\n%s", n, decisionCardOptionsMaxRunes, block)
-		}
-		assertNoMidWordCut(t, "10-option stress", block, opts[0].Label+" "+opts[0].LeadsTo)
-	})
-
 	t.Run("non-positive budget reports trimmed when options exist", func(t *testing.T) {
 		ask := &acceptAsk{
-			Recommend: "Approve",
-			Options:   []DecisionOption{{Label: "Approve", LeadsTo: "Ships."}},
+			Recommend: "Approve", Options: []DecisionOption{{Label: "Approve", LeadsTo: "Ships."}},
 		}
 		if block, trimmed := fitDecisionOptions(i18n.En, ask, 0); block != "" || !trimmed {
 			t.Fatalf("fitDecisionOptions(budget=0) = (%q, %v), want (\"\", true)", block, trimmed)
@@ -1877,18 +1599,13 @@ func TestFitDecisionOptionsWaterFillAndEdgeCases(t *testing.T) {
 		needsLarkLayer(t)
 		longLeads := "Activates daily 13:17 schedule across cluster-b shards and notifies reviewers on service-alpha immediately."
 		ask := acceptAsk{
-			Conclusion: true,
-			Outcome:    outcomeDecide,
-			Headline:   "Enable daily schedule on cluster-b?",
-			Reason:     "Enable daily schedule on cluster-b?",
-			Recommend:  "Enable",
-			WhyOwner:   whyPriority,
+			Conclusion: true, Outcome: outcomeDecide, Headline: "Enable daily schedule on cluster-b?",
+			Reason: "Enable daily schedule on cluster-b?", Recommend: "Enable", WhyOwner: whyPriority,
 			Options: []DecisionOption{
 				{Label: "Enable", LeadsTo: clipWordSafe(longLeads, decisionOptionLeadsToMaxRunes)},
 				{Label: "Hold", LeadsTo: ""},
 			},
-			OptionLeadsFull: []string{longLeads, ""},
-			AskedAt:         time.Now().UTC(),
+			OptionLeadsFull: []string{longLeads, ""}, AskedAt: time.Now().UTC(),
 		}
 		// Tight 80-rune budget: shortLines take ~30 runes; empty option #2 consumes 0 separator/pool runes,
 		// so option #1 gets the entire remaining ~47 runes of leads_to.

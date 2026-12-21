@@ -3,12 +3,13 @@
 // which a page answers with askConfirm, a Menu row's own input (MenuItem.rename), an inline field (ui/InlineRename.tsx)
 // or a Dialog. Locally scoped functions and callbacks are allowed.
 import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-const root = fileURLToPath(new URL(".", import.meta.url));
+// With "/", as TypeScript names its source files on every OS (#32505).
+const root = fileURLToPath(new URL(".", import.meta.url)).split(sep).join("/");
 const globals = new Set(["window", "globalThis", "self"]);
 const DIALOGS = new Set(["confirm", "prompt", "alert"]);
 
@@ -32,7 +33,7 @@ function nativeConfirms(files: string[], host?: ts.CompilerHost): string[] {
       const bare = called && ts.isIdentifier(called) && DIALOGS.has(called.text) && !checker.getSymbolAtLocation(called);
       if (member || bare) {
         const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
-        offenders.push(`${relative(root, file.fileName)}:${line + 1} ${member ? name : (called as ts.Identifier).text}`);
+        offenders.push(`${relative(root, file.fileName).split(sep).join("/")}:${line + 1} ${member ? name : (called as ts.Identifier).text}`);
       }
       ts.forEachChild(node, visit);
     }

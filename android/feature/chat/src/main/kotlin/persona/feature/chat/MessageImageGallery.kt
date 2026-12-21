@@ -219,15 +219,15 @@ internal fun buildMessageImagePlan(
             model.attached.forEach { add(it.path) }
         }
         val kept = model.files.filterTo(ArrayList()) { canonLocal(it) !in inlineLocalCanons }
-        if (kept.size < 6 && model.files.size >= 6) {
-            for (ref in PathRefs.find(plain, limit = 40)) {
-                if (kept.size >= 6) break
+        if (kept.size < REPLY_FILE_CANDIDATE_LIMIT && model.files.size >= REPLY_FILE_CANDIDATE_LIMIT) {
+            for (ref in PathRefs.find(plain, limit = 80)) {
+                if (kept.size >= REPLY_FILE_CANDIDATE_LIMIT) break
                 val p = ref.path
                 if (p in excluded || p in kept || canonLocal(p) in inlineLocalCanons) continue
                 kept += p
             }
         }
-        kept.take(6)
+        kept.take(REPLY_FILE_CANDIDATE_LIMIT)
     }
 
     // Include bare (un-backticked) local image paths from bottom file chips in the same ordered gallery.

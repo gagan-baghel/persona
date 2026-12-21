@@ -32,8 +32,9 @@ export type DataAttributes = { [key: `data-${string}`]: string | boolean | undef
 /** The button alone, for a caller that grows its own content (a clamped text, a list's hidden rows) or lays the button
  *  out in a row of actions with the content further down (ErrorNotice). */
 export function DisclosureButton({ kind = "details", open, onToggle, count, controls, className, testId, ...data }: { kind?: DisclosureKind; open: boolean; onToggle: () => void; count?: number; controls?: string; className?: string; testId?: string } & DataAttributes) {
+  const hasPadding = className ? /(?:^|\s)!?p(?:[xlr])?-/.test(className) : false;
   return (
-    <Button tone="quiet" size="sm" expanded={open} aria-controls={controls} testId={testId} onClick={onToggle} className={cx("touch-hit", open && "bg-hover text-ink", className)} {...data}>
+    <Button tone="quiet" size="sm" expanded={open} aria-controls={controls} testId={testId} onClick={onToggle} className={cx("touch-hit", !hasPadding && "pl-1.5 pr-2", open && "text-ink", className)} {...data}>
       <DisclosureChevron open={open} />
       {disclosureLabel(kind, open, count)}
     </Button>
@@ -57,7 +58,7 @@ export function Disclosure({ kind = "details", children, className, panelClassNa
   const [open, setOpen] = useState(false);
   return (
     <div className={cx("flex min-w-0 flex-col", className)} data-testid={testId} {...data}>
-      <DisclosureButton kind={kind} open={open} onToggle={() => setOpen((o) => !o)} className="self-start" />
+      <DisclosureButton kind={kind} open={open} onToggle={() => setOpen((o) => !o)} className="-ml-2 self-start" />
       <DisclosurePanel open={open} className={panelClassName}>
         {children}
       </DisclosurePanel>

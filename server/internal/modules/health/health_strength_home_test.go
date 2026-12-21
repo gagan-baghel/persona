@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -83,7 +84,7 @@ func TestStrengthHomeChartLocalDaysAndWorkingSets(t *testing.T) {
 							t.Fatal("recent days section title ignored the language", section.Title)
 						}
 					}
-					if chart.Title != i18n.T(lang, "assistant-health_strength.sets") || chart.Unit != i18n.T(lang, "assistant-health_strength.sets_unit") || chart.Series[0].Name != i18n.T(lang, "assistant-health_strength.sets") {
+					if chart.Title != i18n.T(lang, "assistant-health_strength.working_sets") || chart.Unit != i18n.T(lang, "assistant-health_strength.sets_unit") || chart.Series[0].Name != chart.Title {
 						t.Fatal("chart copy ignored the language", chart)
 					}
 					for i, point := range chart.Series[0].Points {
@@ -104,34 +105,89 @@ func TestStrengthHomeChartLocalDaysAndWorkingSets(t *testing.T) {
 	}
 }
 
-func TestStrengthHomeChartHTTPVersionsAndUndo(t *testing.T) {
-	s, d, ctx := strengthHarness(t)
-	e := createStrengthExercise(t, s, ctx, "stack")
-	now := time.Now().UTC().Add(-time.Minute)
-	var rows []assistantwire.StrengthSet
-	for i := range 3 {
-		rows = append(rows, assistantwire.StrengthSet{ID: healthIntakeUUID(fmt.Sprintf("home-chart-%d", i)), ExerciseID: e.ID, At: now, Weight: 40, Reps: 10, Warmup: i == 2})
-	}
-	if _, err := d.HealthStrengthSetAdd(ctx, rows); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := d.HealthStrengthSetUndo(ctx, rows[1].ID); err != nil {
-		t.Fatal(err)
-	}
-	for _, version := range []int{1, 2, 5, 6, 11} {
-		res := strengthPageHTTP(t, s, strengthPageState{Page: "strength.home"}, "", nil, version)
-		if version == 1 {
-			// The real core's version fitting is covered by TestHealthStrengthHomeChartFitsVersions.
-			continue
+func strengthHomeRecordDates(view wire.View) []string {
+	var dates []string
+	for _, section := range view.Sections {
+		if section.Title == i18n.T(i18n.En, "assistant-health_strength.records") {
+			for _, item := range section.Items {
+				dates = append(dates, item.Subtitle)
+			}
 		}
-		chart := strengthHomeChartInView(t, *res.View)
-		total := 0.0
-		for _, point := range chart.Series[0].Points {
-			total += point.Value
-		}
-		if total != 1 {
-			t.Fatalf("v%d counted warm-up or undone set: %g", version, total)
-		}
+	}
+	return dates
+}
+
+func TestStrengthHomeRecordsAgreeWithDailyWorkingSets(t *testing.T) {
+	bench := assistantwire.StrengthExercise{ID: "bench", Name: "Bench press"}
+	squat := assistantwire.StrengthExercise{ID: "squat", Name: "Squat"}
+	for _, zone := range []string{"America/Los_Angeles", "Pacific/Kiritimati"} {
+		t.Run(zone, func(t *testing.T) {
+			loc, err := time.LoadLocation(zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 14, 12, 0, 0, 0, loc).UTC()
+			// Store UTC timestamps whose calendar date differs from the owner's in both zones.
+			hour := 0
+			if zone == "America/Los_Angeles" {
+				hour = 23
+			}
+			day := func(d int) time.Time { return time.Date(2026, 12, d, hour, 30, 0, 0, loc).UTC() }
+			earlier := []assistantwire.StrengthSet{
+				{ExerciseID: bench.ID, At: day(4), Weight: 40, Reps: 5},
+				{ExerciseID: squat.ID, At: day(4), Weight: 50, Reps: 5},
+			}
+			var working []assistantwire.StrengthSet
+			for _, session := range []struct {
+				day, count int
+				exercise   string
+				weight     float64
+			}{
+				{11, 12, bench.ID, 60},
+				{10, 3, squat.ID, 70},
+			} {
+				for i := range session.count {
+					working = append(working, assistantwire.StrengthSet{ExerciseID: session.exercise, At: day(session.day).Add(-time.Duration(i) * time.Minute), Weight: session.weight, Reps: 5})
+				}
+			}
+			warmups := []assistantwire.StrengthSet{
+				{ExerciseID: bench.ID, At: day(11).Add(2 * time.Minute), Weight: 120, Reps: 5, Warmup: true},
+				{ExerciseID: bench.ID, At: day(11).Add(time.Minute), Weight: 110, Reps: 5, Warmup: true},
+			}
+			undone := assistantwire.StrengthSet{ExerciseID: bench.ID, At: day(12), Weight: 150, Reps: 5, DeletedAt: &now}
+			for _, tc := range []struct {
+				name    string
+				rows    []assistantwire.StrengthSet
+				values  [7]float64
+				records []string
+				summary string
+			}{
+				{"two days", slices.Concat([]assistantwire.StrengthSet{undone}, warmups, working, earlier), [7]float64{0, 0, 3, 12, 0, 0, 0}, []string{"2026-12-11", "2026-12-10"}, "2026-12-11 · Exercises: 1 · All sets: 14 · Working sets: 12 · Warm-up sets: 2"},
+				{"all warm-ups", slices.Concat(warmups, earlier), [7]float64{}, nil, "2026-12-11 · Exercises: 1 · All sets: 2 · Working sets: 0 · Warm-up sets: 2"},
+				{"no training", nil, [7]float64{}, nil, i18n.T(i18n.En, "assistant-health_strength.start_hint")},
+				{"only undone", []assistantwire.StrengthSet{undone}, [7]float64{}, nil, i18n.T(i18n.En, "assistant-health_strength.start_hint")},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					view := drawStrengthPage(strengthPageState{Page: "strength.home"}, []assistantwire.StrengthExercise{bench, squat}, tc.rows, nil, nil, now, loc, i18n.En, 14, true)
+					if err := wire.CheckView(&view); err != nil {
+						t.Fatal(err)
+					}
+					chart := strengthHomeChartInView(t, view)
+					for i, point := range chart.Series[0].Points {
+						label := fmt.Sprintf("12-%02d", 8+i)
+						if point.Label != label || point.Value != tc.values[i] {
+							t.Errorf("point %d = %+v, want %s=%g", i, point, label, tc.values[i])
+						}
+					}
+					if dates := strengthHomeRecordDates(view); !slices.Equal(dates, tc.records) {
+						t.Errorf("record dates = %v, want %v", dates, tc.records)
+					}
+					if summary := view.Sections[0].Items[0].Text; summary != tc.summary {
+						t.Errorf("session summary = %q, want %q", summary, tc.summary)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -348,7 +404,7 @@ func TestStrengthMidnightDSTAndNilLocation(t *testing.T) {
 				setSettings(t, s, func(cfg *Settings) { cfg.Timezone = zone })
 			}
 			if nilLoc {
-				s = New(nilLocationHost{Host: s.h})
+				s = New(nilLocationHost{Host: s.h}, unknownFreeBytes)
 			}
 			res, err := s.CardAction(ctx, assistantwire.HealthCardAction{
 				Key:          d.CardID,

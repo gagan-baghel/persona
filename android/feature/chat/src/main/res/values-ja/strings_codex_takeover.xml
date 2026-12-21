@@ -5,7 +5,7 @@
     <string name="chat_takeover_continue_instead">代わりに新しいセッションで続ける</string>
     <string name="chat_takeover_running_reason">Codex がターミナルで実行中</string>
     <string name="chat_takeover_confirm_title">このセッションを引き継ぎますか？</string>
-    <string name="chat_takeover_running_confirm">ターミナルで実行中のこのターンを終了します。</string>
+    <string name="chat_takeover_running_confirm">ターミナルで実行中のターンを終了します。</string>
     <string name="chat_takeover_continue_title">新しいセッションで続けますか？</string>
     <string name="chat_takeover_reason_encrypted_context">この会話のコンテキストは暗号化されているため復元できません。新しいセッションで続けてください。</string>
     <string name="chat_takeover_reason_unavailable">このセッションは安全に再開できません。新しいセッションで続けてください。</string>

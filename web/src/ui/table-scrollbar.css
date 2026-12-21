@@ -1,0 +1,15 @@
+/* A wide table's scrollbar pinned to the chat's bottom edge (table-scrollbar.ts); these rules load with Markdown, off
+   the first screen. It is there to be grabbed, so Chromium and Safari draw it from WebKit's own pseudo-elements, which
+   show without a scroll first where scrollbars are overlays (macOS): a 6px thumb in a 12px strip that takes the press,
+   no track, in the chat scrollbar's color (--ink-3, lighter until the pointer is on it). Firefox has no such
+   pseudo-elements and keeps its thin native bar. */
+/* Sideways only: where scrollbars take room (classic ones), the strip fills the 12px box and the 1px run inside it
+   would scroll it up and down too. Here rather than as a utility class, which only this bar would put on every first
+   screen. */
+[data-table-scrollbar] { overflow-y: hidden; }
+@supports selector(::-webkit-scrollbar) {
+  [data-table-scrollbar] { scrollbar-width: auto; scrollbar-color: auto; }
+  [data-table-scrollbar]::-webkit-scrollbar { height: 12px; background: transparent; }
+  [data-table-scrollbar]::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink-3) 55%, transparent) padding-box; border: 3px solid transparent; border-radius: 9999px; }
+  [data-table-scrollbar]::-webkit-scrollbar-thumb:hover { background-color: var(--ink-3); }
+}

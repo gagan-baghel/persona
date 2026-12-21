@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -34,49 +35,6 @@ func workspacePlan(t *testing.T, s *Service, choice string) *TaskPlan {
 		t.Fatal(err)
 	}
 	return readonlyFeedPlan(t, s, "workspace-chat")
-}
-
-func TestTaskWorkspaceShorthandAndExamples(t *testing.T) {
-	for _, tc := range []struct {
-		input string
-		mode  string
-	}{
-		{`"none"`, workspaceNone},
-		{`"scratch"`, workspaceScratch},
-		{`{"none":true}`, workspaceNone},
-		{`{"scratch":true}`, workspaceScratch},
-		{`{"new":{"branch":"task/example"}}`, workspaceNew},
-		{`{"existing":"/path/to/checkout","queue":false}`, workspaceExisting},
-		{`{"backend":{"operation_id":"op-example"}}`, workspaceBackend},
-		{`{"container":{"selected_repo_ids":["repo-example"]}}`, workspaceContainer},
-	} {
-		t.Run(tc.input, func(t *testing.T) {
-			var ws TaskWorkspace
-			if err := json.Unmarshal([]byte(tc.input), &ws); err != nil || ws.Mode != tc.mode {
-				t.Fatalf("workspace = %+v, err = %v; want %s", ws, err, tc.mode)
-			}
-			if tc.mode == workspaceNone || tc.mode == workspaceScratch {
-				raw, err := json.Marshal(ws)
-				if err != nil || string(raw) != `"`+tc.mode+`"` {
-					t.Fatalf("canonical workspace = %s, err = %v", raw, err)
-				}
-			}
-		})
-	}
-	for _, input := range []string{
-		`{"none":false}`, `{"scratch":null}`, `{"none":"true"}`, `{"none":true,"scratch":true}`,
-		`{"none":true,"existing":"/path/to/checkout"}`, `{"none":true,"queue":false}`,
-		`{"none":false,"none":true}`, `{"scratch":true,"unknown":null}`, `"existing"`, `[]`,
-		`{"new":"main"}`, `{"backend":{}}`, `{"container":{}}`,
-	} {
-		t.Run(input, func(t *testing.T) {
-			var ws TaskWorkspace
-			err := json.Unmarshal([]byte(input), &ws)
-			if err == nil || !strings.Contains(err.Error(), `Examples: "none", "scratch", {"new":`) {
-				t.Fatalf("want an invalid workspace error with examples, got %v", err)
-			}
-		})
-	}
 }
 
 func TestTaskWorkspaceNewUsesEngineOnOlderNodeAndPersistsActualCwd(t *testing.T) {
@@ -906,8 +864,8 @@ func TestTaskCheckoutRefusalKeepsTheNodeCode(t *testing.T) {
 	if ownCheckoutRefusal(errors.New("other")) != nil || ownCheckoutRefusal(&rpc.Error{Code: "worktree_failed"}) != nil {
 		t.Fatal("an unclassified failure must fall back to creation")
 	}
-	if !nodePathWithin("/wt/app/task-x", "/wt/app") || nodePathWithin("/wt/app-other", "/wt/app") ||
-		!nodePathWithin(`c:\WT\app\x`, `C:\wt\app`) || nodePathWithin("/wt/app", "") {
+	if !spacework.PathWithin("/wt/app/task-x", "/wt/app") || spacework.PathWithin("/wt/app-other", "/wt/app") ||
+		!spacework.PathWithin(`c:\WT\app\x`, `C:\wt\app`) || spacework.PathWithin("/wt/app", "") {
 		t.Fatal("nodePathWithin")
 	}
 }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="agents_close_space_menu">关闭空间…</string>
-    <string name="agents_close_space_title">关闭「%1$s」？</string>
+    <string name="agents_close_space_title">关闭“%1$s”？</string>
     <string name="agents_close_space_result_title">「%1$s」的关闭结果</string>
     <string name="agents_close_space_confirm">关闭空间</string>
     <string name="agents_close_space_previewing">正在检查将关闭的内容…</string>
@@ -12,7 +12,7 @@
     <string name="agents_close_space_empty">此空间没有可关闭的会话。</string>
     <string name="agents_close_space_limit_reached">一次最多可关闭含有 %1$d 个会话的空间。请先单独关闭部分会话。</string>
     <string name="agents_close_space_forbidden">需要使用拥有完整权限的设备才能关闭空间。</string>
-    <string name="agents_close_space_unavailable">当前 Hub 暂不支持关闭空间，请先更新。</string>
+    <string name="agents_close_space_unavailable">当前 Persona 服务器暂不支持关闭空间，请先更新。</string>
     <string name="agents_close_space_failed">无法关闭此空间。</string>
     <string name="agents_close_space_unconfirmed">无法确认关闭结果。重试前请检查此空间和已归档会话。</string>
     <string name="agents_close_space_error_busy">此空间中有会话正在运行，未关闭任何内容。</string>
@@ -22,7 +22,7 @@
     <string name="agents_close_space_untitled_agent">未命名会话</string>
     <string name="agents_close_space_agent_closes">将关闭并移入已归档会话</string>
     <string name="agents_close_space_agent_archives">已停止运行，将移入已归档会话。</string>
-    <string name="agents_close_space_agent_gone">已不在列表中</string>
+    <string name="agents_close_space_agent_gone">已离开列表</string>
     <string name="agents_close_space_agent_closed">已关闭并移入已归档会话</string>
     <string name="agents_close_space_agent_archived">已移入已归档会话</string>
     <string name="agents_close_space_agent_stays">保持打开</string>

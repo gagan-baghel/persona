@@ -482,6 +482,9 @@ Start from a reproduction, measure the base, change one thing, measure again.
    `PerfAssistantTests`, `PerfComposerTests`, …) do this with `XCTHitchMetric` and report through
    `scripts/app/perf_report.py`.
 
+   `scripts/app/perf-test.sh quotas` measures Resources › Subscription Quotas at rest across countdown ticks and during
+   a scroll glide with 300 mock accounts. Use `-perfCounts YES` to inspect `UsageAccountBlock` and `UsageTimelineRow` redraws.
+
    The reporter's `--compare` directory must contain a saved report or raw results with at least one test ID in common
    with the current run. A missing or unrelated baseline is an input error and leaves the output directory untouched.
 
@@ -608,6 +611,36 @@ a file that does not import Combine, is taken for a collection's and so for runn
 The lint is syntax-only on purpose: a SourceKit index would give the compiler's own answer for a declaration, but it
 needs a full build of every target for every platform first, and it still does not say where `nonisolated` code is
 called from, which is most of the answers above.
+
+### Editor layout and lifecycle baseline (#32102)
+
+For people maintaining Assistant and Agents on iOS, the Debug frame report includes `chat_layout`.
+Its counts cover the foreground frame window. `proposal` and `placement` count the box's two layout
+callers. `fieldFit` counts calls into its field subview. `committedWidth` counts width publications,
+`textMeasurement` samples the sizing text's geometry, and `heightPublication` counts changed measured
+heights. TextKit can reuse layout inside a fit request. Sample the main thread to attribute its actual work.
+The remaining counts cover footer and transcript measurements, transcript projection, and writes from
+entry, follow, newest-edge restoration, pin and jump code. A missing count in a collected window means
+that operation did not run. Keep the whole-line correctness probe off during timing.
+
+Run the composer suite with `scripts/app/perf-test.sh composer`. Its long-draft pair makes the same
+one-character edit in a 4,096-character unbroken draft on the starter and over the main conversation.
+Seed and validate the draft before the frame window. The quoted Agent case measures a focused edit in
+the full-page editor, then checks the folded draft after Home and return. The Assistant streaming trace
+and starter typing fixtures also keep the whole-line probe off.
+
+For lifecycle tests, start the mock with `MOCK_LONG_HISTORY=1 MOCK_AGENTS=1` and pass its loopback URL as
+`TEST_RUNNER_PERSONA_MOCK_HUB`. Select `ChatFollowTests/testLatestCheckpointAfterInactiveAndBackground`
+and `ChatFollowTests/testPersonaReopensWhereItWasLeft` in the Persona UI test target. The latest control
+visits Control Center and waits for a streamed reply to become a durable item before going Home.
+The reading case requires a saved checkpoint in the open chat
+after returning, then checks the restored position on a controlled relaunch. Both start with the same
+4,096-character unbroken draft. The relaunch checks its length without reseeding it. Neither case needs a frame
+upload. With `-composerBaseline YES`, collect the `Persona.Performance` subsystem's `ChatBaseline`
+category externally. Completed intervals report microseconds for clearing or saving the reading anchor,
+synchronous cache flush and asynchronous background drain. A termination notification has its own flush
+interval. A missing interval has no duration. Only a device trace covering system termination can
+establish the watchdog path. Use the same device and optimized build settings for follow-up comparisons.
 
 ## Review checklist
 

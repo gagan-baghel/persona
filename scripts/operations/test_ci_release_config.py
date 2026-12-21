@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_release_config as config
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import file_modes  # noqa: E402
 
 
 class CIReleaseConfigTests(unittest.TestCase):
@@ -27,8 +29,8 @@ class CIReleaseConfigTests(unittest.TestCase):
             self.assertEqual(data["checkout"], str(root))
             self.assertEqual(data["build_environment"]["ANDROID_HOME"], "/sdk")
             self.assertEqual((root / "android-release.jks").read_bytes(), b"fixture keystore")
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual((root / "android-release.jks").stat().st_mode & 0o777, 0o600)
+            file_modes.assert_mode(self, path, 0o600)
+            file_modes.assert_mode(self, root / "android-release.jks", 0o600)
             for command in data["local_signing"]["password_command"], data["local_signing"]["key_password_command"]:
                 self.assertNotIn("fixture", " ".join(command))
                 self.assertNotIn("password=", " ".join(command))
@@ -56,7 +58,7 @@ class CIReleaseConfigTests(unittest.TestCase):
             # The relay reaches the build config as persona_config.py writes it to the xcconfig (#25892).
             self.assertEqual(data["app"]["push_relay"], "https://relay.example.com/relay")
             self.assertNotIn("private-key-text", path.read_text())
-            self.assertEqual((root / "AuthKey.p8").stat().st_mode & 0o777, 0o600)
+            file_modes.assert_mode(self, root / "AuthKey.p8", 0o600)
 
     def test_apple_configuration_without_a_usable_push_relay_fails_before_building(self):
         # The hosted release shipped a TestFlight build with an empty PersonaPushRelay (#25892): a missing or unusable
@@ -91,7 +93,7 @@ class CIReleaseConfigTests(unittest.TestCase):
             with patch.dict(os.environ, {"GITHUB_REPOSITORY": "nwverse/persona"}):
                 with self.assertRaisesRegex(config.ConfigurationError, "symlink"):
                     config.main(["public", "--directory", str(link)])
-            self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+            file_modes.assert_mode(self, target, 0o755)
             self.assertEqual(list(target.iterdir()), [])
 
     def test_write_private_refuses_symlinks_and_creates_with_strict_mode(self):
@@ -109,11 +111,12 @@ class CIReleaseConfigTests(unittest.TestCase):
             with patch.object(config.os, "open", wraps=os.open) as open_spy:
                 config.write_private(out, b"secret-key")
             self.assertEqual(out.read_bytes(), b"secret-key")
-            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+            file_modes.assert_mode(self, out, 0o600)
             self.assertTrue(open_spy.called)
             flags = open_spy.call_args.args[1]
             mode = open_spy.call_args.args[2]
-            self.assertTrue(flags & os.O_NOFOLLOW)
+            if hasattr(os, "O_NOFOLLOW"):  # Windows has none; write_private refused the symlink itself above
+                self.assertTrue(flags & os.O_NOFOLLOW)
             self.assertEqual(mode, 0o600)
 
     def test_prepare_android_falls_back_to_android_sdk_root_when_android_home_empty(self):

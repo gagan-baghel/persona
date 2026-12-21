@@ -4,7 +4,7 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "../../ui/remark-gfm-parse";
 import { bytes, safeWebURL } from "../../lib/format";
-import { clickLink, linkHref, prefetchLink } from "../../lib/links";
+import { clickLink, linkHref, prefetchLink } from "../../lib/link-more";
 import { fileOpenRoutePath, isHubApiURL, onDownloadLinkClick } from "../../lib/url-sign";
 import { SignedImg } from "../../ui/SignedImg";
 import { useLinkManager } from "../../lib/manager-choice";
@@ -191,7 +191,7 @@ function Block({ node, number }: { node: DocNode; number?: number }) {
       const lang = node.type === "mermaid" ? t("link-doccontent.mermaid") : node.type === "plantuml" ? t("link-doccontent.plantuml") : attr(node, "language");
       return (
         <div>
-          {lang && lang.toLowerCase() !== "plaintext" && lang.toLowerCase() !== "text" && <div className="mt-3 -mb-1 text-[11.5px] text-ink-3">{lang}</div>}
+          {lang && lang.toLowerCase() !== "plaintext" && lang.toLowerCase() !== "text" && <div className="mt-3 -mb-1 text-submeta text-ink-3">{lang}</div>}
           <pre>
             <code>{plainText(node)}</code>
           </pre>
@@ -243,7 +243,7 @@ function Block({ node, number }: { node: DocNode; number?: number }) {
     case "slide":
       return (
         <div className="my-3 rounded-card bg-inset px-3.5 py-3 shadow-hairline [&>:last-child]:mb-0">
-          <div className="text-[11.5px] font-medium text-ink-3">{t("link-doccontent.slide", { n: num(node, "index") ?? 0 })}</div>
+          <div className="text-submeta font-medium text-ink-3">{t("link-doccontent.slide", { n: num(node, "index") ?? 0 })}</div>
           <Blocks nodes={kids} />
         </div>
       );
@@ -331,7 +331,7 @@ function Image({ node }: { node: DocNode }) {
           style={w && h ? { aspectRatio: `${w} / ${h}` } : undefined}
         />
       </a>
-      {caption && <figcaption className="mt-1 text-center text-[12px] text-ink-3">{caption}</figcaption>}
+      {caption && <figcaption className="mt-1 text-center text-label text-ink-3">{caption}</figcaption>}
     </figure>
   );
 }
@@ -344,8 +344,8 @@ function LinkCard({ href, title, subtitle, icon = "link", download }: { href?: s
         <Icon name={icon} size={14} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-ink">{title}</span>
-        {subtitle && <span className="block truncate text-[11.5px] text-ink-3">{subtitle}</span>}
+        <span className="block truncate text-meta font-medium text-ink">{title}</span>
+        {subtitle && <span className="block truncate text-submeta text-ink-3">{subtitle}</span>}
       </span>
     </>
   );
@@ -371,7 +371,7 @@ function LinkCard({ href, title, subtitle, icon = "link", download }: { href?: s
 function Placeholder({ text, href }: { text: string; href?: string }) {
   const safeHref = safeWebURL(href);
   return (
-    <div className="my-3 flex items-center gap-2 rounded-card border border-dashed border-line-strong px-3 py-2 text-[12.5px] text-ink-3">
+    <div className="my-3 flex items-center gap-2 rounded-card border border-dashed border-line-strong px-3 py-2 text-tree-row text-ink-3">
       <Icon name="info" size={13} />
       <span className="min-w-0 flex-1">{text}</span>
       {safeHref && (

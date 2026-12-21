@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +121,55 @@ func TestServe(t *testing.T) {
 	}
 }
 
+func TestWebBundleCalls(t *testing.T) {
+	client := start(t, Program{ID: "example", Version: "1.0.0", UI: map[string]Page{
+		"legacy": {Action: func(_ context.Context, request *UIRequest) (*wire.ActionResult, error) {
+			if request.Action == "copy" {
+				return &ActionResult{ProtectedCopy: &ProtectedCopy{Value: "example"}}, nil
+			}
+			return &wire.ActionResult{Toast: request.Values["name"]}, nil
+		}},
+		"page": {
+			Query: func(_ context.Context, request *QueryRequest) (*wire.UIQueryResult, error) {
+				if request.Hub == nil || request.Query != "list" || request.ViewerDeviceID != "dev_001122334455" {
+					return nil, errors.New("missing query context")
+				}
+				return &wire.UIQueryResult{Data: request.Params}, nil
+			},
+			BundleAction: func(_ context.Context, request *UIRequest) (*wire.UIBundleActionResult, error) {
+				if request.Action == "copy" {
+					return &wire.UIBundleActionResult{ProtectedCopy: &wire.ProtectedCopy{Value: "example"}}, nil
+				}
+				return &wire.UIBundleActionResult{Toast: request.Values["name"], Data: request.Params}, nil
+			},
+		},
+	}})
+	client.call("initialize", json.RawMessage(`{"protocol":1,"extension":{"id":"example","version":"1.0.0"}}`))
+	params := json.RawMessage(`{"ids":[1,2],"enabled":false}`)
+	query := wire.UIQueryParams{Contribution: "page", Query: "list", Params: params, ViewerDeviceID: "dev_001122334455"}
+	if reply := client.call("ui.query", query); reply.Error != nil || string(reply.Result) != `{"data":`+string(params)+`}` {
+		t.Fatalf("query: %s, %v", reply.Result, reply.Error)
+	}
+	query.Contribution = "legacy"
+	if reply := client.call("ui.query", query); reply.Error == nil || reply.Error.Code != "unknown_method" {
+		t.Fatalf("query reached a legacy page: %+v", reply)
+	}
+	action := wire.UIParams{Contribution: "page", Action: "update", Values: map[string]string{"name": "ok"}, Params: params}
+	if reply := client.call("ui.action", action); reply.Error != nil || string(reply.Result) != `{"toast":"ok","data":`+string(params)+`}` {
+		t.Fatalf("action: %s, %v", reply.Result, reply.Error)
+	}
+	action.Contribution = "legacy"
+	if reply := client.call("ui.action", action); reply.Error != nil || string(reply.Result) != `{"toast":"ok"}` {
+		t.Fatalf("legacy action: %s, %v", reply.Result, reply.Error)
+	}
+	for _, page := range []string{"page", "legacy"} {
+		action.Contribution, action.Action = page, "copy"
+		if reply := client.call("ui.action", action); reply.Error != nil || string(reply.Result) != `{"protected_copy":{"value":"example"}}` {
+			t.Fatalf("%s: copy-only reply fell through to render", page)
+		}
+	}
+}
+
 func TestConversationAction(t *testing.T) {
 	intent := wire.ConversationIntent{Scope: "checklist", ObjectRef: "obj_7f2a"}
 	client := start(t, Program{ID: "example", Version: "1.0.0", UI: map[string]Page{"lists": {
@@ -207,6 +257,155 @@ func TestPushForOlderApps(t *testing.T) {
 	f = c.call("ui.action", wire.UIParams{Contribution: "home", UIVersion: 3, Action: "save"})
 	if json.Unmarshal(f.Result, &res); !res.Pop || res.View != nil {
 		t.Fatalf("a newer app gets the pop: %s", f.Result)
+	}
+}
+
+// A program may keep its view and its actions (a cached view, a package-level Open) and draw them for every app: the
+// ids an older app gets are the SDK's copies, so the program's own actions keep their ids and a newer app drawn after
+// an older one still gets them.
+func TestPushForOlderAppsKeepProgramViews(t *testing.T) {
+	rowAction := Open("open-row", "detail", "1", "Row")
+	button := &wire.EmptyButton{Title: "Button", Action: *Open("open-button", "detail", "2", "Button")}
+	shared := &wire.View{Title: "Shared", Sections: []wire.Section{
+		{Title: "Header only"},
+		{Items: []wire.Component{
+			{Type: wire.ComponentRow, Title: "Row", Action: rowAction},
+			{Type: wire.ComponentEmpty, Title: "Empty", Button: button},
+		}},
+	}}
+	kept := &wire.ActionResult{View: shared}
+	c := start(t, Program{ID: "example", Version: "1.0.0", UI: map[string]Page{
+		"detail": {Render: func(context.Context, *UIRequest) (*wire.View, error) {
+			return &wire.View{Sections: []wire.Section{}}, nil
+		}},
+		"home": {
+			Render: func(context.Context, *UIRequest) (*wire.View, error) { return shared, nil },
+			Action: func(context.Context, *UIRequest) (*wire.ActionResult, error) { return kept, nil },
+		},
+	}})
+	c.call("initialize", map[string]any{"protocol": 1, "hub": map[string]any{"build": 1}, "granted": map[string]any{}})
+	untouched := func(when string) {
+		t.Helper()
+		if rowAction.ID != "open-row" || button.Action.ID != "open-button" || kept.View != shared ||
+			shared.Sections[1].Items[0].Action != rowAction || shared.Sections[1].Items[1].Button != button {
+			t.Fatalf("%s: the program's view was rewritten: row %q, button %q", when, rowAction.ID, button.Action.ID)
+		}
+	}
+	ids := func(v *wire.View) (string, string) {
+		items := v.Sections[1].Items
+		return items[0].Action.ID, items[1].Button.Action.ID
+	}
+
+	var v wire.View
+	f := c.call("ui.render", wire.UIParams{Contribution: "home", UIVersion: 2})
+	_ = json.Unmarshal(f.Result, &v)
+	if row, btn := ids(&v); !strings.HasPrefix(row, pushPrefix) || !strings.HasPrefix(btn, pushPrefix) || row == btn {
+		t.Fatalf("an older app gets ids of the SDK's: %q, %q", row, btn)
+	}
+	untouched("older render")
+
+	v = wire.View{}
+	f = c.call("ui.render", wire.UIParams{Contribution: "home", UIVersion: 3})
+	_ = json.Unmarshal(f.Result, &v)
+	if row, btn := ids(&v); row != "open-row" || btn != "open-button" {
+		t.Fatalf("a newer app after an older one gets the program's ids: %q, %q", row, btn)
+	}
+
+	var res wire.ActionResult
+	f = c.call("ui.action", wire.UIParams{Contribution: "home", UIVersion: 2, Action: "refresh"})
+	_ = json.Unmarshal(f.Result, &res)
+	if res.View == nil {
+		t.Fatalf("an older app's action: %s %+v", f.Result, f.Error)
+	}
+	if row, btn := ids(res.View); !strings.HasPrefix(row, pushPrefix) || !strings.HasPrefix(btn, pushPrefix) {
+		t.Fatalf("an older app's action result gets ids of the SDK's: %q, %q", row, btn)
+	}
+	untouched("older action")
+
+	res = wire.ActionResult{}
+	f = c.call("ui.action", wire.UIParams{Contribution: "home", UIVersion: 3, Action: "refresh"})
+	_ = json.Unmarshal(f.Result, &res)
+	if res.View == nil {
+		t.Fatalf("a newer app's action: %s %+v", f.Result, f.Error)
+	}
+	if row, btn := ids(res.View); row != "open-row" || btn != "open-button" {
+		t.Fatalf("a newer app's action result gets the program's ids: %q, %q", row, btn)
+	}
+}
+
+// Each request is handled in a goroutine of its own, so older apps draw a view the program keeps at the same time:
+// giving their actions ids must not write to it (run with -race).
+func TestPushForOlderAppsConcurrently(t *testing.T) {
+	shared := &wire.View{Sections: []wire.Section{{Items: []wire.Component{
+		{Type: wire.ComponentRow, Title: "Row", Action: Open("open-row", "", "1", "Row")},
+	}}}}
+	c := start(t, Program{ID: "example", Version: "1.0.0", UI: map[string]Page{
+		"home": {Render: func(context.Context, *UIRequest) (*wire.View, error) { return shared, nil }},
+	}})
+	c.call("initialize", map[string]any{"protocol": 1, "hub": map[string]any{"build": 1}, "granted": map[string]any{}})
+	const n = 32
+	params, _ := json.Marshal(wire.UIParams{Contribution: "home", UIVersion: 2})
+	go func() { // all at once, without waiting for answers
+		for i := range n {
+			b, _ := json.Marshal(frame{ID: "r" + strconv.Itoa(i), Method: "ui.render", Params: params})
+			if _, err := c.in.Write(append(b, '\n')); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	seen := map[string]bool{}
+	for answers := 0; answers < n && c.out.Scan(); {
+		var f frame
+		if json.Unmarshal(c.out.Bytes(), &f) != nil || f.ID == "" || f.Method != "" {
+			continue
+		}
+		answers++
+		var v wire.View
+		if f.Error != nil || json.Unmarshal(f.Result, &v) != nil {
+			t.Fatalf("%s: %s %+v", f.ID, f.Result, f.Error)
+		}
+		id := v.Sections[0].Items[0].Action.ID
+		if !strings.HasPrefix(id, pushPrefix) || seen[id] {
+			t.Fatalf("%s: each older app's draw gets an id of its own: %q", f.ID, id)
+		}
+		seen[id] = true
+	}
+	if len(seen) != n {
+		t.Fatalf("%d answers of %d", len(seen), n)
+	}
+	if id := shared.Sections[0].Items[0].Action.ID; id != "open-row" {
+		t.Fatalf("the program's action was rewritten: %q", id)
+	}
+}
+
+// forOlder copies only what it gives an id: a view with no action that pushes is the program's own, and a section
+// with none keeps the program's components.
+func TestForOlderCopiesOnlyWhatItChanges(t *testing.T) {
+	s := &server{}
+	plain := &wire.View{Sections: []wire.Section{{Items: []wire.Component{
+		{Type: wire.ComponentRow, Title: "Row", Action: &wire.Action{ID: "tap"}},
+	}}}}
+	if got := s.forOlder(plain, "home"); got != plain {
+		t.Fatal("a view with no action that pushes comes back as it is")
+	}
+	if s.forOlder(nil, "home") != nil {
+		t.Fatal("no view, no view")
+	}
+	v := &wire.View{Sections: []wire.Section{
+		plain.Sections[0],
+		{Items: []wire.Component{{Type: wire.ComponentRow, Title: "Open", Action: Open("open", "", nil, "Open")}}},
+	}}
+	got := s.forOlder(v, "home")
+	if got == v || &got.Sections[0] == &v.Sections[0] || &got.Sections[1].Items[0] == &v.Sections[1].Items[0] {
+		t.Fatal("the view, its sections and the changed section's components are copies")
+	}
+	if &got.Sections[0].Items[0] != &v.Sections[0].Items[0] {
+		t.Fatal("a section with no action that pushes keeps the program's components")
+	}
+	push, ok := s.pushes.get(got.Sections[1].Items[0].Action.ID)
+	if !ok || push.UI != "home" || v.Sections[1].Items[0].Action.ID != "open" || v.Sections[1].Items[0].Action.Push.UI != "" {
+		t.Fatalf("the copy pushes this page, the program's action is as written: %+v %v, %+v", push, ok, v.Sections[1].Items[0].Action)
 	}
 }
 

@@ -29,7 +29,7 @@ describe("hand-written code bars share the sticky-head contract (#25169)", () =>
     const toolRow = src.indexOf('className="flex h-10 items-center gap-2 border-b border-line px-3"', titleBar);
     expect(toolRow).toBeGreaterThan(titleBar);
     // the code body keeps its own horizontal scroll and is not the head
-    expect(src).toContain('className={cx("code-hl bg-inset font-mono text-[12px] outline-none", !wrap && "overflow-x-auto")}');
+    expect(src).toContain('className={cx("code-hl bg-inset font-mono text-label outline-none", !wrap && "overflow-x-auto")}');
   });
 
   it("the Mermaid source view pins its hover strip through the sticky anchor; the diagram overlay stays absolute", () => {

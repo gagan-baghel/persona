@@ -4,10 +4,13 @@ package persona.module.knowledge
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import persona.core.contracts.Hello
 import persona.core.contracts.HubScope
 import persona.core.contracts.GroupKeys
+import persona.core.contracts.MeetingLiveEvent
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.pushManager
 import persona.core.contracts.api.*
 import persona.core.designsystem.UiText
 import persona.core.designsystem.operationFeedback
@@ -56,7 +59,10 @@ internal class KnowledgeViewModel(
     edits: StateFlow<Int> = KnowledgeEdits.revision,
     initialKind: KnowledgeKind = KnowledgeKind.Projects,
 ) : ViewModel() {
-    private val filter = MutableStateFlow(KnowledgeFilter(kind = initialKind))
+    // Recordings live under Meetings; normalize deep links such as persona://kb/recordings to that unified list.
+    private val filter = MutableStateFlow(
+        KnowledgeFilter(kind = if (initialKind == KnowledgeKind.Recordings) KnowledgeKind.Meetings else initialKind),
+    )
     /** Names of the entries lists have shown, per pairing: search hits carry little more than an id. */
     private val names = mutableMapOf<String, KnowledgeEntry>()
     private var namesScope: HubScope? = null
@@ -205,6 +211,10 @@ internal data class KnowledgeDetailPage(
     val paired: Boolean = true,
     val detail: KnowledgeDetail? = null,
     val agents: List<Session> = emptyList(),
+    val tree: KnowledgeProjectTree? = null,
+    val matches: List<KnowledgeMatch>? = null,
+    val inbox: List<KnowledgeChatInboxItem> = emptyList(),
+    val query: String? = null,
     @StringRes val message: Int? = null,
     /** The reload this page came from ([KnowledgeDetailViewModel.refresh] counts them): a write's read-back waits for a newer one. */
     val reload: Int = 0,
@@ -245,12 +255,22 @@ internal class KnowledgeDetailViewModel(
     internal val sessions: SessionsRepository? = null,
     internal val namespace: String? = null,
     private val hierarchy: () -> Boolean = { false },
+    val query: String? = null,
 ) : ViewModel() {
+    private val activeQuery: String? = query?.trim()?.takeIf { it.isNotEmpty() }
     // The hub this page was opened on: its pin names nothing on another one.
     private val pins: kotlin.coroutines.CoroutineContext = ManagerPins.of(KnowledgePrefixes, owner, AssistantManagerChoice.current.value.hubId)
         ?: kotlin.coroutines.EmptyCoroutineContext
     private val revision = MutableStateFlow(0)
+    private val authoritativeOverride = MutableStateFlow<Pair<HubScope, KnowledgeDetailResponse>?>(null)
     private var sendJob: Job? = null
+    private var factsJob: Job? = null
+    private var relationshipJob: Job? = null
+    private var allowJob: Job? = null
+    private var lessonsLoadJob: Job? = null
+    private var lessonsMutateJob: Job? = null
+    private var treeJob: Job? = null
+    private var treeTargetsJob: Job? = null
     private var attempt: Pair<String, String>? = null
     private val _sending = MutableStateFlow(KnowledgeSending())
     val sending = _sending.asStateFlow()
@@ -262,42 +282,277 @@ internal class KnowledgeDetailViewModel(
     val meetingHandoffWork = _meetingHandoff.asStateFlow()
     private val _meetingSheet = MutableStateFlow<KnowledgeMeetingHandoffSheet?>(null)
     val meetingHandoffSheet = _meetingSheet.asStateFlow()
+    private val _meetingAttendance = MutableStateFlow(MeetingAttendanceState())
+    val meetingAttendance = _meetingAttendance.asStateFlow()
+    private val _confirmedFacts = MutableStateFlow(ConfirmedFactsState())
+    val confirmedFacts = _confirmedFacts.asStateFlow()
+    private val _relationshipRemoval = MutableStateFlow<RelationshipRemovalState?>(null)
+    val relationshipRemoval = _relationshipRemoval.asStateFlow()
+    private val _relationshipConfirmed = MutableStateFlow<RelationshipConfirmation?>(null)
+    val relationshipConfirmed = _relationshipConfirmed.asStateFlow()
+    private val _allowBusyKey = MutableStateFlow<String?>(null)
+    val allowBusyKey = _allowBusyKey.asStateFlow()
+    private val _allowFailure = MutableStateFlow<RelationshipAllowFailure?>(null)
+    val allowFailure = _allowFailure.asStateFlow()
+    private val _projectLessons = MutableStateFlow(ProjectLessonsState())
+    val projectLessons = _projectLessons.asStateFlow()
+    private val _projectTreeWork = MutableStateFlow(ProjectTreeWorkState())
+    val projectTreeWork = _projectTreeWork.asStateFlow()
+    private var attendanceReadJob: Job? = null
+    private var attendanceSwitchJob: Job? = null
+    private var attendanceReading = false
+    private var attendanceReadAgain = false
+    private var attendanceReadAfterSwitch = false
+    private var attendanceScope: HubScope? = null
     private val opened = Channel<KnowledgeHandoff>(Channel.BUFFERED)
     /** Each question handed over, and where it went. */
     val handoffs = opened.receiveAsFlow()
     private var last: KnowledgeDetailPage? = null
-    val page = combine(connection.current, revision) { repository, reload -> repository to reload }
+    private val loadedPage = combine(connection.current, revision) { repository, reload -> repository to reload }
         .flatMapLatest { (repository, reload) -> flow {
-            val initial = KnowledgeDetailPage(scope = repository?.scope, paired = repository != null, loading = repository != null, reload = reload)
+            val initial = KnowledgeDetailPage(
+                scope = repository?.scope,
+                paired = repository != null,
+                loading = repository != null,
+                query = activeQuery,
+                reload = reload,
+            )
             // A reload (pull, a saved tag) keeps the page on screen until the new one comes.
             val shown = last?.takeIf { repository != null && it.scope == repository.scope && it.detail != null }
-            emit(initial.copy(detail = shown?.detail, agents = shown?.agents.orEmpty()))
+            emit(initial.copy(
+                detail = shown?.detail,
+                agents = shown?.agents.orEmpty(),
+                tree = shown?.tree,
+                matches = shown?.matches,
+                inbox = shown?.inbox.orEmpty(),
+            ))
+            // A new reload supersedes a write's read-back: `last` already holds that snapshot, so the page stays on
+            // screen while this reload's loading state and any failure message show through instead of being masked.
+            authoritativeOverride.value = null
             if (repository != null) try {
-                val response = withContext(pins) { repository.entry(kind, id) }
-                emit(initial.copy(loading = false, detail = response.detail, agents = projectAgents(response.agents, hierarchy())))
+                val response = withContext(pins) {
+                    if (activeQuery != null) repository.entryWithQuery(kind, id, activeQuery)
+                    else repository.entry(kind, id)
+                }
+                authoritativeOverride.value = null
+                emit(initial.copy(
+                    loading = false,
+                    detail = response.detail,
+                    agents = projectAgents(response.agents, hierarchy()),
+                    tree = response.tree,
+                    matches = response.matches,
+                    inbox = response.inbox.orEmpty(),
+                ))
             } catch (cancelled: CancellationException) { throw cancelled }
             // A failed reload keeps the entry on screen; the page says it could not reload (#3991).
-            catch (error: Exception) { emit(initial.copy(loading = false, detail = shown?.detail, agents = shown?.agents.orEmpty(), message = loadMessage(error))) }
+            catch (error: Exception) {
+                emit(initial.copy(
+                    loading = false,
+                    detail = shown?.detail,
+                    agents = shown?.agents.orEmpty(),
+                    tree = shown?.tree,
+                    matches = shown?.matches,
+                    inbox = shown?.inbox.orEmpty(),
+                    message = loadMessage(error),
+                ))
+            }
         } }
         .onEach { if (!it.loading) last = it }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), KnowledgeDetailPage())
+
+    val page = combine(loadedPage, authoritativeOverride) { base, override ->
+        if (override != null && base.scope == override.first) {
+            base.copy(
+                loading = false,
+                detail = override.second.detail,
+                agents = projectAgents(override.second.agents, hierarchy()),
+                // The read-back is a full authoritative answer: an omitted tree, match list or inbox means empty now.
+                tree = override.second.tree,
+                matches = override.second.matches,
+                inbox = override.second.inbox.orEmpty(),
+                message = null,
+            ).also { last = it }
+        } else base
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), KnowledgeDetailPage(query = activeQuery))
 
     init {
         viewModelScope.launch {
-            connection.current.collect {
+            connection.current.collect { repository ->
                 sendJob?.cancel()
+                factsJob?.cancel()
+                relationshipJob?.cancel()
+                allowJob?.cancel()
+                lessonsLoadJob?.cancel()
+                lessonsMutateJob?.cancel()
+                treeJob?.cancel()
+                treeTargetsJob?.cancel()
                 attempt = null
+                authoritativeOverride.value = null
                 _sending.value = KnowledgeSending()
                 _tagging.value = KnowledgeTagging()
                 _minutes.value = KnowledgeMinutesWork()
                 _meetingHandoff.value = KnowledgeMeetingHandoffWork()
                 _meetingSheet.value = null
+                _confirmedFacts.value = ConfirmedFactsState()
+                _relationshipRemoval.value = null
+                _relationshipConfirmed.value = null
+                _allowBusyKey.value = null
+                _allowFailure.value = null
+                _projectLessons.value = ProjectLessonsState()
+                _projectTreeWork.value = ProjectTreeWorkState()
+                attendanceReadJob?.cancel()
+                attendanceSwitchJob?.cancel()
+                attendanceReadJob = null
+                attendanceSwitchJob = null
+                attendanceReading = false
+                attendanceReadAgain = false
+                attendanceReadAfterSwitch = false
+                if (repository == null || attendanceScope != repository.scope) {
+                    attendanceScope = repository?.scope
+                    _meetingAttendance.value = MeetingAttendanceState()
+                } else {
+                    _meetingAttendance.update { it.cancelPending() }
+                }
                 while (opened.tryReceive().isSuccess) { }
+                if (kind == KnowledgeKind.Recordings && repository != null) {
+                    refreshMeetingAttendance()
+                }
+                if (kind == KnowledgeKind.Projects && repository != null) {
+                    refreshProjectLessons()
+                }
+            }
+        }
+        if (kind == KnowledgeKind.Recordings) {
+            viewModelScope.launch {
+                connection.events.collect { event ->
+                    when (event) {
+                        is Hello -> refreshMeetingAttendance()
+                        is MeetingLiveEvent -> {
+                            val targetOwner = owner ?: AssistantManagerChoice.current.value.shown
+                            if (event.recordingId.equals(id, ignoreCase = true) &&
+                                pushManager(event.manager) == targetOwner &&
+                                MeetingAttendanceState.wantsRead(event.changed, event.revs, _meetingAttendance.value.roomRev)
+                            ) {
+                                refreshMeetingAttendance()
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
             }
         }
     }
 
-    fun refresh() { revision.update { it + 1 } }
+    fun refresh() {
+        revision.update { it + 1 }
+        if (kind == KnowledgeKind.Recordings) refreshMeetingAttendance()
+        if (kind == KnowledgeKind.Projects) refreshProjectLessons()
+    }
+
+    /** Called when the screen or app returns to the foreground so remote attendance changes arrive promptly. */
+    fun onForegroundResume() {
+        if (kind == KnowledgeKind.Recordings) refreshMeetingAttendance()
+    }
+
+    /**
+     * Reads `GET /api/v1/recordings/{id}/live?parts=room`, coalesced to one in-flight read at a time.
+     * Any read started before a local switch cannot overwrite the switched role (`epoch != writes`).
+     */
+    fun refreshMeetingAttendance() {
+        if (kind != KnowledgeKind.Recordings) return
+        if (connection.current.value == null || _meetingAttendance.value.unsupported) return
+        if (attendanceReading) {
+            attendanceReadAgain = true
+            return
+        }
+        attendanceReading = true
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                var again = true
+                while (again) {
+                    attendanceReadAgain = false
+                    readMeetingAttendanceOnce()
+                    again = attendanceReadAgain && !_meetingAttendance.value.unsupported
+                }
+            } finally {
+                if (attendanceReadJob === coroutineContext[Job]) {
+                    attendanceReading = false
+                }
+            }
+        }
+        attendanceReadJob = job
+        job.start()
+    }
+
+    private suspend fun readMeetingAttendanceOnce() {
+        val repository = connection.current.value ?: return
+        val epoch = _meetingAttendance.value.writes
+        val answer = try {
+            checkCurrent(repository)
+            withContext(pins) { repository.liveMeetingRoom(id) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: UnsupportedOperationException) {
+            if (connection.current.value === repository) {
+                _meetingAttendance.update { it.copy(unsupported = true, canSpeak = false) }
+            }
+            return
+        } catch (_: Exception) {
+            return
+        }
+        if (connection.current.value !== repository) return
+        val (next, applied) = _meetingAttendance.value.applyRead(answer, epoch)
+        if (applied) {
+            _meetingAttendance.value = next
+        } else if (next.busy) {
+            attendanceReadAfterSwitch = true
+        } else {
+            attendanceReadAgain = true
+        }
+    }
+
+    /**
+     * Optimistically switches Persona between Participant and Listener (`PUT /api/v1/recordings/{id}/attendance`),
+     * settling with the hub's response or rolling back with the hub's failure reason inline.
+     */
+    fun setMeetingAttendance(role: MeetingAttendanceRole) {
+        if (kind != KnowledgeKind.Recordings) return
+        val repository = connection.current.value ?: return
+        val currentPage = page.value
+        val detail = currentPage.detail
+        if (detail != null && currentPage.scope != repository.scope) return
+        val fallback = detail?.let { RecordingFacts.of(it.meta, it.attendance).attendance }
+        val current = _meetingAttendance.value.shown(fallback)
+        val (started, ok) = _meetingAttendance.value.begin(role, current)
+        if (!ok) return
+        _meetingAttendance.value = started
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                checkCurrent(repository)
+                val answer = withContext(pins) { repository.setMeetingAttendance(id, role) }
+                checkCurrent(repository)
+                _meetingAttendance.update { it.succeeded(answer) }
+            } catch (cancelled: CancellationException) {
+                if (connection.current.value === repository && attendanceSwitchJob === coroutineContext[Job]) {
+                    _meetingAttendance.update { it.copy(pending = null) }
+                    if (attendanceReadAfterSwitch) {
+                        attendanceReadAfterSwitch = false
+                        refreshMeetingAttendance()
+                    }
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _meetingAttendance.update { it.failed(meetingAttendanceError(error)) }
+                }
+            }
+            if (connection.current.value === repository && attendanceReadAfterSwitch) {
+                attendanceReadAfterSwitch = false
+                refreshMeetingAttendance()
+            }
+        }
+        attendanceSwitchJob = job
+        job.start()
+    }
 
     /** Hands [question] about the entry to the main chat; [kindName] is the entry's kind in the app's language. */
     fun ask(question: String, kindName: String) {
@@ -441,6 +696,669 @@ internal class KnowledgeDetailViewModel(
     }
 
     fun dismissMeetingHandoffError() { _meetingHandoff.update { it.copy(error = null) } }
+
+    // ── Confirmed facts ──────────────────────────────────────────────────────
+
+    fun startEditConfirmedFacts() {
+        val detail = page.value.detail ?: return
+        if (_confirmedFacts.value.editing) return
+        val current = detail.confirmedFactsValue
+        _confirmedFacts.value = ConfirmedFactsState(
+            editing = true,
+            initial = current,
+            draft = current,
+            phase = ConfirmedFactsPhase.Edit,
+            error = null,
+        )
+    }
+
+    fun updateConfirmedFactsDraft(next: String) {
+        _confirmedFacts.update { state ->
+            if (state.editing && state.phase == ConfirmedFactsPhase.Edit) state.copy(draft = next) else state
+        }
+    }
+
+    fun cancelEditConfirmedFacts() {
+        factsJob?.cancel()
+        factsJob = null
+        _confirmedFacts.value = ConfirmedFactsState()
+    }
+
+    fun saveConfirmedFacts() {
+        val state = _confirmedFacts.value
+        if (!state.canSave) return
+        val repository = connection.current.value ?: return
+        val nextPinned = state.draft
+        _confirmedFacts.value = state.copy(phase = ConfirmedFactsPhase.Saving, error = null)
+        factsJob?.cancel()
+        factsJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                withContext(pins) { repository.updateEntry(kind, id, KnowledgeUpdate(pinned = nextPinned)) }
+                checkCurrent(repository)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _confirmedFacts.update { it.copy(phase = ConfirmedFactsPhase.Edit, error = operationFeedback(error).text) }
+                }
+                return@launch
+            }
+            readbackConfirmedFacts(repository)
+        }
+    }
+
+    fun retryConfirmedFactsRefresh() {
+        val state = _confirmedFacts.value
+        if (!state.editing || state.phase != ConfirmedFactsPhase.RefreshError) return
+        val repository = connection.current.value ?: return
+        factsJob?.cancel()
+        factsJob = viewModelScope.launch { readbackConfirmedFacts(repository) }
+    }
+
+    private suspend fun readbackConfirmedFacts(repository: KnowledgeRepository) {
+        _confirmedFacts.update { it.copy(phase = ConfirmedFactsPhase.Refreshing, error = null) }
+        try {
+            checkCurrent(repository)
+            val response = withContext(pins) {
+                if (activeQuery != null) repository.entryWithQuery(kind, id, activeQuery)
+                else repository.entry(kind, id)
+            }
+            checkCurrent(repository)
+            if (response.detail.kind != kind.wire) {
+                _confirmedFacts.update {
+                    it.copy(
+                        phase = ConfirmedFactsPhase.RefreshError,
+                        error = UiText.Res(R.string.knowledge_ui_confirmed_facts_entry_changed),
+                    )
+                }
+                return
+            }
+            authoritativeOverride.value = repository.scope to response
+            _confirmedFacts.value = ConfirmedFactsState()
+            KnowledgeEdits.changed()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (connection.current.value === repository) {
+                _confirmedFacts.update {
+                    it.copy(phase = ConfirmedFactsPhase.RefreshError, error = operationFeedback(error).text)
+                }
+            }
+        }
+    }
+
+    // ── Relationships ────────────────────────────────────────────────────────
+
+    fun startRemoveRelationship(removal: RelationshipRemoval) {
+        if (_relationshipRemoval.value != null) return
+        _relationshipConfirmed.value = null
+        _relationshipRemoval.value = RelationshipRemovalState(intent = removal, dialogOpen = true)
+    }
+
+    fun reopenPendingRelationshipRemoval() {
+        _relationshipRemoval.update { it?.copy(dialogOpen = true) }
+    }
+
+    fun setRelationshipLockLists(lockLists: Boolean) {
+        _relationshipRemoval.update { state ->
+            if (state != null && state.phase == RelationshipRemovalPhase.Confirm) state.copy(lockLists = lockLists) else state
+        }
+    }
+
+    fun dismissRelationshipDialog() {
+        val state = _relationshipRemoval.value ?: return
+        if (state.working) return
+        if (state.phase == RelationshipRemovalPhase.Confirm) {
+            _relationshipRemoval.value = null
+        } else {
+            _relationshipRemoval.value = state.copy(dialogOpen = false)
+        }
+    }
+
+    fun dismissRelationshipNotice() {
+        _relationshipConfirmed.value = null
+    }
+
+    fun confirmRemoveRelationship() {
+        val state = _relationshipRemoval.value ?: return
+        if (state.working || (state.phase != RelationshipRemovalPhase.Confirm && state.phase != RelationshipRemovalPhase.RetryWrite)) return
+        val repository = connection.current.value ?: return
+        val intent = state.intent
+        val lockLists = state.lockLists
+        _relationshipRemoval.value = state.copy(
+            phase = RelationshipRemovalPhase.Writing,
+            writeAccepted = false,
+            writeError = null,
+            readError = null,
+        )
+        relationshipJob?.cancel()
+        relationshipJob = viewModelScope.launch {
+            var accepted = false
+            var writeFailure: UiText? = null
+            try {
+                checkCurrent(repository)
+                withContext(pins) {
+                    repository.updateEntry(intent.targetKind, intent.targetId, removalUpdate(intent, lockLists))
+                }
+                checkCurrent(repository)
+                accepted = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value !== repository) return@launch
+                writeFailure = operationFeedback(error).text
+            }
+            readbackRelationshipRemoval(repository, intent, lockLists, accepted, writeFailure)
+        }
+    }
+
+    fun retryRelationshipReadback() {
+        val state = _relationshipRemoval.value ?: return
+        if (state.working || (state.phase != RelationshipRemovalPhase.ReadError && state.phase != RelationshipRemovalPhase.Unconfirmed)) return
+        val repository = connection.current.value ?: return
+        relationshipJob?.cancel()
+        relationshipJob = viewModelScope.launch {
+            readbackRelationshipRemoval(repository, state.intent, state.lockLists, state.writeAccepted, state.writeError)
+        }
+    }
+
+    private suspend fun readbackRelationshipRemoval(
+        repository: KnowledgeRepository,
+        intent: RelationshipRemoval,
+        lockLists: Boolean,
+        writeAccepted: Boolean,
+        writeError: UiText?,
+    ) {
+        _relationshipRemoval.update {
+            it?.copy(
+                phase = RelationshipRemovalPhase.Reading,
+                writeAccepted = writeAccepted,
+                writeError = writeError,
+                readError = null,
+            )
+        }
+        val details = arrayOfNulls<KnowledgeDetail>(2)
+        var readFailure: UiText? = null
+        coroutineScope {
+            val jobs = intent.ends.mapIndexed { index, end ->
+                async {
+                    try {
+                        checkCurrent(repository)
+                        val resp = withContext(pins) {
+                            if (index == 0 && activeQuery != null) repository.entryWithQuery(end.kind, end.id, activeQuery)
+                            else repository.entry(end.kind, end.id)
+                        }
+                        index to Result.success(resp)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        index to Result.failure<KnowledgeDetailResponse>(error)
+                    }
+                }
+            }
+            for ((index, result) in jobs.awaitAll()) {
+                result.fold(
+                    onSuccess = { response ->
+                        if (!matchesRemovalEnd(intent, response.detail, index)) {
+                            if (readFailure == null) readFailure = UiText.Res(R.string.knowledge_ui_confirmed_facts_entry_changed)
+                        } else {
+                            details[index] = response.detail
+                            if (index == 0) authoritativeOverride.value = repository.scope to response
+                        }
+                    },
+                    onFailure = { err ->
+                        if (readFailure == null) readFailure = operationFeedback(err as? Exception ?: RuntimeException(err)).text
+                    },
+                )
+            }
+        }
+        if (connection.current.value !== repository) return
+        when {
+            readFailure != null -> {
+                _relationshipRemoval.update {
+                    it?.copy(phase = RelationshipRemovalPhase.ReadError, readError = readFailure)
+                }
+            }
+            removalConfirmed(intent, details.toList(), lockLists) -> {
+                _relationshipRemoval.value = null
+                _relationshipConfirmed.value = if (lockLists) RelationshipConfirmation.Locked else RelationshipConfirmation.Excluded
+                KnowledgeEdits.changed()
+            }
+            else -> {
+                _relationshipRemoval.update {
+                    it?.copy(
+                        phase = if (writeAccepted) RelationshipRemovalPhase.Unconfirmed else RelationshipRemovalPhase.RetryWrite,
+                        readError = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun allowRemovedLink(removed: KnowledgeEntry, allowance: RelationshipAllowance) {
+        if (_allowBusyKey.value != null) return
+        val repository = connection.current.value ?: return
+        val detail = page.value.detail ?: return
+        val selfId = detail.meta.string("id").ifBlank { detail.id }
+        val key = removed.key
+        _allowBusyKey.value = key
+        _allowFailure.value = null
+        allowJob?.cancel()
+        allowJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                withContext(pins) { repository.updateEntry(allowance.targetKind, allowance.targetId, allowance.update) }
+                checkCurrent(repository)
+                val refreshed = withContext(pins) {
+                    if (activeQuery != null) repository.entryWithQuery(kind, selfId, activeQuery)
+                    else repository.entry(kind, selfId)
+                }
+                checkCurrent(repository)
+                authoritativeOverride.value = repository.scope to refreshed
+                if (refreshed.detail.removed.orEmpty().any { it.kind == removed.kind && it.id == removed.id }) {
+                    _allowFailure.value = RelationshipAllowFailure(
+                        key = key,
+                        message = UiText.Res(R.string.knowledge_ui_rel_allow_unconfirmed, listOf(UiText.Plain(removed.name))),
+                    )
+                } else {
+                    _relationshipConfirmed.value = null
+                    KnowledgeEdits.changed()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _allowFailure.value = RelationshipAllowFailure(
+                        key = key,
+                        message = UiText.Res(R.string.knowledge_ui_rel_allow_failed, listOf(operationFeedback(error).text)),
+                    )
+                }
+            } finally {
+                if (_allowBusyKey.value == key) _allowBusyKey.value = null
+            }
+        }
+    }
+
+    // ── Project lessons ──────────────────────────────────────────────────────
+
+    fun refreshProjectLessons() {
+        if (kind != KnowledgeKind.Projects) return
+        val repository = connection.current.value ?: return
+        lessonsLoadJob?.cancel()
+        lessonsLoadJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                val loaded = withContext(pins) { repository.projectLessons(id) }
+                checkCurrent(repository)
+                _projectLessons.update { current ->
+                    val editingAlive = current.editing?.takeIf { e -> loaded.lessons.any { it.id == e.id } }
+                    val deletingAlive = current.deleting?.takeIf { d -> loaded.lessons.any { it.id == d.id } }
+                    current.copy(
+                        supported = true,
+                        loaded = true,
+                        list = loaded,
+                        editing = editingAlive,
+                        editDraft = if (editingAlive != null) current.editDraft else "",
+                        editBusy = if (editingAlive != null) current.editBusy else false,
+                        editError = if (editingAlive != null) current.editError else null,
+                        deleting = deletingAlive,
+                        deleteBusy = if (deletingAlive != null) current.deleteBusy else false,
+                        deleteError = if (deletingAlive != null) current.deleteError else null,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: UnsupportedOperationException) {
+                if (connection.current.value === repository) {
+                    _projectLessons.value = ProjectLessonsState(supported = false, loaded = true)
+                }
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    // Older hubs (404) or no access (403) hide the section cleanly, matching Web ProjectLessons.tsx;
+                    // a passing outage on a refresh keeps the lessons already shown.
+                    val status = hubCodedFailure(error)?.status
+                    val hides = status == 404 || status == 403
+                    _projectLessons.update {
+                        if (hides || it.list == null) it.copy(loaded = true, list = null) else it.copy(loaded = true)
+                    }
+                }
+            }
+        }
+    }
+
+    fun openEditLesson(lesson: ProjectLesson) {
+        _projectLessons.update {
+            it.copy(editing = lesson, editDraft = lesson.text, editBusy = false, editError = null, notice = null)
+        }
+    }
+
+    fun updateEditLessonDraft(value: String) {
+        _projectLessons.update { if (it.editing != null && !it.editBusy) it.copy(editDraft = value) else it }
+    }
+
+    fun closeEditLesson() {
+        if (_projectLessons.value.editBusy) return
+        _projectLessons.update { it.copy(editing = null, editDraft = "", editBusy = false, editError = null) }
+    }
+
+    fun saveEditLesson() {
+        val state = _projectLessons.value
+        val target = state.editing ?: return
+        if (!state.canSaveEdit) return
+        val repository = connection.current.value ?: return
+        val nextText = state.editTrimmed
+        _projectLessons.update { it.copy(editBusy = true, editError = null) }
+        lessonsMutateJob?.cancel()
+        lessonsMutateJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                val outcome = withContext(pins) { repository.editProjectLesson(id, target.id, nextText) }
+                checkCurrent(repository)
+                lessonsLoadJob?.cancel()
+                val notice = if (outcome is ProjectLessonMutationResult.ChangedElsewhere) {
+                    UiText.Res(R.string.knowledge_ui_lessons_changed_elsewhere)
+                } else null
+                _projectLessons.update {
+                    it.copy(
+                        loaded = true,
+                        list = outcome.list,
+                        editing = null,
+                        editDraft = "",
+                        editBusy = false,
+                        editError = null,
+                        notice = notice,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                if (connection.current.value === repository) {
+                    _projectLessons.update { it.copy(editBusy = false) }
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _projectLessons.update {
+                        it.copy(
+                            editBusy = false,
+                            editError = UiText.Res(R.string.knowledge_ui_lessons_save_failed, listOf(operationFeedback(error).text)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openDeleteLesson(lesson: ProjectLesson) {
+        _projectLessons.update { it.copy(deleting = lesson, deleteBusy = false, deleteError = null, notice = null) }
+    }
+
+    fun closeDeleteLesson() {
+        if (_projectLessons.value.deleteBusy) return
+        _projectLessons.update { it.copy(deleting = null, deleteBusy = false, deleteError = null) }
+    }
+
+    fun confirmDeleteLesson() {
+        val state = _projectLessons.value
+        val target = state.deleting ?: return
+        if (state.deleteBusy) return
+        val repository = connection.current.value ?: return
+        _projectLessons.update { it.copy(deleteBusy = true, deleteError = null) }
+        lessonsMutateJob?.cancel()
+        lessonsMutateJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                val outcome = withContext(pins) { repository.deleteProjectLesson(id, target.id) }
+                checkCurrent(repository)
+                lessonsLoadJob?.cancel()
+                val notice = if (outcome is ProjectLessonMutationResult.ChangedElsewhere) {
+                    UiText.Res(R.string.knowledge_ui_lessons_changed_elsewhere)
+                } else null
+                _projectLessons.update {
+                    it.copy(
+                        loaded = true,
+                        list = outcome.list,
+                        deleting = null,
+                        deleteBusy = false,
+                        deleteError = null,
+                        notice = notice,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                if (connection.current.value === repository) {
+                    _projectLessons.update { it.copy(deleteBusy = false) }
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _projectLessons.update {
+                        it.copy(
+                            deleteBusy = false,
+                            deleteError = UiText.Res(R.string.knowledge_ui_lessons_delete_failed, listOf(operationFeedback(error).text)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissLessonNotice() {
+        _projectLessons.update { it.copy(notice = null) }
+    }
+
+    // ── Project tree editing ─────────────────────────────────────────────────
+
+    fun loadProjectMoveTargets() {
+        if (kind != KnowledgeKind.Projects) return
+        val repository = connection.current.value ?: return
+        _projectTreeWork.update { it.copy(loadingTargets = true, error = null) }
+        treeTargetsJob?.cancel()
+        treeTargetsJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                val list = withContext(pins) { repository.list(KnowledgeKind.Projects) }
+                checkCurrent(repository)
+                _projectTreeWork.update { it.copy(loadingTargets = false, projects = list.items) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    // A read failed, so say why it could not load (offline, timed out…), not a write's "unconfirmed".
+                    _projectTreeWork.update { it.copy(loadingTargets = false, error = UiText.Res(loadMessage(error))) }
+                }
+            }
+        }
+    }
+
+    fun moveProject(targetParentId: String?, targetParentName: String? = null) {
+        if (kind != KnowledgeKind.Projects || _projectTreeWork.value.busy) return
+        val repository = connection.current.value ?: return
+        val currentName = page.value.detail?.entry()?.name ?: id
+        val previousParent = page.value.tree?.parent?.id.orEmpty()
+        _projectTreeWork.update { it.copy(busy = true, error = null) }
+        treeJob?.cancel()
+        treeJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                val answer = withContext(pins) {
+                    repository.updateEntry(KnowledgeKind.Projects, id, KnowledgeUpdate(parent = targetParentId.orEmpty()))
+                }
+                checkCurrent(repository)
+                val undoParent = answer.undo?.parent ?: previousParent
+                val bannerText = if (targetParentId.isNullOrBlank()) {
+                    UiText.Res(R.string.knowledge_ui_tree_moved_top, listOf(UiText.Plain(currentName)))
+                } else {
+                    UiText.Res(
+                        R.string.knowledge_ui_tree_moved_under,
+                        listOf(UiText.Plain(currentName), UiText.Plain(targetParentName ?: targetParentId)),
+                    )
+                }
+                _projectTreeWork.update {
+                    it.copy(
+                        busy = false,
+                        error = null,
+                        undo = ProjectTreeUndoBanner(bannerText, id, KnowledgeUpdate(parent = undoParent)),
+                    )
+                }
+                refresh()
+                KnowledgeEdits.changed()
+            } catch (cancelled: CancellationException) {
+                if (connection.current.value === repository) _projectTreeWork.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _projectTreeWork.update {
+                        it.copy(
+                            busy = false,
+                            error = UiText.Res(R.string.knowledge_ui_tree_move_failed, listOf(operationFeedback(error).text)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun moveChildProjectOut(childId: String, childName: String) {
+        if (kind != KnowledgeKind.Projects || _projectTreeWork.value.busy) return
+        val repository = connection.current.value ?: return
+        val grandParent = page.value.tree?.parent
+        _projectTreeWork.update { it.copy(busy = true, error = null) }
+        treeJob?.cancel()
+        treeJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                val answer = withContext(pins) {
+                    repository.updateEntry(
+                        KnowledgeKind.Projects,
+                        childId,
+                        KnowledgeUpdate(parent = grandParent?.id.orEmpty()),
+                    )
+                }
+                checkCurrent(repository)
+                val undoParent = answer.undo?.parent ?: id
+                val bannerText = if (grandParent == null) {
+                    UiText.Res(R.string.knowledge_ui_tree_moved_top, listOf(UiText.Plain(childName)))
+                } else {
+                    UiText.Res(
+                        R.string.knowledge_ui_tree_moved_under,
+                        listOf(UiText.Plain(childName), UiText.Plain(grandParent.name ?: grandParent.id)),
+                    )
+                }
+                _projectTreeWork.update {
+                    it.copy(
+                        busy = false,
+                        error = null,
+                        undo = ProjectTreeUndoBanner(bannerText, childId, KnowledgeUpdate(parent = undoParent)),
+                    )
+                }
+                refresh()
+                KnowledgeEdits.changed()
+            } catch (cancelled: CancellationException) {
+                if (connection.current.value === repository) _projectTreeWork.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _projectTreeWork.update {
+                        it.copy(
+                            busy = false,
+                            error = UiText.Res(R.string.knowledge_ui_tree_move_failed, listOf(operationFeedback(error).text)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun renameProject(newName: String, onDone: () -> Unit = {}) {
+        val trimmed = newName.trim()
+        if (kind != KnowledgeKind.Projects || trimmed.isEmpty() || _projectTreeWork.value.busy) return
+        val repository = connection.current.value ?: return
+        _projectTreeWork.update { it.copy(busy = true, error = null) }
+        treeJob?.cancel()
+        treeJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                withContext(pins) {
+                    repository.updateEntry(KnowledgeKind.Projects, id, KnowledgeUpdate(name = trimmed))
+                }
+                checkCurrent(repository)
+                _projectTreeWork.update { it.copy(busy = false, error = null) }
+                onDone()
+                refresh()
+                KnowledgeEdits.changed()
+            } catch (cancelled: CancellationException) {
+                if (connection.current.value === repository) _projectTreeWork.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _projectTreeWork.update { it.copy(busy = false, error = operationFeedback(error).text) }
+                }
+            }
+        }
+    }
+
+    fun saveMilestone(edit: KnowledgeMilestoneEdit, @StringRes doneMessageRes: Int, onDone: () -> Unit = {}) {
+        if (kind != KnowledgeKind.Projects || _projectTreeWork.value.busy) return
+        val repository = connection.current.value ?: return
+        _projectTreeWork.update { it.copy(busy = true, error = null) }
+        treeJob?.cancel()
+        treeJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                val answer = withContext(pins) {
+                    repository.updateEntry(KnowledgeKind.Projects, id, KnowledgeUpdate(milestone = edit))
+                }
+                checkCurrent(repository)
+                val undoBanner = answer.undo?.milestones?.let { previous ->
+                    ProjectTreeUndoBanner(
+                        message = UiText.Res(doneMessageRes),
+                        targetProjectId = id,
+                        undoUpdate = KnowledgeUpdate(milestones = previous),
+                    )
+                }
+                _projectTreeWork.update { it.copy(busy = false, error = null, undo = undoBanner) }
+                onDone()
+                refresh()
+                KnowledgeEdits.changed()
+            } catch (cancelled: CancellationException) {
+                if (connection.current.value === repository) _projectTreeWork.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _projectTreeWork.update { it.copy(busy = false, error = operationFeedback(error).text) }
+                }
+            }
+        }
+    }
+
+    fun undoProjectTree() {
+        val banner = _projectTreeWork.value.undo ?: return
+        if (_projectTreeWork.value.busy) return
+        val repository = connection.current.value ?: return
+        _projectTreeWork.update { it.copy(busy = true, error = null) }
+        treeJob?.cancel()
+        treeJob = viewModelScope.launch {
+            try {
+                checkCurrent(repository)
+                withContext(pins) {
+                    repository.updateEntry(KnowledgeKind.Projects, banner.targetProjectId, banner.undoUpdate)
+                }
+                checkCurrent(repository)
+                _projectTreeWork.update { it.copy(busy = false, error = null, undo = null) }
+                refresh()
+                KnowledgeEdits.changed()
+            } catch (cancelled: CancellationException) {
+                if (connection.current.value === repository) _projectTreeWork.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (error: Exception) {
+                if (connection.current.value === repository) {
+                    _projectTreeWork.update { it.copy(busy = false, error = operationFeedback(error).text) }
+                }
+            }
+        }
+    }
+
+    fun dismissProjectTreeUndo() { _projectTreeWork.update { it.copy(undo = null) } }
+    fun dismissProjectTreeError() { _projectTreeWork.update { it.copy(error = null) } }
 
     private fun checkCurrent(repository: KnowledgeRepository) {
         if (connection.current.value !== repository) throw CancellationException("Pairing changed")

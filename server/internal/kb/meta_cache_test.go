@@ -178,3 +178,111 @@ func TestCloneValueSharesNothing(t *testing.T) {
 		t.Fatal("a nil pointer was copied into a value")
 	}
 }
+
+func TestMetaCacheTypedCloneIsolation(t *testing.T) {
+	at := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+	pinned := "keep"
+	origProject := Project{
+		Slug:       "p1",
+		Name:       "Alpha",
+		Aliases:    []string{"a1"},
+		People:     []string{"u1"},
+		Chats:      []string{"c1"},
+		Items:      []string{"docs/1"},
+		Dirs:       []string{"m:/repo"},
+		Keywords:   []string{"kw"},
+		Moments:    []ProjectMoment{{ID: "m1", Note: "n1", At: at}},
+		SourceURLs: []string{"https://example.com"},
+		Merge: &ProjectMerge{
+			At:       at,
+			Status:   "active",
+			Aliases:  []string{"old"},
+			People:   []string{"u2"},
+			Chats:    []string{"c2"},
+			Items:    []string{"docs/2"},
+			Dirs:     []string{"m:/old"},
+			Keywords: []string{"oldkw"},
+			Moments:  []string{"m2"},
+			Evicted:  []ProjectMoment{{ID: "e1", At: at}},
+			Moved:    []string{"docs/3"},
+			Pinned:   &pinned,
+			Locks:    &MergeLocks{Fields: []string{"goal"}, Locked: true},
+			Excluded: map[string][]string{"chats": {"c9"}},
+			Children: []TreeMove{{Slug: "sub", To: "p1"}},
+		},
+		FieldCoverage: map[string]projectFieldRecord{
+			"goal": {
+				Writer:       "w1",
+				Cutoff:       &kbwire.ProjectCutoff{TimelineFrom: 1, TimelineThrough: 10, Sources: []kbwire.ProjectEvidenceRef{{Ref: "r1"}}},
+				BeforeRezone: &projectTimelineRange{From: 0, Through: 5, Hash: "h1"},
+			},
+		},
+		Milestones: []Milestone{{ID: "ms1", Title: "Launch"}},
+		Created:    at,
+		Updated:    at,
+		Tagging: kbwire.Tagging{
+			Tags:         []string{"t1"},
+			LockedFields: []string{"name"},
+			Provenance:   map[string]kbwire.Provenance{"name": {By: "ext:a", At: at, Evidence: []kbwire.Evidence{{Chat: "c1", Day: "2026-12-15"}}}},
+			Excluded:     map[string][]string{"people": {"u9"}},
+		},
+	}
+	origChat := Chat{
+		ID:       "c1",
+		Name:     "Chat One",
+		People:   []string{"u1"},
+		Projects: []string{"p1"},
+		Tagging: kbwire.Tagging{
+			Tags:         []string{"t1"},
+			LockedFields: []string{"tags"},
+			Provenance:   map[string]kbwire.Provenance{"tags": {By: "ext:b", At: at, Evidence: []kbwire.Evidence{{Chat: "c1", Day: "2026-12-15"}}}},
+			Excluded:     map[string][]string{"projects": {"p9"}},
+		},
+	}
+
+	var cache metaCache
+	stamp := metaStamp{size: 10, mod: 20, inode: 30}
+	projInput := cloneProject(origProject)
+	chatInput := cloneChat(origChat)
+	cache.put("project/meta.json", stamp, &projInput)
+	cache.put("chat/meta.json", stamp, &chatInput)
+
+	var gotProj Project
+	if !cache.get("project/meta.json", stamp, &gotProj) {
+		t.Fatal("cached project missed")
+	}
+	if !reflect.DeepEqual(gotProj, origProject) {
+		t.Fatalf("cached project mismatch:\ngot:  %+v\nwant: %+v", gotProj, origProject)
+	}
+	// Mutate every nested slice, pointer, and map on the returned copy.
+	gotProj.Aliases[0], gotProj.People[0], gotProj.Chats[0], gotProj.Items[0] = "X", "X", "X", "X"
+	gotProj.Dirs[0], gotProj.Keywords[0], gotProj.SourceURLs[0] = "X", "X", "X"
+	gotProj.Moments[0].ID, gotProj.Milestones[0].Title = "X", "X"
+	*gotProj.Merge.Pinned = "mutated"
+	gotProj.Merge.Locks.Fields[0] = "mutated"
+	gotProj.Merge.Excluded["chats"][0] = "mutated"
+	gotProj.Merge.Children[0].Slug = "mutated"
+	gotProj.FieldCoverage["goal"].Cutoff.Sources[0].Ref = "mutated"
+	gotProj.FieldCoverage["goal"].BeforeRezone.Hash = "mutated"
+	gotProj.Tags[0], gotProj.LockedFields[0] = "mutated", "mutated"
+	gotProj.Provenance["name"].Evidence[0].Chat = "mutated"
+	gotProj.Excluded["people"][0] = "mutated"
+
+	var secondProj Project
+	if !cache.get("project/meta.json", stamp, &secondProj) || !reflect.DeepEqual(secondProj, origProject) {
+		t.Fatal("caller mutation leaked into cached Project")
+	}
+
+	var gotChat Chat
+	if !cache.get("chat/meta.json", stamp, &gotChat) || !reflect.DeepEqual(gotChat, origChat) {
+		t.Fatal("cached chat mismatch")
+	}
+	gotChat.People[0], gotChat.Projects[0], gotChat.Tags[0], gotChat.LockedFields[0] = "X", "X", "X", "X"
+	gotChat.Provenance["tags"].Evidence[0].Chat = "X"
+	gotChat.Excluded["projects"][0] = "X"
+
+	var secondChat Chat
+	if !cache.get("chat/meta.json", stamp, &secondChat) || !reflect.DeepEqual(secondChat, origChat) {
+		t.Fatal("caller mutation leaked into cached Chat")
+	}
+}

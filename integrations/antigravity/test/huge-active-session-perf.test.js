@@ -555,7 +555,7 @@ test('Part 3: Sparse step checkpoint index serves before_seq/through_seq/after_s
     releaseColdTranscriptCaches(dirC, 0)
   }
 
-  // 2. Sparse step checkpoint index on an 11,500-step (~23 checkpoint blocks, ~11 MiB) transcript:
+  // 2. Sparse step checkpoint index on an 11,500-step (~23 checkpoint blocks, >16 MiB) transcript:
   //    Evict transcriptCache + itemsCache, then query historical before_seq, before_seq+turns, from..through, after_seq, and session.item.
   //    Each query must read < 10% of the file and match full-read output 100%!
   const rawId = '34343434-3434-4343-8343-000000000001'
@@ -567,7 +567,7 @@ test('Part 3: Sparse step checkpoint index serves before_seq/through_seq/after_s
 
   const stepCount = 11500 // 23 checkpoint blocks (stride 512) -> 2 blocks = 8.7% < 10%
   const steps = []
-  const pad = 'k'.repeat(1100)
+  const pad = 'k'.repeat(2000)
   for (let i = 0; i < stepCount; i++) {
     if (i % 40 === 0) {
       steps.push(makeStep(i, `<USER_REQUEST>\nCheckpoint user question ${i}\n</USER_REQUEST>`, { type: 'USER_INPUT', source: 'USER_EXPLICIT' }))
@@ -586,7 +586,7 @@ test('Part 3: Sparse step checkpoint index serves before_seq/through_seq/after_s
   }
   writeFileSync(file, steps.map(line).join(''))
   const fileSize = statSync(file).size
-  assert.ok(fileSize > 8 * 1024 * 1024, `expected >8 MiB fixture, got ${fileSize}`)
+  assert.ok(fileSize > 16 * 1024 * 1024, `expected >16 MiB fixture, got ${fileSize}`)
   const past = new Date(Date.now() - 10_000)
   utimesSync(file, past, past)
   const stCp = statSync(file, { bigint: true })
@@ -622,6 +622,27 @@ test('Part 3: Sparse step checkpoint index serves before_seq/through_seq/after_s
   assert.equal(hasCachedTranscript(file), false)
 
   const meter = installIoMeter(t, agyDir)
+
+  // A fresh reader shares the sparse file index but has no local rolling or cold tail.
+  const reader = await startFakeNode(t)
+  const fresh = createAgyRuntime({
+    agyBin: join(home, 'missing-agy'), agyDir, home, socketPath: reader.path,
+    refreshMs: 0, maxSessions: 0, log: () => {},
+  })
+  t.after(() => fresh.stop())
+  fresh.start()
+  await reader.ready
+  for (const [query, blockCount] of [
+    [{ turns: 2, fold_work: true, lazy_images: true }, 1],
+    [{ turns: 10 }, 2],
+    [{ limit: 500 }, 2],
+  ]) {
+    meter.reset()
+    const newest = await reader.peer.call('session.items', { session_id: sid, ...query })
+    assert.deepEqual(newest, page(fullMapped.items, query, fullMeta))
+    assert.equal(meter.stats.bytesRead, fileSize - cpIdx.blocks.at(-blockCount).byteOffset,
+      `read only the last ${blockCount} block(s) for ${JSON.stringify(query)}`)
+  }
 
   // (a) Historical before_seq with limit=80 (mid-file around seq 4300, strictly outside rollingTail).
   meter.reset()

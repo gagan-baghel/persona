@@ -16,6 +16,7 @@ import { MemoryDialog, MemoryRow } from "../settings/AssistantMemory";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { DirectionNotes, directionNotesDeps } from "../settings/DirectionNotes";
 import { MemoryDreams } from "../settings/MemoryDreams";
+import { MemoryQualityControls } from "../settings/MemoryQualityControls";
 import { Group, Row, RowFailed, settingsFieldClass, SettingsHint, Switch } from "../settings/SettingsParts";
 
 const STANDING_MEMORY_BYTES = [4096, 8192, 16384] as const;
@@ -69,6 +70,7 @@ function MemoryPageInner({
   const [dreamingBusy, setDreamingBusy] = useState(false);
   const [standingBusy, setStandingBusy] = useState(false);
   const [lessonsBusy, setLessonsBusy] = useState(false);
+  const [qualityVersion, setQualityVersion] = useState(0);
   const [notesSaves] = useState(() => aboutMeSaves(manager, owner));
   const mountedRef = useRef(true);
   const dreamingBusyRef = useRef(false);
@@ -302,8 +304,14 @@ function MemoryPageInner({
                   label={t("settings-assistantsettings.memory_dreaming")}
                 />
               </Row>
-              <MemoryDreams manager={manager} owner={owner} saving={dreamingBusy} readOnly={readOnly}
-                onMemoryChanged={() => void loadMemory()} />
+              <MemoryDreams
+                manager={manager}
+                owner={owner}
+                saving={dreamingBusy}
+                readOnly={readOnly}
+                refreshKey={qualityVersion}
+                onMemoryChanged={() => void loadMemory()}
+              />
               <SettingsHint>{t("settings-assistantsettings.memory_dreaming_footer")}</SettingsHint>
             </>
           )}
@@ -352,6 +360,13 @@ function MemoryPageInner({
           )}
         </Group>
       )}
+
+      <MemoryQualityControls
+        manager={manager}
+        owner={owner}
+        readOnly={readOnly}
+        onSettingsChanged={() => setQualityVersion((version) => version + 1)}
+      />
 
       {!hideDirections && <DirectionNotes deps={directionNotes} onOpenPermissions={onOpenPermissions} />}
 

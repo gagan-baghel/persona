@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_queue_relayed_note_normal">この会話が空いたら届きます</string>
+    <string name="chat_queue_relayed_note_deferred">次のメッセージまたは予定時刻に届きます</string>
+    <string name="chat_queue_deliver_now">今すぐ配信</string>
+    <string name="chat_queue_deliver_now_busy">追加中…</string>
+    <string name="chat_queue_deliver_now_description">他のチャットからの保留メッセージを今すぐ配信待ちに追加</string>
+    <plurals name="chat_queue_deliver_queued">
+        <item quantity="other">%1$d件のメッセージを配信待ちに追加しました。Persona サーバーの配信を待っています。</item>
+    </plurals>
+    <string name="chat_queue_deliver_empty">配信を待っているメッセージはありません。</string>
+    <string name="chat_queue_deliver_already_in_flight">すでに配信処理中です。しばらくしてからキューを確認してください。</string>
+    <string name="chat_queue_deliver_forbidden">これらのメッセージを配信できるのはフルアクセス端末のみです。</string>
+    <string name="chat_queue_deliver_unsupported">この Persona サーバーは「今すぐ届ける」にまだ対応していません。サーバーを更新してください。</string>
+    <string name="chat_queue_deliver_failed">メッセージを配信待ちに追加できませんでした。もう一度お試しください。</string>
+</resources>

@@ -1,4 +1,5 @@
 import { storedValue, storeValue } from "./compatibility";
+import { isHubApiURL } from "./url-sign";
 
 export type RedactMode = "off" | "redact" | "mask-solid" | "mask-mosaic";
 export type RedactCategory = "secrets" | "pii" | "networkPaths" | "custom";
@@ -266,11 +267,23 @@ const RUN_BOUNDARY = SKIP + ", br, hr, " + TEXT_BLOCK;
 const TEXT_ATTRIBUTES = new Set(["href", "src", "srcset", "xlink:href", "title", "alt", "aria-label", "data-copy-code"]);
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
+/**
+ * What of an attribute is scanned. A picture address the app made itself copies nothing from the card: an in-memory
+ * `blob:` URL holds only this page's own origin (an IP when the page was opened by one), and a Persona server file URL
+ * carries a short-lived `sig` of its own. Scanning those removed the assistant's face and attached pictures from the
+ * card (#31897); the rest of a server URL is still scanned.
+ */
+function scannedText(name: string, value: string): string {
+  if (name !== "src") return value;
+  if (value.startsWith("blob:")) return "";
+  return isHubApiURL(value) ? value.replace(/([?&]sig=)[^&#]*/g, "$1") : value;
+}
+
 function removeSensitiveAttributes(element: Element, options: RedactOptions) {
   if (!element.hasAttributes() || element.closest(SKIP)) return;
   // Rendered Markdown can carry a second copy of sensitive text in link targets, titles, or image attributes.
   for (const { name, value } of Array.from(element.attributes)) {
-    if (TEXT_ATTRIBUTES.has(name) && findSensitiveMatches(value, options).length > 0) element.removeAttribute(name);
+    if (TEXT_ATTRIBUTES.has(name) && findSensitiveMatches(scannedText(name, value), options).length > 0) element.removeAttribute(name);
   }
 }
 

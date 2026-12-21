@@ -110,7 +110,7 @@ func (s core) postPush(ctx context.Context, to assistantwire.SessionRef, title, 
 	// The body is laid out like the bot's answers. The push's title heads the first card, the open button goes under the last.
 	lang := s.botLang(ctx)
 	ctx = s.sendAs(ctx, "push", to.MachineID, to.SessionID)
-	cards := answerCards(lang, s.linkNamer(ctx), body, false, nil, "")
+	cards := answerCards(ctx, lang, s.linkNamer(ctx), body, false, nil, "", nil, nil)
 	head := botcard.NewCard("", "", title)
 	for i, ac := range cards {
 		if i == 0 {
@@ -205,7 +205,7 @@ func (l *Layer) Mirror(ctx context.Context, to assistantwire.LarkMirror, lang i1
 	if turn.Asked != "" && to.Main {
 		foot = i18n.T(lang, "assistant-feishu_cards.asked_elsewhere", i18n.Args{"asked": turn.Question})
 	}
-	cards := answerCards(lang, s.linkNamer(ctx), turn.Answer, false, nil, foot)
+	cards := answerCards(ctx, lang, s.linkNamer(ctx), turn.Answer, false, nil, foot, nil, nil)
 	if len(cards) > 0 {
 		labelAsHeader := false
 		if cards[0].card.Header == nil && label != "" {

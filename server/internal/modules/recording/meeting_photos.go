@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"image"
 	_ "image/jpeg" // image.DecodeConfig and image.Decode read the photos
 	_ "image/png"
@@ -23,7 +22,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordingwire"
@@ -226,7 +226,7 @@ func photoQueued(rec recordingwire.Recording, l recordingwire.Live, now time.Tim
 	return !ended
 }
 
-// roomPhotos gives recording id's ready room what it is to get of the photos (e.PhotosForRoom, the caller's read), one
+// roomPhotos gives recording id's ready room what it is to get of the photos (PhotosForRoom, the caller's read), one
 // message a look: first a photo the owner deleted after it went in (withdraw, also while the role is off), else the
 // oldest photo queued for it (queued, none unless the room attends and the meeting has not ended): the image, its words
 // and the request for meeting_photo_note. An ask goes first (the caller's gate, and the room's one-ask slot held while
@@ -234,7 +234,7 @@ func photoQueued(rec recordingwire.Recording, l recordingwire.Live, now time.Tim
 // read now when nil). A message whose sends failed photoSendTries times holds neither the batch nor the messages after
 // it: it is tried again first at every look, then the next one goes. When to look again; false when nothing was sent
 // and the batch may go.
-func (s *Recordings) roomPhotos(ctx context.Context, e *kb.Engine, id string, r recordingwire.Recording, now time.Time, queued []recordingwire.Photo, withdraw []recordingwire.PhotoRef, rd *roomRead) (time.Time, bool) {
+func (s *Recordings) roomPhotos(ctx context.Context, store roomStore, id string, r recordingwire.Recording, now time.Time, queued []recordingwire.Photo, withdraw []recordingwire.PhotoRef, rd *roomRead) (time.Time, bool) {
 	if len(withdraw) == 0 && len(queued) == 0 {
 		return time.Time{}, false
 	}
@@ -284,11 +284,11 @@ func (s *Recordings) roomPhotos(ctx context.Context, e *kb.Engine, id string, r 
 			text = prompts.RenderMeetingRoomPhotoWithdrawn(prompts.MeetingRoomPhotoWithdrawn{N: m.w.N})
 		} else {
 			p := m.p
-			mime, data, err := e.PhotoImage(id, p.N)
+			mime, data, err := store.photoImage(ctx, id, p.N)
 			if err == nil {
 				// Forwarded before it goes: a send whose answer is lost leaves a photo the room may have, which a delete
 				// withdraws there and the room may note.
-				err = writersOf(e).PhotoSending(id, p.N)
+				err = store.writers.PhotoSending(id, p.N)
 			}
 			switch {
 			case errors.Is(err, recordingwire.ErrPhotoNotFound):
@@ -303,11 +303,11 @@ func (s *Recordings) roomPhotos(ctx context.Context, e *kb.Engine, id string, r 
 		sent, n := s.roomSendPhoto(ctx, target.ref, m.msgID, text, src, images)
 		switch {
 		case sent && m.w != nil:
-			if err := writersOf(e).PhotoWithdrawn(id, m.w.N); err != nil {
+			if err := store.writers.PhotoWithdrawn(id, m.w.N); err != nil {
 				s.logf("meeting %s: photo %d withdrawn: %v", short(id), m.w.N, err)
 			}
 		case sent:
-			if err := writersOf(e).PhotoForwarded(id, m.p.N); err != nil {
+			if err := store.writers.PhotoForwarded(id, m.p.N); err != nil {
 				s.logf("meeting %s: photo %d forwarded: %v", short(id), m.p.N, err)
 			}
 		case n < photoSendTries:
@@ -370,7 +370,7 @@ func (r *roomState) photoSent(msgID string) {
 // photoNoteTool is the room's meeting_photo_note {photo, text} for recording, its own meeting: the room's note on a
 // photo that went into it, 1 to recordingwire.MaxPhotoNote characters. Refused with what is wrong: a number that is no photo of
 // this meeting, one that never went in or was withdrawn, a text out of bounds.
-func photoNoteTool(e *kb.Engine, recording string, args json.RawMessage) proto.ToolResult {
+func photoNoteTool(w *writers.Writers, recording string, args json.RawMessage) proto.ToolResult {
 	var a struct {
 		Photo json.RawMessage `json:"photo"`
 		Text  *string         `json:"text"`
@@ -389,7 +389,7 @@ func photoNoteTool(e *kb.Engine, recording string, args json.RawMessage) proto.T
 	if c := utf8.RuneCountInString(text); c > recordingwire.MaxPhotoNote {
 		return proto.TextResult(fmt.Sprintf("text is %d characters, over the %d a note may have: make it shorter", c, recordingwire.MaxPhotoNote), true)
 	}
-	switch err := writersOf(e).PhotoNote(recording, int(n), text); {
+	switch err := w.PhotoNote(recording, int(n), text); {
 	case err == nil:
 		return proto.TextResult("Noted. Write nothing in reply.", false)
 	case errors.Is(err, recordingwire.ErrPhotoNotFound):

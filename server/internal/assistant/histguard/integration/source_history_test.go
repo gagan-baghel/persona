@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -220,7 +220,7 @@ func TestActiveSegmentProjectsLiveTurnInOrder(t *testing.T) {
 		SessionID: "logical-main",
 		History:   "logical:current",
 		Epoch:     2,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeSegment("seg-1", 1, "node-a", "retired", "claude", "old-h", 0, &frozen, "retired"),
 			makeSegment("seg-2", 2, "node-b", "active", "antigravity", "active-h", frozen, nil, "active"),
 		},
@@ -286,7 +286,7 @@ func TestNodeEventSourceHistoryMismatchRefreshesAndPushesBridgeInRealTime(t *tes
 		SessionID: "logical-main",
 		History:   "logical:v1",
 		Epoch:     2,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeSegment("seg-1", 1, "node-a", "phys-1", "claude", "old-h", 0, nil, "retired"),
 			makeSegment("seg-2", 2, "node-b", "phys-2", "antigravity", "src-v1", 200, nil, "active"),
 		},
@@ -368,7 +368,7 @@ func TestNodeEventDelayedOldHistoryHintDoesNotRollBackAndDuplicateHintsCoalesce(
 		SessionID: "logical-main",
 		History:   "logical:v1",
 		Epoch:     2,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			makeSegment("seg-2", 2, "node-b", "phys-2", "antigravity", "src-v1", 50, nil, "active"),
 		},
 	})

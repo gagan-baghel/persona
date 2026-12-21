@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/todo/timeline"
+	"github.com/nwverse/persona/server/internal/assistant/todo/timeline/timelinewire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -331,7 +331,11 @@ func (s *Service) unshownConversations(ctx context.Context, conversations []stri
 func (s *Service) unshownConversationsFor(ctx context.Context, conversations []string, blocked func(TrackPolicy) bool) map[string]bool {
 	out := map[string]bool{}
 	for c, t := range s.conversationSpaces(ctx, conversations) {
-		if !t.known || blocked(s.trackPolicy(ctx, t.space)) {
+		spaces := t.spaces
+		if spaces == nil {
+			spaces = []string{t.space}
+		}
+		if !t.known || slices.ContainsFunc(spaces, func(sp string) bool { return blocked(s.trackPolicy(ctx, sp)) }) {
 			out[c] = t.known
 		}
 	}
@@ -342,7 +346,7 @@ func (s *Service) unshownConversationsFor(ctx context.Context, conversations []s
 // (every item of the kinds the timeline reads, not only the newest todoTimelineFeedCap): from the store in one query,
 // else from memory. An error when the store cannot tell.
 func (s *Service) todoFeedConversations(ctx context.Context, ids []string) (map[string][]string, error) {
-	kinds := timeline.FeedKinds()
+	kinds := timelinewire.FeedKinds()
 	if st := s.store(); st != nil {
 		fc, ok := st.(feedConversationStore)
 		if !ok {
@@ -391,6 +395,12 @@ func (s *Service) extensionRows(ctx context.Context, list []listedTodo, p todoPr
 			partial = true
 		default:
 			t.DecisionLater = nil
+			t.EffectiveDirectionID, t.EffectiveDirectionName = "", "" // extensions never receive the owner's direction topology
+			if t.Ask != nil {
+				ask := *t.Ask            // copy: Ask is a pointer into the shared read snapshot
+				ask.AskConversation = "" // web-only home hint; extensions keep the ask itself, not the owner's session id
+				t.Ask = &ask
+			}
 			out = append(out, t)
 		}
 	}
@@ -469,8 +479,7 @@ func (s *Service) todoScopedWith(fn http.HandlerFunc, allowed func(http.Response
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(RoleHeader) == roleExtension {
 			ctx, id := r.Context(), r.PathValue("id")
-			if err := s.ensureTodosLoaded(ctx); err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+			if !s.todosReadable(ctx, w) {
 				return
 			}
 			s.todos.mu.RLock()

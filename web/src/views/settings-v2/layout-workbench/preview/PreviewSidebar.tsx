@@ -16,9 +16,10 @@ import {
   readSidebarOmitted,
   useSidebarOmitted,
 } from "../../../../lib/sidebar-pages";
+import { conversationPinsOrthogonal } from "../../../../lib/assistant-conversation-pins";
 import { hasSidebarVisibility, patchSidebarVisibility } from "../../../../lib/start-page";
 import { useStore } from "../../../../lib/store";
-import { IconButton, SidebarFoldChevron, cx, toast } from "../../../../ui/atoms";
+import { IconButton, Menu, SidebarFoldChevron, cx, toast, useMenu } from "../../../../ui/atoms";
 import { Icon } from "../../../../ui/icons";
 import type { PageArrangement } from "../../../SidebarPageList";
 import { pageIconStyle, type NavPage } from "../../../SidebarParts";
@@ -40,6 +41,7 @@ import {
   createPickItem,
   entryOf,
   isEntryShown,
+  makeMenuItems,
   navPagePlacementId,
   PreviewZone,
 } from "./previewShared";
@@ -94,6 +96,7 @@ export function PreviewSidebar({
   const localRowDisplay = useSidebarRowDisplay();
   const sharedOmittedPages = useSidebarOmitted();
   const sidebarVisibilitySupported = useStore((s) => hasSidebarVisibility(s.features));
+  const orthogonalPins = useStore((s) => conversationPinsOrthogonal(s.assistant));
 
   const previewHiddenNavPages = useMemo<PreviewHiddenNavEntry[]>(() => {
     const canonicalLocal = localHiddenPages.size ? readSidebarOmitted([...localHiddenPages]) : localHiddenPages;
@@ -245,6 +248,7 @@ export function PreviewSidebar({
   const convRowOriginEntry = entryOf(sidebarConvRegion, "core/navigation.conversation-row-origin");
   const convRowTimestampEntry = entryOf(sidebarConvRegion, "core/navigation.conversation-row-timestamp");
   const convRowSecondaryHintsEntry = entryOf(sidebarConvRegion, "core/navigation.conversation-row-secondary-hints");
+  const convRowDirectionBadgeEntry = entryOf(sidebarConvRegion, "core/navigation.conversation-row-direction-badge");
   const convSectionEntries = sidebarConvRegion.items.filter(
     (entry) => CONVERSATION_SECTION_IDS.some((id) => id === entry.item.id) && shown(entry),
   );
@@ -252,6 +256,9 @@ export function PreviewSidebar({
   const agentsSectionEntry = entryOf(sidebarAgentsRegion, "core/navigation.sidebar-agents-section");
   const agentsCountsEntry = entryOf(sidebarAgentsRegion, "core/navigation.sidebar-agents-counts");
   const agentsPinnedChipEntry = entryOf(sidebarAgentsRegion, "core/navigation.sidebar-agents-pinned-chip");
+  const agentsMenu = useMenu();
+  const archiveEntry = entryOf(sidebarAgentsRegion, "core/navigation.sidebar-agents-archives");
+  const markSeenEntry = entryOf(sidebarAgentsRegion, "core/navigation.sidebar-agents-mark-all-seen");
   const agentsDisplayEntry = entryOf(sidebarAgentsRegion, "core/navigation.sidebar-agents-display");
   const agentsAddEntry = entryOf(sidebarAgentsRegion, "core/navigation.sidebar-agents-add");
   const sidebarHistoryEntry = entryOf(sidebarAgentsRegion, "core/navigation.sidebar-history");
@@ -701,7 +708,7 @@ export function PreviewSidebar({
                     onClick={pickItem("core/navigation.sidebar-conversations", sectionEntry.item.id)}
                   >
                     <div data-conv-heading="" className="flex items-center gap-1 px-2 py-0.5 text-submeta font-semibold text-ink-3">
-                      <span className="truncate">{t("sidebar.directions")}</span>
+                      <span className="truncate">{t(orthogonalPins ? "sidebar.pinned_section" : "sidebar.directions")}</span>
                     </div>
                     <div data-conv-rows="" className="flex flex-col gap-px">
                       <div className="sidebar-direction">
@@ -727,6 +734,20 @@ export function PreviewSidebar({
                             <div className={cx("flex items-center gap-2 py-1 text-label text-ink-2", showDirTodos ? "pl-1" : "pl-0")}>
                               {previewDotSlot("uil-preview-dot-working")}
                               <span className="min-w-0 flex-1 truncate">{t("settings-ui-layout.sample_pinned_chat")}</span>
+                              {shown(convRowDirectionBadgeEntry) && (
+                                <button
+                                  type="button"
+                                  className="uil-preview-meta-pill"
+                                  data-ui-placement="core/navigation.conversation-row-direction-badge"
+                                  data-ui-focused={focusedItemId === "core/navigation.conversation-row-direction-badge" ? "true" : undefined}
+                                  data-ui-ghost={showHidden && convRowDirectionBadgeEntry?.visibility === "hidden" ? "true" : undefined}
+                                  aria-label={t("settings-ui-layout.item_sidebar_conv_row_direction_badge")}
+                                  title={t("settings-ui-layout.item_sidebar_conv_row_direction_badge")}
+                                  onClick={pickItem("core/navigation.sidebar-conversations", "core/navigation.conversation-row-direction-badge")}
+                                >
+                                  <Icon name="target" size={10} stroke={1.9} />
+                                </button>
+                              )}
                               {shownRowMeta(convRowSecondaryHintsEntry, localRowDisplay.secondaryHints) && (
                                 <button
                                   type="button"
@@ -780,9 +801,11 @@ export function PreviewSidebar({
                         )}
                       </div>
                     </div>
-                    <div data-conv-heading="" className="mt-1 flex items-center gap-1 px-2 py-0.5 text-submeta font-semibold text-ink-3">
-                      <span className="truncate">{t("sidebar.pinned_section")}</span>
-                    </div>
+                    {!orthogonalPins && (
+                      <div data-conv-heading="" className="mt-1 flex items-center gap-1 px-2 py-0.5 text-submeta font-semibold text-ink-3">
+                        <span className="truncate">{t("sidebar.pinned_section")}</span>
+                      </div>
+                    )}
                     <div data-conv-rows="" className="flex flex-col gap-px">
                       <div
                         data-preview-conv-row="pinned-plain"
@@ -1118,6 +1141,19 @@ export function PreviewSidebar({
                       <span>2</span>
                     </button>
                   )}
+                  {markSeenEntry && shown(markSeenEntry) && (
+                    <button
+                      type="button"
+                      className="uil-preview-action-btn"
+                      data-ui-placement={markSeenEntry.item.id}
+                      data-ui-focused={focusedItemId === markSeenEntry.item.id ? "true" : undefined}
+                      data-ui-ghost={markSeenEntry.visibility === "hidden" ? "true" : undefined}
+                      aria-label={t(markSeenEntry.item.titleKey)}
+                      onClick={pickItem(sidebarAgentsRegion.region.id, markSeenEntry.item.id)}
+                    >
+                      <Icon name={markSeenEntry.item.icon} size={12} />
+                    </button>
+                  )}
                   {shown(agentsDisplayEntry) && (
                     <div
                       data-ui-placement="core/navigation.sidebar-agents-display"
@@ -1125,7 +1161,21 @@ export function PreviewSidebar({
                       data-ui-ghost={showHidden && agentsDisplayEntry?.visibility === "hidden" ? "true" : undefined}
                       onClick={pickItem("core/navigation.sidebar-agents", "core/navigation.sidebar-agents-display")}
                     >
-                      <IconButton icon="more" label={t("settings-ui-layout.item_sidebar_agents_display")} size={22} iconSize={12} onClick={() => {}} />
+                      <IconButton
+                        icon="more" label={t("settings-ui-layout.item_sidebar_agents_display")} size={22} iconSize={12}
+                        onClick={(e) => {
+                          if (!shown(archiveEntry)) return;
+                          e.stopPropagation();
+                          agentsMenu.open(e);
+                        }}
+                      />
+                      {agentsMenu.anchor && agentsDisplayEntry && archiveEntry && shown(archiveEntry) && (
+                        <Menu
+                          anchor={agentsMenu.anchor}
+                          onClose={agentsMenu.close}
+                          items={makeMenuItems(sidebarAgentsRegion.region.id, [agentsDisplayEntry, archiveEntry], onSelectItem, agentsMenu.anchor)}
+                        />
+                      )}
                     </div>
                   )}
                   {shown(agentsAddEntry) && (

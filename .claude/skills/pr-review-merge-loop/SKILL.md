@@ -26,12 +26,45 @@ for a missing main verifier. Other repositories retain their configured verifica
 
 ## Persona Core UI review
 
-Use `docs/architecture/core-ui-governance.md` from the trusted checkout. Compare what users can reach before and
-after the change, not how many controls were edited. Exclude pages maintained by plugins or extensions, not Core
-launchers for them. Distinguish genuine contextual links from independent commands disguised as local controls.
-Check registration, `hidden` defaults (never More), ordinary settings without behavior changes or promotion, and
-Labs graduation without automatic migration on upgrade or rollout. Require opt-in and lossless rollback for major
-interaction changes. Cite a new effect on a changed line, never unchanged legacy debt or a refactor alone.
+Use `docs/architecture/core-ui-governance.md` from the trusted checkout. Name the audience and compare what
+the same person can reach after upgrading. Review every new Core entry, including page, card, conditional,
+system and single-client actions. Apply only these exclusions.
+
+- Trust the directory-level `page_roots` entries of `spec/ui-governance/page-exemptions.json`: a root
+  covers the pure standalone business pages and secondary settings screens inside its directory, and
+  its `exclude` list still names registration, launcher, system and service surfaces that stay audited.
+  Do not demand a per-file audit for every file inside a trusted root; check that a new file is really a
+  business page in scope and is not carved into `exclude` to hide a shell or system action. Audit each
+  standalone `pages` entry at the same exact path in both versions. Modules, Settings and Labs have no
+  blanket exclusion. Keep launchers, children, ConversationContent, message streams, navigation, root
+  shells and all registered hosts in scope.
+- Atomic close/dismiss of the immediate surface, form input, plain copy, and equivalent pure local
+  edits. The broad confirm/cancel/expand/collapse/Back/Retry/Send/Stop/approval/pairing/recovery
+  verb names are **not** an exemption inside a managed shell or ConversationContent: a renamed or
+  aliased callback (for example `val expand = onOpen`, `onConfirm`/`onStop`) is a business action and
+  must be backed by a managed placement or protected essential control. For standalone business pages
+  under a trusted `page_root`, the ordinary atomic-name rule still applies.
+- Pure copy, color, icon or accessibility edits and equivalent refactors.
+- Required Send, Stop, approval, pairing, recovery and Settings access must be reachable through the
+  registered placement, not merely present under a matching callback name.
+
+Classify a deliberate evasion as **P1 blocking**: bypassing the unified slot/placement framework in a
+managed shell or conversation area, laundering a new action through a renamed/aliased atomic callback,
+lazy-mounting an unregistered action bar via `React.lazy(() => import(...))`, or swapping in a control
+the scanners do not inspect. The deterministic `changed_ratchets.py --ui-only` gate rejects the addition;
+when the diff is the rename or lazy wrap meant to slip past it, report the evasion attempt itself with
+the changed line and the concrete placement correction.
+
+Check both layers. Follow client, surface, adapter and binding in the base and candidate `slots.json` through
+containers, builders and final renderers. Then inspect unregistered additions, including new components,
+imports, menu arrays, conditional pushes, filters, badges and changes to visibility or target. Check More,
+post-sort additions and old-hub paths. Use zero historical control exemptions. Preserve existing choices
+and require hidden defaults or explicit opt-in for new optional entries in every applicable scope. Verify
+the existing Go projections and native or host authorities. Reject parallel configuration state.
+
+Require source mutations for a new entry and a bypass plus a harmless control. Verify the trusted
+`changed_ratchets.py --ui-only` result for the reviewed base and head. Cite an actual new effect on a
+changed line and describe any runtime path the static check cannot establish.
 
 ## Default behavior
 

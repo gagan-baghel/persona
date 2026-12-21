@@ -135,12 +135,12 @@ func (s *Service) feishuMirrorChecked(ctx context.Context, machine, session stri
 		if s.briefFailure(session, asked, cut) {
 			return // the scheduled-run watcher sends the one-per-occurrence facts fallback
 		}
-		run, claimed := s.briefClaim(session, asked, turn, cut)
+		run, receipt, claimed := s.retainedBriefingRunner().ClaimMirror(session, asked, turn, cut)
 		if claimed {
 			return
 		}
 		if run != nil {
-			s.briefMirror(ctx, machine, session, label, run, answer, turn, delivery)
+			s.briefMirror(ctx, machine, session, label, run, receipt, answer, turn, delivery)
 			return
 		}
 	}

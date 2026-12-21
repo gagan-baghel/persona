@@ -1,3 +1,4 @@
 {
-  "outdated": "这台电脑上的 Persona 太旧，还不会回退会话，需要重新部署"
+  "outdated": "这台电脑上的 Persona 太旧，还不会回退会话，需要重新部署",
+  "checkpoints_outdated": "这台电脑上的 Persona 太旧，无法列出或恢复回合检查点。请先更新。"
 }

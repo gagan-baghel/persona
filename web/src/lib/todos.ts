@@ -1,6 +1,7 @@
 import type { TodoGoalReview } from "./criterion-evidence-wire";
+import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
-import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choice";
+import { currentHeaders, noteItemManager, sameManager } from "./manager-choice";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
@@ -15,12 +16,14 @@ import type {
   TodoWriteDelta,
 } from "./todo-board-wire";
 import { api, ApiError, credentialOwner, enc } from "./api";
-import { acceptTodoWrite } from "./store";
+import { getState, acceptTodoWrite } from "./store";
+import { normalizeTaskWriteReply } from "./task-write-ack";
+import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
 import { foldRows, homeKey } from "./folded-rows";
-import { splitAgentSessions, type AgentGroup, type AgentMutes } from "./agent-groups";
+import { todoSessionOrder, splitAgentSessions, type AgentGroup, type AgentMutes } from "./agent-groups";
 import { supervisorHeld } from "./supervisor-held";
 import type { AgentState, Interaction, Machine, Question, Session } from "./types";
 import type { Route } from "./router";
@@ -242,6 +245,8 @@ export interface Todo {
   start_error?: string;
   /** The main conversation supervises it (#3124): what done means and where its review stands (lib/supervision.ts). */
   supervision?: Supervision;
+  /** Compact collaboration-role stage state while the Labs switch is on; absent off, for older hubs and when none runs. */
+  role_pipeline?: import("./task-core-wire").RolePipelineSummary;
   /** How far the work got (`plan` / `develop` / `review` / `merge` / `deploy` / `verify`, #2776); unset on hubs that
    * don't send it, and unknown values draw nothing (lib/todo-stage.ts). */
   stage?: string;
@@ -258,6 +263,8 @@ export interface Todo {
   other_prs?: PRFacts[];
   /** How far its finished work went out; short of live, where it is held and who can unhold it (docs/assistant/todos.md "Delivery"). */
   delivery?: TodoDelivery;
+  /** Task-level delivery closeout override; when present it wins over the assistant-wide setting. */
+  delivery_gate?: string;
   /** The hub's latest automatic completion check of its work, while still current (#3180, docs/assistant/todos.md
    *  "Automatic completion"); unset before one, after a reopen or a new turn, and from hubs without it. */
   check?: TodoCheck;
@@ -354,6 +361,9 @@ export function orphanedLine(todo: Pick<Todo, "orphaned" | "done_at">): { lead: 
 export interface TodoAsk extends TodoDecisionAsk {
   /** An expired ask_user's original form. Answer it on the to-do, not its expired interaction. */
   questions?: Question[];
+  /** The conversation whose ask_user card expired into this todo (#1617); homes it in that conversation's Needs-you
+   *  tray without making it an origin task. Absent on every other ask. */
+  ask_conversation?: string;
   /** Sanitized visual evidence supplied with a needs_user decision. */
   visual_evidence?: {
     screenshots?: {
@@ -371,12 +381,16 @@ export interface TodoAsk extends TodoDecisionAsk {
 /** The fixed answers of a decision the web app knows (`TodoAsk.responses`); views/assistant/DecisionRow lists them. */
 export type AskResponse = "decide_yourself" | "not_what_i_asked" | "explain_first";
 
-/** The options of a decision that can be answered on its row: a decision with at least two of them, each with a label.
- *  None for any other ask, which keeps its one button (askTake). */
+/** Compact actions cannot accept a writable continuation without showing its execution permissions. */
+export function hasExecutionOffer(ask?: TodoAsk | null): boolean {
+  return ask?.outcome === "decide" && Array.isArray(ask.options) && ask.options.some((option) => option?.execution_permission);
+}
+
+/** A decision normally needs at least two choices. Even a single execution option needs its permission preview. */
 export function askOptions(ask: TodoAsk): TodoDecisionOption[] {
   if (ask.outcome !== "decide" || !Array.isArray(ask.options)) return [];
   const list = ask.options.filter((o) => o && typeof o.label === "string" && o.label.trim());
-  return list.length >= 2 ? list : [];
+  return list.length >= 2 || list[0]?.execution_permission ? list : [];
 }
 
 /** What the one button of an ask does: take a decision's recommendation, acknowledge a conclusion that only tells, or
@@ -405,7 +419,7 @@ export function taskReviewDecisionAsk(todo: Todo): TodoAsk | undefined {
 /** What the ask's button does; none for a decision that recommends nothing: nothing for one tap to take, so it is
  *  answered in its conversation (or on its Lark card). */
 export function askTake(ask: TodoAsk): AskTake | undefined {
-  if (ask.outcome === "decide") return ask.recommend ? "take" : undefined;
+  if (ask.outcome === "decide") return ask.recommend || hasExecutionOffer(ask) ? "take" : undefined;
   return ask.outcome ? "ack" : "accept";
 }
 
@@ -438,6 +452,7 @@ export interface TodoCheck {
   reason?: string;
   at: string;
   work_since?: string;
+  delivery_verification?: DeliveryVerification;
 }
 
 /** Why a stopped task is still open, from its completion check (#3180): the reason ("" when the judge gave none) while
@@ -875,7 +890,7 @@ export function interruptedAgent(s?: Session): boolean {
 /** The hub's own word on a turn that had no output at all (#10187): `no_output` (the model service answered nothing) or
  *  `stopped` (Persona's Stop interrupted it with its conversation). Not a model API error: its turn_error is a sentence
  *  in the user's language, said as it is. */
-const SILENT_TURN_KINDS: ReadonlySet<string> = new Set(["no_output", "stopped"]);
+const SILENT_TURN_KINDS: ReadonlySet<string> = new Set(["no_output", "stopped", "user_stopped"]);
 
 /** Why the model service cut the agent off (#1516), in words, and whether "Continue" can help (a login or a bad request is
  *  not fixed by going on); undefined when it was not cut off. A turn with no output says the hub's sentence for it. */
@@ -1004,25 +1019,6 @@ export function mostUrgentAgent(
   return best;
 }
 
-function byDate(a: Session, b: Session): number {
-  const at = (s: Session) => (stateOf(s) === "working" ? s.state_since || s.updated_at : s.updated_at) ?? "";
-  const diff = byTime(at(b), at(a));
-  if (diff !== 0) return diff;
-  return a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
-}
-
-function sessionRank(s: Session, mutes: AgentMutes): number {
-  const state = activityOf(s);
-  const waiting = ["idle", "unknown"].includes(state) && Boolean(s.loop || s.background?.length || s.subagents?.some((a) => a.running));
-  const isMuted = mutes.sessions.includes(`${s.machine_id}/${s.session_id}`) || Boolean(s.space_name && mutes.spaces.includes(`${s.machine_id}/${s.space_name}`));
-  if (state === "needs_you") return 0;
-  if (isMuted && (state === "working" || state === "unread" || waiting)) return 4;
-  if (state === "unread") return 1;
-  if (state === "working") return 2;
-  if (waiting) return 3;
-  return 5;
-}
-
 /**
  * Pure function for the Agents sidebar's "By to-do" grouping:
  * - one segment per unfinished todo with attached agents; the header is the todo's title and status, clicking it opens the todo
@@ -1062,12 +1058,7 @@ export function buildTodoAgentGroups(
   }
   const assignedSessionKeys = new Set(homeOf.keys());
   const groups: AgentGroup[] = [];
-  const byRank = compareSessions ?? ((a: Session, b: Session) => {
-    const rA = sessionRank(a, mutes);
-    const rB = sessionRank(b, mutes);
-    if (rA !== rB) return rA - rB;
-    return byDate(a, b);
-  });
+  const byRank = compareSessions ?? todoSessionOrder(mutes);
 
   for (const todo of openTodos) {
     // in the todo's agents order, then the sessions on it by their own todo only
@@ -1192,7 +1183,9 @@ export interface TodoMergeTrainResponse {
 
 /** Fetch read-only same-repo merge-train queue positions; only call when todos_v2 === true (#16433). */
 export async function fetchTodoMergeTrain(signal?: AbortSignal): Promise<TodoMergeTrainResponse> {
-  const res = await api<TodoMergeTrainResponse>("/todos/mergetrain", {
+  // W2-S5c: the task-workspace module twin is byte-equal to the legacy projection (locked by
+  // modules_task_workspace_orchestration_test.go); strict pre-handler-only fallback for N-1 hubs.
+  const res = await apiTaskTwin<TodoMergeTrainResponse>("/modules/task-workspace/mergetrain", "/todos/mergetrain", {
     headers: currentHeaders(),
     signal,
   });
@@ -1238,7 +1231,10 @@ export async function confirmTodoCreate(result: TodoCreateResponse, images: Todo
     const matches = stored.length === images.length && images.every((wanted) => stored.some((image) => image.id === wanted.id && image.mime === wanted.mime));
     if (!matches) {
       try {
-        await api(`/todos/${enc(todo.id)}`, { ...request, method: "DELETE" });
+        // W2-S5c: the image-less row is rolled back through the canonical /tasks delete twin first. The request's
+        // manager/auth-context options are reused unchanged; only a pre-handler route absence replays at /todos.
+        const encoded = enc(todo.id);
+        await apiTaskTwin(`/tasks/${encoded}`, `/todos/${encoded}`, { ...request, method: "DELETE" });
       } catch {
         throw new Error(t("lib-todos.images_cleanup_failed"));
       }
@@ -1301,41 +1297,79 @@ export async function updateTodo(id: string, patch: TodoPatch, manager?: string)
   return (await updateTodoReply(id, patch, manager)).todo;
 }
 
+/** The loaded row a scalar `/tasks` receipt is folded onto, so projection-only fields survive the optimistic update. */
+function currentTodoForAck(id: string, manager?: string): Todo | undefined {
+  return getState().todos.find((t) => t.id === id && (!manager || sameManager(t.manager, manager)));
+}
+
+/**
+ * A Core `/tasks/{id}` write first with the strict pre-handler N-1 fallback to `/todos/{id}` (#34278, W2-S5a). `sub`
+ * is the item sub-resource suffix (`""` for the item itself, `"/seen"` for the seen route). The task route relays by
+ * the request manager selector only (unlike legacy `byTodo`), so the owner header is resolved explicitly from the
+ * argument or the list-read stamp. The twin helper is a tiny module whose `api`/`manager-choice` dependencies are
+ * already in this module's graph, so a static import keeps the write call synchronously dispatched (the double-click
+ * guard asserts the single call within the same act tick).
+ */
+function taskWriteTwin<T>(
+  id: string,
+  manager: string | undefined,
+  sub: "" | "/seen",
+  method: string,
+  init: { json?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  const encoded = enc(id);
+  const ownerHeaders = taskOwnerHeaders(encoded, manager);
+  return apiTaskTwin<T>(`/tasks/${encoded}${sub}`, `/todos/${encoded}${sub}`, {
+    method,
+    ...(ownerHeaders ? { headers: ownerHeaders } : {}),
+    ...init,
+  });
+}
+
 /** updateTodo with what the task's Agent still runs when the owner's Done closed it (#25811, lib/still-running.ts). */
 export async function updateTodoReply(id: string, patch: TodoPatch, manager?: string): Promise<{ todo: Todo; stillRunning?: TodoStillRunning | null }> {
   const owner = credentialOwner();
-  const r = await api<TodoWriteDelta & { todo: Todo }>(`/todos/${enc(id)}`, {
-    method: "PATCH",
-    ...(manager && { headers: stampedHeaders(manager) }),
-    json: patch,
-  });
-  return { todo: confirmedTodoWrite(r, owner, manager), stillRunning: r?.still_running };
+  const raw = await taskWriteTwin<unknown>(id, manager, "", "PATCH", { json: patch });
+  // The requested done transition drives invalidation of done_by/done_reason/start_error/cancellation in the narrow
+  // scalar receipt (W2-S5b review P2). Other patches carry no lifecycle transition.
+  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager), patch.done === undefined ? undefined : { done: patch.done });
+  // A successful PATCH always commits a row: the scalar receipt folds one and the legacy reply carries `todo`.
+  const todo = confirmedTodoWrite(r, owner, manager);
+  return { todo: todo as Todo, stillRunning: r?.still_running };
 }
 
 /** Clears `seen_at` and persists server-side `AutoSeenUndone` anti-rebound protection (#14658, #16100). */
 export async function unseeTodo(id: string, manager?: string): Promise<Todo | undefined> {
   const owner = credentialOwner();
-  const r = await api<TodoWriteDelta & { todo?: Todo }>(`/todos/${enc(id)}/seen`, {
-    method: "DELETE",
-    headers: manager ? stampedHeaders(manager) : currentHeaders(),
-  });
+  const raw = await taskWriteTwin<unknown>(id, manager, "/seen", "DELETE");
+  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager));
   return confirmedTodoWrite(r, owner, manager);
 }
 
 export async function deleteTodo(id: string, manager?: string): Promise<void> {
   const owner = credentialOwner();
-  const reply = await api<TodoWriteDelta & { ok: boolean }>(`/todos/${enc(id)}`, { method: "DELETE", ...(manager && { headers: stampedHeaders(manager) }) });
+  const reply = await taskWriteTwin<TodoWriteDelta & { ok: boolean }>(id, manager, "", "DELETE");
   if (owner !== credentialOwner()) return;
   if (reply) acceptTodoWrite(reply, manager);
   noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);
 }
 
 export async function linkAgentToTodo(todoId: string, mid: string, sid: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/agents/${enc(mid)}/${enc(sid)}`, { method: "PUT" });
+  const id = enc(todoId);
+  // Dynamic import keeps the route-negotiation helper (and its protocol-match tables) out of the first-screen graph:
+  // this binding runs only from link/unlink dialogs and menus, never at startup.
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/agents/${enc(mid)}/${enc(sid)}`, `/todos/${id}/agents/${enc(mid)}/${enc(sid)}`, {
+    method: "PUT", headers: taskOwnerHeaders(id),
+  });
 }
 
 export async function unlinkAgentFromTodo(todoId: string, mid: string, sid: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/agents/${enc(mid)}/${enc(sid)}`, { method: "DELETE" });
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/agents/${enc(mid)}/${enc(sid)}`, `/todos/${id}/agents/${enc(mid)}/${enc(sid)}`, {
+    method: "DELETE", headers: taskOwnerHeaders(id),
+  });
 }
 
 export async function linkSpaceToTodo(
@@ -1343,13 +1377,21 @@ export async function linkSpaceToTodo(
   mid: string,
   space: string,
 ): Promise<{ ok: boolean; linked: number }> {
-  return await api<{ ok: boolean; linked: number }>(`/todos/${enc(todoId)}/spaces/${enc(mid)}/${enc(space)}`, {
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  return await apiTaskTwin<{ ok: boolean; linked: number }>(`/tasks/${id}/spaces/${enc(mid)}/${enc(space)}`, `/todos/${id}/spaces/${enc(mid)}/${enc(space)}`, {
     method: "PUT",
+    headers: taskOwnerHeaders(id),
   });
 }
 
 export async function unlinkSpaceFromTodo(todoId: string, mid: string, space: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/spaces/${enc(mid)}/${enc(space)}`, { method: "DELETE" });
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/spaces/${enc(mid)}/${enc(space)}`, `/todos/${id}/spaces/${enc(mid)}/${enc(space)}`, {
+    method: "DELETE",
+    headers: taskOwnerHeaders(id),
+  });
 }
 
 /**

@@ -1,3 +1,4 @@
 {
-  "outdated": "Persona on this computer is too old to rewind a session. Update it"
+  "outdated": "Persona on this computer is too old to rewind a session. Update it",
+  "checkpoints_outdated": "Persona on this computer is too old to list or restore turn checkpoints. Update it"
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type installConsentKey struct{}
@@ -38,47 +39,103 @@ func (r *Registry) PurgeRetained(ctx context.Context, id, actor string) error {
 	return nil
 }
 
+type retainedSpaceStore interface {
+	PurgeRetainedSpace(context.Context, StorageScope, string, func(string) error) (bool, error)
+	HasRetainedSettings(context.Context, string, time.Time) (bool, error)
+}
+
+// PurgeRetainedSpace removes one retirement, independently of the current
+// installation. Only the authenticated manager can supply the owner scope.
+func (r *Registry) PurgeRetainedSpace(ctx context.Context, scope StorageScope, source, actor string) (bool, error) {
+	store, ok := r.store.(retainedSpaceStore)
+	if !ok || !scope.Owner || scope.InstalledAt.IsZero() || !ValidID(scope.PublicID) {
+		return false, ErrStorageDenied
+	}
+	unlock, err := r.beginOperation()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	found, err := r.withRetainedFiles(scope.PublicID, scope.InstalledAt, false, func(move func(string) error) (bool, error) {
+		return store.PurgeRetainedSpace(ctx, scope, source, move)
+	})
+	unlock()
+	if found {
+		r.audit(ctx, scope.PublicID, "purge_retained", actor, map[string]any{"generation": scope.InstalledAt})
+	}
+	return found, err
+}
+
 func (r *Registry) discardRetained(ctx context.Context, id string, install []Record) error {
 	if !ValidID(id) {
 		return ErrIdentity
 	}
+	found, err := r.withRetainedFiles(id, time.Time{}, len(install) != 0, func(move func(string) error) (bool, error) {
+		if store, ok := r.store.(retentionPurger); ok {
+			return store.PurgeExtensionRetention(ctx, id, install, move)
+		}
+		if _, persistent := r.store.(StorageRetentionStore); !persistent && len(install) == 0 {
+			return false, move(id)
+		}
+		return false, ErrIdentity
+	})
+	if err == nil && !found && len(install) == 0 {
+		return os.ErrNotExist
+	}
+	return err
+}
+
+func (r *Registry) withRetainedFiles(id string, generation time.Time, installing bool, purge func(func(string) error) (bool, error)) (bool, error) {
 	var aside string
-	move := func(slot string) error {
+	found, err := purge(func(slot string) error {
 		if !ValidID(slot) {
 			return ErrIdentity
 		}
+		if !generation.IsZero() {
+			if p := r.Snapshot(slot); p != nil && (p.Record.ID != id || p.Record.Source != SourceBuiltin || p.Record.Enabled) {
+				return ErrStorageScope
+			}
+		}
 		var err error
-		aside, err = r.moveAside(Record{ID: slot}, []string{filepath.Join("data", slot), filepath.Join("backups", slot)})
+		aside, err = r.moveAside(Record{ID: slot, ExpectedRetention: generation}, []string{filepath.Join("data", slot), filepath.Join("backups", slot)})
 		return err
-	}
-	var found bool
-	var err error
-	if store, ok := r.store.(retentionPurger); ok {
-		found, err = store.PurgeExtensionRetention(ctx, id, install, move)
-	} else if _, persistent := r.store.(StorageRetentionStore); !persistent && len(install) == 0 {
-		err = move(id)
-	} else {
-		return ErrIdentity
-	}
+	})
 	if err != nil {
 		var unknown *CommitUnknownError
 		if errors.As(err, &unknown) {
 			r.planProblem = err
 		} else if undo := r.moveBack(aside); undo != nil {
-			return putBackFailed(err, aside, undo)
+			return false, putBackFailed(err, aside, undo)
 		}
-		return err
+		return false, err
 	}
 	if aside != "" {
 		_ = os.WriteFile(filepath.Join(aside, uninstallCommitted), nil, 0600)
 		if err := os.RemoveAll(aside); err != nil {
-			if len(install) == 0 {
-				return &LeftoverError{ID: id, Path: aside, Err: err}
+			if !installing {
+				return true, &LeftoverError{ID: id, Path: aside, Err: err}
 			}
 			r.logf("extensions: removing discarded data for %s: %v", id, err)
 		}
-	} else if !found && len(install) == 0 {
-		return os.ErrNotExist
+	}
+	return found || aside != "", nil
+}
+
+// checkRetainedSlotCollision refuses an automatic in-place handoff when an
+// uninstalled generation left retained settings in the same slot. Explicit
+// reinstall keeps PrepareExtensionReinstall's adopt semantics; the unattended
+// path only continues the live installation.
+func (r *Registry) checkRetainedSlotCollision(ctx context.Context, row *Record) error {
+	inspector, ok := r.store.(RetainedSlotInspector)
+	if !ok {
+		return nil // a store without a retention table has no retained slot to collide with
+	}
+	exists, err := inspector.RetainedSlotExists(ctx, row.StorageKey())
+	if err != nil {
+		return err
+	}
+	if exists {
+		return ErrIdentity
 	}
 	return nil
 }

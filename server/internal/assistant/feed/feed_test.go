@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
-	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -151,8 +150,8 @@ func TestExtensionFeedFailsClosed(t *testing.T) {
 		card("i-plan", feedPlan, "planA", at, map[string]any{"plan": plan([2]string{"shown", "/work/a"})}),
 		card("i-plan-hidden", feedPlan, "planB", at, map[string]any{"plan": plan([2]string{"hidden", ""})}),
 		card("i-plan-gone", feedPlan, "planGone", at, map[string]any{"plan": nil}),
-		card("i-view", views.FeedView, "card1", at, nil),
-		card("i-view-health", views.FeedView, healthhost.CardPrefix+"x", at, nil),
+		card("i-view", assistantwire.FeedView, "card1", at, nil),
+		card("i-view-health", assistantwire.FeedView, healthhost.CardPrefix+"x", at, nil),
 	}
 	plans := map[string]*testPlan{
 		"planA": plan([2]string{"shown", "/work/a"}),

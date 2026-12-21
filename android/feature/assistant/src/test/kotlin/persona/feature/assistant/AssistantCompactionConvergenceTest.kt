@@ -84,6 +84,8 @@ class AssistantCompactionConvergenceTest {
         rule.onNodeWithText("chat:main").assertExists()
         rule.onNodeWithText("Persona").performClick()
         rule.waitForIdle()
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Compact context").performClick()
         rule.waitForIdle()
         assertTrue("compactConversation must trigger repository.refresh()", refreshes >= 2)

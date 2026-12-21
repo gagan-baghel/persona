@@ -42,10 +42,10 @@ func (g *hubGate) downLocked(now time.Time) {
 
 // awaitHub is the Node serving the hub, waiting for the next one while the hub is switching: gone for less than
 // hubSwitchWindow. nil when there is none by the end of that window, ctx ends first, or the hub has been gone longer.
-func (rh *RuntimeHost) awaitHub(ctx context.Context) *Node {
+func (rh *RuntimeHost) awaitHub(ctx context.Context) runtimeEndpoint {
 	for {
 		rh.mu.Lock()
-		n, back, lost := rh.node, rh.hubGate.back, rh.hubGate.lost
+		n, back, lost := rh.hub.Load(), rh.hubGate.back, rh.hubGate.lost
 		rh.mu.Unlock()
 		if n != nil || back == nil {
 			return n

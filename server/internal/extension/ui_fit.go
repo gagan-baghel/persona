@@ -22,15 +22,21 @@ import (
 // app draws, so that a view is refused or drawn alike for every app; then what the app gets is checked again
 // (wire.CheckFitted), a compact one to its limits. It says what types it left out.
 func Fit(v *View, slot UISlot, uiVersion int, languages ...i18n.Lang) (dropped []string, err error) {
-	return fit(v, slot, uiVersion, nil, false, languages...)
+	return fit(v, slot, uiVersion, "", nil, false, languages...)
 }
 
 // FitFor is Fit with an optional list of component types the client cannot draw even within uiVersion.
 func FitFor(v *View, slot UISlot, uiVersion int, unsupported []string, languages ...i18n.Lang) (dropped []string, err error) {
-	return fit(v, slot, uiVersion, unsupported, false, languages...)
+	return fit(v, slot, uiVersion, "", unsupported, false, languages...)
 }
 
-func fit(v *View, slot UISlot, uiVersion int, unsupported []string, native bool, languages ...i18n.Lang) (dropped []string, err error) {
+// FitForExtension is FitFor bound to extID so persona://ext-terminal/<ext>/<target> actions pointing to another
+// extension are stripped on full pages.
+func FitForExtension(v *View, slot UISlot, uiVersion int, extID string, unsupported []string, languages ...i18n.Lang) (dropped []string, err error) {
+	return fit(v, slot, uiVersion, extID, unsupported, false, languages...)
+}
+
+func fit(v *View, slot UISlot, uiVersion int, extID string, unsupported []string, native bool, languages ...i18n.Lang) (dropped []string, err error) {
 	l := i18n.Default
 	if len(languages) > 0 {
 		l = languages[0].Or(i18n.Default)
@@ -38,9 +44,10 @@ func fit(v *View, slot UISlot, uiVersion int, unsupported []string, native bool,
 	if v == nil {
 		return nil, errors.New("no view")
 	}
-	if FullPage(slot.Name) {
-		// A full page may navigate to an existing Persona session or to-do; its open is kept only for those targets.
-		dropped = wire.StripAssistantFieldsForPage(v)
+	if StackPage(slot.Name) {
+		// A full page (or a side panel) may navigate to validated internal destinations: an existing Persona session or
+		// to-do, a computer's terminal, or its own extension terminal (#16741); compact cards and sections strip them all.
+		dropped = wire.StripAssistantFieldsForExtensionPage(v, extID)
 	} else {
 		dropped = wire.StripAssistantFields(v)
 	}
@@ -78,14 +85,22 @@ func fit(v *View, slot UISlot, uiVersion int, unsupported []string, native bool,
 			return dropped, err
 		}
 	}
+	if uiVersion < 18 {
+		downgrade18(v)
+	} else if !v.NoCache && hasSensitiveCopy(v) {
+		v.NoCache = true
+	}
 	if native || uiVersion < 17 {
 		downgrade17(v, l)
 	}
-	if native || uiVersion < 15 {
+	legacyStream := native && uiVersion < 18
+	if legacyStream || uiVersion < 15 {
 		downgrade15(v)
 	}
-	if native || uiVersion < 14 {
+	if legacyStream || uiVersion < 14 {
 		downgrade14(v, native)
+	} else if native {
+		downgrade14Bindings(v, true)
 	}
 	if native || uiVersion < 13 {
 		downgrade13(v)
@@ -183,6 +198,14 @@ func FitResult(res *ActionResult, slot UISlot, uiVersion int, languages ...i18n.
 
 // FitResultFor is FitResult honoring client-declared unsupported component types.
 func FitResultFor(res *ActionResult, slot UISlot, uiVersion int, unsupported []string, languages ...i18n.Lang) error {
+	return FitResultForExtension(res, "", slot, uiVersion, unsupported, languages...)
+}
+
+// FitResultForExtension is FitResultFor bound to extID for persona://ext-terminal/<ext>/<target> checks.
+func FitResultForExtension(res *ActionResult, extID string, slot UISlot, uiVersion int, unsupported []string, languages ...i18n.Lang) error {
+	if err := fitResultPush(res, uiVersion); err != nil {
+		return err
+	}
 	l := i18n.Default
 	if len(languages) > 0 {
 		l = languages[0].Or(i18n.Default)
@@ -206,7 +229,8 @@ func FitResultFor(res *ActionResult, slot UISlot, uiVersion int, unsupported []s
 	// a graph below 10, a scene below 11, a map below 12, a chart split into several below 17, or an unsupported
 	// component becomes other items, more or fewer: the app draws the whole page again
 	redraw := slices.ContainsFunc(res.Items, func(e UIElem) bool {
-		return uiVersion < 17 && chartSplitsV17(&e) ||
+		return uiVersion < 18 && copyOnlyComponent(&e) ||
+			uiVersion < 17 && chartSplitsV17(&e) ||
 			uiVersion < 10 && e.Type == wire.ComponentGraph ||
 			uiVersion < 11 && e.Type == wire.ComponentScene ||
 			uiVersion < 12 && e.Type == wire.ComponentMap ||
@@ -219,13 +243,13 @@ func FitResultFor(res *ActionResult, slot UISlot, uiVersion int, unsupported []s
 		fitVersion = UIVersion
 		fitUnsupported = nil
 	}
-	if _, err := FitFor(&v, slot, fitVersion, fitUnsupported, l); err != nil {
+	if _, err := FitForExtension(&v, slot, fitVersion, extID, fitUnsupported, l); err != nil {
 		return err
 	}
 	if len(v.Sections) == 0 || len(v.Sections[0].Items) != len(res.Items) {
 		return errors.New("items: of types this app draws")
 	}
-	if redraw {
+	if redraw || v.NoCache {
 		res.Items = nil
 		return nil
 	}

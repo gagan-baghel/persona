@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .names import camel, go_field, lower_camel
@@ -38,6 +38,8 @@ class Field:
     nullable: bool = False  # a property accepting an explicit null
     legacy_type: str = ""  # x-legacy-type: preserve legacy Go/Swift/Kotlin field type while schema accepts Bindable*
     go_field_name: str = ""  # x-go-field: disambiguate colliding JSON property names in Go's flat union struct
+    side: str = ""  # Optional properties used only by the plugin protocol.
+    go_name: str = ""  # x-go-name: the Go field's name where the property's would read as a weak one; JSON keeps it
 
 
 def legacy_type_ref(legacy: str) -> TypeRef:
@@ -76,6 +78,7 @@ class Def:
     strict: bool = False  # x-decode "strict": decoding throws on a missing or mistyped field instead of defaulting
     reason: str = ""  # x-opaque: why this JSON stays open
     keyed: str = ""  # a struct made from an enum-keyed map: the closed enum its fields are the values of
+    plugin_values: list[str] = field(default_factory=list)  # SDK-only members of an open enum
     external: str = ""  # a definition from a sibling wire schema: referenced, never emitted again
     embedded: str = ""  # x-embed: a flat object whose fields precede this object's own
 
@@ -83,6 +86,8 @@ class Def:
 # The opt-in keywords and the values they take.
 ENUM_MODES = ("closed",)
 UNKNOWN_MODES = ("count",)
+# x-go-name: an exported Go identifier.
+GO_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 DECODE_MODES = ("strict",)
 # The keywords that make types of what is otherwise a string or a map. A target a schema lists in x-typed-except is
 # generated with them taken out, as if the schema had none of them (see load's typed).
@@ -121,9 +126,9 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
     for f in shared:
         if f in schema_files or not (schema_dir / f).exists():
             continue
-        shared_docs[f] = json.loads((schema_dir / f).read_text()).get("$defs", {})
+        shared_docs[f] = json.loads((schema_dir / f).read_text(encoding="utf-8")).get("$defs", {})
     for f in schema_files:
-        doc = json.loads((schema_dir / f).read_text())
+        doc = json.loads((schema_dir / f).read_text(encoding="utf-8"))
         if not typed:
             doc = untyped(doc)
         sides[f] = doc.get("x-side", "")
@@ -302,11 +307,20 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
                     raise SchemaError(f"{name}.{fname}: required nullable fields support booleans")
                 field = Field(fname, field_type, fname in req, fs.get("description", ""),
                               bool(fs.get("x-go-pointer")), fs.get("const"), nullable,
-                              fs.get("x-legacy-type", ""), fs.get("x-go-field", ""))
+                              fs.get("x-legacy-type", ""), fs.get("x-go-field", ""), fs.get("x-side", ""),
+                              fs.get("x-go-name", ""))
+                if field.go_name and (not isinstance(field.go_name, str) or not GO_NAME.fullmatch(field.go_name)
+                                      or field.go_field_name):
+                    raise SchemaError(f"{name}.{fname}: x-go-name is an exported Go identifier, and not with x-go-field")
+                if field.side and (field.side not in SIDES or field.required):
+                    raise SchemaError(f"{name}.{fname}: x-side must be plugin and the field must be optional")
                 if field_type.kind == "bool" and field_type.ref and (field.pointer or (field.required and not nullable)):
                     raise SchemaError(f"{name}.{fname}: an x-tristate field is optional or explicitly nullable "
                                       "and takes no x-go-pointer")
                 fields.append(field)
+            for renamed in (fd for fd in fields if fd.go_name):
+                if sum((g.go_name or go_field(g.name)) == renamed.go_name for g in fields) > 1:
+                    raise SchemaError(f"{name}.{renamed.name}: x-go-name {renamed.go_name} is another field's Go name")
             exclusive = []
             for option in s.get("oneOf", []):
                 if set(option) != {"required"} or len(option["required"]) != 1:
@@ -338,7 +352,15 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
             if defs[name].extra:
                 raise SchemaError(f"{name}: x-decode strict with additionalProperties is not in the subset")
             defs[name].strict = True
-        defs[name].side = sides[f]
+        defs[name].side = s.get("x-side", sides[f])
+        if "x-side" in s and defs[name].side != "plugin":
+            raise SchemaError(f"{name}: x-side must be plugin")
+        if "x-plugin-values" in s:
+            values = s["x-plugin-values"]
+            d = defs[name]
+            if d.closed or d.kind != "enum" or not isinstance(values, list) or not set(values) < set(d.values):
+                raise SchemaError(f"{name}: x-plugin-values must be a subset of an open enum")
+            d.plugin_values = values
         defs[name].preserve_required = bool(s.get("x-preserve-required"))
         defs[name].unknown_policy = s.get("x-unknown-policy", "skip")
         if defs[name].unknown_policy not in ("skip", "recover", "reject"):
@@ -412,7 +434,7 @@ def load_calls(defs: dict[str, Def], schema_dir: Path, schema_files: list[str]) 
     """The calls and events of the schema files' x-methods / x-events: what the generated tables say each one holds."""
     calls: dict[str, Call] = {}
     for f in schema_files:
-        doc = json.loads((schema_dir / f).read_text())
+        doc = json.loads((schema_dir / f).read_text(encoding="utf-8"))
         for key, event in (("x-methods", False), ("x-events", True)):
             for name, spec in doc.get(key, {}).items():
                 if name in calls:
@@ -473,7 +495,8 @@ def reserved_keys(defs: dict[str, Def], d: Def) -> list[str]:
 
 def for_apps(defs: dict[str, Def]) -> dict[str, Def]:
     """The definitions the apps read: none of a plugin-side file's, which the apps' own may not refer to."""
-    apps = {n: d for n, d in defs.items() if not d.side}
+    apps = {n: replace(d, fields=[f for f in d.fields if not f.side],
+                       values=[v for v in d.values if v not in d.plugin_values]) for n, d in defs.items() if not d.side}
 
     def refs(t: TypeRef):
         while t is not None:

@@ -34,7 +34,7 @@ func receiptMail(account string, uid uint32, at time.Time, text string) mailwire
 		Date: at.Format(time.RFC3339)}
 }
 
-func receiptChanges(t *testing.T, c mailConnector, cursor string, want int) ([]connector.ChatBatch, string) {
+func receiptChanges(t *testing.T, c mailFixture, cursor string, want int) ([]connector.ChatBatch, string) {
 	t.Helper()
 	batches, next, more, err := c.Changes(context.Background(), cursor, 20)
 	if err != nil || more || len(batches) != want {
@@ -63,7 +63,7 @@ func openMailStore(t *testing.T, dir string) *kb.Store {
 func TestMailArchiveReceiptKnownGenerationAndRetry(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	m := &pagedMail{validity: 1, msgs: []mailwire.MailSummary{receiptMail("acc", 1, at, "first generation")}}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	dir := t.TempDir()
 	e := &kb.Engine{Store: openMailStore(t, dir)}
 
@@ -160,7 +160,7 @@ func TestMailArchiveReceiptUnknownValidity(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 			m := &pagedMail{validity: 1, msgs: []mailwire.MailSummary{receiptMail("acc", 1, at, "old")}}
-			c := mailConnector{h: &Manager{mail: m}}
+			c := mailFixture{h: &Manager{mail: m}}
 			e := &kb.Engine{Store: openMailStore(t, t.TempDir())}
 			first, cursor := receiptChanges(t, c, "", 1)
 			ingestMail(t, e, first[0], 1)
@@ -225,7 +225,7 @@ func TestMailArchiveReceiptIndependentInboxesAndErrors(t *testing.T) {
 		},
 		fail: map[string]bool{},
 	}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	e := &kb.Engine{Store: openMailStore(t, t.TempDir())}
 	first, cursor := receiptChanges(t, c, "", 2)
 	for _, b := range first {
@@ -272,7 +272,7 @@ func TestMailArchiveReceiptIndependentInboxesAndErrors(t *testing.T) {
 func TestMailArchiveReceiptChangesBeforeCheckpoint(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	m := &pagedMail{validity: 1, msgs: []mailwire.MailSummary{receiptMail("acc", 1, at, "original")}}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	e := &kb.Engine{Store: openMailStore(t, t.TempDir())}
 	first, checkpoint := receiptChanges(t, c, "", 1)
 	ingestMail(t, e, first[0], 1)
@@ -294,7 +294,7 @@ func TestMailArchiveReceiptChangesBeforeCheckpoint(t *testing.T) {
 func TestMailArchiveReceiptRetryAfterIngestWriteFailure(t *testing.T) {
 	at := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
 	m := &pagedMail{validity: 1, msgs: []mailwire.MailSummary{receiptMail("acc", 1, at, "old day")}}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	e := &kb.Engine{Store: openMailStore(t, t.TempDir())}
 	first, cursor := receiptChanges(t, c, "", 1)
 	ingestMail(t, e, first[0], 1)
@@ -323,7 +323,7 @@ func TestMailArchiveReceiptRetryAfterIngestWriteFailure(t *testing.T) {
 func TestMailArchiveReceiptTransientZeroAfterChange(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	m := &pagedMail{validity: 1, msgs: []mailwire.MailSummary{receiptMail("acc", 1, at, "original")}}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	e := &kb.Engine{Store: openMailStore(t, t.TempDir())}
 	first, cursor := receiptChanges(t, c, "", 1)
 	ingestMail(t, e, first[0], 1)
@@ -349,7 +349,7 @@ func TestMailArchiveReceiptTransientZeroAfterChange(t *testing.T) {
 func TestMailArchiveReceiptEpochExhaustionFailsClosed(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	m := &pagedMail{validity: 2, msgs: []mailwire.MailSummary{receiptMail("acc", 1, at, "new generation")}}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	cursor := `{"acc":1,"acc#v":1,"acc#e":4294967295}`
 	batches, next, more, err := c.Changes(context.Background(), cursor, 20)
 	if err == nil || len(batches) != 0 || next != cursor || more {
@@ -360,7 +360,7 @@ func TestMailArchiveReceiptEpochExhaustionFailsClosed(t *testing.T) {
 func TestMailArchiveReceiptEpochWithoutValidityFailsClosed(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	m := &pagedMail{validity: 2, msgs: []mailwire.MailSummary{receiptMail("acc", 1, at, "unknown generation")}}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	cursor := `{"acc":1,"acc#e":1}`
 	batches, next, more, err := c.Changes(context.Background(), cursor, 20)
 	if err == nil || len(batches) != 0 || next != cursor || more {
@@ -373,7 +373,7 @@ func TestMailArchiveReceiptEpochWithoutValidityFailsClosed(t *testing.T) {
 func TestMailArchiveReceiptVersionedCheckpoint(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	m := &pagedMail{validity: 1, msgs: []mailwire.MailSummary{receiptMail("acc", 2, at, "legacy receipt")}}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	e := &kb.Engine{Store: openMailStore(t, t.TempDir())}
 	legacy, _ := receiptChanges(t, c, "", 1)
 	if legacy[0].Messages[0].ID != "2" {

@@ -447,6 +447,12 @@ func TestNodeSessionMergeProjectionParity(t *testing.T) {
 			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, SegmentRetired: false}, compareJSON},
 		{"tasks explicit overwrite", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, Tasks: []string{"old"}},
 			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start}, compareJSON},
+		{"content taint set newest wins", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: proto.NewContentTaint(proto.TaintSourceInbox, "inbox:9", "lin-9", 3, true, start)}, compareJSON},
+		{"content taint explicit clear newest wins", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: proto.NewContentTaint(proto.TaintSourceInbox, "inbox:9", "lin-9", 3, true, start)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: nil}, compareJSON},
+		{"content taint inactive struct normalizes to nil", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: proto.NewContentTaint(proto.TaintSourceInbox, "inbox:9", "lin-9", 3, true, start)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: &proto.ContentTaint{}}, compareJSON},
 		{"started_at keeps older", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start},
 			NodeSession{Launcher: "launcher", Cwd: "/cwd"}, compareJSON},
 		{"legacy observation unknown start", NodeSession{Launcher: "launcher", Cwd: "/cwd", UltracodeProcess: json.RawMessage(`{}`)},
@@ -807,5 +813,107 @@ func TestNodeSessionMergeProjectionParityThreePuts(t *testing.T) {
 			put(mergeMachine, fold(tc.first, tc.second, tc.third))
 			compare(t, tc.name, read(seqMachine), read(mergeMachine))
 		})
+	}
+}
+
+func TestNodeSessionCompactProfileRestart(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	row := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: time.Now().UTC(), CompactProfile: "open_discussion", CompactInstructions: "keep sources"}
+	older := row
+	older.CompactProfile, older.CompactInstructions = "", ""
+	for _, put := range []NodeSession{row, older} {
+		if err := d.PutNodeSession(ctx, "compact", "room", put); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := d.NodeSessions(ctx, "compact")
+	if err != nil {
+		t.Fatal(err)
+	}
+	MergeNodeSession(&older, row)
+	for _, v := range []NodeSession{rows["room"], older} {
+		if v.CompactProfile != row.CompactProfile || v.CompactInstructions != row.CompactInstructions {
+			t.Fatal("lost discussion settings")
+		}
+	}
+	row.CompactInstructions = ""
+	if err := d.PutNodeSession(ctx, "compact", "room", row); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = d.NodeSessions(ctx, "compact")
+	if err != nil || rows["room"].CompactInstructions != "" {
+		t.Fatal("explicit disable did not clear compact instructions", err)
+	}
+}
+
+func TestNodeSessionDiscussionLedgerRestart(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	row := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: time.Now().UTC(), CompactProfile: "open_discussion"}
+	var coalesced NodeSession
+	for _, ledger := range []string{"", `{"version":1,"session":"room","Question":["scope"]}`, "", `{"version":1,"session":"room","Question":["scope"],"Corrections":["updated"]}`, ""} {
+		row.DiscussionLedger = ledger
+		if err := d.PutNodeSession(ctx, "discussion", "room", row); err != nil {
+			t.Fatal(err)
+		}
+		next := row
+		MergeNodeSession(&next, coalesced)
+		want := ledger
+		if want == "" {
+			want = coalesced.DiscussionLedger
+		}
+		rows, err := d.NodeSessions(ctx, "discussion")
+		if err != nil || rows["room"].DiscussionLedger != want || next.DiscussionLedger != want {
+			t.Fatalf("state lost after update: %v", err)
+		}
+		coalesced = next
+	}
+}
+
+func TestNodeSessionDiscussionLedgerOutOfOrder(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const original = `{"version":1,"session":"room","revision":7,"Question":["Original"],"Evidence":["guide.md:3"]}`
+	const updated = `{"version":1,"session":"room","revision":8,"Question":["Original"],"Corrections":["retain both"]}`
+	row := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: time.Now().UTC()}
+	var pending NodeSession
+	for i, raw := range []string{original, updated, original, `{"version":1,"session":"room","revision":8,"Question":["stale fork"]}`, `{"version":1,"session":"room","Question":["legacy"]}`, ""} {
+		row.DiscussionLedger = raw
+		if err := d.PutNodeSession(ctx, "out-of-order", "room", row); err != nil {
+			t.Fatal(err)
+		}
+		newer := row
+		MergeNodeSession(&newer, pending)
+		pending = newer
+		want := updated
+		if i == 0 {
+			want = original
+		}
+		rows, err := d.NodeSessions(ctx, "out-of-order")
+		if err != nil || rows["room"].DiscussionLedger != want || pending.DiscussionLedger != want {
+			t.Fatalf("stale ledger won at step %d: %v", i, err)
+		}
+	}
+}
+
+func TestMergeNodeSessionContentTaintNewestWins(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	taint := proto.NewContentTaint(proto.TaintSourceInbox, "inbox:1", "lin-1", 3, true, now)
+	older := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now, ContentTaint: taint}
+	// Newer snapshot that explicitly cleared taint (owner turn) must stay cleared (nil) after merge.
+	cleared := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now, ContentTaint: nil}
+	MergeNodeSession(&cleared, older)
+	if cleared.ContentTaint.Active() {
+		t.Fatalf("cleared ContentTaint was resurrected by older snapshot: %+v", cleared.ContentTaint)
+	}
+	// Newer snapshot carrying taint preserves it across merge.
+	kept := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now, ContentTaint: taint}
+	MergeNodeSession(&kept, NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now})
+	if !kept.ContentTaint.Active() || kept.ContentTaint.Hops != 3 || kept.ContentTaint.Lineage != "lin-1" {
+		t.Fatalf("active ContentTaint lost during merge: %+v", kept.ContentTaint)
+	}
+	// Inactive non-nil ContentTaint normalizes to nil (matching SQL NULL projection).
+	inactive := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now, ContentTaint: &proto.ContentTaint{}}
+	MergeNodeSession(&inactive, older)
+	if inactive.ContentTaint != nil {
+		t.Fatalf("inactive ContentTaint should normalize to nil, got %+v", inactive.ContentTaint)
 	}
 }

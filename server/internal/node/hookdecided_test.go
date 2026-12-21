@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -34,8 +36,8 @@ func runPermissionHook(t *testing.T, n *Node, in hookInput) (out any, took time.
 
 // A call another hook answered (#2648) gets no card: on a machine where hooks say so, a card waits a moment first.
 func TestAnotherHookAnswersFirst(t *testing.T) {
-	defer func(g time.Duration) { permissionGrace = g }(permissionGrace)
-	permissionGrace = 300 * time.Millisecond
+	defer func(g time.Duration) { hooks.PermissionGrace = g }(hooks.PermissionGrace)
+	hooks.PermissionGrace = 300 * time.Millisecond
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 
@@ -45,30 +47,30 @@ func TestAnotherHookAnswersFirst(t *testing.T) {
 	}
 
 	// Another hook answers while the card waits: nothing is shown, nothing is answered.
-	n.decided.decide(decidedInput("echo earlier"), time.Now())
+	n.decided.Decide(decidedInput("echo earlier"), time.Now())
 	in := decidedInput("cd view && rm -f sub/*")
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		// The same input, written with other spacing: the key compacts it.
 		other := in
-		other.ToolInput = json.RawMessage(`{ "command": "cd view && rm -f sub/*", "description": "remove the views" }`)
-		n.decided.decide(other, time.Now())
+		other.ToolInput = hookwire.Payload(`{ "command": "cd view && rm -f sub/*", "description": "remove the views" }`)
+		n.decided.Decide(other, time.Now())
 	}()
 	out, took := runPermissionHook(t, n, in)
-	if out != nil || len(fh.interactions()) != 1 || took >= permissionGrace {
+	if out != nil || len(fh.interactions()) != 1 || took >= hooks.PermissionGrace {
 		t.Fatalf("answered by another hook: out %v after %v, %d cards", out, took, len(fh.interactions()))
 	}
 	// That answer was the card's: the same call asked again is a new call, and nobody answers it (#4646).
-	if out, took := runPermissionHook(t, n, in); out == nil || took < permissionGrace || len(fh.interactions()) != 2 {
+	if out, took := runPermissionHook(t, n, in); out == nil || took < hooks.PermissionGrace || len(fh.interactions()) != 2 {
 		t.Fatalf("asked again after the answer was used: out %v after %v, %d cards", out, took, len(fh.interactions()))
 	}
 	// An answer that came before the card asked: no card either.
-	n.decided.decide(in, time.Now())
+	n.decided.Decide(in, time.Now())
 	if out, _ := runPermissionHook(t, n, in); out != nil || len(fh.interactions()) != 2 {
 		t.Fatalf("answered before: out %v, %d cards", out, len(fh.interactions()))
 	}
 	// Nobody answers this one: after the grace the card goes out.
-	if out, took := runPermissionHook(t, n, decidedInput("rm -rf \"$t\"")); out == nil || took < permissionGrace || len(fh.interactions()) != 3 {
+	if out, took := runPermissionHook(t, n, decidedInput("rm -rf \"$t\"")); out == nil || took < hooks.PermissionGrace || len(fh.interactions()) != 3 {
 		t.Fatalf("not answered: out %v after %v, %d cards", out, took, len(fh.interactions()))
 	}
 	// Another subagent's call with the same input is another call.
@@ -83,13 +85,13 @@ func TestAnotherHookAnswersFirst(t *testing.T) {
 // and so does every call the answer does not name (another session, another input). The phone's own allow is not
 // remembered either: the next same call asks again.
 func TestAnotherHooksAnswerIsUsedOnce(t *testing.T) {
-	defer func(g time.Duration) { permissionGrace = g }(permissionGrace)
-	permissionGrace = 10 * time.Millisecond
+	defer func(g time.Duration) { hooks.PermissionGrace = g }(hooks.PermissionGrace)
+	hooks.PermissionGrace = 10 * time.Millisecond
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	in := decidedInput("npm test")
 
-	n.decided.decide(in, time.Now())
+	n.decided.Decide(in, time.Now())
 	otherSession := in
 	otherSession.SessionID = "44444444-4444-4444-8444-444444444444"
 	otherInput := decidedInput("npm test -- --watch")
@@ -114,8 +116,8 @@ func TestAnotherHooksAnswerIsUsedOnce(t *testing.T) {
 
 // Two same calls wait for the phone and another hook answers one: only the earliest card is withdrawn.
 func TestAnotherHookAnswersOneOfTwo(t *testing.T) {
-	defer func(g time.Duration) { permissionGrace = g }(permissionGrace)
-	permissionGrace = 10 * time.Millisecond
+	defer func(g time.Duration) { hooks.PermissionGrace = g }(hooks.PermissionGrace)
+	hooks.PermissionGrace = 10 * time.Millisecond
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	release := make(chan struct{})
@@ -138,7 +140,7 @@ func TestAnotherHookAnswersOneOfTwo(t *testing.T) {
 	go func() { out, _ := runPermissionHook(t, n, in); second <- out }()
 	waitCards(2)
 
-	n.decided.decide(in, time.Now())
+	n.decided.Decide(in, time.Now())
 	select {
 	case out := <-first:
 		if out != nil {
@@ -165,8 +167,8 @@ func TestAnotherHookAnswersOneOfTwo(t *testing.T) {
 
 // A card already on the phone when the other hook's word comes is withdrawn.
 func TestAnotherHookAnswersAfterTheCard(t *testing.T) {
-	defer func(g time.Duration) { permissionGrace = g }(permissionGrace)
-	permissionGrace = 10 * time.Millisecond
+	defer func(g time.Duration) { hooks.PermissionGrace = g }(hooks.PermissionGrace)
+	hooks.PermissionGrace = 10 * time.Millisecond
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	release := make(chan struct{})
@@ -183,7 +185,7 @@ func TestAnotherHookAnswersAfterTheCard(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	n.decided.decide(in, time.Now())
+	n.decided.Decide(in, time.Now())
 	select {
 	case out := <-done:
 		if out != nil {
@@ -215,35 +217,17 @@ func TestHookDecidedOnTheSocket(t *testing.T) {
 	}
 	bad := decidedInput("ls")
 	bad.HookEventName = "PreToolUse"
-	kept := func(in hookInput) int {
-		n.decided.mu.Lock()
-		defer n.decided.mu.Unlock()
-		return len(n.decided.unused[permissionKey(in)])
+	kept := func(in hookInput) bool {
+		_, answered, stop := n.decided.Watch(context.Background(), in)
+		defer stop()
+		return answered()
 	}
-	if r := send(bad); r["ok"] != true || kept(bad) != 0 {
+	if r := send(bad); r["ok"] != true || kept(bad) {
 		t.Fatalf("a PreToolUse counted: %v", r)
 	}
 	in := decidedInput("ls")
-	if r := send(in); r["ok"] != true || kept(in) != 1 {
+	if r := send(in); r["ok"] != true || !kept(in) {
 		t.Fatalf("not recorded: %v", r)
-	}
-}
-
-func TestDecisionsForget(t *testing.T) {
-	var d decisions
-	old, now := decidedInput("old"), time.Now()
-	d.decide(old, now.Add(-decidedKeep-time.Second))
-	d.decide(decidedInput("new"), now)
-	answered := func(in hookInput) bool {
-		_, ok, stop := d.watch(context.Background(), permissionKey(in))
-		defer stop()
-		return ok()
-	}
-	if answered(old) || !answered(decidedInput("new")) {
-		t.Fatal("old answers are forgotten, new ones kept")
-	}
-	if answered(decidedInput("new")) {
-		t.Fatal("an answer is used once")
 	}
 }
 
@@ -263,7 +247,7 @@ func TestQuestionPermissionRequestWaitsForPhone(t *testing.T) {
 	if out == nil || len(fh.interactions()) != 1 || took > time.Second {
 		t.Fatalf("out %v after %v, %d cards: the phone could not answer", out, took, len(fh.interactions()))
 	}
-	if !holdsForPhone(in, sockRequest{Attempt: "a1"}) {
+	if !hooks.HoldsForPhone(in, sockRequest{Attempt: "a1"}) {
 		t.Fatal("standby does not hold it for the phone")
 	}
 	// Any other tool's permission still asks the phone.

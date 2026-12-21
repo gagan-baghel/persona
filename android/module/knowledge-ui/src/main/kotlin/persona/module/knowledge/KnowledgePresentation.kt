@@ -294,11 +294,12 @@ internal fun KnowledgeDetail.entry(): KnowledgeEntry {
 internal val KnowledgeEntry.isRecording: Boolean get() = kind == KnowledgeKind.Recordings.wire
 
 /** Where a recording was made: its `extra` on a list, `device` in its meta. */
-internal enum class RecordingDevice { Phone, Watch }
+internal enum class RecordingDevice { Phone, Watch, Lark }
 
-internal fun recordingDevice(value: String?): RecordingDevice? = when (value?.trim()) {
+internal fun recordingDevice(value: String?): RecordingDevice? = when (value?.trim()?.lowercase()) {
     "phone" -> RecordingDevice.Phone
     "watch" -> RecordingDevice.Watch
+    "lark" -> RecordingDevice.Lark
     else -> null
 }
 
@@ -334,6 +335,11 @@ internal data class RecordingFacts(
     val language: String,
     val complete: Boolean,
     val bookmarks: List<RecordingBookmark>,
+    val attendance: MeetingAttendanceRole? = null,
+    /** True when the meeting has ended (`complete`, `ended_at`, or `stopped`), even if transcription is still finishing. */
+    val ended: Boolean = complete,
+    /** True when the transcript has expired (`trimmed_at`). */
+    val trimmed: Boolean = false,
 ) {
     val length: RecordingLength? get() = duration?.takeIf { it > 0 }?.let(RecordingLength::of)
 
@@ -341,7 +347,7 @@ internal data class RecordingFacts(
     fun clock(offset: Double): Instant? = startedAt?.plusMillis((offset.coerceAtLeast(0.0) * 1000).roundToLong())
 
     companion object {
-        fun of(meta: JsonObject?): RecordingFacts {
+        fun of(meta: JsonObject?, fallbackAttendance: String? = null): RecordingFacts {
             val started = instant(meta.string("started_at"))
             val duration = (meta?.get("duration") as? JsonPrimitive)?.doubleOrNull
                 ?: instant(meta.string("ended_at"))?.let { end -> started?.let { (end.toEpochMilli() - it.toEpochMilli()) / 1000.0 } }
@@ -350,8 +356,24 @@ internal data class RecordingFacts(
                 val at = (mark["at"] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
                 RecordingBookmark(at, mark.string("label").trim().takeIf { it.isNotEmpty() })
             }.sortedBy { it.at }
-            return RecordingFacts(started, duration, meta.string("device"), meta.string("language"),
-                (meta?.get("complete") as? JsonPrimitive)?.booleanOrNull ?: true, bookmarks)
+            val complete = (meta?.get("complete") as? JsonPrimitive)?.booleanOrNull ?: true
+            val endedAt = meta.string("ended_at").trim()
+            val stoppedAt = meta.string("stopped_at").trim()
+            val stopped = (meta?.get("stopped") as? JsonPrimitive)?.booleanOrNull == true
+            val trimmed = meta.string("trimmed_at").trim().isNotEmpty()
+            val ended = complete || endedAt.isNotEmpty() || stoppedAt.isNotEmpty() || stopped
+            val attendance = MeetingAttendanceRole.fromWire(meta.string("attendance").ifBlank { fallbackAttendance.orEmpty() })
+            return RecordingFacts(
+                startedAt = started,
+                duration = duration,
+                device = meta.string("device"),
+                language = meta.string("language"),
+                complete = complete,
+                bookmarks = bookmarks,
+                attendance = attendance,
+                ended = ended,
+                trimmed = trimmed,
+            )
         }
 
         private fun instant(value: String): Instant? =

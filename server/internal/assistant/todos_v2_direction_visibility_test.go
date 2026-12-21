@@ -229,11 +229,7 @@ func TestTodosV2DirectionVisibilityTodoCreateAutoPopulate(t *testing.T) {
 
 func todoUpdateArgs(t *testing.T, fields map[string]any) json.RawMessage {
 	t.Helper()
-	raw, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+	return mustMarshalJSON(t, fields)
 }
 
 func backlogIDs(s *Service, self string) []string {
@@ -380,6 +376,9 @@ func TestTaskPlanAndTransferSupervisionTaskReviewAuth(t *testing.T) {
 			t.Fatalf("after task_plan(todo_id): origin=%q sup=%+v", got.Origin, got.Supervision)
 		}
 		f.setSessions("box", proto.Session{MachineID: "box", SessionID: got.Agents[0].SessionID, Status: proto.StatusIdle})
+		if _, err := s.reportToSupervisor(ctx, "box", got.Agents[0].SessionID, json.RawMessage(`{"kind":"done","text":"Checks passed","findings":[]}`), time.Now()); err != nil {
+			t.Fatal(err)
+		}
 		assertReviewAuth(t, s, todo.ID, "lead0001", "conv1", "lead0002", "side0001")
 	})
 	t.Run("transfer_supervision unblocks legacy empty-origin and new supervisor review", func(t *testing.T) {
@@ -496,7 +495,7 @@ func TestTodoUpdateTransferSupervision(t *testing.T) {
 		}{
 			{"a lead on main's task", "lead0001", "work0001", "conv1", map[string]any{"direction_id": "lead0001", "notes": "mine now", "transfer_supervision": true}, []string{"supervised by the main conversation (conv1)", "only the main conversation or the owner can move it"}},
 			{"a lead on another lead's task", "lead0001", "lead2001", "lead0002", map[string]any{"direction_id": "lead0001", "transfer_supervision": true}, []string{"supervised by the direction lead lead0002", "only that supervisor, the main conversation, or the owner can move it"}},
-			{"neither main nor lead", "side0001", "sidew001", "side0001", map[string]any{"direction_id": "lead0001", "notes": "take it", "transfer_supervision": true}, []string{"only the main conversation or a direction's lead transfers supervision", "nothing changed"}},
+			{"neither main nor lead", "side0001", "sidew001", "side0001", map[string]any{"direction_id": "lead0001", "notes": "take it", "transfer_supervision": true}, []string{"only the main conversation or a supervisor transfers supervision", "nothing changed"}},
 			{"owner's own to-do", "conv1", "ownr0001", "", map[string]any{"direction_id": "lead0001", "transfer_supervision": true}, []string{"is the owner's own: it stays theirs"}},
 			{"no label to go by", "conv1", "work0001", "conv1", map[string]any{"transfer_supervision": true}, []string{"is filed under no direction", "direction_id"}},
 			{"non-current direction", "conv1", "work0001", "conv1", map[string]any{"direction_id": "side0001", "transfer_supervision": true}, []string{`direction_id "side0001" is not a current direction`}},

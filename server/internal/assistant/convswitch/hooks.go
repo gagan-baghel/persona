@@ -1,10 +1,6 @@
 package convswitch
 
-import (
-	"context"
-
-	"github.com/nwverse/persona/server/internal/assistant/ports"
-)
+import "context"
 
 // The switch book's test hooks (#7891): what only the root's integration tests take of it, which run a batch
 // through the whole Service and seed or read its saved state. Each goes when the last test that uses it moves into
@@ -30,8 +26,8 @@ func (c *Component) ExecuteSwitches(ctx context.Context, a ConversationsSwitchAr
 }
 
 // RunSwitchItem moves item of batch one step on, as a pass of the book does.
-func (c *Component) RunSwitchItem(ctx context.Context, st ports.LogicalSwitchStore, state *ConversationSwitchState, batch *ConversationSwitchBatch, item *ConversationSwitchItem) bool {
-	return c.runConversationSwitchItem(ctx, st, state, batch, item)
+func (c *Component) RunSwitchItem(ctx context.Context, state *ConversationSwitchState, batch *ConversationSwitchBatch, item *ConversationSwitchItem) bool {
+	return c.runConversationSwitchItem(ctx, c.host.ConversationSwitch(), state, batch, item)
 }
 
 // BookIdle says whether the book settled idle: no item under way and no continuation to hand over.

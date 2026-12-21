@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -231,5 +232,24 @@ func TestLiveHubProcessKeepsItsStatusWithoutNodeSummary(t *testing.T) {
 	}
 	if len(view.Nodes) != 1 {
 		t.Fatalf("the per-machine rows still ship: %+v", view.Nodes)
+	}
+}
+
+func TestMachineHasLeaseExpiredUnit(t *testing.T) {
+	var ps extensions
+	if ps.machineHasLeaseExpired("nas", []string{"example-helper"}) {
+		t.Fatal("empty states should not report lease_expired")
+	}
+	ps.nodes.states = map[string]map[string]proto.PluginNodeState{
+		"example-helper": {
+			"nas": {ID: "example-helper", State: "lease_expired"},
+			"m1":  {ID: "example-helper", State: "running"},
+		},
+	}
+	if !ps.machineHasLeaseExpired("nas", []string{"example-helper"}) {
+		t.Fatal("expected nas lease_expired to be detected")
+	}
+	if ps.machineHasLeaseExpired("m1", []string{"example-helper"}) {
+		t.Fatal("m1 running state should not report lease_expired")
 	}
 }

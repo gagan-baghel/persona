@@ -8,7 +8,6 @@ import type { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon as XFit } from "@xterm/addon-fit";
 import type { SearchAddon as XSearch } from "@xterm/addon-search";
 import { t as tr } from "../../../i18n";
-import { readTerminalRenderer } from "../../../lib/labs";
 import { openLink } from "../../../lib/links";
 import { followRoute, focusAddress, focusGuard, decideFocus, parseFocus, type HerdrFocus } from "../../../lib/herdr-focus";
 import { navigate } from "../../../lib/router";
@@ -104,7 +103,6 @@ export class FullFeed {
   private listeners = new Set<() => void>();
   private term: XTerm | null = null;
   private webgl: TerminalWebgl | null = null;
-  private rendererChosen = readTerminalRenderer().value;
   private fontFamily = "";
   private fit: XFit | null = null;
   private search: XSearch | null = null;
@@ -249,6 +247,7 @@ export class FullFeed {
       allowProposedApi: true, // the search addon marks its matches with decorations
       macOptionIsMeta: true,
       rightClickSelectsWord: false, // xterm's default on a Mac: a right click would select a word of herdr's screen under herdr's own menu
+      minimumContrastRatio: 4.5,
       theme: palette,
       linkHandler: { activate: (e, uri) => this.openWebLink(e, uri) }, // OSC 8 links
     });
@@ -322,9 +321,8 @@ export class FullFeed {
       if (stack && !this.disposed && this.term && this.fontFamily === family) this.term.options.fontFamily = stack; // the cell is the same width: nothing resizes
     });
     this.measure(true);
-    if (this.rendererChosen === "webgl") {
-      this.webgl = new TerminalWebgl(term, currentHost, (state) => this.patch(state), this.claimed);
-    }
+    // Every terminal starts with WebGL; TerminalWebgl falls back to the standard renderer when it cannot (#36568).
+    this.webgl = new TerminalWebgl(term, currentHost, (state) => this.patch(state), this.claimed);
     this.begin();
   }
 

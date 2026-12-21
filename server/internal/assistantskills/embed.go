@@ -69,6 +69,8 @@ type builtinRule struct {
 	// yields: while this machine keeps an extension's skill of the same name (PluginDir), the assistant gets that one
 	// and not the built-in (yieldsToExtension).
 	yields bool
+	// missingCommand keeps the name reserved for a grant when this node lacks the built-in command.
+	missingCommand bool
 	// noAsk are the skill's scripts (slash paths inside it) that run without a card on the phone, at the exact path
 	// the node wrote them to and only while that copy is still the node's (NoAskScripts). Such a built-in keeps its
 	// name: a user's skill of that name is never linked over it, so it cannot inherit the rule (reserved).
@@ -102,6 +104,17 @@ var builtinRules = map[string]builtinRule{
 	officeSkillName:     {noAsk: []string{"scripts/office.sh"}, grant: &skillGrant{extension: officeExtension, programs: []string{"office"}}},
 }
 
+// BindBuiltinCommands runs once at node startup after command registration. Only the built-in
+// script needs the local command. A granted package brings its own executable.
+func BindBuiltinCommands(has func(string) bool) {
+	if !has("office") {
+		rule := builtinRules[officeSkillName]
+		rule.missingCommand = true
+		builtinRules[officeSkillName] = rule
+		ForAgents = slices.DeleteFunc(ForAgents, func(name string) bool { return name == officeSkillName })
+	}
+}
+
 // yieldsToExtension says whether the built-in skill name gives way to an extension's skill of exactly that name: the
 // built-in is not put in while one is kept here, and the extension's is copied in instead. Any other built-in name is
 // the built-in's alone, an extension's skill of that name (or of a case variant) is never copied in.
@@ -115,6 +128,9 @@ func reserved(name string) bool { return len(builtinRules[name].noAsk) > 0 }
 
 // wanted says whether the built-in skill name goes in with the connectors signed in.
 func (s Selection) wanted(name string) bool {
+	if builtinRules[name].missingCommand {
+		return false
+	}
 	if yieldsToExtension(name) && slices.Contains(pluginNames(PluginDir()), name) {
 		return false
 	}
@@ -295,7 +311,8 @@ func builtinVersion() string { return embeddedBuiltinVersion(false) }
 func embeddedBuiltinVersion(includeSettings bool) string {
 	h := sha256.New()
 	_ = fs.WalkDir(builtin, ".", func(p string, d fs.DirEntry, err error) error {
-		if p == settingsSkillName && !includeSettings {
+		// A node without the command must never reuse a plugin version containing its script.
+		if builtinRules[p].missingCommand || p == settingsSkillName && !includeSettings {
 			return fs.SkipDir
 		}
 		if err == nil && !d.IsDir() {

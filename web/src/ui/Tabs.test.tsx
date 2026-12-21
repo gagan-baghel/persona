@@ -108,6 +108,17 @@ describe("Tabs", () => {
     expect(host.querySelector("[data-tab-closable]")).toBeNull();
     expect(selected().hasAttribute("aria-keyshortcuts")).toBe(false);
   });
+
+  it("puts `after` right after the last tab, outside the tablist, before the row's end (#35847)", () => {
+    act(() => root.render(<Tabs items={ITEMS} value="overview" onChange={() => {}} label="Workspace views" after={<button type="button">New tab</button>} end={<button type="button">Refresh</button>} />));
+    const list = host.querySelector('[role="tablist"]')!;
+    const add = [...host.querySelectorAll("button")].find((b) => b.textContent === "New tab")!;
+    expect(list.contains(add)).toBe(false);
+    expect(list.nextElementSibling).toBe(add);
+    // still one keyboard stop for the tabs, and the control a stop of its own
+    expect(tabs().map((b) => b.tabIndex)).toEqual([0, -1, -1, -1]);
+    expect(add.tabIndex).toBe(0);
+  });
 });
 
 // Tabs the user opens and closes (the side panel's side questions, #25791)
@@ -165,6 +176,27 @@ describe("Tabs that can be closed", () => {
     key(selected(), "ArrowLeft");
     expect(selected().textContent).toBe("Question a");
     expect(document.activeElement).toBe(selected());
+  });
+});
+
+describe("a row of fixed tabs and one that closes", () => {
+  // the side panel's workspace (#30419): Files, Terminal, Screen stay; the temporary tab has a ×
+  it("puts a close button only on the tabs that can close, and Delete closes only those", () => {
+    const closed = vi.fn();
+    const items: TabItem<string>[] = [
+      { id: "files", label: "Files", closable: false },
+      { id: "terminal", label: "Terminal", closable: false },
+      { id: "temp", label: "notes.md" },
+    ];
+    act(() => root.render(<Tabs items={items} value="files" onChange={() => {}} label="Workspace" onClose={closed} closeLabel="Close tab" />));
+    expect(closeButtons()).toHaveLength(1);
+    expect(closeButtons()[0]!.closest("[data-tab-closable]")!.textContent).toBe("notes.md");
+    expect(selected().hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(selected().querySelector("span[aria-hidden]")).not.toBeNull();
+    key(selected(), "Delete");
+    expect(closed).not.toHaveBeenCalled();
+    act(() => closeButtons()[0]!.click());
+    expect(closed).toHaveBeenCalledWith("temp");
   });
 });
 

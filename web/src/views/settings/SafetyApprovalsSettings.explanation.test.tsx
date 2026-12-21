@@ -16,6 +16,7 @@ const manager = "assistant";
 let host: HTMLDivElement;
 let root: Root;
 let confirmed: boolean | undefined;
+let reversible: boolean | undefined;
 let rejectWrite: boolean;
 let writes: { manager: string | null; body: unknown }[];
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -26,6 +27,7 @@ beforeEach(async () => {
   await initI18n("en");
   reset();
   confirmed = false;
+  reversible = undefined;
   rejectWrite = false;
   writes = [];
   host = document.createElement("div");
@@ -39,9 +41,10 @@ beforeEach(async () => {
       const body = JSON.parse(String(init.body));
       writes.push({ manager: new Headers(init.headers).get(MANAGER_HEADER), body });
       if (rejectWrite) return json({ error: "Denied" }, 403);
-      confirmed = body.approval_plain_explain;
+      if ("approval_plain_explain" in body) confirmed = body.approval_plain_explain;
+      if ("auto_approve_reversible_settings" in body) reversible = body.auto_approve_reversible_settings;
     }
-    return json({ manager, approval_plain_explain: confirmed });
+    return json({ manager, approval_plain_explain: confirmed, auto_approve_reversible_settings: reversible });
   }));
 });
 
@@ -80,4 +83,21 @@ it("hides the preference when the hub does not supply it", async () => {
   confirmed = undefined;
   await render();
   expect(toggle()).toBeNull();
+});
+
+
+it("lets the owner opt in and revoke reversible changes on the selected assistant", async () => {
+  reversible = false;
+  await render();
+  const label = t("settings-modelconfiguration.reversible_settings_title");
+  const control = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+  expect(control.getAttribute("aria-checked")).toBe("false");
+  await act(async () => control.click());
+  expect(control.getAttribute("aria-checked")).toBe("true");
+  await act(async () => control.click());
+  expect(control.getAttribute("aria-checked")).toBe("false");
+  expect(writes).toEqual([
+    { manager, body: { auto_approve_reversible_settings: true } },
+    { manager, body: { auto_approve_reversible_settings: false } },
+  ]);
 });

@@ -1,10 +1,13 @@
 // The core-only lane's plugin (web/core-only.ts, #13932): the module list resolves to an empty one, a core file reaching
 // a module's file is refused, and a module's own imports and everything else resolve as before.
+import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { coreOnly, moduleFileKind } from "./core-only";
 
-const src = fileURLToPath(new URL("./src/", import.meta.url));
+/** A file as Vite names it to a plugin: "/" between the parts on every OS, `C:/…` on Windows (#32505). */
+const viteId = (path: string) => path.split(sep).join("/");
+const src = viteId(fileURLToPath(new URL("./src/", import.meta.url)));
 const modules = src + "modules/";
 
 describe("moduleFileKind", () => {
@@ -12,6 +15,7 @@ describe("moduleFileKind", () => {
     expect(moduleFileKind(modules + "index.ts")).toBe("list");
     expect(moduleFileKind(modules + "health/module.ts")).toBe("module");
     expect(moduleFileKind(modules + "health/Health.tsx?import")).toBe("module");
+    expect(moduleFileKind(fileURLToPath(new URL("./src/modules/health/module.ts", import.meta.url)))).toBe("module"); // the OS's own form too
     expect(moduleFileKind(src + "core/module-host.ts")).toBeNull();
     expect(moduleFileKind(src + "modules.ts")).toBeNull();
   });
@@ -24,7 +28,7 @@ function resolver(): { resolve: Resolve; errors: string[] } {
   const plugin = coreOnly(true);
   const errors: string[] = [];
   const ctx = {
-    resolve: async (source: string, importer: string) => ({ id: source.startsWith(".") ? fileURLToPath(new URL(source, "file://" + importer)) : source, external: false }),
+    resolve: async (source: string, importer: string) => ({ id: source.startsWith(".") ? viteId(fileURLToPath(new URL(source, "file://" + importer))) : source, external: false }),
     error: (message: string) => {
       errors.push(message);
       throw new Error(message);

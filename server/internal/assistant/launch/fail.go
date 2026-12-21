@@ -292,6 +292,9 @@ func ChannelBlockNotReady() ChannelBlock { return ChannelBlock{channelBlock: 4} 
 // ChannelBlockIncompatible means the runtime and channel share no compatible wire protocol.
 func ChannelBlockIncompatible() ChannelBlock { return ChannelBlock{channelBlock: 5} }
 
+// ChannelBlockUnhealthy means the selected pair has an active failure.
+func ChannelBlockUnhealthy() ChannelBlock { return ChannelBlock{channelBlock: 6} }
+
 // ChannelBlockVisitor is told why a channel was blocked.
 type ChannelBlockVisitor interface {
 	VisitChannelUnknown()
@@ -299,6 +302,7 @@ type ChannelBlockVisitor interface {
 	VisitChannelOutOfScope()
 	VisitChannelNotReady()
 	VisitChannelIncompatible()
+	VisitChannelUnhealthy()
 }
 
 // Accept tells v why a channel failed; the zero ChannelBlock is a defect.
@@ -314,6 +318,8 @@ func (r ChannelBlock) Accept(v ChannelBlockVisitor) {
 		v.VisitChannelNotReady()
 	case 5:
 		v.VisitChannelIncompatible()
+	case 6:
+		v.VisitChannelUnhealthy()
 	default:
 		defect.Raise("launch.ChannelBlock.Accept", "the zero ChannelBlock")
 	}

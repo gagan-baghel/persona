@@ -86,7 +86,7 @@ func autoAllowPick(r proto.Resolution, offered []proto.AutoAllowOption) (proto.A
 // applyDelegatedPick runs a card's write the owner allowed with pick: delegated, the write itself carries
 // always_allow (the extension issues the lease); otherwise the caller runs the write as usual and then grantAutoAllow.
 // handled is false when the caller should run the write itself.
-func (h *Manager) applyDelegatedPick(ctx context.Context, connectorID, name string, args json.RawMessage, pick proto.AutoAllowOption) (res proto.ToolResult, handled bool, err error) {
+func (h *Manager) applyDelegatedPick(ctx context.Context, connectorID, name string, args json.RawMessage, approvedPayloadHash string, verifyHash bool, pick proto.AutoAllowOption) (res proto.ToolResult, handled bool, err error) {
 	if !pick.Delegated {
 		return proto.ToolResult{}, false, nil
 	}
@@ -94,7 +94,11 @@ func (h *Manager) applyDelegatedPick(ctx context.Context, connectorID, name stri
 	if !ok {
 		return proto.ToolResult{}, false, nil
 	}
-	res, err = h.connectors.ApplyDelegatedAlwaysAllow(ctx, connectorID, name, args, always)
+	if verifyHash {
+		res, err = h.connectors.ApplyDelegatedAlwaysAllowVerified(ctx, connectorID, name, args, approvedPayloadHash, always)
+	} else {
+		res, err = h.connectors.ApplyDelegatedAlwaysAllow(ctx, connectorID, name, args, always)
+	}
 	if err == nil {
 		h.auditConnector(context.WithoutCancel(ctx), connectorID, auditConnectorAutoAllowRuleAdded, map[string]any{
 			"action": name, "scope": pick.Scope, "duration": pick.Duration, "delegated": true, "source": "card",

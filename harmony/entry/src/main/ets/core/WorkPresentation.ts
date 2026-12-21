@@ -1,4 +1,5 @@
 import type { JsonObject, JsonValue, ToolInspectionStep, ToolTurnProjection, WorkInspectionStep, TranscriptItem } from './Domain';
+import { resultIsApprovalDenied } from './ApprovalWait.ts';
 import { browserAction, browserStepActions, browserSummary, browserTool, lowerFirst, mcpDisplayName, mcpName } from './ToolNaming.ts';
 import type { BrowserAction } from './ToolNaming.ts';
 
@@ -52,8 +53,12 @@ export function workExportText(use: TranscriptItem, results: readonly Transcript
     results.map((item: TranscriptItem) => item.text || '').join('\n')].filter((value: string) => !!value).join('\n');
 }
 
-export function workToolStatus(step: ToolInspectionStep, live: boolean): string {
-  if (!step.result) return live || step.use.live_tool === true ? 'working' : 'work_no_result';
+export function workToolStatus(step: ToolInspectionStep, live: boolean, awaitingApproval: boolean = false): string {
+  if (!step.result) {
+    if (awaitingApproval) return 'work_awaiting_approval';
+    return live || step.use.live_tool === true ? 'working' : 'work_no_result';
+  }
+  if (resultIsApprovalDenied(step.result)) return 'work_denied';
   switch (firstText(record(step.result.outcome), ['status'])) {
     case 'ok': return 'done';
     case 'failed': return 'failed';

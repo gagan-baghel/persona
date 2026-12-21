@@ -156,11 +156,13 @@ describe("terminal WebGL surfaces", () => {
     const first = currentContext();
     document.body.setAttribute("inert", "");
     await settle();
+    expect(repaint).toHaveBeenCalledTimes(1); // hibernating must not rebuild hidden DOM rows
     document.body.removeAttribute("inert");
     expect(first.loseContext).toHaveBeenCalledOnce();
     expect(changed).toHaveBeenLastCalledWith(DOM);
     await settle();
     expect(changed).toHaveBeenLastCalledWith(WEBGL);
+    expect(repaint).toHaveBeenCalledTimes(2);
     expect(repaint).toHaveBeenLastCalledWith(0, 23);
     expect(gpu.addons).toHaveLength(2);
     expect(host.querySelectorAll("canvas")).toHaveLength(2);

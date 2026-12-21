@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -33,7 +34,7 @@ func readStrengthMusclePaths() []strengthMusclePath {
 	return asset.Nodes
 }
 
-func strengthMuscleComponents(l i18n.Lang, primary, secondary []string, compact bool) []wire.Component {
+func strengthMuscleLegend(l i18n.Lang, primary, secondary []string) []wire.Component {
 	var items []wire.Component
 	for _, group := range []struct {
 		label string
@@ -46,6 +47,11 @@ func strengthMuscleComponents(l i18n.Lang, primary, secondary []string, compact 
 				Text: strengthText(l, group.label, i18n.Args{"muscles": names})})
 		}
 	}
+	return items
+}
+
+func strengthMuscleComponents(l i18n.Lang, primary, secondary []string) []wire.Component {
+	items := strengthMuscleLegend(l, primary, secondary)
 	if len(items) == 0 {
 		return nil
 	}
@@ -73,11 +79,7 @@ func strengthMuscleComponents(l i18n.Lang, primary, secondary []string, compact 
 	if !hasHighlight {
 		return items
 	}
-	viewBox := []float64{0, 0, 458, 428}
-	if compact {
-		viewBox = []float64{-199, 0, 856, 428}
-	}
-	diagram := wire.Component{Type: wire.ComponentDiagram, ViewBox: viewBox, DiagramNodes: nodes,
+	diagram := wire.Component{Type: wire.ComponentDiagram, ViewBox: []float64{0, 0, 458, 428}, DiagramNodes: nodes,
 		Alt: strengthText(l, "muscle_diagram")}
 	return append([]wire.Component{diagram}, items...)
 }
@@ -90,4 +92,17 @@ func strengthMappedMuscles(keys []string) []string {
 		}
 	}
 	return mapped
+}
+
+func strengthSessionMuscles(exercises []assistantwire.StrengthExercise) (primary, secondary []string) {
+	for _, e := range exercises {
+		p, s := strengthMuscleGroups(e)
+		primary = append(primary, strengthMappedMuscles(p)...)
+		secondary = append(secondary, strengthMappedMuscles(s)...)
+	}
+	slices.Sort(primary)
+	primary = slices.Compact(primary)
+	slices.Sort(secondary)
+	secondary = slices.DeleteFunc(slices.Compact(secondary), func(key string) bool { return slices.Contains(primary, key) })
+	return primary, secondary
 }

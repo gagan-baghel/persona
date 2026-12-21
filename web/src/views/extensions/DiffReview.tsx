@@ -223,10 +223,10 @@ export function ReviewKeys({ onHelp }: { onHelp: () => void }) {
 export function KeysHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (
     <Dialog open={open} onClose={onClose} width={380} title={t("extensions-review.keys")}>
-      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-[13px]">
+      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-meta">
         {KEY_HELP.map(([keys, cmd]) => (
           <Fragment key={cmd}>
-            <dt className="font-mono text-[12px] whitespace-nowrap text-ink">
+            <dt className="font-mono text-label whitespace-nowrap text-ink">
               {keys.split(" / ").map((k, i) => (
                 <Fragment key={k}>
                   {i > 0 && <span className="px-1 text-ink-3">/</span>}
@@ -278,7 +278,7 @@ export function ReviewToolbar({ view, onHelp }: { view: UIView; onHelp: () => vo
   const { files, viewed, open } = tally(view, review.viewed);
   const wide = useMedia("(min-width: 1024px)");
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-[12.5px]">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-tree-row">
       {files > 1 && (
         <span className="flex items-center gap-2 whitespace-nowrap text-ink-2" title={t("extensions-review.viewed_of", { viewed, files })}>
           <span className="relative h-1.5 w-16 overflow-hidden rounded-full bg-field shadow-inset-field" aria-hidden>
@@ -381,7 +381,7 @@ export function ReviewBar({ view, act, busy, fileNav }: { view: UIView; fileNav?
       >
         <Icon name="chevronLeft" size={14} stroke={2.2} />
       </button>
-      <span className="min-w-[4.5ch] text-center text-[12.5px] text-ink-2 tabular-nums">
+      <span className="min-w-[4.5ch] text-center text-tree-row text-ink-2 tabular-nums">
         {Math.max(0, index + 1)} / {total}
       </span>
       <button
@@ -402,7 +402,7 @@ export function ReviewBar({ view, act, busy, fileNav }: { view: UIView; fileNav?
           {nav}
           {r && (
             <>
-              <span className="flex min-w-0 flex-1 items-center gap-2 text-[13px] whitespace-nowrap text-ink">
+              <span className="flex min-w-0 flex-1 items-center gap-2 text-meta whitespace-nowrap text-ink">
                 <Icon name="chat" size={14} className="shrink-0 text-orange" />
                 <span className="truncate">{drafts ? t(wide ? "extensions-review.drafts" : "extensions-review.drafts_short", { count: drafts }) : t("extensions-review.review")}</span>
               </span>
@@ -525,7 +525,7 @@ const signCls = (k: DiffRow["kind"]) => cx("w-[2ch] shrink-0 text-center select-
 
 /** One row of the one-column view. */
 const UnifiedLine = memo(function UnifiedLine({ r, tokens, spans, width, picker, pick, change }: { r: DiffRow; tokens?: Token[] | null; spans?: Span[]; width: string; picker: Picker; pick: LinePick | null; change: boolean }) {
-  if (r.kind === "note") return <div className="px-3 text-[11.5px] text-ink-3 italic">{r.text}</div>;
+  if (r.kind === "note") return <div className="px-3 text-submeta text-ink-3 italic">{r.text}</div>;
   const picked = inPick(pick, r.kind === "del" ? "old" : "new", r.kind === "del" ? r.old : r.new);
   return (
     <div className={cx("flex", picked ? "bg-accent-tint/60" : ROW_BG[r.kind])} data-change={change ? "" : undefined}>
@@ -570,8 +570,8 @@ function SplitLine({ old, nw, tokOld, tokNew, spanOld, spanNew, width, picker, p
 /** A suggestion in a comment: the lines it is on, and what it would make them. */
 function Suggestion({ from, to }: { from: string[]; to: string[] }) {
   return (
-    <div className="mx-4 my-2 overflow-hidden rounded-control font-mono text-[12px] shadow-hairline" style={{ lineHeight: `${LH}px` }}>
-      <div className="flex items-center gap-1.5 border-b border-line bg-surface px-3 py-1 font-sans text-[11.5px] text-ink-3">
+    <div className="mx-4 my-2 overflow-hidden rounded-control font-mono text-label shadow-hairline" style={{ lineHeight: `calc(${LH}px * var(--text-scale, 1))` }}>
+      <div className="flex items-center gap-1.5 border-b border-line bg-surface px-3 py-1 font-sans text-submeta text-ink-3">
         <Icon name="pencil" size={11} />
         {t("extensions-review.suggested_change")}
       </div>
@@ -589,7 +589,7 @@ function Suggestion({ from, to }: { from: string[]; to: string[] }) {
               <span className="pr-4 whitespace-pre text-ink">{l || " "}</span>
             </div>
           ))}
-          {!to.length && <div className="px-3 py-0.5 font-sans text-[11.5px] text-ink-3 italic">{t("extensions-review.suggest_delete")}</div>}
+          {!to.length && <div className="px-3 py-0.5 font-sans text-submeta text-ink-3 italic">{t("extensions-review.suggest_delete")}</div>}
         </div>
       </div>
     </div>
@@ -603,8 +603,8 @@ function ReviewComment({ c, original }: { c: Comment; original: string[] }) {
       <Avatar avatar={c.avatar} name={c.author} size={26} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
-          <span className="truncate text-[12.5px] font-semibold text-ink">{c.author}</span>
-          <When at={c.at} className="shrink-0 text-[11.5px] text-ink-3" />
+          <span className="truncate text-tree-row font-semibold text-ink">{c.author}</span>
+          <When at={c.at} className="shrink-0 text-submeta text-ink-3" />
           {c.badge?.text && <Pill tone={PILL[toneOf(c.badge.tone)]}>{c.badge.text}</Pill>}
         </div>
         {c.body && (
@@ -638,7 +638,7 @@ function ThreadCard({ thread, act, busy, original, local }: { thread: Thread; or
       data-unresolved={!thread.resolved && !thread.pending ? "" : undefined}
     >
       <div className="flex items-center border-b border-line">
-        <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-[11.5px] whitespace-nowrap text-ink-3 transition-colors hover:bg-hover">
+        <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-submeta whitespace-nowrap text-ink-3 transition-colors hover:bg-hover">
           <Icon name="chevronRight" size={10} stroke={2.2} className={cx("shrink-0 transition-transform", open && "rotate-90")} />
           <span className="min-w-0 flex-1 truncate">
             {range && <span className="mr-1.5 tabular-nums">{t("extensions-review.lines_range", { range })}</span>}
@@ -653,7 +653,7 @@ function ThreadCard({ thread, act, busy, original, local }: { thread: Thread; or
             type="button"
             disabled={!!busy}
             onClick={() => act(thread.remove as UIAction, { thread: thread.id! })}
-            className="mr-1.5 flex h-6 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-[11.5px] whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-hover enabled:hover:text-red disabled:text-ink-3"
+            className="mr-1.5 flex h-6 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-submeta whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-hover enabled:hover:text-red disabled:text-ink-3"
           >
             <Icon name="trash" size={11} stroke={2.2} />
             {t("extensions-review.delete_draft")}
@@ -664,7 +664,7 @@ function ThreadCard({ thread, act, busy, original, local }: { thread: Thread; or
             type="button"
             disabled={!!busy}
             onClick={() => act(thread.resolve as UIAction, { thread: thread.id!, resolved: String(!thread.resolved) })}
-            className="mr-1.5 flex h-6 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-[11.5px] whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-hover disabled:text-ink-3"
+            className="mr-1.5 flex h-6 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-submeta whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-hover disabled:text-ink-3"
           >
             {busy === thread.resolve.id ? <Spinner size={10} /> : <Icon name={thread.resolved ? "undo" : "check"} size={11} stroke={2.2} />}
             {thread.resolved ? t("extensions-review.reopen") : t("extensions-review.resolve")}
@@ -693,7 +693,7 @@ function ThreadCard({ thread, act, busy, original, local }: { thread: Thread; or
                   </div>
                 </div>
               ) : (
-                <button type="button" onClick={() => setReplying(true)} className="h-8 w-full rounded-control bg-field px-3 text-left text-[12.5px] text-ink-3 shadow-inset-field transition-colors hover:text-ink-2">
+                <button type="button" onClick={() => setReplying(true)} className="h-8 w-full rounded-control bg-field px-3 text-left text-tree-row text-ink-3 shadow-inset-field transition-colors hover:text-ink-2">
                   {t("extensions-codeviews.reply")}
                 </button>
               )}
@@ -766,7 +766,7 @@ function GapBar({ hidden, first, last, header, loading, onShow }: { hidden: numb
   const dirs: ("up" | "down" | "all")[] = few ? ["all"] : [...(first ? [] : (["down"] as const)), ...(last ? [] : (["up"] as const)), "all"];
   const label = (d: "up" | "down" | "all") => (d === "up" ? t("extensions-codeviews.expand_up") : d === "down" ? t("extensions-codeviews.expand_down") : t("extensions-review.expand_all"));
   return (
-    <div className="flex h-8 items-center bg-accent-tint/50 font-sans text-[11.5px] text-accent-ink">
+    <div className="flex h-8 items-center bg-accent-tint/50 font-sans text-submeta text-accent-ink">
       <span className="sticky left-0 flex min-w-0 items-center gap-1 px-2">
         {dirs.map((d) => (
           <button key={d} type="button" disabled={loading} onClick={() => onShow(d)} aria-label={label(d)} title={label(d)} className="flex size-6 shrink-0 items-center justify-center rounded-[6px] transition-colors enabled:hover:bg-hover">
@@ -1063,7 +1063,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
     return splitRows(rows).map((sr, i, all) => {
       if (sr.note !== undefined)
         return (
-          <div key={`${k}:${i}`} className="px-3 text-[11.5px] text-ink-3 italic">
+          <div key={`${k}:${i}`} className="px-3 text-submeta text-ink-3 italic">
             {sr.note}
           </div>
         );
@@ -1104,7 +1104,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
         {hidden > 0 && <GapBar hidden={hidden} first={i === 0} last={i === raw.length} header={header} loading={gapBusy === i || !!local && !!busy} onShow={(d) => void showGap(g, d)} />}
         {drawRows(bottom, -1, `g${i}b`)}
         {hidden === 0 && header && top.length + bottom.length === 0 && i < raw.length && (
-          <div className="flex h-7 items-center bg-accent-tint/40 text-[11.5px] text-ink-3">
+          <div className="flex h-7 items-center bg-accent-tint/40 text-submeta text-ink-3">
             <span className="sticky left-0 truncate px-3 whitespace-pre">{header}</span>
           </div>
         )}
@@ -1116,7 +1116,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
     const n = gapBefore(raw, h);
     if (!item.expand || n === 0) return null;
     return (
-      <div className="flex h-8 items-center bg-accent-tint/50 font-sans text-[11.5px] text-accent-ink">
+      <div className="flex h-8 items-center bg-accent-tint/50 font-sans text-submeta text-accent-ink">
         <span className="sticky left-0 flex items-center gap-1 px-2">
           {(["up", ...(h > 0 && n > 20 ? ["down"] : [])] as const).map((dir) => (
             <button
@@ -1138,28 +1138,28 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
   };
   const hunkHeader = (h: Hunk, i: number) =>
     !item.context && h.header && (!item.expand || gapBefore(raw, i) === 0) ? (
-      <div className="flex h-7 items-center bg-accent-tint/40 text-[11.5px] text-ink-3">
+      <div className="flex h-7 items-center bg-accent-tint/40 text-submeta text-ink-3">
         <span className="sticky left-0 truncate px-3 whitespace-pre">{h.header}</span>
       </div>
     ) : null;
 
   const body = () => {
-    if (item.binary) return <p className="px-4 py-4 text-center text-[12.5px] text-ink-3">{t("extensions-codeviews.binary")}</p>;
+    if (item.binary) return <p className="px-4 py-4 text-center text-tree-row text-ink-3">{t("extensions-codeviews.binary")}</p>;
     if (!raw.length) {
-      if (item.status === "renamed" && !item.load) return <p className="px-4 py-4 text-center text-[12.5px] text-ink-3">{t("extensions-review.renamed_only")}</p>;
-      if (!item.load) return <p className="px-4 py-4 text-center text-[12.5px] text-ink-3">{note ?? t("extensions-codeviews.no_changes")}</p>;
+      if (item.status === "renamed" && !item.load) return <p className="px-4 py-4 text-center text-tree-row text-ink-3">{t("extensions-review.renamed_only")}</p>;
+      if (!item.load) return <p className="px-4 py-4 text-center text-tree-row text-ink-3">{note ?? t("extensions-codeviews.no_changes")}</p>;
       if (loadState === "loading")
         return (
-          <div className="flex items-center justify-center gap-2 px-4 py-3 text-[12.5px] text-ink-3">
+          <div className="flex items-center justify-center gap-2 px-4 py-3 text-tree-row text-ink-3">
             <Spinner />
             {t("extensions-review.loading_diff")}
           </div>
         );
       return <LoadLine busy={busy === item.load.id} disabled={!!busy} onClick={() => act(item.load!, { path })} title={reason === "generated" ? t("extensions-review.load_generated") : t("extensions-codeviews.load_diff")} />;
     }
-    if (allWhitespace) return <p className="px-4 py-4 text-center text-[12.5px] text-ink-3">{t("extensions-review.whitespace_only")}</p>;
+    if (allWhitespace) return <p className="px-4 py-4 text-center text-tree-row text-ink-3">{t("extensions-review.whitespace_only")}</p>;
     return (
-      <div className="code-hl overflow-x-auto font-mono text-[12px]" style={{ lineHeight: `${LH}px` }}>
+      <div className="code-hl overflow-x-auto font-mono text-label" style={{ lineHeight: `calc(${LH}px * var(--text-scale, 1))` }}>
         <div className={cx(split ? "min-w-full" : "min-w-max")}>
           {raw.map((h, hi) => (
             <Fragment key={hi}>
@@ -1171,7 +1171,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
           {item.context
             ? gapView(raw.length)
             : item.expand && (
-                <div className="flex h-8 items-center bg-accent-tint/50 font-sans text-[11.5px] text-accent-ink">
+                <div className="flex h-8 items-center bg-accent-tint/50 font-sans text-submeta text-accent-ink">
                   <span className="sticky left-0 flex items-center gap-1 px-2">
                     <button
                       type="button"
@@ -1189,7 +1189,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
         </div>
         {rest.length > 0 && (
           <div className="border-t border-line py-1 font-sans">
-            <p className="px-4 pt-1.5 text-[11.5px] text-ink-3">{t("extensions-codeviews.elsewhere")}</p>
+            <p className="px-4 pt-1.5 text-submeta text-ink-3">{t("extensions-codeviews.elsewhere")}</p>
             {rest.map((th, i) => (
               <ThreadCard key={th.id ?? i} thread={th} local={scopeLocal(local, `thread/${th.id ?? `${th.side}:${th.line}`}`)} act={act} busy={busy} original={[]} />
             ))}
@@ -1211,7 +1211,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
             {mark.letter}
           </span>
         )}
-        <span className={cx("min-w-0 flex-1 truncate font-mono text-[12px] select-text", viewed ? "text-ink-3" : "text-ink")} title={item.old_path && item.old_path !== path ? `${item.old_path} → ${path}` : path} dir="rtl" style={{ textAlign: "left" }}>
+        <span className={cx("min-w-0 flex-1 truncate font-mono text-label select-text", viewed ? "text-ink-3" : "text-ink")} title={item.old_path && item.old_path !== path ? `${item.old_path} → ${path}` : path} dir="rtl" style={{ textAlign: "left" }}>
           <bdi>
             {item.old_path && item.old_path !== path && <span className="text-ink-3">{item.old_path} → </span>}
             {path}
@@ -1220,12 +1220,12 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
         {item.status === "renamed" && item.similarity !== undefined && <span className="hidden shrink-0 text-[11px] text-ink-3 tabular-nums sm:inline">{t("extensions-review.similar", { n: item.similarity })}</span>}
         {reason === "generated" && <span className="hidden shrink-0 sm:inline"><Pill>{t("extensions-review.generated")}</Pill></span>}
         {threads > 0 && (
-          <span className="flex shrink-0 items-center gap-0.5 text-[11.5px] text-ink-3 tabular-nums">
+          <span className="flex shrink-0 items-center gap-0.5 text-submeta text-ink-3 tabular-nums">
             <Icon name="chat" size={12} />
             {threads}
           </span>
         )}
-        <span className="shrink-0 font-mono text-[11.5px] tabular-nums">
+        <span className="shrink-0 font-mono text-submeta tabular-nums">
           <span className="text-green">+{item.additions ?? 0}</span> <span className="text-red">−{item.deletions ?? 0}</span>
         </span>
         <button
@@ -1235,7 +1235,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
           aria-checked={viewed}
           onClick={() => setViewed(!viewed)}
           title={`${t("extensions-review.viewed")} (v)`}
-          className={cx("flex h-7 shrink-0 items-center gap-1.5 rounded-[8px] px-1.5 text-[11.5px] whitespace-nowrap transition-colors hover:bg-hover", viewed ? "text-green" : "text-ink-3")}
+          className={cx("flex h-7 shrink-0 items-center gap-1.5 rounded-[8px] px-1.5 text-submeta whitespace-nowrap transition-colors hover:bg-hover", viewed ? "text-green" : "text-ink-3")}
         >
           <span className={cx("flex size-3.5 items-center justify-center rounded-[4px]", viewed ? "bg-green-tint text-green" : "border border-line-strong")}>{viewed && <Icon name="check" size={10} stroke={3} />}</span>
           <span className="hidden sm:inline">{t("extensions-review.viewed")}</span>
@@ -1249,7 +1249,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
                 role="radio"
                 aria-checked={mode === m}
                 onClick={() => setMode(m)}
-                className={cx("h-6 rounded-[6px] px-2 text-[11.5px] whitespace-nowrap transition-colors", mode === m ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink")}
+                className={cx("h-6 rounded-[6px] px-2 text-submeta whitespace-nowrap transition-colors", mode === m ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink")}
               >
                 {m === "unified" ? t("extensions-codeviews.unified") : t("extensions-codeviews.split")}
               </button>
@@ -1258,7 +1258,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
         )}
       </div>
       {folded && (
-        <button type="button" onClick={() => setOpen(true)} className="flex w-full items-center justify-center gap-1.5 border-t border-line px-4 py-2.5 text-[12.5px] whitespace-nowrap text-ink-3 transition-colors hover:bg-hover hover:text-ink-2">
+        <button type="button" onClick={() => setOpen(true)} className="flex w-full items-center justify-center gap-1.5 border-t border-line px-4 py-2.5 text-tree-row whitespace-nowrap text-ink-3 transition-colors hover:bg-hover hover:text-ink-2">
           {t(folded)}
           <span className="text-accent-ink">{t("extensions-review.show_diff")}</span>
         </button>

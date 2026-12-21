@@ -11,8 +11,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/delivered"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/afterwake"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
@@ -51,53 +53,21 @@ func todoHasActiveAgent(t Todo) bool {
 	return slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() })
 }
 
-// normalizePRKey returns a canonical comparison key for a PR URL across stage records and repository bindings.
-func normalizePRKey(u string) string {
-	u = strings.TrimSpace(u)
-	if u == "" {
-		return ""
-	}
-	if ciPRURL.MatchString(u) {
-		return triageNormalizePRURL(u)
-	}
-	return strings.ToLower(strings.TrimRight(u, "/"))
-}
-
-func nonDeliveryPRKeys(rows []repository.TaskRepository) map[string]bool {
-	_, _, excluded := repository.LinkedDeliveryRefs(rows, normalizePRKey)
-	return excluded
-}
+// normalizePRKey is a PR URL's comparison key everywhere (taskapp.NormalizePRURL; a PR's is its taskapp.PRKey).
+func normalizePRKey(u string) string { return taskapp.NormalizePRURL(u) }
 
 // prExclusions combines explicit non-delivery roles with removal receipts. Receipts and saved URLs use the same
 // normalized comparison so case and trailing slashes cannot turn a retained delivery into a removal. A previously seen
 // URL that is no longer saved must not re-enter through the legacy stage fallback.
 func (s *Service) prExclusions(ctx context.Context, todoID string, bound []repository.TaskRepository) (map[string]bool, error) {
-	excluded := nonDeliveryPRKeys(bound)
-	st, ok := s.store().(todoRepositoryLinkReceiptStore)
-	if !ok {
-		return excluded, nil
-	}
-	seen, err := st.TodoRepositoryLinkReceipts(ctx, todoID)
-	if errors.Is(err, db.ErrTodoNotFound) {
-		return excluded, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	saved := map[string]bool{}
-	for _, row := range bound {
-		for _, link := range row.Links {
-			if key := normalizePRKey(link.CanonicalURL); key != "" {
-				saved[key] = true
-			}
+	var seen []string
+	if st, ok := s.store().(todoRepositoryLinkReceiptStore); ok {
+		var err error
+		if seen, err = st.TodoRepositoryLinkReceipts(ctx, todoID); err != nil && !errors.Is(err, db.ErrTodoNotFound) {
+			return nil, err
 		}
 	}
-	for _, raw := range seen {
-		if key := normalizePRKey(raw); key != "" && !saved[key] {
-			excluded[key] = true
-		}
-	}
-	return excluded, nil
+	return repository.ExcludedPRKeys(bound, seen, normalizePRKey), nil
 }
 
 // todoRepositoryBindings treats absent bindings as legacy data. Other errors must not become delivery evidence.
@@ -134,7 +104,7 @@ func deliveryPRURLsExcept(t Todo, bound []repository.TaskRepository, excluded ma
 
 func deliveryPRURLs(t Todo, links []repository.TaskLink, excluded map[string]bool) []string {
 	return taskapp.DeliveryPRs(links, append([]string{t.PRURL}, t.PRs...), excluded, normalizePRKey, func(url string) bool {
-		return ciPRURL.MatchString(url) || otherReviewLink(url)
+		return ciPRURL.MatchString(url) || repository.OtherReviewLink(url) || taskapp.PRKey(url) != ""
 	})
 }
 
@@ -150,10 +120,6 @@ func (s *Service) todoPrerequisiteMergedPRs(ctx context.Context, t Todo) ([]stri
 		return nil, err
 	}
 	return prerequisiteMergedPRsExcept(t, bound, excluded), nil
-}
-
-func prerequisiteMergedPRs(t Todo, bound []repository.TaskRepository) []string {
-	return prerequisiteMergedPRsExcept(t, bound, nonDeliveryPRKeys(bound))
 }
 
 func prerequisiteMergedPRsExcept(t Todo, bound []repository.TaskRepository, excluded map[string]bool) []string {
@@ -271,12 +237,31 @@ func (s *Service) checkTodoAfterReady(ctx context.Context, candidate Todo) ([]pr
 	return prereqs, key != "" && !slices.ContainsFunc(prereqs, prompts.SupervisePrerequisite.NeedsAttention), err
 }
 
+func (t Todo) waitingAfter() bool {
+	return afterwake.AfterWait(t.After, t.Phase, t.WaitState)
+}
+
+func (t Todo) parkedAfter() bool {
+	p := t.Supervision.parking()
+	if p == nil || p.WaitingOn != parkExternalEvent || p.Evidence == nil || p.Handoff != nil {
+		return false
+	}
+	e := p.Evidence
+	return e.Kind == parkExternalEvent && e.Deploy == nil && e.InteractionID == "" && e.PREvent == "" &&
+		e.Watch == nil && e.WakeOn == nil && e.Reply == nil && e.Contact == nil &&
+		afterwake.AfterPark(t.After, e.Target, e.URL)
+}
+
+func (t Todo) busyForAfter() bool {
+	return todoHasActiveAgent(t) && !t.waitingAfter() && !t.parkedAfter()
+}
+
 func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) ([]prompts.SupervisePrerequisite, string, error) {
 	if candidate.DoneAt != nil || candidate.Cancelled() || candidate.StartError != "" ||
 		candidate.isConcern() || isAskTodo(candidate.ID) {
 		return nil, "", nil
 	}
-	if todoHasActiveAgent(candidate) {
+	if candidate.busyForAfter() {
 		return nil, "", nil
 	}
 	task, err := s.readinessPlan(ctx, candidate)
@@ -445,50 +430,27 @@ func (s *Service) resetTodoReadyWake(ctx context.Context, todoID string) {
 	} else if _, ok := tb.readyWakes[todoID]; ok {
 		next := maps.Clone(tb.readyWakes)
 		delete(next, todoID)
-		if st := s.store(); st != nil {
-			if err := st.PutSetting(ctx, todoReadyWakesKey, next); err != nil {
-				s.logf("todo_ready: clear wake marker for %s: %v", todoID, err)
-			} else {
-				tb.readyWakes = next
-			}
-		} else {
-			tb.readyWakes = next
-		}
+		s.saveTodoReadyWakesLocked(ctx, next)
 	}
 	tb.readyWakeMu.Unlock()
 
 	s.clearTodoReadyDedup(ctx, todoID)
 }
 
-// todoReadyKey is the canonical idempotency key for candidate's current after prerequisite set and reopen generation.
-// It is independent of prerequisite order and of whether a prerequisite was satisfied first via PR merge and later
-// marked done. Truncating ReopenedAt to microsecond precision keeps keys stable across Postgres round-trips.
 func todoReadyKey(candidate Todo) string {
-	ids := cleanIDs(candidate.After)
-	sort.Strings(ids)
-	key := "after:" + strings.Join(ids, ",")
-	if candidate.ReopenedAt != nil && !candidate.ReopenedAt.IsZero() {
-		key += "@reopen:" + candidate.ReopenedAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
-	}
-	return key
+	return afterwake.AfterKey(cleanIDs(candidate.After), candidate.ReopenedAt, nil, "")
 }
 
 // A new prerequisite completion or reopen starts a new readiness round.
 func (s *Service) todoReadyRound(candidate Todo, blockerRound string) string {
-	key := todoReadyKey(candidate)
-	ids := cleanIDs(candidate.After)
-	slices.Sort(ids)
 	s.todos.mu.RLock()
-	for _, id := range ids {
-		if dep := s.todos.todos[id]; dep != nil && dep.ReopenedAt != nil {
-			key += "@" + id + ":" + dep.ReopenedAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+	defer s.todos.mu.RUnlock()
+	return afterwake.AfterKey(cleanIDs(candidate.After), candidate.ReopenedAt, func(id string) *time.Time {
+		if dep := s.todos.todos[id]; dep != nil {
+			return dep.ReopenedAt
 		}
-	}
-	s.todos.mu.RUnlock()
-	if blockerRound != "" {
-		key += "@blocker:" + blockerRound
-	}
-	return key
+		return nil
+	}, blockerRound)
 }
 
 // todoReadySupervisor resolves the owning supervisor conversation (Leader or Main chat) for an unstarted dependent
@@ -499,7 +461,7 @@ func (s *Service) todoReadySupervisor(ctx context.Context, cfg Settings, candida
 		if id == "" || id == cfg.Main || id == cfg.BackgroundSupervisor || s.isLeaderRef(id) {
 			return false
 		}
-		if s.isLeader(ctx, id) {
+		if s.supervisionRoleOf(ctx, id).IsLeader() {
 			return true
 		}
 		if m := s.directionMachine(ctx, cfg, id); m != "" {
@@ -510,85 +472,38 @@ func (s *Service) todoReadySupervisor(ctx context.Context, cfg Settings, candida
 		return false
 	}
 
-	if sup := supervisorOf(candidate); sup != "" {
-		if s.isLeaderRef(sup) {
-			return ""
-		}
-		if isLiveConversation(sup) {
-			return sup
-		}
-		if sup == cfg.Main {
-			return cfg.Main
-		}
+	supervisor := supervisorOf(candidate)
+	if supervisor != "" && s.isLeaderRef(supervisor) {
+		return "" // leaderRoute delivers to the task leader Agent.
 	}
-	if orig := candidate.Origin; orig != "" {
-		if isLiveConversation(orig) {
-			return orig
-		}
-		if orig == cfg.Main {
-			return cfg.Main
-		}
+	conversation := ""
+	if undispatchedExternalWait(candidate) {
+		conversation = candidate.ConversationID
 	}
-	if undispatchedExternalWait(candidate) && (candidate.ConversationID == cfg.Main || isLiveConversation(candidate.ConversationID)) {
-		return candidate.ConversationID
-	}
-	if candidate.PartOf != "" {
-		if root, ok := s.todoNow(candidate.PartOf); ok {
-			if sup := supervisorOf(root); s.isLeader(ctx, sup) {
-				return sup
-			}
-			if s.isLeader(ctx, root.Origin) {
-				return root.Origin
+	return afterwake.AfterOwner(cfg.Main, supervisor, candidate.DirectionID, candidate.Origin, conversation, candidate.PartOf, cleanIDs(candidate.After), isLiveConversation, func(id string) string {
+		if dep, ok := s.todoNow(id); ok {
+			for _, owner := range []string{supervisorOf(dep), dep.Origin} {
+				if s.supervisionRoleOf(ctx, owner).IsLeader() {
+					return owner
+				}
 			}
 		}
-	}
-	// If all prerequisites belong to one leader conversation, wake that leader.
-	var sharedLeader string
-	ambiguous := false
-	for _, depID := range cleanIDs(candidate.After) {
-		dep, ok := s.todoNow(depID)
-		if !ok {
-			continue
-		}
-		lead := ""
-		if sup := supervisorOf(dep); s.isLeader(ctx, sup) {
-			lead = sup
-		} else if s.isLeader(ctx, dep.Origin) {
-			lead = dep.Origin
-		}
-		if lead == "" {
-			continue
-		}
-		if sharedLeader == "" {
-			sharedLeader = lead
-		} else if sharedLeader != lead {
-			ambiguous = true
-			break
-		}
-	}
-	if sharedLeader != "" && !ambiguous {
-		return sharedLeader
-	}
-	return cfg.Main
+		return ""
+	})
 }
 
 // loadTodoReadyWakesLocked loads durable wake markers from the settings store once per Service lifetime.
 // s.todos.readyWakeMu must be held.
 func (s *Service) loadTodoReadyWakesLocked(ctx context.Context) error {
 	b := &s.todos
-	if b.readyWakesLoaded {
-		if b.readyWakes == nil {
-			b.readyWakes = map[string]todoReadyWakeMarker{}
-		}
-		return nil
-	}
-	if st := s.store(); st != nil {
-		loaded := map[string]todoReadyWakeMarker{}
+	if st := s.store(); !b.readyWakesLoaded && st != nil {
+		var loaded map[string]todoReadyWakeMarker
 		if _, err := st.Setting(ctx, todoReadyWakesKey, &loaded); err != nil {
 			return err
 		}
 		b.readyWakes = loaded
-	} else if b.readyWakes == nil {
+	}
+	if b.readyWakes == nil {
 		b.readyWakes = map[string]todoReadyWakeMarker{}
 	}
 	b.readyWakesLoaded = true
@@ -607,13 +522,57 @@ func (s *Service) todoReadyWakeRecorded(ctx context.Context, todoID, key string)
 	return ok && m.Key == key, nil
 }
 
+// End only the wait that was current when the supervisor was notified.
+// A newer report, a new park or a decision-only advisory must survive replay.
+func (s *Service) releaseAfterWait(ctx context.Context, g superviseSignal, predates func(time.Time) bool) error {
+	t, ok := s.todoNow(g.Todo)
+	if !ok || (!t.waitingAfter() && !t.parkedAfter()) {
+		return nil
+	}
+	outcomes, key, err := s.checkTodoAfterReadyRound(ctx, t)
+	if err != nil || key == "" || key != g.Key || slices.ContainsFunc(outcomes, prompts.SupervisePrerequisite.NeedsAttention) {
+		return err
+	}
+	if t.parkedAfter() && !predates(t.Supervision.parking().At) {
+		var changed bool
+		_, changed, err = s.updateSupervisionGuardedAt(ctx, t.ID, time.Now().UTC(), func(cur Todo) bool {
+			return cur.DoneAt == nil && slices.Equal(cur.After, t.After) && cur.parkedAfter() && cur.Supervision.parking().At.Equal(t.Supervision.parking().At)
+		}, func(v *Supervision) bool {
+			v.State = ""
+			if v.Round > 0 {
+				v.State = reviewRework
+			}
+			return true
+		})
+		if err == nil && changed {
+			s.dropPendingSignals(t.ID, sigParkedDue)
+			s.logf("task %s: prerequisites satisfied, dependency park ended", t.ID)
+		}
+	}
+	if err == nil && t.waitingAfter() && !predates(t.runtimeAt) {
+		_, err = s.updateTaskRuntime(ctx, t.ID, func(cur Todo, st *todoStage) (bool, error) {
+			if !slices.Equal(cur.After, t.After) || !st.RuntimeAt.Equal(t.runtimeAt) || !afterwake.AfterWait(cur.After, st.Phase, st.WaitState) {
+				return false, nil
+			}
+			st.Phase, st.WaitState, st.ObservedWait, st.BlockedReport, st.RuntimeAt = assistantwire.TaskPhasePreparing, nil, false, nil, time.Now().UTC()
+			return true, nil
+		})
+	}
+	return err
+}
+
 // todoReadyTold persists idempotent wake markers for every sigTodoReady signal that was delivered or durably queued,
 // so restarts and repeated sweeps never re-emit duplicate wakes.
 func (s *Service) todoReadyTold(ctx context.Context, list []superviseSignal) {
-	list = legacyTodoSignals(list)
 	var ready []superviseSignal
 	for _, g := range list {
-		if g.Kind == sigTodoReady && g.Todo != "" && g.Key != "" {
+		if g.Kind != sigTodoReady || g.Todo == "" || g.Key == "" {
+			continue
+		}
+		if err := s.releaseAfterWait(ctx, g, g.At.Before); err != nil {
+			s.logf("todo_ready: release wait for %s: %v", g.Todo, err)
+		}
+		if !hasTodoDelivery(g) {
 			ready = append(ready, g)
 		}
 	}
@@ -627,29 +586,30 @@ func (s *Service) todoReadyTold(ctx context.Context, list []superviseSignal) {
 		s.logf("todo_ready: load wake markers: %v", err)
 		return
 	}
-	next := maps.Clone(b.readyWakes)
-	if next == nil {
-		next = map[string]todoReadyWakeMarker{}
-	}
+	var next map[string]todoReadyWakeMarker
 	now := time.Now().UTC()
-	changed := false
 	for _, g := range ready {
-		if cur, ok := next[g.Todo]; ok && cur.Key == g.Key {
+		if b.readyWakes[g.Todo].Key == g.Key {
 			continue
 		}
+		if next == nil {
+			next = maps.Clone(b.readyWakes)
+		}
 		next[g.Todo] = todoReadyWakeMarker{Key: g.Key, Target: g.To, At: now}
-		changed = true
 	}
-	if !changed {
-		return
+	if next != nil {
+		s.saveTodoReadyWakesLocked(ctx, next)
 	}
+}
+
+func (s *Service) saveTodoReadyWakesLocked(ctx context.Context, next map[string]todoReadyWakeMarker) {
 	if st := s.store(); st != nil {
 		if err := st.PutSetting(ctx, todoReadyWakesKey, next); err != nil {
 			s.logf("todo_ready: persist wake markers: %v", err)
 			return
 		}
 	}
-	b.readyWakes = next
+	s.todos.readyWakes = next
 }
 
 // pruneTodoReadyWakes removes wake markers for to-dos that have been completed or deleted so the stored map stays
@@ -662,33 +622,22 @@ func (s *Service) pruneTodoReadyWakes(ctx context.Context) {
 		s.logf("todo_ready: load wake markers for prune: %v", err)
 		return
 	}
-	if len(b.readyWakes) == 0 {
-		return
-	}
-	var remove []string
+	var next map[string]todoReadyWakeMarker
 	b.mu.RLock()
 	if b.loaded {
 		for id := range b.readyWakes {
 			if t := b.todos[id]; t == nil || t.DoneAt != nil {
-				remove = append(remove, id)
+				if next == nil {
+					next = maps.Clone(b.readyWakes)
+				}
+				delete(next, id)
 			}
 		}
 	}
 	b.mu.RUnlock()
-	if len(remove) == 0 {
-		return
+	if next != nil {
+		s.saveTodoReadyWakesLocked(ctx, next)
 	}
-	next := maps.Clone(b.readyWakes)
-	for _, id := range remove {
-		delete(next, id)
-	}
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, todoReadyWakesKey, next); err != nil {
-			s.logf("todo_ready: prune wake markers: %v", err)
-			return
-		}
-	}
-	b.readyWakes = next
 }
 
 // maybeEmitTodoReady evaluates candidate and, if ready and not already woken for its current after set, queues a
@@ -729,7 +678,8 @@ func (s *Service) todoReadySignal(ctx context.Context, candidate Todo) (supervis
 		return superviseSignal{}, false, nil
 	}
 	current, ok := s.todoNow(candidate.ID)
-	if !ok || current.DoneAt != nil || current.Cancelled() || current.StartError != "" || todoHasActiveAgent(current) ||
+	if !ok || current.DoneAt != nil || current.Cancelled() || current.StartError != "" || current.busyForAfter() ||
+		!slices.Equal(current.After, candidate.After) || current.DirectionID != candidate.DirectionID ||
 		current.PlanID != candidate.PlanID || current.Origin != candidate.Origin ||
 		!topology.SameCompletion(todoRowOf(current), todoRowOf(candidate)) {
 		return superviseSignal{}, false, nil
@@ -782,9 +732,6 @@ func (s *Service) evaluateTodoAfterDependents(ctx context.Context, prereqID stri
 		}
 	}
 	s.todos.mu.RUnlock()
-	if len(candidates) == 0 {
-		return
-	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
 	for _, c := range candidates {
 		s.maybeEmitTodoReady(ctx, c)

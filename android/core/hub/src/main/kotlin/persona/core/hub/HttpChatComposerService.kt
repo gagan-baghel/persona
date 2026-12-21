@@ -89,6 +89,7 @@ class HttpChatComposerService internal constructor(
             message.model?.let { put("model", it) }
             if (message.applySwitch) put("apply_switch", true)
             message.via?.let { put("via", it) }
+            message.steer?.let { put("steer", it) }
             if (message.images.isNotEmpty()) {
                 put("images", buildJsonArray {
                     message.images.forEach { image ->

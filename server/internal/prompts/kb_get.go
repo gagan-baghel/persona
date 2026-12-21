@@ -5,6 +5,9 @@ package prompts
 type KBGetPeople struct {
 	Shown, Total int
 	Meta         string
+	// Key is the number of relation-priority people included, and ID is the project used by the kb_graph hint.
+	Key int
+	ID  string
 }
 
 func RenderKBGetPeople(p KBGetPeople) string { return render("assistant/kb_get_people", p) }

@@ -4,12 +4,13 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // What a task's prompt opens with for the agent is not its todo's title (#2775).
@@ -151,19 +152,16 @@ func TestTodosRetitle(t *testing.T) {
 	if w := e.doAs("watch", "POST", "/api/v1/todos/retitle", ""); w.Code != http.StatusForbidden {
 		t.Fatalf("watch: %d", w.Code)
 	}
-	var res struct {
-		DryRun bool          `json:"dry_run"`
-		Todos  []TodoRetitle `json:"todos"`
-	}
-	_ = json.Unmarshal(e.must("POST", "/api/v1/todos/retitle?dry_run=1", "").Body.Bytes(), &res)
-	if !res.DryRun || len(res.Todos) != 1 || res.Todos[0] != (TodoRetitle{fromPrompt.ID, old, "收件箱已读同步飞书"}) {
+	res := pureCoreJSON[assistantwire.WorkspaceRetitleResult](t, e.must("POST", "/api/v1/todos/retitle?dry_run=1", "").Body.Bytes())
+	want := assistantwire.WorkspaceRetitledTask{ID: assistantwire.TaskID(fromPrompt.ID), OldTitle: assistantwire.TaskTitle(old), NewTitle: "收件箱已读同步飞书"}
+	if !res.DryRun || len(res.Todos) != 1 || res.Todos[0] != want {
 		t.Fatalf("dry run = %+v", res)
 	}
 	if got := e.get(fromPrompt.ID).Title; got != old {
 		t.Fatalf("a dry run renamed it: %q", got)
 	}
 
-	_ = json.Unmarshal(e.must("POST", "/api/v1/todos/retitle", "").Body.Bytes(), &res)
+	res = pureCoreJSON[assistantwire.WorkspaceRetitleResult](t, e.must("POST", "/api/v1/todos/retitle", "").Body.Bytes())
 	if res.DryRun || len(res.Todos) != 1 || e.get(fromPrompt.ID).Title != "收件箱已读同步飞书" {
 		t.Fatalf("retitle = %+v, title %q", res, e.get(fromPrompt.ID).Title)
 	}
@@ -174,7 +172,7 @@ func TestTodosRetitle(t *testing.T) {
 		}
 	}
 	// Again: nothing left to do.
-	_ = json.Unmarshal(e.must("POST", "/api/v1/todos/retitle", "").Body.Bytes(), &res)
+	res = pureCoreJSON[assistantwire.WorkspaceRetitleResult](t, e.must("POST", "/api/v1/todos/retitle", "").Body.Bytes())
 	if len(res.Todos) != 0 {
 		t.Fatalf("second run = %+v", res)
 	}

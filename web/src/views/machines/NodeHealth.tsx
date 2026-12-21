@@ -109,9 +109,9 @@ export function NodeHealth({ machine, heading }: { machine: Machine; heading: Re
       {heading}
       <div className="overflow-hidden rounded-card bg-surface shadow-card" style={{ animation: `fade-up 420ms ${EASE} both` }}>
         {!online ? (
-          <p className="px-4 py-3 text-[12.5px] text-ink-3">{t("node-health.offline")}</p>
+          <p className="px-4 py-3 text-tree-row text-ink-3">{t("node-health.offline")}</p>
         ) : load.kind === "loading" ? (
-          <p className="flex items-center gap-2 px-4 py-3 text-[12.5px] text-ink-2" role="status">
+          <p className="flex items-center gap-2 px-4 py-3 text-tree-row text-ink-2" role="status">
             <Spinner />
             {t("node-health.checking")}
           </p>
@@ -119,7 +119,7 @@ export function NodeHealth({ machine, heading }: { machine: Machine; heading: Re
           <Unavailable why={load.why} machine={machine} />
         ) : load.kind === "error" ? (
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <p className="min-w-0 flex-1 break-words text-[12.5px] text-red" role="alert">
+            <p className="min-w-0 flex-1 break-words text-tree-row text-red" role="alert">
               {t("node-health.check_error", { error: load.text })}
             </p>
             <Button tone="secondary" icon="retry" busy={busy} onClick={() => void check()}>
@@ -134,7 +134,7 @@ export function NodeHealth({ machine, heading }: { machine: Machine; heading: Re
               </span>
               <div className="min-w-40 flex-1" role="status">
                 <p className="text-[13.5px] font-medium text-ink">{summary.title}</p>
-                {summary.off && <p className="mt-0.5 text-[11.5px] text-ink-3">{summary.off}</p>}
+                {summary.off && <p className="mt-0.5 text-submeta text-ink-3">{summary.off}</p>}
               </div>
               {fixable.length > 0 && (
                 <Button tone="primary" icon="tool" busy={fixing} disabled={busy && !fixing} onClick={() => setConfirmFix(true)}>
@@ -150,9 +150,9 @@ export function NodeHealth({ machine, heading }: { machine: Machine; heading: Re
                 <li key={f.id} data-feature={f.id} data-state={f.state} className="flex items-start gap-3 px-4 py-2.5">
                   <span className={cx("mt-[7px] size-1.5 shrink-0 rounded-full", STATE_TONE[f.state].dot)} aria-hidden />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-medium text-ink">{f.name}</p>
+                    <p className="truncate text-meta font-medium text-ink">{f.name}</p>
                     {f.finding && <p className="mt-0.5 break-words text-submeta leading-relaxed text-ink-2">{f.finding}</p>}
-                    <p className="mt-0.5 break-words text-[11.5px] leading-relaxed text-ink-3">{f.state === "ready" || !f.note ? f.detail : f.note}</p>
+                    <p className="mt-0.5 break-words text-submeta leading-relaxed text-ink-3">{f.state === "ready" || !f.note ? f.detail : f.note}</p>
                   </div>
                   <span className={cx("inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[11px] font-medium", STATE_TONE[f.state].pill)}>{FEATURE_STATE_LABEL[f.state]}</span>
                 </li>
@@ -163,8 +163,8 @@ export function NodeHealth({ machine, heading }: { machine: Machine; heading: Re
                     <Icon name="info" size={14} />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="break-words text-[12.5px] text-ink-2">{c.detail}</p>
-                    {c.hint && <p className="mt-0.5 break-words text-[11.5px] leading-relaxed text-ink-3">{c.hint}</p>}
+                    <p className="break-words text-tree-row text-ink-2">{c.detail}</p>
+                    {c.hint && <p className="mt-0.5 break-words text-submeta leading-relaxed text-ink-3">{c.hint}</p>}
                   </div>
                 </li>
               ))}
@@ -175,7 +175,7 @@ export function NodeHealth({ machine, heading }: { machine: Machine; heading: Re
                 aria-expanded={all}
                 aria-controls={`checks-${mid}`}
                 onClick={() => setAll((v) => !v)}
-                className="flex w-full items-center gap-1.5 px-4 py-2 text-left text-[12px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                className="flex w-full items-center gap-1.5 px-4 py-2 text-left text-label text-ink-2 transition-colors hover:bg-hover hover:text-ink"
               >
                 <Icon name={all ? "chevron" : "chevronRight"} size={13} />
                 <span className="whitespace-nowrap">{all ? t("node-health.checks_hide") : t("node-health.checks_show", { count: report!.checks.length })}</span>
@@ -206,7 +206,7 @@ export function NodeHealth({ machine, heading }: { machine: Machine; heading: Re
           </>
         }
       >
-        <p className="text-[12.5px] leading-relaxed text-ink-2">
+        <p className="text-tree-row leading-relaxed text-ink-2">
           {t("node-health.fix_dialog_body", { files: fixable.map((c) => c.name).join(t("node-health.list_separator")) })}
         </p>
       </Dialog>
@@ -220,9 +220,9 @@ function CheckRow({ c }: { c: DoctorCheck }) {
     <li data-check={c.name} data-status={c.status} className="flex items-start gap-3 px-4 py-2.5">
       <span className={cx("mt-px inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[11px] font-medium", CHECK_TONE[c.status])}>{CHECK_STATUS_LABEL[c.status]}</span>
       <div className="min-w-0 flex-1">
-        <p className="break-all font-mono text-[12px] text-ink">{c.name}</p>
-        <p className="mt-0.5 break-words text-[11.5px] leading-relaxed text-ink-2">{c.detail}</p>
-        {c.status !== "ok" && c.hint && <p className="mt-0.5 break-words text-[11.5px] leading-relaxed text-ink-3">{c.hint}</p>}
+        <p className="break-all font-mono text-label text-ink">{c.name}</p>
+        <p className="mt-0.5 break-words text-submeta leading-relaxed text-ink-2">{c.detail}</p>
+        {c.status !== "ok" && c.hint && <p className="mt-0.5 break-words text-submeta leading-relaxed text-ink-3">{c.hint}</p>}
         {c.status !== "ok" && items.length > 0 && (
           <ul className="mt-1 space-y-0.5">
             {items.map((it) => (
@@ -242,7 +242,7 @@ function Unavailable({ why, machine }: { why: NonNullable<DoctorUnavailable>; ma
   if (why === "old-node") {
     return (
       <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <p className="min-w-0 flex-1 break-words text-[12.5px] text-ink-2" role="status">
+        <p className="min-w-0 flex-1 break-words text-tree-row text-ink-2" role="status">
           {!deployment.supported && deployment.reason ? t("node-health.old_node_reason", { reason: deployment.reason }) : t("node-health.old_node")}
         </p>
         {deployment.supported && (
@@ -260,7 +260,7 @@ function Unavailable({ why, machine }: { why: NonNullable<DoctorUnavailable>; ma
         ? t("node-health.forbidden")
         : t("node-health.went_offline");
   return (
-    <p className="px-4 py-3 text-[12.5px] text-ink-3" role="status">
+    <p className="px-4 py-3 text-tree-row text-ink-3" role="status">
       {text}
     </p>
   );

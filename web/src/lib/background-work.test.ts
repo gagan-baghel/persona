@@ -51,6 +51,18 @@ describe("backgroundTurn (#7341)", () => {
   const shell = { id: "build", kind: "shell", description: "Build release", command: "make release\nmake sign", started_at: "2026-11-13T01:02:03Z" };
   const sub = { id: "a", session_id: "worker@a", running: true, background: true };
 
+  it("keeps daemons out of the session and linked task's active work", () => {
+    const service = { id: "preview", kind: "shell", daemon: true };
+    const done: Session = { ...session, state: "unread", status: "done", background: [service] };
+    const todo: Todo = { id: "task", title: "Preview", created_at: "", updated_at: "",
+      agents: [{ machine_id: done.machine_id, session_id: done.session_id, linked_at: "" }] };
+    expect(backgroundWork(done)).toBeUndefined();
+    expect(taskBackgroundWork(todo, () => done)).toBeUndefined();
+    expect(backgroundTurn(done, undefined, quiet)).toBeNull();
+    expect(backgroundTurn({ ...done, background_working: true }, undefined, quiet)).toBeNull();
+    expect(backgroundWork({ ...done, background: [service, shell] })?.tasks).toBe(1);
+  });
+
   it("a real background command with the turn over returns the command kind and its own line", () => {
     const s = { ...session, background_working: true, state_since: "2026-11-13T01:00:00Z",
       background: [shell, { id: "watch", kind: "monitor", command: "watch logs", started_at: "2026-11-13T01:03:00Z" }] };

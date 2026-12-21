@@ -1,3 +1,4 @@
 {
+  "grant_switch": "Also allow up to 8 more on/off changes to {key} in this conversation for 24 hours.",
   "write_card": "{extension}: {summary}"
 }

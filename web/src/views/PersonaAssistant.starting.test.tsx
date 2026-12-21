@@ -13,7 +13,7 @@ import { chooseManager } from "../lib/manager-choice";
 import { readAssistantLaunchers } from "../lib/session-models";
 import type { Session } from "../lib/types";
 import { panelStoreKey } from "../ui/model-panel/store";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 import { SLOW_START_MS } from "./assistant/StartPending";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -250,6 +250,10 @@ describe("新对话页：第一条消息发出、会话还没开起来 (#1697)",
       expect(sentBody()).toMatchObject({ launcher: "relay", model });
     } else {
       expect(starts).toHaveLength(0);
+      // the refusal comes from the start's own chunk (assistant/start-conversation.ts), and its card is a chunk of its
+      // own (Readiness.tsx `FailureCard`): wait for that one to load rather than for a fixed number of ticks
+      await act(async () => vi.dynamicImportSettled());
+      await flush();
       expect(host.textContent).toContain("「relay」无法运行所选模型");
       expect(host.querySelector("textarea")!.value).toBe(WORDS);
     }

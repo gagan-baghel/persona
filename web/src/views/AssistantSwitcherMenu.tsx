@@ -109,8 +109,7 @@ function useAssistantItems({ roster, current, badges, now, onSwitch, onShowCode,
     label: m.name,
     tag: several && m.id === roster.default ? t("settings-managers.default") : undefined,
     detail: switcherLine(m, now, managerHostName(m, machines)),
-    lead: <AssistantAvatar id={m.id} name={m.name} isDefault={m.id === roster.default} size={28} status={statusLine(m, now).tone} ring="ring-surface" />,
-    // an offline one: the whole row faded (avatar, name and line), still chosen like the others
+    lead: <AssistantAvatar id={m.id} name={m.name} isDefault={m.id === roster.default} size={28} status={statusLine(m, now).tone} ring="ring-surface" className={!m.online && !m.installing ? "opacity-55" : undefined} />,
     dim: !m.online && !m.installing,
     ...(m.installing ? {} : { radio: true, checked: m.id === current, badge: m.id === current ? 0 : badges[m.id] ?? 0, badgeLabel: t("sidebar.switcher_count", { count: badges[m.id] ?? 0 }) }),
     onSelect: () => {
@@ -120,9 +119,9 @@ function useAssistantItems({ roster, current, badges, now, onSwitch, onShowCode,
   });
   return [
     ...[...listed, ...installing].map(row),
-    // ui-placement-ok: assistant setup lives in the host roster
+    // assistant setup lives in the host roster
     { key: "new-assistant", label: t("sidebar.new_assistant"), icon: "plus" as const, divider: true, onSelect: onNewAssistant },
-    // ui-placement-ok: assistant management stays reachable from the roster
+    // assistant management stays reachable from the roster
     { key: "manage-assistants", label: t("sidebar.manage_assistants"), icon: "users" as const, onSelect: () => navigate("/settings?tab=managers") },
   ];
 }
@@ -172,38 +171,38 @@ function SidebarMenu(props: SidebarProps) {
     ...pageRows,
     // Keep the appearance rows in this menu: a narrow-screen submenu would cover Settings and Disconnect.
     ...(hasAssistant && showAppearance ? [
-      // ui-placement-ok: heading for the appearance choices
+      // heading for the appearance choices
       { key: "appearance", label: t("sidebar.appearance"), heading: true, divider: true, onSelect: () => {} },
     ] : []),
     ...(showTheme ? themes.map((x) => ({ key: x.k, label: x.label, icon: x.icon, checked: theme === x.k, onSelect: () => setTheme(x.k) })) : []),
     ...(showFullscreen ? [
-      // ui-placement-ok: projected fullscreen menu row
+      // projected fullscreen menu row
       { key: "fullscreen", label: t(fullscreen.full ? "sidebar.exit_fullscreen" : "sidebar.enter_fullscreen"), icon: (fullscreen.full ? "collapse" : "expand") as IconName, onSelect: fullscreen.toggle },
     ] : []),
     ...otherHubs,
     ...(settingsRow ? [] : [
-      // ui-placement-ok: keeps Settings reachable when it has no sidebar row
+      // keeps Settings reachable when it has no sidebar row
       { key: "settings", label: t("sidebar.nav_settings"), icon: "gear" as const, divider: otherHubs.length > 0 || (hasAssistant && !showAppearance), onSelect: () => navigate({ name: "settings" }) },
     ]),
-    // ui-placement-ok: disconnect stays reachable from the shell
+    // disconnect stays reachable from the shell
     { key: "logout", label: t("sidebar.disconnect"), icon: "logout", danger: true, divider: settingsRow, onSelect: onDisconnect },
   ];
   return (
-    // ui-placement-ok: combines the host roster with projected appearance choices
+    // combines the host roster with projected appearance choices
     <Menu anchor={anchor} onClose={onClose} beforeBackClose={beforeBackClose} width={hasAssistant ? ASSISTANT_MENU_WIDTH.roster : ASSISTANT_MENU_WIDTH.product} header={hasAssistant ? t("sidebar.assistants") : t("sidebar.appearance")} items={items} />
   );
 }
 
 function SettingsMenu(props: SettingsProps) {
   return (
-    // ui-placement-ok: assistant roster inside Settings
+    // assistant roster inside Settings
     <Menu anchor={props.anchor} onClose={props.onClose} beforeBackClose={props.beforeBackClose} width={264} header={t("sidebar.assistants")} items={useAssistantItems(props)} />
   );
 }
 
 function HubMenu({ anchor, onClose, beforeBackClose, otherHubs }: HubProps) {
   return (
-    // ui-placement-ok: local hub chooser
+    // local hub chooser
     <Menu anchor={anchor} onClose={onClose} beforeBackClose={beforeBackClose} width={220} header={t("hubs.group_title")} items={otherHubs} />
   );
 }

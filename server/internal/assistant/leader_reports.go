@@ -4,12 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/directionidle"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -55,8 +60,9 @@ type leaderReportBook struct {
 }
 
 type leaderReportsTold struct {
-	Reviews map[string]time.Time `json:"reviews"`
-	Stuck   map[string]time.Time `json:"stuck"`
+	Progress map[string]leaderProgress `json:"space_progress,omitempty"`
+	Reviews  map[string]time.Time      `json:"reviews"`
+	Stuck    map[string]time.Time      `json:"stuck"`
 	// Since: when reports started on this hub; a review from before it is history, not news.
 	Since time.Time `json:"since"`
 }
@@ -123,12 +129,16 @@ func (s *Service) leaderReportsLoop(ctx context.Context) {
 // leaderReportsSync tells what the leaders' tasks reached or need since the ledger was last read, and with stuckToo
 // which are stuck (that asks the agents' machines for their sessions: the loop's, not each change's).
 func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo bool) {
-	if !s.todoEventsOn() || !s.todosLoaded() {
+	if !s.todosLoaded() {
 		return
 	}
 	b := &s.lreports
 	b.run.Lock()
 	defer b.run.Unlock()
+	// #33595 B: direction-level idle sweep, serialized by b.run so its own settings-key book
+	// read-modify-write needs no mutex. Placed before the task/plan empty early return so a
+	// direction with no task or plan is still checked.
+	s.directionIdleSync(ctx, now)
 	b.mu.Lock()
 	ok := s.leaderReportsLocked(ctx) // read (and started) before anything else, so Since is the first read's
 	b.mu.Unlock()
@@ -136,11 +146,12 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 		return
 	}
 	cfg := s.settings(ctx)
+	seats, _ := s.supervisors(ctx).ActiveSupervisors(ctx)
 	var leads []string
-	for _, id := range cfg.Leaders {
-		if id != "" && id != cfg.Main {
-			leads = append(leads, id)
-		}
+	spaces := map[string]string{}
+	for _, v := range seats {
+		leads = append(leads, v.ID)
+		spaces[v.ID] = v.Space
 	}
 	if len(leads) == 0 {
 		return
@@ -233,6 +244,10 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 		}
 	}
 	names := s.leaderNames(ctx, leads) // before the book's lock: it reads the titles and the knowledge base
+	private := map[string]bool{}       // so is a direction's space, read from its conversation (#34853)
+	for _, lead := range leads {
+		private[lead] = s.noticePrivate(ctx, spaces[lead], lead)
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -268,7 +283,10 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 			key := "stuck|" + t.ID + "|" + now.UTC().Format(time.RFC3339Nano)
 			text := leaderReportText(l, assistantwire.LeaderStuck, t, "", tr.Section)
 			out = append(out, leaderReport(key, lead, assistantwire.LeaderStuck, t, text, now))
-			stuckSigs = append(stuckSigs, superviseSignal{Todo: t.ID, Kind: sigLeaderStuck, Key: key,
+			if private[lead] { // a direction's name is its conversation's title (leaderNames hides a space seat's only)
+				names[lead], text = s.privateSpaceName(ctx), sigLeaderStuck
+			}
+			stuckSigs = append(stuckSigs, superviseSignal{To: cfg.Main, RaisedBy: lead, SpaceSlug: spaces[lead], Todo: t.ID, Kind: sigLeaderStuck, Key: key,
 				Detail: clip(names[lead]+" · "+oneLine(text), 200)})
 		}
 	}
@@ -289,16 +307,9 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 				i18n.Args{"tasks": strings.Join(titles, i18n.T(l, "assistant-tasks.list_sep"))}), assistantwire.LeaderReportTextMost)})
 	}
 	// Forget what can no longer be told again: reviews past keeping, stuck marks of to-dos gone or no longer stuck long.
-	for k, at := range told.Reviews {
-		if now.Sub(at) > leaderReportsKeep {
-			delete(told.Reviews, k)
-		}
-	}
-	for id, at := range told.Stuck {
-		if now.Sub(at) > leaderReportsKeep {
-			delete(told.Stuck, id)
-		}
-	}
+	past := func(_ string, at time.Time) bool { return now.Sub(at) > leaderReportsKeep }
+	maps.DeleteFunc(told.Reviews, past)
+	maps.DeleteFunc(told.Stuck, past)
 	if len(out) == 0 {
 		return
 	}
@@ -308,6 +319,15 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 		return
 	}
 	for _, r := range out {
+		if !s.todoEventsOn() {
+			break
+		}
+		if slug := spaces[r.Leader]; slug != "" {
+			r.Scope, r.SpaceSlug = "space", slug
+		}
+		if private[r.Leader] {
+			r.Text, r.Link = r.Kind, ""
+		}
 		r.Level = s.leaderReportLevel(ctx, r.Kind)
 		if r.Plan != "" && r.Level == assistantwire.LevelP0 {
 			r.Level = assistantwire.LevelP1 // a plan waiting for Start is P1, as its own push (tasks_plan.go)
@@ -374,12 +394,7 @@ func (s *Service) openPlans(ctx context.Context, conversation string, since time
 			all = append(all, planFromRow(r))
 		}
 	}
-	var out []*TaskPlan
-	for _, p := range all {
-		if p.State == planOpen && len(p.Tasks) > 0 && p.CreatedAt.After(since) {
-			out = append(out, p)
-		}
-	}
+	out := slices.DeleteFunc(all, func(p *TaskPlan) bool { return p.State != planOpen || len(p.Tasks) == 0 || !p.CreatedAt.After(since) })
 	slices.SortFunc(out, func(a, b *TaskPlan) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out
 }
@@ -482,4 +497,67 @@ func leaderReportText(l i18n.Lang, kind string, t Todo, note, section string) st
 		return i18n.T(l, "assistant-reports.leader_stuck_waiting", i18n.Args{"task": task})
 	}
 	return i18n.T(l, "assistant-reports.leader_stuck_stopped", i18n.Args{"task": task})
+}
+
+// directionIdleSync runs the #33595 B sweep through directionidle; the dedup book lives in that
+// component's own settings key and the sweep is serialized by leaderReports' run lock.
+func (s *Service) directionIdleSync(ctx context.Context, now time.Time) {
+	cfg := s.settings(ctx)
+	_, quiet := autopullInQuietHours(cfg, now)
+	h := &directionIdleHost{Base: s, s: s, names: map[string]string{}}
+	if leads, ok := s.directionLeadIDs(ctx); ok {
+		h.names = s.leaderNames(ctx, leads)
+	}
+	directionidle.Run(ctx, now, directionidle.NewConfig(cfg.DirectionIdleHours, quiet,
+		cfg.Main, cfg.BackgroundSupervisor), h)
+}
+
+type directionIdleHost struct {
+	platform.Base
+	s     *Service
+	names map[string]string
+}
+
+func (h *directionIdleHost) Leads(ctx context.Context) ([]string, bool) {
+	return h.s.directionLeadIDs(ctx)
+}
+
+// Closed merges the archived-conversation and ended-direction checks. An unreadable archive set
+// or direction record returns ok=false, so that lead is skipped fail closed.
+func (h *directionIdleHost) Closed(ctx context.Context, lead string) (bool, bool) {
+	archived, err := h.s.archiveSnapshot(ctx)
+	if err != nil {
+		h.Logf("direction idle: archive snapshot: %v", err)
+		return false, false
+	}
+	if archived[lead] != nil {
+		return true, true
+	}
+	d, _, loaded := h.s.directionSnapshot(ctx, lead)
+	return loaded && d.EndedAt != nil, loaded
+}
+
+func (h *directionIdleHost) Wake(ctx context.Context, lead string, now time.Time) (directionwake.State, bool) {
+	return h.s.directionWakeCheck(ctx, lead, "", now)
+}
+
+// LastTurnEnd reads the live session's triaged work-turn time, else its update time.
+func (h *directionIdleHost) LastTurnEnd(ctx context.Context, lead string) (time.Time, bool) {
+	if machine := h.s.directionMachineNow(ctx, lead); machine != "" {
+		if sess, ok := h.s.session(ctx, machine, lead); ok {
+			return fleetstate.EndedAt(sess), true // the root endedAt helper moved into fleetstate (#34556)
+		}
+	}
+	return time.Time{}, false
+}
+
+func (h *directionIdleHost) Seat(ctx context.Context, lead string) (string, string) {
+	// A direction seat carries no space_slug (assistant_supervisors CHECK): its conversation's, as a caller's (#33595).
+	// None told is "", which the digest re-reads and takes as private when still unknown (noticePrivate, #34853).
+	return h.names[lead], h.s.agentCallerSpace(ctx, h.s.directionMachineNow(ctx, lead), lead)
+}
+
+func (h *directionIdleHost) Raise(lead, space, key, detail string) {
+	h.s.signal(superviseSignal{To: h.s.settings(context.Background()).Main, RaisedBy: lead,
+		SpaceSlug: space, Kind: sigDirectionIdle, Key: key, Detail: detail})
 }

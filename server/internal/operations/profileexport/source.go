@@ -151,7 +151,7 @@ func discover(home string, opts options) (source, error) {
 			}
 			result.kb = filepath.Join(base, result.kb)
 		}
-		if within(home, result.kb) && !within(base, result.kb) {
+		if kb := resolved(result.kb); within(home, kb) && !within(base, kb) { // home and base are resolved
 			return source{}, errors.New("knowledge path belongs to another manager")
 		}
 	}

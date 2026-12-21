@@ -274,6 +274,14 @@ func parseAssistantOpen(target string) (*url.URL, error) {
 		if len(parts) == 1 {
 			return u, nil
 		}
+	case "terminal":
+		if len(parts) == 1 && validTerminalSegment(decoded[0]) {
+			return u, nil
+		}
+	case "ext-terminal":
+		if len(parts) == 2 && validExtensionIDSegment(decoded[0]) && validTerminalSegment(decoded[1]) {
+			return u, nil
+		}
 	case "kb":
 		return u, nil
 	case "file":
@@ -284,18 +292,78 @@ func parseAssistantOpen(target string) (*url.URL, error) {
 	return nil, errors.New("open: the target has the wrong kind or number of path segments")
 }
 
+// validTerminalSegment bounds a machine id or an extension terminal target id in a terminal link (#16741).
+func validTerminalSegment(s string) bool {
+	if len(s) == 0 || len(s) > 128 || s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || r == '/' || r == '\\' || r == '?' || r == '#' {
+			return false
+		}
+	}
+	return true
+}
+
+// validExtensionIDSegment accepts an extension id: lowercase alphanumerics, then also '_' and '-', at most 32 bytes.
+func validExtensionIDSegment(s string) bool {
+	if len(s) == 0 || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !alnum {
+				return false
+			}
+			continue
+		}
+		if !alnum && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 func CheckAssistantOpen(target string) error {
 	_, err := parseAssistantOpen(target)
 	return err
 }
 
-// CheckExtensionOpen accepts the two internal destinations a full extension page may open: a Persona session
-// (persona://session/<machine>/<session>) and a to-do (persona://task/<id>). It applies the same structural checks as
-// CheckAssistantOpen; every other kind stays assistant-only.
+// CheckExtensionOpen accepts the internal destinations a full extension page may open: a Persona session
+// (persona://session/<machine>/<session>), a to-do (persona://task/<id>), a computer's native terminal
+// (persona://terminal/<machine_id>, which the app opens only after the owner confirms) and an extension's own
+// interactive terminal (persona://ext-terminal/<ext_id>/<target_id>, #16741). It applies the same structural checks
+// as CheckAssistantOpen; every other kind stays assistant-only.
 func CheckExtensionOpen(target string) error {
+	return CheckExtensionOpenFor(target, "")
+}
+
+// CheckExtensionOpenFor is CheckExtensionOpen bound to the owning extension: when extID is not empty, an
+// ext-terminal target must name extID, so one extension cannot open another extension's terminal.
+func CheckExtensionOpenFor(target, extID string) error {
 	u, err := parseAssistantOpen(target)
 	if err != nil {
 		return err
+	}
+	if assistantURLScheme(u.Scheme) {
+		switch u.Host {
+		case "terminal":
+			return nil
+		case "ext-terminal":
+			if extID == "" {
+				return nil
+			}
+			parts := strings.Split(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
+			if len(parts) != 2 {
+				return errors.New("open: invalid ext-terminal target")
+			}
+			if got, err := url.PathUnescape(parts[0]); err != nil || got != extID {
+				return errors.New("open: ext-terminal target must name the current extension")
+			}
+			return nil
+		}
 	}
 	return checkEntityOpen(u)
 }
@@ -323,10 +391,10 @@ func checkEntityOpen(u *url.URL) error {
 }
 
 func AssistantOnlyAction(a *Action) bool {
-	return assistantOnlyAction(a, false)
+	return assistantOnlyAction(a, false, "")
 }
 
-func assistantOnlyAction(a *Action, keepPageNavigation bool) bool {
+func assistantOnlyAction(a *Action, keepPageNavigation bool, extID string) bool {
 	if a == nil {
 		return false
 	}
@@ -338,16 +406,22 @@ func assistantOnlyAction(a *Action, keepPageNavigation bool) bool {
 	}
 	// A full extension page may navigate to the two internal destinations below (review of #14617): its own
 	// rendering stays declarative, and a tap only routes. Every other assistant-only open target stays stripped.
-	return !(keepPageNavigation && CheckExtensionOpen(a.Open) == nil)
+	return !(keepPageNavigation && CheckExtensionOpenFor(a.Open, extID) == nil)
 }
 
-func StripAssistantFields(v *View) []string { return stripAssistantFields(v, false) }
+func StripAssistantFields(v *View) []string { return stripAssistantFields(v, false, "") }
 
 // StripAssistantFieldsForPage is StripAssistantFields for a full extension page (extension_page/plugin_page and
 // nav_page): it keeps an action whose only assistant-only field is an open of a persona session or to-do.
-func StripAssistantFieldsForPage(v *View) []string { return stripAssistantFields(v, true) }
+func StripAssistantFieldsForPage(v *View) []string { return stripAssistantFields(v, true, "") }
 
-func stripAssistantFields(v *View, keepPageNavigation bool) []string {
+// StripAssistantFieldsForExtensionPage is StripAssistantFieldsForPage bound to extID, so an ext-terminal open that
+// names another extension is stripped (#16741).
+func StripAssistantFieldsForExtensionPage(v *View, extID string) []string {
+	return stripAssistantFields(v, true, extID)
+}
+
+func stripAssistantFields(v *View, keepPageNavigation bool, extID string) []string {
 	var dropped []string
 	drop := func(name string) {
 		for _, old := range dropped {
@@ -376,20 +450,32 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 		drop("needs_look")
 		v.NeedsLook = false
 	}
-	if v.Search != nil && assistantOnlyAction(&v.Search.Action, keepPageNavigation) {
+	filterViewActions(v, func(action *Action) bool {
+		if !assistantOnlyAction(action, keepPageNavigation, extID) {
+			return false
+		}
 		drop("assistant_action")
+		return true
+	}, func() { drop("html") })
+	return dropped
+}
+
+func StripCopyActions(v *View) {
+	filterViewActions(v, func(action *Action) bool { return action != nil && action.Copy != nil }, nil)
+}
+
+func filterViewActions(v *View, remove func(*Action) bool, dropHTML func()) {
+	if v.Search != nil && remove(&v.Search.Action) {
 		v.Search = nil
 	}
-	if v.Filter != nil && assistantOnlyAction(&v.Filter.Action, keepPageNavigation) {
-		drop("assistant_action")
+	if v.Filter != nil && remove(&v.Filter.Action) {
 		v.Filter = nil
 	}
 	filterRowActions := func(in []RowAction) []RowAction {
 		var out []RowAction
 		changed := false
 		for i := range in {
-			if assistantOnlyAction(&in[i].Action, keepPageNavigation) {
-				drop("assistant_action")
+			if remove(&in[i].Action) {
 				if !changed {
 					out = append([]RowAction(nil), in[:i]...)
 					changed = true
@@ -409,8 +495,7 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 		var out []ComposerButton
 		changed := false
 		for i := range in {
-			if assistantOnlyAction(&in[i].Action, keepPageNavigation) {
-				drop("assistant_action")
+			if remove(&in[i].Action) {
 				if !changed {
 					out = append([]ComposerButton(nil), in[:i]...)
 					changed = true
@@ -426,8 +511,7 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 		}
 		return out, true
 	}
-	if v.Tabs != nil && assistantOnlyAction(&v.Tabs.Action, keepPageNavigation) {
-		drop("assistant_action")
+	if v.Tabs != nil && remove(&v.Tabs.Action) {
 		v.Tabs = nil
 	}
 	if v.Review != nil {
@@ -438,8 +522,7 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 				v.Review.Buttons = kept
 			}
 		}
-		if v.Review != nil && assistantOnlyAction(v.Review.Discard, keepPageNavigation) {
-			drop("assistant_action")
+		if v.Review != nil && remove(v.Review.Discard) {
 			v.Review.Discard = nil
 		}
 	}
@@ -447,29 +530,25 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 	for i := range v.Sections {
 		s := &v.Sections[i]
 		hadItems := len(s.Items) > 0
-		if s.More != nil && assistantOnlyAction(&s.More.Action, keepPageNavigation) {
-			drop("assistant_action")
+		if s.More != nil && remove(&s.More.Action) {
 			s.More = nil
 		}
-		if s.Link != nil && assistantOnlyAction(&s.Link.Action, keepPageNavigation) {
-			drop("assistant_action")
+		if s.Link != nil && remove(&s.Link.Action) {
 			s.Link = nil
 		}
 		items := make([]Component, 0, len(s.Items))
 		for _, e := range s.Items {
-			if e.Type == "html" {
-				drop("html")
+			if e.Type == "html" && dropHTML != nil {
+				dropHTML()
 				continue
 			}
-			if assistantOnlyAction(e.Action, keepPageNavigation) {
-				drop("assistant_action")
+			if remove(e.Action) {
 				if e.Type == "button" || e.Type == "segmented" {
 					continue
 				}
 				e.Action = nil
 			}
-			if e.Button != nil && assistantOnlyAction(&e.Button.Action, keepPageNavigation) {
-				drop("assistant_action")
+			if e.Button != nil && remove(&e.Button.Action) {
 				e.Button = nil
 			}
 			if kept, changed := filterComposerButtons(e.Buttons); changed {
@@ -479,72 +558,61 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 				e.Buttons = kept
 			}
 			for _, ap := range []**Action{&e.Expand, &e.Load, &e.Comment, &e.Reply, &e.Context, &e.MarkViewed, &e.Draft, &e.Navigate} {
-				if assistantOnlyAction(*ap, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(*ap) {
 					*ap = nil
 				}
 			}
-			if e.Control != nil && assistantOnlyAction(&e.Control.Action, keepPageNavigation) {
-				drop("assistant_action")
+			if e.Control != nil && remove(&e.Control.Action) {
 				e.Control = nil
 			}
 			e.Actions = filterRowActions(e.Actions)
 			for k := range e.Crumbs {
-				if assistantOnlyAction(e.Crumbs[k].Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Crumbs[k].Action) {
 					e.Crumbs[k].Action = nil
 				}
 			}
 			for k := range e.Tiles {
 				t := &e.Tiles[k]
-				if assistantOnlyAction(t.Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(t.Action) {
 					t.Action = nil
 				}
-				if t.Control != nil && assistantOnlyAction(&t.Control.Action, keepPageNavigation) {
-					drop("assistant_action")
+				if t.Control != nil && remove(&t.Control.Action) {
 					t.Control = nil
 				}
 				t.Actions = filterRowActions(t.Actions)
 			}
-			// a graph's nodes keep their place; only their assistant-only action goes
+			// a graph's nodes keep their place; only their action goes
 			for k := range e.Nodes {
-				if assistantOnlyAction(e.Nodes[k].Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Nodes[k].Action) {
 					e.Nodes[k].Action = nil
 				}
 			}
 			// and so do a scene's pins
 			for k := range e.Pins {
-				if assistantOnlyAction(e.Pins[k].Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Pins[k].Action) {
 					e.Pins[k].Action = nil
 				}
 			}
 			// and a map's markers
 			for k := range e.Markers {
-				if assistantOnlyAction(e.Markers[k].Action, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Markers[k].Action) {
 					e.Markers[k].Action = nil
 				}
 			}
 			for k := range e.Threads {
-				if assistantOnlyAction(e.Threads[k].Reply, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Threads[k].Reply) {
 					e.Threads[k].Reply = nil
 				}
-				if assistantOnlyAction(e.Threads[k].Resolve, keepPageNavigation) {
-					drop("assistant_action")
+				if remove(e.Threads[k].Resolve) {
 					e.Threads[k].Resolve = nil
 				}
 			}
 			items = append(items, e)
 		}
 		s.Items = items
-		if !hadItems || len(items) > 0 || s.Footer != "" || s.More != nil {
+		if !hadItems || len(items) > 0 || s.Footer != "" || s.More != nil || s.Link != nil {
 			sections = append(sections, *s)
 		}
 	}
 	v.Sections = sections
-	return dropped
 }

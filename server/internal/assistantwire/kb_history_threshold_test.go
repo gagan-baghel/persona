@@ -19,3 +19,26 @@ func TestHistoryVerySlowMS(t *testing.T) {
 		}
 	}
 }
+
+func TestHistorySlowFloorMS(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		want   int64
+	}{
+		{`{}`, 0}, {`{"slow_floor_ms":0}`, 0}, {`{"slow_floor_ms":1}`, 1},
+		{`{"slow_floor_ms":60000,"very_slow_ms":0}`, 60000},
+		{`{"slow_floor_ms":3000,"very_slow_ms":3000}`, 3000},
+		{`{"slow_floor_ms":-1}`, -1}, {`{"slow_floor_ms":60001}`, -1},
+		{`{"slow_floor_ms":3001,"very_slow_ms":3000}`, -1},
+	} {
+		var cfg KBHistory
+		err := json.Unmarshal([]byte(`{"sources":{"example":`+tc.source+`}}`), &cfg)
+		if tc.want < 0 {
+			if err == nil {
+				t.Errorf("accepted %s", tc.source)
+			}
+		} else if err != nil || len(cfg.Sources) != 1 || cfg.Sources[0].SlowFloorMS != tc.want {
+			t.Errorf("%s: %+v, %v", tc.source, cfg.Sources, err)
+		}
+	}
+}

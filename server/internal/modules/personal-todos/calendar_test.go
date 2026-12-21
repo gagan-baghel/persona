@@ -1,6 +1,7 @@
 package personaltodos
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -54,6 +55,42 @@ func TestCalendarProjectsCivilDaysAndOrdersRepeatedHours(t *testing.T) {
 	if !slices.Equal(ids(withDone), []modapi.PersonalTodoID{"all-day", "done", "first", "second"}) ||
 		!withDone[1].Done || withDone[1].Reminding {
 		t.Fatalf("calendar with completed items: %+v", withDone)
+	}
+}
+
+// GET /calendar leaves out a task with a schedule (schedule_only: task_plan's supervision deadline, say), as
+// GET /items does, done or not; a personal to-do due at the same moment or on the same day is on it.
+func TestCalendarRouteLeavesOutTasksWithASchedule(t *testing.T) {
+	due := parseTime(t, "2026-12-14T15:00:00Z")
+	at := modapi.PersonalTodoTimeOf(&due)
+	port := listPort{loc: time.UTC, items: []modapi.PersonalTodo{
+		{ID: "task-timed", DueAt: at, ScheduleOnly: true},
+		{ID: "task-all-day", DueDate: "2026-12-14", ScheduleOnly: true},
+		{ID: "task-done", DueDate: "2026-12-14", DoneAt: at, ScheduleOnly: true},
+		{ID: "personal-timed", DueAt: at},
+		{ID: "personal-all-day", DueDate: "2026-12-14"},
+	}}
+	w := httptest.NewRecorder()
+	service{port: port}.calendar(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/calendar?from=2026-12-14&to=2026-12-15&show_done=true", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	var got struct {
+		Entries []struct {
+			ID modapi.PersonalTodoID `json:"id"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]modapi.PersonalTodoID, len(got.Entries))
+	for i, entry := range got.Entries {
+		ids[i] = entry.ID
+	}
+	if !slices.Equal(ids, []modapi.PersonalTodoID{"personal-all-day", "personal-timed"}) ||
+		strings.Contains(w.Body.String(), "schedule_only") {
+		t.Fatalf("calendar %s", w.Body)
 	}
 }
 

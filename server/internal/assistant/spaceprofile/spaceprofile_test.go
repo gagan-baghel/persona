@@ -64,15 +64,6 @@ func mustSupervisorID(t *testing.T, raw string) spaceprofile.SupervisorID {
 	return v
 }
 
-func mustSupervisionOption(t *testing.T, raw string) spaceprofile.SupervisionOption {
-	t.Helper()
-	v, f := outcome.Unpack(spaceprofile.ParseSupervisionOption(raw))
-	if f != nil {
-		t.Fatalf("ParseSupervisionOption(%q): %v", raw, f)
-	}
-	return v
-}
-
 func TestParseValues(t *testing.T) {
 	if !mustSlug(t, "").IsMain() {
 		t.Fatal("empty slug should be main")
@@ -99,7 +90,7 @@ func TestParseValues(t *testing.T) {
 	}
 }
 
-func TestSupervisionResolution(t *testing.T) {
+func TestLegacySupervisorID(t *testing.T) {
 	if !mustSupervisorID(t, "").IsNone() {
 		t.Fatal("empty supervisor id should be none")
 	}
@@ -111,34 +102,6 @@ func TestSupervisionResolution(t *testing.T) {
 		if _, f := outcome.Unpack(spaceprofile.ParseSupervisorID(bad)); f == nil {
 			t.Errorf("ParseSupervisorID(%q) succeeded, want invalid", bad)
 		}
-	}
-
-	if !mustSupervisionOption(t, "none").IsNone() {
-		t.Fatal("supervision=none should be SupervisionOptionNone")
-	}
-	for _, enabled := range []string{"leaders", "routine", ""} {
-		if mustSupervisionOption(t, enabled).IsNone() {
-			t.Errorf("supervision=%q should allow a supervisor override", enabled)
-		}
-	}
-
-	if got := spaceprofile.ResolveSupervisor(spaceprofile.SupervisionOptionEnabled(), lead); !got.IsSame(lead) {
-		t.Fatalf("enabled supervision should keep override supervisor, got %v", got)
-	}
-	if got := spaceprofile.ResolveSupervisor(spaceprofile.SupervisionOptionNone(), lead); !got.IsNone() {
-		t.Fatalf("none supervision should suppress override supervisor, got %v", got)
-	}
-	if got := spaceprofile.ResolveSupervisor(spaceprofile.SupervisionOptionEnabled(), spaceprofile.SupervisorIDNone()); !got.IsNone() {
-		t.Fatalf("missing override should stay none, got %v", got)
-	}
-
-	prof := spaceprofile.NewProfile(mustSlug(t, "qa-notes"), mustRel(t, "tracks/qa-notes"), spaceprofile.WorkdirRootDefault(), lead)
-	if !prof.HasSupervisor() {
-		t.Fatal("profile with supervisor should report HasSupervisor")
-	}
-	unsupervised := spaceprofile.NewProfile(mustSlug(t, "qa-notes"), mustRel(t, "tracks/qa-notes"), spaceprofile.WorkdirRootDefault(), spaceprofile.SupervisorIDNone())
-	if unsupervised.HasSupervisor() {
-		t.Fatal("profile without supervisor should not report HasSupervisor")
 	}
 }
 
@@ -204,11 +167,10 @@ func TestListScopeDefaultsAndExplicitOverrides(t *testing.T) {
 
 func TestJudgeAgentWorkdir(t *testing.T) {
 	stateDirs := []spaceprofile.StateDirName{mustStateDir(t, ".persona"), mustStateDir(t, ".legacy-state")}
-	noSup := spaceprofile.SupervisorIDNone()
 	profiles := []spaceprofile.Profile{
-		spaceprofile.NewProfile(mustSlug(t, "qa-notes"), mustRel(t, "tracks/qa-notes"), spaceprofile.WorkdirRootDefault(), noSup),
-		spaceprofile.NewProfile(mustSlug(t, "qa-custom"), mustRel(t, "tracks/qa-custom"), mustRoot(t, "agents/sandbox"), noSup),
-		spaceprofile.NewProfile(mustSlug(t, "qa-reloc"), mustRel(t, "custom-spaces/reloc"), spaceprofile.WorkdirRootDefault(), noSup),
+		spaceprofile.NewProfile(mustSlug(t, "qa-notes"), mustRel(t, "tracks/qa-notes"), spaceprofile.WorkdirRootDefault()),
+		spaceprofile.NewProfile(mustSlug(t, "qa-custom"), mustRel(t, "tracks/qa-custom"), mustRoot(t, "agents/sandbox")),
+		spaceprofile.NewProfile(mustSlug(t, "qa-reloc"), mustRel(t, "custom-spaces/reloc"), spaceprofile.WorkdirRootDefault()),
 	}
 	layout := spaceprofile.NewHostLayout(opt.Some(mustPath(t, "/state")), stateDirs, profiles)
 
@@ -221,6 +183,11 @@ func TestJudgeAgentWorkdir(t *testing.T) {
 		{"assistant root", "/home/me/.persona/assistant", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"assistant legacy state", "/home/me/.legacy-state/assistant", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"assistant manager dir", "/home/me/.persona/assistant-m-0a1b", spaceprofile.WorkdirVerdictRejectAssistant()},
+		{"mixed case state", "/home/me/.PERSONA/AssISTant/child", spaceprofile.WorkdirVerdictRejectAssistant()},
+		{"mixed custom root", "/STATE/Assistant-M-AB/new/child", spaceprofile.WorkdirVerdictRejectAssistant()},
+		{"nested assistant", "/state/assistant/tmp/a", spaceprofile.WorkdirVerdictRejectAssistant()},
+		{"manager child", "/state/assistant-m-ab/work/a", spaceprofile.WorkdirVerdictRejectAssistant()},
+		{"sibling", "/state/assistant-tools/tmp", spaceprofile.WorkdirVerdictAllow()},
 		{"assistant dot", "/home/me/.persona/assistant/.", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"assistant custom data dir", "/state/assistant", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"assistant custom data dir manager", "/state/assistant-m-abc", spaceprofile.WorkdirVerdictRejectAssistant()},
@@ -284,9 +251,65 @@ func TestZeroDefects(t *testing.T) {
 	var zeroDir spaceprofile.DirPath
 	var zeroLayout spaceprofile.HostLayout
 	wantDefect(t, "zero DirPath", func() { _ = spaceprofile.JudgeAgentWorkdir(zeroDir, zeroLayout) })
-	var zeroOpt spaceprofile.SupervisionOption
-	wantDefect(t, "zero SupervisionOption", func() { _ = zeroOpt.IsNone() })
-	wantDefect(t, "ResolveSupervisor zero option", func() { _ = spaceprofile.ResolveSupervisor(zeroOpt, spaceprofile.SupervisorIDNone()) })
 	var zeroProf spaceprofile.Profile
-	wantDefect(t, "zero Profile", func() { _ = zeroProf.HasSupervisor() })
+	wantDefect(t, "zero Profile", func() { zeroProf.Accept(nil) })
+}
+
+type workdirScan struct {
+	owner   spaceprofile.Slug
+	verdict spaceprofile.WorkdirVerdict
+}
+
+func (s *workdirScan) VisitWorkdir(owner spaceprofile.Slug, v spaceprofile.WorkdirVerdict) {
+	s.owner, s.verdict = owner, v
+}
+
+func TestJudgeAgentWorkdirForCaller(t *testing.T) {
+	caller := mustSlug(t, "example-space")
+	layout := spaceprofile.NewHostLayout(opt.None[spaceprofile.DirPath](), []spaceprofile.StateDirName{mustStateDir(t, ".persona"), mustStateDir(t, ".legacy-state")}, nil)
+	for _, state := range []string{".persona", ".legacy-state"} {
+		for path, want := range map[string]spaceprofile.WorkdirVerdict{
+			"tracks/example-space":          spaceprofile.WorkdirVerdictRejectSpaceRoot(),
+			"tracks/example-space/notes":    spaceprofile.WorkdirVerdictRejectOutsideSpaceWorkdir(),
+			"tracks/example-space/work/new": spaceprofile.WorkdirVerdictAllow(),
+			"tracks/other-space/work":       spaceprofile.WorkdirVerdictRejectCrossSpace(),
+			"assistant":                     spaceprofile.WorkdirVerdictRejectAssistant(),
+			"repository":                    spaceprofile.WorkdirVerdictAllow(),
+		} {
+			var got workdirScan
+			spaceprofile.JudgeAgentWorkdirForCaller(mustPath(t, "/home/me/"+state+"/"+path), caller, layout).Accept(&got)
+			owner, v := got.owner, got.verdict
+			if v != want || owner.IsSame(caller) != (path == "tracks/example-space" || path == "tracks/example-space/notes" || path == "tracks/example-space/work/new") {
+				t.Errorf("%s: owner %v verdict %v", path, owner, v)
+			}
+		}
+	}
+}
+
+func TestWorkdirRequiresMatchingSpace(t *testing.T) {
+	caller := mustSlug(t, "space-a")
+	layout := spaceprofile.NewHostLayout(opt.None[spaceprofile.DirPath](), []spaceprofile.StateDirName{mustStateDir(t, ".persona"), mustStateDir(t, ".legacy-state")}, []spaceprofile.Profile{
+		spaceprofile.NewProfile(caller, mustRel(t, "tracks/space-a"), spaceprofile.WorkdirRootDefault()),
+	})
+	for _, state := range []string{".persona", ".legacy-state"} {
+		for _, tc := range []struct {
+			caller      spaceprofile.Slug
+			slug, child string
+			want        spaceprofile.WorkdirVerdict
+		}{
+			{spaceprofile.SlugMain(), "space-a", "work", spaceprofile.WorkdirVerdictRejectCrossSpace()},
+			{caller, "space-ab", "work", spaceprofile.WorkdirVerdictRejectCrossSpace()},
+			{caller, "space-a", "work/new", spaceprofile.WorkdirVerdictAllow()},
+			{caller, "space-a", "work/.claude/new", spaceprofile.WorkdirVerdictRejectOutsideSpaceWorkdir()},
+			{caller, "space-a", "work/.space", spaceprofile.WorkdirVerdictRejectOutsideSpaceWorkdir()},
+			{caller, "space-a", "work/CLAUDE.md", spaceprofile.WorkdirVerdictRejectOutsideSpaceWorkdir()},
+		} {
+			path := "/home/me/" + state + "/tracks/" + tc.slug + "/" + tc.child
+			var got workdirScan
+			spaceprofile.JudgeAgentWorkdirForCaller(mustPath(t, path), tc.caller, layout).Accept(&got)
+			if got.verdict != tc.want || !got.owner.IsSame(mustSlug(t, tc.slug)) {
+				t.Errorf("%s: got %+v, want owner %s and %v", path, got, tc.slug, tc.want)
+			}
+		}
+	}
 }

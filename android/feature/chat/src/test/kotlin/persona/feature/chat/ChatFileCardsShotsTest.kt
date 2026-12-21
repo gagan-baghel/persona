@@ -104,6 +104,12 @@ class ChatFileCardsShotsTest {
         rule.onNodeWithText("24.1 MB · 1:12").assertExists()
         rule.onNodeWithText("录屏 11-05.mov").performClick()
         assertEquals(listOf("/Users/me/.persona/uploads/screen.mov"), opened)
+        // Two or more non-picture files fold under one "4 个文件" row until opened (#25663).
+        rule.onNodeWithTag("reply-files-fold").assertExists()
+        rule.onNodeWithText("4 个文件").assertExists()
+        rule.onNodeWithText("Word 文档").assertDoesNotExist()
+        rule.onNodeWithTag("reply-files-fold").performClick()
+        rule.waitForIdle()
         // Documents as cards with their kind, the log stays a chip.
         rule.onNodeWithText("Word 文档").assertExists()
         rule.onNodeWithText("run.log").assertExists()

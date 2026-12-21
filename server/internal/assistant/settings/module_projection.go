@@ -45,7 +45,8 @@ func (changes *ModuleChanges) Features(ctx context.Context, features []string) [
 
 func (changes *ModuleChanges) PrepareSwitch(ctx context.Context, host moduleSwitchHost, raw json.RawMessage) (*ModuleReplacement, string, error) {
 	store, snapshot := host.Store(), host.ModuleSnapshot(ctx)
-	proposal, err := changes.Prepare(ctx, store, snapshot.Kernel(), raw)
+	catalog := snapshot.Kernel()
+	proposal, err := changes.Prepare(ctx, store, catalog, raw)
 	if err != nil {
 		return nil, "", err
 	}
@@ -54,6 +55,12 @@ func (changes *ModuleChanges) PrepareSwitch(ctx context.Context, host moduleSwit
 	}
 	if store == nil {
 		return nil, "", errors.New("no database on this hub")
+	}
+	if catalog != nil {
+		proposal.names = make(map[string]string)
+		for _, info := range catalog.Manifests() {
+			proposal.names[info.ID] = info.Title
+		}
 	}
 	return &proposal, "", nil
 }

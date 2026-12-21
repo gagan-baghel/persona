@@ -32,7 +32,6 @@ internal object AssistantCardPresentation {
         val chosen = answer?.takeUnless { it.kind == ExtensionViewActionKind.HTML }?.action
         val sent = answer?.values.orEmpty()
         fun replies(id: String?) = id != null && card.actions[id]?.answers == true
-        fun mark(item: ExtensionViewItem) = if (item.action?.id == chosen) item.copy(badge = chosenBadge) else item
         val sections = page.sections.map { section ->
             val more = section.more?.takeIf { it.action.id.isNotEmpty() }?.let { m ->
                 ExtensionViewItem("button", title = m.title?.takeIf { it.isNotBlank() } ?: words.more, action = m.action)
@@ -40,7 +39,13 @@ internal object AssistantCardPresentation {
             section.copy(more = null, items = (section.items + listOfNotNull(more)).mapNotNull { item ->
                 if (!locked) return@mapNotNull item
                 when (item.type) {
-                    "row" -> if (replies(item.action?.id)) mark(item).copy(action = null) else item
+                    "row" -> {
+                        val keptActions = item.actions?.filterNot { replies(it.action.id) }?.takeIf { it.isNotEmpty() }
+                        val chosenHere = item.action?.id == chosen || item.actions.orEmpty().any { it.action.id == chosen }
+                        val marked = if (chosenHere) item.copy(badge = chosenBadge) else item
+                        val withoutReply = if (replies(item.action?.id)) marked.copy(action = null) else marked
+                        if (keptActions != item.actions) withoutReply.copy(actions = keptActions) else withoutReply
+                    }
                     "button" -> when {
                         !replies(item.action?.id) -> item
                         item.action?.id == chosen -> ExtensionViewItem("row", title = item.title, badge = chosenBadge, visible = item.visible)

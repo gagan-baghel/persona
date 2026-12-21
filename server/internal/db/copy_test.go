@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"errors"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +29,9 @@ func TestCopyTables(t *testing.T) {
 	}
 	defer to.Close()
 	for _, q := range []string{
+		`INSERT INTO assistant_space_docs(slug,content,digest,epoch) VALUES('qa-plain','',repeat('a',64),repeat('b',32))`,
+		`INSERT INTO assistant_space_node_sync(slug,machine_id,digest) VALUES('qa-plain','node-a',repeat('a',64))`,
+		`INSERT INTO assistant_space_doc_history(slug,revision,content,digest) VALUES('qa-plain',1,'',repeat('a',64))`,
 		`INSERT INTO todos (id, title, notes) VALUES ('t1', '早报', 'a line
 and a tab	and a \ backslash')`,
 		`INSERT INTO todo_agents (todo_id, machine_id, session_id) VALUES ('t1', 'm', 's')`,
@@ -42,6 +47,11 @@ and a tab	and a \ backslash')`,
 	rep, err := CopyTables(ctx, from, to, t.Logf)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, table := range []string{"assistant_space_docs", "assistant_space_doc_history", "assistant_space_node_sync"} {
+		if rep.Rows[table] != 1 {
+			t.Fatalf("missing copy of %s", table)
+		}
 	}
 	if rep.Rows["todos"] != 1 || rep.Rows["todo_agents"] != 1 || rep.Rows["settings"] != 1 || rep.Rows["manager_outbox"] != 1 {
 		t.Fatalf("copied %v", rep.Rows)
@@ -407,5 +417,78 @@ func TestCopyTablesExemptsStatementTimeoutAndRestoresPoolDefault(t *testing.T) {
 		if err := d.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil || one != 1 {
 			t.Fatalf("%s pool recovery after 57014: one=%d err=%v", name, one, err)
 		}
+	}
+}
+
+func TestIdentityBindsResolvedMigrationSchema(t *testing.T) {
+	ctx := t.Context()
+	raw := migratedDatabase(t, ManagerSet)
+	attach := func(path string) *DB {
+		t.Helper()
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("search_path", path)
+		u.RawQuery = q.Encode()
+		d, err := Attach(ctx, u.String(), ManagerSet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Close)
+		return d
+	}
+	public := attach("public")
+	if _, err := public.pool.Exec(ctx, "CREATE SCHEMA other"); err != nil {
+		t.Fatal(err)
+	}
+	var legacy string
+	if err := public.QueryRow(ctx, "SELECT system_identifier::text || '/' || current_database() FROM pg_control_system()").Scan(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	shadow := attach("other,public")
+	if id, err := shadow.Identity(ctx); err != nil || id != legacy {
+		t.Fatalf("public ledger identity = %q, %v, want %q", id, err, legacy)
+	}
+	other := attach("other")
+	if id, err := other.Identity(ctx); err != nil || id == legacy {
+		t.Fatalf("different schema identity = %q, %v", id, err)
+	}
+	if _, err := CopyTables(ctx, public, other, nil); !errors.Is(err, ErrSameDatabase) {
+		t.Fatalf("same physical database copy: %v", err)
+	}
+	if _, err := public.pool.Exec(ctx, "CREATE TABLE other.schema_migrations (LIKE public.schema_migrations INCLUDING ALL)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shadow.Identity(ctx); err == nil {
+		t.Fatal("ambiguous target schema accepted")
+	}
+}
+
+func TestStandaloneStepChecksTargetInsideTransaction(t *testing.T) {
+	ctx := t.Context()
+	d, err := Attach(ctx, migratedDatabase(t, ManagerSet), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	id, err := d.Identity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := ControlledMigration{
+		Track: ManagerMigrationTrack(), ID: "target-check", FromGeneration: 1,
+		Transform: func(context.Context, MigrationSQL) error { t.Fatal("wrong target reached transform"); return nil },
+		Assert:    func(context.Context, MigrationSQL) error { return nil },
+	}
+	if _, err := ApplyControlledMigration(ctx, d, m.ForStandaloneManager(id+"/other"), nil); !errors.Is(err, ErrMigrationPrerequisite) {
+		t.Fatalf("wrong schema: %v", err)
+	}
+	if _, err := d.pool.Exec(ctx, "CREATE SCHEMA hidden; CREATE TABLE hidden.device_tokens (id int)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyControlledMigration(ctx, d, m.ForStandaloneManager(id), nil); err == nil || !strings.Contains(err.Error(), "separate database") {
+		t.Fatalf("shared database: %v", err)
 	}
 }

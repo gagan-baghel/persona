@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { edge, enabled, step } from "./menu-model";
 import { cx } from "./atoms";
 
 /** Where the chosen segment sits inside the track, in the track's own pixels. */
@@ -14,13 +15,16 @@ export function selectedBox(track: HTMLElement): ThumbBox | null {
 /** A radio group's keys (Segmented's, #24539): Arrow keys, Home and End choose the segment they reach and move the focus
  *  to it, one keyboard stop for the whole row (the chosen segment has tabIndex 0, the others -1). `choose` gets the
  *  reached segment's index; the focus goes to that `[role="radio"]` among the pressed one's siblings. */
-export function onSegmentKey(e: React.KeyboardEvent<HTMLElement>, i: number, n: number, choose: (j: number) => void) {
+export function onSegmentKey(e: React.KeyboardEvent<HTMLElement>, i: number, _n: number, choose: (j: number) => void) {
   const k = e.key;
-  const j = k === "ArrowRight" || k === "ArrowDown" ? (i + 1) % n : k === "ArrowLeft" || k === "ArrowUp" ? (i - 1 + n) % n : k === "Home" ? 0 : k === "End" ? n - 1 : -1;
-  if (j < 0) return;
+  const dir = k === "ArrowRight" || k === "ArrowDown" ? 1 : k === "ArrowLeft" || k === "ArrowUp" ? -1 : 0;
+  if (!dir && k !== "Home" && k !== "End") return;
+  const rows = Array.from(e.currentTarget.parentElement?.querySelectorAll<HTMLElement>(':scope > [role="radio"]') ?? []);
+  const j = dir ? step(rows, i, dir) : edge(rows, k === "End");
   e.preventDefault();
+  if (j < 0 || !enabled(rows[j])) return;
   choose(j);
-  e.currentTarget.parentElement?.querySelectorAll<HTMLElement>(':scope > [role="radio"]')[j]?.focus();
+  rows[j]!.focus();
 }
 
 /** The track every segmented control draws (#3559, after Moshi): a ~7% ink bed with one thumb that slides under the
@@ -38,28 +42,30 @@ export function SegmentedTrack({ role, label, className, thumbClassName, childre
   const [box, setBox] = useState<ThumbBox | null>(null);
   const [ready, setReady] = useState(false);
 
-  // Measure after every render (the chosen segment, the labels, a wrapped row may all have changed) and whenever the
-  // track or a segment is resized (fonts arriving, a hidden panel being shown).
+  // Measured when another segment is chosen, when the track or a segment is resized (labels, a wrapped row, fonts
+  // arriving, a hidden panel being shown) and when segments come, go or move. Not after every render: reading the box
+  // makes the browser lay out the whole page, and a parent that re-renders on every update (the sidebar) paid that
+  // each time (#36378). Finding the chosen segment reads no layout.
+  const chosen = useRef<Element | null>(null);
   useLayoutEffect(() => {
     const track = ref.current;
-    if (!track) return;
+    const el = track?.querySelector(':scope > [data-selected="true"]') ?? null;
+    if (!track || el === chosen.current) return;
+    chosen.current = el;
+    const next = selectedBox(track);
+    setBox((prev) => (prev && next && prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h ? prev : next));
+  });
+  // One ResizeObserver per mounted track. Segments that come and go are followed through a MutationObserver on the
+  // track's child list, so a parent re-render (new `children` elements, same segments) no longer disconnects and
+  // re-observes everything: each observe() delivers an initial callback that forces layout.
+  useLayoutEffect(() => {
+    const track = ref.current;
+    if (!track || typeof ResizeObserver === "undefined") return;
     const measure = () => {
       const next = selectedBox(track);
       setBox((prev) => (prev && next && prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h ? prev : next));
     };
-    measure();
-  });
-  // One ResizeObserver per mounted track. Segments that come and go are followed through a MutationObserver on the
-  // track's child list, so a parent re-render (new `children` elements, same segments) no longer disconnects and
-  // re-observes everything: each observe() delivers an initial callback that forces layout, and the layout effect
-  // above already measures after every render.
-  useLayoutEffect(() => {
-    const track = ref.current;
-    if (!track || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      const next = selectedBox(track);
-      setBox((prev) => (prev && next && prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h ? prev : next));
-    });
+    const ro = new ResizeObserver(measure);
     ro.observe(track);
     for (const c of Array.from(track.children)) ro.observe(c);
     const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
@@ -67,6 +73,8 @@ export function SegmentedTrack({ role, label, className, thumbClassName, childre
         for (const n of Array.from(r.removedNodes)) if (n instanceof Element) ro.unobserve(n);
         for (const n of Array.from(r.addedNodes)) if (n instanceof Element && n.parentNode === track) ro.observe(n);
       }
+      // a segment that went or moved can shift the chosen one without resizing anything
+      measure();
     });
     mo?.observe(track, { childList: true });
     return () => {

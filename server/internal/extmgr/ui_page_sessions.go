@@ -37,6 +37,7 @@ type pageProcess interface {
 	Call(context.Context, string, any, any) error
 	Hold() func()
 	Generation() uint64
+	Result() (extension.InitializeResult, bool)
 }
 type pageNative struct {
 	Generation string          `json:"generation"`
@@ -337,7 +338,8 @@ func (h *Manager) uiStream(ctx context.Context, call extwire.UIStreamCall) (json
 			return nil, pageError("stale")
 		}
 		ps.mu.Unlock()
-		cctx, cancel := context.WithTimeout(ctx, uiActionCallBudget(s.extension, s.contribution, event.Action))
+		initialized, _ := s.process.Result()
+		cctx, cancel := context.WithTimeout(ctx, uiActionCallBudget(s.extension, s.contribution, event.Action, initialized.HostCapabilities))
 		// The native render revision is independent of the emitted wire revision.
 		var result uiPageEventReply
 		result, err = buswire.Call(cctx, s.process, uiPageEventMethod, uiPageEventParams{Session: s.id, Ticket: randomHex(16), Interaction: uiPageInteraction{

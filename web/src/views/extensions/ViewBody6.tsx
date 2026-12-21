@@ -11,7 +11,7 @@ import {
   type UIGauge, type UIImageSource, type UIRowAction, type UIRowControl, type UISpark, type UITile,
 } from "../../lib/extension-ui-v6";
 import { t } from "../../i18n";
-import { useSignedURL } from "../../lib/url-sign";
+import { useSignedURL } from "../../lib/url-sign-reads";
 import { Button, cx, Dialog, Menu, Pill, Spinner, Switch } from "../../ui/atoms";
 import { SignedImg } from "../../ui/SignedImg";
 import { Icon, type IconName } from "../../ui/icons";
@@ -143,7 +143,7 @@ function Stepper({ control: c, value, label, disabled, slow, onSend }: { control
       <button type="button" className={btn} disabled={disabled || atMin} aria-label={t("extensions-viewbody.decrease", { name: label })} onClick={() => bump(-1)}>
         <Icon name="minus" size={13} stroke={2.2} />
       </button>
-      <span aria-live="polite" className="min-w-[56px] text-center text-[13px] whitespace-nowrap text-ink tabular-nums">
+      <span aria-live="polite" className="min-w-[56px] text-center text-meta whitespace-nowrap text-ink tabular-nums">
         {controlText(c, shown)}
       </span>
       <button type="button" className={btn} disabled={disabled || atMax} aria-label={t("extensions-viewbody.increase", { name: label })} onClick={() => bump(1)}>
@@ -201,7 +201,7 @@ export function useRowMenu(actions: UIRowAction[] | undefined, glyphs: Record<st
   const items: MenuItem[] = (actions ?? []).map((a, i) => ({
     key: `${i}:${a.title}`,
     label: a.title,
-    icon: glyphOf(a.icon, glyphs),
+    icon: glyphOf(a.icon, glyphs) ?? (a.action.copy ? "copy" : undefined),
     danger: a.role === "destructive",
     divider: a.role === "destructive" && i > 0,
     onSelect: () => onPress(a.action, a.role === "destructive"),
@@ -287,7 +287,7 @@ export function ImageItem({ item, compact, onImageFailed }: { item: UIItem; comp
         {broken ? (
           <div role="img" aria-label={alt} className="flex size-full flex-col items-center justify-center gap-1.5 px-4 text-center text-ink-3">
             <Icon name="image" size={18} />
-            <span className="line-clamp-2 text-[11.5px]">{alt}</span>
+            <span className="line-clamp-2 text-submeta">{alt}</span>
           </div>
         ) : zoom ? (
           <button type="button" onClick={() => setOpen(true)} aria-label={t("extensions-viewbody.view_image", { alt })} className="block size-full cursor-zoom-in">
@@ -297,7 +297,7 @@ export function ImageItem({ item, compact, onImageFailed }: { item: UIItem; comp
           img
         )}
       </div>
-      {item.caption && <figcaption className="mt-1.5 text-[11.5px] leading-relaxed break-words text-ink-3">{item.caption}</figcaption>}
+      {item.caption && <figcaption className="mt-1.5 text-submeta leading-relaxed break-words text-ink-3">{item.caption}</figcaption>}
       {open && src && (
         <Suspense fallback={null}>
           <ImageViewer images={[{ id: item.key ?? src, src, label: alt }]} start={0} onClose={() => setOpen(false)} />
@@ -402,7 +402,7 @@ export function Carousel({ item, compact, ...h }: TileHandlers & { item: UIItem;
   const arrow = "absolute top-1/2 z-[1] hidden size-8 -translate-y-1/2 items-center justify-center rounded-full bg-surface text-ink-2 shadow-raised transition-opacity [@media(hover:hover)]:flex opacity-0 group-hover/carousel:opacity-100 focus-visible:opacity-100";
   return (
     <div className={cx(compact ? "py-2" : "")}>
-      {item.title && <h4 className={cx("mb-1.5 truncate px-1 text-[12.5px] font-medium text-ink-2", compact && "px-4")}>{item.title}</h4>}
+      {item.title && <h4 className={cx("mb-1.5 truncate px-1 text-tree-row font-medium text-ink-2", compact && "px-4")}>{item.title}</h4>}
       <div className="group/carousel relative">
         <div
           ref={box}
@@ -466,8 +466,8 @@ function TileView({ tile, compact, glyphs, busy, onPress, canPress, ...h }: Tile
             <Icon name={glyph ?? "extension"} size={16} stroke={on ? 2.2 : 1.9} />
           </span>
         )}
-        <span className="truncate text-[13px] font-medium text-ink">{tile.title}</span>
-        {tile.subtitle && <span className="truncate text-[11.5px] text-ink-3">{tile.subtitle}</span>}
+        <span className="truncate text-meta font-medium text-ink">{tile.title}</span>
+        {tile.subtitle && <span className="truncate text-submeta text-ink-3">{tile.subtitle}</span>}
         {(tile.value || tile.spark) && (
           <span className="mt-1 flex min-w-0 items-end gap-2">
             {tile.value && <span className="min-w-0 flex-1 truncate text-[15px] leading-tight font-semibold text-ink tabular-nums">{tile.value}</span>}
@@ -519,7 +519,7 @@ function TileView({ tile, compact, glyphs, busy, onPress, canPress, ...h }: Tile
 // ── fields ──────────────────────────────────────────────
 
 const fieldClass =
-  "h-8 rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+  "h-8 rounded-control bg-field px-2.5 text-tree-row text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
 
 /** date, time, datetime: the browser's own pickers, whose values are the wire's (YYYY-MM-DD, HH:MM, YYYY-MM-DDTHH:MM). */
 export function DateInput({ id, item, value, locked, onChange }: { id: string; item: UIItem; value: string; locked?: boolean; onChange: (v: string) => void }) {
@@ -577,7 +577,7 @@ export function MultiChoice({ id, item, value, locked, onChange }: { id: string;
               disabled={locked}
               onClick={() => toggle(c.value)}
               className={cx(
-                "flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] transition-[background-color,box-shadow,color] duration-150 disabled:opacity-60",
+                "flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-label transition-[background-color,box-shadow,color] duration-150 disabled:opacity-60",
                 on ? "bg-accent-tint font-medium text-accent-ink shadow-[inset_0_0_0_1px_var(--accent)]" : "text-ink-2 shadow-hairline hover:bg-hover",
               )}
             >
@@ -595,7 +595,7 @@ export function MultiChoice({ id, item, value, locked, onChange }: { id: string;
     <>
       <button id={id} type="button" disabled={locked} onClick={() => setOpen(true)} className={cx(fieldClass, "flex w-full max-w-[320px] items-center gap-2 text-left whitespace-nowrap")}>
         <span className="min-w-0 flex-1 truncate">{titles.length ? titles.join(t("extensions-viewbody.list_sep")) : <span className="text-ink-3">{t("extensions-viewbody.none_chosen")}</span>}</span>
-        <span className="shrink-0 text-[11.5px] text-ink-3 tabular-nums">{t("extensions-viewbody.chosen_count", { count: titles.length })}</span>
+        <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{t("extensions-viewbody.chosen_count", { count: titles.length })}</span>
         <Icon name="chevron" size={12} className="shrink-0 text-ink-3" />
       </button>
       {open && (
@@ -621,7 +621,7 @@ export function MultiChoice({ id, item, value, locked, onChange }: { id: string;
                   role="checkbox"
                   aria-checked={on}
                   onClick={() => toggle(c.value)}
-                  className="flex h-9 w-full items-center gap-2.5 rounded-control px-2 text-left text-[13px] whitespace-nowrap text-ink transition-colors hover:bg-hover"
+                  className="flex h-9 w-full items-center gap-2.5 rounded-control px-2 text-left text-meta whitespace-nowrap text-ink transition-colors hover:bg-hover"
                 >
                   <span className={cx("flex size-4 shrink-0 items-center justify-center rounded-[4px]", on ? "bg-accent text-white" : "shadow-[inset_0_0_0_1.5px_var(--line-strong)]")}>
                     {on && <Icon name="check" size={11} stroke={2.6} />}
@@ -630,7 +630,7 @@ export function MultiChoice({ id, item, value, locked, onChange }: { id: string;
                 </button>
               );
             })}
-            {!shown.length && <p className="px-2 py-3 text-[12px] text-ink-3">{t("extensions-viewbody.no_match")}</p>}
+            {!shown.length && <p className="px-2 py-3 text-label text-ink-3">{t("extensions-viewbody.no_match")}</p>}
           </div>
         </Dialog>
       )}

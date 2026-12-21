@@ -20,8 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-const FeedView = "view"
-
 // ViewStore is kept separate so older test stores fail closed instead of creating non-durable cards.
 type ViewStore interface {
 	CreateAssistantView(context.Context, db.AssistantViewRow, db.FeedRow) error

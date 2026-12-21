@@ -477,7 +477,7 @@ class CompareTests(HelperTestCase):
         tip = "c" * 40
 
         def answer(argv, cwd):
-            at_tip = "/compare/tip/" in str(cwd) + "/"
+            at_tip = "/compare/tip/" in cwd.as_posix() + "/"
             if "base" not in cwd.parts and not at_tip:
                 return 1, "--- FAIL: TestMine (0.0s)\n"
             if argv[-1] == "./internal/assistant":
@@ -539,16 +539,31 @@ class CompareTests(HelperTestCase):
         with self.assertRaises(compare.CompareError):
             self.comparison([self.go_step()], FakeRunner()).compare()
 
+    def test_a_rerun_log_ends_its_lines_with_lf_on_every_os(self):
+        comparison = self.comparison([self.go_step()], FakeRunner())
+        path = Path(comparison.log("go test ./internal/assistant", "--- FAIL: TestMine\nok\n").split("log: ", 1)[1])
+        self.assertEqual(b"# go test ./internal/assistant\n--- FAIL: TestMine\nok\n", path.read_bytes())
+
 
 class RunnerTests(unittest.TestCase):
-    def test_a_go_command_takes_a_slot_outside_its_timeout(self):
+    def test_a_childs_crlf_line_ends_read_as_lf(self):
         with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "crlf.py").write_text("import sys\nsys.stdout.buffer.write(b'one\\r\\ntwo\\n')\n",
+                                                     encoding="utf-8")
+            code, output = compare.Runner()([sys.executable, "crlf.py"], cwd=directory, timeout=30)
+            self.assertEqual((0, "one\ntwo\n"), (code, output))
+
+    def test_a_go_command_takes_a_slot_outside_its_timeout(self):
+        # On Windows the timed-out child can still hold the directory for a moment after timeout returns.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             slot = Path(directory) / "heavy_slot.py"
             slot.write_text("import sys, subprocess\nsys.exit(subprocess.call(sys.argv[sys.argv.index('--') + 1:]))\n")
             runner = compare.Runner(timeout_bin=shutil.which("timeout") or shutil.which("gtimeout"), heavy_slot=slot)
             if not runner.timeout_bin:
                 self.skipTest("GNU timeout not found")
-            code, output = runner([sys.executable, "-c", "print('ran')"], cwd=directory, timeout=30, slot="go")
+            # A script, not -c: Git for Windows' timeout re-reads its command line and drops the quotes in print('ran').
+            (Path(directory) / "ran.py").write_text("print('ran')\n", encoding="utf-8")
+            code, output = runner([sys.executable, "ran.py"], cwd=directory, timeout=30, slot="go")
             self.assertEqual((0, "ran\n"), (code, output))
             code, _ = runner([sys.executable, "-c", "import time; time.sleep(5)"], cwd=directory, timeout=1)
             self.assertEqual(124, code)

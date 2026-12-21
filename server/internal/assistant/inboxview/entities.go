@@ -3,9 +3,9 @@ package inboxview
 import (
 	"cmp"
 
+	"github.com/nwverse/persona/sdk/go/mailwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -21,11 +21,9 @@ func NewEntityContext(title, where, sender, account, preview string) EntityConte
 // SubjectlessMailTitle is the Inbox title stored for an empty mail subject.
 const SubjectlessMailTitle = "（无主题）" // i18n-ignore
 
-var mailSubjectPrefix = lazyre.New(`(?i)^\s*((re|fw|fwd|aw|回复|答复|转发)\s*[:：]\s*|\[[^\]]{1,30}\]\s*)+`) // i18n-ignore
-
 // StripMailSubjectPrefix removes reply, forward, and mailing-list prefixes.
 func StripMailSubjectPrefix(subject string) string {
-	return mailSubjectPrefix.ReplaceAllString(subject, "")
+	return mailwire.StripSubjectPrefix(subject)
 }
 
 // Describe gives the name and source context for the selected entity.

@@ -12,43 +12,44 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// A failed start because of its launcher on that computer suggests the other launchers there, and starts again on one
-// only when someone asks (task_retry's launcher, the app's "Use <launcher> instead"), in the same to-do and workspace
-// (#10365). Machine and launcher names are placeholders.
-
-// terminalPathRefusal is the node's refusal of a start whose new tab could not run the file launcher starts through
-// (a managed launcher's personad, node/shellmiss.go).
+// A new terminal tab could not run the file that starts the launcher (#10365).
 func terminalPathRefusal(launcher, missing string) *rpc.Error {
 	data, _ := json.Marshal(map[string]string{"delivered": "none", "launcher": launcher, "missing": missing, "kind": "no_such_file",
 		"where": "terminal", "pane_shell": "bash"})
 	return &rpc.Error{Code: proto.CodeLauncherMissing, Message: "the new tab's shell (bash) can't run " + missing, Data: data}
 }
 
-// A launcher the terminal could not run suggests plain claude first (the computer has Claude Code), then the
-// computer's other Claude Code launchers, never the failed one or another agent's; a failure that is not the
-// launcher's (an error the hub can't place) suggests none.
 func TestFailedPlanTaskCarriesRetryWith(t *testing.T) {
-	s, f := launcherRetryHub(t)
-	_, p := failOnWork(t, s, f, terminalRefusal(proto.CodeLauncherMissing, "work"))
-	if got := p.Tasks[0].RetryWith; !slices.Equal(got, []string{"claude", "work2"}) {
-		t.Fatalf("retry_with %v, want [claude work2]", got)
-	}
-
-	s, f = launcherRetryHub(t)
-	_, p = failOnWork(t, s, f, errors.New("the disk is full"))
-	if got := p.Tasks[0].RetryWith; len(got) != 0 {
-		t.Fatalf("a failure that is not the launcher's suggests %v", got)
-	}
-	// a missing directory is coded and said by the hub, with no Retry (#24265)
-	s, f = launcherRetryHub(t)
-	todo, p := failOnWork(t, s, f, errors.New("directory /code/app does not exist"))
-	got, _ := s.taskStartFailureOf(t.Context(), todo)
-	if raw, _ := json.Marshal(got); p.Tasks[0].ErrorCode != "directory_missing" || strings.HasPrefix(todo.StartError, "directory ") || !strings.Contains(string(raw), `"machine":"box","retry":false`) {
-		t.Fatalf("missing directory: %q %s", todo.StartError, raw)
+	denied := &rpc.Error{Code: proto.CodeDirectoryUnavailable, Message: "cannot access start directory",
+		Data: json.RawMessage(`{"delivered":"none","directory":"/code/app","retryable":false}`)}
+	for _, tc := range []struct {
+		failure      error
+		folderCode   string
+		alternatives []string
+	}{
+		{terminalRefusal(proto.CodeLauncherMissing, "work"), "", []string{"claude", "work2"}},
+		{errors.New("the disk is full"), "", nil},
+		{errors.New("directory /code/app does not exist"), proto.CodeDirectoryMissing, nil},
+		{denied, proto.CodeDirectoryUnavailable, nil},
+	} {
+		s, f := launcherRetryHub(t)
+		todo, p := failOnWork(t, s, f, tc.failure)
+		if got := p.Tasks[0].RetryWith; !slices.Equal(got, tc.alternatives) {
+			t.Errorf("%v suggests %v, want %v", tc.failure, got, tc.alternatives)
+		}
+		if tc.folderCode != "" {
+			status, body := serveJSON(t, s, "GET", "/api/v1/tasks/"+todo.ID, "en", "")
+			row, _ := body["task"].(map[string]any)
+			failure, _ := row["start_failure"].(map[string]any)
+			if status != 200 || p.Tasks[0].ErrorCode != tc.folderCode || failure["code"] != tc.folderCode || failure["machine"] != "box" || failure["retry"] != false || strings.HasPrefix(todo.StartError, "directory ") {
+				t.Errorf("%s: %d %q %v", tc.folderCode, status, todo.StartError, failure)
+			}
+		}
 	}
 }
 
@@ -70,7 +71,7 @@ func TestReadOnlyStartRefusalOffersRetryToSupervisor(t *testing.T) {
 	}
 	ctx := t.Context()
 	target, _ := json.Marshal(map[string]string{"id": todo.ID})
-	result, err := s.toolTaskGet(ctx, target)
+	result, err := s.toolTaskGet(ctx, "", target)
 	if err != nil || !strings.Contains(result, `"retry_with":["codex"]`) {
 		t.Fatalf("task_get = %s, %v", result, err)
 	}
@@ -240,6 +241,83 @@ func TestToolTaskRetryWithLauncher(t *testing.T) {
 	defer f.mu.Unlock()
 	if last := f.starts[len(f.starts)-1]; last["launcher"] != "claude" {
 		t.Fatalf("started %v", last)
+	}
+}
+
+func TestRetryOnSwitchClearsStaleLauncherChoices(t *testing.T) {
+	s, _ := launcherRetryHub(t)
+	m := Device{ID: "box", Name: "box", Reachable: true, ClaudeVersion: "2.1.300"}
+	stale := func() PlanTask {
+		return PlanTask{Machine: "box", Cwd: "/code/app", Launcher: "agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh", Speed: "fast", Runtime: "agy", Channel: "native", Host: "agy", TodoID: "todo_x", Resolved: &assistantwire.ResolvedLaunchWire{Runtime: "agy", Effort: "xhigh"}}
+	}
+	t.Run("switch drops the old engine binding", func(t *testing.T) {
+		task := stale()
+		if err := s.retryOn(context.Background(), &task, m, retryWith{launcher: "claude"}); err != nil {
+			t.Fatal(err)
+		}
+		if task.Effort != "" || task.Speed != "" || task.Runtime != "" || task.Channel != "" || task.Host != "" || task.Resolved != nil {
+			t.Fatalf("a launcher switch kept the stale binding: %+v", task)
+		}
+		if task.Launcher != "claude" || task.Model != "" || task.Tier != "" || !task.LauncherDefaultModel {
+			t.Fatalf("the switch did not pin the replacement default: %+v", task)
+		}
+	})
+	t.Run("same launcher keeps the choices", func(t *testing.T) {
+		task := stale()
+		task.Model = ""
+		if err := s.retryOn(context.Background(), &task, m, retryWith{launcher: "agy"}); err != nil {
+			t.Fatal(err)
+		}
+		if task.Effort != "xhigh" || task.Speed != "fast" || task.Runtime != "agy" || task.Host != "agy" || task.Resolved == nil {
+			t.Fatalf("a same-launcher retry must keep the choices: %+v", task)
+		}
+		task.ErrorArgs = map[string]string{"launcher": "work"}
+		if err := s.retryOn(context.Background(), &task, m, retryWith{launcher: "agy"}); err != nil || task.Effort != "" || task.Resolved != nil {
+			t.Fatalf("early return kept the snapshot after an implicit switch: %v %+v", err, task)
+		}
+	})
+}
+
+// The retry's actual session.start must omit the old effort/host so the replacement launcher starts by default.
+func TestTaskRetrySwitchStartOmitsStaleEffortAndHost(t *testing.T) {
+	s, f := launcherRetryHub(t)
+	f.mu.Lock()
+	f.launcherList = []proto.Launcher{
+		{Name: "agy", Agent: "agy"},
+		{Name: "claude-kuka", Agent: "claude"},
+	}
+	f.mu.Unlock()
+	f.setFailStart(terminalRefusal(proto.CodeLauncherMissing, "agy"))
+	task := map[string]any{"title": "Inspect", "prompt": "Inspect the logs", "machine": "box", "cwd": "/code/app",
+		"launcher": "agy", "model": "gemini-4-neon-xhigh", "effort": "xhigh", "host": "agy",
+		"readonly": false, "permission": "bypassPermissions"}
+	args, _ := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
+	res, err := s.toolTaskPlan(context.Background(), "conv1", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.startPlan(ownerStart(context.Background()), planID(t, res), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the agy start to fail", func() bool { return onlyTodo(s).StartError != "" && s.taskStarting.Load() == 0 })
+	f.setFailStart(nil)
+	todo := onlyTodo(s)
+	status, body := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/retry", "en", `{"launcher":"claude-kuka"}`)
+	if status != 200 {
+		t.Fatalf("retry status %d: %v", status, body)
+	}
+	waitFor(t, "the replacement start", func() bool { return len(f.starts) >= 2 })
+	f.mu.Lock()
+	last := f.starts[len(f.starts)-1]
+	f.mu.Unlock()
+	if last["launcher"] != "claude-kuka" {
+		t.Fatalf("retry started %v", last)
+	}
+	if e, ok := last["effort"].(string); ok && e != "" {
+		t.Fatalf("the old effort reached the replacement start: %q", e)
+	}
+	if h, ok := last["host"].(string); ok && h != "" {
+		t.Fatalf("the agy companion host reached the claude start: %q", h)
 	}
 }
 

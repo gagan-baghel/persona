@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/views"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -31,15 +32,15 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// pagesHub is the fake hub with what the pages' tests read: every message the apps were sent, whole, and the hub's
-// web address (the link to a conversation in a page's footer).
+// pagesHub is the fake hub's broadcast and appCall with what the pages' tests read: every message the apps were sent,
+// whole, and the hub's web address (the link to a conversation in a page's footer).
 type pagesHub struct {
-	Hub
+	Hub      Hub
 	lock     sync.Mutex
 	messages []map[string]any
 }
 
-func (h *pagesHub) Broadcast(ctx context.Context, b Broadcast) {
+func (h *pagesHub) broadcast(ctx context.Context, b Broadcast) {
 	var m map[string]any
 	_ = json.Unmarshal(b.Message, &m)
 	h.lock.Lock()
@@ -48,7 +49,7 @@ func (h *pagesHub) Broadcast(ctx context.Context, b Broadcast) {
 	h.Hub.Broadcast(ctx, b)
 }
 
-func (h *pagesHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
+func (h *pagesHub) appCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
 	if p.AppID == AppFeishu && p.Method == FeishuStatusGet {
 		return json.Marshal(FeishuStatus{PublicURL: "https://hub.example.com/"})
 	}
@@ -100,7 +101,7 @@ func pagesTestService(t *testing.T, also ...func(string, ...any)) (*Service, *pa
 			also[0](format, args...)
 		}
 	}
-	s := withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return st }, Logf: logf}))
+	s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, broadcast: hub.broadcast, appCall: hub.appCall}, Store: func() Store { return st }, Logf: logf}))
 	setSettings(t, s, func(v *Settings) {
 		on := true
 		*v = Settings{MachineID: "server", MainMachineID: "server", Main: "main-1", Timezone: "UTC", Dashboards: &on}
@@ -304,12 +305,7 @@ func TestPageTapDelivery(t *testing.T) {
 	// The owner moves work aside for their own messages, and conv-1 is on a round another message started: a message
 	// of theirs would interrupt it (ownerInterjects). A tap never does.
 	setSettings(t, s, func(v *Settings) { yes := true; v.InterjectBackground = &yes })
-	s.preempt.mu.Lock()
-	if s.preempt.rounds == nil {
-		s.preempt.rounds = map[string]backgroundRound{}
-	}
-	s.preempt.rounds["conv-1"] = backgroundRound{kind: "a2a", running: true, at: time.Now()}
-	s.preempt.mu.Unlock()
+	s.preempt.Seed("conv-1", "a2a", true, time.Now())
 	run := keptPage(t, database, "Morning run", "conv-1", time.Now().Add(-time.Hour), true)
 	state := pageState2("", run.Version)
 
@@ -601,12 +597,9 @@ func TestPageToolCallers(t *testing.T) {
 	s.originSet(ctx, "server", "lark-1", OriginLarkAgent, "lark", "lark")
 	s.originSet(ctx, "server", "ext-1", OriginExtension, "", "sample-ext")
 	s.originSet(ctx, "server", "opened-1", OriginUser, "", "sample-ext") // opened by an extension's token
-	s.guests.mu.Lock()
-	if err := s.guestsLocked(ctx); err != nil {
+	if err := s.guestSet(ctx, "server", "guest-1", []string{"lark_agent_reply"}); err != nil {
 		t.Fatal(err)
 	}
-	s.guests.m["guest-1"] = &guestConv{MachineID: "server", Tools: []string{"lark_agent_reply"}, At: time.Now()}
-	s.guests.mu.Unlock()
 	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -670,14 +663,14 @@ func TestPageToolCallers(t *testing.T) {
 	}
 	s.id = ""
 	// Dashboards off: nobody; an open conversation's list is made again (its discovery cursor moves)
-	on := s.guardDiscoveryCursor(ctx, "server", "main-1", true, "base")
+	on := guardDiscoveryCursorForTest(s, ctx, "server", "main-1", true, "base")
 	setSettings(t, s, func(v *Settings) { v.Dashboards = nil })
 	if pageListed(s, "server", "main-1") {
 		t.Fatal("listed while Dashboards are off")
 	}
 	// Dashboards on adds the cursor's :page segment; off removes exactly that one (others, such as
 	// :external-sources, stay as they are).
-	if off := s.guardDiscoveryCursor(ctx, "server", "main-1", true, "base"); off == on || !strings.Contains(on, ":page") || off != strings.Replace(on, ":page", "", 1) {
+	if off := guardDiscoveryCursorForTest(s, ctx, "server", "main-1", true, "base"); off == on || !strings.Contains(on, ":page") || off != strings.Replace(on, ":page", "", 1) {
 		t.Fatalf("the discovery cursor: on %q, off %q", on, off)
 	}
 	if _, err := callPage(s, "server", "main-1", map[string]any{"action": "list"}); err == nil || !strings.Contains(err.Error(), "Settings › Assistant") {
@@ -1196,7 +1189,7 @@ func TestDashboardsEndToEnd(t *testing.T) {
 		t.Fatalf("feed: %d %v", w.Code, err)
 	}
 	p, _ := database.AssistantPage(context.Background(), id)
-	if !slices.ContainsFunc(feed.Items, func(it FeedItem) bool { return it.Kind == views.FeedView && it.Ref == p.OfferView }) {
+	if !slices.ContainsFunc(feed.Items, func(it FeedItem) bool { return it.Kind == assistantwire.FeedView && it.Ref == p.OfferView }) {
 		t.Fatalf("the preview is in the feed: %+v", feed.Items)
 	}
 

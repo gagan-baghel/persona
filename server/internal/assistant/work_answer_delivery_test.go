@@ -18,14 +18,14 @@ import (
 )
 
 type workAnswerDeliveryHub struct {
-	Hub
+	Hub     Hub
 	mu      sync.Mutex
 	owners  []bool
 	ids     []string
 	failure error
 }
 
-func (h *workAnswerDeliveryHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+func (h *workAnswerDeliveryHub) deviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	if call.Method == DeviceSessionSend {
 		var p struct {
 			ID string `json:"client_msg_id"`
@@ -43,24 +43,17 @@ func (h *workAnswerDeliveryHub) DeviceCall(ctx context.Context, call DeviceCall)
 	return h.Hub.DeviceCall(ctx, call)
 }
 
-type workAnswerDeliveryDevices struct {
-	Devices
-	hub *workAnswerDeliveryHub
-}
-
-func (d *workAnswerDeliveryDevices) CallNode(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, error) {
-	if method == DeviceSessionSend {
-		return d.hub.DeviceCall(ctx, DeviceCall{Device: machine, Method: method, Params: raw})
-	}
-	return d.Devices.CallNode(ctx, machine, method, raw)
-}
-
 func workAnswerDeliveryFixture(t *testing.T) (*fleetTest, *workAnswerDeliveryHub, proto.Interaction) {
 	t.Helper()
 	ft := newFleetTest(t)
 	h := &workAnswerDeliveryHub{Hub: ft.f}
-	ft.s.hub = h
-	ft.s.devs = &workAnswerDeliveryDevices{Devices: ft.d, hub: h}
+	ft.s.hub = &hubOver{Hub: ft.f, deviceCall: h.deviceCall}
+	ft.s.devs = &devicesOver{Devices: ft.d, callNode: func(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, error) {
+		if method == DeviceSessionSend {
+			return h.deviceCall(ctx, DeviceCall{Device: machine, Method: method, Params: raw})
+		}
+		return ft.d.CallNode(ctx, machine, method, raw)
+	}}
 	now := time.Now().UTC()
 	row := proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusIdle, UpdatedAt: now,
 		Capabilities: &proto.SessionCapabilities{Send: true, Read: true}}

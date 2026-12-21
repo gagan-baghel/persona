@@ -17,12 +17,12 @@ registerHooks({resolve(specifier, context, next) {
     const data = readFileSync(new URL(url), 'utf8').split('@ComponentV2')[0]
       .replace(/^import (?!\{ nativeActionOrder).+;$/gm, '');
     const stubs = 'const $r = key => key; const tr = key => key; const Symbols = {}; ' +
-      'const NativeVisionTools = { isOcrSupported: () => false, isDocScanSupported: () => false };';
+      'export const NativeVisionTools = { isOcrSupported: () => false, isDocScanSupported: () => false };';
     return { format: 'module', shortCircuit: true, source: stubs + stripTypeScriptTypes(data) };
   }
   return next(url, context);
 }});
-const { ComposerChoice, composerAttachmentChoices, separateReferenceChoices } =
+const { ComposerChoice, composerAttachmentChoices, separateReferenceChoices, NativeVisionTools } =
   await import('../entry/src/main/ets/components/ConversationComposerTools.ets');
 const { conversationActionLayout } = await import('../entry/src/main/ets/core/ConversationPlacements.ts');
 const {ComposerOverlayWorkspace}=await import('../entry/src/main/ets/models/ComposerOverlayWorkspace.ets');
@@ -167,4 +167,48 @@ test('composer choices forward both typed resources and plain labels to accessib
     assert.deepEqual(calls, [['group', true], ['label', title]]);
     assert.equal(calls[1][1], title);
   }
+});
+
+test('every native tool goes through placement admission, including submenus and late clicks', t => {
+  t.mock.method(NativeVisionTools, 'isOcrSupported', () => true);
+  t.mock.method(NativeVisionTools, 'isDocScanSupported', () => true);
+  const { p, model } = fixture();
+  model.canAskOnTheSide = () => true;
+  p.openAttachmentChooser({ source: 4 });
+  const session = p.chooser.session;
+  assert.deepEqual(p.chooserItems.map(choice => choice.key),
+    ['photos', 'files', 'knowledge', 'todo', 'inbox', 'ask_side', 'mention', 'ocr', 'doc_scan', 'actions']);
+  const layout = p.composerPlacements;
+  const keys = surface => composerAttachmentChoices(session, surface, layout, true, true, true).map(choice => choice.key);
+  const menu = p.chooserItems.filter(choice => choice.key !== 'actions');
+  for (const choice of menu) {
+    layout.visibility.set(choice.placementID, 'hidden');
+    assert.equal(p.itemEnabled(choice), false);
+    for (const surface of ['local', 'tools', 'attachment-submenu']) assert.ok(!keys(surface).includes(choice.key));
+    layout.visibility.delete(choice.placementID);
+    assert.ok(!keys('tools').includes(choice.key));
+    assert.equal(p.itemEnabled(choice), false);
+  }
+  // The independent reference choices still work without the grouped mention shortcut.
+  assert.deepEqual(keys('tools'), ['core/composer.reference-file', 'core/composer.reference-session']);
+  layout.visibility.clear();
+  for (const surface of ['local', 'tools', 'attachment-submenu']) assert.deepEqual(keys(surface), []);
+  model.demo = true;
+  assert.deepEqual(keys('tools'), []);
+  layout.visibility.set('core/composer.attach-local', 'more');
+  assert.deepEqual(keys('tools'), ['demo_annotate']);
+});
+
+test('hiding all optional tools leaves the host send and stop action intact', () => {
+  const { p } = fixture();
+  p.composerPlacements.visibility.clear();
+  p.openAttachmentChooser({ source: 2 });
+  assert.deepEqual(p.chooserItems.map(choice => choice.key), ['actions']);
+  p.finishChooser(p.chooser.session);
+  p.showContextMenu = false;
+  p.openAttachmentChooser({ source: 2 });
+  assert.equal(p.chooser.shown, false);
+  const primary = source.slice(source.lastIndexOf('.onClick(', source.indexOf(".id('chat.send')")), source.indexOf(".id('chat.send')"));
+  assert.doesNotMatch(primary, /composerPlacements|composerMore|composerPinned/);
+  assert.match(primary, /if \(this\.primaryStop\(\)\).*this\.model\.stop\([\s\S]*?else .*this\.sendDraft\(\)/);
 });

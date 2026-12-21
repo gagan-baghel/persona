@@ -82,7 +82,7 @@ func TestHubShutdownWithOnlineDevice(t *testing.T) {
 				var conn *websocket.Conn
 				for clientCtx.Err() == nil {
 					conn, _, err = websocket.Dial(clientCtx, "ws://"+addr+"/api/v1/ws", &websocket.DialOptions{
-						HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+						HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}},
 					})
 					if err == nil {
 						break

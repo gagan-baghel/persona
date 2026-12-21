@@ -228,3 +228,57 @@ func TestInboxDraftAgentPromptLanguagesAndRules(t *testing.T) {
 		t.Errorf("expected 1 </persona-context> when Background is nil, got %d:\n%s", strings.Count(restricted, "</persona-context>"), restricted)
 	}
 }
+
+func TestInboxCoordinationSectionRendering(t *testing.T) {
+	coord := "- 14:15 sent (user, message_send)\n- 1 other pending outbound approval card to this chat"
+	for _, tc := range []struct {
+		lang   string
+		header string
+	}{
+		{"", "## 本会话近期外发与协作状态（只读元数据，不含其他会话正文）"},
+		{"English", "## Recent outbound activity & coordination on this chat (read-only metadata)"},
+		{"日本語", "## このチャットの直近の送信・承認状況（読み取り専用・他セッションの本文は非公開）"},
+	} {
+		t.Run("lang="+tc.lang, func(t *testing.T) {
+			draftWith := RenderInboxDraftInput(InboxDraftInput{
+				Language:   tc.lang,
+				Item:       InboxItem{Language: tc.lang, Kind: "group", Context: "Alice: ready?"},
+				Background: &InboxDraftContext{Coordination: coord},
+			})
+			draftWithout := RenderInboxDraftInput(InboxDraftInput{
+				Language:   tc.lang,
+				Item:       InboxItem{Language: tc.lang, Kind: "group", Context: "Alice: ready?"},
+				Background: &InboxDraftContext{},
+			})
+			if !strings.Contains(draftWith, tc.header) || !strings.Contains(draftWith, coord) {
+				t.Fatalf("draft_context missing coordination header/body:\n%s", draftWith)
+			}
+			if strings.Contains(draftWithout, tc.header) {
+				t.Fatalf("empty Coordination should omit header:\n%s", draftWithout)
+			}
+
+			agentWith := RenderInboxAgent(InboxAgent{
+				Language:    tc.lang,
+				Owner:       "Alex",
+				EventID:     "lark:1",
+				Title:       "Release",
+				Item:        InboxItem{Language: tc.lang, Kind: "group", Context: "Alice: ready?"},
+				RichContext: &InboxAgentRichContext{Coordination: coord},
+			})
+			agentWithout := RenderInboxAgent(InboxAgent{
+				Language:    tc.lang,
+				Owner:       "Alex",
+				EventID:     "lark:1",
+				Title:       "Release",
+				Item:        InboxItem{Language: tc.lang, Kind: "group", Context: "Alice: ready?"},
+				RichContext: &InboxAgentRichContext{},
+			})
+			if !strings.Contains(agentWith, tc.header) || !strings.Contains(agentWith, coord) {
+				t.Fatalf("agent_rich_context missing coordination header/body:\n%s", agentWith)
+			}
+			if strings.Contains(agentWithout, tc.header) {
+				t.Fatalf("empty agent Coordination should omit header:\n%s", agentWithout)
+			}
+		})
+	}
+}

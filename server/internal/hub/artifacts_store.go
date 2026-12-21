@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/secretkey"
 )
 
@@ -24,10 +25,10 @@ var errArtifactLinkKeyUnavailable = errors.New("published link decryption key un
 type artifactsRuntimeState struct {
 	paused atomic.Bool
 
-	ingress artifactIngress
+	ingress artifactrules.Ingress
 
 	// state rate-limits the page storage and owner sign-in routes, separately from page opens (artifacts_state.go).
-	state artifactStateLimiter
+	state artifactrules.StateLimiter
 
 	viewsMu sync.Mutex
 	views   map[string]*db.ArtifactViewDelta
@@ -127,16 +128,7 @@ func (h *Hub) openArtifactLinkToken(sealed string) (string, error) {
 }
 
 func isValidArtifactSHA256(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return artifactrules.ValidSHA256Hex(s)
 }
 
 func (h *Hub) artifactBlobPath(sha256Hex string) (string, error) {

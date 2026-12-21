@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="machines_persona_filter_chip_label">仅显示 Persona 会话</string>
+    <plurals name="machines_persona_filter_hidden">
+        <item quantity="other">%d 个已隐藏</item>
+    </plurals>
+    <string name="machines_persona_filter_chip_off">关闭「仅显示 Persona 会话」筛选</string>
+    <string name="machines_notice_persona_filter_failed">无法保存会话显示设置：%1$s</string>
+</resources>

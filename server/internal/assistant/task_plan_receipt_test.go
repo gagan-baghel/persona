@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTaskPlanReportsEachTaskStartDisposition(t *testing.T) {
@@ -52,6 +53,8 @@ func TestTaskPlanReportsEachTaskStartDisposition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 			s, f := newTaskServiceOn(t, st)
+			seedVerifiedOwnerTurn(t, s, f, s.mainMachine(ctx), "conv1", "Update docs")
+			f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", PermissionMode: "plan"})
 			repoMachine(f, nil)
 			s.trustKinds(ctx, []PlanTask{resolvedTask(s, "/code/app", false)})
 			if tc.disable {

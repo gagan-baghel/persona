@@ -6,8 +6,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orca"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost/orcawire"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/node/orcahost"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -70,11 +73,17 @@ var (
 	errBoxUnfenced                 = orcahost.ErrBoxUnfenced
 )
 
-func (orcaLocal) Foreground(pid int) bool                        { return orcaCloseForeground(pid) }
-func (orcaLocal) ProcessCwd(ctx context.Context, pid int) string { return orcaCloseCwd(ctx, pid) }
-func (orcaLocal) PasteGap(text string) time.Duration             { return orcaPasteGap(text) }
-func (orcaLocal) Refusal(code, message string, data map[string]any) error {
-	return refusal(code, message, data)
+func (orcaLocal) Foreground(pid int) bool { return termhost.OrcaCloseForeground(pid) }
+func (orcaLocal) ProcessCwd(ctx context.Context, pid int) string {
+	return termhost.OrcaCloseCwd(ctx, pid)
+}
+func (orcaLocal) PasteGap(text string) time.Duration { return orcaPasteGap(text) }
+func (orcaLocal) Refusal(code, message string, _ *orcawire.RefusalData) error {
+	// The historical node refusal stamps delivered=none on every host refusal; the typed builder keeps that wire
+	// shape. The incoming RefusalData.Delivered is overridden by that stamp, exactly as refusal did.
+	return orca.CodedError(code, message, struct {
+		Delivered string `json:"delivered"`
+	}{Delivered: "none"})
 }
 func (orcaLocal) Missing(err error) error { return orcaMissing(err) }
 

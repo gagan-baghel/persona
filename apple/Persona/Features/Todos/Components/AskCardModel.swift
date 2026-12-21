@@ -101,6 +101,8 @@ nonisolated enum TodoRowAnswersLogic {
             let labels = (ask.options ?? []).map(\.label)
             if ask.delivery == "blocked" {
                 // its kept answer, again, from its card: no OK on the recommendation (#25534)
+            } else if ask.hasExecutionOffer {
+                // Writable continuations require reviewing execution permissions inside the card first.
             } else if let recommend = ask.recommendedOption {
                 out.primary = .ok(option: recommend)
                 out.okWidth = TodoRowAnswers.width(TodoRowAnswers.okLong(recommend))
@@ -124,6 +126,10 @@ nonisolated extension OwnerAsk {
         guard id.hasPrefix("step:"), let slash = id.firstIndex(of: "/") else { return nil }
         let start = id.index(id.startIndex, offsetBy: 5)
         return start < slash ? String(id[start..<slash]) : nil
+    }
+
+    var hasExecutionOffer: Bool {
+        (options ?? []).contains { $0.executionPermission != nil }
     }
 
     /// A decision's recommendation when it is one of its options (or it lists none): the one an OK takes and the card
@@ -241,13 +247,15 @@ final class AskCardModel {
 
     /// One of a decision's options. An open decision (it cannot be undone, or others will see it) takes two taps: the
     /// first arms it ("Confirm: …"), as the tray's rows always did.
-    func choose(_ option: String, of ask: OwnerAsk, todo: TodoItem) async {
+    func choose(_ option: String, of ask: OwnerAsk, todo: TodoItem,
+                executionMode: String? = nil, executionRevision: String? = nil) async {
         guard let group = deps.group() else { return }
         let arm = ask.risk == OwnerAskRisk.safe ? nil : (ask.options ?? []).firstIndex { $0.label == option }
         let answer = TodoOutbox.AskAnswer(ask: ask.id, kind: OwnerAskKind.decision, round: ask.round, option: option,
-                                          label: String(localized: "You chose \(option) [To-dos Answers]"), step: ask.step)
+                                          label: String(localized: "You chose \(option) [To-dos Answers]"), step: ask.step,
+                                          executionMode: executionMode, executionRevision: executionRevision)
         if let key = key(ask, todo.id) { later.remove(key) }
-        await deps.answers.answer(answer, todo: todo.id, group: group, arm: arm)
+        await deps.answers.answer(answer, todo: todo.id, group: group, arm: arm, manager: todo.manager)
     }
 
     /// Send again on a blocked round (#25490): its kept answer answers it once more (#25534), held as any answer.
@@ -256,7 +264,7 @@ final class AskCardModel {
         let answer = TodoOutbox.AskAnswer(ask: ask.id, kind: OwnerAskKind.decision, round: ask.round, option: option,
                                           label: String(localized: "You chose \(option) [To-dos Answers]"), step: ask.step)
         if let key = key(ask, todo.id) { later.remove(key) }
-        await deps.answers.answer(answer, todo: todo.id, group: group)
+        await deps.answers.answer(answer, todo: todo.id, group: group, manager: todo.manager)
     }
 
     /// Retry on a start that failed: started again once its Undo window ends.
@@ -265,7 +273,7 @@ final class AskCardModel {
         let answer = TodoOutbox.AskAnswer(ask: ask.id, kind: OwnerAskKind.retry, label: String(localized: "Starting again [To-dos Answers]"),
                                           step: ask.step)
         if let key = key(ask, todo.id) { later.remove(key) }
-        await deps.answers.answer(answer, todo: todo.id, group: group)
+        await deps.answers.answer(answer, todo: todo.id, group: group, manager: todo.manager)
     }
 
     /// Undo on the answer chosen for `ask`, while it is held: nothing is sent, and the ask counts again.

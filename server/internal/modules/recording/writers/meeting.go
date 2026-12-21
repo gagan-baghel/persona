@@ -41,19 +41,28 @@ var (
 	ErrNotMeeting = recordingwire.ErrNotMeeting
 )
 
+// LookupRecording distinguishes a deleted recording from a missing one before reading its meeting.
+func LookupRecording(store recordingwire.RecordingLookup, rawID string) (*Recording, error) {
+	id, ok := recordingwire.ParseID(rawID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if store.Tombstoned(id) {
+		return nil, ErrRecordingDeleted
+	}
+	r, ok := store.Recording(id)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return r, nil
+}
+
 // MeetingRead is recording id's meeting.json (empty without one) and its stored upload, also on a read-only knowledge
 // base: ErrRecordingDeleted after a delete, ErrNotFound with no upload of it.
 func (e *engine) MeetingRead(rawID string) (Meeting, Recording, error) {
-	id, ok := RecordingID(rawID)
-	if !ok {
-		return Meeting{}, Recording{}, ErrNotFound
-	}
-	if gone := e.Store.tombstoned(id); gone {
-		return Meeting{}, Recording{}, ErrRecordingDeleted
-	}
-	r, ok := e.Store.Recording(id)
-	if !ok {
-		return Meeting{}, Recording{}, ErrNotFound
+	r, err := LookupRecording(e.Store.core, rawID)
+	if err != nil {
+		return Meeting{}, Recording{}, err
 	}
 	var m Meeting
 	if r.Conv != nil {
@@ -209,6 +218,9 @@ func (e *engine) putMeetingFields(id string, u *RecordingUpload, now time.Time) 
 			if u.Capture.CardChatID != "" {
 				c.CardChatID = u.Capture.CardChatID
 			}
+			if c.Owner == "" {
+				c.Owner = u.Capture.Owner // whom the meeting was recorded for: kept once, never another (#33037)
+			}
 			if !u.Capture.OwnerAskedAt.IsZero() {
 				c.OwnerAskedAt = u.Capture.OwnerAskedAt.UTC()
 			}
@@ -331,7 +343,7 @@ func (e *engine) ActiveCaptures(kind recordingwire.CaptureKind) []recordingwire.
 			mode = r.Conv.Transcription.Mode
 		}
 		var segs []RecordingSegment
-		if raw, err := e.Store.recordingRead(string(r.ID), "segments.json"); err == nil && len(raw) > 0 {
+		if raw, err := e.Store.readSegments(string(r.ID)); err == nil && len(raw) > 0 {
 			_ = json.Unmarshal(raw, &segs)
 		}
 		out = append(out, recordingwire.ActiveCapture{

@@ -55,6 +55,14 @@ class TasksKernelFormattingTest {
         val multi = TasksKernelFormat.waitSummary(multiWait) as UiText.Res
         assertEquals(R.string.agents_tasks_kernel_blocked_by_more, multi.id)
         assertEquals(listOf("Deploy auth service", 1), multi.args)
+
+        val crossKindWait = CoreTaskWait(
+            kind = TaskWaitKind.Parked,
+            blockedBy = listOf(CoreTaskPrerequisite(id = TaskID("task-secret-id-3"), title = "Approve budget")),
+        )
+        val cross = TasksKernelFormat.waitSummary(crossKindWait) as UiText.Res
+        assertEquals(R.string.agents_tasks_kernel_blocked_by_single, cross.id)
+        assertEquals(listOf("Approve budget"), cross.args)
     }
 
     @Test

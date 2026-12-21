@@ -51,6 +51,7 @@ function storedPath(stored: string | null | undefined, prefix: string): string |
   return slash > 0 && slash < path.length - 1 ? path : undefined;
 }
 
+export const storedAgentPath = (stored: string | null | undefined) => storedPath(stored, "agent:");
 export const storedConversationPath = (stored: string | null | undefined) => storedPath(stored, "conversation:");
 
 /** The remembered target while it is still there. A remembered session no longer listed resolves to the main chat
@@ -58,7 +59,7 @@ export const storedConversationPath = (stored: string | null | undefined) => sto
 export function resolveHandOff(stored: string | null | undefined, isAgentListed: (path: string) => boolean, isConversationListed = (_path: string) => false): ResolvedHandOff | null {
   if (stored === "main" || stored === "new") return { target: stored, lastTime: true, gone: false };
   if (!stored) return null;
-  const agent = storedPath(stored, "agent:");
+  const agent = storedAgentPath(stored);
   const path = agent ?? storedConversationPath(stored);
   if (!path) return null;
   if (!(agent ? isAgentListed(path) : isConversationListed(path))) return { target: "main", lastTime: false, gone: true };

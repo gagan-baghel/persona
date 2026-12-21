@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/relayproto"
 )
@@ -44,7 +45,7 @@ func (p *Pusher) sendLocalizedQuietTo(build localized, collapseID string, wants 
 // and to an open desktop. Returns the selected count and the reachable count before preferences are applied. Such a
 // push defaults to P1 for grading; callers that know its urgency use sendFromPolicy.
 func (p *Pusher) sendFrom(manager string, build localized, collapseID string, wants func(NotifyPrefs) bool, rule quietRule, sent func(Device)) (selected, reachable int) {
-	selected, reachable, _ = p.sendFromPolicy(manager, pushPolicy{kind: kindAlert, level: assistantwire.LevelP1, manager: manager}, build, collapseID, wants, rule, nil, sent)
+	selected, reachable, _ = p.sendFromPolicy(manager, pushPolicy{kind: kindAlert, level: assistantwire.LevelP1, relatedKey: collapseID, manager: manager}, build, collapseID, wants, rule, nil, sent)
 	return selected, reachable
 }
 
@@ -70,15 +71,16 @@ func pushPolicyWithSource(policy pushPolicy, payload map[string]any) pushPolicy 
 // heldReason is "" when the push went out, else why the grading filter held it (push_grading.go): a caller that answers the
 // model (the assistant's notify_user) tells it the notice reached the briefing instead of the phone.
 func (p *Pusher) sendFromPolicy(manager string, policy pushPolicy, build localized, collapseID string, wants func(NotifyPrefs) bool, rule quietRule, only func(Device) bool, sent func(Device)) (selected, reachable int, heldReason string) {
-	selected, reachable, heldReason, _ = p.sendFromPolicyTracked(manager, policy, build, collapseID, wants, rule, only, sent, false, nil)
+	selected, reachable, heldReason, _, burstRes := p.sendFromPolicyTracked(manager, policy, build, collapseID, wants, rule, only, sent, false, nil)
+	p.settleBurst(burstRes, heldReason == "" && selected > 0)
 	return selected, reachable, heldReason
 }
 
-// sendFromPolicyTracked is sendFromPolicy returning the asynchronous delivery tracker for its hub_push_sent row.
-// When waitLive is true, the caller must call tracker.setLiveDelivered after checking live WebSocket / Web Push reach.
-func (p *Pusher) sendFromPolicyTracked(manager string, policy pushPolicy, build localized, collapseID string, wants func(NotifyPrefs) bool, rule quietRule, only func(Device) bool, sent func(Device), waitLive bool, onZero func(string, assistantwire.PushDeliveryFailed)) (selected, reachable int, heldReason string, tracker *pushDeliveryTracker) {
-	if p == nil {
-		return 0, 0, "", nil
+// sendFromPolicyTracked is sendFromPolicy returning the asynchronous delivery tracker for its hub_push_sent row
+// and its burst-cap reservation. Callers must call p.burst.Settle(burstRes, heldReason == "" && totalSelected > 0).
+func (p *Pusher) sendFromPolicyTracked(manager string, policy pushPolicy, build localized, collapseID string, wants func(NotifyPrefs) bool, rule quietRule, only func(Device) bool, sent func(Device), waitLive bool, onZero func(string, assistantwire.PushDeliveryFailed)) (selected, reachable int, heldReason string, tracker *pushDeliveryTracker, burstRes pushburst.Reservation) {
+	if p == nil || (p.drQuarantined != nil && p.drQuarantined()) {
+		return 0, 0, "", nil, pushburst.Reservation{}
 	}
 	var (
 		pushID         string
@@ -100,19 +102,19 @@ func (p *Pusher) sendFromPolicyTracked(manager string, policy pushPolicy, build 
 				policy.body = b
 			}
 		}
-		allow, reason, id, lvl := p.applyPushGradingMeta(policy)
+		allow, reason, id, lvl, res := p.applyPushGradingBurst(policy)
 		if !allow {
 			// Held back for every device (including WebSocket notify and Web Push, gated by callers via heldReason);
 			// state lists and held-push briefings keep updating.
-			return 0, 0, reason, nil
+			return 0, 0, reason, nil, pushburst.Reservation{}
 		}
-		pushID, effectiveLevel = id, lvl
+		pushID, effectiveLevel, burstRes = id, lvl, res
 		rule = p.hushRule(rule) // quiet mode: without a sound on every device (push_attention.go)
 	} else {
 		if reason := policy.decisionGateHeldReason(); reason != "" {
 			// Default decision-rights gate when push grading and attention modes are off: keep non-decision,
 			// non-subscribed, non-P0 pushes off the phone without writing hub_push_sent or ln_intercepts.
-			return 0, 0, reason, nil
+			return 0, 0, reason, nil, pushburst.Reservation{}
 		}
 		// The switch is off, so applyPushGrading never runs; the daily delivery counts still record one logical push.
 		policy.manager = manager
@@ -120,7 +122,13 @@ func (p *Pusher) sendFromPolicyTracked(manager string, policy pushPolicy, build 
 		if level == "" {
 			level = assistantwire.LevelP1
 		}
-		pushID = p.recordSent(policy, level, p.now())
+		now := p.now()
+		res, ok := p.reserveBurst(now, policy, level)
+		if !ok {
+			return 0, 0, interceptReasonBurstCap, nil, pushburst.Reservation{}
+		}
+		burstRes = res
+		pushID = p.recordSent(policy, level, now)
 		effectiveLevel = level
 	}
 	meta := pushTrackMeta{
@@ -135,7 +143,7 @@ func (p *Pusher) sendFromPolicyTracked(manager string, policy pushPolicy, build 
 		onZeroAccepted: onZero,
 	}
 	selected, reachable, tracker = p.sendFromToTracked(manager, meta, build, collapseID, wants, rule, only, sent)
-	return selected, reachable, "", tracker
+	return selected, reachable, "", tracker, burstRes
 }
 
 // sendFromTo is sendFrom to the devices only takes (nil: every device), before their settings decide.
@@ -209,7 +217,7 @@ func (p *Pusher) sendLiveActivityThen(d Device, token string, payload map[string
 		}
 	}
 	// Office network mode sends no Live Activity: iOS reads its content-state in the clear (private_network.go).
-	if p == nil || token == "" || !p.reachable(d) || p.privateOnly {
+	if p == nil || token == "" || !p.reachable(d) || p.privateOnly || (p.drQuarantined != nil && p.drQuarantined()) {
 		tell(pushRefused)
 		close(done)
 		return done
@@ -279,7 +287,7 @@ func sendFailure(err error) pushResult {
 // pending phone_* call. Best effort: the system throttles these and never delivers them to a force-quit app. Phones
 // only: the phone_* tools run on the iPhone (a Mac registers as a desktop, docs/apple/mac.md).
 func (p *Pusher) wakeDevices(reason string, ids map[string]bool) {
-	if p == nil {
+	if p == nil || (p.drQuarantined != nil && p.drQuarantined()) {
 		return
 	}
 	p.mu.Lock()
@@ -330,7 +338,7 @@ func (p *Pusher) sendBuiltWith(build localized, collapseID, pushType, priority s
 // sendBuiltWithTracked is sendBuiltWith that aggregates asynchronous APNs/relay delivery results for meta.pushID once
 // all targeted devices finish.
 func (p *Pusher) sendBuiltWithTracked(meta pushTrackMeta, build localized, collapseID, pushType, priority string, to func(Device) bool, hush func(Device) bool) (selected, candidates int, tracker *pushDeliveryTracker) {
-	if p == nil {
+	if p == nil || (p.drQuarantined != nil && p.drQuarantined()) {
 		return 0, 0, nil
 	}
 	p.mu.Lock()

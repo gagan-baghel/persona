@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_directions_show_more">再显示 %1$d 个</string>
+    <string name="assistant_directions_show_less">收起</string>
+    <string name="assistant_directions_folded_chats">已收起的对话：%1$s</string>
+    <string name="assistant_directions_list_separator">，</string>
+</resources>

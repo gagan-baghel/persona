@@ -4,11 +4,13 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
 import { toast, Toasts, UNDO_TOAST_MS } from "./atoms";
+import { Icon } from "./icons";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const WARNING_PATH = "M10.29 3.86"; // the "warning" icon's triangle (ui/icons.tsx)
+const WARNING_PATH = renderToStaticMarkup(<Icon name="warning" />).match(/ d="([^"]+)"/)![1]; // the "warning" icon's triangle (ui/icons.tsx)
 let host: HTMLDivElement;
 let root: Root;
 

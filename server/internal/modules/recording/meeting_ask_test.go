@@ -15,8 +15,8 @@ import (
 func TestMeetingAskRetryKeepsItsSlot(t *testing.T) {
 	m := newMeetingFixture(t)
 	m.upload(meetingRec, 1, map[string]any{"attendance": "participant"})
-	e := m.engine()
-	if _, err := writersOf(e).LiveUpdate(meetingRec, func(l *recordingwire.Live, _ recordingwire.Recording) error {
+	w := writersOf(m.engine())
+	if _, err := w.LiveUpdate(meetingRec, func(l *recordingwire.Live, _ recordingwire.Recording) error {
 		l.Asks = append(l.Asks, failAsk(recordingwire.LiveAsk{ID: askOne, QuestionSent: "Who owns the test?", Question: "Who owns the test?",
 			QuestionSource: askTyped, State: askPending, Sources: []recordingwire.AskSource{}, AskedAt: time.Now().UTC().Truncate(time.Second)}, askModelUnavailable))
 		return nil
@@ -29,7 +29,7 @@ func TestMeetingAskRetryKeepsItsSlot(t *testing.T) {
 	m.s.asks.mu.Lock()
 	m.s.asks.running = map[string]map[string]chan struct{}{meetingRec: {askOne: first}}
 	m.s.asks.mu.Unlock()
-	_, retry, err := m.s.askStart(context.Background(), e, meetingRec, askRequest{ID: askOne, Question: "Who owns the test?"}, "en")
+	_, retry, err := m.s.askStart(context.Background(), w, meetingRec, askRequest{ID: askOne, Question: "Who owns the test?"}, "en")
 	if err != nil || retry == nil {
 		t.Fatalf("retry: %v", err)
 	}

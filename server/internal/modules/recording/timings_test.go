@@ -43,7 +43,7 @@ func TestDefaultTimings(t *testing.T) {
 	if over.jobIdle != time.Second || len(over.finalRetries) != 1 || over.askHold != tm.askHold || len(logged) != 1 {
 		t.Fatalf("overridden %+v, logged %v", over, logged)
 	}
-	if New(nil).tm().jobIdle != time.Minute {
-		t.Fatal("a module with no host runs on the defaults")
+	if New(nil, nil).tm().jobIdle != time.Minute {
+		t.Fatal("a module with no host or knobs runs on the defaults")
 	}
 }

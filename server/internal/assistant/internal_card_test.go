@@ -246,9 +246,7 @@ func TestQuietRemindNeverConstructsOwnerNotification(t *testing.T) {
 	for _, quiet := range []bool{false, true} {
 		for _, nth := range []int{1, 2} {
 			e := newRouteEnv(t, nil, true)
-			e.s.pushQuiet.mu.Lock()
-			e.s.pushQuiet.force = &quiet
-			e.s.pushQuiet.mu.Unlock()
+			e.s.setQuietForTest(&quiet)
 			ix := askQuestion("ix_quiet_internal", "worker-1")
 			e.s.quietRemind(e.todo.ID, "lead1", ix, nth)
 			e.settle()

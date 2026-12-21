@@ -136,4 +136,18 @@ class MessageMenuTest {
         assertNull("no sender stays fill-only", suggestionDirectSend(idle, null))
         assertNull(suggestionDirectSend(null, send))
     }
+
+    @Test fun copyAndShareSanitizeHubUrlCredentialsWhileKeepingPairingLinks() {
+        val raw = buildString {
+            appendLine("Download [report](https://hub.example.com/api/v1/machines/m1/file/download?path=a.pdf&token=jd_secret&SIG=v1.abc.def)")
+            appendLine("Relative /file?machine=m1&path=b.txt&%73ig=v1.xyz.123#token=jd_frag&embed=1")
+            append("Pair via persona://pair?hub=https%3A%2F%2Fhub.example.com&token=jp_once_123 and persona://link?token=jp_link_456")
+        }
+        val expected = buildString {
+            appendLine("Download [report](https://hub.example.com/api/v1/machines/m1/file/download?path=a.pdf)")
+            appendLine("Relative /file?machine=m1&path=b.txt#embed=1")
+            append("Pair via persona://pair?hub=https%3A%2F%2Fhub.example.com&token=jp_once_123 and persona://link?token=jp_link_456")
+        }
+        assertEquals(expected, sanitizeMessageCopyOrShareText(raw))
+    }
 }

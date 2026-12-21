@@ -463,10 +463,7 @@ func TestBoolSettingsSet(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
 	s.noBackground = false // assistant.main_supervises_own_tasks is the setting's own, as on a hub
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	word := map[bool]string{true: i18n.T(i18n.Default, "assistant-settings_tool.on"), false: i18n.T(i18n.Default, "assistant-settings_tool.off")}
 	// answer approves (or not) the one card, which must say card.
 	answer := func(allow bool, card string) {
@@ -641,11 +638,10 @@ func (h labsSeenHub) Broadcast(ctx context.Context, b Broadcast) {
 func readLabsSeen(t *testing.T, w *httptest.ResponseRecorder) []string {
 	t.Helper()
 	var view struct {
-		Seen       []string `json:"labs_seen"`
-		SettingsV2 bool     `json:"settings_v2"`
+		Seen []string `json:"labs_seen"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &view); w.Code != http.StatusOK || err != nil || view.Seen == nil || !view.SettingsV2 {
-		t.Fatalf("want a successful view with a labs_seen array and settings_v2: true, got %d %s", w.Code, w.Body)
+	if err := json.Unmarshal(w.Body.Bytes(), &view); w.Code != http.StatusOK || err != nil || view.Seen == nil {
+		t.Fatalf("want a successful view with a labs_seen array, got %d %s", w.Code, w.Body)
 	}
 	return view.Seen
 }
@@ -660,8 +656,9 @@ func TestLabsSeenSettingsRouteAndBroadcast(t *testing.T) {
 	if seen := readLabsSeen(t, w); len(seen) != 0 {
 		t.Fatalf("initial seen IDs = %v", seen)
 	}
-	if !view.WorkGuide || !view.TodosV2 {
-		t.Fatalf("expected both graduated Labs on before any receipts: work guide=%t, to-dos=%t", view.WorkGuide, view.TodosV2)
+	assertProfileWireAbsent(t, w, "todos_v2", "integrations_v2", "settings_v2")
+	if !view.WorkGuide {
+		t.Fatalf("expected work guide graduated Labs on before any receipts: work guide=%t", view.WorkGuide)
 	}
 	if w := e.doAs(roleAnswer, "PUT", path, `{"labs_seen":["terminal"]}`); w.Code != http.StatusForbidden {
 		t.Fatalf("answer role: %d %s", w.Code, w.Body)
@@ -691,9 +688,9 @@ func TestLabsSeenSettingsRouteAndBroadcast(t *testing.T) {
 	}
 	want = []string{"settings_v2", "terminal", "todos_v2", "work_guide"}
 	seq := f.lastSnapshot().Seq
-	w, _ = permissionSettingsRequest(t, s, http.MethodPatch, path, s.managerIdentity(), "full", `{"settings_v2":true,"labs_seen":["settings_v2","todos_v2"]}`)
+	w, _ = permissionSettingsRequest(t, s, http.MethodPatch, path, s.managerIdentity(), "full", `{"labs_seen":["settings_v2","todos_v2"]}`)
 	if got := readLabsSeen(t, w); !slices.Equal(got, want) || f.lastSnapshot().Seq != seq {
-		t.Fatalf("receipt with compatibility flag: got %v, want %v without publishing a profile change", got, want)
+		t.Fatalf("receipt update: got %v, want %v without publishing a profile change", got, want)
 	}
 	if got := readLabsSeen(t, e.do("PUT", path, `{"labs_seen":["settings_v2"],"recent_task_chats":true}`)); !slices.Equal(got, want) {
 		t.Fatalf("mixed settings update: %v, want %v", got, want)

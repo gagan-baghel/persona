@@ -11,6 +11,8 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sign_darwin_cli
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import file_modes  # noqa: E402
 
 
 class DarwinSigningTests(unittest.TestCase):
@@ -81,7 +83,7 @@ class DarwinSigningTests(unittest.TestCase):
             self.assertTrue(observed["secret"])
             self.assertEqual(observed["argv"][:3], ["xcrun", "notarytool", "submit"])
             self.assertEqual(observed["argv"][-1], "--wait")
-            self.assertEqual(observed["key_mode"], 0o600)
+            self.assertEqual(observed["key_mode"], file_modes.reported(0o600))
             self.assertFalse(observed["key_path"].exists())
             self.assertEqual(observed["zip_names"], ["persona-node-darwin-amd64", "personad-darwin-arm64"])
             self.assertEqual(observed["zip_modes"]["personad-darwin-arm64"], 0o755)

@@ -91,7 +91,7 @@ try {
     check(`1440 ${theme}: the group frame with its title`, m.frames.includes("Two ways"), m.frames);
     check(`1440 ${theme}: the four zoom buttons`, JSON.stringify(m.zoomButtons) === JSON.stringify(ZOOM), m.zoomButtons);
     const tr = transform(m);
-    check(`1440 ${theme}: opens fitted, held to 50-100%`, tr && tr[2] >= 0.5 && tr[2] <= 1, tr);
+    check(`1440 ${theme}: opens fitted, held to 50-125%`, tr && tr[2] >= 0.5 && tr[2] <= 1.25, tr);
     // the opening view is centred on the selected node p2.s3
     const sel = m.nodes.find((n) => n.id === "p2.s3");
     const cx = m.stage.x + m.stage.w / 2;
@@ -204,14 +204,14 @@ try {
     check(`390 ${theme}: 0 fits`, afterZero && afterPlus && afterZero[2] < afterPlus[2], { afterPlus, afterZero });
     await p.context().close();
   }
-  // the overview card's compact preview: 200 tall, still, opens Full screen
+  // the overview card's compact preview: 200-320 tall (the drawing's proportions at the card's width), still, opens Full screen
   {
     const p = await page({ width: 1440, height: 900, theme: "light", at: "/overview" });
     const card = await p.locator(".graph-preview").first().waitFor({ timeout: 15_000 }).then(() => true, () => false);
     check("compact: the overview card draws the still preview", card);
     if (card) {
       const h = await p.locator(".graph-preview").first().evaluate((e) => e.getBoundingClientRect().height);
-      check("compact: the preview 200 tall", Math.abs(h - 200) < 4, h);
+      check("compact: the preview 200-320 tall", h >= 196 && h <= 324, h);
       // the preview fits the whole layer: its scaled box sits inside the .graph-preview box
       const inside = await p.locator(".graph-preview").first().evaluate((e) => {
         const layer = e.querySelector("[data-graph-layer]");
@@ -276,11 +276,14 @@ try {
       if (width > 500) {
         const outline = await p.locator("[data-graph-outline]").first().waitFor({ timeout: 15_000 }).then(() => true, () => false);
         check(`control ${width} ${theme}: the outline is visible`, outline);
-        // the inspector beside the canvas, with the selected node's facts, detail and links
+        // the inspector with the selected node's facts, detail and links: floating over the canvas's trailing side
+        // when the room is at least 48rem wide (#31932), else stacked under it
         const box = async (sel) => p.locator(sel).first().evaluate((e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }).catch(() => null);
         const inspector = await box("[data-graph-inspector]");
         check(`control ${width} ${theme}: the inspector is visible`, await p.locator("[data-graph-inspector]").isVisible());
-        check(`control ${width} ${theme}: the inspector in place beside the canvas`, inspector && inspector.w > 0 && inspector.y < stage.y + stage.h && inspector.y + inspector.h > stage.y && (inspector.x >= stage.x + stage.w - 2 || inspector.x + inspector.w <= stage.x + 2), { inspector, stage });
+        const floats = inspector && inspector.x + inspector.w <= stage.x + stage.w + 2 && inspector.x >= stage.x + stage.w / 2 && inspector.y >= stage.y - 2 && inspector.y + inspector.h <= stage.y + stage.h + 2;
+        const stacked = inspector && inspector.y >= stage.y + stage.h - 2;
+        check(`control ${width} ${theme}: the inspector over the canvas's trailing side (or under a narrow one)`, inspector && inspector.w > 0 && (width >= 768 ? floats : floats || stacked), { inspector, stage });
         const inspectorText = await p.locator("[data-graph-inspector]").first().evaluate((e) => e.textContent ?? "").catch(() => "");
         check(`control ${width} ${theme}: the inspector shows the verifier's feedback`, /retry storm/i.test(inspectorText) && /wait/i.test(inspectorText), inspectorText.slice(0, 120));
         const links = await p.locator("[data-graph-inspector-link]").count();

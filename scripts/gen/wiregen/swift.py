@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 
 from .model import DEFAULT_HEADER, Def, Field, SchemaError, TypeRef, legacy_type_ref, reserved_keys, unknown_doc
-from .names import comment, lower_camel, plural, sentence
+from .names import camel, comment, lower_camel, plural, sentence
 
 
 SWIFT_KEYWORDS = {"protocol", "extension", "default", "func", "class", "struct", "enum", "var", "let", "in", "is", "as",
@@ -299,12 +299,33 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
                     "    public init(from decoder: Decoder) throws {",
                     "        let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) "
                     "?? \"\"",
+                    "        let decode: (Decoder, String) -> Self",
                     "        switch t {"]
+            # In Debug (-Onone) the compiler gives every temporary its own stack slot and does not reuse them, so a
+            # union with many/large variants gets a frame of hundreds of KiB and overflows a worker thread's stack.
+            # One indirect call site plus @inline(never) per-variant helpers keeps the init frame tiny; each helper
+            # builds its payload in its own frame and maps a failed payload to .unknown, exactly as before.
+            helper_names: dict[str, str] = {}
+            used_names: set[str] = set()
             for v in d.variants:
-                out.append(f"        case {json.dumps(defs[v].tag)}: self = (try? {swift_name(v)}(from: decoder))"
-                           f".map {{ .{swift_ident(lower_camel(defs[v].tag))}($0) }} ?? .unknown({disc}: t)")
-            out += [f"        default: self = .unknown({disc}: t)", "        }", "    }", "",
-                    "    public func encode(to encoder: Encoder) throws {", "        switch self {"]
+                tag = defs[v].tag
+                name = "decode" + camel(tag)
+                if name in used_names:
+                    # Tags differing only by separators can camel-case alike; the unique variant def name disambiguates.
+                    name += camel(v)
+                used_names.add(name)
+                helper_names[name] = v
+                out.append(f"        case {json.dumps(tag)}: decode = Self.{name}")
+            out += [f"        default: self = .unknown({disc}: t); return", "        }",
+                    "        self = decode(decoder, t)", "    }", ""]
+            for name, v in helper_names.items():
+                tag = defs[v].tag
+                out += ["    @inline(never)",
+                        f"    private static func {name}(_ decoder: Decoder, _ tag: String) -> Self {{",
+                        f"        (try? {swift_name(v)}(from: decoder)).map "
+                        f"{{ .{swift_ident(lower_camel(tag))}($0) }} ?? .unknown({disc}: tag)",
+                        "    }", ""]
+            out += ["    public func encode(to encoder: Encoder) throws {", "        switch self {"]
             for v in d.variants:
                 out.append(f"        case .{swift_ident(lower_camel(defs[v].tag))}(let v): try v.encode(to: encoder)")
             out += ["        case .unknown: break", "        }",

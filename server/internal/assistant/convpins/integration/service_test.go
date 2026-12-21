@@ -89,6 +89,31 @@ func profile(t *testing.T, store assistant.Store) assistant.Settings {
 	return g.Read[assistant.Settings](t, store, settings.ProfileKey)
 }
 
+func wantActiveDirection(t *testing.T, service http.Handler, id string, active bool) {
+	t.Helper()
+	result := new(g.Trace).Do(t, service, "GET", g.Root+"/leaders", "", 200)
+	var response struct {
+		Directions []w.LeaderChangedEvent `json:"leaders"`
+	}
+	if err := json.Unmarshal(result.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(response.Directions, func(d w.LeaderChangedEvent) bool { return d.ID == id && !d.Ended }) != active {
+		t.Fatalf("want active direction %s = %v, got %v", id, active, response.Directions)
+	}
+}
+
+// Compare the persisted wire field, including order and legacy entries that the active directory omits.
+func wantStoredDirectionIDs(t *testing.T, store assistant.Store, ids ...string) {
+	t.Helper()
+	row := g.Read[struct {
+		IDs []string `json:"leaders"`
+	}](t, store, settings.ProfileKey)
+	if !slices.Equal(row.IDs, ids) {
+		t.Fatalf("saved direction IDs = %v, want %v", row.IDs, ids)
+	}
+}
+
 func wantPins(t *testing.T, value assistant.Settings, ids ...string) {
 	t.Helper()
 	var want []w.ConversationPin
@@ -112,9 +137,10 @@ func view(t *testing.T, service http.Handler, role string, trusted, supported bo
 	service.ServeHTTP(response, request)
 	var result struct {
 		assistant.Settings
-		Supported *bool `json:"conversation_pins_supported"`
+		Supported  *bool `json:"conversation_pins_supported"`
+		Orthogonal *bool `json:"conversation_pins_orthogonal"`
 	}
-	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Supported == nil || *result.Supported != supported {
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Supported == nil || *result.Supported != supported || result.Orthogonal == nil || *result.Orthogonal != supported {
 		t.Fatalf("profile: %d, support %v; want %v; %.350s", response.Code, result.Supported, supported, response.Body.String())
 	}
 	return result.Settings
@@ -126,7 +152,7 @@ func edit(t *testing.T, service http.Handler, method, path string, changed bool)
 	result := trace.Do(t, service, method, path, "", 200)
 	var receipt w.EndAndPinReceipt
 	id := strings.Split(path, "/")[5]
-	if json.Unmarshal(result.Body.Bytes(), &receipt) != nil || string(receipt.ConversationID) != id || receipt.Changed != changed || receipt.Pinned != (method == "POST") || receipt.Ended != (path == convert) {
+	if json.Unmarshal(result.Body.Bytes(), &receipt) != nil || string(receipt.ConversationID) != id || receipt.Changed != changed || receipt.Pinned != (method == "POST") || receipt.Ended != strings.HasSuffix(path, "/end-and-pin") {
 		t.Fatalf("%s %s = %s", method, path, result.Body)
 	}
 	if changed {
@@ -138,7 +164,7 @@ func edit(t *testing.T, service http.Handler, method, path string, changed bool)
 
 func TestManagerProjectionAndSnapshotReplay(t *testing.T) {
 	store := new(g.CompositeStore)
-	seed(t, store, assistant.Settings{Leaders: []string{"existing"}})
+	seed(t, store, assistant.Settings{Leaders: []string{"existing"}, PinnedDirectionsMigrated: true})
 	service, host := manager(store)
 	wantPins(t, view(t, service, "full", true, true))
 	edit(t, service, "POST", pin, true)
@@ -175,7 +201,7 @@ func TestManagerProjectionAndSnapshotReplay(t *testing.T) {
 	new(g.Trace).Do(t, legacy, "POST", pin, "", 503)
 }
 
-func TestOlderManagerPreservesUnknownPinsAndPromotionWins(t *testing.T) {
+func TestOlderManagerPreservesUnknownPinsAcrossPromotion(t *testing.T) {
 	store := new(g.Store)
 	seed(t, store, assistant.Settings{ConversationOrder: []string{g.Other, second}})
 	service, _ := manager(store)
@@ -188,15 +214,16 @@ func TestOlderManagerPreservesUnknownPinsAndPromotionWins(t *testing.T) {
 	g.Put(t, store, settings.ProfileKey, legacy.With(oldProfile{Leaders: []string{g.Other}}))
 	wantPins(t, profile(t, store), second, g.Other)
 	upgraded, _ := manager(store)
-	wantPins(t, view(t, upgraded, "full", true, true), second)
+	wantPins(t, view(t, upgraded, "full", true, true), second, g.Other)
 	new(g.Trace).Do(t, upgraded, "PATCH", g.Root, `{"notes":"newer client"}`, 200)
 	value := profile(t, store)
-	wantPins(t, value, second)
-	if !slices.Equal(value.ConversationOrder, []string{g.Other, second}) || !slices.Equal(value.Leaders, []string{g.Other}) {
-		t.Fatal("upgrade reordered conversations or changed directions")
+	wantPins(t, value, second, g.Other)
+	wantStoredDirectionIDs(t, store, g.Other)
+	if !slices.Equal(value.ConversationOrder, []string{g.Other, second}) {
+		t.Fatal("upgrade reordered conversations")
 	}
 	new(g.Trace).Do(t, upgraded, "PATCH", g.Root, `{"main":"`+second+`"}`, 200)
-	wantPins(t, profile(t, store))
+	wantPins(t, profile(t, store), g.Other)
 }
 
 type unreadableLedger struct{ *g.Store }
@@ -245,16 +272,35 @@ func TestSelectedManagerScopesDataCapabilityAndEvents(t *testing.T) {
 			continue
 		}
 		var projection struct {
-			Supported bool `json:"conversation_pins_supported"`
+			Supported  bool `json:"conversation_pins_supported"`
+			Orthogonal bool `json:"conversation_pins_orthogonal"`
 			assistant.Settings
 		}
-		if json.Unmarshal(result.Body.Bytes(), &projection) != nil || !projection.Supported {
+		if json.Unmarshal(result.Body.Bytes(), &projection) != nil || !projection.Supported || !projection.Orthogonal {
 			t.Fatalf("missing capability on %s", step.method)
 		}
 		wantPins(t, projection.Settings, g.Other)
 	}
 	other, _ := manager(&platformtest.MemStore{})
 	wantPins(t, view(t, other, "full", true, false))
+}
+
+func TestClientCannotAttestPinCapabilities(t *testing.T) {
+	store := new(g.Store)
+	seed(t, store, assistant.Settings{})
+	service, _ := manager(store)
+	for _, method := range []string{"PUT", "PATCH"} {
+		result := new(g.Trace).Do(t, service, method, g.Root, `{"conversation_pins_supported":true,"conversation_pins_orthogonal":true,"notes":"test"}`, 200)
+		var fields map[string]any
+		if err := json.Unmarshal(result.Body.Bytes(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"conversation_pins_supported", "conversation_pins_orthogonal"} {
+			if fields[key] != false || strings.Contains(g.ReadRow(t, store, settings.ProfileKey).JSON, key) {
+				t.Errorf("%s accepted client capability %s", method, key)
+			}
+		}
+	}
 }
 
 func TestDirectionTransitions(t *testing.T) {
@@ -271,8 +317,12 @@ func TestDirectionTransitions(t *testing.T) {
 			edit(t, service, "POST", pin, true)
 			edit(t, service, "POST", otherPin, true)
 			new(g.Trace).Do(t, service, "POST", direction+"/"+method, "", 200)
+			wantPins(t, profile(t, store), second, g.Other)
+			edit(t, service, "POST", pin, false)
+			edit(t, service, "DELETE", pin, true)
 			wantPins(t, profile(t, store), second)
-			new(g.Trace).Refusal(t, service, "POST", pin, "")
+			edit(t, service, "POST", pin, true)
+			wantActiveDirection(t, service, g.Other, true)
 			edit(t, service, "POST", convert, true)
 			edit(t, service, "POST", convert, false)
 			after := profile(t, store)
@@ -282,17 +332,84 @@ func TestDirectionTransitions(t *testing.T) {
 			}
 			new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
 			new(g.Trace).Do(t, service, "POST", direction+"/end", `{"pin":true}`, 200)
-			wantPins(t, profile(t, store), second)
+			wantPins(t, profile(t, store), g.Other, second)
 		})
 	}
 }
 
-func TestFullConversionAndRefusalsDoNotPublish(t *testing.T) {
+func TestMigrationOnFirstProfileReadOrWrite(t *testing.T) {
+	for _, method := range []string{"GET", "PUT", "PATCH"} {
+		t.Run(method, func(t *testing.T) {
+			store := new(g.Store)
+			seed(t, store, assistant.Settings{Leaders: []string{g.Other}})
+			service, _ := manager(store)
+			if method == "GET" {
+				got := view(t, service, "full", true, true)
+				if got.PinnedDirectionsMigrated {
+					t.Fatal("leaked the internal marker")
+				}
+				wantPins(t, got, g.Other)
+			} else {
+				new(g.Trace).Do(t, service, method, g.Root, `{"pinned_directions_migrated":true,"pinned_conversations":[],"notes":"new"}`, 200)
+			}
+			saved := profile(t, store)
+			if !saved.PinnedDirectionsMigrated {
+				t.Fatal("migration marker missing")
+			}
+			wantPins(t, saved, g.Other)
+			edit(t, service, "DELETE", pin, true)
+			restarted, _ := manager(store)
+			wantPins(t, view(t, restarted, "full", true, true))
+		})
+	}
+}
+
+func TestPromotionPinsOnceAndEndPreservesChoice(t *testing.T) {
 	store := new(g.Store)
-	initial := assistant.Settings{Leaders: []string{g.Other}}
+	seed(t, store, assistant.Settings{})
+	service, _ := manager(store)
+	trace := new(g.Trace)
+	trace.Do(t, service, "POST", direction+"/make", "", 200)
+	wantPins(t, profile(t, store), g.Other)
+	edit(t, service, "DELETE", pin, true)
+	new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
+	wantPins(t, profile(t, store))
+	new(g.Trace).Do(t, service, "POST", direction+"/end", "", 200)
+	wantPins(t, profile(t, store))
+	new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
+	wantPins(t, profile(t, store), g.Other)
+	new(g.Trace).Do(t, service, "POST", direction+"/end", "", 200)
+	wantPins(t, profile(t, store), g.Other)
+}
+
+func fullProfile(leads ...string) assistant.Settings {
+	initial := assistant.Settings{Leaders: leads}
 	for index := range convpins.Limit {
 		initial.PinnedConversations = append(initial.PinnedConversations, w.ConversationPin{ConversationID: wireids.ConversationID(fmt.Sprintf("pin-%d", index)), MachineID: "mac"})
 	}
+	return initial
+}
+
+func TestPromotionAtPinLimit(t *testing.T) {
+	store := new(g.Store)
+	initial := fullProfile()
+	seed(t, store, initial)
+	service, _ := manager(store)
+	new(g.Trace).Do(t, service, "POST", direction+"/make", "", 200)
+	restarted, _ := manager(store)
+	v := view(t, restarted, "full", true, true)
+	wantActiveDirection(t, restarted, g.Other, true)
+	if !slices.Equal(v.PinnedConversations, initial.PinnedConversations) {
+		t.Fatal("full list blocked promotion or changed across restart")
+	}
+	edit(t, restarted, "DELETE", g.Root+"/conversations/pin-0/pin", true)
+	edit(t, restarted, "POST", pin, true)
+}
+
+func TestFullConversionAndRefusalsDoNotPublish(t *testing.T) {
+	store := new(g.Store)
+	initial := fullProfile(g.Other)
+	initial.PinnedDirectionsMigrated = true
 	seed(t, store, initial)
 	service, host := manager(store)
 	before := g.ReadRow(t, store, settings.ProfileKey)
@@ -335,4 +452,38 @@ func TestDeleteCleanupAndRetry(t *testing.T) {
 	new(g.Trace).Do(t, service, "DELETE", chat, `{"machine_id":"mac"}`, 200)
 	wantPins(t, profile(t, store))
 	new(g.Trace).Do(t, service, "POST", pin, "", 410)
+}
+
+func TestMenuSaveRacingFirstUnpin(t *testing.T) {
+	store := new(g.Store)
+	seed(t, store, assistant.Settings{Leaders: []string{g.Other}})
+	g.Put(t, store, settings.DirectionsKey, map[string]any{g.Other: map[string]string{"machine_id": "mac"}})
+	service, _ := manager(store)
+	peer, _ := manager(store)
+	// Both writers see an unmigrated row. Only the peer may seed the pin.
+	const body = `{"main_context_menu":true}`
+	trace := &g.Trace{BeforeCAS: func() {
+		first := new(g.Trace)
+		first.Do(t, peer, "PATCH", g.Root, `{"main_context_menu":false}`, 200)
+		first.WantCAS(t, 1, map[string]int64{
+			settings.ProfileKey: 1, settings.DirectionsKey: 1, convpins.ArchiveKey: 0, db.ConversationDeletionsKey: 0,
+		}, settings.ProfileKey)
+		first.WantEvents(t, 0, w.AssistantID)
+		wantPins(t, profile(t, store), g.Other)
+		edit(t, peer, "DELETE", pin, true)
+	}}
+	trace.Refusal(t, service, "PUT", g.Root, body)
+	if saved := profile(t, store); !saved.PinnedDirectionsMigrated || saved.MainContextMenu != w.LabOff {
+		t.Fatal("late migration replaced the peer's choice")
+	}
+	wantPins(t, profile(t, store))
+	retry := new(g.Trace)
+	retry.Do(t, service, "PUT", g.Root, body, 200)
+	retry.WantCAS(t, 1, map[string]int64{settings.ProfileKey: 3}, settings.ProfileKey)
+	retry.WantEvents(t, 0, w.AssistantID)
+	restarted, _ := manager(store)
+	wantPins(t, view(t, restarted, "full", true, true))
+	if saved := profile(t, store); !saved.PinnedDirectionsMigrated || saved.MainContextMenu != w.LabOn {
+		t.Fatal("steady menu save failed")
+	}
 }

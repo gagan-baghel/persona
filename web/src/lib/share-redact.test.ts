@@ -249,6 +249,25 @@ describe("DOM redaction", () => {
     }
   });
 
+  it("keeps the picture addresses the app made itself and still removes sensitive ones (#31897)", () => {
+    const sig = ["v1", "eyJwIjoiL2FwaS92MS9wZXJzb25hcyJ9", "Zm9vYmFyYmF6cXV4"].join(".");
+    const kept = {
+      face: `blob:http://${ip}:5180/6f1c1a52-2a7e-4c55-9a51-1b8f8c7f0f11`,
+      signedFace: `/api/v1/personas/sample/avatar/64.png?rev=048f13266346dbcf&sig=${sig}`,
+      attached: `/api/v1/machines/m/sessions/s/items/i%230/image?sig=${sig}&preview=320`,
+    };
+    const removed = {
+      contentIP: `http://${ip}/chart.png`,
+      contentSig: `https://cdn.example.test/chart.png?sig=${sig}`,
+      serverHome: `/api/v1/files?path=${home}/chart.png&sig=${sig}`,
+    };
+    const root = document.createElement("section");
+    root.innerHTML = Object.entries({ ...kept, ...removed }).map(([id, src]) => `<img id="${id}" alt="" src="${src}">`).join("");
+    applyRedactionToElement(root, options);
+    for (const [id, src] of Object.entries(kept)) expect(root.querySelector(`#${id}`)!.getAttribute("src")).toBe(src);
+    for (const id of Object.keys(removed)) expect(root.querySelector(`#${id}`)!.hasAttribute("src")).toBe(false);
+  });
+
   it("exempts and restores only the selected occurrence on fresh renders", () => {
     const html = "<p>" + email + "</p><p><b>" + email.slice(0, 6) + "</b>" + email.slice(6) + "</p>";
     const original = redactHtmlString(html, { ...options, mode: "mask-solid" });

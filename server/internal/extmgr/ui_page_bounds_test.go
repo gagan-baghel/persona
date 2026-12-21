@@ -29,6 +29,9 @@ type quotaPageProcess struct{}
 func (quotaPageProcess) Call(context.Context, string, any, any) error { return nil }
 func (quotaPageProcess) Hold() func()                                 { return func() {} }
 func (quotaPageProcess) Generation() uint64                           { return 1 }
+func (quotaPageProcess) Result() (extension.InitializeResult, bool) {
+	return extension.InitializeResult{}, false
+}
 
 func TestPageSessionConfiguredExtensionAndRuntimeTotals(t *testing.T) {
 	for _, limit := range []PageSessionLimits{{Extension: 1}, {Runtime: 1}} {

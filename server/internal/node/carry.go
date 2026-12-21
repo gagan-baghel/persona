@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -25,13 +26,46 @@ type bgCarry struct {
 
 // finishedCarry preserves a resident node's in-memory finished-terminal grace clocks and ownership fallbacks across
 // hub reconnects (attach.go) so a transient reconnect never resets a 30-minute idle reclaim timer to zero. A full
-// node process restart still starts fresh in memory.
+// node process restart still starts fresh in memory. blockedAt is the same kind of continuous clock (agent_status.go).
 type finishedCarry struct {
 	mu            sync.Mutex
 	finishedSince map[string]finishedClock
 	agentTerms    map[string]string
 	agentRoots    map[string]bool
 	herdrTabMarks map[string]herdrTabMark
+	blockedAt     map[string]time.Time
+}
+
+// connectionCarry bundles the resident cross-connection carriers; unread is the per-replacement one-shot DTO.
+type connectionCarry struct {
+	bg         *bgCarry
+	finished   *finishedCarry
+	unread     *unreadCarry
+	ownerLines *ownerLineReport
+}
+
+func (c *connectionCarry) adopt(n *Node) {
+	n.adoptBgScans(c.bg)
+	n.adoptFinishedTerminals(c.finished)
+	n.ownerLines, n.unread = c.ownerLines, c.unread
+}
+
+func (c *connectionCarry) handOver(n *Node) {
+	n.handOverBgScans(c.bg)
+	n.handOverFinishedTerminals(c.finished)
+}
+
+// mergeCarryMap copies src into dst for keys dst does not already hold, returning dst (initialized when needed).
+func mergeCarryMap[K comparable, V any](dst map[K]V, src map[K]V) map[K]V {
+	for k, v := range src {
+		if _, ok := dst[k]; !ok {
+			if dst == nil {
+				dst = map[K]V{}
+			}
+			dst[k] = v
+		}
+	}
+	return dst
 }
 
 // adoptFinishedTerminals restores the finished-terminal grace clocks and ownership records handed over by the previous
@@ -41,57 +75,19 @@ func (n *Node) adoptFinishedTerminals(c *finishedCarry) {
 		return
 	}
 	c.mu.Lock()
-	since := c.finishedSince
-	terms := c.agentTerms
-	roots := c.agentRoots
-	marks := c.herdrTabMarks
-	c.finishedSince, c.agentTerms, c.agentRoots, c.herdrTabMarks = nil, nil, nil, nil
+	since, terms, roots, marks, blocked := c.finishedSince, c.agentTerms, c.agentRoots, c.herdrTabMarks, c.blockedAt
+	c.finishedSince, c.agentTerms, c.agentRoots, c.herdrTabMarks, c.blockedAt = nil, nil, nil, nil, nil
 	c.mu.Unlock()
-	if len(since) == 0 && len(terms) == 0 && len(roots) == 0 && len(marks) == 0 {
+	if len(since)+len(terms)+len(roots)+len(marks)+len(blocked) == 0 {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if len(since) > 0 {
-		if n.finishedSince == nil {
-			n.finishedSince = map[string]finishedClock{}
-		}
-		for pane, clk := range since {
-			if _, exists := n.finishedSince[pane]; !exists {
-				n.finishedSince[pane] = clk
-			}
-		}
-	}
-	if len(terms) > 0 {
-		if n.agentTerms == nil {
-			n.agentTerms = map[string]string{}
-		}
-		for pane, id := range terms {
-			if _, exists := n.agentTerms[pane]; !exists {
-				n.agentTerms[pane] = id
-			}
-		}
-	}
-	if len(roots) > 0 {
-		if n.agentRoots == nil {
-			n.agentRoots = map[string]bool{}
-		}
-		for pane, ok := range roots {
-			if ok {
-				n.agentRoots[pane] = true
-			}
-		}
-	}
-	if len(marks) > 0 {
-		if n.herdrTabMarks == nil {
-			n.herdrTabMarks = map[string]herdrTabMark{}
-		}
-		for pane, mark := range marks {
-			if _, exists := n.herdrTabMarks[pane]; !exists {
-				n.herdrTabMarks[pane] = mark
-			}
-		}
-	}
+	n.finishedSince = mergeCarryMap(n.finishedSince, since)
+	n.blockedAt = mergeCarryMap(n.blockedAt, blocked)
+	n.agentTerms = mergeCarryMap(n.agentTerms, terms)
+	n.herdrTabMarks = mergeCarryMap(n.herdrTabMarks, marks)
+	n.agentRoots = mergeCarryMap(n.agentRoots, roots) // agentRoots is a true-only set (personatab.go)
 }
 
 // handOverFinishedTerminals saves n's finished-terminal grace clocks and ownership records for the next connection's
@@ -105,9 +101,10 @@ func (n *Node) handOverFinishedTerminals(c *finishedCarry) {
 	terms := maps.Clone(n.agentTerms)
 	roots := maps.Clone(n.agentRoots)
 	marks := maps.Clone(n.herdrTabMarks)
+	blocked := maps.Clone(n.blockedAt)
 	n.mu.Unlock()
 	c.mu.Lock()
-	c.finishedSince, c.agentTerms, c.agentRoots, c.herdrTabMarks = since, terms, roots, marks
+	c.finishedSince, c.agentTerms, c.agentRoots, c.herdrTabMarks, c.blockedAt = since, terms, roots, marks, blocked
 	c.mu.Unlock()
 }
 
@@ -128,14 +125,7 @@ func (n *Node) adoptBgScans(c *bgCarry) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.bgScans == nil {
-		n.bgScans = map[string]*bgScan{}
-	}
-	for p, sc := range scans {
-		if n.bgScans[p] == nil {
-			n.bgScans[p] = sc
-		}
-	}
+	n.bgScans = mergeCarryMap(n.bgScans, scans) // the new Node's own scans win
 }
 
 // handOverBgScans leaves n's scans for the next connection's Node, once n's Serve has returned. Something of n still
@@ -176,6 +166,14 @@ func (s *bgSeen) note(f *os.File, st os.FileInfo, off int64) {
 	s.file, s.headLen, s.head = st, n, head
 }
 
+func (s *bgSeen) matches(f *os.File, st os.FileInfo, off int64) bool {
+	if f == nil || st == nil || s.file == nil || !os.SameFile(s.file, st) || st.Size() < off {
+		return false
+	}
+	head, ok := headSum(f, s.headLen)
+	return ok && head == s.head
+}
+
 // checkCarried is a carried scan's first use on the new connection (caller holds sc.mu): it keeps its offset and meta
 // only when f, the path opened now (st its Stat), is the file it read, not shorter than what it read, and starts with
 // the same bytes. f nil: the path could not be read. A scan whose big first read still runs is checked once it is done.
@@ -184,10 +182,8 @@ func (sc *bgScan) checkCarried(f *os.File, st os.FileInfo) {
 		return
 	}
 	sc.seen.carried = false
-	if f != nil && sc.seen.file != nil && os.SameFile(sc.seen.file, st) && st.Size() >= sc.off {
-		if head, ok := headSum(f, sc.seen.headLen); ok && head == sc.seen.head {
-			return
-		}
+	if sc.seen.matches(f, st, sc.off) {
+		return
 	}
 	sc.off, sc.meta, sc.seen = 0, transcript.Meta{}, bgSeen{}
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -73,8 +74,29 @@ type Host interface {
 // Component is the external sources on a Host. It holds no state of its own: the bindings, the policies and the watch
 // rules are the store's.
 type Component struct {
-	host Host
+	host           Host
+	onSendFact     func(connectorwire.SentAsUser, int64)
+	isLeaderCaller func(context.Context, string, string) bool
 }
 
 // New is the external sources on h.
 func New(h Host) *Component { return &Component{host: h} }
+
+// WithSendFactNotifier registers an async post-settlement send fact observer.
+func (c *Component) WithSendFactNotifier(fn func(connectorwire.SentAsUser, int64)) *Component {
+	c.onSendFact = fn
+	return c
+}
+
+// WithLeaderCaller registers a predicate identifying direction leaders permitted to call external_sources_read.
+func (c *Component) WithLeaderCaller(fn func(context.Context, string, string) bool) *Component {
+	c.isLeaderCaller = fn
+	return c
+}
+
+func (c *Component) notifySendFact(row connectorwire.SentAsUser, settledSeq int64) {
+	if c == nil || c.onSendFact == nil {
+		return
+	}
+	c.onSendFact(row, settledSeq)
+}

@@ -20,6 +20,17 @@ func RegisterRoutes(
 	storeFn func() SettingStore,
 	hooksFn func() RollbackHooks,
 ) {
+	handle(assistantwire.RouteRevokeScopedGrant, func(w http.ResponseWriter, r *http.Request) {
+		if !requestrole.OwnFullDevice(r) {
+			apierr.Write(w, http.StatusForbidden, errors.New("owner access required"))
+			return
+		}
+		if err := engine.RevokeGrant(r.Context(), storeFn(), r.PathValue("id")); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	handle(assistantwire.RouteAutonomousAuditList, handleAuditList(engine, storeFn))
 	handle(assistantwire.RouteAutonomousAuditRollback, handleAuditRollback(engine, storeFn, hooksFn))
 }

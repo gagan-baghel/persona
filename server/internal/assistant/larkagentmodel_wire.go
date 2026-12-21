@@ -69,7 +69,7 @@ type larkagentmodelHost struct {
 var _ larkagentmodel.Host = larkagentmodelHost{}
 
 func (h larkagentmodelHost) ConversationExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) models.ConversationExecution {
-	return conversationExecutionNow(machine, row, c)
+	return models.ExecutionNow(machine, row, c)
 }
 
 func (h larkagentmodelHost) ConversationSwitchResolver(defaultMachine string) convswitch.Resolver {
@@ -88,7 +88,7 @@ func (h larkagentmodelHost) LarkxChannelOrigin(ctx context.Context, machine stri
 	return h.s.larkAgentChannelOrigin(ctx, machine, sid)
 }
 
-func (h larkagentmodelHost) LogicalChanged() { h.s.logicalChanged() }
+func (h larkagentmodelHost) LogicalChanged() { h.s.logicalHistory().LogicalChanged() }
 
 // LogicalEngine is the execution identity the node resolves for launcher on machine (logicalTarget); ok when the
 // launcher is registered there and prepares a segment.

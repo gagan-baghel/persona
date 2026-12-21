@@ -215,7 +215,7 @@ func TestCoreTaskMCPWritesShareTheTodoLedger(t *testing.T) {
 	path := "/api/v1/tasks/" + id
 	get := func() taskDetailRow {
 		t.Helper()
-		actual := taskMCPReply[taskDetails](t, call("task_get", `{"id":"`+id+`"}`)).Task
+		actual := taskMCPReply[taskDetails](t, call("task_get", `{"id":"`+id+`","view":"full"}`)).Task
 		httpDetail := decodeTaskReply[taskDetails](t, e.must(http.MethodGet, path, "")).Task
 		if actual.ID != created.ID || actual.Notes != httpDetail.Notes || actual.Phase != httpDetail.Phase || actual.Quiet != httpDetail.Quiet {
 			t.Fatalf("Core detail disagrees with MCP: %+v vs %+v", httpDetail, actual)
@@ -230,7 +230,7 @@ func TestCoreTaskMCPWritesShareTheTodoLedger(t *testing.T) {
 	if err := <-answered; err != nil {
 		t.Fatal(err)
 	}
-	if reopened.IsError || get().DoneAt != nil {
+	if reopened.IsError || !get().DoneAt.IsZero() {
 		t.Fatalf("reopen: %+v", reopened)
 	}
 	answered = answerTaskMCPCard(ctx, e.s, true)

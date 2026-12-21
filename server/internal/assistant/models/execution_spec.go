@@ -88,13 +88,21 @@ type ExecDecl struct {
 	// state. Installed runtimes stay in mr.Runtimes so managed channels on the same computer remain 100% allowed.
 	channelNotLoggedIn map[string]map[string]bool
 	// unhealthyPairs tracks (machine -> [][2]{runtime, channel}) from the same failing health source as machines_list.
-	unhealthyPairs       map[string][][2]string
-	readonlyUnsupported  map[string][]string
-	modelAliases         map[execModelScope]execModelAliases
-	noAliasContextMarker map[string]bool
-	machineChannels      map[string]map[string]proto.ChannelSupply
-	unhydratedChannels   map[string]proto.ChannelSupply
-	skippedOwnService    map[execModelScope]bool
+	// unhealthyPairKinds stores the corresponding LauncherHealth.Kind for each entry in unhealthyPairs[machine].
+	unhealthyPairs           map[string][][2]string
+	unhealthyPairKinds       map[string][]string
+	readonlyUnsupported      map[string][]string
+	enforcedReadonlyRuntimes map[string][]string
+	modelAliases             map[execModelScope]execModelAliases
+	agyCatalogs              map[execModelScope][]proto.AgentModel
+	failedModelProbes        map[execModelScope]bool
+	noAliasContextMarker     map[string]bool
+	machineChannels          map[string]map[string]proto.ChannelSupply
+	unhydratedChannels       map[string]proto.ChannelSupply
+	skippedOwnService        map[execModelScope]bool
+	// unhealthyPairRoutes holds, for each entry in unhealthyPairs[machine], its record when that fails only on one
+	// model (LauncherHealth.RouteModelOnly), else the zero record: a start asking for another model skips it.
+	unhealthyPairRoutes map[string][]LauncherHealth
 }
 
 func (d ExecDecl) channelOn(channel, machine string) proto.ChannelSupply {
@@ -233,15 +241,7 @@ func blockOrder(c proto.CombinationReasonCode) int {
 
 // SplitEffortSuffix reads id as "<base>-<effort>" when its last part is a thinking level (none aside).
 func SplitEffortSuffix(id string) (base, effort string, ok bool) {
-	i := strings.LastIndexByte(id, '-')
-	if i <= 0 {
-		return "", "", false
-	}
-	e := id[i+1:]
-	if e == "none" || !slices.Contains(proto.EffortWords, e) {
-		return "", "", false
-	}
-	return id[:i], e, true
+	return proto.SplitModelEffortSuffix(id)
 }
 
 // channelModels is a provider's model list by canonical id: a listed id that is another listed id with a thinking
@@ -437,20 +437,7 @@ func bestEdge(rc proto.RuntimeCapability, ch proto.ChannelSupply, m proto.Channe
 // clampEffort is effort as one of supported takes it: itself when listed (or when nothing is listed), else the
 // strongest listed level below it, else the weakest listed one.
 func clampEffort(effort string, supported []string) string {
-	if len(supported) == 0 || slices.Contains(supported, effort) {
-		return effort
-	}
-	at := slices.Index(proto.EffortWords, effort)
-	best, bestAt := "", -1
-	for _, s := range supported {
-		if i := slices.Index(proto.EffortWords, s); i >= 0 && i <= at && i > bestAt {
-			best, bestAt = s, i
-		}
-	}
-	if best != "" {
-		return best
-	}
-	return supported[0]
+	return proto.ClampEffort(effort, supported)
 }
 
 func protocolList(ps []proto.WireProtocol) string {
@@ -568,8 +555,20 @@ func (d ExecDecl) judgeOn(in proto.ExecutionSpec, machine, launcher string, read
 	for _, w := range edge.Warnings {
 		v.add(proto.ReasonBridgeWarning, "channel", i18n.Args{"warning": i18n.Verbatim(w)})
 	}
+	// A shared channel can take separate effort on one runtime while another
+	// offers only concrete variants. Project only this machine's selected launcher.
+	var match proto.CatalogModelMatch
+	if rows := d.agyCatalogs[execModelScope{machine: machine, launcher: launcher}]; s.Runtime == "agy" && len(rows) > 0 {
+		match = proto.ResolveCatalogModelEffort(rows, cmp.Or(edge.WireModel, v.Spec.Model), v.Spec.Effort, proto.CatalogResolveOptions{AllowDefaultEffort: true})
+	}
 	wire, suffixed := suffixWire(m, edge)
-	if e := v.Spec.Effort; e != "" && e != "auto" {
+	v.WireModel = cmp.Or(edge.WireModel, v.Spec.Model)
+	if match.Matched {
+		v.WireModel, v.WireEffort, v.Folded = match.ConcreteModel, match.WireEffort, match.Folded
+	} else if match.EffortUnsupported {
+		// Preserve the unsupported request for the pick refusal or switch projection.
+		v.WireEffort = v.Spec.Effort
+	} else if e := v.Spec.Effort; e != "" && e != "auto" {
 		supported := rc.Efforts
 		if listed && len(m.Efforts) > 0 {
 			supported = m.Efforts
@@ -587,8 +586,7 @@ func (d ExecDecl) judgeOn(in proto.ExecutionSpec, machine, launcher string, read
 				"clamped": v.WireEffort})
 		}
 	}
-	v.WireModel = cmp.Or(edge.WireModel, v.Spec.Model)
-	if suffixed && v.WireEffort != "" && v.Spec.Model != "" {
+	if !match.Matched && !match.EffortUnsupported && suffixed && v.WireEffort != "" && v.Spec.Model != "" {
 		// the effort is the model id's suffix: the runtime gets the suffixed id and no effort of its own
 		v.WireModel, v.WireEffort, v.Folded = wire.WireModel(v.WireModel, v.WireEffort), "", true
 	}

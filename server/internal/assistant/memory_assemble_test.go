@@ -10,7 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -109,7 +109,7 @@ func TestMemoryEntryStaysSensitiveWithoutTagging(t *testing.T) {
 		t.Fatal(err)
 	}
 	info = s.memoryEntryUses(ctx, src.entries)
-	if u := info(entryQAUntagged); strings.Join(u.Categories, ",") != "finance" || !u.sensitive() {
+	if u := info(entryQAUntagged); strings.Join(u.Categories, ",") != "finance" || !u.Sensitive() {
 		t.Errorf("said in a conversation tagged finance, no tagging: %+v, want finance", u)
 	}
 }
@@ -277,7 +277,7 @@ func TestMemoryDecisionsQueryIsARecall(t *testing.T) {
 	}
 }
 
-// entriesMemStore is the fake ledger as the manager database's entries (entriesStore) on the info categories' store, for the tools that read it.
+// entriesMemStore is the fake ledger as the manager database's entries (entries.Ledger) on the info categories' store, for the tools that read it.
 type entriesMemStore struct {
 	*infoCategoryMemStore
 	entries []proto.AssistantEntry
@@ -324,9 +324,9 @@ func TestMemoryOwnerExtensionReadsEveryTrack(t *testing.T) {
 	}
 }
 func TestCheckMemoryApplicabilityNormalizesLogicalRoot(t *testing.T) {
-	var seg conversationlog.Segment
+	var seg logwire.Segment
 	seg.MachineID, seg.SessionID = "server", "seg-b"
-	lc := db.LogicalConversation{MachineID: "server", SessionID: "root-a", Segments: []conversationlog.Segment{seg}}
+	lc := db.LogicalConversation{MachineID: "server", SessionID: "root-a", Segments: []logwire.Segment{seg}}
 	s, f := newQuietServiceOn(t, newLogicalHistoryMemStore(lc))
 	f.mu.Lock()
 	f.hello.Assistant.MachineID, f.hello.Assistant.Machines = "server", []string{"server"}

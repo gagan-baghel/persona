@@ -194,10 +194,10 @@ func pauseOver(t *testing.T, client *ai.Client) {
 }
 
 // A short outage of the triage model's upstream (#6698): it answers 503, the connection is held, and once the pause
-// is over it answers 404 for a while, then works again. The round after it is healthy sorts every item that
+// is over it answers 500 for a while, then works again. The round after it is healthy sorts every item that
 // waited: nothing is left reported as "the model is at its concurrency limit" with nothing in flight. Before, only
 // the one request finding out went and the others were put off at once, so that round let one item in and left the
-// rest held as busy until a later round; and the 404s were reported as busy too.
+// rest held as busy until a later round; and the 500s were reported as busy too. A missing-model 404 is a terminal cooldown (#32050).
 func TestInboxTriageRecoversInTheRoundAfterAnOutage(t *testing.T) {
 	ai.SetBusyPauseForTest(t, 50*time.Millisecond)
 	model, client := newTriageModel(t, "busy", `{"tier":"fyi","summary":"示例","reason":"示例"}`)
@@ -212,17 +212,17 @@ func TestInboxTriageRecoversInTheRoundAfterAnOutage(t *testing.T) {
 		t.Fatal("the connection is not held after the 503s")
 	}
 
-	// The pause is over and the upstream answers 404: every item is asked about (one finds out after the other), and
+	// The pause is over and the upstream answers 500: every item is asked about (one finds out after the other), and
 	// the status says the model failed, not that it is busy.
 	pauseOver(t, client)
-	model.mode.Store("gone")
+	model.mode.Store("fail")
 	before := len(model.asked())
 	collectAndAdmit(h)
 	if _, status := inboxTriageOf(t, h); status.State != triageFailed || status.Waiting != len(things) {
-		t.Fatalf("while the upstream answers 404: triage %+v", status)
+		t.Fatalf("while the upstream answers 500: triage %+v", status)
 	}
 	if n := len(model.asked()) - before; n != len(things) {
-		t.Fatalf("%d of %d items asked about while the upstream answers 404", n, len(things))
+		t.Fatalf("%d of %d items asked about while the upstream answers 500", n, len(things))
 	}
 
 	// Healthy again: one round, and all seven are in.

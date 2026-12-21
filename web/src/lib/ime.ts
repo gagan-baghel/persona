@@ -13,9 +13,9 @@ export interface ImeState {
   endedAt: number;
 }
 
-/** Whether a key event is the input method's own: composing, Safari's 229, or right after the composition ended. */
-export function imeKey(e: { isComposing?: boolean; keyCode?: number }, state: ImeState, now = performance.now()): boolean {
-  return composing(e) || state.active || now - state.endedAt < COMPOSITION_TAIL_MS;
+/** Whether a key event is the input method's own: composing, Safari's 229, Process key, or right after composition ended. */
+export function imeKey(e: { isComposing?: boolean; keyCode?: number; key?: string }, state: ImeState, now = performance.now()): boolean {
+  return composing(e) || e.key === "Process" || state.active || now - state.endedAt < COMPOSITION_TAIL_MS;
 }
 
 /** A field's composition tracking: spread `handlers` on it and ask `busy(e.nativeEvent)` before acting on a key.
@@ -37,6 +37,10 @@ export function useComposition() {
     tracker.current.active = false;
     setOpen(false);
   }, []);
-  const busy = useCallback((e: { isComposing?: boolean; keyCode?: number }) => imeKey(e, tracker.current), []);
-  return { composing: open, busy, tracker, handlers: { onCompositionStart, onCompositionEnd }, onBlur };
+  const reset = useCallback(() => {
+    tracker.current = { active: false, endedAt: -Infinity };
+    setOpen(false);
+  }, []);
+  const busy = useCallback((e: { isComposing?: boolean; keyCode?: number; key?: string }) => imeKey(e, tracker.current), []);
+  return { composing: open, busy, tracker, handlers: { onCompositionStart, onCompositionEnd }, onBlur, reset };
 }

@@ -96,9 +96,11 @@ class CapsuleRuntime @Inject constructor(
     override fun setMode(mode: String) {
         val chosen = CapsuleMode.entries.single { it.key == mode }
         preferences.setMode(chosen)
-        if (chosen == CapsuleMode.Off) CapsuleNoticeMemory.clearPending(app)
-        Notify.requireCapsuleConnection(app, chosen != CapsuleMode.Off && CapsulePermission.granted(app), userAction = chosen != CapsuleMode.Off)
-        if (chosen != CapsuleMode.Off && !CapsulePermission.granted(app)) requestPermission()
+        val granted = CapsulePermission.granted(app)
+        val allowed = chosen.canRun(granted, PrivacySafePauseStore.isPaused(app))
+        if (!allowed) CapsuleNoticeMemory.clearPending(app)
+        Notify.requireCapsuleConnection(app, allowed, userAction = allowed)
+        if (chosen != CapsuleMode.Off && !granted) requestPermission()
     }
     override fun requestPermission() { app.startActivity(CapsulePermission.intent(app)) }
     override fun refreshPermission() {
@@ -107,7 +109,7 @@ class CapsuleRuntime @Inject constructor(
         if (!permission.value) CapsuleNoticeMemory.clearPending(app)
         Notify.requireCapsuleConnection(
             app,
-            preferences.mode.value != CapsuleMode.Off && permission.value && !PrivacySafePauseStore.isPaused(app),
+            preferences.mode.value.canRun(permission.value, PrivacySafePauseStore.isPaused(app)),
         )
         host?.refreshPermission()
     }
@@ -122,7 +124,7 @@ class CapsuleRuntime @Inject constructor(
         if (preferences.mode.value == CapsuleMode.Off || !permission.value) CapsuleNoticeMemory.clearPending(app)
         Notify.requireCapsuleConnection(
             app,
-            preferences.mode.value != CapsuleMode.Off && permission.value && !PrivacySafePauseStore.isPaused(app),
+            preferences.mode.value.canRun(permission.value, PrivacySafePauseStore.isPaused(app)),
         )
         app.scope.launch(Dispatchers.Main.immediate) {
             combine(
@@ -131,7 +133,7 @@ class CapsuleRuntime @Inject constructor(
                 permission,
                 PrivacySafePauseStore.paused,
             ) { session, mode, granted, safePaused ->
-                session.takeIf { mode != CapsuleMode.Off && granted && !safePaused }
+                session.takeIf { mode.canRun(granted, safePaused) }
             }
                 .distinctUntilChanged().collectLatest { session ->
                 if (session == null) return@collectLatest

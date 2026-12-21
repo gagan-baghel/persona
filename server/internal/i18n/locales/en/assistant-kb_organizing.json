@@ -1,0 +1,6 @@
+{
+  "no_db": "The organizing settings need the database, which is not available.",
+  "invalid": "The organizing settings are not valid: {detail}",
+  "forbidden": "Only the user can read or change the organizing settings, not an extension or a read-only device.",
+  "conflict": "The organizing settings changed since you read them; read them again."
+}

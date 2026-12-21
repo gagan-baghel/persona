@@ -19,7 +19,9 @@ function line(step) {
   return JSON.stringify(step) + '\n'
 }
 
-test('settled list summaries survive transcript-cache eviction without hiding changes', { timeout: 30_000 }, async (t) => {
+// The fixture writes and rewrites two 33 MiB exports across a dozen refreshes.
+// Keep the individual refresh deadlines and measure cache hits in bytes.
+test('settled list summaries survive transcript-cache eviction without hiding changes', { timeout: 120_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-list-cache-'))
   const agyDir = join(home, 'agy')
   const brain = join(agyDir, 'brain')

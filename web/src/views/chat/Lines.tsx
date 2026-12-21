@@ -6,7 +6,7 @@ import { useChatContext } from "./chat-context";
 import { useExpanded } from "./expanded";
 import { useReveal } from "./search-reveal";
 import { ago, clock } from "../../lib/format";
-import { retryable, compactResendKind, CONTEXT_TOO_LONG_CODE, type APIErrorInfo } from "../../lib/api-errors";
+import { retryable, compactResendKind, CONTEXT_STALLED_CODE, CONTEXT_TOO_LONG_CODE, MEDIA_BUDGET_CODE, type APIErrorInfo } from "../../lib/api-errors";
 import type { RecoveryExhaustedView } from "../../lib/model-fallback";
 import { runAction, turnErrorFix, type TurnFix } from "../../lib/readiness";
 import { wakeSummary } from "../../lib/tasks";
@@ -14,6 +14,7 @@ import { isInterruptNotice, type ChatLine, type OpenRecap, type UserMessage } fr
 import { quotaLimitLabel } from "../../lib/usage-limit";
 import { sourceLabel } from "../../lib/message-source";
 import type { Item } from "../../lib/types";
+import type { LatestPlan } from "./latest-plan";
 import { useCollaborationRole } from "../../lib/use-collaboration-role";
 import { Button, cx, Dialog } from "../../ui/atoms";
 import { ErrorDetailsText, ErrorNotice } from "../../ui/ErrorNotice";
@@ -58,8 +59,9 @@ export interface LineProps {
   /** Inside an opened supervision trace, show complete injected inputs. */
   trace?: boolean;
   renderTraceInput?: RenderTraceInput;
-  /** A finished exchange before the last two may skip drawing off screen (SegmentView `offscreen`). */
-  offscreen?: (section: HTMLElement) => () => void;
+  /** Rendered inside the transcript's virtual row wrapper (which already carries data-line and the box): do not add
+   *  the box-less `[data-line]` wrapper again. */
+  bare?: boolean;
   /** The latest finished reply, when this line contains it. */
   latestReplyId?: string;
   /** The chat's last exchange while the chat is still at work (SegmentView `busy`). */
@@ -70,23 +72,26 @@ export interface LineProps {
   dockTurnClock?: boolean;
   /** Semantic stage label for a live foreground turn summary. */
   liveLabel?: string;
+  /** Only the chat's last exchange: the chat's newest plan, the pill's (SegmentView `plan`). */
+  plan?: LatestPlan;
 }
 
 export const ChatLineView = memo(function ChatLineView(props: LineProps) {
   // a box-less wrapper: the line's own element stays the chat's flex item; search finds the line by it (ChatSearch)
-  return (
-    <div className="contents" data-line={props.line.id}>
-      <LatestReplyId.Provider value={props.latestReplyId}>
-        <LineBody {...props} />
-      </LatestReplyId.Provider>
-    </div>
+  const body = (
+    <LatestReplyId.Provider value={props.latestReplyId}>
+      <LineBody {...props} />
+    </LatestReplyId.Provider>
   );
+  return props.bare ? body : <div className="contents" data-line={props.line.id}>{body}</div>;
 });
 
-function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, turnErrorCode, limit, exhausted, trace, renderTraceInput, offscreen, busy, retryEmpty, dockTurnClock, liveLabel }: LineProps) {
+function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, turnErrorCode, limit, exhausted, trace, renderTraceInput, busy, retryEmpty, dockTurnClock, liveLabel, plan }: LineProps) {
   switch (line.kind) {
     case "supervision":
       return <SupervisionLine line={line} mid={mid} sid={sid} launcher={launcher} streaming={streaming} expandFold={expandFold} assistant={assistant} trace={trace} dockTurnClock={dockTurnClock} liveLabel={liveLabel} />;
+    case "background_fold":
+      return null;
     case "segment":
       return (
         <SegmentView
@@ -101,13 +106,13 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
           streaming={streaming}
           batchedWords={!assistant}
           expandFold={expandFold}
-          offscreen={offscreen}
           busy={busy}
           beforeWords={line.seg.emptyResponse && !busy && !streaming?.trim() && line.seg.user && (
             <Suspense fallback={null}><EmptyResponse user={line.seg.user} onRetry={retryEmpty} /></Suspense>
           )}
           dockTurnClock={dockTurnClock}
           liveLabel={line.live ? liveLabel : undefined}
+          plan={plan}
         />
       );
     case "notice":
@@ -407,16 +412,22 @@ function UsageLimitLine({ text, onDismiss }: { text: string; onDismiss?: () => v
  *  signed in, a wrong key, a model that is not there) says so instead, with "Fix it" (docs/assistant/onboarding.md 4.4). */
 function APIErrorCard({ info, count, at, onRetry, onEditLastMessage, onCompactAndResend, compactingToResend, fix, turnErrorCode, onDismiss, exhausted }: { info: APIErrorInfo; count: number; at?: string; onRetry?: () => void; onEditLastMessage?: () => void; onCompactAndResend?: () => void; compactingToResend?: boolean; fix?: TurnFix | null; turnErrorCode?: string; onDismiss?: () => void; exhausted?: RecoveryExhaustedView | null }) {
   const compactKind = compactResendKind(info.code, turnErrorCode);
-  const contextTooLong = compactKind === CONTEXT_TOO_LONG_CODE;
-  // The image card is one plain sentence; the context card adds a second line saying compaction recovers it (#24951).
-  const sub = compactKind
-    ? contextTooLong
-      ? t("lib-api-errors.context_too_long_hint")
-      : ""
-    : fix ? fix.detail : info.transient === true ? t("chat-lines.api_transient") : info.transient === false ? t("chat-lines.api_permanent") : "";
-  const reason = compactKind
-    ? t(contextTooLong ? "lib-api-errors.context_too_long" : "lib-api-errors.images_too_large")
-    : fix ? fix.title : info.reason || t("chat-lines.reply_failed");
+  const freshContext = compactKind === MEDIA_BUDGET_CODE || compactKind === CONTEXT_STALLED_CODE;
+  let reason = fix ? fix.title : info.reason || t("chat-lines.reply_failed");
+  let sub = fix ? fix.detail : info.transient === true ? t("chat-lines.api_transient") : info.transient === false ? t("chat-lines.api_permanent") : "";
+  if (compactKind === CONTEXT_STALLED_CODE) {
+    reason = t("lib-api-errors.context_stalled");
+    sub = t(onCompactAndResend ? "lib-api-errors.context_stalled_hint" : "lib-api-errors.context_stalled_new_chat_hint");
+  } else if (compactKind === MEDIA_BUDGET_CODE) {
+    reason = t("lib-api-errors.media_budget_exceeded");
+    sub = t(onCompactAndResend ? "lib-api-errors.media_budget_exceeded_hint" : "lib-api-errors.media_budget_exceeded_new_chat_hint");
+  } else if (compactKind === CONTEXT_TOO_LONG_CODE) {
+    reason = t("lib-api-errors.context_too_long");
+    sub = t("lib-api-errors.context_too_long_hint");
+  } else if (compactKind) {
+    reason = t("lib-api-errors.images_too_large");
+    sub = "";
+  }
   // An exhausted recovery chain says why every model failed and when the configured one recovers (#7824). The cause
   // and the reset time stay on the card's face; the tried-model list goes under "Error details" only.
   const exhaustedLines = exhausted
@@ -444,7 +455,11 @@ function APIErrorCard({ info, count, at, onRetry, onEditLastMessage, onCompactAn
         <>
           {onCompactAndResend && (
             <Button tone="primary" icon="layers" size="sm" className="touch-hit" busy={compactingToResend} testId="compact-and-resend" onClick={onCompactAndResend}>
-              {t(compactingToResend ? "chat-lines.compacting_to_resend" : "chat-lines.compact_and_resend")}
+              {t(
+                freshContext
+                  ? (compactingToResend ? "chat-lines.continuing_clean_context" : "chat-lines.continue_clean_context")
+                  : (compactingToResend ? "chat-lines.compacting_to_resend" : "chat-lines.compact_and_resend"),
+              )}
             </Button>
           )}
           {fix && fix.action !== "retry" && (

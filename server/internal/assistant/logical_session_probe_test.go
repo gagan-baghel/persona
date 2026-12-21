@@ -16,26 +16,32 @@ import (
 )
 
 type sessionProbeDevices struct {
-	*fleetDevs
+	fleetDevs *fleetDevs
 	supported bool
 	answer    func(context.Context, json.RawMessage) (json.RawMessage, error)
 	calls     int
 }
 
+func (d *sessionProbeDevices) devs() *devsOver {
+	o := overDevs(d.fleetDevs)
+	o.nodeAnnounced, o.callNode = d.NodeAnnounced, d.CallNode
+	return o
+}
+
 func (d *sessionProbeDevices) NodeAnnounced(_, capability string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.fleetDevs.mu.Lock()
+	defer d.fleetDevs.mu.Unlock()
 	return d.supported && capability == nodeproto.SessionExists
 }
 
 func (d *sessionProbeDevices) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
 	if method == devicewire.MethodSessionsExists {
-		d.mu.Lock()
+		d.fleetDevs.mu.Lock()
 		answer := d.answer
 		if answer != nil {
 			d.calls++
 		}
-		d.mu.Unlock()
+		d.fleetDevs.mu.Unlock()
 		if answer != nil {
 			return answer(ctx, params)
 		}
@@ -83,8 +89,8 @@ func TestPhysicalSessionMissingSingleSessionProbe(t *testing.T) {
 				}
 				return tc.raw, tc.err
 			}
-			s.devs = probe
-			if got := s.physicalSessionMissing(t.Context(), "box", "worker"); got != tc.want {
+			s.devs = probe.devs()
+			if got := s.logicalHistory().PhysicalSessionMissing(t.Context(), "box", "worker"); got != tc.want {
 				t.Fatalf("physicalSessionMissing = %v, want %v", got, tc.want)
 			}
 			if probe.calls != 1 {
@@ -141,8 +147,8 @@ func TestPhysicalSessionMissingOldNodeFallback(t *testing.T) {
 			probe.answer = func(context.Context, json.RawMessage) (json.RawMessage, error) {
 				return nil, tc.err
 			}
-			s.devs = probe
-			if got := s.physicalSessionMissing(t.Context(), "box", "worker"); got != tc.want {
+			s.devs = probe.devs()
+			if got := s.logicalHistory().PhysicalSessionMissing(t.Context(), "box", "worker"); got != tc.want {
 				t.Fatalf("physicalSessionMissing = %v, want %v", got, tc.want)
 			}
 			if probe.calls != tc.probeWant {
@@ -179,8 +185,8 @@ func TestPhysicalSessionMissingCacheAndCancellationStayFailClosed(t *testing.T) 
 			probe.answer = func(context.Context, json.RawMessage) (json.RawMessage, error) {
 				return json.RawMessage(`{"exists":false}`), nil
 			}
-			s.devs = probe
-			if s.physicalSessionMissing(t.Context(), "box", "worker") {
+			s.devs = probe.devs()
+			if s.logicalHistory().PhysicalSessionMissing(t.Context(), "box", "worker") {
 				t.Fatal("display-cache-only or live-cache match declared the session missing")
 			}
 			if probe.calls != 0 || len(d.callsTo("box", DeviceSessionsList)) != 0 {
@@ -195,10 +201,10 @@ func TestPhysicalSessionMissingCacheAndCancellationStayFailClosed(t *testing.T) 
 		probe.answer = func(context.Context, json.RawMessage) (json.RawMessage, error) {
 			return json.RawMessage(`{"exists":false}`), nil
 		}
-		s.devs = probe
+		s.devs = probe.devs()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if s.physicalSessionMissing(ctx, "box", "worker") {
+		if s.logicalHistory().PhysicalSessionMissing(ctx, "box", "worker") {
 			t.Fatal("cancelled probe declared the session missing")
 		}
 		if probe.calls != 0 || len(d.callsTo("box", DeviceSessionsList)) != 0 {
@@ -221,8 +227,8 @@ func TestPhysicalSessionMissingBudgetAndParentDeadline(t *testing.T) {
 		}
 		return json.RawMessage(`{"exists":false}`), nil
 	}
-	s.devs = probe
-	if !s.physicalSessionMissing(t.Context(), "box", "worker") {
+	s.devs = probe.devs()
+	if !s.logicalHistory().PhysicalSessionMissing(t.Context(), "box", "worker") {
 		t.Fatal("confirmed absence did not return true")
 	}
 
@@ -234,7 +240,7 @@ func TestPhysicalSessionMissingBudgetAndParentDeadline(t *testing.T) {
 		}
 		return nil, context.DeadlineExceeded
 	}
-	if s.physicalSessionMissing(parent, "box", "worker") {
+	if s.logicalHistory().PhysicalSessionMissing(parent, "box", "worker") {
 		t.Fatal("deadline error declared the session missing")
 	}
 }
@@ -251,7 +257,7 @@ func mustDeadline(t *testing.T, ctx context.Context) time.Time {
 func TestOwnerResultArchivedFinalGuardAddsNoProbe(t *testing.T) {
 	d := newOwnerDeliveryDevs()
 	probe := &sessionProbeDevices{fleetDevs: d}
-	s, f, todo, at := ownerDeliveryTaskWithDevs(t, nil, probe)
+	s, f, todo, at := ownerDeliveryTaskWithDevs(t, nil, probe.devs())
 	archiveOwnerDeliveryWorker(d, true)
 	ownerDeliveryHistory(f, todo.Origin, ownerDeliveryInput(at.Add(time.Nanosecond), true))
 	delivery := s.ownerResultDelivery(t.Context(), todo.Origin, todo, conclusionInput{Note: investigationAnswer})

@@ -27,9 +27,15 @@ func TestEmptyStreakBacksOffThenCaps(t *testing.T) {
 	if !FailEmpty(&fails, &until, &input, "in", now) || fails != EmptyAnswerCap {
 		t.Fatalf("empty answer %d did not cap the task (fails %d)", EmptyAnswerCap, fails)
 	}
-	// Capped holds forever for the same input, past any backoff deadline: only the owner releases it.
-	if capped, _ := EmptyHold(fails, until, input, "in", now.Add(30*24*time.Hour)); !capped {
-		t.Fatal("a capped streak stopped holding the task by itself")
+	if !until.Equal(now.Add(time.Hour)) {
+		t.Fatalf("cap cooldown until %v, want %v", until, now.Add(time.Hour))
+	}
+	// The cap holds throughout its cooldown, then automatically makes the same input eligible again.
+	if capped, _ := EmptyHold(fails, until, input, "in", until.Add(-time.Nanosecond)); !capped {
+		t.Fatal("a capped streak released the task before its cooldown ended")
+	}
+	if capped, backoff := EmptyHold(fails, until, input, "in", until); capped || backoff {
+		t.Fatalf("a capped streak still holds at its cooldown deadline: (capped %v, backoff %v)", capped, backoff)
 	}
 	// Changed input: the old streak holds nothing, and the next empty answer starts a new streak at one.
 	if capped, backoff := EmptyHold(fails, until, input, "edited", now); capped || backoff {

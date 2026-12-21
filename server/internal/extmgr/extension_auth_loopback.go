@@ -303,6 +303,9 @@ func (h *Manager) loopbackAuthRoutes(
 // completeLoopbackAuthCallback validates a one-time loopback OAuth callback forwarded by the hub,
 // submits code+state to the extension's auth.step, and broadcasts extension_auth on sign-in.
 func (h *Manager) completeLoopbackAuthCallback(ctx context.Context, p extwire.LoopbackAuthCallbackParams) (extwire.LoopbackAuthCallbackResult, error) {
+	if result, found := h.completeConnectorOAuth(ctx, p); found {
+		return result, nil
+	}
 	ps := h.extensions
 	if ps == nil || !extwire.ValidLoopbackToken(p.Token) {
 		return extwire.LoopbackAuthCallbackResult{Outcome: extwire.LoopbackOutcomeInvalidOrExpired}, nil

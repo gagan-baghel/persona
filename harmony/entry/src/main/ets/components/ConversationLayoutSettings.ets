@@ -1,4 +1,4 @@
-import { composerModelEditor, conversationPlacementReset, conversationPlacementRows, modelID } from '../core/ConversationPlacements';
+import { composerModelEditor, deviceChatToolRows, conversationPlacementReset, conversationPlacementRows, modelID } from '../core/ConversationPlacements';
 import type { ComposerModelChoice, ComposerModelEditor, ComposerModelVariant, ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
 import { savedPromptPlacementReset, savedPromptPlacementRows } from '../core/SavedPromptPlacements';
 import { secondaryPlacementReset, secondaryPlacementRows, secondaryPlacementSections, secondarySectionLabel } from '../core/SecondaryPlacements';
@@ -11,6 +11,7 @@ import { ButtonStyles, SelectStyles } from '../design/Controls';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
+import { DeviceLook, deviceLook } from '../models/DeviceLook';
 import { ClientModel } from '../models/ClientModel';
 import { savedPromptsFor, SavedPromptsStore } from '../models/SavedPromptsStore';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
@@ -19,7 +20,7 @@ import { ComposerModelLabel } from './ComposerModelLabel';
 import { SidebarLayoutSettings } from './SidebarLayoutSettings';
 import { LayoutMoveButtons } from './LayoutMoveButtons';
 
-type LayoutSection = ConversationPlacementSection | SecondaryPlacementSection | 'prompts';
+type LayoutSection = ConversationPlacementSection | SecondaryPlacementSection | 'prompts' | 'device';
 const secondaryGroups: SecondaryPlacementGroup[] = ['inbox', 'tasks', 'agents', 'terminal', 'files'];
 function groupLabel(group: SecondaryPlacementGroup): string {
   return group === 'tasks' ? 'conversation_layout_tasks' : group;
@@ -30,6 +31,7 @@ export struct ConversationLayoutSettings {
   @Require @Param model: ClientModel;
   @Require @Param formFactor: UIPlacementFormFactor;
   @Require @Param active: boolean;
+  @Local private look: DeviceLook = deviceLook;
   @Local private environment: NativeEnvironment = nativeEnvironment;
   @Local private expandedGroup: SecondaryPlacementGroup | undefined = undefined;
   @Local private styleOpen: boolean = false;
@@ -39,6 +41,7 @@ export struct ConversationLayoutSettings {
   private get promptStore(): SavedPromptsStore { return savedPromptsFor(this.model); }
 
   private rows(section: LayoutSection): UIPlacementRow[] {
+    if (section === 'device') return deviceChatToolRows(this.formFactor, this.look.hiddenChatTools, this.look.ready);
     if (section === 'prompts') return this.promptRows;
     const read = this.model.publicPlacementRead, status = this.model.publicPlacementEditorStatus;
     if (section === 'header' || section === 'messages' || section === 'composer') {
@@ -52,7 +55,10 @@ export struct ConversationLayoutSettings {
       this.model.privatePlacementEditorStatus, this.promptStore.promptsFor(this.model));
   }
 
-  aboutToAppear(): void { this.loadPrompts(); }
+  aboutToAppear(): void {
+    this.model.setPlacementFormFactor(this.formFactor);
+    this.loadPrompts();
+  }
 
   @Monitor('active', 'model', 'model.profile', 'model.connected')
   loadPrompts(): void {
@@ -73,6 +79,10 @@ export struct ConversationLayoutSettings {
   }
 
   private choices(row: UIPlacementRow): UIPlacementChoice[] {
+    if (row.id === 'core/navigation.conversation-row-direction-badge') {
+      return row.canRestore ? ['pinned', 'hidden', 'restore'] : ['pinned', 'hidden'];
+    }
+    if (row.menuOnly) return row.canRestore ? ['more', 'hidden', 'restore'] : ['more', 'hidden'];
     return row.canRestore ? ['pinned', 'more', 'hidden', 'restore'] : ['pinned', 'more', 'hidden'];
   }
 
@@ -138,12 +148,18 @@ export struct ConversationLayoutSettings {
     }
   }
 
+  private async editBackgroundFold(folded: boolean): Promise<void> {
+    if (!this.active || !this.model.connected || this.model.viewerRole !== 'full') return;
+    await this.model.setBackgroundFolded(folded, this.formFactor);
+  }
+
   private edit(row: UIPlacementRow, index: number, key: string, section: LayoutSection): void {
     const choice = this.choices(row)[index];
     if (!this.active || key !== this.editorKey() || !choice || choice === row.visibility) return;
     const current = this.rows(section).find((entry: UIPlacementRow) => entry.id === row.id);
     if (current?.canEdit && current.visibility === row.visibility && (choice !== 'restore' || current.canRestore)) {
-      if (section === 'prompts') void this.model.editSavedPromptPlacement(this.formFactor, row.id, choice);
+      if (section === 'device') void this.look.setChatToolVisible(row.id, choice === 'more');
+      else if (section === 'prompts') void this.model.editSavedPromptPlacement(this.formFactor, row.id, choice);
       else if (section === 'header') void this.model.editConversationHeader(this.formFactor, row.id as ConversationHeaderAction, choice);
       else if (section === 'messages' || section === 'composer') void this.model.editConversationActions(this.formFactor, section, row.id, choice);
       else void this.model.editSecondaryPlacement(this.formFactor, section, row.id, choice);
@@ -293,6 +309,43 @@ export struct ConversationLayoutSettings {
     }.width('100%').padding(Tokens.inset)
   }
 
+  private backgroundFoldOptions(): SelectOption[] {
+    return [
+      { value: tr('conversation_layout_background_fold') },
+      { value: tr('agent_expand') },
+    ];
+  }
+
+  private backgroundFoldLabel(folded: boolean): string {
+    return folded ? tr('conversation_layout_background_fold') : tr('agent_expand');
+  }
+
+  @Builder backgroundActivityRow() {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
+      this.rowTitle(tr('background_activity'))
+      Select(this.backgroundFoldOptions())
+        .attributeModifier(SelectStyles.inline)
+        .selected(this.model.backgroundFoldEnabled() ? 0 : 1)
+        .value(this.backgroundFoldLabel(this.model.backgroundFoldEnabled()))
+        .enabled(this.active && this.model.connected && this.model.viewerRole === 'full')
+        .accessibilityText(tr('background_activity') + ' · ' +
+          this.backgroundFoldLabel(this.model.backgroundFoldEnabled()))
+        .accessibilityDescription(tr('conversation_layout_background_activity_hint'))
+        .onSelect((index: number) => { void this.editBackgroundFold(index === 0); })
+        .id('settings.conversation-layout.background-activity')
+    }.width('100%').padding(Tokens.inset)
+  }
+
+  @Builder backgroundActivitySection() {
+    Column({ space: Tokens.gap }) {
+      this.sectionHeading('background_activity')
+      Column() {
+        this.backgroundActivityRow()
+      }.backgroundColor(Colors.surface).borderRadius(Tokens.card).width('100%')
+      this.detail('conversation_layout_background_activity_hint')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
   @Builder placementRows(section: LayoutSection) {
     Column() {
       ForEach(this.rows(section), (row: UIPlacementRow, index: number) => {
@@ -411,6 +464,8 @@ export struct ConversationLayoutSettings {
       Column({ space: Tokens.inset }) {
         this.areaHeading('conversation_layout_sidebar')
         SidebarLayoutSettings({ model: this.model, active: this.active, collapsible: true })
+        this.sectionHeading(secondarySectionLabel('sidebarConversations'))
+        this.placementRows('sidebarConversations')
         this.areaHeading('conversation_layout_chat')
         this.detail(this.formFactor === 'compact' ? 'conversation_layout_scope_compact' : 'conversation_layout_scope_regular')
         if (this.noticeKey(this.model.publicPlacementEditorStatus)) this.detail(this.noticeKey(this.model.publicPlacementEditorStatus))
@@ -424,7 +479,11 @@ export struct ConversationLayoutSettings {
         this.publicSection('composer', 'conversation_layout_composer')
         this.publicSection('header', 'conversation_layout_header')
         this.publicSection('messages', 'conversation_layout_messages')
+        this.backgroundActivitySection()
         this.promptSection()
+        this.sectionHeading('meeting_this_device')
+        this.placementRows('device')
+        if (this.look.error === 'device_look_storage_failed') this.detail(this.look.error)
         this.areaHeading('conversation_layout_other')
         ForEach(secondaryGroups, (group: SecondaryPlacementGroup) => {
           this.secondaryGroup(group, this.editorKey())

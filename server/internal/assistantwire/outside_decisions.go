@@ -78,12 +78,23 @@ type OutsideDecisionOption struct {
 	LeadsTo string                  `json:"leads_to"`
 }
 
+// OutsideAction preserves the original JSON for canonicalization and validation by the manager.
+type OutsideAction json.RawMessage
+
+func (a OutsideAction) MarshalJSON() ([]byte, error) {
+	return json.RawMessage(a).MarshalJSON()
+}
+
+func (a *OutsideAction) UnmarshalJSON(raw []byte) error {
+	return (*json.RawMessage)(a).UnmarshalJSON(raw)
+}
+
 // OutsideDecisionRequest raises a rich owner decision without waiting for its
 // answer. AllowDefault is nil for the normal reversible 24-hour default; false
 // disables it for this decision. Reversible is required and describes the action
 // itself, not whether the caller wants that default.
 type OutsideDecisionRequest struct {
-	TypedAction   json.RawMessage         `json:"typed_action,omitempty"`
+	TypedAction   OutsideAction           `json:"typed_action,omitempty"`
 	TodoID        wireids.TodoID          `json:"todo_id,omitempty"`
 	Ref           string                  `json:"ref,omitempty"`
 	Title         string                  `json:"title"`
@@ -123,7 +134,7 @@ func (request OutsideDecisionRequest) MarshalJSON() ([]byte, error) {
 			return nil, errors.New("typed_action cannot accompany decision fields")
 		}
 		return json.Marshal(struct {
-			Action json.RawMessage `json:"typed_action"`
+			Action OutsideAction `json:"typed_action"`
 		}{request.TypedAction})
 	}
 	type plain OutsideDecisionRequest
@@ -226,10 +237,20 @@ type OutsideDecisionReply struct {
 	Error    string           `json:"error,omitempty"`
 }
 
+type ActionStatus string
+
+func (s ActionStatus) Valid() bool {
+	switch s {
+	case "pending", "revoked", "declined", "target_missing", "version_conflict", "target_closed", "executed":
+		return true
+	}
+	return false
+}
+
 type ActionReceipt struct {
-	Status          string    `json:"status"`
-	ExpectedVersion int64     `json:"expected_version"`
-	CurrentVersion  int64     `json:"current_version,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	FinishedAt      time.Time `json:"finished_at,omitzero"`
+	Status          ActionStatus `json:"status"`
+	ExpectedVersion int64        `json:"expected_version"`
+	CurrentVersion  int64        `json:"current_version,omitempty"`
+	CreatedAt       time.Time    `json:"created_at"`
+	FinishedAt      time.Time    `json:"finished_at,omitzero"`
 }

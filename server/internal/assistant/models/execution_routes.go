@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -22,6 +21,7 @@ import (
 //	DELETE /api/v1/execution/channels/{name}       remove one (?revision=); {ok, revision}
 //	POST   /api/v1/execution/channels/rollback     restore a point ({revision}, none: the newest); {ok, revision}
 //	POST   /api/v1/execution/channels/{name}/rotate-key  read the key's reference again ({revision}?); {ok, channel, revision, changed}
+//	POST   /api/v1/execution/channels/{name}/refresh-models  read its models again ({revision}?); {ok, revision, discovery}
 //	GET    /api/v1/execution/catalog               the declarations (ExecutionCatalog); ?machine= adds every alias's verdict there
 //	POST   /api/v1/execution/validate              one combination's verdict (ExecutionValidateRequest → CombinationVerdict)
 //
@@ -132,18 +132,10 @@ func (s *Component) ExecutionRoutes() {
 		}
 		name := r.PathValue("name")
 		differs, err := s.rotateChannelKey(r.Context(), name, in.Revision)
-		var se *extmgr.SecretError
+		var se *SecretResolutionError
 		switch {
 		case errors.As(err, &se):
-			// The provider did not give the value: the channel keeps the one it has, which goes on working (kept).
-			status := http.StatusServiceUnavailable
-			switch se.Code {
-			case "not_found", "refused", "no_provider", "not_reference":
-				status = http.StatusConflict
-			}
-			body := apierr.CodeBody(w, status, proto.CodeLauncherKeyUnresolved, err)
-			body["secret_code"], body["kept"] = se.Code, true
-			apierr.WriteBody(w, status, body)
+			writeKeyRefreshError(w, se, "", true)
 			return
 		case errors.Is(err, errChannelKeyManual):
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-execution.err_rotate_manual", i18n.Args{"channel": name}))
@@ -169,8 +161,21 @@ func (s *Component) ExecutionRoutes() {
 				return
 			}
 		}
-		err := s.RefreshChannelModels(r.Context(), r.PathValue("name"), in.Revision)
-		changed(w, r, err, map[string]any{})
+		name := r.PathValue("name")
+		err := s.RefreshChannelModels(r.Context(), name, in.Revision)
+		out := map[string]any{}
+		if err == nil {
+			// What the refresh kept of what the upstream listed, so the client can say it when the filter or the
+			// channel's limit left models out (the same report stays on the channel's model_policy.last_discovery).
+			if catalog, rerr := s.ReadChannelCatalog(r.Context()); rerr == nil {
+				for _, c := range catalog {
+					if c.Name == name && c.ModelPolicy != nil && c.ModelPolicy.LastDiscovery != nil {
+						out["discovery"] = *c.ModelPolicy.LastDiscovery
+					}
+				}
+			}
+		}
+		changed(w, r, err, out)
 	}))
 	s.host.Handle("POST /api/v1/execution/channels/{name}/adopt-extension", full(func(w http.ResponseWriter, r *http.Request) {
 		var in assistantwire.AdoptExtensionChannelRequest

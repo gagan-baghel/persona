@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 var (
@@ -1517,9 +1519,7 @@ func (d *DB) RevokeArtifactByAssistant(ctx context.Context, issuer, ownerSubject
 	if reason == "" {
 		reason = "Unpublished by assistant from originating conversation"
 	}
-	if len(reason) > 500 {
-		reason = reason[:500]
-	}
+	reason = textfmt.CutBytes(reason, 500)
 	var out PublishedArtifact
 	var revokedNow bool
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {

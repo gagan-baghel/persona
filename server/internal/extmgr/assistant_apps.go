@@ -9,6 +9,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
+	"github.com/nwverse/persona/server/internal/guestworkspace"
 )
 
 // What the assistant asks of the connectors and the extensions for its directory (app.call connectors.*,
@@ -63,6 +65,19 @@ func (h *Manager) assistantAppCall(ctx context.Context, p assistantwire.AppCall)
 		return assistantwire.ExtensionContextResult{Blocks: h.extensions.projectContext(a.Projects)}, nil
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsInboxContext:
 		return h.extensions.inboxContext(), nil
+	case assistantwire.AppPlugins + " " + assistantwire.PluginsLarkxDMAudit:
+		var audit assistantwire.LarkxDMGuestAudit
+		if err := json.Unmarshal(p.Params, &audit); err != nil {
+			return nil, err
+		}
+		h.larkxDMAudit(audit)
+		return map[string]any{}, nil
+	case assistantwire.AppPlugins + " " + guestworkspace.Method:
+		var req assistantwire.LarkxWorkspaceRequest
+		if err := json.Unmarshal(p.Params, &req); err != nil {
+			return nil, err
+		}
+		return h.guestDM.WorkspaceCall(ctx, larkxDMManagerHost{h: h}, req)
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsMCPServers:
 		return h.extensions.assistantMCPServers(), nil
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsSkillsNeed:
@@ -141,4 +156,8 @@ func (h *Manager) githubLogin(ctx context.Context) (login string, known bool) {
 		return strings.TrimSpace(st.Account), true
 	}
 	return "", st.State != ""
+}
+
+func (h *Manager) larkxDMAudit(a assistantwire.LarkxDMGuestAudit) {
+	guestdm.Audit(larkxDMManagerHost{h: h}, a)
 }

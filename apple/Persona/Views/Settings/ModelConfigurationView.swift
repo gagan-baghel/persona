@@ -47,6 +47,7 @@ struct ModelConfigurationView: View {
     @Environment(AppModel.self) private var app
     @State private var page = ModelConfigurationModel()
     @State private var profiles = ModelProfilesModel()
+    @State private var switchAll = ModelSwitchAllModel()
     @State private var advancedExpanded = false
     @State private var editing: ModelPurposeRoute?
     @State private var editingCollaborationRole: CollaborationRoleEditSession?
@@ -107,6 +108,20 @@ struct ModelConfigurationView: View {
                     }
                 }
                 .accessibilityIdentifier("model-effective-overview")
+            }
+            if page.switchAllSupported && !switchAll.unavailable {
+                Section {
+                    switchAllEntryRow
+                } footer: {
+                    if let pinned = switchAll.pinnedEntrySummary {
+                        Text(pinned)
+                            .accessibilityIdentifier("switch-all-pinned-count")
+                    }
+                }
+            }
+            if page.switchAllSupported && !switchAll.unavailable,
+               switchAll.applied != nil || switchAll.undone || switchAll.undoError != nil {
+                switchAllFeedbackSection
             }
             if showsCollaborationRoles {
                 CollaborationRolesSection(roles: app.modelRoles, providers: page.providers, editing: $editingCollaborationRole)
@@ -180,6 +195,12 @@ struct ModelConfigurationView: View {
             if collaborationRoleScope != nil { await app.modelRoles.load() }
         }
         .onChange(of: collaborationRoleScope) { _, _ in editingCollaborationRole = nil }
+        .onChange(of: owner) { _, nextOwner in
+            switchAll.owner = nextOwner
+            switchAll.revisionProvider = { page.overridesRevision }
+            switchAll.catalogReloader = { await reloadModelSettings() }
+            Task { await reloadModelSettings() }
+        }
         #if DEBUG
         .onChange(of: app.modelRoles.catalog, initial: true) { _, _ in openCollaborationRoleIfAsked() }
         #endif
@@ -214,6 +235,9 @@ struct ModelConfigurationView: View {
         .task {
             page.owner = owner
             profiles.owner = owner
+            switchAll.owner = owner
+            switchAll.revisionProvider = { page.overridesRevision }
+            switchAll.catalogReloader = { await reloadModelSettings() }
             await reloadModelSettings()
         }
         .refreshable {
@@ -227,6 +251,79 @@ struct ModelConfigurationView: View {
         async let configLoad: Void = page.load()
         async let profilesLoad: ModelProfilesCatalog? = profiles.load()
         _ = await (configLoad, profilesLoad)
+        if page.switchAllSupported && !switchAll.unavailable {
+            await switchAll.loadPinCounts()
+        }
+    }
+
+    private var switchAllEntryRow: some View {
+        NavigationLink {
+            ModelSwitchAllView(model: switchAll)
+        } label: {
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text("Switch all models… [Switch All]")
+                    .font(Theme.Font.body)
+                    .lineLimit(1)
+                Text("Move every default to another model source in one step. [Switch All]")
+                    .font(Theme.Font.label)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .padding(.vertical, Theme.Space.xxs)
+        }
+        .accessibilityIdentifier("switch-all-open")
+    }
+
+    @ViewBuilder private var switchAllFeedbackSection: some View {
+        Section {
+            if let applied = switchAll.applied {
+                NoticeBanner(
+                    text: String(localized: "Switched \(applied.changes.count). [Switch All]"),
+                    tone: .neutral,
+                    lineLimit: nil
+                ) {
+                    if applied.undoReceipt != nil {
+                        Button {
+                            Haptics.tap()
+                            Task {
+                                if await switchAll.runUndo() {
+                                    Haptics.success()
+                                    app.toast = Toast(String(localized: "Switch undone. [Switch All]"), style: .success)
+                                } else {
+                                    Haptics.error()
+                                }
+                            }
+                        } label: {
+                            if switchAll.busy == .undo {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Undo [Switch All]").buttonLabelLine()
+                            }
+                        }
+                        .disabled(switchAll.busy != nil)
+                        .accessibilityIdentifier("switch-all-undo")
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("switch-all-done")
+            } else if switchAll.undone {
+                NoticeBanner(
+                    text: String(localized: "Switch undone. [Switch All]"),
+                    tone: .neutral,
+                    lineLimit: nil
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("switch-all-undone")
+            }
+            if let undoError = switchAll.undoError {
+                NoticeBanner(text: undoError, tone: .danger, lineLimit: nil)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("switch-all-undo-error")
+            }
+        }
     }
 
     private func deactivateProfile() async {

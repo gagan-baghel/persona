@@ -14,8 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -603,13 +605,13 @@ func (h *Hub) handleArtifactsDraftSubmit(ctx context.Context, caller artifactBus
 	storedMgr := caller.storedManagerID()
 
 	limits := h.artifactLimits()
-	entries, totalBytes, err := validateArtifactManifestEntries(p.Files, limits)
+	entries, totalBytes, err := artifactrules.ValidateManifestEntries(p.Files, artifactBundleLimits(limits))
 	if err != nil {
 		return assistantwire.ArtifactDraftSubmitResult{}, &rpc.Error{Code: "invalid_bundle", Message: err.Error()}
 	}
 
 	// Verify every referenced blob exists and matches size, and load text files for scanning.
-	scanInputs := make([]artifactFileInput, 0, len(entries))
+	scanInputs := make([]artifactrules.File, 0, len(entries))
 	for i := range entries {
 		data, err := h.readArtifactBlob(entries[i].SHA256)
 		if err != nil {
@@ -618,23 +620,23 @@ func (h *Hub) handleArtifactsDraftSubmit(ctx context.Context, caller artifactBus
 		if int64(len(data)) != entries[i].SizeBytes {
 			return assistantwire.ArtifactDraftSubmitResult{}, &rpc.Error{Code: "invalid_bundle", Message: fmt.Sprintf("size mismatch for %s", entries[i].Path)}
 		}
-		if isArtifactTextFile(entries[i].Path, string(entries[i].ContentType)) {
-			scanInputs = append(scanInputs, artifactFileInput{
-				Path:        entries[i].Path,
-				ContentType: string(entries[i].ContentType),
-				Bytes:       data,
-			})
+		if artifactrules.IsTextFile(entries[i].Path, string(entries[i].ContentType)) {
+			scanInputs = append(scanInputs, artifactrules.NewFile(
+				entries[i].Path,
+				string(entries[i].ContentType),
+				data,
+			))
 		}
 	}
 
 	mode := h.cfg.Artifacts.effectiveMode()
 	var warnings []assistantwire.ArtifactWarning
 	if mode == "" || mode == artifactModePath {
-		warnings = append(warnings, detectAbsoluteAssetWarnings(scanInputs)...)
+		warnings = append(warnings, artifactrules.DetectAbsoluteAssetWarnings(scanInputs)...)
 	}
 	hasSecretWarning := false
 	if h.cfg.Artifacts.secretScanEnabled() {
-		secFindings := scanArtifactSecrets(scanInputs)
+		secFindings := artifactrules.ScanSecrets(scanInputs)
 		if len(secFindings) > 0 {
 			hasSecretWarning = true
 			warnings = append(warnings, secFindings...)
@@ -671,23 +673,19 @@ func (h *Hub) handleArtifactsDraftSubmit(ctx context.Context, caller artifactBus
 	if title == "" {
 		title = "Untitled page"
 	}
-	if len(title) > 200 {
-		title = title[:200]
-	}
+	title = textfmt.CutBytes(title, 200)
 	summary := strings.TrimSpace(p.Summary)
 	if summary == "" && target != nil {
 		summary = target.Summary
 	}
-	if len(summary) > 1000 {
-		summary = summary[:1000]
-	}
+	summary = textfmt.CutBytes(summary, 1000)
 	machineID := strings.TrimSpace(string(p.MachineID))
 	convID := strings.TrimSpace(string(p.ConversationID))
-	sourceMachineName := rowText(strings.TrimSpace(p.SourceMachineName), 128)
-	sourceSessionTitle := rowText(strings.TrimSpace(p.SourceSessionTitle), 200)
+	sourceMachineName := proto.BoundedListText(strings.TrimSpace(p.SourceMachineName), 128)
+	sourceSessionTitle := proto.BoundedListText(strings.TrimSpace(p.SourceSessionTitle), 200)
 	sourceMachineName, sourceSessionTitle = h.resolveArtifactOriginDisplay(machineID, convID, sourceMachineName, sourceSessionTitle)
-	sourceTodoID := rowText(strings.TrimSpace(string(p.SourceTodoID)), 128)
-	sourceTodoTitle := rowText(strings.TrimSpace(p.SourceTodoTitle), 200)
+	sourceTodoID := proto.BoundedListText(strings.TrimSpace(string(p.SourceTodoID)), 128)
+	sourceTodoTitle := proto.BoundedListText(strings.TrimSpace(p.SourceTodoTitle), 200)
 
 	netLevel := strings.ToLower(strings.TrimSpace(p.NetworkLevel))
 	if netLevel == "" {
@@ -719,7 +717,7 @@ func (h *Hub) handleArtifactsDraftSubmit(ctx context.Context, caller artifactBus
 		suggestedDays = assistantwire.ArtifactExpiryKeepCurrent
 	}
 	if p.SuggestedExpiryDays != nil {
-		if _, valid := parseArtifactExpiryDays(*p.SuggestedExpiryDays, now); !valid {
+		if _, valid := artifactrules.ParseExpiryDays(*p.SuggestedExpiryDays, now); !valid {
 			return assistantwire.ArtifactDraftSubmitResult{}, &rpc.Error{Code: "invalid_expiry", Message: "invalid suggested_expiry_days"}
 		}
 		suggestedDays = *p.SuggestedExpiryDays
@@ -736,7 +734,7 @@ func (h *Hub) handleArtifactsDraftSubmit(ctx context.Context, caller artifactBus
 
 	manifestJSON, _ := json.Marshal(entries)
 	warningsJSON, _ := json.Marshal(warnings)
-	contentSHA := computeArtifactContentSHA256(entries, netLevel, allowDL)
+	contentSHA := artifactrules.ComputeContentSHA256(entries, netLevel, allowDL)
 
 	// Check whether updating an existing artifact is eligible for direct auto-update.
 	var fallbackReason string
@@ -1121,7 +1119,7 @@ func (h *Hub) handleArtifactsConversationList(ctx context.Context, caller artifa
 			TotalBytes:         a.TotalBytes,
 			AutoUpdateEnabled:  a.AutoUpdateEnabled,
 			SameConversation:   sameConv,
-			SourceKind:         artifactSourceKindOf(a.SourceKind, a.AutoUpdateConversation),
+			SourceKind:         artifactrules.SourceKindOf(a.SourceKind, a.AutoUpdateConversation),
 			SourceMachineID:    wireids.MachineID(a.SourceMachine),
 			SourceMachineName:  machineName,
 			SourceSessionID:    wireids.SessionID(a.SourceSession),

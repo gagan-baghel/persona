@@ -20,15 +20,20 @@ func TestLiveRuntimeInfo(test *testing.T) {
 	manager.opts.Timezone = func() string { return zone }
 	manager.opts.Lang = func() i18n.Lang { return lang }
 	spec := kbExtensionSpec(test, manager, "sample-clock", extension.Permissions{})
-	for _, name := range []string{"", "Invalid/Zone", "America/New_York"} {
+	for _, name := range []string{"", "Invalid/Zone", "Local", "America/New_York"} {
 		zone = name
-		want := time.Local.String()
+		want := ""
 		if name == "America/New_York" {
 			want = name
 		}
 		init, err := spec.Init(test.Context())
 		if err != nil || init.Hub.Timezone != want || init.Hub.Locale != "en" {
 			test.Fatalf("%q: zone=%q locale=%q err=%v", name, init.Hub.Timezone, init.Hub.Locale, err)
+		}
+		ctxRes, err := spec.Handle(test.Context(), "hub.context", nil)
+		ctxInfo, ok := ctxRes.(extension.HubInfo)
+		if err != nil || !ok || ctxInfo.Timezone != want || ctxInfo.Locale != "en" {
+			test.Fatalf("%q hub.context: info=%+v ok=%v err=%v", name, ctxInfo, ok, err)
 		}
 	}
 	zone, lang = "Asia/Tokyo", i18n.Ja

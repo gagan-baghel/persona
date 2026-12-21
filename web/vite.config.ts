@@ -1,4 +1,6 @@
 /// <reference types="vitest/config" />
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, minify, normalizePath, type Logger, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
@@ -6,6 +8,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { brotliCopies, earlyCatalogBytes, EARLY_CATALOG_BUDGET, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes, IDLE_TIER_BUDGET, idleImports, localeDirs, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus } from "./src/startup-preload";
 import { codeSplitting } from "./src/chunk-groups";
 import { textScale } from "./src/lib/text-scale";
+import { hasSelectors } from "./src/lib/has-selectors";
 import { classicWorkerProblem } from "./src/sw-entry-check";
 import { clientKeys, earlyEntries, i18nCatalogs, i18nTestCatalogs, moduleIds, namespaceModule, startupEntries } from "./i18n-catalogs";
 import { earlyEntryIds, holdLazyImports } from "./hold-lazy-imports";
@@ -16,6 +19,7 @@ import { testCompileCacheEnv, testWorkerLimit } from "./test-scheduling";
 import { CORE_ONLY, coreOnly } from "./core-only";
 import { configDefaults } from "vitest/config";
 import { browserExtensionAsset } from "./scripts/browser-extension-zip";
+import { sourceOffsets } from "./source-offsets";
 
 // `npm run dev` talks to a hub through Vite's proxy: PERSONA_HUB_URL (eval "$(python3 ../scripts/persona_config.py env)").
 const environment = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
@@ -28,7 +32,7 @@ const adminStrings = /\/src\/i18n\/locales\/[^/]+\/(?:admin-[\w-]+\.json|_meta\.
 const adminOnly = (ids: string[]) =>
   ids.length > 0 && ids.every((id) => id.includes("/src/admin/") || id.endsWith("/admin/index.html") || (adminStrings.test(id) || id.startsWith("\0i18n-catalog:admin:")));
 
-const markdownParser = /\/node_modules\/(?:react-markdown|unified|remark-[^/]+|micromark[^/]*|mdast-[^/]+|hast-[^/]+)\/|\/src\/(?:ui\/(?:Markdown|stream\/Chunk)|views\/extensions\/ViewMarkdown)\.tsx$/;
+const markdownParser = /\/node_modules\/(?:react-markdown|unified|remark-[^/]+|micromark[^/]*|mdast-[^/]+|hast-[^/]+)\/|\/src\/(?:ui\/(?:Markdown|stream\/Chunk|markdown-compile)\.tsx?|ui\/markdown\.worker\.ts|views\/extensions\/ViewMarkdown\.tsx)$/;
 
 // Dev only: /admin and its client-side routes get admin/index.html (Vite's own fallback is the root index.html).
 const adminFallback: Plugin = {
@@ -137,10 +141,11 @@ function startupPreload(idle: Set<string>): Plugin {
     },
     async writeBundle({ dir }, bundle) {
       if (!startup) this.error("startup-preload: index.html was not transformed, so the first screen's files are unknown");
-      await brotliCopies(dir!, [...new Set([...startup, ...earlyFiles])]);
-      // The Web development updater gates on compilation. Release builds retain
-      // their performance budgets; all modes still validate modules and resources.
+      // Vite copies public/ verbatim. Keep the local build cache out of the deployed client.
+      await rm(join(dir!, "pake/.pake-build-stamp.json"), { force: true });
+      // Development updates still validate modules and resources, but skip release compression and budgets.
       if (!enforceBudgets) return;
+      await brotliCopies(dir!, [...new Set([...startup, ...earlyFiles])]);
       const bytes = await firstScreenBytes(dir!, screens, Object.keys(bundle));
       const overBudget = firstScreenOverBudget(bytes);
       if (overBudget) this.error(overBudget);
@@ -305,9 +310,10 @@ const IDLE_PAGES = new Set<string>();
 export default defineConfig({
   // Under Vitest the catalogs reach the tests' module runner as files it reads (web/i18n-catalogs.ts, the file form).
   plugins: [coreOnly(), testWorkerLimit(), katexFonts, environment.VITEST ? i18nTestCatalogs : i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(IDLE_PAGES), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses, browserExtensionAsset(),
-    compatBootstrap(fileURLToPath(new URL("./public/compatibility-bootstrap.js", import.meta.url)))],
+    compatBootstrap(fileURLToPath(new URL("./public/compatibility-bootstrap.js", import.meta.url))), sourceOffsets()],
   // Text size (src/lib/text-scale.ts): font sizes become calc(size * var(--text-scale, 1)), after Tailwind wrote them.
-  css: { postcss: { plugins: [textScale()] } },
+  // Group-has selectors in a shape Chrome can narrow (src/lib/has-selectors.ts).
+  css: { postcss: { plugins: [textScale(), hasSelectors()] } },
   server: {
     host: "127.0.0.1",
     // web/ is a sub-package of the Go monorepo (its own package-lock makes Vite's workspace-root
@@ -331,7 +337,7 @@ export default defineConfig({
   // Each test file's worker reuses the code V8 compiled for jsdom, React and Vitest in earlier ones (src/test-compile-cache.ts).
   test: {
     globalSetup: ["scripts/installed-deps.mjs"],
-    setupFiles: ["src/i18n/test-setup.ts", "src/test-compile-cache.ts"],
+    setupFiles: ["src/i18n/test-setup.ts", "src/test-compile-cache.ts", "src/ui/icon-library/test-setup.ts", "src/views/inbox/draft-cache.test-setup.ts"],
     env: testCompileCacheEnv(),
     execArgv: ["--no-experimental-webstorage"],
     // A late console line (a React act warning from a lazy chunk that settles as the file ends) is forwarded to the
@@ -374,6 +380,7 @@ export default defineConfig({
           idle: IDLE_PAGES,
           standalone: STANDALONE_CHUNK,
           mermaid: normalizePath(fileURLToPath(import.meta.resolve("mermaid"))),
+          named: { "agent-embed": [src("ui/ReplyBlocks.tsx"), src("lib/agent-embed.ts")] },
         }),
         assetFileNames: (asset) => ((asset.names ?? []).some((n) => n.startsWith("admin")) ? "admin/assets/[name]-[hash][extname]" : "assets/[name]-[hash][extname]"),
       },

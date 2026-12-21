@@ -105,6 +105,7 @@ type readArgs struct {
 	Mode         string `json:"mode"`
 	IncludeTools bool   `json:"include_tools"`
 	MaxBytes     int    `json:"max_bytes"`
+	Offset       *int   `json:"offset"`
 }
 
 // Read answers conversation_read when its arguments borrow from a space. handled is false when this is no borrow this
@@ -150,7 +151,7 @@ func (b Borrow) Read(ctx context.Context, self string, args json.RawMessage) (te
 		return "", true, errors.New("that space's conversation could not be read: nothing was read")
 	}
 	head := conversationTitle(c) + " " + c.SessionID
-	body := textfmt.FormatTranscriptRead(head, res.Items, a.IncludeTools, a.MaxBytes, a.Mode, nil, nil)
+	body := textfmt.FormatTranscriptRead(head, res.Items, a.IncludeTools, a.MaxBytes, textfmt.TranscriptOffset(a.Offset), a.Mode, nil, nil)
 	ref := newID()
 	book.add(record{id: ref, session: self, machine: machine, space: space, start: start.Seq, at: b.now()})
 	return Envelope(ref, space, turns, body), true, nil

@@ -394,7 +394,7 @@ func ClassifyLookingTurnError(sess proto.Session) SweepAction {
 		sess.TurnErrorResumes || (sess.TurnErrorResetsAt != nil && !sess.TurnErrorResetsAt.IsZero()) ||
 		code == proto.TurnErrorUpstreamInvalidArgument || isPermanentTurnErrorCode(code, text) ||
 		safetyrefusal.Text(text) ||
-		assistantwire.ImageLimitErrorText(text) || assistantwire.ContextTooLongErrorText(text) || assistantwire.ToolSearchRefused(text) {
+		assistantwire.InlineMediaBudgetErrorText(text) || assistantwire.ImageLimitErrorText(text) || assistantwire.ContextTooLongErrorText(text) || assistantwire.ToolSearchRefused(text) {
 		return SweepTurnFailed()
 	}
 	if code == proto.TurnErrorRuntimeStepDesync {
@@ -429,6 +429,7 @@ func isPermanentTurnErrorCode(code, text string) bool {
 		proto.TurnErrorAuthFailed,
 		proto.TurnErrorModelFallbackUnavailable,
 		proto.TurnErrorImagesTooLarge,
+		proto.TurnErrorMediaBudgetExceeded,
 		proto.TurnErrorContextTooLong,
 		proto.TurnErrorToolSearchUnsupported,
 		proto.TurnErrorCompactionSealed:
@@ -842,4 +843,71 @@ func MapKeySet[K comparable, V any](m map[K]V, keyOf func(V) string) map[string]
 		}
 	}
 	return out
+}
+
+// FormatProcessingPrompt adds the processing_turn write precondition and provenance wrapper to a
+// hub-generated Inbox handling prompt.
+func FormatProcessingPrompt(turn, text string, src *proto.MessageSource) string {
+	if turn != "" {
+		text += "\n\n[Persona Inbox processing turn: include processing_turn: \"" + turn +
+			"\" in inbox_suggest or inbox_draft calls for this prompt. If superseded, end this turn.]"
+	}
+	return prompts.MessageSourceText(text, src)
+}
+
+// ShouldRejectSuggestForPendingNewMessages reports whether an inbox_suggest call from the item's
+// own processing conversation must be rejected as stale because unseen NoteNewMessages is pending.
+// Under active reply policy, reply and agent suggestions cannot publish against superseded context;
+// conclusion(outcome="done") can never archive an item while newer messages are waiting unseen.
+func ShouldRejectSuggestForPendingNewMessages(kind, outcome string, replyPolicyActive, hasPendingNewMessages bool) bool {
+	if !hasPendingNewMessages {
+		return false
+	}
+	if kind == "conclusion" && outcome == "done" {
+		return true
+	}
+	return replyPolicyActive && (kind == "reply" || kind == "agent")
+}
+
+// FilterClosedPendingNotes retains only terminal closed notices on a committed closed item,
+// dropping all work-bearing notes (ready or deferred). It returns the retained notes and whether
+// any non-closed notes were dropped.
+func FilterClosedPendingNotes[T any](pending []T, isClosed func(T) bool) (kept []T, dropped bool) {
+	for _, n := range pending {
+		if isClosed(n) {
+			kept = append(kept, n)
+		} else {
+			dropped = true
+		}
+	}
+	return kept, dropped
+}
+
+// ClosedAgentNeedsCleanup reports whether a committed closed item's agent holds stale pending notes
+// or orphaned wake/debounce bookkeeping that deliverNotes should drain and persist without sending
+// work. When pendingCount == 0 and handled is true (e.g., concurrent newer handling preserved across
+// a superseded filing), cleanup leaves the newer handling's wake flag untouched.
+func ClosedAgentNeedsCleanup(pendingCount int, hasNonClosed, handled, wake, wakeSlot, hasDeferredAt, hasDebounce bool) bool {
+	if hasNonClosed {
+		return true
+	}
+	dirtyBookkeeping := wake || wakeSlot || hasDeferredAt || hasDebounce
+	if pendingCount > 0 {
+		return dirtyBookkeeping
+	}
+	return !handled && dirtyBookkeeping
+}
+
+// DeliverPendingEligible reports whether an item with an established processing session should be
+// passed to deliverNotes during deliverPending. Closed items enter when they need stale-state
+// cleanup (ignoring backoff) or hold a ready closed notice; open items require ready pending notes,
+// satisfied delivery backoff, and either an expired/disabled debounce or a non-new-messages note.
+func DeliverPendingEligible(open bool, pendingCount int, hasReadyPending, hasNonClosed, hasReadyNonNewMsg, handled, wake, wakeSlot, hasDeferredAt, hasDebounce, deliveryReady, debounceReady bool) bool {
+	if !open {
+		if ClosedAgentNeedsCleanup(pendingCount, hasNonClosed, handled, wake, wakeSlot, hasDeferredAt, hasDebounce) {
+			return true
+		}
+		return hasReadyPending && deliveryReady
+	}
+	return hasReadyPending && deliveryReady && (debounceReady || hasReadyNonNewMsg)
 }

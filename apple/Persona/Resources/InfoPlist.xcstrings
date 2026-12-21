@@ -145,19 +145,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Persona asks for Face ID before it types a Mac's remembered password on that Mac's lock screen, when you tap One-Tap Unlock on the Mac's page."
+            "value": "Persona asks for Face ID before it types a Mac's remembered password on that Mac's lock screen, when you tap One-Tap Unlock on the Mac's page. Persona also uses Face ID when an extension action asks you to verify your identity."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Macのページで「ワンタップで解除」をタップすると、PersonaはFace IDで確認してから、そのMacのロック画面に保存済みのパスワードを入力します。"
+            "value": "Macのページで「ワンタップで解除」をタップすると、PersonaはFace IDで確認してから、そのMacのロック画面に保存済みのパスワードを入力します。拡張機能の操作で本人確認が必要な場合にも、PersonaはFace IDを使用します。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 Mac 的页面上点「一键解锁」时，Persona 先用面容 ID 确认，再在那台 Mac 的锁屏上输入记住的密码。"
+            "value": "在 Mac 的页面上点「一键解锁」时，Persona 先用面容 ID 确认，再在那台 Mac 的锁屏上输入记住的密码。扩展操作需要验证身份时，Persona 也会使用面容 ID。"
           }
         }
       }

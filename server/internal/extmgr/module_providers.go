@@ -2,6 +2,7 @@ package extmgr
 
 import (
 	"context"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,35 @@ import (
 // extension supplies a module's flag only when the host's own list (modapi.ExtensionModules) names its id and the
 // installation is the official one. What the package's manifest says never counts: it cannot name a module, and the
 // reserved features are dropped from what it publishes (extension_api.go).
+
+func (h *Manager) isModuleAlias(id string) bool {
+	return slices.Contains(h.opts.BuiltinModuleAliases, id)
+}
+
+// Match the full declaration, including contributions the owner switched off.
+// The effective manifest and runtime continue to enforce those choices.
+func (h *Manager) verifyContribution(ctx context.Context, p *extension.Extension) extension.VerifiedProvenance {
+	m := p.Full
+	if !h.isModuleAlias(m.ID) || !m.Runtime.SpeaksRPC() {
+		return extension.VerifiedProvenance{}
+	}
+	for _, alias := range modapi.ExtensionAliases() {
+		if !approvedModuleProvider(alias, p.Record, h.signedMarketSpec(ctx)) {
+			continue
+		}
+		if alias.RequiresHTTP && !m.Runtime.HTTP {
+			return extension.VerifiedProvenance{}
+		}
+		for _, required := range alias.Contributions {
+			point, id, _ := strings.Cut(required, "/")
+			if !slices.Contains(m.Items(point), id) {
+				return extension.VerifiedProvenance{}
+			}
+		}
+		return extension.OfficialSigned()
+	}
+	return extension.VerifiedProvenance{}
+}
 
 // moduleMarketWait bounds reading the markets for the report: the first report after a start may be the one that
 // reads them from the database.
@@ -36,23 +66,31 @@ func (h *Manager) reportModules() []extwire.ModuleProvider {
 		if !approvedModuleProvider(m, p.Record, h.marketSpec) {
 			continue
 		}
-		out = append(out, extwire.ModuleProvider{ID: extwire.ModuleID(m.ID), On: h.moduleProviderOn(m, p.Record)})
+		out = append(out, extwire.ModuleProvider{ID: extwire.ModuleID(m.ID), On: h.moduleProviderOn(m, p)})
 	}
 	return out
 }
 
-// moduleProviderOn is moduleProviderOn plus the switch of a connector-point contribution: a module whose only
-// contribution is a connector (imessage -> connectors/imessage) has that contribution's switch at the connector's
-// own toggle (extension/contributions.go redirects it there), so turning the Messages connector off reports
-// module.imessage off too. Non-connector contributions keep the stored DisabledContributions rule.
-func (h *Manager) moduleProviderOn(m modapi.ExtensionModule, rec extension.Record) bool {
-	if !moduleProviderOn(m, rec, h.modules()) {
+// An approved provider must also pass the connector's own switch or match the host's skill grant.
+// A signed package may lack the program that a skill needs.
+func (h *Manager) moduleProviderOn(m modapi.ExtensionModule, p *extension.Extension) bool {
+	if !moduleProviderOn(m, p.Record, h.modules()) {
 		return false
 	}
 	for _, c := range m.Contributions {
-		point, id, ok := strings.Cut(c, "/")
-		if ok && point == "connectors" && !h.connectorSwitchShown(id) {
-			return false
+		point, id, _ := strings.Cut(c, "/")
+		switch point {
+		case "connectors":
+			if !h.connectorSwitchShown(id) {
+				return false
+			}
+		case "skills":
+			if p.Manifest == nil || !slices.ContainsFunc(p.Manifest.AgentSkills(), func(s extension.SkillItem) bool {
+				_, matches := matchesSkillGrant(p, s, path.Base(s.Dir))
+				return s.ID == id && matches
+			}) {
+				return false
+			}
 		}
 	}
 	return true
@@ -73,20 +111,22 @@ func moduleConnectorSwitch(id string) bool {
 	return false
 }
 
-// approvedModuleProvider: rec is the official installation of module m. It is the extension of m's id, a package
-// installed on this machine (not the built-in, not a remote plugin installed from remote: without a package; an
-// installed package whose program is attached, Record.AttachedPackage, still is one), from a market whose spec is the
-// official one (specOf: the spec of a market by id, false when there is none), verified with the official signing key
-// or a retired one (extension.Official). A local upload, a private market's package and a remote plugin never are.
+// The host selects the module ID. An official package cannot claim another module.
 func approvedModuleProvider(m modapi.ExtensionModule, rec extension.Record, specOf func(id string) (string, bool)) bool {
 	return rec.ID == string(m.ID) && officialPackage(rec, specOf)
 }
 
-// officialPackage: rec is a package from the official market. It is a package installed on this machine (not a
-// built-in, not a remote plugin installed from remote: without a package; an installed package whose program is
-// attached, Record.AttachedPackage, still is one), from a market whose spec is the official one (specOf: the spec of a
-// market by id, false when there is none), verified with the official signing key or a retired one
-// (extension.Official). A local upload, a private market's package and a remote plugin never are.
+// A fresh alias or a connector handling credentials also needs a trusted
+// catalog today. The installed package may have been signed before a key rotation.
+func (h *Manager) signedMarketSpec(ctx context.Context) func(string) (string, bool) {
+	return func(id string) (string, bool) {
+		market, ok := h.moduleMarket(ctx, id)
+		return market.Spec, ok && market.ID == id && market.HasTrustedSignature()
+	}
+}
+
+// An attached program retains its package's provenance. Callers handing
+// over credentials must separately require a local runtime.
 func officialPackage(rec extension.Record, specOf func(id string) (string, bool)) bool {
 	id := rec.ID
 	if rec.Source != extension.SourceInstalled || (rec.Remote != nil && !rec.AttachedPackage()) {
@@ -128,23 +168,56 @@ func moduleProviderOn(m modapi.ExtensionModule, rec extension.Record, sw modules
 }
 
 // marketSpec is the spec of market id as the manager keeps it, false when there is none or the markets cannot be
-// read. It reads the markets once (marketsLoad) and takes only the markets' lock, never the registry's with it.
+// read. Every extension tool list may need it to decide the package's Agents tools. Concurrent first reads share one
+// store load, including one that fails and leaves the cache unloaded, instead of serially repeating the same slow I/O.
+// DoChan keeps each caller's own bound even when another caller supplied the shared load's context.
 func (h *Manager) marketSpec(id string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), moduleMarketWait)
 	defer cancel()
-	return h.marketSpecFor(ctx, id)
+	ms := h.marketsState()
+	if ms == nil {
+		return "", false
+	}
+	// Do not queue behind the store load before joining its flight: marketsLoad holds this lock during the I/O.
+	if ms.mu.TryLock() {
+		if ms.loaded {
+			state := ms.byID[id]
+			ms.mu.Unlock()
+			if state == nil {
+				return "", false
+			}
+			return state.rec.Spec, true
+		}
+		ms.mu.Unlock()
+	}
+	loading := ms.loading.DoChan("markets", func() (any, error) { return nil, h.marketsLoad(ctx) })
+	select {
+	case <-ctx.Done():
+		return "", false
+	case result := <-loading:
+		if result.Err != nil {
+			return "", false
+		}
+	}
+	market, ok := h.moduleMarket(ctx, id)
+	return market.Spec, ok
 }
 
 func (h *Manager) marketSpecFor(ctx context.Context, id string) (string, bool) {
+	market, ok := h.moduleMarket(ctx, id)
+	return market.Spec, ok
+}
+
+func (h *Manager) moduleMarket(ctx context.Context, id string) (extension.MarketRecord, bool) {
 	if h.marketsLoad(ctx) != nil {
-		return "", false
+		return extension.MarketRecord{}, false
 	}
 	ms := h.marketsState()
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	s := ms.byID[id]
 	if s == nil {
-		return "", false
+		return extension.MarketRecord{}, false
 	}
-	return s.rec.Spec, true
+	return s.rec, true
 }

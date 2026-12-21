@@ -1051,7 +1051,7 @@ nonisolated enum MeetingAudioEndpoint {
     /// expensive network (`URLRequest.keepOnWiFi`), whatever the network looked like a moment ago.
     static func request(_ api: APIClient, recording: UUID, wifiOnly: Bool) -> URLRequest {
         var req = URLRequest(url: url(api, recording: recording), timeoutInterval: 15)
-        api.config.authorize(&req)
+        api.authorize(&req)
         req.keepOnWiFi(wifiOnly)
         return req
     }
@@ -1061,7 +1061,7 @@ extension MeetingTranscription.Deps {
     /// The app's: the hub-level group's hub (recordings sync with it), the voice call's socket kind, the recorder's tap.
     static var live: Self {
         Self(api: { AppModel.shared.api },
-             socket: { request, api in HubVoiceSocket(request: request, session: api.session) },
+             socket: { request, api in HubVoiceSocket(request: request, api: api) },
              // The observed kind brings the uplink in step as it changes (`sync`); the monitor's own latest answer, which
              // comes a hop earlier, is what the rule decides on.
              network: {

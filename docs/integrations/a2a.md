@@ -200,6 +200,15 @@ with what each runs (launcher, model, effort, speed) and its description. The
 list is filtered as New Agent's is: only presets whose launcher that computer
 has, a preset whose launcher failed its latest check marked `unavailable`, and
 `presets_unread` on an online computer whose launcher list could not be read.
+Without `machine_id`, `a2a_sessions` orders peers round-robin across online
+machines (active and recently updated sessions first within each machine) before
+applying `session_limit` (default 50, max 200) and the byte cap so every online
+computer is represented. Non-presets calls keep the bare JSON array when all
+matching sessions fit; whenever either cap truncates the list, every response
+shape (`presets`, `catalog_only`, and non-presets) returns the envelope with
+`session_total`, `session_returned`, `session_truncated: true`, and
+`truncation_hint` advising the caller to pass `machine_id` or raise
+`session_limit`.
 
 When Agent dispatch is enabled, `dispatch_start` uses A2A for new tasks and
 keeps the existing launcher, worktree and supervision options. It returns the
@@ -260,7 +269,10 @@ applies to `full` only) and `max_bytes` (9,000 by default, at most 40,000). It r
 recent conversation as text: a line with its title, harness, computer, state and
 folder, then the user's messages and its replies; tool calls are counted into
 `[N tool calls]` summary lines by default, and `include_tools: true` lists each
-call and its errors. The result keeps the newest tail within `max_bytes`.
+call and its errors. The result keeps the newest tail within `max_bytes`; when it is cut, its first line
+says so (`[TRUNCATED: …]`: the transcript's size, the byte range shown and omitted, the budget in effect), and
+`offset` (a byte of the rendered transcript) returns the page starting there, headed `[PAGE: …]` with the next
+offset, so a caller can read the omitted part (#31561).
 It reads the sessions `a2a_send` can address in the same scope, and also
 read-only sessions in that scope, which take no messages.
 It never reads guest, pending, hidden, archived or health sessions,

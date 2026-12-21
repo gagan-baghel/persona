@@ -1,15 +1,18 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/testkit"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // A round's process (#7315, assistant_round.go) has the round's tools only and is never compacted when idle. Every
@@ -154,7 +157,7 @@ func TestOwnerMessageToARoundProcessGetsEveryTool(t *testing.T) {
 func roundProc(n *Node) *assistantProc {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.procs[roundConversation]
+	return n.processes.Session(roundConversation)
 }
 
 // feedAssistant hands p lines as if its claude printed them (readAssistant), and returns once they are read.
@@ -490,7 +493,7 @@ func sendWhileItSettles(t *testing.T, n *Node, p *assistantProc, params map[stri
 		sent <- answer{out, err}
 	}()
 	waitFor(t, "the send to wait for the process", func() bool {
-		unlock, free := n.assistantLife.tryLock(roundConversation)
+		unlock, free := n.assistantExec().Life().TryTake(roundConversation)
 		if free {
 			unlock()
 		}

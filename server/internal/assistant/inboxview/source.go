@@ -52,11 +52,12 @@ func LarkRef(feed string, account int, thing connector.InboxThing) assistantwire
 			chat = raw
 		}
 	}
-	// The direct `larkx` connector keys a topic-group post or threaded reply as "<chat_id>:<root_msg_id>" while
-	// DMs and top-level messages use just "<chat_id>" (#26194). The chat id is already resolved from the chat tag
-	// (or the thread's first segment); extract the trailing topic/root id so the canonical chat/thread ref expands
-	// to the chat-container path that chat-level external watches match. larkcli control suffixes
-	// (:release:/:handoff:) are owned by the prefix parsing above and never reach this with an empty topic.
+	// The direct `larkx` and `larkbridge` connectors key a topic-group post or threaded reply as
+	// "<chat_id>:<root_msg_id>" while DMs and top-level messages use just "<chat_id>" (#26194, #31663). The chat id
+	// is already resolved from the chat tag (or the thread's first segment); extract the trailing topic/root id so
+	// the canonical chat/thread ref expands to the chat-container path that chat-level external watches match.
+	// larkcli control suffixes (:release:/:handoff:) are owned by the prefix parsing above and never reach this with
+	// an empty topic.
 	if topic == "" {
 		switch {
 		case chat != "":
@@ -64,8 +65,12 @@ func LarkRef(feed string, account int, thing connector.InboxThing) assistantwire
 				topic = rest
 			}
 		case !strings.HasPrefix(thing.Thread, "larkcli:"):
-			if head, tail, ok := strings.Cut(thing.Thread, ":"); ok && head != "" && tail != "" && !isLarkControlSegment(tail) {
-				chat, topic = head, tail
+			if head, tail, ok := strings.Cut(thing.Thread, ":"); ok {
+				if head != "" && tail != "" && !isLarkControlSegment(tail) {
+					chat, topic = head, tail
+				}
+			} else if trimmed := strings.TrimSpace(thing.Thread); trimmed != "" {
+				chat = trimmed
 			}
 		}
 	}
@@ -224,7 +229,7 @@ func BuildExternalPath(
 			Container: ExternalNode("mailbox", mailMailbox),
 			Item:      ExternalNode("thread", mailThread),
 		}
-	case hasLark || provider == "lark" || provider == "feishu" || provider == "larkcli" || provider == "larkx":
+	case hasLark || provider == "lark" || provider == "feishu" || provider == "larkcli" || provider == "larkx" || provider == "larkbridge":
 		ref = LarkRef(larkFeedID, larkAccountID, thing)
 	case provider == "github":
 		ref = GitHubRef(thing)

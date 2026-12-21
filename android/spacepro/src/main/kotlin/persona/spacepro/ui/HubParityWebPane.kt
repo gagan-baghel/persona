@@ -12,8 +12,12 @@ import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
@@ -58,6 +62,7 @@ import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import persona.core.hub.HubWebViewAuth
 import persona.spacepro.R
 import persona.spacepro.remote.HubScreenPage
 import persona.spacepro.remote.HubTlsPin
@@ -68,7 +73,7 @@ import persona.spacepro.state.SpatialAppController
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.TokenUsageSummary
 
-private enum class HubWebPinState {
+internal enum class HubWebPinState {
     Checking,
     Verified,
     Failed,
@@ -98,8 +103,26 @@ fun hubWebDestinationIconRes(destination: HubWebDestination): Int = when (destin
 
 /**
  * Shared SPKI TLS pin preflight gate used by both [HubParityWebPane] and [RemoteScreenWindow]:
- * blocks public cleartext HTTP origins and verifies SPKI fingerprints before any `#token=` URL loads.
+ * blocks public cleartext HTTP origins and verifies SPKI fingerprints before any authenticated WebView loads.
  */
+internal fun resolveInitialPinnedHubTlsState(
+    hubUrl: String,
+    hubFingerprint: String?,
+    systemTrusted: Boolean,
+): Pair<HubWebPinState, String?> {
+    val trimmedUrl = hubUrl.trim()
+    val allowedUrl = HubScreenPage.isAllowedHubUrl(trimmedUrl)
+    if (!allowedUrl) return HubWebPinState.Failed to null
+    val expectedPin = hubFingerprint?.trim()?.takeIf(String::isNotEmpty)
+    val pinForPreflight = if (!systemTrusted && trimmedUrl.startsWith("https://", ignoreCase = true)) {
+        expectedPin
+    } else {
+        null
+    }
+    val initial = if (pinForPreflight != null) HubWebPinState.Checking else HubWebPinState.Verified
+    return initial to pinForPreflight
+}
+
 @Composable
 internal fun PinnedHubTlsGate(
     hubUrl: String,
@@ -112,25 +135,15 @@ internal fun PinnedHubTlsGate(
 ) {
     val palette = LocalSpatialPalette.current
     val allowedUrl = HubScreenPage.isAllowedHubUrl(hubUrl)
-    val expectedPin = hubFingerprint?.takeIf(String::isNotBlank)
-    val pinForPreflight = if (
-        allowedUrl &&
-        !systemTrusted &&
-        hubUrl.startsWith("https://", ignoreCase = true)
-    ) {
-        expectedPin
-    } else {
-        null
-    }
+    val expectedPin = hubFingerprint?.trim()?.takeIf(String::isNotEmpty)
+    val (initialPinState, pinForPreflight) = resolveInitialPinnedHubTlsState(
+        hubUrl = hubUrl,
+        hubFingerprint = hubFingerprint,
+        systemTrusted = systemTrusted,
+    )
 
     var pinState by remember(hubUrl, pinForPreflight, allowedUrl, reloadNonce) {
-        mutableStateOf(
-            when {
-                !allowedUrl -> HubWebPinState.Failed
-                pinForPreflight != null -> HubWebPinState.Checking
-                else -> HubWebPinState.Verified
-            },
-        )
+        mutableStateOf(initialPinState)
     }
 
     LaunchedEffect(hubUrl, pinForPreflight, allowedUrl, reloadNonce) {
@@ -184,16 +197,83 @@ internal fun PinnedHubTlsGate(
 }
 
 /**
+ * One-shot same-origin in-memory bootstrap intercepted by [createPinnedHubWebViewClient] so embedded
+ * WebViews seed same-origin `localStorage` and navigate via `window.location.replace(targetUrl)` without
+ * ever placing credentials in WebView URLs or navigation history.
+ */
+internal class WebViewBootstrapHandoff(
+    val bootstrapUrl: String,
+    val targetUrl: String,
+    val session: HubWebViewAuth.WebViewAuthSession,
+) {
+    private val consumed = AtomicBoolean(false)
+
+    internal fun consumeBootstrapHtml(
+        isForMainFrame: Boolean,
+        method: String?,
+        requestedUrl: String?,
+        allowedHubUrl: String,
+    ): String? {
+        if (!isForMainFrame || !method.equals("GET", ignoreCase = true)) return null
+        if (requestedUrl != bootstrapUrl) return null
+        if (!HubScreenPage.isSameHubOrigin(bootstrapUrl, allowedHubUrl) ||
+            !HubScreenPage.isSameHubOrigin(targetUrl, allowedHubUrl)
+        ) return null
+        if (!consumed.compareAndSet(false, true)) return null
+        return HubWebViewAuth.buildBootstrapHtml(targetUrl, session)
+    }
+
+    fun interceptIfMatching(request: WebResourceRequest, allowedHubUrl: String): WebResourceResponse? {
+        val html = consumeBootstrapHtml(
+            isForMainFrame = request.isForMainFrame,
+            method = request.method,
+            requestedUrl = request.url?.toString(),
+            allowedHubUrl = allowedHubUrl,
+        ) ?: return null
+        val headers = mapOf(
+            "Cache-Control" to "no-store, no-cache, must-revalidate",
+            "Pragma" to "no-cache",
+            "Referrer-Policy" to "no-referrer",
+        )
+        return WebResourceResponse(
+            "text/html",
+            "utf-8",
+            200,
+            "OK",
+            headers,
+            ByteArrayInputStream(html.toByteArray(Charsets.UTF_8)),
+        )
+    }
+
+    companion object {
+        fun create(
+            hubUrl: String,
+            targetUrl: String,
+            session: HubWebViewAuth.WebViewAuthSession,
+        ): WebViewBootstrapHandoff? {
+            if (!HubScreenPage.isSameHubOrigin(targetUrl, hubUrl)) return null
+            val nonce = UUID.randomUUID().toString()
+            val bootstrap = HubScreenPage.bootstrapUrl(hubUrl, nonce) ?: return null
+            return WebViewBootstrapHandoff(bootstrapUrl = bootstrap, targetUrl = targetUrl, session = session)
+        }
+    }
+}
+
+/**
  * Shared origin-locked + SPKI-pinned WebViewClient for both [HubParityWebPane] and [RemoteScreenWindow].
  */
 internal fun createPinnedHubWebViewClient(
     allowedHubUrl: String,
     hubFingerprint: String?,
+    bootstrap: WebViewBootstrapHandoff? = null,
     onPageFinishedCallback: (WebView, String?) -> Unit = { _, _ -> },
 ): WebViewClient = object : WebViewClient() {
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+        bootstrap?.interceptIfMatching(request, allowedHubUrl) ?: super.shouldInterceptRequest(view, request)
+
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val targetUrl = request.url?.toString()
-        // Strictly restrict navigations to the paired hub origin so `#token=` never escapes the hub.
+        // Strictly restrict navigations to the paired hub origin so credentials never escape the hub.
         return !HubScreenPage.isSameHubOrigin(targetUrl, allowedHubUrl)
     }
 
@@ -223,6 +303,8 @@ fun HubParityWebPane(
     state: SpatialUiState,
     onOpenConnectionSettings: () -> Unit,
     onOpenNativeView: (() -> Unit)? = null,
+    prepareWebViewSession: suspend (hubUrl: String, fallbackToken: String, forceRefresh: Boolean) -> HubWebViewAuth.WebViewAuthSession? =
+        { _, token, _ -> HubWebViewAuth.WebViewAuthSession(token = token, tokenId = null, isDedicatedWebToken = false) },
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpatialPalette.current
@@ -320,10 +402,11 @@ fun HubParityWebPane(
             }
         }
 
+        val reduceMotion = LocalSpatialReduceMotion.current
         AnimatedVisibility(
             visible = loadProgress in 1..99,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = SpatialMotion.fadeEnter(reduceMotion),
+            exit = SpatialMotion.fadeExit(reduceMotion),
         ) {
             LinearProgressIndicator(
                 progress = { loadProgress / 100f },
@@ -344,6 +427,7 @@ fun HubParityWebPane(
                 access = access,
                 routePath = destination.routePath,
                 reloadNonce = reloadNonce,
+                prepareWebViewSession = prepareWebViewSession,
                 onProgressChanged = { loadProgress = it },
                 onNavigationStateChanged = { webView, back ->
                     webViewRef = webView
@@ -617,6 +701,7 @@ private fun VerifiedHubParityWebView(
     access: HubWebAccess,
     routePath: String,
     reloadNonce: Int,
+    prepareWebViewSession: suspend (hubUrl: String, fallbackToken: String, forceRefresh: Boolean) -> HubWebViewAuth.WebViewAuthSession?,
     onProgressChanged: (Int) -> Unit,
     onNavigationStateChanged: (WebView, Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -626,6 +711,7 @@ private fun VerifiedHubParityWebView(
     val currentHubUrl by rememberUpdatedState(hubUrl)
     val currentOnProgress by rememberUpdatedState(onProgressChanged)
     val currentOnNav by rememberUpdatedState(onNavigationStateChanged)
+    val currentPrepareSession by rememberUpdatedState(prepareWebViewSession)
 
     PinnedHubTlsGate(
         hubUrl = hubUrl,
@@ -657,7 +743,56 @@ private fun VerifiedHubParityWebView(
             }
             return@PinnedHubTlsGate
         }
-        val loadKey = "$targetUrl::$reloadNonce"
+        var handoff by remember(targetUrl, access, reloadNonce) { mutableStateOf<WebViewBootstrapHandoff?>(null) }
+        var handoffFailed by remember(targetUrl, access, reloadNonce) { mutableStateOf(false) }
+        LaunchedEffect(targetUrl, access, reloadNonce) {
+            handoff = null
+            handoffFailed = false
+            val session = withContext(Dispatchers.IO) {
+                currentPrepareSession(hubUrl, access.bearerToken, reloadNonce > 0)
+            }
+            val created = session?.let { WebViewBootstrapHandoff.create(hubUrl, targetUrl, it) }
+            if (created == null) {
+                handoffFailed = true
+            } else {
+                handoff = created
+            }
+        }
+        val activeHandoff = handoff
+        if (handoffFailed) {
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(SpatialTokens.CardRadius))
+                    .background(palette.dangerContainer)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.spacepro_remote_screen_pin_failed),
+                    style = spatialBodyStyle(),
+                    color = palette.dangerAccent,
+                )
+            }
+            return@PinnedHubTlsGate
+        }
+        if (activeHandoff == null) {
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .readingSurface(fill = palette.canvasSurface)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.spacepro_web_loading),
+                    style = spatialBodyStyle(),
+                    color = PicoTheme.colorScheme.labelSecondary,
+                )
+            }
+            return@PinnedHubTlsGate
+        }
+        val loadKey = "${activeHandoff.bootstrapUrl}::$targetUrl::$reloadNonce"
         val bgArgb = palette.webViewBackgroundArgb
         AndroidView(
             modifier = modifier.clip(RoundedCornerShape(SpatialTokens.CardRadius)),
@@ -693,10 +828,11 @@ private fun VerifiedHubParityWebView(
                     webViewClient = createPinnedHubWebViewClient(
                         allowedHubUrl = hubUrl,
                         hubFingerprint = expectedPin,
+                        bootstrap = activeHandoff,
                         onPageFinishedCallback = { view, _ -> currentOnNav(view, view.canGoBack()) },
                     )
                     tag = loadKey
-                    loadUrl(targetUrl)
+                    loadUrl(activeHandoff.bootstrapUrl)
                     onResume()
                     resumeTimers()
                 }
@@ -707,10 +843,11 @@ private fun VerifiedHubParityWebView(
                     webView.webViewClient = createPinnedHubWebViewClient(
                         allowedHubUrl = hubUrl,
                         hubFingerprint = expectedPin,
+                        bootstrap = activeHandoff,
                         onPageFinishedCallback = { view, _ -> currentOnNav(view, view.canGoBack()) },
                     )
                     webView.tag = loadKey
-                    webView.loadUrl(targetUrl)
+                    webView.loadUrl(activeHandoff.bootstrapUrl)
                 }
             },
             onRelease = { webView ->

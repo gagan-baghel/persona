@@ -10,9 +10,12 @@ import (
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/routes"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	todoview "github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/stoploss"
 )
 
 // The Core Task write routes' side of the root package (internal/assistant/task/routes): the component and its Host,
@@ -24,7 +27,7 @@ import (
 // taskRoutesOf is the Service's Core Task write routes (internal/assistant/task/routes). They hold no state, so each
 // use makes them on the Service, a Service a test builds as a literal too, and the move adds no field; it is no
 // Service method, so the move adds none either.
-func taskRoutesOf(s *Service) *routes.Component { return routes.New(taskRoutesHost{s, s, s}) }
+func taskRoutesOf(s *Service) *routes.Component { return routes.New(taskRoutesHost{s, s, s}, s.id) }
 
 func (s *Service) handleTodoAndTask(todo, task string, fn http.HandlerFunc) {
 	taskRoutesOf(s).HandleTodoAndTask(todo, task, fn)
@@ -96,21 +99,11 @@ func (h taskRoutesHost) WriteRepositoriesError(w http.ResponseWriter, err error)
 }
 
 func (s *Service) taskWritten(t Todo) assistantwire.TaskWritten {
-	written := assistantwire.TaskWritten{
-		ID: assistantwire.TaskID(t.ID), Manager: s.taskManagerID(), Title: assistantwire.TaskTitle(t.Title),
-		Notes: t.Notes, CreatedAt: t.CreatedAt.UTC(), UpdatedAt: t.UpdatedAt.UTC(), Quiet: t.Quiet,
-		ExternalRun: taskview.ExternalRun(t.ExternalRun),
-	}
-	if t.DoneAt != nil {
-		written.DoneAt = t.DoneAt.UTC()
-	}
-	if t.ReopenedAt != nil {
-		written.ReopenedAt = t.ReopenedAt.UTC()
-	}
-	if t.SeenAt != nil {
-		written.SeenAt = t.SeenAt.UTC()
-	}
-	return written
+	return taskview.Written(s.taskManagerID(), &todoview.Facts{
+		ID: t.ID, Title: t.Title, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
+		DoneAt: t.DoneAt, ReopenedAt: t.ReopenedAt, SeenAt: t.SeenAt, CancelledAt: t.CancelledAt,
+		DueAt: t.DueAt, Priority: t.Priority, Project: t.Project, Quiet: t.Quiet, ExternalRun: t.ExternalRun,
+	}, t.Cancelled(), t.Notes)
 }
 
 func (s *Service) writeTaskReply(w http.ResponseWriter, t Todo) {
@@ -165,6 +158,9 @@ func (s *Service) taskLinkRoutes() {
 	c := taskRoutesOf(s)
 	taskapp.NewLinks(s).Register(c.HandleTask, c.OwnerTaskID, c.WriteLinkError)
 	taskapp.RegisterInbox(c.HandleTask, fullRole, s)
+	taskapp.RegisterStopLoss(s.handle, fullRole, func() *stoploss.Controller { return stopLossCtrl(s) }, s.observeStoreWriteErr, func(ctx context.Context, d proto.StopLossDirective, snap proto.StopLossSnapshot) (int, int) {
+		return applyStopLossChange(s, ctx, d, snap)
+	})
 }
 
 func (s *Service) RepositoryTaskLinks(ctx context.Context, id string) ([]assistantwire.TaskLinkRecord, error) {

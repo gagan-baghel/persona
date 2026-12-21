@@ -292,7 +292,7 @@ func TestPluginChannelReplaysDeliveryCheckpoint(t *testing.T) {
 			close(node.release)
 			hub := &channelReceiptTestHub{threadAdmissionHub: node, results: make(map[string]json.RawMessage)}
 			service := func(st Store) *Service {
-				return withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)}))
+				return withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: hub.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 			}
 			registerAssistantSession(f, "prior")
 			if err := store.PutSetting(t.Context(), channelsKey, map[string]channelPrefs{
@@ -373,13 +373,13 @@ func (s *blockedChannelSettlement) UpdateChannelAdmission(ctx context.Context, r
 // The node/hub survive an assistant restart and return the authoritative
 // response only when the same execution identity is reused.
 type channelReceiptTestHub struct {
-	*threadAdmissionHub
-	mu      sync.Mutex
-	results map[string]json.RawMessage
-	replays int
+	threadAdmissionHub *threadAdmissionHub
+	mu                 sync.Mutex
+	results            map[string]json.RawMessage
+	replays            int
 }
 
-func (h *channelReceiptTestHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+func (h *channelReceiptTestHub) deviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	var key string
 	switch call.Method {
 	case assistantwire.DeviceChannelStart:
@@ -396,7 +396,7 @@ func (h *channelReceiptTestHub) DeviceCall(ctx context.Context, call DeviceCall)
 		key = p.ID
 	}
 	if key == "" {
-		return h.threadAdmissionHub.DeviceCall(ctx, call)
+		return h.threadAdmissionHub.deviceCall(ctx, call)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -405,7 +405,7 @@ func (h *channelReceiptTestHub) DeviceCall(ctx context.Context, call DeviceCall)
 		h.replays++
 		return raw, nil
 	}
-	raw, err := h.threadAdmissionHub.DeviceCall(ctx, call)
+	raw, err := h.threadAdmissionHub.deviceCall(ctx, call)
 	if err == nil {
 		h.results[key] = raw
 	}

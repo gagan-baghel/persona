@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
-	pserve "github.com/nwverse/persona/server/internal/extension/serve"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -198,52 +194,10 @@ func TestExtensionAssistantEventIsRateLimited(t *testing.T) {
 	}
 }
 
-// serveEventExtensionForTest is a real extension program: on its HTTP side it calls assistant.event over its process
-// connection with the body it is given and says how that went. It is given no hub URL or token.
-func serveEventExtensionForTest() {
-	ln, err := net.Listen("unix", os.Getenv("PERSONA_EXTENSION_SOCKET"))
-	if err != nil {
-		os.Exit(1)
-	}
-	var mu sync.Mutex
-	var hub *pserve.Hub
-	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		h := hub
-		mu.Unlock()
-		body, _ := io.ReadAll(r.Body)
-		out := map[string]any{"hub_url_env": os.Getenv("PERSONA_HUB_URL")}
-		var res json.RawMessage
-		if err := h.Call(r.Context(), "assistant.event", json.RawMessage(body), &res); err != nil {
-			var re *rpc.Error
-			if errors.As(err, &re) {
-				out["code"], out["data"] = re.Code, string(re.Data)
-			} else {
-				out["code"] = err.Error()
-			}
-		} else {
-			out["reply"] = string(res)
-		}
-		_ = json.NewEncoder(w).Encode(out)
-	}))
-	_ = pserve.Serve(context.Background(), os.Stdin, os.Stdout, pserve.Program{ID: "eventer", Version: "1.0.0",
-		Init: func(_ context.Context, _ extension.InitializeParams, h *pserve.Hub) (map[string]any, error) {
-			mu.Lock()
-			hub = h
-			mu.Unlock()
-			return nil, nil
-		}})
-}
-
 func eventPackage(t *testing.T, hub string) string {
 	dir := t.TempDir()
-	self, _ := os.Executable()
-	b, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
 	_ = os.MkdirAll(filepath.Join(dir, "bin"), 0o755)
-	_ = os.WriteFile(filepath.Join(dir, "bin", "self"), b, 0o755) // a sandbox sees its package only
+	_ = os.WriteFile(filepath.Join(dir, "bin", "self"), sandboxProgram(t), 0o755) // a sandbox sees its package only
 	_ = os.WriteFile(filepath.Join(dir, "bin", "eventer"), []byte("#!/bin/sh\nPERSONA_TEST_PLUGIN=eventer exec \"$(dirname \"$0\")/self\" \"$@\"\n"), 0o755)
 	manifest := fmt.Sprintf(`{"manifest_version": 1, "id": "eventer", "name": "Eventer", "version": "1.0.0",
 		"engines": {"plugin_protocol": 1}, "runtime": {"command": {%q: "bin/eventer"}, "http": true, "resources": {"memory_mb": 256}},

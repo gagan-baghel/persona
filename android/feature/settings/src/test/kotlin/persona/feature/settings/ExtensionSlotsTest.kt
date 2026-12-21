@@ -122,4 +122,17 @@ class ExtensionSlotsTest {
         runCurrent()
         assertEquals(ExtensionSlotsState(), slots.state.value)
     }
+
+    @Test fun fullPagesKeepTheSealedDescriptorWithoutAddingSettingsRows() = runTest {
+        val page = nav("report").copy(placement = "extension_page", manager = "work", fallbackUi = "plain",
+            webBundle = persona.core.contracts.generated.ExtensionWebBundle(persona.core.contracts.generated.ExtensionWebBundleTier.Static, "index.html"))
+        val api = FakeSlots(listOf(page, nav("usage")))
+        val slots = ExtensionSlots(api, MutableStateFlow(true), MutableSharedFlow())
+        backgroundScope.launch { slots.run(MutableStateFlow(true)) }
+        runCurrent()
+        val state = slots.state.value
+        assertEquals(listOf("usage"), state.navPages.map { it.id })
+        assertEquals(page, state.webPage(page.extension, "report", "work"))
+        assertNull(state.webPage(page.extension, "report", "other"))
+    }
 }

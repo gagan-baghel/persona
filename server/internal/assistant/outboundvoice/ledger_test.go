@@ -228,3 +228,137 @@ func TestAttestedEditReason(t *testing.T) {
 		})
 	}
 }
+
+func TestStampSentVoiceMetaAttachesAnonymousObservationsDecoupledFromGate(t *testing.T) {
+	// Gate off (lintHits == nil) + bare/redundant entity IDs -> records anonymous Observations.
+	obsRow := connectorwire.SentAsUser{
+		Connector:  "larkcli",
+		Text:       "见 https://ops.example.com/deploy/15528421，单号 15528421，任务 305132802", // i18n-ignore: Chinese test fixture
+		Target:     json.RawMessage(`{"chat":"ch_1","identity":"user"}`),
+		LetThrough: json.RawMessage(`{"kind":"card","selected_sender":"larkcli:user"}`),
+	}
+	StampSentVoiceMeta(&obsRow, "user", connectorwire.SentOriginMain, "node-1", "", nil, "")
+	if obsRow.LintHits == nil || obsRow.LintHits.Lang != proto.VoiceLintLangZh ||
+		len(obsRow.LintHits.HardBlocks) != 0 || len(obsRow.LintHits.SoftHints) != 0 ||
+		len(obsRow.LintHits.Observations) != 2 ||
+		obsRow.LintHits.Observations[0].Code != proto.VoiceLintObservationCodeBARELABELEDENTITYID ||
+		obsRow.LintHits.Observations[0].Count != 1 ||
+		obsRow.LintHits.Observations[1].Code != proto.VoiceLintObservationCodeREDUNDANTURLID ||
+		obsRow.LintHits.Observations[1].Count != 1 {
+		t.Fatalf("off-mode user send observations = %+v", obsRow.LintHits)
+	}
+
+	// Gate off + clean text -> LintHits stays nil (SQL NULL).
+	cleanRow := connectorwire.SentAsUser{
+		Connector: "larkcli",
+		Text:      "收到，我先看下", // i18n-ignore: Chinese test fixture
+		Target:    json.RawMessage(`{"chat":"ch_1","identity":"user"}`),
+	}
+	StampSentVoiceMeta(&cleanRow, "user", connectorwire.SentOriginMain, "node-1", "", nil, "")
+	if cleanRow.LintHits != nil {
+		t.Fatalf("clean user send must keep LintHits nil, got %+v", cleanRow.LintHits)
+	}
+
+	// Bot send with bare entity IDs still keeps LintHits nil (im_bot isolation).
+	botRow := connectorwire.SentAsUser{
+		Connector:  "larkcli",
+		Text:       "任务 305132802 已完成", // i18n-ignore: Chinese test fixture
+		Target:     json.RawMessage(`{"chat":"ch_1","identity":"bot"}`),
+		LetThrough: json.RawMessage(`{"kind":"card","selected_sender":"larkcli:bot"}`),
+	}
+	StampSentVoiceMeta(&botRow, "bot", connectorwire.SentOriginMain, "node-1", "", nil, "")
+	if botRow.LintHits != nil {
+		t.Fatalf("bot send must keep LintHits nil, got %+v", botRow.LintHits)
+	}
+
+	// CloneLintReport preserves Observations via deep copy.
+	cloned := CloneLintReport(obsRow.LintHits)
+	if cloned == nil || cloned == obsRow.LintHits || len(cloned.Observations) != 2 {
+		t.Fatalf("CloneLintReport = %+v", cloned)
+	}
+	cloned.Observations[0].Count = 99
+	if obsRow.LintHits.Observations[0].Count != 1 {
+		t.Fatalf("CloneLintReport aliased Observations slice")
+	}
+
+	// Owner hand-typed direct send (Inbox reply box / composer) must never carry model entity observations.
+	ownerRow := connectorwire.SentAsUser{
+		Connector:  "larkcli",
+		Text:       "任务 305132802 我直接跟进", // i18n-ignore: Chinese owner-typed fixture
+		Target:     json.RawMessage(`{"chat":"ch_1","identity":"user"}`),
+		LetThrough: json.RawMessage(`{"kind":"user_direct","surface":"inbox_reply"}`),
+	}
+	StampSentVoiceMeta(&ownerRow, "user", connectorwire.SentOriginDesktop, "node-1", "", nil, "")
+	if ownerRow.LintHits != nil {
+		t.Fatalf("owner hand-typed send must keep LintHits nil, got %+v", ownerRow.LintHits)
+	}
+
+	// Even when StampSentVoiceMeta runs before StampSentAuthorship without LetThrough surface,
+	// StampSentAuthorship strips Observations and returns observation-only LintHits to nil.
+	deferredOwnerRow := connectorwire.SentAsUser{
+		Connector: "larkcli",
+		Text:      "任务 305132802 我自己手打发出去", // i18n-ignore: Chinese owner-typed fixture
+		Target:    json.RawMessage(`{"chat":"ch_1","identity":"user"}`),
+	}
+	StampSentVoiceMeta(&deferredOwnerRow, "user", connectorwire.SentOriginDesktop, "node-1", "", nil, "")
+	if deferredOwnerRow.LintHits == nil || len(deferredOwnerRow.LintHits.Observations) != 1 {
+		t.Fatalf("pre-authorship stamp expected observations before owner check, got %+v", deferredOwnerRow.LintHits)
+	}
+	StampSentAuthorship(&deferredOwnerRow, "user", "user_direct", SurfaceInboxReply, deferredOwnerRow.Text, proto.ToneCardRef{})
+	if deferredOwnerRow.Authored != proto.SentAuthoredOwner || deferredOwnerRow.LintHits != nil {
+		t.Fatalf("StampSentAuthorship must strip observations for owner-authored sends: authored=%q lint_hits=%+v",
+			deferredOwnerRow.Authored, deferredOwnerRow.LintHits)
+	}
+
+	// GitHub connector autolinks # and owner/repo# refs but still observes GitLab !258 refs.
+	ghRow := connectorwire.SentAsUser{
+		Connector: "github",
+		Text:      "See org/repo#120853343 and #120853344, plus !258.",
+		Target:    json.RawMessage(`{"ref":"org/repo#1","identity":"user"}`),
+	}
+	StampSentVoiceMeta(&ghRow, "user", connectorwire.SentOriginAPI, "node-1", "", nil, "")
+	if ghRow.LintHits == nil || len(ghRow.LintHits.Observations) != 1 ||
+		ghRow.LintHits.Observations[0].Code != proto.VoiceLintObservationCodeBAREMRREF ||
+		ghRow.LintHits.Observations[0].Count != 1 {
+		t.Fatalf("github connector observations = %+v, want only BARE_MR_REF:1", ghRow.LintHits)
+	}
+}
+
+func TestMergeAndMetaObservations(t *testing.T) {
+	// AttachObservationsWithMeta honors connector-supplied HandlePrefixes and Autolinks without mutating caller slices.
+	prefixes := []string{"ch_", "usr_"}
+	autolinks := []string{"!"}
+	got := AttachObservationsWithMeta(nil, "Check ch_9f8e7d6c and !258 for task 305132802.", "examplechat", prefixes, autolinks)
+	if got == nil || len(got.Observations) != 2 {
+		t.Fatalf("AttachObservationsWithMeta = %+v, want 2 observations (OPAQUE_HANDLE + BARE_LABELED_ENTITY_ID, !258 exempted)", got)
+	}
+	if got.Observations[0].Code != proto.VoiceLintObservationCodeBARELABELEDENTITYID ||
+		got.Observations[1].Code != proto.VoiceLintObservationCodeRAWINTERNALHANDLE {
+		t.Fatalf("unexpected observation codes: %+v", got.Observations)
+	}
+
+	// Clean text preserves nil.
+	if clean := AttachObservationsWithMeta(nil, "All clear!", "examplechat", prefixes, autolinks); clean != nil {
+		t.Fatalf("clean text must keep LintHits nil, got %+v", clean)
+	}
+
+	// MergeObservations is idempotent and does not mutate input report.
+	base := &proto.VoiceLintReport{
+		Lang: proto.VoiceLintLangEn,
+		Observations: []proto.VoiceLintObservation{
+			{Code: proto.VoiceLintObservationCodeBAREMRREF, Count: 1},
+		},
+	}
+	merged := MergeObservations(base, proto.VoiceLintLangEn, []proto.VoiceLintObservation{
+		{Code: proto.VoiceLintObservationCodeBAREMRREF, Count: 1},
+		{Code: proto.VoiceLintObservationCodeRAWINTERNALHANDLE, Count: 2},
+	})
+	if len(base.Observations) != 1 {
+		t.Fatalf("MergeObservations mutated input base report: %+v", base.Observations)
+	}
+	if merged == nil || len(merged.Observations) != 2 ||
+		merged.Observations[0].Code != proto.VoiceLintObservationCodeBAREMRREF || merged.Observations[0].Count != 1 ||
+		merged.Observations[1].Code != proto.VoiceLintObservationCodeRAWINTERNALHANDLE || merged.Observations[1].Count != 2 {
+		t.Fatalf("MergeObservations = %+v", merged)
+	}
+}

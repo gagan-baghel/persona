@@ -1,6 +1,7 @@
 package taskapp
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -44,6 +45,14 @@ func NotMergedError(taskID, pr string) error {
 		"if the work is dropped. If nothing could be delivered at all, accept it with outcome cannot", taskID, pr, pr)
 }
 
+// SupersededClosedPRGuidance tells a supervisor how to unblock acceptance when
+// the failing PR is a closed, unmerged redundant follow-up while the same task
+// already has a merged delivery PR. The link tool re-checks these facts live
+// before allowing the demotion, so the hint never bypasses the safety rule.
+func SupersededClosedPRGuidance(taskID, pr string) string {
+	return fmt.Sprintf("task %s: %s is closed without merging and this task already has a merged delivery PR; if it is a superseded duplicate or follow-up, demote that one link with todo_repository_links_add (role \"reference\", urls [%s]; the tool verifies the closed state and merged sibling live) and retry task_review", taskID, pr, pr)
+}
+
 // IssueOpenError refuses acceptance while a linked issue is still open.
 func IssueOpenError(taskID, issueURL, state string) error {
 	st := strings.TrimSpace(state)
@@ -56,20 +65,46 @@ func IssueOpenError(taskID, issueURL, state string) error {
 		"(rework / agent_send), or ask its maintainer to verify closure and retry task_review", taskID, issueURL, st)
 }
 
-// NotLiveError refuses acceptance while pr is held at a deploy state.
-func NotLiveError(taskID, pr, state string, cause error) error {
+// notLiveRejection is the typed form of the delivery gate's "not live" refusal,
+// carrying the machine-readable deploy state for gate policy (owner
+// attestation may only lift the unverified-target state).
+type notLiveRejection struct {
+	taskID string
+	pr     string
+	state  string
+	cause  error
+}
+
+func (e *notLiveRejection) Error() string {
 	why := map[string]string{
 		"unmerged":   "the PR is not merged",
 		"out":        "the PR is merged but the running hub does not contain it yet",
 		"not_in":     "the running hub's deployed commits do not name the PR",
 		"unknown":    "whether the PR is merged and live could not be checked",
 		"unverified": "no applicable deployment target proves it contains this delivery",
-	}[state]
-	if cause != nil {
-		why += " (" + cause.Error() + ")"
+	}[e.state]
+	if e.cause != nil {
+		why += " (" + e.cause.Error() + ")"
 	}
-	return fmt.Errorf("task %s is not accepted: %s is not live: %s. This task's delivery gate requires a live result. "+
+	return fmt.Sprintf("task %s is not accepted: %s is not live: %s. This task's delivery gate requires a live result. "+
 		"Keep it open: send what is missing to its agent (rework, or agent_send to merge and "+
 		"deploy), park it with waiting_on external_event until the merge or deploy, or cancel it if the work is dropped. "+
-		"If nothing could be delivered at all, accept it with outcome cannot", taskID, pr, why)
+		"If nothing could be delivered at all, accept it with outcome cannot", e.taskID, e.pr, why)
+}
+
+func (e *notLiveRejection) Unwrap() error { return e.cause }
+
+// NotLiveState reports the gate state of a not-live rejection ("unverified",
+// "unmerged", ...), or "" when err is not such a rejection.
+func NotLiveState(err error) string {
+	var nl *notLiveRejection
+	if errors.As(err, &nl) {
+		return nl.state
+	}
+	return ""
+}
+
+// NotLiveError refuses acceptance while pr is held at a deploy state.
+func NotLiveError(taskID, pr, state string, cause error) error {
+	return &notLiveRejection{taskID: taskID, pr: pr, state: state, cause: cause}
 }

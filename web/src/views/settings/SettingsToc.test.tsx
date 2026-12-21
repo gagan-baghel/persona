@@ -23,6 +23,7 @@ vi.hoisted(() => {
 import { initI18n, t } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
 import { SettingsChapter, SettingsTocLayout, TOC_WIDE_MIN_WIDTH } from "./SettingsToc";
+import { Group } from "./SettingsParts";
 import { AssistantSettings } from "./AssistantSettings";
 import { HubSettings } from "./HubSettings";
 
@@ -170,6 +171,25 @@ function StatefulField() {
   return <input data-testid="stateful-input" value={val} onChange={(e) => setVal(e.target.value)} />;
 }
 
+function FoldableDemoPage() {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  return (
+    <div
+      ref={(el) => {
+        scrollerRef.current = el;
+        if (el) setScrollerGeometry(el, { width: 700, clientHeight: 600, scrollHeight: 2400, scrollTop: 0 });
+      }}
+      data-testid="scroller"
+    >
+      <SettingsTocLayout scrollerRef={scrollerRef} autoGroupToc>
+        <Group title="Language" anchor="language"><div data-settings-row="language">Language</div></Group>
+        <Group title="Translation" anchor="translation" collapsible><div data-settings-row="translation">Translation</div></Group>
+        <Group title="About" anchor="about" collapsible><div data-settings-row="about">About</div></Group>
+      </SettingsTocLayout>
+    </div>
+  );
+}
+
 describe("SettingsToc and SettingsChapter", () => {
   it("renders sticky right-rail outline on wide containers (>= 1040px) without compressing the 760px column", async () => {
     await act(async () => {
@@ -285,6 +305,21 @@ describe("SettingsToc and SettingsChapter", () => {
 
     await act(async () => host.querySelector<HTMLButtonElement>("[data-toggle-mid]")!.click());
     expect(labels()).toEqual(["First", "Third", "Fourth"]);
+  });
+
+  it("expands a collapsed group when its narrow-screen pill is clicked", async () => {
+    history.replaceState(null, "", "/settings");
+    await act(async () => root.render(<FoldableDemoPage />));
+    await flush();
+
+    const pill = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="pills"] button')]
+      .find((button) => button.textContent?.trim() === "Translation")!;
+    await act(async () => pill.click());
+    await flush();
+
+    const group = host.querySelector<HTMLElement>('[data-settings-group="translation"]')!;
+    expect(group.querySelector('[data-group-title] button[aria-expanded]')!.getAttribute("aria-expanded")).toBe("true");
+    expect(group.querySelector('[data-settings-row="translation"]')!.closest("[inert]")).toBeNull();
   });
 
   it("scrolls smoothly to target chapter on click, respects reduced motion, and locks scroll-spy briefly", async () => {
@@ -564,7 +599,6 @@ describe("SettingsToc integration with real Settings pages", () => {
     // Every existing Group and Row anchor remains present for Settings search & deep links.
     for (const anchor of [
       "background-folded",
-      "relay-replies",
       "recent-task-chats",
       "next-suggestions",
       "dispatch-tasks",

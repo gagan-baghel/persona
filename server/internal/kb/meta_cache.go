@@ -31,8 +31,10 @@ type metaCache struct {
 }
 
 // metaEntry is one cached file: its stamp when it was read, and what it decoded to (never changed once stored).
+// Chat and Project values are stored directly in typed to avoid reflection cloning on Store.Chats / Store.Projects.
 type metaEntry struct {
 	stamp metaStamp
+	typed any
 	value reflect.Value
 	elem  *list.Element
 }
@@ -49,10 +51,44 @@ func stampOf(info fs.FileInfo) metaStamp {
 
 // get copies the entry for p into out when it was stored at stamp st with out's type.
 func (m *metaCache) get(p string, st metaStamp, out any) bool {
+	switch dst := out.(type) {
+	case *Chat:
+		m.mu.Lock()
+		e, ok := m.entries[p]
+		if !ok || e.stamp != st {
+			m.mu.Unlock()
+			return false
+		}
+		cached, ok := e.typed.(Chat)
+		if !ok {
+			m.mu.Unlock()
+			return false
+		}
+		m.order.MoveToFront(e.elem)
+		m.mu.Unlock()
+		*dst = cloneChat(cached)
+		return true
+	case *Project:
+		m.mu.Lock()
+		e, ok := m.entries[p]
+		if !ok || e.stamp != st {
+			m.mu.Unlock()
+			return false
+		}
+		cached, ok := e.typed.(Project)
+		if !ok {
+			m.mu.Unlock()
+			return false
+		}
+		m.order.MoveToFront(e.elem)
+		m.mu.Unlock()
+		*dst = cloneProject(cached)
+		return true
+	}
 	dst := reflect.ValueOf(out).Elem()
 	m.mu.Lock()
 	e, ok := m.entries[p]
-	if !ok || e.stamp != st || e.value.Type() != dst.Type() {
+	if !ok || e.stamp != st || e.typed != nil || e.value.Type() != dst.Type() {
 		m.mu.Unlock()
 		return false
 	}
@@ -65,18 +101,27 @@ func (m *metaCache) get(p string, st metaStamp, out any) bool {
 
 // put keeps a copy of *out as p's content at stamp st.
 func (m *metaCache) put(p string, st metaStamp, out any) {
-	v := cloneValue(reflect.ValueOf(out).Elem())
+	var typed any
+	var v reflect.Value
+	switch src := out.(type) {
+	case *Chat:
+		typed = cloneChat(*src)
+	case *Project:
+		typed = cloneProject(*src)
+	default:
+		v = cloneValue(reflect.ValueOf(out).Elem())
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.entries == nil {
 		m.entries, m.order = map[string]*metaEntry{}, list.New()
 	}
 	if e, ok := m.entries[p]; ok {
-		e.stamp, e.value = st, v
+		e.stamp, e.typed, e.value = st, typed, v
 		m.order.MoveToFront(e.elem)
 		return
 	}
-	m.entries[p] = &metaEntry{stamp: st, value: v, elem: m.order.PushFront(p)}
+	m.entries[p] = &metaEntry{stamp: st, typed: typed, value: v, elem: m.order.PushFront(p)}
 	for len(m.entries) > metaCacheMax {
 		oldest := m.order.Back()
 		m.order.Remove(oldest)

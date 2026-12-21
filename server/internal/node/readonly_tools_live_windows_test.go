@@ -66,7 +66,7 @@ func TestLiveReadonlyCodexTaskToolsAndProjectDenial(t *testing.T) {
 	sessionCtx, stopSession := context.WithCancel(ctx)
 	d := local.hooks
 	d.mu.Lock()
-	d.online = &hookSession{ctx: sessionCtx, node: n}
+	d.online.Bind(&hookSession{ctx: sessionCtx, replayed: n.replayed, handle: n.serveHookConn})
 	d.refresh(sessionCtx, n)
 	d.mu.Unlock()
 	defer stopSession()

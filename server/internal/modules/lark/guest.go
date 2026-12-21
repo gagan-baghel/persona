@@ -258,6 +258,7 @@ func (l *Layer) GuestToolCall(ctx context.Context, key, session, name string, ar
 		s.guestFailTurn(key, turnID, "failed", true)
 		return proto.TextResult("the reply could not be posted; end your turn", true), true
 	}
+	s.observeBotGroupReply("guest", text)
 	cot := s.guestFinishPost(key, turnID)
 	s.guestCotFinish(ctx, key, cot, true)
 	return proto.TextResult("posted", false), true

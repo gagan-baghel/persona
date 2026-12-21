@@ -94,7 +94,7 @@ export function Preview({ name }: { name: string }) {
   const [values, setValues] = useState<Record<string, string>>(start);
   const [sent, setSent] = useState<string[]>([]);
   const [sends, setSends] = useState(false);
-  if (!ex) return <p className="px-1 text-[12px] text-red">{t("admin-pages-assistant.example_missing")}</p>;
+  if (!ex) return <p className="px-1 text-label text-red">{t("admin-pages-assistant.example_missing")}</p>;
   // Replies show their text and fields; navigation only describes its target. Nothing is sent or opened.
   const press = (a: UIAction) => {
     const result = previewAction(ex.raw, a.id);
@@ -111,8 +111,8 @@ export function Preview({ name }: { name: string }) {
           <span className="truncate">{t("admin-pages-assistant.preview_frame")}</span>
         </div>
         {ex.view ? (
-          <div className="card-ui flex flex-col gap-3 text-[13px] leading-normal" data-assistant-card="persona-view">
-            {ex.title && <p className="px-1 text-[13px] font-semibold text-ink">{ex.title}</p>}
+          <div className="card-ui flex flex-col gap-3 text-meta leading-normal" data-assistant-card="persona-view">
+            {ex.title && <p className="px-1 text-meta font-semibold text-ink">{ex.title}</p>}
             <ViewSections
               view={ex.view}
               compact
@@ -126,11 +126,11 @@ export function Preview({ name }: { name: string }) {
         ) : (
           <div className="flex flex-col gap-2 rounded-card bg-surface p-3 shadow-card">
             <div className="flex flex-wrap items-center gap-2">
-              <p className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">{ex.title}</p>
+              <p className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">{ex.title}</p>
               <Tag tone="orange">{t("admin-pages-assistant.html_fallback_tag")}</Tag>
             </div>
-            <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink-2">{ex.fallback}</p>
-            <p className="text-[11.5px] leading-relaxed text-ink-3">{t("admin-pages-assistant.html_not_run")}</p>
+            <p className="whitespace-pre-wrap text-meta leading-relaxed text-ink-2">{ex.fallback}</p>
+            <p className="text-submeta leading-relaxed text-ink-3">{t("admin-pages-assistant.html_not_run")}</p>
           </div>
         )}
       </div>
@@ -154,11 +154,11 @@ export function Preview({ name }: { name: string }) {
             ))}
           </Notice>
         ) : (
-          <p className="px-1 text-[12px] leading-relaxed text-ink-3">{ex.html ? t("admin-pages-assistant.html_hint") : t("admin-pages-assistant.press_hint")}</p>
+          <p className="px-1 text-label leading-relaxed text-ink-3">{ex.html ? t("admin-pages-assistant.html_hint") : t("admin-pages-assistant.press_hint")}</p>
         )}
         <div className="rounded-card bg-inset px-3.5 py-3 shadow-hairline">
-          <div className="mb-1 text-[11.5px] font-medium text-ink-3">{t("admin-pages-assistant.fallback_title")}</div>
-          <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink-2">{ex.fallback}</p>
+          <div className="mb-1 text-submeta font-medium text-ink-3">{t("admin-pages-assistant.fallback_title")}</div>
+          <p className="whitespace-pre-wrap text-tree-row leading-relaxed text-ink-2">{ex.fallback}</p>
         </div>
       </div>
     </div>

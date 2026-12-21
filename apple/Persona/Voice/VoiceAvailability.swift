@@ -130,7 +130,8 @@ nonisolated enum VoiceAvailability: Equatable, Sendable {
     case available(extensionID: String, manager: String? = nil)
     /// Not on this platform (the Mac).
     case unsupported
-    /// No conversation to bind (the assistant's home before there is one).
+    /// No conversation to bind, on a page that does not open one for the call (`evaluate`'s `opens`). The
+    /// new-conversation page does (docs/assistant/voice.md 6.14): it asks the hub's side alone.
     case noConversation
     /// The conversation cannot take messages from here (a read-only source).
     case readOnly
@@ -180,11 +181,16 @@ nonisolated enum VoiceAvailability: Equatable, Sendable {
     }
 
     /// `extensions`: the group's (`GET /api/v1/extensions`); nil while not known. `info`: the picked extension's /info,
-    /// asked of `manager` (`manager(of:defaultID:)`), which an available one carries.
+    /// asked of `manager` (`manager(of:defaultID:)`), which an available one carries. `opens`: the page opens the
+    /// conversation for the call (the new-conversation page, and the main page before there is a main conversation,
+    /// docs/assistant/voice.md 6.14), so with no session it asks the hub's side alone; elsewhere no session is
+    /// `.noConversation`.
     static func evaluate(platform: VoicePlatform, session: Session?, extensions: [HubExtension]?, info: VoiceInfoState?,
-                         manager: String? = nil) -> VoiceAvailability {
+                         manager: String? = nil, opens: Bool = false) -> VoiceAvailability {
         guard platform == .phone else { return .unsupported }
-        guard let session else { return .noConversation }
+        guard let session else {
+            return opens ? evaluateExtension(extensions: extensions, info: info, manager: manager) : .noConversation
+        }
         guard session.origin != Self.meetingOrigin else { return .meetingRoom }
         // The composer's own rule: a call hands things over only where typing could. A conversation with no source
         // (herdr) takes messages without capabilities; a source has to say it does.
@@ -412,11 +418,12 @@ extension APIClient {
         })
     }
 
-    /// Whether `session`'s page offers a call, from what the group's hub said last.
-    func availability(for session: Session?, group: String, platform: VoicePlatform = .current) -> VoiceAvailability {
+    /// Whether `session`'s page offers a call, from what the group's hub said last. `opens`: a page that opens the
+    /// conversation for the call (the new-conversation page, docs/assistant/voice.md 6.14).
+    func availability(for session: Session?, group: String, platform: VoicePlatform = .current, opens: Bool = false) -> VoiceAvailability {
         let probe = probes[group]
         return VoiceAvailability.evaluate(platform: platform, session: session, extensions: probe?.extensions, info: probe?.info,
-                                          manager: probe?.manager)
+                                          manager: probe?.manager, opens: opens)
     }
 
     /// The speech service the group's hub recommends for calls while it can take none (#23457), as it said last.

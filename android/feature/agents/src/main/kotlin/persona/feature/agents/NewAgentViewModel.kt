@@ -2,13 +2,18 @@ package persona.feature.agents
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverFamily
 import persona.core.contracts.ImageLimits
 import persona.core.contracts.Machine
 import persona.core.contracts.PaseoAgent
 import persona.core.contracts.ProtocolCompatibility
 import persona.core.contracts.Session
+import persona.core.contracts.resolveDriver
 import persona.core.contracts.api.*
+import persona.core.designsystem.LauncherDefaultModelId
 import persona.core.designsystem.UiText
+import persona.core.designsystem.defaultCatalogModel
 import persona.core.designsystem.failureReasonText
 import persona.core.domain.engines.Engines
 import persona.core.domain.models.ModelPanel
@@ -121,6 +126,8 @@ internal data class NewAgentState(
     val pickedTier: PickerTier? = null,
     /** Where a start that keeps the default opens, as the hub says (#17650, [opensAsOrcaChat]); null: where it always did. */
     val defaultOpens: persona.core.contracts.api.DefaultOpens? = null,
+    /** Machine-level default launcher and optional default permission mode from `GET /launchers` (#26541). */
+    val launcherDefault: LauncherDefault? = null,
     val recent: List<AgentRecentDirectory> = emptyList(),
     val browser: AgentDirectories? = null,
     val browsing: Boolean = false,
@@ -198,15 +205,26 @@ internal data class NewAgentState(
     val listHost: String get() = if (space != null) "" else NewAgentHost.listed(workspace?.source, startMachine)
     /**
      * Its first message goes as an ordinary message once the start is answered, so it takes attachments: Claude Code, and
-     * Paseo's other providers ([PaseoAgent], #8143) as iOS and the web send theirs. Codex and other CLIs take theirs with
-     * the start as text, and take none (iOS `FirstMessage.hold`, web `launcher_no_attachments`).
+     * Paseo's other providers ([PaseoAgent], #8143) as iOS and the web send theirs. A Paseo launcher keeps this even
+     * when its provider-specific descriptor family is unknown or not Claude; the descriptor only decides for non-Paseo
+     * launchers. Codex, unknown drivers and other CLIs take theirs with the start as text, and take none (iOS
+     * `FirstMessage.hold`, web `launcher_no_attachments`).
      */
-    val firstMessageAfterStart: Boolean get() = agentType == "claude" || agentType == PaseoAgent
+    val firstMessageAfterStart: Boolean
+        get() {
+            val launcher = runningLauncher
+            if (launcher?.agentType == PaseoAgent || agentType == PaseoAgent) return true
+            val d = runningDriver
+            return if (d != null) d.family == DriverFamily.Claude else agentType == "claude"
+        }
     val takesAttachments: Boolean get() = firstMessageAfterStart
     /** What the attachments hold Start back for, said under it (iOS `FirstMessage.hold`); null: nothing. */
     val attachmentsHold: AgentText? get() = when {
         attachments.isEmpty() -> null
-        !takesAttachments -> AgentText(R.string.agents_attach_launcher_hold, agentType.agentLabel())
+        !takesAttachments -> AgentText(
+            R.string.agents_attach_launcher_hold,
+            runningDriver?.displayName?.trim()?.takeIf(String::isNotEmpty) ?: agentType.agentLabel(),
+        )
         attachments.any { it.path == null } -> AgentText(R.string.agents_attach_uploading_hold)
         else -> null
     }
@@ -244,12 +262,43 @@ internal data class NewAgentState(
     /** The launcher the "New Agent" configuration resolves to on this machine, when it is one of its launchers. */
     val configuredLauncher: AgentLauncher? get() = follow?.purpose?.effective?.provider?.removePrefix("launcher.")
         ?.let { name -> launchers.firstOrNull { it.name == name } }
-    val agentType: String get() = if (following) configuredLauncher?.agentType ?: "claude"
-        else launchers.firstOrNull { it.name == selection.launcher }?.agentType ?: "claude"
+    /** The active launcher as this computer lists it; null before launchers are read or when absent. */
+    val runningLauncher: AgentLauncher? get() = launchers.firstOrNull { it.name == modelLauncher }
+    /** Optional driver descriptor advertised on [runningLauncher]; null on older hubs. */
+    val runningDriver: DriverDescriptorWire? get() = runningLauncher?.driver
+    val agentType: String
+        get() {
+            val activeLauncher = if (following) configuredLauncher else launchers.firstOrNull { it.name == selection.launcher }
+            activeLauncher?.driver?.let { d ->
+                if (d.family.known) return d.family.raw
+                if (d.family.raw.isNotBlank()) return d.family.raw
+            }
+            return activeLauncher?.agentType ?: "claude"
+        }
     /** The launcher that will run, whose models the "Model" row lists: the one picked, or the configuration's. */
     val modelLauncher: String get() = if (following) configuredLauncher?.name.orEmpty() else selection.launcher
-    /** [modelLauncher] as this computer lists it; null before its launchers are read or when it lists no such one. */
-    val runningLauncher: AgentLauncher? get() = launchers.firstOrNull { it.name == modelLauncher }
+    /**
+     * Effective permission mode when "Launcher default" (`""`) is selected (#26541, #26611).
+     * Reads `default_permission_mode` from the active launcher (falling back to the machine's
+     * default launcher or `default.permission_mode` when following defaults). Null on older hubs.
+     */
+    val resolvedDefaultPermissionMode: String? get() {
+        val active = runningLauncher?.defaultPermissionMode?.trim()?.takeIf { it.isNotEmpty() }
+        if (active != null) return active
+        val configured = if (following) configuredLauncher?.defaultPermissionMode?.trim()?.takeIf { it.isNotEmpty() } else null
+        if (configured != null) return configured
+        val defaultLauncherName = launcherDefault?.provider?.removePrefix("launcher.")?.takeIf { it.isNotEmpty() }
+        val fallbackLauncher: AgentLauncher? = if (following && runningLauncher == null) {
+            defaultLauncherName?.let { name -> launchers.firstOrNull { it.name == name } }
+                ?: launchers.firstOrNull()
+        } else {
+            null
+        }
+        val fallbackLauncherMode = fallbackLauncher?.defaultPermissionMode?.trim()?.takeIf { it.isNotEmpty() }
+        if (fallbackLauncherMode != null) return fallbackLauncherMode
+        val sameAsDefault = runningLauncher == null || defaultLauncherName == null || runningLauncher?.name == defaultLauncherName
+        return if (sameAsDefault) launcherDefault?.permissionMode?.trim()?.takeIf { it.isNotEmpty() } else null
+    }
     /** A separately registered runtime can also call its agent omp. Its advertised catalogue and options belong to it. */
     val ompCli: Boolean get() = runningLauncher?.let {
         it.agentType == "omp" && (it.source in nativeLauncherSources || ProtocolCompatibility.managedProvider(it.source))
@@ -267,12 +316,37 @@ internal data class NewAgentState(
      * Allow everything ([providerMode]), and the efforts its model lists ([providerEfforts]). Null for Claude Code's
      * launchers and for every other one, which takes neither.
      */
-    val providerModes: List<String>? get() = runningLauncher?.permissionModes?.takeIf { it.isNotEmpty() && !ompCli }
+    val providerModes: List<String>?
+        get() {
+            if (ompCli) return null
+            runningLauncher?.permissionModes?.takeIf { it.isNotEmpty() }?.let { return it }
+            val d = runningDriver ?: return null
+            if (d.refusesStartPermissionModes || d.family == DriverFamily.Claude) return null
+            if (!d.family.known) return d.knownPermissionModes.map { it.raw }.takeIf { it.isNotEmpty() }
+            return null
+        }
     /** Claude Code's five modes, its efforts and ultracode, remembered per computer: a Claude Code launcher's start. */
-    val claudeModes: Boolean get() = agentType == "claude" && providerModes == null
-    /** Older computers still require Codex's first message, including when following model configuration. */
-    val promptRequired: Boolean get() = agentType == "codex" &&
-        launchers.firstOrNull { it.name == modelLauncher }?.promptOptional != true
+    val claudeModes: Boolean
+        get() = (runningDriver?.let { it.family == DriverFamily.Claude && !it.refusesStartPermissionModes }
+            ?: (agentType == "claude")) && providerModes == null
+    /**
+     * Older computers still require Codex's first message unless `prompt_optional` is advertised. The launcher's own
+     * advertisement is authoritative: an explicit `prompt_optional=false` (for example the Codex App) keeps the
+     * requirement even when the family descriptor's `first_message_direct_start` default is true; only an absent
+     * per-launcher field defers to that descriptor default, then to the legacy Codex rule.
+     */
+    val promptRequired: Boolean
+        get() {
+            val launcher = runningLauncher
+            val promptOptional = launcher?.promptOptional
+            if (promptOptional != null) return !promptOptional
+            val d = launcher?.driver
+            val behaviors = d?.behaviors
+            if (d != null && behaviors != null) {
+                return d.family == DriverFamily.Codex && !behaviors.firstMessageDirectStart
+            }
+            return agentType == "codex"
+        }
     /** A native omp node advertises per-start model support independently of the number of suggestions. */
     val modelList: LauncherModels? get() = models.list?.takeIf {
         models.machineId == machineId && models.launcher == modelLauncher &&
@@ -285,12 +359,15 @@ internal data class NewAgentState(
         ?.let { id -> modelList?.models?.firstOrNull { it.id == id } ?: modelList?.models?.firstOrNull { id in it.aliases } }
     fun typedModel(id: String): String? = if (ompStart && canPickModel) ModelPanel.typedModelId(id) else null
     /**
-     * The `model` a start sends: a manual pick omits the default, while a preset's default stays explicit so Model
-     * Settings cannot silently replace it. A model the launcher cannot take is left out and explained by [presetLeftOut].
+     * The `model` a start sends: follow-default (`""`) omits `model`, while any explicitly picked concrete model
+     * (including one marked [AgentModel.isDefault]) sends its concrete ID so Model Settings changes cannot drift it.
+     * The synthetic `"default"` placeholder only goes out when a preset names it or it overrides [configuredModel].
+     * A model the launcher cannot take is left out and explained by [presetLeftOut].
      */
     val sentModel: String? get() {
         val listed = pickedModel ?: return typedModel(model)
-        return listed.id.takeIf { !listed.isDefault || !pickedTier?.model.isNullOrEmpty() }
+        if (listed.id != LauncherDefaultModelId) return listed.id
+        return listed.id.takeIf { !pickedTier?.model.isNullOrEmpty() || (configuredModel.isNotEmpty() && configuredModel != listed.id) }
     }
     /** Model configuration › New Agent's model: what runs with no pick when its launcher is the one that runs. */
     val configuredModel: String get() = follow?.takeIf { configuredLauncher?.name == modelLauncher && (!ompCli || following) }
@@ -299,18 +376,24 @@ internal data class NewAgentState(
     val modelEfforts: List<String>? get() {
         val list = modelList ?: return null
         if (list.effortRule == "none") return emptyList()
-        val running = pickedModel ?: if (configuredModel.isEmpty()) list.models.firstOrNull { it.isDefault }
+        val running = pickedModel ?: if (configuredModel.isEmpty()) list.models.defaultCatalogModel()
             else list.models.firstOrNull { it.id == configuredModel } ?: list.models.firstOrNull { configuredModel in it.aliases }
         if (running == null || running.custom) return null
         return running.selectableEfforts
     }
-    /** Launchers that take only the efforts their model lists: server-declared `effort_rule == "listed"`, or legacy
-     *  permission-mode / Codex / TRAE launchers when `effort_rule` is absent (#13764). */
-    private val listedEffortLauncher: Boolean get() = when (modelList?.effortRule) {
-        "listed" -> true
-        "any", "none" -> false
-        else -> providerModes != null || agentType == "codex" || agentType == "traex"
-    }
+    /** Launchers that take only the efforts their model lists: server-declared `effort_rule == "listed"`, descriptor
+     *  family/effort vocabulary, or legacy permission-mode / Codex / TRAE launchers when `effort_rule` is absent (#13764). */
+    private val listedEffortLauncher: Boolean
+        get() = when (modelList?.effortRule) {
+            "listed" -> true
+            "any", "none" -> false
+            else -> runningDriver?.let { d ->
+                providerModes != null ||
+                    d.family == DriverFamily.Codex ||
+                    d.family == DriverFamily.Traex ||
+                    (!d.family.known && d.knownEffortLevels.isNotEmpty())
+            } ?: (providerModes != null || agentType == "codex" || agentType == "traex")
+        }
     /** No permission-mode menu, but a model effort menu as on the web. */
     val listedEffortControl: Boolean get() = providerModes == null && listedEffortLauncher
     /** The efforts a listed-effort launcher takes (#8261): only those its model lists, none while not known. */
@@ -321,11 +404,11 @@ internal data class NewAgentState(
         if (explicit.isNotEmpty()) return explicit
         configuredModel.trim().takeIf(String::isNotEmpty)?.let { return it }
         modelList?.localDefault?.model?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
-        modelList?.models?.firstOrNull { it.isDefault }?.id?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        modelList?.models?.defaultCatalogModel()?.id?.trim()?.takeIf { it.isNotEmpty() && it != LauncherDefaultModelId }?.let { return it }
         return runningLauncher?.model?.trim().orEmpty()
     }
     val isOrchestratorActive: Boolean get() =
-        agentType == "agy" && (
+        (runningDriver?.let { it.family == DriverFamily.Agy } ?: (agentType == "agy")) && (
             OrchestratorModelLogic.isOrchestratorModelId(activeOrchestratorModelId) ||
                 OrchestratorModelLogic.isOrchestratorModelRow(
                     modelList?.models?.firstOrNull { it.id == activeOrchestratorModelId },
@@ -392,7 +475,7 @@ private fun NewAgentState.settled(): NewAgentState {
     if (pickedTier != null) return this
     val list = modelList
     val lostOmpOverride = ompCli && !models.loading && models.error == null && !canPickModel
-    if (model.isNotEmpty() && (lostOmpOverride || (list != null && list.models.none { it.id == model } && typedModel(model) == null)))
+    if (model.isNotEmpty() && (lostOmpOverride || (list != null && list.models.none { it.id == model || model in it.aliases } && typedModel(model) == null)))
         next = next.copy(model = "")
     val efforts = next.modelEfforts
     if (efforts != null && next.selection.effort.isNotEmpty() && next.selection.effort !in efforts) {
@@ -468,7 +551,7 @@ internal class NewAgentViewModel(
                     discardPrefillExcept(emptySet())
                     val r = pending.request
                     // Another agent's mode and effort are its launcher's own picks (#8261), never Claude Code's.
-                    val claude = r.agentType == null
+                    val claude = r.agentType == null || resolveDriver(null, r.agentType)?.family == DriverFamily.Claude
                     val mode = r.permissionMode.orEmpty()
                     val effort = r.effort.orEmpty()
                     // A forwarded start's first message holds its card: the form shows that card again and what was typed after it.
@@ -543,7 +626,7 @@ internal class NewAgentViewModel(
         hostJob?.cancel()
         hostLists.clear()
         hostCarry = null
-        mutable.update { it.copy(machineId = id, startMachine = machine, selection = AgentDefaults(), launchers = emptyList(), unavailable = emptyList(), defaultOpens = null,
+        mutable.update { it.copy(machineId = id, startMachine = machine, selection = AgentDefaults(), launchers = emptyList(), unavailable = emptyList(), defaultOpens = null, launcherDefault = null,
             tiers = emptyList(), profile = null, pickedTier = null, recent = emptyList(),
             browser = null, browsing = false, loading = true, error = null, models = NewAgentModels(), model = "", pickedSetup = null,
             workspaces = emptyList(), workspace = null, folderBeforeWorkspace = "", providerMode = "", providerEffort = "", orchestrator = null,
@@ -585,6 +668,7 @@ internal class NewAgentViewModel(
                         ?: dirs.path
                     it.copy(loading = false, launchers = launchers, unavailable = listed.unavailable,
                         tiers = listed.tiers, profile = listed.tiersProfile, pickedTier = null, defaultOpens = listed.defaultOpens,
+                        launcherDefault = listed.default,
                         recent = dirs.recent.take(6), modelConfig = config,
                         selection = defaults.copy(cwd = it.space?.cwd ?: prefilledCwd ?: fallbackCwd,
                             launcher = launcher),
@@ -754,16 +838,23 @@ internal class NewAgentViewModel(
         loadModels()
     }
 
-    /** Picks the model for this start; the default entry, or "", is no pick. */
+    /** Picks the model for this start; "" or the synthetic `default` placeholder follows the default, while concrete default models stay pinned. */
     fun pickModel(id: String) {
         val current = state.value
         if (current.locked || !current.canPickModel) return
-        val entry = current.modelList?.models?.firstOrNull { it.id == id }
-        val model = if (entry == null) current.typedModel(id).orEmpty() else entry.id.takeUnless { entry.isDefault }.orEmpty()
+        val entry = id.takeIf(String::isNotEmpty)?.let { target ->
+            current.modelList?.models?.firstOrNull { it.id == target }
+                ?: current.modelList?.models?.firstOrNull { target in it.aliases }
+        }
+        val model = when {
+            entry == null -> current.typedModel(id).orEmpty()
+            entry.id == LauncherDefaultModelId -> ""
+            else -> entry.id
+        }
         val targetModelId = model.ifEmpty {
             current.configuredModel.ifEmpty {
                 current.modelList?.localDefault?.model
-                    ?: current.modelList?.models?.firstOrNull { it.isDefault }?.id
+                    ?: current.modelList?.models?.defaultCatalogModel()?.id?.takeUnless { it == LauncherDefaultModelId }
                     ?: current.runningLauncher?.model.orEmpty()
             }
         }
@@ -862,7 +953,7 @@ internal class NewAgentViewModel(
         val title = current.launchers.firstOrNull { it.name == held.launcher }?.title ?: held.launcher
         mutable.update {
             val listedNow = it.copy(hostLoading = false, launchers = launchers, unavailable = listed.unavailable, tiers = listed.tiers,
-                profile = listed.tiersProfile, defaultOpens = listed.defaultOpens, launchersHost = host,
+                profile = listed.tiersProfile, defaultOpens = listed.defaultOpens, launcherDefault = listed.default, launchersHost = host,
                 hostUnread = false, error = it.error.takeUnless { _ -> it.hostUnread })
             when (fit) {
                 NewAgentHost.Fit.Keep -> listedNow

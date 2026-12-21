@@ -44,8 +44,6 @@ type Host interface {
 	SavedZone(ctx context.Context) (*time.Location, bool)
 	// SavedOwnerAliases are the owner's aliases from the saved settings; false while they cannot be read.
 	SavedOwnerAliases(ctx context.Context) ([]string, bool)
-	// RequestCtxLang is the language of the request ctx carries.
-	RequestCtxLang(ctx context.Context) i18n.Lang
 	// TopicsNow: the topics lane is on.
 	TopicsNow() bool
 	// ModuleSwitch is the modules row as the provider seams read it.
@@ -83,6 +81,8 @@ type Host interface {
 	// HistoryNotice pushes the knowledge history import's notice to the owner, counted as the import's card
 	// (knowledge_ui.go; the root's card_layers.go).
 	HistoryNotice(ctx context.Context, title, body string)
+	// OutageNotice sends and records a P1 notice about a sustained model failure.
+	OutageNotice(ctx context.Context, id, title, body string) error
 }
 
 // EventPublisher publishes the typed kb events (assistantwire.EventKBChanged, EventKBForgotten) to the hub; they never
@@ -116,10 +116,13 @@ type Component struct {
 	kernel *seam.Kernel
 	kb     kbState
 	kbDisk kbDiskUse
-	// ui is the knowledge history import's module's layer (knowledge_ui.go): nil without the module, set once by
+	outage kbOutage
+	// ui is the trusted history driver (knowledge_ui.go): nil without the module, set once by
 	// LoadUI as the assistant starts, before its loops run, so it is read without a lock; a test that sets it runs no
 	// loop that reads it.
-	ui knowledgeuihost.Layer
+	ui           knowledgeuihost.Layer
+	historyHost  HistoryProvider
+	historyBound bool
 }
 
 // New is the knowledge base kept as o says (Dir "": none) on h; it opens when it is first needed (Get).

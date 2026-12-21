@@ -22,6 +22,7 @@ import (
 )
 
 func TestReadOnlyCodexLauncherDiscovery(t *testing.T) {
+	skipPOSIXOnWindows(t, "codex launchers from ~/.zshrc and PATH scripts")
 	t.Run("zshrc", func(t *testing.T) {
 		list := byName(listFrom(t, "alias codex-unsafe='codex --yolo'\nalias codex-safe='codex --model example'\n"))
 		if !list["codex-unsafe"].ReadonlyUnsupported || list["codex-safe"].Agent != "codex" || list["codex-safe"].ReadonlyUnsupported {

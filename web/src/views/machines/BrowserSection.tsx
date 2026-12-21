@@ -42,13 +42,13 @@ export function BrowserSection({ mid, browser, online }: { mid: string; browser:
     <>
       <section data-testid="browser-section">
         <div className="mb-2.5 flex min-h-7 items-center gap-2 px-1">
-          <h2 className="text-[13px] font-medium text-ink">{t("machines-browsersection.title")}</h2>
+          <h2 className="text-meta font-medium text-ink">{t("machines-browsersection.title")}</h2>
         </div>
         <div className="overflow-hidden rounded-card bg-surface shadow-card" style={{ animation: `fade-up 420ms ${EASE} both` }}>
           <div className="flex items-center gap-3 px-4 py-3">
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] text-ink">{t("machines-browsersection.allow")}</div>
-              <div className="mt-0.5 truncate text-[11.5px] text-ink-3">{t("machines-browsersection.allow_detail")}</div>
+              <div className="truncate text-meta text-ink">{t("machines-browsersection.allow")}</div>
+              <div className="mt-0.5 truncate text-submeta text-ink-3">{t("machines-browsersection.allow_detail")}</div>
             </div>
             {saving && <Spinner />}
             <Switch on={enabled} onChange={(on) => void toggle(on)} disabled={saving || !online} label={t("machines-browsersection.allow")} />
@@ -58,7 +58,7 @@ export function BrowserSection({ mid, browser, online }: { mid: string; browser:
               {v.kind === "offline" && <Line text={t("machines-browsersection.offline")} />}
               {v.kind === "installing" && (
                 <>
-                  <p className="flex items-center gap-2 text-[12.5px] text-ink-2" role="status">
+                  <p className="flex items-center gap-2 text-tree-row text-ink-2" role="status">
                     <Spinner />
                     {v.text}
                   </p>
@@ -68,14 +68,14 @@ export function BrowserSection({ mid, browser, online }: { mid: string; browser:
               {v.kind === "install" && (
                 <>
                   <Line text={v.text} />
-                  <p className="text-[11.5px] leading-relaxed text-ink-3">{t("machines-browsersection.install_detail")}</p>
+                  <p className="text-submeta leading-relaxed text-ink-3">{t("machines-browsersection.install_detail")}</p>
                   {action(v.retry ? t("machines-browsersection.reinstall") : t("machines-browsersection.install"), "install", true)}
                 </>
               )}
               {v.kind === "setup" && (
                 <>
                   {v.running ? (
-                    <p className="flex items-center gap-2 text-[12.5px] text-ink-2" role="status">
+                    <p className="flex items-center gap-2 text-tree-row text-ink-2" role="status">
                       <Spinner />
                       {v.text}
                     </p>
@@ -119,7 +119,7 @@ function Steps({ steps }: { steps: BrowserStep[] }) {
       {steps.map((step) => {
         if (!step.done) n++;
         return (
-          <li key={step.id} data-step={step.id} className="flex items-start gap-2 text-[12px] leading-relaxed">
+          <li key={step.id} data-step={step.id} className="flex items-start gap-2 text-label leading-relaxed">
             <span
               aria-label={step.done ? t("machines-browsersection.step_done") : t("machines-browsersection.step_todo")}
               className={cx("mt-[2px] flex size-4 shrink-0 items-center justify-center rounded-full text-[10.5px] font-semibold tabular-nums", step.done ? "bg-green-tint text-green" : "bg-accent-tint text-accent-ink")}
@@ -136,7 +136,7 @@ function Steps({ steps }: { steps: BrowserStep[] }) {
 
 function Line({ text, ok }: { text: string; ok?: boolean }) {
   return (
-    <p className="flex items-start gap-2 text-[12.5px]" role="status">
+    <p className="flex items-start gap-2 text-tree-row" role="status">
       <span className={cx("mt-[3px] flex size-3.5 shrink-0 items-center justify-center rounded-full", ok ? "bg-green-tint text-green" : "bg-orange-tint text-orange")}>
         <Icon name={ok ? "check" : "info"} size={9} stroke={2.8} />
       </span>

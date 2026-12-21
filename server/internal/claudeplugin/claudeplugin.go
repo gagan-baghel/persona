@@ -203,7 +203,7 @@ func (b *Bundle) marketFiles() map[string][]byte {
 func syncDir(root string, files map[string][]byte) (changed bool, err error) {
 	for rel, data := range files {
 		p := filepath.Join(root, filepath.FromSlash(rel))
-		if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, data) {
+		if old, err := readShared(p); err == nil && bytes.Equal(old, data) {
 			continue
 		}
 		if err := writeFileAtomic(p, data, 0o644); err != nil {

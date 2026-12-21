@@ -155,7 +155,7 @@ export function SentChatRules({ client, ownerCurrent, item, onChanging, onChange
       <Button tone="quiet" disabled={busy} onClick={() => changeIntent(null)}>{t("common.cancel")}</Button>
       <Button tone="primary" busy={busy} onClick={() => { if (intent?.kind === "revoke") void run(intent); }}>{t("settings-sent.rule_revoke_confirm")}</Button>
     </>}>
-      {intent?.kind === "revoke" && <p className="break-words text-sm text-ink-2">{t("settings-sent.rule_revoke_effect", { connector: connectorName(intent.rule.connector), chat: intent.rule.chat })}</p>}
+      {intent?.kind === "revoke" && <p className="break-words text-meta text-ink-2">{t("settings-sent.rule_revoke_effect", { connector: connectorName(intent.rule.connector), chat: intent.rule.chat })}</p>}
     </Dialog>
   </>;
 }

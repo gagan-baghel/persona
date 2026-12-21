@@ -28,7 +28,7 @@ const OwnerInputEvent = "owner_input"
 // when nothing is recorded. Only the owner's own app's send counts: the Agent-message route is open to every full
 // device and cannot prove who wrote what it delivers (#22055), and Persona's own sends to an Agent carry their source.
 // A command and a message carrying someone else's provenance are not the owner's words either, as the chat search
-// index leaves them out of what the owner wrote to Persona (chatsearch.IndexText, #22046).
+// index leaves them out of what the owner wrote to Persona (searchtext.IndexText, #22046).
 func OwnerInput(text, inputSource string) (map[string]any, bool) {
 	if inputSource != assistantwire.OwnerInputApp {
 		return nil, false
@@ -47,7 +47,7 @@ func OwnerInputText(detail map[string]any) string {
 }
 
 // OwnerWords are the owner's own messages to Persona among the chat search index's rows (which hold of a
-// conversation's user turns only the owner's words, chatsearch.IndexText), for the weekly review: rows of a
+// conversation's user turns only the owner's words, searchtext.IndexText), for the weekly review: rows of a
 // conversation title names (false: left out), not NotOwnerWords, clipped to WordsMax, at most limit.
 func OwnerWords(rows []db.SearchHitRow, title func(machine, session string) (string, bool), limit int) []wire.ActivityOwnerWord {
 	out := make([]wire.ActivityOwnerWord, 0, min(len(rows), limit))

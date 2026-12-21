@@ -164,18 +164,20 @@ export function supersedeCandidatesFor(decision: TodoDecision, all: readonly Tod
   return all.slice(0, end).filter((item: TodoDecision) => isDecisionCurrent(item) && item.id !== decision.supersedesId);
 }
 
+// Wave 1 (#34278): decisions are dual-registered at /api/v1/tasks/{id}/decisions by the Core Task
+// write API; HubRepository retries the legacy /todos twin on a pre-handler route absence for N-1 hubs.
 export function todoDecisionsListPath(todoId: string, manager?: string): string {
-  const base = '/api/v1/todos/' + encodeURIComponent(todoId) + '/decisions?all=1';
+  const base = '/api/v1/tasks/' + encodeURIComponent(todoId) + '/decisions?all=1';
   return manager ? base + '&manager=' + encodeURIComponent(manager) : base;
 }
 
 export function todoDecisionsPostPath(todoId: string, manager?: string): string {
-  const base = '/api/v1/todos/' + encodeURIComponent(todoId) + '/decisions';
+  const base = '/api/v1/tasks/' + encodeURIComponent(todoId) + '/decisions';
   return manager ? base + '?manager=' + encodeURIComponent(manager) : base;
 }
 
 export function todoDecisionPatchPath(todoId: string, decisionId: string, manager?: string): string {
-  const base = '/api/v1/todos/' + encodeURIComponent(todoId) + '/decisions/' + encodeURIComponent(decisionId);
+  const base = '/api/v1/tasks/' + encodeURIComponent(todoId) + '/decisions/' + encodeURIComponent(decisionId);
   return manager ? base + '?manager=' + encodeURIComponent(manager) : base;
 }
 

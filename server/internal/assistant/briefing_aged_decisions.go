@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -20,20 +19,19 @@ func (s *Service) agedDecisionBrief(ctx context.Context, now time.Time) string {
 	var rows []string
 	agedSeen := map[string]struct{}{}
 	for _, w := range s.acceptanceRounds(ctx, true) {
-		a := w.ask
-		if a.WhyOwner != whyIrreversible || a.OutsideID != "" || a.AgentReply != nil || now.Sub(a.AskedAt) < decisionRecheckAfter {
+		a := &w.ask
+		if a.WhyOwner != whyIrreversible || !agedTaskDecision(a, now) {
 			continue
 		}
 		t, ok := s.todoNow(w.todo)
-		if !ok || t.Supervision.state(t) != reviewNeedsUser || !decisionOpen(&a, t) {
+		if !ok || t.Supervision.state(t) != reviewNeedsUser || !decisionOpen(a, t) {
 			continue
 		}
 		if dismissed, err := s.decisionDismissed(ctx, t); dismissed || err != nil {
 			continue
 		}
-		title := clip(oneLine(t.Title), 100)
 		agedSeen[w.todo] = struct{}{}
-		rows = append(rows, fmt.Sprintf("• %s — %s", title, clip(oneLine(a.Reason), 160)))
+		rows = append(rows, "• "+clip(oneLine(t.Title), 100)+" — "+clip(oneLine(a.Reason), 160))
 	}
 	rows = append(rows, lifecycle.AgedBriefLinesExcluding(ctx, s.store(), agedSeen)...)
 	rows = append(rows, lifecycle.ConditionBriefLines(ctx, s.store(), l)...)

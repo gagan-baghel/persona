@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/todo/boardview"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -40,15 +42,20 @@ type todoAsk struct {
 	assistantwire.TodoDecisionAsk
 	// Questions retains an expired ask_user card's original form, including multiple questions/selections.
 	Questions []proto.Question `json:"questions,omitempty"`
+	// AskConversation is the session whose ask_user card expired into this todo (#1617): the ask record's
+	// SessionID. It homes the question in that conversation's Needs-you tray. It never sets origin, so the
+	// to-do stays a personal question rather than a task the conversation handed out (#1852, #1909).
+	AskConversation string `json:"ask_conversation,omitempty"`
 	// VisualEvidence carries sanitized, client-ready visual acceptance evidence (metrics, links, and
 	// screenshot preview metadata without local filesystem paths) for Web/App renderers.
 	VisualEvidence *todoVisualEvidence `json:"visual_evidence,omitempty"`
 }
 
-// How a decision's default reads on its to-do (todoAsk.Default).
+// How a decision's default reads on its to-do (todoAsk.Default). The wire values and the rule that picks them
+// live with the ask record in askround (ExpiredQuestionDeadline).
 const (
-	defaultTaken = "taken"
-	defaultNever = "never"
+	defaultTaken = askround.DefaultTaken
+	defaultNever = askround.DefaultNever
 )
 
 // listedTodo is a to-do as GET /api/v1/todos lists it: with its ask while one waits (none: no `ask`, which a client that
@@ -220,6 +227,12 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 			}
 			a.ForBriefing = w.ask.ForBriefing
 			a.WhyOwner, a.Options, a.CostOfWaiting = w.ask.WhyOwner, fullDecisionOptions(&w.ask), fullCostOfWaiting(&w.ask)
+			if w.ask.Answer == nil {
+				a.Options = permconfirm.RefreshAskOptionOffers(a.Options, func() *assistantwire.TodoExecutionPermission {
+					task, _ := s.todoNow(w.todo)
+					return s.executionOffer(ctx, task)
+				})
+			}
 			a.From, a.Stands, a.Background = w.ask.From, w.ask.Stands, backgroundText(l, loc, &w.ask)
 			if w.ask.OutsideID != "" { // raised outside a supervisor: who raised it, and its caller's background as where it stands (#23241)
 				a.From, a.Stands, a.Outside = nil, w.ask.OutsideBackground, &assistantwire.TodoDecisionOutside{Kind: outsideKind(&w.ask), Name: w.ask.OutsideSource}

@@ -117,6 +117,26 @@ func TestMCPToolRefusals(t *testing.T) {
 		{"plain", "example-notes", one(nil), nil, true, true, ""},
 		{"a read tool for Agents", "example-notes", one(func(it map[string]any) { it["agents"] = true }), nil, true, true, ""},
 		{"a write tool", "example-notes", one(func(it map[string]any) { it["id"], it["access"] = "examplenotes_save", "write" }), nil, true, true, ""},
+		{"a write tool with human_external audience and valid visible_text_fields", "example-notes", one(func(it map[string]any) {
+			it["id"], it["access"], it["audience"], it["visible_text_fields"] = "examplenotes_save", "write", "human_external", []any{"title"}
+		}), nil, true, true, ""},
+		{"a read tool with read_only audience", "example-notes", one(func(it map[string]any) { it["audience"] = "read_only" }), nil, true, true, ""},
+		{"invalid audience value", "example-notes", one(func(it map[string]any) { it["audience"] = "public" }), nil, false, false, "audience must be"},
+		{"write tool with read_only audience refused", "example-notes", one(func(it map[string]any) {
+			it["id"], it["access"], it["audience"] = "examplenotes_save", "write", "read_only"
+		}), nil, false, true, "cannot declare audience read_only"},
+		{"read_only tool with visible_text_fields refused", "example-notes", one(func(it map[string]any) {
+			it["audience"], it["visible_text_fields"] = "read_only", []any{"title"}
+		}), nil, false, true, "read_only tool cannot declare visible_text_fields"},
+		{"human_external visible_text_fields absent from input_schema refused", "example-notes", one(func(it map[string]any) {
+			it["id"], it["access"], it["audience"], it["visible_text_fields"] = "examplenotes_save", "write", "human_external", []any{"missing_field"}
+		}), nil, false, true, "absent from input_schema.properties"},
+		{"omitted audience write tool visible_text_fields absent from input_schema refused", "example-notes", one(func(it map[string]any) {
+			it["id"], it["access"], it["visible_text_fields"] = "examplenotes_save", "write", []any{"missing_field"}
+		}), nil, false, true, "absent from input_schema.properties"},
+		{"invalid visible_text_fields path syntax refused", "example-notes", one(func(it map[string]any) {
+			it["id"], it["access"], it["audience"], it["visible_text_fields"] = "examplenotes_save", "write", "human_external", []any{"title[0]"}
+		}), nil, false, false, "invalid field path"},
 		{"a 64-character name", "example-notes", one(func(it map[string]any) { it["id"] = "examplenotes_" + strings.Repeat("a", 51) }), nil, true, true, ""},
 		{"a 2000-character description", "example-notes", one(func(it map[string]any) { it["description"] = strings.Repeat("找", 2000) }), nil, true, true, ""},
 		{"16 tools accepted", "example-notes", mcpToolsN(16), nil, true, true, ""},
@@ -127,7 +147,7 @@ func TestMCPToolRefusals(t *testing.T) {
 		{"no description", "example-notes", one(func(it map[string]any) { delete(it, "description") }), nil, false, false, "description"},
 		{"a 2001-character description", "example-notes", one(func(it map[string]any) { it["description"] = strings.Repeat("a", 2001) }), nil, false, false, "description"},
 		{"no access", "example-notes", one(func(it map[string]any) { delete(it, "access") }), nil, false, false, "access"},
-		{"access admin", "example-notes", one(func(it map[string]any) { it["access"] = "admin" }), nil, false, false, "access is read or write"},
+		{"access admin", "example-notes", one(func(it map[string]any) { it["access"] = "admin" }), nil, false, false, "access is read, write or mixed"},
 		{"no input_schema", "example-notes", one(func(it map[string]any) { delete(it, "input_schema") }), nil, false, false, "input_schema"},
 		{"an unknown output_schema field", "example-notes", one(func(it map[string]any) { it["output_schema"] = map[string]any{"type": "object"} }), nil, false, false, `unknown field "output_schema"`},
 		{"no tools", "example-notes", []map[string]any{}, nil, false, false, "empty"},

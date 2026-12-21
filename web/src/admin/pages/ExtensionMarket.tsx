@@ -21,7 +21,7 @@ import { PreviewBody } from "./ExtensionPreview";
 function TokenHint({ onFix }: { onFix: () => void }) {
   return (
     <div className="mt-1 flex flex-wrap items-center gap-2">
-      <p className="min-w-[200px] flex-1 text-[12px] leading-relaxed text-ink-3">{t("admin-pages-extensionmarket.token_rate_limit_hint")}</p>
+      <p className="min-w-[200px] flex-1 text-label leading-relaxed text-ink-3">{t("admin-pages-extensionmarket.token_rate_limit_hint")}</p>
       <Button tone="quiet" className="h-7 px-2" onClick={onFix}>
         <AdminIcon name="key" size={13} />
         {t("admin-pages-extensionmarket.set_token")}
@@ -138,19 +138,19 @@ export function ExtensionMarkets({ onChanged }: { onChanged: () => void }) {
                     </Tag>
                   )}
                 </div>
-                <div className="mt-0.5 font-mono text-[11.5px] break-all text-ink-3">{specLabel(m.spec)}</div>
-                <div className="mt-0.5 text-[11.5px] text-ink-3">{marketLine(m, (iso) => ago(iso))}</div>
+                <div className="mt-0.5 font-mono text-submeta break-all text-ink-3">{specLabel(m.spec)}</div>
+                <div className="mt-0.5 text-submeta text-ink-3">{marketLine(m, (iso) => ago(iso))}</div>
                 {m.error &&
                   // the official market out of reach is the network's (rate limits, no route), not this hub's fault: grey,
                   // like Settings › Extensions (docs/assistant/onboarding.md 4.5); the reason stays on hover
                   (m.official ? (
-                    <p title={m.error} className="mt-1 text-[12px] leading-relaxed text-ink-3">{t("admin-pages-extensionmarket.official_unreachable")}</p>
+                    <p title={m.error} className="mt-1 text-label leading-relaxed text-ink-3">{t("admin-pages-extensionmarket.official_unreachable")}</p>
                   ) : (
-                    <p className="mt-1 text-[12px] leading-relaxed break-words text-red">{t("admin-pages-extensionmarket.read_failed", { error: m.error })}</p>
+                    <p className="mt-1 text-label leading-relaxed break-words text-red">{t("admin-pages-extensionmarket.read_failed", { error: m.error })}</p>
                   ))}
                 {m.error && wantsGitHubToken(m) && <TokenHint onFix={() => setTokenFor(m)} />}
                 {(m.warnings ?? []).map((w) => (
-                  <p key={w} className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-relaxed break-words text-orange">
+                  <p key={w} className="mt-1 flex items-start gap-1.5 text-submeta leading-relaxed break-words text-orange">
                     <AdminIcon name="alert" size={12} className="mt-0.5 shrink-0" />
                     {w}
                   </p>
@@ -232,7 +232,7 @@ function MarketCatalog({ markets, onChanged }: { markets: Market[]; onChanged: (
             placeholder={t("admin-pages-extensionmarket.search_placeholder")}
             aria-label={t("admin-pages-extensionmarket.search_label")}
             spellCheck={false}
-            className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+            className="h-full min-w-0 flex-1 bg-transparent text-meta text-ink outline-none placeholder:text-ink-3"
           />
         </label>
         {markets.length > 1 && (
@@ -242,7 +242,7 @@ function MarketCatalog({ markets, onChanged }: { markets: Market[]; onChanged: (
       {!data ? (
         error ? <ErrorBox error={error} onRetry={() => load()} /> : <Loader />
       ) : data.extensions.length === 0 ? (
-        <p className="px-4 py-6 text-center text-[12.5px] text-ink-3">{q.trim()
+        <p className="px-4 py-6 text-center text-tree-row text-ink-3">{q.trim()
             ? t("admin-pages-extensionmarket.not_found", { query: q.trim() })
             : markets.some((m) => m.error && (!market || m.id === market))
               ? t("admin-pages-extensionmarket.catalog_unreadable")
@@ -258,10 +258,10 @@ function MarketCatalog({ markets, onChanged }: { markets: Market[]; onChanged: (
               <div className="min-w-[200px] flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="text-[13.5px] font-medium text-ink">{it.name}</span>
-                  <span className="font-mono text-[11.5px] text-ink-3">{it.version}</span>
+                  <span className="font-mono text-submeta text-ink-3">{it.version}</span>
                   <Tag tone={st.tone}>{st.label}</Tag>
                 </div>
-                <div className="mt-0.5 text-[11.5px] text-ink-3">
+                <div className="mt-0.5 text-submeta text-ink-3">
                   {[it.publisher, it.market_name].filter(Boolean).join(" · ")}
                   {it.description && <span className="text-ink-2"> — {it.description}</span>}
                 </div>
@@ -272,8 +272,8 @@ function MarketCatalog({ markets, onChanged }: { markets: Market[]; onChanged: (
                     ))}
                   </div>
                 )}
-                {it.problem && <p className="mt-1 text-[12px] leading-relaxed text-orange">{it.problem}</p>}
-                {canUninstall(it) && st.kind !== "upgrade" && <p className="mt-1 text-[11.5px] text-ink-3">{t("admin-pages-extensionmarket.manage_above")}</p>}
+                {it.problem && <p className="mt-1 text-label leading-relaxed text-orange">{it.problem}</p>}
+                {canUninstall(it) && st.kind !== "upgrade" && <p className="mt-1 text-submeta text-ink-3">{t("admin-pages-extensionmarket.manage_above")}</p>}
               </div>
               {(st.kind === "install" || st.kind === "upgrade") && (
                 <Button tone={st.kind === "upgrade" ? "primary" : "secondary"} className="ml-auto h-7 px-2.5" onClick={() => setPicked(it)}>
@@ -373,7 +373,7 @@ function MarketInstallDialog({ item, onClose, onDone }: { item: CatalogItem | nu
       ) : busy ? (
         <Loader label={t("admin-pages-extensionmarket.previewing")} />
       ) : null}
-      {error && <p className={cx("text-[12.5px] leading-relaxed break-words text-red", pv && "mt-3")}>{error}</p>}
+      {error && <p className={cx("text-tree-row leading-relaxed break-words text-red", pv && "mt-3")}>{error}</p>}
     </Dialog>
   );
 }
@@ -450,8 +450,8 @@ function AddMarketDialog({ open, onClose, onAdded }: { open: boolean; onClose: (
           autoCapitalize="off"
           hint={t("admin-pages-extensionmarket.keys_hint")}
         />
-        {busy && <p className="text-[12px] text-ink-3">{t("admin-pages-extensionmarket.adding")}</p>}
-        {error && <p className="text-[12.5px] leading-relaxed break-words text-red">{error}</p>}
+        {busy && <p className="text-label text-ink-3">{t("admin-pages-extensionmarket.adding")}</p>}
+        {error && <p className="text-tree-row leading-relaxed break-words text-red">{error}</p>}
       </div>
     </Dialog>
   );
@@ -512,13 +512,13 @@ function TokenDialog({ market, onClose, onDone }: { market: Market | null; onClo
         />
         {market && isGitHubMarket(market) && (
           <div className="flex flex-wrap items-center gap-2 rounded-[8px] bg-hover px-3 py-2">
-            <p className="min-w-[200px] flex-1 text-[12px] leading-relaxed text-ink-3">{t("admin-pages-extensionmarket.token_create_hint")}</p>
+            <p className="min-w-[200px] flex-1 text-label leading-relaxed text-ink-3">{t("admin-pages-extensionmarket.token_create_hint")}</p>
             <Button tone="secondary" icon="external" href={GITHUB_TOKEN_URL}>
               {t("admin-pages-extensionmarket.token_create")}
             </Button>
           </div>
         )}
-        {error && <p className="text-[12.5px] leading-relaxed break-words text-red">{error}</p>}
+        {error && <p className="text-tree-row leading-relaxed break-words text-red">{error}</p>}
       </div>
     </Dialog>
   );

@@ -282,7 +282,7 @@ class AppleOfflineProjectTests(unittest.TestCase):
             self.assertEqual(heaviest, [('PersonaTests', 20), ('Persona', 10), ('project.yml', 5)])
             staged = Path(directory) / 'staged'
             stage_apple(staged, source=source)
-            self.assertEqual(sorted(str(p.relative_to(staged)) for p in staged.rglob('*') if p.is_file()),
+            self.assertEqual(sorted(p.relative_to(staged).as_posix() for p in staged.rglob('*') if p.is_file()),
                              ['Persona/App.swift', 'PersonaTests/Fake.swift', 'project.yml'])
             with self.assertRaisesRegex(AssertionError, r'would copy 0 MB \(limit 0 MB\): PersonaTests 0 MB'):
                 stage_apple(Path(directory) / 'again', source=source, limit=34)

@@ -1,14 +1,16 @@
 package taskapp_test
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 )
 
 func TestInboxTaskRefsKeepKindOffGitHub(t *testing.T) {
 	refs := taskapp.InboxRefs("https://git.example.com/example/project/pull/7 https://github.com/Example/Project/issues/7", false)
-	if len(refs) != 2 || refs[0] != "git.example.com/example/project/pull/7" || refs[1] != "github.com/example/project#7" {
+	if len(refs) != 2 || refs[0] != "https://git.example.com/example/project/pull/7" || refs[1] != "github.com/example/project#7" {
 		t.Fatalf("refs %v", refs)
 	}
 	if got := taskapp.InboxBareRefs("#12, (#13) a#14 x/y#15 https://h/p#16 &#17;"); len(got) != 2 || got[0] != 12 || got[1] != 13 {
@@ -234,5 +236,119 @@ func TestPRObjectURLKeepsPagesBelowThePR(t *testing.T) {
 		if got := taskapp.NormalizePRURL(c.raw); got != c.normalized {
 			t.Errorf("NormalizePRURL(%q) = %q, want %q", c.raw, got, c.normalized)
 		}
+	}
+}
+
+// A pull or merge request has one key whatever form a link to it takes: its comment anchors, query, trailing slash,
+// pages below it and the case of its host and path change nothing, the same in InboxLinkRef as in PRKey.
+func TestPRKeyIsOneKeyForEveryFormOfAPR(t *testing.T) {
+	for want, forms := range map[string][]string{
+		"https://ghe.example.com/team/app/pull/5":             {"https://GHE.example.com/Team/App/pull/5#issuecomment-1", "https://ghe.example.com/team/app/PULL/5/files", "https://ghe.example.com/team/app/pull/5/?w=1"},
+		"https://github.com/example/app/pull/6":               {"https://github.com/Example/App/PULL/6/commits", "https://www.github.com/example/app/pull/6#r1"},
+		"https://gitlab.example.com/g/app/-/merge_requests/7": {"https://gitlab.example.com/G/App/-/MERGE_REQUESTS/7/diffs?view=inline#note_2"},
+	} {
+		wantRef, _ := taskapp.InboxLinkRef(want)
+		for _, raw := range forms {
+			if ref, kind := taskapp.InboxLinkRef(raw); taskapp.PRKey(raw) != want || taskapp.NormalizePRURL(raw) != want || ref != wantRef || kind != "pull_request" {
+				t.Errorf("%s: key %q, normalized %q, ref %q %q; want %s (%s)", raw, taskapp.PRKey(raw), taskapp.NormalizePRURL(raw), ref, kind, want, wantRef)
+			}
+		}
+	}
+	if got := taskapp.PRKey("https://github.com/example/app/issues/6"); got != "" {
+		t.Errorf("an issue has a PR key: %q", got)
+	}
+	if got := taskapp.NormalizePRURL("https://review.example.com/c/12/?tab=1#c3"); got != "https://review.example.com/c/12" {
+		t.Errorf("a link on an unknown host kept its query or anchor: %q", got)
+	}
+}
+
+// An Inbox item about one object is about that object alone, its connector's address first; only an item about none
+// is about every PR or MR its mail text links.
+func TestInboxItemPRsIsTheItemsOwnObjectFirst(t *testing.T) {
+	const pr, mr = "https://github.com/example/app/pull/1", "https://gitlab.com/example/app/-/merge_requests/2"
+	for _, tc := range []struct {
+		name         string
+		links, texts []string
+		mailID       string
+		want         []string
+		own          bool
+	}{
+		{name: "its address over its tags", links: []string{pr + "#issuecomment-1", "", "", "", mr}, want: []string{pr}, own: true},
+		{name: "its open link when its address names nothing", links: []string{"https://ci.example.com/run/3", mr + "/diffs"}, want: []string{mr}, own: true},
+		{name: "an issue's thread", links: []string{"https://github.com/example/app/issues/4", mr}},
+		{name: "a pull request's mail", mailID: "<example/app/pull/1/c5@example.com>", texts: []string{"See " + mr}, want: []string{pr}, own: true},
+		{name: "a mail about no object", mailID: "<note_1@gitlab.example.com>", texts: []string{"See " + mr + "#note_1 and " + pr + "/files", "Again " + mr}, want: []string{mr, pr}},
+	} {
+		if prs, own := taskapp.InboxItemPRs(tc.links, tc.mailID, tc.texts); !slices.Equal(prs, tc.want) || own != tc.own {
+			t.Errorf("%s: %v %v, want %v %v", tc.name, prs, own, tc.want, tc.own)
+		}
+	}
+}
+
+// A task's stage PR is its own whatever else it is bound to: a task delivering an issue, or another PR, keeps the
+// Inbox items about the PR it opened.
+func TestATaskKeepsItsStagePRBesideItsBindings(t *testing.T) {
+	const base = "https://github.com/example/app"
+	for bound, kind := range map[string]string{base + "/issues/70": "issue", base + "/pull/72": "pull_request"} {
+		rows := []repository.TaskRepository{{Links: []repository.TaskLink{{CanonicalURL: bound, Kind: kind, Role: repository.LinkRoleDelivery}}}}
+		idx := taskapp.NewInboxTaskIndex()
+		idx.Add(taskapp.NewMatchTask("dev", base+"/pull/71", nil, "", "", nil), rows)
+		ref, _ := taskapp.InboxLinkRef(base + "/pull/71")
+		if !idx.IsStagePR(ref, "dev") || idx.OutsideTaskScope("dev", base+"/pull/71#issuecomment-1", []string{base + "/pull/71"}, "example/app", 71, false, true, rows) {
+			t.Errorf("a task bound to %s lost the stage PR it opened", bound)
+		}
+		if got := idx.Match(taskapp.NewMatchItem("", "example/app", 71, base+"/pull/71"), nil); got != "dev" {
+			t.Errorf("a comment on the stage PR of a task bound to %s matched %q", bound, got)
+		}
+	}
+}
+
+// A task waits on a PR an Inbox item is about while its wait names it and it has not made it a reference or removed it;
+// a merge conflict notice is never a wait's.
+func TestWaitsOnPRIsTheWaitedPRAlone(t *testing.T) {
+	const pr = "https://github.com/example/app/pull/80"
+	for _, tc := range []struct {
+		name, wait, kind string
+		excluded         map[string]bool
+		want             bool
+	}{
+		{"a comment on the PR it waits on", pr + "/files", "mention", nil, true},
+		{"a comment on another PR", "https://github.com/example/app/pull/81", "mention", nil, false},
+		{"a merge conflict notice", pr, "review_conflict", nil, false},
+		{"a PR it made a reference", pr, "mention", map[string]bool{pr: true}, false},
+		{"no wait", "", "mention", nil, false},
+	} {
+		if got := taskapp.WaitsOnPR(tc.wait, tc.kind, []string{pr}, tc.excluded); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A wait on a PR the task made a reference or removed is no wait; a wait on anything else always is.
+func TestWaitExcludedOnlyForAnExcludedPR(t *testing.T) {
+	const pr = "https://github.com/example/app/pull/80"
+	excluded := map[string]bool{pr: true, "": true}
+	if !taskapp.WaitExcluded(pr+"#issuecomment-1", excluded) || taskapp.WaitExcluded("https://deploy.example.com/run/3", excluded) ||
+		taskapp.WaitExcluded("https://github.com/example/app/pull/81", excluded) || taskapp.WaitExcluded("", excluded) {
+		t.Error("a wait was excluded on something other than a PR the task made a reference or removed")
+	}
+}
+
+// An item about PRs links to a task delivering any of them, never by an issue its text names.
+func TestAnItemAboutPRsLinksByThemAlone(t *testing.T) {
+	const base = "https://github.com/example/app"
+	idx := taskapp.NewInboxTaskIndex()
+	idx.Add(taskapp.NewMatchTask("issue-task", "", nil, "", "", nil), []repository.TaskRepository{{Links: []repository.TaskLink{{
+		CanonicalURL: base + "/issues/60", Kind: "issue", Role: repository.LinkRoleDelivery}}}})
+	idx.Add(taskapp.NewMatchTask("pr-task", base+"/pull/65", nil, "", "", nil), nil)
+	in := taskapp.NewInboxTaskLinkInputs("mail", "", "", "CI failed on "+base+"/pull/64, which fixes "+base+"/issues/60", "", "", nil)
+	if got := idx.Match(in.MatchItem(), nil); got != "issue-task" {
+		t.Errorf("an item about no PR did not link by the issue its text names: %q", got)
+	}
+	if got := idx.Match(in.About([]string{base + "/pull/64"}).MatchItem(), nil); got != "" {
+		t.Errorf("an item about a PR no task delivers linked by its text: %q", got)
+	}
+	if got := idx.Match(in.About([]string{base + "/pull/64", base + "/pull/65"}).MatchItem(), nil); got != "pr-task" {
+		t.Errorf("an item about two PRs did not link to the task delivering one: %q", got)
 	}
 }

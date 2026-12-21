@@ -18,7 +18,14 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+// Robolectric gives DataStore a real API level, so it replaces its file with Files.move as on a device; under the stub
+// android.jar SDK_INT is 0 and it falls back to File.renameTo, which cannot replace an existing file on Windows (#33146).
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class EndpointOverridesStoreTest {
     @get:Rule val temporary = TemporaryFolder()
     private val manual = "https://hub.example.org:18662"

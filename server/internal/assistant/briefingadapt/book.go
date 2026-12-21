@@ -116,16 +116,20 @@ func (r *Runner) attach(scheduled modapi.BriefScheduleRun) *modapi.BriefRun {
 	return &run
 }
 
-func (r *Runner) Claim(session, asked, turn string, cut bool) (*modapi.BriefRun, bool) {
+func (r *Runner) ClaimMirror(session, asked, turn string, cut bool) (*modapi.BriefRun, string, bool) {
+	if r == nil {
+		return nil, "", false
+	}
 	scheduled := strings.HasPrefix(strings.TrimSpace(r.stripContext(asked)), "⏰")
 	run, claimed := r.book.takeMirror(session, turn, scheduled && !cut)
 	if run == nil {
-		return nil, claimed
+		return nil, "", claimed
 	}
-	if !r.delivery.admit("mirror", run.occurrence) {
-		return nil, true
+	key := r.admit("mirror", run.occurrence)
+	if key == "" {
+		return nil, "", true
 	}
-	return &run.BriefRun, false
+	return &run.BriefRun, key, false
 }
 
 func (book *book) takeMirror(session, turn string, eligible bool) (*sessionRun, bool) {
@@ -148,14 +152,14 @@ func (book *book) takeMirror(session, turn string, eligible bool) (*sessionRun, 
 	return &run, false
 }
 
-func (book *book) takePush(session string) *sessionRun {
+func (book *book) takePush(session string) (*sessionRun, bool) {
 	book.lockAndPrune()
 	defer book.mu.Unlock()
 	run, ok := book.bySession[session]
 	if !ok || run.FallbackOnly || run.Pushed {
-		return nil
+		return nil, run.Pushed
 	}
 	run.Pushed = true
 	book.bySession[session] = run
-	return &run
+	return &run, false
 }

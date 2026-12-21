@@ -90,6 +90,7 @@ type (
 	Capability            = connectorwire.Capability
 	Manifest              = connectorwire.Manifest
 	WritePolicy           = connectorwire.WritePolicy
+	VisibleWritePolicy    = connectorwire.VisibleWritePolicy
 )
 
 const (
@@ -158,6 +159,14 @@ const (
 	AutoConfirmTokenMaxLen               = connectorwire.AutoConfirmTokenMaxLen
 	AutoConfirmDefaultMaxTTLSeconds      = connectorwire.AutoConfirmDefaultMaxTTLSeconds
 	AutoConfirmHardMaxTTLSeconds         = connectorwire.AutoConfirmHardMaxTTLSeconds
+	VisibleWriteAudienceReadOnly         = connectorwire.VisibleWriteAudienceReadOnly
+	VisibleWriteAudienceMachineOrAdmin   = connectorwire.VisibleWriteAudienceMachineOrAdmin
+	VisibleWriteAudienceOwnerInternal    = connectorwire.VisibleWriteAudienceOwnerInternal
+	VisibleWriteAudienceHumanExternal    = connectorwire.VisibleWriteAudienceHumanExternal
+	VisibleWriteFormatPlain              = connectorwire.VisibleWriteFormatPlain
+	VisibleWriteFormatMarkdown           = connectorwire.VisibleWriteFormatMarkdown
+	VisibleWriteFormatHTML               = connectorwire.VisibleWriteFormatHTML
+	VisibleWriteFormatXMLFragment        = connectorwire.VisibleWriteFormatXMLFragment
 )
 
 var (
@@ -169,13 +178,16 @@ var (
 
 // Helpers of the SPI.
 var (
-	Write               = connectorwire.Write
-	WriteWithApproval   = connectorwire.WriteWithApproval
-	RecallerOf          = connectorwire.RecallerOf
-	OutboundSenderOf    = connectorwire.OutboundSenderOf
-	ChatTitleReaderOf   = connectorwire.ChatTitleReaderOf
-	MessageChatReaderOf = connectorwire.MessageChatReaderOf
-	CheckKinds          = connectorwire.CheckKinds
+	Write                     = connectorwire.Write
+	WriteWithApproval         = connectorwire.WriteWithApproval
+	RecallerOf                = connectorwire.RecallerOf
+	OutboundSenderOf          = connectorwire.OutboundSenderOf
+	ChatTitleReaderOf         = connectorwire.ChatTitleReaderOf
+	MessageChatReaderOf       = connectorwire.MessageChatReaderOf
+	CheckKinds                = connectorwire.CheckKinds
+	CheckVisibleWritePolicies = connectorwire.CheckVisibleWritePolicies
+	CheckHandlePrefixes       = connectorwire.CheckHandlePrefixes
+	CheckAutolinks            = connectorwire.CheckAutolinks
 )
 
 // Egress is defined in the leaf library netproxy, so a connector built as a module reaches it too; the old name stays.

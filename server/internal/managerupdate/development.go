@@ -23,6 +23,7 @@ type DevelopmentImage struct {
 	SHA256         string                       `json:"sha256"`
 	FromGeneration int64                        `json:"from_generation,omitempty"`
 	ActiveDatabase string                       `json:"active_database,omitempty"`
+	CheckedChain   bool                         `json:"checked_chain,omitempty"`
 }
 
 func (i *DevelopmentImage) Error() string { return "restart manager on " + i.Target.Version }
@@ -189,7 +190,10 @@ func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.
 	if err != nil {
 		return err
 	}
-	launcher := fmt.Sprintf("%s/%d/%s", build.Version, build.Number, build.Commit)
+	launcher := launcherIdentity(build)
+	if standalone {
+		env = append(env, chainLauncherEnv+"="+launcher)
+	}
 	if !found || (s.Launcher != launcher && !s.RequiresCurrent) {
 		s = developmentState{Launcher: launcher}
 	}

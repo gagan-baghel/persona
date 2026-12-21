@@ -4,5 +4,6 @@
   "key_placeholder": "Paste the API key",
   "no_service": "No speech service yet",
   "open": "Open",
+  "other_service": "Configure another service",
   "show": "Show"
 }

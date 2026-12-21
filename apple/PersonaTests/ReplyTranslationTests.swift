@@ -242,11 +242,12 @@ struct ReplyTranslationTests {
         let store = ReplyTranslations(observesApp: false)
         let hub = TranslationHub(start: .success(Fixture.started))
         let entry = ReplyTranslationEntry(text: Fixture.reply, target: "zh-Hans", client: hub.client)
-        #expect(store.copied(text: Fixture.reply) == Fixture.reply)
+        #expect(store.copied(row: "chat/1", text: Fixture.reply) == Fixture.reply)
         entry.receiveForTesting([Fixture.started.events![0], .init(type: "end", id: "1", text: "设置发布检查清单"), .init(type: "done")], mode: .translation)
         store.show(entry, row: "chat/1")
-        #expect(store.copied(text: Fixture.reply).hasPrefix("## 设置发布检查清单"))
-        #expect(store.copied(text: "Another reply.") == "Another reply.")
+        #expect(store.copied(row: "chat/1", text: Fixture.reply).hasPrefix("## 设置发布检查清单"))
+        #expect(store.copied(row: "other|chat/1", text: Fixture.reply) == Fixture.reply)
+        #expect(store.copied(row: "chat/1", text: "Another reply.") == "Another reply.")
     }
 
     // MARK: Select Text (#21598)

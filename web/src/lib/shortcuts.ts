@@ -10,8 +10,8 @@ import { herdrOwnsKey, inFullSurface } from "./terminal-conflicts";
 
 // ── platform ─────────────────────────────────────────────
 
-import { currentPlatform, type Platform } from "./platform";
-export { currentPlatform, modName, platformOf, type Platform } from "./platform";
+import { currentPlatform, currentWindowKind, type Platform, type WindowKind } from "./platform";
+export { currentPlatform, currentWindowKind, modName, platformOf, windowKindOf, type Platform, type WindowKind } from "./platform";
 
 // ── chords ───────────────────────────────────────────────
 
@@ -177,7 +177,8 @@ const mod = (keys: string[], why: ReservedReason, only?: Platform): Reserved[] =
 /**
  * Chords that cannot be bound, and that no default uses: the ones the browser keeps for itself (a page cannot take them,
  * or should not), the editing keys of any text field, the dialogs' Mod+Enter, and the control keys of a terminal on
- * Windows / Linux, where Mod is the terminal's Ctrl.
+ * Windows / Linux, where Mod is the terminal's Ctrl. The browser's Mod+1–9 ("go to tab N") is not here, as a user may
+ * choose it; no default takes it in a browser tab (machineChord).
  */
 export const RESERVED: readonly Reserved[] = [
   ...mod(["T", "W", "N", "R", "L", "D", "P", "S", "O", "U", "F", "G", "H", "0", "=", "-", "[", "]", "Shift+T", "Shift+N", "Shift+W", "Shift+R", "Shift+G", "Shift+I", "Shift+J", "Shift+C", "Shift+B"], "browser"),
@@ -203,8 +204,15 @@ export type ShortcutScope = "global" | "session" | "sidebar";
 
 export interface ShortcutDef {
   id: string;
-  /** The default chord (platform-independent, see Chord). */
+  /** The default chord (platform-independent, see Chord); "" for none. */
   chord: string;
+  /** Takes a number: its chord is a "…+1-9" one, and the digit pressed says which (the computers). */
+  digits?: boolean;
+  /**
+   * Its default depends on the window (machineChord). What the user stored for it is kept even when it matches this
+   * window's default: a browser tab and an installed window of one browser share the stored bindings.
+   */
+  byWindow?: boolean;
   scope: ShortcutScope;
   /** Still works with a dialog or the palette open (they are the ones that open those). */
   overlay?: boolean;
@@ -217,11 +225,20 @@ export interface ShortcutDef {
 export type LabeledShortcutDef = ShortcutDef & { label: string };
 
 /**
+ * The default chord of "Switch to computer N" (#23189). ⌘/Ctrl+1–9 is "go to tab N" in every browser, and a chord the
+ * browser keeps for itself is one no default uses (RESERVED): in a browser tab the command has no key until the user
+ * gives it one in Settings › Shortcuts, while ⌘K and the sidebar still reach every computer. The desktop app and an
+ * installed window have no browser tabs and keep Mod+1–9. Not Mod+Alt+1–9, the Labs workspace tabs' (#30419), nor
+ * Mod+Shift+1–9 (⌘⇧3 / 4 / 5 are macOS's screenshots).
+ */
+export const machineChord = (kind: WindowKind): string => (kind === "tab" ? "" : `Mod+${DIGITS}`);
+
+/**
  * Moshi's keymap, each mapped to the closest Persona action (docs/web/web.md "Keyboard shortcuts"):
  *   Mod+K go to · Mod+Shift+P command palette · Mod+J terminal ⇄ chat · Mod+B right panel · Mod+Alt+B sidebar · Mod+E sidebar groups ·
  *   Mod+Shift+Enter maximize the center area · Mod+I input · Mod+Alt+Shift+↑/↓ collapse / expand · Mod+Alt+↑/↓ previous / next row · Mod+, settings ·
- *   Mod+1–9 computers · Mod+Alt+←/→ previous / next tab on this machine. Persona's own: Mod+Alt+P opens Persona, Mod+Alt+`
- *   the Terminal page.
+ *   Mod+1–9 computers (in the desktop app and an installed window; no key in a browser tab, machineChord) ·
+ *   Mod+Alt+←/→ previous / next tab on this machine. Persona's own: Mod+Alt+P opens Persona, Mod+Alt+` the Terminal page.
  * Not taken over: Moshi's Mod+Alt+1–3 (choose the right panel's tab), which Persona has no single place for.
  */
 export const SHORTCUTS: readonly ShortcutDef[] = [
@@ -237,7 +254,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   // Ctrl+Alt+T opens GNOME's own terminal, and Ctrl is never Mod on a Mac (it is the terminal's); the key goes by its
   // position (Backquote), so ⌥ composing a dead key on a Mac still presses it
   { id: "open-terminal", chord: "Mod+Alt+`", scope: "global", icon: "terminal" },
-  { id: "machine", chord: `Mod+${DIGITS}`, scope: "global", icon: "machine" },
+  { id: "machine", chord: machineChord(currentWindowKind()), digits: true, byWindow: true, scope: "global", icon: "machine" },
   { id: "left-sidebar", chord: "Mod+Alt+B", scope: "global", icon: "sidebar" },
   { id: "maximize", chord: "Mod+Shift+Enter", scope: "global", icon: "layers" },
   { id: "terminal-chat", chord: "Mod+J", scope: "session", icon: "terminal" },
@@ -274,10 +291,6 @@ export interface LocalShortcut {
 /** A terminal-fixed shortcut with its localized name and note, for the lazy help and settings UI. */
 export type LabeledLocalShortcut = LocalShortcut & { label: string; note?: string };
 
-export const LOCAL_SHORTCUTS: readonly LocalShortcut[] = [
-  { id: "terminal-find", chord: { mac: "Mod+F", other: "Mod+Shift+F" } },
-];
-
 // ── the user's bindings ──────────────────────────────────
 
 /** Only what differs from the defaults: command id → chord, "" for a command whose chord was cleared (no key, no default). */
@@ -311,12 +324,6 @@ export function activeBindings(prefs: ShortcutPrefs): Bindings {
   return out;
 }
 
-/** The command that has `chord` (or one of the digits it stands for), other than `id`; chords set count, on or off. */
-export function conflictOf(id: string, chord: string, bindings: Bindings): ShortcutDef | undefined {
-  const mine = new Set(expandChord(chord));
-  return SHORTCUTS.find((other) => other.id !== id && expandChord(bindings[other.id] ?? other.chord).some((c) => mine.has(c)));
-}
-
 /** On a conflict, `with` is the command that has the chord and `chord` the chord pressed (the settings offer "Replace"). */
 export type Check = { ok: true; chord: string } | { ok: false; reason: "mod" | "key" | "reserved" | "conflict" | "digits"; message: string; with?: string; chord?: string };
 
@@ -332,7 +339,7 @@ export function sanitizeOverrides(raw: unknown, platform: Platform = currentPlat
       continue;
     }
     const chord = canonChord(v);
-    if (!chord || chord === canonChord(def.chord) || reservedWhy(chord, platform)) continue;
+    if (!chord || (chord === canonChord(def.chord) && !def.byWindow) || reservedWhy(chord, platform)) continue;
     out[id] = chord;
   }
   // two commands on one chord: a chord the user chose wins over a default (a command added or a default moved since
@@ -377,20 +384,20 @@ function load(): ShortcutPrefs {
   }
 }
 
-const isEmpty = (p: ShortcutPrefs) => !Object.keys(p.overrides).length && !p.disabled.length && !p.off;
+export const isEmptyShortcutPrefs = (p: ShortcutPrefs) => !Object.keys(p.overrides).length && !p.disabled.length && !p.off;
 
 let prefs: ShortcutPrefs = load();
 let configured: Bindings = bindingsOf(prefs.overrides);
 let snapshot: Bindings = activeBindings(prefs);
 const subscribers = new Set<() => void>();
 
-function commit(next: ShortcutPrefs, save = true) {
+export function commitShortcutPrefs(next: ShortcutPrefs, save = true) {
   prefs = next;
   configured = bindingsOf(next.overrides);
   snapshot = activeBindings(next);
   if (save) {
     try {
-      if (isEmpty(next)) localStorage.removeItem(STORAGE_KEY);
+      if (isEmptyShortcutPrefs(next)) localStorage.removeItem(STORAGE_KEY);
       else localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
       // storage full or blocked: the bindings last until the page is closed
@@ -405,60 +412,7 @@ export const getBindings = (): Bindings => snapshot;
 export const getConfigured = (): Bindings => configured;
 export const getShortcutPrefs = (): ShortcutPrefs => prefs;
 
-/** Binds a command to a chord (the caller has checked it), or clears it with ""; the default chord drops the override. */
-export function setBinding(id: string, chord: string) {
-  const def = shortcutDef(id);
-  const canon = chord === "" ? "" : canonChord(chord);
-  if (!def || canon === null) return;
-  const overrides = { ...prefs.overrides };
-  if (canon === canonChord(def.chord)) delete overrides[id];
-  else overrides[id] = canon;
-  commit({ ...prefs, overrides });
-}
-
-/** Clears a command's chord: its key does nothing, and it does not fall back to its default. */
-export const clearBinding = (id: string) => setBinding(id, "");
-
-/** Binds `id` to `chord` and clears the command that had it (the settings' "Replace"). */
-export function replaceBinding(id: string, chord: string, other: string) {
-  const def = shortcutDef(id);
-  const canon = canonChord(chord);
-  if (!def || !canon || !shortcutDef(other) || other === id) return;
-  const overrides = { ...prefs.overrides, [other]: "" };
-  if (canon === canonChord(def.chord)) delete overrides[id];
-  else overrides[id] = canon;
-  commit({ ...prefs, overrides });
-}
-
-/** Turns one command on or off; off keeps its chord. */
-export function setShortcutEnabled(id: string, on: boolean) {
-  if (!shortcutDef(id) || on === !prefs.disabled.includes(id)) return;
-  commit({ ...prefs, disabled: on ? prefs.disabled.filter((d) => d !== id) : [...prefs.disabled, id] });
-}
-
-/** The switch for all: off, no shortcut fires (each one's own setting is kept for when it is back on). */
-export function setShortcutsOn(on: boolean) {
-  if (on === !prefs.off) return;
-  commit({ ...prefs, off: !on });
-}
-
-/** Whether a command is as it came: its default chord, and on. */
-export const isDefault = (id: string, p: ShortcutPrefs = prefs) => !(id in p.overrides) && !p.disabled.includes(id);
-
-/** Back to the default chord, and on. The caller checks the default is free (conflictOf), or the other one is cleared. */
-export function resetBinding(id: string) {
-  if (isDefault(id)) return;
-  const overrides = { ...prefs.overrides };
-  delete overrides[id];
-  commit({ ...prefs, overrides, disabled: prefs.disabled.filter((d) => d !== id) });
-}
-
-/** Every command back to its default chord and on, and the switch for all on. */
-export function resetAllBindings() {
-  if (!isEmpty(prefs)) commit({ ...EMPTY_PREFS });
-}
-
-function subscribe(f: () => void) {
+export function subscribeShortcuts(f: () => void) {
   subscribers.add(f);
   return () => void subscribers.delete(f);
 }
@@ -466,18 +420,13 @@ function subscribe(f: () => void) {
 // another tab rebinding
 if (typeof addEventListener !== "undefined") {
   addEventListener("storage", (e) => {
-    if (e.key === STORAGE_KEY || e.key === null) commit(load(), false);
+    if (e.key === STORAGE_KEY || e.key === null) commitShortcutPrefs(load(), false);
   });
 }
 
 /** The chords that fire, live. */
 export function useBindings(): Bindings {
-  return useSyncExternalStore(subscribe, getBindings, getBindings);
-}
-
-/** Everything the user set, live (the settings page). */
-export function useShortcutPrefs(): ShortcutPrefs {
-  return useSyncExternalStore(subscribe, getShortcutPrefs, getShortcutPrefs);
+  return useSyncExternalStore(subscribeShortcuts, getBindings, getBindings);
 }
 
 /** The hint on the sidebar's search box: the ⌘K it has always shown while "Go to" has its default chord, else the chord it has now. */

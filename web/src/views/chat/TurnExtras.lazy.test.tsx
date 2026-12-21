@@ -9,7 +9,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import startup from "../../i18n/startup-namespaces.json";
 import { startupMatcher } from "../../i18n/startup-keys";
-import { loadPages } from "../../lib/lazy-page";
 import { PREVIEW_FEATURE } from "../../lib/preview-link";
 import { REVIEW_FEATURE } from "../../lib/types";
 import { LazyReplyPorts, LazyTurnChanges, LazyTurnImages } from "./LazyTurnExtras";
@@ -127,8 +126,10 @@ describe("LazyTurnExtras runtime loading", () => {
         </>,
       );
     });
+    // Wait for the chunks this render asked for, not for every lazy page in the graph: loadPages() would also load
+    // TurnChanges' side panel and the ~130 chat pages it registers, 8.7 s of cold transform on Windows (#32595).
     await act(async () => {
-      await loadPages();
+      await vi.dynamicImportSettled();
     });
     expect(host.querySelector("[data-turn-images]")).not.toBeNull();
     expect(host.querySelector('[data-testid="port-chips"]')?.textContent).toContain(":5173");

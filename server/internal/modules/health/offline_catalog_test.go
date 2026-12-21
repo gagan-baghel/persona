@@ -22,13 +22,17 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 const testOfflineKey = "barbell_bench_press"
 
 func catalogTestArchive(t *testing.T, version, invalidPath string) ([]byte, [2][]byte) {
+	t.Helper()
+	return catalogTestArchiveForEntry(t, version, invalidPath, offlineExerciseIDs[testOfflineKey])
+}
+
+func catalogTestArchiveForEntry(t *testing.T, version, invalidPath, id string) ([]byte, [2][]byte) {
 	t.Helper()
 	var data bytes.Buffer
 	gz := gzip.NewWriter(&data)
@@ -43,7 +47,6 @@ func catalogTestArchive(t *testing.T, version, invalidPath string) ([]byte, [2][
 			t.Fatal(err)
 		}
 	}
-	id := offlineExerciseIDs[testOfflineKey]
 	refs := []string{id + "/0.jpg", id + "/1.jpg"}
 	index, err := json.Marshal([]catalogExercise{{
 		ID: id, Equipment: "barbell", Primary: []string{"chest"}, Secondary: []string{"triceps"},
@@ -79,6 +82,73 @@ func catalogTestArchive(t *testing.T, version, invalidPath string) ([]byte, [2][
 		t.Fatal(err)
 	}
 	return data.Bytes(), frames
+}
+
+func TestOfflineCatalogUsesReviewedMappingsForInstalledPack(t *testing.T) {
+	version := freeExerciseDB.version
+	dir := t.TempDir()
+	installed := filepath.Join(dir, version)
+	if err := os.Mkdir(installed, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const key, id = "cable_single_arm_lateral_raise", "Standing_Low-Pulley_Deltoid_Raise"
+	archive, _ := catalogTestArchiveForEntry(t, version, "", id)
+	release := catalogTestRelease(version, "", archive)
+	if _, err := unpackCatalog(t.Context(), bytes.NewReader(archive), installed, release); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a pack installed before the added mappings, with deliberately limited fixture assets.
+	oldMatches := []byte(`{"barbell_bench_press":"Barbell_Bench_Press_-_Medium_Grip"}`)
+	matchesPath := filepath.Join(installed, "matches.json")
+	if err := os.WriteFile(matchesPath, oldMatches, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "active.json"), []byte(`"`+version+`"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := newOfflineCatalog(dir)
+	pack, phase, _ := c.state()
+	if phase != catalogInstalled || pack == nil {
+		t.Fatalf("installed catalog phase: %s", phase)
+	}
+	for key, want := range map[string]string{
+		"machine_seated_leg_curl":           "Seated_Leg_Curl",
+		"machine_hip_adduction":             "Thigh_Adductor",
+		"cable_single_arm_lateral_raise":    "Standing_Low-Pulley_Deltoid_Raise",
+		"dumbbell_lateral_raise":            "Side_Lateral_Raise",
+		"machine_chest_fly":                 "Butterfly",
+		"cable_close_grip_lat_pulldown":     "Close-Grip_Front_Lat_Pulldown",
+		"cable_underhand_lat_pulldown":      "Underhand_Cable_Pulldowns",
+		"cable_v_bar_lat_pulldown":          "V-Bar_Pulldown",
+		"barbell_close_grip_bench_press":    "Close-Grip_Barbell_Bench_Press",
+		"dumbbell_neutral_grip_bench_press": "Dumbbell_Bench_Press_with_Neutral_Grip",
+		"machine_horizontal_leg_press":      "",
+	} {
+		if got := pack.matches[key]; got != want {
+			t.Errorf("%s: got %q, want %q", key, got, want)
+		}
+	}
+	view := wire.View{Sections: make([]wire.Section, 2)}
+	c.addDetail(&view, strengthPageState{}, i18n.En, 15, pack, key)
+	var refs []string
+	for _, item := range view.Sections[1].Items {
+		if item.Src != nil {
+			refs = append(refs, item.Src.Ref)
+		}
+	}
+	if len(refs) != 2 || refs[0] != id+"/1.jpg" || refs[1] != id+"/0.jpg" {
+		t.Fatalf("start and finish frames: %v", refs)
+	}
+	for _, key := range []string{"machine_horizontal_leg_press", "machine_seated_leg_curl"} {
+		view := wire.View{Sections: make([]wire.Section, 2)}
+		c.addDetail(&view, strengthPageState{}, i18n.En, 15, pack, key)
+		if len(view.Sections) != 2 || view.Model != nil {
+			t.Fatalf("%s displayed a demo without a matched asset", key)
+		}
+	}
+	if raw, err := os.ReadFile(matchesPath); err != nil || !bytes.Equal(raw, oldMatches) {
+		t.Fatalf("opening an installed package rewrote its matches: %s, %v", raw, err)
+	}
 }
 
 func catalogTestRelease(version, url string, archive []byte) catalogRelease {
@@ -209,6 +279,33 @@ func TestOfflineCatalogInstallCancelUpdateAndRestart(t *testing.T) {
 	}
 }
 
+// The free space New's reading reports where the library unpacks decides before any download: too little fails the
+// install as low disk and fetches nothing.
+func TestOfflineCatalogRefusesADiskWithoutRoom(t *testing.T) {
+	version := strings.Repeat("c", 40)
+	archive, _ := catalogTestArchive(t, version, "")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write(archive)
+	}))
+	defer server.Close()
+	c := newOfflineCatalog(filepath.Join(t.TempDir(), "catalog"))
+	c.release = catalogTestRelease(version, server.URL+"/pack", archive)
+	var asked atomic.Value
+	c.freeBytes = func(dir string) (int64, bool) {
+		asked.Store(dir)
+		return c.release.downloadBytes + c.release.unpackedLimit - 1, true
+	}
+	events := make(chan struct{}, 8)
+	c.start(t.Context(), func(context.Context) bool { return true }, func() { events <- struct{}{} })
+	awaitCatalog(t, events, c, catalogFailed)
+	dir, _ := asked.Load().(string)
+	if _, _, lowDisk := c.state(); !lowDisk || requests.Load() != 0 || !strings.HasPrefix(dir, c.dir) {
+		t.Fatalf("low disk %v after %d requests, space read for %q: want the low-disk failure before any download", lowDisk, requests.Load(), dir)
+	}
+}
+
 type offlinePageHost struct {
 	Host
 	ctx     context.Context
@@ -219,12 +316,6 @@ type offlinePageHost struct {
 func (h *offlinePageHost) UIVersion() int                            { return 15 }
 func (h *offlinePageHost) RunCtx() context.Context                   { return h.ctx }
 func (h *offlinePageHost) StrengthAtlasEnabled(context.Context) bool { return h.on.Load() }
-
-func (h *offlinePageHost) FitPage(view *wire.View, version int, l i18n.Lang) error {
-	slot, _ := extension.Slot("extension_page")
-	_, err := extension.Fit(view, slot, version, l)
-	return err
-}
 
 func (h *offlinePageHost) Event(_ context.Context, event map[string]any) {
 	if len(event) == 1 && event["type"] == "health_strength" {
@@ -249,7 +340,12 @@ func catalogPage(t *testing.T, s *Service, state, action, lang string, version i
 }
 
 func TestOfflineCatalogPageAndMedia(t *testing.T) {
-	s, db, ctx := strengthHarness(t)
+	ctx := i18n.With(t.Context(), i18n.En)
+	st := &memStrengthArchiveStore{}
+	if err := st.PutSetting(ctx, healthItemsKey, healthItemsSetting{Items: []string{"strength"}, Revision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s := newServiceOn(t, newFakeHub(), st)
 	host := &offlinePageHost{Host: s.h, ctx: ctx, changed: make(chan struct{}, 32)}
 	s.h = host
 	dir := filepath.Join(t.TempDir(), "health-assets", "catalog")
@@ -269,14 +365,10 @@ func TestOfflineCatalogPageAndMedia(t *testing.T) {
 	e := createStrengthExercise(t, s, ctx, "stack")
 	e.Setting = "Seat 4"
 	e.CatalogKey = testOfflineKey
-	if _, _, err := db.HealthStrengthExerciseSave(ctx, e); err != nil {
+	if _, _, err := st.HealthStrengthExerciseSave(ctx, e); err != nil {
 		t.Fatal(err)
 	}
-	// The direct save updates personal fields. The explicit link writes the catalog key.
-	if _, err := db.HealthStrengthExerciseLink(ctx, e.ID, "", testOfflineKey); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.HealthStrengthSetAdd(ctx, []assistantwire.StrengthSet{
+	if _, err := st.HealthStrengthSetAdd(ctx, []assistantwire.StrengthSet{
 		{ID: healthIntakeUUID("catalog-history"), ExerciseID: e.ID, At: time.Now().Add(-time.Minute), Weight: 40, Reps: 8},
 	}); err != nil {
 		t.Fatal(err)
@@ -309,6 +401,10 @@ func TestOfflineCatalogPageAndMedia(t *testing.T) {
 		t.Fatal("disabled lab could start a download")
 	}
 	host.on.Store(true)
+	dashboardOverview := catalogPage(t, s, `{"page":"strength.overview","home_layout":"dashboard"}`, "", "en", 15, true)
+	if dashboardOverview.Code != 200 || !strings.Contains(dashboardOverview.Body.String(), `"key":"offline_library"`) {
+		t.Fatal("the dashboard's exercise library could not find the offline controls", dashboardOverview.Body.String())
+	}
 	if w := catalogPage(t, s, overview, "offline_install", "en", 15, false); w.Code != 400 {
 		t.Fatal("older hub or another manager could start a download")
 	}
@@ -327,6 +423,12 @@ func TestOfflineCatalogPageAndMedia(t *testing.T) {
 	if requests.Load() != 1 {
 		t.Fatalf("archive requests = %d, want 1", requests.Load())
 	}
+	s.catalog.release.version = strings.Repeat("b", 40)
+	if w := catalogPage(t, s, overview, "offline_install", "en", 15, true); w.Code != 200 {
+		t.Fatalf("request update: %s", w.Body)
+	}
+	awaitCatalog(t, host.changed, s.catalog, catalogFailed)
+	// The previous package and exercise detail must still work after the failed update.
 	read := func(path, role string, bridge bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", path+"?w=320", nil)
 		r.Header.Set(RoleHeader, role)
@@ -344,11 +446,13 @@ func TestOfflineCatalogPageAndMedia(t *testing.T) {
 		}
 		var res wire.ActionResult
 		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.View == nil {
-			t.Fatalf("could not decode fitted response: %v", err)
+			t.Fatalf("could not decode the page: %v", err)
 		}
+		// The module draws the muscle map for every version; the core fits it to text below UI 14 and fits the library's
+		// sections for older apps (internal/modules/all, TestHealthOfflineLibraryFitsOlderApps).
 		if !strings.Contains(w.Body.String(), "40 kg × 8") || !strings.Contains(w.Body.String(), "undo:") ||
-			!strings.Contains(w.Body.String(), "Seat 4") || strings.Contains(w.Body.String(), `"type":"diagram"`) != (uiVersion >= 14) {
-			t.Fatalf("history or muscle fallback missing at v%d", uiVersion)
+			!strings.Contains(w.Body.String(), "Seat 4") || !strings.Contains(w.Body.String(), `"type":"diagram"`) {
+			t.Fatalf("history or muscle map missing at v%d", uiVersion)
 		}
 		if uiVersion < 15 {
 			if bytes.Contains(w.Body.Bytes(), []byte(assistantwire.HealthCatalogMediaPrefix)) || bytes.Contains(w.Body.Bytes(), []byte("Hold the bar")) {
@@ -427,12 +531,11 @@ func TestOfflineCatalogPageAndMedia(t *testing.T) {
 	if w := catalogPage(t, s, overview, "offline_remove", "en", 15, true); w.Code != 200 {
 		t.Fatalf("uninstall: %s", w.Body)
 	}
-	exercises, err := db.HealthStrengthExercises(ctx, false)
-	sets, setsErr := db.HealthStrengthSets(ctx, assistantwire.StrengthSetFilter{Exercise: e.ID})
-	saved, draftErr := db.HealthStrengthDraft(ctx, draft.Draft)
-	card, cardErr := db.AssistantView(ctx, "training", draft.Card)
+	exercises, err := st.HealthStrengthExercises(ctx, false)
+	sets, setsErr := st.HealthStrengthSets(ctx, assistantwire.StrengthSetFilter{Exercise: e.ID})
+	saved, draftErr := st.HealthStrengthDraft(ctx, draft.Draft)
 	if err != nil || len(exercises) != 1 || exercises[0].CatalogKey != testOfflineKey || exercises[0].Setting != "Seat 4" ||
-		setsErr != nil || len(sets) != 1 || draftErr != nil || saved == nil || saved.Revision != 1 || cardErr != nil || card.Version != 1 {
+		setsErr != nil || len(sets) != 1 || draftErr != nil || saved == nil || saved.Revision != 1 || saved.CardID != draft.Card || saved.CardVersion != 1 {
 		t.Fatal("removing public data changed personal records")
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // The kinds of a runtime's workspace.
@@ -103,7 +104,7 @@ func cleanWorkspaces(list []runtimeWorkspace) []runtimeWorkspace {
 			continue
 		}
 		seen[w.ID] = true
-		w.Title, w.Branch = clip(w.Title, maxLauncherText), clip(w.Branch, maxBranch)
+		w.Title, w.Branch = clip(w.Title, maxLauncherText), clip(w.Branch, localws.MaxBranch)
 		w.SpaceID, w.SpaceName = clip(w.SpaceID, maxLauncherText), clip(w.SpaceName, maxLauncherText)
 		w.RepoRoot = dir(w.RepoRoot)
 		if at, err := time.Parse(time.RFC3339Nano, w.PinnedAt); err == nil && !at.IsZero() {
@@ -274,7 +275,7 @@ func (n *Node) worktreeRuntime(ctx context.Context, kind string) (h *runtimeConn
 	case h == nil:
 		return nil, true, composerError(ctx, "runtime_away", i18n.Args{"engine": engineLabel(engine)})
 	case !h.makesWorkspaces():
-		return nil, true, worktreeUnsupported(engine)
+		return nil, true, localws.WorktreeUnsupported(engine)
 	}
 	return h, true, nil
 }
@@ -291,7 +292,7 @@ func engineLabel(kind string) string {
 // (the assistant and a new agent know folders): its repository's top level. main is the repository's main checkout.
 type runtimeSource struct {
 	workspace, dir, main string
-	repo                 worktreeRepo
+	repo                 localws.Repo
 }
 
 // runtimeWorktreeSource finds the source of a new worktree: one of h's workspaces by id, or the repository cwd is in.
@@ -310,14 +311,14 @@ func (n *Node) runtimeWorktreeSource(ctx context.Context, h *runtimeConn, worksp
 		}
 		src.dir = filepath.Clean(dir)
 	}
-	repo, err := repoAt(ctx, src.dir)
+	repo, err := localws.RepoAt(ctx, src.dir)
 	if err != nil {
 		return src, err
 	}
 	if src.workspace == "" {
-		src.dir = repo.root // a folder's worktree is its repository's, as a terminal host's (repoOfWorkspace)
+		src.dir = repo.Root() // a folder's worktree is its repository's, as a terminal host's (repoOfWorkspace)
 	}
-	src.repo, src.main = repo, mainCheckoutRoot(ctx, repo.root)
+	src.repo, src.main = repo, mainCheckoutRoot(ctx, repo.Root())
 	return src, nil
 }
 
@@ -325,7 +326,7 @@ func (n *Node) runtimeWorktreeSource(ctx context.Context, h *runtimeConn, worksp
 // worktree's repository is the checkout whose .git that is; a bare repository is its own directory); physical. ""
 // when git cannot say.
 func mainCheckoutRoot(ctx context.Context, dir string) string {
-	common, err := absGit(ctx, dir, "--git-common-dir")
+	common, err := localws.AbsGit(ctx, dir, "--git-common-dir")
 	if err != nil {
 		return ""
 	}
@@ -350,7 +351,7 @@ func (n *Node) runtimeCheckouts(ctx context.Context, h *runtimeConn, src runtime
 	var res struct {
 		Checkouts string `json:"checkouts"`
 	}
-	if err := h.peer.Call(cctx, "workspace.prepare", map[string]any{"cwd": src.dir, "repo_root": firstOf(src.main, src.repo.root)}, &res); err != nil {
+	if err := h.peer.Call(cctx, "workspace.prepare", map[string]any{"cwd": src.dir, "repo_root": firstOf(src.main, src.repo.Root())}, &res); err != nil {
 		return "", runtimeErr(h, err)
 	}
 	if c := strings.TrimSpace(res.Checkouts); filepath.IsAbs(c) {
@@ -368,14 +369,14 @@ func (n *Node) runtimeWorktreePrepare(ctx context.Context, h *runtimeConn, works
 	if err != nil {
 		return proto.WorktreePrepare{}, err
 	}
-	if err = requireCommit(ctx, src.repo); err != nil {
+	if err = localws.RequireCommit(ctx, src.repo); err != nil {
 		return proto.WorktreePrepare{}, err
 	}
 	checkouts, err := n.runtimeCheckouts(ctx, h, src)
 	if err != nil {
 		return proto.WorktreePrepare{}, err
 	}
-	return proto.WorktreePrepare{Root: src.repo.root, RepoName: src.repo.name, Branch: src.repo.branch, Path: checkouts,
+	return proto.WorktreePrepare{Root: src.repo.Root(), RepoName: src.repo.Name(), Branch: src.repo.Branch(), Path: checkouts,
 		AutomaticName: true}, nil
 }
 
@@ -394,24 +395,24 @@ func (n *Node) runtimeWorktreeCreate(ctx context.Context, h *runtimeConn, worksp
 	if parent != "" && parent != src.workspace {
 		return res, composerError(ctx, "runtime_parent", i18n.Args{"engine": h.label()})
 	}
-	if err = requireCommit(ctx, src.repo); err != nil {
+	if err = localws.RequireCommit(ctx, src.repo); err != nil {
 		return res, err
 	}
-	if err = checkBranch(ctx, src.repo.root, branch); err != nil {
+	if err = localws.CheckBranch(ctx, src.repo.Root(), branch); err != nil {
 		return res, err
 	}
 	checkouts, err := n.runtimeCheckouts(ctx, h, src)
 	if err != nil {
 		return res, err
 	}
-	dest, err := n.checkoutPath(ctx, src.repo.root, path)
+	dest, err := n.localWorkspace().CheckoutPath(ctx, src.repo.Root(), path)
 	if err != nil {
 		return res, err
 	}
 	if realPath(filepath.Dir(dest)) != realPath(checkouts) {
 		return res, composerError(ctx, "runtime_folder", i18n.Args{"engine": h.label(), "path": checkouts})
 	}
-	name, err := n.runtimeFolder(ctx, h, src.repo.root, checkouts, filepath.Base(dest))
+	name, err := n.runtimeFolder(ctx, h, src.repo.Root(), checkouts, filepath.Base(dest))
 	if err != nil {
 		return res, err
 	}
@@ -454,7 +455,7 @@ func (n *Node) runtimeFolder(ctx context.Context, h *runtimeConn, root, checkout
 	if _, err := os.Lstat(dest); err == nil {
 		return "", composerError(ctx, "runtime_folder_taken", i18n.Args{"engine": h.label(), "path": dest})
 	}
-	if _, err := n.checkoutPath(ctx, root, dest); err != nil {
+	if _, err := n.localWorkspace().CheckoutPath(ctx, root, dest); err != nil {
 		return "", err
 	}
 	return folder, nil
@@ -473,7 +474,7 @@ func (n *Node) runtimeWorktreeCreateAutomatic(ctx context.Context, h *runtimeCon
 	if parent != "" && parent != src.workspace {
 		return res, composerError(ctx, "runtime_parent", i18n.Args{"engine": h.label()})
 	}
-	if err = requireCommit(ctx, src.repo); err != nil {
+	if err = localws.RequireCommit(ctx, src.repo); err != nil {
 		return res, err
 	}
 	w, err := n.runtimeNewWorktree(ctx, h, src, "", "")
@@ -500,10 +501,10 @@ func (n *Node) runtimeNewWorktree(ctx context.Context, h *runtimeConn, src runti
 	create := true
 	if branch != "" {
 		params["branch"] = branch
-		if branchExists(ctx, src.repo.root, branch) {
-			at, err := branchCheckedOutAt(ctx, src.repo.root, branch)
+		if localws.BranchExists(ctx, src.repo.Root(), branch) {
+			at, err := branchCheckedOutAt(ctx, src.repo.Root(), branch)
 			if err != nil {
-				return runtimeWorkspace{}, errors.New(gitFailure(err))
+				return runtimeWorkspace{}, errors.New(localws.GitFailure(err))
 			}
 			if at != "" {
 				return runtimeWorkspace{}, composerError(ctx, "branch_taken", i18n.Args{"branch": branch, "path": at})
@@ -537,18 +538,18 @@ func (n *Node) runtimeNewWorktree(ctx context.Context, h *runtimeConn, src runti
 	}
 	h.keepWorkspace(made[0])
 	// The runtime made it on this computer: it gets the local files a node-made one does (worktree_include.go).
-	n.worktreeLocalFiles(ctx, src.repo.root, n.catalogDir(made[0].Cwd))
+	n.localWorkspace().WorktreeLocalFiles(ctx, src.repo.Root(), n.catalogDir(made[0].Cwd))
 	return made[0], nil
 }
 
 // headOf is what a new branch of repo starts from: the branch its checkout is on, else (a detached HEAD) its commit.
-func headOf(ctx context.Context, repo worktreeRepo) (string, error) {
-	if repo.branch != "" {
-		return repo.branch, nil
+func headOf(ctx context.Context, repo localws.Repo) (string, error) {
+	if repo.Branch() != "" {
+		return repo.Branch(), nil
 	}
-	out, err := git(ctx, repo.root, "rev-parse", "--verify", "HEAD")
+	out, err := git(ctx, repo.Root(), "rev-parse", "--verify", "HEAD")
 	if err != nil {
-		return "", errors.New(gitFailure(err))
+		return "", errors.New(localws.GitFailure(err))
 	}
 	return strings.TrimSpace(out), nil
 }
@@ -565,11 +566,11 @@ func (n *Node) runtimeWorktreeAdd(ctx context.Context, h *runtimeConn, cwd, bran
 	if dir == "" || !filepath.IsAbs(dir) {
 		return res, refusal("not_a_repository", "the folder is not in a Git repository", nil)
 	}
-	repo, err := repoAt(ctx, dir)
+	repo, err := localws.RepoAt(ctx, dir)
 	if err != nil {
 		return res, refusal("not_a_repository", "the folder is not in a Git repository", nil)
 	}
-	src := runtimeSource{dir: repo.root, repo: repo, main: mainCheckoutRoot(ctx, repo.root)}
+	src := runtimeSource{dir: repo.Root(), repo: repo, main: mainCheckoutRoot(ctx, repo.Root())}
 	base, err := n.runtimeCheckouts(ctx, h, src)
 	if err != nil {
 		return res, refusal("worktree_failed", err.Error(), nil)
@@ -578,7 +579,7 @@ func (n *Node) runtimeWorktreeAdd(ctx context.Context, h *runtimeConn, cwd, bran
 	branch = strings.TrimSpace(branch)
 	candidates := []candidate{{branch, runtimeFolderName(herdr.WorktreeDirName(branch))}}
 	if branch == "" {
-		own := agentBranch(nameHint)
+		own := localws.AgentBranch(nameHint)
 		folder := runtimeFolderName(herdr.WorktreeDirName(own))
 		candidates = []candidate{{own, folder}}
 		for i := 2; i <= 50; i++ {
@@ -588,22 +589,22 @@ func (n *Node) runtimeWorktreeAdd(ctx context.Context, h *runtimeConn, cwd, bran
 	}
 	for _, c := range candidates {
 		b, name := c.branch, c.folder
-		if _, err := os.Lstat(filepath.Join(base, name)); len(candidates) > 1 && (branchExists(ctx, repo.root, b) || err == nil) {
+		if _, err := os.Lstat(filepath.Join(base, name)); len(candidates) > 1 && (localws.BranchExists(ctx, repo.Root(), b) || err == nil) {
 			continue // the agent's own name is taken: the next
 		}
-		if err := checkBranch(ctx, repo.root, b); err != nil {
+		if err := localws.CheckBranch(ctx, repo.Root(), b); err != nil {
 			return res, err
 		}
-		if name, err = n.runtimeFolder(ctx, h, repo.root, base, name); err != nil {
+		if name, err = n.runtimeFolder(ctx, h, repo.Root(), base, name); err != nil {
 			return res, refusal("worktree_failed", err.Error(), nil)
 		}
 		w, err := n.runtimeNewWorktree(ctx, h, src, b, name)
 		if err != nil {
 			return res, refusal("worktree_failed", err.Error(), nil)
 		}
-		return proto.WorktreeAdded{Path: n.catalogDir(w.Cwd), Branch: firstOf(w.Branch, b), Root: repo.root, WorkspaceID: proto.PaneWorkspaceID(w.ID)}, nil
+		return proto.WorktreeAdded{Path: n.catalogDir(w.Cwd), Branch: firstOf(w.Branch, b), Root: repo.Root(), WorkspaceID: proto.PaneWorkspaceID(w.ID)}, nil
 	}
-	return res, noAgentBranch(ctx)
+	return res, localws.NoAgentBranch(ctx)
 }
 
 // runtimeCheckoutsOf is where runtime h puts the worktrees of the repository dir is the top level of, "" when it
@@ -614,7 +615,7 @@ func (n *Node) runtimeCheckoutsOf(ctx context.Context, h *runtimeConn, dir strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, runtimeStatusDeadline)
 	defer cancel()
-	c, err := n.runtimeCheckouts(ctx, h, runtimeSource{dir: dir, main: mainCheckoutRoot(ctx, dir), repo: worktreeRepo{root: dir}})
+	c, err := n.runtimeCheckouts(ctx, h, runtimeSource{dir: dir, main: mainCheckoutRoot(ctx, dir), repo: localws.RepoRoot(dir)})
 	if err != nil {
 		return ""
 	}

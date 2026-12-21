@@ -13,7 +13,7 @@ import { closePanel } from "../lib/panel";
 import { remainingText, timelinePosition } from "../lib/usage-popover";
 import { createUsageAliasStore, resetUsageTimelineOpen, resetUsageViewMode, USAGE_TIMELINE_OPEN_KEY, USAGE_VIEW_MODE_KEY } from "../lib/usage-popover-model";
 import { PINNED_USAGE_ACCOUNTS_KEY, remainingTone, resetPinnedUsageAccounts, resetUsagePercentScale, setUsagePercentScale, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, type UsageAccount, type UnconnectedProvider } from "../lib/usage-windows";
-import { SidePanel } from "./SidePanel";
+import { SidePanel } from "./shell/overlays/SidePanel";
 import { UsageBars } from "./UsageBars";
 import { compactResetText, computeUsagePopoverLayout, packedColumnHeight, POPOVER_HYSTERESIS_PX, providerHue, UsagePanel, UsagePopover, visibleTimelineTickHours } from "./UsagePopover";
 import { unconnectedUsageProviders } from "./UsageUnconnected";
@@ -197,6 +197,12 @@ describe("the sidebar's usage strip", () => {
       host.remove();
     }
   });
+  it.each(["compact", "summary"] as const)("fades only the stale quota ring in %s mode", (mode) => {
+    const html = renderToStaticMarkup(<UsageBars variant={mode} accounts={[account("a", 68, 20, { stale: true })]} now={NOW} />);
+    expect(html).not.toMatch(/data-usage-item="quota"[^>]*opacity-60/);
+    expect(html).toMatch(/data-usage-ring[^>]*opacity-60/);
+  });
+
   it("marks a stale account", () => {
     expect(renderToStaticMarkup(<UsageBars accounts={[account("a", 10, 20, { stale: true })]} now={NOW} />)).toContain("数据已过期");
   });
@@ -2863,27 +2869,32 @@ describe("UsagePanel in the right-hand SidePanel (#19348)", () => {
   });
 });
 
-it("offers immediate AGY quota checks in subscription settings even without readings", () => {
+it("merges AGY quota checks into the single header refresh button even without readings", () => {
   const withAGY = renderToStaticMarkup(<UsagePanel accounts={[]} unconnected={[{ id: "agy", title: "Antigravity CLI", agent: "agy" }]} now={NOW} onClose={() => {}} />);
-  expect(withAGY).toContain("data-quota-recheck");
+  expect(withAGY).toContain("data-usage-refresh");
+  expect(withAGY).not.toContain("data-quota-recheck");
   const withoutAGY = renderToStaticMarkup(<UsagePanel accounts={[]} unconnected={[]} now={NOW} onClose={() => {}} />);
+  expect(withoutAGY).not.toContain("data-usage-refresh");
   expect(withoutAGY).not.toContain("data-quota-recheck");
 });
 
 
-it.each(["antigravity", "agy"])("keeps immediate quota checking visible for a connected %s account", (provider) => {
+it.each(["antigravity", "agy"])("shows a single refresh button without QuotaRecheckButton for a connected %s account", (provider) => {
   const connected: UsageAccount = { id: "native-quota", provider, name: "Native subscription", windows: [{ label: "5h", window_minutes: 300, used_percent: 20 }], sampled_at: new Date(NOW).toISOString() };
-  const markup = renderToStaticMarkup(<UsagePanel accounts={[connected]} unconnected={[]} now={NOW} onClose={() => {}} />);
-  expect(markup).toContain("data-quota-recheck");
+  const markup = renderToStaticMarkup(<UsagePanel accounts={[connected]} unconnected={[]} now={NOW} refreshable onClose={() => {}} />);
+  expect(markup).toContain("data-usage-refresh");
+  expect(markup).not.toContain("data-quota-recheck");
+  expect(markup.match(/data-usage-refresh/g)).toHaveLength(1);
 });
 
-it.each(["antigravity", "agy"])("offers quota checking for the unconnected %s runtime alias", (agent) => {
+it.each(["antigravity", "agy"])("offers unified refresh for the unconnected %s runtime alias", (agent) => {
   const markup = renderToStaticMarkup(<UsagePanel accounts={[]} unconnected={[{ id: "native-launcher", title: "Native subscription", agent }]} now={NOW} onClose={() => {}} />);
-  expect(markup).toContain("data-quota-recheck");
+  expect(markup).toContain("data-usage-refresh");
+  expect(markup).not.toContain("data-quota-recheck");
 });
 
 
-it.each([false, true])("rechecks only AGY, re-reads its windows, and reports readback failure=%s", async (failReadback) => {
+it.each([false, true])("triggers AGY quota check from the unified refresh button, re-reads windows, and reports readback failure=%s in the top-left status bar", async (failReadback) => {
   openFirstScreenGateForRoute({ name: "settings" });
   let checked = false;
   const calls: { path: string; method: string }[] = [];
@@ -2900,14 +2911,69 @@ it.each([false, true])("rechecks only AGY, re-reads its windows, and reports rea
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    await act(async () => root.render(<UsagePanel unconnected={[]} now={NOW} onClose={() => {}} />));
+    await act(async () => root.render(<UsagePanel unconnected={[]} now={NOW} refreshable={false} onClose={() => {}} />));
+    expect(host.querySelectorAll("[data-usage-refresh]")).toHaveLength(1);
+    expect(host.querySelector("[data-quota-recheck]")).toBeNull();
     expect(host.textContent).toContain("80%");
-    await act(async () => host.querySelector<HTMLButtonElement>("[data-quota-recheck] button")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!.click());
     expect(calls.filter((c) => c.path.startsWith("/launchers/health/quota/check"))).toHaveLength(1);
     expect(calls.some((c) => c.path === "/usage/windows/refresh")).toBe(false);
-    expect(host.textContent).toContain(t(failReadback ? "ui-modelpanel.quota_check_failed" : "ui-modelpanel.quota_check_done"));
+    expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(t(failReadback ? "usage.refresh_error" : "usage.refresh_success"));
     expect(host.textContent).toContain(failReadback ? "80%" : "35%");
   } finally { await act(async () => root.unmount()); fetcher.mockRestore(); }
+});
+
+it("refreshes general windows and AGY quota together, respects 30s AGY cooldown, and degrades gracefully when AGY check fails", async () => {
+  openFirstScreenGateForRoute({ name: "settings" });
+  const calls: { path: string; method: string }[] = [];
+  let agyFails = false;
+  const claudeAcct: UsageAccount = { id: "claude-a", provider: "claude", name: "Claude", windows: [{ label: "5h", window_minutes: 300, used_percent: 10 }], sampled_at: new Date(NOW - 30 * 60_000).toISOString() };
+  const agyAcct: UsageAccount = { id: "agy-a", provider: "antigravity", name: "Antigravity", windows: [{ label: "5h", window_minutes: 300, used_percent: 20 }], sampled_at: new Date(NOW - 30 * 60_000).toISOString() };
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    const path = String(url).split("/api/v1")[1] ?? String(url);
+    calls.push({ path, method: init?.method ?? "GET" });
+    if (path.startsWith("/launchers/health/quota/check")) {
+      return agyFails ? Response.json({ error: "agy unreachable" }, { status: 503 }) : Response.json({ records: [] });
+    }
+    if (path === "/usage/windows/refresh") {
+      return Response.json({ accounts: [claudeAcct, agyAcct], can_refresh: true });
+    }
+    if (path === "/usage/windows") {
+      return Response.json({ accounts: [claudeAcct, agyAcct], can_refresh: true });
+    }
+    return Response.json({ accounts: [] });
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<UsagePanel accounts={[claudeAcct, agyAcct]} unconnected={[]} now={NOW} refreshable onClose={() => {}} />));
+    calls.length = 0; // ignore initial mount poll
+    const btn = () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!;
+
+    // First click: AGY fails, general refresh succeeds -> overall refresh succeeds without blocking non-AGY accounts.
+    agyFails = true;
+    await act(async () => btn().click());
+    expect(calls.filter((c) => c.path === "/usage/windows/refresh")).toHaveLength(1);
+    expect(calls.filter((c) => c.path.startsWith("/launchers/health/quota/check"))).toHaveLength(1);
+    expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(t("usage.refresh_success"));
+
+    // Second click after failure: AGY retries and succeeds -> triggers readback and enters 30s cooldown.
+    agyFails = false;
+    await act(async () => btn().click());
+    expect(calls.filter((c) => c.path === "/usage/windows/refresh")).toHaveLength(2);
+    expect(calls.filter((c) => c.path.startsWith("/launchers/health/quota/check"))).toHaveLength(2);
+    expect(calls.filter((c) => c.path === "/usage/windows")).toHaveLength(1);
+    expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(t("usage.refresh_success"));
+
+    // Third click within 30s cooldown: refreshes general windows without re-calling AGY quota check.
+    await act(async () => btn().click());
+    expect(calls.filter((c) => c.path === "/usage/windows/refresh")).toHaveLength(3);
+    expect(calls.filter((c) => c.path.startsWith("/launchers/health/quota/check"))).toHaveLength(2);
+    expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(t("usage.refresh_success"));
+  } finally {
+    await act(async () => root.unmount());
+    fetcher.mockRestore();
+  }
 });
 
 describe("Remaining / Used display toggle and Claude tier display (#26051)", () => {

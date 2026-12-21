@@ -342,10 +342,9 @@ test('Core Tasks search capability follows roster strictly, sends q=, handles 40
   assert.equal(tasksKernel.CODE_TASK_SEARCH_UNAVAILABLE, 'task_search_unavailable');
   assert.equal(tasksKernel.CORE_TASKS_SEARCH_DEBOUNCE_MS, 300);
 
-  // Never trust features/assistantTasksKernel alone when roster lacks tasks_search_v1
+  // Never trust features alone when roster lacks tasks_search_v1
   assert.equal(tasksKernel.supportsCoreTasksSearch({
     features: ['tasks_search_v1'],
-    assistantTasksKernel: true,
     roster: []
   }), false);
   assert.equal(tasksKernel.supportsCoreTasksSearch({
@@ -520,6 +519,7 @@ test('Personal To-dos fallback all-day-first ordering, search, due sections, and
     })
   };
   const client = {
+    managers: [],
     profile: { id: 'p1', manager: 'work' },
     connected: true,
     todosV2: false,

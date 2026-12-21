@@ -62,6 +62,7 @@ func inboxExternalEventIDs(it *InboxItem) []string {
 }
 
 type entityReconCtx struct {
+	index           *inboxview.EntityIndex[*InboxItem]
 	visCfg          *assistantwire.InboxVisibilityConfig
 	twinEnabled     bool
 	ok              bool
@@ -81,9 +82,22 @@ func (s *Service) entityReconContext(ctx context.Context) entityReconCtx {
 	}
 }
 
+// Each pass under b.mu gets a private index. The collection releases the
+// lock between sources, so the round's stored context must stay unindexed.
+func (b *inboxBook) entityIndex() *inboxview.EntityIndex[*InboxItem] {
+	return inboxview.NewEntityIndex(b.items, func(it *InboxItem) ([]assistantwire.ExternalRef, *InboxFollow) {
+		if it == nil || !it.open() {
+			return nil, nil
+		}
+		return it.ExternalPath, it.Follow
+	})
+}
+
 func (b *inboxBook) roundEntityRecon() entityReconCtx {
-	if b.batch != nil {
-		return b.batch.recon
+	if b.batch != nil && b.batch.recon.ok && b.batch.only == nil {
+		rc := b.batch.recon
+		rc.index = b.entityIndex()
+		return rc
 	}
 	return entityReconCtx{}
 }
@@ -123,8 +137,12 @@ func (b *inboxBook) reconcileExternalEntityStateLocked(excludeIDs map[string]boo
 		return nil, nil
 	}
 	markID := entityMarkID(ref)
-	cands := make([]inboxview.EntityCandidate, 0, len(b.items))
-	for _, it := range b.items {
+	rows := b.items
+	if rc.index != nil {
+		rows = rc.index.Candidates(ref)
+	}
+	cands := make([]inboxview.EntityCandidate, 0, len(rows))
+	for _, it := range rows {
 		if it == nil || !it.open() {
 			continue
 		}
@@ -138,15 +156,9 @@ func (b *inboxBook) reconcileExternalEntityStateLocked(excludeIDs map[string]boo
 			it.Handling != nil && (it.Handling.State == HandlingLooking || it.Handling.State == HandlingAgent) ||
 			it.Agent != nil && (it.Agent.Wake || it.Agent.DeferredAt != nil || it.Agent.State == AgentRunning || it.Agent.State == AgentQueued) ||
 			it.Follow != nil && !isExtFollow && (it.Follow.CheckAt != nil || it.Follow.Due || it.Handling != nil && it.Handling.State == HandlingWaiting)
-		var fKind assistantwire.InboxFollowTargetKind
-		var fRef string
-		var fPending bool
-		if it.Follow != nil {
-			fKind, fRef = it.Follow.TargetKind, string(it.Follow.ExternalRef)
-			fPending = it.Follow.CheckAt != nil && it.Follow.CheckAt.After(now) || it.Follow.CheckAt == nil && !it.Follow.Due
-		}
+		fKind, fRef, fPending := inboxview.EntityFollowState(it.Follow, now)
 		cands = append(cands, inboxview.NewEntityCandidate(
-			it.ID, it.Kind, it.Tier, true, rc.itemExcludedLocked(b, it), mutedBy(b.mutes, it) != nil,
+			it.ID, it.Kind, it.Tier, true, rc.itemExcludedLocked(b, it), b.mutedBy(it) != nil,
 			hasUnsentReply, activeHandling, it.ExternalPath, fKind, fRef, fPending, taskEventKey(it, string(markID)) == string(state),
 		))
 	}
@@ -226,8 +238,11 @@ func (b *inboxBook) reconcileExternalEntityStateItemsLocked(changed []*InboxItem
 	if !rc.ok {
 		return changed
 	}
+	if rc.index == nil && len(changed) > 1 {
+		rc.index = b.entityIndex()
+	}
 	for _, it := range slices.Clone(changed) {
-		if it == nil || b.items[it.ID] != it || rc.itemExcludedLocked(b, it) || mutedBy(b.mutes, it) != nil {
+		if it == nil || b.items[it.ID] != it || rc.itemExcludedLocked(b, it) || b.mutedBy(it) != nil {
 			continue
 		}
 		if ref, st, ok := extractItemTerminalState(it); ok {
@@ -250,13 +265,16 @@ func (b *inboxBook) reconcileAdmittedExternalEntityStateLocked(in []*inboxWrite,
 	if !rc.ok || len(in) == 0 {
 		return in
 	}
+	if len(in) > 1 {
+		rc.index = b.entityIndex()
+	}
 	byID := make(map[string]*inboxWrite, len(in))
 	for _, w := range in {
 		byID[w.it.ID] = w
 	}
 	for _, w := range slices.Clone(in) {
 		it := w.it
-		if it == nil || !it.open() || b.items[it.ID] != it || rc.itemExcludedLocked(b, it) || mutedBy(b.mutes, it) != nil {
+		if it == nil || !it.open() || b.items[it.ID] != it || rc.itemExcludedLocked(b, it) || b.mutedBy(it) != nil {
 			continue
 		}
 		if ref, st, ok := extractItemTerminalState(it); ok {
@@ -278,7 +296,7 @@ func (s *Service) reconcileItemExternalEntityState(ctx context.Context, it *Inbo
 	b := &s.inbox
 	b.mu.Lock()
 	var writes []*inboxWrite
-	if b.items[it.ID] == it && !rc.itemExcludedLocked(b, it) && mutedBy(b.mutes, it) == nil {
+	if b.items[it.ID] == it && !rc.itemExcludedLocked(b, it) && b.mutedBy(it) == nil {
 		if ref, st, ok := extractItemTerminalState(it); ok {
 			_, writes = b.reconcileExternalEntityStateLocked(map[string]bool{it.ID: true}, ref, st, time.Now(), false, rc, nil)
 		}

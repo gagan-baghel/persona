@@ -2,6 +2,16 @@ import { secondaryAction, secondaryActionKey, secondaryActions, secondaryPlaceme
 import type { SecondaryAction } from '../core/SecondaryPlacements';
 import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { SecondaryMore } from './SecondaryPlacementActions';
+import {
+  askHasExecutionOffer,
+  ExecutionPermissionChoice,
+  parseExecutionPermission,
+  permissionBlockedReasonKey,
+  permissionDescriptionKey,
+  permissionModeKey,
+  permissionSourceKey,
+  resolveExecutionChoice
+} from '../core/ExecutionPermission';
 import { LengthMetrics } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { i18n } from '@kit.LocalizationKit';
@@ -16,6 +26,7 @@ import {
   buildCoreTaskDoneCheckRequest,
   buildCoreTaskEditRequest,
   buildCoreTaskHandOffMessage,
+  buildCoreTaskPipelineRequest,
   buildCoreTaskQuietRequest,
   buildCoreTaskRemoveGateRequest,
   buildCoreTaskRetryRequest,
@@ -37,6 +48,7 @@ import {
   criterionObservedStateLabelKey,
   filterBlockerTaskCandidates,
   filterCoreTaskSummaries,
+  findPRAuthReadFailure,
   formatCoreTaskStatusLabelKey,
   formatCoreTaskWaitSummary,
   formatPullRequestBlockerName,
@@ -51,6 +63,7 @@ import {
   parseCoreTaskDetailResponse,
   parseCoreTasksListResponse,
   parseProgressEntryCount,
+  parseRolePipelineDocument,
   projectCoreTaskCriterion,
   resolveProgressNoNewKey,
   resolveTasksCapability,
@@ -61,9 +74,10 @@ import {
 } from '../core/TasksKernel';
 import type {
   CoreTasksTabFilter,
+  PRAuthReadFailure,
+  RolePipelineDocument,
   TasksKernelAgentRef,
   TasksKernelAskOption,
-  TasksKernelCapability,
   TasksKernelCounts,
   TasksKernelCriterionItem,
   TasksKernelDecisionItem,
@@ -73,7 +87,6 @@ import type {
   TasksKernelGateKind,
   TasksKernelItemSummary,
   TasksKernelLinkItem,
-  TasksKernelManagerEntry,
   TasksKernelWaitPrerequisite
 } from '../core/TasksKernel';
 import { clientLocale } from '../core/ClientLocale';
@@ -89,7 +102,8 @@ import { tr, trError } from '../design/Strings';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { ClientModel } from '../models/ClientModel';
-import { TodoWorkspaceItem } from '../models/TodoWorkspace';
+import { settingsV2StateStore } from '../models/SettingsV2State';
+import { taskManagerEntries, TodoWorkspaceItem } from '../models/TodoWorkspace';
 import { toastCenter } from '../models/ToastCenter';
 import { ResourceRow, Wire } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
@@ -100,8 +114,10 @@ import { PersonaSkeleton } from './PersonaSkeleton';
 import { displayView, viewPhase, viewReason, viewStatusKey } from '../models/AgentViews';
 import { AgentCommunicationScopesCard } from './AgentCommunicationScopesCard';
 import { CardLinksView } from './CardLinksView';
+import { TaskPRAuthFailureNotice } from './DeliveryGateAuthNotice';
 import { SecondOpinionPanel } from './SecondOpinionPanel';
 import { TodoDecisionsSection } from './TodoDecisionsSection';
+import { RolePipelineWorkflowCard } from './RolePipelineWorkflowCard';
 import { decisionContentHash, supportsSecondOpinion } from '../core/CrossModelReview';
 import type { SecondOpinionDecisionInput, SecondOpinionDecisionOption } from '../core/CrossModelReview';
 import type { CardDeliverableInput, CardDeliverableLink } from '../core/CardLinks';
@@ -176,6 +192,20 @@ export struct CoreTasksView {
     this.onLink(address);
   }
 
+  private taskPRAuthFailure(d: TasksKernelDetailResponse): PRAuthReadFailure | null {
+    const assistantGate = Wire.text(settingsV2StateStore.assistantRaw, 'delivery_gate');
+    return findPRAuthReadFailure(
+      {
+        done_at: d.task.done_at,
+        cancelled_at: d.task.cancelled_at,
+        phase: d.task.phase,
+        delivery_gate: d.task.delivery_gate,
+        delivery_verification: d.task.delivery_verification
+      },
+      assistantGate
+    );
+  }
+
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private paneWidth: number = 360;
   @Local private filter: CoreTasksTabFilter = 'active';
@@ -198,6 +228,7 @@ export struct CoreTasksView {
   @Local private selectedTaskId: string = '';
   @Local private selectedTaskManager: string = '';
   @Local private detail: TasksKernelDetailResponse | undefined = undefined;
+  @Local private rolePipeline: RolePipelineDocument | undefined = undefined;
   @Local private detailLoading: boolean = false;
   @Local private detailError: string = '';
   @Local private detailNotFound: boolean = false;
@@ -336,6 +367,7 @@ export struct CoreTasksView {
   }
 
   private launchNewAgentForTask(d: TasksKernelDetailResponse): void {
+    if (!this.canWriteTasks(d.task.manager)) return;
     this.setTextFieldFocused('handoff_instructions', false);
     const row = new ResourceRow(d.task.id, d.task.title, 'todo');
     const handOffNotes = combineNewAgentHandOffNotes(d.task.notes, this.handOffInstruction);
@@ -350,6 +382,7 @@ export struct CoreTasksView {
   }
 
   private async submitExistingAgentHandOff(d: TasksKernelDetailResponse): Promise<void> {
+    if (!this.canWriteTasks(d.task.manager)) return;
     if (this.handOffBusy || !this.handOffSessionKey) return;
     const target = this.liveAgentSessions(d.task.manager).find((s: ResourceRow) => s.key() === this.handOffSessionKey);
     if (!target) {
@@ -510,6 +543,7 @@ export struct CoreTasksView {
     this.selectedTaskId = '';
     this.selectedTaskManager = '';
     this.detail = undefined;
+    this.rolePipeline = undefined;
     this.detailLoading = false;
     this.detailError = '';
     this.detailNotFound = false;
@@ -536,7 +570,7 @@ export struct CoreTasksView {
     this.blockerSearchSeq++;
   }
 
-  @Monitor('model.connected', 'model.profile', 'model.tasksKernel', 'visible')
+  @Monitor('model.connected', 'model.profile', 'visible')
   onContextChanged(): void {
     if (!this.mounted || !this.visible) return;
     const currentScope = this.model.scope();
@@ -559,8 +593,7 @@ export struct CoreTasksView {
   @Monitor('createRevision')
   onCreateRequested(): void {
     if (!this.mounted || !this.visible) return;
-    const cap = this.listCapability();
-    if (cap.known && !cap.canWrite) return;
+    if (!this.canWriteTasks()) return;
     Haptics.impactMedium();
     this.composerOpen = true;
   }
@@ -573,48 +606,20 @@ export struct CoreTasksView {
     return this.paneWidth >= 680;
   }
 
-  private rosterEntries(): TasksKernelManagerEntry[] {
-    return this.model.managers.map((m: ResourceRow): TasksKernelManagerEntry => {
-      const data = m.data();
-      return {
-        id: m.id,
-        online: m.state === 'online' || Wire.bool(data, 'online', true),
-        tasks_contracts_v1: Wire.has(data, 'tasks_contracts_v1') ? Wire.bool(data, 'tasks_contracts_v1') : undefined,
-        tasks_write_routes_v1: Wire.has(data, 'tasks_write_routes_v1') ? Wire.bool(data, 'tasks_write_routes_v1') : undefined,
-        tasks_inbox_v1: Wire.has(data, 'tasks_inbox_v1') ? Wire.bool(data, 'tasks_inbox_v1') : undefined,
-        tasks_search_v1: Wire.has(data, 'tasks_search_v1') ? Wire.bool(data, 'tasks_search_v1') : undefined,
-        module_features: Wire.has(data, 'module_features') ? Wire.strings(data, 'module_features') : undefined
-      };
-    });
-  }
-
   private activeManagerId(): string {
     return (this.model.profile.manager || this.model.rosterDefaultId || '').trim();
   }
 
-  private listCapability(): TasksKernelCapability {
+  private canWriteTasks(managerId: string = ''): boolean {
     return resolveTasksCapability({
-      features: this.model.features,
-      assistantTasksKernel: this.model.tasksKernel,
-      roster: this.rosterEntries(),
-      defaultManager: this.model.rosterDefaultId,
-      targetManager: this.activeManagerId()
-    });
-  }
-
-  private detailCapability(managerId: string): TasksKernelCapability {
-    return resolveTasksCapability({
-      features: this.model.features,
-      assistantTasksKernel: this.model.tasksKernel,
-      roster: this.rosterEntries(),
-      defaultManager: this.model.rosterDefaultId,
+      roster: taskManagerEntries(this.model),
       targetManager: managerId || this.activeManagerId()
-    });
+    }).canWrite;
   }
 
   private searchOnHub(): boolean {
     return supportsCoreTasksSearch({
-      roster: this.rosterEntries(),
+      roster: taskManagerEntries(this.model),
       targetManager: this.activeManagerId()
     });
   }
@@ -682,10 +687,14 @@ export struct CoreTasksView {
     return this.loading && this.loadedHubQuery !== '';
   }
 
-  private visibleTasks(): TasksKernelItemSummary[] {
+  @Computed get displayedTasks(): TasksKernelItemSummary[] {
     const words = this.activeSearchWords();
     const localQuery = this.loadedHubQuery && this.loadedHubQuery === words && !this.searchRefused ? '' : words;
     return filterCoreTaskSummaries(this.tasks, this.filter, localQuery);
+  }
+
+  private visibleTasks(): TasksKernelItemSummary[] {
+    return this.displayedTasks;
   }
 
   private canLoadMore(): boolean {
@@ -960,8 +969,7 @@ export struct CoreTasksView {
   ): Promise<void> {
     const cleanTarget = (target || '').trim();
     if (!cleanTarget || this.blockerSubmitting || (!this.model.connected && !this.model.demo)) return;
-    const cap = this.detailCapability(d.task.manager);
-    if (cap.known && !cap.canWrite) return;
+    if (!this.canWriteTasks(d.task.manager)) return;
     const owner = this.model;
     const gen = owner.connectionGeneration();
     const scope = owner.scope();
@@ -1003,8 +1011,6 @@ export struct CoreTasksView {
     if (gate.kind !== 'manual_wait') return;
     const t = d.task;
     if (this.actionBusy || (!this.model.connected && !this.model.demo)) return;
-    const cap = this.detailCapability(t.manager);
-    if (cap.known && !cap.canWrite) return;
     const req = buildCoreTaskSatisfyGateRequest(t.id, gate.id, t.manager);
     await this.runTaskMutation(req.path, req.method, {}, req.headers, t.id, t.manager, 'core_tasks_blocker_marked_done');
   }
@@ -1012,8 +1018,6 @@ export struct CoreTasksView {
   private async removeBlocker(d: TasksKernelDetailResponse, gate: TasksKernelGateItem): Promise<void> {
     const t = d.task;
     if (this.actionBusy || (!this.model.connected && !this.model.demo)) return;
-    const cap = this.detailCapability(t.manager);
-    if (cap.known && !cap.canWrite) return;
     const req = buildCoreTaskRemoveGateRequest(t.id, gate.id, t.manager);
     await this.runTaskMutation(req.path, req.method, {}, req.headers, t.id, t.manager, 'core_tasks_blocker_removed');
   }
@@ -1027,6 +1031,9 @@ export struct CoreTasksView {
     this.detailLoading = true;
     this.detailError = '';
     this.detailNotFound = false;
+    if (this.detail?.task.id !== taskId) {
+      this.rolePipeline = undefined;
+    }
 
     const req = buildCoreTaskDetailRequest(taskId, manager);
     try {
@@ -1037,6 +1044,11 @@ export struct CoreTasksView {
         this.detail = parsed;
         if (parsed.task.title) {
           this.onTitle(parsed.task.title);
+        }
+        if (parsed.task.role_pipeline !== undefined) {
+          void this.loadRolePipeline(parsed.task.id, parsed.task.manager, seq);
+        } else {
+          this.rolePipeline = undefined;
         }
       } else {
         this.detailError = 'failed';
@@ -1065,11 +1077,27 @@ export struct CoreTasksView {
     }
   }
 
+  private async loadRolePipeline(taskId: string, manager: string, expectedDetailSeq: number): Promise<void> {
+    if (!taskId || (!this.model.connected && !this.model.demo)) return;
+    const owner = this.model;
+    const gen = owner.connectionGeneration();
+    const scope = owner.scope();
+    const req = buildCoreTaskPipelineRequest(taskId, manager);
+    try {
+      const raw = await owner.repo().call(req.path, req.method, {}, '', undefined, false, undefined, false, undefined, req.headers);
+      if (!this.mounted || expectedDetailSeq !== this.detailSeq || owner !== this.model || !owner.owns(gen, scope)) return;
+      this.rolePipeline = parseRolePipelineDocument(raw);
+    } catch (_) {
+      if (this.mounted && expectedDetailSeq === this.detailSeq && owner === this.model && owner.owns(gen, scope)) {
+        this.rolePipeline = undefined;
+      }
+    }
+  }
+
   private async createNewTask(): Promise<void> {
     const title = this.newTitle.trim();
     if (!title || this.creating || (!this.model.connected && !this.model.demo)) return;
-    const cap = this.listCapability();
-    if (cap.known && !cap.canWrite) return;
+    if (!this.canWriteTasks()) return;
     const owner = this.model;
     const gen = owner.connectionGeneration();
     const scope = owner.scope();
@@ -1108,8 +1136,6 @@ export struct CoreTasksView {
   private async toggleDone(detail: TasksKernelDetailResponse): Promise<void> {
     const t = detail.task;
     if (this.actionBusy || (!this.model.connected && !this.model.demo)) return;
-    const cap = this.detailCapability(t.manager);
-    if (cap.known && !cap.canWrite) return;
     const nextDone = !isTerminalCoreTaskPhase(t.phase);
     const req = buildCoreTaskEditRequest(t.id, { done: nextDone }, t.manager);
     await this.runTaskMutation(req.path, req.method, req.body || {}, req.headers, t.id, t.manager);
@@ -1143,11 +1169,47 @@ export struct CoreTasksView {
     await this.runTaskMutation(req.path, req.method, req.body || {}, req.headers, t.id, t.manager);
   }
 
-  private async acceptRecommendation(detail: TasksKernelDetailResponse, option?: string): Promise<void> {
+  @Local private execOverrides: Record<string, string> = {};
+  @Local private execAdjusting: Record<string, boolean> = {};
+
+  private execChoice(opt: TasksKernelAskOption): ExecutionPermissionChoice | null {
+    const offer = parseExecutionPermission(opt.execution_permission);
+    if (!offer) return null;
+    const override = this.execOverrides[offer.revision] || '';
+    return resolveExecutionChoice(offer, offer.machine, override);
+  }
+
+  private setExecOverride(revision: string, mode: string): void {
+    const next: Record<string, string> = {};
+    for (const k of Object.keys(this.execOverrides)) {
+      if (k !== revision) next[k] = this.execOverrides[k];
+    }
+    if (mode) next[revision] = mode;
+    this.execOverrides = next;
+  }
+
+  private toggleExecAdjust(revision: string): void {
+    const next: Record<string, boolean> = {};
+    for (const k of Object.keys(this.execAdjusting)) next[k] = this.execAdjusting[k];
+    next[revision] = !next[revision];
+    this.execAdjusting = next;
+  }
+
+  private async acceptRecommendation(
+    detail: TasksKernelDetailResponse,
+    option?: string,
+    executionMode?: string,
+    executionRevision?: string
+  ): Promise<void> {
     const t = detail.task;
     const ask = t.ask;
     if (!ask || !ask.asked_at || this.actionBusy || (!this.model.connected && !this.model.demo)) return;
-    const req = buildCoreTaskAcceptRequest(t.id, { asked_at: ask.asked_at, option }, t.manager);
+    const req = buildCoreTaskAcceptRequest(t.id, {
+      asked_at: ask.asked_at,
+      option,
+      execution_mode: executionMode,
+      execution_revision: executionRevision
+    }, t.manager);
     await this.runTaskMutation(req.path, req.method, req.body || {}, req.headers, t.id, t.manager);
   }
 
@@ -1172,6 +1234,7 @@ export struct CoreTasksView {
   }
 
   private async performDeleteTask(taskId: string, manager: string): Promise<void> {
+    if (!this.canWriteTasks(manager)) return;
     if (this.actionBusy || (!this.model.connected && !this.model.demo)) return;
     const owner = this.model;
     const gen = owner.connectionGeneration();
@@ -1207,6 +1270,7 @@ export struct CoreTasksView {
     manager: string,
     successToastKey: string = ''
   ): Promise<void> {
+    if (!this.canWriteTasks(manager)) return;
     const owner = this.model;
     const gen = owner.connectionGeneration();
     const scope = owner.scope();
@@ -1309,6 +1373,7 @@ export struct CoreTasksView {
   }
 
   private taskActions(d: TasksKernelDetailResponse, placement: 'pinned' | 'more'): SecondaryAction[] {
+    if (!this.canWriteTasks(d.task.manager)) return [];
     const identity = this.taskActionTarget(d.task.id, d.task.manager);
     const items: SecondaryAction[] = [];
     if (this.canHandOff(d)) items.push(secondaryAction('core/tasks.handoff', tr('core_tasks_hand_to_agent'),
@@ -1324,8 +1389,7 @@ export struct CoreTasksView {
   private runTaskAction(item: SecondaryAction, placement: 'pinned' | 'more'): void {
     const d = this.detail;
     if (!d || !this.visible || this.taskActionTarget(d.task.id, d.task.manager) !== item.identity) return;
-    const cap = this.detailCapability(d.task.manager);
-    if ((cap.known && !cap.canWrite) || !this.taskActions(d, placement).some((current: SecondaryAction) =>
+    if (!this.taskActions(d, placement).some((current: SecondaryAction) =>
       current.enabled && secondaryActionKey(current) === secondaryActionKey(item))) return;
     switch (item.id) {
       case 'core/tasks.handoff': this.openHandOffSheet(); break;
@@ -1381,37 +1445,37 @@ export struct CoreTasksView {
     return actions[actions.length - 1]?.id === 'core/tasks.delete' ? actions.slice(-1) : [];
   }
 
-  @Builder taskRow(task: TasksKernelItemSummary) {
+  @Builder taskRow(row: RepeatItem<TasksKernelItemSummary>) {
     Row() {
       Button({ type: ButtonType.Normal }) {
         Column({ space: Tokens.spaceXs }) {
           Row({ space: Tokens.spaceS }) {
-            Text(task.title || task.id)
+            Text(row.item.title || row.item.id)
               .fontSize(Tokens.typeSize('cardTitle', this.isCompact))
               .minFontScale(Tokens.typeMinScale('cardTitle'))
               .maxFontScale(Tokens.typeMaxScale('cardTitle'))
               .fontWeight(FontWeight.Medium)
-              .fontColor(isTerminalCoreTaskPhase(task.phase) ? Colors.secondary : Colors.ink)
-              .decoration({ type: isTerminalCoreTaskPhase(task.phase) ? TextDecorationType.LineThrough : TextDecorationType.None })
+              .fontColor(isTerminalCoreTaskPhase(row.item.phase) ? Colors.secondary : Colors.ink)
+              .decoration({ type: isTerminalCoreTaskPhase(row.item.phase) ? TextDecorationType.LineThrough : TextDecorationType.None })
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
               .textAlign(TextAlign.Start)
             PersonaStatusPill({
-              tone: coreTaskPhaseTone(task.phase),
-              label: tr(formatCoreTaskStatusLabelKey(task))
+              tone: coreTaskPhaseTone(row.item.phase),
+              label: tr(formatCoreTaskStatusLabelKey(row.item))
             })
           }
           .width('100%')
           .alignItems(VerticalAlign.Top)
 
-          if (task.wait) {
+          if (row.item.wait) {
             Row({ space: Tokens.spaceXs }) {
               SymbolGlyph($r('sys.symbol.clock'))
                 .fontSize('13vp')
                 .fontColor([Colors.secondary])
                 .accessibilityLevel('no')
-              Text(formatCoreTaskWaitSummary(task.wait, (key: string) => tr(key)))
+              Text(formatCoreTaskWaitSummary(row.item.wait, (key: string) => tr(key)))
                 .fontSize(Tokens.typeSize('caption', this.isCompact))
                 .minFontScale(Tokens.typeMinScale('caption'))
                 .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -1421,10 +1485,10 @@ export struct CoreTasksView {
                 .layoutWeight(1)
             }
             .width('100%')
-          } else if (hasDistinctIdleReason(task.phase, task.idle) || (task.phase === 'idle' && formatTaskIdleSince(task.idle, formatWhen, Date.now(), this.activeLocale()))) {
+          } else if (hasDistinctIdleReason(row.item.phase, row.item.idle) || (row.item.phase === 'idle' && formatTaskIdleSince(row.item.idle, formatWhen, Date.now(), this.activeLocale()))) {
             Row({ space: Tokens.spaceXs }) {
-              if (coreTaskIdleCueKey(task)) {
-                Text(tr(coreTaskIdleCueKey(task) || ''))
+              if (coreTaskIdleCueKey(row.item)) {
+                Text(tr(coreTaskIdleCueKey(row.item) || ''))
                   .fontSize(Tokens.typeSize('caption', this.isCompact))
                   .minFontScale(Tokens.typeMinScale('caption'))
                   .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -1432,8 +1496,8 @@ export struct CoreTasksView {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
-              if (formatTaskIdleSince(task.idle, formatWhen, Date.now(), this.activeLocale())) {
-                Text(tr('core_tasks_idle_since').replace('{when}', formatTaskIdleSince(task.idle, formatWhen, Date.now(), this.activeLocale())))
+              if (formatTaskIdleSince(row.item.idle, formatWhen, Date.now(), this.activeLocale())) {
+                Text(tr('core_tasks_idle_since').replace('{when}', formatTaskIdleSince(row.item.idle, formatWhen, Date.now(), this.activeLocale())))
                   .fontSize(Tokens.typeSize('caption', this.isCompact))
                   .minFontScale(Tokens.typeMinScale('caption'))
                   .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -1453,14 +1517,14 @@ export struct CoreTasksView {
       .constraintSize({ minHeight: Tokens.controlBar })
       .padding(0)
       .backgroundColor(
-        this.selectedTaskId === task.id && this.selectedTaskManager === task.manager
+        this.selectedTaskId === row.item.id && this.selectedTaskManager === row.item.manager
           ? Colors.selection
           : Colors.surface
       )
       .borderRadius(PhoneStyle.cardRadius)
       .border({
         width: PhoneStyle.surfaceEdgeWidth(0.5),
-        color: this.selectedTaskId === task.id && this.selectedTaskManager === task.manager
+        color: this.selectedTaskId === row.item.id && this.selectedTaskManager === row.item.manager
           ? Colors.link
           : PhoneStyle.cardBorder(this.env.dark),
         radius: PhoneStyle.cardRadius
@@ -1468,12 +1532,12 @@ export struct CoreTasksView {
       .shadow(PhoneStyle.cardElevation(this.env.dark))
       .layoutWeight(1)
       .onClick(() => {
-        if (this.boardPlacement.visibility.get('core/tasks.open-detail') === 'pinned') void this.openTask(task);
+        if (this.boardPlacement.visibility.get('core/tasks.open-detail') === 'pinned') void this.openTask(row.item);
       })
-      .id('core_tasks.row.' + task.id)
+      .id('core_tasks.row.' + row.item.id)
       if (this.boardPlacement.visibility.get('core/tasks.open-detail') === 'more') {
         SecondaryMore({
-          items: [secondaryAction('core/tasks.open-detail', tr('conversation_layout_open_task'), true, this.taskActionTarget(task.id, task.manager))],
+          items: [secondaryAction('core/tasks.open-detail', tr('conversation_layout_open_task'), true, this.taskActionTarget(row.item.id, row.item.manager))],
           run: (item: SecondaryAction) => {
             const target = this.tasks.find((value: TasksKernelItemSummary) => this.taskActionTarget(value.id, value.manager) === item.identity);
             if (target && this.boardPlacement.visibility.get(item.id) === 'more') void this.openTask(target);
@@ -1529,7 +1593,7 @@ export struct CoreTasksView {
         })
         .id('core_tasks.refresh')
 
-        if (!this.listCapability().known || this.listCapability().canWrite) {
+        if (this.canWriteTasks()) {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph(Symbols.plus).fontSize(Tokens.symbolFont).fontColor([Colors.link])
           }
@@ -1626,14 +1690,20 @@ export struct CoreTasksView {
               .width('100%')
             }
           } else {
-            ForEach(this.visibleTasks(), (task: TasksKernelItemSummary) => {
-              ListItem() {
-                this.taskRow(task)
-              }
-            }, (task: TasksKernelItemSummary) => task.manager + '|' + task.id + '|' + task.phase + '|' + task.updated_at + '|' +
-              (task.wait ? task.wait.kind + '|' + task.wait.reason + '|' +
-                (task.wait.blocked_by ? task.wait.blocked_by.map((p: TasksKernelWaitPrerequisite) => p.id + ':' + p.title).join(',') : '') : '') + '|' +
-              (task.idle ? task.idle.reason + '|' + (task.idle.since || '') : ''))
+            Repeat<TasksKernelItemSummary>(this.displayedTasks)
+              .each((row: RepeatItem<TasksKernelItemSummary>) => {
+                ListItem() {
+                  this.taskRow(row)
+                }
+              })
+              .key((task: TasksKernelItemSummary): string => task.manager + '|' + task.id + '|' + task.phase + '|' + task.updated_at + '|' +
+                (task.wait ? task.wait.kind + '|' + task.wait.reason + '|' +
+                  (task.wait.blocked_by ? task.wait.blocked_by.map((p: TasksKernelWaitPrerequisite) => p.id + ':' + p.title).join(',') : '') : '') + '|' +
+                (task.idle ? task.idle.reason + '|' + (task.idle.since || '') : ''))
+              .virtualScroll({
+                totalCount: this.displayedTasks.length,
+                reusable: true
+              })
 
             if (this.isLoadedOnlySearch()) {
               ListItem() {
@@ -1672,7 +1742,7 @@ export struct CoreTasksView {
             }
           }
         }
-        .cachedCount(5)
+        .cachedCount(this.model.listCachedCount('core_tasks', this.env.activePaneCount))
         .width('100%')
         .height('100%')
       }
@@ -1925,36 +1995,119 @@ export struct CoreTasksView {
             if (d.task.ask.options && d.task.ask.options.length > 0) {
               Column({ space: Tokens.spaceXs }) {
                 ForEach(d.task.ask.options, (opt: TasksKernelAskOption) => {
-                  Button({ type: ButtonType.Normal }) {
-                    Column({ space: Tokens.spaceXxs }) {
-                      Text(opt.label)
-                        .fontSize(Tokens.typeSize('secondary', this.isCompact))
-                        .minFontScale(Tokens.typeMinScale('secondary'))
-                        .maxFontScale(Tokens.typeMaxScale('secondary'))
-                        .fontWeight(opt.label === d.task.ask?.recommend ? FontWeight.Bold : FontWeight.Medium)
-                        .fontColor(Colors.ink)
-                        .width('100%')
-                        .textAlign(TextAlign.Start)
-                      if (opt.leads_to) {
-                        Text(opt.leads_to)
+                  Column({ space: Tokens.spaceXs }) {
+                    Button({ type: ButtonType.Normal }) {
+                      Column({ space: Tokens.spaceXxs }) {
+                        Text(opt.label)
+                          .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('secondary'))
+                          .maxFontScale(Tokens.typeMaxScale('secondary'))
+                          .fontWeight(opt.label === d.task.ask?.recommend ? FontWeight.Bold : FontWeight.Medium)
+                          .fontColor(Colors.ink)
+                          .width('100%')
+                          .textAlign(TextAlign.Start)
+                        if (opt.leads_to && !this.execChoice(opt)) {
+                          Text(opt.leads_to)
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary)
+                            .width('100%')
+                            .textAlign(TextAlign.Start)
+                        }
+                      }
+                      .width('100%')
+                      .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceS, bottom: Tokens.spaceS })
+                    }
+                    .width('100%')
+                    .constraintSize({ minHeight: Tokens.controlBar })
+                    .backgroundColor(opt.label === d.task.ask?.recommend ? Colors.selection : Colors.surface)
+                    .borderRadius(Tokens.radiusControl)
+                    .enabled(!this.actionBusy && this.canWriteTasks(d.task.manager) && !(this.execChoice(opt)?.isBlocked))
+                    .onClick(() => {
+                      const exec = this.execChoice(opt);
+                      void this.acceptRecommendation(d, opt.label, exec?.selectedMode, exec?.revision);
+                    })
+                    .id('core_tasks.detail.ask_option.' + opt.label)
+                    if (this.execChoice(opt)) {
+                      Column({ space: Tokens.spaceXxs }) {
+                        if (this.execChoice(opt)!.roleLabel) {
+                          Text(tr('perm_role_label') + ' · ' + this.execChoice(opt)!.roleLabel)
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary).width('100%')
+                        }
+                        if (this.execChoice(opt)!.runtimeLine) {
+                          Text(tr('perm_runtime_label') + ' · ' + this.execChoice(opt)!.runtimeLine)
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary).width('100%')
+                        }
+                        if (this.execChoice(opt)!.workspace) {
+                          Text(tr('perm_workspace_label') + ' · ' + this.execChoice(opt)!.workspace)
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary).width('100%')
+                        }
+                        Row({ space: Tokens.spaceS }) {
+                          Text(tr('perm_tool_permission') + ' ' + (permissionModeKey(this.execChoice(opt)!.selectedMode) ? tr(permissionModeKey(this.execChoice(opt)!.selectedMode)) : this.execChoice(opt)!.selectedMode))
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(this.execChoice(opt)!.isBlocked ? Colors.danger : Colors.ink)
+                            .layoutWeight(1)
+                          if (this.execChoice(opt)!.canAdjust) {
+                            Button(tr(this.execAdjusting[this.execChoice(opt)!.revision] ? 'perm_adjust_done' : 'perm_adjust_once'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                              .fontSize(Tokens.typeSize('caption', this.isCompact))
+                              .minFontScale(Tokens.typeMinScale('caption'))
+                              .maxFontScale(Tokens.typeMaxScale('caption'))
+                              .fontColor(Colors.link)
+                              .onClick(() => this.toggleExecAdjust(this.execChoice(opt)!.revision))
+                          }
+                        }.width('100%')
+                        Text(this.execChoice(opt)!.isAdjusted ? tr('perm_adjusted_once') : (permissionDescriptionKey(this.execChoice(opt)!.selectedMode) ? tr(permissionDescriptionKey(this.execChoice(opt)!.selectedMode)) : ''))
                           .fontSize(Tokens.typeSize('caption', this.isCompact))
                           .minFontScale(Tokens.typeMinScale('caption'))
                           .maxFontScale(Tokens.typeMaxScale('caption'))
-                          .fontColor(Colors.secondary)
-                          .width('100%')
-                          .textAlign(TextAlign.Start)
-                      }
+                          .fontColor(Colors.secondary).width('100%')
+                        if (permissionSourceKey(this.execChoice(opt)!.source) && !this.execChoice(opt)!.isAdjusted) {
+                          Text(tr(permissionSourceKey(this.execChoice(opt)!.source)))
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.secondary).width('100%')
+                        }
+                        if (this.execAdjusting[this.execChoice(opt)!.revision] && this.execChoice(opt)!.canAdjust) {
+                          Row({ space: Tokens.spaceXs }) {
+                            ForEach(this.execChoice(opt)!.allowedModes, (m: string) => {
+                              Button(permissionModeKey(m) ? tr(permissionModeKey(m)) : m, { type: ButtonType.Capsule, buttonStyle: this.execChoice(opt)!.selectedMode === m ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL })
+                                .fontSize(Tokens.typeSize('caption', this.isCompact))
+                                .minFontScale(Tokens.typeMinScale('caption'))
+                                .maxFontScale(Tokens.typeMaxScale('caption'))
+                                .onClick(() => this.setExecOverride(this.execChoice(opt)!.revision, m === this.execChoice(opt)!.effectiveMode ? '' : m))
+                            }, (m: string) => m)
+                          }.width('100%')
+                        }
+                        if (this.execChoice(opt)!.isBlocked && permissionBlockedReasonKey(this.execChoice(opt)!.reason)) {
+                          Text(tr(permissionBlockedReasonKey(this.execChoice(opt)!.reason)))
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .fontColor(Colors.danger).width('100%')
+                        }
+                        if (this.execChoice(opt)!.isBlocked && this.execChoice(opt)!.canFallbackToDefault) {
+                          Button(tr('perm_use_default_once'), { type: ButtonType.Capsule })
+                            .fontSize(Tokens.typeSize('caption', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('caption'))
+                            .maxFontScale(Tokens.typeMaxScale('caption'))
+                            .onClick(() => this.setExecOverride(this.execChoice(opt)!.revision, 'default'))
+                        }
+                      }.width('100%').padding(Tokens.spaceS).backgroundColor(Colors.surface).borderRadius(Tokens.radiusControl)
                     }
-                    .width('100%')
-                    .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceS, bottom: Tokens.spaceS })
-                  }
-                  .width('100%')
-                  .constraintSize({ minHeight: Tokens.controlBar })
-                  .backgroundColor(opt.label === d.task.ask?.recommend ? Colors.selection : Colors.surface)
-                  .borderRadius(Tokens.radiusControl)
-                  .enabled(!this.actionBusy && (!this.detailCapability(d.task.manager).known || this.detailCapability(d.task.manager).canWrite))
-                  .onClick(() => { void this.acceptRecommendation(d, opt.label); })
-                  .id('core_tasks.detail.ask_option.' + opt.label)
+                  }.width('100%')
                 }, (opt: TasksKernelAskOption) => opt.label + '|' + opt.leads_to)
               }
               .width('100%')
@@ -1971,14 +2124,14 @@ export struct CoreTasksView {
               })
             }
 
-            if (!this.detailCapability(d.task.manager).known || this.detailCapability(d.task.manager).canWrite) {
+            if (this.canWriteTasks(d.task.manager)) {
               Flex({
                 wrap: FlexWrap.Wrap,
                 alignItems: ItemAlign.Center,
                 alignContent: FlexAlign.Center,
                 space: { main: LengthMetrics.vp(Tokens.spaceS), cross: LengthMetrics.vp(Tokens.spaceS) }
               }) {
-                if (d.task.ask.recommend) {
+                if (d.task.ask.recommend && !askHasExecutionOffer(d.task.ask as Object)) {
                   Button(tr('core_tasks_accept_recommend'), { type: ButtonType.Capsule })
                     .constraintSize({ minHeight: Tokens.controlBar })
                     .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
@@ -2068,12 +2221,28 @@ export struct CoreTasksView {
         TodoDecisionsSection({
           model: this.model,
           todo: this.coreTaskAsTodoItem(d),
-          editable: !this.detailCapability(d.task.manager).known || this.detailCapability(d.task.manager).canWrite,
+          editable: this.canWriteTasks(d.task.manager),
           titleKey: 'core_tasks_decisions_made',
           preloaded: this.coreTaskDecisionsForSection(d),
           onChanged: () => { void this.loadTaskDetail(d.task.id, d.task.manager); },
           onLink: (address: string) => { this.openTaskLink(address, d.task.manager); }
         })
+
+        if (this.taskPRAuthFailure(d)) {
+          TaskPRAuthFailureNotice({
+            failure: this.taskPRAuthFailure(d)!,
+            compact: this.isCompact
+          })
+        }
+
+        if (this.rolePipeline) {
+          RolePipelineWorkflowCard({
+            pipeline: this.rolePipeline,
+            summary: d.task.role_pipeline,
+            taskRawPhase: d.task.rawPhase,
+            compact: this.isCompact
+          })
+        }
 
         AgentCommunicationScopesCard({
           model: this.model, showSwitch: false, collapsible: true, todoId: d.task.id, managerOverride: d.task.manager || this.selectedTaskManager
@@ -2145,7 +2314,7 @@ export struct CoreTasksView {
           .borderRadius(PhoneStyle.cardRadius)
         }
 
-        if (!this.detailCapability(d.task.manager).known || this.detailCapability(d.task.manager).canWrite) {
+        if (this.canWriteTasks(d.task.manager)) {
           Flex({
             wrap: FlexWrap.Wrap,
             alignItems: ItemAlign.Center,
@@ -2205,7 +2374,7 @@ export struct CoreTasksView {
         }
       }
       .width('100%')
-      .padding(Tokens.page)
+      .padding({ left: Tokens.page, right: Tokens.page, top: Tokens.page, bottom: Tokens.section + Tokens.spaceL })
     }
     .width('100%')
     .layoutWeight(1)
@@ -2437,7 +2606,7 @@ export struct CoreTasksView {
         .layoutWeight(1)
         .alignItems(VerticalAlign.Center)
 
-        if ((!this.detailCapability(d.task.manager).known || this.detailCapability(d.task.manager).canWrite) &&
+        if (this.canWriteTasks(d.task.manager) &&
             !isTerminalCoreTaskPhase(d.task.phase)) {
           Button(tr('core_tasks_blocker_add'), { type: ButtonType.Capsule })
             .constraintSize({ minHeight: Tokens.controlBar })
@@ -2459,7 +2628,7 @@ export struct CoreTasksView {
         this.blockerRow(
           gate,
           d,
-          !this.detailCapability(d.task.manager).known || this.detailCapability(d.task.manager).canWrite
+          this.canWriteTasks(d.task.manager)
         )
       }, (gate: TasksKernelGateItem) => gate.id + '|' + gate.kind + '|' + gate.state + '|' + (gate.target_title || '') + '|' + (gate.target_status || ''))
     }

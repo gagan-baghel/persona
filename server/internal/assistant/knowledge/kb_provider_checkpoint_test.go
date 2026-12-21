@@ -10,9 +10,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
-	"github.com/nwverse/persona/server/internal/domainkit/instant"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/kb/historyconsent/historyconsentadapt"
 )
 
 // The installed import provider's checkpoint and sent markers (kb_provider.go), moved from the root package
@@ -86,18 +84,11 @@ func (h *kbCheckpointHarness) archiveSentDay() string {
 // writeApprovedPlan writes an approved plan listing the bound chat with the selection's current reads.
 func (h *kbCheckpointHarness) writeApprovedPlan(chats []connectorwire.HistoryChat, at time.Time) {
 	h.t.Helper()
-	rec := historyconsentadapt.Record{Source: h.b.Connector.String()}
-	rec, err := historyconsentadapt.Apply(rec, historyconsentadapt.RegenerateCommand(chats, instant.At(at)))
-	if err != nil {
+	p := kb.NewHistoryPlan(h.b.Connector.String())
+	if err := p.Regenerate(chats, at); err != nil {
 		h.t.Fatal(err)
 	}
-	sel, ret := consentSelection(h.e)
-	reads := consentCurrentReads(rec, sel, ret, h.b.Connector.String())
-	rec, err = historyconsentadapt.Apply(rec, historyconsentadapt.ApproveCommand(reads, instant.At(at)))
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	if err := historyconsentadapt.SaveRecord(h.data, rec); err != nil {
+	if _, _, err := h.e.ApproveHistory(p, at); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -206,13 +197,13 @@ func TestHistoryCheckpointProjectionGates(t *testing.T) {
 	if cp, ok := lookupHistoryCheckpoint(h.e, cfg, h.b, "", now); !ok || cp.State != "pending" || len(cp.Approval) != 64 {
 		t.Fatalf("pending projection %+v ok=%v", cp, ok)
 	}
-	if err := historyconsentadapt.WriteStop(h.data, assistantwire.KBHistoryStop{Code: "asked", By: "tool"}); err != nil {
+	if err := kb.WriteHistoryStop(h.data, assistantwire.KBHistoryStop{Code: "asked", By: "tool"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := lookupHistoryCheckpoint(h.e, cfg, h.b, "", now); ok {
 		t.Fatal("STOP must withdraw the projection")
 	}
-	if err := historyconsentadapt.RemoveStop(h.data); err != nil {
+	if err := kb.RemoveHistoryStop(h.data); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := lookupHistoryCheckpoint(h.e, cfg, h.b, "1900-01-01", now); ok {
@@ -225,5 +216,139 @@ func TestHistoryCheckpointProjectionGates(t *testing.T) {
 	}
 	if _, ok := lookupHistoryCheckpoint(h.e, cfg, h.b, "", now); ok {
 		t.Fatal("ambiguous archive identity must withhold the projection")
+	}
+}
+
+// Removing the source need not change the provider's installation or turn off history.
+func TestKBProviderSourceRemovedDuringCheckpoint(t *testing.T) {
+	h := newKBCheckpointHarness(t)
+	h.writeApprovedPlan([]connectorwire.HistoryChat{{ID: "thread", Kind: "dm"}}, time.Now().UTC())
+	selection := h.e.Selection
+	h.e.Selection = func() *kb.Selection {
+		h.f.mu.Lock()
+		h.f.hello.KB = &assistantwire.KBSettings{ImportProvider: &h.b, History: &assistantwire.KBHistory{Enabled: true}}
+		h.f.mu.Unlock()
+		return selection()
+	}
+	out, err := h.rpc(assistantwire.MethodKBProviderCheckpoint, `{}`)
+	requireKBProviderRPCError(t, out, err, "permission_denied", "knowledge import selection unavailable")
+}
+
+func TestKBProviderMarkerPages(t *testing.T) {
+	h := newKBCheckpointHarness(t)
+	h.s.ui = stubUI{}
+	day := h.archiveSentDay()
+	list := []connectorwire.HistoryChat{{ID: "thread", Kind: "dm"}}
+	at := time.Now().UTC()
+	h.writeApprovedPlan(list, at)
+	checkpoint := func() wire.KBImportCheckpointResult {
+		t.Helper()
+		out, err := h.rpc(assistantwire.MethodKBProviderCheckpoint, `{}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(wire.KBImportCheckpointResult)
+	}
+	cp := checkpoint()
+	sel, ret := h.e.HistorySelection()
+	need := sel.HistoryNeed(ret, "example", kb.HistoryChatFacts("example", list[0]))
+	st := kb.HistoryState{Source: "example", Plan: &need, State: kb.HistoryRunning, Cursor: "legacy/page+2", Read: 17, Written: 12}
+	if err := h.e.Store.PutHistoryState("example-thread", st); err != nil {
+		t.Fatal(err)
+	}
+	if got := checkpoint(); got.Approval != cp.Approval || got.Read != 17 || got.Written != 12 {
+		t.Fatalf("progress changed the approval or lost legacy counters: %+v", got)
+	}
+	ledger := h.f.daySent
+	h.f.daySent = func(p assistantwire.KBDayParams) (assistantwire.KBDayResult, error) {
+		result, err := ledger(p)
+		result.Messages = nil
+		for n := 1; n <= 101; n++ {
+			result.Messages = append(result.Messages, kb.DayMessage{N: 2 * n, SentBy: "assistant"})
+		}
+		return result, err
+	}
+	read := func(after int) wire.KBSentMarkersResult {
+		t.Helper()
+		out, err := h.rpc(assistantwire.MethodKBProviderSentMarkers, fmt.Sprintf(`{"day":%q,"approval":%q,"after":%d}`, day, cp.Approval, after))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(out)
+		if err != nil || wire.ValidateResult("kb.sent_markers", raw) != nil {
+			t.Fatalf("invalid public page: %s, %v", raw, err)
+		}
+		return out.(wire.KBSentMarkersResult)
+	}
+	first := read(0)
+	if len(first.Markers) != 100 || first.Markers[0].N != 2 || first.NextAfter != 200 {
+		t.Fatalf("first page %+v", first)
+	}
+	for range 2 {
+		page := read(first.NextAfter)
+		if len(page.Markers) != 1 || page.Markers[0].N != 202 || page.NextAfter != 0 {
+			t.Fatalf("last page %+v", page)
+		}
+	}
+	h.writeApprovedPlan(list, at.Add(time.Minute))
+	out, err := h.rpc(assistantwire.MethodKBProviderSentMarkers, fmt.Sprintf(`{"day":%q,"approval":%q,"after":200}`, day, cp.Approval))
+	requireKBProviderRPCError(t, out, err, "permission_denied", "knowledge import selection unavailable")
+	if len(h.asked) != 3 || checkpoint().Approval == cp.Approval {
+		t.Fatalf("stale approval reached the ledger or survived reapproval: %d calls", len(h.asked))
+	}
+	got, ok, err := h.e.Store.HistoryState("example-thread")
+	if err != nil || !ok || got.Cursor != st.Cursor || got.Read != st.Read || got.Written != st.Written {
+		t.Fatalf("provider read moved the import: %+v, %v", got, err)
+	}
+}
+
+func TestKBProviderRechecksMarkerAccessAfterLedger(t *testing.T) {
+	for _, change := range []string{"source removed", "read only", "shorter retention", "STOP", "new approval", "importer removed"} {
+		t.Run(change, func(t *testing.T) {
+			h := newKBCheckpointHarness(t)
+			h.s.ui = stubUI{}
+			day := h.archiveSentDay()
+			at := time.Now().UTC()
+			list := []connectorwire.HistoryChat{{ID: "thread", Kind: "dm"}}
+			h.writeApprovedPlan(list, at)
+			out, err := h.rpc(assistantwire.MethodKBProviderCheckpoint, `{}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			approval := out.(wire.KBImportCheckpointResult).Approval
+			ledger := h.f.daySent
+			h.f.daySent = func(p assistantwire.KBDayParams) (assistantwire.KBDayResult, error) {
+				result, err := ledger(p)
+				switch change {
+				case "importer removed":
+					h.s.ui = nil
+				case "source removed", "read only", "shorter retention":
+					h.f.mu.Lock()
+					set := *h.f.hello.KB
+					switch change {
+					case "source removed":
+						set.History = &assistantwire.KBHistory{Enabled: true}
+					case "shorter retention":
+						set.TextDays = 1
+					case "read only":
+						set.ReadOnly = true
+					}
+					h.f.hello.KB = &set
+					h.f.mu.Unlock()
+				case "STOP":
+					if err := kb.WriteHistoryStop(h.data, assistantwire.KBHistoryStop{Code: "asked", By: "tool"}); err != nil {
+						t.Fatal(err)
+					}
+				case "new approval":
+					h.writeApprovedPlan(list, at.Add(time.Minute))
+				}
+				return result, err
+			}
+			out, err = h.rpc(assistantwire.MethodKBProviderSentMarkers, fmt.Sprintf(`{"day":%q,"approval":%q}`, day, approval))
+			requireKBProviderRPCError(t, out, err, "permission_denied", "knowledge import selection unavailable")
+			if len(h.asked) != 1 {
+				t.Fatalf("ledger calls: %v", h.asked)
+			}
+		})
 	}
 }

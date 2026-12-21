@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -224,7 +225,7 @@ func slowNotifySocket(t *testing.T) (phone, hub *websocket.Conn) {
 		accepted <- conn
 	}))
 	t.Cleanup(srv.Close)
-	phone, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	phone, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{HTTPHeader: http.Header{"X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 	requireNoError(t, err)
 	t.Cleanup(func() { _ = phone.CloseNow() })
 	return phone, <-accepted
@@ -280,6 +281,7 @@ func TestWSNotifyMuteWhileDesktop(t *testing.T) {
 	mac := &client{device: "mac-device", desktop: true, out: make(chan []byte, 8)}
 	h := &Hub{clients: map[*client]struct{}{phone: {}}, push: newPusher(t.TempDir(), nil, t.Logf)}
 	disablePushGradingForTest(t, h.push)
+	setGradingClock(h, time.Now()) // the burst caps' clock, moved past their window below
 	h.onClientMessage(context.Background(), phone, []byte(`{"type":"client_hello","features":["ws_notify"]}`))
 	<-phone.out // client_hello_ack
 	requireNoError(t, h.push.setPrefs(phone.device, NotifyPrefs{Input: true, Done: DoneAlways, MuteWhileDesktop: true}))
@@ -302,9 +304,7 @@ func TestWSNotifyMuteWhileDesktop(t *testing.T) {
 	requireEqual(t, got(), "interaction", "no desktop, interaction")
 
 	// A desktop app connected: Needs you and Done stay on the desktop.
-	h.mu.Lock()
-	h.clients[mac] = struct{}{}
-	h.mu.Unlock()
+	addTestClient(h, mac)
 	h.notifyInteraction(assistantwire.AssistantID, ix, "box", false)
 	requireEqual(t, got(), "", "notification while the desktop is online")
 	h.notifyDone(assistantwire.AssistantID, "done", "m", "box", "s", "任务完成", "", pushWants{Kind: "done", Took: time.Hour, Long: time.Minute})
@@ -317,16 +317,13 @@ func TestWSNotifyMuteWhileDesktop(t *testing.T) {
 	requireEqual(t, got(), "assistant", "explicit notification while muted")
 
 	// The desktop goes: alerts come back.
-	h.mu.Lock()
-	delete(h.clients, mac)
-	h.mu.Unlock()
+	removeTestClient(h, mac)
 	h.notifyInteraction(assistantwire.AssistantID, ix, "box", false)
 	requireEqual(t, got(), "interaction", "desktop gone, interaction")
-	h.mu.Lock()
-	h.clients[mac] = struct{}{}
-	h.mu.Unlock()
+	addTestClient(h, mac)
 
 	// Without Mute phone the desktop being online changes nothing.
+	moveGradingClock(h, h.push.now().Add(pushburst.DefaultWindow)) // ix1 rang twice: a third would hit the per-card cap
 	requireNoError(t, h.push.setPrefs(phone.device, NotifyPrefs{Input: true, Done: DoneAlways}))
 	h.notifyInteraction(assistantwire.AssistantID, ix, "box", false)
 	requireEqual(t, got(), "interaction", "not muted, interaction")

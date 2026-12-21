@@ -54,3 +54,72 @@ type Component struct {
 
 // New is the recovery on h.
 func New(h Host) *Component { return &Component{host: h} }
+
+// edges are the root-only capabilities the recovery needs beyond platform.Base and SessionLookup.
+type edges struct {
+	AfterSettle    func(ctx context.Context, settled func(context.Context, string, string), machine, sid string)
+	AppendFeedOnce func(ctx context.Context, id, conversation, kind, ref string, body any) (bool, error)
+	HeldBy         func(ctx context.Context, machine, session string) *proto.Interaction
+	HistorySource  func(ctx context.Context, machine, method string, params, out any) error
+	QueuedFor      func(id string) int
+	SendParams     func(ctx context.Context, p assistantwire.SendParams) (map[string]any, error)
+	ClaimReply     func(sid string, owner proto.Item) bool
+}
+
+// Option sets one injected root edge.
+type Option func(*edges)
+
+func WithAfterSettle(f func(ctx context.Context, settled func(context.Context, string, string), machine, sid string)) Option {
+	return func(e *edges) { e.AfterSettle = f }
+}
+func WithAppendFeedOnce(f func(ctx context.Context, id, conversation, kind, ref string, body any) (bool, error)) Option {
+	return func(e *edges) { e.AppendFeedOnce = f }
+}
+func WithHeldBy(f func(ctx context.Context, machine, session string) *proto.Interaction) Option {
+	return func(e *edges) { e.HeldBy = f }
+}
+func WithHistorySource(f func(ctx context.Context, machine, method string, params, out any) error) Option {
+	return func(e *edges) { e.HistorySource = f }
+}
+func WithQueuedFor(f func(id string) int) Option { return func(e *edges) { e.QueuedFor = f } }
+func WithSendParams(f func(ctx context.Context, p assistantwire.SendParams) (map[string]any, error)) Option {
+	return func(e *edges) { e.SendParams = f }
+}
+func WithClaimReply(f func(sid string, owner proto.Item) bool) Option {
+	return func(e *edges) { e.ClaimReply = f }
+}
+
+type funcHost struct {
+	platform.Base
+	platform.SessionLookup
+	e edges
+}
+
+var _ Host = funcHost{}
+
+func (h funcHost) AfterSettle(ctx context.Context, settled func(context.Context, string, string), m, sid string) {
+	h.e.AfterSettle(ctx, settled, m, sid)
+}
+func (h funcHost) AppendFeedOnce(ctx context.Context, id, conv, kind, ref string, body any) (bool, error) {
+	return h.e.AppendFeedOnce(ctx, id, conv, kind, ref, body)
+}
+func (h funcHost) HeldBy(ctx context.Context, m, sid string) *proto.Interaction {
+	return h.e.HeldBy(ctx, m, sid)
+}
+func (h funcHost) HistorySource(ctx context.Context, m, method string, params, out any) error {
+	return h.e.HistorySource(ctx, m, method, params, out)
+}
+func (h funcHost) QueuedFor(id string) int { return h.e.QueuedFor(id) }
+func (h funcHost) SendParams(ctx context.Context, p assistantwire.SendParams) (map[string]any, error) {
+	return h.e.SendParams(ctx, p)
+}
+func (h funcHost) ClaimReply(sid string, owner proto.Item) bool { return h.e.ClaimReply(sid, owner) }
+
+// NewHost builds a Host from the shared platform base, session lookup and injected root edges.
+func NewHost(base platform.Base, lookup platform.SessionLookup, opts ...Option) Host {
+	var e edges
+	for _, opt := range opts {
+		opt(&e)
+	}
+	return funcHost{Base: base, SessionLookup: lookup, e: e}
+}

@@ -12,7 +12,8 @@ import { navigate } from "../lib/router";
 import { sameValue } from "../lib/stable-lines";
 import { getState, useStore } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { refreshWorkspaceCatalog, useWorkspaceCatalog, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { useWorkspaceCatalog, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
 import type { WorkspaceTarget } from "../lib/workspace-target";
 import { closeWorktreeActions, worktreeActionsCurrent, type OwnedWorkspaceTarget, type ResolvedWorktreeAction, type WorktreeActionsRequest } from "../lib/worktree-actions";
 import { firstDirectWorktreeAgent, resolveWorktreeAction, worktreeActionKey, worktreeSafetyStamp, type WorktreeActionContext } from "../lib/worktree-actions-context";
@@ -255,7 +256,7 @@ export function WorktreeActionsMenuView({
   return <>
     {view === "menu" && (renderMenu
       ? renderMenu({ anchor: menuAnchor, point: at?.point, onClose, header, headerAsWritten, items, menuKey: viewKey })
-      : /* ui-placement-ok: menu rendering projected core/agents.worktree-actions items */
+      : /* menu rendering projected core/agents.worktree-actions items */
         <Menu key={viewKey} anchor={menuAnchor} point={at?.point} onClose={onClose} align="right"
           header={header} headerAsWritten={headerAsWritten} items={items} />)}
     {view === "rename" && (renderRenameDialog
@@ -422,7 +423,7 @@ function WorktreeActionsBody({
   };
 
   const rawItems: MenuItem[] = [
-    // ui-placement-ok: projected core/agents.worktree-open menu row
+    // projected core/agents.worktree-open menu row
     {
       key: "open",
       label: t("worktree-actions.open"),
@@ -433,7 +434,7 @@ function WorktreeActionsBody({
         else (depsRef.current?.openNewAgent ?? openNewAgent)({ workspace: target });
       }, !agent),
     },
-    // ui-placement-ok: projected core/agents.worktree-new-agent menu row
+    // projected core/agents.worktree-new-agent menu row
     {
       key: "new-agent",
       label: t("worktree-actions.new_agent"),
@@ -442,7 +443,7 @@ function WorktreeActionsBody({
       onSelect: () => run(() => (depsRef.current?.openNewAgent ?? openNewAgent)({ workspace: target }), true),
     },
     ...(context.canCreate ? [
-      // ui-placement-ok: projected core/agents.worktree-new-child menu row
+      // projected core/agents.worktree-new-child menu row
       {
         key: "child",
         label: t("worktree-actions.new_child"),
@@ -476,7 +477,7 @@ function WorktreeActionsBody({
       },
     ] : []),
     ...(context.canRename && !state.dispatched ? [
-      // ui-placement-ok: projected core/agents.worktree-rename menu row
+      // projected core/agents.worktree-rename menu row
       {
         key: "rename",
         label: t("worktree-actions.rename"),
@@ -485,7 +486,7 @@ function WorktreeActionsBody({
         onSelect: () => changeView("rename"),
       },
     ] : []),
-    // ui-placement-ok: projected core/agents.worktree-copy-name menu row
+    // projected core/agents.worktree-copy-name menu row
     {
       key: "copy-name",
       label: t("worktree-actions.copy_name"),
@@ -506,7 +507,7 @@ function WorktreeActionsBody({
         }
       },
     },
-    // ui-placement-ok: projected core/agents.worktree-copy-path menu row
+    // projected core/agents.worktree-copy-path menu row
     {
       key: "copy-path",
       label: t("worktree-actions.copy_path"),
@@ -526,7 +527,7 @@ function WorktreeActionsBody({
       },
     },
     ...(context.parent && onOpenWorkspace ? [
-      // ui-placement-ok: projected core/agents.worktree-parent menu row
+      // projected core/agents.worktree-parent menu row
       {
         key: "parent",
         label: t("worktree-actions.open_parent"),
@@ -542,7 +543,7 @@ function WorktreeActionsBody({
       },
     ] : []),
     ...(target.host === "herdr" && (!state.dispatched || state.preview?.close_only) ? [
-      // ui-placement-ok: projected core/agents.worktree-close menu row
+      // projected core/agents.worktree-close menu row
       {
         key: "close",
         label: t(state.dispatched ? "worktree-actions.check_status" : "worktree-actions.close_workspace"),
@@ -555,7 +556,7 @@ function WorktreeActionsBody({
       },
     ] : []),
     ...(["orca", "herdr", "paseo"].includes(target.host) && !(state.dispatched && state.preview?.close_only) ? [
-      // ui-placement-ok: projected core/agents.worktree-delete menu row
+      // projected core/agents.worktree-delete menu row
       {
         key: "delete",
         label: t(state.dispatched ? "worktree-actions.check_status" : "worktree-actions.delete"),
@@ -568,7 +569,7 @@ function WorktreeActionsBody({
       },
     ] : []),
     ...(closeSpaces && context.writable && !state.dispatched && isCloseSpaceWorkspace(target.host) ? [
-      // ui-placement-ok: projected core/agents.worktree-close-space menu row
+      // projected core/agents.worktree-close-space menu row
       {
         key: "close-space",
         label: t("close-space.menu"),
@@ -583,19 +584,19 @@ function WorktreeActionsBody({
       },
     ] : []),
     ...(target.host === "herdr" && linkedWorktree === false ? [
-      // ui-placement-ok: informational status note row
+      // informational status note row
       { key: "linked-only", label: t("worktree-actions.linked_only"), note: true, onSelect: () => {} },
     ] : []),
     ...(target.host === "herdr" && linkedWorktree === null ? [
-      // ui-placement-ok: informational status note row
+      // informational status note row
       { key: "git-unavailable", label: t("worktree-actions.unavailable"), note: true, onSelect: () => {} },
     ] : []),
     ...(!context.writable ? [
-      // ui-placement-ok: informational status note row
+      // informational status note row
       { key: "availability", label: access === "loading" ? t("worktree-actions.checking_access") : context.reason, note: true, onSelect: () => {} },
     ] : []),
     ...(context.workspace?.is_main || context.hasChildren ? [
-      // ui-placement-ok: informational status note row
+      // informational status note row
       { key: "protected", label: t(context.hasChildren ? "worktree-actions.has_children" : "worktree-actions.protected"), note: true, onSelect: () => {} },
     ] : []),
   ];

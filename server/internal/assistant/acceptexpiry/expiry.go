@@ -32,3 +32,9 @@ func Retired(policy string, asked, closed, now time.Time) bool {
 	}
 	return now.Sub(from) > Window
 }
+
+// CardlessReview retires a historical informational round without recording
+// an owner answer. A delivered card and an open decision retain their rules.
+func CardlessReview(noCard, reviewed bool, message string, asked, closed, now time.Time) bool {
+	return noCard && reviewed && message == "" && !asked.IsZero() && !closed.IsZero() && now.Sub(asked) > Window && now.Sub(closed) > Window
+}

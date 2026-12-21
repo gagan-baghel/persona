@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -16,7 +17,7 @@ import (
 func TestCompactRecoveryDeliveryRetryAndRestart(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
-	n.state.put(id, sessionState{Launcher: "claude", Cwd: "/example"})
+	n.state.put(id, sessionState{Launcher: "claude", Cwd: "/example", CompactProfile: compaction.Discussion(), CompactInstructions: "discussion", DiscussionLedger: `{"version":1}`})
 	n.contextCompacted(id)
 	st, _ := n.state.get(id)
 	if st.RecoveryPending == "" {
@@ -40,7 +41,7 @@ func TestCompactRecoveryDeliveryRetryAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded := reloaded[id]
-	if loaded.RecoveryPending != st.RecoveryPending || loaded.RecoveryHookPending != st.RecoveryHookPending {
+	if loaded.DiscussionLedger != st.DiscussionLedger || loaded.CompactProfile != st.CompactProfile || loaded.CompactInstructions != st.CompactInstructions || loaded.RecoveryPending != st.RecoveryPending || loaded.RecoveryHookPending != st.RecoveryHookPending {
 		t.Fatalf("hub copy lost the checkpoint: %q/%v, want %q/%v", loaded.RecoveryPending, loaded.RecoveryHookPending, st.RecoveryPending, st.RecoveryHookPending)
 	}
 	n.state = newState()
@@ -93,29 +94,27 @@ func TestCompactRecoverySummaryInstructionsReachRuntimes(t *testing.T) {
 	cwd := filepath.Join(rn.home, ".persona", "assistant")
 	rn.state.put(rtID, sessionState{Launcher: agyAgent, Cwd: cwd, CompactInstructions: instructions})
 	host := dialAgyCompanionForStoppedTest(t, rn, rtID, time.Now().Add(-time.Minute))
-	var gotText string
+	var sent map[string]any
 	setRuntimeAnswer(host, func(method string, raw json.RawMessage) (any, error) {
 		if method == "session.send" {
-			var p struct {
-				Text string `json:"text"`
+			if err := json.Unmarshal(raw, &sent); err != nil {
+				return nil, err
 			}
-			_ = json.Unmarshal(raw, &p)
-			gotText = p.Text
 		}
 		return map[string]any{"ok": true}, nil
 	})
 	if err := rn.assistantCompactRuntime(context.Background(), rtID, false); err != nil {
 		t.Fatalf("assistantCompactRuntime: %v", err)
 	}
-	if gotText != "/compact "+instructions {
-		t.Fatalf("runtime compact text = %q, want %q", gotText, "/compact "+instructions)
+	if sent["text"] != "/compact "+instructions || sent["compact_only"] != true {
+		t.Fatalf("unexpected maintenance command: text=%q, compact_only=%v", sent["text"], sent["compact_only"])
 	}
 }
 
 func TestCompactRecoveryDoesNotFetchIntentionallyOmittedContext(t *testing.T) {
 	n, asked := closeoutHookNode(t, func(string, json.RawMessage) (any, error) { return contextAnswer{Text: "PRIVATE_OWNER_STATE"}, nil })
 	const id = "11111111-2222-3333-4444-555555555555"
-	n.state.put(id, sessionState{Launcher: "claude", Cwd: "/example"})
+	n.state.put(id, sessionState{Launcher: "claude", Cwd: "/example", CompactProfile: compaction.Discussion(), CompactInstructions: "discussion"})
 	n.contextCompacted(id)
 	block, commit := n.turnContext(id, contextAnswer{}) // guest/public delivery intentionally supplied no context
 	commit()

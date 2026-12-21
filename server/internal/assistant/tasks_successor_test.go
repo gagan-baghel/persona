@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -279,7 +280,7 @@ func TestStoppedTaskSecondMessageGoesToTheStartingAgent(t *testing.T) {
 			}
 			got[r.text] = r
 		}
-		f := h.fakeHub
+		f := h.Hub.(*fakeHub)
 		f.mu.Lock()
 		starts := len(f.starts)
 		var prompt string
@@ -348,13 +349,13 @@ func TestStoppedTaskMessageAfterAFailedStartStartsTheAgent(t *testing.T) {
 			t.Fatalf("the waiting message: %v", second.err)
 		}
 		agent := newAgentOf(second.item)
-		h.fakeHub.mu.Lock()
-		starts := len(h.fakeHub.starts)
+		h.Hub.(*fakeHub).mu.Lock()
+		starts := len(h.Hub.(*fakeHub).starts)
 		var prompt string
 		if starts > 0 {
-			prompt, _ = h.fakeHub.starts[starts-1]["prompt"].(string)
+			prompt, _ = h.Hub.(*fakeHub).starts[starts-1]["prompt"].(string)
 		}
-		h.fakeHub.mu.Unlock()
+		h.Hub.(*fakeHub).mu.Unlock()
 		if starts != 1 || agent == "" || !strings.HasSuffix(prompt, "顺便把同比也算上") {
 			t.Fatalf("after the failed start: %d starts reached the fake, new agent %q, prompt %q", starts, agent, prompt)
 		}
@@ -380,7 +381,7 @@ func TestStoppedTaskUncertainStartDoesNotRepeatTheMessage(t *testing.T) {
 					t.Fatalf("complete task: %v, %v", ok, err)
 				}
 				if tc.err == nil {
-					h.answerNode(DeviceSessionStart, unreadableWriteReceipt)
+					h.Hub.(*fakeHub).answerNode(DeviceSessionStart, unreadableWriteReceipt)
 				} else {
 					h.fail, h.startErr = 1, tc.err
 				}
@@ -472,7 +473,7 @@ func TestStoppedTaskExitWaitsForTheStartingAgent(t *testing.T) {
 					t.Fatal("/exit started an agent")
 				default:
 				}
-				f := h.fakeHub
+				f := h.Hub.(*fakeHub)
 				f.mu.Lock()
 				starts := len(f.starts) // a start the gate failed never reaches the fake
 				var exits []map[string]any
@@ -502,5 +503,40 @@ func TestStoppedTaskExitWaitsForTheStartingAgent(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestTaskSuccessorRuntimeFromOwnerCard(t *testing.T) {
+	s, f, todo, _, _ := conclusionServiceOn(t, todoTestDB(t), false)
+	waitsForReview(t, s, f, todo.ID, "Choose a worker")
+	reviewTask(t, s, todo.ID, rolloutDecision())
+	seedModelRoles(t, s, map[string]assistantwire.ModelTier{"builder": {DisplayName: "Builder", CandidatePolicy: assistantwire.CandidatePolicyOrdered, Candidates: []assistantwire.TierCandidate{{Launcher: "codex"}, {Launcher: "claude", Model: "current"}}}})
+	enablePipelineOffline(t, s)
+	c := stoppedBoxAgent(todo.Agents[0].SessionID)
+	c.Agent, c.Launcher = "codex", "codex"
+	f.answerNode(DeviceLaunchersList, func(_ string, _ json.RawMessage) (any, error) {
+		return map[string]any{"launchers": []proto.Launcher{{Name: "claude", Agent: "claude", Source: "zshrc"}, {Name: "codex", Agent: "codex", Source: "zshrc"}}}, nil
+	})
+	f.setSessions("box", c)
+	s.recordCustodyResolvedLaunch(t.Context(), "box", c.SessionID, assistantwire.ResolvedLaunchWire{Machine: "box", Todo: todo.ID, Preset: "builder", Runtime: "codex", LegacyLauncher: "codex", Model: "old"}, launchCustodyMeta{TodoID: todo.ID, ParentSession: todo.Origin})
+	f.answerNode(DeviceSessionStart, func(_ string, raw json.RawMessage) (any, error) {
+		var params map[string]any
+		_ = json.Unmarshal(raw, &params)
+		if params["resume_session_id"] != nil {
+			return nil, errors.New("launcher is unavailable")
+		}
+		return map[string]any{"session": proto.Session{SessionID: "next", Agent: "claude"}}, nil
+	})
+	before := len(startCalls(f))
+	ask := decisionReceiptKey(askOf(s, todo.ID).AskedAt)
+	rec := answerTodoAsk(s, todo.ID, ask, `{"text":"Continue with my selection.","successor_runtime":"claude"}`)
+	if rec.Code != 200 {
+		t.Fatalf("answer returned %d: %s", rec.Code, rec.Body.String())
+	}
+	starts := startCalls(f)[before:]
+	if len(starts) == 0 || starts[len(starts)-1]["launcher"] != "claude" || starts[len(starts)-1]["model"] != "current" {
+		prev, _ := s.resolvedLaunchFor(t.Context(), "box", c.SessionID)
+		got, _ := s.resolvedLaunchFor(t.Context(), "box", "next")
+		t.Fatalf("prior=%+v next=%+v starts=%v", prev, got, starts)
 	}
 }

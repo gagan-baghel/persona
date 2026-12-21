@@ -148,9 +148,16 @@ func TestDispatchGuardDefaultsAndFallback(t *testing.T) {
 
 func TestDispatchGuardFailsClosedOnReadError(t *testing.T) {
 	f := newGuardFakeHub()
-	st := &guardDownStore{memStore: &memStore{}}
+	down := false
+	st := &memOver{memStore: &memStore{}}
+	st.setting = func(ctx context.Context, key string, out any) (bool, error) {
+		if down && key == dispatchGuardSetting {
+			return false, errors.New("database credential failure must stay out of refusals")
+		}
+		return st.memStore.Setting(ctx, key, out)
+	}
 	s := newServiceOn(t, f, st)
-	st.down = true
+	down = true
 
 	err := s.guardRefusal(context.Background(), guardMachine, guardSession, "conversation_send")
 	if err == nil || err.Error() != dispatchGuardRefusalText {
@@ -274,18 +281,6 @@ func TestDispatchGuardUnauthorizedWriteLeavesStartUnchanged(t *testing.T) {
 	if before != after {
 		t.Fatalf("start params changed:\nbefore %s\nafter  %s", before, after)
 	}
-}
-
-type guardDownStore struct {
-	*memStore
-	down bool
-}
-
-func (s *guardDownStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if s.down && key == dispatchGuardSetting {
-		return false, errors.New("database credential failure must stay out of refusals")
-	}
-	return s.memStore.Setting(ctx, key, out)
 }
 
 func TestDispatchGuardMalformedWritesKeepExistingPolicy(t *testing.T) {
@@ -481,10 +476,17 @@ func TestDispatchGuardNaturalExpiryUpdatesRevisionAwareList(t *testing.T) {
 
 func TestDispatchGuardReadRecoveryUpdatesRevisionAwareList(t *testing.T) {
 	f := newGuardFakeHub()
-	st := &guardRecoveryStore{memStore: &memStore{}}
+	var down atomic.Bool
+	st := &memOver{memStore: &memStore{}}
+	st.setting = func(ctx context.Context, key string, out any) (bool, error) {
+		if key == dispatchGuardSetting && down.Load() {
+			return false, errors.New("temporary guard read failure")
+		}
+		return st.memStore.Setting(ctx, key, out)
+	}
 	s := newServiceOn(t, f, st)
 	full := s.sessionMCPTools(context.Background(), guardMachine, guardSession, true, false)
-	st.down.Store(true)
+	down.Store(true)
 	_, revision := discoveryTools(t, s.sessionMCPToolsSince(context.Background(), guardMachine, guardSession, true, false, ""))
 	events := guardHeartbeatEvents(t)
 	watch := make(chan map[string]any, 1)
@@ -492,7 +494,7 @@ func TestDispatchGuardReadRecoveryUpdatesRevisionAwareList(t *testing.T) {
 		watch <- s.sessionMCPToolsSince(context.Background(), guardMachine, guardSession, true, false, revision)
 	}()
 	requireWatchEvent(t, events, "wait")
-	st.down.Store(false)
+	down.Store(false)
 	requireWatchEvent(t, events, "heartbeat")
 	after, nextRevision := discoveryTools(t, <-watch)
 	if nextRevision == revision {
@@ -503,40 +505,23 @@ func TestDispatchGuardReadRecoveryUpdatesRevisionAwareList(t *testing.T) {
 	}
 }
 
-type guardRecoveryStore struct {
-	*memStore
-	down atomic.Bool
-}
-
-func (s *guardRecoveryStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == dispatchGuardSetting && s.down.Load() {
-		return false, errors.New("temporary guard read failure")
-	}
-	return s.memStore.Setting(ctx, key, out)
-}
-
-type guardSecondReadStore struct {
-	*memStore
-	reads atomic.Int32
-}
-
-func (s *guardSecondReadStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == dispatchGuardSetting && s.reads.Add(1) == 2 {
-		return false, errors.New("one-read outage after a healthy admission read")
-	}
-	return s.memStore.Setting(ctx, key, out)
-}
-
 func TestDispatchGuardSecondReadFailureRecoversWholeSet(t *testing.T) {
-	st := &guardSecondReadStore{memStore: &memStore{}}
+	var reads atomic.Int32
+	st := &memOver{memStore: &memStore{}}
+	st.setting = func(ctx context.Context, key string, out any) (bool, error) {
+		if key == dispatchGuardSetting && reads.Add(1) == 2 {
+			return false, errors.New("one-read outage after a healthy admission read")
+		}
+		return st.memStore.Setting(ctx, key, out)
+	}
 	s := newServiceOn(t, newGuardFakeHub(), st)
 	full := s.sessionMCPTools(context.Background(), guardMachine, guardSession, true, false)
-	st.reads.Store(0)
+	reads.Store(0)
 	before, revision := discoveryTools(t, s.sessionMCPToolsSince(context.Background(), guardMachine, guardSession, true, false, ""))
 	if slices.Contains(guardNamesOf(before), "task_plan") {
 		t.Fatal("the one-read outage did not narrow the initial list")
 	}
-	if got := st.reads.Load(); got != 2 {
+	if got := reads.Load(); got != 2 {
 		t.Fatalf("initial response sampled guard %d times, want 2", got)
 	}
 	after, nextRevision := discoveryTools(t, s.sessionMCPToolsSince(context.Background(), guardMachine, guardSession, true, false, revision))

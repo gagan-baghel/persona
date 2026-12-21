@@ -12,7 +12,7 @@ import { resetManagerChoice } from "../lib/manager-choice";
 import { resetRoster } from "../lib/managers";
 import { getState, reset } from "../lib/store";
 import type { ComposerAction, StarterPageProps } from "../core/module-host";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -28,7 +28,7 @@ vi.mock("../core/ChatSlots", async (load) => ({
   useComposerAction: (page: StarterPageProps, from: string) => {
     seen.page = page;
     seen.from = from;
-    const action: ComposerAction = { icon: "call", name: "Call", label: "Call Persona", primary: true, onClick: () => {}, attributes: { "data-testid": "composer-voice" } };
+    const action: ComposerAction = { placementId: "module/voice/call", icon: "call", name: "Call", label: "Call Persona", primary: true, onClick: () => {}, attributes: { "data-testid": "composer-voice" } };
     return { action, slot: <div data-testid="starter-slot" /> };
   },
 }));
@@ -36,7 +36,7 @@ vi.mock("../lib/router", async (load) => ({ ...await load<typeof import("../lib/
   if (seen.navigateThrows) throw new Error("the router broke");
   seen.navigated.push(r);
 } }));
-vi.mock("./chat/ChatView", () => ({ ChatView: () => <div data-chat-view /> }));
+vi.mock("./shell/chat/ChatView", () => ({ ChatView: () => <div data-chat-view /> }));
 vi.mock("./assistant/Persona", async (load) => ({
   ...await load<typeof import("./assistant/Persona")>(), usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null,
 }));

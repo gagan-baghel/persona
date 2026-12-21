@@ -62,12 +62,6 @@ func Follow(ctx context.Context, dir, hostDataDir string, build update.Build, d 
 				}
 				return automatic || nodeInstalledAt(ctx, hostDataDir, *t, build.Edition)
 			}
-			check := func(image *managerupdate.DevelopmentImage) (bool, error) {
-				if image.FromGeneration == 0 || active == nil {
-					return true, nil
-				}
-				return image.PreflightStandalone(ctx, dir, active)
-			}
 			held := func(r idleness.Report) {
 				// Log the reason once per change, not on every poll.
 				if reason := r.Reason(); reason != lastHeld {
@@ -75,7 +69,7 @@ func Follow(ctx context.Context, dir, hostDataDir string, build update.Build, d 
 					logf("development manager update waits: %s", reason)
 				}
 			}
-			image, err := prepareDevelopmentManager(ctx, dir, *t, d, idle, eligible, check, held)
+			image, err := prepareDevelopmentManager(ctx, dir, *t, d, idle, eligible, active, held)
 			if err != nil && err.Error() != lastError {
 				lastError = err.Error()
 				logf("development manager update: %v", err)
@@ -96,7 +90,7 @@ func Follow(ctx context.Context, dir, hostDataDir string, build update.Build, d 
 // refuses, held gets the full report (nil: nobody listens), so the reason is kept and can be reported.
 func prepareDevelopmentManager(ctx context.Context, dir string, t devicewire.DevelopmentTarget, d *devices.Devices,
 	idle func(context.Context) idleness.Report, local func(bool) bool,
-	check func(*managerupdate.DevelopmentImage) (bool, error), held func(idleness.Report),
+	active *db.DB, held func(idleness.Report),
 ) (*managerupdate.DevelopmentImage, error) {
 	tried, err := managerupdate.DevelopmentTried(dir, t)
 	if err != nil || tried {
@@ -139,8 +133,10 @@ func prepareDevelopmentManager(ctx context.Context, dir string, t devicewire.Dev
 	if err != nil {
 		return nil, err
 	}
-	if check != nil {
-		if ok, err := check(image); !ok || err != nil {
+	// The Hub owns the built-in Manager's database. Independent workers
+	// must finish standalone preflight before the final idle and target checks.
+	if active != nil && image.FromGeneration != 0 {
+		if ok, err := image.PreflightStandalone(ctx, dir, active); !ok || err != nil {
 			return nil, err
 		}
 	}

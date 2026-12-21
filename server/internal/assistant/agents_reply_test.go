@@ -9,126 +9,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // 待你回复 (#5096): which stopped agents wait on the user's answer, and the manager's one reminder of those the user
-// looked at and left.
-
-func TestAwaitsReply(t *testing.T) {
-	asking := proto.Session{SessionID: "s1", Status: proto.StatusDone, State: proto.StateIdle, Asks: "要推到 beta 吗？"}
-	for _, c := range []struct {
-		name string
-		edit func(*proto.Session)
-		want bool
-	}{
-		{"seen question", func(*proto.Session) {}, true},
-		{"unread question", func(s *proto.Session) { s.State = proto.StateUnread }, true},
-		{"no question", func(s *proto.Session) { s.Asks = "" }, false},
-		{"working", func(s *proto.Session) { s.State = proto.StateWorking }, false},
-		{"needs you (a card)", func(s *proto.Session) { s.State, s.PendingInteractions = proto.StateNeedsYou, 1 }, false},
-		{"model error", func(s *proto.Session) { s.TurnError = "API Error: 529" }, false},
-		{"loop", func(s *proto.Session) { s.Loop = &proto.LoopInfo{} }, false},
-		{"background", func(s *proto.Session) { s.Background = []proto.BackgroundTask{{ID: "b1"}} }, false},
-		{"assistant", func(s *proto.Session) { s.Assistant = true }, false},
-		{"triage done", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkDone} }, false},
-		{"triage waits on the user, no words", func(s *proto.Session) {
-			s.Asks, s.Work = "", &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: "等你选方案"}
-		}, true},
-		{"put off on its card", func(s *proto.Session) {
-			s.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: "你说先不管", Deferred: true}
-		}, false},
-		{"triage waits on CI", func(s *proto.Session) {
-			s.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal}
-		}, false},
-	} {
-		s := asking
-		c.edit(&s)
-		if got := awaitsReply(s); got != c.want {
-			t.Errorf("%s: awaitsReply = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-// An older node sends no asks: the list's last words stand in when they are the whole reply, not when they were cut.
-func TestDecorateAwaitsReadsShortLastText(t *testing.T) {
-	s := proto.Session{Status: proto.StatusDone, State: proto.StateIdle, LastText: "改好了。要合并吗？"}
-	decorateAwaits(&s, askReader{})
-	if !s.AwaitsReply || s.Asks != "要合并吗？" {
-		t.Fatalf("short reply: awaits %v asks %q", s.AwaitsReply, s.Asks)
-	}
-	s = proto.Session{Status: proto.StatusDone, State: proto.StateIdle, LastText: "要合并吗？还有很多…"}
-	if decorateAwaits(&s, askReader{}); s.AwaitsReply {
-		t.Fatal("a cut reply's beginning is not its close")
-	}
-	// A node that read the whole reply and found nothing (the user answered after it) is taken at its word.
-	s = proto.Session{Status: proto.StatusDone, State: proto.StateIdle, LastText: "改好了。要合并吗？", AsksRead: true}
-	if decorateAwaits(&s, askReader{}); s.AwaitsReply || s.Asks != "" {
-		t.Fatalf("read by the node: awaits %v asks %q", s.AwaitsReply, s.Asks)
-	}
-}
-
-// A conversational agent ends every turn on a question (#4110). When its closeout says the turn is done and needs
-// nobody, the turn does not await the user's reply, whether the node read the reply (asks) or the manager reads a
-// whole last_text itself; the same turn without that closeout still does; a card the agent put up with an ask tool is
-// Needs You either way.
-func TestAwaitsReplyHonoursCloseout(t *testing.T) {
-	const question = "你最在意哪一点？"
-	plain := "三个方向都列在上面了。" + question
-	settled := "三个方向都列在上面了。<closeout status=\"done\" merged=\"n/a\" deployed=\"n/a\"></closeout> " + question
-	for _, c := range []struct {
-		name  string
-		reply string
-		want  bool
-	}{
-		{"no closeout", plain, true},
-		{"closeout: done, needs nobody", settled, false},
-		{"closeout: blocked on the user", "三个方向都列在上面了。<closeout status=\"blocked\"> waiting: 你选一个 </closeout> " + question, true},
-	} {
-		// Read by the node off the whole reply.
-		s := proto.Session{Status: proto.StatusDone, State: proto.StateIdle, LastText: c.reply, Asks: closeout.AskOf(c.reply), AsksRead: true}
-		if decorateAwaits(&s, askReader{}); s.AwaitsReply != c.want {
-			t.Errorf("%s, read by the node: awaits %v asks %q, want %v", c.name, s.AwaitsReply, s.Asks, c.want)
-		}
-		// An older node: the manager reads the whole last_text.
-		s = proto.Session{Status: proto.StatusDone, State: proto.StateUnread, LastText: c.reply}
-		if decorateAwaits(&s, askReader{}); s.AwaitsReply != c.want {
-			t.Errorf("%s, read by the manager: awaits %v asks %q, want %v", c.name, s.AwaitsReply, s.Asks, c.want)
-		}
-	}
-	// A real ask tool: its card is pending and the session Needs You, with or without the closeout.
-	for _, reply := range []string{plain, settled} {
-		s := proto.Session{Status: proto.StatusBlocked, State: proto.StateNeedsYou, PendingInteractions: 1, LastText: reply,
-			Asks: closeout.AskOf(reply), AsksRead: true}
-		decorateAwaits(&s, askReader{})
-		if s.State != proto.StateNeedsYou || s.PendingInteractions != 1 || s.AwaitsReply {
-			t.Errorf("card pending, reply %q: state %s pending %d awaits %v; want Needs You from the card alone", reply, s.State, s.PendingInteractions, s.AwaitsReply)
-		}
-	}
-}
-
-// A coding Agent's report that leaves a decision to someone else ("要不要返工，由负责人决定。") does not wait on the
-// user; a real question, or a decision left to the user, still does (#22188). Read by the node and by the manager alike.
-func TestAwaitsReplyDecisionLeftToOthers(t *testing.T) {
-	for _, c := range []struct {
-		name, reply string
-		want        bool
-	}{
-		{"left to the person in charge", "它的独立验收判定是「不通过」，报告已经交给负责人。要不要返工，由负责人决定。", false},
-		{"real question", "两个方案都整理好了。你要 A 还是 B？", true},
-		{"left to the user", "报告已经写好。要不要返工，由你决定。", true},
-	} {
-		s := proto.Session{Status: proto.StatusDone, State: proto.StateIdle, LastText: c.reply, Asks: closeout.AskOf(c.reply), AsksRead: true}
-		if decorateAwaits(&s, askReader{}); s.AwaitsReply != c.want {
-			t.Errorf("%s, read by the node: awaits %v asks %q, want %v", c.name, s.AwaitsReply, s.Asks, c.want)
-		}
-		s = proto.Session{Status: proto.StatusDone, State: proto.StateUnread, LastText: c.reply}
-		if decorateAwaits(&s, askReader{}); s.AwaitsReply != c.want {
-			t.Errorf("%s, read by the manager: awaits %v asks %q, want %v", c.name, s.AwaitsReply, s.Asks, c.want)
-		}
-	}
-}
+// looked at and left. The pure AwaitsReply/closeout tables live in fleetstate (awaits_closeout_test.go); this file
+// keeps the root reminder wiring.
 
 func TestReplyReminder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) { // the windows that see no reminder pass on the bubble's clock

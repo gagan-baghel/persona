@@ -20,7 +20,7 @@ vi.mock("../lib/sidebar-conversation-tree", async (importOriginal) => ({
   useSidebarConversationTreeEnabled: () => tree.on,
 }));
 
-const { SessionRow } = await import("./Sidebar");
+const { SessionRow } = await import("./shell/navigation/Sidebar");
 
 // a herdr pane: its source is "Terminal"
 const s: Session = { machine_id: "mac", session_id: "s1", title: "整理发布说明", cwd: "/code", status: "idle", state: "idle", pane_id: "p1" };

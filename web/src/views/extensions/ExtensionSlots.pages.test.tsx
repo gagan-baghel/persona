@@ -29,7 +29,8 @@ const routes = vi.hoisted(() => [] as unknown[]);
 vi.mock("../../lib/router", async (original) => ({ ...(await original<typeof import("../../lib/router")>()), navigate: (to: unknown) => routes.push(to) }));
 import { ExtensionNavPage } from "./ExtensionSlots";
 import { OverviewCards } from "./ExtensionPlaces";
-import { arrangeOverview, type ArrangedCard } from "../../lib/overview-cards";
+import { type ArrangedCard } from "../../lib/overview-cards";
+import { arrangeOverview } from "../../lib/overview-card-more";
 import type { UIPlace } from "../../lib/extension-ui";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -175,6 +176,8 @@ describe("a Dashboards page's top bar (#15017)", () => {
     expect(container().className).toContain("flex-1");
     expect(container().className).toContain("min-h-0");
     expect(container().className).toContain("w-full");
+    expect(container().className).not.toContain("p-2");
+    expect(container().className).not.toContain("p-3");
     expect(container().className).not.toContain("max-w-[880px]");
     expect(container().className).not.toContain("max-w-[1680px]");
     expect(viewport().getAttribute("data-extension-page-viewport")).toBe("full");

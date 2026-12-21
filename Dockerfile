@@ -51,6 +51,7 @@ COPY web/ ./
 # The Web build packages its matching extension for Settings.
 COPY browser-extension/ /src/browser-extension/
 COPY server/go.mod server/go.sum /src/server/
+COPY server/extensions/ /src/server/extensions/
 COPY sdk/go/ /src/sdk/go/
 COPY server/internal/passwordpake/ /src/server/internal/passwordpake/
 COPY server/cmd/password-wasm/ /src/server/cmd/password-wasm/
@@ -85,6 +86,8 @@ WORKDIR /src/server
 # The extension SDK's wire types (sdk/go): server/go.mod replaces the module with ../sdk/go.
 COPY sdk/go/ /src/sdk/go/
 COPY server/go.mod server/go.sum ./
+# The local replacements in server/go.mod must be present when Go resolves the module graph.
+COPY server/extensions/ /src/server/extensions/
 RUN go mod download
 COPY server/ ./
 COPY --from=web /src/web/dist/ internal/hub/webdist/

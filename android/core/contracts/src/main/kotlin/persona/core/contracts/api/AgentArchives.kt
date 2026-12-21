@@ -9,6 +9,9 @@ interface AgentArchives {
     /** In a merged list, capability belongs to the session's own hub. */
     fun supports(key: SessionKey): Boolean = supported
     suspend fun list(): List<Session>
+    /** Archived Agent sessions for one computer (`machine_id`), or all computers when null. */
+    suspend fun list(machineId: String?): List<Session> =
+        if (machineId == null) list() else list().filter { it.machineId == machineId }
     suspend fun archive(key: SessionKey)
     suspend fun restore(key: SessionKey)
 

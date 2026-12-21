@@ -1,5 +1,11 @@
 # HarmonyOS client lessons
 
+## Check every Live View publisher
+
+The quick command preview and recording updates can publish independently of the session list. Check the saved
+switch in each path and test that disabling it still lets the system remove existing views. A missing preference
+must leave publishing off. Keep the lock screen detail choice when the switch changes.
+
 ## Preserve the Hub name across socket family selection
 
 A DNS name can resolve exclusively to IPv6. On API 26, select the TCP family from the resolved numeric peer.

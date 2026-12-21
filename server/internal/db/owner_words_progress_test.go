@@ -228,3 +228,86 @@ func TestListTaskWorkspaceProgressBatch(t *testing.T) {
 		t.Fatalf("unexpected row for pure core task: %+v", got["todo_no_ws"])
 	}
 }
+
+// A task's own progress survives the source. Its links and per-line responses do
+// not, even if an earlier run finishes after deletion or retention cleanup.
+func TestOwnerWordsProgressSourceLifetime(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	cut := time.Now().UTC().Truncate(time.Second).Add(-30 * 24 * time.Hour)
+	for i, src := range []struct{ machine, session string }{
+		{"other", "chat"}, {"hub", "other"}, {"hub", "chat"},
+	} {
+		ok, err := d.PutOwnerUtterance(ctx, OwnerUtteranceRow{MachineID: src.machine, SessionID: src.session,
+			ItemID: "message", At: cut.Add(time.Duration(i-1) * time.Microsecond), Text: "Check the itinerary",
+			Channel: UtteranceChannelPersona, Source: UtteranceSourceOwnerApp})
+		if err != nil || !ok {
+			t.Fatalf("put %v: %v, %v", src, ok, err)
+		}
+	}
+	q := OwnerUtteranceQuery{Since: cut.Add(-time.Hour), Until: cut.Add(time.Hour), Limit: 10}
+	rows, err := d.OwnerUtterances(ctx, q)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("sources: %v, %v", rows, err)
+	}
+	const task = "todo_trip"
+	write := ProgressWrite{TaskID: task, Progress: &TaskProgressRow{Summary: "Checking", State: ProgressWorking, At: cut, RunID: "first"}}
+	for _, row := range rows {
+		if err := d.CorrectOwnerUtterance(ctx, OwnerUtteranceCorrection{ID: row.ID, TaskID: task, Corrected: "task:" + task, At: cut}); err != nil {
+			t.Fatal(err)
+		}
+		write.Responses = append(write.Responses, UtteranceResponseRow{UtteranceID: row.ID, Summary: "Checking", Kind: ResponseAnswered, RunID: "first", UpdatedAt: cut})
+	}
+	if err := d.WriteProgress(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DropOwnerUtterances(ctx, "hub", "chat"); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := d.ProgressLines(ctx, []string{task}, q.Since, 10)
+	if err != nil || len(lines) != 2 || lines[0].ID != rows[0].ID || lines[1].ID != rows[1].ID {
+		t.Fatalf("delete must match both machine and session: %+v, %v", lines, err)
+	}
+	if err := d.PruneOwnerUtterances(ctx, cut); err != nil {
+		t.Fatal(err)
+	}
+	ids := []int64{rows[0].ID, rows[1].ID, rows[2].ID}
+	for _, scope := range []string{"", task, "other"} {
+		kept, err := d.RetainedOwnerUtterances(ctx, ids, scope)
+		if err != nil || kept[ids[0]] || kept[ids[2]] || kept[ids[1]] != (scope != "other") {
+			t.Fatalf("retained for %q: %v, %v", scope, kept, err)
+		}
+	}
+	write.Progress.Summary = "Changed"
+	write.Responses[1].RunID = "late"
+	for _, gone := range []int{0, 2} {
+		late := write
+		late.Responses = []UtteranceResponseRow{write.Responses[1], write.Responses[gone]}
+		if err := d.WriteProgress(ctx, late); !errors.Is(err, ErrUtteranceMissing) {
+			t.Fatalf("late write for %d: %v", gone, err)
+		}
+		var refs int
+		if err := d.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM task_workspace_utterances WHERE utterance_id = $1)
+			+ (SELECT count(*) FROM utterance_responses WHERE utterance_id = $1)`, rows[gone].ID).Scan(&refs); err != nil || refs != 0 {
+			t.Fatalf("stale references for %d: %d, %v", gone, refs, err)
+		}
+	}
+	lines, err = d.ProgressLines(ctx, []string{task}, q.Since, 10)
+	if err != nil || len(lines) != 1 || !lines[0].At.Equal(cut) || lines[0].Response.RunID != "first" {
+		t.Fatalf("line at cutoff: %+v, %v", lines, err)
+	}
+	saved, err := d.ListTaskWorkspaceProgress(ctx, []string{task})
+	if err != nil || saved[task].ProgressSummary != "Checking" {
+		t.Fatalf("task progress: %+v, %v", saved, err)
+	}
+
+	// Revoking a task attachment also invalidates a result still in flight.
+	id := rows[1].ID
+	if err := d.CorrectOwnerUtterance(ctx, OwnerUtteranceCorrection{ID: id, TaskID: "todo_other", Corrected: "task:todo_other", At: cut}); err != nil {
+		t.Fatal(err)
+	}
+	write.Responses = write.Responses[1:2]
+	if err := d.WriteProgress(ctx, write); !errors.Is(err, ErrUtteranceMissing) {
+		t.Fatalf("old task still wrote a response after reassignment: %v", err)
+	}
+}

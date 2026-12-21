@@ -7,13 +7,20 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../../lib/types";
 
-const hub = vi.hoisted(() => ({ fetched: [] as unknown[], state: { assistant: null as unknown, sessions: {} as Record<string, unknown[]> } }));
+const hub = vi.hoisted(() => ({
+  fetched: [] as unknown[],
+  tasks: [] as unknown[],
+  runs: [] as unknown[],
+  state: { assistant: null as unknown, sessions: {} as Record<string, unknown[]>, conn: "connecting" as "connecting" | "online" },
+}));
 vi.mock("../../lib/api", async (original) => {
   const real = await original<typeof import("../../lib/api")>();
   return {
     ...real,
     api: vi.fn(async (path: string) => {
       if (path === "/assistant?archived=1") return { conversations: hub.fetched };
+      if (path === "/assistant/tasks") return { tasks: hub.tasks };
+      if (path === "/assistant/runs") return { runs: hub.runs };
       throw new real.ApiError(404, "not found", {});
     }),
   };
@@ -28,6 +35,7 @@ vi.mock("../../lib/store", async (original) => {
 });
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { History } from "./History";
+import { forgetTaskChatFallback } from "../../lib/task-chat-fallback";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -58,15 +66,19 @@ const menuOf = async (title: string) => {
 };
 
 beforeEach(() => {
+  forgetTaskChatFallback();
   const list = [conv("main"), conv("bg", { title: "后台督办", origin: "task" }), conv("morning", { origin: "task" }), conv("mine", { origin: "user" })];
   hub.fetched = list;
-  hub.state = { assistant: { machine_id: "server", main: "main", background_supervisor: "bg", conversations: list }, sessions: { server: list } };
+  hub.tasks = [];
+  hub.runs = [];
+  hub.state = { assistant: { machine_id: "server", main: "main", background_supervisor: "bg", conversations: list }, sessions: { server: list }, conn: "connecting" };
   host = document.createElement("div");
   document.body.append(host);
 });
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  forgetTaskChatFallback();
 });
 
 describe("全部对话's background supervisor (#5082)", () => {
@@ -120,5 +132,42 @@ describe("全部对话's filters and marks (#5195)", () => {
     hub.state = { ...hub.state, assistant: { ...(hub.state.assistant as object), conversations: list }, sessions: { server: list } };
     await mount();
     expect(mark("后台督办")?.getAttribute("data-origin-mark")).toBe("task");
+  });
+
+  it("marks and filters scheduled task chats from /assistant/tasks and /assistant/runs when the hub omits origin (#25038)", async () => {
+    const list = [
+      conv("main"),
+      conv("own-morning", { title: "晨间简报" }),
+      conv("run-old", { title: "早报历史" }),
+      conv("titled-old", { title: "1101 | 定时 | 每日巡检" }), // i18n-ignore
+      conv("continued", { title: "我自己的续聊" }),
+      conv("explicit-user", { title: "1102 | 定时 | 每日巡检", origin: "user" }), // i18n-ignore
+    ];
+    hub.fetched = list;
+    hub.tasks = [
+      { id: "t-morning", title: "每日巡检", run_session_id: "own-morning" },
+      { id: "t-cont", title: "续聊提醒", session_id: "continued", last_session_id: "continued" },
+    ];
+    hub.runs = [
+      { ref_id: "t-morning", session_id: "run-old" },
+      { ref_id: "t-cont", session_id: "continued" },
+    ];
+    hub.state = {
+      assistant: { machine_id: "server", main: "main", conversations: list },
+      sessions: { server: list },
+      conn: "online",
+    };
+    await mount();
+
+    expect(mark("晨间简报")?.getAttribute("data-origin-mark")).toBe("task");
+    expect(mark("早报历史")?.getAttribute("data-origin-mark")).toBe("task");
+    expect(mark("1101 | 定时 | 每日巡检")?.getAttribute("data-origin-mark")).toBe("task"); // i18n-ignore
+    expect(mark("我自己的续聊")).toBeNull();
+    expect(mark("1102 | 定时 | 每日巡检")).toBeNull(); // i18n-ignore
+
+    // Switching to the Scheduled filter lists only the fallback-recognized scheduled chats.
+    act(() => root.unmount());
+    await mount("task");
+    expect(titles()).toEqual(["晨间简报", "早报历史", "1101 | 定时 | 每日巡检"]); // i18n-ignore
   });
 });

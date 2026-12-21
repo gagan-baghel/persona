@@ -1,0 +1,7 @@
+{
+  "renamed_to": "Renamed to “{title}”",
+  "undo": "Undo",
+  "restored": "Original name restored",
+  "undo_failed": "Couldn't restore the original name: {error}",
+  "retry": "Try Again"
+}

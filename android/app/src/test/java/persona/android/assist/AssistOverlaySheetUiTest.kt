@@ -1,33 +1,40 @@
 package persona.android.assist
 
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import java.io.File
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -35,6 +42,7 @@ import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import persona.android.ui.ComponentActivityHostRule
 import persona.core.contracts.ModelPick
 import persona.core.contracts.SessionKey
@@ -918,6 +926,484 @@ class AssistOverlaySheetUiTest {
         assertTrue("Pill stays inside card bounds", attachedPillBounds.right <= cardBounds.right)
         assertTrue("Target and model do not overlap", attachedTargetBounds.right <= attachedModelBounds.left)
         assertTrue("Model label retains priority width over long title", attachedModelBounds.width > attachedTargetBounds.width)
+    }
+
+    @Test
+    @Config(application = Application::class, sdk = [35], qualifiers = "zh-w360dp-h780dp-xhdpi")
+    fun enlargedModelPickerSupportsLauncherFilterSearchFoldingRecentAndThinkingEffort() {
+        val sample = buildRichPickerFixture()
+        var dismissed = 0
+        var closedPicker = 0
+        var uiState by mutableStateOf(
+            AssistOverlayUiState(
+                invocationId = "inv-picker-ux",
+                captureStatus = AssistCaptureStatus.NotSupported,
+                hubStatus = AssistHubStatus.Ready,
+                modelPickerOpen = true,
+                availableConversations = sample.conversations,
+                modelCatalog = sample.catalog,
+                modelEffortSpecs = sample.effortSpecs,
+                recentModels = sample.recentModels,
+            ),
+        )
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                AssistOverlaySheet(
+                    ui = uiState,
+                    onDraftChange = {},
+                    onDictationHeard = {},
+                    onNotice = {},
+                    onAttachScreen = {},
+                    onRemoveScreen = {},
+                    onCloseModelPicker = {
+                        closedPicker++
+                        uiState = uiState.copy(modelPickerOpen = false)
+                    },
+                    onSelectDefaultModel = {
+                        uiState = uiState.copy(modelChoice = DigitalAssistantModelChoice(), modelPickerOpen = false)
+                    },
+                    onSelectModel = { picked ->
+                        uiState = uiState.copy(modelChoice = picked, modelPickerOpen = false)
+                    },
+                    onSelectModelKeepOpen = { picked ->
+                        uiState = uiState.copy(modelChoice = picked)
+                    },
+                    onSelectModelEffort = { picked ->
+                        uiState = uiState.copy(modelChoice = picked)
+                    },
+                    onSend = {},
+                    onOpenInPersona = {},
+                    onDismiss = { dismissed++ },
+                )
+            }
+        }
+
+        val rootBounds = rule.onNodeWithTag("assist-overlay-root").getUnclippedBoundsInRoot()
+        val pickerBounds = rule.onNodeWithTag("assist-model-picker").getUnclippedBoundsInRoot()
+        val composerBounds = rule.onNodeWithTag("assist-composer-island").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Collapsed model picker should use enlarged viewport (~65-72% of screen), got ${pickerBounds.height} / ${rootBounds.height}",
+            pickerBounds.height >= rootBounds.height * 0.60f,
+        )
+        assertTrue("Picker must sit cleanly above composer without overlap", pickerBounds.bottom <= composerBounds.top)
+
+        // Launcher filter chips (>1 launchers) and search bar (>=8 models) both render.
+        rule.onNodeWithTag("assist-model-launcher-strip").assertExists()
+        rule.onNodeWithTag("assist-model-launcher-all").assertExists().assertIsSelected()
+        rule.onNodeWithTag("assist-model-launcher-opencode").assertExists()
+        rule.onNodeWithTag("assist-model-launcher-agy").assertExists()
+        rule.onNodeWithTag("assist-model-launcher-claude").assertExists()
+        rule.onNodeWithTag("assist-model-search").assertExists()
+        rule.onNodeWithTag("assist-model-recent-section").assertExists()
+
+        // Default selection has no thinking effort bar.
+        rule.onNodeWithTag("assist-model-effort-strip").assertDoesNotExist()
+
+        // Verify at least 7 model rows are simultaneously visible on 360x780dp.
+        val listBounds = rule.onNodeWithTag("assist-model-list").getUnclippedBoundsInRoot()
+        val visibleTags = listOf(
+            "assist-model-option-default",
+            "assist-model-recent-0",
+            "assist-model-recent-1",
+            "assist-model-option-opencode-google-ai-plan/gemini-4-neon",
+            "assist-model-option-opencode-opencode-go/kimi-k2.5",
+            "assist-model-option-opencode-opencode-go/glm-5",
+            "assist-model-option-opencode-openai/gpt-5.3-codex",
+            "assist-model-option-opencode-deepseek/deepseek-r1",
+            "assist-model-option-opencode-anthropic/claude-sonnet-4-5",
+            "assist-model-option-opencode-opencode-go/pilot-no-effort",
+        ).count { tag ->
+            runCatching {
+                val b = rule.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+                b.bottom > listBounds.top && b.top < listBounds.bottom
+            }.getOrDefault(false)
+        }
+        assertTrue("Enlarged picker should display >= 7 rows at once on 360x780dp, got $visibleTags", visibleTags >= 7)
+
+        // Switch launcher chip to Antigravity: 4 sibling gemini-4-neon-* variants fold into 1 friendly row.
+        rule.onNodeWithTag("assist-model-launcher-agy").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assist-model-launcher-agy").assertIsSelected()
+        rule.onNodeWithTag("assist-model-option-agy-gemini-4-neon").assertExists()
+        rule.onNodeWithTag("assist-model-option-agy-gemini-4-neon-low").assertDoesNotExist()
+        rule.onNodeWithTag("assist-model-option-agy-gemini-4-neon-xhigh").assertDoesNotExist()
+        rule.onNodeWithText("Gemini 4 Neon").assertExists()
+
+        // Selecting folded Gemini 4 Neon keeps picker open and reveals Thinking effort chips.
+        rule.onNodeWithTag("assist-model-option-agy-gemini-4-neon").performClick()
+        rule.waitForIdle()
+        assertTrue("Selecting multi-effort model keeps picker open for effort selection", uiState.modelPickerOpen)
+        rule.onNodeWithTag("assist-model-effort-strip").assertExists()
+        rule.onNodeWithTag("assist-effort-option-low").assertExists()
+        rule.onNodeWithTag("assist-effort-option-medium").assertExists().assertIsSelected()
+        rule.onNodeWithTag("assist-effort-option-high").assertExists()
+        rule.onNodeWithTag("assist-effort-option-xhigh").assertExists()
+
+        // Picking High effort updates immediately and reflects localized label in bottom pill.
+        rule.onNodeWithTag("assist-effort-option-high").performClick()
+        rule.waitForIdle()
+        assertEquals(ModelPick("agy", "gemini-4-neon-high", effort = "high"), uiState.modelChoice.pick)
+        rule.onNodeWithTag("assist-effort-option-high").assertIsSelected()
+        rule.onNodeWithTag("assist-model-label", useUnmergedTree = true).assertTextEquals("Gemini 4 Neon · 高")
+
+        // Switch back to All and search by provider prefix; focusing/typing/clearing must NOT dismiss picker or overlay.
+        rule.onNodeWithTag("assist-model-launcher-all").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assist-model-search-input").performClick()
+        rule.onNodeWithTag("assist-model-search-input").performTextInput("pilot-no-effort")
+        rule.waitForIdle()
+        assertEquals(0, dismissed)
+        assertEquals(0, closedPicker)
+        assertTrue(uiState.modelPickerOpen)
+        rule.onNodeWithTag("assist-model-option-opencode-opencode-go/pilot-no-effort").assertExists()
+        rule.onNodeWithTag("assist-model-option-opencode-openai/gpt-5.3-codex").assertDoesNotExist()
+
+        // Selecting no-effort pilot model passes null effort and hides thinking effort bar when reopened.
+        rule.onNodeWithTag("assist-model-option-opencode-opencode-go/pilot-no-effort").performClick()
+        rule.waitForIdle()
+        assertEquals(ModelPick("opencode", "opencode-go/pilot-no-effort", effort = null), uiState.modelChoice.pick)
+        assertNull(uiState.modelChoice.pick?.effort)
+
+        rule.runOnIdle { uiState = uiState.copy(modelPickerOpen = true) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("assist-model-effort-strip").assertDoesNotExist()
+        rule.onNodeWithTag("assist-model-search-clear").assertDoesNotExist()
+
+        // Typing then tapping clear button restores full list without closing.
+        rule.onNodeWithTag("assist-model-search-input").performTextInput("google-ai-plan")
+        rule.waitForIdle()
+        rule.onNodeWithTag("assist-model-search-clear").assertExists().performClick()
+        rule.waitForIdle()
+        assertEquals(0, dismissed)
+        assertTrue(uiState.modelPickerOpen)
+        rule.onNodeWithTag("assist-model-option-default").assertExists()
+    }
+
+    @Test
+    @Config(application = Application::class, sdk = [35], qualifiers = "en-w360dp-h640dp-xhdpi")
+    fun compactViewportHidesOptionalFilterAndSearchBelowThresholdAndPreventsClipping() {
+        val smallCatalog = DigitalAssistantModelCatalog(
+            groups = listOf(
+                DigitalAssistantModelGroup(
+                    launcher = "claude",
+                    title = "Claude Code",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("claude", "claude-sonnet-4-5", effort = "high"),
+                            modelLabel = "Sonnet 4.5",
+                            launcherLabel = "Claude Code",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("claude", "claude-haiku-4-5"),
+                            modelLabel = "Haiku 4.5",
+                            launcherLabel = "Claude Code",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val specs = mapOf(
+            AssistModelMetaKey("claude", "claude-sonnet-4-5") to AssistModelEffortSpec(
+                efforts = listOf("low", "medium", "high", "max"),
+                defaultEffort = "high",
+            ),
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = true, reduceMotion = true, style = AppStyle.Glass) {
+                AssistOverlaySheet(
+                    ui = AssistOverlayUiState(
+                        invocationId = "inv-compact-640",
+                        captureStatus = AssistCaptureStatus.Available,
+                        hubStatus = AssistHubStatus.Ready,
+                        modelPickerOpen = true,
+                        modelChoice = DigitalAssistantModelChoice(
+                            pick = ModelPick("claude", "claude-sonnet-4-5", effort = "high"),
+                            modelLabel = "Sonnet 4.5",
+                            launcherLabel = "Claude Code",
+                        ),
+                        modelCatalog = smallCatalog,
+                        modelEffortSpecs = specs,
+                        turns = listOf(
+                            AssistOverlayTurn(id = "u1", fromUser = true, text = "Summarize this"),
+                            AssistOverlayTurn(id = "a1", fromUser = false, text = "Here is a brief summary."),
+                        ),
+                    ),
+                    onDraftChange = {},
+                    onDictationHeard = {},
+                    onNotice = {},
+                    onAttachScreen = {},
+                    onRemoveScreen = {},
+                    onSend = {},
+                    onOpenInPersona = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Single launcher (<2) hides launcher chip strip; <8 models hides search bar.
+        rule.onNodeWithTag("assist-model-launcher-strip").assertDoesNotExist()
+        rule.onNodeWithTag("assist-model-search").assertDoesNotExist()
+
+        // Single-ID multi-effort model exposes Default + all supported levels.
+        rule.onNodeWithTag("assist-model-effort-strip").assertExists()
+        rule.onNodeWithTag("assist-effort-option-default").assertExists()
+        rule.onNodeWithTag("assist-effort-option-max").assertExists()
+        rule.onNodeWithTag("assist-model-label", useUnmergedTree = true).assertTextEquals("Sonnet 4.5 · High")
+
+        // Expanded reply + open picker + composer all remain inside 360x640dp viewport without clipping.
+        val rootBounds = rule.onNodeWithTag("assist-overlay-root").getUnclippedBoundsInRoot()
+        val replyBounds = rule.onNodeWithTag("assist-reply-island").getUnclippedBoundsInRoot()
+        val pickerBounds = rule.onNodeWithTag("assist-model-picker").getUnclippedBoundsInRoot()
+        val composerBounds = rule.onNodeWithTag("assist-composer-island").getUnclippedBoundsInRoot()
+        val sendBounds = rule.onNodeWithTag("assist-send-button").getUnclippedBoundsInRoot()
+        assertTrue("Reply card stays inside viewport", replyBounds.top >= rootBounds.top)
+        assertTrue("Picker sits below reply card", pickerBounds.top >= replyBounds.bottom)
+        assertTrue("Composer sits below picker", composerBounds.top >= pickerBounds.bottom)
+        assertTrue("Send button stays inside viewport", sendBounds.bottom <= rootBounds.bottom && sendBounds.height >= 44.dp)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(application = Application::class, sdk = [35], qualifiers = "zh-w360dp-h780dp-xhdpi")
+    fun captureAssistModelPicker360dpLightAndDarkScreenshots() {
+        val shotsDirPath = (System.getenv("ASSIST_OVERLAY_SHOTS_DIR")
+            ?: System.getProperty("persona.shots"))?.trim().orEmpty()
+        if (shotsDirPath.isEmpty()) return
+        val outDir = File(shotsDirPath).apply { mkdirs() }
+        val sample = buildRichPickerFixture()
+        val neonHigh = DigitalAssistantModelChoice(
+            pick = ModelPick("agy", "gemini-4-neon-high", effort = "high"),
+            modelLabel = "Gemini 4 Neon",
+            launcherLabel = "Antigravity",
+        )
+        val pilotNoEffort = DigitalAssistantModelChoice(
+            pick = ModelPick("opencode", "opencode-go/pilot-no-effort", effort = null),
+            modelLabel = "Pilot Fast",
+            launcherLabel = "OpenCode",
+        )
+        var darkTheme by mutableStateOf(false)
+        var uiState by mutableStateOf(
+            AssistOverlayUiState(
+                invocationId = "inv-shots",
+                captureStatus = AssistCaptureStatus.Available,
+                hubStatus = AssistHubStatus.Ready,
+                modelPickerOpen = true,
+                availableConversations = sample.conversations,
+                modelChoice = neonHigh,
+                modelCatalog = sample.catalog,
+                modelEffortSpecs = sample.effortSpecs,
+                recentModels = sample.recentModels,
+            ),
+        )
+
+        rule.setContent {
+            PersonaTheme(darkTheme = darkTheme, reduceMotion = true, style = AppStyle.Glass) {
+                AssistOverlaySheet(
+                    ui = uiState,
+                    onDraftChange = {},
+                    onDictationHeard = {},
+                    onNotice = {},
+                    onAttachScreen = {},
+                    onRemoveScreen = {},
+                    onSelectModel = { uiState = uiState.copy(modelChoice = it) },
+                    onSelectModelKeepOpen = { uiState = uiState.copy(modelChoice = it) },
+                    onSelectModelEffort = { uiState = uiState.copy(modelChoice = it) },
+                    onSend = {},
+                    onOpenInPersona = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        fun save(name: String) {
+            rule.mainClock.advanceTimeBy(450L)
+            rule.waitForIdle()
+            val bmp = rule.onNodeWithTag("assist-overlay-root").captureToImage().asAndroidBitmap()
+            File(outDir, "$name.png").outputStream().use {
+                assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+
+        for (dark in listOf(false, true)) {
+            val mode = if (dark) "dark" else "light"
+            rule.runOnIdle {
+                darkTheme = dark
+                uiState = uiState.copy(
+                    modelChoice = neonHigh,
+                    turns = emptyList(),
+                )
+            }
+            rule.waitForIdle()
+            rule.onNodeWithTag("assist-model-launcher-all").performClick()
+            save("assist-picker-multi-effort-$mode")
+
+            // Launcher filter chip switched to OpenCode.
+            rule.onNodeWithTag("assist-model-launcher-opencode").performClick()
+            save("assist-picker-launcher-filter-$mode")
+
+            // Search filtered state.
+            rule.onNodeWithTag("assist-model-launcher-all").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithTag("assist-model-search-input").performClick()
+            rule.onNodeWithTag("assist-model-search-input").performTextInput("google-ai-plan")
+            save("assist-picker-search-$mode")
+            rule.onNodeWithTag("assist-model-search-clear").performClick()
+            rule.waitForIdle()
+
+            // Model without thinking efforts -> effort bar automatically hidden.
+            rule.runOnIdle { uiState = uiState.copy(modelChoice = pilotNoEffort) }
+            save("assist-picker-no-effort-hidden-$mode")
+
+            // Compact expanded state with reply card + open picker.
+            rule.runOnIdle {
+                uiState = uiState.copy(
+                    modelChoice = neonHigh,
+                    turns = listOf(
+                        AssistOverlayTurn(id = "u1", fromUser = true, text = "帮我对比这两个方案的优缺点"),
+                        AssistOverlayTurn(id = "a1", fromUser = false, text = "方案 A 更轻量，方案 B 扩展性更强。"),
+                    ),
+                )
+            }
+            save("assist-picker-expanded-compact-$mode")
+        }
+    }
+
+    private data class RichPickerFixture(
+        val conversations: List<AssistConversationOption>,
+        val catalog: DigitalAssistantModelCatalog,
+        val effortSpecs: Map<AssistModelMetaKey, AssistModelEffortSpec>,
+        val recentModels: List<DigitalAssistantModelChoice>,
+    )
+
+    private fun buildRichPickerFixture(): RichPickerFixture {
+        val conversations = listOf(
+            AssistConversationOption(SessionKey("m1", "conv-a"), "旅行规划"),
+            AssistConversationOption(SessionKey("m1", "conv-b"), "预算清单"),
+        )
+        val catalog = DigitalAssistantModelCatalog(
+            groups = listOf(
+                DigitalAssistantModelGroup(
+                    launcher = "opencode",
+                    title = "OpenCode",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "high"),
+                            modelLabel = "google-ai-plan/gemini-4-neon",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "opencode-go/kimi-k2.5"),
+                            modelLabel = "opencode-go/kimi-k2.5",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "opencode-go/glm-5"),
+                            modelLabel = "opencode-go/glm-5",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "openai/gpt-5.3-codex", effort = "medium"),
+                            modelLabel = "openai/gpt-5.3-codex",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "deepseek/deepseek-r1"),
+                            modelLabel = "deepseek/deepseek-r1",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "anthropic/claude-sonnet-4-5"),
+                            modelLabel = "anthropic/claude-sonnet-4-5",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "opencode-go/pilot-no-effort"),
+                            modelLabel = "Pilot Fast",
+                            launcherLabel = "OpenCode",
+                        ),
+                    ),
+                ),
+                DigitalAssistantModelGroup(
+                    launcher = "agy",
+                    title = "Antigravity",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("agy", "gemini-4-neon-low", effort = "low"),
+                            modelLabel = "Gemini 4 Neon (Low)",
+                            launcherLabel = "Antigravity",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("agy", "gemini-4-neon-medium", effort = "medium"),
+                            modelLabel = "Gemini 4 Neon (Medium)",
+                            launcherLabel = "Antigravity",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("agy", "gemini-4-neon-high", effort = "high"),
+                            modelLabel = "Gemini 4 Neon (High)",
+                            launcherLabel = "Antigravity",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("agy", "gemini-4-neon-xhigh", effort = "xhigh"),
+                            modelLabel = "Gemini 4 Neon (XHigh)",
+                            launcherLabel = "Antigravity",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("agy", "gemini-2.5-flash"),
+                            modelLabel = "Gemini 2.5 Flash",
+                            launcherLabel = "Antigravity",
+                        ),
+                    ),
+                ),
+                DigitalAssistantModelGroup(
+                    launcher = "claude",
+                    title = "Claude Code",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("claude", "claude-opus-4-6", effort = "high"),
+                            modelLabel = "Claude Opus 4.6",
+                            launcherLabel = "Claude Code",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("claude", "claude-sonnet-4-5", effort = "medium"),
+                            modelLabel = "Claude Sonnet 4.5",
+                            launcherLabel = "Claude Code",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val effortSpecs = mapOf(
+            AssistModelMetaKey("opencode", "google-ai-plan/gemini-4-neon") to AssistModelEffortSpec(
+                efforts = listOf("low", "medium", "high", "xhigh"),
+                defaultEffort = "high",
+            ),
+            AssistModelMetaKey("opencode", "openai/gpt-5.3-codex") to AssistModelEffortSpec(
+                efforts = listOf("low", "medium", "high", "xhigh"),
+                defaultEffort = "medium",
+            ),
+            AssistModelMetaKey("opencode", "opencode-go/pilot-no-effort") to AssistModelEffortSpec(
+                efforts = emptyList(),
+                explicitNoEfforts = true,
+            ),
+            AssistModelMetaKey("claude", "claude-opus-4-6") to AssistModelEffortSpec(
+                efforts = listOf("low", "medium", "high", "max"),
+                defaultEffort = "high",
+            ),
+        )
+        val recent = listOf(
+            DigitalAssistantModelChoice(
+                pick = ModelPick("agy", "gemini-4-neon-high", effort = "high"),
+                modelLabel = "Gemini 4 Neon",
+                launcherLabel = "Antigravity",
+            ),
+            DigitalAssistantModelChoice(
+                pick = ModelPick("claude", "claude-opus-4-6", effort = "high"),
+                modelLabel = "Opus 4.6",
+                launcherLabel = "Claude Code",
+            ),
+        )
+        return RichPickerFixture(conversations, catalog, effortSpecs, recent)
     }
 
     private class FakeDictationController : AssistDictationController {

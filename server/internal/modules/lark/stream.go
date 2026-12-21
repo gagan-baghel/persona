@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/botcodec"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -56,7 +57,7 @@ func (k *cardKit) next(now time.Time) int64 {
 // liveElement is the card's element the words go in, nil when it has none.
 func liveElement(c *botcard.Card) map[string]any {
 	for _, el := range c.Body.Elements {
-		if m, ok := el.(map[string]any); ok && m["element_id"] == botcard.ProgressLiveID {
+		if m, ok := el.(map[string]any); ok && m["element_id"] == progressLiveID {
 			return m
 		}
 	}
@@ -112,7 +113,7 @@ func (f feishuSink) kitPost(ctx context.Context, r *channel.Run, prog *runLive, 
 		s.t.mu.Unlock()
 		return "", nil, false
 	}
-	mid, err = s.botPostContent(ctx, to, r.ReplyTo, botcard.CardEntityContent(made.CardID), "", "")
+	mid, err = s.botPostContent(ctx, to, r.ReplyTo, botcodec.CardEntityContent(made.CardID), "", "")
 	if err != nil {
 		return "", err, true
 	}
@@ -161,7 +162,7 @@ func (f feishuSink) kitProgress(ctx context.Context, r *channel.Run, prog *runLi
 	}
 	if words != "" && words != k.streamed {
 		err := f.kitWrite(ctx, k, assistantwire.FeishuCardStream, func(seq int64) map[string]any {
-			return map[string]any{"card_id": k.id, "element": botcard.ProgressLiveID, "text": words, "sequence": seq}
+			return map[string]any{"card_id": k.id, "element": progressLiveID, "text": words, "sequence": seq}
 		})
 		if err != nil {
 			return f.kitFailed(k, err)

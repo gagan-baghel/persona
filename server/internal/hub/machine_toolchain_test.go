@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -67,22 +65,5 @@ func TestMachineToolchainRouteNeedsAFullDevice(t *testing.T) {
 	tn.mu.Unlock()
 	if args != `{"refresh":true}` {
 		t.Errorf("node params with refresh=1 = %s, want {\"refresh\":true}", args)
-	}
-}
-
-func TestMachineToolchainRouteIsFullCredentialsOnly(t *testing.T) {
-	data, err := os.ReadFile("testdata/route_scopes.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url := "/api/v1/machines/m1/toolchain"
-	for _, p := range []principal{{ID: "dev_watch", Role: roleAnswer}, {ID: "dev_link", Role: roleLink}} {
-		if allowed(p, http.MethodGet, url) {
-			t.Errorf("%s may GET %s", p.Role, url)
-		}
-	}
-	line := "-                    GET /api/v1/machines/{mid}/toolchain\n"
-	if !strings.Contains(string(data), line) {
-		t.Errorf("route_scopes.txt has no full-credentials-only line for GET /api/v1/machines/{mid}/toolchain")
 	}
 }

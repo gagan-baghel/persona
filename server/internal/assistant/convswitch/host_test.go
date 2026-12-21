@@ -6,12 +6,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
-	"github.com/nwverse/persona/server/internal/assistant/ports"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,47 +19,32 @@ type fakeHost struct {
 
 var errNoFake = errors.New("convswitch test: not faked")
 
-func (fakeHost) AccessibleConversation(context.Context, string, string) (proto.Session, error) {
-	return proto.Session{}, errNoFake
-}
-
 func (fakeHost) AccessibleConversationOnMachine(context.Context, string, string, string) (proto.Session, error) {
 	return proto.Session{}, errNoFake
 }
 
-func (fakeHost) AfterLogicalSwitchCancel(context.Context, ports.LogicalSwitchStore, string, string) {}
-
-func (fakeHost) BeginLogicalSwitch(context.Context, string, string, LogicalSwitchRequest) (any, error) {
-	return nil, errNoFake
-}
-
-func (fakeHost) BlockedInput(context.Context, ports.LogicalSwitchStore, *db.LogicalConversation) *db.ConversationInput {
-	return nil
-}
+func (fakeHost) ConversationSwitch() ConversationSwitch { return nil }
 
 func (fakeHost) ConfirmOutbound(context.Context, string, string, string, string, string, json.RawMessage) (bool, string, error) {
 	return false, "", errNoFake
 }
 
-func (fakeHost) ConversationSwitchBusy(string, string, proto.Session) bool { return false }
+func (fakeHost) ConversationSwitchBlocked(string, string, proto.Session, bool) (bool, bool) {
+	return false, false
+}
 
 func (fakeHost) DirectionMachine(context.Context, string) string { return "" }
 
-func (fakeHost) ExecutionNow(string, proto.Session, *db.LogicalConversation) models.ConversationExecution {
-	return models.ConversationExecution{}
+func (fakeHost) LimitFallbackStatus(context.Context, ConversationSwitchItem, proto.Session, ConversationSwitchFallback) (bool, bool) {
+	return false, false
 }
 
-func (fakeHost) FailoverEligibleOffline(context.Context, string, string) bool { return false }
-
-func (fakeHost) FallbacksLocked(context.Context, *ConversationSwitchState, time.Time) bool {
-	return false
+func (h fakeHost) AutoFresh() RotationPolicy { return h }
+func (fakeHost) Valid(context.Context, ConversationSwitchState, ConversationSwitchItem, ConversationSwitchAutoFresh) bool {
+	return true
 }
-
-func (fakeHost) GatewayFallbackStillStopped(context.Context, string, string, proto.Session, time.Time) bool {
-	return false
-}
-
-func (fakeHost) HistoryWake() {}
+func (fakeHost) Committed(ConversationSwitchBatch) {}
+func (fakeHost) HistoryWake()                      {}
 
 func (fakeHost) KnownSpace(context.Context, string) (string, error) { return "", nil }
 
@@ -75,9 +56,7 @@ func (fakeHost) LogicalChanged() {}
 
 func (fakeHost) MachineID(context.Context) string { return "" }
 
-func (fakeHost) MachinePhysicallyOffline(context.Context, string) bool { return false }
-
-func (fakeHost) Models() *models.Component { return nil }
+func (fakeHost) Models() SwitchModels { return nil }
 
 func (fakeHost) Refusal(_ context.Context, code string) error { return errors.New(code) }
 

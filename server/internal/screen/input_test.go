@@ -255,3 +255,46 @@ func TestColorlessAllocatesNothing(t *testing.T) {
 		t.Fatalf("colorless allocates %v times per call, want 0", n)
 	}
 }
+
+// Claude Code 2.1.348 draws its suggestion in a grey foreground, not dim (#33511): read from a herdr pane on a light
+// theme. Typing replaces it whole, so a box holding only the suggestion takes a message; what the user typed, a typed
+// prefix of the suggestion, and a suggestion taken with Tab and then edited are drafts.
+func TestGreySuggestion(t *testing.T) {
+	for _, c := range []struct {
+		name, code, suggestion, text string
+	}{
+		{"claude-2.1.348-suggestion-33511.ansi", "", "run add.py with 2 and 3", ""},
+		{"claude-2.1.348-typed-33511.ansi", InputDraft, "", "fix it"},
+		{"claude-2.1.348-prefix-33511.ansi", InputDraft, "", "run add"},
+		{"claude-2.1.348-accepted-33511.ansi", InputDraft, "", "run add.py with 2 and 3"},
+		{"claude-2.1.348-edited-33511.ansi", InputDraft, "", "run add.py with 2 and 34"},
+	} {
+		code, in := CheckClaude(fixture(t, c.name))
+		if code != c.code || in.Suggestion != c.suggestion || code != "" && in.Text != c.text {
+			t.Errorf("%s: code %q suggestion %q text %q", c.name, code, in.Suggestion, in.Text)
+		}
+	}
+	rule := "\x1b[0m\x1b[38;2;138;138;138m────────────────────\x1b[0m"
+	box := func(row string) string { return rule + "\n" + row + "\n" + rule + "\n  footer" }
+	for _, c := range []struct {
+		row   string
+		draft bool
+	}{
+		{"❯ \x1b[0m\x1b[38;2;153;153;153mrun tests\x1b[0m", false},     // a dark theme's grey
+		{"❯ \x1b[38;5;245mrun tests\x1b[0m", false},                    // 256-color grey ramp
+		{"❯ \x1b[38;5;102mrun tests\x1b[0m", false},                    // 256-color cube grey
+		{"❯ \x1b[90mrun tests\x1b[0m", false},                          // bright black
+		{"❯ \x1b[38:2::95:95:95mrun tests\x1b[0m", false},              // colon form
+		{"❯ \x1b[7mr\x1b[0m\x1b[38;2;95;95;95mun tests\x1b[0m", false}, // under Claude's cursor
+		{"❯ \x1b[38;2;255;255;255mrun tests\x1b[0m", true},             // white: a theme's text
+		{"❯ \x1b[38;2;0;0;0mrun tests\x1b[0m", true},                   // black
+		{"❯ \x1b[38;2;95;95;120mrun tests\x1b[0m", true},               // a hue, not grey
+		{"❯ \x1b[38;5;4mrun tests\x1b[0m", true},                       // a system color
+		{"❯ \x1b[38;2;95;95;95mrun\x1b[39m tests", true},               // grey reset mid-row: typed after it
+		{"❯ fix \x1b[38;2;95;95;95mthe build\x1b[0m", true},            // typed text before grey
+	} {
+		if in := ClaudeInput(box(c.row)); in.Draft != c.draft {
+			t.Errorf("%q: draft %v, want %v", c.row, in.Draft, c.draft)
+		}
+	}
+}

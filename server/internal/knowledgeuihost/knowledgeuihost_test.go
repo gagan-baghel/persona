@@ -7,7 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-// The module's four assistant tool names, as its module.json mcp_tools lists them.
+// The module's four assistant tool names, in their original order.
 var wantHistoryTools = []string{"kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume"}
 
 // Without a module provided there is no layer and no tool name; with one, New makes it for each host unless the switch

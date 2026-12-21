@@ -178,6 +178,7 @@ func (c *Conn) fetch(parent context.Context) {
 			c.mu.Lock()
 			if sameRunLocked() {
 				c.man.HistoryFill = m.HistoryFill
+				c.man.HistoryPageLimit = m.HistoryPageLimit
 			}
 			c.mu.Unlock()
 		} else {

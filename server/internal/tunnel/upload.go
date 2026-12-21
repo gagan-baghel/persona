@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/update"
 )
@@ -188,7 +189,8 @@ func install(r *bufio.Reader, exe string) error {
 	if out, err := exec.CommandContext(ctx, tmp, "version").CombinedOutput(); err != nil {
 		return fmt.Errorf("the new binary does not run here: %v %s", err, strings.TrimSpace(string(out)))
 	}
-	return os.Rename(tmp, exe)
+	// exe is the running node's own file: Windows refuses a rename over it, so it moves aside there first (#32712).
+	return nodeupdate.ReplaceProgram(tmp, exe)
 }
 
 // The owner's PID is present from creation through validation and rename, even

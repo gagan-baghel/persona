@@ -164,6 +164,40 @@ func (v VoiceAutoFixCode) Valid() bool {
 	return false
 }
 
+// VoiceLintObservationCode: anonymous telemetry-only observation code classifying raw or redundant entity identifier
+// presentation in outbound prose.
+// A value this side does not know keeps its raw string and is not Valid.
+type VoiceLintObservationCode string
+
+const (
+	VoiceLintObservationCodeREDUNDANTURLID      VoiceLintObservationCode = "REDUNDANT_URL_ID"
+	VoiceLintObservationCodeRAWINTERNALHANDLE   VoiceLintObservationCode = "RAW_INTERNAL_HANDLE"
+	VoiceLintObservationCodeBARELABELEDENTITYID VoiceLintObservationCode = "BARE_LABELED_ENTITY_ID"
+	VoiceLintObservationCodeBARENUMERICID       VoiceLintObservationCode = "BARE_NUMERIC_ID"
+	VoiceLintObservationCodeBAREMRREF           VoiceLintObservationCode = "BARE_MR_REF"
+	VoiceLintObservationCodeBUILDVERSION4PART   VoiceLintObservationCode = "BUILD_VERSION_4PART"
+)
+
+// VoiceLintObservationCodes are the values of VoiceLintObservationCode, in order.
+var VoiceLintObservationCodes = []VoiceLintObservationCode{VoiceLintObservationCodeREDUNDANTURLID, VoiceLintObservationCodeRAWINTERNALHANDLE, VoiceLintObservationCodeBARELABELEDENTITYID, VoiceLintObservationCodeBARENUMERICID, VoiceLintObservationCodeBAREMRREF, VoiceLintObservationCodeBUILDVERSION4PART}
+
+// Valid reports whether v is one of VoiceLintObservationCodes.
+func (v VoiceLintObservationCode) Valid() bool {
+	switch v {
+	case VoiceLintObservationCodeREDUNDANTURLID, VoiceLintObservationCodeRAWINTERNALHANDLE, VoiceLintObservationCodeBARELABELEDENTITYID, VoiceLintObservationCodeBARENUMERICID, VoiceLintObservationCodeBAREMRREF, VoiceLintObservationCodeBUILDVERSION4PART:
+		return true
+	}
+	return false
+}
+
+// VoiceLintObservation: anonymous telemetry-only count for one entity presentation observation code; carries no raw
+// matched identifier or prose.
+type VoiceLintObservation struct {
+	Code VoiceLintObservationCode `json:"code"`
+	// Number of occurrences of this observation code in the scanned text.
+	Count int `json:"count"`
+}
+
 // VoiceLintHardBlock: one blocking integrity or fact warning requiring owner review and explicit acknowledgement
 // before sending.
 type VoiceLintHardBlock struct {
@@ -193,11 +227,15 @@ type VoiceLintReport struct {
 	SoftHints []VoiceLintSoftHint `json:"soft_hints,omitempty"`
 	// Zero-semantic-risk mechanical formatting fixes already applied to the frozen draft before card presentation.
 	AutoFixes []VoiceAutoFixCode `json:"auto_fixes,omitempty"`
+	// Anonymous server-side telemetry observations for outbound entity presentation; omitted from approval-card wire
+	// payloads.
+	Observations []VoiceLintObservation `json:"observations,omitempty"`
 }
 
 // voiceLintDefs makes a value of each definition, for tests that read examples by definition name.
 var voiceLintDefs = map[string]func() any{
-	"VoiceLintHardBlock": func() any { return new(VoiceLintHardBlock) },
-	"VoiceLintSoftHint":  func() any { return new(VoiceLintSoftHint) },
-	"VoiceLintReport":    func() any { return new(VoiceLintReport) },
+	"VoiceLintObservation": func() any { return new(VoiceLintObservation) },
+	"VoiceLintHardBlock":   func() any { return new(VoiceLintHardBlock) },
+	"VoiceLintSoftHint":    func() any { return new(VoiceLintSoftHint) },
+	"VoiceLintReport":      func() any { return new(VoiceLintReport) },
 }

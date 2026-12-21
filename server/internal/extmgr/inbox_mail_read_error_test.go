@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/mailwire"
 )
 
@@ -76,11 +75,8 @@ type mailRoundWire struct {
 func newBrokenMailHub(t *testing.T, m Mail) *Manager {
 	t.Helper()
 	h := newTestManager(t)
-	h.connectors = connector.NewRegistry(nil)
 	h.mail = m
-	if err := h.addConnector(mailConnector{h: h}); err != nil {
-		t.Fatal(err)
-	}
+	registerMailFixture(t, h)
 	return h
 }
 

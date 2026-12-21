@@ -34,7 +34,6 @@ import (
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/quota"
@@ -52,6 +51,9 @@ import (
 // names, so the moved tests set and read them as they did. The Host is embedded nil: a method none of these tests
 // needs panics instead of answering a guess, and whoever moves the next test adds it here the same way.
 type serviceHostStub struct{ Host }
+
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (serviceHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
 
 type serviceHost struct {
 	serviceHostStub
@@ -95,8 +97,9 @@ type serviceHost struct {
 	checked   []string
 	checkWait func(ctx context.Context) error
 	// The hub's plugins app: the launcher presets and the extensions granted models.
-	presets   []LauncherPreset
-	modelExts []assistantwire.ModelExtension
+	presets       []LauncherPreset
+	modelExts     []assistantwire.ModelExtension
+	modelChannels func(json.RawMessage) (any, error)
 	// quotas: plugins.quota's answer by launcher name, a report or an error (none: no extension knows it)
 	quotas map[string]any
 	// ownModels: the test sets the hello's models itself, so it gets no fake model.
@@ -263,6 +266,7 @@ func discoveredTestService(t *testing.T) (*Component, *serviceHost) {
 	boxALaunchers := []proto.Launcher{
 		{Name: "claude", Source: "builtin", Agent: "claude"},
 		{Name: "codex", Source: "zshrc", Agent: "codex"},
+		{Name: "cursor", Source: "zshrc", Agent: "cursor", DisplayName: "Cursor"},
 		{Name: "agy", Source: "agy", Agent: "agy", BuiltinCompanion: true, Assistant: true},
 		{Name: "dsh", Source: "dsh", Agent: "dsh"},
 		{Name: "provider-a", Source: "dsh", Agent: "dsh"},
@@ -562,6 +566,25 @@ func (h *serviceHost) AppCall(_ context.Context, app, method string, params any,
 		res = map[string]any{"presets": h.presets}
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsVoice:
 		res = map[string]any{"plugins": nil}
+	case assistantwire.AppPlugins + " " + assistantwire.PluginsModelChannels:
+		answer := h.modelChannels
+		h.mu.Unlock()
+		if answer == nil {
+			return fmt.Errorf("unexpected %s %s", app, method)
+		}
+		raw, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		channels, err := answer(raw)
+		if err != nil {
+			return err
+		}
+		raw, err = json.Marshal(channels)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, out)
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsModels:
 		res = map[string]any{"extensions": h.modelExts}
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsNeedTriage:
@@ -579,6 +602,14 @@ func (h *serviceHost) AppCall(_ context.Context, app, method string, params any,
 }
 
 // The models' own Host methods, as the root's modelsHost answers them for its tests' Service.
+
+func (*serviceHost) AgyNodeConfigureCall(context.Context, string) (devicewire.NodeCall, bool) {
+	return devicewire.NodeCall{}, false
+}
+
+func (*serviceHost) BotmuxOwnerNodeCall(context.Context, string) (devicewire.NodeCall, bool) {
+	return devicewire.NodeCall{}, false
+}
 
 func (h *serviceHost) AssistantID() string { return "" }
 
@@ -828,18 +859,6 @@ func (h *serviceHost) ProfileChanged(context.Context) { h.c.InvalidateLauncherLi
 func (h *serviceHost) StartEventWrite(write func()) { go write() }
 
 func (h *serviceHost) HistoryTimeout() time.Duration { return 5 * time.Second }
-
-func (h *serviceHost) MissingCode(text string) string {
-	t := strings.ToLower(text)
-	switch {
-	case strings.Contains(t, "command not found: claude") || strings.Contains(t, "claude: command not found") ||
-		strings.Contains(t, "claude not found"):
-		return proto.CodeClaudeMissing
-	case strings.Contains(t, "command not found"):
-		return proto.CodeLauncherMissing
-	}
-	return ""
-}
 
 // The root's per-request device list memo (devices_list_cache.go): the fake keeps no list, only the marks the models
 // read, and the models' settings memo the root's memo turns on with it. The fake has no WithRequestDevices: the root's
@@ -1194,11 +1213,12 @@ type viaDevs struct {
 	saw   proto.ModelHTTPParams
 }
 
-func (d *viaDevs) getErr() error                { d.viaMu.Lock(); defer d.viaMu.Unlock(); return d.err }
-func (d *viaDevs) Has(id string) bool           { return id == "server" }
-func (d *viaDevs) Canonical(id string) string   { return id }
-func (d *viaDevs) List() []devices.Summary      { return nil }
-func (d *viaDevs) ConnectedAt(string) time.Time { return time.Time{} }
+func (d *viaDevs) getErr() error                          { d.viaMu.Lock(); defer d.viaMu.Unlock(); return d.err }
+func (d *viaDevs) Has(id string) bool                     { return id == "server" }
+func (d *viaDevs) Canonical(id string) string             { return id }
+func (d *viaDevs) List() []devices.Summary                { return nil }
+func (d *viaDevs) Summary(string) (devices.Summary, bool) { return devices.Summary{}, false }
+func (d *viaDevs) ConnectedAt(string) time.Time           { return time.Time{} }
 func (d *viaDevs) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
 	d.calls.Add(1)
 	if method != proto.MethodModelHTTP || id != "server" {
@@ -1246,12 +1266,17 @@ type fakeLauncherSecrets struct {
 
 func keptName(ref, launcher, machine string) string { return ref + "|" + launcher + "|" + machine }
 
+func vaultResolutionError(code string) error {
+	message := i18n.Err("hub-extension_secrets."+code, i18n.Args{"provider": "Example Vault"})
+	return NewSecretResolutionError(code, 0, message, message)
+}
+
 // resolve is the provider's answer for ref, as extmgr's resolveSecret takes it (f.mu held): a revoking failure drops
 // what is kept of ref.
 func (f *fakeLauncherSecrets) resolve(ref, launcher, machine string) (string, error) {
 	f.resolved = append(f.resolved, keptName(ref, launcher, machine))
 	if f.away[ref] {
-		return "", extmgr.NewSecretError("not_signed_in", i18n.Args{"provider": "Example Vault"})
+		return "", vaultResolutionError("not_signed_in")
 	}
 	if v, ok := f.values[ref]; ok {
 		return v, nil
@@ -1261,7 +1286,7 @@ func (f *fakeLauncherSecrets) resolve(ref, launcher, machine string) (string, er
 			delete(f.kept, k)
 		}
 	}
-	return "", extmgr.NewSecretError("not_found", i18n.Args{"provider": "Example Vault"})
+	return "", vaultResolutionError("not_found")
 }
 
 func (f *fakeLauncherSecrets) keep(ref, launcher, machine, v string) {
@@ -1341,8 +1366,8 @@ func (f *fakeLauncherSecrets) SecretProviderOf(ref string) (extension.SecretProv
 	return extension.SecretProvider{Extension: "example-vault", Contribution: "vault", Name: "Example Vault"}, true
 }
 
-func (f *fakeLauncherSecrets) SecretReference(_ context.Context, ref string) *extmgr.SecretReferenceView {
-	return &extmgr.SecretReferenceView{Provider: "example-vault", ProviderName: "Example Vault", Reference: ref, Title: "Item › " + ref[strings.LastIndex(ref, "/")+1:]}
+func (f *fakeLauncherSecrets) SecretReference(_ context.Context, ref string) *SecretReferenceView {
+	return &SecretReferenceView{Provider: "example-vault", ProviderName: "Example Vault", Reference: ref, Title: "Item › " + ref[strings.LastIndex(ref, "/")+1:]}
 }
 
 // setSettings is the root's setSettings: fn applied to the root's own settings and saved, then what the root does when
@@ -1586,7 +1611,7 @@ func providerPushes(f *serviceHost) []assistantwire.DeviceCall {
 
 // providerReadFixture is the root's providerReadFixture (models_read_failure_test): an API provider and a runnable
 // one seeded through the real handlers, every secret synthetic, the machine's shell aliases importAliases (the root's
-// providerReadHub; here its nodes' answer to launchers.zshrc), and the store failing as providerReadFailureStore says.
+// fixture hub answers launchers.zshrc with them; here its nodes do), and the store failing as providerReadFailureStore says.
 func providerReadFixture(t *testing.T) (*Component, *serviceHost, *providerReadFailureStore) {
 	t.Helper()
 	f := newFakeHub().withMachine()

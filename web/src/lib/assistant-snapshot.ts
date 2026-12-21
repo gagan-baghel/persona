@@ -35,16 +35,18 @@ export function normalizeConversationPins(value: unknown): ConversationPin[] | u
   return out;
 }
 
-/** Strips roles that cannot coexist with ordinary pins (`main`, `background_supervisor`, `leaders`). */
+/** Strips roles that cannot coexist with pins (`main`, `background_supervisor`, and in legacy mode `leaders`). */
 export function filterOrdinaryPins(
   pins: readonly ConversationPin[] | undefined,
-  roles: Pick<AssistantInfo, "main" | "background_supervisor" | "leaders">,
+  roles: Pick<AssistantInfo, "main" | "background_supervisor" | "leaders" | "conversation_pins_orthogonal">,
 ): ConversationPin[] | undefined {
   if (pins === undefined) return undefined;
   const excluded = new Set<string>();
   if (roles.main) excluded.add(roles.main);
   if (roles.background_supervisor) excluded.add(roles.background_supervisor);
-  for (const id of roles.leaders ?? []) if (id) excluded.add(id);
+  if (roles.conversation_pins_orthogonal !== true) {
+    for (const id of roles.leaders ?? []) if (id) excluded.add(id);
+  }
   const seen = new Set<string>();
   const out: ConversationPin[] = [];
   for (const pin of pins) {
@@ -69,11 +71,12 @@ export function readAssistantSnapshot(page: string): AssistantSnapshot | null {
     if (typeof assistant.machine_id !== "string" || (assistant.main !== undefined && typeof assistant.main !== "string")
       || !Array.isArray(assistant.conversations) || !strings(assistant.leaders) || !strings(assistant.conversation_order) || !strings(assistant.labs_seen)
       || !validPins(assistant.pinned_conversations)
-      || (assistant.conversation_pins_supported !== undefined && typeof assistant.conversation_pins_supported !== "boolean")) return null;
+      || (assistant.conversation_pins_supported !== undefined && typeof assistant.conversation_pins_supported !== "boolean")
+      || (assistant.conversation_pins_orthogonal !== undefined && typeof assistant.conversation_pins_orthogonal !== "boolean")) return null;
     if (!assistant.conversations.every((row) => object(row) && typeof row.machine_id === "string" && typeof row.session_id === "string")) return null;
     const pinned_conversations = filterOrdinaryPins(
       normalizeConversationPins(assistant.pinned_conversations),
-      assistant as unknown as Pick<AssistantInfo, "main" | "background_supervisor" | "leaders">,
+      assistant as unknown as Pick<AssistantInfo, "main" | "background_supervisor" | "leaders" | "conversation_pins_orthogonal">,
     );
     // Display snapshot only: never treat a cached capability flag as live write authorization on reload/rollback.
     return {

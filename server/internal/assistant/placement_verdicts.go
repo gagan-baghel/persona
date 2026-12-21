@@ -420,8 +420,7 @@ func (s *Service) placementVerdictRoutes() {
 
 		visible := map[string]bool{}
 		if fromExt {
-			if err := s.ensureTodosLoaded(r.Context()); err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+			if !s.todosReadable(r.Context(), w) {
 				return
 			}
 			ids := make([]string, 0, len(entries))

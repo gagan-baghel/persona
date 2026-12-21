@@ -1,5 +1,6 @@
-import SwiftUI
+import PersonaKit
 import PersonaWire
+import SwiftUI
 
 // Sending into a terminal safely (docs/protocol/protocol.md「Sending messages」): the node refuses a message — nothing typed — when the
 // computer's Claude input box holds a draft or a dialog has the keyboard. Each pending message carries its id as
@@ -166,6 +167,21 @@ extension AppModel {
         #endif
     }
 
+    /// A card can arrive while offline. Check it once, then persist the exact decision before the hub can claim the ID.
+    private func pendingDelivery(_ key: SessionKey, _ msg: PendingMessage) async -> FollowUpDelivery {
+        let store = chat(key)
+        let index = store.pending.firstIndex { $0.id == msg.id }
+        if let index, let saved = store.pending[index].delivery { return saved }
+        let delivery = FollowUpDelivery(steer: msg.steer.flatMap { followUpSteer(key, text: msg.text, choice: $0) },
+                                        launcher: assistantLaunchers[key], model: assistantModels[key])
+        if let index, msg.steer != nil {
+            store.pending[index].delivery = delivery
+            writeOutbox()
+            await CacheWrites.drain()
+        }
+        return delivery
+    }
+
     /// Sends a pending message, telling apart why it failed: a draft on the computer (an alert offers to clear it), an
     /// open dialog, a failure after typing began (it may have arrived; a retry with the same id cannot double it), or
     /// no answer at all (no network, the hub out of reach, a timeout): then it waits and goes again by itself, which
@@ -211,7 +227,7 @@ extension AppModel {
             // The message's id is its op id too (docs/protocol/protocol.md「Operation receipts」): however often it arrives, the hub
             // types it once. Through a short drop (a hub restart) it keeps trying with that id instead of going to
             // the outbox's clock; once the drop's grace is over the outbox takes it (flushOutbox).
-            let launcher = assistantLaunchers[key], model = assistantModels[key]
+            let delivery = await pendingDelivery(key, msg)
             #if os(iOS)
             let holds = !session.assistant && msg.requiredEffort == nil && canManageHeld(key.group)
             #else
@@ -219,9 +235,9 @@ extension AppModel {
             #endif
             let effectiveClearDraft = clearDraft ?? msg.editClearDraft
             let reply = try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
-                try await api.sendReply(key, text: msg.text, images: msg.images, launcher: launcher, model: model,
+                try await api.sendReply(key, text: msg.text, images: msg.images, launcher: delivery.launcher, model: delivery.model,
                                         clientMsgID: msg.id.uuidString, clearDraft: effectiveClearDraft, via: msg.via, opID: msg.id,
-                                        holdsAgentMessages: holds, waitForEffort: session.agent == "claude",
+                                        holdsAgentMessages: holds, waitForEffort: session.agent == "claude", steer: delivery.steer,
                                         editGroupID: msg.editGroupID, reuseImagesFromItemID: msg.reuseImagesFromItemID)
             }
             if reply.kept {
@@ -466,8 +482,64 @@ extension AppModel {
     func saveDrafts() {
         draftWriter.run { [weak self] in
             guard let self else { return }
-            StateCache.save(Self.draftsName, self.drafts.filter { !$0.value.isEmpty }.map { SavedDraft(key: $0.key, text: $0.value) }, in: self.stateFolder)
+            let name = Self.draftsName
+            let list = self.drafts.filter { !$0.value.isEmpty }.map { SavedDraft(key: $0.key, text: $0.value) }
+            let folder = self.stateFolder
+            CacheWrites.enqueue { StateCache.saveNow(name, list, in: folder) }
         }
+    }
+}
+
+/// Per-conversation observable draft state (#32101).
+/// Keeps live draft text isolated to the editor leaf and active menus while exposing quantized boundary
+/// flags (`isEmpty`, `hasText`, `hasSlashPrefix`, `hasMentionTrigger`, `isLoopDraft`, `isMainClearDraft`)
+/// so outer composer chrome recomputes only when those boundaries transition, not on every keystroke.
+@MainActor @Observable final class ComposerDraftState {
+    private(set) var text: String
+    private(set) var isEmpty: Bool
+    private(set) var hasText: Bool
+    private(set) var hasSlashPrefix: Bool
+    private(set) var hasMentionTrigger: Bool
+    private(set) var isLoopDraft: Bool
+    private(set) var isMainClearDraft: Bool
+
+    init(_ initial: String = "") {
+        self.text = initial
+        self.isEmpty = initial.isEmpty
+        self.hasText = Self.hasSendableText(initial)
+        let slash = initial.first == "/"
+        self.hasSlashPrefix = slash
+        self.hasMentionTrigger = initial.utf8.contains(UInt8(ascii: "@"))
+        self.isLoopDraft = slash && LoopCommand.isDraft(initial)
+        self.isMainClearDraft = Self.isMainClear(initial)
+    }
+
+    func sync(_ updated: String) {
+        guard updated != text else { return }
+        text = updated
+        let nextEmpty = updated.isEmpty
+        if isEmpty != nextEmpty { isEmpty = nextEmpty }
+        let nextHasText = Self.hasSendableText(updated)
+        if hasText != nextHasText { hasText = nextHasText }
+        let nextSlash = updated.first == "/"
+        if hasSlashPrefix != nextSlash { hasSlashPrefix = nextSlash }
+        let nextMention = updated.utf8.contains(UInt8(ascii: "@"))
+        if hasMentionTrigger != nextMention { hasMentionTrigger = nextMention }
+        let nextLoop = nextSlash && LoopCommand.isDraft(updated)
+        if isLoopDraft != nextLoop { isLoopDraft = nextLoop }
+        let nextClear = Self.isMainClear(updated)
+        if isMainClearDraft != nextClear { isMainClearDraft = nextClear }
+    }
+
+    nonisolated static func hasSendableText(_ text: String) -> Bool {
+        guard let first = text.first else { return false }
+        if !first.isWhitespace && !first.isNewline { return true }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    nonisolated private static func isMainClear(_ text: String) -> Bool {
+        guard text.utf8.contains(UInt8(ascii: "/")) else { return false }
+        return MainClearCommand.isCommand(text, attachments: 0)
     }
 }
 
@@ -482,7 +554,10 @@ extension AppModel {
     func saveContexts() {
         contextWriter.run { [weak self] in
             guard let self else { return }
-            StateCache.save(Self.contextsName, self.composerContexts.filter { !$0.value.isEmpty }.map { SavedContexts(key: $0.key, refs: $0.value) }, in: self.stateFolder)
+            let name = Self.contextsName
+            let list = self.composerContexts.filter { !$0.value.isEmpty }.map { SavedContexts(key: $0.key, refs: $0.value) }
+            let folder = self.stateFolder
+            CacheWrites.enqueue { StateCache.saveNow(name, list, in: folder) }
         }
     }
 
@@ -496,21 +571,46 @@ extension AppModel {
     func saveComments() {
         commentWriter.run { [weak self] in
             guard let self else { return }
-            StateCache.save(Self.commentsName, self.composerComments.filter { !$0.value.isEmpty }.map { SavedComments(key: $0.key, comments: $0.value) }, in: self.stateFolder)
+            let name = Self.commentsName
+            let list = self.composerComments.filter { !$0.value.isEmpty }.map { SavedComments(key: $0.key, comments: $0.value) }
+            let folder = self.stateFolder
+            CacheWrites.enqueue { StateCache.saveNow(name, list, in: folder) }
         }
+    }
+
+    /// Flushes any coalesced draft, quote, or comment persistence before leaving the foreground or terminating.
+    func flushDraftCaches() {
+        draftWriter.flush()
+        contextWriter.flush()
+        commentWriter.flush()
     }
 
     nonisolated static func marks(_ drafts: [SessionKey: String], _ contexts: [SessionKey: [ContextRef]],
                                   _ comments: [SessionKey: [MessageComment]] = [:]) -> Set<SessionKey> {
-        Set(drafts.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.keys)
+        Set(drafts.filter { ComposerDraftState.hasSendableText($0.value) }.keys)
             .union(contexts.filter { !$0.value.isEmpty }.keys)
             .union(comments.filter { !$0.value.isEmpty }.keys)
     }
 
     /// `draftMarks` from the drafts, quotes and comments, set only when it differs.
     func markDrafts() {
+        #if DEBUG
+        fullDraftMarkScans += 1
+        #endif
         let now = Self.marks(drafts, composerContexts, composerComments)
         if now != draftMarks { draftMarks = now }
+    }
+
+    /// O(1) single-key `draftMarks` update for typing, avoiding full-dictionary scans on every keystroke.
+    func updateDraftMark(for key: SessionKey) {
+        let has = ComposerDraftState.hasSendableText(drafts[key] ?? "")
+            || !(composerContexts[key] ?? []).isEmpty
+            || !(composerComments[key] ?? []).isEmpty
+        if has {
+            if !draftMarks.contains(key) { draftMarks.insert(key) }
+        } else {
+            if draftMarks.contains(key) { draftMarks.remove(key) }
+        }
     }
 }
 

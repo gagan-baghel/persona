@@ -29,6 +29,8 @@ data class HostAbilities(
     val git: Boolean = false,
     /** Start an agent in a plain shell pane (`panes/agent`). */
     val runHere: Boolean = false,
+    /** The node keeps this computer's home space (My terminals) on this host (`abilities.home_space`). Never inferred by fallback. */
+    val homeSpace: Boolean = false,
 ) {
     companion object {
         val NONE = HostAbilities()
@@ -64,6 +66,7 @@ data class HostAbilities(
             closeTab = abilities.closeTab,
             git = abilities.git,
             runHere = abilities.runHere,
+            homeSpace = abilities.homeSpace,
         )
 
         /** A listed host's abilities: the node's own report when present, else [fallback] for [host.kind]. */
@@ -160,6 +163,7 @@ fun Session.canRenameTab(reported: HostAbilitiesSnapshot = HostAbilitiesSnapshot
  * and Orca native chats follow Orca's reported `rename` ability.
  */
 fun Session.canRenameSpace(abilities: HostAbilities): Boolean {
+    if (persona.core.contracts.api.PaneSpaceRole.of(spaceRole) == persona.core.contracts.api.PaneSpaceRole.Home) return false
     val hasWorkspace = !workspaceId.isNullOrBlank() ||
         (!spaceId.isNullOrBlank() && spaceId != "-" && spaceKind != "directory")
     if (assistant || !hasWorkspace) return false

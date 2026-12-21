@@ -22,7 +22,7 @@ func TestBGMatchSameAsContainsAny(t *testing.T) {
 	check := func(what string, line []byte) bool {
 		t.Helper()
 		want := containsAny(line, markers)
-		if got := m.match(line); got != want {
+		if got := m.Match(line); got != want {
 			t.Fatalf("%s: match %v, containsAny %v on %.200q", what, got, want, line)
 		}
 		return want
@@ -68,7 +68,7 @@ func FuzzBGMatch(f *testing.F) {
 	}
 	f.Add([]byte(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskCreate","input":{}}]}}`))
 	f.Fuzz(func(t *testing.T, line []byte) {
-		if got, want := bgMatch().match(line), containsAny(line, markers); got != want {
+		if got, want := bgMatch().Match(line), containsAny(line, markers); got != want {
 			t.Fatalf("match %v, containsAny %v on %q", got, want, line)
 		}
 	})
@@ -78,7 +78,7 @@ func FuzzBGMatch(f *testing.F) {
 // the 30 markers; 256 columns would be 406,528). The bound is that plus 3%: a new marker that needs more says so here.
 func TestBGMatchTableIsCompact(t *testing.T) {
 	const most = 68_697
-	if b := len(bgMatch().next) * 4; b > most {
+	if b := bgMatch().TableBytes(); b > most {
 		t.Fatalf("the table takes %d bytes, want at most %d", b, most)
 	}
 }
@@ -100,7 +100,7 @@ func BenchmarkBGMatch(b *testing.B) {
 	for _, c := range []struct {
 		name  string
 		match func([]byte) bool
-	}{{"containsAny", func(l []byte) bool { return containsAny(l, markers) }}, {"matcher", bgMatch().match}} {
+	}{{"containsAny", func(l []byte) bool { return containsAny(l, markers) }}, {"matcher", bgMatch().Match}} {
 		b.Run(c.name, func(b *testing.B) {
 			b.SetBytes(int64(size))
 			for b.Loop() {

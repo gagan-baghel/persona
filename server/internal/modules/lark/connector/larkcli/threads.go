@@ -4,12 +4,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 
 	adapter "github.com/nwverse/persona/server/internal/modules/lark/larkcli"
@@ -118,12 +116,7 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 		}
 		// Existing Inbox items may predate stored AppLinks. Their loaded original
 		// message can still supply its source link without recollecting history.
-		link, linkErr := url.Parse(m.MessageAppLink)
-		if linkErr == nil && link.Scheme == "https" && link.User == nil &&
-			(link.Host == "applink.feishu.cn" || link.Host == "applink.larksuite.com") &&
-			isSourceAppLinkPath(link.Path) {
-			out.URL = m.MessageAppLink
-		}
+		out.URL = sourceAppLink(m)
 		if m.Deleted {
 			out.Text = ""
 			out.Format = ""
@@ -184,20 +177,6 @@ func threadPolicyFastReject(policy replyVisibilityPolicy, chatID string) error {
 		return threadVisibilityDeniedError()
 	}
 	return nil
-}
-
-func threadMessageChatID(m adapter.Message) string {
-	id := strings.TrimSpace(m.ChatID)
-	linkChat := ""
-	if link, err := url.Parse(m.MessageAppLink); err == nil && link.Scheme == "https" && link.User == nil &&
-		(link.Host == "applink.feishu.cn" || link.Host == "applink.larksuite.com") &&
-		isSourceAppLinkPath(link.Path) {
-		linkChat = strings.TrimSpace(link.Query().Get("open_chat_id"))
-	}
-	if id != "" && linkChat != "" && id != linkChat {
-		return ""
-	}
-	return cmp.Or(id, linkChat)
 }
 
 func (c *Connector) preflightThreadGroupChat(ctx context.Context, chatID string) (chatRecord, bool) {
@@ -325,7 +304,7 @@ func (c *Connector) ChatTitle(ctx context.Context, chatID string) (string, error
 	}
 	// A direct chat's own record may have no name; reuse an in-memory collected
 	// Inbox thing's title without issuing extra subprocess reads.
-	prefix := "larkcli:chat:" + chatID
+	prefix := formats.ConversationKey(chatID, "")
 	if thing, ok := c.inboxThings[prefix]; ok && !c.replyThingExcludedLocked(thing) {
 		if title := strings.TrimSpace(thing.Title); title != "" && title != chatID {
 			return title, nil
@@ -350,68 +329,15 @@ func (c *Connector) ChatTitle(ctx context.Context, chatID string) (string, error
 }
 
 func validChatID(chatID string) bool {
-	if !strings.HasPrefix(chatID, "oc_") || len(chatID) < 4 || len(chatID) > 200 {
-		return false
-	}
-	for _, ch := range chatID[3:] {
-		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_') {
-			return false
-		}
-	}
-	return true
+	return formats.ValidChatID(chatID)
 }
 
-func conversationIDs(thread string) (chat, topic string, err error) {
-	thread, _, _ = strings.Cut(thread, ":handoff:")
-	rest, ok := strings.CutPrefix(thread, "larkcli:chat:")
-	if !ok {
-		return "", "", fmt.Errorf("invalid lark-cli conversation")
-	}
-	chat, topic, split := strings.Cut(rest, ":thread:")
-	if chat == "" || strings.ContainsAny(chat, ":\r\n\t ") || split && (topic == "" || strings.ContainsAny(topic, ":\r\n\t ")) {
-		return "", "", fmt.Errorf("invalid lark-cli conversation")
-	}
-	return chat, topic, nil
+func conversationIDs(thread string) (string, string, error) {
+	return formats.ConversationIDs(thread)
 }
 
-func conversationTime(value string) time.Time {
-	if t, err := time.Parse(time.RFC3339Nano, value); err == nil {
-		return t
-	}
-	// CLI 1.0.99's common.FormatTime emits local wall time without an offset.
-	// Keep the CLI process's zone (cliLocation); interpreting it as UTC shifts the chat.
-	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04"} {
-		if t, err := time.ParseInLocation(layout, value, cliLocation()); err == nil {
-			return t
-		}
-	}
-	n, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || n <= 0 {
-		return time.Time{}
-	}
-	if n >= 1e12 {
-		return time.UnixMilli(n).UTC()
-	}
-	return time.Unix(n, 0).UTC()
-}
-
-// The shortcut may nest a JSON string around {text: ...}. Retain unknown
-// structures literally rather than flattening arbitrary object fields out of order.
 func conversationText(raw json.RawMessage) string {
-	var object struct {
-		Text *string `json:"text"`
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		if json.Unmarshal([]byte(text), &object) == nil && object.Text != nil {
-			return *object.Text
-		}
-		return text
-	}
-	if json.Unmarshal(raw, &object) == nil && object.Text != nil {
-		return *object.Text
-	}
-	return string(raw)
+	return formats.ConversationText(raw)
 }
 
 // Preserve a failed read's category even when the next auth-status call succeeds.

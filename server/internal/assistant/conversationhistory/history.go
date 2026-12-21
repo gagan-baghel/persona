@@ -30,7 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -681,13 +681,13 @@ func (o Options) storedOnly(ctx context.Context, seen map[string]bool) []proto.S
 
 // FetchMachine pages one machine's assistant history (sessions.history with assistant:true) until the cursor is
 // exhausted or maxHistoryPages is reached. A zero since means the node's year-zero start (the full catalog).
-func FetchMachine(ctx context.Context, call CallFunc, machine string, since, until time.Time) ([]sessionhistory.Row, error) {
-	var rows []sessionhistory.Row
+func FetchMachine(ctx context.Context, call CallFunc, machine string, since, until time.Time) ([]historywire.Row, error) {
+	var rows []historywire.Row
 	cursor := ""
 	for range maxHistoryPages {
 		params := map[string]any{
 			"since":     since.UTC().Format(time.RFC3339Nano),
-			"limit":     sessionhistory.MaxLimit,
+			"limit":     historywire.MaxLimit,
 			"assistant": true,
 		}
 		if !until.IsZero() {
@@ -696,7 +696,7 @@ func FetchMachine(ctx context.Context, call CallFunc, machine string, since, unt
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		var ans sessionhistory.Answer
+		var ans historywire.Answer
 		if err := call(ctx, machine, "sessions.history", params, &ans); err != nil {
 			return rows, err
 		}

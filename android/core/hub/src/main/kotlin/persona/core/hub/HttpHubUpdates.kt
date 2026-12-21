@@ -11,12 +11,16 @@ import persona.core.contracts.api.HubUpdates
 import persona.core.contracts.api.HubUpdatesUnsupported
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
@@ -39,10 +43,28 @@ class HttpHubUpdates internal constructor(
     // OkHttp sends no POST without a body: an empty object.
     override suspend fun check() = check(preview = false)
 
-    override suspend fun check(preview: Boolean) = read(
-        call("$Base/check", "POST", buildJsonObject { if (preview) put("preview", true) }),
-        HubUpdateStatus.serializer(),
-    )
+    override suspend fun check(preview: Boolean): HubUpdateStatus {
+        val body = buildJsonObject { if (preview) put("preview", true) }
+        val response = read(call("$Base/check?async=1", "POST", body), JsonObject.serializer())
+        // Older Hubs ignore the opt-in and send the final status in this response.
+        val id = checkId(response) ?: return checkStatus(response)
+        if (!CheckId.matches(id)) throw HubFailure(HubError.Protocol)
+        return withTimeoutOrNull(CheckWaitMillis) { awaitCheck(id) } ?: throw HubFailure(HubError.Timeout)
+    }
+
+    private suspend fun awaitCheck(id: String): HubUpdateStatus {
+        while (true) {
+            delay(CheckPollMillis)
+            val response = read(call("$Base/check/${encodeQuery(id)}", "GET"), JsonObject.serializer())
+            val pending = checkId(response) ?: return checkStatus(response)
+            if (pending != id) throw HubFailure(HubError.Protocol)
+        }
+    }
+
+    private fun checkId(response: JsonObject): String? = decode { response["check_id"]?.jsonPrimitive?.contentOrNull }
+
+    private fun checkStatus(response: JsonObject): HubUpdateStatus =
+        decode { JsonCodec.decodeFromJsonElement(HubUpdateStatus.serializer(), response) }
 
     override suspend fun start(now: Boolean): HubUpdateStatus = start(now, confirmClientCompat = null)
 
@@ -164,6 +186,9 @@ class HttpHubUpdates internal constructor(
 
     private companion object {
         const val Base = "/api/v1/hub/update"
+        val CheckId = Regex("[0-9a-f]{32}")
+        const val CheckPollMillis = 2_000L
+        const val CheckWaitMillis = 13 * 60_000L
         const val ChangelogBase = "/api/v1/hub/changelog"
         val Json = "application/json; charset=utf-8".toMediaType()
         val UnsupportedStatuses = setOf(404, 405, 501)

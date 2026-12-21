@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="inbox_sender_label">送信者</string>
+    <string name="inbox_sender_label">送信元</string>
     <string name="inbox_sender_loading">送信元を読み込み中…</string>
     <string name="inbox_sender_unavailable">利用不可</string>
     <string name="inbox_sender_option_unavailable_reason">%1$s：%2$s</string>
@@ -10,7 +10,7 @@
     <string name="inbox_sender_pick_prompt">送信する前に送信者を選択してください。</string>
     <string name="inbox_sender_personal_hint">あなたの代わりにメッセージや返信を送信します。</string>
     <string name="inbox_sender_refreshed_notice">送信者の候補が変更されました。利用可能な送信者を選び直して再試行してください。</string>
-    <string name="inbox_sender_scope_owner_dm">あなたとしてDM</string>
+    <string name="inbox_sender_scope_owner_dm">本人の1対1DM</string>
     <string name="inbox_sender_scope_bot_dm">Bot DM</string>
     <string name="inbox_sender_scope_group">グループチャット</string>
 </resources>

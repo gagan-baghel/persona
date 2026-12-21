@@ -12,10 +12,11 @@ vi.hoisted(() => {
 import { t } from "../../i18n";
 import { forgetProviderNames, loadProviderNames } from "../../lib/provider-names";
 import type { ProviderView } from "../../lib/providers";
+import { newForm } from "../../lib/providers";
 import { resetReadiness, type Readiness } from "../../lib/readiness";
 import { getState } from "../../lib/store";
 import { Toasts } from "../../ui/atoms";
-import { ProviderWizard } from "./ProviderWizard";
+import { ProviderWizard, switchProviderKind } from "./ProviderWizard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -953,5 +954,25 @@ describe("ProviderWizard with many models", () => {
     act(() => button("下一步")!.click());
     await flush();
     expect(rows()).toEqual(["m1", "stale-old"]);
+  });
+});
+
+
+describe("switchProviderKind wire-protocol defaults", () => {
+  it("defaults Codex to OpenAI Responses, the protocol the Codex runtime speaks", () => {
+    const next = switchProviderKind(newForm(), "codex");
+    expect(next.agent).toBe("codex");
+    expect(next.api).toBe("responses");
+  });
+
+  it("keeps omp on Anthropic Messages", () => {
+    const next = switchProviderKind(newForm(), "omp");
+    expect(next.agent).toBe("omp");
+    expect(next.api).toBe("messages");
+  });
+
+  it("keeps the Antigravity kind on its agent-driven Gemini protocol", () => {
+    const next = switchProviderKind(newForm(), "agy");
+    expect(next.agent).toBe("agy");
   });
 });

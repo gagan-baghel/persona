@@ -346,7 +346,12 @@ func TestSentAsUserSetResult(t *testing.T) {
 		t.Fatalf("let_through = %s", row.LetThrough)
 	}
 
-	// Repeated updates must never overwrite an already-recorded message_ref.
+	// Repeated updates after leaving 'pending' must be strictly idempotent:
+	// neither message_ref, outcome, nor settled_seq may mutate again.
+	firstSettledSeq := row.SettledSeq
+	if firstSettledSeq <= 0 {
+		t.Fatalf("settled_seq not allocated on pending->sent: %+v", row)
+	}
 	if err := d.SetSentAsUserResult(ctx, id, "sent", "om_different_ref"); err != nil {
 		t.Fatal(err)
 	}
@@ -354,13 +359,13 @@ func TestSentAsUserSetResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	row, _, err = d.SentAsUserByID(ctx, id)
-	if err != nil || row.MessageRef != "om_example_sent" {
-		t.Fatalf("message_ref changed on repeat update: row=%+v err=%v", row, err)
+	if err != nil || row.MessageRef != "om_example_sent" || row.SettledSeq != firstSettledSeq {
+		t.Fatalf("row mutated on repeat settlement: row=%+v wantSeq=%d err=%v", row, firstSettledSeq, err)
 	}
 	through = nil
 	_ = json.Unmarshal(row.LetThrough, &through)
-	if through["outcome"] != "already_delivered" {
-		t.Fatalf("outcome not updated: %s", row.LetThrough)
+	if through["outcome"] != "sent" {
+		t.Fatalf("outcome mutated after terminal settlement: %s", row.LetThrough)
 	}
 
 	// Oversize or empty refs leave message_ref empty.
@@ -729,6 +734,58 @@ func TestNullableLintHitsSanitizesNULAndInvalidUTF8(t *testing.T) {
 	// All-empty report normalizes to SQL NULL.
 	if empty, err := nullableLintHits(&proto.VoiceLintReport{}); err != nil || empty != nil {
 		t.Fatalf("empty report = (%v, %v), want (nil, nil)", empty, err)
+	}
+}
+
+func TestNullableLintHitsPreservesAndSanitizesObservations(t *testing.T) {
+	in := &proto.VoiceLintReport{
+		Lang: proto.VoiceLintLangZh,
+		Observations: []proto.VoiceLintObservation{
+			{Code: proto.VoiceLintObservationCode("BARE_\x00NUMERIC_ID\xff"), Count: 2},
+			{Code: proto.VoiceLintObservationCodeBAREMRREF, Count: 1},
+			{Code: proto.VoiceLintObservationCodeBARENUMERICID, Count: 3},
+			{Code: proto.VoiceLintObservationCode("BOGUS_UNKNOWN_CODE"), Count: 4},
+			{Code: proto.VoiceLintObservationCodeREDUNDANTURLID, Count: 0},
+			{Code: "", Count: 3},
+		},
+	}
+	raw, err := nullableLintHits(in)
+	if err != nil {
+		t.Fatalf("nullableLintHits: %v", err)
+	}
+	b, ok := raw.([]byte)
+	if !ok || bytes.Contains(b, []byte(`\u0000`)) || bytes.Contains(b, []byte{0}) {
+		t.Fatalf("nullableLintHits output kept NUL: %q", string(b))
+	}
+	var got proto.VoiceLintReport
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.Lang != proto.VoiceLintLangZh || len(got.Observations) != 2 ||
+		got.Observations[0].Code != proto.VoiceLintObservationCodeBAREMRREF ||
+		got.Observations[0].Count != 1 ||
+		got.Observations[1].Code != proto.VoiceLintObservationCodeBARENUMERICID ||
+		got.Observations[1].Count != 5 {
+		t.Fatalf("sanitized observations = %+v", got)
+	}
+
+	// Observation-only report without Lang still serializes rather than dropping to NULL.
+	obsOnlyRaw, err := nullableLintHits(&proto.VoiceLintReport{
+		Observations: []proto.VoiceLintObservation{
+			{Code: proto.VoiceLintObservationCodeBAREMRREF, Count: 1},
+		},
+	})
+	if err != nil || obsOnlyRaw == nil {
+		t.Fatalf("observation-only report = (%v, %v), want non-nil JSON", obsOnlyRaw, err)
+	}
+	// Report containing only bogus/invalid observations and empty lang normalizes to NULL.
+	if emptyObs, err := nullableLintHits(&proto.VoiceLintReport{
+		Observations: []proto.VoiceLintObservation{
+			{Code: proto.VoiceLintObservationCodeBAREMRREF, Count: 0},
+			{Code: proto.VoiceLintObservationCode("UNKNOWN_FUTURE"), Count: 2},
+		},
+	}); err != nil || emptyObs != nil {
+		t.Fatalf("invalid-only observations = (%v, %v), want (nil, nil)", emptyObs, err)
 	}
 }
 

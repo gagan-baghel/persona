@@ -23,8 +23,8 @@ import (
 // outsideDirectionEnv is the event-capable assistant with a real file-backed knowledge base in a temporary directory.
 func outsideDirectionEnv(t *testing.T, st *memStore) *todoEventEnv {
 	t.Helper()
-	f := &todoEventHub{fakeHub: newFakeHub().withMachine()}
-	f.hello.KB = &KBSettings{}
+	f := &todoEventHub{Hub: newFakeHub().withMachine()}
+	f.Hub.(*fakeHub).hello.KB = &KBSettings{}
 	opts := Options{Hub: f, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}
 	if st != nil {
 		opts.Store = func() Store { return st }
@@ -34,16 +34,16 @@ func outsideDirectionEnv(t *testing.T, st *memStore) *todoEventEnv {
 	clock.install(s)
 	s.tevents.after = clock.After
 	s.directions.after, s.dtree.after = clock.After, clock.After
-	s = withSettings(t, f.fakeHub, s)
+	s = withSettings(t, f.Hub.(*fakeHub), s)
 	shortSupervise(t, s)
 	t.Cleanup(s.knowledge.End)
-	e := &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.fakeHub}, hub: f, clock: clock}
+	e := &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.Hub.(*fakeHub)}, hub: f, clock: clock}
 	if err := s.ensureTodosLoaded(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
-	f.known["conv1"] = true
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	f.Hub.(*fakeHub).known["conv1"] = true
+	f.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	if _, err := kbEng(t, s).Apply(kb.KindProject, "release", kb.Update{Name: "Release", Kind: "long"}); err != nil {
 		t.Fatal(err)
 	}

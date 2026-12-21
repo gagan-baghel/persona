@@ -60,5 +60,11 @@
   "by_tag": "By tag",
   "drop_top": "Drop here: top level",
   "close": "Close",
-  "deep_hint": "{levels} levels deep. That works, but {suggested} levels or fewer are easier to read."
+  "deep_hint": "{levels} levels deep. That works, but {suggested} levels or fewer are easier to read.",
+  "ask": "Ask Persona about this topic",
+  "ask_title": "Add this topic's points to Persona's chat as context",
+  "sources_count_one": "{count} source",
+  "sources_count_other": "{count} sources",
+  "support_title": "What it stands on",
+  "support_open": "Open {name}"
 }

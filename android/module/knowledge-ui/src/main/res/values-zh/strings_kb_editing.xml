@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Confirmed facts -->
+    <string name="knowledge_ui_confirmed_facts_title">已确认的事实</string>
+    <string name="knowledge_ui_confirmed_facts_add">添加</string>
+    <string name="knowledge_ui_confirmed_facts_edit">编辑</string>
+    <string name="knowledge_ui_confirmed_facts_empty">暂无已确认的事实。</string>
+    <string name="knowledge_ui_confirmed_facts_hint">Persona 更新该条目时，会保留你的更正内容。</string>
+    <string name="knowledge_ui_confirmed_facts_edit_hint">添加你希望 Persona 保留的事实。如需清除，请删除全部文字后保存。</string>
+    <string name="knowledge_ui_confirmed_facts_save_failed">无法保存已确认的事实，草稿已保留。请重试保存：%1$s</string>
+    <string name="knowledge_ui_confirmed_facts_retry_save">重试保存</string>
+    <string name="knowledge_ui_confirmed_facts_refreshing">已保存，正在加载最新条目…</string>
+    <string name="knowledge_ui_confirmed_facts_refresh_failed">已确认的事实已保存，但暂时无法加载最新条目。请重试刷新：%1$s</string>
+    <string name="knowledge_ui_confirmed_facts_retry_refresh">重试刷新</string>
+    <string name="knowledge_ui_confirmed_facts_entry_changed">当前加载的条目与本页不符，请返回列表重新打开。</string>
+
+    <!-- Relationships -->
+    <string name="knowledge_ui_rel_action">移除关联</string>
+    <string name="knowledge_ui_rel_title">移除关联？</string>
+    <string name="knowledge_ui_rel_remove">移除</string>
+    <string name="knowledge_ui_rel_retry_remove">重试移除</string>
+    <string name="knowledge_ui_rel_retry_read">重新验证</string>
+    <string name="knowledge_ui_rel_close">关闭</string>
+    <string name="knowledge_ui_rel_confirm">移除「%1$s」与「%2$s」之间的关联？</string>
+    <string name="knowledge_ui_rel_keep">两个条目及其内容和已确认的事实均会保留。</string>
+    <string name="knowledge_ui_rel_exclude_title">仅移除此条关联</string>
+    <string name="knowledge_ui_rel_exclude">Persona 不会再自动关联「%1$s」与「%2$s」，其他关联仍会照常自动更新。</string>
+    <string name="knowledge_ui_rel_lock_option">同时停止自动更改这两个列表</string>
+    <string name="knowledge_ui_rel_lock">「%1$s」：保护整个%2$s列表，不再自动更改。</string>
+    <string name="knowledge_ui_rel_lock_hint">此操作会影响这两个列表中的全部关联，后续自动更新将不再新增或移除其中的任何关联。</string>
+    <string name="knowledge_ui_rel_list_people">人物</string>
+    <string name="knowledge_ui_rel_list_chats">聊天</string>
+    <string name="knowledge_ui_rel_list_projects">项目</string>
+    <string name="knowledge_ui_rel_list_items">关联条目</string>
+    <string name="knowledge_ui_rel_list_locked">已锁定</string>
+    <string name="knowledge_ui_rel_removing">正在移除关联…</string>
+    <string name="knowledge_ui_rel_reading">正在检查两个条目…</string>
+    <string name="knowledge_ui_rel_success">关联已移除，且两个条目的列表保护均已确认。</string>
+    <string name="knowledge_ui_rel_success_excluded">关联已移除，Persona 不会再自动恢复该关联。</string>
+    <string name="knowledge_ui_rel_accepted_read_error">Persona 服务器已接受请求，但结果验证失败：%1$s。点击「重新验证」仅会检查两个条目的状态，不会重复提交移除请求。</string>
+    <string name="knowledge_ui_rel_rejected_read_error">移除请求失败：%1$s（部分更改可能已保存），且结果验证同样失败：%2$s。请先重新验证，再决定是否重试移除。</string>
+    <string name="knowledge_ui_rel_partial">移除请求失败：%1$s。最新条目状态尚未确认关联已完全移除且列表已受保护（部分更改可能已保存），请重试移除以完成本次修正。</string>
+    <string name="knowledge_ui_rel_unconfirmed">Persona 服务器已响应，但两个条目的状态尚未确认关联已移除且列表已受保护，可能需要更新 Persona 服务器。请重新验证，或关闭此窗口并检查 Persona 服务器版本后再试。</string>
+    <string name="knowledge_ui_rel_pending">「%1$s」与「%2$s」之间的关联修正尚未完成。请查看并完成移除，或验证结果。</string>
+    <string name="knowledge_ui_rel_review">查看待完成的修正</string>
+    <string name="knowledge_ui_rel_removed_title">你移除的关联</string>
+    <string name="knowledge_ui_rel_removed_hint">Persona 不会再自动关联以下条目。点击「重新允许」后，将重新交由 Persona 自动判断。</string>
+    <string name="knowledge_ui_rel_allow">重新允许</string>
+    <string name="knowledge_ui_rel_allow_label">重新允许「%1$s」</string>
+    <string name="knowledge_ui_rel_allow_failed">未能重新允许：%1$s</string>
+    <string name="knowledge_ui_rel_allow_unconfirmed">Persona 服务器已响应，但「%1$s」仍处于排除状态，可能需要更新 Persona 服务器。</string>
+
+    <!-- Project lessons -->
+    <string name="knowledge_ui_lessons_title">从已完成任务中学到的经验</string>
+    <plurals name="knowledge_ui_lessons_show_all">
+        <item quantity="other">显示全部 %1$d 条</item>
+    </plurals>
+    <string name="knowledge_ui_lessons_footer_on">当本项目的任务经过修正或补充后验收通过时，系统会提炼这些经验。此后本项目新启动的 Agent 在开始前会自动获取其中最高频的几条。如发现有误可直接修改，已删除的经验不会再次被学习。</string>
+    <string name="knowledge_ui_lessons_footer_off">「从完成的任务里学经验」功能已关闭（可在「设置 › Persona」中开启）：系统将不再学习新经验，新启动的 Agent 也不会读取以下内容。你仍可在此修改或删除现有记录。</string>
+    <string name="knowledge_ui_lessons_kind_repeated_mistake">反复出现的错误</string>
+    <string name="knowledge_ui_lessons_kind_missing_context">需要补充的背景信息</string>
+    <string name="knowledge_ui_lessons_kind_wasted_step">浪费时间的步骤</string>
+    <string name="knowledge_ui_lessons_kind_improvement">更好的做法</string>
+    <string name="knowledge_ui_lessons_stale">近期未再出现</string>
+    <plurals name="knowledge_ui_lessons_seen">
+        <item quantity="other">出现 %1$d 次</item>
+    </plurals>
+    <string name="knowledge_ui_lessons_last_seen">最近一次 %1$s</string>
+    <string name="knowledge_ui_lessons_from">来自：%1$s</string>
+    <string name="knowledge_ui_lessons_untitled_task">一项已完成的任务</string>
+    <string name="knowledge_ui_lessons_edited">你已修改</string>
+    <string name="knowledge_ui_lessons_edit">修改</string>
+    <string name="knowledge_ui_lessons_delete">删除</string>
+    <string name="knowledge_ui_lessons_edit_title">修改经验</string>
+    <string name="knowledge_ui_lessons_edit_hint">请按你希望本项目新启动的 Agent 看到的表述方式来填写。</string>
+    <string name="knowledge_ui_lessons_too_long">请控制在 %1$d 字以内。</string>
+    <string name="knowledge_ui_lessons_save_failed">保存失败：%1$s</string>
+    <string name="knowledge_ui_lessons_delete_title">删除这条经验？</string>
+    <string name="knowledge_ui_lessons_delete_body">删除后，本项目新启动的 Agent 将不再获取这条经验，Persona 也不会再次学习它。</string>
+    <string name="knowledge_ui_lessons_delete_failed">删除失败：%1$s</string>
+    <string name="knowledge_ui_lessons_changed_elsewhere">该条经验已在其他设备上更新，当前已显示最新版本。</string>
+
+    <!-- Project tree -->
+    <string name="knowledge_ui_tree_title">项目树</string>
+    <string name="knowledge_ui_tree_parent">父项目</string>
+    <string name="knowledge_ui_tree_top_level">顶层（不设父项目）</string>
+    <string name="knowledge_ui_tree_change">更改</string>
+    <string name="knowledge_ui_tree_move_to">移动到…</string>
+    <string name="knowledge_ui_tree_rename">重命名</string>
+    <string name="knowledge_ui_tree_rename_title">重命名项目</string>
+    <string name="knowledge_ui_tree_rename_placeholder">项目名称</string>
+    <string name="knowledge_ui_tree_locked">已手动固定位置</string>
+    <string name="knowledge_ui_tree_deep_hint">当前层级已有 %1$d 层。支持多层嵌套，但建议控制在 %2$d 层以内以方便浏览。</string>
+    <string name="knowledge_ui_tree_why_self">不能移到自身下方</string>
+    <string name="knowledge_ui_tree_why_below">已位于该项目下方</string>
+    <string name="knowledge_ui_tree_why_here">已在当前位置</string>
+    <string name="knowledge_ui_tree_warn_deep">移动后将达到 %1$d 层（建议 %2$d 层以内）</string>
+    <string name="knowledge_ui_tree_children">子项目</string>
+    <string name="knowledge_ui_tree_move_out">移出</string>
+    <string name="knowledge_ui_tree_no_children">暂无子项目。</string>
+    <string name="knowledge_ui_tree_moved_under">已将「%1$s」移动至「%2$s」下</string>
+    <string name="knowledge_ui_tree_moved_top">已将「%1$s」移动至顶层</string>
+    <string name="knowledge_ui_tree_move_failed">移动失败：%1$s</string>
+    <string name="knowledge_ui_tree_undo">撤销</string>
+    <string name="knowledge_ui_tree_milestones">里程碑</string>
+    <string name="knowledge_ui_tree_add_milestone">添加里程碑</string>
+    <string name="knowledge_ui_tree_edit_milestone">编辑里程碑</string>
+    <string name="knowledge_ui_tree_no_milestones">暂无里程碑。添加一个里程碑以记录目标日期及达成状态。</string>
+    <string name="knowledge_ui_tree_ms_title">标题</string>
+    <string name="knowledge_ui_tree_ms_title_placeholder">里程碑标题</string>
+    <string name="knowledge_ui_tree_ms_target">目标日期</string>
+    <string name="knowledge_ui_tree_ms_target_unset">未设置目标日期</string>
+    <string name="knowledge_ui_tree_ms_target_clear">清除日期</string>
+    <string name="knowledge_ui_tree_ms_state">验收</string>
+    <string name="knowledge_ui_tree_ms_state_open">进行中</string>
+    <string name="knowledge_ui_tree_ms_state_accepted">已验收</string>
+    <string name="knowledge_ui_tree_ms_state_not_accepted">未通过</string>
+    <string name="knowledge_ui_tree_milestone_added">里程碑已添加</string>
+    <string name="knowledge_ui_tree_milestone_saved">里程碑已保存</string>
+    <string name="knowledge_ui_tree_milestone_removed">里程碑已删除</string>
+    <string name="knowledge_ui_tree_remove">删除</string>
+
+    <!-- Detail search matches -->
+    <string name="knowledge_ui_matches_title">搜索「%1$s」</string>
+    <string name="knowledge_ui_matches_in_name">「%1$s」命中于标题或详情信息。</string>
+    <string name="knowledge_ui_matches_chat_day">聊天记录 · %1$s</string>
+    <string name="knowledge_ui_matches_source_minutes">纪要</string>
+    <string name="knowledge_ui_matches_source_recap">全天复盘</string>
+    <string name="knowledge_ui_matches_message_line">%1$s：%2$s</string>
+    <plurals name="knowledge_ui_matches_show_all">
+        <item quantity="other">显示全部 %1$d 处匹配</item>
+    </plurals>
+
+    <!-- Chat In Inbox -->
+    <string name="knowledge_ui_inbox_title">收件箱</string>
+    <plurals name="knowledge_ui_inbox_done">
+        <item quantity="other">%1$d 条已处理</item>
+    </plurals>
+    <string name="knowledge_ui_inbox_open_item">在收件箱中打开：%1$s</string>
+    <string name="knowledge_ui_inbox_tier_action">待处理</string>
+    <string name="knowledge_ui_inbox_tier_working">处理中</string>
+    <string name="knowledge_ui_inbox_tier_fyi">知会</string>
+    <string name="knowledge_ui_inbox_tier_noise">静音</string>
+    <string name="knowledge_ui_cancel">取消</string>
+</resources>

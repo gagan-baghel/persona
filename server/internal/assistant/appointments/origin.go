@@ -17,7 +17,7 @@ type appointmentOrigin struct {
 
 func callOrigin(ctx context.Context, row db.TodoAppointment, navigation wire.AppointmentRef) appointmentOrigin {
 	revision := db.AppointmentRevisionOf(ctx)
-	if revision.TrustedBuiltin && revision.Owner == row.Owner && row.Owner.Extension == "weekly-review" {
+	if verifiedAppointmentOwner(revision) && revision.Owner == row.Owner && row.Owner.Extension == "weekly-review" {
 		if navigation == "" {
 			navigation = row.Ref
 		}

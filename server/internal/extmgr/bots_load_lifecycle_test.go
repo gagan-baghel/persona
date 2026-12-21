@@ -334,7 +334,7 @@ func TestBotLoadManagedCLIRecoverySynchronizes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.store.botStore.PutSetting(w.ctx, botSettingsKey, FeishuBotSettings{Enabled: false, AppID: "cli_recovered", SecretEnc: sealed}); err != nil {
+	if err := w.store.botStore.PutSetting(w.ctx, botSettingsKey, FeishuBotSettings{Enabled: false, AppID: "cli_recovered", SecretEnc: sealed, Domain: "https://open.larksuite.com/"}); err != nil {
 		t.Fatal(err)
 	}
 	w.h.connectors = w.h.newConnectors(nil)
@@ -353,8 +353,10 @@ func TestBotLoadManagedCLIRecoverySynchronizes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "--app-id cli_recovered") || !strings.Contains(string(raw), "stdin=synthetic-recovery-secret") || strings.Contains(strings.SplitN(string(raw), "|", 2)[0], "synthetic-recovery-secret") {
-		t.Fatalf("managed profile not synchronized safely: %s", raw)
+	argv, _, _ := strings.Cut(string(raw), "|")
+	if !strings.Contains(argv, "--app-id cli_recovered") || !strings.Contains(argv, "--brand lark") ||
+		!strings.Contains(string(raw), "stdin=synthetic-recovery-secret") || strings.Contains(argv, "synthetic-recovery-secret") {
+		t.Fatal("managed profile not synchronized safely on the recovered cloud")
 	}
 	if api, _ := w.h.botAPI(); api != nil {
 		t.Fatal("CLI recovery enabled the disabled bot")

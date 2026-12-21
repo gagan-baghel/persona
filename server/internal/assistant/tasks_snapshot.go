@@ -99,7 +99,7 @@ func snapshotFailedStartsWithConfig(failed []Todo, all []listedTodo, now time.Ti
 }
 
 // askedInSnapshot are the question to-dos the snapshot's own line (snapshotAsked) shows. Only those stay out of the
-// roster and the task list: one whose ask record was pruned (askTodoKeep, askTodoMax), or that line no longer shows, is
+// roster and the task list: one whose ask record was pruned (askround.Keep, askround.Max), or that line no longer shows, is
 // an ordinary to-do and is listed like any other, so no open to-do drops out of both.
 func (s *Service) askedInSnapshot(ctx context.Context) map[string]bool {
 	out := map[string]bool{}
@@ -131,12 +131,11 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 			}
 			children[parentID] = children[parentID].Count(outcome)
 		}
-		t := copyTodoLocked(row)
-		if asked[t.ID] {
+		if asked[row.ID] {
 			continue // questions have their own line in the snapshot
 		}
-		if t.DoneAt == nil || (includeRecent && t.Origin != "" && time.Since(*t.DoneAt) < 24*time.Hour && time.Since(t.UpdatedAt) < 7*24*time.Hour) {
-			list = append(list, t)
+		if row.DoneAt == nil || (includeRecent && row.Origin != "" && time.Since(*row.DoneAt) < 24*time.Hour && time.Since(row.UpdatedAt) < 7*24*time.Hour) {
+			list = append(list, copyTodoLocked(row))
 		}
 	}
 	s.todos.mu.RUnlock()
@@ -436,6 +435,9 @@ func todoOwner(t Todo) prompts.SnapshotOwner {
 func snapshotTask(t Todo, st string, agents []proto.Session, now time.Time) prompts.SnapshotTask {
 	task := prompts.SnapshotTask{ID: t.ID, Title: clip(oneLine(t.Title), 60), State: taskStateLabel(st), Owner: todoOwner(t),
 		Unstarted: st == "not_started"}
+	if st == "done" || st == "auto_done" || st == "cancelled" {
+		task.ClosedAt = t.DoneAt
+	}
 	last := taskLead(st, agents)
 	if st == "interrupted" && last.TurnErrorKind == proto.TurnErrorStopped {
 		task.State = taskStateLabel("stopped")

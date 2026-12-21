@@ -96,7 +96,9 @@ func ServeProposals(
 		switch {
 		case errors.Is(err, ErrProposalMissing):
 			apierr.Write(w, http.StatusNotFound, errors.New(http.StatusText(http.StatusNotFound)))
-		case errors.Is(err, ErrProposalDecided), errors.Is(err, ErrProposalConflict), errors.Is(err, ErrActive):
+		case errors.Is(err, ErrRegressionGateDenied):
+			apierr.Write(w, http.StatusUnprocessableEntity, errors.New(http.StatusText(http.StatusUnprocessableEntity)))
+		case errors.Is(err, ErrRegressionGateConflict), errors.Is(err, ErrProposalDecided), errors.Is(err, ErrProposalConflict), errors.Is(err, ErrActive):
 			apierr.Write(w, http.StatusConflict, errors.New(http.StatusText(http.StatusConflict)))
 		case err != nil:
 			apierr.Write(w, http.StatusServiceUnavailable, errors.New(http.StatusText(http.StatusServiceUnavailable)))
@@ -114,6 +116,9 @@ func ServeProposals(
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
+		if regressionGateEnabled() {
+			ctx = withRegressionGateEnvironment(ctx)
+		}
 		resp, err := approve(ctx, assistantwire.MemoryDreamProposalID(r.PathValue("id")))
 		writeDecision(w, resp, err)
 	})

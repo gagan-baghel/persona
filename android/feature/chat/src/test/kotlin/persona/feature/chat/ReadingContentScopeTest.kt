@@ -27,6 +27,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -214,13 +215,13 @@ class ReadingContentScopeTest {
 
     private fun layoutHeight(text: String): Int = rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().let { node ->
         val layouts = mutableListOf<TextLayoutResult>()
-        node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        assertTrue(node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts))
         layouts.single().size.height
     }
 
     private fun tagLayoutHeight(tag: String): Int = rule.onNodeWithTag(tag).fetchSemanticsNode().let { node ->
         val layouts = mutableListOf<TextLayoutResult>()
-        node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        assertTrue(node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts))
         layouts.single().size.height
     }
 

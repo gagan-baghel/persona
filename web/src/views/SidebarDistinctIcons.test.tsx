@@ -16,8 +16,8 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 // the pages that are off unless the hub or a setting turns them on: the workflow board and Starred
-vi.mock("../lib/workspace-board-setting", async (original) => ({
-  ...(await original<typeof import("../lib/workspace-board-setting")>()),
+vi.mock("../lib/workspace-board-read", async (original) => ({
+  ...(await original<typeof import("../lib/workspace-board-read")>()),
   useWorkspaceBoardSetting: () => ({ enabled: true, canWrite: false, retry: async () => {} }),
 }));
 vi.mock("../lib/starred-summary", async (original) => ({
@@ -39,7 +39,7 @@ import { Icon, type IconName } from "../ui/icons";
 import { navIcon } from "./extensions/ExtensionSlots";
 import { NEW_ICON_GLYPH } from "./extensions/icon-map";
 import { ROW_ICON } from "./extensions/ViewBody";
-import { AgentsList, type NavPage, Sidebar, SidebarRail, useNavPages } from "./Sidebar";
+import { AgentsList, type NavPage, Sidebar, SidebarRail, useNavPages } from "./shell/navigation/Sidebar";
 import { HISTORY_ICON } from "./SidebarParts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

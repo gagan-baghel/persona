@@ -675,7 +675,7 @@ func TestDaemonReconnectsAndOutlivesHubConnections(t *testing.T) {
 	d.push(t, "runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": "s1"}}})
 	waitFor(t, "listed", func() bool { _, ok := listed(t, a)["acme.s1"]; return ok })
 
-	rh.detach(a)
+	detachTestHub(rh, a)
 	b, _ := runtimeNodeOn(t, rh)
 	if _, ok := listed(t, b)["acme.s1"]; !ok || d.connections() != 1 {
 		t.Fatalf("the next hub connection lost the daemon (connections %d)", d.connections())

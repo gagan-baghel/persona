@@ -1,3 +1,5 @@
+//go:build !node_shard || node_extgate
+
 package node
 
 import (
@@ -40,11 +42,13 @@ func sendRawHTTP(t *testing.T, baseURL, method, rawTarget string) int {
 func TestGateProxyRejectsTraversalAndAmbiguousPaths(t *testing.T) {
 	api := newFakeAPI(t)
 	n, _, _ := ledgerNode(t, api.URL)
-	n.larkCfg.Gates[0].PathPrefix = "/agent/v1"
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: http.MethodGet, Path: "/secrets/**", Action: "deny"},
-		{Method: http.MethodGet, Path: "**", Action: "allow"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: http.MethodGet, Path: "/secrets/**", Action: "deny"},
+			{Method: http.MethodGet, Path: "**", Action: "allow"},
+		}
+	})
 	p := n.gates()
 	base, release, err := p.open("ex", "session-1")
 	if err != nil {

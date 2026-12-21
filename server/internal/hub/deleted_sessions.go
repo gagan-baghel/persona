@@ -170,6 +170,7 @@ func (h *Hub) deleteSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	h.sessionCache.Invalidate(m.cfg.ID, id)
 	h.sessionsChanged(m) // the apps get the list without it now
 	writeJSON(w, map[string]any{"ok": true})
 }

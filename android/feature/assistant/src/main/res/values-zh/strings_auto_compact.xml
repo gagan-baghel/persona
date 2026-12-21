@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_auto_compact_title">自动压缩与空闲释放</string>
+    <string name="assistant_auto_compact_entry_on">空闲压缩已开启 · %1$d 分钟后释放</string>
+    <string name="assistant_auto_compact_entry_off">空闲压缩已关闭 · %1$d 分钟后释放</string>
+    <string name="assistant_auto_compact_entry_summary">上下文上限、空闲压缩与会话释放</string>
+    <string name="assistant_auto_compact_main_title">主对话压缩</string>
+    <string name="assistant_auto_compact_main_window">上下文上限（token）</string>
+    <string name="assistant_auto_compact_main_hint">较低的上限会在主对话和各方向的负责人对话下次启动或收到消息时生效。Antigravity 也会在保存时收到新设置。填 0 则沿用对话平时的上限，例如「模型」里为单个供应商设置的上限。</string>
+    <string name="assistant_auto_compact_idle_title">助手对话空闲压缩</string>
+    <string name="assistant_auto_compact_idle_enabled">自动压缩空闲助手对话</string>
+    <string name="assistant_auto_compact_idle_hint">开启后，对话空闲时长和 token 数都达到设定值时，Persona 可在处理下一条后台消息前总结旧记录。关闭时，跳过这一步。释放内存前仍可能压缩。</string>
+    <string name="assistant_auto_compact_agy_title">Antigravity 空闲压缩</string>
+    <string name="assistant_auto_compact_agy_enabled">自动压缩空闲 Antigravity 对话</string>
+    <string name="assistant_auto_compact_agy_hint">开启后，Persona 按本项的时长和阈值压缩 Antigravity 任务对话。Antigravity 助手对话沿用助手的时长和阈值，需要两个开关都开启。关闭时，Antigravity 跳过空闲压缩。保存后立即同步到在线电脑。</string>
+    <string name="assistant_auto_compact_idle_minutes">空闲时长（分钟）</string>
+    <string name="assistant_auto_compact_context_tokens">Token 阈值</string>
+    <string name="assistant_auto_compact_release_title">空闲会话释放</string>
+    <string name="assistant_auto_compact_release_minutes">多久后释放（分钟）</string>
+    <string name="assistant_auto_compact_release_hint">主对话空闲达到此时长后，Persona 会释放内存，历史记录仍可查看。即使关闭空闲压缩，释放前达到已保存的 token 阈值时，Persona 仍可总结旧记录。新时长从主对话的下一条消息起生效。</string>
+    <string name="assistant_auto_compact_range_main">0，或 %1$s 到 %2$s token</string>
+    <string name="assistant_auto_compact_range_minutes">%1$s 到 %2$s 分钟</string>
+    <string name="assistant_auto_compact_range_tokens">%1$s 到 %2$s token</string>
+    <string name="assistant_auto_compact_number_invalid">请输入范围内的整数。%1$s</string>
+    <string name="assistant_auto_compact_legacy">当前 Persona 服务器有些设置无法修改。升级 Persona 服务器后即可调整。</string>
+    <string name="assistant_auto_compact_save">保存压缩与释放设置</string>
+    <string name="assistant_auto_compact_saving">正在保存…</string>
+    <string name="assistant_auto_compact_saved">已保存</string>
+    <string name="assistant_auto_compact_save_error">未能保存设置。%1$s</string>
+    <string name="assistant_auto_compact_unconfirmed">Persona 服务器未确认全部更改。</string>
+    <string name="assistant_auto_compact_wrong_assistant">Persona 服务器未确认你选择的助手。</string>
+</resources>

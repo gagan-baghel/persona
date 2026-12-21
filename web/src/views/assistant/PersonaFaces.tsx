@@ -1,10 +1,12 @@
 // Package faces without the current-look store: lazy upload/picker chunks use these explicit-persona views without
 // importing Persona.ts's module-lifetime hub subscriptions (and its store import cycle).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { credentialOwner, getToken, subscribeCredentialOwner } from "../../lib/api";
 import { avatarFile, dotFile, personaFileURL, type PersonaInfo, type PersonaState } from "../../lib/persona";
-import { signURL } from "../../lib/url-sign";
+import { isHubApiURL, signURL } from "../../lib/url-sign-reads";
 import { cx } from "../../ui/atoms";
 import { SignedImg } from "../../ui/SignedImg";
+import { canCacheFaceBlob, evictFaceBlob, loadFaceBlob, peekFaceBlob } from "./face-cache";
 import { MochiFace } from "./MochiFace";
 import { useReducedMotion } from "./face-motion";
 
@@ -31,34 +33,77 @@ interface FaceProps {
 }
 
 /**
- * A face file's src with a second try (#29512): when a load fails, the file is signed again and tried once more before
- * `failed` hands the place to the stand-in (a signed URL can have expired, or the hub restarted). A new file URL starts
- * over, so the stand-in does not stay for the rest of the page's life.
+ * A face file's src backed by an in-memory Blob URL cache (#31673) with a second try (#29512): hub persona files are
+ * fetched with `Authorization: Bearer` and kept as rev-keyed `blob:` URLs so state switches and view remounts render
+ * synchronously without refetching under the signed-URL `no-store` header. If blob caching is unavailable or fails,
+ * it falls back to `<SignedImg>` with one fresh-sign retry before handing the slot to the stand-in.
  */
-function useFaceSource(url: string): { src: string; failed: boolean; onError: () => void } {
-  const [at, setAt] = useState<{ url: string; retry?: string; trying?: boolean; failed?: boolean }>({ url });
-  const cur = at.url === url ? at : { url };
+function useFaceSource(url: string): { src: string | undefined; failed: boolean; onError: () => void } {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "");
+  const key = url ? `${owner}\0${url}` : "";
+  const cached = peekFaceBlob(url);
+  const wantBlob = Boolean(url && isHubApiURL(url) && canCacheFaceBlob() && getToken());
+  const [at, setAt] = useState<{
+    key: string;
+    blob?: string;
+    blobFailed?: boolean;
+    retry?: string;
+    trying?: boolean;
+    failed?: boolean;
+  }>({ key });
+  const cur = at.key === key ? at : { key };
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
     return () => { live.current = false; };
   }, []);
-  const settle = (next: { retry?: string; failed?: boolean }) => {
-    if (live.current) setAt((s) => (s.url === url ? { url, ...next } : s));
+
+  useEffect(() => {
+    if (!wantBlob || cached || cur.blob || cur.blobFailed || cur.retry || cur.trying || cur.failed) return;
+    const ac = new AbortController();
+    void loadFaceBlob(url, { signal: ac.signal })
+      .then((blobURL) => {
+        if (ac.signal.aborted || !live.current) return;
+        setAt((s) => (s.key === key && (s.retry || s.trying || s.failed)
+          ? s
+          : (blobURL ? { key, blob: blobURL } : { key, blobFailed: true })));
+      })
+      .catch(() => {
+        if (ac.signal.aborted || !live.current) return;
+        setAt((s) => (s.key === key && (s.retry || s.trying || s.failed) ? s : { key, blobFailed: true }));
+      });
+    return () => ac.abort();
+  }, [url, key, wantBlob, cached, cur.blob, cur.blobFailed, cur.retry, cur.trying, cur.failed]);
+
+  const settle = (next: { blob?: string; blobFailed?: boolean; retry?: string; failed?: boolean }) => {
+    if (live.current) setAt((s) => (s.key === key ? { key, blobFailed: s.blobFailed, ...next } : s));
   };
+  const showingBlob = Boolean(cached || cur.blob);
   const onError = () => {
     if (!url || cur.failed || cur.trying) return;
     if (cur.retry) {
-      setAt({ url, retry: cur.retry, failed: true });
+      if (showingBlob) evictFaceBlob(url);
+      setAt({ key, blobFailed: cur.blobFailed, retry: cur.retry, failed: true });
       return;
     }
-    setAt({ url, trying: true });
+    setAt({ key, blobFailed: cur.blobFailed, trying: true });
+    if (showingBlob) {
+      evictFaceBlob(url);
+      void loadFaceBlob(url, { fresh: true }).then(
+        (blobURL) => settle(blobURL ? { blob: blobURL, retry: blobURL } : { failed: true }),
+        () => settle({ failed: true }),
+      );
+      return;
+    }
     void signURL(url, { fresh: true }).then(
       (signed) => settle(signed ? { retry: signed } : { failed: true }),
       () => settle({ failed: true }),
     );
   };
-  return { src: cur.retry ?? url, failed: Boolean(cur.failed), onError };
+  const src = !url
+    ? undefined
+    : cur.retry ?? cached ?? cur.blob ?? (!wantBlob || cur.blobFailed ? url : undefined);
+  return { src, failed: Boolean(cur.failed), onError };
 }
 
 export function PackagePersonaAvatar({ size, persona, fallback, className, current = false }: FaceProps) {
@@ -102,15 +147,19 @@ export function PackagePersonaDot({ size, state, persona, fallback, className, c
   );
 }
 
-function StillFrame({ url, size, className, onError }: { url: string; size: number; className?: string; onError: () => void }) {
+function StillFrame({ url, size, className, onError }: { url: string | undefined; size: number; className?: string; onError: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
+    if (!url) return;
     const ac = new AbortController();
     let live = true;
-    void signURL(url, { signal: ac.signal })
-      .then((signed) => {
+    const resolve = url.startsWith("blob:")
+      ? Promise.resolve(url)
+      : loadFaceBlob(url, { signal: ac.signal }).then((blobURL) => blobURL ?? signURL(url, { signal: ac.signal }));
+    void resolve
+      .then((resolved) => {
         if (!live) return;
-        if (!signed) {
+        if (!resolved) {
           onError();
           return;
         }
@@ -126,7 +175,7 @@ function StillFrame({ url, size, className, onError }: { url: string; size: numb
           g?.drawImage(img, 0, 0, c.width, c.height);
         };
         img.onerror = () => live && onError();
-        img.src = signed;
+        img.src = resolved;
       })
       .catch(() => {
         if (live) onError();

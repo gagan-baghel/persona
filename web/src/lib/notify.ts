@@ -7,7 +7,7 @@ import { needsAnswer } from "./format";
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, credentialOwner, enc, onCredentialChange } from "./api";
-import { isDelegating } from "./delegate";
+import { isDelegating } from "./delegate-reads";
 import { supervisorHeld } from "./supervisor-held";
 import { deviceId } from "./device-id";
 import { sessionTitle } from "./format";

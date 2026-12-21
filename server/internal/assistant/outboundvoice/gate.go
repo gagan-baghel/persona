@@ -86,13 +86,20 @@ func WireGateMode(mode proto.OutboundVoiceGateMode) proto.OutboundVoiceGateMode 
 //   - "off": nil
 //   - "advisory": every HardBlock is moved into SoftHints (HardBlocks == nil) so clients show only a non-blocking disclosure
 //   - "strict": returns a clone preserving high-precision HardBlocks
+//
+// Telemetry-only Observations are always stripped in every mode so approval cards never render observation-only hits.
 func ApplyModeToWireReport(mode proto.OutboundVoiceGateMode, raw *proto.VoiceLintReport) *proto.VoiceLintReport {
 	m := NormalizeGateMode(mode)
 	if m == proto.OutboundVoiceGateModeOff || raw == nil {
 		return nil
 	}
 	if m == proto.OutboundVoiceGateModeStrict {
-		return CloneLintReport(raw)
+		cloned := CloneLintReport(raw)
+		if cloned == nil {
+			return nil
+		}
+		cloned.Observations = nil
+		return nonEmptyReport(*cloned)
 	}
 	out := proto.VoiceLintReport{Lang: raw.Lang}
 	if len(raw.HardBlocks) > 0 || len(raw.SoftHints) > 0 {
@@ -138,6 +145,16 @@ func TelemetryLintReport(raw, wire *proto.VoiceLintReport) *proto.VoiceLintRepor
 		return CloneLintReport(raw)
 	}
 	return CloneLintReport(wire)
+}
+
+// TelemetryLintReportForCard selects the undistorted raw report for sent_as_user.lint_hits
+// telemetry. When composeAnnotated is true, wire carries UI-only compose annotations (such as the
+// collapsed original draft or group-review/dialect hints), so nil raw MUST NOT fall back to wire.
+func TelemetryLintReportForCard(raw, wire *proto.VoiceLintReport, composeAnnotated bool) *proto.VoiceLintReport {
+	if composeAnnotated {
+		return CloneLintReport(raw)
+	}
+	return TelemetryLintReport(raw, wire)
 }
 
 // RawNodeLintReport returns the undistorted raw lint report for a resolved node outward card so
@@ -393,7 +410,7 @@ func ValidateVoiceGateResolution(ix proto.Interaction, r proto.Resolution, sourc
 }
 
 func nonEmptyReport(rep proto.VoiceLintReport) *proto.VoiceLintReport {
-	if len(rep.HardBlocks) == 0 && len(rep.SoftHints) == 0 && len(rep.AutoFixes) == 0 {
+	if len(rep.HardBlocks) == 0 && len(rep.SoftHints) == 0 && len(rep.AutoFixes) == 0 && len(rep.Observations) == 0 {
 		return nil
 	}
 	return &rep

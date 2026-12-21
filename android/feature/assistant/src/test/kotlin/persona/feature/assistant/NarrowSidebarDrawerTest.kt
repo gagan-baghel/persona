@@ -183,7 +183,7 @@ class NarrowSidebarDrawerTest {
         rule.onNodeWithTag("sidebar-header-main").performClick()
         assertEquals(1, mainClicked)
         rule.onNodeWithTag("sidebar-header-main").performTouchInput { longClick() }
-        rule.onNodeWithText("拷贝会话 ID").performClick()
+        rule.onNodeWithText("复制会话 ID").performClick()
         assertTrue(copiedMain)
         rule.onNodeWithTag("sidebar-new-chat").performClick()
         assertEquals(1, newClicked)
@@ -694,7 +694,7 @@ class NarrowSidebarDrawerTest {
         rule.waitForIdle()
         rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
         rule.onNodeWithText("这段预览只应在长按菜单里显示，不在单行里占高度。").assertExists()
-        rule.onNodeWithText("拷贝会话 ID").performClick()
+        rule.onNodeWithText("复制会话 ID").performClick()
 
         // Leading tree disclosure expands flat task & Agent rows without breaking layout.
         rule.onNodeWithContentDescription("Persona 研发 的待办").performClick()

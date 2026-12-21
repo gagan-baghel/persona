@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -15,30 +17,12 @@ import (
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
-func newMainWriteBoundaryNode(t *testing.T, mode proto.AssistantWriteMode) (*Node, *fakeHub, string, string) {
-	t.Helper()
-	n, fh, _, repo := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{}, proto.ModeBypass, false)
-	cwd := n.assistantDirOf(".persona/assistant")
-	if err := os.MkdirAll(filepath.Join(cwd, "memory"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	st, _ := n.state.get(testThread)
-	st.IsMain, st.Cwd = true, cwd
-	n.state.put(testThread, st)
-	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = mode
-	n.mu.Unlock()
-	return n, fh, cwd, repo
-}
-
 func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
 	n, fh, cwd, repo := newMainWriteBoundaryNode(t, proto.AssistantWriteEnforce)
 	handle := func(tool, actualCwd string, input any) string {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]any{
-			"hook_event_name": "PreToolUse", "session_id": testThread, "cwd": actualCwd,
-			"tool_name": tool, "tool_use_id": "call_write", "tool_input": input, "permission_mode": proto.ModeBypass,
-		})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", SessionID: testThread, Cwd: actualCwd, ToolName: tool, ToolUseID: "call_write",
+			ToolInput: hookFixturePayload(input), PermissionMode: proto.ModeBypass})
 		res, err := n.handleHook(context.Background(), sockRequest{Input: raw})
 		if err != nil {
 			t.Fatal(err)
@@ -89,7 +73,7 @@ func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
 		t.Fatalf("enforce unexpectedly asked the owner: %v", fh.interactions())
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteOff
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteOff })
 	n.mu.Unlock()
 	if out := handle("Bash", cwd, map[string]string{"command": "git clone ./repo ./copy"}); strings.Contains(out, "deny") {
 		t.Fatalf("rollback changed the legacy response %s", out)
@@ -98,7 +82,7 @@ func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
 		t.Fatalf("rollback changed the legacy PowerShell response: %s", out)
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteEnforce
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteEnforce })
 	n.mu.Unlock()
 	st, _ := n.state.get(testThread)
 	st.IsMain = false
@@ -126,7 +110,7 @@ func TestMainWriteBoundaryClaudeLaunchProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteConfirm
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
 	n.mu.Unlock()
 	profile := n.assistantWriteLaunchPolicy(t.Context(), main)
 	if profile.IsZero() || !n.assistantWriteLaunchPolicy(t.Context(), modelExecution{}).IsZero() ||
@@ -158,13 +142,13 @@ func TestMainWriteBoundaryClaudeLaunchProfile(t *testing.T) {
 		t.Fatal("a profile that disables hooks cannot enforce the write boundary")
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteEnforce
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteEnforce })
 	n.mu.Unlock()
 	if !profile.Equal(n.assistantWriteLaunchPolicy(t.Context(), main)) {
 		t.Fatal("the confirm-to-enforce change unnecessarily recycles the Claude process")
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.OSSandbox = true
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = true })
 	n.mu.Unlock()
 	if profile.Equal(n.assistantWriteLaunchPolicy(t.Context(), main)) {
 		t.Fatal("the OS sandbox change reused the previous Claude profile")
@@ -195,7 +179,7 @@ func TestMainWriteBoundaryCodexApprovalAndConfirm(t *testing.T) {
 		t.Fatalf("bypass ignored one of several edited files: %v", result)
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteConfirm
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
 	n.mu.Unlock()
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: proto.Bool(true)} }
@@ -231,8 +215,8 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 		{SessionID: thread, Agent: agyAgent, Cwd: cwd, Status: proto.StatusWorking, PermissionMode: proto.ModeBypass},
 	})
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteEnforce
-	n.larkCfgAt = time.Now()
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteEnforce })
+	n.setPolicy(n.policyConfig(), time.Now())
 	n.mu.Unlock()
 	ask := func(tool string, args map[string]any) proto.Resolution {
 		t.Helper()
@@ -277,7 +261,7 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 		t.Fatalf("enforce issued %d approval cards", cardCount)
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteConfirm
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
 	n.mu.Unlock()
 	if res := ask("Write", map[string]any{"file_path": filepath.Join(repo, "confirmed.go")}); res.Allow == nil || !*res.Allow || res.Always {
 		t.Fatalf("one-time file approval did not reach the runtime: %+v", res)

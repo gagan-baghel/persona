@@ -14,5 +14,6 @@
   "raw_session": "查看原始 Agent 会话",
   "follow_up": "在对话中回复",
   "open_todo_detail": "查看待办详情",
-  "subtasks_empty_hint": "此父任务由子任务推进，可前往待办详情查看完整进度。"
+  "subtasks_empty_hint": "此父任务由子任务推进，可前往待办详情查看完整进度。",
+  "start_role_pipeline": "按协作角色流水线运行…"
 }

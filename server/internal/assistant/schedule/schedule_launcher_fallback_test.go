@@ -76,6 +76,10 @@ func (h *fallbackHost) KeepNoticeLater(to, src, title, text string) (int, bool) 
 	return len(h.kept), true
 }
 
+func (h *fallbackHost) KeepConclusionLater(to, src, title, text, _ string) (int, bool) {
+	return h.KeepNoticeLater(to, src, title, text)
+}
+
 func (h *fallbackHost) PrepareSpace(context.Context, string, string) (string, error) { return "", nil }
 func (h *fallbackHost) MachineFallbackScheduleMachine(_ context.Context, def string, _ time.Time) string {
 	return def
@@ -83,12 +87,8 @@ func (h *fallbackHost) MachineFallbackScheduleMachine(_ context.Context, def str
 func (h *fallbackHost) MissingAssistantMachine(context.Context) error {
 	return errors.New("no machine")
 }
-func (h *fallbackHost) TaskOwnOrigin(context.Context, Task) bool             { return true }
-func (h *fallbackHost) TitleFixed(string, string, time.Time, string, string) {}
-func (h *fallbackHost) TitleTask() string                                    { return "scheduled" }
-func (h *fallbackHost) TrainingChat(context.Context, string) (assistantwire.SessionRef, bool) {
-	return assistantwire.SessionRef{}, false
-}
+func (h *fallbackHost) TaskOwnOrigin(context.Context, Task) bool     { return true }
+func (h *fallbackHost) TitleFixed(string, string, time.Time, string) {}
 
 func (h *fallbackHost) StartTaskConversation(_ context.Context, _ Task, _ string, ex TaskExecution, _ string) (proto.Session, error) {
 	h.fmu.Lock()

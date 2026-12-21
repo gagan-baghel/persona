@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_extgate)
 
 package node
 
@@ -159,44 +159,10 @@ type externalAdapterFixture struct {
 	state      externalAdapterHelperState
 }
 
-func externalAdapterTestExecutable(t *testing.T, dir string) string {
-	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Keep the helper below the same owned root as its configuration. A hard link
-	// avoids copying the test binary; the copy fallback covers separate filesystems.
-	helper := filepath.Join(dir, "adapter-helper")
-	if err := os.Link(self, helper); err != nil {
-		source, openErr := os.Open(self)
-		if openErr != nil {
-			t.Fatal(openErr)
-		}
-		destination, createErr := os.OpenFile(helper, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
-		if createErr != nil {
-			_ = source.Close()
-			t.Fatal(createErr)
-		}
-		_, copyErr := io.Copy(destination, source)
-		closeErr := destination.Close()
-		_ = source.Close()
-		if copyErr != nil || closeErr != nil {
-			t.Fatalf("copy helper: %v %v", copyErr, closeErr)
-		}
-	}
-	if err := os.Chmod(helper, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return helper
-}
-
 func newExternalAdapterFixture(t *testing.T) *externalAdapterFixture {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	externalAdapterMust(t, os.Chmod(dir, 0o700))
 	helper := externalAdapterTestExecutable(t, dir)
 	previousRoot := externalAdapterTrustRoot
 	externalAdapterTrustRoot = dir
@@ -214,17 +180,13 @@ func newExternalAdapterFixture(t *testing.T) *externalAdapterFixture {
 
 func (f *externalAdapterFixture) saveConfig(t *testing.T) {
 	t.Helper()
-	if err := os.WriteFile(f.configPath, externalAdapterTestJSON(t, f.config), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	externalAdapterMust(t, os.WriteFile(f.configPath, externalAdapterTestJSON(t, f.config), 0o600))
 }
 
 func (f *externalAdapterFixture) saveState(t *testing.T) {
 	t.Helper()
 	next := f.statePath + ".next"
-	if err := os.WriteFile(next, externalAdapterTestJSON(t, f.state), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	externalAdapterMust(t, os.WriteFile(next, externalAdapterTestJSON(t, f.state), 0o600))
 	if err := os.Rename(next, f.statePath); err != nil {
 		t.Fatal(err)
 	}
@@ -389,9 +351,7 @@ func TestExternalAdapterRejectsInvalidLocalConfig(t *testing.T) {
 		},
 		"registry outside fixture root": func(t *testing.T, f *externalAdapterFixture) {
 			outside := filepath.Join(filepath.Dir(f.dir), "outside-registry.json")
-			if err := os.WriteFile(outside, externalAdapterTestJSON(t, f.config), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.WriteFile(outside, externalAdapterTestJSON(t, f.config), 0o600))
 			t.Setenv(externalAdapterConfigEnv, outside)
 			t.Cleanup(func() { _ = os.Remove(outside) })
 		},
@@ -419,40 +379,26 @@ func TestExternalAdapterRejectsInvalidLocalConfig(t *testing.T) {
 			t.Setenv(externalAdapterConfigEnv, link)
 		},
 		"registry group writable": func(t *testing.T, f *externalAdapterFixture) {
-			if err := os.Chmod(f.configPath, 0o660); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.Chmod(f.configPath, 0o660))
 		},
 		"registry other writable": func(t *testing.T, f *externalAdapterFixture) {
-			if err := os.Chmod(f.configPath, 0o602); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.Chmod(f.configPath, 0o602))
 		},
 		"group writable ancestor": func(t *testing.T, f *externalAdapterFixture) {
-			if err := os.Chmod(f.dir, 0o770); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.Chmod(f.dir, 0o770))
 		},
 		"unsafe ancestor": func(t *testing.T, f *externalAdapterFixture) {
-			if err := os.Chmod(f.dir, 0o707); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.Chmod(f.dir, 0o707))
 		},
 		"registry invalid JSON": func(t *testing.T, f *externalAdapterFixture) {
-			if err := os.WriteFile(f.configPath, []byte(`{"secret":"EXAMPLE_SECRET_NEVER_REPORT"`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.WriteFile(f.configPath, []byte(`{"secret":"EXAMPLE_SECRET_NEVER_REPORT"`), 0o600))
 		},
 		"registry unknown field": func(t *testing.T, f *externalAdapterFixture) {
 			data := strings.TrimSuffix(string(externalAdapterTestJSON(t, f.config)), "}") + `,"env":{"KEY":"private"}}`
-			if err := os.WriteFile(f.configPath, []byte(data), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.WriteFile(f.configPath, []byte(data), 0o600))
 		},
 		"registry oversize": func(t *testing.T, f *externalAdapterFixture) {
-			if err := os.WriteFile(f.configPath, bytes.Repeat([]byte{'x'}, externalAdapterConfigLimit+1), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.WriteFile(f.configPath, bytes.Repeat([]byte{'x'}, externalAdapterConfigLimit+1), 0o600))
 		},
 		"version":  func(t *testing.T, f *externalAdapterFixture) { f.config.Version = 2; f.saveConfig(t) },
 		"empty id": func(t *testing.T, f *externalAdapterFixture) { f.config.ID = ""; f.saveConfig(t) },
@@ -481,14 +427,10 @@ func TestExternalAdapterRejectsInvalidLocalConfig(t *testing.T) {
 			f.saveConfig(t)
 		},
 		"group writable script": func(t *testing.T, f *externalAdapterFixture) {
-			if err := os.Chmod(f.statePath, 0o660); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.Chmod(f.statePath, 0o660))
 		},
 		"unsafe script": func(t *testing.T, f *externalAdapterFixture) {
-			if err := os.Chmod(f.statePath, 0o602); err != nil {
-				t.Fatal(err)
-			}
+			externalAdapterMust(t, os.Chmod(f.statePath, 0o602))
 		},
 	}
 	for name, change := range cases {
@@ -554,9 +496,7 @@ func TestExternalAdapterFixtureRootMayUseHostAliases(t *testing.T) {
 func TestExternalAdapterFixtureRejectsExecutableEscape(t *testing.T) {
 	f := newExternalAdapterFixture(t)
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	externalAdapterMust(t, err)
 	link := filepath.Join(f.dir, "outside-helper")
 	if err := os.Symlink(self, link); err != nil {
 		t.Fatal(err)
@@ -571,48 +511,6 @@ func TestExternalAdapterFixtureRejectsExecutableEscape(t *testing.T) {
 	externalAdapterTestCode(t, err, "adapter_config_conflict")
 	if len(f.calls(t)) != 0 {
 		t.Fatal("an escaped executable ran")
-	}
-}
-
-type externalAdapterFakeFileInfo struct {
-	os.FileInfo
-	stat syscall.Stat_t
-	mode os.FileMode
-}
-
-func (i externalAdapterFakeFileInfo) Sys() any          { return &i.stat }
-func (i externalAdapterFakeFileInfo) Mode() os.FileMode { return i.mode }
-func (i externalAdapterFakeFileInfo) IsDir() bool       { return i.mode.IsDir() }
-
-func TestExternalAdapterOwnerChecks(t *testing.T) {
-	f := newExternalAdapterFixture(t)
-	info, err := os.Stat(f.configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name string
-		uid  uint32
-		mode os.FileMode
-		dir  bool
-		want bool
-	}{
-		{"current owner", uint32(os.Geteuid()), 0o600, false, true},
-		{"root owner", 0, 0o644, false, true},
-		{"other owner", uint32(os.Geteuid()) + 10, 0o600, false, false},
-		{"group writable", uint32(os.Geteuid()), 0o660, false, false},
-		{"group writable ancestor", uint32(os.Geteuid()), os.ModeDir | 0o770, true, false},
-		{"other writable", uint32(os.Geteuid()), 0o602, false, false},
-		{"trusted temp ancestor", 0, os.ModeDir | os.ModeSticky | 0o777, true, true},
-		{"unsafe ancestor", 0, os.ModeDir | 0o777, true, false},
-		{"untrusted sticky ancestor", uint32(os.Geteuid()) + 10, os.ModeDir | os.ModeSticky | 0o777, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := externalAdapterFakeFileInfo{FileInfo: info, stat: syscall.Stat_t{Uid: tc.uid}, mode: tc.mode}
-			if got := externalAdapterTrustedInfo(fake, tc.dir, false); got != tc.want {
-				t.Fatalf("trusted = %v, want %v", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -794,9 +692,7 @@ func TestExternalAdapterCommandPreservesArgvAndInput(t *testing.T) {
 	f := newExternalAdapterFixture(t)
 	// A trusted absolute native path with spaces and apostrophes is data, not shell syntax.
 	native := filepath.Join(f.dir, "native program's path")
-	if err := os.WriteFile(native, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	externalAdapterMust(t, os.WriteFile(native, []byte("#!/bin/sh\nexit 0\n"), 0o700))
 	f.config.NativeProgram = native
 	f.saveConfig(t)
 	r := f.load(t)
@@ -901,9 +797,7 @@ func TestExternalAdapterCommandAvailabilityAndRevalidation(t *testing.T) {
 	f := newExternalAdapterFixture(t)
 	r := f.load(t)
 	launcher := r.launchers(context.Background(), true)[0]
-	if err := os.Chmod(f.statePath, 0o602); err != nil {
-		t.Fatal(err)
-	}
+	externalAdapterMust(t, os.Chmod(f.statePath, 0o602))
 	_, err := r.command(launcher.Name, externalAdapterBinding(*launcher.External), launcher.External.Models[0].ID, f.dir, nil, nil)
 	externalAdapterTestCode(t, err, "adapter_config_conflict")
 }

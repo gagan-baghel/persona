@@ -312,14 +312,14 @@ node web/e2e/extension-graph.mjs <loopback-web-origin> <artifact-directory> [Chr
 
 Against an exclusively owned mock-backed web server (Vite or `vite preview`), in English, light and dark. It opens a made-up
 "Work" page (a 200-node tree, one part folded by the view, a step selected) and checks what jsdom cannot lay out: the canvas
-holds to 50%–100% on opening, centred on the selected node; the visible nodes in reading order with the group frames, edges
+holds to 50%–125% on opening, centred on the selected node; the visible nodes in reading order with the group frames, edges
 in one SVG and the selected node's ring; the fold beside a node both folds (hiding its subtree behind a +N) and presses a
 node through to its own page and back; a drag pans and the zoom buttons zoom, with Fit centring everything (down to 25%,
 and kept as the person's view across a redraw — Fit survives a live graph's polls); the person's fold, pan and zoom survive
 the page's own redraw with the same key; Full screen covers the window and Esc closes it, the focus returning to the button
 that opened it (the page's Full screen button, a card's preview button); at 390 × 844 the canvas is 70% of the visible height
 clamped to 320–900; and the Overview card draws the same
-graph as a 200-px still preview whose only press is opening Full screen. It waits for the page's finite animations to end,
+graph as a still preview 200–320 px tall whose only press is opening Full screen. It waits for the page's finite animations to end,
 never for a fixed time. Only the mock's own requests leave the browser. Screenshots and `results.json` go to the artifact
 directory; a 180-second watchdog ends the run, and the last line is the verdict.
 
@@ -785,3 +785,45 @@ shell. Then a 360 × 740 window with a mouse (`360-light-mouse`: no key bar, the
 inside the window. Screenshots: `<run>-saved-commands`, `-command-filled`, `-tab-menu`, `-rename-dialog`, `-renamed`,
 `-rename-refused`, `-other-tab-menu`, `-close-confirm`, `-all-closed`, `360-light-mouse-saved-commands`; a failing run
 leaves `<run>-FAILED.png`.
+
+## Extension side panel pages (#29519)
+
+```sh
+MOCK_EXTENSIONS=1 MOCK_EXTENSION_SIDE_PANEL=1 PORT=18791 python3 scripts/mock/mock_hub.py
+PERSONA_HUB_URL=http://127.0.0.1:18791 npx vite --port 18792
+node web/e2e/extension-side-panel.mjs http://127.0.0.1:18792 <artifact-directory> [Chromium executable]
+```
+
+A made-up reader extension (`scripts/mock/extension_side_panel_mock.py`) has a Library `nav_page` and a Reading
+`side_panel`. The script opens the panel from the Library page's header and turns two of its pages. It then moves the
+app to Overview, the Inbox and the main chat without a reload, and checks that the panel is the same DOM element at the
+same page each time. It closes the panel with ×, opens it again from ⌘K, and checks that the page it was on comes
+back. The run covers light and dark at 1280×800 and one shot at a phone's width. Screenshots and `results.json` go to
+the artifact directory; a 240-second watchdog bounds the run.
+
+## Files from the user on an extension page (#29546)
+
+```sh
+node web/e2e/extension-upload.mjs http://127.0.0.1:18792 <artifact-directory> [Chromium executable]
+```
+
+The same mock and Vite as "Extension side panel pages" above. The made-up reader's Library page has an Import button
+(`action.upload`; the page declares `.txt` and `.epub` up to 1 MB, three at a time). The script picks a `.pdf` first
+and checks that it is refused before anything goes up. It then picks a 150 KB text and a small epub, with each chunk held
+for a moment, and checks that the progress shows, that the text goes in three 64 KB chunks in order, and that both books
+reach the shelf. The run covers light and dark.
+
+## Long pictures cut into slices (#35106)
+
+```sh
+PORT=18977 python3 scripts/mock/mock_hub.py &
+(cd web && PERSONA_HUB_URL=http://127.0.0.1:18977 npx vite --host 127.0.0.1 --port 5977 --strictPort &)
+node web/e2e/long-image-slices.mjs http://127.0.0.1:5977 --shots <directory> [--executable <chromium>]
+```
+
+Picks a made-up 1080 × 8400 capture, drawn in the page, into the main chat's composer. The script checks that it shows
+as one tile labelled **Split into 6**, that the tile keeps its slices across a reload, and that removing the tile
+removes them all. It then sends the capture and reads the request: six pictures 1080 wide and at most 1600 tall, top to
+bottom (told by a strip down the capture's left edge whose red grows with the row), and the slice note after the
+words. A made-up 4:3 photo still goes as one picture. Light and dark; the tile close-ups and `results.json` go to the
+directory.

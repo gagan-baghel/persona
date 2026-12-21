@@ -713,7 +713,7 @@ test('ApprovalExplanation classifies commands, respects privacy gates, and forma
   }[k] || k);
   assert.equal(
     approvalExplain.formatApprovalActionSentence({ verbs: ['read_files', 'push'], impact: 'push', complex: false }, trAction, 'en'),
-    'Inspect local files and Push Git changes to a remote repository.'
+    'Inspect local files and push Git changes to a remote repository.'
   );
 
   const eligible = {

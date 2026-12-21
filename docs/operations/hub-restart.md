@@ -115,7 +115,10 @@ One switch (self-update, `personad hub switch`, deploy.sh), in order:
    That holds however many switches fail in a row: a new slot takes the name (a or b) the slot that served last is not using, so a standby never shares the serving slot's sockets,
    and when a slot exits the edge removes only socket files that slot left, never one that was already there when it started (#6024).
 2. The edge starts to **hold**: new connections queue at the edge instead of being refused. Then it tells the old slot to **release**, and it stops through the planned-shutdown flow: `hub_restarting`, hand over machines and the event log, 1001.
+   The hold only covers new connections: a connection a client already has (HTTP keep-alive, HTTP/2) stays on the slot it was made to. So the released slot first drains its HTTP servers (`hubedge.Slot.Drain`, #36386): it stops listening, sends HTTP/2 GOAWAY, closes idle HTTP/1 connections and closes an answering one after its answer, so a client's next request opens a new connection that the edge holds for the next slot.
+   It waits up to 2 seconds (`hubedge.DrainWait`) for the requests already under way to be answered while its manager is still up, then goes on with the stop. A request that still reaches it after that is answered 503 "restarting".
 3. It tells the new slot to **activate**: migrate the database, take over machines, start listening, report ready. The edge switches routing over and releases the queued connections to it.
+   The built-in manager dials the hub through the edge's port, so it can only connect after this step. Until its first bus connection, the new slot's client requests wait for it, up to 5 seconds after the first one waited (`hubedge.Slot.AwaitManager`), instead of getting `assistant_offline`. The app's event WebSocket, the bus, nodes, Persona Link, peers and extensions do not wait, and neither does a hub that listens itself (no edge).
 4. If the new slot fails to take over (migration failure, exit, timeout), it switches back to the previous version: `--prev`, or during self-update the edge swaps back the files recorded in the pending marker.
 
 Other points:
@@ -125,18 +128,25 @@ Other points:
 - A slot exits unexpectedly: the edge holds connections and restarts it with backoff; after 5 failed starts in a row, the edge exits itself and leaves it to the service manager.
 - The LAN address set in `public.tls_listen` is no longer on this machine (DHCP changed it): the edge does not hold that port, the slot cannot get its socket either (`ErrNoSocket`),
   so it starts normally with TLS off, the same as when the hub listens itself (`docs/assistant/onboarding.md` 4.1).
-- The edge itself does not update automatically with the hub; it changes only on service restart (the unit changed, or `hub switch` finds the edge protocol older than the new binary, exit code 3).
-  When an update replaces the file the edge started from, `personad hub doctor` (or `persona-hub doctor`) reports
-  that the old program is still running. A service restart loads the installed file and briefly disconnects clients.
-  Switching slots alone does not trigger the notice. Older edges do not report file replacement.
-  So the edge must stay very thin: forwarding, queuing, two slots, a control socket (`~/.persona/run/hub-edge.sock`, 0600).
+- After a self-update confirms and finishes cleanup, the local slot waits for idle before asking the edge to reload
+  its replaced executable. The edge checks that it is the confirmed slot's file, runs `upgrade check` and asks about
+  idle again. It stops accepting, releases the slot and execs the installed `hub run` under the same PID. Both
+  systemd and self-bound ports keep their TCP backlogs. Existing clients reconnect after the planned shutdown.
+  A failed check leaves the slot serving; a failed exec restarts it behind the old edge. Neither retries that file.
+- A manual `hub switch` alone does not reload the edge. A resident edge that predates the refresh request needs
+  one service restart to pick up the capability. `personad hub doctor` (or `persona-hub doctor`) can report a
+  replaced executable while the old edge still runs. Docker continues to manage its edge separately.
 
 Why not two hubs serving at once (that gateway's parallel switch): the hub has many things that can only exist once at a time: machine connections, assistant processes, bots, connectors, extensions, and database migrations.
 Old and new coexist only during the standby self-check, with a 1–2 second hold at handover. Measured (NAS, 2026-11-06): one switch took 0.68 seconds, with 607 requests across 4 concurrent streams during it and 0 failures.
 
 Cases that bypass the edge: Windows, `PERSONA_HUB_EDGE=0`, and a data directory path that is too long (Unix socket address limit). In these the hub listens itself as before.
 In Docker deployments (`deploy/docker/compose.yaml`, [docker.md](docker.md)), `edge` runs in external-slots mode (`hub edge --external-slots`) holding the published ports while `hub-blue` and `hub-green` register over the shared `run/hub-edge.sock` control socket (`hub slot --register`). Host-side `deploy/docker/switch.sh` orchestrates `standby self-check → hold → SIGTERM old slot → activate standby` without mounting `docker.sock` in any container, and CI plus preflight (`scripts/ci/migration_contract_check.py`, `db.CheckEmbeddedMigrations`) enforce expand-only SQL migrations so N-1 stays compatible with the new schema during cutover.
-The in-place exec problem on this path is fixed too: the fds from systemd are kept (close-on-exec), the flag is cleared before exec, and `LISTEN_FDS` / `LISTEN_PID` are passed along (`execKeepingListeners` in `listen.go`: it holds `syscall.ForkLock` for reading from clearing the flag to the exec, so no process started meanwhile inherits the sockets, and sets the flag again when the exec fails).
+`osproc.ExecKeepingListeners` passes systemd's `LISTEN_FDS` and `LISTEN_PID` on a standalone exec. Edge
+refresh duplicates the live listeners before shutdown. For noncontiguous descriptors it passes their numbers in
+`PERSONA_HUB_EDGE_FDS` with `LISTEN_PID` rather than overwriting descriptors starting at 3. It clears close-on-exec
+under `syscall.ForkLock` and restores it on failure. `claimInherited` consumes the variables and seals the sockets
+before the replacement starts any children.
 
 ### Planned shutdown (`hub/restart.go`)
 
@@ -267,7 +277,7 @@ A manager that is not the hub's child keeps running when the hub stops: one made
 - **What is not kept.** What the hub shows of the manager is reported whole on every connection anyway: the snapshot, the machines' sessions, the cards, the Live Activity.
 - **Handing over.** On every connection the manager first reports its state, its extensions (once they started, at most a minute) and its cards: a card's push needs the card, and an extension's update the extension. Only then does it send the outbox, oldest first, in batches (100 items, 4 MiB), with `manager.outbox {items:[{id, at, notification | message}]}` → `{done:[id…]}`, and it forgets what the hub took.
 - **Each item once.** The hub delivers each item as it would have then, only about the manager's own machines, sessions and cards, as live. It delivers each id once per manager:
-  - It records what it took in its database (`handed_over`, kept for two hours), so neither it nor the next hub process delivers an item again. That covers an answer that was lost, and a push sent live that also comes from the outbox. `notify.request` checks the same records.
+  - It records what it took in its database (`handed_over`, kept for 25 hours to cover the manager's 24-hour replay window). This covers a lost answer and a live push that also comes from the outbox. `notify.request` checks the same records. A batch answer includes notification outcomes by ID; a duplicate gets the cached outcome or `unknown` if the hub restarted or the result expired. An older hub's acknowledgment without an outcome does not update the notification log.
   - An item the hub refused, such as a card's push whose card was resolved, is answered done like the rest (the manager forgets it) but not recorded: if a manager sends it again, it is looked at again.
   - A hub from before `manager.outbox` answers `unknown_method`. The manager then sends the items one by one, as `notify.request` and `ws.broadcast`, without the hub's check for repeats.
 - **When the outbox is used.** A manager the hub starts as its child stops with the hub. Its outbox only matters when the hub's connection drops while both run, or when the database still has items from an earlier run; those are handed over at its next start.

@@ -76,7 +76,7 @@ def traps(src: str) -> list[int]:
 class AppleCompilerTrapTests(unittest.TestCase):
     def test_none_in_the_apple_sources(self):
         found = [
-            f"{Path(path).relative_to(ROOT)}:{line}"
+            f"{Path(path).relative_to(ROOT).as_posix()}:{line}"
             for path in apple_comments.sources() if path.endswith(".swift")
             for line in traps(Path(path).read_text(errors="replace"))
         ]
@@ -84,7 +84,7 @@ class AppleCompilerTrapTests(unittest.TestCase):
 
     def test_no_banned_patterns(self):
         found = [
-            f"{Path(path).relative_to(ROOT)}:{line} {name}: {BANS[name][1]}"
+            f"{Path(path).relative_to(ROOT).as_posix()}:{line} {name}: {BANS[name][1]}"
             for path in apple_comments.sources() if path.endswith(".swift")
             and "Tests" not in Path(path).relative_to(ROOT).parts[1]
             for name, line in banned(Path(path).read_text(errors="replace"))

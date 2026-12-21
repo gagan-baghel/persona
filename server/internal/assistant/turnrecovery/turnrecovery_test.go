@@ -281,3 +281,25 @@ func TestLimitClockAndWakeAfter(t *testing.T) {
 		t.Fatal("CleanWorkerProcessExit")
 	}
 }
+
+func TestWakeAfterOverflowAndNegativeWakes(t *testing.T) {
+	for _, tc := range []struct {
+		checkMinutes int
+		wakes        int
+		want         time.Duration
+	}{
+		{5, -1, 5 * time.Minute},
+		{0, -10, 10 * time.Minute},
+		{10, 24, time.Hour},
+		{10, 63, time.Hour},
+		{10, 1024, time.Hour},
+		{240, 20, 4 * time.Hour},
+		{240, 64, 4 * time.Hour},
+		{120, 1, 2 * time.Hour},
+		{45, 1, time.Hour},
+	} {
+		if got := WakeAfter(tc.checkMinutes, tc.wakes); got != tc.want {
+			t.Errorf("WakeAfter(%d, %d) = %v, want %v", tc.checkMinutes, tc.wakes, got, tc.want)
+		}
+	}
+}

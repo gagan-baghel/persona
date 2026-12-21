@@ -8,7 +8,14 @@ import persona.core.navigation.SettingsPage
 internal fun settingsFormerEntryAliases(resources: Resources, page: SettingsPage): String {
     val names = when (page) {
         SettingsPage.ModelConfig -> listOf(R.string.settings_providers_title, R.string.settings_row_models, R.string.settings_src_model_title)
-        SettingsPage.AgentSettings -> listOf(R.string.settings_row_claude, R.string.settings_row_codex, R.string.settings_row_agy, R.string.settings_triage_title)
+        SettingsPage.AgentSettings -> listOf(
+            R.string.settings_row_claude,
+            R.string.settings_row_codex,
+            R.string.settings_row_agy,
+            R.string.settings_triage_title,
+            R.string.settings_put_in_terminal,
+            R.string.settings_put_in_terminal_hint,
+        )
         SettingsPage.Triage -> listOf(R.string.settings_triage_title)
         SettingsPage.StandingAuthorizations -> listOf(R.string.settings_sent_title)
         SettingsPage.NotificationBackground -> listOf(
@@ -28,6 +35,7 @@ internal fun settingsFormerEntryAliases(resources: Resources, page: SettingsPage
         SettingsPage.Connectors -> listOf(R.string.settings_row_mail, R.string.settings_phone_data_title, R.string.settings_sent_title, R.string.settings_row_lark)
         SettingsPage.General -> listOf(R.string.settings_language_title, R.string.settings_sidebar_pages_title,
             R.string.settings_translation_title, R.string.settings_home_about, R.string.settings_about_persona, R.string.settings_update_check)
+        SettingsPage.Appearance -> listOf(R.string.settings_directions_max_visible)
         SettingsPage.Advanced -> listOf(R.string.settings_managers_title, R.string.settings_devices_title)
         SettingsPage.Labs -> listOf(
             R.string.settings_update_v7_native_title,

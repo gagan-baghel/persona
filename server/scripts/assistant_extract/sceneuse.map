@@ -1,0 +1,66 @@
+# The information-use rules' mappings (internal/assistant/sceneuse, #7891; docs/assistant/health.md "Using information
+# by scene"): the seven scenes, the six rules, what the rules know of a piece of information (InfoUse), the assistant's
+# own rule for each scene (BaseUsage) and a track's rules on top of it (Tables.Usage). The set uses no Service member,
+# so it moves as a library with no Host, no component and no Service field. Replay it from server/ on the commit
+# before the move:
+#   go run ./scripts/assistant_extract -tests -export-members -set usage.go -to internal/assistant/sceneuse \
+#     -map scripts/assistant_extract/sceneuse.map rewrite
+# The rewrite moves the file (a git rename) and exports what the rest of the package uses. Then the hand edits, which
+# the move's commit lists:
+# - The 23 root files the rewrite points at the package come back from the commit before the move (git checkout): the
+#   root keeps its own names for the library's types and constants as aliases (sceneuse_wire.go, below), so
+#   track_kinds.go, track_registry.go and track_settings_test.go (#19908's lane) and the rest compile unchanged. Six
+#   lines then call the method that moved with its type, InfoUse's Sensitive (was infoUse's sensitive): one each in
+#   extension_trust.go, memory_assemble.go, memory_entity.go, memory_assemble_test.go, memory_assemble_ext_test.go
+#   and memory_extension_source_test.go.
+# - Delete the sceneuse/host.go it writes (a library has none). The sceneuse_wire.go it writes becomes the root's
+#   side: the aliases (scene, usageRule, infoUse, the seven scenes and the six rules), scenes (the library's
+#   Scenes()), usageTables, the forwarders usage and baseUsage (only track_settings_test.go calls baseUsage), and
+#   extensionGrant and policyOf, which stay in the root (below).
+# - sceneuse/usage.go keeps the root's comments byte for byte but for the leading names of the types and functions:
+#   the scenes' and the rules' labels keep the root's names, which the root keeps as aliases, so git sees the move as
+#   a rename (TestDomainLayers carries InfoUse, Scene and UsageRule along git's renames). The list of the seven
+#   scenes stays unexported (scenes), and Scenes returns a copy of it; Usage and tightened are methods of Tables (the
+#   ident lines below give tightened its t.); BaseUsage takes a Grant; ExtensionGrant, its covers and PolicyOf go back
+#   to the root.
+# - sceneuse/sceneuse.go is new: the package doc with //persona:layer library; Grant, the interface BaseUsage asks (a
+#   nil Grant covers nothing); Tables and NewTables.
+# - Four comments of package schedule say "(sceneuse, scene 4)" instead of "(usage.go, scene 4)".
+# - The library's tests, sceneuse/usage_test.go, are new.
+#
+# What stays in the root, and why. The wire tables (trackUsageScenes, trackUsageRules) and the every-category name
+# (trackKindAll) are track_kinds.go's, which checks a kind's rules against them (tightensUsage): the library reads them
+# through the Tables the root builds from them (usageTables), so a name the check accepts is never one the rules
+# ignore. extensionGrant stays a root type, now with Covers (was covers): its Hides is the knowledge base's DocGrant
+# (knowledge_wire.go returns the root's extensionGrantOf as one), and Hides needs the root's normalCategories and
+# knowledge.DocSensitive, which a library may not import; the library takes a Grant. policyOf returns the root's
+# TrackPolicy (track_registry.go). The debt: the aliases and the two forwarders, until track_kinds.go,
+# track_registry.go and track_settings_test.go (#19908's lane) name the package themselves.
+
+# The wire tables a track's usage rules name stay in the root, in track_kinds.go: the library reads them from the
+# Tables value the root builds from those maps (NewTables), never a copy of its own.
+ident trackUsageScenes t.scenes
+ident trackUsageRules t.rules
+ident trackKindAll t.all
+
+# The names the rest of the package reads the rules by; the root keeps its own names for them as aliases.
+export scene Scene
+export sceneSourceTrack SceneSourceTrack
+export sceneElsewhere SceneElsewhere
+export sceneHandOff SceneHandOff
+export sceneLockScreen SceneLockScreen
+export sceneOthers SceneOthers
+export sceneExtension SceneExtension
+export sceneKBWrite SceneKBWrite
+export scenes Scenes
+export usageRule UsageRule
+export usageAllow UsageAllow
+export usageRelevant UsageRelevant
+export usageMinimal UsageMinimal
+export usageRedact UsageRedact
+export usageConfirm UsageConfirm
+export usageDeny UsageDeny
+export infoUse InfoUse
+export infoUse.sensitive Sensitive
+export usage Usage
+export baseUsage BaseUsage

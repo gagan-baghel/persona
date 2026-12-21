@@ -102,6 +102,32 @@
           ]
         }
       }
+    },
+    {
+      "name": "anonymous entity presentation observations report",
+      "expected": {
+        "definition": "VoiceLintReport",
+        "value": {
+          "lang": "zh",
+          "observations": [
+            {
+              "code": "REDUNDANT_URL_ID",
+              "count": 1
+            },
+            {
+              "code": "BARE_NUMERIC_ID",
+              "count": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "observation code raw internal handle",
+      "expected": {
+        "definition": "VoiceLintObservationCode",
+        "value": "RAW_INTERNAL_HANDLE"
+      }
     }
   ]
 }

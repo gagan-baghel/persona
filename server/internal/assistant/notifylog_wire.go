@@ -24,17 +24,15 @@ import (
 // the component, which New is handed them: the root's follow-ups, quotes and snapshot read take the same lock, the
 // follow-ups mark records in place, and stale_todo_sweep_test.go (#19908's lane) reads the records.
 type notificationBook struct {
-	mu                sync.Mutex
-	items             []assistantwire.NotificationRecord
-	log               atomic.Pointer[notifylog.Component] // the log, made on first use (notifyLog)
-	quotesLoaded      bool
-	ownerQuotes       []consumedOwnerQuote
-	followupTurns     map[string]*deliveryFollowupTurn
-	feishuCopied      map[string]time.Time
-	p0FallbackClaimed map[string]time.Time
-	deliveryWG        sync.WaitGroup
-	warmMu            sync.Mutex
-	warmCh            chan struct{} // closed when the read that fills the log's view is over; nil when none is under way
+	mu           sync.Mutex
+	items        []assistantwire.NotificationRecord
+	log          atomic.Pointer[notifylog.Component] // the log, made on first use (notifyLog)
+	quotesLoaded bool
+	ownerQuotes  []consumedOwnerQuote
+	followups    notifylog.FollowupBook
+	deliveryWG   sync.WaitGroup
+	warmMu       sync.Mutex
+	warmCh       chan struct{} // closed when the read that fills the log's view is over; nil when none is under way
 }
 
 // notifyLog is the Service's notifications log (internal/assistant/notifylog). A Service gets it at its first use, a
@@ -133,15 +131,16 @@ func (s *Service) maybeExternalReceipt(ctx context.Context, machine, session str
 
 func (s *Service) sendExternalReceipt(ctx context.Context, machine, session, space string, spaceKnown, attentionSuppressed bool, receipt outboundreceipt.Receipt) {
 	title, body := outboundreceipt.Text(s.botLang(ctx), receipt.Code, receipt.Title, receipt.Body)
-	level := outboundreceipt.Level(receipt.Code, attentionSuppressed)
-	id := string(receipt.ID)
-	res, err := s.pushResult(withCard(ctx, cardNotifyUser), Notification{ID: id, Subtitle: "Persona", DeviceID: machine,
+	level, id := outboundreceipt.Level(receipt.Code, attentionSuppressed), string(receipt.ID)
+	res, err := s.pushResult(withCard(ctx, cardExternalReceipt), Notification{ID: id, Subtitle: "Persona", DeviceID: machine,
 		SessionID: session, Title: title, Body: body, Level: level, RelatedKey: id, Track: space,
 		GateClass: assistantwire.PushGateSubscribed})
+	entry := notificationEntry{id: id, kind: assistantwire.NotificationKindNotifyUser, source: cardExternalReceipt,
+		title: title, body: body, pushLevel: level, machineID: machine, sessionID: session, space: space, spaceKnown: spaceKnown,
+		deliverySuppressWake: true}
 	if err != nil {
-		s.recordNotification(ctx, notificationEntry{id: id, kind: assistantwire.NotificationKindNotifyUser, source: cardNotifyUser,
-			title: title, body: body, pushLevel: level, machineID: machine, sessionID: session, space: space, spaceKnown: spaceKnown,
-			deliveryFailed: true, deliveryReason: err.Error(), deliverySuppressWake: true})
+		entry.deliveryFailed, entry.deliveryReason = true, err.Error()
+		s.recordNotification(ctx, entry)
 		s.logf("assistant: external receipt push failed: %v", err)
 		if level == assistantwire.LevelP0 {
 			s.dispatchDeliveryFailureFollowupAsync(ctx, receipt.ID)
@@ -156,9 +155,8 @@ func (s *Service) sendExternalReceipt(ctx context.Context, machine, session, spa
 		}
 		s.channelsCopiedFor(id, machine, session, title, body)
 	}
-	s.recordNotification(ctx, notificationEntry{id: id, kind: assistantwire.NotificationKindNotifyUser, source: cardNotifyUser,
-		title: title, body: body, pushLevel: level, machineID: machine, sessionID: session, space: space, spaceKnown: spaceKnown,
-		held: res.Held, heldReason: res.Reason, deliverySuppressWake: true})
+	entry.held, entry.heldReason = res.Held, res.Reason
+	s.recordNotification(ctx, entry)
 }
 
 // notifylogHost is the notifications log's Host: the Service it forwards to, held in a field (platform_host.go says

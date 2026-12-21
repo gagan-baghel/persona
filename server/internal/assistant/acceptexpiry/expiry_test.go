@@ -33,3 +33,21 @@ func TestRetiredOnlyPastTheWindowAfterTheCloseUnderAutonomous(t *testing.T) {
 		}
 	}
 }
+
+func TestCardlessReview(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-acceptexpiry.Window - time.Hour)
+	for _, tc := range []struct {
+		noCard, reviewed bool
+		msg              string
+		asked, closed    time.Time
+		want             bool
+	}{
+		{true, true, "", old, old, true}, {false, true, "", old, old, false}, {true, false, "", old, old, false},
+		{true, true, "posted", old, old, false}, {true, true, "", now, old, false}, {true, true, "", old, now, false}, {true, true, "", old, time.Time{}, false},
+	} {
+		if got := acceptexpiry.CardlessReview(tc.noCard, tc.reviewed, tc.msg, tc.asked, tc.closed, now); got != tc.want {
+			t.Error(tc)
+		}
+	}
+}

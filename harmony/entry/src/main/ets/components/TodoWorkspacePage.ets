@@ -80,7 +80,7 @@ import { PersonaSkeleton } from './PersonaSkeleton';
 import { CoreTasksView } from './CoreTasksView';
 import { TODO_SCOPE_OPTIONS, todoScopeLabelKey } from '../core/TodoScopeFilter';
 import type { TodoScopeChoice } from '../core/TodoScopeFilter';
-import { CORE_TASKS_SPLIT_TABS, resolveCoreTasksTitleKey, resolveTodoRowSplitSide } from '../core/TasksKernel';
+import { CORE_TASKS_SPLIT_TABS, resolveTodoRowSplitSide } from '../core/TasksKernel';
 import type { CoreTasksSplitTab } from '../core/TasksKernel';
 import {
   isSidebarDerivedNavEnabled,
@@ -435,7 +435,7 @@ export struct TodoWorkspacePage {
     if (this.model.connected) this.refreshWhenReady(true);
     else this.workspace.error = 'offline';
   }
-  @Monitor('model.tasksKernel', 'model.features', 'model.managers', 'model.rosterDefaultId')
+  @Monitor('model.features', 'model.managers', 'model.rosterDefaultId')
   tasksKernelCapabilityChanged(): void {
     if (!this.pageAvailable) return;
     if (this.coreTasksSwitcherEnabled() && !this.personalTodosEnabled() && this.tasksKernelSplitTab !== 'core_tasks') {
@@ -3033,7 +3033,7 @@ export struct TodoWorkspacePage {
     Row({ space: Tokens.spaceXs }) {
       ForEach(CORE_TASKS_SPLIT_TABS.slice(), (tab: CoreTasksSplitTab) => {
         Button({ type: ButtonType.Capsule }) {
-          Text(tr(tab === 'core_tasks' ? resolveCoreTasksTitleKey(true) : 'core_tasks_personal_tab_label'))
+          Text(tr(tab === 'core_tasks' ? 'core_tasks_tab_tasks' : 'core_tasks_personal_tab_label'))
             .fontSize(Tokens.typeSize('secondary', this.listCompact()))
             .minFontScale(Tokens.typeMinScale('secondary'))
             .maxFontScale(Tokens.navigationTextMaxScale)
@@ -3595,7 +3595,7 @@ export struct TodoWorkspacePage {
             })
           }
         }
-      }.cachedCount(5).lanes(this.todoColumns(), workspaceGridGutter(this.todoColumns()))
+      }.cachedCount(this.model.listCachedCount('todos', this.env.activePaneCount)).lanes(this.todoColumns(), workspaceGridGutter(this.todoColumns()))
         .width('100%').height('100%').padding({ left: this.todoSidePadding(), right: this.todoSidePadding(), bottom: this.batchSelection.active ? 156 : Tokens.inset })
       }.layoutWeight(1).width('100%').onRefreshing(() => {
         this.refreshing = true;

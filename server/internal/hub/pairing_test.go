@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
@@ -368,7 +369,7 @@ func TestPairTokenLifecycle(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws?token="+p.Token, nil)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws?token="+p.Token, &websocket.DialOptions{HTTPHeader: http.Header{"X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,9 +642,7 @@ func TestPairRedemptionThroughAProxyIsRateLimited(t *testing.T) {
 	viaProxy := func(xff string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/api/v1/auth/tokens", strings.NewReader(`{}`))
 		r.RemoteAddr = "127.0.0.1:1234"
-		r.Header.Set("Authorization", "Bearer "+p.Token)
-		r.Header.Set("X-Forwarded-For", xff)
-		r.Header.Set("X-Forwarded-Proto", "https")
+		r.Header = http.Header{"Authorization": {"Bearer " + p.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "X-Forwarded-For": {xff}, "X-Forwarded-Proto": {"https"}}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
 		return w
@@ -744,22 +743,22 @@ func TestNewPairCodeViaSelectionAndCaps(t *testing.T) {
 			}
 			w := securityRequest(h.routes(), "POST", "/api/v1/auth/pair-codes", h.cfg.Token, "", "127.0.0.1:1", false)
 			requireCode(t, w, 200, "")
-			if bytes.Contains(w.Body.Bytes(), []byte(`"via"`)) {
-				t.Fatalf("withEmptyMesh=%t: unexpected via key in JSON: %s", withEmptyMesh, w.Body.String())
+			if bytes.Contains(w.Body.Bytes(), []byte(`"via"`)) || bytes.Contains(w.Body.Bytes(), []byte(`"via_fp"`)) {
+				t.Fatalf("withEmptyMesh=%t: unexpected via/via_fp key in JSON: %s", withEmptyMesh, w.Body.String())
 			}
 			var got pairCode
 			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if got.Via != nil {
-				t.Fatalf("withEmptyMesh=%t: Via = %v, want nil", withEmptyMesh, got.Via)
+			if got.Via != nil || got.ViaFP != nil {
+				t.Fatalf("withEmptyMesh=%t: Via=%v ViaFP=%v, want nil", withEmptyMesh, got.Via, got.ViaFP)
 			}
 			u, err := url.Parse(got.PairURL)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if u.Query().Has("via") {
-				t.Fatalf("withEmptyMesh=%t: unexpected via param in %q", withEmptyMesh, got.PairURL)
+			if u.Query().Has("via") || u.Query().Has("via_fp") {
+				t.Fatalf("withEmptyMesh=%t: unexpected via/via_fp param in %q", withEmptyMesh, got.PairURL)
 			}
 			// Compare exact pair_url and pairCode JSON against a baseline pairCode with no Via.
 			baseline := pairCode{
@@ -789,69 +788,51 @@ func TestNewPairCodeViaSelectionAndCaps(t *testing.T) {
 			{URL: "https://203.0.113.10:19443", Kind: "ipv4", Scheme: "https"},
 		}
 		setTestMeshView(h, map[string]*viewHub{
-			"member-1": {
-				reachable: true,
-				rec: &hubRecord{
-					HubID:  "member-1",
-					Center: centerID,
-					Endpoints: []string{
-						"http://member1.example.com:18660",
-						"https://" + ip4(192, 168, 1, 5) + ":18662",
-						"https://203.0.113.20:18662",
-						"https://[2001:db8::20]:18662",
-						"https://Member1.Example.com:443/",
-					},
+			"member-1": {reachable: true, rec: &hubRecord{
+				HubID: "member-1", Center: centerID, TLSPort: 18662, FP: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+				Endpoints: []string{
+					"http://member1.example.com:18660",
+					"https://" + ip4(192, 168, 1, 5) + ":18662",
+					"https://203.0.113.20:18662",
+					"https://[2001:db8::20]:18662",
+					"https://Member1.Example.com:443/",
 				},
-			},
+			}},
 		})
 		p, err := h.newPairCode(context.Background(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		wantAlt := []string{"https://[2001:db8::a]:19443", "https://203.0.113.10:19443"}
-		if !slices.Equal(p.Alt, wantAlt) {
-			t.Fatalf("alt = %v, want %v", p.Alt, wantAlt)
-		}
 		wantVia := []string{"https://member1.example.com:443", "https://[2001:db8::20]:18662"}
-		if !slices.Equal(p.Via, wantVia) {
-			t.Fatalf("via = %v, want %v", p.Via, wantVia)
+		wantViaFP := []string{"", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+		if !slices.Equal(p.Alt, wantAlt) || !slices.Equal(p.Via, wantVia) || !slices.Equal(p.ViaFP, wantViaFP) {
+			t.Fatalf("alt=%v via=%v via_fp=%v", p.Alt, p.Via, p.ViaFP)
 		}
 		u, err := url.Parse(p.PairURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(u.Query()["via"], wantVia) || !slices.Equal(u.Query()["alt"], wantAlt) {
-			t.Fatalf("pair_url via=%v alt=%v, want via=%v alt=%v", u.Query()["via"], u.Query()["alt"], wantVia, wantAlt)
+		if err != nil || !slices.Equal(u.Query()["via"], wantVia) || !slices.Equal(u.Query()["via_fp"], wantViaFP) || !slices.Equal(u.Query()["alt"], wantAlt) {
+			t.Fatalf("pair_url err=%v via=%v via_fp=%v alt=%v", err, u.Query()["via"], u.Query()["via_fp"], u.Query()["alt"])
 		}
 		raw, err := json.Marshal(p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var decoded struct {
-			Via []string `json:"via"`
+			Via   []string `json:"via"`
+			ViaFP []string `json:"via_fp"`
 		}
-		if err := json.Unmarshal(raw, &decoded); err != nil || !slices.Equal(decoded.Via, wantVia) {
-			t.Fatalf("JSON via = %v (%v), want %v", decoded.Via, err, wantVia)
+		if err := json.Unmarshal(raw, &decoded); err != nil || !slices.Equal(decoded.Via, wantVia) || !slices.Equal(decoded.ViaFP, wantViaFP) {
+			t.Fatalf("JSON via=%v via_fp=%v (%v)", decoded.Via, decoded.ViaFP, err)
 		}
-
-		// Computer pairing codes never include via, even when online public members exist.
+		// A computer's code names the same entry hubs, for its Persona Link to tunnel to the center's tunnel address.
 		linkCode, err := h.newPairCode(context.Background(), "laptop")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if linkCode.Via != nil {
-			t.Fatalf("computer pair code had via = %v", linkCode.Via)
+		if err != nil || !slices.Equal(linkCode.Via, wantVia) || !slices.Equal(linkCode.ViaFP, wantViaFP) ||
+			!slices.Contains(linkCode.Alt, "https://"+centerID+".persona.invalid:19443") {
+			t.Fatalf("computer pair code err=%v via=%v via_fp=%v alt=%v", err, linkCode.Via, linkCode.ViaFP, linkCode.Alt)
 		}
 		lu, err := url.Parse(linkCode.PairURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if lu.Host != "link" || lu.Query().Has("via") {
-			t.Fatalf("computer pair URL leaked via: %s", linkCode.PairURL)
-		}
-		linkJSON, _ := json.Marshal(linkCode)
-		if bytes.Contains(linkJSON, []byte(`"via"`)) {
-			t.Fatalf("computer pair JSON leaked via: %s", linkJSON)
+		if err != nil || lu.Host != "link" || !slices.Equal(lu.Query()["via"], wantVia) || !slices.Equal(lu.Query()["via_fp"], wantViaFP) {
+			t.Fatalf("computer pair URL: %s (%v)", linkCode.PairURL, err)
 		}
 	})
 
@@ -1028,8 +1009,8 @@ func TestNewPairCodeViaSelectionAndCaps(t *testing.T) {
 			"https://b2.example.com:443",
 			"https://c1.example.com:443",
 		}
-		if !slices.Equal(p2.Via, want2) {
-			t.Fatalf("via = %v, want %v", p2.Via, want2)
+		if !slices.Equal(p2.Via, want2) || p2.ViaFP != nil {
+			t.Fatalf("via=%v via_fp=%v, want %v / nil", p2.Via, p2.ViaFP, want2)
 		}
 	})
 }

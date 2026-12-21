@@ -81,7 +81,7 @@ func TestAssistantToolContextAndActionBusRoundTrip(t *testing.T) {
 	const id = assistantwire.AssistantID
 	a := h.asstOf(id)
 	params := assistantwire.ContextParams{MachineID: "box", SessionID: "conversation"}
-	if got, err := a.Context(ctx, params); err != nil || got.Text == "" || got.CompactInstructions == "" {
+	if got, err := a.Context(ctx, params); err != nil || got.Text == "" || got.CompactInstructions == nil || *got.CompactInstructions == "" {
 		t.Fatalf("context = %+v, %v, want live context and compaction instructions", got, err)
 	}
 

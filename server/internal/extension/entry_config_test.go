@@ -588,3 +588,77 @@ func TestConfigCleanupFailureStillAuditsAndRestarts(t *testing.T) {
 		t.Fatalf("partial cleanup was not audited: %s", joined)
 	}
 }
+
+func TestSaveConfigPreservingFields(t *testing.T) {
+	ctx := context.Background()
+	r, store, _ := newTestRegistry(t)
+	installEntryPackage(t, r)
+	const id = "example-notes"
+	saveEntryConfig(t, r, `{"accounts":[{"name":"One","address":"https://one.example.com"}]}`)
+	entry := savedEntries(t, r)[0].ID
+	if err := r.SetSecret(ctx, id, entry, "placeholder", "test"); err != nil {
+		t.Fatal(err)
+	}
+	p := r.Get(id)
+	extra, err := ParseSchema(json.RawMessage(`{"type":"object","properties":{
+ "hidden":{"type":"array","maxItems":2,"items":{"type":"object","properties":{"token":{"type":"string"},"new":{"type":"string"}},"required":["new"]}},
+ "absent":{"type":"array","maxItems":2,"items":{"type":"object","properties":{"value":{"type":"string"}}}},
+ "visible":{"type":"array","maxItems":2,"items":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}
+ }}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Schema.Fields[0].Items.Fields = append(p.Schema.Fields[0].Items.Fields, Field{Name: "new", Type: "string", Required: true})
+	p.Schema.Fields = append(p.Schema.Fields, extra.Fields...)
+	var old map[string]json.RawMessage
+	if err := json.Unmarshal(p.Record.Config, &old); err != nil {
+		t.Fatal(err)
+	}
+	old["hidden"] = json.RawMessage(`[{"token":"example"}]`)
+	p.Record.Config, _ = json.Marshal(old)
+	store.rows[id] = p.Record
+	preserve := map[string]bool{"accounts": true, "hidden": true, "absent": true}
+	for _, value := range []string{`[{"name":"a"}]`, `[{"name":"b"}]`, `[]`, ""} {
+		draft := map[string]json.RawMessage{"accounts": json.RawMessage("[]"), "hidden": json.RawMessage("[]"), "absent": json.RawMessage("[]")}
+		if value != "" {
+			draft["visible"] = json.RawMessage(value)
+		}
+		raw, _ := json.Marshal(draft)
+		_, rev := r.ConfigSnapshot(p)
+		cleared, err := r.SaveConfigPreservingFields(ctx, id, raw, "assistant", preserve, rev)
+		if err != nil || len(cleared) != 0 {
+			t.Fatalf("save: %v %v", cleared, err)
+		}
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(r.SavedConfig(p), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !sameJSON(got["accounts"], old["accounts"]) || !sameJSON(got["hidden"], old["hidden"]) || got["absent"] != nil || string(got["visible"]) != value || store.secrets[id][entry] == "" {
+			t.Fatal("preservation failed")
+		}
+	}
+	if p.Schema.CheckPreservingFields(json.RawMessage(`{"visible":[{}]}`), preserve) == nil {
+		t.Fatal("editable row bypassed required field")
+	}
+}
+
+func TestSaveLegacyObjectListCAS(t *testing.T) {
+	r, store, _ := newTestRegistry(t)
+	installEntryPackage(t, r)
+	const id = "example-notes"
+	p := r.Get(id)
+	var err error
+	p.Schema, err = ParseSchema(json.RawMessage(objectListSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Record.Config = json.RawMessage(`{"routes":["/a=main"]}`)
+	store.rows[id] = p.Record
+	_, rev := r.ConfigSnapshot(p)
+	if _, err := r.SaveConfig(context.Background(), id, p.Record.Config, "test", true, rev); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(store.rows[id].Config), `"prefix":"/a"`) {
+		t.Fatal("legacy representation was not migrated")
+	}
+}

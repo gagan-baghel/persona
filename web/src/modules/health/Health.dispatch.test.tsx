@@ -82,7 +82,7 @@ vi.mock("./reports", async (orig) => {
   };
 });
 
-vi.mock("../../views/chat/ChatView", () => ({ ChatView: () => <div data-chat /> }));
+vi.mock("../../views/shell/chat/ChatView", () => ({ ChatView: () => <div data-chat /> }));
 
 import { registerModule } from "../../core/module-host";
 import { t } from "../../i18n";

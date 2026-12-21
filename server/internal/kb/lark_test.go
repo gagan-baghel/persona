@@ -129,7 +129,7 @@ func TestPutCollectedItemFollowsTheDocumentSelection(t *testing.T) {
 func TestTagItemsKeepsACollectedNote(t *testing.T) {
 	e := testEngine(t, &scriptModel{replies: []string{`{"items":[{"id":"meetings/m1","importance":"P2","relevance":50,"tags":["周会"],"note":"模型的一句话"}]}`}})
 	at := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
-	if _, err := e.PutCollectedItem(&Item{Kind: KindMeeting, Source: "larkcli", ID: "m1", Title: "周会", At: at, Note: "摘要：来源的一句话"}); err != nil {
+	if _, err := e.PutCollectedItem(&Item{Kind: KindMeeting, Source: "larkcli", ID: "m1", Title: "周会", At: at, Content: "Body", Note: "摘要：来源的一句话"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.TagItems(context.Background(), 1); err != nil {

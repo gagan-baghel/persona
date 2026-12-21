@@ -261,9 +261,16 @@ function snapshot(ended = false): KeptMeeting {
   return { id: r.id, title: r.title, source: r.source, startedAt: started, seconds: r.seconds, bookmarks: r.bookmarks, language, ended, savedAt: deps.now() };
 }
 
-function body(complete: boolean): Record<string, unknown> {
+function body(complete: boolean, from?: KeptMeeting): Record<string, unknown> {
   revision = Math.max(revision + 1, deps.now());
-  return uploadBody(snapshot(), revision, complete, deps.now());
+  return uploadBody(from ?? snapshot(), revision, complete, deps.now());
+}
+
+function audioErrorCode(e: unknown, fallback: "no_audio" | "audio_capture"): string {
+  const name = (e as { name?: string })?.name;
+  if (name === "NotAllowedError" || name === "SecurityError") return "not_allowed";
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "no_audio";
+  return fallback;
 }
 
 /** Runs `work` on the kept sound after the kept writes before it; a failure leaves the sound in memory only. */
@@ -450,6 +457,7 @@ function onMessage(ws: Socket, m: Record<string, unknown>) {
       if (m.reason === "quiet" || m.reason === "long") set({ reminder: { reason: m.reason, minutes: Number(m.minutes) || 0 } });
       return;
     case "error":
+      if (ending) return;
       if (m.fatal) {
         closeSocket();
         // the hub ended it (its recorder was away or did not end when told): it ends here too
@@ -522,7 +530,12 @@ export async function startRecording(source: MeetingSource, title: string, mode:
     await controller.start(title);
     return;
   }
-  const opening = deps.openAudio(source);
+  let opening: Promise<MeetingAudio>;
+  try {
+    opening = deps.openAudio(source);
+  } catch (e) {
+    opening = Promise.reject(e);
+  }
   const id = deps.uuid();
   current = {
     phase: "starting", id, title, source, shared: false, screen: false, startedAt: deps.now(), seconds: 0, lines: [], interim: null,
@@ -543,24 +556,59 @@ export async function startRecording(source: MeetingSource, title: string, mode:
   filling = false;
   started = new Date(deps.now()).toISOString();
   language = typeof navigator !== "undefined" ? navigator.language || "" : "";
+  let opened: MeetingAudio;
   try {
-    audio = await opening;
+    opened = await opening;
   } catch (e) {
-    const name = (e as { name?: string })?.name;
-    set({ phase: "failed", error: name === "NotAllowedError" || name === "SecurityError" ? "not_allowed" : "no_audio" });
+    if (gen !== recordingGen || ending) return;
+    set({ phase: "failed", error: audioErrorCode(e, "no_audio"), link: "down" });
     return;
   }
-  set({ shared: audio.shared, screen: source !== "mic" && Boolean(audio.grab) });
-  audio.onShareEnded(() => {
-    if (gen === recordingGen && current?.id === id) set({ shared: false, screen: false });
+  if (gen !== recordingGen || ending) {
+    opened.close();
+    return;
+  }
+  audio = opened;
+  set({ shared: opened.shared, screen: source !== "mic" && Boolean(opened.grab) });
+  opened.onShareEnded(() => {
+    if (gen === recordingGen && current?.id === id && current.phase !== "failed" && current.phase !== "ended") {
+      set({ shared: false, screen: false });
+    }
   });
+  // Start audio capture before registering the meeting on the hub or entering "recording", so any sync/async capture
+  // failure rolls back cleanly without leaving a fake recording state, open tracks, or an orphan hub meeting.
+  try {
+    await opened.start((pcm, level) => {
+      if (gen !== recordingGen) return;
+      onFrame(pcm, level);
+    });
+  } catch (e) {
+    opened.close();
+    if (audio === opened) audio = null;
+    if (gen !== recordingGen || ending) return;
+    meterLevel.current = 0;
+    set({ phase: "failed", error: audioErrorCode(e, "audio_capture"), link: "down" });
+    return;
+  }
+  if (gen !== recordingGen || ending) {
+    opened.close();
+    if (audio === opened) audio = null;
+    return;
+  }
   try {
     const res = await deps.upload(id, body(false));
     if (res.transcription !== "hub") throw new Error(res.transcription_problem || "not_hub");
   } catch (e) {
-    audio.close();
-    audio = null;
-    set({ phase: "failed", error: e instanceof Error && /^[a-z_]+$/.test(e.message) ? e.message : "upload" });
+    opened.close();
+    if (audio === opened) audio = null;
+    if (gen !== recordingGen || ending) return;
+    meterLevel.current = 0;
+    set({ phase: "failed", error: e instanceof Error && /^[a-z_]+$/.test(e.message) ? e.message : "upload", link: "down" });
+    return;
+  }
+  if (gen !== recordingGen || ending) {
+    opened.close();
+    if (audio === opened) audio = null;
     return;
   }
   set({ phase: "recording" });
@@ -570,10 +618,6 @@ export async function startRecording(source: MeetingSource, title: string, mode:
   void keep(() => deps.kept.save(m));
   connect();
   scheduleUpload();
-  await audio.start((pcm, level) => {
-    if (gen !== recordingGen) return;
-    onFrame(pcm, level);
-  });
 }
 
 export function pauseRecording(on: boolean): void {
@@ -607,8 +651,29 @@ export function bookmark(): void {
 
 /** Holds the meeting's lock while this tab records it: another tab's finishKeptMeetings leaves it alone. */
 function hold(id: string) {
+  let released = false;
+  let releaseLock: (() => void) | null = null;
+  unlock = () => {
+    released = true;
+    const fn = releaseLock;
+    releaseLock = null;
+    fn?.();
+  };
+  deps.locks
+    ?.request(meetingLockName(id), () => {
+      if (released) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+    })
+    .catch(() => {});
+}
+
+/** Claims the current meeting lock release handle so an older teardown can never unlock a newer recording. */
+function takeLock(): () => void {
+  const release = unlock;
   unlock = () => {};
-  deps.locks?.request(meetingLockName(id), () => new Promise<void>((release) => (unlock = release))).catch(() => {});
+  return release;
 }
 
 /** Ends the meeting: the socket's end, the complete upload, and the hub writes the minutes. */
@@ -617,8 +682,10 @@ export async function stopRecording(): Promise<void> {
     await deviceController.stop();
     return;
   }
-  if (!current || (current.phase !== "recording" && current.phase !== "paused")) return;
+  if (!current || ending || (current.phase !== "recording" && current.phase !== "paused")) return;
   ending = true;
+  const gen = recordingGen;
+  const release = takeLock();
   guard(false);
   audio?.close();
   audio = null;
@@ -628,13 +695,20 @@ export async function stopRecording(): Promise<void> {
   set({ phase: "ending", reminder: null });
   keepChunk();
   const m = snapshot(true);
-  void keep(() => deps.kept.save(m));
-  if (socket?.readyState === 1) socket.send(JSON.stringify({ type: "end", at: samples / RATE }));
-  else if (socket) closeSocket();
+  const saved = keep(() => deps.kept.save(m));
+  if (socket?.readyState === 1) {
+    try {
+      socket.send(JSON.stringify({ type: "end", at: samples / RATE }));
+    } catch {
+      closeSocket();
+    }
+  } else if (socket) {
+    closeSocket();
+  }
   // what is kept goes up before the complete upload: once complete with no gap left, the hub's final pass starts
   let sent = false;
   try {
-    await keep(() => Promise.resolve());
+    await saved;
     await sendKept(deps, m.id);
     sent = true;
   } catch (e) {
@@ -642,16 +716,20 @@ export async function stopRecording(): Promise<void> {
     // ended it, or it is gone) leaves nothing to send
     sent = finalRefusal(e);
   }
-  try {
-    await deps.upload(m.id, body(true));
-  } catch (e) {
-    if (!finalRefusal(e)) sent = false;
+  if (sent) {
+    try {
+      await deps.upload(m.id, body(true, m));
+    } catch (e) {
+      if (!finalRefusal(e)) sent = false;
+    }
   }
   if (sent) await keep(() => deps.kept.forget(m.id));
   else noteFinishing(m, "waiting");
-  closeSocket();
-  unlock();
-  set({ phase: "ended", interim: null });
+  release();
+  if (gen === recordingGen) {
+    closeSocket();
+    set({ phase: "ended", interim: null });
+  }
 }
 
 /** The hub says the owner ended this meeting elsewhere (the socket's `stop` or `recording_stopped`, an upload's `stop`):
@@ -749,34 +827,92 @@ export function finishKeptMeetings(): Promise<void> {
 }
 
 /** The tab goes while recording (after asking). A meeting whose sound the hub has (the link up, nothing still going
- *  out, no hole) ends now: `end`, and the complete upload as the page unloads. Else it is not completed: what is kept
- *  waits for finishKeptMeetings, and the hub waits for it too (12 hours for a meeting that never completes, against 30
- *  minutes once complete, or none when it knows of no gap: a tail it never got is none). */
+ *  out, no hole) ends now: `end`, and the complete upload as the page unloads, forgetting the local copy only after
+ *  the hub accepts (or permanently refuses) that upload so a failed or interrupted unload never drops the meeting. Else
+ *  it is not completed: what is kept waits for finishKeptMeetings, and the hub waits for it too (12 hours for a meeting
+ *  that never completes, against 30 minutes once complete, or none when it knows of no gap: a tail it never got is
+ *  none). */
 export function leaveRecording(): void {
   if (deviceController) {
     deviceController.leave();
     return;
   }
-  if (!current || (current.phase !== "recording" && current.phase !== "paused")) return;
+  if (!current || ending) return;
+  if (current.phase === "starting") {
+    ending = true;
+    recordingGen++;
+    guard(false);
+    audio?.close();
+    audio = null;
+    deps.clearTimer(uploadTimer);
+    deps.clearTimer(retryTimer);
+    closeSocket();
+    meterLevel.current = 0;
+    takeLock()();
+    set({ phase: "failed", error: null, link: "down" });
+    return;
+  }
+  if (current.phase !== "recording" && current.phase !== "paused") return;
   ending = true;
+  const gen = recordingGen;
+  const release = takeLock();
   guard(false);
   audio?.close();
   audio = null;
   deps.clearTimer(uploadTimer);
   deps.clearTimer(retryTimer);
+  meterLevel.current = 0;
   const id = current.id;
-  const whole = socket?.readyState === 1 && ready && !holes.length && !(socket.bufferedAmount ?? 0);
-  if (socket?.readyState === 1) socket.send(JSON.stringify({ type: "end", at: samples / RATE }));
-  else if (socket) closeSocket();
-  if (whole) {
-    void deps.upload(id, body(true), { keepalive: true }).catch(() => {});
-    void keep(() => deps.kept.forget(id));
-  } else {
-    keepChunk();
-    const m = snapshot(true);
-    void keep(() => deps.kept.save(m));
+  let whole = socket?.readyState === 1 && ready && !holes.length && !(socket.bufferedAmount ?? 0);
+  set({ phase: "ending", reminder: null });
+  keepChunk();
+  const m = snapshot(true);
+  const saved = keep(() => deps.kept.save(m));
+  if (socket?.readyState === 1) {
+    try {
+      socket.send(JSON.stringify({ type: "end", at: samples / RATE }));
+    } catch {
+      whole = false;
+      closeSocket();
+    }
+  } else if (socket) {
+    closeSocket();
   }
-  unlock();
+  if (whole) {
+    let completing: Promise<unknown>;
+    try {
+      completing = deps.upload(id, body(true, m), { keepalive: true });
+    } catch (e) {
+      completing = Promise.reject(e);
+    }
+    void completing
+      .then(
+        () => true,
+        (e) => finalRefusal(e),
+      )
+      .then(async (canForget) => {
+        if (canForget) await keep(() => deps.kept.forget(id));
+        else await saved;
+        release();
+        if (gen === recordingGen) {
+          closeSocket();
+          if (!canForget) noteFinishing(m, "waiting");
+          set({ phase: "ended", interim: null });
+        }
+      })
+      .finally(() => {
+        release();
+      });
+  } else {
+    void saved.finally(() => {
+      release();
+      if (gen === recordingGen) {
+        closeSocket();
+        noteFinishing(m, "waiting");
+        set({ phase: "ended", interim: null });
+      }
+    });
+  }
 }
 
 // Another tab of this browser asks to end the meeting this tab records (Elsewhere.tsx, askTabToEnd): it ends as when the

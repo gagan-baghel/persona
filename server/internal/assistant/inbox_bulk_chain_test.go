@@ -75,14 +75,15 @@ func TestInboxBulkFilterIncludesIntermediatePendingOpen(t *testing.T) {
 						var body string
 						var late *InboxItem
 						stage := -1 // read and written only inside the serialized store calls
-						probe := &filingProbeStore{inboxPutFailStore: st, beforeContext: func(ctx context.Context) {
+						st.beforeContext = func(ctx context.Context) {
 							var marked bool
 							stage, marked = ctx.Value(pendingChainIndex{}).(int)
 							st.failAll = marked && profile.fails(stage)
 							if !marked {
 								stage = -1
 							}
-						}, before: func(string, []byte) {
+						}
+						st.before = func(string, []byte) {
 							once.Do(func() {
 								code, list := inboxCall(t, mux, "GET", "/api/v1/inbox?sources=all", "")
 								visible := false
@@ -128,8 +129,7 @@ func TestInboxBulkFilterIncludesIntermediatePendingOpen(t *testing.T) {
 									t.Errorf("filter retained an impossible open state or lost the committed one: %v", out)
 								}
 							}
-						}}
-						h.Service.setStore(func() Store { return probe })
+						}
 						results[0] <- call(0)
 						for i, ch := range results {
 							select {

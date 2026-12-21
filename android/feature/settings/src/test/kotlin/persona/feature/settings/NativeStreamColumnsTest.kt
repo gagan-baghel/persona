@@ -1,7 +1,10 @@
 package persona.feature.settings
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -37,8 +40,8 @@ class NativeStreamColumnsTest {
     private fun snapshot(sections: String, layout: String = "columns") =
         """{"protocol":1,"session":"session","epoch":"epoch","version":1,"root_key":"root","view":{"title":"Today","layout":"$layout","sections":[$sections]}}"""
 
-    private fun show(payload: String) {
-        session = NativeStreamSession(identity, ExtensionUIContext(platform = "android", locale = "en", uiVersion = 8,
+    private fun show(payload: String, version: Int = 8) {
+        session = NativeStreamSession(identity, ExtensionUIContext(platform = "android", locale = "en", uiVersion = version,
             stream = ExtensionUIStreamCapability(protocol = 1, components = NativeExtensionStreamAdapter.Components.toList())),
             NativeStreamTransport { request ->
                 requests.add(request)
@@ -85,6 +88,22 @@ class NativeStreamColumnsTest {
         runBlocking { session.close() }
     }
 
+    @Test fun streamFieldRevealsACopyButtonWithoutSendingAnEvent() {
+        val form = """{"key":"form","columns":2,"items":[
+            {"type":"field","key":"input","label":"City","kind":"text","name":"destination","bind":"city"},
+            {"type":"button","key":"copy","title":"Copy code","visible":{"${'$'}expr":["eq",["get","city"],"Osaka"]},
+             "action":{"id":"copy-code","copy":{"text":"REF"}}}]}"""
+        show(snapshot("$calendar,$form", "stack"), version = 18)
+        rule.onNodeWithText("Copy code").assertDoesNotExist()
+        rule.onNode(hasSetTextAction()).performTextInput("Osaka")
+        rule.onNodeWithText("Copy code").performClick()
+        rule.waitForIdle()
+        val clipboard = requireNotNull(ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java))
+        assertEquals("REF", clipboard.primaryClip!!.getItemAt(0).text)
+        assertTrue(requests.none { it is ExtensionUIStreamEventRequest })
+        runBlocking { session.close() }
+    }
+
     @Test fun theProfileTakesASectionsIconColourButNotYetARows() {
         fun gaps(payload: String) = NativeExtensionProfile.gaps(Json.parseToJsonElement(payload).jsonObject.getValue("view").jsonObject)
         assertEquals(emptyList<String>(), gaps(snapshot("$needs,$calendar,$lark")))
@@ -94,7 +113,7 @@ class NativeStreamColumnsTest {
 
     @Test fun aDiffsPlaceMirrorsTheListInAStackAndInAGrid() {
         val diff = """{"type":"diff","key":"diff","path":"a.kt"}"""
-        fun tree(payload: String) = (NativeStreamReducer().snapshot(payload) as NativeStreamUpdate.Applied).tree
+        fun tree(payload: String) = nativeExtensionDisplay(NativeStreamState(tree = (NativeStreamReducer().snapshot(payload) as NativeStreamUpdate.Applied).tree))
         val rows = """{"type":"row","key":"r1","title":"One"},{"type":"row","key":"r2","title":"Two"},{"type":"row","key":"r3","title":"Three"}"""
         // a stack: the review bar, the section's head, three rows, the diff
         val plain = tree(snapshot("""{"key":"s","title":"Changes","items":[$rows,$diff]}""", "stack"))
@@ -102,6 +121,11 @@ class NativeStreamColumnsTest {
         // rows side by side are one block; a link without a title still has a head
         val side = tree(snapshot("""{"key":"s","columns":2,"link":{"title":"All","action":{"id":"all"}},"items":[$rows,$diff]}""", "stack"))
         assertEquals("diff" to 3, nativeDiffIndex(side, "a.kt"))
+        val fields = """{"type":"field","key":"f1","name":"first","kind":"text","label":"First"},{"type":"field","key":"f2","name":"second","kind":"text","label":"Second"}"""
+        val form = tree(snapshot("""{"key":"s","columns":2,"collapsible":true,"items":[$fields,$diff]}""", "stack"))
+        assertEquals("diff" to 3, nativeDiffIndex(form, "a.kt"))
+        val folded = tree(snapshot("""{"key":"s","collapsible":true,"collapsed":true,"items":[$fields]},{"key":"next","items":[$diff]}""", "stack"))
+        assertEquals("diff" to 3, nativeDiffIndex(folded, "a.kt"))
         // a grid: one item per row of cards (Needs me, then Calendar | the diff's card)
         val grid = tree(snapshot("""$needs,$calendar,{"key":"s","title":"Changes","items":[$diff]}"""))
         assertEquals("diff" to 2, nativeDiffIndex(grid, "a.kt", columns = 2))

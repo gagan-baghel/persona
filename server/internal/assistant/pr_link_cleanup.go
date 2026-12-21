@@ -173,6 +173,7 @@ func (s *Service) pruneTaskStagePRs(ctx context.Context, id string, excluded map
 		}
 	}
 	cur.EarlierPRStatus = facts
+	cur.Check = clearCheckEvidence(cur.Check)
 	cur.pruneDeployments()
 	if err := s.keepTodoStageLocked(ctx, id, cur); err != nil {
 		b.mu.Unlock()

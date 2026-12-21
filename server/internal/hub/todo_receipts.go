@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/hub/todocreate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -40,7 +41,7 @@ const (
 	todoCreateOp = "todo_create"
 )
 
-// todoCreateImagesKey marks a create that really carries images, as decided by todoCreateHasImages.
+// todoCreateImagesKey marks a create that really carries images, as decided by todocreate.Check.
 type todoCreateImagesKey struct{}
 
 // todoReceiptRoutes are the relayed to-do routes with a receipt, and the receipt's kind.
@@ -57,20 +58,6 @@ var todoReceiptRoutes = map[string]string{
 // send (ninety seconds), so a slow start ends delivered rather than in doubt. Without an op id the plain relay's five
 // minutes stay.
 const todoRelayWait = 10 * time.Minute
-
-// todoCreateHasImages distinguishes an image create from the legacy create path. An empty or missing array is an
-// image-less create even when the caller supplied an operation ID; malformed JSON takes the ordinary validation route.
-func todoCreateHasImages(r *http.Request) bool {
-	raw, err := io.ReadAll(r.Body)
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	if err != nil {
-		return false
-	}
-	var in struct {
-		Images []json.RawMessage `json:"images"`
-	}
-	return json.Unmarshal(raw, &in) == nil && len(in.Images) > 0
-}
 
 // todoRelay relays a to-do write with a receipt, as a send, to the manager by names. A message on the conversation
 // route without an op id, which is all an older app sends, goes as it always went. An image-less create goes through
@@ -128,7 +115,11 @@ func (h *Hub) withTodoReceipt(kind string, next http.HandlerFunc) http.HandlerFu
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
 		if kind == todoCreateOp && r.Pattern != assistantwire.RouteTaskCreate {
-			if !todoCreateHasImages(r) {
+			withImages, ok := todocreate.Check(w, r, busHTTPLimit)
+			if !ok {
+				return
+			}
+			if !withImages {
 				next(w, r)
 				return
 			}

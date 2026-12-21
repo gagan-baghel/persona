@@ -31,8 +31,8 @@ func (n *Node) startKind(ctx context.Context) string {
 	return n.defaultKind()
 }
 
-// withResumeHost keeps a retired session in its previous terminal host while that host remains enabled.
-// An explicit host wins; sessions without a remembered pane follow the machine default.
+// withResumeHost prefers an explicit host, then the saved pane's enabled host. Keep a missing
+// driver's kind even outside the selected set so the start refuses it instead of using the default.
 func (n *Node) withResumeHost(ctx context.Context, id string) context.Context {
 	if k, _ := ctx.Value(startHostKey{}).(string); k != "" {
 		return ctx
@@ -49,7 +49,7 @@ func (n *Node) withResumeHost(ctx context.Context, id string) context.Context {
 	}
 	if pane != "" {
 		kind := host.ParsePane(pane).Kind
-		if n.hostEnabled(kind) {
+		if n.hostEnabled(kind) || (proto.IsEngineHost(kind) && engineDrivers.checkAvailable(kind) != nil) {
 			return withStartHost(ctx, kind)
 		}
 	}

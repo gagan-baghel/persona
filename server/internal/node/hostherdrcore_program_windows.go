@@ -11,8 +11,10 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/herdrcore"
 	"github.com/nwverse/persona/server/internal/host"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 const herdrCoreNativeEnv = "PERSONA_HERDR_NATIVE"
@@ -95,20 +97,17 @@ func (n *Node) prepareHerdrCoreProgram(ctx context.Context, launch host.Launcher
 		return ctx, err
 	}
 	command = n.agentStartCommand(command, powerShellQuote, windowsPowerShellPane)
-	if backend := backendLaunchFrom(ctx); backend != nil {
-		command = localDirectoryCommand(backend.executor.journal.Plan.RootPath, command)
+	if backend := localws.LaunchFrom(ctx); backend != nil {
+		command = localDirectoryCommand(backend.Root(), command)
 	}
 	path, content, err := writeStartScriptContent(n.dir, command, "", windowsPowerShellPane)
 	if err != nil {
 		return ctx, err
 	}
-	program := &herdrCoreProgram{
-		RunOpts:           herdrcore.RunOpts{Argv: []string{ps, "-NoLogo", "-NoExit", "-File", path}, Env: map[string]string{"PERSONA_HOME": n.dir, "PERSONA_AGENT": "1", herdrCoreNativeEnv: "1"}},
-		expectedSessionID: expectedSessionID,
-		startFile:         path, script: content,
-	}
+	opts := herdrcore.RunOpts{Argv: []string{ps, "-NoLogo", "-NoExit", "-File", path}, Env: map[string]string{"PERSONA_HOME": n.dir, "PERSONA_AGENT": "1", herdrCoreNativeEnv: "1"}}
+	program := herdr.NewCoreProgram(opts, expectedSessionID, path, content)
 
-	return context.WithValue(ctx, herdrCoreProgramKey{}, program), nil
+	return herdr.WithCoreProgram(ctx, program), nil
 }
 
 // Resolve only on disk: starting a terminal must never probe a Git Bash rc file.

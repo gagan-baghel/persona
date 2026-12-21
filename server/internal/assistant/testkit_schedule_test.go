@@ -3,28 +3,28 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/schedule/scheduletest"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/healthhost"
+	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/modapi"
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -398,139 +398,12 @@ func (e *briefEnv) nudge(ix proto.Interaction) {
 	keepChatCard(e.s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Ix: ix, At: ix.CreatedAt, NudgedAt: e.clk.Now()})
 }
 
-// fakeHealthLayer is a deterministic healthhost.Layer double: it records the core's calls and returns canned results
-// or failures, so the core's seams can be tested without a database or the compiled-in module. It runs in every build,
-// persona_core_only included, where the real module is absent.
-type fakeHealthLayer struct {
-	items      []string
-	itemsErr   error
-	itemsCalls int
-	recvErr    error
-	received   []assistantwire.StrengthWorkout
-	report     assistantwire.StrengthReportPrompt
-	reportOK   bool
-	reportErr  error
-	reportIDs  []string
-}
+var needsHealthModule = platformtest.NeedsHealthModule
 
-func (f *fakeHealthLayer) Items(context.Context) ([]string, error) {
-	f.itemsCalls++
-	return f.items, f.itemsErr
-}
-
-func (f *fakeHealthLayer) CardAction(context.Context, healthhost.CardAction) (healthhost.CardResult, error) {
-	return healthhost.CardResult{}, nil
-}
-
-func (f *fakeHealthLayer) WorkoutReceived(_ context.Context, w assistantwire.StrengthWorkout) error {
-	f.received = append(f.received, w)
-	return f.recvErr
-}
-
-func (f *fakeHealthLayer) WorkoutReport(_ context.Context, id, _ string) (assistantwire.StrengthReportPrompt, bool, error) {
-	f.reportIDs = append(f.reportIDs, id)
-	return f.report, f.reportOK, f.reportErr
-}
-
-func (f *fakeHealthLayer) StrengthAtlasChanged(context.Context) {}
-
-func (f *fakeHealthLayer) Routes(func(string, http.HandlerFunc)) {}
-
-func (f *fakeHealthLayer) Tool(context.Context, healthhost.ToolCall) (string, error) { return "", nil }
-
-func (f *fakeHealthLayer) ReminderLoop(context.Context) {}
-
-var _ healthhost.Layer = (*fakeHealthLayer)(nil)
-
-// needsHealthModule skips t when the build has no Health module (persona_without_health, persona_core_only).
-func needsHealthModule(t testing.TB) {
-	t.Helper()
-	if !healthhost.InBuild(moduleswitch.Set{}) {
-		t.Skip("the Health module is not in this build (persona_without_health, persona_core_only)")
-	}
-}
-
-// intakeTestStore keeps intake entries in memory (the module's tests keep the same one, with the Postgres store's
-// commit ordering tested there on the real SQL).
 type intakeTestStore struct {
 	memStore
-	intakeMu sync.Mutex
-	rows     map[string]db.HealthIntakeRow
-	seq      int64
-	fail     bool
+	platformtest.HealthIntakeRows
 }
-
-func (m *intakeTestStore) HealthIntakeAdd(_ context.Context, v db.HealthIntakeRow) (db.HealthIntakeRow, bool, error) {
-	m.intakeMu.Lock()
-	defer m.intakeMu.Unlock()
-	if m.fail {
-		return v, false, errors.New("synthetic storage failure")
-	}
-	if old, ok := m.rows[v.ID]; ok {
-		return old, false, nil
-	}
-	if m.rows == nil {
-		m.rows = map[string]db.HealthIntakeRow{}
-	}
-	m.seq++
-	v.Seq, v.CreatedAt = m.seq, time.Now().UTC()
-	m.rows[v.ID] = v
-	return v, true, nil
-}
-
-func (m *intakeTestStore) HealthIntakeUndo(_ context.Context, id string) (*db.HealthIntakeRow, bool, error) {
-	m.intakeMu.Lock()
-	defer m.intakeMu.Unlock()
-	if m.fail {
-		return nil, false, errors.New("synthetic storage failure")
-	}
-	v, ok := m.rows[id]
-	if !ok {
-		return nil, false, nil
-	}
-	changed := v.DeletedAt == nil
-	if changed {
-		m.seq++
-		now := time.Now().UTC()
-		v.DeletedAt, v.Seq = &now, m.seq
-		m.rows[id] = v
-	}
-	return &v, changed, nil
-}
-
-func (m *intakeTestStore) HealthIntakeRange(_ context.Context, from, until time.Time) ([]db.HealthIntakeRow, error) {
-	m.intakeMu.Lock()
-	defer m.intakeMu.Unlock()
-	if m.fail {
-		return nil, errors.New("synthetic storage failure")
-	}
-	out := []db.HealthIntakeRow{}
-	for _, v := range m.rows {
-		if v.DeletedAt == nil && !v.At.Before(from) && v.At.Before(until) {
-			out = append(out, v)
-		}
-	}
-	slices.SortFunc(out, func(a, b db.HealthIntakeRow) int { return b.At.Compare(a.At) })
-	return out, nil
-}
-
-func (m *intakeTestStore) HealthIntakeChanges(_ context.Context, after int64, limit int) ([]db.HealthIntakeRow, error) {
-	m.intakeMu.Lock()
-	defer m.intakeMu.Unlock()
-	if m.fail {
-		return nil, errors.New("synthetic storage failure")
-	}
-	out := []db.HealthIntakeRow{}
-	for _, v := range m.rows {
-		if v.Seq > after {
-			out = append(out, v)
-		}
-	}
-	slices.SortFunc(out, func(a, b db.HealthIntakeRow) int { return int(a.Seq - b.Seq) })
-	return out[:min(limit, len(out))], nil
-}
-
-var _ healthhost.IntakeStore = (*intakeTestStore)(nil)
 
 func intakeHTTP(s *Service, method, path, body, role string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -542,116 +415,7 @@ func intakeHTTP(s *Service, method, path, body, role string) *httptest.ResponseR
 
 type healthTellMemStore struct {
 	memStore
-	mu             sync.Mutex
-	rows           []db.HealthTell
-	fail           bool
-	resultFailures int
-	targetFailure  bool
-}
-
-func (st *healthTellMemStore) InsertHealthTell(_ context.Context, r db.HealthTell) (db.HealthTell, bool, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.fail {
-		return r, false, errors.New("synthetic storage failure")
-	}
-	for _, old := range st.rows {
-		if old.ClientID == r.ClientID {
-			return old, false, nil
-		}
-	}
-	r.CreatedAt, r.UpdatedAt, r.Status, r.Source = time.Now(), time.Now(), assistantwire.HealthTellReceived, "shortcut"
-	st.rows = append(st.rows, r)
-	return r, true, nil
-}
-
-func (st *healthTellMemStore) HealthTellsPending(_ context.Context, limit int) ([]db.HealthTell, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	var out []db.HealthTell
-	for _, r := range st.rows {
-		if r.Status == assistantwire.HealthTellReceived {
-			out = append(out, r)
-		}
-	}
-	slices.SortFunc(out, func(a, b db.HealthTell) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return out[:min(len(out), limit)], nil
-}
-
-func (st *healthTellMemStore) ReserveHealthTellTarget(_ context.Context, id, machine, session string) (db.HealthTell, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.targetFailure {
-		return db.HealthTell{}, errors.New("synthetic target write failure")
-	}
-	for i := range st.rows {
-		r := &st.rows[i]
-		if r.ID == id {
-			if r.MachineID == "" && r.SessionID == "" && r.NewSessionID == "" && r.Status == assistantwire.HealthTellReceived {
-				r.MachineID, r.SessionID = machine, session
-			}
-			return *r, nil
-		}
-	}
-	return db.HealthTell{}, errors.New("missing row")
-}
-
-func (st *healthTellMemStore) ReserveHealthTellSession(_ context.Context, id, sid string) (string, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	for i := range st.rows {
-		r := &st.rows[i]
-		if r.ID == id {
-			if r.NewSessionID == "" && r.Status == assistantwire.HealthTellReceived {
-				r.NewSessionID = sid
-				r.MachineID, r.SessionID, r.UpdatedAt = "", "", time.Now()
-			}
-			return r.NewSessionID, nil
-		}
-	}
-	return "", errors.New("missing row")
-}
-
-func (st *healthTellMemStore) SetHealthTellResult(_ context.Context, id, status, machine, session, errText string, tried bool) (bool, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.resultFailures > 0 {
-		st.resultFailures--
-		return false, errors.New("synthetic result write failure")
-	}
-	for i := range st.rows {
-		r := &st.rows[i]
-		if r.ID == id && r.Status == assistantwire.HealthTellReceived {
-			r.Status, r.Error, r.UpdatedAt = status, errText, time.Now()
-			if tried {
-				r.Attempts++
-			}
-			if status == assistantwire.HealthTellDelivered {
-				r.Text = ""
-				r.MachineID, r.SessionID = machine, session
-			}
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (st *healthTellMemStore) row(t *testing.T, id string) db.HealthTell {
-	t.Helper()
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	for _, r := range st.rows {
-		if r.ID == id {
-			return r
-		}
-	}
-	t.Fatalf("missing %s", id)
-	return db.HealthTell{}
+	platformtest.HealthTellReceipts
 }
 
 func healthTellService(t *testing.T) (*Service, *fakeHub, *healthTellMemStore) {
@@ -717,7 +481,7 @@ func answerOutbound(t *testing.T, s *Service, self, tool, says string, allow boo
 // answerOutboundIn is answerOutbound for a conversation in directory cwd.
 func answerOutboundIn(t *testing.T, s *Service, self, tool, says, cwd string, allow bool) {
 	t.Helper()
-	go func() {
+	testGo(t, func() {
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) { // sleep-ok: poll interval of a deadline loop; moved unchanged from health_test.go (#22704)
 			if qs := s.pendingQuestions(); len(qs) == 1 {
 				ix := qs[0]
@@ -737,7 +501,7 @@ func answerOutboundIn(t *testing.T, s *Service, self, tool, says, cwd string, al
 			}
 		}
 		t.Error("no card on the phone")
-	}()
+	})
 }
 
 func askRecord(t *testing.T, database *db.DB, id string) *db.InteractionRecord {
@@ -1016,101 +780,41 @@ func runNow(t *testing.T, h *Service, id string) (proto.Session, error) {
 	return h.schedule().RunTask(task, now, now, false, false)
 }
 
-// transcriptChat is a conversation's transcript file in one of the two formats the nodes read, paged by the real
-// transcript.File.PageTurns (so also by the real injected-prompt recognition) instead of the fake hub's own paging.
-// The run key tests (schedule_state_set, the watcher's commit) look for the latest scheduled prompt in the last
-// taskStateTurns turns of that page, which start at prompts the node counts as a user's: a scheduled prompt is not
-// one, so the page reaches back past it (#8874, #8935).
+// turnDurationItem is the item the transcript reader makes of Claude Code's system/turn_duration line: the turn it closes ended.
+var testTurnDurationID atomic.Uint64
+
+func turnDurationItem() proto.Item {
+	return proto.Item{ID: fmt.Sprintf("turn-duration-%d", testTurnDurationID.Add(1)), Role: "system", Kind: "turn_duration",
+		TurnDuration: &proto.TurnDuration{DurationMS: 4100, Source: "claude_turn_duration", ParentUUID: "p1"}}
+}
+
+// transcriptChat keeps the root fixtures' method shape while sharing the real transcript implementation.
 type transcriptChat struct {
-	t     *testing.T
-	codex bool
-	file  *transcript.File
-	path  string
-	mu    sync.Mutex
-	n     int
+	*scheduletest.TranscriptChat
+	file *transcript.File
+	mu   *sync.Mutex
 }
 
 func newTranscriptChat(t *testing.T, codex bool) *transcriptChat {
 	t.Helper()
-	c := &transcriptChat{t: t, codex: codex, path: filepath.Join(t.TempDir(), "chat.jsonl")}
-	c.file = transcript.NewFile(c.path)
-	if codex {
-		c.write(`{"timestamp":"2026-10-28T08:42:16.027Z","ordinal":0,"type":"session_meta","payload":{"session_id":"01a1","id":"01a1","cwd":"/r/fake","originator":"traex-tui","cli_version":"0.210.1"}}`)
-	}
-	return c
+	chat := scheduletest.NewTranscriptChat(t, codex)
+	return &transcriptChat{TranscriptChat: chat, file: chat.File(), mu: chat.Mutex()}
 }
-
-func (c *transcriptChat) write(line string) {
-	c.t.Helper()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	f, err := os.OpenFile(c.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	if _, err := f.WriteString(line + "\n"); err != nil {
-		c.t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		c.t.Fatal(err)
-	}
-	if _, err := c.file.Refresh(); err != nil {
-		c.t.Fatal(err)
-	}
-}
-
-func (c *transcriptChat) id(prefix string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.n++
-	return fmt.Sprintf("%s%d", prefix, c.n)
-}
-
-func quoteJSON(text string) string {
-	b, _ := json.Marshal(text)
-	return string(b)
-}
-
-// user is a message that opens a turn: the scheduled run's prompt (an injected one) or the user's own.
-func (c *transcriptChat) user(text string) {
-	c.t.Helper()
-	id := c.id("u")
-	if c.codex {
-		c.write(fmt.Sprintf(`{"timestamp":"2026-10-28T08:42:48.954Z","ordinal":%s,"type":"history_mutation","payload":{"display_completions":[{"turn_id":"t","item":{"type":"UserMessage","id":%q,"content":[{"type":"text","text":%s,"text_elements":[]}]}}],"version":1,"operation":"append","items":[]}}`, id[1:], id, quoteJSON(text)))
-		return
-	}
-	c.write(fmt.Sprintf(`{"type":"user","uuid":%q,"message":{"role":"user","content":%s}}`, id, quoteJSON(text)))
-}
-
-func (c *transcriptChat) assistant(text string) {
-	c.t.Helper()
-	id := c.id("a")
-	if c.codex {
-		c.write(fmt.Sprintf(`{"timestamp":"2026-10-28T08:43:50.000Z","ordinal":%s,"type":"history_mutation","payload":{"display_completions":[{"turn_id":"t","item":{"type":"AgentMessage","id":%q,"content":[{"type":"Text","text":%s}],"phase":"final_answer"}}]}}`, id[1:], id, quoteJSON(text)))
-		return
-	}
-	c.write(fmt.Sprintf(`{"type":"assistant","uuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":%s}]}}`, id, quoteJSON(text)))
-}
-
-// toolCall is a tool call and its result (Claude's transcript carries the result as a user line).
+func (c *transcriptChat) write(line string)     { c.Write(line) }
+func (c *transcriptChat) user(text string)      { c.User(text) }
+func (c *transcriptChat) assistant(text string) { c.Assistant(text) }
+func (c *transcriptChat) end()                  { c.End() }
 func (c *transcriptChat) toolCall(result string) {
-	c.t.Helper()
-	call, line := c.id("tu"), c.id("r")
-	c.write(fmt.Sprintf(`{"type":"assistant","uuid":%q,"message":{"role":"assistant","content":[{"type":"tool_use","id":%q,"name":"Bash","input":{"command":"ls"}}]}}`, c.id("a"), call))
-	c.write(fmt.Sprintf(`{"type":"user","uuid":%q,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":%q,"content":%s}]}}`, line, call, quoteJSON(result)))
+	c.ToolCall(result)
 }
-
-// queued is a message the user sent while the agent worked (Claude's queued_command; Codex does not log one).
-func (c *transcriptChat) queued(text string) {
-	c.t.Helper()
-	c.write(fmt.Sprintf(`{"type":"attachment","uuid":%q,"attachment":{"type":"queued_command","prompt":%s,"commandMode":"prompt","origin":{"kind":"human"}}}`, c.id("q"), quoteJSON(text)))
-}
-
+func (c *transcriptChat) queued(text string) { c.Queued(text) }
 func (c *transcriptChat) page(turns int) []proto.Item {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	items, _, _ := c.file.PageTurns(0, turns, 2000)
-	return items
+	return c.Page(turns)
+}
+
+func guardDiscoveryCursorForTest(s *Service, ctx context.Context, machine, session string, assistant bool, base string) string {
+	cursor, _ := s.guardDiscoveryCursorChecked(ctx, machine, session, assistant, base, visibilityOpen)
+	return cursor
 }
 
 func scheduleState(s *Service) ([]schedule.Task, []schedule.ScheduleRun) {
@@ -1264,6 +968,19 @@ func assessTodoRun(t *testing.T, s *Service, id string, change func()) (schedule
 }
 
 // assessTodoBaseline runs task id's first linked check, which only sets the baseline the next one compares with.
+// checkAskedTwice runs todo's progress check until it found no progress twice and so asked the owner, and returns the
+// check and that decision.
+func checkAskedTwice(t *testing.T, s *Service, todo string) (schedule.Task, *acceptAsk) {
+	t.Helper()
+	s.todoAskAfter = time.Nanosecond
+	task := todoProgressTask(todo)
+	setTasks(s, task)
+	assessTodoBaseline(t, s, task.ID)
+	assessTodoRun(t, s, task.ID, nil)
+	assessTodoRun(t, s, task.ID, nil)
+	return task, askOf(s, todo)
+}
+
 func assessTodoBaseline(t *testing.T, s *Service, id string) {
 	t.Helper()
 	if _, result := assessTodoRun(t, s, id, nil); result.State != "baseline" || result.NoProgress != 0 {
@@ -1321,7 +1038,7 @@ func retried(h *Service) bool {
 func newTaskExecutionWaitService(t *testing.T, f *fakeHub, h Hub, assistantConfig string) *Service {
 	t.Helper()
 	if assistantConfig != "" {
-		file := filepath.Join(t.TempDir(), ManagerFile)
+		file := filepath.Join(t.TempDir(), managerconf.File)
 		raw := `{"assistant":` + assistantConfig + `}`
 		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)

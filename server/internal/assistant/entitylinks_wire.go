@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/assistant/entitylinks"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -41,8 +40,6 @@ func (h entityLinksHost) HidesSession(ctx context.Context, c proto.Session) bool
 	}
 	return h.s.extensionHides(ctx, runSpace(c))
 }
-
-func (h entityLinksHost) Models() *models.Component { return h.s.models() }
 
 func (h entityLinksHost) TodoWriter(r *http.Request) bool { return todoWriter(r) }
 

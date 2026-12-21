@@ -107,7 +107,7 @@ def offenders() -> list[str]:
     for path in sorted(APP.rglob("*.swift")):
         if path == SHARED:
             continue
-        found += offenders_in(path.read_text(encoding="utf-8"), str(path.relative_to(ROOT)))
+        found += offenders_in(path.read_text(encoding="utf-8"), path.relative_to(ROOT).as_posix())
     return found
 
 

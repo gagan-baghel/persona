@@ -4,10 +4,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from compose_cli import skip_without_compose
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -655,7 +659,7 @@ esac
                 "HOME": directory,
             }
             res = subprocess.run(
-                ["bash", str(self.SWITCH), "--compose-file", str(compose_file), "--standby-timeout", "5",
+                [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file), "--standby-timeout", "5",
                  "--stop-timeout", "15", *extra_args, "example.invalid/persona:v2"],
                 env=env, capture_output=True, text=True, timeout=15,
             )

@@ -177,7 +177,7 @@ class OnboardingSettingsShotsTest {
 
             page = Page.Connect; run++
             rule.waitForIdle()
-            rule.onAllNodesWithText("拷贝配对链接").onFirst().assertExists()
+            rule.onAllNodesWithText("复制配对链接").onFirst().assertExists()
             capture("connect-app")
             rule.onNodeWithText("浏览器").performClick()
             rule.waitForIdle()

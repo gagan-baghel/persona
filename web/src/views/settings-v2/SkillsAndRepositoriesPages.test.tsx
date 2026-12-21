@@ -23,13 +23,20 @@ vi.hoisted(() => {
   })) as typeof window.matchMedia;
 });
 
+vi.mock("../../ui/atoms", async (original) => ({
+  ...await original<typeof import("../../ui/atoms")>(),
+  toast: vi.fn(),
+}));
+
 import { initI18n } from "../../i18n";
+import { EXTENSIONS_CHANGED } from "../../lib/extension-prompts";
 import { loadPages } from "../../lib/lazy-page";
 import { MANAGER_HEADER, setRosterDefault } from "../../lib/manager-choice";
 import { resetSavedPrompts } from "../../lib/saved-prompts";
 import { writeSettingsFocusMode } from "../../lib/settings/focus-mode";
 import { writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
 import { getState, reset } from "../../lib/store";
+import { toast } from "../../ui/atoms";
 import { SettingsV2Shell } from "./SettingsV2Shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -97,6 +104,9 @@ function installHubFetch(opts?: {
   onMcpPut?: (body: Record<string, unknown>) => Promise<Response> | Response | undefined;
   onCliCapabilities?: (launcher: string | null, machineId: string | null) => Promise<Response> | Response | undefined;
   onInspect?: (params: URLSearchParams) => Promise<Response> | Response | undefined;
+  onExtensions?: (manager: string | null) => Promise<Response> | Response | undefined;
+  extPinOverride?: string;
+  extMcpEnabled?: boolean;
 }) {
   const requests: { method: string; path: string; manager: string | null; body?: Record<string, unknown> }[] = [];
   let assistantCalls = 0;
@@ -119,8 +129,9 @@ function installHubFetch(opts?: {
       extension_id: "search-pack",
       transport: "stdio",
       command: "search-mcp",
-      enabled: true,
+      enabled: opts?.extMcpEnabled ?? true,
       pin_mode: "default",
+      ...(opts?.extPinOverride ? { pin_override: opts.extPinOverride } : {}),
       env_keys: [],
       has_secrets: false,
     },
@@ -138,6 +149,11 @@ function installHubFetch(opts?: {
           : undefined;
       requests.push({ method, path: url.pathname + url.search, manager, body: parsedBody });
 
+      if (url.pathname.endsWith("/extensions") || url.pathname.endsWith("/plugins")) {
+        const custom = await opts?.onExtensions?.(manager);
+        if (custom) return custom;
+        return json({ extensions: [] });
+      }
       if (url.pathname.endsWith("/assistant/capabilities/inspect")) {
         if (opts?.legacy404) return json({ error: "not found" }, 404);
         const custom = await opts?.onInspect?.(url.searchParams);
@@ -611,6 +627,7 @@ beforeEach(async () => {
     assistant: { manager: "assistant", machine_id: "mac-studio", settings_v2: true },
   });
   await initI18n("en");
+  vi.mocked(toast).mockClear();
   installMockObservers(1052);
 
   appShell = document.createElement("div");
@@ -1228,6 +1245,43 @@ describe("Settings v2 SkillsPage", () => {
     );
   });
 
+  it("reports a failed MCP pin-clear PUT and skips the success-only usage refresh", async () => {
+    const unhandled: Event[] = [];
+    const onUnhandled = (event: Event) => {
+      unhandled.push(event);
+      event.preventDefault();
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+    try {
+      const { requests } = installHubFetch({
+        extPinOverride: "pinned",
+        onPinningPut: (body) => body.kind === "mcp_server" ? json({ error: "pin clear failed" }, 500) : undefined,
+      });
+      history.replaceState(null, "", "/settings?tab=skills");
+      await act(async () => {
+        root.render(<Suspense fallback={null}><SettingsV2Shell onToggleSidebar={() => {}} /></Suspense>);
+      });
+      await flush();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="cap-tab-mcp"]')!.click());
+      await flush();
+      const usageCalls = () => requests.filter((r) => r.path.startsWith("/api/v1/assistant/capabilities/usage?")).length;
+      const before = usageCalls();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-cap-pin-opt="ext-search:folded"]')!.click());
+      await flush();
+
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining("pin clear failed"), "error");
+      expect(requests).toContainEqual(expect.objectContaining({
+        method: "PUT",
+        path: "/api/v1/assistant/capabilities/pinning",
+        body: { kind: "mcp_server", name: "ext-search", mode: "default" },
+      }));
+      expect(usageCalls()).toBe(before);
+      expect(unhandled).toEqual([]);
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled);
+    }
+  });
+
   it("renders shared skill pinned summaries and CLI 3 sub-views (Skills / Built-in Tools / Local MCP) with search", async () => {
     installHubFetch();
     history.replaceState(null, "", "/settings?tab=skills");
@@ -1657,5 +1711,119 @@ describe("Settings v2 SkillsPage", () => {
     const unsupported = document.body.querySelector("[data-inspect-unsupported]");
     expect(unsupported).not.toBeNull();
     expect(unsupported?.textContent).toContain("does not support viewing full content yet");
+  });
+
+  it("jumps from extension MCP rows to each manager's own five-section detail page without cross-manager leakage", async () => {
+    const extByManager: Record<string, Array<{ id: string; manager: string; enabled: boolean; status: string }>> = {
+      assistant: [{ id: "search-pack", manager: "assistant", enabled: true, status: "running" }],
+      work: [{ id: "search-pack", manager: "work", enabled: true, status: "running" }],
+    };
+    const { requests } = installHubFetch({
+      onExtensions: (mgr) => json({ extensions: extByManager[mgr ?? "assistant"] ?? [] }),
+    });
+
+    for (const mgr of ["assistant", "work"] as const) {
+      history.replaceState(null, "", `/settings?tab=skills&manager=${mgr}`);
+      await act(async () => {
+        root.render(
+          <Suspense fallback={null}>
+            <SettingsV2Shell key={mgr} onToggleSidebar={() => {}} />
+          </Suspense>,
+        );
+      });
+      await flush();
+
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="cap-tab-mcp"]')!.click());
+      await flush();
+
+      const jumpBtn = host.querySelector<HTMLButtonElement>('[data-testid="cap-mcp-open-ext-ext-search"]');
+      expect(jumpBtn).not.toBeNull();
+      expect(jumpBtn?.getAttribute("data-extension-jump-manager")).toBe(mgr);
+      expect(jumpBtn?.getAttribute("data-extension-jump-id")).toBe("search-pack");
+      expect(jumpBtn?.textContent).toContain("Manage in extension");
+
+      await act(async () => jumpBtn!.click());
+      await flush();
+
+      const q = new URLSearchParams(location.search);
+      expect(q.get("tab")).toBe("integrations");
+      expect(q.get("manager")).toBe(mgr);
+      expect(q.get("integration")).toBe(`ext:search-pack@${mgr}`);
+    }
+
+    expect(requests).toContainEqual(expect.objectContaining({ method: "GET", manager: "assistant", path: expect.stringMatching(/\/(extensions|plugins)$/) }));
+    expect(requests).toContainEqual(expect.objectContaining({ method: "GET", manager: "work", path: expect.stringMatching(/\/(extensions|plugins)$/) }));
+  });
+
+  it("retracts extension MCP jump entries on disable, uninstall, srv.enabled=false, or unavailable catalog while preserving row state", async () => {
+    let extRows: Array<{ id: string; manager: string; enabled: boolean; status: string }> = [
+      { id: "search-pack", manager: "assistant", enabled: true, status: "running" },
+    ];
+    let extStatus = 200;
+    installHubFetch({
+      onExtensions: () => (extStatus === 200 ? json({ extensions: extRows }) : json({ error: "not found" }, extStatus)),
+    });
+
+    history.replaceState(null, "", "/settings?tab=skills");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="cap-tab-mcp"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-testid="cap-mcp-open-ext-ext-search"]')).not.toBeNull();
+
+    // Disable extension -> jump entry auto-retracts while MCP row & pin controls stay intact
+    extRows = [{ id: "search-pack", manager: "assistant", enabled: false, status: "disabled" }];
+    await act(async () => {
+      window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="cap-mcp-open-ext-ext-search"]')).toBeNull();
+    expect(host.querySelector('[data-cap-mcp-row="ext-search"]')).not.toBeNull();
+    expect(host.querySelector('[data-cap-pin-control="ext-search"]')).not.toBeNull();
+
+    // Uninstall extension -> still retracted, row stays readable
+    extRows = [];
+    await act(async () => {
+      window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="cap-mcp-open-ext-ext-search"]')).toBeNull();
+    expect(host.querySelector('[data-cap-mcp-row="ext-search"]')).not.toBeNull();
+
+    // Older hub returning 404 on extensions catalog -> degrades cleanly without dead button
+    extStatus = 404;
+    await act(async () => {
+      window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="cap-mcp-open-ext-ext-search"]')).toBeNull();
+    expect(host.querySelector('[data-cap-mcp-row="ext-search"]')).not.toBeNull();
+
+    // srv.enabled === false hides jump entry even when extension catalog still reports enabled
+    extStatus = 200;
+    extRows = [{ id: "search-pack", manager: "assistant", enabled: true, status: "running" }];
+    installHubFetch({
+      extMcpEnabled: false,
+      onExtensions: () => json({ extensions: extRows }),
+    });
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell key="disabled-srv" onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="cap-tab-mcp"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-cap-mcp-row="ext-search"]')?.getAttribute("data-disabled")).toBe("true");
+    expect(host.querySelector('[data-testid="cap-mcp-open-ext-ext-search"]')).toBeNull();
   });
 });

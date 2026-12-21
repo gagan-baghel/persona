@@ -2,13 +2,13 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -17,13 +17,14 @@ import (
 // queuedInboxHandoff holds the context visible to the owner at Send. The
 // version binds it to that Inbox item and also guards the optional filing.
 type queuedInboxHandoff struct {
-	Item     string      `json:"item"`
-	Version  string      `json:"version,omitempty"`
-	Text     string      `json:"text"`
-	Main     bool        `json:"main,omitempty"`
-	Session  *SessionRef `json:"session,omitempty"`
-	Title    string      `json:"title,omitempty"`
-	MarkDone bool        `json:"mark_done,omitempty"`
+	Item     string        `json:"item"`
+	Version  string        `json:"version,omitempty"`
+	Text     string        `json:"text"`
+	Images   []proto.Image `json:"images,omitempty"`
+	Main     bool          `json:"main,omitempty"`
+	Session  *SessionRef   `json:"session,omitempty"`
+	Title    string        `json:"title,omitempty"`
+	MarkDone bool          `json:"mark_done,omitempty"`
 }
 
 func (s *Service) queueInboxHandoff(w http.ResponseWriter, r *http.Request) {
@@ -35,13 +36,11 @@ func (s *Service) queueInboxHandoff(w http.ResponseWriter, r *http.Request) {
 		queuedInboxHandoff
 		ClientID string `json:"client_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-		apierr.Write(w, http.StatusBadRequest, err)
+	if !inboxcontext.DecodeHandoffBody(w, r, &in) || apierr.ImagesOverLimit(w, proto.HubImageLimits.For(""), len(in.Images)) {
 		return
 	}
-	in.Item = r.PathValue("id")
-	in.Text = strings.TrimSpace(in.Text)
-	if in.Text == "" || in.Session != nil && (in.Main || in.Session.MachineID == "" || in.Session.SessionID == "") {
+	in.Item, in.Text = r.PathValue("id"), strings.TrimSpace(in.Text)
+	if (in.Text == "" && len(in.Images) == 0) || in.Session != nil && (in.Main || in.Session.MachineID == "" || in.Session.SessionID == "") {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("http-status.bad_request"))
 		return
 	}
@@ -92,27 +91,27 @@ func (s *Service) deliverQueuedInboxHandoff(ctx context.Context, in queuedInboxH
 	}
 	if in.Main {
 		ctx = context.WithValue(ctx, appStartTimingKey{}, true)
-		_, target, err := s.handOff(ctx, in.Item, handoffReq{Text: in.Text, ClientID: id, version: in.Version})
+		_, target, err := s.handOff(ctx, in.Item, handoffReq{Text: in.Text, Images: in.Images, ClientID: id, version: in.Version})
 		return interactiveTurnResult{Session: &proto.Session{MachineID: target.MachineID, SessionID: target.SessionID}}, err
 	}
 	if in.Session == nil {
-		started, err := s.launchAppConversation(ctx, appConversationStart{Start: StartParams{Text: in.Text, Origin: OriginUser,
-			ClientMsgID: id}, Device: device})
+		started, err := s.launchAppConversation(ctx, appConversationStart{Start: StartParams{Text: in.Text, Images: in.Images, Origin: OriginUser, ClientMsgID: id}, Device: device})
 		return interactiveTurnResult{Session: &started.Session, LauncherNote: started.LauncherNote}, err
 	}
 	to := *in.Session
 	sess, ok := s.session(ctx, to.MachineID, to.SessionID)
-	cfg := s.settings(ctx)
-	archived, archiveKnown := s.archivedSet()
-	_, filed := archived[to.SessionID]
-	background := s.backgroundMatcher(ctx, to.MachineID)
-	if !ok || !s.isAssistantRow(sess) || sess.IsDeleted() || !archiveKnown || filed ||
-		to.SessionID == cfg.Main || to.SessionID == cfg.BackgroundSupervisor || background.matches(&sess) || spaceOf(sess) != "" ||
-		s.isGuest(ctx, to.MachineID, to.SessionID) || s.isInboxModelCall(ctx, to.MachineID, to.SessionID, sess.Origin) {
+	if !ok {
 		return interactiveTurnResult{}, badRequest(i18n.Err("http-status.not_found"))
 	}
+	sess, err = s.handoffView(ctx, s.settings(ctx)).Destination(ctx, to, sess, s.decoratedSession, s.isAssistantRow)
+	if err != nil {
+		return interactiveTurnResult{}, badRequest(err)
+	}
+	if limit := proto.HubImageLimits.For(sess.Agent).PerMessage; len(in.Images) > limit {
+		return interactiveTurnResult{}, badRequest(i18n.Err("apierr-images.over_limit", i18n.Args{"n": len(in.Images), "max": limit}))
+	}
 	ctx = context.WithValue(ctx, appStartTimingKey{}, true)
-	err = s.sendHandoffTo(ctx, to, in.Text, id)
+	err = s.sendHandoffTo(ctx, to, in.Text, id, in.Images...)
 	return interactiveTurnResult{Session: &sess}, err
 }
 

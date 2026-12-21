@@ -225,6 +225,8 @@ describe("the upload request (XHR, for its progress)", () => {
     const x = FakeXHR.last;
     expect(x.method).toBe("POST");
     expect(x.url).toMatch(/\/api\/v1\/looks\/uploads$/);
+    expect(x.headers["X-Persona-Client-Protocol"]).toBe("2");
+    expect(x.headers["X-Persona-Min-Hub-Protocol"]).toBe("1");
     expect(x.headers.Authorization).toBe("Bearer tok");
     expect(x.headers["Content-Type"]).toBe("application/json");
     expect(x.headers["Accept-Language"]).toBe("zh-Hans");

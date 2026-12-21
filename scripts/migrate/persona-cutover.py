@@ -20,6 +20,14 @@ class Refusal(Exception):
     """An unsafe or ambiguous operation; leave the filesystem alone."""
 
 
+# Whether files here carry real POSIX permission bits, as osproc.PosixFileMode says for Go (#32500). Windows keeps only
+# the read-only attribute: chmod(0o600) leaves a file at 0o666 and chmod(0o700) a folder at 0o777, so a plan that asks
+# for those modes, or a check that demands them, could never be met there, and apply stopped halfway while rollback
+# refused its own journal (#32940). There the tool plans no chmod and leaves the bits out of its identity checks; who
+# may open the files is their access list, which the runbook has the operator inspect.
+POSIX_FILE_MODE = os.name != "nt"
+
+
 def present(path):
     return os.path.lexists(path)
 
@@ -58,6 +66,19 @@ def snapshot(path):
     elif not stat.S_ISDIR(info.st_mode):
         raise Refusal("managed path is not a regular file, directory or symlink")
     return result
+
+
+def slashed(relative):
+    """A relative path from the journal with "/" between its parts: the journal records str() of a Path, which has
+    "\\" on Windows, while the checks compare with "/" (#32940). Elsewhere a backslash is part of a name and stays."""
+    return relative.replace("\\", "/") if os.name == "nt" and isinstance(relative, str) else relative
+
+
+def comparable(info):
+    """A snapshot as the identity checks compare it: without the permission bits where files carry none."""
+    if info is None or POSIX_FILE_MODE:
+        return info
+    return {key: value for key, value in info.items() if key != "mode"}
 
 
 def sync_dir(path):
@@ -254,7 +275,7 @@ def json_operation(home, disk_path, output_path, transform, source_name, mode=No
     changed = transform(original, source_name)
     if original == changed:
         return None
-    if mode is not None:
+    if mode is not None and POSIX_FILE_MODE:  # the planned chmod runs first; on Windows there is none
         before = dict(before, mode=mode)
     return {"action": "write_json", "path": str(output_path.relative_to(home)),
             "before": before, "text": json.dumps(changed, indent=2, ensure_ascii=False) + "\n",
@@ -371,7 +392,7 @@ def plan(home, source_name, records=None, harnesses=(), claude_dirs=()):
 
     for new_root, disk_root in roots:
         root_info = snapshot(disk_root)
-        if root_info["mode"] != 0o700:
+        if POSIX_FILE_MODE and root_info["mode"] != 0o700:
             operations.append({"action": "chmod", "path": str(new_root.relative_to(home)),
                                "before": root_info, "mode": 0o700, "state": "pending"})
         if new_root.name == ".persona":
@@ -413,7 +434,7 @@ def plan(home, source_name, records=None, harnesses=(), claude_dirs=()):
             before = snapshot(path)
             if before["kind"] != stat.S_IFREG:
                 raise Refusal("credential path requires a private regular file")
-            if before["mode"] != 0o600:
+            if POSIX_FILE_MODE and before["mode"] != 0o600:
                 operations.append({"action": "chmod", "path": str((new_root / path.relative_to(disk_root)).relative_to(home)),
                                    "before": before, "mode": 0o600, "state": "pending"})
             if path.name in ("hub.json", "manager.json", "config.json"):
@@ -512,7 +533,7 @@ def check(home, relative):
 
 
 def expect(path, expected):
-    if snapshot(path) != expected:
+    if comparable(snapshot(path)) != comparable(expected):
         raise Refusal("managed path changed since planning; stop and investigate")
 
 
@@ -561,8 +582,8 @@ def replace_bytes(path, contents, expected, mode):
 
 
 def content_matches(current, expected):
-    return current is not None and all(current.get(key) == expected.get(key)
-                                       for key in ("kind", "mode", "sha256", "target"))
+    keys = ("kind", "mode", "sha256", "target") if POSIX_FILE_MODE else ("kind", "sha256", "target")
+    return current is not None and all(current.get(key) == expected.get(key) for key in keys)
 
 
 def apply(home, source_name, journal, records=None, harnesses=(), claude_dirs=()):
@@ -644,6 +665,7 @@ def validate_journal(home, source_name, journal, data):
             isinstance(item, str) and item and not Path(item).is_absolute() and ".." not in Path(item).parts
             and Path(item).name == "projects" for item in projects):
         raise Refusal("invalid journal project directories")
+    projects = [slashed(item) for item in projects]
     for op in operations:
         if (not isinstance(op, dict) or op.get("action") not in ("move", "unlink_alias", "chmod", "write_json", "retire")
                 or op.get("state") not in ("pending", "started", "done", "undo_started", "undone")):
@@ -651,9 +673,10 @@ def validate_journal(home, source_name, journal, data):
         for field in ("path", "to") if op["action"] == "move" else ("path",):
             relative = op.get(field)
             allowed_harness = op["action"] == "write_json" and relative in data.get("managed_harness_paths", [])
+            spelled = slashed(relative)
             allowed_project = (op["action"] in ("move", "unlink_alias", "retire") and isinstance(relative, str)
-                               and any(relative.startswith(item + "/") for item in projects))
-            in_roots = isinstance(relative, str) and any(relative == root or relative.startswith(root + "/") for root in roots)
+                               and any(spelled.startswith(item + "/") for item in projects))
+            in_roots = isinstance(relative, str) and any(spelled == root or spelled.startswith(root + "/") for root in roots)
             if not isinstance(relative, str) or not (allowed_harness or allowed_project or (in_roots and op["action"] != "retire")):
                 raise Refusal("journal path is outside managed roots")
             lexical = Path(relative)
@@ -675,7 +698,7 @@ def restore_one(home, op, journal):
     before = op["before"]
     if op["action"] == "move":
         destination = check(home, op["to"])
-        if snapshot(path) == before and not present(destination):
+        if comparable(snapshot(path)) == comparable(before) and not present(destination):
             return  # Intent was saved, but the move did not happen (or was undone).
         expect(destination, before)
         if present(path):
@@ -683,7 +706,7 @@ def restore_one(home, op, journal):
         rename_exclusive(destination, path)
     elif op["action"] == "retire":
         retired = journal / op["backup"]
-        if snapshot(path) == before and not present(retired):
+        if comparable(snapshot(path)) == comparable(before) and not present(retired):
             return  # Intent was saved, but the directory never left (or is back).
         expect(retired, before)
         if present(path):
@@ -719,10 +742,10 @@ def restore_one(home, op, journal):
 
 def rollback(home, source_name, journal):
     guard(home, journal / "journal.json")
-    if journal.is_symlink() or stat.S_IMODE(journal.stat().st_mode) != 0o700:
+    if journal.is_symlink() or POSIX_FILE_MODE and stat.S_IMODE(journal.stat().st_mode) != 0o700:
         raise Refusal("journal directory must be private (0700)")
     record = journal / "journal.json"
-    if record.is_symlink() or stat.S_IMODE(record.stat().st_mode) != 0o600:
+    if record.is_symlink() or POSIX_FILE_MODE and stat.S_IMODE(record.stat().st_mode) != 0o600:
         raise Refusal("journal file must be private (0600)")
     with record.open(encoding="utf-8") as stream:
         data = json.load(stream)

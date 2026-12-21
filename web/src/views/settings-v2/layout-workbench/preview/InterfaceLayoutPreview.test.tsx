@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { initI18n } from "../../../../i18n";
+import { initI18n, t } from "../../../../i18n";
 import { loadPages } from "../../../../lib/lazy-page";
 import type { PublicPlacements } from "../../../../lib/ui-placements-client";
 import { webUIPlacementScope, type UIPlacementFormFactor } from "../../../../lib/ui-placements-projection";
@@ -157,6 +157,26 @@ describe("chat placement fidelity", () => {
     expect(header.querySelector('[data-ui-placement="protected/header.more"] button')).not.toBeNull();
     expect(header.querySelector(`[data-ui-placement="${CONVERSATION_TASKS}"]`) !== null).toBe(limit === undefined);
     expect(header.querySelector(`[data-ui-placement="${CONVERSATION_FILES}"]`) !== null).toBe(limit !== 0);
+  });
+
+  it.each(["regular", "compact"] as const)("routes reply More rows to their own editor on %s screens", async (factor) => {
+    const region = "core/message.more";
+    const { onSelectItem } = renderChat([{
+      region_id: uIPlacementRegionID(region), scope: uIPlacementScope("global"),
+      entries: [
+        { id: uIPlacementID("core/message.publish-review"), binding: { hosts: ["web"] }, visibility: "hidden" },
+        { id: uIPlacementID("core/message.read-side-threads"), binding: { hosts: ["web"] }, visibility: "more" },
+      ],
+    }], [], factor, factor === "regular" ? 996 : 390);
+    const inline = host.querySelector('[data-ui-placement="core/message.send-to-parent"]');
+    expect(Boolean(inline)).toBe(factor === "regular");
+    const more = host.querySelector<HTMLButtonElement>(`[data-uil-slot="${region}"] button[aria-label="${t("settings-ui-layout.item_header_more")}"]`)!;
+    await act(async () => more.click());
+    const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(rows.some(row => row.textContent === t("settings-ui-layout.item_msg_publish_review"))).toBe(false);
+    const read = rows.find(row => row.textContent === t("settings-ui-layout.item_msg_read_side_threads"))!;
+    await act(async () => read.click());
+    expect(onSelectItem).toHaveBeenCalledWith(region, "core/message.read-side-threads", more);
   });
 
   it("keeps bundled Share in More and hidden previews out of a zero-capacity toolbar", async () => {

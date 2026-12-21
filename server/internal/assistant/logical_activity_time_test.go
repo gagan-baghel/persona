@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -33,7 +33,7 @@ func TestLogicalProjectionClampsRewoundZeroTimestamp(t *testing.T) {
 				Revision:  9,
 				// db.logicalActivityTracker.best() derives this from the real root items/history.
 				UpdatedAt: persisted,
-				Segments: []conversationlog.Segment{
+				Segments: []logwire.Segment{
 					placeholderSegment("seg-root", 1, "mac-book", logicalID, "claude", "retired"),
 					placeholderSegment("seg-agy-empty", 2, "mac-book", emptyAgyID, "agy", "active"),
 				},
@@ -53,7 +53,7 @@ func TestLogicalProjectionClampsRewoundZeroTimestamp(t *testing.T) {
 	})
 
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Logf: testLogf(t)})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 
 	list, ok := s.devs.Sessions("mac-book")

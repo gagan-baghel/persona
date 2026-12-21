@@ -47,7 +47,7 @@ func (rules hubPolicyWire) verifyCompiled(source []byte, registry Registry) erro
 
 func compiledHubPolicy(source []byte, registry Registry) (json.RawMessage, error) {
 	var rules hubPolicyWire
-	if err := decodePreflight(source, &rules.hubRequirements); err != nil {
+	if err := decodeDeclaration(source, &rules.hubRequirements); err != nil {
 		return nil, err
 	}
 	if rules.Format != preflightFormat {
@@ -105,13 +105,31 @@ type configRule struct {
 	Warn       bool   `json:"warning,omitempty"`
 }
 
+// Reject explicit null before encoding a release or interpreting a manifest.
+// encoding/json otherwise silently turns a null predecessor into zero.
+func decodeDeclaration(raw []byte, into any) error {
+	if err := decodePreflight(raw, into); err != nil {
+		return err
+	}
+	if bytes.Contains(raw, []byte("null")) {
+		var fields struct {
+			Hub     json.RawMessage `json:"hub_from_generation"`
+			Manager json.RawMessage `json:"manager_from_generation"`
+		}
+		if json.Unmarshal(raw, &fields) != nil || string(fields.Hub) == "null" || string(fields.Manager) == "null" {
+			return errors.New("invalid Hub preflight predecessor")
+		}
+	}
+	return nil
+}
+
 func ParseHubPolicy(raw []byte) (HubPolicy, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("{}")) {
 		return HubPolicy{}, nil
 	}
 	var rules hubPolicyWire
-	if err := decodePreflight(raw, &rules); err != nil {
+	if err := decodeDeclaration(raw, &rules); err != nil {
 		return HubPolicy{}, err
 	}
 	return rules.validate()
@@ -120,7 +138,8 @@ func ParseHubPolicy(raw []byte) (HubPolicy, error) {
 func (rules hubPolicyWire) validate() (HubPolicy, error) {
 	p := HubPolicy{rules}
 	if (rules.Format != preflightFormat && (rules.Format != 0 || !p.Empty())) ||
-		rules.HubFrom < 0 || rules.ManagerFrom < 0 || rules.Client.MinAppBuild < 0 || rules.Client.MinClientProtocol < 0 {
+		validatePredecessor(db.HubMigrationTrack(), rules.HubFrom) != nil || validatePredecessor(db.ManagerMigrationTrack(), rules.ManagerFrom) != nil ||
+		rules.Client.MinAppBuild < 0 || rules.Client.MinClientProtocol < 0 {
 		return HubPolicy{}, errors.New("invalid Hub preflight declaration")
 	}
 	for _, ref := range rules.Retired {
@@ -157,18 +176,6 @@ func (p HubPolicy) WithClientFloors(app, protocol int) HubPolicy {
 
 func (p HubPolicy) MigrationGenerations() (hubFrom, managerFrom int64) {
 	return p.rules.HubFrom, p.rules.ManagerFrom
-}
-
-// HubMigrationRegistry is the release composition point for Hub and built-in Manager migrations. Each new unit
-// also declares its predecessor in hub-preflight.json and its supported generations in db.CurrentCompatibility.
-func HubMigrationRegistry() Registry { return webBundleReviewRegistry() }
-
-func webBundleReviewRegistry() Registry {
-	var registry Registry
-	if err := registry.RegisterMigration(NewMigrationUnit(db.RetireWebBundleReviews(), true)); err != nil {
-		panic(err)
-	}
-	return registry
 }
 
 func (p HubPolicy) checkMigrations(registry Registry) error {

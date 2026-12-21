@@ -18,10 +18,12 @@ vi.mock("../../ui/atoms", async (original) => ({
 }));
 
 import { t } from "../../i18n";
-import { getInbox, itemKey, itemPath, itemRequest, resetInboxForTests, unsentReplies, type InboxItem } from "../../lib/inbox";
+import { itemKey, resetInboxForTests, unsentReplies, type InboxItem } from "../../lib/inbox";
+import { getInbox, itemPath, itemRequest } from "../../lib/inbox-more";
 import { inboxReturnTo } from "../../lib/inbox-nav";
 import { getState } from "../../lib/store";
 import { DraftDialog } from "./InboxDialogs";
+import { DraftCard } from "./InboxParts";
 import { resetInboxSendersCacheForTests } from "./outbound-senders";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -211,6 +213,31 @@ describe("AI reply drafts", () => {
     await click("Open draft");
     expect(area().value).toBe("Fresh generated reply");
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Escape", "backdrop", "close button"])("does not let an untouched automatic draft shadow newer AI text after %s", async (how) => {
+    const original = item({ agent: undefined });
+    request.mockResolvedValue({ text: "Old automatic" });
+    await open(original);
+    expect(area().value).toBe("Old automatic");
+    if (how === "Escape") await dismiss();
+    else if (how === "close button") await click(t("ui-atoms.close"));
+    else await act(async () => document.querySelector("[role=dialog]")!.parentElement!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    expect(area()).toBeNull();
+    expect(unsentReplies.has(itemKey(original))).toBe(false);
+
+    const updated = item({ agent: { state: "drafted", draft: "New AI draft" } });
+    await open(updated);
+    await click("Open draft");
+    expect(area().value).toBe("New AI draft");
+    expect(request).toHaveBeenCalledOnce();
+
+    const send = vi.fn();
+    await act(async () => root.render(<DraftCard it={updated} onEdit={() => {}} onSend={send} />));
+    expect(document.querySelector("[data-draft-text]")!.textContent).toBe("New AI draft");
+    expect(document.querySelector("[data-draft-edited]")).toBeNull();
+    await act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent === t("inbox-inboxparts.send"))!.click());
+    expect(send).toHaveBeenCalledWith("New AI draft", []);
   });
 
   it("allows editing after generation fails and restores those edits", async () => {

@@ -1,10 +1,7 @@
 package writers
 
 import (
-	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +9,9 @@ import (
 	"os"
 	"slices"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/recapalgo"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -30,25 +26,14 @@ import (
 // (RecordingSegment.N) and an item citing no line the notes cite is dropped, as in minutes.
 
 const (
-	recapMaxChunks    = 60
-	recapKeepFirst    = 20               // of the chunks a long day keeps, its first; the rest are its newest
 	recapBefore       = 30 * time.Minute // the recap time is this long before the evening routine's
 	recapCutoff       = 6 * time.Hour    // after the end of its day, a recording not complete gets its final recap
 	recapEveningHour  = 21               // the evening routine's time when DayRecapClock is nil
 	recapEveningMin   = 30               //
-	recapNoteEntries  = 12               // what a chunk's notes keep
-	recapNotePoints   = 8                // of an entry
-	recapNoteActions  = 12               //
 	recapMergePoints  = 300              // what the merging call reads of all the chunks' notes
 	recapMergeActions = 100              //
-	recapMaxEntries   = 100              // of a recap's timeline
-	recapEntryPoints  = 20               // of an entry
-	recapTitleRunes   = 60
-	recapSummaryRunes = 600
-	recapNoteSummary  = 200
 	recapMaxMeetings  = 30
 	recapQuiet        = 30 * time.Minute // the cutoff waits until no upload came for this long
-	recapMeetingNear  = 15 * time.Minute // how far from an entry a calendar item the model named may start
 	dayPushRetry      = time.Minute      // the wait after a push DayRecapWritten did not take, doubled up to 16 minutes
 	dayPushGiveUp     = 24 * time.Hour   // after it became due, a push not taken yet is given up on
 	dayPushBudget     = time.Minute      // what a round spends on telling pushes: the rest wait for the next one
@@ -231,27 +216,9 @@ func (e *engine) dayCutoff(r *Recording) time.Time {
 
 // recapLines are day recording r's lines as the model reads them: its segments with text by start, numbered by
 // position, up to how far its text reaches (to: coverage.to; without a coverage, the end of the last segment).
-func recapLines(r *Recording, segs []RecordingSegment) (lines []minutesLine, to float64) {
-	to = coverageTo(r)
-	segs = slices.Clone(segs)
-	sortDaySegments(segs)
-	if r.Coverage == nil {
-		for _, sg := range segs {
-			to = max(to, sg.Start, sg.End)
-		}
-	}
-	for i, sg := range segs {
-		t := strings.Join(strings.Fields(sg.Text), " ")
-		if t == "" || sg.Start > to {
-			continue // lines past coverage.to wait for it
-		}
-		end := sg.End
-		if end < sg.Start {
-			end = sg.Start
-		}
-		lines = append(lines, minutesLine{N: cmp.Or(sg.N, i+1), At: sg.Start, End: end, Text: clip(t, minutesLineRunes)})
-	}
-	return lines, to
+func recapLines(r *Recording, segs []RecordingSegment) ([]minutesLine, float64) {
+	extLines, to := recapalgo.RecapLines(toRecapSegments(segs), coverageTo(r), r.Coverage != nil)
+	return fromRecapLines(extLines), to
 }
 
 // alignDayRecapSpeakers annotates the recap lines with the recording's stored speaker timeline using the same
@@ -262,7 +229,7 @@ func (e *engine) alignDayRecapSpeakers(id string, meeting *Meeting, hub HubTrans
 	if meeting == nil || meeting.Speakers == nil {
 		return ""
 	}
-	owner := ownerSpeakerID(meeting.Speakers)
+	owner := recordingwire.OwnerSpeakerID(meeting.Speakers)
 	if meeting.Speakers.State != SpeakerStateReady || turns == nil || len(lines) == 0 ||
 		(meeting.Speakers.Quality != SpeakerQualityOk && meeting.Speakers.Quality != SpeakerQualityLow) {
 		return owner
@@ -311,24 +278,7 @@ func (e *engine) daySpeakerTurns(id string, meeting *Meeting) *SpeakerTurnsFile 
 // plain name edits deliberately do not change it, so an upload that only advances the day does not force every old
 // chunk's notes to be written again. It is "" for a recording with no speaker block, keeping old notes valid.
 func speakerContextHash(meeting *Meeting, turns *SpeakerTurnsFile) string {
-	if meeting == nil || meeting.Speakers == nil {
-		return ""
-	}
-	s := meeting.Speakers
-	h := sha256.New()
-	fmt.Fprintf(h, "state=%s\nquality=%s\n", s.State, s.Quality)
-	for _, p := range s.People {
-		fmt.Fprintf(h, "person=%s>%s minor=%t me=%t\n", p.ID, p.MergedInto, p.Minor, p.Me)
-	}
-	if turns != nil {
-		for _, t := range turns.Turns {
-			fmt.Fprintf(h, "turn=%g,%g,%s\n", t.Start, t.End, t.Speaker)
-		}
-		for _, c := range turns.Covered {
-			fmt.Fprintf(h, "covered=%g,%g\n", c[0], c[1])
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	return recapalgo.SpeakerContextHash(toRecapSpeakerContext(meeting, turns))
 }
 
 // dayChunk is a chunk of a day's lines: within one hour of its clock (hour), at most minutesChunk runes. Finished:
@@ -346,40 +296,7 @@ type dayChunk struct {
 // dayChunks cuts lines (by start) of a day recording started at start into chunks, coverage reaching to, held its
 // gaps whose text is still to come (heldGaps).
 func dayChunks(lines []minutesLine, start time.Time, zone *time.Location, to float64, held []CoverageGap) []dayChunk {
-	var out []dayChunk
-	n := 0
-	for _, l := range lines {
-		h := hourStart(start.Add(seconds(l.At)), zone)
-		w := minutesLineWeight(l)
-		last := len(out) - 1
-		switch {
-		case last < 0 || !h.Equal(out[last].hour):
-			out, n = append(out, dayChunk{hour: h}), 0
-		case n > 0 && n+w > minutesChunk:
-			out[last].finished = true // full
-			out, n = append(out, dayChunk{hour: h}), 0
-		}
-		out[len(out)-1].lines = append(out[len(out)-1].lines, l)
-		n += w
-	}
-	reached := start.Add(seconds(to))
-	for i := range out {
-		c := &out[i]
-		end := c.hour.Add(time.Hour)
-		from, until := c.hour.Sub(start).Seconds(), end.Sub(start).Seconds()
-		c.finished = (c.finished || !reached.Before(end)) &&
-			!slices.ContainsFunc(held, func(g CoverageGap) bool { return g.From < until && g.To > from })
-		c.end = min(to, until)
-		if i+1 < len(out) && out[i+1].hour.Equal(c.hour) {
-			c.end = out[i+1].lines[0].At
-		}
-		h := sha256.New()
-		for _, l := range c.lines {
-			fmt.Fprintf(h, "%d\x00%s\x00%s\n", l.N, strconv.FormatFloat(l.At, 'g', -1, 64), l.Text)
-		}
-		c.hash = hex.EncodeToString(h.Sum(nil)[:16])
-	}
-	return out
+	return fromRecapChunks(recapalgo.DayChunks(toRecapLines(lines), start, zone, to, toRecapGaps(held)))
 }
 
 // heldGaps are day recording r's gaps whose text is still to come as of now: its pending ones (the watch still holds
@@ -401,11 +318,8 @@ func (e *engine) heldGaps(r *Recording, now time.Time) []CoverageGap {
 // selectChunks is the chunks a recap reads: all of them, or past recapMaxChunks the day's first recapKeepFirst and
 // its newest, the middle of the day left out (partial).
 func selectChunks(chunks []dayChunk) ([]dayChunk, bool) {
-	if len(chunks) <= recapMaxChunks {
-		return chunks, false
-	}
-	keep := append(slices.Clone(chunks[:recapKeepFirst]), chunks[len(chunks)-(recapMaxChunks-recapKeepFirst):]...)
-	return keep, true
+	kept, partial := recapalgo.SelectChunks(toRecapChunks(chunks))
+	return fromRecapChunks(kept), partial
 }
 
 // recapNotes is recap_notes.json: each chunk's notes by the hash of its lines, and the tries that failed (counted for
@@ -456,20 +370,16 @@ type recapNoteItem struct {
 
 // tries is how many tries of the chunk on base failed, and how many ran out of time.
 func (c *recapChunkNote) tries(base int64) (fails, timeouts int) {
-	if c == nil || c.Base != base {
-		return 0, 0
-	}
-	return c.Fails, c.Timeouts
+	return c.toWire().Tries(base)
 }
 
 // gaveUp: the model could not note the chunk on base after the minutes' tries.
 func (c *recapChunkNote) gaveUp(base int64) bool {
-	f, t := c.tries(base)
-	return f >= minutesTries || t >= minutesTimeoutTries
+	return c.toWire().GaveUp(base, minutesTries, minutesTimeoutTries)
 }
 
 func (c *recapChunkNote) waiting(base int64, now time.Time) bool {
-	return c != nil && c.Base == base && now.Before(c.RetryAt)
+	return c.toWire().Waiting(base, now)
 }
 
 func (n *recapNotes) chunk(hash string) *recapChunkNote {
@@ -652,65 +562,9 @@ type dayAnswerEntry struct {
 	} `json:"points"`
 }
 
-// entryKind is a timeline entry's kind as the model wrote it: meeting, or else outside.
-func entryKind(k string) string {
-	if strings.EqualFold(strings.TrimSpace(k), RecapMeeting) {
-		return RecapMeeting
-	}
-	return RecapOutside
-}
-
 // chunkNotes is the model's notes of chunk c as they are kept: only items citing a line of c, clipped.
 func chunkNotes(a dayAnswer, c dayChunk) recapChunkNote {
-	at := map[int]float64{}
-	speaker := map[int]string{}
-	for _, l := range c.lines {
-		at[l.N] = l.At
-		speaker[l.N] = formatPromptSpeaker(l.Speaker, l.Unsure)
-	}
-	note := recapChunkNote{Hash: c.hash, FromN: c.lines[0].N, ToN: c.lines[len(c.lines)-1].N, Noted: true,
-		Summary: clipRunes(a.Summary, recapNoteSummary)}
-	for _, x := range a.Entries {
-		en := recapNoteEntry{Kind: entryKind(x.Kind), Title: clipRunes(x.Title, recapTitleRunes)}
-		first, last := 0, 0
-		for _, p := range x.Points {
-			t := clipRunes(p.Text, minutesNoteRunes)
-			sec, ok := at[int(p.Line)]
-			if t == "" || !ok {
-				continue
-			}
-			en.Points = append(en.Points, recapNoteItem{Line: int(p.Line), Text: t, Who: oneLine(p.Who), Speaker: speaker[int(p.Line)]})
-			if first == 0 || sec < at[first] {
-				first = int(p.Line)
-			}
-			if last == 0 || sec > at[last] {
-				last = int(p.Line)
-			}
-		}
-		if len(en.Points) == 0 {
-			continue
-		}
-		en.Points = firstN(en.Points, recapNotePoints)
-		en.FromLine, en.ToLine = first, last
-		if _, ok := at[int(x.FromLine)]; ok && at[int(x.FromLine)] <= at[first] {
-			en.FromLine = int(x.FromLine)
-		}
-		if _, ok := at[int(x.ToLine)]; ok && at[int(x.ToLine)] >= at[last] {
-			en.ToLine = int(x.ToLine)
-		}
-		note.Entries = append(note.Entries, en)
-	}
-	note.Entries = firstN(note.Entries, recapNoteEntries)
-	for _, x := range a.Actions {
-		if t := clipRunes(x.What, minutesNoteRunes); t != "" {
-			if _, ok := at[int(x.Line)]; ok {
-				note.Actions = append(note.Actions, recapNoteItem{Line: int(x.Line), Text: t, Who: oneLine(x.Who),
-					By: oneLine(x.By), DueDate: strings.TrimSpace(x.DueDate), Speaker: speaker[int(x.Line)]})
-			}
-		}
-	}
-	note.Actions = firstN(note.Actions, recapNoteActions)
-	return note
+	return fromRecapChunkNote(recapalgo.ChunkNotes(toRecapAnswer(a), toRecapChunk(c)))
 }
 
 // dayMeeting is a meeting the hub knows of on a day recording's day (a hint for the merge): one of the user's meeting
@@ -726,7 +580,7 @@ func (e *engine) dayMeetings(r *Recording, zone *time.Location, now time.Time) [
 	var out []dayMeeting
 	from, to := e.daySpan(r, now)
 	for _, o := range e.Store.Recordings() {
-		if o.ID == r.ID || !isMeeting(o) || o.StartedAt.After(to) || !recordingEnd(o).After(from) {
+		if o.ID == r.ID || !isMeeting(o) || !o.HasClock() || o.StartedAt.After(to) || !recordingEnd(o).After(from) {
 			continue
 		}
 		out = append(out, dayMeeting{Ref: MeetingRef{Kind: KindRecording, ID: recordingwire.ItemID(o.ID), Name: o.Name}, From: o.StartedAt,
@@ -760,15 +614,7 @@ func (e *engine) dayRecapDay(r *Recording, zone *time.Location) prompts.KBDayRec
 // renderDayLines is a chunk's lines as the model reads them: "[N] HH:MM text", or "[N] HH:MM 〔S2〕 text" when the
 // line has an aligned speaker ("?" when unsure).
 func renderDayLines(lines []minutesLine, start time.Time, zone *time.Location) string {
-	var b strings.Builder
-	for _, l := range lines {
-		if tag := formatPromptSpeaker(l.Speaker, l.Unsure); tag != "" {
-			fmt.Fprintf(&b, "[%d] %s 〔%s〕 %s\n", l.N, start.Add(seconds(l.At)).In(zone).Format("15:04"), tag, l.Text)
-		} else {
-			fmt.Fprintf(&b, "[%d] %s %s\n", l.N, start.Add(seconds(l.At)).In(zone).Format("15:04"), l.Text)
-		}
-	}
-	return strings.TrimRight(b.String(), "\n")
+	return recapalgo.RenderDayLines(toRecapLines(lines), start, zone)
 }
 
 // writeDayRecap notes the finished chunks of day recording id that have no notes yet, from what is committed now, and
@@ -1021,39 +867,30 @@ func (e *engine) timeLeft(ctx context.Context) time.Duration {
 }
 
 func findChunk(chunks []dayChunk, hash string) dayChunk {
-	for _, c := range chunks {
-		if c.hash == hash {
-			return c
-		}
-	}
-	return dayChunk{}
+	return fromRecapChunk(recapalgo.FindChunk(toRecapChunks(chunks), hash))
 }
 
 func recapClock(start time.Time, sec float64, zone *time.Location) string {
-	return start.Add(seconds(sec)).In(zone).Format("15:04")
+	return recapalgo.RecapClock(start, sec, zone)
 }
 
 // notesForDay is a chunk's notes for the merging call: at most points points over its entries (an entry with none
 // left out) and actions actions.
 func notesForDay(cn recapChunkNote, points, actions int) prompts.KBDayRecapChunk {
-	part := prompts.KBDayRecapChunk{Summary: cn.Summary}
-	left := points
-	for _, en := range cn.Entries {
-		if left <= 0 {
-			break
-		}
-		e := prompts.KBDayRecapEntry{FromLine: en.FromLine, ToLine: en.ToLine, Kind: en.Kind, Title: en.Title}
-		for _, p := range firstN(en.Points, left) {
+	part := recapalgo.NotesForDay(*cn.toWire(), points, actions)
+	out := prompts.KBDayRecapChunk{Summary: part.Summary}
+	for _, en := range part.Entries {
+		e := prompts.KBDayRecapEntry{FromLine: en.FromLine, ToLine: en.ToLine, Kind: string(en.Kind), Title: en.Title}
+		for _, p := range en.Points {
 			e.Points = append(e.Points, prompts.KBMinutesNote{Line: p.Line, Text: p.Text, Who: p.Who, Speaker: p.Speaker})
 		}
-		left -= len(e.Points)
-		part.Entries = append(part.Entries, e)
+		out.Entries = append(out.Entries, e)
 	}
-	for _, a := range firstN(cn.Actions, actions) {
-		part.Actions = append(part.Actions, prompts.KBMinutesNote{Line: a.Line, Text: a.Text, Who: a.Who, By: a.By,
+	for _, a := range part.Actions {
+		out.Actions = append(out.Actions, prompts.KBMinutesNote{Line: a.Line, Text: a.Text, Who: a.Who, By: a.By,
 			DueDate: a.DueDate, Speaker: a.Speaker})
 	}
-	return part
+	return out
 }
 
 // buildDayRecap checks the model's recap against the lines read: every point and action must cite a line a point or
@@ -1066,131 +903,22 @@ func notesForDay(cn recapChunkNote, points, actions int) prompts.KBDayRecapChunk
 // unusable; one with only a summary is a recap of a day with nothing to note.
 func (e *engine) buildDayRecap(r *Recording, a dayAnswer, read []minutesLine, noted, bounds map[int]bool,
 	meetings []dayMeeting, coversTo float64) (*DayRecap, error) {
-	at := map[int]float64{}
-	var saidB strings.Builder
-	for _, l := range read {
-		at[l.N] = l.At
-		saidB.WriteString(l.Text)
-		saidB.WriteByte('\n')
-	}
-	raw := saidB.String()
-	named := func(who string) string {
-		if who = oneLine(who); who != "" && spoken(raw, who) {
-			return who
-		}
-		return ""
-	}
-	cited := 0
-	line := func(l modelLine) (float64, bool) {
-		sec, ok := at[int(l)]
-		if !ok || !noted[int(l)] {
-			return 0, false
-		}
-		cited++
-		return sec, true
-	}
-	rc := &DayRecap{Day: r.Day, Covers: RecapSpan{From: 0, To: coversTo}, Summary: clipRunes(a.Summary, recapSummaryRunes)}
+	var coverageGaps []CoverageGap
 	if r.Coverage != nil {
-		rc.Gaps = gapsWithin(r.Coverage.Gaps, 0, coversTo)
+		coverageGaps = r.Coverage.Gaps
 	}
-	for _, x := range a.Timeline {
-		en := DayRecapEntry{Kind: entryKind(x.Kind), Title: clipRunes(x.Title, recapTitleRunes)}
-		seen := map[string]bool{}
-		for _, p := range x.Points {
-			t := clipText(p.Text)
-			if t == "" || seen[t] {
-				continue
-			}
-			if sec, ok := line(p.Line); ok {
-				seen[t] = true
-				en.Points = append(en.Points, MinutesPoint{Text: t, At: sec, Who: named(p.Who)})
-			}
-		}
-		if len(en.Points) == 0 {
-			continue
-		}
-		sort.SliceStable(en.Points, func(i, j int) bool { return en.Points[i].At < en.Points[j].At })
-		en.Points = firstN(en.Points, recapEntryPoints)
-		en.From, en.To = en.Points[0].At, en.Points[len(en.Points)-1].At
-		span := func(l modelLine) (float64, bool) {
-			sec, ok := at[int(l)]
-			return sec, ok && (noted[int(l)] || bounds[int(l)])
-		}
-		if sec, ok := span(x.FromLine); ok && sec < en.From {
-			en.From = sec
-		}
-		if sec, ok := span(x.ToLine); ok && sec > en.To {
-			en.To = sec
-		}
-		// Which known meeting it is: the meeting recording it lies in, else the one the model named, else a calendar
-		// item starting in it.
-		from, to := r.StartedAt.Add(seconds(en.From)), r.StartedAt.Add(seconds(en.To))
-		mid := from.Add(to.Sub(from) / 2)
-		inRecording := slices.IndexFunc(meetings, func(m dayMeeting) bool {
-			return m.Ref.Kind == KindRecording && !mid.Before(m.From) && !mid.After(m.To)
-		})
-		startsIn := slices.IndexFunc(meetings, func(m dayMeeting) bool {
-			return m.Ref.Kind != KindRecording && !m.From.Before(from) && !m.From.After(to)
-		})
-		switch i := int(x.Meeting); {
-		case inRecording >= 0:
-			ref := meetings[inRecording].Ref
-			en.Meeting, en.Kind = &ref, RecapMeeting
-		case i >= 1 && i <= len(meetings) && meetingNear(meetings[i-1], from, to):
-			ref := meetings[i-1].Ref
-			en.Meeting, en.Kind = &ref, RecapMeeting
-		case startsIn >= 0:
-			ref := meetings[startsIn].Ref
-			en.Meeting, en.Kind = &ref, RecapMeeting
-		}
-		if en.Title == "" {
-			en.Title = clipRunes(en.Points[0].Text, 40)
-			if en.Meeting != nil && en.Meeting.Name != "" {
-				en.Title = en.Meeting.Name
-			}
-		}
-		rc.Timeline = append(rc.Timeline, en)
-	}
-	said := map[string][]float64{} // an action's task (recapTaskKey) → when each one kept was said
-	for _, x := range a.Actions {
-		t := clipText(x.What)
-		if t == "" {
-			continue
-		}
-		sec, ok := line(x.Line)
-		if !ok {
-			continue
-		}
-		// The same task for two people is two actions, and so is one said again hours later.
-		who := named(x.Who)
-		key := recapTaskKey(who, t)
-		if slices.ContainsFunc(said[key], func(at float64) bool { return math.Abs(at-sec) <= recapTodoNear }) {
-			continue
-		}
-		said[key] = append(said[key], sec)
-		by := oneLine(x.By)
-		due := ""
-		if by != "" {
-			due = dueDate(x.DueDate, r.Day)
-		}
-		rc.Actions = append(rc.Actions, MinutesAction{Who: who, What: t, By: by, DueDate: due, At: sec})
-	}
-	if cited == 0 && rc.Summary == "" {
+	rc, err := recapalgo.BuildDayRecap(recapalgo.BuildInput{
+		Day: r.Day, StartedAt: r.StartedAt, CoverageGaps: toRecapGaps(coverageGaps), CoverTo: coversTo,
+		Answer: toRecapAnswer(a), Read: toRecapLines(read), Noted: noted, Bounds: bounds,
+		Meetings: toRecapMeetings(meetings),
+	})
+	if errors.Is(err, recapalgo.ErrUnusable) {
 		return nil, errMinutesUnusable
 	}
-	sort.SliceStable(rc.Timeline, func(i, j int) bool {
-		if rc.Timeline[i].From != rc.Timeline[j].From {
-			return rc.Timeline[i].From < rc.Timeline[j].From
-		}
-		return rc.Timeline[i].To < rc.Timeline[j].To
-	})
-	rc.Timeline = firstN(rc.Timeline, recapMaxEntries)
-	sort.SliceStable(rc.Actions, func(i, j int) bool { return rc.Actions[i].At < rc.Actions[j].At })
-	rc.Actions = capItems(rc.Actions)
-	for i := range rc.Actions {
-		rc.Actions[i].ID = "a" + strconv.Itoa(i+1)
+	if err != nil {
+		return nil, err
 	}
-	return rc, nil
+	return fromRecap(rc), nil
 }
 
 // recapRead is what a recap read of its recording: text, the TextRev it read all of (0: it left some out for want of
@@ -1198,15 +926,6 @@ func (e *engine) buildDayRecap(r *Recording, a dayAnswer, read []minutesLine, no
 type recapRead struct {
 	text   int64
 	chunks []dayChunk
-}
-
-// meetingNear: known meeting m is there when an entry from–to is: a meeting recording's span overlaps it, a calendar
-// item starts in it or within recapMeetingNear of it.
-func meetingNear(m dayMeeting, from, to time.Time) bool {
-	if !m.To.IsZero() {
-		return !m.From.After(to) && !m.To.Before(from)
-	}
-	return !m.From.Before(from.Add(-recapMeetingNear)) && !m.From.After(to.Add(recapMeetingNear))
 }
 
 // storeDayRecap writes recap rc of snapshot r (the revision read) for target, unless the recording was deleted or
@@ -1301,7 +1020,11 @@ func (e *engine) dayPushWithRecap(cur *Recording, target *RecapTarget, rc *DayRe
 	switch {
 	case day.pushed:
 		cur.RecapWait = false
-	case cur.RecapWait || day.waits || rc.Final && cur.RecapVersion == 0 && !day.recapped:
+	case cur.RecapWait || day.waits:
+		// The normal evening push was already armed: a silent refresh must not swallow it.
+		dayPushDue(cur, now)
+	case !target.Silent && rc.Final && cur.RecapVersion == 0 && !day.recapped:
+		// Only a non-silent first final recap may arm a new push; historical and next-day silent refreshes stay quiet.
 		dayPushDue(cur, now)
 	}
 }
@@ -1402,14 +1125,7 @@ func (e *engine) tellDayRecap(ctx context.Context, id string) {
 
 // tookPush is the destinations of a push that took it, kept, with those that took it now: each once, sorted.
 func tookPush(kept, now []string) []string {
-	out := slices.Clone(kept)
-	for _, to := range now {
-		if to != "" && !slices.Contains(out, to) {
-			out = append(out, to)
-		}
-	}
-	slices.Sort(out)
-	return out
+	return recapalgo.TookPush(kept, now)
 }
 
 // recapFailed counts a try of target n of recording id that ran out of time (timedOut, and puts the next one off) or

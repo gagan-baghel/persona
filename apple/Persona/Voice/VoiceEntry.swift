@@ -1,3 +1,4 @@
+import AVFoundation
 import BeautifulUI
 import SwiftUI
 import UIKit
@@ -22,6 +23,16 @@ extension VoiceSupport {
     static func label(_ key: SessionKey, model: AppModel) -> String {
         guard let session = model.session(key) else { return "Claude" }
         return session.assistant ? model.assistantShownName(in: key) : session.agentLabel
+    }
+
+    /// Whether a call may use the microphone: the system's answer, asked here in the app the first time (a locked phone
+    /// mid-call cannot show the prompt; a call from the new-conversation page asks before it opens anything).
+    static func microphoneAllowed() async -> Bool {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: return true
+        case .undetermined: return await AVAudioApplication.requestRecordPermission()
+        default: return false
+        }
     }
 
     /// The phone icon places a system call to its conversation on the iPhone (#9887 one button: the one voice entry, the

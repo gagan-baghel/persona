@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -327,9 +327,7 @@ func findingTaskWithOpts(t *testing.T, st Store, opts Options) (*Service, *fakeH
 	s, f := newQuietServiceWithOpts(t, st, shortSuperviseTimings, opts)
 	holdDigest(s)
 	raw := json.RawMessage(`{"tasks":[{"title":"Investigate request problems","prompt":"Find and classify each error.","goal":"A list of findings","machine":"box","cwd":"/code/app","readonly":true,"multi_issue_report":true}]}`)
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", raw); err != nil {
-		t.Fatal(err)
-	}
+	planAndStart(t, s, "conv1", raw)
 	waitFor(t, "investigation Agent linked", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	todo := onlyTodo(s)
 	if todo.Supervision == nil || todo.Supervision.Investigation == nil || todo.Supervision.Investigation.Version != 0 {
@@ -429,9 +427,7 @@ func reportingWithTask(t *testing.T) (*Service, *fakeHub) {
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "lark1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
 	s.markReporter(ctx, "server", "lark1")
-	if _, err := s.toolTaskPlan(ctx, "lark1", planArgs(true)); err != nil {
-		t.Fatal(err)
-	}
+	planAndStart(t, s, "lark1", planArgs(true))
 	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	return s, f
@@ -524,6 +520,7 @@ type selfCheckTestStore struct {
 	modelUsage     map[string]db.ModelUsage
 	sentAsUser     []db.SentAsUser
 	cardSettingErr error
+	putSettingsErr error // what PutSettings answers (nil: memStore's)
 }
 
 func (s *selfCheckTestStore) Setting(ctx context.Context, key string, dst any) (bool, error) {
@@ -531,6 +528,13 @@ func (s *selfCheckTestStore) Setting(ctx context.Context, key string, dst any) (
 		return false, s.cardSettingErr
 	}
 	return s.memStore.Setting(ctx, key, dst)
+}
+
+func (s *selfCheckTestStore) PutSettings(ctx context.Context, values map[string]any) error {
+	if s.putSettingsErr != nil {
+		return s.putSettingsErr
+	}
+	return s.memStore.PutSettings(ctx, values)
 }
 
 func (s *selfCheckTestStore) MarkConfirmationNotified(context.Context, string, time.Time, time.Time, string) error {
@@ -856,10 +860,8 @@ func newBackgroundServiceOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 // permission for that task. Tests of legacy model, decision and review behavior use this rather than bypassing the gate.
 func tellLegacyBackground(t *testing.T, s *Service, f *fakeHub, todoID, background string) {
 	t.Helper()
-	s.signal(superviseSignal{Todo: todoID, Kind: sigStalled, Key: "legacy-notice", To: background, Minutes: 50, At: time.Now()})
-	waitFor(t, "the legacy background notification", func() bool {
-		return strings.Contains(strings.Join(f.noticesTo(background), "\n"), todoID)
-	})
+	s.signal(superviseSignal{Todo: todoID, Kind: sigInterrupted, Key: "legacy-notice", To: background, At: time.Now()})
+	waitFor(t, "the legacy background notification", func() bool { return strings.Contains(strings.Join(f.noticesTo(background), "\n"), todoID) })
 	// Visibility precedes deliverDigest's grant defer. Use the production read barrier before inspecting or restarting.
 	if !s.legacyBackgroundNotice(context.Background(), background, todoID) {
 		t.Fatal("the visible legacy notice did not publish its closeout grant")
@@ -930,6 +932,8 @@ type logicalHistoryMemStore struct {
 	lmu        sync.Mutex
 	logical    []db.LogicalConversation
 	dispatched map[string]bool
+	epochRace  func() error // runs first in each epoch check, AcquireConversationLease's too (nil: none)
+	observe    func() error // what ObserveConversationRevision answers (nil: nil)
 }
 
 var (
@@ -976,6 +980,11 @@ func (st *logicalHistoryMemStore) LogicalConversation(_ context.Context, machine
 }
 
 func (st *logicalHistoryMemStore) CheckConversationEpoch(ctx context.Context, machine, session string, epoch int64) (*db.LogicalConversation, error) {
+	if st.epochRace != nil {
+		if err := st.epochRace(); err != nil {
+			return nil, err
+		}
+	}
 	c, err := st.LogicalConversation(ctx, machine, session)
 	if err != nil {
 		return nil, err
@@ -1016,7 +1025,7 @@ func (st *logicalHistoryMemStore) BeginConversationSwitch(context.Context, strin
 	return nil
 }
 
-func (st *logicalHistoryMemStore) PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error {
+func (st *logicalHistoryMemStore) PrepareConversationSegment(context.Context, string, string, string, logwire.Segment, db.SegmentRoute, int) error {
 	return nil
 }
 
@@ -1037,6 +1046,9 @@ func (st *logicalHistoryMemStore) ObserveConversationSource(context.Context, str
 }
 
 func (st *logicalHistoryMemStore) ObserveConversationRevision(context.Context, string, string, int64) error {
+	if st.observe != nil {
+		return st.observe()
+	}
 	return nil
 }
 
@@ -1152,9 +1164,7 @@ func reviewTestTask(t *testing.T, s *Service, f *fakeHub, over map[string]any, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", raw); err != nil {
-		t.Fatal(err)
-	}
+	planAndStart(t, s, "conv1", raw)
 	var found Todo
 	waitFor(t, "the planned task's start result", func() bool {
 		for _, todo := range s.todosOf(context.Background(), "conv1") {
@@ -1376,10 +1386,7 @@ func newConversationPlanServiceOn(t *testing.T, st Store, conversation string, a
 		"title": "修登录崩溃", "prompt": "iPad 横屏时登录页崩溃，修好并补测试", "machine": "box", "cwd": "/code/app", "readonly": true,
 		"why": "这个仓库最近在 box 上", "done_when": []string{"PR 合并到 main"}, "expect_minutes": 30,
 	}}})
-	res, err := s.toolTaskPlan(context.Background(), conversation, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := planAndStart(t, s, conversation, raw)
 	if !strings.Contains(res, "You supervise them") {
 		t.Fatalf("the leader conversation is not told who supervises: %s", res)
 	}
@@ -1504,9 +1511,7 @@ func startReviewPlanTask(t *testing.T, s *Service, self string, task PlanTask) T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.toolTaskPlan(ctx, self, raw); err != nil {
-		t.Fatal(err)
-	}
+	planAndStart(t, s, self, raw)
 	plans, err := s.conversationPlans(ctx, self)
 	if err != nil {
 		t.Fatal(err)
@@ -1536,6 +1541,33 @@ func startReviewPlanTask(t *testing.T, s *Service, self string, task PlanTask) T
 	return todo
 }
 
+func planAndStart(t *testing.T, s *Service, conv string, raw json.RawMessage) string {
+	t.Helper()
+	receipt, err := s.toolTaskPlan(t.Context(), conv, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(receipt, "needs the user's Start") {
+		if _, err := s.startPlan(t.Context(), planIDRe.FindString(receipt), nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return receipt
+}
+
+func reportCleanFindings(t *testing.T, s *Service, todo Todo, text ...string) {
+	t.Helper()
+	body := "Verified clean."
+	if len(text) > 0 && text[0] != "" {
+		body = text[0]
+	}
+	raw, _ := json.Marshal(map[string]any{"kind": "done", "text": body, "findings": []any{}})
+	a := todo.Agents[len(todo.Agents)-1]
+	if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); err != nil {
+		t.Fatalf("reportCleanFindings(%s): %v", todo.ID, err)
+	}
+}
+
 func ownerDeliveryAgentTurn(t *testing.T, s *Service, f *fakeHub, id string) time.Time {
 	t.Helper()
 	agent := todoNow(s, id).Agents[0]
@@ -1557,6 +1589,7 @@ func ownerDeliveryAgentTurn(t *testing.T, s *Service, f *fakeHub, id string) tim
 	setStatus(proto.StatusWorking, proto.StateWorking, "")
 	s.taskWorking(ctx, agent.MachineID, agent.SessionID, startRow{})
 	now := time.Now().UTC()
+	reportCleanFindings(t, s, todoNow(s, id))
 	items := ownerDeliveryReply(ownerDeliveryInput(now, false), now)
 	items[2].ID = now.Format(time.RFC3339Nano)
 	ownerDeliveryHistory(f, agent.SessionID, items...)
@@ -2028,7 +2061,6 @@ func heldSuperviseTimings() superviseTimings {
 func superviseTimed(t testing.TB, s *Service, times superviseTimings) {
 	t.Helper()
 	s.superviseTimes = times
-	trackTestTimers(t, s)
 	t.Cleanup(s.stopSuperviseTimers)
 }
 
@@ -2097,14 +2129,12 @@ func newSupervisedServiceOnHub(t *testing.T, f *fakeHub, st Store, opts Options)
 	f.mu.Lock()
 	f.judge = `{"verdict":"done","reason":"PR 已合并"}`
 	f.mu.Unlock()
-	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-		"title": "修登录崩溃", "prompt": "iPad 横屏时登录页崩溃，修好并补测试", "machine": "box", "cwd": "/code/app", "readonly": true,
-		"why": "这个仓库最近在 box 上", "done_when": []string{"PR 合并到 master", " ", "浅色 / 深色截图贴进 PR", "PR 合并到 master"},
-		"expect_minutes": 30,
+	// This fixture implements a repair. Read-only investigations declare their findings separately.
+	raw, _ := json.Marshal(map[string][]PlanTask{"tasks": {{Machine: "box",
+		Title: "修登录崩溃", Prompt: "iPad 横屏时登录页崩溃，修好并补测试", Cwd: "/code/app", Role: "worker",
+		Why: "这个仓库最近在 box 上", DoneWhen: []string{"PR 合并到 master", " ", "浅色 / 深色截图贴进 PR", "PR 合并到 master"}, ExpectMinutes: 30,
 	}}})
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", raw); err != nil {
-		t.Fatal(err)
-	}
+	planAndStart(t, s, "conv1", raw)
 	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 && s.taskStarting.Load() == 0 })
 	waitAgentTabNaming(t, s) // the start's detached tab naming asks agent.title: callers count model and node calls
 	f.setSessions("box", reviewWorker(proto.StatusOffline))
@@ -2265,6 +2295,10 @@ func wakeRound(s *Service, gs ...superviseSignal) {
 		// These fixtures bypass signal, so establish the durable outbox entry that sendDigest requires before delivery.
 		s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
 	}
+	for id, g := range b.pending {
+		g.hold = superviseSignal{}.hold // the round is due: past any put-back's hold too
+		b.pending[id] = g
+	}
 	b.last = time.Time{}
 	b.mu.Unlock()
 	s.sendDigest(context.Background())
@@ -2393,4 +2427,35 @@ func (st *driftPolicyTestStore) UpdateTaskPlan(_ context.Context, id, fromState,
 func (st *driftPolicyTestStore) AppendFeed(context.Context, db.FeedRow) error { return nil }
 func (st *driftPolicyTestStore) Feed(context.Context, string, time.Time, int) ([]db.FeedRow, error) {
 	return nil, nil
+}
+
+// Keep the check at the call site so failures name the scenario and the
+// failing observation. Arguments must be safe even on a successful path.
+func failSupervisionIf(t testing.TB, failed bool, format string, args ...any) {
+	t.Helper()
+	if failed {
+		t.Fatalf(format, args...)
+	}
+}
+
+func requireSupervisionOK(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keptVisible: a silent supervision_finish on a promoted turn got the visible downgraded no-op (#35468), never a silent receipt.
+func keptVisible(raw string, err error) bool {
+	return err == nil && strings.Contains(raw, `"downgraded":true`) && strings.Contains(raw, `"visibility":"user"`) && !strings.Contains(raw, `"visibility":"silent"`)
+}
+
+func installStaleTestTodo(s *Service, task Todo) {
+	s.todos.mu.Lock()
+	defer s.todos.mu.Unlock()
+	if s.todos.todos == nil {
+		s.todos.todos = map[string]*Todo{}
+	}
+	s.todos.todos[task.ID] = &task
+	s.todos.loaded = true
 }

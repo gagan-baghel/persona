@@ -34,7 +34,7 @@ class PhoneToolRegistryTest {
         var executions = 0
         val registry = PhoneToolRegistry({ sources }, { online }, { foreground }, { _, _ -> permission },
             { error("Reads must not ask for confirmation") }, { _, _ -> executions++; PhoneToolResult.text("ok") })
-        assertEquals(23, registry.enabledSpecs().size)
+        assertEquals(33, registry.enabledSpecs().size)
         assertTrue(listOf("phone_health_types", "phone_health_samples", "phone_health_sources", "phone_health_request_access")
             .all { name -> registry.all.any { it.name == name } })
         assertFalse(registry.all.any { it.name.startsWith("phone_reminders_") || it.name == "phone_health_write_sample" })
@@ -45,8 +45,9 @@ class PhoneToolRegistryTest {
         foreground = false
         // In the background foreground-only tools stay registered, as on iOS: the hub keeps them and a call is
         // refused with "open Persona, then retry" instead of the model being told the tool does not exist.
-        assertEquals(23, registry.enabledSpecs().size)
-        assertTrue(listOf("phone_clipboard_get", "phone_location_current", "phone_call_start")
+        assertEquals(33, registry.enabledSpecs().size)
+        assertTrue(listOf("phone_clipboard_get", "phone_location_current", "phone_call_start", "phone_maps_navigate", "phone_messages_compose",
+            "phone_alarm_create", "phone_timer_start", "phone_alarm_cancel", "phone_media_open")
             .all { name -> registry.enabledSpecs().any { it.name == name } })
         val background = registry.call(PhoneToolCall("background", "phone_clipboard_get", buildJsonObject {}))
         assertTrue(background.isError)

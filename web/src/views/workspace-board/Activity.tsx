@@ -72,16 +72,16 @@ function ActivityReader({ cardID, currentCards, onOpenCard }: {
   }, [model]);
   return <section aria-label={word(cardID ? "card_title" : "title")} className="min-w-0 space-y-3" data-board-activity>
     <div className="flex flex-wrap items-center gap-2">
-      <p className="min-w-0 flex-1 text-sm text-ink-2">{word(cardID ? "card_intro" : "intro")}</p>
+      <p className="min-w-0 flex-1 text-meta text-ink-2">{word(cardID ? "card_intro" : "intro")}</p>
       <Button icon="retry" disabled={state.loading || state.loadingMore} onClick={() => void model.refresh()}>{word("refresh")}</Button>
     </div>
     {state.newer && <div role="status" className="flex flex-wrap items-center gap-2 rounded-control bg-accent-tint px-3 py-2">
-      <p className="min-w-0 flex-1 text-sm text-accent-ink">{word("newer")}</p>
+      <p className="min-w-0 flex-1 text-meta text-accent-ink">{word("newer")}</p>
       <Button disabled={state.loading || state.loadingMore} onClick={() => void model.refresh()}>{word("show_latest")}</Button>
     </div>}
     {(!started || state.loading) && <Loading label={word("loading")} />}
     {state.error && <ListError text={word("load_failed")} original={state.error} onRetry={() => void model.refresh()} />}
-    {started && !state.loading && !state.error && !state.entries.length && <p className="rounded-control bg-inset px-3 py-4 text-sm text-ink-2">{word("empty")}</p>}
+    {started && !state.loading && !state.error && !state.entries.length && <p className="rounded-control bg-inset px-3 py-4 text-meta text-ink-2">{word("empty")}</p>}
     <ol className="min-w-0 divide-y divide-line">
       {state.entries.map((entry) => <ActivityEntry key={entry.revision} entry={entry} detail={state.details.get(entry.revision)} now={now} refreshing={state.loading} allChanges={Boolean(cardID)} cards={cards} onOpenCard={onOpenCard}
         onExpand={() => void model.detail(entry.revision)} onMore={() => void model.moreDetails(entry.revision)} />)}
@@ -118,7 +118,7 @@ function ActivityEntry({ entry, detail, now, refreshing, allChanges, cards, onOp
     }}>
       <Icon name={expanded ? "chevron" : "chevronRight"} size={16} className="mt-0.5 shrink-0 text-ink-3" />
       <span className="min-w-0 flex-1 space-y-1">
-        <span className="block break-words text-sm font-medium text-ink">{entry.card_count ? word("workspaces_changed", { count: entry.card_count }) : word("board_changed")}</span>
+        <span className="block break-words text-meta font-medium text-ink">{entry.card_count ? word("workspaces_changed", { count: entry.card_count }) : word("board_changed")}</span>
         <span className="block break-words text-xs text-ink-2">{kinds || word("other_change")}</span>
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3">
           <time dateTime={entry.at} title={exactTime(entry.at)} className="whitespace-nowrap">{relativeTime(entry.at, now)}</time>
@@ -154,7 +154,7 @@ function ChangeRow({ change, cards, onOpenCard }: { change: ActivityChange; card
   return <li className="min-w-0 space-y-2 rounded-control bg-inset p-3" data-activity-change={change.kind}>
     <div className="flex min-w-0 flex-wrap items-start gap-2">
       <div className="min-w-0 flex-1">
-        <p className="break-words text-sm font-medium text-ink [overflow-wrap:anywhere]">{title || kindLabel(change.kind)}</p>
+        <p className="break-words text-meta font-medium text-ink [overflow-wrap:anywhere]">{title || kindLabel(change.kind)}</p>
         {title && <p className="mt-1 text-xs text-ink-3">{kindLabel(change.kind)}</p>}
       </div>
       {card && onOpenCard && <Button size="sm" onClick={() => onOpenCard(card.id)} aria-label={word("open_workspace_named", { title: card.title })}>{word("open_workspace")}</Button>}
@@ -164,7 +164,7 @@ function ChangeRow({ change, cards, onOpenCard }: { change: ActivityChange; card
       <dd className="grid min-w-0 gap-2 sm:grid-cols-2">
         {(["before", "after"] as const).map((side) => <div key={side} className="min-w-0 rounded-control bg-surface px-3 py-2">
           <span className="mb-1 block text-xs text-ink-3">{word(side)}</span>
-          <span className="block whitespace-pre-wrap break-words text-sm text-ink [overflow-wrap:anywhere]">{value(side, field)}</span>
+          <span className="block whitespace-pre-wrap break-words text-meta text-ink [overflow-wrap:anywhere]">{value(side, field)}</span>
         </div>)}
       </dd>
     </div>)}</dl>}

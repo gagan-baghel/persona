@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { commonLowlight } from "./lowlight";
 import { hunkRows, type DiffRow } from "./hunk-rows";
+import type { BindableString } from "./extension-wire";
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | string;
 
@@ -46,10 +47,10 @@ export interface Thread {
   resolved?: boolean;
   outdated?: boolean;
   comments: Comment[];
-  reply?: { id: string; confirm?: string; submit?: boolean; values?: Record<string, string> };
+  reply?: { id: string; confirm?: string; submit?: boolean; values?: Record<string, BindableString> };
   /** UI version 5: a draft of the pending review; resolving it */
   pending?: boolean;
-  resolve?: { id: string; confirm?: string; submit?: boolean; values?: Record<string, string> };
+  resolve?: { id: string; confirm?: string; submit?: boolean; values?: Record<string, BindableString> };
   /** A session review's draft (#151, not an extension's): deleting it. */
   remove?: { id: string };
 }

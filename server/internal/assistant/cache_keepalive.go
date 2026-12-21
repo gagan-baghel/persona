@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -17,7 +16,7 @@ func cacheKeepaliveOf(v Settings) assistantwire.CacheKeepalive {
 func (s *Service) putCacheKeepalive(ctx context.Context, machine, id string, main bool, p map[string]any) {
 	delete(p, "cache_keepalive")
 	v := s.settings(ctx)
-	if !main && (id == "" || !slices.Contains(v.Leaders, id)) {
+	if !main && (id == "" || !s.supervisionRoleOf(ctx, id).IsLeader()) {
 		return
 	}
 	if id != "" {

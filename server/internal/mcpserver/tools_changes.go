@@ -46,7 +46,13 @@ func (a *listAdvertisement) sent(snapshot toolSnapshot) { a.last = &snapshot }
 
 func (a *listAdvertisement) changed(snapshot toolSnapshot) bool {
 	if a.last == nil {
-		return false
+		// The first list never reached the client. Its first non-empty recovery snapshot is exactly the change the
+		// client must hear about; an empty directory is not worth a notification and leaves this state pending.
+		if len(snapshot.Tools) == 0 {
+			return false
+		}
+		a.sent(snapshot)
+		return true
 	}
 	before := *a.last
 	a.sent(snapshot)
@@ -79,11 +85,40 @@ func (s toolSnapshot) fingerprint(includeDescription bool) string {
 	return strings.Join(items, "\n")
 }
 
+// watchBootstrapBackoff bounds full-list retries after the first list failed. Tests replace this slice with short
+// delays; production waits one second first so a transient hub stall does not become a thundering retry loop.
+var watchBootstrapBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second}
+
+func bootstrapWatchDelay(attempt int) time.Duration {
+	if len(watchBootstrapBackoff) == 0 {
+		return time.Second
+	}
+	if attempt >= len(watchBootstrapBackoff) {
+		attempt = len(watchBootstrapBackoff) - 1
+	}
+	return watchBootstrapBackoff[max(attempt, 0)]
+}
+
+func waitWatchRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 // A single long poll per MCP process waits on task-link changes, with a heartbeat
 // for late pane identity. Errors retain the last list and retry with bounded
 // backoff, so a hub/node restart cannot permanently remove the leader's tools.
+// When the first list failed, the zero snapshot starts a bootstrap phase: retry a
+// full discovery until one answer arrives, advertise it, then use its revision.
 func watchTools(ctx context.Context, snapshot toolSnapshot, onUpdate func(toolSnapshot)) {
 	backoff := time.Second
+	bootstrap := snapshot.Revision == ""
+	attempt := 0
 	for ctx.Err() == nil {
 		callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		next, err := listToolsOnce(callCtx, snapshot)
@@ -94,22 +129,40 @@ func watchTools(ctx context.Context, snapshot toolSnapshot, onUpdate func(toolSn
 		if errors.Is(err, errSupersededCatalog) {
 			snapshot = sotaState(ctx).current()
 			onUpdate(snapshot)
+			bootstrap = snapshot.Revision == ""
 			continue
 		}
-		if err != nil || next.Revision == "" {
+		if err != nil {
+			delay := backoff
+			if bootstrap {
+				delay = bootstrapWatchDelay(attempt)
+				attempt++
+			}
+			if !waitWatchRetry(ctx, delay) {
+				return
+			}
+			if !bootstrap {
+				backoff = min(2*backoff, 30*time.Second)
+			}
+			continue
+		}
+		if next.Revision == "" {
+			if bootstrap {
+				// The recovered node is older and has no revision watch. Advertise the recovered full list once and
+				// preserve that peer's original one-shot behavior instead of polling it forever.
+				onUpdate(next)
+				return
+			}
 			// A temporary rollback can remove watch support. Keep the last cursor
 			// and retry slowly so a later upgrade does not strand this session.
-			timer := time.NewTimer(backoff)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			if !waitWatchRetry(ctx, backoff) {
 				return
-			case <-timer.C:
 			}
 			backoff = min(2*backoff, 30*time.Second)
 			continue
 		}
 		onUpdate(next)
 		snapshot, backoff = next, time.Second
+		bootstrap, attempt = false, 0
 	}
 }

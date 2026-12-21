@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/upgrade"
+	"github.com/nwverse/persona/server/internal/upgrade/cutovertrace"
 )
 
 const managerDrill = "PERSONA_TEST_MANAGER_CUTOVER"
@@ -40,8 +41,34 @@ func referenceManagerTarget(candidate bool) devicewire.DevelopmentTarget {
 
 func init() {
 	scenario := os.Getenv(managerDrill)
+	if scenario == "chain" && len(os.Args) == 6 && os.Args[2] == "update" {
+		configureReferenceManager(scenario, true)
+		if err := Main(context.Background(), update.Build{}, os.Args[3:], os.Stdout); err != nil {
+			panic(err)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) != 5 || os.Args[1] != "manager" || os.Args[2] != "run" || os.Args[3] != "--dir" || scenario == "" {
 		return
+	}
+	if scenario == "guardian" {
+		dir := os.Args[4]
+		p, err := ReadPlan(activePath(Plan{Dir: dir}))
+		if err != nil {
+			panic(err)
+		}
+		var conf struct {
+			URL string `json:"database_url"`
+		}
+		if ok, err := update.Load(filepath.Join(dir, "manager.json"), &conf); !ok || err != nil {
+			panic("missing Manager config")
+		}
+		configureReferenceManager("chain", true)
+		build := update.Build{Version: p.Version, Commit: p.Source, Number: 202611080101, Channel: update.Release}
+		if ok, err := AdmitManagerStartup(context.Background(), dir, build, conf.URL); !ok || err != nil {
+			panic(fmt.Sprintf("guardian startup: %v", err))
+		}
+		os.Exit(0)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -93,7 +120,57 @@ func referenceManagerRegistry(scenario string) upgrade.Registry {
 	if err := registry.RegisterMigration(upgrade.NewMigrationUnit(unit, true)); err != nil {
 		panic(err)
 	}
+	if scenario == "chain" {
+		finish := db.ControlledMigration{
+			Track: db.ManagerMigrationTrack(), ID: "reference_manager_finish", FromGeneration: 2,
+			Transform: func(ctx context.Context, tx db.MigrationSQL) error {
+				_, err := tx.Exec(ctx, `ALTER TABLE reference_details ADD COLUMN ready boolean NOT NULL DEFAULT true`)
+				return err
+			},
+			Assert: func(ctx context.Context, tx db.MigrationSQL) error {
+				var separate bool
+				err := tx.QueryRow(ctx, `SELECT xmin::text <> pg_current_xact_id()::text FROM schema_migrations
+					WHERE part = 'upgrade:manager' AND version = -2`).Scan(&separate)
+				if err == nil && !separate {
+					return errors.New("Manager steps shared one transaction")
+				}
+				return err
+			},
+		}
+		if err := registry.RegisterMigration(upgrade.NewMigrationUnit(finish, true)); err != nil {
+			panic(err)
+		}
+	}
 	return registry
+}
+
+func useReferenceManager(t *testing.T, scenario string) {
+	t.Helper()
+	policy, registry, compatibility := standalonePublishedPolicy, standaloneRegistry, standaloneCompatibility
+	t.Cleanup(func() {
+		standalonePublishedPolicy, standaloneRegistry, standaloneCompatibility = policy, registry, compatibility
+	})
+	configureReferenceManager(scenario, true)
+}
+
+func configureReferenceManager(scenario string, candidate bool) {
+	standalonePublishedPolicy = func() (json.RawMessage, error) {
+		if scenario == "chain" {
+			return json.RawMessage(`{"format":1,"manager_from_generation":2}`), nil
+		}
+		return json.RawMessage(`{"format":1,"manager_from_generation":1}`), nil
+	}
+	standaloneRegistry = func() upgrade.Registry { return referenceManagerRegistry(scenario) }
+	if candidate && scenario != "candidate_window_refused" {
+		standaloneCompatibility = func(track db.MigrationTrack) db.CompatibilityPolicy {
+			p := referenceManagerCompatibility(track)
+			if scenario == "chain" {
+				p.Read = db.GenerationRange{Min: 3, Max: 3}
+				p.Write = p.Read
+			}
+			return p
+		}
+	}
 }
 
 func referenceManagerCompatibility(track db.MigrationTrack) db.CompatibilityPolicy {
@@ -106,10 +183,7 @@ func referenceManagerCompatibility(track db.MigrationTrack) db.CompatibilityPoli
 func runReferenceManager(ctx context.Context, dir, scenario string, candidate bool) error {
 	target := referenceManagerTarget(candidate)
 	build := developmentBuild(&DevelopmentImage{Target: target})
-	standaloneRegistry = func() upgrade.Registry { return referenceManagerRegistry(scenario) }
-	if candidate && scenario != "candidate_window_refused" {
-		standaloneCompatibility = referenceManagerCompatibility
-	}
+	configureReferenceManager(scenario, candidate)
 	return RunDevelopment(ctx, dir, build, os.Stderr, func(ctx context.Context) error {
 		raw, err := os.ReadFile(filepath.Join(dir, "manager.json"))
 		if err != nil {
@@ -130,7 +204,7 @@ func runReferenceManager(ctx context.Context, dir, scenario string, candidate bo
 		policy := db.CurrentCompatibility(db.ManagerMigrationTrack())
 		sql := `SELECT string_agg(label, ',' ORDER BY id) FROM reference_entries`
 		if candidate {
-			policy = referenceManagerCompatibility(db.ManagerMigrationTrack())
+			policy = standaloneCompatibility(db.ManagerMigrationTrack())
 			sql = `SELECT string_agg(d.label, ',' ORDER BY e.id) FROM reference_entries e JOIN reference_details d USING (id)`
 		}
 		if err := db.RequireMigrationCompatibility(ctx, cfg.DatabaseURL, policy); err != nil {
@@ -212,7 +286,7 @@ func TestReferenceStandaloneManagerSplitTableRecovery(t *testing.T) {
 	if err := errors.Join(err, f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"complete", "precommit_backup_failure", "external_writer", "candidate_window_refused", "post_commit_startup_failure", "commit_unknown"} {
+	for _, name := range []string{"complete", "chain", "precommit_backup_failure", "external_writer", "candidate_window_refused", "post_commit_startup_failure", "commit_unknown"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(managerDrill, name)
 			t.Setenv("GORACE", "atexit_sleep_ms=0")
@@ -254,7 +328,11 @@ func TestReferenceStandaloneManagerSplitTableRecovery(t *testing.T) {
 			systemd := update.Build{Version: "service", Number: 1}
 			previous := stageReferenceManager(t, dir, exe, false)
 			candidate := stageReferenceManager(t, dir, next, true)
-			candidate.FromGeneration, err = ManagerCutoverGeneration(json.RawMessage(`{"format":1,"manager_from_generation":1}`))
+			declaration := json.RawMessage(`{"format":1,"manager_from_generation":1}`)
+			if name == "chain" {
+				declaration = json.RawMessage(`{"format":1,"manager_from_generation":2}`)
+			}
+			candidate.FromGeneration, err = ManagerCutoverGeneration(declaration)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -271,9 +349,17 @@ func TestReferenceStandaloneManagerSplitTableRecovery(t *testing.T) {
 				})
 			}
 			state := managerInstallState(dir)
+			trace := cutovertrace.Open("mgr_ref_" + name)
+			defer trace.Close()
 			switch name {
-			case "complete":
+			case "complete", "chain":
 				verifyReferenceCandidate(t, dir, true, run)
+				if name == "chain" {
+					assertManagerChain(t, state, url)
+				}
+				trace.CheckpointSeed(cutovertrace.State{
+					Site: "Solo", Phase: "resolved", Image: "new", Run: "end", Receipt: "none",
+				})
 				verifyReferenceCandidate(t, dir, false, run)
 				// A later startup failure must not turn the launcher or the generation-1 worker into a fallback.
 				if err := os.Remove(candidate.binary(dir)); err != nil {
@@ -290,6 +376,9 @@ func TestReferenceStandaloneManagerSplitTableRecovery(t *testing.T) {
 				if status, err := state.Inspect(); err != nil || status.Phase() != upgrade.NoAttempt() {
 					t.Fatalf("pre-commit failure did not resolve rollback: %v, %v", status.Phase(), err)
 				}
+				trace.CheckpointSeed(cutovertrace.State{
+					Site: "Solo", Phase: "resolved", Image: "old", Run: "end", Receipt: "rollback",
+				})
 				if tried, err := DevelopmentTried(dir, candidate.Target); tried || err != nil {
 					t.Fatalf("pre-commit failure blacklisted the candidate: tried=%t err=%v", tried, err)
 				}
@@ -334,6 +423,9 @@ func TestReferenceStandaloneManagerSplitTableRecovery(t *testing.T) {
 				if err != nil || status.Phase() != phase {
 					t.Fatalf("state %v, error %v, want %v", status.Phase(), err, phase)
 				}
+				trace.CheckpointSeed(cutovertrace.State{
+					Site: "Solo", Phase: phase.String(), Run: "off",
+				})
 				if tried, err := DevelopmentTried(dir, candidate.Target); !tried || err != nil {
 					t.Fatalf("failed post-fence trial was not recorded: tried=%t err=%v", tried, err)
 				}

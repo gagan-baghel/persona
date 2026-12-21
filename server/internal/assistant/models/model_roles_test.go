@@ -421,6 +421,43 @@ func TestModelRoleReadonlyAndDelegationRoundTrip(t *testing.T) {
 	}
 }
 
+func TestModelRolePipelineDefaultsRoundTripAndNormalize(t *testing.T) {
+	_, h := newProfileRouteTestComponent(t)
+	const path = "/api/v1/model-roles/reviewer"
+	put := func(body string, status int) {
+		t.Helper()
+		if w := h.do(http.MethodPut, path, body); w.Code != status {
+			t.Fatalf("save role: %d %s", w.Code, w.Body.String())
+		}
+	}
+	read := func() modelRolesView {
+		t.Helper()
+		return readTestModelRoles(t, h)
+	}
+
+	catalog := read()
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","readonly":true,"pipeline_kind":"review","pipeline_worktree":true,"pipeline_contract":{"commit":true,"verdict":true}}`, catalog.Revision), http.StatusOK)
+	role := read().Roles["reviewer"]
+	if role.PipelineKind != assistantwire.RolePipelineStageKindReview || role.PipelineWorktree == nil || bool(*role.PipelineWorktree) ||
+		role.PipelineContract == nil || !role.PipelineContract.Commit || !role.PipelineContract.Verdict {
+		t.Fatalf("saved pipeline defaults = %+v", role.ModelTier)
+	}
+
+	// An older client that does not know the fields keeps them.
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","model":"m2"}`, read().Revision), http.StatusOK)
+	role = read().Roles["reviewer"]
+	if role.PipelineKind != assistantwire.RolePipelineStageKindReview || role.PipelineWorktree == nil || bool(*role.PipelineWorktree) || role.PipelineContract == nil {
+		t.Fatalf("omitted pipeline defaults were not preserved: %+v", role.ModelTier)
+	}
+
+	// An empty contract clears the override; an unknown kind is refused before anything is written.
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","pipeline_contract":{}}`, read().Revision), http.StatusOK)
+	if role = read().Roles["reviewer"]; role.PipelineContract != nil {
+		t.Fatalf("empty pipeline contract was stored: %+v", role.PipelineContract)
+	}
+	put(fmt.Sprintf(`{"revision":%d,"launcher":"claude","pipeline_kind":"bogus"}`, read().Revision), http.StatusBadRequest)
+}
+
 func TestModelProfilePutCrossVersionTolerantDecoding(t *testing.T) {
 	c, h := newProfileRouteTestComponent(t)
 	ctx := t.Context()

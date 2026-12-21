@@ -107,6 +107,14 @@ func ParseGitHubPR(raw string) (repo string, number int, ok bool) {
 	return m[1], n, true
 }
 
+// SamePR reports whether two links name the same GitHub pull request (ParseGitHubPR, owner/repo compared without case
+// as GitHub does). A link that names no pull request is never the same: a wait on it is a new wait.
+func SamePR(a, b string) bool {
+	repoA, numberA, okA := ParseGitHubPR(a)
+	repoB, numberB, okB := ParseGitHubPR(b)
+	return okA && okB && numberA == numberB && strings.EqualFold(repoA, repoB)
+}
+
 // Check fetches the PR once (bounded) and returns the decision. A fetch error yields an empty decision so the
 // caller defers to the polling observer rather than rejecting on a provider outage.
 func Check(ctx context.Context, b Binding, fetch Fetch) Decision {

@@ -215,13 +215,12 @@ func TestConversationContentPreservesCardAndUnknownJSON(t *testing.T) {
 }
 
 func TestConversationTimeAcceptsCLIWallTimeInItsProcessZone(t *testing.T) {
-	previous := time.Local
-	time.Local = time.FixedZone("Example offset", 8*60*60)
-	t.Cleanup(func() { time.Local = previous })
+	// A previous page read may still be looking up its chat. Leave the process zone alone.
+	_, wantOffset := time.Date(2030, 1, 1, 12, 34, 0, 0, cliLocation()).Zone()
 	for _, value := range []string{"2030-01-01 12:34", "2030-01-01 12:34:56"} {
 		got := conversationTime(value)
 		_, offset := got.Zone()
-		if got.Year() != 2030 || got.Hour() != 12 || got.Minute() != 34 || offset != 8*60*60 {
+		if got.Year() != 2030 || got.Hour() != 12 || got.Minute() != 34 || offset != wantOffset {
 			t.Fatalf("wall time = %s", got)
 		}
 	}

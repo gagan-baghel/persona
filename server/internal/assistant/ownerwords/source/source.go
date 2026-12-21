@@ -11,7 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/pasted"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/chatsearch"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,7 +20,7 @@ import (
 
 // Where a user line came from, for owner_messages (reader.go, #22324).
 //
-// Whether a line is the owner's words at all is the chat search index's rule (chatsearch.IndexText, #22046), the one
+// Whether a line is the owner's words at all is the chat search index's rule (searchtext.IndexText, #22046), the one
 // the weekly review's OwnerWords reads: what it leaves out is sorted only by why (ownerElsewhere). Of what it keeps, a
 // line the transcript does not count as a typed turn (transcript.UserInputPositions: a task's notice, a wake-up, a
 // supervision line) is the system's. A Persona conversation's other lines are the owner's, written in the app. In an
@@ -89,7 +89,7 @@ func judgeOwnerLine(l ownerLine) ownerVerdict {
 	if it.Role != "user" || it.Kind != proto.KindText {
 		return ownerVerdict{skip: true}
 	}
-	words, own := chatsearch.IndexText(it)
+	words, own := searchtext.IndexText(it)
 	if !own {
 		source, why, ok := ownerElsewhere(it)
 		if !ok {
@@ -103,7 +103,7 @@ func judgeOwnerLine(l ownerLine) ownerVerdict {
 	return ownerMarked(judgeOwnerWords(l, words), it.Text, words)
 }
 
-// judgeOwnerWords is where a line of the owner's words (chatsearch.IndexText's) came from, as the line says.
+// judgeOwnerWords is where a line of the owner's words (searchtext.IndexText's) came from, as the line says.
 func judgeOwnerWords(l ownerLine, words string) ownerVerdict {
 	it := l.item
 	text := textfmt.Clip(words, ownerTextMax)

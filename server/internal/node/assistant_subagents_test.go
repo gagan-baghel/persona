@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -18,10 +20,10 @@ import (
 func TestBackgroundTasksChangedNotifiesSessionsSoon(t *testing.T) {
 	n, wire, _ := dedupeNode(t)
 	const id = "aaaaaaaa-0000-0000-0000-000000000021"
-	n.procs[id] = &assistantProc{id: id, agent: "claude", launcher: "claude"}
+	n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", launcher: "claude"})
 	before := len(wire.changed())
 	event := `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_agent","description":"scan documents"}]}`
-	n.readAssistant(n.procs[id], strings.NewReader(event+"\n"))
+	n.readAssistant(n.processes.Session(id), strings.NewReader(event+"\n"))
 	waitFor(t, "sessions.changed after background_tasks_changed", func() bool {
 		return len(wire.changed()) > before
 	})
@@ -51,7 +53,7 @@ func TestAssistantSessionsIncludeNativeSubagents(t *testing.T) {
 	if _, _, err := p.recordBackgroundTasksChanged(json.RawMessage(`[{"task_id":"agent-1","task_type":"local_agent","description":"scan documents"}]`)); err != nil {
 		t.Fatal(err)
 	}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 
 	rows := n.assistantSessions()
 	row := -1

@@ -23,10 +23,10 @@ import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
 import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { getFeedState, type TaskPlan } from "../lib/feed";
 import { setRecentCount } from "../lib/sidebar-recent";
-import { getState, patchAssistant, refresh, refreshAssistant, reset, upsertSession } from "../lib/store";
+import { connect, disconnect, getState, patchAssistant, refresh, refreshAssistant, reset, upsertSession } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";
 import { Toasts } from "../ui/atoms";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { HOLD_MS } from "./assistant/hold-arrange";
 import { preloadHoldArrange } from "./assistant/hold-arrange-trigger";
 
@@ -838,6 +838,100 @@ describe.each([false, true])("Sidebar conversation groups (#25940, derived=%s)",
     await enter(editor("new")!.querySelector("input")!, "first");
     expect(writes).toEqual([{ move: "c-plain", group: "first", color: "blue", expected_conversation_groups: [] }]);
     expect(groupLinks("first")).toEqual(["c-plain"]);
+  });
+
+  describe("live conversation updates", () => {
+    let socket: WebSocket;
+    beforeEach(async () => {
+      assistantBody.settings_revision = "rev-a";
+      assistantBody.conversation_groups = twoGroups();
+      await renderSidebar();
+      vi.stubGlobal("WebSocket", class {
+        constructor() { socket = this as unknown as WebSocket; }
+        close() {}
+      });
+      act(() => connect());
+    });
+    afterEach(() => act(() => disconnect()));
+
+    const chat = (id: string) => getState().assistant!.conversations.find(row => row.session_id === id)!;
+    const push = async (id: string, change: Partial<Session>) => {
+      const data = JSON.stringify({ type: "sessions_delta", machine_id: "hub", upsert: [{ ...chat(id), ...change }], remove: [] });
+      await act(async () => {
+        socket.onmessage!(new MessageEvent("message", { data }));
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      });
+      await flush();
+    };
+    const working = { state: "working", status: "working" } as const;
+
+    it("keeps New group and its draft through another chat's status pushes", async () => {
+      const profile = getState().assistant!;
+      const target = chat("c-plain");
+      await openMenu("c-plain");
+      const create = menuItem(t("conversation-groups.new_group"))!;
+      expect(create).toBeTruthy();
+      await push("c-trip", working);
+      expect(chat("c-trip").state).toBe("working");
+      expect(chat("c-plain")).toBe(target);
+      expect(getState().assistant).not.toBe(profile);
+      expect(getState().assistant!.settings_revision).toBe(profile.settings_revision);
+      expect(getState().assistant!.conversation_groups).toBe(profile.conversation_groups);
+      act(() => create.click());
+      await flush();
+      expect(editor("new")).toBeTruthy();
+      const field = editor("new")!.querySelector("input")!;
+      act(() => setInput(field, "reading"));
+      await push("c-trip", { state: "idle", status: "idle" });
+      expect(editor("new")?.querySelector("input")?.value).toBe("reading");
+      await enter(field, "reading");
+      expect(writes).toEqual([{ move: "c-plain", group: "reading", color: "amber", expected_conversation_groups: twoGroups() }]);
+      expect(groupLinks("reading")).toContain("c-plain");
+    });
+
+    it("does not replay stale tags from another row when moving a newly grouped chat", async () => {
+      await push("c-plain", { tags: [] });
+      await openMenu("c-plain");
+      await choose(t("conversation-groups.new_group"));
+      await enter(editor("new")!.querySelector("input")!, "reading");
+      expect(chat("c-plain").tags).toEqual(["reading"]);
+      await openMenu("c-plain");
+      await choose(t("conversation-groups.move_to_group"));
+      await push("c-trip", working);
+      expect(chat("c-plain").tags).toEqual(["reading"]);
+      await choose("trip");
+      expect(writes).toHaveLength(2);
+      expect(groupLinks("trip")).toContain("c-plain");
+    });
+
+    it("keeps the open move submenu usable through a status push", async () => {
+      await openMenu("c-plain");
+      await choose(t("conversation-groups.move_to_group"));
+      await push("c-trip", working);
+      expect(menuItem("trip")).toBeTruthy();
+      await choose("trip");
+      expect(writes).toEqual([{ move: "c-plain", group: "trip", expected_conversation_groups: twoGroups() }]);
+      expect(groupLinks("trip")).toContain("c-plain");
+    });
+
+    it("keeps the capsule draft through a status push", async () => {
+      await editCapsule("planning");
+      const field = editor("edit")!.querySelector("input")!;
+      act(() => setInput(field, "plans"));
+      await push("c-trip", working);
+      expect(editor("edit")?.querySelector("input")?.value).toBe("plans");
+      await enter(field, "plans");
+      expect(writes).toEqual([{ rename: { from: "planning", to: "plans", expected_conversation_groups: twoGroups() } }]);
+    });
+
+    it.each(["c-plain", "c-trip"])("retires an editor when tags change on %s", async id => {
+      await openMenu("c-plain");
+      await choose(t("conversation-groups.new_group"));
+      expect(editor("new")).toBeTruthy();
+      await push(id, { tags: ["changed"] });
+      expect(editor("new")).toBeNull();
+      expect(writes).toEqual([]);
+    });
   });
 
   it("does not let an open row submenu borrow authority after a manager round trip", async () => {

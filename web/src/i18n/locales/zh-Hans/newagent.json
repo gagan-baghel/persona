@@ -133,5 +133,15 @@
   "start_blocked_folder_missing": "请先选择目录再启动。",
   "start_blocked_document_changed": "请移除或重新加载附加文档。",
   "start_blocked_document_unsupported": "请切换启动器或移除附加文档。",
-  "start_blocked_prompt_required": "请先输入首条消息再启动。"
+  "start_blocked_prompt_required": "请先输入首条消息再启动。",
+  "machine_auto": "自动选择",
+  "machine_auto_recommended": "自动选择 · {name}",
+  "machine_rec_checking": "正在获取实时余量…",
+  "machine_rec_auto_detail": "自动选择 {name} · {summary}",
+  "machine_rec_auto_bare": "已按实时余量自动推荐 {name}。",
+  "machine_rec_hub_fallback": "暂无其他可用电脑在线，将回退到 {name}。",
+  "machine_rec_hub_fallback_detail": "回退到 {name}（暂无其他可用电脑在线）· {summary}",
+  "machine_rec_no_match": "当前没有在线电脑满足派发余量条件，可按需手动选择。",
+  "machine_rec_manual_hint": "自动推荐 {name}",
+  "machine_rec_unavailable": "暂时未获取到实时余量，仍可正常选机。"
 }

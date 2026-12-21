@@ -2,7 +2,8 @@
 // which imports the notebook and Office views, so they never import it back.
 import { fileDownloadURL } from "../../../lib/api";
 import { fetchWithAuth } from "../../../lib/url-sign";
-import { base64Bytes, type FileContent } from "../../../lib/files";
+import { type FileContent } from "../../../lib/files";
+import { base64Bytes } from "../../../lib/file-panels";
 import type { TokenKind } from "../../../lib/files-syntax";
 import { t } from "../../../i18n";
 import { DocumentPreviewLimit } from "../../../lib/document-preview-limits";

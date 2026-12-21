@@ -8,6 +8,7 @@
     <string name="chat_session_review_busy">Agent 正忙、正在启动，或正在等待其他回答</string>
     <string name="chat_session_review_running">已有一项审查正在进行</string>
     <string name="chat_session_review_no_change">暂无可审查的改动</string>
+    <string name="chat_session_review_not_git">需要在 Git 仓库中使用</string>
     <string name="chat_session_review_checking">正在检查是否可以审查…</string>
     <string name="chat_session_review_starting">正在启动审查…</string>
     <string name="chat_session_review_requested">已请求审查</string>
@@ -28,9 +29,9 @@
     <plurals name="chat_auto_review_blocking">
         <item quantity="other">仍有 %1$d 条阻断问题</item>
     </plurals>
-    <string name="chat_auto_review_blocking_generic">发现阻断问题</string>
+    <string name="chat_auto_review_blocking_generic">发现阻断风险</string>
     <string name="chat_auto_review_rework_cap">已达返工上限</string>
-    <string name="chat_auto_review_timed_out">评审超时</string>
+    <string name="chat_auto_review_timed_out">超时</string>
     <string name="chat_auto_review_budget_exceeded">超出预算</string>
     <string name="chat_auto_review_permission_blocked">因权限受阻</string>
     <string name="chat_auto_review_unavailable">评审员不可用</string>

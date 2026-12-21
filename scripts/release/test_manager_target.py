@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import manager_target as target_module
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import file_modes  # noqa: E402
 
 
 def gzip_bytes(data):
@@ -87,10 +89,10 @@ class ManagerTargetStagingTests(unittest.TestCase):
         with patch.object(target_module, 'inspect', return_value={}), \
                 patch.object(target_module.json, 'dump', side_effect=spy_dump):
             staged = target_module.stage(self.target, plan, gzip_bytes(self.payload))
-        self.assertEqual(observed_plan_mode, [0o600],
+        self.assertEqual(observed_plan_mode, [file_modes.reported(0o600)],
                          f'plan.json must be created 0600 before writing, got {[oct(m) for m in observed_plan_mode]}')
-        self.assertEqual(stat.S_IMODE(Path(staged['candidate']).stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(Path(staged['plan']).stat().st_mode), 0o600)
+        file_modes.assert_mode(self, staged['candidate'], 0o700)
+        file_modes.assert_mode(self, staged['plan'], 0o600)
 
     def test_refresh_plan_cleans_up_temp_file_on_write_or_replace_failure(self):
         plan = self.make_plan('run-refresh')

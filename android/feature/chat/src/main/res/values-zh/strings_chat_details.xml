@@ -5,7 +5,7 @@
     <string name="chat_getting_ready">%1$s 正在准备…</string>
     <string name="chat_recap_open_spoken">离开期间回顾：%1$s。点按关闭</string>
     <string name="chat_plan_sheet_title">计划</string>
-    <string name="chat_plan_sheet_step">第 %1$d 步，共 %2$d 步</string>
+    <string name="chat_plan_sheet_step">第 %1$d / %2$d 步</string>
     <plurals name="chat_plan_sheet_all_done">
         <item quantity="other">%1$d 步全部完成</item>
     </plurals>
@@ -19,14 +19,14 @@
     <string name="chat_info_context_left">上下文余量</string>
     <string name="chat_info_context_left_value">还剩 %1$d%%</string>
     <string name="chat_info_context_spoken">上下文%1$s，已用 %2$d%%，窗口 %3$s</string>
-    <string name="chat_info_delegated_section">助手代答过的问题</string>
+    <string name="chat_info_delegated_section">助手代答的问题</string>
     <string name="chat_info_delegated_no_answer">（未回答）</string>
     <string name="chat_info_delegated_why">理由：%1$s</string>
-    <string name="chat_viewed_screenshot">屏幕截图</string>
+    <string name="chat_viewed_screenshot">截图</string>
     <string name="chat_viewed_browser">网页截图</string>
     <string name="chat_viewed_image">图片</string>
     <string name="chat_viewed_view">查看大图</string>
-    <string name="chat_outbox_retry_now">现在重试</string>
+    <string name="chat_outbox_retry_now">立即重试</string>
     <string name="chat_outbox_dont_send">不发了</string>
     <string name="chat_outbox_resend">重发</string>
     <string name="chat_outbox_waiting_spoken">等网络，连上后自动发送</string>
@@ -36,7 +36,7 @@
     <string name="chat_undelivered_default_reason">助手没能启动</string>
     <string name="chat_undelivered_queued_default">排队中，等当前工作结束后自动发送</string>
     <string name="chat_undelivered_images">图片：%1$d 张</string>
-    <string name="chat_undelivered_action_failed">没有成功：%1$s</string>
+    <string name="chat_undelivered_action_failed">操作失败：%1$s</string>
     <string name="chat_undelivered_waiting_spoken">尚未送达。恢复后会自动发送。</string>
     <string name="chat_undelivered_failed_spoken">未送达。重试或删除。</string>
     <string name="chat_undelivered_time_left">剩余 %1$d 秒</string>

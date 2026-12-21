@@ -24,6 +24,7 @@ fun SettingsPage.toInitialPage(): String = when (this) {
     SettingsPage.Feishu -> "feishu"
     SettingsPage.Channels -> "channels"
     SettingsPage.HubUpdate -> "hub-update"
+    SettingsPage.SharingLinks -> "sharing-links"
     SettingsPage.Translation -> "translate"
     SettingsPage.Triage -> "triage"
     SettingsPage.Capsule -> "capsule"

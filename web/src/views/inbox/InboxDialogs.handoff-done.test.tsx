@@ -11,6 +11,7 @@ vi.mock("../../lib/store", async (orig) => {
   const real = await orig<typeof import("../../lib/store")>();
   return {
     ...real,
+    getState: () => ({ ...real.getState(), sessions: world.sessions, machines: world.machines }),
     useStore: <T,>(sel: (s: ReturnType<typeof real.getState>) => T) =>
       real.useStore((s) => sel({ ...s, sessions: world.sessions, machines: world.machines } as ReturnType<typeof real.getState>)),
   };
@@ -79,6 +80,7 @@ beforeEach(() => {
     }
     if (legacyHub && path === handoffURL && method === "POST") return answer(404, {});
     if (path === doneURL && method === "POST") return answer(200, { ...item, done_by: "user", done_at: item.updated_at });
+    if (path.startsWith("/api/v1/sessions?")) return answer(200, { sessions: world.sessions.mac });
     if (path.includes("/inbox?")) return answer(200, { items: [item] });
     if (path.includes("/inbox/")) return answer(200, item);
     if (path.endsWith("/assistant")) return answer(200, { machine_id: "mac", conversations: [], main: "main-a" });

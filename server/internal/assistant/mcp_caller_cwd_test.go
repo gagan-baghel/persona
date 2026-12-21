@@ -25,7 +25,7 @@ func TestSpaceFirstToolsBeforeSessionPublication(t *testing.T) {
 			const sid = "00000000-0000-4000-8000-000000000123"
 			var cwd, revision string
 			queried := false
-			s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 				if p.Method == DeviceAssistantPrepare {
 					var in struct {
 						Dir string `json:"dir"`
@@ -195,13 +195,13 @@ func TestSpaceToolsDiscoveryKeepsListAndCursorOnSameSnapshot(t *testing.T) {
 	devices := s.devs.(spaceDevs).fleetDevs
 	ctx := withNodeCallerCwd(context.Background(), "server", "new", "/home/u/.persona/health")
 	listing := s.mcpDiscoveryContext(ctx, "server", "new", true)
-	before := s.guardDiscoveryCursor(listing, "server", "new", true, "cursor")
+	before := guardDiscoveryCursorForTest(s, listing, "server", "new", true, "cursor")
 	devices.setSessions("server", []proto.Session{{SessionID: "new", Cwd: "/home/u/.persona/tracks/qa-plain", Assistant: true}})
-	if s.agentCallerSpace(listing, "server", "new") != SpaceHealth || len(s.spaceTools(listing, "server", "new")) != 0 || s.guardDiscoveryCursor(listing, "server", "new", true, "cursor") != before {
+	if s.agentCallerSpace(listing, "server", "new") != SpaceHealth || len(s.spaceTools(listing, "server", "new")) != 0 || guardDiscoveryCursorForTest(s, listing, "server", "new", true, "cursor") != before {
 		t.Fatal("a row arriving during discovery changed the list or its cursor")
 	}
 	fresh := s.mcpDiscoveryContext(ctx, "server", "new", true)
-	if s.agentCallerSpace(fresh, "server", "new") != "qa-plain" || len(s.spaceTools(fresh, "server", "new")) == 0 || s.guardDiscoveryCursor(fresh, "server", "new", true, "cursor") == before {
+	if s.agentCallerSpace(fresh, "server", "new") != "qa-plain" || len(s.spaceTools(fresh, "server", "new")) == 0 || guardDiscoveryCursorForTest(s, fresh, "server", "new", true, "cursor") == before {
 		t.Fatal("the next discovery did not use the authoritative row")
 	}
 }
@@ -231,7 +231,7 @@ func TestHomeTerminalReadListingAndGate(t *testing.T) {
 		return toolListed(tools, hometerm.ToolName)
 	}
 	var first map[string]any
-	s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 		if p.Method != DeviceAssistantSend || first != nil {
 			return hub.DeviceCall(ctx, p)
 		}
@@ -243,11 +243,11 @@ func TestHomeTerminalReadListingAndGate(t *testing.T) {
 		t.Fatalf("start: %v; first list %v", err, first)
 	}
 	finish := s.beginAssistantStart("server")
-	aside, cursor := discover(ctx, "aside-1", ""), s.guardDiscoveryCursor(ctx, "server", "aside-1", true, "")
+	aside, cursor := discover(ctx, "aside-1", ""), guardDiscoveryCursorForTest(s, ctx, "server", "aside-1", true, "")
 	s.originSet(ctx, "server", "aside-1", OriginAside, sid, "")
 	finish()
 	if after := discover(ctx, "aside-1", aside["revision"]); !listed(aside) || after["tools"] == nil || listed(after) ||
-		s.guardDiscoveryCursor(ctx, "server", "aside-1", true, "") == cursor {
+		guardDiscoveryCursorForTest(s, ctx, "server", "aside-1", true, "") == cursor {
 		t.Fatalf("an aside: while starting %v, then %v", aside, after)
 	}
 

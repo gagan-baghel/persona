@@ -1,11 +1,11 @@
 package secondopinionadapt
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -18,17 +18,16 @@ const (
 
 func (client *Client) serve(out http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
-	if _, ok := client.installation(ctx); !ok {
+	slot, ok := client.installation(ctx)
+	if !ok {
 		http.NotFound(out, req)
 		return
 	}
-	roles := req.Header.Values(assistantwire.RoleHeader)
-	read := req.Method == http.MethodGet || req.Method == http.MethodHead
-	trusted := len(roles) == 0 || len(roles) == 1 && (strings.TrimSpace(roles[0]) == "full" || read && roles[0] == "answer")
-	if !trusted || len(req.Header.Values(assistantwire.ExtensionHeader)) != 0 || strings.HasPrefix(req.Header.Get(assistantwire.DeviceIDHeader), "extension:") {
+	if !assistantwire.DeviceRequest(req) {
 		apierr.Write(out, http.StatusForbidden, errors.New("review not allowed"))
 		return
 	}
+	ctx = context.WithValue(ctx, reviewInstallation{}, slot)
 	var result any
 	var err error
 	switch {
@@ -40,14 +39,14 @@ func (client *Client) serve(out http.ResponseWriter, req *http.Request) {
 			}
 			result, err = client.Review(ctx, assistantwire.SecondOpinionCaller{FromHTTP: true}, input)
 		} else {
-			err = invalidBody(err)
+			err = invalidRequest(err.Error())
 		}
 	case req.Method == http.MethodPut:
 		var policy assistantwire.SecondOpinionPolicy
 		if err = decodeStrictJSON(out, req.Body, maxPolicyBodyBytes, &policy); err == nil {
 			result, err = client.SavePolicy(ctx, policy)
 		} else {
-			err = invalidBody(err)
+			err = invalidRequest(err.Error())
 		}
 	case req.URL.Path == assistantwire.SecondOpinionPath+"/policy":
 		result = client.loadPolicy(ctx)
@@ -61,8 +60,8 @@ func (client *Client) serve(out http.ResponseWriter, req *http.Request) {
 	apierr.WriteJSON(out, result)
 }
 
-func invalidBody(err error) error {
-	return &assistantwire.SecondOpinionError{Code: assistantwire.SecondOpinionErrInvalidRequest, Message: err.Error(), HTTPStatus: http.StatusBadRequest}
+func invalidRequest(message string) error {
+	return &assistantwire.SecondOpinionError{Code: assistantwire.SecondOpinionErrInvalidRequest, Message: message, HTTPStatus: http.StatusBadRequest}
 }
 
 func decodeStrictJSON(w http.ResponseWriter, body io.ReadCloser, maxBytes int64, dst any) error {

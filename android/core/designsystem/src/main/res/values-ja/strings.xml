@@ -21,7 +21,7 @@
     <string name="designsystem_glass_auto">自動</string>
     <string name="designsystem_glass_reduced">透明度を下げる</string>
     <string name="designsystem_persona_idle">待機中</string>
-    <string name="designsystem_persona_thinking">考え中</string>
+    <string name="designsystem_persona_thinking">思考中</string>
     <string name="designsystem_persona_working">作業中</string>
     <string name="designsystem_persona_needs_you">要対応</string>
     <string name="designsystem_persona_offline">オフライン</string>
@@ -132,7 +132,7 @@
         <item quantity="other">%1$d件のセッション</item>
     </plurals>
     <!-- A herdr tab of several agents (#2320) -->
-    <string name="designsystem_tab_launcher">起点</string>
+    <string name="designsystem_tab_launcher">起動元</string>
     <!-- An Agents row's third line on Glass (#4338 A9): the to-do chip and the muted bell, for TalkBack -->
     <string name="designsystem_row_todo">ToDo：%1$s</string>
     <string name="designsystem_row_muted">通知はミュート中</string>
@@ -191,6 +191,7 @@
     <string name="designsystem_attachment_remove">これを削除</string>
     <string name="designsystem_attachment_edit">編集</string>
     <string name="designsystem_brand_lark">Lark</string>
+    <string name="designsystem_brand_github">GitHub</string>
     <!-- An agent's mark (#6390): the agent, and the client it runs in. -->
     <string name="designsystem_agent_mark_cli">%1$s（コマンドライン版）</string>
     <string name="designsystem_agent_mark_desktop">%1$s（デスクトップ版）</string>
@@ -199,7 +200,7 @@
     <string name="designsystem_plan_spoken">プラン、%2$dステップ中%1$dステップ目、%3$s</string>
     <string name="designsystem_count_spoken">%1$s、%2$d</string>
     <string name="designsystem_plan_all_done">すべて完了</string>
-    <string name="designsystem_plan_step">ステップ%1$d/%2$d</string>
+    <string name="designsystem_plan_step">ステップ %1$d/%2$d</string>
     <string name="designsystem_plan_item_done">完了</string>
     <string name="designsystem_plan_item_active">進行中</string>
     <string name="designsystem_plan_item_pending">未着手</string>
@@ -267,6 +268,7 @@
     <string name="designsystem_model_search">名前またはIDで検索</string>
     <string name="designsystem_model_refresh_failed">更新できませんでした：%1$s</string>
     <string name="designsystem_model_default">デフォルト</string>
+    <string name="designsystem_model_current_default">現在のデフォルト</string>
     <string name="designsystem_model_unlisted">現在の設定（一覧にありません）</string>
     <string name="designsystem_model_all">すべてのモデル</string>
     <string name="designsystem_model_results">検索結果</string>

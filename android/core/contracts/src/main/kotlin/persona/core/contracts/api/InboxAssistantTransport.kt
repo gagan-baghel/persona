@@ -1,5 +1,7 @@
 package persona.core.contracts.api
 
+import persona.core.contracts.InboxFolderMove
+import persona.core.contracts.InboxFolderSettingsPatch
 import persona.core.contracts.MessagingOutboundRequest
 import persona.core.contracts.SessionKey
 import kotlinx.coroutines.flow.StateFlow
@@ -251,6 +253,17 @@ interface InboxAssistantTransport {
         throw UnsupportedOperationException("Inbox policies unavailable")
     /** `DELETE /api/v1/inbox/policies/{id}`. */
     suspend fun removeInboxPolicy(id: String): Unit = throw UnsupportedOperationException("Inbox policies unavailable")
+
+    // Folders (docs/assistant/inbox.md "Folders"): automatic filing settings and manual/AI item folder moves.
+    /** `GET /api/v1/inbox/folders[?sources=all]`: `{enabled, rules, folders: [{path, count, open}]}`. */
+    suspend fun inboxFolders(sources: String? = "all"): JsonObject =
+        throw UnsupportedOperationException("Inbox folders unavailable")
+    /** `PUT /api/v1/inbox/folders[?sources=all]` `{enabled?, rules?}`: `{enabled, rules, folders}`. */
+    suspend fun updateInboxFolders(patch: InboxFolderSettingsPatch, sources: String? = "all"): JsonObject =
+        throw UnsupportedOperationException("Inbox folders unavailable")
+    /** `PUT /api/v1/inbox/{id}/folder` `{folder: "<path>" | "" | null}`: updated listed item. */
+    suspend fun moveInboxItemFolder(itemId: String, move: InboxFolderMove): JsonObject =
+        throw UnsupportedOperationException("Inbox folders unavailable")
 
     // A Feishu chat's pinned messages (iOS `LarkChatPins`): reading the list marks the pins read upstream.
     /** `GET /api/v1/lark/conversations/{feed}/pins?limit=50&account_id=&cursor=`. */

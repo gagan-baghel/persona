@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/custody/custodyadapt"
+	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -25,8 +26,15 @@ func custodyNames(levels []custodyadapt.Record) []string {
 }
 
 func TestCustodyChainClimbsToMainThroughTheSpaceLead(t *testing.T) {
-	s := custodyWorld(t)
-	ctx := context.Background()
+	s, ctx := custodyWorld(t), t.Context()
+	lead, _ := s.spaceSupervisorOf(ctx, "trip")
+	dir, _ := s.activeSupervisor(ctx, "writing")
+	track, _ := s.trackEntryOf(ctx, "trip")
+	if !lead.IsSpace() || !dir.IsDirection() || !s.supervisionRoleOf(ctx, lead.ID).IsLeader() ||
+		!s.canGovern(ctx, lead.ID, supervisionstore.NewTarget("trip", "research", "")) || wireTrack(track).Supervisor == nil || string(wireTrack(track).Supervisor.ConversationID) != lead.ID ||
+		!slices.Equal(s.supervisionChainAbove(ctx, "research"), []string{"research", "lead", "main"}) {
+		t.Fatal("in-memory supervisor projection", lead, dir)
+	}
 	for _, tc := range []struct {
 		agent string
 		want  []string
@@ -48,13 +56,10 @@ func TestCustodyChainClimbsToMainThroughTheSpaceLead(t *testing.T) {
 // A conversation covers only the agents it started itself; the space's lead covers every
 // conversation's and every agent in its space; main covers everything.
 func TestCustodyCoversTheDispatcherTheSpaceLeadAndMain(t *testing.T) {
-	s := custodyWorld(t)
-	ctx := context.Background()
+	s, ctx := custodyWorld(t), t.Context()
 	for _, tc := range []struct {
-		name                  string
-		callerMachine, caller string
-		agent                 string
-		want                  bool
+		name, callerMachine, caller, agent string
+		want                               bool
 	}{
 		{"the dispatching conversation", "", "research", "by-research", true},
 		{"the dispatching conversation over its agent's helper", "", "research", "helper", true},
@@ -76,8 +81,7 @@ func TestCustodyCoversTheDispatcherTheSpaceLeadAndMain(t *testing.T) {
 
 // A to-do's agents follow its supervisor: a move to the space's lead moves the chain without a custody write.
 func TestCustodyFollowsATodosSupervisorMove(t *testing.T) {
-	s := custodyWorld(t)
-	ctx := context.Background()
+	s, ctx := custodyWorld(t), t.Context()
 	s.todos.mu.Lock()
 	s.todos.todos["todo_w"].Supervision.Supervisor = "lead"
 	s.todos.mu.Unlock()
@@ -101,7 +105,7 @@ func TestCustodyIsRecordedBesideEveryLaunchRecord(t *testing.T) {
 	s.recordSubagentLink("box", "by-research", "server", "research", proto.SubagentOriginDispatch)
 	s.recordSubagentLink("box", "helper", "box", "by-research", proto.SubagentOriginSpawned)
 	s.recordA2ASubagent(&a2aTask{A2ARow: db.A2ARow{ID: "task_1", TargetMachine: "box", TargetSession: "by-main",
-		SourceMachine: "server", SourceSession: "main"}, a2aBody: a2aBody{Launch: &a2aLaunch{}}})
+		SourceMachine: "server", SourceSession: "main"}, TaskBody: a2aBody{Launch: &a2aLaunch{}}})
 	for _, tc := range []struct {
 		agent, kind, parentMachine, parent, origin, task string
 	}{

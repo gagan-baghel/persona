@@ -1,5 +1,5 @@
 // The small dialogs the interface asks with: a name for a rename, a yes for a close, or two safe destinations. A chunk
-// of its own (#17142): views/NodePrompt.tsx, mounted once by the app shell, loads it when something first asks.
+// of its own (#17142): views/shell/overlays/NodePrompt.tsx, mounted once by the app shell, loads it when something first asks.
 import { useState } from "react";
 import { answerAsk, type NodeAsk } from "../lib/node-ask";
 import { Button, Dialog } from "../ui/atoms";
@@ -80,7 +80,7 @@ function ConfirmAsk({ ask }: { ask: Extract<NodeAsk, { kind: "confirm" }> }) {
         </>
       }
     >
-      <p className="text-sm leading-relaxed text-ink-2">{ask.body}</p>
+      <p className="text-meta leading-relaxed text-ink-2">{ask.body}</p>
     </Dialog>
   );
 }

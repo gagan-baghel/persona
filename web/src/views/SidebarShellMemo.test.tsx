@@ -55,7 +55,7 @@ import { buildTodoTree } from "../lib/todo-tree";
 import { buildTodoAgentGroups, type Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
 import type { UsageAccount } from "../lib/usage-windows";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

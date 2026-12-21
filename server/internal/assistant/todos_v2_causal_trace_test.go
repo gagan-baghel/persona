@@ -27,8 +27,7 @@ type memCausalTraceStore struct {
 
 func newMemCausalTraceStore() *memCausalTraceStore {
 	return &memCausalTraceStore{
-		memBlockerQueueStore: newMemBlockerQueueStore(),
-		decisions:            make(map[string][]db.TodoDecisionRow),
+		memBlockerQueueStore: newMemBlockerQueueStore(), decisions: make(map[string][]db.TodoDecisionRow),
 	}
 }
 
@@ -101,19 +100,10 @@ func TestTodosV2CausalTrace_EndToEndChronologicalSynthesis(t *testing.T) {
 	acceptedAt := t0.Add(58 * time.Minute)
 
 	todo := &Todo{
-		ID:         "todo_trace_1",
-		Title:      "Ship causal audit trace",
-		CreatedAt:  t0,
-		UpdatedAt:  seenAt,
-		ReopenedAt: &reopenedAt,
-		DoneAt:     &doneAt,
-		DoneBy:     "review",
-		DoneReason: "all criteria verified",
-		SeenAt:     &seenAt,
+		ID: "todo_trace_1", Title: "Ship causal audit trace", CreatedAt: t0, UpdatedAt: seenAt, ReopenedAt: &reopenedAt, DoneAt: &doneAt,
+		DoneBy: "review", DoneReason: "all criteria verified", SeenAt: &seenAt,
 		Supervision: &Supervision{
-			Supervisor: "conv1",
-			State:      reviewAccepted,
-			UpdatedAt:  acceptedAt,
+			Supervisor: "conv1", State: reviewAccepted, UpdatedAt: acceptedAt,
 			Reviews: []TaskReview{
 				{At: reworkAt, Verdict: reviewRework, Round: 1, Note: "missing edge case test"},
 				{At: parkedAt, Verdict: reviewParked, WaitingOn: "external PR", Reason: "waiting for upstream merge"},
@@ -122,28 +112,17 @@ func TestTodosV2CausalTrace_EndToEndChronologicalSynthesis(t *testing.T) {
 			},
 		},
 		PRStatus: &TodoPRStatus{
-			URL:       "https://github.com/org/repo/pull/42",
-			Title:     "feat: causal trace",
-			HeadOID:   "abc1234",
-			State:     "merged",
-			CheckedAt: prMergedAt,
+			URL:   "https://github.com/org/repo/pull/42",
+			Title: "feat: causal trace", HeadOID: "abc1234", State: "merged", CheckedAt: prMergedAt,
 		},
 		OtherPRs: []TodoPRStatus{
 			{
-				URL:       "https://github.com/org/repo/pull/41",
-				Title:     "wip: old attempt",
-				HeadOID:   "def5678",
-				State:     "open",
-				Conflicts: true,
-				CheckedAt: prConflictAt,
+				URL:   "https://github.com/org/repo/pull/41",
+				Title: "wip: old attempt", HeadOID: "def5678", State: "open", Conflicts: true, CheckedAt: prConflictAt,
 			},
 			{
-				URL:       "https://github.com/org/repo/pull/40",
-				Title:     "prep: helper",
-				State:     "open",
-				Checks:    "passing",
-				Review:    "approved",
-				CheckedAt: prObservedAt,
+				URL:   "https://github.com/org/repo/pull/40",
+				Title: "prep: helper", State: "open", Checks: "passing", Review: "approved", CheckedAt: prObservedAt,
 			},
 		},
 	}
@@ -158,19 +137,14 @@ func TestTodosV2CausalTrace_EndToEndChronologicalSynthesis(t *testing.T) {
 
 	// Seed active plan queue state.
 	plan := TaskPlan{
-		ID:           "plan_trace_1",
-		Conversation: "conv1",
-		State:        planStarted,
-		UpdatedAt:    queuedAt,
+		ID: "plan_trace_1", Conversation: "conv1", State: planStarted, UpdatedAt: queuedAt,
 		Tasks: []PlanTask{
 			{
-				TodoID: todo.ID,
-				Title:  todo.Title,
+				TodoID: todo.ID, Title: todo.Title,
 				Queue: &TaskQueue{
 					Key:      blockerWaitQueueKey,
 					Reason:   "waiting for external PR: https://github.com/org/repo/pull/10",
-					QueuedAt: queuedAt,
-					NextAt:   queuedAt.Add(time.Minute),
+					QueuedAt: queuedAt, NextAt: queuedAt.Add(time.Minute),
 					Blockers: []string{"https://github.com/org/repo/pull/10"},
 				},
 			},
@@ -182,38 +156,23 @@ func TestTodosV2CausalTrace_EndToEndChronologicalSynthesis(t *testing.T) {
 	}
 	st.planMu.Lock()
 	st.plans[plan.ID] = db.TaskPlanRow{
-		ID:           plan.ID,
-		Conversation: plan.Conversation,
-		State:        plan.State,
-		Tasks:        rawTasks,
-		CreatedAt:    queuedAt,
-		UpdatedAt:    queuedAt,
+		ID: plan.ID, Conversation: plan.Conversation, State: plan.State, Tasks: rawTasks, CreatedAt: queuedAt, UpdatedAt: queuedAt,
 	}
 	st.planMu.Unlock()
 
 	// Seed persistent blockers (one resolved, one cancelled).
 	if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
-		ID:         "blk_resolved",
-		TodoID:     todo.ID,
-		Kind:       todoBlockerKindPRMerged,
-		TargetRef:  "https://github.com/org/repo/pull/10",
-		State:      db.TodoBlockerStateSatisfied,
-		Attempts:   2,
-		CreatedAt:  blockerAddedAt,
-		UpdatedAt:  blockerResolvedAt,
+		ID: "blk_resolved", TodoID: todo.ID, Kind: todoBlockerKindPRMerged,
+		TargetRef: "https://github.com/org/repo/pull/10",
+		State:     db.TodoBlockerStateSatisfied, Attempts: 2, CreatedAt: blockerAddedAt, UpdatedAt: blockerResolvedAt,
 		ResolvedAt: &blockerResolvedAt,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
-		ID:         "blk_cancelled",
-		TodoID:     todo.ID,
-		Kind:       todoBlockerKindPRMerged,
-		TargetRef:  "https://github.com/org/repo/pull/11",
-		State:      db.TodoBlockerStateCancelled,
-		Attempts:   1,
-		CreatedAt:  cancelledBlockerAddedAt,
-		UpdatedAt:  cancelledBlockerAt,
+		ID: "blk_cancelled", TodoID: todo.ID, Kind: todoBlockerKindPRMerged,
+		TargetRef: "https://github.com/org/repo/pull/11",
+		State:     db.TodoBlockerStateCancelled, Attempts: 1, CreatedAt: cancelledBlockerAddedAt, UpdatedAt: cancelledBlockerAt,
 		ResolvedAt: &cancelledBlockerAt,
 	}); err != nil {
 		t.Fatal(err)
@@ -221,22 +180,13 @@ func TestTodosV2CausalTrace_EndToEndChronologicalSynthesis(t *testing.T) {
 
 	// Seed restart recovery checkpoint + attempt.
 	st.checkpoint = db.TodoRecoveryState{
-		TodoID:              todo.ID,
-		MachineID:           "server",
-		SessionID:           "sess-1",
-		LastActiveBootEpoch: "boot-1",
-		RecoveryAttempts:    1,
-		LastRecoveredAt:     &recoveredAt,
-		UpdatedAt:           checkpointAt,
+		TodoID: todo.ID, MachineID: "server", SessionID: "sess-1", LastActiveBootEpoch: "boot-1", RecoveryAttempts: 1,
+		LastRecoveredAt: &recoveredAt, UpdatedAt: checkpointAt,
 	}
 
 	// Seed persisted decision.
 	st.addDecision(db.TodoDecisionRow{
-		ID:        "dec_trace_1",
-		TodoID:    todo.ID,
-		Question:  "Rollout scope?",
-		Choice:    "Server only under todos_v2",
-		Source:    db.DecisionManual,
+		ID: "dec_trace_1", TodoID: todo.ID, Question: "Rollout scope?", Choice: "Server only under todos_v2", Source: db.DecisionManual,
 		CreatedAt: decisionAt,
 	})
 
@@ -344,19 +294,13 @@ func TestTodosV2CausalTrace_ExtensionScopeHidesPrivateTodo(t *testing.T) {
 	s.todos.loaded = true
 	s.todos.todos = map[string]*Todo{
 		"todo_private": {
-			ID:        "todo_private",
-			Title:     "Private sleep clinic follow-up",
-			CreatedAt: now,
-			UpdatedAt: now,
+			ID: "todo_private", Title: "Private sleep clinic follow-up", CreatedAt: now, UpdatedAt: now,
 			Agents: []TodoAgent{
 				{MachineID: "server", SessionID: "h1", Cwd: healthDir, LinkedAt: now},
 			},
 		},
 		"todo_public": {
-			ID:        "todo_public",
-			Title:     "Public task",
-			CreatedAt: now,
-			UpdatedAt: now,
+			ID: "todo_public", Title: "Public task", CreatedAt: now, UpdatedAt: now,
 			Agents: []TodoAgent{
 				{MachineID: "server", SessionID: "s1", Cwd: "/work/app", LinkedAt: now},
 			},
@@ -393,10 +337,7 @@ func TestTodosV2CausalTrace_TimelineUnaffected(t *testing.T) {
 	s.todos.loaded = true
 	s.todos.todos = map[string]*Todo{
 		"todo_tl": {
-			ID:        "todo_tl",
-			Title:     "Timeline compatibility check",
-			CreatedAt: now,
-			UpdatedAt: now,
+			ID: "todo_tl", Title: "Timeline compatibility check", CreatedAt: now, UpdatedAt: now,
 		},
 	}
 	s.todos.mu.Unlock()

@@ -10,6 +10,7 @@ import (
 
 // TodoRef is the read-only ownership snapshot of a to-do passed into direction and transfer rules.
 type TodoRef struct {
+	governed                                                   bool
 	id, title, origin, directionID, conversationID, supervisor string
 	hasSupervision, closed                                     bool
 }
@@ -130,6 +131,9 @@ func TransferRefused(title, id, cur string, isMain, isLeader func(string) bool, 
 	return fmt.Errorf("to-do %q (%s) is supervised by %s: %s", title, id, describe(cur), who)
 }
 
+// WithinScope records the caller's checked authority without relaxing the concurrent transfer guard.
+func (t TodoRef) WithinScope(allowed bool) TodoRef { t.governed = allowed; return t }
+
 // PlanSupervisionMove validates todo_update's transfer_supervision before anything is written or asked.
 func PlanSupervisionMove(
 	self, mainID string,
@@ -141,7 +145,7 @@ func PlanSupervisionMove(
 ) (MovePlan, error) {
 	main := mainID != "" && mainID == self
 	if !main && !isLeader(self) {
-		return MovePlan{}, errors.New("only the main conversation or a direction's lead transfers supervision: nothing changed")
+		return MovePlan{}, errors.New("only the main conversation or a supervisor transfers supervision: nothing changed")
 	}
 	target := t.directionID
 	if label != nil {
@@ -163,7 +167,7 @@ func PlanSupervisionMove(
 	if t.origin == "" && t.supervisor == "" {
 		return MovePlan{}, fmt.Errorf("to-do %q (%s) is the owner's own: it stays theirs", t.title, t.id)
 	}
-	if !main && cur != self {
+	if !main && cur != self && !t.governed {
 		return MovePlan{}, TransferRefused(t.title, t.id, cur, isMain, isLeader, describe)
 	}
 	if target == "" {
@@ -174,7 +178,7 @@ func PlanSupervisionMove(
 	}
 	move := MovePlan{target: target}
 	if !main {
-		move.requireSupervisor = self
+		move.requireSupervisor = cur
 	}
 	return move, nil
 }

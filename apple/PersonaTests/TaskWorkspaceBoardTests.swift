@@ -244,7 +244,7 @@ struct TaskWorkspaceBoardTests {
         #expect(session.workspaceAccess == .offline)
         #expect(session.workspaceStore == nil)
 
-        // 4. Legacy Hub without tasks_contracts_v1 falls back cleanly with workspace hidden.
+        // 4. Legacy Hub without tasks_contracts_v1 shows read-only upgrade guidance with workspace hidden.
         let legacyMock = MockHTTP()
         await legacyMock.on("GET", "/api/v1/managers", json: Self.legacyRosterJSON)
         session.configure(.init(makeTransport: { _ in legacyMock.makeTransport() }, toast: { _ in }))
@@ -255,9 +255,10 @@ struct TaskWorkspaceBoardTests {
             scope: .manager(TaskManagerID("assistant"))
         )
         await session.activate(scopeKey: legacyScope, helloFeatures: [])
-        #expect(session.isFallbackToLegacy)
+        #expect(session.state == .upgradeRequired)
         #expect(session.workspaceAccess == .unannounced)
         #expect(session.workspaceStore == nil)
+        #expect(!session.canWriteCore)
     }
 
     @Test func boardOnDemandLoadReorganizeMoveRollbackAndTeardown() async throws {

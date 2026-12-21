@@ -11,7 +11,14 @@ plugins {
 android {
     namespace = "persona.module.knowledge"
     // The pages are drawn under Robolectric in each language (KnowledgeShotsTest).
-    testOptions { unitTests { isIncludeAndroidResources = true } }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { test ->
+                System.getProperty("persona.shots")?.let { test.systemProperty("persona.shots", it) }
+            }
+        }
+    }
 }
 
 dependencies {
@@ -22,6 +29,8 @@ dependencies {
     implementation(project(":core:inbox"))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
+    implementation(libs.androidx.core)
+    implementation(libs.androidx.activity)
     implementation(libs.androidx.lifecycle.compose)
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:${libs.versions.lifecycle.get()}")
     implementation(libs.androidx.navigation3.runtime)

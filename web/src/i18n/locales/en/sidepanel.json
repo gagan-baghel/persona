@@ -56,5 +56,15 @@
   "ext_error_title": "Couldn’t load this discussion",
   "ext_retry": "Try again",
   "ext_action_unavailable": "This action isn’t connected in this view yet. Your draft remains saved.",
-  "ext_action_failed": "Couldn’t complete that right now. Your draft is still saved—please try again."
+  "ext_action_failed": "Couldn’t complete that right now. Your draft is still saved—please try again.",
+  "workspace": "Workspace",
+  "screen_reconnecting": "Reconnecting · showing the last picture",
+  "tab_tasks": "Tasks",
+  "tab_overview": "Overview",
+  "new_tab": "New tab",
+  "new_tab_open": "New tab",
+  "new_tab_heading": "Choose what to open",
+  "new_tab_no_agent": "Once this chat hands a task to an Agent, you can open its chat and files here too.",
+  "pick_agent": "Choose the Agent these tabs show",
+  "agent_needs_you": "An Agent needs you"
 }

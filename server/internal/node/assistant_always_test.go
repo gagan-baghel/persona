@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -10,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // An assistant conversation's permission card names what "Always allow in this session" grants, for the hub to keep past the process
@@ -26,12 +30,12 @@ func TestPermissionHookAlwaysKeys(t *testing.T) {
 	fh.mu.Unlock()
 	const assistant, agent = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 	n.mu.Lock()
-	n.procs[assistant] = &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(assistant, "", &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	hook := func(session string) any {
 		t.Helper()
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: session, ToolName: "mcp__computer__click",
-			ToolUseID: "toolu_" + session[:4], ToolInput: json.RawMessage(`{"x":1}`)})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: wireids.SessionID(session), ToolName: "mcp__computer__click",
+			ToolUseID: hookwire.ToolUseID("toolu_" + session[:4]), ToolInput: hookwire.Payload(`{"x":1}`)})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})
@@ -61,9 +65,7 @@ func TestPermissionHookAlwaysKeys(t *testing.T) {
 func TestLarkGateAlwaysKeys(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
@@ -90,9 +92,7 @@ func TestLarkGateAlwaysKeys(t *testing.T) {
 func TestLarkGateOwnerSendNeverAlwaysKeys(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
@@ -119,9 +119,7 @@ func TestLarkGateOwnerSendNeverAlwaysKeys(t *testing.T) {
 func TestLarkGateHealthAsksEachTime(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/*/messages", Action: "allow"}), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/*/messages", Action: "allow"}), time.Now().Add(time.Hour))
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
@@ -165,12 +163,12 @@ func TestPermissionHookAlwaysFileScope(t *testing.T) {
 	fh.mu.Unlock()
 	const assistant, agent = "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"
 	n.mu.Lock()
-	n.procs[assistant] = &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(assistant, "", &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	call := func(session, tool string) string {
 		t.Helper()
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: session, ToolName: tool,
-			ToolUseID: "toolu_" + session[:4] + tool, ToolInput: json.RawMessage(`{"file_path":"/home/me/work/report.md"}`)})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: wireids.SessionID(session), ToolName: tool,
+			ToolUseID: hookwire.ToolUseID("toolu_" + session[:4] + tool), ToolInput: hookwire.Payload(`{"file_path":"/home/me/work/report.md"}`)})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})

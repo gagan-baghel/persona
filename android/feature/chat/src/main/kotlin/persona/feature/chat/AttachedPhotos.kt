@@ -144,9 +144,26 @@ internal fun FileChips(paths: List<String>, alignEnd: Boolean, onOpenImage: ((St
     val candidates = if (open != null) paths else paths.filter(LocalMarkdownPath::isImagePath)
     val shown = if (presence == null) candidates else candidates.filter(presence::linkable)
     if (shown.isEmpty()) return
-    Box(Modifier.fillMaxWidth().padding(top = Tokens.Space.xs), contentAlignment = if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart) {
+    FileChipRow(shown, alignEnd = alignEnd, open = open, onOpenImage = onOpenImage)
+}
+
+@Composable
+internal fun FileChipRow(
+    paths: List<String>,
+    alignEnd: Boolean,
+    open: ((path: String, line: Int?) -> Unit)?,
+    onOpenImage: ((String) -> Boolean)? = null,
+    topPadding: Boolean = true,
+) {
+    if (paths.isEmpty()) return
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .then(if (topPadding) Modifier.padding(top = Tokens.Space.xs) else Modifier),
+        contentAlignment = if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-            shown.forEach { path ->
+            paths.forEach { path ->
                 PathChip(fileLabel(path), fileIcon(path), onClick = {
                     if (onOpenImage?.invoke(path) != true) open?.invoke(path, null)
                 })

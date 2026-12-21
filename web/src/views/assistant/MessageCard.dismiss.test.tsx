@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { credentialOwner } from "../../lib/api";
 
 const api = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => vi.fn());
@@ -53,6 +54,9 @@ async function openDraft() {
 }
 
 beforeEach(() => {
+  // A page reads its credential before it has any feed state; the first read counts as a credential change and
+  // empties the feed (#32670), so read it before the test fills the feed.
+  credentialOwner();
   draft = { ...BASE_DRAFT, body: { ...BASE_DRAFT.body } };
   dismissed = { ...draft, body: { ...draft.body, dismissed_at: "2026-11-10T08:01:00Z", dismissal_id: "demo-receipt" } };
   api.mockReset().mockResolvedValue({});

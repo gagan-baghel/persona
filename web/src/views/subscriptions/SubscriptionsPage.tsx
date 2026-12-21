@@ -29,7 +29,7 @@ export function SubscriptionsPage({ onToggleSidebar }: { onToggleSidebar: () => 
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
-        {/* ui-placement-ok: host-owned sidebar navigation toggle */}
+        {/* host-owned sidebar navigation toggle */}
         <IconButton icon="sidebar" label={t("subscriptions.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-field text-ink-2">
           <Icon name="inbox" size={14} />
@@ -38,22 +38,22 @@ export function SubscriptionsPage({ onToggleSidebar }: { onToggleSidebar: () => 
         <span className="flex-1" />
         {refreshVis === "pinned" && (
           <span data-ui-placement={SCHEDULES_REFRESH_SUBSCRIPTIONS} className="inline-flex">
-            {/* ui-placement-ok: projected refresh-subscriptions action */}
+            {/* projected refresh-subscriptions action */}
             <IconButton icon="retry" label={t("subscriptions.redraw")} onClick={() => setN((x) => x + 1)} />
           </span>
         )}
         {refreshVis === "more" && (
           <>
-            {/* ui-placement-ok: overflow menu trigger for tucked refresh-subscriptions action */}
+            {/* overflow menu trigger for tucked refresh-subscriptions action */}
             <IconButton icon="more" label={t("subscriptions.redraw")} active={Boolean(moreMenu.anchor)} onClick={moreMenu.open} />
             {moreMenu.anchor && (
-              /* ui-placement-ok: overflow menu for projected refresh-subscriptions action */
+              /* overflow menu for projected refresh-subscriptions action */
               <Menu
                 anchor={moreMenu.anchor}
                 onClose={moreMenu.close}
                 align="right"
                 items={[
-                  // ui-placement-ok: overflow row for projected refresh-subscriptions action
+                  // overflow row for projected refresh-subscriptions action
                   { key: "refresh-subscriptions", label: t("subscriptions.redraw"), icon: "retry", onSelect: () => setN((x) => x + 1) },
                 ]}
               />

@@ -5,9 +5,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestAgyProfileUsageDoesNotBorrowDefaultOrSiblingWindows(t *testing.T) {
@@ -39,5 +41,50 @@ func TestAgyProfilesHTTPRejectsUnknownInputBeforeCallingNode(t *testing.T) {
 	handler.ServeHTTP(out, req)
 	if out.Code != http.StatusBadRequest || strings.Contains(out.Body.String(), "fixture") || len(node.seen("agy.profiles")) != 0 {
 		t.Fatalf("unexpected response or node calls: %d %s %v", out.Code, out.Body, node.seen("agy.profiles"))
+	}
+}
+
+func TestAgyProfileUsageTakesMaxNonExpiredWindowPerScope(t *testing.T) {
+	now := time.Now()
+	future := now.Add(2 * time.Hour)
+	past := now.Add(-10 * time.Minute)
+	profiles := []assistantwire.AgyProfileView{{ID: "one", Launcher: "agy@one"}}
+	addAgyProfileUsage(profiles, []proto.UsageAccount{{
+		Provider: "antigravity",
+		LocalReadings: []proto.UsageAccount{{
+			Local:  true,
+			Origin: "box/source/agy-profile:one",
+			Windows: []proto.UsageWindow{
+				{Model: "Gemini Models", WindowMinutes: 300, UsedPercent: 92, ResetsAt: &future},
+				{Model: "gemini", WindowMinutes: 300, UsedPercent: 8, ResetsAt: &future},
+				{Model: "Gemini Models", WindowMinutes: 300, UsedPercent: 99, ResetsAt: &past},
+				{Model: "Claude and GPT models", WindowMinutes: 300, UsedPercent: 85, ResetsAt: &future},
+				{Model: "Third party", WindowMinutes: 300, UsedPercent: 12, ResetsAt: &future},
+				{Model: "Partner models", WindowMinutes: 300, UsedPercent: 100, ResetsAt: &past},
+			},
+		}},
+	}}, "box")
+	got := profiles[0]
+	if got.Gemini5h == nil || *got.Gemini5h != 92 {
+		t.Fatalf("Gemini5h = %v, want 92", got.Gemini5h)
+	}
+	if got.ClaudeGPT5h == nil || *got.ClaudeGPT5h != 85 {
+		t.Fatalf("ClaudeGPT5h = %v, want 85", got.ClaudeGPT5h)
+	}
+}
+
+func TestAgyProfilesHTTPMapsConflictAndNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		code       string
+		wantStatus int
+	}{
+		{"already_exists", http.StatusConflict},
+		{"not_found", http.StatusNotFound},
+	} {
+		out := httptest.NewRecorder()
+		writeAgyProfilesError(out, &rpc.Error{Code: tc.code, Message: "profile error"})
+		if out.Code != tc.wantStatus {
+			t.Fatalf("code %q -> HTTP %d, want %d (body=%s)", tc.code, out.Code, tc.wantStatus, out.Body.String())
+		}
 	}
 }

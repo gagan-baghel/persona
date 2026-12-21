@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -43,7 +45,7 @@ func TestAssistantClassificationRespectsHostPane(t *testing.T) {
 				n.state.put(id, sessionState{Cwd: filepath.Join(home, ".persona", "assistant")})
 			}
 			if tc.process {
-				n.procs[id] = &assistantProc{}
+				n.processes.Register(id, "", &assistantProc{})
 			}
 			if got := n.isAssistantSession(id); got != tc.want {
 				t.Fatalf("isAssistantSession = %v, want %v", got, tc.want)

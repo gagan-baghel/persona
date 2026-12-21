@@ -1,6 +1,18 @@
 package memrecall
 
-import "time"
+import (
+	"os"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
+)
+
+// cacheCommitGuardEnabled opts into rejecting reads whose generation or
+// invalidation token changed before commit. Both gates are required; unset or
+// non-"1" values preserve the original BatchCache behavior.
+func cacheCommitGuardEnabled() bool {
+	return memorycontrols.ParseLegacyEnv(os.Getenv).CacheGuard()
+}
 
 const (
 	// CacheFresh is how long a healthy memory-extension batch is reused before a

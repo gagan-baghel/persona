@@ -6,6 +6,7 @@ import persona.core.contracts.generated.ExtensionScheduleView
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -26,6 +27,8 @@ fun supportsExtensionSecretReferences(features: Set<String>): Boolean =
  * happens on the hub's machine, `personad extension`). Bound to the active pairing.
  */
 interface ExtensionManagement : ExtensionUi, ExtensionMarkets {
+    val webBundles: Flow<ExtensionWebBundleApi?> get() = kotlinx.coroutines.flow.flowOf(null)
+
     /** Whether the paired hub manages extensions (`extension_manager` in its features); the settings row shows only then. */
     val available: Flow<Boolean>
 
@@ -99,10 +102,23 @@ interface ExtensionManagement : ExtensionUi, ExtensionMarkets {
     suspend fun setConfig(id: String, config: JsonObject): ExtensionDetail
 
     /**
-     * `PUT /api/v1/extensions/{id}/-/config?entry_lists=1&preserve_entries=1`: an immediate fixed-field save that keeps
-     * the hub's current entry lists intact while still returning the opted-in detail.
+     * `PUT /api/v1/extensions/{id}/-/config` carrying [expectedRevision] when known for optimistic concurrency
+     * (`409 settings_moved` surfaces as [ExtensionSettingsMoved]). Omitted when talking to older hubs without revisions.
+     */
+    suspend fun setConfig(id: String, config: JsonObject, expectedRevision: String?): ExtensionDetail =
+        setConfig(id, config)
+
+    /**
+     * `PUT /api/v1/extensions/{id}/-/config?entry_lists=1&object_lists=1&preserve_entries=1`: an immediate fixed-field
+     * save that keeps the hub's current entry lists and plain object lists intact while still returning the opted-in detail.
      */
     suspend fun setConfigPreservingEntries(id: String, config: JsonObject): ExtensionDetail = setConfig(id, config)
+
+    /**
+     * Immediate fixed-field save carrying [expectedRevision] when known for optimistic concurrency.
+     */
+    suspend fun setConfigPreservingEntries(id: String, config: JsonObject, expectedRevision: String?): ExtensionDetail =
+        setConfigPreservingEntries(id, config)
 
     /** Whether this hub accepts explicit references in extension secret fields (`extension_secret_references`). */
     val secretReferencesAvailable: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(false)
@@ -157,6 +173,16 @@ interface ExtensionManagement : ExtensionUi, ExtensionMarkets {
 /** The hub refused the configuration (400 `invalid_config`): [field] is its dotted path (`proxy.host`). */
 class ExtensionConfigRejected(val field: String, message: String) : Exception(message)
 
+/**
+ * 409 `settings_moved`: the extension's configuration changed elsewhere while this draft was being edited.
+ * [currentRevision] and [currentConfig] carry the server's latest non-secret snapshot when supplied.
+ */
+class ExtensionSettingsMoved(
+    message: String,
+    val currentRevision: String? = null,
+    val currentConfig: JsonObject? = null,
+) : Exception(message)
+
 /** 409 `has_dependents`: enabled extensions depend on it (deepest first); asked, the call goes on with `cascade`. */
 class ExtensionHasDependents(val dependents: List<ExtensionDependent>, message: String) : Exception(message)
 
@@ -189,8 +215,14 @@ data class ExtensionField(
     val default: JsonElement? = null,
     val required: Boolean? = null,
     val enum: List<ExtensionChoice>? = null,
-    /** `uri | email | hostname`, or `machine` (one of the hub's machines, of the systems in [os]) / `launcher` (one of its launchers), both picked from a list. */
+    /** `uri | email | hostname | machine | launcher | model | effort`. */
     val format: String? = null,
+    /** format `model`: sibling string field (`format: launcher`) whose models this picker lists. */
+    @SerialName("launcher_field") val launcherField: String? = null,
+    /** format `model`: optional sibling string field (`format: machine`) scoping the model catalog. */
+    @SerialName("machine_field") val machineField: String? = null,
+    /** format `effort`: sibling string field (`format: model`) whose supported effort levels this picker lists. */
+    @SerialName("model_field") val modelField: String? = null,
     /** x-os of a `machine` field: the systems its machine may run (none is any). */
     val os: List<String>? = null,
     val pattern: String? = null,
@@ -223,6 +255,14 @@ data class ExtensionField(
     val picksLauncher: Boolean get() = type == "string" && enum == null && format == "launcher"
     /** A top-level list of flat entries, each owning its own write-only secret (#9504). */
     val isEntryList: Boolean get() = type == "array" && items?.type == "object" && secret != null && !items.fields.isNullOrEmpty()
+    /** A top-level plain list of structured objects without per-entry secrets (#26266). */
+    val isObjectList: Boolean get() = type == "array" && items?.type == "object" && secret == null && !items.fields.isNullOrEmpty()
+    /** Whether this list field declares a non-empty default array (clearing all rows must serialize an explicit `[]`). */
+    val hasNonEmptyDefaultList: Boolean get() = (fallback as? JsonArray)?.isNotEmpty() == true
+    /** A string field picking a model from a sibling launcher field (`format: model`, without fixed enum choices). */
+    val picksModel: Boolean get() = type == "string" && enum.isNullOrEmpty() && format == "model" && !launcherField.isNullOrBlank()
+    /** A string field picking a reasoning effort from a sibling model field (`format: effort`, without fixed enum choices). */
+    val picksEffort: Boolean get() = type == "string" && enum.isNullOrEmpty() && format == "effort" && !modelField.isNullOrBlank()
     /** Whether flipping a switch of it asks [confirm] first: only turning one on, and only with a sentence. */
     fun asksFirst(on: Boolean): Boolean = on && !confirm.isNullOrBlank()
 }
@@ -321,6 +361,8 @@ data class ExtensionDetail(
     val readOnly: Boolean = false,
     val form: List<ExtensionField> = emptyList(),
     val config: JsonObject = JsonObject(emptyMap()),
+    /** Opaque revision of the saved configuration returned by the manager; null on older hubs. */
+    val revision: String? = null,
     val secrets: List<ExtensionSecret> = emptyList(),
     val permissions: List<ExtensionPermission> = emptyList(),
     /** The pages it draws: its `extension_page` and `nav_page` UI (both whole pages, opened from its settings too). */
@@ -359,6 +401,7 @@ data class ExtensionDetail(
         @SerialName("read_only") val readOnly: Boolean = false,
         val form: Form? = null,
         val config: JsonObject? = null,
+        val revision: String? = null,
         val secrets: List<ExtensionSecret> = emptyList(),
         val permissions: List<ExtensionPermission> = emptyList(),
         val ui: List<ExtensionUiPlace> = emptyList(),
@@ -384,7 +427,7 @@ data class ExtensionDetail(
             val extra = JsonCodec.decodeFromJsonElement(Extra.serializer(), json)
             return ExtensionDetail(
                 extension, extra.publisher, extra.homepage, extra.origin, extra.previousVersion, extra.readOnly,
-                extra.form?.fields.orEmpty(), extra.config ?: JsonObject(emptyMap()), extra.secrets, extra.permissions,
+                extra.form?.fields.orEmpty(), extra.config ?: JsonObject(emptyMap()), extra.revision?.takeIf { it.isNotBlank() }, extra.secrets, extra.permissions,
                 extra.ui.filter { it.placement.isEmpty() || it.placement == "extension_page" || it.placement == "plugin_page" || it.placement == "nav_page" },
                 extra.contributions, extra.nodeMachines?.takeIf { it.isNotBlank() },
                 extra.depends, extra.extensionPack, extra.packMembersFollow, extra.packOn, extra.packOff,

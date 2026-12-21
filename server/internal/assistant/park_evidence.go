@@ -3,19 +3,19 @@ package assistant
 import (
 	"context"
 	"fmt"
-	"net/url"
-	"slices"
-	"strconv"
-	"strings"
-	"time"
-	"unicode"
-	"unicode/utf8"
-
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 // nextActorExternal is the evidence.next_actor of a wait on a third party, a system or a date: no owner action.
@@ -43,6 +43,8 @@ type ParkEvidence struct {
 	RecordedBy    string                        `json:"recorded_by,omitempty"`
 	Reply         *connectorwire.LarkReplyWatch `json:"reply,omitempty"`
 	WakeOn        *schedule.TaskWakeOn          `json:"wake_on,omitempty"`
+	// SupervisorInitiated marks an explicit supervisor park (#33522); automatic parks keep the strict #15578 rule. Transient.
+	SupervisorInitiated bool `json:"-"`
 }
 
 func (e *ParkEvidence) isScheduledRecheck() bool {
@@ -57,16 +59,6 @@ type ParkContact struct {
 	SentAt  time.Time `json:"sent_at"`
 	Request string    `json:"request"`
 	Status  string    `json:"status"`
-}
-
-func parkContactURL(raw string) bool {
-	if parkSourceURL(raw) {
-		return true
-	}
-	u, err := url.Parse(raw)
-	return len(raw) <= 2000 && err == nil && u.Scheme == "larkx" && u.Hostname() != "" &&
-		strings.Trim(u.Path, "/") != "" && u.User == nil &&
-		strings.IndexFunc(raw, unicode.IsSpace) < 0
 }
 
 func (e *ParkEvidence) clone() *ParkEvidence {
@@ -148,7 +140,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 			text("evidence.contact.channel", c.Channel, 100)
 			text("evidence.contact.sender", c.Sender, 200)
 			text("evidence.contact.request", c.Request, 600)
-			if !parkContactURL(c.URL) {
+			if !parkwatch.ContactURL(c.URL) {
 				missing = append(missing, "evidence.contact.url (an http(s) or larkx sent-message/receipt link, not a channel homepage)")
 			}
 			if c.Status != "sent" {
@@ -163,7 +155,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 			if !e.Ready {
 				missing = append(missing, "evidence.ready (the PR/MR is ready for the named reviewer)")
 			}
-			if !parkReviewURL(e.URL) {
+			if !parkwatch.ReviewURL(e.URL) {
 				missing = append(missing, "evidence.url (the ready PR/MR link)")
 			}
 		} else if e.URL != "" || e.Ready {
@@ -171,7 +163,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 		}
 	case "external_event":
 		want = parkExternalEvent
-		if e.Deploy == nil && !parkSourceURL(e.URL) {
+		if e.Deploy == nil && !parkwatch.SourceURL(e.URL) {
 			missing = append(missing, "evidence.url (the observable external object)")
 		}
 	case "watch":
@@ -215,7 +207,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	}
 	if e.PREvent != "" && (!(e.Kind == parkExternalEvent && externalPREvent(e.PREvent) ||
 		e.Kind == "merge_review" && (e.PREvent == prEventMerged || e.PREvent == prEventTerminalOrReview && schedule.BareMergeRequestURL(e.URL))) ||
-		githubParkPRURL(e.URL) == "" && !schedule.BareMergeRequestURL(e.URL) && (!otherReviewLink(e.URL) || e.PREvent == prEventTerminalOrReview)) {
+		githubParkPRURL(e.URL) == "" && !schedule.BareMergeRequestURL(e.URL) && (!repository.OtherReviewLink(e.URL) || e.PREvent == prEventTerminalOrReview)) {
 		missing = append(missing, "evidence.pr_event (PR/MR URL: merged or terminal states; terminal_or_review requires GitHub, otherwise use watch)")
 	}
 	if d := e.Deploy; d != nil {
@@ -249,8 +241,6 @@ func (s *Service) verifyParkInteraction(ctx context.Context, t Todo, self string
 	return fmt.Errorf("evidence.interaction_id %q is not a pending owner request for task %s", e.InteractionID, t.ID)
 }
 
-func parkSourceURL(raw string) bool { return schedule.ParkSourceURL(raw) }
-
 type parkTarget struct {
 	segments []string
 	queryID  string
@@ -275,7 +265,7 @@ func (s *Service) resolveParkTarget(ctx context.Context, t Todo, e *ParkEvidence
 		// Browsers treat literal backslashes in HTTP paths as separators and keep escaped ones in their segment.
 		path = strings.ReplaceAll(u.RawPath, `\`, "/")
 	}
-	target := parkTarget{segments: parkPathSegments(path), queryID: u.Query().Get("id")}
+	target := parkTarget{segments: schedule.ParkPathSegments(path), queryID: u.Query().Get("id")}
 	refs := parkSessionRefs(t)
 	for i, segment := range target.segments {
 		if segment != "t" || i+3 >= len(target.segments) {
@@ -295,9 +285,6 @@ func (s *Service) resolveParkTarget(ctx context.Context, t Todo, e *ParkEvidence
 	}
 	return target, nil
 }
-
-func parkPathSegments(path string) []string { return schedule.ParkPathSegments(path) }
-
 func parkSessionRefs(t Todo) []SessionRef {
 	refs := make([]SessionRef, 0, len(t.Agents))
 	for _, a := range t.Agents {
@@ -308,7 +295,6 @@ func parkSessionRefs(t Todo) []SessionRef {
 	}
 	return refs
 }
-
 func verifyParkTarget(t Todo, target parkTarget) error {
 	if len(target.segments) == 0 {
 		return nil
@@ -348,7 +334,6 @@ func verifyParkTarget(t Todo, target parkTarget) error {
 	}
 	return nil
 }
-
 func verifyParkTab(todoID string, refs []SessionRef, path []string, lists machineSessions) error {
 	machine, space, slot := path[1], path[2], path[3]
 	if !slices.ContainsFunc(refs, func(ref SessionRef) bool { return ref.MachineID == machine }) {
@@ -378,9 +363,6 @@ func verifyParkTab(todoID string, refs []SessionRef, path []string, lists machin
 	}
 	return nil
 }
-
 func parkAgentTargetError(todoID string) error {
-	return fmt.Errorf("parked is refused: evidence.url points to task %s's own Agent conversation. %s", todoID, parkElse)
+	return parkwatch.TargetSelfError(todoID, parkElse)
 }
-
-func parkReviewURL(raw string) bool { return schedule.ParkReviewURL(raw) }

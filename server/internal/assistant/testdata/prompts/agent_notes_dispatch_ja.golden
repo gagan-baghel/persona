@@ -19,5 +19,6 @@ Read the acceptance criteria.
 その他の作業ルール（kb_agent_read にパスを渡して読む）：
 - topics/large/agent-notes.md — Large
 - topics/other/agent-notes.md — Other
+ツール一覧に kb_agent_read がない場合は Persona が折りたたんでいます。persona_tools_search で見つけてから persona_tool_call で呼び出してください（name は kb_agent_read、arguments は {"path": "<パス>"}）。persona_call しかない場合は同じ引数でそれを使います。
 予算の上限により 1 件のルールは索引にのみ掲載しています。
 </persona-agent-notes>

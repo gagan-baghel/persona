@@ -2,6 +2,7 @@ from contextlib import redirect_stderr
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -216,6 +217,37 @@ class AddressHintTests(unittest.TestCase):
                 self.assertEqual(pc.problems(line, []), [])
 
 
+class DsnTests(unittest.TestCase):
+    # Built here so the repository scan of this file does not flag a whole DSN.
+    KEY = "0123456789abcdef" * 2
+
+    def dsn(self, host, secret=""):
+        return "https://" + self.KEY + secret + "@" + host + "/42"
+
+    def test_a_dsn_is_found_whatever_its_host(self):
+        for host in ("collector.invalid", "o1.ingest.example.com", "192.0.2.7:9000", "localhost"):
+            with self.subTest(host=host):
+                self.assertEqual(pc.problems("dsn = " + self.dsn(host), []), [self.dsn(host)[:-3]])
+
+    def test_the_old_form_with_a_secret_is_found(self):
+        value = self.dsn("sentry.example.org", ":" + "f" * 32)
+        self.assertEqual(pc.problems('SENTRY_DSN="' + value + '"', []), [value[:-3]])
+
+    def test_a_dsn_is_reported_once_and_as_a_dsn(self):
+        line = "dsn " + self.dsn("errors.corp-mail.io")
+        found = pc.problems(line, [])
+        self.assertEqual(len(found), 1)
+        self.assertTrue(pc.private_kind(found[0]).startswith("DSN-shaped value"))
+        self.assertNotIn(self.KEY, pc.private_kind(found[0]))
+
+    def test_placeholders_and_other_urls_are_not_dsns(self):
+        for line in ("https://<key>@<host>/<project>", "https://public@sentry.example.com/1",
+                     "http://collector.invalid:4318/v1/traces", "git@" + "example.com:" + self.KEY + ".git",
+                     "https://user:" + self.KEY + "@example.com/x", "https://" + self.KEY[:31] + "@example.com/1"):
+            with self.subTest(line=line):
+                self.assertEqual([w for w in pc.problems(line, []) if pc.DSN.fullmatch(w)], [])
+
+
 class LoopbackTests(unittest.TestCase):
     def test_build_config_override_cannot_read_hub_credentials(self):
         with tempfile.TemporaryDirectory(prefix="privacy-check-test-") as temp:
@@ -223,7 +255,7 @@ class LoopbackTests(unittest.TestCase):
             runtime = home / ".persona"
             runtime.mkdir()
             config = runtime / "hub.json"
-            config.write_text('{"token":"fixture-runtime-value"}')
+            config.write_text('{"token":"fixture-runtime-value"}', encoding="utf-8")
             alias = home / "build.json"
             alias.symlink_to(config)
             overrides = {"XDG_CONFIG_HOME": str(home / ".config"), "PERSONA_CONFIG": str(config),
@@ -238,12 +270,12 @@ class LoopbackTests(unittest.TestCase):
             home = Path(temp)
             directory = home / '.config/persona'
             directory.mkdir(parents=True)
-            (directory / 'config.json').write_text(json.dumps({'machine_label': 'persona-private-label'}))
-            (directory / 'private-words.txt').write_text('persona-private-word\n')
+            (directory / 'config.json').write_text(json.dumps({'machine_label': 'persona-private-label'}), encoding="utf-8")
+            (directory / 'private-words.txt').write_text('persona-private-word\n', encoding="utf-8")
             former = home / '.config' / ('jar' + 'vis')
             former.mkdir()
-            (former / 'config.json').write_text(json.dumps({'machine_label': 'former-private-label'}))
-            (former / 'private-words.txt').write_text('former-private-word\n')
+            (former / 'config.json').write_text(json.dumps({'machine_label': 'former-private-label'}), encoding="utf-8")
+            (former / 'private-words.txt').write_text('former-private-word\n', encoding="utf-8")
             with patch.object(pc, "HOME", str(home)), patch.object(pc, "ROOT", str(home)):
                 words, _ = pc.terms()
             self.assertIn('persona-private-label', words)
@@ -270,7 +302,7 @@ class LoopbackTests(unittest.TestCase):
             home = Path(temp)
             spans = ["127.0.0.1:18661", "http://127.0.0.1:18660", "[::1]:18660", PRIVATE_IP + ":8080",
                      "http://" + PRIVATE_IP + ":9000"]
-            (home / "CLAUDE.local.md").write_text("".join("- `" + span + "`\n" for span in spans))
+            (home / "CLAUDE.local.md").write_text("".join("- `" + span + "`\n" for span in spans), encoding="utf-8")
             with patch.object(pc, "HOME", str(home)), patch.object(pc, "ROOT", str(home)):
                 words, _ = pc.terms()
         for span in spans[:3]:
@@ -286,7 +318,7 @@ class LoopbackTests(unittest.TestCase):
             config = home / ".config/persona/config.json"
             config.parent.mkdir(parents=True)
             config.write_text(json.dumps({"hub": {"url": "http://127.0.0.1:18660"}, "lan_host": PRIVATE_IP,
-                                          "local_ipv6": "[::1]"}))
+                                          "local_ipv6": "[::1]"}), encoding="utf-8")
             with patch.object(pc, "HOME", str(home)), patch.object(pc, "ROOT", str(home)):
                 words, _ = pc.terms()
         self.assertNotIn("127.0.0.1", words)
@@ -302,7 +334,7 @@ class LoopbackTests(unittest.TestCase):
             config.parent.mkdir(parents=True)
             own = "/Users/someone/Apps/Xcode-beta.app"
             config.write_text(json.dumps({"xcode": "/Applications/Xcode.app", "machines": [{"xcode": own}],
-                                          "label": "/Applications/Private-Label.app"}))
+                                          "label": "/Applications/Private-Label.app"}), encoding="utf-8")
             with patch.object(pc, "HOME", str(home)), patch.object(pc, "ROOT", str(home)):
                 words, _ = pc.terms()
         self.assertNotIn("/Applications/Xcode.app", words)
@@ -315,6 +347,26 @@ class LoopbackTests(unittest.TestCase):
         self.assertIn(PRIVATE_IP, pc.problems("at " + PRIVATE_IP, []))
         home_lan = "192.168." + "1.10"
         self.assertIn(home_lan, pc.problems("at " + home_lan, []))
+
+    def test_cloud_metadata_endpoint_exempt_only_in_repository_scan(self):
+        # Build every address from integers: the CI delta guard runs the older scanner from the PR base
+        # against added diff lines, and a complete dotted literal on an added line is flagged by that older
+        # scanner even though the new scanner exempts the one endpoint. Hex is the same octets without dots.
+        metadata_ip = str(ipaddress.IPv4Address(0xA9FEA9FE))
+        # Repository scan opts in explicitly.
+        self.assertEqual(pc.problems("refuse " + metadata_ip + " in DoH tests", [],
+                                     allow_metadata=True), [])
+        self.assertEqual([str(ip) for ip in pc.METADATA_IPS], [metadata_ip])
+        # problems() is shared with the release bundle scanner, which keeps context-sensitive fail-closed
+        # rules: without the opt-in the bare metadata address must still be reported.
+        self.assertEqual(pc.problems(metadata_ip, []), [metadata_ip])
+        self.assertEqual(pc.problems("hub=" + metadata_ip, []), [metadata_ip])
+        # The opt-in exemption is exact-/32: another link-local address must still be flagged.
+        other_link_local = str(ipaddress.IPv4Address(0xA9FE0101))
+        self.assertEqual(pc.problems("at " + other_link_local, [], allow_metadata=True), [other_link_local])
+        # A nearby metadata-style suffix on another host is not covered either.
+        lookalike = str(ipaddress.IPv4Address(0xA9FEA9FD))
+        self.assertEqual(pc.problems("at " + lookalike, [], allow_metadata=True), [lookalike])
 
     def test_a_period_next_to_an_address_does_not_hide_it(self):
         # A sentence that ends on an address, or an ellipsis before one (#3924).
@@ -354,7 +406,7 @@ class ReservedDomainTests(unittest.TestCase):
             home = Path(temp)
             config = home / ".config/persona/config.json"
             config.parent.mkdir(parents=True)
-            config.write_text(json.dumps(values))
+            config.write_text(json.dumps(values), encoding="utf-8")
             with patch.object(pc, "HOME", str(home)), patch.object(pc, "ROOT", str(home)):
                 words, _ = pc.terms()
         for value in ["example.com", "relay.example.com", "https://relay.example.com:443/x", "foo.test", "bar.invalid",
@@ -382,8 +434,8 @@ class OrdinaryWordTests(unittest.TestCase):
                 home /= home_name
             directory = home / ".config/persona"
             directory.mkdir(parents=True)
-            (directory / "config.json").write_text(json.dumps(config))
-            (directory / "private-words.txt").write_text(words)
+            (directory / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            (directory / "private-words.txt").write_text(words, encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if k not in pc.CONFIG_ENV}
             env["XDG_CONFIG_HOME"] = str(home / ".config")
             with patch.object(pc, "HOME", str(home)), patch.object(pc, "ROOT", str(home)), \
@@ -451,6 +503,31 @@ class OrdinaryWordTests(unittest.TestCase):
         self.assertNotIn("/home/persona", sources)
         self.assertNotIn("/Users/persona", sources)
 
+    def test_the_shared_github_runner_account_home_is_not_private_inside_ci(self):
+        # #36079: prebuilt public frameworks embed the shared GitHub runner's
+        # macOS/Linux home paths from its public CI image. The account name is
+        # fixed and identical on every runner, not an operator value. Build the
+        # path literals by concatenation so the delta privacy guard (which scans
+        # new lines with the base scanner) does not mistake the public path for a leak.
+        mac_home = "/Users/" + "runner"
+        linux_home = "/home/" + "runner"
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            sources = self.scan({}, "", home_name="runner")[0]
+        self.assertNotIn(linux_home, sources)
+        self.assertNotIn(mac_home, sources)
+
+    def test_runner_account_home_is_still_private_off_ci(self):
+        # The CI-only exemption must not silence a developer machine whose account is
+        # also named the shared CI account.
+        mac_home = "/Users/" + "runner"
+        linux_home = "/home/" + "runner"
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+        with patch.dict(os.environ, env, clear=False):
+            os.environ.pop("GITHUB_ACTIONS", None)
+            sources = self.scan({}, "", home_name="runner")[0]
+        self.assertEqual(sources[linux_home], ["the home directory"])
+        self.assertEqual(sources[mac_home], ["the home directory"])
+
     def test_another_users_home_is_still_private(self):
         sources = self.scan({}, "", home_name="alice")[0]
         self.assertEqual(sources["/home/alice"], ["the home directory"])
@@ -481,8 +558,8 @@ class OrdinaryWordTests(unittest.TestCase):
 
     def test_public_default_and_fixture_profile_labels_are_generic(self):
         root = Path(pc.__file__).parent.parent
-        labels = pc.profile_labels((root / "scripts/persona_config.py").read_text(), "provisioning_profiles")
-        labels |= pc.profile_labels((root / "scripts/test/fixtures/deployment/persona_config.py.fixture").read_text(), "export_options")
+        labels = pc.profile_labels((root / "scripts/persona_config.py").read_text(encoding="utf-8"), "provisioning_profiles")
+        labels |= pc.profile_labels((root / "scripts/test/fixtures/deployment/persona_config.py.fixture").read_text(encoding="utf-8"), "export_options")
         self.assertIn("Persona Share App Store", labels)
         # The SiriKit extension's default, set only with app.siri_calls on (#9290): pinning it is as generic as the rest.
         self.assertIn("Persona Call Intents App Store", labels)
@@ -535,7 +612,7 @@ class OrdinaryWordTests(unittest.TestCase):
             root = Path(temp)
             script = root / "scripts/persona_config.py"
             script.parent.mkdir()
-            script.write_text('def provisioning_profiles(cfg):\n    profiles = {"app": "Published Profile"}\n')
+            script.write_text('def provisioning_profiles(cfg):\n    profiles = {"app": "Published Profile"}\n', encoding="utf-8")
 
             def git(*args):
                 return subprocess.run(["git", "-C", str(root), "-c", "core.hooksPath=/dev/null",
@@ -547,7 +624,7 @@ class OrdinaryWordTests(unittest.TestCase):
             git("add", "scripts/persona_config.py")
             git("commit", "-qm", "Public fixture")
             git("update-ref", "refs/remotes/origin/main", "HEAD")
-            script.write_text('def provisioning_profiles(cfg):\n    profiles = {"app": "Unpublished Profile"}\n')
+            script.write_text('def provisioning_profiles(cfg):\n    profiles = {"app": "Unpublished Profile"}\n', encoding="utf-8")
             try:
                 with patch.object(pc, "__file__", str(root / "scripts/privacy_check.py")):
                     pc.public_profile_labels.cache_clear()
@@ -601,8 +678,8 @@ class AppIdentifierTests(unittest.TestCase):
             home = Path(temp)
             directory = home / ".config/persona"
             directory.mkdir(parents=True)
-            (directory / "config.json").write_text(json.dumps(config))
-            (directory / "private-words.txt").write_text(words)
+            (directory / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            (directory / "private-words.txt").write_text(words, encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if k not in pc.CONFIG_ENV}
             env["XDG_CONFIG_HOME"] = str(home / ".config")
             with patch.object(pc, "HOME", str(home)), patch.object(pc, "ROOT", str(home)), \
@@ -740,14 +817,16 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.git("config", "core.autocrlf", "false")
         (self.repo / "scripts").mkdir()
         shutil.copy2(SCRIPTS / "privacy_check.py", self.repo / "scripts/privacy_check.py")
+        (self.repo / "scripts/ci").mkdir()
+        shutil.copy2(SCRIPTS / "ci/web_privacy_check.py", self.repo / "scripts/ci/web_privacy_check.py")
         shutil.copytree(SCRIPTS / "hooks", self.repo / "scripts/hooks")
-        (self.repo / "config.example.json").write_text("{}\n")
+        (self.repo / "config.example.json").write_text("{}\n", encoding="utf-8")
         self.git("add", "scripts", "config.example.json")
         self.lock = self.repo / "web/package-lock.json"
         self.lock.parent.mkdir()
 
     def run_command(self, *args, env=None):
-        return subprocess.run(args, cwd=self.repo, env=env or self.env, capture_output=True, text=True, timeout=30)
+        return subprocess.run(args, cwd=self.repo, env=env or self.env, capture_output=True, encoding="utf-8", timeout=30)
 
     def git(self, *args):
         result = self.run_command("git", *args)
@@ -756,7 +835,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         return result
 
     def write_lock(self, source=PUBLIC_URL):
-        self.lock.write_text(json.dumps(lockfile(source), indent=2) + "\n")
+        self.lock.write_text(json.dumps(lockfile(source), indent=2) + "\n", encoding="utf-8")
 
     def write_public_attribution_bundle(self, notice_text=None):
         ssh = self.repo / "harmony/native/ssh"
@@ -826,7 +905,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
                 "sha256": hashlib.sha256(html_bytes).hexdigest(),
             },
         }
-        manifest.write_text(json.dumps(manifest_data, sort_keys=True, indent=2) + "\n")
+        manifest.write_text(json.dumps(manifest_data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         return notice, manifest
 
     def scan(self, *args):
@@ -848,8 +927,8 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
 
     def test_full_scan_blocks_a_banned_name_in_content_and_path(self):
         name = "aster" + "-" + "gate"
-        (self.repo / "notes.md").write_text("Reads quotas from " + name.upper() + ".\n")
-        (self.repo / (name + ".txt")).write_text("plain\n")
+        (self.repo / "notes.md").write_text("Reads quotas from " + name.upper() + ".\n", encoding="utf-8")
+        (self.repo / (name + ".txt")).write_text("plain\n", encoding="utf-8")
         self.git("add", "notes.md", name + ".txt")
         result = self.scan()
         self.assertNotEqual(result.returncode, 0)
@@ -867,12 +946,12 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         # same way; what is derived from it with dots still does, and the report never carries the value.
         config = self.home / ".config/persona/config.json"
         config.parent.mkdir(parents=True)
-        config.write_text(json.dumps({"app": {"bundle_id": "com.someone.app"}}))
-        (self.repo / "signing.go").write_text('// defaults: com.someone.appd, com.someone.app-node\n')
+        config.write_text(json.dumps({"app": {"bundle_id": "com.someone.app"}}), encoding="utf-8")
+        (self.repo / "signing.go").write_text('// defaults: com.someone.appd, com.someone.app-node\n', encoding="utf-8")
         self.git("add", "signing.go")
         result = self.scan()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        (self.repo / "entitlements.txt").write_text("group.com.someone.app\n")
+        (self.repo / "entitlements.txt").write_text("group.com.someone.app\n", encoding="utf-8")
         self.git("add", "entitlements.txt")
         result = self.scan()
         self.assertNotEqual(result.returncode, 0)
@@ -886,19 +965,19 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"publish": {"site_url": "https://public-site.notexample.com",
                                                     "privacy_url": "https://privacy.notexample.com"},
-                                      "lan_host": "hub.notexample.com"}))
+                                      "lan_host": "hub.notexample.com"}), encoding="utf-8")
         for path in pc.PUBLIC_SITE_DOCS | {"site/public/index.html"}:
             target = self.repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("Install from https://public-site.notexample.com.\n")
+            target.write_text("Install from https://public-site.notexample.com.\n", encoding="utf-8")
         (self.repo / "notes.md").write_text(
-            "https://public-site.notexample.com https://privacy.notexample.com hub.notexample.com\n")
+            "https://public-site.notexample.com https://privacy.notexample.com hub.notexample.com\n", encoding="utf-8")
         (self.repo / "README.md").write_text(
-            (self.repo / "README.md").read_text() +
-            "Private privacy host: https://privacy.notexample.com; private hub: hub.notexample.com.\n")
+            (self.repo / "README.md").read_text(encoding="utf-8") +
+            "Private privacy host: https://privacy.notexample.com; private hub: hub.notexample.com.\n", encoding="utf-8")
         # A name that only starts with an allowed doc does not share its allowance (and carries no value itself, so
         # the report can name it without disclosing anything).
-        (self.repo / "README.md.bak").write_text("Install from https://public-site.notexample.com.\n")
+        (self.repo / "README.md.bak").write_text("Install from https://public-site.notexample.com.\n", encoding="utf-8")
         self.git("add", ".")
         result = self.scan()
         self.assertNotEqual(result.returncode, 0)
@@ -913,12 +992,12 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
     def test_config_loopback_is_not_flagged_but_private_ip_is(self):
         config = self.home / ".config/persona/config.json"
         config.parent.mkdir(parents=True)
-        config.write_text(json.dumps({"hub": {"url": "http://127.0.0.1:18660"}, "lan_host": PRIVATE_IP}))
-        (self.repo / "notes.md").write_text("The hub listens on 127.0.0.1:18660.\n")
+        config.write_text(json.dumps({"hub": {"url": "http://127.0.0.1:18660"}, "lan_host": PRIVATE_IP}), encoding="utf-8")
+        (self.repo / "notes.md").write_text("The hub listens on 127.0.0.1:18660.\n", encoding="utf-8")
         self.git("add", "notes.md")
         result = self.scan()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        (self.repo / "hosts.md").write_text("The other machine is " + PRIVATE_IP + ".\n")
+        (self.repo / "hosts.md").write_text("The other machine is " + PRIVATE_IP + ".\n", encoding="utf-8")
         self.git("add", "hosts.md")
         result = self.scan()
         self.assertNotEqual(result.returncode, 0)
@@ -929,12 +1008,12 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
 
     def test_local_notes_loopback_with_port_is_not_flagged_but_private_address_is(self):
         (self.repo / "CLAUDE.local.md").write_text("- `127.0.0.1:18661`\n- `http://127.0.0.1:18660`\n- `[::1]:18660`\n"
-                                                   "- `" + PRIVATE_IP + ":8080`\n")
-        (self.repo / "db.sh").write_text("# default: 127.0.0.1:18661, hub http://127.0.0.1:18660/admin, [::1]:18660\n")
+                                                   "- `" + PRIVATE_IP + ":8080`\n", encoding="utf-8")
+        (self.repo / "db.sh").write_text("# default: 127.0.0.1:18661, hub http://127.0.0.1:18660/admin, [::1]:18660\n", encoding="utf-8")
         self.git("add", "db.sh")
         result = self.scan()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        (self.repo / "hosts.md").write_text("The other machine is " + PRIVATE_IP + ":8080.\n")
+        (self.repo / "hosts.md").write_text("The other machine is " + PRIVATE_IP + ":8080.\n", encoding="utf-8")
         self.git("add", "hosts.md")
         result = self.scan()
         self.assertNotEqual(result.returncode, 0)
@@ -947,12 +1026,12 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         config = self.home / ".config/persona/config.json"
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"publish": {"site_url": "https://example.com"},
-                                      "app": {"push_relay": "relay.example.com"}, "lan_host": "hub.notexample.com"}))
-        (self.repo / "notes.md").write_text("Write to me@example.com; see https://example.com and relay.example.com.\n")
+                                      "app": {"push_relay": "relay.example.com"}, "lan_host": "hub.notexample.com"}), encoding="utf-8")
+        (self.repo / "notes.md").write_text("Write to me@example.com; see https://example.com and relay.example.com.\n", encoding="utf-8")
         self.git("add", "notes.md")
         result = self.scan()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        (self.repo / "hosts.md").write_text("The hub is hub.notexample.com.\n")
+        (self.repo / "hosts.md").write_text("The hub is hub.notexample.com.\n", encoding="utf-8")
         self.git("add", "hosts.md")
         result = self.scan()
         self.assertNotEqual(result.returncode, 0)
@@ -965,12 +1044,12 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         word = "attic"  # a made-up machine id that is an ordinary word (#1065)
         config = self.home / ".config/persona/config.json"
         config.parent.mkdir(parents=True)
-        config.write_text(json.dumps({"machines": [{"id": word, "ssh": word}], "lan_host": PRIVATE_IP}))
-        (self.repo / "node.go").write_text('attic := os.Getenv("PERSONA_ATTIC") // the attic machine\n')
-        (self.repo / "hosts.md").write_text("The other machine is " + PRIVATE_IP + ".\n")
+        config.write_text(json.dumps({"machines": [{"id": word, "ssh": word}], "lan_host": PRIVATE_IP}), encoding="utf-8")
+        (self.repo / "node.go").write_text('attic := os.Getenv("PERSONA_ATTIC") // the attic machine\n', encoding="utf-8")
+        (self.repo / "hosts.md").write_text("The other machine is " + PRIVATE_IP + ".\n", encoding="utf-8")
         self.git("add", "node.go", "hosts.md")
         message = self.repo / ".git/test-message"
-        message.write_text("Read the attic id from the environment\n")
+        message.write_text("Read the attic id from the environment\n", encoding="utf-8")
         result = self.scan("--message", str(message))
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
@@ -980,7 +1059,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.assertIn("!<word>", result.stderr)
         self.assertNotIn(word, output.lower())
         self.assertNotIn(PRIVATE_IP, output)
-        (self.home / ".config/persona/private-words.txt").write_text("!" + word + "\n!" + PRIVATE_IP + "\n")
+        (self.home / ".config/persona/private-words.txt").write_text("!" + word + "\n!" + PRIVATE_IP + "\n", encoding="utf-8")
         result = self.scan("--message", str(message))
         output = result.stdout + result.stderr
         self.assertNotIn("node.go", output)
@@ -1052,7 +1131,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.git("add", "web/package-lock.json")
         self.write_lock()
         message = self.repo / ".git/test-message"
-        message.write_text("Test dependency source\n")
+        message.write_text("Test dependency source\n", encoding="utf-8")
         result = self.run_command(str(self.repo / "scripts/hooks/commit-msg"), str(message))
         self.assert_blocked(result)
 
@@ -1062,7 +1141,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         words = self.home / ".config/persona/private-words.txt"
         words.parent.mkdir(parents=True)
         marker = "private-marker-example"
-        words.write_text(marker + "\n")
+        words.write_text(marker + "\n", encoding="utf-8")
         result = self.run_command("git", "commit", "-m", "Test " + marker)
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
@@ -1072,7 +1151,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
     def test_pinned_public_attribution_suppresses_only_email_pattern(self):
         words = self.home / ".config/persona/private-words.txt"
         words.parent.mkdir(parents=True)
-        words.write_text("secretbox\n")
+        words.write_text("secretbox\n", encoding="utf-8")
         notice, _ = self.write_public_attribution_bundle(
             "Copyright sample authors.\nContact: " + PUBLIC_ATTRIBUTION_EMAIL + "\nsecretbox at " + PRIVATE_IP + "\n")
         self.git("add", "harmony")
@@ -1088,7 +1167,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
     def test_changed_notice_bytes_do_not_receive_email_exemption(self):
         notice, _ = self.write_public_attribution_bundle()
         self.git("add", "harmony")
-        with notice.open("a") as source:
+        with notice.open("a", encoding="utf-8") as source:
             source.write("Contact: " + PUBLIC_ATTRIBUTION_EMAIL + "\n")
         self.git("add", str(notice.relative_to(self.repo)))
 
@@ -1101,21 +1180,21 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         _, manifest = self.write_public_attribution_bundle()
         outside = self.repo / "harmony/entry/src/main/ets/components/OutsideAttribution.ets"
         outside.parent.mkdir(parents=True, exist_ok=True)
-        outside.write_text("Contact: " + PUBLIC_ATTRIBUTION_EMAIL + "\n")
-        data = json.loads(manifest.read_text())
+        outside.write_text("Contact: " + PUBLIC_ATTRIBUTION_EMAIL + "\n", encoding="utf-8")
+        data = json.loads(manifest.read_text(encoding="utf-8"))
         data["notices"].append({
             "path": "harmony/entry/src/main/ets/components/OutsideAttribution.ets",
             "sha256": hashlib.sha256(outside.read_bytes()).hexdigest(),
         })
         data["notices"].sort(key=lambda item: item["path"])
-        manifest.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
+        manifest.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         self.git("add", "harmony")
 
         result = self.scan()
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OutsideAttribution.ets:1: email", result.stdout)
 
-        manifest.write_text("{ invalid json\n")
+        manifest.write_text("{ invalid json\n", encoding="utf-8")
         result = self.scan()
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("LICENSE-MIT:2: email", result.stdout)
@@ -1123,7 +1202,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
     def test_symlinked_notice_does_not_receive_email_exemption(self):
         notice, _ = self.write_public_attribution_bundle()
         external = self.root / PUBLIC_ATTRIBUTION_EMAIL
-        external.write_text("not a repository file\n")
+        external.write_text("not a repository file\n", encoding="utf-8")
         notice.unlink()
         notice.symlink_to(os.path.relpath(external, notice.parent))
         self.git("add", "-A")
@@ -1142,7 +1221,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.write_public_attribution_bundle(
             "Copyright sample authors.\nContact: " + PUBLIC_ATTRIBUTION_EMAIL + "\nUpdated attribution.\n")
         self.git("add", "harmony")
-        manifest.write_text("{ invalid worktree version\n")
+        manifest.write_text("{ invalid worktree version\n", encoding="utf-8")
 
         staged = self.scan("--staged")
         self.assertEqual(staged.returncode, 0, staged.stdout + staged.stderr)
@@ -1157,6 +1236,96 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.git("add", "web")
         result = self.run_command("npm", "--prefix", "web", "run", "prebuild")
         self.assert_blocked(result)
+
+
+@unittest.skipUnless(shutil.which("npm"), "npm unavailable")
+class WebPrebuildScopeTests(unittest.TestCase):
+    WORD = "sample-prebuild-marker"
+    run_command = PrivacyCheckIntegrationTests.run_command
+    git = PrivacyCheckIntegrationTests.git
+    scan = PrivacyCheckIntegrationTests.scan
+
+    def setUp(self):
+        PrivacyCheckIntegrationTests.setUp(self)
+        words = self.home / ".config/persona/private-words.txt"
+        words.parent.mkdir(parents=True)
+        words.write_text(self.WORD + "\n", encoding="utf-8")
+        web = self.repo / "web"
+        (web / "scripts").mkdir(parents=True)
+        shutil.copy2(SCRIPTS.parent / "web/package.json", web / "package.json")
+        # The real PAKE generator is irrelevant here: reaching this stub proves the privacy step let prebuild through.
+        (web / "scripts/build-pake.mjs").write_text(
+            "import { writeFileSync } from 'node:fs';\n"
+            "writeFileSync(new URL('../pake-ran', import.meta.url), 'ran');\n", encoding="utf-8")
+        (self.repo / "old.md").write_text("historical " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "old.md")
+        self.git("commit", "-q", "--no-verify", "-m", "base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "-b", "topic")
+        (self.repo / "new.md").write_text("clean current line\n", encoding="utf-8")
+        self.git("add", "new.md")
+        self.git("commit", "-q", "--no-verify", "-m", "clean change")
+
+    def prebuild(self, **env_updates):
+        env = dict(self.env)
+        for name in ("PRIVACY_CHECK_RANGE", "PRIVACY_GATE_RANGE", "PRIVACY_GATE", "CI_BASE_SHA"):
+            env.pop(name, None)
+        env.update(env_updates)
+        marker = self.repo / "web/pake-ran"
+        if marker.exists():
+            marker.unlink()
+        result = self.run_command("npm", "--prefix", "web", "run", "prebuild", env=env)
+        return result, marker.exists()
+
+    def assert_clean_and_reached_pake(self, result, reached):
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertTrue(reached, output)
+        self.assertNotIn("old.md", output)
+        self.assertNotIn(self.WORD, output)
+
+    def assert_blocked_before_pake(self, result, reached):
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("new.md:1: private value", result.stdout)
+        self.assertNotIn("old.md", output)
+        self.assertNotIn(self.WORD, output)
+        self.assertFalse(reached, output)
+
+    def test_clean_range_base_and_gate_ignore_unrelated_history(self):
+        result, reached = self.prebuild()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("old.md:1: private value", result.stdout)
+        self.assertFalse(reached)
+
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_clean_and_reached_pake(result, reached)
+
+        result, reached = self.prebuild(PRIVACY_GATE="pass")
+        self.assert_clean_and_reached_pake(result, reached)
+
+        base = self.git("rev-parse", "origin/main").stdout.strip()
+        result, reached = self.prebuild(CI_BASE_SHA=base)
+        self.assert_clean_and_reached_pake(result, reached)
+
+    def test_committed_hit_in_the_range_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("committed " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "new.md")
+        self.git("commit", "-q", "--no-verify", "-m", "private sample")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
+
+    def test_staged_hit_with_a_clean_worktree_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("staged " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "new.md")
+        (self.repo / "new.md").write_text("clean current line\n", encoding="utf-8")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
+
+    def test_unstaged_hit_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("unstaged " + self.WORD + "\n", encoding="utf-8")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
 
 
 class PublicAdministratorTests(unittest.TestCase):
@@ -1177,7 +1346,7 @@ class PublicAdministratorTests(unittest.TestCase):
         for path, text in self.REFERENCES.items():
             target = self.repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text)
+            target.write_text(text, encoding="utf-8")
         self.git("add", *self.REFERENCES)
         self.git("commit", "-qm", "Publish governance references")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -1190,7 +1359,7 @@ class PublicAdministratorTests(unittest.TestCase):
                                 "testers": [{"first_name": first_name}]}}
         if extra:
             config.update(extra)
-        self.config.write_text(json.dumps(config))
+        self.config.write_text(json.dumps(config), encoding="utf-8")
 
     run_command = PrivacyCheckIntegrationTests.run_command
     git = PrivacyCheckIntegrationTests.git
@@ -1208,7 +1377,7 @@ class PublicAdministratorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for path, text in self.REFERENCES.items():
             # Line numbers are not authority; exact governance text and path are.
-            (self.repo / path).write_text("\n" + text)
+            (self.repo / path).write_text("\n" + text, encoding="utf-8")
         self.git("add", *self.REFERENCES)
         result = self.scan("--staged")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1228,7 +1397,7 @@ class PublicAdministratorTests(unittest.TestCase):
         new_login = "new-admin"
         self.write_config(new_login)
         for path, text in self.REFERENCES.items():
-            (self.repo / path).write_text(text.replace(self.LOGIN, new_login))
+            (self.repo / path).write_text(text.replace(self.LOGIN, new_login), encoding="utf-8")
         self.git("add", *self.REFERENCES)
         for args in ((), ("--staged",)):
             with self.subTest(args=args):
@@ -1241,7 +1410,7 @@ class PublicAdministratorTests(unittest.TestCase):
         private_name = "PrivatePerson"
         self.write_config(private_name)
         for path, text in self.REFERENCES.items():
-            (self.repo / path).write_text(text.replace(self.LOGIN, private_name))
+            (self.repo / path).write_text(text.replace(self.LOGIN, private_name), encoding="utf-8")
         result = self.scan()
         self.assert_private(result)
         self.assertIn("5 hit(s)", result.stderr)
@@ -1254,11 +1423,11 @@ class PublicAdministratorTests(unittest.TestCase):
                 for changed in (text + "Private contact: " + self.LOGIN + "\n",
                                 text.splitlines()[0] + " " + self.LOGIN + "\n",
                                 text.upper()):
-                    target.write_text(changed)
+                    target.write_text(changed, encoding="utf-8")
                     self.assert_private(self.scan(), path)
-                target.write_text(text)
+                target.write_text(text, encoding="utf-8")
         # Even an exact approved line does not gain authority in an unrelated file.
-        (self.repo / "notes.txt").write_text(self.REFERENCES["CLAUDE.md"])
+        (self.repo / "notes.txt").write_text(self.REFERENCES["CLAUDE.md"], encoding="utf-8")
         self.git("add", "notes.txt")
         self.assert_private(self.scan(), "notes.txt")
 
@@ -1271,7 +1440,7 @@ class PublicAdministratorTests(unittest.TestCase):
         listed = self.home / ".config/persona/private-words.txt"
         for value in (self.LOGIN, self.LOGIN.upper()):
             with self.subTest(value=value):
-                listed.write_text(value + "\n")
+                listed.write_text(value + "\n", encoding="utf-8")
                 self.assert_private(self.scan())
 
     def test_other_private_words_on_an_authorized_line_are_not_hidden(self):
@@ -1282,18 +1451,18 @@ class PublicAdministratorTests(unittest.TestCase):
         self.assertNotIn("first_name", result.stdout)
 
     def test_only_published_template_lines_are_authorized(self):
-        (self.repo / "CLAUDE.md").write_text("Unrelated published text.\n")
+        (self.repo / "CLAUDE.md").write_text("Unrelated published text.\n", encoding="utf-8")
         self.git("-c", "core.hooksPath=", "commit", "-qam", "Remove one reference")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        (self.repo / "CLAUDE.md").write_text(self.REFERENCES["CLAUDE.md"])
+        (self.repo / "CLAUDE.md").write_text(self.REFERENCES["CLAUDE.md"], encoding="utf-8")
         self.assert_private(self.scan(), "CLAUDE.md")
 
     def test_messages_paths_and_range_snapshots_remain_private(self):
         message = self.repo / ".git/test-message"
-        message.write_text(self.REFERENCES["CLAUDE.md"])
+        message.write_text(self.REFERENCES["CLAUDE.md"], encoding="utf-8")
         self.assert_private(self.scan("--message", str(message)), "commit message")
         target = self.repo / (self.LOGIN + ".txt")
-        target.write_text("No personal content.\n")
+        target.write_text("No personal content.\n", encoding="utf-8")
         self.git("add", target.name)
         result = self.scan("--staged")
         self.assertNotEqual(result.returncode, 0)
@@ -1307,9 +1476,9 @@ class PublicAdministratorTests(unittest.TestCase):
 
     def test_staged_and_range_content_cannot_use_safe_worktree_as_authority(self):
         target = self.repo / "CLAUDE.md"
-        target.write_text(self.REFERENCES["CLAUDE.md"] + "Private contact: " + self.LOGIN + "\n")
+        target.write_text(self.REFERENCES["CLAUDE.md"] + "Private contact: " + self.LOGIN + "\n", encoding="utf-8")
         self.git("add", "CLAUDE.md")
-        target.write_text(self.REFERENCES["CLAUDE.md"])
+        target.write_text(self.REFERENCES["CLAUDE.md"], encoding="utf-8")
         self.assert_private(self.scan("--staged"), "CLAUDE.md")
         self.git("-c", "core.hooksPath=", "commit", "-qm", "Test private reference")
         self.assert_private(self.scan("--range", "origin/main..HEAD"), "CLAUDE.md")
@@ -1324,7 +1493,7 @@ class PublicAdministratorTests(unittest.TestCase):
         self.assert_private(self.scan("--staged"), "CLAUDE.md")
         self.git("-c", "core.hooksPath=", "commit", "-qm", "Test reference symlink")
         target.unlink()
-        target.write_text(self.REFERENCES["CLAUDE.md"])
+        target.write_text(self.REFERENCES["CLAUDE.md"], encoding="utf-8")
         self.assert_private(self.scan("--range", "origin/main..HEAD"), "CLAUDE.md")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         # Even a published symlink is not prose authority for the regular worktree file.
@@ -1332,7 +1501,7 @@ class PublicAdministratorTests(unittest.TestCase):
 
     def test_ambiguous_published_owner_does_not_authorize_any_reference(self):
         target = self.repo / ".github/CODEOWNERS"
-        target.write_text(self.REFERENCES[".github/CODEOWNERS"].rstrip("\n") + " @another-admin\n")
+        target.write_text(self.REFERENCES[".github/CODEOWNERS"].rstrip("\n") + " @another-admin\n", encoding="utf-8")
         self.git("-c", "core.hooksPath=", "commit", "-qam", "Test multiple owners")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.assert_private(self.scan())
@@ -1343,7 +1512,7 @@ class PublicAdministratorTests(unittest.TestCase):
                           + "# BEGIN persona-core (generated from schema/core-paths.txt by scripts/hooks/codeowners.py; do not edit)\n"
                           + "/.github/CODEOWNERS @reviewer-one\n"
                           + "/server/ @reviewer-one @reviewer-two\n"
-                          + "# END persona-core\n")
+                          + "# END persona-core\n", encoding="utf-8")
         self.git("-c", "core.hooksPath=", "commit", "-qam", "Test generated owner block")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         result = self.scan()
@@ -1351,7 +1520,7 @@ class PublicAdministratorTests(unittest.TestCase):
 
     def test_two_published_reference_lines_authorize_nothing(self):
         target = self.repo / ".github/CODEOWNERS"
-        target.write_text(self.REFERENCES[".github/CODEOWNERS"] + "/docs/SUPER_RULES.md @another-admin\n")
+        target.write_text(self.REFERENCES[".github/CODEOWNERS"] + "/docs/SUPER_RULES.md @another-admin\n", encoding="utf-8")
         self.git("-c", "core.hooksPath=", "commit", "-qam", "Test conflicting reference lines")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.assert_private(self.scan())
@@ -1377,8 +1546,8 @@ class WhatGitRecordsTests(unittest.TestCase):
         PrivacyCheckIntegrationTests.setUp(self)
         words = self.home / ".config/persona/private-words.txt"
         words.parent.mkdir(parents=True)
-        words.write_text("secretbox\n")
-        (self.repo / "link.md").write_text("a plain note\n")
+        words.write_text("secretbox\n", encoding="utf-8")
+        (self.repo / "link.md").write_text("a plain note\n", encoding="utf-8")
         self.git("add", "link.md")
         self.git("commit", "-q", "--no-verify", "-m", "base")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -1403,7 +1572,7 @@ class WhatGitRecordsTests(unittest.TestCase):
         self.assert_hit(self.scan(), "new-link:1")
 
     def test_tracked_scan_does_not_read_the_file_a_link_points_to(self):
-        (self.root / "outside.md").write_text("runs on secretbox\n")
+        (self.root / "outside.md").write_text("runs on secretbox\n", encoding="utf-8")
         os.symlink("../outside.md", self.repo / "out-link")
         self.git("add", "out-link")
         result = self.scan()
@@ -1411,8 +1580,8 @@ class WhatGitRecordsTests(unittest.TestCase):
 
     def test_tracked_scan_reads_files_missing_from_the_worktree(self):
         (self.repo / "docs").mkdir()
-        (self.repo / "docs/note.md").write_text("runs on secretbox\n")
-        (self.repo / "gone.md").write_text("tested on secretbox\n")
+        (self.repo / "docs/note.md").write_text("runs on secretbox\n", encoding="utf-8")
+        (self.repo / "gone.md").write_text("tested on secretbox\n", encoding="utf-8")
         self.git("add", "docs/note.md", "gone.md")
         self.git("commit", "-q", "--no-verify", "-m", "notes")
         self.git("sparse-checkout", "set", "--no-cone", "/scripts/", "/config.example.json", "/link.md", "/gone.md")
@@ -1435,8 +1604,8 @@ class RangeAndPushTests(unittest.TestCase):
         PrivacyCheckIntegrationTests.setUp(self)
         words = self.home / ".config/persona/private-words.txt"
         words.parent.mkdir(parents=True)
-        words.write_text("secretbox\n")
-        (self.repo / "old.md").write_text("an old note about secretbox\n")  # on master already: not this branch's doing
+        words.write_text("secretbox\n", encoding="utf-8")
+        (self.repo / "old.md").write_text("an old note about secretbox\n", encoding="utf-8")  # on master already: not this branch's doing
         self.git("add", "old.md")
         self.git("commit", "-q", "--no-verify", "-m", "base")
         self.git("branch", "-M", "master")
@@ -1444,7 +1613,7 @@ class RangeAndPushTests(unittest.TestCase):
         self.git("checkout", "-q", "-b", "topic")
 
     def commit(self, name, text, message="change"):
-        (self.repo / name).write_text(text)
+        (self.repo / name).write_text(text, encoding="utf-8")
         self.git("add", name)
         self.git("commit", "-q", "--no-verify", "-m", message)
 
@@ -1461,8 +1630,22 @@ class RangeAndPushTests(unittest.TestCase):
 
     def test_range_reads_the_head_not_the_worktree(self):
         self.commit("new.md", "runs on secretbox\n")
-        (self.repo / "new.md").write_text("fixed locally, not committed\n")
+        (self.repo / "new.md").write_text("fixed locally, not committed\n", encoding="utf-8")
         self.assertNotEqual(self.scan("--range", "origin/master..HEAD").returncode, 0)
+
+    def test_unstaged_and_staged_cover_separate_parts_of_the_worktree(self):
+        with (self.repo / "old.md").open("a", encoding="utf-8") as source:
+            source.write("another secretbox line\n")
+        result = self.scan("--unstaged")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("old.md:2: private value", result.stdout)
+        self.assertNotIn("old.md:1:", result.stdout)
+        self.git("add", "old.md")
+        self.assertEqual(self.scan("--unstaged").returncode, 0)
+        staged = self.scan("--staged")
+        self.assertNotEqual(staged.returncode, 0)
+        self.assertIn("old.md:2: private value", staged.stdout)
+        self.assertNotIn("old.md:1:", staged.stdout)
 
     def test_range_scans_commit_messages(self):
         self.commit("clean.md", "nothing private here\n", message="tested on secretbox")
@@ -1594,9 +1777,9 @@ class RangeAndPushTests(unittest.TestCase):
     def orphan(self, branch, text, message="screenshots"):
         """A one-commit branch holding only shot.md, sharing no history with the others (a PR's screenshot branch)."""
         blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=text, cwd=self.repo, env=self.env,
-                              capture_output=True, text=True, check=True).stdout.strip()
+                              capture_output=True, encoding="utf-8", check=True).stdout.strip()
         tree = subprocess.run(["git", "mktree"], input="100644 blob %s\tshot.md\n" % blob, cwd=self.repo, env=self.env,
-                              capture_output=True, text=True, check=True).stdout.strip()
+                              capture_output=True, encoding="utf-8", check=True).stdout.strip()
         commit = self.git("commit-tree", tree, "-m", message).stdout.strip()
         self.git("update-ref", "refs/heads/" + branch, commit)
         return commit
@@ -1708,16 +1891,16 @@ class StagedScanTestBase(unittest.TestCase):
         PrivacyCheckIntegrationTests.setUp(self)
         words = self.home / ".config/persona/private-words.txt"
         words.parent.mkdir(parents=True)
-        words.write_text("secretbox\n")
-        (self.repo / "shared.md").write_text("first line\nsecond line\nthird line\n")
-        (self.repo / "plain.md").write_text("a plain note\n")
+        words.write_text("secretbox\n", encoding="utf-8")
+        (self.repo / "shared.md").write_text("first line\nsecond line\nthird line\n", encoding="utf-8")
+        (self.repo / "plain.md").write_text("a plain note\n", encoding="utf-8")
         self.git("add", "shared.md", "plain.md")
         self.git("commit", "-q", "--no-verify", "-m", "base")
         self.git("branch", "-M", "master")
         self.git("checkout", "-q", "-b", "topic")
 
     def commit(self, name, text, message="change"):
-        (self.repo / name).write_text(text)
+        (self.repo / name).write_text(text, encoding="utf-8")
         self.git("add", name)
         self.git("commit", "-q", "--no-verify", "-m", message)
 
@@ -1764,7 +1947,7 @@ class MergeStagedTests(StagedScanTestBase):
         self.commit("shared.md", "first line, topic edit\nsecond line\nthird line\n")
         self.upstream("shared.md", "first line\nsecond line\nthird line on secretbox\n")
         self.merge()
-        self.assertEqual((self.repo / "shared.md").read_text(),
+        self.assertEqual((self.repo / "shared.md").read_text(encoding="utf-8"),
                          "first line, topic edit\nsecond line\nthird line on secretbox\n")
         self.assert_clean(self.scan("--staged"))
 
@@ -1789,16 +1972,16 @@ class MergeStagedTests(StagedScanTestBase):
         self.assertTrue(self.git("rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip())
 
     def commit_resolution(self, text):
-        (self.repo / "shared.md").write_text(text)
+        (self.repo / "shared.md").write_text(text, encoding="utf-8")
         self.git("add", "shared.md")
 
     def test_a_file_changed_or_added_while_merging_fails(self):
         self.upstream("upstream.md", "published upstream on secretbox\n")
         self.merge()
-        (self.repo / "plain.md").write_text("a plain note\nedited during the merge on secretbox\n")
-        (self.repo / "added.md").write_text("clean\nadded during the merge on secretbox\n")
-        (self.repo / "secretbox.md").write_text("clean text, listed name\n")
-        (self.repo / "upstream.md").write_text("published upstream on secretbox\nand secretbox again\n")
+        (self.repo / "plain.md").write_text("a plain note\nedited during the merge on secretbox\n", encoding="utf-8")
+        (self.repo / "added.md").write_text("clean\nadded during the merge on secretbox\n", encoding="utf-8")
+        (self.repo / "secretbox.md").write_text("clean text, listed name\n", encoding="utf-8")
+        (self.repo / "upstream.md").write_text("published upstream on secretbox\nand secretbox again\n", encoding="utf-8")
         self.git("add", "plain.md", "added.md", "secretbox.md", "upstream.md")
         result = self.scan("--staged")
         self.assert_hits(result, "plain.md:2", "added.md:2", "secretbox.md:path", "upstream.md:2")
@@ -1814,9 +1997,9 @@ class MergeStagedTests(StagedScanTestBase):
         self.commit("moved.md", "\n".join(["line 1 upstream on secretbox"] + body[1:]) + "\n", message="upstream edit")
         self.git("checkout", "-q", "topic")
         self.merge()
-        self.assertEqual((self.repo / "moved.md").read_text().splitlines()[-1], "topic addition")
+        self.assertEqual((self.repo / "moved.md").read_text(encoding="utf-8").splitlines()[-1], "topic addition")
         self.assert_clean(self.scan("--staged"))
-        (self.repo / "moved.md").write_text((self.repo / "moved.md").read_text() + "last line on secretbox\n")
+        (self.repo / "moved.md").write_text((self.repo / "moved.md").read_text(encoding="utf-8") + "last line on secretbox\n", encoding="utf-8")
         self.git("add", "moved.md")
         self.assert_hits(self.scan("--staged"), "moved.md:12")
 
@@ -1826,16 +2009,16 @@ class MergeStagedTests(StagedScanTestBase):
         self.upstream("upstream.md", "published upstream on secretbox\n")
         result = self.run_command("git", "merge", "--no-commit", "--no-ff", "master", "other")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(len((self.repo / ".git/MERGE_HEAD").read_text().split()), 2)
+        self.assertEqual(len((self.repo / ".git/MERGE_HEAD").read_text(encoding="utf-8").split()), 2)
         self.assert_clean(self.scan("--staged"))
-        (self.repo / "other.md").write_text("from another branch on secretbox\nplus secretbox\n")
+        (self.repo / "other.md").write_text("from another branch on secretbox\nplus secretbox\n", encoding="utf-8")
         self.git("add", "other.md")
         self.assert_hits(self.scan("--staged"), "other.md:2")
 
     def test_an_unreadable_merge_state_fails_closed(self):
         self.upstream("upstream.md", "clean\n")
         self.merge()
-        (self.repo / ".git/MERGE_HEAD").write_text("not a commit\n")
+        (self.repo / ".git/MERGE_HEAD").write_text("not a commit\n", encoding="utf-8")
         result = self.scan("--staged")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scan did not complete", result.stderr)
@@ -1854,17 +2037,17 @@ class MessageTests(unittest.TestCase):
         self.git("rm", "-qf", "scripts/hooks/pre-commit")  # only commit-msg: the staged content is clean
         words = self.home / ".config/persona/private-words.txt"
         words.parent.mkdir(parents=True)
-        words.write_text("secretbox\n")
-        (self.repo / "old.md").write_text("an old note about secretbox\n")
+        words.write_text("secretbox\n", encoding="utf-8")
+        (self.repo / "old.md").write_text("an old note about secretbox\n", encoding="utf-8")
         self.git("add", "old.md")
         self.git("commit", "-q", "--no-verify", "-m", "base")
         self.git("checkout", "-q", "-b", "secretbox-cleanup")  # the status comments name the branch
-        (self.repo / "secretbox-notes.txt").write_text("untracked\n")  # and untracked files
-        (self.repo / "old.md").write_text("an old note\n")  # takes the value out: `commit -v` shows it in its diff
+        (self.repo / "secretbox-notes.txt").write_text("untracked\n", encoding="utf-8")  # and untracked files
+        (self.repo / "old.md").write_text("an old note\n", encoding="utf-8")  # takes the value out: `commit -v` shows it in its diff
         self.git("add", "old.md")
         # An editor that puts a title above what git wrote into the message file.
         self.editor = self.root / "editor.sh"
-        self.editor.write_text('#!/bin/sh\n{ printf "%s\\n" "$TITLE"; cat "$1"; } > "$1.new" && mv "$1.new" "$1"\n')
+        self.editor.write_text('#!/bin/sh\n{ printf "%s\\n" "$TITLE"; cat "$1"; } > "$1.new" && mv "$1.new" "$1"\n', encoding="utf-8")
         self.editor.chmod(0o755)
 
     def commit(self, *args, title=None, editor=None):
@@ -1887,13 +2070,13 @@ class MessageTests(unittest.TestCase):
 
     def test_message_checks_every_line_of_a_pr_body(self):
         body = self.root / "pr.txt"
-        body.write_text("fix: a clean title\n\n## Summary on secretbox\n\n- clean\n")
+        body.write_text("fix: a clean title\n\n## Summary on secretbox\n\n- clean\n", encoding="utf-8")
         self.assert_refused(self.scan("--message", str(body)), 3)
 
     def test_hook_checks_the_hash_lines_that_m_records(self):
         self.assert_refused(self.commit("-m", "fix: a clean title", "-m", "## Tested on secretbox"), 3)
         body = self.root / "message.txt"
-        body.write_text("fix: a clean title\n\n# Tested on secretbox\n")
+        body.write_text("fix: a clean title\n\n# Tested on secretbox\n", encoding="utf-8")
         self.assert_refused(self.commit("-F", str(body)), 3)
 
     def test_hook_skips_what_git_drops_after_the_editor(self):
@@ -1923,7 +2106,7 @@ class MessageTests(unittest.TestCase):
         self.assert_refused(self.commit(title="fix: a clean title\r# tested on secretbox"), 1)
         crlf = self.root / "crlf-editor.sh"
         crlf.write_text('#!/bin/sh\n{ printf "%s\\n" "$TITLE"; cat "$1"; } | awk \'{ printf "%s\\r\\n", $0 }\' > "$1.new"'
-                        ' && mv "$1.new" "$1"\n')
+                        ' && mv "$1.new" "$1"\n', encoding="utf-8")
         crlf.chmod(0o755)
         self.assert_refused(self.commit("-v", title="fix: a clean title", editor=crlf))
 
@@ -1971,7 +2154,7 @@ class GitBatchTests(unittest.TestCase):
         script = stand_in / "git"
         script.write_text("#!/bin/sh\ncat=\nfor a in \"$@\"; do\n  [ \"$a\" = cat-file ] && cat=1\n"
                           "  if [ -n \"$cat\" ] && [ \"$a\" = -z ]; then echo \"error: unknown switch \\`z'\" >&2; exit 129; fi\n"
-                          f"done\nexec '{real}' \"$@\"\n")
+                          f"done\nexec '{real}' \"$@\"\n", encoding="utf-8")
         script.chmod(0o755)
         return str(stand_in) + os.pathsep + os.environ.get("PATH", "")
 
@@ -2016,7 +2199,7 @@ class GitBatchTests(unittest.TestCase):
     def test_commit_and_merge_scans_complete_with_git_without_cat_file_z(self):
         # the pre-commit hook's --staged scan and merge-pr.sh's --range scan both read the objects in one batch
         env = dict(self.env, PATH=self.old_git_path())
-        (self.repo / "next.md").write_text("next\n")
+        (self.repo / "next.md").write_text("next\n", encoding="utf-8")
         self.git("add", "next.md")
         for args in (("--staged",), ("--range", "HEAD~1..HEAD")):
             if args[0] == "--range":

@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { conversationSwitchState } from "../../lib/conversation-switch";
-import { requestModelPicker } from "../../lib/model-switch";
+import { requestModelPicker, type ModelPickerIntent } from "../../lib/model-switch";
+import { resolveAgyEffortVariant } from "../../lib/model-variant-groups";
+import { openNewAgent } from "../../lib/new-agent";
+import { executionMachineId } from "../../lib/mesh";
 import type { Session } from "../../lib/types";
 import { Button } from "../../ui/atoms";
 import { ErrorNotice } from "../../ui/ErrorNotice";
@@ -16,6 +19,13 @@ export function AgyQuotaNotice({ session, assistant, limit, canPick, onDismiss }
 }) {
   const { machine_id: machine, session_id: id, manager } = session;
   const [pending, setPending] = useState(false);
+  const switchAccount = () => {
+    const model = session.model_pick?.model || session.requested_model || session.model;
+    const intent: ModelPickerIntent = { intent: "switch-account", launcher: session.launcher || "agy",
+      model: resolveAgyEffortVariant(model, session.model_pick?.effort) ?? model };
+    if (assistant) requestModelPicker(assistantPickerKey(machine, id), intent);
+    else openNewAgent({ machineId: executionMachineId(session), cwd: session.current_cwd || session.cwd, accountIntent: intent });
+  };
   useEffect(() => {
     if (!assistant) return;
     const controller = new AbortController();
@@ -37,8 +47,8 @@ export function AgyQuotaNotice({ session, assistant, limit, canPick, onDismiss }
       message={limit || t("chat-chatview.agy_quota_reached", { launcher: session.launcher ?? "agy" })}
       description={pending ? t("chat-chatview.agy_handoff_pending") : undefined}
       actions={canPick && !pending ? (
-        <Button onClick={() => requestModelPicker(assistant ? assistantPickerKey(machine, id) : `${machine}/${id}`)}>
-          {t("chat-chatview.agy_switch_account")}
+        <Button onClick={switchAccount}>
+          {assistant ? t("chat-chatview.agy_switch_account") : t("agy-profiles.new_chat")}
         </Button>
       ) : undefined}
     />

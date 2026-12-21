@@ -23,6 +23,8 @@ struct ShellHome: View {
     var onTokenUsage: (() -> Void)? = nil
     var resend: () -> Void = {}
     var delete: () -> Void = {}
+    /// The composer's phone icon opens the conversation for a call (docs/assistant/voice.md 6.14).
+    var call: StarterCall? = nil
     var send: (String, [ImagePayload]) -> Void
     @State private var room = NeedsRoom()
     @State private var route: ReadinessRoute?
@@ -31,6 +33,9 @@ struct ShellHome: View {
     /// The page the @ list opens over: no more than 40% of it, nor more than it leaves besides the top bar and the
     /// footer (`MentionMenu.cap`).
     @State private var listRoom = PageMentionRoom()
+
+    /// A start under way on Persona's page (a call's too, `AssistantStarts`): nothing else starts until it settles.
+    private var starting: Bool { model.assistantStarts.busy(model.api?.group ?? "") }
 
     /// How far the welcome fades out over Needs You and the composer, rather than being cut off at their edge.
     fileprivate static let fade = Theme.Space.xl
@@ -46,7 +51,7 @@ struct ShellHome: View {
     var body: some View {
         ScrollView {
             if let pending {
-                FirstMessagePending(pending: pending, name: model.assistantShownName, shell: true, resend: resend, delete: delete)
+                FirstMessagePending(pending: pending, name: model.assistantShownName, shell: true, resendable: !starting, resend: resend, delete: delete)
                     // The page's height inside its margins, the message at its bottom (a long one runs up out of it, as the
                     // chat shows its newest end).
                     .containerRelativeFrame(.vertical, alignment: .bottom)
@@ -58,6 +63,7 @@ struct ShellHome: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xl) {
                     // Its errors stay over the composer, where the send was.
                     AssistantWelcome(send: send, openHelp: { route = .help($0, machine: nil) }, onTokenUsage: onTokenUsage, cardRows: 2)
+                        .disabled(starting) // its suggestions start a conversation too
                 }
                 .padding(.horizontal, Theme.Space.l)
                 .frame(maxWidth: ChatView.readableWidth)
@@ -90,9 +96,13 @@ struct ShellHome: View {
                 if pending == nil, !mentionOpen, !cleared {
                     ShellNeedsYou(maxHeight: room.needs(withError: shownError != nil, top: AssistantTopBar.room(railEdge)), openInbox: openInbox).shellScaled()
                 }
+                // A call's start holds the page (the call was hung up, or minimised): say why it waits (#31254).
+                if StarterOpeningLine.shows(starting: starting, pending: pending != nil, call: call, voice: model.voice) {
+                    StarterOpeningLine()
+                }
                 if let m = model.assistantManagerOffline { ManagerOfflineNote(manager: m) }
-                StarterComposer(disabled: pending != nil || model.assistantManagerOffline != nil, shell: StarterComposer.ShellModes(launcher: $launcher, launcherModel: $launcherModel, mode: $mode, effort: $effort),
-                                gate: model.readinessGate(route: $route), offersClear: cleared && pending == nil, send: send)
+                StarterComposer(disabled: pending != nil || starting || model.assistantManagerOffline != nil, shell: StarterComposer.ShellModes(launcher: $launcher, launcherModel: $launcherModel, mode: $mode, effort: $effort),
+                                gate: model.readinessGate(route: $route), offersClear: cleared && pending == nil, call: call, send: send)
                     .environment(\.mentionRoom, listRoom)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room.composerAtRest($0, typeSize: typeSize) }
                     .onPreferenceChange(MentionMenuOpen.self) { open in withAnimation(Theme.Motion.standard) { mentionOpen = open } }
@@ -188,6 +198,27 @@ private struct AtMostHeight: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, proposal: offer(width: bounds.width))
+    }
+}
+
+/// Over the new conversation's composer while a call's start holds Persona's page and nothing else says so (#31254): the
+/// call was hung up, minimised, or its "Calling…" row went, and the hub is still opening the conversation. The composer,
+/// the suggestions, Resend and the phone icon wait until it settles; the line is the chat's own typing line, so it
+/// reads as the page working, not as an error.
+struct StarterOpeningLine: View {
+    /// Whether the page shows it: a start holds the page and no first message stands in for it, and no "Calling…" row
+    /// (the iPad's voice chat dialing from the page) already says the conversation is opening.
+    static func shows(starting: Bool, pending: Bool, call: StarterCall?, voice: (any ConversationVoice)?) -> Bool {
+        guard starting, !pending else { return false }
+        guard let call, let voice else { return true }
+        return voice.starterDialing(page: call.page) == nil
+    }
+
+    var body: some View {
+        TypingIndicator(text: String(localized: "Opening the conversation…"))
+            .padding(.horizontal, Theme.Space.s)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("starter-opening")
     }
 }
 

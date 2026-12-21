@@ -56,6 +56,9 @@ type RecapTarget struct {
 	Fails    int       `json:"fails,omitempty"`
 	Timeouts int       `json:"timeouts,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitzero"`
+	// Silent marks an extension-requested text refresh that must not arm a new historical/next-day push. An already
+	// waiting normal evening push is independent and still fires.
+	Silent bool `json:"silent,omitempty"`
 }
 
 // DayRecap is recap.json, and detail.recap of GET /api/v1/kb/recordings/{id}: times are seconds since the recording's

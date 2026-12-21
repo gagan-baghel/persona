@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build (linux || darwin) && (!node_shard || node_assistant)
 
 package node
 
@@ -86,7 +86,7 @@ func TestPreparedCodexSessionSendReusesWriter(t *testing.T) {
 	n, trace, cwd := lockingCodexAssistant(t)
 	id := prepareClearSegment(t, n, "codex", cwd, "gpt-5")
 	n.mu.Lock()
-	prepared := n.procs[id]
+	prepared := n.processes.Session(id)
 	n.mu.Unlock()
 	if prepared == nil || !prepared.alive() {
 		t.Fatal("preparation did not leave a live writer")
@@ -101,7 +101,7 @@ func TestPreparedCodexSessionSendReusesWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	current := n.procs[id]
+	current := n.processes.Session(id)
 	n.mu.Unlock()
 	if current != prepared || !prepared.alive() {
 		t.Fatal("the first input replaced the prepared writer")
@@ -128,7 +128,7 @@ func TestCodexAssistantRestartWaitsForWriter(t *testing.T) {
 		t.Fatalf("app-server did not open the test writer: %v", err)
 	}
 	n.mu.Lock()
-	old := n.procs[id]
+	old := n.processes.Session(id)
 	n.mu.Unlock()
 	waitFor(t, "Codex first turn to finish", func() bool {
 		old.mu.Lock()
@@ -170,7 +170,7 @@ func TestCodexAssistantRestartWaitsForWriter(t *testing.T) {
 		t.Fatal("restart did not finish after writer release")
 	}
 	n.mu.Lock()
-	next := n.procs[id]
+	next := n.processes.Session(id)
 	n.mu.Unlock()
 	if next == nil || next.runner.conv == old.runner.conv {
 		t.Fatal("configuration change did not start a new runner with a distinct process name")
@@ -197,7 +197,7 @@ func testCodexAssistantExternalWriterIsRefused(t *testing.T, method string) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	old := n.procs[id]
+	old := n.processes.Session(id)
 	n.mu.Unlock()
 	n.stopAssistant(id)
 	select {

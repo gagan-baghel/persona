@@ -296,13 +296,6 @@ func TestPermissionModeLaunchPropagationAndPrecedence(t *testing.T) {
 			t.Fatalf("guest session received permission_mode: sess=%q send=%v", sess.PermissionMode, f.sends[len(f.sends)-1])
 		}
 
-		// Ongoing supervisor message (backgroundModel) must NOT inject permission_mode
-		msg := map[string]any{"session_id": "bg-1", "text": "update"}
-		s.backgroundModel(ctx, msg)
-		if _, has := msg["permission_mode"]; has {
-			t.Fatalf("backgroundModel injected permission_mode into existing chat: %v", msg)
-		}
-
 		// Scheduled task inherits assistant permission_mode unless task explicitly sets PermissionMode
 		ex, err := s.schedule().TaskExecution(ctx, schedule.Task{ID: "t1"}, false, ModelBinding{Provider: "launcher.claude", PermissionMode: "acceptEdits"})
 		if err != nil || ex.PermissionMode != "acceptEdits" {

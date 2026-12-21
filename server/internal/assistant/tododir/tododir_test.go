@@ -104,7 +104,7 @@ func TestPlanSupervisionMoveAndOwnershipNotes(t *testing.T) {
 	if _, err := PlanSupervisionMove("lead2", "conv1", ledByLead1, strPtr("lead2"), isMain, isLeader, describe, checkTarget); err == nil || !strings.Contains(err.Error(), "only that supervisor, the main conversation, or the owner can move it") {
 		t.Fatalf("lead stealing other lead task: %v", err)
 	}
-	if _, err := PlanSupervisionMove("side1", "conv1", supervised, strPtr("lead1"), isMain, isLeader, describe, checkTarget); err == nil || !strings.Contains(err.Error(), "only the main conversation or a direction's lead transfers supervision") {
+	if _, err := PlanSupervisionMove("side1", "conv1", supervised, strPtr("lead1"), isMain, isLeader, describe, checkTarget); err == nil || !strings.Contains(err.Error(), "only the main conversation or a supervisor transfers supervision") {
 		t.Fatalf("side conversation transfer: %v", err)
 	}
 	ownerTodo := NewTodoRef("t3", "Personal", "", "lead1", "", "", true, false)

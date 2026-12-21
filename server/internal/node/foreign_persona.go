@@ -1,7 +1,6 @@
 package node
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -62,35 +62,7 @@ func (c *listHomeAlias) resolve(home string, now time.Time, lookup func(string) 
 }
 
 func ownPersonaWithHome(home, homeReal string, pass *codexListPass, fold bool, dataDirs ...string) ownPersona {
-	var bases []string
-	add := func(dir string) {
-		if dir == "" || !filepath.IsAbs(dir) {
-			return
-		}
-		dir = filepath.Clean(dir)
-		for _, have := range bases {
-			if have == dir {
-				return
-			}
-		}
-		bases = append(bases, dir)
-	}
-	for _, dir := range dataDirs {
-		add(dir)
-	}
-	if home != "" {
-		add(filepath.Join(home, ".persona"))
-		add(filepath.Join(home, compat.StateDir))
-		if homeReal != "" {
-			add(filepath.Join(homeReal, ".persona"))
-			add(filepath.Join(homeReal, compat.StateDir))
-		}
-	}
-	for _, dir := range append([]string(nil), bases...) {
-		if real, err := pass.evalSymlinks(dir); err == nil {
-			add(real)
-		}
-	}
+	bases := localpath.DataDirs(home, homeReal, pass.evalSymlinks, dataDirs...)
 	o := ownPersona{dirs: bases, projects: map[string]bool{}}
 	o.guestProjects = make([]string, 0, len(bases))
 	o.meetingProjects = make([]string, 0, len(bases))
@@ -161,27 +133,7 @@ func (o ownPersona) assistantProject(base string) bool {
 	return false
 }
 
-// holds: path is in this node's data directory (or is it), under any spelling of it, its links followed when the
-// written path is not.
-func (o ownPersona) holds(path string) bool {
-	if path == "" || !filepath.IsAbs(path) {
-		return false
-	}
-	if o.holdsClean(filepath.Clean(path)) {
-		return true
-	}
-	real, err := filepath.EvalSymlinks(path)
-	return err == nil && o.holdsClean(real)
-}
-
-func (o ownPersona) holdsClean(path string) bool {
-	for _, dir := range o.dirs {
-		if path == dir || strings.HasPrefix(path, dir+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
-}
+func (o ownPersona) holds(path string) bool { return localpath.InDataDirs(path, o.dirs) }
 
 // mayBePersonaDir is the cheap test every row of a list goes through before personaShapedDir: the shape needs a state
 // directory (.persona or the former name) in the path, or a meeting room's guest-meeting. It allocates nothing.
@@ -220,7 +172,7 @@ func (n *Node) ownsSessionRecord(id string) bool {
 		return false
 	}
 	n.mu.Lock()
-	_, running := n.procs[id]
+	running := n.processes.Has(id)
 	n.mu.Unlock()
 	if running || n.keptSessions()[id] {
 		return true
@@ -238,22 +190,8 @@ func (n *Node) ownsSessionRecord(id string) bool {
 	return false
 }
 
-// otherPersonaProfile: dir is a private Claude Code profile of another Persona's data directory
-// (<data dir>/profiles/<launcher>, assistantConfigDir) seen through its claudes or remembered by the hub: its
-// conversations are that Persona's, so this node neither looks in it nor reports it. own is asked only for a
-// profiles directory.
 func otherPersonaProfile(dir string, own func() ownPersona) bool {
-	clean := filepath.Clean(dir)
-	profiles := filepath.Dir(clean)
-	if filepath.Base(profiles) != "profiles" || own().holds(clean) {
-		return false
-	}
-	data := filepath.Dir(profiles)
-	if compat.IsStateDir(filepath.Base(data)) {
-		return true
-	}
-	_, err := os.Stat(filepath.Join(data, "machine-uid")) // every node's data directory has one
-	return err == nil
+	return localpath.OtherProfile(dir, func(path string) bool { return own().holds(path) })
 }
 
 // lazyOwnPersona is n.ownPersonaOf built on first use: most lists and scans never need it.

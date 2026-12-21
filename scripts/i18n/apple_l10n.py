@@ -27,6 +27,7 @@ from bisect import bisect_right
 import glob
 import json
 import os
+from pathlib import PurePath
 import plistlib
 import re
 import subprocess
@@ -68,6 +69,11 @@ SPEC = re.compile(r"%(?:(\d+)\$)?(#@\w+@|[-+ 0#]*\d*(?:\.\d+)?(?:ll|hh|l|h|z|t|j
 CJK = swift_literals.CJK
 # A key's trailing context, ` [Queue Strip]`: a word in brackets, not a format argument (`In [%@]`) or punctuation.
 CONTEXT = re.compile(r" (\[[^\[\]%]*[^\W\d_][^\[\]%]*\])$")
+
+
+def posix_relpath(path, start=ROOT):
+    """path relative to start with '/' on every OS: how a problem names a file, and how LINK_CJK lists one (#32455)."""
+    return PurePath(os.path.relpath(path, start)).as_posix()
 
 
 def _specifier_type(spec):
@@ -293,7 +299,7 @@ def check_catalog(path, problems):
 
     with open(path, encoding="utf-8") as f:
         data = json.load(f, object_pairs_hook=unique_object)
-    rel = os.path.relpath(path, ROOT)
+    rel = posix_relpath(path)
     for key in duplicates:
         problems.append(f"{rel}: duplicate JSON key {key!r} (scope colliding localization keys)")
     problems.extend(catalog_problems(data, rel, path.endswith("InfoPlist.xcstrings")))
@@ -804,7 +810,7 @@ def link_problems(apple=APPLE, allowed=LINK_CJK):
     keys = {normalize(key) for key in data.get("strings", {})}
     sources = os.path.join(apple, LINK_SOURCES)
     for path in sorted(glob.glob(os.path.join(sources, "**", "*.swift"), recursive=True)):
-        rel, name = os.path.relpath(path, ROOT), os.path.relpath(path, sources)
+        rel, name = posix_relpath(path), posix_relpath(path, sources)
         with open(path, encoding="utf-8") as f:
             src = f.read()
         for tokens in _swift_tokens(src):
@@ -841,10 +847,10 @@ def check():
         catalog_keys.setdefault(table, set()).update(data.get("strings", {}))
     for path in source_files():
         with open(path, encoding="utf-8") as f:
-            problems.extend(source_problems(f.read(), catalog_keys, os.path.relpath(path, ROOT)))
+            problems.extend(source_problems(f.read(), catalog_keys, posix_relpath(path)))
     for path in sorted(glob.glob(os.path.join(APPLE, BEAUTIFULUI, "**", "*.swift"), recursive=True)):
         with open(path, encoding="utf-8") as f:
-            problems.extend(beautifului_problems(f.read(), catalog_keys.get("Localizable", set()), os.path.relpath(path, ROOT)))
+            problems.extend(beautifului_problems(f.read(), catalog_keys.get("Localizable", set()), posix_relpath(path)))
     return problems + link_problems()
 
 
@@ -871,7 +877,7 @@ def specifier_mismatches(derived, keys):
         with open(f, encoding="utf-8") as stream:
             d = json.load(stream)
         src = d.get("source", "")
-        rel = os.path.relpath(src, ROOT) if src.startswith(ROOT) else src.split("/apple/", 1)[-1]
+        rel = posix_relpath(src) if src.startswith(ROOT) else src.split("/apple/", 1)[-1]
         for e in d.get("tables", {}).get("Localizable", []):
             key = e.get("key", "")
             if key in keys or not SPEC.search(key.replace("%%", "")):
@@ -911,7 +917,7 @@ def strict(derived, keys=None):
             if "\\(.applicationName)" in lit.text or "\\(\\.$" in lit.text or before.rstrip().endswith("String(localized:"):
                 continue
             if lit.line not in lines:
-                problems.append(f"{os.path.relpath(path, ROOT)}:{lit.line}: not localized: {lit.text[:70]}")
+                problems.append(f"{posix_relpath(path)}:{lit.line}: not localized: {lit.text[:70]}")
     return problems + specifier_mismatches(derived, keys)
 
 

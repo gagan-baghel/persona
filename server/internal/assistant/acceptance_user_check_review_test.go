@@ -141,9 +141,9 @@ func TestUserCheckFeedbackDoesNotHoldActionLockWhileSending(t *testing.T) {
 	ctx := context.Background()
 	s, h, todo := stoppedTaskOnGate(t)
 	// An owner's feedback resumes the stopped Agent's own session (#24644); h holds that start until h.gate closes.
-	h.setSessions("box", proto.Session{MachineID: "box", SessionID: "sec00001", Status: proto.StatusOffline,
+	h.Hub.(*fakeHub).setSessions("box", proto.Session{MachineID: "box", SessionID: "sec00001", Status: proto.StatusOffline,
 		Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Terminal: true}})
-	resumingNode(h.fakeHub)
+	resumingNode(h.Hub.(*fakeHub))
 	defer func() {
 		select {
 		case <-h.gate:

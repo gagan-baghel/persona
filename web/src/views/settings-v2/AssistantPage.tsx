@@ -14,6 +14,7 @@ import { PersonaPicker } from "../assistant/PersonaPicker";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { ManagersSettings } from "../settings/ManagersSettings";
 import { Group, Pill, Row } from "../settings/SettingsParts";
+import { QuickStartSetupSection } from "./QuickStartSetupSection";
 
 interface AssistantOverviewState {
   manager?: string;
@@ -37,6 +38,7 @@ export function AssistantPage({ manager, onIntegrations }: AssistantPageProps) {
         <AssistantPageInner
           key={JSON.stringify([target, owner])}
           manager={target}
+          linkedManager={manager}
           onIntegrations={onIntegrations}
         />
       )}
@@ -46,9 +48,11 @@ export function AssistantPage({ manager, onIntegrations }: AssistantPageProps) {
 
 function AssistantPageInner({
   manager,
+  linkedManager,
   onIntegrations,
 }: {
   manager: string;
+  linkedManager?: string;
   onIntegrations: () => void;
 }) {
   const [info, setInfo] = useState<AssistantOverviewState | null>(null);
@@ -140,13 +144,19 @@ function AssistantPageInner({
         </div>
       )}
 
+      <QuickStartSetupSection
+        manager={manager}
+        linkedManager={linkedManager}
+        onIntegrations={onIntegrations}
+      />
+
       <Group anchor="avatar" title={t("settings.avatar")}>
         <PersonaPicker onExtensions={onIntegrations} />
       </Group>
 
       <ManagersSettings title={t("settings-v2.section_assistants")} anchor="managers" showFooter={false} />
 
-      <Group anchor="runs-on" title={t("settings-assistantsettings.runs_on_title")}>
+      <Group anchor="runs-on" title={t("settings-assistantsettings.runs_on_title")} collapsible>
         <Row
           anchor="runs-on-machine"
           label={t("settings-assistantsettings.machine")}

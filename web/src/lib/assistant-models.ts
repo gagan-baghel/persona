@@ -10,9 +10,10 @@ import { executionProviderId, isExecutionProviderId, parseExecutionProviderId } 
 import { agentId, isMarked, providerAgent, sessionAgent } from "./agent-kind";
 import { explicitLauncherModel } from "./compatibility";
 import { conversationKey, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, type AssistantLauncher } from "./assistant-chat";
-import { effortOfModel, LAUNCHER_DEFAULT_MODEL_ID, type LauncherDefault } from "./launcher-models";
+import { effortOfModel, LAUNCHER_DEFAULT_MODEL_ID } from "./launcher-model-reads";
+import type { LauncherDefault, UnavailableLauncher } from "./launcher-models";
 import { resolveAgyEffortVariant } from "./model-variant-groups";
-import { providerTitle } from "./provider-names";
+import { providerTitle } from "./provider-titles";
 import { AUTO_EFFORT, currentModelRow, defaultRunsName, pillModel, sessionModelHost, type AssistantLaunchers, type ModelList, type PillView } from "./session-models";
 import { speedId, startSpeedTier } from "./session-speed";
 import type { ModelPick, Session } from "./types";
@@ -95,6 +96,13 @@ export function findAssistantLauncher(info: AssistantLaunchers | undefined, name
     ?? info.launchers.find((l) => canonicalLauncher(l.name) === canonicalLauncher(name));
 }
 
+/** Looks up an unavailable entry in the assistant catalog by exact name or canonical name without the `launcher.` prefix. */
+export function findAssistantUnavailable(info: AssistantLaunchers | undefined, name: string | undefined): UnavailableLauncher | undefined {
+  if (!info?.unavailable?.length || !name || isExecutionProviderId(name)) return undefined;
+  return info.unavailable.find((u) => u.name === name)
+    ?? info.unavailable.find((u) => canonicalLauncher(u.name) === canonicalLauncher(name));
+}
+
 /** The model a chat's default (`def`) names on `launcher`, which a pick of that launcher with no model runs too: the hub
  *  fills in the purpose's model where its launcher is the one picked (assistant/models/model_pick.go ApplyPick). None where the
  *  default is another launcher's or names no model of its own (`model_source` "launcher": that launcher's default). */
@@ -131,8 +139,9 @@ function configuredAgentOf(
       known: true,
     };
   }
-  const unavailable = info?.unavailable.find((u) => u.name === configuredLauncher || canonicalLauncher(u.name) === canonicalLauncher(configuredLauncher));
+  const unavailable = findAssistantUnavailable(info, configuredLauncher);
   if (unavailable) {
+    if (unavailable.kind === "api") return { known: false };
     const raw = providerAgent(unavailable.agent, unavailable.name);
     const bare = canonicalLauncher(unavailable.name);
     const guessed = raw ? agentId(raw) : (bare && isMarked(agentId(bare)) ? agentId(bare) : undefined);
@@ -144,12 +153,12 @@ function configuredAgentOf(
   return { known: false };
 }
 
-/** A confirmed Main-chat-setting mismatch: both launchers are known and their agent kinds differ. An unloaded list,
+/** A confirmed default mismatch: both launchers are known and their agent kinds differ. An unloaded list,
  *  an unknown default, another launcher of the same kind, or a conversation's own pick changes nothing. */
 export function mainChatAgentMismatch(c: AssistantChat, info: AssistantLaunchers | undefined): MainChatAgentMismatch | undefined {
   const s = c.session;
   const actualLauncher = s ? sessionActualLauncher(s) : undefined;
-  if (!s || !c.isMain || !actualLauncher || !info || assistantPick(c)) return undefined;
+  if (!s || !(c.followsDefault ?? c.isMain) || !actualLauncher || !info || assistantPick(c)) return undefined;
   const configuredLauncher = (c.def === undefined ? info.def : c.def)?.provider || c.config;
   if (!configuredLauncher || canonicalLauncher(configuredLauncher) === canonicalLauncher(actualLauncher)) return undefined;
   const configured = findAssistantLauncher(info, configuredLauncher);
@@ -273,21 +282,26 @@ export function assistantSetup(c: AssistantChat, info: AssistantLaunchers | unde
 export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info: AssistantLaunchers | undefined, e: ModelList): PillView {
   const execRoute = parseExecutionProviderId(setup.provider);
   const launcher = findAssistantLauncher(info, setup.provider);
+  const unavailable = launcher ? undefined : findAssistantUnavailable(info, setup.provider);
   const actual = c.session ? sessionActualLauncher(c.session) : undefined;
   const providerBare = execRoute ? execRoute.channel : canonicalLauncher(setup.provider);
   const matchesSession = Boolean(
     !execRoute &&
     c.session && (
       (actual && canonicalLauncher(actual) === providerBare) ||
-      (!actual && !launcher && !isMarked(agentId(providerBare)))
+      (!actual && !launcher && !unavailable && !isMarked(agentId(providerBare)))
     ),
   );
   const launcherEngine = launcher ? providerAgent(launcher.agent_type || launcher.agent, launcher.name) : "";
+  const unavailableEngine = unavailable
+    ? (unavailable.kind === "api" ? "api" : providerAgent(unavailable.agent, unavailable.name))
+    : "";
   const providerMarked = !execRoute && providerBare && isMarked(agentId(providerBare)) ? agentId(providerBare) : "";
   const sessionEng = c.session ? sessionAgent(c.session).agent : "";
   const engine = agentId(
     execRoute?.runtime ||
     launcherEngine ||
+    unavailableEngine ||
     e.list?.agent ||
     providerMarked ||
     (matchesSession ? sessionEng : "") ||
@@ -320,7 +334,7 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
   const out: PillView = {
     ...(runs ? { model: runs } : pillModel(row, activeModel, id)),
     engine,
-    provider: providerTitle(launcher ?? { name: providerBare }),
+    provider: providerTitle(launcher ?? unavailable ?? { name: providerBare }),
     loading: e.list === undefined && Boolean(e.loading),
     failed: e.list === undefined && Boolean(e.error),
   };

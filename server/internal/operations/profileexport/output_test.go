@@ -57,6 +57,31 @@ func TestPublishIsAtomic(t *testing.T) {
 	}
 }
 
+// A source is refused when it or a directory above it is a symbolic link, whether or not the source exists yet.
+func TestRefuseALinkAboveASource(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(parent, "real")
+	put(t, real, "kb/note.md", "note")
+	alias := filepath.Join(parent, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	plain := source{home: filepath.Join(parent, "home"), kb: filepath.Join(real, "kb"), memory: filepath.Join(real, "missing", "memory"), extensions: filepath.Join(real, "extensions")}
+	if err := plain.checkRoots(); err != nil {
+		t.Fatalf("refused sources without a link: %v", err)
+	}
+	for _, linked := range []string{alias, filepath.Join(alias, "kb"), filepath.Join(alias, "missing", "memory")} {
+		src := plain
+		src.kb = linked
+		if err := src.checkRoots(); err == nil || err.Error() != "symbolic link in profile source path" {
+			t.Errorf("source %q under a link: %v", linked, err)
+		}
+	}
+}
+
 func TestRefuseLinksAndKeepSafeText(t *testing.T) {
 	base := t.TempDir()
 	inside := filepath.Join(base, "home")

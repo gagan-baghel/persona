@@ -3,6 +3,7 @@
     <string name="chat_mode_change_changed_from">%1$sが権限モードを「%2$s」から「%3$s」に変更しました</string>
     <string name="chat_mode_change_changed_to">%1$sが権限モードを「%2$s」に変更しました</string>
     <string name="chat_mode_change_restart_queued">%1$sが「%2$s」を選びました。このターンが終わるとセッションを再起動して切り替えます</string>
+    <string name="chat_mode_change_resume_saved">%1$sが「%2$s」を保存しました（次回起動時に反映）</string>
     <string name="chat_mode_change_restart_done">「%1$s」で再起動しました</string>
     <string name="chat_mode_change_restart_already">すでに「%1$s」です。再起動は不要です</string>
     <string name="chat_mode_change_restart_failed">「%1$s」で再起動できませんでした</string>
@@ -18,6 +19,6 @@
     <string name="chat_mode_change_why_not_stopped">元のプロセスが終了しませんでした</string>
     <string name="chat_mode_change_why_start_failed">新しいプロセスが起動せず、セッションは元のモードのまま続いています</string>
     <string name="chat_mode_change_why_stopped">新しいプロセスが起動せず、セッションは停止しました</string>
-    <string name="chat_mode_change_by_hub">ハブ</string>
+    <string name="chat_mode_change_by_hub">Persona サーバー</string>
     <string name="chat_mode_change_by_unknown">デバイス</string>
 </resources>

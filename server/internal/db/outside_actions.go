@@ -42,7 +42,7 @@ func (d *DB) SaveOutsideAction(ctx context.Context, write OutsideActionWrite, as
 			if write.Create || !final {
 				return ErrActionConsumed
 			}
-			changed, err = d.applyOutsidePriority(ctx, tx, write.Target, write.Priority, write.Receipt.ExpectedVersion, func(status string, version int64) {
+			changed, err = d.applyOutsidePriority(ctx, tx, write.Target, write.Priority, write.Receipt.ExpectedVersion, func(status assistantwire.ActionStatus, version int64) {
 				write.Receipt.Status, write.Receipt.CurrentVersion = status, version
 			})
 			if err != nil {
@@ -57,7 +57,7 @@ func (d *DB) SaveOutsideAction(ctx context.Context, write OutsideActionWrite, as
 	return changed, nil
 }
 
-func (d *DB) applyOutsidePriority(ctx context.Context, tx pgx.Tx, target, priority string, expected int64, finish func(string, int64)) (*TodoRow, error) {
+func (d *DB) applyOutsidePriority(ctx context.Context, tx pgx.Tx, target, priority string, expected int64, finish func(assistantwire.ActionStatus, int64)) (*TodoRow, error) {
 	row, err := LockTodoTx(ctx, tx, target)
 	if errors.Is(err, ErrTodoNotFound) {
 		finish("target_missing", 0)

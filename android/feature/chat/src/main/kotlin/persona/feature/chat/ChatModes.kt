@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.*
+import persona.core.contracts.DriverFamily
 import persona.core.contracts.Session
 import persona.core.contracts.api.AgentCreationService
 import persona.core.contracts.api.AgentModel
@@ -29,12 +30,14 @@ import persona.core.domain.models.SessionSpeed
 import persona.core.domain.models.SpeedOption
 import persona.core.domain.sort.canChangeEffortOnly
 import persona.core.domain.sort.canChangeModes
+import persona.core.domain.sort.canConfigureStoppedClaudeModes
 import persona.core.domain.sort.canSend
 import persona.core.domain.sort.canSwitchListedModes
 import persona.core.domain.sort.canTerminal
 import persona.core.domain.sort.canTypeClaudeCommands
 import persona.core.domain.sort.hasSource
 import persona.core.domain.sort.listedModes
+import persona.core.domain.sort.stoppedClaudeModes
 
 /** Claude Code's permission modes, effort levels and /model aliases as the app shows them (iOS SessionModes, node/modes.go). */
 object SessionModes {
@@ -73,10 +76,39 @@ object SessionModes {
         Option("ultra", R.string.chat_modes_effort_ultra, R.string.chat_modes_codex_ultra_detail),
     )
 
-    /** A running session's effort choices: its own levels when the hub lists them (a Codex thread on its app-server), Claude Code's otherwise. */
-    fun effortOptions(session: Session): List<Option> =
-        if (session.efforts.isEmpty()) effortLevels
-        else session.efforts.map { id -> codexEffortLevels.firstOrNull { it.id == id } ?: Option(id, 0, 0, raw = id) }
+    /** Whether [session] runs on a companion driver (AGY or a descriptor declaring `dispatch.companion`). */
+    private fun isCompanionDriver(session: Session): Boolean =
+        session.driver?.let { it.family == DriverFamily.Agy || it.dispatch?.companion == true }
+            ?: (session.agent == "agy")
+
+    /**
+     * A running session's effort choices: its own [Session.efforts] when the hub lists them, else the driver
+     * descriptor's known effort levels (empty for unknown drivers without advertised levels), else Claude Code's.
+     */
+    fun effortOptions(session: Session): List<Option> {
+        if (session.efforts.isNotEmpty()) {
+            return session.efforts.map { id -> codexEffortLevels.firstOrNull { it.id == id } ?: Option(id, 0, 0, raw = id) }
+        }
+        session.driver?.let { d ->
+            val known = d.knownEffortLevels
+            if (known.isNotEmpty()) {
+                val preferCodex = d.family == DriverFamily.Codex || d.family == DriverFamily.Traex
+                val primary = if (preferCodex) codexEffortLevels else effortLevels
+                val secondary = if (preferCodex) effortLevels else codexEffortLevels
+                return known.map { level ->
+                    primary.firstOrNull { it.id == level.raw }
+                        ?: secondary.firstOrNull { it.id == level.raw }
+                        ?: Option(level.raw, 0, 0, raw = level.raw)
+                }
+            }
+            return when (d.family) {
+                DriverFamily.Claude -> effortLevels
+                DriverFamily.Codex, DriverFamily.Traex -> codexEffortLevels
+                DriverFamily.Agy, is DriverFamily.Unknown -> emptyList()
+            }
+        }
+        return effortLevels
+    }
 
     /** Claude Code's `/model` aliases (iOS PromptItems.claudeModels): picking one sends `/model <alias>`. */
     val claudeModels = listOf(
@@ -92,17 +124,19 @@ object SessionModes {
      * the web's `bypassRestarts`). Claude Code in a pane of a terminal engine only, not Antigravity, a read-only source or
      * a Persona conversation.
      */
-    fun bypassRestarts(session: Session): Boolean = !session.assistant && session.agent != "agy" && session.canChangeModes &&
+    fun bypassRestarts(session: Session): Boolean = !session.assistant && !session.stoppedClaudeModes &&
+        !isCompanionDriver(session) && session.canChangeModes &&
         session.isClaude && !session.hasSource && !session.paneId.isNullOrBlank() && session.canSend && session.canTerminal &&
         !session.bypassAvailable && session.permissionMode != BYPASS
 
     /**
      * What the Allow Everything row says under its name where picking it does not take effect at once (the web's
-     * `bypassNote`), null where it does: the restart it waits for ([Session.bypassPending]), the one it will make
-     * ([bypassRestarts]), or a Persona conversation's next message.
+     * `bypassNote`), null where it does: the restart it waits for ([Session.bypassPending]), a stopped Claude session's
+     * next start, the restart it will make ([bypassRestarts]), or a Persona conversation's next message.
      */
     @StringRes fun bypassNote(session: Session): Int? = when {
         session.bypassPending -> R.string.chat_modes_bypass_pending
+        session.canConfigureStoppedClaudeModes -> R.string.chat_modes_next_start
         bypassRestarts(session) -> R.string.chat_modes_bypass_restart
         session.assistant && session.permissionMode != BYPASS -> R.string.chat_modes_bypass_next_message
         else -> null
@@ -142,11 +176,26 @@ object SessionModes {
      */
     fun switchable(session: Session): List<Option> {
         session.listedModes?.let { listed -> return listed.map(::listedOption) }
+        val stopped = session.canConfigureStoppedClaudeModes
+        val note = bypassNote(session)
         // where it can take it while it runs it says what it does, not "only when starting"; else when it takes effect
-        val bypass = Option(BYPASS, R.string.chat_modes_bypass, bypassNote(session) ?: R.string.chat_modes_bypass_detail_running)
-        val base = if (session.assistant || session.agent == "agy" || session.bypassAvailable || bypassRestarts(session)) permissionModes.map { if (it.id == BYPASS) bypass else it }
-            else permissionModes.filter { it.id != BYPASS }
-        val allowed = session.capabilities?.permissionModes?.takeIf { it.isNotEmpty() }
+        val bypass = Option(BYPASS, R.string.chat_modes_bypass, note ?: R.string.chat_modes_bypass_detail_running)
+        val base = if (session.assistant || isCompanionDriver(session) || session.bypassAvailable || bypassRestarts(session) || stopped) {
+            permissionModes.map {
+                when {
+                    it.id == BYPASS -> bypass
+                    stopped && note != null -> it.copy(detailRes = note)
+                    else -> it
+                }
+            }
+        } else {
+            permissionModes.filter { it.id != BYPASS }
+        }
+        val descriptorAllowed = session.driver?.let { d ->
+            val modes = d.knownChatPermissionModes.ifEmpty { d.knownPermissionModes }
+            modes.map { it.raw }.takeIf { it.isNotEmpty() }
+        }
+        val allowed = session.capabilities?.permissionModes?.takeIf { it.isNotEmpty() } ?: descriptorAllowed
         val list = if (allowed != null) base.filter { it.id in allowed } else base
         val current = session.permissionMode
         if (current.isNullOrEmpty() || list.any { it.id == current } || (allowed != null && current !in allowed)) return list
@@ -163,7 +212,7 @@ object SessionModes {
         if (session.listedModes != null) return false
         val allowed = session.capabilities?.permissionModes?.takeIf { it.isNotEmpty() } ?: return false
         if ("auto" in allowed) return false
-        return session.capabilities?.modes == true || session.assistant || session.agent == "agy"
+        return session.capabilities?.modes == true || session.assistant || isCompanionDriver(session)
     }
 
     /** Localized notice for mode menus when `Auto` was degraded or omitted by the runtime/server (#17279). */
@@ -182,17 +231,17 @@ object SessionModes {
     fun autoDegradedBannerShown(session: Session, degradedFromAuto: Boolean = false): Boolean =
         (session.autoDegraded || degradedFromAuto) && autoModeDegraded(session) && session.permissionMode == BYPASS
 
-    /** Brief/Board mode sheet visibility: modes, effort, listed modes, live speed, or node-switched models. */
+    /** Brief/Board mode sheet visibility: modes, stopped Claude modes, effort, listed modes, live speed, or node-switched models. */
     fun hasModeSheet(session: Session?, hasWorktrees: Boolean): Boolean = session != null && (
-        session.canChangeModes || session.canChangeEffortOnly || session.canSwitchListedModes ||
-            SessionSpeed.canSwitch(session) || SessionSpeed.canSwitchAssistant(session) ||
+        session.canChangeModes || session.canConfigureStoppedClaudeModes || session.canChangeEffortOnly ||
+            session.canSwitchListedModes || SessionSpeed.canSwitch(session) || SessionSpeed.canSwitchAssistant(session) ||
             (hasWorktrees && listsModels(session))
     )
 
     /** Allow Everything shown but not offered, saying why, where the agent cannot take it while it runs (iOS `bypassUnavailable`). */
     fun bypassUnavailable(session: Session): Option? =
         permissionModes.first { it.id == BYPASS }.takeIf {
-            !session.assistant && session.agent != "agy" && session.canChangeModes && !session.bypassAvailable && session.permissionMode != BYPASS &&
+            !session.assistant && !isCompanionDriver(session) && session.canChangeModes && !session.bypassAvailable && session.permissionMode != BYPASS &&
                 !bypassRestarts(session)
         }
 
@@ -204,11 +253,36 @@ object SessionModes {
      * session lists (#8261) are a switch both ways: only going into Allow Everything asks.
      */
     fun confirmation(session: Session, to: String): Confirmation? = when {
-        session.assistant || session.agent == "agy" || to == current(session) -> null
+        session.assistant || isCompanionDriver(session) || to == current(session) -> null
         to == BYPASS -> Confirmation.AllowEverything
+        session.canConfigureStoppedClaudeModes -> null
         session.listedModes != null -> null
         session.permissionMode == BYPASS && !session.bypassAvailable -> Confirmation.LeaveAllowEverything
         else -> null
+    }
+
+    /**
+     * Reconciles optimistic/local session fields when `POST …/modes` answers `applied == "resume"` (#28559):
+     * updates permission mode, model / requestedModel (`default` clears `requestedModel` to `""`), effort, and clears `bypassPending`.
+     */
+    fun reconcileResume(session: Session, action: ChatAction.Modes): Session {
+        val model = action.model
+        val isDefaultModel = model?.equals(AgentModelPanel.LAUNCHER_DEFAULT_MODEL_ID, ignoreCase = true) == true
+        return session.copy(
+            permissionMode = action.permissionMode ?: session.permissionMode,
+            model = when {
+                model == null -> session.model
+                isDefaultModel -> ""
+                else -> model
+            },
+            requestedModel = when {
+                model == null -> session.requestedModel
+                isDefaultModel -> ""
+                else -> model
+            },
+            effort = action.effort ?: session.effort,
+            bypassPending = false,
+        )
     }
 
     /**
@@ -225,7 +299,9 @@ object SessionModes {
      * The header's tone and symbol for [session]'s mode: a listed session's own approval as a mode not known, in no tone
      * under the plain permissions shield, never the raised hand.
      */
-    fun headerTone(session: Session): ModeTone = headerTone(current(session).takeUnless { ownApproval(session) })
+    fun headerTone(session: Session): ModeTone =
+        if (session.bypassPending) ModeTone.AllowsAllPending
+        else headerTone(current(session).takeUnless { ownApproval(session) })
     fun headerIcon(session: Session): PhIcon = headerIcon(current(session).takeUnless { ownApproval(session) })
 
     /**
@@ -263,7 +339,8 @@ object SessionModes {
      * Glass's composer shows the mode beside the model pill (Q11, #5055): an agent's as the header did, and a Persona
      * chat's while it can change it (the web's permission picker, "a Persona conversation whatever its state").
      */
-    fun showsInComposer(session: Session): Boolean = session.canChangeModes || showsInHeader(session)
+    fun showsInComposer(session: Session): Boolean =
+        session.canChangeModes || session.canConfigureStoppedClaudeModes || showsInHeader(session)
 
     /**
      * Whether `/permissions` is offered (#6513): every style hosts [HeaderModeButton] in the composer ([showsInComposer])
@@ -299,9 +376,42 @@ object SessionModes {
 
     fun modeLabel(id: String?, resources: Resources): String? =
         id?.let { mode -> permissionModes.firstOrNull { it.id == mode }?.title(resources) ?: mode }
-    fun effortLabel(id: String?, resources: Resources): String? = id?.let { effort ->
-        (effortLevels.firstOrNull { it.id == effort } ?: codexEffortLevels.firstOrNull { it.id == effort })?.title(resources) ?: effort
+    fun effortLabel(id: String?, resources: Resources): String? {
+        val effort = persona.core.domain.models.ModelPanel.normalizeEffort(id) ?: return null
+        return (effortLevels.firstOrNull { it.id == effort } ?: codexEffortLevels.firstOrNull { it.id == effort })?.title(resources) ?: effort
     }
+}
+
+/**
+ * Optimistic local overlay for `applied == "resume"` mode/model/effort changes until the authoritative session row
+ * moves past [base] (#28559).
+ */
+internal data class ReconciledModes(
+    val key: persona.core.contracts.SessionKey,
+    val base: Session,
+    val patch: ChatAction.Modes,
+) {
+    fun matchesBase(session: Session): Boolean =
+        session.key == key &&
+            session.rev == base.rev &&
+            session.updatedAt == base.updatedAt &&
+            session.status == base.status &&
+            session.permissionMode == base.permissionMode &&
+            session.model == base.model &&
+            session.requestedModel == base.requestedModel &&
+            session.effort == base.effort &&
+            session.bypassPending == base.bypassPending
+
+    fun merge(nextPatch: ChatAction.Modes): ReconciledModes = copy(
+        patch = ChatAction.Modes(
+            permissionMode = nextPatch.permissionMode ?: patch.permissionMode,
+            effort = nextPatch.effort ?: patch.effort,
+            model = nextPatch.model ?: patch.model,
+        ),
+    )
+
+    fun over(session: Session): Session =
+        if (matchesBase(session)) SessionModes.reconcileResume(session, patch) else session
 }
 
 /**
@@ -401,12 +511,20 @@ internal fun chatModeHint(session: Session?, resources: Resources, includeModes:
     // a restart into Allow Everything waits for the turn: said here, the mode above stays the one it runs in (#6513)
     session?.takeIf { includeModes }?.let { SessionModes.pendingNote(it, resources) },
     // Only GPT ids get a model hint: other models keep the composer's existing presentation.
-    session?.model?.let { id -> modelName(id).takeUnless { it == id } },
+    session?.model?.let(::gptModeHint),
 ).takeIf { it.isNotEmpty() }?.joinToString(resources.getString(R.string.chat_modes_hint_separator))
 
 @Composable
 internal fun chatModeHint(session: Session?, includeModes: Boolean = true): String? =
     chatModeHint(session, LocalResources.current, includeModes)
+
+private val gptHintIdRe = Regex("""^gpt-[a-z0-9.]+(?:-[a-z0-9.]+)*$""", RegexOption.IGNORE_CASE)
+
+private fun gptModeHint(id: String): String? {
+    val trimmed = id.trim()
+    if (!gptHintIdRe.matches(trimmed)) return null
+    return modelName(trimmed).takeUnless { it.isBlank() || it == trimmed }
+}
 
 /**
  * The composer's "Mode" button (iOS SessionModeBar): permission mode and effort change on the running session; for
@@ -435,11 +553,12 @@ internal fun ChatModeBar(
     LaunchedEffect(open) { onOverlay(open) }
     DisposableEffect(Unit) { onDispose { onOverlay(false) } }
     val effortOnly = session?.canChangeEffortOnly == true
+    val stoppedModes = session?.canConfigureStoppedClaudeModes == true
     val listsModels = session != null && creation != null && SessionModes.listsModels(session)
     // The two modes a provider lists (#8261): a switch of their own, beside its efforts and models.
     val listedModes = session?.canSwitchListedModes == true
     val canSpeed = SessionSpeed.canSwitch(session) || SessionSpeed.canSwitchAssistant(session)
-    val editable = session != null && state.available && online && (session.canChangeModes || effortOnly || listsModels || listedModes || canSpeed)
+    val editable = session != null && state.available && online && (session.canChangeModes || stoppedModes || effortOnly || listsModels || listedModes || canSpeed)
     // The launcher's own models, read again each time the sheet opens, as Glass's pill reads them for its panel.
     val scope = rememberCoroutineScope()
     val lists = remember(session?.key) { ModelLists(scope) { operationFeedback(it).text.resolve(resources) } }
@@ -454,13 +573,14 @@ internal fun ChatModeBar(
     val models = lists.list(machine, launcher, host)
     val running = AgentModelPanel.currentModelRow(models.list?.models.orEmpty(), session?.model)
     val bypass = session?.permissionMode == SessionModes.BYPASS
+    val bypassPending = session?.bypassPending == true
     val ultracodeOffered = Ultracode.offered(session, LocalHubFeatures.current)
     var ultracodeAsk by remember(session?.key) { mutableStateOf<Ultracode.Ask?>(null) }
     val latest by rememberUpdatedState(session)
     LaunchedEffect(session, ultracodeAsk) { ultracodeAsk?.let { ask -> if (session != null && Ultracode.spent(session, ask)) ultracodeAsk = null } }
-    // Allow Everything in the danger red, as the header, iOS and the web (#3957); amber read as Working.
+    // Keep Full access calm at rest; reserve danger tint strictly for pending switches requiring attention (#26541).
     JIconButton(PhIcons.SlidersHorizontal, stringResource(if (bypass) R.string.chat_modes_button_bypass else R.string.chat_modes_button), { open = true },
-        tint = if (bypass) PersonaTheme.palette.danger.text else null)
+        tint = if (bypassPending) PersonaTheme.palette.danger.text else null)
     var asked by remember(session?.key) { mutableStateOf<Pair<SessionModes.Confirmation, String>?>(null) }
     asked?.let { (kind, mode) ->
         if (session != null) ModeConfirmDialog(kind, mode, onDismiss = { asked = null }, note = SessionModes.bypassNote(session)?.let { stringResource(it) }) {
@@ -470,13 +590,13 @@ internal fun ChatModeBar(
     }
     if (open) JSheet(onDismiss = { open = false }, title = stringResource(R.string.chat_modes_title), scrollable = true) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-            if (!editable) Text(stringResource(if (session?.canChangeModes == false && !effortOnly && !listsModels && !listedModes && !canSpeed) R.string.chat_modes_locked else R.string.chat_modes_offline),
+            if (!editable) Text(stringResource(if (session?.canChangeModes == false && !stoppedModes && !effortOnly && !listsModels && !listedModes && !canSpeed) R.string.chat_modes_locked else R.string.chat_modes_offline),
                 style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
             if (session != null) {
                 // Claude Code's permission modes, for an agent that takes them: not a Paseo provider whose model is all
                 // there is to change (#8143). A provider that lists its own (#8261) has those alone: its own approval and
                 // Allow Everything, a switch both ways ([SessionModes.switchable]).
-                if ((!effortOnly && SessionModes.takesModes(session)) || session.listedModes != null) {
+                if ((!effortOnly && (SessionModes.takesModes(session) || stoppedModes)) || session.listedModes != null) {
                     JSectionHeader(stringResource(R.string.chat_modes_section_permissions))
                     SessionModes.pendingNote(session, resources)?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2) }
                     SessionModes.autoDegradedNote(session)?.let {
@@ -499,7 +619,7 @@ internal fun ChatModeBar(
                 // Claude Code's efforts (a Codex thread's own levels); for an agent whose models are listed below, those the
                 // model it runs takes (none: it has no effort setting), saying only which one that model recommends, as
                 // Glass's panel does, never Claude Code's descriptions.
-                val ownEfforts = effortOnly || SessionModes.takesModes(session)
+                val ownEfforts = effortOnly || SessionModes.takesModes(session) || stoppedModes
                 val listedEfforts = listsModels && !ownEfforts
                 val efforts = when {
                     ownEfforts -> SessionModes.effortOptions(session)
@@ -516,6 +636,10 @@ internal fun ChatModeBar(
                         titleAccessory = if (effortOnly && option.id == Ultracode.CODEX_ULTRA) {
                             { JIcon(WorkflowIcon, null, size = Tokens.Space.m, tint = PersonaTheme.palette.ai) }
                         } else null)
+                }
+                if (stoppedModes && efforts.isNotEmpty()) {
+                    Text(stringResource(R.string.chat_modes_next_start),
+                        style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3)
                 }
                 if (canSpeed) {
                     ModeSheetSpeed(session, editable) { tier ->
@@ -684,19 +808,26 @@ internal fun HeaderModeButton(
     DisposableEffect(Unit) { onDispose { onOverlay(false) } }
     val mode = SessionModes.current(session)
     val words = stringResource(R.string.chat_modes_header, SessionModes.currentLabel(session, resources) ?: stringResource(R.string.chat_modes_unknown))
-    val switchable = session.canChangeModes || session.canSwitchListedModes
+    val switchable = session.canChangeModes || session.canConfigureStoppedClaudeModes || session.canSwitchListedModes
     val editable = state.available && online && switchable
     // A restart into Allow Everything that waits for the turn (#6513): the button keeps the mode the agent runs in and says it.
     val pending = SessionModes.pendingNote(session, resources)
+    val options = SessionModes.switchable(session)
+    val currentDetail = options.firstOrNull { it.id == mode }?.detail(resources)?.takeIf { it.isNotBlank() }
     fun change(to: String) {
         changing = true
         state.run(session, ChatAction.Modes(permissionMode = to)) { changing = false }
     }
     Box {
-        JModeButton(SessionModes.headerIcon(session), SessionModes.headerTone(session),
-            pending?.let { words + resources.getString(R.string.chat_modes_hint_separator) + it } ?: words, { open = true },
-            Modifier.testTag("chat-mode"), changing = changing)
-        val options = SessionModes.switchable(session)
+        JModeButton(
+            SessionModes.headerIcon(session),
+            SessionModes.headerTone(session),
+            pending?.let { words + resources.getString(R.string.chat_modes_hint_separator) + it } ?: words,
+            { open = true },
+            Modifier.testTag("chat-mode"),
+            changing = changing,
+            stateDescription = pending ?: currentDetail,
+        )
         val actions = options.mapIndexed { i, option ->
             JAction(option.title(resources), checked = option.id == mode, enabled = editable, subtitle = option.detail(resources).ifEmpty { null },
                 section = if (i == 0) words else null) {
@@ -705,8 +836,9 @@ internal fun HeaderModeButton(
         } + listOfNotNull(SessionModes.bypassUnavailable(session)?.let { option ->
             JAction(option.title(resources), enabled = false, subtitle = option.detail(resources)) {}
         })
-        // Why nothing can be picked: not running (or a runtime that can't), or the hub out of reach; else a restart that waits.
-        val baseNote = if (!editable) stringResource(if (!switchable) R.string.chat_modes_locked else R.string.chat_modes_offline) else pending
+        // Why nothing can be picked: not running (or a runtime that can't), or the hub out of reach; else a restart that waits or the mode's plain explanation.
+        val baseNote = if (!editable) stringResource(if (!switchable) R.string.chat_modes_locked else R.string.chat_modes_offline)
+        else pending ?: currentDetail
         val autoNote = SessionModes.autoDegradedNote(session)?.let { stringResource(it) }
         JMenu(open, { open = false }, actions, content = if (baseNote == null && autoNote == null) null else ({
             Column(Modifier.padding(horizontal = MenuTokens.itemPadding, vertical = MenuTokens.sectionPadding),

@@ -22,6 +22,11 @@ type laneNotice struct {
 // Claim after commit, with a short retry lease. Concurrent managers cannot both
 // dequeue the same notice. A restart reuses the same client message id.
 func (c *Component) deliverLaneNotices(ctx context.Context) error {
+	_, err := c.deliverLaneNoticesCount(ctx)
+	return err
+}
+
+func (c *Component) deliverLaneNoticesCount(ctx context.Context) (int, error) {
 	var notices []laneNotice
 	now := c.now().UTC()
 	err := c.laneTransaction(ctx, func(tx pgx.Tx) error {
@@ -41,7 +46,7 @@ func (c *Component) deliverLaneNotices(ctx context.Context) error {
 		return err
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var sends errgroup.Group
 	sends.SetLimit(8)
@@ -59,7 +64,7 @@ func (c *Component) deliverLaneNotices(ctx context.Context) error {
 			})
 		})
 	}
-	return sends.Wait()
+	return len(notices), sends.Wait()
 }
 
 // Mark an attempt only after the recipient is ready. The conditional write

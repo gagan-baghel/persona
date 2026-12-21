@@ -331,10 +331,10 @@ func TestWorkspaceNamingAndPrepareAllowSymlinkedHomeAncestor(t *testing.T) {
 				if got := workspaceCall(t, n, "inspect", req); got.State != "ready" || got.Error != nil {
 					t.Fatalf("inspect under symlinked home failed: %+v", got)
 				}
-				if err := n.guardBackendDeletion(ready.Plan.RootPath); err == nil {
+				if err := n.localWorkspace().GuardBackendDeletion(ready.Plan.RootPath); err == nil {
 					t.Fatal("deletion guard missed resolved path")
 				}
-				if err := n.guardBackendDeletion(filepath.Join(linkHome, ".herdr", "worktrees", "task-todo_example")); baseKind != "default" && err == nil {
+				if err := n.localWorkspace().GuardBackendDeletion(filepath.Join(linkHome, ".herdr", "worktrees", "task-todo_example")); baseKind != "default" && err == nil {
 					t.Fatal("deletion guard missed symlinked-home path")
 				}
 				if got := workspaceCall(t, n, "cleanup", req); got.State != "removed" || got.Error != nil {

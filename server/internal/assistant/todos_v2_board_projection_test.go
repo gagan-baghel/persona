@@ -114,179 +114,121 @@ func TestTodosV2BoardProjectionStatusGroupsAndGoalFolding(t *testing.T) {
 		// Top-level goal in progress with folded + surfaced children and a grandchild.
 		{
 			Todo: Todo{
-				ID:        "goal_1",
-				Title:     "Ship v2 board",
-				CreatedAt: base.Add(-10 * time.Minute),
+				ID: "goal_1", Title: "Ship v2 board", CreatedAt: base.Add(-10 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseWorking,
-				Section: assistantwire.TodoListSectionWorking,
-				Rank:    0,
+				Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 0,
 			},
 		},
 		// Normal working child -> folded under goal_1.
 		{
 			Todo: Todo{
-				ID:        "child_work",
-				Title:     "Implement backend",
-				PartOf:    "goal_1",
-				CreatedAt: base.Add(-9 * time.Minute),
+				ID: "child_work", Title: "Implement backend", PartOf: "goal_1", CreatedAt: base.Add(-9 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseWorking,
-				Section: assistantwire.TodoListSectionWorking,
-				Rank:    1,
+				Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 1,
 			},
 		},
 		// Grandchild of goal_1 (via child_work) -> folded under top-level goal_1.
 		{
 			Todo: Todo{
-				ID:        "grandchild_wait",
-				Title:     "Wait for review",
-				PartOf:    "child_work",
-				CreatedAt: base.Add(-8 * time.Minute),
+				ID: "grandchild_wait", Title: "Wait for review", PartOf: "child_work", CreatedAt: base.Add(-8 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseWaiting,
-				Section: assistantwire.TodoListSectionWaiting,
-				Rank:    0,
+				Phase: assistantwire.TodoPhaseWaiting, Section: assistantwire.TodoListSectionWaiting, Rank: 0,
 			},
 		},
 		// Done child -> folded under goal_1.
 		{
 			Todo: Todo{
-				ID:        "child_done",
-				Title:     "Write spec",
-				PartOf:    "goal_1",
-				DoneAt:    &doneAt,
-				CreatedAt: base.Add(-11 * time.Minute),
+				ID: "child_done", Title: "Write spec", PartOf: "goal_1", DoneAt: &doneAt, CreatedAt: base.Add(-11 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseDone,
-				Section: assistantwire.TodoListSectionDone,
-				Rank:    0,
+				Phase: assistantwire.TodoPhaseDone, Section: assistantwire.TodoListSectionDone, Rank: 0,
 			},
 		},
 		// Blocked child needing user decision -> surfaces into needs_you AND recorded in goal_1.surfaced_child_ids.
 		{
 			Todo: Todo{
-				ID:        "child_blocked",
-				Title:     "Approve schema",
-				PartOf:    "goal_1",
-				CreatedAt: base.Add(-7 * time.Minute),
+				ID: "child_blocked", Title: "Approve schema", PartOf: "goal_1", CreatedAt: base.Add(-7 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			Ask:      &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide, Question: "Proceed?", AskedAt: base.Add(-5 * time.Minute)}},
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseNeedsYou,
-				Section: assistantwire.TodoListSectionNeedsYou,
-				Rank:    1,
+				Phase: assistantwire.TodoPhaseNeedsYou, Section: assistantwire.TodoListSectionNeedsYou, Rank: 1,
 			},
 		},
 		// Standalone urgent item (rank 0 in needs_you -> must precede child_blocked with rank 1).
 		{
 			Todo: Todo{
-				ID:        "urgent_top",
-				Title:     "Fix prod outage",
-				CreatedAt: base.Add(-6 * time.Minute),
+				ID: "urgent_top", Title: "Fix prod outage", CreatedAt: base.Add(-6 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseNeedsYou,
-				Section: assistantwire.TodoListSectionNeedsYou,
-				Rank:    0,
+				Phase: assistantwire.TodoPhaseNeedsYou, Section: assistantwire.TodoListSectionNeedsYou, Rank: 0,
 			},
 		},
 		// Supervised pending_review (<24h, view section is working under todos_v2 -> board section pending_review).
 		{
 			Todo: Todo{
-				ID:          "review_1",
-				Title:       "Review PR",
-				CreatedAt:   base.Add(-5 * time.Minute),
+				ID: "review_1", Title: "Review PR", CreatedAt: base.Add(-5 * time.Minute),
 				Supervision: &Supervision{State: reviewPending, Supervisor: "lead1"},
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseWorking,
-				Section: assistantwire.TodoListSectionWorking,
-				Rank:    2,
+				Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 2,
 			},
 		},
 		// Someday item.
 		{
 			Todo: Todo{
-				ID:           "someday_1",
-				Title:        "Explore idea",
-				SomedayUntil: &someday,
-				CreatedAt:    base.Add(-4 * time.Minute),
+				ID: "someday_1", Title: "Explore idea", SomedayUntil: &someday, CreatedAt: base.Add(-4 * time.Minute),
 			},
 			ItemType: db.ItemTypePersonal,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseSomeday,
-				Section: assistantwire.TodoListSectionSomeday,
-				Rank:    0,
+				Phase: assistantwire.TodoPhaseSomeday, Section: assistantwire.TodoListSectionSomeday, Rank: 0,
 			},
 		},
 		// Done parent with an open child: open child must NOT be hidden under done parent.
 		{
 			Todo: Todo{
-				ID:        "done_parent",
-				Title:     "Old goal",
-				DoneAt:    &doneAt,
-				CreatedAt: base.Add(-20 * time.Minute),
+				ID: "done_parent", Title: "Old goal", DoneAt: &doneAt, CreatedAt: base.Add(-20 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseDone,
-				Section: assistantwire.TodoListSectionDone,
-				Rank:    1,
+				Phase: assistantwire.TodoPhaseDone, Section: assistantwire.TodoListSectionDone, Rank: 1,
 			},
 		},
 		{
 			Todo: Todo{
-				ID:        "open_child_of_done",
-				Title:     "Follow-up cleanup",
-				PartOf:    "done_parent",
-				CreatedAt: base.Add(-3 * time.Minute),
+				ID: "open_child_of_done", Title: "Follow-up cleanup", PartOf: "done_parent", CreatedAt: base.Add(-3 * time.Minute),
 			},
 			ItemType: db.ItemTypePersonal,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseTodo,
-				Section: assistantwire.TodoListSectionTodo,
-				Rank:    0,
+				Phase: assistantwire.TodoPhaseTodo, Section: assistantwire.TodoListSectionTodo, Rank: 0,
 			},
 		},
 		// Cycle in part_of: both items must remain top-level (never dropped).
 		{
 			Todo: Todo{
-				ID:        "cycle_a",
-				Title:     "Cycle A",
-				PartOf:    "cycle_b",
-				CreatedAt: base.Add(-2 * time.Minute),
+				ID: "cycle_a", Title: "Cycle A", PartOf: "cycle_b", CreatedAt: base.Add(-2 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseWaiting,
-				Section: assistantwire.TodoListSectionWaiting,
-				Rank:    1,
+				Phase: assistantwire.TodoPhaseWaiting, Section: assistantwire.TodoListSectionWaiting, Rank: 1,
 			},
 		},
 		{
 			Todo: Todo{
-				ID:        "cycle_b",
-				Title:     "Cycle B",
-				PartOf:    "cycle_a",
-				CreatedAt: base.Add(-1 * time.Minute),
+				ID: "cycle_b", Title: "Cycle B", PartOf: "cycle_a", CreatedAt: base.Add(-1 * time.Minute),
 			},
 			ItemType: db.ItemTypeTask,
 			View: &assistantwire.TodoSummary{
-				Phase:   assistantwire.TodoPhaseWaiting,
-				Section: assistantwire.TodoListSectionWaiting,
-				Rank:    2,
+				Phase: assistantwire.TodoPhaseWaiting, Section: assistantwire.TodoListSectionWaiting, Rank: 2,
 			},
 		},
 	}
@@ -374,13 +316,7 @@ func TestTodosV2BoardProjectionStatusGroupsAndGoalFolding(t *testing.T) {
 
 	// Summary counts carry direct steps with their parents independently of status group visibility.
 	wantCounts := assistantwire.TodoBoardCounts{
-		NeedsYou:      1,
-		InProgress:    1,
-		PendingReview: 1,
-		Todo:          1,
-		Someday:       1,
-		Done:          1,
-		OpenTotal:     4,
+		NeedsYou: 1, InProgress: 1, PendingReview: 1, Todo: 1, Someday: 1, Done: 1, OpenTotal: 4,
 	}
 	if got.Counts != wantCounts {
 		t.Fatalf("counts = %+v, want %+v", got.Counts, wantCounts)
@@ -391,65 +327,48 @@ func TestTodosV2BoardProjectionDirectionGroupsAndOrdering(t *testing.T) {
 	base := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
 	doneAt := base.Add(-1 * time.Hour)
 	directions := map[string]string{
-		"dir_alpha": "Alpha",
-		"dir_beta":  "Beta",
-		"dir_gamma": "Gamma",
-		"dir_delta": "Delta",
+		"dir_alpha": "Alpha", "dir_beta": "Beta", "dir_gamma": "Gamma", "dir_delta": "Delta",
 	}
 
 	items := []listedTodo{
 		// Explicit direction_id overrides origin.
 		{
 			Todo: Todo{
-				ID:          "t_override",
-				DirectionID: "dir_beta",
-				Origin:      "dir_alpha",
-				CreatedAt:   base,
+				ID: "t_override", DirectionID: "dir_beta", Origin: "dir_alpha", CreatedAt: base,
 			},
 			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseNeedsYou, Section: assistantwire.TodoListSectionNeedsYou, Rank: 0},
 		},
 		// Falls back to origin because origin is a known direction.
 		{
 			Todo: Todo{
-				ID:        "t_origin_fallback",
-				Origin:    "dir_alpha",
-				CreatedAt: base.Add(-1 * time.Minute),
+				ID: "t_origin_fallback", Origin: "dir_alpha", CreatedAt: base.Add(-1 * time.Minute),
 			},
 			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 0},
 		},
 		// dir_gamma has 2 waiting items (higher total than dir_delta).
 		{
 			Todo: Todo{
-				ID:          "t_gamma_1",
-				DirectionID: "dir_gamma",
-				CreatedAt:   base.Add(-2 * time.Minute),
+				ID: "t_gamma_1", DirectionID: "dir_gamma", CreatedAt: base.Add(-2 * time.Minute),
 			},
 			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWaiting, Section: assistantwire.TodoListSectionWaiting, Rank: 0},
 		},
 		{
 			Todo: Todo{
-				ID:          "t_gamma_2",
-				DirectionID: "dir_gamma",
-				DoneAt:      &doneAt,
-				CreatedAt:   base.Add(-3 * time.Minute),
+				ID: "t_gamma_2", DirectionID: "dir_gamma", DoneAt: &doneAt, CreatedAt: base.Add(-3 * time.Minute),
 			},
 			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseDone, Section: assistantwire.TodoListSectionDone, Rank: 0},
 		},
 		// dir_delta has 1 waiting item.
 		{
 			Todo: Todo{
-				ID:          "t_delta_1",
-				DirectionID: "dir_delta",
-				CreatedAt:   base.Add(-4 * time.Minute),
+				ID: "t_delta_1", DirectionID: "dir_delta", CreatedAt: base.Add(-4 * time.Minute),
 			},
 			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWaiting, Section: assistantwire.TodoListSectionWaiting, Rank: 1},
 		},
 		// Main conversation origin (not in directions map) -> ungrouped (""), always last even with needs_you!
 		{
 			Todo: Todo{
-				ID:        "t_ungrouped",
-				Origin:    "conv_main",
-				CreatedAt: base.Add(-5 * time.Minute),
+				ID: "t_ungrouped", Origin: "conv_main", CreatedAt: base.Add(-5 * time.Minute),
 			},
 			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseNeedsYou, Section: assistantwire.TodoListSectionNeedsYou, Rank: 1},
 		},
@@ -497,9 +416,8 @@ func TestTodosV2BoardProjectionSidebarTree(t *testing.T) {
 
 	items := []listedTodo{
 		{
-			Todo:     Todo{ID: "wait_1", DirectionID: "dir_1", CreatedAt: base},
-			ItemType: db.ItemTypePersonal,
-			View:     &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWaiting, Section: assistantwire.TodoListSectionWaiting, Rank: 0},
+			Todo: Todo{ID: "wait_1", DirectionID: "dir_1", CreatedAt: base}, ItemType: db.ItemTypePersonal,
+			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWaiting, Section: assistantwire.TodoListSectionWaiting, Rank: 0},
 		},
 		{
 			Todo:     Todo{ID: "review_1", DirectionID: "dir_1", CreatedAt: base, Supervision: &Supervision{State: reviewPending}},
@@ -507,29 +425,24 @@ func TestTodosV2BoardProjectionSidebarTree(t *testing.T) {
 			View:     &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 1},
 		},
 		{
-			Todo:     Todo{ID: "goal_ip", DirectionID: "dir_1", CreatedAt: base},
-			ItemType: db.ItemTypeTask,
-			View:     &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 0},
+			Todo: Todo{ID: "goal_ip", DirectionID: "dir_1", CreatedAt: base}, ItemType: db.ItemTypeTask,
+			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 0},
 		},
 		{
-			Todo:     Todo{ID: "goal_child_ip", PartOf: "goal_ip", CreatedAt: base},
-			ItemType: db.ItemTypeTask,
-			View:     &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 2},
+			Todo: Todo{ID: "goal_child_ip", PartOf: "goal_ip", CreatedAt: base}, ItemType: db.ItemTypeTask,
+			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking, Rank: 2},
 		},
 		{
-			Todo:     Todo{ID: "goal_child_ny", PartOf: "goal_ip", CreatedAt: base},
-			ItemType: db.ItemTypeTask,
-			View:     &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseNeedsYou, Section: assistantwire.TodoListSectionNeedsYou, Rank: 0},
+			Todo: Todo{ID: "goal_child_ny", PartOf: "goal_ip", CreatedAt: base}, ItemType: db.ItemTypeTask,
+			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseNeedsYou, Section: assistantwire.TodoListSectionNeedsYou, Rank: 0},
 		},
 		{
-			Todo:     Todo{ID: "someday_1", SomedayUntil: &someday, CreatedAt: base},
-			ItemType: db.ItemTypePersonal,
-			View:     &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseSomeday, Section: assistantwire.TodoListSectionSomeday, Rank: 0},
+			Todo: Todo{ID: "someday_1", SomedayUntil: &someday, CreatedAt: base}, ItemType: db.ItemTypePersonal,
+			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseSomeday, Section: assistantwire.TodoListSectionSomeday, Rank: 0},
 		},
 		{
-			Todo:     Todo{ID: "done_1", DoneAt: &doneAt, CreatedAt: base},
-			ItemType: db.ItemTypePersonal,
-			View:     &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseDone, Section: assistantwire.TodoListSectionDone, Rank: 0},
+			Todo: Todo{ID: "done_1", DoneAt: &doneAt, CreatedAt: base}, ItemType: db.ItemTypePersonal,
+			View: &assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseDone, Section: assistantwire.TodoListSectionDone, Rank: 0},
 		},
 	}
 
@@ -666,29 +579,23 @@ func TestTodosV2RepoGatePromotesBoundOpenPRToWaitingNotDraftOrRef(t *testing.T) 
 		{
 			Todo: Todo{ID: "open_pr_repo", Title: "Bound open PR", CreatedAt: base},
 			RepoGate: &assistantwire.RepoGate{
-				State:        repoGateBlockedConflict,
-				TargetCount:  1,
-				BlockingRepo: "org/app",
-				BlockingPr:   "https://github.com/org/app/pull/12",
-				Reason:       "merge_conflicts",
+				State: repoGateBlockedConflict, TargetCount: 1, BlockingRepo: "org/app",
+				BlockingPr: "https://github.com/org/app/pull/12",
+				Reason:     "merge_conflicts",
 			},
 		},
 		{
 			Todo: Todo{ID: "draft_pr_repo", Title: "Bound draft PR", CreatedAt: base},
 			RepoGate: &assistantwire.RepoGate{
-				State:        repoGateAwaitingReview,
-				TargetCount:  1,
-				BlockingRepo: "org/app",
-				BlockingPr:   "https://github.com/org/app/pull/13",
-				Reason:       "draft_pr",
+				State: repoGateAwaitingReview, TargetCount: 1, BlockingRepo: "org/app",
+				BlockingPr: "https://github.com/org/app/pull/13",
+				Reason:     "draft_pr",
 			},
 		},
 		{
 			Todo: Todo{ID: "ref_only_repo", Title: "Reference repo", CreatedAt: base},
 			RepoGate: &assistantwire.RepoGate{
-				State:          repoGateReferenceOnly,
-				ReferenceCount: 1,
-				Reason:         "reference_only",
+				State: repoGateReferenceOnly, ReferenceCount: 1, Reason: "reference_only",
 			},
 		},
 		{

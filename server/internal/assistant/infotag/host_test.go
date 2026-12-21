@@ -30,20 +30,33 @@ type fakeHost struct {
 	floors  map[string][]string // registered track → its default categories
 	focus   map[string][]string // registered track → its tag_focus
 	store   *fakeStore
+	mc      *models.Component // optional real model component (terminal-cooldown tests)
+	// noCatalogue makes Categories answer none.
+	noCatalogue bool
 }
 
 var _ Host = (*fakeHost)(nil)
 
 func (h *fakeHost) Answers() *infotagcap.Cache { return &h.answers }
 
-func (h *fakeHost) Categories() ([]string, int) { return fakeCategories, 1 }
+func (h *fakeHost) Categories() ([]string, int) {
+	if h.noCatalogue {
+		return nil, 1
+	}
+	return fakeCategories, 1
+}
 
 func (h *fakeHost) ConversationSpace(_ context.Context, sid string) (string, bool) {
 	space, ok := h.spaces[sid]
 	return space, ok
 }
 
-func (h *fakeHost) Models() *models.Component { return models.New(nil) }
+func (h *fakeHost) Models() *models.Component {
+	if h.mc != nil {
+		return h.mc
+	}
+	return models.New(nil)
+}
 
 func (h *fakeHost) TrackFloor(_ context.Context, space string) ([]string, bool) {
 	floor, ok := h.floors[space]

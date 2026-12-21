@@ -71,15 +71,21 @@ import { createInterface } from 'node:readline'
 if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
 const ctrl = ${JSON.stringify(ctrlDir)}
 const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\\n')
+const cancelled = new Set()
 createInterface({ input: process.stdin }).on('line', async (l) => {
   const req = JSON.parse(l)
+  if (req.method === 'session/cancel') { cancelled.add(req.params.sessionId); return }
   if (req.id === undefined) return
   if (req.method === 'session/prompt') {
     const sid = req.params.sessionId
     send({ method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { text: 'Thinking' } } } })
     if (existsSync(ctrl + '/hold-prompt')) {
       writeFileSync(ctrl + '/prompt-held', '1')
-      while (!existsSync(ctrl + '/release-prompt')) await new Promise((r) => setTimeout(r, 15))
+      while (!existsSync(ctrl + '/release-prompt') && !cancelled.has(sid)) await new Promise((r) => setTimeout(r, 15))
+    }
+    if (cancelled.has(sid)) {
+      send({ id: req.id, result: { stopReason: 'cancelled' } })
+      return
     }
     send({ method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Live reply' } } } })
     send({ id: req.id, result: { stopReason: 'end_turn' } })
@@ -414,6 +420,41 @@ test('preserves context_tokens during live Persona turn (isLive) and settledTurn
   assert.equal(afterExpiry.status, 'done')
   assert.equal(afterExpiry.context_tokens, undefined)
   assert.equal(fx.runtime._debugStats().summaryLagTimerCount, 0, 'expired settledTurns token lag must not re-arm')
+})
+
+// A person stops a turn while conversation_summaries.db still lags the transcript. The cancelled turn left a reply
+// nobody expects: its boundary says the turn is over, so the row must read idle, not stay unknown until a new message.
+test('a cancelled turn resolves summary_behind as idle instead of unknown', { timeout: 15_000 }, async (t) => {
+  const initialSteps = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: AT, content: 'Q1' },
+    {
+      step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: AT,
+      content: 'A1', input_tokens: 40000, cache_read_tokens: 80000, output_tokens: 100,
+    },
+  ]
+  const fx = await setupRuntime(t, {
+    sessions: [{ rawId: ID1, steps: initialSteps, summary: { status: 'CASCADE_RUN_STATUS_IDLE', step_count: 2 } }],
+    runtimeOptions: { summaryBehindGraceMs: 2500, summaryBehindRetryMs: 40 },
+  })
+  assert.equal(fx.rowOf(ID1).status, 'done')
+
+  writeFileSync(join(fx.ctrlDir, 'hold-prompt'), '1')
+  await fx.node.peer.call('session.send', { session_id: `agy-${ID1}`, text: 'Second turn' })
+  await until('the second prompt is held in flight', () => existsSync(join(fx.ctrlDir, 'prompt-held')))
+  // The compact transcript has the new user input while the summary still says step_count 2: summary_behind.
+  rmSync(fx.transcriptPath(ID1, true))
+  fx.writeSteps(ID1, [
+    ...initialSteps,
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: AT2, content: 'Second turn' },
+  ], false)
+
+  const res = await fx.node.peer.call('session.interrupt', { session_id: `agy-${ID1}` })
+  assert.equal(res?.settled, true, 'the fake agy ended the cancelled turn')
+  await until('the cancelled turn reads idle under summary_behind', () => fx.rowOf(ID1)?.status === 'idle')
+  const statuses = fx.node.all('runtime.sessions')
+    .map((ev) => ev.sessions.find((s) => s.session_id === `agy-${ID1}`)?.status)
+    .filter(Boolean)
+  assert.equal(statuses.includes('unknown'), false, `unexpected unknown status: ${JSON.stringify(statuses)}`)
 })
 
 test('real CHECKPOINT compaction clears context_tokens during true summary_behind and post-compact lower valid tokens overwrite cache', { timeout: 15_000 }, async (t) => {

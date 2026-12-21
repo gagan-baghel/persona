@@ -42,6 +42,40 @@ class AskLineTest {
         assertEquals("在问你：" + "长".repeat(160), card("question").copy(summary = "长".repeat(300)).askLine()?.zh())
     }
 
+    @Test fun toolApprovalsAndTerminalPromptsKeepCommandsVerbatimWhileQuestionsStripMarkdown() {
+        val command = "find ~/project -maxdepth 3 -not -path '*/.*' | sort | head -100;\n  du -sh ~/project/* __init__.py"
+        val folded = "find ~/project -maxdepth 3 -not -path '*/.*' | sort | head -100; du -sh ~/project/* __init__.py"
+        assertEquals(
+            "在等你批准：$folded",
+            card("permission").copy(toolName = "Bash", summary = command).askLine()?.zh(),
+        )
+        assertEquals(
+            "在等你批准：rm *.log **/*.tmp",
+            card("permission").copy(
+                toolName = "Bash",
+                toolInput = Json.parseToJsonElement("""{"command":"rm *.log **/*.tmp"}"""),
+            ).askLine()?.zh(),
+        )
+        assertEquals(
+            "终端等你处理：Run `ls *.go` and check __init__.py?",
+            card("screen").copy(
+                dialog = ScreenDialog(question = "Run `ls *.go` and\n  check __init__.py?"),
+            ).askLine()?.zh(),
+        )
+        assertEquals(
+            "终端等你处理：find . -not -path '*/.*'",
+            card("screen").copy(summary = "find . -not -path '*/.*'").askLine()?.zh(),
+        )
+        assertEquals(
+            "在问你：Use which framework?",
+            card("question").copy(questions = listOf(Question("Use **which**\n- `framework`?"))).askLine()?.zh(),
+        )
+        assertEquals(
+            "MCP 请求：Choose staging or prod",
+            card("elicitation").copy(elicitation = Elicitation(message = "Choose **staging** or `prod`")).askLine()?.zh(),
+        )
+    }
+
     @Test fun aRowSpeaksOfItsSessionsFirstCard() {
         val later = card("question", id = "a", createdAt = "2026-11-06T08:05:00Z")
         val first = card("permission", id = "b", createdAt = "2026-11-06T08:00:00Z")

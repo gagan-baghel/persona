@@ -14,6 +14,7 @@ state todosCount = 0
 state link = "connecting"
 state hubName = ""
 state conversations = ["main": nil, "directions": [], "pinned": [], "recent": []]
+state directionMarkVisible = false
 state openWork = []
 state sidebarOmitted = []
 state sidebarVisible = false
@@ -89,13 +90,19 @@ component WebItem(key, path, title, symbol) {
         .onTap { emit("openPath", path) }.accessibilityLabel(title).id("web-\(key)")
 }
 
-component RecentRow(row, symbol = "") {
+component RecentRow(row, symbol = "", badge = false) {
     let title = named(row.title, "Sidebar.UntitledChat")
     let attention = row.needsYou + row.stuck + row.review + row.userCheck
     let glyph = symbol != "" && !row.running && attention == 0
     HStack(spacing: glyph ? 6 : 11) {
         if glyph { Image(symbol).frame(width: 12, height: 12).color(cInk3) } else { StateDot(state: row.running ? "working" : attention > 0 ? "needs_you" : "") }
         Text(title).font(size: 13).color(cInk).lineLimit(1).grow()
+        // A direction kept among pinned or recent chats carries the direction badge when it is external or the user
+        // opted in; as on the web, the badge trails the title and leaves the row's own glyph or state dot alone.
+        if badge && row.isDirection == true && (row.external == true || directionMarkVisible) {
+            Image("arrow.triangle.turn.up.right.diamond").frame(width: 11, height: 11).color(cInk3)
+                .accessibilityLabel(l10n("Layout.Secondary.core/navigation.conversation-row-direction-badge")).id("direction-\(row.id)")
+        }
         if attention > 0 { CountBadge(n: attention) }
     }.padding(leading: 16, trailing: 12).frame(height: 33).fillWidth().background(currentChat == row.id ? cHover2 : "clear")
         .cornerRadius(8).hoverColor(cHover).onTap { if row.path != "" { emit("openPath", row.path) } }
@@ -238,11 +245,11 @@ VStack(spacing: 0, alignment: .leading) {
                     if count(pinned) > 0 {
                         Text(l10n("Sidebar.Pinned")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("pinned-title")
                         VStack(spacing: 0, alignment: .leading) {
-                            for row in slice(pinned, 0, 12) key row.id { RecentRow(row: row, symbol: "pin") }
+                            for row in slice(pinned, 0, 12) key row.id { RecentRow(row: row, symbol: "pin", badge: true) }
                         }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
                     }
                     VStack(spacing: 0, alignment: .leading) {
-                        for row in slice(recent, 0, 12) key row.id { RecentRow(row: row) }
+                        for row in slice(recent, 0, 12) key row.id { RecentRow(row: row, badge: true) }
                         HStack(spacing: 4) {
                             Text(l10n("Sidebar.ViewAllChats")).font(size: 12, weight: .medium).color(cInk3)
                             Image("chevron.right").frame(width: 9, height: 9).color(cInk3)

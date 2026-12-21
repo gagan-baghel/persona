@@ -25,8 +25,8 @@ type Record struct {
 	Pages          *Pages   `json:"pages,omitempty"`
 	SidebarOmitted []string `json:"sidebar_omitted,omitzero"`
 	// Overview is Overview's extension cards and its own sections as the user arranged them, as the web keeps it
-	// (web/src/lib/overview-cards.ts). An empty list is the default chosen (the sections in their order, then every card
-	// in the hub's order, half a row: the cards last, #11147), not "never chosen".
+	// (web/src/lib/overview-cards.ts). An empty list explicitly restores the original defaults. Keep it distinct
+	// from a missing arrangement so reconnect cannot re-import an old layout or opt into newly added Core entries.
 	Overview *[]OverviewPlace `json:"overview,omitempty"`
 	// Tabs are the pages pinned to a phone's tab bar (#24479), in order: page keys as for Start. One list for all the
 	// user's devices; each takes from the front the pages it has, up to its own room, and skips (keeps) the rest. An
@@ -123,7 +123,7 @@ func (r *Record) Apply(body Record) Record {
 // the user placed it: the extension's id and the card's, whether it is hidden, and its width: half a row ("" or "half",
 // the default) or the whole row ("full"). Or one of Overview's own sections (#10905): its id in Section, whether it
 // is hidden, and nothing else. Which cards and sections there are is the apps' business: one the list names that is
-// not there now is passed over, and one it does not name keeps its place by default (web/src/lib/overview-cards.ts).
+// not there now is passed over. New Core entries stay hidden until chosen (web/src/lib/overview-cards.ts).
 type OverviewPlace struct {
 	Extension string `json:"extension,omitempty"`
 	ID        string `json:"id,omitempty"`
@@ -137,6 +137,17 @@ const OverviewMost = PagesMost
 
 // overviewSection is a section's id: the web's (needs_you, in_progress, …) and, so a newer web's is kept, any of that shape.
 var overviewSection = lazyre.New(`^[a-z][a-z0-9_]{0,31}$`)
+
+// The reserved Dashboard owner only emits cards for pages explicitly added to Overview
+// (views/pages_overview.go). Keep the exact pair across edits without relaxing extension IDs.
+var dashboardCard = lazyre.New(`^g_[0-9a-f]{16}$`)
+
+func validOverviewCard(owner, id string) bool {
+	if owner == "-pages" {
+		return dashboardCard.MatchString(id)
+	}
+	return extension.ValidID(owner) && extension.ValidID(id)
+}
 
 // CheckOverview says what in cards is not of the shape the apps write: a card's ids as an extension's and a UI
 // contribution's (extension.ValidID) and a width of "half" or "full"; a section's id of its shape and no card's fields;
@@ -154,7 +165,7 @@ func CheckOverview(cards []OverviewPlace) error {
 				return fmt.Errorf("overview: %q is not one of Overview's sections", c.Section)
 			}
 			k = c.Section // a card's key has a "/"
-		case !extension.ValidID(c.Extension) || !extension.ValidID(c.ID):
+		case !validOverviewCard(c.Extension, c.ID):
 			return fmt.Errorf("overview: %q / %q is not an extension's card", c.Extension, c.ID)
 		case c.Span != "" && c.Span != "half" && c.Span != "full":
 			return fmt.Errorf("overview: a card's span is half or full, not %q", c.Span)

@@ -26,7 +26,7 @@ export function CountBadge({ count, tone = "needs", dense = false, label, classN
         {...rest}
         data-count-badge={tone}
         aria-hidden={label === false || spoken ? true : undefined}
-        className={cx("flex shrink-0 items-center justify-center whitespace-nowrap rounded-full px-1 font-semibold tabular-nums", dense ? "h-4 min-w-4 text-[10px]" : "h-4.5 min-w-4.5 text-[10.5px]", COUNT_TONE[tone], className)}
+        className={cx("flex shrink-0 items-center justify-center whitespace-nowrap rounded-full px-1 font-semibold tabular-nums", dense ? "min-h-4 min-w-4 text-[10px]" : "min-h-4.5 min-w-4.5 text-[10.5px]", COUNT_TONE[tone], className)}
       >
         {capped ? "99+" : count}
       </span>

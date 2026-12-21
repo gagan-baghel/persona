@@ -70,19 +70,16 @@ func scopedContext(t *testing.T, s *Service, id string) string {
 func TestSnapshotSideConversationSeesOnlyItsOwnTasks(t *testing.T) {
 	s, _ := scopeFixture(t)
 	got := scopedContext(t, s, "side")
-	for _, want := range []string{"- 这个对话派出或督办的任务（", "todo_side_done", "todo_side_open", "todo_side_watch",
+	for _, want := range []string{"- 这个对话派出或督办的任务（", "todo_side_done", "todo_side_open", "todo_side_watch", "task_list",
 		"- 这个对话的任务里等用户验收的（", "changed todo_side_open"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("side conversation's snapshot lacks %q:\n%s", want, got)
 		}
 	}
-	for _, leak := range []string{"todo_other_", "todo_personal", "todo_lead_", "changed todo_other", "优先显示的开放任务详情", "开放待办索引"} {
+	for _, leak := range []string{"todo_other_", "todo_personal", "todo_lead_", "changed todo_other", "优先显示的开放任务详情", "开放待办索引", "- 开放任务：共"} {
 		if strings.Contains(got, leak) {
 			t.Errorf("side conversation's snapshot shows %q:\n%s", leak, got)
 		}
-	}
-	if !strings.Contains(got, "- 开放任务：共 19 件（完整列表用 task_list）") {
-		t.Errorf("the count of every open task and its task_list entrance are gone:\n%s", got)
 	}
 }
 
@@ -111,7 +108,7 @@ func TestSnapshotOwnTaskIsNotCrowdedOutByOtherConversations(t *testing.T) {
 func TestSnapshotMainConversationKeepsTheGlobalTaskOverview(t *testing.T) {
 	s, _ := scopeFixture(t)
 	got := scopedContext(t, s, "main")
-	for _, want := range []string{"- 优先显示的开放任务详情（", "todo_other_00", "todo_side_done", "未开始任务，使用 task_list 查看",
+	for _, want := range []string{"- 开放任务：共 19 件（完整列表用 task_list）", "- 优先显示的开放任务详情（", "todo_other_00", "todo_side_done", "未开始任务，使用 task_list 查看",
 		"- 等用户验收的（", "changed todo_other_00", "changed todo_side_open", "changed todo_other_01"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("main conversation's snapshot lacks %q:\n%s", want, got)
@@ -179,7 +176,7 @@ func TestSnapshotScopeKeepsTheWholeListForTheMainConversationsStandIns(t *testin
 // open ones the details do not show, and the verify and approve lines marked as its tasks'; and the empty line.
 func TestGoldenSnapshotScoped(t *testing.T) {
 	now := time.Date(2026, 11, 16, 0, 52, 0, 0, time.UTC)
-	golden(t, "assistant_snapshot.scoped", prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "UTC", Scoped: true,
+	golden(t, "assistant_snapshot.scoped", prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "UTC", Scoped: true, NoOverview: true, NoPhone: true,
 		OpenTodosLoaded: true, OpenTodosTotal: 19,
 		Tasks: []prompts.SnapshotTask{{ID: "todo_1", Title: "示例任务", State: "已完成", Health: "已验收", DoneWhen: 3,
 			Machine: "mac", Session: "abcd1234", Last: "做完了"}},
@@ -187,7 +184,7 @@ func TestGoldenSnapshotScoped(t *testing.T) {
 		Approvals:  []prompts.SnapshotApproval{{ID: "todo_3", Title: "等批准的", Stage: "停在 PR", Gate: "等用户批准合并"}},
 		Unaccepted: []prompts.SnapshotAccept{{Title: "示例任务", Verdict: "做完了", Since: now}}, UnacceptedTotal: 1,
 	}))
-	golden(t, "assistant_snapshot.scoped_none", prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "UTC", Scoped: true,
+	golden(t, "assistant_snapshot.scoped_none", prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "UTC", Scoped: true, NoOverview: true, NoPhone: true,
 		OpenTodosLoaded: true, OpenTodosTotal: 19}))
 }
 
@@ -205,22 +202,19 @@ func TestScopeSnapshotLeavesOutPersonalTodos(t *testing.T) {
 	if !strings.Contains(side, "要它新查、新做或改方向才用 agent_send）：没有\n") {
 		t.Errorf("no empty task line for a side conversation with only a personal to-do open:\n%s", side)
 	}
-	for _, leak := range []string{"todo_personal", "personal errand", "其他开放任务", "开放待办索引"} {
+	for _, leak := range []string{"todo_personal", "personal errand", "其他开放任务", "开放待办索引", "- 开放任务：共"} {
 		if strings.Contains(side, leak) {
 			t.Errorf("side conversation's snapshot shows %q:\n%s", leak, side)
 		}
-	}
-	if !strings.Contains(side, "- 开放任务：共 1 件（完整列表用 task_list）") {
-		t.Errorf("the count of every open to-do and its todo_list entrance are gone:\n%s", side)
 	}
 	if main := scopedContext(t, s, "main"); !strings.Contains(main, "todo_personal") {
 		t.Errorf("main conversation's snapshot lost the personal to-do:\n%s", main)
 	}
 }
 
-func TestLiveSnapshotBacklogKeepsKnowledgeAndRoutines(t *testing.T) {
+func TestLiveSnapshotBacklogScopesKnowledgeAndRoutines(t *testing.T) {
 	f := newFakeHub().withMachine()
-	f.settings = &Settings{Main: "main", Leaders: []string{"lead"}, Timezone: "UTC"}
+	f.settings = &Settings{Main: "main", Leaders: []string{"lead"}, BackgroundSupervisor: "bg", Timezone: "UTC"}
 	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
 		return FeishuStatus{PublicURL: "https://assistant-snapshot-fixtures.example.com"}, nil
 	})
@@ -228,17 +222,23 @@ func TestLiveSnapshotBacklogKeepsKnowledgeAndRoutines(t *testing.T) {
 	if _, err := kbEng(t, s).Apply(kb.KindProject, "Reference notes", kb.Update{Summary: "Project reference notes"}); err != nil {
 		t.Fatal(err)
 	}
-	setTasks(s, schedule.Task{ID: "daily", Title: "Daily check", Enabled: true, Repeat: schedule.RepeatDaily, Time: "09:00"})
-
-	check := func(t *testing.T, text string) {
+	setTasks(s, schedule.Task{ID: "health", Space: "health", Title: "Space-only check", Enabled: true, Repeat: schedule.RepeatDaily, Time: "09:00"},
+		schedule.Task{ID: "daily", RunSessionID: "routine", Title: "Daily check", Enabled: true, Repeat: schedule.RepeatDaily, Time: "09:00"})
+	check := func(t *testing.T, text string, overview bool) {
 		t.Helper()
-		for _, want := range []string{"Reference notes", "Daily check"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("snapshot omitted %q (%d characters)", want, runes(text))
+		for label, visible := range map[string]bool{"Reference notes": overview, "Daily check": overview, "- Agents：": overview,
+			"- 开放任务：共": overview, "- iPhone：": overview, "Space-only check": false} {
+			if strings.Contains(text, label) != visible {
+				t.Errorf("snapshot visibility of %q: want %t (%d characters)", label, visible, runes(text))
 			}
 		}
 	}
-	check(t, scopedContext(t, s, "main"))
+	check(t, scopedContext(t, s, "bg"), false)
+	check(t, scopedContext(t, s, "routine"), false)
+	s.live.phone.Note("server", "lead", time.Now())
+	if got := s.Context(t.Context(), ContextParams{MachineID: "server", SessionID: "lead"}).Text; !strings.Contains(got, "- iPhone：") {
+		t.Fatalf("recent phone activity lost the device state:\n%s", got)
+	}
 	now := time.Now()
 	due := now.Add(time.Hour)
 	overdue := now.Add(-time.Hour)
@@ -264,7 +264,7 @@ func TestLiveSnapshotBacklogKeepsKnowledgeAndRoutines(t *testing.T) {
 		{SessionID: "working", MachineID: "server", State: proto.StateWorking, UpdatedAt: now},
 		{SessionID: "waiting", MachineID: "server", State: proto.StateWorking, BackgroundWorking: true, UpdatedAt: now},
 	}
-	f.setSessions("server", active...)
+	f.setSessions("server", append(slices.Clone(active), proto.Session{SessionID: "side", MachineID: "server"})...)
 	for _, agent := range active {
 		putTodo(s, Todo{ID: "todo_" + agent.SessionID, Title: "Active " + agent.SessionID, CreatedAt: fitNow.Add(-time.Hour),
 			UpdatedAt: now, Origin: "side", Supervision: &Supervision{Supervisor: "lead"},
@@ -285,8 +285,8 @@ func TestLiveSnapshotBacklogKeepsKnowledgeAndRoutines(t *testing.T) {
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			text := scopedContext(t, s, tc.id)
-			check(t, text)
-			for _, want := range []string{tc.hint, "开放任务：共 39 件", "（todo_needs，", "（todo_working，", "（todo_waiting，",
+			check(t, text, tc.id == "main")
+			for _, want := range []string{tc.hint, "（todo_needs，", "（todo_working，", "（todo_waiting，",
 				"（todo_" + reviewNeedsUser + "，", "（todo_" + reviewPending + "，"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("snapshot lacks %q:\n%s", want, text)
@@ -301,7 +301,7 @@ func TestLiveSnapshotBacklogKeepsKnowledgeAndRoutines(t *testing.T) {
 			if strings.Count(text, "件未开始任务") != 1 {
 				t.Errorf("expected one unstarted count line:\n%s", text)
 			}
-			t.Logf("%s context: %d characters with knowledge, routines, and the task preview", tc.id, runes(text))
+			t.Logf("%s context: %d characters with the task preview", tc.id, runes(text))
 		})
 	}
 }
@@ -316,9 +316,9 @@ func TestGoldenSnapshotBacklogLocale(t *testing.T) {
 				putTodo(s, Todo{ID: fmt.Sprintf("todo_example_%d", i), Title: "Future work", Origin: "side", CreatedAt: fitNow})
 			}
 			text := s.contextSnapshot(t.Context(), "side", false, nil)
-			_, following, found := strings.Cut(text, "- 开放任务：共 4 件（完整列表用 task_list）\n")
+			_, following, _ := strings.Cut(text, "\n") // the standalone backlog hint follows the time
 			line, _, _ := strings.Cut(following, "\n")
-			if !found || !strings.HasPrefix(line, "  - ") || !strings.Contains(line, "task_list") {
+			if !strings.HasPrefix(line, "- ") || !strings.Contains(line, "task_list") {
 				t.Fatalf("missing unstarted task count:\n%s", text)
 			}
 			golden(t, "assistant_snapshot.backlog."+locale, line+"\n")

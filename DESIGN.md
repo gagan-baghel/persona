@@ -469,7 +469,7 @@ There is no universal exported Card component in `ui/atoms.tsx`. Reuse the appro
 ### Decisions
 
 Source: `web/src/views/assistant/DecisionRow.tsx` (`DecisionRow`),
-`web/src/views/assistant/AssistantTrayContents.tsx`, `web/src/views/TodoAsk.tsx`.
+`web/src/views/shell/overlays/AssistantTrayContents.tsx`, `web/src/views/TodoAsk.tsx`.
 
 DecisionRow is a rounded-control field surface, not a raised card: title/state line, medium question, optional evidence
 link, background, consequences, fallback/cost of waiting, then compact actions. The first recommended option alone
@@ -493,7 +493,7 @@ Sources: `web/src/views/assistant/parts.tsx` (`fieldClass`, `inputClass`, `texta
 ### Overlays
 
 Sources: `web/src/ui/atoms.tsx` (`Dialog`, `Menu`), `web/src/ui/overlay.ts`,
-`web/src/views/assistant/AllChatsPopover.tsx`.
+`web/src/views/shell/navigation/AllChatsPopover.tsx`.
 
 Dialog is a centered card on wide screens (default width 440px) and a bottom sheet at the existing sheet breakpoint
 on phones, capped to the available keyboard-aware height. Use its surface, overlay shadow, backdrop and scrolling body

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -44,7 +45,8 @@ func TestAgentPlugin(t *testing.T) {
 			t.Fatal(err)
 		}
 		plugin := assistantskills.PluginPath(filepath.Join(personaDir(home), "agent-plugin"))
-		if st, err := os.Stat(filepath.Join(plugin, "skills", "persona-office", "scripts", "office.sh")); err != nil || st.Mode()&0o111 == 0 {
+		// Windows has no executable bit: Claude Code runs a skill's script with bash there.
+		if st, err := os.Stat(filepath.Join(plugin, "skills", "persona-office", "scripts", "office.sh")); err != nil || runtime.GOOS != "windows" && st.Mode()&0o111 == 0 {
 			t.Fatalf("the plugin's script: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(plugin, ".claude-plugin", "plugin.json")); err != nil {

@@ -195,7 +195,8 @@ func devicePrefCard(lang i18n.Lang, call assistantwire.ToolCall, key devicewire.
 	return proto.Interaction{
 		ID: "ix_" + rand.Text(), MachineID: call.MachineID, SessionID: call.SessionID, Private: true,
 		Kind: proto.IxPermission, ToolName: ToolName, SessionTitle: "Persona", DecisionClass: proto.DecisionOwnerKnows,
-		Summary:   i18n.T(lang, locale+action, i18n.Args{"setting": title, "device": name, "before": preview.before, "after": preview.after}),
-		ToolInput: CardToolInput(ToolName, string(key), title, action, nil, preview, false), CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
+		Summary: i18n.T(lang, locale+action, i18n.Args{"setting": title, "device": name, "before": preview.before, "after": preview.after}),
+		ToolInput: CardToolInput(ToolName, string(key), title, action, nil,
+			WithCardDiff(preview, CompactCardDiff(lang, title, preview.before, preview.after, name), ""), false), CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
 	}
 }

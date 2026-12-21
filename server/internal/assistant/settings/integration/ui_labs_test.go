@@ -13,14 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
-func TestTaskDetailTabsSettings(t *testing.T) {
-	testSharedUILab(t, "task_detail_tabs")
-}
-
-func TestRPGRoleIconsSettings(t *testing.T) {
-	testSharedUILab(t, "rpg_role_icons")
-}
-
 func testSharedUILab(t *testing.T, field string) {
 	t.Helper()
 	store := &platformtest.MemStore{}
@@ -28,9 +20,13 @@ func testSharedUILab(t *testing.T, field string) {
 	opts := assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}, Logf: t.Logf}
 	s := assistant.New(opts)
 	const manager = "assistant"
+	other := "focused_directions"
+	if field == other {
+		other = "task_detail_tabs"
+	}
 	request := func(method, target, body string, status int, want string, changed bool) {
 		t.Helper()
-		body = strings.ReplaceAll(body, "$lab", field)
+		body = strings.NewReplacer("$lab", field, "$other", other).Replace(body)
 		before := len(hub.recordedEvents())
 		w := assistantHTTPRequest(t, s, method, "/api/v1/assistant", target, "full", body)
 		if w.Code != status {
@@ -65,12 +61,12 @@ func testSharedUILab(t *testing.T, field string) {
 	request(http.MethodGet, manager, "", http.StatusOK, "true", false)
 	request(http.MethodPut, manager, stayOff, http.StatusConflict, "", false)
 	// Updating another shared Lab leaves the saved choice alone.
-	request(http.MethodPut, manager, `{"focused_directions":true,"expected_ui_labs":{"focused_directions":null}}`, http.StatusOK, "true", true)
-	request(http.MethodPut, manager, `{"focused_directions":false,"$lab":false,"expected_ui_labs":{"focused_directions":true,"$lab":null}}`, http.StatusConflict, "", false)
+	request(http.MethodPut, manager, `{"$other":true,"expected_ui_labs":{"$other":null}}`, http.StatusOK, "true", true)
+	request(http.MethodPut, manager, `{"$other":false,"$lab":false,"expected_ui_labs":{"$other":true,"$lab":null}}`, http.StatusConflict, "", false)
 	request(http.MethodPut, manager, disable, http.StatusOK, "false", true)
 	request(http.MethodPut, manager, enable, http.StatusConflict, "", false)
 	request(http.MethodPut, manager, stayOff, http.StatusOK, "false", false)
-	request(http.MethodPut, manager, `{"focused_directions":false,"expected_ui_labs":{"focused_directions":true}}`, http.StatusOK, "false", true)
+	request(http.MethodPut, manager, `{"$other":false,"expected_ui_labs":{"$other":true}}`, http.StatusOK, "false", true)
 	request(http.MethodPut, manager, `{"notes":"Updated notes"}`, http.StatusOK, "false", false)
 	s = assistant.New(opts)
 	request(http.MethodGet, manager, "", http.StatusOK, "false", false)

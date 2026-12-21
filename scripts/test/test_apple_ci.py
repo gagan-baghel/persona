@@ -39,6 +39,9 @@ import apple_runtime
 import apple_result
 import apple_diagnostics
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 
 class AppleOfflineUnitSchemeTests(unittest.TestCase):
     def setUp(self):
@@ -71,7 +74,7 @@ class AppleOfflineUnitSchemeTests(unittest.TestCase):
                        '-only-testing:PersonaTests/TypeScaleTests -resultBundlePath "$bundle" test-without-building',
                        '-only-testing:PersonaTests/AboutVersionRegularVisualTests'):
             self.assertIn(marker, self.script)
-        self.assertIn('BUILD_SECONDS=1800', self.script)
+        self.assertIn('BUILD_SECONDS=3600', self.script)
         self.assertIn('UNIT_SECONDS=1800', self.script)
         self.assertIn("result ios-unit \"$SIM\" TypeScaleTests IconVocabularyTests TokenRatchetTests StyleSpecTests", self.script)
 
@@ -110,7 +113,7 @@ class AppleOfflineUnitSchemeTests(unittest.TestCase):
         self.assertNotIn('ios-regressions ]; then\n    OFFLINE_PROFILE', generation)
         self.assertNotIn('ios18 ]; then\n    OFFLINE_PROFILE', generation)
         self.assertNotIn('LANE" = all', generation)
-        self.assertIn('BUILD_SECONDS=1800', script)
+        self.assertIn('BUILD_SECONDS=3600', script)
         self.assertIn('UNIT_SECONDS=1800', script)
         for deadline in (
                 "ci_run 'Verify hosted iOS test readiness' 900",
@@ -175,7 +178,7 @@ class AppleCIPreparationTests(unittest.TestCase):
                 with self.subTest(status=status):
                     log.write_text('')
                     env['INITIALIZE_STATUS'] = status
-                    result = subprocess.run(['bash', '-c', '\n'.join(body)], cwd=ROOT, env=env,
+                    result = subprocess.run([host_bash.bash(), '-c', '\n'.join(body)], cwd=ROOT, env=env,
                                             text=True, capture_output=True, timeout=15)
                     self.assertEqual(result.returncode, int(status), result.stdout + result.stderr)
                     expected = [
@@ -218,7 +221,7 @@ ci_run() {
 """
         for failures, attempts, code in ((0, 1, 0), (1, 2, 0), (2, 2, 124)):
             with self.subTest(failures=failures):
-                result = subprocess.run(["bash", "-c", stub + f"failures={failures}\n" + install],
+                result = subprocess.run([host_bash.bash(), "-c", stub + f"failures={failures}\n" + install],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(len(result.stdout.splitlines()), attempts)
@@ -256,7 +259,7 @@ ci_run() {
                 (source / (phase + '.png')).write_bytes(b'fixture frame')
             (source / 'hub.log').write_text('fixture log')
             dest = root / 'artifact'
-            command = ['bash', '-c', 'source "$1"; shift; publish_vision_frames "$@"', '--',
+            command = [host_bash.bash(), '-c', 'source "$1"; shift; publish_vision_frames "$@"', '--',
                        str(ROOT / 'scripts/ci/vision_pairing.sh'), str(source), str(dest), *phases]
             subprocess.run(command, check=True)
             self.assertEqual(sorted(path.stem for path in dest.iterdir()), sorted(phases))
@@ -405,6 +408,11 @@ ci_run() {
             current = current.replace(' || [ "$LANE" = ios-terminal ]', '').replace('|ios-terminal', '')
             current = current.replace(device_split, '').replace(' && [ "$LANE" != ios ]; then', '; then')
             current = current.replace(build_speed, '').replace(' "${IOS_BUILD_SPEED[@]}" \\\n', ' \\\n')
+            # #34146 raised the iOS 26.0 test build's limit to the iOS 18 lanes' 3600 s.
+            raised = ('    # The hosted runner needs about 29 minutes for the app alone (#34146); the iOS 18 lanes already allow 3600 s.\n'
+                      '    BUILD_SECONDS=3600\n    UNIT_SECONDS=1800\n')
+            self.assertEqual(current.count(raised), 1)
+            current = current.replace(raised, '    BUILD_SECONDS=1800\n    UNIT_SECONDS=1800\n')
             current, exclusive_vision_branches = re.subn(
                 r'^if \[ "\$LANE" = vision \]; then\n.*?^elif \[ "\$LANE" = ios18 \]; then$',
                 'if [ "$LANE" = ios18 ]; then', current, flags=re.M | re.S)
@@ -806,7 +814,7 @@ ci_run() {
             for status in (0, 42):
                 with self.subTest(status=status):
                     env['SSH_STATUS'] = str(status)
-                    result = subprocess.run(['bash', '-c', shell], cwd=ROOT, env=env,
+                    result = subprocess.run([host_bash.bash(), '-c', shell], cwd=ROOT, env=env,
                                             text=True, capture_output=True, timeout=15)
                     self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                     # The complete native suite runs from the disposable snapshot, with no filters or skips.
@@ -850,7 +858,7 @@ ci_run() {
         create = script.index('ci_run "Create stock iOS $IOS_VERSION test simulator" 100')
         readiness = script.index("ci_run 'Verify hosted iOS test readiness' 900")
         execution = script.index("test_batch ios-unit 'iOS offline unit and design/token tests'")
-        self.assertIn('BUILD_SECONDS=1800', script)
+        self.assertIn('BUILD_SECONDS=3600', script)
         self.assertIn('UNIT_SECONDS=1800', script)
         self.assertLess(build, create)
         self.assertLess(create, readiness)
@@ -1708,7 +1716,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
                 "FAKE_XCODE_VERSION": xcode_version,
                 "CI_STEP_LOG": str(step_log),
             })
-            cmd = ["bash", str(SCRIPT)]
+            cmd = [host_bash.bash(), str(SCRIPT)]
             if lane is not None:
                 cmd.append(lane)
             result = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
@@ -2249,7 +2257,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
     def test_only_the_offline_test_build_uses_the_ci_compiler_settings(self):
         script = SCRIPT.read_text()
         settings = ("GCC_GENERATE_DEBUGGING_SYMBOLS=NO COMPILER_INDEX_STORE_ENABLE=NO\n"
-                    "    'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 150')")
+                    "    'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 100')")
         self.assertIn("  IOS_BUILD_SPEED=(" + settings, script)
         self.assertEqual(script.count('"${IOS_BUILD_SPEED[@]}"'), 1)
         build = script.index("ci_run 'Build iOS offline unit tests'")
@@ -2259,6 +2267,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         for path in ("apple/project.yml", "scripts/app/sim.sh", "scripts/release/release.sh"):
             text = (ROOT / path).read_text()
             self.assertNotIn("driver-batch-size-limit", text, path)
+            self.assertNotIn("driver-batch-count", text, path)
             self.assertNotIn("COMPILER_INDEX_STORE_ENABLE", text, path)
 
     def test_budgets_respect_pre_split_baseline_and_reviewed_unsigned_build_limit(self):
@@ -2320,6 +2329,8 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         for label, tok in curr_budgets["variable_steps"]:
             self.assertIn(tok, allowed_vars, f"unexpected variable timeout {tok!r} for {label!r}")
 
+        # Reviewed: the iOS 26.0 test build (second BUILD_SECONDS) needs 3600 s on the hosted runner, as iOS 18 (#34146).
+        base_budgets["BUILD_SECONDS"][1] = 3600
         for var_name in ("BUILD_SECONDS", "UNIT_SECONDS"):
             self.assertTrue(base_budgets[var_name], f"baseline {var_name} missing")
             self.assertEqual(

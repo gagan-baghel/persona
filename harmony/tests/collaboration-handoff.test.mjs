@@ -152,7 +152,8 @@ test('source rereads stay within the authorized sequence and snapshot; preview a
   assert.deepEqual(encoded('role', 'review', 'box', 'op', true), { operation_id: 'op', tier: 'review', rerun: true, preview: true });
   assert.deepEqual(encoded('role', 'review', 'box', 'op', false), { operation_id: 'op', tier: 'review', rerun: true });
   assert.deepEqual(encoded('engine', 'target-launcher', 'box', 'op', false), { operation_id: 'op', launcher: 'target-launcher', machine: 'box' });
-  assert.equal(todoHandoffPath('todo/one'), '/api/v1/todos/todo%2Fone/handoff');
+  assert.equal(todoHandoffPath('todo/one', 'POST'), '/api/v1/tasks/todo%2Fone/handoffs');
+  assert.equal(todoHandoffPath('todo/one', 'GET'), '/api/v1/tasks/todo%2Fone/handoffs');
 });
 
 test('handoff localization has the same keys and substitutions in every HarmonyOS catalog', () => {

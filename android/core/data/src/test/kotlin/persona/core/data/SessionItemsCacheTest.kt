@@ -126,9 +126,10 @@ class SessionItemsCacheTest {
         assertEquals(items, SessionItemsCache(database, scope).load(session).items)
     }
 
-    /** #9140: a wake opens a turn of its own, with no message. The cached tail still starts at a message of the
-     *  user's, the second to last, so woken turns neither shrink it to themselves nor keep the whole chat. */
-    @Test fun theCachedTailStartsAtTheUsersSecondToLastMessageWhateverWokeTheAgentSince() = runBlocking {
+    /** #9140 + #35466: a wake opens a turn of its own with no message. The continuous tail window keeps the whole
+     * bounded run (including the earlier user questions and the wakes) instead of shrinking to the last two turns;
+     * the wake can neither shrink the window to itself nor drop the earlier exchange. */
+    @Test fun theContinuousTailWindowKeepsEveryItemOfASmallRunWhateverWokeTheAgentSince() = runBlocking {
         val cache = SessionItemsCache(database, scope)
         val session = SessionKey("computer", "woken")
         fun user(seq: Int) = Item("u$seq", seq, role = "user", kind = "text", text = "Question $seq")
@@ -136,7 +137,36 @@ class SessionItemsCacheTest {
         fun wake(seq: Int) = Item("w$seq", seq, role = "system", kind = "notice", text = "Background check finished", wake = true)
         val items = listOf(user(1), reply(2), user(3), reply(4), user(5), reply(6), wake(7), reply(8), wake(9), reply(10))
         cache.save(session, items)
-        assertEquals(items.drop(2), SessionItemsCache(database, scope).load(session).items)
+        assertEquals(items, SessionItemsCache(database, scope).load(session).items)
+    }
+
+    /** #35466: once the contiguous window hits its item cap it trims only the oldest end, keeps the suffix contiguous
+     * and flags has_more so reopening still pages older history via before_seq. */
+    @Test fun theWindowTrimsOnlyTheOldestEndAndKeepsHasMore() = runBlocking {
+        val cache = SessionItemsCache(database, scope, maxWindowItems = 6)
+        val session = SessionKey("computer", "long")
+        fun item(seq: Int) = Item("i$seq", seq, role = if (seq % 2 == 1) "user" else "assistant", kind = "text",
+            text = "message $seq")
+        val items = (1..10).map(::item)
+        cache.save(session, items)
+        val restored = SessionItemsCache(database, scope, maxWindowItems = 6).load(session)
+        assertEquals(items.takeLast(6), restored.items)
+        // The trimmed older boundary is not the true oldest server seq, so the cursor must advertise more history.
+        assertEquals(true, restored.hasMore)
+    }
+
+    /** #35466: explicit loadEarlier pages accumulate inside the bounded window instead of being discarded by the
+     * two-turn anchor, so a reopened session restores the merged contiguous tail at once. */
+    @Test fun loadEarlierPagesAccumulateInTheContiguousWindow() = runBlocking {
+        val cache = SessionItemsCache(database, scope, maxWindowItems = 50)
+        val session = SessionKey("computer", "paged")
+        fun item(seq: Int) = Item("i$seq", seq, role = "assistant", kind = "text", text = "m$seq")
+        // First the latest page, then an earlier page merged by the reducer into one ordered view.
+        cache.save(session, (21..30).map(::item))
+        cache.save(session, (1..30).map(::item))
+        val restored = SessionItemsCache(database, scope, maxWindowItems = 50).load(session)
+        assertEquals((1..30).map(::item), restored.items)
+        assertEquals(false, restored.hasMore)
     }
 
     @Test fun ledgerAsksForTheFullScanOnlyWhenUnknownOrOverBudget() {
@@ -241,9 +271,9 @@ class SessionItemsCacheTest {
             val edited = turn(3, "answer 3, edited") + more
             // More than one delete's worth of ids leave together in "empty".
             val steps = (1..1000).map { Item("t$it", 100 + it, role = "assistant", kind = "thinking", text = "step $it") }
-            // (step, items, rows the diff writes); the window is the last two turns.
+            // (step, items, rows the diff writes); the continuous window keeps every item under the 2000-item cap.
             val sequence = listOf(
-                Triple("first", turn(1) + turn(2) + turn(3), 4),
+                Triple("first", turn(1) + turn(2) + turn(3), 6),
                 Triple("append", turn(1) + turn(2) + turn(3) + more, 1),
                 Triple("edit", turn(1) + turn(2) + edited, 1),
                 Triple("same", turn(1) + turn(2) + edited, 0),
@@ -360,6 +390,69 @@ class SessionItemsCacheTest {
         ItemsDatabase.MIGRATION_6_7.migrate(db)
         db.query("SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM cursors)").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
         db.close()
+    }
+
+    /** Version 8 drops tool results cached before the client started decoding `Item.outcome` (#32207). */
+    @Test fun migratingToEightEmptiesTheCache() {
+        val db = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(RuntimeEnvironment.getApplication()).name(null)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE items (scope TEXT, machine TEXT, session TEXT, seq INTEGER, part INTEGER, id TEXT, json TEXT)")
+                        db.execSQL("CREATE TABLE cursors (scope TEXT, machine TEXT, session TEXT)")
+                        db.execSQL("INSERT INTO items VALUES ('s','m','x',1,0,'u','{}')")
+                        db.execSQL("INSERT INTO cursors VALUES ('s','m','x')")
+                    }
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                }).build()).writableDatabase
+        ItemsDatabase.MIGRATION_7_8.migrate(db)
+        db.query("SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM cursors)").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
+        db.close()
+    }
+
+    /** Opening a v7 items cache migrates in place to v8 via [ItemsDatabase.MIGRATION_7_8] rather than rebuilding. */
+    @Test fun openingVersionSevenDatabaseMigratesInPlaceToEight() {
+        val context = RuntimeEnvironment.getApplication()
+        val dir = File(context.cacheDir, "items-v7-migrate-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val dbPath = File(dir, "items.db")
+        try {
+            val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context).name(dbPath.absolutePath)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `items` (`scope` TEXT NOT NULL, `machine` TEXT NOT NULL, `session` TEXT NOT NULL, `seq` INTEGER NOT NULL, `part` INTEGER NOT NULL, `id` TEXT NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`scope`, `machine`, `session`, `id`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS `cursors` (`scope` TEXT NOT NULL, `machine` TEXT NOT NULL, `session` TEXT NOT NULL, `history` TEXT, `covered` INTEGER NOT NULL, `has_more` INTEGER, `accessed_at` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`scope`, `machine`, `session`))")
+                            db.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+                            db.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '4c40b6ce6ff0938689614ae3479176ff')")
+                            db.execSQL("CREATE TABLE migration_marker (id INTEGER PRIMARY KEY)")
+                            db.execSQL("INSERT INTO items VALUES ('s','m','x',1,0,'u','{}')")
+                            db.execSQL("INSERT INTO cursors VALUES ('s','m','x','h',1,0,0)")
+                            db.execSQL("INSERT INTO migration_marker VALUES (1)")
+                        }
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                    }).build()
+            )
+            helper.writableDatabase.close()
+            helper.close()
+
+            val migrated = openItemsDatabase(context, dbPath)
+            try {
+                val sqlite = migrated.openHelper.readableDatabase
+                assertEquals(8, sqlite.version)
+                sqlite.query("SELECT (SELECT COUNT(*) FROM items) + (SELECT COUNT(*) FROM cursors)").use {
+                    it.moveToFirst()
+                    assertEquals(0, it.getInt(0))
+                }
+                sqlite.query("SELECT COUNT(*) FROM migration_marker").use {
+                    it.moveToFirst()
+                    assertEquals(1, it.getInt(0))
+                }
+            } finally {
+                migrated.close()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun corruptDatabaseFileAndSidecarsAreDeletedAndRebuiltOnOpen() = runBlocking {

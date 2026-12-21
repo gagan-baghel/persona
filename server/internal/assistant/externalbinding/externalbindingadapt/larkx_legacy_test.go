@@ -72,6 +72,59 @@ func TestLegacyLarkxWireCanonicalization(t *testing.T) {
 	}
 }
 
+// #31663: legacy or explicit provider="larkbridge" refs canonicalize to provider="lark" chat/thread refs.
+func TestLegacyLarkbridgeWireCanonicalization(t *testing.T) {
+	const chat = "7000000000000000001"
+	const topic = "7000000000000000002"
+
+	for _, tc := range []struct {
+		name string
+		in   ref
+		want []ref
+	}{
+		{
+			name: "legacy source larkbridge with numeric chat item",
+			in:   ref{Provider: "larkbridge", Container: node{Kind: "source", ID: "larkbridge"}, Item: node{Kind: "item", ID: chat}},
+			want: []ref{
+				{Provider: "lark", Container: node{Kind: "chat", ID: chat}},
+				{Provider: "lark"},
+			},
+		},
+		{
+			name: "legacy source larkbridge with chat:topic item",
+			in:   ref{Provider: "larkbridge", Container: node{Kind: "source", ID: "larkbridge"}, Item: node{Kind: "item", ID: chat + ":" + topic}},
+			want: []ref{
+				{Provider: "lark", Container: node{Kind: "chat", ID: chat}, Item: node{Kind: "thread", ID: topic}},
+				{Provider: "lark", Container: node{Kind: "chat", ID: chat}},
+				{Provider: "lark"},
+			},
+		},
+		{
+			name: "already canonical larkbridge chat ref renames provider to lark",
+			in:   ref{Provider: "larkbridge", Container: node{Kind: "chat", ID: chat}},
+			want: []ref{
+				{Provider: "lark", Container: node{Kind: "chat", ID: chat}},
+				{Provider: "lark"},
+			},
+		},
+		{
+			name: "bare larkbridge provider maps to bare lark",
+			in:   ref{Provider: "larkbridge"},
+			want: []ref{{Provider: "lark"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := externalbindingadapt.Path(tc.in)
+			if err != nil {
+				t.Fatalf("Path: %v", err)
+			}
+			if !reflectDeepEqual(got, tc.want) {
+				t.Fatalf("Path = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func reflectDeepEqual(a, b []assistantwire.ExternalRef) bool {
 	if len(a) != len(b) {
 		return false

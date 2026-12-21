@@ -302,7 +302,7 @@ struct VoiceDeps {
     static func live(group: String, model: AppModel = .shared) -> VoiceDeps {
         VoiceDeps(api: { model.api(group) },
                   routedAPI: { timeout in try await model.ensureRoute(for: group, timeout: timeout) },
-                  socket: { request, api in HubVoiceSocket(request: request, session: api.session) },
+                  socket: { request, api in HubVoiceSocket(request: request, api: api) },
                   audio: {
                       #if os(iOS) || os(visionOS)
                       PhoneVoiceAudio()
@@ -424,6 +424,11 @@ private enum VoiceRouteResult {
     var muted = false {
         didSet {
             uplink.isMuted = muted || held
+            if muted, hearing {
+                hearing = false
+                timers.removeValue(forKey: "hearing")?.cancel()
+                refreshPhase()
+            }
             if surface == .call, oldValue != muted, !applyingCallMute { deps.callEvents?(.muted(muted)) }
         }
     }
@@ -605,6 +610,12 @@ private enum VoiceRouteResult {
             Task { @MainActor in
                 guard let self, !self.phase.isEnded else { return }
                 self.levels.set(input: level)
+            }
+        }
+        uplink.onBargeIn { @Sendable [weak self] cut in
+            Task { @MainActor in
+                guard let self, self.isCurrent(epoch), self.uplink.acceptsBargeIn(cut) else { return }
+                self.bargeIn()
             }
         }
         let audio = deps.audio()
@@ -792,8 +803,22 @@ private enum VoiceRouteResult {
 
     /// Interrupt Voice: stops what the voice says (never the agent). What was queued is dropped here at once.
     func interruptSpeech() {
-        guard ready, let socket else { return }
+        guard ready, socket != nil else { return }
         Self.log.notice("voice: Interrupt tapped while the voice \(self.playing ? "played" : "was quiet", privacy: .public)")
+        cutSpeech()
+    }
+
+    /// Local barge-in (#33179, `VoiceBargeIn`): the user talked over the voice while it played with echo cancellation
+    /// on, so it is cut off here at once, as Interrupt Voice does, and the extension is told (`interrupt`).
+    private func bargeIn() {
+        guard ready, socket != nil, playing, !phase.isEnded, meeting == nil, audio?.cancelsEcho == true else { return }
+        Self.log.notice("voice: the user talked over the voice: cut it off here")
+        cutSpeech()
+    }
+
+    /// Stops what the voice says, here and at the extension (`interrupt`): what was queued is dropped at once.
+    private func cutSpeech() {
+        guard let socket else { return }
         socket.send(text: VoiceMessage.interrupt)
         closeReply()
         audio?.clear()
@@ -1378,7 +1403,7 @@ private enum VoiceRouteResult {
                 thoughtAbout = id
                 think(true)
             }
-            hearing = !t.final
+            hearing = !t.final && !muted && !held
             hearingTick += 1
             let tick = hearingTick
             if hearing {
@@ -1420,6 +1445,9 @@ private enum VoiceRouteResult {
 
     private func refreshPhase() {
         if speaking != (playing && ready && !phase.isEnded) { speaking = playing && ready && !phase.isEnded }
+        // Local barge-in listens only while the voice plays with echo cancellation on (#33179); never on a meeting call,
+        // whose microphone is the room's.
+        uplink.bargeArmed = playing && ready && !phase.isEnded && meeting == nil && audio?.cancelsEcho == true
         guard ready, !phase.isEnded else { return }
         let next = VoicePhase.live(playing ? .speaking : hearing ? .hearing : .listening)
         if phase != next { phase = next }

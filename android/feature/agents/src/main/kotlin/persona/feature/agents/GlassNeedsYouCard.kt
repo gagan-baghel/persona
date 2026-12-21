@@ -82,22 +82,28 @@ internal fun glassRequestIcon(request: Interaction): PhIcon = when (request.kind
     else -> request.decisionKind.icon
 }
 
-/** Concise 1-3 line ask summary matching iOS `InteractionPreviewCard.summary`. */
+private val GlassAskWhitespace = Regex("\\s+")
+
+/** Concise 1-3 line ask summary matching iOS `InteractionPreviewCard.summary` and web `interactionAskLine` (#27823). */
 internal fun glassRequestAskLine(request: Interaction, res: Resources, permissionText: String = ""): String? = when (request.kind) {
     "permission" -> {
         if (request.isSecretRun || request.isSecretHandoff) {
-            markdownPreview(request.cardSummary(res)).lineSequence().firstOrNull()
+            request.cardSummary(res).lineSequence().map(String::trim).firstOrNull(String::isNotEmpty)
         } else {
             val input = request.toolInput as? JsonObject
             val command = (input?.get("command") as? JsonPrimitive)?.takeIf { it.isString }?.content
             val tool = request.toolName?.takeIf { it.isNotBlank() }
             if (tool == "Bash" && !command.isNullOrBlank()) {
-                "$tool: $command"
+                "$tool: ${command.replace(GlassAskWhitespace, " ").trim()}"
             } else {
-                permissionText.takeIf { it.isNotBlank() }
+                permissionText.replace(GlassAskWhitespace, " ").trim().takeIf { it.isNotBlank() }
             }
         }
     }
+    "screen" -> (request.dialog?.question?.takeIf(String::isNotBlank)
+        ?: request.summary?.takeIf(String::isNotBlank)
+        ?: request.screen.orEmpty())
+        .replace(GlassAskWhitespace, " ").trim().takeIf(String::isNotEmpty)
     "question" -> request.quickQuestion()?.question?.takeIf { it.isNotBlank() }
         ?: markdownPreview(request.cardSummary(res)).lineSequence().firstOrNull()
     else -> markdownPreview(request.cardSummary(res)).lineSequence().firstOrNull()
@@ -122,6 +128,7 @@ internal fun GlassNeedsYouCardRow(
     onAnswer: AnswerRequest,
     approvable: Boolean = true,
     readOnly: Boolean = false,
+    onInterrupt: ((Interaction) -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
@@ -260,7 +267,12 @@ internal fun GlassNeedsYouCardRow(
                 }
             }
         }
-        AnswerDeliveryLine(request)
+        val canInterrupt = online && !effectiveReadOnly && approvable && !expired && request.canInterruptQueuedAnswer
+        AnswerDeliveryLine(
+            request,
+            onInterrupt = if (canInterrupt && onInterrupt != null) ({ onInterrupt(request) }) else null,
+            interrupting = RequestDeliveries.locks(delivery),
+        )
     }
 }
 

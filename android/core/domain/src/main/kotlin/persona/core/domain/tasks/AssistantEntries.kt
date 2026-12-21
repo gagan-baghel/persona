@@ -93,6 +93,8 @@ data class AssistantEntries(
     /** Parked's count: its top-level rows, a parked task's folded `part_of` descendants not counted again
      *  ([groupParkedTasks], the web's `parkedTaskRoots`). */
     val parkedCount: Int = parked.size,
+    /** Each running or shelved task's top-level In progress root id (`part_of` grouping or hub tray `root`, #25810). */
+    val runningRoots: Map<String, String> = emptyMap(),
 )
 
 /** The one-hour interval used by earlier Android clients to escalate supervisor reviews. */
@@ -309,7 +311,7 @@ fun assistantEntries(
                     supervisorReview = status in RESTING,
                     supervisorHandling = supervisorHandling) to todo.entryRank(status)
             }
-            isParkedAssistantTodo(todo, status, placed, byTodo, lookup, now, pendingCards) -> {
+            isParkedAssistantTodo(todo, rawStatus, placed, byTodo, lookup, now, pendingCards) -> {
                 parked += RunningEntry.Task(todo, status, hasAgentsElsewhere = hasAgentsElsewhere)
             }
             bucket == TodoBucket.Open -> {
@@ -377,11 +379,12 @@ fun assistantEntries(
             else -> null
         }.let(time)
     }
-    val plansWaiting = plans.filter { it.conversation == conversation && it.state == "open" }
+    val plansWaiting = plans.filter { it.conversation == conversation && it.isPendingStart }
         .sortedWith(compareBy<TaskPlan> { time(it.createdAt) }.thenBy { it.id }).map { NeedsYouEntry.Plan(it) }
     val messages = feed.filter { it.kind == "message" && it.canSend }.map { NeedsYouEntry.Message(it) }
     val runningList = open.sortedWith(compareBy<Pair<RunningEntry.Task, Int>> { it.second }.thenByDescending { time(it.first.todo.createdAt) }).map { it.first } +
         agentsRunning
+    val shelvedList = shelved.sortedByDescending { time(it.todo.createdAt) }
     val runningCount = runningList.count { entry ->
         when (entry) {
             is RunningEntry.Agent -> true
@@ -393,12 +396,13 @@ fun assistantEntries(
             deciding.sortedWith(compareBy<Pair<NeedsYouEntry.Task, Int>> { it.second }.thenByDescending { time(it.first.todo.createdAt) }).map { it.first } +
             messages,
         running = runningList,
-        shelved = shelved.sortedByDescending { time(it.todo.createdAt) },
+        shelved = shelvedList,
         // newest finished first; the same moment by id, so every client lists them in one order
         finished = finished.sortedWith(compareByDescending<FinishedEntry> { it.at }.thenBy { it.todo.id }),
         parked = parked.sortedByDescending { time(it.todo.createdAt) },
         runningCount = runningCount,
         parkedCount = groupParkedTasks(parked, todos, now).size,
+        runningRoots = trayTaskRoots(runningList + shelvedList, todos),
     )
 }
 

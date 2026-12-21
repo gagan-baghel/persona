@@ -251,13 +251,13 @@ func mustFingerprint(t *testing.T, h *inboxHub) string {
 	return fp
 }
 
-// failingMailHub is the test hub, except that reading a mail fails with err.
+// failingMailHub is the test hub's app calls (appCall), except that reading a mail fails with err.
 type failingMailHub struct {
-	Hub
+	Hub Hub
 	err error
 }
 
-func (h *failingMailHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
+func (h *failingMailHub) appCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
 	if p.AppID == AppInbox && p.Method == assistantwire.InboxMailBody {
 		return nil, h.err
 	}
@@ -269,7 +269,7 @@ func (h *failingMailHub) AppCall(ctx context.Context, p AppCall) (json.RawMessag
 func TestTranslateMailUnknownAccount(t *testing.T) {
 	h, _, _, translated := translateHub(t)
 	bridge := &failingMailHub{Hub: h.Service.hub}
-	setHub(h.Service, bridge)
+	setHub(h.Service, &hubOver{Hub: bridge.Hub, appCall: bridge.appCall})
 	const req = `{"account_id":"none","uid":1,"target":"zh-Hans"}`
 	unknown := unknownMailAccount("none") // the mail module's error for an account no longer connected
 	for _, err := range []error{unknown, fmt.Errorf("read mail: %w", unknown)} {

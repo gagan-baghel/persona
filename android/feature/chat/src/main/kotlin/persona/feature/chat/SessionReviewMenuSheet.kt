@@ -51,6 +51,7 @@ internal class SessionReviewMenuController(
 ) {
     private val statesBySession = mutableStateMapOf<SessionKey, SessionReviewStateResponse>()
     private val errorsBySession = mutableStateMapOf<SessionKey, String>()
+    private val checkFailedKeys = mutableStateMapOf<SessionKey, Boolean>()
     private val checkingKeys = mutableStateMapOf<SessionKey, Boolean>()
     private val startingKeys = mutableStateMapOf<SessionKey, Boolean>()
     private val loadSeqBySession = mutableMapOf<SessionKey, Long>()
@@ -61,6 +62,7 @@ internal class SessionReviewMenuController(
 
     fun stateFor(key: SessionKey): SessionReviewStateResponse? = statesBySession[key]
     fun errorFor(key: SessionKey): String? = errorsBySession[key]
+    fun isCheckFailed(key: SessionKey): Boolean = checkFailedKeys[key] == true
     fun isChecking(key: SessionKey): Boolean = checkingKeys[key] == true
     fun isStarting(key: SessionKey): Boolean = startingKeys[key] == true
 
@@ -70,6 +72,7 @@ internal class SessionReviewMenuController(
         val seq = (loadSeqBySession[key] ?: 0L) + 1L
         loadSeqBySession[key] = seq
         errorsBySession.remove(key)
+        checkFailedKeys.remove(key)
         checkingKeys[key] = true
         loadedKey = key
         val job = scope.launch {
@@ -78,12 +81,24 @@ internal class SessionReviewMenuController(
                 if (loadSeqBySession[key] == seq) {
                     statesBySession[key] = response
                     errorsBySession.remove(key)
+                    checkFailedKeys.remove(key)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 if (loadSeqBySession[key] == seq) {
-                    errorsBySession[key] = formatReviewError(error, resources)
+                    if (isNotGitRepoFailure(error)) {
+                        statesBySession[key] = SessionReviewStateResponse(
+                            running = false,
+                            hasChanges = false,
+                            notGitRepo = true,
+                        )
+                        errorsBySession.remove(key)
+                        checkFailedKeys.remove(key)
+                    } else {
+                        checkFailedKeys[key] = true
+                        errorsBySession[key] = formatReviewError(error, resources)
+                    }
                 }
             } finally {
                 if (loadSeqBySession[key] == seq) {
@@ -113,6 +128,7 @@ internal class SessionReviewMenuController(
         invalidateInFlightRefresh(key)
         startingKeys[key] = true
         errorsBySession.remove(key)
+        checkFailedKeys.remove(key)
         resources?.getString(R.string.chat_session_review_starting)?.let(onNotice)
         scope.launch {
             try {
@@ -123,20 +139,41 @@ internal class SessionReviewMenuController(
                     running = started.running || true,
                     startedAt = started.startedAt ?: previous?.startedAt,
                     hasChanges = previous?.hasChanges ?: true,
+                    notGitRepo = false,
                 )
                 errorsBySession.remove(key)
+                checkFailedKeys.remove(key)
                 resources?.getString(R.string.chat_session_review_requested)?.let(onNotice)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                val reason = formatReviewError(error, resources)
-                errorsBySession[key] = reason
-                val message = resources?.getString(R.string.chat_session_review_failed, reason) ?: reason
-                onNotice(message)
+                if (isNotGitRepoFailure(error)) {
+                    statesBySession[key] = SessionReviewStateResponse(
+                        running = false,
+                        hasChanges = false,
+                        notGitRepo = true,
+                    )
+                    errorsBySession.remove(key)
+                    val message = resources?.getString(R.string.chat_session_review_not_git)
+                        ?: formatReviewError(error, resources)
+                    onNotice(message)
+                } else {
+                    val reason = formatReviewError(error, resources)
+                    errorsBySession[key] = reason
+                    val message = resources?.getString(R.string.chat_session_review_failed, reason) ?: reason
+                    onNotice(message)
+                }
             } finally {
                 startingKeys.remove(key)
             }
         }
+    }
+
+    private fun isNotGitRepoFailure(error: Throwable): Boolean {
+        val message = error.message?.trim().orEmpty()
+        return message.contains("not a git repository", ignoreCase = true) ||
+            message.contains("not_git_repo", ignoreCase = true) ||
+            message.equals("not_git", ignoreCase = true)
     }
 
     private fun formatReviewError(error: Throwable, resources: Resources?): String {
@@ -230,16 +267,20 @@ internal fun sessionReviewMenuActions(
         pendingInteractions.filter { it.sessionKey == key }
     }
     val reviewState = controller.stateFor(key)
-    val error = controller.errorFor(key)
+    val checkFailed = controller.isCheckFailed(key)
     val checking = controller.isChecking(key)
     val starting = controller.isStarting(key)
     val sourceBusy = SessionReviewPresentation.isSourceBusy(session, sessionPending, starting = starting)
+    // Never render unexpected GET status-check error strings as menu items (#26541, #26611).
+    // When not_git_repo is reported, show a calm disabled requirement; when a status check fails
+    // unexpectedly, leave the action available so an explicit tap reports any real start failure.
     val detail: String? = when {
         starting -> stringResource(R.string.chat_session_review_starting)
         sourceBusy -> stringResource(R.string.chat_session_review_busy)
         !online -> null
         checking -> stringResource(R.string.chat_session_review_checking)
-        error != null -> stringResource(R.string.chat_session_review_failed, error)
+        reviewState?.notGitRepo == true -> stringResource(R.string.chat_session_review_not_git)
+        reviewState == null && checkFailed -> null
         reviewState == null -> stringResource(R.string.chat_session_review_checking)
         reviewState.running -> stringResource(R.string.chat_session_review_running)
         !reviewState.hasChanges -> stringResource(R.string.chat_session_review_no_change)

@@ -9,11 +9,13 @@ import (
 )
 
 const (
-	StuckFailed     = "failed"
-	StuckNotStarted = "not_started"
-	StuckStopped    = "stopped"
-	StuckNoProgress = "no_progress"
-	StuckOverdue    = "overdue"
+	StuckFailed         = "failed"
+	StuckNotStarted     = "not_started"
+	StuckStopped        = "stopped"
+	StuckNoProgress     = "no_progress"
+	StuckOverdue        = "overdue"
+	StuckWatchMaxWait   = "watch_max_wait"
+	StuckWatchUnchanged = "watch_unchanged"
 )
 
 // StuckTaskDetail describes the task state that prompted the original reminder.
@@ -32,8 +34,14 @@ func StuckTaskDetail(cause string, minutes int, startError, retrySummary string)
 	case StuckStopped:
 		return fmt.Sprintf("its Agents stopped %d minutes ago with nothing scheduled to wake them", minutes)
 	case StuckOverdue:
-		return fmt.Sprintf("it is %d minutes past its due time and still open; finish or close it, or move its due "+
-			"with todo_update if more time is right", minutes)
+		return fmt.Sprintf("it is %d minutes past its due time and still open; close it, dispatch help, or "+
+			"explain the delay and update its deadline with todo_update", minutes)
+	case StuckWatchMaxWait:
+		return fmt.Sprintf("its command watch has waited %d minutes past the independent maximum wait; the external "+
+			"job may be stuck; check it, repark with a longer bound, change the command or stop the watch", minutes)
+	case StuckWatchUnchanged:
+		return fmt.Sprintf("its watch reading has stayed unchanged for %d minutes; the external job may be stalled even "+
+			"though it still reports running; check the job or stop the watch", minutes)
 	}
 	return fmt.Sprintf("its Agent is open but showed no progress (no reply, tool call or report) for %d minutes", minutes)
 }

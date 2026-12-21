@@ -70,6 +70,9 @@ vi.mock("../../lib/session-models", async (importOriginal) => ({
   assistantLaunchers: (...args: unknown[]) => mocks.assistantLaunchers(...args),
   modelList: (...args: unknown[]) => mocks.modelList(...args),
   readModels: (...args: unknown[]) => mocks.readModels(...args),
+}));
+vi.mock("../../lib/session-model-more", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/session-model-more")>()),
   forgetModel: (...args: unknown[]) => mocks.forgetModel(...args),
 }));
 vi.mock("../../lib/panel-quotas", () => ({
@@ -374,7 +377,7 @@ describe("AssistantModelPanel with controlled props", () => {
     expect(onPickServiceTier).toHaveBeenCalledWith("ultrafast");
 
     await expect(mocks.panelProps!.onApplyCurrent?.({ speed: "standard" })).resolves.toBe(true);
-    expect(onPickServiceTier).toHaveBeenLastCalledWith(undefined);
+    expect(onPickServiceTier).toHaveBeenLastCalledWith("default");
 
     const backBtn = host.querySelector<HTMLButtonElement>("[data-pick-strip] button")!;
     act(() => backBtn.click());
@@ -1007,6 +1010,38 @@ describe("AssistantModelPanel default fallback compatibility", () => {
     expectNoDefaultSingletons();
   });
 
+  it.each([true, false])("requires an explicit target account and checks the target catalog before retaining an AGY model (listed=%s)", async listed => {
+    const session = makeSession({ agent: "agy", launcher: "agy@work", model: "gemini", model_pick: { launcher: "agy@work", model: "gemini" } });
+    const prepare = vi.fn().mockResolvedValue({ operation_id: "move" });
+    const accounts = [{ name: "agy@work", agent: "agy", assistant: true }];
+    mocks.api.mockImplementation(async (path: string) => path.includes("/models")
+      ? { agent: "agy", models: [{ id: listed ? "gemini" : "alternative" }] }
+      : { launchers: accounts });
+    await mount({
+      chat: makeChat({ session }), canSwitch: true, typed: true, startServiceTier: false,
+      launchersInfo: { launchers: accounts, unavailable: [] }, getModelList: controlledListOf,
+      setup: { provider: "agy@work", model: "gemini", source: "own" },
+      supervisionRequired: false, quotas: {}, getLatestSession: () => session,
+      machines: [{ id: "example-machine", name: "Main Mac", online: true }, { id: "second-machine", name: "Studio Mac", online: true }],
+      onPrepareSwitch: prepare, onSubmitSwitch: vi.fn(), onRefreshAssistant: vi.fn(), onNotice: vi.fn(),
+    });
+    await chooseComputer(host.querySelector<HTMLButtonElement>("[data-testid=panel-computer-select]")!, "Studio Mac");
+    const submit = () => dialogButton(t("chat-modelpanel.switch_confirm"));
+    expect(submit().disabled).toBe(true);
+    const choose = async (selector: string, value: string) => {
+      const input = document.querySelector<HTMLSelectElement>(selector)!;
+      await act(async () => {
+        input.value = value;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await choose("[data-target-account]", "agy@work");
+    expect(submit().disabled).toBe(!listed);
+    if (!listed) await choose("[data-target-model]", "alternative");
+    await act(async () => submit().click());
+    expect(prepare).toHaveBeenCalledWith(session, { launcher: "agy@work", model: listed ? "gemini" : "alternative" }, "second-machine");
+  });
+
   it("shows execution_machine_id as the current computer and lets a switched conversation move back to its logical machine", async () => {
     const twoMachines: Machine[] = [
       { id: "example-machine", name: "Main Mac", online: true },
@@ -1209,5 +1244,131 @@ describe("AssistantModelPanel default fallback compatibility", () => {
     expect(mocks.upsertSession).toHaveBeenNthCalledWith(1, expect.objectContaining({ model_pick: { launcher: "claude", model: "opus", pinned: true } }));
     expect(mocks.upsertSession).toHaveBeenLastCalledWith(expect.objectContaining({ model_pick: { launcher: "claude", model: "opus" } }));
     expect(mocks.toast).toHaveBeenCalledWith(t("chat-modelpanel.pin_failed", { error: "hub rejected" }), "error");
+  });
+
+  it("offers Follow default and a selectable Default row when main chat is kept on its running launcher behind a model-less runtime default (#31512)", async () => {
+    const runtimeDefaultInfo: AssistantLaunchers = {
+      launchers: [
+        { name: "runtime", source: "runtime", agent: "claude", assistant: true, model: "默认" },
+        { name: "codex-gw", source: "persona", agent: "codex", model: "gpt-5.5" },
+        { name: "team-api", source: "persona", agent: "claude", model: "claude-sonnet-4-5" },
+      ],
+      def: { provider: "runtime" },
+      unavailable: [],
+    };
+    const runtimeLists: Record<string, ModelList> = {
+      runtime: { list: { agent: "claude", models: [] } },
+      "codex-gw": { list: { agent: "codex", models: [] } },
+      "team-api": { list: { agent: "claude", models: [] } },
+    };
+    const mainSession = makeSession({ launcher: "claude", agent: "claude", model: "opus", effort: "high" });
+    const mainChat = makeChat({ session: mainSession, isMain: true, followsDefault: true, config: "runtime" });
+    const ownSetup: AssistantSetup = { provider: "claude", model: "opus", effort: "high", source: "own" };
+    const switchReq: ConversationSwitchRequest = {
+      operation_id: "op-follow-runtime",
+      expected_epoch: 1,
+      source_machine_id: "example-machine",
+      machine_id: "example-machine",
+      launcher: "runtime",
+    };
+    const onPrepareSwitch = vi.fn().mockResolvedValue(switchReq);
+    const onSubmitSwitch = vi.fn().mockResolvedValue(undefined);
+    const onRefreshAssistant = vi.fn().mockResolvedValue(undefined);
+    const onNotice = vi.fn();
+
+    await mount({
+      chat: mainChat,
+      launchersInfo: runtimeDefaultInfo,
+      getModelList: (provider) => runtimeLists[provider] ?? {},
+      setup: ownSetup,
+      canSwitch: true,
+      typed: true,
+      startServiceTier: false,
+      supervisionRequired: false,
+      quotas: {},
+      getLatestSession: () => mainSession,
+      onPrepareSwitch,
+      onSubmitSwitch,
+      onRefreshAssistant,
+      onNotice,
+    });
+
+    // Runtime launcher has a pickable Default model row even with an empty catalog and placeholder model.
+    const runtimeProvider = mocks.panelProps!.providers.find((p) => p.id === "runtime")!;
+    expect(runtimeProvider.models?.map((m) => m.id)).toEqual(["default"]);
+
+    // Picking the runtime Default row opens the explicit switch confirmation dialog targeting runtime without a model.
+    await expect(act(async () => mocks.panelProps!.onPick({ provider: "runtime", model: "default" }))).resolves.toBe(false);
+    await flush();
+    expect(dialogButton(t("chat-modelpanel.switch_confirm"))).toBeDefined();
+    await act(async () => { dialogButton(t("common.cancel")).click(); });
+    await flush();
+
+    // PickStrip exposes Follow default for source="own" on a default-following conversation.
+    const followBtn = host.querySelector<HTMLButtonElement>('[data-pick-strip="own"] button')!;
+    expect(followBtn).not.toBeNull();
+    expect(followBtn.textContent?.trim()).toBe(t("chat-modelpill.follow_default"));
+
+    await act(async () => { followBtn.click(); });
+    await flush();
+
+    // Opens the explicit switch confirmation dialog targeting runtime's default without pinning a model.
+    const confirmBtn = dialogButton(t("chat-modelpanel.switch_confirm"));
+    expect(confirmBtn).toBeDefined();
+    await act(async () => { confirmBtn.click(); });
+    await flush();
+
+    expect(onPrepareSwitch).toHaveBeenCalledWith(mainSession, { launcher: "runtime" });
+    expect(onSubmitSwitch).toHaveBeenCalledWith(mainSession, switchReq);
+    expect(onClose).toHaveBeenCalled();
+    expectNoDefaultSingletons();
+  });
+
+  it("hides Follow default on source='own' when the default launcher is unavailable or the chat does not follow defaults", async () => {
+    const mainSession = makeSession({ launcher: "claude", agent: "claude", model: "opus", effort: "high" });
+    const codexDefaultInfo: AssistantLaunchers = {
+      launchers: [
+        { name: "codex-gw", source: "persona", agent: "codex", model: "gpt-5.5" },
+      ],
+      def: { provider: "codex-gw" },
+      unavailable: [],
+    };
+    const ownSetup: AssistantSetup = { provider: "claude", model: "opus", effort: "high", source: "own" };
+
+    // Without switching support, another-engine default is marked unavailable so Follow default is not offered.
+    await mount({
+      chat: makeChat({ session: mainSession, isMain: true, followsDefault: true, config: "codex-gw" }),
+      launchersInfo: codexDefaultInfo,
+      getModelList: () => ({ list: { agent: "codex", models: [] } }),
+      setup: ownSetup,
+      canSwitch: false,
+      typed: false,
+      startServiceTier: false,
+      supervisionRequired: false,
+      quotas: {},
+      getLatestSession: () => mainSession,
+    });
+    expect(host.querySelector('[data-pick-strip="own"] button')).toBeNull();
+
+    // Side chat (followsDefault=false) never shows Follow default on source="own".
+    const runtimeDefaultInfo: AssistantLaunchers = {
+      launchers: [{ name: "runtime", source: "runtime", agent: "claude", assistant: true, model: "默认" }],
+      def: { provider: "runtime" },
+      unavailable: [],
+    };
+    await mount({
+      chat: makeChat({ session: mainSession, isMain: false, followsDefault: false, config: "runtime" }),
+      launchersInfo: runtimeDefaultInfo,
+      getModelList: () => ({ list: { agent: "claude", models: [] } }),
+      setup: ownSetup,
+      canSwitch: true,
+      typed: false,
+      startServiceTier: false,
+      supervisionRequired: false,
+      quotas: {},
+      getLatestSession: () => mainSession,
+    });
+    expect(host.querySelector('[data-pick-strip="own"] button')).toBeNull();
+    expectNoDefaultSingletons();
   });
 });

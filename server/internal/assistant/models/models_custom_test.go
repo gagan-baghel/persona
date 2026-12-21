@@ -780,3 +780,15 @@ func TestIssue11075DirectAPIHeaderLogsRedacted(t *testing.T) {
 		t.Fatalf("logs exposed request secrets: %s", logs.String())
 	}
 }
+
+func TestListsModelRememberedCustom(t *testing.T) {
+	res := proto.LauncherModels{Agent: "claude", Models: []proto.AgentModel{{ID: "vendor/sample-high", Custom: true}}}
+	for _, id := range []string{"vendor/sample-high", "route/vendor/sample-high[1m]"} {
+		if !ListsModel(res, id) {
+			t.Errorf("remembered model %q missing", id)
+		}
+	}
+	if ListsModel(res, "vendor/sample") || ListsModel(res, "vendor/sample-low") {
+		t.Fatal("a remembered entry must not advertise variants")
+	}
+}

@@ -1,0 +1,96 @@
+name: Android release compile
+
+# PR-time counterpart of the Kotlin compile in the Android release build (#27133). The Android lanes
+# (android-test.yml) run only from CI dispatches, so a PR could merge Kotlin that first failed to compile in
+# android-release.yml's signed APK build (#26488, repaired by #27094). This compiles exactly the Kotlin that
+# :app:assembleRelease compiles: no signing, no native libraries, no lint or tests.
+#
+# It runs on every PR so that its check can be required: a PR that touches no Android input skips the compile job,
+# and GitHub counts a job skipped by its condition as passed. A path filter on the trigger would leave a required
+# check waiting forever on those PRs (#26987).
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-compile-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Android release compile selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      android: ${{ steps.paths.outputs.android }}
+    steps:
+      # The synthetic merge and its two parents, as Git objects only: the diff below needs no file contents.
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: /.github/workflows/android-release-compile.yml
+          sparse-checkout-cone-mode: false
+      - id: paths
+        name: Select PRs that touch the release Kotlin
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A manual run always compiles. So does a checkout that is not the two-parent synthetic merge: this
+          # selection only ever skips the compile for a diff it has read.
+          if [[ "$EVENT_NAME" != pull_request ]] || ! git rev-parse --verify -q HEAD^2 > /dev/null ||
+             git rev-parse --verify -q HEAD^3 > /dev/null; then
+            echo 'android=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Every Kotlin source and build input of the release compile is under android/, the Rust core's Kotlin
+          # binding and its generated codecs included; native/app-core only builds the native libraries. The lane's
+          # entry point, the shell library it sources before Gradle in every lane, and this workflow decide how the
+          # compile runs.
+          git diff --no-renames --name-only -z HEAD^1 HEAD -- \
+            android/ scripts/ci/android.sh scripts/ci/common.sh .github/workflows/android-release-compile.yml \
+            > "$RUNNER_TEMP/android-paths"
+          if [[ -s "$RUNNER_TEMP/android-paths" ]]; then
+            echo 'android=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'No Android input changed; the release compile is skipped.'
+            echo 'android=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  compile:
+    name: Android release Kotlin compile
+    needs: changes
+    # Only an explicit "false" skips: a selection that failed or never set its output still compiles.
+    if: "!cancelled() && needs.changes.outputs.android != 'false'"
+    runs-on: ubuntu-latest
+    # A cold compile of every release module (feature:chat alone is ~166k lines) on a 4-core runner.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          # The default also installs the legacy `tools` package, which the SDK repository no longer has.
+          packages: platform-tools
+      # No NDK and no Rust targets: the Kotlin compile builds no native library.
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # A PR check only restores; the manual main runs of android-test.yml populate the caches.
+          cache-read-only: true
+      - name: Compile the release Kotlin
+        run: scripts/ci/android.sh --lane compile-release

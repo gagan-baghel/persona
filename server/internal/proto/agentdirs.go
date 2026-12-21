@@ -14,8 +14,13 @@ import (
 // (docs/protocol/protocol.md "Agent directory visibility").
 
 // ValidDirPattern: a pattern filepath.Match understands (plus recursive "**" path segments), rooted at /, ~/
-// (that computer's home), or starting with * (a folder name or name glob anywhere in the path).
+// (that computer's home), or starting with * (a folder name or name glob anywhere in the path). A Windows computer's
+// folder may also be rooted at a drive or a share (C:\work, D:/repos/*, \\server\share\bots), the paths
+// DirPatternMatchedBy reads in that computer's syntax (#27781, #32635).
 func ValidDirPattern(p string) bool {
+	if root, rest, ok := windowsRoot(p); ok {
+		return validWindowsDirPattern(root, rest)
+	}
 	if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~/") && !strings.HasPrefix(p, "*") {
 		return false
 	}
@@ -31,11 +36,39 @@ func ValidDirPattern(p string) bool {
 	return err == nil
 }
 
+// validWindowsDirPattern checks a drive- or share-rooted pattern on its slash form with path.Match, the glob syntax
+// the Windows matcher uses (dirGlobMatchSlash), whichever system the hub runs on: there a backslash is a separator,
+// never an escape. The drive or share itself is a name, not a glob.
+func validWindowsDirPattern(root, rest string) bool {
+	if strings.ContainsAny(root, "*?[]") {
+		return false
+	}
+	for seg := range strings.SplitSeq(strings.ReplaceAll(rest, `\`, "/"), "/") {
+		if seg == "**" {
+			continue
+		}
+		if _, err := path.Match(seg, ""); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // CleanDirPattern trims spaces and trailing slashes; false when nothing is left or the pattern would cover
 // everything (home, the root, or above home, however it is spelled, or a glob every folder matches: "*", "**",
-// "/*", "/**", "~/**", or multi-segment recursive wildcards such as "/**/**" and "/**/*").
+// "/*", "/**", "~/**", or multi-segment recursive wildcards such as "/**/**" and "/**/*"). A Windows drive or share
+// pattern is held to the same: its root (C:\, \\server\share) and C:\*, C:\**, C:\**\* are refused, and it keeps its
+// spelling without trailing separators of either kind.
 func CleanDirPattern(p string) (string, bool) {
 	p = strings.TrimSpace(p)
+	if _, _, ok := windowsRoot(p); ok {
+		_, rest, _ := windowsRoot(NodeClean(p))
+		bare := strings.ReplaceAll(rest, `\`, "/")
+		if strings.Trim(bare, "*") == "" || (strings.Contains(bare, "**") && strings.Trim(bare, "/*") == "") {
+			return "", false
+		}
+		return strings.TrimRight(p, `/\`), true
+	}
 	clean := filepath.Clean(p)
 	slash := filepath.ToSlash(clean)
 	bare := strings.TrimPrefix(slash, "/")

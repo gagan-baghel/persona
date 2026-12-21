@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_menu_home_terminal">ターミナル</string>
+    <string name="agents_my_terminals">マイターミナル</string>
+</resources>

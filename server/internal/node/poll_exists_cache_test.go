@@ -177,7 +177,7 @@ func BenchmarkSubagentsListPass(b *testing.B) {
 					}
 				}
 			}
-			if entries := n.pollDirNames.entries; mode.cache && (entries == nil || entries.len() != sessionCount) {
+			if mode.cache && n.pollDirNames.Len() != sessionCount {
 				b.Fatal("the warmup did not cache all subagent directories")
 			}
 
@@ -255,7 +255,7 @@ func TestPollDirNamesOnlyCachesCleanAbsolutePaths(t *testing.T) {
 			}
 		}
 	}
-	if n.pollDirNames.entries != nil {
+	if n.pollDirNames.Len() != 0 {
 		t.Fatal("a relative or unclean directory path was cached")
 	}
 }
@@ -348,7 +348,7 @@ func TestPollDirNamesUnsettled(t *testing.T) {
 				t.Fatal(err)
 			}
 			check(pollExistsSettle, []string{name}, 1)
-			if n.pollDirNames.entries != nil {
+			if n.pollDirNames.Len() != 0 {
 				t.Fatal("an unsettled directory was cached")
 			}
 			check(pollExistsSettle+time.Second, []string{name}, 1)
@@ -379,7 +379,7 @@ func TestPollDirNamesPartialRead(t *testing.T) {
 	if got, err := pass.dirNames(dir); !slices.Equal(got, want[:1]) || !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("partial read returned (%q, %v), want %q and the read error", got, err, want[:1])
 	}
-	if n.pollDirNames.entries != nil {
+	if n.pollDirNames.Len() != 0 {
 		t.Fatal("a partial read was cached")
 	}
 	pass, _, reads := countedPollDirNamesPass(t, n, at.Add(time.Second))
@@ -721,7 +721,7 @@ func TestPollExistsCacheBound(t *testing.T) {
 			t.Fatal("found a missing file")
 		}
 	}
-	if got := n.pollExists.entries.len(); got != pollExistsMax {
+	if got := n.pollExists.Len(); got != pollExistsMax {
 		t.Fatalf("cache has %d entries, want %d", got, pollExistsMax)
 	}
 	pass, calls := countedPollExistsPass(t, n, at)

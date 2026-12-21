@@ -71,7 +71,7 @@ class MailHtmlTest {
         assertEquals("2.5 MB", readableSize(res, 2_621_440))
         val zone = java.time.ZoneId.of("Asia/Shanghai")
         val today = java.time.LocalDate.of(2026, 10, 31)
-        assertEquals("今天 03:42", mailTime(res, "2026-10-30T19:42:55.439273Z", zone, today))
+        assertEquals("今日 03:42", mailTime(res, "2026-10-30T19:42:55.439273Z", zone, today))
         assertEquals("昨天 09:00", mailTime(res, "Fri, 30 Oct 2026 09:00:00 +0800", zone, today))
         assertEquals("1月2日 08:00", mailTime(res, "2026-01-02T08:00:00+08:00", zone, today))
         assertEquals("not a date", mailTime(res, "not a date", zone, today))

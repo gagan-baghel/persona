@@ -27,6 +27,8 @@ const (
 
 type MemoryDreamChangeIntent struct {
 	Before, After, Summary string
+	BeforeRaw              string `json:"before_raw,omitempty"`
+	AfterRaw               string `json:"after_raw,omitempty"`
 	Sources                []MemoryDreamSource
 
 	Progress      *MemoryDreamProgressRecord
@@ -40,6 +42,7 @@ type MemoryDreamChangeIntent struct {
 	StyleCutoff                   time.Time
 	BoundaryPattern               MemoryDreamBoundaryPattern
 	ProposalID                    MemoryDreamProposalID
+	PreferenceEvidence            *MemoryDreamPreferenceEvidenceSummary `json:"preference_evidence,omitempty"`
 }
 
 type MemoryDreamRunIntent struct {

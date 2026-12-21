@@ -4,7 +4,7 @@
 // fold_changes.go), and both read spec/fixtures/fold-changes, so the card is the same before and after a reload.
 import { relativeTo } from "./comments";
 import { joinPath, normalizePath, toolFile } from "./files";
-import { patchDiffs } from "./tool-detail";
+import { patchDiffs } from "./tool-detail-reads";
 import type { Step } from "./turns";
 import type { Item } from "./types";
 

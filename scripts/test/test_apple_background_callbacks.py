@@ -93,7 +93,7 @@ def scan(rule) -> list[str]:
     for path in app_sources():
         src = read(path)
         lines = src.split("\n")
-        found += [f"{path.relative_to(ROOT)}:{n}: {lines[n - 1].strip()}" for n in rule(src)]
+        found += [f"{path.relative_to(ROOT).as_posix()}:{n}: {lines[n - 1].strip()}" for n in rule(src)]
     return found
 
 

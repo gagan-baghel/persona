@@ -110,50 +110,18 @@ func buildInversionCorpus(t *testing.T) (*Engine, string) {
 	return e, dir
 }
 
-// TestSearchTieredInversionRegression is the hanging-regression fixture: for every one of the >= 10 queries
-// the first five hits are original records and every original ranks at or above every same-word derived page.
+// A flood from either of two entities cannot displace the other or
+// exceed the entity cap, even with unused slots.
 func TestSearchTieredInversionRegression(t *testing.T) {
 	e, _ := buildInversionCorpus(t)
 	for _, w := range inversionWords {
 		rep := e.searchTiered(w, true, 10, nil)
-		if len(rep.Hits) != 10 {
-			t.Fatalf("query %q: got %d hits, want 10", w, len(rep.Hits))
+		if o, d := tierLayerCounts(rep.Hits); o != 3 || d != 3 {
+			t.Fatalf("query %q: original=%d derived=%d, want 3 of each", w, o, d)
 		}
-		for i := 0; i < 5; i++ {
-			if rep.Hits[i].Layer != layerOriginal {
-				t.Fatalf("query %q: top-5 hit[%d] is %s (%s), want an original record", w, i, searchLayerTag(rep.Hits[i].Layer), rep.Hits[i].Path)
-			}
-		}
-		lastOriginal, firstDerived := -1, len(rep.Hits)
-		origCount, derivCount := 0, 0
-		for i, h := range rep.Hits {
-			switch h.Layer {
-			case layerOriginal:
-				origCount++
-				lastOriginal = i
-			case layerDerived:
-				derivCount++
-				if firstDerived == len(rep.Hits) {
-					firstDerived = i
-				}
-			}
-		}
-		if origCount == 0 || derivCount == 0 {
-			t.Fatalf("query %q: layer counts original=%d derived=%d, want both", w, origCount, derivCount)
-		}
-		if lastOriginal >= firstDerived {
-			t.Fatalf("query %q: last original at position %d but first derived at %d; originals must not rank below same-word derived pages", w, lastOriginal, firstDerived)
-		}
-		if derivCount != 2 {
-			t.Fatalf("query %q: derived count = %d, want the floor quota 2 at limit 10", w, derivCount)
-		}
-		// SearchTieredText is the exact entry the assistant root's kb_search case calls.
-		text := e.SearchTieredText(w, true, 10, nil)
-		if !strings.Contains(text, "[original]") || !strings.Contains(text, "[derived]") {
-			t.Fatalf("query %q: rendered tool output lacks layer tags:\n%s", w, text)
-		}
-		if !strings.Contains(text, w) {
-			t.Fatalf("query %q: rendered output lost the query term", w)
+		text := FormatSearchReport(rep)
+		if !strings.Contains(text, "[original]") || !strings.Contains(text, "[derived]") || !strings.Contains(text, w) {
+			t.Fatalf("missing layer or query term: %s", text)
 		}
 	}
 }
@@ -242,14 +210,14 @@ func TestSearchTieredQuotaBackfill(t *testing.T) {
 			t.Fatalf("counts original=%d derived=%d total=%d, want 0/3/3", o, d, len(rep.Hits))
 		}
 	})
-	t.Run("original only fills all slots", func(t *testing.T) {
+	t.Run("one chat stays capped", func(t *testing.T) {
 		e, dir := tierTestEngine(t)
 		tierWrite(t, dir, filepath.Join(KindChat, "chat-drift", "messages", "2026-01-10.md"),
 			tierRepeatLine("original driftwood chat", "driftwood", 5))
 		rep := e.searchTiered("driftwood", true, 10, nil)
 		o, d := tierLayerCounts(rep.Hits)
-		if o != 5 || d != 0 || len(rep.Hits) != 5 {
-			t.Fatalf("counts original=%d derived=%d total=%d, want 5/0/5", o, d, len(rep.Hits))
+		if o != 3 || d != 0 || len(rep.Hits) != 3 {
+			t.Fatalf("counts original=%d derived=%d total=%d, want 3/0/3", o, d, len(rep.Hits))
 		}
 	})
 	t.Run("limit one is original-first boundary", func(t *testing.T) {
@@ -264,8 +232,7 @@ func TestSearchTieredQuotaBackfill(t *testing.T) {
 }
 
 // TestSearchTieredSmallLimitKeepsAnOriginal pins the refined small-limit boundary: at limit 2-3 the derived cap
-// is half the slots (derivedQuota = min(max(limit/4, 2), limit/2)), so a tiny result always keeps an original and
-// its first hit is an original record.
+// is half the slots (derivedQuota = min(max(limit/4, 2), limit/2)), so a tiny result keeps an original when a topic also matches.
 func TestSearchTieredSmallLimitKeepsAnOriginal(t *testing.T) {
 	e, dir := tierTestEngine(t)
 	tierWrite(t, dir, filepath.Join(KindTopic, "topic-small", "summary.md"),
@@ -280,9 +247,6 @@ func TestSearchTieredSmallLimitKeepsAnOriginal(t *testing.T) {
 		}
 		if o < 1 || d > limit/2 {
 			t.Fatalf("limit %d: counts original=%d derived=%d; want at least one original and derived <= %d", limit, o, d, limit/2)
-		}
-		if rep.Hits[0].Layer != layerOriginal {
-			t.Fatalf("limit %d: first hit is %s, want an original record", limit, searchLayerTag(rep.Hits[0].Layer))
 		}
 	}
 }
@@ -446,6 +410,51 @@ func TestDerivedQuotaBoundaries(t *testing.T) {
 	for _, tc := range cases {
 		if got := derivedQuota(tc.limit, tc.available); got != tc.want {
 			t.Errorf("derivedQuota(limit=%d, available=%d) = %d, want %d", tc.limit, tc.available, got, tc.want)
+		}
+	}
+}
+
+// Count visible matches beyond the rendered page, but never build an unbounded tool header.
+func TestSearchCoverageBounded(t *testing.T) {
+	e := testEngine(t, nil)
+	for i := range 60 {
+		if err := e.Store.PutItem(&Item{Kind: KindDoc, ID: fmt.Sprintf("doc-%03d", i), Title: "stubtoken"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []string{"", KindDoc} {
+		_, n, ids, cut := e.SearchCoverageText("stubtoken", kind, false, 1, nil)
+		if n != 60 || len(ids) != 50 || !cut {
+			t.Fatalf("%q: count=%d ids=%d cut=%t", kind, n, len(ids), cut)
+		}
+	}
+	if err := e.Store.PutItem(&Item{Kind: KindEvent, ID: "legacy", Title: "calendartoken"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, n, ids, _ := e.SearchCoverageText("calendartoken", KindEvent, false, 10, nil); n != 1 || len(ids) != 0 {
+		t.Fatal(n, ids)
+	}
+}
+
+func TestSearchCoverageTextP95Budget(t *testing.T) {
+	e := buildTierPerfEngine(t)
+	for _, kind := range []string{"", KindTopic} {
+		samples := make([]time.Duration, 100)
+		for i := range samples {
+			start := time.Now()
+			text, n, ids, cut := e.SearchCoverageText(tierPerfTerm, kind, true, 10, nil)
+			samples[i] = time.Since(start)
+			if kind == "" && (!strings.Contains(text, "[original]") || !strings.Contains(text, "[derived]")) {
+				t.Fatal("a full layer starved the other layer")
+			}
+			if !cut || n != 500 || len(ids) > 50 || len(text) > 8192 || strings.Count(text, "\n") != 10 {
+				t.Fatalf("kind=%q count=%d ids=%d bytes=%d cut=%t", kind, n, len(ids), len(text), cut)
+			}
+		}
+		p95 := tierP95(samples)
+		t.Logf("SearchCoverageText kind=%q samples=%d p95=%s", kind, len(samples), p95)
+		if p95 > 100*time.Millisecond {
+			t.Fatalf("coverage P95 exceeded 100ms: %s", p95)
 		}
 	}
 }

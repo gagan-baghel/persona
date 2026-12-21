@@ -4,18 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	adapter "github.com/nwverse/persona/server/internal/modules/lark/larkcli"
 )
 
 const (
-	maxOwnerPromiseGroups = 5
 	ownerPromiseGrace     = 15 * time.Minute
 	ownerPromiseLookback  = 2 * time.Hour
 	ownerPromiseMaxReads  = 8
@@ -139,13 +138,7 @@ func (c *Connector) pollOwnerPromises(ctx context.Context, auth adapter.AuthStat
 			if !strong && request.MessageID == "" {
 				continue
 			}
-			host := "applink.feishu.cn"
-			if strings.EqualFold(auth.Brand, "lark") {
-				host = "applink.larksuite.com"
-			}
-			source := "https://" + host + "/client/thread/open?" + url.Values{
-				"open_chat_id": {group}, "open_thread_id": {msg.ThreadID}, "message_id": {msg.MessageID},
-			}.Encode()
+			source := formats.ThreadAppLink(auth.Brand, group, msg.ThreadID, msg.MessageID)
 			c.inboxMu.Lock()
 			_, stillSelected := c.ownerPromiseGroups[group]
 			current := c.inboxState.PromiseSince[group]

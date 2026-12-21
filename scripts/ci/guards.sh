@@ -21,7 +21,7 @@ ci_run 'Web design tokens' 60 python3 scripts/ci/web_token_ratchet.py
 ci_run 'Web e2e networkidle waits' 60 python3 scripts/ci/web_e2e_wait_ratchet.py
 # Disables of web/src's feature-module boundary (web/eslint.modules.config.mjs) may stay or fall, never rise (#13434).
 ci_run 'Web module boundary disables' 60 python3 scripts/ci/web_module_boundary_ratchet.py
-# Cross-client public placement parity, migrated Web hosts and legacy defaults (#28869).
+# Cross-client public placement parity, shared slots and legacy defaults (#28869).
 ci_run 'UI placement ratchet' 60 python3 scripts/ci/ui_placement_ratchet.py
 ci_run 'Core UI governance registry' 60 python3 scripts/ci/ui_governance/registry.py
 # Engineering jargon and UI anti-patterns in everyday web copy may stay or fall, never rise (#18027).

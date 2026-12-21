@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -44,9 +45,16 @@ func (h *Manager) readMail(ctx context.Context) (*assistantwire.InboxMailRead, c
 	}
 	// Add to Inbox off (#5307): no mail round, so the manager keeps the mail items it has; search, replies and the
 	// knowledge base go on.
-	if h.mail == nil || h.connectors.Get("mail") == nil || !h.connectors.Enabled("mail") || !h.connectors.Feeds("mail", connector.FeedInbox) {
+	if !h.mailAvailable() || !h.connectors.Feeds(mailID, connector.FeedInbox) {
 		return nil, ""
 	}
+	// Each folder read belongs to this run. If the process exits, discard
+	// partial pages and let the next round resume from the committed state.
+	ctx, release, ok := h.mail.BindRun(ctx)
+	if !ok {
+		return nil, ""
+	}
+	defer release()
 	round := h.startMailSync(inboxMailPoll)
 	accounts, err := h.mail.ListAccounts()
 	inventoryCode := confirmedMailReadError(err)
@@ -68,6 +76,9 @@ func (h *Manager) readMail(ctx context.Context) (*assistantwire.InboxMailRead, c
 		})
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ""
+	}
 	out := &assistantwire.InboxMailRead{Accounts: []assistantwire.InboxMailAccount{}}
 	var health map[string]string // the accounts' status after the round (mail settings'), read once one failed
 	checked := false
@@ -301,11 +312,14 @@ func isMigrated(id string) bool { return slices.Contains(connector.MigratableCon
 
 // thingRulesMost is the most of a thing's rules the model gets (runes; the rest is cut): what the convention's
 // triage_rules setting allows (docs/extensions/extensions.md "Conventional settings").
-const thingRulesMost = 4000
+const (
+	thingRulesMost          = 4000
+	thingCoverageReasonMost = 120
+)
 
 // vetThings holds a connector's things to its manifest: a tier the inbox does not know is dropped (the model
 // decides), a kind it did not declare is logged once (prompts/inbox/kinds/<id>.md may not say what it means); rules
-// are cut to thingRulesMost.
+// are cut to thingRulesMost; content coverage is validated against the closed enum and its reason is sanitized.
 func (h *Manager) vetThings(c connector.Connector, things []connector.InboxThing) {
 	kinds := c.Manifest().Kinds
 	for i := range things {
@@ -315,12 +329,47 @@ func (h *Manager) vetThings(c connector.Connector, things []connector.InboxThing
 			h.logf("inbox: %s: unknown tier %q", c.ID(), t.Tier)
 			t.Tier = ""
 		}
+		if t.ContentCoverage != "" && !t.ContentCoverage.Known() {
+			h.logf("inbox: %s: unknown content_coverage %q", c.ID(), t.ContentCoverage)
+			t.ContentCoverage = ""
+			t.ContentCoverageReason = ""
+		} else if t.ContentCoverage == "" || t.ContentCoverage == connectorwire.ContentCoverageFull {
+			t.ContentCoverageReason = ""
+		} else {
+			t.ContentCoverageReason = sanitizeCoverageReason(t.ContentCoverageReason)
+		}
 		if t.Kind != "" && !slices.Contains(kinds, t.Kind) {
 			if _, logged := undeclaredKinds.LoadOrStore(c.ID()+"\x00"+t.Kind, true); !logged {
 				h.logf("inbox: %s: kind %q is not in its manifest", c.ID(), t.Kind)
 			}
 		}
 	}
+}
+
+func sanitizeCoverageReason(raw string) string {
+	var b strings.Builder
+	lastSpace := false
+	runes := 0
+	for _, r := range strings.TrimSpace(raw) {
+		if unicode.IsSpace(r) || r == '\u2028' || r == '\u2029' {
+			if !lastSpace && b.Len() > 0 && runes < thingCoverageReasonMost {
+				b.WriteByte(' ')
+				lastSpace = true
+				runes++
+			}
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		if runes >= thingCoverageReasonMost {
+			break
+		}
+		b.WriteRune(r)
+		lastSpace = false
+		runes++
+	}
+	return strings.TrimSpace(b.String())
 }
 
 var undeclaredKinds sync.Map

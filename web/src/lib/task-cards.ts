@@ -1,4 +1,4 @@
-import type { FeedItem, TaskPlan } from "./feed";
+import { hasDeferredPlanTasks, type FeedItem, type TaskPlan } from "./feed";
 import { todoBucket, type TodoBucket } from "./todo-triage";
 import { isCancelled, isClosedForHistory, type SessionLookup, type Todo } from "./todos";
 import type { Session } from "./types";
@@ -30,10 +30,13 @@ export function upsertTaskCards(previous: TaskCardMetadata[], incoming?: TaskCar
 }
 
 /** Whether a task belongs in this conversation's tray: its origin, or a task it currently supervises in any
- *  state (a handed-over task is the supervisor's responsibility while it runs, #28499). */
+ *  state (a handed-over task is the supervisor's responsibility while it runs, #28499). An expired ask_user
+ *  question (todo_ask_*, #1617) has no origin by design (it is no task), but its open ask carries the conversation
+ *  the card came from, so it stays in that conversation's Needs-you tray until answered or closed. */
 export function taskInConversation(todo: Todo, conversation: string, everyTodo = false): boolean {
   const supervised = todo.supervision?.supervisor === conversation;
-  return everyTodo || todo.origin === conversation || supervised;
+  const askedHere = todo.id.startsWith("todo_ask_") && todo.ask?.ask_conversation === conversation;
+  return everyTodo || todo.origin === conversation || supervised || askedHere;
 }
 
 /** Legacy hubs keep their audit events. Fold those events into the same plan-slot identities. `everyTodo`: the main
@@ -140,5 +143,6 @@ export function taskSubtaskMeter(todo: Todo, subtasks: readonly Todo[]): TaskMet
  *  none of it. */
 export function cardBucket(card: TaskCardMetadata, todo: Todo | undefined, plans: Record<string, TaskPlan>, lookup: SessionLookup | undefined, now: number, restoredAt = 0, superseded = false): TodoBucket | "start" {
   if (card.todo_id) return todo ? todoBucket(todo, lookup, now, restoredAt, superseded) : "closed";
-  return card.plan_id && plans[card.plan_id]?.state === "open" ? "start" : "closed";
+  const plan = card.plan_id ? plans[card.plan_id] : undefined;
+  return plan && (plan.state === "open" || hasDeferredPlanTasks(plan)) ? "start" : "closed";
 }

@@ -129,6 +129,38 @@ export function parseVoiceAutoFixCode(raw: string): VoiceAutoFixCode | UnknownVo
 }
 
 /**
+ * Anonymous telemetry-only observation code classifying raw or redundant entity identifier presentation in outbound
+ * prose.
+ */
+export type VoiceLintObservationCode = "REDUNDANT_URL_ID" | "RAW_INTERNAL_HANDLE" | "BARE_LABELED_ENTITY_ID" | "BARE_NUMERIC_ID" | "BARE_MR_REF" | "BUILD_VERSION_4PART";
+export const VOICE_LINT_OBSERVATION_CODES: readonly VoiceLintObservationCode[] = ["REDUNDANT_URL_ID", "RAW_INTERNAL_HANDLE", "BARE_LABELED_ENTITY_ID", "BARE_NUMERIC_ID", "BARE_MR_REF", "BUILD_VERSION_4PART"];
+
+/** A VoiceLintObservationCode this app does not know, kept as it came. */
+export interface UnknownVoiceLintObservationCode {
+  unknown: string;
+}
+
+/** A raw VoiceLintObservationCode: one this app knows, or UnknownVoiceLintObservationCode with the raw value. */
+export function parseVoiceLintObservationCode(raw: string): VoiceLintObservationCode | UnknownVoiceLintObservationCode {
+  const known = VOICE_LINT_OBSERVATION_CODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownVoiceLintObservationCode = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Anonymous telemetry-only count for one entity presentation observation code; carries no raw matched identifier or
+ * prose.
+ */
+export interface VoiceLintObservation {
+  code: VoiceLintObservationCode;
+  /** Number of occurrences of this observation code in the scanned text. */
+  count: number;
+}
+
+/**
  * One blocking integrity or fact warning requiring owner review and explicit acknowledgement before sending.
  */
 export interface VoiceLintHardBlock {
@@ -161,4 +193,9 @@ export interface VoiceLintReport {
   soft_hints?: VoiceLintSoftHint[];
   /** Zero-semantic-risk mechanical formatting fixes already applied to the frozen draft before card presentation. */
   auto_fixes?: VoiceAutoFixCode[];
+  /**
+   * Anonymous server-side telemetry observations for outbound entity presentation; omitted from approval-card wire
+   * payloads.
+   */
+  observations?: VoiceLintObservation[];
 }

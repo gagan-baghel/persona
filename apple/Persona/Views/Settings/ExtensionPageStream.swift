@@ -8,9 +8,7 @@ import PersonaWire
     typealias Raw = ExtensionStreamJSON
     static let feature = "extension_ui_stream_v1"
     // These are renderer implementations, not every component declared in the generated vocabulary.
-    // The page's own version (`ExtensionUIContext.pageVersion`): 7's section keys are the tree's, and 8's section links
-    // resolve to their section's key like any other control of it (`ExtensionStreamTree.slots`).
-    static let uiVersion = 8
+    static let uiVersion = ExtensionUIContext.pageVersion
     static let components: Set<String> = ["text", "metric", "progress", "row", "button", "link", "field", "divider",
         "chart", "stat_grid", "segmented", "markdown", "table", "empty", "loading", "header", "breadcrumb",
         "file_tree", "code", "diff", "comment_thread", "composer", "image", "grid", "carousel"]
@@ -163,6 +161,7 @@ import PersonaWire
             else if hasMountedNative && !declared { onFailure?("negotiation") }
         case .frame(let data): receive(data)
         case .hostInteraction(let interaction): receiveHostConfirmation(interaction)
+        case .bundle: break
         }
     }
 

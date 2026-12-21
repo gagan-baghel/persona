@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -97,7 +98,7 @@ func legacyManagedConfigDiffers(env map[string]string, l proto.ManagedLauncher) 
 			return true
 		}
 	}
-	for _, key := range proxyVars {
+	for _, key := range netdiag.ProxyVars {
 		if value, set := want[key]; set && env[key] != value {
 			return true
 		}
@@ -225,7 +226,8 @@ func (n *Node) refreshManagedLauncher(ctx context.Context, id, pane string) (boo
 	}
 	r := n.resumeWith(id, sendOpts{})
 	row := proto.Session{SessionID: id, Cwd: cwd, Launcher: name, Agent: "claude", Status: proto.StatusIdle,
-		Starting: true, StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: a.WorkspaceID, PendingSwitch: n.pendingSwitch(id)}
+		Starting: true, StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: a.WorkspaceID}
+	row.SetPendingChanges(n.pendingSwitch(id), nil)
 	if !n.switches().begin(id, row) {
 		return false, switchUnderWay()
 	}

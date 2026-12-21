@@ -11,7 +11,7 @@ const imports = (from: string) => new RegExp(`^import\\s[^;]*from\\s+["'][./]*(?
 
 describe("inbox-scopes", () => {
   it("stays off the first screen", () => {
-    for (const file of ["./inbox.ts", "./store.ts", "./router.ts", "../views/Sidebar.tsx", "../App.tsx", "../main.tsx"]) {
+    for (const file of ["./inbox.ts", "./store.ts", "./router.ts", "../views/shell/navigation/Sidebar.tsx", "../App.tsx", "../main.tsx"]) {
       expect(read(file), file).not.toMatch(imports("inbox-scopes"));
     }
     expect(startup.filter((key) => key === "inbox-scopes" || key.startsWith("inbox-scopes."))).toEqual([]);

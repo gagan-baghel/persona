@@ -33,6 +33,7 @@ struct AssistantDeps {
 
     private(set) var tasks: [Item] = []
     private(set) var lastRuns: [APIClient.ScheduleRun] = []
+    private(set) var latestRunsByTask: [String: APIClient.ScheduleRun] = [:]
     private(set) var loaded = false
     /// Why the list could not be read; the page shows it only when it has none to show.
     private(set) var error: String?
@@ -57,6 +58,18 @@ struct AssistantDeps {
 
     var upcoming: [AssistantUpcoming] { Array(AssistantUpcoming.merge(tasks).prefix(4)) }
 
+    /// Newest recorded run for `taskID` from `/api/v1/assistant/runs` (`run_states` / `runs`), pre-indexed on load.
+    func latestRun(for taskID: String) -> APIClient.ScheduleRun? { latestRunsByTask[taskID] }
+
+    private static func indexLatestRuns(_ runs: [APIClient.ScheduleRun]) -> [String: APIClient.ScheduleRun] {
+        var out: [String: APIClient.ScheduleRun] = [:]
+        for run in runs where !run.refID.isEmpty {
+            if let existing = out[run.refID], existing.at >= run.at { continue }
+            out[run.refID] = run
+        }
+        return out
+    }
+
     func load() async {
         guard let api else { return }
         if client == nil { client = api }
@@ -75,6 +88,7 @@ struct AssistantDeps {
         let runs = await h ?? []
         guard read == reads else { return }
         lastRuns = runs
+        latestRunsByTask = Self.indexLatestRuns(runs)
         loaded = true
     }
 
@@ -85,6 +99,7 @@ struct AssistantDeps {
         reads += 1
         tasks = []
         lastRuns = []
+        latestRunsByTask = [:]
         loaded = false
         error = nil
         centralModels = nil

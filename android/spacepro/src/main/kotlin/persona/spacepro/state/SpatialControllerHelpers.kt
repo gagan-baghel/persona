@@ -27,8 +27,6 @@ import persona.core.hub.endpointKey
 import persona.spacepro.i18n.SpatialLocale
 import persona.spacepro.pairing.PairingInputParser
 import persona.spacepro.remote.HubScreenPage
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 /** Pure stateless Hub URL, endpoint prioritization, health-probe, and authenticated web-route helpers. */
@@ -72,6 +70,15 @@ internal object SpatialHubEndpoints {
         val normalizedLive = PairingInputParser.normalizeUrl(liveUrl)
             ?.takeIf(HubScreenPage::isAllowedHubUrl)
             ?: return null
+        if (normalizedLive.startsWith("http://", ignoreCase = true) && PairingInputParser.isLoopbackUrl(normalizedLive)) {
+            return HubWebAccess(
+                hubUrl = normalizedLive,
+                bearerToken = token,
+                hubFingerprint = null,
+                systemTrusted = true,
+                loopbackPreferred = true,
+            )
+        }
         val liveSystemTrusted = fingerprint == null ||
             (HubScreenPage.originKey(normalizedLive)?.let { it in systemOrigins } == true)
         val loopbackHttp = allAllowedUrls
@@ -103,8 +110,10 @@ internal object SpatialHubEndpoints {
     }
 
     /**
-     * Builds an authenticated Hub web URL for embedded full-parity views, placing the bearer token strictly
-     * in the URL fragment (`#token=...`) so `web/src/lib/auth.ts` `takeToken()` consumes and strips it cleanly.
+     * Builds a tokenless, same-origin Hub web URL for curated embedded full-parity views.
+     * Authentication is handed off separately through [persona.core.hub.HubWebViewAuth] (short-lived
+     * pair-code exchange + one-shot same-origin in-memory bootstrap) so long-lived device tokens never
+     * appear in WebView URLs, fragments, or navigation history.
      */
     fun buildAuthenticatedWebUrl(access: HubWebAccess, path: String): String? {
         if (access.bearerToken.isBlank()) return null
@@ -112,14 +121,13 @@ internal object SpatialHubEndpoints {
             ?.takeIf(HubScreenPage::isAllowedHubUrl)
             ?.trimEnd('/')
             ?: return null
-        // Only the app's own workspace entries receive the sign-in fragment.
+        // Only the app's own curated workspace entries are allowed.
         val destination = HubWebDestination.entries.firstOrNull { it.routePath == path } ?: return null
         val baseUri = runCatching { java.net.URI(base) }.getOrNull() ?: return null
         if (baseUri.rawQuery != null || baseUri.rawFragment != null) return null
         val target = base + destination.routePath
         if (!HubScreenPage.isSameHubOrigin(target, base)) return null
-        val encodedToken = URLEncoder.encode(access.bearerToken, StandardCharsets.UTF_8.name())
-        return "$target#token=$encodedToken"
+        return target
     }
 
     fun parseLocalHealthPayload(endpoint: String, bodyText: String): LocalHubProbeState {
@@ -155,55 +163,74 @@ internal object SpatialParityCodecs {
      */
     fun mergeSessionItems(existing: List<Item>, incoming: List<Item>): List<Item> {
         if (incoming.isEmpty()) return existing
-        if (existing.isEmpty()) {
-            return if (incoming.size == 1) incoming else incoming.associateBy { it.id }.values.sortedBy { it.seq }
-        }
-        val lastExistingSeq = existing.last().seq
-        var existingSorted = true
-        for (i in 1 until existing.size) {
-            if (existing[i].seq < existing[i - 1].seq) {
-                existingSorted = false
-                break
-            }
-        }
-        if (existingSorted) {
-            var strictlyAfter = true
-            var prevSeq = lastExistingSeq
-            for (item in incoming) {
-                if (item.seq <= prevSeq) {
-                    strictlyAfter = false
+        if (existing.isEmpty() && incoming.size == 1) return incoming
+        if (existing.isNotEmpty()) {
+            val lastExistingSeq = existing.last().seq
+            var existingSorted = true
+            for (i in 1 until existing.size) {
+                if (existing[i].seq < existing[i - 1].seq) {
+                    existingSorted = false
                     break
                 }
-                prevSeq = item.seq
             }
-            if (strictlyAfter) {
-                // Verify incoming has distinct IDs internally AND no ID collision against existing (O(k)).
-                val incomingDistinct = when (incoming.size) {
-                    1 -> true
-                    2 -> incoming[0].id != incoming[1].id
-                    else -> {
-                        val seen = HashSet<String>(incoming.size)
-                        incoming.all { seen.add(it.id) }
+            if (existingSorted) {
+                var strictlyAfter = true
+                var prevSeq = lastExistingSeq
+                for (item in incoming) {
+                    if (item.seq <= prevSeq) {
+                        strictlyAfter = false
+                        break
                     }
+                    prevSeq = item.seq
                 }
-                if (incomingDistinct) {
-                    val existingIds = if (existing.size <= 32) null else HashSet<String>(existing.size).apply { existing.forEach { add(it.id) } }
-                    val noCollision = incoming.all { inc ->
-                        if (existingIds != null) inc.id !in existingIds else existing.none { it.id == inc.id }
+                if (strictlyAfter) {
+                    // Verify incoming has distinct IDs internally AND no ID collision against existing (O(k)).
+                    val incomingDistinct = when (incoming.size) {
+                        1 -> true
+                        2 -> incoming[0].id != incoming[1].id
+                        else -> {
+                            val seen = HashSet<String>(incoming.size)
+                            incoming.all { seen.add(it.id) }
+                        }
                     }
-                    if (noCollision) {
-                        return ArrayList<Item>(existing.size + incoming.size).apply {
-                            addAll(existing)
-                            addAll(incoming)
+                    if (incomingDistinct) {
+                        val existingIds = if (existing.size <= 32) null else HashSet<String>(existing.size).apply { existing.forEach { add(it.id) } }
+                        val noCollision = incoming.all { inc ->
+                            if (existingIds != null) inc.id !in existingIds else existing.none { it.id == inc.id }
+                        }
+                        if (noCollision) {
+                            return ArrayList<Item>(existing.size + incoming.size).apply {
+                                addAll(existing)
+                                addAll(incoming)
+                            }
                         }
                     }
                 }
             }
         }
-        return (existing + incoming)
-            .associateBy { it.id }
-            .values
-            .sortedBy { it.seq }
+        val merged = LinkedHashMap<String, Item>(existing.size + incoming.size)
+        for (item in existing) {
+            merged[item.id] = item
+        }
+        for (item in incoming) {
+            val prev = merged[item.id]
+            // Never allow a later truncated summary page to re-truncate an item whose full text was already expanded.
+            val keepExpandedPrev = prev != null &&
+                prev.fullSize == null &&
+                item.fullSize != null &&
+                prev.seq == item.seq &&
+                prev.text.orEmpty().length >= item.text.orEmpty().length
+            val chosen = if (keepExpandedPrev) prev else item
+            val preservedClientMsgId = chosen.clientMsgId?.takeIf(String::isNotBlank)
+                ?: item.clientMsgId?.takeIf(String::isNotBlank)
+                ?: prev?.clientMsgId?.takeIf(String::isNotBlank)
+            merged[item.id] = if (preservedClientMsgId != null && preservedClientMsgId != chosen.clientMsgId) {
+                chosen.copy(clientMsgId = preservedClientMsgId)
+            } else {
+                chosen
+            }
+        }
+        return merged.values.sortedBy { it.seq }
     }
 
     fun parseHubDictationSettings(assistantJson: JsonObject): HubDictationSettings {
@@ -213,55 +240,163 @@ internal object SpatialParityCodecs {
         return HubDictationSettings(mode = mode, ready = ready)
     }
 
-    fun parseInboxItems(root: JsonObject): List<InboxItemSummary> {
+    private const val MANAGER_KEY_SEP = '\u001F'
+
+    fun inboxAppId(hubId: String, manager: String?): String {
+        val cleanManager = manager?.trim()?.takeIf { it.isNotEmpty() && it != persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER }
+        return if (cleanManager == null) hubId else "$hubId$MANAGER_KEY_SEP$cleanManager"
+    }
+
+    fun parseMailReplyTarget(root: JsonObject): persona.core.contracts.api.MailReplyTarget? {
+        val itemObj = (root["item"] as? JsonObject) ?: root
+        val mailObj = (itemObj["mail"] as? JsonObject) ?: (root["mail"] as? JsonObject)
+        val rt = (mailObj?.get("reply_target") as? JsonObject)
+            ?: (itemObj["reply_target"] as? JsonObject)
+            ?: (root["reply_target"] as? JsonObject)
+            ?: return null
+        val uid = (rt["uid"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return null
+        val version = (rt["version"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (uid <= 0L || version.isEmpty()) return null
+        return persona.core.contracts.api.MailReplyTarget(uid = uid, version = version)
+    }
+
+    fun parseSingleInboxItem(root: JsonObject, fallbackManager: String? = null): InboxItemSummary? {
+        val obj = (root["item"] as? JsonObject) ?: root
+        return parseInboxItemObject(obj, fallbackManager)
+    }
+
+    fun parseInboxItems(root: JsonObject, fallbackManager: String? = null): List<InboxItemSummary> {
         val array = (root["items"] as? JsonArray) ?: return emptyList()
         return array.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
-                ?: return@mapNotNull null
-            val title = (obj["title"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["subject"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["chat_name"] as? JsonPrimitive)?.contentOrNull
-                ?: id
-            val preview = (obj["summary"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["preview"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["snippet"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["text"] as? JsonPrimitive)?.contentOrNull
-                ?: ""
-            val source = (obj["source"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["channel"] as? JsonPrimitive)?.contentOrNull
-                ?: "inbox"
-            val sender = (obj["sender"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["from"] as? JsonPrimitive)?.contentOrNull
-            val updatedAt = (obj["updated_at"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["ts"] as? JsonPrimitive)?.contentOrNull
-            val event = persona.core.contracts.inboxEventFields(obj)
-            val doneAt = (obj["done_at"] as? JsonPrimitive)?.contentOrNull
-            val done = (obj["done"] as? JsonPrimitive)?.booleanOrNull == true ||
-                persona.core.domain.inbox.isInboxItemDone(doneAt, event.now)
-            val unread = (obj["unread"] as? JsonPrimitive)?.booleanOrNull ?: !done
-            val manager = (obj["manager"] as? JsonPrimitive)?.contentOrNull
-            val rawThreadState = ((obj["connector"] as? JsonObject)?.get("thread_state") as? JsonPrimitive)?.contentOrNull
-            val threadState = persona.core.domain.inbox.terminalThreadState(rawThreadState)?.wire
-            val primaryTask = persona.core.domain.inbox.primaryConfirmedTaskProgress(event.linkedTasks)
-            InboxItemSummary(
-                id = id,
-                title = title.trim(),
-                preview = preview.trim().take(200),
-                source = source,
-                sender = sender,
-                updatedAt = updatedAt,
-                unread = unread,
-                done = done,
-                manager = manager,
-                now = event.now,
-                doneBy = event.doneBy,
-                threadState = threadState,
-                linkedStatusLine = primaryTask?.statusLine?.trim()?.takeIf(String::isNotEmpty),
-                linkedLeaderName = primaryTask?.leaderName?.trim()?.takeIf(String::isNotEmpty),
-                linkedProgressState = primaryTask?.progressState?.trim()?.takeIf(String::isNotEmpty),
-            )
+            parseInboxItemObject(obj, fallbackManager)
         }
+    }
+
+    private fun parseInboxItemObject(obj: JsonObject, fallbackManager: String?): InboxItemSummary? {
+        val rawId = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: return null
+        val title = (obj["title"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["subject"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["chat_name"] as? JsonPrimitive)?.contentOrNull
+            ?: rawId
+        val preview = (obj["summary"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["preview"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["snippet"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["text"] as? JsonPrimitive)?.contentOrNull
+            ?: ""
+        val source = (obj["source"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["channel"] as? JsonPrimitive)?.contentOrNull
+            ?: "inbox"
+        val sender = (obj["sender"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["from"] as? JsonPrimitive)?.contentOrNull
+        val updatedAt = (obj["updated_at"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["ts"] as? JsonPrimitive)?.contentOrNull
+        val event = persona.core.contracts.inboxEventFields(obj)
+        val doneAt = (obj["done_at"] as? JsonPrimitive)?.contentOrNull
+        val done = (obj["done"] as? JsonPrimitive)?.booleanOrNull == true ||
+            persona.core.domain.inbox.isInboxItemDone(doneAt, event.now)
+        val unread = (obj["unread"] as? JsonPrimitive)?.booleanOrNull ?: !done
+        val rawManager = (obj["manager"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() && it != persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER }
+            ?: fallbackManager?.trim()
+                ?.takeIf { it.isNotEmpty() && it != persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER }
+        val appId = inboxAppId(rawId, rawManager)
+        val rawThreadState = ((obj["connector"] as? JsonObject)?.get("thread_state") as? JsonPrimitive)?.contentOrNull
+        val threadState = persona.core.domain.inbox.terminalThreadState(rawThreadState)?.wire
+        val primaryTask = persona.core.domain.inbox.primaryConfirmedTaskProgress(event.linkedTasks)
+        val larkFeedId = ((obj["lark"] as? JsonObject)?.get("feed_id") as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+        val convFeedId = ((obj["conversation"] as? JsonObject)?.get("conversation_id") as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+        val feedId = larkFeedId
+            ?: convFeedId
+            ?: (obj["feed_id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: (obj["feed"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+        val mailReplyTarget = parseMailReplyTarget(obj)
+        val version = (obj["version"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+        val folder = (obj["folder"] as? JsonPrimitive)?.contentOrNull
+            ?.let(persona.core.contracts.InboxFolders::normalizeFolder)
+            ?.takeIf(String::isNotEmpty)
+        val folderBy = (obj["folder_by"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+        val muteOptions = (obj["mutes"] as? JsonArray).orEmpty().mapNotNull { entry ->
+            val mObj = entry as? JsonObject ?: return@mapNotNull null
+            val tag = (mObj["tag"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val value = (mObj["value"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (tag.isEmpty() || value.isEmpty()) return@mapNotNull null
+            val name = (mObj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifEmpty { value }
+            SpatialInboxMuteOption(tag = tag, value = value, name = name)
+        }
+        return InboxItemSummary(
+            id = appId,
+            hubId = rawId,
+            title = title.trim(),
+            preview = preview.trim().take(200),
+            source = source,
+            sender = sender,
+            updatedAt = updatedAt,
+            unread = unread,
+            done = done,
+            manager = rawManager,
+            now = event.now,
+            doneBy = event.doneBy,
+            threadState = threadState,
+            linkedStatusLine = primaryTask?.statusLine?.trim()?.takeIf(String::isNotEmpty),
+            linkedLeaderName = primaryTask?.leaderName?.trim()?.takeIf(String::isNotEmpty),
+            linkedProgressState = primaryTask?.progressState?.trim()?.takeIf(String::isNotEmpty),
+            feedId = feedId,
+            mailReplyTarget = mailReplyTarget,
+            version = version,
+            folder = folder,
+            folderBy = folderBy,
+            suggestion = event.suggestion,
+            muteOptions = muteOptions,
+        )
+    }
+
+    /** Parses recent thread messages from `HttpInboxAssistantTransport.messages(feedId)` or `.item(itemId)` (including `context`). */
+    fun parseInboxThreadMessages(root: JsonObject): List<InboxThreadMessage> {
+        val itemObj = (root["item"] as? JsonObject) ?: root
+        val rawList = (root["messages"] as? JsonArray)
+            ?: (root["items"] as? JsonArray)
+            ?: (itemObj["messages"] as? JsonArray)
+            ?: (itemObj["context"] as? JsonArray)
+            ?: (root["context"] as? JsonArray)
+        if (rawList != null) {
+            val parsed = rawList.mapIndexedNotNull { idx, elem ->
+                val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+                val text = (obj["text"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["body"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["content"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["summary"] as? JsonPrimitive)?.contentOrNull
+                    ?: ""
+                val clean = text.trim()
+                if (clean.isEmpty()) return@mapIndexedNotNull null
+                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: "msg-$idx"
+                val sender = (obj["sender"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["from"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["author"] as? JsonPrimitive)?.contentOrNull
+                    ?: ""
+                val ts = (obj["ts"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["created_at"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["updated_at"] as? JsonPrimitive)?.contentOrNull
+                InboxThreadMessage(id = id, sender = sender.trim(), text = clean, ts = ts)
+            }
+            if (parsed.isNotEmpty()) return parsed
+        }
+        val fallbackBody = (itemObj["context"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: (root["context"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: (itemObj["body"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: (itemObj["text"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: (itemObj["summary"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: return emptyList()
+        val clean = fallbackBody.trim()
+        if (clean.isEmpty()) return emptyList()
+        val id = (itemObj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: "item-body"
+        val sender = (itemObj["sender"] as? JsonPrimitive)?.contentOrNull
+            ?: (itemObj["from"] as? JsonPrimitive)?.contentOrNull
+            ?: ""
+        val ts = (itemObj["updated_at"] as? JsonPrimitive)?.contentOrNull
+            ?: (itemObj["ts"] as? JsonPrimitive)?.contentOrNull
+        return listOf(InboxThreadMessage(id = id, sender = sender.trim(), text = clean, ts = ts))
     }
 
     fun parseDirectionSummaries(root: JsonObject): List<DirectionSummary> {
@@ -288,7 +423,12 @@ internal object SpatialParityCodecs {
         }
     }
 
-    fun summarizeTokenUsage(days: List<UsageDay>, activeWindowsCount: Int = 0): TokenUsageSummary {
+    fun summarizeTokenUsage(
+        days: List<UsageDay>,
+        activeWindowsCount: Int = 0,
+        hourlyUsage: persona.core.contracts.api.UsageHours? = null,
+        projectUsage: persona.core.contracts.api.UsageProjects? = null,
+    ): TokenUsageSummary {
         val today = days.lastOrNull()
         val last7 = days.takeLast(7)
         val last30 = days.takeLast(30)
@@ -299,8 +439,223 @@ internal object SpatialParityCodecs {
             todayRequests = today?.requests ?: 0,
             recentDays = last30,
             activeWindowsCount = activeWindowsCount,
+            hourlyUsage = hourlyUsage,
+            projectUsage = projectUsage,
         )
     }
+
+    /** Representative Demo-mode Token Usage fixture matching Persona's usage contract. */
+    fun demoTokenUsage(today: java.time.LocalDate): TokenUsageSummary {
+        val days = (13 downTo 0).map { offset ->
+            val d = today.minusDays(offset.toLong())
+            val wave = ((14 - offset) * 37_500L) + if (offset % 3 == 0) 95_000L else 0L
+            val input = 82_000L + wave
+            val cacheRead = input * 2L
+            val cacheWrite = input / 4L
+            val output = 28_000L + (14 - offset) * 9_000L
+            UsageDay(
+                date = d.toString(),
+                input = input,
+                cacheWrite = cacheWrite,
+                cacheRead = cacheRead,
+                output = output,
+                requests = 18 + (14 - offset) * 3,
+            )
+        }
+        val last7 = days.takeLast(7)
+        val total7 = persona.core.contracts.api.UsageTokens(
+            input = last7.sumOf { it.input },
+            cacheWrite = last7.sumOf { it.cacheWrite },
+            cacheRead = last7.sumOf { it.cacheRead },
+            output = last7.sumOf { it.output },
+            requests = last7.sumOf { it.requests },
+        )
+        val hourly = persona.core.contracts.api.UsageHours(
+            zone = "UTC",
+            machines = listOf(
+                persona.core.contracts.api.UsageMachineShare(
+                    id = "studio-1",
+                    name = "Mac Studio",
+                    input = (total7.input * 68L) / 100L,
+                    cacheWrite = (total7.cacheWrite * 68L) / 100L,
+                    cacheRead = (total7.cacheRead * 68L) / 100L,
+                    output = (total7.output * 68L) / 100L,
+                    requests = (total7.requests * 68) / 100,
+                ),
+                persona.core.contracts.api.UsageMachineShare(
+                    id = "laptop-1",
+                    name = "MacBook Pro",
+                    input = (total7.input * 32L) / 100L,
+                    cacheWrite = (total7.cacheWrite * 32L) / 100L,
+                    cacheRead = (total7.cacheRead * 32L) / 100L,
+                    output = (total7.output * 32L) / 100L,
+                    requests = (total7.requests * 32) / 100,
+                ),
+            ),
+            agents = listOf(
+                persona.core.contracts.api.UsageAgentShare(
+                    agent = "codex",
+                    input = (total7.input * 58L) / 100L,
+                    cacheWrite = (total7.cacheWrite * 58L) / 100L,
+                    cacheRead = (total7.cacheRead * 58L) / 100L,
+                    output = (total7.output * 58L) / 100L,
+                    requests = (total7.requests * 58) / 100,
+                ),
+                persona.core.contracts.api.UsageAgentShare(
+                    agent = "claude",
+                    input = (total7.input * 42L) / 100L,
+                    cacheWrite = (total7.cacheWrite * 42L) / 100L,
+                    cacheRead = (total7.cacheRead * 42L) / 100L,
+                    output = (total7.output * 42L) / 100L,
+                    requests = (total7.requests * 42) / 100,
+                ),
+            ),
+            total = total7,
+            stored = true,
+        )
+        val projects = persona.core.contracts.api.UsageProjects(
+            zone = "UTC",
+            ranges = listOf(
+                persona.core.contracts.api.UsageProjectRange(
+                    days = 7,
+                    total = total7,
+                    projects = listOf(
+                        persona.core.contracts.api.UsageProject(
+                            key = "persona-spacepro",
+                            kind = "repo",
+                            group = "nwverse",
+                            name = "nwverse/persona",
+                            machines = 2,
+                            share = 0.64,
+                            tokens = persona.core.contracts.api.UsageTokens(
+                                input = (total7.input * 64L) / 100L,
+                                cacheWrite = (total7.cacheWrite * 64L) / 100L,
+                                cacheRead = (total7.cacheRead * 64L) / 100L,
+                                output = (total7.output * 64L) / 100L,
+                                requests = (total7.requests * 64) / 100,
+                            ),
+                        ),
+                        persona.core.contracts.api.UsageProject(
+                            key = "spatial-design",
+                            kind = "repo",
+                            group = "nwverse",
+                            name = "spatial-design-kit",
+                            machines = 1,
+                            share = 0.36,
+                            tokens = persona.core.contracts.api.UsageTokens(
+                                input = (total7.input * 36L) / 100L,
+                                cacheWrite = (total7.cacheWrite * 36L) / 100L,
+                                cacheRead = (total7.cacheRead * 36L) / 100L,
+                                output = (total7.output * 36L) / 100L,
+                                requests = (total7.requests * 36) / 100,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            stored = true,
+        )
+        return summarizeTokenUsage(
+            days = days,
+            activeWindowsCount = 2,
+            hourlyUsage = hourly,
+            projectUsage = projects,
+        )
+    }
+
+    /** Representative Demo-mode Extensions fixture covering running, setup-needed, and disabled states. */
+    fun demoExtensions(context: android.content.Context? = null): List<persona.core.contracts.api.HubExtension> {
+        fun str(resId: Int, fallback: String): String = context?.getString(resId) ?: fallback
+        return listOf(
+            persona.core.contracts.api.HubExtension(
+                id = "voice-realtime",
+                name = str(persona.spacepro.R.string.spacepro_demo_ext_voice_name, "Voice Transcription"),
+                kind = "voice",
+                status = "running",
+                version = "1.4.2",
+                source = "builtin",
+                enabled = true,
+                description = str(
+                    persona.spacepro.R.string.spacepro_demo_ext_voice_desc,
+                    "Streams headset microphone audio to the Persona server for low-latency dictation.",
+                ),
+                contributes = mapOf("voice" to listOf("stt", "dictation")),
+                nodeStatus = persona.core.contracts.api.NodeStatusSummary(total = 2, running = 2),
+            ),
+            persona.core.contracts.api.HubExtension(
+                id = "feishu-connector",
+                name = str(persona.spacepro.R.string.spacepro_demo_ext_feishu_name, "Feishu Connector"),
+                kind = "connectors",
+                status = "running",
+                version = "2.1.0",
+                source = "installed",
+                enabled = true,
+                description = str(
+                    persona.spacepro.R.string.spacepro_demo_ext_feishu_desc,
+                    "Bridges team inbox messages, calendar summaries, and review threads.",
+                ),
+                contributes = mapOf("connectors" to listOf("inbox", "calendar")),
+                market = "official",
+                upgrade = persona.core.contracts.api.ExtensionUpgrade(
+                    id = "feishu-connector",
+                    name = str(persona.spacepro.R.string.spacepro_demo_ext_feishu_name, "Feishu Connector"),
+                    market = "official",
+                    from = "2.1.0",
+                    to = "2.2.0",
+                    state = "needs_permission",
+                ),
+            ),
+            persona.core.contracts.api.HubExtension(
+                id = "github-connector",
+                name = str(persona.spacepro.R.string.spacepro_demo_ext_github_name, "GitHub Review Sync"),
+                kind = "connectors",
+                status = "needs_setup",
+                version = "1.2.0",
+                source = "installed",
+                enabled = null,
+                description = str(
+                    persona.spacepro.R.string.spacepro_demo_ext_github_desc,
+                    "Monitors pull requests, CI checks, and review threads across your repositories.",
+                ),
+                needsSetup = listOf(
+                    str(
+                        persona.spacepro.R.string.spacepro_demo_ext_github_setup,
+                        "Sign in with GitHub account in web settings",
+                    ),
+                ),
+            ),
+            persona.core.contracts.api.HubExtension(
+                id = "local-notes",
+                name = str(persona.spacepro.R.string.spacepro_demo_ext_notes_name, "Markdown Notes Bridge"),
+                kind = "knowledge",
+                status = "disabled",
+                version = "0.9.4",
+                source = "installed",
+                enabled = false,
+                description = str(
+                    persona.spacepro.R.string.spacepro_demo_ext_notes_desc,
+                    "Indexes local markdown vaults into the Persona knowledge base.",
+                ),
+            ),
+        )
+    }
+
+    fun demoSubscriptions(): List<persona.core.contracts.api.SubscriptionSummaryLine> = listOf(
+        persona.core.contracts.api.SubscriptionSummaryLine(
+            connector = "feishu-inbox",
+            extension = "feishu-connector",
+            subscribable = true,
+            on = 3,
+            failing = 0,
+        ),
+        persona.core.contracts.api.SubscriptionSummaryLine(
+            connector = "github-pr",
+            extension = "github-connector",
+            subscribable = true,
+            on = 1,
+            failing = 0,
+        ),
+    )
 
     fun normalizeQuickAgentId(rawAgent: String): String = when (rawAgent.trim().lowercase()) {
         "antigravity", "agy", "antigravity-cli" -> "agy"
@@ -447,7 +802,11 @@ internal object SpatialErrorFormatting {
         return formatUserFacingError(error, languageTag)
     }
 
-    fun formatUserFacingError(error: Throwable, languageTag: String = ""): String {
+    fun formatUserFacingError(
+        error: Throwable,
+        languageTag: String = "",
+        includeDeliveryDoubt: Boolean = true,
+    ): String {
         val effective = SpatialLocale.resolveEffectiveTag(languageTag, Locale.getDefault().toLanguageTag())
         val causes = generateSequence(error) { it.cause }.take(16).toList()
         causes.filterIsInstance<CoreTextFailure>().firstOrNull()?.let { coreFailure ->
@@ -470,13 +829,20 @@ internal object SpatialErrorFormatting {
         if (OutboundSenderRules.isPermissionEditedTextError(failure.status, failure.code, failure.message)) {
             return "hub_err_edited_text_invalid"
         }
+        if (failure.kind == HubError.Incompatible) {
+            return when (failure.code) {
+                persona.core.contracts.api.HubCompat.CodeAppTooOld -> "hub_err_app_too_old"
+                persona.core.contracts.api.HubCompat.CodeHubTooOld -> "hub_err_hub_too_old"
+                else -> "hub_err_incompatible"
+            }
+        }
         val authOrTransportBoundary = failure.kind in setOf(
             HubError.PairingExpired, HubError.HubMismatch, HubError.CertificateMismatch,
             HubError.Incompatible, HubError.TlsRequired, HubError.LocalNetworkPermission,
             HubError.AccessRequired, HubError.AccessRejected,
         )
         if (!authOrTransportBoundary) {
-            if (failure.delivered == "unknown" || failure.code == "assistant_in_doubt") {
+            if (includeDeliveryDoubt && (failure.delivered == "unknown" || failure.code == "assistant_in_doubt")) {
                 return "hub_err_unknown"
             }
             if (failure.code == "node_unreachable") {

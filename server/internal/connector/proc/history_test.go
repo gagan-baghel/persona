@@ -28,6 +28,7 @@ func (p *historyProgram) Manifest() connector.Manifest {
 	m := p.exampleProgram.Manifest()
 	m.Capabilities = append(m.Capabilities, connector.CapHistory, connector.CapHistoryAnchors, connector.CapHistoryLocalAnchors)
 	m.HistoryFill = "local"
+	m.HistoryPageLimit = 90
 	return m
 }
 
@@ -62,12 +63,12 @@ func (*historyProgram) History(_ context.Context, q connectorwire.HistoryQuery) 
 		return connectorwire.HistoryPage{Messages: []kbwire.SourceMessage{msg(0), msg(1)}, Newer: "1"}, nil
 	}
 	// More than the limit, as a source may answer.
-	return connectorwire.HistoryPage{Messages: []kbwire.SourceMessage{msg(2), msg(3), msg(4)}, Older: "2", More: true}, nil
+	return connectorwire.HistoryPage{LocalOnly: true, Messages: []kbwire.SourceMessage{msg(2), msg(3), msg(4)}, Older: "2", More: true}, nil
 }
 
 func (*historyProgram) HistoryAnchors(_ context.Context, q connectorwire.HistoryAnchorsQuery) (connectorwire.HistoryAnchors, error) {
 	hit := kbwire.SourceMessage{ID: "m9", Position: "9", SenderName: "Example B", Text: "a mention", At: q.Since, Mentioned: true}
-	return connectorwire.HistoryAnchors{Anchors: []connectorwire.HistoryAnchor{
+	return connectorwire.HistoryAnchors{MonotonicOrder: "desc", Anchors: []connectorwire.HistoryAnchor{
 		{Chat: "gone", Source: "examplefeed", Position: "9", At: q.Since, Mention: true, Message: &hit},
 		{Chat: "dm1", Position: "3", At: q.Since.Add(time.Hour), Mine: true},
 	}, Next: q.Chat + "|" + q.Cursor + "|" + strconv.Itoa(q.Limit), More: true, Fill: q.Fill}, nil
@@ -91,7 +92,7 @@ func TestProgramHistory(t *testing.T) {
 			conn := c.conn(t)
 			go conn.Run(ctx)
 			waitUntil(t, "the program's status", func() bool { return conn.Status(ctx).State == connector.StateNotSignedIn })
-			waitUntil(t, "the reported history fill", func() bool { return conn.Manifest().HistoryFill == "local" })
+			waitUntil(t, "the reported history fill", func() bool { return conn.Manifest().HistoryFill == "local" && conn.Manifest().HistoryPageLimit == 90 })
 			if got := connector.Capabilities(conn); !slices.Contains(got, "history") || !slices.Contains(got, "history_anchors") {
 				t.Fatalf("the registry lists %v", got)
 			}
@@ -128,7 +129,7 @@ func TestProgramHistory(t *testing.T) {
 				t.Fatalf("a coded error: %v", err)
 			}
 			// The program's side holds the hub's bounds whoever calls it: a limit over HistoryMost is cut, two positions refused.
-			if p, err := h.History(ctx, connectorwire.HistoryQuery{Chat: "dm1", Limit: 5000}); err != nil || p.Messages[0].Text != "limit "+strconv.Itoa(connectorwire.HistoryMost) {
+			if p, err := h.History(ctx, connectorwire.HistoryQuery{Chat: "dm1", Limit: 5000}); err != nil || !p.LocalOnly || p.Messages[0].Text != "limit 90" {
 				t.Fatalf("a limit over the most %+v %v", p, err)
 			}
 			if _, err := h.History(ctx, connectorwire.HistoryQuery{Chat: "dm1", Before: "2", After: "1"}); err == nil {
@@ -140,7 +141,7 @@ func TestProgramHistory(t *testing.T) {
 			}
 			since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			res, err := a.HistoryAnchors(ctx, connectorwire.HistoryAnchorsQuery{Since: since, Cursor: "c1", Limit: 10})
-			if err != nil || len(res.Anchors) != 2 || res.Next != "|c1|10" || !res.More || res.Fill != "" || res.Anchors[0].Message == nil ||
+			if err != nil || res.MonotonicOrder != "desc" || len(res.Anchors) != 2 || res.Next != "|c1|10" || !res.More || res.Fill != "" || res.Anchors[0].Message == nil ||
 				res.Anchors[0].Message.ID != "m9" || res.Anchors[0].Source != "examplefeed" || !res.Anchors[0].At.Equal(since) || !res.Anchors[1].Mine {
 				t.Fatalf("anchors %+v %v", res, err)
 			}

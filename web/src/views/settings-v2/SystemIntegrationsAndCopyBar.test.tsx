@@ -290,7 +290,7 @@ describe("Settings v2 System & Integrations pages", () => {
     await act(async () => vi.dynamicImportSettled());
     await flush();
 
-    expect(host.querySelectorAll("[data-settings-v2-tab]")).toHaveLength(18);
+    expect(host.querySelectorAll("[data-settings-v2-tab]")).toHaveLength(19);
     expect(host.querySelector('[data-settings-v2-tab="modules"]')).toBeNull();
     const clickIntegration = async (id: string) => {
       const row = host.querySelector<HTMLButtonElement>(`[data-integration-id="${id}"]`);
@@ -456,7 +456,7 @@ describe("Settings v2 System & Integrations pages", () => {
     expect(host.querySelector('[data-settings-v2-page="hub"]')).not.toBeNull();
   });
 
-  it("renders active experiments in Labs with unique TOC labels", async () => {
+  it("renders seven category links in the Labs outline", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).endsWith("/api/v1/assistant")) {
         return json({
@@ -489,19 +489,17 @@ describe("Settings v2 System & Integrations pages", () => {
     expect(host.querySelector('[data-settings-v2-page="labs"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="labs"]')).not.toBeNull();
 
-    // Right-rail TOC renders with non-empty, deduplicated titles (no intro card, no duplicate "Trial" items).
-    const labsRail = host.querySelector('[data-settings-toc="rail"]');
+    const labsRail = host.querySelector('[data-settings-toc="rail"]')!;
     expect(labsRail).not.toBeNull();
-    const labsToc = [...labsRail!.querySelectorAll("button")].map((b) => b.textContent?.trim() ?? "");
-    expect(labsToc.length).toBeGreaterThanOrEqual(5);
-    expect(labsToc).toContain(t("settings-labs.timeline_highlights_title"));
-    expect(labsToc).toContain("Visual answers");
-    expect(labsToc).toContain("Terminal");
-    expect(labsToc).not.toContain("Trial");
+    const labsToc = [...labsRail.querySelectorAll("button")];
+    const labels = ["appearance", "interface_layout", "assistant", "knowledge", "automation", "agents", "integrations"]
+      .map((id) => t(`settings-v2.cat_${id}`));
+    expect(labsToc.map((button) => button.textContent?.trim())).toEqual(labels);
+
+    await act(async () => labsToc[4].click());
+    expect(labsToc[4].getAttribute("aria-current")).toBe("location");
     expect(host.querySelector('[data-configuration="assistant-todos-v2"]')).toBeNull();
     expect(host.querySelector('[data-configuration="assistant-tasks-kernel"]')).toBeNull();
-    expect(labsToc.every((label) => label.length > 0)).toBe(true);
-    expect(new Set(labsToc).size).toBe(labsToc.length);
 
     expect(host.querySelector('[data-configuration-field="settings_v2"], [data-testid="settings-v2-rollback-btn"]')).toBeNull();
   });

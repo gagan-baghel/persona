@@ -7,21 +7,20 @@ import { createInterface } from 'node:readline';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-// Folded upstream (#23568): the Antigravity proxy must go pure passthrough once the upstream `personad mcp` already advertises
-// persona_tool_call (server-side folding), while keeping the legacy byte-budget + persona_call dispatch for an
-// unfolder upstream (older manager / folding off).
+// Folded upstream (#23568) and legacy byte-budget + persona_call dispatch.
 
 const PROXY = fileURLToPath(new URL('../mcp-proxy.mjs', import.meta.url));
 const FAKE = fileURLToPath(new URL('./fake-mcp-server.mjs', import.meta.url));
 
 /** Spawn the proxy in front of the fake MCP server serving `tools`; returns a JSON-RPC call helper. */
-function proxied(t, tools, { proxyArgs = [] } = {}) {
+function proxied(t, tools, { proxyArgs = [], env = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-proxy-fold-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const toolsPath = join(dir, 'tools.json');
   writeFileSync(toolsPath, JSON.stringify(tools));
   const proc = spawn(process.execPath, [PROXY, ...proxyArgs, process.execPath, FAKE, toolsPath], {
     stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...process.env, PERSONA_AGY_VERSION: '', ...env },
   });
   t.after(() => proc.kill());
   const waiting = new Map();
@@ -218,7 +217,7 @@ describe('MCP proxy folded-upstream budget enforcement and proxy-hidden routing 
    * Spawn the proxy in front of a realistic folded upstream server that enforces fold.go's core-tool refusal
    * and answers persona_tools_search / work_tools_search / persona_call from a separate server-folded set.
    */
-  function proxiedFoldedServer(t, lists, foldedTools, { proxyArgs = [] } = {}) {
+  function proxiedFoldedServer(t, lists, foldedTools, { proxyArgs = [], env = {} } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-proxy-25770-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const cfgPath = join(dir, 'cfg.json');
@@ -307,6 +306,7 @@ describe('MCP proxy folded-upstream budget enforcement and proxy-hidden routing 
     `);
     const proc = spawn(process.execPath, [PROXY, ...proxyArgs, process.execPath, serverPath, cfgPath], {
       stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, PERSONA_AGY_VERSION: '', ...env },
     });
     t.after(() => proc.kill());
     const waiting = new Map();
@@ -719,5 +719,75 @@ describe('MCP proxy folded-upstream budget enforcement and proxy-hidden routing 
     });
     assert.equal(viaSecond.result.isError, true);
     assert.match(viaSecond.result.content[0].text, /call ask_user directly/);
+  });
+
+  // agy 1.5.26 and later load an ACP server's tools lazily through call_mcp_tool and refuse a name missing from
+  // tools/list ("tool kb_search is not enabled for server persona_<hex>"), so trimming there only hides tools.
+  it('passes an oversized folded list through whole for agy 1.5.26 and later', async (t) => {
+    const weight = (tools) => tools.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0);
+    for (const version of ['1.5.26', '1.5.29', '1.6.0', '2.0.0']) {
+      await t.test(version, async (t) => {
+        const catalog = realLeaderCatalog();
+        assert.ok(weight(catalog) > 26_000, 'fixture must exceed the old declaration budget');
+        const { call } = proxiedFoldedServer(t, [catalog], UPSTREAM_FOLDED, { env: { PERSONA_AGY_VERSION: version } });
+        const { result: { tools } } = await call('tools/list', {});
+        assert.deepEqual(tools.map((tool) => tool.name), catalog.map((tool) => tool.name));
+        assert.ok(tools.every((tool) => tool._meta?.['antigravity/alwaysLoad'] === undefined), 'agy still chooses what to load eagerly');
+
+        // agy can wrap a lazy core tool even though the upstream requires a direct call.
+        const viaMeta = await call('tools/call', { name: 'persona_tool_call', arguments: { name: 'ask_user', arguments: { question: 'q' } } });
+        assert.deepEqual(JSON.parse(viaMeta.result.content[0].text), { direct: true, name: 'ask_user', args: { question: 'q' } });
+        const direct = await call('tools/call', { name: 'kb_search', arguments: { query: 'x' } });
+        assert.deepEqual(JSON.parse(direct.result.content[0].text), { direct: true, name: 'kb_search', args: { query: 'x' } });
+        const index = JSON.parse((await call('tools/call', { name: 'persona_tools_search', arguments: {} })).result.content[0].text);
+        assert.deepEqual(Object.keys(index).sort(), ['mail', 'phone', 'tasks']);
+      });
+    }
+    await t.test('--agent', async (t) => {
+      const catalog = [...Array.from({ length: 20 }, (_, i) => bigTool(`mail_extra_${i}`)), bigTool('task_review'), META_SEARCH, META_CALL];
+      assert.ok(weight(catalog) > 26_000);
+      const { call } = proxiedFoldedServer(t, [catalog], UPSTREAM_FOLDED, { proxyArgs: ['--agent'], env: { PERSONA_AGY_VERSION: '1.5.29' } });
+      const { result: { tools } } = await call('tools/list', {});
+      assert.deepEqual(tools.map((tool) => tool.name), catalog.map((tool) => tool.name));
+    });
+  });
+
+  it('unwraps only current lazy core tools and validates both dispatch envelopes', async (t) => {
+    const meta = ['persona_tool_call', 'persona_tools_search', 'persona_call', 'work_tools_search'];
+    const tools = [...meta, 'task_get'].map((name) => bigTool(name));
+    const { call } = proxied(t, tools, { env: { PERSONA_AGY_VERSION: '1.5.26' } });
+    await call('tools/list', {});
+    for (const name of ['persona_tool_call', 'persona_call']) {
+      const invoke = (args) => call('tools/call', { name, arguments: args });
+      const direct = await invoke({ name: ' task_get ' });
+      assert.deepEqual(JSON.parse(direct.result.content[0].text), { name: 'task_get', args: {} });
+      const bad = await invoke({ name: 'task_get', task_id: 'misplaced' });
+      assert.equal(bad.error.code, -32602);
+      assert.match(bad.error.message, /unexpected top-level keys .*task_id/);
+      for (const inner of [...meta, 'mail_search']) {
+        const args = { name: inner, arguments: { query: 'x' } };
+        const reply = await invoke(args);
+        assert.deepEqual(JSON.parse(reply.result.content[0].text), { name, args });
+      }
+    }
+    await call('tools/list', { fixtureList: { tools: tools.slice(0, -1), _meta: { 'persona/toolBudgetApplied': true } } });
+    const args = { name: 'task_get' };
+    const reply = await call('tools/call', { name: 'persona_tool_call', arguments: args });
+    assert.deepEqual(JSON.parse(reply.result.content[0].text), { name: 'persona_tool_call', args });
+  });
+
+  it('keeps trimming a folded list for agy before 1.5.26 or an unknown version', async (t) => {
+    for (const version of ['1.5.25', '1.5.9', '1.5', '', 'unknown']) {
+      await t.test(version || '(unset)', async (t) => {
+        const catalog = realLeaderCatalog();
+        const { call } = proxiedFoldedServer(t, [catalog], UPSTREAM_FOLDED, { env: { PERSONA_AGY_VERSION: version } });
+        const { result: { tools } } = await call('tools/list', {});
+        const names = tools.map((tool) => tool.name);
+        assert.ok(tools.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0) <= 26_000);
+        assert.ok(names.length < catalog.length && names.includes(META_CALL.name) && names.includes(META_SEARCH.name));
+        const viaMeta = await call('tools/call', { name: 'persona_tool_call', arguments: { name: 'ask_user', arguments: { question: 'q' } } });
+        assert.deepEqual(JSON.parse(viaMeta.result.content[0].text), { direct: true, name: 'ask_user', args: { question: 'q' } });
+      });
+    }
   });
 });

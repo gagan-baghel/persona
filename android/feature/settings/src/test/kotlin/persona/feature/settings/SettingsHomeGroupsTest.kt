@@ -164,9 +164,9 @@ class SettingsHomeGroupsTest {
         val capabilitiesOrder = listOf(
             "Capabilities",
             "Models",
-            "Agent",
+            "Agents",
             "Repositories",
-            "Skills",
+            "Skills & Tools",
             "Saved Prompts",
             "Integrations & Extensions",
         )
@@ -190,7 +190,7 @@ class SettingsHomeGroupsTest {
             .forEach { label -> assertEquals("Expected $label off Settings home", 0, rule.onAllNodesWithText(label).fetchSemanticsNodes().size) }
 
         rule.onNodeWithText("Repositories").performClick()
-        rule.onNodeWithText("Skills").performClick()
+        rule.onNodeWithText("Skills & Tools").performClick()
         rule.onNodeWithText("Saved Prompts").performClick()
         rule.onNodeWithText("Extension market").performClick()
         assertEquals(
@@ -362,7 +362,7 @@ class SettingsHomeGroupsTest {
         }
         for ((term, expectedLabel) in listOf(
             "git" to "Repositories",
-            "skills" to "Skills",
+            "skills" to "Skills & Tools",
             "slash" to "Saved Prompts",
             "triage" to "Automation",
             "sent as you" to "Records sent as you",
@@ -407,7 +407,7 @@ class SettingsHomeGroupsTest {
         rule.onNodeWithText("Repositories").performClick()
         rule.runOnIdle { query = "skills" }
         rule.waitForIdle()
-        rule.onNodeWithText("Skills").performClick()
+        rule.onNodeWithText("Skills & Tools").performClick()
         rule.runOnIdle { query = "slash" }
         rule.waitForIdle()
         rule.onNodeWithText("Saved Prompts").performClick()

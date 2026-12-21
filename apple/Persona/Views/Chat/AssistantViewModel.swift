@@ -42,6 +42,7 @@ final class AssistantViewModel: ExtensionViewControlling {
     private let rootRuntime: ExtensionV14Runtime
     private var pageRuntimes: [String: ExtensionV14Runtime] = [:]
     var v14Runtime: ExtensionV14Runtime { page.flatMap { pageRuntimes[$0] } ?? rootRuntime }
+    private(set) var keepsComponentState: Bool
     private(set) var root: ExtensionView
     private(set) var version: Int64
     private(set) var path: [String] = []
@@ -57,9 +58,14 @@ final class AssistantViewModel: ExtensionViewControlling {
     init(key: String, scope: AssistantViewScope, view: ExtensionView, version: Int64 = 1,
          complete: Bool = true, registered: Bool = true, store: AssistantViewsStore = .shared, deps: Deps) {
         self.key = key; self.scope = scope; root = view; self.version = version
+        keepsComponentState = Self.keepsComponentState(view)
         self.rootRuntime = ExtensionV14Runtime(view: view)
         self.complete = complete; self.registered = registered; self.store = store; self.deps = deps
         rebuildDrafts(view, previous: nil)
+    }
+    private static func keepsComponentState(_ root: ExtensionView) -> Bool {
+        if root.keepsComponentState { return true }
+        return root.pages?.values.contains(where: \.keepsComponentState) == true && root.allowsPersistentCache
     }
     static let maxDepth = 4
     var page: String? { path.last }
@@ -78,6 +84,19 @@ final class AssistantViewModel: ExtensionViewControlling {
         }
         set { if fieldsEnabled { drafts[page ?? ""] = newValue } }
     }
+    func fieldValue(_ field: ExtensionFieldComponent) -> String {
+        field.displayedValue(values[field.name], model: v14Runtime.model)
+    }
+
+    func edit(_ field: ExtensionFieldComponent, to value: String) {
+        guard fieldsEnabled else { return }
+        values[field.name] = value
+        guard let bind = field.localBinding else { return }
+        for case .field(let peer) in view.sections.flatMap(\.items) where peer.localBinding == bind {
+            drafts[page ?? "", default: [:]][peer.name] = value
+        }
+        v14Runtime.setValue(field.boundValue(value, snapshot: view.model?.additionalProperties[bind]), forKey: bind)
+    }
     func selected(_ action: String) -> Bool { record?.kind != "html" && record?.action == action }
     func isEnabled(_ action: ExtensionAction) -> Bool {
         let methods = [
@@ -86,6 +105,7 @@ final class AssistantViewModel: ExtensionViewControlling {
             action.push?.page != nil,
             action.pop == true,
             action.set != nil,
+            action.copy != nil,
         ].filter { $0 }.count
         guard !action.id.isEmpty, methods == 1, action.submit != true || action.reply != nil else { return false }
         // UI v14 Action.set mutates local View.model with zero Hub roundtrip, never combines with confirm/submit,
@@ -106,7 +126,6 @@ final class AssistantViewModel: ExtensionViewControlling {
         guard version > self.version || (version == self.version && next != root) || self.complete != complete else { return }
         let resetModel = version > self.version && next.model != root.model
         pending = nil
-        rebuildDrafts(next, previous: root)
         if !self.complete, !resetModel, next.model != root.model {
             rootRuntime.mergeStreamModel(from: root.model, to: next.model)
         }
@@ -117,12 +136,15 @@ final class AssistantViewModel: ExtensionViewControlling {
                 runtime.reconcile(with: pageView, bindings: rootRuntime.bindings, resetModel: pageView.model != root.pages?[key]?.model)
             }
         }
+        rebuildDrafts(next, previous: root)
+        keepsComponentState = Self.keepsComponentState(next)
         root = next; self.version = version; self.complete = complete
         path = Array(path.prefix { next.pages?[$0] != nil })
     }
 
     func perform(_ action: ExtensionAction, with chosen: [String: String] = [:]) async -> ExtensionViewModel.Outcome {
         guard isEnabled(action), Self.actions(view).contains(action) else { return .init() }
+        if let copy = action.copy { return ExtensionLocalCopy.write(copy) }
         // Zero-roundtrip local DataModel mutation for UI v14 Action.set.
         if let setTarget = action.set {
             _ = v14Runtime.applySet(setTarget)
@@ -134,7 +156,7 @@ final class AssistantViewModel: ExtensionViewControlling {
         sent.merge(resolvedActionValues) { _, bound in bound }
         sent.merge(chosen) { _, choice in choice }
         let selection = Confirmation(action: action, page: page, values: sent, version: version)
-        if action.confirm?.isEmpty == false || (changed && action.reply != nil) { pending = selection; return .init() }
+        if action.confirm?.isEmpty == false || AssistantViewLink.requiresConfirmation(action.open) || (changed && action.reply != nil) { pending = selection; return .init() }
         return await execute(selection, confirmed: false)
     }
     func decline() { pending = nil }
@@ -222,7 +244,9 @@ final class AssistantViewModel: ExtensionViewControlling {
             guard let pageView = root.pages?[page] else { return .init(error: String(localized: "The card's detail page no longer exists")) }
             guard path.count + 1 < Self.maxDepth else { return .init(error: String(localized: "Already at the card's deepest level")) }
             if pageRuntimes[page] == nil {
-                pageRuntimes[page] = ExtensionV14Runtime(view: pageView, bindings: rootRuntime.bindings)
+                let runtime = ExtensionV14Runtime(view: pageView, bindings: rootRuntime.bindings)
+                seedBindings(in: pageView, runtime: runtime, drafts: drafts[page] ?? [:])
+                pageRuntimes[page] = runtime
             }
             path.append(page)
             return .init()
@@ -293,7 +317,7 @@ final class AssistantViewModel: ExtensionViewControlling {
     private var submitted: [String: String] {
         var result: [String: String] = [:]
         for item in view.sections.flatMap(\.items) {
-            if case .field(let field) = item, field.kind != "secret" { result[field.name] = values[field.name] ?? "" }
+            if case .field(let field) = item, field.kind != "secret" { result[field.name] = fieldValue(field) }
         }
         return result
     }
@@ -321,28 +345,49 @@ final class AssistantViewModel: ExtensionViewControlling {
         }
         return actions
     }
+    private func seedBindings(in view: ExtensionView, runtime: ExtensionV14Runtime, drafts: [String: String]) {
+        for case .field(let field) in view.sections.flatMap(\.items) {
+            guard let key = field.localBinding else { continue }
+            let value = drafts[field.name] ?? field.initialValue
+            if runtime.model[key] == nil || value != field.initialValue {
+                runtime.setValue(field.boundValue(value, snapshot: view.model?.additionalProperties[key]), forKey: key)
+            }
+        }
+    }
+
     private func rebuildDrafts(_ next: ExtensionView, previous: ExtensionView?) {
         var pages = next.pages ?? [:]; pages[""] = next
         var oldPages = previous?.pages ?? [:]; if let previous { oldPages[""] = previous }
         var result: [String: [String: String]] = [:]
         for (page, view) in pages {
             let previousItems = oldPages[page]?.sections.flatMap(\.items) ?? []
+            let runtime = page.isEmpty ? rootRuntime : pageRuntimes[page]
+            let oldFields = previousItems.compactMap { item -> ExtensionFieldComponent? in
+                if case .field(let field) = item { return field }
+                return nil
+            }
+            runtime?.resetFieldBindings(oldFields.compactMap(\.localBinding), to: view.model)
             var values: [String: String] = [:]
             for component in view.sections.flatMap(\.items) {
                 switch component {
                 case .field(let field) where field.kind != "secret":
-                    let old = previousItems.compactMap { item -> ExtensionFieldComponent? in
-                        guard case .field(let old) = item, old.kind == field.kind,
-                              (old.key ?? old.name) == (field.key ?? field.name) else { return nil }
-                        return old
-                    }.first
-                    values[field.name] = old.flatMap { drafts[page]?[$0.name] } ?? field.value ?? (field.kind == "toggle" ? "false" : "")
+                    let old = oldFields.first { $0.kind == field.kind && $0.bind == field.bind
+                        && ($0.key ?? $0.name) == (field.key ?? field.name) }
+                    if let old, let local = drafts[page]?[old.name], local != old.initialValue {
+                        values[field.name] = local
+                    } else {
+                        values[field.name] = field.initialValue
+                    }
                 case .segmented(let item): values[item.name] = drafts[page]?[item.name] ?? item.value
                 default: break
                 }
             }
             if let filter = view.filter { values[filter.name] = drafts[page]?[filter.name] ?? filter.value }
             if let search = view.search { values["q"] = drafts[page]?["q"] ?? search.value ?? "" }
+            if let runtime {
+                runtime.sectionFolds.reconcile(view.sections)
+                seedBindings(in: view, runtime: runtime, drafts: values)
+            }
             result[page] = values
         }
         drafts = result

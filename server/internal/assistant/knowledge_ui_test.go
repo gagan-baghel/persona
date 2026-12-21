@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -24,6 +25,33 @@ import (
 	"github.com/nwverse/persona/server/internal/update"
 )
 
+func TestKnowledgeOutageNotice(t *testing.T) {
+	s, hub := newQuietServiceOn(t, &memStore{})
+	hub.notifyResult = NotifyResult{OK: true, Held: true, Reason: "ln_p1_held"}
+	const id = "kb-outage-example"
+	for range 2 {
+		if err := (knowledgeHost{s, s}).OutageNotice(t.Context(), id, "Knowledge base processing is delayed", "kb.compress failed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range hub.pushed() {
+		if n.ID != id || n.Kind != NotifyPush || n.Asked || n.Level != "P1" || n.RelatedKey != "kb-outage:"+id || n.Link != "/kb" {
+			t.Fatalf("outage push: %+v", n)
+		}
+	}
+	var saved struct {
+		Items []assistantwire.NotificationRecord
+	}
+	if ok, err := s.store().Setting(t.Context(), notifylog.LogSettingKey, &saved); !ok || err != nil {
+		t.Fatalf("saved outage notice: found %v, error %v", ok, err)
+	}
+	if pushes, records := hub.pushed(), saved.Items; len(pushes) != 2 || len(records) != 1 || string(records[0].ID) != id ||
+		records[0].Source != "kb_outage" || records[0].PushLevel != "P1" || records[0].Kind != assistantwire.NotificationKindNotifyUser ||
+		!records[0].Held || records[0].HeldReason != "ln_p1_held" {
+		t.Fatalf("outage pushes: %+v, records: %+v", pushes, records)
+	}
+}
+
 // needsKnowledgeUIModule skips a test of the knowledge pages' module's behaviour when the build has none
 // (persona_without_knowledge_ui, persona_core_only).
 func needsKnowledgeUIModule(t testing.TB) {
@@ -33,7 +61,7 @@ func needsKnowledgeUIModule(t testing.TB) {
 	}
 }
 
-// wantHistoryTools are the four tools the knowledge-history module declares in its module.json mcp_tools and lists
+// wantHistoryTools are the four tools the history importer lists
 // through knowledgeuihost.Tools, in that order.
 var wantHistoryTools = []string{"kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume"}
 
@@ -317,9 +345,8 @@ func TestImportedHistoryStaysReadableWithoutTheModule(t *testing.T) {
 	}
 }
 
-// An owner's modules row written before the history import had its own id keeps its meaning: disabled knowledge-ui
-// switches the import off as well, the stored row is left as written (an older manager reads it as before), and
-// knowledge-history on its own switches off only the import.
+// The old pages switch remains authoritative. Direct history choices are
+// adopted by the installation during bootstrap (TestHistoryHandoffPostgres).
 func TestModulesRowKnowledgeUIAlsoSwitchesOffTheHistoryImport(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -327,7 +354,7 @@ func TestModulesRowKnowledgeUIAlsoSwitchesOffTheHistoryImport(t *testing.T) {
 		off      []string
 	}{
 		{[]string{knowledgeuihost.PagesModuleID}, []string{knowledgeuihost.PagesModuleID, knowledgeuihost.ModuleID}},
-		{[]string{knowledgeuihost.ModuleID}, []string{knowledgeuihost.ModuleID}},
+		{[]string{knowledgeuihost.PagesModuleID, knowledgeuihost.ModuleID}, []string{knowledgeuihost.PagesModuleID, knowledgeuihost.ModuleID}},
 	} {
 		st := &memStore{}
 		if err := st.PutSetting(ctx, modulesKey, ModuleSwitch{Disabled: c.disabled}); err != nil {

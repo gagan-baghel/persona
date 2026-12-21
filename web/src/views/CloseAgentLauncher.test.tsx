@@ -28,7 +28,7 @@ vi.mock("./chat/CloseAgentDialog", () => ({
   ),
 }));
 
-import { CloseAgentLauncher } from "./CloseAgentLauncher";
+import { CloseAgentLauncher } from "./shell/overlays/CloseAgentLauncher";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -94,8 +94,8 @@ describe("CloseAgentLauncher", () => {
   });
 
   it("loads CloseAgentDialog only on open (outside idle tier) and keeps CloseAgentHost out of App.tsx", () => {
-    const launcher = readFileSync(join(__dirname, "CloseAgentLauncher.tsx"), "utf8");
-    expect(launcher).toContain('lazyDialog(() => import("./chat/CloseAgentDialog").then((m) => m.CloseAgentDialog))');
+    const launcher = readFileSync(join(__dirname, "shell/overlays/CloseAgentLauncher.tsx"), "utf8");
+    expect(launcher).toContain('lazyDialog(() => import("../../chat/CloseAgentDialog").then((m) => m.CloseAgentDialog))');
     expect(idleImports(launcher)).toEqual([]);
 
     const app = readFileSync(join(__dirname, "../App.tsx"), "utf8");

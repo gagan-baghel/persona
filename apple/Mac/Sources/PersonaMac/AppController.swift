@@ -38,7 +38,7 @@ final class AppController {
     private var sidebarTreeRefreshPending = false
     private var sidebarPagesRead: Task<Void, Never>?
     private var sidebarAssistantRead: Task<Void, Never>?
-    private var sidebarAssistant: ConversationSidebar.AssistantRoster?
+    private(set) var sidebarAssistant: ConversationSidebar.AssistantRoster?
     private(set) var sessionTerminalPlacement: UIPlacementVisibility = .pinned
     private var placementHello: UIPlacementHello?
     private var promptManagerRead: Task<Void, Never>?
@@ -59,7 +59,7 @@ final class AppController {
         reader.onProjectionChanged = { [weak self] in
             guard let self else { return }
             self.window.secondaryLayoutChanged()
-            let placement = ConversationHeaderPlacement.terminal.visibility(in: self.uiPlacements.projection, on: .mac)
+            let placement = self.shellPlacements.effectiveHeaderVisibility(.terminal)
             guard placement != self.sessionTerminalPlacement else { return }
             self.sessionTerminalPlacement = placement
             self.window.sessionTerminalChanged(placement.rawValue)
@@ -71,6 +71,14 @@ final class AppController {
         }
         return reader
     }()
+
+    var shellPlacements: AppleShellPlacements {
+        AppleShellPlacements(
+            scope: .mac,
+            header: uiPlacements.projection,
+            sidebar: uiPlacements.currentProjection(in: SidebarConversationPlacement.region.id)
+        )
+    }
 
     lazy var window = MainWindow(controller: self, window: windowShell)
     lazy var statusMenu = StatusMenu(controller: self)
@@ -153,7 +161,15 @@ final class AppController {
         let watched = socket?.watched // a new socket watches the open screen's session too
         socket?.stop()
         guard let client, let account else { return }
-        let socket = HubSocket(client: client, pin: account.pin)
+        let socket = HubSocket(client: client, pinSet: account.pinSet, pinnedOrigin: account.url)
+        socket.onPinRotation = { [weak self, weak socket] rotated in
+            guard let self, self.socket === socket, var current = self.account else { return }
+            current.pin = HubPin(rotated.primary)
+            current.pinNext = rotated.next.map(HubPin.init)
+            self.account = current
+            self.store.save(current)
+            (self.client?.transport as? URLSessionTransport)?.updatePinSet(rotated)
+        }
         socket.onLink = { [weak self] state in self?.linkChanged(state) }
         socket.onEvent = { [weak self, weak socket] event in
             guard let self, self.socket === socket else { return }
@@ -398,8 +414,12 @@ final class AppController {
             guard let data = try? await client.get("/api/v1/assistant"),
                   let metadata = try? await ConversationSidebar.decode(data), case .record = metadata,
                   let self, !Task.isCancelled, self.client === client else { return }
+            let hadOrthogonal = self.supportsOrthogonalConversationPins
             self.sidebarAssistant = ConversationSidebar.AssistantRoster(metadata)
             self.updateConversationSidebar()
+            if self.supportsOrthogonalConversationPins != hadOrthogonal {
+                self.window.secondaryLayoutChanged()
+            }
         }
     }
 
@@ -424,10 +444,12 @@ final class AppController {
         sidebarTreeRefreshPending = false
         sidebarAssistantRead?.cancel()
         sidebarAssistantRead = nil
+        let hadOrthogonal = supportsOrthogonalConversationPins
         sidebarAssistant = nil
         sidebarTrees.removeAll()
         window.resetConversationSidebar()
         updateConversationSidebar()
+        if hadOrthogonal { window.secondaryLayoutChanged() }
     }
 
     private func state(of session: Value) -> String {
@@ -529,10 +551,19 @@ final class AppController {
         return .record(placementEditorValue(uiPlacements.editor(for: terminal.id), fallback: terminal.defaultVisibility(on: .mac)))
     }
 
+    var supportsOrthogonalConversationPins: Bool {
+        sidebarAssistant?.supportsOrthogonalConversationPins == true
+    }
+
+    var directionMarkVisible: Bool {
+        SidebarConversationPlacement.directionBadge.shows(in: shellPlacements.sidebar)
+    }
+
     func secondaryPlacementValue(in region: SecondaryPlacementRegion) -> Value {
         let projection = uiPlacements.currentProjection(in: region.id)
+        let placements = shellPlacements
         func value(_ action: some SecondaryPlacementAction) -> Value {
-            .string(action.visibility(in: projection, native: .pinned).rawValue)
+            .string(placements.secondaryVisibility(action, in: projection).rawValue)
         }
         switch region {
         case .inboxList: return .record(["history": value(InboxListPlacement.history)])
@@ -543,16 +574,29 @@ final class AppController {
     }
 
     func secondaryEditorValue() -> Value {
-        let groups: [(SecondaryPlacementRegion, String)] = [(.inboxList, "Nav.Inbox"), (.agentDirectory, "Nav.Agents")]
+        let groups: [(SecondaryPlacementRegion, String)] = [
+            (.sidebarConversations, "Layout.ConversationRows"), (.inboxList, "Nav.Inbox"), (.agentDirectory, "Nav.Agents"),
+        ]
+        let orthogonalAvailable = supportsOrthogonalConversationPins
         return .list(groups.map { region, title in
             var group = placementEditorValue(uiPlacements.editor(in: region.id), fallback: .pinned)
             group["id"] = .string(region.rawValue)
             group["title"] = .string(title)
+            if region == .sidebarConversations {
+                group["available"] = .bool(orthogonalAvailable)
+            }
             group["actions"] = .list(region.actions(on: .mac).map { action in
                 let editor = uiPlacements.editor(for: action.id, in: region.id)
                 var row = placementEditorValue(editor, fallback: action.defaultVisibility(on: .mac))
                 row["id"] = .string(action.rawValue)
-                if !editor.hasOverride { row["visibility"] = .string("default") }
+                if region == .sidebarConversations {
+                    row["visibility"] = .string(directionMarkVisible ? "pinned" : "hidden")
+                    row["allowsMore"] = .bool(false)
+                    row["available"] = .bool(orthogonalAvailable)
+                    row["unavailableReason"] = .string(orthogonalAvailable ? "" : ConversationSidebar.directionBadgeUnavailableReasonKey)
+                } else if !editor.hasOverride {
+                    row["visibility"] = .string("default")
+                }
                 return .record(row)
             })
             return .record(group)
@@ -563,6 +607,7 @@ final class AppController {
         guard let region = SecondaryPlacementRegion(rawValue: key) else { return }
         let actions = region.actions(on: .mac)
         guard !actions.isEmpty else { return }
+        if region == .sidebarConversations, !supportsOrthogonalConversationPins, choice != "retry" { return }
         switch choice {
         case "retry": uiPlacements.retry()
         case "restore": await uiPlacements.restoreDefaults(in: region.id)

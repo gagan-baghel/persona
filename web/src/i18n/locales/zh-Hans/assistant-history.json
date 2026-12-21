@@ -49,6 +49,7 @@
   "topics_needs_action_filter": "待处理议题",
   "topics_needs_action_empty": "暂无含待处理议题的对话",
   "topics_needs_action_clear": "清除筛选",
+  "directions_only": "仅看方向",
   "derived_popover_title": "派生任务",
   "derived_summary": "共 {total} 项",
   "derived_summary_active": "{active}/{total} 活跃",

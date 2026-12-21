@@ -1,7 +1,9 @@
 package outboundvoice
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -49,6 +51,7 @@ func IsBotIdentitySend(row connectorwire.SentAsUser) bool {
 		Identity       string `json:"identity"`
 		SenderIdentity string `json:"sender_identity"`
 		ChatScope      string `json:"chat_scope"`
+		TargetKind     string `json:"target_kind"`
 	}
 	if len(row.Target) > 0 {
 		_ = json.Unmarshal(row.Target, &target)
@@ -56,9 +59,11 @@ func IsBotIdentitySend(row connectorwire.SentAsUser) bool {
 	id := strings.ToLower(strings.TrimSpace(target.Identity))
 	senderID := strings.ToLower(strings.TrimSpace(target.SenderIdentity))
 	scope := strings.ToLower(strings.TrimSpace(target.ChatScope))
+	kind := strings.ToLower(strings.TrimSpace(target.TargetKind))
 	if id == string(connectorwire.OutboundIdentityBot) ||
 		senderID == string(connectorwire.OutboundIdentityBot) ||
-		scope == string(connectorwire.OutboundChatScopeBotDM) {
+		scope == string(connectorwire.OutboundChatScopeBotDM) ||
+		kind == string(connectorwire.TargetKindBotP2P) {
 		return true
 	}
 	var through struct {
@@ -86,9 +91,9 @@ func IsBotIdentity(identity string, row *connectorwire.SentAsUser) bool {
 	return row != nil && IsBotIdentitySend(*row)
 }
 
-// CloneLintReport returns a deep copy of rep when it contains at least one finding or applied auto-fix, else nil.
+// CloneLintReport returns a deep copy of rep when it contains at least one finding, applied auto-fix, or observation, else nil.
 func CloneLintReport(rep *proto.VoiceLintReport) *proto.VoiceLintReport {
-	if rep == nil || (len(rep.HardBlocks) == 0 && len(rep.SoftHints) == 0 && len(rep.AutoFixes) == 0) {
+	if rep == nil || (len(rep.HardBlocks) == 0 && len(rep.SoftHints) == 0 && len(rep.AutoFixes) == 0 && len(rep.Observations) == 0) {
 		return nil
 	}
 	out := &proto.VoiceLintReport{Lang: rep.Lang}
@@ -101,7 +106,85 @@ func CloneLintReport(rep *proto.VoiceLintReport) *proto.VoiceLintReport {
 	if len(rep.AutoFixes) > 0 {
 		out.AutoFixes = append([]proto.VoiceAutoFixCode(nil), rep.AutoFixes...)
 	}
+	if len(rep.Observations) > 0 {
+		out.Observations = append([]proto.VoiceLintObservation(nil), rep.Observations...)
+	}
 	return out
+}
+
+// MergeObservations returns a deep copy of rep merged with anonymous entity-presentation observations.
+// Empty obs leaves rep unchanged (preserving nil -> SQL NULL in sent_as_user.lint_hits) and never mutates caller slices.
+func MergeObservations(rep *proto.VoiceLintReport, lang proto.VoiceLintLang, obs []proto.VoiceLintObservation) *proto.VoiceLintReport {
+	out := CloneLintReport(rep)
+	if len(obs) == 0 {
+		return out
+	}
+	byCode := make(map[proto.VoiceLintObservationCode]int, len(obs))
+	if out != nil {
+		for _, existing := range out.Observations {
+			if existing.Code.Valid() && existing.Count > 0 {
+				byCode[existing.Code] = max(byCode[existing.Code], existing.Count)
+			}
+		}
+	}
+	added := false
+	for _, item := range obs {
+		if !item.Code.Valid() || item.Count <= 0 {
+			continue
+		}
+		if item.Count > byCode[item.Code] {
+			byCode[item.Code] = item.Count
+		}
+		added = true
+	}
+	if !added {
+		return out
+	}
+	if out == nil {
+		out = &proto.VoiceLintReport{Lang: lang}
+	}
+	if !out.Lang.Valid() && lang.Valid() {
+		out.Lang = lang
+	}
+	merged := make([]proto.VoiceLintObservation, 0, len(byCode))
+	for code, count := range byCode {
+		merged = append(merged, proto.VoiceLintObservation{Code: code, Count: count})
+	}
+	slices.SortFunc(merged, func(a, b proto.VoiceLintObservation) int {
+		return cmp.Compare(string(a.Code), string(b.Code))
+	})
+	out.Observations = merged
+	return out
+}
+
+// AttachObservations scans text for anonymous entity-presentation observations and returns a deep copy of rep
+// with Observations attached. Clean text leaves rep unchanged (preserving nil -> SQL NULL in sent_as_user.lint_hits).
+func AttachObservations(rep *proto.VoiceLintReport, text string, opts ...voicelint.EntityOption) *proto.VoiceLintReport {
+	obs := voicelint.ScanEntityIDs(text, opts...)
+	var lang proto.VoiceLintLang
+	if strings.TrimSpace(text) != "" {
+		lang = voicelint.DetectLanguage(text)
+	}
+	return MergeObservations(rep, lang, obs)
+}
+
+// EntityOptionsForConnector builds voicelint entity scan options for a connector, combining connector audience
+// defaults with optional connector-manifest handle prefixes and platform autolink prefixes.
+func EntityOptionsForConnector(connector string, handlePrefixes, autolinks []string) []voicelint.EntityOption {
+	opts := entityOptionsForConnector(connector)
+	if len(handlePrefixes) > 0 {
+		opts = append(opts, voicelint.WithHandlePrefixes(handlePrefixes))
+	}
+	if len(autolinks) > 0 {
+		opts = append(opts, voicelint.WithAutolinks(autolinks))
+	}
+	return opts
+}
+
+// AttachObservationsWithMeta scans text with connector audience defaults plus optional connector-manifest
+// handle prefixes and autolink prefixes, preserving nil on clean text.
+func AttachObservationsWithMeta(rep *proto.VoiceLintReport, text, connector string, handlePrefixes, autolinks []string) *proto.VoiceLintReport {
+	return AttachObservations(rep, text, EntityOptionsForConnector(connector, handlePrefixes, autolinks)...)
 }
 
 // StampSentVoiceMeta populates the 7 expand-only voice-gate observability fields on row.
@@ -115,6 +198,23 @@ func StampSentVoiceMeta(
 	voiceTier connectorwire.VoiceTier,
 	lintHits *proto.VoiceLintReport,
 	editReason proto.VoiceLintEditReason,
+) {
+	StampSentVoiceMetaWithMeta(row, identity, originKind, nodeID, voiceTier, lintHits, editReason, nil, nil)
+}
+
+// StampSentVoiceMetaWithMeta is StampSentVoiceMeta with optional connector-declared handle prefixes
+// and autolink prefixes applied to deterministic entity-observation scans. For bot-identity sends,
+// user-voice columns remain cleared while anonymous observation counts and checker status are
+// recorded in row.LetThrough alongside outbound_event_id.
+func StampSentVoiceMetaWithMeta(
+	row *connectorwire.SentAsUser,
+	identity string,
+	originKind connectorwire.SentOriginKind,
+	nodeID string,
+	voiceTier connectorwire.VoiceTier,
+	lintHits *proto.VoiceLintReport,
+	editReason proto.VoiceLintEditReason,
+	handlePrefixes, autolinks []string,
 ) {
 	if row == nil {
 		return
@@ -135,15 +235,45 @@ func StampSentVoiceMeta(
 		row.PipelineVersion = ""
 		row.LintHits = nil
 		row.EditReason = ""
+		status, includeObs, obs := scanBotObservations(row.Connector, row.Text, handlePrefixes, autolinks)
+		stampLetThroughChecker(row, status, includeObs, obs)
 		return
 	}
 	if voiceTier.Valid() {
 		row.VoiceTier = voiceTier
 	}
 	row.PipelineVersion = connectorwire.SentVoicePipelineVersion
-	row.LintHits = CloneLintReport(lintHits)
+	if row.Authored == proto.SentAuthoredOwner || LedgerAuthored(*row) == proto.SentAuthoredOwner {
+		row.LintHits = CloneLintReport(lintHits)
+		stampLetThroughChecker(row, CheckerStatusSkippedOwnerAuthored, false, nil)
+	} else {
+		row.LintHits = AttachObservationsWithMeta(lintHits, row.Text, row.Connector, handlePrefixes, autolinks)
+		if strings.TrimSpace(row.Text) == "" && row.LintHits == nil {
+			stampLetThroughChecker(row, CheckerStatusSkippedEmpty, false, nil)
+		} else {
+			var obs []proto.VoiceLintObservation
+			if row.LintHits != nil {
+				obs = row.LintHits.Observations
+			}
+			stampLetThroughChecker(row, CheckerStatusChecked, true, obs)
+		}
+	}
 	if editReason.Valid() {
 		row.EditReason = editReason
+	}
+}
+
+func entityOptionsForConnector(connector string) []voicelint.EntityOption {
+	switch strings.ToLower(strings.TrimSpace(connector)) {
+	case "github":
+		return []voicelint.EntityOption{
+			voicelint.WithEntityAudience("code_review"),
+			voicelint.WithAutolinks([]string{"#"}),
+		}
+	case "mail":
+		return []voicelint.EntityOption{voicelint.WithEntityAudience("email")}
+	default:
+		return []voicelint.EntityOption{voicelint.WithEntityAudience("im")}
 	}
 }
 

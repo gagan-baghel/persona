@@ -31,8 +31,44 @@ type databaseGenerations struct {
 }
 
 type databaseLedgers struct {
-	Hub     *db.MigrationCompatibilitySnapshot `json:"hub,omitempty"`
-	Manager *db.MigrationCompatibilitySnapshot `json:"manager,omitempty"`
+	Hub     *candidateLedger `json:"hub,omitempty"`
+	Manager *candidateLedger `json:"manager,omitempty"`
+}
+
+type candidateLedger struct {
+	db.MigrationCompatibilitySnapshot
+	Receipts []candidateReceipt `json:"receipts,omitempty"`
+}
+
+type candidateReceipt struct {
+	Generation int64  `json:"generation"`
+	Unit       string `json:"unit"`
+}
+
+// RecordStartup adds history only for a real chain. Check the part-aware
+// layout here, where it is visible without giving the candidate database access.
+func (s *HubSnapshot) RecordStartup(track db.MigrationTrack, target int64, ledger db.MigrationLedger) error {
+	facts := ledger.CompatibilitySnapshot(track)
+	s.RequireDatabaseStartup(track, target, facts)
+	if target-facts.Generation <= 1 || facts.Fresh {
+		return nil
+	}
+	entry := db.ControlledMigration{Track: track, FromGeneration: facts.Generation}
+	if !entry.Matches(ledger) {
+		return db.ErrMigrationPrerequisite
+	}
+	l := s.data.DatabaseLedgers.forTrack(track)
+	for _, receipt := range ledger.Receipts(track) {
+		l.Receipts = append(l.Receipts, candidateReceipt{receipt.Generation, receipt.UnitID})
+	}
+	return nil
+}
+
+func (l *databaseLedgers) forTrack(track db.MigrationTrack) *candidateLedger {
+	if track == db.ManagerMigrationTrack() {
+		return l.Manager
+	}
+	return l.Hub
 }
 
 // RequireDatabaseStartup records the expected generation and ledger facts of an active track.
@@ -43,10 +79,40 @@ func (s *HubSnapshot) RequireDatabaseStartup(track db.MigrationTrack, generation
 	}
 	switch track {
 	case db.HubMigrationTrack():
-		s.data.DatabaseGenerations.Hub, s.data.DatabaseLedgers.Hub = generation, &ledger
+		s.data.DatabaseGenerations.Hub, s.data.DatabaseLedgers.Hub = generation, &candidateLedger{MigrationCompatibilitySnapshot: ledger}
 	case db.ManagerMigrationTrack():
-		s.data.DatabaseGenerations.Manager, s.data.DatabaseLedgers.Manager = generation, &ledger
+		s.data.DatabaseGenerations.Manager, s.data.DatabaseLedgers.Manager = generation, &candidateLedger{MigrationCompatibilitySnapshot: ledger}
 	}
+}
+
+// MigrationContractFindings checks the local SQL contract for an undeclared
+// release. Expose each affected database once and keep SQL details local.
+func MigrationContractFindings(check func(db.Sets) ([]db.MigrationContractViolation, error)) ([]proto.HubUpgradeCheck, error) {
+	if check == nil {
+		check = db.CheckEmbeddedMigrations
+	}
+	violations, err := check(db.AllSets)
+	if err != nil {
+		return nil, err
+	}
+	var checks []proto.HubUpgradeCheck
+	for _, v := range violations {
+		affected := proto.HubUpgradeAffectedHubDatabase
+		if v.Part == "manager" {
+			affected = proto.HubUpgradeAffectedManagerDatabase
+		}
+		checks = appendDatabaseBlock(checks, affected)
+	}
+	return checks, nil
+}
+
+func appendDatabaseBlock(checks []proto.HubUpgradeCheck, affected proto.HubUpgradeAffected) []proto.HubUpgradeCheck {
+	for _, c := range checks {
+		if c.Code == proto.HubUpgradeCodeDatabaseIncompatible && slices.Contains(c.Affected, affected) {
+			return checks
+		}
+	}
+	return append(checks, finding(DBCategory(), false, proto.HubUpgradeCodeDatabaseIncompatible, affected, proto.HubUpgradeNextStepReviewUpdate))
 }
 
 // BaselineDatabaseWriteChecks evaluates an artifact that has no candidate-side preflight declaration.
@@ -215,11 +281,26 @@ func ClientCompatible() ClientCompatibility { return ClientCompatibility{"compat
 func ClientTooOld() ClientCompatibility     { return ClientCompatibility{"app_too_old"} }
 func HubTooOld() ClientCompatibility        { return ClientCompatibility{"hub_too_old"} }
 
-func (p HubPolicy) CheckClient(hubProtocol, build, clientProtocol, minHubProtocol int) ClientCompatibility {
+// ApplyAppBuildFloor reports whether the single MinAppBuild integer is compared
+// with a client's native build number. The native platforms number builds on
+// incompatible scales (iOS uses a 12-digit UTC timestamp, HarmonyOS a 7-digit
+// value, Android a 6-digit version code), so one integer floor cannot span
+// them until per-platform floors exist. Web serves the Hub-selected build and
+// the hub CLI reports no native build (it sends no app-build header); both are
+// exempt from the native build comparison. The protocol floor still applies.
+func ApplyAppBuildFloor(platform string) bool {
+	return !strings.EqualFold(strings.TrimSpace(platform), "web") &&
+		!strings.EqualFold(strings.TrimSpace(platform), "cli")
+}
+
+func (p HubPolicy) CheckClient(hubProtocol, build, clientProtocol, minHubProtocol int, applyAppBuildFloor bool) ClientCompatibility {
 	floors := p.rules.Client
 	switch {
-	case floors.MinClientProtocol > 0 && clientProtocol < floors.MinClientProtocol,
-		floors.MinAppBuild > 0 && build < floors.MinAppBuild:
+	// Either floor requires both declarations; ApplyAppBuildFloor exempts Web
+	// and the CLI from the native build comparison.
+	case (floors.MinClientProtocol > 0 || floors.MinAppBuild > 0) && (clientProtocol <= 0 || minHubProtocol <= 0),
+		floors.MinClientProtocol > 0 && clientProtocol < floors.MinClientProtocol,
+		applyAppBuildFloor && floors.MinAppBuild > 0 && build < floors.MinAppBuild:
 		return ClientTooOld()
 	case hubProtocol < minHubProtocol:
 		return HubTooOld()
@@ -251,7 +332,7 @@ func DecideHubUpgrade(checks []proto.HubUpgradeCheck, attempt *proto.HubUpgradeA
 func (p HubPolicy) checkClients(s hubSnapshotWire) []proto.HubUpgradeCheck {
 	var initiating, active, offline bool
 	for _, client := range s.Clients {
-		if p.CheckClient(s.Protocol, client.Build, client.Protocol, client.MinHubProtocol) == ClientCompatible() {
+		if p.CheckClient(s.Protocol, client.Build, client.Protocol, client.MinHubProtocol, true) == ClientCompatible() {
 			continue
 		}
 		switch {

@@ -7,8 +7,8 @@ package extmgr
 // (node/cua_gate.go), before any card and again after one: a call that names one of these apps or would reach one is
 // refused; while a prompt is on the screen everything is; while System Settings is open only what could reach it is
 // (its element tokens, a point where it is on top, keys while it is in front, and scripts, which cannot be checked
-// beforehand), #7560. Steps naming no app run one at a time, each checked the same way just before it runs, so a
-// prompt an earlier step brought up stops the rest. Reading the screen (computer_state) stays as it was: asked every
+// beforehand), #7560. Steps naming no app run one at a time except for a checked token sequence (Look.CanBatch).
+// Each new check stops at prompts an earlier step brought up. Reading the screen (computer_state) stays as it was: asked every
 // time. LCU asks before it touches an app, and those questions are refused for these (computer_lcu.go).
 
 import (
@@ -53,9 +53,10 @@ func unnamedSteps(app string, steps json.RawMessage) bool {
 
 // runStepsOneByOne runs steps one run_steps call at a time, checking each after the first (which the caller checked)
 // just before it runs: check's refusal stops the rest, and stopped says so. The answer lists each step's own answer;
-// the last step carries the call's observe, and its screenshot is the answer's.
+// the last step carries the call's observe (and optional observe_diff via more), and its screenshot/visual delta is
+// the answer's.
 func (h *Manager) runStepsOneByOne(ctx context.Context, m *Machine, session, conversation string, steps, observe json.RawMessage,
-	check func(step json.RawMessage) protectedapps.Verdict) (*proto.ComputerResult, string, error) {
+	more map[string]any, check func(step json.RawMessage) protectedapps.Verdict) (*proto.ComputerResult, string, error) {
 	var list []json.RawMessage
 	if err := json.Unmarshal(steps, &list); err != nil {
 		return nil, "", err
@@ -70,10 +71,15 @@ func (h *Manager) runStepsOneByOne(ctx context.Context, m *Machine, session, con
 			}
 		}
 		in := map[string]any{"steps": []json.RawMessage{step}}
-		if i == len(list)-1 && len(observe) > 0 {
-			in["observe"] = observe
+		var stepMore map[string]any
+		if i == len(list)-1 {
+			if len(observe) > 0 {
+				in["observe"] = observe
+			}
+			stepMore = more
 		}
-		res, err := h.computerCall(ctx, m, session, conversation, "run_steps", in)
+
+		res, err := h.computerCallMore(ctx, m, session, conversation, "run_steps", in, stepMore)
 		if err != nil {
 			return nil, "", err
 		}
@@ -91,5 +97,13 @@ func (h *Manager) runStepsOneByOne(ctx context.Context, m *Machine, session, con
 		}
 	}
 	all, _ := json.Marshal(map[string]any{"one_by_one": true, "steps": outs})
-	return &proto.ComputerResult{Output: all, Image: last.Image}, "", nil
+	result := &proto.ComputerResult{Output: all}
+	if last != nil {
+		result.Image = last.Image
+		result.Unchanged = last.Unchanged
+		result.DirtyRect = last.DirtyRect
+		result.FullWidth = last.FullWidth
+		result.FullHeight = last.FullHeight
+	}
+	return result, "", nil
 }

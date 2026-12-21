@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Normal install-time permission (no runtime prompt) for Android 14+ Activity.ScreenCaptureCallback (#9578). -->
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
     <!-- Required on Android 17+ (targetSdk >= 37, ENABLE_RESTRICT_ASSIST_STRUCTURE) for system assist context & screenshot callbacks. -->
     <uses-permission android:name="android.permission.READ_ASSIST_STRUCTURE_SCREEN_CONTENT" />
 

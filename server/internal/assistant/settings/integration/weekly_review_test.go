@@ -54,6 +54,12 @@ func startBuiltinSettings(test *testing.T, initial db.ModuleSwitch, aliases []st
 	if err := store.PutSetting(ctx, db.ModulesSettingKey, initial); err != nil {
 		test.Fatal(err)
 	}
+	return runBuiltinSettings(test, store, aliases)
+}
+
+func runBuiltinSettings(test *testing.T, store *db.DB, aliases []string) (*assistant.Service, *batchTestHub, *db.DB, func()) {
+	test.Helper()
+	ctx := test.Context()
 	hub := newBatchTestHub("en", false, assistant.Device{ID: "server", Online: true})
 	service := newBatchService(test, hub, store)
 	dir, err := os.MkdirTemp("", "settings-")
@@ -64,7 +70,7 @@ func startBuiltinSettings(test *testing.T, initial db.ModuleSwitch, aliases []st
 	market := extension.Official
 	extension.Official = extension.OfficialMarket{}
 	test.Cleanup(func() { extension.Official = market })
-	bootstraps := settings.BuiltinBootstraps(reviews.WeeklyBootstrap(true, time.UTC))
+	bootstraps := settings.BuiltinBootstraps(reviews.WeeklyBootstrap(time.UTC))
 	for id := range bootstraps {
 		if !slices.Contains(aliases, id) {
 			delete(bootstraps, id)
@@ -131,23 +137,7 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 		return value
 	}
 	writeModules := func(value db.ModuleSwitch, beforeApproval func()) proto.ToolResult {
-		test.Helper()
-		done := make(chan proto.ToolResult, 1)
-		go func() {
-			done <- callSettingsTool(ctx, service, "conversation", map[string]any{"action": "set", "key": "assistant.modules", "value": value})
-		}()
-		select {
-		case result := <-done:
-			test.Fatalf("expected approval, got %+v", result)
-		case card := <-hub.cards:
-			if beforeApproval != nil {
-				beforeApproval()
-			}
-			answerCard(test, ctx, service, card.ID, true)
-		case <-time.After(10 * time.Second):
-			test.Fatal("no module approval card")
-		}
-		return <-done
+		return approveModules(test, service, hub, value, beforeApproval)
 	}
 	legacy := readModules("assistant.modules")
 	if !slices.Contains(legacy.Disabled, reviews.WeeklyID) {
@@ -221,4 +211,25 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 	if response := request("GET", assistantwire.ModulesPath, ""); response.Code != http.StatusServiceUnavailable {
 		test.Fatalf("projection failure presented as a module list: %d %s", response.Code, response.Body)
 	}
+}
+
+func approveModules(test *testing.T, service *assistant.Service, hub *batchTestHub, value db.ModuleSwitch, beforeApproval func()) proto.ToolResult {
+	test.Helper()
+	ctx := test.Context()
+	done := make(chan proto.ToolResult, 1)
+	go func() {
+		done <- callSettingsTool(ctx, service, "conversation", map[string]any{"action": "set", "key": "assistant.modules", "value": value})
+	}()
+	select {
+	case result := <-done:
+		test.Fatalf("expected approval, got %+v", result)
+	case card := <-hub.cards:
+		if beforeApproval != nil {
+			beforeApproval()
+		}
+		answerCard(test, ctx, service, card.ID, true)
+	case <-time.After(10 * time.Second):
+		test.Fatal("no module approval card")
+	}
+	return <-done
 }

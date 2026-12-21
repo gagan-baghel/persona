@@ -156,5 +156,7 @@
   "apply_pinned_notice": "Separately pinned (unchanged on switch): {names}",
   "err_orchestrator_model": "“{where}” can set planning and execution models only when the selected model supports splitting those roles.",
   "err_orchestrator_role": "“{where}” uses an invalid or nested planning or execution model, “{model}”.",
-  "search_profile_words": "model tiers presets model combinations"
+  "search_profile_words": "model tiers presets model combinations",
+  "channel_unavailable": "Channel unavailable",
+  "some_channels_unavailable": "Some presets unavailable"
 }

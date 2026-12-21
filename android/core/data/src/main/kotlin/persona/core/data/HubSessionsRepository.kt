@@ -258,6 +258,14 @@ class HubSessionsRepository(
         return transport.sessionCounts(filter)
     }
 
+    override suspend fun searchAgentSessions(
+        query: String,
+        limit: Int,
+        includeArchived: Boolean,
+    ): AgentSearchResult? = transport.searchAgentSessions(query, limit, includeArchived)?.let { rows ->
+        AgentSearchResult(sessions = rows, coveredNamespaces = setOf(null))
+    }
+
     override suspend fun refresh() = request { epoch, filter -> firstPage(epoch, filter) }
 
     private suspend fun firstPage(epoch: Long, filter: SessionListFilter) {

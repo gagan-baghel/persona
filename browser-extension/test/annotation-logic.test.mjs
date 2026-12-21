@@ -206,8 +206,8 @@ test("annotationGate stays allowed when only the text-selection button is off (i
   // the popup CTA silently did nothing because the picker was wrongly coupled
   // to that separate switch. The pure gate has no showSelectionButton input.
   assert.deepEqual(A.annotationGate({ annotateEnabled: true, urlAllowed: true }), { allowed: true, reason: null });
-  // Defaults are permissive.
-  assert.deepEqual(A.annotationGate(), { allowed: true, reason: null });
+  assert.deepEqual(A.annotationGate(), { allowed: false, reason: "disabled" });
+  assert.equal(A.annotationGate({ annotateEnabled: true }).allowed, false);
 });
 
 test("annotationGate blocks only on its own switch or URL rules, with a reason", () => {

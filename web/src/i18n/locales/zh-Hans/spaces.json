@@ -116,5 +116,18 @@
   "new_chat_in": "在「{name}」中新建对话",
   "edit_md_for": "查看或编辑「{name}」的 SPACE.md",
   "expand_space": "展开「{name}」的对话",
-  "collapse_space": "收起「{name}」的对话"
+  "collapse_space": "收起「{name}」的对话",
+  "supervisor": "空间主管",
+  "supervisor_unset": "未设置空间主管",
+  "supervisor_assigned": "已设置空间主管",
+  "supervisor_hint": "选择一个对话，负责跟进整个空间的工作。新建空间默认不设置主管。",
+  "supervisor_conversation": "对话",
+  "supervisor_choose": "选择一个对话",
+  "supervisor_assign": "设为空间主管",
+  "supervisor_replace": "更换空间主管",
+  "supervisor_remove": "取消空间主管",
+  "supervisor_saving": "正在更新空间主管…",
+  "supervisor_failed": "无法更新空间主管，请重试。",
+  "supervisor_refresh_failed": "更改已保存，但无法加载最新状态。请刷新查看。",
+  "supervisor_open": "空间主管：{name}"
 }

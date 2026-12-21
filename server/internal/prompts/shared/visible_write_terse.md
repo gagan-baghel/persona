@@ -1,0 +1,1 @@
+Use verified names/links (no redundant IDs or raw code/DB enums unless needed for search/logs); if unnamed, state role + ID once (never invent names); anchor cold-start chat clearly in natural spoken wording.

@@ -740,9 +740,15 @@ func TestKeepLinkWatchesNodeSwitches(t *testing.T) {
 	default:
 	}
 
-	// The real watcher, in a home of its own: a backup that names no program here is dropped, said in the log.
+	// The real watcher, in a home of its own: a backup that names no program here is dropped, said in the log. Only
+	// Linux and macOS switch a node service (recoverNodeSwitch does nothing elsewhere); on Windows this part only wrote
+	// its backup into the real %USERPROFILE%\.persona, which newEnv reads there instead of HOME (#32462).
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("PERSONA_HOME", "")
 	_, legacyHome := compat.EnvNames("PERSONA_HOME")
 	t.Setenv(legacyHome, "")

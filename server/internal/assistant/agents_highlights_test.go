@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentprefs"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/clock/clocktest"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -166,7 +167,7 @@ func TestAgentsHighlightsHTTPEndpoint(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	// Configure show_botmux=false to verify BotMux filtering follows display-settings.
-	if err := st.PutSetting(t.Context(), agentsShowBotmuxKey, false); err != nil {
+	if err := st.PutSetting(t.Context(), agentprefs.AgentsShowBotmuxKeyForTest, false); err != nil {
 		t.Fatal(err)
 	}
 

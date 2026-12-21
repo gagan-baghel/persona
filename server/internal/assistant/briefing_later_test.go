@@ -319,7 +319,7 @@ func TestBriefRunPushSaysHowManyCanWait(t *testing.T) {
 		e.later("1", "todo_a", "新接口用 snake_case 还是 camelCase？", 30*time.Hour)
 		e.later("2", "todo_b", "图标要不要换？", time.Hour)
 	})
-	if got := e.s.briefPush(e.sess.SessionID, i18n.ZhHans, true); !strings.Contains(got, "可晚点答 2") {
+	if got, _, _ := e.s.retainedBriefingRunner().ClaimPush(e.sess.SessionID, string(i18n.ZhHans), true); !strings.Contains(got, "可晚点答 2") {
 		t.Fatalf("the push: %q", got)
 	}
 }

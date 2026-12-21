@@ -14,18 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-type criterionObservationCountingStore struct {
-	*planUpdateStore
-	writes atomic.Int32
-}
-
-func (s *criterionObservationCountingStore) PutSetting(ctx context.Context, key string, v any) error {
-	if key == criterionObservationsKey {
-		s.writes.Add(1)
-	}
-	return s.planMemStore.PutSetting(ctx, key, v)
-}
-
 func TestCriterionReferencePRDoesNotHoldDeliveryOrLegacyPark(t *testing.T) {
 	const delivery = "https://github.com/example/demo/pull/12"
 	const reference = "https://github.com/example/demo/pull/99"
@@ -113,8 +101,13 @@ func TestCriterionInboxSettledTerminalEventIsNotFilteredAsHistory(t *testing.T) 
 }
 
 func TestCriterionInboxEventUpdatesEvidenceWithoutPollingOrAgentDelivery(t *testing.T) {
-	st := &criterionObservationCountingStore{planUpdateStore: &planUpdateStore{planMemStore: &planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}}
-	s, f, task := newSupervisedServiceOn(t, st)
+	var writes atomic.Int32 // the store's writes of the observation book
+	st := &planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}, onPut: func(key string, _ any) {
+		if key == criterionObservationsKey {
+			writes.Add(1)
+		}
+	}}
+	s, f, task := newSupervisedServiceOn(t, planUpdateStore{st})
 	s.stopSuperviseTimers()
 	s.stopQuietTimers()
 	task = seedCriterionEvidence(t, s, task)
@@ -131,7 +124,7 @@ func TestCriterionInboxEventUpdatesEvidenceWithoutPollingOrAgentDelivery(t *test
 	item := &InboxItem{ID: "github:event1", Source: "github", Kind: "author", UpdatedAt: eventAt,
 		Connector: &InboxConnector{URL: reference, HeadOID: "changed-head", ThreadState: "open"}}
 	s.observeCriterionInboxEvents(context.Background(), []*InboxItem{item})
-	writesAfterChange := st.writes.Load()
+	writesAfterChange := writes.Load()
 	if writesAfterChange != 1 {
 		t.Fatalf("changed observation wrote %d times, want 1", writesAfterChange)
 	}
@@ -143,7 +136,7 @@ func TestCriterionInboxEventUpdatesEvidenceWithoutPollingOrAgentDelivery(t *test
 		t.Fatalf("event expiry crossed into another criterion: %+v", got)
 	}
 	s.observeCriterionInboxEvents(context.Background(), []*InboxItem{item})
-	if st.writes.Load() != writesAfterChange {
+	if writes.Load() != writesAfterChange {
 		t.Fatal("same facts with a newer timestamp wrote the observation book again")
 	}
 	// A repeated event at a newer time refreshes only the served observation timestamp, not the durable book.
@@ -153,7 +146,7 @@ func TestCriterionInboxEventUpdatesEvidenceWithoutPollingOrAgentDelivery(t *test
 	if got := todoNow(s, task.ID).criterionObservations[0].ObservedAt; got != item.UpdatedAt.Format(time.RFC3339Nano) {
 		t.Fatalf("unchanged facts did not refresh the served observation time: %q", got)
 	}
-	if st.writes.Load() != writesAfterChange {
+	if writes.Load() != writesAfterChange {
 		t.Fatal("timestamp-only refresh wrote the observation book")
 	}
 	if got := todoNow(s, task.ID).Supervision.UpdatedAt; !got.Equal(progressBefore) {
@@ -162,7 +155,7 @@ func TestCriterionInboxEventUpdatesEvidenceWithoutPollingOrAgentDelivery(t *test
 	item.Connector.HeadOID = ""
 	item.UpdatedAt = item.UpdatedAt.Add(time.Minute)
 	s.observeCriterionInboxEvents(context.Background(), []*InboxItem{item})
-	if st.writes.Load() != writesAfterChange {
+	if writes.Load() != writesAfterChange {
 		t.Fatal("an event without provider head details was guessed or fetched")
 	}
 	item.Connector.HeadOID = "changed-head"

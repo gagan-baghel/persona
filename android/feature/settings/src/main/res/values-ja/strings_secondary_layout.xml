@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_layout_conversation_list">会話リスト</string>
+    <string name="settings_layout_direction_badge">方向アイコン</string>
     <string name="settings_layout_page_inbox">受信トレイ</string>
     <string name="settings_layout_area_inbox_list">受信トレイの一覧</string>
     <string name="settings_layout_area_inbox_detail">受信トレイの詳細</string>
@@ -21,6 +23,9 @@
     <string name="settings_layout_action_inbox_filters">項目を絞り込む</string>
     <string name="settings_layout_action_inbox_search">受信トレイを検索</string>
     <string name="settings_layout_action_inbox_sources">受信元で絞り込む</string>
+    <string name="settings_layout_area_collaboration">共同作業グループ</string>
+    <string name="settings_layout_action_new_collaboration">グループを作成</string>
+    <string name="settings_layout_action_collaboration_mentions">メンバーをメンション</string>
     <string name="settings_layout_action_inbox_selection">項目を選択</string>
     <string name="settings_layout_action_inbox_hand_off">AI に引き継ぐ</string>
     <string name="settings_layout_action_inbox_status">完了または再開</string>
@@ -45,8 +50,8 @@
     <string name="settings_layout_action_agent_rename">Agent の名前を変更</string>
     <string name="settings_layout_action_agent_mute">Agent をミュートまたは解除</string>
     <string name="settings_layout_action_agent_hand_off">Persona に引き継ぐ</string>
-    <string name="settings_layout_action_agent_link_todo">やることをリンクまたは変更</string>
-    <string name="settings_layout_action_agent_unlink_todo">やることのリンクを解除</string>
+    <string name="settings_layout_action_agent_link_todo">ToDoをリンクまたは変更</string>
+    <string name="settings_layout_action_agent_unlink_todo">ToDoのリンクを解除</string>
     <string name="settings_layout_action_agent_copy_folder">フォルダーのパスをコピー</string>
     <string name="settings_layout_action_agent_copy_resume">再開コマンドをコピー</string>
     <string name="settings_layout_action_agent_archive">セッションをアーカイブ</string>
@@ -70,6 +75,9 @@
     <string name="settings_layout_action_terminal_new">新規ターミナルまたはタブ</string>
     <string name="settings_layout_action_terminal_settings">表示設定</string>
     <string name="settings_layout_action_terminal_wrap">行を折り返す</string>
+    <string name="settings_layout_action_terminal_find">検索</string>
+    <string name="settings_layout_action_terminal_line_input">行入力</string>
+    <string name="settings_layout_action_terminal_shortcuts">よく使うコマンドのショートカット</string>
     <string name="settings_layout_action_file_view_mode">プレビューモードを切り替え</string>
     <string name="settings_layout_action_file_reload">プレビューを再読み込み</string>
     <string name="settings_layout_action_file_hidden">隠しファイルを表示</string>
@@ -82,9 +90,33 @@
     <string name="settings_layout_action_workspace_git">Git タブ</string>
     <string name="settings_layout_action_git_refresh">Git を更新</string>
     <string name="settings_layout_action_git_history">コミット履歴</string>
+    <string name="settings_layout_action_workspace_review">コードレビュー</string>
+    <string name="settings_layout_action_git_branches">ブランチ</string>
+    <string name="settings_layout_action_git_stashes">スタッシュ</string>
+    <string name="settings_layout_action_git_push">プッシュ</string>
+    <string name="settings_layout_action_git_stage_all">すべてステージまたは解除</string>
     <string name="settings_layout_action_link_copy">リンクをコピー</string>
     <string name="settings_layout_action_link_open">ブラウザーで開く</string>
     <string name="settings_layout_show">表示</string>
     <string name="settings_layout_move_to_more">その他に移動</string>
     <string name="settings_layout_restore_page">%1$s を既定に戻す</string>
+    <string name="settings_layout_action_select_messages">メッセージを複数選択</string>
+    <string name="settings_layout_action_export_image">選択したメッセージを画像として書き出す</string>
+    <string name="settings_layout_page_calendar">ToDo カレンダーのメニュー</string>
+    <string name="settings_layout_page_published">公開ページのカード</string>
+    <string name="settings_layout_page_delivery">メッセージ送信のショートカット</string>
+    <string name="settings_layout_action_task_workspace">タスクのワークスペースを開く</string>
+    <string name="settings_layout_action_include_hidden">非表示のセッションを含める</string>
+    <string name="settings_layout_action_device_events">スマートフォンの予定を表示</string>
+    <string name="settings_layout_action_page_data">ページデータを管理</string>
+    <string name="settings_layout_action_page_delete">ページを完全に削除</string>
+    <string name="settings_layout_action_stop_background">バックグラウンドタスクを停止して送信</string>
+    <string name="settings_layout_action_chat_agent_share_title">会話を共有</string>
+    <string name="settings_layout_action_chat_menu_fork">新しいチャットに分岐</string>
+    <string name="settings_layout_action_files_open_terminal_here">ここでターミナルを開く</string>
+    <string name="settings_layout_action_files_download_folder_zip">このフォルダを ZIP でダウンロード</string>
+    <string name="settings_layout_action_files_compress">圧縮</string>
+    <string name="settings_layout_action_files_share">共有</string>
+    <string name="settings_layout_action_chat_link_lark_app">Larkで開く</string>
+    <string name="settings_layout_action_chat_link_share">共有</string>
 </resources>

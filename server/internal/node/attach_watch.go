@@ -59,7 +59,7 @@ func residentListening(path string) bool {
 // relayed) on a computer a resident node has run on: its socket file is there (the uninstallers remove it). The node
 // announces it (nodeproto.ResidentPending), and moves to that node once it listens (moveToResident).
 func (n *Node) residentPending() bool {
-	if n.ResidentSocket == "" || n.keeper != nil {
+	if n.ResidentSocket == "" || n.keeper() != nil {
 		return false
 	}
 	_, err := os.Lstat(n.ResidentSocket)

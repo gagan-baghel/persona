@@ -64,14 +64,13 @@ func TestPersonalTodosModuleSwitch(t *testing.T) {
 			if slices.Contains(patterns, pattern) != enabled {
 				t.Errorf("%s registration: want enabled = %v", pattern, enabled)
 			}
-			want := http.StatusNotFound
-			if enabled {
-				want = http.StatusForbidden
-			}
+			want := map[bool]int{false: http.StatusNotFound, true: http.StatusForbidden}[enabled]
 			path = strings.ReplaceAll(path, "{id}", "todo_example")
 			for _, role := range []string{"answer", roleExtension} {
-				if w := e.doAs(role, method, path, "{}"); w.Code != want {
-					t.Errorf("%s as %s with enabled %v: %d %s, want %d", pattern, role, enabled, w.Code, w.Body, want)
+				// The items read is the one checklist GET opened to a scoped extension; the hub attests todos.read (#34745).
+				expect := map[bool]int{true: http.StatusOK, false: want}[role == roleExtension && enabled && method == http.MethodGet && path == personalItems]
+				if w := e.doAs(role, method, path, "{}"); w.Code != expect {
+					t.Errorf("%s as %s with enabled %v: %d %s, want %d", pattern, role, enabled, w.Code, w.Body, expect)
 				}
 			}
 		}
@@ -254,13 +253,20 @@ func TestPersonalTodoDetailsValidation(t *testing.T) {
 		t.Fatalf("valid rune and checklist limits: %+v, %v", edit, err)
 	}
 	for _, plan := range []modapi.PersonalTodoPlan{
-		{Section: new(section + "界")},
-		{Checklist: checklist},
+		{Section: new(section + "界")}, {Checklist: checklist},
 		{Checklist: []modapi.PersonalTodoStep{{ID: "  ", Title: "A step"}}},
 		{Checklist: []modapi.PersonalTodoStep{{ID: "step", Title: "A step"}, {ID: " step ", Title: "Another step"}}},
 	} {
 		if _, err := personalTodoDetailsEdit(plan); !errors.Is(err, modapi.ErrPersonalTodoInvalid) {
 			t.Errorf("invalid details %+v: %v", plan, err)
+		}
+	}
+}
+
+func TestPersonalTodoVisibilitiesExplicitSwitch(t *testing.T) {
+	for v, want := range map[todoVerdict]modapi.PersonalTodoVisibility{todoShown: modapi.PersonalTodoShown, todoHidden: modapi.PersonalTodoHidden, todoUntold: modapi.PersonalTodoUntold, 99: modapi.PersonalTodoUntold} {
+		if got := personalTodoVisibilities(map[string]todoVerdict{"x": v})["x"]; got != want {
+			t.Fatalf("verdict %d -> %d, want %d", v, got, want)
 		}
 	}
 }
@@ -280,9 +286,7 @@ func TestPersonalTodosBatchLinkedTaskSummaries(t *testing.T) {
 	now := time.Now().UTC()
 	ctx := t.Context()
 	for _, row := range []db.TodoRow{
-		{ID: "todo_open", Title: "An open task", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now},
-		{ID: "todo_done", Title: "A completed task", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now},
-		{ID: "todo_unrelated", Title: "Unrelated task", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now},
+		{ID: "todo_open", Title: "An open task", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now}, {ID: "todo_done", Title: "A completed task", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now}, {ID: "todo_unrelated", Title: "Unrelated task", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now},
 	} {
 		if err := st.Store.CreateTodo(ctx, row); err != nil {
 			t.Fatal(err)
@@ -294,10 +298,8 @@ func TestPersonalTodosBatchLinkedTaskSummaries(t *testing.T) {
 	e := personalTodoEnv(t, overrideRepos(st.Store, st))
 	first, second := e.create("First note"), e.create("Second note")
 	for _, link := range []db.TaskLinkRow{
-		{ID: "first-open", TaskID: "todo_open", Kind: db.PersonalTodoLinkKind, ExternalRef: first.ID},
-		{ID: "first-done", TaskID: "todo_done", Kind: db.PersonalTodoLinkKind, ExternalRef: first.ID},
-		{ID: "second-done", TaskID: "todo_done", Kind: db.PersonalTodoLinkKind, ExternalRef: second.ID},
-		{ID: "other", TaskID: "todo_unrelated", Kind: "artifact", ExternalRef: first.ID},
+		{ID: "first-open", TaskID: "todo_open", Kind: db.PersonalTodoLinkKind, ExternalRef: first.ID}, {ID: "first-done", TaskID: "todo_done", Kind: db.PersonalTodoLinkKind, ExternalRef: first.ID},
+		{ID: "second-done", TaskID: "todo_done", Kind: db.PersonalTodoLinkKind, ExternalRef: second.ID}, {ID: "other", TaskID: "todo_unrelated", Kind: "artifact", ExternalRef: first.ID},
 	} {
 		link.Role, link.CreatedAt, link.UpdatedAt = db.TaskLinkReference(), now, now
 		if _, err := st.Store.TaskLinks().CreateLink(ctx, link); err != nil {
@@ -334,8 +336,7 @@ func TestPersonalTodosKeepMixedHistoryOnTheSameID(t *testing.T) {
 	now := time.Now().UTC()
 	due := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	for _, row := range []db.TodoRow{
-		{ID: "todo_task", Title: "Task only", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now},
-		{ID: "todo_mixed", Title: "Shared task", PlanID: "older-plan", ItemType: db.ItemTypePersonal, DueDate: &due, CreatedAt: now, UpdatedAt: now},
+		{ID: "todo_task", Title: "Task only", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now}, {ID: "todo_mixed", Title: "Shared task", PlanID: "older-plan", ItemType: db.ItemTypePersonal, DueDate: &due, CreatedAt: now, UpdatedAt: now},
 	} {
 		if err := d.CreateTodo(t.Context(), row); err != nil {
 			t.Fatal(err)
@@ -348,18 +349,10 @@ func TestPersonalTodosKeepMixedHistoryOnTheSameID(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
-		{"GET", personalItems + "/todo_task", "", 404},
-		{"POST", personalItems + "/todo_task/delegate", "", 404},
-		{"POST", personalItems + "/todo_missing/delegate", "", 404},
-		{"GET", personalItems + "/todo_task/handoff", "", 404},
-		{"POST", personalItems + "/todo_task/handoff", `{"text":"Investigate"}`, 404},
-		{"GET", path + "/handoff", "", 409},
-		{"POST", path + "/handoff", `{"text":"Investigate"}`, 409},
-		{"PATCH", path, `{"title":"Replace shared title"}`, 409},
-		{"PATCH", path, `{"done":true}`, 409},
-		{"PATCH", path, `{"section":"Shared work"}`, 409},
-		{"PATCH", path, `{"checklist":[]}`, 409},
-		{"DELETE", path, "", 409},
+		{"GET", personalItems + "/todo_task", "", 404}, {"POST", personalItems + "/todo_task/delegate", "", 404}, {"POST", personalItems + "/todo_missing/delegate", "", 404},
+		{"GET", personalItems + "/todo_task/handoff", "", 404}, {"POST", personalItems + "/todo_task/handoff", `{"text":"Investigate"}`, 404},
+		{"GET", path + "/handoff", "", 409}, {"POST", path + "/handoff", `{"text":"Investigate"}`, 409}, {"DELETE", path, "", 409},
+		{"PATCH", path, `{"title":"Replace shared title"}`, 409}, {"PATCH", path, `{"done":true}`, 409}, {"PATCH", path, `{"section":"Shared work"}`, 409}, {"PATCH", path, `{"checklist":[]}`, 409},
 	} {
 		if w := e.do(req.method, req.path, req.body); w.Code != req.status {
 			t.Errorf("%s %s: %d %s, want %d", req.method, req.path, w.Code, w.Body, req.status)
@@ -367,12 +360,11 @@ func TestPersonalTodosKeepMixedHistoryOnTheSameID(t *testing.T) {
 	}
 	projection := personalRequest[struct {
 		Entries []struct {
-			ID           string `json:"id"`
-			ScheduleOnly bool   `json:"schedule_only"`
+			ID string `json:"id"`
 		} `json:"entries"`
 	}](t, e, "GET", modapi.PersonalTodosPath+"/calendar?from=2026-12-01&to=2026-12-07", "", 200)
-	if len(projection.Entries) != 1 || projection.Entries[0].ID != "todo_mixed" || !projection.Entries[0].ScheduleOnly {
-		t.Fatalf("calendar did not project the legacy schedule by its original ID: %+v", projection)
+	if projection.Entries == nil || len(projection.Entries) != 0 {
+		t.Fatalf("the personal calendar should leave out the task with a schedule: %+v", projection)
 	}
 	personalRequest[personalItemResponse](t, e, "PATCH", path, `{"due_date":"2026-12-04"}`, 200)
 	if got := e.get("todo_mixed"); got.Title != "Shared task" || got.DoneAt != nil || got.DueDate != "2026-12-04" {

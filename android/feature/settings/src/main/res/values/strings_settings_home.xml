@@ -2,8 +2,8 @@
 <resources>
     <string name="settings_home_models">Models</string>
     <string name="settings_home_models_detail">Choose models for conversations and other features</string>
-    <string name="settings_home_agents">Agent</string>
-    <string name="settings_home_agents_detail">Coding agents and session triage</string>
+    <string name="settings_home_agents">Agents</string>
+    <string name="settings_home_agents_detail">Coding agents and automatic Agent check-ins</string>
     <string name="settings_home_channels_detail">Where you talk with your assistant</string>
     <string name="settings_notification_background_title">Notifications and background</string>
     <string name="settings_notification_background_checks_header">Phone checks</string>
@@ -16,14 +16,14 @@
     <string name="settings_search_empty">No matching settings</string>
     <string name="settings_search_empty_detail">Try another name or clear the search.</string>
     <string name="settings_search_models_aliases">provider API key model profile launcher configuration</string>
-    <string name="settings_search_agents_aliases">Claude Code Codex Antigravity agy session triage coding runtime herdr tab name</string>
-    <string name="settings_search_notifications_aliases">notification settings notification channel battery keep alive auto start capsule mute desktop lock screen background</string>
+    <string name="settings_search_agents_aliases">Claude Code Codex Antigravity agy automatic agent check-ins session triage coding runtime herdr tab name put in terminal shell commands</string>
+    <string name="settings_search_notifications_aliases">notification settings notify me only when needed push grading notification channel battery keep alive auto start capsule mute desktop lock screen background</string>
     <string name="settings_search_connectors_aliases">mail email phone Lark Feishu sent as you</string>
     <string name="settings_search_extensions_aliases">extension plugin marketplace</string>
     <string name="settings_search_about_aliases">app version check update APK install</string>
     <string name="settings_search_connection_aliases">Hub server status diagnostics network pairing address</string>
     <string name="settings_search_appearance_aliases">style theme color dark light density compact margins appearance sidebar separate merged sidebar icons monochrome colored icons &amp; navigation expand tasks agents in sidebar needs you auto open main chat tray return enter keyboard send token speed tps tok/s throughput</string>
-    <string name="settings_search_assistant_aliases">assistant profile memory dreaming about me persona notes routine scheduled supervision mode follow-up standing memory 4 KB 8 KB 16 KB timezone quiet dashboards</string>
+    <string name="settings_search_assistant_aliases">assistant profile task autonomy guided full autonomy memory dreaming about me persona notes routine scheduled supervision mode follow-up standing memory 4 KB 8 KB 16 KB timezone quiet dashboards acceptance landing guard goal check structured handoff</string>
     <string name="settings_model_add_provider">Add provider</string>
     <string name="settings_model_how_runs">How models run</string>
     <string name="settings_model_how_runs_detail">Manage credentials and how each provider connects in Model providers. Changing a model does not change your interface or enabled features.</string>
@@ -95,14 +95,14 @@
     <string name="settings_group_system">System</string>
     <string name="settings_group_system_footer">Applies to this device and Hub whichever assistant is current.</string>
     <string name="settings_home_automation">Automation</string>
-    <string name="settings_home_automation_detail">Session triage and automatic follow-up</string>
-    <string name="settings_search_automation_aliases">automation triage follow-up auto continue wake closeout schedule routine</string>
+    <string name="settings_home_automation_detail">Automatic Agent check-ins and task follow-up</string>
+    <string name="settings_search_automation_aliases">automation automatic agent check-ins triage follow-up auto continue wake closeout schedule routine</string>
     <string name="settings_home_permissions_detail">Long-term permissions and safety boundaries</string>
     <string name="settings_search_sent_aliases">sent as you outgoing messages records safety permissions audit</string>
     <string name="settings_home_repositories">Repositories</string>
     <string name="settings_home_repositories_detail">Bound Git repositories and task workflows</string>
     <string name="settings_search_repositories_aliases">repositories repository repo repos git github gitlab codebase workflow</string>
-    <string name="settings_home_skills">Skills</string>
+    <string name="settings_home_skills">Skills &amp; Tools</string>
     <string name="settings_home_skills_detail">Built-in and custom skills for this assistant</string>
-    <string name="settings_search_skills_aliases">skills skill cli builtin custom prompt slash</string>
+    <string name="settings_search_skills_aliases">skills tools mcp skill cli builtin custom prompt slash</string>
 </resources>

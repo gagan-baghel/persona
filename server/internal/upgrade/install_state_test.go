@@ -1,13 +1,18 @@
 package upgrade
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 func testSwitchIntent(t *testing.T, home string) SwitchIntent {
@@ -275,5 +280,45 @@ func assertRecoveryDiagnostic(t *testing.T, store InstallState, parts ...string)
 		if !strings.Contains(string(data), part) {
 			t.Errorf("recovery diagnostic missing %q", part)
 		}
+	}
+}
+
+func TestCutoverJournalChecksIntentAndDeadlineUnderLock(t *testing.T) {
+	home := t.TempDir()
+	s := InstallStateAt(home)
+	change := databaseChange{Part: "manager", Identity: "fixture", From: 1, To: 3}
+	plan := CutoverPlan{changes: []databaseChange{change}}
+	intent := testSwitchIntent(t, home).WithCutover(plan, 2)
+	id, err := s.Begin(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkQuiesced(id); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.Inspect()
+	if err != nil || status.Intent().Cutover().StartupGeneration(db.ManagerMigrationTrack(), 1) != 3 {
+		t.Fatalf("lost the selected range on handoff: %v", err)
+	}
+	short, cancel := context.WithTimeout(t.Context(), minimumCommitBudget/2)
+	defer cancel()
+	if err := s.markCutoverMayCommit(short, status); !errors.Is(err, context.DeadlineExceeded) || short.Err() != nil {
+		t.Fatalf("admitted with insufficient time remaining: %v", err)
+	}
+
+	// An older process wrote back the same attempt without the new field during backup.
+	record := status.record
+	record.Changes = slices.Clone(record.Changes)
+	record.Changes[0].To = 0
+	if err := writeInstallJSON(s.DiagnosticPath(), record); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	if err := s.markCutoverMayCommit(ctx, status); !errors.Is(err, ErrInstallTransition) {
+		t.Fatalf("stale attempt crossed the fence: %v", err)
+	}
+	if err := s.RollbackPrograms(id.String(), func() error { return nil }); err != nil {
+		t.Fatal(err)
 	}
 }

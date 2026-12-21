@@ -114,8 +114,8 @@ private suspend fun AwaitPointerEventScope.trackMicPointer(
 @Composable
 fun SpatialDictationMicButton(
     onTap: () -> Unit,
-    onHoldStart: () -> Unit,
-    onHoldEnd: (cancelled: Boolean) -> Unit,
+    onHoldStart: () -> Long,
+    onHoldEnd: (cancelled: Boolean, captureToken: Long?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpatialPalette.current
@@ -135,6 +135,7 @@ fun SpatialDictationMicButton(
             val tracker = VelocityTracker().also { it.addPointerInputChange(down) }
             var enteredHold = false
             var holdResolved = false
+            var holdToken: Long? = null
 
             try {
                 // Uses AwaitPointerEventScope.withTimeoutOrNull (Compose member required under
@@ -155,7 +156,7 @@ fun SpatialDictationMicButton(
                     holding = true
                     confirmHaptic()
                     playSound(SpatialSoundCue.On)
-                    currentOnHoldStart()
+                    holdToken = currentOnHoldStart().takeIf { it > 0L }
                     var draggedOut = false
                     val releaseEnd = trackMicPointer(down, tracker) { dxPx ->
                         if (!draggedOut && SpatialDictationHold.shouldCancel(dxPx / density, release = false)) {
@@ -173,12 +174,12 @@ fun SpatialDictationMicButton(
                     holdResolved = true
                     holding = false
                     playSound(if (drop) SpatialSoundCue.Close else SpatialSoundCue.Off)
-                    currentOnHoldEnd(drop)
+                    currentOnHoldEnd(drop, holdToken)
                 }
             } finally {
                 if (enteredHold && !holdResolved) {
                     holding = false
-                    currentOnHoldEnd(false)
+                    currentOnHoldEnd(false, holdToken)
                 }
             }
         }

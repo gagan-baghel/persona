@@ -7,10 +7,11 @@ import { t } from "../../i18n";
 import * as api from "../../lib/api";
 import { openFirstScreenGate } from "../../lib/first-screen-gate";
 import { clearRateHistories, emptyRateHistory, saveRateHistory } from "../../lib/token-rate";
-import { RefinedAgentStatusLine } from "./RefinedAgentStatusLine";
+import { StandaloneLayout } from "../shell/chat/composer-layout/host";
+import { RefinedAgentStatusLine } from "../shell/chat/RefinedAgentStatusLine";
 import type { Session } from "../../lib/types";
 import type { UsageAccount } from "../../lib/usage-windows";
-import { AgentStatusLine, gitPanelCwd, sessionQuota, workingLocation } from "./AgentStatusLine";
+import { AgentStatusLine, gitPanelCwd, sessionQuota, workingLocation } from "../shell/chat/AgentStatusLine";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,10 +30,10 @@ describe("Agent status line", () => {
     const host = document.createElement("div");
     const root = createRoot(host);
     try {
-      act(() => root.render(<RefinedAgentStatusLine session={session} items={[
+      act(() => root.render(<StandaloneLayout scene="agent"><RefinedAgentStatusLine session={session} items={[
         { id: "user", seq: 1, role: "user", kind: "text", ts: "2026-01-01T10:00:00Z", text: "Prompt" },
         { id: "answer", seq: 2, role: "assistant", kind: "text", ts: "2026-01-01T10:00:10Z", text: "Answer", usage: [{ out: 272 }] },
-      ]} />));
+      ]} /></StandaloneLayout>));
       const sample = { ...emptyRateHistory(), samples: [{ durationMs: 2000, rate: 32.8 }], latestRate: 32.8 };
       act(() => saveRateHistory("m/other", sample));
       expect(host.querySelector('[data-speed-source="turn"]')?.textContent).toContain("27.2");
@@ -158,5 +159,19 @@ describe("Agent status line", () => {
     expect(usageOnly).toContain("2K tok");
 
     expect(renderToStaticMarkup(<AgentStatusLine session={{ ...session, assistant: true }} assistant />)).toBe("");
+  });
+
+  it("locks vertical overflow and pads touch/focus bounds on RefinedAgentStatusLine's sideways scroller (#32047)", () => {
+    const html = renderToStaticMarkup(
+      <StandaloneLayout scene="agent">
+        <RefinedAgentStatusLine
+          session={{ ...session, repo_root: "/work/project", branch: "main", context_tokens: 40_000, context_window: 200_000 }}
+        />
+      </StandaloneLayout>,
+    );
+    expect(html).toContain("data-refined-status-line");
+    expect(html).toMatch(/overflow-x-auto[^"]*overflow-y-hidden/);
+    expect(html).toContain("scrollbar-none");
+    expect(html).toContain("[@media(pointer:coarse)]:py-4");
   });
 });

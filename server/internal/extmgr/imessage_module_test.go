@@ -8,40 +8,48 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/extmgr/imessageport"
+	"github.com/nwverse/persona/server/internal/connector/conformance/imessagetest"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-// needsIMessageModule is the iMessage module's factory, as the manager gets it (imessageport, filled by
-// internal/modules/all, which modules_link_test.go links); the test is skipped in a build without the module.
-func needsIMessageModule(t *testing.T) imessagewire.Factory {
+func needsIMessageModule(t *testing.T) {
 	t.Helper()
-	f := imessageport.Factory(moduleswitch.Set{})
-	if f == nil {
-		t.Skip("this build has no iMessage module (persona_without_imessage or persona_core_only)")
+	if _, ok := builtinext.LookupProgram(imessagewire.ID); !ok {
+		t.Skip("Messages is not in this build")
 	}
-	return f
 }
 
-// newTestIMessage is the module's connector reading cfg.Machine (named machine) through call.
-func newTestIMessage(t *testing.T, cfg imessagewire.Config, machine string, call imessagewire.Caller) imessagewire.Remote {
+// Start only the Messages slot. Fence tests need a registered connector but
+// deliberately run without any external process inside synctest.
+func startTestMessages(t *testing.T, h *Manager, machine string, run bool) {
 	t.Helper()
-	return needsIMessageModule(t)(cfg, machine, call)
+	h.cfg.IMessage = &imessagewire.Config{Machine: machine}
+	ps := newExtensionsWith(h.cfg.dir, nil, h.logf, h)
+	h.extensions = ps
+	ps.ctx = t.Context()
+	h.addStandardBuiltins(ps.reg)
+	ps.apply(t.Context(), imessagewire.ID)
+	t.Cleanup(func() {
+		h.stopIMessageProviderForShutdown()
+		if hp := ps.get(imessagewire.ID); hp != nil && hp.proc != nil {
+			hp.proc.Stop()
+		}
+	})
+	if h.imessageSurface() == nil {
+		t.Fatal("Messages did not start")
+	}
+	if run {
+		h.connectors.Start(t.Context(), h.connectorChanged, h.logf)
+	}
 }
 
-// fullIMessage is the module's connector with every interface it implements, so that a wrapper keeps them.
-type fullIMessage interface {
-	imessagewire.Remote
-	connector.ReadTools
-	connector.ReadJSON
-	connector.Catalog
-	connector.Events
-	connector.Inbox
-	connector.Archive
-	connector.Machines
-	connector.Runner
+func newTestIMessage(t *testing.T) connector.Connector {
+	t.Helper()
+	needsIMessageModule(t)
+	return imessagetest.Open(t)
 }
 
 // imessagePersonKey is a person's id in the knowledge base as the module makes it: a hash of their number or address.
@@ -54,21 +62,17 @@ func imessagePersonKey(handle string) string {
 // setting the manager started with, the manager has no Messages connector, even with manager.json's imessage.machine
 // set: none is registered, there is no built-in Messages extension, and /api/v1/imessage answers that it is not
 // configured.
-func TestManagerWithoutIMessage(t *testing.T) {
+func TestIMessageManagerWithoutBuiltin(t *testing.T) {
 	h := newTestManager(t)
-	if imessageport.Factory(moduleswitch.Set{}) != nil { // built in: switched off at run time, absent the same way
+	if _, ok := builtinext.LookupProgram("imessage"); ok { // built in: switched off at run time, absent the same way
 		h.SyncModules(moduleswitch.Off("imessage"))
 	}
 	h.connectors = connector.NewRegistry(nil)
 	h.cfg.IMessage = &imessagewire.Config{Machine: "mac"}
-	if err := h.addIMessage(*h.cfg.IMessage); err == nil {
-		t.Fatal("a Messages connector without the module")
-	}
-	if h.connectors.Get(imessagewire.ID) != nil || h.imessage() != nil {
-		t.Fatal("a Messages connector is registered without the module")
-	}
-	if m := imessageManifest(h); m != nil {
-		t.Fatalf("a built-in Messages extension without the module: %+v", m)
+	h.attachExtensions(t.Context())
+	h.applyIMessage()
+	if h.connectors.Get(imessagewire.ID) != nil || h.imessageSurface() != nil || h.imessageRow() != nil {
+		t.Fatal("Messages exposed without the built-in")
 	}
 	mux := http.NewServeMux()
 	h.imessageRoutes(mux)

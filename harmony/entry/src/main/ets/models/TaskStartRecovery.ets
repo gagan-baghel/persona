@@ -115,11 +115,15 @@ export class TaskStartRecovery {
       (f ? f.owner===this.manager && f.conversationId===this.conversation : !!this.selectedTodo && this.belongs(this.selectedTodo()));
   }
   private path(action:string):string {
+    // The wide GET detail is consumed as {"todo": …} with the full recovery projection and stays on
+    // /todos until the PR-2 field migration. The retry/start-answer commands share the unbranched
+    // handler at the /tasks twin (Wave 0 S2 / Core write API), so address those canonically (#34278);
+    // HubRepository retries /todos on a verified pre-handler absence for N-1 Hubs.
     let tail='/api/v1/todos/'+encodeURIComponent(this.id);
     if (action==='plan') tail='/api/v1/task-plans/'+encodeURIComponent(this.planID);
     else if (action==='feed') tail='/api/v1/assistant/conversations/'+encodeURIComponent(this.conversation)+'/feed';
-    else if (action==='retry') tail+='/retry';
-    else if (action==='answer') tail+='/start/answer';
+    else if (action==='retry') tail='/api/v1/tasks/'+encodeURIComponent(this.id)+'/retry';
+    else if (action==='answer') tail='/api/v1/tasks/'+encodeURIComponent(this.id)+'/start/answer';
     return this.manager ? tail+'?manager='+encodeURIComponent(this.manager) : tail;
   }
   private belongs(todo:Fields):boolean {

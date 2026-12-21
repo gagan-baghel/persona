@@ -35,7 +35,9 @@ vi.mock("../../lib/ui-placements-client", async (original) => ({
   usePublicUIPlacements: () => managed.value,
 }));
 
-const { ChatView, Header } = await import("./ChatView");
+const { ChatView, Header } = await import("../shell/chat/ChatView");
+const { WORKSPACE_LAB_KEY } = await import("../../lib/labs");
+const { registerShortcut } = await import("../../lib/shortcuts");
 const { chooseManager } = await import("../../lib/manager-choice");
 const { applyCompleteSessions, reset, upsertSession } = await import("../../lib/store");
 const { closePanel, getPanel, openPanel } = await import("../../lib/panel");
@@ -164,6 +166,23 @@ describe("the single-Agent header menu", () => {
 });
 
 describe("conversation tasks in the header", () => {
+  it("opens Main Chat's workspace without restoring the shortcut's last panel from another chat", async () => {
+    media.phone = false;
+    localStorage.setItem(WORKSPACE_LAB_KEY, "1");
+    const restore = vi.fn();
+    const unregister = registerShortcut("right-panel", restore);
+    try {
+      upsertSession(main);
+      act(() => root.render(<ChatView mid="hub" sid="c1" assistant mainCache={{ scope: "test" }} />));
+      await flush();
+      act(() => header().querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.workspace")}"]`)!.click());
+      expect(restore).not.toHaveBeenCalled();
+      expect(getPanel()).toMatchObject({ kind: "conversation-tasks", sid: "c1", workspaceDefault: true });
+    } finally {
+      unregister();
+    }
+  });
+
   it.each([
     { phone: true, visibility: "pinned", toolbar: true, overflow: false },
     { phone: false, visibility: "more", toolbar: false, overflow: true },
@@ -214,14 +233,13 @@ describe("conversation tasks in the header", () => {
     expect(getPanel()).toEqual({ kind: "conversation-tasks", manager: TASK_MANAGER, mid: "mac", sid: "s1" });
   });
 
-  it("on a phone, the main conversation's menu (its title) has it too", async () => {
+  it("on a phone, the main conversation's More menu has it too", async () => {
     media.phone = true;
     upsertSession(main);
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant mainCache={{ scope: "test" }} onToggleSidebar={() => {}} />));
     await flush();
     expect(tasksButton()).toBeNull();
-    act(() => header().querySelector<HTMLButtonElement>("[data-assistant-name-menu]")!.click());
-    await flush();
+    await openHeaderMenu();
     act(() => tasksRow()!.click());
     await flush();
     expect(getPanel()).toMatchObject({ kind: "conversation-tasks", mid: "hub", sid: "c1" });
@@ -388,19 +406,19 @@ describe("Review changes in the header", () => {
   });
 });
 
-it("draws Loading earlier messages out of the flow, over the chat's top padding", async () => {
+it("stacks Loading earlier messages in the chat's top overlays", async () => {
   media.phone = true;
   upsertSession(agent);
   Object.assign(transcript, { hasMore: true, loadingEarlier: true });
   act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
   await flush();
-  const status = [...host.querySelectorAll('[data-chat-scroll] [role="status"]')].find((s) => s.textContent?.includes(t("chat-chatview.loading_earlier")))!;
+  const status = [...host.querySelectorAll('[data-chat-top-overlays] [role="status"]')].find((s) => s.textContent?.includes(t("chat-chatview.loading_earlier")))!;
   expect(status).toBeDefined();
   const row = status.parentElement!;
   expect(row.hasAttribute("data-loading-earlier")).toBe(true);
-  expect(row.className.split(" ")).toEqual(expect.arrayContaining(["absolute", "pointer-events-none", "top-1"]));
-  // nothing positioned between it and the scroller, its containing block, which scrolls it with the chat
-  expect(row.parentElement!.hasAttribute("data-chat-content")).toBe(true);
-  expect(row.parentElement!.className.split(" ")).not.toContain("relative");
-  expect(row.parentElement!.parentElement!.matches("[data-chat-scroll].relative")).toBe(true);
+  expect(row.className.split(" ")).toContain("pointer-events-none");
+  expect(row.className).not.toMatch(/\b(?:absolute|top-\d+)\b/);
+  expect(row.parentElement!.hasAttribute("data-chat-top-overlays")).toBe(true);
+  // The shared overlay stack floats above the view instead of scrolling with transcript content.
+  expect(row.closest("[data-chat-scroll]")).toBeNull();
 });

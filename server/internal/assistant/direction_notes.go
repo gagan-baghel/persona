@@ -3,7 +3,6 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,12 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -32,30 +29,17 @@ import (
 //     notes come the filed project's name and goal, which change rarely; the project's one-line status, which a
 //     summary rewrite changes, goes into the per-message context instead (context.go), so it never restarts a leader.
 //     A change reaches the policy only on a send that finds the leader idle (notesInEffect, #11392): the node refuses
-//     to restart a process at work, and the owner's message was lost with that refusal.
+//     to restart a process at work, and the owner's message was lost with that refusal. A switch's preparation is
+//     such a send for its new segment (advanceLogicalSwitch, #31715).
 //   - a new Agent started for the direction (a task the leader supervises, an agent_start from the leader, or an
 //     Agent working in the direction's project): a block beside the project background before its first prompt.
 
-// directionNotesMost is how long a direction's notes may be, in characters: the system prompt of every turn of the
-// leader carries them.
-const directionNotesMost = 4000
+const directionNotesMost = convpins.DirectionNotesMost
 
-// directionNotesClose is a closing tag of the block the notes sit in, which the notes may not write.
-var directionNotesClose = lazyre.New(`(?i)<\s*/\s*direction-notes\s*>`)
+func cleanDirectionNotes(notes string) string { return convpins.CleanDirectionNotes(notes, clip) }
 
-// cleanDirectionNotes trims the notes, keeps their lines (a list stays a list), drops what would close their block,
-// and clips them to directionNotesMost.
-func cleanDirectionNotes(notes string) string {
-	notes = strings.ReplaceAll(notes, "\r\n", "\n")
-	notes = directionNotesClose.ReplaceAllString(notes, "")
-	return strings.TrimSpace(clip(strings.TrimSpace(notes), directionNotesMost-1)) // clip adds "…"
-}
-
-// notesFrom is the notes_at a save started from (At nil: there were no notes).
 type notesFrom struct{ At *time.Time }
 
-// notesChanged refuses a save that started from notes the direction no longer has (#11392): Notes and At are what it
-// has now, for the editor to show beside its own.
 type notesChanged struct {
 	Notes string
 	At    *time.Time
@@ -63,24 +47,8 @@ type notesChanged struct {
 
 func (e *notesChanged) Error() string { return "the direction's notes changed since they were read" }
 
-// sameNotesAt: a and b (nil: no notes) are the same instant to the millisecond, so a value a client parsed and wrote
-// again at millisecond precision matches the one it read.
-func sameNotesAt(a, b *time.Time) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return a.Truncate(time.Millisecond).Equal(b.Truncate(time.Millisecond))
-}
-
-// nextNotesAt is when notes saved at now are written: now at millisecond precision, and a millisecond after prev (the
-// notes' time before) when that is not later, so two saves never share a value.
-func nextNotesAt(prev *time.Time, now time.Time) time.Time {
-	at := now.UTC().Truncate(time.Millisecond)
-	if prev != nil && !at.After(prev.Truncate(time.Millisecond)) {
-		at = prev.UTC().Truncate(time.Millisecond).Add(time.Millisecond)
-	}
-	return at
-}
+func sameNotesAt(a, b *time.Time) bool                     { return convpins.SameNotesAt(a, b) }
+func nextNotesAt(prev *time.Time, now time.Time) time.Time { return convpins.NextNotesAt(prev, now) }
 
 // setDirectionNotes keeps notes on direction id (a leader now or before); "" clears them, and answers them as kept with
 // their time. from, when the editor said what it started from, must still be the notes' time, else nothing changes and
@@ -202,73 +170,33 @@ func (s *Service) setDirectionAutoReviewPolicy(ctx context.Context, id string, p
 	return policy, nil
 }
 
-// directionNotesRoutes: the owner writes a direction's notes or auto-review policy. GET /api/v1/assistant/leaders reads them.
+func notesChangedInfo(err error) (string, *time.Time, bool) {
+	var ch *notesChanged
+	if errors.As(err, &ch) {
+		return ch.Notes, ch.At, true
+	}
+	return "", nil, false
+}
+
 func (s *Service) directionNotesRoutes() {
-	s.handle("PUT /api/v1/assistant/directions/{id}/auto-review-policy", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change directions"))
-			return
-		}
-		req, err := codereview.DecodeDirectionPolicyRequest(r)
-		if err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		policy, err := s.setDirectionAutoReviewPolicy(r.Context(), r.PathValue("id"), req.AutoReviewPolicy, nil, false)
-		if err != nil {
-			writeDirectionNotesError(w, err)
-			return
-		}
-		apierr.WriteJSON(w, assistantwire.DirectionAutoReviewPolicyResponse{AutoReviewPolicy: policy})
-	})
-	s.handle("PUT /api/v1/assistant/directions/{id}/notes", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change directions"))
-			return
-		}
-		var in struct {
-			Notes string `json:"notes"`
-			// NotesAt: the notes_at the editor started from, as GET /api/v1/assistant/leaders gave it (null: there
-			// were none); left out, the save is not checked.
-			NotesAt json.RawMessage `json:"notes_at"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		var from *notesFrom
-		if len(in.NotesAt) > 0 {
-			from = &notesFrom{}
-			if err := json.Unmarshal(in.NotesAt, &from.At); err != nil {
-				apierr.Write(w, http.StatusBadRequest, errors.New("notes_at must be a time (RFC 3339) or null"))
-				return
+	convpins.DirectionNotesRoutes(s.handle,
+		func(ctx context.Context, id string, p assistantwire.AutoReviewPolicy) (assistantwire.AutoReviewPolicy, error) {
+			return s.setDirectionAutoReviewPolicy(ctx, id, p, nil, false)
+		},
+		func(ctx context.Context, id, notes string, hasFrom bool, fromAt *time.Time) (string, *time.Time, error) {
+			if hasFrom {
+				return s.setDirectionNotes(ctx, id, notes, &notesFrom{At: fromAt})
 			}
-		}
-		notes, at, err := s.setDirectionNotes(r.Context(), r.PathValue("id"), in.Notes, from)
-		if err != nil {
-			writeDirectionNotesError(w, err)
-			return
-		}
-		apierr.WriteJSON(w, map[string]any{"notes": notes, "notes_at": at})
-	})
+			return s.setDirectionNotes(ctx, id, notes, nil)
+		},
+		func(err error) bool { return errors.Is(err, errNoDirection) }, notesChangedInfo)
 }
 
 func writeDirectionNotesError(w http.ResponseWriter, err error) {
-	var changed *notesChanged
-	switch {
-	case errors.Is(err, errNoDirection):
-		apierr.Write(w, http.StatusNotFound, err)
-	case errors.As(err, &changed):
-		body := apierr.LocalizedBody(http.StatusConflict, codeNotesChanged, i18n.Err("assistant-direction_notes.changed"), i18n.OfWriter(w))
-		body["notes"], body["notes_at"] = changed.Notes, changed.At
-		apierr.WriteBody(w, http.StatusConflict, body)
-	default:
-		apierr.Write(w, http.StatusServiceUnavailable, err)
-	}
+	convpins.WriteDirectionNotesError(w, err, func(e error) bool { return errors.Is(e, errNoDirection) }, notesChangedInfo)
 }
 
-// codeNotesChanged is the 409 of a notes save that started from notes the direction no longer has.
-const codeNotesChanged = "notes_changed"
+const codeNotesChanged = convpins.CodeNotesChanged
 
 // directionPrompt is what direction id is told of itself: its name, notes and filed project's name and goal (the
 // knowledge base unread: no project line; the notes still go).
@@ -295,14 +223,7 @@ func (s *Service) directionPrompt(ctx context.Context, id string) prompts.Direct
 	return out
 }
 
-// directionLang is the template's language: "" for Chinese (the prompts' original language), else the code.
-func directionLang(l i18n.Lang) string {
-	switch l {
-	case i18n.En, i18n.Ja:
-		return string(l)
-	}
-	return ""
-}
+func directionLang(l i18n.Lang) string { return convpins.DirectionLang(l) }
 
 // leaderPolicy is the policy in effect for a direction's conversation. Notes and the leader/side role move together on
 // a send that finds it idle. A busy send keeps both the role and notes already running, and the same in-flight outcome
@@ -838,16 +759,8 @@ func (s *Service) notesOwnerExpireLocked(ctx context.Context, id string) {
 	b.tidyFlight(id)
 }
 
-// leadIdle: a send now finds leader conversation c idle, as its computer lists it: not starting, working, waiting on
-// the owner, compacting or running background work. One its computer does not list (known false) has no process the
-// manager knows of, and a send starts one on the policy it is given. The node can see work a moment before this does;
-// it still refuses a new role for a process at work (node/assistant.go), the safety net for that moment.
 func leadIdle(c proto.Session, known bool) bool {
-	if !known {
-		return true
-	}
-	return !c.Starting && c.Status != proto.StatusWorking && c.Status != proto.StatusBlocked && c.PendingInteractions == 0 &&
-		(c.Compaction == nil || c.Compaction.State != proto.CompactionRunning) && !backgroundRunning(c)
+	return convpins.LeadIdle(c, known, backgroundRunning(c))
 }
 
 // directionContext is the block a new Agent gets for the directions its work belongs to: the direction of lead (the

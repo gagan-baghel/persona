@@ -23,6 +23,12 @@ class ModuleRegistry(val modules: List<PersonaModule>) {
      */
     fun active(features: Set<String>): List<PersonaModule> = modules.filter { isActive(it, features) }
 
+    /**
+     * Modules whose [PersonaModule.navEntries] the shell registers: active modules plus any module with
+     * [PersonaModule.keepsHistory] so retained history routes remain readable when the module is switched off.
+     */
+    fun pageModules(features: Set<String>): List<PersonaModule> = modules.filter { isActive(it, features) || it.keepsHistory }
+
     /** The Settings pages of the modules active on a hub whose hello offers [features], in list order. */
     fun settingsPages(features: Set<String>): List<ModuleSettingsPage> = active(features).flatMap { it.settingsPages() }
 

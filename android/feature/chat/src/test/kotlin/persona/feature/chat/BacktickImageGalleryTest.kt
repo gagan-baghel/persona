@@ -448,10 +448,14 @@ class BacktickImageGalleryTest {
         // Verify arch.png only produced ONE thumbnail node (deduplicated against `shots/arch.png`)
         assertEquals(1, rule.onAllNodesWithContentDescription("架构图").fetchSemanticsNodes().size)
 
-        // Wait for bottom FileChips: Main.kt, guide.md, and bare.jpg appear; inline images do NOT duplicate as bottom capsules
+        // Wait for bottom reply files: 3 non-thumbnail files (Main.kt, guide.md, and bare.jpg degraded without
+        // file_thumb) fold under "3 个文件"; inline images do NOT duplicate in the bottom list.
         rule.waitUntil(10_000) {
-            rule.onAllNodesWithText("Main.kt").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithTag("reply-files-fold").fetchSemanticsNodes().isNotEmpty()
         }
+        rule.onNodeWithText("3 个文件").assertExists()
+        rule.onNodeWithTag("reply-files-fold").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Main.kt").assertExists()
         rule.onNodeWithText("guide.md").assertExists()
         rule.onNodeWithText("bare.jpg").assertExists()

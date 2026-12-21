@@ -67,6 +67,8 @@ type edge struct {
 	o         Options
 	ctx       context.Context
 	startFile os.FileInfo // the resident edge, independent of the slot currently serving
+	attempted os.FileInfo
+	handoff   []*os.File
 
 	mu             sync.Mutex
 	active         *proc
@@ -111,13 +113,34 @@ func Run(ctx context.Context, o Options) (err error) {
 	o.ReleaseWait = budget(o.ReleaseWait, defaultReleaseWait)
 	o.ActivateWait = budget(o.ActivateWait, defaultActivateWait)
 	o.ConfirmWait = budget(o.ConfirmWait, defaultConfirmWait)
-	runCtx, cancel := context.WithCancel(ctx)
-	relayCtx, cancelRelays := context.WithCancel(context.WithoutCancel(ctx))
-	e := &edge{o: o, ctx: runCtx, gate: make(chan struct{}), held: true,
-		reqs: make(chan switchReq), holds: make(chan holdReq)}
+	var startFile, attempted os.FileInfo
 	if !o.ExternalSlots {
-		e.startFile, _ = os.Stat(o.Binary)
+		startFile, _ = os.Stat(o.Binary)
 	}
+	for {
+		e := &edge{o: o, startFile: startFile, attempted: attempted, gate: make(chan struct{}), held: true,
+			reqs: make(chan switchReq), holds: make(chan holdReq)}
+		err = e.run(ctx)
+		if len(e.handoff) == 0 {
+			return err
+		}
+		if err != nil || ctx.Err() != nil {
+			closeFiles(e.handoff)
+			return err
+		}
+		o.Listeners, err = e.execOrRecover()
+		if err != nil {
+			return err
+		}
+		attempted = e.attempted
+	}
+}
+
+func (e *edge) run(ctx context.Context) (err error) {
+	o := e.o
+	runCtx, cancel := context.WithCancel(ctx)
+	e.ctx = runCtx
+	relayCtx, cancelRelays := context.WithCancel(context.WithoutCancel(ctx))
 	defer func() {
 		cancel()
 		drain := time.AfterFunc(o.ReleaseWait, cancelRelays)
@@ -177,7 +200,7 @@ func (e *edge) startAgain(binary string, failures int) {
 
 func (e *edge) supervise() error {
 	var err error
-	for err == nil && e.ctx.Err() == nil {
+	for err == nil && e.ctx.Err() == nil && len(e.handoff) == 0 {
 		p := e.current()
 		var msgs <-chan Msg
 		var exited <-chan struct{}
@@ -320,8 +343,13 @@ func backoff(failures int) time.Duration {
 // fromActive handles what the serving slot says on its own.
 func (e *edge) fromActive(p *proc, m Msg) error {
 	switch m.T {
-	case MsgSwitch:
-		err := e.requestSwitch(switchReq{m: m})
+	case MsgSwitch, MsgRefreshEdge:
+		var err error
+		if m.T == MsgRefreshEdge {
+			err = e.refreshEdge(p)
+		} else {
+			err = e.requestSwitch(switchReq{m: m})
+		}
 		if err == nil || errors.Is(err, errUpdateRecovery) {
 			return err
 		}
@@ -413,10 +441,11 @@ func (e *edge) switchTo(r switchReq) error {
 	if e.ctx.Err() != nil {
 		return errors.Join(e.ctx.Err(), e.kill(green))
 	}
-	if m.Idle {
+	// Older deploy clients set Idle. The operation kind owns the policy.
+	if m.Idle && m.Kind != KindDeploy {
 		if err := e.checkIdle(old); err != nil {
 			if errors.Is(err, ErrBusy) {
-				e.o.Logf("hub edge: slot %s is busy; dropping standby slot %s", old.name, green.name)
+				e.o.Logf("hub edge: slot %s is busy; dropping standby slot %s: %v", old.name, green.name, err)
 			}
 			return errors.Join(err, e.kill(green))
 		}
@@ -687,6 +716,13 @@ func (e *edge) handleExtEvent(ev extEvent) error {
 }
 
 func (e *edge) handleHold(h holdReq) error {
+	// An external deploy stops its old container after Hold and before
+	// SwitchSlot. Check the serving slot while it can still answer.
+	if old := e.current(); h.hold && e.o.ExternalSlots && old != nil {
+		if err := e.checkIdle(old); err != nil {
+			return err
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if h.hold {
@@ -753,6 +789,11 @@ func (e *edge) switchExternal(r switchReq) error {
 		}
 		return errors.Join(fmt.Errorf("standby slot %s failed self-check: %s", target, reason), e.kill(green))
 	}
+	if old := e.current(); old != nil && r.m.Idle && r.m.Kind != KindDeploy {
+		if err := e.checkIdle(old); err != nil {
+			return err
+		}
+	}
 	e.removeStandby(target, green)
 	r.progress("handing over")
 	e.hold()
@@ -786,6 +827,7 @@ func validBinary(path string) error {
 // proc tracks one slot, controlled over subprocess pipes or an external registration socket.
 type proc struct {
 	name, binary string
+	image        os.FileInfo
 	cmd          *exec.Cmd
 	conn         net.Conn           // external control transport
 	cancelRead   context.CancelFunc // unblocks a full external mailbox on forced close
@@ -906,6 +948,9 @@ func (e *edge) spawn(binary string, standby bool) (*proc, error) {
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.ExtraFiles = []*os.File{toSlotR, fromSlotW}       // fds 3 and 4 (slot.go)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its own group: what it started goes with it (kill)
+	if e.canRefresh() {
+		p.image, _ = os.Stat(binary)
+	}
 	if err = e.ctx.Err(); err == nil {
 		err = cmd.Start()
 	}
@@ -1173,6 +1218,9 @@ const idleCheckWait = 5 * time.Second
 
 // checkIdle asks the requesting active slot one last time whether it is still idle before releasing it.
 func (e *edge) checkIdle(p *proc) error {
+	if p == nil {
+		return ErrBusy
+	}
 	if p.msgs == nil {
 		return fmt.Errorf("slot %s control pipe is closed", p.name)
 	}
@@ -1200,7 +1248,13 @@ func (e *edge) checkIdle(p *proc) error {
 					continue
 				}
 				if !m.OK {
+					if m.Reason != "" {
+						return fmt.Errorf("%w: %s", ErrBusy, m.Reason)
+					}
 					return ErrBusy
+				}
+				if !m.NativeIdle {
+					return fmt.Errorf("%w: slot %s does not support native idle checks", ErrBusy, p.name)
 				}
 				return nil
 			case MsgConfirmed:
@@ -1209,7 +1263,7 @@ func (e *edge) checkIdle(p *proc) error {
 		case <-p.exited:
 			return fmt.Errorf("slot %s exited during idle check", p.name)
 		case <-timer.C:
-			return fmt.Errorf("slot %s did not answer idle check within %s", p.name, wait)
+			return fmt.Errorf("%w: slot %s did not answer idle check within %s", ErrBusy, p.name, wait)
 		case <-e.ctx.Done():
 			return e.ctx.Err()
 		}

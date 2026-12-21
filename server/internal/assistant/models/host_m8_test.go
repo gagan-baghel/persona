@@ -13,7 +13,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // What the model-configuration, tier, pick, provider and agent tests that moved here from fifteen root test files
@@ -203,6 +205,9 @@ type rootHostM8 struct {
 	h *serviceHost
 }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (rootHostM8) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 // withRootHostM8 gives f's nil Host the root's answers (rootHostM8) once, before the test runs anything on it. It
 // wraps what already stands in for the nil Host; on a nil Host it wraps a new deviceSessionsHostT5, the stand-in
 // setDevsT5 would give, and a later setDevsT5 keeps it.
@@ -216,6 +221,16 @@ func withRootHostM8(f *serviceHost) {
 	default:
 		f.serviceHostStub.Host = rootHostM8{Host: inner, h: f}
 	}
+}
+
+// LogicalRefusal is the root's logicalRefusal (logical_calls.go): a bad request carrying the non-delivery receipt, and
+// for explicit_switch_required its reason, which the apps answer with a switch.
+func (r rootHostM8) LogicalRefusal(ctx context.Context, code string) error {
+	data := json.RawMessage(`{"delivered":"none"}`)
+	if code == "explicit_switch_required" {
+		data = json.RawMessage(`{"delivered":"none","reason":"explicit_switch_required"}`)
+	}
+	return &rpc.Error{Code: assistantwire.CodeBadRequest, Message: i18n.T(i18n.From(ctx), "assistant-conversation_segments."+code), Data: data}
 }
 
 // logicalStoreM8 is what the root's logical conversation stores (ports.LogicalConversationStore, and the

@@ -11,7 +11,9 @@
   color: color-mix(in srgb, var(--accent-ink) 75%, var(--ink));
   text-decoration-line: none;
 }
+/* Leave room between capsule fragments even in compact tables. Keep the label in the text flow. */
 .prose-j :is(a > code, a > [data-wf-key] > code) {
+  line-height: max(1lh, 1.9em);
   padding: .08em .25em;
   border-radius: var(--radius-chip);
   color: var(--ink);
@@ -23,6 +25,8 @@
 .prose-j a:is(:hover, :focus-visible) > [data-wf-key] > code {
   background-color: var(--hover-2);
 }
+/* Keep room for roughly a short code chip's worth of text when other columns squeeze a long link. */
+.prose-j td:has(code[data-wrap-code]) { min-width: 24ch; }
 @media (forced-colors: active) {
   .prose-j :is(a > code, a > [data-wf-key] > code) { outline: 1px solid; }
 }

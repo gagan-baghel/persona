@@ -57,15 +57,15 @@ function MergeForwardCard({ meta, title, renderParts }: { meta: Meta; title: str
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} data-testid="lark-forward" className={cx(FRAME, "block px-3 py-2.5 hover:bg-surface-hover")}>
-        <p className="line-clamp-2 text-[13px] font-semibold text-ink">{name}</p>
+        <p className="line-clamp-2 text-meta font-semibold text-ink">{name}</p>
         <div className="mt-1 flex flex-col gap-0.5">
           {forwardPreviews(meta).map((p, i) => (
-            <p key={i} className="truncate text-[12px] text-ink-3">
+            <p key={i} className="truncate text-label text-ink-3">
               {t("inbox-larksummarycard.line", { name: str(p.senderName), text: previewText(p) })}
             </p>
           ))}
         </div>
-        <p className="mt-2 flex items-center gap-1.5 border-t border-line pt-1.5 text-[11.5px] text-ink-3">
+        <p className="mt-2 flex items-center gap-1.5 border-t border-line pt-1.5 text-submeta text-ink-3">
           <Icon name="chat" size={12} />
           <span className="whitespace-nowrap">{t("inbox-larksummarycard.chat_history")}</span>
           <span className="ml-auto whitespace-nowrap tabular-nums">{t("inbox-larksummarycard.count", { count })}</span>
@@ -100,7 +100,7 @@ function ForwardedDialog({ title, meta, renderParts, onClose }: { title: string;
   return (
     <Dialog open onClose={onClose} title={title} width={620}>
       <div className="-mx-2 flex max-h-[60vh] flex-col gap-3 overflow-y-auto px-2" data-testid="lark-forwarded">
-        {!messages.length && <p className="py-4 text-center text-[12.5px] text-ink-3">{t("inbox-larksummarycard.empty")}</p>}
+        {!messages.length && <p className="py-4 text-center text-tree-row text-ink-3">{t("inbox-larksummarycard.empty")}</p>}
         {messages.map((m) => <ForwardedRow key={m.id} m={m} renderParts={renderParts} />)}
       </div>
     </Dialog>
@@ -115,13 +115,13 @@ function ForwardedRow({ m, renderParts }: { m: ForwardedMessage; renderParts: (p
       <Monogram name={name} size={32} src={hubMediaURL(m.senderAvatarUrl)} />
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-2">
-          <span className="truncate text-[12.5px] font-medium text-ink-2">{name}</span>
+          <span className="truncate text-tree-row font-medium text-ink-2">{name}</span>
           {m.createdAt && <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{clock(m.createdAt)}</span>}
         </p>
         {hidden ? (
-          <p className="text-[12.5px] text-ink-3 italic">{t("inbox-larksummarycard.recalled")}</p>
+          <p className="text-tree-row text-ink-3 italic">{t("inbox-larksummarycard.recalled")}</p>
         ) : m.olk ? (
-          <p className="text-[12.5px] text-ink-3">{t("inbox-larksummarycard.encrypted")}</p>
+          <p className="text-tree-row text-ink-3">{t("inbox-larksummarycard.encrypted")}</p>
         ) : m.parts?.length ? (
           renderParts(m.parts)
         ) : (
@@ -142,11 +142,11 @@ function ShareCard({ meta, title, group }: { meta: Meta; title: string; group: b
       <div className="flex items-center gap-3">
         <Monogram name={name} size={44} src={str(meta.imageUrl) || undefined} />
         <div className="min-w-0">
-          <p className="line-clamp-2 text-[13px] font-semibold text-ink">{name}</p>
-          {facts.length > 0 && <p className="truncate text-[11.5px] text-ink-3">{facts.join(" · ")}</p>}
+          <p className="line-clamp-2 text-meta font-semibold text-ink">{name}</p>
+          {facts.length > 0 && <p className="truncate text-submeta text-ink-3">{facts.join(" · ")}</p>}
         </div>
       </div>
-      <p className="mt-2.5 flex items-center border-t border-line pt-1.5 text-[11.5px] text-ink-3">
+      <p className="mt-2.5 flex items-center border-t border-line pt-1.5 text-submeta text-ink-3">
         <span className="whitespace-nowrap">{str(meta.eyebrow) || (group ? t("inbox-larksummarycard.group_card") : t("inbox-larksummarycard.user_card"))}</span>
         {meta.isDissolved === true && <span className="ml-auto whitespace-nowrap">{t("inbox-larksummarycard.dissolved")}</span>}
       </p>
@@ -211,16 +211,16 @@ function GenericSummaryCard({ meta, title, variant }: { meta: Meta; title: strin
             </span>
           )}
           <div className="min-w-0 flex-1">
-            {eyebrow && <p className="text-[11.5px] text-ink-3">{eyebrow}</p>}
-            <p className="line-clamp-3 text-[13px] font-semibold text-ink">{title}</p>
+            {eyebrow && <p className="text-submeta text-ink-3">{eyebrow}</p>}
+            <p className="line-clamp-3 text-meta font-semibold text-ink">{title}</p>
           </div>
           {status && <span className="shrink-0 rounded-full bg-field px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-ink-2">{status}</span>}
         </div>
-        {description && <p className="mt-2 line-clamp-4 text-[12.5px] whitespace-pre-wrap text-ink-2">{description}</p>}
+        {description && <p className="mt-2 line-clamp-4 text-tree-row whitespace-pre-wrap text-ink-2">{description}</p>}
         {vote.options.length > 0 && (
           <ul className="mt-2 flex flex-col gap-1">
             {vote.options.map((o, i) => (
-              <li key={i} className="flex items-center gap-2 text-[12.5px] text-ink">
+              <li key={i} className="flex items-center gap-2 text-tree-row text-ink">
                 <span aria-hidden className={cx("size-3 shrink-0 border border-line-strong", vote.multiple ? "rounded-[3px]" : "rounded-full")} />
                 <span className="min-w-0 break-words">{o}</span>
               </li>
@@ -228,7 +228,7 @@ function GenericSummaryCard({ meta, title, variant }: { meta: Meta; title: strin
           </ul>
         )}
         {fields.length > 0 && (
-          <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-2.5 gap-y-1 text-[12px]">
+          <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-2.5 gap-y-1 text-label">
             {fields.map((f, i) => (
               <div key={i} className="contents">
                 <dt className="whitespace-nowrap text-ink-3">{f.label}</dt>
@@ -242,7 +242,7 @@ function GenericSummaryCard({ meta, title, variant }: { meta: Meta; title: strin
           <button
             type="button"
             onClick={() => void copyText(number)}
-            className="mt-2 inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium whitespace-nowrap text-ink-2 shadow-btn hover:text-ink"
+            className="mt-2 inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-submeta font-medium whitespace-nowrap text-ink-2 shadow-btn hover:text-ink"
           >
             <Icon name="copy" size={12} />
             {t("inbox-larksummarycard.copy_number")}

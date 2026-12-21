@@ -35,7 +35,7 @@ nonisolated enum AnswerPartMemo {
         return memo(text) { AnswerParts.split($0, lines: target.lines, bytes: target.bytes) }
     }
 
-    /// The row memo key of part `index` of the message whose key is `message` (`RowMemo.key`).
+    /// The row memo key of part `index` of the message whose key is `message` (`RowMemo.renderKey`).
     static func key(_ message: String, _ index: Int) -> String { message + "\u{1}part\(index)" }
 }
 
@@ -59,6 +59,7 @@ extension ChatLines {
                 #if os(iOS)
                 row.questionRead = line.questionRead
                 #endif
+                if index == parts.count - 1 { row.replyModel = line.replyModel }
                 out?.append(row)
             }
         }
@@ -90,13 +91,14 @@ struct AssistantTextPart: View, Equatable {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("AssistantTextPart")
         #endif
-        let message = RowMemo.key(memoScope, item.id)
+        let message = RowMemo.renderKey(memoScope, item)
         let key = AnswerPartMemo.key(message, index)
         let text = RowMemo.assistant(key) { _ in AssistantRowText(part.text) } // prewarmed with the message
         let whole = last ? RowMemo.assistant(message) { _ in AssistantRowText(item.text ?? "") } : nil
         VStack(alignment: .leading, spacing: Theme.Space.sm) {
             AnswerPartShown(item: item, text: text, key: key, message: message, index: index)
                 .environment(\.pressesLinks, text.pressesLinks) // #26211
+                .environment(\.drawsFormulas, text.drawsFormulas) // #36057
                 .contentShape(.rect)
                 .messageLongPress(id: item.id, card: true, part: index) {
                     AnswerPartsLift(item: item, message: message, pressed: index)
@@ -111,7 +113,7 @@ struct AssistantTextPart: View, Equatable {
         }
         .markdownSoftBreakMode(.lineBreak)
         .lookUpFiles(whole.map { PathRefs.unique(text.asked + $0.chips, limit: 40) } ?? text.asked)
-        .task(id: item.id) { if last { await AssistantText.preloadLinks(item) } }
+        .task(id: message) { if last { await AssistantText.preloadLinks(item) } }
         .messageActionBar(id: item.id, text: item.text ?? "", isUser: false, date: item.ts, starItem: item, showsStar: index == 0,
                           showsShortcuts: last)
         // The list puts its own spacing between rows; the part sits where the answer's next block would.
@@ -165,7 +167,7 @@ private struct AnswerPartWords: View {
 /// of the words, its lines on the chat's in each part laid out (`ShownWords.segments`).
 struct AnswerPartsLift: View {
     var item: Item
-    /// The answer's row memo key (`RowMemo.key`).
+    /// The answer's row memo key (`RowMemo.renderKey`).
     var message: String
     var pressed: Int
     @Environment(\.liftPartRoom) private var room

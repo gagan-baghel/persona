@@ -115,8 +115,9 @@ func TestExtensionHubVersionMessages(t *testing.T) {
 			t.Run("enable", func(t *testing.T) {
 				path := "/api/v1/extensions/" + m.ID + "/-/enabled"
 				code, disabled := request(t, tc.lang, "PUT", path, `{"enabled":false}`)
-				if code != http.StatusOK || disabled["status"] != extensionDisabled || disabled["error"] != nil {
-					t.Fatalf("disabled extension: HTTP %d, %v", code, disabled)
+				checkView(code, disabled)
+				if disabled["enabled"] != false {
+					t.Fatalf("incompatible extension did not switch off: %v", disabled)
 				}
 				checkView(request(t, tc.lang, "PUT", path, `{"enabled":true}`))
 			})

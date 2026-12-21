@@ -2,7 +2,7 @@
 // file. These tests pin that the inlined catalog holds exactly the strings the import form builds, so the page and
 // the tests see the same keys whichever form loaded them, and that the client catalog's tiers make up the whole.
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { catalogFallbacks, catalogFiles, catalogModule, i18nCatalogs, i18nTestCatalogs } from "./i18n-catalogs";
@@ -84,7 +84,7 @@ describe("i18n catalogs under Vitest", () => {
       const child = readFileSync(fileURLToPath(new URL("./src/views/chat/ChatSearch.tsx", import.meta.url)), "utf8");
       expect(child).toContain('t("chat-chatview.search_load_failed")');
       expect(child).not.toContain("chat-chatsearch.load_failed");
-      const source = readFileSync(fileURLToPath(new URL("./src/views/chat/ChatView.tsx", import.meta.url)), "utf8");
+      const source = readFileSync(fileURLToPath(new URL("./src/views/shell/chat/ChatView.tsx", import.meta.url)), "utf8");
       // the header's Search entry is one of ChatView's placements since #29310
       const placements = readFileSync(fileURLToPath(new URL("./src/views/chat/conversation-header-placements.ts", import.meta.url)), "utf8");
       expect(source).not.toContain("chat-chatsearch.");
@@ -234,7 +234,7 @@ describe("catalogModule", () => {
   });
 
   it("splits client and admin namespaces by the admin- prefix", () => {
-    const name = (file: string) => file.replace(/^.*\//, "");
+    const name = (file: string) => basename(file);
     expect(catalogFiles(meta, "admin").every((file) => name(file).startsWith("admin-"))).toBe(true);
     expect(catalogFiles(meta, "client").some((file) => name(file).startsWith("admin-"))).toBe(false);
     expect(catalogFiles(meta, "client").some((file) => name(file).startsWith("_"))).toBe(false);

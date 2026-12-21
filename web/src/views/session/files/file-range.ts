@@ -1,7 +1,8 @@
 // Reads a bounded byte range for the iWork preview, including older servers that ignore Range.
 import { fileDownloadURL } from "../../../lib/api";
 import { fetchWithAuth } from "../../../lib/url-sign";
-import { base64Bytes, type FileContent } from "../../../lib/files";
+import { type FileContent } from "../../../lib/files";
+import { base64Bytes } from "../../../lib/file-panels";
 import type { ReadRange } from "../../../lib/zip-range";
 
 const MAX_RANGE = (64 << 20) + 30 + 1024; // maximum compressed entry plus local header

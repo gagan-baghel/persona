@@ -87,8 +87,7 @@ func newCountingInbox(t *testing.T, h *Hub, n int) *countingInbox {
 // getInbox is GET path through routes as an app asks it, in lang, taking gzip when gz.
 func getInbox(ctx context.Context, h *Hub, routes http.Handler, path string, lang i18n.Lang, gz bool, header ...string) *httptest.ResponseRecorder {
 	req := localRequest("GET", path).WithContext(ctx)
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-	req.Header.Set("Accept-Language", string(lang))
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Language": {string(lang)}}
 	if gz {
 		req.Header.Set("Accept-Encoding", "gzip")
 	}
@@ -438,6 +437,7 @@ func TestMergedInboxSameAnswer(t *testing.T) {
 	headers := func(rec *httptest.ResponseRecorder) http.Header {
 		hd := rec.Header().Clone()
 		hd.Del("X-Request-Id")
+		hd.Del("X-Persona-Trace-Id")
 		return hd
 	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {

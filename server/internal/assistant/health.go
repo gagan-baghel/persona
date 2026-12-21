@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -52,7 +54,7 @@ func (s *Service) spaceCwd(ctx context.Context, d Device, space string) string {
 // healthPrompt is what the health space's CLAUDE.md for machine here is rendered from (prompts/assistant/health_claude_md.md).
 func (s *Service) healthPrompt(ctx context.Context, here string) prompts.AssistantHealthClaudeMD {
 	hello := s.hello(ctx)
-	d := prompts.AssistantHealthClaudeMD{Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Notes: s.notes(ctx), Language: answerLanguage(hello.Locale)}
+	d := prompts.AssistantHealthClaudeMD{AutoCompact: s.automaticCompactPolicy(ctx, answerLanguage(hello.Locale)), Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Notes: s.notes(ctx), Language: answerLanguage(hello.Locale)}
 	if items, present, err := s.healthItems(ctx); err != nil {
 		s.logf("health prompt: items unavailable: %v", err)
 	} else if present {
@@ -73,22 +75,9 @@ func (s *Service) healthPrompt(ctx context.Context, here string) prompts.Assista
 	return d
 }
 
-// spaceOf is the space of an assistant conversation: its own Space when the hub set it, else its directory's.
-func spaceOf(c proto.Session) string {
-	if c.Space != "" {
-		return c.Space
-	}
-	return identity.SpaceOf(c.Cwd)
-}
-
-// runSpace is the space session c works in for hiding and confirming: its own Space or its directory's, a directory
-// inside a space counting as the space (identity.SpaceAt: this only hides, so a subfolder counts).
-func runSpace(c proto.Session) string {
-	if sp := spaceOf(c); sp != "" {
-		return sp
-	}
-	return identity.SpaceAt(c.Cwd)
-}
+// spaceOf/runSpace are the state-independent space helpers in spacework, kept as root aliases for the call sites.
+func spaceOf(c proto.Session) string  { return spacework.SpaceOf(c) }
+func runSpace(c proto.Session) string { return spacework.RunSpace(c) }
 
 // What leaves a conversation (docs/assistant/health.md "Outbound", #3194, "Using information by scene", #13246): the
 // user may share their health with anyone they like (a doctor, a coach, family), so nothing is refused for being
@@ -199,19 +188,14 @@ func (s *Service) todoPolicyBlocked(ctx context.Context, hintMachine string, t T
 			}
 		}
 	}
-	var ids []string
-	if t.Origin != "" {
-		if s.sessionSpacePolicyBlocked(ctx, hintMachine, t.Origin) {
-			return true
-		}
-		ids = append(ids, t.Origin)
+	ids := []string{t.Origin}
+	if t.Supervision != nil && t.Supervision.Supervisor != t.Origin {
+		ids = append(ids, t.Supervision.Supervisor)
 	}
-	if t.Supervision != nil && t.Supervision.Supervisor != "" {
-		if s.sessionSpacePolicyBlocked(ctx, hintMachine, t.Supervision.Supervisor) {
+	ids = slices.DeleteFunc(ids, func(id string) bool { return id == "" })
+	for _, id := range ids {
+		if s.sessionSpacePolicyBlocked(ctx, hintMachine, id) {
 			return true
-		}
-		if t.Supervision.Supervisor != t.Origin {
-			ids = append(ids, t.Supervision.Supervisor)
 		}
 	}
 	if len(ids) == 0 {
@@ -347,10 +331,7 @@ func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, 
 	if !open || task.Origin == "" {
 		return false
 	}
-	if task.Supervision != nil && task.Supervision.Supervisor != "" {
-		return task.Supervision.Supervisor == self
-	}
-	return task.Origin == self
+	return cmp.Or(supervisorOf(task), task.Origin) == self
 }
 
 // sameOwnerInternalAgentSend reports whether an agent_send from (machine, self) to (target, agent)
@@ -449,6 +430,18 @@ func (s *Service) confirmOutboundTo(ctx context.Context, machine, self, targetMa
 		return true, "", nil // fresh confirmation covers these words, never an isolated track boundary
 	}
 	boundary := privacy.BoundaryOutside()
+	// Empty targets are outside by default. Only local task storage and a verified
+	// managed workspace have an implicit destination on the same machine.
+	local := (tool == "task_create" && targetMachine == "" || (tool == "agent_start" || tool == "todo_create") && targetMachine == machine) && targetSession == "" && space == "" && known && machine != "" && s.isAssistantConversation(ctx, machine, self)
+	if tool == "a2a_send" && targetMachine != "" && targetSession != "" && !newDescendant {
+		local = s.sameOwnerInternalAgentSend(ctx, machine, self, Device{ID: targetMachine}, proto.Session{SessionID: targetSession})
+	}
+	if local && !s.sessionSpacePolicyBlocked(ctx, machine, self) && s.custodyBoundaryInside(ctx, machine, self, "", "", true) {
+		cats, _, ok := infoTagOf(s).CategoryStateIn(ctx, self, space, known)
+		if ok && len(cats) == 0 && !s.infoTagWaiting.Has(self) {
+			boundary = privacy.BoundaryInside()
+		}
+	}
 	if s.custodyBoundaryInside(ctx, machine, self, targetMachine, targetSession, newDescendant) {
 		boundary = privacy.BoundaryInside()
 	}

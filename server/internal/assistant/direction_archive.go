@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 
-	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
 
@@ -92,7 +91,7 @@ func (s *Service) repairDirectionLeaders(ctx context.Context) error {
 		changed = true
 		v.Leaders = slices.DeleteFunc(slices.Clone(v.Leaders), func(id string) bool { return slices.Contains(inactive, id) })
 		return nil
-	}, profileEditOptions{save: convpins.Save[storedSettings](&changed)})
+	}, profileEditOptions{changed: &changed})
 	if err != nil || len(inactive) == 0 {
 		return err
 	}

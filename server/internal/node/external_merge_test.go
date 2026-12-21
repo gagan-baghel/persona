@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_extgate)
 
 package node
 
@@ -431,7 +431,7 @@ func TestExternalMergeCatalogRevisionKeepsActualProcess(t *testing.T) {
 	p := externalMergeStart(t, f, launcher, cwd, execution)
 	state, _ := f.n.state.get(id)
 	keeper := newAssistantKeeper()
-	f.n.keeper = keeper
+	f.n.keeperState = keeper
 	f.n.handOverAssistants()
 	f.n.external.Close()
 	t.Cleanup(keeper.stopAll)
@@ -441,7 +441,7 @@ func TestExternalMergeCatalogRevisionKeepsActualProcess(t *testing.T) {
 	update(binding.Revision)
 
 	next := codexTestNode(t)
-	next.home, next.dir, next.bin, next.keeper = f.n.home, f.n.dir, f.n.bin, keeper
+	next.home, next.dir, next.bin, next.keeperState = f.n.home, f.n.dir, f.n.bin, keeper
 	next.state.put(id, state)
 	g := &cliFixture{n: next, fh: withFakeHub(t, next), dir: f.dir}
 	externalMergeModelReply(g, launcher, execution)

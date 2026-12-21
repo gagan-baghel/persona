@@ -44,8 +44,8 @@ and copyable `gh` commands: [`docs/operations/collaboration.md`](docs/operations
    `origin/main` (preferred over a rebase), and never force-push.
 5. **Open one PR per issue**, in English, with `Fixes #N` / `Closes #N` (or `Refs #N`) in the body, and fill in
    [the PR template](.github/pull_request_template.md). A PR that links no issue is closed until it does.
-6. **Merge after local verification passes.** Opening a PR runs no hosted CI, so the PR says what you ran and what you
-   didn't. With write access, merge through `scripts/hooks/merge-pr.sh <number>`; otherwise a maintainer merges.
+6. **Merge after local verification passes.** PR Fast Guards, Core UI Governance and the Android release compile cover
+   a subset of CI. Say what you ran locally and what you skipped. With write access, merge through `scripts/hooks/merge-pr.sh <number>`; otherwise a maintainer merges.
 
 ## Changing Persona Core
 
@@ -69,14 +69,15 @@ change: add tests freely. `python3 scripts/test/core_paths.py --tiers` counts th
 
 **What to do when your PR touches it:**
 
-1. Say in the issue why the core has to change and cannot be done in a module (or through an existing extension point).
-2. Add the label `core-change` to the PR (recommended for visibility, no longer a merge requirement since #17195).
-3. Fill in the section `## Why this must change the core` in the PR template: one or more real lines, not "n/a".
+1. Triage extension-first ([Extension admission](docs/extensions/extensions.md#extension-admission)): a new vertical feature defaults to an external extension in `nwverse/persona-extensions`; if a seam is missing, add only the thinnest generic or explicitly experimental Core seam and keep the business in the extension. Bundling `server/extensions/<id>` is an exception for a hard offline-first / startup-before-install / migration constraint with `builtin_standard` approval. State in the issue why none of those works.
+2. Add the label `core-change` to the PR.
+3. Fill in the section `## Why this must change the core` in the PR template with real answers (not "n/a") to the three falsifiable questions: why it cannot be an external extension; why it cannot be a thin Core seam plus extension business; and confirmation that no single channel, vendor or vertical workflow is hardcoded in Core.
 4. Expect the owners' review. `.github/CODEOWNERS` requests it for core paths; whether it is *required* before a merge is
    a branch setting the repository administrator controls. Core changes get strict review (wire/protocol compatibility,
    no module references, no UI dependency, typed core values, careful data-model changes).
 
-**Checks.** `scripts/hooks/core-change-check.py <PR number>` is advisory (#17195): it reports the tier-core files it saw and
+**Checks.** PR Fast Guards checks the label and explanation against the merge parent’s Core paths. Editing the
+description or adding a label reruns the check. The local `scripts/hooks/core-change-check.py <PR number>` is advisory (#17195): it reports the tier-core files it saw and
 whether a label / reason section is present, but does not block a merge (panel-only PRs pass untouched); `scripts/hooks/merge-pr.sh` runs it before every merge. `scripts/test/test_core_paths.py`,
 `scripts/test/test_codeowners.py` (regenerate the block with `python3 scripts/hooks/codeowners.py --write` after editing the
 list) and `scripts/test/test_core_references_no_module.py` (core and panel never import a module) run in `scripts/ci/scripts.sh`.

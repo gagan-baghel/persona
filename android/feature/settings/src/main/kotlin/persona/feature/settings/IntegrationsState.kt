@@ -18,15 +18,18 @@ import persona.core.contracts.api.ExtensionManagement
 import persona.core.contracts.api.HubChannel
 import persona.core.contracts.api.HubConnector
 import persona.core.contracts.api.HubExtension
+import persona.core.contracts.api.IntegrationsProjectionApi
 import persona.core.contracts.api.LarkStatus
 import persona.core.contracts.api.MailAccount
 import persona.core.contracts.api.supportsCapabilitiesCatalog
+import persona.core.contracts.api.supportsIntegrationsProjection
 import persona.core.contracts.generated.CapabilityCatalog
 import persona.core.contracts.generated.CapabilityCatalogItem
 import persona.core.contracts.generated.CapabilityKind
 import persona.core.contracts.generated.CapabilityModuleLifecycle
 import persona.core.contracts.generated.CapabilityOrigin
 import persona.core.contracts.generated.CapabilityTier
+import persona.core.contracts.generated.IntegrationCatalog
 import persona.core.contracts.generated.IntegrationCategoryID
 import persona.core.contracts.generated.IntegrationCategoryMeta
 import persona.core.contracts.generated.TaskManagerID
@@ -585,7 +588,8 @@ internal fun buildIntegrationCatalog(res: Resources, input: IntegrationCatalogIn
             ?: ExtensionText.listLine(res, ext).takeIf { it.isNotBlank() }
             ?: ext.description?.takeIf { it.isNotBlank() }
 
-        val targetManager = ext.manager?.takeIf { it != roster?.defaultManagerId }
+        val resolvedOwner = ext.manager?.takeIf(String::isNotBlank) ?: input.owner?.takeIf(String::isNotBlank)
+        val targetManager = resolvedOwner?.takeIf { it != roster?.defaultManagerId }
         val destination = if (channelOnly) {
             IntegrationDestination.Channel(primaryChannel!!.id)
         } else {
@@ -640,6 +644,7 @@ internal fun buildIntegrationCatalog(res: Resources, input: IntegrationCatalogIn
         val (tone, group) = connectorToneAndGroup(conn)
         val subtitle = conn.error?.takeIf { conn.status == "error" && it.isNotBlank() }
             ?: listOfNotNull(conn.account, conn.via).joinToString(" · ").ifEmpty { ConnectorText.state(res, conn) }
+        val connOwner = conn.manager?.takeIf(String::isNotBlank) ?: input.owner?.takeIf(String::isNotBlank)
         items += IntegrationCatalogEntry(
             key = "connector:${conn.manager.orEmpty()}:${conn.id}",
             title = connectorTitle(conn, ownedConnectors, roster),
@@ -649,7 +654,7 @@ internal fun buildIntegrationCatalog(res: Resources, input: IntegrationCatalogIn
             group = group,
             capabilities = setOf(IntegrationCapability.Data),
             visual = IntegrationVisual.Connector,
-            destination = IntegrationDestination.Connector(conn.id, conn.manager),
+            destination = IntegrationDestination.Connector(conn.id, connOwner?.takeIf { it != roster?.defaultManagerId }),
         )
     }
 
@@ -673,6 +678,10 @@ internal data class IntegrationsUiState(
     val serverCatalog: CapabilityCatalog? = null,
     val serverCatalogManager: String? = null,
     val serverCatalogError: Throwable? = null,
+    val usesIntegrationsProjection: Boolean = false,
+    val projectionCatalog: IntegrationCatalog? = null,
+    val projectionManager: String? = null,
+    val projectionError: Throwable? = null,
     val channels: List<HubChannel> = emptyList(),
     val extensions: List<HubExtension> = emptyList(),
     val marketsAvailable: Boolean = false,
@@ -688,6 +697,7 @@ internal class IntegrationsListModel(
     private val connectorsApi: ConnectorsManagement?,
     private val assistantRepo: AssistantRepository?,
     private val capabilitiesApi: CapabilitiesCatalogApi? = null,
+    private val projectionApi: IntegrationsProjectionApi? = null,
 ) {
     private val mutable = MutableStateFlow(IntegrationsUiState())
     val state = mutable.asStateFlow()
@@ -711,6 +721,15 @@ internal class IntegrationsListModel(
             )
             return
         }
+        val useProjection = projectionApi != null && assistant.manager.supportsIntegrationsProjection()
+        if (useProjection) {
+            loadIntegrationsProjection(
+                managerId = assistant.id,
+                extensionsAvailable = extensionsAvailable,
+                refreshAssistant = refreshAssistant,
+            )
+            return
+        }
         loadLegacyCatalog(
             channelsAvailable = channelsAvailable,
             extensionsAvailable = extensionsAvailable,
@@ -718,6 +737,85 @@ internal class IntegrationsListModel(
             larkChats = larkChats,
             refreshAssistant = refreshAssistant,
         )
+    }
+
+    private suspend fun loadIntegrationsProjection(
+        managerId: String,
+        extensionsAvailable: Boolean,
+        refreshAssistant: Boolean,
+    ) {
+        val api = projectionApi ?: return
+        mutable.update { prev ->
+            val sameManager = prev.projectionManager == managerId && prev.usesIntegrationsProjection
+            prev.copy(
+                loading = true,
+                usesServerCapabilities = false,
+                serverCatalog = null,
+                serverCatalogManager = null,
+                serverCatalogError = null,
+                usesIntegrationsProjection = true,
+                projectionCatalog = if (sameManager) prev.projectionCatalog else null,
+                projectionManager = managerId,
+                projectionError = null,
+                partialError = false,
+            )
+        }
+        try {
+            coroutineScope {
+                val assistantJob = if (refreshAssistant && assistantRepo != null) {
+                    async { runCatching { assistantRepo.refresh() } }
+                } else null
+                val marketsJob = if (extensionsApi != null && extensionsAvailable) {
+                    async {
+                        try { extensionsApi.listing().markets }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { null }
+                    }
+                } else null
+                val projectionResult = runCatching {
+                    api.catalog(TaskManagerID(managerId))
+                }
+                assistantJob?.await()
+                val markets = marketsJob?.await()
+                projectionResult.fold(
+                    onSuccess = { catalog ->
+                        mutable.update { prev ->
+                            prev.copy(
+                                loading = false,
+                                loadedOnce = true,
+                                usesServerCapabilities = false,
+                                usesIntegrationsProjection = true,
+                                projectionCatalog = catalog,
+                                projectionManager = managerId,
+                                projectionError = null,
+                                marketsAvailable = markets ?: if (extensionsAvailable) prev.marketsAvailable else false,
+                                partialError = false,
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) throw error
+                        // Never silently fall back across managers or to legacy assembly on projection errors.
+                        mutable.update { prev ->
+                            prev.copy(
+                                loading = false,
+                                loadedOnce = true,
+                                usesServerCapabilities = false,
+                                usesIntegrationsProjection = true,
+                                projectionCatalog = null,
+                                projectionManager = managerId,
+                                projectionError = error,
+                                marketsAvailable = markets ?: if (extensionsAvailable) prev.marketsAvailable else false,
+                                partialError = false,
+                            )
+                        }
+                    },
+                )
+            }
+        } catch (e: CancellationException) {
+            mutable.update { it.copy(loading = false) }
+            throw e
+        }
     }
 
     private suspend fun loadServerCapabilities(
@@ -735,6 +833,10 @@ internal class IntegrationsListModel(
                 serverCatalog = if (sameManager) prev.serverCatalog else null,
                 serverCatalogManager = managerId,
                 serverCatalogError = null,
+                usesIntegrationsProjection = false,
+                projectionCatalog = null,
+                projectionManager = null,
+                projectionError = null,
                 partialError = false,
             )
         }
@@ -808,6 +910,10 @@ internal class IntegrationsListModel(
                 serverCatalog = null,
                 serverCatalogManager = null,
                 serverCatalogError = null,
+                usesIntegrationsProjection = false,
+                projectionCatalog = null,
+                projectionManager = null,
+                projectionError = null,
                 partialError = false,
             )
         }

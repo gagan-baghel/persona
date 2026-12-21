@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,35 +19,17 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
-// liveHub is the fake hub that keeps the live_calls messages it was handed.
-type liveHub struct {
-	*ringHub
-	lmu  sync.Mutex
-	msgs []assistantwire.LiveCallsChanged
-}
-
-func (h *liveHub) Broadcast(ctx context.Context, b Broadcast) {
-	var m assistantwire.LiveCallsChanged
-	if json.Unmarshal(b.Message, &m) == nil && m.Type == assistantwire.LiveCallsMessageTypeLiveCalls {
-		h.lmu.Lock()
-		h.msgs = append(h.msgs, m)
-		h.lmu.Unlock()
-	}
-	h.ringHub.Broadcast(ctx, b)
-}
-
-func (h *liveHub) told() []assistantwire.LiveCallsChanged {
-	h.lmu.Lock()
-	defer h.lmu.Unlock()
-	return slices.Clone(h.msgs)
+// liveCallsTold is the live_calls messages h was handed.
+func liveCallsTold(h *ringHub) []assistantwire.LiveCallsChanged {
+	h.rmu.Lock()
+	defer h.rmu.Unlock()
+	return slices.Clone(h.live)
 }
 
 // newLiveTest is a manager whose hub names device dev_phone "iPhone" (a phone) and knows no other.
-func newLiveTest(t *testing.T) (*callTest, *liveHub) {
+func newLiveTest(t *testing.T) (*callTest, *ringHub) {
 	t.Helper()
 	ct := newCallTest(t, true, nil)
-	h := &liveHub{ringHub: ct.hub}
-	setHub(ct.s, h)
 	ct.f.answerApp(assistantwire.AppDevices, assistantwire.DevicesDescribeMethod, func(params json.RawMessage) (any, error) {
 		var req assistantwire.DevicesDescribe
 		_ = json.Unmarshal(params, &req)
@@ -59,7 +40,7 @@ func newLiveTest(t *testing.T) (*callTest, *liveHub) {
 		return out, nil
 	})
 	t.Cleanup(ct.s.calls.StopSweep)
-	return ct, h
+	return ct, ct.hub
 }
 
 // liveRequest is a request as the hub relays it: headers by name (X-Persona-*).
@@ -125,7 +106,7 @@ func TestLiveReviewCall(t *testing.T) {
 	if calls := liveList(t, s); len(calls) != 0 {
 		t.Fatalf("calls after the end = %+v", calls)
 	}
-	if n := len(h.told()); n != 2 {
+	if n := len(liveCallsTold(h)); n != 2 {
 		t.Fatalf("live_calls told %d times, want 2 (answered, ended)", n)
 	}
 }
@@ -135,7 +116,7 @@ func TestLiveReviewCall(t *testing.T) {
 func TestLiveCallsMessageNamesTheEndedCalls(t *testing.T) {
 	ct, h := newLiveTest(t)
 	livecallsHost{ct.s, ct.s, ct.s}.BroadcastLiveCalls(context.Background(), "voice-a1")
-	if told := h.told(); len(told) != 1 || !slices.Equal(told[0].End, []assistantwire.LiveCallID{"voice-a1"}) {
+	if told := liveCallsTold(h); len(told) != 1 || !slices.Equal(told[0].End, []assistantwire.LiveCallID{"voice-a1"}) {
 		t.Fatalf("live_calls told %+v, want one naming voice-a1", told)
 	}
 }

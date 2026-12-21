@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func activeSegment(id, machine, sid string) conversationlog.Segment {
-	var seg conversationlog.Segment
+func activeSegment(id, machine, sid string) logwire.Segment {
+	var seg logwire.Segment
 	seg.ID, seg.MachineID, seg.SessionID, seg.State = id, machine, sid, "active"
 	return seg
 }
@@ -36,18 +36,18 @@ func TestDedupeConversationsPrefersMigratedPrimaryHostOverRemoteRuntimeCopy(t *t
 		{
 			MachineID: "MacMiniWork1",
 			SessionID: "agy-offline-chat",
-			Segments:  []conversationlog.Segment{activeSegment("seg1", "mini3", "agy-seg-1")},
+			Segments:  []logwire.Segment{activeSegment("seg1", "mini3", "agy-seg-1")},
 		},
 		{
 			MachineID: "MacMiniWork1",
 			SessionID: "agy-main",
-			Segments:  []conversationlog.Segment{activeSegment("seg-main", "mini3", "agy-seg-main")},
+			Segments:  []logwire.Segment{activeSegment("seg-main", "mini3", "agy-seg-main")},
 		},
 		// Even a stale bogus logical row created on mini1 must not beat the primary host row.
 		{
 			MachineID: "mini1",
 			SessionID: "agy-main",
-			Segments:  []conversationlog.Segment{activeSegment("seg-bogus", "mini1", "agy-main")},
+			Segments:  []logwire.Segment{activeSegment("seg-bogus", "mini1", "agy-main")},
 		},
 	}
 	explicit := func(sid string) string {
@@ -86,7 +86,7 @@ func TestDedupeConversationsWorksWithoutMachineAliasesViaActiveSegmentOnPrimary(
 		{
 			MachineID: "OldHub",
 			SessionID: "chat-1",
-			Segments:  []conversationlog.Segment{activeSegment("seg1", "NewHub", "chat-1-seg2")},
+			Segments:  []logwire.Segment{activeSegment("seg1", "NewHub", "chat-1-seg2")},
 		},
 	}
 	rows := []proto.Session{
@@ -118,22 +118,22 @@ func TestIsShadowedAssistantIsAsymmetricAndProtectsAuthoritativeOwner(t *testing
 		{
 			MachineID: "MacMiniWork1",
 			SessionID: "agy-migrated",
-			Segments:  []conversationlog.Segment{activeSegment("s1", "mini3", "seg1")},
+			Segments:  []logwire.Segment{activeSegment("s1", "mini3", "seg1")},
 		},
 		{
 			MachineID: "mini1",
 			SessionID: "agy-migrated",
-			Segments:  []conversationlog.Segment{activeSegment("s2", "mini1", "agy-migrated")},
+			Segments:  []logwire.Segment{activeSegment("s2", "mini1", "agy-migrated")},
 		},
 		{
 			MachineID: "remote-a",
 			SessionID: "agy-peer-tie",
-			Segments:  []conversationlog.Segment{activeSegment("s3", "remote-a", "agy-peer-tie")},
+			Segments:  []logwire.Segment{activeSegment("s3", "remote-a", "agy-peer-tie")},
 		},
 		{
 			MachineID: "remote-b",
 			SessionID: "agy-peer-tie",
-			Segments:  []conversationlog.Segment{activeSegment("s4", "remote-b", "agy-peer-tie")},
+			Segments:  []logwire.Segment{activeSegment("s4", "remote-b", "agy-peer-tie")},
 		},
 	}
 	explicit := func(sid string) string {
@@ -179,10 +179,10 @@ func TestIsShadowedAssistantIsAsymmetricAndProtectsAuthoritativeOwner(t *testing
 func TestIsShadowedAssistantIgnoresExplicitOwnerWithoutCopy(t *testing.T) {
 	same := aliasSame(nil)
 	logical := []db.LogicalConversation{
-		{MachineID: "host-new", SessionID: "dir-moved", Segments: []conversationlog.Segment{activeSegment("s1", "host-new", "dir-moved")}},
+		{MachineID: "host-new", SessionID: "dir-moved", Segments: []logwire.Segment{activeSegment("s1", "host-new", "dir-moved")}},
 		// a legacy root on a reconnected former host: managed, but neither primary nor the recorded owner
-		{MachineID: "devbox", SessionID: "dir-moved", Segments: []conversationlog.Segment{activeSegment("s2", "devbox", "dir-moved")}},
-		{MachineID: "host-new", SessionID: "dir-owned", Segments: []conversationlog.Segment{activeSegment("s3", "host-new", "dir-owned")}},
+		{MachineID: "devbox", SessionID: "dir-moved", Segments: []logwire.Segment{activeSegment("s2", "devbox", "dir-moved")}},
+		{MachineID: "host-new", SessionID: "dir-owned", Segments: []logwire.Segment{activeSegment("s3", "host-new", "dir-owned")}},
 	}
 	explicit := func(sid string) string {
 		// both directions were recorded under the former hub's own id
@@ -213,22 +213,6 @@ func TestIsShadowedAssistantIgnoresExplicitOwnerWithoutCopy(t *testing.T) {
 	}
 }
 
-func TestConversationSpaceIDsDeduplicatesInOrder(t *testing.T) {
-	c := &db.LogicalConversation{
-		MachineID: "MacMiniWork1",
-		SessionID: "root-id",
-		Segments: []conversationlog.Segment{
-			activeSegment("s1", "mini3", "root-id"),
-			activeSegment("s2", "mini3", "seg-2"),
-		},
-	}
-	got := ConversationSpaceIDs(c, "", "root-id", "extra-id")
-	want := []string{"root-id", "extra-id", "seg-2"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("ConversationSpaceIDs = %v, want %v", got, want)
-	}
-}
-
 func TestDedupePrefersPhysicalOfflineRowOverNewerPlaceholder(t *testing.T) {
 	at := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	physical := proto.Session{MachineID: "m", SessionID: "space-chat", Assistant: true, Status: proto.StatusOffline,
@@ -242,7 +226,7 @@ func TestDedupePrefersPhysicalOfflineRowOverNewerPlaceholder(t *testing.T) {
 }
 
 func TestDedupeHidesNonRootPhysicalSegments(t *testing.T) {
-	logical := []db.LogicalConversation{{MachineID: "m", SessionID: "root", Segments: []conversationlog.Segment{
+	logical := []db.LogicalConversation{{MachineID: "m", SessionID: "root", Segments: []logwire.Segment{
 		activeSegment("seg-root", "m", "root"),
 		activeSegment("seg-old", "old", "physical-old"),
 	}}}

@@ -98,3 +98,26 @@ func ParseWatchInstruction(raw string) (out outcome.Of[WatchInstruction, Fail]) 
 
 // Wire is the instruction as the wire carries it. Adapters only.
 func (i WatchInstruction) Wire() string { return i.watchInstruction }
+
+// WatchAckText is the fixed sentence a watch rule sends, as the owner, back into the Lark chat or topic it matched.
+// The zero WatchAckText is no automatic reply.
+type WatchAckText struct{ watchAckText string }
+
+func ParseWatchAckText(raw string) (out outcome.Of[WatchAckText, Fail]) {
+	text := strings.TrimSpace(raw)
+	switch {
+	case text == "":
+		return out.Ok(WatchAckText{})
+	case !utf8.ValidString(text):
+		return out.Err(wrong("watch.ack_text.encoding", "ackText.encoding"))
+	case utf8.RuneCountInString(text) > 200:
+		return out.Err(wrong("watch.ack_text.length", "ackText.length"))
+	case strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) }):
+		return out.Err(wrong("watch.ack_text.control", "ackText.control"))
+	case strings.Contains(strings.ToLower(text), "<at"):
+		return out.Err(wrong("watch.ack_text.mention", "ackText.mention"))
+	}
+	return out.Ok(WatchAckText{watchAckText: text})
+}
+
+func (a WatchAckText) Wire() string { return a.watchAckText }

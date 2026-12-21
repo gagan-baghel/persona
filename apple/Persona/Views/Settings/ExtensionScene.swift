@@ -42,7 +42,7 @@ struct ExtensionScene: View {
             .dynamicTypeSize(...Theme.interfaceLargestTypeSize)
             .task(id: ExtensionSceneInput(scene: scene, namespace: persistenceNamespace)) {
                 if model == nil || model?.componentKey != (scene.key ?? "") || model?.namespace != persistenceNamespace {
-                    model = ExtensionSceneModel(scene: scene, namespace: persistenceNamespace, keeps: controller != nil)
+                    model = ExtensionSceneModel(scene: scene, namespace: persistenceNamespace, keeps: !persistenceNamespace.isEmpty)
                 }
                 await model?.reload(scene)
             }
@@ -213,7 +213,7 @@ struct ExtensionScene: View {
     }
 
     private var persistenceNamespace: String {
-        guard let controller else { return "" }
+        guard let controller, controller.keepsComponentState else { return "" }
         let base: String
         if let page = controller as? ExtensionViewModel {
             base = page.graphPersistenceNamespace

@@ -23,24 +23,28 @@
           "type": "string",
           "description": "key from list"
         },
+        "grant_scope": {
+          "type": "boolean",
+          "description": "Guided mode only. On first boolean extension switch in a staged plan, request up to 8 more switches of this key here within 24h. Omit later."
+        },
         "scope": {
           "type": "string",
           "enum": [
             "device"
           ],
-          "description": "Preferences kept by a browser or desktop app."
+          "description": "Browser/desktop local preferences"
         },
         "target": {
           "type": "string",
-          "description": "The selected target ID from the device settings list."
+          "description": "Target ID from device list"
         },
         "category": {
           "type": "string",
-          "description": "list only: a category name shown in the list. Omit to search all categories."
+          "description": "list only: category name (omit for all)"
         },
         "query": {
           "type": "string",
-          "description": "list only: search by setting key, title, or description. Use more specific words to narrow a long list."
+          "description": "list only: search key, title, or description"
         },
         "value": {
           "type": [
@@ -52,7 +56,7 @@
             "array",
             "null"
           ],
-          "description": "new value, provider ID, or item"
+          "description": "value, provider ID, or item"
         },
         "id": {
           "type": "string",
@@ -96,7 +100,7 @@
             },
             "additionalProperties": false
           },
-          "description": "atomic batch changes in one card"
+          "description": "atomic batch (one card)"
         },
         "reason": {
           "type": "string"
@@ -133,24 +137,28 @@
           "type": "string",
           "description": "key from list"
         },
+        "grant_scope": {
+          "type": "boolean",
+          "description": "ガイド専用。段階計画の初回拡張切替で、この会話の同設定を24時間内に最大8回再切替する許可を申請。以降は省略。"
+        },
         "scope": {
           "type": "string",
           "enum": [
             "device"
           ],
-          "description": "ブラウザーやデスクトップアプリの設定。"
+          "description": "ブラウザー/デスクトップの端末設定"
         },
         "target": {
           "type": "string",
-          "description": "端末設定の一覧にある対象 ID。"
+          "description": "端末一覧の対象 ID"
         },
         "category": {
           "type": "string",
-          "description": "list のみ: 一覧に表示されたカテゴリ名。省略すると全カテゴリを検索します。"
+          "description": "list 用カテゴリ名（省略で全検索）"
         },
         "query": {
           "type": "string",
-          "description": "list のみ: 設定キーや名前、説明を検索するキーワード。結果が多いときはキーワードを追加してください。"
+          "description": "list 用検索語（キー/名前/説明）"
         },
         "value": {
           "type": [
@@ -162,7 +170,7 @@
             "array",
             "null"
           ],
-          "description": "new value, provider ID, or item"
+          "description": "value, provider ID, or item"
         },
         "id": {
           "type": "string",
@@ -206,7 +214,7 @@
             },
             "additionalProperties": false
           },
-          "description": "atomic batch changes in one card"
+          "description": "atomic batch (one card)"
         },
         "reason": {
           "type": "string"
@@ -243,24 +251,28 @@
           "type": "string",
           "description": "key from list"
         },
+        "grant_scope": {
+          "type": "boolean",
+          "description": "仅引导模式：分阶段首次切扩展开关时，请允此对话 24h 内再切同键 ≤8 次；后续省略"
+        },
         "scope": {
           "type": "string",
           "enum": [
             "device"
           ],
-          "description": "浏览器或桌面应用的本地设置。"
+          "description": "浏览器/桌面本地设置"
         },
         "target": {
           "type": "string",
-          "description": "从设备设置列表中选定的目标 ID。"
+          "description": "设备列表目标 ID"
         },
         "category": {
           "type": "string",
-          "description": "仅用于 list：使用列表中显示的分类名。省略时搜索所有分类。"
+          "description": "list 分类名，省略查全类"
         },
         "query": {
           "type": "string",
-          "description": "仅用于 list：按设置的键、名称或说明搜索。结果过多时可增加关键词。"
+          "description": "list 按键/名/说明搜索"
         },
         "value": {
           "type": [
@@ -272,7 +284,7 @@
             "array",
             "null"
           ],
-          "description": "new value, provider ID, or item"
+          "description": "value, provider ID, or item"
         },
         "id": {
           "type": "string",
@@ -316,7 +328,7 @@
             },
             "additionalProperties": false
           },
-          "description": "atomic batch changes in one card"
+          "description": "atomic batch (one card)"
         },
         "reason": {
           "type": "string"

@@ -3,6 +3,7 @@ package feed
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -43,6 +44,18 @@ const routineContributionNoticePrefix = "feed_routine_contributions_"
 type interactionRecorder interface {
 	InteractionRecord(ctx context.Context, id string) (*db.InteractionRecord, error)
 }
+
+// interactionPager is a store that pages the cards' history by time (db.DB); one without it answers errNoTable (the
+// root's fleet.go).
+type interactionPager interface {
+	InteractionsPage(ctx context.Context, q db.InteractionQuery) (db.InteractionPage, error)
+}
+
+// errNoTable is a store's answer for what it does not keep (the root's fleet.go).
+var errNoTable = errors.New("the store does not keep this")
+
+// roleExtension is assistantwire.RoleHeader's value for an extension's token (the root's handler.go).
+const roleExtension = "extension"
 
 // parseLeaderRef is the machine and session a task leader's ref names (the root's task_leader.go).
 func parseLeaderRef(ref string) (machine, session string, ok bool) {

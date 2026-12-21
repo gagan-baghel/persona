@@ -17,6 +17,12 @@ import { ResourceRow, Wire, ChatMessage, Decision, DecisionField, SessionLaunche
 import { LocalStore } from '../platform/LocalStore';
 import { MutationStore, MutationRecord } from './MutationStore';
 import type { PersonalTodoRequest } from '../core/PersonalTodos';
+import type { CallFirstStartOptions } from '../core/StarterCallCoordinator';
+import {
+  legacyPathForTaskPath,
+  mayRetryLegacyPrefix,
+  type RouteAbsenceEvidence
+} from './TaskRouteCompat';
 import type { UIPlacementPatch } from './UIPlacementsWire';
 
 const REPO_FEED_FULL_FEATURE: string = 'feed_full';
@@ -41,6 +47,23 @@ export interface HttpCallHeadersResponse {
   headers: Record<string, string>;
 }
 
+interface InFlightGetEntry {
+  readonly path: string;
+  readonly promise: Promise<string>;
+}
+
+function getHeadersSignature(headers: Record<string, string> | undefined): string {
+  if (!headers) return '';
+  const keys = Object.keys(headers).sort();
+  if (keys.length === 0) return '';
+  const parts: string[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    parts.push(k.toLowerCase() + ':' + (headers[k] || ''));
+  }
+  return parts.join('\n');
+}
+
 export class HubRepository {
   private activeTransport: HubTransport;
   get transport(): HubTransport { return this.activeTransport; }
@@ -51,6 +74,7 @@ export class HubRepository {
   private sessionRevision: string = '';
   private sessionSnapshot = new Map<string, ResourceRow>();
   private pagedRead?: Promise<ResourceRow[]>;
+  private inFlightGets: Map<string, InFlightGetEntry> = new Map<string, InFlightGetEntry>();
   constructor(config: EndpointConfig, local?: LocalStore, changed: () => void = () => {}, defaultOwner: string = config.managerId,
     transport?: HubTransport) {
     this.activeTransport = transport || new HubTransport(config); this.owner = config.managerId; this.changed = changed; this.defaultOwner = defaultOwner;
@@ -60,7 +84,30 @@ export class HubRepository {
   replaceTransport(transport: HubTransport): void {
     const previous = this.activeTransport;
     this.activeTransport = transport;
+    this.invalidateInFlightGets('');
     previous.close();
+  }
+
+  /**
+   * Detach matching in-flight GET dedupe entries so post-push refetches issue fresh reads
+   * instead of coalescing onto pre-push requests (#34614). Existing waiters keep their own promise.
+   */
+  invalidateInFlightGets(prefix: string = ''): void {
+    const clean = (prefix || '').trim();
+    if (!clean) {
+      this.inFlightGets.clear();
+      return;
+    }
+    const drop: string[] = [];
+    this.inFlightGets.forEach((entry: InFlightGetEntry, key: string) => {
+      const p = entry.path;
+      if (p === clean || p.startsWith(clean + '/') || p.startsWith(clean + '?')) {
+        drop.push(key);
+      }
+    });
+    for (let i = 0; i < drop.length; i++) {
+      this.inFlightGets.delete(drop[i]);
+    }
   }
   publicUIPlacements(view: string): Promise<Record<string, Object>> {
     return this.call(publicPlacementPath(view));
@@ -133,6 +180,66 @@ export class HubRepository {
     return new HttpFailure(0, 'result_unknown', true);
   }
 
+  /**
+   * Wave 1 (#34278): send a `/tasks` twin first and, only on a verified pre-handler route absence
+   * (an N-1 Hub that never registered the twin), retry the identical request once at its legacy
+   * `/todos` path. Handler-level business 404/405/501 errors never replay a write.
+   *
+   * The fallback is applied at the transport boundary so both the journaled and non-journaled call
+   * paths keep one mutation record for the request actually sent.
+   */
+  private async requestWithLegacyTwin(
+    path: string,
+    method: string,
+    payload: string,
+    op: string,
+    messageRequestBytes: number | undefined,
+    timeout: number | undefined,
+    headers: Record<string, string> | undefined
+  ): Promise<string> {
+    const verb = (method || 'GET').toUpperCase();
+    const isTaskFamily = (p: string): boolean =>
+      p === '/api/v1/tasks' || p.startsWith('/api/v1/tasks/') || p.startsWith('/api/v1/tasks?') ||
+      p === '/api/v1/todos' || p.startsWith('/api/v1/todos/') || p.startsWith('/api/v1/todos?');
+    const isDedupeGet = verb === 'GET' && isTaskFamily(path);
+    const dedupeKey = isDedupeGet ? (verb + '\n' + path + '\n' + getHeadersSignature(headers)) : '';
+    if (dedupeKey) {
+      const existing = this.inFlightGets.get(dedupeKey);
+      if (existing) return existing.promise;
+    }
+    const exec = async (): Promise<string> => {
+      let responseText: string;
+      try {
+        responseText = await this.transport.request(path, method, payload, op, messageRequestBytes, timeout, headers);
+      } catch (error) {
+        const evidence = error instanceof HttpFailure ? error as Object as RouteAbsenceEvidence : undefined;
+        const legacyPath = legacyPathForTaskPath(path, method);
+        if (!evidence || !legacyPath || !mayRetryLegacyPrefix(method, evidence)) {
+          if (error instanceof Error) {
+            throw error;
+          }
+          throw HttpFailure.requestFailed(String(error));
+        }
+        responseText = await this.transport.request(legacyPath, method, payload, op, messageRequestBytes, timeout, headers);
+      }
+      if (verb !== 'GET' && verb !== 'HEAD' && isTaskFamily(path)) {
+        this.invalidateInFlightGets('/api/v1/tasks');
+        this.invalidateInFlightGets('/api/v1/todos');
+      }
+      return responseText;
+    };
+    if (!dedupeKey) return exec();
+    const entry: InFlightGetEntry = { path, promise: exec() };
+    this.inFlightGets.set(dedupeKey, entry);
+    try {
+      return await entry.promise;
+    } finally {
+      if (this.inFlightGets.get(dedupeKey) === entry) {
+        this.inFlightGets.delete(dedupeKey);
+      }
+    }
+  }
+
   async call(path: string, method: string = 'GET', body: Record<string, Object> = {}, op: string = '', admit?: () => boolean, completedAsAck: boolean = false,
     acknowledged?: (result: Record<string, Object>) => boolean, emptyRequest: boolean = false,
     messageRequestBytes?: number, extraHeaders?: Record<string, string>, customTimeout?: number): Promise<Record<string, Object>> {
@@ -148,7 +255,7 @@ export class HubRepository {
       if (admit && !admit()) throw new HttpFailure(0, 'request_updated', false);
       let result: Record<string, Object>;
       try {
-        result = Wire.parse(await this.transport.request(path, method, payload, op, messageRequestBytes, timeout, extraHeaders));
+        result = Wire.parse(await this.requestWithLegacyTwin(path, method, payload, op, messageRequestBytes, timeout, extraHeaders));
       } catch (error) {
         if (error instanceof HttpFailure && error.status !== 409) throw error;
         const normalized = this.propagateCallFailure(error as Object);
@@ -170,7 +277,7 @@ export class HubRepository {
     let pendingReceipt = false;
     try {
       if (admit && !admit()) { await this.mutations.finish(record, 'failed'); throw new HttpFailure(0, 'request_updated', false); }
-      const result = Wire.parse(await this.transport.request(path, method, payload, record.id, messageRequestBytes, timeout, extraHeaders));
+      const result = Wire.parse(await this.requestWithLegacyTwin(path, method, payload, record.id, messageRequestBytes, timeout, extraHeaders));
       const state = Wire.text(result, 'state');
       if (state === 'pending' || state === 'unknown' || Wire.text(result, 'delivered') === 'unknown') {
         pendingReceipt = state === 'pending'; await this.mutations.finish(record, pendingReceipt ? 'pending' : 'unknown');
@@ -196,12 +303,29 @@ export class HubRepository {
     const verb = method.toUpperCase();
     const payload = verb === 'GET' || !Object.keys(body).length ? '' : JSON.stringify(body);
     if (verb === 'GET' && typeof this.transport.requestWithResponse === 'function') {
-      const res = await this.transport.requestWithResponse(path, verb, payload, op, allowNotModified, undefined, extraHeaders);
-      return {
-        status: res.status,
-        data: res.status === 304 ? {} : Wire.parse(res.body),
-        headers: res.headers
-      };
+      try {
+        const res = await this.transport.requestWithResponse(path, verb, payload, op, allowNotModified, undefined, extraHeaders);
+        return {
+          status: res.status,
+          data: res.status === 304 ? {} : Wire.parse(res.body),
+          headers: res.headers
+        };
+      } catch (error) {
+        const evidence = error instanceof HttpFailure ? error as Object as RouteAbsenceEvidence : undefined;
+        const legacyPath = legacyPathForTaskPath(path, verb);
+        if (!evidence || !legacyPath || !mayRetryLegacyPrefix(verb, evidence)) {
+          if (error instanceof Error) {
+            throw error;
+          }
+          throw HttpFailure.requestFailed(String(error));
+        }
+        const res = await this.transport.requestWithResponse(legacyPath, verb, payload, op, allowNotModified, undefined, extraHeaders);
+        return {
+          status: res.status,
+          data: res.status === 304 ? {} : Wire.parse(res.body),
+          headers: res.headers
+        };
+      }
     }
     const data = await this.call(path, verb, body, op, undefined, false, undefined, false, undefined, extraHeaders);
     return { status: 200, data, headers: {} };
@@ -336,11 +460,28 @@ export class HubRepository {
     rows.forEach((row: ResourceRow) => row.path = kind); return rows;
   }
   async conversations(): Promise<ResourceRow[]> { return this.list('/api/v1/assistant', 'conversations', 'conversation'); }
-  async newConversation(main: boolean, op: string, machineId: string = ''): Promise<ResourceRow> {
+  async newConversation(
+    main: boolean,
+    op: string,
+    machineId: string = '',
+    options?: CallFirstStartOptions
+  ): Promise<ResourceRow> {
+    const cleanMachine = (options?.machineId || machineId || '').trim();
     const body = Wire.payload(['main', 'prompt'], [main, '']);
-    const cleanMachine = (machineId || '').trim();
     if (cleanMachine) body['machine_id'] = cleanMachine;
-    const data = await this.call('/api/v1/assistant/conversations', 'POST', body, op);
+    const launcher = (options?.launcher || '').trim();
+    if (launcher) body['launcher'] = launcher;
+    const modelName = (options?.model || '').trim();
+    if (modelName) body['model'] = modelName;
+    const effort = (options?.effort || '').trim();
+    if (effort) body['effort'] = effort;
+    const tier = (options?.serviceTier || '').trim();
+    if (tier) body['service_tier'] = tier;
+    const defer = (options?.deferStartId || '').trim();
+    const path = defer
+      ? '/api/v1/assistant/conversations?defer_start=' + segment(defer)
+      : '/api/v1/assistant/conversations';
+    const data = await this.call(path, 'POST', body, op);
     const row = ResourceRow.from(Wire.object(data, 'session'), 'conversation');
     if (cleanMachine && !row.machine) row.machine = cleanMachine;
     row.session = row.id; row.manager = this.owner; return row;
@@ -380,13 +521,22 @@ export class HubRepository {
     const body = Wire.payload(['title'], [title]);
     body[row.kind === 'todo' ? 'notes' : 'content'] = content;
     if (done !== undefined) body['done'] = done;
-    const root = row.kind === 'todo' ? '/todos' : '/knowledge/items';
-    await this.call('/api/v1' + root + (row.id ? '/' + segment(row.id) : '') + '?manager=' + segment(row.manager), row.id ? 'PATCH' : 'POST', body);
+    const managerQuery = '?manager=' + segment(row.manager);
+    if (row.id) {
+      // Existing-item edit shares the identical handler at /tasks/{id} (Core write API); the
+      // caller ignores the ack and re-reads the wide list. The ack envelope difference
+      // ({task} vs {todo}) is harmless here; the repo retries /todos on an N-1 route absence.
+      await this.call('/api/v1/tasks/' + segment(row.id) + managerQuery, 'PATCH', body);
+      return;
+    }
+    // Creation stays on /todos: POST /tasks forces item_type=task, while ResourcePage can create
+    // personal-classified to-dos whose classification the wide create preserves until PR-2.
+    await this.call('/api/v1/todos' + managerQuery, 'POST', body);
   }
   async remove(row: ResourceRow): Promise<void> {
     if (row.kind !== 'todo') throw new Error('unsupported');
-    const root = '/todos/';
-    await this.call('/api/v1' + root + segment(row.id) + '?manager=' + segment(row.manager), 'DELETE');
+    // DELETE /tasks/{id} returns {"ok":true} like the legacy route; the caller re-reads the list.
+    await this.call('/api/v1/tasks/' + segment(row.id) + '?manager=' + segment(row.manager), 'DELETE');
   }
   async feed(row: ResourceRow): Promise<Record<string, Object>> {
     return this.call('/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session || row.id) + '/items?lines=80&fold_work=1&lazy_images=1');
@@ -411,7 +561,7 @@ export class HubRepository {
     return this.call(path, 'GET', {}, '', admit);
   }
   async send(row: ResourceRow, text: string, op: string, context: string, images: Object[] = [], admit?: () => boolean, messageRequestBytes?: number,
-    editGroupId: string = '', reuseImagesFromItemId: string = '', clearDraft: string = '', applySwitch: boolean = false): Promise<Record<string, Object>> {
+    editGroupId: string = '', reuseImagesFromItemId: string = '', clearDraft: string = '', applySwitch: boolean = false, steer?: boolean): Promise<Record<string, Object>> {
     const sid = row.session || row.id;
     if (sid.includes('@') || Wire.bool(row.data(), 'is_subagent') || Wire.text(row.data(), 'source_kind') === 'subagent_transcript') {
       throw new HttpFailure(409, 'subagent_read_only');
@@ -422,6 +572,7 @@ export class HubRepository {
     if (reuseImagesFromItemId) body['reuse_images_from_item_id'] = reuseImagesFromItemId;
     if (clearDraft) body['clear_draft'] = clearDraft;
     if (applySwitch) body['apply_switch'] = true;
+    if (typeof steer === 'boolean') body['steer'] = steer;
     return this.call('/api/v1/sessions/' + segment(row.machine) + '/' + segment(sid) + '/messages', 'POST', body, op, admit, true, undefined, false, messageRequestBytes, undefined, applySwitch ? HUB_SWITCH_SEND_WAIT_MS : undefined);
   }
   async gitReview(machine: string, cwd: string, paths: readonly string[] = [], admit?: () => boolean): Promise<Record<string, Object>> {

@@ -77,7 +77,7 @@ func (s *Service) touch() string { return os.Getenv("PERSONA_COMPONENT_SCAFFOLD_
 
 def scaffold(*args, root):
     return subprocess.run([sys.executable, "-B", str(SCRIPT), *args, "--root", str(root)], capture_output=True,
-                          text=True, timeout=120)
+                          encoding="utf-8", timeout=120)
 
 
 def seeded(work):
@@ -134,14 +134,14 @@ class GenerateTests(unittest.TestCase):
             done = scaffold(*GOLDEN_ARGS, root=root)
             self.assertEqual(done.returncode, 0, done.stderr)
             # The package is classified as core, sorted among the assistant's other components.
-            text = (root / CLASSIFICATION).read_text()
+            text = (root / CLASSIFICATION).read_text(encoding="utf-8")
             lines = [l for l in text.splitlines() if l.startswith("go " + ASSISTANT)]
             at = lines.index(f"go {ASSISTANT}/sample core")
             self.assertEqual(added_lines(done.stdout, CLASSIFICATION), [lines[at]])
             self.assertEqual(sorted(lines[at - 1:at + 2]), lines[at - 1:at + 2], lines[at - 1:at + 2])
             self.assertEqual(mc.classify(f"{ASSISTANT}/sample", "go", mc.parse(text)[1])[0], mc.CORE)
             # The field is the last of type Service struct, its import sorted with the other components'.
-            service = (root / SERVICE).read_text().splitlines()
+            service = (root / SERVICE).read_text(encoding="utf-8").splitlines()
             added = added_lines(done.stdout, SERVICE)
             imports = [l for l in service if l.startswith('\t"github.com/nwverse/persona/server/internal/assistant/')]
             self.assertEqual(sorted(imports), imports)
@@ -154,7 +154,7 @@ class GenerateTests(unittest.TestCase):
             self.assertEqual(service[end - len(field):end], ["\t" + l for l in field])
             self.assertLess(start, end - len(field))
             # The hooks row is the newest component's, last in componentHooks, and counts the hooks there are: none.
-            rows = (root / COMPONENTS).read_text().split("}{\n")[1].split("\n}\n")[0].splitlines()
+            rows = (root / COMPONENTS).read_text(encoding="utf-8").split("}{\n")[1].split("\n}\n")[0].splitlines()
             # The report shows the row without the padding gofmt aligns its comment with (new_component.py's shown).
             self.assertEqual(re.sub(r" {2,}//", " //", rows[-1]), "\t" + added_lines(done.stdout, COMPONENTS)[0])
             self.assertIn('{"internal/assistant/sample/hooks.go", 0}', rows[-1])
@@ -189,7 +189,7 @@ class GenerateTests(unittest.TestCase):
             # A root file naming what an adapter, a Service field and an accessor of those names would collide with.
             (root / ASSISTANT / "taken.go").write_text(
                 "package assistant\n\ntype takenHost struct{}\n\ntype book struct {\n"
-                "\tkeptComponent int\n}\n\nfunc (s *Service) held() int { return 0 }\n")
+                "\tkeptComponent int\n}\n\nfunc (s *Service) held() int { return 0 }\n", encoding="utf-8", newline="\n")
             before = files_under(root)
             for args, says in cases.items():
                 done = scaffold(*args, "--doc", "is refused", root=root)
@@ -214,7 +214,7 @@ class GenerateTests(unittest.TestCase):
             self.assertEqual(files_under(root), before)
 
     def test_the_help_says_what_each_flag_writes(self):
-        helped = subprocess.run([sys.executable, "-B", str(SCRIPT), "--help"], capture_output=True, text=True,
+        helped = subprocess.run([sys.executable, "-B", str(SCRIPT), "--help"], capture_output=True, encoding="utf-8",
                                 timeout=60)
         self.assertEqual(helped.returncode, 0, helped.stderr)
         for said in ("--doc", "--hooks", "--root", "<name>_wire.go", "host.go", "//persona:layer application",
@@ -232,7 +232,8 @@ def go_env():
 
 
 def go(*args, timeout=600):
-    return subprocess.run(["go", *args], cwd=SERVER, env=go_env(), capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(["go", *args], cwd=SERVER, env=go_env(), capture_output=True, encoding="utf-8",
+                          timeout=timeout)
 
 
 @unittest.skipUnless(shutil.which("go") and (ROOT / ".git").exists(), "needs go and this repository")
@@ -279,7 +280,7 @@ class BuildTests(unittest.TestCase):
         assert not left, f"the probe left {left} behind"
 
     def test_what_it_wrote_is_formatted(self):
-        listed = subprocess.run(["gofmt", "-l", str(self.dir), str(self.wire)], capture_output=True, text=True,
+        listed = subprocess.run(["gofmt", "-l", str(self.dir), str(self.wire)], capture_output=True, encoding="utf-8",
                                 timeout=120)
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual(listed.stdout.split(), [])
@@ -294,11 +295,12 @@ class BuildTests(unittest.TestCase):
 
     def test_the_roots_half_type_checks_on_the_field_it_added(self):
         self.stub.mkdir(exist_ok=True)
-        text = self.wire.read_text()
+        text = self.wire.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("package assistant\n"), text[:40])
-        (self.stub / "wire.go").write_text(text.replace("package assistant\n", f"package {PROBE}wire\n", 1))
+        (self.stub / "wire.go").write_text(text.replace("package assistant\n", f"package {PROBE}wire\n", 1),
+                                           encoding="utf-8", newline="\n")
         (self.stub / "service.go").write_text(STUB % {
-            "probe": PROBE, "field": "".join("\t" + l + "\n" for l in self.field)})
+            "probe": PROBE, "field": "".join("\t" + l + "\n" for l in self.field)}, encoding="utf-8", newline="\n")
         built = go("build", f"./internal/assistant/{PROBE}wire/")
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
         shutil.rmtree(self.stub)

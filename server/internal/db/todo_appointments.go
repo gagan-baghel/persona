@@ -20,6 +20,7 @@ type AppointmentRevision struct {
 	BuiltinPredecessor bool
 	UpdatedAt          time.Time
 	TrustedBuiltin     bool
+	FreshOfficial      bool
 }
 
 type appointmentScope struct {
@@ -77,24 +78,30 @@ type TodoAppointment struct {
 
 func (database *DB) Appointment(ctx context.Context, owner assistantwire.AppointmentInstallation, ref wire.AppointmentRef) (TodoAppointment, error) {
 	row := TodoAppointment{Owner: owner, Ref: ref}
-	var legacy bool
+	// Phase A writes both copies together. Only the expected personal reminder
+	// can supply an N-1 edit. Compare revisions for equality, never clock order.
+	// At the same revision a known projection can prove a change by value.
+	// An unmarked pair must agree before we adopt it. Otherwise keep the
+	// booking for inspection and leave the call lock without a verified ID.
+	var standalone, reconcile bool
 	read := func() error {
-		return database.QueryRow(ctx, `SELECT binding, approval_id, COALESCE(todo_id,''), title, due_at,
-			COALESCE(updated_at, installed_at), done_at IS NOT NULL, updated_at IS NULL
-			FROM todo_appointments WHERE installation=$1 AND installed_at=$2 AND external_ref=$3`, owner.StorageID, owner.InstalledAt, ref).
-			Scan(&row.Binding, &row.Approval, &row.TodoID, &row.Title, &row.DueAt, &row.UpdatedAt, &row.Done, &legacy)
+		return database.QueryRow(ctx, `SELECT a.binding, a.approval_id, COALESCE(t.id,''), a.title, a.due_at,
+			COALESCE(a.updated_at, a.installed_at), a.done_at IS NOT NULL,
+			a.todo_id IS NULL AND a.projected_todo_id IS NOT DISTINCT FROM '',
+			CASE WHEN a.todo_id IS NULL THEN COALESCE(a.projected_todo_id,'') <> ''
+				AND (a.due_at IS NOT NULL OR a.done_at IS NOT NULL)
+			WHEN t.id IS NULL THEN false
+			WHEN a.updated_at IS DISTINCT FROM t.updated_at THEN true
+			WHEN a.projected_todo_id IS NULL THEN (a.title,a.due_at,a.done_at) IS NOT DISTINCT FROM (t.title,t.due_at,t.done_at)
+			ELSE (a.title,a.due_at,a.done_at) IS DISTINCT FROM (t.title,t.due_at,t.done_at) END
+			FROM todo_appointments a LEFT JOIN todos t ON t.id=a.todo_id AND t.item_type='personal' AND t.origin=''
+				AND (a.projected_todo_id IS NULL OR a.projected_todo_id=t.id)
+			WHERE a.installation=$1 AND a.installed_at=$2 AND a.external_ref=$3`, owner.StorageID, owner.InstalledAt, ref).
+			Scan(&row.Binding, &row.Approval, &row.TodoID, &row.Title, &row.DueAt, &row.UpdatedAt, &row.Done, &standalone, &reconcile)
 	}
 	err := read()
-	if err == nil && legacy && row.TodoID != "" {
-		err = database.Transaction(ctx, func(tx pgx.Tx) error {
-			if err := fenceAppointmentTx(ctx, tx, owner); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `UPDATE todo_appointments a SET title=t.title, due_at=t.due_at,
-				done_at=t.done_at, updated_at=t.updated_at FROM todos t WHERE a.binding=$1 AND a.updated_at IS NULL
-				AND t.id=a.todo_id AND t.item_type='personal' AND t.origin=''`, row.Binding)
-			return err
-		})
+	if err == nil && reconcile {
+		err = database.reconcileAppointment(ctx, row)
 		if err == nil {
 			err = read()
 		}
@@ -102,20 +109,56 @@ func (database *DB) Appointment(ctx context.Context, owner assistantwire.Appoint
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TodoAppointment{Owner: owner, Ref: ref}, nil
 	}
+	if row.TodoID == "" && !standalone {
+		// A pre-marker orphan and a broken link cannot authorize a call.
+		// Keep the original fields in storage for diagnosis.
+		row.DueAt, row.Done = nil, false
+	}
 	if row.DueAt == nil && !row.Done {
 		row.TodoID = ""
 	}
 	return row, err
 }
 
+func (database *DB) reconcileAppointment(ctx context.Context, row TodoAppointment) error {
+	lease := database.WriterLease()
+	return database.Transaction(ctx, func(tx pgx.Tx) error {
+		if err := database.checkWriterLeaseTx(ctx, tx, lease); err != nil {
+			return err
+		}
+		if err := fenceAppointmentTx(ctx, tx, row.Owner); err != nil {
+			return err
+		}
+		if row.TodoID == "" {
+			_, err := tx.Exec(ctx, `UPDATE todo_appointments SET due_at=NULL, done_at=NULL, updated_at=clock_timestamp()
+				WHERE binding=$1 AND todo_id IS NULL AND projected_todo_id <> ''
+				AND (due_at IS NOT NULL OR done_at IS NOT NULL)`, row.Binding)
+			return err
+		}
+		// Lock in the same order as an owner edit. Read the reminder in a fresh
+		// statement after any wait so an intervening edit cannot be undone.
+		tag, err := tx.Exec(ctx, `SELECT 1 FROM todo_appointments WHERE binding=$1 AND todo_id=$2
+			AND (projected_todo_id IS NULL OR projected_todo_id=todo_id) FOR UPDATE`, row.Binding, row.TodoID)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		todo, err := getTodo(ctx, tx, row.TodoID, true)
+		if err != nil {
+			return err
+		}
+		return syncTodoAppointmentTx(ctx, tx, todo)
+	})
+}
+
 func (database *DB) AppointmentConflicts(ctx context.Context, except wire.AppointmentBinding, start, end time.Time) ([]time.Time, error) {
 	var times []time.Time
 	err := database.QueryRow(ctx, `SELECT ARRAY(
-		SELECT due_at FROM todo_appointments WHERE done_at IS NULL AND due_at >= $1 AND due_at < $2 AND binding <> $3
+		SELECT due_at FROM todo_appointments WHERE todo_id IS NULL AND projected_todo_id=''
+			AND done_at IS NULL AND due_at >= $1 AND due_at < $2 AND binding <> $3
 		UNION
 		SELECT due_at FROM todos t WHERE done_at IS NULL AND due_at >= $1 AND due_at < $2
 		AND NOT EXISTS (SELECT FROM todo_appointments a WHERE a.todo_id=t.id AND t.item_type='personal' AND t.origin=''
-			AND (a.updated_at IS NOT NULL OR a.binding=$3)) ORDER BY due_at)`, start, end, except).Scan(&times)
+			AND a.binding=$3 AND (a.projected_todo_id IS NULL OR a.projected_todo_id=t.id)) ORDER BY due_at)`, start, end, except).Scan(&times)
 	return times, err
 }
 
@@ -123,8 +166,8 @@ func CreateAppointmentTx(ctx context.Context, tx pgx.Tx, row TodoAppointment) er
 	if err := fenceAppointmentTx(ctx, tx, row.Owner); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO todo_appointments (installation, installed_at, external_ref, binding, approval_id, title, due_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`, row.Owner.StorageID, row.Owner.InstalledAt,
+	tag, err := tx.Exec(ctx, `INSERT INTO todo_appointments (installation, installed_at, external_ref, binding, approval_id, title, due_at, updated_at, projected_todo_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'') ON CONFLICT DO NOTHING`, row.Owner.StorageID, row.Owner.InstalledAt,
 		row.Ref, row.Binding, row.Approval, row.Title, row.DueAt, row.UpdatedAt)
 	if err != nil {
 		return err
@@ -197,7 +240,7 @@ func lockAppointmentStateTx(ctx context.Context, tx pgx.Tx, expected TodoAppoint
 	var matched bool
 	err := tx.QueryRow(ctx, `SELECT true FROM todo_appointments WHERE installation=$1 AND installed_at=$2
 		AND external_ref=$3 AND binding=$4 AND COALESCE(todo_id,'')=$5 AND approval_id=$6 AND due_at=$7
-		AND updated_at=$8 AND done_at IS NULL FOR UPDATE`, expected.Owner.StorageID, expected.Owner.InstalledAt,
+		AND projected_todo_id=$5 AND updated_at=$8 AND done_at IS NULL FOR UPDATE`, expected.Owner.StorageID, expected.Owner.InstalledAt,
 		expected.Ref, expected.Binding, expected.TodoID, expected.Approval, expected.DueAt, expected.UpdatedAt).Scan(&matched)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAppointmentChanged
@@ -234,7 +277,8 @@ func syncTodoAppointmentTx(ctx context.Context, tx pgx.Tx, row *TodoRow) error {
 	if row.ItemType != ItemTypePersonal || row.Origin != "" {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE todo_appointments SET title=$2, due_at=$3, done_at=$4, updated_at=$5 WHERE todo_id=$1`,
+	_, err := tx.Exec(ctx, `UPDATE todo_appointments SET title=$2, due_at=$3, done_at=$4, updated_at=$5,
+		projected_todo_id=todo_id WHERE todo_id=$1 AND (projected_todo_id IS NULL OR projected_todo_id=todo_id)`,
 		row.ID, row.Title, row.DueAt, row.DoneAt, row.UpdatedAt)
 	return err
 }

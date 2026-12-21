@@ -21,14 +21,14 @@ vi.mock("../../lib/store", async (original) => {
   };
 });
 
-import { clearTaskCache, taskID, taskManagerID, type TaskDetailsResponse } from "../../features/tasks";
+import { clearTaskCache, getCachedTaskDetail, taskID, taskManagerID, type TaskDetailsResponse } from "../../features/tasks";
 import { stateName } from "../../lib/state-labels";
 import { applyCompleteSessions, getState, reset } from "../../lib/store";
 import type { TodoAgent } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { setRoster } from "../../lib/managers";
-import { TASK_ROW_HOVER_DWELL_MS, taskRowHover, TaskRowHoverHost } from "./TaskRowHover";
+import { prefetchTaskDetail, TASK_ROW_HOVER_DWELL_MS, taskRowHover, TaskRowHoverHost } from "./TaskRowHover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -178,5 +178,51 @@ describe("the task row hover card", () => {
     enter(row("without"));
     await dwell();
     expect(card()).not.toBeNull();
+  });
+
+  it("prefetchTaskDetail warms detail and timeline in parallel and skips redundant fetches while fresh", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.endsWith("/timeline")) {
+          return Promise.resolve(new Response(JSON.stringify({ id: "todo_a", manager: "assistant", events: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({
+          task: {
+            id: taskID("todo_a"),
+            manager: taskManagerID("assistant"),
+            title: "Plan the offsite",
+            phase: "open",
+            updated_at: AT,
+            agents: [],
+          },
+          criteria: [],
+          rounds: [],
+          decisions: [],
+          links: [],
+          gates: [],
+          handoffs: [],
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+
+    prefetchTaskDetail({ id: "todo_a", manager: "assistant" });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(urls.some((u) => u.endsWith("/tasks/todo_a"))).toBe(true);
+    expect(urls.some((u) => u.endsWith("/tasks/todo_a/timeline"))).toBe(true);
+    const cached = getCachedTaskDetail("assistant", "todo_a");
+    expect(cached?.detail.task.title).toBe("Plan the offsite");
+    expect(cached?.timeline?.events).toEqual([]);
+
+    const beforeCount = urls.length;
+    prefetchTaskDetail({ id: "todo_a", manager: "assistant" });
+    await act(async () => { await Promise.resolve(); });
+    expect(urls.length).toBe(beforeCount);
   });
 });

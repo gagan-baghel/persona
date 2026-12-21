@@ -291,11 +291,11 @@ func TestFeishuTodoReminderStopsObsoleteOccurrence(t *testing.T) {
 }
 
 type todoRetrySourceHub struct {
-	Hub
+	Hub  Hub
 	down atomic.Bool
 }
 
-func (h *todoRetrySourceHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *todoRetrySourceHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionGet && h.down.Load() {
 		return nil, errors.New("synthetic source node disconnected")
 	}
@@ -309,7 +309,7 @@ func TestFeishuTodoReminderRetryAuthority(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			f, s, _ := todoReminderHub(t)
 			source := &todoRetrySourceHub{Hub: f}
-			s.hub = source
+			s.hub = &hubOver{Hub: f, deviceCall: source.deviceCall}
 			s.larkModule().WorkbenchOn(FeishuFeatures{Workbench: true}, true) // unrelated standing-card loop stays outside the virtual clock
 			synctest.Test(t, func(t *testing.T) {
 				changed := false

@@ -243,6 +243,14 @@
         "timeout_s": {
           "type": "integer"
         },
+        "max_wait_s": {
+          "type": "integer",
+          "description": "Independent stall bound in seconds, shorter than until; 0 means the hub default, -1 disables the max-wait guard for this watch."
+        },
+        "stall_after_s": {
+          "type": "integer",
+          "description": "Same output-hash limit in seconds before an unchanged-reading stall; 0 means the hub default, -1 disables the no-change guard for this watch."
+        },
         "trigger": {
           "$ref": "#/$defs/TodoWaitWatchTrigger"
         },

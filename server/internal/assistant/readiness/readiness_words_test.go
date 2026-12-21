@@ -45,6 +45,36 @@ func TestImageLimitReadinessDoesNotBlock(t *testing.T) {
 	}
 }
 
+func TestMediaBudgetExceededReadinessDoesNotBlock(t *testing.T) {
+	checkChatRecovery(t, proto.TurnErrorMediaBudgetExceeded)
+}
+
+func TestContextStalledReadinessDoesNotBlock(t *testing.T) {
+	checkChatRecovery(t, proto.TurnErrorContextStalled)
+}
+
+func checkChatRecovery(t *testing.T, code string) {
+	t.Helper()
+	if Blocks(ReadinessStep{State: StepProblem, Code: code}) {
+		t.Fatalf("%s must not hold the main conversation in setup mode", code)
+	}
+	s := New(nil)
+	titles := map[string]bool{}
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		st := s.readinessStep(lang, StepModel, StepProblem, code, "mac", "agy", "")
+		if st.Title == "" || strings.Contains(st.Title, code) || st.Detail == "" || strings.Contains(st.Detail, code) {
+			t.Errorf("%s: missing localization: %q / %q", lang, st.Title, st.Detail)
+		}
+		if st.Action != nil {
+			t.Errorf("%s: unexpected model-setup action %+v", lang, st.Action)
+		}
+		titles[st.Title] = true
+	}
+	if len(titles) != 3 {
+		t.Errorf("expected distinct localized titles in en/zh-Hans/ja, got %v", titles)
+	}
+}
+
 // context_too_long mirrors images_too_large in readiness: the StepProblem does not block setup, the localized step
 // has real copy in every language and no model-settings action.
 func TestContextTooLongReadinessDoesNotBlock(t *testing.T) {

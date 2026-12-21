@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -23,7 +25,7 @@ func TestAssistantOverlongLineStopsTheProcess(t *testing.T) {
 	}
 	defer n.stopAssistant(id)
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil {
 		t.Fatal("no process")

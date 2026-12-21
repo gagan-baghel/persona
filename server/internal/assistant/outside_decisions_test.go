@@ -754,7 +754,7 @@ func TestOutsideActionLifecycle(t *testing.T) {
 				t.Fatal(answer.Code, answer.Body)
 			}
 			result := call(request, 200)
-			if result.Receipt.Status != status || result.Receipt.FinishedAt.IsZero() {
+			if string(result.Receipt.Status) != status || result.Receipt.FinishedAt.IsZero() {
 				t.Fatalf("receipt %+v", result.Receipt)
 			}
 			answerAsk(env.s, askID, map[string]string{"option": approve})

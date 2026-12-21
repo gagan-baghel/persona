@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -9,10 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
-// The private parts of a person's profile (the user's words about them, the guesses) never reach a conversation that
-// writes to other people: the inbox's AI twin, Lark /agent, one an extension opened. kb_get shows them only the facts
-// and commitments, kb_search finds only those lines. The user's own conversations, the main one and a channel's
-// included, read everything as before.
+// Outward conversations may read facts and commitments but never private profile notes or sync warnings.
 func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 	st := &memStore{}
 	f := newFakeHub()
@@ -65,7 +63,8 @@ func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 				t.Errorf("%s lost %q:\n%s\n%s", self, w, get, search)
 			}
 		}
-		if n := strings.Count(search, "\n"); n != 2 {
+		header, hits, _ := strings.Cut(search, "\n")
+		if !json.Valid([]byte(header)) || !strings.Contains(header, `"sync_warnings":[]`) || strings.Count(hits, "\n") != 2 {
 			t.Errorf("%s: the skipped lines took up the limit:\n%s", self, search)
 		}
 	}

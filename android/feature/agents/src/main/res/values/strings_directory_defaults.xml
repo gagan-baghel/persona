@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_mode_follow_resolved">Launcher default (%1$s)</string>
+    <string name="agents_new_permission_mode_resolved">Starts with %1$s. %2$s</string>
+    <string name="agents_new_permission_mode_hint">You can change the mode in the conversation later; Full access can only be picked when starting.</string>
+    <string name="agents_include_hidden_sessions">Include hidden sessions</string>
+    <string name="agents_showing_hidden_sessions">Showing hidden sessions</string>
+    <string name="agents_hidden_temporary_note">Temporary view only. Folder rules stay unchanged.</string>
+    <string name="agents_hidden_badge">Hidden</string>
+    <string name="agents_dir_no_messages">No messages yet</string>
+    <plurals name="agents_dir_pending_approvals">
+        <item quantity="one">%1$d pending approval</item>
+        <item quantity="other">%1$d pending approvals</item>
+    </plurals>
+</resources>

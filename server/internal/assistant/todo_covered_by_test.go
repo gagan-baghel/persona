@@ -148,6 +148,9 @@ func TestCoveredByTerminalTargetEmitsOneLookback(t *testing.T) {
 	if !ok || g.Kind != sigCoveredByDone {
 		t.Fatalf("expected covered_by_done wake, ok=%v g=%+v", ok, g)
 	}
+	if todoNow(s, source.ID).DoneAt != nil {
+		t.Fatal("coverage lookback closed its source")
+	}
 	if g.To != "conv1" {
 		t.Fatalf("look-back recipient = %q, want conv1", g.To)
 	}
@@ -156,7 +159,7 @@ func TestCoveredByTerminalTargetEmitsOneLookback(t *testing.T) {
 	if n := countPendingCoveredBy(s, source.ID); n != 1 {
 		t.Fatalf("expected exactly one wake after re-evaluation, got %d", n)
 	}
-	// Digest entry renders the three-language look-back text with both titles.
+	// Digest entry renders the look-back text with both titles.
 	e, ok, retry := s.coveredByDoneDigestEntry(ctx, g, "https://hub.example")
 	if !ok || retry {
 		t.Fatalf("digest entry ok=%v retry=%v", ok, retry)
@@ -169,13 +172,13 @@ func TestCoveredByTerminalTargetEmitsOneLookback(t *testing.T) {
 }
 
 func TestCoveredByDoneWakeLanguages(t *testing.T) {
-	for _, locale := range []string{"zh-Hans", "en", "ja"} {
+	for locale, language := range map[string]string{"zh-Hans": "Simplified Chinese", "en": "English", "ja": answerLanguage("ja")} {
 		text := prompts.RenderCoveredByDoneWake(prompts.CoveredByDoneWake{
 			Language: answerLanguage(locale), SourceID: "todo_src", SourceTitle: "Investigation",
 			TargetID: "todo_tgt", TargetTitle: "Landing", Outcome: "done",
 		})
-		if text == "" || !strings.Contains(text, "todo_tgt") {
-			t.Fatalf("%s render empty or missing target: %q", locale, text)
+		if !strings.Contains(text, "todo_src") || !strings.Contains(text, "todo_tgt") || !strings.Contains(text, "Use "+language+" for owner-facing text") {
+			t.Fatalf("%s missing task reference or owner language: %q", locale, text)
 		}
 	}
 }

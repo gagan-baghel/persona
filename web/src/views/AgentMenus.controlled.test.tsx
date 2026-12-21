@@ -421,7 +421,7 @@ describe("AgentMenus controlled mode", () => {
     const sessionB = baseSession({ session_id: "session-b" });
     const destructive = vi.fn();
     const destructiveItem = (sid: string): MenuItem[] => [{
-      key: "danger-custom",
+      key: "node-close-pane",
       label: "Purge scratch",
       danger: true,
       confirm: "Confirm purge?",

@@ -16,6 +16,12 @@ interface ChatTransport {
     ): SessionListPage = throw SessionListsUnsupported()
     suspend fun sessionCounts(filter: SessionListFilter = SessionListFilter()): SessionListCounts =
         throw SessionListsUnsupported()
+    /** Ranked Agent search (`GET /api/v1/sessions?search=…`); null when unsupported by the hub. */
+    suspend fun searchAgentSessions(
+        query: String,
+        limit: Int = 50,
+        includeArchived: Boolean = false,
+    ): List<Session>? = null
     suspend fun items(session: SessionKey, query: ItemsQuery): ItemsResponse
     /** The session's recorded permission mode changes, oldest first; empty where the hub has no such record. */
     suspend fun modeChanges(session: SessionKey): List<ModeChange> = emptyList()
@@ -60,6 +66,17 @@ data class ItemsQuery(
     val fromSeq: Int? = null,
     val throughSeq: Int? = null,
     val history: String? = null,
+    /**
+     * Request server-side cross-turn background folding (`fold_background=1`, #35466) on the latest / `before_seq`
+     * list read. Ignored on `after_seq` incremental and range reads; older hubs ignore the unknown query parameter.
+     */
+    val foldBackground: Boolean = false,
+    /**
+     * Ask a range read to fold the work inside it (`fold_work=1`) so a lazily expanded server background fold shows
+     * inner work folds instead of every raw item. Only meaningful with [fromSeq]/[throughSeq]; ordinary range reads
+     * leave it false and fetch unfolded work.
+     */
+    val foldWork: Boolean = false,
 ) {
     init {
         require(listOfNotNull(beforeSeq, afterSeq, fromSeq, throughSeq).all { it >= 0 })
@@ -67,6 +84,8 @@ data class ItemsQuery(
         require(fromSeq == null || throughSeq!! >= fromSeq)
         require(history == null || fromSeq != null)
         require(listOf(beforeSeq != null, afterSeq != null, fromSeq != null).count { it } <= 1)
+        require(!foldBackground || (afterSeq == null && fromSeq == null))
+        require(!foldWork || fromSeq != null)
     }
 }
 

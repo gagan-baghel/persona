@@ -1,9 +1,7 @@
-// Pure runtime projection for `core/tasks.detail-toolbar` (#28869 Phase 5-3).
-// Aligns strictly with server/internal/assistant/uiplacements/uiplacementshttp/recommendation.go.
-// Governs lifecycle menu items (`done-check`, `quiet`, `refresh`, `delete`), `handoff`,
-// `open-deliverables`, and `watch-info` under Option A per-client scopes (`web:regular` / `web:compact`).
+// Web task detail uses the same ordered projection for Core and contributed header actions.
+import { effectiveUIPlacements, orderPlacementGroup } from "../../lib/ui-placements-effective";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
-import { projectUIPlacements, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
+import { webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../../lib/ui-placements-registry";
 import type { UIPlacementVisibility } from "../../lib/ui-placements-wire";
 
@@ -16,37 +14,27 @@ export const TASKS_DELETE = "core/tasks.delete" satisfies WebUIPlacementEntryID;
 export const TASKS_OPEN_DELIVERABLES = "core/tasks.open-deliverables" satisfies WebUIPlacementEntryID;
 export const TASKS_HANDOFF = "core/tasks.handoff" satisfies WebUIPlacementEntryID;
 export const TASKS_WATCH_INFO = "core/tasks.watch-info" satisfies WebUIPlacementEntryID;
+export const TASKS_ROLE_PIPELINE = "core/tasks.role-pipeline" satisfies WebUIPlacementEntryID;
 
-export const TASKS_DETAIL_TOOLBAR_ENTRY_IDS = [
-  TASKS_DONE_CHECK,
-  TASKS_QUIET,
-  TASKS_REFRESH,
-  TASKS_DELETE,
-  TASKS_OPEN_DELIVERABLES,
-  TASKS_HANDOFF,
-  TASKS_WATCH_INFO,
+export const RELEASED_TASK_DETAIL_TOOL_IDS = [
+  "core/tasks.split", "core/tasks.merge", "core/tasks.parent", "core/tasks.subtask", "core/tasks.trace",
 ] as const satisfies readonly WebUIPlacementEntryID[];
 
-export type TasksDetailToolbarEntryID = (typeof TASKS_DETAIL_TOOLBAR_ENTRY_IDS)[number];
-
-export type TasksDetailHeaderActionID =
-  | typeof TASKS_DONE_CHECK
-  | typeof TASKS_QUIET
-  | typeof TASKS_REFRESH
-  | typeof TASKS_DELETE
-  | typeof TASKS_HANDOFF;
-
-const HEADER_ACTION_IDS = new Set<string>([
-  TASKS_DONE_CHECK,
-  TASKS_QUIET,
-  TASKS_REFRESH,
-  TASKS_DELETE,
-  TASKS_HANDOFF,
-]);
+const RELEASED_MENU_IDS = [
+  ...RELEASED_TASK_DETAIL_TOOL_IDS, "core/tasks.add-gate", "core/tasks.add-decision", "core/tasks.external-run",
+] as const satisfies readonly WebUIPlacementEntryID[];
 
 export const tasksDetailToolbarPlacementBinding = {
   region: TASKS_DETAIL_TOOLBAR_REGION,
   entries: {
+    "core/tasks.split": { defaultVisibility: "hidden" },
+    "core/tasks.merge": { defaultVisibility: "hidden" },
+    "core/tasks.parent": { defaultVisibility: "hidden" },
+    "core/tasks.subtask": { defaultVisibility: "hidden" },
+    "core/tasks.trace": { defaultVisibility: "hidden" },
+    "core/tasks.add-gate": { defaultVisibility: "hidden" },
+    "core/tasks.add-decision": { defaultVisibility: "hidden" },
+    "core/tasks.external-run": { defaultVisibility: "hidden" },
     [TASKS_DONE_CHECK]: { defaultVisibility: "more" as UIPlacementVisibility },
     [TASKS_QUIET]: { defaultVisibility: "more" as UIPlacementVisibility },
     [TASKS_REFRESH]: { defaultVisibility: "more" as UIPlacementVisibility },
@@ -54,9 +42,14 @@ export const tasksDetailToolbarPlacementBinding = {
     [TASKS_OPEN_DELIVERABLES]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [TASKS_HANDOFF]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [TASKS_WATCH_INFO]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [TASKS_ROLE_PIPELINE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
+export type TasksDetailToolbarEntryID = keyof typeof tasksDetailToolbarPlacementBinding.entries;
+export type TasksDetailHeaderActionID = Exclude<TasksDetailToolbarEntryID, typeof TASKS_OPEN_DELIVERABLES | typeof TASKS_WATCH_INFO>;
+
+export const TASKS_DETAIL_TOOLBAR_ENTRY_IDS = Object.keys(tasksDetailToolbarPlacementBinding.entries) as TasksDetailToolbarEntryID[];
 const KNOWN_IDS = new Set<string>(TASKS_DETAIL_TOOLBAR_ENTRY_IDS);
 
 export interface ProjectedTasksDetailToolbar {
@@ -73,92 +66,46 @@ export interface ProjectedTasksDetailToolbar {
   limit?: number;
 }
 
-const BUNDLED_VISIBILITY: Readonly<Record<TasksDetailToolbarEntryID, UIPlacementVisibility>> = {
-  [TASKS_DONE_CHECK]: "more",
-  [TASKS_QUIET]: "more",
-  [TASKS_REFRESH]: "more",
-  [TASKS_DELETE]: "more",
-  [TASKS_OPEN_DELIVERABLES]: "pinned",
-  [TASKS_HANDOFF]: "pinned",
-  [TASKS_WATCH_INFO]: "pinned",
-};
-
-const BUNDLED_FALLBACK: ProjectedTasksDetailToolbar = {
-  pinnedHeader: [TASKS_HANDOFF],
-  moreHeader: [TASKS_DONE_CHECK, TASKS_QUIET, TASKS_REFRESH, TASKS_DELETE],
-  visibility: BUNDLED_VISIBILITY,
-  showDeliverables: true,
-  showWatchInfo: true,
-};
+// Keep shipped menu rows where they were until the user accepts a placement.
+// New IDs outside this set always use their declared default.
+const BUNDLED_VISIBILITY = Object.fromEntries(
+  Object.entries(tasksDetailToolbarPlacementBinding.entries).map(([id, entry]) => [id, entry.defaultVisibility]),
+) as Record<TasksDetailToolbarEntryID, UIPlacementVisibility>;
+for (const id of RELEASED_MENU_IDS) BUNDLED_VISIBILITY[id] = "more";
 
 export function projectTasksDetailToolbar(
   placements: PublicPlacements | undefined,
   formFactor: UIPlacementFormFactor,
 ): ProjectedTasksDetailToolbar {
-  if (!placements) return BUNDLED_FALLBACK;
-  const bucket = projectUIPlacements(
-    placements.layout,
-    placements.recommendation,
-    webUIPlacementScope(formFactor),
-  ).find((item) => item.region_id === TASKS_DETAIL_TOOLBAR_REGION);
-  if (!bucket?.entries?.length) return BUNDLED_FALLBACK;
-
-  const liveById = new Map<TasksDetailToolbarEntryID, UIPlacementVisibility>();
-  const liveOrder: TasksDetailToolbarEntryID[] = [];
-  for (const entry of bucket.entries) {
+  const bucket = effectiveUIPlacements(placements, webUIPlacementScope(formFactor))
+    .find(item => item.region_id === TASKS_DETAIL_TOOLBAR_REGION);
+  const visibility = { ...BUNDLED_VISIBILITY };
+  const adopted = new Set<TasksDetailToolbarEntryID>();
+  for (const entry of bucket?.entries ?? []) {
     if (!entry.binding?.hosts.includes("web") || !entry.visibility || !KNOWN_IDS.has(entry.id)) continue;
     const id = entry.id as TasksDetailToolbarEntryID;
-    if (!liveById.has(id)) liveOrder.push(id);
-    liveById.set(id, entry.visibility);
-  }
-  if (!liveOrder.length) return BUNDLED_FALLBACK;
-
-  // Preserve projected order for adopted entries while keeping any unadopted entry in its canonical slot.
-  const order: TasksDetailToolbarEntryID[] = [];
-  const emitted = new Set<TasksDetailToolbarEntryID>();
-  let cursor = 0;
-  for (const id of TASKS_DETAIL_TOOLBAR_ENTRY_IDS) {
-    if (liveById.has(id)) {
-      while (cursor < liveOrder.length) {
-        const nextId = liveOrder[cursor++]!;
-        if (emitted.has(nextId)) continue;
-        order.push(nextId);
-        emitted.add(nextId);
-        break;
-      }
-    } else if (!emitted.has(id)) {
-      order.push(id);
-      emitted.add(id);
-    }
-  }
-  for (const id of TASKS_DETAIL_TOOLBAR_ENTRY_IDS) {
-    if (!emitted.has(id)) {
-      order.push(id);
-      emitted.add(id);
-    }
+    adopted.add(id);
+    visibility[id] = entry.visibility;
   }
 
-  const visibility = { ...BUNDLED_VISIBILITY };
-  for (const [id, vis] of liveById) visibility[id] = vis;
-
-  const cap = bucket.limit !== undefined && bucket.limit >= 0 ? bucket.limit : undefined;
+  const order = orderPlacementGroup(TASKS_DETAIL_TOOLBAR_ENTRY_IDS, adopted);
+  const cap = bucket?.limit !== undefined && bucket.limit >= 0 ? bucket.limit : undefined;
   const pinnedHeader: TasksDetailHeaderActionID[] = [];
   const spilledHeader: TasksDetailHeaderActionID[] = [];
   const explicitMoreHeader: TasksDetailHeaderActionID[] = [];
 
   for (const id of order) {
-    if (!HEADER_ACTION_IDS.has(id)) continue;
-    const headerId = id as TasksDetailHeaderActionID;
-    const vis = visibility[headerId];
+    if (id === TASKS_OPEN_DELIVERABLES || id === TASKS_WATCH_INFO) continue;
+    const vis = visibility[id];
     if (vis === "pinned") {
       if (cap === undefined || pinnedHeader.length < cap) {
-        pinnedHeader.push(headerId);
+        pinnedHeader.push(id);
       } else {
-        visibility[headerId] = "more";
-        spilledHeader.push(headerId);
+        visibility[id] = "more";
+        spilledHeader.push(id);
       }
     } else if (vis === "more") {
-      explicitMoreHeader.push(headerId);
+      explicitMoreHeader.push(id);
     }
   }
 
@@ -168,6 +115,6 @@ export function projectTasksDetailToolbar(
     visibility,
     showDeliverables: visibility[TASKS_OPEN_DELIVERABLES] !== "hidden",
     showWatchInfo: visibility[TASKS_WATCH_INFO] !== "hidden",
-    limit: bucket.limit,
+    limit: bucket?.limit,
   };
 }

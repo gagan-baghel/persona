@@ -2,8 +2,12 @@ package modapi
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestDefaultValidityAndHelper(t *testing.T) {
@@ -63,5 +67,34 @@ func TestInfoDefaultJSON(t *testing.T) {
 	}
 	if omitted.Default != "" || omitted.DefaultOff() || !omitted.Default.Valid() {
 		t.Fatalf("omitted = %+v", omitted)
+	}
+}
+
+func TestFullDeviceRequest(t *testing.T) {
+	for _, headers := range []http.Header{
+		nil,
+		{assistantwire.RoleHeader: {""}},
+		{assistantwire.RoleHeader: {"full", "guest"}},
+		{assistantwire.RoleHeader: {"full", "full"}},
+		{assistantwire.RoleHeader: {"full, answer"}},
+		{assistantwire.RoleHeader: {"answer"}},
+		{assistantwire.RoleHeader: {"guest"}},
+		{assistantwire.RoleHeader: {"extension"}},
+		{assistantwire.RoleHeader: {"full"}, assistantwire.ExtensionHeader: {"other"}},
+		{assistantwire.RoleHeader: {"full"}, assistantwire.ExtensionHeader: {""}},
+		{assistantwire.RoleHeader: {"full"}, assistantwire.DeviceIDHeader: {"extension:other"}},
+		{assistantwire.RoleHeader: {"full"}, assistantwire.DeviceIDHeader: {"phone", "extension:other"}},
+		{assistantwire.RoleHeader: {"full"}, assistantwire.DeviceIDHeader: {"phone, extension:other"}},
+	} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header = headers
+		if FullDeviceRequest(req) {
+			t.Errorf("accepted %v", headers)
+		}
+	}
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set(assistantwire.RoleHeader, "full")
+	if !FullDeviceRequest(req) {
+		t.Error("rejected full credentials")
 	}
 }

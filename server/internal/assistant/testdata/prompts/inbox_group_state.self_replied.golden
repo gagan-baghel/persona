@@ -1,5 +1,8 @@
 示例用户已经在来源里自己回复了（2026-11-13 14:30）。
 
-读一眼这件事的现状：已经了结就调 inbox_suggest 交 conclusion（outcome 写 done）；如果在等对方，就只交 recap 和 follow（不写 kind，follow 写清在等谁、下一步是什么、多久后再看），不用再出建议。
+读一眼这件事的现状，按下面三种情况之一调 inbox_suggest：
+- 已经彻底了结（对话和后续动作都已完成，或已在 personal_todo_list / task_list 中跟踪）：交 conclusion（outcome 写 done）。
+- 在等对方或外部进展（眼下不需要示例用户或助手额外处理）：只交 recap 和 follow（不写 kind，follow 写清在等谁、下一步是什么、多久后再看，不要再草拟重复回复）。
+- 眼下不用再回复，但示例用户或助手还有外部操作或后续事项待办：不要标 done，先用只读的 personal_todo_list / task_list 核对避免重复，再交 todo（有相关链接一并附上）或 handoff / agent（如果已有待确认的非回复建议且仍然有效，只交 recap 保留即可）；如果示例用户回复后对方又发了需要再回复的新消息，按正常新消息处理。
 
 这一轮不能自己开 Agent，不能发送任何消息，也不能直接做任何会被别人看到的动作；查看和调查只用只读工具，建议只在示例用户确认后由程序执行。

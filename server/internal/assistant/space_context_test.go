@@ -8,26 +8,50 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofileadapt/spacetest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A track conversation's context (#13499): the time, the track and the owner's language, in each language.
-func TestGoldenSpaceContext(t *testing.T) {
-	now := time.Date(2026, 11, 22, 21, 30, 0, 0, time.UTC)
-	for _, tc := range []struct{ name, language string }{{"zh-Hans", ""}, {"en", "English"}, {"ja", "日本語"}} {
-		got := prompts.RenderSpaceContext(prompts.SpaceContext{Now: now, Zone: "UTC", Owner: "Example user", Title: "qa-plain", Language: tc.language})
-		golden(t, "space_context."+tc.name, got)
+func TestAnchorTodoSpaceChecksConversationSources(t *testing.T) {
+	s := newTestService(t, newFakeHub())
+	s.convSpaces.learnLocked("a", "space-a")
+	s.convSpaces.learnLocked("b", "space-b")
+	check := func(id string, todo Todo, want string, wantOK bool) {
+		t.Helper()
+		putTodo(s, todo)
+		if got, ok := s.anchorTodoSpace(context.Background(), id); got != want || ok != wantOK {
+			t.Errorf("%s: got %q,%v want %q,%v", id, got, ok, want, wantOK)
+		}
 	}
-	golden(t, "space_context.health", prompts.RenderSpaceContext(prompts.SpaceContext{Now: now, Zone: "UTC", Health: true}))
+	check("t1", Todo{ID: "t1", ConversationID: "a", Origin: "a", Supervision: &Supervision{Supervisor: "a"}, Spaces: []TodoSpace{{Space: "space-b"}}}, "space-a", true)
+	check("t2", Todo{ID: "t2", ConversationID: "a", Origin: "b"}, "", false)
+	check("t3", Todo{ID: "t3", Supervision: &Supervision{Supervisor: "a"}}, "space-a", true)
+	check("t4", Todo{ID: "t4", ConversationID: "a", Supervision: &Supervision{Supervisor: "b"}}, "", false)
+	check("t5", Todo{ID: "t5", Origin: "missing"}, "", false)
 }
 
-// A conversation in the health space or another track gets its own short context instead of the main chat's
-// snapshot: nothing of Agents, computers, unread Lark chats, tasks or the knowledge base, at most 600 characters. The
-// main conversation and a side conversation of the main space keep the snapshot.
+func TestContextInjectsAnchorOnlyInMatchingSpace(t *testing.T) {
+	s, _, _ := documentService(t)
+	repo := s.store().(spaceanchor.Repository)
+	if _, err := spaceanchor.Save(context.Background(), repo, "qa-plain", spaceanchor.Card{
+		ID: "anchor", Title: "Anchor title", Goal: "Anchor goal", Active: true}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.convSpaces.learnLocked("space-session", "qa-plain")
+	got := s.Context(context.Background(), ContextParams{SessionID: "space-session", MachineID: "server"}).Text
+	if !strings.Contains(got, "<discussion-anchor>") || !strings.Contains(got, "Anchor title") {
+		t.Fatalf("matching space lacks anchor:\n%s", got)
+	}
+	s.convSpaces.learnLocked("other-session", "qa-elsewhere")
+	got = s.Context(context.Background(), ContextParams{SessionID: "other-session", MachineID: "server"}).Text
+	if strings.Contains(got, "<discussion-anchor>") {
+		t.Fatalf("other/unknown space received anchor:\n%s", got)
+	}
+}
+
+// Track conversations stay isolated while the main space keeps its snapshot.
 func TestContextOfATrackConversationIsItsOwn(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.settings = &Settings{MachineID: "server", Main: "m1"}
@@ -45,19 +69,12 @@ func TestContextOfATrackConversationIsItsOwn(t *testing.T) {
 		if !strings.HasPrefix(got, head) || !strings.Contains(got, "\n- 现在：") || !strings.Contains(got, "- 回答语言：简体中文") {
 			t.Errorf("%s: not its track's context:\n%s", id, got)
 		}
-		if n := utf8.RuneCountInString(got); n > spaceContextMax {
-			t.Errorf("%s: %d characters", id, n)
-		}
-		for _, leak := range []string{"Agents", "在线的电脑", "飞书", "待办", "知识库", "模型档位", "iPhone", "主对话"} {
-			if strings.Contains(got, leak) {
-				t.Errorf("%s: its context tells %q:\n%s", id, leak, got)
-			}
-		}
+		spacetest.Isolation(t, id, got, spaceContextMax)
 	}
 	if got := text("m1"); !strings.HasPrefix(got, "**这是主对话**") || !strings.Contains(got, "- Agents：") {
 		t.Errorf("the main conversation lost its snapshot:\n%s", got)
 	}
-	if got := text("side"); !strings.Contains(got, "- Agents：") || strings.Contains(got, "空间的对话") {
+	if got := text("side"); strings.Contains(got, "- Agents：") || !strings.Contains(got, "- 在线的电脑：") || strings.Contains(got, "空间的对话") {
 		t.Errorf("a side conversation of the main space lost its snapshot:\n%s", got)
 	}
 }
@@ -65,29 +82,14 @@ func TestContextOfATrackConversationIsItsOwn(t *testing.T) {
 func assertSpaceContextOutput(t *testing.T, label, space, got string) {
 	t.Helper()
 	if space == "" {
-		if !strings.Contains(got, "- Agents：") || strings.Contains(got, "空间的对话") {
-			t.Fatalf("%s: expected main snapshot, got:\n%s", label, got)
-		}
+		spacetest.MainOutput(t, label, got)
 		return
 	}
-	wantHead := "**这是「" + space + "」空间的对话**"
-	switch space {
-	case SpaceHealth:
-		wantHead = "**这是健康空间的对话**"
-	case "qa-plain":
-		wantHead = "**这是「QA plain」空间的对话**"
+	wantHead := map[string]string{SpaceHealth: "**这是健康空间的对话**", "qa-plain": "**这是「QA plain」空间的对话**"}[space]
+	if wantHead == "" {
+		wantHead = "**这是「" + space + "」空间的对话**"
 	}
-	if !strings.HasPrefix(got, wantHead) || !strings.Contains(got, "\n- 现在：") {
-		t.Fatalf("%s: expected space %q context, got:\n%s", label, space, got)
-	}
-	if n := utf8.RuneCountInString(got); n > spaceContextMax {
-		t.Fatalf("%s: %d characters exceeds %d", label, n, spaceContextMax)
-	}
-	for _, leak := range []string{"Agents", "在线的电脑", "飞书", "待办", "知识库", "模型档位", "iPhone", "主对话"} {
-		if strings.Contains(got, leak) {
-			t.Fatalf("%s: space %q context leaked %q:\n%s", label, space, leak, got)
-		}
-	}
+	spacetest.SpaceOutput(t, label, space, wantHead, got, spaceContextMax)
 }
 
 func nodeContextAnswer(t *testing.T, s *Service, machine string, body map[string]any) ContextResult {
@@ -107,9 +109,7 @@ func nodeContextAnswer(t *testing.T, s *Service, machine string, body map[string
 	return res
 }
 
-// During Start of a new space conversation, the node asks assistant.context before assistant.send returns or
-// sessions.changed publishes the row (#17557). Both current nodes (sending cwd, including empty-id Codex starts)
-// and older nodes (sending no cwd) must get the space's short context rather than the main chat's snapshot.
+// Even older nodes without cwd need space isolation before the session is published (#17557).
 func TestSpaceFirstMessageContextDuringStart(t *testing.T) {
 	for _, space := range []string{SpaceHealth, "qa-plain", ""} {
 		t.Run("space="+space, func(t *testing.T) {
@@ -118,7 +118,7 @@ func TestSpaceFirstMessageContextDuringStart(t *testing.T) {
 			const sid = "00000000-0000-4000-8000-000000000757"
 			var cwd string
 			queried := false
-			s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 				if p.Method == DeviceAssistantPrepare {
 					var in struct {
 						Dir string `json:"dir"`
@@ -179,9 +179,7 @@ func TestSpaceFirstMessageContextDuringStart(t *testing.T) {
 	}
 }
 
-// Concurrent starts in different spaces on the same machine: a node sending cwd gets each conversation's exact
-// context; an older node without cwd never leaks the main snapshot to an unknown session while a space start is
-// in flight, while an already-known main conversation keeps its snapshot.
+// Concurrent starts keep the main snapshot out of ambiguous sessions.
 func TestSpaceConcurrentStartsContextIsolation(t *testing.T) {
 	ctx := context.Background()
 	s, hub, _ := spaceMDService(t)
@@ -197,7 +195,7 @@ func TestSpaceConcurrentStartsContextIsolation(t *testing.T) {
 
 	entered := make(chan string, 2)
 	release := make(chan struct{})
-	s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 		if p.Method == DeviceAssistantPrepare {
 			var in struct {
 				Dir string `json:"dir"`
@@ -289,7 +287,7 @@ func TestSpaceFailedStartClearsInFlightSpace(t *testing.T) {
 	ctx := context.Background()
 	s, hub, _ := spaceMDService(t)
 	refused := errors.New("runtime refused to start")
-	s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 		if p.Method == DeviceAssistantPrepare {
 			var in struct {
 				Dir string `json:"dir"`

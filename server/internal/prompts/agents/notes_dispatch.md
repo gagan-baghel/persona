@@ -11,6 +11,9 @@
 {{else if eq .Lang "ja"}}その他の作業ルール（kb_agent_read にパスを渡して読む）：
 {{else}}Other working rules (pass the path to kb_agent_read):
 {{end}}{{range .Index}}- {{.Path}} — {{.Title}}
+{{end}}{{if eq .Lang "zh-Hans"}}工具列表里没有 kb_agent_read 时，它被 Persona 折叠了：先用 persona_tools_search 查到它，再用 persona_tool_call 调用（name 填 kb_agent_read，arguments 填 {"path": "<路径>"}）；只有 persona_call 时用它，参数相同。
+{{else if eq .Lang "ja"}}ツール一覧に kb_agent_read がない場合は Persona が折りたたんでいます。persona_tools_search で見つけてから persona_tool_call で呼び出してください（name は kb_agent_read、arguments は {"path": "<パス>"}）。persona_call しかない場合は同じ引数でそれを使います。
+{{else}}If kb_agent_read is not in your tool list, Persona has folded it: find it with persona_tools_search, then call persona_tool_call with name kb_agent_read and arguments {"path": "<path>"}. Where only persona_call is offered, call that with the same arguments.
 {{end}}{{end}}{{if .Omitted}}{{if eq .Lang "zh-Hans"}}有 {{.Omitted}} 篇规矩因预算限制仅列在索引中。
 {{else if eq .Lang "ja"}}予算の上限により {{.Omitted}} 件のルールは索引にのみ掲載しています。
 {{else}}{{.Omitted}} {{if eq .Omitted 1}}note{{else}}notes{{end}} not carried in full due to the size limit.

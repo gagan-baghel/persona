@@ -708,6 +708,7 @@ export function makeClient({manager = 'personal', rosterDefaultId = '', machine 
       {role: 'assistant', text: 'Earlier response'}
     ],
     decision: undefined,
+    isDetached() { return false; },
     setDeviceEvents(handler) { state.deviceEvent = handler; },
     scope() { return 'hub:' + state.manager; },
     target() { return state.target; },

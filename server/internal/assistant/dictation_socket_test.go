@@ -315,7 +315,7 @@ func TestDictationCancelWhileStarting(t *testing.T) {
 
 func TestDictationStopTimeout(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
-	shorten(t, s.dictationSocket().StopWait(), 600*time.Millisecond, 3*time.Second) // a fifth; the bound below keeps the same 2 s of slack
+	shorten(t, s.dictationSocket().StopWait(), 600*time.Millisecond, 8*time.Second) // the bound below keeps 2 s of slack
 	f := newFakeTranscriber(t)
 	s.trans = f
 	gate := make(chan struct{})

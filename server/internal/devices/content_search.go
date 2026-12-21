@@ -42,7 +42,7 @@ import (
 // of every route the hub relays this way (usageRoutesRelayed included), not something this PR introduces or is
 // positioned to fix; flagged for the maintainer rather than silently left unmentioned.
 //
-// Also flagged, not fixed here: a deleted Agent session's tombstone (internal/assistant fleet_deleted.go's
+// Also flagged, not fixed here: a deleted Agent session's tombstone (internal/assistant/agentprefs fleet_deleted.go's
 // hubDeleted, applied to sessions.list/archived) is not applied to a content search's results, since that
 // bookkeeping lives in internal/assistant and this fan-out lives in internal/devices, which internal/assistant
 // imports (so the reverse import would cycle). A deleted session can therefore still surface here until either this

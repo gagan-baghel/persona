@@ -3,8 +3,13 @@ package persona.core.domain.sort
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.CoreText
 import persona.core.contracts.AgentState
+import persona.core.contracts.DriverFamily
+import persona.core.contracts.DriverProtocol
+import persona.core.contracts.DriverTakeoverKind
 import persona.core.contracts.Session
 import persona.core.contracts.Interaction
+import persona.core.contracts.TakeoverCapability
+import persona.core.contracts.isTraeCliId
 
 /*
  * Where a session comes from and what the phone may do with it (docs/protocol/protocol.md "Codex sources and capabilities", the same rules
@@ -15,7 +20,7 @@ import persona.core.contracts.Interaction
 
 val Session.hasSource: Boolean get() = !sourceKind.isNullOrEmpty()
 val Session.canRead: Boolean get() = !hasSource || capabilities?.read == true
-val Session.canSend: Boolean get() = !isStoppedAgent && (!hasSource || capabilities?.send == true)
+val Session.canSend: Boolean get() = !isArchivedAgent && !isStoppedAgent && (!hasSource || capabilities?.send == true)
 /**
  * Working only because background work (tasks, subagents, workflows, or waiting commands) outlived the foreground turn:
  * there is no active foreground turn to interrupt or queue behind (aligned with Web #17647 / #17656).
@@ -32,11 +37,20 @@ val Session.canInterrupt: Boolean
     get() = !isStoppedAgent && !isBackgroundOnly() && (!hasSource || capabilities?.interrupt == true)
 val Session.canApprove: Boolean get() = !isStoppedAgent && (!hasSource || capabilities?.approve == true)
 
-/** A desktop Codex async question is answered by sending a message to its owning window. */
-fun Session.canAnswerInteraction(request: Interaction): Boolean =
-    canApprove || canSend && capabilities?.answerQuestions == true &&
-        key == request.sessionKey && request.kind == "question" && request.agent == "codex" &&
-        request.toolName == "request_user_input_async" && !request.questions.isNullOrEmpty()
+/** A desktop Codex (or app-server/driver-declared) async question is answered by sending a message to its owning window. */
+fun Session.canAnswerInteraction(request: Interaction): Boolean {
+    if (canApprove) return true
+    if (!canSend || capabilities?.answerQuestions != true) return false
+    if (key != request.sessionKey || request.kind != "question") return false
+    if (request.toolName != "request_user_input_async" || request.questions.isNullOrEmpty()) return false
+    val d = driver
+    return when {
+        d != null -> d.family == DriverFamily.Codex ||
+            d.protocol == DriverProtocol.AppServer ||
+            (!d.family.known && (request.agent.isNullOrEmpty() || request.agent == agent))
+        else -> request.agent == "codex"
+    }
+}
 
 /** A pane in a terminal engine: the terminal and its keys; closing and renaming where the node says nothing else ([canClose], [canRename]). */
 val Session.canTerminal: Boolean get() = !hasSource || capabilities?.terminal == true
@@ -52,13 +66,82 @@ val Session.canClose: Boolean get() = capabilities?.close ?: canTerminal
 val Session.canRename: Boolean get() = capabilities?.rename ?: canTerminal
 /** Join a Codex app-server thread live: offered until it is attached. */
 val Session.canAttach: Boolean get() = hasSource && capabilities?.attach == true && !attached
-/** Read-only Codex session whose node offers explicit takeover or continuation (`capabilities.takeover`). */
-val Session.canContinueCodex: Boolean get() = isCodex && !canSend && capabilities?.takeover != null
-/** Explicit in-place takeover is available for this read-only Codex session (`capabilities.takeover.canResume`). */
-val Session.canTakeover: Boolean get() = canContinueCodex && capabilities?.takeover?.canResume == true
+/**
+ * Unified takeover capability for a read-only session (w7-f5), reconciling [Session.driver]'s
+ * [persona.core.contracts.DriverTakeoverWire] affordance with per-session eligibility (`capabilities.takeover`
+ * for Codex / driver takeover, or `capabilities.claude_takeover` for Claude). Fails closed when the driver
+ * reports `supported == false` or an unrecognized [DriverTakeoverKind.Unknown].
+ */
+val Session.takeoverCapability: TakeoverCapability?
+    get() {
+        if (canSend) return null
+        val caps = capabilities ?: return null
+        val d = driver
+        val driverTakeover = d?.takeover
+        caps.takeover?.let { codex ->
+            val kind = when {
+                driverTakeover != null -> {
+                    if (!driverTakeover.supported) return null
+                    val k = driverTakeover.kind ?: DriverTakeoverKind.Unknown("")
+                    if (k != DriverTakeoverKind.Codex && k != DriverTakeoverKind.Driver) return null
+                    k
+                }
+                d != null -> if (d.family == DriverFamily.Codex) DriverTakeoverKind.Codex else return null
+                isCodex -> DriverTakeoverKind.Codex
+                else -> return null
+            }
+            return TakeoverCapability(
+                supported = true,
+                kind = kind,
+                running = codex.running,
+                canResume = codex.canResume,
+                reason = codex.reason,
+            )
+        }
+        caps.claudeTakeover?.let { claude ->
+            val eligible = when {
+                driverTakeover != null -> driverTakeover.supported && driverTakeover.kind == DriverTakeoverKind.Claude
+                d != null -> d.family == DriverFamily.Claude
+                else -> isClaude
+            }
+            if (!eligible) return null
+            return TakeoverCapability(
+                supported = true,
+                kind = DriverTakeoverKind.Claude,
+                running = claude.running,
+                canResume = claude.canResume,
+                reason = claude.reason,
+            )
+        }
+        return null
+    }
+
+/** Read-only session whose node offers explicit Codex or driver takeover/continuation (`takeoverCapability`). */
+val Session.canContinueCodex: Boolean
+    get() = takeoverCapability?.let {
+        it.supported && (it.kind == DriverTakeoverKind.Codex || it.kind == DriverTakeoverKind.Driver)
+    } == true
+
+/** Explicit in-place takeover is available for this read-only session (`takeoverCapability.canResume`). */
+val Session.canTakeover: Boolean
+    get() = canContinueCodex && takeoverCapability?.canResume == true
 
 /** A declared modes capability wins; an older hub that omits it keeps the agent-based rule. */
 val Session.canChangeModes: Boolean get() = isLive && canSend && (capabilities?.modes ?: isClaude)
+/**
+ * Whether this session is a stopped or offline Claude Code terminal session whose permission mode, model,
+ * and effort can be saved now to take effect on its next start (web `stoppedClaudeModes`, #28557 / #28559).
+ */
+val Session.stoppedClaudeModes: Boolean
+    get() {
+        if (assistant || isArchivedAgent || starting || hasSource || agentSurface == "desktop") return false
+        if (!isClaude) return false
+        if (capabilities?.modes == false && capabilities?.model == false) return false
+        return isStoppedAgent || agentState == AgentState.Offline || !isLive
+    }
+/** Whether a stopped or offline Claude Code terminal session can save permission mode / effort for its next start. */
+val Session.canConfigureStoppedClaudeModes: Boolean
+    get() = stoppedClaudeModes && capabilities?.modes != false
 /**
  * The permission modes the chat switches it between when they are not Claude Code's (#8261, the node's
  * `capabilities.permission_modes`: Paseo's Grok, OpenCode or Codex): its own approval (`default`) and Allow everything.
@@ -144,11 +227,22 @@ val Session.readOnlyNotice: CoreText get() = sourceSubtitle?.takeIf { !canSend }
  */
 fun Session.resumeCommand(cwd: String = this.cwd, id: String = sourceThreadId?.takeIf(String::isNotBlank) ?: sessionId): String? {
     if (!canTerminal) return null
+    val d = driver
+    if (d?.uses?.resumeSession == false) return null
     fun quote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
-    val command = when {
-        isCodex -> "codex resume"
-        agent == "traex" -> "traex resume"
-        else -> "claude --resume"
+    val command = if (d != null) {
+        when (d.family) {
+            DriverFamily.Codex -> "codex resume"
+            DriverFamily.Traex -> "traex resume"
+            DriverFamily.Claude -> "claude --resume"
+            DriverFamily.Agy, is DriverFamily.Unknown -> return null
+        }
+    } else {
+        when {
+            isCodex -> "codex resume"
+            isTraeCliId(agent) -> "traex resume"
+            else -> "claude --resume"
+        }
     }
     return (cwd.takeIf(String::isNotBlank)?.let { "cd -- ${quote(it)} && " } ?: "") + "$command ${quote(id)}"
 }

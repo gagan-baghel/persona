@@ -11,10 +11,11 @@ import (
 // and bounded exponential retry backoff (10s -> 20s -> 30s).
 // All fields are unexported; construct with NewBatchCache.
 type BatchCache[T any] struct {
-	read     func(context.Context) (T, bool)
-	gen      func() uint64
-	nonEmpty func(T) bool
-	now      func() time.Time
+	read         func(context.Context) (T, bool)
+	gen          func() uint64
+	nonEmpty     func(T) bool
+	now          func() time.Time
+	guardCommits bool
 
 	mu             sync.Mutex
 	at             time.Time
@@ -43,10 +44,11 @@ func NewBatchCache[T any](
 		now = time.Now
 	}
 	return &BatchCache[T]{
-		read:     read,
-		gen:      gen,
-		nonEmpty: nonEmpty,
-		now:      now,
+		read:         read,
+		gen:          gen,
+		nonEmpty:     nonEmpty,
+		now:          now,
+		guardCommits: cacheCommitGuardEnabled(),
 	}
 }
 
@@ -172,8 +174,18 @@ func (c *BatchCache[T]) current(ctx context.Context, requireFreshInv bool) (T, b
 }
 
 func (c *BatchCache[T]) runRead(ctx context.Context, gen, inv uint64, done chan struct{}) {
+	token := captureCacheReadToken(gen, inv)
 	b, failed := c.read(ctx)
 	c.mu.Lock()
+	if c.guardCommits && c.cacheReadTokenChangedLocked(token) {
+		nextCtx, nextToken, nextDone := c.rescheduleStaleReadLocked(ctx)
+		c.mu.Unlock()
+		close(done)
+		if nextDone != nil {
+			go c.runRead(nextCtx, nextToken.generation, nextToken.invalidation, nextDone)
+		}
+		return
+	}
 	now := c.now()
 	sameGen := !c.at.IsZero() && c.lastGen == gen
 	switch {

@@ -42,11 +42,35 @@ nonisolated enum HTMLCardRequest: Equatable, Sendable {
 }
 
 /// What a card may open (an `open` action, a page's `persona.open`): an https page, or one of the app's own places
-/// `persona://session|task|kb|file/<something>`. Nothing else: no http, no other app's scheme, no javascript:.
+/// `persona://session|task|kb|file|terminal|ext-terminal/<something>`. Nothing else: no http, no other app's scheme, no javascript:.
 nonisolated enum AssistantViewLink {
-    static let places: Set<String> = ["session", "task", "kb", "file"]
+    static let places: Set<String> = ["session", "task", "kb", "file", "terminal", "ext-terminal"]
+
+    /// Terminal destinations always require explicit owner confirmation before navigation.
+    static func requiresConfirmation(_ raw: String?) -> Bool {
+        guard let raw, allowed(raw), let comps = URLComponents(string: raw),
+              let host = comps.host?.lowercased() else { return false }
+        return host == "terminal" || host == "ext-terminal"
+    }
 
     static func allowed(_ url: URL) -> Bool { allowed(url.absoluteString) }
+
+    private static func validTerminalSegment(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 128, s != ".", s != ".." else { return false }
+        return !s.unicodeScalars.contains {
+            CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0) ||
+            $0 == "/" || $0 == "\\" || $0 == "?" || $0 == "#"
+        }
+    }
+
+    private static func validExtensionID(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 32 else { return false }
+        for (i, ch) in s.utf8.enumerated() {
+            let ok = (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 122) || (i > 0 && (ch == 45 || ch == 95))
+            if !ok { return false }
+        }
+        return true
+    }
 
     /// Inspect the original spelling before URL normalizes malformed percent escapes or control characters.
     static func allowed(_ raw: String) -> Bool {
@@ -80,6 +104,9 @@ nonisolated enum AssistantViewLink {
         case "session" where parts.count == 2,
              "task" where parts.count == 1,
              "kb" where !parts.isEmpty:
+            return (host, parts)
+        case "terminal" where parts.count == 1 && validTerminalSegment(parts[0]),
+             "ext-terminal" where parts.count == 2 && validExtensionID(parts[0]) && validTerminalSegment(parts[1]):
             return (host, parts)
         default:
             return nil
@@ -542,14 +569,6 @@ private struct HTMLCardSurface: ViewModifier {
 
 // MARK: - The sandbox
 
-/// Blocks every load but the page itself (`loadHTMLString` with no base URL is about:blank) and inline data: the
-/// page's fetch, XHR, images, fonts, frames from anywhere else never leave the device. One rule a scheme (content rule
-/// filters have no `|`).
-private let sandboxRules = "[" + (
-    [#"{"trigger":{"url-filter":".*"},"action":{"type":"block"}}"#] +
-    ["about", "data", "blob"].map { #"{"trigger":{"url-filter":"^\#($0):"},"action":{"type":"ignore-previous-rules"}}"# }
-).joined(separator: ",") + "]"
-
 private let sandboxDocumentPrefix = """
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -760,30 +779,12 @@ final class SandboxedHTMLCoordinator: NSObject, WKNavigationDelegate, WKUIDelega
 
     static let handler = "persona"
 
-    /// The rules compiled once for the app's life (a few ms; the store keeps them).
-    private static var rules: WKContentRuleList?
-
     static func compiledRules() async throws -> WKContentRuleList {
-        if let rules { return rules }
-        guard let compiled = try await WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "persona-html-card-sandbox", encodedContentRuleList: sandboxRules) else {
-            throw CocoaError(.featureUnsupported)
-        }
-        rules = compiled
-        return compiled
+        try await OfflineHTMLSandbox.card.rules()
     }
 
     static func makeWebView(_ coordinator: SandboxedHTMLCoordinator) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.preferences.isFraudulentWebsiteWarningEnabled = false // no lookup leaves the device
-        config.mediaTypesRequiringUserActionForPlayback = .all
-        config.dataDetectorTypes = []
-        config.allowsPictureInPictureMediaPlayback = false
-        config.allowsAirPlayForMediaPlayback = false
-        config.allowsInlineMediaPlayback = true
+        let config = OfflineHTMLSandbox.configuration()
         let content = config.userContentController
         // A weak hop: the controller keeps its handler alive, which would keep the coordinator (and its closures).
         content.add(WeakScriptHandler(coordinator), name: handler)

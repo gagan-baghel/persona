@@ -30,7 +30,7 @@ func asideService(t *testing.T) (*Service, *fakeHub) {
 	return s, f
 }
 
-// Side chats discover the source's complete tools and use the source's tool authority.
+// Side chats discover the source's tools, all but the main-only resource_lane_control, and use the source's authority.
 func TestAsideInheritsToolsAndCaller(t *testing.T) {
 	s, _ := asideService(t)
 	ctx := t.Context()
@@ -42,7 +42,7 @@ func TestAsideInheritsToolsAndCaller(t *testing.T) {
 		return out
 	}
 	side, main := names("side1"), names("main1")
-	if !slices.Equal(side, main) || !slices.Contains(side, "agent_start") || !slices.Contains(side, "interaction_answer") {
+	if lanes := slices.DeleteFunc(slices.Clone(main), func(n string) bool { return n == "resource_lane_control" }); !slices.Equal(side, lanes) || len(lanes) != len(main)-1 || !slices.Contains(side, "agent_start") || !slices.Contains(side, "interaction_answer") {
 		t.Fatalf("side tools differ from source: side=%v source=%v", side, main)
 	}
 	if parent, isSide, err := s.asideAuthority(ctx, "server", "side1", OriginAside); err != nil || !isSide || parent != "main1" {

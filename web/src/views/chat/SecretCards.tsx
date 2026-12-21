@@ -3,6 +3,9 @@
 // first screen (#20767).
 // What the agent is waiting on (questions, plans, permissions, terminal dialogs, MCP forms and links), as Beautiful UI's Approval Card.
 import { useLayoutEffect, useRef, useState } from "react";
+import { useComposition } from "../../lib/ime";
+import { overlayOpen } from "../../lib/inbox-keys";
+import { isShortcutsHeld } from "../../lib/shortcuts";
 import type { Interaction } from "../../lib/types";
 import { secretHandoffInput, secretRunInput, type HandoffLauncherKind } from "../../lib/tool-detail";
 import { Button, SECRET_INPUT } from "../../ui/atoms";
@@ -33,6 +36,8 @@ export function SecretRunCard({ ix }: { ix: Interaction }) {
   const [busy, setBusy] = useState<"run" | "decline" | null>(null);
   const [password, setPassword] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const run = useRef<HTMLButtonElement>(null);
+  const ime = useComposition();
   const keys = useCardKeys();
   const tapGuard = useChatCardTapGuard(ix);
   // a field taken off the page keeps its value until collected, and Firefox offers to save a formless password field
@@ -67,7 +72,16 @@ export function SecretRunCard({ ix }: { ix: Interaction }) {
       cardKeys={keys}
       tapGuard={tapGuard}
       footer={
-        <span className="ml-auto flex items-center gap-2">
+        <span className="ml-auto flex items-center gap-2"
+          onKeyDownCapture={(e) => {
+            // Holding the key that moved focus must never activate Run.
+            if (e.target === run.current && e.key === "Enter" &&
+              (e.repeat || ime.busy(e.nativeEvent) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+        >
           <Button
             tone="secondary"
             busy={busy === "decline"}
@@ -78,6 +92,7 @@ export function SecretRunCard({ ix }: { ix: Interaction }) {
             {t("chat-interactions.secret_run_decline")}
           </Button>
           <Button
+            ref={run}
             tone="primary"
             busy={busy === "run"}
             disabled={busy !== null || !ready}
@@ -130,11 +145,22 @@ export function SecretRunCard({ ix }: { ix: Interaction }) {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              // Enter only puts the keyboard away, as Return does on the iPhone card
+              {...ime.handlers}
+              onBlur={ime.onBlur}
+              // Keep submission on the native Run button. Enter in the password
+              // field can move focus there, but is never itself an approval.
               onKeyDown={(e) => {
-                if (e.key !== "Enter") return;
+                if (e.key !== "Enter" || e.defaultPrevented || ime.busy(e.nativeEvent) ||
+                  e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                const field = e.currentTarget;
+                const doc = field.ownerDocument;
+                if (doc.activeElement !== field || isShortcutsHeld() || overlayOpen(doc) ||
+                  doc.querySelector("dialog[open], [data-shortcut-layer]") ||
+                  field.closest("[inert], [hidden], [aria-hidden=true], fieldset[disabled]")) return;
                 e.preventDefault();
-                e.currentTarget.blur();
+                e.stopPropagation();
+                if (ready && !busy && !window.personaDesktop) run.current?.focus();
+                else field.blur();
               }}
               placeholder={label}
               aria-label={label}

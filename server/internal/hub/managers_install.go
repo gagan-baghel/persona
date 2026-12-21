@@ -43,7 +43,7 @@ func (h *Hub) managerAddress(r *http.Request) (base, fp string) {
 		return base, fp
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") || h.managerProxyHTTPS(r) {
 		scheme = "https"
 	}
 	if r.TLS != nil {
@@ -249,7 +249,7 @@ func (h *Hub) managerInstallRoutes(mux *http.ServeMux) {
 
 // serveInstallScript answers GET /i/<code> (docker: …/docker) with its script.
 func (h *Hub) serveInstallScript(w http.ResponseWriter, r *http.Request, docker bool) {
-	if h.sourceOf(r) == sourcePublic && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext {
+	if h.sourceOf(r) == sourcePublic && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext && !h.managerProxyHTTPS(r) {
 		// The code (and the script with it) would cross the internet in the clear: refused, and the code, which just
 		// did, voided.
 		h.refusePlaintext(w, r, r.PathValue("code"))

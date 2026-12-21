@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistant/todo/journey"
 	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
@@ -19,8 +20,7 @@ import (
 // The Task Workspace read views' side of the root package (internal/assistant/task/workspace): the component and its
 // Host, what a to-do's causal trace and journey read of the to-do book, the started plans' queues and the asks, what
 // the merge train reads of the open to-dos with a PR and their repositories, each answered in values, the merge
-// train's observation times on a to-do's stage, which the PR status watch writes, and the root's names for the views
-// that the to-do routes, the Task Workspace module and the conversation topics' worker, and the root's tests, call.
+// train's observation times on a to-do's stage, which the PR status watch writes, and the legacy route registrations.
 
 // taskWorkspaceOf is the Service's Task Workspace read views (internal/assistant/task/workspace). They hold no state,
 // so each use makes them on the Service, a Service a test builds as a literal too, and the move adds no field; it is
@@ -34,14 +34,6 @@ func (s *Service) todoCausalTraceRoutes() { taskWorkspaceOf(s).CausalTraceRoutes
 func (s *Service) todoJourneyRoutes() { taskWorkspaceOf(s).JourneyRoutes() }
 
 func (s *Service) todoMergeTrainRoutes() { taskWorkspaceOf(s).MergeTrainRoutes() }
-
-func (s *Service) projectMergeTrain(ctx context.Context) (mergetrain.Snapshot, error) {
-	return taskWorkspaceOf(s).ProjectMergeTrain(ctx)
-}
-
-func buildMergeTrainSnapshotResponse(snap mergetrain.Snapshot, hidden map[string]bool) assistantwire.MergeTrainSnapshot {
-	return workspace.MergeTrainSnapshotResponse(snap, hidden)
-}
 
 // taskWorkspaceHost is the Task Workspace read views' Host: the Service it forwards to, held in a field
 // (platform_host.go says why).
@@ -164,7 +156,7 @@ func (h taskWorkspaceHost) PRExclusions(ctx context.Context, ids []string) (map[
 			return nil, err
 		}
 		for id, rows := range bindings {
-			out[id] = nonDeliveryPRKeys(rows)
+			out[id] = repository.ExcludedPRKeys(rows, nil, normalizePRKey)
 		}
 		return out, nil
 	}
@@ -174,7 +166,7 @@ func (h taskWorkspaceHost) PRExclusions(ctx context.Context, ids []string) (map[
 			if err != nil {
 				return nil, err
 			}
-			out[id] = nonDeliveryPRKeys(rows)
+			out[id] = repository.ExcludedPRKeys(rows, nil, normalizePRKey)
 		}
 	}
 	return out, nil

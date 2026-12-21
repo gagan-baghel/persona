@@ -3,18 +3,22 @@
 // of one opening share the request.
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
-import { itemKey, itemPath, itemRequest, type InboxItem } from "../../lib/inbox";
+import { itemKey, type InboxItem } from "../../lib/inbox";
+import { itemPath, itemRequest } from "../../lib/inbox-more";
 
 const out = new Map<string, Promise<InboxItem>>();
 
 /** The item's read; one still out for the same item is shared. */
-export function readItemPage(item: InboxItem, allConversations = false): Promise<InboxItem> {
-  const key = `${itemKey(item)}\u0000${allConversations}`;
+export function readItemPage(item: InboxItem, purpose: "preview" | "picker" | "send" = "preview"): Promise<InboxItem> {
+  // Admission must not reuse a picker read that started before the user confirmed.
+  const query = purpose !== "preview" ? { handoff_conversations: "all", handoff_resume: "1" } : undefined;
+  if (purpose === "send") return api<InboxItem>(itemPath(item.id), { headers: itemRequest(item), query, dedupe: false });
+  const key = `${itemKey(item)}\u0000${purpose}`;
   const going = out.get(key);
   if (going) return going;
   const read = api<InboxItem>(itemPath(item.id), {
     headers: itemRequest(item),
-    query: allConversations ? { handoff_conversations: "all" } : undefined,
+    query,
   }).finally(() => out.delete(key));
   out.set(key, read);
   return read;

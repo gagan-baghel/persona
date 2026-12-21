@@ -1,3 +1,4 @@
+import { OAuthStep } from "../OAuthStep";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
@@ -8,7 +9,7 @@ import { Button, copyText, cx, IconButton, Spinner, toast } from "../../../ui/at
 import { QRCode, QRLinkStep, QRStep, UnsupportedStep, useStepPolling } from "../LoginSteps";
 import { Group } from "../SettingsParts";
 
-export const connectorInputClass = "h-8 w-full rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+export const connectorInputClass = "h-8 w-full rounded-control bg-field px-2.5 text-tree-row text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
 
 /** Guided sign-in for connectors that supply their own steps. */
 export function SignInSteps({ c, reload, footer, startLabel, startTone = "accent", bare, autoStart, client }: {
@@ -112,18 +113,18 @@ export function SignInStep({ name, prompt, values, busy, onChange, onSubmit, onR
     <>
       {(prompt.hint || prompt.error) && (
         <div className="flex flex-col gap-1 px-4 py-2.5">
-          {prompt.hint && <p className="text-[12.5px] leading-relaxed text-ink-2">{prompt.hint}</p>}
-          {prompt.error && <p role="alert" className="text-[12px] text-red">{prompt.error}</p>}
+          {prompt.hint && <p className="text-tree-row leading-relaxed text-ink-2">{prompt.hint}</p>}
+          {prompt.error && <p role="alert" className="text-label text-red">{prompt.error}</p>}
         </div>
       )}
-      {view === "device_code" ? (
+      {view === "oauth2" ? <OAuthStep prompt={prompt} /> : view === "device_code" ? (
         <div className="flex flex-col gap-3 px-4 py-3">
           {prompt.qr?.rows.length ? (
             // The link carries the code (Lark's, #5818): scanning it on the phone needs nothing typed; the code and
             // the link stay below for doing it on this computer.
             <div className="flex flex-col items-center gap-2 pb-1">
               <QRCode rows={prompt.qr.rows} label={t("settings-hubconnector.qr_label")} />
-              <p className="text-center text-[12.5px] text-ink-2">{t("settings-hubconnector.scan_to_authorize")}</p>
+              <p className="text-center text-tree-row text-ink-2">{t("settings-hubconnector.scan_to_authorize")}</p>
             </div>
           ) : null}
           <div className="flex items-center gap-3">
@@ -134,7 +135,7 @@ export function SignInStep({ name, prompt, values, busy, onChange, onSubmit, onR
               onClick={() => void copyText(prompt.user_code ?? "", { done: t("settings-hubconnector.code_copied"), failed: t("settings-hubconnector.copy_failed") })}
             />
           </div>
-          <p className="flex items-center gap-2 text-[12.5px] text-ink-3"><Spinner size={11} />{t("settings-hubconnector.waiting_auth", { name })}</p>
+          <p className="flex items-center gap-2 text-tree-row text-ink-3"><Spinner size={11} />{t("settings-hubconnector.waiting_auth", { name })}</p>
           {deviceUrl && (
             <div>
               <Button tone={prompt.qr?.rows.length ? "secondary" : "accent"} icon="external" onClick={() => window.open(deviceUrl, "_blank", "noopener,noreferrer")}>{t("settings-hubconnector.open_to_enter_code", { name })}</Button>
@@ -159,7 +160,7 @@ export function SignInStep({ name, prompt, values, busy, onChange, onSubmit, onR
             const input = fieldInput(f);
             return (
               <label key={f.name} className="flex items-center gap-3 border-b border-line px-4 py-2">
-                <span className="w-[96px] shrink-0 truncate text-[13px] text-ink">{f.label}</span>
+                <span className="w-[96px] shrink-0 truncate text-meta text-ink">{f.label}</span>
                 <input
                   value={values[f.name] ?? ""}
                   onChange={(e) => onChange(f.name, e.target.value)}

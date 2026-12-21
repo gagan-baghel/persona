@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -65,7 +64,7 @@ var readDirName = lazyre.New(`[^A-Za-z0-9_-]`)
 // the owner where the answer would go: privately (readHeldNote) unless the answer goes straight into the group, and
 // nothing else is said in the group.
 func (s core) feishuRead(ev botcard.MessageEvent, st FeishuStatus) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := s.inboundCtx(ev.Message.MessageID)
 	defer cancel()
 	msg := ev.Message
 	if ev.Sender.SenderType != "user" || st.Owner == "" || ev.Sender.SenderID.OpenID != st.Owner {
@@ -108,7 +107,7 @@ func (s core) feishuRead(ev botcard.MessageEvent, st FeishuStatus) {
 	}
 	if err := s.readSend(ctx, ev, task, t, direct); err != nil {
 		s.logf("bots: /read: %v", err)
-		note(i18n.T(l, "assistant-feishu.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
+		note(s.classifyInboundFailure(ctx, msg.ChatID, msg.ThreadID, msg.MessageID, "", false, err))
 	}
 }
 
@@ -139,7 +138,9 @@ func (s core) readSend(ctx context.Context, ev botcard.MessageEvent, task string
 	} else if ask := readAsk(task); ask != "" {
 		ext[readAskKey] = ask
 	}
-	if err := s.h.StartRun(ctx, rt, t, msg.MessageID, text, nil, channelProbe(task, msg.MessageID), reaction, ext); err != nil {
+	if err := s.retryInbound(ctx, "read_start_run", botcard.IsInboundNotDelivered, func() error {
+		return s.h.StartRun(ctx, rt, t, msg.MessageID, text, nil, channelProbe(task, msg.MessageID), reaction, ext, nil)
+	}); err != nil {
 		if reaction != "" {
 			s.botUnreact(context.WithoutCancel(ctx), msg.MessageID, reaction)
 		}

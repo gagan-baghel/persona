@@ -189,7 +189,7 @@ func TestHealthIntakeToolCallerBoundary(t *testing.T) {
 			s := newServiceOn(t, f, st)
 			setSettings(t, s, func(v *Settings) { v.MachineID = "server" })
 			// A failing store distinguishes the space guard from a later storage error.
-			st.fail = !tc.allowed
+			st.FailWrites = !tc.allowed
 			out, err := s.runTool(context.Background(), tc.machine, tc.session, "health_intake", json.RawMessage(`{"action":"list"}`))
 			if tc.allowed && err != nil {
 				t.Fatalf("valid Health caller: %s %v", out, err)

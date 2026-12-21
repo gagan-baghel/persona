@@ -95,7 +95,7 @@ export function PermissionsDialog({ mid, cwd, path, mode, onClose, onChanged }: 
           <div className="flex flex-col gap-3" data-testid="permissions">
             <table className="w-full text-xs">
               <thead>
-                <tr className="text-[11.5px] text-ink-3">
+                <tr className="text-submeta text-ink-3">
                   <th />
                   {cols.map((c) => <th key={c} className="pb-1 font-medium">{c}</th>)}
                 </tr>
@@ -105,7 +105,7 @@ export function PermissionsDialog({ mid, cwd, path, mode, onClose, onChanged }: 
                   <tr key={r.shift} className="border-t border-line">
                     <td className="py-2 pr-2 text-ink">
                       {r.title}
-                      {r.detail && <span className="block text-[11.5px] text-ink-3">{r.detail}</span>}
+                      {r.detail && <span className="block text-submeta text-ink-3">{r.detail}</span>}
                     </td>
                     {[4, 2, 1].map((bit, i) => {
                       const mask = bit << r.shift;

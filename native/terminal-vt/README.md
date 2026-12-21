@@ -6,14 +6,15 @@ that consume these artifacts are delivered separately.
 
 ## Building
 
-Use Python 3.10 or later and a host with Bash, curl, tar and patch. The [lock file](upstream.json) pins
+Use Python 3.10 or later and a host with Bash, curl, tar and patch: macOS, Linux, or Windows x86-64 in Git Bash for
+the Android and host builds (`docs/android/android.md`, "Windows host"). The [lock file](upstream.json) pins
 Ghostty, Zig for all supported toolchain hosts, and Android NDK r29. The Zig build uses ReleaseSmall,
 SIMD disabled, stripping enabled and two jobs by default. Android builds retain native symbols
 until the packaging step and use the same pinned dependencies and optimization.
 
 | Command | Outputs and prerequisites |
 | --- | --- |
-| `scripts/build-host.sh [output_dir]` | `libpersona_terminal_vt.a` and host JNI `.dylib` or `.so` under `build/host`. Requires Clang, JDK 21, and `readelf` on Linux to validate libc allocator imports. The script checks `JAVA_HOME` first and Homebrew `openjdk@21` on macOS. |
+| `scripts/build-host.sh [output_dir]` | `libpersona_terminal_vt.a` and host JNI `.dylib`, `.so` or, on Windows, `.dll` under `build/host`. Requires Clang (on Windows the pinned Zig's `zig cc`, for `x86_64-windows-gnu`), JDK 21, and `readelf` on Linux to validate libc allocator imports. The script checks `JAVA_HOME` first and Homebrew `openjdk@21` on macOS. |
 | `scripts/build-apple.sh [--simulator] [--output DIR]` | `PersonaTerminalVTC.xcframework` with arm64 iOS, arm64 iOS simulator and arm64 macOS on macOS. Linux produces the two iOS slices with a portable writer. The default is `apple/Packages/PersonaTerminalVT/build/PersonaTerminalVTC.xcframework` from the repository root. `--simulator` produces a simulator-only bundle. |
 | `scripts/build-android.sh [output_dir] [symbols_dir] [reports_dir]` | Default outputs under `build/android`, `build/android-symbols` and `build/android-reports`. Set `ANDROID_NDK_HOME` or select the pinned NDK through `ANDROID_HOME`. The default `PERSONA_ANDROID_ABIS` is `arm64-v8a x86_64`. |
 
@@ -33,8 +34,8 @@ the raw `llvm-readelf` output.
 
 ### Shared cache and offline CI
 
-- `PERSONA_TERMINAL_VT_CACHE` defaults to `~/Library/Caches/persona/terminal-vt` on macOS and
-  `${XDG_CACHE_HOME:-~/.cache}/persona/terminal-vt` on Linux. Set it to `0` to disable shared reuse.
+- `PERSONA_TERMINAL_VT_CACHE` defaults to `~/Library/Caches/persona/terminal-vt` on macOS,
+  `${XDG_CACHE_HOME:-~/.cache}/persona/terminal-vt` on Linux and `%LOCALAPPDATA%\persona\terminal-vt` on Windows. Set it to `0` to disable shared reuse.
   Pinned input archives remain available for offline compilation. Each artifact family keeps its newest
   three content keys.
 - `PERSONA_TERMINAL_VT_OFFLINE=1` disables downloads. The build fails on a missing or invalid input archive.

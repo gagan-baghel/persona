@@ -10,9 +10,8 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The connector's own settings, its inbox's settling, the computers it depends on and where its sign-in comes from:
-// what the hub's own GitHub connector does in process, for a program that takes its place (connector.
-// MigratableConnectors). Each goes to the program only when its manifest declares it (connector.As).
+// Settings, settlement, machine events and sign-in sources go to the
+// program only when its manifest declares the capability (connector.As).
 
 // Options are the settings as the program last gave them (or as the hub last set them, before it ran).
 func (c *Conn) Options() json.RawMessage {

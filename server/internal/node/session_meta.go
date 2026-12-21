@@ -13,33 +13,35 @@ import (
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelretry"
-	"github.com/nwverse/persona/server/internal/node/transcripttail"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/transcripttail"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // quickMeta is a cheap summary of a transcript read from its head and tail only.
 type quickMeta struct {
-	size         int64
-	mtime        time.Time
-	title        string
-	titleManual  bool
-	titleSource  string
-	outputTokens int
-	codex        bool
-	first        string
-	activity     time.Time // last real exchange, the tail's or the last before it; zero when unknown, never the first prompt's (#5896)
-	queue        []string
-	loop         *proto.LoopInfo
-	goalTurn     bool // latest Codex turn was a goal continuation (transcript.Meta.GoalTurn)
-	toolLoop     toolLoopScan
-	goal         *proto.GoalInfo        // from backgroundTasks too: a goal is often set at the start of a long transcript
-	plan         *proto.PlanInfo        // from the same scan (bgPlan): a TodoWrite is often far back in a long turn
-	bg           []proto.BackgroundTask // from backgroundTasks: the tail alone misses tasks started earlier in a long turn
-	bgEnded      []proto.BackgroundTask // recent shell / Monitor outcomes from the same scan
-	bgWait       bool                   // bg and loop are not known yet (a big first read is running)
-	wf           []proto.Workflow       // workflow runs, as the transcript tells them (bgWorkflows)
-	wfScript     map[string]string      // their script files by run id
+	size           int64
+	mtime          time.Time
+	title          string
+	titleManual    bool
+	titleSource    string
+	outputTokens   int
+	codex          bool
+	first          string
+	promptTitle    string // cached promptTitle(first), computed once when quickMeta is read
+	promptTitleSet bool
+	activity       time.Time // last real exchange, the tail's or the last before it; zero when unknown, never the first prompt's (#5896)
+	queue          []string
+	loop           *proto.LoopInfo
+	goalTurn       bool // latest Codex turn was a goal continuation (transcript.Meta.GoalTurn)
+	toolLoop       toolLoopScan
+	goal           *proto.GoalInfo        // from backgroundTasks too: a goal is often set at the start of a long transcript
+	plan           *proto.PlanInfo        // from the same scan (bgPlan): a TodoWrite is often far back in a long turn
+	bg             []proto.BackgroundTask // from backgroundTasks: the tail alone misses tasks started earlier in a long turn
+	bgEnded        []proto.BackgroundTask // recent shell / Monitor outcomes from the same scan
+	bgWait         bool                   // bg and loop are not known yet (a big first read is running)
+	wf             []proto.Workflow       // workflow runs, as the transcript tells them (bgWorkflows)
+	wfScript       map[string]string      // their script files by run id
 
 	agentIntroduced bool // Claude opening isSidechain or Agent Teams teamName/agentName (#19545)
 	// cwd: where the session runs. An agent's latest directory (Claude Code writes the shell's directory after each
@@ -85,6 +87,8 @@ type quickMeta struct {
 	sandbox      string // Codex: the turn's sandbox, which with mode (its approval policy) gives the app's mode back
 	// Only the complete scan can distinguish a model change from an effort-only acknowledgment.
 	codexModelSwitchAt time.Time
+	claudeModelSet     string // the latest /model <id> Claude Code confirmed (transcript.Meta.ClaudeModelSet)
+	claudeModelSetAt   time.Time
 	// contextTokens / contextWindow: the latest reply's input tokens and, for Codex, the window its rollout records
 	// (transcript.Meta; Session.ContextTokens / ContextWindow, #2430). Carried over from the last read when the tail
 	// holds no reply (one huge line can fill it).
@@ -183,6 +187,15 @@ func (n *Node) metaNow(path string, st os.FileInfo) quickMeta {
 }
 
 func (n *Node) meta(path string, st os.FileInfo) quickMeta {
+	return n.metaWithBG(path, st, true)
+}
+
+// metaQuick reads head+tail metadata without starting full-file bgScan work (for offline history and search discovery).
+func (n *Node) metaQuick(path string, st os.FileInfo) quickMeta {
+	return n.metaWithBG(path, st, false)
+}
+
+func (n *Node) metaWithBG(path string, st os.FileInfo, withBG bool) quickMeta {
 	n.mu.Lock()
 	m, ok := n.metas[path]
 	n.mu.Unlock()
@@ -199,7 +212,7 @@ func (n *Node) meta(path string, st os.FileInfo) quickMeta {
 		// Retention advances even when the transcript does not. The scan itself stays cached.
 		m.bgEnded = recentBackgroundEnded(m.bgEnded)
 		m.loop = activeLoop(m.loop, time.Now())
-		if m.bgWait { // the background read may be done now
+		if withBG && m.bgWait { // the background read may be done now
 			m.bg, m.loop, m.goal, m.bgWait = n.backgroundTasks(path)
 			m.wf, m.wfScript = n.bgWorkflows(path)
 			m.bgEnded = n.bgEnded(path)
@@ -231,13 +244,20 @@ func (n *Node) meta(path string, st os.FileInfo) quickMeta {
 		}
 	}
 	m.readAt = time.Now()
-	m.bg, m.loop, m.goal, m.bgWait = n.backgroundTasks(path)
-	m.wf, m.wfScript = n.bgWorkflows(path)
-	m.bgEnded = n.bgEnded(path)
-	m.ultracode, m.ultracodeAt = n.bgUltracode(path)
-	m.plan = n.bgPlan(path)
-	n.mergeModelFallback(path, &m)
-	n.mergeNamingMetadata(path, &m)
+	if withBG {
+		m.bg, m.loop, m.goal, m.bgWait = n.backgroundTasks(path)
+		m.wf, m.wfScript = n.bgWorkflows(path)
+		m.bgEnded = n.bgEnded(path)
+		m.ultracode, m.ultracodeAt = n.bgUltracode(path)
+		m.plan = n.bgPlan(path)
+		n.mergeModelFallback(path, &m)
+		n.mergeNamingMetadata(path, &m)
+	} else {
+		if !m.titleManual && st.Size() <= bgSyncLimit {
+			n.mergeNamingMetadata(path, &m)
+		}
+		m.bgWait = true // a subsequent full n.meta call will populate bgScan state
+	}
 	n.mu.Lock()
 	current := n.metas[path]
 	m.toolLoop = current.toolLoop
@@ -273,6 +293,7 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 			m.cwd = start
 		}
 		m.first = head.FirstUser
+		m.promptTitle, m.promptTitleSet = promptTitle(m.first), true
 		m.surface = head.Surface
 		m.model, m.modelAt = head.Model, head.ModelAt
 		m.serviceTier, m.serviceTierAt = head.ServiceTier, head.ServiceTierAt
@@ -307,6 +328,7 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 		// All newly appended rows are in the tail, so it can invalidate the previous fallback itself.
 		tm.ModelFallback = prev.modelFallback
 		tm.Speed = prev.speed
+		tm.ClaudeModelSet, tm.ClaudeModelSetAt = prev.claudeModelSet, prev.claudeModelSetAt
 		if tm.Codex && prev.modelAt.After(tm.ModelAt) {
 			tm.Model, tm.ModelAt = prev.model, prev.modelAt
 		}
@@ -341,6 +363,7 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 			prevOpen, prevClosed := tm.TurnOpen, tm.TurnClosed
 			quickLine(line, &tm, &tail)
 			tm.ObserveSpeed(line)
+			tm.ObserveClaudeModelSet(line)
 			if tm.Codex {
 				switch {
 				case tm.TurnClosed && !prevClosed:
@@ -396,6 +419,11 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 	}
 	words := off > 0 && tm.LastText == "" && (!covered || rewound) // the words that stand come from before the tail
 	m.title, m.cwd, m.model, m.lastText, m.first, m.activity, m.queue = tm.Title, tm.Cwd, tm.Model, tm.LastText, head.FirstUser, tm.LastActivity, tm.Queue
+	if prev.promptTitleSet && prev.first == m.first {
+		m.promptTitle, m.promptTitleSet = prev.promptTitle, true
+	} else {
+		m.promptTitle, m.promptTitleSet = promptTitle(m.first), true
+	}
 	if m.activity.IsZero() {
 		// No exchange in the tail (a tool result or a request bigger than it, then only a recap, a title, a hook's
 		// summary): the last one before it. Never the head's, the session's first; none known leaves the file's time.
@@ -508,6 +536,7 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 		}
 	}
 	m.speed = tm.Speed
+	m.claudeModelSet, m.claudeModelSetAt = tm.ClaudeModelSet, tm.ClaudeModelSetAt
 	m.version, m.versionAt, m.ultracode, m.ultracodeAt = tm.Version, tm.VersionAt, tm.Ultracode, tm.UltracodeAt
 	m.contextTokens, m.contextWindow, m.contextAt, m.cacheTTL = tm.ContextTokens, tm.ContextWindow, tm.ContextAt, tm.CacheTTL
 	m.codexContextTotal = tm.CodexContextTotal
@@ -553,6 +582,9 @@ func (n *Node) mergeNamingMetadata(path string, m *quickMeta) {
 	}
 	if sc.meta.Speed.Supersedes(m.speed) {
 		m.speed = sc.meta.Speed
+	}
+	if sc.meta.ClaudeModelSetAt.After(m.claudeModelSetAt) { // a long tool result can push it out of the tail
+		m.claudeModelSet, m.claudeModelSetAt = sc.meta.ClaudeModelSet, sc.meta.ClaudeModelSetAt
 	}
 	m.outputTokens = sc.meta.OutputTokens
 	m.contextRestartRecommended = sc.meta.ContextRestartRecommended()
@@ -702,7 +734,7 @@ func quickLine(line []byte, tm *transcript.Meta, tail *transcript.Tail) {
 			tm.LastTool = nil // a long prompt: a new turn
 			if !tm.Codex {
 				tm.TurnOpen, tm.TurnClosed = true, false
-				tm.ClaudeTurnStarted(bytes.Contains(line, []byte(`<task-notification>`))) // the last turn's error is over
+				tm.ClaudeTurnStartedFromLine(bytes.Contains(line, []byte(`<task-notification>`)), line) // the last turn's error is over
 			}
 			if !bytes.Contains(line, []byte(`"isMeta":true`)) && ts.After(tm.LastPromptAt) {
 				tm.LastPromptAt = ts
@@ -835,7 +867,11 @@ func untitled(s *proto.Session, m quickMeta) {
 	if s.Title != "" {
 		return
 	}
-	if title := promptTitle(m.first); title != "" {
+	title := m.promptTitle
+	if !m.promptTitleSet {
+		title = promptTitle(m.first)
+	}
+	if title != "" {
 		s.Title = title
 		if m.titleSource == "prompt" {
 			s.TitleSource = proto.TitleSourcePrompt

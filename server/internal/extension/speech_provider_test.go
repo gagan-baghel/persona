@@ -115,3 +115,73 @@ func TestSpeechProviderLiveGrant(t *testing.T) {
 		t.Fatal("replaced a credential without live consent")
 	}
 }
+
+func TestPendingBuiltinSpeechPermissionReturnsDedicatedError(t *testing.T) {
+	const legacyJSON = `{"manifest_version":1,"id":"reader","name":"Reader","version":"1.0.0",
+		"engines":{"extension_protocol":1},"runtime":{"command":"reader","http":true},"activation_events":["on_startup"],
+		"contributes":{"speech":[{"id":"say"}],"transcription":[{"id":"listen"}]},
+		"permissions":{"network":["speech.example.com"]},
+		"secrets":[{"name":"token","title":"Key"}],"configuration":{"type":"object","properties":{}}}`
+	legacyManifest, err := Parse([]byte(legacyJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgradedManifest, err := Parse([]byte(speechManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newMemStore()
+	ctx := t.Context()
+	legacy := NewRegistry(t.TempDir(), store, rot13{}, 202611100000)
+	if err := legacy.AddBuiltin(legacyManifest, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.SetEnabled(ctx, "reader", true, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.SetSecret(ctx, "reader", "token", "saved-key", "owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	registry := NewRegistry(t.TempDir(), store, rot13{}, 202611100000)
+	if err := registry.AddStandardBuiltin(upgradedManifest, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pending := registry.SnapshotExact("reader")
+	if !pending.PendingSpeechPermission() || pending.SpeechAllowed() {
+		t.Fatalf("expected pending speech permission upgrade, got pending=%v allowed=%v", pending.PendingBuiltin != nil, pending.SpeechAllowed())
+	}
+	if values, err := registry.Secrets(ctx, "reader"); !errors.Is(err, ErrPendingPermissions) || len(values) != 0 {
+		t.Fatalf("Secrets while pending = (%v, %v), want ErrPendingPermissions", values, err)
+	}
+	if err := registry.SetSecret(ctx, "reader", "token", "new-key", "owner"); !errors.Is(err, ErrPendingPermissions) {
+		t.Fatalf("SetSecret while pending = %v, want ErrPendingPermissions", err)
+	}
+	if err := registry.SetSpeechCredential(ctx, pending, "new-key", "owner"); !errors.Is(err, ErrPendingPermissions) {
+		t.Fatalf("SetSpeechCredential while pending = %v, want ErrPendingPermissions", err)
+	}
+	missing := registry.Missing(i18n.With(ctx, i18n.En), pending)
+	wantMissing := i18n.T(i18n.En, "extension-status.pending_permissions")
+	if !slices.Contains(missing, wantMissing) {
+		t.Fatalf("Missing while pending = %v, want %q", missing, wantMissing)
+	}
+	if slices.Contains(missing, i18n.T(i18n.En, "extension-status.settings_moved")) {
+		t.Fatalf("Missing while pending still reported settings_moved: %v", missing)
+	}
+
+	if err := registry.ApproveBuiltinUpgrade(ctx, "reader", Digest(pending.PendingBuiltin), "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if values, err := registry.Secrets(ctx, "reader"); err != nil || values["token"] != "saved-key" {
+		t.Fatalf("Secrets after approval = (%v, %v), want saved-key", values, err)
+	}
+	if err := registry.SetSecret(ctx, "reader", "token", "new-key", "owner"); err != nil {
+		t.Fatalf("SetSecret after approval = %v", err)
+	}
+	if missing := registry.Missing(ctx, registry.SnapshotExact("reader")); len(missing) != 0 {
+		t.Fatalf("Missing after approval = %v, want empty", missing)
+	}
+}

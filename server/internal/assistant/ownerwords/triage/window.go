@@ -76,7 +76,9 @@ func (t *Triage) Window(ctx context.Context, w modapi.OwnerUtteranceWindow) (mod
 		return modapi.OwnerUtteranceWindowRun{}, modapi.ErrOwnerUtteranceTriageUnavailable
 	}
 	if t.win != nil && t.win.run.State == modapi.OwnerUtteranceWindowRunning {
-		return t.win.snapshot(false), modapi.ErrOwnerUtteranceWindowRunning
+		run := t.win.snapshot(false)
+		run.Opened = nil // the status response carries no cached titles
+		return run, modapi.ErrOwnerUtteranceWindowRunning
 	}
 	if !t.host.TasksKernelOn(ctx) {
 		return modapi.OwnerUtteranceWindowRun{}, fmt.Errorf("%w: the Task Kernel experiment (tasks_kernel) is off",
@@ -114,13 +116,38 @@ func (t *Triage) Window(ctx context.Context, w modapi.OwnerUtteranceWindow) (mod
 
 // LatestWindow is the latest window run since this manager started, with its rows when rows is true, and whether
 // there is one.
-func (t *Triage) LatestWindow(rows bool) (modapi.OwnerUtteranceWindowRun, bool) {
+func (t *Triage) LatestWindow(ctx context.Context, rows bool) (modapi.OwnerUtteranceWindowRun, bool) {
 	t.wmu.Lock()
-	defer t.wmu.Unlock()
 	if t.win == nil {
+		t.wmu.Unlock()
 		return modapi.OwnerUtteranceWindowRun{}, false
 	}
-	return t.win.snapshot(rows), true
+	run := t.win.snapshot(rows || len(t.win.run.Opened) > 0)
+	t.wmu.Unlock()
+
+	// A window can outlive its sources. Counts describe the original run,
+	// but only retained lines may supply words or suggestion titles.
+	live, err := retained(ctx, t.store(), "", run.Rows, func(row modapi.OwnerUtteranceWindowRow) int64 {
+		id, _ := strconv.ParseInt(string(row.Line), 10, 64)
+		return id
+	})
+	if err != nil {
+		return modapi.OwnerUtteranceWindowRun{}, false
+	}
+	if len(live) != len(run.Rows) {
+		// A suggestion can span several lines, including a removed one.
+		run.Opened = nil
+		for i := range live {
+			if live[i].Task == "" {
+				live[i].Title = ""
+			}
+		}
+	}
+	run.Rows = live
+	if !rows {
+		run.Rows = nil
+	}
+	return run, true
 }
 
 // sortWindow is a window run's work, holding lease until it ends: batch after batch of the window's pending lines,

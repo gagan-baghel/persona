@@ -31,9 +31,10 @@ struct WorkToolRow {
     return this.binding.value as ToolInspectionStep;
   }
   @Param live: boolean = false;
+  @Param awaitingApproval: boolean = false;
   @Computed get action(): string { return recordedAction(this.step, tr); }
   @Computed get subject(): string { return workTarget(this.step.use); }
-  @Computed get status(): string { return workToolStatus(this.step, this.live); }
+  @Computed get status(): string { return workToolStatus(this.step, this.live, this.awaitingApproval); }
   @Computed get kind(): WorkKind { return workKind(this.step.use); }
   @Computed get statusText(): string {
     return accessibleToolState(this.status, tr);
@@ -57,8 +58,13 @@ struct WorkToolRow {
   }
   @Builder header() {
     Row({ space: 5 }) {
-      ToolGlyph({ name: activityKind(this.step), ink: this.status === 'working' ? Colors.working : Colors.activity,
-        motion: toolMotion(this.step), running: this.animateRunning && this.status === 'working' })
+      ToolGlyph({
+        name: this.status === 'work_awaiting_approval' ? 'wait' : activityKind(this.step),
+        ink: this.status === 'working' || this.status === 'work_awaiting_approval' ? Colors.working
+          : (workStatusFailed(this.status) || this.status === 'work_denied') ? Colors.danger : Colors.activity,
+        motion: this.status === 'work_awaiting_approval' ? undefined : toolMotion(this.step),
+        running: this.animateRunning && this.status === 'working'
+      })
       Text() {
         if (this.subject && this.kind === 'shell') {
           Span(this.subject).fontFamily('monospace')
@@ -67,10 +73,20 @@ struct WorkToolRow {
           if (this.subject && this.kind === 'read') Span(' ' + this.subject).decoration({ type: TextDecorationType.Underline, color: Colors.divider })
           else if (this.subject) Span(' ' + this.subject)
         }
-      }.fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(this.status === 'working' ? Colors.ink : Colors.activity)
+      }.fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor(this.status === 'working' || this.status === 'work_awaiting_approval' ? Colors.ink : this.status === 'work_denied' ? Colors.danger : Colors.activity)
         .maxLines(this.labelLines)
         .ellipsisMode(this.labelLines === 1 && (this.kind === 'read' || this.kind === 'edit') ? EllipsisMode.CENTER : EllipsisMode.END)
         .wordBreak(this.labelLines === 1 ? WordBreak.BREAK_ALL : WordBreak.BREAK_WORD).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      if (this.status === 'work_awaiting_approval' || this.status === 'work_denied') {
+        Text(this.statusText)
+          .fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.status === 'work_denied' ? Colors.danger : Colors.working)
+          .maxLines(1).flexShrink(0)
+      }
       if (this.hasDetails && !this.step.images.length) ToolGlyph({ name: 'chevron', glyphSize: 12, ink: Colors.activity })
     }.width('100%').constraintSize({ minHeight: this.minimumRowHeight }).id('chat.work.line.' + this.step.id)
   }
@@ -118,6 +134,7 @@ export struct ConversationWork {
   @Param ready: boolean = true;
   @Param active: boolean = true;
   @Param beautifulStyle: boolean = false;
+  @Param awaitingStepIds: readonly string[] = [];
   @Local visible: boolean = false;
   @Local now: number = 0;
   @Local private thinkingManualOpen: number = -1;
@@ -329,7 +346,7 @@ export struct ConversationWork {
   }
   @Builder step(row: BoundRow<WorkInspectionStep>) {
     if (row.value.kind === 'tool') {
-      WorkToolRow({ binding: row, live: this.work.running, showLogPreview: this.work.latestExchange, animateRunning: this.expanded && this.active && !this.detailOpen,
+      WorkToolRow({ binding: row, live: this.work.running, awaitingApproval: this.awaitingStepIds.includes(row.value.id), showLogPreview: this.work.latestExchange, animateRunning: this.expanded && this.active && !this.detailOpen,
         images: this.images, inspect: (step: ToolInspectionStep): void => this.inspectTool(step) })
     } else if (row.value.kind === 'narration' && row.value.item.compact) {
       AgentEventLine({ identity: row.value.id, event: agentEventDisplay(row.value.item, tr), clock: eventClock(row.value.item.ts) })
@@ -369,6 +386,7 @@ export struct ConversationWork {
           BeautifulToolChipGroup({
             tools: this.beautifulToolSteps,
             live: this.work.running,
+            awaitingStepIds: this.awaitingStepIds,
             expanded: this.expanded,
             identity: 'chat.bui.tools.' + this.work.workKey,
             onInspect: (step: ToolInspectionStep) => this.inspectTool(step, true),

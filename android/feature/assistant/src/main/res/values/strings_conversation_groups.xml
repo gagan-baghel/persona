@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_group_new">New group…</string>
+    <string name="assistant_group_move_to">Move to group</string>
+    <string name="assistant_group_remove_from">Remove from group</string>
+    <string name="assistant_group_edit">Edit group…</string>
+    <string name="assistant_group_edit_named">Edit %1$s</string>
+    <string name="assistant_group_move_up">Move up</string>
+    <string name="assistant_group_move_down">Move down</string>
+    <string name="assistant_group_ungroup">Ungroup</string>
+    <string name="assistant_group_ungrouped">Ungrouped %1$s</string>
+    <string name="assistant_group_undo">Undo</string>
+    <string name="assistant_group_new_title">New group</string>
+    <string name="assistant_group_edit_title">Edit group</string>
+    <string name="assistant_group_name_placeholder">Group name</string>
+    <string name="assistant_group_color">Color</string>
+    <string name="assistant_group_color_gray">Gray</string>
+    <string name="assistant_group_color_blue">Blue</string>
+    <string name="assistant_group_color_green">Green</string>
+    <string name="assistant_group_color_amber">Amber</string>
+    <string name="assistant_group_color_orange">Orange</string>
+    <string name="assistant_group_color_pink">Pink</string>
+    <string name="assistant_group_color_purple">Purple</string>
+    <string name="assistant_group_color_teal">Teal</string>
+    <string name="assistant_group_create">Create</string>
+    <string name="assistant_group_done">Done</string>
+    <string name="assistant_group_cancel">Cancel</string>
+    <string name="assistant_group_too_long">A group name can be at most %1$d characters.</string>
+    <string name="assistant_group_too_many">You can keep at most %1$d groups.</string>
+    <string name="assistant_group_tags_too_many">A conversation can carry at most %1$d tags.</string>
+    <string name="assistant_group_name_taken">There is already a group with that name.</string>
+    <string name="assistant_group_not_found">That group no longer exists.</string>
+    <string name="assistant_group_drop_here">Drag chats here</string>
+    <string name="assistant_group_move_failed">Couldn\'t move the chat: %1$s</string>
+    <string name="assistant_group_save_failed">Couldn\'t save the groups: %1$s</string>
+    <string name="assistant_group_unconfirmed">Couldn\'t confirm the change. Check the groups before trying again.</string>
+    <plurals name="assistant_group_others_join">
+        <item quantity="one">%1$d other chat tagged %2$s joins too.</item>
+        <item quantity="other">%1$d other chats tagged %2$s join too.</item>
+    </plurals>
+    <plurals name="assistant_group_count">
+        <item quantity="one">%1$s: %2$d chat</item>
+        <item quantity="other">%1$s: %2$d chats</item>
+    </plurals>
+</resources>

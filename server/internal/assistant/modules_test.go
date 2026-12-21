@@ -173,7 +173,7 @@ func assertBriefingAbsent(t *testing.T, s *Service) {
 	// The hooks of a scheduled run find no briefing run and do nothing.
 	s.briefSent(schedule.ScheduleRun{RefID: "morning", SessionID: "sess", Due: now})
 	s.briefReached("sess")
-	if push := s.briefPush("sess", s.botLang(ctx), true); push != "" {
+	if push, _, _ := s.retainedBriefingRunner().ClaimPush("sess", string(s.botLang(ctx)), true); push != "" {
 		t.Errorf("a push for a briefing without the module: %q", push)
 	}
 }

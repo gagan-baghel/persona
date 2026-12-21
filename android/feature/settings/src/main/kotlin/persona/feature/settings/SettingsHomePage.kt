@@ -162,6 +162,10 @@ internal fun SettingsHomePage(
             pageEntry(SettingsPage.HubUpdate, R.string.settings_row_hub_update, PersonaIcons.retry,
                 R.string.settings_row_hub_update_subtitle, value = HubUpdateText.summary(hubUpdateStatus))
         },
+        services.sharingSite?.takeUnless { services.demo }?.let {
+            pageEntry(SettingsPage.SharingLinks, R.string.settings_sharing_links_title, PersonaIcons.link,
+                R.string.settings_sharing_links_subtitle, R.string.settings_search_sharing_links_aliases)
+        },
         pageEntry(SettingsPage.Storage, R.string.settings_storage_title, PersonaIcons.archive),
         pageEntry(SettingsPage.Labs, R.string.settings_home_labs, PersonaIcons.ai, R.string.settings_home_labs_detail, R.string.settings_search_labs_aliases),
     )

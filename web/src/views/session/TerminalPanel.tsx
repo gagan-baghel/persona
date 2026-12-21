@@ -39,6 +39,7 @@ import { Button, cx, Dialog, IconButton, Loading, Menu, Spinner, toast, type Men
 import { Icon } from "../../ui/icons";
 import { prefersReducedMotion } from "../../ui/stream/motion";
 import { PanelHeader } from "../../ui/PanelHeader";
+import { useKeptPanelShown } from "../KeptPanelShown";
 import { DrawnRows, rowsStyle } from "./terminal/DrawnRows";
 import { TerminalFeed, type FeedView } from "./terminal/feed";
 import { FindBar } from "./terminal/FindBar";
@@ -51,9 +52,10 @@ import { PaneActions } from "./terminal/PaneActions";
 import { ModeToggle } from "./terminal/ModeToggle";
 import { ShortcutsEditor, ShortcutsPopover } from "./terminal/Shortcuts";
 import { Surface } from "./terminal/Surface";
-import { TerminalLabsDialog, TerminalOptions } from "./terminal/TerminalOptions";
+import { TerminalOptions } from "./terminal/TerminalOptions";
 import { UploadStatus } from "./terminal/UploadStatus";
 import { t } from "../../i18n";
+import { useSidePanelHeader } from "../../lib/panel";
 import { SegmentedTrack } from "../../ui/Segmented";
 import {
   projectTerminalActions,
@@ -68,8 +70,10 @@ import {
 
 const nothing = () => () => {};
 
-function useFeed(feed: TerminalFeed | null): FeedView | null {
-  return useSyncExternalStore(feed?.subscribe ?? nothing, () => feed?.snapshot() ?? null);
+function useFeed(feed: TerminalFeed | null, shown: boolean): FeedView | null {
+  // Pin the last frame even across unrelated renders. Showing the panel reads the live snapshot before paint.
+  const frozen = useMemo(() => shown ? null : feed?.snapshot() ?? null, [feed, shown]);
+  return useSyncExternalStore(shown && feed ? feed.subscribe : nothing, () => shown ? feed?.snapshot() ?? null : frozen);
 }
 
 /** The single-pane surface: the panel as it has always been, less its header (the panel draws that; this draws its controls
@@ -84,6 +88,7 @@ export function PaneTerminal({
   resumable,
   onOffline,
   compact,
+  watchFirst,
   fullSupported,
   onSplit,
   aboveKeyBar,
@@ -106,6 +111,8 @@ export function PaneTerminal({
   onOffline?: (offline: boolean) => void;
   /** Compact standalone header: fold secondary actions into a single overflow menu. */
   compact?: boolean;
+  /** Start watching (the workspace's Terminal tab, #30419; TerminalFeed `watch`). */
+  watchFirst?: boolean;
   fullSupported?: boolean;
   onSplit?: () => void;
   /** Drawn under the terminal, over the key bar (the Terminal page's bar of shells on a phone). */
@@ -135,12 +142,12 @@ export function PaneTerminal({
   const viewport = useRef<HTMLDivElement>(null);
   const overflowAnchor = useRef<HTMLElement | null>(null);
   const [feed, setFeed] = useState<TerminalFeed | null>(null);
-  const v = useFeed(feed);
+  const panelShown = useKeptPanelShown();
+  const v = useFeed(feed, panelShown);
   const [keyBar, setKeyBar] = useState(savedKeyBar);
   const [options, setOptions] = useState<HTMLElement | null>(null);
   const [editing, setEditing] = useState(false);
   const [headerShortcuts, setHeaderShortcuts] = useState(false);
-  const [labs, setLabs] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const [find, dispatchFind] = useReducer(findReducer, FIND_CLOSED);
   const [menu, setMenu] = useState<{ x: number; y: number; selection: boolean } | null>(null);
@@ -151,8 +158,10 @@ export function PaneTerminal({
   // the terminal's own light / dark (Terminal settings › Appearance): its screen takes that scheme's tokens
   const scheme = schemeScope(useTerminalAppearance());
 
+  // read when the terminal opens: a tab switch that would change it later does not reconnect the feed
+  const watchStart = useRef(watchFirst);
   useEffect(() => {
-    const f = new TerminalFeed(mid, sid);
+    const f = new TerminalFeed(mid, sid, { watch: watchStart.current });
     setFeed(f);
     void f.mount(host.current!, viewport.current!);
     return () => f.dispose();
@@ -162,6 +171,9 @@ export function PaneTerminal({
   useEffect(() => {
     if (feed) feed.cwd = dir;
   }, [feed, dir]);
+  useLayoutEffect(() => {
+    feed?.setShown?.(panelShown && live);
+  }, [feed, panelShown, live]);
   useEffect(() => {
     if (!onFeed || !feed) return;
     onFeed(feed);
@@ -204,18 +216,20 @@ export function PaneTerminal({
   // user scrolled up.
   useLayoutEffect(() => {
     const el = viewport.current;
-    if (!el) return;
-    if (older.length > lastOlder.current) el.scrollTop += el.scrollHeight - lastHeight.current;
-    else if (drawn && atBottom.current && !v?.paused) el.scrollTop = el.scrollHeight;
+    if (!panelShown || !el) return;
+    const height = el.scrollHeight;
+    if (older.length > lastOlder.current) el.scrollTop += height - lastHeight.current;
+    else if (drawn && atBottom.current && !v?.paused) el.scrollTop = height;
     lastOlder.current = older.length;
-    lastHeight.current = el.scrollHeight;
+    lastHeight.current = height;
     lastTop.current = el.scrollTop;
-  }, [older, drawn, v?.screen, v?.paused]);
+  }, [panelShown, older, drawn, v?.screen, v?.paused]);
 
   const nearTop = () => {
     if (feed && v && !driving && v.loaded && v.hasOlder && !v.loadingOlder && !v.offline) void feed.loadOlder();
   };
   const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (!panelShown) return;
     const el = e.currentTarget;
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
     if (el.scrollTop < lastTop.current && el.scrollTop < 24) nearTop(); // scrolled up to the top
@@ -318,7 +332,7 @@ export function PaneTerminal({
           if (!headerCommands || !feed) return null;
           return (
             <span key={id} data-ui-placement={id} className="relative flex shrink-0">
-              {/* ui-placement-ok: projected core/terminal.shortcuts header trigger */}
+              {/* projected core/terminal.shortcuts header trigger */}
               <IconButton
                 icon="bolt"
                 label={t("session-terminal-keybar.shortcuts")}
@@ -349,7 +363,7 @@ export function PaneTerminal({
           if (!feed || !v || driving || typing) return null;
           return (
             <span key={id} data-ui-placement={id} className="inline-flex shrink-0 items-center">
-              {/* ui-placement-ok: projected core/terminal.wrap toggle */}
+              {/* projected core/terminal.wrap toggle */}
               <IconButton
                 icon="wrap"
                 label={v.wrap ? t("session-terminalpanel.wrap_on") : t("session-terminalpanel.wrap_off")}
@@ -362,14 +376,14 @@ export function PaneTerminal({
           if (!onFiles || !dir) return null;
           return (
             <span key={id} data-ui-placement={id} className={cx("inline-flex shrink-0 items-center", !compact && "max-lg:hidden")}>
-              {/* ui-placement-ok: projected core/terminal.files action */}
+              {/* projected core/terminal.files action */}
               <IconButton icon="folder" label={t("session-terminalpanel.files")} onClick={onFiles} />
             </span>
           );
         case TERMINAL_SETTINGS:
           return (
             <span key={id} data-ui-placement={id} className="inline-flex shrink-0 items-center">
-              {/* ui-placement-ok: projected core/terminal.settings action */}
+              {/* projected core/terminal.settings action */}
               <IconButton
                 icon="gear"
                 label={t("session-terminalpanel.settings")}
@@ -385,7 +399,7 @@ export function PaneTerminal({
         case TERMINAL_RECONNECT:
           return (
             <span key={id} data-ui-placement={id} className="inline-flex shrink-0 items-center">
-              {/* ui-placement-ok: projected core/terminal.reconnect action */}
+              {/* projected core/terminal.reconnect action */}
               <IconButton icon="retry" label={t("session-terminalpanel.reconnect")} onClick={() => feed?.retry()} disabled={!feed} />
             </span>
           );
@@ -399,12 +413,12 @@ export function PaneTerminal({
         if (vis[id] !== "more") continue;
         if (id === TERMINAL_SHORTCUTS && headerCommands && feed) {
           compactOverflowItems.push(
-            // ui-placement-ok: overflow row for tucked core/terminal.shortcuts
+            // overflow row for tucked core/terminal.shortcuts
             { key: "shortcuts", label: t("session-terminal-keybar.shortcuts"), icon: "bolt", disabled: !typing, onSelect: () => setHeaderShortcuts(true) },
           );
         } else if (id === TERMINAL_WRAP && feed && v && !driving && !typing) {
           compactOverflowItems.push(
-            // ui-placement-ok: projected core/terminal.wrap overflow row
+            // projected core/terminal.wrap overflow row
             {
               key: "wrap",
               label: v.wrap ? t("session-terminalpanel.wrap_on") : t("session-terminalpanel.wrap_off"),
@@ -415,17 +429,17 @@ export function PaneTerminal({
           );
         } else if (id === TERMINAL_FILES && onFiles && dir) {
           compactOverflowItems.push(
-            // ui-placement-ok: projected core/terminal.files overflow row
+            // projected core/terminal.files overflow row
             { key: "files", label: t("session-terminalpanel.files"), icon: "folder", onSelect: onFiles },
           );
         } else if (id === TERMINAL_SETTINGS) {
           compactOverflowItems.push(
-            // ui-placement-ok: projected core/terminal.settings overflow row
+            // projected core/terminal.settings overflow row
             { key: "settings", label: t("session-terminalpanel.settings"), icon: "gear", disabled: !feed, onSelect: () => setOptions(overflowAnchor.current) },
           );
         } else if (id === TERMINAL_RECONNECT) {
           compactOverflowItems.push(
-            // ui-placement-ok: projected core/terminal.reconnect overflow row
+            // projected core/terminal.reconnect overflow row
             { key: "reconnect", label: t("session-terminalpanel.reconnect"), icon: "retry", disabled: !feed, onSelect: () => feed?.retry() },
           );
         }
@@ -544,7 +558,7 @@ export function PaneTerminal({
                 <Icon name="info" size={13} className="shrink-0 text-ink-3" />
                 {/* a stream taken by another device says so; a terminal fitted to this panel says who took it (the hub's words: someone at the computer, Orca's phone app) */}
                 <span className="min-w-0 flex-1 truncate" title={v.note || undefined}>{v.why === "taken" && streaming ? t("session-terminalpanel.taken_elsewhere") : v.note}</span>
-                {/* ui-placement-ok: host-protected terminal control takeover button */}
+                {/* host-protected terminal control takeover button */}
                 <button
                   type="button"
                   onClick={() => feed.takeOver()}
@@ -563,7 +577,7 @@ export function PaneTerminal({
         )}
         {v?.paused && (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
-            {/* ui-placement-ok: host-protected terminal live scroll resume button */}
+            {/* host-protected terminal live scroll resume button */}
             <button
               type="button"
               onClick={backToLatest}
@@ -599,12 +613,11 @@ export function PaneTerminal({
           keyBar={keyBar}
           onKeyBar={chooseKeyBar}
           onEditShortcuts={() => setEditing(true)}
-          onOpenLabs={() => setLabs(true)}
           onClose={() => setOptions(null)}
         />
       )}
       {menu && (
-        // ui-placement-ok: host-protected terminal clipboard and selection context menu
+        // host-protected terminal clipboard and selection context menu
         <Menu
           items={menuItems()}
           anchor={null}
@@ -616,7 +629,6 @@ export function PaneTerminal({
           width={176}
         />
       )}
-      <TerminalLabsDialog open={labs} onClose={() => setLabs(false)} />
       <ShortcutsEditor
         open={editing}
         defaults={shortcutDefaults}
@@ -632,11 +644,11 @@ export function PaneTerminal({
         title={t("session-terminalpanel.busy_title")}
         footer={
           <>
-            {/* ui-placement-ok: dialog watch-only confirmation choice */}
+            {/* dialog watch-only confirmation choice */}
             <Button tone="quiet" onClick={() => feed?.watchOnly()}>
               {t("session-terminalpanel.watch_only")}
             </Button>
-            {/* ui-placement-ok: dialog take-control confirmation choice */}
+            {/* dialog take-control confirmation choice */}
             <Button tone="primary" onClick={() => feed?.takeOver()}>
               {t("session-terminalpanel.take_control")}
             </Button>
@@ -653,11 +665,11 @@ export function PaneTerminal({
         title={t("session-terminalpanel.paste_title", { count: v?.pasting ? lineCount(v.pasting) : 0 })}
         footer={
           <>
-            {/* ui-placement-ok: dialog cancel multi-line paste */}
+            {/* dialog cancel multi-line paste */}
             <Button tone="quiet" onClick={() => feed?.confirmPaste(false)}>
               {t("common.cancel")}
             </Button>
-            {/* ui-placement-ok: dialog confirm multi-line paste */}
+            {/* dialog confirm multi-line paste */}
             <Button tone="primary" onClick={() => feed?.confirmPaste(true)}>
               {t("session-terminalpanel.paste")}
             </Button>
@@ -722,16 +734,21 @@ export function TerminalPanel({
   const machine = useStore((s) => machineWithHub(mid, s.machines));
   const supported = useStore((s) => s.features.includes("herdr_client")) && inHerdrClient(sid, session?.pane_id);
   const key = `${mid}\n${sid}`;
+  // the workspace's Terminal tab beside a chat (#30419, the panel's header is the tab row's slim bar): a single pane,
+  // watched, until the switch or Take control says otherwise; a herdr client per view is scarce, and a narrow panel
+  // must not resize the Agent's pane unasked
+  const side = Boolean(useSidePanelHeader().compact);
+  const startMode = (): TerminalMode => (side && !chosen.has(key) ? "pane" : modeFor(key, mid, supported));
   const root = useRef<HTMLDivElement>(null);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  const [surfaces, dispatch] = useReducer(surfacesReducer, undefined, () => ({ shown: modeFor(key, mid, supported), leaving: null, from: null }));
+  const [surfaces, dispatch] = useReducer(surfacesReducer, undefined, () => ({ shown: startMode(), leaving: null, from: null }));
   const unseen = useUnseen(root);
 
   // The hub's features can arrive after the panel does: a terminal nobody chose a mode for takes the one Settings says then.
   useEffect(() => {
-    const want = modeFor(key, mid, supported);
+    const want = side && !chosen.has(key) ? "pane" : modeFor(key, mid, supported);
     if (surfaces.leaving === null && want !== surfaces.shown && (!supported || !chosen.has(key))) dispatch({ type: "adopt", mode: want });
-  }, [key, mid, supported, surfaces.shown, surfaces.leaving]);
+  }, [key, mid, supported, side, surfaces.shown, surfaces.leaving]);
 
   const choose = useCallback(
     (mode: TerminalMode) => {
@@ -795,7 +812,7 @@ export function TerminalPanel({
       {standalone ? (
         <header data-terminal-header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-page/85 px-3 backdrop-blur-md">
           {onToggleSidebar && (
-            // ui-placement-ok: host-protected mobile sidebar drawer toggle
+            // host-protected mobile sidebar drawer toggle
             <IconButton icon="sidebar" label={t("shellswitch.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
           )}
           <span aria-hidden data-terminal-icon className="flex size-6 shrink-0 items-center justify-center rounded-[6px] border border-line bg-inset text-ink-2">
@@ -837,6 +854,7 @@ export function TerminalPanel({
                   resumable={resumable}
                   onOffline={setPaneOffline}
                   compact={standalone}
+                  watchFirst={side}
                   fullSupported={supported}
                   onSplit={() => choose("full")}
                 />
@@ -871,7 +889,7 @@ function ResumeLine({ mid, sid, closed }: { mid: string; sid: string; closed: bo
     <div role="status" data-resume-line className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line bg-inset px-3 py-2 text-xs text-ink-2">
       <Icon name="stop" size={13} className="shrink-0 text-ink-3" />
       <span className="min-w-0 flex-1 basis-48 break-words">{t(closed ? "session-terminalpanel.stopped_closed" : "session-terminalpanel.stopped")}</span>
-      {/* ui-placement-ok: host-protected stopped agent resume recovery action */}
+      {/* host-protected stopped agent resume recovery action */}
       <Button tone="secondary" icon="play" busy={resume.phase === "resuming"} onClick={() => void resumeAgent(mid, sid)}>
         {t("session-terminalpanel.resume")}
       </Button>
@@ -912,7 +930,7 @@ function HistoryStatus({ v, scheme, onLoad }: { v: FeedView; scheme?: "light" | 
   }
   const text = t("session-terminalpanel.load_older");
   return (
-    // ui-placement-ok: projected core/terminal.history load-older trigger
+    // projected core/terminal.history load-older trigger
     <button
       type="button"
       data-history-status=""
@@ -975,7 +993,7 @@ function ModeSwitch({ v, onChange }: { v: FeedView; onChange: (drive: boolean) =
       {options.map(([label, value, title]) => {
         const busy = value && drive && starting;
         return (
-          // ui-placement-ok: host-protected active-pane Take control / View only mode toggle
+          // host-protected active-pane Take control / View only mode toggle
           <button
             key={label}
             type="button"

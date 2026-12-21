@@ -136,7 +136,7 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		if etag != "" {
 			request.Header.Set("If-None-Match", etag)
 		}
@@ -216,7 +216,7 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 
 	// No prior list read or global to-do owner lookup is required for a cold read.
 	h.noteTodoOwner("same", personal)
-	for _, suffix := range []string{"", "/timeline"} {
+	for _, suffix := range []string{"", "/timeline", "/rounds", "/reports/r1"} { // W2-S3 rounds/reports are task-item reads
 		_, body := get("/api/v1/tasks/same"+suffix+"?manager="+team, http.StatusOK, "")
 		if !strings.Contains(string(body), `"manager":"`+team+`"`) {
 			t.Fatalf("wrong detail target for %s: %s", suffix, body)
@@ -267,7 +267,7 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(string(body), `"manager":"`+team+`","role":"extension"`) || personalCalls.Load() != before {
 		t.Fatalf("extension was not limited to its manager: %d %s", code, body)
 	}
-	for _, path := range []string{"/api/v1/tasks?limit=1", "/api/v1/tasks/same/timeline"} {
+	for _, path := range []string{"/api/v1/tasks?limit=1", "/api/v1/tasks/same/timeline"} { // rounds uses byTodo like /todos/timeline, covered in todo_view ownership tests
 		if code, _, raw := req(http.MethodGet, path, extensionToken, ""); code != http.StatusOK ||
 			!strings.Contains(string(raw), `"manager":"`+team+`"`) || personalCalls.Load() != before {
 			t.Fatalf("extension read reached the wrong manager for %s: %d %s", path, code, raw)

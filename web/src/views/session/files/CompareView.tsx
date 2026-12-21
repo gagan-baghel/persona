@@ -90,7 +90,7 @@ function ImageCompare({ mid, sides }: { mid: string; sides: [Side, Side] }) {
     <>
       <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
         {both && <Segmented label={t("session-files-compareview.mode")} value={mode} onChange={setMode} options={[["side", t("session-files-compareview.side_by_side")], ["slide", t("session-files-compareview.slider")]]} />}
-        <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">
+        <span className="min-w-0 flex-1 truncate text-submeta text-ink-3">
           {sides[0].label} → {sides[1].label}
         </span>
         <OpenButtons mid={mid} sides={sides} />
@@ -99,11 +99,11 @@ function ImageCompare({ mid, sides }: { mid: string; sides: [Side, Side] }) {
         <div className="grid min-h-0 flex-1 grid-cols-2 gap-px bg-line">
           {sides.map((s, i) => (
             <div key={i} className="flex min-h-0 flex-col bg-surface">
-              <div className={cx("shrink-0 px-3 py-1.5 text-[11.5px] font-medium", i === 0 ? "text-red" : "text-green")}>
+              <div className={cx("shrink-0 px-3 py-1.5 text-submeta font-medium", i === 0 ? "text-red" : "text-green")}>
                 {i === 0 ? t("session-files-compareview.old") : t("session-files-compareview.new")} · {s.label}
               </div>
               <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4" style={checker}>
-                {s.path ? <SignedImg src={src(s)} alt="" className="max-h-full max-w-full shadow-hairline" /> : <span className="text-[12.5px] text-ink-3">{t("session-files-compareview.not_in_version")}</span>}
+                {s.path ? <SignedImg src={src(s)} alt="" className="max-h-full max-w-full shadow-hairline" /> : <span className="text-tree-row text-ink-3">{t("session-files-compareview.not_in_version")}</span>}
               </div>
             </div>
           ))}
@@ -117,7 +117,7 @@ function ImageCompare({ mid, sides }: { mid: string; sides: [Side, Side] }) {
               <div className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-accent" style={{ left: `${at}%` }} />
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-3 border-t border-line px-4 py-2 text-[11.5px] whitespace-nowrap">
+          <div className="flex shrink-0 items-center gap-3 border-t border-line px-4 py-2 text-submeta whitespace-nowrap">
             <span className="text-red">{t("session-files-compareview.old")}</span>
             <input type="range" min={0} max={100} value={at} onChange={(e) => setAt(Number(e.target.value))} aria-label={t("session-files-compareview.divider")} className="flex-1 accent-[var(--accent)]" />
             <span className="text-green">{t("session-files-compareview.new")}</span>
@@ -172,7 +172,7 @@ function DocCompare({ mid, sides, ext }: { mid: string; sides: [Side, Side]; ext
     return () => ac.abort();
   }, [mid, sides, ext]);
   const bar = (
-    <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-[11.5px] whitespace-nowrap text-ink-3 tabular-nums">
+    <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-submeta whitespace-nowrap text-ink-3 tabular-nums">
       <span className="min-w-0 flex-1 truncate">
         {sides[0].label} → {sides[1].label}
         {state.hunks && (
@@ -221,11 +221,11 @@ function DocCompare({ mid, sides, ext }: { mid: string; sides: [Side, Side]; ext
         <div className="min-h-0 flex-1 overflow-y-auto py-2">
           {state.hunks.map((h, i) => (
             <section key={i} className="mb-2">
-              {h.skippedBefore > 0 && <div className="px-4 py-1 text-[11.5px] text-ink-3">{t("session-files-compareview.skipped", { count: h.skippedBefore })}</div>}
-              <div className="sticky top-0 z-10 bg-surface/95 px-4 py-1 text-[12px] font-semibold text-ink-2 backdrop-blur">{h.unit}</div>
+              {h.skippedBefore > 0 && <div className="px-4 py-1 text-submeta text-ink-3">{t("session-files-compareview.skipped", { count: h.skippedBefore })}</div>}
+              <div className="sticky top-0 z-10 bg-surface/95 px-4 py-1 text-label font-semibold text-ink-2 backdrop-blur">{h.unit}</div>
               {pairRows(h.ops).map((o, j) =>
                 o.kind === "row" ? (
-                  <div key={j} className="flex gap-2 bg-orange-tint/60 px-4 py-[3px] text-[13px] leading-[1.55] [overflow-wrap:anywhere]">
+                  <div key={j} className="flex gap-2 bg-orange-tint/60 px-4 py-[3px] text-meta leading-[1.55] [overflow-wrap:anywhere]">
                     <span className="w-3 shrink-0 font-mono text-orange select-none">~</span>
                     <span className="min-w-0 text-ink-2">
                       {o.cells.map((c, k) => (
@@ -248,7 +248,7 @@ function DocCompare({ mid, sides, ext }: { mid: string; sides: [Side, Side]; ext
                   <div
                     key={j}
                     className={cx(
-                      "flex gap-2 px-4 py-[3px] text-[13px] leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]",
+                      "flex gap-2 px-4 py-[3px] text-meta leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]",
                       o.kind === "add" ? "bg-diff-add-bg text-ink" : o.kind === "del" ? "bg-diff-del-bg text-ink line-through decoration-red/40" : "text-ink-2",
                     )}
                   >

@@ -1,6 +1,5 @@
 package persona.feature.chat
 
-import persona.core.moduleapi.asMenuActions
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -28,6 +27,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.api.RewindRestore
 import persona.core.contracts.generated.UIPlacementVisibility
+import persona.core.domain.ShareRedact
 import persona.core.domain.rewind.EditActionLabel
 import persona.core.domain.rewind.Rewind
 import persona.core.domain.rewind.RewindEligibility
@@ -45,6 +45,10 @@ import persona.core.designsystem.onLongPress
 import persona.core.designsystem.onSecondaryClickAt
 import persona.core.designsystem.rememberCopy
 import persona.core.designsystem.stableAlpha
+import persona.core.moduleapi.PlacementAction
+import persona.core.moduleapi.SecondaryAction
+import persona.core.moduleapi.ConversationMenuSlots
+import persona.core.moduleapi.asMenuActions
 
 /**
  * A message the long-press menu is open for: [text] is what it says ("Copy" / "Select" / "Quote" / "Share" / "Use as context"
@@ -249,6 +253,8 @@ internal fun MessageMenuSheet(
     eligibilityOf: ((MessageTarget) -> RewindEligibility?)? = null,
     /** True while viewing a read-only historical branch (#18238). */
     viewingHistory: Boolean = false,
+    /** "Select messages" (#9470): starts multi-select with the pressed message picked. */
+    onSelectMessages: ((MessageTarget) -> Unit)? = null,
 ) {
     var sharing by remember { mutableStateOf<MessagePicture?>(null) }
     val pictures = share
@@ -297,17 +303,19 @@ internal fun MessageMenuSheet(
             rewindCode = separateCode && (eligibility?.canRewindCode ?: (rewind?.code == true)),
             usage = replyUsage?.takeIf { layout.choice(MessageFooterAction.TurnUsage) == UIPlacementVisibility.More },
             translateLabel = translateLabel,
+            selectMessages = onSelectMessages != null && canPickTarget(at),
         )
         return messageActionRows(at, writes, onForward != null, resources, extras) { action ->
             when (action) {
                 MessageAction.Copy -> {
                     val copyText = if (translationState?.visible == true) translationState.copiedText() else at.text
-                    copy(copyText, null)
+                    copy(sanitizeMessageCopyOrShareText(copyText), null)
                 }
                 MessageAction.Translate -> if (starItem != null) {
                     translationHost?.toggle(starItem, at, rowActions?.fullText)
                 }
                 MessageAction.Select -> menu.select(at)
+                MessageAction.SelectMessages -> onSelectMessages?.invoke(at)
                 MessageAction.Quote -> onQuote(at)
                 MessageAction.Share -> {
                     if (pictures != null) { sharing = messagePicture(at, pictures) }
@@ -335,8 +343,7 @@ internal fun MessageMenuSheet(
     val resolvedActions = target?.let { at ->
         val native = actionRows(at).filter { (action, _) -> layout.inMessageMenu(action, menu.fromFooter) }
         // Modules keep their own availability and ordering at the end of the native menu.
-        val moduleActions = if (at.text.isBlank()) emptyList() else persona.core.moduleapi.LocalModuleActions.current.actions(
-            persona.core.moduleapi.MenuSlot.MessageActions, persona.core.moduleapi.ModuleActionTarget(messageId = at.canonicalId, text = at.text))
+        val moduleActions = ConversationMenuSlots.messageActions(at.canonicalId, at.text)
         layout.order(native) { it.first.placement.id }.map { it.second } + moduleActions.asMenuActions(menu::close)
     }.orEmpty()
     if (target != null) {
@@ -385,7 +392,7 @@ internal fun MessageMenuSheet(
 internal fun messagePicture(target: MessageTarget, source: ShareCardSource): MessagePicture =
     MessagePicture(target.text, target.user, source.source, persona.core.contracts.parseTime(target.time), source.agent, source.mark)
 
-internal enum class MessageAction(@StringRes val label: Int, val placement: MessageFooterAction) {
+internal enum class MessageAction(@StringRes val label: Int, val placement: PlacementAction) {
     Copy(R.string.chat_menu_copy, MessageFooterAction.Copy),
     Translate(R.string.chat_menu_translate, MessageFooterAction.Translate),
     Select(R.string.chat_menu_select, MessageFooterAction.SelectText),
@@ -402,6 +409,7 @@ internal enum class MessageAction(@StringRes val label: Int, val placement: Mess
     RewindCode(R.string.chat_rewind_code_and_conversation, MessageFooterAction.RewindCode),
     Delete(R.string.chat_delivery_delete, MessageFooterAction.Delete),
     Usage(R.string.chat_reply_details, MessageFooterAction.TurnUsage),
+    SelectMessages(R.string.chat_export_select_messages, SecondaryAction.SelectMessages),
 }
 
 private fun ChatActionPlacement.separatesCodeRewind(): Boolean =
@@ -439,6 +447,7 @@ internal data class MessageExtras(
     val rewindCode: Boolean = false,
     val usage: ReplyUsageView? = null,
     val translateLabel: String? = null,
+    val selectMessages: Boolean = false,
 )
 
 /** The menu's actions for [target]: [writes] for the composer ones, [forward] when "Forward" is offered. */
@@ -485,6 +494,7 @@ internal fun messageActions(target: MessageTarget, writes: Boolean, forward: Boo
         }
     }
     if (extras.rewindCode && MessageAction.Rewind in this) add(MessageAction.RewindCode)
+    if (extras.selectMessages) add(MessageAction.SelectMessages)
 }
 
 internal fun messageMenuActions(target: MessageTarget, writes: Boolean, forward: Boolean, resources: Resources,
@@ -520,6 +530,7 @@ private fun messageActionRows(target: MessageTarget, writes: Boolean, forward: B
             MessageAction.Copy -> PhIcons.Copy
             MessageAction.Translate -> PersonaIcons.translate
             MessageAction.Select -> PhIcons.CursorText
+            MessageAction.SelectMessages -> PersonaIcons.success
             MessageAction.Quote -> PhIcons.Quotes
             MessageAction.Forward -> PhIcons.ArrowBendUpRight
             MessageAction.Share -> PhIcons.ShareNetwork
@@ -553,11 +564,16 @@ internal fun ChatComposerState.edit(message: String) {
 internal fun messageContext(title: String, text: String, resources: Resources): ChatLinkContext =
     ChatLinkContext("context", resources.getString(R.string.chat_menu_context_title, title), "", text)
 
+/** Strips hub URL `token`/`sig` credentials before copying or sharing message text while preserving pairing links. */
+internal fun sanitizeMessageCopyOrShareText(text: String): String =
+    ShareRedact.stripHubCredentialsInText(text)
+
 /** The system share sheet with [text]; false when nothing can share it. */
 internal fun shareText(context: Context, text: String): Boolean {
+    val sanitized = sanitizeMessageCopyOrShareText(text)
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, text)
+        putExtra(Intent.EXTRA_TEXT, sanitized)
     }
     val chooser = Intent.createChooser(send, context.getString(R.string.chat_menu_share))
     if (context.findActivity() == null) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -447,7 +447,7 @@ function buildActionEntries(
     }
   );
 
-  if (options.showLiveView !== false) {
+  if (options.showLiveView === true) {
     candidates.push({
       id: 'action:liveview_preview',
       category: 'actions',

@@ -81,6 +81,7 @@ func TestConversationNewPinAfterFirstTurn(t *testing.T) {
 			if len(h.s.pendingQuestions()) != 0 || !slices.Equal(h.s.settings(ctx).Leaders, []string{existing}) {
 				t.Fatal("pin changed before the first turn ended")
 			}
+			h.s.titleSet("server", id, "Example direction", titleByUser)
 			h.f.setSessions("server", h.parent, proto.Session{MachineID: "server", SessionID: id, Assistant: true, Status: proto.StatusDone})
 			h.s.spawnPinAfterTurn(ctx, "other", id) // a turn on another computer cannot consume this request
 			h.s.TurnEnded(ctx, SessionRef{MachineID: "server", SessionID: id})
@@ -91,8 +92,17 @@ func TestConversationNewPinAfterFirstTurn(t *testing.T) {
 				return
 			}
 			card, ok := awaitCard(h.s)
-			if !ok || card.ToolName != "persona_settings" || card.Kind != proto.IxPermission || card.SessionID != existing || !strings.Contains(card.Summary, id) || !strings.Contains(card.Summary, existing) {
+			if !ok || card.ToolName != "persona_settings" || card.Kind != proto.IxPermission || card.SessionID != existing ||
+				!strings.Contains(card.Summary, "Example direction") || strings.Contains(card.Summary, id) ||
+				strings.Contains(card.Summary, existing) {
 				t.Fatalf("leaders card: %+v", card)
+			}
+			var input struct {
+				Details struct{ Before, After []string }
+			}
+			if err := json.Unmarshal(card.ToolInput, &input); err != nil ||
+				!slices.Equal(input.Details.Before, []string{existing}) || !slices.Equal(input.Details.After, []string{existing, id}) {
+				t.Fatalf("leaders card lost its exact before and after: %s (%v)", card.ToolInput, err)
 			}
 			if !slices.Equal(h.s.settings(ctx).Leaders, []string{existing}) {
 				t.Fatal("pin changed while approval pending")

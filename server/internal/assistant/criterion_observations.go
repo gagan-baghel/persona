@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -154,9 +155,7 @@ func (s *Service) recordCriterionObservation(ctx context.Context, id string, obs
 	return nil
 }
 
-// touchCriterionObservationMemory keeps the served "observed at" honest for a repeated unchanged event without a
-// database write, task revision, supervision signal or app-wide todo invalidation. A restart restores the last
-// persisted substantive observation and may therefore show it as old again.
+// touchCriterionObservationMemory updates only the in-memory read time; unchanged deploy heartbeats wait for the recheck interval.
 func (s *Service) touchCriterionObservationMemory(id string, observation assistantwire.CriterionArtifact) bool {
 	s.todos.mu.Lock()
 	defer s.todos.mu.Unlock()
@@ -166,7 +165,8 @@ func (s *Service) touchCriterionObservationMemory(id string, observation assista
 	}
 	for i, old := range task.criterionObservations {
 		if sameCriterionObservationIdentity(old, observation) {
-			if old.ObservedAt == observation.ObservedAt {
+			if old.ObservedAt == observation.ObservedAt || (observation.Kind == assistantwire.CriterionArtifactKindDeploy &&
+				!todolist.ObservationRefreshDue(old.ObservedAt, observation.ObservedAt, deployRecheck)) {
 				return false
 			}
 			task.criterionObservations[i].ObservedAt = observation.ObservedAt

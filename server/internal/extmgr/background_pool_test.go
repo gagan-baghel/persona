@@ -209,7 +209,7 @@ func TestInboxLoopAndConnectedUseBackgroundPool(t *testing.T) {
 			UID: 1, Mailbox: "INBOX", Subject: "Hello", Date: time.Now().UTC().Format(time.RFC3339),
 		}}}
 		h.connectors = connector.NewRegistry(nil)
-		if err := h.addConnector(mailConnector{h: h}); err != nil {
+		if err := h.addConnector(mailFixture{h: h}); err != nil {
 			t.Fatal(err)
 		}
 		gh := &poolRoleGitHubConnector{opts: json.RawMessage(`{"muted_repos":["org/repo"]}`)}

@@ -57,6 +57,14 @@ func TestForegroundStallRequiresCurrentForegroundEvidence(t *testing.T) {
 	}
 }
 
+func TestDaemonDoesNotDeferStuckWatch(t *testing.T) {
+	now := time.Now()
+	s := proto.Session{UpdatedAt: now.Add(-time.Hour), Background: []proto.BackgroundTask{{Kind: "monitor", Daemon: true, StartedAt: now}}}
+	if DefersStuckWatch(s, now, false) || !LastSessionProgress(s).Equal(s.UpdatedAt) {
+		t.Fatal("a standing schedule counted as progress")
+	}
+}
+
 func TestAliveBackgroundShellRequiresProgress(t *testing.T) {
 	now := time.Date(2026, 12, 5, 13, 14, 15, 0, time.UTC)
 	for _, tc := range []struct {

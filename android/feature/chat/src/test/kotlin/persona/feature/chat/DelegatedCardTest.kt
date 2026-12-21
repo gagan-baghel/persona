@@ -133,10 +133,10 @@ class DelegatedCardTest {
         assertEquals("Choose an answer first", reanswerError(res, Coded(400)))
         assertEquals("Couldn't send the new answer to the agent: node unreachable", reanswerError(res, Coded(502, message = "node unreachable")))
         assertEquals("The assistant is offline. Try again shortly", reanswerError(res, Coded(503, "assistant_offline")))
-        assertEquals("This hub can't change answers yet. Update the hub first", reanswerError(res, Coded(404, message = "404 page not found")))
+        assertEquals("This Persona server can't change answers yet. Update the Persona server first", reanswerError(res, Coded(404, message = "404 page not found")))
         assertEquals("Couldn't change the answer: gone", reanswerError(res, Coded(404, "not_found", "gone")))
         assertEquals("Couldn't change the answer: boom", reanswerError(res, Coded(500, message = "boom")))
-        assertEquals("Can't reach the hub. That action didn't go through.", reanswerError(res, UnsupportedOperationException()))
+        assertEquals("Can't reach the Persona server. That action didn't go through.", reanswerError(res, UnsupportedOperationException()))
     }
 
     /** Every style draws DelegatedCard over an Agent chat's composer. */

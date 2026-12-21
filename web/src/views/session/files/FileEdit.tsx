@@ -131,7 +131,7 @@ export function FileEdit({ mid, cwd, file, text, onDone }: {
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold text-ink">{fileName(file.path)}</p>
-          <p className="truncate text-[11.5px] text-ink-3">{dirty ? t("files-editor.edited") : t("files-editor.editing")}</p>
+          <p className="truncate text-submeta text-ink-3">{dirty ? t("files-editor.edited") : t("files-editor.editing")}</p>
         </div>
         <Button onClick={() => (dirty ? setAsking("discard") : onDone(false))}>{t("files-editor.cancel")}</Button>
         <Button tone="primary" icon="check" busy={saving} disabled={!dirty || saving} onClick={() => void save()} title="⌘S">

@@ -178,7 +178,7 @@ func TestTunnelHistory(t *testing.T) {
 	t.Run("TUNNEL-SHUTDOWN-ORDER", func(t *testing.T) { // 2533596df5b8
 		// The node owns the tailcat server's teardown. Check the actual registered
 		// defers: listener close, TCP drain, endpoint close when unwound.
-		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "node", "tailcat.go"), nil, 0)
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "node", "netdiag", "tailcat.go"), nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

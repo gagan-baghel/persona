@@ -89,7 +89,7 @@ describe("expired ask_user questions", () => {
     expect(host.textContent).toContain("Write the guide");
     await submitAnswer(() => choice("Tests").click());
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toContain(`/todos/${todo.id}/accept`);
+    expect(posts[0].path).toContain(`/tasks/${todo.id}/accept`);
     expect(posts[0].body).toEqual({ asked_at: at, answers: { "Which follow-up should run next?": "Tests" } });
     expect(posts.some((p) => p.path.includes("/interactions/"))).toBe(false);
     expect(host.textContent).toContain(t("assistant-decisionrow.answer_recorded"));

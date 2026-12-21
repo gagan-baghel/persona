@@ -198,12 +198,12 @@ export function useTabActions(input: TabActionsInput): TabActions {
       for (const id of terminalPlacement.order) {
         if (id === TERMINAL_RENAME_TAB && vis[TERMINAL_RENAME_TAB] !== "hidden" && actionOf(s, "node-rename")) {
           out.push(
-            // ui-placement-ok: projected core/terminal.rename-tab row
+            // projected core/terminal.rename-tab row
             { key: "shell-tab-rename", label: t("terminal-shellpage.rename_tab"), icon: "pencil", accel: "r", disabled: s.closing, onSelect: () => void rename(s) },
           );
         } else if (id === TERMINAL_CLOSE_TAB && vis[TERMINAL_CLOSE_TAB] !== "hidden" && actionOf(s, "node-close-tab")) {
           out.push(
-            // ui-placement-ok: projected core/terminal.close-tab row
+            // projected core/terminal.close-tab row
             { key: "shell-tab-close", label: t("lib-node-actions.close_tab"), icon: "x", danger: true, divider: out.length > 0, disabled: s.closing, onSelect: () => void close(s) },
           );
         }
@@ -218,7 +218,7 @@ export function useTabActions(input: TabActionsInput): TabActions {
 
 // ── the strip ────────────────────────────────────────────
 
-/** A finger held this long on a tab opens its menu (the app's long press, views/chat/MessageActions.tsx). */
+/** A finger held this long on a tab opens its menu (the app's long press, views/shell/chat/MessageActions.tsx). */
 const HOLD_MS = 450;
 /** A finger that moves this far scrolls the strip instead. */
 const SLOP_PX = 8;
@@ -343,7 +343,7 @@ export function Strip({ mid, shells, shownId, pending, big, fine, items }: {
               {on && !fine && has && <Icon name="more" size={big ? 15 : 13} className="shrink-0 text-ink-3" />}
             </a>
             {fine && has && (
-              // ui-placement-ok: opens governed shell tab actions menu
+              // opens governed shell tab actions menu
               <button
                 type="button"
                 aria-haspopup="menu"
@@ -369,7 +369,7 @@ export function Strip({ mid, shells, shownId, pending, big, fine, items }: {
         </span>
       )}
       {menu && shown && menuItems.length > 0 && (
-        // ui-placement-ok: dropdown container for governed shell tab actions
+        // dropdown container for governed shell tab actions
         <Menu
           items={menuItems}
           anchor={menu.at.anchor ?? null}

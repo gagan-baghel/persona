@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/routeowner/routeownertest"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -77,6 +78,13 @@ func pathsHub(t *testing.T, answerA, answerB func(string, json.RawMessage) (any,
 }
 
 func quiet(string, json.RawMessage) (any, error) { return map[string]any{}, nil }
+
+// The execution checks that name a computer go to its manager, as /machines/{mid}/… do (#33685).
+func TestExecutionChecksGoToTheMachinesManager(t *testing.T) {
+	h, _, _ := pathsHub(t, routeownertest.Answer(assistantwire.AssistantID), routeownertest.Answer("m-0b0b0b"))
+	routeownertest.ExecutionChecks(t, routeownertest.Fixture{URL: newHubServer(t, h).URL, Token: h.cfg.Token,
+		Default: assistantwire.AssistantID, DefaultMachine: "ma", Other: "m-0b0b0b", OtherMachine: "mb"})
+}
 
 // notify.request is only about the caller's own: a card's push for a pending card it reported (the hub pushes its own
 // copy: what the request claims of the card is not used), a turn's push for a session of its own. The extensions'

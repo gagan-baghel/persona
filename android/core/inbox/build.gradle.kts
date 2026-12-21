@@ -16,4 +16,5 @@ dependencies {
     api(libs.serialization.json)
     implementation("org.jsoup:jsoup:1.18.3")
     testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }

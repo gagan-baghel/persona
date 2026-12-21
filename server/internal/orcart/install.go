@@ -17,15 +17,15 @@ import (
 // screen reader.
 func Installed() (bool, string) {
 	home, _ := os.UserHomeDir()
-	return installedIn(runtime.GOOS, home, os.Getenv, MetaPaths())
+	return installedIn(runtime.GOOS, "", home, os.Getenv, MetaPaths())
 }
 
-// installedIn is Installed for a platform, home folder, environment and metadata files (tests give their own).
-func installedIn(goos, home string, env func(string) string, metaPaths []string) (bool, string) {
+// installedIn is Installed for a platform, system root, home folder, environment and metadata files (tests give their own).
+func installedIn(goos, root, home string, env func(string) string, metaPaths []string) (bool, string) {
 	var apps []string
 	switch goos {
 	case "darwin":
-		bundles := []string{"/Applications/Orca.app"}
+		bundles := []string{filepath.Join(root, "/Applications/Orca.app")}
 		if home != "" {
 			bundles = append(bundles, filepath.Join(home, "Applications", "Orca.app"))
 		}
@@ -45,7 +45,11 @@ func installedIn(goos, home string, env func(string) string, metaPaths []string)
 		if home != "" {
 			apps = append(apps, filepath.Join(home, ".local", "bin", "orca-ide"))
 		}
-		apps = append(apps, "/usr/local/bin/orca-ide", "/usr/bin/orca-ide", "/opt/Orca/orca-ide")
+		apps = append(apps,
+			filepath.Join(root, "/usr/local/bin/orca-ide"),
+			filepath.Join(root, "/usr/bin/orca-ide"),
+			filepath.Join(root, "/opt/Orca/orca-ide"),
+		)
 	}
 	for _, meta := range metaPaths {
 		dir := filepath.Dir(meta)

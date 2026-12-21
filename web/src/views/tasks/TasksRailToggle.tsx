@@ -49,7 +49,7 @@ function PaneToggle({ icon, label, folded, onToggle, testId, dot, controls }: {
   // the dot's state is said with the label, so a screen reader hears what the dot shows
   const spoken = dot ? `${label} · ${stateName(dot)}` : label;
   return (
-    // ui-placement-ok: folds or unfolds a Tasks page pane, beside the pane it folds (#30043)
+    // folds or unfolds a Tasks page pane, beside the pane it folds (#30043)
     <button
       type="button"
       data-testid={testId}

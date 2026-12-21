@@ -92,10 +92,10 @@ func TestBestEffortShortBudgetTimeoutExemptFromFailuresAndCircuit(t *testing.T) 
 	if err := s.models().SaveModelRecord(ctx, "inbox.triage", 0, ModelBinding{Provider: "launcher.claude", Model: "m-best-effort"}); err != nil {
 		t.Fatal(err)
 	}
-	devs := &runDevs{viaDevs: viaDevs{err: &rpc.Error{Code: proto.CodeModelRunTimeout, Message: "timed out"}}}
+	devs := &viaDevs{run: true, err: &rpc.Error{Code: proto.CodeModelRunTimeout, Message: "timed out"}}
 	s.devs = devs
 
-	// 5 consecutive short-budget (3s) timeouts must not record failures or trip purpose_circuit.
+	// 5 consecutive short-budget (the outbound budget, 3s by default and compressed in tests) timeouts must not record failures or trip purpose_circuit.
 	for range 5 {
 		shortCtx, cancel := context.WithTimeout(ctx, infoTagExitTimeout)
 		_, err := s.models().PurposeModel(models.PurposeInfoTag).Complete(shortCtx, "", "x", 16)
@@ -112,8 +112,8 @@ func TestBestEffortShortBudgetTimeoutExemptFromFailuresAndCircuit(t *testing.T) 
 	if snaps := s.models().PurposeHealthState().Snapshots(models.PurposeInfoTag); len(snaps) != 0 {
 		t.Fatalf("short-budget timeouts recorded purpose_circuit entries: %+v", snaps)
 	}
-	if got := logs.String(); strings.Count(got, "result=timeout_fallback") != 5 {
-		t.Fatalf("expected 5 result=timeout_fallback log lines, got:\n%s", got)
+	if got := logs.String(); strings.Count(got, "WARN model_usage purpose=info.tag operation= route=cli provider=launcher.claude model=m-best-effort result=timeout_fallback ") != 5 {
+		t.Fatalf("expected 5 WARN result=timeout_fallback log lines with bare identifiers, got:\n%s", got)
 	}
 
 	// Half-open probe with a short-budget timeout releases the probe without leaking or re-tripping.

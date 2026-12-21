@@ -2,18 +2,15 @@ package node
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
+
+	"github.com/nwverse/persona/server/internal/node/secgate"
 )
 
-// visualizationMaxBytes is the hard cap for one fragment, mirroring the Codex visualize plugin's own size contract;
-// a file this large is not a visualization it would have written.
-const visualizationMaxBytes = 1 << 20
+// visualizationMaxBytes is the hard cap for one visualization fragment (1 MiB).
+const visualizationMaxBytes = secgate.MaxBytes
 
-// visualizationHTML reads one visualization item's HTML fragment. The marker's path is only trusted inside this Codex
-// home's visualizations tree, under the directory of the session that owns the item, so a marker cannot reach
-// arbitrary node files.
+// visualizationHTML reads one visualization item's HTML/SVG fragment after strict session-scoped
+// containment, symlink, extension, and size checks in secgate.
 func (n *Node) visualizationHTML(sessionID, itemID string) (string, error) {
 	f, err := n.file(sessionID)
 	if err != nil {
@@ -27,6 +24,9 @@ func (n *Node) visualizationHTML(sessionID, itemID string) (string, error) {
 	if it.Visualization == nil {
 		return "", fmt.Errorf("no visualization %s in session %s", itemID, sessionID)
 	}
+	if !f.Meta().Codex {
+		return secgate.ReadClaude(f.Where(), sessionID, it.Visualization.Path)
+	}
 	home, ownerID := n.codexHome(), sessionID
 	if n.sessionScope == nil {
 		home = n.legacyCodexHome()
@@ -39,39 +39,5 @@ func (n *Node) visualizationHTML(sessionID, itemID string) (string, error) {
 			ownerID = src.thread
 		}
 	}
-	// Both sides are symlink-resolved before the prefix check: the home itself may be reached through a link
-	// ("/home/me" -> "/data/home/me"), and the marker records the physical path Codex saw, so comparing it against
-	// the unresolved root rejects every fragment on such machines.
-	base, err := filepath.EvalSymlinks(filepath.Join(home, "visualizations"))
-	if err != nil {
-		return "", err
-	}
-	clean, err := filepath.EvalSymlinks(filepath.Clean(it.Visualization.Path))
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(base, clean)
-	if err != nil || rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("visualization path outside %s: %s", base, it.Visualization.Path)
-	}
-	// visualizations/<YYYY>/<MM>/<DD>/<codex session id>/<file>
-	parts := strings.Split(rel, string(os.PathSeparator))
-	if len(parts) != 5 || parts[4] == "" || !validID(parts[3]) {
-		return "", fmt.Errorf("unexpected visualization layout: %s", rel)
-	}
-	if parts[3] != ownerID && parts[3] != mainThread(home, ownerID) {
-		return "", fmt.Errorf("visualization session %s does not own %s", sessionID, parts[3])
-	}
-	st, err := os.Stat(clean)
-	if err != nil {
-		return "", err
-	}
-	if st.IsDir() || st.Size() > visualizationMaxBytes {
-		return "", fmt.Errorf("visualization %s is not a readable fragment under %d bytes", clean, visualizationMaxBytes)
-	}
-	data, err := os.ReadFile(clean)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
+	return secgate.ReadCodex(home, ownerID, mainThread(home, ownerID), it.Visualization.Path, validID)
 }

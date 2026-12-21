@@ -20,7 +20,7 @@ func (t *Task) failEmpty(now time.Time, input string) bool {
 	return schedulebackoff.FailEmpty(&t.EmptyAnswerFails, &t.EmptyAnswerUntil, &t.EmptyAnswerInput, input, now)
 }
 
-// resetEmpty clears t's empty-answer streak: a real success, a Run now, or switching it back on.
+// resetEmpty clears t's empty-answer streak after a real success, owner recovery, or an expired pause cooldown.
 func (t *Task) resetEmpty() {
 	schedulebackoff.ResetEmpty(&t.EmptyAnswerFails, &t.EmptyAnswerUntil, &t.EmptyAnswerInput)
 }
@@ -57,7 +57,7 @@ func (c *Component) emptyInputOf(ctx context.Context, t Task) string {
 }
 
 // emptyHold says whether t's empty-answer streak holds automatic dispatch back at now, given its current fingerprint
-// input: capped until the owner acts, or backing off until EmptyAnswerUntil.
+// input: capped during its cooldown, or backing off until EmptyAnswerUntil.
 func (t Task) emptyHold(now time.Time, input string) (capped, backoff bool) {
 	if t.EmptyAnswerFails <= 0 {
 		return false, false
@@ -73,13 +73,9 @@ func (c *Component) emptyHoldOf(ctx context.Context, t Task, now time.Time) (cap
 	return t.emptyHold(now, c.emptyInputOf(ctx, t))
 }
 
-// nextAfterEmptyHold moves a next-due moment for t's empty-answer streak: none while capped, no earlier than the
-// backoff deadline while it lasts.
+// nextAfterEmptyHold moves a next-due moment for t's empty-answer streak no earlier than its cooldown or backoff deadline.
 func (t Task) nextAfterEmptyHold(next, now time.Time, input string) time.Time {
-	switch capped, backoff := t.emptyHold(now, input); {
-	case capped && t.Enabled:
-		return time.Time{}
-	case backoff:
+	if capped, backoff := t.emptyHold(now, input); capped || backoff {
 		return schedulebackoff.ClampNext(t.Enabled, next, t.EmptyAnswerUntil, now)
 	}
 	return next

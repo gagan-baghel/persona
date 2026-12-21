@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
 func managerRestartRequest(t *testing.T, srv *httptest.Server, token, id string, status int) map[string]any {
@@ -26,7 +26,7 @@ func managerRestartRequest(t *testing.T, srv *httptest.Server, token, id string,
 		t.Fatal(err)
 	}
 	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	}
 	resp, err := srv.Client().Do(req)
 	if err != nil {
@@ -55,7 +55,7 @@ func TestExternalManagerRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(drop)
-			if err := assistant.WriteManagerConfig(managerHome, assistant.ManagerConfig{ID: id, Hub: srv.URL, Token: tok, DatabaseURL: dsn}); err != nil {
+			if err := managerconf.WriteManagerConfig(managerHome, managerconf.ManagerConfig{ID: id, Hub: srv.URL, Token: tok, DatabaseURL: dsn}); err != nil {
 				t.Fatal(err)
 			}
 			exe, err := os.Executable()

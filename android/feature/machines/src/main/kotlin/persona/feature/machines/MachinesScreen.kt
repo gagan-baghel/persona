@@ -50,6 +50,8 @@ internal fun MachinesScreen(
     canAdd: Boolean = false,
     /** Invoked after a computer is removed so app-level machine filters can clear a stale selection. */
     onMachineRemoved: (String) -> Unit = {},
+    /** One-step entry into this computer's home terminal space (My terminals) when its hub supports `pane_home_space`. */
+    onHomeTerminal: (() -> Unit)? = null,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val roster = LocalManagerRoster.current
@@ -79,6 +81,8 @@ internal fun MachinesScreen(
     }
     // "Also show botmux sessions": read once per machine page; an older hub leaves it unanswered and the page draws no switch.
     if (actions != null && machineId != null) LaunchedEffect(actions, machineId) { actions.loadBotmux(machineId) }
+    MachinePersonaFilterEffects(actions, machineId, machine?.manager)
+    val personaFilter = acting.personaSessionFilter?.takeIf { acting.personaSessionFilterMachineId == machineId }
     val deployLine: @Composable (Machine?) -> Unit = { info ->
         if (info != null && showsDeploy(info)) MachineDeployLine(info, info.id in acting.deployStarting, actions?.let { { it.deploy(info.id) } })
     }
@@ -105,6 +109,9 @@ internal fun MachinesScreen(
     var allChecks by rememberSaveable(machineId) { mutableStateOf(false) }
     var allAgents by rememberSaveable(machineId) { mutableStateOf(false) }
     var confirmFix by remember { mutableStateOf(false) }
+    var confirmComputerInstall by remember(machineId) { mutableStateOf(false) }
+    val computerAppsOwnerId = machine?.let { computerAppsOwner(it, roster, managerGroup) }
+    var pendingRevokeApp by remember(machineId, computerAppsOwnerId) { mutableStateOf<ComputerApp?>(null) }
     // A Too many processes / Too many open files row's sheet (#20496): it reads the computer's latest sample while open.
     var limitSheet by remember(machineId) { mutableStateOf<LimitSheetRequest?>(null) }
     limitSheet?.let { request ->
@@ -131,8 +138,58 @@ internal fun MachinesScreen(
                 health.watchBrowser(machineId, readFirst) { health.watchesBrowser(machine?.online == true) }
             }
         }
+        LaunchedEffect(health, machineId, machine?.computer) { health.computerFromList(machineId, machine?.computer) }
+        val activeComputer = healthState.computer?.takeIf { healthState.computerMachineId == machineId } ?: machine?.computer
+        val computerEnabled = activeComputer?.enabled == true
+        // Cua Driver / LCU status is asked again when the page opens, and every 2 s while a job runs or grant dialogs wait.
+        LaunchedEffect(health, machineId, machine?.online, computerEnabled) {
+            if (machine?.online == true && computerEnabled) health.refreshComputer(machineId)
+        }
+        val watchingComputer = health.watchesComputer(machine?.online == true)
+        LaunchedEffect(health, machineId, watchingComputer, lifecycle) {
+            if (!watchingComputer) return@LaunchedEffect
+            var stale = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val readFirst = stale
+                stale = true
+                health.watchComputer(machineId, readFirst) { health.watchesComputer(machine?.online == true) }
+            }
+        }
+        val hasComputer = machine?.computer != null
+        LaunchedEffect(health, machineId, hasComputer, computerAppsOwnerId) {
+            if (hasComputer) health.loadComputerApps(machineId, computerAppsOwnerId, reset = true)
+        }
     }
     if (confirmFix && health != null && machineId != null) FixDialog(healthState, { confirmFix = false }) { health.fix(machineId) }
+    if (confirmComputerInstall && health != null && machineId != null && machine?.computer != null) {
+        val currentComputer = healthState.computer?.takeIf { healthState.computerMachineId == machineId } ?: machine.computer!!
+        ComputerInstallDialog(
+            computer = currentComputer,
+            onDismiss = { confirmComputerInstall = false },
+            onConfirm = { health.computerJob(machineId, "install") },
+        )
+    }
+    pendingRevokeApp?.let { app ->
+        if (health != null && machineId != null && machine?.computer != null) {
+            RevokeComputerAppDialog(
+                app = app,
+                busy = healthState.computerAppsRevoking,
+                verified = healthState.computerAppsVerified,
+                error = healthState.computerAppsRevokeError,
+                onDismiss = {
+                    if (!healthState.computerAppsRevoking) {
+                        health.clearComputerAppsRevokeError()
+                        pendingRevokeApp = null
+                    }
+                },
+                onConfirm = {
+                    health.revokeComputerApp(machineId, app, computerAppsOwnerId) {
+                        pendingRevokeApp = null
+                    }
+                },
+            )
+        }
+    }
     var addComputerHelp by rememberSaveable { mutableStateOf(false) }
     if (addComputerHelp) ReadinessHelpDialog(ReadinessHelp.AddComputer, null, onDismiss = { addComputerHelp = false }, onAction = {})
     val addComputer = { if (adds && canAdd) navigator.navigate(AddComputerRoute()) else addComputerHelp = true }
@@ -175,14 +232,16 @@ internal fun MachinesScreen(
         state = listState,
         actions = {
             if (machineId == null && adds && canAdd) JIconButton(PhIcons.Plus, stringResource(ReadinessActionId.AddComputer.label), addComputer)
-            JIconButton(PhIcons.ArrowClockwise, stringResource(R.string.machines_refresh), model::refresh)
+            JIconButton(PhIcons.ArrowClockwise, stringResource(R.string.machines_refresh), onClick = {
+                model.refresh()
+                if (machineId != null) actions?.loadPersonaSessionFilter(machineId, machine?.manager)
+            })
         },
     ) {
         if (state.loading) item("loading") { JLinearProgress(null, Modifier.fillMaxWidth()) }
         state.failure?.let { failure -> item("failure") { JNotice(stringResource(failure.text)) } }
         if (state.sessionsFailure) item("sessions-failure") { JNotice(stringResource(R.string.machines_sessions_failure)) }
         if (machineId == null) {
-            usageWindows(subscriptionUsage, java.time.Instant.ofEpochSecond(state.now), hiddenUsage, showUsage)
             val tokenShares = entries.mapNotNull { entry ->
                 entry.metrics.usage?.let { (entry.machine?.displayName ?: entry.id) to it }
             }
@@ -207,7 +266,7 @@ internal fun MachinesScreen(
                     navigator.navigate(MachineDetailRoute(id))
                 }
             }
-            usageWindows(subscriptionUsage, java.time.Instant.ofEpochSecond(state.now))
+            usageWindows(subscriptionUsage, java.time.Instant.ofEpochSecond(state.now), hiddenUsage, showUsage)
             if (entries.any { entry ->
                 val cores = (entry.metrics.system ?: entry.machine?.system)?.cores
                 loadPerCore(entry.metrics.current(state.now)?.load, cores) != null
@@ -232,7 +291,9 @@ internal fun MachinesScreen(
             if (machine != null && actions != null) machineControls(machine, acting.reconnecting,
                 // Reconnect goes through its manager: not while that one is offline
                 canReconnect = offlineManagerOf(roster, machine, managerGroup) == null && !linkSwitchBusy,
-                onEngine = { navigator.navigate(EngineRoute(machine.id)) }, onReconnect = { actions.reconnect(machine.id) },
+                onEngine = { navigator.navigate(EngineRoute(machine.id)) },
+                onHomeTerminal = onHomeTerminal?.takeIf { machine.online },
+                onReconnect = { actions.reconnect(machine.id) },
                 botmux = acting.botmux, botmuxSaving = acting.botmuxSaving, onBotmux = { actions.setBotmux(machine.id, it) },
                 move = owner?.let { id -> MachineMoveRow(roster?.manager(id)?.shownName ?: id, acting.moving) { choosingManager = true } },
                 rename = MachineRenameRow(acting.renaming) { renaming = true }.takeIf { renames && machine.kind != "hub" },
@@ -243,6 +304,14 @@ internal fun MachinesScreen(
                     canRemoveMachine(machine, hubFeatures, model.sessions.supportsFeature(machine.id, MachineRemoveFeature))
                 })
             item("sessions-title") { JSectionHeader(stringResource(R.string.machines_sessions_title), count = agents.size) }
+            if (personaFilter?.on == true && actions != null) item("persona-session-filter") {
+                MachinePersonaFilterChip(
+                    filter = personaFilter,
+                    saving = acting.personaSessionFilterSaving,
+                    onDismiss = { actions.turnOffPersonaSessionFilter(machineId, machine?.manager) },
+                    modifier = Modifier.padding(bottom = Tokens.Space.m),
+                )
+            }
             if (agents.isEmpty()) item("no-sessions") { JNotice(stringResource(R.string.machines_no_sessions)) }
             val shownAgents = visibleMachineAgents(agents, allAgents)
             items(shownAgents, key = { "session-${it.sessionId}" }, contentType = { "session" }) { session ->
@@ -262,10 +331,25 @@ internal fun MachinesScreen(
                 else stringResource(R.string.machines_agents_show_all, agents.size)
                 JTextButton(toggleText, { allAgents = !allAgents }, Modifier.fillMaxWidth())
             }
-            // As iOS: what the computer can do and its browser come before the monitoring.
+            // As iOS and Web: what the computer can do, computer control and its browser come before the monitoring.
             if (machine != null && health != null) {
                 machineHealth(machine, healthState, allChecks, { allChecks = !allChecks }, { health.check(machine.id) }, { confirmFix = true },
                     onDeploy = actions?.let { { it.deploy(machine.id) } })
+                machineComputer(
+                    machine = machine,
+                    state = healthState,
+                    onSwitch = { health.setComputer(machine.id, it) },
+                    onRequestInstall = { confirmComputerInstall = true },
+                    onJob = { health.computerJob(machine.id, it) },
+                    onRecheck = { health.recheckComputer(machine.id) },
+                    onRefreshApps = { health.loadComputerApps(machine.id, computerAppsOwnerId) },
+                    onRequestRevokeApp = { app ->
+                        if (!healthState.computerAppsRevoking && healthState.computerAppsVerified) {
+                            health.clearComputerAppsRevokeError()
+                            pendingRevokeApp = app
+                        }
+                    },
+                )
                 machineBrowser(machine, healthState, { health.setBrowser(machine.id, it) }, { health.browserJob(machine.id, it) },
                     { health.recheckBrowser(machine.id) })
             }

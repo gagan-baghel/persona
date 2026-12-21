@@ -30,12 +30,8 @@ func TestRuntimeTaskPlanDeliversCompletionToCompatibleSupervisor(t *testing.T) {
 			guardRuntimeFollowUp(f, side.SessionID)
 
 			result, err := s.toolTaskPlan(ctx, side.SessionID, json.RawMessage(runtimePlan))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(result, "conversation supervises them") {
-				t.Fatalf("plan did not explain who reviews the task: %s", result)
-			}
+			requireSupervisionOK(t, err)
+			failSupervisionIf(t, !strings.Contains(result, "conversation supervises them"), "plan did not explain who reviews the task: %s", result)
 			waitFor(t, "the worker to link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 			task := onlyTodo(s)
 			if task.Origin != side.SessionID || task.Supervision == nil || task.Supervision.Supervisor != persona.SessionID {
@@ -44,7 +40,7 @@ func TestRuntimeTaskPlanDeliversCompletionToCompatibleSupervisor(t *testing.T) {
 			reviewer := persona.SessionID
 			worker := task.Agents[0]
 			const report = "Build finished successfully."
-			if _, err := s.reportToSupervisor(ctx, worker.MachineID, worker.SessionID, json.RawMessage(`{"kind":"done","text":"`+report+`"}`), time.Now()); err != nil {
+			if _, err := s.reportToSupervisor(ctx, worker.MachineID, worker.SessionID, json.RawMessage(`{"kind":"done","text":"`+report+`","findings":[]}`), time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, "the worker's report with policy at the reviewer", func() bool {
@@ -56,18 +52,14 @@ func TestRuntimeTaskPlanDeliversCompletionToCompatibleSupervisor(t *testing.T) {
 						p["supervision_instructions"] == mustSupervisionRole(t, supervisionrole.RoleMain())
 				})
 			})
-			if f.sentTo(side.SessionID) != 0 || s.queuedFor(side.SessionID) != 0 {
-				t.Fatal("the runtime side chat received or queued a supervision wake")
-			}
+			failSupervisionIf(t, f.sentTo(side.SessionID) != 0 || s.queuedFor(side.SessionID) != 0, "the runtime side chat received or queued a supervision wake")
 			sendRuntimeOwnerFollowUp(t, s, side.SessionID)
 			if _, err := runJSON(t, s, reviewer, "task_review", map[string]any{
 				"todo_id": task.ID, "verdict": "accepted", "note": report,
 			}); err != nil {
 				t.Fatalf("the selected supervisor could not review the task: %v", err)
 			}
-			if todoNow(s, task.ID).DoneAt == nil {
-				t.Fatal("the supervisor's review did not close the task")
-			}
+			failSupervisionIf(t, todoNow(s, task.ID).DoneAt == nil, "the supervisor's review did not close the task")
 		})
 	}
 }
@@ -82,9 +74,7 @@ func TestRuntimeScheduledLeaderAcceptsOwnerFollowUp(t *testing.T) {
 	guardRuntimeFollowUp(f, side.SessionID)
 
 	sendRuntimeOwnerFollowUp(t, s, side.SessionID)
-	if !s.isLeader(ctx, side.SessionID) || f.sentTo(side.SessionID) != 1 {
-		t.Fatal("the scheduled leader did not receive the owner's reply")
-	}
+	failSupervisionIf(t, !s.isLeader(ctx, side.SessionID) || f.sentTo(side.SessionID) != 1, "the scheduled leader did not receive the owner's reply")
 }
 
 func TestRuntimeTaskPlanReportsMissingReviewerAndRetries(t *testing.T) {
@@ -98,13 +88,9 @@ func TestRuntimeTaskPlanReportsMissingReviewerAndRetries(t *testing.T) {
 	if invalid, ok := err.(planInvalid); !ok || !strings.Contains(i18n.Localize(invalid.error, i18n.En), "Claude Code or Codex") {
 		t.Fatalf("dispatch without a reviewer = %v", err)
 	}
-	if todoCount(s) != 0 {
-		t.Fatal("a task started without a reviewer")
-	}
+	failSupervisionIf(t, todoCount(s) != 0, "a task started without a reviewer")
 	items, err := s.rawFeed(ctx, side.SessionID, time.Time{})
-	if err != nil || len(items) != 1 || items[0].Kind != feedPlan {
-		t.Fatalf("expected one plan failure card: %+v, %v", items, err)
-	}
+	failSupervisionIf(t, err != nil || len(items) != 1 || items[0].Kind != feedPlan, "expected one plan failure card: %+v, %v", items, err)
 	failed := dispatchedCardPlan(t, items[0])
 	wantReason := i18n.T(s.lang(ctx), "assistant-conversations.supervision_reviewer_required")
 	if failed.State != planStarted || failed.Start != nil || len(failed.Tasks) != 1 ||
@@ -114,9 +100,7 @@ func TestRuntimeTaskPlanReportsMissingReviewerAndRetries(t *testing.T) {
 	main.SourceKind, main.Agent = "", "claude"
 	f.setSessions("server", main, side)
 	started, err := s.toolTaskPlan(ctx, side.SessionID, json.RawMessage(runtimePlan))
-	if err != nil || planID(t, started) != failed.ID {
-		t.Fatalf("retry with compatible reviewer = %q, %v", started, err)
-	}
+	failSupervisionIf(t, err != nil || planID(t, started) != failed.ID, "retry with compatible reviewer = %q, %v", started, err)
 	waitFor(t, "the retried plan's worker", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	if task := onlyTodo(s); task.Supervision == nil || task.Supervision.Supervisor != main.SessionID {
 		t.Fatalf("retried plan supervisor = %+v", task.Supervision)
@@ -139,12 +123,8 @@ func sendRuntimeOwnerFollowUp(t *testing.T, s *Service, id string) {
 	ctx := context.Background()
 	p, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: id, Human: true,
 		Params: map[string]any{"text": "Continue with the suggested next step.", "client_msg_id": "follow-up", "supervision_instructions": "caller input"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p["supervision_instructions"] != "" || p["launcher"] != nil {
-		t.Fatalf("the reply needs the runtime's own launcher and empty supervision policy: %v", p)
-	}
+	requireSupervisionOK(t, err)
+	failSupervisionIf(t, p["supervision_instructions"] != "" || p["launcher"] != nil, "the reply needs the runtime's own launcher and empty supervision policy: %v", p)
 	p["session_id"] = id
 	if err := s.call(ctx, "server", DeviceAssistantSend, p, nil); err != nil {
 		t.Fatalf("owner follow-up: %v", err)
@@ -174,9 +154,7 @@ func TestSupervisionRuntimeRefusalStopsRelay(t *testing.T) {
 				s.drainRelays("server", []proto.Session{idle})
 			} else {
 				task = todoNow(s, task.ID)
-				if !s.deliverDigest(ctx, s.settings(ctx), "conv1", watchSignals(task, nil, now), "", now, time.Time{}) {
-					t.Fatal("the immediate refusal was not handled")
-				}
+				failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", watchSignals(task, nil, now), "", now, time.Time{}), "the immediate refusal was not handled")
 			}
 			waitFor(t, "the delivery failure to reach the owner", func() bool {
 				f.mu.Lock()
@@ -187,9 +165,7 @@ func TestSupervisionRuntimeRefusalStopsRelay(t *testing.T) {
 			})
 			for range 3 {
 				s.drainRelays("server", []proto.Session{idle})
-				if s.queuedFor("conv1") != 0 || drainingNow(s, "conv1") {
-					t.Fatal("the permanently refused message is still eligible for delivery")
-				}
+				failSupervisionIf(t, s.queuedFor("conv1") != 0 || drainingNow(s, "conv1"), "the permanently refused message is still eligible for delivery")
 			}
 			if got := triesOf(f, tries); len(got) != 1 {
 				t.Fatalf("attempts = %v, want one", got)
@@ -248,7 +224,7 @@ func TestRuntimeSupervisedStockTaskGoesToOwnSupervisor(t *testing.T) {
 				}
 				worker := task.Agents[0]
 				const report = "Build finished successfully."
-				if _, err := s.reportToSupervisor(ctx, worker.MachineID, worker.SessionID, json.RawMessage(`{"kind":"done","text":"`+report+`"}`), time.Now()); err != nil {
+				if _, err := s.reportToSupervisor(ctx, worker.MachineID, worker.SessionID, json.RawMessage(`{"kind":"done","text":"`+report+`","findings":[]}`), time.Now()); err != nil {
 					t.Fatal(err)
 				}
 				waitFor(t, "the worker's report at the route's reviewer", func() bool {
@@ -260,15 +236,11 @@ func TestRuntimeSupervisedStockTaskGoesToOwnSupervisor(t *testing.T) {
 							p["supervision_instructions"] == mustSupervisionRole(t, reviewerRole)
 					})
 				})
-				if f.sentTo(side.SessionID) != 0 || s.queuedFor(side.SessionID) != 0 {
-					t.Fatal("the runtime chat received or queued a supervision message")
-				}
+				failSupervisionIf(t, f.sentTo(side.SessionID) != 0 || s.queuedFor(side.SessionID) != 0, "the runtime chat received or queued a supervision message")
 				f.mu.Lock()
 				defer f.mu.Unlock()
 				for _, p := range f.pushes {
-					if p.SessionID == side.SessionID {
-						t.Fatalf("the owner was told a message was not sent: %+v", p)
-					}
+					failSupervisionIf(t, p.SessionID == side.SessionID, "the owner was told a message was not sent: %+v", p)
 				}
 			})
 		}
@@ -296,9 +268,7 @@ func TestRuntimeQueuedSupervisionMovesToOwnSupervisor(t *testing.T) {
 	now := time.Now()
 	task = todoNow(s, task.ID)
 	signals := watchSignals(task, nil, now)
-	if len(signals) == 0 {
-		t.Fatal("the task raises no signal")
-	}
+	failSupervisionIf(t, len(signals) == 0, "the task raises no signal")
 	s.queueRelay(side.SessionID, relayMsg{Tool: superviseTool, Text: "A task is ready for review.", Signals: encodeDigestSignals(signals), At: now})
 	s.drainRelays("server", []proto.Session{side})
 	waitFor(t, "the message at the main conversation", func() bool {
@@ -307,15 +277,11 @@ func TestRuntimeQueuedSupervisionMovesToOwnSupervisor(t *testing.T) {
 		return slices.ContainsFunc(f.sends, func(p map[string]any) bool { return p["session_id"] == main.SessionID })
 	})
 	waitFor(t, "the runtime chat's queue to empty", func() bool { return s.queuedFor(side.SessionID) == 0 })
-	if f.sentTo(side.SessionID) != 0 {
-		t.Fatal("the runtime chat was sent a supervision message")
-	}
+	failSupervisionIf(t, f.sentTo(side.SessionID) != 0, "the runtime chat was sent a supervision message")
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, p := range f.pushes {
-		if p.SessionID == side.SessionID {
-			t.Fatalf("the owner was told a message was not sent: %+v", p)
-		}
+		failSupervisionIf(t, p.SessionID == side.SessionID, "the owner was told a message was not sent: %+v", p)
 	}
 }
 
@@ -339,18 +305,14 @@ func TestRuntimeLeaderTasksAreReviewedByBackgroundSupervisor(t *testing.T) {
 	f.known[background.SessionID] = true
 	f.mu.Unlock()
 	todo, err := s.newTodo(ctx, "Check", "", lead.SessionID, "", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.Supervisor = lead.SessionID; return true }); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.digestTarget(ctx, s.settings(ctx), superviseSignal{Todo: todo.ID, Kind: sigReview}); got != background.SessionID {
 		t.Fatalf("signal goes to %q, want the background supervisor", got)
 	}
-	if !s.backgroundSupervises(ctx, background.SessionID, todoNow(s, todo.ID)) {
-		t.Fatal("the background supervisor may not review the task it is told about")
-	}
+	failSupervisionIf(t, !s.backgroundSupervises(ctx, background.SessionID, todoNow(s, todo.ID)), "the background supervisor may not review the task it is told about")
 }
 
 func capableRuntimeCaps() *proto.SessionCapabilities {
@@ -382,14 +344,13 @@ func TestCapableRuntimeWithoutMainSupervisesOwnTasks(t *testing.T) {
 	if task.Origin != side.SessionID || task.Supervision == nil || task.Supervision.Supervisor != side.SessionID {
 		t.Fatalf("capable runtime without main lost its own supervision: %q, %+v", task.Origin, task.Supervision)
 	}
+	reportCleanFindings(t, s, task)
 	if _, err := runJSON(t, s, side.SessionID, "task_review", map[string]any{
 		"todo_id": task.ID, "verdict": "accepted", "note": "verified without main",
 	}); err != nil {
 		t.Fatalf("capable runtime without main could not accept its own task: %v", err)
 	}
-	if todoNow(s, task.ID).DoneAt == nil {
-		t.Fatal("capable runtime without main did not close its accepted task")
-	}
+	failSupervisionIf(t, todoNow(s, task.ID).DoneAt == nil, "capable runtime without main did not close its accepted task")
 }
 
 func TestCapableRuntimeSideChatSurvivesRehome(t *testing.T) {
@@ -410,14 +371,13 @@ func TestCapableRuntimeSideChatSurvivesRehome(t *testing.T) {
 	if got := todoNow(s, task.ID).Supervision; got == nil || got.Supervisor != side.SessionID {
 		t.Fatalf("rehome rewrote the explicit capable-runtime topology: %+v", got)
 	}
+	reportCleanFindings(t, s, task)
 	if _, err := runJSON(t, s, side.SessionID, "task_review", map[string]any{
 		"todo_id": task.ID, "verdict": "accepted", "note": "verified after rehome",
 	}); err != nil {
 		t.Fatalf("capable runtime could not accept after rehome: %v", err)
 	}
-	if todoNow(s, task.ID).DoneAt == nil {
-		t.Fatal("capable runtime acceptance after rehome did not close the task")
-	}
+	failSupervisionIf(t, todoNow(s, task.ID).DoneAt == nil, "capable runtime acceptance after rehome did not close the task")
 }
 
 // A runtime session that advertises capabilities.supervision_policy (e.g. Antigravity) supervises its own planned
@@ -428,14 +388,8 @@ func TestCapableRuntimeSideChatSupervisesOwnTasks(t *testing.T) {
 	s, f := newQuietService(t)
 	persona := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Agent: "claude", Status: proto.StatusIdle}
 	side := proto.Session{
-		SessionID:    "agy-side",
-		MachineID:    "server",
-		Assistant:    true,
-		SourceKind:   proto.SourceRuntime,
-		Agent:        "agy",
-		Launcher:     "agy",
-		Status:       proto.StatusIdle,
-		Capabilities: capableRuntimeCaps(),
+		SessionID: "agy-side", MachineID: "server", Assistant: true, SourceKind: proto.SourceRuntime,
+		Agent: "agy", Launcher: "agy", Status: proto.StatusIdle, Capabilities: capableRuntimeCaps(),
 	}
 	f.setSessions("server", persona, side)
 	f.mu.Lock()
@@ -443,12 +397,8 @@ func TestCapableRuntimeSideChatSupervisesOwnTasks(t *testing.T) {
 	f.mu.Unlock()
 
 	result, err := s.toolTaskPlan(ctx, side.SessionID, json.RawMessage(runtimePlan))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "You supervise them") {
-		t.Fatalf("capable runtime side chat was not kept as supervisor: %s", result)
-	}
+	requireSupervisionOK(t, err)
+	failSupervisionIf(t, !strings.Contains(result, "You supervise them"), "capable runtime side chat was not kept as supervisor: %s", result)
 	waitFor(t, "the worker to link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	task := onlyTodo(s)
 	if task.Origin != side.SessionID || task.Supervision == nil || task.Supervision.Supervisor != side.SessionID {
@@ -456,7 +406,7 @@ func TestCapableRuntimeSideChatSupervisesOwnTasks(t *testing.T) {
 	}
 	worker := task.Agents[0]
 	const report = "Build finished cleanly."
-	if _, err := s.reportToSupervisor(ctx, worker.MachineID, worker.SessionID, json.RawMessage(`{"kind":"done","text":"`+report+`"}`), time.Now()); err != nil {
+	if _, err := s.reportToSupervisor(ctx, worker.MachineID, worker.SessionID, json.RawMessage(`{"kind":"done","text":"`+report+`","findings":[]}`), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the worker report with policy at the capable runtime side chat", func() bool {
@@ -473,9 +423,7 @@ func TestCapableRuntimeSideChatSupervisesOwnTasks(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("capable runtime side chat could not review its own task: %v", err)
 	}
-	if todoNow(s, task.ID).DoneAt == nil {
-		t.Fatal("the capable runtime side chat's review did not close the task")
-	}
+	failSupervisionIf(t, todoNow(s, task.ID).DoneAt == nil, "the capable runtime side chat's review did not close the task")
 	// Once its last open task closes, ordinary follow-ups receive empty supervision_instructions so the runtime clears the role.
 	if got := mustSupervisionInstructions(t, s, ctx, "server", side.SessionID); got != "" {
 		t.Fatalf("closed-task side chat retained supervision policy (%d bytes)", len(got))
@@ -505,9 +453,7 @@ func TestCapableRuntimeLeaderAndBackgroundSupervisor(t *testing.T) {
 	f.mu.Unlock()
 
 	cfg := s.settings(ctx)
-	if !s.backgroundThere(ctx, cfg, bg.SessionID) {
-		t.Fatal("capable runtime background supervisor was treated as gone")
-	}
+	failSupervisionIf(t, !s.backgroundThere(ctx, cfg, bg.SessionID), "capable runtime background supervisor was treated as gone")
 	// A non-capable runtime background supervisor is still treated as gone so it can be replaced.
 	if s.backgroundThere(ctx, Settings{MachineID: "server", BackgroundSupervisor: dshSide.SessionID, BackgroundSupervisorMachineID: "server"}, dshSide.SessionID) {
 		t.Fatal("non-capable runtime background supervisor was treated as valid")
@@ -523,18 +469,14 @@ func TestCapableRuntimeLeaderAndBackgroundSupervisor(t *testing.T) {
 	}
 	// Leader task stays with the capable leader; background supervisor does not usurp it.
 	leadTodo, err := s.newTodo(ctx, "Leader check", "", lead.SessionID, "", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	if _, _, err := s.updateSupervision(ctx, leadTodo.ID, func(v *Supervision) bool { v.Supervisor = lead.SessionID; return true }); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.digestTarget(ctx, cfg, superviseSignal{Todo: leadTodo.ID, Kind: sigReview}); got != lead.SessionID {
 		t.Fatalf("capable leader signal went to %q, want %q", got, lead.SessionID)
 	}
-	if s.backgroundSupervises(ctx, bg.SessionID, todoNow(s, leadTodo.ID)) {
-		t.Fatal("background supervisor usurped a capable runtime leader's task")
-	}
+	failSupervisionIf(t, s.backgroundSupervises(ctx, bg.SessionID, todoNow(s, leadTodo.ID)), "background supervisor usurped a capable runtime leader's task")
 	// A non-capable DSH side chat's task still routes to the compatible main/background route (here, capable AGY background).
 	if _, err := s.toolTaskPlan(ctx, dshSide.SessionID, json.RawMessage(runtimePlan)); err != nil {
 		t.Fatalf("non-capable runtime side chat could not route to capable AGY background supervisor: %v", err)
@@ -569,14 +511,8 @@ func TestCapableRuntimeFailClosedRefusalStopsRelay(t *testing.T) {
 	ctx := context.Background()
 	s, f, task := newSupervisedService(t)
 	agyMain := proto.Session{
-		SessionID:    "conv1",
-		MachineID:    "server",
-		Assistant:    true,
-		SourceKind:   proto.SourceRuntime,
-		Agent:        "agy",
-		Launcher:     "agy",
-		Status:       proto.StatusIdle,
-		Capabilities: capableRuntimeCaps(),
+		SessionID: "conv1", MachineID: "server", Assistant: true, SourceKind: proto.SourceRuntime,
+		Agent: "agy", Launcher: "agy", Status: proto.StatusIdle, Capabilities: capableRuntimeCaps(),
 	}
 	f.setSessions("server", agyMain)
 	f.mu.Lock()
@@ -592,9 +528,7 @@ func TestCapableRuntimeFailClosedRefusalStopsRelay(t *testing.T) {
 	}
 	now := time.Now()
 	task = todoNow(s, task.ID)
-	if !s.deliverDigest(ctx, s.settings(ctx), "conv1", watchSignals(task, nil, now), "", now, time.Time{}) {
-		t.Fatal("the capable runtime fail-closed refusal was not handled")
-	}
+	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", watchSignals(task, nil, now), "", now, time.Time{}), "the capable runtime fail-closed refusal was not handled")
 	waitFor(t, "the delivery failure notice", func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()

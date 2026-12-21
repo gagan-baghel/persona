@@ -24,7 +24,7 @@ import (
 type WebBundleSpec wire.WebBundle
 
 func (b *WebBundleSpec) UnmarshalJSON(raw []byte) error {
-	if err := wire.ValidateJSON("WebBundle", raw); err != nil {
+	if err := wire.ValidateJSON("StoredWebBundle", raw); err != nil {
 		return err
 	}
 	var spec wire.WebBundle
@@ -54,8 +54,8 @@ func (b *WebBundleSpec) UnmarshalJSON(raw []byte) error {
 			}
 		}
 		total += file.Bytes
-		if total > wire.WebBundlePageBytesMost {
-			return errors.New("web_bundle files exceed the page size limit")
+		if file.Bytes > PackageMost || total > PackageMost {
+			return errors.New("web_bundle files exceed the package size limit")
 		}
 	}
 	if !entryListed {
@@ -68,6 +68,20 @@ func (b *WebBundleSpec) UnmarshalJSON(raw []byte) error {
 	}
 	*b = WebBundleSpec(spec)
 	return nil
+}
+
+func (b WebBundleSpec) withinBudget() bool {
+	if len(b.Files) > wire.WebBundleFilesMost {
+		return false
+	}
+	var total int64
+	for _, file := range b.Files {
+		total += file.Bytes
+		if file.Bytes > wire.WebBundleFileBytesMost || total > wire.WebBundlePageBytesMost {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manifest) hasOnlyStaticUI() bool {
@@ -95,6 +109,7 @@ type webBundleCapability struct {
 	Page           extwire.WebBundlePageID                 `json:"page"`
 	Tier           wire.WebBundleTier                      `json:"tier"`
 	AllowedActions []string                                `json:"allowed_actions,omitempty"`
+	AllowedQueries []string                                `json:"allowed_queries,omitempty"`
 	ActionMetadata map[string]wire.WebBundleActionMetadata `json:"action_metadata,omitempty"`
 }
 
@@ -102,9 +117,11 @@ func (item UIItem) webBundleCapability() webBundleCapability {
 	page := webBundleCapability{
 		Page: extwire.WebBundlePageID(item.ID), Tier: item.WebBundle.Tier,
 		AllowedActions: slices.Clone(item.WebBundle.AllowedActions),
+		AllowedQueries: slices.Clone(item.WebBundle.AllowedQueries),
 		ActionMetadata: maps.Clone(item.WebBundle.ActionMetadata),
 	}
 	slices.Sort(page.AllowedActions)
+	slices.Sort(page.AllowedQueries)
 	maps.DeleteFunc(page.ActionMetadata, func(_ string, metadata wire.WebBundleActionMetadata) bool {
 		return metadata == (wire.WebBundleActionMetadata{})
 	})
@@ -118,6 +135,21 @@ func webBundleCapabilities(manifest *Manifest) []webBundleCapability {
 	}
 	slices.SortFunc(pages, func(left, right webBundleCapability) int { return cmp.Compare(left.Page, right.Page) })
 	return pages
+}
+
+func webBundleActionStrength(meta wire.WebBundleActionMetadata) int {
+	switch {
+	case meta.Verify == wire.WebBundleVerificationBiometric:
+		return 4
+	case meta.Verify == wire.WebBundleVerificationBiometricOrConfirm:
+		return 3
+	case meta.Destructive:
+		return 2
+	case meta.Confirm:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func expandedWebBundles(old, next *Manifest) []webBundleCapability {
@@ -136,13 +168,10 @@ func expandedWebBundles(old, next *Manifest) []webBundleCapability {
 				if _, existed := slices.BinarySearch(prior.AllowedActions, action); !existed {
 					return false
 				}
-				was, now := prior.ActionMetadata[action], page.ActionMetadata[action]
-				if was.Destructive {
-					return now.Destructive
-				}
-				return !was.Confirm || now.Confirm || now.Destructive
+				return webBundleActionStrength(page.ActionMetadata[action]) >= webBundleActionStrength(prior.ActionMetadata[action])
 			})
-			if len(page.AllowedActions) == 0 {
+			page.AllowedQueries = addedWebBundleNames(prior.AllowedQueries, page.AllowedQueries)
+			if len(page.AllowedActions) == 0 && len(page.AllowedQueries) == 0 {
 				continue
 			}
 		}
@@ -193,6 +222,15 @@ func (s *WebBundleSnapshot) AllowedActions() []string {
 	return slices.Clone(s.contract.AllowedActions)
 }
 
+func (s *WebBundleSnapshot) AllowedQueries() []string {
+	return slices.Clone(s.contract.AllowedQueries)
+}
+
+func (s *WebBundleSnapshot) AllowsQuery(name string) bool {
+	_, found := slices.BinarySearch(s.contract.AllowedQueries, name)
+	return found
+}
+
 func (s *WebBundleSnapshot) staticScan() staticScanReport {
 	return staticScanReport{Findings: slices.Clone(s.scan.Findings)}
 }
@@ -226,9 +264,10 @@ func digestWebBundle(contract wire.WebBundle, backend string) string {
 		Entry          string                                  `json:"entry"`
 		Files          []wire.WebBundleFile                    `json:"files"`
 		Actions        []string                                `json:"allowed_actions,omitempty"`
+		Queries        []string                                `json:"allowed_queries,omitempty"`
 		Backend        string                                  `json:"backend_artifact_digest,omitempty"`
 		ActionMetadata map[string]wire.WebBundleActionMetadata `json:"action_metadata,omitempty"`
-	}{contract.Tier, contract.Entry, contract.Files, contract.AllowedActions, backend, contract.ActionMetadata})
+	}{contract.Tier, contract.Entry, contract.Files, contract.AllowedActions, contract.AllowedQueries, backend, contract.ActionMetadata})
 	return fmt.Sprintf("%x", sha256.Sum256(append([]byte("persona:web_bundle:v1\n"), data...)))
 }
 
@@ -244,6 +283,18 @@ type webBundleDiff struct {
 	Removed        []wire.WebBundleFile  `json:"removed,omitempty"`
 	AddedActions   []string              `json:"added_actions,omitempty"`
 	RemovedActions []string              `json:"removed_actions,omitempty"`
+	AddedQueries   []string              `json:"added_queries,omitempty"`
+	RemovedQueries []string              `json:"removed_queries,omitempty"`
+}
+
+func addedWebBundleNames(before, after []string) []string {
+	var added []string
+	for _, name := range after {
+		if _, exists := slices.BinarySearch(before, name); !exists {
+			added = append(added, name)
+		}
+	}
+	return added
 }
 
 // diffWebBundles compares verified snapshots of the same page. Nil represents an absent page.
@@ -274,35 +325,33 @@ func diffWebBundles(prior, next *WebBundleSnapshot) webBundleDiff {
 			diff.Removed = append(diff.Removed, f)
 		}
 	}
-	for _, action := range after.AllowedActions {
-		if _, exists := slices.BinarySearch(before.AllowedActions, action); !exists {
-			diff.AddedActions = append(diff.AddedActions, action)
-		}
-	}
-	for _, action := range before.AllowedActions {
-		if _, exists := slices.BinarySearch(after.AllowedActions, action); !exists {
-			diff.RemovedActions = append(diff.RemovedActions, action)
-		}
-	}
+	diff.AddedActions = addedWebBundleNames(before.AllowedActions, after.AllowedActions)
+	diff.RemovedActions = addedWebBundleNames(after.AllowedActions, before.AllowedActions)
+	diff.AddedQueries = addedWebBundleNames(before.AllowedQueries, after.AllowedQueries)
+	diff.RemovedQueries = addedWebBundleNames(after.AllowedQueries, before.AllowedQueries)
 	return diff
 }
 
 func verifyWebPackage(ctx context.Context, m *Manifest, root, platform string) (webBundleSnapshots, error) {
+	return verifyWebPackageFor(ctx, m, root, platform, admitPackage)
+}
+
+func verifyWebPackageFor(ctx context.Context, m *Manifest, root, platform string, installed bool) (webBundleSnapshots, error) {
 	dirs, err := checkedWebDirs(m, root)
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := sealWebBundles(ctx, m, root, platform, dirs)
+	sealed, err := sealWebBundles(ctx, m, root, platform, dirs, installed)
 	if err != nil {
 		return nil, err
 	}
-	if err := scanUndeclaredWebAssets(ctx, m, root, dirs, sealed); err != nil {
+	if err := scanUndeclaredWebAssets(ctx, m, root, dirs); err != nil {
 		return nil, err
 	}
 	return sealed, nil
 }
 
-func sealWebBundles(ctx context.Context, m *Manifest, root, platform string, shells []string) (webBundleSnapshots, error) {
+func sealWebBundles(ctx context.Context, m *Manifest, root, platform string, shells []string, installed bool) (webBundleSnapshots, error) {
 	items := m.WebBundleItems()
 	if len(items) == 0 {
 		return nil, nil
@@ -331,6 +380,9 @@ func sealWebBundles(ctx context.Context, m *Manifest, root, platform string, she
 	out := make(webBundleSnapshots, len(items))
 	var backend string
 	for _, u := range items {
+		if installed && !u.WebBundle.withinBudget() {
+			continue
+		}
 		s, err := sealWebBundle(ctx, root, u)
 		if err != nil {
 			return nil, err
@@ -385,6 +437,9 @@ func webBundleBackendDigest(runtime *Runtime, root, platform string) (string, er
 
 func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSnapshot, error) {
 	dir := item.WebBundleDir()
+	if !item.WebBundle.withinBudget() {
+		return nil, webPackageError("page_limit", dir)
+	}
 	base := root
 	for part := range strings.SplitSeq(dir, "/") {
 		base = filepath.Join(base, part)
@@ -400,6 +455,7 @@ func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSna
 	contract.Files = slices.Clone(contract.Files)
 	page := item.webBundleCapability()
 	contract.AllowedActions, contract.ActionMetadata = page.AllowedActions, page.ActionMetadata
+	contract.AllowedQueries = page.AllowedQueries
 	s := &WebBundleSnapshot{contract: contract, data: make([]sealedWebFile, len(contract.Files))}
 	pos := make(map[string]int, len(contract.Files))
 	for i, f := range contract.Files {

@@ -1,46 +1,25 @@
 package assistant
 
 import (
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-var reportedDeploymentCommit = lazyre.New(`\b[0-9a-fA-F]{40}\b`)
-var reportedDeploymentRepository = lazyre.New(`\b[a-z0-9_.-]+/[a-z0-9_.-]+\b`)
+// reportedDeploymentHead stays in the root because park_closeout also expands artifact refs with it.
+var reportedDeploymentHead = lazyre.New(`(?i)(?:PR\s*(?:head|头)|commit|提交|head)\s*[:=：]?\s*([0-9a-f]{8,40})\b`) // i18n-ignore: literal Agent closeout labels.
 
-// Only the already-supported local Persona deployment can be inferred. Other
-// environments/repositories and ambiguous commits remain actionable reports.
+// reportedDeploymentWait binds a report to the single unambiguous local-hub Persona commit it names.
+// The policy text and regexes live in parkwatch; the root keeps the persisted parkDeployment shape.
 func reportedDeploymentWait(text string) *parkDeployment {
-	lower := strings.ToLower(text)
-	if !reportedWaitIntent(text) || !strings.Contains(lower, "nwverse/persona") ||
-		!containsAny(lower, []string{"local_hub", "local hub", "local deployment", "本机部署"}) || // i18n-ignore: literal Agent input.
-		!containsAny(lower, []string{"contain", "包含"}) { // i18n-ignore: literal Agent input.
+	commit, ok := parkwatch.DeploymentCommit(text, closeoutOwnPRWork.MatchString(text), closeoutSource.MatchString(text))
+	if !ok {
 		return nil
 	}
-	// i18n-ignore: literal Agent own-work/negative-condition inputs.
-	if closeoutOwnPRWork.MatchString(text) || containsAny(lower, []string{"i will deploy", "we will deploy", "i need to deploy", "we need to deploy", "等我", "待我", "由我", "我来", "not contain", "不包含", "remote_hub", "remote hub", "not local", "远端", "非本机", "approval", "permission", "owner decision", "user decision", "用户批准", "用户决定", "用户拍板"}) {
-		return nil
-	}
-	if closeoutSource.MatchString(text) {
-		return nil
-	}
-	repositories := reportedDeploymentRepository.FindAllString(lower, -1)
-	slices.Sort(repositories)
-	repositories = slices.Compact(repositories)
-	if len(repositories) != 1 || repositories[0] != "nwverse/persona" {
-		return nil
-	}
-	commits := reportedDeploymentCommit.FindAllString(lower, -1)
-	slices.Sort(commits)
-	commits = slices.Compact(commits)
-	if len(commits) != 1 {
-		return nil
-	}
-	d := &parkDeployment{Environment: "local_hub", Repository: "nwverse/persona", Commit: commits[0]}
+	d := &parkDeployment{Environment: "local_hub", Repository: "nwverse/persona", Commit: commit}
 	if !d.valid() {
 		return nil
 	}
@@ -58,26 +37,19 @@ func runtimeDeploymentWait(w *assistantwire.TaskWaitState) *parkDeployment {
 	return d
 }
 
-var reportedDeploymentHead = lazyre.New(`(?i)(?:PR\s*(?:head|头)|commit|提交|head)\s*[:=：]?\s*([0-9a-f]{8,40})\b`) // i18n-ignore: literal Agent closeout labels.
-
 // Expand a short head only against fresh task-bound Persona PR facts, never a global Git lookup or a batch name.
 func reportedTaskDeploymentWait(t Todo, text string, now time.Time) *parkDeployment {
 	if d := reportedDeploymentWait(text); d != nil {
 		return d
 	}
 	lower := strings.ToLower(text)
-	if !reportedWaitIntent(text) || !containsAny(lower, []string{"local_hub", "local deployment", "local hub", "deployment batch", "deploy batch", "部署批次", "本机部署"}) || // i18n-ignore: literal Agent deployment-scope inputs.
+	if !parkwatch.WaitIntent(text) || !containsAny(lower, []string{"local_hub", "local deployment", "local hub", "deployment batch", "deploy batch", "部署批次", "本机部署"}) || // i18n-ignore: literal Agent deployment-scope inputs.
 		closeoutOwnPRWork.MatchString(text) || containsAny(lower, []string{"remote", "staging", "非本机", "远端", "user approval", "owner approval", "owner decision", "user decision", "用户批准", "用户决定", "用户拍板", "等我", "待我", "由我", "我来", "not contain", "不包含"}) { // i18n-ignore: literal Agent scope/authority inputs.
 		return nil
 	}
-	heads := reportedDeploymentHead.FindAllStringSubmatch(text, -1)
-	if len(heads) != 1 {
+	head, ok := parkwatch.ShortDeploymentHead(text)
+	if !ok || !parkwatch.OnlyPersonaRepository(text) {
 		return nil
-	}
-	for _, repo := range reportedDeploymentRepository.FindAllString(lower, -1) {
-		if repo != "nwverse/persona" {
-			return nil
-		}
 	}
 	var commit string
 	for _, url := range polledPRs(t) {
@@ -86,7 +58,7 @@ func reportedTaskDeploymentWait(t Todo, text string, now time.Time) *parkDeploym
 		}
 		fact := prFacts(t, url)
 		if fact == nil || fact.CheckedAt.After(now) || now.Sub(fact.CheckedAt) > triagePRStatusFreshFor ||
-			len(fact.HeadOID) != 40 || reportedDeploymentCommit.FindString(fact.HeadOID) != fact.HeadOID || !strings.HasPrefix(strings.ToLower(fact.HeadOID), strings.ToLower(heads[0][1])) {
+			len(fact.HeadOID) != 40 || !parkwatch.IsFullSHA(fact.HeadOID) || !strings.HasPrefix(strings.ToLower(fact.HeadOID), strings.ToLower(head)) {
 			continue
 		}
 		if commit != "" && !strings.EqualFold(commit, fact.HeadOID) {
@@ -97,7 +69,7 @@ func reportedTaskDeploymentWait(t Todo, text string, now time.Time) *parkDeploym
 	if commit == "" {
 		return nil
 	}
-	for _, full := range reportedDeploymentCommit.FindAllString(text, -1) {
+	for _, full := range parkwatch.DeploymentCommits(text) {
 		if !strings.EqualFold(full, commit) {
 			return nil // A different full commit makes the declaration ambiguous.
 		}

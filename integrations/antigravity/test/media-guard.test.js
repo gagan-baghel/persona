@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { decide, inspectImage, installMediaGuard, stableNodePath } from '../lib/media-guard.js'
+import { clearMediaBudget, decide, inspectImage, installMediaGuard, MEDIA_BUDGET_DEFAULTS, stableNodePath } from '../lib/media-guard.js'
 
 const SCRIPT = fileURLToPath(new URL('../media-guard.mjs', import.meta.url))
 // A baseline JPEG: SOI, a quantization table, a frame header, SOS, two bytes of image data, EOI.
@@ -411,4 +411,376 @@ test('header-first reading preserves short-read loops, tiny image denial, partia
   const denied = decide({ toolCall: { name: 'read_file', args: { Path: jpgFile } } }, state, headerEof)
   assert.equal(denied.decision, 'deny')
   assert.equal(eofCalls, 2)
+})
+
+test('cumulative per-conversation image budget enforces count and byte caps, isolates sessions, and resets via clearMediaBudget (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const convA = '11111111-2222-4333-8444-555555555555'
+  const convB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const imgFile = join(dir, 'photo.jpg')
+  writeFileSync(imgFile, jpeg)
+  const cutFile = join(dir, 'cut.jpg')
+  writeFileSync(cutFile, jpeg.subarray(0, jpeg.length - 3))
+
+  // Corrupt/truncated images deny without consuming the conversation budget.
+  const cutRes = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: cutFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 })
+  assert.equal(cutRes.decision, 'deny')
+  assert.match(cutRes.reason, /truncated/)
+
+  // Valid reads count against maxImages; the (maxImages + 1)-th read is denied with actionable guidance.
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(
+      decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+      { decision: 'ask' },
+    )
+  }
+  const overCount = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 })
+  assert.equal(overCount.decision, 'deny')
+  assert.match(overCount.reason, /image payload budget \(2\/2 images/)
+  assert.match(overCount.reason, /subagent|contact sheet|fresh context/)
+
+  // A different conversation keeps its own fresh budget.
+  assert.deepEqual(
+    decide({ conversationId: convB, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+
+  // Clearing the budget (e.g. after compaction or rewind) allows reads again.
+  clearMediaBudget(state, convA)
+  assert.deepEqual(
+    decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+
+  // Cumulative byte budget blocks images that push total bytes over maxBytes without mutating recorded total.
+  const bigJpg = Buffer.concat([jpeg.subarray(0, jpeg.length - 2), Buffer.alloc(600, 0x11), Buffer.from([0xff, 0xd9])])
+  const bigFile = join(dir, 'big.jpg')
+  writeFileSync(bigFile, bigJpg)
+  let inspected = 0
+  const overBytes = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: bigFile } } }, state,
+    (...args) => { const n = readSync(...args); inspected += n; return n }, { maxImages: 8, maxBytes: 500 })
+  assert.equal(inspected, 12, 'an image larger than the entire budget needs only a header check')
+  assert.equal(overBytes.decision, 'deny')
+  assert.match(overBytes.reason, /image payload budget/)
+
+  // Transcript path UUID and env ANTIGRAVITY_CONVERSATION_ID fallbacks both scope the budget.
+  const convC = '22222222-3333-4444-8555-666666666666'
+  const tPath = join(dir, 'brain', convC, '.system_generated', 'logs', 'transcript.jsonl')
+  assert.deepEqual(
+    decide({ transcriptPath: tPath, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 1, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+  assert.equal(
+    decide({ toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, {
+      maxImages: 1, maxBytes: 1024, env: { ANTIGRAVITY_CONVERSATION_ID: convC },
+    }).decision,
+    'deny',
+  )
+
+  // Giant > 64 MiB image file is denied via budget without reading the entire file.
+  const hugeImg = join(dir, 'huge.jpg')
+  writeFileSync(hugeImg, jpeg)
+  truncateSync(hugeImg, (65 << 20))
+  const hugeRes = decide({ conversationId: convB, toolCall: { name: 'read_file', args: { Path: hugeImg } } }, state)
+  assert.equal(hugeRes.decision, 'deny')
+  assert.match(hugeRes.reason, /image payload budget/)
+  assert.equal(MEDIA_BUDGET_DEFAULTS.maxImages, 8)
+  assert.equal(MEDIA_BUDGET_DEFAULTS.maxBytes, 6 << 20)
+})
+
+test('three batches of valid JPEGs share the byte limit across read_file and view_file (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-image-batches-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'photo.jpg')
+  const conversationId = '11111111-2222-4333-8444-555555555555'
+  const read = name => decide({ conversationId, toolCall: { name, args: { Path: file } } }, dir, undefined, { env: {} })
+  const photo = size => writeFileSync(file, Buffer.concat([jpeg.subarray(0, -2), Buffer.alloc(size - jpeg.length), jpeg.subarray(-2)]))
+  photo(900 * 1024)
+  const batch = (n, name) => Array.from({ length: n }, () => read(name).decision)
+  assert.deepEqual(batch(3, 'read_file'), ['ask', 'ask', 'ask'])
+  assert.deepEqual(batch(5, 'view_file'), ['ask', 'ask', 'ask', 'deny', 'deny'])
+  assert.deepEqual(batch(6, 'read_file'), Array(6).fill('deny'))
+  // Six full-size images fit. Rejected reads leave exactly enough room for the smaller seventh.
+  photo(MEDIA_BUDGET_DEFAULTS.maxBytes - 6 * 900 * 1024)
+  assert.equal(read('read_file').decision, 'ask')
+  photo(jpeg.length)
+  assert.equal(read('read_file').decision, 'deny')
+})
+
+test('a busy budget never admits an uncounted image or loses the current reservation (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-image-lock-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'photo.jpg')
+  writeFileSync(file, jpeg)
+  const conversationId = '11111111-2222-4333-8444-555555555555'
+  const lock = join(dir, conversationId + '.budget.lock')
+  writeFileSync(lock, '')
+  const read = () => decide({ conversationId, toolCall: { name: 'read_file', args: { Path: file } } }, dir, undefined, { maxImages: 1 })
+  assert.equal(read().decision, 'deny')
+  assert.ok(existsSync(lock))
+  rmSync(lock)
+  assert.equal(read().decision, 'ask')
+  assert.equal(read().decision, 'deny')
+})
+
+test('an unreadable reservation cannot reset the image budget (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-image-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'photo.jpg')
+  const conversationId = '11111111-2222-4333-8444-555555555555'
+  const budget = join(dir, conversationId + '.budget')
+  writeFileSync(file, jpeg)
+  writeFileSync(budget, '2 ')
+  const read = () => decide({ conversationId, toolCall: { name: 'read_file', args: { Path: file } } }, dir)
+  assert.equal(read().decision, 'deny')
+  assert.equal(readFileSync(budget, 'utf8'), '2 ')
+  clearMediaBudget(dir, conversationId)
+  assert.equal(read().decision, 'ask')
+})
+
+test('parallel media-guard hooks serialize per-conversation image budget enforcement without races (#31201)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-parallel-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '33333333-4444-4555-8666-777777777777'
+  const file = join(dir, 'shot.jpg')
+  writeFileSync(file, jpeg)
+  const payload = JSON.stringify({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: file } } })
+  const runAsync = () => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [SCRIPT, '--state', state], {
+      env: { ...process.env, PERSONA_AGY_MEDIA_MAX_IMAGES: '3', PERSONA_AGY_MEDIA_MAX_BYTES: String(1 << 20) },
+    }, (err, stdout) => {
+      if (err) reject(err)
+      else resolve(JSON.parse(stdout.toString()))
+    })
+    child.stdin.end(payload)
+  })
+  const answers = await Promise.all(Array.from({ length: 6 }, runAsync))
+  assert.equal(answers.filter((a) => a.decision === 'ask').length, 3)
+  assert.equal(answers.filter((a) => a.decision === 'deny').length, 3)
+  const leftovers = readdirSync(state).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'))
+  assert.deepEqual(leftovers, [])
+})
+
+test('mixed video, audio, PDF, and image reads share one cumulative inline media budget below 24 MiB (#32515)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-mixed-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '44444444-5555-4666-8777-888888888888'
+
+  // Synthetic QuickTime .mov (ftypqt), legacy .mov (wide atom), MP4 (ftypisom), WebM, PDF, WAV, and a .ts code file.
+  const movFtyp = join(dir, 'clip1.mov')
+  writeFileSync(movFtyp, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]), Buffer.alloc(3_000_000)]))
+  const movLegacy = join(dir, 'clip2.mov')
+  writeFileSync(movLegacy, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x08, 0x77, 0x69, 0x64, 0x65, 0x00, 0x00, 0x00, 0x08]), Buffer.alloc(3_500_000)]))
+  const mp4 = join(dir, 'demo.mp4')
+  writeFileSync(mp4, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]), Buffer.alloc(1_000_000)]))
+  const webm = join(dir, 'screen.webm')
+  writeFileSync(webm, Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81]), Buffer.alloc(1_000_000)]))
+  const pdf = join(dir, 'spec.pdf')
+  writeFileSync(pdf, Buffer.concat([Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3'), Buffer.alloc(1_000_000)]))
+  const preview = join(dir, 'preview.jpg')
+  writeFileSync(preview, Buffer.concat([jpeg.subarray(0, jpeg.length - 2), Buffer.alloc(400_000, 0x22), Buffer.from([0xff, 0xd9])]))
+  const tsCode = join(dir, 'index.ts')
+  writeFileSync(tsCode, 'export const answer = 42\n')
+
+  // TypeScript .ts files are never mistaken for MPEG-TS video.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: tsCode } } }, state), { decision: 'ask' })
+
+  // Non-image inline media reads only the 12-byte header, never the whole multi-megabyte video.
+  for (const [label, target] of [['mov', movFtyp], ['mp4', mp4], ['pdf', pdf]]) {
+    let calls = 0
+    let totalBytes = 0
+    let maxLen = 0
+    const spyRead = (fd, buf, off, len, pos) => {
+      calls++
+      maxLen = Math.max(maxLen, len)
+      const n = readSync(fd, buf, off, len, pos)
+      totalBytes += n
+      return n
+    }
+    const res = decide({ conversationId: `55555555-6666-4777-8888-${label.padEnd(12, '0')}`, toolCall: { name: 'read_file', args: { Path: target } } }, state, spyRead)
+    assert.deepEqual(res, { decision: 'ask' }, label)
+    assert.deepEqual({ calls, totalBytes, maxLen }, { calls: 1, totalBytes: 12, maxLen: 12 }, label)
+  }
+
+  // Default cumulative budget (6 MiB, well below Antigravity's 24 MiB limit):
+  // Reading a ~3 MiB QuickTime .mov + ~1 MiB MP4 + ~0.4 MiB JPEG succeeds (~4.4 MiB),
+  // then a ~3.5 MiB legacy .mov pushes total past 6 MiB and is denied BEFORE crossing 24 MiB.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: movFtyp } } }, state), { decision: 'ask' })
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'view_file', args: { AbsolutePath: mp4 } } }, state), { decision: 'ask' })
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: preview } } }, state), { decision: 'ask' })
+  const blockedVideo = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: movLegacy } } }, state)
+  assert.equal(blockedVideo.decision, 'deny')
+  assert.match(blockedVideo.reason, /inline media payload budget/)
+  assert.match(blockedVideo.reason, /24 MiB|ffprobe|ffmpeg|subagent/)
+
+  // A subsequent image that fits the remaining budget (~1.6 MiB left) is still allowed, proving the denied video did not charge the budget.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: preview } } }, state), { decision: 'ask' })
+
+  // A WebM + PDF reading past the remaining budget is also denied.
+  const blockedPdf = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: pdf } } }, state, undefined, { maxBytes: 5 << 20 })
+  assert.equal(blockedPdf.decision, 'deny')
+  assert.match(blockedPdf.reason, /inline media payload budget/)
+
+  // Single oversized video (> default 6 MiB budget, e.g. 9 MiB QuickTime .mov) is denied even when conversationId is absent.
+  const giantMov = join(dir, 'giant.mov')
+  writeFileSync(giantMov, Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]))
+  truncateSync(giantMov, 9 << 20)
+  const deniedWithoutConv = decide({ toolCall: { name: 'read_file', args: { Path: giantMov } } }, state)
+  assert.equal(deniedWithoutConv.decision, 'deny')
+  assert.match(deniedWithoutConv.reason, /inline media payload budget/)
+
+  // Clearing the budget allows reading WebM in the same conversation again.
+  clearMediaBudget(state, conv)
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: webm } } }, state), { decision: 'ask' })
+})
+
+test('media budget resets on new USER_INPUT turn, CHECKPOINT compaction, and rewind while enforcing per-turn caps (#35445)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-turn-reset-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const agyDir = join(dir, 'agy')
+  const state = join(agyDir, 'persona-media-guard')
+  const conv = '66666666-7777-4888-9999-aaaaaaaaaaaa'
+  const logsDir = join(agyDir, 'brain', conv, '.system_generated', 'logs')
+  mkdirSync(logsDir, { recursive: true })
+  const transcript = join(logsDir, 'transcript.jsonl')
+  const writeSteps = (steps) => writeFileSync(transcript, steps.map((s) => JSON.stringify(s)).join('\n') + '\n')
+
+  const makeJpg = (size) => Buffer.concat([jpeg.subarray(0, -2), Buffer.alloc(Math.max(0, size - jpeg.length), 0x33), jpeg.subarray(-2)])
+  const small14k = join(dir, 'tiny-14k.jpg')
+  writeFileSync(small14k, makeJpg(14 * 1024))
+  const medium = join(dir, 'medium.jpg')
+  writeFileSync(medium, makeJpg(1024 * 1024))
+  const env = { PERSONA_AGY_MEDIA_MAX_IMAGES: '8', PERSONA_AGY_MEDIA_MAX_BYTES: String(6 << 20) }
+  const read = (path, extra = {}, now = 1_000_000) =>
+    decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: path } }, ...extra }, state, undefined, { env, now })
+
+  // Turn 1: hit the default 8-image cap; even a 14 KB image is rejected with exact remaining/file stats.
+  const turn1 = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-19T01:00:00Z', content: 'turn 1' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-19T01:00:01Z' },
+  ]
+  writeSteps(turn1)
+  for (let i = 0; i < 8; i++) assert.deepEqual(read(small14k, { transcriptPath: transcript }, 1_000_000), { decision: 'ask' })
+  const firstDeny = read(small14k, { transcriptPath: transcript }, 1_000_100)
+  assert.equal(firstDeny.decision, 'deny')
+  assert.match(firstDeny.reason, /8\/8 images/)
+  assert.match(firstDeny.reason, /remaining images: 0/)
+  assert.match(firstDeny.reason, /remaining bytes: \d+/)
+  assert.match(firstDeny.reason, new RegExp(`file bytes: ${14 * 1024}`))
+  assert.match(firstDeny.reason, /contact sheet/)
+  assert.match(firstDeny.reason, /subagent/)
+
+  // Same-batch sibling denial inside 2s window keeps exact stats and avoids repeating boilerplate.
+  const siblingDeny = read(small14k, { transcriptPath: transcript }, 1_000_500)
+  assert.equal(siblingDeny.decision, 'deny')
+  assert.match(siblingDeny.reason, /image payload budget/)
+  assert.match(siblingDeny.reason, /remaining images: 0/)
+  assert.match(siblingDeny.reason, /remaining bytes: \d+/)
+  assert.match(siblingDeny.reason, new RegExp(`file bytes: ${14 * 1024}`))
+  assert.match(siblingDeny.reason, /Same-batch limit already reported\./)
+
+  // After the 2s batch window expires, full guidance is emitted again.
+  const laterDeny = read(small14k, { transcriptPath: transcript }, 1_003_000)
+  assert.equal(laterDeny.decision, 'deny')
+  assert.match(laterDeny.reason, /Use a contact sheet or a subagent\./)
+
+  // GENERIC output mentioning USER_INPUT / CHECKPOINT and SYSTEM USER_INPUT must NOT reset the budget.
+  writeSteps([
+    ...turn1,
+    { step_index: 2, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: '2026-12-19T01:01:00Z', content: '{"type":"USER_INPUT","step_index":99} CHECKPOINT' },
+    { step_index: 3, type: 'USER_INPUT', source: 'SYSTEM', status: 'DONE', created_at: '2026-12-19T01:01:01Z', content: 'wake' },
+  ])
+  assert.equal(read(small14k, { transcriptPath: transcript }, 1_004_000).decision, 'deny')
+
+  // Turn 2 (omitting transcriptPath to verify state-sibling brain/ fallback): fresh quota admits 14 KB immediately.
+  const turn2 = [
+    ...turn1,
+    { step_index: 4, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-19T02:00:00Z', content: 'turn 2' },
+  ]
+  writeSteps(turn2)
+  assert.deepEqual(read(small14k, {}, 2_000_000), { decision: 'ask' })
+  // Fill remaining byte cap in turn 2 (already used 14 KB, so 6 * 1 MiB would exceed 6 MiB).
+  for (let i = 0; i < 5; i++) assert.deepEqual(read(medium, {}, 2_000_000), { decision: 'ask' })
+  const byteDeny = read(medium, {}, 2_000_100)
+  assert.equal(byteDeny.decision, 'deny')
+  assert.match(byteDeny.reason, /remaining images: 2/)
+  assert.match(byteDeny.reason, new RegExp(`remaining bytes: ${(6 << 20) - 14 * 1024 - 5 * 1024 * 1024}`))
+  assert.match(byteDeny.reason, new RegExp(`file bytes: ${1024 * 1024}`))
+
+  // Context compaction CHECKPOINT resets the budget; RUNNING -> DONE at same step_index/created_at does not double-reset.
+  writeSteps([
+    ...turn2,
+    { step_index: 5, type: 'CHECKPOINT', source: 'SYSTEM', status: 'RUNNING', created_at: '2026-12-19T02:30:00Z' },
+  ])
+  const envOne = { PERSONA_AGY_MEDIA_MAX_IMAGES: '1', PERSONA_AGY_MEDIA_MAX_BYTES: String(6 << 20) }
+  assert.deepEqual(
+    decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: small14k } } }, state, undefined, { env: envOne, now: 3_000_000 }),
+    { decision: 'ask' },
+  )
+  writeSteps([
+    ...turn2,
+    { step_index: 5, type: 'CHECKPOINT', source: 'SYSTEM', status: 'DONE', created_at: '2026-12-19T02:30:00Z', content: '# Resuming' },
+  ])
+  assert.equal(
+    decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: small14k } } }, state, undefined, { env: envOne, now: 3_000_100 }).decision,
+    'deny',
+  )
+
+  // CORTEX_STEP_TYPE_USER_INPUT / CORTEX_STEP_SOURCE_USER_EXPLICIT also resets.
+  writeSteps([
+    ...turn2,
+    { step_index: 6, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', status: 'DONE', created_at: '2026-12-19T03:00:00Z' },
+  ])
+  assert.deepEqual(
+    decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: small14k } } }, state, undefined, { env: envOne, now: 4_000_000 }),
+    { decision: 'ask' },
+  )
+
+  // Rewind to an earlier step_index or same step_index with a new created_at resets.
+  writeSteps([
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-19T03:30:00Z' },
+  ])
+  assert.deepEqual(
+    decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: small14k } } }, state, undefined, { env: envOne, now: 4_500_000 }),
+    { decision: 'ask' },
+  )
+
+  // Legacy epoch-less `<count> <bytes>` file at the old cap resets once a transcript turn marker is present.
+  const budgetFile = join(state, `${conv}.budget`)
+  writeFileSync(budgetFile, `8 ${6 << 20}\n`)
+  assert.deepEqual(read(small14k, { transcriptPath: transcript }, 5_000_000), { decision: 'ask' })
+})
+
+test('turn epoch tail scan handles chunk boundaries, skips oversized GENERIC lines, and does not reset mid-turn (#35445)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-tail-scan-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '77777777-8888-4999-aaaa-bbbbbbbbbbbb'
+  const transcript = join(dir, 'transcript.jsonl')
+  const img = join(dir, 'shot.jpg')
+  writeFileSync(img, jpeg)
+  const opts = { maxImages: 1, maxBytes: 1024, now: 1_000_000 }
+
+  // A >64 KiB + >256 KiB single GENERIC line after USER_INPUT still finds the USER_INPUT behind it,
+  // and does not falsely reset on subsequent reads.
+  const u1 = JSON.stringify({ step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-19T04:00:00Z' })
+  const bigGeneric = JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', content: 'x'.repeat(300 * 1024) })
+  const pad = JSON.stringify({ step_index: 3, type: 'GENERIC', status: 'DONE', content: 'y'.repeat(70 * 1024) })
+  writeFileSync(transcript, `${u1}\n${bigGeneric}\n${pad}\n`)
+  assert.deepEqual(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts), { decision: 'ask' })
+  assert.equal(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts).decision, 'deny')
+
+  // If >2 MiB of GENERIC output pushes USER_INPUT out of the tail scan window, keep the current budget instead of resetting mid-turn.
+  const hugeLines = Array.from({ length: 40 }, (_, i) => JSON.stringify({ step_index: 4 + i, type: 'GENERIC', status: 'DONE', content: 'z'.repeat(60 * 1024) })).join('\n')
+  writeFileSync(transcript, `${u1}\n${hugeLines}\n`)
+  assert.equal(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts).decision, 'deny')
+
+  // As soon as a new CHECKPOINT arrives at the tail, budget resets immediately.
+  const cp = JSON.stringify({ step_index: 44, type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'DONE', created_at: '2026-12-19T04:10:00Z' })
+  writeFileSync(transcript, `${u1}\n${hugeLines}\n${cp}\n`)
+  assert.deepEqual(decide({ conversationId: conv, transcriptPath: transcript, toolCall: { name: 'read_file', args: { Path: img } } }, state, undefined, opts), { decision: 'ask' })
 })

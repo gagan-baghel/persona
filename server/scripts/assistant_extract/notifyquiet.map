@@ -1,0 +1,57 @@
+# The hub's low-distraction switch as the assistant honours it (docs/server/server.md "Push grading") and a
+# track's push_cap (#13472, docs/assistant/health.md "Tracks and kinds") moved into the notify decision gate
+# (internal/assistant/notifygate, #7891), which already read the push_cap through its Host; notifygate.map is the
+# component's first move. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set push_quiet.go,track_attention.go -field zznotifyquiet \
+#     -to internal/assistant/notifygate \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/notifyquiet.map rewrite
+# It runs without -tests: the root's tests run the switch and the caps through a whole Service and stay with the
+# root's names. The component exists, so the tool leaves its host.go as it is. The rewrite moves both files (git mv;
+# the root then gets both back, below), turns s.hello into the base's Hello and the Service members below into Host
+# methods, and exports what the rest of the package uses. Then the hand edits, which the move's commit lists:
+# - acceptance_ask.go, acceptance_loop.go, ask_route.go, direction_progress.go, fleet_push.go, leader_reports.go,
+#   reports.go, service.go, supervise_queue.go and todo_v2_attention_gate.go come back from the commit before the
+#   move, and so does notifygate_wire.go, which is then edited by hand (below). The Service gains no field: the tool's
+#   zznotifyquiet field goes, and service.go's pushQuiet keeps its type name quietSwitch, now an alias of the
+#   component's Quiet. The generated zznotifyquiet_wire.go is dropped: its adapter folds into notifygate_wire.go's.
+# - notifygate/push_quiet.go: the tool's quietSwitch is the component's Quiet, which New takes (the root hands &s.pushQuiet), so
+#   QuietModeOn reads c.quiet. quietHoldsAsk and askKind go back to the root (below). The opening comment names the
+#   root's names it cites as the root's.
+# - notifygate/track_attention.go: trackEntry is the component's Track interface (Slug, Archived, Config), which the
+#   root's trackRow (tracks_api.go) already answers. The tool's Host.TrackEntryOf goes: trackPushCap (unexported now)
+#   looks the space's track up by looping over Host.Tracks, as the root's trackEntryOf did. The tool's copies of the
+#   forwarders of the push levels' rules go: the component calls trackdispatch's PushLevelRank, CappedLevel and
+#   CardPush itself, and impliedLevel, which nothing else called, goes from the root too.
+# - notifygate/notify_decision_gate.go: cappedNotifyLevel calls the component's own AnyTrackCapped and trackPushCap
+#   and trackdispatch.CappedLevel, where it asked the Host; notifygate/host.go: the Host loses AnyTrackCapped,
+#   CappedLevel and TrackPushCap and gains Tracks and ConversationSpace, Component holds the switch, New takes it, and
+#   the package doc names the switch and the cap. notifygate/hooks.go: ForceForTest, the switch's override, for the
+#   root's tests.
+# - push_quiet.go, the root's, keeps its name (docs/protocol/protocol.md cites it): written anew in place of the
+#   moved file, it holds the alias quietSwitch, the forwarders quietModeOn and leaderReportLevel, and quietHoldsAsk and
+#   askKind, which stay beside their only caller, acceptance_ask.go. track_attention.go, the root's, keeps its name
+#   (fleet_push.go, service.go and tools.go cite it): it holds cappedLevel and cardPush (trackdispatch's rules, which
+#   todo_v2_attention_gate.go and fleet_push.go call) and the forwarders capTrackPush and anyTrackCapped.
+# - notifygate_wire.go: notifyGate hands New the Service's pushQuiet; the adapter loses AnyTrackCapped, CappedLevel
+#   and TrackPushCap and answers Tracks (as trackRow, tracks_api.go, whose doc names the gate) and ConversationSpace.
+# - The tests: notifygate's fake Host answers the registry's tracks and a conversation's space, and records the
+#   spaces it was asked for; new tests cover the switch, its override and the cap. The root's testkit_inbox_test.go
+#   sets the switch's override through the hook (setQuietForTest), and internal_card_test.go calls setQuietForTest.
+# - Comments and docs: attention.go and attentionmode/attention.go name the gate's QuietModeOn and CapPush;
+#   docs/assistant/health.md and docs/server/server.md name the package's files.
+#
+# What stays in the root, and why: quietHoldsAsk and askKind, which read the root's acceptAsk and decideAsk for
+# acceptance_ask.go; cappedLevel and cardPush, which other root files call; conversationSpace and the registry
+# (todo_timeline.go, track_registry.go), which the rest of the root reads; and the tests that run the switch and the
+# caps through a whole Service. The debt: the forwarders under the old names, until their callers call the gate.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host attentionNow AttentionNow
+host conversationSpace ConversationSpace
+host tracks Tracks
+
+# What the rest of the package uses of the set, under the component's names.
+export quietModeOn QuietModeOn
+export leaderReportLevel LeaderReportLevel
+export capTrackPush CapPush
+export anyTrackCapped AnyTrackCapped

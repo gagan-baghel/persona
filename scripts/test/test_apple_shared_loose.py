@@ -44,7 +44,7 @@ class MovedCodeStaysMoved(unittest.TestCase):
                 text = f.read_text(encoding="utf-8")
                 for t in types:
                     found = re.search(rf"^\s*(?:\w+\s+)*(?:enum|struct|class|actor)\s+{t}\b", text, re.M)
-                    self.assertIsNone(found, f"{f.relative_to(ROOT)} defines {t}, which {package} owns")
+                    self.assertIsNone(found, f"{f.relative_to(ROOT).as_posix()} defines {t}, which {package} owns")
 
 
 if __name__ == "__main__":

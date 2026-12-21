@@ -149,7 +149,7 @@ class SpaceProV2FlowsTest {
             assertEquals("PICO Space Pro", tokenReqJson["name"]?.jsonPrimitive?.contentOrNull)
             assertEquals("phone", tokenReqJson["kind"]?.jsonPrimitive?.contentOrNull)
 
-            // Loopback endpoint stays prioritized ahead of discovered remote fallback, and WebView uses #token= fragment.
+            // Loopback endpoint stays prioritized ahead of discovered remote fallback, and WebView URLs carry no device token.
             val allowed = SpatialAppController.filterAllowedHubUrls(paired.address, paired.candidates + parsed.alternates)
             val prioritized = SpatialAppController.prioritizeLoopbackUrls(allowed)
             assertEquals("http://127.0.0.1:$port", prioritized.first())
@@ -167,7 +167,8 @@ class SpaceProV2FlowsTest {
             assertTrue(webAccess!!.loopbackPreferred)
             assertFalse(webAccess.toString().contains("jd_durable_spacepro_token"))
             val inboxUrl = SpatialAppController.buildAuthenticatedWebUrl(webAccess, HubWebDestination.Inbox.routePath)
-            assertEquals("http://127.0.0.1:$port/inbox#token=jd_durable_spacepro_token", inboxUrl)
+            assertEquals("http://127.0.0.1:$port/inbox", inboxUrl)
+            assertFalse(inboxUrl!!.contains("jd_durable_spacepro_token"))
         }
     }
 
@@ -676,15 +677,16 @@ class SpaceProV2FlowsTest {
                 sessions = listOf(assistantSession),
                 mainAssistantSessionId = assistantSession.sessionId,
                 selectedAssistantSessionKey = assistantSession.key,
-                voiceListening = true,
-                voiceState = VoiceOrbState(
-                    status = VoiceCaptureStatus.Listening,
-                    isListening = true,
-                    rmsAmplitude = 0.65f,
-                    isSpeechDetected = true,
-                    finalTranscript = "Summarize active PRs",
-                    partialTranscript = "please",
-                ),
+            ),
+        )
+        controller.simulateOrbDictationForTest(
+            VoiceOrbState(
+                status = VoiceCaptureStatus.Listening,
+                isListening = true,
+                rmsAmplitude = 0.65f,
+                isSpeechDetected = true,
+                finalTranscript = "Summarize active PRs",
+                partialTranscript = "please",
             ),
         )
         controller.sendVoiceTranscript()

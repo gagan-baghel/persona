@@ -36,7 +36,9 @@ import { NewAgent } from "./NewAgent";
 import { t } from "../i18n";
 import type { PickerTier } from "../lib/launcher-models";
 import { resetModelListsForTests } from "../lib/session-models";
-import { refreshWorkspaceCatalog, type HostWorkspace } from "../lib/workspace-catalog";
+import { MANAGER_HEADER } from "../lib/manager-choice";
+import { type HostWorkspace } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -59,6 +61,7 @@ const LISTS: Record<string, unknown> = {
 // Model settings › New agent: Claude Code's Opus at High
 const PURPOSE = { purpose: { id: "agent.new", effective: { provider: "launcher.claude", model: "opus", effort: "high" } }, providers: [] };
 let effective = PURPOSE.purpose.effective;
+let hubDefault = { provider: "claude", model: "opus", effort: "high" };
 let failList = "";
 let failLaunchersOf = "";
 let workspaceRows: HostWorkspace[] = [];
@@ -98,6 +101,7 @@ beforeEach(() => {
   state.machines = [{ id: "mac", name: "Mac", online: true }, { id: "studio", name: "Studio", online: true }];
   launched.length = 0;
   effective = PURPOSE.purpose.effective;
+  hubDefault = { provider: "claude", model: "opus", effort: "high" };
   failList = "";
   failLaunchersOf = "";
   workspaceRows = [];
@@ -114,11 +118,11 @@ beforeEach(() => {
     addEventListener() {},
     removeEventListener() {},
   }));
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     asked.push(url);
     if (url.includes("/execution/catalog")) return json(executionCatalog);
-    if (url.includes("/execution/validate")) return json({ spec: {}, level: "allowed", recommended: true });
+    if (url.includes("/execution/validate")) return json({ spec: JSON.parse(String(init?.body)).spec, level: "allowed", recommended: true });
     if (new URL(url, "http://fixture").pathname.endsWith("/workspaces")) return json({ workspaces: workspaceRows });
     if (url.includes("/model-config/purposes/")) return json({ ...PURPOSE, purpose: { ...PURPOSE.purpose, effective } });
     const list = /\/machines\/([^/]+)\/launchers\/([^/?]+)\/models/.exec(url);
@@ -131,7 +135,7 @@ beforeEach(() => {
     if (list) return decodeURIComponent(list[2]) === failList ? json({ error: "节点没有回应" }, 500) : json(LISTS[decodeURIComponent(list[2])] ?? { models: [] });
     const ls = /\/machines\/([^/]+)\/launchers/.exec(url);
     if (ls && decodeURIComponent(ls[1]) === failLaunchersOf) return json({ error: "节点没有回应" }, 500);
-    if (ls) return json({ launchers: LAUNCHERS[decodeURIComponent(ls[1])] ?? [], default: { provider: "claude", model: "opus", effort: "high" }, tiers });
+    if (ls) return json({ launchers: LAUNCHERS[decodeURIComponent(ls[1])] ?? [], default: hubDefault, tiers });
     return json({ path: "/code", entries: [] });
   }));
   host = document.createElement("div");
@@ -178,8 +182,10 @@ async function pick(k: string) {
 
 /** Opens a row's setup flyout. */
 async function customize(k: string) {
-  act(() => row(k).querySelector<HTMLButtonElement>("[data-row-customize]")!.click());
-  await flush();
+  await act(async () => {
+    row(k).querySelector<HTMLButtonElement>("[data-row-customize]")!.click();
+    await vi.dynamicImportSettled();
+  });
   expect(flyout()).not.toBeNull();
 }
 
@@ -423,6 +429,182 @@ describe("New agent's model panel (#5104)", () => {
     start();
     expect(launched[0]).toMatchObject({ launcher: "codex", model: "gpt-5.5" });
     expect(launched[0].effort).toBeUndefined();
+  });
+
+  it("opens quota recovery on the account strip and uses the supported model on the other account", async () => {
+    const originalMac = LAUNCHERS.mac;
+    const work = { name: "agy@work", agent: "agy" };
+    LAUNCHERS.mac = [{ name: "agy", agent: "agy" }, work];
+    LISTS[work.name] = LISTS.agy;
+    try {
+      await act(async () => root.render(<NewAgent open onClose={() => {}} preset={{ machineId: "mac",
+        accountIntent: { intent: "switch-account", launcher: "agy", model: "example-high" } }} />));
+      await act(async () => vi.dynamicImportSettled());
+      await flush();
+      expect(button("启动").disabled).toBe(true);
+      expect(q('[data-agy-account="agy"]')?.textContent).toContain(t("ui-modelpanel.quota_exhausted"));
+      await act(async () => q<HTMLButtonElement>('[data-agy-account="agy@work"]')!.click());
+      await flush();
+      start();
+      expect(launched[0]).toMatchObject({ machineId: "mac", launcher: "agy@work", model: "example-high" });
+    } finally {
+      LAUNCHERS.mac = originalMac;
+      delete LISTS[work.name];
+    }
+  });
+
+  it.each(["click", "Enter"])("requires a target account after %s on a shared search result", async action => {
+    const original = LAUNCHERS.studio;
+    LAUNCHERS.studio = [{ name: "agy", agent: "agy" }, { name: "agy@work", agent: "agy" }];
+    LISTS["agy@work"] = LISTS.agy;
+    try {
+      await open();
+      await pick("model:agy\nexample-high");
+      act(() => machineChip("Studio").click());
+      await act(async () => vi.dynamicImportSettled());
+      await flush();
+      const input = panel()!.querySelector<HTMLInputElement>("input")!;
+      type(input, "example-high");
+      if (action === "click") act(() => row("model:agy\nexample-high").click());
+      else key(input, "Enter");
+      await flush();
+      expect(button("启动").disabled).toBe(true);
+      expect(q('[data-account-stack][aria-expanded="true"]')).toBeTruthy();
+      act(() => q<HTMLButtonElement>('[data-agy-account="agy@work"]')!.click());
+      await flush();
+      start();
+      expect(launched[0]).toMatchObject({ machineId: "studio", launcher: "agy@work", model: "example-high" });
+    } finally {
+      LAUNCHERS.studio = original;
+      delete LISTS["agy@work"];
+    }
+  });
+
+  it("does not confirm an account by changing effort or accepting a prefilled native route", async () => {
+    const original = LAUNCHERS.studio;
+    LAUNCHERS.studio = [{ name: "agy", agent: "agy" }];
+    hubDefault = { provider: "agy", model: "example-high", effort: "high" };
+    executionCatalog = { runtimes: [{ runtime: "agy" }], machines: [],
+      channels: [{ name: "native:agy", kind: "native", runtime: "agy", runtimes: ["agy"] }] };
+    try {
+      await open();
+      await pick("model:agy\nexample-high");
+      act(() => machineChip("Studio").click());
+      await act(async () => vi.dynamicImportSettled());
+      await flush();
+      act(() => pill().click());
+      expect(panel()).toBeNull();
+      await openAdvanced();
+      const effort = q<HTMLSelectElement>('[data-testid="new-agent-effort"]')!;
+      act(() => {
+        effort.value = "xhigh";
+        effort.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(q('[data-blocker-code="account_required"]')).toBeTruthy();
+      act(() => q<HTMLButtonElement>('[data-testid="execution-route-toggle"]')!.click());
+      expect(q<HTMLSelectElement>('[data-testid="route-channel"]')?.value).toBe("native:agy");
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 260)); });
+      const use = q<HTMLButtonElement>('[data-testid="execution-route-use"]')!;
+      expect(use.disabled).toBe(false);
+      act(() => use.click());
+      await flush();
+      expect(q('[data-blocker-code="account_required"]')).toBeTruthy();
+      expect(button("启动").disabled).toBe(true);
+      expect(launched).toHaveLength(0);
+    } finally {
+      LAUNCHERS.studio = original;
+    }
+  });
+
+  it("routes the quota check to the target owner and ignores the result after changing computers", async () => {
+    state.machines[0].manager = "target-manager";
+    const fetch = globalThis.fetch;
+    let complete!: (response: Response) => void;
+    let manager: string | null = null;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/quota/check?machine=mac&launcher=agy")) {
+        manager = new Headers(init?.headers).get(MANAGER_HEADER);
+        return new Promise<Response>(resolve => { complete = resolve; });
+      }
+      return fetch(input, init);
+    });
+    await open();
+    await openPanel();
+    act(() => q<HTMLButtonElement>("[data-quota-recheck] button")!.click());
+    await flush();
+    expect(manager).toBe("target-manager");
+    act(() => machineChip("Studio").click());
+    await flush();
+    asked.length = 0;
+    await act(async () => complete(json({})));
+    await flush();
+    expect(asked.some(path => path.includes("/machines/mac/launchers/agy/models"))).toBe(false);
+  });
+
+  it("invalidates a confirmed work account when a different native channel is applied", async () => {
+    const original = LAUNCHERS.studio;
+    LAUNCHERS.studio = [{ name: "agy", agent: "agy" }, { name: "agy@work", agent: "agy" }];
+    LISTS["agy@work"] = LISTS.agy;
+    executionCatalog = { runtimes: [{ runtime: "agy" }], machines: [], channels: [
+      { name: "shell:agy@work", kind: "external_shell", runtime: "agy", runtimes: ["agy"] },
+      { name: "native:agy", kind: "native", runtime: "agy", runtimes: ["agy"] },
+    ] };
+    try {
+      await open();
+      await pick("model:agy\nexample-high");
+      act(() => machineChip("Studio").click());
+      await act(async () => vi.dynamicImportSettled());
+      await flush();
+      act(() => row("model:agy\nexample-high").click());
+      await flush();
+      expect(button("启动").disabled).toBe(true);
+      await act(async () => q<HTMLButtonElement>('[data-agy-account="agy@work"]')!.click());
+      expect(button("启动").disabled).toBe(false);
+      act(() => q<HTMLButtonElement>('[data-testid="execution-route-toggle"]')!.click());
+      const channel = q<HTMLSelectElement>('[data-testid="route-channel"]')!;
+      act(() => {
+        channel.value = "native:agy";
+        channel.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(channel.value).toBe("native:agy");
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 260)); });
+      act(() => q<HTMLButtonElement>('[data-testid="execution-route-use"]')!.click());
+      await flush();
+      expect(q('[data-blocker-code="account_required"]')).toBeTruthy();
+      expect(button("启动").disabled).toBe(true);
+    } finally {
+      LAUNCHERS.studio = original;
+      delete LISTS["agy@work"];
+    }
+  });
+
+  it("blocks Start until the user picks again even if both computers publish agy@work", async () => {
+    const originalMac = LAUNCHERS.mac;
+    const originalStudio = LAUNCHERS.studio;
+    const work = { name: "agy@work", agent: "agy" };
+    LAUNCHERS.mac = [work];
+    LAUNCHERS.studio = [work];
+    LISTS[work.name] = LISTS.agy;
+    try {
+      await open();
+      await pick("model:agy@work\nexample-high");
+      act(() => machineChip("Studio").click());
+      await flush();
+      expect(button("启动").disabled).toBe(true);
+      expect(q('[data-blocker-code="account_required"]')).toBeTruthy();
+      expect(launched).toHaveLength(0);
+      await act(async () => vi.dynamicImportSettled());
+      await flush();
+      if (!panel()) await openPanel();
+      act(() => row("model:agy@work\nexample-high").click());
+      await flush();
+      start();
+      expect(launched[0]).toMatchObject({ machineId: "studio", launcher: "agy@work", model: "example-high" });
+    } finally {
+      LAUNCHERS.mac = originalMac;
+      LAUNCHERS.studio = originalStudio;
+      delete LISTS[work.name];
+    }
   });
 
   it("keeps a pick on another computer that has its launcher", async () => {
@@ -755,6 +937,14 @@ describe("Codex start speed", () => {
     } finally {
       LISTS.codex = prev;
     }
+  });
+
+  it("sends default service_tier when a fast-capable Codex model is picked at Standard speed (#32546)", async () => {
+    offerSpeed(true, true);
+    await open();
+    await pick("model:codex\ngpt-5.5");
+    start();
+    expect(launched[0]).toMatchObject({ launcher: "codex", model: "gpt-5.5", serviceTier: "default" });
   });
 
   it("clears a tier when the user switches to a model with no tiers", async () => {

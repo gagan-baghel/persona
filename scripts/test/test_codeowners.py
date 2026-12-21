@@ -36,10 +36,11 @@ class CodeownersTests(unittest.TestCase):
     def test_super_rules_line_is_kept(self):
         self.assertIn("/docs/SUPER_RULES.md @chyroc", (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8").splitlines())
 
-    def test_owners_are_the_two_named(self):
+    def test_owners_are_the_three_named(self):
+        expected = ["@chyroc", "@szupzj18", "@zhangqian-silk"]
         for line in co.extract((ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")).splitlines():
             if line and not line.startswith("#") and len(line.split()) > 1:
-                self.assertEqual(line.split()[1:], ["@chyroc", "@szupzj18"], line)
+                self.assertEqual(line.split()[1:], expected, line)
 
     def test_block_owns_core_and_not_modules(self):
         text = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
@@ -59,10 +60,11 @@ class CodeownersTests(unittest.TestCase):
 
     def test_samples(self):
         patterns = [(l.split()[0], len(l.split()) > 1) for l in co.block().splitlines() if l and not l.startswith("#")]
-        for f in ("server/internal/hub/hub.go", "android/core/hub/src/main/kotlin/persona/core/hub/Hub.kt",
+        for f in ("server/internal/hub/hub.go", "server/internal/hooks/authorize.go", "server/internal/execpolicy/store.go",
+                  "server/internal/nodecmd/localrpc/route.go", "android/core/hub/src/main/kotlin/persona/core/hub/Hub.kt",
                   "apple/Packages/PersonaWire/Package.swift", "web/src/core/module-host.ts"):
             self.assertTrue(owned(f, patterns), f)
-        for f in ("web/src/views/chat/ChatView.tsx", "android/feature/agents/src/main/kotlin/A.kt", "apple/Persona/Views/Chat/ChatView.swift",
+        for f in ("web/src/views/shell/chat/ChatView.tsx", "android/feature/agents/src/main/kotlin/A.kt", "apple/Persona/Views/Chat/ChatView.swift",
                   "android/app/src/main/kotlin/A.kt", "web/src/modules/lark/module.ts", "docs/architecture/core-and-modules.md"):
             self.assertFalse(owned(f, patterns), f)
 

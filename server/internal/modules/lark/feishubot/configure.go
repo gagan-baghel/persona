@@ -35,10 +35,12 @@ var configureScopes = []string{
 	"vc:meeting.meetingevent:read",
 	"vc:meeting:readonly",
 	"vc:meeting.bot.realtime:write",
+	// The bot's one line in the meeting chat when it joins a meeting the owner picked (meetingbot meeting_join.go);
+	// without it the bot joins all the same and only the participant list shows it.
+	"vc:meeting.message:write",
 }
 var configureEvents = []string{
 	"im.message.receive_v1",
-	"card.action.trigger",
 	"p2p_chat_create",
 	"im.message.recalled_v1",
 	EventP2PEntered,
@@ -47,7 +49,7 @@ var configureEvents = []string{
 	EventBotMenu,
 }
 
-// AutoConfigure opens the scopes and events with the long-connection subscription mode, then submits the
+// AutoConfigure opens the scopes, events and card callbacks with the long-connection subscription mode, then submits the
 // publish (which creates the version when none is pending). It runs on the freshly saved credentials; the
 // caller shows the report on the bind step and never fails the bind on it.
 func (c *Client) AutoConfigure(ctx context.Context) ConfigureReport {
@@ -79,6 +81,10 @@ func (c *Client) configureApp(ctx context.Context, scopes, events []string, rema
 		"event": map[string]any{
 			"subscription_type": "websocket",
 			"add_events":        events,
+		},
+		"callback": map[string]any{
+			"callback_type": "websocket",
+			"add_callbacks": []string{"card.action.trigger"},
 		},
 	}
 	if err := c.call(ctx, "configure", http.MethodPatch, "/open-apis/application/v7/applications/"+c.appID+"/config", body, nil); err != nil {

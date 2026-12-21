@@ -1,7 +1,7 @@
 // One tool call in a work group (cindy's AgentActionRow): [status][verb][what it worked on][+N -N][›]. A command and
-// the like open in place (what went in, what came out, in full); an edit opens the changes side panel; a read opens
-// the file in the side panel.
-import { Fragment, lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+// the like open in place (what went in, what came out, in full); an edit folds its diff under it, closed at first, and
+// a button on the row opens its whole change in the changes side panel (#32362); a read opens the file in the side panel.
+import { Fragment, lazy, memo, Suspense, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useExpanded } from "./expanded";
 import { diffLines, type Op } from "../../lib/diff-lines";
 import { fileName, toolFile } from "../../lib/files";
@@ -16,11 +16,13 @@ import { taskBadge, type TaskIndex } from "../../lib/tasks";
 import { ownEntry, personaToolVerb, SUBJECT_KEYS, toolChip, toolDisplayName, toolLabel } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { toolDurationLabel, toolDurationMs, type ToolStep } from "../../lib/work-groups";
-import { cx, Spinner } from "../../ui/atoms";
+import { Button, cx, Spinner } from "../../ui/atoms";
+import { DisclosureChevron } from "../../ui/Disclosure";
+import { DisclosureBody } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 import { parseAnsi } from "../../lib/ansi";
 import { NARROW, useMedia } from "../../ui/media-query";
-import { patchDiffs, withoutCutMark } from "../../lib/tool-detail";
+import { patchDiffs, withoutCutMark } from "../../lib/tool-detail-reads";
 import { changePath, editLines } from "../../lib/turn-changes";
 import { useChatContext } from "./chat-context";
 import { useFullText } from "./FullText";
@@ -44,8 +46,13 @@ const StepTelemetry = lazy(() => import("./StepTelemetry").then((m) => ({ defaul
 export const ROW_CHROME = "flex w-full min-w-0 gap-1.5 rounded-[8px] px-2 py-[3px] [@media(pointer:coarse)]:min-h-10 text-left";
 export const ROW_HOVER = "group select-none transition-colors duration-150 hover:bg-tool-hover motion-reduce:transition-none";
 const ROW = `${ROW_CHROME} items-center ${ROW_HOVER}`;
+/** What an opened row holds: its input and output, or an edit's failure (#32362). */
+const DETAIL_BOX = "mx-2 mt-1 mb-1 cursor-text rounded-[6px] border border-line bg-neutral-bubble px-[10px] py-2 font-mono text-ink select-text";
 export const CHEVRON_SLOT = "ml-auto flex size-[18px] shrink-0 items-center justify-center rounded-[8px] text-ink-3 transition-colors duration-150 group-hover:bg-hover-2 motion-reduce:transition-none";
 export const STATUS_SLOT = "inline-flex h-[18px] w-4 shrink-0 items-center justify-center text-ink-3";
+/** An edit row's Open in side panel button (#32362): left of the chevron, the size of its slot, a finger's target on a
+ *  touch screen. The row keeps an empty slot of the same size where it sits over the row (ActionRowView). */
+const SIDE_SLOT = "size-4.5 shrink-0 pointer-coarse:size-7";
 
 const COMMAND_TOOLS = new Set(["Bash", "exec_command", "Shell", "shell", "PowerShell", "run_command"]);
 const FILE_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -258,7 +265,6 @@ export interface ActionRowProps {
   mid?: string;
   sid?: string;
   trace?: boolean;
-  inlineDiff?: boolean;
   /** Explicit working directory (`null` for none) skips default `getSession` lookup. */
   cwd?: string | null;
   /** Explicit background task index skips `ChatContext` lookup for the row's task badge. */
@@ -389,13 +395,14 @@ function DefaultExpandedActionRow(props: ActionRowResolvedContextProps) {
   const name = use.tool_name ?? "";
   // kept by the chat, not the row (expanded.ts): a row drawn again (a group regrouped, a line rebuilt) stays as the reader left it
   const [open, setOpen] = useExpanded(`${scope}act:${use.id}`);
-  const inPlace = Boolean(trace || !FILE_TOOLS.has(name));
+  // an edit with text folds its diff in place too (ActionRowView): a hit in it opens it
+  const inPlace = () => Boolean(trace || !FILE_TOOLS.has(name) || (DIFF_TOOLS.has(name) && editDiffs(use)));
   const ids = useMemo(() => [use.id, ...(result ? [result.id] : [])], [use.id, result]);
   const changeRef = useRef(onExpandedChange);
   changeRef.current = onExpandedChange;
   // a search hit in its input or output (search-reveal.ts): its detail opens in place
   useReveal(scope, ids, () => {
-    if (!inPlace || open) return;
+    if (open || !inPlace()) return;
     setOpen(true);
     changeRef.current?.(true);
     return () => {
@@ -449,7 +456,6 @@ function ActionRowView({
   mid = "",
   sid = "",
   trace,
-  inlineDiff,
   cwd,
   tasks,
   taskBadge: controlledBadge,
@@ -477,7 +483,12 @@ function ActionRowView({
   const liveLabel = summarized ? liveTools?.liveToolLabel(use) ?? t("chat-actionrow.status_running") : undefined;
   const diffs = useMemo(() => (DIFF_TOOLS.has(name) ? editDiffs(use) : null), [name, use]);
   const stats = diffs ? diffStats(diffs) : null;
-  const inPlace = trace || fileDetails || (readOnly && Boolean(diffs)) || !FILE_TOOLS.has(name);
+  // an edit with text (#32362): the row names the file and counts its lines; pressing it folds the diff open under it
+  const diffRow = Boolean(diffs) && !trace;
+  const inPlace = trace || fileDetails || diffRow || !FILE_TOOLS.has(name);
+  // a read-only view has no side panel to send the rest to: its diff opens whole
+  const folded = useMemo(() => (diffs && !readOnly ? foldDiffs(diffs) : { shown: diffs ?? [], hidden: 0 }), [diffs, readOnly]);
+  const bodyId = useId();
   const call = use.tool_use_id;
   const bg =
     controlledBadge !== undefined
@@ -486,6 +497,8 @@ function ActionRowView({
         ? taskBadge(tasks.notes.get(call) ?? [])
         : null;
   const error = Boolean(result?.is_error);
+  // the whole change, its path and its call, in the changes side panel: once it landed, as the panel lists only those
+  const sidePanel = diffRow && !readOnly && Boolean(result) && !error;
   const sharedAwaiting = useContext(AwaitingMapContext);
   // A pending approval card for this call means it has not run yet: show waiting instead of the completed "Ran" check
   // (N13). A denial is an error result that names the refusing user, not an ordinary command failure.
@@ -543,8 +556,9 @@ function ActionRowView({
   const borrowShown = useMemo(() => (borrow && output ? parseEphemeralBorrow(output, { clipped }) : null), [borrow, output, clipped]);
   const borrowNote = borrow ? t("chat-actionrow.borrow_note", { space: borrowSpaceName(borrow.space) }) : "";
   return (
-    <div className="flex min-w-0 flex-col" data-action-row={name} data-tool-use={call} data-items={ids.join(" ")} data-readable-work-rows={readable ? "true" : undefined}>
-      <button type="button" onClick={inPlace ? onToggle : openFile} onPointerEnter={structured ? preloadStepDetail : undefined} onFocus={structured ? preloadStepDetail : undefined} aria-expanded={inPlace ? open : undefined} aria-label={[label || name, borrowNote].filter(Boolean).join(" · ")} title={rowTitle} className={ROW}>
+    // with Open in side panel the row is a one-column grid: the button sits over the row's empty slot, in its first cell
+    <div className={cx("min-w-0", sidePanel ? "grid grid-cols-1" : "flex flex-col")} data-action-row={name} data-tool-use={call} data-items={ids.join(" ")} data-readable-work-rows={readable ? "true" : undefined}>
+      <button type="button" onClick={inPlace ? onToggle : openFile} onPointerEnter={structured ? preloadStepDetail : undefined} onFocus={structured ? preloadStepDetail : undefined} aria-expanded={inPlace ? open : undefined} aria-controls={diffRow ? bodyId : undefined} aria-label={[label || name, borrowNote].filter(Boolean).join(" · ")} title={rowTitle} className={cx(ROW, sidePanel && "col-start-1 row-start-1")}>
         <span role="img" aria-label={awaitingApproval ? t("chat-actionrow.status_awaiting_approval") : running ? t("chat-actionrow.status_running") : denied ? t("chat-actionrow.verb_denied") : error ? t("chat-actionrow.status_error") : t("chat-actionrow.status_done")} className={cx(STATUS_SLOT, awaitingApproval ? "text-orange" : error ? "text-red" : readable && "text-ink-2")}>
           {awaitingApproval ? <Icon name="clock" size={13} /> : running ? <Spinner size={13} /> : <Icon name={error ? "x" : "check"} size={13} />}
         </span>
@@ -577,12 +591,20 @@ function ActionRowView({
           </span>
         )}
         {bg && <span className={cx("shrink-0 rounded-[4px] px-1 text-submeta font-medium whitespace-nowrap", bg.failed ? "bg-red-tint text-red" : "bg-field text-ink-2")}>{bg.text}</span>}
+        {sidePanel && <span aria-hidden className={SIDE_SLOT} />}
         <span aria-hidden className={cx(CHEVRON_SLOT, readable && "text-ink-2")}>
-          <Icon name={inPlace && open ? "chevron" : "chevronRight"} size={13} stroke={2.2} />
+          <DisclosureChevron open={inPlace && open} size={13} />
         </span>
       </button>
-      {inlineDiff && !trace && diffs && !error && (
-        <div className="mx-2 overflow-x-auto" data-live-edit-diff><DiffBlocks diffs={foldDiffs(diffs).shown} /></div>
+      {sidePanel && (
+        // over the row's empty slot, a chevron's slot and a gap from its end (px-2 + 18 px + gap-1.5 = 2rem); in a span
+        // of its own, so `[data-action-row] > button` is still the row
+        <span className="z-10 col-start-1 row-start-1 mr-8 flex self-center justify-self-end">
+          <button type="button" onClick={openFile} title={t("chat-actionrow.open_side")} aria-label={[t("chat-actionrow.open_side"), p.param?.text].filter(Boolean).join(" · ")} data-open-changes
+            className={cx(SIDE_SLOT, "touch-hit flex items-center justify-center rounded-chip transition-colors duration-150 hover:bg-hover-2 hover:text-ink motion-reduce:transition-none", readable ? "text-ink-2" : "text-ink-3")}>
+            <Icon name="workspace" size={13} />
+          </button>
+        </span>
       )}
       {images.length > 0 && (
         <div className="flex min-w-0 flex-wrap gap-1.5 py-2 pl-8">
@@ -595,8 +617,24 @@ function ActionRowView({
           )}
         </div>
       )}
-      {open && (
-        <div className={cx("mx-2 mt-1 mb-1 cursor-text rounded-[6px] border border-line bg-neutral-bubble px-[10px] py-2 font-mono text-ink select-text", readable ? "text-meta leading-relaxed" : "text-label leading-[17px]")} data-inline-detail>
+      {diffRow && (
+        // the edit's diff, folded at first (#32362): what went wrong, if it did, then its first lines and how many more
+        <DisclosureBody open={open} lazy id={bodyId} className="flex min-w-0 flex-col">
+          {summary && <div className={cx("mx-2 mt-1 text-[length:var(--chat-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere]", readable ? "text-ink-2" : "text-tool-ink")}>{summary}</div>}
+          {error && output && (
+            <div className={cx(DETAIL_BOX, readable ? "text-meta leading-relaxed" : "text-label leading-[17px]")} data-inline-detail>
+              <pre className="m-0 whitespace-pre-wrap text-red [overflow-wrap:anywhere]"><AnsiOutput text={output} /></pre>
+              {fullMore}
+            </div>
+          )}
+          <div className="mx-2 mt-0.5 mb-1 overflow-x-auto" data-edit-diff><DiffBlocks diffs={folded.shown} omitted={folded.hidden} /></div>
+          {folded.hidden > 0 && sidePanel && (
+            <Button tone="quiet" size="sm" icon="workspace" onClick={openFile} className="touch-hit mx-1 mb-1 self-start">{t("chat-actionrow.open_side")}</Button>
+          )}
+        </DisclosureBody>
+      )}
+      {open && !diffRow && (
+        <div className={cx(DETAIL_BOX, readable ? "text-meta leading-relaxed" : "text-label leading-[17px]")} data-inline-detail>
           {hasTelemetry && (
             <Suspense fallback={null}>
               <StepTelemetry items={stepItems} durationMs={rawDurationMs} className="mb-2 border-b border-line pb-1.5" />
@@ -642,19 +680,31 @@ function borrowSpaceName(space: string): string {
   return space === "health" ? t("sidebar.nav_health") : space;
 }
 
+const ANSI_DIM_VAR: Record<string, string> = {
+  "text-red": "var(--red)",
+  "text-green": "var(--green)",
+  "text-orange": "var(--orange)",
+  "text-accent-ink": "var(--accent-ink)",
+  "text-[var(--term-magenta)]": "var(--term-magenta)",
+  "text-[var(--term-cyan)]": "var(--term-cyan)",
+};
+
 function AnsiOutput({ text }: { text: string }) {
   const runs = useMemo(() => parseAnsi(text), [text]);
   if (!runs) return <>{text}</>;
   return (
     <>
-      {runs.map((run, i) =>
-        run.fg || run.bold || run.dim || run.italic || run.underline ? (
+      {runs.map((run, i) => {
+        const dimVar = run.dim && run.fg ? ANSI_DIM_VAR[run.fg] : undefined;
+        const fg = run.dim && !dimVar ? "text-ink-3" : run.fg;
+        const style = dimVar ? { color: `color-mix(in srgb, ${dimVar} 72%, var(--ink-3))` } : undefined;
+        return fg || style || run.bold || run.italic || run.underline ? (
           <span
             key={i}
+            style={style}
             className={cx(
-              run.fg,
+              !style && fg,
               run.bold && "font-semibold",
-              run.dim && "opacity-65",
               run.italic && "italic",
               run.underline && "underline",
             )}
@@ -663,13 +713,13 @@ function AnsiOutput({ text }: { text: string }) {
           </span>
         ) : (
           <span key={i}>{run.text}</span>
-        ),
-      )}
+        );
+      })}
     </>
   );
 }
 
-/** How many lines of a diff the phone's full-screen view shows before "Expand". */
+/** How many lines of an edit's diff open under its row (#32362): the rest is "N lines omitted" and the side panel. */
 export const DIFF_FOLD_LINES = 40;
 
 /** The first `max` lines of an edit's changes (cut inside the change they end in), and how many lines that leaves out. */
@@ -891,22 +941,23 @@ function renderDiffLineText(r: LineRow) {
     : r.text || " ";
 }
 
-export function DiffBlocks({ diffs, mode = "unified", wrap = false }: { diffs: Op[][]; mode?: "unified" | "split"; wrap?: boolean }) {
-  const rows = useMemo(() => buildDiffRows(diffs), [diffs]);
+/** `omitted`: lines cut off the end (foldDiffs' `hidden`), said by a last gap row. */
+export function DiffBlocks({ diffs, mode = "unified", wrap = false, omitted = 0 }: { diffs: Op[][]; mode?: "unified" | "split"; wrap?: boolean; omitted?: number }) {
+  const rows = useMemo((): NumberedRow[] => (omitted > 0 ? [...buildDiffRows(diffs), { kind: "gap", skipped: omitted }] : buildDiffRows(diffs)), [diffs, omitted]);
   const split = useMemo(() => (mode === "split" ? toSplitDiffRows(rows) : null), [mode, rows]);
   if (split) {
     return (
-      <div className="min-w-fit overflow-hidden rounded-[8px] py-1 font-mono text-xs leading-[1.6] shadow-hairline" data-diff-mode="split">
+      <div className="min-w-fit overflow-hidden rounded-[8px] py-1 font-mono text-xs leading-[1.6] shadow-hairline dark:border dark:border-line-strong dark:shadow-none" data-diff-mode="split">
         {split.map((row, i) =>
           row.kind === "gap" ? (
             <div key={i} className="flex min-w-fit items-center bg-inset/80 py-0.5 text-submeta text-ink-3 select-none" data-diff-gap>
-              <span className="w-9 shrink-0 border-r border-line/60 pr-1.5 text-right tabular-nums">⋯</span>
+              <span className="w-9 shrink-0 border-r border-line pr-1.5 text-right tabular-nums">⋯</span>
               <span className="px-3 text-submeta text-ink-3">{row.skipped ? t("chat-actionrow.diff_skipped", { count: row.skipped }) : "⋯"}</span>
             </div>
           ) : (
             <div key={i} className="grid min-w-full grid-cols-2" data-diff-split-row>
-              <div className={cx("flex min-w-0 border-r border-line/60 pr-2", row.left?.kind === "del" && "bg-diff-del-bg", !row.left && "bg-inset/40")} data-diff-line={row.left?.kind}>
-                <span className={cx("w-9 shrink-0 border-r border-line/60 pr-1.5 text-right text-submeta tabular-nums select-none", row.left?.kind === "del" ? "text-diff-del-fg/75" : "text-ink-3/70")}>
+              <div className={cx("flex min-w-0 border-r border-line pr-2", row.left?.kind === "del" && "bg-diff-del-bg", !row.left && "bg-inset/40")} data-diff-line={row.left?.kind}>
+                <span className={cx("w-9 shrink-0 border-r border-line pr-1.5 text-right text-submeta tabular-nums select-none", row.left?.kind === "del" ? "text-diff-del-fg" : "text-ink-3")}>
                   {row.left?.oldLine ?? ""}
                 </span>
                 <span className={cx("w-5 shrink-0 text-center select-none", row.left?.kind === "del" ? "text-diff-del-fg" : "text-ink-3")}>
@@ -917,7 +968,7 @@ export function DiffBlocks({ diffs, mode = "unified", wrap = false }: { diffs: O
                 </span>
               </div>
               <div className={cx("flex min-w-0 pr-2", row.right?.kind === "add" && "bg-diff-add-bg", !row.right && "bg-inset/40")} data-diff-line={row.right?.kind}>
-                <span className={cx("w-9 shrink-0 border-r border-line/60 pr-1.5 text-right text-submeta tabular-nums select-none", row.right?.kind === "add" ? "text-diff-add-fg/75" : "text-ink-3/70")}>
+                <span className={cx("w-9 shrink-0 border-r border-line pr-1.5 text-right text-submeta tabular-nums select-none", row.right?.kind === "add" ? "text-diff-add-fg" : "text-ink-3")}>
                   {row.right?.newLine ?? ""}
                 </span>
                 <span className={cx("w-5 shrink-0 text-center select-none", row.right?.kind === "add" ? "text-diff-add-fg" : "text-ink-3")}>
@@ -936,21 +987,21 @@ export function DiffBlocks({ diffs, mode = "unified", wrap = false }: { diffs: O
   const numCol = wrap ? "w-7" : "w-9";
   const signCol = wrap ? "w-5" : "w-6";
   return (
-    <div className={cx(wrap ? "w-full" : "min-w-fit", "overflow-hidden rounded-[8px] py-1 font-mono text-xs leading-[1.6] shadow-hairline")} data-diff-mode="unified" data-diff-wrap={wrap ? "true" : undefined}>
+    <div className={cx(wrap ? "w-full" : "min-w-fit", "overflow-hidden rounded-[8px] py-1 font-mono text-xs leading-[1.6] shadow-hairline dark:border dark:border-line-strong dark:shadow-none")} data-diff-mode="unified" data-diff-wrap={wrap ? "true" : undefined}>
       {rows.map((r, i) =>
         r.kind === "gap" ? (
           <div key={i} className={cx("flex items-center bg-inset/80 py-0.5 text-submeta text-ink-3 select-none", wrap ? "min-w-0" : "min-w-fit")} data-diff-gap>
             <span className={cx(numCol, "shrink-0 pr-1.5 text-right tabular-nums")}>⋯</span>
-            <span className={cx(numCol, "shrink-0 border-r border-line/60 pr-1.5 text-right tabular-nums")}>⋯</span>
+            <span className={cx(numCol, "shrink-0 border-r border-line pr-1.5 text-right tabular-nums")}>⋯</span>
             <span className={cx(signCol, "shrink-0 text-center")}>⋯</span>
             {r.skipped ? <span className="pr-3 text-submeta text-ink-3">{t("chat-actionrow.diff_skipped", { count: r.skipped })}</span> : null}
           </div>
         ) : (
           <div key={i} className={cx("flex pr-3", wrap ? "min-w-0" : "min-w-fit", r.kind === "add" && "bg-diff-add-bg", r.kind === "del" && "bg-diff-del-bg")} data-diff-line={r.kind}>
-            <span className={cx(numCol, "shrink-0 pr-1.5 text-right text-submeta tabular-nums select-none", r.kind === "add" ? "text-diff-add-fg/75" : r.kind === "del" ? "text-diff-del-fg/75" : "text-ink-3/70")}>
+            <span className={cx(numCol, "shrink-0 pr-1.5 text-right text-submeta tabular-nums select-none", r.kind === "add" ? "text-diff-add-fg" : r.kind === "del" ? "text-diff-del-fg" : "text-ink-3")}>
               {r.oldLine ?? ""}
             </span>
-            <span className={cx(numCol, "shrink-0 border-r border-line/60 pr-1.5 text-right text-submeta tabular-nums select-none", r.kind === "add" ? "text-diff-add-fg/75" : r.kind === "del" ? "text-diff-del-fg/75" : "text-ink-3/70")}>
+            <span className={cx(numCol, "shrink-0 border-r border-line pr-1.5 text-right text-submeta tabular-nums select-none", r.kind === "add" ? "text-diff-add-fg" : r.kind === "del" ? "text-diff-del-fg" : "text-ink-3")}>
               {r.newLine ?? ""}
             </span>
             <span className={cx(signCol, "shrink-0 text-center select-none", r.kind === "add" ? "text-diff-add-fg" : r.kind === "del" ? "text-diff-del-fg" : "text-ink-3")}>

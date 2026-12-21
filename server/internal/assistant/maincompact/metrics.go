@@ -147,3 +147,14 @@ func itemContentBytes(it proto.Item) int64 {
 	n += int64(len(it.ToolInput)) + int64(len(it.ToolName))
 	return n
 }
+
+// HasBoundary excludes older notices still present on the probe page.
+func HasBoundary(items []proto.Item, since time.Time) bool {
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if isCompactionNoticeItem(it) {
+			return since.IsZero() || !it.TS.IsZero() && !it.TS.Before(since.Add(-time.Second))
+		}
+	}
+	return false
+}

@@ -22,7 +22,11 @@
 // viewBoxes of opencode, cursor and trae are cropped to the glyph (CLAUDE.md: assets carry no padding); nothing else is changed.
 import { t } from "../i18n";
 import { agentLetter, agentName, isMarked, markId, sessionAgent, type AgentSurface, type MarkedAgent } from "../lib/agent-kind";
+import { lookupDriver } from "../lib/driver-store";
+import { safeWebURL } from "../lib/format";
+import type { DriverDescriptorWire } from "../lib/types";
 import { cx } from "./atoms";
+import { Icon } from "./icons";
 import { useMarkFailed } from "./mark-file";
 import claudeMark from "./brands/claude.svg?no-inline";
 import codexMark from "./brands/codex.svg?no-inline";
@@ -64,13 +68,28 @@ export const agentMarkFile = (id: MarkedAgent): string => MARKS[id].src;
  * none. `size` is the box. The mark says what it is (role=img, "Claude Code, command line"); `decorative` for a place
  * that names the agent in text right beside it.
  */
-export function AgentMark({ agent, label, surface, size = 14, decorative, className, remote }: { agent?: string; label?: string; surface?: AgentSurface; size?: number; decorative?: boolean; className?: string; /** It runs on another computer: a signal arc at the mark's upper right (RemoteSignal). */ remote?: boolean }) {
-  const id = markId(agent, label);
-  const marked = isMarked(id);
+const ACCENT_RE = /^(?:var\(--[a-z0-9-]+\)|#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?(?:[0-9a-fA-F]{2})?)$/;
+
+function descriptorIconSrc(icon: DriverDescriptorWire["icon"]): string | undefined {
+  const p = icon?.path?.trim();
+  if (!p) return undefined;
+  if (icon?.kind === "url") return safeWebURL(p, true);
+  if (icon?.kind === "extension" && /^\/(?!\/)[^\u0000-\u001f\u007f\\]*$/.test(p) && !p.split("/").includes("..")) return p;
+  return undefined;
+}
+
+export function AgentMark({ agent, label, surface, size = 14, decorative, className, remote, driver }: { agent?: string; label?: string; surface?: AgentSurface; size?: number; decorative?: boolean; className?: string; /** It runs on another computer: a signal arc at the mark's upper right (RemoteSignal). */ remote?: boolean; /** Optional live driver descriptor; overrides static lookup when provided. */ driver?: DriverDescriptorWire }) {
+  const desc = driver ?? (agent ? lookupDriver(agent) : undefined);
+  const customIconSrc = descriptorIconSrc(desc?.icon);
+  const rawAccent = desc?.brand?.accent?.trim();
+  const brandAccent = rawAccent && ACCENT_RE.test(rawAccent) ? rawAccent : undefined;
+  const brandGlyph = desc?.brand?.glyph?.trim();
+  const id = markId(agent, label, desc);
+  const marked = !customIconSrc && isMarked(id);
   // a mark is a file of its own (ui/mark-file.ts): one that cannot load draws the letter, as an agent without a mark does
-  const broken = useMarkFailed(marked ? MARKS[id].src : undefined);
-  const agentNamed = agentName(agent, label);
-  const name = markName(id, agent, label, surface);
+  const broken = useMarkFailed(customIconSrc ?? (marked ? MARKS[id].src : undefined));
+  const agentNamed = agentName(agent, label, desc);
+  const name = markName(id, agent, label, surface, desc);
   const a11y = decorative ? { "aria-hidden": true as const } : { role: "img" as const, "aria-label": name };
   const box = cx("relative inline-flex shrink-0 items-center justify-center", className ?? "text-ink-2");
   const badge = (
@@ -79,21 +98,37 @@ export function AgentMark({ agent, label, surface, size = 14, decorative, classN
       {remote && <RemoteSignal size={size} />}
     </>
   );
+  if (customIconSrc && !broken) {
+    return (
+      <span {...a11y} data-agent-mark={desc?.family || id || "driver"} data-agent-surface={surface} className={box} style={{ width: size, height: size }}>
+        <img src={customIconSrc} alt="" aria-hidden width={size} height={size} style={{ width: size, height: size, objectFit: "contain" }} />
+        {badge}
+      </span>
+    );
+  }
   if (!marked || broken) {
+    const letter = brandGlyph && Array.from(brandGlyph).length <= 2 ? brandGlyph : agentLetter(agentNamed);
     return (
       <span {...a11y} data-agent-mark="letter" data-agent-surface={surface} className={box} style={{ width: size, height: size }}>
         <span
           aria-hidden
           className="flex items-center justify-center bg-inset font-semibold leading-none"
-          style={{ width: Math.round(size * 0.92), height: Math.round(size * 0.92), borderRadius: Math.max(3, Math.round(size * 0.28)), fontSize: Math.max(8, Math.round(size * 0.6)) }}
+          style={{
+            width: Math.round(size * 0.92),
+            height: Math.round(size * 0.92),
+            borderRadius: Math.max(3, Math.round(size * 0.28)),
+            fontSize: Math.max(8, Math.round(size * 0.6)),
+            ...(brandAccent ? { color: brandAccent } : {}),
+          }}
         >
-          {agentLetter(agentNamed)}
+          {letter}
         </span>
         {badge}
       </span>
     );
   }
   const { src, template, fit, color } = MARKS[id];
+  const resolvedColor = template ? (brandAccent ?? color) : color;
   const px = Math.round(size * fit);
   const mask = `url("${src}") center / contain no-repeat`;
   return (
@@ -101,8 +136,8 @@ export function AgentMark({ agent, label, surface, size = 14, decorative, classN
       {template ? (
         <span
           aria-hidden
-          className={color ? "block" : "block bg-current"}
-          style={{ width: px, height: px, backgroundColor: color, mask, WebkitMask: mask }}
+          className={resolvedColor ? "block" : "block bg-current"}
+          style={{ width: px, height: px, backgroundColor: resolvedColor, mask, WebkitMask: mask }}
         />
       ) : (
         <img src={src} alt="" aria-hidden width={px} height={px} style={{ width: px, height: px }} />
@@ -126,56 +161,46 @@ function CliBadge({ size }: { size: number }) {
       className="absolute flex items-center justify-center rounded-[3px] bg-ink text-page ring-1 ring-page"
       style={{ width: side, height: side, right: -Math.round(side * 0.35), bottom: -Math.round(side * 0.3) }}
     >
-      <svg viewBox="0 0 12 12" width={side - 2} height={side - 2} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3.6 3.6 1.4 6l2.2 2.4M8.4 3.6 10.6 6 8.4 8.4M6.9 2.6 5.1 9.4" />
-      </svg>
+      <Icon name="code-xml" size={side - 2} />
     </span>
   );
 }
 
 /**
  * "On another computer" (#5421, cindy's RemoteSignalOverlay, the same mark its header and sidebar draw for an Agent that
- * runs elsewhere): one arc and a dot off the mark's upper right corner, in the mark's text color. It overhangs the box
- * without taking room, so a mark with it lines up with one without. Drawn on a 16-unit canvas whose lower-left 12.5 units
- * are the mark's box.
+ * runs elsewhere): arcs and a dot off the mark's upper right corner, in the mark's text color. It overhangs the box
+ * without taking room, so a mark with it lines up with one without.
  */
 export function RemoteSignal({ size }: { size: number }) {
-  const unit = size / 12.5;
-  const band = 3.5 * unit;
+  // the library's remote-signal: its dot at (5, 19) of the 24 grid, put on the mark's upper right corner
+  const side = Math.round(size * 0.55);
   return (
-    <svg
+    <span
       aria-hidden
       data-agent-remote
-      viewBox="0 0 16 16"
-      width={16 * unit}
-      height={16 * unit}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.4}
-      strokeLinecap="round"
       className="pointer-events-none absolute"
-      style={{ right: 0.1 * size - band, top: 0.1 * size - band }}
+      style={{ left: 0.9 * size - (side * 5) / 24, top: 0.1 * size - (side * 19) / 24, width: side, height: side }}
     >
-      <path d="M12 1.4A2.6 2.6 0 0 1 14.6 4" />
-      <circle cx="12.6" cy="3.4" r="0.95" fill="currentColor" stroke="none" />
-    </svg>
+      <Icon name="remote-signal" size={side} className="block" />
+    </span>
   );
 }
 
 /** What a mark says it is: the agent's name, with the client it runs in ("Codex, command line"). */
-function markName(id: string, agent?: string, label?: string, surface?: AgentSurface): string {
+function markName(id: string, agent?: string, label?: string, surface?: AgentSurface, desc?: DriverDescriptorWire): string {
   const fallback = isMarked(id) ? t(`agent-mark.${id}`) : undefined;
-  const named = agentName(agent, label?.trim() || fallback);
+  const named = agentName(agent, label?.trim() || fallback, desc);
   return surface ? t("agent-mark.with_surface", { agent: named, surface: t(`agent-mark.surface_${surface}`) }) : named;
 }
 
 /** What a session's mark says it is (SessionMark's accessible name), for a place that names it along with more. */
-export function sessionMarkName(s: Parameters<typeof sessionAgent>[0]): string {
+export function sessionMarkName(s: Parameters<typeof sessionAgent>[0] & { driver?: DriverDescriptorWire }): string {
   const { agent, label, surface } = sessionAgent(s);
-  return markName(markId(agent, label), agent, label, surface);
+  const desc = s.driver ?? (agent ? lookupDriver(agent) : undefined);
+  return markName(markId(agent, label, desc), agent, label, surface, desc);
 }
 
 /** The mark of a session's agent. */
-export function SessionMark({ s, ...rest }: { s: Parameters<typeof sessionAgent>[0] } & Omit<Parameters<typeof AgentMark>[0], "agent" | "label" | "surface">) {
-  return <AgentMark {...sessionAgent(s)} {...rest} />;
+export function SessionMark({ s, ...rest }: { s: Parameters<typeof sessionAgent>[0] & { driver?: DriverDescriptorWire } } & Omit<Parameters<typeof AgentMark>[0], "agent" | "label" | "surface" | "driver">) {
+  return <AgentMark {...sessionAgent(s)} driver={s.driver} {...rest} />;
 }

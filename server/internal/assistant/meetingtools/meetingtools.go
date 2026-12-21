@@ -141,16 +141,21 @@ func KBEntityAllow(ctx context.Context, e *kb.Engine, kind string, outward bool,
 	if IsRoomScope(ctx) && !AllowedKBKind(kind) {
 		return func(string) bool { return false }
 	}
-	if kind == kb.KindDoc && outward {
-		return func(docID string) bool {
-			it, ok := e.Store.Item(kb.KindDoc, docID)
-			return !ok || !docSensitive(it.Sensitive, it.Category)
+	roomRec := kind == kb.KindRecording && IsRoomScope(ctx)
+	if !outward && !roomRec {
+		return nil
+	}
+	return func(id string) bool {
+		if roomRec && !RoomRecordingAllowed(e, id) {
+			return false
 		}
+		if outward && docSensitive != nil {
+			if sens, cat, ok := e.EntitySensitivity(kind, id); ok && docSensitive(sens, cat) {
+				return false
+			}
+		}
+		return true
 	}
-	if kind == kb.KindRecording && IsRoomScope(ctx) {
-		return func(recID string) bool { return RoomRecordingAllowed(e, recID) }
-	}
-	return nil
 }
 
 // FilterListed builds the MCP tool list visible to a meeting room: its own meeting tools plus any

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { getFeedState } from "./feed";
+import { credentialOwner } from "./api";
 
 const handlers = vi.hoisted(() => new Map<string, (event: Record<string, unknown>) => void>());
 vi.mock("./store", async (original) => ({
@@ -9,6 +10,7 @@ vi.mock("./store", async (original) => ({
 
 it("limits simultaneous conversation catch-ups across repeated reconnects", async () => {
   const ids = Array.from({ length: 12 }, (_, index) => `demo-${index}`);
+  credentialOwner();
   Object.assign(getFeedState(), { feeds: Object.fromEntries(ids.map(id => [id, []])) });
   const reads: string[] = [];
   let pending = 0, peak = 0;

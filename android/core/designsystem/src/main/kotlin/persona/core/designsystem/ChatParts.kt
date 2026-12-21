@@ -12,6 +12,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.ImageBitmap
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
 
@@ -294,24 +296,45 @@ fun ChatHint(text: String, icon: PhIcon, tint: androidx.compose.ui.graphics.Colo
 
 /**
  * A file named in a message or a tool card, as a chip that opens it on the session's machine: the file's icon and its
- * name, one line.
+ * name, one line. With [disclosure] non-null, acts as a fold header with the shared chevron (DESIGN_SYSTEM 3.10.1),
+ * turned down while open.
  */
 @Composable
-fun PathChip(text: String, icon: PhIcon, onClick: () -> Unit, modifier: Modifier = Modifier, onClickLabel: String = stringResource(R.string.designsystem_view_file)) {
+fun PathChip(
+    text: String,
+    icon: PhIcon,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onClickLabel: String = stringResource(R.string.designsystem_view_file),
+    disclosure: Boolean? = null,
+) {
     val palette = PersonaTheme.palette
     val style = PersonaTheme.style
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(PersonaTheme.shapes.chip)
+    val interaction = if (disclosure != null) Modifier.foldToggle(open = disclosure, onToggle = onClick)
+        else Modifier.clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
     Row(
         modifier.heightIn(min = 32.dp.row).clip(shape)
             .background(if (style == AppStyle.Board) palette.surface else palette.statusSurface)
             .then(if (style == AppStyle.Board) Modifier.border(1.dp, palette.line, shape) else Modifier)
-            .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick).padding(horizontal = 10.dp.dense),
+            .then(interaction).padding(horizontal = 10.dp.dense),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        JIcon(icon, null, size = 14.dp, tint = palette.accent)
+        JIcon(icon, null, size = 14.dp, tint = palette.accent, decorative = true)
         Spacer(Modifier.width(5.dp.dense))
         Text(text, style = PersonaTheme.type.labelSmall, color = if (style == AppStyle.Brief) palette.ink else palette.accent,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (disclosure != null) {
+            Spacer(Modifier.width(Tokens.Space.xs))
+            JIcon(
+                PersonaIcons.disclosure,
+                null,
+                modifier = Modifier.rotate(if (disclosure) 90f else 0f),
+                size = Tokens.Size.markXS,
+                tint = palette.ink3,
+                decorative = true,
+            )
+        }
     }
 }
 

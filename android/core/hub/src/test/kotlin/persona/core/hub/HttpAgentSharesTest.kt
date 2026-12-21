@@ -86,6 +86,7 @@ class HttpAgentSharesTest {
             assertEquals(false, body["show_tools"]!!.jsonPrimitive.boolean)
             assertEquals(3, body["expires_in_days"]!!.jsonPrimitive.int)
             assertEquals(buildJsonObject { put("mode", "all") }, body["selection"])
+            assertFalse("Untitled create request must omit title", body.containsKey("title"))
             assertEquals("preview", body["acknowledgement"]!!.jsonObject["preview_id"]!!.jsonPrimitive.content)
             server.result = """{"shares":[$metadata]}"""; assertEquals("sealed", api.list().shares.single().shareId)
             assertEquals(session.machineId, server.last().requestUrl!!.queryParameter("machine"))
@@ -276,6 +277,168 @@ class HttpAgentSharesTest {
             eventually { connection.route.value == null }
             assertFailure("authority_changed") { api.catalog() }
             assertEquals(1, server.requests.size)
+        } }
+    }
+
+    @Test fun sharingSiteUsesHubRouteWithoutManagerHeaderSupportsRevertAndDecodesSitePrivateAddress() = runBlocking {
+        Server().use { server -> server.connection().use { connection ->
+            server.ready(connection)
+            val bound = HttpAgentShares(connection) { true }.forSession(session, "manager-one")
+            val settingsSite = HttpSharingSite(connection) { true }
+            assertEquals(server.server.url("/").toString(), bound.connectedHubUrl)
+            assertEquals(server.server.url("/").toString(), settingsSite.connectedHubUrl)
+
+            // GET /api/v1/sharing/site decodes default_origin, private_network, and source="default" without X-Persona-Manager.
+            server.result = """{"origin":"https://persona.example.test","default_origin":"https://persona.example.test","source":"default","ready":true,"http":false,"private_network":false,"can_edit":true,"reason":""}"""
+            val loaded = withContext(RequestManager("other-manager")) { bound.site() }
+            assertNotNull(loaded)
+            assertEquals("https://persona.example.test", loaded!!.origin)
+            assertEquals("https://persona.example.test", loaded.defaultOrigin)
+            assertEquals(SharingSite.SOURCE_DEFAULT, loaded.source)
+            assertTrue(loaded.ready)
+            assertFalse(loaded.privateNetwork)
+            assertTrue(loaded.canEdit)
+            val getReq = server.last()
+            assertEquals("GET", getReq.method)
+            assertEquals("/api/v1/sharing/site", getReq.path)
+            assertNull(getReq.getHeader(ManagerHeader))
+            assertNull(getReq.requestUrl!!.queryParameter(ManagerQuery))
+            assertEquals("Bearer synthetic-credential", getReq.getHeader("Authorization"))
+            assertEquals("no-store", getReq.getHeader("Cache-Control"))
+
+            // PUT {"origin": ""} reverts custom domain to hub default.
+            server.result = """{"origin":"https://persona.example.test","default_origin":"https://persona.example.test","source":"default","ready":true,"http":false,"private_network":false,"can_edit":true,"reason":""}"""
+            val reverted = settingsSite.setSite("")
+            assertEquals(SharingSite.SOURCE_DEFAULT, reverted.source)
+            val putRevert = server.last()
+            assertEquals("PUT", putRevert.method)
+            assertEquals("/api/v1/sharing/site", putRevert.path)
+            assertEquals("""{"origin":""}""", putRevert.body.readUtf8())
+            assertNull(putRevert.getHeader(ManagerHeader))
+
+            // HTTP 400 site_private_address is surfaced as structural AgentShareFailure without leaking raw body.
+            val privateHost = listOf(192, 168, 1, 5).joinToString(".")
+            server.status = 400
+            server.result = """{"code":"site_private_address","error":"http://$privateHost is private"}"""
+            val privErr = runCatching { settingsSite.setSite("http://$privateHost") }.exceptionOrNull() as? AgentShareFailure
+            assertNotNull(privErr)
+            assertEquals("site_private_address", privErr!!.code)
+            assertEquals(400, privErr.status)
+            assertFalse(privErr.toString().contains(privateHost))
+
+            // Older hub HTTP 400 site_same_as_app stays preserved.
+            server.result = """{"code":"site_same_as_app","error":"same origin"}"""
+            val sameErr = runCatching { bound.setSite("https://persona.example.test") }.exceptionOrNull() as? AgentShareFailure
+            assertEquals("site_same_as_app", sameErr?.code)
+
+            // Older hub 404: BoundShares.site() returns null; HttpSharingSite.site() reports route_not_found.
+            server.status = 404
+            server.result = """{"error":"not found"}"""
+            assertNull(bound.site())
+            val missing = runCatching { settingsSite.site() }.exceptionOrNull() as? AgentShareFailure
+            assertEquals("route_not_found", missing?.code)
+            assertEquals(404, missing?.status)
+        } }
+    }
+
+    @Test fun assistantSharesRouteToAssistantEndpointsAndSupportClaimAndLinkRecovery() = runBlocking {
+        Server().use { server -> server.connection().use { connection ->
+            server.ready(connection)
+            val provider = HttpAgentShares(connection) { true }
+            val assistantApi = provider.forSession(session, "assistant", ShareTargetKind.Assistant)
+            assertEquals(ShareTargetKind.Assistant, assistantApi.targetKind)
+
+            server.result = catalog
+            assistantApi.catalog()
+            assertEquals("/api/v1/assistant-shares/conversations/machine%2Fone/session%3Fone/share-catalog?limit=100", server.last().path)
+
+            server.result = preview
+            assistantApi.preview(SharePreviewRequest("create", "snapshot", "v1", ShareSelection.All, false, true, 3))
+            assertEquals("/api/v1/assistant-shares/conversations/machine%2Fone/session%3Fone/share-preview", server.last().requestUrl!!.encodedPath)
+            val previewBody = Json.parseToJsonElement(server.last().body.readUtf8()).jsonObject
+            assertTrue(previewBody["show_tools"]!!.jsonPrimitive.boolean)
+
+            server.result = """{"share":$metadata,"public_url":"https://share.example.test/share/${"c".repeat(64)}"}"""
+            assistantApi.create(ShareCreateRequest("req-asst", session.machineId, session.sessionId,
+                "snapshot", "v1", ShareSelection.All, showTools = true, title = "My chat", openAt = "latest"))
+            assertEquals("/api/v1/assistant-shares", server.last().requestUrl!!.encodedPath)
+            val createBody = Json.parseToJsonElement(server.last().body.readUtf8()).jsonObject
+            assertEquals("My chat", createBody["title"]!!.jsonPrimitive.content)
+            assertEquals("latest", createBody["open_at"]!!.jsonPrimitive.content)
+            assertTrue(createBody["show_tools"]!!.jsonPrimitive.boolean)
+            assertFalse(createBody.containsKey("acknowledgement"))
+
+            server.result = """{"shares":[$metadata]}"""
+            assistantApi.list()
+            assertEquals("/api/v1/assistant-shares", server.last().requestUrl!!.encodedPath)
+
+            server.result = """{"share":$metadata,"public_url":"https://share.example.test/share/${"d".repeat(64)}"}"""
+            val recovered = assistantApi.issueLink("sealed")
+            assertEquals("/api/v1/assistant-shares/sealed/link", server.last().requestUrl!!.encodedPath)
+            assertEquals("POST", server.last().method)
+            assertTrue(recovered.publicUrl.endsWith("d".repeat(64)))
+
+            // Assistant conversations cannot run Agent session ownership-claim.
+            assertFailure("source_unsupported") { assistantApi.claimConfirm() }
+
+            // Agent sessions run POST /api/v1/sessions/{mid}/{sid}/ownership-claim with {"confirmed":true}.
+            val agentApi = provider.forSession(session, "manager-one", ShareTargetKind.Agent)
+            server.result = """{"owner_subject":"sub-1","owner_revision":1,"incarnation":"inc-1","audit_id":"aud-1"}"""
+            val claimed = agentApi.claimConfirm()
+            assertEquals("/api/v1/sessions/machine%2Fone/session%3Fone/ownership-claim", server.last().requestUrl!!.encodedPath)
+            assertEquals("""{"confirmed":true}""", server.last().body.readUtf8())
+            assertEquals("sub-1", claimed.ownerSubject)
+        } }
+    }
+
+    @Test fun assistantSharesCarryFrozenAgentLabelAndRequireTargetVersionOnUpdatePreview() = runBlocking {
+        Server().use { server -> server.connection().use { connection ->
+            server.ready(connection)
+            val assistantApi = HttpAgentShares(connection) { true }.forSession(session, "assistant", ShareTargetKind.Assistant)
+
+            server.result = catalog.replace("\"next_cursor\":\"older\"", "\"next_cursor\":\"older\",\"target_kind\":\"assistant\",\"agent_label\":\"Today\"")
+            val loadedCatalog = assistantApi.catalog()
+            assertEquals("assistant", loadedCatalog.targetKind)
+            assertEquals("Today", loadedCatalog.agentLabel)
+
+            // Update preview carries share_id, expected_revision, and expected_content_version and receives the frozen name.
+            server.result = preview.replace("\"next_cursor\":null", "\"next_cursor\":\"older-pv\",\"target_kind\":\"assistant\",\"agent_label\":\"Nova\"")
+            val updatePreview = assistantApi.preview(
+                SharePreviewRequest(
+                    operation = "update",
+                    includeFuture = false,
+                    showTools = false,
+                    shareId = "sealed",
+                    expectedRevision = 2L,
+                    expectedContentVersion = 3L,
+                ),
+            )
+            val body = Json.parseToJsonElement(server.last().body.readUtf8()).jsonObject
+            assertEquals("update", body["operation"]!!.jsonPrimitive.content)
+            assertEquals("sealed", body["share_id"]!!.jsonPrimitive.content)
+            assertEquals(2L, body["expected_revision"]!!.jsonPrimitive.long)
+            assertEquals(3L, body["expected_content_version"]!!.jsonPrimitive.long)
+            assertFalse(body.containsKey("snapshot_id"))
+            assertEquals("assistant", updatePreview.targetKind)
+            assertEquals("Nova", updatePreview.agentLabel)
+
+            server.result = preview.replace("\"next_cursor\":null", "\"next_cursor\":null,\"agent_label\":\"Nova\"")
+            assertEquals("Nova", assistantApi.previewPage(updatePreview.previewId, "older-pv").agentLabel)
+
+            server.result = """{"revision":2,"content_version":3,"target_kind":"assistant","agent_label":"Nova","messages":[{"message_id":"m-1","role":"assistant","text":"Hi"}]}"""
+            val sealedPage = assistantApi.messages("sealed")
+            assertEquals("assistant", sealedPage.targetKind)
+            assertEquals("Nova", sealedPage.agentLabel)
+
+            // Missing target share version on an update preview fails fast before sending a network request.
+            val beforeCount = server.requests.size
+            assertFailure("invalid_request") {
+                assistantApi.preview(SharePreviewRequest(operation = "update", includeFuture = false, showTools = false, shareId = "sealed", expectedRevision = 2L))
+            }
+            assertFailure("invalid_request") {
+                assistantApi.preview(SharePreviewRequest(operation = "update", includeFuture = false, showTools = false))
+            }
+            assertEquals(beforeCount, server.requests.size)
         } }
     }
 

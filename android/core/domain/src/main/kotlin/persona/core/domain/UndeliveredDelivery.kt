@@ -5,16 +5,18 @@ import persona.core.contracts.parseTime
 import kotlin.math.ceil
 
 /**
- * What a logical conversation's undelivered input amounts to (#17436, web `lib/undelivered.ts`):
- * the one awaiting its receipt, how many wait, and the expired ones the owner has to act on.
- * Only inputs with a `reason`; kept and held messages say it alone.
+ * What a logical conversation's undelivered input amounts to (#17436, #25145, web `lib/undelivered.ts`):
+ * the one awaiting its receipt, how many wait, the expired ones the owner has to act on, and the first kept message
+ * blocked only by running background tasks/monitors. Legacy kept and held messages without a reason or background-task
+ * blocker say it on their bubble alone.
  */
 data class DeliverySummary(
     val head: UndeliveredMessage? = null,
     val waiting: Int = 0,
     val expired: List<UndeliveredMessage> = emptyList(),
+    val backgroundBlocked: UndeliveredMessage? = null,
 ) {
-    val hasAny: Boolean get() = waiting > 0 || expired.isNotEmpty()
+    val hasAny: Boolean get() = waiting > 0 || expired.isNotEmpty() || backgroundBlocked != null
 }
 
 fun deliverySummary(list: List<UndeliveredMessage>?): DeliverySummary {
@@ -22,7 +24,11 @@ fun deliverySummary(list: List<UndeliveredMessage>?): DeliverySummary {
     var head: UndeliveredMessage? = null
     var waiting = 0
     val expired = mutableListOf<UndeliveredMessage>()
+    var backgroundBlocked: UndeliveredMessage? = null
     for (message in list) {
+        if (message.isBackgroundBlocked && backgroundBlocked == null) {
+            backgroundBlocked = message
+        }
         if (!message.hasDeliveryReason) continue
         if (message.isReceiptExpired) {
             expired += message
@@ -31,7 +37,12 @@ fun deliverySummary(list: List<UndeliveredMessage>?): DeliverySummary {
             if (message.isAwaitingReceipt && head == null) head = message
         }
     }
-    return DeliverySummary(head = head, waiting = waiting, expired = expired)
+    return DeliverySummary(
+        head = head,
+        waiting = waiting,
+        expired = expired,
+        backgroundBlocked = backgroundBlocked,
+    )
 }
 
 /** Whole seconds left until [deadline] (0 once past; null without a valid deadline). */

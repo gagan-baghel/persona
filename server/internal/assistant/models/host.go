@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models/pace"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -133,12 +134,6 @@ type Host interface {
 	LimitOfTurn(sess proto.Session) proto.Session
 	// LatestTurnError is the root's latestTurnError: sess's turn error and its kind, whatever its state now.
 	LatestTurnError(sess proto.Session) (text, kind string)
-	// MissingCode is readiness.MissingCode (internal/assistant/readiness), which the root forwards: the start refusal's
-	// code a launcher error reads as, "" else.
-	MissingCode(text string) string
-	// TransientStartErr is the root's transientStartErr: the start failed on the way (a link down, a terminal not
-	// ready), not because the node refused or the launcher failed.
-	TransientStartErr(err error) bool
 	// LogicalRefusal is the root's logicalRefusal: the error a logical conversation refuses a call with for code.
 	LogicalRefusal(ctx context.Context, code string) error
 	// HistoryTimeout is the root's historyTimeout now (tests shorten it).
@@ -188,9 +183,17 @@ type Component struct {
 	models             modelsState
 	gatewayModels      gatewayModelRefreshes
 	purposeHealth      PurposeHealthBook
+	terminalCooldown   terminalCooldownBook
+	canary             modelCanaryBook
+	ratePace           pace.Coordinator
+	terminalCfgMu      sync.Mutex
+	terminalCfgAt      time.Time
+	terminalCfg        terminalCooldownConfig
 	poolPort           PurposePoolPort
 	refPrices          referencePrices
 	tierRank           tierRanker
+	quotaRouting       quotaRoutingState // the quota routing setting as last read and the quality holds (quota_routing.go)
+	agyRunCooling      agyRunCooldowns   // Antigravity accounts a model.run found out of quota (agy_run_rotation.go)
 	// cursorPushMu sends one Cursor CLI history switch to the computers at a time (discovered_cursor_history.go).
 	cursorPushMu sync.Mutex
 }

@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"iter"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -119,6 +120,29 @@ type BackgroundTask struct {
 	// there or the user backgrounded by hand. A command the turn meant to wait for and could not is the likeliest to
 	// hang (a cmp reading stdin, #16418), so the node judges it stalled sooner. Absent from older nodes (false).
 	MovedFromForeground bool `json:"moved_from_foreground,omitempty"`
+	// Daemon marks a service intended to outlive the turn. It stays visible in session details.
+	Daemon bool `json:"daemon,omitempty"`
+}
+
+// BlockingBackground yields the running tasks that can keep the turn open.
+// Session.Background also includes services that the user can inspect and stop.
+func (s *Session) BlockingBackground() iter.Seq[BackgroundTask] {
+	return func(yield func(BackgroundTask) bool) {
+		for i := range s.Background {
+			if !s.Background[i].Daemon && !yield(s.Background[i]) {
+				return
+			}
+		}
+	}
+}
+
+// BlockingBackgroundCount counts the tasks in BlockingBackground.
+func (s *Session) BlockingBackgroundCount() int {
+	n := 0
+	for range s.BlockingBackground() {
+		n++
+	}
+	return n
 }
 
 // WorkflowStatus is the lifecycle state of a workflow run. An unknown value keeps its raw string on JSON round-trips

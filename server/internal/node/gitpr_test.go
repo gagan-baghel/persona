@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // fakePRGh points ghLookPath at a script that answers as gh would: pr view (a PR, or none for branch "lonely"), the
@@ -57,10 +58,7 @@ EOF
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `
-	gh := filepath.Join(dir, "gh")
-	if err := os.WriteFile(gh, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	gh := fakeexe.WriteMode(t, filepath.Join(dir, "gh"), script, 0o700)
 	old := ghLookPath
 	ghLookPath = func() (string, error) { return gh, nil }
 	t.Cleanup(func() { ghLookPath = old })

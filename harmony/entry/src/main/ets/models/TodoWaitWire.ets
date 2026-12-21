@@ -240,6 +240,16 @@ export interface TodoWaitWatch {
   command: string;
   interval_s: number;
   timeout_s: number;
+  /**
+   * Independent stall bound in seconds, shorter than until; 0 means the hub default, -1 disables the max-wait guard
+   * for this watch.
+   */
+  max_wait_s?: number;
+  /**
+   * Same output-hash limit in seconds before an unchanged-reading stall; 0 means the hub default, -1 disables the
+   * no-change guard for this watch.
+   */
+  stall_after_s?: number;
   trigger: TodoWaitWatchTrigger;
   exit_code: number;
   match?: string;

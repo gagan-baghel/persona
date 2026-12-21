@@ -144,3 +144,39 @@ func TestReconcileSameGenerationRevision(t *testing.T) {
 		}
 	})
 }
+
+func TestSameGenerationTailFence(t *testing.T) {
+	ten, nine := 10, 9
+	for _, tc := range []struct {
+		name    string
+		stored  *int
+		page    ConversationPage
+		wantErr bool
+	}{
+		{name: "no stored tail allows observed write", page: ConversationPage{ObservedTailSeq: &ten, Tail: true, ThroughSeq: 5}},
+		{name: "observed equal allows advancing tail", stored: &ten, page: ConversationPage{ObservedTailSeq: &ten, Tail: true, ThroughSeq: 11}},
+		{name: "observed overtaken rejects tail write", stored: &ten, page: ConversationPage{ObservedTailSeq: &nine, Tail: true, ThroughSeq: 11}, wantErr: true},
+		{name: "observed overtaken rejects non-tail write", stored: &ten, page: ConversationPage{ObservedTailSeq: &nine, Tail: false, ThroughSeq: 5}, wantErr: true},
+		{name: "tail write never lowers stored tail", stored: &ten, page: ConversationPage{Tail: true, ThroughSeq: 9}, wantErr: true},
+		{name: "equal tail write allowed", stored: &ten, page: ConversationPage{Tail: true, ThroughSeq: 10}},
+		{name: "advancing tail write allowed", stored: &ten, page: ConversationPage{Tail: true, ThroughSeq: 11}},
+		{name: "older non-tail backfill allowed", stored: &ten, page: ConversationPage{Tail: false, ThroughSeq: 5}},
+		{name: "older non-tail backfill with observed tail allowed", stored: &ten, page: ConversationPage{ObservedTailSeq: &ten, Tail: false, ThroughSeq: 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := sameGenerationTailFence(tc.stored, tc.page)
+			if (err != nil) != tc.wantErr || tc.wantErr && !errors.Is(err, ErrConversationHistoryChanged) {
+				t.Fatalf("sameGenerationTailFence = %v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestPrepareConversationPageRejectsNegativeObservedTail(t *testing.T) {
+	negative := -1
+	if _, _, err := prepareConversationPageRows(ConversationPage{
+		MachineID: "m1", SessionID: "s1", History: "h", ObservedTailSeq: &negative,
+	}); err == nil {
+		t.Fatal("negative ObservedTailSeq was accepted")
+	}
+}

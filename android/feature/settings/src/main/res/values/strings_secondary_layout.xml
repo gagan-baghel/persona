@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_layout_conversation_list">Conversation list</string>
+    <string name="settings_layout_direction_badge">Direction icon</string>
     <string name="settings_layout_page_inbox">Inbox</string>
     <string name="settings_layout_area_inbox_list">Inbox list</string>
     <string name="settings_layout_area_inbox_detail">Inbox item</string>
@@ -21,6 +23,9 @@
     <string name="settings_layout_action_inbox_filters">Filter items</string>
     <string name="settings_layout_action_inbox_search">Search Inbox</string>
     <string name="settings_layout_action_inbox_sources">Filter by source</string>
+    <string name="settings_layout_area_collaboration">Collaboration groups</string>
+    <string name="settings_layout_action_new_collaboration">New group</string>
+    <string name="settings_layout_action_collaboration_mentions">Mention members</string>
     <string name="settings_layout_action_inbox_selection">Select items</string>
     <string name="settings_layout_action_inbox_hand_off">Hand to AI</string>
     <string name="settings_layout_action_inbox_status">Mark done or reopen</string>
@@ -70,6 +75,9 @@
     <string name="settings_layout_action_terminal_new">New terminal or tab</string>
     <string name="settings_layout_action_terminal_settings">Display settings</string>
     <string name="settings_layout_action_terminal_wrap">Wrap lines</string>
+    <string name="settings_layout_action_terminal_find">Find</string>
+    <string name="settings_layout_action_terminal_line_input">Line input</string>
+    <string name="settings_layout_action_terminal_shortcuts">Saved command shortcuts</string>
     <string name="settings_layout_action_file_view_mode">Change preview mode</string>
     <string name="settings_layout_action_file_reload">Reload preview</string>
     <string name="settings_layout_action_file_hidden">Show hidden files</string>
@@ -82,9 +90,33 @@
     <string name="settings_layout_action_workspace_git">Git tab</string>
     <string name="settings_layout_action_git_refresh">Refresh Git</string>
     <string name="settings_layout_action_git_history">Commit history</string>
+    <string name="settings_layout_action_workspace_review">Code review</string>
+    <string name="settings_layout_action_git_branches">Branches</string>
+    <string name="settings_layout_action_git_stashes">Stashes</string>
+    <string name="settings_layout_action_git_push">Push</string>
+    <string name="settings_layout_action_git_stage_all">Stage or unstage all</string>
     <string name="settings_layout_action_link_copy">Copy link</string>
     <string name="settings_layout_action_link_open">Open in browser</string>
     <string name="settings_layout_show">Show</string>
     <string name="settings_layout_move_to_more">Move to More</string>
     <string name="settings_layout_restore_page">Restore %1$s defaults</string>
+    <string name="settings_layout_action_select_messages">Select messages</string>
+    <string name="settings_layout_action_export_image">Export selected messages as images</string>
+    <string name="settings_layout_page_calendar">To-do calendar menu</string>
+    <string name="settings_layout_page_published">Published page cards</string>
+    <string name="settings_layout_page_delivery">Message delivery shortcuts</string>
+    <string name="settings_layout_action_task_workspace">Open task workspace</string>
+    <string name="settings_layout_action_include_hidden">Include hidden sessions</string>
+    <string name="settings_layout_action_device_events">Show phone calendar events</string>
+    <string name="settings_layout_action_page_data">Manage page data</string>
+    <string name="settings_layout_action_page_delete">Delete page permanently</string>
+    <string name="settings_layout_action_stop_background">Stop background tasks and send</string>
+    <string name="settings_layout_action_chat_agent_share_title">Share conversation</string>
+    <string name="settings_layout_action_chat_menu_fork">Branch to new chat</string>
+    <string name="settings_layout_action_files_open_terminal_here">Open terminal here</string>
+    <string name="settings_layout_action_files_download_folder_zip">Download folder as ZIP</string>
+    <string name="settings_layout_action_files_compress">Compress</string>
+    <string name="settings_layout_action_files_share">Share</string>
+    <string name="settings_layout_action_chat_link_lark_app">Open in Lark</string>
+    <string name="settings_layout_action_chat_link_share">Share</string>
 </resources>

@@ -9,7 +9,7 @@ const read = (p: string) => readFileSync(new URL(p, root), "utf8");
 
 const css = read("src/styles.css");
 const atoms = read("src/ui/atoms.tsx");
-const palette = read("src/views/Palette.tsx");
+const palette = read("src/views/shell/overlays/Palette.tsx");
 const mermaid = read("src/ui/MermaidViewer.tsx");
 
 /** Every static className="…" attribute value in a source file (the reviewed scrims/panels use plain strings). */

@@ -28,7 +28,7 @@ func TestModelLaunchJSONIsDerivedAndReadOnly(t *testing.T) {
 			item["launch"] = launch
 		}
 		sample = append(sample, item)
-		want := map[string]string{"assistant": "headless", "agent.new": "engine", "inbox.agent": "headless", "lark.agent": "headless", models.PurposeMain: "headless", models.PurposeSupervise: "headless", purposeMeetingRoom: "headless", models.PurposeReviewCode: "engine"}[p["id"].(string)]
+		want := map[string]string{"assistant": "headless", "agent.new": "engine", "inbox.agent": "headless", "lark.agent": "headless", models.PurposeLarkxGuest: "headless", models.PurposeMain: "headless", models.PurposeSupervise: "headless", purposeMeetingRoom: "headless", models.PurposeReviewCode: "engine"}[p["id"].(string)]
 		if want == "" {
 			if _, ok := p["launch"]; ok {
 				t.Fatalf("non-launcher serialized launch: %v", p)

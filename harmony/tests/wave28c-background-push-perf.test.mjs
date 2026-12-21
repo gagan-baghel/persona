@@ -948,6 +948,7 @@ test('NativeLiveView supports API 26 LAYOUT_TYPE_CUSTOM, Recording LiveView, Per
   sdkState.liveSystemEnabled = true;
 
   const lv = new NativeLiveView();
+  await lv.setEnabled(true);
   lv.setBackgroundGraceMs(40);
   const okFleet = await lv.publishSample('needsYou', 1_700_000_000_000);
   assert.equal(okFleet, true);

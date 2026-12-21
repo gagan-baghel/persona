@@ -8,8 +8,12 @@ const operation = process.argv.includes('models') ? 'models' : 'acp'
 function direct() {
   return new Promise((resolve, reject) => {
     const socket = connect(Number(process.env.ORIGIN_PORT), '127.0.0.1')
-    socket.once('connect', () => { socket.end(); resolve('direct') })
+    // Say who it is and wait for the answer: the test's origin counts only connections that open with these words
+    // (DIRECT_HELLO, required-proxy.test.js), not the port probe of a node on the machine (#31753).
+    socket.once('connect', () => socket.write('fake-agy direct\n'))
+    socket.once('data', () => { socket.end(); resolve('direct') })
     socket.once('error', reject)
+    socket.once('close', () => reject(new Error('origin closed without answering')))
   })
 }
 

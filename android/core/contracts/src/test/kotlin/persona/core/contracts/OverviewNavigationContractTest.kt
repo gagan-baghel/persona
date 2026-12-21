@@ -50,6 +50,14 @@ class OverviewNavigationContractTest {
         assertEquals(entries, OverviewNavigationWire.decodeNavigationResponse(encoded))
     }
 
+    @Test fun retainsOnlySavedDashboardCardIdsFromTheReservedPageOwner() {
+        val saved = OverviewEntry.Card("-pages", "g_0123456789abcdef", hidden = true, span = OverviewCardSpan.Full)
+        val encoded = OverviewNavigationWire.encodeOverviewUpdate(
+            listOf(saved, saved.copy(id = "g_123"), saved.copy(extension = "-other")),
+        )
+        assertEquals(listOf(saved), OverviewNavigationWire.decodeNavigationResponse(encoded))
+    }
+
     @Test fun distinguishesAbsentOverviewFromExplicitEmptyReset() {
         assertNull(OverviewNavigationWire.decodeNavigationResponse("""{"start":"home"}"""))
         assertNull(OverviewNavigationWire.decodeNavigationResponse("""{"overview":null}"""))

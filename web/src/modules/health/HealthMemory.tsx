@@ -79,7 +79,7 @@ export function HealthMemory() {
           </>
         )}
       >
-        <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-2">{open?.body}</p>
+        <p className="whitespace-pre-wrap text-meta leading-relaxed text-ink-2">{open?.body}</p>
       </Dialog>
     </section>
   );

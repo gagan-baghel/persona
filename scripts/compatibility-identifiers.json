@@ -49,6 +49,8 @@
         "jarvis-update-",
         "jarvis.hub-data.master",
         "jarvis.phone.confirm",
+        "jarvis.token",
+        "jarvis.tokenId",
         "jarvis_settings",
         "split.jarvis",
         "started_by_jarvis"
@@ -631,6 +633,14 @@
       "path_tokens": [],
       "external_refs": []
     },
+    "integrations/antigravity/src/inbox-policy.js": {
+      "reason": "Guest policy also matches tool names of the legacy MCP server key that existing generated configurations still use.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
     "integrations/opencode/test/map.test.js": {
       "reason": "Exact regression fixture for stripping the legacy context marker while preserving visible text.",
       "tokens": [
@@ -675,6 +685,26 @@
       "reason": "Exact regression fixture for absent daemon candidates and isolated model state.",
       "tokens": [
         "jarvisdBin"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "integrations/kiro/lib/assistant.js": {
+      "reason": "Legacy daemon binary and home directory fallback in personadBinary discovery.",
+      "tokens": [
+        ".jarvis",
+        "jarvisd"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "integrations/kiro/test/assistant.test.js": {
+      "reason": "Exact regression fixture asserting legacy assistant environment keys are passed to personad mcp.",
+      "tokens": [
+        ".jarvis",
+        "JARVIS_ASSISTANT",
+        "JARVIS_SESSION_ID",
+        "jarvisd"
       ],
       "path_tokens": [],
       "external_refs": []
@@ -1109,7 +1139,7 @@
       "path_tokens": [],
       "external_refs": []
     },
-    "server/internal/assistant/settings_alias_test.go": {
+    "server/internal/assistant/settings/integration/settings_alias_test.go": {
       "reason": "Baseline regression fixture or exact compatibility assertion for a persisted contract.",
       "tokens": [
         "jarvis_settings"
@@ -1311,14 +1341,6 @@
       "path_tokens": [],
       "external_refs": []
     },
-    "server/internal/node/herdrstart_test.go": {
-      "reason": "Regression assertion that the retained data-directory environment alias reaches terminal hosts.",
-      "tokens": [
-        "JARVIS_HOME"
-      ],
-      "path_tokens": [],
-      "external_refs": []
-    },
     "server/internal/node/pathguard_unix_test.go": {
       "reason": "Baseline regression fixture or exact compatibility assertion for a persisted contract.",
       "tokens": [
@@ -1352,6 +1374,14 @@
       "reason": "Golden mentions retain the legacy context tag when annotating both quote forms.",
       "tokens": [
         "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/node/mcpcatalog/persona_mcp_test.go": {
+      "reason": "Regression fixture: tools of the legacy MCP server key do not count as the Persona MCP server.",
+      "tokens": [
+        "mcp__jarvis__todo_list"
       ],
       "path_tokens": [],
       "external_refs": []
@@ -1580,6 +1610,15 @@
       "path_tokens": [],
       "external_refs": []
     },
+    "web/src/lib/ui-placements-differential.test.ts": {
+      "reason": "The Go exporter's child environment also drops the legacy test database variable that the server still reads, so the pure projection export never connects to a database.",
+      "tokens": [
+        "JARVIS_TEST_DATABASE_URL",
+        "env.JARVIS_TEST_DATABASE_URL"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
     "web/src/lib/compatibility.ts": {
       "reason": "Dedicated adapter for a versioned runtime, protocol or persisted identity.",
       "tokens": [
@@ -1693,10 +1732,27 @@
       "path_tokens": [],
       "external_refs": []
     },
+    "integrations/antigravity/test/queue-handoff.test.js": {
+      "reason": "Regression fixture verifies a mismatched legacy closing context tag is rejected from typed resources.",
+      "tokens": [
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
     "integrations/runtime-sdk/lib/items.js": {
       "reason": "Runtime SDK content parser recognizes the legacy context block marker.",
       "tokens": [
         "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "integrations/traex/internal/traexstore/promptclass.go": {
+      "reason": "TRAE rollout prompt classifier recognizes legacy context block and resource markers.",
+      "tokens": [
+        "jarvis",
+        "jarvis-context"
       ],
       "path_tokens": [],
       "external_refs": []
@@ -1734,7 +1790,7 @@
       "path_tokens": [],
       "external_refs": []
     },
-    "server/internal/assistant/notified_snapshot_test.go": {
+    "server/internal/assistant/notifylog/snapshot_list_test.go": {
       "reason": "The notified-snapshot title-injection test uses the previous product runtime context tag as a hostile fixture and asserts it stays inside the quoted snapshot structure.",
       "tokens": [
         "jarvis-context"
@@ -1742,10 +1798,178 @@
       "path_tokens": [],
       "external_refs": []
     },
-    "server/internal/node/assistant_context_test.go": {
-      "reason": "The recently-notified context delta test uses the previous product runtime context tag as a hostile title fixture and asserts the block keeps one opening and closing tag.",
+    "android/core/domain/src/test/kotlin/persona/core/domain/ShareRedactTest.kt": {
+      "reason": "Regression fixture proving legacy pairing URLs survive default plain-text redaction.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "android/core/hub/src/test/kotlin/persona/core/hub/HubWebViewAuthTest.kt": {
+      "reason": "Regression fixture verifying WebView bootstrap writes both canonical and legacy localStorage auth keys.",
+      "tokens": [
+        "jarvis.token",
+        "jarvis.tokenId"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "harmony/entry/src/main/ets/core/MainChatBackgroundDetach.ts": {
+      "reason": "Compatibility carrier retaining a pre-rename persisted context or local state identifier.",
+      "tokens": [
+        "idx.lastJarvisClose",
+        "index.lastJarvisClose",
+        "jarvis-context",
+        "lastJarvis",
+        "lastJarvisClose"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "harmony/entry/src/main/ets/core/UnifiedBackgroundFold.ts": {
+      "reason": "Compatibility carrier retaining a pre-rename persisted context or local state identifier.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "harmony/tests/wave77-cross-client-zero-gap.test.mjs": {
+      "reason": "Regression fixture retaining a pre-rename compatibility identifier.",
+      "tokens": [
+        "...jarvisNegatives.map",
+        "Jarvis",
+        "Jarvis-outer",
+        "attr-jarvis-cmp",
+        "attr-jarvis-squote-cmp",
+        "close-before-slash-jarvis",
+        "close-slash-jarvis",
+        "close-tab-jarvis",
+        "direct-nested-jarvis",
+        "extended-jarvis-ascii-attr",
+        "hyphen-tag-jarvis",
+        "jarvis",
+        "jarvis-",
+        "jarvis-ascii-ws-attr-and-close-unicode-val",
+        "jarvis-auto-vs17",
+        "jarvis-balanced-tail",
+        "jarvis-context",
+        "jarvis-context-example",
+        "jarvis-dotted",
+        "jarvis-double",
+        "jarvis-embed",
+        "jarvis-exotic",
+        "jarvis-extended-ascii-gap-nbsp",
+        "jarvis-extended-zwsp",
+        "jarvis-malformed",
+        "jarvis-numeric-1",
+        "jarvis-numeric-10-5",
+        "jarvis-persona",
+        "jarvis-persona-double",
+        "jarvis-persona-single",
+        "jarvis-quote-only",
+        "jarvis-repro",
+        "jarvis-single",
+        "jarvis-space-after-lt",
+        "jarvis-spaced",
+        "jarvis-squote-ampamp",
+        "jarvis-squote-ncr-pipe",
+        "jarvis-tight",
+        "jarvis-to-persona",
+        "jarvis-underscore",
+        "jarvis-vs16-bom",
+        "jarvis-vs17",
+        "jarvis-zwsp-nbsp",
+        "jarvisEmbed",
+        "jarvisNegatives",
+        "jarvisRepro",
+        "json-escaped-cross-tag-jarvis",
+        "json-jarvis-div",
+        "json-jarvis-eq",
+        "json-jarvis-or",
+        "json-jarvis-or-strict-eq",
+        "json-jarvis-squote-eq",
+        "json-jarvis-strict-neq",
+        "json-unicode-lt-jarvis",
+        "persona-jarvis",
+        "persona-jarvis-double",
+        "persona-jarvis-single",
+        "persona-to-jarvis",
+        "selfclose-jarvis",
+        "tjarvis-context",
+        "u003cjarvis-context",
+        "u200bjarvis-context-example",
+        "valid-jarvis-ascii",
+        "valid-jarvis-quoted-gt"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/agentexec/termhost/herdr/server_env_rules_test.go": {
+      "reason": "Regression fixture retaining a pre-rename compatibility identifier.",
+      "tokens": [
+        "JARVIS_HOME"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/assistant/autonomy/outward_write_gate_test.go": {
+      "reason": "Regression fixture retaining a pre-rename compatibility identifier.",
+      "tokens": [
+        "mcp__jarvis__exampleim_send"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/runtimepkg/dist_budget_test.go": {
+      "reason": "Regression fixture retaining a pre-rename compatibility identifier.",
+      "tokens": [
+        "jarvisd"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/sessionexec/assistant/context_delta_rules_test.go": {
+      "reason": "Regression fixture retaining a pre-rename compatibility identifier.",
       "tokens": [
         "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/shellread/personad_rpc.go": {
+      "reason": "Compatibility carrier retaining a persisted pre-rename environment or wire identifier.",
+      "tokens": [
+        "jarvis",
+        "jarvisd"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/shellread/personad_rpc_test.go": {
+      "reason": "Regression fixture retaining a pre-rename compatibility identifier.",
+      "tokens": [
+        "jarvisd"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/transcript/fold_background.go": {
+      "reason": "Compatibility carrier retaining a persisted pre-rename environment or wire identifier.",
+      "tokens": [
+        "jarvis."
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/transcript/fold_background_test.go": {
+      "reason": "Regression fixture retaining a pre-rename compatibility identifier.",
+      "tokens": [
+        "jarvis.",
+        "jarvis.notify_user",
+        "jarvis.task_plan",
+        "mcp__jarvis__task_plan"
       ],
       "path_tokens": [],
       "external_refs": []

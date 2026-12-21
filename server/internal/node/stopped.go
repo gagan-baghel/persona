@@ -33,8 +33,8 @@ func (n *Node) desktopSession(id string) bool {
 		return false
 	}
 	x := readClaudeDesktopIndex(n.home)
-	_, named := x.visible[id]
-	return named || len(x.earlier[id]) > 0
+	_, named := x.Visible[id]
+	return named || len(x.Earlier[id]) > 0
 }
 
 // stoppedRefusal refuses a send to session id's stopped agent: nothing was typed.
@@ -250,7 +250,7 @@ func (n *Node) closeFinished(ctx context.Context, only string, preview bool) (ma
 		func() {
 			t := finishedTerminal{Pane: c.p.PaneID, SessionID: c.id, TabID: c.p.TabID, WorkspaceID: c.p.WorkspaceID}
 			if !preview {
-				release := n.recovery.lock(t.SessionID)
+				release := n.execution().Recovery().Take(t.SessionID)
 				defer release()
 			}
 			st, _ := n.state.get(t.SessionID)
@@ -261,7 +261,7 @@ func (n *Node) closeFinished(ctx context.Context, only string, preview bool) (ma
 					target, _, checkErr := n.orcaStoppedTarget(ctx, h, t.SessionID, t.Pane, st)
 					closedOrVerified, err = target.Handle != "", checkErr
 				} else {
-					unlock := n.typing.lock(t.SessionID)
+					unlock := n.execution().Writes().Take(t.SessionID)
 					defer unlock()
 					closedOrVerified, err = n.closeStoppedOrca(ctx, h, t.SessionID, t.Pane, st, func() error {
 						return n.saveStopCause(ctx, t.SessionID, proto.StopUser)

@@ -22,17 +22,25 @@ class Socket {
 const row = (id: string, extra: Partial<Session> = {}): Session => ({ machine_id: "hub", session_id: id, title: id, cwd: "/home/me/.persona/assistant", status: "idle", state: "idle", updated_at: "2026-11-16T05:00:00Z", ...extra });
 const working = (id: string, extra: Partial<Session> = {}) => row(id, { status: "working", state: "working", assistant: true, ...extra });
 let changed: Session[];
+let baseline: Session[]; // the first-page answer a readFirst / rebaseline reads
+let expired: boolean; // the next delta read answers 409 revision_expired once
 let conversations: Session[];
+let assistantManager: string | undefined;
 let assistantReads: number;
 let assistantFails: number; // the next reads of /assistant that answer 503
 let assistantHeld: Promise<void> | null; // the next read of /assistant answers once this settles, with what it read when asked
+let answerExtra: Record<string, unknown>; // more fields of every /assistant answer (its manager, its sidebar total)
 
 beforeEach(() => {
   vi.useFakeTimers();
   changed = [];
+  baseline = [];
+  expired = false;
+  assistantManager = undefined;
   assistantReads = 0;
   assistantFails = 0;
   assistantHeld = null;
+  answerExtra = {};
   conversations = [working("main"), working("leader", { turn_error: "API Error: 503", turn_error_kind: "server" })];
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("location", { protocol: "http:", host: "demo" });
@@ -43,7 +51,7 @@ beforeEach(() => {
     if (url.pathname === "/api/v1/assistant") {
       assistantReads++;
       if (assistantFails > 0 && assistantFails--) return Response.json({ error: "database down" }, { status: 503 });
-      const answer = Response.json({ machine_id: "hub", main: "main", background_supervisor: "bg", conversations });
+      const answer = Response.json({ machine_id: "hub", ...(assistantManager ? { manager: assistantManager } : {}), main: "main", background_supervisor: "bg", conversations, ...answerExtra });
       const held = assistantHeld;
       assistantHeld = null;
       if (held) await held;
@@ -51,8 +59,14 @@ beforeEach(() => {
     }
     if (url.pathname === "/api/v1/sessions") {
       if (url.searchParams.has("counts")) return Response.json({ total: 3, machine: { hub: 3 }, project: {}, group: {}, state: {}, revision: "r1" });
-      if (url.searchParams.has("since")) return Response.json({ sessions: changed, remove: [], total: 3, has_more: false, revision: "r2" });
-      return Response.json({ sessions: [], remove: [], total: 3, has_more: false, revision: "r1" });
+      if (url.searchParams.has("since")) {
+        if (expired) {
+          expired = false;
+          return new Response(JSON.stringify({ code: "revision_expired", error: "expired" }), { status: 409 });
+        }
+        return Response.json({ sessions: changed, remove: [], total: 3, has_more: false, revision: "r2" });
+      }
+      return Response.json({ sessions: baseline, remove: [], total: baseline.length || 3, has_more: false, revision: "r1" });
     }
     return Response.json({});
   }));
@@ -60,7 +74,7 @@ beforeEach(() => {
 afterEach(() => { reset(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const conversation = (id: string) => getState().assistant?.conversations.find((c) => c.session_id === id);
-/** What the sidebar's Recent lists (views/Sidebar.tsx), by id. */
+/** What the sidebar's Recent lists (views/shell/navigation/Sidebar.tsx), by id. */
 const recent = () => {
   const a = getState().assistant;
   return recentConversations(a?.conversations ?? [], a?.main, a?.leaders ?? [], a?.background_supervisor).map((c) => c.session_id);
@@ -78,9 +92,10 @@ async function connectAndSettle(features = ["sessions_list", "sessions_lookup"])
 }
 
 describe("the hub's sidebar total", () => {
+  // A total the held chats (main and leader) cover; one above them reads the answer again (#31841, below).
   it("takes live changes, including zero, without reloading the snapshot", async () => {
     await connectAndSettle();
-    for (const count of [3, 4, 3, 4, 3, 0]) {
+    for (const count of [2, 1, 2, 1, 2, 0]) {
       Socket.last.push({ type: "assistant_settings", manager: "assistant", sidebar: { unarchived_chat_count: count } });
       await settle();
       expect(getState().assistant?.sidebar?.unarchived_chat_count).toBe(count);
@@ -316,6 +331,163 @@ describe("a conversation made elsewhere comes into Recent (#10190)", () => {
     expect(assistantReads).toBe(1);
     expect(recent()).toEqual(["lark", "leader"]);
     Socket.last.push({ type: "sessions_delta", machine_id: "hub", upsert: [lark({ state: "working", status: "working" })], remove: [] });
+    await settle();
+    expect(assistantReads).toBe(1);
+  });
+});
+
+// #31841: conversation_new opens a spawned conversation while the page is open. In summary mode the list can rebuild its
+// first page (a 409 revision_expired rebaseline, a reconnect or the first read landing after /assistant); readFirst
+// never emits a delta, so the baseline rows used to reach neither followConversations nor the /assistant re-read.
+describe("a conversation a baseline readFirst brings is followed (#31841)", () => {
+  const spawned = (id: string, extra: Partial<Session> = {}) =>
+    row(id, { assistant: true, origin: "spawned", waiting: false, updated_at: "2026-12-14T10:00:00Z", ...extra });
+
+  it("a rebaseline first page's same-machine new conversation is read into Recent", async () => {
+    await connectAndSettle();
+    conversations = [...conversations, spawned("new-spawn", { title: "New spawn" })];
+    baseline = [spawned("new-spawn")];
+    expired = true; // the hint's delta cursor is stale: the list clears and reads its first page again
+    Socket.last.push({ type: "sessions_list", revision: "r2" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(1);
+    expect(recent()).toEqual(["new-spawn", "leader"]);
+  });
+
+  it("follows a same-manager conversation created on another machine without opening the snapshot again for other managers", async () => {
+    assistantManager = "assistant";
+    await connectAndSettle();
+    const remote = spawned("mac-spawn", { machine_id: "mac", manager: "assistant" });
+    conversations = [...conversations, { ...remote, title: "Mac spawn" }];
+    changed = [remote];
+    Socket.last.push({ type: "sessions_list", revision: "r2" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(1);
+    expect(recent()).toEqual(["mac-spawn", "leader"]);
+    // A different manager's row on that machine is not this page's conversation.
+    changed = [spawned("other-mgr", { machine_id: "mac", manager: "m-2" })];
+    Socket.last.push({ type: "sessions_list", revision: "r3" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(1);
+    expect(recent()).not.toContain("other-mgr");
+  });
+
+  it("follows a same-manager remote row on the legacy sessions_delta transport too", async () => {
+    assistantManager = "assistant";
+    await connectAndSettle(["sessions_delta"]);
+    const remote = spawned("mac-delta", { machine_id: "mac", manager: "assistant" });
+    conversations = [...conversations, { ...remote, title: "Mac delta" }];
+    Socket.last.push({ type: "sessions_delta", machine_id: "mac", upsert: [remote], remove: [] });
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(1);
+    expect(recent()).toEqual(["mac-delta", "leader"]);
+  });
+
+  it("a mixed remote push filters to the belonging row before asking or overlaying (#31841 round 2)", async () => {
+    assistantManager = "assistant";
+    // A same-manager remote conversation the held answer already lists: it opens the remote gate without asking.
+    const listedGood = spawned("mac-listed", { machine_id: "mac", manager: "assistant", title: "Mac listed" });
+    conversations = [...conversations, { ...listedGood }];
+    await connectAndSettle(["sessions_delta"]);
+
+    // One belonging new row + one non-belonging row reusing the held leader's id. Hold the /assistant re-read so the
+    // buggy overlay cannot be restored by the answer landing before the assertion.
+    let release!: () => void;
+    assistantHeld = new Promise<void>((resolve) => { release = resolve; });
+    const good = spawned("mac-new", { machine_id: "mac", manager: "assistant" });
+    const hijack = row("leader", { machine_id: "mac", manager: "m-2", title: "Hijacked", assistant: true });
+    Socket.last.push({ type: "sessions_delta", machine_id: "mac", upsert: [good, hijack], remove: [] });
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(1); // only the belonging new row asks
+    // The held re-read has not landed yet, so a raw list.find overlay would already have overwritten leader here.
+    expect(conversation("leader")).toMatchObject({ machine_id: "hub", title: "leader" });
+    release();
+    await settle();
+    await settle();
+    await settle();
+    expect(conversation("leader")).toMatchObject({ machine_id: "hub", title: "leader" });
+
+    // A row missing its own machine_id is stamped with the push envelope's machine before membership. The gate is
+    // opened by the listed belonging row, so wrongly admitting the unstamped stranger would add one /assistant read.
+    const readsBefore = assistantReads;
+    const stranger = row("unstamped-stranger", { machine_id: "", assistant: true });
+    Socket.last.push({ type: "sessions_delta", machine_id: "laptop", upsert: [listedGood, stranger], remove: [] });
+    await settle();
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(readsBefore);
+    expect(conversation("leader")).toMatchObject({ machine_id: "hub", title: "leader" });
+  });
+});
+
+// #31841: a conversation the assistant opens with conversation_new can reach the hub's list without any list row of it
+// reaching the page (the list's rows are its only other way in, #10190, and that way stops after three reads, takes only
+// the assistant's own computer's rows, …). The hub's sidebar total counts it at once: a total above the chats the page
+// holds says one is missing, and the page reads the assistant again, once for that total.
+describe("a total above the chats the page holds reads them again (#31841)", () => {
+  const spawned = (extra: Partial<Session> = {}) => row("spawned", { assistant: true, origin: "spawned", origin_ref: "leader", updated_at: "2026-11-16T05:02:00Z", ...extra });
+  const total = (count: number) => Socket.last.push({ type: "assistant_settings", manager: "assistant", sidebar: { unarchived_chat_count: count } });
+  // the hub's answer carries its manager and the total it counts from the chats it lists
+  const answers = (count: number) => { answerExtra = { manager: "assistant", sidebar: { unarchived_chat_count: count } }; };
+  beforeEach(() => answers(2));
+
+  it("a conversation_new conversation no list row brought comes into Recent and the forward picker's chats", async () => {
+    await connectAndSettle();
+    expect(recent()).toEqual(["leader"]);
+    conversations = [...conversations, spawned()];
+    answers(3);
+    total(3); // main, leader and the new one
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(1);
+    expect(recent()).toEqual(["spawned", "leader"]);
+    expect(conversation("spawned")).toMatchObject({ origin: "spawned", origin_ref: "leader" });
+    expect(getState().assistant?.sidebar?.unarchived_chat_count).toBe(3);
+    // the same total again (a reconnect's resend) and one the held chats already cover read nothing
+    total(3);
+    total(2);
+    await settle();
+    expect(assistantReads).toBe(1);
+  });
+
+  it("reads once for a total the answer still falls short of, and again only for a new total", async () => {
+    await connectAndSettle();
+    total(3); // the hub counts a chat its next answer does not list yet
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(1);
+    expect(recent()).toEqual(["leader"]);
+    total(3);
+    await settle();
+    expect(assistantReads).toBe(1);
+    conversations = [...conversations, spawned(), spawned({ session_id: "spawned-2" })];
+    answers(4);
+    total(4);
+    await settle();
+    await settle();
+    expect(assistantReads).toBe(2);
+    expect(new Set(recent())).toEqual(new Set(["spawned", "spawned-2", "leader"]));
+  });
+
+  it("counts the held chats as the hub counts them: each once, not archived, an aside, a space's or another manager's", async () => {
+    conversations = [working("main"), working("leader"), working("leader"), working("old", { archived: true }), working("side", { origin: "aside" }),
+      working("health", { space: "health" }), working("theirs", { manager: "other" }), working("intro", { agent_introduced: true })];
+    await connectAndSettle();
+    answers(3);
+    total(2);
+    await settle();
+    expect(assistantReads).toBe(0);
+    total(3);
+    await settle();
     await settle();
     expect(assistantReads).toBe(1);
   });

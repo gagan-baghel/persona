@@ -25,8 +25,34 @@ type modelProfileSwitch struct {
 // ModelProfileApproval is a dry-run's exact display and expected catalog
 // revision. A non-nil preview makes the locked switch/rollback plan read-only.
 type ModelProfileApproval struct {
-	Revision int64  `json:"-"`
-	Display  string `json:"-"`
+	Revision       int64  `json:"-"`
+	Display        string `json:"-"`
+	digest, active string
+}
+
+func (a ModelProfileApproval) Digest() string { return a.digest }
+func (a ModelProfileApproval) Active() string { return a.active }
+
+// A preview records the proposal. A confirmed switch checks the same plan it will commit.
+type profileSwitchCheck struct {
+	preview  *ModelProfileApproval
+	approved *ModelProfileApproval
+}
+
+func (check profileSwitchCheck) verify(live modelEvaluator, state ModelProfileState, revision int64, display string, purposes map[string]assistantwire.ModelBinding, launchers map[string]LauncherModels) error {
+	basis, err := live.profileBindingDigest(purposes, launchers)
+	if err != nil {
+		return err
+	}
+	fresh := ModelProfileApproval{Revision: revision, Display: display, digest: bindingDigest(state.RoleRevision, basis)}
+	if check.preview != nil {
+		*check.preview = fresh
+		return nil
+	}
+	if fresh != *check.approved {
+		return fmt.Errorf("the model profile changed after the batch card was shown: %w: %w", approvalops.ErrStale, ErrModelProfileConflict)
+	}
+	return nil
 }
 
 type modelProfileDisplayChange struct {
@@ -41,7 +67,7 @@ type modelProfileDisplayChange struct {
 // that changes nothing keeps the rollback as it was.
 func (c *Component) ApplyModelProfile(ctx context.Context, id string, by ProfileActor) (modelProfileSwitch, error) {
 	c.models.Mu.Lock()
-	sw, pushed, err := c.applyModelProfileLocked(ctx, id, by)
+	sw, pushed, err := c.modelProfileSwitchLocked(ctx, id, by, nil)
 	c.models.Mu.Unlock()
 	if err == nil && (sw.From != sw.To || len(sw.Changed) > 0) {
 		c.modelProfileSwitched(ctx, sw, pushed)
@@ -49,17 +75,11 @@ func (c *Component) ApplyModelProfile(ctx context.Context, id string, by Profile
 	return sw, err
 }
 
-func (c *Component) applyModelProfileLocked(ctx context.Context, id string, by ProfileActor) (modelProfileSwitch, bool, error) {
-	return c.modelProfileSwitchLocked(ctx, id, by, nil)
-}
-
-func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by ProfileActor, preview *ModelProfileApproval) (modelProfileSwitch, bool, error) {
+func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by ProfileActor, check *profileSwitchCheck) (modelProfileSwitch, bool, error) {
+	ctx = c.freshModelRead(ctx)
 	ps, err := c.ModelProfilesLocked(ctx)
 	if err != nil {
 		return modelProfileSwitch{}, false, err
-	}
-	if preview != nil {
-		preview.Revision = ps.Revision
 	}
 	i := slices.IndexFunc(ps.Profiles, func(p ModelProfile) bool { return p.ID == id })
 	if i < 0 {
@@ -138,7 +158,7 @@ func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by 
 			return sw, false, err
 		}
 		image.Purposes[cat] = before
-		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool}
+		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool, Candidates: r.Candidates}
 		sw.Changed = append(sw.Changed, cat)
 	}
 	for _, l := range stored {
@@ -148,16 +168,14 @@ func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by 
 	}
 	launcherChanges := profileLauncherChangeImage(stored, snapshot, p.Launchers, image.Launchers, now)
 	sw.Changed = append(sw.Changed, launcherChanges...)
-	if len(sw.Changed) == 0 && state.Active == id {
-		// Already in use: keep the rollback from the switch that got here.
-		if preview != nil {
-			preview.Display = modelProfileApprovalDisplay("switch", "", sw, image, p.Purposes, snapshot)
-			return sw, false, nil
+	if check != nil {
+		display := modelProfileApprovalDisplay("switch", "", sw, image, p.Purposes, snapshot)
+		err := check.verify(live, state, ps.Revision, display, p.Purposes, p.Launchers)
+		if err != nil || check.preview != nil {
+			return sw, false, err
 		}
-		return sw, false, nil
 	}
-	if preview != nil {
-		preview.Display = modelProfileApprovalDisplay("switch", "", sw, image, p.Purposes, snapshot)
+	if len(sw.Changed) == 0 && state.Active == id {
 		return sw, false, nil
 	}
 	if len(launcherChanges) > 0 {
@@ -185,7 +203,7 @@ func (c *Component) RollbackModelProfile(ctx context.Context, by ProfileActor) (
 // rollback points so the configuration matches the state before targetID's switch.
 func (c *Component) rollbackModelProfileTo(ctx context.Context, targetID string, by ProfileActor) (modelProfileSwitch, error) {
 	c.models.Mu.Lock()
-	sw, pushed, err := c.rollbackModelProfileLocked(ctx, targetID, by)
+	sw, pushed, err := c.modelProfileRollbackLocked(ctx, targetID, by, nil)
 	c.models.Mu.Unlock()
 	if err == nil && (sw.From != sw.To || len(sw.Changed) > 0) {
 		c.modelProfileSwitched(ctx, sw, pushed)
@@ -193,18 +211,8 @@ func (c *Component) rollbackModelProfileTo(ctx context.Context, targetID string,
 	return sw, err
 }
 
-func (c *Component) rollbackModelProfileLocked(ctx context.Context, targetID string, by ProfileActor) (modelProfileSwitch, bool, error) {
-	return c.modelProfileRollbackLocked(ctx, targetID, by, nil)
-}
-
-func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID string, by ProfileActor, preview *ModelProfileApproval) (modelProfileSwitch, bool, error) {
-	if preview != nil {
-		ps, err := c.ModelProfilesLocked(ctx)
-		if err != nil {
-			return modelProfileSwitch{}, false, err
-		}
-		preview.Revision = ps.Revision
-	}
+func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID string, by ProfileActor, check *profileSwitchCheck) (modelProfileSwitch, bool, error) {
+	ctx = c.freshModelRead(ctx)
 	state, err := c.ReadModelProfileState(ctx)
 	if err != nil {
 		return modelProfileSwitch{}, false, err
@@ -270,7 +278,7 @@ func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID str
 			continue
 		}
 		undo.Purposes[cat] = liveNormalized
-		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool}
+		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool, Candidates: r.Candidates}
 		sw.Changed = append(sw.Changed, cat)
 	}
 	launcherChanges := profileLauncherChangeImage(stored, snapshot, prev.Launchers, undo.Launchers, now)
@@ -278,9 +286,16 @@ func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID str
 	if len(launcherChanges) > 0 {
 		writes[LaunchersManagedKey] = persistedLaunchers(snapshot)
 	}
-	if preview != nil {
-		preview.Display = modelProfileApprovalDisplay("rollback", rollbackEntryID(stack[idx]), sw, undo, prev.Purposes, snapshot)
-		return sw, false, nil
+	if check != nil {
+		ps, err := c.ModelProfilesLocked(ctx)
+		if err != nil {
+			return sw, false, err
+		}
+		display := modelProfileApprovalDisplay("rollback", rollbackEntryID(stack[idx]), sw, undo, prev.Purposes, snapshot)
+		err = check.verify(live, state, ps.Revision, display, prev.Purposes, prev.Launchers)
+		if err != nil || check.preview != nil {
+			return sw, false, err
+		}
 	}
 	if len(sw.Changed) == 0 && state.Active == prev.Profile {
 		return sw, false, nil
@@ -386,7 +401,7 @@ func (c *Component) PrepareModelProfileSwitch(ctx context.Context, id string) (M
 		return approval, fmt.Errorf("id is required; use model_profiles_list")
 	}
 	c.models.Mu.Lock()
-	_, _, err := c.modelProfileSwitchLocked(ctx, id, ProfileActor{Kind: "assistant"}, &approval)
+	_, _, err := c.modelProfileSwitchLocked(ctx, id, ProfileActor{Kind: "assistant"}, &profileSwitchCheck{preview: &approval})
 	c.models.Mu.Unlock()
 	return approval, err
 }
@@ -394,29 +409,18 @@ func (c *Component) PrepareModelProfileSwitch(ctx context.Context, id string) (M
 func (c *Component) PrepareModelProfileRollback(ctx context.Context) (ModelProfileApproval, error) {
 	var approval ModelProfileApproval
 	c.models.Mu.Lock()
-	_, _, err := c.modelProfileRollbackLocked(ctx, "", ProfileActor{Kind: "assistant"}, &approval)
+	_, _, err := c.modelProfileRollbackLocked(ctx, "", ProfileActor{Kind: "assistant"}, &profileSwitchCheck{preview: &approval})
 	c.models.Mu.Unlock()
 	return approval, err
 }
 
-// modelProfileApprovalMatches: the approval prepared now is the one the owner's batch card showed, its revision and
-// display.
-func modelProfileApprovalMatches(fresh ModelProfileApproval, revision *int64, display string) bool {
-	return revision != nil && fresh.Revision == *revision && display != "" && fresh.Display == display
-}
-
-func (c *Component) ApplyApprovedModelProfileSwitch(ctx context.Context, id string, by ProfileActor, revision *int64, display string) (modelProfileSwitch, error) {
+func (c *Component) ApplyApprovedModelProfileSwitch(ctx context.Context, id string, by ProfileActor, revision *int64, display, digest string) (modelProfileSwitch, error) {
+	if revision == nil {
+		return modelProfileSwitch{}, approvalops.ErrStale
+	}
+	check := &profileSwitchCheck{approved: &ModelProfileApproval{Revision: *revision, Display: display, digest: digest}}
 	c.models.Mu.Lock()
-	var fresh ModelProfileApproval
-	_, _, err := c.modelProfileSwitchLocked(ctx, id, by, &fresh)
-	if err == nil && !modelProfileApprovalMatches(fresh, revision, display) {
-		err = fmt.Errorf("the model profile switch changed after the batch card was shown: %w", approvalops.ErrStale)
-	}
-	var sw modelProfileSwitch
-	pushed := false
-	if err == nil {
-		sw, pushed, err = c.applyModelProfileLocked(ctx, id, by)
-	}
+	sw, pushed, err := c.modelProfileSwitchLocked(ctx, id, by, check)
 	c.models.Mu.Unlock()
 	if err == nil && (sw.From != sw.To || len(sw.Changed) > 0) {
 		c.modelProfileSwitched(ctx, sw, pushed)
@@ -424,18 +428,13 @@ func (c *Component) ApplyApprovedModelProfileSwitch(ctx context.Context, id stri
 	return sw, err
 }
 
-func (c *Component) ApplyApprovedModelProfileRollback(ctx context.Context, by ProfileActor, revision *int64, display string) (modelProfileSwitch, error) {
+func (c *Component) ApplyApprovedModelProfileRollback(ctx context.Context, by ProfileActor, revision *int64, display, digest string) (modelProfileSwitch, error) {
+	if revision == nil {
+		return modelProfileSwitch{}, approvalops.ErrStale
+	}
+	check := &profileSwitchCheck{approved: &ModelProfileApproval{Revision: *revision, Display: display, digest: digest}}
 	c.models.Mu.Lock()
-	var fresh ModelProfileApproval
-	_, _, err := c.modelProfileRollbackLocked(ctx, "", by, &fresh)
-	if err == nil && !modelProfileApprovalMatches(fresh, revision, display) {
-		err = fmt.Errorf("the model profile rollback changed after the batch card was shown: %w", approvalops.ErrStale)
-	}
-	var sw modelProfileSwitch
-	pushed := false
-	if err == nil {
-		sw, pushed, err = c.rollbackModelProfileLocked(ctx, "", by)
-	}
+	sw, pushed, err := c.modelProfileRollbackLocked(ctx, "", by, check)
 	c.models.Mu.Unlock()
 	if err == nil && (sw.From != sw.To || len(sw.Changed) > 0) {
 		c.modelProfileSwitched(ctx, sw, pushed)

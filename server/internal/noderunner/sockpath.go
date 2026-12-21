@@ -107,13 +107,11 @@ func recordedRunnerRoot(dataDir, conv string, bases []string, tempBase string) (
 		if err := os.MkdirAll(base, 0700); err != nil {
 			continue
 		}
-		if err := os.Mkdir(candidate, 0700); err == nil {
-			if err := privatePath(candidate, true); err != nil {
-				_ = os.Remove(candidate)
-				return "", err
-			}
+		ok, err := claimMirror(candidate, privateRoot)
+		if err != nil {
+			return "", err
 		}
-		if privateRoot(candidate) {
+		if ok {
 			root = candidate
 			break
 		}
@@ -140,6 +138,27 @@ func recordedRunnerRoot(dataDir, conv string, bases []string, tempBase string) (
 	}
 	err = writePrivate(rootRecord(dataDir), []byte(root))
 	return root, err
+}
+
+// claimMirror makes candidate private when this call creates it and reports whether private accepts it. A directory
+// this call made but cannot use is removed again, so a refused attempt leaves no unused pr-<hash> behind: on Windows
+// the owner check still refuses a directory privatePath protected when new objects are owned by a group rather than
+// the user, as an elevated administrator's are under the Administrators-group owner policy.
+func claimMirror(candidate string, private func(string) bool) (bool, error) {
+	made := os.Mkdir(candidate, 0700) == nil
+	if made {
+		if err := privatePath(candidate, true); err != nil {
+			_ = os.Remove(candidate)
+			return false, err
+		}
+	}
+	if private(candidate) {
+		return true, nil
+	}
+	if made {
+		_ = os.Remove(candidate)
+	}
+	return false, nil
 }
 
 // Scans include the recorded root without creating anything, plus the pre-record layout for rolling upgrades.

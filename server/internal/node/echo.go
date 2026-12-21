@@ -8,11 +8,12 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/echomatch"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -24,6 +25,7 @@ import (
 // the client_msg_id, in pushes and pages alike. The hub keeps what the node expects and found (sent_messages.echo,
 // told with session.echo) and hands it back to a node that started again (session.echoes): the link outlives the node
 // process, and a message the node was still waiting for is found after the restart too.
+// A session.start input uses the same matching protocol without claiming a send (session_start_echoes).
 //
 // A session's items can come from somewhere else than when the message was sent (#8358). A runtime's session reads its
 // runtime's own items until its row names a Claude transcript here (a new session before its first turn, a takeover
@@ -42,10 +44,11 @@ type echoRecord struct {
 	Literal     string               `json:"literal,omitempty"` // its raw start when clipping a text-only send left Text empty
 	Images      int                  `json:"images,omitempty"`
 	SentAt      time.Time            `json:"sent_at"`
-	AfterSeq    int                  `json:"after_seq"`          // the session's last item before it was typed (counted in In)
-	Line        string               `json:"line,omitempty"`     // the line found: its items' id before "#" (one of In's)
-	History     string               `json:"history,omitempty"`  // the transcript version AfterSeq counts in
-	Accepted    bool                 `json:"accepted,omitempty"` // acknowledged by the send path, including queued input
+	AfterSeq    int                  `json:"after_seq"`               // the session's last item before it was typed (counted in In)
+	Line        string               `json:"line,omitempty"`          // the line found: its items' id before "#" (one of In's)
+	History     string               `json:"history,omitempty"`       // the transcript version AfterSeq counts in
+	Accepted    bool                 `json:"accepted,omitempty"`      // acknowledged by the send path, including queued input
+	StartInput  bool                 `json:"session_start,omitempty"` // initial input, independent of send claims
 	// In is where AfterSeq and Line count: echoInTranscript or echoInRuntime. A record sent after nothing (a start's
 	// first message) or handed back by a hub from before #8358 has none: it is looked for and tagged wherever the
 	// items come from, as before, and counts where it is found from then on.
@@ -59,7 +62,9 @@ type echoRecord struct {
 	// which marks the message again without another look.
 	Withdrawn time.Time `json:"withdrawn,omitzero"`
 	// scanned: lines through this seq were looked at for it and did not fit (a line stays as it was parsed).
-	scanned int
+	scanned     int
+	ownerSerial int
+	ownerGen    uint64
 }
 
 // Where a session's items come from (echoRecord.In).
@@ -72,7 +77,7 @@ const (
 // is one of a runtime's own items, which stood in for the transcript before it was named or written. A line found in
 // the transcript stays its line (above), and one sent too long ago to be found again keeps what it has.
 func (r *echoRecord) movesTo(in string) bool {
-	return r.In != "" && r.In != in && (r.Line == "" || r.In == echoInRuntime) && time.Since(r.SentAt) <= echoWithin
+	return r.Withdrawn.IsZero() && r.In != "" && r.In != in && (r.Line == "" || r.In == echoInRuntime) && time.Since(r.SentAt) <= echoWithin
 }
 
 // foundIn: r's line is one of the items from in (one with no In: wherever it was found).
@@ -82,10 +87,10 @@ func (r *echoRecord) foundIn(in string) bool {
 
 const (
 	// echoTextLen: what a record keeps of the text; all retained words participate in matching.
-	echoTextLen = 200
+	echoTextLen = echomatch.TextLen
 	// echoPrefix: the minimum shared prefix for a clipped record or page (the page cuts long texts,
 	// Claude Code turns pictures into chips). Every available word must agree; shorter sends match in full.
-	echoPrefix = 12
+	echoPrefix = echomatch.Prefix
 	// echoWithin: a line written later than this after the send is not its copy (Codex writes a message sent mid-turn
 	// when the turn ends); the record stops being looked for.
 	echoWithin = 2 * time.Hour
@@ -99,8 +104,17 @@ const (
 )
 
 type echoLog struct {
-	mu   sync.Mutex
-	recs map[string][]*echoRecord // session id -> records in the order sent
+	mu     sync.Mutex
+	recs   map[string][]*echoRecord // session id (or scoped runtime key) -> records in the order sent
+	minGen map[int]uint64
+}
+
+func (l *echoLog) purgeConn(serial int, minGen uint64) {
+	l.mu.Lock()
+	runtimeextras.PurgeOwnedSlices(l.recs, &l.minGen, serial, minGen, func(r *echoRecord, cut uint64) bool {
+		return r.In == echoInRuntime && r.ownerSerial == serial && r.ownerGen < cut
+	})
+	l.mu.Unlock()
 }
 
 // clip bounds what a record keeps. A text-only send made entirely of markup that echoClip treats as context keeps
@@ -120,22 +134,57 @@ func (r *echoRecord) clip() {
 	}
 }
 
+func (r *echoRecord) ownedBy(serial int, gen uint64) bool {
+	return serial == 0 || r.ownerSerial == 0 || (r.ownerSerial == serial && r.ownerGen == gen)
+}
+
+func (n *Node) runtimeEchoOrigin(id string) (key string, serial int, gen uint64, isRuntime bool) {
+	if n.runtimes != nil && n.runtimeTranscript(id) == "" {
+		if h, g, ok := n.runtimes.ownerConnGen(id); ok {
+			return n.runtimeTrackKey(h, g, id), h.serial, g, true
+		}
+		if h, g, _, ok := n.runtimes.belongsGen(id); ok && h != nil {
+			return n.runtimeTrackKey(h, g, id), h.serial, g, true
+		}
+	}
+	return id, 0, 0, false
+}
+
+func (r echoRecord) recordStart(n *Node, id, text string) {
+	r.SessionID, r.Text, r.StartInput = id, text, true
+	key, serial, gen, ok := n.runtimeEchoOrigin(id)
+	if ok {
+		r.In, r.AfterSeq, r.ownerSerial, r.ownerGen = echoInRuntime, 0, serial, gen
+	}
+	if n.echoes.expectKey(key, r) {
+		n.notifyEcho(r)
+	}
+}
+
 // expect records a send to tie; false when it was known already (a record handed back by the hub).
-func (l *echoLog) expect(r echoRecord) bool {
-	if r.SessionID == "" || r.ClientMsgID == "" {
+func (l *echoLog) expect(r echoRecord) bool { return l.expectKey(r.SessionID, r) }
+
+func (l *echoLog) expectKey(key string, r echoRecord) bool {
+	if key == "" || r.SessionID == "" || r.ClientMsgID == "" {
 		return false
 	}
 	r.clip()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if runtimeextras.ScopeStale(key, l.minGen) || (r.ownerSerial > 0 && r.ownerGen < l.minGen[r.ownerSerial]) {
+		return false
+	}
 	if l.recs == nil {
 		l.recs = map[string][]*echoRecord{}
 	}
-	list := l.recs[r.SessionID]
+	list := l.recs[key]
 	for _, o := range list {
-		if o.ClientMsgID == r.ClientMsgID {
+		if o.ClientMsgID == r.ClientMsgID && o.ownedBy(r.ownerSerial, r.ownerGen) {
 			if o.Line == "" && r.Line != "" {
-				o.Line, o.In, o.Parts = r.Line, r.In, r.Parts
+				o.Line, o.In, o.Parts, o.Withdrawn = r.Line, r.In, r.Parts, r.Withdrawn
+			}
+			if o.Withdrawn.IsZero() && !r.Withdrawn.IsZero() && (o.Line == "" || r.Line != "") {
+				o.Withdrawn = r.Withdrawn
 			}
 			if o.SentAt.Equal(r.SentAt) {
 				o.Accepted = o.Accepted || r.Accepted
@@ -150,24 +199,31 @@ func (l *echoLog) expect(r echoRecord) bool {
 	if len(list) > echoPerSession {
 		list = list[len(list)-echoPerSession:]
 	}
-	l.recs[r.SessionID] = list
+	l.recs[key] = list
 	return true
 }
 
 // retry replaces the checked attempt with the new send's baseline. A match made since the check wins over retry.
 func (l *echoLog) retry(previous, next echoRecord) proto.SessionEchoState {
+	return l.retryKey(previous.SessionID, previous, next)
+}
+
+func (l *echoLog) retryKey(key string, previous, next echoRecord) proto.SessionEchoState {
 	next.clip()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	list := l.recs[previous.SessionID]
+	if runtimeextras.ScopeStale(key, l.minGen) || (next.ownerSerial > 0 && next.ownerGen < l.minGen[next.ownerSerial]) {
+		return proto.EchoUnknown
+	}
+	list := l.recs[key]
 	for i, r := range list {
-		if r.ClientMsgID != previous.ClientMsgID {
+		if r.ClientMsgID != previous.ClientMsgID || !r.ownedBy(next.ownerSerial, next.ownerGen) {
 			continue
 		}
 		if r.Line != "" {
 			return proto.EchoSeen
 		}
-		if r.Accepted || !r.SentAt.Equal(previous.SentAt) || time.Since(r.SentAt) > echoWithin || next.History != r.History {
+		if r.StartInput || r.Accepted || !r.Withdrawn.IsZero() || !r.SentAt.Equal(previous.SentAt) || time.Since(r.SentAt) > echoWithin || next.History != r.History {
 			break
 		}
 		copy(list[i:], list[i+1:])
@@ -177,11 +233,11 @@ func (l *echoLog) retry(previous, next echoRecord) proto.SessionEchoState {
 	return proto.EchoUnknown
 }
 
-func (l *echoLog) accept(id, clientMsgID string) {
+func (l *echoLog) acceptOwned(id string, serial int, gen uint64, clientMsgID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, r := range l.recs[id] {
-		if r.ClientMsgID == clientMsgID {
+		if r.ClientMsgID == clientMsgID && r.ownedBy(serial, gen) {
 			r.Accepted = true
 			return
 		}
@@ -190,10 +246,17 @@ func (l *echoLog) accept(id, clientMsgID string) {
 
 // record is the session's record of clientMsgID as it is now.
 func (l *echoLog) record(id, clientMsgID string) (echoRecord, bool) {
+	return l.recordOwned(id, 0, 0, clientMsgID)
+}
+
+func (l *echoLog) recordOwned(id string, serial int, gen uint64, clientMsgID string) (echoRecord, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if runtimeextras.ScopeStale(id, l.minGen) || (serial > 0 && gen < l.minGen[serial]) {
+		return echoRecord{}, false
+	}
 	for _, r := range l.recs[id] {
-		if r.ClientMsgID == clientMsgID {
+		if r.ClientMsgID == clientMsgID && r.ownedBy(serial, gen) {
 			return *r, true
 		}
 	}
@@ -228,11 +291,70 @@ func (l *echoLog) markWithdrawn(id, line string, at time.Time) (echoRecord, bool
 	return echoRecord{}, false
 }
 
-// forget drops the record of a send that did not reach the pane.
-func (l *echoLog) forget(id, clientMsgID string) {
+// markQueuedWithdrawn marks an unmatched queued send as withdrawn before entering the transcript (#32509).
+// Returns marked=true if newly withdrawn and matchedLine=true if the send already matched a transcript line.
+func (l *echoLog) markQueuedWithdrawn(id, clientMsgID string, at time.Time) (rec echoRecord, marked, matchedLine bool) {
+	if id == "" || clientMsgID == "" {
+		return echoRecord{}, false, false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.recs[id] = slices.DeleteFunc(l.recs[id], func(r *echoRecord) bool { return r.ClientMsgID == clientMsgID })
+	for _, r := range l.recs[id] {
+		if r.ClientMsgID != clientMsgID {
+			continue
+		}
+		if r.Line != "" {
+			return *r, false, true
+		}
+		if !r.Withdrawn.IsZero() {
+			return *r, false, false
+		}
+		r.Withdrawn = at
+		return *r, true, false
+	}
+	return echoRecord{}, false, false
+}
+
+// hasExpected reports whether clientMsgID is an unmatched, non-withdrawn send Persona still expects.
+func (l *echoLog) hasExpected(id, clientMsgID string) bool {
+	if id == "" || clientMsgID == "" {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, r := range l.recs[id] {
+		if r.ClientMsgID == clientMsgID {
+			return r.Line == "" && r.Withdrawn.IsZero() && time.Since(r.SentAt) <= echoWithin
+		}
+	}
+	return false
+}
+
+// withdrawnQueuedMap returns recent unmatched client_msg_ids marked withdrawn for session id.
+func (l *echoLog) withdrawnQueuedMap(id string, now time.Time, maxAge time.Duration) map[string]time.Time {
+	if id == "" {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out map[string]time.Time
+	for _, r := range l.recs[id] {
+		if r.Line != "" || r.Withdrawn.IsZero() || (maxAge > 0 && now.Sub(r.Withdrawn) > maxAge) {
+			continue
+		}
+		if out == nil {
+			out = map[string]time.Time{}
+		}
+		out[r.ClientMsgID] = r.Withdrawn
+	}
+	return out
+}
+
+func (l *echoLog) forget(id, clientMsgID string) { l.forgetOwned(id, 0, 0, clientMsgID) }
+func (l *echoLog) forgetOwned(id string, serial int, gen uint64, clientMsgID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs[id] = slices.DeleteFunc(l.recs[id], func(r *echoRecord) bool { return r.ClientMsgID == clientMsgID && r.ownedBy(serial, gen) })
 }
 
 // waitingFrom is the seq after which the session's records expected among items from in (echoRecord.In) look for
@@ -260,10 +382,30 @@ func (l *echoLog) waitingFrom(id, in string) (int, bool) {
 // match ties the session's expected records to lines among items (from in, after waitingFrom, in order) and returns
 // the ones found now. Records counted elsewhere are looked for here first (movesTo).
 func (l *echoLog) match(id, in string, items []proto.Item) []echoRecord {
+	return l.matchIfOwned(id, 0, 0, in, items, nil)
+}
+
+func (l *echoLog) matchIfOwned(id string, serial int, gen uint64, in string, items []proto.Item, allow func() bool) []echoRecord {
 	lines := echoLines(items)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	recs := l.recs[id]
+	if runtimeextras.ScopeStale(id, l.minGen) || (serial > 0 && gen < l.minGen[serial]) || (allow != nil && !allow()) {
+		return nil
+	}
+	rawRecs := l.recs[id]
+	var recs []*echoRecord
+	if serial == 0 {
+		recs = rawRecs
+	} else {
+		for _, r := range rawRecs {
+			if r.ownedBy(serial, gen) {
+				recs = append(recs, r)
+			}
+		}
+	}
+	if len(recs) == 0 {
+		return nil
+	}
 	taken := map[string]bool{}
 	for _, r := range recs {
 		if r.movesTo(in) {
@@ -276,20 +418,20 @@ func (l *echoLog) match(id, in string, items []proto.Item) []echoRecord {
 	var found []echoRecord
 	// A runtime that tied its own line says so on the item: that is the record's line, and no other's.
 	for _, ln := range lines {
-		for _, it := range ln.items {
+		for _, it := range ln.Items() {
 			if it.ClientMsgID == "" {
 				continue
 			}
-			taken[ln.key] = true
+			taken[ln.Key()] = true
 			for _, r := range recs {
-				if r.ClientMsgID != it.ClientMsgID || r.Line == ln.key {
+				if r.ClientMsgID != it.ClientMsgID || r.Line == ln.Key() {
 					continue
 				}
 				if r.Line != "" && (in != echoInRuntime || !r.foundIn(in) ||
-					slices.ContainsFunc(lines, func(other echoLine) bool { return other.key == r.Line })) {
+					slices.ContainsFunc(lines, func(other echoLine) bool { return other.Key() == r.Line })) {
 					continue
 				}
-				r.Line, r.In, r.Parts = ln.key, in, nil
+				r.Line, r.In, r.Parts, r.Withdrawn = ln.Key(), in, nil, time.Time{}
 				found = append(found, *r)
 			}
 		}
@@ -298,34 +440,40 @@ func (l *echoLog) match(id, in string, items []proto.Item) []echoRecord {
 	if len(items) > 0 {
 		last = items[len(items)-1].Seq
 	}
-	for i, r := range recs {
-		if r.Line != "" || time.Since(r.SentAt) > echoWithin {
-			continue
-		}
-		for _, ln := range lines {
-			if taken[ln.key] || !r.mayBe(ln) {
+	// Active sends match first; unmatched withdrawn sends remain eligible as a fallback so a late Codex rollout
+	// flush repairs a premature withdrawal instead of leaving the ID projected (#32509).
+	for _, withdrawnPass := range []bool{false, true} {
+		for i, r := range recs {
+			if r.Line != "" || r.Withdrawn.IsZero() == withdrawnPass || time.Since(r.SentAt) > echoWithin {
 				continue
 			}
-			// Claude Code writes the messages it queued while a turn ran as one line when the turn ends: each send
-			// takes its own items of it, in the order sent (#14338).
-			if spans := echoSpans(ln, r, recs[i+1:]); len(spans) > 1 {
-				for _, s := range spans {
-					s.rec.Line, s.rec.In, s.rec.Parts = ln.key, in, s.ids
-					found = append(found, *s.rec)
+			for _, ln := range lines {
+				if taken[ln.Key()] || !r.mayBe(ln) {
+					continue
 				}
-				taken[ln.key] = true
-				break
+				// Claude Code writes the messages it queued while a turn ran as one line when the turn ends: each send
+				// takes its own items of it, in the order sent (#14338).
+				if !withdrawnPass {
+					if spans := echoSpans(ln, r, recs[i+1:]); len(spans) > 1 {
+						for _, s := range spans {
+							s.rec.Line, s.rec.In, s.rec.Parts = ln.Key(), in, s.ids
+							found = append(found, *s.rec)
+						}
+						taken[ln.Key()] = true
+						break
+					}
+				}
+				if echoFits(r, ln.Items()) {
+					r.Line, r.In, r.Parts, r.Withdrawn, taken[ln.Key()] = ln.Key(), in, nil, time.Time{}, true
+					found = append(found, *r)
+					break
+				}
 			}
-			if echoFits(r, ln.items) {
-				r.Line, r.In, taken[ln.key] = ln.key, in, true
-				found = append(found, *r)
-				break
+			if r.Line == "" {
+				// Looked at all of these: only later lines can be its copy. A later record may still take one of them
+				// (they are claimed in the order sent), so this only moves its own start.
+				r.scanned = max(r.scanned, last)
 			}
-		}
-		if r.Line == "" {
-			// Looked at all of these: only later lines can be its copy. A later record may still take one of them
-			// (they are claimed in the order sent), so this only moves its own start.
-			r.scanned = max(r.scanned, last)
 		}
 	}
 	return found
@@ -336,75 +484,43 @@ func (l *echoLog) match(id, in string, items []proto.Item) []echoRecord {
 // line it ties lose T3 Code's sender note (transcript/t3code.go), once, as the line is tied: the note says only that
 // a tool sent the message, and the send's record says which (#31309). The transcript keeps it.
 func (l *echoLog) tag(id, in string, items []proto.Item) []proto.Item {
+	return l.tagIfOwned(id, 0, 0, in, items, nil)
+}
+
+func (l *echoLog) tagIfOwned(id string, serial int, gen uint64, in string, items []proto.Item, allow func() bool) []proto.Item {
+	var tags echomatch.Bindings
 	l.mu.Lock()
-	type metadata struct {
-		id     string
-		source *proto.MessageSource
+	if runtimeextras.ScopeStale(id, l.minGen) || (serial > 0 && gen < l.minGen[serial]) || (allow != nil && !allow()) {
+		l.mu.Unlock()
+		return items
 	}
-	var byLine, byItem map[string]metadata
 	for _, r := range l.recs[id] {
-		if !r.foundIn(in) {
-			continue
-		}
-		if byLine == nil {
-			byLine, byItem = map[string]metadata{}, map[string]metadata{}
-		}
-		if len(r.Parts) == 0 {
-			byLine[r.Line] = metadata{r.ClientMsgID, r.Source}
-			continue
-		}
-		for _, part := range r.Parts {
-			byItem[part] = metadata{r.ClientMsgID, r.Source}
+		if r.ownedBy(serial, gen) && r.foundIn(in) {
+			tags.Bind(r.Line, r.Parts, r.ClientMsgID, r.Source, r.StartInput)
 		}
 	}
 	l.mu.Unlock()
-	if byLine == nil {
-		return items
-	}
-	var out []proto.Item
-	for i, it := range items {
-		r, ok := byItem[it.ID]
-		if !ok {
-			r, ok = byLine[echoLineKey(it.ID)]
-		}
-		if !ok {
-			continue
-		}
-		source := it.Source
-		if it.Role == "user" && r.source != nil && (source == nil || *source != *r.source) {
-			source = r.source
-		}
-		text := it.Text
-		if it.ClientMsgID != r.id && it.Role == "user" && it.Kind == proto.KindText {
-			text, _ = transcript.CutT3CodeNote(text)
-		}
-		if it.ClientMsgID == r.id && it.Source == source && it.Text == text {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(items)
-		}
-		out[i].ClientMsgID, out[i].Source, out[i].Text = r.id, source, text
-	}
-	if out == nil {
-		return items
-	}
-	return out
+	return tags.Apply(items)
 }
 
-// tagReadOnly applies already-bound echo metadata (identical to tag) and, for user items that
-// already carry an explicit ClientMsgID from the runtime, copies Source from the matching echo
-// record by exact ClientMsgID. It never runs fuzzy text matching, never mutates Line or scanned,
-// and never emits session.echo notifications, making it safe for sparse compact event slices.
+// tagReadOnly applies already-bound echo metadata without mutating Line/scanned or emitting session.echo.
 func (l *echoLog) tagReadOnly(id, in string, items []proto.Item) []proto.Item {
-	items = l.tag(id, in, items)
+	return l.tagReadOnlyOwned(id, 0, 0, in, items)
+}
+
+func (l *echoLog) tagReadOnlyOwned(id string, serial int, gen uint64, in string, items []proto.Item) []proto.Item {
+	items = l.tagIfOwned(id, serial, gen, in, items, nil)
 	if len(items) == 0 {
 		return items
 	}
 	l.mu.Lock()
+	if runtimeextras.ScopeStale(id, l.minGen) || (serial > 0 && gen < l.minGen[serial]) {
+		l.mu.Unlock()
+		return items
+	}
 	var byClientMsgID map[string]*proto.MessageSource
 	for _, r := range l.recs[id] {
-		if r.ClientMsgID != "" && r.Source != nil {
+		if r.ownedBy(serial, gen) && r.ClientMsgID != "" && r.Source != nil {
 			if byClientMsgID == nil {
 				byClientMsgID = make(map[string]*proto.MessageSource)
 			}
@@ -412,248 +528,34 @@ func (l *echoLog) tagReadOnly(id, in string, items []proto.Item) []proto.Item {
 		}
 	}
 	l.mu.Unlock()
-	if byClientMsgID == nil {
-		return items
-	}
-	var out []proto.Item
-	for i, it := range items {
-		if it.Role != "user" || it.ClientMsgID == "" {
-			continue
-		}
-		src := byClientMsgID[it.ClientMsgID]
-		if src == nil || (it.Source != nil && *it.Source == *src) {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(items)
-		}
-		out[i].Source = src
-	}
-	if out == nil {
-		return items
-	}
-	return out
+	return echomatch.ApplyReadOnlySources(items, byClientMsgID)
 }
 
-// echoLine is one transcript line's items as the apps see them.
-type echoLine struct {
-	key   string
-	seq   int
-	ts    time.Time
-	items []proto.Item
+type echoLine = echomatch.Line
+
+func echoLineKey(id string) string            { return echomatch.LineKey(id) }
+func echoLines(items []proto.Item) []echoLine { return echomatch.Lines(items, peerSender) }
+func echoCap(s string) string                 { return echomatch.Cap(s) }
+func echoClip(s string) string                { return echomatch.Clip(s) }
+func stripEchoDecorations(s string) string    { return echomatch.StripDecorations(s) }
+func echoWords(s string) []rune               { return echomatch.Words(s) }
+
+func (r *echoRecord) matchSend() echomatch.Send {
+	return echomatch.NewSend(r.Text, r.Literal, r.Images)
 }
 
-// echoLineKey: the items of one transcript line share the id before "#" (Claude Code's uuid, Codex's item id).
-func echoLineKey(id string) string {
-	if i := strings.LastIndexByte(id, '#'); i >= 0 {
-		return id[:i]
-	}
-	return id
-}
-
-// echoLines groups items into the lines that can be a message's copy: ones with something the user wrote (not
-// another session's message, not a tool's result), or the notice a /compact became. A line's words are read without
-// T3 Code's sender note: T3 Code writes it in front of every message the node sends a thread (transcript/t3code.go),
-// which the sent words never had.
-func echoLines(items []proto.Item) []echoLine {
-	var out []echoLine
-	at := map[string]int{}
-	for _, it := range items {
-		if it.Role == "user" && it.Kind == proto.KindText {
-			it.Text, _ = transcript.CutT3CodeNote(it.Text)
-		}
-		k := echoLineKey(it.ID)
-		i, ok := at[k]
-		if !ok {
-			i = len(out)
-			at[k] = i
-			out = append(out, echoLine{key: k, seq: it.Seq, ts: it.TS})
-		}
-		out[i].items = append(out[i].items, it)
-	}
-	return slices.DeleteFunc(out, func(ln echoLine) bool {
-		for _, it := range ln.items {
-			// Another session's message is not the user's send — except one signed peerSender: the node's own send
-			// through a claude's peer inbox (claudepeer.go), which the session writes as a peer's message.
-			if it.From != "" && it.From != peerSender || it.Task != nil {
-				return true
-			}
-		}
-		for _, it := range ln.items {
-			if it.Role == "user" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) ||
-				it.Role == "system" && it.Kind == proto.KindNotice && it.Text == transcript.CompactNotice {
-				return false
-			}
-		}
-		return true
-	})
-}
-
-var echoDropped = []*lazyre.Regexp{
-	transcript.ViewErrorsRe,                                  // the assistant's view feedback before the message
-	lazyre.New(`(?s)<system-reminder>.*?</system-reminder>`), // a hook's context on the user's line
-	lazyre.New(`(?s)<attached_images>.*?</attached_images>`),
-	lazyre.New(`<[\\/]*pasted_content[^>]*>`),
-	boxChips, // [Image #1], [Pasted text #2 …]
-}
-
-// echoCap bounds text without changing any of its words.
-func echoCap(s string) string {
-	if rs := []rune(s); len(rs) > echoTextLen {
-		s = string(rs[:echoTextLen])
-	}
-	return s
-}
-
-// echoClip is what a record keeps of a text: without the notes (a cut must not leave half of one), its start.
-func echoClip(s string) string {
-	return echoCap(strings.TrimSpace(stripEchoNotes(s)))
-}
-
-func stripEchoNotes(s string) string {
-	s = transcript.StripSnapshot(transcript.StripInterject(s))
-	for _, re := range echoDropped {
-		s = re.ReplaceAllString(s, "")
-	}
-	return transcript.StripAutomaticPromptContext(s)
-}
-
-// stripEchoDecorations also removes the line the page adds where it cut a long prompt.
-func stripEchoDecorations(s string) string {
-	s = stripEchoNotes(s)
-	if i := strings.LastIndex(s, "\n…（已截断"); i >= 0 {
-		s = s[:i]
-	}
-	return s
-}
-
-func echoWords(s string) []rune {
-	return []rune(strings.Join(strings.Fields(stripEchoDecorations(s)), ""))
-}
-
-// echoRawWords is echoWords without echoDropped: the literal was the user's text, not injected context.
-func echoRawWords(s string) []rune {
-	if i := strings.LastIndex(s, "\n…（已截断"); i >= 0 {
-		s = s[:i]
-	}
-	return []rune(strings.Join(strings.Fields(s), ""))
-}
-
-// echoLiteralFits compares the full raw user text with the usual whitespace normalization. Empty raw text never
-// fits. A line with visible words after context clipping must equal the literal: a raw prefix is not an association.
-// When the line also clips to empty, a full prefix of a literal that reached the record's bound still fits its uncut
-// original.
-func echoLiteralFits(literal string, line []proto.Item) bool {
-	sent := echoRawWords(literal)
-	if len(sent) == 0 {
-		return false
-	}
-	var words, clipped []rune
-	for _, it := range line {
-		if it.Role == "user" && it.Kind == proto.KindText {
-			words = append(words, echoRawWords(it.Text)...)
-			clipped = append(clipped, echoWords(it.Text)...)
-		}
-	}
-	if len(words) == 0 {
-		return false
-	}
-	if string(words) == string(sent) {
-		return true
-	}
-	if len(clipped) != 0 {
-		return false
-	}
-	return len([]rune(literal)) == echoTextLen && len(words) >= len(sent) && string(words[:len(sent)]) == string(sent)
-}
-
-// isCompactSend reports whether s is a /compact slash command (bare or with instructions), without matching
-// unrelated commands that share the prefix (such as /compact-other).
-func isCompactSend(s string) bool {
-	s = transcript.StripInterject(s)
-	for _, re := range echoDropped {
-		s = re.ReplaceAllString(s, "")
-	}
-	f := strings.Fields(s)
-	return len(f) > 0 && f[0] == "/compact"
-}
-
-func echoWordsMatch(words, sent []rune, clipped bool) bool {
-	if !clipped || len(sent) < echoPrefix {
-		return string(words) == string(sent)
-	}
-	// Compare every available word, not only the minimum identifying prefix: quote
-	// headings are shared by distinct comments. A clipped record or page can still
-	// match its longer copy when all of the shorter side agrees.
-	n := min(len(words), len(sent))
-	return n >= echoPrefix && string(words[:n]) == string(sent[:n])
-}
-
-// echoFits: the line's words are what was typed — the same, or for a long text the same start. A message of only
-// pictures fits a line with none; a bare command fits the command with the arguments picked for it; /compact (with or
-// without instructions) fits the notice it became.
 func echoFits(r *echoRecord, line []proto.Item) bool {
-	if r.Literal != "" {
-		return echoLiteralFits(r.Literal, line)
-	}
-	if inert := inertControls(r.Text); inert != r.Text { // a terminal is pasted the inert text (hostPrompt), a runtime the text
-		e := *r
-		e.Text = inert
-		if echoFits(&e, line) {
-			return true
-		}
-	}
-	var words []rune
-	user, notice := false, false
-	clipped := len([]rune(r.Text)) >= echoTextLen
-	first := "" // the line's first word
-	for _, it := range line {
-		switch {
-		case it.Role == "user" && it.Kind == proto.KindText:
-			clipped = clipped || it.FullSize > len(it.Text) || strings.Contains(it.Text, "\n…（已截断")
-			if f := strings.Fields(it.Text); first == "" && len(f) > 0 {
-				first = f[0]
-			}
-			words, user = append(words, echoWords(it.Text)...), true
-		case it.Role == "user" && it.Kind == proto.KindImage:
-			user = true
-		case it.Role == "system" && it.Kind == proto.KindNotice && it.Text == transcript.CompactNotice:
-			notice = true
-		}
-	}
-	sent := echoWords(r.Text)
-	if !user {
-		return notice && isCompactSend(r.Text)
-	}
-	if len(sent) == 0 {
-		return r.Images > 0 && len(words) == 0
-	}
-	if bare := strings.TrimSpace(r.Text); strings.HasPrefix(bare, "/") && !strings.ContainsFunc(bare, unicode.IsSpace) && first == bare {
-		return true // a command picked its arguments in the terminal (/model opens a picker: "/model opus")
-	}
-	if echoWordsMatch(words, sent, clipped) {
-		return true
-	}
-	// Antigravity prepends "/plan " to plain user prompts submitted while in plan mode.
-	if first == "/plan" && !strings.HasPrefix(strings.TrimSpace(r.Text), "/") && strings.HasPrefix(string(words), "/plan") {
-		return echoWordsMatch(words[len("/plan"):], sent, clipped)
-	}
-	return false
+	return echomatch.Fits(r.matchSend(), line, inertControls)
 }
 
 // mayBe: ln was written after r was typed, within the time its copy can come (from echoSlack before the send to
 // echoWithin after it).
 func (r *echoRecord) mayBe(ln echoLine) bool {
-	if ln.seq <= r.AfterSeq || ln.seq <= r.scanned {
+	if ln.Seq() <= r.AfterSeq || ln.Seq() <= r.scanned {
 		return false
 	}
-	return ln.ts.IsZero() || !ln.ts.Before(r.SentAt.Add(-echoSlack)) && !ln.ts.After(r.SentAt.Add(echoWithin))
+	return ln.TS().IsZero() || !ln.TS().Before(r.SentAt.Add(-echoSlack)) && !ln.TS().After(r.SentAt.Add(echoWithin))
 }
-
-const (
-	echoSpanSends = 20  // the most sends one line is split among (Claude Code's queue holds fewer)
-	echoSpanItems = 200 // a line with more items is not split
-)
 
 // echoSpan is one send's part of a line it shares with other sends: the ids of its items.
 type echoSpan struct {
@@ -661,123 +563,37 @@ type echoSpan struct {
 	ids []string
 }
 
-// echoPart is what fitting a send to a run of a line's items reads of one item.
-type echoPart struct {
-	words []rune
-	user  bool // the user's words, or a picture
-	image bool
-	cut   bool // the page cut its text: only its start can be compared
-}
-
 // echoSpans splits ln into the copies of several sends: first, then the sends after it in the order sent that are still
-// expected and can be in ln. When a turn ends, Claude Code writes the messages it queued meanwhile as one user line,
-// each message's blocks one after the other in the order typed (#14338). Each send takes a run of consecutive items whose
-// words and pictures are its own (echoPartFits); the split that ties the most sends and covers every item wins, each
-// run starting as late as it can (a part with no words between two messages, such as the context Persona puts before
-// a message, goes with the message after it). Nil when fewer than two sends fit: the line is one send's, or none's.
+// expected and can be in ln.
 func echoSpans(ln echoLine, first *echoRecord, later []*echoRecord) []echoSpan {
-	n := len(ln.items)
-	if n < 2 || n > echoSpanItems {
+	if len(ln.Items()) < 2 || len(ln.Items()) > echomatch.SpanItems {
 		return nil
 	}
 	recs := []*echoRecord{first}
 	for _, r := range later {
-		if len(recs) == echoSpanSends {
+		if len(recs) == echomatch.SpanSends {
 			break
 		}
-		if r.Line == "" && time.Since(r.SentAt) <= echoWithin && r.mayBe(ln) {
+		if r.Line == "" && r.Withdrawn.IsZero() && time.Since(r.SentAt) <= echoWithin && r.mayBe(ln) {
 			recs = append(recs, r)
 		}
 	}
 	if len(recs) < 2 {
 		return nil
 	}
-	parts := make([]echoPart, n)
-	for i, it := range ln.items {
-		switch {
-		case it.Role == "user" && it.Kind == proto.KindText:
-			parts[i] = echoPart{words: echoWords(it.Text), user: true, cut: it.FullSize > 0}
-		case it.Role == "user" && it.Kind == proto.KindImage:
-			parts[i] = echoPart{user: true, image: true}
-		}
+	sends := make([]echomatch.Send, len(recs))
+	for i, r := range recs {
+		sends[i] = r.matchSend()
 	}
-	sent, whole := make([][]rune, len(recs)), make([]bool, len(recs))
-	for k, r := range recs {
-		sent[k] = echoWords(r.Text)
-		// markup only, a bare command, controls typed inert: echoFits knows how their copies read
-		whole[k] = r.Literal != "" || strings.HasPrefix(strings.TrimSpace(r.Text), "/") || inertControls(r.Text) != r.Text
-	}
-	// start[k][e]: where the k-th send's run starts when the first k sends cover the line's first e items; -1 when
-	// they cannot. The earliest start is kept, so that read back from the end each run starts as late as it can.
-	start := make([][]int, len(recs)+1)
-	for k := range start {
-		start[k] = slices.Repeat([]int{-1}, n+1)
-	}
-	start[0][0] = 0
-	most := 0
-	for k := 1; k <= len(recs); k++ {
-		reached := false
-		for p := 0; p < n; p++ {
-			if start[k-1][p] < 0 {
-				continue
-			}
-			for e := p + 1; e <= n; e++ {
-				if start[k][e] < 0 && echoPartFits(recs[k-1], sent[k-1], whole[k-1], parts[p:e], ln.items[p:e]) {
-					start[k][e], reached = p, true
-				}
-			}
-		}
-		if !reached {
-			break
-		}
-		if start[k][n] >= 0 {
-			most = k
-		}
-	}
-	if most < 2 {
+	idRuns := echomatch.SplitSpans(ln.Items(), sends, inertControls)
+	if len(idRuns) < 2 {
 		return nil
 	}
-	spans := make([]echoSpan, most)
-	for k, e := most, n; k > 0; k-- {
-		p := start[k][e]
-		var ids []string
-		for _, it := range ln.items[p:e] {
-			if !slices.Contains(ids, it.ID) {
-				ids = append(ids, it.ID)
-			}
-		}
-		spans[k-1] = echoSpan{rec: recs[k-1], ids: ids}
-		e = p
+	spans := make([]echoSpan, len(idRuns))
+	for i, ids := range idRuns {
+		spans[i] = echoSpan{rec: recs[i], ids: ids}
 	}
 	return spans
-}
-
-// echoPartFits: a run of a line's items (parts, read once; sent: r's words) is r's copy in a line it shares with other
-// sends. It has as many pictures as r, and it starts with all of r's words (the next send's words may follow in a run
-// that ends later: the split decides), or only with their start when the page cut the text. A short text must be the
-// same; a send echoFits must read whole (markup only, a bare command, inert controls) is matched as on a line of its own.
-func echoPartFits(r *echoRecord, sent []rune, whole bool, parts []echoPart, items []proto.Item) bool {
-	images, user, cut := 0, false, false
-	var words []rune
-	for _, p := range parts {
-		if p.image {
-			images++
-		}
-		user, cut = user || p.user, cut || p.cut
-		words = append(words, p.words...)
-	}
-	if !user || images != r.Images {
-		return false
-	}
-	switch {
-	case whole || cut:
-		return echoFits(r, items)
-	case len(sent) == 0:
-		return len(words) == 0
-	case len(sent) < echoPrefix:
-		return string(words) == string(sent)
-	}
-	return len(words) >= len(sent) && string(words[:len(sent)]) == string(sent)
 }
 
 // echoAfter is where a session's items end before a send: the seq of the last one, and where it counts
@@ -813,23 +629,31 @@ func (n *Node) sendEchoed(id, clientMsgID, text string, images int, after echoAf
 }
 
 func (n *Node) sendWithEcho(id, clientMsgID, text string, images int, after echoAfter, source *proto.MessageSource, retry *echoRecord, send func() error) error {
+	return n.sendWithEchoKey(id, id, clientMsgID, text, images, after, source, retry, send)
+}
+
+func (n *Node) sendWithEchoKey(storeKey, id, clientMsgID, text string, images int, after echoAfter, source *proto.MessageSource, retry *echoRecord, send func() error) error {
+	return n.sendWithEchoKeyOwned(storeKey, 0, 0, id, clientMsgID, text, images, after, source, retry, send)
+}
+
+func (n *Node) sendWithEchoKeyOwned(storeKey string, ownerSerial int, ownerGen uint64, id, clientMsgID, text string, images int, after echoAfter, source *proto.MessageSource, retry *echoRecord, send func() error) error {
 	if clientMsgID == "" {
 		return send()
 	}
 	if strings.HasPrefix(clientMsgID, "model-retry:") {
-		if r, known := n.echoes.record(id, clientMsgID); known && r.Line != "" {
+		if r, known := n.echoes.recordOwned(storeKey, ownerSerial, ownerGen, clientMsgID); known && r.Line != "" {
 			return nil // a restored transcript receipt proves this continuation arrived
 		}
 	}
 	if retry != nil && source == nil {
 		source = retry.Source
 	}
-	r := echoRecord{SessionID: id, ClientMsgID: clientMsgID, Text: text, Source: source, Images: images, SentAt: time.Now(), AfterSeq: after.seq, In: after.in, History: after.history}
+	r := echoRecord{SessionID: id, ClientMsgID: clientMsgID, Text: text, Source: source, Images: images, SentAt: time.Now(), AfterSeq: after.seq, In: after.in, History: after.history, ownerSerial: ownerSerial, ownerGen: ownerGen}
 	fresh := true
 	if retry == nil {
-		fresh = n.echoes.expect(r)
+		fresh = n.echoes.expectKey(storeKey, r)
 	} else {
-		switch n.echoes.retry(*retry, r) {
+		switch n.echoes.retryKey(storeKey, *retry, r) {
 		case proto.EchoSeen:
 			return nil
 		case proto.EchoKnownUnseen:
@@ -839,25 +663,28 @@ func (n *Node) sendWithEcho(id, clientMsgID, text string, images int, after echo
 	}
 	err := send()
 	if err == nil {
-		n.echoes.accept(id, clientMsgID)
+		n.echoes.acceptOwned(storeKey, ownerSerial, ownerGen, clientMsgID)
 	}
 	if err == nil || fresh && maybeDelivered(err) {
-		if cur, ok := n.echoes.record(id, clientMsgID); ok {
+		if cur, ok := n.echoes.recordOwned(storeKey, ownerSerial, ownerGen, clientMsgID); ok {
 			n.notifyEcho(cur) // found already (a push ran meanwhile): the hub hears the line too
 		}
 	} else if fresh {
-		n.echoes.forget(id, clientMsgID)
+		n.echoes.forgetOwned(storeKey, ownerSerial, ownerGen, clientMsgID)
 	}
 	return err
 }
 
-// expectFirstLine ties a new conversation's first message to its line once the conversation's id is known (a start
-// that did not name it): sent at at, after nothing, the hub told as after a send.
 func (n *Node) expectFirstLine(id, clientMsgID, text string, images int, at time.Time) {
-	if !n.echoes.expect(echoRecord{SessionID: id, ClientMsgID: clientMsgID, Text: text, Images: images, SentAt: at}) {
+	r := echoRecord{SessionID: id, ClientMsgID: clientMsgID, Text: text, Images: images, SentAt: at}
+	key, serial, gen, ok := n.runtimeEchoOrigin(id)
+	if ok {
+		r.In, r.AfterSeq, r.ownerSerial, r.ownerGen = echoInRuntime, 0, serial, gen
+	}
+	if !n.echoes.expectKey(key, r) {
 		return
 	}
-	if cur, ok := n.echoes.record(id, clientMsgID); ok {
+	if cur, ok := n.echoes.recordOwned(key, r.ownerSerial, r.ownerGen, clientMsgID); ok {
 		n.notifyEcho(cur)
 	}
 }
@@ -873,15 +700,19 @@ func (n *Node) notifyEcho(r echoRecord) {
 type echoCheck struct {
 	state    proto.SessionEchoState
 	record   echoRecord
-	previous *sendRecord
+	previous *sessionexec.Receipt
 	after    echoAfter
 }
 
 // checkEcho reads the evidence for a send and checks that its RPC attempt is no longer in flight.
 func (n *Node) checkEcho(ctx context.Context, id, clientMsgID string) echoCheck {
-	check := n.readEcho(ctx, id, clientMsgID)
+	k, s, g, _ := n.runtimeEchoOrigin(id)
+	return n.checkEchoOwned(ctx, id, clientMsgID, k, s, g)
+}
+func (n *Node) checkEchoOwned(ctx context.Context, id, clientMsgID, lookupKey string, serial int, gen uint64) echoCheck {
+	check := n.readEchoOwned(ctx, id, clientMsgID, lookupKey, serial, gen)
 	if check.state == proto.EchoKnownUnseen {
-		previous, canRetry := n.sends.completed(clientMsgID)
+		previous, canRetry := n.execution().Deliveries().Completed(clientMsgID)
 		if !canRetry {
 			return echoCheck{state: proto.EchoUnknown}
 		}
@@ -893,8 +724,12 @@ func (n *Node) checkEcho(ctx context.Context, id, clientMsgID string) echoCheck 
 // readEcho requires a live, idle agent and a complete transcript through a turn that ended after the send before
 // reporting absence. A queued prompt can be written only when the turn ends.
 func (n *Node) readEcho(ctx context.Context, id, clientMsgID string) echoCheck {
+	k, s, g, _ := n.runtimeEchoOrigin(id)
+	return n.readEchoOwned(ctx, id, clientMsgID, k, s, g)
+}
+func (n *Node) readEchoOwned(ctx context.Context, id, clientMsgID, lookupKey string, serial int, gen uint64) echoCheck {
 	unknown := echoCheck{state: proto.EchoUnknown}
-	r, ok := n.echoes.record(id, clientMsgID)
+	r, ok := n.echoes.recordOwned(lookupKey, serial, gen, clientMsgID)
 	if !ok || time.Since(r.SentAt) > echoKeep {
 		return unknown
 	}
@@ -910,12 +745,15 @@ func (n *Node) readEcho(ctx context.Context, id, clientMsgID string) echoCheck {
 	}
 	end := f.End()
 	n.echoed(id, f, nil)
-	current, ok := n.echoes.record(id, clientMsgID)
+	current, ok := n.echoes.recordOwned(lookupKey, serial, gen, clientMsgID)
 	if !ok || !current.SentAt.Equal(r.SentAt) {
 		return unknown
 	}
 	if current.Line != "" {
 		return echoCheck{state: proto.EchoSeen}
+	}
+	if current.StartInput || !current.Withdrawn.IsZero() {
+		return unknown
 	}
 	// Runtime and terminal-only sends can take paths that do not write to this transcript. Commands can succeed
 	// without a user line, and an unmatchable input cannot prove its own absence.
@@ -975,6 +813,9 @@ func (n *Node) echoed(id string, f *transcript.File, items []proto.Item) []proto
 		page, more, _ := f.After(from, 2000)
 		for _, r := range n.echoes.match(id, echoInTranscript, page) {
 			n.notifyEcho(r)
+			if n.codexWithdrawals.ClearWithdrawn(id, r.ClientMsgID) {
+				n.notifySessionsSoon()
+			}
 		}
 		if !more || len(page) == 0 {
 			break
@@ -983,7 +824,7 @@ func (n *Node) echoed(id string, f *transcript.File, items []proto.Item) []proto
 	items = n.echoes.tag(id, echoInTranscript, items)
 	items = n.automaticCompactItems(id, f, items)
 	if f != nil && n.isAssistantSession(id) {
-		items = f.FoldBackgroundPlaceholders(items)
+		items = f.FoldBackgroundPlaceholdersWith(items, func(b []proto.Item) []proto.Item { return n.echoes.tag(id, echoInTranscript, b) })
 	}
 	markTextLang(items) // the reply's language, for the apps (text_lang.go)
 	return items
@@ -996,57 +837,54 @@ func (n *Node) restoreEchoes(list []echoRecord) {
 	}
 }
 
-// known: the session has records (found or expected), so its items are worth looking at.
-func (l *echoLog) known(id string) bool {
+func (l *echoLog) known(id string) bool { return l.knownOwned(id, 0, 0) }
+func (l *echoLog) knownOwned(id string, serial int, gen uint64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.recs[id]) > 0
+	if runtimeextras.ScopeStale(id, l.minGen) || (serial > 0 && gen < l.minGen[serial]) {
+		return false
+	}
+	if serial == 0 {
+		return len(l.recs[id]) > 0
+	}
+	for _, r := range l.recs[id] {
+		if r.ownedBy(serial, gen) {
+			return true
+		}
+	}
+	return false
 }
-
-// A runtime's session (runtimes.go) has no transcript here: its items are tied as they pass, a batch (a push or a
-// page) at a time, and the transcript's end before a send is its latest item. A runtime that knows the line itself
-// may set client_msg_id on its items; that is kept. Before a send the node knows the latest seq only of a session it
-// streams (no extra call to the runtime); otherwise the send's time alone says which lines came after it. Once its
-// row names a transcript here, its records are looked for there again (movesTo).
-
-// echoedRuntimeItems ties and tags a decoded runtime item slice in place (returning a cloned slice when tagged).
 func (n *Node) echoedRuntimeItems(id string, items []proto.Item) ([]proto.Item, bool) {
-	if !n.echoes.known(id) || len(items) == 0 {
+	return n.echoedRuntimeItemsOwned(id, 0, 0, items, nil)
+}
+func (n *Node) echoedRuntimeItemsOwned(id string, serial int, gen uint64, items []proto.Item, allow func() bool) ([]proto.Item, bool) {
+	if !n.echoes.knownOwned(id, serial, gen) || len(items) == 0 {
 		return items, false
 	}
-	for _, r := range n.echoes.match(id, echoInRuntime, items) {
+	matched := n.echoes.matchIfOwned(id, serial, gen, echoInRuntime, items, allow)
+	if allow != nil && !allow() {
+		return items, false
+	}
+	tagged := n.echoes.tagIfOwned(id, serial, gen, echoInRuntime, items, allow)
+	if allow != nil && !allow() {
+		return items, false
+	}
+	for _, r := range matched {
 		n.notifyEcho(r)
 	}
-	tagged := n.echoes.tag(id, echoInRuntime, items)
 	if &tagged[0] == &items[0] {
 		return items, false
 	}
 	return tagged, true
 }
-
-// echoedRaw ties and tags the items under field of a runtime's batch; anything that does not read as one passes as
-// it came.
 func (n *Node) echoedRaw(id string, raw json.RawMessage, field string) json.RawMessage {
-	if !n.echoes.known(id) {
+	return n.echoedRawOwned(id, 0, 0, raw, field, nil)
+}
+func (n *Node) echoedRawOwned(id string, serial int, gen uint64, raw json.RawMessage, field string, allow func() bool) json.RawMessage {
+	if !n.echoes.knownOwned(id, serial, gen) {
 		return raw
 	}
-	var batch map[string]json.RawMessage
-	var items []proto.Item
-	if json.Unmarshal(raw, &batch) != nil || json.Unmarshal(batch[field], &items) != nil || len(items) == 0 {
-		return raw
-	}
-	tagged, changed := n.echoedRuntimeItems(id, items)
-	if !changed {
-		return raw // nothing changed
-	}
-	b, err := json.Marshal(tagged)
-	if err != nil {
-		return raw
-	}
-	batch[field] = b
-	out, err := json.Marshal(batch)
-	if err != nil {
-		return raw
-	}
-	return out
+	return runtimeextras.TransformRawItemsBatch(raw, field, func(items []proto.Item) ([]proto.Item, bool) {
+		return n.echoedRuntimeItemsOwned(id, serial, gen, items, allow)
+	})
 }

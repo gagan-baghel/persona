@@ -13,8 +13,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -160,15 +161,15 @@ func (s *durableLogicalTestStore) PutConversationPage(ctx context.Context, p db.
 	return s.hist.PutConversationPage(ctx, p)
 }
 
-func (s *durableLogicalTestStore) ConversationItems(ctx context.Context, machine, sid, history string, from, through, limit int, newest bool) ([]conversationlog.Item, error) {
+func (s *durableLogicalTestStore) ConversationItems(ctx context.Context, machine, sid, history string, from, through, limit int, newest bool) ([]logwire.Item, error) {
 	return s.hist.ConversationItems(ctx, machine, sid, history, from, through, limit, newest)
 }
 
-func (s *durableLogicalTestStore) ConversationItemsContaining(ctx context.Context, machine, sid, history string, after, through int, needle []byte, limit int) ([]conversationlog.Item, error) {
+func (s *durableLogicalTestStore) ConversationItemsContaining(ctx context.Context, machine, sid, history string, after, through int, needle []byte, limit int) ([]logwire.Item, error) {
 	return s.hist.ConversationItemsContaining(ctx, machine, sid, history, after, through, needle, limit)
 }
 
-func (s *durableLogicalTestStore) ConversationItem(ctx context.Context, machine, sid, history, id string) (*conversationlog.Item, error) {
+func (s *durableLogicalTestStore) ConversationItem(ctx context.Context, machine, sid, history, id string) (*logwire.Item, error) {
 	return s.hist.ConversationItem(ctx, machine, sid, history, id)
 }
 
@@ -420,7 +421,7 @@ func TestOwnerResultRetiredFrozenSegmentWithTruncatedToolResult(t *testing.T) {
 		SessionID: "conv1",
 		History:   "logical-h2",
 		Epoch:     2,
-		Segments:  []conversationlog.Segment{retired, active},
+		Segments:  []logwire.Segment{retired, active},
 	}
 	st := &durableLogicalTestStore{
 		memLogicalStore: &memLogicalStore{
@@ -585,5 +586,56 @@ func TestOwnerResultSiblingSupervisionRoundReasonClosure(t *testing.T) {
 			"reason":  investigationAnswer,
 		}))
 		assertOwnerResultRefused(t, s, todo.ID, err)
+	})
+}
+
+func TestSupervisionWakeCallersMultipartOpeningGroup(t *testing.T) {
+	after := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
+	conv := "conv1"
+	turn := proto.TaskResultTurnID("feed_turn_multipart")
+	src := &proto.MessageSource{Kind: proto.SourceSupervision, ConversationID: conv, TaskResultTurnID: turn}
+	wakeText := prompts.RelayMessageText("Review the completed investigation.", src, "relay-multi-1")
+
+	t.Run("currentSupervisionRelayID reads relay id from image-led opening group", func(t *testing.T) {
+		s, f := newQuietServiceWithOpts(t, nil, heldSuperviseTimings(), Options{})
+		ownerDeliveryHistory(f, conv,
+			proto.Item{ID: "w1#0", Seq: 10, TS: after.Add(time.Minute), Role: "user", Kind: proto.KindImage},
+			proto.Item{ID: "w1#1", Seq: 10, TS: after.Add(time.Minute), Role: "user", Kind: proto.KindText, Text: wakeText, Source: src},
+		)
+		relayID, ok := s.currentSupervisionRelayID(t.Context(), "server", conv)
+		if !ok || relayID != "relay-multi-1" {
+			t.Fatalf("currentSupervisionRelayID = (%q, %v), want (%q, true)", relayID, ok, "relay-multi-1")
+		}
+	})
+
+	t.Run("ownerResultRoundReply matches wake in image-led opening group", func(t *testing.T) {
+		s, f := newQuietServiceWithOpts(t, nil, heldSuperviseTimings(), Options{})
+		ownerDeliveryHistory(f, conv,
+			proto.Item{ID: "w1#0", Seq: 10, TS: after.Add(time.Minute), Role: "user", Kind: proto.KindImage},
+			proto.Item{ID: "w1#1", Seq: 10, TS: after.Add(time.Minute), Role: "user", Kind: proto.KindText, Text: wakeText, Source: src},
+			proto.Item{ID: "a1#0", Seq: 11, TS: after.Add(2 * time.Minute), Role: "assistant", Kind: proto.KindText,
+				Text: "The investigation completed and confirmed the result."},
+			proto.Item{ID: "d1#0", Seq: 12, TS: after.Add(2*time.Minute + time.Millisecond), Role: "system", Kind: "turn_duration",
+				TurnDuration: &proto.TurnDuration{Source: "agy_turn_end", UserItemID: "w1#0"}},
+		)
+		replyID, ok := s.ownerResultRoundReply(t.Context(), "server", conv, "", 10, 0, after, turn)
+		if !ok || replyID != "a1#0" {
+			t.Fatalf("ownerResultRoundReply = (%q, %v), want (%q, true)", replyID, ok, "a1#0")
+		}
+	})
+
+	t.Run("currentSupervisionRelayID returns latest relay when same-source relays share a line", func(t *testing.T) {
+		s, f := newQuietServiceWithOpts(t, nil, heldSuperviseTimings(), Options{})
+		sharedSrc := &proto.MessageSource{Kind: proto.SourceSupervision}
+		ownerDeliveryHistory(f, conv,
+			proto.Item{ID: "w1#0", Seq: 10, TS: after.Add(time.Minute), Role: "user", Kind: proto.KindText,
+				Text: prompts.RelayMessageText("first supervise wake", sharedSrc, "relay-1"), Source: sharedSrc},
+			proto.Item{ID: "w1#1", Seq: 10, TS: after.Add(time.Minute), Role: "user", Kind: proto.KindText,
+				Text: prompts.RelayMessageText("second supervise wake", sharedSrc, "relay-2"), Source: sharedSrc},
+		)
+		relayID, ok := s.currentSupervisionRelayID(t.Context(), "server", conv)
+		if !ok || relayID != "relay-2" {
+			t.Fatalf("currentSupervisionRelayID = (%q, %v), want (%q, true)", relayID, ok, "relay-2")
+		}
 	})
 }

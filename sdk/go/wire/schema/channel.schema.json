@@ -12,6 +12,7 @@
     "channel.edit": {"from": "hub", "params": "ChannelEditParams", "result": "Empty"}
   },
   "$defs": {
+    "ChannelMachineID": {"type": "string", "x-id": "ChannelMachineID"},
     "ChannelErrorCode": {
       "description": "error.code a program answers besides the base ErrorCode: cannot_send, nowhere to send to yet (before the owner's first message). Another failure of channel.send is tried again after 1, 2 and 4 seconds with the same ref.",
       "type": "string",
@@ -55,6 +56,7 @@
         "topic_id": {"type": "string", "description": "Opaque topic or thread identifier within chat_id for conversation routing."},
         "context": {"type": "string", "description": "Context the extension gathered for this request, such as nearby chat history. It is data, not owner-authored instructions."},
         "owner": {"type": "boolean", "x-go-pointer": true, "description": "The extension's attestation that this is the owner's own request. A mention channel must send true; false or omitted is refused. Optional for an im channel's older messages."},
+        "guest": {"$ref": "#/$defs/ChannelGuestIdentity", "description": "Opt-in private-DM visitor identity for larkx. The manager verifies it against saved policy; it grants no owner authority on the ordinary receive path."},
         "images": {"type": "array", "items": {"$ref": "#/$defs/ChannelBlob"}, "description": "At most 4 are kept."},
         "files": {"type": "array", "items": {"$ref": "#/$defs/ChannelBlob"}},
         "quote": {"type": "string", "description": "The text of the message it quotes."},
@@ -63,11 +65,23 @@
         "thread": {"type": "string", "description": "The chat app's thread the message is in, as an opaque key. For a channel with capabilities.threads, each thread has a conversation of its own: its first message starts a new one (the channel's target stays as it is), later ones continue it. Without it, or without threads, the message goes to the channel's target."},
         "default_tags": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 32}, "description": "Initial tags for a newly opened non-main conversation. The hub trims whitespace and drops blank and repeated tags."},
         "tier": {"type": "string", "description": "A collaboration tier in the active model profile for a newly opened non-main conversation. If it cannot be used, the hub keeps the channel's normal model defaults."},
-        "machine_id": {"type": "string", "description": "Preferred online computer for a newly opened non-main conversation. If unavailable, the hub tries candidate_machines before the normal default computer."},
+        "machine_id": {"type": "string", "x-id": "ChannelMachineID", "description": "Preferred online computer for a newly opened non-main conversation. If unavailable, the hub tries candidate_machines before the normal default computer."},
         "candidate_machines": {"type": "array", "maxItems": 32, "items": {"type": "string"}, "description": "Candidate computers for a newly opened non-main conversation. The hub prefers the eligible online computer with the most headroom, and uses the normal default computer if no candidate can be used."},
         "unsupported": {"type": "array", "items": {"type": "string"}, "description": "What it had that the channel cannot bring, for people (a voice message, a sticker)."}
       },
       "required": ["id"]
+    },
+    "ChannelGuestIdentity": {
+      "type": "object",
+      "description": "An opt-in private-DM visitor identity reported by larkx. The manager verifies it against saved policy; it grants no owner authority on the ordinary receive path.",
+      "properties": {
+        "version": {"type": "integer", "minimum": 1},
+        "sender_id": {"type": "string"},
+        "chat_id": {"type": "string"},
+        "trigger": {"type": "string", "enum": ["agent", "mention"]},
+        "request_id": {"type": "string"}
+      },
+      "required": ["version", "sender_id", "chat_id", "trigger", "request_id"]
     },
     "ChannelBlob": {
       "description": "A picture or a file.",

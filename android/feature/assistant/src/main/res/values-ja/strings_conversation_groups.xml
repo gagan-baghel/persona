@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_group_new">新しいグループ…</string>
+    <string name="assistant_group_move_to">グループに移動</string>
+    <string name="assistant_group_remove_from">グループから外す</string>
+    <string name="assistant_group_edit">グループを編集…</string>
+    <string name="assistant_group_edit_named">「%1$s」を編集</string>
+    <string name="assistant_group_move_up">上へ移動</string>
+    <string name="assistant_group_move_down">下へ移動</string>
+    <string name="assistant_group_ungroup">グループを解除</string>
+    <string name="assistant_group_ungrouped">グループ「%1$s」を解除しました</string>
+    <string name="assistant_group_undo">元に戻す</string>
+    <string name="assistant_group_new_title">新しいグループ</string>
+    <string name="assistant_group_edit_title">グループを編集</string>
+    <string name="assistant_group_name_placeholder">グループ名</string>
+    <string name="assistant_group_color">色</string>
+    <string name="assistant_group_color_gray">グレー</string>
+    <string name="assistant_group_color_blue">ブルー</string>
+    <string name="assistant_group_color_green">グリーン</string>
+    <string name="assistant_group_color_amber">アンバー</string>
+    <string name="assistant_group_color_orange">オレンジ</string>
+    <string name="assistant_group_color_pink">ピンク</string>
+    <string name="assistant_group_color_purple">パープル</string>
+    <string name="assistant_group_color_teal">ティール</string>
+    <string name="assistant_group_create">作成</string>
+    <string name="assistant_group_done">完了</string>
+    <string name="assistant_group_cancel">キャンセル</string>
+    <string name="assistant_group_too_long">グループ名は最大 %1$d 文字です。</string>
+    <string name="assistant_group_too_many">グループは最大 %1$d 個までです。</string>
+    <string name="assistant_group_tags_too_many">1 つのチャットに付けられるタグは最大 %1$d 個です。</string>
+    <string name="assistant_group_name_taken">同じ名前のグループがすでにあります。</string>
+    <string name="assistant_group_not_found">そのグループはすでに存在しません。</string>
+    <string name="assistant_group_drop_here">ここにチャットをドラッグ</string>
+    <string name="assistant_group_move_failed">チャットを移動できませんでした：%1$s</string>
+    <string name="assistant_group_save_failed">グループを保存できませんでした：%1$s</string>
+    <string name="assistant_group_unconfirmed">変更を確認できませんでした。もう一度試す前にグループを確認してください。</string>
+    <plurals name="assistant_group_others_join">
+        <item quantity="other">「%2$s」タグの付いた他の%1$d件のチャットも一緒に入ります。</item>
+    </plurals>
+    <plurals name="assistant_group_count">
+        <item quantity="other">「%1$s」：%2$d件のチャット</item>
+    </plurals>
+</resources>

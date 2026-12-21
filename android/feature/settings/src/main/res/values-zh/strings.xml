@@ -22,12 +22,15 @@
     <string name="settings_sidebar_conversation_preview_task">规划行程</string>
     <string name="settings_sidebar_conversation_preview_recent">周末计划</string>
     <string name="settings_sidebar_conversation_preview_agent">旅行 Agent</string>
-    <string name="settings_needs_you_auto_open">进入主对话时自动展开「要你处理」</string>
+    <string name="settings_needs_you_auto_open">进入主对话时自动展开「需要你」</string>
     <string name="settings_needs_you_auto_open_hint">进入主对话且有待处理事项时自动展开。底部数量胶囊始终保留，可随时手动展开或收起。</string>
     <string name="settings_return_key_sends">按回车发送</string>
     <string name="settings_return_key_sends_hint">回车直接发送，Shift + 回车换行</string>
     <string name="settings_assistant_token_speed">在助手对话中显示生成速度 (TPS)</string>
     <string name="settings_assistant_token_speed_hint">在助手对话输入框上方显示实时与上一轮生成速度（tok/s），点按可查看速度详情。Agent 会话默认始终显示。仅保存在本机。</string>
+    <string name="settings_screenshot_banner">截屏时显示 Persona 标识</string>
+    <string name="settings_screenshot_banner_hint">在助手或 Agent 对话中截屏后，自动生成顶部带助手头像、名称与 %1$s 的高清副本，支持一键分享或保存。仅保存在本机。</string>
+    <string name="settings_screenshot_banner_unsupported_hint">需要 Android 14 及以上系统才支持在对话截屏后自动生成带 Persona 标识的副本。</string>
     <string name="settings_agent_icons">Agent 图标</string>
     <string name="settings_agent_icon_backdrop_bare">无底托</string>
     <string name="settings_agent_icon_backdrop_circle">圆形底托</string>
@@ -50,4 +53,10 @@
     <string name="settings_ext_schedule_held">等扩展可以运行时再开始</string>
     <string name="settings_ext_point_schedules">自动运行</string>
     <string name="settings_ext_point_notification_categories">提醒</string>
+    <string name="settings_ext_chart_references">参考注记：%1$s</string>
+    <string name="settings_ext_chart_reference_line">参考线 %1$s</string>
+    <string name="settings_ext_chart_reference_line_labeled">%1$s，参考线 %2$s</string>
+    <string name="settings_ext_chart_reference_band">参考区间 %1$s 至 %2$s</string>
+    <string name="settings_ext_chart_reference_band_labeled">%1$s，参考区间 %2$s 至 %3$s</string>
+    <string name="settings_oauth_redirect_uri">回调地址（Redirect URI）</string>
 </resources>

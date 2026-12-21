@@ -266,4 +266,68 @@ class HeaderModeTest {
         assertTrue(JsonCodec.decodeFromString<Session>(json).bypassPending)
         assertFalse(JsonCodec.decodeFromString<Session>("""{"machine_id":"m","session_id":"s"}""").bypassPending)
     }
+
+    @Test fun stoppedClaudeSessionOffersAllModesForNextStartWithoutRestartOrLeaveGuard() {
+        val stopped = paned("default").copy(
+            status = "offline",
+            state = "offline",
+            capabilities = SessionCapabilities(read = true, terminal = true),
+        )
+        assertFalse(SessionModes.bypassRestarts(stopped))
+        assertEquals(R.string.chat_modes_next_start, SessionModes.bypassNote(stopped))
+        assertNull(SessionModes.bypassUnavailable(stopped))
+        assertTrue(SessionModes.showsInComposer(stopped))
+        assertTrue(SessionModes.hasModeSheet(stopped, hasWorktrees = false))
+
+        val rows = SessionModes.switchable(stopped)
+        assertEquals(listOf("default", "acceptEdits", "plan", "auto", SessionModes.BYPASS), rows.map { it.id })
+        assertTrue("every row should say next start", rows.all { it.detailRes == R.string.chat_modes_next_start })
+
+        // Entering Full access still confirms; leaving Full access on a stopped session has no running-only leave dialog.
+        assertEquals(SessionModes.Confirmation.AllowEverything, SessionModes.confirmation(stopped, SessionModes.BYPASS))
+        assertNull(SessionModes.confirmation(stopped.copy(permissionMode = SessionModes.BYPASS), "default"))
+
+        // Non-Claude, desktop, sourced, archived, or explicitly refused stopped sessions stay locked.
+        val nonEditable = listOf(
+            stopped.copy(agent = "codex"),
+            stopped.copy(agent = "codex", sourceKind = "codex_history"),
+            stopped.copy(agentSurface = "desktop"),
+            stopped.copy(sourceKind = "claude_cli"),
+            stopped.copy(archived = true),
+            stopped.copy(capabilities = SessionCapabilities(read = true, terminal = true, modes = false)),
+        )
+        for (other in nonEditable) {
+            assertNull("expected no next-start bypassNote for $other", SessionModes.bypassNote(other))
+            assertFalse("expected bypassRestarts=false for $other", SessionModes.bypassRestarts(other))
+        }
+
+        // Optimistic reconciliation for applied == "resume" updates permissionMode/model/requestedModel/effort and clears bypassPending.
+        val withPending = stopped.copy(bypassPending = true, model = "claude-sonnet-4-5", effort = "medium")
+        val reconciled = SessionModes.reconcileResume(
+            withPending,
+            persona.core.contracts.api.ChatAction.Modes(permissionMode = SessionModes.BYPASS, model = "claude-opus-4-6", effort = "high"),
+        )
+        assertEquals(SessionModes.BYPASS, reconciled.permissionMode)
+        assertEquals("claude-opus-4-6", reconciled.model)
+        assertEquals("claude-opus-4-6", reconciled.requestedModel)
+        assertEquals("high", reconciled.effort)
+        assertFalse(reconciled.bypassPending)
+
+        val defaultModel = SessionModes.reconcileResume(
+            reconciled,
+            persona.core.contracts.api.ChatAction.Modes(model = "default"),
+        )
+        assertEquals("", defaultModel.requestedModel)
+        assertEquals("", defaultModel.model)
+
+        // ReconciledModes merges sequential steps and yields when the authoritative row changes.
+        val step1 = ReconciledModes(withPending.key, withPending, persona.core.contracts.api.ChatAction.Modes(model = "sonnet"))
+        val step2 = step1.merge(persona.core.contracts.api.ChatAction.Modes(effort = "low"))
+        val overlaid = step2.over(withPending)
+        assertEquals("sonnet", overlaid.requestedModel)
+        assertEquals("low", overlaid.effort)
+        assertFalse(overlaid.bypassPending)
+        val authoritative = withPending.copy(rev = 99L, permissionMode = "plan", bypassPending = false)
+        assertEquals(authoritative, step2.over(authoritative))
+    }
 }

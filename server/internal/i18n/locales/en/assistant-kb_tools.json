@@ -2,6 +2,7 @@
   "search_empty": "Nothing in the knowledge base matches “{query}”.",
   "search_empty_no_query": "The knowledge base has no matching content.",
   "list_empty": "The knowledge base is empty so far.",
+  "domain_uncategorized": "Uncategorized",
   "needs_review": "Needs review",
   "moments_heading": "Moments posts about it (full text: moments/posts/<id>.md):"
 }

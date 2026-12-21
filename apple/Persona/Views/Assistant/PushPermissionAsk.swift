@@ -7,7 +7,8 @@ import SwiftUI
 /// Installs that already answered the system never see it: allowed ones register silently at launch, denied ones get
 /// the Open Settings notice (`PushHealthNotice`).
 nonisolated enum PushPermissionAsk {
-    /// The ✕ on the ask: not shown again on this device. Settings › Notifications still opens the system's settings.
+    /// The ✕ on the ask: not shown again on this device. While notifications are still never asked, Settings ›
+    /// Notifications offers the same Turn On (`NotificationSettingsView.permissionCard`).
     static let dismissedKey = "pushAsk.dismissed"
 
     /// Whether the ask shows: a hub that pushes here, notifications never asked (`PushHealth.notificationsAllowed` nil),
@@ -60,7 +61,8 @@ struct PushPermissionAskNotice: View {
     /// model's cards and agents are not read at all, so their pushes never redraw this view (performance.md P4 / P5).
     private var shows: Bool {
         #if DEBUG
-        // `-showPushAsk YES`: the ask whatever this device answered, for screenshots and UI tests.
+        // `-showPushAsk YES`: the ask whatever this device answered, for screenshots and UI tests; Settings ›
+        // Notifications then shows its Turn On card too, and Background Push as never asked.
         if UserDefaults.standard.bool(forKey: "showPushAsk") { return true }
         #endif
         guard store.health.notificationsAllowed == nil, !dismissed, PushRegistrar.System.live.paired() else { return false }

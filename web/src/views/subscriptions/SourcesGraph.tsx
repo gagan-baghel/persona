@@ -157,7 +157,7 @@ function EmptyFilterCard({ onReset }: { onReset: () => void }) {
   return (
     <div className="flex flex-col items-center gap-2 rounded-card bg-surface px-6 py-8 text-center shadow-card" data-sources-graph-filter-empty>
       <p className="text-meta text-ink-2">{t("subscriptions.graph_filter_empty")}</p>
-      {/* ui-placement-ok: resets active source filter from the empty state */}
+      {/* resets active source filter from the empty state */}
       <Button tone="secondary" onClick={onReset} className="whitespace-nowrap">
         {t("subscriptions.graph_filter_reset")}
       </Button>
@@ -194,10 +194,10 @@ function GraphFilterMenu({ graph, filter, onChange, v2 = false }: {
   const chips = graphFilterChips(graph, filter, v2);
   return (
     <span data-ui-placement={SCHEDULES_FILTER_SOURCES} className="inline-flex">
-      {/* ui-placement-ok: overflow menu trigger for projected filter-sources action */}
+      {/* overflow menu trigger for projected filter-sources action */}
       <IconButton icon="filter" label={t("subscriptions.graph_filter")} active={Boolean(menu.anchor) || filter !== "all"} onClick={menu.open} />
       {menu.anchor && (
-        /* ui-placement-ok: overflow menu for projected filter-sources choices */
+        /* overflow menu for projected filter-sources choices */
         <Menu
           anchor={menu.anchor}
           onClose={menu.close}
@@ -240,7 +240,7 @@ function GraphFilterBar({ graph, filter, onChange, v2 = false, inline = false }:
       {chips.map((c) => {
         const active = filter === c.f;
         return (
-          /* ui-placement-ok: projected filter-sources radio chip */
+          /* projected filter-sources radio chip */
           <button
             key={c.f}
             type="button"
@@ -326,7 +326,7 @@ function Columns({ graph, width, pick, onPick }: { graph: SourcesGraph; width: n
         ))}
       </svg>
       {graph.extensions.map((e) => (
-        /* ui-placement-ok: highlights an extension node inside the sources graph */
+        /* highlights an extension node inside the sources graph */
         <button key={e.id} type="button" onClick={() => onPick({ kind: "extension", id: e.id })} aria-pressed={pick?.kind === "extension" && pick.id === e.id}
           className={cx(node, "px-2.5 py-2 hover:bg-hover", state(on("extensions", e.id)))} style={{ ...pos("extension", e.id, 0), height: L.heights.extension }}>
           <span className="flex size-7 shrink-0 items-center justify-center rounded-control bg-field text-ink-2"><Icon name={e.id === "persona" ? "sparkles" : "extension"} size={14} /></span>
@@ -341,7 +341,7 @@ function Columns({ graph, width, pick, onPick }: { graph: SourcesGraph; width: n
         </div>
       ))}
       {graph.sources.map((s) => (
-        /* ui-placement-ok: selects a source node inside the sources graph */
+        /* selects a source node inside the sources graph */
         <button key={s.id} type="button" onClick={() => onPick({ kind: "source", id: s.id })} aria-pressed={pick?.kind === "source" && pick.id === s.id}
           className={cx(node, "px-2.5 hover:bg-hover", state(on("sources", s.id), !!path?.duplicates.has(s.id)))} style={{ ...pos("source", s.id, 2), height: L.heights.source }}>
           <Icon name={sourceGlyph(s)} size={15} className="shrink-0" style={{ color: hue(s.color) }} />
@@ -350,7 +350,7 @@ function Columns({ graph, width, pick, onPick }: { graph: SourcesGraph; width: n
         </button>
       ))}
       {graph.destinations.map((d) => (
-        /* ui-placement-ok: highlights a destination node inside the sources graph */
+        /* highlights a destination node inside the sources graph */
         <button key={d.id} type="button" onClick={() => onPick({ kind: "destination", id: d.id })} aria-pressed={pick?.kind === "destination" && pick.id === d.id}
           className={cx(node, "px-3 hover:bg-hover", path && (on("destinations", d.id) ? "ring-2 ring-accent" : "opacity-30"))} style={{ ...pos("destination", d.id, 3), height: L.heights.destination }}>
           <Icon name={d.id === "kb" ? "book" : "inbox"} size={17} className="shrink-0 text-accent" />
@@ -385,7 +385,7 @@ function Tree({ graph, pick, onPick }: { graph: SourcesGraph; pick: GraphPick; o
                     {/* the trunk from the extension down to this row, then its elbow; under it, the trunk to the rows below */}
                     <span aria-hidden className="absolute top-[-8px] left-[14px] h-[calc(50%+8px)] w-3 rounded-bl-control border-b-[1.5px] border-l-[1.5px]" style={{ borderColor: lit ? "var(--accent)" : s.reading ? LINK : LINK_IDLE }} />
                     {below.length > 0 && <span aria-hidden className="absolute top-[calc(50%-8px)] bottom-[-8px] left-[14px] border-l-[1.5px]" style={{ borderColor: below.some((b) => b.reading) ? LINK : LINK_IDLE }} />}
-                    {/* ui-placement-ok: opens details for a source row in the phone tree */}
+                    {/* opens details for a source row in the phone tree */}
                     <button type="button" onClick={() => onPick({ kind: "source", id: s.id })} aria-pressed={lit}
                       className="flex min-h-11 w-full items-center gap-2 rounded-control py-1.5 pr-1 pl-[34px] text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent">
                       <span className="shrink-0 rounded-full bg-inset px-2 py-0.5 text-submeta text-ink-2 shadow-hairline">{r?.direct ? t("subscriptions.graph_direct_short") : r?.title}</span>
@@ -430,12 +430,12 @@ function Details({ graph, source, assistant, across, onOpen, onAsk, onClose }: {
   );
   const actions = (
     <div className={cx("flex flex-wrap gap-2", across ? "shrink-0" : "flex-col sm:flex-row")}>
-      {/* ui-placement-ok: opens the picked source's settings view */}
+      {/* opens the picked source's settings view */}
       <Button tone="secondary" onClick={() => onOpen(source.state)} className={cx("whitespace-nowrap", !across && "min-h-11 w-full sm:w-auto sm:flex-1")}>
         {t("subscriptions.graph_open")}
       </Button>
       {ask && (
-        /* ui-placement-ok: opens assistant setup for the picked source */
+        /* opens assistant setup for the picked source */
         <Button tone="accent" onClick={() => onAsk(ask)} className={cx("whitespace-nowrap", !across && "min-h-11 w-full sm:w-auto sm:flex-1")}>
           {assistant ? t("subscriptions.graph_ask", { name: assistant }) : t("subscriptions.graph_ask_assistant")}
         </Button>
@@ -451,7 +451,7 @@ function Details({ graph, source, assistant, across, onOpen, onAsk, onClose }: {
           {statusPill}
           <span className="flex-1" />
           {actions}
-          {/* ui-placement-ok: closes the picked source details panel */}
+          {/* closes the picked source details panel */}
           <button type="button" onClick={onClose} aria-label={t("subscriptions.graph_close")} className="flex size-7 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-hover">
             <Icon name="x" size={13} />
           </button>
@@ -475,7 +475,7 @@ function Details({ graph, source, assistant, across, onOpen, onAsk, onClose }: {
         <Icon name={sourceGlyph(source)} size={17} className="mt-0.5 shrink-0" style={{ color: hue(source.color) }} />
         <h2 className="min-w-0 flex-1 text-card-title leading-snug font-semibold text-ink">{source.name}</h2>
         {statusPill}
-        {/* ui-placement-ok: closes the picked source details sheet */}
+        {/* closes the picked source details sheet */}
         <button type="button" onClick={onClose} aria-label={t("subscriptions.graph_close")} className="-mt-1 -mr-1 flex size-7 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-hover">
           <Icon name="x" size={13} />
         </button>
@@ -503,7 +503,7 @@ function Details({ graph, source, assistant, across, onOpen, onAsk, onClose }: {
 function Sheet({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
   return createPortal(
     <div className="fixed inset-0 z-40 flex items-end" role="dialog" aria-modal="true">
-      {/* ui-placement-ok: backdrop button closing the phone source details sheet */}
+      {/* backdrop button closing the phone source details sheet */}
       <button type="button" aria-label={t("subscriptions.graph_close")} onClick={onClose} className="absolute inset-0 bg-black/25" />
       <div className="relative max-h-[85dvh] w-full overflow-y-auto rounded-t-[20px] bg-surface px-5 pt-2.5 pb-[max(20px,env(safe-area-inset-bottom))] shadow-[0_-8px_30px_rgba(0,0,0,.18)]">
         <div aria-hidden className="mx-auto mb-3 h-1 w-9 rounded-full bg-line-strong" />

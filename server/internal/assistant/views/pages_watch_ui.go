@@ -418,7 +418,12 @@ func pageRefreshStatusItems(p *db.AssistantPageRow, status string, l i18n.Lang) 
 // pageWatchFooterControls returns the phase 2 footer controls placed before Pin / Rename / Remove.
 func pageWatchFooterControls(p *db.AssistantPageRow, watch *wire.PageWatch, platform string, l i18n.Lang) []wire.Component {
 	var items []wire.Component
-	if p.RoutineID != "" && !p.Paused {
+	switch {
+	case p.RoutineID == "" || p.Paused:
+	case !pageHasRoutineData(p):
+		// Refreshing could only be refused: say why instead of offering it.
+		items = append(items, wire.Component{Type: wire.ComponentText, Key: "persona.refresh_note", Text: watchWord(l, "refresh_nothing"), Style: "caption"})
+	default:
 		items = append(items, wire.Component{
 			Type:   wire.ComponentButton,
 			Key:    "persona.refresh",
@@ -647,6 +652,9 @@ func (r *pageRequest) persistPageRefresh(ctx context.Context, page *db.Assistant
 	rs := &r.s.pages.events.refresh
 	var updated *db.AssistantPageRow
 	var entry *pageRefreshEntry
+	if err := r.s.FillKeys(ctx, r.st, page.ID); err != nil {
+		return nil, err
+	}
 	err := r.st.WithAssistantPageSlots(ctx, page.ID, page.RoutineID, func(locked context.Context, current *db.AssistantPageRow, raw json.RawMessage) error {
 		if pageBinding(current) != pageBinding(page) {
 			return db.ErrPageSlotDenied
@@ -945,6 +953,11 @@ func (r *pageRequest) pageWatchAction(ctx context.Context, p *db.AssistantPageRo
 		if changed {
 			r.s.PageChanged(p.ID, PageContent)
 			r.s.PageChanged(PagesIndex, PageContent)
+			if p.RoutineID != "" {
+				if host, ok := r.s.host.(interface{ PageRoutineAccessChanged(context.Context) }); ok {
+					host.PageRoutineAccessChanged(ctx)
+				}
+			}
 		}
 		p, err = r.st.AssistantPage(ctx, updated.ID)
 		if err != nil {
@@ -1050,6 +1063,41 @@ func (r *pageRequest) startPageRefresh(ctx context.Context, page *db.AssistantPa
 	return
 }
 
+// refreshRefusal is a refused refresh: why, in the owner's words (reason, what the apps show and the log says), and
+// the store's denial it answers (cause, still matched by errors.Is).
+type refreshRefusal struct{ reason, cause error }
+
+func (e refreshRefusal) Error() string   { return e.reason.Error() }
+func (e refreshRefusal) Unwrap() []error { return []error{e.reason, e.cause} }
+
+// refreshDenied says why the store denied refreshing page p (cause): its routine has nothing on the page it may update,
+// the owner has not let it update what there is, or the page changed while the refresh was starting.
+func (r *pageRequest) refreshDenied(ctx context.Context, p *db.AssistantPageRow, cause error) error {
+	key := "refresh_changed"
+	switch {
+	case !pageHasRoutineData(p):
+		key = "refresh_nothing"
+	case !r.routineMayUpdate(ctx, p):
+		key = "refresh_not_allowed"
+	}
+	return refreshRefusal{reason: i18n.ErrEnglish("assistant-page-watch." + key), cause: cause}
+}
+
+// routineMayUpdate says whether page p's routine holds a data grant that leaves it something on p to update.
+func (r *pageRequest) routineMayUpdate(ctx context.Context, p *db.AssistantPageRow) bool {
+	grants, err := r.st.AssistantPageGrants(ctx, p.ID)
+	if err != nil {
+		return true // unknown: not the owner's to fix
+	}
+	for _, g := range grants {
+		if g.GranteeKind == db.AssistantPageGrantRoutine && g.GranteeRef == p.RoutineID && g.Rights == db.AssistantPageRightData {
+			_, err := EffectivePageSlots(p, g.Slots)
+			return err == nil
+		}
+	}
+	return false
+}
+
 // pageRefresh handles persona.refresh: validates state and rate limit synchronously, persists MarkAssistantPageRefresh,
 // answers immediately with "Checking now…" (Principle 7), and runs the bound routine asynchronously.
 func (r *pageRequest) pageRefresh(ctx context.Context, p *db.AssistantPageRow) (extension.ActionResult, error) {
@@ -1069,7 +1117,7 @@ func (r *pageRequest) pageRefresh(ctx context.Context, p *db.AssistantPageRow) (
 	if err != nil {
 		cancel()
 		if errors.Is(err, db.ErrPageSlotDenied) {
-			return extension.ActionResult{}, &extmgr.PagesError{Status: http.StatusForbidden, Code: "no_grant", Err: err}
+			return extension.ActionResult{}, &extmgr.PagesError{Status: http.StatusForbidden, Code: "no_grant", Err: r.refreshDenied(ctx, p, err)}
 		}
 		return extension.ActionResult{}, err
 	}

@@ -151,7 +151,7 @@ class SettingsGroupsShotsTest {
         AssistantManagerChoice.choose("hub", null, "assistant")
         show({ style }, { dark })
         // 1. Preferences (device-local).
-        val preferences = listOf("偏好", "通用", "外观", "形象", "通知与后台", "默认数字助理")
+        val preferences = listOf("偏好", "常规", "外观", "形象", "通知与后台", "默认数字助理")
         preferences.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
         // Assistant switcher precedes the assistant-scoped groups (Intelligence + Capabilities).
         assertTrue(top("默认数字助理") < top("助手的设置"))
@@ -161,7 +161,7 @@ class SettingsGroupsShotsTest {
         assertTrue(top("助手的设置") < top("智能"))
         intelligence.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
         // 3. Capabilities (assistant-scoped), followed by assistant scope footnote.
-        val capabilities = listOf("能力", "模型", "Agent", "仓库", "技能", "常用提示词", "集成与扩展")
+        val capabilities = listOf("能力", "模型", "Agent", "仓库", "技能与工具", "常用提示词", "集成与扩展")
         assertTrue(top("长期授权") < top("能力"))
         capabilities.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
         rule.onNodeWithText("只显示「助手」自己的内容。要改别的助手，先切换过去。").assertExists()

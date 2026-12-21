@@ -27,7 +27,7 @@
     <string name="chat_brief_recommendation_taken">Recommendation taken</string>
     <string name="chat_brief_marked_handled">Marked as handled</string>
     <string name="chat_brief_already_handled">Already handled</string>
-    <string name="chat_brief_hub_too_old">The hub is too old for this button</string>
+    <string name="chat_brief_hub_too_old">The Persona server is too old for this button</string>
     <string name="chat_brief_failed_task">Did not start</string>
     <string name="chat_brief_failed_routine">Run failed</string>
     <string name="chat_brief_skipped">Skipped</string>

@@ -24,6 +24,9 @@ func TestVersionReportsReleaseBuild(t *testing.T) {
 		t.Skip("builds the release connector")
 	}
 	bin := filepath.Join(t.TempDir(), "persona-link")
+	if runtime.GOOS == "windows" {
+		bin += ".exe" // go build -o writes exactly this name, and Windows runs only a file with an executable extension
+	}
 	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.version=v1 -X main.channel=release -X main.build=202611141527", "-o", bin, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)

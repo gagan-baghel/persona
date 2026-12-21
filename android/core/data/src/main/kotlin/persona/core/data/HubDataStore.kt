@@ -496,6 +496,7 @@ private fun buildItemsDatabase(context: Context, path: File): ItemsDatabase =
             ItemsDatabase.MIGRATION_4_5,
             ItemsDatabase.MIGRATION_5_6,
             ItemsDatabase.MIGRATION_6_7,
+            ItemsDatabase.MIGRATION_7_8,
         )
         .build()
 

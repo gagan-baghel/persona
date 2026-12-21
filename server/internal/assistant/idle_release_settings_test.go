@@ -64,12 +64,9 @@ func TestIdleReleasePolicyOnlyOnceSaved(t *testing.T) {
 func TestIdleReleaseSettingsToolAndAPI(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -82,7 +79,7 @@ func TestIdleReleaseSettingsToolAndAPI(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("approve: %v", err)
 			}
-		}()
+		})
 	}
 	if got, _ := tool(`{"action":"get","key":"assistant.idle_release_minutes"}`); got != "20" {
 		t.Fatalf("default: %q", got)

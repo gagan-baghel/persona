@@ -5,7 +5,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -107,26 +111,148 @@ object VoiceRmsMath {
     }
 }
 
+/** Pure input-device route classifier shared by [SpaceProVoiceEngine] and JVM unit tests. */
+object VoiceAudioRouteDiagnostics {
+    const val TYPE_BUILTIN_MIC = 15
+    const val TYPE_WIRED_HEADSET = 3
+    const val TYPE_BLUETOOTH_SCO = 7
+    const val TYPE_USB_DEVICE = 11
+    const val TYPE_USB_HEADSET = 22
+    const val TYPE_BLE_HEADSET = 26
+
+    fun classifyInputDeviceType(type: Int): String = when (type) {
+        TYPE_BUILTIN_MIC -> "built_in_mic"
+        TYPE_BLUETOOTH_SCO, TYPE_BLE_HEADSET -> "bluetooth_headset"
+        TYPE_USB_HEADSET, TYPE_USB_DEVICE -> "usb_headset"
+        TYPE_WIRED_HEADSET -> "wired_headset"
+        else -> "other"
+    }
+
+    fun formatRouteLabel(type: Int, productName: CharSequence? = null): String {
+        val kind = classifyInputDeviceType(type)
+        val cleanName = productName?.toString()?.trim()?.take(48).orEmpty()
+        return if (cleanName.isNotEmpty() && !cleanName.equals(kind, ignoreCase = true)) {
+            "$kind ($cleanName)"
+        } else {
+            kind
+        }
+    }
+}
+
+/** Injectable AudioFocusRequest lifecycle bridge for PICO headset audio politeness and deterministic JVM testing. */
+internal interface VoiceAudioFocusBridge {
+    fun requestExclusiveVoiceFocus(context: Context, onFocusLost: () -> Unit): Any?
+    fun abandonFocus(context: Context, token: Any)
+    fun detectPrimaryInputRoute(context: Context): String
+}
+
+private object AndroidVoiceAudioFocusBridge : VoiceAudioFocusBridge {
+    override fun requestExclusiveVoiceFocus(context: Context, onFocusLost: () -> Unit): Any? {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener { change ->
+                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                    onFocusLost()
+                }
+            }
+            .build()
+        val granted = runCatching { manager.requestAudioFocus(request) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        return if (granted == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) request else null
+    }
+
+    override fun abandonFocus(context: Context, token: Any) {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val request = token as? AudioFocusRequest ?: return
+        val _ = runCatching { manager.abandonAudioFocusRequest(request) }
+    }
+
+    override fun detectPrimaryInputRoute(context: Context): String {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return ""
+        val inputs = runCatching { manager.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull() ?: return ""
+        val preferred = inputs.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+        } ?: inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            ?: inputs.firstOrNull()
+            ?: return ""
+        return VoiceAudioRouteDiagnostics.formatRouteLabel(preferred.type, preferred.productName)
+    }
+}
+
 /**
  * Provider-agnostic spatial voice capture & speech dictation engine for Persona Space Pro:
  * - Honors Persona Hub's `dictation_transcription_mode` (`auto` | `hub` | `device`): uses `/api/v1/assistant/dictation`
  *   when Hub dictation is ready, falls back seamlessly to standard Android `SpeechRecognizer` (`onDevice` -> default),
  *   and keeps real 16 kHz mono PCM `AudioRecord` + hardware AEC/NS running even if no STT service exists.
+ * - Acquires explicit `AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE` focus during active capture and abandons it cleanly
+ *   on stop, cancel, error, or teardown, yielding immediately on focus loss without losing transcribed words.
  * - Emits high-frequency (~30 Hz) audio levels on [onMeterChanged] (never mutating root `SpatialUiState` at 30 Hz).
  * - Invokes all external callbacks strictly outside [lock] to prevent lock-order inversions.
  */
-class SpaceProVoiceEngine(
+class SpaceProVoiceEngine internal constructor(
     private val scope: CoroutineScope,
     private val onStateChanged: (VoiceOrbState) -> Unit,
     private val onAutoSendTranscript: (String) -> Unit,
     private val onMeterChanged: (VoiceMeterFrame) -> Unit = {},
     private val hubDictationProvider: () -> HubDictationConfig? = { null },
     private val allowDeviceFallbackProvider: () -> Boolean = { true },
+    private val audioFocusBridge: VoiceAudioFocusBridge,
+    private val onAutoSendWithToken: ((String, Long) -> Unit)? = null,
 ) {
+    constructor(
+        scope: CoroutineScope,
+        onStateChanged: (VoiceOrbState) -> Unit,
+        onAutoSendTranscript: (String) -> Unit,
+        onMeterChanged: (VoiceMeterFrame) -> Unit = {},
+        hubDictationProvider: () -> HubDictationConfig? = { null },
+        allowDeviceFallbackProvider: () -> Boolean = { true },
+        onAutoSendWithToken: ((String, Long) -> Unit)? = null,
+    ) : this(
+        scope = scope,
+        onStateChanged = onStateChanged,
+        onAutoSendTranscript = onAutoSendTranscript,
+        onMeterChanged = onMeterChanged,
+        hubDictationProvider = hubDictationProvider,
+        allowDeviceFallbackProvider = allowDeviceFallbackProvider,
+        audioFocusBridge = AndroidVoiceAudioFocusBridge,
+        onAutoSendWithToken = onAutoSendWithToken,
+    )
+
     private val lock = Any()
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
     private var sessionGen: Long = 0L
+    private var statePublishSeq: Long = 0L
+    private var activeCaptureToken: Long = 0L
+    private var highestCaptureToken: Long = 0L
+    private var cancelledUpToToken: Long = 0L
+    private val cancelledSpecificTokens = LinkedHashSet<Long>()
+
+    /** Caller MUST hold [lock]. True when a non-zero [captureToken] was already superseded or cancelled. */
+    private fun isTokenSupersededLocked(captureToken: Long): Boolean =
+        captureToken > 0L && (
+            captureToken <= cancelledUpToToken ||
+                captureToken < highestCaptureToken ||
+                captureToken in cancelledSpecificTokens
+            )
+
+    /** Caller MUST hold [lock]. */
+    private fun recordCancelledTokenLocked(token: Long) {
+        if (token <= 0L) return
+        cancelledSpecificTokens.add(token)
+        while (cancelledSpecificTokens.size > 64) {
+            val oldest = cancelledSpecificTokens.iterator().next()
+            cancelledSpecificTokens.remove(oldest)
+        }
+    }
     private var captureJob: Job? = null
     private var finishTimeoutJob: Job? = null
     private var hubReadyTimeoutJob: Job? = null
@@ -135,6 +261,8 @@ class SpaceProVoiceEngine(
     private var audioPipeOutput: OutputStream? = null
     private var audioPipeReadFd: ParcelFileDescriptor? = null
     private var audioPipeWriteFd: ParcelFileDescriptor? = null
+    private var activeFocusContext: Context? = null
+    private var activeFocusToken: Any? = null
     private var activeLanguageTag: String = ""
     private var autoSendWhenFinished: Boolean = false
     private var fallenBackToSystemRecognizer: Boolean = false
@@ -144,12 +272,32 @@ class SpaceProVoiceEngine(
     fun hasRecordAudioPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    fun start(context: Context, languageTag: String) {
+    fun start(
+        context: Context,
+        languageTag: String,
+        captureToken: Long = 0L,
+        permissionRequestId: Long = 0L,
+        isStillValid: () -> Boolean = { true },
+    ) {
+        if (!isStillValid()) return
         val appContext = context.applicationContext
         if (!hasRecordAudioPermission(appContext)) {
-            if (!LaunchActivity.requestRecordAudioPermission(appContext)) {
-                VoicePermissionActivity.launch(appContext)
+            if (!isStillValid()) return
+            val allowedToRequest = synchronized(lock) { !isTokenSupersededLocked(captureToken) }
+            if (!allowedToRequest) return
+            if (!LaunchActivity.requestRecordAudioPermission(appContext, permissionRequestId)) {
+                VoicePermissionActivity.launch(appContext, permissionRequestId)
             }
+            val claimedForPermission = synchronized(lock) {
+                if (isTokenSupersededLocked(captureToken)) {
+                    false
+                } else {
+                    if (captureToken > highestCaptureToken) highestCaptureToken = captureToken
+                    activeCaptureToken = captureToken
+                    true
+                }
+            }
+            if (!claimedForPermission) return
             publishState {
                 it.copy(
                     status = VoiceCaptureStatus.PermissionRequired,
@@ -159,27 +307,68 @@ class SpaceProVoiceEngine(
                     engineSource = VoiceEngineSource.None,
                     permissionRequired = true,
                     errorMessage = "record_audio_permission_required",
+                    captureToken = captureToken,
                 )
             }
             onMeterChanged(VoiceMeterFrame.Silent)
             return
         }
 
+        if (!isStillValid()) return
         val gen: Long
+        val priorFocus: Pair<Context, Any>?
         synchronized(lock) {
-            teardownLocked(destroyRecognizer = true)
+            // Never allow a stale start() (e.g., an Orb start paused before acquiring lock)
+            // to tear down a newer inline capture that already started or cancelled up to this token.
+            if (isTokenSupersededLocked(captureToken)) return
+            if (captureToken > highestCaptureToken) highestCaptureToken = captureToken
+            priorFocus = teardownLocked(destroyRecognizer = true)
             sessionGen += 1
             gen = sessionGen
+            activeCaptureToken = captureToken
             activeLanguageTag = languageTag
             autoSendWhenFinished = false
             fallenBackToSystemRecognizer = false
             fallenBackFromPipe = false
         }
+        abandonFocusOffLock(priorFocus)
+        if (!isStillValid() || !isCurrentGen(gen)) {
+            if (captureToken != 0L) cancelIfToken(captureToken, clearFinalTranscript = true)
+            return
+        }
 
+        val focusToken = runCatching {
+            audioFocusBridge.requestExclusiveVoiceFocus(appContext) {
+                if (isCurrentGen(gen)) stop(autoSend = false, expectedToken = captureToken.takeIf { it > 0L })
+            }
+        }.getOrNull()
+        val stillValidForFocus = isStillValid()
+        val staleFocusToAbandon: Pair<Context, Any>? = synchronized(lock) {
+            if (sessionGen == gen && stillValidForFocus && focusToken != null) {
+                activeFocusContext = appContext
+                activeFocusToken = focusToken
+                null
+            } else if (focusToken != null) {
+                appContext to focusToken
+            } else {
+                null
+            }
+        }
+        abandonFocusOffLock(staleFocusToAbandon)
+        if (!isStillValid() || !isCurrentGen(gen)) {
+            if (captureToken != 0L) cancelIfToken(captureToken, clearFinalTranscript = true)
+            return
+        }
+
+        val initialRoute = runCatching { audioFocusBridge.detectPrimaryInputRoute(appContext) }.getOrDefault("")
         val hubConfig = runCatching { hubDictationProvider() }.getOrNull()
         val allowDevice = runCatching { allowDeviceFallbackProvider() }.getOrDefault(true)
         val hasStt = allowDevice && isAnyRecognizerAvailable(appContext)
-        publishState {
+        if (!isStillValid() || !isCurrentGen(gen)) {
+            if (captureToken != 0L) cancelIfToken(captureToken, clearFinalTranscript = true)
+            return
+        }
+        publishStateIfGen(gen) {
             VoiceOrbState(
                 status = VoiceCaptureStatus.Listening,
                 isListening = true,
@@ -191,35 +380,47 @@ class SpaceProVoiceEngine(
                 },
                 permissionRequired = false,
                 partialTranscript = "",
-                finalTranscript = it.finalTranscript,
+                finalTranscript = "",
                 errorMessage = null,
+                inputRouteLabel = initialRoute,
             )
         }
         onMeterChanged(VoiceMeterFrame.Silent)
-        if (!isCurrentGen(gen)) return
+        if (!isStillValid() || !isCurrentGen(gen)) {
+            if (captureToken != 0L) cancelIfToken(captureToken, clearFinalTranscript = true)
+            return
+        }
 
         if (hubConfig != null) {
             startHubDictation(appContext, gen, hubConfig, languageTag)
         } else if (hasStt) {
             startSpeechRecognizer(appContext, gen, useOnDevice = isOnDeviceAvailable(appContext), usePipe = true)
         }
-        if (isCurrentGen(gen)) {
+        if (isStillValid() && isCurrentGen(gen)) {
             startAudioRecordLoop(appContext, gen)
+        } else if (captureToken != 0L) {
+            cancelIfToken(captureToken, clearFinalTranscript = true)
         }
     }
 
     /** Gracefully stops mic capture and allows in-flight STT up to 1.8 s to emit final text. */
-    fun stop(autoSend: Boolean = false) {
+    fun stop(autoSend: Boolean = false, expectedToken: Long? = null) {
         val gen: Long
         val recognizer: SpeechRecognizer?
         val hubSession: HubDictationSession?
-        var immediateSend: String? = null
+        var immediateSend: Pair<String, Long>? = null
         var snapshotToEmit: VoiceOrbState? = null
+        var processingSnapshot: VoiceOrbState? = null
+        var processingSeq: Long = 0L
+        var focusToAbandon: Pair<Context, Any>? = null
         synchronized(lock) {
+            if (expectedToken != null && activeCaptureToken != expectedToken) return
             if (!currentState.isListening && currentState.status != VoiceCaptureStatus.Processing) {
+                focusToAbandon = detachFocusLocked()
                 if (autoSend && currentState.activeTranscript.isNotBlank()) {
-                    immediateSend = currentState.activeTranscript
-                    currentState = currentState.copy(partialTranscript = "", finalTranscript = "")
+                    immediateSend = currentState.activeTranscript to activeCaptureToken
+                    statePublishSeq += 1L
+                    currentState = currentState.copy(partialTranscript = "", finalTranscript = "", stateSeq = statePublishSeq)
                     snapshotToEmit = currentState
                 }
                 gen = -1L
@@ -231,11 +432,23 @@ class SpaceProVoiceEngine(
                 stopAudioCaptureOnlyLocked()
                 recognizer = speechRecognizer
                 hubSession = hubDictationSession
+                if (recognizer != null || hubSession != null) {
+                    statePublishSeq += 1L
+                    processingSeq = statePublishSeq
+                    currentState = currentState.copy(
+                        status = VoiceCaptureStatus.Processing,
+                        isListening = false,
+                        isSpeechDetected = false,
+                        stateSeq = processingSeq,
+                    )
+                    processingSnapshot = currentState
+                }
             }
         }
+        abandonFocusOffLock(focusToAbandon)
         snapshotToEmit?.let(onStateChanged)
-        immediateSend?.let {
-            onAutoSendTranscript(it)
+        immediateSend?.let { (text, tok) ->
+            onAutoSendWithToken?.invoke(text, tok) ?: onAutoSendTranscript(text)
             return
         }
         if (gen < 0L) return
@@ -246,12 +459,11 @@ class SpaceProVoiceEngine(
             return
         }
 
-        publishState {
-            it.copy(
-                status = VoiceCaptureStatus.Processing,
-                isListening = false,
-                isSpeechDetected = false,
-            )
+        val stillCurrentForProcessing = synchronized(lock) {
+            sessionGen == gen && statePublishSeq == processingSeq
+        }
+        if (stillCurrentForProcessing) {
+            processingSnapshot?.let(onStateChanged)
         }
         hubSession?.let { ignoreError { it.stop() } }
         recognizer?.let { rec -> mainHandler.post { ignoreError { rec.stopListening() } } }
@@ -267,11 +479,15 @@ class SpaceProVoiceEngine(
     }
 
     /** Immediately halts audio capture and STT without auto-sending pending partial text. */
-    fun cancel() {
+    fun cancel(clearFinalTranscript: Boolean = false) {
+        var focusToAbandon: Pair<Context, Any>? = null
+        val cancelGen: Long
         val next = synchronized(lock) {
             sessionGen += 1
+            cancelGen = sessionGen
+            activeCaptureToken = 0L
             autoSendWhenFinished = false
-            teardownLocked(destroyRecognizer = true)
+            focusToAbandon = teardownLocked(destroyRecognizer = true)
             currentState = currentState.copy(
                 status = VoiceCaptureStatus.Idle,
                 isListening = false,
@@ -279,31 +495,159 @@ class SpaceProVoiceEngine(
                 isSpeechDetected = false,
                 engineSource = VoiceEngineSource.None,
                 partialTranscript = "",
+                finalTranscript = if (clearFinalTranscript) "" else currentState.finalTranscript,
                 errorMessage = null,
+                inputRouteLabel = "",
+                captureToken = 0L,
             )
             currentState
         }
+        abandonFocusOffLock(focusToAbandon)
+        if (!isCurrentGen(cancelGen)) return
         onMeterChanged(VoiceMeterFrame.Silent)
         onStateChanged(next)
     }
 
-    internal fun seedListeningStateForTest(state: VoiceOrbState) {
+    internal fun seedListeningStateForTest(
+        state: VoiceOrbState,
+        focusContext: Context? = null,
+        focusToken: Any? = null,
+        captureToken: Long = 0L,
+    ) {
         val next = synchronized(lock) {
             sessionGen += 1
-            currentState = state
+            if (captureToken > highestCaptureToken) highestCaptureToken = captureToken
+            cancelledSpecificTokens.remove(captureToken)
+            activeCaptureToken = captureToken
+            activeFocusContext = focusContext
+            activeFocusToken = focusToken
+            currentState = state.copy(captureToken = captureToken)
             currentState
         }
         onStateChanged(next)
+    }
+
+    fun cancelUpToToken(maxToken: Long, clearFinalTranscript: Boolean = true) {
+        var focusToAbandon: Pair<Context, Any>? = null
+        val cancelGen: Long
+        val next = synchronized(lock) {
+            if (maxToken > cancelledUpToToken) cancelledUpToToken = maxToken
+            if (activeCaptureToken > maxToken) return
+            sessionGen += 1
+            cancelGen = sessionGen
+            activeCaptureToken = 0L
+            autoSendWhenFinished = false
+            focusToAbandon = teardownLocked(destroyRecognizer = true)
+            currentState = currentState.copy(
+                status = VoiceCaptureStatus.Idle,
+                isListening = false,
+                aecAttached = false,
+                isSpeechDetected = false,
+                engineSource = VoiceEngineSource.None,
+                partialTranscript = "",
+                finalTranscript = if (clearFinalTranscript) "" else currentState.finalTranscript,
+                errorMessage = null,
+                inputRouteLabel = "",
+                captureToken = 0L,
+            )
+            currentState
+        }
+        abandonFocusOffLock(focusToAbandon)
+        if (!isCurrentGen(cancelGen)) return
+        onMeterChanged(VoiceMeterFrame.Silent)
+        onStateChanged(next)
+    }
+
+    fun cancelIfToken(expectedToken: Long, clearFinalTranscript: Boolean = true) {
+        if (expectedToken == 0L) return
+        var focusToAbandon: Pair<Context, Any>? = null
+        val cancelGen: Long
+        val next = synchronized(lock) {
+            recordCancelledTokenLocked(expectedToken)
+            if (activeCaptureToken != expectedToken) return
+            sessionGen += 1
+            cancelGen = sessionGen
+            activeCaptureToken = 0L
+            autoSendWhenFinished = false
+            focusToAbandon = teardownLocked(destroyRecognizer = true)
+            currentState = currentState.copy(
+                status = VoiceCaptureStatus.Idle,
+                isListening = false,
+                aecAttached = false,
+                isSpeechDetected = false,
+                engineSource = VoiceEngineSource.None,
+                partialTranscript = "",
+                finalTranscript = if (clearFinalTranscript) "" else currentState.finalTranscript,
+                errorMessage = null,
+                inputRouteLabel = "",
+                captureToken = 0L,
+            )
+            currentState
+        }
+        abandonFocusOffLock(focusToAbandon)
+        if (!isCurrentGen(cancelGen)) return
+        onMeterChanged(VoiceMeterFrame.Silent)
+        onStateChanged(next)
+    }
+
+    fun seedPermissionToken(captureToken: Long) {
+        if (captureToken == 0L) return
+        synchronized(lock) {
+            // Never allow a paused permission request to overwrite a newer capture token or stop active capture.
+            if (isTokenSupersededLocked(captureToken)) return
+            if (activeCaptureToken != 0L && activeCaptureToken != captureToken) return
+            if (activeCaptureToken == captureToken &&
+                (currentState.isListening || currentState.status == VoiceCaptureStatus.Processing)
+            ) {
+                return
+            }
+            if (captureToken > highestCaptureToken) highestCaptureToken = captureToken
+            activeCaptureToken = captureToken
+            currentState = currentState.copy(
+                status = VoiceCaptureStatus.PermissionRequired,
+                isListening = false,
+                permissionRequired = true,
+                captureToken = captureToken,
+            )
+        }
     }
 
     fun clearTranscript() {
         publishState { it.copy(partialTranscript = "", finalTranscript = "", errorMessage = null) }
     }
 
-    fun onPermissionResult(context: Context, granted: Boolean, languageTag: String) {
+    fun clearTranscriptIfToken(expectedToken: Long) {
+        if (expectedToken == 0L) return
+        val next = synchronized(lock) {
+            if (activeCaptureToken != expectedToken) return
+            currentState = currentState.copy(partialTranscript = "", finalTranscript = "", errorMessage = null)
+            currentState
+        }
+        onStateChanged(next)
+    }
+
+    fun onPermissionResult(
+        context: Context,
+        granted: Boolean,
+        languageTag: String,
+        expectedToken: Long? = null,
+        permissionRequestId: Long = 0L,
+        isStillValid: () -> Boolean = { true },
+    ) {
         if (granted) {
+            val token = synchronized(lock) {
+                if (currentState.status != VoiceCaptureStatus.PermissionRequired) return
+                if (expectedToken != null && (expectedToken == 0L || activeCaptureToken != expectedToken)) return
+                activeCaptureToken
+            }
             publishState { it.copy(permissionRequired = false, errorMessage = null) }
-            start(context, languageTag)
+            start(
+                context = context,
+                languageTag = languageTag,
+                captureToken = token,
+                permissionRequestId = permissionRequestId,
+                isStillValid = isStillValid,
+            )
         } else {
             publishState {
                 it.copy(
@@ -318,15 +662,24 @@ class SpaceProVoiceEngine(
 
     @SuppressLint("MissingPermission")
     private fun startAudioRecordLoop(context: Context, gen: Long) {
+        if (!isListeningForGen(gen)) return
         val job = scope.launch(Dispatchers.IO) {
-            if (!isCurrentGen(gen)) return@launch
+            if (!isListeningForGen(gen)) return@launch
             if (!hasRecordAudioPermission(context)) {
+                val focusToAbandon = synchronized(lock) {
+                    if (sessionGen == gen) teardownLocked(destroyRecognizer = true) else null
+                }
+                abandonFocusOffLock(focusToAbandon)
                 publishStateIfGen(gen) {
                     it.copy(
                         status = VoiceCaptureStatus.PermissionRequired,
                         isListening = false,
+                        aecAttached = false,
+                        isSpeechDetected = false,
+                        engineSource = VoiceEngineSource.None,
                         permissionRequired = true,
                         errorMessage = "record_audio_permission_required",
+                        inputRouteLabel = "",
                     )
                 }
                 return@launch
@@ -334,15 +687,27 @@ class SpaceProVoiceEngine(
 
             val audioRecord = createAudioRecord()
             if (audioRecord == null) {
-                val hasRec = synchronized(lock) { speechRecognizer != null }
-                publishStateIfGen(gen) {
-                    it.copy(
-                        status = if (hasRec) VoiceCaptureStatus.Listening else VoiceCaptureStatus.Error,
-                        isListening = hasRec,
+                var focusToAbandon: Pair<Context, Any>? = null
+                val emitted = synchronized(lock) {
+                    if (sessionGen != gen || !currentState.isListening) return@synchronized null
+                    val recActive = speechRecognizer != null
+                    if (!recActive) {
+                        focusToAbandon = teardownLocked(destroyRecognizer = true)
+                    }
+                    statePublishSeq += 1L
+                    currentState = currentState.copy(
+                        status = if (recActive) VoiceCaptureStatus.Listening else VoiceCaptureStatus.Error,
+                        isListening = recActive,
                         aecAttached = false,
-                        errorMessage = if (hasRec) null else "audio_record_init_failed",
+                        engineSource = if (recActive) currentState.engineSource else VoiceEngineSource.None,
+                        errorMessage = if (recActive) null else "audio_record_init_failed",
+                        inputRouteLabel = if (recActive) currentState.inputRouteLabel else "",
+                        stateSeq = statePublishSeq,
                     )
+                    currentState
                 }
+                abandonFocusOffLock(focusToAbandon)
+                emitted?.let(onStateChanged)
                 return@launch
             }
 
@@ -362,8 +727,16 @@ class SpaceProVoiceEngine(
                     }.getOrNull()
                 }
                 publishStateIfGen(gen) { it.copy(aecAttached = aecEnabled) }
-                if (!isCurrentGen(gen)) return@launch
+                if (!isListeningForGen(gen)) return@launch
                 audioRecord.startRecording()
+                val routedLabel = runCatching {
+                    audioRecord.routedDevice?.let { dev ->
+                        VoiceAudioRouteDiagnostics.formatRouteLabel(dev.type, dev.productName)
+                    }
+                }.getOrNull()
+                if (!routedLabel.isNullOrBlank()) {
+                    publishStateIfGen(gen) { it.copy(inputRouteLabel = routedLabel) }
+                }
 
                 val pcmShorts = ShortArray(FRAME_SAMPLES)
                 val pcmBytes = ByteArray(FRAME_SAMPLES * 2)
@@ -372,7 +745,7 @@ class SpaceProVoiceEngine(
                 var smoothedRms = 0f
                 var lastUiPublishNs = 0L
 
-                while (isActive && isCurrentGen(gen)) {
+                while (isActive && isListeningForGen(gen)) {
                     val read = audioRecord.read(pcmShorts, 0, pcmShorts.size)
                     if (read <= 0) {
                         if (read == AudioRecord.ERROR_INVALID_OPERATION || read == AudioRecord.ERROR_BAD_VALUE) break
@@ -434,7 +807,12 @@ class SpaceProVoiceEngine(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                val hasRec = synchronized(lock) { speechRecognizer != null }
+                val (hasRec, focusToAbandon) = synchronized(lock) {
+                    val rec = speechRecognizer != null
+                    val focus = if (!rec && sessionGen == gen) detachFocusLocked() else null
+                    rec to focus
+                }
+                abandonFocusOffLock(focusToAbandon)
                 publishStateIfGen(gen) { current ->
                     if (current.isListening && !hasRec) {
                         current.copy(
@@ -455,7 +833,7 @@ class SpaceProVoiceEngine(
             }
         }
         synchronized(lock) {
-            if (sessionGen == gen) captureJob = job else job.cancel()
+            if (sessionGen == gen && currentState.isListening) captureJob = job else job.cancel()
         }
     }
 
@@ -547,7 +925,7 @@ class SpaceProVoiceEngine(
 
     private fun startSpeechRecognizer(context: Context, gen: Long, useOnDevice: Boolean, usePipe: Boolean) {
         mainHandler.post {
-            if (!isCurrentGen(gen)) return@post
+            if (!isListeningForGen(gen)) return@post
             destroyRecognizerOnMain()
 
             val recognizer = runCatching {
@@ -557,7 +935,7 @@ class SpaceProVoiceEngine(
 
             if (recognizer == null) {
                 val retrySystem = synchronized(lock) {
-                    if (sessionGen == gen && useOnDevice && !fallenBackToSystemRecognizer && SpeechRecognizer.isRecognitionAvailable(context)) {
+                    if (sessionGen == gen && currentState.isListening && useOnDevice && !fallenBackToSystemRecognizer && SpeechRecognizer.isRecognitionAvailable(context)) {
                         fallenBackToSystemRecognizer = true
                         true
                     } else false
@@ -581,7 +959,7 @@ class SpaceProVoiceEngine(
             val langTag = synchronized(lock) { activeLanguageTag }
             val intent = buildRecognizerIntent(langTag, readFd)
             synchronized(lock) {
-                if (sessionGen != gen) {
+                if (sessionGen != gen || !currentState.isListening) {
                     ignoreError { recognizer.destroy() }
                     ignoreError { readFd?.close() }
                     ignoreError { writeFd?.close() }
@@ -593,8 +971,19 @@ class SpaceProVoiceEngine(
                 audioPipeWriteFd = writeFd
                 audioPipeOutput = writeFd?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
             }
+            if (!isListeningForGen(gen)) {
+                destroyRecognizerOnMain()
+                return@post
+            }
             recognizer.setRecognitionListener(createRecognitionListener(context, gen, useOnDevice, readFd != null))
-            val started = runCatching { recognizer.startListening(intent); true }.getOrDefault(false)
+            val started = runCatching {
+                if (!isListeningForGen(gen)) {
+                    destroyRecognizerOnMain()
+                    return@post
+                }
+                recognizer.startListening(intent)
+                true
+            }.getOrDefault(false)
             if (!started) handleRecognizerFallback(context, gen, useOnDevice, readFd != null)
         }
     }
@@ -640,9 +1029,15 @@ class SpaceProVoiceEngine(
             var usePipeNext = false
             val emitted = synchronized(lock) {
                 if (sessionGen != gen) return
+                statePublishSeq += 1L
                 val utterance = recognized.ifEmpty { currentState.partialTranscript }
                 val merged = VoiceRmsMath.appendTranscript(currentState.finalTranscript, utterance)
-                currentState = currentState.copy(finalTranscript = merged, partialTranscript = "", errorMessage = null)
+                currentState = currentState.copy(
+                    finalTranscript = merged,
+                    partialTranscript = "",
+                    errorMessage = null,
+                    stateSeq = statePublishSeq,
+                )
                 if (currentState.status == VoiceCaptureStatus.Processing) {
                     shouldFinalize = true
                     deliverAutoSend = autoSendWhenFinished
@@ -685,9 +1080,9 @@ class SpaceProVoiceEngine(
     }
 
     private fun handleRecognizerFallback(context: Context, gen: Long, usingOnDevice: Boolean, usingPipe: Boolean) {
-        if (!isCurrentGen(gen)) return
+        if (!isListeningForGen(gen)) return
         val retrySystem = synchronized(lock) {
-            if (sessionGen == gen && usingOnDevice && !fallenBackToSystemRecognizer && SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (sessionGen == gen && currentState.isListening && usingOnDevice && !fallenBackToSystemRecognizer && SpeechRecognizer.isRecognitionAvailable(context)) {
                 fallenBackToSystemRecognizer = true
                 true
             } else false
@@ -697,7 +1092,7 @@ class SpaceProVoiceEngine(
             return
         }
         val (retryUnpiped, useOnDeviceNext) = synchronized(lock) {
-            if (sessionGen == gen && usingPipe && !fallenBackFromPipe && isAnyRecognizerAvailable(context)) {
+            if (sessionGen == gen && currentState.isListening && usingPipe && !fallenBackFromPipe && isAnyRecognizerAvailable(context)) {
                 fallenBackFromPipe = true
                 closePipeLocked()
                 captureJob?.cancel()
@@ -715,9 +1110,9 @@ class SpaceProVoiceEngine(
     /** Transitions cleanly to live-mic fallback and restarts AudioRecord if unpiped STT previously cancelled it. */
     private fun enterMicOnlyFallback(context: Context, gen: Long) {
         val needRestartAudio = synchronized(lock) {
-            if (sessionGen != gen) return
+            if (sessionGen != gen || !currentState.isListening) return
             closePipeLocked()
-            currentState.isListening && captureJob?.isActive != true
+            captureJob?.isActive != true
         }
         mainHandler.post { destroyRecognizerOnMain() }
         publishStateIfGen(gen) { it.copy(speechRecognizerAvailable = false, engineSource = VoiceEngineSource.MicOnly) }
@@ -725,14 +1120,21 @@ class SpaceProVoiceEngine(
     }
 
     private fun finalizeToIdle(gen: Long, deliverAutoSend: Boolean) {
-        var textToSend: String? = null
+        var textToSend: Pair<String, Long>? = null
+        var focusToAbandon: Pair<Context, Any>? = null
+        val finalGen: Long
         val emitted = synchronized(lock) {
             if (sessionGen != gen) return
+            // Advance sessionGen + statePublishSeq so any concurrent Processing publication from stop()
+            // can never reorder after Idle.
+            sessionGen += 1
+            finalGen = sessionGen
+            statePublishSeq += 1L
             finishTimeoutJob?.cancel()
             finishTimeoutJob = null
-            teardownLocked(destroyRecognizer = true)
+            focusToAbandon = teardownLocked(destroyRecognizer = true)
             val merged = VoiceRmsMath.appendTranscript(currentState.finalTranscript, currentState.partialTranscript)
-            textToSend = if (deliverAutoSend && merged.isNotBlank()) merged else null
+            textToSend = if (deliverAutoSend && merged.isNotBlank()) merged to activeCaptureToken else null
             currentState = currentState.copy(
                 status = VoiceCaptureStatus.Idle,
                 isListening = false,
@@ -741,12 +1143,19 @@ class SpaceProVoiceEngine(
                 engineSource = VoiceEngineSource.None,
                 partialTranscript = "",
                 finalTranscript = if (textToSend != null) "" else merged,
+                inputRouteLabel = "",
+                captureToken = activeCaptureToken,
+                stateSeq = statePublishSeq,
             )
             currentState
         }
+        abandonFocusOffLock(focusToAbandon)
+        if (!isCurrentGen(finalGen)) return
         onMeterChanged(VoiceMeterFrame.Silent)
         onStateChanged(emitted)
-        textToSend?.let(onAutoSendTranscript)
+        textToSend?.let { (text, tok) ->
+            onAutoSendWithToken?.invoke(text, tok) ?: onAutoSendTranscript(text)
+        }
     }
 
     private fun buildRecognizerIntent(languageTag: String, audioReadFd: ParcelFileDescriptor?): Intent =
@@ -777,7 +1186,20 @@ class SpaceProVoiceEngine(
         closePipeLocked()
     }
 
-    private fun teardownLocked(destroyRecognizer: Boolean) {
+    private fun detachFocusLocked(): Pair<Context, Any>? {
+        val ctx = activeFocusContext
+        val tok = activeFocusToken
+        activeFocusContext = null
+        activeFocusToken = null
+        return if (ctx != null && tok != null) ctx to tok else null
+    }
+
+    private fun abandonFocusOffLock(focus: Pair<Context, Any>?) {
+        val (ctx, tok) = focus ?: return
+        ignoreError { audioFocusBridge.abandonFocus(ctx, tok) }
+    }
+
+    private fun teardownLocked(destroyRecognizer: Boolean): Pair<Context, Any>? {
         finishTimeoutJob?.cancel(); finishTimeoutJob = null
         hubReadyTimeoutJob?.cancel(); hubReadyTimeoutJob = null
         captureJob?.cancel(); captureJob = null
@@ -790,6 +1212,7 @@ class SpaceProVoiceEngine(
             speechRecognizer = null
             if (rec != null) mainHandler.post { ignoreError { rec.cancel() }; ignoreError { rec.destroy() } }
         }
+        return detachFocusLocked()
     }
 
     private fun destroyRecognizerOnMain() {
@@ -817,9 +1240,14 @@ class SpaceProVoiceEngine(
 
     private fun isCurrentGen(gen: Long): Boolean = synchronized(lock) { sessionGen == gen }
 
+    private fun isListeningForGen(gen: Long): Boolean = synchronized(lock) {
+        sessionGen == gen && currentState.isListening
+    }
+
     private fun publishState(transform: (VoiceOrbState) -> VoiceOrbState) {
         val next = synchronized(lock) {
-            currentState = transform(currentState)
+            statePublishSeq += 1L
+            currentState = transform(currentState).copy(captureToken = activeCaptureToken, stateSeq = statePublishSeq)
             currentState
         }
         onStateChanged(next)
@@ -828,10 +1256,13 @@ class SpaceProVoiceEngine(
     private fun publishStateIfGen(gen: Long, transform: (VoiceOrbState) -> VoiceOrbState) {
         val next = synchronized(lock) {
             if (sessionGen != gen) return
-            currentState = transform(currentState)
+            statePublishSeq += 1L
+            currentState = transform(currentState).copy(captureToken = activeCaptureToken, stateSeq = statePublishSeq)
             currentState
         }
-        onStateChanged(next)
+        if (isCurrentGen(gen)) {
+            onStateChanged(next)
+        }
     }
 
     private fun extractFinalText(results: Bundle?): String =

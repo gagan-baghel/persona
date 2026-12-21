@@ -1,3 +1,5 @@
+import type { EntryPreferences } from "./entry-preferences.js";
+import { LIVE, type TrayLiveAction } from "./shell-actions.js";
 import type { DesktopLive, DesktopLiveAction, DesktopLiveCall, DesktopLiveRecording } from "../../spec/desktop-bridge.js";
 
 // What the page keeps live (#21379, docs/desktop/desktop.md "Calls and meetings"): a call and a meeting being recorded,
@@ -51,15 +53,22 @@ export interface LiveLabels {
   readonly stopRecording: string;
 }
 
-/** One line of the tray's live section: a status line (no action, shown disabled) or an entry the page acts on. */
+export type { TrayLiveAction } from "./shell-actions.js";
+
+/** Only a shortcut starts work and needs the window brought forward. */
+export function startsLive(action: DesktopLiveAction): boolean {
+  const placement = LIVE[action];
+  return "tray" in placement && placement.tray !== "required";
+}
+
 export interface LiveMenuItem {
   readonly label: string;
-  readonly action?: DesktopLiveAction;
+  readonly action?: TrayLiveAction;
 }
 
 /** The tray's live section: the call (its status line, Mute or Unmute, Hang Up), the recording (its status line, Stop
- *  Recording), then what the page can start: Call Persona while no call is live, Start Meeting while nothing records. */
-export function liveMenu(live: DesktopLive, labels: LiveLabels): LiveMenuItem[] {
+ *  Recording), then enabled shortcuts the page offers: Call Persona while no call is live, Start Meeting while nothing records. */
+export function liveMenu(live: DesktopLive, labels: LiveLabels, entries: EntryPreferences): LiveMenuItem[] {
   const items: LiveMenuItem[] = [];
   if (live.call) {
     items.push({ label: labels.onCall.replace("{name}", live.call.name) });
@@ -70,8 +79,12 @@ export function liveMenu(live: DesktopLive, labels: LiveLabels): LiveMenuItem[] 
     items.push({ label: labels.recording.replace("{name}", live.recording.name) });
     items.push({ label: labels.stopRecording, action: "stop-recording" });
   }
-  if (live.offers.call && !live.call) items.push({ label: labels.call, action: "call" });
-  if (live.offers.meeting && !live.recording) items.push({ label: labels.startMeeting, action: "start-meeting" });
+  if (entries.enabled("trayCall")) {
+    if (live.offers.call && !live.call) items.push({ label: labels.call, action: "call" });
+  }
+  if (entries.enabled("trayMeeting")) {
+    if (live.offers.meeting && !live.recording) items.push({ label: labels.startMeeting, action: "start-meeting" });
+  }
   return items;
 }
 

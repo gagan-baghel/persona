@@ -20,6 +20,7 @@ type hostCall struct {
 	op, id, group, color, from, to string
 	expected, next                 []group
 	tags                           []string
+	moves                          []assistantwire.ConversationGroupPlacement
 }
 
 type fakeHost struct {
@@ -39,8 +40,8 @@ func (h *fakeHost) record(call hostCall) (bool, error) {
 	return h.changed, h.err
 }
 
-func (h *fakeHost) ReplaceGroups(_ context.Context, expected, next []group) (bool, error) {
-	return h.record(hostCall{op: "replace", expected: expected, next: next})
+func (h *fakeHost) ReplaceGroups(_ context.Context, expected, next []group, moves []assistantwire.ConversationGroupPlacement) (bool, error) {
+	return h.record(hostCall{op: "replace", expected: expected, next: next, moves: moves})
 }
 
 func (h *fakeHost) MoveConversationToGroup(_ context.Context, id, group, color string, expected []assistantwire.ConversationGroup) (bool, error) {
@@ -62,6 +63,7 @@ var (
 	moveRoute    = testRoute{http.MethodPut, "/api/v1/assistant/conversations/c1/group", `{"group":"trip","expected_conversation_groups":[]}`}
 	renameRoute  = testRoute{http.MethodPost, "/api/v1/assistant/conversation-groups/rename", `{"from":"old","to":"new","expected_conversation_groups":[]}`}
 	tagsRoute    = testRoute{http.MethodPut, "/api/v1/assistant/conversations/c1/tags", `{"tags":[]}`}
+	applyRoute   = testRoute{http.MethodPost, "/api/v1/assistant/conversation-groups/apply", `{"conversation_groups":[],"expected_conversation_groups":[],"moves":[]}`}
 )
 
 func (route testRoute) serve(h Host, role, body string) *httptest.ResponseRecorder {
@@ -96,6 +98,8 @@ func TestRoutesDelegateOneMutation(t *testing.T) {
 		{"rename empty snapshot", renameRoute, renameRoute.body, hostCall{op: "rename", from: "old", to: "new", expected: []group{}}, false},
 		{"set tags", tagsRoute, `{"tags":[" planning ","trip","planning"]}`, hostCall{op: "tags", id: "c1", tags: []string{" planning ", "trip", "planning"}}, true},
 		{"clear tags", tagsRoute, tagsRoute.body, hostCall{op: "tags", id: "c1", tags: []string{}}, false},
+		{"apply a plan", applyRoute, `{"conversation_groups":[{"tag":" trip "}],"expected_conversation_groups":` + snapshot + `,"moves":[{"conversation_id":"c1","group":"trip"},{"conversation_id":"c2","group":""}]}`,
+			hostCall{op: "replace", expected: expected, next: []group{{Tag: "trip", Color: "blue"}}, moves: []assistantwire.ConversationGroupPlacement{{ConversationID: "c1", Group: "trip"}, {ConversationID: "c2"}}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &fakeHost{changed: tc.changed}
@@ -120,6 +124,8 @@ func TestGroupRoutesRejectInvalidSnapshots(t *testing.T) {
 		{renameRoute, "expected_conversation_groups", `"from":"old","to":"new"`},
 		{replaceRoute, "expected_conversation_groups", `"conversation_groups":[]`},
 		{replaceRoute, "conversation_groups", `"expected_conversation_groups":[]`},
+		{applyRoute, "expected_conversation_groups", `"conversation_groups":[],"moves":[]`},
+		{applyRoute, "conversation_groups", `"expected_conversation_groups":[],"moves":[]`},
 	} {
 		key := `,"` + tc.field + `":`
 		alias := strings.ToUpper(key)
@@ -127,7 +133,7 @@ func TestGroupRoutesRejectInvalidSnapshots(t *testing.T) {
 			{"missing", ""}, {"null", key + "null"}, {"not an array", key + "{}"}, {"wrong case", alias + "[]"},
 			{"alias cannot replace null", key + "null" + alias + "[]"},
 		} {
-			if bad.name == "missing" && tc.route.path != replaceRoute.path {
+			if bad.name == "missing" && tc.route.path != replaceRoute.path && tc.route.path != applyRoute.path {
 				continue // Only the original Web commands can omit a snapshot.
 			}
 			t.Run(tc.route.path+"/"+tc.field+"/"+bad.name, func(t *testing.T) {
@@ -142,7 +148,7 @@ func TestGroupRoutesRejectInvalidSnapshots(t *testing.T) {
 }
 
 func TestRoutesRejectBeforeMutation(t *testing.T) {
-	for _, route := range []testRoute{replaceRoute, moveRoute, renameRoute, tagsRoute} {
+	for _, route := range []testRoute{replaceRoute, moveRoute, renameRoute, tagsRoute, applyRoute} {
 		h := &fakeHost{}
 		if w := route.serve(h, "answer", `{`); w.Code != http.StatusForbidden || len(h.checked) != 0 || len(h.calls) != 0 {
 			t.Errorf("%s: answer-only device got %d, checked %v, calls %v", route.path, w.Code, h.checked, h.calls)
@@ -161,6 +167,25 @@ func TestRoutesRejectBeforeMutation(t *testing.T) {
 	h := &fakeHost{}
 	if w := replaceRoute.serve(h, "full", `{"conversation_groups":[{"tag":"trip","color":"red"}],"expected_conversation_groups":[]}`); w.Code != http.StatusBadRequest || len(h.calls) != 0 {
 		t.Errorf("invalid proposed list got %d, calls %v", w.Code, h.calls)
+	}
+}
+
+// A plan's chats are checked before the host sees it: valid ids, each moved once, no more than movesMax.
+func TestApplyRouteRefusesBadMoves(t *testing.T) {
+	many := make([]string, movesMax+1)
+	for i := range many {
+		many[i] = fmt.Sprintf(`{"conversation_id":"c%d","group":""}`, i)
+	}
+	for name, moves := range map[string]string{
+		"invalid id":  `[{"conversation_id":"bad id","group":"trip"}]`,
+		"moved twice": `[{"conversation_id":"c1","group":"trip"},{"conversation_id":"c1","group":""}]`,
+		"too many":    "[" + strings.Join(many, ",") + "]",
+	} {
+		h := &fakeHost{}
+		body := `{"conversation_groups":[{"tag":"trip"}],"expected_conversation_groups":[],"moves":` + moves + `}`
+		if w := applyRoute.serve(h, "full", body); w.Code != http.StatusBadRequest || len(h.calls) != 0 {
+			t.Errorf("%s: got %d %s, host calls %v", name, w.Code, w.Body, h.calls)
+		}
 	}
 }
 

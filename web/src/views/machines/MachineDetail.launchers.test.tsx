@@ -51,6 +51,41 @@ afterEach(() => {
 });
 
 describe("MachineDetail launchers", () => {
+  it("keeps the discovered launcher and model inside the read-only account card on a legacy node", async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith("/agy-profiles")) return json({ error: "unsupported" }, 409);
+      if (path.endsWith("/launchers")) return json({ launchers: [{ name: "agy", display_name: "Antigravity CLI", model: "gemini-test" }] });
+      return json({});
+    });
+    await act(async () => root.render(<MachineDetail subview="management" mid="mac" onToggleSidebar={() => {}} />));
+    const card = host.querySelector("#agy-accounts")!;
+    expect(card.textContent).toContain("Antigravity CLI");
+    expect(card.textContent).toContain("gemini-test");
+    expect(host.textContent?.match(/gemini-test/g)).toHaveLength(1);
+    expect(card.querySelector<HTMLButtonElement>("[data-add]")?.disabled).toBe(true);
+    expect(card.querySelector('[role="alert"] button')).toBeTruthy();
+  });
+
+  it("keeps the account card outside an empty launcher list and links channel health to disabled accounts", async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith("/agy-profiles")) return json({ profiles: [{ id: "work", launcher: "agy@work", enabled: false }] });
+      if (path.endsWith("/launchers")) return json({ launchers: [] });
+      if (path.includes("health")) return json({ records: [{ launcher: "agy", state: "error" }] });
+      return json({});
+    });
+    act(() => root.render(<MachineDetail subview="management" mid="mac" onToggleSidebar={() => {}} />));
+    const card = host.querySelector("#agy-accounts");
+    expect(card).toBeTruthy();
+    await flush();
+    expect(card?.textContent).toContain("agy@work");
+    expect(host.querySelector('[data-channel-health] a')?.getAttribute("href")).toBe("#agy-accounts");
+    fake.machines = [{ ...fake.machines[0], online: false }];
+    act(() => root.render(<MachineDetail subview="management" mid="mac" onToggleSidebar={() => {}} />));
+    expect(host.querySelector("#agy-accounts")).toBe(card);
+    expect(card?.querySelector<HTMLButtonElement>("[data-add]")?.disabled).toBe(true);
+  });
   it("names a provider by its display name with its ID beside it, an rc alias by its ID", async () => {
     act(() => root.render(<MachineDetail subview="management" mid="mac" onToggleSidebar={() => {}} />));
     await flush();

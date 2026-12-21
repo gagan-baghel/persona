@@ -245,7 +245,7 @@ class TaskSheetAndTrayUiTest {
         }
         settle()
         // No contradictory "stopped, not done yet" card alongside Done/Pending-acceptance.
-        assertTrue(rule.onAllNodesWithText("停下了，还没完成", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodesWithText("已停止，尚未完成", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         // No raw Windows path, no raw file:/// link, no raw Markdown ** markers, no raw ✅ emoji.
         assertTrue(rule.onAllNodesWithText("C:\\Users", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         assertTrue(rule.onAllNodesWithText("file:///", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())

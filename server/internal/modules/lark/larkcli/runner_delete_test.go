@@ -356,22 +356,22 @@ func TestDeleteMessageAsNonAuthExpiryDoesNotInvalidateAuthCache(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, _ := writeFakeDeleteCLI(t, tc.body)
+			bin, log := writeFakeDeleteCLI(t, `case "$*" in "auth status --json") printf '{}'; exit 0;; esac
+`+tc.body)
 			r := New(Config{Bin: bin, Timeout: 5 * time.Second})
-			r.cache.mu.Lock()
-			r.cache.authGen = 7
-			r.cache.auth = authEntry{set: true, gen: 7}
-			r.cache.mu.Unlock()
-
+			if _, err := r.AuthStatus(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			err := r.DeleteMessageAs(context.Background(), "bot", "om_example_1")
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("got %v, want %v", err, tc.wantErr)
 			}
-			r.cache.mu.Lock()
-			gen := r.cache.authGen
-			r.cache.mu.Unlock()
-			if gen != 7 {
-				t.Fatalf("auth cache was invalidated: gen=%d, want 7", gen)
+			if _, err := r.AuthStatus(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(log)
+			if err != nil || strings.Count(string(raw), "auth status") != 1 {
+				t.Fatalf("auth cache invalidated: %q, %v", raw, err)
 			}
 		})
 	}

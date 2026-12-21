@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -11,61 +13,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
-
-func workspaceGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = taskworkspace.GitEnv(os.Environ())
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v: %s", args, err, out)
-	}
-	return string(out)
-}
-func workspaceRemote(t *testing.T, branch string) string {
-	t.Helper()
-	dir := workspaceTemp(t)
-	workspaceGit(t, dir, "init", "-b", branch)
-	workspaceGit(t, dir, "config", "user.name", "Example")
-	workspaceGit(t, dir, "config", "user.email", "me@example.com")
-	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("base\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	workspaceGit(t, dir, "add", ".")
-	workspaceGit(t, dir, "commit", "-m", "Initial")
-	return dir
-}
-func workspacePlan(t *testing.T, home string, layout repository.Layout, urls ...string) workspacenaming.Plan {
-	t.Helper()
-	rows := []repository.PreparationRepository{}
-	for i, url := range urls {
-		id := []string{"web", "api"}[i]
-		identity, _ := repository.Parse("https://github.com/example/"+id, "")
-		rows = append(rows, repository.PreparationRepository{RepoID: id, RequestedRef: repository.RequestedRef{Kind: "default"}, SourceSnapshot: repository.SourceSnapshot{Identity: identity, CloneURL: url}})
-	}
-	source := workspacenaming.Source{Manager: "example", TodoID: "todo_example", MachineID: "node_example", Title: "Example", PlannedAt: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC), Timezone: "UTC", Rules: workspacenaming.Defaults(), Layout: layout, Repositories: repository.PreparationSnapshot{SchemaVersion: 1, Manager: "example", TodoID: "todo_example", Repositories: rows}}
-	preview := workspacenaming.Resolve(source, workspacenaming.NodeContext{Home: home, PersonaHome: filepath.Join(home, ".persona")})
-	if preview.Plan == nil {
-		t.Fatal(preview)
-	}
-	return *preview.Plan
-}
-func workspaceCall(t *testing.T, n *Node, method string, req taskworkspace.Request) taskworkspace.Record {
-	t.Helper()
-	raw, _ := json.Marshal(req)
-	out, err := n.handle(t.Context(), "task.workspace."+method, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out.(taskworkspace.Record)
-}
 
 func TestBackendWorkspaceWithoutRepositories(t *testing.T) {
 	home := workspaceTemp(t)
@@ -98,7 +53,7 @@ func TestBackendWorkspaceWithoutRepositories(t *testing.T) {
 	if got := workspaceCall(t, n, "cleanup", req); got.Error == nil || got.Error.Code != "cleanup_retained" {
 		t.Fatal(got)
 	}
-	if err := n.guardBackendDeletion(root); err == nil {
+	if err := n.localWorkspace().GuardBackendDeletion(root); err == nil {
 		t.Fatal("generic deletion bypassed the ownership receipt")
 	}
 	if err := os.Remove(userFile); err != nil {
@@ -230,6 +185,7 @@ func TestBackendWorkspaceRealLayoutsAndRecovery(t *testing.T) {
 		})
 	}
 }
+
 func TestBackendWorkspaceConcurrentAndCorrectedInput(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -439,11 +395,11 @@ func TestBackendWorkspaceLegacyResumesBranchCreatedBeforeCheckout(t *testing.T) 
 	}
 	journal.State = "preparing"
 	journal.Repositories[0].State = "materializing"
-	journal.Identities[instance.Path], err = workspaceFileID(instance.Path)
+	journal.Identities[instance.Path], err = localws.FileID(instance.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = workspaceWrite(path, &journal); err != nil {
+	if err = localws.WriteReceipt(path, &journal); err != nil {
 		t.Fatal(err)
 	}
 	n = &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -451,15 +407,6 @@ func TestBackendWorkspaceLegacyResumesBranchCreatedBeforeCheckout(t *testing.T) 
 	if r.State != "ready" || r.Repositories[0].ResolvedCommit != instance.ResolvedCommit {
 		t.Fatal(r)
 	}
-}
-
-func workspaceTemp(t *testing.T) string {
-	t.Helper()
-	path, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func TestBackendWorkspaceSecondSourceTransientFailureKeepsSameOperation(t *testing.T) {
@@ -630,34 +577,6 @@ func TestBackendWorkspaceLogsGitStderrOnFailure(t *testing.T) {
 	})
 }
 
-func TestSanitizeGitStderrScrubsCredentialsAndKeepsTail(t *testing.T) {
-	raw := "hint: using default branch\nfatal: unable to access 'https://user:top-secret@git.example.com/org/repo.git/': " +
-		"Received HTTP code 407 from proxy http://proxy-user:proxy-pass@proxy.example.com:8118 (contact ops@example.com)\n"
-	got := sanitizeGitStderr(raw)
-	if strings.Contains(got, "top-secret") || strings.Contains(got, "proxy-pass") {
-		t.Fatalf("credentials leaked into sanitized stderr: %q", got)
-	}
-	if !strings.Contains(got, "https://<redacted>@git.example.com/org/repo.git/") ||
-		!strings.Contains(got, "http://<redacted>@proxy.example.com:8118") ||
-		!strings.Contains(got, "ops@example.com") {
-		t.Fatalf("unexpected sanitized stderr: %q", got)
-	}
-
-	var buf workspaceStderr
-	buf.limit = 64
-	_, _ = buf.Write([]byte(strings.Repeat("x", 100)))
-	_, _ = buf.Write([]byte("fatal: tail error"))
-	if !strings.HasSuffix(buf.String(), "fatal: tail error") || len(buf.String()) != 64 {
-		t.Fatalf("tail buffer lost error suffix: len=%d val=%q", len(buf.String()), buf.String())
-	}
-
-	long := strings.Repeat("hint: verbose line ", 60) + "fatal: final reason"
-	truncated := sanitizeGitStderr(long)
-	if !strings.HasPrefix(truncated, "...") || !strings.HasSuffix(truncated, "fatal: final reason") || len([]rune(truncated)) > workspaceStderrLogLimit {
-		t.Fatalf("truncated stderr lost final reason: len=%d val=%q", len([]rune(truncated)), truncated)
-	}
-}
-
 func TestBackendWorkspaceCorrectionSkipsDeletedRemoteRef(t *testing.T) {
 	for _, kind := range []string{"branch", "tag"} {
 		t.Run(kind, func(t *testing.T) {
@@ -799,5 +718,32 @@ exec "$WORKSPACE_TEST_GIT" "$@"
 				t.Fatal("user's branch was changed", string(out), expected, err)
 			}
 		})
+	}
+}
+
+func TestModuleSwitchPreservesWorkspaceAndClaim(t *testing.T) {
+	old := hubModules.Swap(nil)
+	t.Cleanup(func() { hubModules.Store(old) })
+	home := workspaceTemp(t)
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	req := taskworkspace.Request{WorkspaceID: "ws_keep", OperationID: "op_keep", UseID: "launch_keep", Plan: workspacePlan(t, home, repository.LayoutContainer)}
+	if got := workspaceCall(t, n, "prepare", req); got.Error != nil {
+		t.Fatal(got)
+	}
+	if got := workspaceCall(t, n, "acquire", req); got.Error != nil {
+		t.Fatal(got)
+	}
+	file := filepath.Join(req.Plan.RootPath, "notes.txt")
+	if err := os.WriteFile(file, []byte("draft"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, features := range [][]string{{moduleswitch.Marker}, nil} {
+		n.applyHubModules(features)
+		if got := workspaceCall(t, n, "inspect", req); got.Error != nil || len(got.Uses) != 1 {
+			t.Fatal(got)
+		}
+		if b, err := os.ReadFile(file); err != nil || string(b) != "draft" {
+			t.Fatalf("notes: %q %v", b, err)
+		}
 	}
 }

@@ -1,24 +1,6 @@
 package extmgr
 
-// One Messages connector at a time (#16271, slice T16271-5, follow-up to the Round-1 verifier finding):
-// whichever side provides id imessage owns the single connector in the registry, and the count is exactly one
-// after every transition step - never zero while a hand-off is in flight and never two. While the imessage
-// registry row is the compiled-in built-in (or absent on a build with the module), applyIMessage registers the
-// module's imessagewire.Remote for the picked Mac (the manager.json imessage.machine fallback counts only for that
-// row). An installed row - the approved official package, or any other row of the same id - makes the generic
-// extension path register that row's *proc.Conn; the module Remote is retained until the package connector is
-// validated and then swapped atomically via connector.Registry.Replace inside addExtensionConnector, the approved
-// provider is admitted like the built-in (its Inbox items skip extension triage); the reverse package -> built-in
-// rollback is the same atomic swap in the other direction: removeExtensionConnector keeps the package proc.Conn for
-// a restorable rollback and applyIMessage Replace's it with the module Remote, which the rollback sampler test checks
-// under concurrent readers.
-//
-// The tests reuse T16271-4's official-package fixture (imessage_provider_fixture_test.go) and imessage_test.go's
-// imessageNode fake Mac. The registry hand-off flag that makes a same-id installed row replace the built-in at Load
-// is wired in attachExtensions by T16271-8; until then the tests set it on the live registry and drive ps.changed, the
-// OnChange callback the registry's install / rollback commits invoke. The module-Remote halves skip under
-// persona_without_imessage / persona_core_only via needsIMessageModule; the package halves run on every build tag.
-
+// Both handoff directions replace a drained connector atomically.
 import (
 	"context"
 	"encoding/json"
@@ -67,7 +49,7 @@ func requireOneIMessage(t *testing.T, h *Manager) connector.Connector {
 }
 
 // builtinIMessageConnectorHub is an imessageMarketHub with the imessageNode fake Mac "mac" and the built-in imessage
-// row configured with machines ["mac"] and enabled, so the row-change callback has registered the module Remote.
+// row configured with machines ["mac"] and enabled, so the row-change callback has registered the built-in connector.
 // hubJSON, when non-empty, sets manager.json's imessage.machine before the row is configured.
 func builtinIMessageConnectorHub(t *testing.T, hubJSON string) *Manager {
 	t.Helper()
@@ -124,39 +106,25 @@ func installOfficialIMessageRow(t *testing.T, h *Manager, config string) *extens
 	return reg
 }
 
-// TestIMessageProviderConnectorOneAtATime covers slice cases (a) and the rollback half of (b): with the built-in row
-// and a Mac the module Remote is the one connector; the approved official package with the same Mac replaces it with
-// a *proc.Conn and no module Remote; Registry.Rollback to the built-in drives removeExtensionConnector's atomic
-// proc.Conn -> Remote Replace through applyIMessage and restores exactly the module Remote.
 func TestIMessageProviderConnectorOneAtATime(t *testing.T) {
-	needsIMessageModule(t) // the module Remote does not exist in persona_without_imessage / persona_core_only
+	needsIMessageModule(t) // the built-in connector does not exist in persona_without_imessage / persona_core_only
 	ctx := context.Background()
 
-	// (a) Built-in row with a Mac, module present: the single connector is the module Remote.
 	h := builtinIMessageConnectorHub(t, "")
-	c := requireOneIMessage(t, h)
-	if _, ok := c.(imessagewire.Remote); !ok {
-		t.Fatalf("built-in state connector is %T, want imessagewire.Remote", c)
-	}
-	if _, isProc := c.(*proc.Conn); isProc {
-		t.Fatal("the built-in row must register the module Remote, not a package proc.Conn")
-	}
-	if r := h.imessage(); r == nil || r.Machine() != "mac" {
-		t.Fatalf("module Remote machine = %v, want mac", r)
+	builtin := requireOneIMessage(t, h)
+	if !imessageOneConnectorIs(h, false) || imessageMacOf(h) != "mac" {
+		t.Fatal("built-in did not own the selected Mac")
 	}
 	if fromExtension(imessagewire.ID) {
 		t.Fatal("the built-in connector must not be marked as an extension-triage source")
 	}
 
 	// (a) The approved official package with the same Mac takes the id: exactly one connector, a *proc.Conn, and the
-	// module Remote is gone.
+	// built-in connector is gone.
 	reg := installOfficialIMessageRow(t, h, `{"machines":["mac"]}`)
-	c = requireOneIMessage(t, h)
-	if _, isProc := c.(*proc.Conn); !isProc {
-		t.Fatalf("package state connector is %T, want *proc.Conn", c)
-	}
-	if h.imessage() != nil {
-		t.Fatal("the module Remote is still registered beside the package connector")
+	c := requireOneIMessage(t, h)
+	if c == builtin || !imessageOneConnectorIs(h, true) {
+		t.Fatal("market handoff kept the old connector")
 	}
 	if fromExtension(imessagewire.ID) {
 		t.Fatal("the approved provider's connector must be admitted like the built-in (fromExtension false)")
@@ -165,9 +133,7 @@ func TestIMessageProviderConnectorOneAtATime(t *testing.T) {
 		t.Fatalf("the package proc.Conn is not owned by the imessage extension: %+v", owner)
 	}
 
-	// (b) Roll the row back to the built-in via Registry.Rollback. The rolled_back change applies the built-in
-	// runtime; removeExtensionConnector keeps the package conn for the restorable rollback and its post-lock
-	// applyIMessage atomically Replace's it with the module Remote.
+	// The reverse swap replaces the stopped package in the same slot.
 	back, err := reg.Rollback(ctx, imessageExtensionID, "test")
 	if err != nil {
 		t.Fatalf("rollback to the built-in: %v", err)
@@ -175,75 +141,33 @@ func TestIMessageProviderConnectorOneAtATime(t *testing.T) {
 	if back.Record.Source != extension.SourceBuiltin {
 		t.Fatalf("rollback row source = %q, want builtin", back.Record.Source)
 	}
-	c = requireOneIMessage(t, h)
-	if _, isProc := c.(*proc.Conn); isProc {
-		t.Fatal("after rollback the package proc.Conn is still the registered imessage connector")
-	}
-	if r := h.imessage(); r == nil || r.Machine() != "mac" {
-		t.Fatalf("after rollback module Remote = %v, want machine mac", r)
+	if requireOneIMessage(t, h) == c || !imessageOneConnectorIs(h, false) || imessageMacOf(h) != "mac" {
+		t.Fatal("rollback did not restore the built-in")
 	}
 	if fromExtension(imessagewire.ID) {
 		t.Fatal("the restored built-in row must clear the extension-connector marker")
 	}
 }
 
-// TestIMessageProviderConnectorBothOrders covers slice case (b)'s ordering requirement: the row-change
-// reconciliation (whose tail runs applyIMessage's provider branch) and the generic addExtensionConnector registration
-// can happen in either order and the registry still holds exactly one imessage connector after every step. In the
-// early-applyIMessage order the provider branch must retain the module Remote until the package connector is ready;
-// the later addExtensionConnector swaps the two atomically.
 func TestIMessageProviderConnectorBothOrders(t *testing.T) {
 	needsIMessageModule(t)
-
-	// Order 1: the registry row is already the installed package and applyIMessage's provider branch runs first
-	// (the changed callback's tail, invoked early). The package proc.Conn does not exist yet, so the module Remote is
-	// retained: exactly one imessage connector, still the Remote. The row-change callback then builds and registers
-	// the package proc.Conn through the atomic swap.
-	t.Run("applyIMessageBeforeChanged", func(t *testing.T) {
+	for _, early := range []bool{true, false} {
 		h := builtinIMessageConnectorHub(t, "")
+		old := requireOneIMessage(t, h)
 		stageOfficialIMessageRow(t, h, `{"machines":["mac"]}`)
-		if h.imessage() == nil {
-			t.Fatal("precondition: the module Remote is registered")
-		}
-		h.applyIMessage() // the changed callback's tail, invoked early
-		// The invariant holds at this intermediate step too: one connector, and it is still the module Remote.
-		c := requireOneIMessage(t, h)
-		if _, ok := c.(imessagewire.Remote); !ok {
-			t.Fatalf("after the early provider branch the retained connector is %T, want imessagewire.Remote", c)
-		}
-		if r := h.imessage(); r == nil || r.Machine() != "mac" {
-			t.Fatalf("the module Remote must stay registered until the package swaps it: %v", r)
+		if early {
+			h.applyIMessage()
+			if requireOneIMessage(t, h) != old || h.imessageSurface() != nil {
+				t.Fatal("staged reader displaced the incumbent or exposed its pages")
+			}
 		}
 		h.extensions.changed(extension.Change{ID: imessageExtensionID, Kind: "installed"})
-		c = requireOneIMessage(t, h)
-		if _, ok := c.(*proc.Conn); !ok {
-			t.Fatalf("after changed connector is %T, want *proc.Conn", c)
+		if !imessageOneConnectorIs(h, true) || requireOneIMessage(t, h) == old || imessageMacOf(h) != "mac" {
+			t.Fatal("missing package owner after handoff")
 		}
-		if h.imessage() != nil {
-			t.Fatal("the module Remote came back after the package took the id")
-		}
-	})
-
-	// Order 2: the row-change callback runs whole in production order: applyRuntime registers the package connector
-	// through addExtensionConnector (whose atomic Registry.Replace swaps the module Remote under the connector lock),
-	// and the tail applyIMessage then stands down on the installed row.
-	t.Run("changedAppliesConnectorFirst", func(t *testing.T) {
-		h := builtinIMessageConnectorHub(t, "")
-		installOfficialIMessageRow(t, h, `{"machines":["mac"]}`)
-		c := requireOneIMessage(t, h)
-		if _, ok := c.(*proc.Conn); !ok {
-			t.Fatalf("connector is %T, want *proc.Conn", c)
-		}
-		if h.imessage() != nil {
-			t.Fatal("the module Remote remains after the row-change reconciliation")
-		}
-	})
+	}
 }
 
-// TestIMessageProviderConnectorHandoffNeverZeroOrTwo drives the production-order hand-off while concurrent readers
-// sample the registry. The atomic Remote -> proc.Conn swap means every snapshot holds exactly one imessage connector:
-// a reader must never observe the id missing (the Round-1 GPT verifier's blocking finding) or duplicated. Run under
-// -race by the follow-up's verification.
 func TestIMessageProviderConnectorHandoffNeverZeroOrTwo(t *testing.T) {
 	needsIMessageModule(t)
 	h := builtinIMessageConnectorHub(t, "")
@@ -287,30 +211,20 @@ func TestIMessageProviderConnectorHandoffNeverZeroOrTwo(t *testing.T) {
 	}
 }
 
-// TestIMessageProviderConnectorRollbackNeverZeroOrTwo is the reverse-direction counterpart of
-// TestIMessageProviderConnectorHandoffNeverZeroOrTwo: it drives the production package -> built-in rollback
-// (Registry.Rollback commits the built-in row and fires the changed callback, whose applyRuntime removes the
-// package proc.Conn through removeExtensionConnector and whose tail re-runs applyIMessage to restore the module
-// Remote) while concurrent readers sample All(). The reverse hand-off must be one atomic proc.Conn -> Remote
-// Registry.Replace: every snapshot holds exactly one imessage connector. The old sequence removed the package
-// connector first and only added the Remote after releasing the connector lock and re-running reconciliation, so a
-// reader could observe zero in that gap (the Round-1 GPT verifier's blocking atomic-rollback finding). Run under
-// -race by the follow-up's verification.
 func TestIMessageProviderConnectorRollbackNeverZeroOrTwo(t *testing.T) {
 	needsIMessageModule(t)
 	ctx := context.Background()
 	h := builtinIMessageConnectorHub(t, "")
 	reg := installOfficialIMessageRow(t, h, `{"machines":["mac"]}`)
 
-	// Precondition: the approved package's proc.Conn is the single imessage connector and the module Remote is out.
+	// Precondition: the approved package's proc.Conn is the single imessage connector and the built-in connector is out.
 	c := requireOneIMessage(t, h)
 	if _, ok := c.(*proc.Conn); !ok {
 		t.Fatalf("precondition: package-state connector is %T, want *proc.Conn", c)
 	}
-	if h.imessage() != nil {
-		t.Fatal("precondition: the module Remote must not be registered while the package owns the id")
+	if !imessageOneConnectorIs(h, true) {
+		t.Fatal("not the installed connector")
 	}
-
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	var violations atomic.Int32
@@ -351,52 +265,38 @@ func TestIMessageProviderConnectorRollbackNeverZeroOrTwo(t *testing.T) {
 	if v := violations.Load(); v != 0 {
 		t.Fatalf("the rollback produced %d reader snapshots without exactly one imessage connector", v)
 	}
-	c = requireOneIMessage(t, h)
-	if _, ok := c.(imessagewire.Remote); !ok {
-		t.Fatalf("after rollback connector is %T, want imessagewire.Remote", c)
+	if !imessageOneConnectorIs(h, false) || imessageMacOf(h) != "mac" || requireOneIMessage(t, h) == c {
+		t.Fatal("rollback did not replace the package")
 	}
-	if r := h.imessage(); r == nil || r.Machine() != "mac" {
-		t.Fatalf("after rollback module Remote = %v, want machine mac", r)
-	}
+
 }
 
-// TestIMessageProviderConnectorSwapFailurePreservesRemote ensures a rejected replacement leaves the module Remote
+// TestIMessageProviderConnectorSwapFailurePreservesBuiltin ensures a rejected replacement leaves the built-in connector
 // registered and serving: the hub-tool shadow check (and, below it, Registry.Replace's validation) runs before the
 // incumbent is dropped. This is the failure half of the Round-1 finding ("a failed package registration can leave
 // the id empty indefinitely").
-func TestIMessageProviderConnectorSwapFailurePreservesRemote(t *testing.T) {
+func TestIMessageProviderConnectorSwapFailurePreservesBuiltin(t *testing.T) {
 	needsIMessageModule(t)
 	h := builtinIMessageConnectorHub(t, "")
 	before := requireOneIMessage(t, h)
-	if _, ok := before.(imessagewire.Remote); !ok {
-		t.Fatalf("precondition: the registered connector is %T, want imessagewire.Remote", before)
+	if !imessageOneConnectorIs(h, false) {
+		t.Fatal("not the built-in connector")
 	}
-
-	// A replacement that offers a tool the hub owns (the phone prefix) is refused by the shadow check.
 	bad := toolConnector{id: imessagewire.ID, tools: []string{"phone_contacts"}}
 	if err := h.replaceConnector(bad); err == nil {
 		t.Fatal("replaceConnector with a hub-shadowing tool must fail")
 	}
-	c := requireOneIMessage(t, h)
-	if _, ok := c.(imessagewire.Remote); !ok {
-		t.Fatalf("after a rejected shadow replacement the incumbent is %T, want the module Remote", c)
+	if requireOneIMessage(t, h) != before || imessageMacOf(h) != "mac" {
+		t.Fatal("shadow replacement dropped the incumbent")
 	}
-	if r := h.imessage(); r == nil || r.Machine() != "mac" {
-		t.Fatalf("the module Remote must remain serving after a failed swap: %v", r)
-	}
-
-	// A replacement that passes the shadow check but fails registry validation is rejected by Replace itself.
 	invalid := &imessageBadReplaceConnector{toolConnector: toolConnector{id: imessagewire.ID, tools: nil}}
 	if err := h.replaceConnector(invalid); err == nil {
 		t.Fatal("replaceConnector with an invalid manifest must fail")
 	}
-	c = requireOneIMessage(t, h)
-	if _, ok := c.(imessagewire.Remote); !ok {
-		t.Fatalf("after a rejected validation replacement the incumbent is %T, want the module Remote", c)
+	if requireOneIMessage(t, h) != before || imessageMacOf(h) != "mac" {
+		t.Fatal("invalid replacement dropped the incumbent")
 	}
-	if r := h.imessage(); r == nil || r.Machine() != "mac" {
-		t.Fatalf("the module Remote must remain serving after a validation failure: %v", r)
-	}
+
 }
 
 // imessageBadReplaceConnector is a toolConnector whose manifest declares an unknown capability, so
@@ -412,8 +312,8 @@ func (c *imessageBadReplaceConnector) Manifest() connector.Manifest {
 }
 
 // TestIMessageProviderConnectorManagerJSONFallback is slice case (c): manager.json's imessage.machine builds the
-// module Remote while the row is the built-in (the fallback is unchanged there), but with an approved row that has no
-// Mac of its own the manager.json fallback never applies: no module Remote, and the package connector is the one.
+// built-in connector while the row is the built-in (the fallback is unchanged there), but with an approved row that has no
+// Mac of its own the manager.json fallback never applies: no built-in connector, and the package connector is the one.
 func TestIMessageProviderConnectorManagerJSONFallback(t *testing.T) {
 	needsIMessageModule(t)
 	h, _ := imessageMarketHub(t)
@@ -421,19 +321,19 @@ func TestIMessageProviderConnectorManagerJSONFallback(t *testing.T) {
 	h.cfg.IMessage = &imessagewire.Config{Machine: "mac"}
 
 	// The built-in row is still its disabled, unconfigured AddBuiltin default: the manager.json fallback alone
-	// registers the module Remote on the fake Mac.
-	h.applyIMessage()
-	if r := h.imessage(); r == nil || r.Machine() != "mac" {
-		t.Fatalf("manager.json fallback for the built-in row: Remote=%v", r)
+	// registers the built-in connector on the fake Mac.
+	h.extensions.apply(t.Context(), imessagewire.ID)
+	if r := h.imessageSurface(); r == nil || r.Machine() != "mac" {
+		t.Fatalf("manager.json fallback for the built-in row: owner=%v", r)
 	}
 
-	// The approved row carries no machines configuration: it owns the id, so the fallback must not revive the Remote.
+	// The approved row carries no machines configuration: it owns the id, so the fallback must not select a Mac.
 	installOfficialIMessageRow(t, h, `{}`)
 	c := requireOneIMessage(t, h)
 	if _, ok := c.(*proc.Conn); !ok {
 		t.Fatalf("installed-row connector is %T, want *proc.Conn", c)
 	}
-	if h.imessage() != nil {
+	if h.imessageSurface() != nil {
 		t.Fatal("the manager.json imessage.machine fallback applied to an installed row")
 	}
 }
@@ -449,8 +349,8 @@ func TestIMessageProviderConnectorFromExtensionAdmission(t *testing.T) {
 	if fromExtension(imessagewire.ID) {
 		t.Error("the approved official imessage provider must have fromExtension false")
 	}
-	if c := requireOneIMessage(t, h); func() bool { _, ok := c.(*proc.Conn); return !ok }() {
-		t.Fatalf("approved row connector is %T, want *proc.Conn", c)
+	if !imessageOneConnectorIs(h, true) {
+		t.Fatal("expected one connector owned by the installed package")
 	}
 
 	// A local upload of id imessage (T16271-4's non-official fixture hub): the generic path marks it as an
@@ -469,7 +369,7 @@ func TestIMessageProviderConnectorFromExtensionAdmission(t *testing.T) {
 }
 
 // TestIMessageProviderConnectorListBuiltin is the built-in half of slice case (e): GET /api/v1/connectors marks the
-// module Remote row config_source=extension and auth_mode=none, and IntegrationConnectors attributes OwnerExtension
+// built-in connector row config_source=extension and auth_mode=none, and IntegrationConnectors attributes OwnerExtension
 // to the imessage built-in.
 func TestIMessageProviderConnectorListBuiltin(t *testing.T) {
 	needsIMessageModule(t)

@@ -49,6 +49,7 @@ func TestIsBusyRefusalClassifiesTheBusyContract(t *testing.T) {
 		{"agy pool full none", codedBusy(proto.CodeAgyPoolFull, "none", "pool", &retry), true},
 		{"agy upgrading none", codedBusy(proto.CodeAgyUpgrading, "none", "upgrade", nil), true},
 		{"agy cold start timeout none", codedBusy(proto.CodeAgyColdStartTimeout, "none", "cold", nil), true},
+		{"agy mcp unavailable none", codedBusy(proto.CodeAgyMCPUnavailable, "none", "receipt_unavailable", &retry), true},
 		{"runtimebusy generic retryable none", codedBusy("some_runtime_busy", "none", "x", &retry), true},
 		{"codex writer busy none", codedBusy(assistantwire.CodeCodexWriterBusy, "none", "writer", nil), true},
 		{"codex writer busy without delivery data", &rpc.Error{Code: assistantwire.CodeCodexWriterBusy, Message: "busy"}, true},

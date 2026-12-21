@@ -105,6 +105,41 @@ func TestServeStreamsAJob(t *testing.T) {
 	}
 }
 
+// A start without lang (the iPhone's: its owner may mix languages in one sentence) starts the job with no language,
+// so the service keeps its automatic detection; a held mic's stop right after the last audio still gets the job's text.
+func TestServeLeavesTheLanguageToTheServiceWithoutLang(t *testing.T) {
+	j := newJob(extwire.TranscriptionFrame{Type: extwire.TFReady})
+	j.text = "帮我 review 一下这个 PR" // i18n-ignore: mixed-language speech is the point
+	h := &fakeHost{url: jobURL(t, j)}
+	ctx := testContext(t)
+	app := dial(t, ctx, serve(t, New(h)))
+	defer app.CloseNow()
+	write(t, ctx, app, map[string]string{"type": "start"})
+	if m := read(t, ctx, app); m["type"] != "ready" {
+		t.Fatalf("first frame %v", m)
+	}
+	if start := <-j.starts; start.Language != "" || start.Mode != extwire.TranscriptionLive {
+		t.Fatalf("start %+v, want a live job with no language", start)
+	}
+	if err := app.Write(ctx, websocket.MessageBinary, make([]byte, 3200)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, ctx, app, map[string]string{"type": "stop"})
+	var got []string
+	for {
+		m := read(t, ctx, app)
+		if m["type"] == "done" {
+			break
+		}
+		if m["type"] == extwire.TFSentence {
+			got = append(got, m["text"].(string))
+		}
+	}
+	if !slices.Equal(got, []string{"帮我 review 一下这个 PR"}) { // i18n-ignore
+		t.Fatalf("sentences %q", got)
+	}
+}
+
 // A session that cannot start tells the app why in one error frame.
 func TestServeTellsWhyAJobDidNotStart(t *testing.T) {
 	for _, tc := range []struct {

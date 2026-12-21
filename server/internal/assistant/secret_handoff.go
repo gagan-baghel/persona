@@ -48,7 +48,7 @@ type handoffSecrets interface {
 	DescribeSecret(ctx context.Context, reference string) (extmgr.SecretDescription, error)
 	ResolveSecret(ctx context.Context, reference string, purpose wire.SecretPurpose, approvedBy string) (string, error)
 	HandoffRuleCovers(ctx context.Context, reference, launcher, machine string) bool
-	FillRuleCovers(ctx context.Context, item, site, machine string) bool // secret_fill.go
+	FillRuleCovers(ctx context.Context, item, site, machine string) bool // internal/assistant/secretfill
 	AddHandoffRules(ctx context.Context, rules []extmgr.HandoffRule) error
 }
 
@@ -106,7 +106,7 @@ func (s *Service) handoffPrepare(ctx context.Context, machine, machineName strin
 	if !s.hello(ctx).SecretHandoffGate {
 		return nil, errors.New("the hub is older than secret hand-offs (it does not check who approves them): update the hub first")
 	}
-	nodes, _ := s.physicalDevices().(nodeAnnouncer)
+	nodes, _ := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	if s.devs == nil || !s.devs.Has(machine) || nodes == nil {
 		return nil, fmt.Errorf("%s is not connected by this manager: secrets can be handed only to an Agent on one of its own computers", machineName)
 	}
@@ -179,10 +179,6 @@ func (s *Service) handoffLauncher(ctx context.Context, machine, machineName, lau
 	return kind, shown, nil
 }
 
-func handoffStarts(l i18n.Lang, h *secretHandoff) string {
-	return sharedelegation.HandoffStarts(l, h.launcherKind, h.launcherShown)
-}
-
 // handoffApprove has the hand-off approved: by Always rules that cover every variable, else on its card. approvedBy is
 // "rule" or "device:<id>"; "" when it was not approved, with the tool's answer saying why.
 func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, h *secretHandoff, agent, cwd, prompt string) (approvedBy, answer string, err error) {
@@ -211,8 +207,8 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 	// Where it runs and what it is asked, for the card itself: never in the summary, which is also the push's text.
 	input.Agent, input.MachineName, input.Cwd, input.Prompt = agent, h.machineName, cwd, clip(oneLine(prompt), 200)
 	input.Launcher, input.LauncherKind = h.launcherShown, h.launcherKind
-	summary := handoffSummary(l, len(names), agent, h.machineName)
-	if starts := handoffStarts(l, h); starts != "" {
+	summary := sharedelegation.HandoffSummary(l, len(names), agent, h.machineName)
+	if starts := sharedelegation.HandoffStarts(l, h.launcherKind, h.launcherShown); starts != "" {
 		sep := ""
 		if l == i18n.En {
 			sep = " "
@@ -249,10 +245,6 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 		}
 	}
 	return approvedBy, "", nil
-}
-
-func handoffSummary(l i18n.Lang, count int, agent, machine string) string {
-	return sharedelegation.HandoffSummary(l, count, agent, machine)
 }
 
 func (s *Service) handoffUserTurn(ctx context.Context, machine, self string) bool {
@@ -354,7 +346,7 @@ func (s *Service) recordTaskPlanShareOrigin(ctx context.Context, planID, issuer,
 		_ = st.PutTaskPlanShareOrigin(ctx, planID, issuer, subject)
 	}
 }
-func (s *Service) issuePlanShareGrants(ctx context.Context, p *TaskPlan, ownerClicked bool) {
+func (s *Service) issuePlanShareGrants(ctx context.Context, p *TaskPlan, ownerClicked bool, excluded map[int]bool) {
 	if !ownerClicked || p == nil || p.ID == "" || assistantwire.SharePlanStartProofOf(ctx) == "" {
 		return
 	}
@@ -365,7 +357,7 @@ func (s *Service) issuePlanShareGrants(ctx context.Context, p *TaskPlan, ownerCl
 	}
 	var items []assistantwire.SharePlanStartItem
 	for i, task := range p.Tasks {
-		if !task.Skipped && task.TodoID != "" && task.Error == "" && task.Continues == "" && task.ReuseTodo == "" {
+		if !excluded[i] && !task.Skipped && task.TodoID != "" && task.Error == "" && task.Continues == "" && task.ReuseTodo == "" {
 			items = append(items, assistantwire.SharePlanStartItem{TaskIndex: i, TodoID: wireids.TodoID(task.TodoID)})
 		}
 	}
@@ -571,13 +563,7 @@ func (h *humanSends) claimReply(session string, owner proto.Item) bool {
 // userOpened: conversation id is one the user opened, as noted when it was started (never a backfill's guess), and no
 // extension's token opened it.
 func (s *Service) userOpened(ctx context.Context, id string) bool {
-	b := &s.origins
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.originsLocked(ctx) {
-		return false
-	}
-	o := b.m[id]
+	o, _ := s.originOf(ctx, id)
 	return o != nil && o.Origin == OriginUser && o.By == originByStart && o.Ext == ""
 }
 
@@ -652,10 +638,6 @@ func (s *Service) takeHandoffPush(id string) (handoffPushOutcome, bool) {
 	o, ok := s.fleet.handoffPush[id]
 	delete(s.fleet.handoffPush, id)
 	return o, ok
-}
-
-func handoffExpiredMessage(waited time.Duration, push handoffPushOutcome, pushed bool) string {
-	return sharedelegation.HandoffExpiredMessage(waited, push.err, push.res.Held, push.res.Reason, push.res.Devices, pushed)
 }
 
 // handoffValues are a hand-off's resolved values, in memory until the start is sent: stage seals them for one start,
@@ -734,9 +716,6 @@ func (h *secretHandoff) granted(approvedBy string) string {
 }
 
 func checkSecretEnvArg(args json.RawMessage) error { return sharedelegation.CheckSecretEnvArg(args) }
-func withoutSecretEnv(args json.RawMessage) json.RawMessage {
-	return sharedelegation.WithoutSecretEnv(args)
-}
 func refusedWith(err error, code string) bool {
 	var re *rpc.Error
 	return errors.As(err, &re) && re.Code == code

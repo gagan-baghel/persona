@@ -20,6 +20,7 @@
   "attachment": "Image attached to the comment",
   "list_label": "Comments",
   "add_images": "Add images to comment",
+  "add_comment": "Add comment",
   "preparing_images": "Preparing images…",
   "remove": "Remove comment",
   "jump": "Go to the commented spot",

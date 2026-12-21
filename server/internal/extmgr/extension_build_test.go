@@ -174,6 +174,156 @@ func TestPackCategoryCompatibility(t *testing.T) {
 	}
 }
 
+// TestDevProjectGoBuildPackage pins the target selection: a root main package
+// builds ".", while a library root with a cmd/<id> command builds that package.
+func TestDevProjectGoBuildPackage(t *testing.T) {
+	writeRoot := func(t *testing.T, dir, pkg string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package "+pkg+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("root main builds dot", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRoot(t, dir, "main")
+		p := &devProject{dir: dir, manifest: &extension.Manifest{ID: "demo"}}
+		if got := p.goBuildPackage(); got != "." {
+			t.Fatalf("goBuildPackage() = %q, want .", got)
+		}
+	})
+
+	t.Run("library root with cmd id builds cmd package", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRoot(t, dir, "demo")
+		if err := os.MkdirAll(filepath.Join(dir, "cmd", "demo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := &devProject{dir: dir, manifest: &extension.Manifest{ID: "demo"}}
+		if got := p.goBuildPackage(); got != "./cmd/demo" {
+			t.Fatalf("goBuildPackage() = %q, want ./cmd/demo", got)
+		}
+	})
+
+	t.Run("library root without cmd stays dot", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRoot(t, dir, "demo")
+		p := &devProject{dir: dir, manifest: &extension.Manifest{ID: "demo"}}
+		if got := p.goBuildPackage(); got != "." {
+			t.Fatalf("goBuildPackage() = %q, want .", got)
+		}
+	})
+
+	t.Run("cmd dir does not override a root main", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRoot(t, dir, "main")
+		if err := os.MkdirAll(filepath.Join(dir, "cmd", "demo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := &devProject{dir: dir, manifest: &extension.Manifest{ID: "demo"}}
+		if got := p.goBuildPackage(); got != "." {
+			t.Fatalf("goBuildPackage() = %q, want .", got)
+		}
+	})
+}
+
+// TestPackLibraryRootWithCmdProducesExecutable reproduces the bundled layout of
+// outbound-style and proposal-brief: the root is an importable library (shared
+// with the composition root and the built-in subcommand) and the runnable
+// program lives in cmd/<id>. pack must build that command package and ship a
+// real executable, not the ar archive "go build ." writes for a library root.
+func TestPackLibraryRootWithCmdProducesExecutable(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds programs")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not found")
+	}
+	dir := filepath.Join(t.TempDir(), "libcmd")
+	if err := os.MkdirAll(filepath.Join(dir, "cmd", "libcmd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	here := runtime.GOOS + "-" + runtime.GOARCH
+	rel := "bin/libcmd-" + here
+	manifest := fmt.Sprintf(`{"manifest_version":1,"id":"libcmd","name":"Lib Cmd","version":"1.0.0",
+ "engines":{"extension_protocol":1},
+ "contributes":{"prompts":[{"id":"hi","kind":"quick","title":"Hi","text":"Say hi."}]},
+ "runtime":{"command":{"%s":"%s"},"rpc":"stdio"}}`, here, rel)
+	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/libcmd\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lib.go"),
+		[]byte("package libcmd\n\nfunc Marker() string { return \"libcmd-ok\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/libcmd\"\n)\n\nfunc main() { fmt.Println(libcmd.Marker()) }\n"
+	if err := os.WriteFile(filepath.Join(dir, "cmd", "libcmd", "main.go"), []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errs bytes.Buffer
+	if err := packExtension(context.Background(), dir, map[string]string{"platforms": here}, &out, &errs); err != nil {
+		t.Fatalf("pack: %v\n%s", err, errs.String())
+	}
+
+	bin := filepath.Join(dir, rel)
+	st, err := os.Stat(bin)
+	if err != nil {
+		t.Fatalf("built program missing at %s: %v", bin, err)
+	}
+	if st.Mode()&0o111 == 0 {
+		t.Fatalf("built output is not executable: mode %v", st.Mode())
+	}
+	run := exec.Command(bin)
+	if b, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("built program does not run: %v\n%s", err, b)
+	} else if strings.TrimSpace(string(b)) != "libcmd-ok" {
+		t.Fatalf("built program output = %q, want libcmd-ok", b)
+	}
+
+	archive := filepath.Join(dir, "dist", "libcmd-1.0.0.tar.gz")
+	member := "libcmd-1.0.0/" + rel
+	files := tarFiles(t, archive)
+	if _, ok := files[member]; !ok {
+		t.Fatalf("package missing %s; packaged files: %v", member, tarNames(t, archive))
+	}
+	hdr := tarHeader(t, archive, member)
+	if hdr.Mode&0o111 == 0 {
+		t.Fatalf("packaged program mode %o is not executable", hdr.Mode)
+	}
+}
+
+func tarHeader(t *testing.T, path, want string) *tar.Header {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(zr)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Name == want {
+			return h
+		}
+	}
+	t.Fatalf("tar member %s not found in %s", want, path)
+	return nil
+}
+
 func tarFiles(t *testing.T, path string) map[string]string {
 	t.Helper()
 	f, err := os.Open(path)
@@ -677,5 +827,37 @@ func assertSocketCleanedUp(t *testing.T, sock string) {
 	}
 	if _, err := os.Stat(filepath.Dir(sock)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket directory %q was not removed: %v", filepath.Dir(sock), err)
+	}
+}
+
+// A generated Go extension must encode describe replies exactly as the host SDK
+// does. Run the same compatibility case in the source and the shipped module;
+// the SDK copy deliberately excludes the repository's tests.
+func TestMCPDescribeSDKCompatibility(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the extension SDK")
+	}
+	dir := t.TempDir()
+	if err := copySDK(dir, "go", nil); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join("..", "..", "..", "sdk", "go")
+	shipped := filepath.Join(dir, "sdk", "go")
+	fixture := filepath.Join("wire", "mcp_read_test.go")
+	data, err := os.ReadFile(filepath.Join(source, fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shipped, fixture), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, module := range []string{source, shipped} {
+		cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-v", "-run", "^TestDescribeReadOnlyOptional$", "./wire")
+		cmd.Dir = module
+		out, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("--- PASS: TestDescribeReadOnlyOptional ")) {
+			t.Fatalf("describe compatibility: %v\n%s", err, out)
+		}
+		t.Log(string(out))
 	}
 }

@@ -449,9 +449,12 @@ test('Wave 12: Widget card, HealthKit sync, Continuation, and Drag-Drop wiring f
   assert.match(healthPage, /health\.kit\.sync\.now/);
 
   const conv = readEts('components/Conversation.ets');
+  const convControllers = readEts('components/ConversationControllers.ets');
   assert.match(conv, /\.allowDrop\(/);
   assert.match(conv, /\.onDrop\(/);
-  assert.match(conv, /sanitizeDropRecords\(/);
+  assert.match(conv, /runConversationComposerDrop\(/);
+  assert.match(convControllers, /normalizeExternalDropToComposer\(/);
+  assert.match(readEts('core/DragDropPayload.ts'), /sanitizeDropRecords\(/);
 
   const moduleJson = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
   const entryAbility = moduleJson.module.abilities.find((a) => a.name === 'EntryAbility');
@@ -568,7 +571,7 @@ test('Wave 15 architecture guards: zero JSON.stringify in ForEach keys, cachedCo
     }
   }
 
-  assert.match(readEts('components/Conversation.ets'), /\.cachedCount\(6\)/);
+  assert.match(readEts('components/Conversation.ets'), /\.cachedCount\((?:6|this\.model\.listCachedCount\('transcript',\s*this\.environment\.activePaneCount\))\)/);
   assert.match(readEts('components/Conversation.ets'), /reusable:\s*true/);
   for (const rel of [
     'components/AgentListPage.ets',
@@ -576,7 +579,7 @@ test('Wave 15 architecture guards: zero JSON.stringify in ForEach keys, cachedCo
     'components/InboxWorkspacePage.ets',
     'components/KnowledgeWorkspacePage.ets'
   ]) {
-    assert.match(readEts(rel), /\.cachedCount\(5\)/, `${rel} sets .cachedCount(5)`);
+    assert.match(readEts(rel), /\.cachedCount\((?:5|this\.model\.listCachedCount\([^)]+\))\)/, `${rel} sets .cachedCount(5) or adaptive listCachedCount`);
   }
 
   const index = readEts('pages/Index.ets');
@@ -636,10 +639,11 @@ test('Wave 16: TalkCapsule, ConversationTopics, NeedsYouTime, BottomToast, and S
   assert.match(toast, /bottomOffset/);
 
   const conv = readEts('components/Conversation.ets');
+  const convHost = readEts('components/ConversationInteractionHost.ets');
   assert.match(conv, /id\('chat\.turn\.prev'\)/);
   assert.match(conv, /id\('chat\.turn\.next'\)/);
   assert.match(conv, /id\('chat\.unread\.separator'\)/);
-  assert.match(conv, /id\('chat\.suggestion\.' \+ String\(index\)\)/);
+  assert.match(conv + '\n' + convHost, /id\('chat\.suggestion\.' \+ String\(index\)\)/);
 
   // Verify NativeUiSmoke selectors across components
   const firstRun = readEts('components/PhoneFirstRun.ets');

@@ -34,10 +34,8 @@ func writeAgentTranscript(t testing.TB, dir string, lines int) string {
 }
 
 func bashPreToolUse(path string) json.RawMessage {
-	raw, _ := json.Marshal(map[string]any{
-		"hook_event_name": "PreToolUse", "session_id": decidedSession, "tool_name": "Bash", "cwd": "/work/repo",
-		"transcript_path": path, "tool_input": map[string]any{"command": "go test ./..."},
-	})
+	raw, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", SessionID: decidedSession, ToolName: "Bash", Cwd: "/work/repo", TranscriptPath: path,
+		ToolInput: hookFixturePayload(map[string]string{"command": "go test ./..."})})
 	return raw
 }
 

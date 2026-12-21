@@ -12,6 +12,9 @@ import java.util.Locale
  */
 data class AgentSpace(val id: String, val name: String, val members: List<AgentSession>, val looseFolder: String? = null) {
     val machineId: String get() = members.first().session.machineId
+    /** True when any session in this space carries `space_role == "home"` (the computer's My terminals home space). */
+    val isHomeSpace: Boolean
+        get() = members.any { persona.core.contracts.api.PaneSpaceRole.of(it.session.spaceRole) == persona.core.contracts.api.PaneSpaceRole.Home }
     /** The group id the hub's `space_order` names this space by (#19150): `space_id` else `workspace_id`, or `""` for no space. */
     val orderId: String get() = members.firstNotNullOfOrNull { it.session.projectGroupId() }.orEmpty()
     /** A session that can identify the terminal space, even when a loose row sorts first. */

@@ -1,9 +1,11 @@
 package feishubot
 
-// The bot's card and event model lives in internal/botcard (pure, no I/O); these names keep the package's callers
-// compiling while they move to botcard (#13404).
-
-import "github.com/nwverse/persona/server/internal/botcard"
+// Keep the shared card and event model. Lark's card entity reference is
+// encoded by the same package as the CardKit writes.
+import (
+	"github.com/nwverse/persona/server/extensions/lark/botcodec"
+	"github.com/nwverse/persona/server/internal/botcard"
+)
 
 type (
 	APIError          = botcard.APIError
@@ -85,7 +87,7 @@ var (
 	AccountsHost         = botcard.AccountsHost
 	AppConsoleURL        = botcard.AppConsoleURL
 	Btn                  = botcard.Btn
-	CardEntityContent    = botcard.CardEntityContent
+	CardEntityContent    = botcodec.CardEntityContent
 	CardMarkdown         = botcard.CardMarkdown
 	CardRejected         = botcard.CardRejected
 	ChatRefused          = botcard.ChatRefused

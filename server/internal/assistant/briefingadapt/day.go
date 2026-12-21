@@ -35,45 +35,59 @@ func (r *Runner) Day(ctx context.Context, now time.Time, loc *time.Location) *mo
 	if r.source == nil {
 		return nil
 	}
-	if loc == nil {
-		loc = time.UTC
-	}
-	day := r.source.day(ctx, now, loc)
+	day := r.source.day(ctx, now, cmp.Or(loc, time.UTC))
 	if day != nil {
 		r.BoundDay(day)
 	}
 	return day
 }
 
+// A calendar day can start after midnight or be shorter or longer than 24 hours.
+type dayWindow struct{ start, end time.Time }
+
+func localDay(now time.Time, loc *time.Location) dayWindow {
+	y, m, d := now.In(loc).Date()
+	return dayWindow{dateStart(y, m, d, loc), dateStart(y, m, d+1, loc)}
+}
+
+func (day dayWindow) contains(t time.Time) bool {
+	return !t.Before(day.start) && t.Before(day.end)
+}
+
+func (day dayWindow) clock(t time.Time) string {
+	t = t.In(day.start.Location())
+	if day.contains(t) {
+		return t.Format("15:04")
+	}
+	return t.Format("01-02 15:04")
+}
+
+type timed[T any] struct {
+	at    time.Time
+	value T
+}
+
+func chronological[T any](items []timed[T]) []T {
+	slices.SortStableFunc(items, func(a, b timed[T]) int { return a.at.Compare(b.at) })
+	var rows []T
+	for _, item := range items {
+		rows = append(rows, item.value)
+	}
+	return rows
+}
+
 func dayFrom(recs []modapi.BriefDayRecording, now time.Time, loc *time.Location) *modapi.BriefDay {
 	if len(recs) == 0 {
 		return nil
 	}
-	today := now.In(loc).Format(time.DateOnly)
-	clock := func(t time.Time) string {
-		if t = t.In(loc); t.Format(time.DateOnly) != today {
-			return t.Format("01-02 15:04")
-		}
-		return t.Format("15:04")
-	}
-	type entry struct {
-		at time.Time
-		en modapi.BriefDayEntry
-	}
-	type action struct {
-		at time.Time
-		a  modapi.BriefDayAction
-	}
+	today := localDay(now, loc)
+	clock := today.clock
 	var gaps []dayGap
-	var entries []entry
-	var actions []action
+	var entries []timed[modapi.BriefDayEntry]
+	var actions []timed[modapi.BriefDayAction]
 	var first, last, text time.Time
-	type gapKey struct {
-		from, to int64
-		reason   string
-	}
-	seen := map[gapKey]bool{}
-	d := &modapi.BriefDay{Date: today}
+	seen := map[dayGap]bool{}
+	d := &modapi.BriefDay{Date: today.start.Format(time.DateOnly)}
 	for i := range recs {
 		rec := &recs[i]
 		at := func(sec float64) time.Time { return rec.StartedAt.Add(time.Duration(sec * float64(time.Second))) }
@@ -82,9 +96,9 @@ func dayFrom(recs []modapi.BriefDayRecording, now time.Time, loc *time.Location)
 			to = rec.CoverageTo
 			for _, g := range rec.Gaps {
 				// A later part holds the day's coverage as the earlier one did (the parts share started_at).
-				x := dayGap{at(g.From), at(g.To), normGapReason(g.Reason)}
-				if k := (gapKey{x.from.UnixNano(), x.to.UnixNano(), x.reason}); !seen[k] {
-					seen[k] = true
+				x := dayGap{at(g.From).UTC(), at(g.To).UTC(), cmp.Or(strings.TrimSpace(g.Reason), "?")}
+				if !seen[x] {
+					seen[x] = true
 					gaps = append(gaps, x)
 				}
 			}
@@ -110,8 +124,9 @@ func dayFrom(recs []modapi.BriefDayRecording, now time.Time, loc *time.Location)
 				part.State = rec.RecapState
 			}
 			for _, en := range rc.Timeline {
-				entries = append(entries, entry{at(en.From), modapi.BriefDayEntry{
-					From:    clock(at(en.From)),
+				from := at(en.From)
+				entries = append(entries, timed[modapi.BriefDayEntry]{from, modapi.BriefDayEntry{
+					From:    clock(from),
 					To:      clock(at(en.To)),
 					Meeting: en.Meeting,
 					Title:   clip(oneLine(en.Title), DayTitle),
@@ -119,7 +134,9 @@ func dayFrom(recs []modapi.BriefDayRecording, now time.Time, loc *time.Location)
 			}
 			for _, a := range rc.Actions {
 				if a.TodoID == "" { // confirmed ones are to-dos the routine reads as such
-					actions = append(actions, action{at(a.At), modapi.BriefDayAction{Who: oneLine(a.Who), What: clip(oneLine(a.What), DayWhat)}})
+					actions = append(actions, timed[modapi.BriefDayAction]{at(a.At), modapi.BriefDayAction{
+						Who: oneLine(a.Who), What: clip(oneLine(a.What), DayWhat),
+					}})
 				}
 			}
 		case rec.Chars == 0:
@@ -134,14 +151,8 @@ func dayFrom(recs []modapi.BriefDayRecording, now time.Time, loc *time.Location)
 		d.Transcribed = t
 	}
 	d.Gaps = dayGaps(gaps, clock)
-	slices.SortStableFunc(entries, func(a, b entry) int { return a.at.Compare(b.at) })
-	for _, x := range entries {
-		d.Timeline = append(d.Timeline, x.en)
-	}
-	slices.SortStableFunc(actions, func(a, b action) int { return a.at.Compare(b.at) })
-	for _, x := range actions {
-		d.Actions = append(d.Actions, x.a)
-	}
+	d.Timeline = chronological(entries)
+	d.Actions = chronological(actions)
 	return d
 }
 
@@ -151,8 +162,16 @@ type dayGap struct {
 	reason   string
 }
 
-func normGapReason(reason string) string {
-	return cmp.Or(strings.TrimSpace(reason), "?")
+// Rank only indices so a large day needs no sorted copy of the rows.
+// When lengths tie, the earlier row wins the last available place.
+func longest[T any, D cmp.Ordered](rows []T, limit int, length func(T) D) []int {
+	var top factRows[int]
+	for i := range rows {
+		top.rank(i, limit, func(a, b int) int {
+			return cmp.Or(cmp.Compare(length(rows[b]), length(rows[a])), cmp.Compare(a, b))
+		})
+	}
+	return top.rows
 }
 
 // dayGaps are gaps by reason (in the order the reasons first come in the day): how many, how long in all, and the
@@ -162,7 +181,6 @@ func dayGaps(gaps []dayGap, clock func(time.Time) string) []modapi.BriefDayGap {
 	var order []string
 	by := map[string][]dayGap{}
 	for _, g := range gaps {
-		g.reason = normGapReason(g.reason)
 		if _, ok := by[g.reason]; !ok {
 			order = append(order, g.reason)
 		}
@@ -176,17 +194,17 @@ func dayGaps(gaps []dayGap, clock func(time.Time) string) []modapi.BriefDayGap {
 		for _, g := range list {
 			total += length(g)
 		}
-		longest := slices.Clone(list)
-		slices.SortStableFunc(longest, func(a, b dayGap) int { return cmp.Compare(length(b), length(a)) })
-		longest = longest[:min(len(longest), DayRanges)]
-		slices.SortStableFunc(longest, func(a, b dayGap) int { return a.from.Compare(b.from) })
+		shown := longest(list, DayRanges, length)
+		// Display chronologically, keeping the longer range first for identical starts.
+		slices.SortStableFunc(shown, func(a, b int) int { return list[a].from.Compare(list[b].from) })
 		g := modapi.BriefDayGap{
-			Reason:  cmp.Or(reason, "?"),
+			Reason:  reason,
 			Count:   len(list),
 			Minutes: max(1, int(math.Round(total.Minutes()))),
-			More:    len(list) > len(longest),
+			More:    len(list) > len(shown),
 		}
-		for _, x := range longest {
+		for _, i := range shown {
+			x := list[i]
 			g.Ranges = append(g.Ranges, clock(x.from)+"–"+clock(x.to))
 		}
 		out = append(out, g)
@@ -210,27 +228,24 @@ func (r *Runner) BoundDay(d *modapi.BriefDay) {
 
 // BoundDayWith bounds d using runes to measure rendered prompt length.
 func BoundDayWith(d *modapi.BriefDay, runes func(*modapi.BriefDay) int) {
-	for len(d.Parts) > DayParts {
-		mid := len(d.Parts) / 2
-		d.Parts = slices.Delete(d.Parts, mid, mid+1)
-		d.PartsLeft++
+	if extra := len(d.Parts) - DayParts; extra > 0 {
+		const front = (DayParts + 1) / 2
+		d.Parts = slices.Delete(d.Parts, front, front+extra)
+		d.PartsLeft += extra
 	}
 	if len(d.Gaps) > DayReasons {
-		most := slices.Clone(d.Gaps)
-		slices.SortStableFunc(most, func(a, b modapi.BriefDayGap) int { return cmp.Compare(b.Minutes, a.Minutes) })
-		keep := map[string]bool{}
-		for _, g := range most[:DayReasons] {
-			keep[g.Reason] = true
-		}
-		d.Gaps = slices.DeleteFunc(d.Gaps, func(g modapi.BriefDayGap) bool { // in the day's order still
-			if keep[g.Reason] {
-				return false
+		keep := longest(d.Gaps, DayReasons, func(g modapi.BriefDayGap) int { return g.Minutes })
+		shown := make([]modapi.BriefDayGap, 0, DayReasons)
+		for i, g := range d.Gaps {
+			if slices.Contains(keep, i) {
+				shown = append(shown, g)
+				continue
 			}
 			d.GapReasonsLeft++
 			d.GapsLeft += g.Count
 			d.GapMinutesLeft += g.Minutes
-			return true
-		})
+		}
+		d.Gaps = shown
 	}
 	over := func() bool { return runes(d) > DayRunes }
 	for over() && len(d.Timeline) > 0 {

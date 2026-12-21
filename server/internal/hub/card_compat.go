@@ -122,7 +122,7 @@ func cardCompatItems(l i18n.Lang, ring, markdownCloseout bool, items []proto.Ite
 			if !ring {
 				text = ringCardsDowngraded(l, text)
 			}
-			text = paseoUIConverted(l, text)
+			text = transcripttext.ConvertPaseoUI(l, text)
 		}
 		if text == it.Text {
 			continue

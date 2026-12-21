@@ -18,7 +18,7 @@
   "effort_model_fixed": "This model does not offer adjustable thinking effort.",
   "effort_terminal": "This Codex session has no shared control connection. Change thinking effort in its terminal.",
   "switch_title": "Switch this conversation?",
-  "switch_retained": "The current engine is {engine}. Clearing context keeps the same engine.",
+  "switch_retained": "Current engine: {engine}",
   "switch_current": "Current connection: {name}",
   "switch_pending": "Pending for next message: {name}",
   "switch_next": "Next message: {name}",

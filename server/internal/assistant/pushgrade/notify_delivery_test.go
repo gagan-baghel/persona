@@ -1,6 +1,7 @@
 package pushgrade
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -54,8 +55,9 @@ func TestIsDecisionGateHeldReason(t *testing.T) {
 	}
 }
 
-// Why no device took a notice, from the hub's answer: the hub's own drop reasons first, then held, kept, filtered, and
-// no_device last. A notice a device took, or one a hub that does not report devices answered, names nothing.
+// Why no device took a notice, from the hub's answer: a deliberate suppression first (held, then a mute or the keyless
+// cooldown), then a real device, then the outcomes a hub that reports devices names (kept, filtered, no_device). A hub
+// that reports no device count is counted as before unless it names a suppression.
 func TestMissed(t *testing.T) {
 	devices := func(n int) *int { return &n }
 	for _, tc := range []struct {
@@ -69,15 +71,99 @@ func TestMissed(t *testing.T) {
 		{"cooldown", assistantwire.NotifyResult{OK: true, Reason: ReasonNotifyCooldown}, ReasonNotifyCooldown},
 		{"a hub that does not report devices", assistantwire.NotifyResult{OK: true}, ""},
 		{"held", assistantwire.NotifyResult{OK: true, Held: true, Reason: "ln_p1_held", Devices: devices(0)}, MissedHeld},
+		{"held by a hub that does not report devices", assistantwire.NotifyResult{OK: true, Held: true, Reason: "ln_p1_held"}, MissedHeld},
+		{"held while also reporting devices", assistantwire.NotifyResult{OK: true, Held: true, Reason: "ln_p1_held", Devices: devices(2)}, MissedHeld},
+		{"held and kept for a later connection", assistantwire.NotifyResult{OK: true, Held: true, Reason: "ln_p1_held", Kept: 1}, MissedHeld},
+		{"held by the decision-rights gate without a device count", assistantwire.NotifyResult{OK: true, Held: true, Reason: assistantwire.PushHeldDecisionGate}, MissedHeld},
 		{"kept", assistantwire.NotifyResult{OK: true, Kept: 1, Reason: MissedNoDevice, Devices: devices(0)}, MissedKept},
 		{"filtered", assistantwire.NotifyResult{OK: true, Reason: MissedFiltered, Devices: devices(0)}, MissedFiltered},
 		{"no device", assistantwire.NotifyResult{OK: true, Reason: MissedNoDevice, Devices: devices(0)}, MissedNoDevice},
+		{"an old hub's filtered without a device count", assistantwire.NotifyResult{OK: true, Reason: MissedFiltered}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Missed(tc.res); got != tc.want {
 				t.Fatalf("Missed = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// The whole combination matrix: whatever its device or kept count says, a notice the hub deliberately suppressed is
+// never an interruption, and Missed and SuppressesCopies agree on every combination.
+func TestMissedSuppressionMatrix(t *testing.T) {
+	ptr := func(n int) *int { return &n }
+	devices := []struct {
+		name string
+		val  *int
+	}{
+		{"no device count", nil},
+		{"zero devices", ptr(0)},
+		{"two devices", ptr(2)},
+	}
+	reasons := []struct {
+		name string
+		val  string
+	}{
+		{"no reason", ""},
+		{"muted", ReasonMuted},
+		{"cooldown", ReasonNotifyCooldown},
+		{"filtered", MissedFiltered},
+		{"no_device", MissedNoDevice},
+		{"held reason", "ln_p1_held"},
+		{"decision gate", assistantwire.PushHeldDecisionGate},
+	}
+	for _, held := range []bool{false, true} {
+		for _, d := range devices {
+			for _, r := range reasons {
+				for _, kept := range []int{0, 1} {
+					res := assistantwire.NotifyResult{OK: true, Held: held, Reason: r.val, Devices: d.val, Kept: kept}
+					name := fmt.Sprintf("held=%v/%s/%s/kept=%d", held, d.name, r.name, kept)
+					t.Run(name, func(t *testing.T) {
+						got := Missed(res)
+						if SuppressesCopies(res) {
+							// A suppressed notice never interrupted the owner, so it is always missed.
+							if got == "" {
+								t.Fatalf("Missed = %q, but SuppressesCopies is true: a suppressed notice counted as an interruption", got)
+							}
+							switch {
+							case held:
+								if got != MissedHeld {
+									t.Fatalf("Missed = %q, want %q for a held notice", got, MissedHeld)
+								}
+							case r.val == ReasonMuted || r.val == ReasonNotifyCooldown:
+								if got != r.val {
+									t.Fatalf("Missed = %q, want the drop reason %q", got, r.val)
+								}
+							}
+							return
+						}
+						// Not suppressed: a device that took it is never missed, and a hub with no device count is unknown.
+						switch {
+						case d.val != nil && *d.val > 0:
+							if got != "" {
+								t.Fatalf("Missed = %q, want %q when a device took it", got, "")
+							}
+						case d.val == nil:
+							if got != "" {
+								t.Fatalf("Missed = %q, want %q for a hub that reports no device count", got, "")
+							}
+						case kept > 0:
+							if got != MissedKept {
+								t.Fatalf("Missed = %q, want %q", got, MissedKept)
+							}
+						case r.val == MissedFiltered:
+							if got != MissedFiltered {
+								t.Fatalf("Missed = %q, want %q", got, MissedFiltered)
+							}
+						default:
+							if got != MissedNoDevice {
+								t.Fatalf("Missed = %q, want %q", got, MissedNoDevice)
+							}
+						}
+					})
+				}
+			}
+		}
 	}
 }
 

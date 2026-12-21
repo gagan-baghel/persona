@@ -1,0 +1,10 @@
+{
+  "notify_title": "グローバル利用上限に達しました",
+  "notify_body_stop": "Personaは{{.window}}上限（{{.detail}}）に達したため、モデル呼び出しとAgentの実行を一時停止しました。設定で上限を変更またはリセットするか、{{.resets_at}}のリセットをお待ちください。",
+  "notify_body_ask_owner": "Personaは{{.window}}上限（{{.detail}}）に達し、バックグラウンド実行を停止しました。{{.resets_at}}より前に続行するには、設定で確認・変更・リセットしてください。",
+  "notify_body_warn_only": "Personaは{{.window}}警告しきい値（{{.detail}}）を超過しました。警告のみモードのため実行は継続され、{{.resets_at}}にリセットされます。",
+  "window_daily": "日次",
+  "window_monthly": "月次",
+  "err_forbidden": "利用上限設定の閲覧および変更にはフルアクセス権限が必要です。",
+  "err_no_database": "利用上限設定の保存にはデータベースが必要です。"
+}

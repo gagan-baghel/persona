@@ -18,6 +18,8 @@ Wait for CI, releases, approvals or batch jobs on your own task, then end the tu
         "command": {"type": "string", "minLength": 1, "maxLength": 4096},
         "interval_s": {"type": "integer", "minimum": 60, "maximum": 2592000, "description": "Defaults to 300."},
         "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Defaults to 30."},
+        "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Independent stall bound shorter than until; wake the supervisor if the wait lasts this long without a hit. 0 uses the hub default (4h); -1 disables."},
+        "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."},
         "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
         "exit_code": {"type": "integer", "enum": [0, 1], "description": "For exit_code; defaults to 0. Other exit statuses are execution failures."},
         "match": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},

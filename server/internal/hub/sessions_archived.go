@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
@@ -30,15 +29,7 @@ func (h *Hub) decoratedArchivedSession(m *Machine, sid string) (proto.Session, b
 
 // archivedListItem builds a sessionlist.Item for an archived Agent row using the same wire encoding as active rows.
 func (h *Hub) archivedListItem(mid, owner string, row proto.Session) (sessionlist.Item, bool) {
-	row.MachineID = mid
-	row.Manager = owner
-	raw, err := json.Marshal(&row)
-	if err != nil {
-		return sessionlist.Item{}, false
-	}
-	item := indexedRow(mid, runtimeListID(mid, row.SessionID), &row, true, owner, "", "", proto.SessionChildren{}, raw, sessionlist.Item{})
-	item.Archived = true
-	return item, true
+	return sessioncache.ArchivedListItem(mid, owner, row)
 }
 
 // archivedExactRow resolves an exact machine_id + session_id lookup against the hub's archived session cache when
@@ -72,37 +63,28 @@ func (h *Hub) archivedExactRow(opts sessionlist.Options, sid string) (any, bool)
 // archivedSearchItems collects archived Agent sessions visible to the caller for ranked runtime search when
 // include_archived=1 is requested. Authorization and deletion filters run before any search document is decoded.
 func (h *Hub) archivedSearchItems(manager string, allowedMachines []string) []sessionlist.ArchivedItem {
-	var out []sessionlist.ArchivedItem
+	sources := make([]sessioncache.ArchiveSource, 0)
 	for _, m := range h.machinesNow() {
 		mid := m.cfg.ID
-		if allowedMachines != nil && !slices.Contains(allowedMachines, mid) {
+		sources = append(sources, sessioncache.ArchiveSource{
+			MachineID: mid,
+			Owner:     h.machineOwner(mid),
+			// Read only for a machine in the caller's scope, as before #35646: its rows and its deletion ledger.
+			Rows: func() (archived, kept []proto.Session, hidden func(proto.Session) bool) {
+				list, archived := m.keptWhole()
+				del := h.deletedAt(mid)
+				return archived, list, func(row proto.Session) bool { return sessionHiddenByDeletion(row, del) }
+			},
+		})
+	}
+	rows := sessioncache.CollectArchiveRows(sources, manager, allowedMachines)
+	out := make([]sessionlist.ArchivedItem, 0, len(rows))
+	for _, row := range rows {
+		item, ok := h.archivedListItem(row.MachineID, row.Manager, row)
+		if !ok {
 			continue
 		}
-		owner := h.machineOwner(mid)
-		if manager != "" && owner != manager {
-			continue
-		}
-		list, archived := m.keptWhole()
-		del := h.deletedAt(mid)
-		seen := map[string]bool{}
-		appendArchived := func(rows []proto.Session) {
-			for i := range rows {
-				row := rows[i]
-				if row.SessionID == "" || seen[row.SessionID] || row.Assistant || !row.Archived || row.IsDeleted() {
-					continue
-				}
-				if sessionHiddenByDeletion(row, del) {
-					continue
-				}
-				seen[row.SessionID] = true
-				if item, ok := h.archivedListItem(mid, owner, row); ok {
-					out = append(out, sessionlist.NewArchivedItem(item, owner))
-				}
-			}
-		}
-		appendArchived(archived)
-		// Older managers without ArchivedApart keep archived rows inside m.sessions.
-		appendArchived(list)
+		out = append(out, sessionlist.NewArchivedItem(item, row.Manager))
 	}
 	return out
 }
@@ -113,7 +95,6 @@ func (h *Hub) archivedSearchItems(manager string, allowedMachines []string) []se
 func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
 	sid := r.PathValue("sid")
 	archivedRow, hasArchived := h.decoratedArchivedSession(m, sid)
-	w = apierr.WithMachine(w, m.name())
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var out json.RawMessage
@@ -138,24 +119,21 @@ func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeRawJSON(w, out)
 		return
 	}
+	setIfEmpty := func(k, v string) {
+		if v != "" && (obj[k] == nil || obj[k] == "") {
+			obj[k] = v
+		}
+	}
 	obj["archived"] = true
-	if obj["machine_id"] == nil || obj["machine_id"] == "" {
-		obj["machine_id"] = m.cfg.ID
-	}
-	if obj["session_id"] == nil || obj["session_id"] == "" {
-		obj["session_id"] = sid
-	}
-	if (obj["title"] == nil || obj["title"] == "") && archivedRow.Title != "" {
-		obj["title"] = archivedRow.Title
-	}
+	setIfEmpty("machine_id", m.cfg.ID)
+	setIfEmpty("session_id", sid)
+	setIfEmpty("title", archivedRow.Title)
 	if archivedRow.ArchiveChangedAt != nil && !archivedRow.ArchiveChangedAt.IsZero() {
 		obj["archive_changed_at"] = archivedRow.ArchiveChangedAt
 	}
 	if src := archivedRow.ArchiveSource(); src != nil {
 		obj["archive_source"] = src
 	}
-	if (obj["read_only_reason"] == nil || obj["read_only_reason"] == "") && archivedRow.ReadOnlyReason != "" {
-		obj["read_only_reason"] = archivedRow.ReadOnlyReason
-	}
+	setIfEmpty("read_only_reason", archivedRow.ReadOnlyReason)
 	writeJSON(w, obj)
 }

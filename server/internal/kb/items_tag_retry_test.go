@@ -25,10 +25,10 @@ func TestTagItemsOmittedItemStaysUntaggedAndRetries(t *testing.T) {
 		return json.Unmarshal([]byte(reply), out)
 	}}
 	e := testEngine(t, m)
-	if err := e.Store.PutItem(&Item{Kind: KindDoc, ID: "d1", Title: "Architecture Plan"}); err != nil {
+	if err := e.Store.PutItem(&Item{Kind: KindDoc, Content: "Body", ID: "d1", Title: "Architecture Plan"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Store.PutItem(&Item{Kind: KindDoc, ID: "d2", Title: "Release Checklist"}); err != nil {
+	if err := e.Store.PutItem(&Item{Kind: KindDoc, Content: "Body", ID: "d2", Title: "Release Checklist"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,8 +85,8 @@ func TestTagItemsEmptyReplyDoesNotLockRelevanceZeroAndRetriesOnEdit(t *testing.T
 	}}
 	e := testEngine(t, m)
 	for _, it := range []*Item{
-		{Kind: KindDoc, ID: "d1", Title: "Draft RFC"},
-		{Kind: KindDoc, ID: "d2", Title: "Weekly Notes"},
+		{Kind: KindDoc, Content: "Body", ID: "d1", Title: "Draft RFC"},
+		{Kind: KindDoc, Content: "Body", ID: "d2", Title: "Weekly Notes"},
 	} {
 		if err := e.Store.PutItem(it); err != nil {
 			t.Fatal(err)
@@ -162,7 +162,7 @@ func TestTagItemsTimeoutSkipsTaggedAtAndRecovers(t *testing.T) {
 		return json.Unmarshal([]byte(`{"items":[{"id":"docs/d1","importance":"P1","relevance":90,"tags":["core"],"note":"Critical doc"}]}`), out)
 	}}
 	e := testEngine(t, m)
-	if err := e.Store.PutItem(&Item{Kind: KindDoc, ID: "d1", Title: "Critical Runbook"}); err != nil {
+	if err := e.Store.PutItem(&Item{Kind: KindDoc, Content: "Body", ID: "d1", Title: "Critical Runbook"}); err != nil {
 		t.Fatal(err)
 	}
 

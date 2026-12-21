@@ -26,7 +26,7 @@ the target node before it dials:
   accepts only a port number—never a host—and tries `127.0.0.1` then `::1`. A tunnel cannot pivot to other hosts on the
   target's LAN.
 - **Exposed port list is empty by default.** Each computer controls its own allow-list of loopback ports in
-  `~/.persona/net-expose.json` (mode `0600`, at most 64 ports; managed by `server/internal/node/net_expose.go` and
+  `~/.persona/net-expose.json` (mode `0600`, at most 64 ports; managed by `server/internal/node/netdiag/net_expose.go` and
   `persona-node net expose`). Without a file, or if the file cannot be read, nothing is exposed. The target node reports
   its list to the manager (`net.exposed`) and checks the file again before accepting each tunnel.
 - **Pending and offline computers are cut off both ways.** A computer waiting to be confirmed (`pending`, or while the

@@ -15,10 +15,7 @@ package node
 // The live darwin harness reproduces list_mac package-vs-built-in over the plugin wire with the exact params {}.
 // list_not_mac is the non-Mac deployment shape: neither the shipped darwin package program nor the darwin built-in
 // dispatch can emit the empty list over the wire because both derive mac from runtime.GOOS. Its package-side parity
-// is held by the official package's golden replay (nwverse/persona-extensions extensions/imessage
-// internal/imessage/parity_test.go TestParityReaderGoldens/list_not_mac, driven by the committed
-// testdata/parity/reader/list_not_mac.json with mac=false), and its built-in side by
-// server/internal/modules/imessage/node_test.go TestLocalConnectorsOnlyOnAMac and the port-seam test here.
+// is covered by TestLocalConnectorsOnlyOnAMac in connector/conformance/imessagetest and the port test below.
 
 import (
 	"context"
@@ -29,7 +26,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/imessagewire"
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/node/imessageport"
 )
 
@@ -135,16 +131,11 @@ func TestIMessageParityListCaseContract(t *testing.T) {
 		t.Fatal("list_not_mac must carry mac=false")
 	}
 
-	// On darwin the production dispatch reports the Mac row (the live harness covers list_mac there); the
-	// mac=false branch is observable through the port only on a non-darwin test host.
-	if runtime.GOOS == "darwin" {
-		t.Skip("darwin derives mac=true; the list_not_mac port assertion runs on a non-darwin host")
+	// Trimmed builds must answer the N-1 request with an empty list even on a Mac.
+	if runtime.GOOS == "darwin" && imessageport.Serve(nodeModules()) != nil {
+		return // The live Darwin harness covers list_mac.
 	}
-	serve := imessageport.Serve(moduleswitch.Set{}) // the zero Set has every module on, as a fresh node
-	if serve == nil {
-		t.Skip("the built-in imessage reader is not linked into this test binary (persona_without_imessage/persona_core_only)")
-	}
-	res, err := serve(context.Background(), imessagewire.MethodList, notMacCase.Params)
+	res, err := localConnector(context.Background(), imessagewire.MethodList, notMacCase.Params)
 	if err != nil {
 		t.Fatalf("list_not_mac through the node port: %v", err)
 	}

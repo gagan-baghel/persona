@@ -62,18 +62,12 @@ func TestWorkAgentStartTypesTheModel(t *testing.T) {
 }
 
 // pi trusts the directory the start chose for that run only, on the first start and when herdr resumes it, whatever
-// launcher runs it; cursor-agent and agy get no pi flag (#9462).
+// launcher runs it; cursor-agent and agy get no pi flag (#9462). The full command table is pinned in agentexec
+// (TestWorkAgentCommand); here one golden locks the node delegate and the resume splice.
 func TestWorkAgentCommandApprovesPiProjectFiles(t *testing.T) {
-	for _, tc := range []struct{ launcher, program, model, want string }{
-		{"pi", "pi", "", "pi --approve"},
-		{"pi", "pi", "ag-chat/cursor/grok-4.7", "pi --model ag-chat/cursor/grok-4.7 --approve"},
-		{"my-pi", "pi", "", "my-pi --approve"},
-		{"cursor", "cursor-agent", "cursor/grok-4.7", "cursor-agent --model cursor/grok-4.7 --trust"},
-		{"agy", "agy", "", "agy"},
-	} {
-		if got := workAgentCommand(tc.launcher, tc.program, tc.model, "", ""); got != tc.want {
-			t.Errorf("workAgentCommand(%q, %q, %q) = %q, want %q", tc.launcher, tc.program, tc.model, got, tc.want)
-		}
+	if got, want := workAgentCommand("pi", "pi", "ag-chat/cursor/grok-4.7", "", ""),
+		"pi --model ag-chat/cursor/grok-4.7 --approve"; got != want {
+		t.Errorf("workAgentCommand = %q, want %q", got, want)
 	}
 	if got, want := workAgentResume(piAgent, workAgentCommand("pi", "pi", "", "", ""), "/s/a.jsonl"), `pi --approve --session /s/a.jsonl`; got != want {
 		t.Errorf("resume = %q, want %q", got, want)
@@ -227,7 +221,7 @@ func TestWorkAgentStartHoldsPaneLockThroughCleanup(t *testing.T) {
 	}
 	lockTaken := make(chan struct{})
 	go func() {
-		unlock := n.typing.lock(workAgentPaneLockPrefix + "w1:p2")
+		unlock := n.execution().Writes().Take(workAgentPaneLockPrefix + "w1:p2")
 		close(lockTaken)
 		unlock()
 	}()
@@ -513,9 +507,6 @@ func TestStartModeAgentTypesMatchTheNode(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			startLine := "HERDR_AGENT="
-			if kind == traexAgent {
-				startLine = "model_reasoning_effort=high"
-			}
 			f.after(func(c herdrCall) {
 				if c.Method == "pane.send_input" && strings.Contains(c.String(), startLine) {
 					cancel() // the start went through to the agent's command: that is all this asks
@@ -530,9 +521,9 @@ func TestStartModeAgentTypesMatchTheNode(t *testing.T) {
 			switch {
 			case work == none:
 				t.Fatalf("%s: in proto.WorkAgentTypes %v, in proto.NoModeAgentTypes %v: want exactly one", kind, work, none)
-			case kind == ompAgent && !refused:
+			case (kind == ompAgent || kind == traexAgent) && !refused:
 				t.Fatalf("%s with an effort: the node did not refuse it (%v)", kind, err)
-			case (work || kind == traexAgent) && (refused || !ran):
+			case work && (refused || !ran):
 				t.Fatalf("%s with an effort: the node did not start it (%v)", kind, err)
 			}
 		})
@@ -579,7 +570,7 @@ func TestWorkAgentSendRefusedByHerdrBlocked(t *testing.T) {
 	// Windows pre-paste blocked detection also marks ErrNotDelivered and ErrDialogOpen alongside ErrAgentBlocked.
 	n, f, home := herdrNode(t)
 	f.reply("agent.get", map[string]any{"agent": agentOf(agyAgent, "", proto.StatusBlocked, "w1:p2", "w1:t2", "w1", home, agyAgent)})
-	err := n.defaultHost().(*herdrHost).prompt(context.Background(), host.ParsePane("w1:p2"), "hello", true)
+	err := n.defaultHost().(*herdrHost).PromptPlatform(context.Background(), host.ParsePane("w1:p2"), "hello", true)
 	if !errors.Is(err, host.ErrAgentBlocked) || !errors.Is(err, host.ErrNotDelivered) || !errors.Is(err, host.ErrDialogOpen) {
 		t.Fatalf("windows blocked error missing markers: %v", err)
 	}

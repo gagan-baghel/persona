@@ -16,9 +16,9 @@
     <string name="agents_todo_image_too_long">%1$s is too long to stay readable at %2$d pixels. Crop or split it</string>
     <string name="agents_todo_image_not_prepared">%1$s couldn\'t be prepared: it may be damaged, or too detailed to fit 1 MiB and stay readable</string>
     <string name="agents_todo_images_limit">Up to %1$d images</string>
-    <string name="agents_todo_images_unsupported">This hub doesn\'t support to-do images. Update every assistant to add them.</string>
-    <string name="agents_todo_images_not_saved">The hub didn\'t save the images. Your draft is still here; try again.</string>
-    <string name="agents_todo_images_cleanup_failed">The hub created a to-do without its images and couldn\'t remove it. Your draft is still here; check the to-do list.</string>
+    <string name="agents_todo_images_unsupported">This Persona server doesn\'t support to-do images. Update every assistant to add them.</string>
+    <string name="agents_todo_images_not_saved">The Persona server didn\'t save the images. Your draft is still here; try again.</string>
+    <string name="agents_todo_images_cleanup_failed">The Persona server created a to-do without its images and couldn\'t remove it. Your draft is still here; check the to-do list.</string>
     <string name="agents_todo_image_remove">Remove %1$s</string>
     <string name="agents_todo_image_remove_confirm_title">Remove image?</string>
     <string name="agents_todo_image_remove_confirm_body">Remove %1$s from this new to-do?</string>
@@ -59,7 +59,7 @@
     <string name="agents_todo_causal_trace_loading">Loading trace…</string>
     <string name="agents_todo_causal_trace_failed">Couldn\'t load causal trace: %1$s</string>
     <string name="agents_todo_causal_trace_empty">No causal trace events recorded yet.</string>
-    <string name="agents_todo_causal_trace_unavailable">Causal trace isn\'t available on this hub.</string>
+    <string name="agents_todo_causal_trace_unavailable">Causal trace isn\'t available on this Persona server.</string>
     <string name="agents_todo_causal_trace_retry">Retry</string>
     <string name="agents_todo_causal_trace_open_link">Open link</string>
     <string name="agents_todo_causal_trace_kind">Event: %1$s</string>

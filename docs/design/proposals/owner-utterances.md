@@ -81,7 +81,7 @@ flowchart LR
 
 - **Persona conversations** (phone, watch, web): the manager already has every user line. The owner's own app send is
   proven by the hub's principal; a line carrying a message source (relay, notice, A2A, meeting, weekly review) is not
-  the owner's (`prompts.ItemSource`, `chatsearch.IndexText`, #22046).
+  the owner's (`prompts.ItemSource`, `searchtext.IndexText`, #22046).
 - **Messages the owner sent an Agent from the app**: recorded since #22076 (`owner_agent_words.go`, work event
   `owner_input`).
 - **Lines typed at a computer into an Agent session**: new. The node reports them, privately, as they arrive

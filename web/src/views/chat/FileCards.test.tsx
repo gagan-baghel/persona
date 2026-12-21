@@ -84,6 +84,7 @@ describe("files sent with your message (#8361, iOS AttachedFileCards)", () => {
     const html = renderToStaticMarkup(<FileCards files={files(8)} mid="m1" />);
     expect(html).toContain("3.pdf");
     expect(html).not.toContain("4.pdf");
+    expect(html).toMatch(/text-accent-ink[^>]*data-testid="file-cards-more"/);
     expect(html).toContain('data-testid="file-cards-more"');
     expect(html).toContain("还有 5 个文件");
     expect(html).toContain('aria-expanded="false"');

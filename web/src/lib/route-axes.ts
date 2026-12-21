@@ -38,8 +38,9 @@ const RUNTIME_WORDS = ["claude code", "claude", "codex cli", "codex", "antigravi
 /** A launcher id that names a direct API connection by convention ("relaygate_api"). */
 const DIRECT_SUFFIX = /[_\s-]api$/i;
 
-/** The engine a source runs: its declared runtime, else its engine folded to a runtime id. */
+/** The engine a source runs: its declared runtime, else its engine folded to a runtime id (direct APIs stay "api"). */
 export function sourceRuntime(s: AxisSource): string {
+  if (!s.runtime && !s.engine && s.direct) return "api";
   return agentId(s.runtime || s.engine || "");
 }
 
@@ -55,6 +56,7 @@ const channelKey = (label: string) => label.toLowerCase().replace(/[^a-z0-9\u00c
 
 /** A runtime's own launcher: named as the runtime (or a known alias of it) with no channel of its own. */
 function isNativeSource(s: AxisSource, runtime: string): boolean {
+  if (runtime === "api" || isDirectSource(s)) return false;
   if (s.channel) return s.channel === `native:${runtime}` || s.channel.startsWith("native:");
   const id = s.id.trim().toLowerCase();
   return agentId(id) === runtime && !/[_\s]/.test(s.id) && (id === runtime || agentId(id) !== id);
@@ -95,6 +97,7 @@ export interface RouteAxes {
 
 /** The engine name people read: the product's own name, else the agent's. */
 export function runtimeName(runtime: string): string {
+  if (runtime === "api") return t("ui-modelpanel.direct_api");
   const known = runtimeLabel(runtime);
   return known && known !== runtime ? known : agentName(runtime);
 }
@@ -122,7 +125,11 @@ export function routeAxes(sources: readonly AxisSource[]): RouteAxes {
       channel = NATIVE_CHANNEL;
       label = t("ui-modelpanel.axis_native");
     } else if (isDirectSource(s)) {
-      const base = gatewayName(s.name.trim().replace(DIRECT_SUFFIX, "")) || gatewayName(s.id.replace(DIRECT_SUFFIX, "")) || s.name;
+      const strippedName = s.name.trim().replace(DIRECT_SUFFIX, "");
+      const strippedId = s.id.trim().replace(DIRECT_SUFFIX, "");
+      const base = runtime === "api"
+        ? strippedName || strippedId || s.name
+        : gatewayName(strippedName) || gatewayName(strippedId) || s.name;
       channel = `gw:${channelKey(base) || s.id}:api`;
       label = t("ui-modelpanel.axis_direct_api", { name: base });
       direct.add(channel);

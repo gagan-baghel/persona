@@ -57,5 +57,10 @@
   "by_tag": "タグ別",
   "drop_top": "ここにドロップ：最上位",
   "close": "閉じる",
-  "deep_hint": "{levels} 階層です。このままでも使えますが、{suggested} 階層以内のほうが見やすくなります。"
+  "deep_hint": "{levels} 階層です。このままでも使えますが、{suggested} 階層以内のほうが見やすくなります。",
+  "ask": "このトピックについて Persona に聞く",
+  "ask_title": "このトピックのポイントを文脈として Persona のチャットに追加します",
+  "sources_count_other": "出典 {count} 件",
+  "support_title": "根拠",
+  "support_open": "{name} を開く"
 }

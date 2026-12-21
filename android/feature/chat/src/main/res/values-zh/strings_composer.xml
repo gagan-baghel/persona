@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_slash_model_detail">切换模型</string>
-    <string name="chat_slash_loop_detail">定时重复做一件事</string>
-    <string name="chat_loop_usage">格式：/loop [间隔] 要做的事，如 /loop 10m 看下 CI；不写间隔由 Claude 自己定节奏</string>
-    <string name="chat_loop_every_no_task">每 %1$s：还没写要做的事</string>
+    <string name="chat_slash_loop_detail">按计划定时重复执行任务</string>
+    <string name="chat_loop_usage">格式：/loop [间隔] 任务内容，例如 /loop 10m 检查 CI。若省略间隔，则由 Claude 自动决定执行节奏。</string>
+    <string name="chat_loop_every_no_task">每 %1$s：尚未填写任务内容</string>
     <string name="chat_loop_every_task">每 %1$s重复：%2$s</string>
-    <string name="chat_loop_self_paced">由 Claude 自己定节奏重复：%1$s</string>
+    <string name="chat_loop_self_paced">由 Claude 自动决定节奏重复：%1$s</string>
     <plurals name="chat_loop_seconds">
         <item quantity="other">%d 秒</item>
     </plurals>
@@ -21,15 +21,20 @@
     <string name="chat_mention">引用文件或会话</string>
     <string name="chat_mention_all">提及角色、文件或会话</string>
     <string name="chat_mention_roles">协作角色</string>
+    <string name="chat_mention_skills">技能</string>
+    <string name="chat_skills_loading">正在加载当前执行环境的技能…</string>
+    <string name="chat_skills_partial">仅显示已核实的本地技能，当前运行时可能还包含其他技能。</string>
+    <string name="chat_skills_error">当前环境的技能暂不可用，你仍可正常对话并引用其他内容。</string>
+    <string name="chat_skill_remove">移除技能 %1$s</string>
     <string name="chat_mention_reading_roles">正在加载角色…</string>
-    <string name="chat_mention_no_match_any">没有匹配项</string>
+    <string name="chat_mention_no_match_any">无匹配结果</string>
     <string name="chat_mention_used_file">本会话用过的文件</string>
     <string name="chat_mention_folder">文件夹</string>
     <string name="chat_mention_session_folder">会话目录</string>
     <string name="chat_mention_session_detail">%1$s · 作为上下文</string>
     <string name="chat_mention_no_match">没有对得上的文件或会话</string>
     <string name="chat_mention_reading_folder">正在读取文件夹…</string>
-    <string name="chat_mention_no_match_folder">这个文件夹里没有对得上的</string>
+    <string name="chat_mention_no_match_folder">该文件夹中没有匹配项</string>
     <string name="chat_mention_quote_session">另一个会话：%1$s（%2$s）</string>
     <string name="chat_mention_quote_cwd">目录：%1$s</string>
     <string name="chat_mention_quote_last">它最近说：%1$s</string>
@@ -43,9 +48,10 @@
     <string name="chat_suggestion_send">直接发送</string>
     <string name="chat_suggestion_fill">填入输入框</string>
     <string name="chat_slash_permissions_detail">切换权限模式</string>
-    <string name="chat_modes_bypass_restart">这一轮结束后将重启会话以生效，对话接着进行</string>
-    <string name="chat_modes_bypass_pending">这一轮结束后会重启会话，切到完全访问</string>
+    <string name="chat_modes_bypass_restart">本轮结束后将重启会话以使更改生效，对话会继续进行。</string>
+    <string name="chat_modes_bypass_pending">本轮结束后将重启会话并切换至完全访问</string>
     <string name="chat_modes_bypass_next_message">从下一条消息起生效</string>
+    <string name="chat_modes_next_start">下次启动时生效</string>
     <string name="chat_layout_attach_local">从此设备添加附件</string>
     <string name="chat_layout_reference_file">引用文件</string>
     <string name="chat_layout_reference_session">引用会话</string>

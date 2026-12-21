@@ -6,22 +6,23 @@ import { api, ApiError, enc, errorText, fileDownloadURL, fileThumbURL, isAbort }
 import { downloadHubFile, isHubApiURL, signURL, useSignedURL } from "../../../lib/url-sign";
 import { ModuleFilePreview } from "../../../core/ModuleFilePreview";
 import {
-  base64Bytes,
-  columns,
   dirName,
   extOf,
   fileName,
   isMachineRef,
   joinPath,
   linkLine,
-  markdownChunks,
-  prettyJSON,
   resolveRef,
-  simplifyHTML,
-  splitLines,
-  viewKind,
   type FileContent,
 } from "../../../lib/files";
+import { markdownChunks, simplifyHTML } from "../../../lib/markdown-doc";
+import {
+  base64Bytes,
+  columns,
+  prettyJSON,
+  splitLines,
+  viewKind,
+} from "../../../lib/file-panels";
 import { extendStates, languageOf, lexLine, type Lang, type LexState, type Token } from "../../../lib/files-syntax";
 import { addCodeComment, commentKey, markedLines } from "../../../lib/comment-target";
 import { codeQuote, rangeLabel, relativeTo, type MarkdownAnchor } from "../../../lib/comments";
@@ -57,7 +58,8 @@ import { keepSource, keepSpot, keptSource, keptSpot, type Spot } from "../../../
 import { takeVideoPlayback, usePanel } from "../../../lib/panel";
 import { lazyOverlay } from "../../LazyOverlay";
 import { defaultReviewTitle } from "../../../sharing/review-assets";
-import { matchReviewSnapshotForFile, useReviewSnapshots } from "../../../sharing/review-unread";
+import { matchReviewSnapshotForFile } from "../../../sharing/review-file-match";
+import { useReviewSnapshots } from "../../../sharing/review-unread";
 import { FileExternalReviewsBanner } from "./FileExternalReviewsBanner";
 import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
 import { NARROW, useMedia } from "../../../lib/viewport";
@@ -464,12 +466,12 @@ export function FileView({
       key: "edit",
       node: (
         <span data-ui-placement={FILE_EDIT} className="inline-flex shrink-0 items-center">
-          {/* ui-placement-ok: projected file edit action */}
+          {/* projected file edit action */}
           <IconButton icon="pencil" label={problem ?? t("files-editor.edit")} onClick={() => setEditing(true)} disabled={problem !== null || doc.changed} />
         </span>
       ),
       menu: [
-        // ui-placement-ok: overflow row for the projected file edit action
+        // overflow row for the projected file edit action
         { key: "edit", label: t("files-editor.edit"), detail: problem ?? undefined, icon: "pencil" as const, disabled: problem !== null || doc.changed, onSelect: () => setEditing(true) },
       ],
     } : null,
@@ -477,7 +479,7 @@ export function FileView({
       key: "review-comments",
       node: (
         <span data-ui-placement={FILE_REVIEW_COMMENTS} className="inline-flex shrink-0 items-center">
-          {/* ui-placement-ok: projected review comments action */}
+          {/* projected review comments action */}
           <Button
             size="sm"
             tone={matchedUnread > 0 ? "primary" : "secondary"}
@@ -489,7 +491,7 @@ export function FileView({
         </span>
       ),
       menu: [
-        // ui-placement-ok: overflow row for the projected review comments action
+        // overflow row for the projected review comments action
         { key: "review-comments", label: t("review-sharing.file_comments_action", { count: matchedReview.comment_count }), icon: "chat" as const, onSelect: () => setReviewDialog({ mode: "manage", reviewId: matchedReview.id }) },
       ],
     } : null,
@@ -497,12 +499,12 @@ export function FileView({
       key: "publish-review",
       node: (
         <span data-ui-placement={FILE_PUBLISH_REVIEW} className="inline-flex shrink-0 items-center">
-          {/* ui-placement-ok: projected publish-review action */}
+          {/* projected publish-review action */}
           <IconButton icon="external" label={t("review-sharing.action")} onClick={() => setReviewDialog({ mode: "publish" })} />
         </span>
       ),
       menu: [
-        // ui-placement-ok: overflow row for the projected publish-review action
+        // overflow row for the projected publish-review action
         { key: "publish-review", label: t("review-sharing.action"), icon: "external" as const, onSelect: () => setReviewDialog({ mode: "publish" }) },
       ],
     } : null,
@@ -510,12 +512,12 @@ export function FileView({
       key: "preview-reload",
       node: (
         <span data-ui-placement={FILE_PREVIEW_RELOAD} className="inline-flex shrink-0 items-center">
-          {/* ui-placement-ok: projected preview reload action */}
+          {/* projected preview reload action */}
           <IconButton icon="retry" label={t("session-files-fileview.reload")} onClick={doc.reload} />
         </span>
       ),
       menu: [
-        // ui-placement-ok: overflow row for the projected preview reload action
+        // overflow row for the projected preview reload action
         { key: "preview-reload", label: t("session-files-fileview.reload"), icon: "retry" as const, onSelect: doc.reload },
       ],
     } : null,
@@ -523,12 +525,12 @@ export function FileView({
       key: "preview-history",
       node: (
         <span data-ui-placement={FILE_PREVIEW_HISTORY} className="inline-flex shrink-0 items-center">
-          {/* ui-placement-ok: projected file history action */}
+          {/* projected file history action */}
           <IconButton icon="history" label={t("session-files-fileview.file_history")} onClick={onShowHistory} />
         </span>
       ),
       menu: [
-        // ui-placement-ok: overflow row for the projected file history action
+        // overflow row for the projected file history action
         { key: "preview-history", label: t("session-files-fileview.file_history"), icon: "history" as const, onSelect: onShowHistory },
       ],
     } : null,
@@ -540,7 +542,7 @@ export function FileView({
   const copyPathVis = browserPlacement.visibility[FILE_BROWSER_COPY_PATH];
   const downloadVis = browserPlacement.visibility[FILE_BROWSER_DOWNLOAD];
   const copyPathMenu: MenuItem =
-    // ui-placement-ok: keeps path copying reachable in narrow headers or when tucked into More
+    // keeps path copying reachable in narrow headers or when tucked into More
     { key: "copy", label: t("session-files-fileview.copy_path"), icon: "copy", onSelect: () => copyText(f?.path || path) };
   const moreItems: MenuItem[] = [
     ...moreGoverned,
@@ -552,27 +554,27 @@ export function FileView({
     ...(!readOnly && onShowInFolder && kind !== "directory" ? [{
       key: "folder",
       node:
-        // ui-placement-ok: reveals the current preview in the file browser
+        // reveals the current preview in the file browser
         <IconButton icon="folder" label={t("files-nav.show_in_files")} onClick={() => onShowInFolder(f?.path || path)} />,
       menu: [
-        // ui-placement-ok: preserves the file browser route in narrow headers
+        // preserves the file browser route in narrow headers
         { key: "folder", label: t("files-nav.show_in_files"), icon: "folder" as const, onSelect: () => onShowInFolder(f?.path || path) },
       ],
     }] : []),
     ...(copyPathVis === "pinned" ? [{
       key: "copy",
       node:
-        // ui-placement-ok: projected core/files.copy-path header action
+        // projected core/files.copy-path header action
         <IconButton icon="copy" label={t("session-files-fileview.copy_path")} onClick={() => copyText(f?.path || path)} />,
       menu: [copyPathMenu],
     }] : []),
     ...(kind !== "directory" && downloadVis !== "hidden" ? [{
       key: "download",
       node:
-        // ui-placement-ok: projected core/files.download preview action
+        // projected core/files.download preview action
         <IconButton icon="arrowDown" label={downloadLabel} onClick={download} disabled={!f || saving || doc.changed} />,
       menu: [
-        // ui-placement-ok: keeps file download reachable in narrow headers
+        // keeps file download reachable in narrow headers
         { key: "download", label: downloadLabel, icon: "arrowDown" as const, disabled: !f || saving || doc.changed, onSelect: () => void download() },
       ],
     }] : []),
@@ -583,7 +585,7 @@ export function FileView({
   if (doc.changed) {
     body = <Empty icon="info" title={t("session-files-fileview.file_changed")} detail={t("session-files-fileview.file_changed_detail")}
       action={
-        // ui-placement-ok: reloads after the previewed file changes on disk
+        // reloads after the previewed file changes on disk
         <Button icon="retry" onClick={doc.reload}>{t("session-files-fileview.reload")}</Button>} />;
   } else if (doc.missing && onMissing) {
     body = null; // the caller shows something else
@@ -598,7 +600,7 @@ export function FileView({
         title={t("session-files-fileview.open_failed")}
         detail={doc.error}
         action={
-          // ui-placement-ok: retries the failed file preview
+          // retries the failed file preview
           <Button icon="retry" onClick={doc.reload}>
             {t("session-files-fileview.retry")}
           </Button>
@@ -645,7 +647,7 @@ export function FileView({
         title={t("session-files-fileview.no_preview")}
         detail={`${f.mime || t("session-files-fileview.binary_file")} · ${bytes(f.size)}`}
         action={
-          // ui-placement-ok: downloads a file with no inline preview
+          // downloads a file with no inline preview
           <Button icon="arrowDown" onClick={download} busy={saving}>
             {t("session-files-fileview.download")}
           </Button>
@@ -726,7 +728,7 @@ export function FileView({
         )}
         {doc.pageError && !doc.changed && (kind !== "sheet" || mode === "source") && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-ink-2">
           <span className="min-w-0 flex-1">{t("session-files-fileview.more_failed", { error: doc.pageError })}</span>
-          {/* ui-placement-ok: retries loading the next part of the file */}
+          {/* retries loading the next part of the file */}
           <Button icon="retry" busy={doc.loadingMore} onClick={() => { if (wantAll) void all(cap).catch(() => {}); else void doc.more(); }}>{t("session-files-fileview.retry")}</Button>
         </div>}
         {markdown && f && kind !== "markdown" && <MarkdownJumpNotice />}
@@ -963,7 +965,7 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source, keep }: 
 
   return (
     <>
-      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-line px-3 py-1 text-[11.5px] text-ink-3">
+      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-line px-3 py-1 text-submeta text-ink-3">
         <span className="whitespace-nowrap tabular-nums">{t("session-files-fileview.lines", { count: lines.length, n: formatNumber(lines.length) })}</span>
         <span>·</span>
         <span className="whitespace-nowrap">{bytes(file.size)}</span>
@@ -978,7 +980,7 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source, keep }: 
             {n}
           </span>
         ))}
-        {/* ui-placement-ok: toggles wrapping within the current code preview */}
+        {/* toggles wrapping within the current code preview */}
         <button
           type="button"
           aria-label={t("ui-markdown.toggle_wrap")}
@@ -1000,7 +1002,7 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source, keep }: 
       ) : (
         <div
           ref={scroller}
-          className="min-h-0 flex-1 overflow-auto bg-inset font-mono text-[12px]"
+          className="min-h-0 flex-1 overflow-auto bg-inset font-mono text-label"
           style={{ lineHeight: `${LH}px` }}
           data-testid="file-code"
           data-wrap={wrapped ? "true" : undefined}
@@ -1089,11 +1091,11 @@ function CodeRow({ n, digits, text, tokens, cut, wrapped, mark, picked, gutter }
 function MoreButton({ doc, file }: { doc: FileDoc; file: FileContent }) {
   return (
     <div className="sticky left-0 flex w-full max-w-[100vw] items-center gap-3 px-3 pt-3 pb-2 font-sans">
-      {/* ui-placement-ok: reads more of the current file */}
+      {/* reads more of the current file */}
       <Button icon="arrowDown" onClick={() => void doc.more()} busy={doc.loadingMore}>
         {t("session-files-fileview.load_more")}
       </Button>
-      <span className="text-[11.5px] whitespace-nowrap text-ink-3">
+      <span className="text-submeta whitespace-nowrap text-ink-3">
         {t("session-files-fileview.read_progress", { read: bytes(doc.next), size: bytes(file.size) })}
       </span>
     </div>
@@ -1253,11 +1255,11 @@ function MarkdownView({ doc, file, mid, onOpenPath, comment, jump, keep }: {
             </div>
             {doc.next > 0 && (
               <div className="flex items-center gap-3 pt-2">
-                {/* ui-placement-ok: loads the next part of the Markdown preview */}
+                {/* loads the next part of the Markdown preview */}
                 <Button icon="arrowDown" onClick={() => void doc.more()} busy={doc.loadingMore}>
                   {t("session-files-fileview.load_more")}
                 </Button>
-                <span className="text-[11.5px] whitespace-nowrap text-ink-3">
+                <span className="text-submeta whitespace-nowrap text-ink-3">
                   {t("session-files-fileview.read_progress", { read: bytes(doc.next), size: bytes(file.size) })}
                 </span>
               </div>
@@ -1293,7 +1295,7 @@ export function ImageView({ file, src: original, fallback }: { file: FileContent
   const scale = dims ? Math.max(1, Math.min(8, Math.floor(160 / Math.max(dims[0], dims[1])))) : 1;
   return (
     <>
-      <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-[11.5px] whitespace-nowrap text-ink-3 tabular-nums">
+      <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-submeta whitespace-nowrap text-ink-3 tabular-nums">
         {dims && (
           <>
             <span>
@@ -1315,7 +1317,7 @@ export function ImageView({ file, src: original, fallback }: { file: FileContent
         style={{ backgroundImage: "conic-gradient(var(--field) 25%, var(--inset) 0 50%, var(--field) 0 75%, var(--inset) 0)", backgroundSize: "20px 20px" }}
         {...pinch.handlers}
       >
-        {/* ui-placement-ok: opens the currently previewed image at full size */}
+        {/* opens the currently previewed image at full size */}
         <button
           type="button"
           // zoomed, a click ends a drag; at fit it opens the full-screen viewer as before
@@ -1365,7 +1367,7 @@ function MediaView({ mid, cwd, requestedPath, file, kind }: { mid: string; cwd?:
     return <Empty icon="info" title={t("session-files-fileview.hub_too_old_media")} detail={t("session-files-fileview.hub_too_old_media_detail", { size: bytes(file.size) })} />;
   return (
     <>
-      <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-[11.5px] whitespace-nowrap text-ink-3 tabular-nums">
+      <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-submeta whitespace-nowrap text-ink-3 tabular-nums">
         <span>{bytes(file.size)}</span>
         <span>·</span>
         <span>{file.mime}</span>
@@ -1411,19 +1413,19 @@ function FolderList({ file, onOpen }: { file: FileContent; onOpen: (p: string) =
         const dir = e.endsWith("/");
         const n = e.replace(/\/$/, "");
         return (
-          // ui-placement-ok: navigates to an entry within the previewed directory
+          // navigates to an entry within the previewed directory
           <button
             key={e}
             type="button"
             onClick={() => onOpen(joinPath(file.path, n))}
-            className="flex h-10 w-full items-center gap-3 px-4 text-left text-[13px] text-ink transition-colors hover:bg-hover"
+            className="flex h-10 w-full items-center gap-3 px-4 text-left text-meta text-ink transition-colors hover:bg-hover"
           >
             <FileGlyph name={n} dir={dir} />
             <span className="min-w-0 flex-1 truncate">{n}</span>
           </button>
         );
       })}
-      {entries.length >= 500 && <p className="px-4 py-2 text-[11.5px] text-ink-3">{t("session-files-fileview.folder_truncated")}</p>}
+      {entries.length >= 500 && <p className="px-4 py-2 text-submeta text-ink-3">{t("session-files-fileview.folder_truncated")}</p>}
     </div>
   );
 }

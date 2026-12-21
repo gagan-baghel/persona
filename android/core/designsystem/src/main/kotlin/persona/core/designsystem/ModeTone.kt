@@ -1,6 +1,7 @@
 package persona.core.designsystem
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -15,14 +16,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import persona.core.designsystem.icons.PhIcon
 
 // A permission mode's tone (#3957, iOS `Theme.ModeTone` from #3719, docs/design/DESIGN_SYSTEM.md): how much a
 // mode lets an agent do without asking. None is an agent state's color: amber would read as Working, blue as Needs you.
 
-/** Ask First (the quiet gray), Plan Only (teal), Auto-Edit and Auto (purple), Allow Everything (danger); Unknown: not reported yet. */
-enum class ModeTone { Asks, Plans, Acts, AllowsAll, Unknown }
+/**
+ * Ask First (the quiet gray), Plan Only (teal), Auto-Edit and Auto (purple),
+ * Allow Everything at rest (calm neutral badge), Allow Everything while a switch is pending confirmation (danger),
+ * and Unknown (not reported yet).
+ */
+enum class ModeTone { Asks, Plans, Acts, AllowsAll, AllowsAllPending, Unknown }
 
 /** [JModeButton]'s values; Plan Only's teal is iOS `Theme.ModeTone.plans`. */
 object ModeToneTokens {
@@ -37,12 +43,16 @@ object ModeToneTokens {
     val target = 48.dp
 }
 
-/** The tone's colors: its symbol ([StatusColors.dot]) and its wash ([StatusColors.tint]); Ask First and Unknown the quiet ink on a chip's fill. */
+/**
+ * The tone's colors: its symbol ([StatusColors.dot]) and its wash ([StatusColors.tint]).
+ * Full access at rest ([ModeTone.AllowsAll]) stays a calm neutral badge; red is reserved for
+ * pending switches or actions requiring attention ([ModeTone.AllowsAllPending]).
+ */
 fun PersonaPalette.mode(tone: ModeTone): StatusColors = when (tone) {
-    ModeTone.Asks, ModeTone.Unknown -> StatusColors(ink2, ink2, surfaceStrong)
+    ModeTone.Asks, ModeTone.AllowsAll, ModeTone.Unknown -> StatusColors(ink2, ink2, surfaceStrong)
     ModeTone.Plans -> (if (dark) ModeToneTokens.plansDark else ModeToneTokens.plansLight).let { StatusColors(it, it, it.copy(alpha = ModeToneTokens.wash)) }
     ModeTone.Acts -> hue(JHue.Purple).let { it.copy(tint = it.dot.copy(alpha = ModeToneTokens.wash)) }
-    ModeTone.AllowsAll -> danger.copy(tint = danger.dot.copy(alpha = ModeToneTokens.wash))
+    ModeTone.AllowsAllPending -> danger.copy(tint = danger.dot.copy(alpha = ModeToneTokens.wash))
 }
 
 /**
@@ -59,16 +69,26 @@ fun JModeButton(
     modifier: Modifier = Modifier,
     changing: Boolean = false,
     enabled: Boolean = true,
+    stateDescription: String? = null,
 ) {
-    val colors = PersonaTheme.palette.mode(tone)
+    val palette = PersonaTheme.palette
+    val colors = palette.mode(tone)
+    val capsuleBorder = if (tone == ModeTone.AllowsAll) {
+        Modifier.border(Tokens.Size.hairline, palette.line, CircleShape)
+    } else {
+        Modifier
+    }
     Box(
         modifier.size(ModeToneTokens.target).clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { this.contentDescription = contentDescription },
+            .semantics {
+                this.contentDescription = contentDescription
+                stateDescription?.takeIf { it.isNotBlank() }?.let { this.stateDescription = it }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.height(ModeToneTokens.capsuleHeight).clip(CircleShape).background(colors.tint).padding(horizontal = ModeToneTokens.sidePadding),
+            Modifier.height(ModeToneTokens.capsuleHeight).clip(CircleShape).background(colors.tint).then(capsuleBorder).padding(horizontal = ModeToneTokens.sidePadding),
             contentAlignment = Alignment.Center,
         ) {
             if (changing) JSpinner(Modifier.size(ModeToneTokens.iconSize))

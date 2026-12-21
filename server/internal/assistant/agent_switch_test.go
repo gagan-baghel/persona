@@ -15,8 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// agent_switch (agent_switch.go, #5973): the assistant moves a running Claude Code agent to another launcher and goes
-// on with it, now or not at all.
+// agent_switch (agentswitch/agent_switch.go, #5973): the assistant moves a running Claude Code agent to another
+// launcher and goes on with it, now or not at all.
 
 func callParams(t *testing.T, c DeviceCall) map[string]any {
 	t.Helper()

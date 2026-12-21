@@ -1,4 +1,7 @@
 {
+  "archived": "Archived",
+  "stopped": "Stopped",
+  "read_only": "Read-only",
   "summarize_title": "Summarize & suggest reply",
   "summarize_ask": "Summarize it, tell me what to do, and suggest a reply",
   "background_title": "Look into it",

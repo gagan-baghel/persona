@@ -105,7 +105,9 @@ class ReadmeAssetsTests(unittest.TestCase):
     @patch.object(assets.sys, "argv", ["make_readme_assets.py", "hero", "/tmp/readme-captures"])
     def test_one_hero_command_routes_both_language_directories(self, hero, is_dir):
         assets.main()
-        self.assertEqual(hero.call_args_list, [unittest.mock.call("/tmp/readme-captures/en", "en"), unittest.mock.call("/tmp/readme-captures/zh-CN", "zh-CN")])
+        # The directory is the host's, joined with its separator; compare it in POSIX form so the check reads the same.
+        calls = [unittest.mock.call(Path(c.args[0]).as_posix(), *c.args[1:], **c.kwargs) for c in hero.call_args_list]
+        self.assertEqual(calls, [unittest.mock.call("/tmp/readme-captures/en", "en"), unittest.mock.call("/tmp/readme-captures/zh-CN", "zh-CN")])
 
     @patch.object(assets, "cmd_hero")
     @patch.object(assets.sys, "argv", ["make_readme_assets.py", "hero", "/tmp/readme-captures", "zh-CN"])

@@ -19,5 +19,6 @@ Read the acceptance criteria.
 Other working rules (pass the path to kb_agent_read):
 - topics/large/agent-notes.md — Large
 - topics/other/agent-notes.md — Other
+If kb_agent_read is not in your tool list, Persona has folded it: find it with persona_tools_search, then call persona_tool_call with name kb_agent_read and arguments {"path": "<path>"}. Where only persona_call is offered, call that with the same arguments.
 1 note not carried in full due to the size limit.
 </persona-agent-notes>

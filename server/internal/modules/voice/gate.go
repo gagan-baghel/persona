@@ -25,7 +25,9 @@ import "time"
 // to the gate as it was when the model made it (the agent time then): words it had not taken in yet cannot have driven
 // it.
 
-const gateWindow = 30 * time.Second // the user's last words are at most this old
+// gateWindow is how old the user's last words may be. 90 s, not the 30 s it was (#33179): a result read out takes
+// 20–40 s, and the user answering it ("then send it") came after the window and was refused as unprompted.
+const gateWindow = 90 * time.Second
 
 // gateWait is how long a handover waits for the caption of what the user just said. Not longer when the gate is
 // closed: on the measured service a caption that has not come by then waits for the call's result (#5672).
@@ -96,6 +98,13 @@ func (g *speechGate) openSince(agent, now time.Time) bool {
 	}
 	return !words.IsZero() && words.After(agent) && now.Sub(words) <= gateWindow
 }
+
+// lateWordsMost is how long after the user-speech gate refused a handover (unprompted) the user's words still send it
+// (#33179): the caption of what they said can come seconds after the model acted on it (lessons "Late captions"), past
+// gateWait. When the app's audio had their voice in it after the agent words and before the model acted, their caption
+// coming within this sends the handover kept for it as their resend would, instead of the model asking them to say it
+// again (softGate, tracker.lateWords); the refusal is said only when none came by then.
+var lateWordsMost = 5 * time.Second
 
 // openedBy is what of the user's opened the gate since agent (openSince), for the log: a line they typed, else a
 // caption.
@@ -213,8 +222,9 @@ func (o *ownVoice) add(now time.Time, voiced bool, d time.Duration, playEnd time
 //     they stop, whole, too late to tell; a say sent while they talk is swallowed (lessons row 3);
 //   - the model's own speech has played out for speechQuiet: its play end is added up from the audio's length, since
 //     the audio comes 9–10 times faster than it plays;
-//   - the model's last handover is delegationQuiet old: the reply it hands over in is its acknowledgement (4–5 s, no
-//     separate one on the measured service), and the play end of that reply is not known before its audio is in.
+//   - the model's last handover is replyAudioIn old: the reply it hands over in is its acknowledgement (4–5 s, no
+//     separate one on the measured service), and the play end of that reply is not known before its audio is in;
+//     once it is, the say waits for that reply to play out (playEnd), not for a fixed 3 s (delegationQuiet, #33179).
 // A delegation's own answer (its one commentary) waits for the user to be quiet and for the model's speech to have
 // played out (no margin): the measured service holds a commentary until that speech is over by itself (lessons row 3,
 // specific to it), but a standard upstream may let one cut the model off, and voice mode only counts on the standard.
@@ -230,10 +240,9 @@ func (o *ownVoice) add(now time.Time, voiced bool, d time.Duration, playEnd time
 // does: that always ends.
 
 var (
-	userQuiet       = 1200 * time.Millisecond
-	speechQuiet     = 1500 * time.Millisecond
-	delegationQuiet = 3 * time.Second
-	replyAudioIn    = time.Second
+	userQuiet    = 1200 * time.Millisecond
+	speechQuiet  = 1500 * time.Millisecond
+	replyAudioIn = time.Second
 	// captionQuiet: an open caption of the user's with no more of it this long is their line done (the services send
 	// no end of a user's line).
 	captionQuiet = 1200 * time.Millisecond
@@ -256,10 +265,11 @@ const (
 
 // pacing is what the insertion gate goes by (under conversation.mu).
 type pacing struct {
-	voice     time.Time // the app's audio last had the user's voice in it
-	playEnd   time.Time // when what the model said so far has played out
-	delegated time.Time // the model last handed something over (a delegation, a function call)
-	floor     noiseFloor
+	voice      time.Time // the app's audio last had the user's voice in it
+	voiceStart time.Time // when the current/most recent stretch of the user's voice began
+	playEnd    time.Time // when what the model said so far has played out
+	delegated  time.Time // the model last handed something over (a delegation, a function call)
+	floor      noiseFloor
 }
 
 // played adds a piece of the model's audio, n bytes of PCM16 at rate, arrived at now.
@@ -280,6 +290,9 @@ func (p *pacing) heard(now time.Time, ms float64) bool {
 	if ms <= voiceRMS*voiceRMS || ms <= floorMargin*floorMargin*floor {
 		return false
 	}
+	if p.voice.IsZero() || now.Sub(p.voice) > userQuiet {
+		p.voiceStart = now
+	}
 	p.voice = now
 	return true
 }
@@ -297,7 +310,7 @@ func (p *pacing) readyAt(say bool, queued time.Time) time.Time {
 	if !say {
 		return latest(user, p.playEnd, p.delegated.Add(replyAudioIn))
 	}
-	return latest(user, p.playEnd.Add(speechQuiet), p.delegated.Add(delegationQuiet))
+	return latest(user, p.playEnd.Add(speechQuiet), p.delegated.Add(replyAudioIn))
 }
 
 func latest(ts ...time.Time) time.Time {
@@ -378,14 +391,22 @@ func meanSquare(pcm []byte) float64 {
 // their voice; its own interruption, speech_started or response.incomplete, cuts at once as ever), or once it has gone
 // on for bargeSettling. A stretch that began before the speech played (the user still talking) or after
 // ttsEchoSettle cuts at bargeMin, as before.
+//
+// With echo cancellation the app said it has (echo_cancellation: true, #33179) the model's own voice is not in the
+// app's audio once the canceller has settled, so a shorter stretch cuts in (bargeMinAEC) and TTS speech settles in
+// ttsEchoSettleAEC; the energy rule then also runs on an upstream that signals its own interruptions: the energy rule
+// clears at once, and the upstream's response.incomplete, when it comes, only ends the reply (no second clear).
 var (
 	bargeMin        = 500 * time.Millisecond
+	bargeMinAEC     = 300 * time.Millisecond
 	bargeGap        = 120 * time.Millisecond
 	replyAfterVoice = 700 * time.Millisecond
 	cutGap          = 400 * time.Millisecond
 	// ttsEchoSettle: the app's gathering (up to 3.5 s on iOS once a voice ran dry) and about 2 s for the echo canceller
 	// to settle on the voice, from when the extension sent the first of it.
 	ttsEchoSettle = 4 * time.Second
+	// ttsEchoSettleAEC: the same with echo cancellation said on: only the canceller's own convergence, under a second.
+	ttsEchoSettleAEC = time.Second
 	// bargeSettling: voice that long is the user talking, echo cancelled or not.
 	bargeSettling = 1500 * time.Millisecond
 	// bargeConfirm: the measured service begins its reply 0.9 s and captions the user 1.2–1.4 s after they stop

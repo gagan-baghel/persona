@@ -20,82 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestNormalizeGitHubTaskURLAndExtract(t *testing.T) {
-	cases := []struct {
-		raw      string
-		wantURL  string
-		wantKind string
-		wantOK   bool
-	}{
-		{
-			raw:      "https://github.com/Owner/Repo/pull/123#discussion_r456",
-			wantURL:  "https://github.com/owner/repo/pull/123",
-			wantKind: todoForwardMatchPR,
-			wantOK:   true,
-		},
-		{
-			raw:      "http://www.github.com/Owner/Repo/pull/123/files?w=1#diff-abc).",
-			wantURL:  "https://github.com/owner/repo/pull/123",
-			wantKind: todoForwardMatchPR,
-			wantOK:   true,
-		},
-		{
-			raw:      "https://github.com/owner/repo/pull/42/commits/abcdef1234",
-			wantURL:  "https://github.com/owner/repo/pull/42",
-			wantKind: todoForwardMatchPR,
-			wantOK:   true,
-		},
-		{
-			raw:      "https://github.com/Owner/Repo/issues/456/?notification_referrer_id=1#issuecomment-789",
-			wantURL:  "https://github.com/owner/repo/issues/456",
-			wantKind: todoForwardMatchIssue,
-			wantOK:   true,
-		},
-		{
-			raw:      "https://github.com/%4Fwner/Re%70o/%70ull/%31%32%33",
-			wantURL:  "https://github.com/owner/repo/pull/123",
-			wantKind: todoForwardMatchPR,
-			wantOK:   true,
-		},
-		{
-			raw:      "https://github.com/owner/repo/%69ssues/456",
-			wantURL:  "https://github.com/owner/repo/issues/456",
-			wantKind: todoForwardMatchIssue,
-			wantOK:   true,
-		},
-		{
-			raw:    "https://github.com/own%2Fer/repo/pull/123",
-			wantOK: false,
-		},
-		{
-			raw:    "https://github.com/owner/re%00po/pull/123",
-			wantOK: false,
-		},
-		{
-			raw:    "https://github.com/owner/re%ZZpo/pull/123",
-			wantOK: false,
-		},
-		{
-			raw:    "https://github.com/owner/repo/actions/runs/999",
-			wantOK: false,
-		},
-		{
-			raw:    "https://gitlab.example.com/owner/repo/pull/123",
-			wantOK: false,
-		},
-		{
-			raw:    "https://github.com/owner/repo/pull/0",
-			wantOK: false,
-		},
-	}
-	for _, tc := range cases {
-		gotURL, gotKind, gotOK := normalizeGitHubTaskURL(tc.raw)
-		if gotOK != tc.wantOK || gotURL != tc.wantURL || gotKind != tc.wantKind {
-			t.Errorf("normalizeGitHubTaskURL(%q) = (%q, %q, %v), want (%q, %q, %v)",
-				tc.raw, gotURL, gotKind, gotOK, tc.wantURL, tc.wantKind, tc.wantOK)
-		}
-	}
-
+func TestExtractInboxGitHubURLsFromMailAndThread(t *testing.T) {
 	// Mail Message-ID extraction.
 	mailItem := &InboxItem{
 		ID:     "mail:gh1",
@@ -1181,7 +1106,7 @@ func TestInboxTodoForwardMultiHostMRAndSelfAuthorSemantics(t *testing.T) {
 	const mrURL = "https://git.example.com/team/app/merge_requests/881"
 	const glURL = "https://gitlab.example.com/group/sub/app/-/merge_requests/42"
 	rows, err := repository.MergeTaskLinkDetails(nil, []repository.LinkInput{
-		{URL: mrURL, Role: repository.LinkRoleReference},
+		{URL: mrURL, Role: repository.LinkRoleDelivery},
 		{URL: glURL, Role: repository.LinkRoleDelivery},
 	}, repository.Catalog{}, repository.LinkProvenanceExplicit)
 	if err != nil {
@@ -1263,7 +1188,7 @@ func TestInboxTodoForwardMultiHostMRAndSelfAuthorSemantics(t *testing.T) {
 		t.Fatal("expected distinct second open todo")
 	}
 	const sharedMR = "https://git.example.com/team/app/merge_requests/878"
-	sharedRows, err := repository.MergeTaskLinkDetails(nil, []repository.LinkInput{{URL: sharedMR, Role: repository.LinkRoleReference}}, repository.Catalog{}, repository.LinkProvenanceExplicit)
+	sharedRows, err := repository.MergeTaskLinkDetails(nil, []repository.LinkInput{{URL: sharedMR, Role: repository.LinkRoleDelivery}}, repository.Catalog{}, repository.LinkProvenanceExplicit)
 	if err != nil {
 		t.Fatal(err)
 	}

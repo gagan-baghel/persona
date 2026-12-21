@@ -11,14 +11,11 @@ import (
 
 const Limit = 50
 
-func Ordinary(pins []assistantwire.ConversationPin, main, background string, leaders []string, valid func(string) bool) []assistantwire.ConversationPin {
+func Normalize(pins []assistantwire.ConversationPin, main, background string, valid func(string) bool) []assistantwire.ConversationPin {
 	if len(pins) == 0 {
 		return nil
 	}
 	excluded := map[string]bool{main: true, background: true}
-	for _, leader := range leaders {
-		excluded[leader] = true
-	}
 	var result []assistantwire.ConversationPin
 	for _, pin := range pins {
 		id := strings.TrimSpace(string(pin.ConversationID))
@@ -30,6 +27,10 @@ func Ordinary(pins []assistantwire.ConversationPin, main, background string, lea
 		result = append(result, assistantwire.ConversationPin{ConversationID: wireids.ConversationID(id), MachineID: wireids.MachineID(machine)})
 	}
 	return result
+}
+
+func contains(pins []assistantwire.ConversationPin, id string) bool {
+	return slices.ContainsFunc(pins, func(pin assistantwire.ConversationPin) bool { return string(pin.ConversationID) == id })
 }
 
 func DropPin(pins *[]assistantwire.ConversationPin, id string) bool {
@@ -48,4 +49,23 @@ func End(leaders *[]string, id string) bool {
 	}
 	*leaders = slices.DeleteFunc(slices.Clone(*leaders), func(leader string) bool { return leader == id })
 	return true
+}
+
+// Replace atomically swaps oldID with newID in-place in leaders so the direction keeps its exact slot
+// without ever leaving the active leaders list empty or briefly dropping oldID before newID is added.
+func Replace(leaders *[]string, oldID, newID string) error {
+	if oldID == "" || newID == "" || oldID == newID {
+		return ErrRole
+	}
+	idx := slices.Index(*leaders, oldID)
+	if idx < 0 {
+		return ErrStale
+	}
+	if slices.Contains(*leaders, newID) {
+		return ErrRole
+	}
+	next := slices.Clone(*leaders)
+	next[idx] = newID
+	*leaders = next
+	return nil
 }

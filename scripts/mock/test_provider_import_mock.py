@@ -15,6 +15,7 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 HERE = Path(__file__).resolve().parent
 LINK_CASES = HERE.parent.parent / "spec" / "fixtures" / "provider-import-link" / "cases.json"
@@ -45,12 +46,7 @@ class Hub:
         raise RuntimeError("mock hub startup timed out")
 
     def stop(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=5)
+        mock_process.stop(self.process)
         self.log.close()
 
     def call(self, method, path, body=None):
@@ -314,7 +310,7 @@ class ProviderLinkMockTests(unittest.TestCase):
         self.assertNotIn("launcher_import_link", hub(self).call("GET", "/api/v1/health")[1]["features"])
 
     def test_shared_cases(self):
-        cases = json.loads(LINK_CASES.read_text())["links"]
+        cases = json.loads(LINK_CASES.read_text(encoding="utf-8"))["links"]
         self.assertTrue(cases)
         for case in cases:
             with self.subTest(case["name"]):
@@ -330,7 +326,7 @@ class ProviderLinkMockTests(unittest.TestCase):
                     self.assertEqual(seen, want)
 
     def test_persona_scheme_matches_cindy(self):
-        cases = json.loads(LINK_CASES.read_text())["links"]
+        cases = json.loads(LINK_CASES.read_text(encoding="utf-8"))["links"]
         case = next(c for c in cases if c["text"].startswith("cindy://") and c["drafts"])
         persona = case["text"].replace("cindy://", "persona://", 1)
         self.assertEqual(self.parse(persona), self.parse(case["text"]))

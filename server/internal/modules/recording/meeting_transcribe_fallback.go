@@ -3,13 +3,12 @@ package recording
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -26,17 +25,17 @@ import (
 // hubUploaded is told of a stored hub-mode upload of recording id with its segments: the run learns the meeting's role,
 // its timeline and the phone's text; a socket that never started counts as down from the first one; in the fallback
 // the segments join the live log. A complete upload has the final passes looked at.
-func (s *Recordings) hubUploaded(e *kb.Engine, id string, segs []kbwire.RecordingSegment, complete bool) {
+func (s *Recordings) hubUploaded(store transcriptionStore, id string, segs []kbwire.RecordingSegment, complete bool) {
 	defer func() {
 		if complete {
 			s.kickFinal()
 		}
 	}()
-	r := s.hubRunFor(e, id)
+	r := s.hubRunFor(store, id)
 	if r == nil {
 		return
 	}
-	m, rec, err := writersOf(e).MeetingRead(id)
+	m, rec, err := store.writers.MeetingRead(id)
 	if err != nil {
 		return
 	}
@@ -101,7 +100,7 @@ func (r *hubRun) fallbackCheckLocked(now time.Time) {
 // setFallbackLocked turns the fallback on or off, in meeting.json too (transcription.fallback).
 func (r *hubRun) setFallbackLocked(on bool) {
 	r.fallback = on
-	if _, err := writersOf(r.e).TranscriptionUpdate(r.id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+	if _, err := r.e.TranscriptionUpdate(r.id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		t.Fallback = on
 		return nil
 	}); err != nil && !errors.Is(err, kbwire.ErrNotFound) && !errors.Is(err, recordingwire.ErrRecordingDeleted) {
@@ -140,7 +139,7 @@ func (r *hubRun) fillLocked() {
 		}
 		return 0
 	})
-	if _, err := writersOf(r.e).LiveAppendHub(r.id, add); err != nil {
+	if _, err := r.e.LiveAppendHub(r.id, add); err != nil {
 		if !errors.Is(err, recordingwire.ErrLiveFull) {
 			r.s.logf("recording %s: live lines from the phone: %v", r.id, err)
 		}

@@ -27,10 +27,10 @@ class DemoDataTests(unittest.TestCase):
                                     cwd=home, env=env, capture_output=True, timeout=60)
             if result.returncode:
                 raise RuntimeError("demo fixture generation failed; captured output is not printed")
-            cls.data = json.loads(out.read_text())
+            cls.data = json.loads(out.read_text(encoding="utf-8"))
 
     def test_health_selection_matches_the_bundled_demo_without_strength_pages(self):
-        bundled = json.loads((ROOT / "apple/Persona/Resources/Demo.json").read_text())
+        bundled = json.loads((ROOT / "apple/Persona/Resources/Demo.json").read_text(encoding="utf-8"))
         self.assertEqual(self.data["health_items"], bundled["health_items"])
         self.assertEqual(self.data["health_intake"]["items"], bundled["health_intake"]["items"])
         self.assertEqual(self.data["health_intake"]["items"], self.data["health_items"]["items"])

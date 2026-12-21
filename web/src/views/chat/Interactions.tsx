@@ -12,10 +12,13 @@ import { EDITABLE } from "../../lib/shortcuts";
 import { lazyPage } from "../../lib/lazy-page";
 import { reloadCardChunk } from "../../lib/card-chunk-reload";
 import { mergeRefs } from "../../lib/tap-guard";
-import { delegateLines, isDelegating, recommendedLabels, type DelegatedAnswer } from "../../lib/delegate";
+import type { DelegatedAnswer } from "../../lib/delegate";
+import { delegateLines, recommendedLabels } from "../../lib/delegate-lines";
+import { isDelegating } from "../../lib/delegate-reads";
 import { timeMs } from "../../lib/times";
 import { supervisorHeld } from "../../lib/supervisor-held";
 import { Choice, DigitHint } from "./Choice";
+import { cardLinkWords } from "./card-links";
 import { optionPreviewText } from "../../lib/option-preview";
 import { BUSY_MOTION, spinStyle } from "../../lib/busy-motion";
 import { appArchiveDeps, archiveAgent, archiveSession } from "../../lib/agent-archives";
@@ -23,7 +26,7 @@ import { isSessionReview } from "../../lib/types";
 import type { Interaction } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
 import { answerLines } from "../../lib/answered";
-import { answerBlock, safeWebURL, sessionCan } from "../../lib/format";
+import { answerBlock, isNativeAsyncQuestion, safeWebURL, sessionCan } from "../../lib/format";
 import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAskLine } from "../../lib/inbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
@@ -52,9 +55,11 @@ import { useDirectionName } from "../../lib/direction-names";
 import { displayInteractionTitle, resolveInteractionFallbackTitle } from "../../lib/interaction-title";
 import { sameManager } from "../../lib/manager-choice";
 import { href, navigate, onLinkClick, type Route } from "../../lib/router";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { t } from "../../i18n";
 import { StatusMark } from "../../ui/StatusMark";
-import { InteractionMarks, ModuleCard, useCardRenderer } from "../../core/ChatSlots";
+import { useChatSlotSurface } from "../../core/chat-slot-surface";
+import { ModuleCard, useCardRenderer } from "../../core/ModuleCard";
 import { useComposition } from "../../lib/ime";
 import { ContextView } from "../../ui/ContextView";
 import { ErrorNotice } from "../../ui/ErrorNotice";
@@ -161,13 +166,13 @@ export type CardKind = {
 const KIND_TONE: Record<CardKind["tone"], string> = { needs: "text-status-needs-ink", attention: "text-attention", green: "text-green", quiet: "text-ink-2" };
 
 /**
- * A card's secondary actions — Skip, View in Chat — are in a ⋯ at the end of its footer (CardMore), as a decision keeps
- * its own (#23243, #23278, #23279); why it can't be skipped, and a Skip that failed, stay in view under its body. In To
+ * View in Chat and the tool loop's Skip are in a ⋯ at the end of the footer (CardMore). Questions put Skip beside
+ * their answer controls. Why a card can't be skipped stays under its body. In To
  * decide its header also carries where the card stands in the run ("‹ 2 / 5 ›") and the task it is for, as its source.
  * Hand back stays in a question's header (#23385) wherever the hub offers it (`card.actions`, else `no_hand_back`), and under the
  * body on the other kinds. `viewSource`: the card's own way to the conversation it came from, outside To decide.
  */
-export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone, kicker, kind, onDismiss, headerHandBack = false, skip, viewSource, busy, children, footer, looking = false, compact = false, dotTone = "warm", cardKeys, tapGuard, previewWhenTitleHidden }: { title: string; titleContent?: React.ReactNode; subtitle?: React.ReactNode; subtitleRole?: "status"; subtitleTone?: "attention"; kicker: string; kind?: CardKind; onDismiss?: () => void; headerHandBack?: boolean; skip?: { run: () => void; error?: string }; viewSource?: () => void; busy?: boolean; children: React.ReactNode; footer: React.ReactNode; looking?: boolean; compact?: boolean; dotTone?: "warm" | "needs"; cardKeys?: CardKeys; tapGuard?: { ref: RefObject<HTMLDivElement | null> }; previewWhenTitleHidden?: boolean }) {
+export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone, kicker, kind, onDismiss, headerHandBack = false, skip, viewSource, busy, children, footer, footerError, scrollCue, looking = false, compact = false, dotTone = "warm", cardKeys, tapGuard, previewWhenTitleHidden }: { title: string; titleContent?: React.ReactNode; subtitle?: React.ReactNode; subtitleRole?: "status"; subtitleTone?: "attention"; kicker: string; kind?: CardKind; onDismiss?: () => void; headerHandBack?: boolean; skip?: { run: () => void; error?: string }; viewSource?: () => void; busy?: boolean; children: React.ReactNode; footer: React.ReactNode; footerError?: string; scrollCue?: boolean; looking?: boolean; compact?: boolean; dotTone?: "warm" | "needs"; cardKeys?: CardKeys; tapGuard?: { ref: RefObject<HTMLDivElement | null> }; previewWhenTitleHidden?: boolean }) {
   const marks = useContext(CardMarks);
   const sending = useContext(SendingAnswer);
   const from = useContext(AskedFrom);
@@ -273,7 +278,7 @@ export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone
       )}
     </>
   );
-  const answersLayout = cx("flex items-center justify-between gap-2", (sending || says) && "flex-wrap", says && "[&>:last-child]:order-2");
+  const answersLayout = cx("flex items-center justify-between gap-2", (sending || says || footerError) && "flex-wrap", says && "[&>:last-child]:order-2");
   const answersRow = (
     <>
       {says && (
@@ -283,11 +288,12 @@ export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone
         </button>
       )}
       {sending && <p data-card-pending role="status" className="basis-full truncate text-[12px] text-ink-2">{sending}</p>}
+      {footerError && <p role="alert" className="basis-full text-label text-attention">{footerError}</p>}
       {footer}
     </>
   );
   return (
-    <div {...(cardKeys?.root ?? { tabIndex: -1 })} ref={tapGuard ? mergeRefs(tapGuard.ref, cardKeys?.root?.ref) : cardKeys?.root?.ref} data-pending-card aria-label={title} className="shrink-0 overflow-clip rounded-card bg-surface shadow-card outline-none focus-visible:ring-2 focus-visible:ring-accent" style={{ animation: `fade-up 350ms ${EASE} both` }}>
+    <div {...(cardKeys?.root ?? { tabIndex: -1 })} ref={tapGuard ? mergeRefs(tapGuard.ref, cardKeys?.root?.ref) : cardKeys?.root?.ref} data-pending-card aria-label={title} className="shrink-0 overflow-clip rounded-card bg-surface shadow-card outline-none dark:border dark:border-line dark:shadow-none focus-visible:ring-2 focus-visible:ring-accent" style={{ animation: `fade-up 150ms ${EASE} both` }}>
       <div className={compact ? "px-3.5 pt-3 pb-2" : "px-3.5 pt-3 pb-2.5"}>
         <div className="flex items-start justify-between gap-2.5">
           <div className="min-w-0 flex-1">
@@ -296,7 +302,7 @@ export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone
                 {source && <p data-card-source title={source} className="mb-1 truncate pl-3.5 text-label text-ink-3">{source}</p>}
                 <div ref={head} className="flex items-center gap-2 text-[14px] font-medium leading-snug text-ink">
                   <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", dotClass)} />
-                  <span className="min-w-0 whitespace-pre-wrap break-words">{titleContent ?? title}</span>
+                  <span className="min-w-0 whitespace-pre-wrap break-words">{titleContent ?? cardLinkWords(title)}</span>
                   {marks}
                 </div>
                 {subtitle && (
@@ -333,7 +339,7 @@ export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone
                     </div>
                   )}
                 </div>
-                <div ref={head} className="text-card-title leading-snug font-semibold text-ink whitespace-pre-wrap break-words">{titleContent ?? title}</div>
+                <div ref={head} className="text-card-title leading-snug font-semibold text-ink whitespace-pre-wrap break-words">{titleContent ?? cardLinkWords(title)}</div>
               </>
             ) : (
               <>
@@ -346,7 +352,7 @@ export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone
                     </div>
                   </div>
                 ) : kickerLine}
-                <div ref={head} className="text-[13.5px] font-medium text-ink whitespace-pre-wrap break-words">{titleContent ?? title}</div>
+                <div ref={head} className="text-[13.5px] font-medium text-ink whitespace-pre-wrap break-words">{titleContent ?? cardLinkWords(title)}</div>
               </>
             )}
           </div>
@@ -379,6 +385,11 @@ export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone
           more.length ? "flex items-center gap-1" : answersLayout,
         )}
       >
+        {scrollCue && cut && (
+          <span aria-hidden data-question-overflow className="pointer-events-none absolute inset-x-0 bottom-full flex h-4 items-center justify-center bg-linear-to-t from-surface to-transparent">
+            <Icon name="chevron" size={12} className="text-ink-3" />
+          </span>
+        )}
         {more.length ? (
           <>
             <div data-card-footer className={cx("min-w-0 flex-1", answersLayout)}>{answersRow}</div>
@@ -488,17 +499,18 @@ function ToolLoopCard({ ix }: { ix: Interaction }) {
 
 const SessionReviewCard = lazyPage(() => import("./SessionReviewCard").then((m) => m.SessionReviewCard));
 
-/** Safely renders inline backtick code spans inside plain-text question titles without full markdown parsing. */
+/** Safely renders inline backtick code spans inside plain-text question titles without full markdown parsing; web
+ *  addresses outside them are links (card-links.tsx), as the chat links none inside code. */
 function renderInlineCode(text: string): ReactNode {
   const parts = text.split(/(`[^`\n]+`)/g);
-  if (parts.length === 1) return text;
+  if (parts.length === 1) return cardLinkWords(text);
   return parts.map((part, i) =>
     part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
       <code key={i} className="rounded bg-inset px-1 py-0.5 font-mono text-[0.9em] font-normal text-ink">
         {part.slice(1, -1)}
       </code>
     ) : (
-      <Fragment key={i}>{part}</Fragment>
+      <Fragment key={i}>{cardLinkWords(part)}</Fragment>
     ),
   );
 }
@@ -606,9 +618,10 @@ function QuestionPager({ page, total, answered, goTo }: {
 }
 
 const QUESTION_BODY_ELEMENTS = ["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "strong", "em", "del", "code", "pre", "blockquote", "a", "br", "hr"];
+// a page of this app opens in place, as an address in the card's plain words does (card-links.tsx)
 const questionBodyLinks: Components = {
   a: ({ href, title, children }) => href
-    ? <a href={href} title={title} target="_blank" rel="noreferrer noopener">{children}</a>
+    ? <a href={linkHref(href) ?? href} title={title} target="_blank" rel="noreferrer noopener" onClick={(e) => clickLink(e, href)}>{children}</a>
     : <>{children}</>,
 };
 const foldedQuestionBodyLinks: Components = { a: ({ children }) => <>{children}</> };
@@ -658,7 +671,7 @@ function QuestionBodyPreview({ text, markdown, option = false }: { text: string;
               urlTransform={(url) => safeWebURL(url)} components={cut && !open ? foldedQuestionBodyLinks : questionBodyLinks}>
               {text}
             </ReactMarkdown>
-          ) : text}
+          ) : cut && !open ? text : cardLinkWords(text)}
         </div>
       </div>
     </div>
@@ -793,12 +806,13 @@ export function QuestionCard({ ix, canApprove, onAnswer }: { ix: Interaction; ca
 
   // Skip wherever the request can be cancelled, as iOS offers it (can_cancel, not where the card sits): a question the
   // manager asks itself has no terminal behind it to hand back to, so out of To decide this is how it is put aside
-  const canSkip = cardOffer(ix.card, "skip", Boolean(ix.can_cancel)).offered && canApprove && !onAnswer;
+  const skipOffer = cardOffer(ix.card, "skip", Boolean(ix.can_cancel));
+  const showSkip = skipOffer.offered && canApprove && !onAnswer;
   // an answer of one's own wherever the hub offers it, but not on a triage card this device can't answer: what is typed
   // would go to an Agent that has stopped (#24222, as on iOS)
   const writeOther = !localOnly && cardOffer(ix.card, "write_other", true).offered;
   const skip = async () => {
-    if (!canSkip || submitting.current) return;
+    if (!showSkip || skipOffer.disabled || submitting.current) return;
     submitting.current = true;
     clearSlide();
     setBusy(true);
@@ -843,7 +857,8 @@ export function QuestionCard({ ix, canApprove, onAnswer }: { ix: Interaction; ca
         clearSlide();
         void resolve(ix, { dismiss: true });
       }}
-      skip={canSkip ? { run: () => void skip(), error: skipError } : undefined}
+      footerError={skipError}
+      scrollCue
       // the conversation a reply card came from, in the dock (To decide says it itself, DecisionPager)
       viewSource={fallbackSourceRoute && (() => navigate(fallbackSourceRoute))}
       busy={busy}
@@ -854,7 +869,14 @@ export function QuestionCard({ ix, canApprove, onAnswer }: { ix: Interaction; ca
             {q.multi_select && <span className="text-submeta text-ink-3">{t("chat-interactions.multi_select")}</span>}
             {!showSendArrow && <span data-single-choice-hint className="text-submeta text-ink-3">{t("chat-interactions.single_choice_hint")}</span>}
           </span>
-          {showSendArrow && <SendArrow ready={last ? all : answered(qi) && allowed(qi)} busy={busy} kbd={keys.focused} label={last ? t("chat-interactions.send_answer") : t("chat-interactions.next_question")} onClick={() => (last ? void send() : advance())} />}
+          {(showSkip || showSendArrow) && (
+            <span className="flex shrink-0 items-center gap-2">
+              {showSkip && <Button tone="quiet" size="sm" className="touch-hit" data-card-answer disabled={busy || skipOffer.disabled} onClick={() => void skip()}>
+                {t("chat-interactions.decision_skip_label")}
+              </Button>}
+              {showSendArrow && <SendArrow ready={last ? all : answered(qi) && allowed(qi)} busy={busy} kbd={keys.focused} label={last ? t("chat-interactions.send_answer") : t("chat-interactions.next_question")} onClick={() => (last ? void send() : advance())} />}
+            </span>
+          )}
         </>
       }
     >
@@ -1687,6 +1709,7 @@ function QueuedAnswerAction({ ix }: { ix: Interaction }) {
 }
 
 export function InteractionCard({ ix }: { ix: Interaction }) {
+  const { InteractionMarks } = useChatSlotSurface();
   // a child session's card on its parent's page (#5120): its row is the one the parent's chat holds (a paging hub's
   // summary, which the store's complete rows never have)
   const child = useChildRow(ix.machine_id, ix.session_id);
@@ -1705,7 +1728,7 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
   const screenClose = !held && !renderer && !["question", "plan", "permission", "elicitation"].includes(ix.kind) && !ix.dialog?.held && !ix.dialog?.multi;
   const closeBelow = blockedReason !== null && screenClose;
   const decision = useContext(DecisionCardContext);
-  const submittedQuestion = ix.kind === "question" && ix.agent === "codex" && ix.tool_name === "request_user_input_async" &&
+  const submittedQuestion = isNativeAsyncQuestion(ix, child ?? getSession(ix.machine_id, ix.session_id)) &&
     (ix.answer_delivery === "queued" || ix.answer_delivery === "unconfirmed");
   const card = submittedQuestion ? (
     <div className="rounded-control border border-line bg-surface px-3 py-2">

@@ -9,7 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import type { ChannelCatalogView, ExecutionCatalog } from "../../lib/execution";
+import { EXTENSIONS_CHANGED } from "../../lib/extension-prompts";
 import { LAUNCHER_HEALTH_STALE_MS } from "../../lib/machine-alerts";
+import {
+  chooseManager,
+  MANAGER_HEADER,
+  resetManagerChoice,
+  setRosterDefault,
+  settleRosterDefault,
+} from "../../lib/manager-choice";
 import type { Machine } from "../../lib/types";
 import { ChannelAliasNote, ChannelAliasPill, launcherWriteFailed } from "./ChannelAliasNote";
 import { ExecutionChannelsCard } from "./ExecutionChannelsCard";
@@ -72,6 +80,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   document.body.innerHTML = "";
+  resetManagerChoice();
   vi.unstubAllGlobals();
 });
 
@@ -93,6 +102,17 @@ async function type(id: string, value: string) {
   await flush();
 }
 const writes = () => calls.filter((c) => c.method !== "GET");
+/** The editor's folded section titled `title`. */
+const disclosure = (title: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("[data-channel-editor] button[aria-expanded]")].find((b) => b.textContent?.includes(title)) ?? null;
+async function choose(id: string, value: string) {
+  await act(async () => {
+    const sel = testId<HTMLSelectElement>(id)!;
+    sel.value = value;
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await flush();
+}
 async function card(catalog?: ExecutionCatalog | null) {
   await act(async () => root.render(<ExecutionChannelsCard catalog={catalog} />));
   await flush();
@@ -107,6 +127,36 @@ it("refreshes a saved channel and reloads authoritative models, with recoverable
   await click(testId("channel-refresh-gw"));
   expect(toast).toHaveBeenLastCalledWith(expect.any(String), "error");
   expect(testId<HTMLButtonElement>("channel-refresh-gw")!.disabled).toBe(false);
+});
+
+it("says how many models a refresh left out over the limit, and points to the filter", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.endsWith("/refresh-models")) return json({ ok: true, revision: 8, discovery: { listed: 264, kept: 256, over_limit: 8, limit: 256 } });
+    if (url.includes("/execution/health")) return json({ records: [] });
+    return json(view);
+  }));
+  await card();
+  await click(testId("channel-refresh-gw"));
+  expect(toast).toHaveBeenLastCalledWith(t("execution.models_refreshed_over_limit", { kept: 256, listed: 264, left: 8, limit: 256 }), "info");
+  expect(toast.mock.lastCall![0]).toContain("264");
+});
+
+it("shows the last refresh's cut on the row and says a filtered refresh in a sentence", async () => {
+  view.channels[0].model_policy = { mode: "passthrough", discover: { path: "/v1/models" }, last_discovery: { listed: 264, kept: 256, over_limit: 8, limit: 256 } };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, method: init?.method ?? "GET" });
+    if (url.endsWith("/refresh-models")) return json({ ok: true, revision: 8, discovery: { listed: 264, kept: 200, filtered: 64, limit: 256 } });
+    if (url.includes("/execution/health")) return json({ records: [] });
+    return json(view);
+  }));
+  await card();
+  expect(testId("channel-over-limit-gw")!.textContent).toContain("256");
+  expect(testId("channel-over-limit-bare")).toBeNull();
+  await click(testId("channel-refresh-gw"));
+  expect(toast).toHaveBeenLastCalledWith(t("execution.models_refreshed_filtered", { kept: 200, skipped: 64 }), "ok");
 });
 
 describe("Channels", () => {
@@ -142,6 +192,46 @@ describe("Channels", () => {
     expect(document.querySelector("[data-channel-editor]")).toBeNull();
   });
 
+  it("opts into hourly refresh alongside filters and allows switching back to manual", async () => {
+    await card();
+    for (const mode of ["hourly", "manual"]) {
+      await click(testId("channel-edit-gw"));
+      await click(disclosure(t("execution.discovery_rules")));
+      const select = testId<HTMLSelectElement>("channel-discovery-refresh")!;
+      expect(select.value).toBe(mode === "hourly" ? "manual" : "hourly");
+      await choose("channel-discovery-refresh", mode);
+      expect(document.body.textContent?.includes(t("execution.discovery_hourly_note"))).toBe(mode === "hourly");
+      await type("channel-discovery-include", "vendor/*");
+      const policy = { mode: "passthrough" as const, discover: { path: "/v1/models", refresh: mode, include: ["vendor/*"] } };
+      view.channels[0].model_policy = policy;
+      await click(testId("channel-save"));
+      expect(writes().at(-1)?.body?.model_policy).toEqual(policy);
+    }
+  });
+
+  it("saves which models a refresh keeps and the levels for unknown models, and leaves an untouched channel's discovery alone", async () => {
+    view.channels[0].model_policy = { mode: "passthrough", discover: { path: "/v1/models", refresh: "save" } };
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(testId("channel-save"));
+    expect(writes()[0].body!.model_policy).toEqual({ mode: "passthrough", discover: { path: "/v1/models", refresh: "save" } });
+    calls = [];
+    await click(testId("channel-edit-gw"));
+    await click(disclosure(t("execution.discovery_rules")));
+    await type("channel-discovery-include", "vendor/*\n\n vendor/* ");
+    await type("channel-discovery-exclude", "*-region, *-preview");
+    await click(testId("channel-default-effort-high"));
+    await click(testId("channel-default-effort-low"));
+    await act(async () => {
+      const sel = testId<HTMLSelectElement>("channel-default-effort")!;
+      sel.value = "high";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(testId("channel-save"));
+    expect(writes()[0].body!.model_policy).toEqual({ mode: "passthrough", discover: { path: "/v1/models", refresh: "save",
+      include: ["vendor/*"], exclude: ["*-region", "*-preview"], efforts: ["low", "high"], default_effort: "high" } });
+  });
+
   it("sends a typed key once, and checks a new channel before writing", async () => {
     await card();
     await click(testId("channel-add"));
@@ -160,7 +250,19 @@ describe("Channels", () => {
     expect(body).not.toHaveProperty("aliases");
   });
 
-  it("refuses an only-listed-models policy with no models listed", async () => {
+  it.each(["save", "hourly"])("allows the first discovery to populate a fixed channel on %s", async (refresh) => {
+    await card();
+    await click(testId("channel-add"));
+    await type("channel-name", "fixed-gw");
+    await type("channel-base-url", "https://fixed.example");
+    await choose("channel-model-policy", "fixed");
+    await click(disclosure(t("execution.discovery_rules")));
+    await choose("channel-discovery-refresh", refresh);
+    await click(testId("channel-save"));
+    expect(writes()[0]?.body?.model_policy).toEqual({ mode: "fixed", discover: { path: "/v1/models", refresh } });
+  });
+
+  it("refuses an empty fixed channel with manual refresh", async () => {
     await card();
     await click(testId("channel-add"));
     await type("channel-name", "fixed-gw");
@@ -430,5 +532,359 @@ describe("Engines", () => {
     expect(document.querySelector('[data-runtime="pi"]')!.textContent).toContain(t("execution.runtime_nowhere"));
     await act(async () => root.render(<RuntimesCard catalog={null} />));
     expect(host.textContent).toBe("");
+  });
+});
+
+describe("the channel editor's models and Claude Code settings", () => {
+  const claudeSlot = { runtime: "claude", alias: "gw-claude", model: "claude-opus-5-5", compact_window: 150000, opus_model: "claude-opus-5-5" };
+  beforeEach(() => {
+    view.channels[0].models = [
+      { canonical: "claude-opus-5-5", context_window: 200000, efforts: ["low", "high"], default_effort: "high" },
+      { canonical: "claude-haiku-5-5" },
+    ];
+    view.channels[0].removed_models = [{ canonical: "claude-old-4" }];
+    view.channels[0].runtime_settings = [claudeSlot, { runtime: "omp", alias: "gw-omp" }];
+  });
+
+  it("leaves models and runtime settings it did not change exactly as the hub sent them", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(testId("channel-save"));
+    const body = writes()[0].body!;
+    expect(body.models).toEqual(view.channels[0].models);
+    expect(body).not.toHaveProperty("runtime_settings");
+    expect(body).not.toHaveProperty("removed_models");
+  });
+
+  it("edits a model's context window and levels, adds and removes models, and offers a removed one back", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(disclosure(t("execution.channel_models")));
+    expect(document.querySelectorAll("[data-channel-model]")).toHaveLength(2);
+    await click(document.querySelector<HTMLButtonElement>('[data-channel-model="claude-opus-5-5"] button[aria-label]'));
+    await type("channel-model-context-claude-opus-5-5", "1,000,000");
+    await click(testId("channel-model-level-claude-opus-5-5-medium"));
+    await click(testId("channel-model-level-claude-opus-5-5-high"));
+    expect(testId<HTMLSelectElement>("channel-model-default-level-claude-opus-5-5")!.value).toBe("");
+    await choose("channel-model-default-level-claude-opus-5-5", "medium");
+    await click(testId("channel-model-on-claude-haiku-5-5"));
+    await type("channel-model-add", "bad id");
+    expect(testId<HTMLButtonElement>("channel-model-add-button")!.disabled).toBe(true);
+    expect(document.querySelector('[data-channel-editor] [role="alert"]')).not.toBeNull();
+    await type("channel-model-add", "vendor/house-1");
+    await click(testId("channel-model-add-button"));
+    await click(testId("channel-model-offer-claude-old-4"));
+    await click(testId("channel-save"));
+    expect(writes()[0].body!.models).toEqual([
+      { canonical: "claude-opus-5-5", context_window: 1000000, efforts: ["low", "medium"], default_effort: "medium" },
+      { canonical: "vendor/house-1" },
+      { canonical: "claude-old-4" },
+    ]);
+  });
+
+  it("sends only the Claude Code fields that changed, clears one on purpose, and makes a model the default", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(disclosure(t("execution.channel_claude_code")));
+    expect(document.querySelector('[data-channel-claude-code="gw-claude"]')).not.toBeNull();
+    expect(testId<HTMLInputElement>("channel-claude-compact_window")!.value).toBe("150000");
+    await type("channel-claude-sonnet_model", "claude-sonnet-5-5");
+    await type("channel-claude-compact_window", "");
+    await choose("channel-claude-effort", "high");
+    await click(testId("channel-claude-subagent_force"));
+    await type("channel-claude-args", "--verbose  --debug");
+    await click(disclosure(t("execution.channel_models")));
+    await click(document.querySelector<HTMLButtonElement>('[data-channel-model="claude-haiku-5-5"] button[aria-label]'));
+    await click(testId("channel-model-make-default-claude-haiku-5-5"));
+    await click(testId("channel-save"));
+    expect(writes()[0].body!.runtime_settings).toEqual([{ runtime: "claude", model: "claude-haiku-5-5", effort: "high", sonnet_model: "claude-sonnet-5-5",
+      compact_window: 0, subagent_force: true, args: ["--verbose", "--debug"] }]);
+  });
+
+  it("refuses a window or argument it would only send back refused, before writing", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    await click(disclosure(t("execution.channel_claude_code")));
+    await type("channel-claude-max_context", "12k");
+    await click(testId("channel-save"));
+    expect(writes()).toEqual([]);
+    expect(document.body.textContent).toContain(t("execution.err_runtime_window"));
+    await type("channel-claude-max_context", "");
+    await type("channel-claude-args", "verbose");
+    await click(testId("channel-save"));
+    expect(writes()).toEqual([]);
+    expect(document.body.textContent).toContain(t("execution.err_runtime_args"));
+  });
+
+  it("shows Claude Code settings only on a channel Claude Code runs on", async () => {
+    await card();
+    await click(testId("channel-edit-bare")); // Responses only: the hub lists no Claude Code slot
+    expect(disclosure(t("execution.channel_claude_code"))).toBeNull();
+    expect(disclosure(t("execution.channel_models"))).not.toBeNull();
+  });
+
+  it("hides Claude Code settings once the draft no longer serves Messages", async () => {
+    await card();
+    await click(testId("channel-edit-gw"));
+    expect(disclosure(t("execution.channel_claude_code"))).not.toBeNull();
+    await click(testId("channel-endpoint-anthropic_messages"));
+    expect(disclosure(t("execution.channel_claude_code"))).toBeNull();
+  });
+});
+
+describe("extension detail jumps", () => {
+  const extChannelsView = (overrides?: Partial<ChannelCatalogView>): ChannelCatalogView => ({
+    revision: 12,
+    channels: [
+      {
+        name: "live-gw",
+        display_name: "Live Gateway",
+        base_url: "https://live.example",
+        endpoints: [{ protocol: "anthropic_messages", api: true }],
+        has_key: true,
+        share: "all",
+        extension_source: {
+          extension_id: "example-gw",
+          contribution_id: "main",
+          mode: "live",
+          snapshot_version: "2.12.0",
+          health_state: "live",
+        },
+      },
+      {
+        name: "degraded-setup-gw",
+        display_name: "Setup Needed Gateway",
+        base_url: "https://setup.example",
+        endpoints: [{ protocol: "anthropic_messages", api: true }],
+        has_key: true,
+        share: "all",
+        extension_source: {
+          extension_id: "example-gw",
+          contribution_id: "setup",
+          mode: "live",
+          snapshot_version: "2.12.0",
+          health_state: "cached_degraded",
+          degraded_reason: "unconfigured",
+        },
+      },
+      {
+        name: "degraded-disabled-gw",
+        display_name: "Disabled Ext Gateway",
+        base_url: "https://disabled.example",
+        endpoints: [{ protocol: "anthropic_messages", api: true }],
+        has_key: true,
+        share: "all",
+        extension_source: {
+          extension_id: "example-gw",
+          contribution_id: "disabled",
+          mode: "live",
+          snapshot_version: "2.12.0",
+          health_state: "cached_degraded",
+          degraded_reason: "extension_disabled",
+        },
+      },
+      {
+        name: "detached-gw",
+        display_name: "Detached Gateway",
+        base_url: "https://detached.example",
+        endpoints: [{ protocol: "openai_responses" }],
+        has_key: true,
+        share: "all",
+        extension_source: {
+          extension_id: "example-gw",
+          contribution_id: "old",
+          mode: "detached",
+        },
+      },
+    ],
+    rollbacks: [],
+    ...overrides,
+  });
+
+  it("isolates same extension ID across two managers and routes each click to its own host five-section detail page", async () => {
+    const extRequests: Array<{ url: string; manager: string | null }> = [];
+    const extByManager: Record<string, Array<{ id: string; manager: string; enabled: boolean; status: string }>> = {
+      "mgr-a": [{ id: "example-gw", manager: "mgr-a", enabled: true, status: "running" }],
+      "mgr-b": [{ id: "example-gw", manager: "mgr-b", enabled: true, status: "running" }],
+    };
+    view = extChannelsView();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const mgr = new Headers(init?.headers).get(MANAGER_HEADER);
+      if (url.endsWith("/execution/channels")) return json(view);
+      if (url.includes("/execution/health")) return json({ records: [] });
+      if (url.endsWith("/extensions") || url.endsWith("/plugins")) {
+        extRequests.push({ url, manager: mgr });
+        return json({ extensions: extByManager[mgr ?? ""] ?? [] });
+      }
+      return json({});
+    }));
+
+    const onOpenIntegration = vi.fn();
+    await act(async () => root.render(<ExecutionChannelsCard manager="mgr-a" onOpenIntegration={onOpenIntegration} />));
+    await flush();
+
+    // Live and unconfigured-degraded channels expose the jump; disabled-degraded and detached channels do not.
+    const liveJumpA = testId<HTMLButtonElement>("channel-ext-open-live-gw");
+    expect(liveJumpA).not.toBeNull();
+    expect(liveJumpA?.getAttribute("data-extension-jump-manager")).toBe("mgr-a");
+    expect(liveJumpA?.textContent).toContain(t("execution.ext_manage_in_extension"));
+    expect(testId("channel-ext-open-degraded-setup-gw")).not.toBeNull();
+    expect(testId("channel-ext-open-degraded-disabled-gw")).toBeNull();
+    expect(testId("channel-ext-open-detached-gw")).toBeNull();
+
+    await click(liveJumpA);
+    expect(onOpenIntegration).toHaveBeenLastCalledWith({
+      scope: { kind: "owned", manager: "mgr-a" },
+      view: { kind: "extension", id: "example-gw" },
+      filter: "all",
+    });
+
+    // Switching owning manager to mgr-b routes strictly to mgr-b without leaking mgr-a.
+    await act(async () => root.render(<ExecutionChannelsCard manager="mgr-b" onOpenIntegration={onOpenIntegration} />));
+    await flush();
+
+    const liveJumpB = testId<HTMLButtonElement>("channel-ext-open-live-gw");
+    expect(liveJumpB?.getAttribute("data-extension-jump-manager")).toBe("mgr-b");
+    await click(liveJumpB);
+    expect(onOpenIntegration).toHaveBeenLastCalledWith({
+      scope: { kind: "owned", manager: "mgr-b" },
+      view: { kind: "extension", id: "example-gw" },
+      filter: "all",
+    });
+    expect(extRequests.map((r) => r.manager)).toEqual(["mgr-a", "mgr-b"]);
+  });
+
+  it("retracts extension jump automatically when disabled, uninstalled, or when extensions catalog is unavailable", async () => {
+    let extRows: Array<{ id: string; manager: string; enabled: boolean; status: string }> = [
+      { id: "example-gw", manager: "mgr-a", enabled: true, status: "running" },
+    ];
+    let extStatus = 200;
+    view = extChannelsView();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/execution/channels")) return json(view);
+      if (url.includes("/execution/health")) return json({ records: [] });
+      if (url.endsWith("/extensions") || url.endsWith("/plugins")) {
+        return extStatus === 200 ? json({ extensions: extRows }) : json({ error: "not found" }, extStatus);
+      }
+      return json({});
+    }));
+
+    const onOpenIntegration = vi.fn();
+    await act(async () => root.render(<ExecutionChannelsCard manager="mgr-a" onOpenIntegration={onOpenIntegration} />));
+    await flush();
+    expect(testId("channel-ext-open-live-gw")).not.toBeNull();
+
+    // Disable extension -> jump retracts, channel row and metadata remain intact
+    extRows = [{ id: "example-gw", manager: "mgr-a", enabled: false, status: "disabled" }];
+    await act(async () => {
+      window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
+    });
+    await flush();
+    expect(testId("channel-ext-open-live-gw")).toBeNull();
+    expect(testId("channel-ext-open-degraded-setup-gw")).toBeNull();
+    expect(document.querySelector('[data-channel="live-gw"]')?.textContent).toContain("Live Gateway");
+
+    // Remove extension -> still retracted
+    extRows = [];
+    await act(async () => {
+      window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
+    });
+    await flush();
+    expect(testId("channel-ext-open-live-gw")).toBeNull();
+    expect(document.querySelector('[data-channel="live-gw"]')).not.toBeNull();
+
+    // Older hub returning 404 -> degrades cleanly with no crash or dead button
+    extStatus = 404;
+    await act(async () => {
+      window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
+    });
+    await flush();
+    expect(testId("channel-ext-open-live-gw")).toBeNull();
+    expect(document.querySelector('[data-channel="live-gw"]')).not.toBeNull();
+  });
+
+  it("waits for the roster default on cold default channel links instead of querying placeholder assistant", async () => {
+    resetManagerChoice();
+    const extRequests: Array<string | null> = [];
+    const extByManager: Record<string, Array<{ id: string; manager: string; enabled: boolean; status: string }>> = {
+      assistant: [{ id: "example-gw", manager: "assistant", enabled: true, status: "running" }],
+      "mgr-b": [{ id: "example-gw", manager: "mgr-b", enabled: true, status: "running" }],
+    };
+    view = extChannelsView();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const mgr = new Headers(init?.headers).get(MANAGER_HEADER);
+      if (url.endsWith("/execution/channels")) return json(view);
+      if (url.includes("/execution/health")) return json({ records: [] });
+      if (url.endsWith("/extensions") || url.endsWith("/plugins")) {
+        extRequests.push(mgr);
+        return json({ extensions: extByManager[mgr ?? ""] ?? [] });
+      }
+      return json({});
+    }));
+
+    const onOpenIntegration = vi.fn();
+    await act(async () => root.render(<ExecutionChannelsCard onOpenIntegration={onOpenIntegration} />));
+    await flush();
+
+    // Channels render immediately, but no extension catalog request or jump button fires while /managers is unsettled.
+    expect(document.querySelector('[data-channel="live-gw"]')).not.toBeNull();
+    expect(extRequests).toEqual([]);
+    expect(testId("channel-ext-open-live-gw")).toBeNull();
+
+    // Once the roster settles to another online manager, only that real default is queried and targeted.
+    await act(async () => setRosterDefault("mgr-b"));
+    await flush();
+
+    expect(extRequests).toEqual(["mgr-b"]);
+    const liveJump = testId<HTMLButtonElement>("channel-ext-open-live-gw");
+    expect(liveJump).not.toBeNull();
+    expect(liveJump?.getAttribute("data-extension-jump-manager")).toBe("mgr-b");
+    await click(liveJump);
+    expect(onOpenIntegration).toHaveBeenLastCalledWith({
+      scope: { kind: "owned", manager: "mgr-b" },
+      view: { kind: "extension", id: "example-gw" },
+      filter: "all",
+    });
+  });
+
+  it("resolves default channel jump after legacy roster settlement and respects saved non-builtin picks immediately", async () => {
+    resetManagerChoice();
+    const extRequests: Array<string | null> = [];
+    view = extChannelsView();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const mgr = new Headers(init?.headers).get(MANAGER_HEADER);
+      if (url.endsWith("/execution/channels")) return json(view);
+      if (url.includes("/execution/health")) return json({ records: [] });
+      if (url.endsWith("/extensions") || url.endsWith("/plugins")) {
+        extRequests.push(mgr);
+        return json({ extensions: mgr ? [{ id: "example-gw", manager: mgr, enabled: true, status: "running" }] : [] });
+      }
+      return json({});
+    }));
+
+    const onOpenIntegration = vi.fn();
+    await act(async () => root.render(<ExecutionChannelsCard onOpenIntegration={onOpenIntegration} />));
+    await flush();
+    expect(extRequests).toEqual([]);
+    expect(testId("channel-ext-open-live-gw")).toBeNull();
+
+    // Legacy hub with no /managers endpoint settles default to built-in "assistant".
+    await act(async () => settleRosterDefault());
+    await flush();
+    expect(extRequests).toEqual(["assistant"]);
+    expect(testId("channel-ext-open-live-gw")?.getAttribute("data-extension-jump-manager")).toBe("assistant");
+
+    // A saved non-builtin pick resolves immediately even before /managers settles.
+    resetManagerChoice();
+    chooseManager("mgr-c");
+    extRequests.length = 0;
+    await act(async () => root.render(<ExecutionChannelsCard onOpenIntegration={onOpenIntegration} />));
+    await flush();
+    expect(extRequests).toEqual(["mgr-c"]);
+    expect(testId("channel-ext-open-live-gw")?.getAttribute("data-extension-jump-manager")).toBe("mgr-c");
   });
 });

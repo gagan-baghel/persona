@@ -16,14 +16,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 )
 
 // Client makes the app's REST calls with a tenant access token it keeps fresh.
 type Client struct {
 	appID, appSecret string
-	domain           string
-	http             *http.Client
+	// tokens, when set, supplies the tenant tokens and the long connection's address instead of appSecret (then "").
+	tokens botcard.TokenSource
+	domain string
+	http   *http.Client
 
 	mu         sync.Mutex
 	token      string
@@ -35,6 +38,12 @@ type Client struct {
 
 func New(appID, appSecret, domain string) *Client {
 	return &Client{appID: appID, appSecret: appSecret, domain: ResolveDomain(domain), http: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// NewWithTokens is a client of the app whose tokens come from tokens instead of the app secret: it never holds or sends
+// one, and a failure of tokens fails the call (docs/extensions/lark-token-providers.md).
+func NewWithTokens(appID string, tokens botcard.TokenSource, domain string) *Client {
+	return &Client{appID: appID, tokens: tokens, domain: ResolveDomain(domain), http: &http.Client{Timeout: 30 * time.Second}}
 }
 
 // WithHTTP replaces the HTTP client (tests).
@@ -93,8 +102,22 @@ func (c *Client) tenantToken(ctx context.Context, fresh bool) (string, error) {
 	}
 }
 
+// finalTokenError is a token failure the token source says asking again soon cannot fix (an extension that is missing,
+// refused, answered something unusable or is over its rate): a call stops at it instead of retrying with backoff.
+type finalTokenError interface{ FinalToken() bool }
+
 // fetchTenantToken performs HTTP outside the cache lock using the refreshing caller's context.
 func (c *Client) fetchTenantToken(ctx context.Context) (string, time.Time, error) {
+	if c.tokens != nil {
+		token, lifetime, err := c.tokens.TenantToken(ctx)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if token == "" {
+			return "", time.Time{}, &APIError{Op: "token", Msg: "the token source answered no token"}
+		}
+		return token, time.Now().Add(max(lifetime-300*time.Second, 60*time.Second)), nil
+	}
 	body, _ := json.Marshal(map[string]string{"app_id": c.appID, "app_secret": c.appSecret})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.domain+"/open-apis/auth/v3/tenant_access_token/internal", bytes.NewReader(body))
 	if err != nil {
@@ -230,6 +253,10 @@ func (c *Client) callBodyAs(ctx context.Context, token func(context.Context, boo
 	for attempt := 0; attempt < callMaxAttempts; attempt++ {
 		tok, err := token(ctx, forcedFresh)
 		if err != nil {
+			var final finalTokenError
+			if errors.As(err, &final) && final.FinalToken() {
+				return err // asking the token source again in a moment cannot change its answer
+			}
 			// Idempotent endpoint and unsent body: keep forcedFresh on failure so a forced fetch retries, never replays the stale token.
 			lastErr = err
 			if !c.waitRetry(ctx, attempt, waits, 0) {

@@ -182,23 +182,6 @@ func TestInboxFilingFailureKeepsConcurrentUpdates(t *testing.T) {
 	}
 }
 
-// filingProbeStore observes the real per-row persistence boundary, including batch fallback and delivery saves.
-type filingProbeStore struct {
-	*inboxPutFailStore
-	before        func(id string, data []byte)
-	beforeContext func(context.Context)
-}
-
-func (s *filingProbeStore) PutInboxItem(ctx context.Context, id string, data []byte, updated time.Time, done *time.Time) error {
-	if s.beforeContext != nil {
-		s.beforeContext(ctx)
-	}
-	if s.before != nil {
-		s.before(id, data)
-	}
-	return s.inboxPutFailStore.PutInboxItem(ctx, id, data, updated, done)
-}
-
 type filingSecondSave struct{}
 
 func filingConversation(h *inboxHub, it *InboxItem, sid string) {
@@ -217,7 +200,7 @@ func TestInboxFilingDoesNotDeliverBeforeCommit(t *testing.T) {
 			it.Agent.Pending, it.Agent.told = nil, 0
 			h.f.failSend = errors.New("synthetic offline conversation")
 			st.failAll = true
-			probe := &filingProbeStore{inboxPutFailStore: st, before: func(_ string, data []byte) {
+			st.before = func(_ string, data []byte) {
 				var candidate InboxItem
 				if err := json.Unmarshal(data, &candidate); err != nil {
 					t.Fatal(err)
@@ -236,8 +219,7 @@ func TestInboxFilingDoesNotDeliverBeforeCommit(t *testing.T) {
 						t.Error("the conversation was told to stop before its row committed")
 					}
 				}
-			}}
-			h.Service.setStore(func() Store { return probe })
+			}
 			if !filingRequest(h, bulk, it.ID) {
 				t.Fatal("the failed candidate did not surface as a failure")
 			}
@@ -263,7 +245,7 @@ func TestInboxBulkFilingPartialSuccessDeliversOnlyCommittedRows(t *testing.T) {
 	st.fail = map[string]bool{"b": true}
 	var mu sync.Mutex
 	seen := map[string]bool{}
-	probe := &filingProbeStore{inboxPutFailStore: st, before: func(id string, data []byte) {
+	st.before = func(id string, data []byte) {
 		mu.Lock()
 		defer mu.Unlock()
 		if seen[id] {
@@ -276,8 +258,7 @@ func TestInboxBulkFilingPartialSuccessDeliversOnlyCommittedRows(t *testing.T) {
 		if it.Suggestion == nil || it.Agent.Draft == "" || !it.Agent.Wake || len(it.Agent.Pending) != 0 {
 			t.Errorf("%s exposed its closure before persistence: %s", id, itemState(it))
 		}
-	}}
-	h.Service.setStore(func() Store { return probe })
+	}
 	closedText := inboxProcessingPrompt("", renderNote(inboxNote{Name: prompts.NoteClosed, Text: "user"}, h.Service.owner(context.Background())))
 	h.f.onSend = func(_ *fakeHub, p map[string]any) {
 		sid := p["session_id"].(string)
@@ -388,15 +369,14 @@ func TestInboxFilingSuccessKeepsNewerHandling(t *testing.T) {
 			newAgent := &InboxAgent{State: AgentDrafted, MachineID: "server", SessionID: "new-conversation", Draft: "New draft", Wake: true}
 			newSuggestion := &InboxSuggestion{Version: 8, Kind: SuggestReply, Text: "New draft", At: time.Now().UTC()}
 			var once sync.Once
-			probe := &filingProbeStore{inboxPutFailStore: st, before: func(string, []byte) {
+			st.before = func(string, []byte) {
 				once.Do(func() {
 					h.Service.inbox.mu.Lock()
 					it.Agent, it.Suggestion = newAgent, newSuggestion
 					it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingLooking, MachineID: "server", SessionID: "new-conversation"}
 					h.Service.inbox.mu.Unlock()
 				})
-			}}
-			h.Service.setStore(func() Store { return probe })
+			}
 			if filingRequest(h, bulk, it.ID) {
 				t.Fatal("the filing row failed")
 			}
@@ -432,7 +412,7 @@ func TestInboxFilingConcurrentOutcomes(t *testing.T) {
 						before := stateOf(h, it)
 						second := make(chan error, 1)
 						var once sync.Once
-						probe := &filingProbeStore{inboxPutFailStore: st, beforeContext: func(ctx context.Context) {
+						st.beforeContext = func(ctx context.Context) {
 							if ctx.Value(filingSecondSave{}) != nil {
 								st.failAll = secondFail
 								return
@@ -447,8 +427,7 @@ func TestInboxFilingConcurrentOutcomes(t *testing.T) {
 								}()
 								waitForItem(t, h, it.ID, nil)
 							})
-						}}
-						h.Service.setStore(func() Store { return probe })
+						}
 						if failed := filingRequest(h, bulk, it.ID); failed != firstFail {
 							t.Fatalf("first failure = %v, want %v", failed, firstFail)
 						}
@@ -531,13 +510,12 @@ func TestInboxFilingCommitsDuringEarlierDelivery(t *testing.T) {
 				t.Fatal("the earlier delivery never started")
 			}
 			var writeOnce sync.Once
-			probe := &filingProbeStore{inboxPutFailStore: st, before: func(string, []byte) {
+			st.before = func(string, []byte) {
 				writeOnce.Do(func() {
 					releaseSend()
 					waitForItem(t, h, it.ID, func(it *InboxItem) bool { return len(it.Agent.Pending) == 0 && !it.Agent.Wake })
 				})
-			}}
-			h.Service.setStore(func() Store { return probe })
+			}
 			if filingRequest(h, bulk, it.ID) {
 				t.Fatal("filing failed")
 			}

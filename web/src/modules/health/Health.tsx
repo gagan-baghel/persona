@@ -9,7 +9,7 @@ import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../../lib/assistant-models
 import { useHealthWorkspaceLab } from "../../lib/labs-health-workspace";
 import { ago } from "../../lib/format";
 import { memoryEntries, type MemoryEntry, type MemoryFile } from "../../lib/memory";
-import { safeDraftWrite } from "../../lib/drafts";
+import { sendDraft } from "../../lib/drafts";
 import { noteSent } from "../../lib/outbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { href, navigate, onLinkClick } from "../../lib/router";
@@ -17,11 +17,12 @@ import type { ModulePageProps } from "../../core/module-host";
 import { hubHas, onHubEvent, useStore } from "../../lib/store";
 import { chosenManager, noteConversation, onDefaultManager } from "../../lib/manager-choice";
 import { HEALTH_TRACK, loadTracks, useTrack } from "../../lib/tracks";
-import type { Session } from "../../lib/types";
+import type { AssistantInfo, Session } from "../../lib/types";
 import { Button, Dialog, EASE, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
-import { Icon, type IconName } from "../../ui/icons";
-import { ChatView } from "../../views/chat/ChatView";
-import { Composer, type Outgoing } from "../../views/chat/Composer";
+import { Icon } from "../../ui/icons";
+import { DisclosureSection } from "../../ui/DisclosureSection";
+import { useChatSurface } from "../../views/chat/chat-surface";
+import type { Outgoing } from "../../lib/composer-outgoing";
 import { AssistantModelPill } from "../../views/chat/ModelPill";
 import { lazyOverlay } from "../../views/LazyOverlay";
 import { conversationTitle, newestFirst } from "../../views/assistant/conversations";
@@ -31,7 +32,9 @@ import { HealthToday } from "./HealthToday";
 import { HealthItemsAsk, HealthItemsEditor } from "./HealthItems";
 import { useHealthItems } from "./useHealthItems";
 import { REPORT_FILES, startHealthConversation, uploadReports } from "./reports";
+import { HEALTH_CHIP, HEALTH_PINK, healthPrompts } from "./health-starter";
 import { Empty, SectionTitle } from "../../views/assistant/parts";
+import { ChatEmptyHead, ChatEmptyNote, STARTER_CHIPS } from "../../views/chat/ChatEmptyState";
 import { t } from "../../i18n";
 
 export const HEALTH_SPACE = "health";
@@ -41,30 +44,26 @@ export { healthRoute } from "./health-route";
 const HealthWorkspace = lazy(() => import("./HealthWorkspace").then((m) => ({ default: m.HealthWorkspace })));
 const HealthDispatchDialog = lazyOverlay(() => import("./HealthDispatchDialog").then((m) => m.HealthDispatchDialog));
 
-const SUGGESTIONS = [t("health.suggestion_sleep"), t("health.suggestion_steps"), t("health.suggestion_heart"), t("health.suggestion_log")];
-
-const SOURCES: { icon: IconName; title: string; body: string }[] = [
-  { icon: "heart", title: t("health.source_phone"), body: t("health.source_phone_body") },
-  { icon: "pencil", title: t("health.source_write"), body: t("health.source_write_body") },
-  { icon: "upload", title: t("health.source_upload"), body: t("health.source_upload_body") },
-];
+const SUGGESTIONS = healthPrompts();
 
 /** The space's conversations, newest first, and the machine they run on (GET /api/v1/assistant?space=health). The
  *  space is the default manager's whichever manager the Persona page shows (`?space=` names none, docs/assistant/managers.md):
  *  its machine is its own answer's, not the shown manager's. */
 function useHealthConversations() {
   const [list, setList] = useState<Session[] | null>(null);
+  const [mainSid, setMainSid] = useState<string>();
   const [mid, setMid] = useState<string | undefined>(undefined);
   const [error, setError] = useState("");
   const seq = useRef(0);
   const load = useCallback(async () => {
     const n = ++seq.current;
     try {
-      const a = await api<{ machine_id?: string; conversations?: Session[] }>(`/assistant?space=${HEALTH_SPACE}`);
+      const a = await api<Partial<Pick<AssistantInfo, "machine_id" | "conversations" | "main_session_id">>>(`/assistant?space=${HEALTH_SPACE}`);
       if (n !== seq.current) return;
       for (const c of a.conversations ?? []) noteConversation(c.session_id, undefined);
       setList(a.conversations ?? []);
       setMid(a.machine_id || undefined);
+      setMainSid(a.main_session_id);
       setError("");
     } catch (e) {
       if (n !== seq.current) return;
@@ -81,6 +80,7 @@ function useHealthConversations() {
         seq.current++;
         setList(null);
         setMid(undefined);
+        setMainSid(undefined);
         setError("");
         void load();
       }),
@@ -98,7 +98,7 @@ function useHealthConversations() {
     for (const s of live ?? []) if (s.space === HEALTH_SPACE) by.set(s.session_id, { ...by.get(s.session_id), ...s });
     return newestFirst([...by.values()].filter((s) => !s.archived));
   }, [list, live]);
-  return { list: merged, mid, error, reload: load };
+  return { list: merged, mainSid, mid, error, reload: load };
 }
 
 /** The module's page (module.ts): its address' segments after /health, as the router used to read them. A message
@@ -117,16 +117,16 @@ export function HealthPage({ path, onToggleSidebar }: ModulePageProps) {
       </Suspense>
     );
   }
-  return <Health key={sid ?? (fresh ? "new" : "")} sid={sid} at={at} onToggleSidebar={toggleSidebar} starterDraftKey={starterDraftKey} />;
+  return <Health key={sid ?? (fresh ? "new" : "")} sid={sid} fresh={fresh} at={at} onToggleSidebar={toggleSidebar} starterDraftKey={starterDraftKey} />;
 }
 
-function Health({ sid, at, onToggleSidebar, starterDraftKey }: { sid?: string; at?: string; onToggleSidebar: () => void; starterDraftKey: string }) {
+function Health({ sid, fresh, at, onToggleSidebar, starterDraftKey }: { sid?: string; fresh: boolean; at?: string; onToggleSidebar: () => void; starterDraftKey: string }) {
   if (sid) return <HealthConversation sid={sid} at={at} onToggleSidebar={onToggleSidebar} />;
-  return <HealthHome onToggleSidebar={onToggleSidebar} draftKey={starterDraftKey} />;
+  return <HealthHome fresh={fresh} onToggleSidebar={onToggleSidebar} draftKey={starterDraftKey} />;
 }
 
 /** A health conversation's header (#13273): New returns to the home, the clock lists the space's past conversations. */
-function HealthChatActions({ sid, list }: { sid: string; list: Session[] | null }) {
+function HealthChatActions({ sid, list, ongoing }: { sid: string; list: Session[] | null; ongoing: boolean }) {
   const menu = useMenu();
   const items = (list ?? []).map((s) => ({
     key: s.session_id,
@@ -138,7 +138,7 @@ function HealthChatActions({ sid, list }: { sid: string; list: Session[] | null 
   return (
     <>
       {items.length > 0 && <IconButton icon="clock" label={t("health.history")} onClick={menu.open} active={Boolean(menu.anchor)} />}
-      <IconButton icon="compose" label={t("health.new_chat")} onClick={() => navigate(healthRoute())} />
+      <IconButton icon="compose" label={t("health.new_chat")} onClick={() => navigate(healthRoute({ fresh: ongoing }))} />
       {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} align="right" width={320} header={t("health.recent")} items={items} />}
     </>
   );
@@ -147,7 +147,9 @@ function HealthChatActions({ sid, list }: { sid: string; list: Session[] | null 
 /** One of the space's conversations, on the space's machine (its list says which); a list that could not be read
  *  says why, with Retry. */
 function HealthConversation({ sid, at, onToggleSidebar }: { sid: string; at?: string; onToggleSidebar: () => void }) {
-  const { list, mid, error, reload } = useHealthConversations();
+  const { ChatView, ChatHeaderContribution } = useChatSurface();
+  const { list, mainSid, mid: spaceMid, error, reload } = useHealthConversations();
+  const mid = list?.find((row) => row.session_id === sid)?.machine_id || spaceMid;
   const [retrying, setRetrying] = useState(false);
   if (!mid && error) {
     const retry = () => {
@@ -167,18 +169,22 @@ function HealthConversation({ sid, at, onToggleSidebar }: { sid: string; at?: st
     );
   }
   if (!mid) return <div className="flex h-full items-center justify-center"><Loading /></div>;
-  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("health.ask_placeholder")} onToggleSidebar={onToggleSidebar} headerActions={<HealthChatActions sid={sid} list={list} />} landAt={at} />;
+  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("health.ask_placeholder")} onToggleSidebar={onToggleSidebar} headerActions={<ChatHeaderContribution source="module-actions"><HealthChatActions sid={sid} list={list} ongoing={Boolean(mainSid)} /></ChatHeaderContribution>} landAt={at} />;
 }
 
-function HealthHome({ onToggleSidebar, draftKey }: { onToggleSidebar: () => void; draftKey: string }) {
+function HealthHome({ fresh, onToggleSidebar, draftKey }: { fresh: boolean; onToggleSidebar: () => void; draftKey: string }) {
+  const { Composer } = useChatSurface();
   // a report picked in the box goes to the space's machine, into its reports/
-  const { list, mid, error, reload } = useHealthConversations();
+  const { list, mainSid, mid, error, reload } = useHealthConversations();
+  const main = list?.find((row) => row.session_id === mainSid && !row.deleted);
+  useEffect(() => {
+    if (!fresh && main) navigate(healthRoute({ sid: main.session_id }), true);
+  }, [fresh, main]);
   const assistant = useStore((s) => s.assistant);
   const startServiceTier = useStore((s) => hubHas(s.features, ASSISTANT_START_SERVICE_TIER_FEATURE));
   const healthTrack = useTrack(HEALTH_TRACK);
   const dispatchEditable = healthTrack?.dispatch_editable === true;
   const healthDispatch = healthTrack?.config?.dispatch ?? null;
-  const [seed, setSeed] = useState(0);
   // what Health tracks (#14716): only on a hub that keeps the list; without it Today is drawn as it always was
   const items = useHealthItems();
   const [editing, setEditing] = useState(false);
@@ -239,18 +245,15 @@ function HealthHome({ onToggleSidebar, draftKey }: { onToggleSidebar: () => void
       setUploading(false);
     }
   };
-  const fill = (text: string) => {
-    const stored = `draft:${draftKey}`;
-    safeDraftWrite(stored, () => localStorage.setItem(stored, text));
-    setSeed((x) => x + 1);
-  };
+  // a prompt fills the box, as the main chat's do, and is not sent: its example (a weight) is the user's to change
+  const fill = (text: string) => sendDraft(draftKey, { type: "replace", text });
 
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
         <IconButton icon="sidebar" label={t("health.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         <h1 className="flex min-w-0 flex-1 items-center gap-2 truncate text-[14px] font-semibold text-ink">
-          <Icon name="heart" size={14} className="text-accent-ink" />
+          <Icon name="heart" size={14} style={{ color: HEALTH_PINK }} />
           {t("health.title")}
         </h1>
         {dispatchEditable && (
@@ -273,16 +276,22 @@ function HealthHome({ onToggleSidebar, draftKey }: { onToggleSidebar: () => void
         <div className="mx-auto max-w-[760px] px-4 py-6 sm:px-8" style={{ animation: `fade-up 320ms ${EASE} backwards` }}>
           {items.enabled && items.ask && <HealthItemsAsk items={items} />}
           <HealthToday items={items.enabled ? { kinds: items.shown, error: items.error, reload: items.reload } : undefined} />
-          <div className="mb-5 flex flex-col items-center text-center">
-            <span className="mb-3 flex size-12 items-center justify-center rounded-full bg-inset text-accent-ink shadow-raised">
-              <Icon name="heart" size={22} />
-            </span>
-            <h2 className="text-[22px] font-semibold tracking-tight text-ink">{t("health.hero_title")}</h2>
-            <p className="mt-1.5 max-w-[520px] text-[13px] leading-relaxed text-ink-2">{t("health.hero_body")}</p>
+          {/* the starter (health-starter.ts): the main chat's head, Health's prompts and its upload, where the data comes from */}
+          <div className="mb-5 flex flex-col items-center text-center" data-testid="health-starter">
+            <ChatEmptyHead icon="heart" iconColor={HEALTH_PINK} title={t("health.starter_title")} subtitle={t("health.starter_body")} />
+            <div className={STARTER_CHIPS}>
+              {SUGGESTIONS.map((s) => (
+                <button key={s} type="button" onClick={() => fill(s)} className={HEALTH_CHIP}>{s}</button>
+              ))}
+              <button type="button" disabled={uploading || !mid} onClick={() => picker.current?.click()} data-testid="health-starter-upload" className={`${HEALTH_CHIP} inline-flex items-center gap-1.5`}>
+                <Icon name="upload" size={13} className="shrink-0" style={{ color: HEALTH_PINK }} />
+                {uploading ? t("health.report_uploading") : t("health.report_upload")}
+              </button>
+            </div>
+            <ChatEmptyNote icon="smartphone">{t("health.starter_phone")}</ChatEmptyNote>
           </div>
 
           <Composer
-            key={seed}
             draftKey={draftKey}
             placeholder={t("health.ask_placeholder")}
             machineId={mid}
@@ -302,56 +311,39 @@ function HealthHome({ onToggleSidebar, draftKey }: { onToggleSidebar: () => void
             ) : undefined}
           />
           <input ref={picker} type="file" multiple hidden accept={REPORT_FILES} data-testid="health-report-input" onChange={(e) => void upload(Array.from(e.target.files ?? [])).finally(() => (e.target.value = ""))} />
-          <button type="button" disabled={uploading || !mid} onClick={() => picker.current?.click()} className="mt-3 flex w-full items-center justify-center gap-2 rounded-control bg-surface px-3 py-2.5 text-[13px] font-medium whitespace-nowrap text-ink shadow-btn transition-colors hover:bg-hover disabled:opacity-60">
-            <Icon name="upload" size={14} className="shrink-0" />
-            {uploading ? t("health.report_uploading") : t("health.report_upload")}
-          </button>
-          <div className="mt-1.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {SUGGESTIONS.map((s) => (
-              <button key={s} type="button" onClick={() => fill(s)} className="flex items-center gap-2 rounded-control px-3 py-2 text-left text-[12.5px] text-ink-2 shadow-hairline transition-colors hover:bg-hover hover:text-ink">
-                <Icon name="chevronRight" size={12} stroke={2.2} className="shrink-0 text-ink-3" />
-                <span className="truncate">{s}</span>
-              </button>
-            ))}
-          </div>
 
-          <HealthReports mid={mid} unavailable={error} version={seed} />
+          {/* reports, chats and memory show once they have something (or failed to load); nothing yet is not three empty cards */}
+          <HealthReports mid={mid} unavailable={error} version={0} quiet />
 
-          <section className="mt-7">
-            <SectionTitle>{t("health.recent")}</SectionTitle>
-            {list === null && !error && <div className="flex justify-center py-8"><Loading /></div>}
-            {error && list === null && <Empty icon="info" title={t("health.load_failed")}>{error}</Empty>}
-            {list && list.length === 0 && <Empty icon="heart" title={t("health.empty_title")}>{t("health.empty_body")}</Empty>}
-            {list && list.length > 0 && (
-              <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
-                {list.map((s) => <HealthRow key={s.session_id} s={s} />)}
-              </div>
-            )}
-          </section>
-
-          <section className="mt-7">
-            <SectionTitle>{t("health.sources")}</SectionTitle>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {SOURCES.map((x) => (
-                <div key={x.title} className="rounded-card bg-surface p-3.5 shadow-card">
-                  <Icon name={x.icon} size={15} className="mb-2 text-ink-2" />
-                  <p className="text-[13px] font-medium text-ink">{x.title}</p>
-                  <p className="mt-1 text-[12px] leading-relaxed text-ink-3">{x.body}</p>
+          {(list ? list.length > 0 : Boolean(error)) && (
+            <section className="mt-7">
+              <SectionTitle>{t("health.recent")}</SectionTitle>
+              {error && list === null && <Empty icon="info" title={t("health.load_failed")}>{error}</Empty>}
+              {list && list.length > 0 && (
+                <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
+                  {list.map((s) => <HealthRow key={s.session_id} s={s} />)}
                 </div>
-              ))}
-            </div>
-          </section>
+              )}
+            </section>
+          )}
 
           <HealthMemory />
 
-          <section className="mt-7 mb-4 rounded-card bg-surface p-4 shadow-card">
-            <p className="flex items-center gap-2 text-[13px] font-medium text-ink"><Icon name="lock" size={14} className="text-ink-2" />{t("health.privacy_title")}</p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-[12.5px] leading-relaxed text-ink-2">
-              <li>{t("health.privacy_separate")}</li>
-              <li>{t("health.privacy_memory")}</li>
-              <li>{t("health.privacy_where")}</li>
-              <li>{t("health.privacy_doctor")}</li>
-            </ul>
+          <section className="mt-7 mb-4 overflow-hidden rounded-card bg-surface shadow-card">
+            <DisclosureSection lazy chevron="end" bodyId="health-sources-privacy" headerClassName="flex min-h-11 w-full min-w-0 items-center gap-2 px-4 text-left transition-colors hover:bg-hover" bodyClassName="px-4 pb-4"
+              header={<span className="min-w-0 flex-1 text-meta font-medium text-ink">{t("health.sources_privacy")}</span>}>
+              <dl className="text-[12px] leading-relaxed text-ink-3">
+                <dt className="mt-2 text-[13px] font-medium text-ink">{t("health.source_phone")}</dt><dd>{t("health.source_phone_body")}</dd>
+                <dt className="mt-2 text-[13px] font-medium text-ink">{t("health.source_write")}</dt><dd>{t("health.source_write_body")}</dd>
+                <dt className="mt-2 text-[13px] font-medium text-ink">{t("health.source_upload")}</dt><dd>{t("health.source_upload_body")}</dd>
+              </dl>
+              <ul className="mt-3 list-disc space-y-1 pl-5 text-[12.5px] leading-relaxed text-ink-2">
+                <li>{t("health.privacy_separate")}</li>
+                <li>{t("health.privacy_memory")}</li>
+                <li>{t("health.privacy_where")}</li>
+                <li>{t("health.privacy_doctor")}</li>
+              </ul>
+            </DisclosureSection>
           </section>
         </div>
       </div>
@@ -428,6 +420,8 @@ function HealthMemory() {
     }
   };
 
+  // nothing yet (or still reading) is not drawn on the home (#36574); a failed read is
+  if (!error && entries.length === 0) return null;
   return (
     <section className="mt-7">
       <SectionTitle right={entries.length > 0 ? <span className="text-[11.5px] text-ink-3 tabular-nums">{t("health.memory_count", { count: entries.length })}</span> : undefined}>{t("health.memory")}</SectionTitle>

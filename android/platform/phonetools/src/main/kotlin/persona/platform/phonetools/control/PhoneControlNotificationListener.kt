@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.asStateFlow
  * "Verification codes from notifications" are both on: every callback checks that first and returns without
  * allocating. Entries stay in memory only (bounded, cleared when either switch turns off), Persona's own
  * notifications are skipped, and nothing here is logged.
+ *
+ * It is also the component the Music phone tools name to MediaSessionManager.getActiveSessions (MediaAccess in
+ * MediaTool.kt): Android lists other apps' media sessions only to an allowed notification listener, so the one grant
+ * covers both. Those tools read no notifications.
  */
 class PhoneControlNotificationListener : NotificationListenerService() {
 

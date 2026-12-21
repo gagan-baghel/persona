@@ -4,6 +4,7 @@ import persona.core.contracts.api.*
 import persona.core.designsystem.Tone
 import persona.core.hub.HubError
 import persona.core.hub.HubFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
@@ -33,6 +34,8 @@ private class FakeUi : ExtensionApiStub() {
         ExtensionViewItem("button", title = "保存", action = ExtensionViewAction("save", submit = true)),
     ))))
     var answer = ExtensionUiResult()
+    var pending: CompletableDeferred<ExtensionUiResult>? = null
+    var pendingRender: CompletableDeferred<ExtensionView>? = null
     var fail: Exception? = null
     val renders = mutableListOf<Pair<ExtensionUiContext?, String?>>()
     val actions = mutableListOf<Triple<String, String?, Map<String, String>?>>()
@@ -42,13 +45,13 @@ private class FakeUi : ExtensionApiStub() {
     override suspend fun renderUi(extension: String, ui: String, context: ExtensionUiContext?, state: String?): ExtensionView {
         renders += context to state
         fail?.let { throw it }
-        return view
+        return pendingRender?.await() ?: view
     }
     override suspend fun uiAction(extension: String, ui: String, action: String, context: ExtensionUiContext?, state: String?,
         values: Map<String, String>?): ExtensionUiResult {
         actions += Triple(action, state, values)
         fail?.let { throw it }
-        return answer
+        return pending?.await() ?: answer
     }
     override suspend fun uiPlaces(placement: String, launcher: String?, machine: String?): List<ExtensionUiPlace> {
         placeContext = launcher to machine
@@ -411,6 +414,72 @@ class ExtensionUiStateTest {
         assertEquals(Triple("save", "page-1", mapOf("mode" to "full")), api.actions.single())
     }
 
+    @Test fun boundEditsSurviveFreshSnapshotsButNeverExposeOrSubmitModelKeys() = runTest {
+        val api = FakeUi()
+        api.view = JsonCodec.decodeFromString(ExtensionView.serializer(), """{"model":{"preview":"old"},"sections":[{"items":[
+          {"type":"field","name":"title","kind":"text","bind":"preview"},
+          {"type":"field","name":"key","kind":"secret","bind":"leak"},
+          {"type":"text","text":"Visible","visible":{"${'$'}expr":["eq",["get","preview"],"draft"]}}
+        ]}]}""")
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        val section = api.view.sections.single()
+        assertEquals(2, model.state.value.visibleItems(section).size)
+        model.edit("title", "draft")
+        model.edit("key", "private")
+        assertEquals(3, model.state.value.visibleItems(section).size)
+        assertEquals(mapOf("preview" to JsonPrimitive("draft")), model.state.value.viewModel)
+        assertEquals(JsonPrimitive("old"), api.view.model!!["preview"])
+        assertTrue(api.actions.isEmpty())
+        api.view = api.view.copy(model = kotlinx.serialization.json.JsonObject(mapOf("fresh" to JsonPrimitive(true))))
+        model.load(keepTyped = true)
+        assertEquals(mapOf("preview" to JsonPrimitive("draft"), "fresh" to JsonPrimitive(true)), model.state.value.viewModel)
+        api.answer = ExtensionUiResult(view = api.view)
+        model.press(ExtensionViewAction("save", submit = true))
+        assertEquals(mapOf("title" to "draft", "key" to "private"), api.actions.single().third)
+        assertEquals(api.view.model, model.state.value.viewModel)
+        model.edit("key", "private")
+        api.view = api.view.copy(sections = listOf(ExtensionViewSection(items = listOf(
+            ExtensionViewItem("field", name = "key", kind = "text", bind = "preview")))))
+        model.load(keepTyped = true)
+        assertEquals("", model.state.value.values["key"])
+        assertFalse("preview" in model.state.value.viewModel)
+    }
+
+    @Test fun editsDuringSubmissionSurviveBothAnAnswerAndAnImplicitRefresh() = runTest {
+        val api = FakeUi()
+        val field = ExtensionViewItem("field", name = "title", kind = "text", bind = "preview")
+        api.view = ExtensionView(sections = listOf(ExtensionViewSection(items = listOf(field))))
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        for (answer in listOf(ExtensionUiResult(view = api.view), ExtensionUiResult())) {
+            val pending = CompletableDeferred<ExtensionUiResult>()
+            api.pending = pending
+            model.edit("title", "submitted")
+            val send = launch { model.press(ExtensionViewAction("save", submit = true)) }
+            runCurrent()
+            assertEquals(mapOf("title" to "submitted"), api.actions.last().third)
+            model.edit("title", "newer")
+            pending.complete(answer)
+            send.join()
+            assertEquals("newer", model.state.value.values["title"])
+            assertEquals(JsonPrimitive("newer"), model.state.value.viewModel["preview"])
+        }
+    }
+
+    @Test fun replacingASecretWithABoundTextFieldDiscardsItsDraft() = runTest {
+        val api = FakeUi()
+        val secret = ExtensionViewItem("field", key = "input", name = "token", kind = "secret")
+        api.view = ExtensionView(sections = listOf(ExtensionViewSection(items = listOf(secret))))
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        model.edit("token", "private")
+        api.answer = ExtensionUiResult(items = listOf(secret.copy(kind = "text", bind = "preview")))
+        model.press(ExtensionViewAction("change"))
+        assertEquals("", model.state.value.values["token"])
+        assertFalse("preview" in model.state.value.viewModel)
+    }
+
     @Test fun aPlainButtonSendsNoValuesAndNothingBackDrawsAgain() = runBlocking {
         val api = FakeUi()
         val model = ExtensionViewModel(api, "example-gateway", "home")
@@ -700,6 +769,182 @@ class ExtensionUiStateTest {
         model.invalidate()
         assertEquals(2, api.renders.size)
         assertEquals(mapOf("note" to "还没发出去的话", "subject" to "新字段"), model.state.value.values)
+    }
+
+    @Test fun anInvalidateDuringLoadRefreshesOnceAndKeepsTypedFields() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        model.edit("note", "draft")
+        val old = api.view.copy(title = "Old")
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        assertEquals(2, api.renders.size)
+        api.view = old.copy(title = "New")
+        api.pendingRender = null
+        first.complete(old)
+        loading.join()
+
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+        assertEquals("draft", model.state.value.values["note"])
+    }
+
+    @Test fun invalidatesDuringLoadShareOneFollowUp() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val old = api.view.copy(title = "Old")
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        model.invalidate()
+        model.invalidate()
+        assertEquals(2, api.renders.size)
+        api.view = old.copy(title = "New")
+        api.pendingRender = null
+        first.complete(old)
+        loading.join()
+
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+    }
+
+    @Test fun anInvalidateDuringLoadWaitsForAHiddenPageToBeShown() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val old = api.view.copy(title = "Old")
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        model.shown(false)
+        api.view = old.copy(title = "New")
+        api.pendingRender = null
+        first.complete(old)
+        loading.join()
+        assertEquals(2, api.renders.size)
+        assertEquals("Old", model.state.value.view?.title)
+
+        model.shown(true)
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+    }
+
+    @Test fun shownDuringLoadKeepsTheStaleRefreshPending() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val old = api.view.copy(title = "Old")
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.shown(false)
+        model.invalidate()
+        model.shown(true)
+        assertEquals(2, api.renders.size)
+        api.view = old.copy(title = "New")
+        api.pendingRender = null
+        first.complete(old)
+        loading.join()
+
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+    }
+
+    @Test fun anInvalidateDuringAFailedLoadStillRefreshesOnce() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        api.view = api.view.copy(title = "New")
+        api.pendingRender = null
+        first.completeExceptionally(IllegalStateException("offline"))
+        loading.join()
+
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
+        assertNull(model.state.value.error)
+    }
+
+    @Test fun keepFreshCancellingFollowUpRetriesItWhileShown() = runTest {
+        val api = FakeUi()
+        api.view = api.view.copy(refreshAfter = 30)
+        val model = ExtensionViewModel(api, "example-gateway", "home", now = { testScheduler.currentTime })
+        model.load()
+        model.shown(true)
+        val old = api.view
+        val fresh = launch { model.keepFresh() }
+        runCurrent()
+
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        advanceTimeBy(30_000)
+        runCurrent()
+        model.invalidate()
+        val followUp = CompletableDeferred<ExtensionView>()
+        api.pendingRender = followUp
+        api.view = old.copy(title = "New", refreshAfter = 0)
+        first.complete(old.copy(title = "First", refreshAfter = 0))
+        runCurrent()
+
+        // Removing refresh_after cancels the follow-up, then the new null-refreshAt round retries it without a hide/show.
+        assertEquals(4, api.renders.size)
+        assertTrue(model.state.value.loading)
+        assertEquals("First", model.state.value.view?.title)
+
+        followUp.complete(api.view)
+        runCurrent()
+        assertEquals(4, api.renders.size)
+        assertFalse(model.state.value.loading)
+        assertEquals("New", model.state.value.view?.title)
+        fresh.cancel()
+    }
+
+    @Test fun cancellingALoadLeavesItsPendingRefreshForTheNextShown() = runTest {
+        val api = FakeUi()
+        val model = ExtensionViewModel(api, "example-gateway", "home")
+        model.load()
+        model.shown(true)
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        val loading = launch { model.load(keepTyped = true) }
+        runCurrent()
+
+        model.invalidate()
+        model.shown(false)
+        loading.cancel()
+        loading.join()
+        assertEquals(2, api.renders.size)
+        assertFalse(model.state.value.loading)
+
+        api.view = api.view.copy(title = "New")
+        api.pendingRender = null
+        model.shown(true)
+        assertEquals(3, api.renders.size)
+        assertEquals("New", model.state.value.view?.title)
     }
 
     @Test fun comingBackFromAPushedPageKeepsWhatIsBeingTyped() = runTest {

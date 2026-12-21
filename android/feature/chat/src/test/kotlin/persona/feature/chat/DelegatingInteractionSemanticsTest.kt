@@ -119,10 +119,10 @@ class DelegatingInteractionSemanticsTest {
 
     @Config(qualifiers = "zh-w400dp-h1400dp")
     @Test fun simplifiedChineseLookingAndContextUseTheSettledOrder() = localizedLookingAndContext(Words(
-        "助手在看",
-        "助手正在判断能不能替你答，还没通知你。你也可以直接答，先到的算。",
-        "助手补充的情况",
-        listOf("这件事", "为什么现在问", "推荐", "不选的代价", "为什么要你定", "截止"),
+        "助手查看中",
+        "助手正在评估能否代你回复，尚未向你发送通知。你也可以直接回复，系统将以先到达的回复为准。",
+        "助手了解到的情况",
+        listOf("事项", "为何此时询问", "推荐", "不选的影响", "需你决定的原因", "截止时间"),
         Locale.SIMPLIFIED_CHINESE,
     ))
 

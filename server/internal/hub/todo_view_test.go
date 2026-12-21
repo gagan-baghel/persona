@@ -21,8 +21,8 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// The To-dos view across managers (todo_view.go, #10226): the hub adds the managers' counts up and joins their places,
-// lists the features only while every manager whose to-dos it merges names them, and never computes a view itself.
+// The To-dos view across managers (todo_view.go, #10226): the hub adds the managers' counts up and joins their places, lists the features only while every manager whose to-dos it merges names them,
+// and never computes a view itself.
 
 func TestTodoReadContractAcrossManagers(t *testing.T) {
 	const group = `"project_groups":[{"key":"release","todo_ids":[%q],"counts":{"total":1,"open":1,"needs_you":0}}]`
@@ -98,8 +98,7 @@ func TestMergeSharedTodoBlockersKeepsResolvedTarget(t *testing.T) {
 	}
 }
 
-// todoReplies is what a test manager answers GET /api/v1/todos and GET /api/v1/todos/places with, and any other path
-// it is given a body for (items).
+// todoReplies is what a test manager answers GET /api/v1/todos and GET /api/v1/todos/places with, and any other path it is given a body for (items).
 type todoReplies struct {
 	mu            sync.Mutex
 	list          string // the list's body
@@ -170,8 +169,7 @@ func (r *todoReplies) answer(method string, params json.RawMessage) (any, error)
 	return assistantwire.HTTPResponse{Status: http.StatusNotFound, Body: []byte(`{"error":"Not Found"}`)}, nil
 }
 
-// todoViewHub is a hub with two managers on its bus, the default (assistant) and m-0c0c0c, each answering the to-dos
-// with its replies.
+// todoViewHub is a hub with two managers on its bus, the default (assistant) and m-0c0c0c, each answering the to-dos with its replies.
 func todoViewHub(t *testing.T) (*Hub, *httptest.Server, *guardManager, *guardManager, *todoReplies, *todoReplies) {
 	t.Helper()
 	h, srv, _ := newBusHub(t)
@@ -192,7 +190,7 @@ func todoViewCapabilities(t *testing.T, m *guardManager, capabilities ...string)
 func todoViewGet(t *testing.T, h *Hub, srv *httptest.Server, path string, header map[string]string) (*http.Response, []byte) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
@@ -255,8 +253,7 @@ func TestTodoViewFeaturesWhileEveryManagerNamesThem(t *testing.T) {
 	}
 }
 
-// todo_timeline (#10465) is listed only while every manager whose to-dos the list merges is connected and names it,
-// whatever the other To-dos features.
+// todo_timeline (#10465) is listed only while every manager whose to-dos the list merges is connected and names it, whatever the other To-dos features.
 func TestTodoTimelineFeatureWhileEveryManagerNamesIt(t *testing.T) {
 	h, _, a, b, _, _ := todoViewHub(t)
 	listed := func() bool { return slices.Contains(h.features(), featureTodoTimeline) }
@@ -314,9 +311,8 @@ func TestTodoViewFeaturesNotFromAReport(t *testing.T) {
 	}
 }
 
-// The merged list's counts are the managers' added up, field by field and section by section, before the validator is
-// taken, so the tag is the hash of exactly the bytes sent; an older manager without counts adds nothing, and with none
-// at all the list has none.
+// The merged counts are the managers' added up field by field and section by section before the validator is taken, so the tag is the hash of exactly the bytes sent; an older manager without counts
+// adds nothing, and none at all means the list has none.
 func TestTodosListCountsAddedUp(t *testing.T) {
 	h, srv, _, _, ra, rb := todoViewHub(t)
 	ca := todoCountsJSON(3, 1, 1, map[string]int{"needs_you": 1, "working": 1, "todo": 1, "done": 2})
@@ -423,8 +419,7 @@ func TestTodosCompleteListKeepsAllRowsAndItsETag(t *testing.T) {
 	}
 }
 
-// The merge writes the added-up counts byte for byte as decoding every answer and encoding the merge again does, on
-// every shape the scan meets.
+// The merge writes the added-up counts byte for byte, as decoding every answer and re-encoding the merge does, on every shape the scan meets.
 func TestTodoCountsMergeMatchesDecoding(t *testing.T) {
 	ca := todoCountsJSON(1, 1, 0, map[string]int{"needs_you": 1})
 	cb := todoCountsJSON(2, 0, 2, map[string]int{"working": 1, "waiting": 1})
@@ -462,8 +457,7 @@ func TestTodoCountsMergeMatchesDecoding(t *testing.T) {
 	if got := string(todoListSums([]listAnswer{listOf("assistant", 200, `{"todos":[],"counts":`+ca+`}`)})["counts"]); got != ca {
 		t.Fatalf("one manager's %s, want %s", got, ca)
 	}
-	// Members a newer manager adds, which this hub does not know: passed on as sent from one manager; from two, a
-	// number and a map added up, anything else the first's.
+	// Members a newer manager adds, which this hub does not know: passed on as sent from one manager; from two, a number and a map added up, anything else the first's.
 	newer := `{"open":1,"needs_you":1,"in_progress":0,"sections":{"needs_you":1,"later":2},"assistant_needs":3,"note":"a"}`
 	if got := string(todoListSums([]listAnswer{listOf("assistant", 200, `{"todos":[],"counts":`+newer+`}`)})["counts"]); got != newer {
 		t.Fatalf("one newer manager's %s, want %s", got, newer)
@@ -489,9 +483,8 @@ func sameJSONValue(a, b string) bool {
 	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// The places of every manager joined: All To-dos, Today and Upcoming once with needs_you added up, each project kept as
-// its manager's and stamped with it (two managers' project:garden are two places), the counts added up. An older
-// manager (405 or 404) adds nothing; when none answers with places, 404.
+// Every manager's places joined: All To-dos, Today and Upcoming once with needs_you added up, each project kept as its manager's and stamped with it (two managers' project:garden are two places),
+// counts added. An older manager (405/404) adds nothing; when none answers places, 404.
 func TestTodoPlacesJoined(t *testing.T) {
 	h, srv, _, _, ra, rb := todoViewHub(t)
 	places := func(counts string, list ...assistantwire.TodoPlace) string {
@@ -533,8 +526,7 @@ func TestTodoPlacesJoined(t *testing.T) {
 		t.Fatalf("one manager's places: %d %s", code, body)
 	}
 
-	// An older m-0c0c0c, whose mux answers 405 (PATCH and DELETE /api/v1/todos/{id} match the path), or one that
-	// answers 404: the default's places alone.
+	// An older m-0c0c0c, whose mux answers 405 (PATCH and DELETE /api/v1/todos/{id} match the path), or one that answers 404: the default's places alone.
 	for _, status := range []int{http.StatusMethodNotAllowed, http.StatusNotFound} {
 		rb.set(`{"todos":[]}`, "", status)
 		code, got, body := read("/api/v1/todos/places")
@@ -555,8 +547,8 @@ func TestTodoPlacesJoined(t *testing.T) {
 	}
 }
 
-// What a newer manager adds to the places, which this hub does not know, is passed on: a place's members, a fixed
-// place of a new kind (joined by id, as All To-dos is), the answer's own members (the default's) and the counts'.
+// What a newer manager adds to the places, which this hub does not know, is passed on: a place's members, a fixed place of a new kind (joined by id, as All To-dos is), the answer's own members (the
+// default's) and the counts'.
 func TestTodoPlacesKeepWhatTheHubDoesNotKnow(t *testing.T) {
 	h, srv, _, _, ra, rb := todoViewHub(t)
 	ra.set(`{"todos":[]}`, `{"rev":"r1","places":[{"id":"all","kind":"all","title":"","needs_you":1,"badge":"blue"},`+
@@ -595,10 +587,8 @@ func TestTodoPlacesKeepWhatTheHubDoesNotKnow(t *testing.T) {
 		`"counts":{"open":5,"needs_you":3,"in_progress":1,"sections":{"needs_you":3,"todo":1,"working":1},"assistant_needs":3}}`)
 }
 
-// One to-do, and its timeline, is relayed to the manager that listed it (byTodo), as the other to-do routes are, with
-// no hub code: the to-do's answer is passed on as its manager wrote it, an older manager's (the row alone) and a newer
-// one's (with the paper's rounds, #10465) alike, and so is an older manager's answer to the timeline (its mux has no
-// such route: 404).
+// One to-do and its timeline are relayed to the manager that listed it (byTodo) with no hub code, like the other to-do routes: the answer passes through as the manager wrote it (older row alone or
+// newer with the paper's rounds, #10465), including an older manager's timeline 404 (its mux has no such route).
 func TestTodoItemRelayedToItsManager(t *testing.T) {
 	h, srv, _, b, ra, rb := todoViewHub(t)
 	ra.set(`{"todos":[{"id":"todo_a1"}]}`, "", 0)
@@ -611,7 +601,7 @@ func TestTodoItemRelayedToItsManager(t *testing.T) {
 	if resp, body := todoViewGet(t, h, srv, "/api/v1/todos", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("list: %d %s", resp.StatusCode, body)
 	}
-	for _, path := range []string{"/api/v1/todos/todo_b1", "/api/v1/todos/todo_b1/timeline?before=r%3Afeed%3Af1&limit=5", "/api/v1/todos/todo_b1/deliverables"} {
+	for _, path := range []string{"/api/v1/todos/todo_b1", "/api/v1/todos/todo_b1/timeline?before=r%3Afeed%3Af1&limit=5", "/api/v1/todos/todo_b1/deliverables", "/api/v1/tasks/todo_b1/rounds", "/api/v1/tasks/todo_b1/reports/r1"} { // W2-S3 twins follow the same owner stamp
 		resp, body := todoViewGet(t, h, srv, path, nil)
 		calls := archiveHTTPCalls(t, b)
 		last := calls[len(calls)-1]
@@ -629,11 +619,10 @@ func TestTodoItemRelayedToItsManager(t *testing.T) {
 	}
 }
 
-// A hub from before #10465 has no GET /api/v1/todos/{id}/timeline: it answers 404 to any method there itself, which
-// clients take as "not there", while the to-do still goes to its manager. Built as such a hub is, without the route.
+// A hub from before #10465 has no GET /api/v1/todos/{id}/timeline: it answers 404 to any method there itself, which clients take as "not there", while the to-do still goes to its manager. Built as
+// such a hub is, without the route.
 func TestTodoTimelineOnAnOlderHub(t *testing.T) {
-	// The hub reads the route list when it is built; the hub's tests run one at a time (none calls t.Parallel), so
-	// swapping the list for this one hub reaches no other.
+	// The hub reads the route list when it is built; the hub's tests run one at a time (none calls t.Parallel), so swapping the list for this one hub reaches no other.
 	routes := assistantwire.Routes
 	t.Cleanup(func() { assistantwire.Routes = routes })
 	assistantwire.Routes = slices.DeleteFunc(slices.Clone(routes), func(p string) bool { return p == "GET /api/v1/todos/{id}/timeline" })
@@ -645,7 +634,7 @@ func TestTodoTimelineOnAnOlderHub(t *testing.T) {
 	before := len(archiveHTTPCalls(t, a))
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		req, _ := http.NewRequest(method, srv.URL+"/api/v1/todos/todo_a1/timeline", nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -665,9 +654,8 @@ func TestTodoTimelineOnAnOlderHub(t *testing.T) {
 	}
 }
 
-// The pushed web read checks the merged managers' revisions, not their full lists (#13804). An unchanged conditional
-// read is a 304 without one manager rebuilding /todos; a change returns a new hub-wide token; an older manager fails the
-// cheap route closed so the web falls back to the original full read rather than trusting a partial answer.
+// The pushed web read checks the merged managers' revisions, not their full lists (#13804). An unchanged conditional read is a 304 without one manager rebuilding /todos; a change returns a new
+// hub-wide token; an older manager fails the cheap route closed so the web falls back to the original full read rather than trusting a partial answer.
 func TestTodoRevisionMergedWithoutFullReads(t *testing.T) {
 	h, srv, _, _, ra, rb := todoViewHub(t)
 	ra.set(`{"todos":[{"id":"todo_a1"}]}`, "", 0)
@@ -721,9 +709,8 @@ func TestTodoRevisionMergedWithoutFullReads(t *testing.T) {
 	}
 }
 
-// Unchanged merged /api/v1/todos answers 304 with no body and the refreshed hub revision even after an unrelated
-// manager write bumps X-Persona-Todos-Revision, while multi-manager ?limit=200 still fails closed with
-// todos_pagination_manager_required so clients fall back to the hub-tagged conditional list (#9590).
+// Unchanged merged /api/v1/todos answers 304 with no body and the refreshed hub revision even after an unrelated manager write bumps X-Persona-Todos-Revision, while multi-manager ?limit=200 still
+// fails closed with todos_pagination_manager_required so clients fall back to the hub-tagged conditional list (#9590).
 func TestTodosMergedETag304RefreshesRevisionAfterUnrelatedWrite(t *testing.T) {
 	h, srv, _, _, ra, rb := todoViewHub(t)
 	ra.set(`{"todos":[{"id":"todo_a1","title":"Alpha"}]}`, "", 0)

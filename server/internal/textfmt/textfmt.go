@@ -13,17 +13,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/textfmt"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Clip is s cut to its first n runes plus an ellipsis; a string of at most n runes comes back as it is, without a copy.
-func Clip(s string, n int) string {
-	if head, cut := runePrefix(s, n); cut {
-		return head + "…"
-	}
-	return s
-}
+func Clip(s string, n int) string { return textfmt.Clip(s, n) }
 
 // ClipMiddle is s's first and last n runes with an ellipsis line between them: a last answer says what was done first
 // and what is left last. Text of at most 2n runes comes back as it is.
@@ -51,36 +47,39 @@ func ClipBytes(s string, maxBytes int) string {
 	return strings.TrimSpace(s[:n]) + "…"
 }
 
-// Cut is s cut to its first n runes, without an ellipsis; a string of at most n runes comes back as it is, without a
-// copy.
-func Cut(s string, n int) string {
-	head, _ := runePrefix(s, n)
-	return head
+// CutBytes is s in at most maxBytes bytes, cut at a rune boundary and without an ellipsis, for a field stored under a
+// byte cap: a cut that split a rune would leave bytes Postgres refuses as invalid UTF-8. A string that fits comes back
+// as it is, without a copy; a budget of 0 or less leaves nothing.
+func CutBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := max(maxBytes, 0)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
-// runePrefix is s's first n runes, and whether that left anything off. Ranging over s steps through the same runes as
-// []rune(s) (one U+FFFD per invalid byte), so the cut lands where string([]rune(s)[:n]) puts it: a valid prefix is cut
-// at its byte offset, and one with invalid bytes still has them replaced. An uncut s is kept as it is, invalid bytes
-// and all.
-func runePrefix(s string, n int) (string, bool) {
-	if len(s) <= n { // n bytes are at most n runes
-		return s, false
-	}
-	runes := 0
-	for i := range s {
-		if runes == n { // rune n+1 starts at i
-			if utf8.ValidString(s[:i]) {
-				return s[:i], true
-			}
-			return string([]rune(s[:i])), true
-		}
-		runes++
-	}
-	return s, false
-}
+// Cut is s cut to its first n runes, without an ellipsis; a string of at most n runes comes back as it is, without a
+// copy.
+func Cut(s string, n int) string { return textfmt.Cut(s, n) }
 
 // OneLine is s with every run of white space (line breaks among them) one space, trimmed.
 func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// LogIdent is s as a log line's key=value field writes it: bare when it is an identifier (at most 128 letters, digits
+// and ._:/@+-, or empty), quoted otherwise. An error report hides every quoted value as possibly the user's words
+// (errreport.Scrubber), so an identifier such as a purpose or a model id stays readable there, while any other text,
+// and anything that could pass for another field, stays quoted and hidden.
+func LogIdent(s string) string {
+	if len(s) > 128 || strings.ContainsFunc(s, func(r rune) bool {
+		return !(r < utf8.RuneSelf && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._:/@+-", r)))
+	}) {
+		return fmt.Sprintf("%q", s)
+	}
+	return s
+}
 
 // FirstNonEmpty is the first of s with more than white space in it, as given (not trimmed); "" when there is none.
 func FirstNonEmpty(s ...string) string {

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_group_new">新建标签组…</string>
+    <string name="assistant_group_move_to">移到分组</string>
+    <string name="assistant_group_remove_from">移出分组</string>
+    <string name="assistant_group_edit">编辑分组…</string>
+    <string name="assistant_group_edit_named">编辑「%1$s」</string>
+    <string name="assistant_group_move_up">上移</string>
+    <string name="assistant_group_move_down">下移</string>
+    <string name="assistant_group_ungroup">取消分组</string>
+    <string name="assistant_group_ungrouped">已取消分组「%1$s」</string>
+    <string name="assistant_group_undo">撤销</string>
+    <string name="assistant_group_new_title">新建标签组</string>
+    <string name="assistant_group_edit_title">编辑分组</string>
+    <string name="assistant_group_name_placeholder">分组名</string>
+    <string name="assistant_group_color">颜色</string>
+    <string name="assistant_group_color_gray">灰色</string>
+    <string name="assistant_group_color_blue">蓝色</string>
+    <string name="assistant_group_color_green">绿色</string>
+    <string name="assistant_group_color_amber">琥珀色</string>
+    <string name="assistant_group_color_orange">橙色</string>
+    <string name="assistant_group_color_pink">粉色</string>
+    <string name="assistant_group_color_purple">紫色</string>
+    <string name="assistant_group_color_teal">青色</string>
+    <string name="assistant_group_create">创建</string>
+    <string name="assistant_group_done">完成</string>
+    <string name="assistant_group_cancel">取消</string>
+    <string name="assistant_group_too_long">分组名最多 %1$d 个字符。</string>
+    <string name="assistant_group_too_many">最多只能保留 %1$d 个分组。</string>
+    <string name="assistant_group_tags_too_many">一段对话最多加 %1$d 个标签。</string>
+    <string name="assistant_group_name_taken">已经有同名的分组了。</string>
+    <string name="assistant_group_not_found">该分组已不存在。</string>
+    <string name="assistant_group_drop_here">把对话拖到这里</string>
+    <string name="assistant_group_move_failed">无法移动对话：%1$s</string>
+    <string name="assistant_group_save_failed">无法保存分组：%1$s</string>
+    <string name="assistant_group_unconfirmed">未能确认这次更改。请先查看分组，再决定是否重试。</string>
+    <plurals name="assistant_group_others_join">
+        <item quantity="other">另有 %1$d 个对话带「%2$s」标签，会一起进组。</item>
+    </plurals>
+    <plurals name="assistant_group_count">
+        <item quantity="other">「%1$s」：%2$d 个对话</item>
+    </plurals>
+</resources>

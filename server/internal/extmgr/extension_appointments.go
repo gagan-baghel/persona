@@ -39,7 +39,9 @@ func OwnerAppointmentRequest(req *http.Request) bool {
 }
 
 func (slot Installation) AppointmentRevision() db.AppointmentRevision {
-	return appointmentRevision(slot.provider.Record)
+	revision := appointmentRevision(slot.provider.Record)
+	revision.FreshOfficial = slot.FreshOfficial()
+	return revision
 }
 
 func (slot Installation) Appointment(ctx context.Context, ref wire.AppointmentRef) (db.TodoAppointment, error) {
@@ -47,7 +49,7 @@ func (slot Installation) Appointment(ctx context.Context, ref wire.AppointmentRe
 		Appointment(context.Context, assistantwire.AppointmentInstallation, wire.AppointmentRef) (db.TodoAppointment, error)
 	})
 	record := slot.provider.Record
-	if !ok || !record.Enabled || !record.TrustedBuiltin() || !slices.Contains(record.Granted.Hub, extension.ScopeAppointmentsRead) {
+	if !ok || !record.Enabled || !slices.Contains(record.Granted.Hub, extension.ScopeAppointmentsRead) {
 		return db.TodoAppointment{}, db.ErrAppointmentDenied
 	}
 	row, err := store.Appointment(ctx, slot.AppointmentRevision().Owner, ref)
@@ -92,6 +94,7 @@ func (ps *extensions) appointmentCall(ctx context.Context, run *extension.Extens
 		return nil, &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()}
 	}
 	revision := appointmentRevision(record)
+	revision.FreshOfficial = !revision.TrustedBuiltin && ps.reg.ContributionProvider(ctx, run)
 	ctx = db.WithAppointmentScope(ctx, revision, scope, generation, record.Granted.Storage != nil)
 	var out json.RawMessage
 	err := ps.h.kbAsk(assistantwire.WithAppointmentCaller(ctx, revision.Owner, current), method, params, &out)

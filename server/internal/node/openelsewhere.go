@@ -127,11 +127,15 @@ var runningPIDsFrom = 200 // a variable so tests can take the list for a few fil
 // read again only once it changed (claudefiles.go). Most files there are left by claudes that exited; on Linux those
 // whose pid no process has are passed over by name (runningPIDs), so a pass costs what the running claudes cost.
 func (n *Node) liveClaudes() []claudeProc {
+	return n.liveClaudesInDirs(n.existingClaudeDirs())
+}
+
+func (n *Node) liveClaudesInDirs(configDirs []string) []claudeProc {
 	n.liveClaudeScans.Add(1)
 	var out []claudeProc
 	seen := map[int]bool{}
 	var dirs []string
-	for _, dir := range n.existingClaudeDirs() {
+	for _, dir := range configDirs {
 		dirs = append(dirs, filepath.Join(dir, "sessions"))
 	}
 	names := make([][]string, len(dirs))
@@ -185,7 +189,7 @@ func (n *Node) liveClaudesIn(pass *codexListPass) []claudeProc {
 		return n.liveClaudes()
 	}
 	if !pass.liveClaudesSet {
-		pass.liveClaudes = n.liveClaudes()
+		pass.liveClaudes = n.liveClaudesInDirs(n.existingClaudeDirsIn(pass))
 		pass.liveClaudesSet = true
 	}
 	return pass.liveClaudes

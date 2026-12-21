@@ -13,14 +13,14 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func TestOrdinaryIsAnOrderedProjectionNotALimit(t *testing.T) {
+func TestNormalizeIsAnOrderedProjectionNotALimit(t *testing.T) {
 	pins := []assistantwire.ConversationPin{{ConversationID: "main", MachineID: "mac"}, {ConversationID: "side", MachineID: "mac"}, {ConversationID: "supervisor", MachineID: "mac"}, {ConversationID: "leader", MachineID: "mac"}, {ConversationID: "side", MachineID: "other"}, {ConversationID: "bad", MachineID: "mac"}, {ConversationID: "missing"}}
 	for index := range Limit {
 		pins = append(pins, assistantwire.ConversationPin{ConversationID: wireids.ConversationID(fmt.Sprintf("chat-%d", index)), MachineID: "mac"})
 	}
 	before := slices.Clone(pins)
-	got := Ordinary(pins, "main", "supervisor", []string{"leader"}, func(id string) bool { return id != "bad" })
-	if len(got) != 51 || got[0] != pins[1] || !slices.Equal(got[1:], pins[7:]) || !slices.Equal(before, pins) {
+	got := Normalize(pins, "main", "supervisor", func(id string) bool { return id != "bad" })
+	if len(got) != 52 || got[0] != pins[1] || got[1] != pins[3] || !slices.Equal(got[2:], pins[7:]) || !slices.Equal(before, pins) {
 		t.Fatalf("projection lost order, changed input, or truncated old data: %v", got)
 	}
 }
@@ -46,18 +46,21 @@ func TestPinCapacityAndConversion(t *testing.T) {
 				t.Fatal(receipt, err)
 			}
 			convert := Command{id: "lead", pin: true, convert: true}
-			receipt, err := apply(convert)
+			receipt, err := apply(Command{id: "lead", pin: true})
 			if count >= Limit {
 				if !errors.Is(err, ErrFull) || receipt.Changed || !slices.Equal(leaders, []string{"lead"}) || !slices.Equal(pins, before) {
-					t.Fatal("failed conversion changed identity", receipt, err)
+					t.Fatal("failed pin changed identity", receipt, err)
 				}
-				if _, err := apply(Command{id: "more", pin: true}); !errors.Is(err, ErrFull) {
+				if _, err := apply(convert); !errors.Is(err, ErrFull) || len(leaders) != 1 {
 					t.Fatal(err)
 				}
 				return
 			}
-			if err != nil || !receipt.Changed || len(leaders) != 0 || pins[0].ConversationID != "lead" || !slices.Equal(pins[1:], before) {
+			if err != nil || !receipt.Changed || len(leaders) != 1 || pins[0].ConversationID != "lead" || !slices.Equal(pins[1:], before) {
 				t.Fatal(receipt, err)
+			}
+			if receipt, err := apply(convert); err != nil || !receipt.Changed || len(leaders) != 0 || pins[0].ConversationID != "lead" {
+				t.Fatal("conversion must end an already pinned direction", receipt, err)
 			}
 			if retry, err := apply(convert); err != nil || retry.Changed {
 				t.Fatal(retry, err)

@@ -56,24 +56,21 @@ func TestPlanAnswerUsesTrustedModeActor(t *testing.T) {
 	}
 }
 
-type modeActorDevices struct {
-	fakeDevices
-	actors []*devicewire.Actor
-}
+type modeActorDevices struct{ actors []*devicewire.Actor }
 
-func (d *modeActorDevices) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+func (d *modeActorDevices) callNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
 	d.actors = append(d.actors, devicewire.ModeActorOf(ctx))
 	return json.RawMessage(`{}`), nil
 }
 
 func TestAssistantLocalCallsCarryModeActor(t *testing.T) {
 	d := &modeActorDevices{}
-	b := NewBusHub(BusOptions{Hub: "http://127.0.0.1:1", Token: "fixture", Devices: d})
+	b := NewBusHub(BusOptions{Hub: "http://127.0.0.1:1", Token: "fixture", Devices: &devicesOver{Devices: &fakeDevices{}, callNode: d.callNode}})
 	if _, err := b.DeviceCall(context.Background(), DeviceCall{Device: "box", Method: DeviceSessionModes, Params: json.RawMessage(`{"session_id":"s1","permission_mode":"plan"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	s := newFleetTestNoStore(t).s
-	s.devs = d
+	s.devs = &devicesOver{Devices: &fakeDevices{}, callNode: d.callNode}
 	if err := s.nodeCall(context.Background(), "box", DeviceSessionModes, map[string]any{"session_id": "s1", "permission_mode": "plan"}, nil); err != nil {
 		t.Fatal(err)
 	}

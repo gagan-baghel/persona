@@ -15,21 +15,61 @@ import (
 // MethodModelRun is the node method.
 const MethodModelRun = "model.run"
 
+// ModelRunEffortVocab is one family's headless model.run effort vocabulary:
+// the canonical effort ids it accepts (weakest first) and whether the "auto"
+// selection is valid. Levels carries the closed DriverEffortLevel set so a
+// vocabulary cannot name an arbitrary string at compile time. The zero value is
+// the Claude-Code-compatible default.
+type ModelRunEffortVocab struct {
+	Levels    []DriverEffortLevel
+	AllowAuto bool
+}
+
+// typedEffortLevels projects the canonical string word lists (EffortLevels /
+// CodexEffortLevels stay []string because many CLI and projection callers use
+// them as plain words) onto the closed DriverEffortLevel enum. Every source id
+// is canonical, so the closed parse never collapses one to Unknown.
+func typedEffortLevels(ids []string) []DriverEffortLevel {
+	out := make([]DriverEffortLevel, len(ids))
+	for i, id := range ids {
+		out[i] = ParseDriverEffortLevel(id)
+	}
+	return out
+}
+
+// modelRunEffortVocabs is the dependency-free per-family effort table for the
+// model.run contract. proto is the wire-vocabulary layer and cannot import
+// agentexec (agentexec imports proto), so this table is the low-level fact the
+// agentexec/builtin DriverDescriptor projects its Vocabulary.EffortLevels and
+// AllowAutoEffort from. Live control-plane and node callers query the built-in
+// descriptor first; ValidModelRunEffort stays as the compatibility predicate
+// and the fallback for families without a descriptor (cursor).
+var modelRunEffortVocabs = map[string]ModelRunEffortVocab{
+	"codex":  {Levels: typedEffortLevels(CodexEffortLevels), AllowAuto: true},
+	"traex":  {Levels: typedEffortLevels(CodexEffortLevels)},
+	"cursor": {Levels: typedEffortLevels(CodexEffortLevels)},
+	"agy":    {Levels: typedEffortLevels(EffortLevels)},
+}
+
+// ModelRunEffortVocabulary returns the effort vocabulary for agent. An unknown
+// or empty agent resolves to the Claude-Code-compatible default (the five
+// EffortLevels plus "auto").
+func ModelRunEffortVocabulary(agent string) ModelRunEffortVocab {
+	if v, ok := modelRunEffortVocabs[agent]; ok {
+		return v
+	}
+	return ModelRunEffortVocab{Levels: typedEffortLevels(EffortLevels), AllowAuto: true}
+}
+
 // ValidModelRunEffort is the node's vocabulary for a local model selection.
+// It is the retained compatibility predicate; new callers resolve the family's
+// DriverDescriptor and call its effort capability query instead.
 func ValidModelRunEffort(agent, effort string) bool {
 	if effort == "" {
 		return true
 	}
-	switch agent {
-	case "codex":
-		return effort == "auto" || slices.Contains(CodexEffortLevels, effort)
-	case "traex", "cursor":
-		return slices.Contains(CodexEffortLevels, effort)
-	case "agy":
-		return slices.Contains(EffortLevels, effort)
-	default:
-		return effort == "auto" || slices.Contains(EffortLevels, effort)
-	}
+	v := ModelRunEffortVocabulary(agent)
+	return (v.AllowAuto && effort == "auto") || slices.Contains(v.Levels, ParseDriverEffortLevel(effort))
 }
 
 // model.run's error codes (rpc.Error.Code), for the manager to say in the user's language.

@@ -143,7 +143,7 @@ func TestUntaggedFixesSideHandoverAndHealthTell(t *testing.T) {
 	t.Run("health_tell_failure_counts_as_in_person", func(t *testing.T) {
 		s, f, st := healthTellService(t)
 		_ = tellHealth(t, s, "failure-ledger", "private note")
-		st.rows[0].CreatedAt = time.Now().Add(-25 * time.Hour)
+		st.Rows[0].CreatedAt = time.Now().Add(-25 * time.Hour)
 		s.healthTell().TellRound(t.Context(), st)
 		if len(f.pushed()) != 1 {
 			t.Fatalf("expected 1 health failure push, got %d", len(f.pushed()))
@@ -163,7 +163,9 @@ func TestUntaggedFixesSideHandoverAndHealthTell(t *testing.T) {
 // settings skip pushing, and the card ledger records 0 "none of the six" entries.
 func TestPersonaSettingsDecisionClassesAndZeroBugs(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
-	ctx := context.Background()
+	e.f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Update setting"})
+	ctx := t.Context()
+	setSettings(t, e.s, func(v *Settings) { v.Main = "other" })
 
 	cases := []struct {
 		key      string
@@ -240,7 +242,7 @@ func TestPersonaSettingsDecisionClassesAndZeroBugs(t *testing.T) {
 		t.Fatalf("standing message grant class = %q, want %q", standingClass, proto.DecisionOutward)
 	}
 
-	// Already-authorized reversible setting with AutoApproveReversibleSettings on sends zero pushes.
+	e.s.originSet(ctx, "server", "conv1", OriginUser, "", "")
 	beforePushes := len(e.f.pushed())
 	e.f.hello.Assistant.AutoApproveReversibleSettings = true
 	revArgs, _ := json.Marshal(map[string]any{"action": "set", "key": "assistant.main_background_folded", "value": true})
@@ -606,41 +608,40 @@ func TestOutboundSettingsApprovalStampsDecisionClass(t *testing.T) {
 	}
 }
 
-// TestMemoryStandingBytesAndExtensionSettingsZeroCategoryZero pins the settings_change
-// regressions (assistant.memory_extension_standing_bytes and extension.<id> writes): both still require
-// owner approval and push to the phone, while recording categories 1 and 2 with 0 settings_change bugs.
+// TestMemoryStandingBytesAndExtensionSettingsZeroCategoryZero pins guided cardless behavior for
+// assistant.memory_extension_standing_bytes while confirming owner-approved settings and extension.<id> writes
+// still push to the phone and record categories 1 and 2 with 0 settings_change bugs.
 func TestMemoryStandingBytesAndExtensionSettingsZeroCategoryZero(t *testing.T) {
-	e := newRouteEnv(t, nil, true)
-	ctx := context.Background()
-
-	// 1. assistant.memory_extension_standing_bytes (4096 -> 16384) via toolPersonaSettings.
-	rawArgs, _ := json.Marshal(map[string]any{
-		"action": "set",
-		"key":    memoryExtensionStandingSettingKey,
-		"value":  16384,
-	})
+	e, ctx := newRouteEnv(t, nil, true), context.Background()
+	e.f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Update memory bytes"})
+	rawArgs, _ := json.Marshal(map[string]any{"action": "set", "key": memoryExtensionStandingSettingKey, "value": 16384})
+	res := e.s.toolPersonaSettings(ctx, ToolCall{MachineID: "server", SessionID: "conv1"}, rawArgs)
+	if got := e.s.settings(ctx).MemoryExtensionStandingBytes; res.IsError || len(e.s.pendingQuestions()) != 0 || got == nil || *got != 16384 {
+		t.Fatalf("memory standing bytes guided write failed: %+v (pending=%d got=%v)", res, len(e.s.pendingQuestions()), got)
+	}
+	leaderArgs, _ := json.Marshal(map[string]any{"action": "set", "key": "assistant.leader_acceptance_prompt", "value": "Check every criterion."})
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = e.s.toolPersonaSettings(callCtx, ToolCall{MachineID: "server", SessionID: "conv1"}, rawArgs)
+		_ = e.s.toolPersonaSettings(callCtx, ToolCall{MachineID: "server", SessionID: "conv1"}, leaderArgs)
 	}()
-	var memIX proto.Interaction
-	waitFor(t, "memory standing bytes card pushed", func() bool {
+	var leaderIX proto.Interaction
+	waitFor(t, "leaders card pushed", func() bool {
 		for _, q := range e.s.pendingQuestions() {
 			if q.ToolName == "persona_settings" && e.pushesOf(q.ID) == 1 {
-				memIX = q
+				leaderIX = q
 				return true
 			}
 		}
 		return false
 	})
-	if memIX.DecisionClass != proto.DecisionDirection {
-		t.Fatalf("memory standing bytes DecisionClass = %q, want %q", memIX.DecisionClass, proto.DecisionDirection)
+	if leaderIX.DecisionClass != proto.DecisionDirection {
+		t.Fatalf("leaders DecisionClass = %q, want %q", leaderIX.DecisionClass, proto.DecisionDirection)
 	}
 	allow := false
-	if err := e.s.resolve(memIX.ID, proto.Resolution{Allow: &allow}); err != nil {
+	if err := e.s.resolve(leaderIX.ID, proto.Resolution{Allow: &allow}); err != nil {
 		t.Fatal(err)
 	}
 	<-done

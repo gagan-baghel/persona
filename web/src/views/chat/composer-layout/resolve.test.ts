@@ -4,7 +4,7 @@ import {
   uIPlacementEntryVariantID, uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision,
   uIPlacementScope, uIPlacementSlotID, type UIPlacementBucket, type UIPlacementEntry,
 } from "../../../lib/ui-placements-wire";
-import { COMPOSER_ACTIONS_REGION } from "../composer-actions-placements";
+import { COMPOSER_ACTIONS_ENTRY_IDS, COMPOSER_ACTIONS_REGION } from "../composer-actions-placements";
 import { COMPOSER_STATUS_BAR_REGION } from "../composer-status-bar-placements";
 import { resolveComposerLayout, type ComposerEntry } from "./resolve";
 
@@ -50,6 +50,25 @@ describe("ComposerLayoutPlan", () => {
     },
   );
 
+  it.each(["compact", "regular"] as const)("appends the hidden follow-up control without shifting partial %s layouts", (factor) => {
+    const followUp = { ...entry("follow-up-mode"), visibility: "hidden" as const };
+    expect(COMPOSER_ACTIONS_ENTRY_IDS.at(-1)).toBe(followUp.id);
+    for (const scene of ["agent", "assistant", "standalone"] as const) {
+      for (const saved of [[], ["model"], ["permission-mode", "model"], ["model", "open-attachments", "context-meter"]]) {
+        const project = (entries: UIPlacementEntry[]) => resolveComposerLayout({
+          ...snapshot(false, false),
+          effective: [{ scope: uIPlacementScope(`web:${factor}`), region_id: COMPOSER_ACTIONS_REGION, entries }],
+        }, factor, scene);
+        const entries = saved.map(entry);
+        const original = project(entries);
+        expect(project([...entries, followUp])).toEqual(original);
+        if (saved.length < 2) {
+          expect(names(original.inComposer)).toEqual(["open-attachments", "model", "module/voice/dictation", "permission-mode"]);
+        }
+      }
+    }
+  });
+
   it("uses the scoped effective interleaving, retains hidden slots and ignores missing Web bindings", () => {
     const source = snapshot(true, true);
     const bottom = uIPlacementSlotID("bottom-bar");
@@ -69,7 +88,10 @@ describe("ComposerLayoutPlan", () => {
     expect(names(plan.inComposer).filter((name) => name.startsWith("status-") || name === "context-meter")).toEqual(["status-source", "context-meter"]);
     expect(plan.variants["core/composer.context-meter"]).toBe("ring");
     expect(names(plan.overflow)).toContain("status-quota");
-    expect(plan.hidden).toMatchObject([{ id: "core/composer.status-workspace", slot: inside }]);
+    expect(plan.hidden).toMatchObject([
+      { id: "core/composer.status-workspace", slot: inside },
+      { id: "core/composer.follow-up-mode", slot: inside },
+    ]);
     expect(names(resolveComposerLayout(source, "regular", "standalone").inComposer)).toEqual(expect.arrayContaining(["model", "permission-mode"]));
     expect(names(resolveComposerLayout(source, "compact").bottomBar)).toEqual(["status-workspace", "context-meter", "status-source", "status-quota"]);
   });

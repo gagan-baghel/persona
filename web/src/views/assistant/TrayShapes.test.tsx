@@ -11,10 +11,11 @@ import { type AssistantEntries, type NeedsYouItem } from "../../lib/assistant-en
 import { trayTaskRoots } from "../../lib/parked-task-roots";
 import type { TodoStatus } from "../../lib/todos";
 import { loadPages } from "../../lib/lazy-page";
+import { applyLeadersEvent, resetDirectionNames } from "../../lib/direction-names";
 import { writeVerifyDrawer } from "../../lib/labs";
 import { refreshTodos, reset } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
-import { AssistantTrayContents } from "./AssistantTrayContents";
+import { AssistantTrayContents } from "../shell/overlays/AssistantTrayContents";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => loadPages(), 60_000);
@@ -51,6 +52,7 @@ describe("tray row and fold shapes (#24596)", () => {
     act(() => root.unmount());
     host.remove();
     localStorage.clear();
+    resetDirectionNames();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -181,7 +183,8 @@ describe("tray row and fold shapes (#24596)", () => {
     await renderTray("verify", entriesWith({ verify }));
     expect(host.querySelector("select")).toBeNull();
     const picks = [...host.querySelectorAll<HTMLButtonElement>("[data-verify-pick]")];
-    expect(picks.map((p) => p.textContent)).toEqual(["Check result 1", "Check result 2", "Check result 3"]);
+    expect(picks.map((p) => p.querySelector(".truncate")?.textContent)).toEqual(["Check result 1", "Check result 2", "Check result 3"]);
+    expect(picks.map((p) => p.textContent)).toEqual([1, 2, 3].map((n) => `Check result ${n}${t("assistant-tasks.review_user_check")}`));
     expect(picks[0].getAttribute("aria-checked")).toBe("true");
     expect(host.querySelector("[data-verify-picker]")?.getAttribute("role")).toBe("radiogroup");
     const headerButtons = [...host.querySelectorAll("[data-tray-header] button")].map((b) => b.textContent?.trim());
@@ -191,5 +194,58 @@ describe("tray row and fold shapes (#24596)", () => {
     // picking another task switches the drawer to it
     await act(async () => picks[1].click());
     expect(host.querySelector<HTMLButtonElement>("[data-verify-pick='task:v2']")?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps direction provenance and the pending-verification kicker in the verify drawer picker and header (#32441)", async () => {
+    await act(async () => {
+      applyLeadersEvent([{ id: "dir-release", name: "Release Pipeline" }]);
+    });
+    const verifyTodos = [
+      makeTodo({
+        id: "own", title: "Own check", origin: "main",
+        supervision: { supervisor: "main", state: "user_check" as const, reviews: [{ verdict: "accepted" as const, at, note: "Round own" }] },
+      }),
+      makeTodo({
+        id: "direction", title: "Direction check", origin: "dir-release",
+        effective_direction_id: "dir-release", effective_direction_name: "Release Pipeline",
+        supervision: { supervisor: "dir-release", state: "user_check" as const, reviews: [{ verdict: "accepted" as const, at, note: "Round direction" }] },
+      }),
+      makeTodo({
+        id: "inherited", title: "Inherited check", origin: "main",
+        effective_direction_id: "dir-release", effective_direction_name: "Release Pipeline",
+        supervision: { supervisor: "main", state: "user_check" as const, reviews: [{ verdict: "accepted" as const, at, note: "Round inherited" }] },
+      }),
+    ];
+    await serveTodos(verifyTodos);
+    const verify: AssistantEntries["verify"] = verifyTodos.map((todo) => needsTask(todo, "done"));
+    await renderTray("verify", entriesWith({ verify }));
+
+    // the plain list labels the other direction's row and shows its pending-verification kicker
+    expect(host.querySelector('[data-task-source="dir-release"]')).not.toBeNull();
+    expect(host.textContent).toContain(t("assistant-tasks.review_user_check"));
+
+    act(() => { writeVerifyDrawer(true); });
+    await renderTray("verify", entriesWith({ verify }));
+    const picks = [...host.querySelectorAll<HTMLButtonElement>("[data-verify-pick]")];
+    expect(picks).toHaveLength(3);
+    // this conversation's own task: no provenance badge
+    expect(picks[0].querySelector("[data-task-source]")).toBeNull();
+    expect(picks[0].querySelector("[data-needs-direction]")).toBeNull();
+    expect(picks[0].textContent).toContain(t("assistant-tasks.review_user_check"));
+    // the direction's task: the same source badge and trailing kicker as the list
+    expect(picks[1].querySelector("[data-task-source]")?.getAttribute("data-task-source")).toBe("dir-release");
+    expect(picks[1].querySelector("[data-task-source]")?.textContent).toBe(t("assistant-tasks.source_from", { name: "Release Pip…" }));
+    expect(picks[1].textContent).toContain(t("assistant-tasks.review_user_check"));
+    // an inherited direction with no other source conversation: the direction pill, as the list draws it
+    expect(picks[2].querySelector("[data-needs-direction]")?.getAttribute("data-needs-direction")).toBe("dir-release");
+    expect(picks[2].querySelector("[data-needs-direction]")?.textContent).toBe("Release Pip…");
+    expect(picks[2].textContent).toContain(t("assistant-tasks.review_user_check"));
+
+    // the drawer's own header keeps the direction badge when the selected task is drawn
+    await act(async () => { picks[1].click(); await import("./VerifyDrawer"); });
+    await expect.poll(() => host.querySelector("[data-verify-drawer-head]")).not.toBeNull();
+    const head = host.querySelector("[data-verify-drawer-head]")!;
+    expect(head.querySelector("h3")?.textContent).toBe("Direction check");
+    expect(head.querySelector("[data-task-source]")?.getAttribute("data-task-source")).toBe("dir-release");
   });
 });

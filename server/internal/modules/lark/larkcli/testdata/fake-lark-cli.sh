@@ -85,7 +85,7 @@ case "${1:-}" in
     if [ "${2:-}" = "list" ]; then
       cat <<'JSON'
 [
-  {"name":"example","appId":"cli_example","brand":"feishu","user":"Example User","tokenStatus":"valid"},
+  {"name":"example","appId":"cli_example","brand":"feishu","user":"Example User","tokenStatus":"valid","active":true},
   {"name":"other","appId":"cli_other","brand":"lark","user":"","tokenStatus":"signed_out"},
   {"name":"persona","appId":"cli_example","brand":"feishu","user":"Example User","tokenStatus":"valid"}
 ]

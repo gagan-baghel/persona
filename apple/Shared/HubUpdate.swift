@@ -163,6 +163,11 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
             case category, severity, code, affected, nextStep = "next_step"
         }
 
+        /// Whether this check flags the device currently initiating the upgrade (`initiating_client`).
+        var affectsInitiatingClient: Bool {
+            affected.contains("initiating_client")
+        }
+
         init(category: String, severity: String, code: String, affected: [String] = [], nextStep: String) {
             self.category = category
             self.severity = severity
@@ -277,6 +282,11 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
         var checks: [UpgradeCheck]
         var attempt: UpgradeAttempt?
 
+        /// Whether any upgrade check flags the device currently initiating the upgrade (`initiating_client`).
+        var affectsInitiatingClient: Bool {
+            checks.contains(where: \.affectsInitiatingClient)
+        }
+
         enum CodingKeys: String, CodingKey {
             case epoch, revision, candidateID = "candidate_id", risk
             case newlyIncompatibleCount = "newly_incompatible_count"
@@ -354,13 +364,22 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
     var working: Bool {
         ["resolving", "building", "applying_backup", "backing_up", "downloading", "waiting_idle", "installing", "restarting", "confirming"].contains(state)
     }
-    /// Hard blocks forbid installation completely (no skip or confirmation override).
+    /// A hard block, recovery lock, or unrecognized future risk value forbids installation and can never be confirmed away.
     var isHardBlocked: Bool {
-        upgrade?.risk == .hardBlock || upgrade?.attempt?.phase == "recovery_blocked"
+        if upgrade?.attempt?.phase == "recovery_blocked" { return true }
+        switch upgrade?.risk {
+        case .hardBlock: return true
+        case .unknown(let raw): return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .clientCompatWarning, nil: return false
+        }
     }
     /// Client compatibility warning pauses automatic installation and requires explicit manual confirmation.
     var hasClientCompatWarning: Bool {
         !isHardBlocked && upgrade?.risk == .clientCompatWarning
+    }
+    /// Whether upgrading the Hub will disconnect the device currently initiating the upgrade (`initiating_client`).
+    var affectsInitiatingClient: Bool {
+        upgrade?.affectsInitiatingClient == true
     }
     /// A newer release the user could install now.
     var installable: Bool { canUpdate && !isHardBlocked && latest?.newer == true }
@@ -396,6 +415,10 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
            prevUpgrade.previouslyIncompatibleCount == nextUpgrade.previouslyIncompatibleCount {
             if nextUpgrade.affectedClients.isEmpty && !prevUpgrade.affectedClients.isEmpty {
                 nextUpgrade.affectedClients = prevUpgrade.affectedClients
+                merged.upgrade = nextUpgrade
+            }
+            if nextUpgrade.checks.isEmpty && !prevUpgrade.checks.isEmpty {
+                nextUpgrade.checks = prevUpgrade.checks
                 merged.upgrade = nextUpgrade
             }
             if merged.confirmClientCompat == nil, nextUpgrade.risk == .clientCompatWarning {
@@ -551,6 +574,9 @@ nonisolated enum HubNotice: Equatable, Sendable {
     case updating(String) // what it is doing
     case rolledBack(String, build: Int64) // why, until dismissed
     case autoOn // tell once that it updates itself
+    case upgradeBlocked(version: String, build: Int64)
+    case clientCompatPaused(version: String, build: Int64, count: Int)
+    case clientCompatWarning(version: String, build: Int64, count: Int)
     case available(version: String, build: Int64)
     case newImage(version: String) // a Docker hub: the user pulls it
 
@@ -559,6 +585,9 @@ nonisolated enum HubNotice: Equatable, Sendable {
         switch self {
         case .hubTooOld: "hubTooOld"
         case .rolledBack(_, let build): "rolledBack:\(build)"
+        case .upgradeBlocked(let version, let build): "upgradeBlocked:\(version):\(build)"
+        case .clientCompatPaused(let version, let build, let count): "clientCompatPaused:\(version):\(build):\(count)"
+        case .clientCompatWarning(let version, let build, let count): "clientCompatWarning:\(version):\(build):\(count)"
         case .available(_, let build): "build:\(build)"
         case .newImage(let version): "image:" + version
         case .appTooOld, .updating, .autoOn: nil
@@ -568,6 +597,13 @@ nonisolated enum HubNotice: Equatable, Sendable {
     /// `dismissed`: the `dismissKey`s of the lines the user closed.
     static func of(_ status: HubUpdateStatus?, compat: HubCompat, dismissed: [String]) -> HubNotice? {
         candidates(status, compat: compat).first { n in n.dismissKey.map { !dismissed.contains($0) } ?? true }
+    }
+
+    private static func clientCompatCount(_ upgrade: HubUpdateStatus.Upgrade?) -> Int {
+        guard let upgrade else { return 0 }
+        if upgrade.newlyIncompatibleCount > 0 { return upgrade.newlyIncompatibleCount }
+        if upgrade.previouslyIncompatibleCount > 0 { return upgrade.previouslyIncompatibleCount }
+        return upgrade.affectedClients.count
     }
 
     private static func candidates(_ status: HubUpdateStatus?, compat: HubCompat) -> [HubNotice] {
@@ -585,8 +621,19 @@ nonisolated enum HubNotice: Equatable, Sendable {
         if let l = s.latest, l.newer {
             if s.channel == "docker" {
                 out.append(.newImage(version: l.version))
-            } else if s.installable, !s.auto || l.held != nil || s.hasClientCompatWarning, !l.bad { // held or client compat warning: auto-update paused
-                out.append(.available(version: l.version, build: l.build))
+            } else if !l.bad {
+                if s.isHardBlocked {
+                    out.append(.upgradeBlocked(version: l.version, build: l.build))
+                } else if s.installable, s.hasClientCompatWarning {
+                    let count = clientCompatCount(s.upgrade)
+                    if s.auto {
+                        out.append(.clientCompatPaused(version: l.version, build: l.build, count: count))
+                    } else {
+                        out.append(.clientCompatWarning(version: l.version, build: l.build, count: count))
+                    }
+                } else if s.installable, !s.auto || l.held != nil { // held: auto-update will not install it by itself
+                    out.append(.available(version: l.version, build: l.build))
+                }
             }
         }
         return out
@@ -612,9 +659,29 @@ extension APIClient {
 
     func hubUpdate() async throws -> HubUpdateStatus { try await get("/api/v1/hub/update") }
 
+    private nonisolated struct PendingHubCheck: Decodable {
+        var checkId: String?
+        enum CodingKeys: String, CodingKey { case checkId = "check_id" }
+    }
+
     func checkHubUpdate(preview: Bool = false) async throws -> HubUpdateStatus {
-        let data = try await request("POST", "/api/v1/hub/update/check", body: preview ? ["preview": true] : nil)
-        return try JSON.decoder.decode(HubUpdateStatus.self, from: data)
+        let path = "/api/v1/hub/update/check"
+        var data = try await request("POST", path, query: ["async": "1"], body: preview ? ["preview": true] : nil)
+        // Older hubs ignore the opt-in and reply with the final status.
+        guard let id = try JSON.decoder.decode(PendingHubCheck.self, from: data).checkId else {
+            return try JSON.decoder.decode(HubUpdateStatus.self, from: data)
+        }
+        guard id.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil else { throw URLError(.cannotParseResponse) }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(13 * 60)
+        while clock.now < deadline {
+            try await Task.sleep(for: .seconds(2))
+            data = try await request("GET", "\(path)/\(id)")
+            let pending = try JSON.decoder.decode(PendingHubCheck.self, from: data).checkId
+            if pending == nil { return try JSON.decoder.decode(HubUpdateStatus.self, from: data) }
+            guard pending == id else { throw URLError(.cannotParseResponse) }
+        }
+        throw URLError(.timedOut)
     }
 
     /// Starts the update; `now` skips waiting for idle (the second confirmation's Update Now),

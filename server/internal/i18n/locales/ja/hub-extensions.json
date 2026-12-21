@@ -3,5 +3,8 @@
   "list_separator": "、",
   "no_program": "{platform} 用のプログラムがありません",
   "module_program_off": "Persona の {name} プログラムは起動しません：所属するモジュールが modules 設定でオフになっています",
-  "socket_path_too_long": "ソケットのパス {path} は {length} バイトですが、このシステムの Unix ソケットは最大 {max} バイトです：Persona のデータディレクトリかこのアシスタントのディレクトリを短いパスへ移してください"
+  "socket_path_too_long": "ソケットのパス {path} は {length} バイトですが、このシステムの Unix ソケットは最大 {max} バイトです：Persona のデータディレクトリかこのアシスタントのディレクトリを短いパスへ移してください",
+  "machines_exec_confirm": "拡張機能「{extension}」（{id}）が「{machine}」（{machine_id}）で実行しようとしています：{command}",
+  "machines_exec_cwd": "フォルダ：{cwd}",
+  "machines_exec_reason": "理由：{reason}"
 }

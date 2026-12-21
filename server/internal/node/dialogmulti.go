@@ -102,7 +102,7 @@ func (n *Node) dialogMulti(ctx context.Context, id, rev string, want []string, t
 	if err := n.switchingRefusal(id); err != nil { // a launcher switch, maybe on the last connection's Node
 		return err
 	}
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	pane, err := n.paneFor(ctx, id)
 	if err != nil {
 		return err

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -28,6 +28,9 @@ func (c *Component) AgyProfiles(ctx context.Context, machine string) assistantwi
 }
 
 func (c *Component) LimitFallbackOrder(ctx context.Context, current ConversationExecution, configured []string, isQuota, auto bool, limit int, launchers func(context.Context) ([]proto.Launcher, error)) []string {
+	stored := c.StoredLaunchers(ctx)
+	managed := managedLaunchersOf(stored)
+	configured = fallback.ExpandLimitSuffix(managed, current.Launcher, configured)
 	if proto.IsAgyAccountLauncher(current.Launcher) {
 		profiles := c.AgyProfiles(ctx, current.Machine)
 		if profiles.PoolMode == "" || !auto || current.Launcher != "agy" || slices.ContainsFunc(profiles.Profiles, func(profile assistantwire.AgyProfileView) bool {
@@ -43,7 +46,26 @@ func (c *Component) LimitFallbackOrder(ctx context.Context, current Conversation
 	available = slices.DeleteFunc(slices.Clone(available), func(launcher proto.Launcher) bool {
 		return strings.HasPrefix(launcher.Name, "agy@")
 	})
-	return autonomy.LimitFallbackOrder(available, current.Launcher, limit)
+	autoOrder := fallback.LimitFallbackOrder(available, current.Launcher, limit)
+	chainSuffix, chainEarlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
+	if len(chainSuffix) == 0 && len(chainEarlier) == 0 {
+		return autoOrder
+	}
+	var out []string
+	for _, ln := range chainSuffix {
+		if slices.ContainsFunc(available, func(l proto.Launcher) bool { return l.Name == ln }) && !slices.Contains(out, ln) {
+			out = append(out, ln)
+		}
+	}
+	for _, ln := range autoOrder {
+		if !slices.Contains(chainEarlier, ln) && !slices.Contains(out, ln) {
+			out = append(out, ln)
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func (c *Component) agyLimitFallbackOrder(ctx context.Context, current ConversationExecution, profiles assistantwire.AgyProfiles, configured []string, isQuota bool) []string {
@@ -84,30 +106,108 @@ func (c *Component) agyLimitFallbackOrder(ctx context.Context, current Conversat
 	return append(eligible, other...)
 }
 
-func (c *Component) LimitFallbackStillAllowed(ctx context.Context, target string) bool {
+// LimitFallbackStillAllowed rechecks the saved choice without substituting a
+// newly eligible account. An unavailable profile list leaves the switch queued.
+func (c *Component) LimitFallbackStillAllowed(ctx context.Context, current, target ConversationExecution, row proto.Session) (allowed, known bool) {
+	if target.Machine != current.Machine {
+		return false, true
+	}
 	settings := c.host.Settings(ctx)
-	return settings.automaticLimitFallbacks || slices.Contains(CleanLimitFallbacks(settings.limitFallbacks), target)
-}
-
-func (c *Component) AgyFallbackStillAllowed(ctx context.Context, machine, target string, row proto.Session) (allowed, known bool) {
-	mode := c.AgyProfiles(ctx, machine).PoolMode
-	if mode == "" {
+	rawConfigured := CleanLimitFallbacks(settings.limitFallbacks)
+	if !settings.automaticLimitFallbacks && len(rawConfigured) == 0 {
+		if !proto.IsAgyAccountLauncher(current.Launcher) || !proto.IsAgyAccountLauncher(target.Launcher) {
+			return false, true
+		}
+	}
+	stored := c.StoredLaunchers(ctx)
+	managed := managedLaunchersOf(stored)
+	configured := fallback.ExpandLimitSuffix(managed, current.Launcher, rawConfigured)
+	if !proto.IsAgyAccountLauncher(current.Launcher) || !proto.IsAgyAccountLauncher(target.Launcher) {
+		if settings.automaticLimitFallbacks {
+			_, earlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
+			return !slices.Contains(earlier, target.Launcher), true
+		}
+		return slices.Contains(configured, target.Launcher), true
+	}
+	profiles := c.AgyProfiles(ctx, current.Machine)
+	if profiles.PoolMode == "" {
 		return false, false
 	}
-	if mode.CrossAccount() && c.host.LimitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit {
-		return true, true
-	}
-	return slices.Contains(CleanLimitFallbacks(c.host.Settings(ctx).limitFallbacks), target), true
+	quota := c.host.LimitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit
+	return slices.Contains(c.agyLimitFallbackOrder(ctx, current, profiles, configured, quota), target.Launcher), true
 }
+
+// FallbackHasLauncher reports whether name is a managed kind: "fallback" provider expanding to at least
+// one concrete launcher present in ls.
+func (c *Component) FallbackHasLauncher(ctx context.Context, name string, ls []proto.Launcher) bool {
+	stored := c.StoredLaunchers(ctx)
+	if !slices.ContainsFunc(stored, func(l StoredLauncher) bool { return l.Name == name && l.Kind == proto.KindFallback }) {
+		return false
+	}
+	for _, ln := range fallback.ExpandLauncherNames(managedLaunchersOf(stored), []string{name}) {
+		if slices.ContainsFunc(ls, func(l proto.Launcher) bool { return l.Name == ln }) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Component) activeFallbackSplit(ctx context.Context, stored []StoredLauncher, managed []proto.ManagedLauncher, currentLauncher string) (suffix, earlier []string) {
+	for _, pid := range []string{PurposeMain, "assistant"} {
+		b, err := c.ResolveModel(ctx, pid)
+		if err != nil {
+			continue
+		}
+		name, ok := strings.CutPrefix(b.Provider, "launcher.")
+		if !ok || !slices.ContainsFunc(stored, func(l StoredLauncher) bool { return l.Name == name && l.Kind == proto.KindFallback }) {
+			continue
+		}
+		s, e := fallback.ChainSplit(managed, name, currentLauncher)
+		for _, ln := range s {
+			if !slices.Contains(suffix, ln) {
+				suffix = append(suffix, ln)
+			}
+		}
+		for _, ln := range e {
+			if !slices.Contains(earlier, ln) {
+				earlier = append(earlier, ln)
+			}
+		}
+	}
+	return suffix, earlier
+}
+
+// agyLowWaterUsed is the used share, in percent, at which an Antigravity account counts as running low: 10% or less
+// of a window that applies to the model is left. Pace headroom alone cannot tell such an account from a healthy one
+// that is merely ahead of its pace (both have H = 0), so a low account could win on fewer active sessions or a higher
+// priority and take a long task it cannot finish.
+const agyLowWaterUsed = 90.0
 
 type agyAccountRank struct {
 	launcher string
 	headroom candidateHeadroom
+	// low: the account's reading says it runs low (agyLowWater); used is that reading's most-used window.
+	low      bool
+	used     float64
 	active   int
 	priority int
 }
 
+// compareAgyAccounts orders the accounts a cross-account pool may pick: accounts that are not running low first
+// (known headroom, then unknown), and low accounts last, the one with the most left first. A low account stays
+// eligible: when every account runs low the pool still picks the best of them.
 func compareAgyAccounts(a, b agyAccountRank) int {
+	if a.low != b.low {
+		if b.low {
+			return -1
+		}
+		return 1
+	}
+	if a.low {
+		if c := cmp.Compare(a.used, b.used); c != 0 {
+			return c
+		}
+	}
 	if a.headroom.Known != b.headroom.Known {
 		if a.headroom.Known {
 			return -1
@@ -115,6 +215,37 @@ func compareAgyAccounts(a, b agyAccountRank) int {
 		return 1
 	}
 	return cmp.Or(cmp.Compare(b.headroom.H, a.headroom.H), cmp.Compare(a.active, b.active), cmp.Compare(a.priority, b.priority))
+}
+
+// agyLowWater reports whether one launcher's machine-local Antigravity readings run low for model at now, and the
+// used percent that says so. For every fresh account it takes the most-used window that applies to model (its model
+// group's 5-hour or weekly window) and is still current; the launcher runs low when each such account is at
+// agyLowWaterUsed or more. A stale reading, or a window already past its reset, says nothing.
+func agyLowWater(accounts []proto.UsageAccount, model string, now time.Time) (used float64, low bool) {
+	read := false
+	for _, a := range accounts {
+		if canonicalHeadroomProvider(a.Provider) != "antigravity" || accountStale(a, now) {
+			continue
+		}
+		most, ok := 0.0, false
+		for _, w := range a.Windows {
+			if !accountWindowForModel(a, w, model) {
+				continue
+			}
+			if _, _, current := windowHeadroomFor(w, now, CandidatePolicyPace); !current {
+				continue
+			}
+			most, ok = max(most, w.UsedPercent), true
+		}
+		if !ok {
+			continue
+		}
+		if !read || most < used {
+			used = most
+		}
+		read = true
+	}
+	return used, read && used >= agyLowWaterUsed
 }
 
 func (c *Component) RankAgyAccounts(ctx context.Context, machine, model string, profiles assistantwire.AgyProfiles, allowed []string) []string {
@@ -134,11 +265,14 @@ func (c *Component) RankAgyAccounts(ctx context.Context, machine, model string, 
 		name := profile.Launcher
 		priority := slices.Index(allowed, name)
 		if !proto.IsAgyAccountLauncher(name) || priority < 0 ||
-			profile.Enabled == nil || !*profile.Enabled || profile.SignedIn == nil || !*profile.SignedIn || profile.DuplicateOf != "" {
+			profile.Enabled != proto.BoolTrue || profile.SignedIn != proto.BoolTrue || profile.DuplicateOf != "" {
 			continue
 		}
 		target := proto.Launcher{Name: name, Agent: "agy", QuotaScope: proto.AgyAccountScope(name, "")}
 		if _, bad := c.CandidateLauncherHealth(ctx, machine, name, target.QuotaScope); bad {
+			continue
+		}
+		if _, cooling := c.AgyRunCooling(machine, name, model, now); cooling {
 			continue
 		}
 		if model != "" {
@@ -161,7 +295,8 @@ func (c *Component) RankAgyAccounts(ctx context.Context, machine, model string, 
 		if !headroom.exhaustedUntil.IsZero() {
 			continue
 		}
-		ranked = append(ranked, agyAccountRank{name, headroom, active[name], priority})
+		used, low := agyLowWater(local, model, now)
+		ranked = append(ranked, agyAccountRank{launcher: name, headroom: headroom, low: low, used: used, active: active[name], priority: priority})
 	}
 	slices.SortFunc(ranked, compareAgyAccounts)
 	out := make([]string, 0, len(ranked))

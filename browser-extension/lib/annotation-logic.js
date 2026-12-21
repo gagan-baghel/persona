@@ -301,8 +301,8 @@
    * break the popup "Select an element" CTA or the picker shortcut.
    * Returns { allowed, reason } with reason "disabled" | "url-blocked" | null.
    */
-  function annotationGate({ annotateEnabled = true, urlAllowed = true } = {}) {
-    if (annotateEnabled === false) return { allowed: false, reason: "disabled" };
+  function annotationGate({ annotateEnabled, urlAllowed } = {}) {
+    if (annotateEnabled !== true) return { allowed: false, reason: "disabled" };
     if (!urlAllowed) return { allowed: false, reason: "url-blocked" };
     return { allowed: true, reason: null };
   }

@@ -54,8 +54,8 @@ func startedID(f *fakeHerdr) string {
 }
 
 func writeUserLine(t *testing.T, home, cwd, id, text string) {
-	writeTranscript(t, home, cwd, id, time.Now(),
-		`{"type":"user","timestamp":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","cwd":"`+cwd+`","message":{"role":"user","content":"`+text+`"}}`)
+	writeTranscript(t, home, cwd, id, time.Now(), jsonString(t, map[string]any{"type": "user", "timestamp": time.Now().UTC(),
+		"cwd": cwd, "message": map[string]string{"role": "user", "content": text}}))
 }
 
 // updatedScreen is a fresh Claude that updated itself on start and shows the auto mode notice above its empty box

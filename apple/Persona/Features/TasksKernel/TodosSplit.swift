@@ -1,12 +1,12 @@
 #if os(iOS)
 import Observation
 
-/// On supported hubs the Task Kernel is on by default (#25201). When the hub announces its contracts, Tasks replaces
-/// To-dos in navigation and Personal To-dos joins once its module loads, using the same page keys as the web.
-/// The calendar can still open Personal To-dos setup (`PersonalTodosStartingView`) while it is unavailable; an item link
-/// opens on Tasks then (#26743).
+/// Core Tasks is GA on iOS (#31885): on supporting hubs, Tasks replaces To-dos in navigation and Personal To-dos joins
+/// once `module.personal-todos` loads on the selected assistant, using the same page keys as the web.
+/// While Personal To-dos is off, item links route single-home to Core Tasks; explicit calendar links can still open
+/// Personal To-dos setup (`PersonalTodosStartingView`).
 enum TodosSplit {
-    /// The live roster reflects Labs updates without waiting for the hub's next hello.
+    /// The live roster reflects manager capability updates without waiting for the hub's next hello.
     nonisolated static func isOn(features: Set<String>, assistant: HubManager? = nil) -> Bool {
         assistant.map { $0.tasksContracts == true } ?? features.contains("tasks_contracts_v1")
     }
@@ -14,6 +14,9 @@ enum TodosSplit {
     nonisolated static func hasPersonalTodos(
         features: Set<String>, assistant: HubManager? = nil, isDefaultAssistant: Bool = true
     ) -> Bool {
+        if let assistant, !assistant.online {
+            return false
+        }
         if let flags = assistant?.moduleFeatures, flags.contains("modules") {
             return flags.contains("module.personal-todos")
         }
@@ -51,18 +54,23 @@ enum TodosSplit {
 @MainActor @Observable final class TodosSurfaceRequest {
     static let shared = TodosSurfaceRequest()
     var surface: TasksKernelSurface = .core
+    /// Whether an unavailable Personal To-dos side should show module setup (explicit calendar request) instead of
+    /// collapsing single-home to Core Tasks.
+    var allowsPersonalSetup = false
     /// A to-do to open on `surface`'s side, taken by the place when it pushes it.
     var detail: String?
 
     /// The entry for `surface` was tapped: the place, open or opening, shows that side.
     func open(_ surface: TasksKernelSurface, then run: () -> Void) {
         self.surface = surface
+        allowsPersonalSetup = false
         run()
     }
 
     /// One to-do, on the side it belongs to (`side(of:personalTodosOn:)`).
     func open(todo id: String, personalTodosOn: Bool, then run: () -> Void) {
         surface = Self.side(of: TodoStore.shared.todo(id: id), personalTodosOn: personalTodosOn)
+        allowsPersonalSetup = false
         detail = id
         run()
     }
@@ -70,6 +78,7 @@ enum TodosSplit {
     /// Personal To-dos' calendar: the Overview's calendar card, the To-dos widgets.
     func openCalendar(then run: () -> Void) {
         surface = .personal
+        allowsPersonalSetup = true
         StoredValue(wrappedValue: TodosViewMode.list, "todos.view").wrappedValue = .calendar
         run()
     }

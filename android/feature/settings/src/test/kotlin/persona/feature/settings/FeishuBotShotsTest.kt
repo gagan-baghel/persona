@@ -52,9 +52,45 @@ class FeishuBotShotsTest {
     private var dark by mutableStateOf(false)
     private fun out(): File = File(System.getProperty("persona.shots") ?: "build/feishu-bot-shots").also { it.mkdirs() }
 
-    private class Bot(val status: FeishuBotStatus, override val sync: LarkSyncSettings? = null, override val groupAccess: FeishuGroupAccessSettings? = null) : FeishuBotSettings {
+    private class Bot(
+        var status: FeishuBotStatus,
+        override val sync: LarkSyncSettings? = null,
+        override val groupAccess: FeishuGroupAccessSettings? = null,
+        var onSwitchTokenSource: ((provider: String, appId: String?, domain: String?) -> FeishuBotStatus)? = null,
+        var onTestTokenSource: (() -> FeishuBotStatus)? = null,
+    ) : FeishuBotSettings {
+        val updates = mutableListOf<FeishuBotUpdate>()
+        val switchCalls = mutableListOf<Triple<String, String?, String?>>()
+        var testCalls = 0
         override suspend fun status() = status
-        override suspend fun update(update: FeishuBotUpdate) = status
+        override suspend fun update(update: FeishuBotUpdate): FeishuBotStatus {
+            updates += update
+            if (!update.appSecret.isNullOrEmpty()) {
+                status = status.copy(
+                    appId = update.appId ?: status.appId,
+                    domain = update.domain ?: status.domain,
+                    hasSecret = true,
+                    configured = if (status.configured != null) true else null,
+                    secretStored = if (status.secretStored != null) true else null,
+                    tokenSource = if (status.tokenSource != null) FeishuTokenSource.Secret else null,
+                    tokenProvider = null,
+                    tokenProviderName = null,
+                )
+            }
+            return status
+        }
+        override suspend fun setTokenSource(provider: String, appId: String?, domain: String?): FeishuBotStatus {
+            switchCalls += Triple(provider, appId, domain)
+            val next = onSwitchTokenSource?.invoke(provider, appId, domain) ?: status
+            status = next
+            return next
+        }
+        override suspend fun testTokenSource(): FeishuBotStatus {
+            testCalls++
+            val next = onTestTokenSource?.invoke() ?: status
+            status = next
+            return next
+        }
     }
 
     /**

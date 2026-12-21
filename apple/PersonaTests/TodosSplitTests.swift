@@ -41,11 +41,15 @@ struct TodosSplitTests {
         let disabled = try JSONDecoder().decode(HubManager.self, from: Data(
             #"{"id":"assistant","online":true,"module_features":["modules"]}"#.utf8
         ))
+        let offline = try JSONDecoder().decode(HubManager.self, from: Data(
+            #"{"id":"assistant","online":false,"tasks_contracts_v1":true}"#.utf8
+        ))
         let staleHello: Set<String> = ["tasks_contracts_v1", "modules", "module.personal-todos"]
         #expect(TodosSplit.isOn(features: [], assistant: enabled))
         #expect(TodosSplit.hasPersonalTodos(features: [], assistant: enabled))
         #expect(!TodosSplit.isOn(features: staleHello, assistant: disabled))
         #expect(!TodosSplit.hasPersonalTodos(features: staleHello, assistant: disabled))
+        #expect(!TodosSplit.hasPersonalTodos(features: staleHello, assistant: offline))
         #expect(!TodosSplit.hasPersonalTodos(features: staleHello, isDefaultAssistant: false))
     }
 
@@ -134,7 +138,7 @@ struct TodosSplitTests {
         let request = TodosSurfaceRequest()
         var opened = false
         request.open(todo: "todo_never_read", personalTodosOn: false) { opened = true }
-        #expect(opened && request.surface == .core && request.detail == "todo_never_read")
+        #expect(opened && request.surface == .core && !request.allowsPersonalSetup && request.detail == "todo_never_read")
     }
 
     @Test func aCalendarLinkSelectsThePersonalSideBeforeOpening() {
@@ -148,9 +152,14 @@ struct TodosSplitTests {
         request.openCalendar {
             opened = true
             #expect(request.surface == .personal)
+            #expect(request.allowsPersonalSetup)
             #expect(mode.wrappedValue == .calendar)
         }
         #expect(opened)
+
+        request.open(.core) {}
+        #expect(request.surface == .core)
+        #expect(!request.allowsPersonalSetup)
     }
 
     /// A saved key across the split (#24893): a pinned To-dos is Tasks while split, a pinned Tasks or Personal To-dos is

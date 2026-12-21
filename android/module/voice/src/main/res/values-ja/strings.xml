@@ -2,13 +2,13 @@
 <resources>
     <string name="voice_title">音声</string>
     <string name="voice_connecting">接続中…</string>
-    <string name="voice_listening">聞き取り中</string>
+    <string name="voice_listening">聞いています</string>
     <string name="voice_speaking">話しています。話しかけると中断できます</string>
     <string name="voice_muted">ミュート中</string>
     <string name="voice_ended">チャットは終了しました</string>
     <string name="voice_working">処理中</string>
     <string name="voice_restarted">接続が切れました（音声サービスが再起動したか、ネットワークが不安定な可能性があります）。下のボタンで再開してください</string>
-    <string name="voice_no_extension">ハブに音声拡張機能がありません</string>
+    <string name="voice_no_extension">Persona サーバーに音声拡張機能がありません</string>
     <string name="voice_microphone">マイクを開けません</string>
     <string name="voice_model_missing">設定された音声モデルが拡張機能のカタログにありません。モデル設定で選び直してください。</string>
     <string name="voice_model_unavailable">音声モデルを使用できません</string>
@@ -23,11 +23,11 @@
     <string name="voice_unreachable">音声サービスに接続できません：%1$s</string>
     <string name="voice_tool">%1$s…</string>
     <string name="voice_voices_failed">ボイス一覧を取得できません：%1$s</string>
-    <string name="voice_load_offline">ハブに接続できません。接続したら「再試行」をタップしてください。</string>
-    <string name="voice_load_no_result">ハブから結果が返りませんでした。</string>
-    <string name="voice_load_no_result_reason">ハブから結果が返りませんでした：%1$s</string>
-    <string name="voice_hub_unreachable">ハブに接続できません</string>
-    <string name="voice_no_result">ハブから結果が返りませんでした</string>
+    <string name="voice_load_offline">Persona サーバーに接続できません。接続したら「再試行」をタップしてください。</string>
+    <string name="voice_load_no_result">Persona サーバーから結果が返りませんでした。</string>
+    <string name="voice_load_no_result_reason">Persona サーバーから結果が返りませんでした：%1$s</string>
+    <string name="voice_hub_unreachable">Persona サーバーに接続できません</string>
+    <string name="voice_no_result">Persona サーバーから結果が返りませんでした</string>
     <string name="voice_device_not_allowed">このデバイスでは音声チャットを使用できません</string>
     <string name="voice_service_no_response">音声サービスが応答しません</string>
     <string name="voice_connect_failed">接続に失敗しました</string>
@@ -45,7 +45,7 @@
     <string name="voice_language_de">ドイツ語</string>
     <string name="voice_language_yue">広東語</string>
     <string name="voice_model_configuration">モデル設定</string>
-    <string name="voice_restart">やり直し</string>
+    <string name="voice_restart">もう一度開始</string>
     <string name="voice_unmute">ミュート解除</string>
     <string name="voice_mute">ミュート</string>
     <string name="voice_interrupt">中断</string>
@@ -56,4 +56,20 @@
     <string name="voice_menu_chat">音声チャット</string>
     <string name="voice_demo_unavailable">体験モードには音声チャットがありません</string>
     <string name="voice_speaker_interrupt_hint">「中断」をタップすると、Persona の発話を止められます。</string>
+    <string name="voice_avatar_label">アバター</string>
+    <string name="voice_avatar_mode">アバターの表示</string>
+    <string name="voice_avatar_mode_full">全画面</string>
+    <string name="voice_avatar_mode_side">並べて表示</string>
+    <string name="voice_avatar_mode_voice">音声のみ</string>
+    <string name="voice_avatar_show">アバターを表示</string>
+    <string name="voice_avatar_a11y_live">アバター、ライブ映像</string>
+    <string name="voice_avatar_a11y_poster">アバター、静止画</string>
+    <string name="voice_avatar_a11y_starting">アバター、準備中</string>
+    <string name="voice_avatar_a11y_off">アバターオフ、音声のみ</string>
+    <string name="voice_call">音声通話</string>
+    <string name="voice_call_target">%1$sに電話</string>
+    <string name="voice_dialing_title">発信中…</string>
+    <string name="voice_dialing_opening">会話を開いています…</string>
+    <string name="voice_dialing_slow">会話を開くのに時間がかかっています…</string>
+    <string name="voice_dialing_cancel">キャンセル</string>
 </resources>

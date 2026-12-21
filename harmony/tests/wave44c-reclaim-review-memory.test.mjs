@@ -381,7 +381,7 @@ test('paged audit records keep the Hub nanosecond order and reverse ID ties only
   const calls = [];
   const page = Object.assign(new Page(), {feed: [], eventRows: [], rounds: [], row: {id: 'conv', manager: 'owner'},
     manager: 'owner', feedTail: true, feedCursors: new Set(), current: () => true,
-    model: {connected: true, repo: () => ({call: async path => { calls.push(path); return pages.shift(); }})}});
+    model: {connected: true, currentPlanAuthoritySeq: () => 0, recordFeedPlans: () => {}, repo: () => ({call: async path => { calls.push(path); return pages.shift(); }})}});
   await page.readFeed(1, '');
   assert.equal(page.cursor, 'next');
   await page.readFeed(1, page.cursor);
@@ -428,8 +428,8 @@ test('background activity reads plan references and the edited text actually sen
     {id:'f',kind:'message',body:{draft:'Obsolete draft',text:'Incoming message',sent_at:'2026-12-01T09:00:00Z'}}
   ], plans:{p2:{conversation,tasks:[{title:'Indexed'}]}, other:{conversation:'another',tasks:[{title:'Foreign'}]}},
     older_cursor:'', pending_items:[], watermark:'2026-12-01T10:00:01Z'};
-  const page = Object.assign(new Page(), {feed:[],eventRows:[],row:{id:conversation,manager:'owner'},scope:'scope',
-    manager:'owner', feedTail:true, feedCursors:new Set(), current:() => true, model:{connected:true,repo:() => ({call:async path => {
+  const page = Object.assign(new Page(), {feed:[],eventRows:[],latestTranscriptItems:[],latestTranscriptMore:false,row:{id:conversation,manager:'owner'},scope:'scope',
+    manager:'owner', feedTail:true, feedCursors:new Set(), current:() => true, model:{connected:true,currentPlanAuthoritySeq:() => 0,recordFeedPlans:() => {},mainBackgroundToNotificationsFor:() => false,repo:() => ({call:async path => {
       assert.equal(path, buildConversationFeedPath(conversation, 'owner', '', '', {tail:MAIN_FEED_TAIL_LIMIT,plansRef:true}));
       return response;
     }})}});
@@ -491,8 +491,8 @@ test('a pending free-text receipt yields to the refreshed blocked round and rese
     assert.equal(card.blockedChoiceFor(refreshed), chosen);
     assert.equal(await card.resendBlockedDecision(refreshed), true);
     assert.deepEqual(posts, [
-      ['/api/v1/todos/task-1/asks/' + encodeURIComponent(askId) + '/answer?manager=owner', {text:chosen}],
-      ['/api/v1/todos/task-1/accept?manager=owner', {asked_at:askedAt,option:chosen}]
+      ['/api/v1/tasks/task-1/asks/' + encodeURIComponent(askId) + '/answer?manager=owner', {text:chosen}],
+      ['/api/v1/tasks/task-1/accept?manager=owner', {asked_at:askedAt,option:chosen}]
     ]);
   } finally { feed.close(); }
   const body = between(source, '@Builder trayTodoDecisionBody(', '@Builder trayTodoVerifyBody(');

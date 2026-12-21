@@ -1,6 +1,6 @@
 // A computer's live screen, as the pages that offer it ask (docs/extensions/computer-use.md "Live view"): whether the
 // machine has one and the address of the screen-share module's page. No strings: a chat's header reads it on the first
-// screen (views/chat/ChatView.tsx), lib/computer.ts re-exports it for the machine pages.
+// screen (views/shell/chat/ChatView.tsx), lib/computer.ts re-exports it for the machine pages.
 import { BASE } from "./base";
 import { showsDesktop, type MachineDesktop } from "./desktop";
 

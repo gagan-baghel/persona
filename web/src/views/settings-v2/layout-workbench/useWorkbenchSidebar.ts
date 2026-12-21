@@ -4,12 +4,10 @@ import { t } from "../../../i18n";
 import { ApiError } from "../../../lib/api";
 import { useLoadedArtifactsEnabled } from "../../../lib/artifacts-availability";
 import { useLoadedExtensionSlot } from "../../../lib/extension-slots";
-import { colorOf, type UIColor } from "../../../lib/extension-ui-colors";
 import { useChosenManager } from "../../../lib/manager-choice";
 import { useMessagesHome } from "../../../lib/messages-home";
-import { extensionNavKey, NAV_PAGES } from "../../../lib/persona-nav";
-import { parse } from "../../../lib/router";
 import {
+  DEFAULT_ROW_DISPLAY,
   isProtectedNavPage,
   resetHiddenNavPages,
   resetSidebarRowDisplay,
@@ -22,28 +20,18 @@ import {
   useSyncedSidebarVisibility,
   type SidebarRowDisplayKey,
 } from "../../../lib/sidebar-display";
-import { BUILTIN_PAGE_COLORS, useSidebarIconMode } from "../../../lib/sidebar-icons";
-import {
-  addPageGroup,
-  arrangeSections,
-  movePage,
-  pageKey as canonicalPageKey,
-  readSidebarOmitted,
-  removePageGroup,
-  renamePageGroup,
-  useSidebarOmitted,
-  type SidebarPrefs,
-} from "../../../lib/sidebar-pages";
+import { useSidebarIconMode } from "../../../lib/sidebar-icons";
+import { arrangeSections, pageKey as canonicalPageKey, readSidebarOmitted, removePageGroup, placePage, sidebarPageEnabled, useSidebarOmitted, type SidebarPrefs } from "../../../lib/sidebar-pages";
+import { addPageGroup, movePage, renamePageGroup } from "../../../lib/sidebar-page-more";
 import { useLoadedStarredCount, useStarredSetting } from "../../../lib/starred-summary";
 import { patchSidebarVisibility } from "../../../lib/start-page";
 import { useStore } from "../../../lib/store";
-import { PERSONAL_TODOS_PAGE, useTodosSplitReadOnly } from "../../../lib/todos-split";
+import { useTodosSplitReadOnly } from "../../../lib/todos-split";
 import { useLoadedWorkspaceBoardEnabled } from "../../../lib/workspace-board-setting";
 import { toast } from "../../../ui/atoms";
 import { SIDEBAR_ROW_META_DESCRIPTORS } from "../../display-placement-edits";
 import { arrangePageList, MORE_GROUP, movePageIn, type PageArrangement } from "../../SidebarPageList";
-import type { NavPage } from "../../SidebarParts";
-import { navIcon, pageRoute } from "../../extensions/ExtensionSlots";
+import { buildSidebarPages, type NavPage } from "../../SidebarParts";
 
 export const OMITTED_DESTINATION = "__omitted__";
 
@@ -51,7 +39,7 @@ export type SidebarMaskSource = "local" | "shared" | "both";
 
 export interface HiddenNavEntry {
   page: NavPage;
-  source: SidebarMaskSource;
+  source: SidebarMaskSource | "default";
   returnDestination: string;
   returnLabel: string;
   dormant?: boolean;
@@ -104,83 +92,10 @@ export function useAllSidebarPages(): NavPage[] {
 
   return useMemo(() => {
     void moduleStates;
-    const tint = (p: NavPage, color: UIColor | undefined): NavPage => (colored && color ? { ...p, color } : p);
-    const starredOn = starredSetting && starredSupported;
-    const page: Record<(typeof NAV_PAGES)[number], NavPage | false> = {
-      home: { k: "home", to: { name: "home" }, icon: "grid", label: t("sidebar.nav_home"), short: t("sidebar.nav_home_short") },
-      inbox: { k: "inbox", to: { name: "inbox" }, icon: "inbox", label: t("sidebar.nav_inbox"), short: t("sidebar.nav_inbox_short") },
-      messages: messagesHome && { k: "messages", to: { name: "messages", path: [] }, icon: "chat", label: t("sidebar.nav_messages"), short: t("sidebar.nav_messages_short") },
-      starred: starredOn && {
-        k: "starred",
-        to: { name: "starred" },
-        icon: "star",
-        label: t("starred.title"),
-        badge: loadedStars || undefined,
-      },
-      "workspace-board": boardEnabled === true && { k: "workspace-board", to: { name: "workspace-board" }, icon: "layers", label: t("sidebar.nav_board"), short: t("sidebar.nav_board_short") },
-      todos: todosSupported !== false && !split && { k: "todos", to: { name: "todos" }, icon: "todo", label: t("sidebar.nav_todos") },
-      tasks: split && { k: "tasks", to: { name: "tasks" }, icon: "target", label: t("sidebar.nav_tasks"), top: true },
-      routines: { k: "routines", to: { name: "routines" }, icon: "clock", label: t("sidebar.nav_routines"), short: t("sidebar.nav_routines_short") },
-      kb: { k: "kb", to: { name: "kb" }, icon: "book", label: t("sidebar.nav_kb"), short: t("sidebar.nav_kb_short") },
-      machines: { k: "machines", to: { name: "machines" }, icon: "machine", label: t("sidebar.nav_machines"), short: t("sidebar.nav_machines_short") },
-      "review-center": {
-        k: "review-center",
-        to: { name: "review-center" },
-        icon: "read",
-        label: t("review-sharing.nav_title"),
-        short: t("review-sharing.nav_title"),
-      },
-      published: artifactsEnabled === true && { k: "published", to: { name: "published" }, icon: "web", label: t("sidebar.nav_published"), short: t("sidebar.nav_published_short") },
-      terminal: false,
-      settings: { k: "settings", to: { name: "settings" }, icon: "gear", label: t("sidebar.nav_settings") },
-    };
-
-    const modulePages = enabledNavItems()
-      .filter((m) => split || m.key !== PERSONAL_TODOS_PAGE)
-      .map((m) => ((NAV_PAGES as readonly string[]).includes(m.after) && m.after !== "settings" ? m : { ...m, after: "terminal" }));
-
-    return NAV_PAGES.flatMap((k): NavPage[] => [
-      ...(k === "settings"
-        ? extensionPages.map((u) => {
-            const key = extensionNavKey(u.extension, u.id);
-            return tint(
-              {
-                k: key,
-                to: pageRoute(u.extension, u.id),
-                icon: navIcon(u.icon),
-                label: u.title,
-                group: u.group,
-              },
-              colorOf(u.icon_color),
-            );
-          })
-        : []),
-      ...(page[k]
-        ? [
-            tint(
-              page[k],
-              k === "terminal" || k === "starred" || k === "review-center" || k === "published"
-                ? undefined
-                : BUILTIN_PAGE_COLORS[k],
-            ),
-          ]
-        : []),
-      ...modulePages
-        .filter((m) => m.after === k)
-        .map((m) =>
-          tint(
-            {
-              k: m.key,
-              to: parse(m.path),
-              icon: m.icon,
-              label: m.label(),
-              short: m.short?.(),
-              ...(split && m.key === PERSONAL_TODOS_PAGE && { top: true }),
-            },
-            m.color,
-          ),
-        ),
-    ]);
+    return buildSidebarPages({
+      modules: enabledNavItems(), extensionPages, shown: slotManager, colored, split, todosSupported, messagesHome,
+      stars: starredSetting && starredSupported ? loadedStars ?? 0 : null, board: boardEnabled, artifactsEnabled,
+    });
   }, [
     artifactsEnabled,
     boardEnabled,
@@ -190,6 +105,7 @@ export function useAllSidebarPages(): NavPage[] {
     messagesHome,
     moduleStates,
     split,
+    slotManager,
     starredSetting,
     starredSupported,
     todosSupported,
@@ -256,7 +172,9 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
   );
 
   const sharedOmittedEntries = useMemo<HiddenNavEntry[]>(() => {
-    if (!sharedOmittedPages.size) return [];
+    // Unchosen Core candidates use the existing hidden section. Showing one is a page placement,
+    // including on older hubs with no sidebar_omitted support.
+    const unchosen = purePages.filter((p) => !sidebarPageEnabled(p, sidebarPrefs) && !combinedHiddenPages.has(p.k));
     const orderedKeys: string[] = [];
     const seen = new Set<string>();
     for (const k of unmaskedArrangement.keys) {
@@ -268,7 +186,7 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
     for (const k of sharedOmittedPages) {
       if (!seen.has(k) && !isProtectedNavPage(k)) orderedKeys.push(k);
     }
-    return orderedKeys.map((k) => {
+    const entries = orderedKeys.map<HiddenNavEntry>((k) => {
       const page = pagesByKey.get(k);
       const dest = destinationOfIn(unmaskedArrangement, k);
       return {
@@ -279,7 +197,11 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
         ...(page ? {} : { dormant: true }),
       };
     });
-  }, [canonicalLocalHidden, pagesByKey, sharedOmittedPages, unmaskedArrangement]);
+    for (const page of unchosen) {
+      entries.push({ page, source: "default", returnDestination: "", returnLabel: t("settings-ui-layout.nav_group_top") });
+    }
+    return entries;
+  }, [canonicalLocalHidden, pagesByKey, sharedOmittedPages, unmaskedArrangement, purePages, sidebarPrefs, combinedHiddenPages]);
 
   const localHiddenPageEntries = useMemo<HiddenNavEntry[]>(() => {
     if (!localHiddenPages.size) return [];
@@ -315,7 +237,7 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
   }, [localHiddenPages, pagesByKey, sharedOmittedPages, unmaskedArrangement]);
 
   const localHiddenRowEntries = useMemo(
-    () => SIDEBAR_ROW_META_DESCRIPTORS.filter((entry) => !localRowDisplay[entry.key]),
+    () => SIDEBAR_ROW_META_DESCRIPTORS.filter((entry) => DEFAULT_ROW_DISPLAY[entry.key] && !localRowDisplay[entry.key]),
     [localRowDisplay],
   );
 
@@ -401,6 +323,13 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
   const handleRestoreOmittedNavPage = useCallback(
     async (key: string, moveTo?: string): Promise<boolean> => {
       const canonical = canonicalPageKey(key);
+      const page = pagesByKey.get(canonical);
+      const unchosen = page && !sidebarPageEnabled(page, sidebarPrefs);
+      const place = () => applyLocalEdit(() => placePage(unmaskedArrangement.keys, canonical, { group: moveTo === MORE_GROUP ? null : moveTo ?? "" }));
+      if (unchosen && !sharedOmittedPages.has(canonical)) {
+        place();
+        return true;
+      }
       if (!canonical || isProtectedNavPage(canonical) || !sidebarVisibilitySupported) return false;
       setKeyPending(canonical, true);
       setOmissionError(null);
@@ -412,7 +341,8 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
           toast(msg, "info");
           return false;
         }
-        if (moveTo !== undefined && moveTo !== OMITTED_DESTINATION) {
+        if (unchosen) place();
+        else if (moveTo !== undefined && moveTo !== OMITTED_DESTINATION) {
           const currentDest = destinationOfIn(unmaskedArrangement, canonical).id;
           if (moveTo !== currentDest) {
             applyLocalEdit(() => movePageIn(unmaskedArrangement, canonical, { to: moveTo }));
@@ -430,7 +360,7 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
         setKeyPending(canonical, false);
       }
     },
-    [applyLocalEdit, pagesByKey, setKeyPending, sidebarVisibilitySupported, unmaskedArrangement],
+    [applyLocalEdit, pagesByKey, setKeyPending, sidebarVisibilitySupported, unmaskedArrangement, sharedOmittedPages, sidebarPrefs],
   );
 
   const handleSelectNavDestination = useCallback(
@@ -440,13 +370,13 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
         void handleOmitNavPage(canonical);
         return;
       }
-      if (sharedOmittedPages.has(canonical)) {
+      if (sharedOmittedEntries.some((entry) => entry.page.k === canonical)) {
         void handleRestoreOmittedNavPage(canonical, destination);
         return;
       }
       handlePlaceNavPage(key, { to: destination });
     },
-    [handleOmitNavPage, handlePlaceNavPage, handleRestoreOmittedNavPage, sharedOmittedPages],
+    [handleOmitNavPage, handlePlaceNavPage, handleRestoreOmittedNavPage, sharedOmittedEntries],
   );
 
   // Browser-local recovery actions: strictly localStorage-only, never upload preferences to Hub.

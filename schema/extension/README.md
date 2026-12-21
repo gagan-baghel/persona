@@ -7,7 +7,7 @@ from them instead of being written once per platform:
 | File | Contents |
 | --- | --- |
 | `manifest.schema.json` | The manifest `persona-extension.json` (called `persona-plugin.json` before the rename, same fields) defines the root, `engines`, `runtime`, `secrets`, `setup_guide`, `permissions`, `contributes` and each extension point's contributions |
-| `protocol.schema.json` | The process protocol: one frame a line (`Frame`, `RPCError`), error codes, `initialize`'s params and answer, `ui.render` / `ui.action`'s params `UIParams`, the badge event, and the `UIContext` / `UIRequest` the apps send the hub to draw a slot and the `UIPlace` the hub lists |
+| `protocol.schema.json` | The process protocol: one frame a line (`Frame`, `RPCError`), error codes, `initialize`'s params and answer, `ui.render` / `ui.action`'s params `UIParams`, the badge event, the `UIContext` / `UIRequest` the apps send the hub to draw a slot and the `UIPlace` the hub lists, and the `lark_token_providers` calls the manager makes (`lark_tokens.tenant`, `lark_tokens.user`, `lark_tokens.endpoint`; `docs/extensions/lark-token-providers.md`) |
 | `stream.schema.json` | Native UI stream protocol 1 (#5956): explicit capability, canonical app WebSocket envelopes, owner-session lifecycle requests, complete keyed snapshots, atomic deltas and bounded interaction values; source runtime activation remains independently gated |
 | `view.schema.json` | Views, sections, components (`Component`, told apart by `type`), actions, `ui.action`'s answer, and the `persona-card` in assistant answers (`PersonaCard`, folded into components in #1850) |
 | `messaging.schema.json` | The `messaging` extension point (#2138): the manifest's sources (`MessagingItem`), conversations, messages and parts (`MessagingPart`, by `kind`), sends, composer modes, documents, posts, events and errors; see `docs/extensions/extension-messaging.md` |
@@ -25,7 +25,7 @@ from them instead of being written once per platform:
 | `transcription.schema.json` | **Plugin-side.** With `transcription`, a consumer sends its own audio to the transcriber the owner chose (`transcription.start`, `transcription.audio`, `transcription.finish`, `transcription.cancel`). The separate named grant `speech.provide` binds a provider's `SpeechProvider` declaration to its own secret and existing speech/transcription contributions. `SpeechInfo` and `SpeechSpeakParams` describe the HTTP speech point. See `docs/extensions/extensions.md` "Transcription for extensions" and "Standard speech providers". |
 | `storage.schema.json` | **Plugin-side.** Default-deny installation-owned business storage (#1187): CAS/atomic transactions, bounded request receipts and queues, and opaque chunked blobs; manager-owned authentication/retention/restore are not guest RPC methods. See `docs/extensions/extensions.md` ("Installation-owned business storage") |
 | `todos.schema.json` | **Plugin-side.** The to-do events an extension subscribed to and was granted `todos.read` is told of (`docs/extensions/extensions.md` "Events"): `event.todo.changed`, `event.todo.decision` |
-| `leaders.schema.json` | **Plugin-side.** The leader events an extension subscribed to and was granted `leaders.read` is told of (`docs/extensions/extensions.md` "Leader events"): `event.leader.changed`, `event.leader.report` |
+| `leaders.schema.json` | **Plugin-side.** The leader events an extension subscribed to and was granted `leaders.read` is told of (`docs/extensions/extensions.md` "Leader events"): `event.leader.changed`, `event.leader.report`. Also defines scoped supervisor list receipts and the optional space progress-tree projection, generated into both SDKs and the Web overview. |
 | `repository.schema.json` | **Plugin-side.** The `repository_providers` extension point's calls (#10330): the manager asks a code-hosting source's program `repo.parse` (what repository an address on its hosts names), `repo.check` (it exists and is visible), `repo.link` (an issue or pull request of a repository, by address or by kind and number) the optional `repo.describe` (a stored link's title and state) and `repo.pr_status` (a stored pull request's state, for a contribution declaring the `pr_status` capability, #11584), and re-checks every answer; `RepoErrorCode`. The manifest's item (`RepositoryProviderItem`, `RepositoryLinkLabel`, `RepositoryLinkKind`, `RepositoryCapability`) is in `manifest.schema.json` |
 | `memory.schema.json` | **Plugin-side.** The `memory_sources` extension point's call (#13532, registered in #13586; the item is `MemorySourceItem` in `manifest.schema.json`): the manager reads a memory extension's entries one by one with `memory.entries` (`MemoryEntriesParams`, `MemoryEntriesResult`, `MemoryEntry`, `MemoryErrorCode`) and grades them by scene itself; see `docs/extensions/extensions.md` ("Memory sources") |
 | `routine.schema.json` | **Plugin-side.** The `routine_facts.collect` request and its bounded plain-text facts and report sections. |
@@ -254,6 +254,10 @@ Native Apple/client implementation and visual acceptance remain independent work
 headless shortcuts keep working while UI sessions are suspended or disposed.
 
 ## Plugin-side schemas and calls
+
+A definition can also set `"x-side": "plugin"` when only the SDKs use it. An open string enum shared with apps
+can list SDK-only members in `x-plugin-values`. All members remain in the protocol schema and SDKs. The app
+generators omit those names while retaining support for unknown strings.
 
 A schema file with `"x-side": "plugin"` (`connector.schema.json`, `channel.schema.json`, `kb.schema.json`) describes only what the hub and an
 extension's program say to each other. Its types are generated into the SDKs (Go `sdk/go/wire`, TypeScript

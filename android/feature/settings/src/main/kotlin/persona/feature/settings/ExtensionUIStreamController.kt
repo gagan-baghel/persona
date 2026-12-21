@@ -11,17 +11,13 @@ import persona.core.contracts.api.*
 import persona.core.contracts.generated.*
 import persona.core.contracts.stream.*
 
-/** Native stream protocol 1 keeps UI version 15; header thumbnails (v16) are snapshot-only. */
-internal const val NativeStreamUiVersion = 15
-
 /** One entry-owned, authenticated socket adapter. No separate socket or extension code executes here. */
 class ExtensionUIStreamController(
     val binding: ExtensionStreamBinding,
     extension: String,
     contribution: String,
     initialState: String = "",
-    // Native stream protocol 1 keeps UI version 15 (header thumbnails are snapshot-only) and uses compatible rows for scenes and graphs.
-    context: ExtensionUIContext = ExtensionUIContext(uiVersion = NativeStreamUiVersion, platform = "android",
+    context: ExtensionUIContext = ExtensionUIContext(uiVersion = ExtensionUi.SupportedVersion, platform = "android",
         locale = ClientLanguage.localeTag(), tz = java.util.TimeZone.getDefault().id, unsupported = listOf("scene", "graph"),
         stream = ExtensionUIStreamCapability(protocol = 1, components = NativeExtensionStreamAdapter.Components.toList())),
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,

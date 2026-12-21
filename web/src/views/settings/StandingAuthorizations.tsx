@@ -158,7 +158,7 @@ export function StandingAuthorizations({ manager, context, compact }: { manager:
       <Button className="min-h-11" disabled={revocation?.status === "busy"} onClick={close}>{t("common.cancel")}</Button>
       <Button className="min-h-11" tone="danger" busy={revocation?.status === "busy"} onClick={() => void revoke()}>{t("settings-standing.confirm_revoke")}</Button>
     </>}>
-      {revocation && <div className="space-y-3 break-words text-sm text-ink [overflow-wrap:anywhere]">
+      {revocation && <div className="space-y-3 break-words text-meta text-ink [overflow-wrap:anywhere]">
         <p>{t("settings-standing.confirm_effect")}</p>
         <p className="font-mono">{revocation.grant.messages
           ? `${revocation.grant.messages.channel} / ${messageScopeLabel(revocation.grant.messages)}${revocation.grant.messages.scenario ? ` / ${t(`settings-outbound.${revocation.grant.messages.scenario}`)}` : ""} / ${t(`settings-outbound.${revocation.grant.messages.identity}`)}`

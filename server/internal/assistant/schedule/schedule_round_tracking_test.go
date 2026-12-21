@@ -60,7 +60,6 @@ func (h *roundTrackingTestHost) LastTurnItems(ctx context.Context, machine, sid 
 func (h *roundTrackingTestHost) WorkEntry([2]string) (db.SessionWork, bool) {
 	return db.SessionWork{}, false
 }
-func (h *roundTrackingTestHost) TurnErrorTransient(proto.Session) bool  { return false }
 func (h *roundTrackingTestHost) TransientTriageOn(context.Context) bool { return false }
 func (h *roundTrackingTestHost) Broadcast(string, any)                  {}
 func (h *roundTrackingTestHost) Event(context.Context, map[string]any)  {}
@@ -170,6 +169,7 @@ func TestRecoverScheduledDispatchWatchRestoresLiveRoundWithoutGrantBasis(t *test
 	host.items = append(host.items,
 		proto.Item{ID: "tr-1", Seq: 3, TS: now.Add(3 * time.Second), Role: "user", Kind: proto.KindToolResult, ToolUseID: "c1", Text: "ok"},
 		proto.Item{ID: "a-1", Seq: 4, TS: now.Add(4 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "All clear."},
+		proto.Item{ID: "end-1", Seq: 5, TS: now.Add(5 * time.Second), Role: "system", Kind: TurnDurationKind, TurnDuration: &proto.TurnDuration{DurationMS: 100}},
 	)
 	host.session.Status = proto.StatusDone
 	host.session.State = proto.StateIdle
@@ -222,7 +222,7 @@ func TestQuietRunItemsRecognizesWrappedCalls(t *testing.T) {
 		{Role: "user", Kind: proto.KindText, TS: now, Text: prompt},
 		{Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "quiet", ToolName: "mcp__persona__persona_call",
 			ToolInput: []byte(`{"name":"schedule_run_quiet","arguments":{"summary":"All clear."}}`)},
-		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "quiet", Text: "ok"},
+		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "quiet", Text: `{"quiet":true,"summary":"All clear."}`},
 	}
 	if !quietRunItems(items, call) {
 		t.Error("a wrapped quiet receipt should keep this run quiet")
@@ -324,7 +324,10 @@ func TestWatchScheduledRunSurvivesTransientNeedsYouAndToolMedia(t *testing.T) {
 
 	// Emit the final assistant reply and confirm the watcher commits state and clears the round.
 	host.mu.Lock()
-	host.items = append(host.items, proto.Item{ID: "a-1", Seq: 4, TS: now.Add(10 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "Summary done."})
+	host.items = append(host.items,
+		proto.Item{ID: "a-1", Seq: 4, TS: now.Add(10 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "Summary done."},
+		proto.Item{ID: "end-1", Seq: 5, TS: now.Add(11 * time.Second), Role: "system", Kind: TurnDurationKind, TurnDuration: &proto.TurnDuration{DurationMS: 100}},
+	)
 	host.mu.Unlock()
 
 	select {

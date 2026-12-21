@@ -552,12 +552,12 @@ case "$DL" in
 https://github.com/*/releases/latest/download)
 	fetch "$DL/${EP}latest.json" "$tmp/latest.json" || fail download_failed "$DL/${EP}latest.json"
 	release_version="$(awk '
-	  match($0, /"version"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9]{12})?"/) {
+	  match($0, /"version"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9])?"/) {
 	    value = substr($0, RSTART, RLENGTH)
 	    sub(/^.*:[[:space:]]*/, "", value)
 	    gsub(/"/, "", value)
 	    sub(/^v/, "", value)
-	    sub(/-[0-9]{12}$/, "", value)
+	    sub(/-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/, "", value)
 	    print value
 	    found = 1
 	    exit

@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { t } from "../../i18n";
 import { applySnapshot, resetCards } from "../../lib/assistant-views";
 import type { AssistantView } from "../../lib/extension-wire";
-import type { FeedItem } from "../../lib/feed";
+import { loadFeed, type FeedItem } from "../../lib/feed";
 import { loadPages } from "../../lib/lazy-page";
 import { reset } from "../../lib/store";
 import { openedSummary, requestSummaryTray, summaryCard, summaryCount, summaryIsNew, summaryStatus } from "../../lib/summary-card";
@@ -115,6 +115,48 @@ describe("the progress summary in the capsule row", () => {
     await act(async () => line.click());
     await vi.waitFor(() => expect(tray()).not.toBeNull());
     expect(entry()!.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps In progress chip count and Summary progress card aligned on the hub tray (#23240)", async () => {
+    const conv = "summary-aligned-23240";
+    const hubTray = {
+      epoch: "e1",
+      rev: 1,
+      as_of: 1,
+      entries: {
+        running: { n: 1, rows: [{ key: "task:t_active" }, { key: "task:t_child", root: "task:t_active" }] },
+        parked: { n: 1, rows: [{ key: "task:t_parked" }] },
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") posts.push({ path: String(url), body: JSON.parse(String(init.body ?? "{}")) });
+      if (String(url).includes(`/assistant/conversations/${conv}/feed`)) {
+        return new Response(JSON.stringify({ items: [], tray: hubTray }), { headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { headers: { "Content-Type": "application/json" } });
+    }));
+    await act(async () => loadFeed(conv));
+    const alignedCard: AssistantView = {
+      ...card({
+        sections: [
+          { key: "status", items: [{ type: "text", text: "09:12 更新", style: "caption" }] },
+          { key: "working", title: "In progress", icon: "clock", icon_color: "gray", items: [{ type: "row", title: "Ship checkout fix", subtitle: "Running tests" }] },
+        ],
+        counts: [],
+        entry_count: 0,
+        needs_look: false,
+      }),
+      conversation: conv,
+    };
+    act(() => applySnapshot(conv, { views: { [alignedCard.id]: alignedCard } }));
+    act(() => root.render(<StrictMode><AssistantActionBar conversation={conv} /></StrictMode>));
+    const runningBtn = host.querySelector<HTMLButtonElement>('[data-assistant-actionbar] [data-tray-entry="running"]')!;
+    expect(runningBtn.querySelector("[data-tray-entry-count]")?.textContent).toBe("1");
+    expect(entry()!.querySelector("[data-tray-entry-count]")).toBeNull();
+    await act(async () => entry()!.click());
+    await vi.waitFor(() => expect(tray()).not.toBeNull());
+    expect(tray()!.textContent).toContain("In progress");
+    expect(tray()!.textContent).toContain("Ship checkout fix");
   });
 });
 

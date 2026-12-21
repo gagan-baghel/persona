@@ -8,6 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 BUILDS = ("Dockerfile", "scripts/deploy/deploy.sh", "scripts/app/mac-link.sh", "scripts/release/publish.sh")
 FROM_FILE = r'"\$\(cat (?:server/)?build-tags\.txt\)"'
+GO_BUILD_CMD = re.compile(r"(?:^|[\s(&|;])go build ")
 TAGGED = re.compile(r'go build .*-tags (?:' + FROM_FILE + r'|"\$TAGS")')
 TAGS_SET = re.compile(r"(?m)^\s*TAGS=" + FROM_FILE + r"$")
 
@@ -18,7 +19,7 @@ class BuildTagsBuildsTests(unittest.TestCase):
             with self.subTest(path=path):
                 source = (ROOT / path).read_text()
                 lines = (line.strip() for line in source.splitlines())
-                builds = [line for line in lines if "go build " in line and not line.startswith("#")]
+                builds = [line for line in lines if GO_BUILD_CMD.search(line) and not line.startswith("#")]
                 self.assertTrue(builds, "no go build found")
                 for line in builds:
                     self.assertTrue(TAGGED.search(line), f"go build without server/build-tags.txt: {line}")

@@ -340,7 +340,7 @@ function ChatLink({ mid, sid, what }: { mid: string; sid: string; what?: string 
 /** A label and its value in the details. */
 function Field({ label, children, mono }: { label: string; children: React.ReactNode; mono?: boolean }) {
   return (
-    <div className="grid grid-cols-[88px_minmax(0,1fr)] items-baseline gap-3 px-3 py-2 text-[12.5px]">
+    <div className="grid grid-cols-[88px_minmax(0,1fr)] items-baseline gap-3 px-3 py-2 text-meta">
       <span className="truncate text-ink-3" title={label}>{label}</span>
       <span className={cx("min-w-0 break-words text-ink", mono && "font-mono text-[12px]")}>{children}</span>
     </div>
@@ -419,7 +419,7 @@ function DetailBody({ item }: { item: SentItem }) {
         <Field label={t("settings-sent.d_allowed")}>
           <span className="flex flex-col items-start gap-1">
             <Pill tone={allowed.tone === "orange" ? "orange" : undefined}>{allowed.label}</Pill>
-            {allowed.detail && <span className="text-[12px] leading-relaxed text-ink-2">{allowed.detail}</span>}
+            {allowed.detail && <span className="text-meta leading-relaxed text-ink-2">{allowed.detail}</span>}
           </span>
         </Field>
         {card && <Field label={t("settings-sent.d_card")} mono>{card}</Field>}
@@ -432,18 +432,18 @@ function DetailBody({ item }: { item: SentItem }) {
       {item.let_through.edited_from && (
         <section>
           <div className="mb-1.5 flex items-center gap-2">
-            <h3 className="flex-1 text-xs font-medium text-ink-3">{t("settings-sent.d_original")}</h3>
+            <h3 className="flex-1 text-label font-medium text-ink-3">{t("settings-sent.d_original")}</h3>
             <Button tone="quiet" icon="copy" onClick={() => void copyText(item.let_through.edited_from!)}>
               {t("settings-sent.copy_text")}
             </Button>
           </div>
-          <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-control bg-inset p-3 font-sans text-sm leading-relaxed text-ink shadow-hairline select-text">{item.let_through.edited_from}</pre>
-          {textCut(item.let_through.edited_from) && <p className="mt-1.5 text-xs leading-snug text-ink-3">{t("settings-sent.text_cut", { count: formatNumber(SENT_TEXT_MOST) })}</p>}
+          <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-control bg-inset p-3 font-sans text-meta leading-relaxed text-ink shadow-hairline select-text">{item.let_through.edited_from}</pre>
+          {textCut(item.let_through.edited_from) && <p className="mt-1.5 text-submeta leading-snug text-ink-3">{t("settings-sent.text_cut", { count: formatNumber(SENT_TEXT_MOST) })}</p>}
         </section>
       )}
       <section>
         <div className="mb-1.5 flex items-center gap-2">
-          <h3 className="flex-1 text-[12px] font-medium text-ink-3">{t(item.let_through.edited_from ? "settings-sent.d_sent_text" : "settings-sent.d_text")}</h3>
+          <h3 className="flex-1 text-label font-medium text-ink-3">{t(item.let_through.edited_from ? "settings-sent.d_sent_text" : "settings-sent.d_text")}</h3>
           {item.text && (
             <Button tone="quiet" icon="copy" onClick={() => void copyText(item.text)}>
               {t("settings-sent.copy_text")}
@@ -452,11 +452,11 @@ function DetailBody({ item }: { item: SentItem }) {
         </div>
         {item.text ? (
           <>
-            <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-control bg-inset p-3 font-sans text-[12.5px] leading-relaxed text-ink shadow-hairline select-text">{item.text}</pre>
-            {textCut(item.text) && <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">{t("settings-sent.text_cut", { count: formatNumber(SENT_TEXT_MOST) })}</p>}
+            <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-control bg-inset p-3 font-sans text-meta leading-relaxed text-ink shadow-hairline select-text">{item.text}</pre>
+            {textCut(item.text) && <p className="mt-1.5 text-submeta leading-snug text-ink-3">{t("settings-sent.text_cut", { count: formatNumber(SENT_TEXT_MOST) })}</p>}
           </>
         ) : (
-          <p className="text-[12.5px] text-ink-3">{t("settings-sent.no_text")}</p>
+          <p className="text-meta text-ink-3">{t("settings-sent.no_text")}</p>
         )}
       </section>
     </div>

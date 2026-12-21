@@ -8,10 +8,11 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 )
 
 // What an extension's token never sees of the conversations, whatever scopes it was granted (docs/extensions/extensions.md
@@ -21,13 +22,12 @@ import (
 // of a card or a session they are not shown (notifyws.go), nor is agent.changed (agent_changed.go).
 
 // spaceSession: s runs in a space, by its own Space or its directory (identity.InSpace counts a folder inside one,
-// which only hides more). The hub cannot see the manager's registry of spaces, so any space hides.
-func spaceSession(s *proto.Session) bool { return spaceRow(s.Space, s.Cwd) }
+// which only hides more). The hub cannot see the manager's registry of spaces, so any space hides. The rule lives
+// with the index projection in sessionlist; these root helpers keep the many call sites unchanged.
+func spaceSession(s *proto.Session) bool { return sessionlist.SpaceSession(s) }
 
 // spaceRow is spaceSession of a row's own Space and its directory.
-func spaceRow(space, cwd string) bool {
-	return space != "" || identity.InSpace(cwd)
-}
+func spaceRow(space, cwd string) bool { return sessionlist.SpaceRow(space, cwd) }
 
 // extensionToken: r carries an extension's token.
 func extensionToken(r *http.Request) bool { return principalOf(r.Context()).Role == roleExtension }
@@ -93,19 +93,9 @@ func (h *Hub) withoutSpaceSessions(r *http.Request, list []proto.Session) []prot
 	return list
 }
 
-// hiddenFromExtensions: an extension's token is not shown card ix: a private one (a Just me turn's), one of a space
-// (its directory or its conversation's), or one whose space cannot be told (no directory, a conversation the hub
-// does not list).
+// hiddenFromExtensions: an extension's token is not shown card ix (extsocket.HiddenFromExtensions).
 func (h *Hub) hiddenFromExtensions(ix proto.Interaction) bool {
-	if ix.Private || identity.InSpace(ix.Cwd) {
-		return true
-	}
-	if m := h.localMachine(ix.MachineID); m != nil {
-		if s, ok := m.session(ix.SessionID); ok {
-			return spaceSession(&s)
-		}
-	}
-	return ix.Cwd == ""
+	return extsocket.HiddenFromExtensions(ix, h.extensionSessionSpace)
 }
 
 // pendingCardHiddenFromExtensions says whether pending card id is one an extension's token may not act on (resolve,
@@ -124,34 +114,31 @@ func (h *Hub) pendingCardHiddenFromExtensions(id string) (proto.Interaction, boo
 	return ix, h.actionCardHiddenFromExtensions(ix)
 }
 
-// actionCardHiddenFromExtensions is the definitive "an extension must not act on this card" rule, with no
-// cannot-tell branch: a private card, a card whose directory is in a space, or one whose listed session is a space's
-// conversation.
+// actionCardHiddenFromExtensions is the definitive "an extension must not act on this card" rule (extsocket.ActionCardHidden).
 func (h *Hub) actionCardHiddenFromExtensions(ix proto.Interaction) bool {
-	if ix.Private || identity.InSpace(ix.Cwd) {
-		return true
-	}
-	if m := h.localMachine(ix.MachineID); m != nil {
-		if s, ok := m.session(ix.SessionID); ok {
-			return spaceSession(&s)
-		}
-	}
-	return false
+	return extsocket.ActionCardHidden(ix, h.extensionSessionSpace)
 }
 
-// sessionHiddenFromExtensions: the extensions are not told of session sid of computer machine (agent.finished): one of
-// a space, or one the hub does not list, whose space cannot be told. A push about no session is the manager's
-// own.
+// sessionHiddenFromExtensions: the extensions are not told of session sid of computer machine (extsocket.SessionHiddenFromExtensions).
 func (h *Hub) sessionHiddenFromExtensions(machine, sid string) bool {
-	if sid == "" {
-		return false
+	return extsocket.SessionHiddenFromExtensions(machine, sid, h.extensionSessionSpace)
+}
+
+// extensionSessionSpace reports whether machine lists conversation sid and whether it runs in a space.
+func (h *Hub) extensionSessionSpace(machine, sid string) (listed, inSpace bool) {
+	m := h.localMachine(machine)
+	if m == nil {
+		return false, false
 	}
-	if m := h.localMachine(machine); m != nil {
-		if s, ok := m.session(sid); ok {
-			return spaceSession(&s)
-		}
-	}
-	return true
+	s, ok := m.session(sid)
+	return ok, ok && spaceSession(&s)
+}
+
+// socketSubscribed reports whether the connection subscribes to conversation sid on machine.
+func (c *client) socketSubscribed(machine, sid string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.subs[[2]string{machine, sid}]
 }
 
 // extensionResume answers whether an extension's token may resume conversation id on computer m (POST
@@ -205,7 +192,7 @@ func (h *Hub) extensionReadable(next http.HandlerFunc) http.HandlerFunc {
 		if h.spacesHidden(r) {
 			if m := h.localMachine(r.PathValue("mid")); m != nil {
 				s, ok := m.session(r.PathValue("sid"))
-				if !ok && h.historyReads.readable(m.cfg.ID, r.PathValue("sid"), time.Now()) {
+				if !ok && h.historyReads.Readable(m.cfg.ID, r.PathValue("sid"), time.Now()) {
 					next(w, r) // a history row it was given (sessions_history.go), never a space's one
 					return
 				}

@@ -93,6 +93,23 @@ final class MentionMenuTests: XCTestCase {
         clear(field)
     }
 
+    @MainActor func testTappingTranscriptOutsideMentionMenuDismissesCleanly() {
+        let app = launch(["-tab", "dev", "-openSession", Self.review])
+        let field = composer(app)
+        field.tap()
+        clear(field)
+        field.typeText("@")
+        let menu = app.descendants(matching: .any)["mention-menu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "no @ list:\n\(app.debugDescription)")
+        XCTAssertLessThanOrEqual(menu.frame.maxY, field.frame.minY + 1, "mention menu must stay above the editor")
+
+        // Tap transcript area above the nonmodal menu: dismisses menu cleanly while preserving draft.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5), "tapping transcript did not dismiss mention menu")
+        XCTAssertEqual(field.value as? String, "@", "dismissing mention menu must preserve draft text")
+        clear(field)
+    }
+
     @MainActor func testASlashBrowsesAndAFolderKeepsBrowsing() {
         let app = launch(["-tab", "dev", "-openSession", Self.widget])
         let field = composer(app)

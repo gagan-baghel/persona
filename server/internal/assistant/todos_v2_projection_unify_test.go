@@ -205,9 +205,7 @@ func TestTodosV2ProjectionUnifyLeaderReports(t *testing.T) {
 func TestTodosV2ProjectionUnifyTasksSnapshot(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	cfgV2 := Settings{
-		TodosV2:                      models.BoolPtr(true),
-		TodosV2PendingReviewSLAHours: intPtr(12),
-		TodosV2CanWaitSLAHours:       intPtr(24),
+		TodosV2: models.BoolPtr(true), TodosV2PendingReviewSLAHours: intPtr(12), TodosV2CanWaitSLAHours: intPtr(24),
 	}
 	// 1. snapshotFailedStartsWithConfig: supervised failed start counts open under todos_v2=true,
 	// superseded failed start is closed, someday failed start (>48h) is not open.
@@ -217,38 +215,20 @@ func TestTodosV2ProjectionUnifyTasksSnapshot(t *testing.T) {
 	doneAt := now.Add(-1 * time.Hour)
 
 	supFailed := Todo{
-		ID:          "todo_sup_fail",
-		Title:       "Deploy service alpha",
-		CreatedAt:   failedAt.Add(-time.Minute),
-		UpdatedAt:   failedAt,
-		DoneAt:      &failedAt,
-		StartError:  "dial timeout",
-		Supervision: &Supervision{Supervisor: "conv_lead_a"},
+		ID: "todo_sup_fail", Title: "Deploy service alpha", CreatedAt: failedAt.Add(-time.Minute), UpdatedAt: failedAt, DoneAt: &failedAt,
+		StartError: "dial timeout", Supervision: &Supervision{Supervisor: "conv_lead_a"},
 	}
 	supersededFailed := Todo{
-		ID:         "todo_superseded_fail",
-		Title:      "Fix widget #99123",
-		CreatedAt:  failedAt.Add(-2 * time.Minute),
-		UpdatedAt:  failedAt,
-		DoneAt:     &failedAt,
-		StartError: "temporary failure",
+		ID: "todo_superseded_fail", Title: "Fix widget #99123", CreatedAt: failedAt.Add(-2 * time.Minute), UpdatedAt: failedAt,
+		DoneAt: &failedAt, StartError: "temporary failure",
 	}
 	finishedReplacement := Todo{
-		ID:        "todo_finished_ok",
-		Title:     "Fix widget #99123",
-		CreatedAt: doneAt.Add(-10 * time.Minute),
-		UpdatedAt: doneAt,
-		DoneAt:    &doneAt,
-		DoneBy:    db.DoneByReview,
+		ID: "todo_finished_ok", Title: "Fix widget #99123", CreatedAt: doneAt.Add(-10 * time.Minute), UpdatedAt: doneAt, DoneAt: &doneAt,
+		DoneBy: db.DoneByReview,
 	}
 	somedayFailed := Todo{
-		ID:           "todo_someday_fail",
-		Title:        "Someday failed task",
-		CreatedAt:    oldFailedAt.Add(-time.Minute),
-		UpdatedAt:    oldFailedAt,
-		DoneAt:       &oldFailedAt,
-		StartError:   "offline",
-		SomedayUntil: &somedayUntil,
+		ID: "todo_someday_fail", Title: "Someday failed task", CreatedAt: oldFailedAt.Add(-time.Minute), UpdatedAt: oldFailedAt,
+		DoneAt: &oldFailedAt, StartError: "offline", SomedayUntil: &somedayUntil,
 	}
 	failedList := []Todo{supFailed, supersededFailed, somedayFailed}
 	allListed := []listedTodo{
@@ -272,15 +252,9 @@ func TestTodosV2ProjectionUnifyTasksSnapshot(t *testing.T) {
 	// 2. snapshotDoneRuleWithConfig: honors custom PendingReviewSLAHours and CanWaitSLAHours.
 	agedPendingSince := now.Add(-15 * time.Hour)
 	agedPending := Todo{
-		ID:        "todo_aged_pending",
-		Title:     "Aged pending review",
-		CreatedAt: agedPendingSince.Add(-time.Hour),
-		UpdatedAt: agedPendingSince,
+		ID: "todo_aged_pending", Title: "Aged pending review", CreatedAt: agedPendingSince.Add(-time.Hour), UpdatedAt: agedPendingSince,
 		Supervision: &Supervision{
-			Supervisor:   "conv_lead_a",
-			State:        reviewPending,
-			PendingSince: &agedPendingSince,
-			UpdatedAt:    agedPendingSince,
+			Supervisor: "conv_lead_a", State: reviewPending, PendingSince: &agedPendingSince, UpdatedAt: agedPendingSince,
 		},
 	}
 	if rule, _ := snapshotDoneRuleWithConfig(agedPending, nil, nil, nil, nil, now, time.UTC, cfgV2); rule != ruleOwnerDecides {
@@ -288,15 +262,9 @@ func TestTodosV2ProjectionUnifyTasksSnapshot(t *testing.T) {
 	}
 	freshPendingSince := now.Add(-3 * time.Hour)
 	freshPending := Todo{
-		ID:        "todo_fresh_pending",
-		Title:     "Fresh pending review",
-		CreatedAt: freshPendingSince.Add(-time.Hour),
-		UpdatedAt: freshPendingSince,
+		ID: "todo_fresh_pending", Title: "Fresh pending review", CreatedAt: freshPendingSince.Add(-time.Hour), UpdatedAt: freshPendingSince,
 		Supervision: &Supervision{
-			Supervisor:   "conv_lead_a",
-			State:        reviewPending,
-			PendingSince: &freshPendingSince,
-			UpdatedAt:    freshPendingSince,
+			Supervisor: "conv_lead_a", State: reviewPending, PendingSince: &freshPendingSince, UpdatedAt: freshPendingSince,
 		},
 	}
 	if rule, _ := snapshotDoneRuleWithConfig(freshPending, nil, nil, nil, nil, now, time.UTC, cfgV2); rule != ruleAgentRunning {
@@ -441,10 +409,8 @@ func TestTodosV2ProjectionUnifyParentChildSummary(t *testing.T) {
 
 	// childNeedsYou: supervision needs_user
 	s.todos.todos[childNeedsYou.ID].Supervision = &Supervision{
-		Supervisor: "conv_main",
-		State:      reviewNeedsUser,
-		UpdatedAt:  now.Add(-30 * time.Minute),
-		Reviews:    []TaskReview{{At: now.Add(-30 * time.Minute), Verdict: reviewNeedsUser, Reason: "Approve design"}},
+		Supervisor: "conv_main", State: reviewNeedsUser, UpdatedAt: now.Add(-30 * time.Minute),
+		Reviews: []TaskReview{{At: now.Add(-30 * time.Minute), Verdict: reviewNeedsUser, Reason: "Approve design"}},
 	}
 	// childWorking: active working agent
 	s.todos.todos[childWorking.ID].Agents = []TodoAgent{{MachineID: "mac1", SessionID: "sess_work", LinkedAt: now.Add(-20 * time.Minute)}}
@@ -458,10 +424,7 @@ func TestTodosV2ProjectionUnifyParentChildSummary(t *testing.T) {
 	s.todos.mu.Unlock()
 
 	f.sessions["mac1"] = []proto.Session{{
-		MachineID: "mac1",
-		SessionID: "sess_work",
-		State:     proto.StateWorking,
-		UpdatedAt: now.Add(-5 * time.Minute),
+		MachineID: "mac1", SessionID: "sess_work", State: proto.StateWorking, UpdatedAt: now.Add(-5 * time.Minute),
 	}}
 
 	list, err := s.listedTodos(ctx, false)

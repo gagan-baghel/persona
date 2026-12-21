@@ -239,4 +239,64 @@ class AssistantViewStoreTest {
         assertEquals(1L, tasks.cards.of("c2").views.getValue("view_5").version)
         assertEquals("view", tasks.feeds.value.getValue("c2").single().kind)
     }
+
+    @Test fun handledResponseKeepsCardUnlockedAndForwardsPageAndServerRefusals() = runBlocking {
+        val api = Api()
+        var n = 0
+        val store = AssistantViewStore()
+        val actions = AssistantCardActions(api, store, reload = {}, newId = { "id-${++n}" })
+
+        val sort = AssistantAction("sort", page = null, reply = "Sort these 3")
+        val undo = AssistantAction("undo:r1", page = "sort_record", reply = "Undo item", confirm = "Close task?")
+
+        api.next = { AssistantViewAnswer.Handled }
+        assertEquals(CardOutcome.Handled, actions.submit("c1", "view_progress_r1", sort, emptyMap(), confirmed = false, version = 1))
+        assertNull("200 ok without answer record must not lock the card", store.of("c1").answers["view_progress_r1"])
+        assertTrue(actions.busy.value.isEmpty())
+        assertNull(api.sent.single().second.page)
+
+        // A second tap gets a fresh client_msg_id and still submits.
+        assertEquals(CardOutcome.Handled, actions.submit("c1", "view_progress_r1", sort, emptyMap(), confirmed = false, version = 1))
+        assertEquals(listOf("id-1", "id-2"), api.sent.map { it.second.clientMsgId })
+
+        // Undo from sort_record sends page = "sort_record" and confirmed = true.
+        assertEquals(CardOutcome.Handled, actions.submit("c1", "view_progress_r1", undo, emptyMap(), confirmed = true, version = 2))
+        assertEquals("sort_record", api.sent.last().second.page)
+        assertEquals(true, api.sent.last().second.confirmed)
+        assertNull(store.of("c1").answers["view_progress_r1"])
+
+        // Server refusal bodies (503 hand_off_failed, 409 task_started, or `message` field) surface cleanly.
+        class CodedError(
+            override val status: Int,
+            override val code: String,
+            override val rawBody: String,
+            msg: String,
+        ) : Exception(msg), persona.core.contracts.api.HubCodedFailure
+
+        api.next = {
+            throw CodedError(
+                503,
+                "hand_off_failed",
+                """{"code":"hand_off_failed","error":"The items could not be handed to the main chat; try again in a moment."}""",
+                "HTTP 503",
+            )
+        }
+        assertEquals(
+            CardOutcome.Failed("The items could not be handed to the main chat; try again in a moment."),
+            actions.submit("c1", "view_progress_r1", sort, emptyMap(), confirmed = false, version = 1),
+        )
+
+        api.next = {
+            throw CodedError(
+                409,
+                "task_started",
+                """{"code":"task_started","message":"Someone has started on this task, so it stays open: change it in the task."}""",
+                "HTTP 409",
+            )
+        }
+        assertEquals(
+            CardOutcome.Failed("Someone has started on this task, so it stays open: change it in the task."),
+            actions.submit("c1", "view_progress_r1", undo, emptyMap(), confirmed = true, version = 2),
+        )
+    }
 }

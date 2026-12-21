@@ -1,6 +1,8 @@
 /// <reference types="node" />
 // Settings loads Integrations on demand. Its detail and market routes have their own loading boundaries.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const root = new URL("../../", import.meta.url);
@@ -48,13 +50,13 @@ function sources(dir: URL): string[] {
   return readdirSync(dir).flatMap((name) => {
     const u = new URL(name, dir);
     if (statSync(u).isDirectory()) return sources(new URL(name + "/", dir));
-    return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [u.pathname] : [];
+    return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [fileURLToPath(u)] : []; // the OS's own path (a URL's pathname is "/C:/…" with "%20" on Windows, #32505)
   });
 }
 
 describe("Settings loading boundaries", () => {
   it("imports what only those pages draw from those pages alone", () => {
-    const base = new URL(root).pathname;
+    const base = fileURLToPath(root);
     const checks = Object.entries(pages).map(([name, allowed]) => ({
       name,
       allowed,
@@ -62,7 +64,7 @@ describe("Settings loading boundaries", () => {
     }));
     const violations: string[] = [];
     for (const file of sources(root)) {
-      const rel = file.slice(base.length);
+      const rel = relative(base, file).split(sep).join("/"); // with "/" on every OS, as `pages` is written
       const text = readFileSync(file, "utf8");
       for (const { name, allowed, staticImport } of checks) {
         if (!allowed.includes(rel) && staticImport.test(text)) violations.push(`${rel} imports ${name}`);

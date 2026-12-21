@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -22,20 +24,34 @@ func (m *memExtensionSource) MemoryExtensionEntries(_ context.Context, personal 
 
 // Fake extension entries, oldest first: finance in qa-finance (one untagged), general qa-plain and main, and an unknown track; all are standing.
 var (
-	extQAFinance = memoryExtensionEntry{ID: "ext-qa-finance", Text: "qa: quarterly budget envelope totals",
+	extQAFinance = wire.MemoryEntry{ID: "ext-qa-finance", Text: "qa: quarterly budget envelope totals",
 		OriginSpace: "qa-finance", Categories: []string{categoryFinance}, Standing: true}
-	extQAFinanceUntagged = memoryExtensionEntry{ID: "ext-qa-finance-untagged", Text: "qa: invoices are filed by quarter",
+	extQAFinanceUntagged = wire.MemoryEntry{ID: "ext-qa-finance-untagged", Text: "qa: invoices are filed by quarter",
 		OriginSpace: "qa-finance", Standing: true}
-	extQAPlain   = memoryExtensionEntry{ID: "ext-qa-plain", Text: "qa: notes are written in short lines", OriginSpace: "qa-plain", Standing: true}
-	extQAMain    = memoryExtensionEntry{ID: "ext-qa-main", Text: "qa: the weekly report uses bullet points", Standing: true}
-	extQAUnknown = memoryExtensionEntry{ID: "ext-qa-unknown", Text: "qa: a placeholder from nowhere", OriginSpace: "qa-unknown", Standing: true}
+	extQAPlain   = wire.MemoryEntry{ID: "ext-qa-plain", Text: "qa: notes are written in short lines", OriginSpace: "qa-plain", Standing: true}
+	extQAMain    = wire.MemoryEntry{Layer: "interaction_rule", ID: "ext-qa-main", Text: "qa: the weekly report uses bullet points", Standing: true}
+	extQAUnknown = wire.MemoryEntry{ID: "ext-qa-unknown", Text: "qa: a placeholder from nowhere", OriginSpace: "qa-unknown", Standing: true}
 )
 
 func extQAEntries() []memoryExtensionEntry {
-	return []memoryExtensionEntry{extQAFinance, extQAFinanceUntagged, extQAPlain, extQAMain, extQAUnknown}
+	return qaSourceEntries(extQAFinance, extQAFinanceUntagged, extQAPlain, extQAMain, extQAUnknown)
 }
 
-func extID(e memoryExtensionEntry) string { return memoryExtensionIDPrefix + e.ID }
+// Keep fixture order while exercising the production entry boundary.
+func qaSourceEntries(rows ...wire.MemoryEntry) []memoryExtensionEntry {
+	out := make([]memoryExtensionEntry, len(rows))
+	for i, row := range rows {
+		row.Status = "active"
+		e, ok, _ := memoryapp.FromWire(row)
+		if !ok {
+			panic("invalid memory fixture: " + row.ID)
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func extID(e wire.MemoryEntry) string { return memoryExtensionIDPrefix + e.ID }
 
 // memoryExtensionService is memoryAssembleService with an empty ledger and the memory extension's fake entries.
 func memoryExtensionService(t *testing.T, tagged bool) (*Service, *memExtensionSource) {
@@ -53,7 +69,7 @@ func TestMemoryExtensionEntryUses(t *testing.T) {
 	s, _ := memoryExtensionService(t, true)
 	info := s.memoryExtensionUses(ctx, true)
 	for _, c := range []struct {
-		e     memoryExtensionEntry
+		e     wire.MemoryEntry
 		cats  string
 		known bool
 	}{
@@ -62,16 +78,16 @@ func TestMemoryExtensionEntryUses(t *testing.T) {
 		{extQAPlain, "", true},
 		{extQAMain, "", true},
 		{extQAUnknown, "", false},
-		{memoryExtensionEntry{ID: "ext-qa-odd", Categories: []string{"qa-not-a-category"}}, "", false},
+		{wire.MemoryEntry{ID: "ext-qa-odd", Text: "unrecognized category", Categories: []string{"qa-not-a-category"}}, "", false},
 	} {
-		u := info(memoryExtensionBatch{Entries: []memoryExtensionEntry{c.e}}.assistantEntries()[0])
+		u := info(memoryExtensionBatch{Entries: qaSourceEntries(c.e)}.assistantEntries()[0])
 		if strings.Join(u.Categories, ",") != c.cats || u.Known != c.known || u.SourceTrack != c.e.OriginSpace {
 			t.Errorf("%s: %+v, want categories %q known %v track %q", c.e.ID, u, c.cats, c.known, c.e.OriginSpace)
 		}
 	}
 	old := s.memoryExtensionUses(ctx, false)
 	for _, e := range (memoryExtensionBatch{Entries: extQAEntries()}).assistantEntries() {
-		if u := old(e); u.Known || u.SourceTrack != entryTrackUnknown || !u.sensitive() {
+		if u := old(e); u.Known || u.SourceTrack != entryTrackUnknown || !u.Sensitive() {
 			t.Errorf("an older extension's %s = %+v, want no track, not known", e.ID, u)
 		}
 	}
@@ -89,8 +105,8 @@ func TestMemoryExtensionStanding(t *testing.T) {
 		t.Errorf("main standing = %s (sensitive %v), want %s", got, a.Sensitive, want)
 	}
 	a, _ = s.standingMemory(ctx, "qa-finance-1")
-	// All extension entries are personal, so the main space's general entry also goes to qa-finance.
-	if got, want := entryIDList(a.Entries), extID(extQAFinance)+","+extID(extQAFinanceUntagged)+","+extID(extQAPlain)+","+extID(extQAMain); !slices.Equal(got, []string{extID(extQAFinance), extID(extQAFinanceUntagged), extID(extQAPlain), extID(extQAMain)}) ||
+	// A shared interaction rule follows the user. Unscoped legacy preferences stay in their own space.
+	if got, want := entryIDList(a.Entries), extID(extQAFinance)+","+extID(extQAFinanceUntagged)+","+extID(extQAMain); !slices.Equal(got, []string{extID(extQAFinance), extID(extQAFinanceUntagged), extID(extQAMain)}) ||
 		!slices.Equal(a.Sensitive, []string{extID(extQAFinance), extID(extQAFinanceUntagged)}) {
 		t.Errorf("qa-finance standing = %s (sensitive %v), want %s", got, a.Sensitive, want)
 	}
@@ -165,11 +181,11 @@ func TestMemoryHandoffStandingWhole(t *testing.T) {
 	s, src := memoryExtensionService(t, true)
 	task := PlanTask{TodoID: "todo-qa-standing", Project: "qa-project", Cwd: "/code/qa", Title: "qa: quarterly report",
 		Prompt: "qa: prepare the quarterly budget envelope totals", OwnerStarted: true, MemoryTopic: []string{categoryFinance}}
-	src.batch.Entries = append(src.batch.Entries,
-		memoryExtensionEntry{ID: "ext-main-leader", Text: "qa: only main and leaders", Standing: true,
-			Who: &proto.AssistantEntryWho{Mode: proto.AssistantEntryApplicabilityLimited, Executors: []string{"main", "leader"}}},
-		memoryExtensionEntry{ID: "ext-fact-relevant", Text: "qa fact: quarterly budget envelope totals"},
-		memoryExtensionEntry{ID: "ext-fact-big", Text: "qa quarterly budget envelope totals " + strings.Repeat("x", 1600)})
+	src.batch.Entries = append(src.batch.Entries, qaSourceEntries(
+		wire.MemoryEntry{ID: "ext-main-leader", Text: "qa: only main and leaders", Standing: true,
+			Who: &wire.MemoryWho{Mode: "limited", Executors: []string{"main", "leader"}}},
+		wire.MemoryEntry{ID: "ext-fact-relevant", Text: "qa fact: quarterly budget envelope totals"},
+		wire.MemoryEntry{ID: "ext-fact-big", Text: "qa quarterly budget envelope totals " + strings.Repeat("x", 1600)})...)
 	same := func(a assembled, want ...string) {
 		t.Helper()
 		if got := entryIDList(a.Entries); !slices.Equal(got, want) {

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_todo_calendar_show_device_events">显示手机日历日程</string>
+    <string name="agents_todo_calendar_event_sheet_title">日历日程</string>
+    <string name="agents_todo_calendar_event_untitled">（无标题日程）</string>
+    <string name="agents_todo_calendar_event_location">位置</string>
+    <string name="agents_todo_calendar_event_calendar">日历</string>
+    <string name="agents_todo_calendar_event_readonly_note">来自本机系统日历，仅供只读查看；如需修改请前往系统日历，Persona 不会写回任何改动。</string>
+    <string name="agents_todo_calendar_event_open_in_calendar">在系统日历中打开</string>
+    <string name="agents_todo_calendar_event_open_failed">无法在本机打开系统日历。</string>
+    <string name="agents_todo_calendar_event_permission_needed">请前往系统设置授予日历读取权限，以叠加本机日程。</string>
+    <string name="agents_todo_calendar_event_open_settings">系统设置</string>
+    <string name="agents_todo_calendar_event_readonly_badge">日历</string>
+</resources>

@@ -200,4 +200,100 @@ describe("MemoryPage", () => {
     await flush();
     expect(host.textContent).not.toContain("memory refresh boom");
   });
+
+  it("wires MemoryQualityControls with MemoryDreams so enabling style gate refreshes proposal evidence immediately", async () => {
+    let qualitySettings = {
+      quality_report: false,
+      task_outcome_evidence: false,
+      preference_source_evidence: false,
+      weighted_lexical_ranking: false,
+      unique_project_alias: false,
+      repeat_memory_cooldown: false,
+      style_regression_gate: false,
+      budget_fairness: false,
+    };
+    let proposalFetches = 0;
+
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/assistant/memory/settings") && method === "GET") {
+        return json(qualitySettings);
+      }
+      if (url.endsWith("/assistant/memory/settings") && method === "PUT") {
+        qualitySettings = JSON.parse(String(init?.body ?? "{}")) as typeof qualitySettings;
+        return json(qualitySettings);
+      }
+      if (url.endsWith("/assistant/memory/dreams/proposals")) {
+        proposalFetches += 1;
+        return json({
+          proposals: [
+            {
+              id: "prop-style-live",
+              scope: "entity_style",
+              status: "pending",
+              entity_key: "chats:team",
+              entity_label: "Weekly Sync",
+              entity_kind: "chats",
+              lang: "en",
+              after: "Short updates",
+              pairs: [{ before: "Hello everyone, quick note.", after: "Quick note." }],
+              summary: "1 tone example",
+              created_at: "2026-12-15T10:00:00Z",
+              ...(qualitySettings.style_regression_gate
+                ? {
+                    regression: {
+                      status: "missing",
+                      pass: 0,
+                      fail: 0,
+                      unverified: 0,
+                      executable: 0,
+                      hard_block: 0,
+                      required_executable: 20,
+                    },
+                  }
+                : {}),
+            },
+          ],
+          regression_count: 4,
+          ...(qualitySettings.preference_source_evidence
+            ? { preference_evidence: { status: "verified", source_message_count: 3 } }
+            : {}),
+        });
+      }
+      if (url.endsWith("/assistant/memory/dreams")) {
+        return json({ current: { state: "waiting" }, history: [] });
+      }
+      if (url.includes("/assistant/directions/notes")) return json({ directions: [] });
+      if (url.includes("/assistant/memory?view=cards")) return json({ files: [] });
+      if (url.endsWith("/assistant")) {
+        return json({
+          manager: "assistant",
+          notes: "",
+          memory_dreaming: true,
+          memory_extension_standing_bytes: 4096,
+          task_lessons: false,
+        });
+      }
+      return json({});
+    }));
+
+    await act(async () => root.render(<MemoryPage manager="assistant" onOpenPermissions={() => {}} />));
+    await flush(15);
+
+    expect(proposalFetches).toBe(1);
+    expect(host.querySelector('[data-testid="memory-dream-proposal-regression"]')).toBeNull();
+
+    // Turning on style_regression_gate triggers an immediate MemoryDreams refresh showing the gate status.
+    const gateSwitch = host.querySelector<HTMLButtonElement>(
+      '[data-settings-row="memory-quality-style-regression-gate"] [role="switch"]',
+    )!;
+    await act(async () => gateSwitch.click());
+    await flush(15);
+
+    expect(proposalFetches).toBe(2);
+    expect(host.querySelector('[data-testid="memory-dream-proposal-regression"]')?.textContent).toContain(
+      "Replay check needed",
+    );
+  });
 });

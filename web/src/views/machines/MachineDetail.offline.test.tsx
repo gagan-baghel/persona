@@ -64,4 +64,27 @@ describe("MachineDetail offline box", () => {
     expect(lines[0]!.textContent).toBe("something odd");
     expect(box()!.querySelector("[data-raw-error]")).toBeNull();
   });
+
+  it("leads with the friendly error_code message and demotes the raw link error", async () => {
+    const raw = 'link closed: failed to get reader: received close frame: status = StatusGoingAway and reason = "the other side went away"';
+    fake.machines = [{ id: "mac", name: "电脑 A", online: false, kind: "link", error_code: "link_offline", error: raw } as Machine];
+    act(() => root.render(<MachineDetail mid="mac" onToggleSidebar={() => {}} />));
+    await flush();
+    const lines = [...box()!.querySelectorAll("p")];
+    expect(lines[0]!.getAttribute("data-error-code")).toBe("link_offline");
+    expect(lines[0]!.textContent).toContain("Persona Link 未运行");
+    expect(lines[0]!.textContent).not.toContain("link closed:");
+    expect(lines.at(-1)!.hasAttribute("data-raw-error")).toBe(true);
+    expect(lines.at(-1)!.textContent).toBe(raw);
+  });
+
+  it("keeps the pending error instead of overriding it with error_code", async () => {
+    fake.machines = [{ id: "home", name: "家里的服务器", online: false, kind: "link", trust: "pending", error_code: "never_connected", error: "等你确认" } as Machine];
+    act(() => root.render(<MachineDetail mid="home" onToggleSidebar={() => {}} />));
+    await flush();
+    const lines = [...box()!.querySelectorAll("p")];
+    expect(lines[0]!.textContent).toBe("等你确认");
+    expect(lines[0]!.hasAttribute("data-error-code")).toBe(false);
+    expect(box()!.querySelector("[data-raw-error]")).toBeNull();
+  });
 });

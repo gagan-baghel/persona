@@ -224,7 +224,7 @@ class ConversationDeleteTest {
         rule.waitForIdle()
 
         // Built-in background supervisor (folded under All chats): never offers Delete….
-        rule.onNodeWithText("All chats (3)").performScrollTo().performClick()
+        rule.onNodeWithText("All chats").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNode(hasText(rule.activity.getString(R.string.assistant_background_supervisor)) and hasClickAction())
             .performScrollTo()

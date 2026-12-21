@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"testing/synctest"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -127,5 +129,105 @@ func TestStartWaitEndedSaysNothingOfTheLauncher(t *testing.T) {
 	}
 	if StartWaitEnded(&rpc.Error{Message: "session.start: context deadline exceeded"}) || StartWaitEnded(errors.New("session.start: context deadline exceeded")) {
 		t.Fatal("a node's own timeout text taken for the hub's ended wait")
+	}
+}
+
+// The same evidence must have the same effect through either entry. Hold the
+// recheck until we have inspected the start's own record.
+func TestStartHealthAcrossReports(t *testing.T) {
+	for _, tc := range []struct {
+		code, text string
+		wantKind   string
+	}{
+		{devicewire.CodeDeadline, "invalid API key", ""},
+		{devicewire.CodeNodeClosed, "invalid model", ""},
+		{proto.CodeCodexInvalidConfigModel, "invalid API key", ""},
+		{proto.CodeModelNotOffered, "HTTP 401", ""},
+		{proto.CodeTerminalNotReady, "invalid API key", ""},
+		{"", rpc.ErrClosed.Error(), ""},
+		{"", context.Canceled.Error(), ""},
+		{"", "HTTP 429 Too Many Requests", ""},
+		{proto.TurnErrorRateLimited, "invalid API key", ""},
+		{proto.CodeAgyColdStartTimeout, "timed out", ""},
+		{proto.CodeAgyStartTimeout, "", ErrKindTimeout},
+		{proto.CodeAgyStartTimeout, "HTTP 429 Too Many Requests", ErrKindTimeout},
+		{proto.CodeClaudeNotLoggedIn, "HTTP 429 Too Many Requests", ErrKindAuth},
+		{proto.CodeClaudeMissing, "HTTP 401", ErrKindOther},
+		{"future_code", "command not found: claude", ErrKindOther},
+		{"future_code", "invalid API key", ErrKindOther},
+		{"", "HTTP 429 quota exhausted", ErrKindOther},
+		{"", "session.start: context deadline exceeded", ErrKindTimeout},
+	} {
+		for _, async := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%s/async=%t", tc.code, tc.text, async), func(t *testing.T) {
+				s, f := launcherHealthHubOnL2(t, newStorelessService)
+				synctest.Test(t, func(t *testing.T) {
+					ctx := t.Context()
+					release := make(chan struct{})
+					defer close(release)
+					f.checkWait = func(context.Context) error { <-release; return nil }
+					before := s.RecordHealth(ctx, "l4", "work", HealthResult{Ok: true, Source: HealthSourceCheck})
+					if async {
+						row := proto.Session{SessionID: "start", Launcher: "work", StartErrorCode: tc.code, StartError: tc.text}
+						list := assistantwire.DeviceSessions{MachineID: "l4", Sessions: []proto.Session{row}}
+						for range 3 {
+							go s.FollowStarts(ctx, list)
+						}
+					} else {
+						s.StartEnded(ctx, assistantwire.StartEnded{MachineID: "l4", Launcher: "work", Code: tc.code, Error: tc.text})
+					}
+					synctest.Wait()
+					got := healthState(s, "l4", "work")
+					if tc.wantKind == "" {
+						if !reflect.DeepEqual(got, before) || len(s.health.RecheckAt) != 0 {
+							t.Fatalf("unexpected start record or probe: %+v, %v", got, s.health.RecheckAt)
+						}
+						return
+					}
+					if got.Kind != tc.wantKind || got.Fails != 1 || got.Source != HealthSourceStart ||
+						(got.MissingFails == 1) != (tc.code == proto.CodeClaudeMissing) || len(s.health.RecheckAt) != 1 {
+						t.Fatalf("got %+v, probes %v, want one %s failure and one probe", got, s.health.RecheckAt, tc.wantKind)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestTerminalStartReportsSkipLoginProbe(t *testing.T) {
+	s, f := launcherHealthHubOnL2(t, newStorelessService)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		s.StartEnded(ctx, assistantwire.StartEnded{MachineID: "l4", Launcher: "work", Code: proto.CodeLauncherMissing,
+			Error: "HTTP 429", Data: json.RawMessage(`{"where":"terminal"}`)})
+		row := proto.Session{SessionID: "failed", Launcher: "work", StartErrorCode: proto.CodeClaudeMissing,
+			StartError: "HTTP 429", StartErrorArgs: map[string]string{"where": "terminal"}}
+		for range 3 {
+			s.FollowStarts(ctx, assistantwire.DeviceSessions{MachineID: "l4", Sessions: []proto.Session{row}})
+		}
+		synctest.Wait()
+		if got := healthState(s, "l4", "work"); got.State != HealthBlocked || got.Kind != ErrKindNotInTerminal || got.Fails != 2 || len(f.checked) != 0 {
+			t.Fatalf("want one terminal failure per start and no checks, got %+v and %v", got, f.checked)
+		}
+	})
+}
+
+// The retry path asks about a launcher in isolation. A bare "invalid model"
+// there is a route failure, while the same start reply rejects the request.
+func TestStartRequestAndLauncherDiagnosticStayDistinct(t *testing.T) {
+	if ClassifyLauncherError("invalid model") != ErrKindModelRoute {
+		t.Fatal("launcher-only model diagnostic changed")
+	}
+	if ClassifyLauncherError("no other eligible upstream: invalid model") != ErrKindModelRoute {
+		t.Fatal("retry diagnostic acquired a new pool marker")
+	}
+	if !StartRefused(&rpc.Error{Message: "invalid model"}) {
+		t.Fatal("legacy start refusal lost")
+	}
+	for _, code := range []string{devicewire.CodeDeadline, devicewire.CodeNodeClosed, proto.CodeCodexInvalidConfigModel} {
+		err := &rpc.Error{Code: code, Message: "invalid model"}
+		if StartRefused(err) || StartWaitEnded(err) || StartStalled(err) || CodedLauncherErrorKind(err) != "" {
+			t.Fatalf("%s changed the task retry predicates", code)
+		}
 	}
 }

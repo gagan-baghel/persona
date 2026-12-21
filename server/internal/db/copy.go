@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,7 +50,7 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 	if err != nil {
 		return rep, err
 	}
-	if fromID == toID {
+	if SamePhysicalDatabase(fromID, toID) {
 		return rep, ErrSameDatabase
 	}
 	order, err := to.copyOrder(ctx)
@@ -197,14 +198,49 @@ func dumpFormats(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// Identity names d's database for comparing: its server's system identifier and the database's name (no credentials).
+// Identity binds a database to the schema the migration runner will actually use.
+// Public keeps the historical system/database form. Non-public targets append
+// /schema. Escaping the name components keeps embedded slashes unambiguous.
 func (d *DB) Identity(ctx context.Context) (string, error) {
-	var sys int64
-	var name string
-	if err := d.pool.QueryRow(ctx, `SELECT system_identifier, current_database() FROM pg_control_system()`).Scan(&sys, &name); err != nil {
+	var id string
+	err := ReadSnapshot(ctx, d, func(tx pgx.Tx) error {
+		var err error
+		id, err = SnapshotIdentity(ctx, tx)
+		return err
+	})
+	return id, err
+}
+
+// SamePhysicalDatabase compares Identity results for operations that require
+// separate databases even when their migration targets are different schemas.
+func SamePhysicalDatabase(a, b string) bool {
+	systemA, targetA, _ := strings.Cut(a, "/")
+	systemB, targetB, _ := strings.Cut(b, "/")
+	nameA, _, _ := strings.Cut(targetA, "/")
+	nameB, _, _ := strings.Cut(targetB, "/")
+	return systemA == systemB && nameA == nameB
+}
+
+// SnapshotIdentity uses the ledger resolution of the exporting connection.
+func SnapshotIdentity(ctx context.Context, tx pgx.Tx) (string, error) {
+	layout, err := readMigrationLayout(ctx, tx)
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%d/%s", sys, name), nil
+	return layout.identity(ctx, tx)
+}
+
+func (l migrationLayout) identity(ctx context.Context, tx pgx.Tx) (string, error) {
+	var sys int64
+	var name string
+	if err := tx.QueryRow(ctx, `SELECT system_identifier, pg_catalog.current_database() FROM pg_catalog.pg_control_system()`).Scan(&sys, &name); err != nil {
+		return "", err
+	}
+	id := fmt.Sprintf("%d/%s", sys, url.PathEscape(name))
+	if l.schema != "public" {
+		id += "/" + url.PathEscape(l.schema)
+	}
+	return id, nil
 }
 
 // MovedIn: d is the default manager's own database and the copy that filled it went through (CopyTables), at.

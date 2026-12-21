@@ -1,7 +1,9 @@
 {
   "full_access": "管理长期授权需要完整访问权限。",
   "conflict": "长期授权已更改，请刷新列表后重试。",
-  "change": "更改长期授权。匹配这些授权的提问和计划可直接继续，无需再次确认。工具权限始终需要手动批准；授权条件必须独立核验。\n\n更改前：\n{before}\n\n更改后：\n{after}",
+  "impact": "符合条件的决定无需再次确认。工具权限仍须审批，授权条件仍须单独核实。",
+  "folder_grant": "电脑：{computer} · 文件夹：{folder}\n操作：{actions}\n条件：{conditions}\n「{quote}」",
+  "reordered": "现有授权的顺序发生变化。",
   "continue": "已授权，继续。",
   "basis": "长期授权 {id}：“{quote}”（来源：{source}）。"
 }

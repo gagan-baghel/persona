@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -169,7 +168,7 @@ func TestRuntimeIdleSocketsAreBoundedAndRevoked(t *testing.T) {
 	p.Unregister("a")
 	for _, c := range conns {
 		c.SetReadDeadline(time.Now().Add(time.Second))
-		if _, err := c.Read(data); err != io.EOF && !errors.Is(err, syscall.ECONNRESET) {
+		if _, err := c.Read(data); err != io.EOF && !errors.Is(err, errConnReset) {
 			t.Fatal("revocation left pre-header socket open", err)
 		}
 	}

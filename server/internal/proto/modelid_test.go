@@ -136,3 +136,72 @@ func TestResolveEffortVariantModel(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveCatalogModelEffort(t *testing.T) {
+	rows := []AgentModel{
+		{ID: "Sample-low"}, {ID: "Sample-high"}, {ID: "Sample-xhigh"},
+		{ID: "choice-high"}, {ID: "choice-medium", Default: true}, {ID: "limited-low"}, {ID: "limited-medium"},
+		{ID: "solo-max"}, {ID: "solo-high", Custom: true}, {ID: "plain", Efforts: []string{"low", "high"}, Resolved: "actual", Aliases: []string{"alias"}},
+		{ID: "mixed"}, {ID: "mixed-low"}, {ID: "mixed-high"},
+		{ID: "direct", Efforts: []string{"low"}}, {ID: "direct-low"}, {ID: "direct-high"},
+		{ID: "gemini-orchestrator-example"}, {ID: "gemini-orchestrator-example-high"},
+	}
+	strict := CatalogResolveOptions{AllowDefaultEffort: true}
+	switching := CatalogResolveOptions{AllowDefaultEffort: true, ClampUnsupported: true}
+	aliases := CatalogResolveOptions{AllowAliasMatch: true}
+	for _, tc := range []struct {
+		model, effort             string
+		opts                      CatalogResolveOptions
+		wire, separate, effective string
+		folded, unsupported       bool
+	}{
+		{" sample ", " HIGH ", strict, "Sample-high", "", "high", true, false},
+		{"sample[1m]", "low", strict, "Sample-low[1m]", "", "low", true, false},
+		{"sample-low[1M]", "xhigh", strict, "Sample-xhigh[1M]", "", "xhigh", true, false},
+		{"Sample-low", "auto", strict, "Sample-low", "", "low", true, false},
+		{"sample", "", strict, "Sample-high", "", "high", true, false},
+		{"choice", "AUTO", strict, "choice-medium", "", "medium", true, false},
+		{"limited", "", strict, "limited-medium", "", "medium", true, false},
+		{"sample", "", CatalogResolveOptions{}, "", "", "", false, false},
+		{"sample", "max", strict, "", "", "", false, true},
+		{"sample", "bogus", strict, "", "", "", false, true},
+		{"sample", "max", switching, "Sample-xhigh", "", "xhigh", true, false},
+		{"sample", "bogus", switching, "", "", "", false, true},
+		{"solo-max", "high", strict, "solo-max", "high", "high", false, false},
+		{"solo", "max", strict, "solo-max", "", "max", true, false},
+		{"mixed", "", strict, "mixed", "", "", false, false},
+		{"mixed", "AUTO", strict, "mixed", "auto", "auto", false, false},
+		{"direct", "low", strict, "direct", "low", "low", false, false},
+		{"direct", "high", strict, "direct-high", "", "high", true, false},
+		{"plain", "high", strict, "plain", "high", "high", false, false},
+		{"plain", "max", strict, "", "", "", false, true},
+		{"plain", "medium", switching, "plain", "low", "low", false, false},
+		{"plain", "bogus", switching, "", "", "", false, true},
+		{"actual", "", strict, "", "", "", false, false},
+		{"actual", "", aliases, "plain", "", "", false, false},
+		{"route/alias", "low", aliases, "plain", "low", "low", false, false},
+		{"missing", "high", strict, "", "", "", false, false},
+		{"gemini-orchestrator-example", "high", strict, "", "", "", false, true},
+		{"gemini-orchestrator-example", "", strict, "gemini-orchestrator-example", "", "", false, false},
+	} {
+		got := ResolveCatalogModelEffort(rows, tc.model, tc.effort, tc.opts)
+		if got.Matched != (tc.wire != "") || got.ConcreteModel != tc.wire || got.WireEffort != tc.separate ||
+			got.EffectiveEffort != tc.effective || got.Folded != tc.folded || got.EffortUnsupported != tc.unsupported {
+			t.Errorf("resolve %+v got %+v", tc, got)
+		}
+	}
+	if got := ResolveCatalogModelEffort(rows, "sample", "max", strict); strings.Join(got.SupportedEfforts, ",") != "low,high,xhigh" {
+		t.Errorf("supported efforts out of order: %+v", got)
+	}
+}
+
+func TestCatalogVariantGroups(t *testing.T) {
+	rows := []AgentModel{{ID: "Sample-high[1m]"}, {ID: "sample-low"}, {ID: "sample-max", Custom: true}, {ID: "default"}, {ID: "gemini-orchestrator-test-high"}, {ID: "sample-none"}}
+	groups := CatalogVariantGroups(rows)
+	if len(groups) != 1 || len(groups["sample"]) != 2 || groups["sample"]["high"] != "Sample-high[1m]" {
+		t.Fatalf("groups = %v", groups)
+	}
+	if got := ResolveCatalogModelEffort(rows, "sample[1m]", "high", CatalogResolveOptions{}); got.ConcreteModel != "Sample-high[1m]" {
+		t.Fatalf("window duplicated: %+v", got)
+	}
+}

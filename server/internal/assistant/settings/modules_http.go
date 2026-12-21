@@ -61,6 +61,8 @@ func (changes *ModuleChanges) serve(w http.ResponseWriter, r *http.Request, mana
 		return
 	}
 	view := snapshot.SwitchView(sw)
+	// Individual failures stay in view.Unavailable so a successful PUT can
+	// return its receipt even when another installation cannot be read.
 	if err := changes.ProjectAliases(ctx, &view); err != nil {
 		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-profile.module_switch_unavailable"))
 		return

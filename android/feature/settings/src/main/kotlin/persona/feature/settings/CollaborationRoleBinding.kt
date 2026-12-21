@@ -28,6 +28,7 @@ import persona.core.designsystem.JRow
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.UiText
 import persona.core.domain.models.ModelPanel
+import persona.core.domain.models.ModelVariantGroups
 import persona.core.domain.models.OrchestratorModelLogic
 
 internal data class RoleBindingCatalog(
@@ -79,12 +80,20 @@ internal fun RoleBindingFields(
     val listed = models?.models.orEmpty()
     val defaultLabel = stringResource(R.string.settings_src_model_provider_default)
     val inheritedModel = provider?.model.orEmpty()
-    val activeModel = value.model.orEmpty().ifBlank { models?.localDefault?.model ?: inheritedModel }
-    val efforts = profilePickerEffortLevels(providerId, catalog.providers, activeModel, listed, null, value.effort)
+    val binding = ModelVariantGroups.launcherBindingState(
+        models = listed,
+        model = value.model.orEmpty(),
+        effort = value.effort.orEmpty(),
+        followedModel = models?.localDefault?.model ?: inheritedModel,
+        allowed = ModelProfileRules.EFFORT_LEVELS,
+        effortRule = models?.effortRule,
+    )
+    val activeModel = binding.effectiveModel.ifBlank { value.model.orEmpty().ifBlank { models?.localDefault?.model ?: inheritedModel } }
+    val efforts = if (binding.folded) binding.choices else profilePickerEffortLevels(providerId, catalog.providers, activeModel, listed, null, value.effort)
     val isOrchestrator = OrchestratorModelLogic.isOrchestratorModelId(activeModel) ||
         OrchestratorModelLogic.isOrchestratorModelRow(findAgentModel(activeModel, listed))
-    val showEffort = !isOrchestrator && (efforts.isNotEmpty() || !value.effort.isNullOrBlank())
-    val effortLabel = value.effort?.takeIf(String::isNotBlank)?.let { effortDisplayLabel(res, it) }
+    val showEffort = !isOrchestrator && (efforts.isNotEmpty() || binding.value.isNotBlank())
+    val effortLabel = binding.value.takeIf(String::isNotBlank)?.let { effortDisplayLabel(res, it) }
         ?: stringResource(R.string.settings_src_model_follow_default)
     val speedLabel = tierSpeedDisplayLabel(res, value.speed.orEmpty())
     val targeted = value.launcher.isNotBlank() || !value.runtime.isNullOrBlank() || !value.channel.isNullOrBlank()
@@ -114,10 +123,20 @@ internal fun RoleBindingFields(
         }
         if (targeted) {
             val changeModel: (String) -> Unit = { model ->
-                if (model != value.model.orEmpty()) onChange(value.copy(model = model, effort = null, orchestrator = null))
+                if (model.isBlank()) {
+                    if (!value.model.isNullOrEmpty()) onChange(value.copy(model = "", effort = null, orchestrator = null))
+                } else {
+                    val patch = binding.pickModel(model)
+                    val nextModel = patch.model ?: model
+                    val nextEffort = patch.effort?.takeIf(String::isNotBlank)
+                    if (nextModel != value.model.orEmpty() || nextEffort != value.effort) {
+                        onChange(value.copy(model = nextModel, effort = nextEffort, orchestrator = null))
+                    }
+                }
             }
             ProfileModelField(
                 value = value.model.orEmpty(),
+                resolvedModelId = binding.model.ifBlank { value.model.orEmpty() },
                 inheritedModel = inheritedModel,
                 defaultLabel = defaultLabel,
                 providerName = providerName,
@@ -167,6 +186,7 @@ internal fun RoleBindingFields(
                     custom = true,
                     acceptsCustomId = { ModelPanel.typedModelId(it) != null },
                     suggestCustomId = { ModelPanel.suggestModelId(it, listed) },
+                    foldVariants = true,
                 )
             }
         }
@@ -183,10 +203,14 @@ internal fun RoleBindingFields(
             }
         }, { picker = null }, title = sourceTitle, multilineActions = true)
         RolePicker.Effort -> JActionSheet(
-            listOf(JAction(stringResource(R.string.settings_src_model_follow_default), checked = value.effort.isNullOrBlank()) {
-                onChange(value.copy(effort = null))
+            listOf(JAction(stringResource(R.string.settings_src_model_follow_default), checked = binding.value.isBlank()) {
+                val patch = binding.pickEffort("")
+                onChange(value.copy(model = patch.model ?: value.model, effort = patch.effort?.takeIf(String::isNotBlank)))
             }) + efforts.map { effort ->
-                JAction(effortDisplayLabel(res, effort), checked = effort == value.effort) { onChange(value.copy(effort = effort)) }
+                JAction(effortDisplayLabel(res, effort), checked = effort == binding.value) {
+                    val patch = binding.pickEffort(effort)
+                    onChange(value.copy(model = patch.model ?: value.model, effort = patch.effort?.takeIf(String::isNotBlank)))
+                }
             }, { picker = null }, title = stringResource(R.string.settings_src_model_effort),
         )
         RolePicker.Speed -> JActionSheet(ModelProfileRules.TIER_SPEEDS.map { speed ->

@@ -102,13 +102,13 @@ func TestMachineHandoffBackgroundJob(t *testing.T) {
 	if err != nil || row == nil {
 		t.Fatalf("stored job=%+v, err=%v", row, err)
 	}
-	e.s.advanceMachineHandoff(ctx, store, *row)
+	e.s.machineHandoff().AdvanceForTest(ctx, store, *row)
 	if len(e.f.starts) != 0 {
 		t.Fatalf("started work while the source was offline: %+v", e.f.starts)
 	}
 
 	e.f.devices[0].Online, e.f.devices[0].Reachable = true, true
-	e.s.advanceMachineHandoff(ctx, store, *row)
+	e.s.machineHandoff().AdvanceForTest(ctx, store, *row)
 	reloaded, job, status := post("", request)
 	if status != http.StatusAccepted || reloaded.ID != item.ID || !reloaded.At.Equal(row.At) ||
 		job.State != assistantwire.MachineHandoffStateFinished || job.Moved != 1 || job.Failed != 1 ||
@@ -164,7 +164,7 @@ func TestMachineHandoffInterruptedAttemptDoesNotRestartAgent(t *testing.T) {
 		RequestID: assistantwire.MachineHandoffRequestID(randomHex(16)), SourceMachineID: "box", TargetMachineID: "server",
 		SessionIds: []wireids.SessionID{"interrupted-agent"},
 	}
-	item, _, err := e.s.enqueueMachineHandoff(ctx, in)
+	item, _, err := e.s.machineHandoff().EnqueueForTest(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,12 +175,12 @@ func TestMachineHandoffInterruptedAttemptDoesNotRestartAgent(t *testing.T) {
 	job.Items[0].State = assistantwire.MachineHandoffItemStateMoving
 	job.Items[0].AttemptUntil = time.Now().Add(-time.Minute)
 	row := db.FeedRow{ID: item.ID, Conversation: item.Conversation, At: item.At, Kind: item.Kind, Body: item.Body}
-	if !e.s.saveMachineHandoffStep(ctx, store, &row, &job) {
+	if !e.s.machineHandoff().SaveStepForTest(ctx, store, &row, &job) {
 		t.Fatal("could not persist the in-flight attempt")
 	}
 	// An expired lease with no delivery record is uncertain. The source must never be stopped or restarted by a retry.
-	e.s.advanceMachineHandoff(ctx, store, row)
-	replayed, _, err := e.s.enqueueMachineHandoff(ctx, in)
+	e.s.machineHandoff().AdvanceForTest(ctx, store, row)
+	replayed, _, err := e.s.machineHandoff().EnqueueForTest(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}

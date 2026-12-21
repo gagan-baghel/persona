@@ -2,6 +2,7 @@ package tooltelemetry
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,6 +74,31 @@ func (e PinEdit) Preview() (before, after string, restore assistantwire.Capabili
 	b, _ := json.MarshalIndent(e.before.wire(), "", "  ")
 	a, _ := json.MarshalIndent(e.after.wire(), "", "  ")
 	return string(b), string(a), assistantwire.CapabilityPinUpdate{Updates: undo.wire().Overrides}
+}
+
+// CardFields shows only loading choices that will change.
+func (e PinEdit) CardFields(l i18n.Lang) []assistantwire.CardDiffField {
+	const locale = "assistant-capabilities."
+	modes := func(mode assistantwire.CapabilityPinMode) string {
+		mode = cmp.Or(mode, assistantwire.CapabilityPinDefault)
+		return i18n.T(l, locale+"pin_mode_"+string(mode))
+	}
+	keys := maps.Clone(e.before)
+	maps.Copy(keys, e.after)
+	var fields []assistantwire.CardDiffField
+	for _, key := range slices.SortedFunc(maps.Keys(keys), comparePins) {
+		if e.before[key] == e.after[key] {
+			continue
+		}
+		scene := key.scene
+		if scene == "*" {
+			scene = "all"
+		}
+		label := key.name + " · " + i18n.T(l, locale+"pin_kind_"+string(key.kind)) + " · " + i18n.T(l, locale+"pin_scene_"+scene)
+		after := modes(e.after[key])
+		fields = append(fields, assistantwire.CardDiffField{Label: label, Before: modes(e.before[key]), After: &after})
+	}
+	return fields
 }
 
 func (e PinEdit) Reset() bool { return e.reset }

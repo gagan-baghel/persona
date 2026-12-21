@@ -1,5 +1,6 @@
 // The session overview's scrollable contents, loaded when the user turns it on.
 import "./SessionOverview.css";
+import "./SwarmBoard.css";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { formatTokens } from "../../lib/tokens";
@@ -9,6 +10,16 @@ import { api, credentialOwner, sessionPath } from "../../lib/api";
 import { openPanel } from "../../lib/panel";
 import { getSession, useStore } from "../../lib/store";
 import { stateName } from "../../lib/state-labels";
+import {
+  fetchSwarmBoard,
+  isSwarmCandidateSession,
+  normalizeSwarmState,
+  resolveMemberSessionTarget,
+  type SwarmBoardResponse,
+  type SwarmInfoSummary,
+  type SwarmMember,
+  type SwarmWorker,
+} from "../../lib/swarm-board";
 import { taskLabel, taskPill, type TaskIndex } from "../../lib/tasks";
 import { finishedBackgroundTasks, type FinishedTask } from "../../lib/finished-tasks";
 import { tsMs, workDuration } from "../../lib/work-groups";
@@ -19,9 +30,14 @@ import { DisclosureBody, DisclosureHeader, DisclosureSection } from "../../ui/Di
 import { Icon, type IconName } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 import { usePanelMotion } from "../../ui/use-panel-motion";
+import { lazyDialog } from "../LazyOverlay";
 import { BackgroundList } from "./BackgroundPanel";
 import { SessionInfoDialog } from "./SessionDialogs";
 export { SubagentPanel } from "./SubagentPanel";
+
+const LazySwarmBoardDialog = lazyDialog(() =>
+  import("./SwarmBoardDialog").then((m) => m.SwarmBoardDialog),
+);
 import {
   collectOverviewSubagents,
   groupOverviewSubagents,
@@ -49,14 +65,18 @@ const besideChat = (el: HTMLElement) => Boolean(el.parentElement) && getComputed
 const chatBeside = (el: HTMLElement) => el.parentElement?.querySelector<HTMLElement>(":scope > [data-chat-pane]") ?? null;
 
 /** The overview beside the chat (ui/use-panel-motion.ts): it opens and closes with the side panels' motion, so ChatView
- *  keeps it mounted from its first opening on and says whether it is `open`. */
-export function SessionOverview({ open = true, ...props }: OverviewProps & { open?: boolean }) {
-  const presence = usePanelMotion(open ? true : null, { enabled: !props.hidden, side: "right", push: true, page: chatBeside, float: floatOverview, when: besideChat });
+ *  keeps it mounted from its first opening on and says whether it is `open`. `inPanel`: the right-hand workspace's
+ *  Overview tab (#30419, D3), filling the side panel's place for it, which moves with the panel. */
+export function SessionOverview({ open = true, inPanel, ...props }: OverviewProps & { open?: boolean; inPanel?: boolean }) {
+  const presence = usePanelMotion(open && !inPanel ? true : null, { enabled: !props.hidden, side: "right", push: true, page: chatBeside, float: floatOverview, when: besideChat });
+  if (inPanel) return <OverviewBody {...props} inPanel panelRef={noRef} floating={false} leaving={false} />;
   if (!presence.shown) return null;
   return <OverviewBody {...props} panelRef={presence.ref} floating={presence.floating} leaving={presence.leaving} />;
 }
 
-function OverviewBody({ id, session, machineName, items, tasks, children, onJumpToCall, focusSubagents, hidden, panelRef, floating, leaving }: OverviewProps & { panelRef: (el: HTMLElement | null) => void; floating: boolean; leaving: boolean }) {
+const noRef = () => {};
+
+function OverviewBody({ id, session, machineName, items, tasks, children, onJumpToCall, focusSubagents, hidden, inPanel, panelRef, floating, leaving }: OverviewProps & { inPanel?: boolean; panelRef: (el: HTMLElement | null) => void; floating: boolean; leaving: boolean }) {
   const [infoOpen, setInfoOpen] = useState(false);
   const subagentsSection = useRef<HTMLElement>(null);
   const finished = useMemo(() => finishedBackgroundTasks(items, tasks), [items, tasks]);
@@ -89,13 +109,33 @@ function OverviewBody({ id, session, machineName, items, tasks, children, onJump
   };
 
   return (
-    <aside ref={panelRef} id={id} data-session-overview data-floating={floating || undefined} inert={leaving || undefined} aria-labelledby={`${id}-title`} hidden={hidden}
+    <aside ref={panelRef} id={id} data-session-overview data-in-panel={inPanel || undefined} data-floating={floating || undefined} inert={leaving || undefined} aria-labelledby={`${id}-title`} hidden={hidden}
       className="session-overview flex min-h-0 shrink-0 flex-col bg-surface">
-      <h2 id={`${id}-title`} className="shrink-0 border-b border-line px-3 py-2.5 text-sm font-semibold text-ink">{t("chat-chatview.session_overview")}</h2>
+      {/* in the workspace's tab, the tab names it */}
+      <h2 id={`${id}-title`} className={inPanel ? "sr-only" : "shrink-0 border-b border-line px-3 py-2.5 text-sm font-semibold text-ink"}>{t("chat-chatview.session_overview")}</h2>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3">
         <Environment session={session} machineName={machineName} onInfo={() => setInfoOpen(true)} />
         <OverviewContext session={session} />
-        {!hidden && session.agent === "agy" && <SwarmRoster key={`${mid}/${sid}`} mid={mid} sid={sid} />}
+        {!hidden && isSwarmCandidateSession(session) && (
+          <SwarmRoster
+            key={`${mid}/${sid}`}
+            mid={mid}
+            sid={sid}
+            assistant={Boolean(session.assistant)}
+            manager={session.manager}
+            onOpenSubsession={(targetMid, targetSid) => {
+              if (!current()) return;
+              openPanel({
+                kind: "subagent",
+                mid: targetMid,
+                sid: targetSid,
+                parentMid: mid,
+                parentSid: sid,
+                from: "overview",
+              });
+            }}
+          />
+        )}
         {subagents.length > 0 && (
           <SubagentsSection
             sectionRef={subagentsSection}
@@ -131,17 +171,36 @@ function OverviewBody({ id, session, machineName, items, tasks, children, onJump
   );
 }
 
-type SwarmWorker = { name: string; state: "working" | "waiting" | "stopped" | "unknown" };
-
-function SwarmRoster({ mid, sid }: { mid: string; sid: string }) {
+function SwarmRoster({
+  mid,
+  sid,
+  assistant,
+  manager,
+  onOpenSubsession,
+}: {
+  mid: string;
+  sid: string;
+  assistant?: boolean;
+  manager?: string;
+  onOpenSubsession?: (targetMid: string, targetSid: string) => void;
+}) {
   const [workers, setWorkers] = useState<SwarmWorker[]>([]);
+  const [summary, setSummary] = useState<SwarmInfoSummary | null>(null);
+  const [boardSummary, setBoardSummary] = useState<SwarmBoardResponse | null>(null);
+  const [boardOpen, setBoardOpen] = useState(false);
+  const [focusedMember, setFocusedMember] = useState<string | null>(null);
+  const fetchedSummaryForRef = useRef<string>("");
+
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
-        const info = await api<{ swarm_workers?: SwarmWorker[] }>(`${sessionPath(mid, sid)}/info`, { signal: abort.signal });
-        if (!abort.signal.aborted) setWorkers(info.swarm_workers ?? []);
+        const info = await api<{ swarm_workers?: SwarmWorker[]; swarm?: SwarmInfoSummary }>(`${sessionPath(mid, sid)}/info`, { signal: abort.signal });
+        if (!abort.signal.aborted) {
+          setWorkers(info.swarm_workers ?? []);
+          setSummary(info.swarm ?? null);
+        }
       } catch {
         // Keep the displayed roster across a transient read failure.
       } finally {
@@ -151,27 +210,127 @@ function SwarmRoster({ mid, sid }: { mid: string; sid: string }) {
     void refresh();
     return () => { abort.abort(); clearTimeout(timer); };
   }, [mid, sid]);
-  if (!workers.length) return null;
-  const labels = {
+
+  // Fetch lightweight `/swarm?summary=1` once `info.swarm.present` is reported so worker rows can jump straight to child sessions.
+  const swarmSummarySig = summary?.present
+    ? `${mid}/${sid}:${summary.swarm_id ?? ""}:${summary.worker_count}:${summary.working_count}:${summary.waiting_count}`
+    : "";
+  useEffect(() => {
+    if (!swarmSummarySig || fetchedSummaryForRef.current === swarmSummarySig) return;
+    fetchedSummaryForRef.current = swarmSummarySig;
+    const abort = new AbortController();
+    void fetchSwarmBoard({ mid, sid, assistant, manager }, { summary: true, signal: abort.signal, lane: "background" })
+      .then((res) => {
+        if (!abort.signal.aborted && res.present) setBoardSummary(res);
+      })
+      .catch(() => {
+        // Older nodes or transient errors: keep roster usable with board fallback.
+      });
+    return () => abort.abort();
+  }, [swarmSummarySig, mid, sid, assistant, manager]);
+
+  const memberByName = useMemo(() => {
+    const map = new Map<string, SwarmMember>();
+    for (const member of boardSummary?.members ?? []) map.set(member.name, member);
+    return map;
+  }, [boardSummary]);
+
+  const target = useMemo(() => ({ mid, sid, assistant, manager }), [mid, sid, assistant, manager]);
+
+  const listedWorkers: SwarmWorker[] = useMemo(() => {
+    if (workers.length > 0) return workers;
+    if (!boardSummary?.members.length) return [];
+    return boardSummary.members
+      .filter((m) => m.role !== "coordinator")
+      .map((m) => ({ name: m.name, state: normalizeSwarmState(m.state) }));
+  }, [workers, boardSummary]);
+
+  if (!listedWorkers.length && !summary?.present) return null;
+
+  const labels: Record<string, string> = {
     working: stateName("working"), // one name for Working everywhere (lib/state-labels.ts, #3415)
     waiting: t("chat-sessionoverview.swarm_waiting"),
     stopped: t("chat-sessionoverview.swarm_stopped"),
     unknown: t("chat-sessionoverview.swarm_unknown"),
   };
+  const workerCount = listedWorkers.length || summary?.worker_count || 0;
+
   return (
-    <DisclosureSection data-swarm-roster className="border-t border-line py-2" chevron="end" chevronSize={13} chevronClassName="text-ink-3"
-      headerClassName="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-control px-1 text-xs hover:bg-hover" header={<>
-        <Icon name="agent" size={15} className="shrink-0 text-ink-3" />
-        <span className="flex-1 font-semibold text-ink-2">{t("chat-sessionoverview.swarm")}</span>
-        <span className="shrink-0 text-ink-3 tabular-nums">{t("chat-sessionoverview.swarm_workers", { count: workers.length })}</span>
-      </>}>
-      <ul className="mt-1 flex flex-col gap-0.5">
-        {workers.map(({ name, state }) => <li key={name} className="flex min-h-9 items-center gap-2 px-2 py-1.5 text-xs">
-          <span className="min-w-0 flex-1 truncate text-ink" title={name}>{name}</span>
-          <span className={cx("shrink-0", state === "working" ? "text-accent-ink" : "text-ink-3")}>{labels[state] ?? labels.unknown}</span>
-        </li>)}
-      </ul>
-    </DisclosureSection>
+    <>
+      <DisclosureSection data-swarm-roster className="border-t border-line py-2" chevron="end" chevronSize={13} chevronClassName="text-ink-3"
+        headerClassName="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-control px-1 text-xs hover:bg-hover" header={<>
+          <Icon name="agent" size={15} className="shrink-0 text-ink-3" />
+          <span className="flex-1 font-semibold text-ink-2">{t("chat-sessionoverview.swarm")}</span>
+          <span className="shrink-0 text-ink-3 tabular-nums">{t("chat-sessionoverview.swarm_workers", { count: workerCount })}</span>
+        </>}>
+        {summary?.title && (
+          <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-0.5 text-submeta text-ink-3" data-swarm-roster-title>
+            <span className="min-w-0 flex-1 truncate" title={summary.title}>{summary.title}</span>
+            <span className={cx("shrink-0 whitespace-nowrap", summary.active ? "text-accent-ink" : "text-ink-3")}>
+              {summary.active ? t("chat-swarmboard.status_active") : t("chat-swarmboard.status_ended")}
+            </span>
+          </div>
+        )}
+        {listedWorkers.length > 0 && (
+          <ul className="mt-1 flex flex-col gap-0.5">
+            {listedWorkers.map(({ name, state }) => {
+              const member = memberByName.get(name);
+              const resolved = member ? resolveMemberSessionTarget(member, boardSummary, mid) : null;
+              const canJump = Boolean(resolved && onOpenSubsession && (resolved.sid !== sid || resolved.mid !== mid));
+              return (
+                <li key={name}>
+                  <button
+                    type="button"
+                    data-swarm-worker-row={name}
+                    data-swarm-worker-jump={canJump || undefined}
+                    title={canJump ? t("chat-swarmboard.open_subsession") : t("chat-swarmboard.focus_member", { name })}
+                    className="sb-roster-row-btn"
+                    onClick={() => {
+                      if (canJump && resolved && onOpenSubsession) {
+                        onOpenSubsession(resolved.mid, resolved.sid);
+                      } else {
+                        setFocusedMember(name);
+                        setBoardOpen(true);
+                      }
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate text-ink" title={name}>{name}</span>
+                    <span className={cx("shrink-0", state === "working" ? "text-accent-ink" : "text-ink-3")}>{labels[state] ?? labels.unknown}</span>
+                    {canJump && <Icon name="external" size={12} className="shrink-0 text-ink-3" />}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="sb-roster-actions">
+          <button
+            type="button"
+            data-swarm-open-board
+            className="sb-roster-open-btn"
+            onMouseEnter={() => void LazySwarmBoardDialog.preload().catch(() => {})}
+            onClick={() => {
+              setFocusedMember(null);
+              setBoardOpen(true);
+            }}
+          >
+            <Icon name="users" size={13} />
+            <span>{t("chat-swarmboard.open_board")}</span>
+          </button>
+        </div>
+      </DisclosureSection>
+
+      <LazySwarmBoardDialog
+        open={boardOpen}
+        onClose={() => setBoardOpen(false)}
+        target={target}
+        initialMember={focusedMember}
+        onBoardUpdate={(next) => {
+          setBoardSummary(next);
+        }}
+        onOpenMemberSession={onOpenSubsession ? ({ mid: tMid, sid: tSid }) => onOpenSubsession(tMid, tSid) : undefined}
+      />
+    </>
   );
 }
 

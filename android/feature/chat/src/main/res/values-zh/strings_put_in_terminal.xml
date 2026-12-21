@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_put_in_terminal">填入终端</string>
+    <string name="chat_put_in_terminal_title">把这条命令填进你电脑上的终端，按回车才会运行。</string>
+    <string name="chat_put_in_terminal_empty">这段里没有命令。</string>
+    <string name="chat_put_in_terminal_too_long">内容太长（超过 16 KB），不能填入终端，可以改为复制。</string>
+    <string name="chat_put_in_terminal_choose">请先打开一次「终端」选好电脑，之后命令会填进你上次用的终端。</string>
+    <string name="chat_put_in_terminal_open_terminal">打开终端</string>
+    <string name="chat_put_in_terminal_offline">%1$s 已离线，可以改为复制这条命令。</string>
+    <string name="chat_put_in_terminal_unable">%1$s 无法保留你的终端，可以改为复制这条命令。</string>
+    <string name="chat_put_in_terminal_unable_outdated">更新 %1$s 上的 Persona 后才能把命令填进那里的终端，这条可以先复制。</string>
+    <string name="chat_put_in_terminal_lines">这条命令有多行，%1$s 上的 shell 可能会收到一行就运行一行，可以改为复制。</string>
+    <string name="chat_put_in_terminal_failed">无法在 %1$s 上打开终端：%2$s</string>
+    <string name="chat_put_in_terminal_forbidden">这台设备没有打开终端的完整权限。</string>
+    <string name="chat_put_in_terminal_ready">%1$s 上的终端已经打开。</string>
+    <string name="chat_put_in_terminal_open">打开</string>
+    <string name="chat_put_in_terminal_retry">重试</string>
+    <string name="chat_put_in_terminal_timeout">%1$s 上的终端没能及时准备好。已改为复制这条命令，准备好后自己粘贴。</string>
+</resources>

@@ -217,7 +217,7 @@ describe("DecisionReply keyboard, IME safety, and error handling", () => {
       keyDown(textarea, { key: "Enter" });
       await flush();
       expect(requests).toEqual([{
-        url: `/api/v1/todos/todo-reply-1/asks/${encodeURIComponent(`todo:decision@${AT}`)}/answer`,
+        url: `/api/v1/tasks/todo-reply-1/asks/${encodeURIComponent(`todo:decision@${AT}`)}/answer`,
         body: { text: "Line 1" },
         manager: "ops",
       }]);
@@ -249,6 +249,7 @@ describe("DecisionReply keyboard, IME safety, and error handling", () => {
         target={{ conversation: "conv-main" }}
       />,
     ));
+    await vi.dynamicImportSettled();
 
     const textarea = host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     setTextarea(textarea, "Wait until Friday");
@@ -292,6 +293,7 @@ describe("DecisionReply keyboard, IME safety, and error handling", () => {
         onUncertainChange={onUncertainChange}
       />,
     ));
+    await vi.dynamicImportSettled();
 
     const textarea = host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     setTextarea(textarea, "Proceed with canary");
@@ -408,6 +410,7 @@ describe("DecisionReply keyboard, IME safety, and error handling", () => {
       />,
     ));
 
+    await vi.dynamicImportSettled();
     const textarea = host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     setTextarea(textarea, "Round 1 reply");
     act(() => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
@@ -492,6 +495,7 @@ describe("DecisionReply keyboard, IME safety, and error handling", () => {
       />,
     ));
 
+    await vi.dynamicImportSettled();
     const textarea = host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     setTextarea(textarea, "Pending before unmount");
     act(() => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());

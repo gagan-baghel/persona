@@ -6,14 +6,24 @@
 import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { t } from "../i18n";
 import type { SidebarDirectionEntry } from "../lib/direction-conversations";
+import { directionCounts, type LeaderCounts } from "../lib/direction-names";
 import { useDirectionSessionsOn } from "../lib/direction-sessions-gate";
 import { useDirectionTree, type Direction, type DirectionFiledSession, type DirectionTree } from "../lib/direction-tree";
+import { hasFoldedCounts } from "../lib/folded-counts";
 import { useAgentSessions } from "../lib/sessions";
+import {
+  DIRECTIONS_FOLD_KEY,
+  directionFoldedCounts,
+  partitionVisibleDirections,
+  useDirectionsMaxVisible,
+} from "../lib/sidebar-directions";
 import type { Session } from "../lib/types";
 import { useFolded } from "../lib/use-folded";
 import { Collapse, cx, SidebarFoldChevron } from "../ui/atoms";
+import { Icon } from "../ui/icons";
+import { StateTally } from "../ui/StatusMark";
 import type { GoFn, RegFn } from "./SidebarParts";
-import { SubHeading, useSidebarConversationsPlacement } from "./SidebarRows";
+import { SubHeading, unreadShown, useSidebarConversationsPlacement } from "./shell/navigation/SidebarRows";
 import { NAV_CONVERSATION_DIRECTION_TODOS } from "./sidebar-placements";
 
 // Loaded only when a row expands, keeping the cold first screen lean.
@@ -35,11 +45,12 @@ const DIRECTION_DROP_LINE = {
 } as const;
 
 type DirectionDrop = { from: string; over: string | null; after: boolean };
-type DragHeaderProps = {
+export type DirectionDragHeaderProps = {
   draggable: true;
   onDragStart: (e: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
 };
+type DragHeaderProps = DirectionDragHeaderProps;
 
 function reorderDirectionIds(ids: readonly string[], fromId: string, targetId: string, after: boolean): string[] {
   const next = [...ids];
@@ -71,6 +82,8 @@ type Props = {
   features?: readonly string[];
   /** Drag handlers bound strictly to the direction header row so expanded subtree rows cannot trigger a reorder. */
   dragHeaderProps?: DragHeaderProps;
+  /** Reserve the leading disclosure slot even when this direction currently has no expandable tree node. */
+  reserveSlot?: boolean;
   /** Filters out filed sessions already displayed in the top-level Pinned section of this sidebar container. */
   isHiddenFiledSession?: (filed: Pick<DirectionFiledSession, "machine_id" | "session_id" | "assistant">) => boolean;
 };
@@ -86,13 +99,13 @@ function StoreSidebarDirectionRow(p: Omit<Props, "directionTree">) {
   return <SidebarDirectionRowInner directionTree={directionTree ?? null} {...p} />;
 }
 
-function SidebarDirectionRowInner({ id, row, directionTree, agentSessions, dragHeaderProps, ...p }: Omit<Props, "directionTree"> & { directionTree: DirectionTree | null }) {
+function SidebarDirectionRowInner({ id, row, directionTree, agentSessions, dragHeaderProps, reserveSlot, ...p }: Omit<Props, "directionTree"> & { directionTree: DirectionTree | null }) {
   const node = useMemo(() => directionTree?.directions.find((d) => d.id === id && !d.secretary), [directionTree, id]);
   if (!node) {
-    const content = typeof row === "function" ? row(null) : row;
+    const content = typeof row === "function" ? row(reserveSlot ? CONVERSATION_SPACER : null) : row;
     return dragHeaderProps ? <div data-direction-drag-handle={id} {...dragHeaderProps}>{content}</div> : <>{content}</>;
   }
-  return <DirectionTasks key={id} id={id} row={row} node={node} agentSessions={agentSessions} dragHeaderProps={dragHeaderProps} {...p} />;
+  return <DirectionTasks key={id} id={id} row={row} node={node} agentSessions={agentSessions} dragHeaderProps={dragHeaderProps} reserveSlot={reserveSlot} {...p} />;
 }
 
 type MainChatTasksProps = Pick<Props, "row" | "reg" | "hover" | "go" | "onNavigate" | "isHiddenFiledSession">;
@@ -113,7 +126,7 @@ export function SidebarMainChatTasks({ node, isHiddenFiledSession, ...p }: MainC
   return <DirectionTasks key={node.id} id={node.id} name={t("sidebar.main_chat")} node={node} mode="main" isHiddenFiledSession={isHiddenFiledSession} {...p} />;
 }
 
-const CONVERSATION_SLOT = "sidebar-conversation-disclosure flex h-5 shrink-0 items-center justify-center [@media(pointer:coarse)]:h-11";
+const CONVERSATION_SLOT = "sidebar-conversation-disclosure flex h-5 w-3 shrink-0 items-center justify-center [@media(pointer:coarse)]:h-11";
 const CONVERSATION_SPACER = <span aria-hidden data-conversation-slot="spacer" className={cx(CONVERSATION_SLOT, "invisible")} />;
 
 function drawRow(row: Props["row"], leading: React.ReactNode) {
@@ -146,6 +159,18 @@ export type SidebarDirectionsSectionProps = {
   onReorder?: (order: string[]) => void;
   /** Filters out filed sessions already displayed in the top-level Pinned section of this sidebar container. */
   isHiddenFiledSession?: (filed: Pick<DirectionFiledSession, "machine_id" | "session_id" | "assistant">) => boolean;
+  /** Currently active or located direction id, kept reachable across section/overflow folds. */
+  activeId?: string;
+  /** Per-direction attention/running counts for compact folded summaries; falls back to `directionTree` counts when omitted. */
+  counts?: ReadonlyMap<string, LeaderCounts>;
+  /** Optional controlled maximum visible directions before overflow folding (`0` = unlimited). Reads browser preference when omitted. */
+  maxVisible?: number;
+  /** Browser-local fold key for whole-section collapse (defaults to `"directions"`). */
+  foldKey?: string;
+  /** Section container marker (`"directions"` default; `"pinned"` sets `data-pinned-conversations` for unified Pinned). */
+  dataAttr?: "directions" | "pinned";
+  /** Optional custom item renderer (used by orthogonal Pinned to mix direction rows and ordinary pinned chats with shared drag-and-drop). */
+  renderItem?: (entry: SidebarDirectionEntry, dragHeaderProps?: DirectionDragHeaderProps) => React.ReactNode;
 };
 
 /** Controlled pinned-directions section reusable across default sidebar and web_shells hosts. */
@@ -163,8 +188,44 @@ export function SidebarDirectionsSection({
   features,
   onReorder,
   isHiddenFiledSession,
+  activeId,
+  counts,
+  maxVisible,
+  foldKey = DIRECTIONS_FOLD_KEY,
+  dataAttr = "directions",
+  renderItem,
 }: SidebarDirectionsSectionProps) {
-  const canReorder = Boolean(onReorder && directions.length > 1);
+  const storedMaxVisible = useDirectionsMaxVisible();
+  const effectiveMaxVisible = maxVisible ?? storedMaxVisible;
+  const holdsActive = Boolean(activeId && directions.some((d) => d.id === activeId));
+  const [sectionFolded, toggleSection] = useFolded(foldKey, false, {
+    holds: holdsActive ? activeId : false,
+  });
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  if (overflowOpen && (effectiveMaxVisible <= 0 || directions.length <= effectiveMaxVisible)) {
+    setOverflowOpen(false);
+  }
+  const { visible, hidden, hasOverflow } = useMemo(
+    () => partitionVisibleDirections(directions, effectiveMaxVisible, overflowOpen, activeId),
+    [directions, effectiveMaxVisible, overflowOpen, activeId],
+  );
+  const effectiveCounts = useMemo(() => {
+    if (counts) return counts;
+    const map = new Map<string, LeaderCounts>();
+    for (const node of directionTree?.directions ?? []) {
+      if (node.id && !node.secretary) map.set(node.id, directionCounts(node));
+    }
+    return map;
+  }, [counts, directionTree]);
+  const sectionCounts = useMemo(
+    () => (sectionFolded ? directionFoldedCounts(directions, effectiveCounts, unreadShown) : null),
+    [sectionFolded, directions, effectiveCounts],
+  );
+  const overflowCounts = useMemo(
+    () => (!sectionFolded && hasOverflow && !overflowOpen ? directionFoldedCounts(hidden, effectiveCounts, unreadShown) : null),
+    [sectionFolded, hasOverflow, overflowOpen, hidden, effectiveCounts],
+  );
+  const canReorder = Boolean(onReorder && !sectionFolded && visible.length > 1);
   const [drop, setDrop] = useState<DirectionDrop | null>(null);
   const dropRef = useRef<DirectionDrop | null>(null);
   const updateDrop = (next: DirectionDrop | null) => {
@@ -179,115 +240,143 @@ export function SidebarDirectionsSection({
   }, [canReorder]);
   if (directions.length === 0) return null;
   const activeDrop = canReorder ? drop : null;
+  const sectionTally = sectionCounts && hasFoldedCounts(sectionCounts)
+    ? <StateTally chats counts={sectionCounts} />
+    : undefined;
   return (
-    <>
-      <SubHeading label={label} />
-      <div
-        className="sidebar-indent"
-        data-conv-rows=""
-        onDragLeave={canReorder ? (e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dropRef.current) {
-            updateDrop({ ...dropRef.current, over: null });
-          }
-        } : undefined}
-        onMouseOver={canReorder ? (e) => {
-          if (dropRef.current) {
-            e.stopPropagation();
-            hover(null);
-          }
-        } : undefined}
-      >
-        {directions.map((d) => {
-          const rowProps = {
-            id: d.id,
-            name: nameOf(d),
-            row: renderRow(d),
-            reg,
-            hover,
-            go,
-            onNavigate,
-            directionTree,
-            agentSessions,
-            features,
-            isHiddenFiledSession,
-          };
-          if (!canReorder) return <SidebarDirectionRow key={d.id} {...rowProps} />;
-          const dragging = activeDrop?.from === d.id;
-          const line = activeDrop && activeDrop.over === d.id && activeDrop.from !== d.id
-            ? (activeDrop.after ? "after" : "before")
-            : undefined;
-          const dragHeaderProps: DragHeaderProps = {
-            draggable: true,
-            onDragStart: (e) => {
-              const target = e.target as HTMLElement | null;
-              if (target?.closest("button")) {
-                e.preventDefault();
-                return;
-              }
+    <div {...(dataAttr === "pinned" ? { "data-pinned-conversations": "" } : { "data-directions-section": "" })}>
+      <SubHeading label={label} folded={sectionFolded} onToggle={toggleSection} tally={sectionTally} />
+      <Collapse open={!sectionFolded} sidebarFold>
+        <div
+          className="sidebar-indent"
+          data-conv-rows=""
+          inert={sectionFolded || undefined}
+          onDragLeave={canReorder ? (e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dropRef.current) {
+              updateDrop({ ...dropRef.current, over: null });
+            }
+          } : undefined}
+          onMouseOver={canReorder ? (e) => {
+            if (dropRef.current) {
               e.stopPropagation();
-              if (e.dataTransfer) {
-                e.dataTransfer.effectAllowed = "move";
-                e.dataTransfer.setData(DIRECTION_DRAG_MIME, d.id);
-                e.dataTransfer.setData("text/plain", d.id);
-              }
               hover(null);
-              updateDrop({ from: d.id, over: null, after: false });
-            },
-            onDragEnd: () => {
-              updateDrop(null);
-            },
-          };
-          return (
-            <div
-              key={d.id}
-              data-direction-drag-item={d.id}
-              data-direction-dragging={dragging ? "" : undefined}
-              className={cx("relative", dragging && "opacity-50")}
-              onDragOver={(e) => {
-                const current = dropRef.current;
-                if (!current) return;
-                e.preventDefault();
-                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                hover(null);
-                if (current.from === d.id) {
-                  if (current.over !== null) updateDrop({ ...current, over: null });
+            }
+          } : undefined}
+        >
+          {visible.map((d) => {
+            const rowProps = {
+              id: d.id,
+              name: nameOf(d),
+              row: renderItem ? null : renderRow(d),
+              reg,
+              hover,
+              go,
+              onNavigate,
+              directionTree,
+              agentSessions,
+              features,
+              isHiddenFiledSession,
+            };
+            if (!canReorder) return renderItem ? <div key={d.id}>{renderItem(d)}</div> : <SidebarDirectionRow key={d.id} {...rowProps} />;
+            const dragging = activeDrop?.from === d.id;
+            const line = activeDrop && activeDrop.over === d.id && activeDrop.from !== d.id
+              ? (activeDrop.after ? "after" : "before")
+              : undefined;
+            const dragHeaderProps: DragHeaderProps = {
+              draggable: true,
+              onDragStart: (e) => {
+                const target = e.target as HTMLElement | null;
+                if (target?.closest("button")) {
+                  e.preventDefault();
                   return;
                 }
-                const box = e.currentTarget.getBoundingClientRect();
-                const after = e.clientY > box.top + box.height / 2;
-                if (current.over !== d.id || current.after !== after) {
-                  updateDrop({ from: current.from, over: d.id, after });
-                }
-              }}
-              onDrop={(e) => {
-                const current = dropRef.current;
-                if (!current) return;
-                e.preventDefault();
                 e.stopPropagation();
-                const box = e.currentTarget.getBoundingClientRect();
-                const after = current.over === d.id ? current.after : e.clientY > box.top + box.height / 2;
-                updateDrop(null);
-                if (current.from === d.id) return;
-                const visibleIds = directions.map((item) => item.id);
-                const next = reorderDirectionIds(visibleIds, current.from, d.id, after);
-                if (next.some((id, idx) => id !== visibleIds[idx])) {
-                  onReorder?.(next);
+                if (e.dataTransfer) {
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData(DIRECTION_DRAG_MIME, d.id);
+                  e.dataTransfer.setData("text/plain", d.id);
                 }
-              }}
+                hover(null);
+                updateDrop({ from: d.id, over: null, after: false });
+              },
+              onDragEnd: () => {
+                updateDrop(null);
+              },
+            };
+            return (
+              <div
+                key={d.id}
+                data-direction-drag-item={d.id}
+                data-direction-dragging={dragging ? "" : undefined}
+                className={cx("relative", dragging && "opacity-50")}
+                onDragOver={(e) => {
+                  const current = dropRef.current;
+                  if (!current) return;
+                  e.preventDefault();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                  hover(null);
+                  if (current.from === d.id) {
+                    if (current.over !== null) updateDrop({ ...current, over: null });
+                    return;
+                  }
+                  const box = e.currentTarget.getBoundingClientRect();
+                  const after = e.clientY > box.top + box.height / 2;
+                  if (current.over !== d.id || current.after !== after) {
+                    updateDrop({ from: current.from, over: d.id, after });
+                  }
+                }}
+                onDrop={(e) => {
+                  const current = dropRef.current;
+                  if (!current) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const box = e.currentTarget.getBoundingClientRect();
+                  const after = current.over === d.id ? current.after : e.clientY > box.top + box.height / 2;
+                  updateDrop(null);
+                  if (current.from === d.id) return;
+                  const allIds = directions.map((item) => item.id);
+                  const next = reorderDirectionIds(allIds, current.from, d.id, after);
+                  if (next.some((id, idx) => id !== allIds[idx])) {
+                    onReorder?.(next);
+                  }
+                }}
+              >
+                {line && (
+                  <span
+                    aria-hidden
+                    data-direction-drop-line={line}
+                    style={{ ...DIRECTION_DROP_LINE, [line === "after" ? "bottom" : "top"]: -1.5 }}
+                  />
+                )}
+                {renderItem ? renderItem(d, dragHeaderProps) : <SidebarDirectionRow {...rowProps} dragHeaderProps={dragHeaderProps} />}
+              </div>
+            );
+          })}
+          {hasOverflow && (
+            <button
+              type="button"
+              data-directions-overflow-toggle=""
+              aria-expanded={overflowOpen}
+              onClick={() => setOverflowOpen((open) => !open)}
+              className="relative z-10 flex w-full sidebar-row items-center gap-1 rounded-row px-2 text-left text-label font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink-2 focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none [@media(pointer:coarse)]:min-h-11"
             >
-              {line && (
-                <span
-                  aria-hidden
-                  data-direction-drop-line={line}
-                  style={{ ...DIRECTION_DROP_LINE, [line === "after" ? "bottom" : "top"]: -1.5 }}
-                />
+              <span className="min-w-0 truncate">
+                {overflowOpen ? t("sidebar.show_less") : t("sidebar.show_more", { count: hidden.length })}
+              </span>
+              <Icon
+                name="chevronRight"
+                size={11}
+                stroke={2.2}
+                className={cx("shrink-0 transition-transform motion-reduce:transition-none", overflowOpen && "rotate-180")}
+              />
+              {overflowCounts && hasFoldedCounts(overflowCounts) && (
+                <StateTally chats counts={overflowCounts} className="ml-auto shrink-0" />
               )}
-              <SidebarDirectionRow {...rowProps} dragHeaderProps={dragHeaderProps} />
-            </div>
-          );
-        })}
-      </div>
-    </>
+            </button>
+          )}
+        </div>
+      </Collapse>
+    </div>
   );
 }
 
@@ -303,7 +392,7 @@ function StoreDirectionTasks(p: DirectionTasksProps) {
   return <DirectionTasksView agentSessions={agentSessions} {...p} />;
 }
 
-const DirectionTasksView = memo(function DirectionTasksView({ id, name, row, node, reg, hover, go, onNavigate, agentSessions, features, dragHeaderProps, isHiddenFiledSession, mode = "pinned" }: DirectionTasksProps & { agentSessions: readonly Session[] }) {
+const DirectionTasksView = memo(function DirectionTasksView({ id, name, row, node, reg, hover, go, onNavigate, agentSessions, features, dragHeaderProps, reserveSlot, isHiddenFiledSession, mode = "pinned" }: DirectionTasksProps & { agentSessions: readonly Session[] }) {
   // only the saved fold (or folded): an open agent under it does not unfold it. Its rows are copies of the Agents list's,
   // which owns the open row (highlight, scroll to it): these register under their own keys and are never the open one
   const [folded, toggle] = useFolded(`direction:${id}`, true);
@@ -328,26 +417,25 @@ const DirectionTasksView = memo(function DirectionTasksView({ id, name, row, nod
     e.stopPropagation();
     if (folded === (e.key === "ArrowRight")) toggle();
   };
-  // leading inside the row's highlight container, matching TreeBranch's chevron grammar (size 9, stroke 2.4) with a
-  // 20×20 rounded-chip inner hit target and a 44px touch-hit box on coarse pointers. The label says the
-  // action in words (#6214): a bare glyph alone read as a dead "fork" icon.
-  const chevron = cx("group/chevron touch-hit relative z-20 rounded-chip text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink group-has-[[aria-current=page]]/row:hover:bg-hover", unified ? CONVERSATION_SLOT : "flex size-5 shrink-0 items-center justify-center [@media(pointer:coarse)]:w-7");
+  // Compact 12px disclosure slot at L0 (8..20px, center 14px) with touch-hit extension on coarse pointers;
+  // followed by 4px link padding so direction avatars align strictly at L_tree (24px) and titles at 52px.
+  const chevron = cx("group/chevron touch-hit relative z-20 rounded-chip text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink group-has-[[aria-current=page]]/row:hover:bg-hover", unified ? CONVERSATION_SLOT : "flex h-5 w-3 shrink-0 items-center justify-center [@media(pointer:coarse)]:w-7");
   const foldLabel = folded ? t("sidebar.direction_tasks_expand", { name }) : t("sidebar.direction_tasks_collapse", { name });
   const disclosure = !convPlacement.showDirectionTodos ? null : hasDisclosure ? (
     <button type="button" data-ui-placement={NAV_CONVERSATION_DIRECTION_TODOS} data-conversation-slot={unified ? "disclosure" : undefined} aria-expanded={!folded} aria-controls={unified && !folded ? panelId : undefined} aria-label={foldLabel} title={foldLabel} onClick={toggle} className={chevron}>
-      <SidebarFoldChevron open={!folded} size={9} className="opacity-60 transition-transform group-hover/chevron:opacity-100" />
+      <SidebarFoldChevron open={!folded} size={9} className="opacity-80 transition-transform group-hover/chevron:opacity-100" />
     </button>
-  ) : (
+  ) : reserveSlot !== false ? (
     // nothing to open: the name stays in the column of the others
     <span aria-hidden className={cx(chevron, "invisible")} />
-  );
+  ) : null;
   const header = drawRow(row, disclosure);
   return (
     <div data-direction={id} className="sidebar-direction">
       {dragHeaderProps ? <div data-direction-drag-handle={id} {...dragHeaderProps}>{header}</div> : unified ? <div onKeyDown={onKeyDown}>{header}</div> : header}
       {hasDisclosure && (
         <Collapse open={!folded} sidebarFold>
-          <div id={unified ? panelId : undefined} data-ui-placement={NAV_CONVERSATION_DIRECTION_TODOS} data-conversation-children={unified || undefined} className={cx("flex flex-col gap-px", unified ? "sidebar-conversation-children" : "sidebar-indent")} inert={folded || undefined}>
+          <div id={unified ? panelId : undefined} data-ui-placement={NAV_CONVERSATION_DIRECTION_TODOS} data-conversation-children={unified || undefined} data-direction-children={!unified || undefined} className={cx("flex flex-col gap-px", unified ? "sidebar-conversation-children" : "sidebar-direction-children")} inert={folded || undefined}>
             <Suspense fallback={null}>
               <SidebarDirectionContents node={node} mode={mode} agentSessions={agentSessions} showDetailLink={showDetailLink && !folded} showDirectionDetails={convPlacement.showDirectionDetails} isHiddenFiledSession={isHiddenFiledSession} reg={reg} hover={hover} go={go} onNavigate={onNavigate} />
             </Suspense>

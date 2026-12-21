@@ -73,7 +73,7 @@ func (s *Service) agyRelayRecipient(ctx context.Context, t Todo, g superviseSign
 	if t.DoneAt != nil || !s.sameMachine(machine, s.conversationMachine(ctx, to, "")) {
 		return false
 	}
-	if g.Kind == sigNeedsUserExternalInfo && !s.needsUserExternalInfoStillHolds(t, g) {
+	if holds, _ := s.needsUserExternalInfoStillHolds(ctx, t, g); g.Kind == sigNeedsUserExternalInfo && !holds {
 		return false
 	}
 	if s.agentSupervised(t) {

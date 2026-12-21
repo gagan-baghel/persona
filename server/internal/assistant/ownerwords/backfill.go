@@ -28,7 +28,7 @@ import (
 // spread of those lines for a hand check.
 //
 // What it reads: the chat search index's user lines (assistant_search_items, kept as the owner's by
-// chatsearch.IndexText when the index read them; their client message ids are not stored there, and conversation
+// searchtext.IndexText when the index read them; their client message ids are not stored there, and conversation
 // titles live on the computers, so neither is filled in) and the owner-input record (session_work_events of kind
 // owner_input, kept 30 days; only the app's sends to an Agent, never the assistant's own conversations). Lines the
 // index or the record never had (a conversation the index has not read yet, a send from before #22076) are not found.
@@ -230,21 +230,29 @@ func Backfill(ctx context.Context, st BackfillStore, since, until time.Time, dry
 	if err != nil {
 		return err
 	}
-	for _, k := range w.kept {
-		if dryRun {
-			break
-		}
-		stored, err := st.PutOwnerUtterance(ctx, k.row)
-		if err != nil {
-			return fmt.Errorf("store a line of %s: %w", k.row.MachineID, err)
-		}
-		if stored {
-			w.count(k.key).stored++
-		} else {
-			w.count(k.key).present++
+	all, count := w.kept, w.count
+	if !dryRun {
+		all = all[:0]
+		for _, k := range w.kept {
+			c := count(k.key)
+			stored, err := st.PutOwnerUtterance(ctx, k.row)
+			switch {
+			case errors.Is(err, db.ErrConversationDeleted):
+				// Deletion won after the window was read. Omit the line
+				// from the sample as well as the queue.
+				c.kept--
+				c.refused++
+				continue
+			case err != nil:
+				return fmt.Errorf("store a line of %s: %w", k.row.MachineID, err)
+			case stored:
+				c.stored++
+			default:
+				c.present++
+			}
+			all = append(all, k)
 		}
 	}
-	all, count := w.kept, w.count
 
 	mode := "written"
 	if dryRun {

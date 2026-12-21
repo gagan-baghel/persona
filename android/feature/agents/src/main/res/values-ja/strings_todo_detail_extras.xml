@@ -16,8 +16,8 @@
     <string name="agents_todo_image_too_long">「%1$s」は長すぎて、%2$d ピクセルに収めると読めなくなります。切り抜くか分割してください</string>
     <string name="agents_todo_image_not_prepared">「%1$s」を準備できませんでした。破損しているか、細かすぎて読める大きさのまま 1 MiB に収まりません</string>
     <string name="agents_todo_images_limit">画像は最大 %1$d 枚です</string>
-    <string name="agents_todo_images_unsupported">このハブは ToDo の画像に対応していません。すべてのアシスタントを更新してから追加してください。</string>
-    <string name="agents_todo_images_not_saved">ハブに画像が保存されませんでした。下書きは残っています。もう一度お試しください。</string>
+    <string name="agents_todo_images_unsupported">この Persona サーバーは ToDo の画像に対応していません。すべてのアシスタントを更新してから追加してください。</string>
+    <string name="agents_todo_images_not_saved">Persona サーバーに画像が保存されませんでした。下書きは残っています。もう一度お試しください。</string>
     <string name="agents_todo_images_cleanup_failed">画像のない ToDo が作成され、削除できませんでした。下書きは残っています。ToDo 一覧を確認してください。</string>
     <string name="agents_todo_image_remove">「%1$s」を削除</string>
     <string name="agents_todo_image_remove_confirm_title">画像を削除しますか？</string>
@@ -57,7 +57,7 @@
     <string name="agents_todo_causal_trace_loading">トレースを読み込み中…</string>
     <string name="agents_todo_causal_trace_failed">因果トレースを読み込めませんでした：%1$s</string>
     <string name="agents_todo_causal_trace_empty">記録された因果トレースイベントはありません。</string>
-    <string name="agents_todo_causal_trace_unavailable">このハブでは因果トレースを利用できません。</string>
+    <string name="agents_todo_causal_trace_unavailable">この Persona サーバーでは因果トレースを利用できません。</string>
     <string name="agents_todo_causal_trace_retry">再試行</string>
     <string name="agents_todo_causal_trace_open_link">リンクを開く</string>
     <string name="agents_todo_causal_trace_kind">種別：%1$s</string>

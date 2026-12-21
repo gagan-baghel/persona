@@ -125,7 +125,7 @@ class ChatInfoShotsTest {
                 ChatSessionInfoSheet(codex, machine, chrome, onDismiss = {})
             }
         }
-        waitFor("the answered questions") { "Retry once or keep retrying?" in it && "Model" in it }
+        waitFor("the answered questions") { "Retry once or keep retrying?" in it && "Answered by" in it }
         save("info", style, dark, rule.onNode(isDialog()).captureToImage().asAndroidBitmap())
     }
 

@@ -17,7 +17,7 @@ import (
 
 // The knowledge base's background work runs in lanes (#4247), each in its own goroutine, so one lane's slow step (a
 // meeting's minutes, a slow model) no longer holds back the others. The lanes are split by what they write, so no two
-// write the same thing at once:
+// write the same thing at once, but for topics and organize, which both write topics/ (see organize):
 //
 //   - archive: the sources, compression, project rewrites, recordings' summaries and retention, duplicate projects,
 //     Moments links, item tagging and pruning (chats, projects, people, items); its steps keep their order, so the
@@ -25,6 +25,13 @@ import (
 //     project rewrites and finished projects look at every chat or project, so not at every kick (kbScanEvery);
 //   - topics: knowledge points' distill and merge (topics and their sources' marks, under the store's topicMu); not at
 //     every kick either (kbScanEvery): finding what to distill lists all chats and projects and checks file stamps;
+//   - organize: the daily tidy of the topics' subtopics and tree (kb_organize.go; Labs, off until kb.organizing is on).
+//     It writes topics/ too, so it is not apart from topics by what it writes. What keeps them apart is the topic
+//     organizing interface (kb.Engine.OrganizeTopic): a call holds applyMu and then topicMu from its read to its write,
+//     the topics lane's writes hold topicMu, and a call carries the fingerprint of the topic as the lane read it and is
+//     refused whole when the topic is not that any more, so a write of the topics lane in between costs the lane
+//     the topic for the day, never a point or a path. Its own progress (kbOrganizeRuns, kb.organizing_daily) only this
+//     lane touches; it reads only whether the topics lane has work left (kbScans.settled);
 //   - minutes: meeting minutes from recordings (the recordings' minutes, under recMu);
 //   - titles: the live titles of recordings still recording (their meta.json, under recMu), so one never waits for a
 //     long meeting's minutes;
@@ -46,7 +53,7 @@ type Lane struct {
 	running bool // only the loop's goroutine reads and writes these two
 	due     bool
 
-	// unconfigured: the model uses (kb.topics, inbox.triage, ...) the lane's runs found no model set up for, each said
+	// unconfigured: the model uses (kb, kb.topics, ...) the lane's runs found no model set up for, each said
 	// once in the log; only the lane's own runs, one at a time, read and write it.
 	unconfigured map[string]bool
 }
@@ -107,11 +114,14 @@ func (k *kbLanes) startDue(prepare func() bool, run func(l *Lane)) {
 
 // LaneSet is the knowledge base's lanes; r is the archive lane's own bookkeeping (only that lane touches it).
 func (c *Component) LaneSet(r *Rounds) *kbLanes {
-	indexed := &kbIndexRuns{} // the index lane's bookkeeping (only that lane touches it)
-	topics := &kbScans{}      // the topics lane's (only that lane touches it)
+	indexed := &kbIndexRuns{}                    // the index lane's bookkeeping (only that lane touches it)
+	topics := &kbScans{}                         // the topics lane's (only that lane touches it; the organize lane reads settled)
+	organized := &kbOrganizeRuns{topics: topics} // the organize lane's (only that lane touches it)
 	return newKBLanes(
 		&Lane{name: "archive", run: func(ctx context.Context, e *kb.Engine) { c.kbArchiveLane(ctx, e, r) }},
 		&Lane{name: "topics", run: func(ctx context.Context, e *kb.Engine) { c.kbTopicsLane(ctx, e, topics) }},
+		// The daily tidy of the topics' subtopics and tree, a Labs trial (kb_organize.go): beside topics, as both write topics/.
+		&Lane{name: "organize", run: func(ctx context.Context, e *kb.Engine) { c.kbOrganizeLane(ctx, e, organized) }},
 		// The three recording lanes below are the recording module's (kb.Engine.RecordingProvider): without it they
 		// run and do nothing, and what is stored stays as it is.
 		// Meetings' minutes (modules/recording/writers/minutes.go): a recording's can take many calls, so they have their own lane.
@@ -131,7 +141,7 @@ const (
 	// the archive (half a second at four million lines), and live messages kick a round every few seconds. A file
 	// the index has not read yet costs a search one read, so nothing waits for it. A first build, an index that
 	// failed a check and text deleted on purpose (kb.Store.SearchIndexWanted) do not wait.
-	kbIndexEvery = time.Minute
+	kbIndexEvery = 5 * time.Minute
 	// A run that failed (a full disk, a directory it may not write) is not tried again at the next kick: each try
 	// looks at every file and reads a batch before it fails. The next waits kbIndexRetry, twice as long after every
 	// failure in a row, up to kbIndexRetryMax, whatever is asked of it meanwhile. Nothing starts a run when the wait
@@ -200,7 +210,7 @@ func (c *Component) kbIndexLane(ctx context.Context, e *kb.Engine, r *kbIndexRun
 		}
 	default:
 		if r.failed > 0 {
-			c.host.Logf("kb: search index: updating again after %d failed run(s)", r.failed)
+			c.host.Logf("INFO kb: search index: updating again after %d failed run(s)", r.failed)
 		}
 		r.wait, r.failed, r.said = 0, 0, ""
 		if stats.Rebuilt || stats.Read >= kbIndexSayFiles || stats.Took >= kbIndexSayTook {
@@ -247,7 +257,7 @@ func kbIndexCause(err error) string {
 // model set up for it is none of these: the lane says once for each model use that it has no model, and once that one
 // answered it again.
 func (c *Component) RunLane(ctx context.Context, e *kb.Engine, l *Lane) {
-	st := &kbLaneStats{}
+	st := &kbLaneStats{observe: func(use, failure string) { c.observeKBModel(ctx, use, failure) }}
 	start := time.Now()
 	c.guarded(ctx, func() { l.run(context.WithValue(ctx, kbLaneStatsKey{}, st), e) })
 	took := time.Since(start)
@@ -268,17 +278,20 @@ func (c *Component) RunLane(ctx context.Context, e *kb.Engine, l *Lane) {
 		}
 	}
 	if calls > 0 || took >= kbPoll {
-		c.host.Logf("kb: %s lane: %s, %d model call(s), %d failed, %d put off", l.name, took.Round(time.Second), calls, st.failed.Load(), st.putOff.Load())
+		c.host.Logf("INFO kb: %s lane: %s, %d model call(s), %d failed, %d put off", l.name, took.Round(time.Second), calls, st.failed.Load(), st.putOff.Load())
 	}
+	c.finishKBOutageRun(ctx, len(st.failures) > 0)
 }
 
 // kbLaneStats counts a lane run's model calls (kbCountedModel, through the run's context); unset holds the model uses
-// that had no model to go to, answered those a model answered.
+// that had no model to go to, answered those a model answered, and failures the latest reason by use.
 type kbLaneStats struct {
 	calls, failed, putOff atomic.Int32
 
 	mu              sync.Mutex
 	unset, answered map[string]bool
+	failures        map[string]string
+	observe         func(use, failure string)
 }
 
 func (st *kbLaneStats) mark(set *map[string]bool, use string) {
@@ -288,6 +301,19 @@ func (st *kbLaneStats) mark(set *map[string]bool, use string) {
 		*set = map[string]bool{}
 	}
 	(*set)[use] = true
+}
+
+func (st *kbLaneStats) failedCall(use string, err error) {
+	reason := ai.NoticeReason(err)
+	st.mu.Lock()
+	if st.failures == nil {
+		st.failures = make(map[string]string)
+	}
+	st.failures[use] = reason
+	st.mu.Unlock()
+	if st.observe != nil {
+		st.observe(use, reason)
+	}
 }
 
 // uses lists set, sorted; for the run's end, when no call is left.
@@ -347,9 +373,13 @@ func (c kbCountedModel) record(ctx context.Context, err error) error {
 		case err != nil:
 			st.calls.Add(1)
 			st.failed.Add(1)
+			st.failedCall(c.use, err)
 		default:
 			st.calls.Add(1)
 			st.mark(&st.answered, c.use)
+			if st.observe != nil {
+				st.observe(c.use, "")
+			}
 		}
 	}
 	return err

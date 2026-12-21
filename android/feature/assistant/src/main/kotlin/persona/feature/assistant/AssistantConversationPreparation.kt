@@ -51,13 +51,15 @@ internal fun rememberAssistantConversationPreparation(
     feedback: AppFeedback?,
     toast: JToastState,
     managerKey: String,
+    groupController: SidebarConversationGroupController? = null,
 ): AssistantConversationPreparation {
     val orderedSnapshot = if (conversationArrangeUi.arranging || conversationArrangeUi.pending > 0) {
         snapshot.copy(conversationOrder = conversationArrangeUi.order)
     } else snapshot
+    val previewedSnapshot = groupController?.applyPreview(orderedSnapshot) ?: orderedSnapshot
     val conversationTreeEnabled = sidebarConversationTreeEnabled()
-    val groups = remember(conversationTreeEnabled, orderedSnapshot, query, ended, archived, history.deleted, words, history.titles, history.tagEdits, history.activeTag) {
-        conversationGroups(orderedSnapshot.copy(conversations = history.tagged(orderedSnapshot.conversations.filter {
+    val groups = remember(conversationTreeEnabled, previewedSnapshot, query, ended, archived, history.deleted, words, history.titles, history.tagEdits, history.activeTag) {
+        orthogonalConversationGroups(previewedSnapshot.copy(conversations = history.tagged(previewedSnapshot.conversations.filter {
             !it.deleted && it.key !in archived && it.key !in history.deleted
         }.map {
             if (it.key in ended) it.copy(status = "offline", state = "offline") else it

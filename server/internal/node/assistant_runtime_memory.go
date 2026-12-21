@@ -51,7 +51,7 @@ func (n *Node) sessionAllowsMemoryTools(session string) (string, bool) {
 		return "", false
 	}
 	cwd := n.recordedRuntimeSessionCwd(session)
-	if cwd == "" || !identity.IsAssistantDir(filepath.Clean(cwd)) {
+	if cwd == "" || !identity.IsAssistantDir(filepath.Clean(cwd)) || (oneMemory(cwd) && n.assistantLark(context.Background()).AutoMemoryOff) {
 		return "", false
 	}
 	return cwd, true

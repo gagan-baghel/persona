@@ -140,6 +140,15 @@
     </plurals>
 
     <!-- Runs and failures -->
+    <string name="assistant_proactive_phase_accepted">受け付けました</string>
+    <string name="assistant_proactive_phase_running">実行中</string>
+    <string name="assistant_proactive_phase_unconfirmed">結果は未確認です</string>
+    <string name="assistant_proactive_phase_succeeded">完了</string>
+    <string name="assistant_proactive_phase_quiet">報告事項なし</string>
+    <string name="assistant_proactive_phase_owner_skipped">あなたがスキップ</string>
+    <string name="assistant_proactive_open_run_chat">この実行のチャットを開く</string>
+    <string name="assistant_proactive_open_source_chat">元のチャットを開く</string>
+    <string name="assistant_proactive_run_legacy_fallback">従来のタスク実行を使用</string>
     <string name="assistant_proactive_outcome_ran">実行済み</string>
     <string name="assistant_proactive_outcome_failed">実行できませんでした</string>
     <string name="assistant_proactive_outcome_skipped">スキップ済み</string>

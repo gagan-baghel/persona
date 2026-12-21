@@ -161,7 +161,7 @@ type OwnerUtteranceRule string
 
 const (
 	// OwnerUtteranceRuleChatSearch: a user line of a Persona conversation the chat search index keeps as the owner's
-	// words (chatsearch.IndexText).
+	// words (searchtext.IndexText).
 	OwnerUtteranceRuleChatSearch OwnerUtteranceRule = "chat_search_index"
 	// OwnerUtteranceRuleOwnerInput: a message the owner's app sent an Agent, as the owner-input record keeps it.
 	OwnerUtteranceRuleOwnerInput OwnerUtteranceRule = "owner_input"

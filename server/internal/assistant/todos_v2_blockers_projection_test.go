@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,20 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
-
-type countingBlockerStore struct {
-	*memBlockerStore
-	listActiveCalls atomic.Int64
-}
-
-func newCountingBlockerStore() *countingBlockerStore {
-	return &countingBlockerStore{memBlockerStore: newMemBlockerStore()}
-}
-
-func (c *countingBlockerStore) ListTodoReadinessBlockers(ctx context.Context, todoIDs []string) ([]db.TodoBlockerRow, error) {
-	c.listActiveCalls.Add(1)
-	return c.memBlockerStore.ListTodoReadinessBlockers(ctx, todoIDs)
-}
 
 func TestTodosV2BlockersDefaultExternalPRFetcherAutoWake(t *testing.T) {
 	st := newMemBlockerStore()
@@ -154,7 +139,7 @@ func TestTodosV2BlockersDefaultExternalPRFetcherAutoWake(t *testing.T) {
 }
 
 func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
-	st := newCountingBlockerStore()
+	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
 	ctx := context.Background()
 
@@ -279,7 +264,7 @@ func TestTodosV2BlockersProjectionRanksAndRechecks(t *testing.T) {
 	}
 
 	gen, ids := s.todoViewGen(), map[string]bool{first: true}
-	hosted, hostErr := ownerWordsHost{s, s}.TaskViews(t.Context(), ids) // the progress card's read (#23246), as the list has it
+	hosted, _, hostErr := ownerWordsHost{s, s}.TaskViews(t.Context(), ids) // the progress card's read (#23246, #23240)
 	recheck, err := s.todoViewsOf(t.Context(), ids, s.todoViewNow())
 	if err != nil || hostErr != nil || hosted[first].Section != byID[first].Section || hosted[first].Reason != byID[first].Reason {
 		t.Fatal(err, hostErr, hosted)
@@ -374,7 +359,7 @@ func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 }
 
 func TestTodosV2BlockersProjectionWithSavedOptOut(t *testing.T) {
-	st := newCountingBlockerStore()
+	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
 	setSettings(t, s, func(v *Settings) { v.TodosV2, v.TasksKernel.state = ptr(false), labsOff })
 	ctx := context.Background()

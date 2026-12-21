@@ -322,3 +322,220 @@ private fun likelyRegion(locale: Locale): String = when (locale.language) {
 private val SUNDAY_FIRST = ("AG AS BD BR BS BT BW BZ CA CO DM DO ET GT GU HK HN ID IL IN JM JP KE KH KR LA MH MM MO MT MX " +
     "MZ NI NP PA PE PH PK PR PT PY SA SG SV TH TT TW UM US VE VI WS YE ZA ZW").split(" ").toSet()
 private val SATURDAY_FIRST = "AE AF BH DJ DZ EG IQ IR JO KW LY OM QA SD SY".split(" ").toSet()
+
+// --- Calendar rework (#19237, iOS #18857): hierarchy, year/month grids, folding, zoom, edge-back safety, 24:00 room ---
+
+/** The four calendar hierarchy levels (#19237, iOS `TodoCalendarMode`): Day, Week (Multi-Day on phone), Month, and Year. */
+enum class CalendarLevel {
+    Day, Week, Month, Year;
+
+    /** The level above in the hierarchy (phone Back header): Day/Week -> Month, Month -> Year, Year -> null. */
+    val up: CalendarLevel?
+        get() = when (this) {
+            Day, Week -> Month
+            Month -> Year
+            Year -> null
+        }
+
+    fun toLegacyMode(): CalendarMode? = when (this) {
+        Day -> CalendarMode.Day
+        Week -> CalendarMode.Week
+        Month -> CalendarMode.Month
+        Year -> null
+    }
+
+    companion object {
+        fun fromLegacyMode(mode: CalendarMode): CalendarLevel = when (mode) {
+            CalendarMode.Day -> Day
+            CalendarMode.Week -> Week
+            CalendarMode.Month -> Month
+        }
+
+        fun parse(raw: String?): CalendarLevel =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: Month
+    }
+}
+
+/** How the vertically scrolling month draws its days (#19237, iOS `TodoCalendarMonthStyle`), persisted per device. */
+enum class CalendarMonthStyle {
+    Stacked, Compact, List;
+
+    companion object {
+        fun parse(raw: String?): CalendarMonthStyle =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: Stacked
+    }
+}
+
+/** Days shown in a phone's Multi-Day view (#19237, iOS `TodoCalendar.compactDays`). */
+const val CompactMultiDayCount = 2
+
+/** Default visual duration of a timed to-do line on the axis (half an hour, #19237). */
+const val TimedLineDurationMinutes = 30f
+
+/** Pinch-to-zoom bounds and default hour height in dp (#19237, iOS 40–150 pt/h). */
+const val CalendarMinHourHeightDp = 40f
+const val CalendarMaxHourHeightDp = 150f
+const val CalendarDefaultHourHeightDp = 52f
+
+/** Horizontal edge zone width in dp reserved for Android system back gestures on both left and right edges (#19237). */
+const val CalendarSystemBackEdgeDp = 32f
+
+/** The days shown by [level] around [anchor]: on phone ([compact]), Week shows [CompactMultiDayCount] days from [anchor]. */
+fun calendarLevelDays(
+    level: CalendarLevel,
+    anchor: LocalDate,
+    first: DayOfWeek,
+    compact: Boolean = false,
+): List<LocalDate> = when (level) {
+    CalendarLevel.Day -> listOf(anchor)
+    CalendarLevel.Week -> if (compact) List(CompactMultiDayCount) { anchor.plusDays(it.toLong()) } else weekOf(anchor, first)
+    CalendarLevel.Month -> monthDays(YearMonth.from(anchor), first)
+    CalendarLevel.Year -> List(12) { LocalDate.of(anchor.year, it + 1, 1) }
+}
+
+/** The anchor stepped by [n] pages in [level]; on phone ([compact]), Multi-Day steps by one day per swipe. */
+fun stepLevelAnchor(
+    anchor: LocalDate,
+    level: CalendarLevel,
+    n: Int,
+    compact: Boolean = false,
+): LocalDate = when (level) {
+    CalendarLevel.Day -> anchor.plusDays(n.toLong())
+    CalendarLevel.Week -> if (compact) anchor.plusDays(n.toLong()) else anchor.plusWeeks(n.toLong())
+    CalendarLevel.Month -> anchor.plusMonths(n.toLong())
+    CalendarLevel.Year -> anchor.plusYears(n.toLong())
+}
+
+/** A single month's grid without neighboring-month spillover days: [lead] empty slots before day 1 and its own [days]. */
+data class CalendarMonthGrid(val month: YearMonth, val lead: Int, val days: List<LocalDate>)
+
+/** Computes [CalendarMonthGrid] for [month] with weeks starting on [first]. */
+fun monthGrid(month: YearMonth, first: DayOfWeek): CalendarMonthGrid {
+    val firstDay = month.atDay(1)
+    val lead = (firstDay.dayOfWeek.value - first.value + 7) % 7
+    val days = List(month.lengthOfMonth()) { month.atDay(it + 1) }
+    return CalendarMonthGrid(month = month, lead = lead, days = days)
+}
+
+/** Consecutive years around [centerYear] for the vertically scrollable year view. */
+fun yearWindow(centerYear: Int, radius: Int = 2): List<Int> {
+    val span = radius.coerceAtLeast(0)
+    return ((centerYear - span)..(centerYear + span)).toList()
+}
+
+/** Consecutive months around [centerMonth] for the vertically scrollable month view. */
+fun monthWindow(centerMonth: YearMonth, radius: Int = 12): List<YearMonth> {
+    val span = radius.coerceAtLeast(0)
+    return (-span..span).map { centerMonth.plusMonths(it.toLong()) }
+}
+
+/** True on Saturday or Sunday, whose day figures render quieter (#19237). */
+fun isWeekend(day: LocalDate): Boolean =
+    day.dayOfWeek == DayOfWeek.SATURDAY || day.dayOfWeek == DayOfWeek.SUNDAY
+
+/**
+ * A group of overlapping timed to-dos on a day's axis (#19237): [primary] renders as the visible single-line row,
+ * and any additional overlapping entries fold into "and N more".
+ */
+data class AxisFoldedGroup(
+    val primary: CalendarEntry,
+    val entries: List<CalendarEntry>,
+) {
+    val moreCount: Int get() = (entries.size - 1).coerceAtLeast(0)
+    val hasOverdueHidden: Boolean get() = entries.drop(1).any { it.overdue && !it.done }
+}
+
+/** Groups timed entries whose lines (each [lineMinutes] tall) overlap into [AxisFoldedGroup]s in [CalendarDrawOrder]. */
+fun foldOverlappingTimedEntries(
+    timed: List<CalendarEntry>,
+    lineMinutes: Float = TimedLineDurationMinutes,
+): List<AxisFoldedGroup> = calendarClusters(timed, lineMinutes.coerceAtLeast(1f)).map { cluster ->
+    AxisFoldedGroup(primary = cluster.first(), entries = cluster)
+}
+
+/** Fits All Day entries into [maxVisible] slots unless [expanded] is true, folding overflow into [DayFit.more]. */
+fun allDayFit(entries: List<CalendarEntry>, maxVisible: Int, expanded: Boolean): DayFit<CalendarEntry> =
+    if (expanded) DayFit(entries, 0) else fitDay(entries, maxVisible)
+
+/** Snaps a finger held at [minutes] into a day down to the 15-minute slot (00:00–23:45) for hold-to-add (#19237). */
+fun holdAddSlotTime(minutes: Float): LocalTime = slotTime(minutes, snap = DropSnap)
+
+/** Clamps a base (fontScale=1) hour height to [CalendarMinHourHeightDp]..[CalendarMaxHourHeightDp]. */
+fun clampBaseHourHeightDp(heightDp: Float): Float =
+    if (heightDp.isFinite() && heightDp > 0f) heightDp.coerceIn(CalendarMinHourHeightDp, CalendarMaxHourHeightDp)
+    else CalendarDefaultHourHeightDp
+
+/** Computes the effective hour height in dp for [baseHourHeightDp] scaled by system [fontScale] (capped at 1.6x). */
+fun scaledHourHeightDp(baseHourHeightDp: Float, fontScale: Float): Float {
+    val base = clampBaseHourHeightDp(baseHourHeightDp)
+    val scale = fontScale.coerceIn(1f, 1.6f)
+    val minHeight = CalendarMinHourHeightDp * scale
+    val maxHeight = maxOf(CalendarMaxHourHeightDp, minHeight)
+    return (base * scale).coerceIn(minHeight, maxHeight)
+}
+
+/**
+ * Minimum room below 24:00 so a to-do due at 23:59 (whose line extends downward by [lineHeightDp]) scrolls fully into
+ * view and remains clickable without overscroll (#19237).
+ */
+fun axisBottomRoomDp(hourHeightDp: Float, lineHeightDp: Float, extraPaddingDp: Float = 16f): Float {
+    val safeHour = hourHeightDp.coerceAtLeast(1f)
+    val safeLine = lineHeightDp.coerceAtLeast(safeHour * 0.5f)
+    val extensionPast24 = safeLine - (safeHour / 60f)
+    return maxOf(safeLine, extensionPast24) + extraPaddingDp.coerceAtLeast(0f)
+}
+
+/** Total scrollable height of the 24-hour axis including the 24:00 bottom room for 23:59 entries. */
+fun axisTotalHeightDp(hourHeightDp: Float, lineHeightDp: Float, extraPaddingDp: Float = 16f): Float =
+    24f * hourHeightDp.coerceAtLeast(1f) + axisBottomRoomDp(hourHeightDp, lineHeightDp, extraPaddingDp)
+
+/**
+ * True when a touch starts within [edgeWidth] of either the left or right edge of [containerWidth] so Android's
+ * system edge-back gesture always wins and horizontal paging never intercepts or moves the page (#19237).
+ */
+fun isInSystemBackEdgeZone(startX: Float, containerWidth: Float, edgeWidth: Float): Boolean {
+    if (!startX.isFinite() || !containerWidth.isFinite() || !edgeWidth.isFinite()) return true
+    if (containerWidth <= 0f || edgeWidth <= 0f) return false
+    return startX <= edgeWidth || startX >= containerWidth - edgeWidth
+}
+
+/**
+ * Settles a horizontal finger-following pager drag by distance and velocity:
+ * returns `+1` (next page), `-1` (previous page), or `0` (snap back).
+ *
+ * A reverse flick (velocity opposing the initial drag) snaps back to `0` unless [projectedX] crosses the settle
+ * threshold; direction is evaluated symmetrically from [projectedX] (falling back to [offsetX]).
+ */
+fun evaluateCalendarPagerSettle(offsetX: Float, velocityX: Float, pageWidth: Float): Int {
+    if (!offsetX.isFinite() || !velocityX.isFinite() || !pageWidth.isFinite() || pageWidth <= 0f) return 0
+    val projectedX = offsetX + velocityX * 0.15f
+    val distanceThreshold = pageWidth * 0.35f
+    val projectedThreshold = pageWidth * 0.5f
+    val reversing = (offsetX < 0f && velocityX > 0f) || (offsetX > 0f && velocityX < 0f)
+    if (reversing) {
+        val required = if (projectedX * offsetX < 0f) projectedThreshold else distanceThreshold
+        if (kotlin.math.abs(projectedX) < required) return 0
+        return if (projectedX < 0f) 1 else -1
+    }
+    val fastFlick = kotlin.math.abs(velocityX) >= 600f && kotlin.math.abs(offsetX) >= 24f
+    val shouldTurn = kotlin.math.abs(offsetX) >= distanceThreshold ||
+        kotlin.math.abs(projectedX) >= projectedThreshold ||
+        fastFlick
+    if (!shouldTurn) return 0
+    val basis = if (projectedX != 0f) projectedX else offsetX
+    return when {
+        basis < 0f -> 1
+        basis > 0f -> -1
+        else -> 0
+    }
+}
+
+/** True only for Simplified Chinese locales (`zh`, `zh-CN`, `zh-Hans`, `zh-SG`), where lunar calendar labels are shown (#19237). */
+fun isSimplifiedChineseLocale(locale: Locale): Boolean {
+    if (!locale.language.equals("zh", ignoreCase = true)) return false
+    val script = locale.script
+    if (script.equals("Hant", ignoreCase = true)) return false
+    if (script.equals("Hans", ignoreCase = true)) return true
+    val country = locale.country.uppercase(Locale.ROOT)
+    return country.isEmpty() || country == "CN" || country == "SG"
+}

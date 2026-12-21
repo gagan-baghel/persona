@@ -1,0 +1,11 @@
+<resources>
+    <string name="designsystem_blocked_round_recorded">已记下「%1$s」，没送到 Agent</string>
+    <string name="designsystem_blocked_round_recorded_generic">选择已记下，但没送到 Agent</string>
+    <string name="designsystem_blocked_round_dialog_open">终端正有弹窗阻塞：%1$s</string>
+    <string name="designsystem_blocked_round_send_again">重新发送</string>
+    <string name="designsystem_blocked_round_open_terminal">打开终端</string>
+    <string name="designsystem_blocked_round_dont_handle">不处理</string>
+    <string name="designsystem_blocked_round_dont_handle_detail">改由督办接手转交「%1$s」；不能撤销</string>
+    <string name="designsystem_blocked_round_handed_to_supervisor">已记录。没能送到 Agent，将由督办接手转交</string>
+    <string name="designsystem_blocked_round_pending_delivery">选择已记录，正在转交 Agent…</string>
+</resources>

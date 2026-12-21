@@ -128,8 +128,8 @@ class MachinesParityShotsTest {
         for (d in listOf(false, true)) for (s in AppStyle.entries) for (dk in listOf(false, true)) {
             rule.runOnIdle { detailPage = d; style = s; dark = dk }
             rule.waitForIdle()
-            val expected = if (d) listOf("这台电脑能做什么", "1 项功能需要处理", "修复", "没有设置：运行时接入", "浏览器", "打开 ego lite")
-                else listOf("订阅额度", "Claude Max", "86%", "用得偏快", "已过期", "MacBook · gateway", "网关不认这把 Key")
+            val expected = if (d) listOf("这台电脑的可用功能", "1 项功能需要处理", "修复", "未配置：运行时接入", "浏览器", "打开 ego lite")
+                else listOf("订阅额度", "Claude Max", "86%", "消耗偏快", "已过期", "MacBook · gateway", "网关拒绝了当前 Key")
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
             File(out(), "machines-${if (d) "detail" else "list"}-${s.name.lowercase()}-${if (dk) "dark" else "light"}.png").outputStream()
                 .use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }

@@ -1,4 +1,7 @@
 {
+  "projects": "关联项目：{projects}",
+  "space_activity": "空间进展：{active} 个运行中的助手，本会话有 {waiting} 张待答卡、{open} 项进行中的任务。",
+  "verify_speaker": "来源未标说话人，须先向用户核实、不得当作既定前提。",
   "merge_push_title": "Persona 的记忆合成了一份",
   "merge_push_body": "从另一份并进来 {added} 条，内容不一样的 {conflicts} 条。清单在助手「记忆」页的「记忆合并清单」里。",
   "merge_report_title": "记忆合并清单",

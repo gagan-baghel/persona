@@ -47,7 +47,13 @@ func testFeedPath() string {
 // newPublisherWith is newPublisher with the manifest changed first (its commit and ancestors).
 func newPublisherWith(t *testing.T, version string, build int64, edit func(*update.Manifest)) *fakePublisher {
 	t.Helper()
-	p := &fakePublisher{script: []byte(fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", version, build))}
+	program := fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", version, build)
+	return newPublisherWithProgram(t, version, build, program, edit)
+}
+
+func newPublisherWithProgram(t *testing.T, version string, build int64, program string, edit func(*update.Manifest)) *fakePublisher {
+	t.Helper()
+	p := &fakePublisher{script: []byte(program)}
 	gz := gz(p.script)
 	outer, inner := sha256.Sum256(gz), sha256.Sum256(p.script)
 	name := "personad-" + runtime.GOOS + "-" + runtime.GOARCH + ".gz"
@@ -97,72 +103,61 @@ func gz(b []byte) []byte {
 	return buf.Bytes()
 }
 
-// updatingHub is a hub of build 202611021500 that updates from p, running target (its "binary"), with one machine.
-// execs returns a copy of the paths the hub exec'd so far: the update runs exec on its own goroutine.
-func updatingHub(t *testing.T, p *fakePublisher, channel string) (*Hub, *Machine, string, func() []string) {
-	t.Helper()
+func TestPlannedSwitchRequiresReportedEmptyFleet(t *testing.T) {
 	h := newTestHub(t)
-	h.build = update.Make("v1-202611021500", channel, "202611021500", p.srv.URL+"/dl")
-	h.version = h.build.Version
-	u := h.upd
-	u.client = p.srv.Client()
-	u.idleEvery, u.confirmIn, u.manualIdle = 20*time.Millisecond, 300*time.Millisecond, 2*time.Second
-	target := filepath.Join(t.TempDir(), "personad")
-	if err := os.WriteFile(target, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
-		t.Fatal(err)
+	if h.verifyIdleRoster(true) == nil {
+		t.Fatal("no inventory report")
 	}
-	u.target = func() (string, error) { return target, nil }
-	u.services = serviceFinder{} // not this computer's
-	var mu sync.Mutex
-	var execd []string
-	u.exec = func(path string) error { mu.Lock(); execd = append(execd, path); mu.Unlock(); return nil }
-	execs := func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(execd) }
-	m := newMachine(h, MachineConfig{ID: "box", Name: "Box", Kind: "ssh"})
-	m.online = true
-	h.machines, h.byID["box"] = append(h.machines, m), m
-	return h, m, target, execs
+	h.devices.upOpen = map[string]bool{h.devicesOwner(): true}
+	if h.verifyIdleRoster(true) != nil {
+		t.Fatal("stable, explicitly empty fleet blocked")
+	}
+	h.cfg.Machines = []MachineConfig{{ID: "missing"}}
+	if h.verifyIdleRoster(true) == nil {
+		t.Fatal("missing configured peer")
+	}
 }
 
-func waitFor(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if ok() {
-			return
-		}
+func TestUpdateWithoutEdgeNeedsNativeProof(t *testing.T) {
+	for _, stage := range []string{"before install", "at watchdog start"} {
+		t.Run(stage, func(t *testing.T) {
+			p := newPublisher(t, "v2-202611021700", 202611021700)
+			h, m, target, execs := updatingHub(t, p, "release")
+			setSessions(m, proto.Session{SessionID: "s", Status: proto.StatusIdle})
+			var watched atomic.Bool
+			if stage == "before install" {
+				m.peer = nil
+			}
+			h.upd.startWatch = func(string, string) error {
+				watched.Store(true)
+				m.mu.Lock()
+				m.peer = nil
+				m.mu.Unlock()
+				return nil
+			}
+			ctx := context.Background()
+			h.upd.manualIdle = 300 * time.Millisecond
+			if _, err := h.upd.check(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.upd.begin(ctx, false); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "deferred or exec", func() bool { return h.upd.view().State == "failed" || len(execs()) != 0 })
+			if len(execs()) != 0 {
+				t.Fatal("standalone restart accepted a display-only list without a native check")
+			}
+			if watched.Load() != (stage == "at watchdog start") {
+				t.Fatalf("unexpected watchdog state %v", watched.Load())
+			}
+			if b, _ := os.ReadFile(target); string(b) != "#!/bin/sh\necho old\n" {
+				t.Fatal("replaced the serving program")
+			}
+			if _, err := os.Stat(update.PendingPath(h.upd.dir)); !os.IsNotExist(err) {
+				t.Fatalf("pending marker after refusal: %v", err)
+			}
+		})
 	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
-// waitForUpdate is waitFor for an update in progress: when it runs out it says where the update stood and where its
-// goroutines were, so a run that stalls on a loaded machine shows what it waited on.
-func waitForUpdate(t *testing.T, u *updater, what string, ok func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); <-time.After(10 * time.Millisecond) {
-		if ok() {
-			return
-		}
-	}
-	v := u.view()
-	t.Fatalf("timed out waiting for %s: update %q %q %q\n%s", what, v.State, v.Progress, v.Error, updateStacks())
-}
-
-// updateStacks are the stacks of the goroutines in an update (the hub's updater, internal/update).
-func updateStacks() string {
-	buf := make([]byte, 1<<22)
-	buf = buf[:runtime.Stack(buf, true)]
-	var out []string
-	for _, g := range strings.Split(string(buf), "\n\n") {
-		if strings.Contains(g, "hub.(*updater)") || strings.Contains(g, "/internal/update.") {
-			out = append(out, g)
-		}
-	}
-	return strings.Join(out, "\n\n")
-}
-
-func setSessions(m *Machine, ss ...proto.Session) {
-	m.mu.Lock()
-	m.sessions = ss
-	m.mu.Unlock()
 }
 
 func TestUpdateViewReleaseTimestamp(t *testing.T) {
@@ -599,7 +594,7 @@ func TestUpdateNeverOnDevOrDocker(t *testing.T) {
 		h, _, _, _ := updatingHub(t, p, ch)
 		srv := httptest.NewServer(h.routes())
 		req, _ := http.NewRequest("POST", srv.URL+"/api/v1/hub/update", strings.NewReader(`{"now":true}`))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -728,7 +723,7 @@ func TestUpdateSettings(t *testing.T) {
 	defer srv.Close()
 	call := func(method, path, body string) updateView {
 		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -829,7 +824,12 @@ func TestUpdateDownloadsEveryNodePlatformInTheRelease(t *testing.T) {
 	if _, err := h.upd.check(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.upd.begin(context.Background(), false); err != nil {
+	// A never-connected machine cannot prove idle. Exercise the platform
+	// download contract with the operator-confirmed path instead.
+	if h.verifyIdleRoster(true) == nil {
+		t.Fatal("a never-connected node authorized a planned restart")
+	}
+	if err := h.upd.begin(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the restart", func() bool { return len(execs()) == 1 })
@@ -1031,13 +1031,13 @@ func TestUpdateDelayedProbeCannotForceAnotherAttempt(t *testing.T) {
 	var once sync.Once
 	defer once.Do(func() { close(release) })
 	var calls atomic.Int32
-	u.services.state = func(bool, string) (bool, bool) {
+	u.services = u.services.WithState(func(bool, string) (bool, bool) {
 		if calls.Add(1) == 1 {
 			close(probing)
 			<-release
 		}
 		return false, true
-	}
+	})
 	done := make(chan error, 1)
 	go func() { done <- u.begin(ctx, true) }()
 	select {

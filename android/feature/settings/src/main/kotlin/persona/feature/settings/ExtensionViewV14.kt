@@ -88,6 +88,12 @@ import persona.core.designsystem.splitStatValue
 import persona.core.domain.views.AssistantCard
 import persona.core.domain.views.ViewExpr
 import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
 import kotlin.math.roundToInt
 
 /** Live client-local UI v14 reactive model state supplied by [AssistantViewCard] or a v14 view host. */
@@ -99,6 +105,19 @@ internal data class ReactiveViewModelState(
 )
 
 internal val LocalReactiveViewModel = staticCompositionLocalOf { ReactiveViewModelState() }
+
+internal fun ExtensionView.bindFields(model: Map<String, JsonElement>, drafts: Map<String, String>): Map<String, JsonElement> {
+    if (drafts.isEmpty()) return model
+    var result = model
+    for (section in sections) for (item in section.items) {
+        val binding = item.bind ?: continue
+        if (item.type != "field" || item.kind == "secret") continue
+        val value = drafts[item.name] ?: continue
+        val input = if (item.kind == "toggle") JsonPrimitive(value == "true") else JsonPrimitive(value)
+        result = ViewExpr.applyControlBind(result, binding, input)
+    }
+    return result
+}
 
 /** True when rendering inside a unified v3.5 borderless flat editorial card container. */
 internal val LocalIntelligentCardSurface = staticCompositionLocalOf { false }
@@ -850,10 +869,35 @@ private fun DrawScope.drawDiagramNode(
     }
 }
 
-/** Pure, bounded SVG path `d` subset parser (`M/m/L/l/H/h/V/v/Q/q/C/c/Z/z`) mapped into Compose [Path]. */
+/** Minimal SVG path command sink, implemented by Compose [Path] in production and a recorder in tests. */
+internal interface SvgPathSink {
+    fun moveTo(x: Float, y: Float)
+    fun lineTo(x: Float, y: Float)
+    fun quadraticTo(x1: Float, y1: Float, x2: Float, y2: Float)
+    fun cubicTo(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float)
+    fun close()
+}
+
+private class ComposeSvgPathSink(private val path: Path) : SvgPathSink {
+    override fun moveTo(x: Float, y: Float) = path.moveTo(x, y)
+    override fun lineTo(x: Float, y: Float) = path.lineTo(x, y)
+    override fun quadraticTo(x1: Float, y1: Float, x2: Float, y2: Float) = path.quadraticTo(x1, y1, x2, y2)
+    override fun cubicTo(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) =
+        path.cubicTo(x1, y1, x2, y2, x3, y3)
+    override fun close() = path.close()
+}
+
+/** Pure, bounded SVG path `d` subset parser (`M/m/L/l/H/h/V/v/Q/q/C/c/A/a/Z/z`) mapped into Compose [Path]. */
 internal fun parseSvgPath(d: String, originX: Float, originY: Float, scale: Float): Path {
     val path = Path()
-    val tokens = SvgPathTokenRegex.findAll(d.take(4096)).map { it.value }.toList()
+    parseSvgPathInto(d, originX, originY, scale, ComposeSvgPathSink(path))
+    return path
+}
+
+internal fun parseSvgPathInto(d: String, originX: Float, originY: Float, scale: Float, sink: SvgPathSink) {
+    // Mutable so a glued flag/number remainder ("0110" -> flags 0,1 and endpoint 10) can be
+    // written back in place, mirroring the iOS SVGPathParser token remainder.
+    val tokens = SvgPathTokenRegex.findAll(d.take(4096)).map { it.value }.toMutableList()
     var i = 0
     var cmd = ' '
     var curX = 0f
@@ -861,7 +905,29 @@ internal fun parseSvgPath(d: String, originX: Float, originY: Float, scale: Floa
     var startX = 0f
     var startY = 0f
 
-    fun nextFloat(): Float? = tokens.getOrNull(i)?.toFloatOrNull()?.also { i++ }
+    fun nextFloat(): Float? {
+        val raw = tokens.getOrNull(i) ?: return null
+        val value = raw.toFloatOrNull() ?: return null
+        // Reject overflow ("1e40" -> Infinity) and NaN so non-finite geometry never reaches Path.
+        if (!value.isFinite()) return null
+        i++
+        return value
+    }
+
+    fun nextFlag(): Boolean? {
+        if (i >= tokens.size) return null
+        val token = tokens[i]
+        val flag = token.firstOrNull() ?: return null
+        if (flag != '0' && flag != '1') return null
+        val remainder = token.drop(1)
+        if (remainder.isNotEmpty()) {
+            // Keep the remainder at i so the following nextFlag()/nextFloat() consumes it.
+            tokens[i] = remainder
+        } else {
+            i++
+        }
+        return flag == '1'
+    }
     fun sx(x: Float) = originX + x * scale
     fun sy(y: Float) = originY + y * scale
 
@@ -871,7 +937,7 @@ internal fun parseSvgPath(d: String, originX: Float, originY: Float, scale: Floa
             cmd = tok[0]
             i++
             if (cmd == 'Z' || cmd == 'z') {
-                path.close()
+                sink.close()
                 curX = startX
                 curY = startY
             }
@@ -884,7 +950,7 @@ internal fun parseSvgPath(d: String, originX: Float, originY: Float, scale: Floa
                 curX = if (cmd == 'm') curX + x else x
                 curY = if (cmd == 'm') curY + y else y
                 startX = curX; startY = curY
-                path.moveTo(sx(curX), sy(curY))
+                sink.moveTo(sx(curX), sy(curY))
                 cmd = if (cmd == 'm') 'l' else 'L'
             }
             'L', 'l' -> {
@@ -892,17 +958,17 @@ internal fun parseSvgPath(d: String, originX: Float, originY: Float, scale: Floa
                 val y = nextFloat() ?: break
                 curX = if (cmd == 'l') curX + x else x
                 curY = if (cmd == 'l') curY + y else y
-                path.lineTo(sx(curX), sy(curY))
+                sink.lineTo(sx(curX), sy(curY))
             }
             'H', 'h' -> {
                 val x = nextFloat() ?: break
                 curX = if (cmd == 'h') curX + x else x
-                path.lineTo(sx(curX), sy(curY))
+                sink.lineTo(sx(curX), sy(curY))
             }
             'V', 'v' -> {
                 val y = nextFloat() ?: break
                 curY = if (cmd == 'v') curY + y else y
-                path.lineTo(sx(curX), sy(curY))
+                sink.lineTo(sx(curX), sy(curY))
             }
             'Q', 'q' -> {
                 val x1 = nextFloat() ?: break; val y1 = nextFloat() ?: break
@@ -911,7 +977,7 @@ internal fun parseSvgPath(d: String, originX: Float, originY: Float, scale: Floa
                 val cy = if (cmd == 'q') curY + y1 else y1
                 curX = if (cmd == 'q') curX + x2 else x2
                 curY = if (cmd == 'q') curY + y2 else y2
-                path.quadraticTo(sx(cx), sy(cy), sx(curX), sy(curY))
+                sink.quadraticTo(sx(cx), sy(cy), sx(curX), sy(curY))
             }
             'C', 'c' -> {
                 val x1 = nextFloat() ?: break; val y1 = nextFloat() ?: break
@@ -920,15 +986,179 @@ internal fun parseSvgPath(d: String, originX: Float, originY: Float, scale: Floa
                 val c1x = if (cmd == 'c') curX + x1 else x1; val c1y = if (cmd == 'c') curY + y1 else y1
                 val c2x = if (cmd == 'c') curX + x2 else x2; val c2y = if (cmd == 'c') curY + y2 else y2
                 curX = if (cmd == 'c') curX + x3 else x3; curY = if (cmd == 'c') curY + y3 else y3
-                path.cubicTo(sx(c1x), sy(c1y), sx(c2x), sy(c2y), sx(curX), sy(curY))
+                sink.cubicTo(sx(c1x), sy(c1y), sx(c2x), sy(c2y), sx(curX), sy(curY))
+            }
+            'A', 'a' -> {
+                val rx = nextFloat() ?: break
+                val ry = nextFloat() ?: break
+                val rotation = nextFloat() ?: break
+                val largeArc = nextFlag() ?: break
+                val sweep = nextFlag() ?: break
+                val ex = nextFloat() ?: break
+                val ey = nextFloat() ?: break
+                val endX = if (cmd == 'a') curX + ex else ex
+                val endY = if (cmd == 'a') curY + ey else ey
+                when {
+                    endX == curX && endY == curY ->
+                        // W3C F.6.2: identical endpoints make the arc degenerate and the whole
+                        // command is omitted (no zero-length lineTo), matching iOS #35137.
+                        Unit
+                    else -> {
+                        // svgArcToCubics returns empty for a zero radius (or guarded bad input),
+                        // in which case F.6.2 falls back to a straight line to the endpoint.
+                        val cubics = svgArcToCubics(curX, curY, endX, endY, rx, ry, rotation, largeArc, sweep)
+                        if (cubics.isEmpty()) {
+                            sink.lineTo(sx(endX), sy(endY))
+                        } else {
+                            cubics.forEach { c ->
+                                sink.cubicTo(sx(c.x1), sy(c.y1), sx(c.x2), sy(c.y2), sx(c.x3), sy(c.y3))
+                            }
+                        }
+                    }
+                }
+                curX = endX
+                curY = endY
             }
             else -> i++
         }
     }
-    return path
 }
 
-private val SvgPathTokenRegex = Regex("[MmLlHhVvQqCcZz]|[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?")
+/** One cubic Bezier segment approximating an SVG arc, in the path's unscaled user coordinates. */
+internal data class SvgArcCubic(
+    val x1: Float, val y1: Float,
+    val x2: Float, val y2: Float,
+    val x3: Float, val y3: Float,
+)
+
+/**
+ * Converts one SVG elliptical arc into cubic Bezier segments using the W3C endpoint-to-center
+ * parameterization, splitting the sweep into pieces of at most 90 degrees. Coordinates and radii
+ * stay in the path's user space; the caller applies the origin/scale transform to every point.
+ * Returns an empty list for a zero-radius arc, identical endpoints, or non-finite input.
+ */
+internal fun svgArcToCubics(
+    x1: Float, y1: Float, x2: Float, y2: Float,
+    rxIn: Float, ryIn: Float, xAxisRotationDeg: Float,
+    largeArcFlag: Boolean, sweepFlag: Boolean,
+): List<SvgArcCubic> {
+    if (!x1.isFinite() || !y1.isFinite() || !x2.isFinite() || !y2.isFinite() ||
+        !rxIn.isFinite() || !ryIn.isFinite() || !xAxisRotationDeg.isFinite()
+    ) {
+        return emptyList()
+    }
+    if (x1 == x2 && y1 == y2) return emptyList()
+
+    val rx = abs(rxIn).toDouble()
+    val ry = abs(ryIn).toDouble()
+    if (rx == 0.0 || ry == 0.0) return emptyList()
+
+    val phi = Math.toRadians(xAxisRotationDeg.toDouble())
+    val cosPhi = cos(phi)
+    val sinPhi = sin(phi)
+
+    // Translate the start/end delta into the ellipse's rotated local frame.
+    val dx2 = (x1 - x2) / 2.0
+    val dy2 = (y1 - y2) / 2.0
+    val x1p = cosPhi * dx2 + sinPhi * dy2
+    val y1p = -sinPhi * dx2 + cosPhi * dy2
+
+    // If the radii cannot reach both endpoints, scale them up uniformly.
+    var rxs = rx
+    var rys = ry
+    val lambda = (x1p * x1p) / (rxs * rxs) + (y1p * y1p) / (rys * rys)
+    if (lambda > 1.0) {
+        val radiusScale = sqrt(lambda)
+        rxs *= radiusScale
+        rys *= radiusScale
+    }
+
+    // Center in the rotated frame.
+    val numerator = rxs * rxs * rys * rys - rxs * rxs * y1p * y1p - rys * rys * x1p * x1p
+    val denominator = rxs * rxs * y1p * y1p + rys * rys * x1p * x1p
+    var centerCoefficient = if (denominator > 0.0) {
+        sqrt((numerator / denominator).coerceAtLeast(0.0))
+    } else {
+        0.0
+    }
+    if (largeArcFlag == sweepFlag) centerCoefficient = -centerCoefficient
+    val cxp = centerCoefficient * (rxs * y1p / rys)
+    val cyp = centerCoefficient * (-rys * x1p / rxs)
+
+    // Rotate the center back into the path frame.
+    val cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2.0
+    val cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2.0
+
+    fun signedAngle(ux: Double, uy: Double, vx: Double, vy: Double): Double {
+        val norm = sqrt(ux * ux + uy * uy) * sqrt(vx * vx + vy * vy)
+        if (norm == 0.0) return 0.0
+        val angle = acos(((ux * vx + uy * vy) / norm).coerceIn(-1.0, 1.0))
+        return if (ux * vy - uy * vx < 0.0) -angle else angle
+    }
+
+    val theta1 = signedAngle(1.0, 0.0, (x1p - cxp) / rxs, (y1p - cyp) / rys)
+    var deltaTheta = signedAngle(
+        (x1p - cxp) / rxs,
+        (y1p - cyp) / rys,
+        (-x1p - cxp) / rxs,
+        (-y1p - cyp) / rys,
+    )
+    if (!sweepFlag && deltaTheta > 0.0) deltaTheta -= 2.0 * Math.PI
+    if (sweepFlag && deltaTheta < 0.0) deltaTheta += 2.0 * Math.PI
+
+    val segmentCount = ceil(abs(deltaTheta) / (Math.PI / 2.0) - 1e-9).toInt().coerceAtLeast(1)
+    val segmentSpan = deltaTheta / segmentCount
+
+    fun pointAt(theta: Double): Pair<Double, Double> {
+        val localX = rxs * cos(theta)
+        val localY = rys * sin(theta)
+        return Pair(
+            cx + localX * cosPhi - localY * sinPhi,
+            cy + localX * sinPhi + localY * cosPhi,
+        )
+    }
+
+    fun derivativeAt(theta: Double): Pair<Double, Double> {
+        val localDx = -rxs * sin(theta)
+        val localDy = rys * cos(theta)
+        return Pair(
+            localDx * cosPhi - localDy * sinPhi,
+            localDx * sinPhi + localDy * cosPhi,
+        )
+    }
+
+    return (0 until segmentCount).map { index ->
+        val thetaStart = theta1 + index * segmentSpan
+        val thetaEnd = theta1 + (index + 1) * segmentSpan
+        val start = pointAt(thetaStart)
+        val end = pointAt(thetaEnd)
+        val kappa = (4.0 / 3.0) * tan(segmentSpan / 4.0)
+        val startDerivative = derivativeAt(thetaStart)
+        val endDerivative = derivativeAt(thetaEnd)
+        val control1 = Pair(
+            start.first + kappa * startDerivative.first,
+            start.second + kappa * startDerivative.second,
+        )
+        val control2 = Pair(
+            end.first - kappa * endDerivative.first,
+            end.second - kappa * endDerivative.second,
+        )
+        // Pin the final cubic endpoint to the exact requested endpoint so rounding in the
+        // trigonometric endpoint reconstruction cannot break closing/continuation seams.
+        val endpointX = if (index == segmentCount - 1) x2.toDouble() else end.first
+        val endpointY = if (index == segmentCount - 1) y2.toDouble() else end.second
+        SvgArcCubic(
+            x1 = control1.first.toFloat(),
+            y1 = control1.second.toFloat(),
+            x2 = control2.first.toFloat(),
+            y2 = control2.second.toFloat(),
+            x3 = endpointX.toFloat(),
+            y3 = endpointY.toFloat(),
+        )
+    }
+}
+
+private val SvgPathTokenRegex = Regex("[MmLlHhVvQqCcZzAa]|[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?")
 
 /** UI v14 `formula`: frameless editorial mathematical formula with semantic ink and borderless result wash. */
 @Composable

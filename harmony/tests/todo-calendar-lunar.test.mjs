@@ -308,6 +308,7 @@ test('TodoWorkspace supports year mode days and view persistence', async () => {
     machines: [],
     conversations: [],
     knowledge: [],
+    managers: [],
     profile: { id: 'p1', manager: 'work' },
     repo() { throw new Error('offline'); },
     scope() { return state.scope; },

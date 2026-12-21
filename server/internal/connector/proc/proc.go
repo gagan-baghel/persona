@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connector/serve"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -43,8 +44,18 @@ func (l Link) call(ctx context.Context, method string, params, out any) error {
 	return err
 }
 
+// HostBridge keeps host-owned approvals, subscription projections and sync
+// health on the original connector address during a process cutover.
+type HostBridge interface {
+	Describe(context.Context, string, json.RawMessage) (connector.Action, string, error)
+	DoRef(context.Context, string, json.RawMessage) (connector.DoResult, error)
+	connector.ReadJSON
+	connector.Archive
+}
+
 // Config is how to run the program.
 type Config struct {
+	Bridge HostBridge
 	// ID and Name are the connector's before the program says (while it starts, or cannot).
 	ID, Name string
 	// Manifest is what the program declares, known before it ever runs: a connector switched off from the start
@@ -122,8 +133,10 @@ type Conn struct {
 	// starts when it ends.
 	refreshing, again *round
 	// run is the context of the Run under way (hold), nil outside one: what calls with no caller's context of their
-	// own (MachineOnline, SetOptions) use, so they end with the connector instead of outliving it.
-	run context.Context
+	// own (MachineOnline, SetOptions) use, so they end with the connector instead of outliving it. runDone closes once
+	// that Run finishes tearing down so a rapid re-enable waits for the previous Run before starting.
+	run     context.Context
+	runDone chan struct{}
 	// gen advances on setDown so an in-flight refresh from before the connector went down
 	// cannot overwrite status or tools after setDown.
 	gen uint64
@@ -168,10 +181,15 @@ func (c *Conn) Manifest() connector.Manifest {
 	if len(c.cfg.Manifest.Capabilities) > 0 {
 		m := c.cfg.Manifest
 		m.Proxy = true
-		if m.HistoryFill == "" { // a runtime mode the program reports at init is not a declared capability
-			c.mu.Lock()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		// A smaller runtime limit can tighten the installed declaration.
+		if limit := c.man.HistoryPageLimit; limit > 0 && (m.HistoryPageLimit <= 0 || limit < m.HistoryPageLimit) {
+			m.HistoryPageLimit = limit
+		}
+		m.HistoryPageLimit = min(max(m.HistoryPageLimit, 0), connectorwire.HistoryMost)
+		if m.HistoryFill == "" {
 			m.HistoryFill = c.man.HistoryFill
-			c.mu.Unlock()
 		}
 		return m
 	}
@@ -191,20 +209,29 @@ func sameManifest(declared, said connector.Manifest) bool {
 	a, b := norm(declared), norm(said)
 	return slices.Equal(a.Capabilities, b.Capabilities) && slices.Equal(a.Hosts, b.Hosts) && slices.Equal(a.AgentTools, b.AgentTools) &&
 		slices.Equal(a.Unlisted, b.Unlisted) && slices.Equal(a.ConfirmAlways, b.ConfirmAlways) &&
-		slices.Equal(a.WritePolicies, b.WritePolicies) && a.Poll == b.Poll && slices.Equal(a.Kinds, b.Kinds) &&
+		slices.Equal(a.WritePolicies, b.WritePolicies) &&
+		slices.EqualFunc(a.VisibleWrites, b.VisibleWrites, func(x, y connector.VisibleWritePolicy) bool { return x.Equal(y) }) &&
+		slices.Equal(a.HandlePrefixes, b.HandlePrefixes) && slices.Equal(a.Autolinks, b.Autolinks) &&
+		a.Poll == b.Poll && slices.Equal(a.Kinds, b.Kinds) &&
 		slices.Equal(a.ArchiveSources, b.ArchiveSources) && a.MetaDescription == b.MetaDescription && a.CLI == b.CLI
 }
 
 // Status answers from memory: the program's last status, or why it is not running.
 func (c *Conn) Status(context.Context) connector.Status {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.status
+	st := c.status
+	stopping := c.run != nil && c.run.Err() != nil
+	c.mu.Unlock()
+	if st.State == connector.StateOK && (stopping || (c.cfg.Link != nil && c.cfg.Link.Proc.Generation() == 0)) {
+		return connector.Status{State: connector.StateStarting}
+	}
+	return st
 }
 
 func (c *Conn) setState(state, why string) {
 	c.mu.Lock()
 	if state != connector.StateOK {
+		c.man.HistoryPageLimit = 0
 		c.man.HistoryFill = "" // a disconnected or restarting generation must not leak its old read mode
 	}
 	if c.peer == nil && c.status.State == state && c.status.Error == why &&
@@ -238,6 +265,9 @@ func (c *Conn) statusPollInterval() time.Duration {
 func (c *Conn) Run(ctx context.Context) {
 	ctx, stop := c.hold(ctx)
 	defer stop()
+	if ctx.Err() != nil {
+		return
+	}
 	if c.cfg.Link != nil {
 		c.runLinked(ctx)
 		return
@@ -281,18 +311,44 @@ func (c *Conn) Run(ctx context.Context) {
 }
 
 // hold makes ctx the connector's run (life) until stop, which ends what was started under it.
+// If a previous Run is still tearing down after a rapid disable/re-enable, wait for it to finish
+// before taking ownership so its teardown cannot clobber the new run's status or linked-process hold.
 func (c *Conn) hold(ctx context.Context) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	c.mu.Lock()
-	c.run = ctx
-	c.mu.Unlock()
-	return ctx, func() {
+	for {
 		c.mu.Lock()
-		if c.run == ctx {
-			c.run = nil
+		prev := c.runDone
+		if prev == nil {
+			if ctx.Err() != nil {
+				c.mu.Unlock()
+				return ctx, func() {}
+			}
+			runCtx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			c.run = runCtx
+			c.runDone = done
+			c.mu.Unlock()
+			var once sync.Once
+			return runCtx, func() {
+				once.Do(func() {
+					c.mu.Lock()
+					if c.run == runCtx {
+						c.run = nil
+					}
+					if c.runDone == done {
+						c.runDone = nil
+					}
+					c.mu.Unlock()
+					cancel()
+					close(done)
+				})
+			}
 		}
 		c.mu.Unlock()
-		cancel()
+		select {
+		case <-prev:
+		case <-ctx.Done():
+			return ctx, func() {}
+		}
 	}
 }
 

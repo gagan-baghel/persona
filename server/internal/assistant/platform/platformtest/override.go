@@ -3,13 +3,14 @@ package platformtest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -47,6 +48,15 @@ func OverrideRepos(base *repositorystore.Store, over any) RepoOverride {
 	o := RepoOverride{Store: base, over: over}
 	mustForward(o, over)
 	return o
+}
+
+func (o DBOverride) TurnExecutionExists(ctx context.Context, machine, session, clientMsgID string) (bool, error) {
+	if f, ok := o.over.(interface {
+		TurnExecutionExists(context.Context, string, string, string) (bool, error)
+	}); ok {
+		return f.TurnExecutionExists(ctx, machine, session, clientMsgID)
+	}
+	return o.DB.TurnExecutionExists(ctx, machine, session, clientMsgID)
 }
 
 func (o DBOverride) AddWorkEvent(ctx context.Context, e db.WorkEvent) error {
@@ -130,13 +140,22 @@ func (o DBOverride) ConversationHistory(ctx context.Context, machine string, ses
 	return o.DB.ConversationHistory(ctx, machine, session)
 }
 
-func (o DBOverride) ConversationItems(ctx context.Context, machine string, session string, history string, after int, through int, limit int, newest bool) ([]conversationlog.Item, error) {
+func (o DBOverride) ConversationItems(ctx context.Context, machine string, session string, history string, after int, through int, limit int, newest bool) ([]logwire.Item, error) {
 	if f, ok := o.over.(interface {
-		ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error)
+		ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]logwire.Item, error)
 	}); ok {
 		return f.ConversationItems(ctx, machine, session, history, after, through, limit, newest)
 	}
 	return o.DB.ConversationItems(ctx, machine, session, history, after, through, limit, newest)
+}
+
+func (o DBOverride) ConversationNavigationIndex(ctx context.Context, machine string, session string, history string, through int, metaOnly bool, highlights bool, pendingToolUseIDs []string, starredItemIDs []string) (db.NavigationIndexResult, error) {
+	if f, ok := o.over.(interface {
+		ConversationNavigationIndex(context.Context, string, string, string, int, bool, bool, []string, []string) (db.NavigationIndexResult, error)
+	}); ok {
+		return f.ConversationNavigationIndex(ctx, machine, session, history, through, metaOnly, highlights, pendingToolUseIDs, starredItemIDs)
+	}
+	return o.DB.ConversationNavigationIndex(ctx, machine, session, history, through, metaOnly, highlights, pendingToolUseIDs, starredItemIDs)
 }
 
 func (o DBOverride) CreateTodo(ctx context.Context, t db.TodoRow) error {
@@ -164,6 +183,15 @@ func (o DBOverride) EditTodo(ctx context.Context, id string, e db.TodoEdit, upda
 		return f.EditTodo(ctx, id, e, updatedAt)
 	}
 	return o.DB.EditTodo(ctx, id, e, updatedAt)
+}
+
+func (o DBOverride) FeedConversations(ctx context.Context, refs []string, kinds []string) (map[string][]string, error) {
+	if f, ok := o.over.(interface {
+		FeedConversations(context.Context, []string, []string) (map[string][]string, error)
+	}); ok {
+		return f.FeedConversations(ctx, refs, kinds)
+	}
+	return o.DB.FeedConversations(ctx, refs, kinds)
 }
 
 func (o DBOverride) FeedItem(ctx context.Context, id string) (*db.FeedRow, error) {
@@ -514,6 +542,15 @@ func (o RepoOverride) ImportTodoRepositoryLinks(ctx context.Context, id string, 
 	return o.Store.ImportTodoRepositoryLinks(ctx, id, urls, source)
 }
 
+func (o RepoOverride) LinkTodoAgentForPlanTask(ctx context.Context, todoID string, machineID string, sessionID string, title string, cwd string, agent string, startError string, source string, via string, allowDone bool, linkedAt time.Time, planID string, index int, attemptKey string, runs ...*db.TodoRun) ([]string, error) {
+	if f, ok := o.over.(interface {
+		LinkTodoAgentForPlanTask(context.Context, string, string, string, string, string, string, string, string, string, bool, time.Time, string, int, string, ...*db.TodoRun) ([]string, error)
+	}); ok {
+		return f.LinkTodoAgentForPlanTask(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, allowDone, linkedAt, planID, index, attemptKey, runs...)
+	}
+	return o.Store.LinkTodoAgentForPlanTask(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, allowDone, linkedAt, planID, index, attemptKey, runs...)
+}
+
 func (o RepoOverride) LinkTodoAgentWithSource(ctx context.Context, todoID string, machineID string, sessionID string, title string, cwd string, agent string, startError string, source string, via string, linkedAt time.Time, runs ...*db.TodoRun) ([]string, error) {
 	if f, ok := o.over.(interface {
 		LinkTodoAgentWithSource(context.Context, string, string, string, string, string, string, string, string, string, time.Time, ...*db.TodoRun) ([]string, error)
@@ -568,6 +605,15 @@ func (o RepoOverride) PersonalTodoTaskIDs(ctx context.Context, ids []string) (ma
 	return o.Store.PersonalTodoTaskIDs(ctx, ids)
 }
 
+func (o RepoOverride) PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error {
+	if f, ok := o.over.(interface {
+		PutTodoSupervision(context.Context, db.TodoSupervisionRow) error
+	}); ok {
+		return f.PutTodoSupervision(ctx, r)
+	}
+	return o.Store.PutTodoSupervision(ctx, r)
+}
+
 func (o RepoOverride) RecordPersonalTodoHandoff(ctx context.Context, id string, op string, at time.Time, limit int) (bool, error) {
 	if f, ok := o.over.(interface {
 		RecordPersonalTodoHandoff(context.Context, string, string, time.Time, int) (bool, error)
@@ -602,4 +648,28 @@ func (o RepoOverride) TodoRepositories(ctx context.Context, id string) (reposito
 		return f.TodoRepositories(ctx, id)
 	}
 	return o.Store.TodoRepositories(ctx, id)
+}
+
+// WaitErrStore is a DBOverride fake that simulates a store outage on supervision writes, turn-execution checks,
+// and settings reads/writes while treating conversations as non-deleted.
+type WaitErrStore struct{}
+
+func (WaitErrStore) PutTodoSupervision(context.Context, db.TodoSupervisionRow) error {
+	return errors.New("injected supervision write failure")
+}
+
+func (WaitErrStore) ConversationDeletion(context.Context, string, string) (json.RawMessage, bool, error) {
+	return nil, false, nil
+}
+
+func (WaitErrStore) TurnExecutionExists(context.Context, string, string, string) (bool, error) {
+	return false, errors.New("injected store outage")
+}
+
+func (WaitErrStore) Setting(context.Context, string, any) (bool, error) {
+	return false, errors.New("injected store outage")
+}
+
+func (WaitErrStore) PutSetting(context.Context, string, any) error {
+	return errors.New("injected store outage")
 }

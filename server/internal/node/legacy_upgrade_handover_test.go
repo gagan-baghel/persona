@@ -104,7 +104,7 @@ func TestLegacyUpgradeReclaimsUnrecordedCompanionAndStartsFresh(t *testing.T) {
 				oldRunner.handedOff.Store(true)
 				_ = oldRunner.client.Close()
 				<-oldRunner.done
-				oldRunner.streams.halt()
+				oldRunner.streams.Halt()
 				oldHost.setAgyBridge(false)
 				liveCompanions.Delete(oldConv) // the predecessor process is gone, and what it supervised with it
 			}
@@ -234,7 +234,7 @@ func TestLegacyHotUpdateUpgradeAdoptsClaudeAndReplacesUnrecordedCompanion(t *tes
 			t.Fatal(err)
 		}
 		a.n.mu.Lock()
-		a.n.procs[convID] = p
+		a.n.processes.Register(convID, "", p)
 		a.n.mu.Unlock()
 		if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 			t.Fatal(err)
@@ -282,7 +282,7 @@ func TestLegacyHotUpdateUpgradeAdoptsClaudeAndReplacesUnrecordedCompanion(t *tes
 		oldCompRunner.handedOff.Store(true)
 		_ = oldCompRunner.client.Close()
 		<-oldCompRunner.done
-		oldCompRunner.streams.halt()
+		oldCompRunner.streams.Halt()
 		oldHost.setAgyBridge(false)
 
 		// Successor v2 adopts Claude via importLegacyRunnerRecords and reclaims the unrecorded companion.
@@ -295,7 +295,7 @@ func TestLegacyHotUpdateUpgradeAdoptsClaudeAndReplacesUnrecordedCompanion(t *tes
 		bf.n.runtimeHost = nextHost
 
 		bf.n.installRunnerAdoptions()
-		adopted := bf.n.keeper.adopt(bf.n)
+		adopted := bf.n.keeper().adopt(bf.n)
 		bf.n.resumeAssistants(adopted)
 		if len(adopted) != 1 || adopted[0].id != convID {
 			t.Fatalf("adopted Claude conversations = %v, want [%s]", adopted, convID)
@@ -376,7 +376,7 @@ func TestLegacyHotUpdateUpgradeAdoptsClaudeAndReplacesUnrecordedCompanion(t *tes
 		oldCompRunner.handedOff.Store(true)
 		_ = oldCompRunner.client.Close()
 		<-oldCompRunner.done
-		oldCompRunner.streams.halt()
+		oldCompRunner.streams.Halt()
 		oldHost.setAgyBridge(false)
 
 		bf := residentFixture(t, data, "v2")

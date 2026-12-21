@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MenuItem } from "../ui/menu-model";
-import { gitOutcomeText, machineNode, nodeAbilities, nodeActions, sessionNode, termPaneNode, termSpaceNode, termTabNode, type MenuNode, type NodeActionDeps } from "./node-actions";
+import { gitOutcomeText, launchableHere, machineNode, nodeAbilities, nodeActions, sessionNode, termPaneNode, termSpaceNode, termTabNode, type MenuNode, type NodeActionDeps } from "./node-actions";
 import { rememberHostAbilities, resetHostAbilities } from "./host-abilities";
 import { buildTerminalTree, shellsOnly, type PanesResponse } from "./terminals";
+import { BUILTIN_DRIVER_DESCRIPTORS } from "./driver-descriptor";
 import type { Session } from "./types";
 import zhNode from "../i18n/locales/zh-Hans/lib-node-actions.json";
 import enNode from "../i18n/locales/en/lib-node-actions.json";
@@ -189,6 +190,42 @@ describe("splitting and running an agent", () => {
     const withAgent = nodeActions({ ...tab, agent: "claude", sessionId: "sid-1" }, deps());
     expect(keys(withAgent)).not.toContain("node-agent");
     expect(keys(nodeActions({ ...tab, agent: undefined }, deps()))).not.toContain("node-agent");
+  });
+});
+
+describe("launchableHere", () => {
+  const codexDriver = BUILTIN_DRIVER_DESCRIPTORS.codex;
+
+  it("keeps a runtime-only Codex launcher out when it lacks per-launcher run_here, despite the family descriptor", () => {
+    // server/internal/node/runtimes_registry.go formLauncherLocked builds this shape: Source is the runtime id and it
+    // never sets RunHere, while the attached Codex family descriptor advertises behaviors.run_here. panes.agent uses
+    // the shell start path, not runtimeStart, so the family flag must not admit it (review P2, #33387).
+    const runtimeCodex = { name: "codex-runtime", agent: "codex", source: "paseo", driver: codexDriver };
+    expect(launchableHere(runtimeCodex)).toBe(false);
+  });
+
+  it("does not derive run_here for a plain Codex wrapper from the family descriptor alone", () => {
+    expect(launchableHere({ name: "codex-work", agent: "codex", agent_type: "codex", driver: codexDriver })).toBe(false);
+  });
+
+  it("honors an explicit run_here: true even when the family descriptor is present", () => {
+    expect(launchableHere({ name: "codex", agent: "codex", run_here: true, driver: codexDriver })).toBe(true);
+  });
+
+  it("honors an explicit run_here: false over the family descriptor run_here=true", () => {
+    expect(launchableHere({ name: "cx_cfg", agent_type: "codex", run_here: false, driver: codexDriver })).toBe(false);
+  });
+
+  it("keeps the legacy Claude rule and the old-hub Codex exclusion", () => {
+    expect(launchableHere({ name: "claude" })).toBe(true);
+    expect(launchableHere({ name: "cc_glm", agent_type: "claude" })).toBe(true);
+    expect(launchableHere({ name: "cx_old", agent: "codex" })).toBe(false);
+    expect(launchableHere({ name: "cx_old", agent_type: "codex" })).toBe(false);
+  });
+
+  it("keeps desktop-app launchers out even with run_here true", () => {
+    expect(launchableHere({ name: "codex-app", source: "codex_app", run_here: true })).toBe(false);
+    expect(launchableHere({ name: "claude-desktop", source: "claude_desktop", run_here: true })).toBe(false);
   });
 });
 

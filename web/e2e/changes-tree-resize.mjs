@@ -36,7 +36,7 @@ try {
       await page.goto(new URL("/s/macbook/a1f3c2d4-0000-4000-8000-000000005157?token=mock", web).href);
       async function openChanges() {
         if (await page.locator("[data-changes-panel] nav").count()) return;
-        const edit = page.locator("[data-action-row=Edit] > button").first();
+        const edit = page.locator("[data-action-row=Edit] [data-open-changes]").first();
         if (!await edit.count()) await page.locator("[data-chat-scroll] button").filter({ hasText: "Worked for" }).first().click();
         await edit.click();
         await page.locator("[data-change-call]").first().waitFor();

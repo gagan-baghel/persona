@@ -1,0 +1,7 @@
+{
+  "renamed_to": "「{title}」に命名しました",
+  "undo": "元に戻す",
+  "restored": "元の名前に戻しました",
+  "undo_failed": "元の名前に戻せませんでした：{error}",
+  "retry": "再試行"
+}

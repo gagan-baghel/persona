@@ -4,7 +4,7 @@ import Testing
 import PersonaWire
 
 /// Close Space… (#19202): what the app asks the hub to close, how it shows the hub's preview and answer, and the
-/// Archived Agents page it restores from (the rules are the hub's, `server/internal/assistant/space_close.go`).
+/// Archived Agents page it restores from (the rules are the hub's, `server/internal/assistant/spaceclose/space_close.go`).
 @MainActor struct CloseSpaceTests {
     private func session(_ id: String, machine: String = "m", space: String? = "w1", workspace: String? = "w1", cwd: String = "/code/course",
                          state: String = "idle", updated: String = "2026-11-30T10:00:00Z") -> Session {

@@ -2,20 +2,15 @@ package node
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-const (
-	idleCompactionDeliveryWait = 30 * time.Second
-	idleCompactionRetryDelay   = 5 * time.Minute
-)
+const idleCompactionDeliveryWait = compactbeforeinput.DeliveryWait
 
 type idleCompactionInputKey struct{}
 
@@ -43,28 +38,22 @@ func (a *idleCompactionState) recordAttempt(at time.Time) {
 	a.Attempted, a.AttemptStartedAt = true, at
 }
 
-func (a idleCompactionState) canRetry(run *proto.Compaction, now time.Time) bool {
-	if a.Retried || a.AttemptStartedAt.IsZero() || run == nil || run.State != proto.CompactionFailed ||
-		!run.StartedAt.Equal(a.AttemptStartedAt) || run.FinishedAt == nil || now.Sub(*run.FinishedAt) < idleCompactionRetryDelay {
-		return false
-	}
-	failure := strings.ToLower(run.Error)
-	for _, transient := range []string{
-		"summarization produced empty response", "502", "503", "504", "529", "upstream", "timeout", "deadline exceeded",
-		"overloaded", "connection reset", "eof", "bad gateway",
-	} {
-		if strings.Contains(failure, transient) {
-			return true
-		}
-	}
-	return false
+// idleCompactionManaged reports whether the manager attests the session as one held to the idle /
+// unattended-delivery compaction policy: the main conversation or a direction lead (is_leader).
+// The role is manager-authoritative and persisted; a request that merely carries an
+// idle_compaction policy never opens the gate for an Inbox or ordinary side conversation.
+func (st *sessionState) idleCompactionManaged() bool {
+	return st.IsMain || st.IsLeader
 }
 
 // Record user activity on receipt, before typing/lifecycle locks that may be held
 // by a background send waiting for compaction. A later replay cannot move it back.
 func (n *Node) noteIdleCompactionInput(id string, input idleCompactionInput) {
 	n.state.update(id, func(st *sessionState) bool {
-		if !st.IsMain {
+		// The role is manager-authoritative and persisted (IsMain/IsLeader); a policy carried on
+		// a request never opens the gate for an Inbox or ordinary side conversation. Main is
+		// admitted even without a policy (legacy managers keep its record).
+		if !st.IsMain && !st.IsLeader {
 			return false
 		}
 		a := idleCompactionState{Since: input.At}
@@ -95,7 +84,7 @@ func (n *Node) recordIdleCompactionContext(id string, tokens int) {
 		return
 	}
 	n.state.update(id, func(st *sessionState) bool {
-		if !st.IsMain || st.IdleCompaction == nil || st.IdleCompaction.Tokens == tokens {
+		if !st.idleCompactionManaged() || st.IdleCompaction == nil || st.IdleCompaction.Tokens == tokens {
 			return false
 		}
 		a := *st.IdleCompaction
@@ -129,75 +118,28 @@ func (n *Node) idleCompactBeforeInput(ctx context.Context, p *assistantProc) err
 		return nil
 	}
 	n.noteIdleCompactionInput(p.id, input) // a newly started main chat now has a record
-	c := input.Policy
-	if c == nil || !c.Enabled || c.IdleMinutes < 1 || c.IdleMinutes > 1440 ||
-		c.ContextTokens < 10000 || c.ContextTokens > 10000000 || input.Source == nil || p.agent != "claude" {
-		return nil
-	}
-	p.mu.Lock()
-	busy, compacting, tokens := p.busy, p.compacting, p.context
-	p.mu.Unlock()
-	if busy && !compacting {
-		return nil
-	}
-	if tokens > 0 {
-		n.recordIdleCompactionContext(p.id, tokens)
-	}
-	if !compacting {
-		now := time.Now().UTC()
-		start := false
-		n.state.update(p.id, func(st *sessionState) bool {
-			if !st.IsMain || st.IdleCompaction == nil {
-				return false
-			}
-			a := *st.IdleCompaction
-			if a.Since.IsZero() || now.Sub(a.Since) < time.Duration(c.IdleMinutes)*time.Minute || a.Tokens < c.ContextTokens {
-				return false
-			}
-			if a.Attempted && !a.canRetry(st.Compaction, now) {
-				return false
-			}
-			a.recordAttempt(now)
-			start = true
-			st.IdleCompaction = &a
-			return true
-		})
-		if !start {
-			return nil
-		}
-		if err := n.compactAssistantProc(ctx, p, now, "auto"); err != nil {
-			return err
-		}
-		n.logf("assistant %s: compacting before unattended delivery", short(p.id))
-	} else {
-		return refusal(assistantwire.CodeConversationCompacting, i18n.T(i18n.From(ctx), "assistant-start.compacting"), nil)
-	}
+	return compactbeforeinput.RunIdle(ctx, &compactGate{n: n, p: p}, p.id,
+		compactbeforeinput.NewIdleInput(input.Policy, input.Source))
+}
 
-	tick := time.NewTicker(25 * time.Millisecond)
-	defer tick.Stop()
-	wait := n.idleCompactWait
-	if wait <= 0 {
-		wait = idleCompactionDeliveryWait
-	}
-	timeout := time.NewTimer(wait)
-	defer timeout.Stop()
-	for {
-		p.mu.Lock()
-		compacting = p.compacting
-		p.mu.Unlock()
-		if !compacting {
-			// Release the original message even after a failure. An eligible retry
-			// requires a later unattended delivery.
-			return nil
+// claimIdleCompactionAttempt atomically applies the idle attempt latch and reports whether this delivery owns the compaction start.
+func (n *Node) claimIdleCompactionAttempt(id string, c *assistantwire.IdleCompaction, now time.Time) bool {
+	start := false
+	n.state.update(id, func(st *sessionState) bool {
+		if !st.idleCompactionManaged() || st.IdleCompaction == nil {
+			return false
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-p.exited:
-			return errors.New("assistant exited during idle compaction")
-		case <-timeout.C:
-			return refusal(assistantwire.CodeConversationCompacting, i18n.T(i18n.From(ctx), "assistant-start.compacting"), nil)
-		case <-tick.C:
+		a := *st.IdleCompaction
+		if a.Since.IsZero() || now.Sub(a.Since) < time.Duration(c.IdleMinutes)*time.Minute || a.Tokens < c.ContextTokens {
+			return false
 		}
-	}
+		if a.Attempted && !compactbeforeinput.RetryEligible(a.Retried, a.AttemptStartedAt, st.Compaction, now) {
+			return false
+		}
+		a.recordAttempt(now)
+		start = true
+		st.IdleCompaction = &a
+		return true
+	})
+	return start
 }

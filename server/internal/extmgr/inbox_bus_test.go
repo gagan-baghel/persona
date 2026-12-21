@@ -59,7 +59,7 @@ func TestInboxItemAndForgetWire(t *testing.T) {
 
 func TestInboxRepoMutesWire(t *testing.T) {
 	ctx := context.Background()
-	h := newTestManager(t)
+	h := settingsTestManager(t, newKeepStore())
 	a := withAssistant(h)
 	a.on(assistantwire.MethodInboxRepoMutes, func(json.RawMessage) (any, error) {
 		return json.RawMessage(`{"repos":["example/site"]}`), nil
@@ -71,7 +71,7 @@ func TestInboxRepoMutesWire(t *testing.T) {
 		t.Errorf("repo mutes read params = %s", got)
 	}
 	clear := json.RawMessage(`{"muted_repos":[]}`)
-	if _, err := h.setGitHubMutes(ctx, clear); err != nil {
+	if err := h.setConnectorOptions(ctx, "github", clear); err != nil {
 		t.Fatalf("clear repo mutes: %v", err)
 	}
 	if got := string(lastParams(a, assistantwire.MethodInboxRepoMutes)); got != `{"source":"github","set":true}` {
@@ -79,7 +79,7 @@ func TestInboxRepoMutesWire(t *testing.T) {
 	}
 	refused := &rpc.Error{Code: assistantwire.CodeInboxUnavailable, Message: "the store is down"}
 	a.on(assistantwire.MethodInboxRepoMutes, func(json.RawMessage) (any, error) { return nil, refused })
-	if _, err := h.setGitHubMutes(ctx, clear); err != refused {
+	if err := h.setConnectorOptions(ctx, "github", clear); err != (invalidConnectorPreference{refused}) {
 		t.Errorf("set repo mutes error = %v, want the original RPC error", err)
 	}
 }

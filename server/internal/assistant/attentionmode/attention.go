@@ -17,15 +17,15 @@ import (
 // Attention modes (#13503, docs/server/server.md "Attention modes"): the user sets a mode for a while (fragment,
 // immersive, quiet), and it reinterprets the push levels until it ends by itself and is normal again. This manager
 // keeps the mode (assistant.attention) and reports it to the hub in its profile (assistantwire.Profile.Attention); the
-// hub's push filter reads it there (hub/push_attention.go, assistantwire.DecideAttention). In the root package, a mode
-// other than normal counts as the low-distraction switch being on (push_quiet.go quietModeOn), immersive mode takes
-// every question an agent reports to its supervisor as one that can wait (agent_control.go). A track's push_cap is
-// not the mode's business: the root's track_attention.go holds every push to it, once, in pushResult and deliver. The
-// mode never touches hub.ln_mode, so when it ends the switch is what it was.
+// hub's push filter reads it there (hub/push_attention.go, assistantwire.DecideAttention). A mode other than normal
+// counts as the low-distraction switch being on (notifygate's QuietModeOn), and in the root package immersive mode
+// takes every question an agent reports to its supervisor as one that can wait (agent_control.go). A track's push_cap
+// is not the mode's business: notifygate's CapPush holds every push to it, once, in the root's pushResult and deliver.
+// The mode never touches hub.ln_mode, so when it ends the switch is what it was.
 
 const attentionSettingsKey = "assistant.attention"
 
-// attentionCacheTTL bounds how often the mode is read from the database while something keeps asking (quietModeOn
+// attentionCacheTTL bounds how often the mode is read from the database while something keeps asking (QuietModeOn
 // runs on every card's tick); a change made here refreshes it at once.
 const attentionCacheTTL = 15 * time.Second
 
@@ -44,6 +44,8 @@ type Clock struct {
 	wake chan struct{}
 	// now replaces time.Now (tests).
 	now func() time.Time
+	// decayConfig is the manager.json the decay settings live in (tests); "" is the built-in assistant's.
+	decayConfig string
 }
 
 func (s *Component) attentionTime() time.Time {
@@ -273,38 +275,66 @@ func attentionErr(w http.ResponseWriter, status int, code string) {
 	apierr.WriteCode(w, status, "attention_"+code, i18n.Err("assistant-attention."+code))
 }
 
-// writeAttention answers the mode in force, the modes there are, and whether this client may change it.
-func writeAttention(w http.ResponseWriter, r *http.Request, a assistantwire.Attention) {
+// writeAttention answers the mode in force, the modes there are, whether this client may change it, and the decay
+// policy's switch and current categories.
+func writeAttention(w http.ResponseWriter, r *http.Request, a assistantwire.Attention, decay decayState) {
 	if !requestrole.Full(r) {
 		a.Focus = nil // which conversation the user is deep in is theirs: another client reads the mode only
 	}
 	apierr.WriteJSON(w, map[string]any{"attention": a, "modes": assistantwire.AttentionModes, "can_write": requestrole.Full(r),
-		"max_minutes": int(assistantwire.AttentionMaxDuration / time.Minute)})
+		"max_minutes": int(assistantwire.AttentionMaxDuration / time.Minute), "decay": decay})
 }
 
 func (c *Component) getAttention(w http.ResponseWriter, r *http.Request) {
-	writeAttention(w, r, c.Now(r.Context()))
+	ctx := r.Context()
+	now := c.attentionTime()
+	writeAttention(w, r, c.Now(ctx), c.decayNow(ctx, now))
 }
 
-// putAttentionRoute sets the mode: only the user, in an app (a full-access client).
+// attentionSetRequest is PUT's body: the attention mode as before, and an optional decay part. A body with only
+// decay leaves the mode as it is.
+type attentionSetRequest struct {
+	assistantwire.AttentionSet
+	Decay *decayUpdate `json:"decay,omitempty"`
+}
+
+// putAttentionRoute sets the mode and, when the body carries it, the decay policy's switch: only the user, in an app
+// (a full-access client).
 func (c *Component) putAttentionRoute(w http.ResponseWriter, r *http.Request) {
 	if !userOnly(w, r) {
 		return
 	}
-	var set assistantwire.AttentionSet
+	var set attentionSetRequest
 	if err := reqbody.Decode(w, r, &set, 4<<10); err != nil {
 		reqbody.WriteErr(w, err, err)
 		return
 	}
-	ctx := r.Context()
-	a, ok := newAttention(set, assistantwire.AttentionByUser, c.attentionTime(), func(slug string) bool { return c.host.TrackKnown(ctx, slug) })
-	if !ok {
+	if set.Mode == "" && set.Decay == nil {
 		attentionErr(w, http.StatusBadRequest, "invalid")
 		return
 	}
-	if err := c.putAttention(ctx, a); err != nil {
-		attentionErr(w, http.StatusServiceUnavailable, "store")
-		return
+	ctx := r.Context()
+	now := c.attentionTime()
+	a := c.Now(ctx)
+	if set.Mode != "" {
+		next, ok := newAttention(set.AttentionSet, assistantwire.AttentionByUser, now, func(slug string) bool { return c.host.TrackKnown(ctx, slug) })
+		if !ok {
+			attentionErr(w, http.StatusBadRequest, "invalid")
+			return
+		}
+		a = next
 	}
-	writeAttention(w, r, a.Effective(c.attentionTime()))
+	if set.Decay != nil {
+		if err := c.updateDecay(ctx, *set.Decay, now); err != nil {
+			writeDecayError(w, err)
+			return
+		}
+	}
+	if set.Mode != "" {
+		if err := c.putAttention(ctx, a); err != nil {
+			attentionErr(w, http.StatusServiceUnavailable, "store")
+			return
+		}
+	}
+	writeAttention(w, r, a.Effective(now), c.decayNow(ctx, now))
 }

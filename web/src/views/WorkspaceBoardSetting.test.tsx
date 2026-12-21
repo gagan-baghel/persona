@@ -13,7 +13,7 @@ vi.hoisted(() => {
 import { resetManagerChoice, settleRosterDefault } from "../lib/manager-choice";
 import { getWorkspaceBoardSetting, resetWorkspaceBoardSettingForTest } from "../lib/workspace-board-setting";
 import { AgentGroup } from "./settings/AgentGroup";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { WorkspaceBoard } from "./WorkspaceBoard";
 import { CATALOG_POLL_MS } from "../lib/workspace-catalog";
 
@@ -101,7 +101,7 @@ describe("the workflow board switch", () => {
     expect(calls).toContainEqual({ method: "PUT", path: "/api/v1/workspace-board/settings", body: { enabled: true } });
     expect(sw.getAttribute("aria-checked")).toBe("true");
     expect(sidebarEntry()).not.toBeNull();
-    // turned on here, so on top of the page list, in no group and not under More (lib/sidebar-pages.ts showTurnedOnPage)
+    // turned on here, so on top of the page list, in no group and not under More (lib/sidebar-page-more.ts showTurnedOnPage)
     expect(sidebarEntry()!.closest("[data-page-group]")).toBeNull();
   });
 

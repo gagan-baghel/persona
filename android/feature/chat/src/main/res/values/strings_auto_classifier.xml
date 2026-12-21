@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_auto_classifier_title">Auto-review isn\'t available with this model provider</string>
+    <string name="chat_auto_classifier_body">Commands and file edits are being blocked because automatic safety review couldn\'t run here. Switch to %1$s so this agent can ask you directly.</string>
+    <string name="chat_auto_classifier_body_offline">Commands and file edits were blocked because automatic safety review couldn\'t run here. Reconnect this computer or start a new turn to switch to %1$s.</string>
+    <string name="chat_auto_classifier_switch">Switch to %1$s</string>
+    <string name="chat_auto_classifier_unavailable">Reconnect this computer to change permission modes.</string>
+    <string name="chat_auto_classifier_dismiss">Dismiss notice</string>
+</resources>

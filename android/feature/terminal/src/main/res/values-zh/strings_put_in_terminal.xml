@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_put_pasted_touch">已填入 %2$s 上的 %1$s，点 ⏎ 运行。</string>
+    <string name="terminal_put_why_busy">%1$s 正在另一台设备上使用。</string>
+    <string name="terminal_put_why_watching">这个页面只在查看 %1$s。</string>
+    <string name="terminal_put_why_program">%2$s 里正在运行 %1$s。</string>
+    <string name="terminal_put_why_lines">这条命令有多行，%1$s 里的 shell 可能会收到一行就运行一行。</string>
+    <string name="terminal_put_why_timeout">%1$s 上的终端没能及时准备好。</string>
+    <string name="terminal_put_why_gone">%1$s 上的那个终端已经关闭。</string>
+    <string name="terminal_put_why_offline">%1$s 已离线。</string>
+    <string name="terminal_put_why_unreachable">连不上 %1$s 上的终端。</string>
+    <string name="terminal_put_copied_instead">%1$s已改为复制这条命令，准备好后自己粘贴。</string>
+    <string name="terminal_put_copy">复制</string>
+    <string name="terminal_put_copied">已复制</string>
+</resources>

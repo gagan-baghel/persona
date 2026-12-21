@@ -21,6 +21,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PASSING = "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
 FAILING = "import unittest\n\nclass T(unittest.TestCase):\n    def test_broken(self):\n        self.fail('broken on purpose')\n"
@@ -34,7 +37,7 @@ FAKE_PYTHON = '#!/bin/sh\nprintf "%s|%s\\n" "$PWD" "$*" >> "$FAKE_PYTHON_LOG"\n'
 # (#12894): what a throwaway repository needs to plan and report.
 CHECK_FAST_FILES = ("scripts/test/check-fast.sh", "scripts/ci/check_fast_map.py", "scripts/ci/check_fast_compare.py",
                     "scripts/ci/affected_drift.py", "scripts/test/go_test_partitioned.py", "scripts/test/go_partitions.py",
-                    "scripts/ci/gofmt.py")
+                    "scripts/ci/gofmt.py", "scripts/ci/_proc.py")
 # A go for the --compare-main tests: TestRed fails everywhere, TestMine only outside the merge base's checkout, where
 # go also hangs when FAKE_GO_HANG names a pid file; the repo-wide guards and go vet pass. Each call is logged with its
 # directory.
@@ -112,7 +115,7 @@ class ScriptsRepoTestCase(unittest.TestCase):
         # base=None runs without --base, so the script picks its default base.
         env = dict(os.environ, TMPDIR=str(self.repo), **({"PATH": path} if path else {}), **(env or {}))
         args = args or (("--base", base) if base else ())
-        run = subprocess.run(["bash", "scripts/test/check-fast.sh", *args], cwd=self.repo,
+        run = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", *args], cwd=self.repo,
                              capture_output=True, text=True, timeout=300, env=env)
         return run.returncode, run.stdout + run.stderr
 
@@ -133,7 +136,7 @@ class ScriptsRepoTestCase(unittest.TestCase):
         bin_dir = self.bin_dir
         for tool in ("bash", "python3", "timeout", "gtimeout", "git", "mktemp", "rm", "dirname", "basename", "find",
                      "sort", "tee", "tail", "grep", "sed", "awk", "tr", "wc", "cut", "cat", "env"):
-            found = shutil.which(tool)
+            found = host_bash.bash_path() if tool == "bash" else shutil.which(tool)
             if found:
                 (bin_dir / tool).symlink_to(found)
         return str(bin_dir)
@@ -221,7 +224,7 @@ class CheckFastCompareTests(ScriptsRepoTestCase):
     def test_a_signal_during_the_comparison_removes_the_checkout(self):
         path = self.go_repo()
         hang = self.repo / "go-at-base.pid"
-        proc = subprocess.Popen(["bash", "scripts/test/check-fast.sh", "--base", "base", "--compare-main"],
+        proc = subprocess.Popen([host_bash.bash(), "scripts/test/check-fast.sh", "--base", "base", "--compare-main"],
                                 cwd=self.repo, env=dict(os.environ, TMPDIR=str(self.repo), PATH=path,
                                                         FAKE_GO_LOG=str(self.go_log), FAKE_GO_HANG=str(hang)),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
@@ -330,6 +333,16 @@ class CheckFastTableTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual([], [c for c in checks(path) if c.startswith("go-vet")])
 
+    def test_node_root_and_component_paths_share_the_node_go_group(self):
+        # check-fast's node component rule sees every node path through this one group, as assistant does; the
+        # narrowing decides whether that group's root package tests run (#33387).
+        checks = self.table.checks
+        for path in ("server/internal/node/node.go", "server/internal/node/agyswarm/swarm.go",
+                     "server/internal/node/agyswarm/testdata/case.json"):
+            with self.subTest(path=path):
+                self.assertIn("go-package:internal/node", checks(path))
+                self.assertIn("go-guards", checks(path))
+
     def test_check_fast_and_the_table_name_the_same_checks(self):
         text = (ROOT / "scripts/test/check-fast.sh").read_text()
         block = text[text.index('case "$_c" in'):]
@@ -412,7 +425,7 @@ class CheckFastSignalTests(unittest.TestCase):
         pid_file.unlink(missing_ok=True)  # a test that interrupts twice waits for the second run's check
         # An absolute script path puts the repo into the job subshells' command lines; TMPDIR puts it into tee's.
         # start_new_session keeps a stray signal off the test runner; default_signals undoes what the runner ignores.
-        proc = subprocess.Popen(["bash", str(self.repo / "scripts/test/check-fast.sh"), "--base", "base"],
+        proc = subprocess.Popen([host_bash.bash(), str(self.repo / "scripts/test/check-fast.sh"), "--base", "base"],
                                 cwd=self.repo, env=dict(os.environ, TMPDIR=str(self.repo)), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, start_new_session=True,
                                 preexec_fn=default_signals)

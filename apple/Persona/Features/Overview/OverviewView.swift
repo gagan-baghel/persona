@@ -41,6 +41,8 @@ enum OverviewNavigation {
             #else
             path.wrappedValue.append(ShellRoute.routines)
             #endif
+        case .assistantChat(let key):
+            model.openAssistantConversation(model.inHub(key))
         case .agent(let key):
             model.openLinked(key, item: nil)
         }

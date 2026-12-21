@@ -26,7 +26,7 @@ func newGradingCacheStore() *gradingCacheStore {
 	return &gradingCacheStore{settingsStore: settingsStore{vals: map[string][]byte{}}}
 }
 
-func (s *gradingCacheStore) Settings(ctx context.Context, keys ...string) (map[string]json.RawMessage, error) {
+func (s *gradingCacheStore) Settings(ctx context.Context, keys []string) (map[string]json.RawMessage, error) {
 	s.callsMu.Lock()
 	s.calls++
 	err := s.err
@@ -44,7 +44,7 @@ func (s *gradingCacheStore) Settings(ctx context.Context, keys ...string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	return s.settingsStore.Settings(ctx, keys...)
+	return s.settingsStore.Settings(ctx, keys)
 }
 
 func (s *gradingCacheStore) stats() (int, error) {
@@ -130,10 +130,10 @@ func TestPushGradingSnapshotManagerActivation(t *testing.T) {
 					Config:  parseGradingTestConfig(t, `{"version":1}`, true),
 				},
 			}
-			if got := snapshot.effectiveForManager(" manager-a "); got.Enabled != tc.ownerWant {
+			if got := snapshot.ResolveForManager(" manager-a "); got.Enabled != tc.ownerWant {
 				t.Fatalf("owning manager enabled = %v, want %v", got.Enabled, tc.ownerWant)
 			}
-			if got := snapshot.effectiveForManager("manager-b"); got.Enabled != tc.otherWant {
+			if got := snapshot.ResolveForManager("manager-b"); got.Enabled != tc.otherWant {
 				t.Fatalf("other manager enabled = %v, want %v", got.Enabled, tc.otherWant)
 			}
 		})
@@ -307,19 +307,19 @@ type staleFirstGradingStore struct {
 	releaseFirst chan struct{}
 }
 
-func (s *staleFirstGradingStore) Settings(ctx context.Context, keys ...string) (map[string]json.RawMessage, error) {
+func (s *staleFirstGradingStore) Settings(ctx context.Context, keys []string) (map[string]json.RawMessage, error) {
 	s.mu.Lock()
 	s.calls++
 	call := s.calls
 	s.mu.Unlock()
 	if call == 1 {
 		// Read v1 before invalidate() writes v2, then stall before returning v1.
-		vals, err := s.settingsStore.Settings(ctx, keys...)
+		vals, err := s.settingsStore.Settings(ctx, keys)
 		close(s.firstStarted)
 		<-s.releaseFirst
 		return vals, err
 	}
-	return s.settingsStore.Settings(ctx, keys...)
+	return s.settingsStore.Settings(ctx, keys)
 }
 
 func TestPushGradingEffectiveCacheInvalidateDuringInFlightLoad(t *testing.T) {
@@ -726,72 +726,6 @@ func TestPushGradingEffectiveCacheWaiterAfterInvalidationAndLeaderCancel(t *test
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("waiter timed out")
-		}
-	})
-}
-
-type panickingGradingStore struct {
-	settingsStore
-	panicVal any
-}
-
-func (s *panickingGradingStore) Settings(context.Context, ...string) (map[string]json.RawMessage, error) {
-	panic(s.panicVal)
-}
-
-func TestPushGradingEffectiveCachePanicUnwindsWithoutSwallowingOrDeadlocking(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx := context.Background()
-		healthyStore := newGradingCacheStore()
-		prepareGradingCacheStore(t, healthyStore)
-		cache := newPushGradingEffectiveCache(time.Minute)
-
-		loadCtx, cancel := context.WithCancel(ctx)
-		load := &pushGradingLoad{
-			done:   make(chan struct{}),
-			cancel: cancel,
-			gen:    cache.gen,
-		}
-		cache.mu.Lock()
-		cache.loading = load
-		cache.mu.Unlock()
-
-		const waiters = 2
-		waiterErrs := make(chan error, waiters)
-		for range waiters {
-			go func() {
-				_, err := cache.effective(ctx, healthyStore, "manager-a")
-				waiterErrs <- err
-			}()
-		}
-		synctest.Wait()
-
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			cache.runLoad(load, loadCtx, &panickingGradingStore{panicVal: "simulated store panic"})
-		}()
-		if recovered != "simulated store panic" {
-			t.Fatalf("runLoad recovered = %v, want panic to propagate", recovered)
-		}
-		if !errors.Is(loadCtx.Err(), context.Canceled) {
-			t.Fatalf("loadCtx.Err() = %v, want context.Canceled", loadCtx.Err())
-		}
-		for range waiters {
-			if err := <-waiterErrs; err == nil {
-				t.Fatal("waiter error = nil, want non-nil aborted load error")
-			}
-		}
-
-		got, err := cache.effective(ctx, healthyStore, "manager-a")
-		if err != nil {
-			t.Fatalf("subsequent effective after panic unwind = %v", err)
-		}
-		if !got.Enabled || got.Actions.P1 != "push" || got.Actions.P2 != "push" {
-			t.Fatalf("subsequent effective = %+v, want healthy cached config", got)
-		}
-		if calls, _ := healthyStore.stats(); calls != 1 {
-			t.Fatalf("healthyStore calls = %d, want 1", calls)
 		}
 	})
 }

@@ -24,7 +24,7 @@ import (
 // handOverMainTasks moves the open tasks of conversation from, a main conversation that was replaced, to conversation
 // to, the main one now; it answers how many moved. Nothing moves when from is a leader now (it supervises its tasks).
 func (s *Service) handOverMainTasks(ctx context.Context, from, to string) int {
-	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.isLeader(ctx, from) {
+	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.supervisionRoleOf(ctx, from).IsLeader() {
 		return 0
 	}
 	// The last cutover precedes the new chat's first send, even when a later sweep
@@ -59,14 +59,8 @@ type alwaysCopyStore interface {
 // isInboxSession reports whether session is recorded as an Inbox-origin conversation on any machine
 // (fail closed when the origin book cannot be loaded).
 func (s *Service) isInboxSession(ctx context.Context, session string) bool {
-	b := &s.origins
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.originsLocked(ctx) {
-		return true
-	}
-	o := b.m[session]
-	return o != nil && o.Origin == OriginInbox
+	o, known := s.originOf(ctx, session)
+	return !known || o != nil && o.Origin == OriginInbox
 }
 
 // handOverMainAlways copies "Always allow in this conversation" grants from a replaced main conversation to
@@ -74,7 +68,7 @@ func (s *Service) isInboxSession(ctx context.Context, session string) bool {
 // conversation, and is intentionally not called from the periodic handOverFormerMainTasks sweep so revocations
 // made on the new main conversation always stick.
 func (s *Service) handOverMainAlways(ctx context.Context, from, to string) int {
-	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.isLeader(ctx, from) {
+	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.supervisionRoleOf(ctx, from).IsLeader() {
 		return 0
 	}
 	if s.isInboxSession(ctx, from) {
@@ -132,11 +126,16 @@ func pendingOneOffRetry(t schedule.Task, runs []schedule.ScheduleRun, now time.T
 // own conversation so they neither fire into the archived old main conversation nor leak into the new one. Completed
 // one-off follow-ups (with no pending automatic retry), workout tasks, and other conversations' tasks stay untouched.
 func (s *Service) handOverMainScheduledTasks(ctx context.Context, from, to string) int {
-	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.isLeader(ctx, from) {
+	if from == "" || to == "" || from == to || s.isLeaderRef(from) || s.supervisionRoleOf(ctx, from).IsLeader() {
 		return 0
 	}
-	cfg := s.settings(ctx)
-	toMachine := s.mainTargetMachine(ctx, cfg, to)
+	return s.handOverScheduledTasks(ctx, from, to, s.mainTargetMachine(ctx, s.settings(ctx), to))
+}
+
+func (s *Service) handOverScheduledTasks(ctx context.Context, from, to, toMachine string) int {
+	if from == "" || to == "" || from == to {
+		return 0
+	}
 	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		return 0
@@ -182,7 +181,7 @@ func (s *Service) handOverMainScheduledTasks(ctx context.Context, from, to strin
 // (including the gap after POST /api/v1/assistant/main/new or /clear before the new main starts, or legacy
 // quiet/repeating tasks) the run falls back to its own conversation on the current assistant configuration.
 func (s *Service) retargetFormerMainTask(ctx context.Context, t *schedule.Task, run *schedule.ScheduleRun) {
-	if t.SessionID == "" || t.WorkoutID != "" || s.isLeaderRef(t.SessionID) || s.isLeader(ctx, t.SessionID) {
+	if t.SessionID == "" || t.WorkoutID != "" || s.isLeaderRef(t.SessionID) || s.supervisionRoleOf(ctx, t.SessionID).IsLeader() {
 		return
 	}
 	cfg := s.settings(ctx)
@@ -220,7 +219,7 @@ func (s *Service) handOverTask(ctx context.Context, t Todo, from, to string, at 
 		if m := s.todos.todos[t.ID]; m != nil {
 			m.Origin = to
 		}
-		s.todos.mu.Unlock()
+		s.todos.unlockMutated()
 		s.todosChanged(ctx)
 		moved = true
 	}

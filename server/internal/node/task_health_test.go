@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -43,7 +45,7 @@ func TestTaskHealthPreparationClassifiesOutboundGates(t *testing.T) {
 			}
 			r.skillIn(cwd)
 			r.n.mu.Lock()
-			r.n.modes, r.n.akeys, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]*assistantProc{}, map[string]quickMeta{}, map[string]*bgScan{}
+			r.n.modes, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]quickMeta{}, map[string]*bgScan{}
 			r.n.mu.Unlock()
 			p, err := r.n.spawnCodex("", cwd, "codex", false, false)
 			if err != nil {

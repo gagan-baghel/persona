@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && (!node_shard || node_assistant)
 
 package node
 
@@ -39,7 +39,7 @@ func TestMainAssistantPowerShellCommandRoundTrip(t *testing.T) {
 	args := append([]string{"-test.run=^TestPowerShell7HelperProcess$", "--"}, want...)
 	// The managed executable directory must be restored by the startup command.
 	env := append(withoutEnv(os.Environ(), []string{"CLAUDE_CONFIG_DIR", "PATH", "PERSONA_ASSISTANT_BIN", "PERSONA_ASSISTANT", "PERSONA_LARK_CLI_GATE"}),
-		"PATH="+t.TempDir(), "PERSONA_ASSISTANT_BIN="+filepath.Dir(program), "PERSONA_ASSISTANT=1", "PERSONA_LARK_CLI_GATE=fixture",
+		"PATH="+t.TempDir(), "PERSONA_ASSISTANT_BIN="+filepath.Dir(program), "PERSONA_ASSISTANT=1",
 		"CLAUDE_CONFIG_DIR="+profile, "DISABLE_AUTOUPDATER=1")
 	n := windowsScriptNode(t, program)
 	for _, itself := range []bool{false, true} {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -75,7 +76,7 @@ func (n *Node) lookKeptHerdrPane(ctx context.Context, hh *herdrHost, target herd
 	busy := terminalChangedRefusal
 	// Host.Snapshot can reuse a disconnected named session's cached layout. Read the selected server directly,
 	// including when proving absence.
-	snap, err := target.c.Snapshot(ctx)
+	snap, err := target.Client().Snapshot(ctx)
 	if err != nil {
 		return keptPaneLook{}, err
 	}
@@ -83,7 +84,7 @@ func (n *Node) lookKeptHerdrPane(ctx context.Context, hh *herdrHost, target herd
 		return keptPaneLook{}, busy()
 	}
 	var look keptPaneLook
-	for _, a := range fromHerdrAgents(target.session, snap.Agents) {
+	for _, a := range fromHerdrAgents(target.SessionName(), snap.Agents) {
 		if a.PaneID == pane {
 			if look.agent != nil {
 				return keptPaneLook{}, busy()
@@ -106,7 +107,7 @@ func (n *Node) lookKeptHerdrPane(ctx context.Context, hh *herdrHost, target herd
 	if running || bound && look.agent == nil {
 		return keptPaneLook{}, busy()
 	}
-	for _, p := range fromHerdrAgents(target.session, snap.Panes) {
+	for _, p := range fromHerdrAgents(target.SessionName(), snap.Panes) {
 		if p.PaneID != pane {
 			continue
 		}
@@ -195,7 +196,7 @@ func (n *Node) describeOccupant(ctx context.Context, hh *herdrHost, target herdr
 		}
 		return o, true, nil
 	}
-	shellPID, foreground, err := target.c.PaneShellProcesses(ctx, target.id)
+	shellPID, foreground, err := target.Client().PaneShellProcesses(ctx, target.PaneID())
 	if err != nil {
 		return terminalOccupant{}, false, herdrPaneError(err)
 	}
@@ -227,18 +228,13 @@ func (n *Node) describeOccupant(ctx context.Context, hh *herdrHost, target herdr
 // processMark is pid with its start, so a reused pid is a different process.
 func processMark(pid int) string { return strconv.Itoa(pid) + "@" + procStartMark(pid) }
 
-// agentProductName is an agent kind as people know it; product names are not translated.
+// agentProductName is an agent kind as people know it; product names are not translated. The four built-in drivers take
+// their branded display name from the DriverDescriptor table; external runtimes without one keep their own label.
 func agentProductName(kind string) string {
-	switch kind {
-	case "claude":
-		return "Claude Code"
-	case "codex":
-		return "Codex"
-	case traexAgent:
-		return "TRAE CLI"
-	case agyAgent:
-		return "Antigravity"
-	case "opencode":
+	if d, ok := builtin.DescriptorForFamily(kind); ok {
+		return d.Presentation.DisplayName
+	}
+	if kind == "opencode" {
 		return "OpenCode"
 	}
 	return kind

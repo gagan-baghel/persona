@@ -28,6 +28,7 @@ import (
 
 	appidentity "github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/netaddr"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // The tests here play the hub as plan-hub-center.md section 4 has it: pin the connector's key from the pairing link,
@@ -229,10 +230,16 @@ func TestPassivePairsAndStreamsToTheNode(t *testing.T) {
 		cfg.Mode != ModePassive {
 		t.Fatalf("link.json %s", raw)
 	}
+	// The permission bits mean something only where osproc.PosixFileMode holds: Windows makes them up (0666, 0777) and
+	// the profile's access list keeps these files private there (#32715). Each must exist with its type everywhere.
 	for p, want := range map[string]os.FileMode{c.path: 0o600, TLSDir(c.path): 0o700 | os.ModeDir,
 		filepath.Join(TLSDir(c.path), "link.key"): 0o600, filepath.Join(TLSDir(c.path), "link.crt"): 0o600} {
-		if fi, err := os.Stat(p); err != nil || fi.Mode() != want {
-			t.Errorf("%s: %v %v, want %v", p, fi.Mode(), err, want)
+		fi, err := os.Stat(p)
+		switch {
+		case err != nil:
+			t.Errorf("%s: %v", p, err)
+		case fi.Mode().Type() != want.Type(), osproc.PosixFileMode && fi.Mode() != want:
+			t.Errorf("%s: %v, want %v", p, fi.Mode(), want)
 		}
 	}
 

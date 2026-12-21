@@ -129,7 +129,7 @@ class LarkDocPassageCommentTest {
         reader(docs, LarkFeatures(chats = true, moments = true, docComments = true))
         rule.onNodeWithTag("docComments.passage.blk1").performTouchInput { longClick() }
         rule.waitForIdle()
-        rule.onNodeWithText("评论这段").performClick()
+        rule.onNodeWithText("评论所选内容").performClick()
         rule.waitUntilAtLeastOneExists(hasTestTag("docComments.box"), 5_000)
         // The box says where it goes: "Comment on this passage" over the passage.
         assertEquals(1, rule.onAllNodesWithText(paragraph, useUnmergedTree = true).fetchSemanticsNodes().size - 1)
@@ -170,7 +170,7 @@ class LarkDocPassageCommentTest {
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d; run++
             rule.waitForIdle()
-            rule.onNodeWithText("评论这段").assertExists()
+            rule.onNodeWithText("评论所选内容").assertExists()
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
             File(out, "doc-comments-passage-${s.name.lowercase()}-${if (d) "dark" else "light"}.png").outputStream().use {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)

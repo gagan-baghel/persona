@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/routeowner"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -153,6 +155,11 @@ type ownerCache struct {
 	until time.Time
 	gen   uint64 // bumped by ownersChanged: a read that began before it does not keep what it read
 
+	lastDef    string    // stale-while-revalidate snapshot for broadcasts; cleared by ownersChanged
+	refreshing bool      // coalesces background default-owner refreshes to one goroutine
+	refreshID  uint64    // monotonic token so stale refreshes cannot clear a newer generation's state
+	errUntil   time.Time // short failure backoff for broadcast hot path
+
 	idents      []db.BusIdentity // nil: none kept
 	identsFrom  busStore         // the store they were read from
 	identsUntil time.Time
@@ -183,10 +190,87 @@ func (h *Hub) defaultOwnerOrErr(ctx context.Context) (string, error) {
 	}
 	c.mu.Lock()
 	if c.gen == gen { // the roster did not change while it was read
-		c.def, c.until = def, time.Now().Add(defaultOwnerTTL)
+		c.def, c.lastDef, c.until = def, def, time.Now().Add(defaultOwnerTTL)
+		c.errUntil = time.Time{}
 	}
 	c.mu.Unlock()
 	return def, nil
+}
+
+// defaultOwnerForBroadcast returns the cached default manager without stalling broadcast delivery
+// on TTL expiry or DB outages: warm hits return immediately, expired hits return lastDef while
+// triggering one coalesced background refresh, and DB failures back off for defaultOwnerTTL.
+func (h *Hub) defaultOwnerForBroadcast(ctx context.Context) (string, bool) {
+	c := &h.owners
+	now := time.Now()
+	c.mu.Lock()
+	if c.def != "" && now.Before(c.until) {
+		def := c.def
+		c.mu.Unlock()
+		return def, true
+	}
+	if c.lastDef != "" {
+		def := c.lastDef
+		if !c.refreshing && !now.Before(c.errUntil) && (h.deployCtx == nil || h.deployCtx.Err() == nil) {
+			c.refreshing = true
+			c.refreshID++
+			myID, gen := c.refreshID, c.gen
+			c.mu.Unlock()
+			parent := ctx
+			if parent == nil || parent.Done() == nil {
+				parent = cmp.Or(h.deployCtx, context.Background())
+			}
+			go h.refreshDefaultOwner(parent, gen, myID)
+			return def, true
+		}
+		c.mu.Unlock()
+		return def, true
+	}
+	if now.Before(c.errUntil) {
+		c.mu.Unlock()
+		return "", false
+	}
+	gen := c.gen
+	c.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lookup, cancel := context.WithTimeout(db.Control(ctx), defaultOwnerTTL)
+	def, err := h.defaultOwnerOrErr(lookup)
+	cancel()
+	if err != nil {
+		c.mu.Lock()
+		if c.gen == gen {
+			c.errUntil = time.Now().Add(defaultOwnerTTL)
+		}
+		c.mu.Unlock()
+		return "", false
+	}
+	return def, true
+}
+
+func (h *Hub) refreshDefaultOwner(parent context.Context, gen, myID uint64) {
+	ctx, cancel := context.WithTimeout(db.Control(parent), defaultOwnerTTL)
+	defer cancel()
+	c := &h.owners
+	defer func() {
+		c.mu.Lock()
+		if c.refreshID == myID {
+			c.refreshing = false
+		}
+		c.mu.Unlock()
+	}()
+	def, err := h.defaultManagerOrErr(ctx)
+	c.mu.Lock()
+	if c.gen == gen {
+		if err != nil {
+			c.errUntil = time.Now().Add(defaultOwnerTTL)
+		} else {
+			c.def, c.lastDef, c.until = def, def, time.Now().Add(defaultOwnerTTL)
+			c.errUntil = time.Time{}
+		}
+	}
+	c.mu.Unlock()
 }
 
 // busIdentities is s's BusIdentities, kept as long as the default (ownersChanged drops them: the roster changed, a
@@ -231,7 +315,9 @@ func (h *Hub) forgetIdentities() {
 func (h *Hub) ownersChanged() {
 	c := &h.owners
 	c.mu.Lock()
-	c.def = ""
+	c.def, c.lastDef, c.errUntil = "", "", time.Time{}
+	c.refreshing = false
+	c.refreshID++
 	c.idents, c.identsFrom = nil, nil
 	c.gen++
 	c.mu.Unlock()
@@ -381,6 +467,21 @@ func (h *Hub) byMachine(r *http.Request) (string, error) {
 	return h.extensionsOwn(r, h.machineOwner(mid))
 }
 
+// byExecutionMachine: the manager of the computer an execution check names in its query or body
+// (routeowner.ExecutionMachine), as byMachine goes by {mid} (#33685). A request that names a manager or carries an
+// extension's token, names no computer, or one the hub has no record of goes by the request.
+func (h *Hub) byExecutionMachine(r *http.Request) (string, error) {
+	if named, err := impliedManager(r); err != nil || named != "" {
+		return h.requestManager(r)
+	}
+	if mid := routeowner.ExecutionMachine(r); mid != "" {
+		if owner, known := h.entryOwnerKnown(mid); known && owner != unknownMachineOwner {
+			return owner, nil
+		}
+	}
+	return h.requestManager(r)
+}
+
 // bySession: the request's session ({mid}/{sid}); an extension's token, only its own manager's.
 func (h *Hub) bySession(r *http.Request) (string, error) {
 	return h.extensionsOwn(r, h.sessionOwner(r.PathValue("mid"), r.PathValue("sid")))
@@ -414,7 +515,7 @@ func (h *Hub) extensionReach(r *http.Request, p principal) error {
 		return nil
 	}
 	_, pattern := h.apiMux.Handler(r)
-	route, values := routeValues(pattern, r)
+	route, values := routeowner.PathValues(pattern, r)
 	mid := values["mid"]
 	if mid == "" && strings.HasPrefix(route, "/api/v1/machines/{id}") {
 		mid = values["id"]
@@ -442,38 +543,6 @@ func extensionManager(r *http.Request) string {
 		return p.Manager
 	}
 	return ""
-}
-
-// routeValues are the path of a ServeMux pattern (its method left out) and the path values the mux sets for r on
-// it, read before the mux serves r. Literal segments are taken as they are, {name} is one segment unescaped,
-// {name...} the rest.
-func routeValues(pattern string, r *http.Request) (string, map[string]string) {
-	if i := strings.IndexByte(pattern, ' '); i >= 0 {
-		pattern = pattern[i+1:]
-	}
-	values := map[string]string{}
-	if !strings.HasPrefix(pattern, "/") {
-		return pattern, values
-	}
-	pats := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
-	segs := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
-	for i, p := range pats {
-		name, ok := strings.CutPrefix(p, "{")
-		if !ok || !strings.HasSuffix(name, "}") || i >= len(segs) {
-			continue
-		}
-		name = strings.TrimSuffix(name, "}")
-		if rest, wild := strings.CutSuffix(name, "..."); wild {
-			if v, err := url.PathUnescape(strings.Join(segs[i:], "/")); err == nil {
-				values[rest] = v
-			}
-			break
-		}
-		if v, err := url.PathUnescape(segs[i]); err == nil && name != "$" {
-			values[name] = v
-		}
-	}
-	return pattern, values
 }
 
 // byConversation: the manager whose conversation {id} is; one no snapshot lists goes by the request.

@@ -26,7 +26,7 @@ func TestHookConnVerifiesPIDNamespace(t *testing.T) {
 			n, _, _ := herdrNode(t)
 			// New wires a hookTurns store; the shared test Node leaves it nil, which is safe for callers but drops
 			// every recorded identity. Install the same store construction uses so the translated identity is stored.
-			n.hooks = &hookTurns{}
+			n.hooks = newHookTurns()
 			oldPeer, oldArgv := hookPeerPID, processArgv
 			hookPeerPID = func(net.Conn) (int, error) { return tc.peer, tc.err }
 			reads := 0
@@ -55,7 +55,7 @@ func TestHookConnVerifiesPIDNamespace(t *testing.T) {
 			if tc.peer > 0 {
 				wantStart, wantReads = req.AgentStart, 1
 			}
-			if pid, start := n.hooks.process(reportSession); pid != tc.peer || start != wantStart {
+			if pid, start := n.hooks.Process(reportSession); pid != tc.peer || start != wantStart {
 				t.Fatalf("stored identity (%d, %q), want (%d, %q)", pid, start, tc.peer, wantStart)
 			}
 			if reads != wantReads {
@@ -89,11 +89,11 @@ func TestTranslatedHookPIDChecksReportedStart(t *testing.T) {
 		if hostPID != pid || gotStart != reported {
 			t.Fatalf("translated identity = (%d, %q), want (%d, %q)", hostPID, gotStart, pid, reported)
 		}
-		h := &hookTurns{}
-		h.agent("session", hostPID, gotStart, time.Now())
+		h := newHookTurns()
+		h.Agent("session", hostPID, gotStart, time.Now())
 		want := reported == start
-		if h.canBypass("session") != want || (reads == 1) != want {
-			t.Fatalf("reported start %q: bypass=%v, argv reads=%d", reported, h.canBypass("session"), reads)
+		if h.CanBypass("session") != want || (reads == 1) != want {
+			t.Fatalf("reported start %q: bypass=%v, argv reads=%d", reported, h.CanBypass("session"), reads)
 		}
 	}
 }

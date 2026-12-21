@@ -105,6 +105,7 @@ type projectDigest struct {
 	Summary    string     `json:"summary"`
 	OneLine    string     `json:"one_line"`
 	Goal       string     `json:"goal"`
+	MyRole     string     `json:"my_role"`
 	Kind       string     `json:"kind"`
 	Status     string     `json:"status"`
 	Importance string     `json:"importance"`
@@ -116,25 +117,33 @@ type projectDigest struct {
 // RefreshProjects rewrites the summaries of projects with news, at most max model calls per run, failed ones included
 // (they cost a call as much as the others; a project gone meanwhile costs none); it returns how many it rewrote. A project whose rewrite failed waits like a chat
 // whose compression failed (retryWait), so a model that keeps failing (2026-11-08: a model name the endpoint did not
-// serve, 404 every two minutes) does not cost a call and a log line every round. Only the knowledge base loop calls it.
+// serve, 404 every two minutes) does not cost a call and a log line every round. A project rewritten less than the
+// pacing's project_cooldown ago waits too, still dirty, so the news it gets meanwhile is one rewrite at the end of the
+// cooldown (pacing.go); one the owner or the assistant asked to refresh goes first. Only the knowledge base loop calls it.
 func (e *Engine) RefreshProjects(ctx context.Context, max int) int {
 	if e.Model == nil {
 		return 0
 	}
-	now := time.Now()
+	now := e.now()
+	pace := e.pacing()
 	var dirty []*Project
 	live := map[string]bool{}
 	for _, p := range e.Store.Projects() {
 		if p.Dirty && p.Status != "ignored" && p.Live() && !p.referenceOnly() {
 			live[p.Slug] = true
-			if e.retries().projects.waits(p.Slug, "", now) {
+			if e.retries().projects.waits(p.Slug, "", now) || !pace.projectDue(p, now) {
 				continue
 			}
 			dirty = append(dirty, p)
 		}
 	}
 	e.retries().projects.keep(live) // done, merged or gone in the meantime
-	sort.Slice(dirty, func(i, j int) bool { return dirty[i].Relevance > dirty[j].Relevance })
+	sort.Slice(dirty, func(i, j int) bool {
+		if dirty[i].RefreshAsked != dirty[j].RefreshAsked {
+			return dirty[i].RefreshAsked
+		}
+		return dirty[i].Relevance > dirty[j].Relevance
+	})
 	n, calls := 0, 0
 	for _, p := range dirty {
 		if calls >= max || ctx.Err() != nil {

@@ -16,7 +16,7 @@ import (
 
 // Declarative UI (docs/extensions/extensions.md "Declarative UI"): a plugin never runs code in the apps. It answers ui.render with a View
 // — a few fixed kinds of items — and the apps draw it with their own components (each style's, in light and dark);
-// a button's action goes back to the plugin (ui.action). The same View is drawn by iOS, Android and the web.
+// actions call the plugin (ui.action) unless handled locally. The same View is drawn by iOS, Android and the web.
 
 // UIItem is a contribution to ui: a place in the apps a plugin draws.
 type UIItem struct {
@@ -51,7 +51,24 @@ type UIItem struct {
 	// "UI slots"): pages of any extension naming the same id share it. Its title is translated in l10n's groups.
 	Group     *UIGroup      `json:"group,omitempty"`
 	WebBundle WebBundleSpec `json:"web_bundle,omitzero"`
+	// Upload is the files a button of this page (action.upload) may take from the user: a full page's or a side
+	// panel's only (docs/extensions/extensions.md "Files from the user").
+	Upload *UIUpload `json:"upload,omitempty"`
 }
+
+// UIUpload is what a page takes from the user: file name extensions (".epub"), the most bytes one file may be, and
+// the most files one press takes (1 when 0).
+type UIUpload = wire.UIUpload
+
+// UploadMost is the most a page may declare one file to be (max_bytes); UploadFilesMost the most files one press may
+// take (max_files).
+const (
+	UploadMost      = 1 << 30
+	UploadFilesMost = 20
+)
+
+// UploadFiles is the most files one press of a page declaring u takes.
+func UploadFiles(u *UIUpload) int { return max(u.MaxFiles, 1) }
 
 // UIGroup is a sidebar group a nav_page names: its id (a-z, 0-9, -) and its title in the manifest's language.
 type UIGroup struct {
@@ -101,6 +118,10 @@ var UISlots = []UISlot{
 	// face complication. The size it is asked for is the family (FitWidget holds the view to it); the apps list
 	// widgets on their own (GET /api/v1/extensions/-/widgets), not with the slots drawn in the app.
 	{Name: "widget", Size: WidgetFamilySmall, Shown: true, Since: 3},
+	// side_panel is a page the web opens in its right-hand panel beside whatever page the user is on, and keeps open
+	// (with its state) while they move between pages (docs/extensions/extensions.md "Side panel pages"). It is drawn
+	// full size, narrow: the extension learns the placement and lays out for a column. Clients without it ignore it.
+	{Name: "side_panel", Size: SizeFull, Shown: true, Since: 15},
 }
 
 // Widgets: the families a widget is drawn at and how often it is drawn again (docs/extensions/extensions.md "System-level placements").
@@ -147,9 +168,10 @@ var UIIcons = wire.NavIcons
 // DataModel, $expr bindings, Action.set, display_mode, and cell_strip / matrix_grid / diagram / formula / control_bar
 // primitives; 15 conditional visibility, graph edge labels and tones, graph steps, and sortable tables with sparse
 // cell styles; 16 a header's thumbnail; 17 a chart's reference lines and bands, a series' own kind and axis, the right
-// axis's unit and missing points (#30085). An app says which it draws (context.ui_version, 1 when it says nothing);
+// axis's unit and missing points (#30085); 18 local field bindings, copy actions, column spans, collapsible sections
+// and sheet navigation (#31301). An app says which it draws (context.ui_version, 1 when it says nothing);
 // the hub leaves out of a View what the app does not know, or draws it with what it knows (Fit).
-const UIVersion = 17
+const UIVersion = 18
 
 // PageSlot says whether placement is the extension's own page: extension_page, or plugin_page as it was called.
 func PageSlot(placement string) bool {
@@ -158,6 +180,14 @@ func PageSlot(placement string) bool {
 
 // FullPage says whether placement is a whole page a push may open: an extension_page or a nav_page.
 func FullPage(placement string) bool { return PageSlot(placement) || placement == "nav_page" }
+
+// SidePanel says whether placement is a side panel page (side_panel).
+func SidePanel(placement string) bool { return placement == "side_panel" }
+
+// StackPage says whether placement draws a page that holds its own stack of pages: a full page, or a side panel. A
+// push may name only a full page (a side panel is opened by the user, never by a push), but a side panel may push
+// pages of its own state (a push without ui) and is drawn over the page stream like a full page.
+func StackPage(placement string) bool { return FullPage(placement) || SidePanel(placement) }
 
 // UIMachine is the machine a machine_section is drawn for.
 type UIMachine struct {
@@ -195,10 +225,11 @@ type UILauncher struct {
 
 // UIParams are ui.render's and ui.action's parameters: what to draw and where, for whom.
 type UIParams struct {
-	Contribution string            `json:"contribution"`
-	State        string            `json:"state"`
-	Action       string            `json:"action,omitempty"`
-	Values       map[string]string `json:"values,omitempty"`
+	Contribution string              `json:"contribution"`
+	State        string              `json:"state"`
+	Action       string              `json:"action,omitempty"`
+	Values       map[string]string   `json:"values,omitempty"`
+	Params       wire.WebBundleValue `json:"params,omitempty"`
 	// OwnerUIToken is set on a ui.action to an extension granted assistant.entries.write: one use, 30 seconds, it
 	// lets the managed rulebook write this action makes be stored as the owner's (extmgr/rulebook_tokens.go).
 	OwnerUIToken string `json:"owner_ui_token,omitempty"`
@@ -214,6 +245,9 @@ type UIParams struct {
 	Machine                   *UIMachine                   `json:"machine,omitempty"`
 	Launcher                  *UILauncher                  `json:"launcher,omitempty"`
 	Item                      *UIInboxItem                 `json:"item,omitempty"`
+	// Files are the files the user uploaded for this action (Upload, action.upload), in the order picked: each in the
+	// extension's own data directory until ui.action returns.
+	Files []wire.UIFile `json:"files,omitempty"`
 }
 
 // BadgeEvent is ui.badge, sent by a plugin: the badge on its nav_page's entry (no text clears it).
@@ -254,6 +288,10 @@ type AuthRelayItem = wire.AuthRelayItem
 // SecretProviderItem is a contribution to secret_providers: the reference schemes whose values it supplies
 // (docs/extensions/secret-providers.md).
 type SecretProviderItem = wire.SecretProviderItem
+
+// LarkTokenProviderItem is a contribution to lark_token_providers: the clouds (feishu, lark) whose apps' access tokens
+// it supplies instead of the app secret (docs/extensions/lark-token-providers.md).
+type LarkTokenProviderItem = wire.LarkTokenProviderItem
 
 // RepositoryProviderItem is a contribution to repository_providers: a code-hosting source on the exact hosts it names
 // (docs/extensions/repository-providers.md).

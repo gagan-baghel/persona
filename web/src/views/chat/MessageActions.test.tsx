@@ -2,8 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { t } from "../../i18n";
-import { MessageActions } from "./MessageActions";
-import { moreActions, rewindActions, savePromptActions } from "./ReplyBar";
+import { MessageActions } from "../shell/chat/MessageActions";
+import { moreActions, rewindActions, savePromptActions } from "../shell/chat/ReplyBar";
+import { takeCheckpointTurn } from "../../lib/rewind-checkpoints";
 import { LatestReplyId } from "./latest-message-time";
 
 const base: ChatActions = { draftKey: "m/s", canCompose: true, speaker: "Persona", title: "Persona", images: () => [] };
@@ -102,6 +103,56 @@ describe("rewindActions", () => {
     await conv.onSelect();
     await code.onSelect();
     expect(got).toEqual([["u1#0", "继续", "conversation"], ["u1#0", "继续", "code_and_conversation"]]);
+  });
+  it("offers this turn's checkpoint and runs it with the turn", async () => {
+    const got: unknown[] = [];
+    const [rewind] = rewindActions("u2#0", "继续", {
+      block: "",
+      checkpoint: { turn: 1, changed: 2 },
+      checkpointKey: "m/s",
+      run: async (...a) => void got.push(a),
+    });
+    const [, choice] = rewind.children as { key: string; label: string; detail?: string; confirm?: string; danger?: boolean; onSelect: () => Promise<unknown> }[];
+    expect(choice.key).toBe("rewind-code");
+    expect(choice.label).toBe("回退代码和对话（检查点）");
+    expect(choice.detail).toBe("第 1 回合 · 2 个文件有改动");
+    expect(choice.confirm).toBe("回退对话并从这一回合的检查点恢复文件？会先写入安全快照。");
+    expect(choice.danger).toBe(true);
+    await choice.onSelect();
+    expect(got).toEqual([["u2#0", "继续", "code_and_conversation"]]);
+    expect(takeCheckpointTurn("m/s")).toBe(1);
+  });
+  it("keeps the legacy code choice when the node has no checkpoint for the message", () => {
+    const [rewind] = rewindActions("u1#0", "继续", { block: "", checkpoint: null, run });
+    const [, choice] = rewind.children as { key: string; label: string }[];
+    expect([choice.key, choice.label]).toEqual(["rewind-code", "回退代码和对话"]);
+  });
+  it("says the checkpoints could not be read on the legacy code choice (#36558)", () => {
+    const [rewind] = rewindActions("u1#0", "继续", { block: "", checkpoint: null, checkpointsUnreadable: true, run });
+    const [, choice] = rewind.children as { key: string; label: string; detail?: string }[];
+    expect([choice.key, choice.label, choice.detail]).toEqual(["rewind-code", "回退代码和对话", "读不到检查点"]);
+    const [readable] = rewindActions("u1#0", "继续", { block: "", checkpoint: null, run });
+    expect((readable.children as { detail?: string }[])[1].detail).toBeUndefined();
+  });
+  it("offers the checkpoint fork choice only when the Labs fork callback is available", () => {
+    const forked: number[] = [];
+    const [rewind] = rewindActions("u2#0", "继续", {
+      block: "",
+      checkpoint: { turn: 1, changed: 2 },
+      checkpointKey: "m/s",
+      checkpointFork: (turn) => forked.push(turn),
+      run,
+    });
+    const [, , choice] = rewind.children as { key: string; label: string; detail?: string; onSelect: () => void }[];
+    expect(choice.key).toBe("rewind-fork");
+    expect(choice.label).toBe("从检查点分叉");
+    expect(choice.detail).toBe("第 1 回合 · 2 个文件有改动");
+    choice.onSelect();
+    expect(forked).toEqual([1]);
+    const [withoutFork] = rewindActions("u2#0", "继续", { block: "", checkpoint: { turn: 1, changed: 2 }, run });
+    expect((withoutFork.children as { key: string }[]).map((item) => item.key)).toEqual(["rewind-conversation", "rewind-code"]);
+    const [withoutCheckpoint] = rewindActions("u2#0", "继续", { block: "", checkpoint: null, checkpointFork: () => {}, run });
+    expect((withoutCheckpoint.children as { key: string }[]).map((item) => item.key)).toEqual(["rewind-conversation", "rewind-code"]);
   });
   it("is off with the reason while the session cannot", () => {
     const [rewind] = rewindActions("u1#0", "继续", { block: "工作中", run });

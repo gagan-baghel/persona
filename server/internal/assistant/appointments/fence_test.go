@@ -122,7 +122,7 @@ func checkAppointmentUninstall(test *testing.T, detached bool) {
 			lock, key, waiting := `SELECT 1 FROM todos WHERE id=$1 FOR UPDATE`, row.TodoID, "%todos%"
 			if detached {
 				var id string
-				if err := database.QueryRow(ctx, `UPDATE todo_appointments SET todo_id=NULL WHERE todo_id=$1 RETURNING binding`, row.TodoID).Scan(&id); err != nil {
+				if err := database.QueryRow(ctx, `UPDATE todo_appointments SET todo_id=NULL, projected_todo_id='' WHERE todo_id=$1 RETURNING binding`, row.TodoID).Scan(&id); err != nil {
 					test.Fatal(err)
 				}
 				if err := database.DeleteTodo(ctx, row.TodoID); err != nil {

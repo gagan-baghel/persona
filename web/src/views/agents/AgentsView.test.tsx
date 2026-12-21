@@ -14,6 +14,9 @@ const state = vi.hoisted(() => ({
 vi.mock("../../lib/agents", async (original) => ({
   ...(await original<typeof import("../../lib/agents")>()),
   useAgentList: () => state.list,
+}));
+vi.mock("../../lib/agent-more", async (original) => ({
+  ...(await original<typeof import("../../lib/agent-more")>()),
   fetchHiddenSessions: async () => [],
   fetchMessages: (id: string) => state.messages(id),
   markRead: async () => {},
@@ -21,6 +24,11 @@ vi.mock("../../lib/agents", async (original) => ({
 vi.mock("../../lib/store", async (original) => ({
   ...(await original<typeof import("../../lib/store")>()),
   useStore: <T,>(select: (s: { features: string[] }) => T): T => select({ features: state.features }),
+}));
+// hub media signs its address asynchronously; here it is the route's own address at once
+vi.mock("../../lib/url-sign-reads", async (original) => ({
+  ...(await original<typeof import("../../lib/url-sign-reads")>()),
+  useSignedURL: (src: string) => src,
 }));
 // the paged list fetches its own rows; the notice is what is under test
 vi.mock("./PagedSessionList", () => ({ PagedSessionList: () => null }));
@@ -90,5 +98,57 @@ describe("a link to a personal agent's conversation the hub doesn't have (web us
     await act(async () => root.render(<AgentsView id="lark:a" onToggleSidebar={() => {}} />));
     expect(document.body.textContent).not.toContain(t("not-found.agent_title"));
     expect(document.querySelector("textarea")).not.toBeNull();
+  });
+});
+
+describe("attachment blocks in a personal agent's conversation (#31778)", () => {
+  const page = (blocks: unknown[]) => () =>
+    Promise.resolve({ session: { id: "pac:a", title: "Gemini", canSend: true }, hasMore: false,
+      messages: [{ externalId: "m1", role: "assistant", createTimeMs: 1, blocks }] });
+
+  it("draws a safe https picture through the hub's remote image route, and file names for the rest, never JSON or a local path", async () => {
+    state.features = ["sessions_list", "remote_images"];
+    state.list = { ...state.list, sessions: [], hints: [] };
+    state.messages = page([
+      { type: "attachment", kind: "image", name: "Generated image 1", url: "https://example.com/i/1.png" },
+      { type: "attachment", kind: "image/png", name: "/Users/someone/Pictures/gemini/out-2.png" },
+      { type: "attachment", kind: "image", name: "evil.png", url: "javascript:alert(1)" },
+    ]);
+    await act(async () => root.render(<AgentsView id="pac:a" onToggleSidebar={() => {}} />));
+    // the hub route's picture, never the host's address itself
+    const imgs = document.querySelectorAll('a[href="https://example.com/i/1.png"] img');
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0].getAttribute("src")).toContain("/api/v1/remote-image?url=" + encodeURIComponent("https://example.com/i/1.png"));
+    expect(imgs[0].getAttribute("alt")).toBe("Generated image 1");
+    expect(imgs[0].getAttribute("loading")).toBe("lazy");
+    const link = imgs[0].closest("a");
+    expect(link?.getAttribute("href")).toBe("https://example.com/i/1.png");
+    expect(link?.getAttribute("rel")).toContain("noreferrer");
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("out-2.png");
+    expect(text).toContain("evil.png");
+    expect(text).not.toContain("/Users/someone");
+    expect(text).not.toContain('"type"');
+    expect(document.querySelector("pre")).toBeNull();
+    expect(document.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it("asks before loading a picture from elsewhere on a hub without the remote image route", async () => {
+    state.features = ["sessions_list"];
+    state.list = { ...state.list, sessions: [], hints: [] };
+    state.messages = page([{ type: "attachment", kind: "image", name: "Generated image 1", url: "https://example.com/i/1.png" }]);
+    await act(async () => root.render(<AgentsView id="pac:a" onToggleSidebar={() => {}} />));
+    // the shared consent gate is a lazy chunk (ui/ExternalImage.tsx)
+    await act(async () => {
+      await import("../../ui/ExternalImageGate");
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(document.querySelector("img[alt='Generated image 1']")).toBeNull();
+    const ask = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("example.com"));
+    expect(ask).toBeTruthy();
+    await act(async () => ask!.click());
+    const img = document.querySelector<HTMLImageElement>("img[alt='Generated image 1']");
+    expect(img?.getAttribute("src")).toBe("https://example.com/i/1.png");
+    expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
   });
 });

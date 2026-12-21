@@ -11,6 +11,7 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 
 def start(env):
@@ -33,12 +34,7 @@ def start(env):
 
 
 def stop(process, log):
-    process.terminate()
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=5)
+    mock_process.stop(process)
     log.close()
 
 
@@ -362,7 +358,7 @@ class DirectionSessionsMockTests(unittest.TestCase):
         get(base, "/mock/direction_sessions?refuse=direction_full")
         status, body = put(base, file_path("macbook", RECIPE), {"direction": ""})
         locale = Path(__file__).resolve().parents[2] / "server/internal/i18n/locales/en/assistant-direction_sessions.json"
-        self.assertEqual(body["error"], json.loads(locale.read_text())["direction_full"].replace("{max}", "50"))
+        self.assertEqual(body["error"], json.loads(locale.read_text(encoding="utf-8"))["direction_full"].replace("{max}", "50"))
 
     def test_refusals_change_nothing_and_say_why_in_the_requests_language(self):
         base = self.start()

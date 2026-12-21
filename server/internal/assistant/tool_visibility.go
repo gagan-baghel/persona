@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -137,7 +139,7 @@ func (s *Service) toolVisibilityRole(ctx context.Context, machine, session strin
 			return true
 		}
 		// The logical caller has already been mapped to the root by the tool entry point.
-		caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
+		caller, ok := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated)
 		return ok && caller.Machine == machine && caller.Session == session && s.sameMachine(caller.PhysicalMachine, expected)
 	}
 	switch {
@@ -146,7 +148,13 @@ func (s *Service) toolVisibilityRole(ctx context.Context, machine, session strin
 	case cfg.BackgroundSupervisor == session && sameMachine(cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID)),
 		s.isBackgroundCallerOn(ctx, machine, session):
 		return assistantwire.ToolRoleBackground, true
-	case slices.Contains(cfg.Leaders, session):
+	case s.supervisionRoleOf(ctx, session).IsLeader():
+		if seat, _ := s.activeSupervisor(ctx, session); seat.IsSpace() {
+			if sameMachine(s.directionMachine(ctx, cfg, session)) {
+				return assistantwire.ToolRoleLeader, true
+			}
+			return assistantwire.ToolRoleOrdinary, true
+		}
 		direction, _, loaded := s.directionSnapshot(ctx, session)
 		if !loaded {
 			return "", false
@@ -220,34 +228,32 @@ func (s *Service) saveToolVisibility(ctx context.Context, policy *assistantwire.
 	return nil
 }
 
-// refreshToolVisibility serializes a hub hello with policy writes and rediscovery. Keep the last good policy if a refresh fails, even when the hello itself is applied.
-func (s *Service) refreshToolVisibility(ctx context.Context, current func() bool, apply func()) bool {
+// Read the independent policy under its writer lock. A reconnect always
+// fences discovery. An update with the same policy needs no node fanout.
+func (s *Service) refreshToolVisibility(ctx context.Context, reconnect, placementChanged bool, apply func()) {
 	book := &s.toolVisibility
 	book.change.Lock()
 	defer book.change.Unlock()
-	if !current() {
-		return false
-	}
-	before := book.current.Swap(transitioningToolVisibility)
-	err := s.invalidateNodeToolVisibility(ctx)
-	apply()
-	s.prefs.profile.Invalidate(nil)
-	if err == nil {
-		readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		fresh, readErr := s.readToolVisibility(readCtx)
-		cancel()
-		if readErr == nil {
-			before = fresh
-		} else {
-			err = readErr
+	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	fresh, err := s.readToolVisibility(readCtx)
+	cancel()
+	refresh := reconnect || err == nil && !reflect.DeepEqual(book.current.Load(), fresh)
+	if refresh {
+		before := book.current.Swap(transitioningToolVisibility)
+		if err = errors.Join(err, s.invalidateNodeToolVisibility(ctx)); err != nil {
+			fresh = before
 		}
 	}
-	book.current.Store(before)
-	s.mcpChanges.Notify()
 	if err != nil {
 		s.logf("mcp visibility: refresh: %v", err)
 	}
-	return true
+	apply()
+	if refresh {
+		book.current.Store(fresh)
+	}
+	if s.updateToolLanguage(ctx) || refresh || placementChanged {
+		s.mcpChanges.Notify()
+	}
 }
 
 type toolVisibilitySetting struct {

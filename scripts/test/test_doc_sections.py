@@ -4,8 +4,9 @@ Code and docs point at a part of a doc by name: `docs/protocol/protocol.md` ("Er
 docs/apple/mac.md「Main window」. Headings get renamed, merged and translated, and a name left behind sends the reader
 looking for a section that is not there. test_doc_paths.py checks that the file exists; this checks the name.
 
-A reference is a path ending in .md followed by "Name", “Name”, ("Name") or 「Name」; the path may be backticked or
-the target of a Markdown link. A quoted "Name" starts with a capital letter, a digit, a backtick or a Chinese
+A reference is a path ending in .md followed by one or more quoted names on the same line. The path may be backticked
+or the target of a Markdown link. The quote can touch the path or follow a section number, as in 4.2 "Name",
+§11 (“Name”) or section 5「Name」. A quoted "Name" starts with a capital letter, a digit, a backtick or a Chinese
 character: lower-case text in quotes is prose. The name resolves when it matches a heading, a **bold** label or an
 <a id> anchor of the doc, after dropping leading section numbers (3.2, 1b., IV ·, E.), backticks and a trailing
 parenthetical, and ignoring the kind of quotes and dashes, case and extra spaces. A shorter name may stand for a longer
@@ -14,15 +15,17 @@ or the end of the first sentence: the lessons files name each entry that way. Fi
 scanned but stay valid targets.
 
 The sources are the docs test_doc_paths.py checks plus the tracked files under SOURCE_DIRS, except translation
-catalogs (their text follows the UI strings it translates) and the released files pinned by hash. Names that drifted
-in lines other open work was editing, or inside UI strings, are listed in doc_sections_known.txt (source, doc, name).
-The list only shrinks: a new miss fails, and so does an entry that no longer misses.
+catalogs (their text follows the UI strings it translates) and the released files pinned by hash. A source without
+".md" in it holds no reference, so the tracked files git vouches lack it are not opened at all (without_reference).
+Names that drifted in lines other open work was editing, or inside UI strings, are listed in doc_sections_known.txt
+(source, doc, name). The list only shrinks: a new miss fails, and so does an entry that no longer misses.
 
 Sections move out of the largest docs into domain docs (test_doc_paths.py, DocMoves). A name quoted after the old doc
 also resolves in the docs that took sections out of it, so the citations need not all change in the move. A known
 entry's source also stands for those docs, since the lines with its miss may have moved too.
 """
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import re
@@ -30,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_doc_paths  # noqa: E402
@@ -42,12 +46,15 @@ SOURCE_DIRS = ("server", "web/src", "web/e2e", "scripts", "sdk", "apple", "andro
 # Translation catalogs, and copies of released files that test_deployment_rolling_compat.py pins by hash.
 NOT_SOURCES = re.compile(r"\.xcstrings$|/res/values[^/]*/|^server/internal/i18n/locales/"
                          r"|^scripts/test/fixtures/deployment/")
+READERS = 16  # threads opening sources ahead of the scan
 
-# What follows the path: "Name", ("Name") or “Name”, after a closing backtick or a Markdown link's target, or 「Name」.
+# Up to three levels or a single range. Keep years, ISO dates and IPv4 addresses out of the section number.
+NUMBER = r"(?:§[ \t]*|section[ \t]+)?\d{1,3}(?:-\d{1,3}|(?:\.\d{1,3}){1,2})?"
+SECTION = (rf"(?:{NUMBER}[,:]?[ \t]*)?(?:[(（][ \t]*)?"
+           r'(?:["“]([A-Z0-9`][^"”\n]{2,89}|[\u3400-\u9fff][^"”\n]{1,89})["”]|「([^」\n]{1,60})」)')
 # The regex starts at the literal .md so it skips most text quickly; the path is read backwards from there.
-REFERENCE = re.compile(r"\.md(?:(?:`|\]\([^)\s]*\))?\)?,? \(?[\"“]"
-                       r"([A-Z0-9`][^\"”\n]{2,89}|[\u3400-\u9fff][^\"”\n]{1,89})[\"”]"
-                       r"|`?[ \t]*[「（(]?[ \t]*「([^」\n]{1,60})」)")
+REFERENCE = re.compile(r"\.md\b(?:`|\]\([^)\s]*\))?\)?,?[ \t]*" + SECTION)
+NEXT_SECTION = re.compile(r"[ \t]*(?:[,/及和][ \t]*)?(?:and[ \t]*)?" + SECTION)
 PATH_CHAR = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-")
 
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$", re.M)
@@ -134,34 +141,71 @@ def references(text):
             continue
         line += text.count("\n", counted, start)
         counted = start
-        yield line, written, match.group(1) or match.group(2)
+        while match:
+            yield line, written, match.group(1) or match.group(2)
+            match = NEXT_SECTION.match(text, match.end())
+
+
+def mentioning_md(path):
+    """The file's bytes when ".md" is in them, else None."""
+    with open(path, "rb") as file:
+        data = file.read()
+    return data if b".md" in data else None
 
 
 def unresolved(root, sources, markdown):
     """(source, line, written path, name) for each reference to an existing doc that names none of its sections."""
     docs, misses = Docs(root, markdown), []
-    for source in sources:
-        with open(os.path.join(root, source), "rb") as file:
-            data = file.read()
-        if b".md" not in data:
-            continue
-        for line, written, name in references(data.decode("utf-8", errors="replace")):
-            key = normalize(name)
-            if key and docs.has(written, key) is False:
-                misses.append((source, line, written, name))
+    # Threads open the files ahead of the scan: an open waiting on the disk or a virus scanner does not hold the GIL.
+    with ThreadPoolExecutor(max_workers=READERS) as pool:
+        texts = pool.map(mentioning_md, [os.path.join(root, source) for source in sources])
+        for source, data in zip(sources, texts):
+            if data is None:
+                continue
+            for line, written, name in references(data.decode("utf-8", errors="replace")):
+                key = normalize(name)
+                if key and docs.has(written, key) is False:
+                    misses.append((source, line, written, name))
     return misses
 
 
 def git_files(root, *pathspecs):
     listed = subprocess.run(["git", "ls-files", "-z", "--", *pathspecs], cwd=root, check=True,
-                            capture_output=True, text=True).stdout
+                            capture_output=True, encoding="utf-8").stdout
     return [name for name in listed.split("\0") if name]
+
+
+def git_names(root, *args, found=(0,)):
+    """The NUL-separated names a git command prints; found lists the exit codes that are not a failure."""
+    run = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8")
+    if run.returncode not in found:
+        raise subprocess.CalledProcessError(run.returncode, run.args, run.stdout, run.stderr)
+    return {name for name in run.stdout.split("\0") if name}
+
+
+def without_reference(root):
+    """The tracked files git vouches hold no ".md", and so no reference, found without opening any of them.
+
+    That is a regular file git sees unchanged in the checkout, with neither assume-unchanged nor skip-worktree set,
+    whose staged text lacks ".md": git grep reads that text from the object store. On Windows the first open of a
+    freshly checked-out file takes about 8 ms (virus scanning), and merge_docs_checks.py runs this test in a worktree it
+    has just made: opening all 41,000 sources there took 333 of 345 s, past its 300 s limit (#32633). Four in five
+    sources lack ".md"."""
+    clean = set()
+    for entry in git_names(root, "ls-files", "-s", "-v", "-z"):
+        meta, name = entry.split("\t", 1)
+        tag, mode, _, stage = meta.split(" ")
+        # Tag H: cached, no bit that hides a change. git grep skips symlinks, so their text is never vouched for.
+        if tag == "H" and mode in ("100644", "100755") and stage == "0":
+            clean.add(name)
+    clean -= git_names(root, "ls-files", "-m", "-z")  # changed or deleted in the checkout
+    return clean - git_names(root, "grep", "--cached", "--no-color", "-l", "-z", "-F", "-e", ".md", found=(0, 1))
 
 
 def repository_sources():
     docs = {doc.relative_to(ROOT).as_posix() for doc in test_doc_paths.doc_files()}
     # A symlink's target is scanned under its own name.
-    return sorted(name for name in docs.union(git_files(ROOT, *SOURCE_DIRS))
+    return sorted(name for name in docs.union(git_files(ROOT, *SOURCE_DIRS)) - without_reference(ROOT)
                   if not NOT_SOURCES.search(name) and os.path.isfile(ROOT / name) and not os.path.islink(ROOT / name))
 
 
@@ -182,6 +226,27 @@ def compare(misses, known, moves=None):
 
 
 class DocSectionTests(unittest.TestCase):
+    def test_numbered_sections_and_quotes_touching_the_path(self):
+        for suffix in (' 5 "Pairing"', ' 4.2 "Pairing"', ' 4.5.2「Pairing」', ' 11-21, “Pairing”',
+                       ' §11 ("Pairing")', ' section 4.7, "Pairing"', ' 4.4: "Pairing"', '"Pairing"'):
+            with self.subTest(suffix=suffix):
+                self.assertEqual([(1, "guide.md", "Pairing")], list(references("guide.md" + suffix)))
+
+    def test_each_quoted_name_belongs_to_the_same_path_and_line(self):
+        for joiner in ("", " ", ", ", " / ", " and ", ", and ", "及", "和"):
+            with self.subTest(joiner=joiner):
+                text = f'\n[guide](docs/guide.md)「First」{joiner}「Second」, "Third"\nother.md "Last"'
+                self.assertEqual([(2, "docs/guide.md", "First"), (2, "docs/guide.md", "Second"),
+                                  (2, "docs/guide.md", "Third"), (3, "other.md", "Last")],
+                                 list(references(text)))
+
+    def test_lookalikes_are_not_section_references(self):
+        for text in ('guide.md 4.2', 'guide.md 4.2 says "Pairing"', '["guide.md", "Pairing"]',
+                     'guide.md 2026-01-02 "Pairing"', 'guide.md 2026.01.02 "Pairing"', 'guide.md 192.0.2.1 "Pairing"',
+                     'guide.md 4.2\n"Pairing"', '(guide.md) "Pairing"', 'guide.md5 "Pairing"'):
+            with self.subTest(text=text):
+                self.assertEqual([], list(references(text)))
+
     def test_quoted_section_names_exist(self):
         misses = unresolved(ROOT, repository_sources(), git_files(ROOT, "*.md"))
         new, stale = compare(misses, read_known(KNOWN), test_doc_paths.DocMoves.read(ROOT))
@@ -208,13 +273,14 @@ class DocSectionTests(unittest.TestCase):
             ('docs/sample-guide.md, "Panel kept the old look"', False),  # a list item's opening phrase
             ('docs/sample-guide.md "Panel kept"', True),  # only the whole phrase of a list item counts
             ('docs/sample-guide.md "旧的配对"', True),  # a Chinese name in quotes is checked too
+            ('`docs/sample-guide.md` 2 ("Pairing and tokens", "Old name")', True),
         ]
         with tempfile.TemporaryDirectory(prefix="doc-sections-") as directory:
             root = Path(directory)
             (root / "docs").mkdir()
-            (root / "docs/sample-guide.md").write_text(doc)
+            (root / "docs/sample-guide.md").write_text(doc, encoding="utf-8")
             for number, (line, missed) in enumerate(cases):
-                (root / f"case{number}.go").write_text(f"// see {line}\n")
+                (root / f"case{number}.go").write_text(f"// see {line}\n", encoding="utf-8")
                 with self.subTest(line=line):
                     self.assertEqual(missed, bool(unresolved(root, [f"case{number}.go"], ["docs/sample-guide.md"])))
             misses = unresolved(root, [f"case{number}.go" for number in range(len(cases))], ["docs/sample-guide.md"])
@@ -222,7 +288,8 @@ class DocSectionTests(unittest.TestCase):
             new, stale = compare(misses, known)
             self.assertEqual([("case6.go", 1, "docs/sample-guide.md", "Pair"),
                               ("case10.go", 1, "docs/sample-guide.md", "Panel kept"),
-                              ("case11.go", 1, "docs/sample-guide.md", "旧的配对")], new)
+                              ("case11.go", 1, "docs/sample-guide.md", "旧的配对"),
+                              ("case12.go", 1, "docs/sample-guide.md", "Old name")], new)
             self.assertEqual([("case0.go", "docs/sample-guide.md", "Gone")], stale)
 
     def test_names_resolve_in_the_docs_that_took_sections_out_of_a_doc(self):
@@ -243,15 +310,15 @@ class DocSectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="doc-sections-moved-") as directory:
             root = Path(directory)
             (root / "docs/protocol").mkdir(parents=True)
-            (root / "docs/protocol/big.md").write_text(big)
-            (root / "docs/protocol/later.md").write_text(later)
+            (root / "docs/protocol/big.md").write_text(big, encoding="utf-8")
+            (root / "docs/protocol/later.md").write_text(later, encoding="utf-8")
             # Without its moved-from line, part.md's sections and later.md's after it do not count for big.md.
             moved_from = "<!-- moved-from: docs/protocol/big.md -->\n"
             with_marker = {number for number, (_, missed) in enumerate(cases) if missed}
             for marker, missed in (("", {2, 3, 4, 5, 6, 7}), (moved_from, with_marker)):
-                (root / "docs/protocol/part.md").write_text(marker + part)
+                (root / "docs/protocol/part.md").write_text(marker + part, encoding="utf-8")
                 for number, (line, _) in enumerate(cases):
-                    (root / f"case{number}.go").write_text(f"// see {line}\n")
+                    (root / f"case{number}.go").write_text(f"// see {line}\n", encoding="utf-8")
                     with self.subTest(marker=marker, line=line):
                         self.assertEqual(number in missed, bool(unresolved(root, [f"case{number}.go"], markdown)))
 
@@ -259,9 +326,9 @@ class DocSectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="doc-sections-known-") as directory:
             root = Path(directory)
             (root / "docs").mkdir()
-            (root / "docs/big.md").write_text("# Big\n\n## Moved part\n\nMoved to [part.md](part.md).\n")
+            (root / "docs/big.md").write_text("# Big\n\n## Moved part\n\nMoved to [part.md](part.md).\n", encoding="utf-8")
             (root / "docs/part.md").write_text('<!-- moved-from: docs/big.md "Moved part" -->\n'
-                                               "# Part\n\n## Moved part\n")
+                                               "# Part\n\n## Moved part\n", encoding="utf-8")
             moves = test_doc_paths.DocMoves.read(root, ["docs/big.md", "docs/part.md"])
             # A drifted name inside the lines that moved: reported from part.md, listed under big.md.
             misses = [("docs/part.md", 7, "docs/other.md", "Old name")]
@@ -280,6 +347,38 @@ class DocSectionTests(unittest.TestCase):
                          "````md", "```", "# still inside the longer fence", "````", "## After the long fence",
                          "~~~", "# inside tildes", "~~~", "## Last", "```", "# an unclosed fence runs to the end", ""])
         self.assertEqual({"guide", "after the span", "after the long fence", "last"}, targets(doc)[0])
+
+    def test_only_files_git_vouches_lack_md_go_unread(self):
+        with tempfile.TemporaryDirectory(prefix="doc-sections-git-") as directory:
+            root = Path(directory)
+            test_doc_paths.write_tree(root, {
+                "plain.go": "// no doc named\n",  # not opened: staged without .md and unchanged
+                "cites.go": '// docs/sample-guide.md "Name"\n',
+                "edited.go": "// no doc named\n",  # the checkout adds a reference below
+                "hidden.go": "// no doc named\n",  # likewise, behind assume-unchanged
+                "gone.go": "// no doc named\n",
+                "run.sh": "#!/bin/sh\n",
+            })
+            (root / "run.sh").chmod(0o755)
+            test_doc_paths.git_repository(root)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+            def git(*args, text=None):
+                return subprocess.run(["git", *args], cwd=root, env=env, input=text, check=True, capture_output=True,
+                                      encoding="utf-8").stdout.strip()
+
+            git("update-index", "--chmod=+x", "run.sh")  # where git ignores the file mode (Windows)
+            git("update-index", "--assume-unchanged", "hidden.go")
+            for name in ("edited.go", "hidden.go"):
+                (root / name).write_text('// docs/sample-guide.md "Other name"\n', encoding="utf-8")
+            (root / "gone.go").unlink()
+            # A symlink as Git for Windows checks one out without symlink support: a file holding the target.
+            git("update-index", "--add", "--cacheinfo",
+                "120000,{0},link.go".format(git("hash-object", "-w", "--stdin", text="a.go")))
+            (root / "link.go").write_text("a.go", encoding="utf-8")
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual({"plain.go", "run.sh"}, without_reference(root))
 
     def test_known_list_is_sorted_and_unique(self):
         lines = [line for line in KNOWN.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]

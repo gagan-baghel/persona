@@ -109,7 +109,7 @@ struct IntegrationsAdapterTests {
         let direct = try #require(IntegrationsHubScope.current(from: model))
         #expect(direct.config == active)
         let directClient = client(direct, expectedURL: "https://active.example.com/persona/api/v1/managers", token: "active",
-                                  session: pin.session, accessID: "cf-id")
+                                  session: active.session(for: activeURL, otherwise: IntegrationsNoRedirectDelegate.session), accessID: "cf-id")
         #expect(try await directClient.roster() != nil)
         await #expect(throws: IntegrationFailure.transport) { try await initialClient.roster() }
 
@@ -414,7 +414,7 @@ struct IntegrationsAdapterTests {
         #expect(older.capabilitiesCatalogV1 == nil)
     }
 
-    @Test func capabilitiesPresentationFiltersFoldsHandlesUnknownsAndPreservesAll21Modules() throws {
+    @Test func capabilitiesPresentationFiltersFoldsHandlesUnknownsAndPreservesAll22Modules() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // PersonaTests
             .deletingLastPathComponent() // apple
@@ -483,14 +483,14 @@ struct IntegrationsAdapterTests {
         #expect(IntegrationsPresentation.areContributionsInactive(for: offItem) == true)
         #expect(IntegrationsPresentation.areContributionsInactive(for: extItem) == false)
 
-        // All 21 built-in server modules have localized plain-language title and description.
-        let all21 = [
-            "briefing", "cache-monitor", "engines-extra", "execution-pools", "github",
+        // All 22 built-in server modules have localized plain-language title and description.
+        let all22 = [
+            "briefing", "cache-monitor", "computer-use", "engines-extra", "execution-pools", "github",
             "health", "imessage", "knowledge-history", "lark", "mail", "office",
             "personal-todos", "phone-extra", "recording", "screen-share", "second-opinion",
             "task-workspace", "voice", "volc", "web-publishing", "weekly-review",
         ]
-        for id in all21 {
+        for id in all22 {
             let copy = try #require(IntegrationsPresentation.builtinModuleCopy(for: id), "Missing copy for \(id)")
             #expect(!copy.title.isEmpty)
             #expect(!copy.description.isEmpty)
@@ -681,5 +681,101 @@ struct IntegrationsAdapterTests {
         #expect(capReq.lang?.isEmpty == false)
         let projReq = try #require(recorded.first(where: { $0.path == "/persona/api/v1/assistant/integrations" }))
         #expect(projReq.manager == "m-older")
+    }
+
+    @Test func channelSettingsSnapshotSupportsPerChatAndTopicAndOmittedZeroIdleHours() {
+        let ref = IntegrationRef(manager: IntegrationManagerID("assistant"), kind: .channel, id: IntegrationResourceID("wechat"))
+
+        // Server advertises `per_chat_and_topic` and omits zero (default 30-day) `thread_idle_hours`.
+        let perChatSettings = IntegrationSettings(
+            ref: ref,
+            revision: "rev-1",
+            readOnly: false,
+            fields: [
+                "id": .string("wechat"),
+                "name": .string("WeChat"),
+                "enabled": .bool(true),
+                "thread_mode": .string("per_chat_and_topic"),
+                "target": .object(["kind": .string("main")]),
+                "target_override": .object(["mode": .string("chats_and_topics")]),
+            ]
+        )
+        let perChat = ChannelSettingsSnapshot(settings: perChatSettings)
+        #expect(perChat.supportsThreadMode == true)
+        #expect(perChat.threadMode == .perChatAndTopic)
+        #expect(perChat.supportsThreadIdleHours == true)
+        #expect(perChat.threadIdleHours == 0)
+        #expect(perChat.showsThreadIdleHours(for: .perChatAndTopic) == true)
+        #expect(!ChannelSettingsSnapshot.threadModeTitle(.perChatAndTopic).isEmpty)
+        #expect(ChannelSettingsSnapshot.threadModeTitle(.perChatAndTopic) != ChannelSettingsSnapshot.threadModeTitle(.perGroupAndTopic))
+        #expect(!ChannelSettingsSnapshot.threadModeDescription(.perChatAndTopic).isEmpty)
+        #expect(ChannelSettingsSnapshot.targetOverrideDescription("chats_and_topics")
+            != ChannelSettingsSnapshot.targetOverrideDescription("unknown_override"))
+
+        // `channel_default` with omitted zero idle timeout still supports idle timeout once a routed mode is selected.
+        let defaultSettings = IntegrationSettings(
+            ref: ref,
+            revision: "rev-2",
+            readOnly: false,
+            fields: [
+                "id": .string("wechat"),
+                "name": .string("WeChat"),
+                "enabled": .bool(true),
+                "thread_mode": .string("channel_default"),
+            ]
+        )
+        let defaultSnapshot = ChannelSettingsSnapshot(settings: defaultSettings)
+        #expect(defaultSnapshot.supportsThreadMode == true)
+        #expect(defaultSnapshot.threadMode == .channelDefault)
+        #expect(defaultSnapshot.supportsThreadIdleHours == true)
+        #expect(defaultSnapshot.threadIdleHours == 0)
+        #expect(defaultSnapshot.showsThreadIdleHours(for: .channelDefault) == false)
+        #expect(defaultSnapshot.showsThreadIdleHours(for: .perGroupAndTopic) == true)
+        #expect(defaultSnapshot.showsThreadIdleHours(for: .perTopic) == true)
+        #expect(defaultSnapshot.showsThreadIdleHours(for: .perChatAndTopic) == true)
+
+        // Older hubs omitting both `thread_mode` and `thread_idle_hours` do not advertise thread routing.
+        let legacySettings = IntegrationSettings(
+            ref: ref,
+            revision: nil,
+            readOnly: false,
+            fields: [
+                "id": .string("wechat"),
+                "name": .string("WeChat"),
+                "enabled": .bool(true),
+            ]
+        )
+        let legacySnapshot = ChannelSettingsSnapshot(settings: legacySettings)
+        #expect(legacySnapshot.supportsThreadMode == false)
+        #expect(legacySnapshot.threadMode == nil)
+        #expect(legacySnapshot.supportsThreadIdleHours == false)
+        #expect(legacySnapshot.threadIdleHours == nil)
+        #expect(legacySnapshot.showsThreadIdleHours(for: .perChatAndTopic) == false)
+
+        // Unknown future modes from newer hubs stay preserved as `.unknown` rather than silently reverting to default.
+        let futureSettings = IntegrationSettings(
+            ref: ref,
+            revision: "rev-3",
+            readOnly: false,
+            fields: [
+                "id": .string("wechat"),
+                "name": .string("WeChat"),
+                "thread_mode": .string("future_v5"),
+            ]
+        )
+        let futureSnapshot = ChannelSettingsSnapshot(settings: futureSettings)
+        #expect(futureSnapshot.supportsThreadMode == true)
+        #expect(futureSnapshot.threadMode == .unknown("future_v5"))
+        #expect(futureSnapshot.supportsThreadIdleHours == true)
+        #expect(futureSnapshot.threadIdleHours == 0)
+        #expect(futureSnapshot.showsThreadIdleHours(for: .unknown("future_v5")) == true)
+
+        // Merging a local draft onto a latest snapshot with omitted zero idle timeout deduplicates 0 cleanly.
+        let merged = ChannelSettingsSnapshot.mergeDraft(
+            ChannelRoutingEdit(threadMode: .perChatAndTopic, threadIdleHours: 0),
+            onto: defaultSettings
+        )
+        #expect(merged.threadMode == .perChatAndTopic)
+        #expect(merged.threadIdleHours == nil)
     }
 }

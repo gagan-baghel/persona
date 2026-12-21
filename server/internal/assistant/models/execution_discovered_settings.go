@@ -357,9 +357,9 @@ func (c *Component) resolveDiscoveredMachine(query string, devByID map[string]as
 func formatDiscoveredMachineLabel(machineID string, dev assistantwire.Device) string {
 	name := strings.TrimSpace(dev.Name)
 	if name == "" || name == machineID {
-		return machineID
+		return textfmt.Clip(machineID, 12)
 	}
-	return fmt.Sprintf("%s (%s)", name, machineID)
+	return name
 }
 
 func formatDiscoveredLauncherLabel(l proto.Launcher) string {

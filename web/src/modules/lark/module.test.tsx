@@ -19,7 +19,7 @@ import { setSidebarCollapsed } from "../../lib/layout";
 import { setMessagesHome } from "../../lib/messages-home";
 import { href, parse } from "../../lib/router";
 import { getState, reset, subscribe } from "../../lib/store";
-import { Sidebar } from "../../views/Sidebar";
+import { Sidebar } from "../../views/shell/navigation/Sidebar";
 import { IntegrationDetail } from "../../test/legacy-integration-detail";
 import { lark } from "./module";
 

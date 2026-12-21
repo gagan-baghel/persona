@@ -5,6 +5,8 @@
 // persona_core_only) provides none, and a live screen runs as the plain relayed stream it already uses when the phone
 // asks for no session; so does a node whose hub announced the module switched off (moduleswitch.FromFeatures), from
 // then on. It is its own package so that the composition root need not import internal/node.
+//
+//persona:layer library
 package screenport
 
 import (
@@ -31,6 +33,8 @@ type Links interface {
 	// Open starts the pair's session over Screen Sharing's connection rfb, which it owns from then on, and returns
 	// the stream the hub's relay carries.
 	Open(pair string, rfb io.ReadWriteCloser) io.ReadWriteCloser
+	// EndAll releases live channels and direct routes when the module stops.
+	EndAll()
 	// Len is how many sessions are live.
 	Len() int
 }

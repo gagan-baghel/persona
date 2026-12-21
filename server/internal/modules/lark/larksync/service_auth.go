@@ -194,6 +194,12 @@ func (s *Service) authorize(ctx context.Context, botID, redirect, tier string) (
 	}
 	now := s.clock()
 	pending := syncBinding{Key: pendingKey(botID), BotID: botID, Tier: tier, AuthStartedAt: now}
+	if mode == modeDevice && app.Tokens != nil {
+		// The device flow authenticates with the app secret; an app whose tokens an extension supplies has none here,
+		// so the owner adds the redirect URL by hand instead.
+		s.host.Logf("lark sync: %s: device flow: not with tokens from an extension", botID)
+		mode = modeManual
+	}
 	if mode == modeDevice {
 		ch, err := ua.DeviceBegin(ctx, app, scopes)
 		if err != nil {

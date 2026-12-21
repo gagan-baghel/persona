@@ -233,7 +233,7 @@ nonisolated enum IntegrationsPresentation {
         return counts
     }
 
-    /// Human-readable localized title and description for all 21 built-in server modules, aligned with Web.
+    /// Human-readable localized title and description for all 22 built-in server modules, aligned with Web.
     static func builtinModuleCopy(for moduleID: String?) -> BuiltinModuleCopy? {
         guard let moduleID else { return nil }
         switch moduleID {
@@ -246,6 +246,11 @@ nonisolated enum IntegrationsPresentation {
             return .init(
                 title: String(localized: "Cache Diagnostics [Integrations Module]"),
                 description: String(localized: "Inspect cache efficiency and resource usage across assistants to diagnose performance. [Integrations Module]")
+            )
+        case "computer-use":
+            return .init(
+                title: String(localized: "Computer Use [Integrations Module]"),
+                description: String(localized: "Let your assistant operate the browser and computer apps on your computers to get tasks done. [Integrations Module]")
             )
         case "engines-extra":
             return .init(
@@ -1122,23 +1127,23 @@ nonisolated struct ChannelSettingsSnapshot: Equatable, Sendable {
             savedTarget = .main
         }
         targetOverrideMode = fields["target_override"]?["mode"]?.string
-        if let rawThreadMode = fields["thread_mode"]?.string {
+        if let rawThreadMode = fields["thread_mode"]?.string, !rawThreadMode.isEmpty {
             supportsThreadMode = true
             threadMode = ChannelThreadMode(rawValue: rawThreadMode)
         } else {
-            supportsThreadMode = fields["thread_mode"] != nil
+            supportsThreadMode = false
             threadMode = nil
         }
-        if let hours = fields["thread_idle_hours"]?.int {
-            supportsThreadIdleHours = true
-            threadIdleHours = hours
-        } else if let hoursDouble = fields["thread_idle_hours"]?.double {
-            supportsThreadIdleHours = true
-            threadIdleHours = Int(hoursDouble)
+        // The server advertises both routing settings with `thread_mode` and omits a zero (default) `thread_idle_hours`.
+        let rawIdleHours: Int? = if let hours = fields["thread_idle_hours"]?.int {
+            max(0, hours)
+        } else if let hoursDouble = fields["thread_idle_hours"]?.double, hoursDouble.isFinite {
+            max(0, Int(hoursDouble))
         } else {
-            supportsThreadIdleHours = fields["thread_idle_hours"] != nil
-            threadIdleHours = nil
+            nil
         }
+        supportsThreadIdleHours = supportsThreadMode || rawIdleHours != nil
+        threadIdleHours = supportsThreadIdleHours ? (rawIdleHours ?? 0) : nil
         var parsedFeatures: [ChannelFeatureRowState] = []
         if let array = fields["features"]?.array {
             for item in array {
@@ -1157,10 +1162,21 @@ nonisolated struct ChannelSettingsSnapshot: Equatable, Sendable {
         features = parsedFeatures
     }
 
+    /// Bounds `thread_idle_hours` to match the server's `MaxThreadIdleHours` (10 years).
+    static let maxThreadIdleHours = 3650 * 24
+
+    /// Idle timeout only applies when messages route outside the channel's default destination (aligned with Web).
+    func showsThreadIdleHours(for effectiveMode: ChannelThreadMode) -> Bool {
+        guard supportsThreadIdleHours else { return false }
+        return !supportsThreadMode || effectiveMode != .channelDefault
+    }
+
     static func targetOverrideDescription(_ mode: String) -> String {
         switch mode {
         case "groups_and_topics":
             String(localized: "Active routing override: messages are grouped by chat and topic instead of the saved default destination. [Integrations Channel]")
+        case "chats_and_topics":
+            String(localized: "Active routing override: each group, direct chat, and topic uses its own conversation instead of the saved default destination. [Integrations Channel]")
         case "topics":
             String(localized: "Active routing override: messages follow each topic thread instead of the saved default destination. [Integrations Channel]")
         case "threads":
@@ -1175,6 +1191,23 @@ nonisolated struct ChannelSettingsSnapshot: Equatable, Sendable {
         case .channelDefault: String(localized: "Channel default [Integrations Channel]")
         case .perGroupAndTopic: String(localized: "Per group & topic [Integrations Channel]")
         case .perTopic: String(localized: "Per topic [Integrations Channel]")
+        case .perChatAndTopic: String(localized: "Per chat & topic [Integrations Channel]")
+        case .unknown: String(localized: "Custom routing mode [Integrations Channel]")
+        }
+    }
+
+    static func threadModeDescription(_ mode: ChannelThreadMode) -> String {
+        switch mode {
+        case .channelDefault:
+            String(localized: "All messages follow the saved default destination above. [Integrations Channel]")
+        case .perGroupAndTopic:
+            String(localized: "Each topic gets its own chat, regular groups share one chat per group, and direct messages use the default destination. [Integrations Channel]")
+        case .perTopic:
+            String(localized: "Each topic gets its own chat; regular groups and direct messages follow the default destination. [Integrations Channel]")
+        case .perChatAndTopic:
+            String(localized: "Each group and each direct message shares one chat, and each topic gets its own. For channels that act as you in other people's chats. [Integrations Channel]")
+        case .unknown:
+            String(localized: "Configured on a newer assistant version. Choose a mode above to change it. [Integrations Channel]")
         }
     }
 

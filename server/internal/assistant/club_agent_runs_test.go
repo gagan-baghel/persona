@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,10 +20,12 @@ import (
 // through, and club_agent_read answers what the test last set.
 type clubExtension struct {
 	ExtensionTools
-	mu    sync.Mutex
-	calls []clubCall
-	read  string
-	fail  bool
+	mu      sync.Mutex
+	calls   []clubCall
+	read    string
+	fail    bool
+	catalog string
+	device  string
 }
 
 type clubCall struct {
@@ -40,16 +45,22 @@ func (*clubExtension) AgentTools(context.Context, bool) ([]proto.Tool, []proto.T
 	}
 }
 
-func (e *clubExtension) CallTool(_ context.Context, _, _, name string, args json.RawMessage, _ bool) (proto.ToolResult, bool) {
+func (e *clubExtension) CallTool(ctx context.Context, _, _, name string, args json.RawMessage, _ bool) (proto.ToolResult, bool) {
 	if !strings.HasPrefix(name, "club_") {
 		return proto.ToolResult{}, false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if isClubAgentWrite(name) {
+		cc, _ := connector.CallContextOf(ctx)
+		e.device = cc.OriginDeviceID
+	}
 	e.calls = append(e.calls, clubCall{name, append(json.RawMessage(nil), args...)})
 	switch {
 	case e.fail:
 		return proto.TextResult("not sent", true), true
+	case name == rolepipeline.ListTool && e.catalog != "":
+		return proto.TextResult(e.catalog, false), true
 	case name == clubAgentStartTool:
 		return proto.TextResult(`已新开会话：{"session_key":"`+clubTestKey+`","title":"Port the parser"}`, false), true // i18n-ignore
 	case name == clubAgentSendTool:
@@ -162,14 +173,14 @@ func TestClubAgentStartFollowsATodoAndWakesSupervision(t *testing.T) {
 	// Still working: the owner's message is the latest.
 	stretch := todoNow(s, todo.ID).ExternalRun.UpdatedAt
 	ext.setRead(clubRead("", clubMsg{Role: "user", At: stretch.Format(time.RFC3339), Text: "Port the parser"}))
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
 	if got := todoNow(s, todo.ID).ExternalRun.Status; got != assistantwire.TodoExternalRunStatusRunning {
 		t.Fatalf("running read as %s", got)
 	}
 
 	// The Agent stops on a confirmation: one wake, however often it is read.
 	ext.setRead(clubRead("waiting", clubMsg{Role: "assistant", At: stretch.Add(time.Minute).Format(time.RFC3339), Text: "Allow running make test?"}))
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
 	waiting := todoNow(s, todo.ID)
 	if waiting.ExternalRun.Status != assistantwire.TodoExternalRunStatusWaiting || !clubHasKind(s, todo.ID, sigIdle) {
 		t.Fatalf("waiting: run=%+v pending=%v", waiting.ExternalRun, pendingKinds(s, todo.ID))
@@ -178,15 +189,15 @@ func TestClubAgentStartFollowsATodoAndWakesSupervision(t *testing.T) {
 	if afterWait != base+1 {
 		t.Fatalf("waiting woke %d times: %v", afterWait-base, pendingKinds(s, todo.ID))
 	}
-	s.pollClubAgentRuns(ctx)
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
+	s.pollClubAgentRuns(ctx, time.Now())
 	if pendingCount(s, todo.ID) != afterWait {
 		t.Fatalf("a repeated read woke again: %v", pendingKinds(s, todo.ID))
 	}
 
 	// The owner approves; the Agent works again.
 	ext.setRead(clubRead("running"))
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
 	if got := todoNow(s, todo.ID).ExternalRun.Status; got != assistantwire.TodoExternalRunStatusRunning {
 		t.Fatalf("after the confirmation: %s", got)
 	}
@@ -195,11 +206,11 @@ func TestClubAgentStartFollowsATodoAndWakesSupervision(t *testing.T) {
 	reply := clubRead("", clubMsg{Role: "user", At: stretch.Format(time.RFC3339), Text: "Port the parser"},
 		clubMsg{Role: "assistant", At: stretch.Add(2 * time.Minute).Format(time.RFC3339), Text: "Ported; 42 tests pass."})
 	ext.setRead(reply)
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
 	if got := todoNow(s, todo.ID).ExternalRun.Status; got != assistantwire.TodoExternalRunStatusRunning {
 		t.Fatalf("a reply seen once finished the run: %s", got)
 	}
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
 	done := todoNow(s, todo.ID)
 	if done.ExternalRun.Status != assistantwire.TodoExternalRunStatusDone || done.ExternalRun.Summary != "Ported; 42 tests pass." ||
 		done.Supervision.State != reviewPending || !clubHasKind(s, todo.ID, sigReview) {
@@ -207,7 +218,7 @@ func TestClubAgentStartFollowsATodoAndWakesSupervision(t *testing.T) {
 	}
 	reviews := pendingCount(s, todo.ID)
 	reads := len(ext.argsOf(clubAgentReadTool))
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
 	if pendingCount(s, todo.ID) != reviews || len(ext.argsOf(clubAgentReadTool)) != reads {
 		t.Fatalf("a finished run was read or woke again: reads %d→%d, pending %v", reads, len(ext.argsOf(clubAgentReadTool)), pendingKinds(s, todo.ID))
 	}
@@ -238,7 +249,7 @@ func TestClubAgentSendLinksTheNamedTodoAndRestarts(t *testing.T) {
 	}
 	stretch := todoNow(s, todo.ID).ExternalRun.UpdatedAt
 	ext.setRead(clubRead("idle", clubMsg{Role: "assistant", At: stretch.Format(time.RFC3339), Text: "Looks good."}))
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
 	if got := todoNow(s, todo.ID); got.ExternalRun.Status != assistantwire.TodoExternalRunStatusDone {
 		t.Fatalf("idle did not finish: %+v", got.ExternalRun)
 	}
@@ -254,8 +265,8 @@ func TestClubAgentSendLinksTheNamedTodoAndRestarts(t *testing.T) {
 	}
 	// The old answer is still the latest message, from before this stretch: not the new reply.
 	ext.setRead(clubRead("", clubMsg{Role: "assistant", At: stretch.Add(-time.Hour).Format(time.RFC3339), Text: "Looks good."}))
-	s.pollClubAgentRuns(ctx)
-	s.pollClubAgentRuns(ctx)
+	s.pollClubAgentRuns(ctx, time.Now())
+	s.pollClubAgentRuns(ctx, time.Now())
 	if got := todoNow(s, todo.ID).ExternalRun.Status; got != assistantwire.TodoExternalRunStatusRunning {
 		t.Fatalf("an earlier reply finished the new stretch: %s", got)
 	}
@@ -315,42 +326,41 @@ func TestTakeClubAgentBindingKeepsOtherCallsByteForByte(t *testing.T) {
 	}
 }
 
-func TestClubAgentObserve(t *testing.T) {
-	since := time.Date(2026, 12, 1, 10, 0, 30, 500, time.UTC)
-	text := func(v any) proto.ToolResult {
-		raw, _ := json.Marshal(v)
-		return proto.TextResult("untrusted:\n"+string(raw), false)
+// An Agent (claude_duet) acknowledges at once, with no state from the connector, and posts its result much later: the
+// acknowledgement finishes the run as before, and the late result follows the to-do again and asks for a review again.
+func TestClubAgentAsyncAnswerAfterAcknowledgementWakesAgain(t *testing.T) {
+	s, ext := clubService(t)
+	ctx, now := context.Background(), time.Now()
+	clubCallTool(t, s, clubAgentStartTool, map[string]any{"account_id": "acc_1", "text": "Write the plan"})
+	todo, _ := s.clubAgentRunOf(clubTestKey)
+	supervised(t, s, todo.ID)
+	stretch := todoNow(s, todo.ID).ExternalRun.UpdatedAt
+	ack := clubMsg{Role: "assistant", At: stretch.Add(10 * time.Second).Format(time.RFC3339), Text: "好，就按你给的这份资料来做方案，不读仓库。"} // i18n-ignore
+	ext.setRead(clubRead("", ack))
+	s.pollClubAgentRuns(ctx, now)
+	s.pollClubAgentRuns(ctx, now)
+	if got := todoNow(s, todo.ID); got.ExternalRun.Summary != ack.Text || !clubHasKind(s, todo.ID, sigReview) {
+		t.Fatalf("the acknowledgement: run=%+v pending=%v", got.ExternalRun, pendingKinds(s, todo.ID))
 	}
-	for _, tc := range []struct {
-		name     string
-		res      proto.ToolResult
-		want     assistantwire.TodoExternalRunStatus
-		explicit bool
-	}{
-		{"explicit waiting", text(clubRead("waiting")), assistantwire.TodoExternalRunStatusWaiting, true},
-		{"explicit idle", text(clubRead("idle")), assistantwire.TodoExternalRunStatusDone, true},
-		{"no messages", text(clubRead("")), assistantwire.TodoExternalRunStatusRunning, false},
-		{"failed send", text(clubRead("", clubMsg{Role: "user", Text: "x", Status: "failed"})), assistantwire.TodoExternalRunStatusFailed, false},
-		{"same-second reply", text(clubRead("", clubMsg{Role: "assistant", At: "2026-12-01T10:00:30Z", Text: "ok"})), assistantwire.TodoExternalRunStatusDone, false},
-		{"older reply", text(clubRead("", clubMsg{Role: "assistant", At: "2026-12-01T10:00:29Z", Text: "ok"})), assistantwire.TodoExternalRunStatusRunning, false},
-		{"empty reply", text(clubRead("", clubMsg{Role: "assistant", At: "2026-12-01T10:01:00Z"})), assistantwire.TodoExternalRunStatusRunning, false},
-	} {
-		obs, explicit, ok := clubAgentObserve(tc.res, since)
-		if !ok || obs.status != tc.want || explicit != tc.explicit {
-			t.Errorf("%s: %+v explicit=%v ok=%v", tc.name, obs, explicit, ok)
+	// The supervisor sends the work back; its wake is consumed.
+	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewRework; return true }); err != nil {
+		t.Fatal(err)
+	}
+	s.supervise.mu.Lock()
+	for k := range s.supervise.pending {
+		if strings.HasPrefix(k, todo.ID+"|") {
+			delete(s.supervise.pending, k)
 		}
 	}
-	if _, _, ok := clubAgentObserve(proto.TextResult("no json", false), since); ok {
-		t.Error("read text without JSON")
-	}
-}
+	s.supervise.mu.Unlock()
 
-func TestClubAgentStartedKey(t *testing.T) {
-	res := proto.TextResult(`已新开会话：{"title":"x {y}","session_key":"agent:p:a:s"}`, false) // i18n-ignore
-	if got := clubAgentStartedKey(res); got != "agent:p:a:s" {
-		t.Fatalf("got %q", got)
-	}
-	if got := clubAgentStartedKey(proto.TextResult("no session", false)); got != "" {
-		t.Fatalf("got %q", got)
+	answer := clubMsg{Role: "assistant", At: stretch.Add(3 * time.Hour).Format(time.RFC3339), Text: "方案已完成：plan.md。"} // i18n-ignore
+	ext.setRead(clubRead("", ack, answer))
+	s.pollClubAgentRuns(ctx, now.Add(clubagentread.AfterDoneEvery)) // due: read, followed again
+	s.pollClubAgentRuns(ctx, now.Add(clubagentread.AfterDoneEvery)) // the next read agrees: done
+	done := todoNow(s, todo.ID)
+	if done.ExternalRun.Status != assistantwire.TodoExternalRunStatusDone || done.ExternalRun.Summary != answer.Text ||
+		done.Supervision.State != reviewPending || !clubHasKind(s, todo.ID, sigReview) {
+		t.Fatalf("the late answer: run=%+v ledger=%+v pending=%v", done.ExternalRun, done.Supervision, pendingKinds(s, todo.ID))
 	}
 }

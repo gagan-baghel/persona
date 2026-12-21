@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -171,7 +172,7 @@ func TestWalkProjectsMatchesGlob(t *testing.T) {
 	write(filepath.Join(proj, ".hidden.jsonl"))
 	write(filepath.Join(proj, ".jsonl"))
 	write(filepath.Join(proj, "notes.txt"))
-	write(filepath.Join(proj, "x[1]*?.jsonl"))
+	write(filepath.Join(proj, map[bool]string{false: "x[1]*?.jsonl", true: "x[1].jsonl"}[runtime.GOOS == "windows"])) // Windows refuses * and ? in a name (#33029)
 	write(filepath.Join(proj, "0e000000-0000-4000-8000-000000000001", "subagents", "agent-b.jsonl"))
 	write(filepath.Join(proj, "0e000000-0000-4000-8000-000000000001", "subagents", "agent-a.jsonl"))
 	write(filepath.Join(proj, "0e000000-0000-4000-8000-000000000001", "subagents", "agent-a.meta.json"))
@@ -218,8 +219,7 @@ func TestWalkProjectsMatchesGlob(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
 	requireWalkMatchesGlob(t, root)
-	mains, subs, flows := walkProjects(root)
-	if len(mains) < 10 || len(subs) < 6 || len(flows) != 4 {
+	if mains, subs, flows := walkProjects(root); len(mains) < 10 || len(subs) < 6 || len(flows) != 4 {
 		t.Fatalf("the fixture lists too little to compare: %q %q %q", mains, subs, flows)
 	}
 	if m, s, f := walkProjects(filepath.Join(root, "missing")); m != nil || s != nil || f != nil {
@@ -423,17 +423,17 @@ func TestUsageSweepReportMatchesGlobbedFiles(t *testing.T) {
 	var got []string
 	after := newUsageMeter()
 	for _, f := range n.usageFiles(cutoff) {
-		got = append(got, f.path)
-		after.scan(f, cutoff)
+		got = append(got, f.Path)
+		after.Scan(f, cutoff)
 	}
 	if !slices.Equal(got, want) || len(got) != 4 {
 		t.Fatalf("usage files %q, want %q", got, want)
 	}
-	before.prune(cutoff)
-	after.prune(cutoff)
+	before.Prune(cutoff)
+	after.Prune(cutoff)
 	report := func(m *usageMeter) string { // the buckets in a fixed order: the report lists them in its map's
 		t.Helper()
-		params, ok := m.report(now)
+		params, ok := usageReportMap(m, now)
 		if !ok {
 			t.Fatal("no report")
 		}

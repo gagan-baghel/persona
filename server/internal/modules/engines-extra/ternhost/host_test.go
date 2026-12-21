@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/engines-extra/terncli"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/modules/engines-extra/terncli"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -231,17 +231,17 @@ func TestTernStartRenameClose(t *testing.T) {
 
 // node.info: Tern is available when its binary is there and its daemon answers; the version is the binary's.
 func TestTernProbe(t *testing.T) {
-	ctx := context.Background()
-	if e := Probe(ctx, terncli.NewWith(func() string { return "" }, nil)); e != (proto.Engine{ID: "tern", Name: "Tern"}) {
-		t.Errorf("not installed: %+v", e)
+	missing := terncli.NewWith(func() string { return "" }, nil)
+	if available, version := probe(t.Context(), missing); available || version != "" {
+		t.Errorf("not installed: available=%t version=%q", available, version)
 	}
 	running := &fakeTern{inspect: map[string]string{"": `{"sessions":[]}`}}
-	if e := Probe(ctx, running.client()); !e.Available || e.Version != "0.9.13" {
-		t.Errorf("running: %+v", e)
+	if available, version := probe(t.Context(), running.client()); !available || version != "0.9.13" {
+		t.Errorf("running: available=%t version=%q", available, version)
 	}
 	stopped := &fakeTern{errs: map[string]error{"inspect": fmt.Errorf("exit status 1: no Tern is running")}}
-	if e := Probe(ctx, stopped.client()); e.Available || e.Version != "0.9.13" {
-		t.Errorf("stopped: %+v", e)
+	if available, version := probe(t.Context(), stopped.client()); available || version != "0.9.13" {
+		t.Errorf("stopped: available=%t version=%q", available, version)
 	}
 }
 

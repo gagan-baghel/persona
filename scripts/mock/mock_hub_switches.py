@@ -205,7 +205,7 @@ def main(argv=None):
     cmd.add_argument("--write", action="store_true",
                      help="rewrite mock_hub_switches.txt, both parts, the day the freeze lands")
     args = parser.parse_args(argv)
-    text = LIST.read_text()
+    text = LIST.read_text(encoding="utf-8")
     if args.write:
         if subprocess.run(["git", "cat-file", "-e", "%s:%s" % (args.base, LIST_PATH)], cwd=ROOT,
                           capture_output=True).returncode == 0:
@@ -228,7 +228,7 @@ def main(argv=None):
           file=sys.stderr)
     if args.write:
         new = rewrite(text, today, found, {pr.number for pr in prs}, date.today().isoformat(), args.idle_days)
-        LIST.write_text(new)
+        LIST.write_text(new, encoding="utf-8")
         for line in changes(text, new):
             print("mock_hub_switches.txt, " + line, file=sys.stderr)
     return 0

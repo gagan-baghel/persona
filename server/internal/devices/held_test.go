@@ -1165,6 +1165,13 @@ func TestHeldOutcomeOf(t *testing.T) {
 		{&rpc.Error{Message: "it may have gone", Data: json.RawMessage(`{"delivered":"unknown"}`)}, heldUnclear, ""},
 		{&rpc.Error{Code: devicewire.CodeNodeClosed, Message: "closed"}, heldUnclear, ""},
 		{&rpc.Error{Code: devicewire.CodeDeadline, Message: "late"}, heldUnclear, ""},
+		{&rpc.Error{Code: devicewire.CodeDeadline, Message: "late", Data: json.RawMessage(`{"delivered":"unknown","retryable":true}`)}, heldUnclear, ""},
+		{&rpc.Error{Code: devicewire.CodeDeadline, Message: "prep", Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`)}, heldNotSent, ""},
+		{&rpc.Error{Code: devicewire.CodeDeadline, Message: "canceled", Data: json.RawMessage(`{"delivered":"none","retryable":false}`)}, heldRefused, "canceled"},
+		// A launcher probe that ran out of time before the node wrote anything (#34479): coded, it waits to go again; the
+		// same words without the code, as an older node sends them, fail the message.
+		{&rpc.Error{Code: devicewire.CodeDeadline, Message: `launcher "work" probe did not answer; refusing to start a session: context deadline exceeded`, Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`)}, heldNotSent, ""},
+		{&rpc.Error{Message: `launcher "work" probe did not answer; refusing to start a session: context deadline exceeded`}, heldRefused, `launcher "work" probe did not answer; refusing to start a session: context deadline exceeded`},
 		{&rpc.Error{Message: rpc.ErrClosed.Error()}, heldUnclear, ""},
 		{refusal, heldRefused, "a draft is in the way"},
 		{&rpc.Error{Code: "session_gone"}, heldRefused, "session_gone"},

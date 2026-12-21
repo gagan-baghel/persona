@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "model-switch-all.schema.json",
   "title": "Switch all models",
-  "description": "Settings › Models › Switch all models on the selected Assistant Manager: grouped model sources, a previewable one-write switch of the three everyday defaults (and optionally their explicit overrides and the active profile's Agent presets) with a signed undo receipt, and the conversations and scheduled tasks that run on a model of their own.",
+  "description": "Settings › Models › Switch all models on the selected Assistant Manager: grouped model sources, a previewable one-write switch of the everyday defaults (keeping background processing unchanged by default unless opted in, and optionally their explicit overrides and the active profile's Agent presets) with a signed undo receipt, and the conversations and scheduled tasks that run on a model of their own.",
   "x-decode": "strict",
   "x-out": {
     "go": "server/internal/assistantwire/model_switch_all_gen.go",
@@ -15,6 +15,22 @@
     "rust"
   ],
   "$defs": {
+    "ModelSwitchModelID": {
+      "type": "string",
+      "x-id": "ModelSwitchModelID"
+    },
+    "ModelSwitchTargetID": {
+      "type": "string",
+      "x-id": "ModelSwitchTargetID"
+    },
+    "ModelRoutineID": {
+      "type": "string",
+      "x-id": "ModelRoutineID"
+    },
+    "ModelSwitchProfileID": {
+      "type": "string",
+      "x-id": "ModelSwitchProfileID"
+    },
     "ModelSwitchSourceGroup": {
       "type": "string",
       "x-enum": "closed",
@@ -43,7 +59,7 @@
       ],
       "properties": {
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/ModelSwitchModelID"
         },
         "name": {
           "type": "string"
@@ -130,6 +146,10 @@
         "balanced": {
           "type": "boolean",
           "description": "True when POST /api/v1/model-config/switch-all accepts 2–3 sources to form a cross-family, remaining-quota-paced balanced pool."
+        },
+        "background_opt_in": {
+          "type": "boolean",
+          "description": "True when POST /api/v1/model-config/switch-all keeps background processing (kb) unchanged by default and accepts include_background to opt in."
         }
       }
     },
@@ -188,9 +208,13 @@
             "$ref": "#/$defs/ModelSwitchSourceTarget"
           }
         },
+        "include_background": {
+          "type": "boolean",
+          "description": "Also switch background processing (kb) and, with include_overrides, its explicit per-use overrides. Off by default because high-frequency background calls can trigger rate limits or risk controls on sign-in subscription launchers."
+        },
         "include_overrides": {
           "type": "boolean",
-          "description": "Also switch the explicit per-use overrides under the three defaults. Uses that inherit follow without a write."
+          "description": "Also switch the explicit per-use overrides under the defaults being switched. Uses that inherit follow without a write. Overrides under background processing (kb) stay skipped unless include_background is also true."
         },
         "include_tiers": {
           "type": "boolean",
@@ -271,7 +295,7 @@
           "$ref": "#/$defs/ModelSwitchTargetKind"
         },
         "id": {
-          "type": "string",
+          "$ref": "#/$defs/ModelSwitchTargetID",
           "description": "The purpose id, or the preset's name."
         },
         "name": {
@@ -308,6 +332,7 @@
         "invalid_model",
         "no_active_profile",
         "balanced_kept",
+        "background_kept",
         "keeps_its_agent",
         "pinned_direction",
         "pinned_conversation"
@@ -327,7 +352,7 @@
           "$ref": "#/$defs/ModelSwitchTargetKind"
         },
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/ModelSwitchTargetID"
         },
         "name": {
           "type": "string"
@@ -421,7 +446,7 @@
       ],
       "properties": {
         "task_id": {
-          "type": "string"
+          "$ref": "#/$defs/ModelRoutineID"
         },
         "title": {
           "type": "string"
@@ -486,7 +511,7 @@
           }
         },
         "active_profile_id": {
-          "type": "string"
+          "$ref": "#/$defs/ModelSwitchProfileID"
         },
         "active_profile_name": {
           "type": "string"

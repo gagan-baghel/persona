@@ -33,7 +33,7 @@ func bubble(it) = it.kind == "text" && (it.role == "user" || it.role == "assista
 // or command line, and not held by a task's supervisor. Those are answered in the session.
 func quickPermission(c) = c.kind == "permission" && c.delegating != true && count(c.fields ?? []) == 0 && count(c.sender_options ?? []) == 0 && c.editable_text == nil && count(c.lint_report?.hard_blocks ?? []) == 0 && !contains(["secret_run", "secret_handoff", "command_input"], c.tool_name ?? "")
 // This screen answers permission cards only (parity.json); questions, plans and forms are answered on the web page.
-func ownCard(c) = c.kind == "permission" && c.session_id == params.sid && c.machine_id == params.mid
+func ownCard(c) = c.session_id == params.sid && c.machine_id == params.mid
 
 on appear() {
     // live items reach hubEvent only for the session this connection watches; leaving the screen stops it
@@ -80,8 +80,11 @@ exclusive on send() {
     let text = trim(draft)
     if text != "" {
         sending = true
+        let steer = hub.followUpSteer(params.mid, params.sid, text, count(cards) > 0)
+        let id = hub.clientID()
+        let body = steer == nil ? ["text": text, "client_msg_id": id] : ["text": text, "client_msg_id": id, "steer": steer]
         try {
-            let r = await hub.post(base() + "/messages", ["text": text, "client_msg_id": hub.clientID()])
+            let r = await hub.post(base() + "/messages", body)
             draft = ""
             emit("appear")
         } catch err {
@@ -105,7 +108,7 @@ Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info
         }
     }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
-    for c in slice(cards, 0, 20) key c.id {
+    for c in slice(filter(cards, c => c.kind == "permission"), 0, 20) key c.id {
         HStack(spacing: 8) {
             Pill(text: l10n("Card.Permission"), tone: "orange")
             Text(c.summary ?? c.tool_name ?? "").lineLimit(2).grow()

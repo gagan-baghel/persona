@@ -7,21 +7,22 @@
 // a slice's share) in a small card beside the crosshair, lines listed from the highest value down; the card, the
 // crosshair and the dots glide from label to label (#27942). A finger's tap or sideways drag leaves the read-out where it
 // lifts, until a tap outside the plot. A line far from zero hugs its values instead of starting at zero; its points
-// get dots when they are few enough to tell apart, its latest always. A compact chart (a card) draws no axis text: only the
-// marks and the first / last label. The geometry is in lib/extension-ui.ts, lib/extension-ui-v6.ts and
+// get dots when they are few enough to tell apart, its latest always. A compact chart hides the value axis and
+// usually shows only the first and last labels. A week of daily bars shows dates wherever they fit.
+// The geometry is in lib/extension-ui.ts, lib/extension-ui-v6.ts and
 // lib/extension-chart-shape.ts.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { centerLines, curvePath, dotsFit, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
+import { barPath, centerLines, curvePath, dotsFit, glide, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
 import { barSpans, chartExtent, compactNumber, edgeLabels, labelWidth, linear, niceTicks, pointText, valueAxis, seriesColors, sliceColors, stackedShare, thinLabels, type SharePart } from "../../lib/extension-ui-presentation";
 import type { ChartPoint, UIItem } from "../../lib/extension-ui";
 import { arcPath, areaBands, candleColors, candleExtent, candleOf, shareText, slices } from "../../lib/extension-ui-v6";
 import { t } from "../../i18n";
-import { cx, EASE } from "../../ui/atoms";
-import { ChartFrame, LABEL_H, plotHeight } from "./ChartFrame";
-import { GLIDE_MS, reducedMotion, useTween } from "../../ui/motion";
+import { cx } from "../../ui/atoms";
+import { ChartFrame, ChartSeriesTable, LABEL_H, plotHeight } from "./ChartFrame";
+import { useTween } from "../../ui/motion";
 import { useWidth } from "../../lib/use-width";
 import { dragAxis } from "../../lib/drawer";
-import { isV17Chart } from "../../lib/extension-chart-v17";
+import { annotationText, isV17Chart } from "../../lib/extension-chart-v17";
 import { ExtensionChartV17 } from "./ExtensionChartV17";
 
 const FONT = 10.5; // axis text, px
@@ -29,21 +30,6 @@ const TOP = 6;
 const VOL_GAP = 6; // between a candlestick's prices and its volume
 
 type XYKind = "bar" | "line" | "area" | "candlestick";
-
-/** The read-out's parts move to the hovered label with a short ease out; at once with reduced motion. Mounted on the
- *  first hover, they start in place. */
-const glide = (transform: string): React.CSSProperties => ({ transform, transition: reducedMotion() ? undefined : `transform ${GLIDE_MS}ms ${EASE}` });
-
-/** A bar from its base to its end, the free end rounded (square at the base). */
-function barPath(x: number, w: number, base: number, end: number, r: number, round: boolean): string {
-  const h = Math.abs(end - base);
-  const rr = round ? Math.min(r, w / 2, h) : 0;
-  if (end <= base) {
-    // grows up
-    return `M${x},${base}V${end + rr}Q${x},${end} ${x + rr},${end}H${x + w - rr}Q${x + w},${end} ${x + w},${end + rr}V${base}Z`;
-  }
-  return `M${x},${base}V${end - rr}Q${x},${end} ${x + rr},${end}H${x + w - rr}Q${x + w},${end} ${x + w},${end - rr}V${base}Z`;
-}
 
 const KIND_NAME: Record<string, () => string> = {
   bar: () => t("extensions-extensionchart.kind_bar"),
@@ -101,7 +87,7 @@ function ShareChart({ item, compact, shares }: { item: UIItem; compact?: boolean
         </div>
         {/* the same numbers as a table, for screen readers */}
         <div className="sr-only">
-          <SeriesTable item={item} />
+          <ChartSeriesTable item={item} />
         </div>
       </div>
     </ChartFrame>
@@ -116,6 +102,7 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
   const stacked = (kind === "bar" || kind === "area") && !!item.stacked && series.length > 1;
   const labels = useMemo(() => (series[0]?.points ?? []).map((p) => p.label), [series]);
   const n = labels.length;
+  const compactWeek = compact === true && kind === "bar" && series.length === 1 && n === 7 && labels.every((label) => /^\d{2}-\d{2}$/.test(label));
   const colors = useMemo(() => seriesColors(series), [series]);
   const candles = candleColors(item.rising);
   const [box, width] = useWidth<HTMLDivElement>();
@@ -127,13 +114,13 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
   // not tweened.
   const values = useMemo(() => series.flatMap((s) => s.points.map((p) => p.value)), [series]);
   const shape = `${kind}${stacked ? "+" : ""}\n${series.map((s) => s.points.length).join(",")}\n${labels.join("\n")}`;
-  // called for every kind, as the chart stays mounted when its kind changes; a candlestick jumps to its new numbers
-  const tween = useTween(values, shape, { jump: kind === "candlestick" ? () => true : undefined });
+  // A compact week redraws with its current counts. Old bars on the new scale can overflow the plot after an undo.
+  const tween = useTween(values, shape, { jump: () => kind === "candlestick" || compactWeek });
   const marks = useMemo(() => {
-    if (!tween || tween.length !== values.length) return series;
+    if (!tween) return series;
     let at = 0;
     return series.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p, value: tween[at++] })) }));
-  }, [series, tween, values]);
+  }, [series, tween]);
 
   const banded = kind === "bar" || kind === "candlestick";
   const volume = kind === "candlestick" && n > 0 && (series[0]?.points ?? []).every((p) => typeof p.volume === "number");
@@ -162,7 +149,10 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
     () => labels.map((_, i) => (banded ? band * (i + 0.5) : n === 1 ? plotW / 2 : pad + (i * (plotW - 2 * pad)) / (n - 1))),
     [labels, banded, band, n, plotW, pad],
   );
-  const shown = useMemo(() => (plotW > 0 ? (compact ? edgeLabels(labels, plotW, FONT) : thinLabels(labels, xs, plotW, FONT)) : []), [compact, labels, xs, plotW]);
+  const shown = useMemo(() => {
+    if (plotW <= 0) return [];
+    return compact && !compactWeek ? edgeLabels(labels, plotW, FONT) : thinLabels(labels, xs, plotW, FONT);
+  }, [compact, compactWeek, labels, xs, plotW]);
 
   // bars: a group's width, each bar at most 24px (compact 16px), 2px apart; a candle at most 12px
   const m = stacked ? 1 : series.length;
@@ -411,13 +401,14 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
 
             {/* labels under the plot: thinned so none overlap; the first and last flush with the edges */}
             {shown.map((i) => {
-              const w = labelWidth(labels[i], FONT);
+              const text = annotationText(labels[i], plotW - 12, FONT);
+              const w = labelWidth(text, FONT);
               const anchor = xs[i] - w / 2 < 0 ? "start" : xs[i] + w / 2 > plotW ? "end" : "middle";
               const tx = anchor === "start" ? 0 : anchor === "end" ? plotW : xs[i];
               const dim = hover !== null && hover !== i;
               return (
                 <text key={i} x={tx} y={full + 13} textAnchor={anchor} fontSize={FONT} fill="var(--ink-3)" opacity={dim ? 0.55 : 1} className="tabular-nums">
-                  {labels[i]}
+                  {text}
                 </text>
               );
             })}
@@ -442,38 +433,9 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
         {width === 0 && <div style={{ height: totalH }} />}
         {hover !== null && width > 0 && (kind === "candlestick" ? <CandleTip item={item} at={hover} x={xs[hover]} plotW={plotW} /> : <Tip item={item} at={hover} x={xs[hover]} plotW={plotW} colors={colors} kind={kind} stacked={stacked} />)}
         {/* the same numbers as a table, for screen readers (in a div: a table grows past sr-only's 1px) */}
-        <div className="sr-only">{kind === "candlestick" ? <CandleTable item={item} /> : <SeriesTable item={item} />}</div>
+        <div className="sr-only">{kind === "candlestick" ? <CandleTable item={item} /> : <ChartSeriesTable item={item} />}</div>
       </div>
     </ChartFrame>
-  );
-}
-
-function SeriesTable({ item }: { item: UIItem }) {
-  const series = item.series ?? [];
-  const labels = (series[0]?.points ?? []).map((p) => p.label);
-  return (
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">{item.title || t("extensions-extensionchart.label")}</th>
-          {series.map((s, k) => (
-            <th key={k} scope="col">
-              {s.name || item.unit || t("extensions-extensionchart.value")}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {labels.map((l, i) => (
-          <tr key={i}>
-            <th scope="row">{l}</th>
-            {series.map((s, k) => (
-              <td key={k}>{s.points[i] ? pointText(s.points[i], item.unit) : ""}</td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
   );
 }
 
@@ -610,7 +572,7 @@ function RoundChart({ item, compact }: { item: UIItem; compact?: boolean }) {
   const hovered = hover !== null ? points[hover] : undefined;
   return (
     <div className={cx(compact ? "px-4 py-2" : "px-4 pt-3 pb-2.5")}>
-      {item.title && <h4 className={cx("mb-1.5 min-w-0 truncate font-medium text-ink-2", compact ? "text-[11.5px]" : "text-[12.5px]")}>{item.title}</h4>}
+      {item.title && <h4 className={cx("mb-1.5 min-w-0 truncate font-medium text-ink-2", compact ? "text-submeta" : "text-tree-row")}>{item.title}</h4>}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
         <div className="relative shrink-0" style={{ width: size, height: size }}>
           <svg
@@ -653,7 +615,7 @@ function RoundChart({ item, compact }: { item: UIItem; compact?: boolean }) {
               {hovered ? (
                 <>
                   <span className="max-w-full truncate text-[10.5px] text-ink-3">{hovered.label}</span>
-                  <span className={cx("max-w-full truncate font-semibold text-ink tabular-nums", compact ? "text-[11.5px]" : "text-[13px]")}>{shareText(parts[hover!].share)}</span>
+                  <span className={cx("max-w-full truncate font-semibold text-ink tabular-nums", compact ? "text-submeta" : "text-meta")}>{shareText(parts[hover!].share)}</span>
                 </>
               ) : (
                 <CenterWords text={item.center ?? ""} compact={compact} />
@@ -667,7 +629,7 @@ function RoundChart({ item, compact }: { item: UIItem; compact?: boolean }) {
               key={i}
               onPointerEnter={() => setHover(i)}
               onPointerLeave={() => setHover(null)}
-              className={cx("flex items-center gap-2 rounded-[6px] px-1 text-[12px] whitespace-nowrap transition-opacity", hover !== null && hover !== i && "opacity-55")}
+              className={cx("flex items-center gap-2 rounded-[6px] px-1 text-label whitespace-nowrap transition-opacity", hover !== null && hover !== i && "opacity-55")}
             >
               <span aria-hidden className="inline-block size-2 shrink-0 rounded-[2px]" style={{ background: colors[i] }} />
               <span className="min-w-0 flex-1 truncate text-ink-2">{p.label}</span>
@@ -677,7 +639,7 @@ function RoundChart({ item, compact }: { item: UIItem; compact?: boolean }) {
           ))}
         </ul>
       </div>
-      {item.detail && <p className={cx("mt-1.5 text-ink-3", compact ? "text-[11px]" : "text-[11.5px]")}>{item.detail}</p>}
+      {item.detail && <p className={cx("mt-1.5 text-ink-3", compact ? "text-[11px]" : "text-submeta")}>{item.detail}</p>}
     </div>
   );
 }
@@ -687,7 +649,7 @@ function CenterWords({ text, compact }: { text: string; compact?: boolean }) {
   const [head, tail] = centerLines(text);
   return (
     <>
-      <span className={cx("max-w-full truncate font-semibold text-ink tabular-nums", compact ? "text-[12px]" : "text-[15px]")}>{head}</span>
+      <span className={cx("max-w-full truncate font-semibold text-ink tabular-nums", compact ? "text-label" : "text-[15px]")}>{head}</span>
       {tail && <span className="max-w-full truncate text-submeta leading-tight text-ink-3">{tail}</span>}
     </>
   );

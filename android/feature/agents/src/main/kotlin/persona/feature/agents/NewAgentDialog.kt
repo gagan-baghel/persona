@@ -34,6 +34,7 @@ import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.PickerTier
 import persona.core.contracts.isTraeCliId
 import persona.core.designsystem.*
+import persona.core.designsystem.R as DesignR
 import persona.core.designsystem.dense
 import persona.feature.chat.UltracodeQuotaLines
 import persona.feature.chat.rememberUltracodeQuota
@@ -561,10 +562,26 @@ private fun LazyListScope.newAgentItems(
             // Nothing of it to pick here: its radio is off and the hub's words say why, in full (they say what to change).
             // How to fix, under them so they keep the row's width at every text size, opens its page in Settings, where
             // "Computers" has the switch (the web's New Agent panel, #8122).
-            JRow(u.title, Modifier.testTag("newAgent.leftOut"),
-                subtitle = listOfNotNull(u.reason.trim().takeIf(String::isNotEmpty), AgentModelPanel.engineId(u.agent).takeUnless { it == PaseoAgent }?.agentLabel())
+            val engine = AgentModelPanel.unavailableAgentType(u.kind, u.agent)
+            val isDirectApi = u.kind.equals(AgentModelPanel.DIRECT_API_ENGINE, ignoreCase = true) ||
+                AgentModelPanel.isDirectApiEngine(engine)
+            val engineLabel = when {
+                isDirectApi -> stringResource(DesignR.string.designsystem_modelpanel_direct_api)
+                engine == PaseoAgent -> null
+                else -> engine.agentLabel()
+            }
+            JRow(
+                u.title,
+                Modifier.testTag("newAgent.leftOut"),
+                subtitle = listOfNotNull(u.reason.trim().takeIf(String::isNotEmpty), engineLabel)
                     .joinToString("\n"),
-                subtitleLines = Int.MAX_VALUE, leading = { JRadio(false, null, enabled = false) }, chevron = false)
+                subtitleLines = Int.MAX_VALUE,
+                titleAccessory = if (isDirectApi) ({
+                    JDirectApiTag()
+                }) else null,
+                leading = { JRadio(false, null, enabled = false) },
+                chevron = false,
+            )
             fix?.let { open ->
                 JTextButton(stringResource(R.string.agents_launcher_help_how), { open(u.name) },
                     Modifier.align(Alignment.End).padding(end = rowPadding), enabled = launcherEditable)
@@ -590,12 +607,25 @@ private fun LazyListScope.newAgentItems(
     // everything where it lists that too, and only the efforts its model lists; never Claude Code's five modes or the
     // choice remembered for them. One with its own approval alone shows no mode, one whose model lists none no effort.
     state.providerModes?.let { listed -> item("provider-options") {
-        val choices = listOf("" to R.string.agents_mode_follow) + permissionModes.filter { (id, _) -> id.isNotEmpty() && id != "default" && id in listed }
-        if (choices.size > 1) {
-            val bypass = state.providerMode == "bypassPermissions"
-            ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.providerMode.takeIf { it in listed }.orEmpty(), choices, launcherEditable, model::providerMode)
-            Text(stringResource(if (bypass) R.string.agents_new_bypass_warning else R.string.agents_new_provider_mode_hint),
-                color = if (bypass) PersonaTheme.palette.cautionText else PersonaTheme.palette.ink2, style = PersonaTheme.type.caption)
+        val resources = agentResources()
+        val rawChoices = listOf("" to R.string.agents_mode_follow) + permissionModes.filter { (id, _) -> id.isNotEmpty() && id != "default" && id in listed }
+        if (rawChoices.size > 1) {
+            val selected = state.providerMode.takeIf { it in listed }.orEmpty()
+            val resolved = state.resolvedDefaultPermissionMode
+            val choices = labeledPermissionChoices(resources, rawChoices, resolved)
+            LabeledChoiceMenu(
+                stringResource(R.string.agents_new_permission_mode),
+                selected,
+                choices,
+                launcherEditable,
+                model::providerMode,
+                modifier = Modifier.testTag("newAgent.permissionMode"),
+            )
+            PermissionModeHintLine(
+                selectedMode = selected,
+                resolvedDefaultMode = resolved,
+                providerFallback = true,
+            )
         }
         val efforts = state.providerEfforts
         if (efforts.isNotEmpty() && !state.isOrchestratorActive) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), launcherEditable, model::providerEffort)
@@ -605,8 +635,22 @@ private fun LazyListScope.newAgentItems(
         if (efforts.isNotEmpty()) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), launcherEditable, model::providerEffort)
     }
     if (state.claudeModes) item("claude-options") {
-        ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.selection.mode, permissionModes, launcherEditable) { model.selection(state.selection.copy(mode = it)) }
-        if (state.selection.mode == "bypassPermissions") Text(stringResource(R.string.agents_new_bypass_warning), color = PersonaTheme.palette.cautionText, style = PersonaTheme.type.caption)
+        val resources = agentResources()
+        val resolved = state.resolvedDefaultPermissionMode
+        val choices = labeledPermissionChoices(resources, permissionModes, resolved)
+        LabeledChoiceMenu(
+            stringResource(R.string.agents_new_permission_mode),
+            state.selection.mode,
+            choices,
+            launcherEditable,
+            { model.selection(state.selection.copy(mode = it)) },
+            modifier = Modifier.testTag("newAgent.permissionMode"),
+        )
+        PermissionModeHintLine(
+            selectedMode = state.selection.mode,
+            resolvedDefaultMode = resolved,
+            providerFallback = false,
+        )
         // Only the levels the model that will run takes; none: it has no effort setting.
         val efforts = state.modelEfforts
         if (!state.isOrchestratorActive) {
@@ -657,7 +701,9 @@ private fun followSummary(res: Resources, state: NewAgentState): String {
     val eff = detail.purpose.effective
     val effIsOrch = state.configuredLauncher?.agentType == "agy" &&
         OrchestratorModelLogic.isOrchestratorModelId(eff.model)
-    val summary = if (effIsOrch) {
+    val separator = res.getString(R.string.agents_new_summary_separator)
+    val notConfigured = res.getString(R.string.agents_new_not_configured)
+    val baseSummary = if (effIsOrch) {
         val orchSummary = OrchestratorModelLogic.formatSummary(
             config = eff.orchestrator,
             models = state.modelList?.models.orEmpty(),
@@ -670,11 +716,19 @@ private fun followSummary(res: Resources, state: NewAgentState): String {
             },
             eff.model?.takeIf { it.isNotBlank() },
             orchSummary,
-        ).joinToString(res.getString(R.string.agents_new_summary_separator))
-            .ifEmpty { res.getString(R.string.agents_new_not_configured) }
+        ).joinToString(separator)
+            .ifEmpty { notConfigured }
     } else {
-        detail.purpose.summaryParts(detail.providers).joinToString(res.getString(R.string.agents_new_summary_separator))
-            .ifEmpty { res.getString(R.string.agents_new_not_configured) }
+        detail.purpose.summaryParts(detail.providers).joinToString(separator)
+            .ifEmpty { notConfigured }
+    }
+    val resolvedMode = state.resolvedDefaultPermissionMode
+    val followingPermissionDefault = (state.claudeModes && state.selection.mode.isEmpty()) ||
+        (state.providerModes != null && state.providerMode.isEmpty())
+    val summary = if (baseSummary != notConfigured && resolvedMode != null && followingPermissionDefault) {
+        baseSummary + separator + resolvedPermissionModeLabel(res, resolvedMode)
+    } else {
+        baseSummary
     }
     val provider = detail.purpose.effective.provider.orEmpty()
     val missing = provider.startsWith("launcher.") && state.launchers.isNotEmpty() && state.configuredLauncher == null
@@ -790,8 +844,10 @@ internal fun String.agentLabel() = when {
 internal fun agentTypeTitle(type: String): String =
     if (type == PaseoAgent) stringResource(R.string.agents_new_type_other) else type.agentLabel()
 
-/** A launcher row's line naming what it runs; none for a Paseo provider ([PaseoAgent]), whose own name says it (#8143). */
-internal fun launcherAgentLine(launcher: AgentLauncher): String? = launcher.agentType.takeUnless { it == PaseoAgent }?.agentLabel()
+/** A launcher row's line naming what it runs; descriptor display name wins, none for a Paseo provider ([PaseoAgent], #8143). */
+internal fun launcherAgentLine(launcher: AgentLauncher): String? =
+    launcher.driver?.displayName?.trim()?.takeIf(String::isNotEmpty)
+        ?: launcher.agentType.takeUnless { it == PaseoAgent }?.agentLabel()
 internal val permissionModes = listOf("" to R.string.agents_mode_follow, "default" to R.string.agents_mode_default,
     "acceptEdits" to R.string.agents_mode_accept_edits, "plan" to R.string.agents_mode_plan, "auto" to R.string.agents_mode_auto,
     "bypassPermissions" to R.string.agents_mode_bypass)
@@ -807,6 +863,93 @@ internal val effortLabelRes: Map<String, Int> = mapOf(
     "max" to R.string.agents_effort_max,
     "ultra" to persona.feature.chat.R.string.chat_modes_effort_ultra,
 )
+
+internal fun resolvedPermissionModeLabel(res: Resources, id: String): String {
+    val resId = permissionModes.firstOrNull { it.first == id }?.second
+    return if (resId != null && resId != 0) res.getString(resId) else id
+}
+
+internal fun resolvedPermissionModeDetail(res: Resources, id: String): String = when (id) {
+    "default" -> res.getString(persona.feature.chat.R.string.chat_modes_default_detail)
+    "acceptEdits" -> res.getString(persona.feature.chat.R.string.chat_modes_accept_edits_detail)
+    "plan" -> res.getString(persona.feature.chat.R.string.chat_modes_plan_detail)
+    "auto" -> res.getString(persona.feature.chat.R.string.chat_modes_auto_detail)
+    "bypassPermissions" -> res.getString(persona.feature.chat.R.string.chat_modes_bypass_detail_running)
+    else -> ""
+}
+
+internal fun labeledPermissionChoices(
+    res: Resources,
+    options: List<Pair<String, Int>>,
+    resolvedDefaultMode: String?,
+): List<Pair<String, String>> = options.map { (id, labelRes) ->
+    val label = when {
+        id.isEmpty() && !resolvedDefaultMode.isNullOrBlank() ->
+            res.getString(R.string.agents_mode_follow_resolved, resolvedPermissionModeLabel(res, resolvedDefaultMode))
+        labelRes != 0 -> res.getString(labelRes)
+        else -> id
+    }
+    id to label
+}
+
+@Composable
+private fun PermissionModeHintLine(
+    selectedMode: String,
+    resolvedDefaultMode: String?,
+    providerFallback: Boolean,
+) {
+    val resources = agentResources()
+    val effectiveMode = selectedMode.ifEmpty { resolvedDefaultMode.orEmpty() }
+    val caution = effectiveMode == "bypassPermissions"
+    val text = when {
+        selectedMode == "bypassPermissions" -> stringResource(R.string.agents_new_bypass_warning)
+        selectedMode.isEmpty() && !resolvedDefaultMode.isNullOrBlank() -> {
+            val modeLabel = resolvedPermissionModeLabel(resources, resolvedDefaultMode)
+            val detail = resolvedPermissionModeDetail(resources, resolvedDefaultMode)
+            if (detail.isNotEmpty()) {
+                stringResource(R.string.agents_new_permission_mode_resolved, modeLabel, detail)
+            } else {
+                modeLabel
+            }
+        }
+        providerFallback -> stringResource(R.string.agents_new_provider_mode_hint)
+        else -> stringResource(R.string.agents_new_permission_mode_hint)
+    }
+    Text(
+        text = text,
+        modifier = Modifier.testTag("newAgent.permissionModeHint"),
+        color = if (caution) PersonaTheme.palette.cautionText else PersonaTheme.palette.ink2,
+        style = PersonaTheme.type.caption,
+    )
+}
+
+@Composable
+private fun LabeledChoiceMenu(
+    title: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val display = options.firstOrNull { it.first == value }?.second ?: value
+    val useSubtitle = display.length > 16
+    JRow(
+        title,
+        modifier = modifier,
+        subtitle = if (useSubtitle) display else null,
+        subtitleLines = 2,
+        value = if (useSubtitle) null else display,
+        enabled = enabled,
+        onClick = { expanded = true },
+    )
+    if (expanded) JActionSheet(
+        options.map { (id, label) -> JAction(label, checked = id == value, onClick = { onSelect(id) }) },
+        { expanded = false },
+        title = title,
+    )
+}
 
 @Composable
 private fun ChoiceMenu(title: String, value: String, options: List<Pair<String, Int>>, enabled: Boolean, onSelect: (String) -> Unit) {

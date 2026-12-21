@@ -25,7 +25,7 @@ func TestSaveStartEvidenceWritesBundle(t *testing.T) {
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		t.Fatalf("bundle dir: %v %v", fi, err)
-	} else if fi.Mode().Perm() != 0o700 {
+	} else if !permIs(fi, 0o700) {
 		t.Fatalf("bundle dir perm = %o, want 0700", fi.Mode().Perm())
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "agent-start-1.sh")); err != nil || string(b) != string(script) {

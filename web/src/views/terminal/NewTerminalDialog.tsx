@@ -32,9 +32,9 @@ export function NewTerminalDialog({ open, onClose, onOpened }: { open: boolean; 
   return <Dialog open={open} onClose={onClose} title={t("terminal-terminalpage.new_terminal")}>
     <div className="space-y-3">
       {busy && <p role="status" className="text-xs text-ink-3">{t("terminal-terminalpage.loading")}</p>}
-      {!choices.length && <p className="text-sm text-ink-2">{t("terminal-terminalpage.none_online")}</p>}
+      {!choices.length && <p className="text-meta text-ink-2">{t("terminal-terminalpage.none_online")}</p>}
       {choices.map(({ machine, spaces, home }) => <section key={machine.id} className="space-y-2">
-        <h2 className="text-sm font-medium text-ink">{machine.name}</h2>
+        <h2 className="text-meta font-medium text-ink">{machine.name}</h2>
         {listing[machine.id]?.error ? <div role="alert" className="text-xs text-red">{listing[machine.id].error} <Button tone="quiet" onClick={() => void refresh()}>{t("sidebar.retry")}</Button></div> : <div className="flex flex-col items-stretch gap-2">
           {spaces.map(space => <Button key={`${space.host}/${space.id}`} disabled={pending} onClick={() => void start(machine.id, { kind: space.host, workspace_id: space.id })}>
             {t("terminal-terminalpage.new_in_space", { name: space.label })}

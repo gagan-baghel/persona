@@ -376,7 +376,7 @@ class PlanCardConversationTest {
     }
 
     @Config(qualifiers = "zh-w400dp-h1200dp-xhdpi")
-    @Test fun simplifiedChinese() = words("zh", "拆成 2 件事，这样开", "开始 2 个任务", "改一下", "不开", "这些目录及子目录以后直接开")
+    @Test fun simplifiedChinese() = words("zh", "拆成 2 件事，这样开", "开始 2 个任务", "改一下", "暂不启动", "这些目录及子目录以后直接开")
 
     @Config(qualifiers = "ja-w400dp-h1200dp-xhdpi")
     @Test fun japanese() = words("ja", "2件に分けて、この内容で開始", "2件のタスクを開始", "編集", "開始しない", "今後このフォルダ以下はすぐに開始")

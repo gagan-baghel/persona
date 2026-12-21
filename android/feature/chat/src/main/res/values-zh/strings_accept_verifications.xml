@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_accept_all_button">全部通过 %1$d</string>
+    <plurals name="chat_accept_all_title">
+        <item quantity="other">通过这 %1$d 项任务？</item>
+    </plurals>
+    <string name="chat_accept_all_message">只会通过已完成、等你验收的任务。需要你拍板的决定、提问和审批仍留在这里，逐项处理。</string>
+    <string name="chat_accept_all_confirm">全部通过</string>
+    <plurals name="chat_accept_all_done">
+        <item quantity="other">已通过 %1$d 项任务</item>
+    </plurals>
+    <string name="chat_accept_all_partial">已通过 %1$d 项 · 还有 %2$d 项需逐项查看</string>
+    <string name="chat_accept_all_active">已通过 %1$d 项 · %2$d 项的 Agent 还在运行，需逐项通过</string>
+    <string name="chat_accept_all_none">未能通过任务 · 还有 %1$d 项需逐项查看</string>
+    <string name="chat_accept_all_unsupported">“全部通过”需要升级 Persona 服务器，当前仍可逐条确认任务。</string>
+    <string name="chat_accept_all_failed">未能通过任务，请重试或逐条确认。</string>
+    <string name="chat_accept_all_dismiss_feedback">关闭提示</string>
+</resources>

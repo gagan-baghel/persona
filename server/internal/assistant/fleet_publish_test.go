@@ -7,19 +7,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
-	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // lineOf is the line the bus writes for an event and its params.
@@ -41,7 +42,7 @@ func TestFleetEventsGoOutAsTheSameLine(t *testing.T) {
 	h := newLineHub(&wire, true)
 	d := newFleetDevs()
 	d.add("mac", `Mac <1> & "two"`)
-	s := New(Options{Hub: h, Logf: func(string, ...any) {}, Devices: d})
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, tell: h.tell}, Logf: func(string, ...any) {}, Devices: d})
 	nasty := []proto.Session{
 		{SessionID: "s1", Agent: "claude", PaneID: "p1", Status: proto.StatusWorking, Cwd: "/code/\xff\xfe bad/\xe2\x82",
 			Title: `<b>fix</b> & "ship" \ it`, LastText: "a\u2028b\u2029c \x00\x1f\x7f </script>"},
@@ -163,22 +164,23 @@ var errLogicalIndexTestRead = errors.New("logical index test read failed")
 type logicalIndexTestStore struct {
 	*fleetMem
 	logicalConversationStore
+	reads    atomic.Int32
 	failNext atomic.Bool
 	fail     atomic.Bool
 }
 
 func (st *logicalIndexTestStore) LogicalConversations(ctx context.Context) ([]db.LogicalConversation, error) {
+	st.reads.Add(1)
 	if st.failNext.Swap(false) || st.fail.Load() {
 		return nil, errLogicalIndexTestRead
 	}
 	return st.logicalConversationStore.LogicalConversations(ctx)
 }
-
 func newLogicalIndexFleet(t *testing.T, apart bool) (*fleetTest, *logicalIndexTestStore) {
 	t.Helper()
 	backend := &logicalExecutionMemStore{convs: []db.LogicalConversation{{
 		MachineID: "mac", SessionID: "logical", Epoch: 2, Revision: 8,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			placeholderSegment("old", 1, "mac", "logical", "claude", "retired"),
 			placeholderSegment("active", 2, "mac", "segment", "claude", "active"),
 		},
@@ -195,7 +197,6 @@ func newLogicalIndexFleet(t *testing.T, apart bool) (*fleetTest, *logicalIndexTe
 	s := New(Options{Hub: f, Store: func() Store { return st }, Devices: d, Logf: func(string, ...any) {}})
 	return &fleetTest{t: t, s: s, d: d, f: f, st: st.fleetMem}, st
 }
-
 func TestFleetLogicalIndexTransientRead(t *testing.T) {
 	for _, mode := range []struct {
 		name  string
@@ -209,7 +210,6 @@ func TestFleetLogicalIndexTransientRead(t *testing.T) {
 			published := ft.lastList("mac")
 			assertLogicalIndexFleetRows(t, published)
 			sent, archived := len(ft.toldOf(assistantwire.EventFleetSessions)), len(ft.toldOf(assistantwire.EventFleetArchived))
-
 			s.logicalChanged()
 			store.failNext.Store(true)
 			sameRowsJSON(t, "publish during failed read", s.publishList("mac"), before)
@@ -217,7 +217,6 @@ func TestFleetLogicalIndexTransientRead(t *testing.T) {
 				t.Fatal("publish did not attempt an index read")
 			}
 			sameRowsJSON(t, "publish after recovery", s.publishList("mac"), before)
-
 			live := s.decoratedInto("mac", nil)
 			assertLogicalIndexFleetRows(t, live)
 			s.logicalChanged()
@@ -236,7 +235,6 @@ func TestFleetLogicalIndexTransientRead(t *testing.T) {
 		})
 	}
 }
-
 func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 	for _, mode := range []struct {
 		name  string
@@ -258,7 +256,6 @@ func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 				assertLogicalIndexFleetRows(t, before)
 				live := s.decoratedInto("mac", nil)
 				sent, archived := len(ft.toldOf(assistantwire.EventFleetSessions)), len(ft.toldOf(assistantwire.EventFleetArchived))
-
 				time.Sleep(fleetinventory.MaxStale) // sleep-ok: advances the synctest clock to the expiry boundary
 				store.fail.Store(true)
 				checkMarks := func(step string) {
@@ -301,7 +298,6 @@ func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 				if n, a := len(ft.toldOf(assistantwire.EventFleetSessions)), len(ft.toldOf(assistantwire.EventFleetArchived)); n != sent || a != archived {
 					t.Fatalf("published an unknown list: sessions %d → %d, archived %d → %d", sent, n, archived, a)
 				}
-
 				store.fail.Store(false)
 				ft.d.setSessions("mac", []proto.Session{
 					{SessionID: "idle", Agent: "claude", Status: proto.StatusWorking},
@@ -333,7 +329,6 @@ func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 		})
 	}
 }
-
 func assertLogicalIndexFleetRows(t *testing.T, rows []proto.Session) {
 	t.Helper()
 	seen := map[string]string{}
@@ -347,7 +342,6 @@ func assertLogicalIndexFleetRows(t *testing.T, rows []proto.Session) {
 		t.Fatalf("want offline, idle and projected logical rows, got %v", seen)
 	}
 }
-
 func TestFleetLogicalIndexRemovedMachine(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		name := "physical"
@@ -396,8 +390,8 @@ func TestFleetLogicalIndexRemovedMachine(t *testing.T) {
 }
 
 type unknownSessionListDevices struct {
-	*fleetDevs
-	unknown atomic.Bool
+	fleetDevs *fleetDevs
+	unknown   atomic.Bool
 }
 
 func (d *unknownSessionListDevices) Sessions(machine string) ([]proto.Session, bool) {
@@ -406,19 +400,18 @@ func (d *unknownSessionListDevices) Sessions(machine string) ([]proto.Session, b
 	}
 	return d.fleetDevs.Sessions(machine)
 }
-
 func (d *unknownSessionListDevices) AppendSessions(dst []proto.Session, machine string) ([]proto.Session, bool) {
 	if d.unknown.Load() {
 		return dst, false
 	}
 	return d.fleetDevs.AppendSessions(dst, machine)
 }
-
 func TestFleetUnknownDeviceSessionList(t *testing.T) {
 	ft := newFleetTest(t)
 	s := ft.s
-	d := &unknownSessionListDevices{fleetDevs: ft.d}
-	s.devs = d
+	d, o := &unknownSessionListDevices{fleetDevs: ft.d}, overDevs(ft.d)
+	o.sessions, o.appendSessions = d.Sessions, d.AppendSessions
+	s.devs = o
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "idle", Agent: "claude", Status: proto.StatusIdle}})
 	before := s.publishList("mac")
 	if len(before) != 1 || before[0].StateSince.IsZero() {
@@ -449,13 +442,12 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 		initial := backend.convs
 		backend.convs = append(slices.Clip(initial), db.LogicalConversation{
 			MachineID: root, SessionID: session, Epoch: 1, Revision: 1,
-			Segments: []conversationlog.Segment{placeholderSegment("root-active", 1, "mac", "root-segment", "claude", "active")},
+			Segments: []logwire.Segment{placeholderSegment("root-active", 1, "mac", "root-segment", "claude", "active")},
 		})
 		s.logicalChanged()
 		if !s.devs.Has(root) || ft.d.Has(root) {
 			t.Fatal("fixture must start with a projected-only root")
 		}
-
 		child := proto.Session{SessionID: "root-segment", ParentSessionID: "idle", Agent: "claude", Status: proto.StatusWorking}
 		child.SetParentMachineID("mac")
 		physical, _ := ft.d.Sessions("mac")
@@ -481,7 +473,6 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 			}
 		}
 		isRoot := func(m fleetMachine) bool { return m.ID == root }
-
 		store.fail.Store(true)
 		s.logicalChanged()
 		checkFold("fresh outage", true)
@@ -505,7 +496,6 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 			t.Fatal("fresh outage: the live fleet round omitted the projected root's row")
 		}
 		synctest.Wait()
-
 		time.Sleep(fleetinventory.MaxStale + time.Millisecond) // sleep-ok: advances the synctest clock past expiry
 		if machines := s.fleetMachines(); len(machines) != 1 || machines[0].ID != "mac" {
 			t.Fatalf("expired outage: want only the physical machine, got %v", machines)
@@ -516,7 +506,6 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 		if len(ft.toldOf(assistantwire.EventFleetSessions)) != sent || rowNamed(ft.lastList(root), session) == nil {
 			t.Fatal("expired outage: publication did not leave the last list at the hub")
 		}
-
 		store.fail.Store(false)
 		checkFold("recovered with root", true)
 		if !slices.ContainsFunc(s.fleetMachines(), isRoot) {
@@ -527,6 +516,175 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 		checkFold("confirmed removal", false)
 		if slices.ContainsFunc(s.fleetMachines(), isRoot) {
 			t.Fatal("fleet enumerated a confirmed-removed root")
+		}
+	})
+}
+func TestFleetListBurstReusesLogicalIndex(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ft, store := newLogicalIndexFleet(t, false)
+		t.Cleanup(func() {
+			if q := ft.s.fleet.q.ch; q != nil {
+				close(q)
+			}
+		})
+		// The first publication also populates the sidebar. Measure subsequent identical lists.
+		ft.s.NodeEvent("mac", "sessions.changed", nil)
+		synctest.Wait()
+		assertLogicalIndexFleetRows(t, ft.lastList("mac"))
+		before := store.reads.Load()
+		for range 5 {
+			ft.s.NodeEvent("mac", "sessions.changed", nil)
+			synctest.Wait()
+		}
+		if n := store.reads.Load() - before; n != 0 {
+			t.Fatalf("unchanged lists forced %d index reads inside the cache window", n)
+		}
+		ft.s.logicalChanged()
+		ft.s.NodeEvent("mac", "sessions.changed", nil)
+		synctest.Wait()
+		if n := store.reads.Load() - before; n != 1 {
+			t.Fatalf("a structural change triggered %d index reads, want 1", n)
+		}
+	})
+}
+func TestFleetLogicalAppendPreservesPrefixAndSource(t *testing.T) {
+	ft, _ := newLogicalIndexFleet(t, false)
+	buf := make([]proto.Session, 1, 8)
+	buf[0].SessionID = "prefix"
+	rows, ok := ft.s.devs.AppendSessions(buf, "mac")
+	if !ok || len(rows) != 4 {
+		t.Fatalf("got %d rows, known=%t", len(rows), ok)
+	}
+	for i, id := range []string{"prefix", "offline", "idle", "logical"} {
+		if rows[i].SessionID != id {
+			t.Fatalf("row %d: got %q, want %q", i, rows[i].SessionID, id)
+		}
+	}
+	rows[1].SessionID = "changed"
+	source, _ := ft.d.Sessions("mac")
+	if source[0].SessionID != "offline" || source[2].SessionID != "segment" {
+		t.Fatal("projection modified the underlying device inventory")
+	}
+}
+
+type slowSpaceStore struct {
+	*logicalSpaceMemStore
+	reads atomic.Int32
+}
+
+func (st *slowSpaceStore) ConversationSpaces(ctx context.Context, ids []string) (map[string]string, error) {
+	st.reads.Add(1)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(1500 * time.Millisecond): // Below the per-read timeout, on the virtual clock.
+	}
+	return st.logicalSpaceMemStore.ConversationSpaces(ctx, ids)
+}
+
+// Offline roots can have a known default space and an unrecorded active segment.
+// Repeated list reads must not serialize one store round trip per missing segment.
+func TestFleetOfflineSpaceBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, st := offlineSpaceFleet()
+		st.spaces["a-part"] = "private"
+		hasPrivate := func(row proto.Session) bool {
+			return row.LogicalPlaceholder && row.SessionID == "a" && row.Space == "private"
+		}
+		start := time.Now()
+		for range 2 {
+			rows, _, ok, err := s.localSessions("mac")
+			if err != nil || !ok || len(rows) != 8 || !slices.ContainsFunc(rows, hasPrivate) {
+				t.Fatalf("expected eight rows including the private placeholder, got %d, ok=%t, err=%v", len(rows), ok, err)
+			}
+		}
+		t.Logf("two full reads: %d space queries in %v", st.reads.Load(), time.Since(start))
+		if n := st.reads.Load(); n > 4 {
+			t.Fatalf("got %d space queries, want at most one per projection and decoration", n)
+		}
+		st.spaceErr = errors.New("unavailable")
+		rows, _, _, err := s.localSessions("mac")
+		if err != nil || !slices.ContainsFunc(rows, hasPrivate) {
+			t.Fatalf("a failed lookup for another root hid a cached private space: %v", err)
+		}
+	})
+}
+func offlineSpaceFleet() (*Service, *slowSpaceStore) {
+	st := &slowSpaceStore{logicalSpaceMemStore: &logicalSpaceMemStore{fleetMem: newFleetMem(), spaces: map[string]string{}}}
+	for _, root := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		st.logical = append(st.logical, db.LogicalConversation{MachineID: "mac", SessionID: root, Epoch: 2, Segments: []logwire.Segment{
+			placeholderSegment(root, 1, "mac", root, "claude", "retired"),
+			placeholderSegment(root+"-part", 2, "mac", root+"-part", "claude", "active"),
+		}})
+		st.spaces[root] = ""
+	}
+	d := newFleetDevs()
+	d.add("mac", "Mac")
+	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Devices: d})
+	return s, st
+}
+
+// Invalidate the in-progress HTTP build during its first slow lookup. The
+// retry must still return the open task within the original request budget.
+func TestFleetOfflineDirectionRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, st := offlineSpaceFleet()
+		s.dtree.after = func(time.Duration, func()) {}
+		if err := s.ensureTodosLoaded(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s.todos.mu.Lock()
+		task := &Todo{ID: "task", Title: "Review", Agents: []TodoAgent{{MachineID: "mac", SessionID: "b"}}}
+		s.todos.todos[task.ID] = task
+		s.todos.indexTodoLocked(task, true)
+		s.todos.mu.Unlock()
+		start := time.Now()
+		time.AfterFunc(time.Second, s.directionTreeSoon)
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/assistant/directions/tree?conversation_homes=1", nil))
+		t.Logf("tree HTTP %d, %d space queries in %v", w.Code, st.reads.Load(), time.Since(start))
+		if w.Code != http.StatusOK || ctx.Err() != nil {
+			t.Fatalf("tree request failed: %d %v", w.Code, ctx.Err())
+		}
+		var tree directionTree
+		if err := json.Unmarshal(w.Body.Bytes(), &tree); err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range append(tree.Directions, tree.Conversations...) {
+			if slices.ContainsFunc(group.Tasks, func(item treeTask) bool { return item.ID == task.ID }) {
+				return
+			}
+		}
+		t.Fatal("tree omitted the open task")
+	})
+}
+func TestFleetOfflineSidebarBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, st := offlineSpaceFleet()
+		st.spaces["a-part"] = "private"
+		delete(st.spaces, "b")
+		ctx := withRequestDevices(t.Context(), Device{ID: "mac"})
+		view := func() []proto.Session {
+			return s.viewConversations(ctx, Settings{MachineID: "mac"}, false, "")
+		}
+		got := view()
+		if len(got) != 6 || slices.ContainsFunc(got, func(row proto.Session) bool {
+			return row.SessionID == "a" || row.SessionID == "b" || row.Space != ""
+		}) {
+			t.Fatalf("default sidebar included a private or unknown space or lost a known row: %d rows", len(got))
+		}
+		if n := st.reads.Load(); n > 2 {
+			t.Fatalf("got %d space queries for one sidebar, want at most one for projection and one for authorization", n)
+		}
+		st.spaces["b-part"] = ""
+		if got := view(); len(got) != 7 {
+			t.Fatalf("newly recorded segment missing: got %d rows", len(got))
+		}
+		st.spaceErr = errors.New("unavailable")
+		if got := view(); len(got) != 0 {
+			t.Fatalf("unresolved spaces must fail closed: got %d rows", len(got))
 		}
 	})
 }

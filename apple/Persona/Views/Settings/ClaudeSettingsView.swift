@@ -43,6 +43,7 @@ enum AgentSettingsKind {
 struct ClaudeSettingsView: View {
     @Environment(AppModel.self) private var model
     var agent: AgentSettingsKind = .claude
+    var initialMachine: MachineRef? = nil
     private let requestScope = AssistantSettingsRequestScope(AppModel.shared)
     /// Selection is local to this page; a saved computer from another assistant must never start a request.
     @State private var machineID = ""
@@ -85,14 +86,18 @@ struct ClaudeSettingsView: View {
             // `.id(ref)` drops the previous computer's rows, input and busy at once; without it Block / Unblock
             // would build a list from the old state and send it to the computer just picked (#9276).
             if agent == .claude, !machineID.isEmpty { ClaudeDirsSection(ref: ref).id(ref) }
-            if agent == .agy, !machineID.isEmpty, let api = requestScope.api(model) {
-                AgySchedulingSection(machine: ref, api: api).id(ref)
+            if agent == .agy, !machineID.isEmpty, requestScope.api(model) != nil {
+                AgyProfilesSection(machine: ref, inSettings: true).id(ref)
             }
         }
         .themedPage()
         .detailTitle(agent.title)
         .onChange(of: onlineMachines, initial: true) { _, available in
             guard !available.contains(where: { $0.ref == ref }) else { return }
+            if machineID.isEmpty, let initialMachine, available.contains(where: { $0.ref == initialMachine }) {
+                machineID = initialMachine.path
+                return
+            }
             machineID = available.first(where: { $0.id == model.hubMachineID })?.ref.path ?? available.first?.ref.path ?? ""
         }
         .overlay { if loading && settings.isEmpty { ProgressView() } }

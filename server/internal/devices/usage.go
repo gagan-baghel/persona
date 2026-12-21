@@ -126,7 +126,17 @@ func (d *Devices) onUsage(machine string, params json.RawMessage, now time.Time)
 		d.logf("[%s] usage: runtime usage requires an additive store", machine)
 		return
 	}
-	if !d.usage.apply(machine, params, now) || store == nil || (len(p.Buckets) == 0 && !p.Full && len(dirs) == 0) {
+	applied, deltas, sessionUsages := d.usage.applyWithSessionDeltas(machine, params, now)
+	if !applied {
+		return
+	}
+	d.recordAgentUsageDeltas(machine, deltas)
+	if d.opts.OnSessionUsage != nil && len(sessionUsages) > 0 {
+		for _, su := range sessionUsages {
+			d.opts.OnSessionUsage(context.Background(), su.machine, su.sessionID, su.agent, su.byModel, su.incremental)
+		}
+	}
+	if store == nil || (len(p.Buckets) == 0 && !p.Full && len(dirs) == 0) {
 		return
 	}
 	w := usageWrite{machine: machine, buckets: make([]proto.UsageBucket, len(p.Buckets)), add: p.Add, dirs: dirs}

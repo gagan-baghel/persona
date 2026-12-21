@@ -25,13 +25,13 @@ import (
 func a2aVirtualClock(s *Service, start time.Time) (*time.Time, *sync.Mutex) {
 	now := start
 	var mu sync.Mutex
-	s.a2aWakes.mu.Lock()
-	s.a2aWakes.nowFn = func() time.Time {
+	s.a2aWakes.Mu.Lock()
+	s.a2aWakes.NowFn = func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
 		return now
 	}
-	s.a2aWakes.mu.Unlock()
+	s.a2aWakes.Mu.Unlock()
 	return &now, &mu
 }
 
@@ -180,13 +180,7 @@ func TestA2AWakeDoesNotInterruptActiveOwnerTurn(t *testing.T) {
 func TestA2AWakeCoalescingMergesConcurrentAndBurstWakes(t *testing.T) {
 	t.Run("in-flight wake coalesces a second task targeting the same offline assistant", func(t *testing.T) {
 		s, baseHub, st, cfg, caller, target := a2aAssistantWakeFixture(t)
-		bh := &blockingA2AHub{
-			a2aTestHub: baseHub,
-			entered:    make(chan struct{}),
-			release:    make(chan struct{}),
-			blockOn:    1,
-		}
-		s.hub = bh
+		baseHub.entered, baseHub.release, baseHub.blockOn = make(chan struct{}), make(chan struct{}), 1
 		ctx := t.Context()
 
 		// Task 1: new request from caller to idle-released target.
@@ -208,7 +202,7 @@ func TestA2AWakeCoalescingMergesConcurrentAndBurstWakes(t *testing.T) {
 				SourceSession: target.Session,
 				State:         a2aComplete,
 			},
-			a2aBody: a2aBody{
+			TaskBody: a2aBody{
 				Wake: true,
 				Events: []a2aEvent{
 					{Seq: 1, ID: "ret-req-1", Kind: "message", Text: "Earlier task.", State: a2aSubmitted, Delivery: a2aDelivered, At: time.Now().UTC()},
@@ -216,7 +210,7 @@ func TestA2AWakeCoalescingMergesConcurrentAndBurstWakes(t *testing.T) {
 				},
 			},
 		}
-		t2.Body, _ = json.Marshal(t2.a2aBody)
+		t2.Body, _ = json.Marshal(t2.TaskBody)
 		if _, err := st.A2ACreate(ctx, t2.A2ARow); err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +219,7 @@ func TestA2AWakeCoalescingMergesConcurrentAndBurstWakes(t *testing.T) {
 			t.Fatal(err)
 		}
 		select {
-		case <-bh.entered:
+		case <-baseHub.entered:
 		case <-time.After(3 * time.Second):
 			t.Fatal("first wake did not reach node")
 		}
@@ -233,7 +227,7 @@ func TestA2AWakeCoalescingMergesConcurrentAndBurstWakes(t *testing.T) {
 		if got2.Events[1].Delivery != a2aQueued || got2.Events[1].DeliveryReason != a2aWakeCoalescedWaitingReason || len(baseHub.sentCalls()) != 0 {
 			t.Fatalf("second concurrent wake was not coalesced: calls=%d ev=%+v", len(baseHub.sentCalls()), got2.Events[1])
 		}
-		close(bh.release)
+		close(baseHub.release)
 		waitFor(t, "first wake completes", func() bool {
 			cur, err := decodeA2A(st.A2AGet(ctx, t1.ID))
 			return err == nil && cur != nil && cur.State == a2aWorking && len(baseHub.sentCalls()) == 1
@@ -253,11 +247,7 @@ func TestA2AWakeCoalescingMergesConcurrentAndBurstWakes(t *testing.T) {
 		}
 	})
 	t.Run("burst window coalesces repeated offline wake attempts and FIFO queues second request", func(t *testing.T) {
-		database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(database.Close)
+		database := managerDB(t)
 		f := newFakeHub()
 		h := &a2aTestHub{fakeHub: f}
 		cfg := assistantwire.A2AConfig{Machines: []string{"mac", "box"}, PublicURL: "https://persona.example.com"}
@@ -283,7 +273,7 @@ func TestA2AWakeCoalescingMergesConcurrentAndBurstWakes(t *testing.T) {
 		h.sessions["box"] = append(h.sessions["box"], proto.Session{SessionID: caller2.Session, Status: proto.StatusWorking, Agent: "codex"})
 		h.mu.Unlock()
 		t2, err := s.a2aStart(ctx, st, cfg, a2aSessionCaller(caller2), target, "burst-2", "", "Second burst request.", false, nil)
-		if err != nil || t2.State != a2aQueued || !strings.Contains(t2.view().WaitingReason, "FIFO") || !strings.Contains(t2.view().WaitingReason, "wake") {
+		if err != nil || t2.State != a2aQueued || !strings.Contains(t2.View().WaitingReason, "FIFO") || !strings.Contains(t2.View().WaitingReason, "wake") {
 			t.Fatalf("second task = %+v err=%v", t2, err)
 		}
 		advanceClock(now, mu, 5*time.Second)
@@ -333,8 +323,8 @@ func TestA2AWakeFrequencyCapRefusesWithTruthfulReason(t *testing.T) {
 	h.mu.Unlock()
 	beforeCalls := len(h.sentCalls())
 	liveTask = processMemA2A(t, s, st, cfg, liveTask.ID)
-	if len(h.sentCalls()) != beforeCalls || liveTask.Events[0].Delivery != a2aQueued || !strings.Contains(liveTask.view().WaitingReason, "wake rate limit") {
-		t.Fatalf("delivery did not suppress wake or report rate limit: calls=%d->%d view=%+v", beforeCalls, len(h.sentCalls()), liveTask.view())
+	if len(h.sentCalls()) != beforeCalls || liveTask.Events[0].Delivery != a2aQueued || !strings.Contains(liveTask.View().WaitingReason, "wake rate limit") {
+		t.Fatalf("delivery did not suppress wake or report rate limit: calls=%d->%d view=%+v", beforeCalls, len(h.sentCalls()), liveTask.View())
 	}
 	advanceClock(now, mu, a2aWakeRateWindow+time.Second)
 	if err := s.a2aProcess(ctx, st, cfg, liveTask); err != nil {
@@ -345,9 +335,9 @@ func TestA2AWakeFrequencyCapRefusesWithTruthfulReason(t *testing.T) {
 		s, h, st, cfg, caller, _ := a2aAssistantWakeFixture(t)
 		now, mu := a2aVirtualClock(s, time.Date(2026, 12, 2, 11, 30, 0, 0, time.UTC))
 		ctx := t.Context()
-		oldSenderMax := a2aWakeSenderMax
-		a2aWakeSenderMax = 2
-		t.Cleanup(func() { a2aWakeSenderMax = oldSenderMax })
+		oldSenderMax := s.a2aWakes.SenderMax
+		s.a2aWakes.SenderMax = 2
+		t.Cleanup(func() { s.a2aWakes.SenderMax = oldSenderMax })
 		h.mu.Lock()
 		h.sessions["mac"] = []proto.Session{
 			{SessionID: "asst-1", Assistant: true, Status: proto.StatusOffline, Agent: "claude"},
@@ -609,7 +599,7 @@ func TestA2ATruthfulReasonsWhenUnableToWake(t *testing.T) {
 		h.sessions[target.Machine][0].Capabilities = &proto.SessionCapabilities{Send: true, StopCause: proto.StopUser}
 		h.mu.Unlock()
 		stoppedTask, err := s.a2aStart(ctx, st, cfg, caller, target, "stopped-asst-1", "", "Do not wake.", false, nil)
-		if err != nil || !strings.Contains(stoppedTask.view().WaitingReason, "stopped and cannot be woken automatically") {
+		if err != nil || !strings.Contains(stoppedTask.View().WaitingReason, "stopped and cannot be woken automatically") {
 			t.Fatalf("user-stopped assistant = %+v (%v)", stoppedTask, err)
 		}
 		stoppedTask = processMemA2A(t, s, st, cfg, stoppedTask.ID)
@@ -635,7 +625,7 @@ func TestA2ATruthfulReasonsWhenUnableToWake(t *testing.T) {
 		h.mu.Unlock()
 		beforeCalls := len(h.sentCalls())
 		peerTask, err := s.a2aStart(ctx, st, cfg, caller, peer, "peer-off-1", "", "Do not wake non-assistant.", false, nil)
-		if err != nil || !strings.Contains(peerTask.view().WaitingReason, "only wake idle-released assistant conversations") {
+		if err != nil || !strings.Contains(peerTask.View().WaitingReason, "only wake idle-released assistant conversations") {
 			t.Fatalf("non-assistant offline = %+v (%v)", peerTask, err)
 		}
 		peerTask = processMemA2A(t, s, st, cfg, peerTask.ID)
@@ -752,9 +742,9 @@ func TestA2AUrgentPriorityInterruptAndQueueAlert(t *testing.T) {
 	}
 
 	// 4. A receipt that lands first discards the still-pending alert.
-	stale := &a2aTask{a2aBody: a2aBody{QueueAlertSeq: 2, Events: []a2aEvent{
+	stale := &a2aTask{TaskBody: a2aBody{QueueAlertSeq: 2, Events: []a2aEvent{
 		{Seq: 1, Kind: "message", Delivery: a2aDelivered}, {Seq: 2, Kind: "progress", Delivery: a2aQueued}}}}
-	stale.discardStaleQueueAlert()
+	stale.DiscardStaleQueueAlert()
 	if stale.Events[1].Delivery != a2aDiscarded {
 		t.Fatalf("stale alert delivery = %q, want discarded", stale.Events[1].Delivery)
 	}
@@ -806,35 +796,6 @@ func TestA2AUrgentPriorityInterruptAndQueueAlert(t *testing.T) {
 	if load(urg.ID); !urg.PreemptedAt.Equal(at) {
 		t.Fatalf("preemption repeated: %v -> %v", at, urg.PreemptedAt)
 	}
-}
-
-type blockingA2AHub struct {
-	*a2aTestHub
-	mu      sync.Mutex
-	entered chan struct{}
-	release chan struct{}
-	blockOn int
-}
-
-func (h *blockingA2AHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
-	if call.Method == "session.a2a.send" {
-		h.mu.Lock()
-		shouldBlock := h.blockOn > 0
-		if shouldBlock {
-			h.blockOn--
-		}
-		entered, release := h.entered, h.release
-		h.mu.Unlock()
-		if shouldBlock {
-			close(entered)
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-	}
-	return h.a2aTestHub.DeviceCall(ctx, call)
 }
 
 func mustA2A(t *testing.T, ctx context.Context, st a2aStore, id string) *a2aTask {
@@ -910,13 +871,13 @@ func TestA2AFailedWakeCooldownPreservesTruthfulReason(t *testing.T) {
 		a2aMust(t, s.a2aProcess(ctx, st, cfg, tk))
 		waitFor(t, "failed wake records stopped waiting reason and clears in-flight", func() bool {
 			cur, err := decodeA2A(st.A2AGet(ctx, tk.ID))
-			return err == nil && cur != nil && cur.Events[0].Delivery == a2aQueued && !s.a2aWakes.isInFlight(target)
+			return err == nil && cur != nil && cur.Events[0].Delivery == a2aQueued && !s.a2aWakes.IsInFlight(target)
 		})
 		cur := mustA2A(t, ctx, st, tk.ID)
 		if cur.Events[0].DeliveryReason != a2aAssistantStoppedWaitingReason {
 			t.Fatalf("initial failure reason = %q, want %q", cur.Events[0].DeliveryReason, a2aAssistantStoppedWaitingReason)
 		}
-		if s.a2aWakes.isCoalesced(target, s.a2aWakes.clock()) {
+		if s.a2aWakes.IsCoalesced(target, s.a2aWakes.Clock()) {
 			t.Fatal("failed wake left target marked as coalesced/in-progress")
 		}
 		// Simulate a2aLoop waking immediately on s.a2aSignal() inside the cooldown window:
@@ -932,7 +893,7 @@ func TestA2AFailedWakeCooldownPreservesTruthfulReason(t *testing.T) {
 		// A new request planned during the cooldown must also see the truthful failure reason.
 		probe := a2aTask{A2ARow: db.A2ARow{Owner: caller.Owner, TargetMachine: target.Machine, TargetSession: target.Session}}
 		sess := s.a2aDecorated(h.sessions[target.Machine][0])
-		planned, _, err := s.a2aPlanDelivery(ctx, &probe, sess, s.a2aWakes.clock())
+		planned, _, err := s.a2aPlanDelivery(ctx, &probe, sess, s.a2aWakes.Clock())
 		if err != nil {
 			t.Fatalf("a2aPlanDelivery: %v", err)
 		}
@@ -1000,7 +961,7 @@ func TestA2AFailedWakeCooldownPreservesTruthfulReason(t *testing.T) {
 		if len(h.sentCalls()) != 0 {
 			t.Fatalf("aborted save sent %d wake calls, want 0", len(h.sentCalls()))
 		}
-		if s.a2aWakes.isCoalesced(target, s.a2aWakes.clock()) {
+		if s.a2aWakes.IsCoalesced(target, s.a2aWakes.Clock()) {
 			t.Fatal("aborted save left target marked coalesced")
 		}
 		// Reloading and processing immediately (without advancing the clock) must launch the wake right away.

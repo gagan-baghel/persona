@@ -40,7 +40,7 @@ export interface ChatActions {
   /** "Rewind to here" (#2436, #18238) on a message of yours: set for any rewind-capable Agent or Assistant chat.
    *  `block` holds a block reason code (or localized string) and is read only while a menu opens or on click, so state
    *  changes never re-render every message's actions. */
-  rewind?: { block: LiveValue<string>; code?: boolean; editInPlace?: boolean; assistant?: boolean; run: RewindRun };
+  rewind?: { block: LiveValue<string>; code?: boolean; editInPlace?: boolean; assistant?: boolean; run: RewindRun; checkpointFork?: (turn: number) => void };
   /** In-place bubble editor controller (#18238): set on rewind-capable chats on the active branch. */
   inPlaceEdit?: {
     targetId?: string;

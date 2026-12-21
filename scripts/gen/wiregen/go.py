@@ -77,7 +77,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
             qualified = f"{packages[d.external][1]}.{t.ref}"
         if d.kind in ("enum", "id", "text"):
             return ("*" if pointer else "") + qualified
-        if d.kind == "opaque":
+        if d.kind == "opaque" or (d.kind == "any" and any(member.kind == "null" for member in d.json_types)):
             return t.ref
         return ("*" if optional else "") + qualified
 
@@ -85,7 +85,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         return legacy_type_ref(f.legacy_type) if f.legacy_type else f.type
 
     def go_name(f: Field) -> str:
-        return f.go_field_name or go_field(f.name)
+        return f.go_field_name or f.go_name or go_field(f.name)
 
     def field_line(f: Field, force_optional: bool = False) -> list[str]:
         optional = force_optional or not f.required
@@ -586,7 +586,8 @@ def gofmt(src: str) -> str:
     exe = shutil.which("gofmt")
     if not exe:
         raise SchemaError("gofmt is not on PATH: the Go output is gofmt's")
-    r = subprocess.run([exe], input=src, capture_output=True, text=True)
+    # Bytes both ways: a text pipe would hand gofmt CRLF on Windows and decode in the locale's code page.
+    r = subprocess.run([exe], input=src.encode("utf-8"), capture_output=True)
     if r.returncode != 0:
-        raise SchemaError("gofmt: " + r.stderr.strip())
-    return r.stdout
+        raise SchemaError("gofmt: " + r.stderr.decode("utf-8", "replace").strip())
+    return r.stdout.decode("utf-8")

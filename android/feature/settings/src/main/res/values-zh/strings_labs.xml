@@ -8,7 +8,7 @@
     <string name="settings_labs_device_scope_caption">仅对本设备生效，随时关闭即可恢复。</string>
     <string name="settings_labs_terminal_native_vt_title">实验性终端渲染</string>
     <string name="settings_labs_terminal_native_vt_subtitle">默认关闭。开启后，本设备会以新的方式渲染实时终端输出。下次终端刷新整个画面或重新打开终端时生效。随时关闭即可恢复标准渲染。</string>
-    <string name="settings_labs_timeline_highlights_title">对话时间轴区分重要轮次</string>
+    <string name="settings_labs_timeline_highlights_title">在对话时间轴上标出重要回复</string>
     <string name="settings_labs_timeline_highlights_subtitle">默认关闭。在对话时间轴上突出显示待确认、出错、已收藏、确认点与成果交付轮次；随时关闭即可恢复，不影响对话历史。</string>
     <string name="settings_labs_agents_highlights_title">Agents 推荐视图（Highlights）</string>
     <string name="settings_labs_agents_highlights_subtitle">默认关闭。在 Agent 列表首位增加「推荐」视图，按需要你、近期活跃、置顶与进行中工作排序；随时关闭即可隐藏，会话完整保留。</string>

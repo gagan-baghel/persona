@@ -60,6 +60,8 @@ func (nn *nativeNode) set(answer func(method string) (any, error)) {
 	nn.mu.Unlock()
 }
 
+func (s *Service) loadNativeArchives(c context.Context) error { return s.nativeArchives().LoadBook(c) }
+
 func archiveNative(t *testing.T, s *Service, sid string, archived bool) *proto.NativeArchive {
 	t.Helper()
 	w := archiveRequest(s, "mac", sid, roleFull, archived)
@@ -247,7 +249,7 @@ func TestNativeArchiveLegacyPendingLearnsPermanentRefusal(t *testing.T) {
 		legacy := map[string]json.RawMessage{
 			runtimeListID("mac", sid): json.RawMessage(`{"machine_id":"mac","session_id":"codex-session","archived":true,"state":"pending","error":"ambiguous session","at":"1999-12-31T00:00:00Z","tries":12}`),
 		}
-		if err := ft.st.PutSetting(t.Context(), agentNativeArchivesKey, legacy); err != nil {
+		if err := ft.st.PutSetting(t.Context(), ft.s.nativeArchives().RecordsSettingKey(), legacy); err != nil {
 			t.Fatal(err)
 		}
 		if err := ft.s.loadNativeArchives(t.Context()); err != nil {
@@ -453,11 +455,9 @@ func TestNativeArchiveDoneMarksSessionRead(t *testing.T) {
 	nn := playNativeNode(ft, "mac")
 	nn.set(func(string) (any, error) { return map[string]any{"native": "done", "already": true}, nil })
 	key := runtimeListID("mac", "codex-native")
-	ft.s.agentNative.mu.Lock()
-	ft.s.agentNative.loaded = true
-	ft.s.agentNative.records = map[string]agentNativeArchive{key: {MachineID: "mac", SessionID: "codex-native", Archived: true, State: nativeArchivePending, wish: 1}}
-	ft.s.agentNative.mu.Unlock()
-	if ft.s.nativeArchiveOnce(context.Background(), key) {
+	na := ft.s.nativeArchives()
+	na.LoadOnePendingArchive(key, "mac", "codex-native")
+	if na.TryOnce(context.Background(), key) {
 		t.Fatal("unexpected retry after native done")
 	}
 	seenTimes, err := ft.st.SeenTimes(context.Background())

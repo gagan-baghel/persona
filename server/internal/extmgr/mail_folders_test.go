@@ -16,6 +16,11 @@ import (
 
 type inboxOnlyMail struct{ Mail }
 
+func (inboxOnlyMail) BindRun(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+	bound, cancel := context.WithCancel(ctx)
+	return bound, cancel, true
+}
+
 func (inboxOnlyMail) IntakeMailboxes(context.Context, string) ([]string, error) {
 	return []string{"INBOX"}, nil
 }
@@ -72,7 +77,7 @@ func TestInboxAndArchiveReadMailFolders(t *testing.T) {
 		page.Folders[0].Messages[0].Mailbox != "GitHub" {
 		t.Errorf("incorrect original and additional pages: %s", raw)
 	}
-	c := mailConnector{h: h}
+	c := mailFixture{h: h}
 	batches, cursor, more, err := c.Changes(ctx, "", 20)
 	if err != nil || more || len(batches) != 2 {
 		t.Fatalf("archive got %d messages, more %v, error %v", len(batches), more, err)
@@ -96,7 +101,7 @@ func TestMailFolderArchiveRecovery(t *testing.T) {
 	inbox.msgs = []mailwire.MailSummary{receiptMail("acc", 1, now, "inbox")}
 	github.msgs = []mailwire.MailSummary{receiptMail("acc", 1, now, "first build")}
 	m := &folderMail{pagedMail: inbox, boxes: map[string]*pagedMail{"INBOX": inbox, "GitHub": github}}
-	c := mailConnector{h: &Manager{mail: m}}
+	c := mailFixture{h: &Manager{mail: m}}
 	e := &kb.Engine{Store: openMailStore(t, t.TempDir())}
 	first, cursor := receiptChanges(t, c, "", 2)
 	retry, _ := receiptChanges(t, c, "", 2)

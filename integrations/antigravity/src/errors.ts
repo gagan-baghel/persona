@@ -8,6 +8,12 @@ const VERIFICATION_REQUIRED_TEXT_RE = /^(?:⚠\uFE0F?\s*)?Verification Required\
 const CANCELLED_STATUSES = ["CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED"] as const;
 const AUTH_REQUIRED_RE = /\bauth(?:entication)?[ _-]required\b/i;
 const CAPACITY_UNAVAILABLE_RE = /\b(?:no capacity(?:\s+available)?|at capacity|capacity\s+(?:is\s+)?(?:temporarily\s+)?unavailable)\b/i;
+// Antigravity's mediaresolve pre-request inline media budget error (24 MiB / 25,165,824 B hard limit across mixed
+// video/image/media history). Non-transient: retries and in-place /compact context summarization hit the same limit.
+const INLINE_MEDIA_BUDGET_RE =
+  /mediaresolve:[^\n]*(?:inline media budget exceeded|request media exceeds limit)|request inline media budget exceeded|request media exceeds limit\s+\d+/i;
+const STREAMED_INLINE_MEDIA_BUDGET_RE =
+  /^(?:⚠\uFE0F?\s+)?((?:(?:pre-invocation hook:[^\n]*:\s*)?resolving message\[\d+\]\s+media:\s*)?mediaresolve:[^\n]*(?:inline media budget exceeded|request media exceeds limit)[^\n]*)$/i;
 // The model service's bare HTTP 400: its whole generic message and nothing that names a cause (no ErrorInfo reason, no
 // BadRequest field violation, no other words). Seen ending a turn that planned tool calls none of which ran; the same
 // conversation usually goes on when asked again, so it is not the user's to fix like a 400 that names its cause.
@@ -16,7 +22,12 @@ const BARE_INVALID_ARGUMENT_RE = /^(?:INVALID_ARGUMENT \(code 400\): )?Request c
 export interface TurnErrorInfo {
   turn_error: string;
   turn_error_kind?: "usage_limit" | "transient" | "user";
-  turn_error_code?: "rate_limited" | "runtime_step_desync" | "capacity_unavailable" | "upstream_invalid_argument";
+  turn_error_code?:
+    | "rate_limited"
+    | "runtime_step_desync"
+    | "capacity_unavailable"
+    | "upstream_invalid_argument"
+    | "media_budget_exceeded";
   turn_error_resets_at?: string;
 }
 
@@ -81,12 +92,59 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function acpResourceError(error: { code?: unknown; message?: unknown; data?: unknown }) {
+  const data = isObjectRecord(error.data) ? error.data : undefined;
+  const nested = isObjectRecord(data?.error) ? data.error : undefined;
+  const tokens = [error.code, data?.code, data?.reason, data?.status, nested?.code, nested?.reason, nested?.status]
+    .map(value => typeof value === "string" ? value.toLowerCase() : value);
+  const message = typeof error.message === "string" ? error.message.trim() : "";
+  // These are agy's own handle lookup failures, returned before it accepts a prompt.
+  // A mention in arbitrary provider text or nested request data does not have that meaning.
+  const missing = /^session[ _-]not[ _-]found(?:\. load it with session\/load)?\.?$/i.test(message);
+  const invalid = /^invalid[ _-]session\.?$/i.test(message);
+  const unreadable = /^failed to read session ([\da-f-]{36}); retry, or load it with session\/load\.?$/i.exec(message);
+  const sessionId = unreadable?.[1];
+  const lookupRefusal = missing || invalid || !!unreadable;
+  const resourceError = tokens.includes("model_not_found") || /\bmodel[ _-]not[ _-]found\b/i.test(message) ? "model_not_found"
+    : tokens.includes("session_not_found") || missing || unreadable ? "session_not_found"
+    : tokens.includes("invalid_session") || invalid ? "invalid_session"
+    : tokens.includes("not_found") || tokens.includes(404) || /\b404\b/.test(message) ? "not_found"
+    : "unknown";
+  // Any conflicting delivery evidence takes precedence over the legacy lookup messages.
+  const delivery = [data?.delivered, nested?.delivered].filter(value => value !== undefined);
+  const rejectedBeforeDispatch = delivery.length ? delivery.every(value => value === "none") : lookupRefusal;
+  return { resourceError, rejectedBeforeDispatch, sessionId };
+}
+
+function acpModelId(result: { models?: { currentModelId?: string }; configOptions?: unknown }) {
+  const model = Array.isArray(result.configOptions)
+    ? result.configOptions.find(option => option?.category === "model" || option?.id === "model")?.currentValue
+    : undefined;
+  return typeof model === "string" ? model : result.models?.currentModelId;
+}
+
+function acpErrorLog(stage: string, error: { code?: unknown; message?: unknown; data?: unknown }, model: unknown, notExecuted: boolean) {
+  return JSON.stringify({
+    event: "agy_acp_error",
+    stage,
+    // Model IDs and catalog names only. Never serialize upstream error text, data or request parameters.
+    model: typeof model === "string" && /^[a-z0-9][a-z0-9 ._()+/-]{0,95}$/i.test(model) ? model : null,
+    resource_error: acpResourceError(error).resourceError,
+    rpc_code: Number.isSafeInteger(error.code) ? error.code : null,
+    not_executed: notExecuted,
+  });
+}
+
 function isInterruptedErrorText(text: unknown): boolean {
   return typeof text === "string" && INTERRUPTED_ERROR_RE.test(text.trim());
 }
 
 function isInterruptedErrorStep(step: { type?: unknown; error?: unknown; content?: unknown } | null | undefined): boolean {
   return step?.type === "ERROR_MESSAGE" && isInterruptedErrorText(step.error || step.content);
+}
+
+function isInlineMediaBudgetError(text: unknown): boolean {
+  return typeof text === "string" && INLINE_MEDIA_BUDGET_RE.test(text);
 }
 
 // bareInvalidArgument: the words are the service's generic 400 and nothing more. Any detail that names a cause (a
@@ -111,6 +169,11 @@ function applyHttpErrorClassification(
   details: readonly ErrorDetailEntry[] = [],
   providerMessage?: unknown,
 ): void {
+  if (isInlineMediaBudgetError(out.turn_error)) {
+    out.turn_error_kind = "user";
+    out.turn_error_code = "media_budget_exceeded";
+    return;
+  }
   if (errorCode === 400 && !out.turn_error_kind && !out.turn_error_code && bareInvalidArgument(out.turn_error, details, providerMessage)) {
     out.turn_error_kind = "transient";
     out.turn_error_code = "upstream_invalid_argument";
@@ -151,7 +214,8 @@ function nativeErrorStep(
   const err = step.errorMessage?.error;
   if (!err) return null;
   const specificFallback = [err.shortError, err.modelErrorMessage].find(
-    (candidate): candidate is string => typeof candidate === "string" && Boolean(candidate.trim()),
+    (candidate): candidate is string =>
+      typeof candidate === "string" && Boolean(candidate.trim()) && !GENERIC_AGENT_ERROR_RE.test(candidate.trim()),
   );
   let message = err.userErrorMessage || err.modelErrorMessage || err.shortError;
   if (typeof message === "string" && GENERIC_AGENT_ERROR_RE.test(message.trim()) && specificFallback) {
@@ -203,6 +267,12 @@ function nativeErrorStep(
 
 function streamedErrorInfo(text: unknown): TurnErrorInfo | null {
   const trimmed = typeof text === "string" ? text.trim() : "";
+  // The warning prefix distinguishes a terminal signal from quoted prose.
+  // With no native cause, do not guess that it is safe to replay the input.
+  const warning = /^⚠\uFE0F?\s+([^\n]+)$/.exec(trimmed)?.[1];
+  if (warning && GENERIC_AGENT_ERROR_RE.test(warning)) {
+    return { turn_error: warning, turn_error_kind: "user" };
+  }
   const match = trimmed ? STREAMED_ERROR_RE.exec(trimmed) : null;
   if (match?.[1]) {
     const turnError: TurnErrorInfo = { turn_error: match[1] };
@@ -214,6 +284,14 @@ function streamedErrorInfo(text: unknown): TurnErrorInfo | null {
     return {
       turn_error: verifyMatch[1].trim(),
       turn_error_kind: "user",
+    };
+  }
+  const mediaMatch = trimmed ? STREAMED_INLINE_MEDIA_BUDGET_RE.exec(trimmed) : null;
+  if (mediaMatch?.[1]) {
+    return {
+      turn_error: mediaMatch[1].trim(),
+      turn_error_kind: "user",
+      turn_error_code: "media_budget_exceeded",
     };
   }
   return null;
@@ -260,7 +338,11 @@ function nativeAuthError(reason: AuthRecoveryReason): NativeAuthError {
 
 export {
   STEP_DESYNC_RE as STEP_DESYNC,
+  acpErrorLog,
+  acpModelId,
+  acpResourceError,
   isAuthenticationRequired,
+  isInlineMediaBudgetError,
   isInterruptedErrorStep,
   isInterruptedErrorText,
   nativeAuthError,

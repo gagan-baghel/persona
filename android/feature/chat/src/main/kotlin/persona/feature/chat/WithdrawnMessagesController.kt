@@ -200,7 +200,7 @@ internal class OwnSendStore(
 
     private fun saveAsync(appContext: Context, state: PersistedOwnSendsState) {
         ioScope.launch {
-            runCatching {
+            val _ = runCatching {
                 val encoded = JsonCodec.encodeToString(state)
                 appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()

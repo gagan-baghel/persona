@@ -1,19 +1,32 @@
 package persona.feature.files
 
+import persona.core.contracts.GitReview
+import persona.core.contracts.GitReviewFile
+import persona.core.contracts.GitReviewScopeKind
+import persona.core.contracts.GitReviewTargetSpec
 import persona.core.contracts.api.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import persona.core.hub.HubFailure
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
 enum class FilesPane { Files, Git }
 
@@ -51,6 +64,16 @@ sealed interface FileSelection {
         val mime: String?,
         val revision: String,
     ) : FileSelection
+    /** Session line-level code review page (`GET …/git/review`). */
+    data class Review(val initialScope: GitReviewScopeKind = GitReviewScopeKind.UNCOMMITTED) : FileSelection
+    /** Branch list, switch, and branch creation page (`GET …/git/branches`, `POST …/git/switch`). */
+    data object Branches : FileSelection
+    /** Stash creation and management page (`POST …/git/stash`). */
+    data object Stashes : FileSelection
+    /** Current branch pull request details, checks, threads, and merge page (`GET …/git/pr`, `POST …/git/pr/merge`). */
+    data object PullRequest : FileSelection
+    /** Create pull request page for the current pushed branch (`POST …/git/pr`). */
+    data object CreatePullRequest : FileSelection
 }
 
 /** UI state of an open archive tree, retained across single-entry previews so Back preserves expansion, filter, and scroll. */
@@ -108,6 +131,32 @@ data class FilesState(
     /** Open archive tree state when the active [FileSelection.File] is inspected via `file_archive`. */
     val archive: ArchiveBrowserState? = null,
     val previewError: String? = null,
+    /** Folder browser back/forward history (#5827). */
+    val backStack: List<String> = emptyList(),
+    val forwardStack: List<String> = emptyList(),
+    /** Entry name temporarily highlighted after Show in Files or Go to real location. */
+    val highlightedName: String? = null,
+    /** Active Find-by-name state under [here]. */
+    val findState: FileFindState = FileFindState.Idle,
+    /** Key of an in-flight Git write operation (prevents duplicate submissions). */
+    val gitWriteBusy: String? = null,
+    /** Last Git write refusal shown in a dialog with conflict files and git output. */
+    val gitWriteRefusal: GitWriteRefusal? = null,
+    /** Loaded local and remote branches for the Branches page. */
+    val branches: SessionGitBranches? = null,
+    val branchesLoading: Boolean = false,
+    val branchesError: String? = null,
+    /** Loaded stash entries for the Stashes page. */
+    val stashes: List<SessionGitStashEntry>? = null,
+    val stashesLoading: Boolean = false,
+    val stashesError: String? = null,
+    /** Current branch's pull request state (`GET …/git/pr`). */
+    val prAnswer: SessionGitPullRequestAnswer? = null,
+    val prLoading: Boolean = false,
+    val prError: String? = null,
+    val prErrorCode: SessionGitWriteErrorCode? = null,
+    /** Session line-level code review state (`GET …/git/review`). */
+    val reviewState: ReviewDraftState = ReviewDraftState(),
 ) {
     val selection: FileSelection? get() = stack.lastOrNull()
     /** The browser is in a folder below its top: back goes up a level before it leaves. */
@@ -115,6 +164,8 @@ data class FilesState(
     val crumbs: List<Pair<String, String>> get() = FilesPaths.crumbs(root, here)
     /** The folder above the browser's, if any: the ⋯ menu's "Parent folder", which may go above the session's folder. */
     val parent: String? get() = FilesPaths.parent(here)
+    val canGoBack: Boolean get() = backStack.isNotEmpty()
+    val canGoForward: Boolean get() = forwardStack.isNotEmpty()
 }
 
 /** Owned by the session pane; leaving it cancels its coroutine scope. */
@@ -131,6 +182,20 @@ class FilesController(
     private val connection: StateFlow<ConnectionState>? = null,
     /** Background dispatcher for building and filtering large archive trees off the main thread. */
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** IO dispatcher for spooling unknown-length upload streams off the main thread. */
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Polling interval for `GET …/files/operations/{oid}` during long remote copy/zip calls. */
+    private val operationPollIntervalMs: Long = 250L,
+    /** Debounce before scoring a Find-by-name query. */
+    private val findDebounceMs: Long = 120L,
+    /** Message shown when an older node lacks `GET …/fs/find`. */
+    private val findUnsupported: () -> String = { "find unsupported" },
+    /** Active session identifier used for `turn` and `session` code-review scopes. */
+    val sessionId: String = "",
+    /** Classifies Git write/PR failures (including 403, old-hub 404/405/501, and 409 conflict files). */
+    private val parseRefusal: (Throwable) -> GitWriteRefusal = { error ->
+        GitWriteRefusal(GitWriteRefusalKind.OTHER, detail = describe(error))
+    },
 ) {
     private val mutable = MutableStateFlow(FilesState(root = cwd, here = cwd))
     val state = mutable.asStateFlow()
@@ -138,12 +203,25 @@ class FilesController(
     private var gitJob: Job? = null
     private var previewJob: Job? = null
     private var archiveFilterJob: Job? = null
+    private var findJob: Job? = null
+    private var highlightJob: Job? = null
     private var moreJob: Job? = null
+    private var gitWriteJob: Job? = null
+    private var branchesJob: Job? = null
+    private var prJob: Job? = null
+    private var reviewJob: Job? = null
     private var watcher: Job? = null
     private var directoryGeneration = 0
     private var gitGeneration = 0
     private var previewGeneration = 0
     private var archiveFilterGeneration = 0
+    private var findGeneration = 0
+    private var branchesGeneration = 0
+    private var prGeneration = 0
+    private var reviewGeneration = 0
+    private var lastPrFingerprint: String? = null
+    private data class CachedFindIndex(val entries: List<FileFindHit>, val truncated: Boolean, val cachedAtMs: Long)
+    private val findIndexes = LinkedHashMap<String, CachedFindIndex>()
     /** Folders already listed: going back up shows them at once while they refresh. */
     private val listings = LinkedHashMap<String, SessionDirectory>()
     /** Files shown lately: back to a page under the one on top (a README under the file it links) shows it at once. */
@@ -231,7 +309,85 @@ class FilesController(
     }
 
     /** Into a folder: below the top it extends the breadcrumb; anywhere else it becomes the top. */
-    fun open(path: String) = browse(path, top = !FilesPaths.isWithin(path, state.value.root))
+    fun open(path: String) = navigateTo(path)
+
+    /** Navigates to [path], recording the previous folder on the browser back stack and clearing forward history. */
+    fun navigateTo(path: String) {
+        val target = path.trim()
+        if (target.isEmpty()) return
+        val current = state.value.here
+        val same = current.isNotEmpty() && FilesPaths.normalize(current) == FilesPaths.normalize(target)
+        if (!same && current.isNotEmpty()) {
+            mutable.update {
+                val updatedBack = (it.backStack + current).takeLast(FilesNavPaths.HISTORY_LIMIT)
+                it.copy(backStack = updatedBack, forwardStack = emptyList(), findState = FileFindState.Idle)
+            }
+        } else {
+            mutable.update { it.copy(findState = FileFindState.Idle) }
+        }
+        findJob?.cancel()
+        browse(target, top = !FilesPaths.isWithin(target, state.value.root))
+    }
+
+    /** Browser Back across visited folders (#5827). */
+    fun goBack() {
+        val now = state.value
+        val previous = now.backStack.lastOrNull() ?: return
+        findJob?.cancel()
+        mutable.update {
+            it.copy(
+                backStack = it.backStack.dropLast(1),
+                forwardStack = (it.forwardStack + it.here).takeLast(FilesNavPaths.HISTORY_LIMIT),
+                findState = FileFindState.Idle,
+            )
+        }
+        browse(previous, top = !FilesPaths.isWithin(previous, now.root))
+    }
+
+    /** Browser Forward across visited folders (#5827). */
+    fun goForward() {
+        val now = state.value
+        val next = now.forwardStack.lastOrNull() ?: return
+        findJob?.cancel()
+        mutable.update {
+            it.copy(
+                backStack = (it.backStack + it.here).takeLast(FilesNavPaths.HISTORY_LIMIT),
+                forwardStack = it.forwardStack.dropLast(1),
+                findState = FileFindState.Idle,
+            )
+        }
+        browse(next, top = !FilesPaths.isWithin(next, now.root))
+    }
+
+    /** Jumps to [home] (or `~` when unknown) in the browser history. */
+    fun goHome(home: String?) {
+        val target = home?.trim()?.takeIf { it.isNotEmpty() } ?: "~"
+        navigateTo(target)
+    }
+
+    /**
+     * Reveals [targetPath] in the file browser (#5826, #5827): closes any open preview, opens a folder directly or
+     * opens a file's parent folder and temporarily highlights its row.
+     */
+    fun showInFiles(targetPath: String, isDir: Boolean = false) {
+        val clean = targetPath.trim()
+        if (clean.isEmpty()) return
+        if (isDir) {
+            highlightJob?.cancel()
+            mutable.update { it.copy(highlightedName = null) }
+            navigateTo(clean)
+            return
+        }
+        val folder = FilesPaths.parent(clean) ?: "/"
+        val entryName = FilesPaths.name(clean)
+        highlightJob?.cancel()
+        navigateTo(folder)
+        mutable.update { it.copy(highlightedName = entryName) }
+        highlightJob = scope.launch {
+            delay(2_500L)
+            mutable.update { if (it.highlightedName == entryName) it.copy(highlightedName = null) else it }
+        }
+    }
 
     private fun browse(path: String, top: Boolean) {
         mutable.update {
@@ -243,11 +399,11 @@ class FilesController(
         directory(path)
     }
 
-    /** One level up: the breadcrumb's top moves up too when the browser is already there (as far as the root). */
+    /** One level up: records current folder in back history and moves the breadcrumb's top up as needed. */
     fun up() {
         val now = state.value
         val parent = now.parent ?: return
-        if (now.belowRoot) directory(parent) else browse(parent, top = true)
+        navigateTo(parent)
     }
 
     fun refreshGit() {
@@ -259,8 +415,11 @@ class FilesController(
         gitJob = scope.launch {
             try {
                 val result = api.status(machineId, cwd)
-                if (generation == gitGeneration) mutable.update {
-                    it.copy(git = result, gitLoading = false, older = emptyList(), noMore = result.commits.size < 30)
+                if (generation == gitGeneration) {
+                    mutable.update {
+                        it.copy(git = result, gitLoading = false, older = emptyList(), noMore = result.commits.size < 30)
+                    }
+                    maybeRefreshPullRequest(result)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
@@ -304,9 +463,12 @@ class FilesController(
         gitJob = scope.launch {
             try {
                 val result = api.pull(machineId, cwd)
-                if (generation == gitGeneration) mutable.update {
-                    it.copy(pulling = false, pullMessage = pulled(result.updated), git = result.status, gitError = false,
-                        older = emptyList(), moreError = false, noMore = result.status.commits.size < 30)
+                if (generation == gitGeneration) {
+                    mutable.update {
+                        it.copy(pulling = false, pullMessage = pulled(result.updated), git = result.status, gitError = false,
+                            older = emptyList(), moreError = false, noMore = result.status.commits.size < 30)
+                    }
+                    maybeRefreshPullRequest(result.status)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -509,6 +671,26 @@ class FilesController(
             )
         }
         if (top == null || kept != null || keptArchive != null || top is FileSelection.ArchiveEntry) return
+        when (top) {
+            is FileSelection.Review -> {
+                loadReview(scope = top.initialScope)
+                return
+            }
+            FileSelection.Branches -> {
+                loadBranches()
+                return
+            }
+            FileSelection.Stashes -> {
+                loadStashes()
+                return
+            }
+            FileSelection.PullRequest -> {
+                if (state.value.prAnswer == null && !state.value.prLoading) loadPullRequest(force = true)
+                return
+            }
+            FileSelection.CreatePullRequest -> return
+            else -> Unit
+        }
         val gitRoot = state.value.git?.root ?: cwd
         previewJob = scope.launch {
             try {
@@ -597,8 +779,105 @@ class FilesController(
     /** Whether this machine's hub offers folder creation (`file_mkdir`). */
     val createsFolders: Boolean get() = api.createsFolders(machineId)
 
+    /** Whether this machine's hub offers directory file uploads (`upload_dir`). */
+    val uploadsFiles: Boolean get() = api.uploadsFiles(machineId)
+
     /** Whether this machine's hub offers text file creation and inline writes (`file_write`). */
     val writesTextFiles: Boolean get() = api.writesTextFiles(machineId)
+
+    /** Whether this machine's hub offers file copy and duplicate (`file_copy`). */
+    val copiesFiles: Boolean get() = api.copiesFiles(machineId)
+
+    /** Whether this machine's hub offers ZIP compression and multi-item/folder ZIP download (`file_zip`). */
+    val zipsFiles: Boolean get() = api.zipsFiles(machineId)
+
+    /** Whether this machine's hub supports `stat?detail=1` (`file_info`). */
+    val readsFileInfo: Boolean get() = api.readsFileInfo(machineId)
+
+    /** Whether this machine's hub supports `files/chmod` (`file_chmod`). */
+    val changesPermissions: Boolean get() = api.changesPermissions(machineId)
+
+    /** Reads detailed metadata (`GET …/stat?detail=1`) for [path]. */
+    suspend fun fileInfo(path: String): SessionPathStat = api.fileInfo(machineId, cwd, path)
+
+    /** Updates Unix permission bits (`POST …/files/chmod`) for [path] and refreshes the folder listing. */
+    suspend fun chmod(path: String, mode: Int): SessionFileChmodResult {
+        val updated = api.chmod(machineId, cwd, path, mode)
+        listings.clear()
+        directory()
+        return updated
+    }
+
+    /** Clears active Find-by-name search state and cancels any in-flight search job. */
+    fun clearFind() {
+        findJob?.cancel()
+        findJob = null
+        findGeneration++
+        mutable.update { it.copy(findState = FileFindState.Idle) }
+    }
+
+    /**
+     * Searches by name under the shown folder via `GET …/fs/find`, caching the folder's index for 60 s
+     * and debouncing rapid typing while cancelling any superseded search.
+     */
+    fun find(query: String, forceRefresh: Boolean = false) {
+        findJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            findGeneration++
+            mutable.update { it.copy(findState = FileFindState.Idle) }
+            return
+        }
+        val rootDir = state.value.directory?.path?.ifBlank { state.value.here } ?: state.value.here
+        val generation = ++findGeneration
+        findJob = scope.launch {
+            val nowMs = System.currentTimeMillis()
+            var cached = if (forceRefresh) null else findIndexes[rootDir]?.takeIf { nowMs - it.cachedAtMs <= FIND_CACHE_TTL_MS }
+            if (cached == null) {
+                if (state.value.findState !is FileFindState.Ready) {
+                    mutable.update { it.copy(findState = FileFindState.Loading) }
+                }
+                val fetched = try {
+                    api.findFiles(machineId, rootDir)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (generation == findGeneration) {
+                        val message = if (isFindUnsupported(error)) findUnsupported() else describe(error)
+                        mutable.update { it.copy(findState = FileFindState.Failed(message)) }
+                    }
+                    return@launch
+                }
+                val indexed = withContext(computeDispatcher) { FileFindEngine.entries(fetched.files) }
+                if (generation != findGeneration) return@launch
+                cached = CachedFindIndex(indexed, fetched.truncated, System.currentTimeMillis())
+                findIndexes[rootDir] = cached
+                if (findIndexes.size > FIND_CACHE_MAX_DIRS) {
+                    findIndexes.keys.firstOrNull { it != rootDir }?.let(findIndexes::remove)
+                }
+            }
+            if (findDebounceMs > 0L) delay(findDebounceMs)
+            if (generation != findGeneration) return@launch
+            val hits = withContext(computeDispatcher) { FileFindEngine.search(cached.entries, trimmed) }
+            if (generation != findGeneration) return@launch
+            mutable.update { it.copy(findState = FileFindState.Ready(rootDir, hits, cached.truncated)) }
+        }
+    }
+
+    private fun isFindUnsupported(error: Throwable): Boolean {
+        if (error is UnsupportedOperationException) return true
+        val failure = (error as? HubFailure) ?: generateSequence(error) { it.cause }.take(8).filterIsInstance<HubFailure>().firstOrNull()
+        val status = failure?.status
+        return status == 404 || status == 405 || failure?.message?.contains("unknown method", ignoreCase = true) == true
+    }
+
+    /** Creates a temporary node ZIP archive for download (`POST …/files/zip` without `dir`). */
+    suspend fun createDownloadZip(paths: List<String>, name: String, operationId: String): SessionZippedFile =
+        api.zip(machineId, cwd, paths, name = name, directory = null, operationId = operationId)
+
+    /** Polls progress for a running remote copy or zip operation (`GET …/files/operations/{oid}`). */
+    suspend fun fileOperation(operationId: String): SessionFileOperation =
+        api.fileOperation(machineId, operationId)
 
     /** Creates folder [name] inside [directory] (`files/mkdir`) and refreshes the listing. */
     suspend fun createFolder(directory: String, name: String): String {
@@ -675,32 +954,66 @@ class FilesController(
     private val mutableMove = MutableStateFlow<FileMove?>(null)
     internal val moveStatus = mutableMove.asStateFlow()
 
+    private val mutableRemoteOperation = MutableStateFlow<RemoteFileOperationProgress?>(null)
+    internal val remoteOperation = mutableRemoteOperation.asStateFlow()
+
+    private val mutableCopyConflict = MutableStateFlow<CopyConflictState?>(null)
+    internal val copyConflict = mutableCopyConflict.asStateFlow()
+
+    private val mutableUploadProgress = MutableStateFlow<FileUploadProgress?>(null)
+    internal val uploadProgress = mutableUploadProgress.asStateFlow()
+
+    private val mutableUploadConflict = MutableStateFlow<UploadConflictState?>(null)
+    internal val uploadConflict = mutableUploadConflict.asStateFlow()
+
+    private var remoteOperationJob: Job? = null
+    private var remotePollJob: Job? = null
+    private var uploadJob: Job? = null
+    private var uploadConflictAnswer: CompletableDeferred<UploadConflictAnswer>? = null
+    private val uploadSeq = AtomicLong(0L)
+
     /** The picker browses on the same machine without changing the folder behind it. */
     internal fun destinationBrowser(scope: CoroutineScope) = FilesController(api, machineId, cwd, scope, describe)
 
-    internal fun move(source: MoveSource, directory: String, report: (FileEdit) -> Unit) {
-        if (!editsFiles || mutableMove.value != null || !source.canMoveInto(directory)) return
-        sendMove(source, directory, null, report)
+    internal fun move(source: MoveSource, directory: String, report: (FileEdit) -> Unit) =
+        move(listOf(source), directory, report)
+
+    internal fun move(sources: List<MoveSource>, directory: String, report: (FileEdit) -> Unit) {
+        val request = MoveOrCopyRequest(sources, copying = false)
+        if (!editsFiles || mutableMove.value != null || !request.canLandIn(directory)) return
+        sendMove(sources, directory, null, report)
     }
 
     internal fun answerMove(conflict: FileMove.Conflict, policy: SessionMoveConflictPolicy?, report: (FileEdit) -> Unit) {
         if (mutableMove.value !== conflict) return
         if (policy == null) mutableMove.value = null
-        else sendMove(conflict.source, conflict.directory, policy, report)
+        else sendMove(conflict.sources, conflict.directory, policy, report)
     }
 
-    private fun sendMove(source: MoveSource, directory: String, policy: SessionMoveConflictPolicy?, report: (FileEdit) -> Unit) {
+    private fun sendMove(
+        sources: List<MoveSource>,
+        directory: String,
+        policy: SessionMoveConflictPolicy?,
+        report: (FileEdit) -> Unit,
+    ) {
         mutableMove.value = FileMove.Pending
         edits.launch {
             val moved = try {
-                api.move(machineId, cwd, source.path, directory, policy)
+                if (sources.size == 1) {
+                    listOf(api.move(machineId, cwd, sources.first().path, directory, policy))
+                } else {
+                    api.move(machineId, cwd, sources.map { it.path }, directory, policy)
+                }
             } catch (cancelled: CancellationException) {
                 mutableMove.value = null
                 throw cancelled
             } catch (error: Exception) {
-                val refusal = editRefusal(error, FilesPaths.name(source.path))
-                if (policy == null && HubFailure.from(error).status == 409 && refusal is EditRefusal.Exists) {
-                    mutableMove.value = FileMove.Conflict(source, directory, refusal.name)
+                val fallback = FilesPaths.name(sources.first().path)
+                val refusal = editRefusal(error, fallback)
+                val isExists = error is SessionFileExistsException ||
+                    (HubFailure.from(error).status == 409 && refusal is EditRefusal.Exists)
+                if (policy == null && isExists && refusal is EditRefusal.Exists) {
+                    mutableMove.value = FileMove.Conflict(sources, directory, refusal.name)
                 } else {
                     mutableMove.value = null
                     report(FileEdit.Failed(refusal))
@@ -714,7 +1027,559 @@ class FilesController(
             directory()
             refreshGit()
             mutableMove.value = null
-            report(FileEdit.Moved(FilesPaths.name(moved.to), FilesPaths.name(directory)))
+            val firstName = moved.firstOrNull()?.let { FilesPaths.name(it.to) } ?: FilesPaths.name(sources.first().path)
+            report(FileEdit.Moved(firstName, FilesPaths.name(directory), count = moved.size.coerceAtLeast(1)))
+        }
+    }
+
+    /** Copies [sources] into [directory] with conflict resolution and cancellable progress polling. */
+    internal fun copy(
+        sources: List<MoveSource>,
+        directory: String,
+        label: String,
+        report: (FileEdit) -> Unit,
+    ) {
+        val request = MoveOrCopyRequest(sources, copying = true)
+        if (!copiesFiles || mutableRemoteOperation.value != null || !request.canLandIn(directory)) return
+        sendCopy(
+            sources = sources,
+            remainingPaths = request.paths,
+            directory = directory,
+            policy = null,
+            skippedCount = 0,
+            label = label,
+            report = report,
+        )
+    }
+
+    /** Answers a `409 exists` collision returned by [copy]. Each retry uses a fresh `operation_id`. */
+    internal fun answerCopyConflict(
+        conflict: CopyConflictState,
+        choice: CopyConflictChoice,
+        label: String,
+        report: (FileEdit) -> Unit,
+    ) {
+        if (mutableCopyConflict.value !== conflict) return
+        mutableCopyConflict.value = null
+        when (choice) {
+            CopyConflictChoice.Cancel -> Unit
+            CopyConflictChoice.KeepBoth -> sendCopy(
+                sources = conflict.sources,
+                remainingPaths = conflict.remainingPaths,
+                directory = conflict.directory,
+                policy = SessionMoveConflictPolicy.KeepBoth,
+                skippedCount = conflict.skippedCount,
+                label = label,
+                report = report,
+            )
+            CopyConflictChoice.Replace -> sendCopy(
+                sources = conflict.sources,
+                remainingPaths = conflict.remainingPaths,
+                directory = conflict.directory,
+                policy = SessionMoveConflictPolicy.Replace,
+                skippedCount = conflict.skippedCount,
+                label = label,
+                report = report,
+            )
+            CopyConflictChoice.Skip -> {
+                val exactRemoved = conflict.remainingPaths.filterNot { FilesPaths.name(it) == conflict.name }
+                val remaining = when {
+                    exactRemoved.size < conflict.remainingPaths.size -> exactRemoved
+                    else -> {
+                        val foldRemoved = conflict.remainingPaths.filterNot {
+                            FilesPaths.name(it).equals(conflict.name, ignoreCase = true)
+                        }
+                        if (foldRemoved.size < conflict.remainingPaths.size) foldRemoved
+                        else conflict.remainingPaths.drop(1)
+                    }
+                }
+                val newlySkipped = (conflict.remainingPaths.size - remaining.size).coerceAtLeast(1)
+                val totalSkipped = conflict.skippedCount + newlySkipped
+                if (remaining.isEmpty()) {
+                    report(FileEdit.SkippedAll)
+                } else {
+                    sendCopy(
+                        sources = conflict.sources,
+                        remainingPaths = remaining,
+                        directory = conflict.directory,
+                        policy = null,
+                        skippedCount = totalSkipped,
+                        label = label,
+                        report = report,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun sendCopy(
+        sources: List<MoveSource>,
+        remainingPaths: List<String>,
+        directory: String,
+        policy: SessionMoveConflictPolicy?,
+        skippedCount: Int,
+        label: String,
+        report: (FileEdit) -> Unit,
+    ) {
+        val operationId = UUID.randomUUID().toString()
+        launchRemoteOperation(
+            operationId = operationId,
+            kind = RemoteFileOperationKind.Copy,
+            label = label,
+            work = {
+                api.copy(machineId, cwd, remainingPaths, directory, conflict = policy, operationId = operationId)
+            },
+            onSuccess = { copied ->
+                listings.clear()
+                directory()
+                refreshGit()
+                val firstName = copied.firstOrNull()?.let { FilesPaths.name(it.to) }
+                    ?: FilesPaths.name(remainingPaths.first())
+                report(
+                    FileEdit.Copied(
+                        name = firstName,
+                        folder = FilesPaths.name(directory),
+                        count = copied.size.coerceAtLeast(1),
+                        skipped = skippedCount,
+                    ),
+                )
+            },
+            onError = { error ->
+                val fallback = FilesPaths.name(remainingPaths.first())
+                val refusal = editRefusal(error, fallback)
+                val isExists = error is SessionFileExistsException ||
+                    (HubFailure.from(error).status == 409 && refusal is EditRefusal.Exists)
+                if (policy == null && isExists && refusal is EditRefusal.Exists) {
+                    mutableCopyConflict.value = CopyConflictState(
+                        sources = sources,
+                        remainingPaths = remainingPaths,
+                        directory = directory,
+                        name = refusal.name,
+                        skippedCount = skippedCount,
+                    )
+                } else {
+                    report(FileEdit.Failed(refusal))
+                }
+            },
+        )
+    }
+
+    /** Duplicates [paths] inside their parent folder (`POST …/files/copy` with `conflict = "keep"`). */
+    internal fun duplicate(paths: List<String>, label: String, report: (FileEdit) -> Unit) {
+        if (!copiesFiles || paths.isEmpty() || mutableRemoteOperation.value != null) return
+        val targetDir = FilesPaths.parent(paths.first()) ?: state.value.here
+        val operationId = UUID.randomUUID().toString()
+        launchRemoteOperation(
+            operationId = operationId,
+            kind = RemoteFileOperationKind.Duplicate,
+            label = label,
+            work = {
+                api.copy(
+                    machineId = machineId,
+                    cwd = cwd,
+                    paths = paths,
+                    directory = targetDir,
+                    conflict = SessionMoveConflictPolicy.KeepBoth,
+                    operationId = operationId,
+                )
+            },
+            onSuccess = { copied ->
+                listings.clear()
+                directory()
+                refreshGit()
+                val firstName = copied.firstOrNull()?.let { FilesPaths.name(it.to) } ?: FilesPaths.name(paths.first())
+                report(FileEdit.Duplicated(firstName, count = copied.size.coerceAtLeast(1)))
+            },
+            onError = { error ->
+                report(FileEdit.Failed(editRefusal(error, FilesPaths.name(paths.first()))))
+            },
+        )
+    }
+
+    /** Compresses [paths] into a `.zip` archive inside [directory] (`POST …/files/zip`). */
+    internal fun compress(
+        paths: List<String>,
+        directory: String,
+        archiveName: String,
+        label: String,
+        report: (FileEdit) -> Unit,
+    ) {
+        if (!zipsFiles || paths.isEmpty() || mutableRemoteOperation.value != null) return
+        val wantedName = FilesPaths.ensureZipExtension(archiveName)
+        val operationId = UUID.randomUUID().toString()
+        launchRemoteOperation(
+            operationId = operationId,
+            kind = RemoteFileOperationKind.Compress,
+            label = label,
+            work = {
+                api.zip(
+                    machineId = machineId,
+                    cwd = cwd,
+                    paths = paths,
+                    name = wantedName,
+                    directory = directory,
+                    operationId = operationId,
+                )
+            },
+            onSuccess = { zipped ->
+                listings.clear()
+                directory()
+                refreshGit()
+                report(FileEdit.Compressed(zipped.name.ifBlank { wantedName }))
+            },
+            onError = { error ->
+                report(FileEdit.Failed(editRefusal(error, wantedName)))
+            },
+        )
+    }
+
+    /** Cancels an active copy, duplicate, or compress operation, propagating HTTP cancellation to the node. */
+    internal fun cancelRemoteOperation(report: ((FileEdit) -> Unit)? = null) {
+        val hadActive = remoteOperationJob != null || mutableRemoteOperation.value != null
+        remotePollJob?.cancel()
+        remotePollJob = null
+        remoteOperationJob?.cancel()
+        remoteOperationJob = null
+        mutableRemoteOperation.value = null
+        mutableCopyConflict.value = null
+        if (hadActive) {
+            report?.invoke(FileEdit.OperationCancelled)
+        }
+    }
+
+    /**
+     * Streams [sources] sequentially into [directory] (`POST …/files?dest=dir`), updating [uploadProgress]
+     * and prompting via [uploadConflict] on `409 exists` with optional apply-to-remaining batch memory.
+     */
+    internal fun uploadFiles(
+        directory: String,
+        sources: List<LocalUploadSource>,
+        cacheDir: File? = null,
+        report: (FileEdit) -> Unit,
+    ) {
+        if (!uploadsFiles || sources.isEmpty() || mutableUploadProgress.value != null ||
+            mutableRemoteOperation.value != null || mutableMove.value != null
+        ) return
+        val mine = uploadSeq.incrementAndGet()
+        uploadJob?.cancel()
+        uploadConflictAnswer?.cancel()
+        uploadConflictAnswer = null
+        mutableUploadConflict.value = null
+        val totalFiles = sources.size
+        val first = sources.first()
+        mutableUploadProgress.value = FileUploadProgress(
+            directory = directory,
+            fileName = first.name,
+            uploadedBytes = 0L,
+            totalBytes = first.size.coerceAtLeast(0L),
+            currentIndex = 1,
+            totalFiles = totalFiles,
+        )
+        val job = scope.launch {
+            var uploadedCount = 0
+            var lastUploadedName = ""
+            var skippedCount = 0
+            var failedCount = 0
+            var firstFailure: EditRefusal? = null
+            var rememberedChoice: UploadConflictChoice? = null
+            var batchCancelled = false
+            try {
+                for ((index, source) in sources.withIndex()) {
+                    coroutineContext.ensureActive()
+                    if (uploadSeq.get() != mine) throw CancellationException("Upload superseded")
+                    val itemIndex = index + 1
+                    val remainingAfter = totalFiles - itemIndex
+                    if (uploadSeq.get() == mine) {
+                        mutableUploadProgress.value = FileUploadProgress(
+                            directory = directory,
+                            fileName = source.name,
+                            uploadedBytes = 0L,
+                            totalBytes = source.size.coerceAtLeast(0L),
+                            currentIndex = itemIndex,
+                            totalFiles = totalFiles,
+                        )
+                    }
+                    var spooledTemp: File? = null
+                    try {
+                        val effectiveSize: Long
+                        val effectiveOpen: () -> InputStream
+                        if (source.size >= 0L) {
+                            if (source.size > MAX_DIR_UPLOAD_BYTES) {
+                                failedCount++
+                                if (firstFailure == null) firstFailure = EditRefusal.UploadTooLarge(source.name)
+                                continue
+                            }
+                            effectiveSize = source.size
+                            effectiveOpen = source.openInput
+                        } else {
+                            val temp = withContext(ioDispatcher) { spoolUploadSource(source, cacheDir) }
+                            spooledTemp = temp
+                            effectiveSize = temp.length()
+                            effectiveOpen = { temp.inputStream() }
+                            if (uploadSeq.get() == mine) {
+                                mutableUploadProgress.update { current ->
+                                    if (current != null && current.currentIndex == itemIndex) {
+                                        current.copy(totalBytes = effectiveSize)
+                                    } else current
+                                }
+                            }
+                        }
+
+                        var policy: SessionMoveConflictPolicy? = when (rememberedChoice) {
+                            UploadConflictChoice.Replace -> SessionMoveConflictPolicy.Replace
+                            UploadConflictChoice.KeepBoth -> SessionMoveConflictPolicy.KeepBoth
+                            else -> null
+                        }
+                        var finishedItem = false
+                        while (!finishedItem) {
+                            coroutineContext.ensureActive()
+                            if (uploadSeq.get() != mine) throw CancellationException("Upload superseded")
+                            try {
+                                val uploaded = api.upload(
+                                    machineId = machineId,
+                                    cwd = cwd,
+                                    directory = directory,
+                                    name = source.name,
+                                    contentLength = effectiveSize,
+                                    openInput = effectiveOpen,
+                                    conflict = policy,
+                                    onProgress = { sent, total ->
+                                        if (uploadSeq.get() == mine) {
+                                            mutableUploadProgress.update { current ->
+                                                if (uploadSeq.get() == mine && current != null && current.currentIndex == itemIndex) {
+                                                    current.copy(
+                                                        uploadedBytes = sent.coerceAtLeast(0L),
+                                                        totalBytes = if (total > 0L) total else current.totalBytes,
+                                                        waitingConflict = false,
+                                                    )
+                                                } else current
+                                            }
+                                        }
+                                    },
+                                )
+                                uploadedCount++
+                                lastUploadedName = uploaded.name.ifBlank { FilesPaths.name(uploaded.path).ifBlank { source.name } }
+                                finishedItem = true
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                val refusal = editRefusal(error, source.name)
+                                val isExists = error is SessionFileExistsException ||
+                                    (HubFailure.from(error).status == 409 && refusal is EditRefusal.Exists)
+                                if (policy == null && isExists && refusal is EditRefusal.Exists) {
+                                    if (rememberedChoice == UploadConflictChoice.Skip) {
+                                        skippedCount++
+                                        finishedItem = true
+                                    } else {
+                                        val conflictName = refusal.name.ifBlank { source.name }
+                                        if (uploadSeq.get() == mine) {
+                                            mutableUploadProgress.update { current -> current?.copy(waitingConflict = true) }
+                                        }
+                                        val answer = awaitUploadConflict(
+                                            mine = mine,
+                                            conflict = UploadConflictState(
+                                                fileName = conflictName,
+                                                directory = directory,
+                                                remainingCount = remainingAfter,
+                                            ),
+                                        )
+                                        when (answer.choice) {
+                                            UploadConflictChoice.Replace -> {
+                                                if (answer.applyToRemaining) rememberedChoice = UploadConflictChoice.Replace
+                                                policy = SessionMoveConflictPolicy.Replace
+                                                if (uploadSeq.get() == mine) {
+                                                    mutableUploadProgress.update { current ->
+                                                        current?.copy(uploadedBytes = 0L, waitingConflict = false)
+                                                    }
+                                                }
+                                            }
+                                            UploadConflictChoice.KeepBoth -> {
+                                                if (answer.applyToRemaining) rememberedChoice = UploadConflictChoice.KeepBoth
+                                                policy = SessionMoveConflictPolicy.KeepBoth
+                                                if (uploadSeq.get() == mine) {
+                                                    mutableUploadProgress.update { current ->
+                                                        current?.copy(uploadedBytes = 0L, waitingConflict = false)
+                                                    }
+                                                }
+                                            }
+                                            UploadConflictChoice.Skip -> {
+                                                if (answer.applyToRemaining) rememberedChoice = UploadConflictChoice.Skip
+                                                skippedCount++
+                                                finishedItem = true
+                                            }
+                                            UploadConflictChoice.Cancel -> {
+                                                batchCancelled = true
+                                                finishedItem = true
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    failedCount++
+                                    if (firstFailure == null) {
+                                        firstFailure = if (refusal == EditRefusal.TooLarge) EditRefusal.UploadTooLarge(source.name) else refusal
+                                    }
+                                    finishedItem = true
+                                }
+                            }
+                        }
+                        if (batchCancelled) break
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: UploadSourceTooLargeException) {
+                        failedCount++
+                        if (firstFailure == null) firstFailure = EditRefusal.UploadTooLarge(source.name)
+                    } catch (error: Exception) {
+                        failedCount++
+                        if (firstFailure == null) firstFailure = editRefusal(error, source.name)
+                    } finally {
+                        val _ = spooledTemp?.delete()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                if (uploadedCount > 0) {
+                    listings.remove(directory)
+                    listings.remove(state.value.here)
+                    directory()
+                    refreshGit()
+                }
+                throw cancelled
+            } finally {
+                if (uploadSeq.get() == mine) {
+                    uploadConflictAnswer?.cancel()
+                    uploadConflictAnswer = null
+                    mutableUploadConflict.value = null
+                    mutableUploadProgress.value = null
+                    uploadJob = null
+                }
+            }
+            if (uploadedCount > 0) {
+                listings.remove(directory)
+                listings.remove(state.value.here)
+                directory()
+                refreshGit()
+            }
+            if (uploadSeq.get() != mine) return@launch
+            when {
+                batchCancelled -> report(FileEdit.UploadCancelled)
+                failedCount == 0 && uploadedCount > 0 -> report(
+                    FileEdit.Uploaded(
+                        name = lastUploadedName,
+                        count = uploadedCount,
+                        skipped = skippedCount,
+                    ),
+                )
+                failedCount == 0 && skippedCount > 0 -> report(FileEdit.UploadSkippedAll)
+                uploadedCount > 0 && firstFailure != null -> report(
+                    FileEdit.UploadPartialFailure(
+                        uploaded = uploadedCount,
+                        total = totalFiles,
+                        refusal = firstFailure,
+                    ),
+                )
+                firstFailure != null -> report(FileEdit.Failed(firstFailure))
+            }
+        }
+        if (uploadSeq.get() == mine && job.isActive) {
+            uploadJob = job
+        }
+    }
+
+    private suspend fun awaitUploadConflict(mine: Long, conflict: UploadConflictState): UploadConflictAnswer {
+        if (uploadSeq.get() != mine) throw CancellationException("Upload superseded")
+        val deferred = CompletableDeferred<UploadConflictAnswer>()
+        uploadConflictAnswer = deferred
+        mutableUploadConflict.value = conflict
+        return try {
+            deferred.await()
+        } finally {
+            if (uploadSeq.get() == mine) {
+                if (uploadConflictAnswer === deferred) uploadConflictAnswer = null
+                if (mutableUploadConflict.value === conflict) mutableUploadConflict.value = null
+            }
+        }
+    }
+
+    /** Resolves an active upload `409 exists` collision prompt. */
+    internal fun answerUploadConflict(
+        conflict: UploadConflictState,
+        choice: UploadConflictChoice,
+        applyToRemaining: Boolean,
+    ) {
+        if (mutableUploadConflict.value !== conflict) return
+        mutableUploadConflict.value = null
+        uploadConflictAnswer?.complete(UploadConflictAnswer(choice, applyToRemaining))
+        uploadConflictAnswer = null
+    }
+
+    /** Cancels the active upload, aborts its in-flight HTTP stream, and clears all remaining queued items. */
+    internal fun cancelUpload(report: ((FileEdit) -> Unit)? = null) {
+        val hadActive = uploadJob != null || mutableUploadProgress.value != null || mutableUploadConflict.value != null
+        val _ = uploadSeq.incrementAndGet()
+        uploadConflictAnswer?.cancel()
+        uploadConflictAnswer = null
+        mutableUploadConflict.value = null
+        mutableUploadProgress.value = null
+        uploadJob?.cancel()
+        uploadJob = null
+        if (hadActive) {
+            report?.invoke(FileEdit.UploadCancelled)
+        }
+    }
+
+    private fun <T> launchRemoteOperation(
+        operationId: String,
+        kind: RemoteFileOperationKind,
+        label: String,
+        work: suspend () -> T,
+        onSuccess: (T) -> Unit,
+        onError: (Exception) -> Unit,
+    ) {
+        remotePollJob?.cancel()
+        remoteOperationJob?.cancel()
+        mutableCopyConflict.value = null
+        mutableRemoteOperation.value = RemoteFileOperationProgress(
+            operationId = operationId,
+            kind = kind,
+            label = label,
+        )
+        remotePollJob = scope.launch {
+            while (isActive) {
+                delay(operationPollIntervalMs)
+                val snapshot = runCatching { api.fileOperation(machineId, operationId) }.getOrNull() ?: continue
+                mutableRemoteOperation.update { current ->
+                    if (current?.operationId == operationId) {
+                        current.copy(
+                            filesDone = snapshot.filesDone,
+                            filesTotal = snapshot.filesTotal,
+                            bytesDone = snapshot.bytesDone,
+                            bytesTotal = snapshot.bytesTotal,
+                            serverProgressConfirmed = true,
+                        )
+                    } else current
+                }
+            }
+        }
+        remoteOperationJob = edits.launch {
+            try {
+                val result = work()
+                stopRemoteTracking(operationId)
+                onSuccess(result)
+            } catch (cancelled: CancellationException) {
+                stopRemoteTracking(operationId)
+                throw cancelled
+            } catch (error: Exception) {
+                stopRemoteTracking(operationId)
+                onError(error)
+            }
+        }
+    }
+
+    private fun stopRemoteTracking(operationId: String) {
+        if (mutableRemoteOperation.value?.operationId == operationId) {
+            remotePollJob?.cancel()
+            remotePollJob = null
+            remoteOperationJob = null
+            mutableRemoteOperation.value = null
         }
     }
 
@@ -760,6 +1625,568 @@ class FilesController(
     /** Whether this machine's hub hands out old versions: the Git page compares documents and pictures then. */
     val comparesVersions: Boolean get() = api.comparesVersions(machineId)
 
+    /** Whether this machine's hub advertises `git_write` for Git write and branch PR actions. */
+    val writesGit: Boolean get() = api.writesGit(machineId)
+
+    /** Whether this machine's hub advertises `git_review` for line-level code review. */
+    val reviewsChanges: Boolean get() = api.reviewsChanges(machineId)
+
+    fun dismissGitWriteRefusal() {
+        mutable.update { it.copy(gitWriteRefusal = null) }
+    }
+
+    /** Stages or unstages [paths], automatically updating Git status on completion. */
+    fun stageFiles(paths: List<String>, unstage: Boolean, onDone: ((String?) -> Unit)? = null) {
+        if (paths.isEmpty()) return
+        val busyKey = if (paths.size == 1) "stage:${paths.first()}" else "stage:all"
+        runGitWrite(busyKey, onDone = onDone) {
+            api.stage(machineId, gitWorkdir(), paths, unstage)
+        }
+    }
+
+    /** Stages all changes, or unstages all if every file is already fully staged. */
+    fun toggleStageAll(onDone: ((String?) -> Unit)? = null) {
+        val git = state.value.git ?: return
+        if (git.files.isEmpty()) return
+        stageFiles(git.files.map { it.path }, unstage = git.allStaged, onDone = onDone)
+    }
+
+    /** Commits staged changes with [message]; returns true through [onCommitted] when a commit was created. */
+    fun commitChanges(message: String, onCommitted: ((SessionGitCommit?) -> Unit)? = null) {
+        val trimmed = message.trim()
+        val git = state.value.git
+        if (trimmed.isEmpty() || git == null || git.branch.isNullOrBlank() || git.stagedCount == 0) return
+        runGitWrite("commit", onSuccess = { result ->
+            onCommitted?.invoke(result.commit)
+        }) {
+            api.commit(machineId, gitWorkdir(), trimmed)
+        }
+    }
+
+    /** Pushes the current branch (setting upstream when [setUpstream] is true). */
+    fun pushBranch(setUpstream: Boolean, onPushed: (() -> Unit)? = null) {
+        val git = state.value.git ?: return
+        if (git.branch.isNullOrBlank()) return
+        runGitWrite("push", onSuccess = { _ -> onPushed?.invoke() }) {
+            api.push(machineId, gitWorkdir(), setUpstream)
+        }
+    }
+
+    /** Loads local and remote branches for the repository (`GET …/git/branches`). */
+    fun loadBranches() {
+        branchesJob?.cancel()
+        val generation = ++branchesGeneration
+        mutable.update { it.copy(branchesLoading = true, branchesError = null) }
+        branchesJob = scope.launch {
+            try {
+                val result = api.branches(machineId, gitWorkdir())
+                if (generation == branchesGeneration) {
+                    mutable.update { it.copy(branches = result, branchesLoading = false, branchesError = null) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (generation == branchesGeneration) {
+                    val refusal = parseRefusal(error)
+                    mutable.update { it.copy(branchesLoading = false, branchesError = refusal.detail) }
+                }
+            }
+        }
+    }
+
+    /** Switches to [branch] or creates it when [create] is true. */
+    fun switchToBranch(
+        branch: String,
+        create: Boolean = false,
+        from: String? = null,
+        onSwitched: (() -> Unit)? = null,
+    ) {
+        val trimmed = branch.trim()
+        if (!isValidBranchName(trimmed)) return
+        val busyKey = if (create) "switch:create:$trimmed" else "switch:$trimmed"
+        runGitWrite(busyKey, onSuccess = { _ ->
+            loadBranches()
+            onSwitched?.invoke()
+        }) {
+            api.switchBranch(machineId, gitWorkdir(), trimmed, create, from?.trim()?.takeIf(String::isNotEmpty))
+        }
+    }
+
+    /** Loads stash entries (`POST …/git/stash` with `op = list`). */
+    fun loadStashes() {
+        val busyKey = "stash:list"
+        if (state.value.gitWriteBusy != null) return
+        mutable.update { it.copy(stashesLoading = true, stashesError = null, gitWriteBusy = busyKey) }
+        gitWriteJob = scope.launch {
+            try {
+                val result = api.stash(machineId, gitWorkdir(), SessionGitStashRequest(op = SessionGitStashOp.LIST))
+                mutable.update {
+                    it.copy(
+                        stashes = result.stashes,
+                        stashesLoading = false,
+                        stashesError = null,
+                        gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                mutable.update {
+                    it.copy(
+                        stashesLoading = false,
+                        gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy,
+                    )
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                val refusal = parseRefusal(error)
+                mutable.update {
+                    it.copy(
+                        stashesLoading = false,
+                        stashesError = refusal.detail,
+                        gitWriteRefusal = refusal,
+                        gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Pushes uncommitted changes onto the stash stack. */
+    fun pushStash(message: String, untracked: Boolean, onStashed: (() -> Unit)? = null) {
+        runGitWrite("stash:push", onSuccess = { result ->
+            mutable.update { it.copy(stashes = result.stashes, stashesError = null) }
+            onStashed?.invoke()
+        }) {
+            api.stash(
+                machineId,
+                gitWorkdir(),
+                SessionGitStashRequest(
+                    op = SessionGitStashOp.PUSH,
+                    message = message.trim().takeIf(String::isNotEmpty),
+                    untracked = untracked,
+                ),
+            )
+        }
+    }
+
+    /** Applies, pops, or drops [entry] using its verified object ID. */
+    fun mutateStash(op: SessionGitStashOp, entry: SessionGitStashEntry, onDone: (() -> Unit)? = null) {
+        if (op !in setOf(SessionGitStashOp.APPLY, SessionGitStashOp.POP, SessionGitStashOp.DROP)) return
+        if (!entry.hasIdentity) return
+        val oid = entry.oid ?: return
+        runGitWrite(
+            busyKey = "stash:${op.wire}:${entry.index}",
+            onSuccess = { result ->
+                mutable.update { it.copy(stashes = result.stashes, stashesError = null) }
+                onDone?.invoke()
+            },
+            onRefused = {
+                loadStashes()
+            },
+        ) {
+            api.stash(
+                machineId,
+                gitWorkdir(),
+                SessionGitStashRequest(op = op, index = entry.index, oid = oid),
+            )
+        }
+    }
+
+    /** Reads the current branch's pull request (`GET …/git/pr`). */
+    fun loadPullRequest(force: Boolean = false) {
+        val git = state.value.git
+        if (!writesGit || git == null || !git.isRepo || git.branch.isNullOrBlank()) {
+            prJob?.cancel()
+            lastPrFingerprint = null
+            mutable.update { it.copy(prAnswer = null, prLoading = false, prError = null, prErrorCode = null) }
+            return
+        }
+        val fingerprint = prFingerprint(git)
+        if (!force && fingerprint == lastPrFingerprint && (state.value.prAnswer != null || state.value.prError != null)) {
+            return
+        }
+        lastPrFingerprint = fingerprint
+        prJob?.cancel()
+        val generation = ++prGeneration
+        mutable.update { it.copy(prLoading = true, prError = null, prErrorCode = null) }
+        prJob = scope.launch {
+            try {
+                val answer = api.pullRequest(machineId, gitWorkdir())
+                if (generation == prGeneration) {
+                    mutable.update { it.copy(prAnswer = answer, prLoading = false, prError = null, prErrorCode = null) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (generation == prGeneration) {
+                    val refusal = parseRefusal(error)
+                    mutable.update {
+                        it.copy(
+                            prLoading = false,
+                            prError = refusal.detail,
+                            prErrorCode = refusal.code.takeUnless { c -> c == SessionGitWriteErrorCode.UNKNOWN },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Creates a pull request for the current pushed branch (`POST …/git/pr`). */
+    fun createPullRequest(request: SessionGitPrCreateRequest, onCreated: ((SessionGitPullRequestAnswer) -> Unit)? = null) {
+        if (request.title.isBlank()) return
+        if (state.value.gitWriteBusy != null) return
+        val busyKey = "pr:create"
+        mutable.update { it.copy(gitWriteBusy = busyKey, gitWriteRefusal = null) }
+        gitWriteJob = scope.launch {
+            try {
+                val answer = api.createPullRequest(machineId, gitWorkdir(), request)
+                mutable.update {
+                    it.copy(
+                        prAnswer = answer,
+                        prError = null,
+                        prErrorCode = null,
+                        gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy,
+                    )
+                }
+                onCreated?.invoke(answer)
+            } catch (cancelled: CancellationException) {
+                mutable.update { it.copy(gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy) }
+                throw cancelled
+            } catch (error: Exception) {
+                val refusal = parseRefusal(error)
+                mutable.update {
+                    it.copy(
+                        gitWriteRefusal = refusal,
+                        gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Merges a pull request or toggles its auto-merge setting (`POST …/git/pr/merge`). */
+    fun mergePullRequest(request: SessionGitPrMergeRequest, onMerged: ((SessionGitPullRequestAnswer) -> Unit)? = null) {
+        if (request.number <= 0 || state.value.gitWriteBusy != null) return
+        val busyKey = when {
+            request.autoOff -> "pr:auto_off"
+            request.auto -> "pr:auto"
+            else -> "pr:merge"
+        }
+        mutable.update { it.copy(gitWriteBusy = busyKey, gitWriteRefusal = null) }
+        gitWriteJob = scope.launch {
+            try {
+                val answer = api.mergePullRequest(machineId, gitWorkdir(), request)
+                mutable.update {
+                    it.copy(
+                        prAnswer = answer,
+                        prError = null,
+                        prErrorCode = null,
+                        gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy,
+                    )
+                }
+                refreshGit()
+                onMerged?.invoke(answer)
+            } catch (cancelled: CancellationException) {
+                mutable.update { it.copy(gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy) }
+                throw cancelled
+            } catch (error: Exception) {
+                val refusal = parseRefusal(error)
+                mutable.update {
+                    it.copy(
+                        gitWriteRefusal = refusal,
+                        gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun runGitWrite(
+        busyKey: String,
+        onSuccess: ((SessionGitWriteResult) -> Unit)? = null,
+        onDone: ((String?) -> Unit)? = null,
+        onRefused: (() -> Unit)? = null,
+        call: suspend () -> SessionGitWriteResult,
+    ) {
+        if (state.value.gitWriteBusy != null || state.value.pulling) return
+        mutable.update { it.copy(gitWriteBusy = busyKey, gitWriteRefusal = null) }
+        gitWriteJob = scope.launch {
+            try {
+                val result = call()
+                val updatedStatus = result.status
+                mutable.update { current ->
+                    val nextGit = updatedStatus ?: current.git
+                    val headChanged = updatedStatus != null && updatedStatus.head?.hash != current.git?.head?.hash
+                    current.copy(
+                        git = nextGit,
+                        gitError = false,
+                        older = if (headChanged) emptyList() else current.older,
+                        noMore = if (headChanged && updatedStatus != null) updatedStatus.commits.size < 30 else current.noMore,
+                        gitWriteBusy = if (current.gitWriteBusy == busyKey) null else current.gitWriteBusy,
+                    )
+                }
+                if (updatedStatus != null) {
+                    maybeRefreshPullRequest(updatedStatus)
+                } else {
+                    refreshGit()
+                }
+                onSuccess?.invoke(result)
+                onDone?.invoke(result.output)
+            } catch (cancelled: CancellationException) {
+                mutable.update { it.copy(gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy) }
+                throw cancelled
+            } catch (error: Exception) {
+                val refusal = parseRefusal(error)
+                mutable.update {
+                    it.copy(
+                        gitWriteRefusal = refusal,
+                        gitWriteBusy = if (it.gitWriteBusy == busyKey) null else it.gitWriteBusy,
+                    )
+                }
+                refreshGit()
+                onRefused?.invoke()
+            }
+        }
+    }
+
+    private fun maybeRefreshPullRequest(status: SessionGitStatus) {
+        if (!writesGit || !status.isRepo || status.branch.isNullOrBlank()) {
+            lastPrFingerprint = null
+            mutable.update { it.copy(prAnswer = null, prLoading = false, prError = null, prErrorCode = null) }
+            return
+        }
+        val fp = prFingerprint(status)
+        if (fp != lastPrFingerprint) {
+            loadPullRequest(force = true)
+        }
+    }
+
+    private fun prFingerprint(status: SessionGitStatus): String =
+        "${status.branch.orEmpty()}|${status.upstream.orEmpty()}|${status.gone}|${status.ahead}|${status.head?.hash.orEmpty()}"
+
+    private fun gitWorkdir(): String = state.value.git?.root?.takeIf(String::isNotBlank) ?: cwd
+
+    /** Loads code review diffs for [scope] (`uncommitted`, `branch`, `turn`, `session`, `commit`). */
+    fun loadReview(
+        scope: GitReviewScopeKind = state.value.reviewState.scope,
+        commitBase: String = state.value.reviewState.commitBase,
+        branchBase: String? = null,
+    ) {
+        reviewJob?.cancel()
+        val generation = ++reviewGeneration
+        val resolvedCommitBase = commitBase.trim().ifEmpty {
+            if (scope == GitReviewScopeKind.COMMIT) state.value.git?.commits?.firstOrNull()?.hash.orEmpty() else ""
+        }
+        mutable.update { current ->
+            current.copy(
+                reviewState = current.reviewState.copy(
+                    scope = scope,
+                    commitBase = resolvedCommitBase,
+                    loading = true,
+                    error = null,
+                    errorCode = null,
+                    loadedFiles = emptyMap(),
+                    loadingFilePaths = emptySet(),
+                ),
+            )
+        }
+        if (scope == GitReviewScopeKind.COMMIT && resolvedCommitBase.isEmpty()) {
+            mutable.update { current ->
+                current.copy(
+                    reviewState = current.reviewState.copy(
+                        review = null,
+                        loading = false,
+                        error = null,
+                        errorCode = "bad_base",
+                    ),
+                )
+            }
+            return
+        }
+        val target = when (scope) {
+            GitReviewScopeKind.UNCOMMITTED -> GitReviewTargetSpec(scope = GitReviewScopeKind.UNCOMMITTED.wire)
+            GitReviewScopeKind.BRANCH -> GitReviewTargetSpec(
+                scope = GitReviewScopeKind.BRANCH.wire,
+                base = branchBase?.trim()?.takeIf(String::isNotEmpty),
+            )
+            GitReviewScopeKind.COMMIT -> GitReviewTargetSpec(
+                scope = GitReviewScopeKind.COMMIT.wire,
+                base = resolvedCommitBase,
+            )
+            GitReviewScopeKind.TURN -> GitReviewTargetSpec(
+                scope = GitReviewScopeKind.TURN.wire,
+                session = sessionId.takeIf(String::isNotBlank),
+            )
+            GitReviewScopeKind.SESSION -> GitReviewTargetSpec(
+                scope = GitReviewScopeKind.SESSION.wire,
+                session = sessionId.takeIf(String::isNotBlank),
+            )
+            GitReviewScopeKind.UNKNOWN -> GitReviewTargetSpec(scope = GitReviewScopeKind.UNCOMMITTED.wire)
+        }
+        reviewJob = this.scope.launch {
+            try {
+                val result = api.review(machineId, gitWorkdir(), target)
+                if (generation == reviewGeneration) {
+                    mutable.update { current ->
+                        current.copy(
+                            reviewState = current.reviewState.copy(
+                                review = result,
+                                loading = false,
+                                error = null,
+                                errorCode = null,
+                            ),
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (generation == reviewGeneration) {
+                    val failure = (error as? HubFailure)
+                        ?: generateSequence<Throwable>(error) { it.cause }.take(8).filterIsInstance<HubFailure>().firstOrNull()
+                    val code = when {
+                        failure?.status == 403 -> "read_only"
+                        failure?.status in setOf(404, 405, 501) -> "hub_unsupported"
+                        else -> failure?.code
+                    }
+                    mutable.update { current ->
+                        current.copy(
+                            reviewState = current.reviewState.copy(
+                                review = null,
+                                loading = false,
+                                error = describe(error),
+                                errorCode = code,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Fetches an individually requested large file diff (`file.big == true`) against the active review's pinned base. */
+    fun loadReviewFile(file: GitReviewFile) {
+        val currentReview = state.value.reviewState.review ?: return
+        if (file.path in state.value.reviewState.loadingFilePaths) return
+        val generation = reviewGeneration
+        mutable.update { current ->
+            current.copy(
+                reviewState = current.reviewState.copy(
+                    loadingFilePaths = current.reviewState.loadingFilePaths + file.path,
+                ),
+            )
+        }
+        val paths = listOfNotNull(file.oldPath?.takeIf(String::isNotBlank), file.path).distinct()
+        val scopeKind = currentReview.scopeKind
+        val target = when {
+            scopeKind == GitReviewScopeKind.TURN || scopeKind == GitReviewScopeKind.SESSION -> GitReviewTargetSpec(
+                scope = scopeKind.wire,
+                session = currentReview.session ?: sessionId.takeIf(String::isNotBlank),
+                base = currentReview.base.hash.takeIf(String::isNotBlank),
+                target = currentReview.target?.hash?.takeIf(String::isNotBlank),
+                live = currentReview.target?.hash.isNullOrBlank(),
+                paths = paths,
+            )
+            currentReview.base.hash.isNotBlank() -> GitReviewTargetSpec(
+                scope = GitReviewScopeKind.COMMIT.wire,
+                base = currentReview.base.hash,
+                paths = paths,
+            )
+            else -> GitReviewTargetSpec(
+                scope = currentReview.scope,
+                paths = paths,
+            )
+        }
+        scope.launch {
+            try {
+                val single = api.review(machineId, gitWorkdir(), target)
+                val matched = single.files.firstOrNull { it.path == file.path }
+                if (generation == reviewGeneration) {
+                    mutable.update { current ->
+                        val nextLoaded = if (matched != null) current.reviewState.loadedFiles + (file.path to matched)
+                        else current.reviewState.loadedFiles
+                        current.copy(
+                            reviewState = current.reviewState.copy(
+                                loadedFiles = nextLoaded,
+                                loadingFilePaths = current.reviewState.loadingFilePaths - file.path,
+                            ),
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (generation == reviewGeneration) {
+                    mutable.update { current ->
+                        current.copy(
+                            reviewState = current.reviewState.copy(
+                                loadingFilePaths = current.reviewState.loadingFilePaths - file.path,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Toggles viewed state for [path]; marking a file viewed also collapses its diff, unmarking expands it. */
+    fun toggleReviewFileViewed(path: String) {
+        mutable.update { current ->
+            val rs = current.reviewState
+            val nowViewed = path !in rs.viewedPaths
+            val nextViewed = if (nowViewed) rs.viewedPaths + path else rs.viewedPaths - path
+            val nextCollapsed = if (nowViewed) rs.collapsedPaths + path else rs.collapsedPaths - path
+            current.copy(reviewState = rs.copy(viewedPaths = nextViewed, collapsedPaths = nextCollapsed))
+        }
+    }
+
+    fun toggleReviewFileCollapsed(path: String) {
+        mutable.update { current ->
+            val rs = current.reviewState
+            val nextCollapsed = if (path in rs.collapsedPaths) rs.collapsedPaths - path else rs.collapsedPaths + path
+            current.copy(reviewState = rs.copy(collapsedPaths = nextCollapsed))
+        }
+    }
+
+    fun upsertReviewComment(comment: ReviewLineComment) {
+        val cleanBody = comment.body.trim()
+        val cleanSuggestion = comment.suggestion?.trimEnd()?.takeIf { it.isNotBlank() }
+        if (cleanBody.isEmpty() && cleanSuggestion == null) return
+        val normalized = comment.copy(body = cleanBody, suggestion = cleanSuggestion)
+        mutable.update { current ->
+            val existing = current.reviewState.comments
+            val index = existing.indexOfFirst { it.id == normalized.id }
+            val updated = if (index >= 0) {
+                existing.toMutableList().apply { this[index] = normalized }
+            } else {
+                existing + normalized
+            }
+            current.copy(reviewState = current.reviewState.copy(comments = updated))
+        }
+    }
+
+    fun deleteReviewComment(id: String) {
+        mutable.update { current ->
+            current.copy(
+                reviewState = current.reviewState.copy(
+                    comments = current.reviewState.comments.filterNot { it.id == id },
+                ),
+            )
+        }
+    }
+
+    fun updateReviewSummary(summary: String) {
+        mutable.update { current ->
+            current.copy(reviewState = current.reviewState.copy(summary = summary))
+        }
+    }
+
+    fun clearReviewComments() {
+        mutable.update { current ->
+            current.copy(reviewState = current.reviewState.copy(comments = emptyList(), summary = ""))
+        }
+    }
+
     /** A version on the machine: the tree's file as it is, or git's copy (`git/blob`) in the node's cache. */
     private suspend fun side(root: String, path: String, rev: String, gone: Boolean): CompareSide = when {
         gone -> CompareSide(rev, null)
@@ -769,6 +2196,11 @@ class FilesController(
 
     private suspend fun commit(root: String, hash: String): SessionGitShow =
         synchronized(shows) { shows[hash] } ?: api.show(machineId, root, hash).also { synchronized(shows) { shows[hash] = it } }
+
+    companion object {
+        private const val FIND_CACHE_TTL_MS = 60_000L
+        private const val FIND_CACHE_MAX_DIRS = 12
+    }
 }
 
 fun gitMark(status: SessionGitStatus?, path: String, directory: Boolean): String? = gitChange(status, path, directory)?.letter

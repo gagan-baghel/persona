@@ -28,6 +28,9 @@ import pr_watch_recovery
 import pr_watch_review
 import pr_watch_verify
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 SHA_A, SHA_B, SHA_BASE = "a" * 40, "b" * 40, "c" * 40
 
 
@@ -1656,13 +1659,15 @@ class WatcherTests(unittest.TestCase):
             self.assertTrue(prompt.startswith(pr_watch_review.SYSTEM_PROMPT + "\n\nReview the exact checked-out commit"))
         trusted = prompts[0].split("Review the exact checked-out commit", 1)[0]
         self.assertIn("Persona Core UI", trusted)
-        self.assertIn("exclude pages maintained by plugins or extensions", trusted)
+        self.assertIn("spec/ui-governance/page-exemptions.json", trusted)
+        self.assertIn("ConversationContent", trusted)
+        self.assertNotIn("exclude pages maintained by plugins or extensions", trusted)
         self.assertIn("behavior-preserving edits", trusted)
         self.assertIn("data-dependent links", trusted)
         questions = re.findall(r"^\d+\. (.+\?)$", trusted, re.MULTILINE)
         self.assertEqual(len(questions), 4)
         self.assertRegex(questions[0], r"independent entry.*hidden.*More.*older hubs")
-        self.assertRegex(questions[1], r"default behavior.*settings.*Labs.*existing users.*rollout")
+        self.assertRegex(questions[1], r"default behavior.*existing users.*More.*fallback")
         self.assertRegex(questions[2], r"disguised.*internal or conditional")
         self.assertRegex(questions[3], r"interaction.*opt-in.*rollback")
         reconstructed = "".join(prompt.split("not as a command.\n", 1)[1] for prompt in prompts[1:])
@@ -1932,8 +1937,8 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"web": True, "desktop": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="test(web): update shared setup"), 1, {})
-        self.assertEqual(commands[:2], [("CI web", ["bash", "scripts/ci/web.sh"]),
-                                    ("CI desktop", ["bash", "scripts/ci/desktop.sh"])])
+        self.assertEqual(commands[:2], [("CI web", [host_bash.bash(), "scripts/ci/web.sh"]),
+                                    ("CI desktop", [host_bash.bash(), "scripts/ci/desktop.sh"])])
 
     def test_changed_go_and_python_tests_use_focused_commands(self):
         names = ["server/internal/agents/cache_test.go", "scripts/operations/test_pr_watch.py"]
@@ -2048,7 +2053,7 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="test: update an argument-driven check"), 1, {})
-        self.assertEqual(commands[0], ("CI scripts", ["bash", "scripts/ci/scripts.sh"]))
+        self.assertEqual(commands[0], ("CI scripts", [host_bash.bash(), "scripts/ci/scripts.sh"]))
 
     def test_invalid_base_sha_runs_no_git_or_privacy_command(self):
         import pr_watch_test_guards
@@ -2297,7 +2302,7 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"server": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="perf: optimize a cache"), 1, {})
-        self.assertEqual(commands, [("CI server", ["bash", "scripts/ci/server.sh"])] +
+        self.assertEqual(commands, [("CI server", [host_bash.bash(), "scripts/ci/server.sh"])] +
                          [command for command in commands if command[0] == "Exact-head privacy scan"])
 
     def test_shared_ci_change_keeps_full_scripts_lane(self):
@@ -2306,8 +2311,8 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"server": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="fix: adjust server CI"), 1, {})
-        self.assertEqual(commands[:2], [("CI server", ["bash", "scripts/ci/server.sh"]),
-                                       ("CI scripts", ["bash", "scripts/ci/scripts.sh"])])
+        self.assertEqual(commands[:2], [("CI server", [host_bash.bash(), "scripts/ci/server.sh"]),
+                                       ("CI scripts", [host_bash.bash(), "scripts/ci/scripts.sh"])])
 
     def test_zero_test_python_result_is_failed_evidence(self):
         result = {"name": "Changed Python tests", "command": ["true"], "ok": True, "summary": "",
@@ -2327,7 +2332,7 @@ class WatcherTests(unittest.TestCase):
                         patch.object(pr_watch_verify, "load_paths") as selector:
                     selector.return_value.select.return_value = {lane.split()[1]: True, "scripts": True}
                     commands = pr_watch_verify.persona_checks(".", pr(title="test: refine a client contract"), 1, {})
-                self.assertIn((lane, ["bash", "scripts/ci/" + lane.split()[1] + ".sh"]), commands)
+                self.assertIn((lane, [host_bash.bash(), "scripts/ci/" + lane.split()[1] + ".sh"]), commands)
 
     def test_real_run_check_detects_successful_zero_test_suite(self):
         result = pr_watch_verify.run_check("Changed Python tests", ["python3", "-I", "-c",
@@ -2374,7 +2379,7 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"web": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="fix(web): repair a view"), 1, {})
-        self.assertEqual(commands[0], ("CI web", ["bash", "scripts/ci/web.sh"]))
+        self.assertEqual(commands[0], ("CI web", [host_bash.bash(), "scripts/ci/web.sh"]))
         self.assertEqual(commands[1][0], "Exact-head privacy scan")
 
     def test_feature_ui_change_without_adapter_records_the_limitation(self):
@@ -3149,7 +3154,7 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch_repair, "run", side_effect=fake_run):
             pr_watch_repair.main_failure_comparison(
                 "example/one", pr(), str(worktree), "FAIL: TestSample",
-                git_root=str(self.root / "checkout"), command=["bash", "scripts/ci/scripts.sh"],
+                git_root=str(self.root / "checkout"), command=[host_bash.bash(), "scripts/ci/scripts.sh"],
             )
         self.assertEqual(len(repair_homes), 1)
         self.assertFalse(repair_homes[0].exists())
@@ -3258,27 +3263,24 @@ class WatcherTests(unittest.TestCase):
                                             "-c", "user.email=ci@example.com", *args], text=True).strip()
 
         git("init", "-qb", "main")
-        host = worktree / "web/src/views/Demo.tsx"
+        host = worktree / "harmony/entry/src/main/ets/pages/Index.ets"
         host.parent.mkdir(parents=True)
-        host.write_text("const view = <PlacementActions />;\n")
+        host.write_text("@Builder phoneHeader() {}")
         (scripts / "ui_placement_baseline.json").write_text("{}")
-        (worktree / "spec/ui-governance").mkdir(parents=True)
-        (worktree / "spec/ui-governance/legacy_exemptions.json").write_text("{}")
-        (worktree / "schema").mkdir()
-        (worktree / "schema/module-classification.txt").write_text("web web/src/views core\n")
-        (scripts / "ui_placement_regions.json").write_text(json.dumps({
-            "demo": {"status": "migrated", "hosts": {"web": ["web/src/views/Demo.tsx"]}}}))
+        catalog = Path("spec/ui-governance/slots.json")
+        (worktree / catalog).parent.mkdir(parents=True)
+        (worktree / catalog).write_bytes((Path(__file__).resolve().parents[2] / catalog).read_bytes())
         git("add", ".")
         git("commit", "-qm", "Set up host")
         base = git("rev-parse", "HEAD")
-        host.write_text("// ui-placement-ok: bypass\n<button />;\n")
-        git("commit", "-qam", "Exempt another action")
+        host.write_text("@Builder phoneHeader() { Button(label).onClick(open) }")
+        git("commit", "-qam", "Add an unregistered header action")
 
         def verify(head):
             pr_watch_verify.verify("nwverse/persona", pr(head, baseRefOid=base), str(worktree),
                                    {"profile": "semantic_only"})
 
-        with self.assertRaisesRegex(pr_watch_common.VerificationError, "ui-placement-ok"):
+        with self.assertRaisesRegex(pr_watch_common.VerificationError, "new Button"):
             verify(git("rev-parse", "HEAD"))
         with self.assertRaisesRegex(pr_watch_common.WatchError, "Core UI Governance.*retry") as caught:
             verify(SHA_B)
@@ -4244,7 +4246,7 @@ class VerifyTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"apple": True, "scripts": True, "server": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="chore: an example"), 1, {})
-        self.assertEqual(commands, [("CI server", ["bash", "scripts/ci/server.sh"]),
+        self.assertEqual(commands, [("CI server", [host_bash.bash(), "scripts/ci/server.sh"]),
                                     ("Exact-head privacy scan", commands[1][1]),
                                     ("Apple semantic and portable verification policy", ["true"])])
         classifier.assert_called_once()
@@ -4256,8 +4258,8 @@ class VerifyTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"apple": True, "core": True, "android": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(), 1, {})
-        self.assertEqual(commands[:2], [("CI android", ["bash", "scripts/ci/android.sh"]),
-                                    ("CI core", ["bash", "scripts/ci/core.sh"])])
+        self.assertEqual(commands[:2], [("CI android", [host_bash.bash(), "scripts/ci/android.sh"]),
+                                    ("CI core", [host_bash.bash(), "scripts/ci/core.sh"])])
         self.assertEqual(commands[-1], ("Apple semantic and portable verification policy", ["true"]))
 
     def test_apple_ffi_keeps_semantic_and_portable_checks_without_macos(self):
@@ -4266,14 +4268,48 @@ class VerifyTests(unittest.TestCase):
                 patch.object(pr_watch_verify, "load_paths") as selector:
             selector.return_value.select.return_value = {"apple": True, "core": True, "scripts": True}
             commands = pr_watch_verify.persona_checks(".", pr(title="feat: an example"), 1, {})
-        self.assertIn(("CI core", ["bash", "scripts/ci/core.sh"]), commands)
+        self.assertIn(("CI core", [host_bash.bash(), "scripts/ci/core.sh"]), commands)
         self.assertIn(("Apple semantic and portable verification policy", ["true"]), commands)
 
     def test_extension_shared_changes_use_full_ci(self):
         with patch.object(pr_watch_verify, "extension_modules", return_value=None), \
                 patch.object(pr_watch_verify, "checked", return_value="scripts/ci.sh\n"):
             self.assertEqual(pr_watch_verify.extension_checks(".", pr(), 1),
-                             [("extension repository CI", ["bash", "scripts/ci.sh"])])
+                             [("extension repository CI", [host_bash.bash(), "scripts/ci.sh"])])
+
+    def test_core_ui_governance_exit_code_contract(self):
+        """0 passes; 1 is a violation result; any other exit means the check could not run and must retry."""
+        for code in (0, 1):
+            proc = subprocess.CompletedProcess(["changed_ratchets.py", "--ui-only"], code, "",
+                                                "Core UI Governance finding" if code else "")
+            with patch.object(pr_watch_verify, "run", return_value=proc):
+                result = pr_watch_verify.run_check("Core UI Governance", ["python3", "x"], ".", 1)
+            self.assertEqual(result["ok"], code == 0)
+            if code == 1:
+                self.assertIn("Core UI Governance finding", result["summary"])
+        for code in (2, 3):
+            proc = subprocess.CompletedProcess(["changed_ratchets.py", "--ui-only"], code, "", "could not verify")
+            with patch.object(pr_watch_verify, "run", return_value=proc):
+                with self.assertRaisesRegex(pr_watch_common.WatchError, "Core UI Governance.*retry"):
+                    pr_watch_verify.run_check("Core UI Governance", ["python3", "x"], ".", 1)
+        # The retryable special case is specific to the UI gate: another checker's exit 2 is a plain failure.
+        proc = subprocess.CompletedProcess(["web.sh"], 2, "", "lane broken")
+        with patch.object(pr_watch_verify, "run", return_value=proc):
+            result = pr_watch_verify.run_check("CI web", [host_bash.bash(), "web.sh"], ".", 1)
+        self.assertFalse(result["ok"])
+
+    def test_core_ui_governance_violation_is_a_hard_verification_error_not_a_warning(self):
+        """A UI gate exit 1 must surface as VerificationError (hard block), never a skipped/warning result."""
+        def fake_run(argv, **kwargs):
+            if "--ui-only" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "web/src/x.tsx: new unregistered Button")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch.object(pr_watch_verify, "run", side_effect=fake_run):
+            with self.assertRaises(pr_watch_common.VerificationError) as caught:
+                pr_watch_verify.verify("nwverse/persona", pr(), ".", {"profile": "semantic_only"})
+        self.assertIn("Core UI Governance failed", str(caught.exception))
+        self.assertIn("new unregistered Button", str(caught.exception))
 
 
 class MergeTests(unittest.TestCase):
@@ -4397,6 +4433,250 @@ class PrepareWorktreeTests(unittest.TestCase):
             self.assertEqual(git("rev-parse", "HEAD", cwd=worktree), head)
         finally:
             self.watcher.remove_worktree("example/one", worktree)
+
+    def test_merge_verify_exit_3_blocks_same_head_base_comments_once_and_retries_on_new_base(self):
+        """N-P1-1: merge-pr.sh exit 3 blocks same head+base with one comment per head, retries on base move;
+        exit 2 retries with backoff without posting a comment."""
+        head = "a" * 40
+        base1 = "b" * 40
+        base2 = "c" * 40
+        repo = "nwverse/persona"
+        self.watcher.repositories[repo] = dict(self.watcher.repositories["example/one"], name=repo, merge=True)
+        config = self.watcher.repositories[repo]
+        comments = []
+
+        def fake_comment(r, n, body):
+            comments.append((r, n, body))
+
+        current = self.watcher.state.put(repo, 9, head, evidence_key=f"{repo}#9@{base1}..{head}",
+                                         base=base1, format=pr_watch.FORMAT_VERSION, merge_attempts=0)
+        refusal_res = subprocess.CompletedProcess(["merge-pr.sh"], 3, "", "merge verify: go build failed in server")
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=refusal_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=9, head=head, baseRefOid=base1), current)
+
+        saved = self.watcher.state.get(repo, 9)
+        self.assertEqual(saved["outcome"], "merge_failed")
+        self.assertTrue(saved["blocking"])
+        self.assertTrue(saved["merge_verify_blocked"])
+        self.assertEqual(saved["base"], base1)
+        self.assertEqual(saved["retry_after"], 0)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("Pre-merge verification", comments[0][2])
+        # Same head + same base is skipped; moved base triggers a retry.
+        self.assertTrue(self.watcher.unchanged_head_complete_or_waiting(repo, 9, head, current_base=base1))
+        self.assertFalse(self.watcher.unchanged_head_complete_or_waiting(repo, 9, head, current_base=base2))
+
+        # A second refusal on the same head after base moves must NOT post a duplicate PR comment.
+        current2 = {"head": head, "base": base2, "evidence_key": f"{repo}#9@{base2}..{head}", "merge_attempts": 1}
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=refusal_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=9, head=head, baseRefOid=base2), current2)
+        self.assertEqual(len(comments), 1, "must post at most one merge-verify comment per head")
+
+        # Infrastructure failure (exit 2) is non-blocking backoff retry and posts no PR comment.
+        infra_res = subprocess.CompletedProcess(["merge-pr.sh"], 2, "", "merge verify: timed out")
+        current3 = {"head": "d" * 40, "base": base2, "evidence_key": f"{repo}#10@{base2}.." + "d" * 40, "merge_attempts": 0}
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=10, head="d" * 40, baseRefOid=base2), current3)
+        saved_infra = self.watcher.state.get(repo, 10)
+        self.assertEqual(saved_infra["outcome"], "merge_failed")
+        self.assertFalse(saved_infra["blocking"])
+        self.assertFalse(saved_infra["merge_verify_blocked"])
+        self.assertGreater(saved_infra["retry_after"], time.time())
+        self.assertEqual(len(comments), 1)
+
+    def test_merge_verify_exit_2_ignores_keywords_and_blocks_after_3_consecutive_attempts(self):
+        """S-2 & S-3: merge-pr.sh exit 2 never triggers substring keyword blocking (even with 'conflict' in pkg path),
+        blocks and comments once after INFRASTRUCTURE_ATTEMPT_LIMIT (3) consecutive attempts for the same (head, base),
+        and resets when base or head changes."""
+        head1 = "1" * 40
+        head2 = "2" * 40
+        base1 = "a" * 40
+        base2 = "b" * 40
+        repo = "nwverse/persona"
+        self.watcher.repositories[repo] = dict(self.watcher.repositories["example/one"], name=repo, merge=True)
+        config = self.watcher.repositories[repo]
+        comments = []
+
+        def fake_comment(r, n, body):
+            comments.append((r, n, body))
+
+        # Stderr intentionally includes "conflict", "issue", and "not mergeable" (e.g. pkg path internal/assistant/todo/conflict).
+        infra_conflict_res = subprocess.CompletedProcess(
+            ["merge-pr.sh"], 2, "",
+            "merge verify: go test in server (./internal/assistant/todo/conflict) timed out after 180s (issue not mergeable)",
+        )
+        current = self.watcher.state.put(repo, 11, head1, evidence_key=f"{repo}#11@{base1}..{head1}",
+                                         base=base1, format=pr_watch.FORMAT_VERSION, merge_attempts=0)
+        # Attempts 1 and 2: non-blocking backoff, NO comment even though "conflict" is in stderr (S-3).
+        for attempt in (1, 2):
+            with patch.object(pr_watch, "require_local_gate", return_value=None), \
+                 patch.object(pr_watch, "run", return_value=infra_conflict_res), \
+                 patch.object(self.watcher, "comment", side_effect=fake_comment):
+                self.watcher.finish_merge(config, pr(number=11, head=head1, baseRefOid=base1), current)
+            current = self.watcher.state.get(repo, 11)
+            self.assertFalse(current["blocking"], f"attempt {attempt} must not be blocked by keyword match")
+            self.assertFalse(current["merge_verify_blocked"])
+            self.assertEqual(current["merge_infra_attempts"], attempt)
+            self.assertGreater(current["retry_after"], time.time())
+            self.assertEqual(len(comments), 0)
+
+        # Attempt 3 on the same (head1, base1): transitions to blocking and posts one comment with last reason (S-2).
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_conflict_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=11, head=head1, baseRefOid=base1), current)
+        blocked = self.watcher.state.get(repo, 11)
+        self.assertTrue(blocked["blocking"])
+        self.assertTrue(blocked["merge_verify_blocked"])
+        self.assertEqual(blocked["merge_infra_attempts"], 3)
+        self.assertEqual(blocked["retry_after"], 0)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("3 infrastructure/timeout attempts within 1 hour", comments[0][2])
+        self.assertIn("internal/assistant/todo/conflict", comments[0][2])
+        # Same (head1, base1) stays parked; moved base2 lifts the pause without resetting the per-head count (P3-3).
+        self.assertTrue(self.watcher.unchanged_head_complete_or_waiting(repo, 11, head1, current_base=base1))
+        self.assertFalse(self.watcher.unchanged_head_complete_or_waiting(repo, 11, head1, current_base=base2))
+
+        # Another exit 2 on moved base2 within 1 hour pauses again immediately (count=4) and posts one short notice.
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_conflict_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=11, head=head1, baseRefOid=base2), blocked)
+        after_base_move = self.watcher.state.get(repo, 11)
+        self.assertTrue(after_base_move["blocking"])
+        self.assertTrue(after_base_move["merge_verify_blocked"])
+        self.assertEqual(after_base_move["merge_infra_attempts"], 4)
+        self.assertEqual(after_base_move["base"], base2)
+        self.assertEqual(len(comments), 2)
+        self.assertIn("paused again on base", comments[1][2])
+
+        # New head2 starts fresh at count=1 with no extra comment.
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_conflict_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=11, head=head2, baseRefOid=base2), after_base_move)
+        after_head_move = self.watcher.state.get(repo, 11)
+        self.assertFalse(after_head_move["blocking"])
+        self.assertEqual(after_head_move["merge_infra_attempts"], 1)
+        self.assertEqual(len(comments), 2)
+
+    def test_merge_verify_exit_2_window_across_base_moves_and_second_pause_notice_p3_3(self):
+        """P3-3: exit-2 attempts are counted per head in a 1-hour sliding window even when base moves between
+        every attempt; base moves lift a pause without resetting the count; a second pause on the same head
+        posts a short notice (capped at 2 notices per head); attempts expire after 1 hour."""
+        head = "3" * 40
+        bases = [f"{i:x}" * 40 for i in range(10, 16)]
+        repo = "nwverse/persona"
+        self.watcher.repositories[repo] = dict(self.watcher.repositories["example/one"], name=repo, merge=True)
+        config = self.watcher.repositories[repo]
+        comments = []
+        clock = [1_700_000_000.0]
+
+        def fake_comment(r, n, body):
+            comments.append((r, n, body))
+
+        infra_res = subprocess.CompletedProcess(["merge-pr.sh"], 2, "", "merge verify: go build timed out after 180s")
+        current = self.watcher.state.put(repo, 12, head, evidence_key=f"{repo}#12@{bases[0]}..{head}",
+                                         base=bases[0], format=pr_watch.FORMAT_VERSION, merge_attempts=0)
+
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment), \
+             patch.object(pr_watch.time, "time", side_effect=lambda: clock[0]):
+            # Attempts 1, 2, 3 each on a DIFFERENT base within 10 minutes: must escalate backoff and pause on #3!
+            delays = []
+            for idx in range(3):
+                clock[0] += 180.0
+                self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[idx]), current)
+                current = self.watcher.state.get(repo, 12)
+                delays.append(round(current["retry_after"] - clock[0]) if current["retry_after"] else 0)
+            self.assertEqual(delays, [60, 120, 0])
+            self.assertTrue(current["blocking"])
+            self.assertTrue(current["merge_verify_blocked"])
+            self.assertEqual(current["merge_infra_attempts"], 3)
+            self.assertEqual(len(comments), 1)
+
+            # Base moves to bases[3]: lifts pause so PR is eligible again.
+            self.assertTrue(self.watcher.unchanged_head_complete_or_waiting(repo, 12, head, current_base=bases[2]))
+            self.assertFalse(self.watcher.unchanged_head_complete_or_waiting(repo, 12, head, current_base=bases[3]))
+
+            # 4th exit-2 on bases[3] within 1 hour: pauses again AND posts the short second notice.
+            clock[0] += 180.0
+            self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[3]), current)
+            current = self.watcher.state.get(repo, 12)
+            self.assertTrue(current["blocking"])
+            self.assertEqual(current["merge_infra_attempts"], 4)
+            self.assertEqual(len(comments), 2)
+            self.assertIn(bases[3][:10], comments[1][2])
+
+            # 5th exit-2 on bases[4] within 1 hour: still pauses, no 3rd comment spam.
+            clock[0] += 180.0
+            self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[4]), current)
+            current = self.watcher.state.get(repo, 12)
+            self.assertTrue(current["blocking"])
+            self.assertEqual(current["merge_infra_attempts"], 5)
+            self.assertEqual(len(comments), 2)
+
+            # After > 1 hour passes, old timestamps expire and bases[5] starts a fresh window (count=1, non-blocking),
+            # resetting the per-window pause notice budget (nit-a).
+            clock[0] += pr_watch.MERGE_VERIFY_INFRA_WINDOW_SECONDS + 10.0
+            self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[5]), current)
+            current = self.watcher.state.get(repo, 12)
+            self.assertFalse(current["blocking"])
+            self.assertFalse(current["merge_verify_blocked"])
+            self.assertEqual(current["merge_infra_attempts"], 1)
+            self.assertEqual(len(comments), 2)
+
+            # Reaching 3 attempts again in the new window pauses and posts a fresh notice (nit-a).
+            for _ in range(2):
+                clock[0] += 120.0
+                self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[5]), current)
+                current = self.watcher.state.get(repo, 12)
+            self.assertTrue(current["blocking"])
+            self.assertEqual(current["merge_infra_attempts"], 3)
+            self.assertEqual(len(comments), 3)
+
+    def test_merge_verify_wrapper_timeout_counted_as_infra_p3_c(self):
+        """P3-c: an outer merge-pr.sh wrapper timeout (`command timed out`) is classified as MergeVerifyInfraError
+        so it enters the per-head 1-hour sliding window, escalates backoff across base moves, and pauses at 3."""
+        head = "4" * 40
+        bases = [f"{i:x}" * 40 for i in range(10, 14)]
+        repo = "nwverse/persona"
+        self.watcher.repositories[repo] = dict(self.watcher.repositories["example/one"], name=repo, merge=True)
+        config = self.watcher.repositories[repo]
+        comments = []
+        clock = [1_700_000_000.0]
+
+        def fake_run(argv, **kw):
+            if any("merge-pr.sh" in str(x) for x in argv):
+                self.assertEqual(kw.get("timeout"), 1380)
+                raise pr_watch.WatchError("command timed out after %ss: bash" % kw.get("timeout"))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        current = self.watcher.state.put(repo, 13, head, evidence_key=f"{repo}#13@{bases[0]}..{head}",
+                                         base=bases[0], format=pr_watch.FORMAT_VERSION, merge_attempts=0)
+        delays = []
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", side_effect=fake_run), \
+             patch.object(self.watcher, "comment", side_effect=lambda r, n, b: comments.append(b)), \
+             patch.object(pr_watch.time, "time", side_effect=lambda: clock[0]):
+            for idx in range(3):
+                clock[0] += 180.0
+                self.watcher.finish_merge(config, pr(number=13, head=head, baseRefOid=bases[idx]), current)
+                current = self.watcher.state.get(repo, 13)
+                delays.append(round(current["retry_after"] - clock[0]) if current["retry_after"] else 0)
+        self.assertEqual(delays, [60, 120, 0])
+        self.assertTrue(current["blocking"])
+        self.assertTrue(current["merge_verify_blocked"])
+        self.assertEqual(current["merge_infra_attempts"], 3)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("command timed out after 1380s", comments[0])
 
 
 if __name__ == "__main__":

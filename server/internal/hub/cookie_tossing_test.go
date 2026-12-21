@@ -467,16 +467,3 @@ func TestWebShellCookieTossingAndPrefixHardening(t *testing.T) {
 		}
 	})
 }
-
-func TestPreviewStripsHostAdminAndWebShellCookies(t *testing.T) {
-	hdr := http.Header{
-		"Cookie": {
-			"__Host-persona_preview=pv; __Host-persona_admin=secret-tls; persona_admin_tls=old-tls; persona_admin=plain; __Host-persona_web_shell=focus-ui/focus-4layer; persona_web_shell=focus-ui/focus-4layer; dev_session=keep",
-		},
-	}
-	stripPreviewOutboundCredentials(hdr)
-	got := hdr.Get("Cookie")
-	if got != "dev_session=keep" {
-		t.Fatalf("stripPreviewOutboundCredentials leaked Persona cookies: got %q, want %q", got, "dev_session=keep")
-	}
-}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -21,19 +22,13 @@ const (
 	leaderDecisionsMax = 1536
 	// leaderDecisionsMaxCount bounds the number of user decisions injected into one snapshot.
 	leaderDecisionsMaxCount = 12
-	// decisionRecencyCutoff ages non-standing decisions out of first-turn and recovery snapshots.
-	decisionRecencyCutoff = 14 * 24 * time.Hour
 )
 
-// withLeaderMemory appends a leader conversation's bound-project extension memory and active scoped user decisions
+// withLeaderMemoryWith appends a leader conversation's bound-project extension memory and active scoped user decisions
 // to its snapshot. Because the node sends full snapshot sections on start, resume, and after compaction (and only
 // changed sections between turns), leaders deterministically receive these blocks without restarting their process.
-func (s *Service) withLeaderMemory(ctx context.Context, machine, session, snapshot string) string {
-	return s.withLeaderMemoryWith(ctx, machine, session, snapshot, nil)
-}
-
 func (s *Service) withLeaderMemoryWith(ctx context.Context, machine, session, snapshot string, dedup *memrecall.TurnDedup) string {
-	if !s.isLeader(ctx, session) {
+	if !s.supervisionRoleOf(ctx, session).IsLeader() {
 		return snapshot
 	}
 	snapshot = appendSnapshotSection(snapshot, s.leaderRulebooksSectionWith(ctx, machine, session, dedup))
@@ -69,7 +64,7 @@ func (s *Service) leaderProjectMemoryEntries(ctx context.Context, machine, sessi
 }
 
 func (s *Service) leaderProjectMemoryEntriesWith(ctx context.Context, machine, session string, dedup *memrecall.TurnDedup) (projectName string, entries []prompts.RecoveryEntry) {
-	if !s.isLeader(ctx, session) || !s.ownersPersonal(ctx, machine, session) {
+	if !s.supervisionRoleOf(ctx, session).IsLeader() || !s.ownersPersonal(ctx, machine, session) {
 		return "", nil
 	}
 	slug, name := s.leaderBoundProject(ctx, session)
@@ -135,20 +130,18 @@ func (s *Service) leaderProjectMemoryEntriesWith(ctx context.Context, machine, s
 	}
 	checkDedup := dedup
 	if checkDedup == nil {
-		checkDedup = s.standingTurnDedup(ctx, session, b)
+		checkDedup = s.standingTurnDedup(ctx, machine, session, b)
 	}
 	visible := s.nonSensitiveExtensionEntries(ctx, session, b, f)
-	hits := memrecall.SelectProjectEntries(visible, slug, name, checkDedup, func(e memoryExtensionEntry) (string, string, []string, int) {
-		return memoryExtensionIDPrefix + e.ID, normalizeMemoryLine(e.Text), e.Tags, e.Rank
-	})
-	for _, entry := range hits {
-		text := entry.Text
+	for _, entry := range memoryapp.ProjectHits(visible, slug, name, checkDedup, normalizeMemoryLine) {
+		e := entry.Assistant(f.MemoryLang)
+		text := e.Text
 		if f.MemoryCheck {
-			text += memoryapp.ProvenanceTail(entry.Where, f.MemoryPlace, f.MemoryMain, f.MemoryLang)
+			text += entry.Provenance(f.MemoryPlace, f.MemoryMain, f.MemoryLang)
 		}
-		if addLine("project/"+slug+"/memory/"+entry.ID, text, f.MemoryCheck) {
-			dedup.Add(memoryExtensionIDPrefix+entry.ID, normalizeMemoryLine(entry.Text))
-			delivered = append(delivered, proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + entry.ID), MemoryExtension: entry.Source})
+		if addLine("project/"+slug+"/memory/"+entry.ID(), text, f.MemoryCheck) {
+			dedup.Add(string(e.ID), normalizeMemoryLine(e.Text))
+			delivered = append(delivered, proto.AssistantEntry{ID: e.ID, MemoryExtension: e.MemoryExtension})
 		}
 		if left == 0 {
 			break
@@ -174,7 +167,7 @@ func renderLeaderProjectSection(lang, projectName string, entries []prompts.Reco
 }
 
 func (s *Service) leaderKBMemoryEntries(ctx context.Context, machine, session string) (string, []prompts.RecoveryEntry) {
-	if !s.isLeader(ctx, session) || !s.ownersPersonal(ctx, machine, session) {
+	if !s.supervisionRoleOf(ctx, session).IsLeader() || !s.ownersPersonal(ctx, machine, session) {
 		return "", nil
 	}
 	if space, known := s.conversationSpace(ctx, session); known && space != "" && workerOutcomeBlocked(s.trackPolicy(ctx, space)) {
@@ -248,20 +241,8 @@ func entryDirectionID(e proto.AssistantEntry) string {
 	return entryTagValue(e.Tag, entryTagDirectionPrefix)
 }
 
-// isStandingLedgerDecision reports whether an active decision is explicitly marked as a standing/permanent rule
-// that should persist in snapshots beyond the default recency cutoff.
-func isStandingLedgerDecision(e proto.AssistantEntry) bool {
-	for _, tag := range e.Tag {
-		t := strings.ToLower(strings.TrimSpace(tag))
-		if t == "standing" || t == "global" || t == "permanent" || strings.HasPrefix(t, proto.RulebookTagPrefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // scopedLedgerUserDecisions reads active, non-expired user decisions from the unified ledger visible to session.
-// Non-standing decisions age out after decisionRecencyCutoff (14 days) in both main and leader snapshots, and
+// Both main and leader snapshots age out non-standing decisions (livesnapshot.RecentDecision), and
 // decisions linked to a completed or closed to-do are filtered automatically. Outside main chat, task- or
 // direction-scoped decisions never leak globally across unrelated directions; only truly unscoped global decisions
 // (excluding cards answered outside main chat, #25801), decisions scoped to the direction's bound project/direction,
@@ -279,7 +260,6 @@ func (s *Service) scopedLedgerUserDecisions(ctx context.Context, machine, sessio
 		return nil
 	}
 	now := time.Now().UTC()
-	cutoff := now.Add(-decisionRecencyCutoff)
 	todosLoaded := false
 	lookupTodo := func(id string) (Todo, bool) {
 		if id == "" {
@@ -296,9 +276,6 @@ func (s *Service) scopedLedgerUserDecisions(ctx context.Context, machine, sessio
 		if e.By != "user" || e.Status != "active" {
 			continue
 		}
-		if !e.ExpiresAt.IsZero() && !e.ExpiresAt.After(now) {
-			continue
-		}
 		todoID := entryTodoID(e)
 		var todo Todo
 		var hasTodo bool
@@ -308,7 +285,7 @@ func (s *Service) scopedLedgerUserDecisions(ctx context.Context, machine, sessio
 				continue
 			}
 		}
-		if !isStandingLedgerDecision(e) && !e.At.IsZero() && e.At.Before(cutoff) {
+		if !livesnapshot.RecentDecision(e, hasTodo, now) {
 			continue
 		}
 		if main {
@@ -374,7 +351,7 @@ func (s *Service) scopedLedgerUserDecisions(ctx context.Context, machine, sessio
 }
 
 func (s *Service) leaderDecisionsSection(ctx context.Context, machine, session string) string {
-	if !s.isLeader(ctx, session) || !s.ownersPersonal(ctx, machine, session) {
+	if !s.supervisionRoleOf(ctx, session).IsLeader() || !s.ownersPersonal(ctx, machine, session) {
 		return ""
 	}
 	slug, _ := s.leaderBoundProject(ctx, session)

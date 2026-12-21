@@ -15,6 +15,7 @@ const (
 func init() {
 	Routes = append(Routes,
 		"GET /api/v1/assistant/machine-resources",
+		"POST /api/v1/assistant/placement/recommend",
 		"GET /api/v1/assistant/placement/pending",
 		"PUT /api/v1/assistant/placement/machine-verdicts",
 		"GET /api/v1/assistant/placement/audit",
@@ -64,11 +65,15 @@ type PlacementPendingEvent struct {
 
 // PlacementConstraints describes optional automatic machine selection constraints on a planned task.
 type PlacementConstraints struct {
-	OS                string   `json:"os,omitempty"`
-	Capabilities      []string `json:"capabilities,omitempty"`
-	RequireHub        bool     `json:"require_hub,omitempty"`
-	Workload          string   `json:"workload,omitempty"`
-	CandidateMachines []string `json:"candidate_machines,omitempty"`
+	OS                       string   `json:"os,omitempty"`
+	Capabilities             []string `json:"capabilities,omitempty"`
+	RequireHub               bool     `json:"require_hub,omitempty"`
+	Workload                 string   `json:"workload,omitempty"`
+	CandidateMachines        []string `json:"candidate_machines,omitempty"`
+	RequiredCLIs             []string `json:"required_clis,omitempty"`
+	RequiredRepoOrigin       string   `json:"required_repo_origin,omitempty"`
+	RequiredEgressClass      string   `json:"required_egress_class,omitempty"`
+	RequiredSkillFingerprint string   `json:"required_skill_fingerprint,omitempty"`
 }
 
 // PlacementPendingTask is the sanitized scheduling view of one task awaiting machine assignment.
@@ -141,6 +146,7 @@ type MachinePlacementExclusionArgs struct {
 	Actual       string   `json:"actual,omitempty"`
 	Required     string   `json:"required,omitempty"`
 	Capability   string   `json:"capability,omitempty"`
+	Capabilities string   `json:"capabilities,omitempty"`
 }
 
 // MachinePlacementExclusion is one structured reason a computer is excluded from automatic placement.
@@ -163,6 +169,9 @@ type MachinePlacementHeadroom struct {
 	Load1M               *float64 `json:"load_1m,omitempty"`
 	LoadPerCore          *float64 `json:"load_per_core,omitempty"`
 	SlotRatio            *float64 `json:"slot_ratio,omitempty"`
+	// FreeSlots is the dynamic-admission estimate of additional starts this machine can take. It is
+	// observational in shadow mode and is the enforced headroom line when dynamic slots are on.
+	FreeSlots *int `json:"free_slots,omitempty"`
 }
 
 // MachinePlacementRecommendation is one computer's placement recommendation entry, ordered from most
@@ -176,4 +185,73 @@ type MachinePlacementRecommendation struct {
 	Summary    string                      `json:"summary"`
 	Headroom   *MachinePlacementHeadroom   `json:"headroom,omitempty"`
 	Exclusions []MachinePlacementExclusion `json:"exclusions,omitempty"`
+}
+
+// PlacementRecommendRequest is the complete read-only input for task-aware machine recommendations. PlanID and
+// TaskIndex correlate a caller's plan draft; the explicit constraints below are authoritative and no plan is mutated.
+type PlacementRecommendRequest struct {
+	PlanID                   PlanID   `json:"plan_id,omitempty"`
+	TaskIndex                int      `json:"task_index,omitempty"`
+	OS                       string   `json:"os,omitempty"`
+	Capabilities             []string `json:"capabilities,omitempty"`
+	RequireHub               bool     `json:"require_hub,omitempty"`
+	CandidateMachines        []string `json:"candidate_machines,omitempty"`
+	Launcher                 string   `json:"launcher,omitempty"`
+	Tier                     string   `json:"tier,omitempty"`
+	Workload                 string   `json:"workload,omitempty"`
+	Host                     string   `json:"host,omitempty"`
+	Pool                     string   `json:"pool,omitempty"`
+	Cwd                      string   `json:"cwd,omitempty"`
+	WorkspaceMode            string   `json:"workspace_mode,omitempty"`
+	CheckCwd                 bool     `json:"check_cwd,omitempty"`
+	RequiredCLIs             []string `json:"required_clis,omitempty"`
+	RequiredRepoOrigin       string   `json:"required_repo_origin,omitempty"`
+	RequiredEgressClass      string   `json:"required_egress_class,omitempty"`
+	RequiredSkillFingerprint string   `json:"required_skill_fingerprint,omitempty"`
+}
+
+// PlacementRecommendResponse is the ranked, read-only recommendation answer. AutoMachineID is empty when no computer
+// satisfies every constraint. PinnedLocal reports an explicit hub pin rather than an automatic hub fallback.
+type PlacementRecommendResponse struct {
+	AutoMachineID   wireids.MachineID                `json:"auto_machine_id"`
+	AutoMachineName string                           `json:"auto_machine_name"`
+	AutoReason      string                           `json:"auto_reason"`
+	HubFallback     bool                             `json:"hub_fallback"`
+	PinnedLocal     bool                             `json:"pinned_local"`
+	PinnedReason    string                           `json:"pinned_reason"`
+	Recommendations []MachinePlacementRecommendation `json:"recommendations"`
+}
+
+// MachineResourcesResponse preserves the original four-field machine-resources response.
+type MachineResourcesResponse struct {
+	Complete        bool                             `json:"complete"`
+	ExcludedCount   int                              `json:"excluded_count"`
+	Machines        []MachineResourceSummary         `json:"machines"`
+	Recommendations []MachinePlacementRecommendation `json:"recommendations"`
+}
+
+// DispatchMachineResourcesResponse is the explicit for_dispatch projection. Both automatic fields are always present.
+type DispatchMachineResourcesResponse struct {
+	Complete        bool                             `json:"complete"`
+	ExcludedCount   int                              `json:"excluded_count"`
+	Machines        []MachineResourceSummary         `json:"machines"`
+	Recommendations []MachinePlacementRecommendation `json:"recommendations"`
+	AutoMachineID   wireids.MachineID                `json:"auto_machine_id"`
+	HubFallback     bool                             `json:"hub_fallback"`
+}
+
+// MachineResourcesQuery selects the ordinary resource read, its dispatch projection, capability manifests, or a task-only recommendation.
+type MachineResourcesQuery struct {
+	ExcludeSpaces  bool
+	ForDispatch    bool
+	Capabilities   bool
+	Recommendation *PlacementRecommendRequest
+}
+
+// MachineResourcesResult carries only the projection named by MachineResourcesQuery.
+type MachineResourcesResult struct {
+	Resources         MachineResourcesResponse
+	DispatchResources DispatchMachineResourcesResponse
+	Recommendation    PlacementRecommendResponse
+	Capabilities      MachineCapabilitiesResponse
 }

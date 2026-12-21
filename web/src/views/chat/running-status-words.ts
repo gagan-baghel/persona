@@ -1,7 +1,8 @@
+import { parseRetryAPIError } from "../../lib/api-errors";
 import type { RunStep } from "../../lib/run-step";
 import { toolDisplayName } from "../../lib/turns";
 import type { SessionLive } from "../../lib/types";
-import { t } from "../../i18n";
+import { formatNumber, t } from "../../i18n";
 
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 const READ_TOOLS = new Set(["Read", "NotebookRead"]);
@@ -54,4 +55,16 @@ function plainWord(step: RunStep): string {
     default:
       return t("chat-runningstatusbar.thinking");
   }
+}
+
+/** A model retry's words, or null when the line is no retry: the attempt out of the maximum when the runtime knows it
+ *  ("Retrying 2/10 · …"), else which retry this is ("Retrying (#1) · …"; agy does not say how many it makes, #30411).
+ *  The reason is always the everyday one, never the raw error. */
+export function retryWords(live: SessionLive | null | undefined): string | null {
+  const attempt = live?.retry_attempt ?? 0;
+  if (!live?.retry_error || !(attempt > 0)) return null;
+  const reason = parseRetryAPIError(live.retry_error)?.reason ?? t("lib-api-errors.failed");
+  const max = live.retry_max ?? 0;
+  if (max > 0) return t("chat-runningstatusbar.retrying", { attempt: formatNumber(attempt), max: formatNumber(max), reason });
+  return t("chat-runningstatusbar.retrying_count", { n: formatNumber(Math.max(1, attempt - 1)), reason });
 }

@@ -52,7 +52,7 @@ func TestAssistantProseReplyNeverAsks(t *testing.T) {
 			if asks := s.pendingQuestions(); len(asks) != 0 {
 				t.Fatalf("a reply's prose became a question: %+v", asks)
 			}
-			if snap := s.snapshot(ctx); len(snap.Interactions) != 0 {
+			if snap := s.snapshotWithCards(ctx); len(snap.Interactions) != 0 {
 				t.Fatalf("a reply's prose reached the snapshot: %+v", snap.Interactions)
 			}
 			if report := s.workReport(ctx); len(report.Sessions) != 0 {

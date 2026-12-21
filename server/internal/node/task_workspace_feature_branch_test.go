@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -6,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 // featureWorkspace prepares a single-repository task workspace and switches its
@@ -47,23 +49,22 @@ func startedLaunch(t *testing.T, n *Node, req taskworkspace.Request, session str
 	if got := workspaceCall(t, n, "acquire", req); got.Error != nil {
 		t.Fatalf("acquire: %+v", got)
 	}
-	e, lock, err := n.lockBackendReceipt(req.WorkspaceID, "launch", "")
+	e, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "launch", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	e.journal.Launch = &taskworkspace.Launch{UseID: req.UseID, SessionID: session}
-	if err := e.save(); err != nil {
+	if err := e.Launch(req.UseID, false, false).BeforeDispatch(session); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.rememberLaunch(session); err != nil {
+	if err := e.RecordLaunchSession(session); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func resumeProblem(t *testing.T, n *Node, session, cwd string) string {
 	t.Helper()
-	launch, lock, err := n.pinBackendSession(t.Context(), session, cwd, true)
+	launch, lock, err := n.localWorkspace().PinBackendSession(t.Context(), session, cwd, true)
 	if lock != nil {
 		lock.Close()
 	}

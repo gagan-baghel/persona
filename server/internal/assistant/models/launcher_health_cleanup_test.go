@@ -15,6 +15,9 @@ import (
 
 type healthCleanupHostStub struct{ Host }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (healthCleanupHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 type healthCleanupHost struct {
 	healthCleanupHostStub
 	*platformtest.FakeBase
@@ -41,8 +44,6 @@ func (h *healthCleanupHost) WithoutRequestDeviceMemo(ctx context.Context) contex
 func (h *healthCleanupHost) LauncherNow(context.Context) string                           { return "" }
 func (h *healthCleanupHost) Canonical(machine string) string                              { return machine }
 func (h *healthCleanupHost) SameMachine(a, b string) bool                                 { return a == b }
-func (h *healthCleanupHost) MissingCode(string) string                                    { return "" }
-func (h *healthCleanupHost) TransientStartErr(error) bool                                 { return false }
 func (h *healthCleanupHost) DeviceLayer() DeviceLayer                                     { return nil }
 func (h *healthCleanupHost) PhysicalDeviceLayer() DeviceLayer                             { return nil }
 func (h *healthCleanupHost) NodeSessionsWhere(string, func(*proto.Session) bool) ([]proto.Session, int) {
@@ -95,6 +96,7 @@ func TestAuthenticationRequiredNormalizesNativeAgyAndKeepsManagedAuthFailing(t *
 		"authentication required",
 		"agy: Authentication required. Please visit the URL to log in:",
 		"authentication_required",
+		"⚠ Verification Required",
 	} {
 		rec := c.RecordHealth(ctx, "worker", "agy", HealthResult{
 			Agent:  "agy",
@@ -1171,7 +1173,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 
 	t.Run("prunes removed blocked endpoint and re-aggregates surviving healthy sibling", func(t *testing.T) {
 		ctx := t.Context()
-		h, c, dev := setup(t, []proto.Launcher{
+		_, c, dev := setup(t, []proto.Launcher{
 			{Name: "codex", Agent: "codex", Source: "path"},
 			{Name: "relay-codex", Agent: "codex", Source: "persona"},
 		})
@@ -1190,7 +1192,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 		})
 
 		// Remove relay-claude from managed launchers (leaving only relay-codex on relay-mp).
-		if err := h.MemStore().PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
+		if err := c.PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
 			ManagedLauncher: proto.ManagedLauncher{
 				Name:    "relay-codex",
 				Agent:   "codex",
@@ -1225,7 +1227,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 
 	t.Run("pruning removed usage-limited endpoint clears orphaned limit metadata, transient misses, and RecheckAt", func(t *testing.T) {
 		ctx := t.Context()
-		h, c, dev := setup(t, []proto.Launcher{
+		_, c, dev := setup(t, []proto.Launcher{
 			{Name: "codex", Agent: "codex", Source: "path"},
 			{Name: "relay-codex", Agent: "codex", Source: "persona"},
 		})
@@ -1256,7 +1258,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 		c.health.Mu.Unlock()
 
 		// Remove relay-claude from managed launchers (leaving only relay-codex on relay-mp).
-		if err := h.MemStore().PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
+		if err := c.PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
 			ManagedLauncher: proto.ManagedLauncher{
 				Name:    "relay-codex",
 				Agent:   "codex",
@@ -1304,7 +1306,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 
 	t.Run("removing all endpoints deletes record and every endpoint RecheckAt", func(t *testing.T) {
 		ctx := t.Context()
-		h, c, dev := setup(t, []proto.Launcher{
+		_, c, dev := setup(t, []proto.Launcher{
 			{Name: "codex", Agent: "codex", Source: "path"},
 		})
 
@@ -1315,7 +1317,7 @@ func TestCheckMachinePrunesRemovedMultiProtocolEndpoints(t *testing.T) {
 		c.health.RecheckAt[HealthKey("box", "relay-codex")] = time.Now().UTC()
 		c.health.Mu.Unlock()
 
-		if err := h.MemStore().PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{}); err != nil {
+		if err := c.PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{}); err != nil {
 			t.Fatal(err)
 		}
 

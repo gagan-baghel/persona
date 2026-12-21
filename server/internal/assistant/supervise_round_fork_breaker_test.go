@@ -6,13 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Forked background supervisor round sessions attested by the manager (via deliverRelay's returned session_id, persisted
@@ -37,19 +36,14 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 	})
 	// Seed a supervised task owned by conv1 so task_review can be called by the background supervisor's forked round.
 	todo := Todo{
-		ID:     "todo-fork-1",
-		Title:  "Investigate flaky check",
-		Origin: "conv1",
+		ID: "todo-fork-1", Title: "Investigate flaky check", Origin: "conv1",
 		Agents: []TodoAgent{{MachineID: "twin", SessionID: "agent1"}},
 		Supervision: &Supervision{
-			Supervisor: "conv1",
-			State:      "running",
-			DoneWhen:   []string{"Root cause documented"},
+			Supervisor: "conv1", State: "running",
+			DoneWhen: []string{"Root cause documented"},
 		},
 	}
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.ensureTodosLoaded(ctx))
 	s.todos.mu.Lock()
 	s.todos.todos[todo.ID] = &todo
 	s.todos.mu.Unlock()
@@ -63,14 +57,11 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 	}
 	f.mu.Unlock()
 	if err := s.deliverRelay(ctx, "other", "bg1", relayMsg{
-		From: superviseTool,
-		Tool: superviseTool,
-		Text: prompts.SuperviseRoundMarker + "\n📋 督办：检查任务",
-		At:   time.Now().UTC(),
+		From: superviseTool, Tool: superviseTool, Text: prompts.SuperviseRoundMarker + "\n📋 督办：检查任务",
+		At: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-
 	const (
 		spoofedParentOnOther  = "spoofed-parent-other"
 		spoofedRootOnOther    = "spoofed-root-other"
@@ -96,18 +87,14 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 	d.setSessions("work", []proto.Session{
 		{SessionID: forkFromRelay, MachineID: "work", ParentSessionID: "bg1", Cwd: "/code/example", Status: proto.StatusWorking},
 	})
-	s.setSessions("other", d.machines["other"].sessions)
-	s.setSessions("server", d.machines["server"].sessions)
+	s.setSessions("other", append([]proto.Session(nil), d.machines["other"].sessions...))
+	s.setSessions("server", append([]proto.Session(nil), d.machines["server"].sessions...))
 
 	// Verify both the exact background supervisor and the manager-attested forked round are authorized on "other".
 	for _, sid := range []string{"bg1", forkFromRelay} {
 		t.Run("authorized/"+sid, func(t *testing.T) {
-			if !s.assistantCaller(ctx, "other", sid) {
-				t.Fatalf("assistantCaller(other, %s) = false, want true", sid)
-			}
-			if !s.assistantDiscovery(ctx, "other", sid) {
-				t.Fatalf("assistantDiscovery(other, %s) = false, want true", sid)
-			}
+			failSupervisionIf(t, !s.assistantCaller(ctx, "other", sid), "assistantCaller(other, %s) = false, want true", sid)
+			failSupervisionIf(t, !s.assistantDiscovery(ctx, "other", sid), "assistantDiscovery(other, %s) = false, want true", sid)
 			out := privacyRequest(t, s, "other", "mcp.tools", map[string]any{
 				"session_id": sid,
 				"assistant":  true,
@@ -118,14 +105,10 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 				names = append(names, tool.Name)
 			}
 			for _, want := range []string{"task_review", "agent_send", "supervision_finish", "notify_user", "todo_get"} {
-				if !slices.Contains(names, want) {
-					t.Fatalf("supervise tool list for %s missing %q: %v", sid, want, names)
-				}
+				failSupervisionIf(t, !slices.Contains(names, want), "supervise tool list for %s missing %q: %v", sid, want, names)
 			}
 			for _, unwanted := range []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread"} {
-				if slices.Contains(names, unwanted) {
-					t.Fatalf("supervise tool list for %s downgraded to ordinary agent tool %q: %v", sid, unwanted, names)
-				}
+				failSupervisionIf(t, slices.Contains(names, unwanted), "supervise tool list for %s downgraded to ordinary agent tool %q: %v", sid, unwanted, names)
 			}
 		})
 	}
@@ -139,9 +122,7 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 	if base, ok := s.backgroundForkBase(ctx, "other", forkFromRelay); !ok || base != "bg1" {
 		t.Fatalf("after simulated restart, backgroundForkBase(other, %s) = (%q, %v), want (bg1, true)", forkFromRelay, base, ok)
 	}
-	if !s.assistantCaller(ctx, "other", forkFromRelay) {
-		t.Fatalf("after simulated restart, assistantCaller(other, %s) = false, want true", forkFromRelay)
-	}
+	failSupervisionIf(t, !s.assistantCaller(ctx, "other", forkFromRelay), "after simulated restart, assistantCaller(other, %s) = false, want true", forkFromRelay)
 
 	// Regression (P1): BackgroundSupervisorMachineID does NOT grant blanket machine authority to unrelated or unknown
 	// sessions, and unverified ParentSessionID/RootSessionID linkage NEVER grants assistant authorization (headless or
@@ -187,12 +168,8 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 		"name":       "supervision_finish",
 		"args":       map[string]any{"visibility": "silent", "summary": "Round finished"},
 	}).(proto.ToolResult)
-	if resFinish.IsError {
-		t.Fatalf("supervision_finish from forked round failed: %+v", resFinish)
-	}
-	if len(resFinish.Content) == 0 || !strings.Contains(resFinish.Content[0].Text, `"level":"triage"`) {
-		t.Fatalf("supervision_finish unexpected result: %+v", resFinish)
-	}
+	failSupervisionIf(t, resFinish.IsError, "supervision_finish from forked round failed: %+v", resFinish)
+	failSupervisionIf(t, len(resFinish.Content) == 0 || !strings.Contains(resFinish.Content[0].Text, `"level":"triage"`), "supervision_finish unexpected result: %+v", resFinish)
 
 	// Seed the durable evidence a delivered legacy notice records. A fork inherits only that base evidence; merely being
 	// a new main-supervised task is not enough (#5732).
@@ -208,9 +185,7 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 			"checks":  completeReviewChecks(todoNow(s, todo.ID)),
 		},
 	}).(proto.ToolResult)
-	if resReview.IsError {
-		t.Fatalf("task_review from forked round failed: %+v", resReview)
-	}
+	failSupervisionIf(t, resReview.IsError, "task_review from forked round failed: %+v", resReview)
 	if done := todoNow(s, todo.ID); done.DoneAt == nil {
 		t.Fatalf("task_review from forked round did not accept todo: %+v", done)
 	}
@@ -250,7 +225,6 @@ func TestBackgroundForkedRoundsExcludedFromAgentsList(t *testing.T) {
 			t.Fatalf("setSessions promoted unverified parent/root-linked agent %q into round fork table", ordinary)
 		}
 	}
-
 	published := s.publishList("server")
 	byID := map[string]proto.Session{}
 	for _, row := range published {
@@ -261,12 +235,8 @@ func TestBackgroundForkedRoundsExcludedFromAgentsList(t *testing.T) {
 	}
 	for _, kept := range []string{"conv1", "bg1", "agent-real", "agent-parent-linked", "agent-root-linked"} {
 		row, ok := byID[kept]
-		if !ok {
-			t.Fatalf("publishList dropped %q", kept)
-		}
-		if (kept == "agent-parent-linked" || kept == "agent-root-linked") && row.Assistant {
-			t.Fatalf("ordinary parent/root-linked agent %q was promoted to Assistant=true", kept)
-		}
+		failSupervisionIf(t, !ok, "publishList dropped %q", kept)
+		failSupervisionIf(t, (kept == "agent-parent-linked" || kept == "agent-root-linked") && row.Assistant, "ordinary parent/root-linked agent %q was promoted to Assistant=true", kept)
 	}
 	for _, ordinary := range []string{"agent-parent-linked", "agent-root-linked"} {
 		row, ok := s.decoratedSession("server", ordinary)
@@ -274,17 +244,10 @@ func TestBackgroundForkedRoundsExcludedFromAgentsList(t *testing.T) {
 			t.Fatalf("decoratedSession(%q) = (ok=%v, Assistant=%v), want (true, false)", ordinary, ok, row.Assistant)
 		}
 	}
-
 	out, err := runJSON(t, s, "conv1", "agents_list", map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "bg1-fork-a") {
-		t.Fatalf("agents_list leaked verified forked round bg1-fork-a:\n%s", out)
-	}
-	if !strings.Contains(out, "agent-real") {
-		t.Fatalf("agents_list missing real agent:\n%s", out)
-	}
+	requireSupervisionOK(t, err)
+	failSupervisionIf(t, strings.Contains(out, "bg1-fork-a"), "agents_list leaked verified forked round bg1-fork-a:\n%s", out)
+	failSupervisionIf(t, !strings.Contains(out, "agent-real"), "agents_list missing real agent:\n%s", out)
 }
 
 // setupAllStoppedBackground creates a background-supervisor test service with a task whose agent has been stopped for
@@ -309,9 +272,7 @@ func setupAllStoppedBackground(t *testing.T) (*Service, *fakeHub, Todo, string, 
 			UpdatedAt: stoppedAt, LastText: "Stopped waiting for review"}
 		f.setSessions("box", agent)
 		g, ok := allStoppedSignal(todoNow(s, todo.ID), nil, []proto.Session{agent}, time.Now())
-		if !ok {
-			t.Fatalf("step %d: fixture did not produce all_stopped signal", step)
-		}
+		failSupervisionIf(t, !ok, "step %d: fixture did not produce all_stopped signal", step)
 		return g
 	}
 	return s, f, tNow, bg, nextSignal
@@ -338,9 +299,7 @@ func TestBackgroundBreakerTripsOnAssistantDeniedAndFallsBackOnce(t *testing.T) {
 	r.mu.Lock()
 	trippedByUnrelated := !r.breaker.authUntil.IsZero()
 	r.mu.Unlock()
-	if trippedByUnrelated {
-		t.Fatal("unrelated headless session tripped background supervisor breaker")
-	}
+	failSupervisionIf(t, trippedByUnrelated, "unrelated headless session tripped background supervisor breaker")
 
 	// Simulate an assistant_denied failure on a verified round fork of the background supervisor.
 	const verifiedFork = "bg1-verified-fork-denied"
@@ -459,9 +418,7 @@ func TestBackgroundBreakerTripsOnMCPToolsDiscoveryDowngrade(t *testing.T) {
 		r.mu.Lock()
 		tripped := !r.breaker.authUntil.IsZero()
 		r.mu.Unlock()
-		if tripped {
-			t.Fatalf("unrelated session %q tripped background supervisor breaker", sid)
-		}
+		failSupervisionIf(t, tripped, "unrelated session %q tripped background supervisor breaker", sid)
 	}
 
 	// If the actual verified round fork hits mcp.tools discovery denial (e.g. machine placement is cleared),
@@ -472,16 +429,12 @@ func TestBackgroundBreakerTripsOnMCPToolsDiscoveryDowngrade(t *testing.T) {
 		v.BackgroundSupervisorMachineID = ""
 	})
 	downgraded := privacyTools(t, s, "server", verifiedFork, true)
-	if !slices.Contains(downgraded, "report_to_supervisor") {
-		t.Fatalf("expected denied caller to receive agent tools, got %v", downgraded)
-	}
+	failSupervisionIf(t, !slices.Contains(downgraded, "report_to_supervisor"), "expected denied caller to receive agent tools, got %v", downgraded)
 	r := &s.background.rounds
 	r.mu.Lock()
 	tripped := !r.breaker.authUntil.IsZero() && r.breaker.lastDeniedTool == "mcp.tools"
 	r.mu.Unlock()
-	if !tripped {
-		t.Fatal("mcp.tools discovery downgrade on verified background round fork did not trip breaker")
-	}
+	failSupervisionIf(t, !tripped, "mcp.tools discovery downgrade on verified background round fork did not trip breaker")
 }
 
 // An outgrown legacy background supervisor moves its unread work to main without starting a replacement (#5732). Its
@@ -490,13 +443,9 @@ func TestBackgroundBreakerTripsOnMCPToolsDiscoveryDowngrade(t *testing.T) {
 func TestOutgrownBackgroundKeepsForkAndBreakerStateWithoutReplacement(t *testing.T) {
 	s, f, _, bg, nextSignal := setupAllStoppedBackground(t)
 	ctx := context.Background()
-
 	const staleFork = "bg1-fork-stale"
 	s.registerBackgroundRoundFork(ctx, "server", staleFork, bg)
-	if !s.isBackgroundSession(ctx, staleFork) {
-		t.Fatal("registered fork should be recognized before the legacy round outgrows its anchor")
-	}
-
+	failSupervisionIf(t, !s.isBackgroundSession(ctx, staleFork), "registered fork should be recognized before the legacy round outgrows its anchor")
 	wakeRound(s, nextSignal(1))
 	s.backgroundRoundTurnEnded(ctx, bg, time.Now())
 	wakeRound(s, nextSignal(2))
@@ -518,9 +467,7 @@ func TestOutgrownBackgroundKeepsForkAndBreakerStateWithoutReplacement(t *testing
 	keptByTodo := len(r.breaker.byTodo)
 	keptAuthTrips := r.breaker.authTrips
 	r.mu.Unlock()
-	if keptForks != 1 || keptByTodo == 0 || keptAuthTrips == 0 {
-		t.Fatalf("outgrown legacy route wiped state: forks=%d byTodo=%d authTrips=%d", keptForks, keptByTodo, keptAuthTrips)
-	}
+	failSupervisionIf(t, keptForks != 1 || keptByTodo == 0 || keptAuthTrips == 0, "outgrown legacy route wiped state: forks=%d byTodo=%d authTrips=%d", keptForks, keptByTodo, keptAuthTrips)
 
 	// Recovery still does not create a replacement. The same base keeps its exact fork and breaker state.
 	f.mu.Lock()
@@ -541,9 +488,7 @@ func TestOutgrownBackgroundKeepsForkAndBreakerStateWithoutReplacement(t *testing
 	r.forks = nil
 	r.forksLoaded = false
 	r.mu.Unlock()
-	if !s.isBackgroundSession(ctx, staleFork) {
-		t.Fatal("the unchanged base lost its attested fork after reconstruction")
-	}
+	failSupervisionIf(t, !s.isBackgroundSession(ctx, staleFork), "the unchanged base lost its attested fork after reconstruction")
 
 	// The next wake follows the moved legacy work to main, not to a newly started background supervisor.
 	f.setSessions("server",

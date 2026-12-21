@@ -21,7 +21,7 @@ func TestIncidentRuntimeApproval(t *testing.T) {
 					t.Run(route+"/"+mode+"/"+entry+"/"+operation, func(t *testing.T) {
 						n, hub, cwd, base, calls := runtimeCLIRig(t, mode, false, false)
 						if !assistant {
-							delete(n.procs, testThread)
+							n.processes.Forget(testThread, "", n.processes.Session(testThread))
 						}
 						if n.isAssistantSession(testThread) != assistant {
 							t.Fatal("incorrect route fixture")

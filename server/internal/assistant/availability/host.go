@@ -2,7 +2,8 @@
 // how long the owner waits for an assistant conversation's reply, what its rounds are spent on, how long system
 // messages wait in its queue, who answers the cards, and what supervision costs per accepted task. It moved out of
 // the root package as one component (#24055): it reaches the rest of the assistant only through its Host, and the
-// root reaches it only through its exported methods.
+// root reaches it only through its exported methods. The weekly setup block's tier line reads its tier and counts its
+// reviews here too (setup_suggest_tier.go, #5805).
 //
 //persona:layer application
 package availability
@@ -38,7 +39,7 @@ type Host interface {
 	IsLeader(ctx context.Context, id string) bool
 	// IsMain is Service.isMain (5 uses).
 	IsMain(ctx context.Context, id string) bool
-	// Models is Service.models (1 uses).
+	// Models is Service.models (3 uses).
 	Models() *models.Component
 	// OpenRound is Service.availRoundOpen: the round under way in machine's conversation session, who started it and
 	// when (2 uses).
@@ -47,8 +48,8 @@ type Host interface {
 	OpenTasks() int
 	// QueuedConversations is Service.availabilityQueued: the conversations with system messages waiting now (1 uses).
 	QueuedConversations(ctx context.Context, now time.Time) []QueuedNow
-	// RenameRound is Service.availRoundRenamed: the open round of machine's conversation session is to's when it is
-	// from's (1 uses).
+	// RenameRound is Service.availRoundRenamed: the round of machine's new conversation session (the open one, else the
+	// latest that ended) is to's when it is from's (1 uses).
 	RenameRound(machine string, session string, from string, to string) bool
 	// StartRound is Service.availRoundStarts (1 uses).
 	StartRound(machine string, session string, source string, at time.Time)

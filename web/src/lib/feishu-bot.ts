@@ -73,6 +73,98 @@ export interface FeishuBotStatus {
   source_report_delay_minutes?: number;
   source_report_full_reply?: boolean;
   larkcli?: LarkCLIStatus;
+  /** The app can get its tokens (a stored App Secret, or an extension that supplies them): the hub's own "set up" judgement. A hub
+   * from before leaves it out; has_secret then says the same. */
+  configured?: boolean;
+  /** An App Secret is actually kept for the app; false while an extension supplies the tokens. A hub from before leaves it out. */
+  secret_stored?: boolean;
+  /** Where the app's access tokens come from: its App Secret, or an installed extension (docs/extensions/bots.md). A hub from before leaves it out: the secret. */
+  token_source?: TokenSource;
+  /** Extension mode: the provider in use, "<extension>/<contribution>". */
+  token_provider?: string;
+  token_provider_name?: string;
+  /** The installed, enabled providers that supply tokens for this app's platform ([] when none). */
+  token_providers?: TokenProviderOption[];
+  /** The last time the hub asked the provider, and how it went; never a token. */
+  token_status?: TokenStatus;
+  /** The Persona server's configuration still holds an App Secret that extension mode ignores. */
+  config_secret_ignored?: boolean;
+  /** The app is the Persona server configuration's, and its token_source there is neither "secret" nor "extension": no extension is
+   * chosen and every token call fails until the file is fixed. */
+  config_token_source_invalid?: boolean;
+}
+
+export type TokenSource = "secret" | "extension";
+
+export interface TokenProviderOption {
+  /** "<extension>/<contribution>". */
+  id: string;
+  name: string;
+  extension: string;
+}
+
+export interface TokenStatus {
+  /** Unix seconds. */
+  at: number;
+  ok: boolean;
+  call: "tenant" | "user" | "endpoint" | "test" | string;
+  error?: string;
+}
+
+/** The token-source fields of a status, read defensively: a hub from before (or a malformed answer) means the App Secret and no providers. */
+export interface TokenSourceView {
+  source: TokenSource;
+  provider: string;
+  providerName: string;
+  providers: TokenProviderOption[];
+  status: TokenStatus | null;
+  configSecretIgnored: boolean;
+  configTokenSourceInvalid: boolean;
+}
+
+export function tokenSourceOf(st: FeishuBotStatus | null | undefined): TokenSourceView {
+  const raw = (st ?? {}) as Partial<Record<keyof FeishuBotStatus, unknown>>;
+  const source: TokenSource = raw.token_source === "extension" ? "extension" : "secret";
+  const providers = Array.isArray(raw.token_providers)
+    ? (raw.token_providers as unknown[]).flatMap((p): TokenProviderOption[] => {
+      if (!p || typeof p !== "object") return [];
+      const o = p as Record<string, unknown>;
+      if (typeof o.id !== "string" || !o.id) return [];
+      const extension = typeof o.extension === "string" ? o.extension : "";
+      return [{ id: o.id, name: typeof o.name === "string" && o.name ? o.name : o.id, extension }];
+    })
+    : [];
+  const provider = source === "extension" && typeof raw.token_provider === "string" ? raw.token_provider : "";
+  const named = providers.find((p) => p.id === provider)?.name ?? "";
+  const providerName = source === "extension"
+    ? (typeof raw.token_provider_name === "string" && raw.token_provider_name) || named || provider
+    : "";
+  let status: TokenStatus | null = null;
+  const ts = raw.token_status;
+  if (ts && typeof ts === "object") {
+    const o = ts as Record<string, unknown>;
+    if (typeof o.at === "number" && o.at > 0 && typeof o.ok === "boolean") {
+      status = { at: o.at, ok: o.ok, call: typeof o.call === "string" ? o.call : "", ...(typeof o.error === "string" && o.error ? { error: o.error } : {}) };
+    }
+  }
+  return {
+    source, provider, providerName, providers, status,
+    configSecretIgnored: raw.config_secret_ignored === true,
+    configTokenSourceInvalid: source === "extension" && raw.config_token_source_invalid === true,
+  };
+}
+
+/** The app can get tokens, as the hub judges it (configured; has_secret from a hub before). What gates pairing, tests and the chat
+ * features. */
+export function botConfigured(st: FeishuBotStatus | null | undefined): boolean {
+  if (!st) return false;
+  return typeof st.configured === "boolean" ? st.configured : st.has_secret;
+}
+
+/** An App Secret is actually kept for the app (secret_stored; has_secret from a hub before, which only had secrets). */
+export function secretStored(st: FeishuBotStatus | null | undefined): boolean {
+  if (!st) return false;
+  return typeof st.secret_stored === "boolean" ? st.secret_stored : st.has_secret;
 }
 
 export interface LarkCLIProfile {
@@ -89,6 +181,11 @@ export interface LarkCLIStatus {
   mode: "config" | "chosen" | "bot" | "default";
   choice: string;
   profiles: LarkCLIProfile[];
+  /** An extension supplies the bot app's tokens, yet lark-cli still has the profile Persona made for the app, holding its App Secret
+   * (lark-cli refuses to remove its only profile). A hub from before leaves it out. */
+  managed_profile_kept?: boolean;
+  /** That kept profile is lark-cli's default, so lark-cli still uses it and its App Secret. */
+  managed_profile_active?: boolean;
 }
 
 /** The edit sent to PUT: only what is set changes. */
@@ -145,6 +242,28 @@ export const testBot = (client?: ScopedAssistantClient) => (client?.request ?? a
 export const configureBotMeeting = (client?: ScopedAssistantClient) =>
   (client?.request ?? api)<MeetingConfigureResult>("/bots/feishu/meetings/configure", { method: "POST" });
 
+/** "Test and switch": the hub gets one token through the provider and asks for the bot's info; only when both work does it switch to the
+ * provider and delete the stored App Secret. It answers the updated status; a failure throws with the hub's words (errorText) and saves nothing. */
+export interface TokenSourceSwitch {
+  provider: string;
+  app_id?: string;
+  domain?: string;
+}
+
+export const switchTokenSource = (body: TokenSourceSwitch, client?: ScopedAssistantClient) =>
+  (client?.request ?? api)<FeishuBotStatus>("/bots/feishu/token-source", { method: "POST", json: body });
+
+/** "Test again" in extension mode: the hub tries the saved provider (a fresh token and the bot's info) and changes nothing else, not
+ * the app, the pairing or the connection. It answers the status with the result; a failure throws with the hub's words. */
+export const testTokenSource = (client?: ScopedAssistantClient) =>
+  (client?.request ?? api)<FeishuBotStatus>("/bots/feishu/token-source/test", { method: "POST", json: {} });
+
+/** The body for "Test and switch" from the form: the provider, plus the App ID and platform being edited. */
+export function tokenSourceSwitch(provider: string, c: BotCredentials): TokenSourceSwitch {
+  const appID = c.appID.trim();
+  return { provider, ...(appID ? { app_id: appID } : {}), ...(c.domain ? { domain: c.domain } : {}) };
+}
+
 /** The platform picker's choice for what the hub resolved: feishu, lark, or the custom URL itself. */
 export function domainChoice(resolved: string): string {
   if (resolved.includes("larksuite")) return "lark";
@@ -166,6 +285,12 @@ export function credentialsOf(st: FeishuBotStatus): BotCredentials {
 export function credentialsChanged(st: FeishuBotStatus | null, c: BotCredentials): boolean {
   if (!st) return c.appID.trim() !== "";
   return c.appID.trim() !== st.app_id || c.appSecret.trim() !== "" || c.domain !== domainChoice(st.domain);
+}
+
+/** The PUT for "Use another app" while an extension supplies the tokens (the App ID is locked then): it clears the app, its token
+ * source and the pairing, as any change of app does; the owner then enters the other app and chooses its token source. */
+export function clearAppUpdate(): FeishuBotUpdate {
+  return { app_id: "" };
 }
 
 /** The PUT for "Verify and save": an empty secret keeps the saved one. */
@@ -200,7 +325,7 @@ export function featureEdit(f: BotFeatures, key: keyof BotFeatures, on: boolean)
 export function botStateText(st: FeishuBotStatus | null, loading = false): string {
   if (!st) return loading ? t("lib-feishu-bot.state_checking") : t("lib-feishu-bot.state_unreadable");
   if (!st.enabled) return t("lib-feishu-bot.state_off");
-  if (!st.has_secret) return t("lib-feishu-bot.state_no_credentials");
+  if (!botConfigured(st)) return t("lib-feishu-bot.state_no_credentials");
   if (!st.connected) return st.error ? t("lib-feishu-bot.state_error", { error: st.error }) : t("lib-feishu-bot.state_connecting");
   return st.owner ? t("lib-feishu-bot.state_connected") : t("lib-feishu-bot.state_connected_unpaired");
 }

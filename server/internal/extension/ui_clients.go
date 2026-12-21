@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 // The manifest distinguishes an omitted list from a present JSON null.
@@ -103,11 +104,13 @@ func (m *Manifest) checkUIClients(items []UIItem) error {
 	return nil
 }
 
-// UIFor selects the first supported page in the effective manifest. Custom
-// pages require the Web host. An unspecified platform retains legacy selection
-// for declarative pages.
+// UIFor selects the first supported page for a client without a capability declaration.
 func (m *Manifest) UIFor(items []UIItem, item UIItem, platform string) (UIItem, bool) {
-	return m.uiFor(items, item, platform, platform == "web")
+	return m.UIForCapabilities(items, item, platform, "")
+}
+
+func (m *Manifest) UIForCapabilities(items []UIItem, item UIItem, platform string, caps extwire.UICapabilities) (UIItem, bool) {
+	return m.uiFor(items, item, platform, caps.SupportsWebBundle(platform))
 }
 
 // DeclarativeUIFor selects what the declarative UI and view-action routes can run.

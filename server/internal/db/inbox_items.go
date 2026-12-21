@@ -3,6 +3,8 @@ package db
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,11 +16,19 @@ const putInboxItemSQL = `INSERT INTO inbox_items (id, data, updated_at, done_at)
 	ON CONFLICT (id) DO UPDATE SET data = $2, updated_at = $3, done_at = $4`
 
 // PutInboxItem stores one inbox item (the manager's inbox, assistant/inbox.go, owns the JSON). data is stored as json,
-// the bytes as written (0471: every reader unmarshals them). It must still be valid JSON with no \u0000 in a string, as
-// jsonb required: Postgres computes the source column from it, and that refuses the write.
+// the bytes as written (0471: every reader unmarshals them). NUL bytes and \u0000 / \U0000 escapes in JSON string
+// values are stripped before writing (preserving literal \\u0000 and normal fields) because Postgres computes the
+// source column from data and rejects U+0000 with SQLSTATE 22P05. Invalid JSON and NUL in object keys are still
+// rejected (ErrSettingJSONBNULKey).
 func (d *DB) PutInboxItem(ctx context.Context, id string, data []byte, updatedAt time.Time, doneAt *time.Time) error {
-	_, err := d.pool.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
-	return err
+	data, err := sanitizeSettingJSONB("inbox_items "+id, data)
+	if err != nil {
+		return err
+	}
+	return d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
+		return err
+	})
 }
 
 // InboxRow is one inbox item for PutInboxItems.
@@ -40,10 +50,19 @@ func (d *DB) PutInboxItems(ctx context.Context, rows []InboxRow) error {
 }
 
 // WriteInboxItems lets the Inbox commit source receipts in the same transaction as its rows.
+// Each row's JSON string values are sanitized of NUL bytes and \u0000 / \U0000 escapes before queueing;
+// object keys containing NUL fail closed with ErrSettingJSONBNULKey and abort the transaction.
 func WriteInboxItems(ctx context.Context, tx pgx.Tx, rows []InboxRow) error {
+	if err := checkFencedWriterTx(ctx, tx, "inbox_items"); err != nil {
+		return err
+	}
 	var batch pgx.Batch
 	for _, row := range rows {
-		batch.Queue(putInboxItemSQL, row.ID, row.Data, row.UpdatedAt, row.DoneAt)
+		data, err := sanitizeSettingJSONB("inbox_items "+row.ID, row.Data)
+		if err != nil {
+			return err
+		}
+		batch.Queue(putInboxItemSQL, row.ID, data, row.UpdatedAt, row.DoneAt)
 	}
 	return tx.SendBatch(ctx, &batch).Close()
 }
@@ -56,7 +75,7 @@ func (d *DB) PutConversationInboxItems(ctx context.Context, machine, session str
 	if len(rows) == 0 {
 		return nil
 	}
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	return d.fencedWriteTx(ctx, "inbox_items", func(ctx context.Context, tx pgx.Tx) error {
 		if err := conversationAvailableTx(ctx, tx, machine, session); err != nil {
 			return err
 		}
@@ -72,17 +91,33 @@ const deleteInboxSourceSQL = `DELETE FROM inbox_items WHERE id = ANY($1) OR sour
 // holds) and every other row whose item has that source, the done ones kept as history included. It returns the ids
 // of the rows it deleted.
 func (d *DB) DeleteInboxSource(ctx context.Context, source string, ids []string) ([]string, error) {
-	rows, err := d.pool.Query(ctx, deleteInboxSourceSQL, ids, source)
+	var deleted []string
+	err := d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		rows, err := q.Query(ctx, deleteInboxSourceSQL, ids, source)
+		if err != nil {
+			return err
+		}
+		deleted, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return deleted, nil
 }
 
 // PurgeInboxItems deletes the items done before doneBefore (the history kept is over) and says how many went.
 func (d *DB) PurgeInboxItems(ctx context.Context, doneBefore time.Time) (int64, error) {
-	tag, err := d.pool.Exec(ctx, `DELETE FROM inbox_items WHERE done_at < $1`, doneBefore)
-	return tag.RowsAffected(), err
+	var purged int64
+	err := d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `DELETE FROM inbox_items WHERE done_at < $1`, doneBefore)
+		if err != nil {
+			return err
+		}
+		purged = tag.RowsAffected()
+		return nil
+	})
+	return purged, err
 }
 
 // inboxItemsSQL has no ORDER BY: the manager keys what it loads by id, so the order was never used, and the sort cost
@@ -115,6 +150,53 @@ func (d *DB) InboxItems(ctx context.Context, doneSince time.Time, each func(raw 
 	return nil
 }
 
+// LarkxPeerUserForChat resolves the other person's numeric user id for a
+// larkx direct chat from the inbox projection's connector tags (the same
+// sender/chat ids the LarkAgentX extension records). It backs the
+// same-source send guard's larkx_send_dm match. Only kind='dm' items are
+// consulted: a group/mention chat also carries a "sender" tag (the message's
+// author), but that person is not the chat's DM peer, so using it would let a
+// group turn wrongly refuse a direct message to that member. It returns
+// found=false when no larkx DM inbox item names that chat; callers then fail
+// open to the normal gate.
+func (d *DB) LarkxPeerUserForChat(ctx context.Context, chatID string) (string, bool, error) {
+	if chatID == "" {
+		return "", false, nil
+	}
+	// The tags column is a JSON array: containment needs a one-element array
+	// on the right; a bare object does not match an object element of an array.
+	chatTag, _ := json.Marshal([]map[string]string{{"key": "chat", "value": chatID}})
+	var data []byte
+	err := d.pool.QueryRow(ctx,
+		`SELECT data FROM inbox_items
+		 WHERE source = 'larkx' AND data->>'kind' = 'dm'
+		   AND (data->'connector'->'tags')::jsonb @> $1::jsonb
+		 ORDER BY updated_at DESC LIMIT 1`, string(chatTag)).Scan(&data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var item struct {
+		Connector struct {
+			Tags []struct {
+				Key   string `json:"key"`
+				Value string `json:"value"`
+			} `json:"tags"`
+		} `json:"connector"`
+	}
+	if err := json.Unmarshal(data, &item); err != nil {
+		return "", false, err
+	}
+	for _, tag := range item.Connector.Tags {
+		if tag.Key == "sender" && tag.Value != "" {
+			return tag.Value, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 // StoredInboxSources lists the distinct source ids of every retained item, open and completed. The source index lets
 // Postgres answer without decoding item JSON or returning every history row; the assistant turns the ids into its
 // typed source-presence projection.
@@ -139,6 +221,62 @@ func (d *DB) StoredInboxSourceLabels(ctx context.Context) ([]InboxSourceLabel, e
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[InboxSourceLabel])
+}
+
+// RecentInboxItems returns up to limit (1..200) raw inbox_items payloads for sources updated at or
+// after since, newest first (tie-broken by id DESC), excluding visibility_excluded, merged-away,
+// and bot/bot_handoff items. When targetForms is non-empty, SQL filters to items targeting one of
+// targetForms before applying LIMIT so high-volume unrelated chats cannot starve the target chat.
+// Note: inbox_items_source narrows by source (acting as a bitmap/seq scan on high-cardinality
+// sources), so callers must still enforce a short context timeout and fail open.
+func (d *DB) RecentInboxItems(ctx context.Context, sources, targetForms []string, since time.Time, limit int) ([][]byte, error) {
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	limit = min(limit, 200)
+	if targetForms == nil {
+		targetForms = []string{}
+	}
+	rows, err := d.pool.Query(ctx, `SELECT data FROM inbox_items
+		WHERE source = ANY($1)
+		  AND updated_at >= $2
+		  AND COALESCE(data->>'visibility_excluded', '') <> 'true'
+		  AND COALESCE(data->>'merged_into', '') = ''
+		  AND COALESCE(data->>'kind', '') NOT IN ('bot', 'bot_handoff')
+		  AND (
+		    COALESCE(cardinality($3::text[]), 0) = 0
+		    OR data->'lark'->>'feed_id' = ANY($3)
+		    OR data->'mail'->>'thread' = ANY($3)
+		    OR data->'connector'->>'thread' = ANY($3)
+		    OR (
+		      split_part(COALESCE(data->'connector'->>'thread', ''), ':', 2) = 'chat'
+		      AND split_part(COALESCE(data->'connector'->>'thread', ''), ':', 3) = ANY($3)
+		    )
+		    OR (
+		      json_typeof(data->'connector'->'tags') = 'array'
+		      AND EXISTS (
+		        SELECT 1 FROM json_array_elements(data->'connector'->'tags') AS t
+		        WHERE t->>'key' = 'chat' AND t->>'value' = ANY($3)
+		      )
+		    )
+		  )
+		ORDER BY updated_at DESC, id DESC
+		LIMIT $4`, sources, since, targetForms, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][]byte
+	for rows.Next() {
+		out = append(out, bytes.Clone(rows.RawValues()[0]))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // DoneInboxItemsByID returns the done items stored under ids (the history, whether the manager holds them or not); an

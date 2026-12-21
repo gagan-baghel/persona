@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // Claude Code's initialize answer, as a 2.1 CLI with a gateway gives it: the /model menu's aliases resolved with the
@@ -358,15 +359,10 @@ fixed() { LAUNCHER_MODEL=fixed-model command claude --model fixed-model "$@" }
 			os.Unsetenv(name)
 		}
 	}
+	shellLaunchersOf(t, proto.Launcher{Name: "mine"}, proto.Launcher{Name: "fixed"})
 	launcherCache.Lock()
-	oldAt, oldList, oldSettings := launcherCache.at, launcherCache.list, launcherCache.settings
-	launcherCache.at, launcherCache.list, launcherCache.settings = time.Now(), []proto.Launcher{{Name: "mine"}, {Name: "fixed"}}, map[string]string{}
+	launcherCache.settings = map[string]string{}
 	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list, launcherCache.settings = oldAt, oldList, oldSettings
-		launcherCache.Unlock()
-	})
 	return home
 }
 
@@ -883,9 +879,7 @@ case "$#:$*" in
   *) exit 2 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "traex"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fakeexe.WriteMode(t, filepath.Join(bin, "traex"), script, 0o700) // traex.exe on Windows (#32726)
 	res, err := n.launcherModels(context.Background(), traexAgent, "", true)
 	want := []proto.AgentModel{
 		{ID: "example-fast", Name: "Example Fast", Description: "Fast model", Efforts: []string{"medium", "xhigh"}, DefaultEffort: "medium"},
@@ -1029,9 +1023,7 @@ func TestLauncherModelsCursor(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// Ensure the editor's `cursor` binary on PATH is never invoked instead of `cursor-agent`.
-	if err := os.WriteFile(filepath.Join(bin, "cursor"), []byte("#!/bin/sh\nexit 17\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fakeexe.WriteMode(t, filepath.Join(bin, "cursor"), "#!/bin/sh\nexit 17\n", 0o700) // cursor.exe on Windows (#32726)
 	script := `#!/bin/sh
 if [ "$#" != 1 ] || [ "$1" != "models" ]; then
   exit 2
@@ -1043,9 +1035,7 @@ if [ "$CURSOR_TEST_FAIL" = "1" ]; then
 fi
 printf 'Available models\n\nauto - Auto (default)\ncomposer-2.5 - Composer 2.5\ngpt-6.2-sol-low - GPT-6.2 Sol Low\ngpt-6.2-sol-high - GPT-6.2 Sol High\n'
 `
-	if err := os.WriteFile(filepath.Join(bin, "cursor-agent"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fakeexe.WriteMode(t, filepath.Join(bin, "cursor-agent"), script, 0o700)
 	res, err := n.launcherModels(context.Background(), cursorAgent, "", true)
 	if err != nil {
 		t.Fatal(err)

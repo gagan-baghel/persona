@@ -13,7 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/assistant"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -161,7 +161,7 @@ func TestLogicalSessionImagePreviewOwnership(t *testing.T) {
 	if err := database.BeginConversationSwitch(ctx, "root", conversationID, db.ConversationSwitch{OperationID: switchID, ExpectedEpoch: 1, SourceSegment: sourceSegmentID, Request: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	var target conversationlog.Segment
+	var target logwire.Segment
 	target.ID = targetSegmentID
 	target.MachineID = "target"
 	target.SessionID = targetSessionID
@@ -187,7 +187,7 @@ func TestLogicalSessionImagePreviewOwnership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := srv.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -229,7 +229,7 @@ func TestLogicalSegmentWebSocketSubscriptionLiveAndReconnect(t *testing.T) {
 	if err := database.BeginConversationSwitch(ctx, "root", "chat", db.ConversationSwitch{OperationID: "forced-same-engine", ExpectedEpoch: 1, SourceSegment: "first", Request: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.PrepareConversationSegment(ctx, "root", "chat", "forced-same-engine", conversationlog.Segment{ID: "second", MachineID: "target", SessionID: "physical-target", Engine: "claude", SourceHistory: "target-history"}, db.SegmentRoute{}, 1); err != nil {
+	if err := database.PrepareConversationSegment(ctx, "root", "chat", "forced-same-engine", logwire.Segment{ID: "second", MachineID: "target", SessionID: "physical-target", Engine: "claude", SourceHistory: "target-history"}, db.SegmentRoute{}, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.ActivateConversationSegment(ctx, "root", "chat", "forced-same-engine", 1); err != nil {
@@ -243,7 +243,7 @@ func TestLogicalSegmentWebSocketSubscriptionLiveAndReconnect(t *testing.T) {
 		{Machine: proto.Machine{ID: "target", Online: true}, Info: proto.NodeInfo{Home: "/home/example"}, Connected: true},
 	}})
 	dial := func() *websocket.Conn {
-		conn, _, err := websocket.Dial(ctx, strings.Replace(srv.URL, "http", "ws", 1)+"/api/v1/ws?token="+h.cfg.Token, nil)
+		conn, _, err := websocket.Dial(ctx, strings.Replace(srv.URL, "http", "ws", 1)+"/api/v1/ws?token="+h.cfg.Token, &websocket.DialOptions{HTTPHeader: http.Header{"X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -349,7 +349,7 @@ func TestDirectionClearFloorTransports(t *testing.T) {
 	if err := database.BeginConversationSwitch(ctx, "root", "clear-chat", db.ConversationSwitch{OperationID: "clear", ExpectedEpoch: 1, SourceSegment: "clear-first", Request: json.RawMessage(`{"direction_clear":{}}`)}); err != nil {
 		t.Fatal(err)
 	}
-	var target conversationlog.Segment
+	var target logwire.Segment
 	target.ID, target.MachineID, target.SessionID = "clear-second", "target", "empty-chat"
 	target.Engine, target.SourceHistory = "claude", "target-history"
 	if err := database.PrepareConversationSegment(ctx, "root", "clear-chat", "clear", target, db.SegmentRoute{}, 2); err != nil {
@@ -369,7 +369,7 @@ func TestDirectionClearFloorTransports(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := srv.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -398,7 +398,7 @@ func TestDirectionClearFloorTransports(t *testing.T) {
 	})
 	webSocketRead := func(t *testing.T, since int) {
 		start := sourceReads.Load()
-		conn, _, err := websocket.Dial(ctx, strings.Replace(srv.URL, "http", "ws", 1)+"/api/v1/ws?token="+h.cfg.Token, nil)
+		conn, _, err := websocket.Dial(ctx, strings.Replace(srv.URL, "http", "ws", 1)+"/api/v1/ws?token="+h.cfg.Token, &websocket.DialOptions{HTTPHeader: http.Header{"X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 		if err != nil {
 			t.Fatal(err)
 		}

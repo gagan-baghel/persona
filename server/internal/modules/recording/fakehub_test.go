@@ -233,7 +233,8 @@ type modelCall struct{ System, User string }
 func newFakeHub() *fakeHub {
 	// "Notify tasks from the main chat only in the main chat" is on by default (tasks from the main conversation are quiet, #1731).
 	return &fakeHub{sessions: map[string][]proto.Session{}, sessionsFail: map[string]int{}, known: map[string]bool{},
-		offline: map[string]bool{}, tokens: map[string][]map[string]map[string]string{}, managed: map[string][]proto.ManagedLauncher{}}
+		offline: map[string]bool{}, tokens: map[string][]map[string]map[string]string{}, managed: map[string][]proto.ManagedLauncher{},
+		notifyResult: NotifyResult{OK: true, Devices: new(1)}}
 }
 
 // withMachine adds the assistant's machine "server" (no sessions yet).
@@ -991,7 +992,7 @@ func testLogf(t testing.TB) func(string, ...any) {
 	}
 }
 
-// ---- the hub's knowledge base, interaction queue and inbox, as the tools on them call them (tools_apps.go) ----
+// ---- the hub's knowledge base, interaction queue and inbox, as the tools on them call them (kbtools, tools_apps.go) ----
 
 // appAnswer is a test's answer to an app method's params. It runs under the fake's lock.
 type appAnswer func(params json.RawMessage) (any, error)

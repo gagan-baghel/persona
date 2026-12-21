@@ -12,6 +12,14 @@
     <string name="assistant_governance_delivery_merged">已合并</string>
     <string name="assistant_governance_delivery_live">已上线</string>
     <string name="assistant_governance_delivery_caption">「已合并」要求 PR 合并且关联 Issue 关闭后才结单；「已上线」还会要求生产验证。</string>
+    <string name="assistant_governance_accept_goal_landing_check">验收对照目标是否落地</string>
+    <string name="assistant_governance_accept_goal_landing_check_caption">当目标要求合入、发布或部署时，若没有 PR/部署证据或关联的落地后续待办，验收会被拒绝。纯规则判定，不调用模型。默认关闭。</string>
+    <string name="assistant_governance_accept_unlanded_followup_required">本地交付必须带后续待办</string>
+    <string name="assistant_governance_accept_unlanded_followup_required_caption">只停在本地 commit、草稿或方案的交付，必须带关联的后续待办才能验收关单；调研和报告类目标豁免。默认关闭。</string>
+    <string name="assistant_governance_handoff_requires_structure">跨对话交接必须结构化</string>
+    <string name="assistant_governance_handoff_requires_structure_caption">只在聊天里说由主对话或其他对话收口 PR/CI/发布不算交接；必须有关联后续待办、Agent 移交或督办权转移。默认关闭。</string>
+    <string name="assistant_governance_saving">正在保存…</string>
+    <string name="assistant_governance_accept_landing_unconfirmed">助手未能确认验收守卫设置，请重新加载后再试。</string>
     <string name="assistant_governance_workspace_pref">任务工作区偏好</string>
     <string name="assistant_governance_workspace_existing">优先复用现有</string>
     <string name="assistant_governance_workspace_new">优先新建隔离</string>

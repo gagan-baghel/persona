@@ -1,4 +1,4 @@
-{{if .Sota}}Schedule one wake without a task; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repetition or overrides.
+{{if .Sota}}Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
 
 ```json
 {
@@ -23,11 +23,11 @@
   },
   "additionalProperties": false
 }
-```{{else}}Without a task, `at` wakes a model once to recheck. On tasks prefer model-free hub watches for CI/releases/approvals/jobs. Avoid Monitor/sleep polling; Monitor only <=10m, changes-only. Wakes reset hops <=1/10m. `at`: RFC3339/30m/2h/1d. Repeat once via `every` (5m-7d) or 5-field `cron` (user zone, >=5m, aliases, 0/7=Sun, day OR; check next runs); never chain. `until`: no bare clock time.
+```{{else}}`at` wakes once; prefer task_review on tasks. Wakes reset hops ≤1/10m. `at`: RFC3339/30m/2h/1d. Repeat via `every` (5m-7d) or 5-field `cron` (user zone, ≥5m; aliases, 0/7=Sun, day OR); never chain. `until`: no bare clock time.
 
-Inherit Main launcher/model/effort and permissions; overrides need `new_conversation`. `fresh_each_run`: new chat/run with state note.
+Main model/permissions; overrides need `new_conversation`. `fresh_each_run`: new chat/run + state note.
 
-Link with `todo_id` (omit=keep, ""=clear). Recurring runs measure progress from run 2 and ask on stalls even with `push: asked`. `stall_policy: keep_waiting` requires `waiting_kind=external` (<=72h). Recurring (`every`/`cron`/promotion/edit) needs a phone card (75s, pending) unless explicitly asked this turn (`user_requested: true`, server-verified) or audited in `autonomous`. One-offs record the linked run without a card.{{template "shared/mcp_language" .}}
+Link with `todo_id` (omit=keep, ""=clear); recurring runs track its progress and ask on stalls. `stall_policy: keep_waiting` needs external `waiting_kind` (≤72h). Recurring changes need a phone card unless `user_requested` (verified) or `autonomous`; one-offs need none.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -112,6 +112,12 @@ Link with `todo_id` (omit=keep, ""=clear). Recurring runs measure progress from 
     "until": {
       "type": ["string", "null"],
       "description": "RFC3339 or 30m/2h/1d; null clears"
+    },
+    "catch_up_window_minutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1440,
+      "description": "daily/cron: max late minutes (0=30m; 30-1440); one latest run only; omit=keep"
     },
     "tier": { "type": "string", "description": "role; replaces launcher/model/effort" },
     "launcher": {

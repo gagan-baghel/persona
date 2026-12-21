@@ -59,6 +59,15 @@ class SpkiTrustManager(
         return expected?.let { MessageDigest.isEqual(it, digest) } == true || extra.any { MessageDigest.isEqual(it, digest) }
     }
 
+    /** Whether [chain] validates against the system trust store (independent of any pinned keys). */
+    internal fun isSystemTrusted(chain: Array<out java.security.cert.Certificate>?): Boolean {
+        val manager = system ?: return false
+        if (chain.isNullOrEmpty()) return false
+        val x509 = Array(chain.size) { index -> chain[index] as? X509Certificate ?: return false }
+        val authType = x509[0].publicKey.algorithm.takeIf(String::isNotBlank) ?: "RSA"
+        return runCatching { manager.checkServerTrusted(x509, authType) }.isSuccess
+    }
+
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
         if (chain.isNullOrEmpty()) throw CertificateException("Hub SPKI mismatch")
         if (matches(chain[0])) return
@@ -293,16 +302,29 @@ class HubHttpClient(
             .sslSocketFactory(tls.socketFactory, trust)
             .hostnameVerifier { host, session ->
                 val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
-                if (leaf != null && !trust.matches(leaf) && (systemTrusted || tlsKey(host, session.peerPort) in systemOrigins)) {
-                    // Passed the system CAs in the trust manager: the name must be this endpoint's, as for any site. A
-                    // pinned pairing's other endpoints fall to the next branch and are refused.
-                    OkHostnameVerifier.verify(host, session)
-                } else if (leaf == null || !trust.matches(leaf)) false else {
-                    val key = tlsKey(host, session.peerPort)
-                    val pin = spkiFingerprint(leaf)
-                    seenPins[key] = pin
-                    // A group's client trusts every hub's pin; an endpoint of a known hub must present that hub's.
-                    expectedPins[key]?.let { it == pin } ?: true
+                val key = tlsKey(host, session.peerPort)
+                val expectedPin = expectedPins[key]
+                when {
+                    leaf == null -> false
+                    expectedPin != null -> {
+                        // Explicitly pinned endpoint: require its exact SPKI pin, never system CA or another hub's pin.
+                        if (!trust.matches(leaf)) false else {
+                            val pin = spkiFingerprint(leaf)
+                            seenPins[key] = pin
+                            pin == expectedPin
+                        }
+                    }
+                    systemTrusted || key in systemOrigins -> {
+                        // Unpinned / reverse-proxied origin without an explicit pin: always require system CA trust
+                        // (never another member's self-signed pin) and hostname verification.
+                        trust.isSystemTrusted(session.peerCertificates) && OkHostnameVerifier.verify(host, session)
+                    }
+                    !trust.matches(leaf) -> false
+                    else -> {
+                        val pin = spkiFingerprint(leaf)
+                        seenPins[key] = pin
+                        true
+                    }
                 }
             }
             .dns(dns)
@@ -391,6 +413,11 @@ class HubHttpClient(
         expectedHubId: String? = hubId,
         /** The pin the TLS leaf must have. Defaults to this client's own when it also trusts other hubs' pins. */
         expectedPin: String? = null,
+        /**
+         * Also accept a mesh member whose health reports `center.hub_id == expectedHubId` (used during pairing
+         * with `via` candidates, #22445).
+         */
+        allowCenterHubId: Boolean = false,
     ): Health {
         val url = endpoint.baseUrl().hubUrl("/api/v1/health")
         // Non-fresh probes use a dedicated short-keep-alive pool (shorter than the hub's 120 s IdleTimeout) so
@@ -399,18 +426,19 @@ class HubHttpClient(
         // allowed, OkHttp closes it as soon as the body's Content-Length bytes are read, and over HTTP/2 the stream's
         // end can still be on its way in a frame of its own; the read that waits for it then fails ("Connection failed", #1519).
         val caller = if (!fresh) healthClient else client.newBuilder().connectionPool(ConnectionPool(1, 1, TimeUnit.SECONDS)).build()
-        val proxied = systemOrigins.isNotEmpty() && systemTrusts(url)
+        val proxiedOrigin = expectedPin == null && url.isHttps && tlsKey(url.host, url.port) in systemOrigins
+        val usesSystemTrust = expectedPin == null && systemTrusts(url)
         val call = try { caller.newCall(Request.Builder().url(url).build()).awaitResponse() }
         catch (error: Exception) {
             // The link's proxied address (#2622): its certificate is checked like any site's, so a refusal there is the
             // proxy's certificate, named as such, not a hub that changed its key.
             val failure = HubFailure.from(error)
-            if (proxied && failure.kind == HubError.CertificateMismatch) throw HubFailure(HubError.CertificateMismatch,
+            if (proxiedOrigin && failure.kind == HubError.CertificateMismatch) throw HubFailure(HubError.CertificateMismatch,
                 code = PROXY_CERTIFICATE, detail = endpoint.url, retryable = false, cause = error)
             throw error
         }
         call.use { response ->
-            if (url.isHttps && !proxied) {
+            if (url.isHttps && !usesSystemTrust) {
                 // The trust manager accepts every pin of the group; the leaf must be this endpoint's own hub's.
                 val pin = expectedPin ?: fingerprint.takeIf { extraPins.isNotEmpty() }
                 if (pin != null && seenPin(url) != pin) throw HubFailure(HubError.CertificateMismatch, retryable = false)
@@ -419,7 +447,11 @@ class HubHttpClient(
             val health = runCatching { JsonCodec.decodeFromString<Health>(response.body!!.string()) }
                 .getOrElse { throw HubFailure(HubError.Protocol, cause = it) }
             if (!health.ok) throw HubFailure(HubError.Server)
-            if (expectedHubId != null && health.hubId != expectedHubId) throw HubFailure(HubError.HubMismatch, retryable = false)
+            if (expectedHubId != null) {
+                val matchesSelf = health.hubId == expectedHubId
+                val matchesCenter = allowCenterHubId && health.center?.hubId == expectedHubId
+                if (!matchesSelf && !matchesCenter) throw HubFailure(HubError.HubMismatch, retryable = false)
+            }
             return health
         }
     }

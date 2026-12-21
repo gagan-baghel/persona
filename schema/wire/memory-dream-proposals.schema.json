@@ -118,6 +118,89 @@
         }
       }
     },
+    "MemoryDreamPreferenceEvidenceStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Whether the latest preference change has verified original-message quotes.",
+      "enum": [
+        "verified",
+        "unavailable"
+      ]
+    },
+    "MemoryDreamRegressionGateStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Current approval readiness derived from the proposal's recorded replay report.",
+      "enum": [
+        "missing",
+        "stale",
+        "unverified",
+        "failed",
+        "ready"
+      ]
+    },
+    "MemoryDreamPreferenceEvidenceSummary": {
+      "type": "object",
+      "description": "Original-message evidence status for the most recent preference run while source evidence is enabled.",
+      "required": [
+        "status",
+        "source_message_count"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/MemoryDreamPreferenceEvidenceStatus"
+        },
+        "run_id": {
+          "$ref": "memory-dream.schema.json#/$defs/MemoryDreamOperationID"
+        },
+        "source_message_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "MemoryDreamRegressionSummary": {
+      "type": "object",
+      "description": "Body-free replay summary and current gate decision for one style proposal.",
+      "required": [
+        "status",
+        "pass",
+        "fail",
+        "unverified",
+        "executable",
+        "hard_block",
+        "required_executable"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/MemoryDreamRegressionGateStatus"
+        },
+        "pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unverified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hard_block": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "required_executable": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "MemoryDreamProposal": {
       "type": "object",
       "description": "A human-confirmed proposal generated from classified owner edits.",
@@ -195,6 +278,10 @@
         },
         "applied_run_id": {
           "$ref": "memory-dream.schema.json#/$defs/MemoryDreamOperationID"
+        },
+        "regression": {
+          "$ref": "#/$defs/MemoryDreamRegressionSummary",
+          "description": "Present only while the style regression gate is enabled and this is an entity style proposal."
         }
       }
     },
@@ -256,6 +343,10 @@
         "regression_count": {
           "type": "integer",
           "minimum": 0
+        },
+        "preference_evidence": {
+          "$ref": "#/$defs/MemoryDreamPreferenceEvidenceSummary",
+          "description": "Present only while preference source evidence is enabled."
         }
       }
     },

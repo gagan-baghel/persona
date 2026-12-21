@@ -13,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // memoryMainEntityMax caps the non-sensitive local memory attached automatically to a main-chat turn when the
@@ -38,22 +37,17 @@ func (s *Service) nonSensitiveExtensionEntries(ctx context.Context, session stri
 	info := s.memoryExtensionUses(ctx, b.Tagged)
 	var out []memoryExtensionEntry
 	for _, e := range b.Entries {
-		ae := proto.AssistantEntry{
-			ID:          proto.AssistantEntryID(memoryExtensionIDPrefix + e.ID),
-			Text:        e.Text,
-			OriginSpace: e.OriginSpace,
-			Category:    e.Categories,
-			Tag:         e.Tags,
-			Scope:       proto.AssistantEntryScope{Executor: "any", Personal: true},
-			Status:      "active",
-			Where:       e.Where, Who: e.Who, When: e.When, MemoryExtension: e.Source,
+		if !f.Scene.Includes(e) {
+			continue
 		}
+		ae := e.Assistant(f.MemoryLang)
+
 		ae.Scope.Executor = memoryapp.MemoryExecutor(ae, f.MemoryCheck, f.MemoryRole)
-		if !memoryapp.EntryApplicable(ae, f.MemoryCheck, f.MemoryPlace, f.MemoryMain, f.MemoryRole, f.MemoryNow, f.MemoryTodoClosed) {
+		if !f.Scene.Applicable(ae, false, f.MemoryCheck, f.MemoryPlace, f.MemoryMain, f.MemoryRole, f.MemoryNow, f.MemoryTodoClosed) {
 			continue
 		}
 		u := info(ae)
-		if !u.Known || u.sensitive() {
+		if !u.Known || u.Sensitive() {
 			continue
 		}
 		rule := usage(u, entryScene(u, f), extensionGrant{})
@@ -71,14 +65,17 @@ func normalizeMemoryLine(text string) string {
 
 // standingTurnDedup returns a TurnDedup seeded with the standing entries for session,
 // used when entity or leader project sections are invoked outside a Context() pass.
-func (s *Service) standingTurnDedup(ctx context.Context, session string, b memoryExtensionBatch) *memrecall.TurnDedup {
+func (s *Service) standingTurnDedup(ctx context.Context, machine, session string, b memoryExtensionBatch) *memrecall.TurnDedup {
 	d := memrecall.NewTurnDedup()
-	standing := b.standingOnly()
-	if len(standing.Entries) == 0 {
+	b.Entries = s.live.standing.Open(machine, session, "").Select(b.Entries)
+	if len(b.Entries) == 0 {
 		return d
 	}
-	a := s.assembleExtension(ctx, s.assembleForConversation(ctx, session, assembleStanding), standing)
-	for _, e := range a.Entries {
+	f := s.assembleForConversation(ctx, session, assembleStanding)
+	f.renderStanding = true
+	a := s.assembleExtension(ctx, f, b)
+	_, selected := memoryapp.Standing(a.Entries, f.MemoryLang, b.standingBudget(s.memoryExtensionStandingBytes(ctx)))
+	for _, e := range selected {
 		d.Add(string(e.ID), normalizeMemoryLine(e.Text))
 	}
 	return d
@@ -91,12 +88,6 @@ func (s *Service) memoryEntityNonMainOn(ctx context.Context) bool {
 	return ok && v.MemoryEntityNonMain != nil && *v.MemoryEntityNonMain
 }
 
-// entityMemorySection deterministically attaches up to memoryMainEntityMax bytes of relevant non-sensitive
-// extension memory entries (and compact KB contact/chat communication_style notes) when the current user turn
-// mentions high-discriminability entities. With assistant.memory_entity_non_main off (the default) it runs for
-// the main conversation only, byte-for-byte as before; with it on the same function also serves the owner's
-// direction leaders, space/track conversations (including the life space) and ordinary non-main conversations,
-// sharing one budget, ranking and per-turn deduplication path.
 func (s *Service) entityMemorySection(ctx context.Context, machine, session, query string) string {
 	return s.entityMemorySectionWith(ctx, machine, session, query, nil)
 }
@@ -105,77 +96,35 @@ func (s *Service) entityMemorySectionWith(ctx context.Context, machine, session,
 	if strings.TrimSpace(query) == "" {
 		return ""
 	}
-	if !memrecall.EntityRecallOpen(s.memoryEntityNonMainOn(ctx), s.isMain(ctx, session)) || !s.ownersPersonal(ctx, machine, session) {
+	if !s.canReadPersonalMemory(ctx, machine, session) {
 		return ""
 	}
-	queryLower := strings.ToLower(query)
-	lang := answerLanguage(s.hello(ctx).Locale)
-	d := prompts.StandingMemory{Language: lang}
-	left := memoryMainEntityMax
-	seenNorm := map[string]bool{}
-	appendLine := func(raw string) bool {
-		line := oneLine(prompts.ContextBody(raw))
-		if line == "" {
-			return false
-		}
-		norm := normalizeMemoryLine(line)
-		if norm == "" || seenNorm[norm] {
-			return false
-		}
-		if len(line) > left {
-			return false
-		}
-		seenNorm[norm] = true
-		left -= len(line)
-		d.Entries = append(d.Entries, prompts.MemoryEntry{Text: line})
-		return true
+	f := s.assembleForConversation(ctx, session, assembleRecall)
+	f.Scene = f.Scene.WithQuery(query)
+	limit := memoryMainEntityMax
+	if f.Scene.InSpace() {
+		limit = 2560
+	} else if !memrecall.EntityRecallOpen(s.memoryEntityNonMainOn(ctx), s.isMain(ctx, session)) {
+		return ""
 	}
-
-	var delivered []proto.AssistantEntry
 	b := s.cachedExtensionMemoryBatch(ctx)
-	if len(b.Entries) > 0 {
-		checkDedup := dedup
-		if checkDedup == nil {
-			checkDedup = s.standingTurnDedup(ctx, session, b)
-		}
-		f := s.assembleForConversation(ctx, session, assembleStanding)
-		visible := s.nonSensitiveExtensionEntries(ctx, session, b, f)
-		byID := map[string]memoryExtensionEntry{}
-		candidates := make([]memrecall.EntityEntry, 0, len(visible))
-		for idx, e := range visible {
-			id := memoryExtensionIDPrefix + e.ID
-			byID[id] = e
-			candidates = append(candidates, memrecall.NewEntityEntry(id, e.Text, e.Tags, e.Rank, idx))
-		}
-		for _, m := range memrecall.MatchEntityEntries(queryLower, candidates, checkDedup, normalizeMemoryLine) {
-			if left == 0 {
-				break
-			}
-			id := m.Entry().ID()
-			text := m.Entry().Text()
-			if f.MemoryCheck {
-				text += memoryapp.ProvenanceTail(byID[id].Where, f.MemoryPlace, f.MemoryMain, f.MemoryLang)
-			}
-			if appendLine(text) {
-				checkDedup.Add(id, normalizeMemoryLine(m.Entry().Text()))
-				delivered = append(delivered, proto.AssistantEntry{ID: proto.AssistantEntryID(id), MemoryExtension: byID[id].Source})
-			}
-		}
+	if dedup == nil {
+		dedup = s.standingTurnDedup(ctx, machine, session, b)
 	}
-
-	if left > 0 {
-		for _, line := range s.mainKBEntityStyleLines(ctx, machine, session, queryLower, lang) {
-			if left == 0 {
-				break
-			}
-			appendLine(line)
+	if f.Scene.InSpace() {
+		b = s.sceneBatch(ctx, f.Scene, true, b)
+	}
+	visible := s.nonSensitiveExtensionEntries(ctx, session, b, f)
+	section, delivered := f.Scene.Dynamic(visible, f.MemoryLang, limit, dedup, normalizeMemoryLine, func(e memoryExtensionEntry) string {
+		if !f.MemoryCheck {
+			return ""
 		}
-	}
-	if len(d.Entries) == 0 {
-		return ""
-	}
+		return e.Provenance(f.MemoryPlace, f.MemoryMain, f.MemoryLang)
+	}, func() []string {
+		return s.mainKBEntityStyleLines(ctx, machine, session, strings.ToLower(query), f.MemoryLang)
+	})
 	s.journalMemory(ctx, session, "", "entity", delivered)
-	return prompts.RenderEntityMemory(d)
+	return section
 }
 
 // mainKBEntityStyleLines returns up to memoryMainKBStyleMaxCount compact communication_style lines

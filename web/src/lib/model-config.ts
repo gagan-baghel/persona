@@ -5,6 +5,7 @@ import { api, enc } from "./api";
 import type { ProviderAPI, ProviderModel } from "./providers";
 import type { ModelCandidates } from "./model-candidates";
 import type { OrchestratorConfig } from "./launcher-models";
+import type { K1LauncherHealthSummary } from "./launcher-fleet-health";
 import type { ModelInheritanceCatalog, ModelPurposeInheritance } from "./model-inheritance-wire";
 
 export interface ModelBinding {
@@ -167,7 +168,7 @@ export function usageTokens(u: ModelUsage): number {
 }
 
 /** An older Manager omits layout_version even when the inheritance view is requested. */
-export interface ModelConfigurationBody extends Partial<ModelInheritanceCatalog> {
+export interface ModelConfigurationBody extends Partial<ModelInheritanceCatalog>, Partial<K1LauncherHealthSummary> {
   purposes: ModelPurpose[];
   providers: ModelProvider[];
   default_permission_mode?: string;

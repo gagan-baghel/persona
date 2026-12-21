@@ -35,7 +35,7 @@ Section 6 and the lines it changes were re-checked on `origin/main` at 81361c1dd
   | A muted agent | 0 (on a hub with bounded lists, 1 for a card in a muted space whose row is not loaded) | 1 | 1 | 0 |
   | A quiet task's agent, hub with bounded lists | 0 (iPhone: on the Persona tab if it has a card; Android: 1 if it has a card and its row is not loaded) | 1 | 0 | 0 |
   | A directory-hidden session (an Agent-folder hide rule) | iPhone 0. Android 0 for a loaded session and 1 for a card whose session row is missing | 0 | 0 | 0 |
-  | A card on no session (`personad ask` outside herdr) | 1 | 0 | 0 | 0 |
+  | A card on no session (`personad ask` outside herdr) | 1 | 1 (D20: owner-held cards also home to the main Persona conversation) | 0 | 0 |
   | A Persona conversation with a card | 0 (iPhone Persona tab 1) | 0 | 0 | 1 |
 
   The switcher (several assistants) counts by the rule `docs/assistant/managers.md` ("Counts") writes, not the Agents
@@ -672,6 +672,15 @@ Section 6.2 says what the decisions change in the steps, and 6.3 which docs chan
   superseded questions stay with the supervisor and do not inflate this number. Selecting it opens exactly those
   counted items on iPhone and the shared web/Mac UI. This surface does not change D1's Agents-list badge, D8's To-dos
   count or their rows, and it does not settle D11's open routed-terminal case for those other surfaces.
+- **D20** Sessionless owner cards also reach the main Persona conversation (new with the owner's 2026-12-16 ruling for
+  #32885). A pending owner-held, non-mirror card with no asking session — an unattributed connector/MCP write approval
+  or a `personad ask` outside a terminal — keeps its standalone `card:<id>` row and count on the Agents badge (D9) and is
+  additionally homed to the main conversation's Needs-you entry, where `persona_cards` counts it as a `card:<id>` row.
+  The card is counted once per surface (the two surfaces are separate counts, not one shared total), so the Agents and
+  main-conversation numbers both stay truthful and no cross-surface double count occurs. Cards the assistant or a
+  supervisor still holds (`delegating`), questions held by Persona, and display mirrors stay out of the main entry. The
+  Android and Web main trays apply the same owner-held/non-mirror predicate as the server `PersonaCards` tally; iOS
+  follows the shared `persona_cards` contract in a later aligned change.
 
 ### 6.2 What the decisions change in the steps
 
@@ -771,9 +780,9 @@ Section 6.2 says what the decisions change in the steps, and 6.3 which docs chan
 Recording the decisions changes no rule. Where a written rule disagrees with a decision today, the PR that implements
 the decision changes it:
 
-- `docs/design/DESIGN_SYSTEM.md` 3.8, "App icon badge": the sum of the tab bar's badges, on the iPhone's Home Screen and
-  the Mac's Dock. Step 9 (or 12) writes the whole hub (D2); step 10 writes the desktop Dock, taskbar, tab title and
-  favicon (D17).
+- The app icon badge in `docs/design/DESIGN_SYSTEM.md` 3.8 "Chips, badges, avatars, marks" shows the sum of the tab
+  bar's badges on the iPhone's Home Screen and the Mac's Dock. Step 9 (or 12) covers the whole hub (D2). Step 10
+  covers the desktop Dock, taskbar, tab title and favicon (D17).
 - `docs/design/DESIGN_SYSTEM.md` 3.4, the web To-dos page's Up to you paragraph (`ownerBadge`): when the web draws the
   hub's phases, at step 12 (D8).
 - `docs/design/DESIGN_SYSTEM.md` 4.8: the uncounted Muted and Assistant is looking groups, in D6's client PRs, which

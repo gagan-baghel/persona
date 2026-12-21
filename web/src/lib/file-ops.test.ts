@@ -59,6 +59,8 @@ describe("uploadToDir", () => {
     const x = FakeXHR.last;
     expect(x.method).toBe("POST");
     expect(x.url).toBe("/api/v1/machines/m%201/files?name=a%20b.txt&dest=dir&dir=~%2FDownloads&cwd=%2Fhome%2Fme%2Fx");
+    expect(x.headers["X-Persona-Client-Protocol"]).toBe("2");
+    expect(x.headers["X-Persona-Min-Hub-Protocol"]).toBe("1");
     expect(x.headers.Authorization).toMatch(/^Bearer /);
     x.upload.onprogress?.({ loaded: 4, total: 10, lengthComputable: true });
     x.answer(200, { path: "~/Downloads/a b.txt", name: "a b.txt", size: 10 });

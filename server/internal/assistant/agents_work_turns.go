@@ -2,9 +2,9 @@ package assistant
 
 import (
 	"context"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
@@ -21,7 +21,7 @@ import (
 // are cleared, so neither can wake the finished agent nor let a card answer back into the finished turn. The turn's
 // own work state is kept, as workStartedObserved keeps it: with no wake and no card the tick never acts on the entry,
 // and triage never redoes a turn it already triaged.
-func (s *Service) retireTodoWork(keys ...[2]string) {
+func (s *Service) retireTodoWork(settle bool, keys ...[2]string) {
 	now := time.Now().UTC()
 	for _, k := range keys {
 		s.work.mu.Lock()
@@ -44,7 +44,7 @@ func (s *Service) retireTodoWork(keys ...[2]string) {
 		s.work.mu.Unlock()
 		s.saveWork(saved)
 		s.publishSoon()
-		s.bindRetiredTurn(k, now)
+		s.bindRetiredTurn(k, now, settle)
 	}
 }
 
@@ -85,21 +85,25 @@ func (s *Service) retireDetachedRetry(k [2]string, now time.Time) (*db.SessionWo
 
 // bindRetiredTurn attaches the node's own stopped-turn timestamp to a durable
 // retirement. If it cannot be read, the marker stays until a new TurnStarted.
-func (s *Service) bindRetiredTurn(k [2]string, retiredAt time.Time) {
+// settle also writes the close-only SettledTurnAt that later stop/exit recoveries must not rewrite.
+func (s *Service) bindRetiredTurn(k [2]string, retiredAt time.Time, settle bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	c, ok := s.session(ctx, k[0], k[1])
 	if !ok || c.Status != proto.StatusDone && c.Status != proto.StatusIdle || c.UpdatedAt.IsZero() {
 		return
 	}
+	turn := c.UpdatedAt.UTC()
 	s.work.mu.Lock()
 	current := s.work.entries[k]
 	if current == nil || current.Work.RetiredAt.IsZero() || !current.Work.RetiredAt.Equal(retiredAt) {
 		s.work.mu.Unlock()
 		return
 	}
-	turn := c.UpdatedAt.UTC()
 	current.Work.RetiredTurnAt = turn
+	if settle {
+		current.SettledTurnAt = turn
+	}
 	current.UpdatedAt = time.Now().UTC()
 	saved := *current
 	s.work.mu.Unlock()
@@ -304,7 +308,8 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 		tried.read = was.read // the turn as an attempt before read it: not read again (triageRead)
 	}
 	s.work.tried[k] = tried
-	if had && sameTurn(c, prev.TurnAt) && (prev.Work.Phase != "" || prev.Work.By != "") {
+	if had && sameTurn(c, prev.TurnAt) && (prev.Work.Phase != "" || prev.Work.By != "") &&
+		!turnrecovery.PrematureDoneForLateTransient(c, &prev.Work, turnErrorTransient(c)) {
 		retired, recovered := retiredRetry(c, *prev)
 		s.work.mu.Unlock()
 		if recovered {
@@ -470,7 +475,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	if personWait && backgroundRunning(c) {
 		// Its turn end was put off for the background work (taskAgentSettled): settle it now that its state says why
 		// it stopped, so its task gets its receipt, judgment and supervision signal.
-		go s.taskTurnSettled(context.WithoutCancel(ctx), machine, c.SessionID)
+		s.tasks.turns.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.taskTurnSettled(ctx, machine, c.SessionID) })
 	}
 	if e.Work.Phase == proto.WorkDone {
 		s.work.mu.Lock()
@@ -576,7 +581,7 @@ func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.Wor
 				Wait: clip(oneLine(e), 200)}, "rule", false
 		}
 		if upstreamInvalidArgument(c) {
-			w := invalidArgumentStoppedWork(l, e, time.Time{}, time.Time{})
+			w := turnrecovery.InvalidArgumentStoppedWork(l, e, answerLabel(l, answerHandled), answerLabel(l, answerSkip), time.Time{}, time.Time{})
 			return &w, "rule", false
 		}
 		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: clip(oneLine(workT(l, "model_error", i18n.Args{"error": e})), 60),
@@ -625,7 +630,7 @@ func backgroundRule(c proto.Session) bool {
 }
 
 func runningInBackground(c proto.Session) int {
-	n := len(c.Background)
+	n := c.BlockingBackgroundCount()
 	for _, a := range c.Subagents {
 		if a.Running {
 			n++
@@ -640,29 +645,7 @@ func capacityUnavailableTurn(c proto.Session) bool {
 	return models.IsCapacityUnavailableSession(c, c.TurnError)
 }
 
-// riskyWords mark a next step the manager must not set off itself (docs/assistant/agent-work.md "Safety boundary"): it is only ever a
-// card.
-var riskyWords = []string{"push", "deploy", "部署", "发布", "上线", "merge", "合并", "合入", "发消息", "回复", "评论", "testflight",
-	"release", "推送", "推到", "comment", "发版", "提审", "send",
-	"发送", "删除", "delete", "购买", "付费", "续费", "充值", "生产", "production"} // i18n-ignore: matched against what the agent said
+var riskyWords = cardpolicy.RiskyWords()
 
-func risky(texts ...string) bool {
-	for _, t := range texts {
-		if len(riskyWordsIn(t)) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// riskyWordsIn are the risky words in t (lower case).
-func riskyWordsIn(t string) []string {
-	t = strings.ToLower(t)
-	var out []string
-	for _, w := range riskyWords {
-		if strings.Contains(t, w) {
-			out = append(out, w)
-		}
-	}
-	return out
-}
+func risky(texts ...string) bool     { return cardpolicy.Risky(texts...) }
+func riskyWordsIn(t string) []string { return cardpolicy.RiskyWordsIn(t) }

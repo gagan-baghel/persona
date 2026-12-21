@@ -11,6 +11,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
@@ -647,7 +648,7 @@ func (s *Service) fetchExternalPRBlockerFact(ctx context.Context, targetRef stri
 		return observed(st)
 	}
 
-	if otherReviewLink(targetRef) {
+	if repository.OtherReviewLink(targetRef) {
 		other, _ := s.codeHostFor(fetchCtx, targetRef)
 		if other == nil {
 			return todoBlockerPRFact{}, false

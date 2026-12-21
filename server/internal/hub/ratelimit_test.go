@@ -168,28 +168,27 @@ func TestNegativeTokenCacheBound(t *testing.T) {
 }
 
 func TestSecurityLogsAreMaskedAndLimited(t *testing.T) {
-	h := newTestHub(t)
-	var logs bytes.Buffer
-	h.logger = log.New(&logs, "", 0)
-	mux := h.routes()
-	for i := 0; i < 4; i++ {
-		requireCode(t, securityRequest(mux, "GET", "/api/v1/ws?token=secret", "jd_secret", "", "[2001:db8:3::abcd]:1", true), 401, "")
+	check := func(store Store, status int, code string, failures int) {
+		t.Helper()
+		var logs bytes.Buffer
+		h := newTestHub(t)
+		h.store, h.logger = store, log.New(&logs, "", 0)
+		mux := h.routes()
+		for range 4 {
+			requireCode(t, securityRequest(mux, "GET", "/api/v1/ws?token=secret", "jd_secret", "", "[2001:db8:3::abcd]:1", true), status, code)
+		}
+		// HTTP failures must not be logged a second time by logRequests.
+		requireCode(t, securityRequest(mux, "GET", "/api/v1/machines", "jd_secret", "", "198.51.100.1:1", true), status, code)
+		requireCode(t, securityRequest(mux, "GET", "/api/v1/machines", "bad", "", "198.51.100.1:1", true), 401, "")
+		got, want := logs.String(), fmt.Sprintf("source=2001:db8:3::/64 path=/api/v1/ws status=%d code=%s failures=%d ", status, code, failures)
+		if strings.Count(got, "\n") != 1 || strings.Count(got, "auth source=") != 1 || !strings.Contains(got, want) || strings.Contains(got, "secret") || strings.Contains(got, "abcd") {
+			t.Fatal(got)
+		}
 	}
-	if strings.Count(logs.String(), "auth source=") != 1 || !strings.Contains(logs.String(), "source=2001:db8:3::/64 path=/api/v1/ws") {
-		t.Fatal(logs.String())
-	}
-	if strings.Contains(logs.String(), "secret") || strings.Contains(logs.String(), "abcd") {
-		t.Fatal("credential or host leaked")
-	}
-	// HTTP failures must not be logged a second time by logRequests.
-	requireCode(t, securityRequest(mux, "GET", "/api/v1/machines", "bad", "", "198.51.100.1:1", true), 401, "")
-	if strings.Count(logs.String(), "\n") != 1 {
-		t.Fatal(logs.String())
-	}
-	r := httptest.NewRequest("GET", "/", nil)
-	r.RemoteAddr = "192.0.2.123:1"
-	if maskedSource(r) != "192.0.2.0/24" {
-		t.Fatal(maskedSource(r))
+	check(&tokenStore{rows: map[string]db.DeviceToken{}, rev: map[string]bool{}}, 401, "", 1)
+	check(nil, 503, codeTokenStoreUnavailable, 0)
+	if got := maskedSource(&http.Request{RemoteAddr: "192.0.2.123:1"}); got != "192.0.2.0/24" {
+		t.Fatal(got)
 	}
 }
 

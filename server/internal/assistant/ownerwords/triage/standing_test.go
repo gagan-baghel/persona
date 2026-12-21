@@ -154,6 +154,10 @@ func TestALeaderIsToldOnceInFifteenMinutes(t *testing.T) {
 	}
 	w.host.Leaders["lead-desk"] = true
 	next(2*time.Minute, "chat-2", "Unfreeze the desk's queue [for Approval desk]")
+	next(3*time.Minute, "removed", "Deleted instruction [for Search service]")
+	if err := w.st.DropOwnerUtterances(t.Context(), "mac-1", "removed"); err != nil {
+		t.Fatal(err)
+	}
 	b := next(5*time.Minute, "chat-3", "Not on Fridays either [for Search service]")
 	flush(14 * time.Minute)
 	if led := w.host.Led(); len(led) != 2 || led[1].Task != "lead-desk" {
@@ -162,7 +166,7 @@ func TestALeaderIsToldOnceInFifteenMinutes(t *testing.T) {
 	c := next(12*time.Minute, "chat-4", "And no merges on Monday [for Search service]")
 	flush(16 * time.Minute)
 	led := w.host.Led()
-	if len(led) != 3 || led[2].Task != "lead-rs" || led[2].Key != "line:"+lineID(c) || !strings.Contains(led[2].Detail, "Fridays") ||
+	if len(led) != 3 || strings.Contains(led[2].Detail, "Deleted instruction") || led[2].Task != "lead-rs" || led[2].Key != "line:"+lineID(c) || !strings.Contains(led[2].Detail, "Fridays") ||
 		!strings.Contains(led[2].Detail, "Monday") || strings.Index(led[2].Detail, "Fridays") > strings.Index(led[2].Detail, "Monday") {
 		t.Fatalf("led = %+v, want a third message with lines %d and %d, oldest first", led, b, c)
 	}

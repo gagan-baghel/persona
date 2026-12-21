@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
@@ -46,8 +47,9 @@ const (
 type Store interface {
 	BeginAssistantStartOp(ctx context.Context, op db.AssistantStartOp) (*db.AssistantStartOp, bool, error)
 	AssistantStartOp(ctx context.Context, opID proto.StartOpID) (*db.AssistantStartOp, error)
+	BindAssistantStartTarget(ctx context.Context, opID proto.StartOpID, machine wireids.MachineID) (bool, error)
 	FinishAssistantStartOp(ctx context.Context, opID proto.StartOpID, state db.AssistantStartOpState, result []byte) error
-	ReconcileAssistantStartOp(ctx context.Context, opID proto.StartOpID, result []byte) error
+	ReconcileAssistantStartOp(ctx context.Context, opID proto.StartOpID, machine wireids.MachineID, result []byte) error
 	ForgetAssistantStartOp(ctx context.Context, opID proto.StartOpID) error
 	DeleteExpiredAssistantStartOp(ctx context.Context, opID proto.StartOpID, before time.Time) (bool, error)
 	RecoverAssistantStartOps(ctx context.Context) error
@@ -102,29 +104,6 @@ func Unknown(status int, body []byte) Outcome {
 	return Outcome{status: status, body: bytes.Clone(body), disposition: dispositionUnknown}
 }
 
-// ClassifyHTTP inspects a captured HTTP response written by the start handler and classifies it into Done, Retryable,
-// Unknown, or Failed.
-func ClassifyHTTP(status int, body []byte, uncertain bool) Outcome {
-	if status == 0 {
-		status = http.StatusOK
-	}
-	if status >= 200 && status < 300 {
-		return Done(status, body)
-	}
-	var parsed struct {
-		Delivered string `json:"delivered"`
-		Retryable bool   `json:"retryable"`
-	}
-	_ = json.Unmarshal(body, &parsed)
-	if uncertain || parsed.Delivered == "unknown" || parsed.Delivered == "yes" {
-		return Unknown(status, body)
-	}
-	if parsed.Delivered == "none" && parsed.Retryable {
-		return Retryable(status, body)
-	}
-	return Failed(status, body)
-}
-
 // storedResult keeps the exact HTTP status and raw response bytes as a JSON object (satisfying jsonb_typeof = object).
 type storedResult struct {
 	Status int    `json:"status"`
@@ -134,7 +113,7 @@ type storedResult struct {
 // Option configures a Deduper constructed with New.
 type Option func(*Deduper)
 
-// WithClock overrides the clock used for retention, late-finish grace, and fallback memory timestamps.
+// WithClock overrides the clock used for retention and late-finish grace.
 func WithClock(now func() time.Time) Option {
 	return func(d *Deduper) { d.clock = now }
 }
@@ -170,7 +149,7 @@ func WithLogf(logf func(string, ...any)) Option {
 }
 
 // Deduper coordinates in-process detached single-flight execution and durable op_id deduplication for conversation
-// starts. The zero Deduper is ready for immediate use with default timings and a lazy in-memory fallback store.
+// starts. The zero Deduper is ready for immediate use with default timings.
 type Deduper struct {
 	clock        func() time.Time
 	retentionTTL time.Duration
@@ -182,7 +161,6 @@ type Deduper struct {
 
 	mu       sync.Mutex
 	inflight map[proto.StartOpID]*flight
-	mem      *MemStore
 	started  bool
 }
 
@@ -258,18 +236,6 @@ func (d *Deduper) logf(format string, args ...any) {
 	}
 }
 
-func (d *Deduper) storeOrMem(st Store) Store {
-	if st != nil {
-		return st
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.mem == nil {
-		d.mem = NewMemStore(d.now, DefaultMaxMemoryEntries)
-	}
-	return d.mem
-}
-
 // Start runs one synchronous startup recovery pass (marking pending receipts from a prior process as unknown with
 // recovered_at) and starts the periodic TTL cleanup loop until ctx ends. Safe to call multiple times.
 func (d *Deduper) Start(ctx context.Context, st Store, logf func(string, ...any)) {
@@ -306,19 +272,13 @@ func (d *Deduper) Start(ctx context.Context, st Store, logf func(string, ...any)
 	}()
 }
 
-// Cleanup removes expired non-pending receipts older than the retention window from st (or the fallback memory store).
+// Cleanup removes expired non-pending receipts older than the retention window.
 func (d *Deduper) Cleanup(ctx context.Context, st Store) {
-	target := st
-	if target == nil {
-		d.mu.Lock()
-		target = d.mem
-		d.mu.Unlock()
-		if target == nil {
-			return
-		}
+	if st == nil {
+		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	err := target.CleanupAssistantStartOps(cctx, d.now().Add(-d.retention()))
+	err := st.CleanupAssistantStartOps(cctx, d.now().Add(-d.retention()))
 	cancel()
 	if err != nil && ctx.Err() == nil {
 		d.logf("clean assistant start receipts: %v", err)
@@ -346,7 +306,7 @@ func (d *Deduper) ServeStart(
 	payloadForDigest any,
 	execLimit time.Duration,
 	run func(execCtx context.Context, lang i18n.Lang, opID proto.StartOpID) Outcome,
-	reconcile ...func(ctx context.Context, lang i18n.Lang, opID proto.StartOpID) (Outcome, bool),
+	reconcile ...func(ctx context.Context, lang i18n.Lang, opID proto.StartOpID, target wireids.MachineID) (Outcome, bool),
 ) {
 	lang := i18n.OfWriter(w)
 	rawOp := strings.TrimSpace(r.Header.Get(OpIDHeader))
@@ -366,11 +326,11 @@ func (d *Deduper) ServeStart(
 		return
 	}
 	caller := CallerOf(r)
-	var recFn func(context.Context) (Outcome, bool)
+	var recFn reconcileFunc
 	if len(reconcile) > 0 && reconcile[0] != nil {
 		fn := reconcile[0]
-		recFn = func(rctx context.Context) (Outcome, bool) {
-			return fn(rctx, lang, opID)
+		recFn = func(rctx context.Context, target wireids.MachineID) (Outcome, bool) {
+			return fn(rctx, lang, opID, target)
 		}
 	}
 	out, err := d.Do(ctx, st, lang, opID, caller, digest, execLimit, func(execCtx context.Context) Outcome {
@@ -393,6 +353,8 @@ func writeOutcome(w http.ResponseWriter, out Outcome) {
 	_, _ = w.Write(out.body)
 }
 
+type reconcileFunc func(context.Context, wireids.MachineID) (Outcome, bool)
+
 // Do executes run at most once for opID within the retention window, detaching run's execution from caller context
 // cancellation so a hub-manager bus drop still lets the start finish and persist its receipt for retry reconciliation.
 func (d *Deduper) Do(
@@ -404,9 +366,9 @@ func (d *Deduper) Do(
 	digest string,
 	execLimit time.Duration,
 	run func(execCtx context.Context) Outcome,
-	reconcile ...func(context.Context) (Outcome, bool),
+	reconcile reconcileFunc,
 ) (Outcome, error) {
-	return d.do(ctx, st, lang, opID, caller, digest, execLimit, run, true, reconcile...)
+	return d.do(ctx, st, lang, opID, caller, digest, execLimit, run, true, reconcile)
 }
 
 // do is Do. settleJoined: a request that joined another's attempt which then ended in doubt settles it once more
@@ -421,16 +383,14 @@ func (d *Deduper) do(
 	execLimit time.Duration,
 	run func(execCtx context.Context) Outcome,
 	settleJoined bool,
-	reconcile ...func(context.Context) (Outcome, bool),
+	reconcile reconcileFunc,
 ) (Outcome, error) {
 	if execLimit <= 0 {
 		execLimit = DefaultExecTimeout
 	}
-	var recFn func(context.Context) (Outcome, bool)
-	if len(reconcile) > 0 {
-		recFn = reconcile[0]
+	if st == nil {
+		return receiptUnavailableOutcome(lang, errors.New("assistant start receipt store unavailable")), nil
 	}
-	backing := d.storeOrMem(st)
 
 	d.mu.Lock()
 	if existing := d.inflight[opID]; existing != nil {
@@ -447,7 +407,7 @@ func (d *Deduper) do(
 		// The attempt this request joined ended in doubt (cut off mid-start, #26662): its receipt is recorded unknown by
 		// now, so going round again reconciles through it (start.status) and never runs the start a second time. A
 		// definite outcome (done, failed, retryable) is handed on as it is.
-		return d.do(ctx, st, lang, opID, caller, digest, execLimit, run, false, reconcile...)
+		return d.do(ctx, st, lang, opID, caller, digest, execLimit, run, false, reconcile)
 	}
 	f := &flight{
 		caller: caller,
@@ -473,7 +433,7 @@ func (d *Deduper) do(
 			if !settled {
 				if claimed {
 					pctx, pcancel := context.WithTimeout(context.Background(), DefaultPersistTimeout)
-					if err := backing.FinishAssistantStartOp(pctx, opID, db.AssistantStartOpUnknown, nil); err != nil {
+					if err := st.FinishAssistantStartOp(pctx, opID, db.AssistantStartOpUnknown, nil); err != nil {
 						d.logf("finalize abandoned assistant start receipt %s: %v", opID, err)
 					}
 					pcancel()
@@ -481,7 +441,7 @@ func (d *Deduper) do(
 				d.finishFlight(opID, f, Outcome{}, false)
 			}
 		}()
-		out := d.coordinate(execCtx, backing, lang, opID, caller, digest, &claimed, run, recFn)
+		out := d.coordinate(execCtx, st, lang, opID, caller, digest, &claimed, run, reconcile)
 		settled = true
 		d.finishFlight(opID, f, out, true)
 	}()
@@ -521,7 +481,7 @@ func (d *Deduper) coordinate(
 	digest string,
 	claimedFlag *bool,
 	run func(context.Context) Outcome,
-	reconcile func(context.Context) (Outcome, bool),
+	reconcile reconcileFunc,
 ) Outcome {
 	for attempt := 0; attempt < maxClaimAttempts; attempt++ {
 		if ctx.Err() != nil {
@@ -641,7 +601,7 @@ func (d *Deduper) resolveExisting(
 	caller string,
 	digest string,
 	op *db.AssistantStartOp,
-	reconcile func(context.Context) (Outcome, bool),
+	reconcile reconcileFunc,
 ) (Outcome, bool) {
 	waitCtx, cancel := context.WithTimeout(ctx, d.waitTimeout())
 	defer cancel()
@@ -663,12 +623,12 @@ func (d *Deduper) resolveExisting(
 			return decodeStoredOutcome(lang, op.Result, dispositionFailed), false
 		case db.AssistantStartOpUnknown:
 			if !d.MayStillFinish(op, d.now()) {
-				if reconcile != nil {
-					if rec, ok := reconcile(ctx); ok {
+				if reconcile != nil && op.TargetMachineID != "" {
+					if rec, ok := reconcile(ctx, op.TargetMachineID); ok {
 						if rec.disposition == dispositionDone {
 							if raw, err := json.Marshal(storedResult{Status: rec.status, Body: rec.body}); err == nil {
 								pctx, pcancel := context.WithTimeout(context.Background(), DefaultPersistTimeout)
-								if err := st.ReconcileAssistantStartOp(pctx, opID, raw); err != nil {
+								if err := st.ReconcileAssistantStartOp(pctx, opID, op.TargetMachineID, raw); err != nil {
 									d.logf("reconcile assistant start receipt %s: %v", opID, err)
 								}
 								pcancel()

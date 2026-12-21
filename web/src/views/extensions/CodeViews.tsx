@@ -13,7 +13,8 @@ import { composing } from "../../lib/send-history";
 import { columnAfter, navClick, navigateValues, navKey, type NavIntent } from "../../lib/code-navigate";
 import { currentPlatform, modName } from "../../lib/platform";
 import { useReview } from "./review-context";
-import { initials, rowIcon, toneOf, type UIAction, type UIItem, type UITone } from "../../lib/extension-ui";
+import { rowIcon, toneOf, type UIAction, type UIItem, type UITone } from "../../lib/extension-ui";
+import { initials } from "../../lib/extension-ui-presentation";
 import { imageSrc } from "../../lib/extension-ui-v6";
 import { useSignedURL } from "../../lib/url-sign";
 import { t } from "../../i18n";
@@ -109,7 +110,7 @@ export function Header({ item, native = false, onImageFailed }: { item: UIItem; 
         )}
         <div className="min-w-0 flex-1">
           <h2 className="text-[18px] leading-snug font-semibold break-words text-ink select-text sm:text-[20px]">{item.title}</h2>
-          {item.subtitle && <p className="mt-1 line-clamp-3 text-[12.5px] leading-relaxed break-words whitespace-normal text-ink-3 select-text">{item.subtitle}</p>}
+          {item.subtitle && <p className="mt-1 line-clamp-3 text-tree-row leading-relaxed break-words whitespace-normal text-ink-3 select-text">{item.subtitle}</p>}
           {(item.badges?.length || item.facts?.length) && (
             <div className="mt-2.5 flex flex-wrap items-center gap-x-3.5 gap-y-1.5">
               {item.badges?.map((b, i) => (
@@ -120,7 +121,7 @@ export function Header({ item, native = false, onImageFailed }: { item: UIItem; 
               {item.facts?.map((f, i) => {
                 const icon = native && f.icon ? nativeIcon(f.icon) : iconOf(f.icon);
                 return (
-                  <span key={`f${i}`} className="flex min-w-0 items-center gap-1 text-[12.5px] whitespace-nowrap text-ink-2" title={f.label}>
+                  <span key={`f${i}`} className="flex min-w-0 items-center gap-1 text-tree-row whitespace-nowrap text-ink-2" title={f.label}>
                     {icon && <Icon name={icon} size={13} className="shrink-0 text-ink-3" />}
                     {f.label && !icon && <span className="text-ink-3">{f.label}</span>}
                     <span className="truncate font-medium text-ink select-text">{f.value}</span>
@@ -140,7 +141,7 @@ export function Header({ item, native = false, onImageFailed }: { item: UIItem; 
 export function Breadcrumb({ item, act, busy }: { item: UIItem } & CodeHandlers) {
   const crumbs = item.crumbs ?? [];
   return (
-    <nav aria-label={t("extensions-codeviews.path")} className="flex min-w-0 items-center gap-0.5 overflow-x-auto px-3 py-2 text-[13px] whitespace-nowrap">
+    <nav aria-label={t("extensions-codeviews.path")} className="flex min-w-0 items-center gap-0.5 overflow-x-auto px-3 py-2 text-meta whitespace-nowrap">
       {crumbs.map((c, i) => {
         const last = i === crumbs.length - 1;
         return (
@@ -222,7 +223,7 @@ export function FileTree({ item, act, busy, reveal, onPicked, local }: { item: U
             type="button"
             onClick={() => toggle(n)}
             aria-expanded={n.unloaded ? false : isOpen}
-            className="flex h-7 w-full items-center gap-1.5 pr-2.5 text-left text-[12.5px] whitespace-nowrap text-ink-2 transition-colors hover:bg-hover"
+            className="flex h-7 w-full items-center gap-1.5 pr-2.5 text-left text-tree-row whitespace-nowrap text-ink-2 transition-colors hover:bg-hover"
             style={pad}
           >
             {busy && asked === n.path ? (
@@ -249,7 +250,7 @@ export function FileTree({ item, act, busy, reveal, onPicked, local }: { item: U
           onClick={() => open(n.path)}
           aria-current={on ? "true" : undefined}
           title={n.path}
-          className={cx("flex h-7 w-full items-center gap-1.5 pr-2.5 text-left text-[12.5px] whitespace-nowrap transition-colors", on ? "bg-accent-tint text-ink" : "text-ink hover:bg-hover")}
+          className={cx("flex h-7 w-full items-center gap-1.5 pr-2.5 text-left text-tree-row whitespace-nowrap transition-colors", on ? "bg-accent-tint text-ink" : "text-ink hover:bg-hover")}
           style={{ paddingLeft: 10 + depth * 14 + 17 }}
         >
           {seen ? (
@@ -294,7 +295,7 @@ export function FileTree({ item, act, busy, reveal, onPicked, local }: { item: U
               placeholder={t("extensions-codeviews.filter_files")}
               aria-label={t("extensions-codeviews.filter_files")}
               spellCheck={false}
-              className="h-7 w-full rounded-control bg-field pr-2 pl-7 text-[12px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+              className="h-7 w-full rounded-control bg-field pr-2 pl-7 text-label text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
             />
           </label>
         </div>
@@ -302,7 +303,7 @@ export function FileTree({ item, act, busy, reveal, onPicked, local }: { item: U
       <div role="tree" aria-label={t("extensions-codeviews.files")}>
         {rows}
       </div>
-      {!rows.length && <p className="px-3 py-3 text-center text-[12px] text-ink-3">{q ? t("extensions-codeviews.no_match") : t("extensions-codeviews.no_files")}</p>}
+      {!rows.length && <p className="px-3 py-3 text-center text-label text-ink-3">{q ? t("extensions-codeviews.no_match") : t("extensions-codeviews.no_files")}</p>}
     </div>
   );
 }
@@ -467,10 +468,10 @@ export function CodeView({ item, act, busy, local }: { item: UIItem } & CodeHand
       <div className="code-sticky-head bg-surface">
         <div className="flex h-10 items-center gap-1 border-b border-line pr-2 pl-3.5">
           <Icon name="read" size={13} className="mr-1 shrink-0 text-ink-3" />
-          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink select-text">{item.path || t("extensions-codeviews.file")}</span>
-          <span className="mr-1 hidden shrink-0 text-[11.5px] text-ink-3 tabular-nums sm:inline">{t("extensions-codeviews.lines", { count: lines.length })}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-label text-ink select-text">{item.path || t("extensions-codeviews.file")}</span>
+          <span className="mr-1 hidden shrink-0 text-submeta text-ink-3 tabular-nums sm:inline">{t("extensions-codeviews.lines", { count: lines.length })}</span>
           {link && (
-            <button type="button" onClick={() => copy(link)} title={t("extensions-review.copy_link")} className={cx(tbtn, "w-auto gap-1 px-1.5 text-[11.5px] whitespace-nowrap text-accent-ink")}>
+            <button type="button" onClick={() => copy(link)} title={t("extensions-review.copy_link")} className={cx(tbtn, "w-auto gap-1 px-1.5 text-submeta whitespace-nowrap text-accent-ink")}>
               <Icon name="link" size={13} />
               <span className="hidden sm:inline">{t("extensions-review.copy_link")}</span>
             </button>
@@ -508,11 +509,11 @@ export function CodeView({ item, act, busy, local }: { item: UIItem } & CodeHand
               }}
               placeholder={tool === "goto" ? t("extensions-review.line_of", { first: start, last }) : t("extensions-review.find_in_file")}
               aria-label={tool === "goto" ? t("extensions-review.go_to_line") : t("extensions-review.find_in_file")}
-              className="h-7 min-w-0 flex-1 rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+              className="h-7 min-w-0 flex-1 rounded-control bg-field px-2.5 text-tree-row text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
             />
             {tool === "find" && q && (
               <>
-                <span className="shrink-0 text-[11.5px] text-ink-3 tabular-nums">{found.length ? `${Math.min(at, found.length - 1) + 1} / ${found.length}` : t("extensions-review.none_found")}</span>
+                <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{found.length ? `${Math.min(at, found.length - 1) + 1} / ${found.length}` : t("extensions-review.none_found")}</span>
                 <button type="button" disabled={!found.length} onClick={() => setAt((a) => (a + found.length - 1) % found.length)} aria-label={t("extensions-review.prev_found")} className={cx(tbtn, "text-ink-3")}>
                   <Icon name="up" size={12} stroke={2.2} />
                 </button>
@@ -525,8 +526,8 @@ export function CodeView({ item, act, busy, local }: { item: UIItem } & CodeHand
         )}
       </div>
       <div
-        className={cx("code-hl bg-inset font-mono text-[12px] outline-none", !wrap && "overflow-x-auto")}
-        style={{ lineHeight: `${LH}px` }}
+        className={cx("code-hl bg-inset font-mono text-label outline-none", !wrap && "overflow-x-auto")}
+        style={{ lineHeight: `calc(${LH}px * var(--text-scale, 1))` }}
         tabIndex={nav ? -1 : undefined}
         title={nav ? t("extensions-codeviews.navigate_hint", { mod: modName(platform), alt: mac ? "⌥" : "Alt", back: mac ? "⌘[" : "Ctrl+Alt+←" }) : undefined}
         onClick={(e) => {
@@ -572,7 +573,7 @@ export function LoadLine({ busy, disabled, onClick, title }: { busy: boolean; di
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex w-full items-center justify-center gap-2 border-t border-line px-4 py-2.5 text-[12.5px] whitespace-nowrap text-accent-ink transition-colors enabled:hover:bg-hover disabled:text-ink-3"
+      className="flex w-full items-center justify-center gap-2 border-t border-line px-4 py-2.5 text-tree-row whitespace-nowrap text-accent-ink transition-colors enabled:hover:bg-hover disabled:text-ink-3"
     >
       {busy && <Spinner />}
       {title}
@@ -585,7 +586,7 @@ export function LoadLine({ busy, disabled, onClick, title }: { busy: boolean; di
 export function CommentLine({ c }: { c: Comment }) {
   if (c.event)
     return (
-      <div className="flex items-center gap-2 px-4 py-2 text-[12px] text-ink-3">
+      <div className="flex items-center gap-2 px-4 py-2 text-label text-ink-3">
         <span className="flex size-6 shrink-0 items-center justify-center">
           <span className="size-1.5 rounded-full bg-line-strong" />
         </span>
@@ -600,8 +601,8 @@ export function CommentLine({ c }: { c: Comment }) {
       <Avatar avatar={c.avatar} name={c.author} size={26} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
-          <span className="truncate text-[12.5px] font-semibold text-ink">{c.author}</span>
-          <When at={c.at} className="shrink-0 text-[11.5px] text-ink-3" />
+          <span className="truncate text-tree-row font-semibold text-ink">{c.author}</span>
+          <When at={c.at} className="shrink-0 text-submeta text-ink-3" />
           {c.badge?.text && <Pill tone={PILL[toneOf(c.badge.tone as UITone)]}>{c.badge.text}</Pill>}
         </div>
         {c.body && (
@@ -638,7 +639,7 @@ export function Box({ value, onChange, placeholder, autoFocus, onSubmit, disable
       }}
       placeholder={placeholder}
       aria-label={placeholder}
-      className="block w-full resize-none rounded-control bg-field px-3 py-2 text-[13px] leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60"
+      className="block w-full resize-none rounded-control bg-field px-3 py-2 text-meta leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60"
     />
   );
 }
@@ -676,7 +677,7 @@ export function CommentThread({ item, act, busy, local }: { item: UIItem } & Cod
     <div className={card}>
       {item.title && (
         <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
-          <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink-2">{item.title}</span>
+          <span className="min-w-0 flex-1 truncate text-tree-row font-medium text-ink-2">{item.title}</span>
           {item.resolved && <Pill tone="green">{t("extensions-codeviews.resolved")}</Pill>}
         </div>
       )}
@@ -685,7 +686,7 @@ export function CommentThread({ item, act, busy, local }: { item: UIItem } & Cod
           <CommentLine key={c.id ?? i} c={c} />
         ))}
       </div>
-      {!comments.length && <p className="px-4 py-4 text-center text-[12.5px] text-ink-3">{t("extensions-codeviews.no_comments")}</p>}
+      {!comments.length && <p className="px-4 py-4 text-center text-tree-row text-ink-3">{t("extensions-codeviews.no_comments")}</p>}
       {item.reply && (
         <div className="border-t border-line px-4 py-3">
           {replying ? (
@@ -703,7 +704,7 @@ export function CommentThread({ item, act, busy, local }: { item: UIItem } & Cod
               }}
             />
           ) : (
-            <button type="button" onClick={() => setReplying(true)} className="h-8 w-full rounded-control bg-field px-3 text-left text-[12.5px] text-ink-3 shadow-inset-field transition-colors hover:text-ink-2">
+            <button type="button" onClick={() => setReplying(true)} className="h-8 w-full rounded-control bg-field px-3 text-left text-tree-row text-ink-3 shadow-inset-field transition-colors hover:text-ink-2">
               {t("extensions-codeviews.reply")}
             </button>
           )}
@@ -728,7 +729,7 @@ export function Composer({ item, act, busy, draft }: { item: UIItem; draft?: { v
     <div className="flex flex-col gap-2.5 px-4 py-3">
       <Box value={body} onChange={setBody} placeholder={item.placeholder || t("extensions-codeviews.leave_comment")} onSubmit={() => buttons[0] && press(buttons[0].action)} disabled={!!busy} />
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <span className="mr-auto hidden text-[11.5px] text-ink-3 sm:inline">{t("extensions-codeviews.markdown_hint")}</span>
+        <span className="mr-auto hidden text-submeta text-ink-3 sm:inline">{t("extensions-codeviews.markdown_hint")}</span>
         {buttons.map((b, i) => (
           <Button key={i} tone={i === 0 && toneOf(b.tone) === "neutral" ? "primary" : BUTTON_TONE[toneOf(b.tone)]} busy={busy === b.action.id} disabled={!!busy && busy !== b.action.id} onClick={() => press(b.action)} title={b.title}>
             {b.title}

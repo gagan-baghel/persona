@@ -72,14 +72,11 @@ func newFastSettleFixture(t *testing.T, delay time.Duration) *fastSettleFixture 
 		"prompt":         "Fix the crash and report done",
 		"machine":        "box",
 		"cwd":            "/code/app",
-		"readonly":       true,
 		"why":            "repo lives on box",
 		"done_when":      []string{"PR merged"},
 		"expect_minutes": 30,
 	}}})
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", raw); err != nil {
-		t.Fatalf("toolTaskPlan: %v", err)
-	}
+	planAndStart(t, s, "conv1", raw)
 	synctest.Wait()
 	todo := onlyTodo(s)
 	if len(todo.Agents) != 1 || todo.Supervision == nil {
@@ -530,71 +527,22 @@ func TestFastDoneReportGuardsBlockPrematureSettle(t *testing.T) {
 			},
 			expectAtFull: 0,
 		},
-		{
-			name: "unexpired monitor",
-			mutateRow: func(now time.Time, row *proto.Session) {
-				exp := now.Add(5 * time.Minute)
-				row.State = proto.StateWorking
-				row.BackgroundWorking = true
-				row.Background = []proto.BackgroundTask{{ID: "m1", Kind: "monitor", StartedAt: now.Add(-time.Second), ExpiresAt: &exp}}
-			},
-			expectAtFull: 0,
-		},
-		{
-			name: "queued user input",
-			mutateRow: func(_ time.Time, row *proto.Session) {
-				row.Queued = []string{"please also check edge case"}
-			},
-			expectAtFull: 1,
-		},
-		{
-			name: "queued relayed input",
-			mutateRow: func(_ time.Time, row *proto.Session) {
-				row.QueuedRelayed = 1
-			},
-			expectAtFull: 1,
-		},
-		{
-			name: "undelivered input",
-			mutateRow: func(_ time.Time, row *proto.Session) {
-				u := []proto.UndeliveredMessage{{ID: "u1", Text: "pending input"}}
-				row.Undelivered = &u
-			},
-			expectAtFull: 1,
-		},
-		{
-			name: "pending interaction",
-			mutateRow: func(_ time.Time, row *proto.Session) {
-				row.State = proto.StateNeedsYou
-				row.PendingInteractions = 1
-			},
-			expectAtFull: 0,
-		},
-		{
-			name: "session still starting",
-			mutateRow: func(_ time.Time, row *proto.Session) {
-				row.Starting = true
-			},
-			expectAtFull: 1,
-		},
-		{
-			name: "session still working",
-			mutateRow: func(_ time.Time, row *proto.Session) {
-				row.Status = proto.StatusWorking
-				row.State = proto.StateWorking
-			},
-			expectAtFull: 0,
-		},
-		{
-			name:           "structured waiting phase with wait_state",
-			structuredWait: true,
-			expectAtFull:   1,
-		},
-		{
-			name:           "multi-agent sibling still working",
-			addBusySibling: true,
-			expectAtFull:   0,
-		},
+		{name: "unexpired monitor", mutateRow: func(now time.Time, row *proto.Session) {
+			exp := now.Add(5 * time.Minute)
+			row.State, row.BackgroundWorking = proto.StateWorking, true
+			row.Background = []proto.BackgroundTask{{ID: "m1", Kind: "monitor", StartedAt: now.Add(-time.Second), ExpiresAt: &exp}}
+		}},
+		{name: "queued user input", mutateRow: func(_ time.Time, row *proto.Session) { row.Queued = []string{"please also check edge case"} }},
+		{name: "queued relayed input", mutateRow: func(_ time.Time, row *proto.Session) { row.QueuedRelayed = 1 }},
+		{name: "undelivered input", mutateRow: func(_ time.Time, row *proto.Session) {
+			u := []proto.UndeliveredMessage{{ID: "u1", Text: "pending input"}}
+			row.Undelivered = &u
+		}, expectAtFull: 1},
+		{name: "pending interaction", mutateRow: func(_ time.Time, row *proto.Session) { row.State, row.PendingInteractions = proto.StateNeedsYou, 1 }},
+		{name: "session still starting", mutateRow: func(_ time.Time, row *proto.Session) { row.Starting = true }},
+		{name: "session still working", mutateRow: func(_ time.Time, row *proto.Session) { row.Status, row.State = proto.StatusWorking, proto.StateWorking }},
+		{name: "structured waiting phase with wait_state", structuredWait: true, expectAtFull: 1},
+		{name: "multi-agent sibling still working", addBusySibling: true},
 	}
 
 	for _, tc := range cases {
@@ -872,14 +820,14 @@ func TestFastDoneReportDuplicateTurnEndedIdempotent(t *testing.T) {
 }
 
 type blockingSessionsHub struct {
-	*fakeHub
+	Hub     Hub
 	armed   atomic.Bool
 	once    sync.Once
 	entered chan struct{}
 	ctxErr  chan error
 }
 
-func (b *blockingSessionsHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (b *blockingSessionsHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if b.armed.Load() && p.Method == DeviceSessionsList && p.Device == "box" {
 		b.once.Do(func() { close(b.entered) })
 		<-ctx.Done()
@@ -889,7 +837,7 @@ func (b *blockingSessionsHub) DeviceCall(ctx context.Context, p DeviceCall) (jso
 		}
 		return nil, ctx.Err()
 	}
-	return b.fakeHub.DeviceCall(ctx, p)
+	return b.Hub.DeviceCall(ctx, p)
 }
 
 // stopTaskSettleTimers must cancel the context passed to an in-flight taskTurnSettled callback
@@ -905,11 +853,11 @@ func TestStopTaskSettleTimersCancelsBlockedCallback(t *testing.T) {
 		f.mu.Unlock()
 
 		bh := &blockingSessionsHub{
-			fakeHub: f,
+			Hub:     f,
 			entered: make(chan struct{}),
 			ctxErr:  make(chan error, 1),
 		}
-		s := newServiceOnOpts(t, f, nil, Options{Hub: bh})
+		s := newServiceOnOpts(t, f, nil, Options{Hub: &hubOver{Hub: f, deviceCall: bh.deviceCall}})
 		t.Cleanup(func() {
 			if q := s.fleet.q.ch; q != nil {
 				close(q)

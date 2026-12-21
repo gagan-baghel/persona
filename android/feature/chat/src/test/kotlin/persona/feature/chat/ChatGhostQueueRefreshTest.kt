@@ -118,15 +118,15 @@ class ChatGhostQueueRefreshTest {
             }
         }
 
-        // Initial completeRow shows 4 relayed items folded (no Send Now button).
+        // Initial completeRow shows 4 relayed items folded (no Send Now button); 1 tap flattens relayed rows directly.
         rule.waitUntil(10_000) { reads == 1 }
         rule.waitForIdle()
         rule.onNodeWithContentDescription("排队中 4 条，已收起").performClick()
         rule.waitForIdle()
         rule.onNodeWithContentDescription("排队中 4 条，已展开").assertExists()
-        rule.onNodeWithContentDescription("还有 4 条别的对话在排队").assertExists()
+        rule.onAllNodesWithContentDescription("还有 4 条别的对话在排队").assertCountEquals(0)
         rule.onAllNodesWithText("立即发送").assertCountEquals(0)
-        rule.onAllNodesWithContentDescription("第 1 条", substring = true).assertCountEquals(0)
+        rule.onNodeWithContentDescription("第 1 条：来自「早报」：汇总 1。随下一轮消息送达").assertExists()
 
         // Hub consumes all 4 quiet relays and starts working; summary updates status without rev changing yet.
         rule.runOnIdle {
@@ -138,9 +138,9 @@ class ChatGhostQueueRefreshTest {
         rule.waitForIdle()
         // While completeRow is still in flight, relayed items must NOT become ownQueued or show Send Now.
         rule.onNodeWithContentDescription("排队中 4 条，已展开").assertExists()
-        rule.onNodeWithContentDescription("还有 4 条别的对话在排队").assertExists()
+        rule.onAllNodesWithContentDescription("还有 4 条别的对话在排队").assertCountEquals(0)
         rule.onAllNodesWithText("立即发送").assertCountEquals(0)
-        rule.onAllNodesWithContentDescription("第 1 条", substring = true).assertCountEquals(0)
+        rule.onNodeWithContentDescription("第 1 条：来自「早报」：汇总 1。随下一轮消息送达").assertExists()
 
         // Complete row returns empty queue -> ghost queue vanishes completely.
         secondReadGate.complete(Unit)

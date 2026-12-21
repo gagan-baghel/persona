@@ -16,6 +16,9 @@ import unittest
 
 from test_check_fast import FAILING, PASSING, ROOT, ScriptsRepoTestCase
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 
 def section_check_dirs():
     """The directories test_doc_sections.py scans besides the Markdown files."""
@@ -47,7 +50,7 @@ def go_guard_lists(script=ROOT / "scripts/test/check-fast.sh"):
         end += 1
     block = "\n".join(lines[start:end + 1])
     printed = 'printf "%s\\n" "${GO_GUARD_PKGS[*]}" "${GO_GUARD_TEST_PKGS[*]}" "$GO_GUARD_TESTS"'
-    out = subprocess.run(["bash", "-c", block + "\n" + printed], capture_output=True, text=True, check=True,
+    out = subprocess.run([host_bash.bash(), "-c", block + "\n" + printed], capture_output=True, text=True, check=True,
                          timeout=30).stdout.splitlines()
     return out[0].split(), out[1].split(), out[2]
 
@@ -75,7 +78,7 @@ def guard_test_misses(pattern, packages, server=ROOT / "server"):
     return misses
 
 
-@unittest.skipUnless(shutil.which("bash"), "check-fast.sh is a bash script")
+@unittest.skipUnless(host_bash.available(), "check-fast.sh is a bash script")
 class CheckFastGoGuardListTests(unittest.TestCase):
     """The server's repo-wide guard step (job_go_guards) runs what its lists name, on this repository's server/."""
 
@@ -94,9 +97,11 @@ class CheckFastGoGuardListTests(unittest.TestCase):
         packages, test_packages, pattern = go_guard_lists()
         self.assertTrue({"./internal/i18n", "./internal/prompts"} <= set(packages), packages)
         self.assertTrue({"./internal/hub", "./internal/assistant", "./internal/update", "./cmd/persona-hub",
-                         "./cmd/persona-manager", "./cmd/persona-node"} <= set(test_packages), test_packages)
+                         "./cmd/persona-manager", "./cmd/persona-node", "./internal/upgrade",
+                         "./internal/hubcli"} <= set(test_packages), test_packages)
         entries = set(re.fullmatch(r"\^\((.+)\)\$", pattern).group(1).split("|"))
-        for entry in ("TestOneBuild", "TestPersonaHubDoesNotLinkTheManager", "TestPersonaManagerDoesNotLinkTheHub",
+        for entry in ("TestPublishedHubPolicy", "TestBridgePolicy.*", "TestPreflightExportsCompiledDeclaration",
+                      "TestOneBuild", "TestPersonaHubDoesNotLinkTheManager", "TestPersonaManagerDoesNotLinkTheHub",
                       "TestPersonaNodeDoesNotLinkTheHubOrTheManager", "TestGolden.*", "TestNoWholeListMCPToolGoldens",
                       "TestWireSamples", "TestRouteScopes", "TestEveryExtensionRouteIsBounded", "TestPromptSizeRatchet",
                       "TestSupervisionPolicySizeBudget", "TestModelPurposesDescribeThemselves"):
@@ -345,6 +350,18 @@ class CheckFastGuardSuitesTests(ScriptsRepoTestCase):
         self.assertEqual(0, code, out)
         self.assertIn("PASS     frozen migrations", out)
         self.assertIn("server go tests (internal/db)", out)  # no Go module here; the freeze check still ran
+
+    def test_controlled_history_alone_runs_the_freeze_check(self):
+        self.commit_on_top("scripts/ci/migration_freeze.py", "print('freeze-ran')\n", "base")
+        for name in ("migration_step_catalog.go", "step_hub_g0001_to_g0002_reviews.go",
+                     "testdata/generations/manager/sample.dump"):
+            with self.subTest(name=name):
+                path = "server/internal/db/" + name
+                self.write(path, "changed\n")
+                code, out = self.check_fast(path=self.toolchain_without_node_and_go())
+                self.assertEqual(0, code, out)
+                self.assertIn("PASS     frozen migrations", out)
+                (self.repo / path).unlink()
 
     def test_an_unrelated_change_does_not_run_the_freeze_check(self):
         self.write("scripts/ci/migration_freeze.py", "print('freeze-ran')\n")

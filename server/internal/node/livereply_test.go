@@ -172,17 +172,13 @@ func endLineAt(kind string, d time.Duration) string {
 
 // batch is a MessageDisplay input as Claude Code gives it.
 func batch(msg string, index int, final bool, delta string) []byte {
-	b, _ := json.Marshal(map[string]any{
-		"session_id": liveSession, "transcript_path": "/home/me/.claude/projects/-work/" + liveSession + ".jsonl",
-		"cwd": "/home/me/work", "prompt_id": livePrompt, "hook_event_name": "MessageDisplay", "turn_id": liveTurn,
-		"message_id": msg, "index": index, "final": final, "delta": delta,
-	})
+	b, _ := json.Marshal(displayInput{HookEventName: "MessageDisplay", SessionID: liveSession, PromptID: livePrompt, TurnID: liveTurn, MessageID: msg, Index: index, Final: final, Delta: delta})
 	return b
 }
 
 func turnHook(n *Node, event string) {
-	raw, _ := json.Marshal(map[string]any{"session_id": liveSession, "prompt_id": livePrompt, "hook_event_name": event,
-		"permission_mode": "auto", "last_assistant_message": "Mountain 1."})
+	raw, _ := json.Marshal(hookInput{SessionID: liveSession, PromptID: livePrompt, HookEventName: event,
+		PermissionMode: "auto", LastAssistantMessage: "Mountain 1."})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: raw})
 }
 
@@ -283,8 +279,7 @@ func TestLiveReplyEndsAtTheNextPrompt(t *testing.T) {
 	n, _, _, ev := replyNode(t, true)
 	n.displayHook(batch(liveFirst, 0, false, "Sea 1: waves.\n"))
 	ev.wait(t, 1)
-	raw, _ := json.Marshal(map[string]any{"session_id": liveSession, "prompt_id": "0965f16d-0000-4000-8000-000000000009",
-		"hook_event_name": "UserPromptSubmit", "prompt": "Something else."})
+	raw, _ := json.Marshal(hookInput{SessionID: liveSession, PromptID: "0965f16d-0000-4000-8000-000000000009", HookEventName: "UserPromptSubmit", Prompt: "Something else."})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: raw})
 	if got := ev.wait(t, 2); got[1] != "delta:" {
 		t.Fatalf("after the next prompt: %q", got)
@@ -317,7 +312,7 @@ func TestLiveReplyOnlyAnAgentsOwn(t *testing.T) {
 	sub["agent_id"] = "a1b2c3"
 	raw, _ := json.Marshal(sub)
 	n.displayHook(raw)
-	n.procs[liveSession] = &assistantProc{}
+	n.processes.Register(liveSession, "", &assistantProc{})
 	n.displayHook(batch(liveSecond, 0, false, "Mine.\n"))
 	time.Sleep(50 * time.Millisecond)
 	if got := ev.all(); len(got) != 0 {
@@ -430,7 +425,7 @@ func TestLiveReplyDoneOnceLandedWhole(t *testing.T) {
 	n.refresh(liveSession, f)
 	ev.wait(t, 4)
 	// the Stop of a turn the batches do not name (a wake's), then the wake
-	raw, _ := json.Marshal(map[string]any{"session_id": liveSession, "prompt_id": "0965f16d-0000-4000-8000-00000000000a", "hook_event_name": "Stop"})
+	raw, _ := json.Marshal(hookInput{SessionID: liveSession, PromptID: "0965f16d-0000-4000-8000-00000000000a", HookEventName: "Stop"})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: raw})
 	appendLines(t, path, endLine("wake"))
 	n.refresh(liveSession, f)
@@ -690,7 +685,7 @@ func TestLiveRepliesSettingQuickSwitchLeavesTheNewestResumeCommand(t *testing.T)
 	waitCalls(t, f, "pane.report_agent_session", 1)
 	f.reset()
 
-	inFlight := n.resumes.lock("w1:p2") // a report of the pane still waiting on herdr
+	inFlight := n.resumes.Lock("w1:p2") // a report of the pane still waiting on herdr
 	for _, on := range []bool{false, true} {
 		if _, err := request(t, n, "node.configure", map[string]any{"claude_live_replies": on}); err != nil {
 			t.Fatal(err)

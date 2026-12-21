@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_mode_follow_resolved">ランチャーに従う（%1$s）</string>
+    <string name="agents_new_permission_mode_resolved">「%1$s」で開始します。%2$s</string>
+    <string name="agents_new_permission_mode_hint">権限モードはチャット中にも変更できます。「フルアクセス」は新規作成時にのみ選べます。</string>
+    <string name="agents_include_hidden_sessions">非表示のセッションを含める</string>
+    <string name="agents_showing_hidden_sessions">非表示セッションを表示中</string>
+    <string name="agents_hidden_temporary_note">一時的な表示です。フォルダのルールは変わりません。</string>
+    <string name="agents_hidden_badge">非表示</string>
+    <string name="agents_dir_no_messages">メッセージはまだありません</string>
+    <plurals name="agents_dir_pending_approvals">
+        <item quantity="other">%1$d 件の承認待ち</item>
+    </plurals>
+</resources>

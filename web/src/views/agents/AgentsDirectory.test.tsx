@@ -146,4 +146,30 @@ describe("AgentsDirectory", () => {
     const filteredIds = [...host.querySelectorAll("[data-agent-directory-row]")].map((el) => el.getAttribute("data-agent-directory-row"));
     expect(filteredIds).toEqual(["comp-b/work-1"]);
   });
+
+  it("keeps preview contrast at AA and avoids clipping todo pills or filter chips under large text", () => {
+    const bare = session({
+      session_id: "bare-1",
+      title: "Wide card check",
+      machine_id: "comp-a",
+      state: "idle",
+      todo: { id: "t1", title: "Long task badge title that should truncate cleanly on phones" },
+    });
+    Object.assign(getState(), { sessions: { "comp-a": [bare] } });
+
+    act(() => {
+      root.render(<AgentsDirectory route={{ name: "agent-list" }} onNewAgent={() => {}} />);
+    });
+
+    const filterBtn = host.querySelector<HTMLButtonElement>('[data-dir-filter="all"]')!;
+    expect(filterBtn.className).toContain("min-h-7");
+    const row = host.querySelector('[data-agent-directory-row="comp-a/bare-1"]')!;
+    const preview = row.querySelector("p")!;
+    expect(preview.className).not.toContain("text-ink-3/70");
+    expect(preview.className).toContain("text-ink-3");
+    const todoBadge = [...row.querySelectorAll("span")].find((el) => el.textContent?.includes("Long task badge title"))!;
+    expect(todoBadge.className).toContain("inline-block");
+    expect(todoBadge.className).toContain("max-w-full");
+    expect(todoBadge.className).toContain("truncate");
+  });
 });

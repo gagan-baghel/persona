@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_model_inh_overview_title">日常模型</string>
+    <string name="settings_model_inh_root_assistant_name">Persona 对话默认</string>
+    <string name="settings_model_inh_root_agent_new_name">编程与执行 Agent 默认</string>
+    <string name="settings_model_inh_root_kb_name">后台轻量处理默认</string>
+    <string name="settings_model_inh_root_assistant_hint">新建 Persona 对话、后台督办、定时任务及其他助手功能的默认模型</string>
+    <string name="settings_model_inh_root_agent_new_hint">用于手动新建 Agent 及未指定预设的常规派发</string>
+    <string name="settings_model_inh_root_agent_new_hint_manual">手动新建 Agent 使用此默认</string>
+    <string name="settings_model_inh_root_kb_hint">记忆整理、会议纪要、信息筛选、翻译及扩展模型调用的默认模型</string>
+    <string name="settings_model_inh_dispatch_uses_role">派发使用 %1$s</string>
+    <string name="settings_model_inh_dispatch_uses_roles">派发使用协作角色</string>
+    <string name="settings_model_inh_override_field_provider">供应商</string>
+    <string name="settings_model_inh_override_field_model">模型</string>
+    <string name="settings_model_inh_override_field_effort">思考强度</string>
+    <string name="settings_model_inh_override_field_orchestrator">规划与执行模型</string>
+    <string name="settings_model_inh_override_field_sep">、</string>
+    <string name="settings_model_inh_state_overridden_single">已自定义%1$s</string>
+    <string name="settings_model_inh_state_overridden_pair">已自定义%1$s和%2$s</string>
+    <string name="settings_model_inh_state_overridden_list">已自定义%1$s</string>
+    <string name="settings_model_inh_state_disabled">已关闭</string>
+    <string name="settings_model_inh_state_default">使用默认</string>
+    <string name="settings_model_inh_state_plugin_default">使用插件默认</string>
+    <string name="settings_model_inh_advanced_overrides">高级覆盖</string>
+    <string name="settings_model_inh_advanced_overrides_hint">展开后可修改各项功能的模型。收起此区域不会改变任何已保存的选择。</string>
+    <plurals name="settings_model_inh_advanced_configured">
+        <item quantity="other">已自定义 %1$d 项</item>
+    </plurals>
+    <string name="settings_model_inh_advanced_all_following">全部跟随上方默认</string>
+    <string name="settings_model_inh_group_all_following">全部跟随</string>
+    <string name="settings_model_inh_group_no_overrides">此分组暂无单独子项</string>
+    <string name="settings_model_inh_applies_to">适用于：%1$s</string>
+    <string name="settings_model_inh_list_separator">、</string>
+    <string name="settings_model_inh_reset_all_to_defaults">全部回滚为日常默认</string>
+    <string name="settings_model_inh_reset_group">恢复此组默认</string>
+    <string name="settings_model_inh_reset_plugin_default">恢复插件默认</string>
+    <string name="settings_model_inh_plugins_section_title">独立插件模型</string>
+    <string name="settings_model_inh_plugins_all_default">均使用插件默认</string>
+    <string name="settings_model_inh_plugin_reset_done">「%1$s」已恢复插件默认</string>
+    <string name="settings_model_inh_pinned_reset_done_target">「%1$s」已改回跟随「%2$s」</string>
+    <string name="settings_model_inh_follow_target_preview">恢复后将使用：%1$s</string>
+    <string name="settings_model_inh_independent_review_title">独立评审模型</string>
+    <string name="settings_model_inh_independent_review_hint">独立评审模型保持各自设置，不包含在「全部回滚为日常默认」范围内。</string>
+    <string name="settings_model_inh_reset_impact_mixed">可恢复 %1$d 项，保留 %2$d 项</string>
+    <string name="settings_model_inh_reset_impact_all">可恢复 %1$d 项</string>
+    <string name="settings_model_inh_reset_impact_kept_only">保留 %1$d 项（均无法直接恢复）</string>
+    <string name="settings_model_inh_reset_kept_generic">因无法确认上级默认兼容此用途，已保留当前设置。</string>
+    <string name="settings_model_inh_reset_result_mixed">已恢复 %1$d 项，保留 %2$d 项</string>
+    <string name="settings_model_inh_reset_result_applied">已恢复 %1$d 项</string>
+    <string name="settings_model_inh_reset_result_kept_only">未修改任何项，保留 %1$d 项</string>
+    <string name="settings_model_inh_undo">撤销</string>
+    <string name="settings_model_inh_undo_restored">已撤销并恢复之前的覆盖设置</string>
+    <string name="settings_model_inh_undo_expired">此次回滚的撤销时效已过。</string>
+    <string name="settings_model_inh_override_conflict">配置已在别处更新，已刷新为最新状态，请核对后再重试。</string>
+    <string name="settings_model_inh_conflict_refresh">刷新</string>
+    <string name="settings_model_inh_dismiss">关闭</string>
+</resources>

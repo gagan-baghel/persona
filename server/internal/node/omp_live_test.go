@@ -43,7 +43,7 @@ func TestOmpLiveAttachesToHerdrAndRuntime(t *testing.T) {
 		t.Fatalf("listen on PERSONA_RUNTIME_SOCKET: %v", err)
 	}
 	rh.attach(n)
-	t.Cleanup(func() { rh.detach(n) })
+	t.Cleanup(func() { detachTestHub(rh, n) })
 
 	// Do not use waitWithin here: live polling is bounded by ctx and driven only by a ticker/channel, never a fixed sleep.
 	ticker := time.NewTicker(250 * time.Millisecond)

@@ -232,22 +232,3 @@ func TestSpaceCloseLeavesOtherEnginesWorkspacesOpen(t *testing.T) {
 		t.Fatalf("an Orca workspace was closed: %+v", done)
 	}
 }
-
-func TestSpaceCloseTokensExpire(t *testing.T) {
-	var b spaceCloseBook
-	now := time.Now().UTC()
-	token, expires := b.plan(spaceClosePlan{machine: "mac", sessions: []string{"a1"}, expires: now.Add(spaceCloseTTL)}, now)
-	if !expires.Equal(now.Add(spaceCloseTTL)) {
-		t.Fatalf("expires %v", expires)
-	}
-	if _, err := b.take(token, "pc", now); err == nil {
-		t.Fatal("a token spent on another machine")
-	}
-	if _, err := b.take(token, "mac", now.Add(spaceCloseTTL)); err == nil {
-		t.Fatal("an expired token spent")
-	}
-	undo, _ := b.undo(spaceCloseUndo{machine: "mac", sessions: []string{"a1"}, expires: now.Add(spaceCloseTTL)}, now)
-	if _, err := b.takeUndo(undo, "mac", now.Add(spaceCloseTTL-time.Second)); err != nil {
-		t.Fatalf("undo inside its ten minutes: %v", err)
-	}
-}

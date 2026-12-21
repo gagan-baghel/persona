@@ -307,7 +307,7 @@
     },
     {
       "name": "github_comment",
-      "description": "Comment on a GitHub pull request or issue as the user. Everyone who can see the repository sees it (for a public repository, everyone), so the user approves each comment on their phone before it is posted, unless their rules allow it. Write what the user would write; never post on your own initiative what they have not asked for.",
+      "description": "Comment on a GitHub pull request or issue as the user. Everyone who can see the repository sees it (for a public repository, everyone), so the user approves each comment on their phone before it is posted, unless their rules allow it. Write what the user would write; never post on your own initiative what they have not asked for. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -334,7 +334,7 @@
     },
     {
       "name": "github_review",
-      "description": "Submit a review on a GitHub pull request as the user: approve it, request changes, or comment. The user approves it on their phone first (an approval says so in bold), unless their rules allow it. Only approve when the user has said to.",
+      "description": "Submit a review on a GitHub pull request as the user: approve it, request changes, or comment. The user approves it on their phone first (an approval says so in bold), unless their rules allow it. Only approve when the user has said to. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -467,7 +467,7 @@
     },
     {
       "name": "mail_send",
-      "description": "Send email after approval on the phone. Use a clear subject and body. For replies, pass the original Message-ID as in_reply_to and append it to the original References chain.",
+      "description": "Send after phone approval (clear subject, text, optional html). Replies: in_reply_to=Message-ID, append to space-separated references. attachments: same-account mail_read parts; confirm files and all recipients separately; never retry uncertain sends. Use verified names/links and plain words over raw IDs/enums (unnamed: role+ID once; never invent names). Keep exact IDs for logs, search or on request.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -475,41 +475,60 @@
             "type": "string"
           },
           "to": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/address"
-            }
+            "$ref": "#/$defs/list"
           },
           "cc": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/address"
-            }
+            "$ref": "#/$defs/list"
           },
           "bcc": {
+            "$ref": "#/$defs/list"
+          },
+          "attachments": {
             "type": "array",
             "items": {
-              "$ref": "#/$defs/address"
+              "type": "object",
+              "properties": {
+                "account_id": {
+                  "type": "string"
+                },
+                "mailbox": {
+                  "type": "string"
+                },
+                "uid": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "attachment_id": {
+                  "type": "string"
+                },
+                "filename": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "account_id",
+                "mailbox",
+                "uid",
+                "attachment_id",
+                "filename"
+              ],
+              "additionalProperties": false
             }
           },
           "subject": {
             "type": "string"
           },
           "text": {
-            "type": "string",
-            "description": "Plain-text body"
+            "type": "string"
           },
           "html": {
-            "type": "string",
-            "description": "Optional HTML body"
+            "type": "string"
           },
           "in_reply_to": {
-            "type": "string",
-            "description": "Message-ID being replied to"
+            "type": "string"
           },
           "references": {
-            "type": "string",
-            "description": "Space-separated Message-IDs from the original thread"
+            "type": "string"
           }
         },
         "required": [
@@ -519,19 +538,22 @@
           "text"
         ],
         "$defs": {
-          "address": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
+          "list": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string"
+                }
               },
-              "email": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "email"
-            ]
+              "required": [
+                "email"
+              ]
+            }
           }
         },
         "additionalProperties": false

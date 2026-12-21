@@ -1,12 +1,18 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -66,22 +72,11 @@ func TestMarkAgyExited(t *testing.T) {
 			}
 			withAgyExitProcesses(t, nil, nil, false)
 			var asked []string
-			sweep := agyPresenceLockSweep
-			agyPresenceLockSweep = func(paths []string) []agyLockState {
-				asked = append(asked, paths...)
-				states := make([]agyLockState, len(paths))
-				for i := range states {
-					states[i] = c.lock
-				}
-				return states
-			}
-			t.Cleanup(func() { agyPresenceLockSweep = sweep })
+			withAgyLockSweep(t, c.lock, func(paths []string) { asked = append(asked, paths...) })
 
 			row := c.row
 			row.SessionID, row.Agent, row.Title = id, agyAgent, "Look at the logs"
-			n.runtimes = newRuntimeRegistry()
-			h := n.runtimes.add(nil)
-			h.ready, h.hello.Runtime = true, agyRuntimeID
+			h := newAgyCompanion(n)
 			extras := agyRowExtras{}
 			if c.native {
 				extras.native = map[string]bool{id: true}
@@ -104,10 +99,8 @@ func TestMarkAgyExited(t *testing.T) {
 			if c.row.Capabilities != nil && !c.row.Capabilities.Send {
 				t.Fatal("the companion's own row was changed")
 			}
-			if c.offline && c.row.Status != proto.StatusOffline {
-				if list[0].Background != nil || list[0].Capabilities != nil {
-					t.Fatalf("an exited row keeps %+v, capabilities %+v", list[0].Background, list[0].Capabilities)
-				}
+			if c.offline && c.row.Status != proto.StatusOffline && (list[0].Background != nil || list[0].Capabilities != nil) {
+				t.Fatalf("an exited row keeps %+v, capabilities %+v", list[0].Background, list[0].Capabilities)
 			}
 			for _, p := range asked {
 				if want := filepath.Join(root, "presence", agyTestID+".lock"); p != want {
@@ -126,26 +119,12 @@ func TestMarkAgyExitedOnlyTheCompanionsRows(t *testing.T) {
 	root := filepath.Join(home, "agy")
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", root)
 	probed := 0
-	sweep := agyPresenceLockSweep
-	agyPresenceLockSweep = func(paths []string) []agyLockState {
-		probed += len(paths)
-		states := make([]agyLockState, len(paths))
-		for i := range states {
-			states[i] = agyLockFree
-		}
-		return states
-	}
-	t.Cleanup(func() { agyPresenceLockSweep = sweep })
-	const (
-		companion = "agy-" + agyTestID
-		other     = "agy-" + agyOtherTestID
-	)
+	withAgyLockSweep(t, agyLockFree, func(paths []string) { probed += len(paths) })
+	const companion, other = "agy-" + agyTestID, "agy-" + agyOtherTestID
 	done := func(id string) proto.Session {
 		return proto.Session{SessionID: id, Agent: agyAgent, Status: proto.StatusDone, Cwd: home}
 	}
-	n.runtimes = newRuntimeRegistry()
-	agy := n.runtimes.add(nil)
-	agy.ready, agy.hello.Runtime = true, agyRuntimeID
+	agy := newAgyCompanion(n)
 	daemon := n.runtimes.add(nil)
 	daemon.ready, daemon.hello.Runtime, daemon.daemon = true, agyRuntimeID, "remote"
 	n.runtimes.setSessionList(agy, []proto.Session{done(companion)}, agyRowExtras{}, nil)
@@ -194,21 +173,11 @@ func TestAgyRowExtrasFrom(t *testing.T) {
 func TestMarkAgyExitedHeldButReachable(t *testing.T) {
 	n, f, home := herdrNode(t)
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", filepath.Join(home, "agy"))
-	sweep := agyPresenceLockSweep
-	agyPresenceLockSweep = func(paths []string) []agyLockState {
-		states := make([]agyLockState, len(paths))
-		for i := range states {
-			states[i] = agyLockHeld
-		}
-		return states
-	}
-	t.Cleanup(func() { agyPresenceLockSweep = sweep })
+	withAgyLockSweep(t, agyLockHeld, nil)
 	row := func(conversation string) proto.Session {
 		return proto.Session{SessionID: "agy-" + conversation, Agent: agyAgent, Status: proto.StatusIdle, Cwd: home}
 	}
-	n.runtimes = newRuntimeRegistry()
-	h := n.runtimes.add(nil)
-	h.ready, h.hello.Runtime = true, agyRuntimeID
+	h := newAgyCompanion(n)
 	n.runtimes.setSessionList(h, []proto.Session{row(agyTestID), row(agyOtherTestID)}, agyRowExtras{}, nil)
 	seedAgents(t, n, f, agyTestAgent(agyTestPane, home, agyTestID)) // the first is open in a pane
 	n.runtimes.mu.Lock()
@@ -236,6 +205,25 @@ const agyExitTestTranscript = `{"step_index":0,"type":"USER_INPUT","source":"USE
 {"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","content":"The monitor is running."}
 `
 
+func newAgyCompanion(n *Node) *runtimeConn {
+	n.runtimes = newRuntimeRegistry()
+	h := n.runtimes.add(nil)
+	h.ready, h.hello.Runtime = true, agyRuntimeID
+	return h
+}
+
+func withAgyLockSweep(t *testing.T, state agyLockState, onPaths func([]string)) {
+	t.Helper()
+	old := agyPresenceLockSweep
+	agyPresenceLockSweep = func(paths []string) []agyLockState {
+		if onPaths != nil {
+			onPaths(paths)
+		}
+		return slices.Repeat([]agyLockState{state}, len(paths))
+	}
+	t.Cleanup(func() { agyPresenceLockSweep = old })
+}
+
 func withAgyExitProcesses(t *testing.T, procs map[int]proc, err error, acp bool) {
 	t.Helper()
 	oldProcs, oldACP := agyListProcs, agyIsACP
@@ -247,24 +235,23 @@ func withAgyExitProcesses(t *testing.T, procs map[int]proc, err error, acp bool)
 func TestAgyExitedBackgroundLiveness(t *testing.T) {
 	const sid = "agy-" + agyTestID
 	unrelatedACP := map[int]proc{42: {cmd: "agy", ppid: os.Getpid()}}
+	endedAt := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Second)
 	for _, c := range []struct {
-		name       string
-		lock       agyLockState
-		procs      map[int]proc
-		processErr error
-		acpProcess bool
-		acpReport  *bool
-		inFlight   bool
-		paneOnly   bool
-		invalid    bool
-		partial    bool
-		fullTail   string
-		offline    bool
+		name, status, fullTail                                                           string
+		lock                                                                             agyLockState
+		procs                                                                            map[int]proc
+		processErr                                                                       error
+		acpReport                                                                        *bool
+		acpProcess, inFlight, paneOnly, subagent, withLog, withEnded, checkRead, invalid bool
+		partial, offline                                                                 bool
 	}{
 		{name: "Windows process has exited", lock: agyLockUnprobed, offline: true},
 		{name: "no presence file after exit", lock: agyLockMissing, offline: true},
 		{name: "companion projects work only for a pane", lock: agyLockUnprobed, paneOnly: true, offline: true},
+		{name: "exited CLI clears pane background", status: proto.StatusIdle, lock: agyLockFree, paneOnly: true, acpReport: proto.Bool(false), offline: true},
 		{name: "held lock", lock: agyLockHeld},
+		{name: "held lock with pane background", status: proto.StatusIdle, lock: agyLockHeld, paneOnly: true, acpReport: proto.Bool(false), withLog: true, withEnded: true, checkRead: true},
+		{name: "held lock with pane background on subagent", status: proto.StatusIdle, lock: agyLockHeld, paneOnly: true, subagent: true, acpReport: proto.Bool(false)},
 		{name: "Windows CLI process is alive", lock: agyLockUnprobed, procs: map[int]proc{42: {cmd: "AGY.EXE"}}},
 		{name: "daemon is alive without the Unix lock", lock: agyLockFree, procs: map[int]proc{42: {cmd: "agy"}}},
 		{name: "lock unreadable", lock: agyLockUnknown},
@@ -276,19 +263,24 @@ func TestAgyExitedBackgroundLiveness(t *testing.T) {
 		{name: "node is sending through the companion", lock: agyLockFree, inFlight: true},
 		{name: "transcript unreadable", lock: agyLockFree, invalid: true},
 		{name: "transcript write incomplete", lock: agyLockFree, partial: true},
-		{name: "full transcript has a newer unfinished turn", lock: agyLockFree,
-			fullTail: `{"step_index":3,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"A new turn"}` + "\n"},
+		{name: "full transcript has a newer unfinished turn", lock: agyLockFree, fullTail: `{"step_index":3,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"A new turn"}` + "\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n, _, home := herdrNode(t)
 			root := filepath.Join(home, "agy")
 			t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", root)
 			withAgyExitProcesses(t, c.procs, c.processErr, c.acpProcess)
-			oldSweep := agyPresenceLockSweep
-			agyPresenceLockSweep = func([]string) []agyLockState { return []agyLockState{c.lock} }
-			t.Cleanup(func() { agyPresenceLockSweep = oldSweep })
-
-			input := agyExitTestTranscript
+			withAgyLockSweep(t, c.lock, nil)
+			input, logPath := agyExitTestTranscript, ""
+			if c.withLog {
+				logPath = filepath.Join(root, "brain", agyTestID, ".system_generated", "tasks", "task-1.log")
+				if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				agyTestWrite(t, logPath, "server ready\n")
+				logURI := (&url.URL{Scheme: "file", Path: filepath.ToSlash(logPath)}).String()
+				input = strings.Replace(input, "Monitor a long command", `Monitor a long command\nTask logs are available at: `+logURI, 1)
+			}
 			if c.partial {
 				input += `{"step_index":3`
 			}
@@ -297,24 +289,18 @@ func TestAgyExitedBackgroundLiveness(t *testing.T) {
 			if c.fullTail != "" {
 				agyTestWrite(t, full, input+c.fullTail)
 			}
-			if c.invalid {
-				if err := os.Mkdir(full, 0o700); err != nil {
-					t.Fatal(err)
-				}
+			if c.invalid && os.Mkdir(full, 0o700) != nil {
+				t.Fatal("mkdir full transcript")
 			}
-
-			n.runtimes = newRuntimeRegistry()
-			h := n.runtimes.add(nil)
-			h.ready, h.hello.Runtime = true, agyRuntimeID
+			h, status := newAgyCompanion(n), firstNonEmpty(c.status, proto.StatusWorking)
 			tasks := []proto.BackgroundTask{{ID: agyTestID + "/task-1", Kind: "shell"}}
-			wire := map[string]any{"session_id": sid, "cwd": home, "status": proto.StatusWorking, "agy_native": true}
+			wire := map[string]any{"session_id": sid, "cwd": home, "status": status, "agy_native": true, "is_subagent": c.subagent}
 			if c.acpReport != nil {
 				wire["agy_acp_active"] = *c.acpReport
 			}
-			if c.paneOnly {
-				wire["agy_pane_background"] = tasks
-			} else {
-				wire["background"] = tasks
+			wire[map[bool]string{false: "background", true: "agy_pane_background"}[c.paneOnly]] = tasks
+			if c.withEnded {
+				wire["background_ended"] = []proto.BackgroundTask{{ID: agyTestID + "/task-0", Kind: "shell", Status: proto.BackgroundTaskStatusCompleted, EndedAt: &endedAt}}
 			}
 			push, err := json.Marshal(map[string]any{"sessions": []any{wire}})
 			if err != nil {
@@ -325,15 +311,25 @@ func TestAgyExitedBackgroundLiveness(t *testing.T) {
 				finish := n.runtimes.agyWorkBegin(h, "session.send", sid)
 				defer finish(nil, false)
 			}
-
-			wantStatus, wantCount := proto.StatusWorking, 1
+			wantStatus, wantCount, wantEnded := status, 1, map[bool]int{true: 1}[c.withEnded]
 			if c.offline {
 				wantStatus, wantCount = proto.StatusOffline, 0
 			}
-			if got := listed(t, n)[sid]; got.Status != wantStatus || len(got.Background) != wantCount ||
-				len(got.BackgroundEnded()) != 0 {
-				t.Fatalf("status=%q background=%v completed=%v, want %q with %d running",
-					got.Status, got.Background, got.BackgroundEnded(), wantStatus, wantCount)
+			got := listed(t, n)[sid]
+			if got.Status != wantStatus || len(got.Background) != wantCount || len(got.BackgroundEnded()) != wantEnded {
+				t.Fatalf("status=%q background=%v completed=%v, want %q with %d running and %d ended", got.Status, got.Background, got.BackgroundEnded(), wantStatus, wantCount, wantEnded)
+			}
+			if logPath != "" && (got.Background[0].OutputFile != logPath || got.ReadOnlyReason != proto.ReadOnlyAgyTerminal) {
+				t.Fatalf("background OutputFile=%q readOnly=%q, want %q view-only", got.Background[0].OutputFile, got.ReadOnlyReason, logPath)
+			}
+			if c.checkRead {
+				if rawRow, _, ok := n.runtimes.rowOf(sid); !ok {
+					t.Fatalf("missing runtime row %s", sid)
+				} else if readRow := n.agyRuntimeReadRow(h, rawRow); len(readRow.Background) != 1 || readRow.Background[0].OutputFile != logPath {
+					t.Fatalf("agyRuntimeReadRow background=%+v, want log %s", readRow.Background, logPath)
+				} else if rawRow.Status = proto.StatusOffline; n.agyRuntimeReadRow(h, rawRow).Background != nil {
+					t.Fatal("stopped row attached pane background")
+				}
 			}
 			if raw, err := os.ReadFile(transcript); err != nil || string(raw) != input {
 				t.Fatalf("transcript changed, read error=%v", err)

@@ -3,7 +3,6 @@ package recording
 import (
 	"encoding/json"
 	"net/http"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,7 +11,11 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The seed of a long transcript keeps its start and its end.
+// The Just-me mark's retention window, stale-mark inheritance and the assistant.just_me_turns persistence are the
+// resident meetingsession book's policy; they are covered in internal/meetingsession/meetingsessionapp. The module
+// tests below assert only the module's own send/mark/rollback contract through the SessionPort double.
+
+// TestCutMiddle keeps the seed's start and end.
 func TestCutMiddle(t *testing.T) {
 	if got, cut := cutMiddle("abcdefghij", 4); got != "ab\n…\nij" || !cut {
 		t.Fatalf("%q %v", got, cut)
@@ -108,84 +111,56 @@ func TestGoldenMeetingConversation(t *testing.T) {
 	}
 }
 
-func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
+// With the owner's main chat configured, a Just-me send marks that session through SessionPort and rolls the
+// provisional mark back when the message is not delivered.
+func TestJustMeSendMarksMainChatAndRollsBack(t *testing.T) {
 	m := newMeetingFixture(t)
-	var clkMu sync.Mutex
-	now := time.Date(2026, 11, 10, 14, 15, 0, 0, time.UTC)
-	recClock(m.s, func() time.Time {
-		clkMu.Lock()
-		defer clkMu.Unlock()
-		return now
-	})
 	m.upload(meetingRec, 1, nil)
+	post := func(id, text string, want int) {
+		t.Helper()
+		m.do("POST", "/api/v1/recordings/"+meetingRec+"/just-me", "", map[string]any{"id": id, "text": text}, want)
+	}
 
-	// Offline main computer: Just me fails 503 and must not leave c-main marked private.
+	// Offline main computer: the send fails 503 and must leave no mark.
 	offline := &rpc.Error{Code: CodeMachineOffline, Message: "offline"}
 	m.f.mu.Lock()
 	m.f.failSendOnce = map[string]error{"server/c-main": offline}
 	m.f.mu.Unlock()
-	m.do("POST", "/api/v1/recordings/"+meetingRec+"/just-me", "", map[string]any{
-		"id":   "11111111-1111-4111-8111-111111111111",
-		"text": "Should I push back?",
-	}, http.StatusServiceUnavailable)
-	if m.s.JustMeNow("server", "c-main") {
-		t.Fatal("offline Just me send left main chat marked private")
+	post("11111111-1111-4111-8111-111111111111", "Should I push back?", http.StatusServiceUnavailable)
+	if m.s.session.justMeActive("server", "c-main") {
+		t.Fatal("offline Just me send left the main chat marked private")
 	}
 
-	// Reconnect and start an ordinary main-chat turn: it must not inherit a stale Just me mark.
-	m.f.mu.Lock()
-	m.f.failSendOnce = nil
-	m.f.mu.Unlock()
-	m.s.JustMeStarted("server", "c-main", true, false)
-	if m.s.JustMeNow("server", "c-main") {
-		t.Fatal("ordinary main-chat turn inherited a stale Just me mark")
-	}
-
-	// Refused sendOnce (CodeBadRequest): Just me fails 400 and leaves c-main unmarked.
+	// A refused sendOnce (BadRequest) is not delivered: 400 and the mark is rolled back.
 	m.f.mu.Lock()
 	m.f.failSendOnce = map[string]error{"server/c-main": &rpc.Error{Code: CodeBadRequest, Message: "invalid image"}}
 	m.f.mu.Unlock()
-	m.do("POST", "/api/v1/recordings/"+meetingRec+"/just-me", "", map[string]any{
-		"id":   "22222222-2222-4222-8222-222222222222",
-		"text": "Check this slide",
-	}, http.StatusBadRequest)
-	if m.s.JustMeNow("server", "c-main") {
-		t.Fatal("refused Just me send left main chat marked private")
+	post("22222222-2222-4222-8222-222222222222", "Check this slide", http.StatusBadRequest)
+	if m.s.session.justMeActive("server", "c-main") {
+		t.Fatal("refused Just me send left the main chat marked private")
 	}
 	m.f.mu.Lock()
 	m.f.failSendOnce = nil
 	m.f.mu.Unlock()
 
-	// A real Just me turn that just ended keeps its ended mark when a subsequent offline send fails,
-	// rather than being overwritten by an unstarted 3-hour mark.
-	m.do("POST", "/api/v1/recordings/"+meetingRec+"/just-me", "", map[string]any{
-		"id":   "33333333-3333-4333-8333-333333333333",
-		"text": "Real private note",
-	}, http.StatusOK)
-	m.s.JustMeStarted("server", "c-main", true, false)
-	m.s.JustMeEnded("server", "c-main", false)
-	if !m.s.JustMeNow("server", "c-main") {
-		t.Fatal("ended Just me turn should stay marked during justMeAfter")
+	// A delivered Just me turn keeps its mark on the main chat.
+	post("33333333-3333-4333-8333-333333333333", "Real private note", http.StatusOK)
+	if !m.s.session.justMeActive("server", "c-main") {
+		t.Fatal("delivered Just me send did not mark the main chat")
 	}
-	m.f.mu.Lock()
-	m.f.failSendOnce = map[string]error{"server/c-main": offline}
-	m.f.mu.Unlock()
-	m.do("POST", "/api/v1/recordings/"+meetingRec+"/just-me", "", map[string]any{
-		"id":   "44444444-4444-4444-8444-444444444444",
-		"text": "Offline follow-up",
-	}, http.StatusServiceUnavailable)
-	clkMu.Lock()
-	now = now.Add(justMeAfter + time.Second)
-	clkMu.Unlock()
-	if m.s.JustMeNow("server", "c-main") {
-		t.Fatal("failed offline send replaced ended mark with an unstarted 3-hour mark")
+	if n := m.s.session.justMeCount(); n != 1 {
+		t.Fatalf("expected exactly one standing Just-me mark, got %d", n)
 	}
-	m.f.mu.Lock()
-	m.f.failSendOnce = nil
-	m.f.mu.Unlock()
+}
 
-	// Without an existing main session, an offline start leaves no orphan mark, and a node-chosen session ID cleans up want.
+// With no main session configured, the module marks the id it starts with, rolls it back on an undelivered start, and
+// re-marks the id a node picks itself.
+func TestJustMeStartWithoutMainMarksOnlyChosenSession(t *testing.T) {
+	m := newMeetingFixture(t)
 	setSettings(t, m.s, func(v *Settings) { v.Main = "" })
+	m.upload(meetingRec, 1, nil)
+
+	offline := &rpc.Error{Code: CodeMachineOffline, Message: "offline"}
 	m.f.mu.Lock()
 	m.f.nodes = map[string]nodeAnswer{
 		DeviceAssistantSend: func(string, json.RawMessage) (any, error) { return nil, offline },
@@ -195,11 +170,8 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 		"id":   "55555555-5555-4555-8555-555555555555",
 		"text": "Offline initial main start",
 	}, http.StatusServiceUnavailable)
-	m.s.justMe.mu.Lock()
-	leftAfterOfflineStart := len(m.s.justMe.m)
-	m.s.justMe.mu.Unlock()
-	if leftAfterOfflineStart != 0 {
-		t.Fatalf("offline initial start left %d orphan justMe mark(s)", leftAfterOfflineStart)
+	if n := m.s.session.justMeCount(); n != 0 {
+		t.Fatalf("offline initial start left %d orphan Just-me mark(s)", n)
 	}
 
 	m.f.mu.Lock()
@@ -213,13 +185,10 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 		"id":   "66666666-6666-4666-8666-666666666666",
 		"text": "Node picked its own main session ID",
 	}, http.StatusOK)
-	if !m.s.JustMeNow("server", "node-picked-main") {
+	if !m.s.session.justMeActive("server", "node-picked-main") {
 		t.Fatal("node-picked main session was not marked")
 	}
-	m.s.justMe.mu.Lock()
-	totalMarks := len(m.s.justMe.m)
-	m.s.justMe.mu.Unlock()
-	if totalMarks != 1 {
-		t.Fatalf("expected only 1 active justMe mark after node-picked session ID, got %d", totalMarks)
+	if n := m.s.session.justMeCount(); n != 1 {
+		t.Fatalf("expected only the node-picked mark, got %d", n)
 	}
 }

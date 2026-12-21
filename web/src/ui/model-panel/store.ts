@@ -6,6 +6,7 @@
 // for other tabs).
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { BASE } from "../../lib/base";
+import { isAgyProvider } from "../../lib/agy-account-group";
 import { removeStoredValue, storedValue, storeValue } from "../../lib/compatibility";
 import { uuid } from "../../lib/format";
 import { cleanModelGroupRules, type ModelGroupRule } from "../../lib/model-group-rules";
@@ -14,6 +15,7 @@ import {
   pushRecent,
   removeFavorite,
   resetOverride,
+  sameSetup,
   setOverride,
   updateFavorite,
   type PanelConfig,
@@ -41,7 +43,7 @@ function setupOf(v: unknown): PanelConfig | null {
   const o = v as Record<string, unknown>;
   if (!str(o.provider) || !str(o.model)) return null;
   const speed = storedSpeed(o);
-  return { provider: o.provider, model: o.model, ...(str(o.effort) ? { effort: o.effort } : {}), ...(speed ? { speed } : {}) };
+  return { provider: o.provider, model: o.model, ...(isAgyProvider(o.provider) && str(o.machineId) ? { machineId: o.machineId } : {}), ...(str(o.effort) ? { effort: o.effort } : {}), ...(speed ? { speed } : {}) };
 }
 
 // What a stored value may be; anything else (an older shape, a hand edit) reads as nothing.
@@ -124,7 +126,7 @@ function subscribe(l: () => void): () => void {
 }
 
 /** The records of one scope (read at once, kept in step) and the changes the panel makes to them. */
-export function usePanelStore(scope: PanelScope) {
+export function usePanelStore(scope: PanelScope, machineId?: string) {
   const favorites = useSyncExternalStore(subscribe, () => read<PanelFavorite[]>(scope, "favorites"));
   const recent = useSyncExternalStore(subscribe, () => read<PanelConfig[]>(scope, "recent"));
   const overrides = useSyncExternalStore(subscribe, () => read<PanelOverrides>(scope, "overrides"));
@@ -133,17 +135,24 @@ export function usePanelStore(scope: PanelScope) {
     const next = f(now);
     if (next !== now) write(scope, kind, next);
   }, [scope]);
+  const here = useCallback((config: PanelConfig) => !config.machineId || config.machineId === machineId, [machineId]);
+  const scoped = useCallback((config: PanelConfig) => machineId && isAgyProvider(config.provider) ? { ...config, machineId } : config, [machineId]);
   return useMemo(() => ({
-    favorites,
-    recent,
+    favorites: favorites.filter(here),
+    recent: recent.filter(here),
     overrides,
-    addFavorite: (c: PanelConfig) => change<PanelFavorite[]>("favorites", (l) => addFavorite(l, c, uuid())),
+    claimSaved: (config: PanelConfig) => {
+      const claim = <Entry extends PanelConfig>(entry: Entry) => sameSetup(entry, config) ? { ...entry, machineId } : entry;
+      change<PanelFavorite[]>("favorites", entries => entries.map(claim));
+      change<PanelConfig[]>("recent", entries => entries.map(claim));
+    },
+    addFavorite: (c: PanelConfig) => change<PanelFavorite[]>("favorites", (l) => addFavorite(l, scoped(c), uuid())),
     removeFavorite: (id: string) => change<PanelFavorite[]>("favorites", (l) => removeFavorite(l, id)),
     updateFavorite: (id: string, patch: PanelOverride) => change<PanelFavorite[]>("favorites", (l) => updateFavorite(l, id, patch)),
-    pushRecent: (c: PanelConfig) => change<PanelConfig[]>("recent", (l) => pushRecent(l, c)),
+    pushRecent: (c: PanelConfig) => change<PanelConfig[]>("recent", (l) => pushRecent(l, scoped(c))),
     setOverride: (provider: string, model: string, patch: PanelOverride) => change<PanelOverrides>("overrides", (o) => setOverride(o, provider, model, patch)),
     resetOverride: (provider: string, model: string) => change<PanelOverrides>("overrides", (o) => resetOverride(o, provider, model)),
-  }), [favorites, recent, overrides, change]);
+  }), [favorites, recent, overrides, change, here, scoped]);
 }
 
 // ── the user's own model groups (lib/model-group-rules.ts; docs/web/web.md "The user's own groups") ──

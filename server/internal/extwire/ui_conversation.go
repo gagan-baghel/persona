@@ -12,10 +12,20 @@ type UIConversationRef struct {
 	Session wireids.SessionID `json:"sid"`
 }
 
+type UIConversationStatus string
+
+func (s UIConversationStatus) Valid() bool {
+	switch s {
+	case "active", "unbound", "replaced", "invalidated", "archived":
+		return true
+	}
+	return false
+}
+
 type UIConversationBinding struct {
-	Status         string             `json:"status"`
-	Revision       int64              `json:"revision"`
-	Conversation   *UIConversationRef `json:"conversation,omitempty"`
-	StartAvailable *bool              `json:"start_available,omitempty"`
-	TurnID         proto.StartOpID    `json:"turn_id,omitempty"`
+	Status         UIConversationStatus `json:"status"`
+	Revision       int64                `json:"revision"`
+	Conversation   *UIConversationRef   `json:"conversation,omitempty"`
+	StartAvailable proto.OptionalBool   `json:"start_available,omitzero"`
+	TurnID         proto.StartOpID      `json:"turn_id,omitempty"`
 }

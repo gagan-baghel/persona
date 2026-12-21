@@ -419,9 +419,10 @@ func (m *Machine) setDeployPhase(phase string) {
 
 // waitAutoDeployIdle holds an automatic update of a node that cannot hand over until restarting it would cut no work
 // (stdioRestartHolders: sessions the node does not run go on through the restart), without pausing new headless turns:
-// it asks again every deployRetry, and the hub's log says on whom it waits (idleWaitLog). It returns nil once the
-// machine is idle or a manual Redeploy closed skip, and an error wrapping errAutoDeployDeferred when the wait ends
-// otherwise; the caller then records nothing.
+// it asks again every deployRetry, and the hub's log says on whom it waits (idleWaitLog). A transient per-probe
+// idle-check timeout while the node remains online backs off up to deployIdleTimeoutMaxBackoff and retries without
+// blocking the fleet queue. It returns nil once the machine is idle or a manual Redeploy closed skip, and an error
+// wrapping errAutoDeployDeferred when the wait ends otherwise; the caller then records nothing.
 func (m *Machine) waitAutoDeployIdle(ctx context.Context, skip <-chan struct{}, target string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -450,13 +451,17 @@ func (m *Machine) waitAutoDeployIdle(ctx context.Context, skip <-chan struct{}, 
 		wait.stopped(err, time.Now())
 		return fmt.Errorf("%w: %w", errAutoDeployDeferred, err)
 	}
+	retryWait := m.deployRetry
+	maxRetryWait := min(deployIdleTimeoutMaxBackoff, max(m.deployRetry*15, m.deployRetry))
 	first, held := true, false
 	for {
 		if !first {
+			timer := time.NewTimer(retryWait)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return deferred(ctx.Err())
-			case <-time.After(m.deployRetry):
+			case <-timer.C:
 			}
 		}
 		first = false
@@ -479,8 +484,17 @@ func (m *Machine) waitAutoDeployIdle(ctx context.Context, skip <-chan struct{}, 
 		}
 		busy, holders, err := m.stdioRestartHolders(ctx)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && !skipped() && m.isOnline() {
+				wait.checkTimedOut(err, time.Now())
+				m.holdFleet(true)
+				held = true
+				m.setDeployPhase("waiting_idle")
+				retryWait = min(retryWait*2, maxRetryWait)
+				continue
+			}
 			return deferred(err)
 		}
+		retryWait = m.deployRetry
 		if !busy && !held {
 			wait.goesOn("idle", time.Now())
 			return nil

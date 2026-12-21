@@ -64,6 +64,7 @@ describe("a group's row", () => {
   it("is 44 px on a touch screen, the chevron's square taking all of it, under the ⓘ", () => {
     render();
     expect(classes(row("todo:none"))).toEqual(expect.arrayContaining(["relative", "[@media(pointer:coarse)]:min-h-11"]));
+    expect(Array.from(chevron("todo:none").querySelector("svg")!.classList)).toEqual(expect.arrayContaining(["text-ink-3", "opacity-80"]));
     expect(classes(chevron("todo:none"))).toEqual(expect.arrayContaining(["touch-hit", COARSE_STATIC]));
     // nothing positioned between the row and the chevron, which would take the square's box instead
     expect(chevron("todo:none").parentElement).toBe(row("todo:none"));

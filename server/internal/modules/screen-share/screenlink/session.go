@@ -8,7 +8,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -192,6 +194,16 @@ func (r *Registry) EnableDirect(d *Direct) {
 	r.mu.Lock()
 	r.direct = d
 	r.mu.Unlock()
+}
+
+// EndAll closes live sessions. End calls back into the registry to remove the pair.
+func (r *Registry) EndAll() {
+	r.mu.Lock()
+	sessions := slices.Collect(maps.Values(r.byPair))
+	r.mu.Unlock()
+	for _, s := range sessions {
+		s.End()
+	}
 }
 
 // Len is how many sessions are live (tests, logs).

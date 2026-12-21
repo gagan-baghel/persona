@@ -355,7 +355,7 @@ test('an owned task failure rereads the target and its plan, submits one bodyles
  const {ctl,ctx,calls,todo}=recoveryCase();await settleRecovery(ctl);assert.equal(ctl.state,'ready');assert.equal(ctl.alternative,'codex');
  let next;ctx.nextRead=new Promise(r=>next=r);const p=ctl.act('retry');assert.equal(await ctl.act('retry'),false);next();assert.equal(await p,true);
  assert.deepEqual(calls.map(c=>[c.method,c.path]),[['GET','/api/v1/todos/failed?manager=owner'],['GET','/api/v1/task-plans/plan?manager=owner'],
- ['GET','/api/v1/todos/failed?manager=owner'],['GET','/api/v1/task-plans/plan?manager=owner'],['POST','/api/v1/todos/failed/retry?manager=owner']]);
+ ['GET','/api/v1/todos/failed?manager=owner'],['GET','/api/v1/task-plans/plan?manager=owner'],['POST','/api/v1/tasks/failed/retry?manager=owner']]);
  assert.equal(calls.at(-1).empty,true);assert.equal(ctl.state,'starting');assert.equal(todo.title,'Alignment');assert.equal(await ctl.act('retry'),false);
 });
 test('a different owner, failed round, revoked write authority or hidden sheet prevents retry and removal',async()=>{
@@ -409,7 +409,7 @@ test('task startup answers use the exact manager-bound route and one enumerated 
   const submitting=v.ctl.act('answer','q',question.attempt);
   assert.equal(await v.ctl.act('answer','q',question.attempt),false); assert.equal(await submitting,true);
   assert.equal(v.ctl.question,undefined);assert.equal(v.ctl.state,'starting');
-  assert.deepEqual(v.calls.filter(c=>c.method!=='GET'),[{path:'/api/v1/todos/failed/start/answer?manager=owner',method:'POST',body:{choice:'q'},empty:false}]);
+  assert.deepEqual(v.calls.filter(c=>c.method!=='GET'),[{path:'/api/v1/tasks/failed/start/answer?manager=owner',method:'POST',body:{choice:'q'},empty:false}]);
  }
 });
 

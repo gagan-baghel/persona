@@ -34,6 +34,7 @@ import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.LocalAppStyleStore
 import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.navigation.HomeTerminalRoute
 import persona.core.navigation.Navigator
 import persona.core.navigation.TerminalPanesRoute
 import persona.core.navigation.TerminalRoute
@@ -85,11 +86,38 @@ fun EntryProviderScope<NavKey>.terminalEntries(
             paneActions = paneActions,
         )
     }
-    if (panes != null && sessions != null) entry<TerminalPanesRoute> {
-        val model = viewModel(key = "terminal-panes:${System.identityHashCode(panes)}:${System.identityHashCode(sessions)}:${System.identityHashCode(machines)}") {
-            TerminalPanesViewModel(panes, sessions, machines)
+    if (panes != null && sessions != null) {
+        entry<TerminalPanesRoute> {
+            val model = viewModel(key = "terminal-panes:${System.identityHashCode(panes)}:${System.identityHashCode(sessions)}:${System.identityHashCode(machines)}") {
+                TerminalPanesViewModel(panes, sessions, machines)
+            }
+            TerminalPanesScreen(model, navigator)
         }
-        TerminalPanesScreen(model, navigator)
+        entry<HomeTerminalRoute> { route ->
+            val context = LocalContext.current.applicationContext
+            val styleStore = LocalAppStyleStore.current
+            val services = remember(context, transport) {
+                if (transport == null) EntryPointAccessors.fromApplication(context, TerminalServices::class.java) else null
+            }
+            val preferences = remember(context, styleStore) { SharedTerminalPreferences(context, styleStore) }
+            val model = viewModel(
+                key = "home-terminal:${System.identityHashCode(panes)}:${System.identityHashCode(sessions)}:${route.machineId.orEmpty()}:${route.terminal.orEmpty()}",
+            ) {
+                HomeTerminalViewModel(
+                    panes = panes,
+                    sessions = sessions,
+                    preferences = preferences,
+                    initialMachineId = route.machineId,
+                    initialTerminalId = route.terminal,
+                )
+            }
+            HomeTerminalScreen(
+                model = model,
+                navigator = navigator,
+                transportFor = { key -> routed(key) ?: transport ?: services?.terminal() },
+                preferencesForTerminal = { preferences },
+            )
+        }
     }
 }
 

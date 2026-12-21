@@ -5,43 +5,14 @@ import { Icon, type IconName } from "../../ui/icons";
 import { t } from "../../i18n";
 import { connectorBrand } from "../../lib/connectors";
 
-// Icons the shared set does not have yet (person, video, calendar, tag); same grammar as ui/icons.tsx.
-const LOCAL: Record<string, React.ReactNode> = {
-  person: (
-    <g>
-      <circle cx="9" cy="8" r="3.5" />
-      <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.5A6.5 6.5 0 0 1 21.5 20" />
-    </g>
-  ),
-  video: (
-    <g>
-      <rect x="2" y="6" width="14" height="12" rx="2.5" />
-      <path d="m16 10.5 6-3.5v10l-6-3.5" />
-    </g>
-  ),
-  calendar: (
-    <g>
-      <rect x="3" y="4.5" width="18" height="16.5" rx="2.5" />
-      <path d="M3 9.5h18M8 2.5v4M16 2.5v4" />
-    </g>
-  ),
-  tag: (
-    <g>
-      <path d="M3 12.6V4a1 1 0 0 1 1-1h8.6a1 1 0 0 1 .7.3l7.4 7.4a1.5 1.5 0 0 1 0 2.1l-7.6 7.6a1.5 1.5 0 0 1-2.1 0L3.3 13.3a1 1 0 0 1-.3-.7z" />
-      <circle cx="7.5" cy="7.5" r="1.4" fill="currentColor" stroke="none" />
-    </g>
-  ),
-};
+// The knowledge pages' own icon names: `person` here was always two people (the library's users-round); the rest are
+// the library's under the same name (ui/icon-library).
+const LOCAL = { person: "users-round" } as const satisfies Record<string, IconName>;
 
 export type KBIconName = IconName | keyof typeof LOCAL;
 
-export function KBIcon({ name, size = 15, stroke = 1.9, className }: { name: KBIconName; size?: number; stroke?: number; className?: string }) {
-  if (!(name in LOCAL)) return <Icon name={name as IconName} size={size} stroke={stroke} className={className} />;
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
-      {LOCAL[name]}
-    </svg>
-  );
+export function KBIcon({ name, size = 15, stroke, className }: { name: KBIconName; size?: number; stroke?: number; className?: string }) {
+  return <Icon name={name in LOCAL ? LOCAL[name as keyof typeof LOCAL] : name} size={size} stroke={stroke} className={className} />;
 }
 
 export const KIND_ICON: Record<KBKind, KBIconName> = { projects: "layers", topics: "light", chats: "chat", people: "person", docs: "read", meetings: "video", events: "calendar", recordings: "mic" };
@@ -135,8 +106,8 @@ export function Marked({ text, query }: { text: string; query: string }) {
 export function SectionTitle({ title, count, right }: { title: React.ReactNode; count?: number | string; right?: React.ReactNode }) {
   return (
     <div className="mb-1.5 flex min-h-5 items-center gap-1.5 px-1">
-      <h2 className="truncate text-[12px] font-medium text-ink-3">{title}</h2>
-      {count !== undefined && <span className="text-[12px] text-ink-3 tabular-nums opacity-70">{count}</span>}
+      <h2 className="truncate text-label font-medium text-ink-3">{title}</h2>
+      {count !== undefined && <span className="text-label text-ink-3 tabular-nums opacity-70">{count}</span>}
       <span className="flex-1" />
       {right}
     </div>
@@ -152,7 +123,7 @@ export function Card({ children, className }: { children: React.ReactNode; class
 /** "Show all N" / "Show less", the last row of a card. */
 export function MoreRow({ open, label, onClick }: { open: boolean; label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="flex h-9 w-full items-center gap-1.5 whitespace-nowrap px-4 text-left text-[12.5px] font-medium text-accent-ink transition-colors hover:bg-hover">
+    <button type="button" onClick={onClick} className="flex h-9 w-full items-center gap-1.5 whitespace-nowrap px-4 text-left text-tree-row font-medium text-accent-ink transition-colors hover:bg-hover">
       {open ? t("knowledge-kbparts.collapse") : label}
       <Icon name="chevron" size={12} stroke={2.2} className={cx("transition-transform duration-200", open && "rotate-180")} />
     </button>

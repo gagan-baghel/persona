@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/shellread"
 )
 
 // ClassifyParkWatchCommand recognizes a deliberately small shell grammar, not a
@@ -46,6 +48,15 @@ func ClassifyParkWatchCommand(command string) (risk string, reason string) {
 	}
 	if problem != "" {
 		return "high", problem
+	}
+	if len(stages) > 2 {
+		return "forbidden", "too many pipeline stages"
+	}
+	if len(stages) == 2 && shellread.StreamFilter(stages[1]) && shellread.Static(base) {
+		w := stages[0]
+		if parkWatchRead(w) || watchStatusQuery(w) {
+			return "low", "read-only probe with a stream filter"
+		}
 	}
 	if len(stages) != 1 {
 		return "high", "pipelines require owner approval"
@@ -157,6 +168,12 @@ func parkWatchSecret(word string) bool {
 		word = strings.ToLower(decoded)
 	}
 	word = path.Clean(word)
+	for _, part := range strings.Split(word, "/") {
+		switch part {
+		case ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".git-credentials":
+			return true
+		}
+	}
 	if word == ".persona/hub.json" || word == ".lark-cli" || strings.HasPrefix(word, ".lark-cli/") || strings.Contains(word, "/.persona/hub.json") || strings.Contains(word, "/.lark-cli") || strings.Contains(word, "/proc/") && strings.HasSuffix(word, "/environ") {
 		return true
 	}

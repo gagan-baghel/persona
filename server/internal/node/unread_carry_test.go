@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -39,4 +40,10 @@ func TestUnreadCarryTakenOnce(t *testing.T) {
 	n := &Node{logger: log.New(io.Discard, "", 0)}
 	n.writeUnread(context.Background(), &nodeproto.ReplayPoint{Token: "t", Read: 1})
 	n.writeUnread(context.Background(), nil)
+	// An unclaimed resident carry drops itself once unreadKeep elapses.
+	oldKeep := unreadKeep
+	unreadKeep = 10 * time.Millisecond
+	t.Cleanup(func() { unreadKeep = oldKeep })
+	ttl := newUnreadCarry(&rpc.Unread{})
+	waitFor(t, "the unread carry TTL drop", func() bool { ttl.mu.Lock(); defer ttl.mu.Unlock(); return ttl.u == nil })
 }

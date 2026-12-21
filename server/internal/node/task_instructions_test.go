@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -8,23 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-)
 
-func setupTaskCodexCLI(t *testing.T, n *Node) string {
-	t.Helper()
-	t.Setenv("HOME", n.home)
-	t.Setenv("USERPROFILE", n.home)
-	t.Setenv("ZDOTDIR", n.home)
-	t.Setenv("SHELL", "/bin/bash")
-	t.Setenv("CODEX_HOME", n.codexHome())
-	t.Setenv("CODEX_CONFIG_DIR", "")
-	if runtime.GOOS == "windows" {
-		bin := filepath.Join(n.home, "native-bin")
-		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		return writeExecutable(t, filepath.Join(bin, "codex.exe"), "MZ")
-	}
-	return codexOnPath(t, n.home)
-}
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
+)
 
 func TestTaskInstructionsCodexStartAndRestore(t *testing.T) {
 	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
@@ -198,8 +186,7 @@ func TestTaskInstructionsClaudeFileRestoreAndHook(t *testing.T) {
 	if err != nil || string(raw) != rules {
 		t.Fatalf("policy=%q %v", raw, err)
 	}
-	info, _ := os.Stat(file)
-	if info.Mode().Perm() != 0600 {
+	if info, _ := os.Stat(file); !permIs(info, 0o600) {
 		t.Fatal(info.Mode())
 	}
 	n.state.put(startID, sessionState{TaskInstructions: rules, TaskInstructionFile: file, TaskInstructionChannel: "claude"})
@@ -229,34 +216,33 @@ custom() { claude --append-system-prompt "Existing policy" "$@"; }
 		t.Fatal(err)
 	}
 	n, _, _ := herdrNode(t)
-	for _, tc := range []struct {
-		name string
-		want bool
-	}{{"forward", true}, {"strip", false}, {"custom", false}} {
-		if got := n.taskClaudeChannel(t.Context(), tc.name); got != tc.want {
-			t.Errorf("%s=%v", tc.name, got)
+	for name, want := range map[string]bool{"forward": true, "strip": false, "custom": false} {
+		if got := n.taskClaudeChannel(t.Context(), name); got != want {
+			t.Errorf("%s=%v", name, got)
 		}
 	}
 }
 
 func TestTaskInstructionsClaudeStartKeepsFirstMessage(t *testing.T) {
-	shellHome := fakeCLIHome(t)
-	if err := os.WriteFile(filepath.Join(shellHome, ".zshrc"), []byte("forward() { claude \"$@\"; }\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
+	path := writeExecutable(t, filepath.Join(home, "bin", "forward"), "#!/bin/sh\nexec claude \"$@\"\n")
+	withScripts(t, map[string]string{"forward": fakeexe.Script(path)})
 	cwd := mkdir(t, filepath.Join(home, "proj"))
-	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
-	startHerdr(f, "w1:p2", "idle")
-	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
-	f.screenSteps("w1:p2", isKeys(), screenFixture(t, "claude-2.1.312-empty-162.txt"))
+	startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 	promptLands(t, f, home, cwd)
 	const rules = "Keep this assignment's scope.\nUse one closeout."
-	_, err := request(t, n, "session.start", map[string]any{"session_id": startID, "cwd": cwd, "launcher": "forward", "prompt": "fix the build", "task_instructions": rules})
+	_, err := request(t, n, "session.start", map[string]any{"session_id": startID, "workspace_id": "w1", "async": true, "client_msg_id": "rules-echo", "cwd": cwd, "launcher": "forward", "prompt": "fix the build", "task_instructions": rules})
+	if err == nil {
+		err = n.starts.wait(t.Context(), startID)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.firstWait.Wait()
+	if rec, ok := n.echoes.record(startID, "rules-echo"); !ok || rec.Text != "fix the build" {
+		t.Fatalf("dedicated instructions entered echo: %+v", rec)
+	}
 	raw, readErr := os.ReadFile(n.transcriptPath(startID))
 	if readErr != nil || !strings.Contains(string(raw), "fix the build") || strings.Contains(string(raw), rules) {
 		t.Fatalf("first message=%s %v", raw, readErr)
@@ -314,11 +300,10 @@ func TestTaskInstructionsResumeFallbackDoesNotDropPolicy(t *testing.T) {
 }
 
 func TestTaskInstructionsBareResumeRefusesBeforeCreatingATerminal(t *testing.T) {
-	shellHome := fakeCLIHome(t)
-	if err := os.WriteFile(filepath.Join(shellHome, ".zshrc"), []byte("fallback() { claude; }\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
+	path := writeExecutable(t, filepath.Join(home, "bin", "fallback"), "#!/bin/sh\nexec claude --append-system-prompt \"Existing policy\" \"$@\"\n")
+	withScripts(t, map[string]string{"fallback": fakeexe.Script(path)})
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	writeUserLine(t, home, cwd, startID, "Original assignment")
 	n.state.put(startID, sessionState{Launcher: "fallback", Cwd: cwd, TaskInstructions: "Keep the scope", TaskInstructionChannel: "claude"})
@@ -328,5 +313,10 @@ func TestTaskInstructionsBareResumeRefusesBeforeCreatingATerminal(t *testing.T) 
 	}
 	if calls := f.trace("tab.create", "workspace.create", "pane.send_input"); len(calls) != 0 {
 		t.Fatalf("resume created a terminal: %q", calls)
+	}
+	startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
+	_, err = request(t, n, "session.start", map[string]any{"resume_session_id": startID, "workspace_id": "w1", "launcher": "fallback", "client_msg_id": "resume-echo", "prompt": "Continue"})
+	if rec, ok := n.echoes.record(startID, "resume-echo"); err != nil || !ok || rec.Text != "Continue\n\nKeep the scope" {
+		t.Fatalf("resume echo=%+v err=%v", rec, err)
 	}
 }

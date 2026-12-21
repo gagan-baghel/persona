@@ -3,13 +3,29 @@
 package all
 
 import (
-	"github.com/nwverse/persona/server/internal/extmgr/githubport"
-	"github.com/nwverse/persona/server/internal/modules/github"
+	gh "github.com/nwverse/persona/server/extensions/github"
+	"github.com/nwverse/persona/server/extensions/github/program"
+	"github.com/nwverse/persona/server/internal/builtinext"
+	"github.com/nwverse/persona/server/internal/modapi"
 )
 
-// The GitHub connector module: the built-in GitHub connector reaches the extension manager through its port
-// (docs/architecture/core-and-modules.md "Provider seams"); it registers nothing with the kernel yet.
+// Preserve the existing settings target, live switch and feature announcement.
+type githubMetadata struct{}
+
+func (githubMetadata) Info() modapi.Info {
+	return modapi.Info{
+		ID: "github", API: modapi.API, Origin: modapi.OriginBuiltin, Feature: "module.github",
+		Title: "GitHub", Categories: []string{"data"}, Tier: modapi.TierFeatured, HotReload: true,
+		HostTarget: &modapi.HostTarget{Kind: modapi.HostTargetConnector, ID: "github"},
+	}
+}
+
+func (githubMetadata) Register(modapi.Host) error { return nil }
+
 func init() {
-	modules = append(modules, github.Module{})
-	githubport.Provide(github.Module{}.Info().ID, github.Provider)
+	modules = append(modules, githubMetadata{})
+	builtinext.RegisterStandard(builtinext.StandardExtension{
+		Module: "github", Subcommand: "github", Summary: "Run the GitHub connector",
+		Manifest: gh.Manifest, Run: program.Run, EnabledByDefault: true,
+	})
 }

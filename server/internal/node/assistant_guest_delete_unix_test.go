@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_assistant)
 
 package node
 
@@ -63,7 +63,7 @@ func TestGuestDeleteWaitsForTheRoomsProcess(t *testing.T) {
 		<-p.exited
 	})
 	n.mu.Lock()
-	n.procs[room] = p
+	n.processes.Register(room, "", p)
 	n.mu.Unlock()
 
 	if _, err := n.assistantGuestDelete(json.RawMessage(`{"dir":"` + rel + `","session_id":"` + room + `"}`)); err != nil {

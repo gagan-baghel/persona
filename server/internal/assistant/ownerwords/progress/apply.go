@@ -36,6 +36,12 @@ func (p *Progress) Apply(conversation, key string, in wire.ViewActionInput) (htt
 		return nil, false
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		// The shared view route outlives the workspace. Keep claiming this
+		// card so a disabled form cannot fall through to an ordinary chat reply.
+		if p.loop.Load() == nil {
+			apierr.Write(w, http.StatusServiceUnavailable, modapi.ErrOwnerWordsProgressUnavailable)
+			return
+		}
 		err := p.apply(r.Context(), conversation, key, in)
 		l := p.host.Lang(r.Context())
 		switch {

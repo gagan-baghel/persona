@@ -33,6 +33,7 @@ import persona.core.contracts.api.HubUpdates
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.navigation.MachineDetailRoute
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -86,7 +87,19 @@ internal fun HubUpdatePage(
     LaunchedEffect(model, online, changelogSupported) {
         if (online && changelogSupported) model.loadChangelogPreference()
     }
-    LaunchedEffect(model) { updates.events.collect { model.receive(it) } }
+    LaunchedEffect(model) {
+        var followUp: Job? = null
+        updates.pushes.collect { push ->
+            followUp?.cancel()
+            val effect = model.applyPush(push.status, redacted = push.redacted)
+            if (effect.reloadHistory || effect.refreshAuthorized) {
+                followUp = launch {
+                    if (effect.reloadHistory) model.reloadHistory()
+                    if (effect.refreshAuthorized) model.refreshAuthorized(effect.revision)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -437,7 +450,7 @@ private fun LazyListScope.version(
     if (canSwitch && source == "web-dev") {
         item("version-dev-scope") { Note(stringResource(R.string.settings_hub_update_dev_scope)) }
     }
-    if (!canCheck) {
+    if (!canCheck && !s.isHardBlocked) {
         item("version-check-unavailable") { Note(stringResource(R.string.settings_hub_update_check_unavailable)) }
     }
 }

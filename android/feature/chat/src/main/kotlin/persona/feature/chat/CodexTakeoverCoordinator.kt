@@ -26,9 +26,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import persona.core.contracts.CODEX_TAKEOVER_CONTINUE_ONLY
 import persona.core.contracts.CodexTakeoverInfo
+import persona.core.contracts.DriverTakeoverKind
 import persona.core.contracts.GroupKeys
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.TakeoverCapability
 import persona.core.contracts.api.AgentOperations
 import persona.core.contracts.api.AgentStartResult
 import persona.core.contracts.api.ChatActions
@@ -36,13 +38,19 @@ import persona.core.contracts.api.HubCodedFailure
 import persona.core.contracts.api.SessionsRepository
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
-import persona.core.domain.sort.canContinueCodex
 import persona.core.domain.sort.canTakeover
+import persona.core.domain.sort.takeoverCapability
 import persona.core.hub.HubFailure
 import java.util.UUID
 
-/** Transport adapter for explicit Codex takeover and continuation, shared by Chat and Agents surfaces. */
+/** Transport adapter for explicit driver takeover and continuation (w7-f5), shared by Chat and Agents surfaces. */
 interface CodexTakeoverClient {
+    /**
+     * Whether this client implements the transport for [kind]. The shipped clients call only the Codex takeover and
+     * continuation endpoints, so generic `driver` takeover is fail-closed here until a matching driver transport lands
+     * (Wave 7-2); a client with that transport overrides this to opt in.
+     */
+    fun supports(kind: DriverTakeoverKind): Boolean = kind == DriverTakeoverKind.Codex
     /** Pairing scope of the hub that owns [session], used to isolate persisted continuation receipts per pairing. */
     fun receiptScope(session: Session): String = ""
     suspend fun takeoverInfo(session: Session): CodexTakeoverInfo
@@ -292,9 +300,19 @@ class CodexTakeoverCoordinator(
     sealed interface Pending {
         val session: Session
         val info: CodexTakeoverInfo
+        val kind: DriverTakeoverKind
 
-        data class Takeover(override val session: Session, override val info: CodexTakeoverInfo) : Pending
-        data class Continuation(override val session: Session, override val info: CodexTakeoverInfo) : Pending
+        data class Takeover(
+            override val session: Session,
+            override val info: CodexTakeoverInfo,
+            override val kind: DriverTakeoverKind = DriverTakeoverKind.Codex,
+        ) : Pending
+
+        data class Continuation(
+            override val session: Session,
+            override val info: CodexTakeoverInfo,
+            override val kind: DriverTakeoverKind = DriverTakeoverKind.Codex,
+        ) : Pending
     }
 
     enum class ActiveAction { Takeover, Continue, CheckContinuation }
@@ -326,8 +344,22 @@ class CodexTakeoverCoordinator(
 
     fun isBusyFor(session: Session): Boolean = inFlight && activeSessionKey == session.key
 
+    /**
+     * Resolves the unified [TakeoverCapability] (w7-f5) for [session] if this coordinator's client can handle it.
+     * When [client] is null, only Codex eligibility is preserved so callers still surface the unavailable failure
+     * path; generic driver takeover stays unsupported without a transport.
+     */
+    fun takeoverFor(session: Session): TakeoverCapability? {
+        val cap = session.takeoverCapability ?: return null
+        if (!cap.available) return null
+        val supportedByClient = client?.supports(cap.kind)
+            ?: (cap.kind == DriverTakeoverKind.Codex)
+        return cap.takeIf { supportedByClient }
+    }
+
     fun takeOver(session: Session) {
-        if (inFlight || !session.canContinueCodex) return
+        val cap = takeoverFor(session) ?: return
+        if (inFlight) return
         val api = client ?: run {
             reportFailure(UnsupportedOperationException("Codex takeover unavailable")) { takeOver(session) }
             return
@@ -339,9 +371,9 @@ class CodexTakeoverCoordinator(
             try {
                 val info = api.takeoverInfo(session)
                 when {
-                    !info.canResume -> pending = Pending.Continuation(session, info)
-                    info.running -> pending = Pending.Takeover(session, info)
-                    else -> executeTakeover(api, session, info, confirmStop = false)
+                    !info.canResume -> pending = Pending.Continuation(session, info, cap.kind)
+                    info.running -> pending = Pending.Takeover(session, info, cap.kind)
+                    else -> executeTakeover(api, session, info, confirmStop = false, kind = cap.kind)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -356,7 +388,8 @@ class CodexTakeoverCoordinator(
     }
 
     fun continueInNewSession(session: Session) {
-        if (inFlight || !session.canContinueCodex) return
+        val cap = takeoverFor(session) ?: return
+        if (inFlight) return
         val api = client ?: run {
             reportFailure(UnsupportedOperationException("Codex continuation unavailable")) { continueInNewSession(session) }
             return
@@ -378,7 +411,7 @@ class CodexTakeoverCoordinator(
                 }
                 val info = api.takeoverInfo(session)
                 if (!info.canResume) {
-                    pending = Pending.Continuation(session, info)
+                    pending = Pending.Continuation(session, info, cap.kind)
                 } else {
                     executeContinuation(api, session, info)
                 }
@@ -448,7 +481,7 @@ class CodexTakeoverCoordinator(
             val receiptScope = api.receiptScope(current.session)
             try {
                 when (current) {
-                    is Pending.Takeover -> executeTakeover(api, current.session, current.info, confirmStop = true)
+                    is Pending.Takeover -> executeTakeover(api, current.session, current.info, confirmStop = true, kind = current.kind)
                     is Pending.Continuation -> executeContinuation(api, current.session, current.info)
                 }
             } catch (cancelled: CancellationException) {
@@ -507,6 +540,7 @@ class CodexTakeoverCoordinator(
         session: Session,
         info: CodexTakeoverInfo,
         confirmStop: Boolean,
+        kind: DriverTakeoverKind = DriverTakeoverKind.Codex,
     ) {
         val adopted = try {
             api.takeover(session, info.token, confirmStop)
@@ -515,7 +549,7 @@ class CodexTakeoverCoordinator(
         } catch (error: Exception) {
             val continuation = continuationOnlyInfo(error, info)
             if (continuation != null) {
-                pending = Pending.Continuation(session, continuation)
+                pending = Pending.Continuation(session, continuation, kind)
                 return
             }
             throw error
@@ -804,7 +838,7 @@ fun codexTakeoverMenuActions(
     enabled: Boolean,
     separatorBefore: Boolean = false,
 ): List<JAction> {
-    if (!session.canContinueCodex) return emptyList()
+    if (coordinator.takeoverFor(session) == null) return emptyList()
     val actionEnabled = enabled && !coordinator.inFlight
     return buildList {
         if (session.canTakeover) {

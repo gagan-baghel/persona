@@ -180,7 +180,7 @@ func TestDomainTyped(t *testing.T) {
 		t.Fatalf("the typed domain rules inspected nothing: %d cores, %d packages", len(strict), len(units))
 	}
 	for _, f := range findings {
-		t.Error(f.pos.String() + ": " + f.msg)
+		t.Error(guardDiagnostic(t.Name(), f.pos.String()+": "+f.msg, "Use the declared domain type"))
 	}
 }
 

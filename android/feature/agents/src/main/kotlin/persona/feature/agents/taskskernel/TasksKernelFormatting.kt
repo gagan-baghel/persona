@@ -143,7 +143,7 @@ object TasksKernelFormat {
     fun waitSummary(wait: CoreTaskWait?): UiText? {
         if (wait == null) return null
         val blockers = wait.blockedBy.orEmpty().filter { it.title.isNotBlank() }
-        if (wait.kind == TaskWaitKind.Dependency && blockers.isNotEmpty()) {
+        if (blockers.isNotEmpty()) {
             val firstTitle = blockers.first().title.trim()
             val extra = blockers.size - 1
             return if (extra > 0) {

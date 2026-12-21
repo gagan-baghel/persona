@@ -477,7 +477,10 @@ func (d *DB) CreateTodo(ctx context.Context, t TodoRow) error {
 // CreateTodoTx inserts a new todo and its images in a caller's transaction.
 func CreateTodoTx(ctx context.Context, tx pgx.Tx, t TodoRow) error {
 	if t.Appointment == nil {
-		return createTodo(ctx, tx, t)
+		if err := createTodo(ctx, tx, t); err != nil {
+			return err
+		}
+		return projectMatterTx(ctx, tx, t, true)
 	}
 	if t.ItemType != ItemTypePersonal || t.Origin != "" || t.DueAt == nil || t.DoneAt != nil {
 		return ErrAppointmentChanged
@@ -490,7 +493,7 @@ func CreateTodoTx(ctx context.Context, tx pgx.Tx, t TodoRow) error {
 	if err := createTodo(ctx, tx, t); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE todo_appointments SET todo_id=$2 WHERE binding=$1`, appointment.Binding, t.ID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE todo_appointments SET todo_id=$2, projected_todo_id=$2 WHERE binding=$1`, appointment.Binding, t.ID); err != nil {
 		return err
 	}
 	return checkAppointmentCaller(ctx, appointment.Owner)
@@ -559,10 +562,14 @@ type TodoEdit struct {
 	// PersonalFields saves the personal checklist details in the same transaction as the to-do edit.
 	PersonalFields *PersonalTodoFieldsEdit
 	// RestartWorkAt starts a new work round at this time when Done is false, even if the task was already open.
-	RestartWorkAt         *time.Time
-	SetDue                bool
-	DueAt                 *time.Time
-	DueDate               *time.Time
+	RestartWorkAt *time.Time
+	SetDue        bool
+	DueAt         *time.Time
+	DueDate       *time.Time
+	// AutoDue marks the internal estimate-derived deadline at plan start. It is not
+	// persisted; the assistant uses it to keep hub-auto provenance distinct from an
+	// owner/tool due edit, which must be recorded as committed (#33589 R3-1).
+	AutoDue               bool
 	SetRemind             bool
 	RemindAt              *time.Time
 	Priority              *string
@@ -798,6 +805,11 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 	if err != nil {
 		return nil, err
 	}
+	if e.PartOf != nil || e.ItemType != nil || e.Origin != nil || e.Done != nil || e.After != nil || e.WaitingKind != nil {
+		if err := projectMatterTx(ctx, tx, *cur, false); err != nil {
+			return nil, err
+		}
+	}
 	if cur.DoneAt != nil && e.Done != nil && *e.Done && e.CloseGuard != nil {
 		if err := e.CloseGuard(); err != nil {
 			return nil, err
@@ -989,38 +1001,113 @@ func (d *DB) RetitleTodo(ctx context.Context, id, from, to string, at time.Time)
 	return &r, true, nil
 }
 
+// ErrStartAttemptSuperseded reports that the persisted plan task moved to another attempt before settlement.
+var ErrStartAttemptSuperseded = errors.New("start attempt superseded")
+
+type planTaskSettlement struct {
+	planID     string
+	index      int
+	attemptKey string
+}
+
 // FailTodo records a launch failure. Concerns keep their own lifecycle and can only close with a report.
 func (d *DB) FailTodo(ctx context.Context, id, startError string, at time.Time, runs ...*TodoRun) (row *TodoRow, err error) {
 	err = d.Transaction(ctx, func(tx pgx.Tx) error {
-		cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
-		if err != nil {
-			return err
-		}
-		if len(runs) > 0 {
-			if err := edit.checkRun(runs[0]); err != nil {
-				return err
-			}
-		}
-		if edit.completed() {
-			return ErrTodoCompleted
-		}
-		if cur.Kind != KindConcern {
-			cur.ProjectStartFailure(startError, at.Truncate(time.Microsecond))
-			change := TodoStateRecord{ExecutionState: "start_failed"}
-			if edit.record.Lifecycle == "someday" {
-				change.Lifecycle = "open"
-			}
-			if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
-				return err
-			}
-			if err := syncTodoAppointmentTx(ctx, tx, cur); err != nil {
-				return err
-			}
-		}
-		row = cur
-		return nil
+		row, err = d.failTodoTx(ctx, tx, id, startError, at, nil, runs...)
+		return err
 	})
 	return row, err
+}
+
+// FailTodoForPlanTask verifies the persisted plan task attempt key and fails the to-do in one transaction.
+func (d *DB) FailTodoForPlanTask(ctx context.Context, id, startError string, at time.Time, planID string, index int, attemptKey string, runs ...*TodoRun) (row *TodoRow, err error) {
+	err = d.Transaction(ctx, func(tx pgx.Tx) error {
+		row, err = d.failTodoTx(ctx, tx, id, startError, at, &planTaskSettlement{planID: planID, index: index, attemptKey: attemptKey}, runs...)
+		return err
+	})
+	return row, err
+}
+
+func checkPlanTaskSettlementTx(ctx context.Context, tx pgx.Tx, planID string, index int, todoID, attemptKey string, run *TodoRun) error {
+	if planID == "" {
+		return nil
+	}
+	var state string
+	var raw json.RawMessage
+	err := tx.QueryRow(ctx, `SELECT state, tasks->$2::integer FROM task_plans WHERE id = $1 FOR UPDATE`, planID, index).Scan(&state, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A missing plan supersedes only a keyed attempt (startAttemptSuperseded): an unkeyed start has no newer
+		// attempt that could settle its to-do, so its definite failure or its link must still land.
+		if attemptKey == "" {
+			return nil
+		}
+		return ErrStartAttemptSuperseded
+	}
+	if err != nil {
+		return err
+	}
+	return checkPlanTaskSettlementRaw(state, index, raw, todoID, attemptKey, run)
+}
+
+func checkPlanTaskSettlementRaw(state string, index int, raw json.RawMessage, todoID, attemptKey string, run *TodoRun) error {
+	if state != "started" || index < 0 || len(raw) == 0 {
+		return ErrStartAttemptSuperseded
+	}
+	var pt struct {
+		TodoID       string   `json:"todo_id"`
+		Run          *TodoRun `json:"todo_run,omitempty"`
+		StartAttempt *struct {
+			Key string `json:"idempotency_key"`
+		} `json:"start_attempt,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &pt); err != nil {
+		return err
+	}
+	ptKey := ""
+	if pt.StartAttempt != nil {
+		ptKey = pt.StartAttempt.Key
+	}
+	if pt.TodoID != todoID || (pt.Run != nil && (run == nil || *pt.Run != *run)) || ptKey != attemptKey {
+		return ErrStartAttemptSuperseded
+	}
+	return nil
+}
+
+func (d *DB) failTodoTx(ctx context.Context, tx pgx.Tx, id, startError string, at time.Time, settlement *planTaskSettlement, runs ...*TodoRun) (*TodoRow, error) {
+	// Lock todos before task_plans so settlement matches CompareTaskQueue and ClaimUnstartedTaskQueue.
+	cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
+	if err != nil {
+		return nil, err
+	}
+	var run *TodoRun
+	if len(runs) > 0 {
+		run = runs[0]
+		if err := edit.checkRun(run); err != nil {
+			return nil, err
+		}
+	}
+	if settlement != nil {
+		if err := checkPlanTaskSettlementTx(ctx, tx, settlement.planID, settlement.index, id, settlement.attemptKey, run); err != nil {
+			return nil, err
+		}
+	}
+	if edit.completed() {
+		return nil, ErrTodoCompleted
+	}
+	if cur.Kind != KindConcern {
+		cur.ProjectStartFailure(startError, at.Truncate(time.Microsecond))
+		change := TodoStateRecord{ExecutionState: "start_failed"}
+		if edit.record.Lifecycle == "someday" {
+			change.Lifecycle = "open"
+		}
+		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
+			return nil, err
+		}
+		if err := syncTodoAppointmentTx(ctx, tx, cur); err != nil {
+			return nil, err
+		}
+	}
+	return cur, nil
 }
 
 // ProjectStartFailure supplies the v1 timestamp for a failed launch.
@@ -1599,18 +1686,23 @@ func (d *DB) LinkTodoAgent(ctx context.Context, todoID, machineID, sessionID, ti
 
 // LinkTodoAgentWithSource links an agent with a specific source ("manual", "space", "spawned") and via.
 func (d *DB) LinkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
-	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, false, linkedAt, runs...)
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, false, linkedAt, nil, runs...)
 }
 
 // LinkTodoAgentOfDoneTask links an agent to a todo that is already done (see linkTodoAgentWithSource's allowDone):
 // the agent of a task the user finished while it was still starting. Linking by hand stays refused (#2954).
 func (d *DB) LinkTodoAgentOfDoneTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
-	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, true, linkedAt, runs...)
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, true, linkedAt, nil, runs...)
+}
+
+// LinkTodoAgentForPlanTask verifies the persisted plan task attempt key and links the agent in one transaction.
+func (d *DB) LinkTodoAgentForPlanTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone bool, linkedAt time.Time, planID string, index int, attemptKey string, runs ...*TodoRun) ([]string, error) {
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, allowDone, linkedAt, &planTaskSettlement{planID: planID, index: index, attemptKey: attemptKey}, runs...)
 }
 
 // linkTodoAgentWithSource links an agent to a todo, refusing a todo that is done (ErrTodoCompleted) unless allowDone:
 // a done todo keeps the agents started for it (tasks_close.go retires them), it just gets no new ones by hand.
-func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone bool, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
+func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone bool, linkedAt time.Time, settlement *planTaskSettlement, runs ...*TodoRun) ([]string, error) {
 	conn, err := d.pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -1622,6 +1714,15 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 		targetDoneAt, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
 		if err != nil {
 			return err
+		}
+		var expected *TodoRun
+		if len(runs) > 0 {
+			expected = runs[0]
+		}
+		if settlement != nil {
+			if err := checkPlanTaskSettlementTx(ctx, tx, settlement.planID, settlement.index, todoID, settlement.attemptKey, expected); err != nil {
+				return err
+			}
 		}
 		if targetDoneAt != nil && !allowDone {
 			return ErrTodoCompleted
@@ -1677,10 +1778,6 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 			return err
 		}
 
-		var expected *TodoRun
-		if len(runs) > 0 {
-			expected = runs[0]
-		}
 		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, expected, false)
 	})
 	if err != nil {

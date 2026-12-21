@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -42,8 +43,8 @@ func (s *Service) listFleetMachines(useLastGood bool) []fleetMachine {
 		return nil
 	}
 	var list []devices.Summary
-	if d, ok := s.devs.(*logicalDevices); ok && useLastGood {
-		list = d.listMachines(true)
+	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok && useLastGood {
+		list = d.ListMachines(true)
 	} else {
 		list = s.devs.List()
 	}
@@ -67,8 +68,8 @@ func (s *Service) fleetMachineByID(id string, useLastGood bool) (fleetMachine, b
 	}
 	var d devices.Summary
 	var ok bool
-	if logical, wrapped := s.devs.(*logicalDevices); wrapped && useLastGood {
-		d, ok = logical.machineSummary(id, true)
+	if logical, wrapped := s.devs.(*logicalhistory.LogicalDevices); wrapped && useLastGood {
+		d, ok = logical.MachineSummary(id, true)
 	} else {
 		d, ok = s.devs.Summary(id)
 	}
@@ -107,10 +108,20 @@ func (s *Service) nodeCall(ctx context.Context, machine, method string, params, 
 
 // nodeSession is one of a machine's sessions as its node listed it.
 func (s *Service) nodeSession(machine, id string) (proto.Session, bool) {
+	row, found, err := s.readNodeSession(machine, id)
+	return row, found && err == nil
+}
+
+// readNodeSession returns an error when the logical conversation index cannot be read.
+func (s *Service) readNodeSession(machine, id string) (proto.Session, bool, error) {
 	if s.devs == nil {
-		return proto.Session{}, false
+		return proto.Session{}, false, nil
 	}
-	return s.devs.Session(machine, id)
+	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok {
+		return d.ReadSession(machine, id, false)
+	}
+	row, ok := s.devs.Session(machine, id)
+	return row, ok, nil
 }
 
 // assistantCwdConversation: machine's node lists session in this manager's assistant directory (isAssistant). The
@@ -138,27 +149,13 @@ var errUnknownSessionList = errors.New("machine session list unavailable")
 // nodeSessions copies a machine's whole list, reusing buf's array when supplied. The result is
 // known when the read succeeded, including when it confirmed the machine is absent.
 func (s *Service) nodeSessions(machine string, buf []proto.Session, useLastGood bool) ([]proto.Session, bool) {
-	if s.devs == nil {
-		return buf[:0], true
-	}
-	if d, ok := s.devs.(*logicalDevices); ok {
-		list, found, err := d.readSessions(machine, useLastGood)
-		if err != nil {
-			return buf[:0], false
-		}
-		if buf != nil {
-			list = append(buf[:0], list...)
-		}
-		return list, found || !d.Devices.Has(machine)
-	}
-	var list []proto.Session
-	var found bool
-	if buf == nil {
-		list, found = s.devs.Sessions(machine)
-	} else {
-		list, found = s.devs.AppendSessions(buf[:0], machine)
-	}
-	return list, found || !s.devs.Has(machine)
+	list, known, _ := nodeSessionsSnapshot(s, machine, buf, useLastGood)
+	return list, known
+}
+
+func nodeSessionsSnapshot(s *Service, machine string, buf []proto.Session, useLastGood bool) ([]proto.Session, bool, bool) {
+	list, known, complete, _ := logicalhistory.ReadSnapshot(s.devs, machine, buf, useLastGood, nil)
+	return list, known, complete
 }
 
 // nodeSessionsWhere are those of a machine's sessions keep accepts, copied out without the rest (Devices.SessionsWhere:
@@ -189,14 +186,12 @@ func (s *Service) assistantSessions(ctx context.Context, m fleetMachine) []proto
 	list, _ := s.devs.SessionsWhere(m.ID, func(sess *proto.Session) bool {
 		return (sess.LogicalPlaceholder && sess.Assistant) || isAssistantSession(sess, dir, m.manager) || bgMatch.matches(sess) || startedMatch.Matches(sess)
 	})
+	known := make([]bool, len(list))
+	s.logicalHistory().ResolvePlaceholderSpaces(ctx, m.ID, list, nil, known)
 	out := list[:0]
 	for i := range list {
-		if list[i].LogicalPlaceholder {
-			sp, known := s.logicalRowSpace(ctx, list[i])
-			if !known {
-				continue
-			}
-			list[i].Space = sp
+		if list[i].LogicalPlaceholder && !known[i] {
+			continue
 		}
 		out = append(out, list[i])
 	}
@@ -244,17 +239,15 @@ func (s *Service) startedAssistantMatcher(ctx context.Context, m fleetMachine) s
 	if len(ids) == 0 {
 		return sessionauth.StartedMatcher{}
 	}
-	s.guests.mu.Lock()
-	if err := s.guestsLocked(ctx); err != nil {
-		s.guests.mu.Unlock()
-		return sessionauth.StartedMatcher{}
-	}
 	for id := range ids {
-		if s.guests.m[id] != nil {
+		isGuest, err := s.meetingSession().GuestExists(ctx, id)
+		if err != nil {
+			return sessionauth.StartedMatcher{}
+		}
+		if isGuest {
 			delete(ids, id)
 		}
 	}
-	s.guests.mu.Unlock()
 	return sessionauth.NewStartedMatcher(ids, s.id, m.Home, m.DataDir)
 }
 

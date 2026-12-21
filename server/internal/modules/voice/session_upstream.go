@@ -65,12 +65,12 @@ func (c *conversation) connect(woken bool) error {
 	}
 	style := tone()
 	c.mu.Lock()
-	snap, waiting, hasTTS, avatar := c.snap, c.waiting(), c.tts != nil, c.avatarAtStart(c.w)
+	snap, waiting, hasTTS, avatar, outbound := c.snap, c.waiting(), c.tts != nil, c.avatarAtStart(c.w), c.outboundCall.promptData(c.language())
 	c.mu.Unlock()
 	in := prompts.VoiceInstructions{
 		Lang: string(c.language()), Owner: c.pl.cfg.Owner, Assistant: style.AssistantName, ToneCard: style.Block,
 		Notes: c.pl.cfg.Notes, History: clipHistory(history), Target: snap, Waiting: waiting, Paused: woken, TTS: hasTTS,
-		Avatar: avatar,
+		Avatar: avatar, OutboundCall: outbound,
 	}
 	tools := c.toolSet()
 	var rate int
@@ -92,6 +92,8 @@ func (c *conversation) connect(woken bool) error {
 	}
 	c.up, c.ready, c.connectedAt = up, true, time.Now()
 	c.avatarTellLocked() // the avatar went live or off while the session started
+	// Hybrid listening opens only beside a session that is up (avatar_listen.go); a woken one is live after its flush.
+	c.listenMaybeOpenLocked("the call's own session is up")
 	c.meetingContextTellLocked()
 	c.dictationPartial = partial
 	c.textOnly = textOnly
@@ -133,6 +135,12 @@ func (c *conversation) connect(woken bool) error {
 			ready["protocol"], ready["features"], ready["voice"] = infoProtocol, features, nil
 		} else if c.version >= 2 {
 			ready["protocol"], ready["features"], ready["target"] = infoProtocol, features, c.target.frame()
+			if c.outboundCall != nil {
+				ready["call_id"] = c.outboundCall.callRef
+				if line := c.outboundCall.openingLine(); line != "" {
+					ready["opening_line"] = line
+				}
+			}
 			if c.av != nil { // the call negotiated the avatar (avatar_stage.go)
 				ready["features"], ready["avatar"] = append(slices.Clone(features), "avatar"), c.av.readyFrame(c.pl.posters.version())
 			}
@@ -172,6 +180,13 @@ func (c *conversation) connect(woken bool) error {
 		// followed (meeting.go).
 	case c.version >= 2:
 		c.runs.observeTarget(linkKey{c.target.MachineID, c.target.SessionID}) // after the runs handed back
+	}
+	if c.outboundCall != nil && !c.outboundCall.opened {
+		c.mu.Lock()
+		pkt := c.outboundCall.packet
+		c.outboundCall.opened = true
+		c.mu.Unlock()
+		c.deliver(&sentWords{words: outboundOpeningPrompt(c.language(), pkt), prio: prioCard, immediate: true})
 	}
 	return nil
 }
@@ -295,6 +310,8 @@ func (c *conversation) startSession(ctx context.Context, up upLink, w wire, p *P
 	c.avatarToldAt(up, w, in, tools, s.Instructions)
 	if c.meeting != nil {
 		c.meetingContextToldAt(up, in, tools, arts)
+	} else {
+		c.snapToldAt(up, in, tools)
 	}
 	return startUpstream(ctx, up, w, p, s, onStarted...)
 }
@@ -479,6 +496,9 @@ func (c *conversation) dial(ctx context.Context, p *Provider, w wire, model stri
 func dialUpstream(ctx context.Context, p *Provider, w wire, model string) (upLink, error) {
 	if p.Dialect == DialectFake {
 		return newFakeLink(), nil
+	}
+	if p.Dialect == DialectPipeline {
+		return newPipelineLink(ctx, p, model)
 	}
 	key, err := p.credential(ctx)
 	if err != nil {
@@ -726,6 +746,9 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		if strings.TrimSpace(e.text) != "" {
 			c.gate.user = time.Now()
 			c.gate.caption, c.userAt = c.gate.user, c.gate.user
+			if !c.gate.echoes && c.runs != nil {
+				c.runs.lateWords(c.gate.user) // a handover the gate refused before this caption came (send.go)
+			}
 		}
 		c.userLineDone(c.userText(e.text, e.replace, e.final, spoke)) // a line the service ends itself (codex)
 	case evAssistant:
@@ -734,6 +757,7 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		}
 		if strings.TrimSpace(e.text) != "" && !(c.tts != nil && c.ttsDropText) {
 			c.modelActed(time.Now())
+			c.noteReadbackReplyStartLocked()
 		}
 		if c.av != nil {
 			// The expression tag its line opens with, cut from its words before the captions, the lines and the TTS take
@@ -751,6 +775,7 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		}
 	case evReply:
 		now := time.Now()
+		c.noteReadbackReplyStartLocked()
 		if c.tts != nil {
 			c.confirmCutIn(now, "the model's next reply") // the speech before it, before this reply is under way
 		}
@@ -814,6 +839,7 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 			if c.av != nil {
 				c.av.upRoute = "" // the next reply decides again
 			}
+			c.noteReadbackReplyEndLocked(time.Now())
 		}
 		c.closeAsst()
 	case evInterrupted:
@@ -841,6 +867,12 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 			c.ttsCutLocked(now, true)
 			c.pace.playEnd = now // the app drops what it had not played
 			c.barge = barge{}
+			c.closeAsst()
+			return nil
+		}
+		if c.aec && c.dropAudio && !c.cutAt.IsZero() {
+			// The energy rule cut it already (echo cancellation on, gate.go "Barging in"): the app dropped it then, and
+			// the service's word only ends the reply.
 			c.closeAsst()
 			return nil
 		}

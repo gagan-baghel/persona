@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -287,8 +288,9 @@ func TestBookConcurrentRetentionBoundary(t *testing.T) {
 
 func TestClaimReceiptOutlivesFactsButNotItsOwnKeep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		run := newRunner(nil)
-		run.SetSessionRun("chat", &modapi.BriefRun{Facts: &modapi.BriefSnapshot{At: time.Now()}})
+		run := newRunner(newFakeHost(t))
+		run.SetTaskRun("morning", &modapi.BriefRun{Facts: &modapi.BriefSnapshot{At: time.Now()}})
+		run.attach(modapi.BriefScheduleRun{RefID: "morning", SessionID: "chat", Due: time.Now()})
 		<-time.After(time.Minute)
 		if claimed, _ := run.Claim("chat", "⏰ Morning", "turn", false); claimed == nil {
 			t.Fatal("did not claim live facts")
@@ -374,5 +376,59 @@ func TestBookConcurrentReplacement(t *testing.T) {
 	group.Wait()
 	if run.HasSession("chat") || run.TaskRunCount() != 0 {
 		t.Fatal("deleted or attached run was retained")
+	}
+}
+
+func TestFollowUpTimeAndIDOrder(t *testing.T) {
+	now := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-24 * time.Hour)
+	old := cutoff.Add(-time.Nanosecond)
+	items := []modapi.BriefInboxSignal{
+		{ID: "d", Title: "d", Open: true, Now: inboxNowCheckDue},
+		{ID: "b", Title: "b", Open: true, Now: inboxNowWaiting, WaitingSince: &old, CheckAt: &now},
+		{ID: "c", Title: "c", Open: true, Now: inboxNowFollowUpAsk},
+		{ID: "a", Title: "a", Open: true, Now: inboxNowWaiting, WaitingSince: &old, CheckAt: &now},
+		{ID: "z", Title: "z", Open: true, Now: inboxNowWaiting, WaitingSince: &cutoff},
+	}
+	waiting, due := Following(items, now, nil)
+	want := []modapi.BriefFollow{{Title: "a"}, {Title: "b"}, {Title: "c"}, {Title: "d"}}
+	if !slices.Equal(waiting, want[:2]) || !slices.Equal(due, want) {
+		t.Fatalf("waiting = %v, due = %v", waiting, due)
+	}
+}
+
+func TestDayKeepsLongestGapsInLocalTimeOrder(t *testing.T) {
+	loc := time.FixedZone("owner", 2*60*60)
+	start := time.Date(2026, 12, 31, 21, 50, 0, 0, time.UTC)
+	now := start.Add(2 * time.Hour)
+	rec := modapi.BriefDayRecording{StartedAt: start, SpanStart: start, SpanEnd: now, HasCoverage: true,
+		Gaps: []modapi.BriefDayCoverageGap{
+			{From: 3000, To: 3060}, {From: 2400, To: 2460}, {From: 1800, To: 1920}, {From: 1800, To: 1980},
+			{From: 1200, To: 1260}, {From: 600, To: 720}, {From: 0, To: 60},
+		},
+	}
+	day := dayFrom([]modapi.BriefDayRecording{rec}, now, loc)
+	want := []string{"12-31 23:50–12-31 23:51", "00:00–00:02", "00:10–00:11", "00:20–00:23", "00:20–00:22"}
+	if day.Date != "2027-01-01" || len(day.Gaps) != 1 || !slices.Equal(day.Gaps[0].Ranges, want) ||
+		day.Gaps[0].Count != 7 || !day.Gaps[0].More || day.Gaps[0].Minutes != 11 {
+		t.Fatalf("day = %+v", day)
+	}
+}
+
+func TestDayOrdersRecapRowsByInstantAndKeepsTiesStable(t *testing.T) {
+	start := time.Date(2026, 3, 1, 8, 0, 0, 0, time.UTC)
+	rec := func(at time.Time, label string) modapi.BriefDayRecording {
+		return modapi.BriefDayRecording{StartedAt: at, SpanStart: at, SpanEnd: at.Add(time.Hour),
+			Recap: &modapi.BriefDayRecap{
+				Timeline: []modapi.BriefDayTimelineEntry{{Title: label}},
+				Actions:  []modapi.BriefDayRecapAction{{What: label}},
+			}}
+	}
+	recs := []modapi.BriefDayRecording{rec(start.Add(time.Second), "later"), rec(start, "first"), rec(start, "second")}
+	day := dayFrom(recs, start.Add(time.Hour), time.UTC)
+	for i, want := range []string{"first", "second", "later"} {
+		if day.Timeline[i].Title != want || day.Actions[i].What != want {
+			t.Fatalf("timeline = %v, actions = %v", day.Timeline, day.Actions)
+		}
 	}
 }

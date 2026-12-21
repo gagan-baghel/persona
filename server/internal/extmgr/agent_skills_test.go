@@ -393,6 +393,14 @@ func TestAgentSkillsAllowedPredicate(t *testing.T) {
 		"priv": "github:someone/plugins",
 	}
 	specOf := func(id string) (string, bool) { s, ok := specs[id]; return s, ok }
+	registry := extension.NewRegistry(t.TempDir(), nil, nil, 0)
+	manifest, err := extension.Parse(standardFixture().Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.AddStandardBuiltin(manifest, true, nil); err != nil {
+		t.Fatal(err)
+	}
 	good := extension.Record{ID: "helper", Source: extension.SourceInstalled, Origin: extension.MarketOrigin("off1", "helper"),
 		MarketKey: official, Enabled: true}
 	with := func(edit func(*extension.Record)) extension.Record {
@@ -421,6 +429,7 @@ func TestAgentSkillsAllowedPredicate(t *testing.T) {
 		{"built-in", with(func(r *extension.Record) {
 			r.Source, r.Origin, r.MarketKey = extension.SourceBuiltin, "builtin:helper", ""
 		}), false},
+		{"standard built-in", registry.Get(manifest.ID).Record, true},
 		{"remote plugin", with(func(r *extension.Record) { r.Remote = &extension.Remote{} }), false},
 		{"origin of another id", with(func(r *extension.Record) { r.Origin = extension.MarketOrigin("off1", "other") }), false},
 		{"market the manager no longer has", with(func(r *extension.Record) { r.Origin = extension.MarketOrigin("gone", "helper") }), false},
@@ -429,10 +438,9 @@ func TestAgentSkillsAllowedPredicate(t *testing.T) {
 		if got := agentSkillsAllowed(p, specOf); got != tc.allowed {
 			t.Errorf("%s: allowed = %v, want %v", tc.name, got, tc.allowed)
 		}
-		if tc.rec.Source != extension.SourceDev {
-			if got := officialPackage(tc.rec, specOf); got != tc.allowed {
-				t.Errorf("%s: officialPackage = %v, want %v", tc.name, got, tc.allowed)
-			}
+		wantOfficial := tc.allowed && tc.rec.Source == extension.SourceInstalled
+		if got := officialPackage(tc.rec, specOf); got != wantOfficial {
+			t.Errorf("%s: officialPackage = %v, want %v", tc.name, got, wantOfficial)
 		}
 	}
 }

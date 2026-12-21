@@ -83,7 +83,7 @@ internal fun initialLauncher(saved: String?, launchers: List<AgentLauncher>): St
 internal fun leftOutLaunchers(unavailable: List<UnavailableLauncher>, launchers: List<AgentLauncher>, type: String, query: String = ""): List<UnavailableLauncher> {
     val types = launchers.mapTo(mutableSetOf()) { it.agentType }
     return unavailable.filter { u ->
-        val runs = AgentModelPanel.engineId(u.agent)
+        val runs = AgentModelPanel.unavailableAgentType(u.kind, u.agent)
         launchers.none { it.name == u.name } && (runs == type || runs !in types) &&
             (query.isBlank() || u.name.contains(query, true) || u.title.contains(query, true))
     }

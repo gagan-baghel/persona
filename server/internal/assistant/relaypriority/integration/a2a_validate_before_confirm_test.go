@@ -82,7 +82,7 @@ func (st *a2aStoreMem) A2AList(context.Context, string, string, string, string, 
 func (st *a2aStoreMem) A2ACount(context.Context, string, string, string, string, string, *time.Time) (int, error) {
 	return st.taskCount(), nil
 }
-func (st *a2aStoreMem) A2AUpdate(_ context.Context, row db.A2ARow, _ time.Time, _ *time.Time) (bool, error) {
+func (st *a2aStoreMem) A2AUpdate(_ context.Context, row *db.A2ARow, _ time.Time, _ *time.Time) (bool, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	cur, ok := st.rows[row.ID]
@@ -90,7 +90,7 @@ func (st *a2aStoreMem) A2AUpdate(_ context.Context, row db.A2ARow, _ time.Time, 
 		return false, nil
 	}
 	row.Revision++
-	st.rows[row.ID] = row
+	st.rows[row.ID] = *row
 	return true, nil
 }
 func (st *a2aStoreMem) A2AClaim(context.Context, int) ([]db.A2ARow, error) { return nil, nil }
@@ -209,9 +209,10 @@ func (*a2aSpyDevices) Canonical(id string) string { return id }
 func (*a2aSpyDevices) HeldMessages(string, i18n.Lang) map[string][]proto.UndeliveredMessage {
 	return nil
 }
-func (*a2aSpyDevices) ConnectedAt(string) time.Time { return time.Time{} }
-func (*a2aSpyDevices) Watched(string, string) bool  { return false }
-func (d *a2aSpyDevices) Has(id string) bool         { _, ok := d.Summary(id); return ok }
+func (*a2aSpyDevices) ConnectedAt(string) time.Time       { return time.Time{} }
+func (*a2aSpyDevices) Shown(string) (devices.Shown, bool) { return devices.Shown{}, false }
+func (*a2aSpyDevices) Watched(string, string) bool        { return false }
+func (d *a2aSpyDevices) Has(id string) bool               { _, ok := d.Summary(id); return ok }
 func (d *a2aSpyDevices) List() []devices.Summary {
 	d.hub.mu.Lock()
 	defer d.hub.mu.Unlock()

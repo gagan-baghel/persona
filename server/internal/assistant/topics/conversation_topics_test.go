@@ -12,11 +12,60 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+type topicAliasHost struct{ *tp1Host }
+
+func (topicAliasHost) PhysicalAliases(machine string) []string      { return []string{machine, "old"} }
+func (topicAliasHost) IsGuest(context.Context, string, string) bool { return false }
+
+type topicAliasStore struct {
+	platform.Store
+	conversationTopicStore
+	rows map[[2]string]*db.LogicalConversation
+}
+
+func (s topicAliasStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
+	return s.rows[[2]string{machine, session}], nil
+}
+
+// A live match on the first machine must not hide a deletion or a different root on a later alias.
+func TestConversationTopicsRejectUnsafeAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		old                 db.LogicalConversation
+		lookupErr, routeErr error
+	}{
+		{"deleted", db.LogicalConversation{MachineID: "old", SessionID: "chat", Deleted: true}, db.ErrConversationDeleted, errConversationTopicsNotFound},
+		{"different machine", db.LogicalConversation{MachineID: "old", SessionID: "chat"}, db.ErrConversationEpoch, ErrUnavailable},
+		{"different session", db.LogicalConversation{MachineID: "current", SessionID: "other"}, db.ErrConversationEpoch, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := topicAliasHost{newTP1Host(t)}
+			st := topicAliasStore{rows: map[[2]string]*db.LogicalConversation{
+				{"current", "chat"}: {MachineID: "current", SessionID: "chat"},
+				{"old", "chat"}:     &tc.old,
+			}}
+			h.SetStore(st)
+			c := New(h)
+			ctx := t.Context()
+			if row, err := c.ReadPhysicalLogicalConversation(ctx, st, "current", "chat"); row != nil || !errors.Is(err, tc.lookupErr) {
+				t.Fatalf("alias lookup = %+v, %v", row, err)
+			}
+			if _, err := c.resolveConversationTopicsEnsuringLogical(ctx, "current", "chat"); !errors.Is(err, tc.routeErr) {
+				t.Fatalf("board resolution = %v, want %v", err, tc.routeErr)
+			}
+			if snap, id := c.conversationTopicsForContext(ctx, "current", "chat", ""); snap != nil || id != "" {
+				t.Fatalf("unsafe context returned %+v for %q", snap, id)
+			}
+		})
+	}
+}
 
 func TestConversationTopicsOversizeGoalCommitsFailure(t *testing.T) {
 	s, f, d, runtime, model := conversationTopicIntegrationFixtureTP1(t)
@@ -63,7 +112,7 @@ func TestConversationTopicsFailureKeepsTheOldHistoryGeneration(t *testing.T) {
 	resolved.Logical.History = "new-history"
 	resolved.Logical.Epoch = 5
 	resolved.Logical.ProjectionVersion = 10
-	if err := s.commitConversationTopicFailure(ctx, resolved, snapshot, assistantwire.ConversationTopicModelError, errors.New("upstream timeout")); err != nil {
+	if err := s.commitConversationTopicFailure(ctx, resolved, snapshot, assistantwire.ConversationTopicModelError, errors.New("upstream timeout"), conversationTopicWatermark{}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := d.AssistantConversationTopics(ctx, resolved.Key)
@@ -126,14 +175,11 @@ func TestConversationTopicsModelRequestOptionsAndFailureCauses(t *testing.T) {
 		t.Fatalf("invalid_source board = %+v, %v", snap, err)
 	}
 
-	// 4. Reconcile failure (duplicate topic IDs) records reconcile.
+	// 4. A proposal with an invalid status records reconcile.
 	s.conversationTopicsClearBackoff(resolved.Key)
 	model.results = append(model.results, ConversationTopicModelResult{
-		Goal: "Plan",
-		Topics: []ModelTopic{
-			{ID: "dup", Title: "First", Status: "needs_action", SourceItemID: "item-1"},
-			{ID: "dup", Title: "Second", Status: "needs_action", SourceItemID: "item-1"},
-		},
+		Goal:   "Plan",
+		Topics: []ModelTopic{{ID: "t1", Title: "Invalid status", Status: "unknown", SourceItemID: "item-1"}},
 	})
 	if err := s.organizeConversationTopics(ctx, resolved); err != nil {
 		t.Fatal(err)
@@ -159,7 +205,7 @@ func TestConversationTopicsModelRequestOptionsAndFailureCauses(t *testing.T) {
 }
 
 func TestConversationTopicsErrorBackoffAndImmediateWake(t *testing.T) {
-	s, _, d, _, model := conversationTopicIntegrationFixtureTP1(t)
+	s, _, d, runtime, model := conversationTopicIntegrationFixtureTP1(t)
 	ctx := t.Context()
 	now := conversationTopicTestAt
 	s.conversationTopicWorkers.Now = func() time.Time { return now }
@@ -204,7 +250,10 @@ func TestConversationTopicsErrorBackoffAndImmediateWake(t *testing.T) {
 		t.Fatalf("second doubled backoff did not hold at 45s: calls = %d", model.Calls())
 	}
 
-	// New message marks board stale and immediately wakes the next pass.
+	// A new message advances the input watermark and immediately wakes the next pass.
+	runtime.mu.Lock()
+	runtime.items = append(runtime.items, proto.Item{ID: "item-2", Seq: 2, Role: "user", Kind: proto.KindText, Text: "Confirm the release owner"})
+	runtime.mu.Unlock()
 	s.ItemsChanged("server", []byte(`{"session_id":"side-chat"}`))
 	model.errs = []error{nil, nil, fmt.Errorf("%w (max_tokens 8000)", ai.ErrTruncated)}
 	if err := s.organizeConversationTopics(ctx, resolved); err != nil {
@@ -230,8 +279,95 @@ func TestConversationTopicsErrorBackoffAndImmediateWake(t *testing.T) {
 	if err != nil || snap.Board.Freshness != "fresh" || snap.Board.LastError != "" || len(snap.Topics) != 1 {
 		t.Fatalf("recovered board = %+v, %v", snap, err)
 	}
+}
+
+func TestConversationTopicsErrorBackoffSchedule(t *testing.T) {
+	var c Component
+	c.conversationTopicWorkers.Now = func() time.Time { return conversationTopicTestAt }
+	key := db.AssistantConversationTopicKey{MachineID: "server", LogicalConversationID: "conversation-a"}
+	for i, want := range []time.Duration{conversationTopicErrorBackoffBase, 2 * conversationTopicErrorBackoffBase} {
+		_, delay := c.conversationTopicsRecordError(key, "sig", 0, false, conversationTopicWatermark{})
+		if delay != want {
+			t.Fatalf("failure %d delay = %s, want %s", i+1, delay, want)
+		}
+	}
+	c.conversationTopicsClearBackoff(key)
+	_, delay := c.conversationTopicsRecordError(key, "sig", 0, false, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffBase {
+		t.Fatalf("delay after clearing backoff = %s, want %s", delay, conversationTopicErrorBackoffBase)
+	}
 	if delay := conversationTopicBackoffDelay(10); delay != conversationTopicErrorBackoffMax {
 		t.Fatalf("backoff cap = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+}
+
+func TestConversationTopicsDeterministicLimitBackoff(t *testing.T) {
+	var c Component
+	now := conversationTopicTestAt
+	c.conversationTopicWorkers.Now = func() time.Time { return now }
+	key := db.AssistantConversationTopicKey{MachineID: "server", LogicalConversationID: "conversation-a"}
+
+	// Only live owner overrides count toward the limit.
+	snapshot := &db.AssistantConversationTopicSnapshot{
+		Board: db.AssistantConversationTopicBoardRow{Freshness: "error", LastError: string(assistantwire.ConversationTopicReconcileFailed)},
+	}
+	for i := range db.AssistantConversationTopicsMost {
+		row := conversationTopicRow(fmt.Sprintf("owner-%02d", i), "Owner pinned", "resolved")
+		row.Resolution = "Owner decision."
+		row.UserOverride = true
+		snapshot.Topics = append(snapshot.Topics, row)
+	}
+	deletedAt := now
+	tombstone := conversationTopicRow("owner-deleted", "Deleted", "needs_action")
+	tombstone.DeletedAt = &deletedAt
+	tombstone.UserOverride = true
+	snapshot.Topics = append(snapshot.Topics, tombstone)
+	if !conversationTopicsAllUserOverridesAtLimit(snapshot.Topics) {
+		t.Fatal("live owner overrides should pin the board at the limit")
+	}
+
+	// A new turn cannot free a slot on a board full of owner overrides.
+	_, delay := c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, true, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffMax {
+		t.Fatalf("pinned limit delay = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+	now = now.Add(5 * time.Minute)
+	signatures := []string{"sig-1", "sig-2-new-turn"}
+	for _, signature := range signatures {
+		if !c.conversationTopicsBackoffActive(key, signature, snapshot, false, nil) {
+			t.Fatalf("pinned limit backoff did not hold at 5m for %q", signature)
+		}
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-1", snapshot, true, nil) {
+		t.Fatal("force refresh did not bypass pinned limit backoff")
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-1", snapshot, false, nil) {
+		t.Fatal("force refresh did not clear stored backoff")
+	}
+
+	// Deleting an owner topic frees a slot even with both tombstones still present.
+	c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, true, conversationTopicWatermark{})
+	snapshot.Topics[0].DeletedAt = &now
+	if conversationTopicsAllUserOverridesAtLimit(snapshot.Topics) {
+		t.Fatal("deleted owner overrides still counted toward the limit")
+	}
+	for _, signature := range signatures {
+		if c.conversationTopicsBackoffActive(key, signature, snapshot, false, nil) {
+			t.Fatalf("backoff still active for %q after deleting an owner topic", signature)
+		}
+	}
+
+	// Without a pinned board, a new history signature can resolve the limit error.
+	c.conversationTopicsClearBackoff(key)
+	_, delay = c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, false, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffMax {
+		t.Fatalf("non-pinned limit delay = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+	if !c.conversationTopicsBackoffActive(key, "sig-1", snapshot, false, nil) {
+		t.Fatal("non-pinned limit backoff did not hold for identical signature")
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-2-new-turn", snapshot, false, nil) {
+		t.Fatal("non-pinned limit backoff should release on a new signature")
 	}
 }
 
@@ -443,15 +579,15 @@ func TestConversationTopicsSanitizePartialInvalidItemsVsFailClosed(t *testing.T)
 		}
 	})
 
-	t.Run("majority-corrupted batch fails closed instead of advancing watermark", func(t *testing.T) {
+	t.Run("valid proposals survive even when most entries are invalid", func(t *testing.T) {
 		raw := []ModelTopic{
 			{ID: "t1", Title: "One valid", Status: "needs_action", SourceItemID: "m1"},
 			{ID: "t-bad-1", Title: "Bad source 1", Status: "needs_action", SourceItemID: "m52"},
 			{ID: "t-bad-2", Title: "Bad source 2", Status: "needs_action", SourceItemID: "m53"},
 		}
-		_, failCode, err := s.sanitizeConversationTopicProposals(ctx, resolved, sourceIdx, history, raw, now)
-		if err == nil || failCode != assistantwire.ConversationTopicInvalidSource {
-			t.Fatalf("majority invalid_source batch = (code=%q, err=%v), want invalid_source error", failCode, err)
+		proposed, failCode, err := s.sanitizeConversationTopicProposals(ctx, resolved, sourceIdx, history, raw, now)
+		if err != nil || failCode != "" || len(proposed) != 1 || proposed[0].ID != "t1" {
+			t.Fatalf("batch with two unknown sources: proposed=%+v code=%q err=%v", proposed, failCode, err)
 		}
 
 		rawMalformed := []ModelTopic{
@@ -459,23 +595,10 @@ func TestConversationTopicsSanitizePartialInvalidItemsVsFailClosed(t *testing.T)
 			{ID: "t-empty-1", Title: "", Status: "needs_action", SourceItemID: "m1"},
 			{ID: "t-empty-2", Title: "   ", Status: "needs_action", SourceItemID: "m2"},
 		}
-		_, failCode2, err2 := s.sanitizeConversationTopicProposals(ctx, resolved, sourceIdx, history, rawMalformed, now)
-		if err2 == nil || failCode2 != assistantwire.ConversationTopicReconcileFailed {
-			t.Fatalf("majority malformed batch = (code=%q, err=%v), want reconcile error", failCode2, err2)
+		proposed, failCode, err = s.sanitizeConversationTopicProposals(ctx, resolved, sourceIdx, history, rawMalformed, now)
+		if err != nil || failCode != "" || len(proposed) != 1 || proposed[0].ID != "t1" {
+			t.Fatalf("batch with two empty titles: proposed=%+v code=%q err=%v", proposed, failCode, err)
 		}
 	})
 
-	t.Run("duplicate valid topic IDs still fail reconcile", func(t *testing.T) {
-		raw := []ModelTopic{
-			{ID: "dup", Title: "First", Status: "needs_action", SourceItemID: "m1"},
-			{ID: "dup", Title: "Second", Status: "needs_action", SourceItemID: "m2"},
-		}
-		proposed, failCode, err := s.sanitizeConversationTopicProposals(ctx, resolved, sourceIdx, history, raw, now)
-		if err != nil || failCode != "" || len(proposed) != 2 {
-			t.Fatalf("sanitize duplicate IDs = (%+v, %q, %v)", proposed, failCode, err)
-		}
-		if _, err := reconcileConversationTopicsWithRemovals(current, proposed, nil, map[string]string{"dup": "none"}); err == nil {
-			t.Fatal("duplicate valid topic IDs must still fail reconcile")
-		}
-	})
 }

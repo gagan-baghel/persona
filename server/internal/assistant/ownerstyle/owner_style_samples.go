@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundscan"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -918,43 +919,58 @@ func fetchOwnerStyleLedgerBatch(ctx context.Context, ledger ownerStyleSentStore,
 	return all, true
 }
 
-// AgentSentTexts is what an Agent or the assistant sent as the owner into target's conversation from since up to now
-// (with the send slack): the sent-as-user rows matched to its chats the way style samples drop them. ok is false when
-// the chats or the ledger could not be read in time; a store without a ledger has nothing to report.
-func (c *Component) AgentSentTexts(ctx context.Context, target Target, since, now time.Time) (texts []string, ok bool) {
+// ConversationSends returns the structured sent_as_user ledger rows matched to target's resolved KB chats
+// in [since-slack, now+slack), along with the ledger-retention style floor and safety policy mirroring
+// ownerStyleWindowDays. ok is false when the KB, chats, crosswalk, or ledger could not be read in time;
+// a store without a ledger returns (nil, true, zero, true).
+func (c *Component) ConversationSends(ctx context.Context, target Target, since, now time.Time) (sends []connectorwire.SentAsUser, ok bool, styleFloor time.Time, styleSafe bool) {
 	if c == nil || target.Empty() {
-		return nil, true
+		return nil, true, time.Time{}, true
 	}
 	ledger, has := c.host.Store().(ownerStyleSentStore)
 	if !has || ledger == nil {
-		return nil, true
+		return nil, true, time.Time{}, true
+	}
+	_, ledgerKeepDays, okWindow := c.ownerStyleWindowDays()
+	styleSafe = okWindow
+	if okWindow && ledgerKeepDays > 0 {
+		refNow := now
+		if refNow.IsZero() {
+			refNow = time.Now()
+		}
+		styleFloor = refNow.UTC().AddDate(0, 0, -(ledgerKeepDays - 1))
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, ownerStyleLookupTimeout)
 	defer cancel()
 	e, err := c.host.Knowledge().Get(lookupCtx)
 	if err != nil || e == nil || e.Store == nil {
-		return nil, false
+		return nil, false, time.Time{}, false
 	}
 	chats, okChats := ResolveChats(e, target)
 	if !okChats {
-		return nil, false
+		return nil, false, time.Time{}, false
 	}
+	querySince := since
+	if !querySince.IsZero() {
+		querySince = querySince.Add(-ownerStyleSentSlack)
+	}
+	queryUntil := now.Add(ownerStyleSentSlack)
 	chatTargets := TargetIDs(target, chats)
 	for _, conn := range ownerStyleLedgerConnectors(chats) {
-		rows, err := ledger.SentAsUsersForArchive(lookupCtx, conn, since, now.Add(ownerStyleSentSlack))
+		rows, err := ledger.SentAsUsersForArchive(lookupCtx, conn, querySince, queryUntil)
 		if err != nil {
-			return nil, false
+			return nil, false, time.Time{}, false
 		}
 		for _, row := range rows {
 			for _, chat := range chats {
 				if ownerStyleRowMatchesTarget(chat, row, chatTargets) {
-					texts = append(texts, row.Text)
+					sends = append(sends, row)
 					break
 				}
 			}
 		}
 	}
-	return texts, true
+	return sends, true, styleFloor, styleSafe
 }
 
 func parseOwnerStyleDayMessage(text, day string, zone *time.Location) (time.Time, string, string, bool) {
@@ -962,20 +978,21 @@ func parseOwnerStyleDayMessage(text, day string, zone *time.Location) (time.Time
 }
 
 func ownerStyleSentRef(row db.SentAsUser) string {
-	if row.MessageRef == "" {
+	ref := strings.TrimSpace(row.MessageRef)
+	if ref == "" {
 		return ""
 	}
 	if row.Connector == "github" {
 		switch row.Action {
 		case "github_comment":
-			return "c" + row.MessageRef
+			return "c" + ref
 		case "github_review":
-			return "r" + row.MessageRef
+			return "r" + ref
 		default:
 			return ""
 		}
 	}
-	return row.MessageRef
+	return ref
 }
 
 func ownerStyleRowTargets(row db.SentAsUser) []string {
@@ -1003,7 +1020,7 @@ func ownerStyleRowTargets(row db.SentAsUser) []string {
 				out = append(out, lower)
 			}
 			if accountID != "" {
-				out = append(out, accountID+"-"+lower)
+				out = append(out, strings.ToLower(accountID)+"-"+lower)
 			}
 		}
 		if chat := larkfamily.Chat(value); chat != "" {
@@ -1048,7 +1065,7 @@ func ownerStyleMailMeta(row db.SentAsUser) (accountID, subject string) {
 }
 
 func ownerStyleStripMailSubjectPrefix(body string) string {
-	// mail_connector.go formats archived mail lines as "【<subject>】<body>".
+	// The Mail program formats archived mail lines as "【<subject>】<body>".
 	if !strings.HasPrefix(body, "【") { // i18n-ignore: KB mail archive subject wrapper
 		return ""
 	}
@@ -1069,7 +1086,7 @@ func ownerStyleRowMatchesTarget(chat *kb.Chat, row db.SentAsUser, chatTargets ma
 	if chat != nil && (chat.Source == "mail" || knowledge.ChatConnector(chat) == "mail") && row.Connector == "mail" {
 		lowerSourceID := strings.ToLower(chat.SourceID)
 		acct, _ := ownerStyleMailMeta(row)
-		// Owner-sent mails are archived by mail_connector under "<account_id>-<owner_email>"
+		// Owner-sent mails are archived by the Mail program under "<account_id>-<owner_email>"
 		// (Sent/self session), while sent_as_user records target.account_id + recipient emails.
 		// Match any row for the same mail account (or legacy row without account_id); Pass 2
 		// still requires timestamp proximity and exact/truncated subject+body agreement.
@@ -1192,6 +1209,9 @@ func ownerStyleMatchedByLedger(chat *kb.Chat, chatTargets map[string]bool, id kb
 	// Pass 1: exact message_ref / message_id match (preferred first).
 	if id.Ref != "" {
 		for _, row := range rows {
+			if outboundvoice.IsOwnerAuthoredHumanSend(row) {
+				continue
+			}
 			ref := ownerStyleSentRef(row)
 			if ref == "" || ref != id.Ref {
 				continue
@@ -1227,7 +1247,7 @@ func ownerStyleMatchedByLedger(chat *kb.Chat, chatTargets map[string]bool, id kb
 	}
 
 	for _, row := range rows {
-		if outboundvoice.IsBotIdentitySend(row) {
+		if outboundvoice.IsBotIdentitySend(row) || outboundvoice.IsOwnerAuthoredHumanSend(row) {
 			continue
 		}
 		if row.At.Before(winStart) || row.At.After(winEnd) {
@@ -1354,6 +1374,11 @@ var kbExtraSensitiveTags = []string{
 }
 
 func kbTaggingSensitive(t kb.Tagging) bool {
+	for _, cat := range t.SensitiveCategories {
+		if kbwire.IsSensitiveCategory(strings.TrimSpace(cat)) {
+			return true
+		}
+	}
 	for _, raw := range t.Tags {
 		tag := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
 		if tag == "" {

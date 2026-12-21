@@ -7,7 +7,7 @@
     <string name="agents_new_blocked_machine_offline">这台电脑已离线。</string>
     <string name="agents_new_blocked_directory_missing">请先选择目录再启动。</string>
     <string name="agents_new_blocked_directory_invalid">请先选择有效的目录再启动。</string>
-    <string name="agents_new_blocked_no_launchers">这台电脑没有可用启动器。</string>
+    <string name="agents_new_blocked_no_launchers">这台电脑暂无可用的启动器。</string>
     <string name="agents_new_blocked_launcher_missing">请先选择启动器再启动。</string>
     <string name="agents_new_blocked_orchestrator">请先修正编排器角色模型。</string>
     <string name="agents_new_blocked_attachment_failed">请重试或移除上传失败的附件。</string>

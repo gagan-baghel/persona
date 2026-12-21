@@ -38,6 +38,7 @@ func runRelease(args []string) error {
 		num := fs.String("build", "", "the build number (UTC YYYYMMDDHHMM)")
 		commit := fs.String("commit", "", "the commit (full id; run in its repository: its ancestors go in too)")
 		channel := fs.String("channel", "release", "release or beta (a beta versioned prerelease)")
+		plan := fs.String("plan", "", "release plan with the version, channel and bridge role")
 		notes := fs.String("notes", "", "what is new, for the app")
 		out := fs.String("out", "", "where to write latest.json")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -55,6 +56,20 @@ func runRelease(args []string) error {
 		n, err := update.ParseNumber(*num)
 		if err != nil {
 			return err
+		}
+		if releaseFlagSet(fs, "plan") {
+			intent, err := upgrade.LoadReleasePlan(*plan, *commit, n)
+			if err != nil {
+				return err
+			}
+			if (releaseFlagSet(fs, "version") && *ver != intent.Version) || (releaseFlagSet(fs, "channel") && *channel != intent.Channel) {
+				return errors.New("release plan conflicts with --version or --channel")
+			}
+			*ver, *channel = intent.Version, intent.Channel
+			*notes, err = upgrade.RenderReleaseNotes(intent, *notes)
+			if err != nil {
+				return err
+			}
 		}
 		// Every commit the release contains, so a hub deployed from newer code than this does not take it by itself.
 		revs, err := exec.Command("git", "rev-list", *commit).Output()
@@ -94,6 +109,7 @@ func runRelease(args []string) error {
 		// The check before an upload, of the latest.json as written: publish.sh runs it on what it is about to put up.
 		fs := flag.NewFlagSet("release verify", flag.ContinueOnError)
 		dir := fs.String("dir", "", "where latest.json's downloads are")
+		plan := fs.String("plan", "", "release plan used to create the manifest")
 		manifest := fs.String("manifest", "", "the manifest (default: latest.json in --dir)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -123,6 +139,18 @@ func runRelease(args []string) error {
 		}
 		if err := upgrade.VerifyPublishedHubPolicy(m.HubPreflight); err != nil {
 			return err
+		}
+		if releaseFlagSet(fs, "plan") {
+			intent, err := upgrade.LoadReleasePlan(*plan, m.Commit, m.Build)
+			if err != nil {
+				return err
+			}
+			if m.Version != intent.Version || m.Channel != intent.Channel {
+				return errors.New("manifest version or channel differs from the release plan")
+			}
+			if err := upgrade.VerifyReleaseNotes(intent, m.Notes); err != nil {
+				return err
+			}
 		}
 		if err := update.VerifyRelease(context.Background(), *dir, m); err != nil {
 			return err
@@ -176,8 +204,49 @@ func runRelease(args []string) error {
 			}
 			return err == nil, err
 		})
+	case "policy-check":
+		// Deterministic release-policy ledger + directed-graph gate used by the
+		// independent CLI/Web release workflow and publish.sh. It needs no plan
+		// file and no database: it verifies the embedded evidence ledger, the
+		// current snapshot and BFS reachability of every verified release.
+		fs := flag.NewFlagSet("release policy-check", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "print the reachability report as JSON")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if err := noReleaseArgs("release policy-check", fs.Args()); err != nil {
+			return err
+		}
+		report, err := upgrade.VerifyReleaseLedger()
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			b, err := json.MarshalIndent(report, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(b))
+			return nil
+		}
+		fmt.Printf("release policy ledger OK: %d verified releases, %d explicitly missing evidence\n", report.VerifiedCount(), report.MissingEvidenceCount())
+		for tag, path := range report.Paths() {
+			fmt.Printf("  %s reaches %s via %s\n", tag, "HEAD", strings.Join(path, " -> "))
+		}
+		return nil
 	}
 	return usageError(fmt.Sprintf("unknown release command %q\n%s", args[0], releaseUsage()))
+}
+
+// Distinguish defaults from explicit values, including an empty --plan.
+func releaseFlagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }
 
 // noReleaseArgs refuses what is left after a release subcommand's flags: flag parsing stops at the first argument
@@ -191,8 +260,9 @@ func noReleaseArgs(cmd string, rest []string) error {
 
 // releaseUsage is what `release` without a known subcommand prints.
 func releaseUsage() string {
-	return "usage: " + commandName() + " release manifest --dir D --version V --build N --commit C --out latest.json […]\n" +
-		"       " + commandName() + " release verify --dir D [--manifest latest.json]\n" +
+	return "usage: " + commandName() + " release manifest --dir D [--version V] [--plan release-plan.json] --build N --commit C --out latest.json […]\n" +
+		"       " + commandName() + " release verify --dir D [--manifest latest.json] [--plan release-plan.json]\n" +
 		"       " + commandName() + " release check-next <served latest.json> --build N --commit C\n" +
+		"       " + commandName() + " release policy-check [--json]\n" +
 		"(" + commandName() + " release manifest -h for its flags)"
 }

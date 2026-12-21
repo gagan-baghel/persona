@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -44,7 +46,7 @@ func cardlessSince(t Todo) time.Time {
 // cardlessAgentsReachable, because taskAgentsIn drops a machine whose session list cannot be read.
 func cardlessWorkersStopped(agents []proto.Session) bool {
 	for _, c := range agents {
-		if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 {
+		if truth.Pending(c) {
 			return false // a real pending card stands for the owner
 		}
 		if c.State == proto.StateWorking || c.Starting {
@@ -220,16 +222,20 @@ func (s *Service) stampCardlessClaimLocked(ctx context.Context, g superviseSigna
 	return v, err
 }
 
+func cardlessPendingAsk(t Todo, a acceptAsk, ok bool) bool {
+	return ok && !acceptAskStale(&a, t) && a.AcceptedAt.IsZero()
+}
+
 func (s *Service) cardlessAskStops(t Todo, readableRequired bool) (stops, retry bool) {
 	if readableRequired {
 		a, readable, ok := s.askCopyReadable(t.ID)
 		if !readable {
 			return false, true
 		}
-		return ok && !acceptAskStale(&a, t) && a.AcceptedAt.IsZero(), false
+		return cardlessPendingAsk(t, a, ok), false
 	}
 	a, ok := s.askCopy(t.ID)
-	return ok && !acceptAskStale(&a, t) && a.AcceptedAt.IsZero(), false
+	return cardlessPendingAsk(t, a, ok), false
 }
 
 // cardlessConditions applies the current card and worker gates shared by admission and crash recovery.
@@ -309,6 +315,9 @@ func (s *Service) signalCardlessWait(ctx context.Context, t Todo, agents []proto
 	}
 	g, ok := cardlessSignal(t, now)
 	if ctx.Err() != nil || !ok {
+		return
+	}
+	if !ownerWaitCardlessClaim(g) && deliveryverify.SuppressAuthBlockedReviewWake(todoDeliveryVerification(t), func() bool { return s.githubAuthReady(ctx) }) {
 		return
 	}
 	// The acceptance book is three-state: "no card found" is not "no card exists". Hold off without stamping so a

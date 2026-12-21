@@ -45,7 +45,7 @@ import java.io.File
  * PNGs in `build/agents-layout-shots/`.
  */
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [35], qualifiers = "en-w400dp-h3200dp-xhdpi")
+@Config(sdk = [35], qualifiers = "en-w400dp-h5600dp-xhdpi")
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class AgentsListLayoutShotsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()

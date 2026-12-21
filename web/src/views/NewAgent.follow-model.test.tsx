@@ -69,7 +69,7 @@ vi.mock("../lib/new-agent", async (original) => ({
 }));
 
 import { NewAgent } from "./NewAgent";
-import { NavRow } from "./SidebarRows";
+import { NavRow } from "./shell/navigation/SidebarRows";
 import { launchDisplayEngine } from "../lib/new-agent";
 import { AgentModelPill } from "./chat/ModelPill";
 

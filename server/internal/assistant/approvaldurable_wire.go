@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
+	"slices"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
@@ -47,11 +45,11 @@ func (s *Service) approvalDurable() *approvaldurable.Component {
 // (the component's SaveExpiry) and then in the card. It does nothing for a card without one.
 func (s *Service) updatePreparedApprovalExpiry(ctx context.Context, p *pending, deadline time.Time) error {
 	s.fleet.mu.Lock()
-	if p == nil || p.prepared == nil || p.prepared.durable == nil {
+	if p == nil || p.prepared == nil || p.prepared.Durable == nil {
 		s.fleet.mu.Unlock()
 		return nil
 	}
-	d := *p.prepared.durable
+	d := *p.prepared.Durable
 	ix := p.ix
 	s.fleet.mu.Unlock()
 
@@ -60,24 +58,24 @@ func (s *Service) updatePreparedApprovalExpiry(ctx context.Context, p *pending, 
 		return err
 	}
 	s.fleet.mu.Lock()
-	if p.prepared != nil && p.prepared.durable != nil {
-		p.prepared.durable = updated
+	if p.prepared != nil && p.prepared.Durable != nil {
+		p.prepared.Durable = updated
 	}
 	s.fleet.mu.Unlock()
 	return nil
 }
 
-func (s *Service) ownsDurableWaiting(entry approvalJournalEntry) bool {
+func (s *Service) ownsDurableWaiting(entry approvaldurable.JournalEntry) bool {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[entry.ID]
-	return p != nil && p.prepared != nil && p.prepared.durable != nil && p.prepared.waiting && entry.matchesStored(p.ix)
+	return p != nil && p.prepared != nil && p.prepared.Durable != nil && p.prepared.Waiting && entry.MatchesStored(p.ix)
 }
 
 // retainDurableWaiting says whether the journal's waiting durable card entry is still to be kept after a restart
 // (the component's RetainWaiting).
-func (s *Service) retainDurableWaiting(ctx context.Context, entry approvalJournalEntry) (bool, error) {
-	return s.approvalDurable().RetainWaiting(ctx, entry.ID, entry.CreatedAt, func() bool { return s.ownsDurableWaiting(entry) })
+func (s *Service) retainDurableWaiting(ctx context.Context, entry approvaldurable.JournalEntry) (bool, error) {
+	return s.approvalDurable().RetainWaitingWithAbort(ctx, entry, func() bool { return s.ownsDurableWaiting(entry) }, s.approvalJournalAborted)
 }
 
 // prepareRestoredDurableLocked rehydrates a pending durable prepared card under s.fleet.mu (the component's
@@ -89,19 +87,19 @@ func (s *Service) prepareRestoredDurableLocked(p *pending, stored proto.Interact
 		p.ix.CanClarify = true
 		p.ix.ExpiresAt = deadline
 		p.ix.Private = p.ix.Private || op.Durable.Private()
-		a := &preparedApproval{
-			op:               op,
-			durable:          op.Durable,
-			caller:           runCtx,
-			release:          make(chan struct{}),
-			deliveries:       map[string]clarifyDelivery{},
-			clarified:        true,
-			waiting:          true,
-			decisionDeadline: deadline,
+		a := &approvaldurable.Prepared{
+			Op:               op,
+			Durable:          op.Durable,
+			Caller:           runCtx,
+			Release:          make(chan struct{}),
+			Deliveries:       map[string]approvaldurable.ClarifyDelivery{},
+			Clarified:        true,
+			Waiting:          true,
+			DecisionDeadline: deadline,
 		}
-		close(a.release)
+		close(a.Release)
 		p.prepared = a
-		a.decisionTimer = time.AfterFunc(max(0, time.Until(deadline)), func() {
+		a.DecisionTimer = time.AfterFunc(max(0, time.Until(deadline)), func() {
 			if runCtx.Err() == nil {
 				s.expirePreparedGen(p, 0)
 			}
@@ -119,64 +117,56 @@ type repositoryAddDurableMeta struct {
 	Binding RepositoryBinding `json:"binding"`
 }
 
-func buildRepositoryAddDurable(
-	machine, session, tool string,
-	in repositorySaveRequest,
-	binding RepositoryBinding,
-	card proto.Interaction,
-	replacement, denied, unanswered string,
-) *approvalops.Durable {
-	rawArgs, err := json.Marshal(in)
-	if err != nil {
-		return nil
-	}
-	d, err := approvalops.NewDurable(approvalops.FamilyRepositoryAdd, tool, rawArgs)
-	if err != nil {
-		return nil
-	}
-	d, err = d.WithMeta(repositoryAddDurableMeta{Binding: binding})
-	if err != nil {
-		return nil
-	}
-	d = d.WithOrigin(machine, session).
-		WithPolicy(card.DecisionClass, card.Private, false).
-		WithOccurrence(card.ID, card.CreatedAt, card.ExpiresAt).
-		WithOutcomeText(replacement, denied, unanswered)
-	return &d
+func buildRepositoryAddDurable(machine, session, tool string, in repositorySaveRequest, binding RepositoryBinding, card proto.Interaction, replacement, denied, unanswered string) *approvalops.Durable {
+	return approvaldurable.BuildRepositoryAddDurable(machine, session, tool, in, binding, card, replacement, denied, unanswered)
 }
 
 type messageSendInput struct {
-	Channel        string                 `json:"channel"`
-	Target         string                 `json:"target"`
-	Text           string                 `json:"text"`
-	Mentions       []outboundtext.Mention `json:"mentions,omitempty"`
-	ReplyTo        string                 `json:"reply_to,omitempty"`
-	ReplyInThread  bool                   `json:"reply_in_thread,omitempty"`
-	SourceAccount  string                 `json:"source_account,omitempty"`
-	Key            string                 `json:"idempotency_key"`
-	MsgType        string                 `json:"msg_type,omitempty"`
-	SingleAsk      string                 `json:"single_ask,omitempty"`
-	SourceFacts    []string               `json:"source_facts,omitempty"`
-	PriorThreadRef string                 `json:"prior_thread_ref,omitempty"`
-	AllowLong      bool                   `json:"allow_long,omitempty"`
+	Channel           string                 `json:"channel"`
+	Target            string                 `json:"target"`
+	Text              string                 `json:"text"`
+	Mentions          []outboundtext.Mention `json:"mentions,omitempty"`
+	ReplyTo           string                 `json:"reply_to,omitempty"`
+	ReplyInThread     bool                   `json:"reply_in_thread,omitempty"`
+	SourceAccount     string                 `json:"source_account,omitempty"`
+	Key               string                 `json:"idempotency_key"`
+	MsgType           string                 `json:"msg_type,omitempty"`
+	SingleAsk         string                 `json:"single_ask,omitempty"`
+	SourceFacts       []string               `json:"source_facts,omitempty"`
+	PriorThreadRef    string                 `json:"prior_thread_ref,omitempty"`
+	AllowLong         bool                   `json:"allow_long,omitempty"`
+	AllowTruncatedURL bool                   `json:"allow_truncated_url,omitempty"`
+	Purpose           string                 `json:"purpose,omitempty"`
+	Verbatim          bool                   `json:"verbatim,omitempty"`
 }
 
 type messageSendDurableMeta struct {
-	SendID               string                              `json:"send_id"`
-	Identity             string                              `json:"identity"`
-	Scenario             string                              `json:"scenario"`
-	PlainBotGroupRequest bool                                `json:"plain_bot_group_request,omitempty"`
-	NeedsPrivacyReview   bool                                `json:"needs_privacy_review,omitempty"`
-	PrepHasCapOutbound   bool                                `json:"prep_has_cap_outbound,omitempty"`
-	PrepErr              bool                                `json:"prep_err,omitempty"`
-	DefaultSender        proto.SenderKey                     `json:"default_sender,omitempty"`
-	PrepOptions          []assistantwire.InboxOutboundOption `json:"prep_options,omitempty"`
-	PrepCanonicalTargets []string                            `json:"prep_canonical_targets,omitempty"`
-	LintReport           *proto.VoiceLintReport              `json:"lint_report,omitempty"`
-	TelemetryLintReport  *proto.VoiceLintReport              `json:"telemetry_lint_report,omitempty"`
-	DraftSHA256          string                              `json:"draft_sha256,omitempty"`
-	SourceFacts          string                              `json:"source_facts,omitempty"`
-	ToneCard             proto.ToneCardRef                   `json:"tone_card,omitzero"` // the card the text was written with (tonecards.Spoken, #28985)
+	SendID                string                              `json:"send_id"`
+	EventID               string                              `json:"outbound_event_id,omitempty"`
+	Identity              string                              `json:"identity"`
+	Scenario              string                              `json:"scenario"`
+	PlainBotGroupRequest  bool                                `json:"plain_bot_group_request,omitempty"`
+	NeedsPrivacyReview    bool                                `json:"needs_privacy_review,omitempty"`
+	PrepHasCapOutbound    bool                                `json:"prep_has_cap_outbound,omitempty"`
+	PrepErr               bool                                `json:"prep_err,omitempty"`
+	DefaultSender         proto.SenderKey                     `json:"default_sender,omitempty"`
+	PrepOptions           []assistantwire.InboxOutboundOption `json:"prep_options,omitempty"`
+	PrepCanonicalTargets  []string                            `json:"prep_canonical_targets,omitempty"`
+	LintReport            *proto.VoiceLintReport              `json:"lint_report,omitempty"`
+	TelemetryLintReport   *proto.VoiceLintReport              `json:"telemetry_lint_report,omitempty"`
+	ComposeAnnotated      bool                                `json:"compose_annotated,omitempty"`
+	DraftSHA256           string                              `json:"draft_sha256,omitempty"`
+	PayloadHashVersion    int                                 `json:"payload_hash_version,omitempty"`
+	DraftRendererVersion  string                              `json:"draft_renderer_version,omitempty"`
+	FrozenEditableText    string                              `json:"frozen_editable_text,omitempty"`
+	FrozenDraftMentions   []connectorwire.OutboundMention     `json:"frozen_draft_mentions,omitempty"`
+	BaselineDraftHash     string                              `json:"baseline_draft_hash,omitempty"`
+	DraftPayloadHash      string                              `json:"draft_payload_hash,omitempty"`
+	ApprovedPayloadHash   string                              `json:"approved_payload_hash,omitempty"`
+	ApprovedOptions       []outboundvoice.FrozenOptionPayload `json:"approved_options,omitempty"`
+	UnresolvedEntityCount int                                 `json:"unresolved_entity_count,omitempty"`
+	SourceFacts           string                              `json:"source_facts,omitempty"`
+	ToneCard              proto.ToneCardRef                   `json:"tone_card,omitzero"` // the card the text was written with (tonecards.Spoken, #28985)
 }
 
 func buildMessageSendDurable(
@@ -190,20 +180,11 @@ func buildMessageSendDurable(
 	if err != nil {
 		return nil
 	}
-	d, err := approvalops.NewDurable(approvalops.FamilyMessageSend, "message_send", rawArgs)
+	rawMeta, err := json.Marshal(meta)
 	if err != nil {
 		return nil
 	}
-	d, err = d.WithMeta(meta)
-	if err != nil {
-		return nil
-	}
-	d = d.WithOrigin(machine, session).
-		WithPolicy(ix.DecisionClass, ix.Private || meta.NeedsPrivacyReview, false).
-		WithOccurrence(ix.ID, ix.CreatedAt, ix.ExpiresAt).
-		WithIdempotencyToken(meta.SendID+":"+ix.ID).
-		WithOutcomeText(replacement, denied, unanswered)
-	return &d
+	return outboundvoice.BuildMessageSendDurable(machine, session, rawArgs, rawMeta, meta.SendID, meta.NeedsPrivacyReview, ix, replacement, denied, unanswered)
 }
 
 func (s *Service) executeDurableMessageSend(ctx context.Context, d approvalops.Durable, r proto.Resolution) (string, error) {
@@ -222,7 +203,7 @@ func (s *Service) executeDurableMessageSend(ctx context.Context, d approvalops.D
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, err)
 	}
-	return s.applyPreparedMessageSend(ctx, d.MachineID(), d.SessionID(), d.InteractionID(), in, meta, prepared, r, nil)
+	return s.applyPreparedMessageSend(ctx, d.MachineID(), d.SessionID(), d.InteractionID(), in, meta, prepared, r, false, nil)
 }
 
 func (s *Service) discardDurableMessageSend(ctx context.Context, d approvalops.Durable, status string) {
@@ -238,16 +219,7 @@ func (s *Service) discardDurableMessageSend(ctx context.Context, d approvalops.D
 }
 
 func (s *Service) recordMessageSendDecline(ctx context.Context, machine, session, cardID string, in messageSendInput, meta messageSendDurableMeta) {
-	if !meta.PlainBotGroupRequest || meta.NeedsPrivacyReview {
-		return
-	}
-	reset := map[string]bool{in.Target: true}
-	for _, opt := range meta.PrepOptions {
-		if opt.Connector == "larkcli" && validMessageChat(opt.DispatchTarget) && opt.DispatchTarget == in.Target {
-			reset[opt.DispatchTarget] = true
-		}
-	}
-	for target := range reset {
+	for _, target := range approvaldurable.MessageSendDeclineTargets(meta.PlainBotGroupRequest, meta.NeedsPrivacyReview, in.Target, meta.PrepOptions, validMessageChat) {
 		s.ownerMessageSendDecided(ctx, machine, session, "larkcli", target, meta.Scenario, "bot", false, cardID)
 	}
 }
@@ -259,6 +231,7 @@ func (s *Service) applyPreparedMessageSend(
 	meta messageSendDurableMeta,
 	prepared outboundtext.Message,
 	res proto.Resolution,
+	liveCard bool,
 	recordFailure func(error),
 ) (string, error) {
 	fail := func(err error) {
@@ -271,43 +244,29 @@ func (s *Service) applyPreparedMessageSend(
 		fail(err)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 	}
-	autonomousSend := !meta.NeedsPrivacyReview && proto.AutonomousAllowed(proto.Interaction{Kind: proto.IxPermission, ToolName: "message_send", Private: meta.NeedsPrivacyReview}, res, time.Now())
+	autonomousSend := !meta.NeedsPrivacyReview && meta.Identity == "bot" && proto.AutonomousAllowed(outboundvoice.MessageSendAutonomousInteraction(meta.NeedsPrivacyReview, meta.PrepOptions, meta.DefaultSender), res, time.Now())
 	if (!res.UserAllowed() && !autonomousSend) || (meta.NeedsPrivacyReview && res.Remembered) {
 		err := errors.New("the owner did not approve: nothing was sent.")
 		fail(err)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 	}
-	if err := outboundvoice.ValidateVoiceGateResolution(proto.Interaction{
-		Kind:         proto.IxPermission,
-		ToolName:     "message_send",
-		EditableText: prepared.EditableText,
-		LintReport:   meta.LintReport,
-		DraftSHA256:  meta.DraftSHA256,
-	}, res, meta.SourceFacts); err != nil {
-		fail(err)
-		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
+	legacyNoHash := !liveCard && meta.PayloadHashVersion == 0 && meta.DraftRendererVersion == "" && meta.FrozenEditableText == "" && meta.DraftPayloadHash == "" && meta.ApprovedPayloadHash == "" && len(meta.ApprovedOptions) == 0 && meta.UnresolvedEntityCount == 0
+	if legacyNoHash {
+		s.logf("outbound: legacy durable message_send %s has no payload hash commitment", cardID)
 	}
-	var chosen *assistantwire.InboxOutboundOption
-	if len(meta.PrepOptions) == 0 {
-		if res.SelectedSender != "" {
-			fail(errInvalidSenderSelection)
-			return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, errInvalidSenderSelection)
-		}
-	} else {
-		selectedKey := res.SelectedSender
-		if selectedKey == "" {
-			selectedKey = meta.DefaultSender
-		}
-		for i := range meta.PrepOptions {
-			if meta.PrepOptions[i].Key == selectedKey {
-				chosen = &meta.PrepOptions[i]
-				break
-			}
-		}
-		if chosen == nil || chosen.Disabled {
-			fail(errInvalidSenderSelection)
-			return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, errInvalidSenderSelection)
-		}
+	baselineEditable, vErr := outboundvoice.ValidatePreparedMessageSendResolution(
+		legacyNoHash, in.Channel, in.Target, in.ReplyTo, in.ReplyInThread, string(meta.DefaultSender), in.SourceAccount,
+		meta.DraftSHA256, prepared.EditableText, meta.DraftRendererVersion, meta.FrozenEditableText, meta.FrozenDraftMentions,
+		meta.ApprovedPayloadHash, meta.LintReport, meta.SourceFacts, res,
+	)
+	if vErr != nil {
+		fail(vErr)
+		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, vErr)
+	}
+	chosen, optErr := outboundvoice.ResolveMessageSendOptionForApproval(meta.PrepOptions, res.SelectedSender, meta.DefaultSender, autonomousSend, errInvalidSenderSelection)
+	if optErr != nil {
+		fail(optErr)
+		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, optErr)
 	}
 	freshCfg, freshErr := s.inboxConfigFresh(applyCtx)
 	if freshErr != nil {
@@ -315,61 +274,22 @@ func (s *Service) applyPreparedMessageSend(
 		fail(err)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 	}
-	excludedNow := outboundAnyAliasExcludedByChats(freshCfg.Visibility, in.Channel, in.Target, meta.PrepCanonicalTargets, meta.PrepOptions) ||
-		outboundAnyOptionReportsDM(freshCfg.Visibility, in.Channel, meta.PrepOptions)
-	if !excludedNow {
-		if chosen != nil {
-			excludedNow = outboundTargetExcludedByVisibility(freshCfg.Visibility, in.Channel, chosen.Connector, in.Target, chosen.DispatchTarget, chosen.ResolvedTarget, chosen.ChatScope)
-		} else {
-			excludedNow = outboundTargetExcludedByVisibility(freshCfg.Visibility, in.Channel, in.Channel, in.Target, in.Target, "", connectorwire.OutboundChatScopeUnknown)
-		}
-	}
-	if excludedNow {
+	if outboundvoice.MessageSendExcludedNow(freshCfg.Visibility, in.Channel, in.Target, meta.PrepCanonicalTargets, meta.PrepOptions, chosen) {
 		err := i18n.Err("assistant-outbound.larkcli_chat_excluded")
 		fail(err)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 	}
-
-	finalWireText := prepared.WireText
-	finalEditableText := prepared.EditableText
-	survivingMentions := outboundtext.PreparedMentions(prepared.Bindings)
-	edited := false
-	if res.EditedText != "" {
-		if res.Remembered || !res.PlainAllowWithEditedText() {
-			fail(errInvalidEditedAnswer)
-			return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, errInvalidEditedAnswer)
-		}
-		if chosen != nil && chosen.Connector != "larkcli" {
-			if !utf8.ValidString(res.EditedText) {
-				fail(outboundtext.ErrEditedUTF8)
-				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, outboundtext.ErrEditedUTF8)
-			}
-			if strings.TrimSpace(res.EditedText) == "" {
-				fail(outboundtext.ErrEditedEmpty)
-				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, outboundtext.ErrEditedEmpty)
-			}
-			if len(res.EditedText) > outboundtext.MaxMessageBytes {
-				fail(outboundtext.ErrEditedLimit)
-				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, outboundtext.ErrEditedLimit)
-			}
-			finalEditableText = res.EditedText
-			edited = finalEditableText != prepared.EditableText
-			if edited {
-				survivingMentions = outboundtext.SurvivingMentions(res.EditedText, prepared.Bindings)
-			}
-		} else {
-			wire, changed, editErr := outboundtext.ApplyEdit(prepared, res.EditedText)
-			if editErr != nil {
-				fail(editErr)
-				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, editErr)
-			}
-			finalWireText = wire
-			finalEditableText = res.EditedText
-			if res.EditedText != prepared.EditableText {
-				survivingMentions = outboundtext.SurvivingMentions(res.EditedText, prepared.Bindings)
-			}
-			edited = changed
-		}
+	initialMentions := outboundtext.PreparedMentions(prepared.Bindings)
+	if !legacyNoHash {
+		initialMentions = slices.Clone(meta.FrozenDraftMentions)
+	}
+	finalEditableText, finalWireText, survivingMentions, edited, editErr := outboundvoice.ApplyMessageSendEdit(
+		prepared, baselineEditable, initialMentions, chosen, res.EditedText,
+		res.Remembered, res.PlainAllowWithEditedText(), errInvalidEditedAnswer,
+	)
+	if editErr != nil {
+		fail(editErr)
+		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, editErr)
 	}
 
 	approvalKind := "card"
@@ -378,12 +298,13 @@ func (s *Service) applyPreparedMessageSend(
 	}
 	a := outboundApproval{
 		ID:         cardID,
+		EventID:    meta.EventID,
 		Kind:       approvalKind,
 		Scenario:   meta.Scenario,
 		Identity:   meta.Identity,
 		Machine:    machine,
 		Session:    session,
-		LintReport: outboundvoice.TelemetryLintReport(meta.TelemetryLintReport, meta.LintReport),
+		LintReport: outboundvoice.TelemetryLintReportForCard(meta.TelemetryLintReport, meta.LintReport, meta.ComposeAnnotated),
 		ToneCard:   s.ownerstyle().ToneCardFor(finalEditableText, meta.ToneCard), // a tone adaptation's text names its card
 	}
 	if edited && res.EditReason.Valid() {
@@ -398,12 +319,31 @@ func (s *Service) applyPreparedMessageSend(
 	)
 	if len(meta.PrepOptions) == 0 {
 		sendApproval := a
+		sendApproval.AccountScope = in.SourceAccount
+		sendApproval.DraftPayloadHash = meta.DraftPayloadHash
+		sendApproval.UnresolvedEntityCount = meta.UnresolvedEntityCount
+		sendApproval.LegacyNoPayloadHash = legacyNoHash
 		if edited {
 			sendApproval.EditedFrom = prepared.WireText
 		}
+		sendText := finalWireText
+		if !legacyNoHash {
+			resolvedText, _, rendererVer, approvedHash, editedUnresolved, hErr := outboundvoice.ResolveMessageSendApproval(in.Channel, in.Target, "", false, meta.Identity, in.SourceAccount, nil, finalEditableText, finalWireText, survivingMentions, edited, meta.ApprovedOptions)
+			if hErr != nil {
+				fail(hErr)
+				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, hErr)
+			}
+			sendText = resolvedText
+			sendApproval.RendererVersion = rendererVer
+			sendApproval.ApprovedPayloadHash = approvedHash
+			if edited {
+				sendApproval.UnresolvedEntityCount = editedUnresolved
+			}
+		}
+		msg := connectorMessage(in.Target, sendText)
 		s.standingMu.Lock()
 		sendCtx := context.WithValue(applyCtx, outboundApprovalKey{}, sendApproval)
-		already, sendErr = s.connectorReply(sendCtx, in.Channel, connectorMessage(in.Target, finalWireText), meta.SendID)
+		already, sendErr = s.connectorReply(sendCtx, in.Channel, msg, meta.SendID)
 		s.standingMu.Unlock()
 	} else {
 		if res.SelectedSender == "" {
@@ -426,42 +366,29 @@ func (s *Service) applyPreparedMessageSend(
 				return "", fmt.Errorf("%w: %w", approvalops.ErrStale, staleErr)
 			}
 		}
-		sendReplyTo := ""
-		sendReplyInThread := false
-		if in.ReplyTo != "" {
-			if outboundvoice.OptionSupportsNativeReply(*chosen, in.Target, in.ReplyTo) {
-				sendReplyTo = in.ReplyTo
-				sendReplyInThread = in.ReplyInThread
-			} else if in.ReplyInThread {
-				err := i18n.Err("assistant-outbound.larkcli_cross_channel_thread_unsupported")
-				fail(err)
-				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
-			}
-		}
-		sendText := finalEditableText
-		auditText := finalEditableText
-		editedFrom := prepared.EditableText
-		sendMentions := survivingMentions
-		if chosen.Connector == "larkcli" {
-			sendText = finalWireText
-			auditText = finalWireText
-			editedFrom = prepared.WireText
+		sendReplyTo, sendReplyInThread, dispatchTarget, sendText, auditText, editedFrom, sendMentions, rendererVer, approvedHash, editedUnresolved, dErr := outboundvoice.ResolvePreparedMessageSendDelivery(
+			legacyNoHash, in.Channel, in.Target, in.ReplyTo, in.ReplyInThread, meta.Identity, in.SourceAccount,
+			chosen, prepared, baselineEditable, finalEditableText, finalWireText, survivingMentions, edited, meta.ApprovedOptions,
+		)
+		if dErr != nil {
+			fail(dErr)
+			return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, dErr)
 		}
 		sendApproval := a
-		sendApproval.Identity = string(chosen.Identity)
-		sendApproval.SelectedSender = string(chosen.Key)
-		sendApproval.ReplyTo = sendReplyTo
-		sendApproval.ReplyInThread = sendReplyInThread
+		sendApproval.Identity, sendApproval.SelectedSender = string(chosen.Identity), string(chosen.Key)
+		sendApproval.ReplyTo, sendApproval.ReplyInThread = sendReplyTo, sendReplyInThread
+		sendApproval.AccountScope, sendApproval.DraftPayloadHash = in.SourceAccount, meta.DraftPayloadHash
+		sendApproval.UnresolvedEntityCount, sendApproval.LegacyNoPayloadHash = meta.UnresolvedEntityCount, legacyNoHash
 		if edited {
 			sendApproval.EditedFrom = editedFrom
 		}
-		dispatchTarget := chosen.DispatchTarget
-		if dispatchTarget == "" {
-			dispatchTarget = in.Target
+		if !legacyNoHash {
+			sendApproval.RendererVersion, sendApproval.ApprovedPayloadHash = rendererVer, approvedHash
+			if edited {
+				sendApproval.UnresolvedEntityCount = editedUnresolved
+			}
 		}
-		actualChannel = chosen.Connector
-		actualTarget = dispatchTarget
-		actualIdentity = string(chosen.Identity)
+		actualChannel, actualTarget, actualIdentity = chosen.Connector, dispatchTarget, string(chosen.Identity)
 		already, sendErr = s.sendPreparedOutbound(applyCtx, chosen, in.Channel, dispatchTarget, sendText, auditText, meta.SendID, sendMentions, sendReplyTo, sendReplyInThread, sendApproval)
 	}
 	if sendErr != nil {
@@ -496,14 +423,6 @@ func (s *Service) applyPreparedMessageSend(
 		return string(out), nil
 	}
 	return `{"sent":true}`, nil
-}
-
-func messageSendReplacementScope(machine, session string, in messageSendInput) string {
-	replacement := machine + "\x00" + session + "\x00message_send\x00" + in.Channel + "\x00" + in.Target + "\x00" + in.Key
-	if in.ReplyTo != "" || in.ReplyInThread || in.SourceAccount != "" {
-		replacement += "\x00" + in.ReplyTo + "\x00" + strconv.FormatBool(in.ReplyInThread) + "\x00" + in.SourceAccount
-	}
-	return replacement
 }
 
 // approvaldurableHost is the durable approvals' Host: the Service it forwards to, held in a field (platform_host.go
@@ -625,7 +544,7 @@ func (h approvaldurableHost) LivePreparedCreatedAt(id string) (time.Time, bool) 
 	h.s.fleet.mu.Lock()
 	defer h.s.fleet.mu.Unlock()
 	p := h.s.fleet.interactions[id]
-	if p == nil || p.prepared == nil || p.prepared.durable == nil {
+	if p == nil || p.prepared == nil || p.prepared.Durable == nil {
 		return time.Time{}, false
 	}
 	return p.ix.CreatedAt, true
@@ -644,3 +563,284 @@ func (h approvaldurableHost) RestoresItself(ix proto.Interaction) bool {
 }
 
 func (h approvaldurableHost) TellResolved(done assistantwire.FleetResolved) { h.s.tellResolved(done) }
+
+// journalFlowPort is the root's side of approvaldurable.JournalPort: it forwards
+// the journal flow's fleet/relay/history effects to the Service. Like
+// approvaldurableHost it holds platform.Base as a field ({s, s}) rather than
+// embedding *Service, so the compiler does not generate wrappers for the
+// Service's thousands of methods.
+type journalFlowPort struct {
+	platform.Base
+	s *Service
+}
+
+var _ approvaldurable.JournalPort = journalFlowPort{}
+
+// journalPort builds the journal flow port for s.
+func journalPort(s *Service) approvaldurable.JournalPort {
+	return journalFlowPort{Base: s, s: s}
+}
+
+func (p journalFlowPort) DeliverResult(ctx context.Context, entry approvaldurable.JournalEntry) error {
+	return p.s.deliverApprovalResult(ctx, entry)
+}
+
+func (p journalFlowPort) LeaseContext() context.Context { return p.s.writerLease.Held() }
+
+func (p journalFlowPort) FinishRecovered(entry approvaldurable.JournalEntry) error {
+	return p.s.finishRecoveredApproval(entry)
+}
+
+func (p journalFlowPort) RevokeDetachedGrant(ctx context.Context, entry approvaldurable.JournalEntry) error {
+	return p.s.revokeDetachedGrant(ctx, entry)
+}
+
+func (p journalFlowPort) RetainDetachedWaiting(ctx context.Context, entry approvaldurable.JournalEntry) (bool, error) {
+	return p.s.retainDetachedWaiting(ctx, entry)
+}
+
+func (p journalFlowPort) RetainDurableWaiting(ctx context.Context, entry approvaldurable.JournalEntry) (bool, error) {
+	return p.s.retainDurableWaiting(ctx, entry)
+}
+
+func (p journalFlowPort) OwnsDetachedWaiting(entry approvaldurable.JournalEntry) bool {
+	return p.s.ownsDetachedWaiting(entry)
+}
+
+func (p journalFlowPort) OwnsDurableWaiting(entry approvaldurable.JournalEntry) bool {
+	return p.s.ownsDurableWaiting(entry)
+}
+
+func (p journalFlowPort) RestoreInteractions(ctx context.Context) { p.s.restoreInteractions(ctx) }
+
+func (p journalFlowPort) ReconcileInterrupted(ctx context.Context) {
+	// #35551: interrupted/withdrawn rows abort their journal occurrence through the
+	// root's locked handler rather than the nil-abort fail-close path.
+	p.s.approvalDurable().ReconcileInterruptedWithAbort(ctx, p.s.approvalJournalAborted)
+}
+
+func (p journalFlowPort) HistoryTimeout() time.Duration { return historyTimeout }
+
+// clarifyPort is the root's side of approvaldurable.ClarifyPort: it forwards
+// the clarification flow's fleet lock/identity and journal/deadline/notification
+// effects to the Service. Like journalFlowPort it holds platform.Base as a field.
+type clarifyPort struct {
+	platform.Base
+	s *Service
+}
+
+var _ approvaldurable.ClarifyPort = clarifyPort{}
+
+func clarifyPortFor(s *Service) approvaldurable.ClarifyPort {
+	return clarifyPort{Base: s, s: s}
+}
+
+func (p clarifyPort) FleetLock()   { p.s.fleet.mu.Lock() }
+func (p clarifyPort) FleetUnlock() { p.s.fleet.mu.Unlock() }
+
+func (p clarifyPort) CardByID(id string) approvaldurable.ClarifyCard {
+	pc := p.s.fleet.interactions[id]
+	if pc == nil {
+		return nil
+	}
+	return pc
+}
+
+func (p clarifyPort) CardCurrent(card approvaldurable.ClarifyCard) bool {
+	pc, ok := card.(*pending)
+	if !ok {
+		return false
+	}
+	return p.s.fleet.interactions[pc.ix.ID] == pc
+}
+
+func (p clarifyPort) WaitingWindow() time.Duration { return approvalWaitingWindow }
+
+func (p clarifyPort) InitialWait() time.Duration { return approvalInitialWait }
+
+func (p clarifyPort) PersistentOwnerProposal(ix proto.Interaction) bool {
+	return persistentOwnerProposal(ix)
+}
+
+func (p clarifyPort) DispatchConversationScheduled(ctx context.Context, machine, session string) bool {
+	return p.s.dispatchConversationClass(ctx, machine, session) == dispatchClassScheduled
+}
+
+func (p clarifyPort) StartApprovalJournal(ctx context.Context, ix proto.Interaction, waitingUntil time.Time) error {
+	return p.s.startApprovalJournal(ctx, ix, waitingUntil)
+}
+
+func (p clarifyPort) UpdateInteractionDeadline(ctx context.Context, id string, createdAt time.Time, deadline time.Time) error {
+	return p.s.updateInteractionDeadline(ctx, id, createdAt, deadline)
+}
+
+func (p clarifyPort) UpdatePreparedExpiry(ctx context.Context, card approvaldurable.ClarifyCard, deadline time.Time) error {
+	pc, ok := card.(*pending)
+	if !ok {
+		return nil
+	}
+	return p.s.updatePreparedApprovalExpiry(ctx, pc, deadline)
+}
+
+func (p clarifyPort) JournalAborted(ctx context.Context, ix proto.Interaction) {
+	p.s.approvalJournalAborted(ctx, ix)
+}
+
+func (p clarifyPort) OrphanLocked(card approvaldurable.ClarifyCard) bool {
+	pc, ok := card.(*pending)
+	if !ok {
+		return false
+	}
+	return p.s.orphanLocked(pc)
+}
+
+func (p clarifyPort) EndPreparedIf(card approvaldurable.ClarifyCard, status, reason, text string, guard func(*approvaldurable.Prepared) bool) bool {
+	pc, ok := card.(*pending)
+	if !ok {
+		return false
+	}
+	return p.s.endPreparedIfBy(pc, status, reason, text, guard, "")
+}
+
+func (p clarifyPort) ArmStaleTimer(card approvaldurable.ClarifyCard) {
+	pc, ok := card.(*pending)
+	if !ok {
+		return
+	}
+	p.s.armPreparedStaleTimerLocked(pc)
+}
+
+func (p clarifyPort) ShowCard(ix proto.Interaction) { p.s.show(ix) }
+
+func (p clarifyPort) ArmPendingReminder(ix proto.Interaction) { p.s.armPendingReminder(ix) }
+
+func (p clarifyPort) JournalStarted(ctx context.Context, ix proto.Interaction) error {
+	return p.s.approvalJournalStarted(ctx, ix)
+}
+
+func (p clarifyPort) PrepareClarifySend(ctx context.Context, ix proto.Interaction, text, clientMsgID, cardID string, origin *approvaldurable.ClarificationOrigin) (approvaldurable.ClarifySend, error) {
+	return p.s.prepareClarifySend(ctx, ix, text, clientMsgID, cardID, origin)
+}
+
+func (p clarifyPort) UserSpoke(ctx context.Context, machine, session string) {
+	p.s.UserSpoke(ctx, SessionRef{MachineID: machine, SessionID: session})
+}
+
+func (p clarifyPort) JustMeSent(machine, session string) { p.s.justMeSent(machine, session) }
+
+func (p clarifyPort) PausePreparedLocked(card approvaldurable.ClarifyCard) bool {
+	return clarifyFlow.PauseLocked(p, card, clarificationPauseBudget)
+}
+
+func (p clarifyPort) ResumePreparedLocked(card approvaldurable.ClarifyCard) (proto.Interaction, bool) {
+	return clarifyFlow.ResumeLocked(p, card)
+}
+
+func (p clarifyPort) PrevWorking(machine, session string) bool {
+	prev := p.s.fleet.prev[machine][session]
+	return prev.Status == proto.StatusWorking || prev.WorkingBeforeUnknown
+}
+
+func (p clarifyPort) SameMachine(a, b string) bool { return p.s.sameMachine(a, b) }
+
+func (p clarifyPort) SessionCardsLocked(session string, visit func(approvaldurable.ClarifyCard)) {
+	p.s.fleet.mu.Lock()
+	defer p.s.fleet.mu.Unlock()
+	for _, pc := range p.s.fleet.interactions {
+		if pc.prepared == nil || pc.ix.SessionID != session {
+			continue
+		}
+		visit(pc)
+	}
+}
+
+func (p clarifyPort) RandomHex(n int) string { return randomHex(n) }
+
+func (p clarifyPort) RelayInDoubt(err error) bool { return relayInDoubt(err) }
+
+func (p clarifyPort) TurnCardsLocked(machine, session string, visit func(approvaldurable.ClarifyCard)) {
+	p.s.fleet.mu.Lock()
+	defer p.s.fleet.mu.Unlock()
+	for _, pc := range p.s.fleet.interactions {
+		if pc.prepared == nil || pc.ix.MachineID != machine || pc.ix.SessionID != session {
+			continue
+		}
+		visit(pc)
+	}
+}
+
+// resolvePort extends clarifyPort with the resolve/terminal effects the moved
+// resolve_flow.go needs. It is a local seam: only the interface literally named
+// Host is counted by the Host width test.
+type resolvePort struct {
+	clarifyPort
+}
+
+var _ approvaldurable.ResolvePort = resolvePort{}
+
+func resolvePortFor(s *Service) approvaldurable.ResolvePort {
+	return resolvePort{clarifyPort: clarifyPort{Base: s, s: s}}
+}
+
+func (p resolvePort) Durable() *approvaldurable.Component { return p.s.approvalDurable() }
+
+func (p resolvePort) AlreadyAnswered(id, status string, kept proto.Resolution) error {
+	return &answeredJustNow{id: id, status: status, kept: kept}
+}
+
+func (p resolvePort) TerminalError(notice approvaldurable.TerminalNotice) error {
+	return &answeredJustNow{
+		id:     notice.ID,
+		status: notice.Status,
+		code:   notice.Code,
+		reason: notice.Reason,
+		msg:    notice.Msg,
+		kept:   notice.Kept,
+	}
+}
+
+func (p resolvePort) JournalApplying(ctx context.Context, ix proto.Interaction) error {
+	return p.s.approvalJournalApplying(ctx, ix)
+}
+
+func (p resolvePort) KeepAlways(ix proto.Interaction, r proto.Resolution) { p.s.keepAlways(ix, r) }
+
+func (p resolvePort) RecordEndOccurrenceStrictBy(ix proto.Interaction, status, by string, kept *proto.Resolution) error {
+	return p.s.recordEndOccurrenceStrictBy(ix, status, by, kept)
+}
+
+func (p resolvePort) RecordEndBy(id, status, by string, kept *proto.Resolution) {
+	p.s.recordEndBy(id, status, by, kept)
+}
+
+func (p resolvePort) JournalFinished(ctx context.Context, ix proto.Interaction, status, text string, finalized bool) {
+	_ = p.s.approvalJournalFinished(ctx, ix, status, text, finalized)
+}
+
+func (p resolvePort) JournalAborted(ctx context.Context, ix proto.Interaction) {
+	p.s.approvalJournalAborted(ctx, ix)
+}
+
+func (p resolvePort) ClearCardNotice(id string, createdAt time.Time) {
+	p.s.approvalDurable().ClearCardNotice(id, createdAt)
+}
+
+func (p resolvePort) ChannelsEnded(ix proto.Interaction, kept *proto.Resolution) {
+	p.s.channelsEnded(ix, kept)
+}
+
+func (p resolvePort) CardBurstResolved(ctx context.Context, ix proto.Interaction, kept proto.Resolution, status string) {
+	p.s.cardBurstTracker().OnResolved(p.s.cardBurstScope(ctx, ix), ix, kept, status)
+}
+
+func (p resolvePort) InteractionResolvedSoon(ctx context.Context, ix proto.Interaction, r proto.Resolution, status string) {
+	p.s.interactionResolvedSoon(ctx, InteractionResolved{Interaction: ix, Resolution: r, Status: status})
+}
+
+func (p resolvePort) FinishPending(card approvaldurable.ClarifyCard) {
+	pc, ok := card.(*pending)
+	if !ok {
+		return
+	}
+	p.s.finishPending(pc)
+}

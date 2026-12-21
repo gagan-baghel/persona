@@ -75,12 +75,11 @@ func (st *savedSearchMemoryStore) CompareSetting(_ context.Context, key string, 
 }
 
 type savedSearchEventHub struct {
-	Hub
 	mu     sync.Mutex
 	events []map[string]any
 }
 
-func (h *savedSearchEventHub) Broadcast(_ context.Context, event Broadcast) {
+func (h *savedSearchEventHub) broadcast(_ context.Context, event Broadcast) {
 	var value map[string]any
 	_ = json.Unmarshal(event.Message, &value)
 	h.mu.Lock()
@@ -88,8 +87,8 @@ func (h *savedSearchEventHub) Broadcast(_ context.Context, event Broadcast) {
 	h.mu.Unlock()
 }
 
-// Hello answers like a hub that has sent no hello yet: New reads the user's language through it (#24886).
-func (h *savedSearchEventHub) Hello(context.Context) (Hello, error) { return Hello{}, nil }
+// hello answers like a hub that has sent no hello yet: New reads the user's language through it (#24886).
+func (h *savedSearchEventHub) hello(context.Context) (Hello, error) { return Hello{}, nil }
 func (h *savedSearchEventHub) messages() []map[string]any {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -97,7 +96,7 @@ func (h *savedSearchEventHub) messages() []map[string]any {
 }
 func savedSearchService(st Store) (*Service, *savedSearchEventHub) {
 	h := &savedSearchEventHub{}
-	return New(Options{Hub: h, Store: func() Store { return st }}), h
+	return New(Options{Hub: &hubOver{broadcast: h.broadcast, hello: h.hello}, Store: func() Store { return st }}), h
 }
 func savedSearchResponseOf(t *testing.T, s *Service, method string, body any) saved.SearchResponse {
 	t.Helper()

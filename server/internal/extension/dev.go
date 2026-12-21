@@ -40,7 +40,7 @@ func (r *Registry) AddDevContext(ctx context.Context, dir string, config json.Ra
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := sealWebBundles(ctx, m, dir, r.platform, webDirs)
+	sealed, err := sealWebBundles(ctx, m, dir, r.platform, webDirs, admitPackage)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func (r *Registry) AddDevContext(ctx context.Context, dir string, config json.Ra
 		config = json.RawMessage("{}")
 	}
 	candidate := &Extension{Record: Record{ID: m.ID, Config: devIdentityBaseline(schema, config)}, Manifest: m, Full: m, Schema: schema}
-	prepared, err := prepareEntryConfig(candidate, config, false, false)
+	prepared, err := prepareEntryConfig(candidate, config, nil)
 	if err != nil {
 		return nil, fmt.Errorf("配置：%w", err)
 	}
@@ -127,7 +127,7 @@ func (r *Registry) RestartDevContext(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		sealed, err := sealWebBundles(ctx, prior.Full, prior.Dir, r.platform, webDirs)
+		sealed, err := sealWebBundles(ctx, prior.Full, prior.Dir, r.platform, webDirs, admitPackage)
 		if err != nil {
 			return err
 		}

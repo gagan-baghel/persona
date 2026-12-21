@@ -40,6 +40,8 @@ type offlineCatalog struct {
 	dir     string
 	release catalogRelease
 	client  *http.Client
+	// freeBytes reads the space left where the library unpacks (New's freeBytes); unknown until New sets it.
+	freeBytes func(string) (int64, bool)
 
 	mu        sync.Mutex
 	loaded    bool
@@ -51,7 +53,7 @@ type offlineCatalog struct {
 }
 
 func newOfflineCatalog(dir string) *offlineCatalog {
-	return &offlineCatalog{dir: dir, release: freeExerciseDB, client: catalogHTTP}
+	return &offlineCatalog{dir: dir, release: freeExerciseDB, client: catalogHTTP, freeBytes: func(string) (int64, bool) { return 0, false }}
 }
 
 func (c *offlineCatalog) state() (*installedCatalog, string, bool) {
@@ -168,7 +170,7 @@ func (c *offlineCatalog) install(ctx context.Context, enabled func(context.Conte
 		return err
 	}
 	defer file.Close()
-	pack, err := downloadCatalog(ctx, c.client, c.release, file, directory, verifying)
+	pack, err := downloadCatalog(ctx, c.client, c.release, c.freeBytes, file, directory, verifying)
 	if err != nil {
 		return err
 	}

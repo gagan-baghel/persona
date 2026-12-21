@@ -84,9 +84,44 @@ func TestPagesCheck(t *testing.T) {
 	}
 }
 
+func TestOverviewSavedPageAndLegacyReset(t *testing.T) {
+	var stored navprefs.Record
+	start := "home"
+	stored.Apply(navprefs.Record{Start: &start})
+	if stored.Overview != nil {
+		t.Fatal("an unrelated edit initialized Overview")
+	}
+	page := navprefs.OverviewPlace{Extension: "-pages", ID: "g_0123456789abcdef", Span: "full"}
+	hidden := navprefs.OverviewPlace{Section: "optional", Hidden: true}
+	apply := func(list []navprefs.OverviewPlace) {
+		t.Helper()
+		change := navprefs.Record{Overview: &list}
+		if err := change.Check(); err != nil {
+			t.Fatal(err)
+		}
+		sent := stored.Apply(change)
+		if sent.Overview == nil || !slices.Equal(*sent.Overview, *stored.Overview) {
+			t.Fatal("the broadcast must carry the stored arrangement")
+		}
+	}
+	apply([]navprefs.OverviewPlace{hidden, page})
+	page.Hidden = true
+	apply([]navprefs.OverviewPlace{page})
+	if !slices.Equal(*stored.Overview, []navprefs.OverviewPlace{hidden, page}) {
+		t.Fatalf("cards-only update lost section or page choices: %+v", *stored.Overview)
+	}
+	apply([]navprefs.OverviewPlace{})
+	if *stored.Overview == nil || len(*stored.Overview) != 0 {
+		t.Fatalf("reset must persist an explicit empty list: %+v", stored.Overview)
+	}
+}
+
 func TestCheckOverviewShapes(t *testing.T) {
 	card := navprefs.OverviewPlace{Extension: "example-quota", ID: "left"}
 	for _, bad := range [][]navprefs.OverviewPlace{
+		{{Extension: "-pages", ID: "g_123"}},
+		{{Extension: "-other", ID: "g_0123456789abcdef"}},
+		{{Extension: "-pages", ID: "pg_0123456789abcdef"}},
 		{{Extension: "example-quota"}},
 		{{Extension: "example/quota", ID: "left"}},
 		{{Extension: "example-quota", ID: strings.Repeat("x", 33)}},

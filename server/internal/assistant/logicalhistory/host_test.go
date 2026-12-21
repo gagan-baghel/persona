@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -82,7 +82,7 @@ func (fakeHost) SupersedeQuotes(context.Context, string, []string) {}
 
 func (fakeHost) Supervises(context.Context, string) bool { return false }
 
-func (fakeHost) UnwrittenSegmentReadable(context.Context, *db.LogicalConversation, conversationlog.Segment) bool {
+func (fakeHost) UnwrittenSegmentReadable(context.Context, *db.LogicalConversation, logwire.Segment) bool {
 	return false
 }
 
@@ -91,7 +91,7 @@ func (fakeHost) UnwrittenSegmentReadable(context.Context, *db.LogicalConversatio
 // the branch snapshot the apps read, and without a database it keeps a rewind's branch in its own book.
 func TestNewTakesNoService(t *testing.T) {
 	base := platformtest.NewBase(t)
-	c := New(fakeHost{base})
+	c := New(fakeHost{base}, nil)
 	if c.host.Store() == nil {
 		t.Fatal("the component's Host hands it no store")
 	}

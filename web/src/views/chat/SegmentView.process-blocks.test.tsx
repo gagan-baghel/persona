@@ -49,13 +49,17 @@ import {
   DEFAULT_MESSAGE_PROCESS_BLOCKS,
   DEFAULT_PROCESS_BLOCK_ORDER,
   MESSAGE_ANSWER_BODY,
+  MESSAGE_BACKGROUND_ACTIVITY,
   MESSAGE_PROCESS_BLOCKS_REGION,
   MESSAGE_THINKING_BLOCK,
   MESSAGE_TURN_CHANGES,
   MESSAGE_TURN_SOURCES,
   MESSAGE_WORK_STEPS,
+  projectBackgroundActivityFolded,
   projectMessageProcessBlocks,
 } from "./message-process-blocks-placements";
+import { projectMessageDisplayMode } from "../shell/chat/message-display-mode";
+import { messageStream } from "../shell/chat/MessageStream";
 import { SegmentView } from "./SegmentView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -158,6 +162,39 @@ describe("core/message.process-blocks placements (#28869 Phase 8-2)", () => {
     host.remove();
     resetTurnChangesSettingForTest();
     vi.restoreAllMocks();
+  });
+
+  it("keeps tool media with work or before the protected reply when work is hidden", () => {
+    const stream = (snapshot: PublicPlacements) => {
+      const projection = projectMessageProcessBlocks(snapshot, "regular");
+      act(() => root.render(messageStream[MESSAGE_PROCESS_BLOCKS_REGION](projection, <span>media</span>, (id) => <span>{id}</span>)));
+      return Array.from(host.children, (el) => el.textContent);
+    };
+    const hidden = (id: string) => webEntry(id, "hidden");
+    const snapshot = makeProcessBlocksSnapshot({
+      entries: [hidden(MESSAGE_TURN_CHANGES), hidden(MESSAGE_TURN_SOURCES)],
+      order: [MESSAGE_ANSWER_BODY, MESSAGE_THINKING_BLOCK, MESSAGE_WORK_STEPS],
+    });
+    expect(stream(snapshot)).toEqual([MESSAGE_ANSWER_BODY, MESSAGE_WORK_STEPS, "media"]);
+    const withoutWork = makeProcessBlocksSnapshot({ entries: DEFAULT_PROCESS_BLOCK_ORDER.map(hidden) });
+    expect(stream(withoutWork)).toEqual(["media", MESSAGE_ANSWER_BODY]);
+  });
+
+  it("reorders only adopted Web slots and combines work only when thinking directly precedes it", () => {
+    const snapshot = makeProcessBlocksSnapshot();
+    snapshot.layout.baseline[0]!.entries = [
+      webEntry(MESSAGE_WORK_STEPS, "pinned"),
+      webEntry("core/message.future-block", "pinned"),
+      { ...webEntry(MESSAGE_TURN_SOURCES, "hidden"), binding: { hosts: ["ios"] } },
+      webEntry(MESSAGE_THINKING_BLOCK, "pinned"),
+    ];
+    snapshot.recommendation.baseline = snapshot.layout.baseline;
+    const blocks = projectMessageProcessBlocks(snapshot, "regular");
+    expect(blocks.order).toEqual([
+      MESSAGE_WORK_STEPS, MESSAGE_THINKING_BLOCK, MESSAGE_ANSWER_BODY, MESSAGE_TURN_SOURCES, MESSAGE_TURN_CHANGES,
+    ]);
+    expect(blocks.combineThinkingAndWork).toBe(false);
+    expect(blocks.showTurnSources).toBe(true);
   });
 
   it("enforces host-protected answer-body even when a crafted placement marks it hidden", () => {
@@ -321,5 +358,41 @@ describe("core/message.process-blocks placements (#28869 Phase 8-2)", () => {
     expect(answerEl.compareDocumentPosition(thinkingEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(host.querySelector(`[data-ui-placement="${MESSAGE_WORK_STEPS}"]`)).toBeNull();
     expect(host.textContent).toContain("Streaming reply above thinking…");
+  });
+
+  it("projects core/message.background-activity hidden/pinned visibility and falls back cleanly on older hubs (#36137)", () => {
+    expect(projectBackgroundActivityFolded(undefined, "regular")).toBeUndefined();
+    // Legacy hub snapshot lacking core/message.background-activity returns undefined so assistant.main_background_folded is used.
+    const legacy = makeProcessBlocksSnapshot();
+    expect(projectBackgroundActivityFolded(legacy, "regular")).toBeUndefined();
+
+    const makeWithBg = (visibility: "hidden" | "pinned", hosts = ["web"]): PublicPlacements => {
+      const bucket = {
+        region_id: uIPlacementRegionID(MESSAGE_PROCESS_BLOCKS_REGION),
+        scope: uIPlacementScope("web:regular"),
+        entries: [{ id: uIPlacementID(MESSAGE_BACKGROUND_ACTIVITY), visibility, binding: { hosts } }],
+      };
+      return {
+        layout: {
+          owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("assistant") },
+          revision: uIPlacementRevision("rev-bg"),
+          baseline: [bucket],
+          overrides: [],
+        },
+        recommendation: { digest: "digest-bg", baseline: [bucket] },
+        effective: [bucket],
+      };
+    };
+
+    expect(projectBackgroundActivityFolded(makeWithBg("hidden"), "regular")).toBe(true);
+    expect(projectBackgroundActivityFolded(makeWithBg("pinned"), "regular")).toBe(false);
+    expect(projectBackgroundActivityFolded(makeWithBg("pinned", ["ios"]), "regular")).toBeUndefined();
+
+    const info = { machine_id: "m1", main: "main", leaders: ["lead-1"], main_background_folded: true, conversations: [] };
+    expect(projectMessageDisplayMode({ assistantInfo: info as never, sid: "main", isMain: true }, false, false)).toEqual({ foldBackground: false });
+    expect(projectMessageDisplayMode({ assistantInfo: { ...info, main_background_folded: false } as never, sid: "main", isMain: true }, false, true)).toEqual({ foldBackground: true });
+    expect(projectMessageDisplayMode({ assistantInfo: { ...info, main_background_folded: false } as never, sid: "main", isMain: true }, false, undefined)).toEqual({ foldBackground: false });
+    expect(projectMessageDisplayMode({ assistantInfo: null, sid: "main", isMain: true }, false, false)).toEqual({ foldBackground: false });
+    expect(projectMessageDisplayMode({ assistantInfo: info as never, sid: "main", isMain: true }, true, true)).toEqual({ foldBackground: false });
   });
 });

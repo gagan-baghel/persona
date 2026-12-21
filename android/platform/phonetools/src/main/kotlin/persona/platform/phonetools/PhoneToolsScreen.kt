@@ -1,11 +1,14 @@
 package persona.platform.phonetools
 
-import androidx.compose.ui.res.stringResource
+import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.compose.foundation.layout.*
@@ -39,8 +42,27 @@ fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator) {
     val context = LocalContext.current
     var revision by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    val todoCalendarPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences(TODO_CALENDAR_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var showCalendarEvents by remember(todoCalendarPrefs, revision) {
+        mutableStateOf(todoCalendarPrefs.getBoolean(TODO_CALENDAR_SHOW_DEVICE_EVENTS_KEY, false))
+    }
+    var calendarEventsDenied by remember { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         runtime.refreshPermissions(); revision++
+    }
+    val calendarEventsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        runtime.refreshPermissions()
+        todoCalendarPrefs.edit().putBoolean(TODO_CALENDAR_SHOW_DEVICE_EVENTS_KEY, granted).apply()
+        showCalendarEvents = granted
+        calendarEventsDenied = !granted
+        revision++
+    }
+    LaunchedEffect(revision) {
+        if (runtime.permissions.granted(Manifest.permission.READ_CALENDAR)) {
+            calendarEventsDenied = false
+        }
     }
     var healthGranted by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(revision) {
@@ -121,6 +143,12 @@ fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator) {
                                 }, kind = JButtonKind.Secondary, size = JButtonSize.Small)
                             }
                         }
+                    } else if (source == PhoneSource.Media) {
+                        // Notification access is a switch on Android's own page, never a prompt: Allow only opens that
+                        // page, a required path to system settings (docs/architecture/core-ui-governance.md).
+                        JButton(stringResource(R.string.phonetools_allow_access),
+                            onClick = { if (!MediaAccess.openSettings(context)) error = systemSettingsFailed },
+                            kind = JButtonKind.Secondary, size = JButtonSize.Small)
                     } else if (runtime.permissions.permissions(source).isNotEmpty() || source == PhoneSource.Notifications) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp.dense)) {
                             JButton(stringResource(if (status == PhoneAccess.Partial) R.string.phonetools_choose_again else R.string.phonetools_allow_access), {
@@ -133,6 +161,59 @@ fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator) {
                                 catch (_: Exception) { error = systemSettingsFailed }
                             }, kind = JButtonKind.Secondary, size = JButtonSize.Small)
                         }
+                    }
+                }
+            }
+        }
+        item(key = "todo_calendar_events_section") {
+            JSectionHeader(stringResource(R.string.phonetools_todo_calendar_section), sub = true)
+        }
+        item(key = "todo_calendar_events") {
+            val systemSettingsFailed = stringResource(R.string.phonetools_error_system_settings)
+            val hasCalendarRead = remember(revision) { runtime.permissions.granted(Manifest.permission.READ_CALENDAR) }
+            JGroupItem(GroupPosition.Single, Modifier.padding(bottom = Tokens.Space.m)) {
+                JSwitchRow(
+                    title = stringResource(R.string.phonetools_todo_calendar_events_title),
+                    checked = showCalendarEvents && hasCalendarRead,
+                    subtitle = stringResource(R.string.phonetools_todo_calendar_events_detail),
+                    onCheckedChange = { enable ->
+                        if (!enable) {
+                            todoCalendarPrefs.edit().putBoolean(TODO_CALENDAR_SHOW_DEVICE_EVENTS_KEY, false).apply()
+                            showCalendarEvents = false
+                            calendarEventsDenied = false
+                        } else if (runtime.permissions.granted(Manifest.permission.READ_CALENDAR)) {
+                            todoCalendarPrefs.edit().putBoolean(TODO_CALENDAR_SHOW_DEVICE_EVENTS_KEY, true).apply()
+                            showCalendarEvents = true
+                            calendarEventsDenied = false
+                        } else {
+                            calendarEventsLauncher.launch(Manifest.permission.READ_CALENDAR)
+                        }
+                    },
+                    modifier = Modifier.testTag("phone-tools-todo-calendar-events"),
+                )
+                if (calendarEventsDenied) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Tokens.Space.l)
+                            .padding(bottom = Tokens.Space.l),
+                        verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                    ) {
+                        JNotice(stringResource(R.string.phonetools_todo_calendar_events_denied), status = Status.NeedsYou)
+                        JButton(
+                            stringResource(R.string.phonetools_system_settings),
+                            {
+                                try {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+                                    )
+                                } catch (_: Exception) {
+                                    error = systemSettingsFailed
+                                }
+                            },
+                            kind = JButtonKind.Secondary,
+                            size = JButtonSize.Small,
+                        )
                     }
                 }
             }
@@ -158,3 +239,6 @@ fun PhoneConfirmationHost(confirmations: PhoneConfirmations) {
             dismiss = stringResource(R.string.phonetools_deny) to { confirmations.resolve(request.token, false) })
     }
 }
+
+private const val TODO_CALENDAR_PREFS_NAME = "todos_calendar"
+private const val TODO_CALENDAR_SHOW_DEVICE_EVENTS_KEY = "show_device_events"

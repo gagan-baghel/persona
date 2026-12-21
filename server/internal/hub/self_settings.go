@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // The hub's own settings persona_settings offers (docs/assistant/assistant.md "Current structure", the "Control Persona
@@ -169,6 +170,14 @@ func (h *Hub) toolPersonaSettings(ctx context.Context, from string, m *Machine, 
 			return fresh.apply(ctx, r.Values)
 		}, report)
 	return out.Text, err
+}
+
+func (m *Machine) settingComputerName() string {
+	name := m.name()
+	if name == m.cfg.ID {
+		return textfmt.Clip(name, 12)
+	}
+	return name
 }
 
 func orNone(s string) string {

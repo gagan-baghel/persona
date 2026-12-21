@@ -121,13 +121,9 @@ describe("conversation-reply fallback card presentation", () => {
 // handed back to (#23250 marks those no_hand_back), so out of To decide Skip is how such a card is put aside.
 describe("Skip on a cancellable question, in the dock as in To decide", () => {
   const skipLabel = t("chat-interactions.decision_skip_label");
-  const skipButton = () => {
-    if (!host.querySelector(`[aria-label="${t("chat-chatview.more_actions")}"]`)) return null;
-    if (!menuRow(skipLabel)) openMore();
-    return menuRow(skipLabel) ?? null;
-  };
+  const skipButton = () => [...host.querySelectorAll<HTMLButtonElement>("[data-card-actions] button")].find((b) => b.textContent?.trim() === skipLabel) ?? null;
 
-  it("is in the card's ⋯ in the dock, and skips it", async () => {
+  it("is in the dock card's footer, and skips it", async () => {
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
       void url;
       void init;
@@ -155,16 +151,16 @@ describe("Skip on a cancellable question, in the dock as in To decide", () => {
     expect(skipButton()).toBeNull();
   });
 
-  it("in To decide is in the same ⋯ with View in Chat, and not on the card", () => {
+  it("in To decide is in the footer, with View in Chat in the ⋯", () => {
     function PagerHarness() {
       const pager = useDecisionPager([{ interaction: fallbackCard }]);
       return <DecisionPager pager={pager} id="test-pager" conversation="main" openSource={() => {}} />;
     }
     act(() => root.render(<PagerHarness />));
-    expect([...host.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === skipLabel)).toHaveLength(0);
+    expect(skipButton()).not.toBeNull();
     expect(host.querySelector("[data-decision-actions]")).toBeNull();
     openMore();
     expect([...document.querySelectorAll("[role=menuitem]")].map((r) => r.textContent?.trim()))
-      .toEqual([skipLabel, t("chat-interactions.decision_view_source")]);
+      .toEqual([t("chat-interactions.decision_view_source")]);
   });
 });

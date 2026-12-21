@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -6,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -278,7 +279,7 @@ func TestRefreshHostsSupersededSnapshotListsTheNewerOne(t *testing.T) {
 	n.mu.Lock()
 	epoch, seq := n.engEpoch, n.nextHostSnapSeqLocked(host.Orca)
 	n.mu.Unlock()
-	agents, _, err := n.lookAtSnapshot(ctx, h, epoch, seq, false, "", &traexHostEvidence{})
+	agents, _, err := n.lookAtSnapshot(ctx, h, epoch, seq, false, "")
 	if err != nil || len(agents) == 0 {
 		t.Fatalf("newer snapshot: %v, %d agents", err, len(agents))
 	}
@@ -300,111 +301,100 @@ func TestRefreshHostsSupersededSnapshotListsTheNewerOne(t *testing.T) {
 	}
 }
 
-// Answering an asynchronous Codex question in Orca while a turn is active must ignore
-// compact "tab to queue message" footers, respect genuine Orca Screen.Draft values,
-// confirm numbered paste chips returned in Orca's draft field, and press Enter once (#2133).
+// Orca can return the paste as a separate draft (#2133) or inline above
+// the status row once Codex hides its shortcuts hint (#33588).
 func TestOrcaCodexAsyncQuestionActiveFooterAndPasteConfirmation(t *testing.T) {
 	oldStep, oldPoll, oldConfirm := codexStep, codexPoll, codexConfirm
 	codexStep, codexPoll, codexConfirm = 5*time.Millisecond, 10*time.Millisecond, time.Second
 	t.Cleanup(func() { codexStep, codexPoll, codexConfirm = oldStep, oldPoll, oldConfirm })
 
-	activeTail := strings.Join([]string{
-		"• Working (12s • esc to interrupt) · 1 background terminal running",
-		"",
-		"• Queued follow-up inputs",
-		"  ? 1 question",
-		"    ⇧← to answer",
-		"",
-		"›",
-		"  GPT-6.1-Sol xhigh · /work/repo · feature-x",
-		"  tab to queue message · 92% context left",
-	}, "\n")
-
-	setup := func(t *testing.T) (*Node, *orcarttest.Fake, string) {
-		t.Helper()
-		n, _, o, procs, home := orcaNode(t)
-		rollout := writeOrcaCodexRollout(t, home, orcaCwd, cxAsyncCall, cxAsyncOut)
-		o.SetTerminals(orcaTerm("term_1", "tab1", "leaf1", "codex"))
-		o.SetWorktrees(orcarttest.Worktree("repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x",
-			orcarttest.Agent("tab1:leaf1", "codex", "working")))
-		procs.set("tab1:leaf1", orcaProc{pid: 5153, agent: "codex"})
-		n.mu.Lock()
-		n.panes["orca:tab1:leaf1"] = cxID
-		n.mu.Unlock()
-		if err := n.refreshHosts(context.Background()); err != nil {
-			t.Fatalf("refreshHosts: %v", err)
-		}
-		assertCodexLiveWritable(t, n, "orca:tab1:leaf1")
-		o.Reset()
-		return n, o, rollout
+	const active = "• Working (12s • esc to interrupt) · 1 background terminal running\n\n" +
+		"• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n\n›\n" +
+		"  GPT-6.1-Sol xhigh · /work/repo · feature-x\n  tab to queue message · 92% context left"
+	const status = "  GPT-6 high · ~/work/project · Banner"
+	const idle = "› Ask Codex to do anything\n" + status + "\n  ← for agents · ? for shortcuts"
+	for _, tc := range []struct {
+		name        string
+		working     bool
+		queued      bool
+		draft       string
+		wrongAnswer bool
+	}{
+		{name: "active_turn_footer_and_numbered_paste_chip", working: true},
+		{name: "orca_genuine_draft_is_protected", working: true, draft: "half typed answer"},
+		{name: "idle_direct"},
+		{name: "idle_queued", queued: true},
+		{name: "idle_different_reply", queued: true, wrongAnswer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, initial := "done", idle
+			if tc.working {
+				state, initial = "working", active
+			}
+			n, _, o, procs, home := orcaNode(t)
+			rollout := writeOrcaCodexRollout(t, home, orcaCwd, cxAsyncCall, cxAsyncOut)
+			o.SetTerminals(orcaTerm("term_1", "tab1", "leaf1", "codex"))
+			o.SetWorktrees(orcarttest.Worktree("repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x",
+				orcarttest.Agent("tab1:leaf1", "codex", state)))
+			procs.set("tab1:leaf1", orcaProc{pid: 5153, agent: "codex"})
+			n.mu.Lock()
+			n.panes["orca:tab1:leaf1"] = cxID
+			n.mu.Unlock()
+			if err := n.refreshHosts(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			assertCodexLiveWritable(t, n, "orca:tab1:leaf1")
+			o.Reset()
+			o.SetBoxScreen("term_1", initial, tc.draft)
+			card := onlyCard(t, n)
+			if tc.queued && !card.ix.CanQueueAnswer {
+				t.Fatal("expected a queueable question")
+			}
+			answer := proto.Resolution{Answers: map[string]string{"Which color should the banner be?": "Blue"}}
+			msg, err := codexReplyText(&card, answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Handle("terminal.send", func(p map[string]any) any {
+				text := str(p["text"])
+				switch text {
+				case pasteStart + msg + pasteEnd:
+					switch {
+					case tc.working:
+						o.SetBoxScreen("term_1", active, fmt.Sprintf("[Pasted Content %d chars] #2", len([]rune(msg))))
+					case tc.wrongAnswer:
+						o.SetScreen("term_1", "› "+strings.Replace(msg, "Blue", "Red", 1))
+					default:
+						wrapped := strings.Replace(msg, "the banner", "the\n  banner", 1)
+						o.SetScreen("term_1", "› "+wrapped+"\n"+status)
+					}
+				case "\r":
+					appendLine(t, rollout, cxUserLine(msg))
+					o.SetScreen("term_1", initial)
+				}
+				return map[string]any{"send": map[string]any{"handle": "term_1", "accepted": true, "bytesWritten": len(text)}}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			err = n.codexAnswerAtDelivery(ctx, cxID, card.ix.ID, card.ix.CreatedAt, answer, tc.queued, tc.queued)
+			w := orcaWritten(o)
+			switch {
+			case tc.draft != "":
+				if refusalCode(err) != screen.InputDraft || len(w) != 0 {
+					t.Fatalf("expected draft refusal without writes, got %q, %v", w, err)
+				}
+			case tc.wrongAnswer:
+				if !maybeDelivered(err) || len(w) != 1 || w[0] != pasteStart+msg+pasteEnd {
+					t.Fatalf("expected an unconfirmed paste without Enter, got %q, %v", w, err)
+				}
+			default:
+				if err != nil || len(w) != 2 || w[0] != pasteStart+msg+pasteEnd || w[1] != "\r" {
+					t.Fatalf("expected one paste and one Enter, got %q, %v", w, err)
+				}
+				if cards := n.codexCardsNow(ctx, cxID); len(cards) != 0 {
+					t.Fatalf("question still open after answer: %+v", cards)
+				}
+			}
+		})
 	}
-
-	t.Run("active_turn_footer_and_numbered_paste_chip", func(t *testing.T) {
-		n, o, rollout := setup(t)
-		card := onlyCard(t, n)
-
-		var mu sync.Mutex
-		submitted := false
-		o.Handle("terminal.read", func(map[string]any) any {
-			writes := orcaWritten(o)
-			var pasted string
-			sawEnter := false
-			for _, w := range writes {
-				switch {
-				case strings.Contains(w, "send_user_message_question_reply"):
-					pasted = unpaste(w)
-				case w == "\r" && pasted != "":
-					sawEnter = true
-				}
-			}
-			if sawEnter {
-				mu.Lock()
-				if !submitted {
-					submitted = true
-					appendLine(t, rollout, cxUserLine(pasted))
-				}
-				mu.Unlock()
-				return orcaRead(activeTail, "")
-			}
-			if pasted != "" {
-				nRunes := len([]rune(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(pasted)))
-				return orcaRead(activeTail, fmt.Sprintf("[Pasted Content %d chars] #2", nRunes))
-			}
-			return orcaRead(activeTail, "")
-		})
-
-		if err := n.codexAnswer(context.Background(), cxID, card.ix.ID, proto.Resolution{
-			Answers: map[string]string{"Which color should the banner be?": "Blue"},
-		}); err != nil {
-			t.Fatalf("codexAnswer failed: %v", err)
-		}
-		enters := 0
-		for _, w := range orcaWritten(o) {
-			if w == "\r" {
-				enters++
-			}
-		}
-		if enters != 1 {
-			t.Fatalf("enter count = %d, want 1 (writes=%q)", enters, orcaWritten(o))
-		}
-		if cards := n.codexCardsNow(context.Background(), cxID); len(cards) != 0 {
-			t.Fatalf("question still open after answer: %+v", cards)
-		}
-	})
-
-	t.Run("orca_genuine_draft_is_protected", func(t *testing.T) {
-		n, o, _ := setup(t)
-		card := onlyCard(t, n)
-		o.SetBoxScreen("term_1", activeTail, "half typed answer")
-
-		err := n.codexAnswer(context.Background(), cxID, card.ix.ID, proto.Resolution{
-			Answers: map[string]string{"Which color should the banner be?": "Blue"},
-		})
-		if code := refusalCode(err); code != screen.InputDraft {
-			t.Fatalf("err=%v (code=%q), want %q", err, code, screen.InputDraft)
-		}
-		if w := orcaWritten(o); len(w) != 0 {
-			t.Fatalf("genuine draft was clobbered by writes: %v", w)
-		}
-	})
 }

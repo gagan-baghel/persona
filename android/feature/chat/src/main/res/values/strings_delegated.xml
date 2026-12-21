@@ -16,8 +16,8 @@
     <string name="chat_reanswer_empty">Choose an answer first</string>
     <string name="chat_reanswer_not_sent">Couldn\'t send the new answer to the agent: %1$s</string>
     <string name="chat_reanswer_offline">The assistant is offline. Try again shortly</string>
-    <string name="chat_reanswer_old_hub">This hub can\'t change answers yet. Update the hub first</string>
-    <string name="chat_reanswer_unreachable">Can\'t reach the hub. That action didn\'t go through.</string>
+    <string name="chat_reanswer_old_hub">This Persona server can\'t change answers yet. Update the Persona server first</string>
+    <string name="chat_reanswer_unreachable">Can\'t reach the Persona server. That action didn\'t go through.</string>
     <string name="chat_reanswer_failed">Couldn\'t change the answer: %1$s</string>
     <string name="chat_delegate_looking">Assistant is looking</string>
     <string name="chat_delegate_looking_hint">The assistant is deciding whether it can answer this for you and hasn\'t notified you yet. You can still answer; whichever answer comes first counts.</string>

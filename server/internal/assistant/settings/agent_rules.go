@@ -46,7 +46,8 @@ func HiddenAgentDirsEntry() assistantwire.Setting {
 			"(agents_list, snapshots, tasks, notifications); active supervised tasks stay visible. A rule switched off keeps its place and does nothing. " +
 			"get lists each machine's rules, their action, and how many of its listed sessions each matches now (a blocking rule's are 0 " +
 			"once that computer's node keeps them out; an older node's are only hidden)",
-		Value: `add: {"machine": machine id, "pattern": a path or glob starting with / or ~/ (~ is that machine's home), or a folder name glob ` +
+		Value: `add: {"machine": machine id, "pattern": a path or glob starting with / or ~/ (~ is that machine's home) or, on Windows, with a ` +
+			`drive or share (C:\…, \\server\share\…), or a folder name glob ` +
 			`starting with *, e.g. "~/.automation/workspaces/*", "action": "block" (default for a new rule) or "hide" (an existing rule keeps ` +
 			`its action unless given), "enabled": true (default) or false to switch an existing rule off}; remove: "<machine id>:<pattern>"`,
 	}
@@ -128,8 +129,8 @@ func (p *AgentRulePlan[T]) CheckedEdit(now T) (T, error) { return p.checkedEdit(
 // PlanBlockedHerdrChange builds the change plan for blocking or unblocking one named herdr session.
 func PlanBlockedHerdrChange(action, machineID, machineName, session string, blocked []string) (*AgentRulePlan[[]string], error) {
 	listed := slices.Contains(blocked, session)
-	if machineName == "" {
-		machineName = machineID
+	if machineName == "" || machineName == machineID {
+		machineName = ShortApprovalID(machineID)
 	}
 	args := i18n.Args{"machine": machineName, "session": session}
 	switch action {
@@ -234,8 +235,8 @@ func ParseHiddenAgentDirInput(action string, v json.RawMessage) (HiddenAgentDirI
 // PlanHiddenAgentDirChange computes the rule edit, card metadata, and reversible snapshot for agents.hidden_dirs.
 func PlanHiddenAgentDirChange(action, machineID, machineName, pattern string, in HiddenAgentDirInput, rules []proto.HiddenAgentDir) (*AgentRulePlan[[]proto.HiddenAgentDir], error) {
 	at := slices.IndexFunc(rules, func(r proto.HiddenAgentDir) bool { return r.Pattern == pattern })
-	if machineName == "" {
-		machineName = machineID
+	if machineName == "" || machineName == machineID {
+		machineName = ShortApprovalID(machineID)
 	}
 	args := i18n.Args{"machine": machineName, "path": pattern}
 	want := in.ruleAction

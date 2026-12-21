@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	cli "github.com/nwverse/persona/server/extensions/lark/larkcli"
 )
 
 func TestTextTransportLiteralBytes(t *testing.T) {
@@ -64,9 +66,9 @@ printf '{"ok":true}'
 func TestFailureSafeDiagnostic(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		raw := []byte(`{"code":230001,"error":{"type":"validation","subtype":"invalid_argument","param":"--text","message":"secret body token=private","code":"230002"}}`)
-		result := commandResult{stdout: raw}
+		result := cli.Captured(raw, nil)
 		if stream {
-			result = commandResult{stderr: raw}
+			result = cli.Captured(nil, raw)
 		}
 		err := classifyFailure(result)
 		if err == nil || err.Diagnostic == nil || err.Diagnostic.Code != "230002" || err.Diagnostic.Param != "--text" || err.Diagnostic.Reason != "The source application rejected the reply text before sending." {
@@ -76,7 +78,7 @@ func TestFailureSafeDiagnostic(t *testing.T) {
 }
 
 func TestFailureValidationWithoutCode(t *testing.T) {
-	err := classifyFailure(commandResult{stderr: []byte(`{"error":{"type":"validation","subtype":"invalid_argument","param":"--text","message":"private bot not in the chat token expired not found missing scope"}}`)})
+	err := classifyFailure(cli.Captured(nil, []byte(`{"error":{"type":"validation","subtype":"invalid_argument","param":"--text","message":"private bot not in the chat token expired not found missing scope"}}`)))
 	if err == nil || err.Diagnostic == nil || err.Diagnostic.Type != "validation" || err.Kind != KindOther {
 		t.Fatalf("lost local validation: %+v", err)
 	}

@@ -31,7 +31,7 @@ var strippedLauncherKeys = []string{
 	"haiku_model", "fable_model", "subagent_force", "has_headers", "header_names", "has_env", "proxy", "no_proxy",
 	"timeout_ms", "compact_window", "max_context", "disable_one_million_suffix", "origin", "share", "scope_machines",
 	"delivery", "own_service", "key_machines", "legacy_scope", "via_machine", "key_reference",
-	"machine_key_references", "definitions", "details",
+	"machine_key_references", "definitions", "details", "channel",
 }
 
 // extensionListRequest answers GET /api/v1/launchers as an extension's token (the hub already checked its scope).

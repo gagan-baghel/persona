@@ -40,8 +40,7 @@ func checkOf(l i18n.Lang, c taskDoneCheck, work, at time.Time) TodoCheck {
 	reason := c.Reason
 	if c.reasonKey != "" {
 		reason = i18n.T(l, c.reasonKey)
-	}
-	if reason == "" && c.Verdict == verdictDone {
+	} else if reason == "" && c.Verdict == verdictDone {
 		reason = i18n.T(l, doneReasonFallback)
 	}
 	return TodoCheck{Verdict: c.Verdict, Reason: reason, At: at, WorkSince: work, DeliveryVerification: c.DeliveryVerification}
@@ -59,13 +58,8 @@ func doneReportOf(v *Supervision, since time.Time) (string, string) {
 }
 
 func verifyDeliveryForTodo(ctx context.Context, s *Service, t Todo, primary string, current, previous []string) *assistantwire.DeliveryVerification {
-	prs := t.PRs
-	if linked, err := s.todoDeliveryPRs(ctx, t); err == nil {
-		prs = linked
-	}
-	if primary == "" {
-		primary = t.PRURL
-	}
+	linked, err := s.todoDeliveryPRs(ctx, t)
+	primary, prs := deliveryverify.ResolveTargetPRs(primary, t.PRURL, t.PRs, linked, err)
 	if !deliveryverify.HasTargetSources(primary, prs, current, previous) {
 		return nil
 	}
@@ -92,19 +86,21 @@ func collectReplyClaims(replies []taskDoneReply) (current, previous []string) {
 	return current, previous
 }
 
-func ensureDeliveryEvidence(ctx context.Context, s *Service, t Todo, binding, extraCurrent, primary string) *assistantwire.DeliveryVerification {
-	return deliveryEvidence(ctx, s, t, binding, extraCurrent, primary, true)
+func todoDeliveryVerification(t Todo) *assistantwire.DeliveryVerification {
+	if t.Check == nil {
+		return nil
+	}
+	return t.Check.DeliveryVerification
 }
 
-// deliveryEvidence is the evidence bound to binding: the one t's check keeps for it, or a fresh read, which keep keeps on
-// the check while that round is current.
-func deliveryEvidence(ctx context.Context, s *Service, t Todo, binding, extraCurrent, primary string, keep bool) *assistantwire.DeliveryVerification {
+// ensureDeliveryEvidence returns t's cached evidence for binding, or computes and keeps a fresh report for the current round.
+func ensureDeliveryEvidence(ctx context.Context, s *Service, t Todo, binding, extraCurrent, primary string) *assistantwire.DeliveryVerification {
 	if s != nil && t.ID != "" {
 		if cur, ok := s.todoNow(t.ID); ok {
 			t = cur
 		}
 	}
-	if t.Check != nil && deliveryverify.Fresh(t.Check.DeliveryVerification, binding) {
+	if t.Check != nil && deliveryverify.FreshForAuth(t.Check.DeliveryVerification, binding, func() bool { return s != nil && s.githubAuthReady(ctx) }) {
 		return t.Check.DeliveryVerification
 	}
 	replies, _, _ := s.taskReplies(ctx, t)
@@ -115,7 +111,7 @@ func deliveryEvidence(ctx context.Context, s *Service, t Todo, binding, extraCur
 		current = append([]string{extra}, current...)
 	}
 	report := deliveryverify.Bind(verifyDeliveryForTodo(ctx, s, t, primary, current, previous), binding)
-	if keep && report != nil && s != nil && t.ID != "" {
+	if report != nil && s != nil && t.ID != "" {
 		if cur, ok := s.todoNow(t.ID); ok && cur.DoneAt == nil && cur.Supervision != nil {
 			_, reportBind := doneReportOf(cur.Supervision, time.Time{})
 			if deliveryverify.BindingCurrent(binding, reviewKey(cur.Supervision), reportBind) {
@@ -126,9 +122,7 @@ func deliveryEvidence(ctx context.Context, s *Service, t Todo, binding, extraCur
 	return report
 }
 
-// reviewDeliveryEvidence is the evidence for t's current review round. An acceptance whose closure will check the delivery
-// it verified passes keep=false: keeping a fresh read on the check writes the whole stage book (updateTaskCheck), which
-// puts this manager's copy over a stage change made during that verification, the change the check must see (#18538).
+// reviewDeliveryEvidence returns t's cached round evidence, computing and keeping a fresh report only when keep is true.
 func reviewDeliveryEvidence(ctx context.Context, s *Service, t Todo, keep bool) *assistantwire.DeliveryVerification {
 	if cur, ok := s.todoNow(t.ID); ok {
 		t = cur
@@ -141,11 +135,23 @@ func reviewDeliveryEvidence(ctx context.Context, s *Service, t Todo, keep bool) 
 		existing = t.Check.DeliveryVerification
 	}
 	extra, reportBind := doneReportOf(t.Supervision, time.Time{})
-	cached, binding := deliveryverify.SelectReviewBinding(existing, reviewKey(t.Supervision), reportBind, t.Supervision.State == reviewPending)
+	cached, binding := deliveryverify.SelectReviewBindingForAuth(existing, reviewKey(t.Supervision), reportBind, t.Supervision.State == reviewPending, func() bool { return s != nil && s.githubAuthReady(ctx) })
 	if cached != nil || !keep {
 		return cached
 	}
-	return deliveryEvidence(ctx, s, t, binding, extra, "", keep)
+	return ensureDeliveryEvidence(ctx, s, t, binding, extra, "")
+}
+
+func clearCheckEvidence(c *TodoCheck) *TodoCheck {
+	if c == nil || c.DeliveryVerification == nil {
+		return c
+	}
+	if c.Verdict == "" && c.Reason == "" {
+		return nil
+	}
+	cp := *c
+	cp.DeliveryVerification = nil
+	return &cp
 }
 
 func bindDeliveryEvidence(ctx context.Context, s *Service, id string, report *assistantwire.DeliveryVerification, key string) {
@@ -214,10 +220,8 @@ func updateTaskCheck(ctx context.Context, s *Service, id string, fn func(*TodoCh
 	} else {
 		b.stages[id] = cur
 	}
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, reportStagesKey, b.stages); err != nil {
-			s.logf("task %s: check: %v", id, err)
-		}
+	if err := s.putStages(ctx, b.stages); err != nil {
+		s.logf("task %s: check: %v", id, err)
 	}
 	b.mu.Unlock()
 	s.todos.mu.Lock()

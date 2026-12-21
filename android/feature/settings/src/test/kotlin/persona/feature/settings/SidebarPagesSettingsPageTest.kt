@@ -48,6 +48,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import androidx.compose.ui.test.hasContentDescription
 import persona.core.contracts.Machine
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
@@ -136,6 +137,29 @@ class SidebarPagesSettingsPageTest {
         assertEquals(listOf("inbox" to false, "inbox" to true), store.visibilityEdits)
         assertEquals(prefs, store.state.value.prefs)
         assertTrue(store.updates.isEmpty())
+    }
+
+    @Test fun restoringPublishedPagesRecordsAChoiceWithoutReordering() {
+        val prefs = SidebarPrefs(order = listOf("todos", "published", "inbox"))
+        val store = FakeStore(SidebarNavigationState(prefs, syncStatus = NavigationSyncStatus.Synced,
+            sidebarVisibilityAvailable = true))
+        val pages = samplePages() + SidebarOrganizerPage("published", "Published pages", PersonaIcons.servedPage)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) { SidebarPagesSettingsPage(store, pages, {}) }
+        }
+        val restore = "Restore Published pages to its previous location"
+        rule.onNodeWithContentDescription(restore).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("published"), store.state.value.prefs.shown)
+        assertEquals(prefs.order, store.state.value.prefs.order)
+        assertTrue(store.visibilityEdits.isEmpty())
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-published"))
+        rule.onNodeWithContentDescription("Hide Published pages from the sidebar and More").performScrollTo().performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription(restore))
+        rule.onNodeWithContentDescription(restore).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("published" to true, "published" to false), store.visibilityEdits)
+        assertEquals(1, store.updates.size)
     }
 
     @Test fun oldHubShowsCachedOmissionsWithoutOfferingVisibilityWrites() {
@@ -405,6 +429,28 @@ class SidebarPagesSettingsPageTest {
         rule.onNodeWithContentDescription("Restore Inbox to its previous location").performClick()
         rule.onNodeWithText("No entries are hidden.").assertExists()
         assertEquals(listOf("inbox" to false), store.visibilityEdits)
+        rule.mainClock.advanceTimeBy(5000)
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Terminal"))
+        rule.onNodeWithText("Terminal").performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Saved command shortcuts"))
+        for (label in listOf("Find", "Line input", "Saved command shortcuts")) {
+            rule.onNode(hasText(label) and hasText("Hide")).assertExists()
+        }
+        capture("terminal")
+        for ((section, actions) in listOf(
+            "To-do calendar menu" to listOf("Show phone calendar events"),
+            "Published page cards" to listOf("Manage page data", "Delete page permanently"),
+            "Message delivery shortcuts" to listOf("Stop background tasks and send"),
+        )) {
+            rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(section))
+            rule.onNodeWithText(section).performClick()
+            for (label in actions) {
+                rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(label))
+                rule.onNode(hasText(label) and hasText("Hide")).assertExists()
+            }
+        }
+        capture("optional")
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Organize sidebar"))
         rule.onNodeWithText("Organize sidebar").performClick()
         rule.onNodeWithContentDescription("Hide Inbox from the sidebar and More").performClick()
         rule.onNodeWithContentDescription("Restore Inbox to its previous location").assertExists()

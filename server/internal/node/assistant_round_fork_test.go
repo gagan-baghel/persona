@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -90,11 +92,11 @@ func TestRoundForkInheritsAssistantIdentityAndStaysHidden(t *testing.T) {
 		ask := mcpRelay(t, n2, hub2)
 		n2.noteRoundFork(forkID, roundConversation)
 		n2.mu.Lock()
-		n2.procs[roundConversation] = &assistantProc{
+		n2.processes.Register(roundConversation, "", &assistantProc{
 			id:     roundConversation,
 			cmd:    &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}},
 			exited: make(chan struct{}),
-		}
+		})
 		n2.mu.Unlock()
 		reqTools := mcpTools(true, forkID)
 		reqTools["tool_set"] = roundToolSet

@@ -511,8 +511,6 @@ func (h *modelsHostRD1) NodeSessionsWhere(string, func(*proto.Session) bool) ([]
 	return nil, 0
 }
 
-func (h *modelsHostRD1) MissingCode(text string) string { return MissingCode(text) }
-
 // InRequestDeviceMemo and WithoutRequestDeviceMemo are the root's for a request relayed as these tests make one: no
 // device memo is on it (the root's serveHTTP puts none there).
 func (h *modelsHostRD1) InRequestDeviceMemo(context.Context) bool { return false }

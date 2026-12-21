@@ -83,17 +83,17 @@ class TaskNoteShotsTest {
         rule.onNodeWithText("跑全部单测").assertIsDisplayed()
         rule.onNodeWithText("后台命令 · ✓ · 2 分").assertIsDisplayed()
         rule.onNodeWithText("后台命令 · ✗ 退出码 2").assertIsDisplayed()
-        rule.onNodeWithText("跳到发起的这一步").assertDoesNotExist()
+        rule.onNodeWithText("跳转到发起此操作的步骤").assertDoesNotExist()
         shots("closed")
         rule.onNodeWithText("跑全部单测").performClick()
         rule.onNodeWithText("$ npm test -- --runInBand").assertIsDisplayed()
         shots("open")
-        rule.onNodeWithText("跳到发起的这一步").performClick()
+        rule.onNodeWithText("跳转到发起此操作的步骤").performClick()
         assertEquals(listOf("toolu_1"), jumps)
         // The failed one has no call we know of: nothing to jump to.
         rule.onNodeWithText("make lint").performClick()
         rule.onNodeWithText("$ make lint").assertIsDisplayed()
-        rule.onAllNodesWithText("跳到发起的这一步").assertCountEquals(1)
+        rule.onAllNodesWithText("跳转到发起此操作的步骤").assertCountEquals(1)
     }
 
     private var style by mutableStateOf(AppStyle.Glass)

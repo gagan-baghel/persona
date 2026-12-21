@@ -48,6 +48,7 @@ struct MeetingGuardReminderBanner: View {
 /// a hub, or with an older one. The list is read by `MeetingElsewhereReads`, on a section that is always there: an empty
 /// one in a List never appears, so it couldn't read.
 struct MeetingElsewhereSection: View {
+    var onOpenBotRecording: ((_ id: String, _ name: String) -> Void)? = nil
     @Environment(AppModel.self) private var model
     @State private var elsewhere = MeetingElsewhere.shared
     @State private var capture = RecordingCapture.shared
@@ -59,18 +60,25 @@ struct MeetingElsewhereSection: View {
         if !rows.isEmpty {
             Section {
                 ForEach(rows) { row in
-                    MeetingElsewhereRow(row: row, ending: elsewhere.ending[row.id] == .stopping) { asking = row }
+                    MeetingElsewhereRow(
+                        row: row,
+                        ending: elsewhere.ending[row.id] == .stopping,
+                        open: row.isBot ? {
+                            let name = row.name.isEmpty ? String(localized: "Meeting") : row.name
+                            onOpenBotRecording?(row.id.uuidString.lowercased(), name)
+                        } : nil
+                    ) { asking = row }
                 }
             } header: {
-                Text("Recording on Other Devices")
+                Text(MeetingElsewhere.sectionTitle(for: rows))
             }
             .accessibleConfirmationDialog(String(localized: "End the Meeting?"),
                                           isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                                           titleVisibility: .visible, hasCancel: true, presenting: asking) { row in
                 Button(String(localized: "End and Write the Minutes"), role: .destructive) { end(row) }
                 Button("Keep Going [Meeting Room]", role: .cancel) {}
-            } message: { _ in
-                Text("It stops recording on that device, and the minutes are written.")
+            } message: { row in
+                Text(MeetingElsewhere.endMessage(for: row))
             }
         }
     }
@@ -114,28 +122,13 @@ struct MeetingElsewhereReads: ViewModifier {
 struct MeetingElsewhereRow: View {
     var row: MeetingElsewhere.Row
     var ending: Bool
+    /// Opens the bot's recording page when tapped (`device == "lark"`).
+    var open: (() -> Void)? = nil
     var end: () -> Void
 
     var body: some View {
         HStack(spacing: Theme.Space.m) {
-            Circle().fill(Palette.recordingRed)
-                .scaledFrame(width: Theme.Size.dot, height: Theme.Size.dot)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(row.name.isEmpty ? String(localized: "Meeting") : row.name)
-                    .font(Theme.Font.bodyStrong)
-                    .lineLimit(1)
-                // The running time moves each second; only this line redraws.
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(detail(at: context.date))
-                        .font(Theme.Font.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            rowLabel
             if ending {
                 HStack(spacing: Theme.Space.xs) {
                     ProgressView().controlSize(.small)
@@ -154,6 +147,7 @@ struct MeetingElsewhereRow: View {
                     .foregroundStyle(Theme.danger)
                 }
                 .themedButton()
+                .buttonStyle(.borderless)
                 .fixedSize()
                 .accessibilityIdentifier("meeting-elsewhere-end")
             }
@@ -161,6 +155,37 @@ struct MeetingElsewhereRow: View {
         // Its words read together, End a button of its own (VoiceOver and the tests reach it).
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("meeting-elsewhere")
+    }
+
+    @ViewBuilder private var rowLabel: some View {
+        let summary = HStack(spacing: Theme.Space.m) {
+            Circle().fill(Palette.recordingRed)
+                .scaledFrame(width: Theme.Size.dot, height: Theme.Size.dot)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text(row.name.isEmpty ? String(localized: "Meeting") : row.name)
+                    .font(Theme.Font.bodyStrong)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                // The running time moves each second; only this line redraws.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(detail(at: context.date))
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(.rect)
+        if let open {
+            Button(action: open) { summary }
+                .buttonStyle(.plain)
+        } else {
+            summary
+        }
     }
 
     /// "Computer · 12:34": the device, and how long it has recorded when the hub said when it started.

@@ -107,14 +107,14 @@ export function AgentFilterChips({
               className="inline-flex max-w-full items-center gap-1 rounded-full bg-inset py-0.5 pr-1 pl-2 font-medium text-ink shadow-hairline"
             >
               {chip.onEdit ? (
-                /* ui-placement-ok: edits the active query chip inside projected filter strip */
+                /* edits the active query chip inside projected filter strip */
                 <button type="button" onClick={chip.onEdit} title={t("sidebar.search_sessions")} className="min-w-0 truncate text-left hover:text-accent-ink">
                   {chip.label}
                 </button>
               ) : (
                 <span className="min-w-0 truncate">{chip.label}</span>
               )}
-              {/* ui-placement-ok: removes one active filter chip */}
+              {/* removes one active filter chip */}
               <button
                 type="button"
                 aria-label={t("lib-agent-filter.remove_filter", { name: chip.label })}
@@ -125,7 +125,7 @@ export function AgentFilterChips({
               </button>
             </span>
           ))}
-          {/* ui-placement-ok: resets active filter chips */}
+          {/* resets active filter chips */}
           <button
             type="button"
             data-testid="scoped-filter-reset"
@@ -157,7 +157,7 @@ export function AgentFilterChips({
               className="min-w-0 flex-1 bg-transparent font-mono text-ink outline-none"
             />
           ) : (
-            /* ui-placement-ok: edits the search-as-code query plan */
+            /* edits the search-as-code query plan */
             <button
               type="button"
               onClick={() => setEditingPlan(true)}
@@ -167,7 +167,7 @@ export function AgentFilterChips({
               {plan.code}
             </button>
           )}
-          {/* ui-placement-ok: turns off search-as-code plan bar */}
+          {/* turns off search-as-code plan bar */}
           <button
             type="button"
             data-testid="search-as-code-off"
@@ -388,7 +388,7 @@ export const AgentChatListRow = memo(function AgentChatListRow({
       {(showPinButton || onMenu) && (
         <div className="absolute top-1.5 right-1.5 z-20 hidden items-center gap-0.5 group-hover/row:flex [@media(hover:none)]:flex">
           {showPinButton && (
-            /* ui-placement-ok: projected core/agents.row-pin quick action */
+            /* projected core/agents.row-pin quick action */
             <button
               type="button"
               data-testid="agent-row-pin-button"
@@ -408,7 +408,7 @@ export const AgentChatListRow = memo(function AgentChatListRow({
             </button>
           )}
           {onMenu && (
-            /* ui-placement-ok: host-protected row overflow trigger */
+            /* host-protected row overflow trigger */
             <button
               type="button"
               aria-label={t("sidebar.agent_actions")}

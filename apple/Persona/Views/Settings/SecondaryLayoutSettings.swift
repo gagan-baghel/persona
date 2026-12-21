@@ -55,7 +55,23 @@ struct SecondaryLayoutPageView: View {
     }
 }
 
-private struct SecondaryLayoutRegionView: View {
+enum DirectionBadgeSettingsState {
+    static func unavailableReason(orthogonalPinsAvailable: Bool) -> String? {
+        orthogonalPinsAvailable
+            ? nil
+            : String(localized: "Update the Persona server to mix directions into Pinned and Recent chats. Until then, directions stay in their own section and this badge is unavailable. [Direction Badge Settings]")
+    }
+
+    @MainActor
+    static func showsBadge(reader: UIPlacementReader?, defaultVisibility: UIPlacementVisibility) -> Bool {
+        let editor = reader?.editor(for: SidebarConversationPlacement.directionBadge.id,
+                                    in: SidebarConversationPlacement.region.id)
+        let visibility = editor?.hasOverride == true ? (editor?.visibility ?? defaultVisibility) : defaultVisibility
+        return visibility == .pinned
+    }
+}
+
+struct SecondaryLayoutRegionView: View {
     @Environment(AppModel.self) private var model
     let region: SecondaryPlacementRegion
 
@@ -63,17 +79,34 @@ private struct SecondaryLayoutRegionView: View {
         let reader = model.hub?.uiPlacementEditor
         let editor = reader?.editor(in: region.id)
         let scope = HubLink.placementScope
+        let orthogonalPinsAvailable = model.conversationPinsOrthogonal
         SettingsForm {
             Section("Visibility [Interface Layout]") {
                 LayoutPlacementStatus(editor: editor, id: "interface-layout-status")
                 ForEach(region.rows, id: \.id) { row in
+                    let isDirectionBadge = row.id == SidebarConversationPlacement.directionBadge.id
+                    let prerequisiteReason = isDirectionBadge
+                        ? DirectionBadgeSettingsState.unavailableReason(orthogonalPinsAvailable: orthogonalPinsAvailable)
+                        : nil
                     LayoutPlacementRow(title: String(localized: row.title), id: row.id, reader: reader,
                                        defaultVisibility: row.defaultVisibility(on: scope), region: region.id,
-                                       showsNativeDefault: true,
+                                       showsDeviceChoice: region == .sidebarConversations, fixedPosition: region == .sidebarConversations,
+                                       showsNativeDefault: region != .sidebarConversations,
+                                       unavailableReason: prerequisiteReason,
                                        isCurrent: { model.hub?.uiPlacementEditor === reader })
+                    if isDirectionBadge {
+                        DirectionBadgeSettingsPreview(
+                            showsBadge: DirectionBadgeSettingsState.showsBadge(
+                                reader: reader,
+                                defaultVisibility: row.defaultVisibility(on: scope)
+                            ),
+                            available: orthogonalPinsAvailable
+                        )
+                    }
                 }
             }
-            LayoutRegionActions(reader: reader, region: region.id, title: region.title)
+            LayoutRegionActions(reader: reader, region: region.id, title: region.title,
+                                disabled: region == .sidebarConversations && !orthogonalPinsAvailable)
         }
         .themedGroupedPage()
         .detailTitle(String(localized: region.title))
@@ -84,6 +117,7 @@ private struct SecondaryLayoutRegionView: View {
 private extension SecondaryPlacementRegion {
     var title: LocalizedStringResource {
         switch self {
+        case .sidebarConversations: "Conversation Rows"
         case .inboxList: "List Controls"
         case .inboxDetail: "Item Actions"
         case .taskBoard: "Board Controls"
@@ -102,6 +136,7 @@ private extension SecondaryPlacementRegion {
 
     var rows: [LayoutAction] {
         switch self {
+        case .sidebarConversations: [LayoutAction(action: SidebarConversationPlacement.directionBadge, title: "Direction Badge")]
         case .inboxList: InboxListPlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }
         case .inboxDetail: InboxDetailPlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }
         case .taskBoard: TaskBoardPlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }

@@ -107,8 +107,9 @@ describe("Markdown's code before and after the highlighter", () => {
         disconnect = () => (this.o.off = true);
       },
     );
+    const nearObserver = () => observers.find((x) => x.margin === "100% 0px")!;
     const report = (el: Element, near: boolean) => {
-      const o = observers.find((x) => x.seen.has(el))!;
+      const o = observers.find((x) => x.margin === "100% 0px" && x.seen.has(el))!;
       o.cb([{ target: el, isIntersecting: near } as IntersectionObserverEntry], {} as IntersectionObserver);
     };
     let frames: FrameRequestCallback[] = [];
@@ -143,9 +144,10 @@ describe("Markdown's code before and after the highlighter", () => {
     const pres = [...host.querySelectorAll("pre")];
     [0, 2000, 4000].forEach((y, i) => top.set(pres[i], y)); // the first near, the others two screens and more away
     act(frame);
-    expect(observers).toHaveLength(1); // one for the scroller
-    expect(observers[0]).toMatchObject({ root: host, margin: "100% 0px" });
-    expect(observers[0].seen.size).toBe(3);
+    expect(observers).toHaveLength(2); // near and visible, for the scroller
+    expect(nearObserver()).toMatchObject({ root: host, margin: "100% 0px" });
+    expect(observers.find((x) => x.margin === "0px")).toMatchObject({ root: host });
+    expect(nearObserver().seen.size).toBe(3);
     act(() => pres.forEach((pre, i) => report(pre, i === 0)));
     expect(host.querySelector("[class*=hljs-]")).toBeNull();
     commits.fill(0);
@@ -167,14 +169,14 @@ describe("Markdown's code before and after the highlighter", () => {
     act(() => report(pres[1], true));
     expect(pres[1].querySelector(".hljs-keyword")!.textContent).toBe("let");
     expect(commits).toEqual([1, 1, 0, 0]);
-    expect(observers[0].seen).toEqual(new Set([pres[2]]));
+    expect(nearObserver().seen).toEqual(new Set([pres[2]]));
     // a block mounted with the grammars in and near shows colored in its first frame, without waiting on the observer
     draw("```ts\nconst d = 4\n```");
     const added = host.querySelectorAll("pre")[3];
     top.set(added, 100);
     act(frame);
     expect(added.querySelector(".hljs-keyword")).not.toBeNull();
-    expect(observers[0].seen.has(added)).toBe(false);
+    expect(nearObserver().seen.has(added)).toBe(false);
     // what it draws is what rehype-highlight drew
     const lit = added.closest(".prose-j")!.innerHTML;
     codeHighlight.inBlock = false;
@@ -185,18 +187,18 @@ describe("Markdown's code before and after the highlighter", () => {
     } finally {
       codeHighlight.inBlock = true;
     }
-    expect(observers[0].off).toBe(true); // the far block went: nothing left to watch
+    expect(nearObserver().off).toBe(true); // the far block went: nothing left to watch
   });
 
   it("finds a block's scroller by its mark and reads no block the chat scrolls in an exchange far off screen (#2905)", async () => {
     await act(async () => void (await loadHighlight()));
-    const observers: { root: Element | null; seen: Set<Element> }[] = [];
+    const observers: { root: Element | null; margin?: string; seen: Set<Element> }[] = [];
     vi.stubGlobal(
       "IntersectionObserver",
       class {
         o: (typeof observers)[number];
         constructor(_cb: IntersectionObserverCallback, opts: IntersectionObserverInit) {
-          this.o = { root: (opts.root as Element) ?? null, seen: new Set() };
+          this.o = { root: (opts.root as Element) ?? null, margin: opts.rootMargin, seen: new Set() };
           observers.push(this.o);
         }
         observe = (el: Element) => this.o.seen.add(el);
@@ -262,7 +264,7 @@ describe("Markdown's code before and after the highlighter", () => {
     expect(read).not.toContain(pres[1]); // its exchange's box said it is far
     expect(styles).not.toHaveBeenCalled(); // the marks, not the styles of every box up the page
     // the far block waits on the chat, the other on its own box
-    expect(observers.map((o) => [o.root, [...o.seen]])).toEqual([
+    expect(observers.filter((o) => o.margin === "100% 0px").map((o) => [o.root, [...o.seen]])).toEqual([
       [chat, [pres[1]]],
       [box, [pres[2]]],
     ]);
@@ -274,8 +276,8 @@ describe("Markdown's code before and after the highlighter", () => {
     vi.stubGlobal(
       "IntersectionObserver",
       class {
-        constructor(cb: IntersectionObserverCallback) {
-          report = cb;
+        constructor(cb: IntersectionObserverCallback, opts: IntersectionObserverInit) {
+          if (opts?.rootMargin === "100% 0px") report = cb;
         }
         observe = () => {};
         unobserve = () => {};

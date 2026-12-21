@@ -1,12 +1,6 @@
 package extmgr
 
-// Route parity for the official imessage package's reader bridge (#16271, slice T16271-6). The tests reuse the
-// T16271-4 official-package fixture (imessage_provider_fixture_test.go), T16271-5's staged-row helper and
-// imessage_test.go's imessageNode fake Mac, and drive the real /api/v1/imessage routes through h.routes(). With the
-// approved row installed and the Mac "mac" picked, imessageSurface selects providerReader, which asks the fake Mac
-// with the same scoped reads the built-in module Remote uses; the module-Remote halves run only in a build that
-// includes the iMessage module (needsIMessageModule skips them under persona_without_imessage / persona_core_only),
-// while every provider case runs on every build tag.
+// Drive both installations through the owner routes against the same synthetic Mac.
 
 import (
 	"context"
@@ -19,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/sdk/go/ext"
+	standard "github.com/nwverse/persona/server/extensions/imessage"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
@@ -224,7 +220,7 @@ func imessageProviderRouteHub(t *testing.T, answer func(string, json.RawMessage)
 	return h, m
 }
 
-// imessageBuiltinRouteHub builds the module-Remote route hub with the same canned answer and the built-in imessage
+// imessageBuiltinRouteHub builds the built-in route hub with the same canned answer and the built-in imessage
 // row configured with machines ["mac"] and enabled, as builtinIMessageConnectorHub does. It skips on a build
 // without the iMessage module.
 func imessageBuiltinRouteHub(t *testing.T, answer func(string, json.RawMessage) (any, error)) *Manager {
@@ -262,9 +258,7 @@ func setFakeMacOffline(m *Machine) func() {
 	}
 }
 
-// (a) GET /api/v1/imessage answers the same Detail JSON for the approved package bridge and the built-in module
-// Remote for every canned Mac answer; the zh-Hans explanations are byte-equal to the Remote's, and en/ja render the
-// new catalog strings.
+// Both installations keep the original owner status and error explanations.
 func TestIMessageProviderRoutesStatusParity(t *testing.T) {
 	scenarios := []struct {
 		name    string
@@ -294,7 +288,7 @@ func TestIMessageProviderRoutesStatusParity(t *testing.T) {
 				t.Fatalf("provider status = %v, want %q (body %s)", outP["status"], tc.status, imessageJSON(t, outP))
 			}
 
-			// Built-in module Remote half, only when the module is in this build.
+			// Compare the embedded program when it is available.
 			hm := imessageBuiltinRouteHub(t, tc.answer)
 			if tc.offline {
 				// The built-in hub's fake Mac is the one imessageNode added under the same id; find it.
@@ -308,32 +302,30 @@ func TestIMessageProviderRoutesStatusParity(t *testing.T) {
 				t.Fatalf("builtin GET /imessage: %d %v", codeM, outM)
 			}
 			if !reflect.DeepEqual(outP, outM) {
-				t.Errorf("Detail JSON differs between provider bridge and module Remote:\nprovider: %s\nbuiltin: %s",
+				t.Errorf("Detail JSON differs between provider bridge and built-in connector:\nprovider: %s\nbuiltin: %s",
 					imessageJSON(t, outP), imessageJSON(t, outM))
 			}
 		})
 	}
 
-	// The explanation mapping itself: the four mappings the built-in Remote also has are zh-Hans byte-equal to its
-	// hard-coded Chinese; every new key renders the catalog text in en and ja. reader_starting is a new bridge-only
-	// key (the module Remote has no ErrReaderNotRunning mapping and falls back to its read_failed sentence).
+	// Compare the four original explanations with the real standard program.
 	t.Run("explain_languages", func(t *testing.T) {
-		remote := newTestIMessage(t, imessagewire.Config{Machine: "mac"}, "示例 Mac", nil)
 		p := &providerReader{name: "示例 Mac"}
+		remote := standard.NewRemote("mac", p.name, nil)
 		parityCases := []struct {
-			err error
-			key string
+			err       error
+			key, code string
 		}{
-			{imessagewire.ErrOffline, "hub-imessage.offline"},
-			{imessagewire.ErrNodeTooOld, "hub-imessage.node_too_old"},
-			{imessagewire.ErrNoPermission, "hub-imessage.no_permission"},
-			{imessagewire.ErrNoChat, "hub-imessage.no_chat"},
+			{imessagewire.ErrOffline, "hub-imessage.offline", "offline"},
+			{imessagewire.ErrNodeTooOld, "hub-imessage.node_too_old", "node_too_old"},
+			{imessagewire.ErrNoPermission, "hub-imessage.no_permission", "no_permission"},
+			{imessagewire.ErrNoChat, "hub-imessage.no_chat", "no_chat"},
 		}
 		for _, tc := range parityCases {
-			if got, want := p.Explain(tc.err, i18n.ZhHans), remote.Explain(tc.err); got != want {
-				t.Errorf("zh-Hans %s byte parity:\n bridge=%q\n remote=%q", tc.key, got, want)
+			if got, want := p.Explain(tc.err, i18n.ZhHans), remote.Explain(&ext.Error{Code: tc.code}); got != want {
+				t.Errorf("owner explanation %q differs from program %q", got, want)
 			}
-			for _, lang := range []i18n.Lang{i18n.En, i18n.Ja} {
+			for _, lang := range []i18n.Lang{i18n.ZhHans, i18n.En, i18n.Ja} {
 				want := i18n.T(lang, tc.key, i18n.Args{"name": "示例 Mac", "error": tc.err.Error()})
 				if got := p.Explain(tc.err, lang); got != want {
 					t.Errorf("%s %s = %q, want catalog %q", lang, tc.key, got, want)
@@ -362,11 +354,6 @@ func TestIMessageProviderRoutesStatusParity(t *testing.T) {
 			if got := notMac.Detail(context.Background(), lang).Error; got != want {
 				t.Errorf("%s not_a_mac Detail = %q, want %q", lang, got, want)
 			}
-		}
-		// The initial checking text is the same Chinese the module Remote starts with.
-		if got, want := remote.Detail(context.Background()).Error,
-			i18n.T(i18n.ZhHans, "hub-imessage.checking", i18n.Args{"name": "示例 Mac"}); got != want {
-			t.Errorf("initial checking text = %q, want %q", got, want)
 		}
 	})
 }

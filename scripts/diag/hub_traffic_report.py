@@ -10,6 +10,8 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -61,7 +63,7 @@ def rows(stream, since, until):
             if not re.fullmatch(r"[a-z_]{1,48}", row["event"]) or not re.fullmatch(r"[a-z_-]{1,48}", row["action"]):
                 continue
             row["tagged"] = all(key in row for key in ("source", "platform_basis", "source_basis"))
-            if row.get("platform") not in ("ios", "android", "web", "watchos", "macos", "visionos", "unknown"):
+            if row.get("platform") not in ("ios", "android", "harmony", "web", "watchos", "macos", "visionos", "unknown"):
                 row["platform"] = "unknown"
             if row.get("source") not in ("app", "widget", "liveactivity", "diagnostic", "unknown"):
                 row["source"] = "unknown"
@@ -106,6 +108,33 @@ def aggregate(records, identity=None):
         if target is not None and row.get("identity") == identity:
             target.add(row)
     return all_clients, target
+
+
+def aggregate_journal(command, since, until, identity, timeout=120):
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        # A wait timeout alone cannot interrupt a read stalled halfway through a line.
+        expired = False
+
+        def expire():
+            nonlocal expired
+            expired = True
+            process.kill()
+
+        timer = threading.Timer(timeout, expire)
+        timer.start()
+        try:
+            totals = aggregate(rows(process.stdout, since, until), identity)
+            status = process.wait()
+        finally:
+            timer.cancel()
+            timer.join()
+            if process.poll() is None:
+                process.kill()
+        if expired:
+            raise subprocess.TimeoutExpired(command, timeout)
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+        return totals
 
 
 def connection_report(sessions, since, until, identity=None):
@@ -201,8 +230,10 @@ def main():
         if not unit:
             raise RuntimeError("no active hub unit; provide --unit")
         # Allow the final minute to flush; the payload bucket timestamp clips the window.
-        text = subprocess.check_output(["journalctl", "--user", "-u", unit, "--since", since.strftime("%Y-%m-%d %H:%M:%S UTC"), "--until", (until+dt.timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S UTC"), "--grep", "traffic minute=", "-o", "json", "--no-pager"], text=True, timeout=120)
-        all_clients, target = aggregate(rows(text.splitlines(), since, until), identity)
+        command = ["journalctl", "--user", "-u", unit, "--since", since.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                   "--until", (until + dt.timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                   "--grep", "traffic minute=", "-o", "json", "--no-pager"]
+        all_clients, target = aggregate_journal(command, since, until, identity)
     sessions = read_connections(args, since, until)
     report = {"window_start": iso(since), "window_end": iso(until), "window_seconds": (until-since).total_seconds(),
               "full_day": until-since == dt.timedelta(days=1), "all_clients": all_clients.report(),
@@ -211,9 +242,13 @@ def main():
     if target is not None:
         report["target"] = target.report()
         report["target_connections"] = connection_report(sessions, since, until, identity)
-    with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
-        json.dump(report, output, indent=2)
-        output.write("\n")
+    with tempfile.TemporaryDirectory(prefix=".traffic-report-", dir=Path(args.output).parent) as directory:
+        pending = Path(directory) / "report.json"
+        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+        # Publish only after close succeeds. A concurrent publisher keeps its file.
+        os.link(pending, args.output)
     print("VERDICT: PASS read-only traffic report; full_day=%s; bucket_rows=%d" % (report["full_day"], all_clients.rows))
 
 

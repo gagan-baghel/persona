@@ -74,10 +74,16 @@ func TestDeliveryClaimsSurviveRestartAndOffsetChange(t *testing.T) {
 		runner := newRunner(host)
 		runner.Start(ctx, modapi.BriefTaskInfo{ID: trigger.RefID, Facts: true}, time.Now())
 		runner.Sent(trigger)
-		card, claimed := runner.Claim(trigger.SessionID, "⏰ Brief", "turn", false)
-		push := runner.Push(trigger.SessionID, "en", true)
-		if duplicate := index == 1; claimed != duplicate || (card == nil) != duplicate || (push == "") != duplicate {
+		card, mirrorKey, claimed := runner.ClaimMirror(trigger.SessionID, "⏰ Brief", "turn", false)
+		push, pushKey, suppress := runner.ClaimPush(trigger.SessionID, "en", true)
+		if duplicate := index == 1; claimed != duplicate || suppress != duplicate || (card == nil) != duplicate || (push == "") != duplicate {
 			t.Fatalf("occurrence %d: card=%t claimed=%t push=%q", index, card != nil, claimed, push)
+		}
+		if index == 0 {
+			id := FallbackID(trigger.RefID, due)
+			if mirrorKey != "sent:mirror:"+id || pushKey != "sent:push:"+id {
+				t.Fatalf("receipt keys changed: %q %q", mirrorKey, pushKey)
+			}
 		}
 	}
 	if host.delivery.listed != 3 || len(host.feed.items) != 3 {
@@ -99,5 +105,17 @@ func TestLateFailureCannotDeliverNextBriefing(t *testing.T) {
 	runner.Fallback(t.Context(), old, task, modapi.BriefDevice{})
 	if len(host.delivery.fallbacks) != 0 || len(host.schedule.claimed) != 0 {
 		t.Fatal("late watcher consumed a different occurrence's facts")
+	}
+}
+
+func TestUnboundSnapshotCannotAuthorizeDelivery(t *testing.T) {
+	host := newFakeHost(t)
+	runner := newRunner(host)
+	runner.SetSessionRun("chat", &modapi.BriefRun{Facts: &modapi.BriefSnapshot{At: time.Now()}})
+	if card, claimed := runner.Claim("chat", "⏰ Morning", "turn", false); card != nil || !claimed {
+		t.Fatal("unbound facts authorized a mirror")
+	}
+	if text, _, blocked := runner.ClaimPush("chat", "en", true); !blocked || text != "" || host.delivery.listed != 0 || len(host.schedule.claimed) != 0 {
+		t.Fatal("unbound facts were listed or consumed a receipt")
 	}
 }

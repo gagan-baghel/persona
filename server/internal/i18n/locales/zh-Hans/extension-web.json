@@ -1,4 +1,5 @@
 {
+  "page_limit": "网页 {path} 过大或包含的文件过多。",
   "cross_bundle": "网页文件 {path} 引用了页面文件夹之外的路径。",
   "external_url": "网页文件 {path} 引用了外部资源。请改用本页面中的文件。",
   "unsupported_asset": "网页文件 {path} 的内容不受支持或不安全。",

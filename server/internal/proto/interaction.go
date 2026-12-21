@@ -127,7 +127,11 @@ const QuestionOptionDefer = "defer"
 type QuestionOption struct {
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
-	Action      string `json:"action,omitempty"` // Optional triage intent; empty means a normal answer.
+	// GrantsExecute marks an explicit owner choice that unlocks a read-only task's writable continuation.
+	// It is honored only for a real owner answer on a task-bound ask_user card that carries no spending,
+	// outward-write or irreversible action; ordinary options never grant authority.
+	GrantsExecute bool   `json:"grants_execute,omitempty"`
+	Action        string `json:"action,omitempty"` // Optional triage intent; empty means a normal answer.
 	// Preview is what the option would look like (a mockup, a snippet, a config), as the asker drew it: Claude Code's
 	// AskUserQuestion `preview`, which T3 Code passes on too. Plain text the clients show whole, in monospace, under the
 	// option; absent when the asker gave none.
@@ -285,10 +289,21 @@ type Interaction struct {
 	// card can show the target, mentions and full body up front. It is display-only and grants nothing; runtime-
 	// supplied values are discarded.
 	MessagePreview *ApprovalMessagePreview `json:"message_preview,omitempty"`
+	// LoopPathsVerified confirms the executing node checked fixed loop operands.
+	LoopPathsVerified bool `json:"loop_paths_verified,omitempty"`
+	// WorkspaceWriteVerified is set only by the executing node for a native
+	// permission request in a writable mode. Older nodes leave it false.
+	WorkspaceWriteVerified bool `json:"workspace_write_verified,omitempty"`
+	// ReadPathsVerified is set only by the executing node when every path a Bash
+	// inspection names stays in its workspace once links resolve. Older nodes leave it false.
+	ReadPathsVerified bool `json:"read_paths_verified,omitempty"`
 	// ReadOnlyCommand is the manager's proof that the shell command a permission card asks to run only reads
 	// (shellread): clients title it as an inspection and allow it in one step. Only the manager sets it, on a node's
 	// or Codex's permission card; values from nodes, runtimes and extensions are discarded.
 	ReadOnlyCommand bool `json:"read_only_command,omitempty"`
+	// ReadPathsUnconfirmed tells the person a card asks that the session level would have allowed this read-only
+	// command, but its computer did not confirm every path it reads is in its workspace. Only the manager sets it.
+	ReadPathsUnconfirmed bool `json:"read_paths_unconfirmed,omitempty"`
 	// PlanThen is the permission mode recorded at a plan-mode start to use after approval; empty on legacy cards.
 	PlanThen string `json:"plan_then,omitempty"`
 	// EditableText is the outgoing body text an eligible Lark send/reply approval card (Claude Code Bash PreToolUse,
@@ -323,7 +338,7 @@ type Interaction struct {
 	MCPServerName   string       `json:"mcp_server_name,omitempty"`
 	MCPConfigSource string       `json:"mcp_config_source,omitempty"`
 	Elicitation     *Elicitation `json:"elicitation,omitempty"`
-	// CanCancel is advertised only by runtimes supporting question-only cancellation.
+	// CanCancel is advertised when Persona or the runtime can close the question on its own.
 	CanCancel bool `json:"can_cancel,omitempty"`
 	// CanClarify advertises an assistant-owned prepared approval whose owner may ask a question without resolving it.
 	// Only the authoritative creation path sets it; older clients ignore it and keep their existing Allow/Deny behavior.

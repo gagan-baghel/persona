@@ -2,6 +2,7 @@
   "ModelSwitchSources": [
     {
       "balanced": true,
+      "background_opt_in": true,
       "sources": [
         {
           "provider": "launcher.claude",
@@ -42,6 +43,7 @@
       "provider": "launcher.claude",
       "model": "claude-default",
       "effort": "high",
+      "include_background": true,
       "include_overrides": true,
       "include_tiers": true,
       "tiers_mode": "keep_balanced",
@@ -97,7 +99,7 @@
         }
       ],
       "skipped": [
-        {"kind": "default", "id": "kb", "name": "Lightweight background processing default", "code": "already_matches", "reason": "Already on this model."},
+        {"kind": "default", "id": "kb", "name": "Lightweight background processing default", "code": "background_kept", "reason": "Kept unchanged by default: frequent background processing calls can trigger rate limits or risk controls on sign-in subscription launchers. Turn on \"Also switch background processing models\" to include it."},
         {"kind": "preset", "id": "economy", "name": "economy", "code": "balanced_kept", "reason": "A balanced preset is kept as it is."},
         {"kind": "conversation", "id": "session-2", "name": "Release notes", "code": "keeps_its_agent", "reason": "Runs another kind of agent and keeps it."}
       ],

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -536,4 +536,214 @@ test('background ownership tolerates export skew without holding the foreground 
   await call('rename', session, { title: 'Background task ended' })
   await until('the remaining stale task stays outside the display', () =>
     rowOf(session)?.title === 'Background task ended' && !rowOf(session)?.background?.length, SLOW)
+})
+
+const INSPECT_FAKE_ACP_SOURCE = `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createInterface } from 'node:readline'
+
+if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
+
+const dir = process.argv[2]
+const logFile = process.argv[process.argv.indexOf('--log-file') + 1]
+const callsFile = dir + '/calls.jsonl'
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+const loaded = new Set()
+
+const server = createServer(async (req, res) => {
+  const method = req.method === 'POST' && req.url.split('/').at(-1)
+  if (method !== 'GetCascadeTrajectorySteps' && method !== 'GetCascadeTrajectory') {
+    res.writeHead(404).end(JSON.stringify({ message: 'Unknown method' }))
+    return
+  }
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const params = JSON.parse(Buffer.concat(chunks).toString())
+  appendFileSync(callsFile, JSON.stringify({ worker: process.pid, method, params }) + '\\n')
+  const state = JSON.parse(readFileSync(dir + '/native.json', 'utf8'))
+  const entry = state[params.cascadeId]
+  if (method === 'GetCascadeTrajectorySteps') {
+    if (entry?.stepsRequireLoad && !loaded.has(params.cascadeId)) {
+      res.writeHead(404).end(JSON.stringify({ code: 'not_found', message: 'trajectory not found' }))
+      return
+    }
+    const offset = params.stepOffset ?? 0
+    res.end(JSON.stringify({ steps: (entry?.steps || []).slice(offset, offset + 8) }))
+    return
+  }
+  if (entry?.holdTrajectory) {
+    writeFileSync(dir + '/trajectory-held', '')
+    while (!existsSync(dir + '/release-trajectory')) {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+  }
+  res.end(JSON.stringify({
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    trajectory: { cascadeId: params.cascadeId, steps: entry?.steps || [] },
+  }))
+})
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+writeFileSync(logFile, 'Language server listening on random port at ' + server.address().port + ' for HTTP\\n')
+
+const rl = createInterface({ input: process.stdin })
+rl.on('line', (line) => {
+  const req = JSON.parse(line)
+  appendFileSync(callsFile, JSON.stringify({ worker: process.pid, ...req }) + '\\n')
+  if (req.id === undefined) return
+  if (req.method === 'initialize') {
+    send({ id: req.id, result: { protocolVersion: 1, agentInfo: { version: '1.6.0' } } })
+    return
+  }
+  if (req.method === 'session/resume' && req.params?.sessionId) {
+    loaded.add(req.params.sessionId)
+  }
+  send({ id: req.id, result: {} })
+})
+rl.on('close', () => server.close(() => process.exit(0)))
+`
+
+test('read-only ACP trajectory and tail inspection preserve agy_pane_background and keep agy_acp_active false until genuine takeover', { timeout: 20_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-readonly-inspect-'))
+  const agyDir = join(home, 'config')
+  mkdirSync(agyDir, { recursive: true })
+  const callsFile = join(home, 'calls.jsonl')
+  writeFileSync(callsFile, '')
+  const fakeScript = join(home, 'fake-acp.mjs')
+  writeFileSync(fakeScript, INSPECT_FAKE_ACP_SOURCE)
+
+  const cutRawId = '55555555-6666-4777-8888-999999999999'
+  const cutSid = `agy-${cutRawId}`
+  const errRawId = '66666666-7777-4888-8999-aaaaaaaaaaaa'
+  const errSid = `agy-${errRawId}`
+  const startedAt = new Date(Date.now() - 120_000).toISOString()
+  const oldMtime = new Date(Date.now() - 120_000)
+
+  const seedPaneConversation = (rawId, stepCount) => {
+    const steps = [
+      { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: startedAt, content: 'Start server' },
+      ...runningTaskSteps(rawId, [{ num: 1, startedAt, description: 'External terminal background shell' }], 1),
+    ]
+    writeTranscriptSteps(agyDir, rawId, steps)
+    const transcriptFile = join(agyDir, 'brain', rawId, '.system_generated', 'logs', 'transcript.jsonl')
+    utimesSync(transcriptFile, oldMtime, oldMtime)
+    upsertSummary(agyDir, rawId, home, { status: 'CASCADE_RUN_STATUS_IDLE', killed: 0, stepCount })
+    return steps
+  }
+
+  // cutRawId triggers maybeReconcileNativeCut because summary step_count (1) lags max step_index (2).
+  const cutSteps = seedPaneConversation(cutRawId, 1)
+  // errRawId triggers readNativeError because summary step_count (4) exceeds exported steps (0..2).
+  const errSteps = seedPaneConversation(errRawId, 4)
+
+  const toNativeStep = (step) => ({
+    type: `CORTEX_STEP_TYPE_${step.type}`,
+    status: step.status === 'RUNNING' ? 'CORTEX_STEP_STATUS_RUNNING' : 'CORTEX_STEP_STATUS_DONE',
+    metadata: {
+      source: step.type === 'USER_INPUT' ? 'CORTEX_STEP_SOURCE_USER_EXPLICIT' : 'MODEL',
+      createdAt: step.created_at,
+    },
+    ...(step.type === 'USER_INPUT' ? { userInput: { items: [{ text: step.content }] } } : {}),
+  })
+
+  writeFileSync(join(home, 'native.json'), JSON.stringify({
+    [cutRawId]: {
+      holdTrajectory: true,
+      steps: cutSteps.map(toNativeStep),
+    },
+    [errRawId]: {
+      stepsRequireLoad: true,
+      steps: [
+        ...errSteps.map(toNativeStep),
+        {
+          type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          metadata: { createdAt: startedAt },
+          errorMessage: { error: { userErrorMessage: 'Rate limit exceeded' } },
+        },
+      ],
+    },
+  }))
+
+  const node = await startFakeNode(t, { features: ['assistant_pids'] })
+  const runtime = createAgyRuntime({
+    home,
+    agyDir,
+    agyBin: process.execPath,
+    agyArgs: [fakeScript, home],
+    personadBin: '/missing',
+    socketPath: node.path,
+    sharedAcpIdleMs: 5_000,
+    promptInactivityMs: 0,
+    log: () => {},
+  })
+  t.after(async () => {
+    await runtime.stop()
+    rmSync(home, { recursive: true, force: true })
+  })
+  await runtime.start()
+  await node.ready
+
+  const rowOf = (sid) => node.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === sid)
+  const calls = () => readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+  const refreshRow = async (sid, title) => {
+    const before = node.all('runtime.sessions').length
+    await node.peer.call('session.rename', { session_id: sid, title })
+    return until(`row ${sid} updated to ${title}`, () => {
+      const row = rowOf(sid)
+      return node.all('runtime.sessions').length > before && row?.title === title ? row : null
+    }, SLOW)
+  }
+
+  // Baseline before any read-only inspection.
+  const initialCut = await until('cut session listed', () => rowOf(cutSid), SLOW)
+  assert.deepEqual(initialCut.agy_pane_background?.map((task) => task.id), [`${cutRawId}/task-1`])
+  assert.equal(initialCut.agy_acp_active, false)
+
+  // Trigger maybeReconcileNativeCut via session.items while GetCascadeTrajectory is held in flight.
+  const itemsFlight = node.peer.call('session.items', { session_id: cutSid })
+  await until('read-only cut probe loaded and held in GetCascadeTrajectory', () => existsSync(join(home, 'trajectory-held')), SLOW)
+  const sharedPid = calls().find((c) => c.method === 'session/resume' && c.params?.sessionId === cutRawId)?.worker
+  assert.ok(sharedPid, 'expected session/resume during read-only trajectory inspection')
+  assert.equal(isAlive(sharedPid), true)
+
+  // While the read-only trajectory probe is in flight, agy_pane_background must remain populated and agy_acp_active false.
+  const duringCut = await refreshRow(cutSid, 'During read-only cut probe')
+  assert.equal(duringCut.background, undefined)
+  assert.deepEqual(duringCut.agy_pane_background?.map((task) => task.id), [`${cutRawId}/task-1`])
+  assert.equal(duringCut.agy_acp_active, false)
+
+  // Release GetCascadeTrajectory and verify the pane task survives after inspection while sharedAcp stays alive.
+  writeFileSync(join(home, 'release-trajectory'), '')
+  await itemsFlight
+  const afterCut = await refreshRow(cutSid, 'After read-only cut probe')
+  assert.equal(isAlive(sharedPid), true, 'sharedAcp should still be alive within sharedAcpIdleMs')
+  assert.equal(afterCut.background, undefined)
+  assert.deepEqual(afterCut.agy_pane_background?.map((task) => task.id), [`${cutRawId}/task-1`])
+  assert.equal(afterCut.agy_acp_active, false)
+
+  // Trigger readNativeError reload (404 -> session/resume -> GetCascadeTrajectorySteps) on errSid.
+  const errPage = await node.peer.call('session.items', { session_id: errSid })
+  assert.ok(errPage.items.some((item) => item.text?.includes('Rate limit exceeded')))
+  assert.equal(calls().filter((c) => c.method === 'session/resume' && c.params?.sessionId === errRawId).length, 1)
+  const afterErr = await refreshRow(errSid, 'After read-only tail error probe')
+  assert.equal(isAlive(sharedPid), true)
+  assert.equal(afterErr.background, undefined)
+  assert.deepEqual(afterErr.agy_pane_background?.map((task) => task.id), [`${errRawId}/task-1`])
+  assert.equal(afterErr.agy_acp_active, false)
+
+  // Genuine ownership claim (session.modes) must resume the session for real, set agy_acp_active true,
+  // and suppress stale pre-takeover tasks from agy_pane_background (#17138).
+  const cutResumesBefore = calls().filter((c) => c.method === 'session/resume' && c.params?.sessionId === cutRawId).length
+  await node.peer.call('session.modes', { session_id: cutSid, model: 'test-model' })
+  assert.equal(
+    calls().filter((c) => c.method === 'session/resume' && c.params?.sessionId === cutRawId).length,
+    cutResumesBefore + 1,
+    'genuine session.modes after read-only inspection must re-resume to claim ownership',
+  )
+  const ownedRow = await refreshRow(cutSid, 'After genuine modes takeover')
+  assert.equal(ownedRow.background, undefined)
+  assert.equal(ownedRow.agy_pane_background, undefined)
+  assert.equal(ownedRow.agy_acp_active, true)
 })

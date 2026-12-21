@@ -77,6 +77,7 @@ internal data class AgentsPageState(
     /** The tap this page was built from. A throttled page from before the tap carries an older one (#9600). */
     val tapEpoch: Int = 0,
     val hiddenSessions: Set<SessionKey> = emptySet(),
+    val includeHidden: Boolean = false,
 )
 
 /**
@@ -153,7 +154,16 @@ internal class AgentsViewModel(
     private val messageIds = mutableMapOf<String, String>()
     private var changing = false
     private val settings = MutableStateFlow(AgentListSettings())
+    private val includeHidden = MutableStateFlow(false)
     private val seenVisit = MutableStateFlow(SeenVisit())
+
+    /** Temporarily includes or excludes directory-hidden sessions in this Agents list (#26541). */
+    fun toggleIncludeHidden() = setIncludeHidden(!includeHidden.value)
+
+    fun setIncludeHidden(include: Boolean) {
+        includeHidden.value = include
+        tapWake.update { it + 1 }
+    }
     private val workspaceCatalog = AgentsWorkspaceCatalog()
     private val workspaceRefresh = MutableStateFlow(0)
 
@@ -315,18 +325,53 @@ internal class AgentsViewModel(
         launch { preferences.watchDisplaySettings(workspaceRefresh) }
         preferences.snapshots(pairingScope).collect { send(it) }
     }.shareIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
+    /** Hub-ranked archived Agent search hits (`include_archived=1`) for non-blank queries in the Agents search box. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val archivedSearchHits: StateFlow<List<Session>> = combine(
+        settings.map { Triple(it.query.trim(), it.machineFilter, it.quick) }.distinctUntilChanged(),
+        groupFilter,
+        assistant,
+        listPreferences.map { it.hiddenBotmuxHubs }.distinctUntilChanged(),
+    ) { (query, machine, quick), group, currentAssistant, hiddenBotmuxHubs ->
+        ArchivedSearchInput(query, machine, quick, group, currentAssistant, hiddenBotmuxHubs)
+    }.flatMapLatest { input ->
+        if (input.query.isEmpty() || input.quick != AgentQuickFilter.All) flowOf(emptyList())
+        else flow {
+            emit(emptyList())
+            if (listContext != kotlin.coroutines.EmptyCoroutineContext) kotlinx.coroutines.delay(200)
+            val result = try {
+                repository.searchAgentSessions(input.query, limit = 50, includeArchived = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            val activeKeys = repository.sessions.value.mapTo(mutableSetOf()) { it.key }
+            val hits = result?.sessions.orEmpty().filter { session ->
+                session.isArchivedAgent && !session.isSubagent && session.key !in activeKeys &&
+                    (!session.isBotmux || GroupKeys.namespaceOf(session.machineId) !in input.hiddenBotmuxHubs) &&
+                    (input.machine.isEmpty() || session.machineId == input.machine) &&
+                    (input.group == null || input.group.admits(session.machineId)) &&
+                    (input.assistant == null || input.assistant.ownsOn(session.machineId, session.manager))
+            }.distinctBy { it.key }
+            emit(hits)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val projectedPage = combine(renamer?.project(repository.sessions) ?: repository.sessions, repository.machines,
         listPreferences.combine(repository.listStatus) { prefs, status -> prefs to status },
         combine(settings, groupFilter, assistant, visibleChat, heldChat.combine(finishedChat, ::HeldChats)) { settings, group, assistant, visible, held -> HeldInputs(settings, group, assistant, visible, held) }
             .combine(workspaceCatalog.listed) { inputs, workspaces -> ListInputs(inputs.settings, inputs.group, inputs.assistant, inputs.visible, inputs.held, workspaces) }
-            .combine(seenVisit, ::Pair),
-        combine(operationState, todosFlow.combine(directionsFlow, ::Pair), todosSupportedFlow, ::Triple)) { hubSessions, hubMachines, (localPrefs, pagination), (inputs, visit), (ops, todosAndTree, todosSupported) ->
+            .combine(seenVisit.combine(includeHidden, ::Pair), ::Pair),
+        combine(operationState, todosFlow.combine(directionsFlow, ::Pair), todosSupportedFlow, ::Triple)) { hubSessions, hubMachines, (localPrefs, pagination), (inputs, visitAndHidden), (ops, todosAndTree, todosSupported) ->
         val (settings, group, assistant, visible, held, workspaces) = inputs
+        val (visit, showHidden) = visitAndHidden
         val (todos, directions) = todosAndTree
         val now = Instant.now()
+        // Directory-hidden sessions stay excluded until "Include hidden sessions" is toggled on (#26541).
+        val directoryScoped = if (showHidden) hubSessions else hubSessions.filterNot { it.hiddenByDirectory }
         // The current assistant's (the hub's lists are every manager's, each row with its own).
-        val (hiddenSessions, visibleSessions) = if (localPrefs.hiddenBotmuxHubs.isEmpty()) emptyList<Session>() to hubSessions
-            else hubSessions.partition(localPrefs::hides)
+        val (hiddenSessions, visibleSessions) = if (localPrefs.hiddenBotmuxHubs.isEmpty()) emptyList<Session>() to directoryScoped
+            else directoryScoped.partition(localPrefs::hides)
         val everySession = if (assistant == null) visibleSessions else visibleSessions.filter { assistant.ownsOn(it.machineId, it.manager) }
         val everyMachine = if (assistant == null) hubMachines else hubMachines.filter { assistant.ownsOn(it.id, it.manager) }
         val source = if (group == null) everySession else everySession.filter { group.admits(it.machineId) }
@@ -371,7 +416,7 @@ internal class AgentsViewModel(
             requested.copy(quick = AgentQuickFilter.All, kept = emptySet())
         } else requested
         val context = listOf(prefs.range, effective.grouping, effective.sort, hidden, hideAgentHubs, effective.revealAgentIntroducedUnread, effective.quick, effective.query, effective.machineFilter,
-            prefs.pins, todos, directions, effective.workspaces, effective.spaceOrder)
+            prefs.pins, todos, directions, effective.workspaces, effective.spaceOrder, showHidden)
         if (context != previousContext) previous = null
         previousContext = context
         val effectiveScope = visitScope.copy(quick = effective.quick)
@@ -417,7 +462,8 @@ internal class AgentsViewModel(
                 it.copy(heldInList = it.id == heldSession).placingSeenRow(visitPlaces[it.id], prefs.mutes)
             }), pagination.spaceOrder)
             state.copy(spaces = spaces, spacesById = spacesByGroup(result, prefs.grouping, spaces), directionsAvailable = directions != null,
-                tapEpoch = maxOf(effective.tapEpoch, ops.tapEpoch), hiddenSessions = hiddenSessions.mapTo(mutableSetOf()) { it.key })
+                tapEpoch = maxOf(effective.tapEpoch, ops.tapEpoch), hiddenSessions = hiddenSessions.mapTo(mutableSetOf()) { it.key },
+                includeHidden = showHidden)
         }
     // The app (listContext set) builds only from the latest inputs and redraws at most every PAGE_MILLIS: with an
     // accessibility service on, Compose diffs the whole semantics tree on each recomposition, and one per pushed
@@ -489,14 +535,20 @@ internal class AgentsViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), AgentsPageState())
 
     /** Network filters reset the frozen cursor; the repository discards responses from an older selection. */
-    private val remoteFilter = combine(settings, groupFilter, listPreferences.map { it.hiddenBotmuxHubs to it.seenRows }.distinctUntilChanged()) { settings, group, (hidden, seenRows) ->
+    private val remoteFilter = combine(
+        settings,
+        groupFilter,
+        listPreferences.map { it.hiddenBotmuxHubs to it.seenRows }.distinctUntilChanged(),
+        includeHidden,
+    ) { settings, group, (hidden, seenRows), showHidden ->
         // The Unread view can keep a row after the hub counts it as seen. Its complete membership includes those rows.
         val state = settings.quick.state?.wire.takeUnless { settings.quick == AgentQuickFilter.Unread && seenRows == AgentSeenRows.Stay }
         SessionListFilter(state = state, machineId = settings.machineFilter.takeIf { it.isNotEmpty() },
             // Range, assistant exclusion, host and preference membership are local until #6108 is implemented.
             // A generic server total is not the number of rows this page admits.
             query = hubQuery(settings.query), requiresCompleteMembership = true,
-            hiddenBotmuxHubs = group?.let { hidden.intersect(setOf(it.namespace)) } ?: hidden) to group
+            hiddenBotmuxHubs = group?.let { hidden.intersect(setOf(it.namespace)) } ?: hidden,
+            includeHidden = showHidden) to group
     }.distinctUntilChanged()
 
     fun countMachine(machine: AgentMachineGroup) = requestGroupCounts("machine:${machine.machine.id}",
@@ -582,8 +634,10 @@ internal class AgentsViewModel(
                 }
             }
             viewModelScope.launch {
-                hubUpdates.events.collect { update ->
-                    _hubUpdate.value = update
+                hubUpdates.pushes.collect { push ->
+                    _hubUpdate.update { previous ->
+                        if (push.redacted && previous != null) previous.mergingRedactedEvent(push.status) else push.status
+                    }
                 }
             }
         }
@@ -1179,6 +1233,19 @@ internal class AgentsViewModel(
             finally { _refreshing.value = false }
         }
     }
+    fun interruptQueuedAnswer(interaction: Interaction) {
+        val latest = interactions.pending.value.firstOrNull { it.id == interaction.id } ?: return
+        if (latest != interaction || !latest.canInterruptQueuedAnswer || latest.isSupervisorHeld || latest.expired(Instant.now()) ||
+            RequestDeliveries.locks(_delivery.value[interaction.id])) return
+        if (page.value.sessions.firstOrNull { it.key == latest.sessionKey }?.canAnswerInteraction(latest) == false) {
+            _notice.value = AgentText(R.string.agents_notice_approve_blocked); return
+        }
+        if (hubGroups.groups.value.stateFor(latest.machineId, connection.state.value) != ConnectionState.Online) {
+            _notice.value = AgentText(R.string.agents_notice_answer_offline); _haptics.tryEmit(Haptic.Attention); return
+        }
+        submitResolution(latest, Resolution(action = AnswerDelivery.INTERRUPT_AND_DELIVER_ACTION))
+    }
+
     fun answer(interaction: Interaction, action: AnswerAction, draft: AnswerDraft = AnswerDraft(), fullPlanRead: Boolean = false) {
         val latest = interactions.pending.value.firstOrNull { it.id == interaction.id } ?: return
         if (latest != interaction || latest.answerLocked || latest.isSupervisorHeld || latest.expired(Instant.now()) ||
@@ -1191,6 +1258,11 @@ internal class AgentsViewModel(
         }
         val result = AnswerBuilder.build(latest, action, draft, AnswerContext(fullPlanRead = fullPlanRead))
         val resolution = result.resolution ?: return
+        submitResolution(latest, resolution)
+    }
+
+    private fun submitResolution(latest: Interaction, resolution: Resolution) {
+        val interaction = latest
         _commandInputErrors.update { it - latest.id }
         _delivery.update { it + (interaction.id to RequestDelivery.Sending) }
         viewModelScope.launch {
@@ -1287,6 +1359,15 @@ internal class AgentsViewModel(
         }
     }
 }
+
+private data class ArchivedSearchInput(
+    val query: String,
+    val machine: String,
+    val quick: AgentQuickFilter,
+    val group: GroupFilter?,
+    val assistant: persona.core.contracts.api.CurrentAssistant?,
+    val hiddenBotmuxHubs: Set<String?>,
+)
 
 /** As iOS AppModel.resolve: a changed dialog nudges, one already answered elsewhere plays nothing, the rest is an error. */
 internal fun answerFailureHaptic(error: Exception): Haptic? = when (error) {

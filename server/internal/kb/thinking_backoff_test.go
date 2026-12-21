@@ -128,7 +128,7 @@ func TestKBWritersDisableThinkingOnWire(t *testing.T) {
 		replyFn = func() string {
 			return `{"items":[{"key":"docs/d1","one_line":"Spec doc","importance":"P2","relevance":6,"tags":["spec"],"projects":[]}]}`
 		}
-		if err := store.PutItem(&Item{Kind: KindDoc, ID: "d1", Title: "Design Spec", At: now}); err != nil {
+		if err := store.PutItem(&Item{Kind: KindDoc, Content: "Body", ID: "d1", Title: "Design Spec", At: now}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.TagItems(ctx, 5); err != nil {
@@ -273,14 +273,14 @@ func TestClearStaleCompressBackoff(t *testing.T) {
 	}
 
 	// Verify compressFailed records CompressFailReason="truncated" on ErrTruncated and clears it on other errors.
-	if err := e.compressFailed(context.Background(), pre, fmt.Errorf("wrap: %w", aiwire.ErrTruncated)); !errors.Is(err, aiwire.ErrTruncated) {
+	if err := e.compressFailed(context.Background(), pre, compressWindow{}, fmt.Errorf("wrap: %w", aiwire.ErrTruncated)); !errors.Is(err, aiwire.ErrTruncated) {
 		t.Fatalf("compressFailed truncated err = %v", err)
 	}
 	pre, _ = store.Chat("pre-deploy")
 	if pre.CompressFailReason != compressFailTruncated || pre.CompressBackoffRev != compressBackoffRev || pre.CompressFailures != 1 {
 		t.Fatalf("after truncated failure: %+v", pre)
 	}
-	if err := e.compressFailed(context.Background(), pre, errors.New("generic bad json")); err == nil {
+	if err := e.compressFailed(context.Background(), pre, compressWindow{}, errors.New("generic bad json")); err == nil {
 		t.Fatal("expected error")
 	}
 	pre, _ = store.Chat("pre-deploy")

@@ -323,10 +323,10 @@ func SnapshotLines(list []AskTodo, loc *time.Location, now time.Time, max int, o
 	var out []prompts.SnapshotAsked
 	for _, a := range list {
 		// a claim that ran out (a restart cut its send or close short) no longer hides the question (#18759)
-		if !open(a.TodoID) || a.Held(now) || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() {
+		if !open(string(a.TodoID)) || a.Held(now) || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() {
 			continue // over, or its answer is on its way (the to-do closes once it went)
 		}
-		out = append(out, SnapshotLine(a.TodoID, a.Questions, a.AskedAt, loc, a.MachineID, a.SessionID, a.AskerClosedAt,
+		out = append(out, SnapshotLine(string(a.TodoID), a.Questions, a.AskedAt, loc, string(a.MachineID), string(a.SessionID), a.AskerClosedAt,
 			a.Confirmed(), userSince(a)))
 	}
 	slices.SortStableFunc(out, func(x, y prompts.SnapshotAsked) int { return x.At.Compare(y.At) })
@@ -351,7 +351,7 @@ func PlanFromHost(ctx context.Context, h AskerCloseHost, machine, self, id strin
 	if err != nil {
 		return false, false, nil, err
 	}
-	close, decide = PlanAskerClose(machine, self, a.MachineID, a.SessionID,
+	close, decide = PlanAskerClose(machine, self, string(a.MachineID), string(a.SessionID),
 		a.AnsweredAt, a.DroppedAt, a.AskerClosedAt, decisions)
 	return close, a.Confirmed(), decide, nil
 }
@@ -359,5 +359,5 @@ func PlanFromHost(ctx context.Context, h AskerCloseHost, machine, self, id strin
 // AnswerTo is AnswerMessageFor for the record a (its questions and times), loc being where its message is read: the
 // owner's choices, or (thread, dropped, defaulted) the topic's words, the drop, or the deadline default.
 func AnswerTo(a AskTodo, loc *time.Location, choices []AnswerChoice, thread, dropped, defaulted bool) string {
-	return AnswerMessageFor(a.TodoID, a.Questions, a.AskedAt, a.Deadline, loc, choices, thread, dropped, defaulted)
+	return AnswerMessageFor(string(a.TodoID), a.Questions, a.AskedAt, a.Deadline, loc, choices, thread, dropped, defaulted)
 }

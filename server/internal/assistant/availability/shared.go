@@ -8,6 +8,9 @@ package availability
 // carries it. The root's supervise.go has it.
 const reviewAccepted = "accepted"
 
+// reviewRework is the verdict a task_review that sends a task back writes. The root's supervise.go has it.
+const reviewRework = "rework"
+
 // todoReopenedEvent is the work event a done to-do being reopened writes, whichever way. The root's
 // agents_work_wrong_done.go has it, with what its detail says.
 const todoReopenedEvent = "todo_reopened"

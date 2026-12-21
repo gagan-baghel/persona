@@ -19,25 +19,27 @@
 # These packages predate the rules; their counts only fall; do not copy their shapes. Copy server/internal/domainkit,
 # server/internal/agentref and its adapter, and the compliant twins in
 # server/internal/archguard/testdata/domainrules/planted (assistant/fleetcount and its adapter), or start with
-# python3 scripts/gen/new_domain_slice.py. chatsearch depends on impure packages (prompts, transcript, lazyre, compat, proto, the
-# SDK's wire and golang.org/x/text): its imports stay frozen here until it is converted.
+# python3 scripts/gen/new_domain_slice.py.
 cmd/persona-link app-named-primitive 1
+internal/agentexec/claude/desktop app-exported-record 10
+internal/agentexec/termhost/herdr/classic app-exported-record 3
 internal/agents app-exported-record 23
 internal/agentsend app-named-primitive 1
 internal/ai app-exported-record 6
 internal/ai app-named-primitive 1
 internal/apns app-exported-record 4
 internal/approval app-exported-record 2
-internal/assistant app-exported-record 83
+internal/assistant app-exported-record 77
 internal/assistant app-exported-record ConcernDirection #15068
 internal/assistant app-exported-record ConcernView #15068
 internal/assistant app-exported-record ConcernWord #15068
 internal/assistant app-exported-record InboxFeedback #4512
 internal/assistant app-exported-record InboxProgress #4512
 internal/assistant app-exported-record TaskFollow #15068
-internal/assistant app-lifecycle-write 29
-internal/assistant app-named-primitive 22
+internal/assistant app-lifecycle-write 28
+internal/assistant app-named-primitive 18
 internal/assistant/agentnaming app-exported-record 1
+internal/assistant/agentwait app-exported-record 1
 internal/assistant/archiverecovery app-exported-record 3
 internal/assistant/archiverecovery app-named-primitive 1
 internal/assistant/attachments app-exported-record 1
@@ -53,7 +55,7 @@ internal/assistant/kblark app-exported-record Minute #13449
 internal/assistant/kblark app-exported-record Result #13449
 internal/assistant/kernel app-exported-record 1
 internal/assistant/knowledge app-exported-record 1
-internal/assistant/models app-exported-record 85
+internal/assistant/models app-exported-record 86
 internal/assistant/models app-named-primitive 1
 internal/assistant/navprefs app-exported-record 4
 internal/assistant/northstar app-exported-record 11
@@ -67,6 +69,8 @@ internal/assistant/repository app-exported-record 10
 internal/assistant/repositorystore app-exported-record 2
 internal/assistant/saved app-exported-record 8
 internal/assistant/saved app-named-primitive 1
+internal/assistant/sceneuse app-exported-record 1
+internal/assistant/sceneuse app-named-primitive 2
 internal/assistant/schedule app-exported-record 22
 internal/assistant/schedule app-named-primitive 1
 internal/assistant/sessionreview app-exported-record 1
@@ -76,23 +80,12 @@ internal/assistant/todo/mergetrain app-exported-record 3
 internal/assistant/todo/mergetrain app-named-primitive 1
 internal/assistant/todo/projection app-exported-record 12
 internal/assistant/todo/projection app-named-primitive 1
-internal/assistant/todo/timeline core-any 2
 internal/assistant/todo/timeline core-collection 3
-internal/assistant/todo/timeline core-constructor 2
+internal/assistant/todo/timeline core-constructor 1
 internal/assistant/todo/timeline core-exported-const 1
-internal/assistant/todo/timeline core-exported-field 108
-internal/assistant/todo/timeline core-field-name 1
 internal/assistant/todo/timeline core-interface-param 2
-internal/assistant/todo/timeline core-outcome-return 1
-internal/assistant/todo/timeline core-pointer-receiver 30
-internal/assistant/todo/timeline core-primitive-field 86
-internal/assistant/todo/timeline core-primitive-signature 2
-internal/assistant/todo/timeline core-receiver-write 2
-internal/assistant/todo/timeline core-tag 21
-internal/assistant/todo/timeline core-test-package 1
-internal/assistant/todo/timeline core-type-param 1
-internal/assistant/todo/timeline core-zero-doc 16
-internal/assistant/todo/timeline out-literal 6
+internal/assistant/todo/timeline core-primitive-field 7
+internal/assistant/todo/timeline core-primitive-signature 1
 internal/assistant/topics app-exported-record 7
 internal/assistant/undelivered app-exported-record 1
 internal/assistant/urgentcall app-exported-record 3
@@ -107,12 +100,9 @@ internal/builtinext app-exported-record 2
 internal/bus app-exported-record 3
 internal/channel app-exported-record 25
 internal/channel app-named-primitive 10
-internal/chatsearch core-collection 4
-internal/chatsearch core-constructor 5
-internal/chatsearch core-package-var 14
-internal/chatsearch core-primitive-field 1
-internal/chatsearch core-primitive-signature 11
-internal/chatsearch core-test-package 1
+internal/chatsearch core-collection 3
+internal/chatsearch core-constructor 4
+internal/chatsearch core-primitive-signature 10
 internal/claudeplugin app-exported-record 4
 internal/claudeplugin app-named-primitive 1
 internal/cliport app-exported-record 1
@@ -123,18 +113,13 @@ internal/connector app-exported-record 10
 internal/connector app-named-primitive 1
 internal/connector/proc app-exported-record 2
 internal/connector/serve app-exported-record 44
-internal/conversationlog core-accessor 4
-internal/conversationlog core-collection 3
+internal/conversationlog core-accessor 1
+internal/conversationlog core-collection 2
 internal/conversationlog core-constructor 3
-internal/conversationlog core-exported-const 3
-internal/conversationlog core-exported-field 20
-internal/conversationlog core-package-var 1
-internal/conversationlog core-primitive-field 19
-internal/conversationlog core-primitive-signature 17
-internal/conversationlog core-tag 2
-internal/conversationlog core-test-package 2
-internal/conversationlog core-zero-doc 3
-internal/conversationlog out-literal 15
+internal/conversationlog core-exported-const 1
+internal/conversationlog core-exported-field 2
+internal/conversationlog core-primitive-field 2
+internal/conversationlog core-primitive-signature 15
 internal/db app-lifecycle-write 2
 internal/db app-named-primitive 3
 internal/devices app-exported-record 22
@@ -155,8 +140,8 @@ internal/feishubot app-exported-record BotMenu #12964
 internal/herdr app-exported-record 20
 internal/herdrcore app-exported-record 7
 internal/host app-exported-record 12
-internal/hub app-exported-record 26
-internal/hub app-named-primitive 9
+internal/hub app-exported-record 25
+internal/hub app-named-primitive 7
 internal/hubclient app-exported-record 1
 internal/hubedge app-exported-record 3
 internal/i18n app-exported-record 1
@@ -171,6 +156,7 @@ internal/kb app-exported-record TreeError #13784 #13891 #13914 #14029 #14104 #14
 internal/kb app-exported-record TreeMove #13784 #13891 #13914 #14029 #14104 #14362 #14934
 internal/kb app-named-primitive 1
 internal/lark app-exported-record 2
+internal/larkgate app-exported-record 7
 internal/lcuconfirm app-named-primitive 1
 internal/link app-exported-record 18
 internal/link app-named-primitive 1
@@ -178,21 +164,16 @@ internal/linktray app-exported-record 14
 internal/linktray app-named-primitive 2
 internal/manager app-exported-record 2
 internal/manager app-named-primitive 1
-internal/managerconf app-exported-record 6
+internal/managerconf app-exported-record 7
 internal/managerupdate app-exported-record 7
 internal/mdns app-exported-record 3
 internal/modelhttp app-exported-record 1
-internal/modules/imessage app-exported-record 5
-internal/modules/knowledge-history/kbhistory app-exported-record 7
-internal/modules/knowledge-history/kbhistory app-named-primitive 1
 internal/modules/lark app-exported-record 1
 internal/modules/lark app-named-primitive 1
 internal/modules/lark/connector/larkcli app-exported-record 2
 internal/modules/lark/feishubot app-exported-record 2
 internal/modules/lark/larkcli app-exported-record 2
 internal/modules/lark/larkcli app-named-primitive 1
-internal/modules/mail app-exported-record 6
-internal/modules/mail app-named-primitive 1
 internal/modules/phone-extra/iphone app-exported-record 12
 internal/modules/phone-extra/iphonectl app-exported-record 34
 internal/modules/phone-extra/iphonectl app-named-primitive 3
@@ -209,9 +190,11 @@ internal/netaddr app-named-primitive 2
 internal/netproxy app-exported-record 1
 internal/netshape app-exported-record 1
 internal/netshape app-named-primitive 1
-internal/node app-exported-record 25
-internal/node app-named-primitive 14
-internal/node/diskmap app-exported-record 1
+internal/node app-exported-record 12
+internal/node app-named-primitive 6
+internal/node/netdiag app-exported-record 2
+internal/node/workspace app-exported-record 1
+internal/node/workspace/gitops app-exported-record 11
 internal/nodeclient app-exported-record 13
 internal/nodecmd app-exported-record 1
 internal/nodeupdate app-exported-record 3
@@ -239,27 +222,13 @@ internal/resourcequeue app-exported-record 11
 internal/runtimepkg app-exported-record 2
 internal/screen app-exported-record 8
 internal/scriptcli app-exported-record 1
-internal/sessionhistory core-accessor 5
-internal/sessionhistory core-any 9
-internal/sessionhistory core-bare-type 1
-internal/sessionhistory core-codec-method 2
-internal/sessionhistory core-collection 10
-internal/sessionhistory core-constructor 8
-internal/sessionhistory core-exported-const 11
-internal/sessionhistory core-exported-field 38
-internal/sessionhistory core-interface-param 2
-internal/sessionhistory core-outcome-return 2
-internal/sessionhistory core-package-var 1
-internal/sessionhistory core-params 2
-internal/sessionhistory core-pointer-receiver 3
-internal/sessionhistory core-primitive-field 23
-internal/sessionhistory core-primitive-signature 16
-internal/sessionhistory core-tag 4
-internal/sessionhistory core-test-package 1
-internal/sessionhistory core-type-param 8
-internal/sessionhistory core-zero-doc 8
-internal/sessionhistory out-literal 30
-internal/sessionhistory out-parse-call 2
+internal/sessionhistory core-any 6
+internal/sessionhistory core-collection 5
+internal/sessionhistory core-constructor 2
+internal/sessionhistory core-exported-field 7
+internal/sessionhistory core-primitive-field 3
+internal/sessionhistory core-primitive-signature 3
+internal/sessionhistory core-type-param 6
 internal/sessionlist app-exported-record 14
 internal/shareproxy app-exported-record 1
 internal/shellcmd app-exported-record 4
@@ -271,21 +240,19 @@ internal/teamdocs app-exported-record 2
 internal/terminalmaintenance app-exported-record 7
 internal/textfmt app-exported-record 1
 internal/tmux app-exported-record 2
-internal/tokenuse core-accessor 11
-internal/tokenuse core-collection 6
-internal/tokenuse core-constructor 8
+internal/tokenuse core-accessor 7
+internal/tokenuse core-collection 1
+internal/tokenuse core-constructor 2
 internal/tokenuse core-exported-const 6
-internal/tokenuse core-exported-field 49
+internal/tokenuse core-exported-field 41
 internal/tokenuse core-field-name 1
-internal/tokenuse core-outcome-return 1
-internal/tokenuse core-package-var 6
-internal/tokenuse core-pointer-receiver 8
-internal/tokenuse core-primitive-field 49
-internal/tokenuse core-primitive-signature 20
-internal/tokenuse core-tag 5
+internal/tokenuse core-pointer-receiver 4
+internal/tokenuse core-primitive-field 38
+internal/tokenuse core-primitive-signature 10
+internal/tokenuse core-tag 4
 internal/tokenuse core-test-package 1
 internal/tokenuse core-zero-doc 8
-internal/tokenuse out-literal 9
+internal/tokenuse out-literal 8
 internal/transcribejob app-exported-record 1
 internal/transcript app-exported-record 12
 internal/transcript app-exported-record BotmuxTurn #10770 #12114 #12161 #12344

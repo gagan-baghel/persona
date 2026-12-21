@@ -19,6 +19,7 @@ import (
 
 type strengthPageState struct {
 	Page            string     `json:"page"`
+	HomeLayout      string     `json:"home_layout,omitempty"`
 	Exercise        string     `json:"exercise,omitempty"`
 	Metric          string     `json:"metric,omitempty"`
 	Days            int        `json:"days,omitempty"`
@@ -34,6 +35,19 @@ type strengthPageState struct {
 	Draft           string     `json:"draft,omitempty"`
 	Rev             int64      `json:"rev,omitempty"`
 	Work            []draftSet `json:"work,omitempty"`
+}
+
+const (
+	strengthDashboardLayout = "dashboard"
+	strengthDashboardUI     = 7 // stable section keys
+)
+
+func (p strengthPageState) dashboard(version int) bool {
+	return p.HomeLayout == strengthDashboardLayout && version >= strengthDashboardUI
+}
+
+func (p strengthPageState) canPushStrengthPage() bool {
+	return p.Page == "strength.overview" || p.Page == "strength.home"
 }
 
 func readStrengthPage(raw string) (strengthPageState, bool) {
@@ -100,6 +114,10 @@ func (s *Service) healthStrengthUI(w http.ResponseWriter, r *http.Request, req w
 		if req.Context.UIVersion > 0 {
 			version = min(version, req.Context.UIVersion)
 		}
+	}
+	if req.Context == nil || req.Context.UIVersion < strengthDashboardUI ||
+		!p.dashboard(version) || !p.canPushStrengthPage() {
+		p.HomeLayout = ""
 	}
 	es, err := st.HealthStrengthExercises(ctx, false)
 	if err != nil {
@@ -177,15 +195,17 @@ func (s *Service) healthStrengthUI(w http.ResponseWriter, r *http.Request, req w
 			return
 		}
 	case "overview":
-		p = strengthPageState{Page: "strength.overview", Days: 30, Metric: "weight"}
+		p = strengthPageState{Page: "strength.overview", HomeLayout: p.HomeLayout, Days: 30, Metric: "weight"}
 	case "exercise":
-		if p.Page != "strength.overview" || findExercise(id) < 0 {
+		if !p.canPushStrengthPage() || findExercise(id) < 0 {
 			bad()
 			return
 		}
 		p = strengthPageState{Page: "strength.exercise", Exercise: id, Days: 30, Metric: "weight"}
 	case "draft":
-		if p.Page != "strength.overview" || !slices.ContainsFunc(drafts, func(d assistantwire.StrengthDraft) bool { return d.ID == id }) {
+		if !p.canPushStrengthPage() || !slices.ContainsFunc(drafts, func(d assistantwire.StrengthDraft) bool {
+			return d.ID == id && d.Status == "open"
+		}) {
 			bad()
 			return
 		}
@@ -482,7 +502,11 @@ func (s *Service) healthStrengthUI(w http.ResponseWriter, r *http.Request, req w
 			var phase string
 			var lowDisk bool
 			pack, phase, lowDisk = s.catalog.state()
-			view.Sections = append(view.Sections, s.catalog.controls(l, pack, phase, lowDisk))
+			library := s.catalog.controls(l, pack, phase, lowDisk)
+			if p.dashboard(version) {
+				library.Key = "offline_library"
+			}
+			view.Sections = append(view.Sections, library)
 		case "strength.exercise":
 			if i := findExercise(p.Exercise); i >= 0 {
 				pack, _, _ = s.catalog.state()

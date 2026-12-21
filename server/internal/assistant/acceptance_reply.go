@@ -9,18 +9,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/acceptlanding"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkhost"
-	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-// passWords accepts bare approval, optionally prefixed with the Chinese word for "verify" and followed by one or two
-// Chinese completion particles (as in "ok" plus a particle) or a stop. Question particles stay out, and
-// both full-width and ASCII question marks are neither particles nor stops, so questions still go to the agent, and
-// negations ("not passed", "can't pass", "no good") never match because the regex anchors on the approval word.
-var passWords = lazyre.New(`(?i)^\s*(验收)?(通过|没问题|可以|好的?|ok|okay|lgtm|pass(ed)?|approved?|👍)(?:[了啦呀咯喽呗哒啊]{1,2})?\s*[。.!！]?\s*$`)
+var passWords = acceptlanding.PassPattern
+
+func (s *Service) noteAlreadyHandled(c context.Context, m string, l i18n.Lang, id string, ids ...string) {
+	t := i18n.T(l, "assistant-feishu_cards.already_handled")
+	if acceptlanding.HandledOnce(acceptlanding.ReceiptKey(id, t, ids...)) {
+		s.chat().Note(c, larkhost.Target{}, m, t)
+	}
+}
 
 // conclusionQuestion handles discussion on a conclusion. A displayed option or bare confirmation continues through
 // the reply path, as do answers in the owner's own words to a recurring check. Discussion goes to the supervisor
@@ -61,10 +64,7 @@ func (s *Service) conclusionQuestion(ctx context.Context, ev *botcard.MessageEve
 	}
 	cfg := s.settings(ctx)
 	target := botTarget{Kind: targetMain, TodoID: id}
-	supervisor := cfg.Main
-	if todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-		supervisor = todo.Supervision.Supervisor
-	}
+	supervisor := cmp.Or(supervisorOf(todo), cfg.Main)
 	if supervisor == cfg.Main {
 		supervisor = s.ownSupervisor(cfg)
 	}
@@ -105,22 +105,25 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		return true
 	}
 	if earlier { // a card of a round before the one asking now: answered, it neither accepts nor changes this round
-		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+		if acceptlanding.IsNewQuestion(text) {
+			return false // a new question in the old topic routes to the chat, not the dead card
+		}
+		s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 		return true
 	}
 	t, ok := s.todoNow(id)
 	ask, _ := s.askCopy(id)
 	card := slices.IndexFunc(ids, func(mid string) bool { return mid != "" && slices.Contains(ask.Messages, mid) })
 	if card < 0 {
-		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+		s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 		return true
 	}
 	if decideAsk(&ask) && !ask.AcceptedAt.IsZero() { // taken, or its review moved on: over
-		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+		s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 		return true
 	}
 	if decideAsk(&ask) && (!ask.RecheckAt.IsZero() || ok && ownerDecisionReturned(t.Supervision)) {
-		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+		s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 		return true
 	}
 	if _, findingDrop := findingDropID(ask.Reason); findingDrop && ask.OutsideID == "" {
@@ -132,13 +135,13 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		// Approval on a pre-reopen card is answered but neither accepts nor reopens; a gone todo keeps old behavior.
 		if ok {
 			if a, _ := s.acceptAskLocked(id); a != nil && acceptAskStale(a, t) { // acceptFor read the asks
-				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+				s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 				return true
 			}
 		}
 		// Free-text pass words ("ok"/"好的"/thumbs-up) do not inspect a button's
 		// outbound preview; fail closed and never mint a composite one-shot grant.
-		if result, err := s.acceptTry(withoutCompositeOneShot(ctx), id, ids[card]); errors.Is(err, errAcceptStore) {
+		if result, err := s.acceptTry(ownerPassContext(s, withoutCompositeOneShot(ctx), id, ids[card], ""), id, ids[card]); errors.Is(err, errAcceptStore) {
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
 		} else if errors.Is(err, errAcceptDeliveryHost) || errors.Is(err, errAcceptDeliveryQuery) {
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.Localize(err, l))
@@ -152,7 +155,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		} else if result.taken {
 			s.chat().Note(ctx, larkhost.Target{}, messageID, acceptedNote(l, &ask))
 		} else { // not this round that waits: answered as its button answers (the lark module's card_actions.go), not swallowed
-			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+			s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 		}
 		return true
 	}
@@ -166,12 +169,12 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 			case err != nil:
 				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_not_taken", i18n.Args{"error": clip(oneLine(i18n.Localize(err, l)), 120)}))
 			case !result.taken:
-				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+				s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 			default:
 				if option != ask.Recommend {
 					ask.Chosen, ask.OptionTaken = option, true
 				}
-				s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, acceptedNote(l, &ask), media))
+				s.chat().Note(ctx, larkhost.Target{}, messageID, acceptlanding.MediaDropped(l, acceptedNote(l, &ask), media))
 			}
 			return true
 		}
@@ -185,12 +188,12 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		case err != nil:
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_not_taken", i18n.Args{"error": clip(oneLine(i18n.Localize(err, l)), 120)}))
 		case !result.taken:
-			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+			s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 		case ask.OutsideID != "":
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.outside_answered"))
 		default:
 			note := i18n.T(l, "assistant-reports.decision_chosen_for_supervisor", i18n.Args{"option": decisionText(text)})
-			s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, note, media))
+			s.chat().Note(ctx, larkhost.Target{}, messageID, acceptlanding.MediaDropped(l, note, media))
 		}
 		return true
 	}
@@ -205,7 +208,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 	if !present || !current.AskedAt.Equal(ask.AskedAt) || acceptAskStale(&current, t) ||
 		decideAsk(&current) && (!current.AcceptedAt.IsZero() || acceptAskEnded(&current, t) || !current.RecheckAt.IsZero() || ownerDecisionReturned(t.Supervision)) {
 		s.reviewDismissals.actions.release(id)
-		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+		s.noteAlreadyHandled(ctx, messageID, l, id, ids...)
 		return true
 	}
 	if decideAsk(&current) {
@@ -236,7 +239,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 	}
 	if reopenErr != nil {
 		s.logf("task %s: acceptance reopen: %v", id, reopenErr)
-		s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, i18n.T(l, "assistant-reports.accept_not_sent",
+		s.chat().Note(ctx, larkhost.Target{}, messageID, acceptlanding.MediaDropped(l, i18n.T(l, "assistant-reports.accept_not_sent",
 			i18n.Args{"error": clip(oneLine(reopenErr.Error()), 120)}), media))
 		return true
 	}
@@ -244,7 +247,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 	switch {
 	case decideAsk(&ask):
 		question = cmp.Or(ask.Reason, i18n.T(l, "assistant-reports.verdict_decide"))
-		msg = i18n.T(l, "assistant-reports.verdict_decided_to_agent", i18n.Args{"decision": text})
+		msg = i18n.T(l, "assistant-reports.verdict_decided_to_agent", i18n.Args{"question": cmp.Or(ask.Headline, ask.Reason), "decision": text})
 	case ask.Conclusion:
 		msg = i18n.T(l, "assistant-reports.verdict_to_agent", i18n.Args{"feedback": text})
 	}
@@ -269,7 +272,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		s.logf("task %s: acceptance to agent: %v", id, err)
 		why := clip(oneLine(err.Error()), 120)
 		if !decideAsk(&ask) {
-			s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, i18n.T(l, "assistant-reports.accept_not_sent", i18n.Args{"error": why}), media))
+			s.chat().Note(ctx, larkhost.Target{}, messageID, acceptlanding.MediaDropped(l, i18n.T(l, "assistant-reports.accept_not_sent", i18n.Args{"error": why}), media))
 			return true
 		}
 		// A decision answered in words is made even when its agent cannot take it now: recorded above, its ask is answered,
@@ -279,7 +282,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 			s.logf("task %s: finish decision: %v", id, endErr)
 			return true
 		}
-		s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, i18n.T(l, "assistant-reports.accept_decided_not_sent", i18n.Args{"error": why}), media))
+		s.chat().Note(ctx, larkhost.Target{}, messageID, acceptlanding.MediaDropped(l, i18n.T(l, "assistant-reports.accept_decided_not_sent", i18n.Args{"error": why}), media))
 		return true
 	}
 	if decideAsk(&ask) {
@@ -289,7 +292,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		}
 	}
 	s.answeredInWords(ctx, id, ask.AskedAt)
-	s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, i18n.T(l, "assistant-reports.accept_sent"), media))
+	s.chat().Note(ctx, larkhost.Target{}, messageID, acceptlanding.MediaDropped(l, i18n.T(l, "assistant-reports.accept_sent"), media))
 	return true
 }
 
@@ -314,14 +317,6 @@ func (s *Service) answeredInWords(ctx context.Context, id string, askedAt time.T
 	if decision {
 		s.todoPushOver(id) // answered: its next push may ring
 	}
-}
-
-// withMediaDropped is note with, when the reply carried pictures or files, the line saying they did not go to the agent.
-func withMediaDropped(l i18n.Lang, note string, media bool) string {
-	if !media {
-		return note
-	}
-	return note + "\n" + i18n.T(l, "assistant-reports.accept_media_dropped")
 }
 
 // acceptResult is what came of one accept operation. The zero value means the round was not taken. undelivered is
@@ -607,7 +602,10 @@ func (s *Service) applyAcceptanceLocked(ctx context.Context, id, card string, as
 					return acceptResult{}, fmt.Errorf("%w: %w", errAcceptStore, err)
 				}
 				if closed || changed {
-					s.taskReviewed(ctx, v.Supervisor, id, reviewAccepted, v)
+					s.taskReviewed(ctx, v.Supervisor, id, reviewAccepted, "", v)
+					if cur, ok := s.todoNow(id); ok {
+						s.syncRolePipelineTaskReview(ctx, cur, reviewAccepted, "", time.Now())
+					}
 					// The owner's Pass is the acceptance task_review(user_check) deferred: the terminal cleanup the owner
 					// opted into at Start follows it, under the same checks as a direct acceptance (#16948).
 					s.goFinishTaskTerminal(ctx, t)

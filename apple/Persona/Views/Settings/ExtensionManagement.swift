@@ -307,7 +307,7 @@ nonisolated struct ExtensionInstallRequest: Encodable {
 
 extension APIClient {
     func setExtensionContribution(_ ext: String, point: String, id: String, enabled: Bool) async throws -> HubExtensionDetail {
-        try JSON.decoder.decode(HubExtensionDetail.self, from: try await request("PUT",
-            extensionPath("/\(ext)/-/contributions/\(point)/\(id)"), query: Self.entryListsQuery, body: ["enabled": enabled]))
+        try await extensionDetail("PUT",
+            extensionPath("/\(ext)/-/contributions/\(point)/\(id)"), body: ["enabled": enabled])
     }
 }

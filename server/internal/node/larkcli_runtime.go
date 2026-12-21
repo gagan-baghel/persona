@@ -1,14 +1,20 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -31,10 +37,10 @@ func (n *Node) larkCLIRuntimeSession(session string) bool {
 }
 
 func larkCLIOnlyCommand(cfg proto.AssistantLark, v larkVerdict, command string) bool {
-	if !larkCLIRe.MatchString(command) || len(v.unread) > 0 {
+	if !larkCLIRe.MatchString(command) || len(v.Unread) > 0 {
 		return false
 	}
-	for _, c := range v.calls {
+	for _, c := range v.Calls {
 		if !c.CLI {
 			return false
 		}
@@ -45,6 +51,54 @@ func larkCLIOnlyCommand(cfg proto.AssistantLark, v larkVerdict, command string) 
 		}
 	}
 	return true
+}
+
+// handleLarkCLIReadonlyCheck has no session authority and never asks for approval.
+func (n *Node) handleLarkCLIReadonlyCheck(ctx context.Context, c net.Conn, req sockRequest) nodeproto.CLIApproval {
+	refuse := func(key string) nodeproto.CLIApproval {
+		return nodeproto.CLIApproval{Reason: i18n.T(i18n.Resolve(req.Locale).Or(i18n.Default), key)}
+	}
+	var in nodeproto.CLIInvocation
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		if pid, err := hookPeerPID(c); err != nil || pid <= 0 {
+			return refuse("node-larkgate.runtime_denied")
+		}
+	}
+	if req.Guest || n.awaitStateLoaded(ctx) != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) ||
+		len(req.Input) > 1<<20 || json.Unmarshal(req.Input, &in) != nil || !filepath.IsAbs(in.Cwd) {
+		return refuse("node-larkgate.runtime_denied")
+	}
+	if guest, _, _, _, _ := n.guestSessionInfo(req.SessionID, in.Cwd); guest {
+		return refuse("node-larkgate.runtime_denied")
+	}
+	snap := n.policySnapshot(ctx)
+	cfg, gen, valid := snap.Config(), snap.Generation(), snap.Verified()
+	if !valid || cfg.CLI == nil || larkGateRules() == nil || ctx.Err() != nil {
+		return refuse("node-larkgate.readonly_unavailable")
+	}
+	bin := n.larkCLIBinIn(ctx, cfg.CLI)
+	if _, err := exec.LookPath(bin); !filepath.IsAbs(bin) || err != nil {
+		return refuse("node-larkgate.readonly_unavailable")
+	}
+	if reason := proveLarkCLIReadOnlyArgs(cfg, in.Args, n.larkCLIRiskIn(ctx, cfg, true), false, true); reason != "" {
+		return refuse(reason)
+	}
+	reply := n.larkCLIReadonlyReply(ctx, cfg, gen, bin)
+	if !reply.Allow {
+		return refuse("node-larkgate.readonly_unavailable")
+	}
+	return reply
+}
+
+// Resolution and risk probes can outlive a policy refresh.
+func (n *Node) larkCLIReadonlyReply(ctx context.Context, cfg proto.AssistantLark, gen uint64, bin string) nodeproto.CLIApproval {
+	n.observeAssistantLarkTransport()
+	snap := n.policy.Snapshot()
+	if !snap.Verified() || snap.Generation() != gen ||
+		larkGateRules() == nil || ctx.Err() != nil {
+		return nodeproto.CLIApproval{}
+	}
+	return nodeproto.CLIApproval{Allow: true, Bin: bin, Prefix: larkCLIProfile(cfg.CLI)}
 }
 
 // serveLarkCLIApproval uses the lease's session and latched space/remote context.
@@ -77,7 +131,7 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	}
 	command := "lark-cli " + shellJoinCLI(in.Args)
 	origin, _ := n.assistantOriginCwd(key.session)
-	if origin == originInbox && (!known || inboxLarkOutbound(cfg, larkVerdict{calls: []larkCall{c}}, command)) {
+	if origin == originInbox && (!known || inboxLarkOutbound(cfg, larkVerdict{Calls: []larkCall{c}}, command)) {
 		reply.Reason = inboxLarkRefusal
 		return
 	}
@@ -101,7 +155,7 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	}
 	if decision != "allow" {
 		lang := i18n.From(r.Context())
-		v := larkVerdict{calls: []larkCall{c}, unknown: !known}
+		v := larkVerdict{Calls: []larkCall{c}, Unknown: !known}
 		ix := proto.Interaction{SessionID: key.session, Cwd: in.Cwd, ExecutionCwd: in.Cwd, Kind: proto.IxPermission, ToolName: callTitle(cfg.Gates, c), CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(nodeclient.HookTimeout).UTC()}
 		ix.ToolInput, _ = json.Marshal(map[string]any{"command": command})
 		ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
@@ -116,7 +170,7 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 		// Every outbound emit (including the documented --as bot shortcut) is excluded from a route-only session
 		// Always key: larkPattern carries no --as actor, so a remembered bot route must not later cover --as user.
 		// Guests never persist either scope.
-		if known && !confirmWrites && !bypass && !guest && !c.isCLIResourceDownload() && !larkCallOutboundMessage(c) {
+		if known && !confirmWrites && !bypass && !guest && !c.IsCLIResourceDownload() && !larkCallOutboundMessage(c) {
 			ix.AlwaysKeys = []string{"lark:" + larkPattern(c)}
 		}
 		// Global command-family grants apply to owner-local assistant calls; the helper withholds the
@@ -133,13 +187,9 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	reply.Bin = n.larkCLIBin(cfg.CLI)
 	reply.Prefix = larkCLIProfile(cfg.CLI)
 	reply.Allow = reply.Bin != "" && r.Context().Err() == nil
+	if reply.Allow && !larkCallRead(cfg.Gates, c) {
+		larkgateport.ObserveLarkCLIWrite(c.Method, c.Path, in.Args, c.Body, n.logf)
+	}
 }
 
-// shellJoinCLI is display only; execution carries the original argv array.
-func shellJoinCLI(args []string) string {
-	words := make([]string, len(args))
-	for i, arg := range args {
-		words[i] = shellQuote(arg)
-	}
-	return strings.Join(words, " ")
-}
+func shellJoinCLI(args []string) string { return larkgateport.ShellJoinCLI(args, shellQuote) }

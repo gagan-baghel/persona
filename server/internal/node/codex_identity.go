@@ -10,7 +10,7 @@ import (
 
 func (n *Node) ownedAssistantSource(id string) bool {
 	n.mu.Lock()
-	_, own := n.procs[id]
+	own := n.processes.Has(id)
 	path := n.paths[id]
 	n.mu.Unlock()
 	if own || compat.IsAssistantTranscript(path) {
@@ -49,6 +49,26 @@ func (n *Node) assistantCodexParent(home, parent string, pass *codexListPass) bo
 
 // A legacy id shared with another product must not redirect old outbox entries to that product.
 func (n *Node) codexBlocked(id string) bool {
+	return n.codexBlockedIn(id, nil)
+}
+
+func (n *Node) codexBlockedIn(id string, pass *codexListPass) bool {
+	if pass != nil {
+		if b, ok := pass.codexBlocked[id]; ok {
+			return b
+		}
+	}
+	blocked := n.computeCodexBlocked(id)
+	if pass != nil {
+		if pass.codexBlocked == nil {
+			pass.codexBlocked = make(map[string]bool)
+		}
+		pass.codexBlocked[id] = blocked
+	}
+	return blocked
+}
+
+func (n *Node) computeCodexBlocked(id string) bool {
 	r := n.codices
 	if r == nil || id == "" {
 		return false
@@ -57,19 +77,11 @@ func (n *Node) codexBlocked(id string) bool {
 	blocked := slices.Contains(r.config.BlockedIDs, id)
 	src, known := r.threads[id]
 	sameHome := src.home == r.config.LegacyHome
-	otherFile := r.claudeIDs[id]
 	r.mu.Unlock()
 	if blocked {
 		return true
 	}
-	if !known || !sameHome || src.thread != id || n.ownedAssistantSource(id) {
-		return false
-	}
-	n.mu.Lock()
-	a, live := n.agents[id]
-	path := n.paths[id]
-	n.mu.Unlock()
-	if !otherFile && !(live && a.Agent != "codex") && !strings.Contains(path, "/projects/") {
+	if !known || !sameHome || src.thread != id || !n.otherProduct(id) {
 		return false
 	}
 	r.mu.Lock()
@@ -79,6 +91,19 @@ func (n *Node) codexBlocked(id string) bool {
 	r.mu.Unlock()
 	n.rememberCodex()
 	return true
+}
+
+// otherProduct says whether id is a session of another product on this machine (its transcript, or its live pane) and
+// not a thread of the assistant's own. A pane bound to one does not make it a Codex thread (codexPaneIdentity).
+func (n *Node) otherProduct(id string) bool {
+	n.codices.mu.Lock()
+	file := n.codices.claudeIDs[id]
+	n.codices.mu.Unlock()
+	n.mu.Lock()
+	a, live := n.agents[id]
+	path := n.paths[id]
+	n.mu.Unlock()
+	return (file || (live && a.Agent != "codex") || strings.Contains(path, "/projects/")) && !n.ownedAssistantSource(id)
 }
 
 func markCodexConflict(s *proto.Session) {

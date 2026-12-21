@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Task workspaces (#4786): a leader and its workers share a herdr workspace or tabs of an Orca worktree. The node
@@ -127,7 +128,7 @@ func (n *Node) putAgentState(ctx context.Context, launch host.Launcher, id strin
 	}
 	if h, ok := launch.(*orcaHost); ok {
 		state.OrcaTerminal = h.claimTerminalOwner(state.Pane, id)
-		state.OrcaBackendWorkspace = backendLaunchFrom(ctx) != nil
+		state.OrcaBackendWorkspace = localws.LaunchFrom(ctx) != nil
 	}
 	keepClearMetadata(ctx, &state)
 	n.state.put(id, state)
@@ -137,7 +138,7 @@ func (n *Node) putAgentState(ctx context.Context, launch host.Launcher, id strin
 // is selected by ID, never by a directory basename or a mutable label. If it is gone, the same task label is recreated.
 func (n *Node) tabSpace(ctx context.Context, launch host.Launcher, cwd, asked string) (string, error) {
 	ts := taskSpaceIn(ctx, launch)
-	if backend := backendLaunchFrom(ctx); backend != nil && (!backend.taskDispatch || ts == nil) {
+	if backend := localws.LaunchFrom(ctx); backend != nil && (!backend.TaskDispatch() || ts == nil) {
 		return "", nil
 	}
 	if ts == nil {
@@ -182,7 +183,7 @@ func (n *Node) tabSpace(ctx context.Context, launch host.Launcher, cwd, asked st
 // A classic herdr workspace disappears when its last tab closes. An allocated task worktree still exists on disk.
 // Before any command was typed, retry placement by the exact checkout directory on the same herdr server.
 func (n *Node) reopenWorktreeTab(ctx context.Context, h *herdrHost, staleID, cwd, tabName string) (*host.Created, error) {
-	target, err := h.target(ctx, staleID)
+	target, err := h.Target(ctx, staleID)
 	if err != nil {
 		return nil, err
 	}
@@ -197,15 +198,15 @@ func (n *Node) reopenWorktreeTab(ctx context.Context, h *herdrHost, staleID, cwd
 	if !info.IsDir() {
 		return nil, errors.New("the task's worktree path is no longer a directory")
 	}
-	defer n.typing.lock("herdr-worktree:" + target.session + "\x00" + dir)()
-	spaces, err := target.c.Workspaces(ctx)
+	defer n.execution().Writes().Take("herdr-worktree:" + target.SessionName() + "\x00" + dir)()
+	spaces, err := target.Client().Workspaces(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, space := range spaces {
 		if (space.Cwd != "" && realPath(space.Cwd) == dir) ||
 			(space.Worktree != nil && space.Worktree.CheckoutPath != "" && realPath(space.Worktree.CheckoutPath) == dir) {
-			id := target.qualify(space.ID)
+			id := target.Qualify(space.ID)
 			created, err := createStartSlotWithDir(ctx, h, n.dir, id, cwd, tabLabel(tabName, n.tabLabels(ctx, h, id)))
 			if err == nil && created.SpaceID == "" {
 				created.SpaceID = id
@@ -213,11 +214,11 @@ func (n *Node) reopenWorktreeTab(ctx context.Context, h *herdrHost, staleID, cwd
 			return created, err
 		}
 	}
-	c, err := target.c.WorkspaceCreate(ctx, cwd, filepath.Base(cwd), startShellEnvAt(ctx, n.dir, cwd)...)
+	c, err := target.Client().WorkspaceCreate(ctx, cwd, filepath.Base(cwd), startShellEnvAt(ctx, n.dir, cwd)...)
 	if err != nil {
 		return nil, err
 	}
-	created := fromHerdrCreated(target.session, c)
+	created := fromHerdrCreated(target.SessionName(), c)
 	if created.SlotID != "" {
 		_ = renameSlot(ctx, h, created.SlotID, tabLabel(tabName, nil))
 	}
@@ -272,7 +273,7 @@ func (n *Node) closeTaskSpace(ctx context.Context, task, id string) (map[string]
 	if busy {
 		return nil, refusal(taskSpaceBusyCode, fmt.Sprintf("task workspace %s still has a live Agent", id), nil)
 	}
-	if err := h.c.WorkspaceClose(ctx, id); err != nil {
+	if err := h.Client().WorkspaceClose(ctx, id); err != nil {
 		if herdr.IsNotFound(err) {
 			return map[string]any{"closed": false, "gone": true}, nil
 		}

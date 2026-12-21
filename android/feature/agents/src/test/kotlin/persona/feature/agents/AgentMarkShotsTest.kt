@@ -193,4 +193,55 @@ class AgentMarkShotsTest {
             styleStore.setAgentIconBackdrop(AgentIconBackdrop.None)
         }
     }
+
+    @Test fun driverDescriptorLightAndDarkShots() {
+        val futureDriver = DriverDescriptorWire(
+            family = DriverFamily.Unknown("future-driver"),
+            displayName = "Quantum Agent",
+            icon = DriverIconWire(kind = DriverIconKind.Builtin, key = "future"),
+            brand = DriverBrandWire(glyph = "Q"),
+        )
+        val extDriver = DriverDescriptorWire(
+            family = DriverFamily.Unknown("acme/nebula"),
+            displayName = "Nebula CLI",
+            icon = DriverIconWire(kind = DriverIconKind.Extension, path = "icons/nebula.svg"),
+        )
+        val descriptorSessions = listOf(
+            Session("mac", "d-claude", title = "Descriptor Claude", cwd = "/code/app", state = "working", spaceId = "w1", spaceName = "app",
+                agent = "claude", agentSurface = "cli", driver = BuiltinDrivers.Claude, updatedAt = ago(1)),
+            Session("mac", "d-codex", title = "Descriptor Codex", cwd = "/code/app", state = "unread", spaceId = "w1", spaceName = "app",
+                agent = "codex", agentSurface = "desktop", driver = BuiltinDrivers.Codex, updatedAt = ago(2)),
+            Session("mac", "d-traex", title = "Descriptor TRAE CLI", cwd = "/code/app", state = "needs_you", spaceId = "w1", spaceName = "app",
+                agent = "traex", agentSurface = "cli", driver = BuiltinDrivers.Traex, updatedAt = ago(3)),
+            Session("mac", "d-agy", title = "Descriptor Antigravity", cwd = "/code/app", state = "unread", spaceId = "w1", spaceName = "app",
+                agent = "agy", driver = BuiltinDrivers.Agy, updatedAt = ago(4)),
+            Session("mac", "d-future", title = "Descriptor Unknown Glyph", cwd = "/code/app", state = "unread", spaceId = "w1", spaceName = "app",
+                agent = null, model = "claude-sonnet-4", driver = futureDriver, updatedAt = ago(5)),
+            Session("mac", "d-ext", title = "Descriptor Extension Letter", cwd = "/code/app", state = "unread", spaceId = "w1", spaceName = "app",
+                agent = "acme/nebula", driver = extDriver, updatedAt = ago(6)),
+        )
+        val model = AgentsViewModel(Repository(descriptorSessions, machines), Interactions(), Connection(), Sender(), preferences())
+        var dark by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.testTag("driver-shot").width(400.dp).height(960.dp).background(PersonaTheme.palette.background)) {
+                    AgentsScreen(model, Nowhere, AgentsMetadata())
+                }
+            }
+        }
+        rule.waitForIdle()
+        for (d in listOf(false, true)) {
+            rule.runOnIdle { dark = d }
+            rule.waitForIdle()
+            val bitmap = rule.onNodeWithTag("driver-shot").captureToImage().asAndroidBitmap()
+            val suffix = if (d) "dark" else "light"
+            File(out(), "driver-descriptors-$suffix.png").outputStream().use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            for (said in listOf("Claude Code（命令行版）", "Codex（桌面版）", "TRAE CLI（命令行版）", "Antigravity", "Quantum Agent", "Nebula CLI")) {
+                assertEquals("$said in $suffix", 1,
+                    rule.onAllNodesWithContentDescription(said, useUnmergedTree = true).fetchSemanticsNodes().size)
+            }
+        }
+    }
 }

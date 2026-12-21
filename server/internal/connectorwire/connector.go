@@ -70,6 +70,8 @@ type Status struct {
 	// LoginRefused is an in-process observation of explicit credential rejection.
 	// A signed-out display state may also mean the host computer is offline.
 	LoginRefused bool `json:"-"`
+	// RateLimitReset is the local retry time when the connector knows it.
+	RateLimitReset time.Time `json:"-"`
 	// Account is the account it reads as, for display (a GitHub login, "Messages on this Mac").
 	Account string `json:"account,omitempty"`
 	// Via says where the sign-in comes from ("gh login from <machine>").

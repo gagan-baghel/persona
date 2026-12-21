@@ -34,7 +34,13 @@ func (s *Component) ResolveTaskTier(ctx context.Context, tier, machine string, r
 		return assistantwire.ModelBinding{}, err
 	}
 	c := pick.Tier.First()
-	return assistantwire.ModelBinding{Provider: models.LauncherProvider(c.Launcher), Model: c.Model, Effort: c.Effort, PermissionMode: c.PermissionMode}, nil
+	binding := assistantwire.ModelBinding{Provider: models.LauncherProvider(c.Launcher), Model: c.Model, Effort: c.Effort, PermissionMode: c.PermissionMode}
+	if requireCatalog && binding.Model != "" {
+		if err := s.preflightTaskModel(ctx, machine, binding); err != nil {
+			return assistantwire.ModelBinding{}, err
+		}
+	}
+	return binding, nil
 }
 
 // Use the direct task launcher's machine check before ranking. Otherwise the picker can

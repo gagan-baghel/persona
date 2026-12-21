@@ -5,6 +5,7 @@
   "rate_limited": "Too many requests, rate limited",
   "timeout": "The request timed out",
   "no_connection": "Can't reach the model service",
+  "connection_dropped": "The connection to the model service dropped",
   "bad_request": "Request rejected: something is wrong with the parameters or context",
   "unavailable": "The model service is unavailable for now",
   "failed": "The model request failed",
@@ -15,6 +16,13 @@
   "conversation_invalid": "Conversation invalid: its compacted context belongs to another account. Start a new conversation to continue.",
   "invalid_label": "Invalid conversation",
   "images_too_large": "This conversation has too many or too large pictures.",
+  "context_stalled": "This conversation has timed out repeatedly.",
+  "context_stalled_hint": "Continue with a summary of this chat. Your last message won’t be sent again.",
+  "context_stalled_new_chat_hint": "Check the last result before starting a new chat.",
+  "media_budget_exceeded": "Media files in this conversation exceeded the model's size limit.",
+  "media_budget_exceeded_hint": "Persona can continue in a clean context with a text summary, leaving oversized media behind.",
+  "media_budget_exceeded_new_chat_hint": "Start a new conversation to continue without the oversized media files.",
   "context_too_long": "This conversation has grown beyond the model's context limit.",
-  "context_too_long_hint": "Persona can compact the earlier messages and resend your last message."
+  "context_too_long_hint": "Persona can compact the earlier messages and resend your last message.",
+  "runtime_step_desync": "The agent runtime cancelled tool steps mid-turn"
 }

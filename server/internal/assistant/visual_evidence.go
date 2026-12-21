@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/localimage"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
@@ -264,26 +266,7 @@ func (ve *visualEvidence) ToTodoView() *todoVisualEvidence {
 			out.Metrics = append(out.Metrics, row)
 		}
 	}
-	seenLinks := map[string]bool{}
-	for _, lk := range ve.Links {
-		if len(out.Links) >= visualEvidenceMaxLinks {
-			break
-		}
-		u, ok := botcard.NormalizeVisualURL(strings.TrimSpace(lk.URL))
-		if !ok || seenLinks[u] {
-			continue
-		}
-		seenLinks[u] = true
-		label := clipWordSafe(oneLine(lk.Label), visualEvidenceLabelMaxRunes)
-		if label == "" {
-			label = visualevidence.LinkFallbackLabel(u)
-		}
-		out.Links = append(out.Links, visualLink{
-			Label: label,
-			URL:   u,
-			Kind:  visualevidence.NormalizeLinkKind(lk.Kind),
-		})
-	}
+	out.Links = cardreport.ToViewLinks(ve.Links)
 	if len(out.Screenshots) == 0 && len(out.Metrics) == 0 && len(out.Links) == 0 {
 		return nil
 	}
@@ -359,35 +342,11 @@ func validateVisualEvidence(in *visualEvidence) (*visualEvidence, error) {
 		})
 	}
 
-	seenURLs := map[string]bool{}
-	for idx, lk := range in.Links {
-		if len(out.Links) >= visualEvidenceMaxLinks {
-			break
-		}
-		rawURL := strings.TrimSpace(lk.URL)
-		normURL, ok := botcard.NormalizeVisualURL(rawURL)
-		if !ok {
-			return nil, fmt.Errorf("visual_evidence.links[%d].url: must be a valid http(s) URL without whitespace or control characters", idx)
-		}
-		rawKind := lk.Kind
-		kind := visualevidence.NormalizeLinkKind(rawKind)
-		if strings.TrimSpace(string(rawKind)) != "" && kind == "" {
-			return nil, fmt.Errorf("visual_evidence.links[%d].kind: must be one of preview, recording, report, dashboard, diff", idx)
-		}
-		if seenURLs[normURL] {
-			continue
-		}
-		seenURLs[normURL] = true
-		label := clipWordSafe(oneLine(lk.Label), visualEvidenceLabelMaxRunes)
-		if label == "" {
-			label = visualevidence.LinkFallbackLabel(normURL)
-		}
-		out.Links = append(out.Links, visualLink{
-			Label: label,
-			URL:   normURL,
-			Kind:  kind,
-		})
+	validLinks, err := cardreport.ValidateEvidenceLinks(in.Links)
+	if err != nil {
+		return nil, err
 	}
+	out.Links = validLinks
 
 	if !out.HasAny() {
 		return nil, nil
@@ -809,6 +768,10 @@ func (s *Service) readVisualScreenshotBytes(ctx context.Context, t Todo, ss visu
 	// An omitted machine_id follows the same local-target rule as the rest of this manager's
 	// evidence path. It must not silently skip the scratch allow-list (#28964).
 	targetsHub := reqMachine == "" || hubMachine != "" && s.sameMachine(reqMachine, hubMachine)
+	// Owner-gated arbitrary host path (#33507): off by default; content/size/symlink/credential checks apply.
+	if targetsHub && settings.BoolOn(s.settings(ctx).VisualEvidenceAnyPath) {
+		return localimage.ReadArbitraryHub(cleanPath, s.decisionScratchRoot, s.visualEvidenceRoot)
+	}
 	// When a hub-local artifact root is configured and the request targets the local hub (either
 	// implicitly with empty machine_id or explicitly naming hubMachine), ALWAYS enforce local root
 	// containment so setting machine_id cannot bypass visualEvidenceRoot.
@@ -861,18 +824,22 @@ func (s *Service) visualEvidenceRemoteTarget(t Todo, requested string) (machine 
 	}, s.sameMachine)
 }
 
-// readContainedLocalImage reads an image strictly contained inside root (localimage.Read: os.OpenRoot, the root's real
-// path, regular files, the 5 MiB cap and PNG/JPEG/WebP/GIF magic bytes) and names it for an attachment.
-func readContainedLocalImage(root, relOrAbs string) (string, []byte, string, error) {
-	rel, data, code, err := localimage.Read(root, relOrAbs)
-	if err != nil {
-		return "", nil, code, err
+// visualHandoffHint builds the advisory missing-images suffix from the Agent's latest turn.
+func (s *Service) visualHandoffHint(ctx context.Context, t Todo, ve *visualEvidence, check bool) string {
+	ag := lastAgent(t)
+	if ag.SessionID == "" {
+		return ""
 	}
-	name := sanitizeAttachmentName(filepath.Base(rel))
-	if name == "" {
-		name = "evidence.png"
+	items, ok := s.lastTurnItems(ctx, ag.MachineID, ag.SessionID)
+	if !ok {
+		return ""
 	}
-	return name, data, "", nil
+	return visualevidence.HandoffHint(items, ve != nil && len(ve.Screenshots) > 0, check)
+}
+
+// readContainedLocalImage reads an image strictly contained inside root.
+func readContainedLocalImage(root, p string) (string, []byte, string, error) {
+	return localimage.ReadContainedNamed(root, p)
 }
 
 // readTaskMachineImage reads a bounded image file from machine via Persona's node file.chunk RPC
@@ -897,18 +864,6 @@ func visualEvidenceSummary(l i18n.Lang, ve *visualEvidence) string {
 	}
 	return visualevidence.Summary(l, min(len(ve.Screenshots), visualEvidenceMaxScreenshots),
 		len(visualMetricRowsFiltered(ve)), visualevidence.UniqueLinkCount(links, visualEvidenceMaxLinks))
-}
-
-func visualEvidenceMetaCue(l i18n.Lang, ve *visualEvidence) string {
-	return visualevidence.MetaCue(l, visualEvidenceSummary(l, ve))
-}
-
-func visualEvidencePanelTitle(l i18n.Lang, ve *visualEvidence, hasFollowUp bool) string {
-	return visualevidence.PanelTitle(l, visualEvidenceSummary(l, ve), hasFollowUp)
-}
-
-func visualLinkKindLabel(l i18n.Lang, kind proto.TodoCardLinkKind) string {
-	return visualevidence.LinkKindLabel(l, kind)
 }
 
 func visualMetricRowsFiltered(ve *visualEvidence) []visualMetricRow {
@@ -1045,7 +1000,7 @@ func visualEvidencePanelElements(l i18n.Lang, ve *visualEvidence, useColumns boo
 				label = visualevidence.LinkFallbackLabel(safeURL)
 			}
 			kindPrefix := ""
-			if kindLabel := visualLinkKindLabel(l, lk.Kind); kindLabel != "" {
+			if kindLabel := visualevidence.LinkKindLabel(l, lk.Kind); kindLabel != "" {
 				kindPrefix = botcard.EscapeMarkdownSafe(kindLabel) + ": "
 			}
 			linkLines = append(linkLines, "- "+kindPrefix+"["+botcard.EscapeMarkdownSafe(label)+"]("+safeURL+")")
@@ -1227,7 +1182,7 @@ func formatVisualEvidencePlain(l i18n.Lang, ve *visualEvidence) string {
 				label = visualevidence.LinkFallbackLabel(safeURL)
 			}
 			prefix := ""
-			if kindLabel := visualLinkKindLabel(l, lk.Kind); kindLabel != "" {
+			if kindLabel := visualevidence.LinkKindLabel(l, lk.Kind); kindLabel != "" {
 				prefix = "[" + kindLabel + "] "
 			}
 			linkLines = append(linkLines, "- "+prefix+label+": "+safeURL)

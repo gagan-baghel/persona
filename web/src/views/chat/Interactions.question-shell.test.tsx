@@ -3,7 +3,7 @@
 // ("Question") and where it comes from — the question's own header when the card names no source — never the topic in
 // the kind's place; its options are the decision's rows: a filled row each, the recommended one ringed, what an option
 // leads to beside its label when it fits and on the next line when not, never cut, and no "›" (a press answers).
-// "Leave to computer" stays in its header (#23385) where the hub offers it; Skip and View in Chat are in its ⋯.
+// "Leave to computer" stays in its header (#23385); Skip sits beside the answer controls; View in Chat is in the ⋯.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +12,9 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 const ops = vi.hoisted(() => ({ calls: [] as { path: string; body: Record<string, unknown> }[], fail: false, hold: false }));
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn(async (path: string, init: { json: Record<string, unknown> }) => {
     ops.calls.push({ path, body: init.json });
     if (ops.hold) await new Promise(() => {});
@@ -142,16 +144,16 @@ describe("a question card's secondary actions", () => {
     Object.assign(getState(), { interactions: [{ ...question, no_hand_back: true }] });
     act(() => root.render(<Dock />));
     expect(handBack()).toBeNull();
-    // still put aside through Skip, in its ⋯
-    expect(more()).not.toBeNull();
+    expect(plainButton(t("chat-interactions.decision_skip_label"))).toBeDefined();
+    expect(more()).toBeNull();
   });
 
-  it("lists Skip in its ⋯, not on the card, and skips it from there", async () => {
+  it("offers Skip in the footer alongside the single-choice hint", async () => {
     act(() => root.render(<Dock />));
-    expect(plainButton(t("chat-interactions.decision_skip_label"))).toBeUndefined();
-    act(() => more()!.click());
-    expect(menuRows().map((r) => r.textContent?.trim())).toEqual([t("chat-interactions.decision_skip_label")]);
-    act(() => menuRows()[0].click());
+    const skip = plainButton(t("chat-interactions.decision_skip_label"))!;
+    expect(skip.closest("[data-card-actions]")?.querySelector("[data-single-choice-hint]")).not.toBeNull();
+    expect(more()).toBeNull();
+    act(() => skip.click());
     await flush();
     expect(ops.calls).toEqual([{ path: `/interactions/${question.id}/resolve`, body: { cancel: true } }]);
   });
@@ -159,14 +161,13 @@ describe("a question card's secondary actions", () => {
   it("says a skip that failed on the card, in view", async () => {
     ops.fail = true;
     act(() => root.render(<Dock />));
-    act(() => more()!.click());
-    act(() => menuRows()[0].click());
+    act(() => plainButton(t("chat-interactions.decision_skip_label"))!.click());
     await flush();
-    const alert = card().querySelector("[data-card-notes] [role=alert]");
+    const alert = card().querySelector("[data-card-actions] [role=alert]");
     expect(alert?.textContent).toBe(t("chat-interactions.send_failed", { error: "hub away" }));
   });
 
-  it("in To decide keeps Leave to computer in its header beside Skip, and lists View in Chat in the same ⋯", () => {
+  it("in To decide keeps Skip in the footer with View in Chat in the ⋯", () => {
     const openSource = vi.fn();
     function PagerHarness() {
       const pager = useDecisionPager([{ interaction: question }]);
@@ -175,17 +176,28 @@ describe("a question card's secondary actions", () => {
     act(() => root.render(<PagerHarness />));
     expect(handBack()).not.toBeNull();
     expect(handBack()!.closest("[data-card-kicker-row]")).not.toBeNull();
+    expect(plainButton(t("chat-interactions.decision_skip_label"))).toBeDefined();
     expect(host.querySelector("[data-decision-actions]")).toBeNull();
     act(() => more()!.click());
-    expect(menuRows().map((r) => r.textContent?.trim())).toEqual([t("chat-interactions.decision_skip_label"), t("chat-interactions.decision_view_source")]);
-    act(() => menuRows()[1].click());
+    expect(menuRows().map((r) => r.textContent?.trim())).toEqual([t("chat-interactions.decision_view_source")]);
+    act(() => menuRows()[0].click());
     expect(openSource).toHaveBeenCalledTimes(1);
   });
 
   it("has no ⋯ when there is nothing to put in it", () => {
-    Object.assign(getState(), { interactions: [{ ...question, can_cancel: false }] });
+    Object.assign(getState(), { interactions: [{ ...question, card: { card_class: "answer", actions: [{ key: "hand_back" }] } }] });
     act(() => root.render(<Dock />));
     expect(more()).toBeNull();
     expect(handBack()).not.toBeNull();
+    expect(plainButton(t("chat-interactions.decision_skip_label"))).toBeUndefined();
+  });
+
+  it("renders a declared disabled Skip without submitting", () => {
+    Object.assign(getState(), { interactions: [{ ...question, card: { card_class: "answer", actions: [{ key: "skip", disabled: true }] } }] });
+    act(() => root.render(<Dock />));
+    const skip = plainButton(t("chat-interactions.decision_skip_label"))!;
+    expect(skip.disabled).toBe(true);
+    act(() => skip.click());
+    expect(ops.calls).toEqual([]);
   });
 });

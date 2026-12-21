@@ -114,7 +114,8 @@ func TestNewTakesNoService(t *testing.T) {
 		t.Fatal("the component's Host hands it no store")
 	}
 	c.Routes()
-	want := []string{assistantwire.RouteGetMemoryDreams, assistantwire.RouteUndoMemoryDream,
+	want := []string{assistantwire.RouteGetMemoryQualitySettings, assistantwire.RoutePutMemoryQualitySettings,
+		assistantwire.RouteGetMemoryQualityReport, assistantwire.RouteGetMemoryDreams, assistantwire.RouteUndoMemoryDream,
 		assistantwire.RouteGetMemoryDreamProposals, assistantwire.RouteApproveMemoryDreamProposal,
 		assistantwire.RouteRejectMemoryDreamProposal}
 	if got := h.Patterns(); !slices.Equal(got, want) {

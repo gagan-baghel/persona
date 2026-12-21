@@ -24,15 +24,7 @@ import (
 const taskWorkspaceID = "task-workspace"
 const taskWorkspacePrefix = "/api/v1/modules/task-workspace"
 
-func taskWorkspaceEnv(t *testing.T, st Store) *todoEnv {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	s := withSettings(t, f, New(Options{
-		Hub: f, Store: func() Store { return st }, Logf: testLogf(t),
-		ModulesOff: ReadModuleSwitch(t.Context(), st, t.Logf),
-	}))
-	return &todoEnv{t: t, s: s, f: f}
-}
+func taskWorkspaceEnv(t *testing.T, st Store) *todoEnv { return personalTodoEnv(t, st) }
 
 func taskWorkspaceCompiled() bool {
 	return slices.ContainsFunc(kernel.Builtin(), func(m modapi.Module) bool { return m.Info().ID == taskWorkspaceID })

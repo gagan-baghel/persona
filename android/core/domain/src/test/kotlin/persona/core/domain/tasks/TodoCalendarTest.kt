@@ -340,4 +340,199 @@ class TodoCalendarTest {
         assertEquals(0, firstHour(listOf(d("2026-11-05")), emptyList(), Instant.parse("2026-11-04T16:30:00Z"), zone))
         assertEquals(CalendarMorning, firstHour(week, emptyList(), now, zone))
     }
+
+    // --- Calendar rework (#19237) domain tests ---
+
+    @Test fun calendarLevelHierarchyAndParsing() {
+        assertEquals(CalendarLevel.Month, CalendarLevel.Day.up)
+        assertEquals(CalendarLevel.Month, CalendarLevel.Week.up)
+        assertEquals(CalendarLevel.Year, CalendarLevel.Month.up)
+        assertNull(CalendarLevel.Year.up)
+
+        assertEquals(CalendarLevel.Day, CalendarLevel.parse("day"))
+        assertEquals(CalendarLevel.Week, CalendarLevel.parse("WEEK"))
+        assertEquals(CalendarLevel.Month, CalendarLevel.parse("month"))
+        assertEquals(CalendarLevel.Year, CalendarLevel.parse("year"))
+        assertEquals(CalendarLevel.Month, CalendarLevel.parse("unknown"))
+        assertEquals(CalendarLevel.Month, CalendarLevel.parse(null))
+
+        assertEquals(CalendarMonthStyle.Stacked, CalendarMonthStyle.parse(null))
+        assertEquals(CalendarMonthStyle.Compact, CalendarMonthStyle.parse("compact"))
+        assertEquals(CalendarMonthStyle.List, CalendarMonthStyle.parse("LIST"))
+        assertEquals(CalendarMonthStyle.Stacked, CalendarMonthStyle.parse("invalid"))
+    }
+
+    @Test fun compactMultiDayAndYearLevelDaysAndStepping() {
+        val anchor = d("2026-11-12")
+        // Phone Multi-Day shows 2 consecutive days starting on anchor and steps by 1 day
+        assertEquals(listOf(d("2026-11-12"), d("2026-11-13")), calendarLevelDays(CalendarLevel.Week, anchor, DayOfWeek.MONDAY, compact = true))
+        assertEquals(d("2026-11-13"), stepLevelAnchor(anchor, CalendarLevel.Week, 1, compact = true))
+        assertEquals(d("2026-11-11"), stepLevelAnchor(anchor, CalendarLevel.Week, -1, compact = true))
+
+        // Tablet Week shows full 7-day week and steps by 1 week
+        assertEquals(7, calendarLevelDays(CalendarLevel.Week, anchor, DayOfWeek.MONDAY, compact = false).size)
+        assertEquals(d("2026-11-19"), stepLevelAnchor(anchor, CalendarLevel.Week, 1, compact = false))
+
+        // Year shows all 12 first-of-month dates and steps by year
+        val months = calendarLevelDays(CalendarLevel.Year, anchor, DayOfWeek.MONDAY)
+        assertEquals(12, months.size)
+        assertEquals(d("2026-01-01"), months.first())
+        assertEquals(d("2026-12-01"), months.last())
+        assertEquals(d("2027-11-12"), stepLevelAnchor(anchor, CalendarLevel.Year, 1))
+        assertEquals(d("2025-11-12"), stepLevelAnchor(anchor, CalendarLevel.Year, -1))
+    }
+
+    @Test fun monthGridAndWindowsAndWeekendDetection() {
+        // November 2026 starts on Sunday: Monday-first has 6 leading blanks, Sunday-first has 0
+        val novMon = monthGrid(YearMonth.of(2026, 11), DayOfWeek.MONDAY)
+        assertEquals(6, novMon.lead)
+        assertEquals(30, novMon.days.size)
+        assertEquals(d("2026-11-01"), novMon.days.first())
+        assertEquals(d("2026-11-30"), novMon.days.last())
+
+        val novSun = monthGrid(YearMonth.of(2026, 11), DayOfWeek.SUNDAY)
+        assertEquals(0, novSun.lead)
+
+        assertEquals(listOf(2024, 2025, 2026, 2027, 2028), yearWindow(2026, radius = 2))
+        val months = monthWindow(YearMonth.of(2026, 11), radius = 12)
+        assertEquals(25, months.size)
+        assertEquals(YearMonth.of(2025, 11), months.first())
+        assertEquals(YearMonth.of(2027, 11), months.last())
+
+        assertTrue(isWeekend(d("2026-11-07"))) // Saturday
+        assertTrue(isWeekend(d("2026-11-08"))) // Sunday
+        assertFalse(isWeekend(d("2026-11-09"))) // Monday
+    }
+
+    @Test fun overlappingHalfHourTimedEntriesFoldIntoAndNMore() {
+        val e1 = timed("a", "14:00")
+        val e2 = timed("b", "14:15").copy(overdue = true)
+        val e3 = timed("c", "14:25")
+        val e4 = timed("d", "14:30") // exactly 30 min after 14:00, overlaps 14:15 & 14:25!
+        val separate = timed("e", "16:00")
+
+        // 14:00 and 14:30 alone do NOT overlap with 30m line height
+        val nonOverlap = foldOverlappingTimedEntries(listOf(e1, e4), TimedLineDurationMinutes)
+        assertEquals(2, nonOverlap.size)
+        assertEquals(0, nonOverlap[0].moreCount)
+        assertEquals(0, nonOverlap[1].moreCount)
+
+        // 14:00, 14:15, 14:25 fold into one primary + "and 2 more", with overdue hidden flag
+        val folded = foldOverlappingTimedEntries(listOf(e3, e1, e2, separate), TimedLineDurationMinutes)
+        assertEquals(2, folded.size)
+        assertEquals("a", folded[0].primary.todoId)
+        assertEquals(2, folded[0].moreCount)
+        assertTrue(folded[0].hasOverdueHidden)
+        assertEquals(listOf("a", "b", "c"), folded[0].entries.map { it.todoId })
+        assertEquals("e", folded[1].primary.todoId)
+        assertEquals(0, folded[1].moreCount)
+        assertFalse(folded[1].hasOverdueHidden)
+    }
+
+    @Test fun allDayFitCollapsesAndExpands() {
+        val entries = (1..6).map { timed("id$it", "09:00").copy(time = null) }
+        val collapsed = allDayFit(entries, maxVisible = 4, expanded = false)
+        assertEquals(3, collapsed.shown.size)
+        assertEquals(3, collapsed.more)
+        val expanded = allDayFit(entries, maxVisible = 4, expanded = true)
+        assertEquals(6, expanded.shown.size)
+        assertEquals(0, expanded.more)
+    }
+
+    @Test fun holdAddSnapsToQuarterHourAndHourZoomClampsAndScales() {
+        assertEquals(LocalTime.of(9, 0), holdAddSlotTime(9 * 60 + 14.9f))
+        assertEquals(LocalTime.of(9, 15), holdAddSlotTime(9 * 60 + 15f))
+        assertEquals(LocalTime.of(23, 45), holdAddSlotTime(23 * 60 + 59f))
+        assertEquals(LocalTime.of(0, 0), holdAddSlotTime(-10f))
+
+        assertEquals(CalendarMinHourHeightDp, clampBaseHourHeightDp(10f), 0.001f)
+        assertEquals(CalendarMaxHourHeightDp, clampBaseHourHeightDp(300f), 0.001f)
+        assertEquals(72f, clampBaseHourHeightDp(72f), 0.001f)
+        assertEquals(CalendarDefaultHourHeightDp, clampBaseHourHeightDp(Float.NaN), 0.001f)
+
+        // Font scale grows hour height smoothly while respecting min/max
+        assertEquals(52f, scaledHourHeightDp(52f, 1.0f), 0.001f)
+        assertEquals(78f, scaledHourHeightDp(52f, 1.5f), 0.001f)
+        assertTrue(scaledHourHeightDp(40f, 1.4f) > 40f)
+    }
+
+    @Test fun bottomRoomBelow2400Keeps2359EntryFullyVisibleWithoutOverscroll() {
+        for (hourHeight in listOf(40f, 52f, 80f, 150f)) {
+            val lineHeight = maxOf(hourHeight * 0.5f, 28f)
+            val totalHeight = axisTotalHeightDp(hourHeight, lineHeight)
+            val entryTopAt2359 = (23f * 60f + 59f) / 60f * hourHeight
+            val entryBottomAt2359 = entryTopAt2359 + lineHeight
+            assertTrue(
+                "23:59 bottom ($entryBottomAt2359) must stay well within total axis height ($totalHeight) at ${hourHeight}dp/h",
+                entryBottomAt2359 + 15f <= totalHeight,
+            )
+            assertTrue(axisBottomRoomDp(hourHeight, lineHeight) > lineHeight)
+        }
+    }
+
+    @Test fun systemBackEdgeZoneProtectsBothLeftAndRightEdges() {
+        val width = 360f
+        val edge = CalendarSystemBackEdgeDp // 32f
+        // Left edge protected
+        assertTrue(isInSystemBackEdgeZone(0f, width, edge))
+        assertTrue(isInSystemBackEdgeZone(12f, width, edge))
+        assertTrue(isInSystemBackEdgeZone(32f, width, edge))
+        // Right edge protected
+        assertTrue(isInSystemBackEdgeZone(328f, width, edge))
+        assertTrue(isInSystemBackEdgeZone(350f, width, edge))
+        assertTrue(isInSystemBackEdgeZone(360f, width, edge))
+        // Interior allowed for paging
+        assertFalse(isInSystemBackEdgeZone(33f, width, edge))
+        assertFalse(isInSystemBackEdgeZone(180f, width, edge))
+        assertFalse(isInSystemBackEdgeZone(327f, width, edge))
+    }
+
+    @Test fun pagerSettlesByDistanceOrVelocity() {
+        val width = 360f
+        // Drag past 35% -> turns page
+        assertEquals(1, evaluateCalendarPagerSettle(-130f, 0f, width))
+        assertEquals(-1, evaluateCalendarPagerSettle(130f, 0f, width))
+        // Fast flick past 24px -> turns page
+        assertEquals(1, evaluateCalendarPagerSettle(-30f, -700f, width))
+        assertEquals(-1, evaluateCalendarPagerSettle(30f, 700f, width))
+        // Small slow drag -> snaps back
+        assertEquals(0, evaluateCalendarPagerSettle(-40f, -50f, width))
+        assertEquals(0, evaluateCalendarPagerSettle(40f, 50f, width))
+        // Reverse flick-back cancellation: dragging one way then flicking back cancels to 0
+        assertEquals(0, evaluateCalendarPagerSettle(-30f, 800f, width))
+        assertEquals(0, evaluateCalendarPagerSettle(30f, -800f, width))
+        assertEquals(0, evaluateCalendarPagerSettle(-140f, 1200f, width))
+        assertEquals(0, evaluateCalendarPagerSettle(140f, -1200f, width))
+        // Deep drag with gentle opposing drift still finishes in original direction
+        assertEquals(1, evaluateCalendarPagerSettle(-220f, 200f, width))
+        assertEquals(-1, evaluateCalendarPagerSettle(220f, -200f, width))
+        // Strong opposite whip past projected threshold turns in the flick direction
+        assertEquals(-1, evaluateCalendarPagerSettle(-30f, 1600f, width))
+        assertEquals(1, evaluateCalendarPagerSettle(30f, -1600f, width))
+        // Exact left/right symmetry across combinations
+        for (offset in listOf(-200f, -140f, -60f, -30f, 0f, 30f, 60f, 140f, 200f)) {
+            for (vel in listOf(-1600f, -900f, -300f, 0f, 300f, 900f, 1600f)) {
+                assertEquals(
+                    "Asymmetric settle for offset=$offset vel=$vel",
+                    -evaluateCalendarPagerSettle(offset, vel, width),
+                    evaluateCalendarPagerSettle(-offset, -vel, width),
+                )
+            }
+        }
+    }
+
+    @Test fun simplifiedChineseLocaleDetectionForLunarLabels() {
+        assertTrue(isSimplifiedChineseLocale(Locale.forLanguageTag("zh")))
+        assertTrue(isSimplifiedChineseLocale(Locale.forLanguageTag("zh-CN")))
+        assertTrue(isSimplifiedChineseLocale(Locale.forLanguageTag("zh-Hans")))
+        assertTrue(isSimplifiedChineseLocale(Locale.forLanguageTag("zh-Hans-CN")))
+        assertTrue(isSimplifiedChineseLocale(Locale.forLanguageTag("zh-SG")))
+
+        assertFalse(isSimplifiedChineseLocale(Locale.forLanguageTag("zh-TW")))
+        assertFalse(isSimplifiedChineseLocale(Locale.forLanguageTag("zh-HK")))
+        assertFalse(isSimplifiedChineseLocale(Locale.forLanguageTag("zh-Hant")))
+        assertFalse(isSimplifiedChineseLocale(Locale.forLanguageTag("zh-Hant-TW")))
+        assertFalse(isSimplifiedChineseLocale(Locale.US))
+        assertFalse(isSimplifiedChineseLocale(Locale.JAPAN))
+    }
 }

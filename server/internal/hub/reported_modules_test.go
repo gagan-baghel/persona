@@ -199,45 +199,33 @@ func TestNodeHubFeaturesCarryReportedModules(t *testing.T) {
 	wantFeatures(t, "provider off", nodeFeatures(), []string{"modules"}, []string{"module.volc"})
 }
 
-// The official voice package supplies module.voice the same way (#16264): with the built-in announced in the hello,
-// the installed package that is off removes the flag (it decides), and no other module's; on, it adds it on a build
-// without the built-in.
-func TestReportedModulesCarryVoice(t *testing.T) {
-	h := newTestHub(t)
-	t.Cleanup(func() { waitHubWorkers(t, h) })
-	voice := func(on bool) extwire.Report {
-		return extwire.Report{Modules: []extwire.ModuleProvider{{ID: "voice", On: on}}}
-	}
-	a := helloManager(t, h, assistantwire.AssistantID, "modules", "module.voice", "module.volc")
-	reportFrom(t, h, a, voice(false))
-	wantFeatures(t, "installed voice off", h.features(), []string{"modules", "module.volc"}, []string{"module.voice"})
-	reportFrom(t, h, a, voice(true))
-	wantFeatures(t, "installed voice on", h.features(), []string{"module.voice", "module.volc"}, nil)
-	a = helloManager(t, h, assistantwire.AssistantID, "modules")
-	reportFrom(t, h, a, voice(true))
-	wantFeatures(t, "without the built-in", h.features(), []string{"modules", "module.voice"}, []string{"module.volc"})
-	reportFrom(t, h, a, voice(false))
-	wantFeatures(t, "without the built-in, off", h.features(), []string{"modules"}, []string{"module.voice"})
-}
+func TestReportedModulesCarryVoice(t *testing.T)    { checkReportedModule(t, "voice") }
+func TestReportedModulesCarryIMessage(t *testing.T) { checkReportedModule(t, "imessage") }
+func TestOfficeReportedModule(t *testing.T)         { checkReportedModule(t, "office") }
 
-// The official imessage package supplies module.imessage the same way (#16271, T16271-8): the hub only carries a
-// reported module id that modapi.ExtensionModules lists, so before this slice the imessage report was dropped and the
-// flag followed the built-in module; now an installed provider that is off removes the built-in's module.imessage flag
-// (the provider decides) and one that is on adds it, including on a build without the built-in reader.
-func TestReportedModulesCarryIMessage(t *testing.T) {
+// The installed provider decides the same wire flag with or without a built-in. Uninstalling
+// restores the manager's original flags. wantFeatures also rejects duplicate flags.
+func checkReportedModule(t *testing.T, id extwire.ModuleID) {
+	t.Helper()
 	h := newTestHub(t)
 	t.Cleanup(func() { waitHubWorkers(t, h) })
-	imessage := func(on bool) extwire.Report {
-		return extwire.Report{Modules: []extwire.ModuleProvider{{ID: "imessage", On: on}}}
+	flag := "module." + string(id)
+	report := func(on bool) extwire.Report {
+		return extwire.Report{Modules: []extwire.ModuleProvider{{ID: id, On: on}}}
 	}
-	a := helloManager(t, h, assistantwire.AssistantID, "modules", "module.imessage", "module.volc")
-	reportFrom(t, h, a, imessage(false))
-	wantFeatures(t, "installed imessage off", h.features(), []string{"modules", "module.volc"}, []string{"module.imessage"})
-	reportFrom(t, h, a, imessage(true))
-	wantFeatures(t, "installed imessage on", h.features(), []string{"module.imessage", "module.volc"}, nil)
+	a := helloManager(t, h, assistantwire.AssistantID, "modules", flag, "module.volc")
+	reportFrom(t, h, a, report(false))
+	wantFeatures(t, "installed off", h.features(), []string{"modules", "module.volc"}, []string{flag})
+	reportFrom(t, h, a, report(true))
+	wantFeatures(t, "installed on", h.features(), []string{flag, "module.volc"}, nil)
+	reportFrom(t, h, a, extwire.Report{})
+	wantFeatures(t, "uninstalled", h.features(), []string{flag, "module.volc"}, nil)
+
 	a = helloManager(t, h, assistantwire.AssistantID, "modules")
-	reportFrom(t, h, a, imessage(true))
-	wantFeatures(t, "without the built-in", h.features(), []string{"modules", "module.imessage"}, []string{"module.volc"})
-	reportFrom(t, h, a, imessage(false))
-	wantFeatures(t, "without the built-in, off", h.features(), []string{"modules"}, []string{"module.imessage"})
+	reportFrom(t, h, a, report(true))
+	wantFeatures(t, "without the built-in", h.features(), []string{"modules", flag}, []string{"module.volc"})
+	reportFrom(t, h, a, report(false))
+	wantFeatures(t, "without the built-in, off", h.features(), []string{"modules"}, []string{flag})
+	reportFrom(t, h, a, extwire.Report{})
+	wantFeatures(t, "without the built-in, uninstalled", h.features(), []string{"modules"}, []string{flag})
 }

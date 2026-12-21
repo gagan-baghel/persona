@@ -130,14 +130,16 @@ func TestUploadKeepsOneReportTaskAndItsReceipt(t *testing.T) {
 // A task whose receipt was never written (the write failed) is the second deduplication key: the upload again writes
 // the receipt and no second task.
 func TestUploadAgainKeepsTheReceiptOfItsTask(t *testing.T) {
-	c, h := newFake(t)
+	_, h := newFake(t)
 	v := sampleWorkout()
-	h.sc.Tasks = []schedule.Task{{ID: "workout-" + v.ID, WorkoutID: v.ID, Space: identity.SpaceHealth}}
-	if err := c.acceptWorkout(t.Context(), v); err != nil {
-		t.Fatal(err)
+	v.Activity = assistantwire.WorkoutActivityStrength
+	h.MemStore().FailPuts(errors.New("receipt unavailable"))
+	if code := upload(t, h, "", v); code != http.StatusServiceUnavailable || len(h.sc.Tasks) != 1 || h.receipt(t, v.ID) {
+		t.Fatalf("failed receipt write: status %d, tasks %+v", code, h.sc.Tasks)
 	}
-	if len(h.sc.Tasks) != 1 || !h.receipt(t, v.ID) {
-		t.Fatalf("tasks = %+v, receipt = %v", h.sc.Tasks, h.receipt(t, v.ID))
+	h.MemStore().FailPuts(nil)
+	if code := upload(t, h, "", v); code != http.StatusOK || len(h.sc.Tasks) != 1 || !h.receipt(t, v.ID) || len(h.received) != 1 {
+		t.Fatalf("retry: status %d, tasks %+v, Health received %d workouts", code, h.sc.Tasks, len(h.received))
 	}
 }
 

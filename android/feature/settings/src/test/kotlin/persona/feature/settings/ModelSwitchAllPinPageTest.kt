@@ -24,6 +24,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.contracts.generated.ModelDirectionLead
+import persona.core.contracts.generated.ModelSwitchProfileID
+import persona.core.contracts.generated.ModelSwitchTargetID
 import persona.core.contracts.generated.SessionID
 import persona.core.designsystem.AppFeedback
 import persona.core.designsystem.LocalAppFeedback
@@ -135,7 +137,7 @@ class ModelSwitchAllPinPageTest {
                 val base = switchResult(req.dryRun)
                 val out = when (mode) {
                     "conversations-only" -> base.copy(changes = emptyList(), conversations = followingPicks.take(1), willCreateProfile = false)
-                    "profile-only" -> base.copy(changes = emptyList(), conversations = emptyList(), willCreateProfile = true, activeProfileId = "balanced", activeProfileName = "Balanced")
+                    "profile-only" -> base.copy(changes = emptyList(), conversations = emptyList(), willCreateProfile = true, activeProfileId = ModelSwitchProfileID("balanced"), activeProfileName = "Balanced")
                     "empty" -> base.copy(changes = emptyList(), conversations = emptyList(), willCreateProfile = false)
                     else -> base
                 }
@@ -205,14 +207,14 @@ class ModelSwitchAllPinPageTest {
                         changes = listOf(
                             persona.core.contracts.generated.ModelSwitchChange(
                                 persona.core.contracts.generated.ModelSwitchTargetKind.Routine,
-                                "task.daily-digest",
+                                ModelSwitchTargetID("task.daily-digest"),
                                 "Daily digest",
                                 persona.core.contracts.generated.ModelSwitchBinding("launcher.claude", "Claude Code"),
                                 persona.core.contracts.generated.ModelSwitchBinding("launcher.claude", "Claude Code"),
                             ),
                             persona.core.contracts.generated.ModelSwitchChange(
                                 persona.core.contracts.generated.ModelSwitchTargetKind.Routine,
-                                "task.weekly-sync",
+                                ModelSwitchTargetID("task.weekly-sync"),
                                 "Weekly sync",
                                 persona.core.contracts.generated.ModelSwitchBinding("launcher.claude", "Claude Code", "claude-old"),
                                 persona.core.contracts.generated.ModelSwitchBinding("launcher.codex", "Codex"),

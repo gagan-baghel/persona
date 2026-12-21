@@ -169,10 +169,10 @@ func TestMailMoveRejectsUngatedCalls(t *testing.T) {
 		if res := h.connectors.Run(ctx, mailwire.ToolMove, args); !res.IsError || mail.applied.Load() != 0 {
 			t.Fatalf("ungated registry call = %+v, moves = %d", res, mail.applied.Load())
 		}
-		if _, err := (mailConnector{h: h}).DoRef(ctx, mailwire.ToolMove, args); err == nil || mail.applied.Load() != 0 {
+		if _, err := (mailFixture{h: h}).DoRef(ctx, mailwire.ToolMove, args); err == nil || mail.applied.Load() != 0 {
 			t.Fatalf("ungated connector call: err = %v, moves = %d", err, mail.applied.Load())
 		}
-		if _, ok, err := (mailConnector{h: h}).CallJSON(ctx, mailwire.ToolMove, args); ok || err != nil {
+		if _, ok, err := (mailFixture{h: h}).CallJSON(ctx, mailwire.ToolMove, args); ok || err != nil {
 			t.Fatalf("mail move exposed as a JSON read: ok = %v, err = %v", ok, err)
 		}
 	}

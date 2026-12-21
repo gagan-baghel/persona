@@ -1,16 +1,22 @@
 // @vitest-environment jsdom
+import { composerModes, composerPlacements } from "../../test/composer-placements";
 // Assistant background model rounds keep Send available without disabling foreground interruption.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item, Session } from "../../lib/types";
+import type { PublicPlacements } from "../../lib/ui-placements-client";
+import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../../lib/ui-placements-wire";
+import { NARROW } from "../../lib/viewport";
 import { initI18n, t } from "../../i18n";
+import { CONVERSATION_CHROME_REGION, CONVERSATION_RUNNING_STATUS_BAR } from "./conversation-chrome-placements";
 
 await initI18n("zh-Hans");
 
+const media = vi.hoisted(() => new Set<string>());
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
-  g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  g.matchMedia = (query: string) => ({ get matches() { return media.has(query); }, addEventListener() {}, removeEventListener() {} });
   g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
 });
@@ -18,23 +24,21 @@ vi.hoisted(() => {
 const captured = vi.hoisted(() => ({
   session: { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "idle", state: "idle" } as Session,
   conn: "online" as "online" | "connecting" | "offline",
+  placements: undefined as PublicPlacements | undefined,
 }));
 const transcript = vi.hoisted(() => ({ items: [] as Item[], loading: false, error: "", hasMore: false, streaming: "", streamEnded: false, streamEndedThrough: undefined as number | undefined }));
-vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
-vi.mock("../../lib/store", async (importOriginal) => {
-  const store = await importOriginal<typeof import("../../lib/store")>();
-  return {
-    ...store,
-    getSession: () => captured.session,
-    useStore: <T,>(select: (s: ReturnType<typeof store.getState>) => T) =>
-      select({ ...store.getState(), conn: captured.conn, sessions: { hub: [captured.session] } }),
-  };
-});
+
+vi.mock("../../lib/ui-placements-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/ui-placements-client")>()),
+  usePublicUIPlacements: () => captured.placements,
+}));
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "session", mid: "hub", id: "c1" }) }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-const { ChatView } = await import("./ChatView");
+const store = await import("../../lib/store");
+const feed = await import("./useTranscript");
+const { ChatView } = await import("../shell/chat/ChatView");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
@@ -43,11 +47,13 @@ const flush = async () => {
   await act(() => vi.dynamicImportSettled());
   for (let i = 0; i < 6; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 };
-beforeEach(async () => {
+beforeEach(() => {
+  media.clear();
   localStorage.clear();
+  captured.conn = "online";
+  captured.placements = undefined;
   captured.session = { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "idle", state: "idle" } as Session;
-  const { setOutbox } = await import("../../lib/store");
-  for (const key of Object.keys((await import("../../lib/store")).getState().outbox)) setOutbox(key, []);
+  for (const key of Object.keys(store.getState().outbox)) store.setOutbox(key, []);
   transcript.items = [{ id: "u1#0", seq: 1, role: "user", kind: "text", text: "What should I do today?", ts: "2026-11-13T01:00:00Z" }];
   transcript.loading = false;
   transcript.streaming = "";
@@ -62,10 +68,19 @@ afterEach(async () => {
   await act(async () => root.unmount());
   await flush();
   host.remove();
+  vi.restoreAllMocks();
+  store.reset();
   vi.unstubAllGlobals();
 });
 
 describe("Assistant background supervision composer (#21177)", () => {
+  beforeEach(() => {
+    vi.spyOn(feed, "useTranscript").mockReturnValue(transcript as ReturnType<typeof feed.useTranscript>);
+    vi.spyOn(store, "getSession").mockImplementation(() => captured.session);
+    vi.spyOn(store, "useStore").mockImplementation((select) =>
+      select({ ...store.getState(), conn: captured.conn, sessions: { hub: [captured.session] } }));
+  });
+
   const stopBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="composer-stop"]');
   const dockInterrupt = () => host.querySelector<HTMLButtonElement>(`[data-running-status] button[aria-label="${t("chat-runningstatusbar.interrupt")}"]`);
   const composerInput = () => host.querySelector<HTMLTextAreaElement>("textarea");
@@ -253,4 +268,149 @@ describe("Assistant background supervision composer (#21177)", () => {
     expect(bar?.querySelector('[data-testid="reply-translate"]'), "translate button").not.toBeNull();
   });
 
+});
+
+function hideRunningStatusBarPlacements(): PublicPlacements {
+  const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
+  const baselineEntries = [
+    { id: uIPlacementID(CONVERSATION_RUNNING_STATUS_BAR), visibility: "pinned" as const, binding: { hosts: ["web" as const] } },
+  ];
+  const hiddenEntries = [{ id: uIPlacementID(CONVERSATION_RUNNING_STATUS_BAR), visibility: "hidden" as const }];
+  return {
+    layout: {
+      owner: { kind: "hub_public", hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") },
+      revision: uIPlacementRevision("rev-hide-running-bar"),
+      baseline: [{ scope: uIPlacementScope("global"), region_id, entries: baselineEntries }],
+      overrides: [
+        { scope: uIPlacementScope("web:regular"), region_id, entries: hiddenEntries },
+        { scope: uIPlacementScope("web:compact"), region_id, entries: hiddenEntries },
+      ],
+    },
+    recommendation: {
+      digest: "digest-hide-running-bar",
+      baseline: [{ scope: uIPlacementScope("global"), region_id, entries: baselineEntries }],
+    },
+  };
+}
+
+describe("host-protected background Stop fallback (#33413)", () => {
+  const fallbackWrap = () => host.querySelector<HTMLElement>("[data-background-stop-fallback]");
+  const fallbackStop = () => host.querySelector<HTMLButtonElement>('[data-background-stop-fallback] [data-testid="composer-stop"]');
+  const dockInterrupt = () => host.querySelector<HTMLButtonElement>(`[data-running-status] button[aria-label="${t("chat-runningstatusbar.interrupt")}"]`);
+  const visible = (el: Element | null) => el !== null && !el.closest('[hidden], [aria-hidden="true"]');
+
+  // Feed the real store and transcript hook at their session, HTTP and live-delta boundaries.
+  async function openRound({ embedded = false, hidden = false, session = {} }: {
+    embedded?: boolean;
+    hidden?: boolean;
+    session?: Partial<Session>;
+  } = {}) {
+    if (hidden) captured.placements = hideRunningStatusBarPlacements();
+    const row: Session = {
+      ...captured.session, status: "working", state: "working", assistant: true,
+      capabilities: { send: true, interrupt: true }, ...session,
+    };
+    store.applyCompleteSessions([row], [], { conn: "online" });
+    const item: Item = { id: "bg#0", seq: 1, role: "user", kind: "text", text: "Check the report.", source: { kind: "supervision" } };
+    const requests: { url: string; method?: string }[] = [];
+    let settle!: (response: Response) => void;
+    const interrupt = new Promise<Response>((resolve) => { settle = resolve; });
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/interrupt")) {
+        requests.push({ url, method: init?.method });
+        return interrupt;
+      }
+      return Response.json(url.includes("/items?") ? { items: [item], to_seq: 1, has_more: false } : {});
+    });
+    const listener = vi.spyOn(store, "listenSession");
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant={!embedded} embedded={embedded} />));
+    await flush();
+    const delta = listener.mock.calls.find(([mid, sid, l]) => mid === "hub" && sid === "c1" && l.delta)?.[2].delta;
+    assert.isDefined(delta);
+    await act(async () => delta("Checking report status..."));
+    await flush();
+
+    async function clickStop() {
+      const stop = (host.querySelector<HTMLButtonElement>('[data-testid="composer-stop"]') ?? dockInterrupt())!;
+      expect(visible(stop)).toBe(true);
+      await act(async () => stop.click());
+      const disabled = stop.disabled;
+      await act(async () => stop.click());
+      await act(async () => settle(Response.json({ settled: true })));
+      await flush();
+      // An idle row clears stopping immediately. The request still deduplicates on every row.
+      if (row.state === "working") expect(disabled).toBe(true);
+      expect(requests).toEqual([{ url: "/api/v1/sessions/hub/c1/interrupt", method: "POST" }]);
+    }
+    return { row, delta, clickStop };
+  }
+
+  it("keeps Stop clickable in an embedded conversation with the bar hidden until settlement or permission loss", async () => {
+    const { row, delta, clickStop } = await openRound({ embedded: true, hidden: true });
+    expect(host.querySelector("[data-running-status]")).toBeNull();
+    expect(host.querySelectorAll('[data-testid="composer-stop"]')).toHaveLength(1);
+    await clickStop();
+
+    act(() => {
+      delta("");
+      store.applyCompleteSessions([{ ...row, status: "idle", state: "idle" }]);
+    });
+    await flush();
+    expect(fallbackStop()).toBeNull();
+
+    act(() => store.applyCompleteSessions([row]));
+    await flush();
+    expect(visible(fallbackStop())).toBe(true);
+    act(() => store.applyCompleteSessions([{ ...row, capabilities: { send: true, interrupt: false } }]));
+    await flush();
+    expect(fallbackStop()).toBeNull();
+  });
+
+  it("keeps Stop outside a collapsed narrow composer while streaming ahead of the session row", async () => {
+    media.add(NARROW);
+    const { clickStop } = await openRound({ hidden: true, session: { status: "idle", state: "idle", background_working: true } });
+    expect(host.querySelector("[data-composer-collapsed-bar]")).not.toBeNull();
+    expect(host.querySelector("[data-running-status]")).toBeNull();
+    expect(fallbackWrap()?.closest("[data-collapsible-composer]")).toBeNull();
+    await clickStop();
+  });
+
+  it("keeps Stop clickable when the visible running bar shows WaitingView", async () => {
+    const { clickStop } = await openRound({ session: {
+      state_since: "2026-11-13T01:00:00Z", background_working: true, background_waiting: true,
+      background: [{ id: "m1", kind: "monitor", description: "Waiting for checks", started_at: "2026-11-13T01:00:00Z" }],
+    } });
+    expect(host.querySelector('[data-running-status="on"][data-running-background="waiting"]')).not.toBeNull();
+    expect(dockInterrupt()).toBeNull();
+    await clickStop();
+  });
+
+  it("leaves the regular visible running bar as the only interrupt control", async () => {
+    await openRound();
+    expect(dockInterrupt()).not.toBeNull();
+    expect(fallbackWrap()).toBeNull();
+    expect(host.querySelector('[data-testid="composer-stop"]')).toBeNull();
+  });
+
+  it.each(composerModes)("keeps foreground Stop outside the collapsed Agent composer (%s)", async (mode) => {
+    media.add(NARROW);
+    captured.placements = composerPlacements(mode);
+    const { clickStop } = await openRound({ embedded: true, session: { assistant: false, agent: "claude", model: "example" } });
+    const bar = host.querySelector("[data-composer-collapsed-bar]");
+    expect(visible(bar)).toBe(true);
+    expect(Boolean(bar?.querySelector("[data-collapsed-model]"))).toBe(mode !== "hidden");
+    await clickStop();
+  });
+
+  it.each(composerModes)("routes a single background interrupt and keeps Send available (%s)", async (mode) => {
+    captured.placements = composerPlacements(mode);
+    const { clickStop } = await openRound({ session: { queued: ["Next request"] } });
+    expect(visible(host.querySelector("[data-queue-panel]"))).toBe(mode !== "hidden");
+    expect(visible(dockInterrupt())).toBe(mode !== "hidden");
+    expect(visible(fallbackStop())).toBe(mode === "hidden");
+    expect(host.querySelectorAll('[data-testid="composer-stop"]')).toHaveLength(mode === "hidden" ? 1 : 0);
+    expect(visible(host.querySelector('[data-testid="composer-send"]'))).toBe(true);
+    await clickStop();
+  });
 });

@@ -158,14 +158,15 @@ func (c *Component) fleetInputsInto(kept map[string][]proto.Session) ([]Input, [
 // outside agents preserves the Live Activity's side folds and the Agents badge's keys and held rows.
 func (c *Component) fleetInputsForRound(kept map[string][]proto.Session, quiet *[]Input) ([]Input, []proto.Interaction, map[string]bool) {
 	machines := c.host.FleetMachines()
+	read := c.host.ReadRound()
 	lists := make([][]proto.Session, len(machines))
 	n := 0
 	for i, m := range machines {
 		// A machine listed twice would decorate into the same array twice: only its first list is kept.
 		if kept == nil || slices.ContainsFunc(machines[:i], func(o Machine) bool { return o.id == m.id }) {
-			lists[i] = c.host.DecoratedInto(m.id, nil)
+			lists[i] = read.DecoratedInto(m.id, nil)
 		} else {
-			lists[i] = c.host.DecoratedInto(m.id, kept[m.id])
+			lists[i] = read.DecoratedInto(m.id, kept[m.id])
 			keepList(kept, m.id, lists[i])
 		}
 		n += len(lists[i])
@@ -196,7 +197,7 @@ func (c *Component) fleetInputsForRound(kept map[string][]proto.Session, quiet *
 			})
 		}
 	}
-	ixs, told := c.host.VisiblePendingCards()
+	ixs, told := read.VisiblePendingCards()
 	return agents, ixs, told
 }
 
@@ -604,7 +605,7 @@ func backgroundDetail(l i18n.Lang, sess *proto.Session) string {
 		counts := fmt.Sprintf(" · %d/%d", w.AgentsDone, w.AgentsStarted)
 		return textfmt.Clip(strings.Join(parts, " · "), max(fleetDetailMax-utf8.RuneCountInString(counts), 0)) + counts
 	}
-	n := len(sess.Background)
+	n := sess.BlockingBackgroundCount()
 	for _, a := range sess.Subagents {
 		if a.Running {
 			n++

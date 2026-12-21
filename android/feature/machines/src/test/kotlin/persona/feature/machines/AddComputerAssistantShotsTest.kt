@@ -135,16 +135,16 @@ class AddComputerAssistantShotsTest {
         rule.onNode(hasSetTextAction()).performTextInput("Desk")
         rule.onNodeWithText("下一步").performClick()
         rule.waitForIdle()
-        listOf("server", "MacBook", "NAS", "还没连上来过", "等你确认", "离线").forEach { rule.onNodeWithText(it).assertExists() }
+        listOf("server", "MacBook", "NAS", "从未连接", "等你确认", "离线").forEach { rule.onNodeWithText(it).assertExists() }
         assertEquals(3, rule.onAllNodesWithText("删掉").fetchSemanticsNodes().size)
         capture("in-the-way-zh-light")
     }
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h1100dp-xhdpi")
-    @Test fun underZhLight() = under("zh", false, "下一步", "这台电脑加到了「助手」名下。")
+    @Test fun underZhLight() = under("zh", false, "下一步", "这台电脑已添加到「助手」下。")
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h1100dp-night-xhdpi")
-    @Test fun underZhDark() = under("zh", true, "下一步", "这台电脑加到了「助手」名下。")
+    @Test fun underZhDark() = under("zh", true, "下一步", "这台电脑已添加到「助手」下。")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h1100dp-xhdpi")
     @Test fun underEn() = under("en", false, "Next", "This computer was added under 助手.")
@@ -153,10 +153,10 @@ class AddComputerAssistantShotsTest {
     @Test fun underJa() = under("ja", false, "次へ", "このコンピューターは「助手」に追加されました。")
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h1100dp-xhdpi")
-    @Test fun offlineZhLight() = offline("zh", false, "下一步", "「家里」离线，暂时不能给它添加电脑。")
+    @Test fun offlineZhLight() = offline("zh", false, "下一步", "「家里」当前离线，暂时无法向其添加电脑。")
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h1100dp-night-xhdpi")
-    @Test fun offlineZhDark() = offline("zh", true, "下一步", "「家里」离线，暂时不能给它添加电脑。")
+    @Test fun offlineZhDark() = offline("zh", true, "下一步", "「家里」当前离线，暂时无法向其添加电脑。")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h1100dp-xhdpi")
     @Test fun offlineEn() = offline("en", false, "Next", "家里 is offline, so a computer can't be added to it right now.")

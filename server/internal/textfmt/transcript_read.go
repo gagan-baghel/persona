@@ -36,10 +36,25 @@ func NormalizeTranscriptMode(raw string) (string, error) {
 	}
 }
 
-// FormatTranscriptRead renders a transcript under mode while keeping session metadata
-// and the newest tail bytes within maxBytes (clamped to [MinTranscriptBytes, MaxTranscriptBytes]).
-// redact, when non-nil, is applied to head and body before byte truncation.
-func FormatTranscriptRead(head string, items []proto.Item, includeTools bool, maxBytes int, mode string, itemLinkFn func(id string) string, redact func(string) string) string {
+// TranscriptTail is the offset of a read that keeps the newest part of a transcript (FormatTranscriptRead).
+const TranscriptTail = -1
+
+// TranscriptOffset is a read tool's optional offset argument as FormatTranscriptRead takes it: TranscriptTail when
+// the call has none.
+func TranscriptOffset(offset *int) int {
+	if offset == nil {
+		return TranscriptTail
+	}
+	return *offset
+}
+
+// FormatTranscriptRead renders a transcript under mode and fits it, session metadata included, in maxBytes (clamped to
+// [MinTranscriptBytes, MaxTranscriptBytes]). With offset TranscriptTail (any negative offset) it keeps the newest
+// bytes; with offset >= 0 it returns the page of the rendered transcript that starts at that byte, so a caller can read
+// everything a tail read left out. Whenever the transcript is not returned whole, the result starts with a notice: the
+// transcript's size, the byte range returned, what was left out, the budget in effect and the offset to read on with.
+// redact, when non-nil, is applied to head and body before byte truncation; offsets count the redacted body.
+func FormatTranscriptRead(head string, items []proto.Item, includeTools bool, maxBytes, offset int, mode string, itemLinkFn func(id string) string, redact func(string) string) string {
 	limit := maxBytes
 	if limit <= 0 {
 		limit = DefaultTranscriptBytes
@@ -64,37 +79,94 @@ func FormatTranscriptRead(head string, items []proto.Item, includeTools bool, ma
 	if redact != nil {
 		head, body = redact(head), redact(body)
 	}
-	if len(head)+2+len(body) <= limit {
+	if offset <= 0 && len(head)+2+len(body) <= limit {
 		return head + "\n\n" + body
 	}
+	return fitTranscript(head, body, limit, maxBytes, offset)
+}
 
-	// Reserve most of the budget for the conversation even when the session title is long.
-	var omittedHead int
-	if end := limit / 4; len(head) > end {
+// fitTranscript is head and the part of body a read returns, behind the notice that says which part it is.
+func fitTranscript(head, body string, limit, requested, offset int) string {
+	total := len(body)
+	budget := transcriptBudget(limit, requested)
+	tail := offset < 0
+	if offset > 0 && offset >= total {
+		notice := fmt.Sprintf("[PAGE: offset=%d is past the end; the transcript has %d bytes.]\n", offset, total)
+		return notice + strings.TrimSuffix(clipTranscriptHead(head, limit/4), "\n\n")
+	}
+	// Room for the notice at its widest: no position in it exceeds total.
+	room := len(transcriptNotice(tail, total, total, total, budget))
+	if !tail {
+		room = max(room, len(transcriptNotice(false, total, total-1, total, budget)))
+	}
+	// Most of the budget goes to the conversation even when the session title is long.
+	head = clipTranscriptHead(head, min(limit/4, limit-room-limit/8))
+	available := max(limit-room-len(head), 1)
+
+	var start, end int
+	if tail {
+		start, end = TranscriptTailStart(body, available), total
+	} else {
+		start = offset
+		for start > 0 && !utf8.RuneStart(body[start]) {
+			start--
+		}
+		end = min(start+available, total)
+		for end > start && end < total && !utf8.RuneStart(body[end]) {
+			end--
+		}
+		if end == start { // a budget smaller than one character still moves the reader on
+			_, size := utf8.DecodeRuneInString(body[start:])
+			end = start + size
+		}
+	}
+	if start == 0 && end == total { // only the session line was cut
+		return head + body
+	}
+	return transcriptNotice(tail, start, end, total, budget) + head + body[start:end]
+}
+
+// transcriptNotice is the first line of a read that does not return the whole transcript: the bytes [start, end) of
+// total returned and how to read the rest. A tail read always ends at total.
+func transcriptNotice(tail bool, start, end, total int, budget string) string {
+	switch {
+	case tail:
+		return fmt.Sprintf("[TRUNCATED: showing bytes %d-%d of %d, the newest; bytes 0-%d omitted (%s). "+
+			"To read them, repeat the call with offset=0, then each page's next offset.]\n", start, end, total, start, budget)
+	case end < total:
+		return fmt.Sprintf("[PAGE: showing bytes %d-%d of %d (%s). Next page: offset=%d.]\n", start, end, total, budget, end)
+	default:
+		return fmt.Sprintf("[PAGE: showing bytes %d-%d of %d (%s); this is the end.]\n", start, end, total, budget)
+	}
+}
+
+// transcriptBudget names the byte budget a read used, and why it differs from the one asked for.
+func transcriptBudget(limit, requested int) string {
+	switch {
+	case requested <= 0:
+		return fmt.Sprintf("max_bytes=%d, the default", limit)
+	case requested > limit:
+		return fmt.Sprintf("max_bytes=%d, lowered from %d: the most allowed", limit, requested)
+	case requested < limit:
+		return fmt.Sprintf("max_bytes=%d, raised from %d: the least allowed", limit, requested)
+	}
+	return fmt.Sprintf("max_bytes=%d", limit)
+}
+
+// clipTranscriptHead is the session line in at most room bytes (an ellipsis marks a cut) and the blank line after it;
+// nothing when room cannot hold a character.
+func clipTranscriptHead(head string, room int) string {
+	if len(head) > room {
+		end := room - len("…")
+		if end <= 0 {
+			return ""
+		}
 		for end > 0 && !utf8.RuneStart(head[end]) {
 			end--
 		}
-		omittedHead = len(head) - end
 		head = head[:end] + "…"
 	}
-	head += "\n\n"
-	available := limit - len(head)
-	start := TranscriptTailStart(body, available)
-	for {
-		marker := fmt.Sprintf("… (omitted %d earlier bytes. Increase max_bytes or use turns=1.)\n", omittedHead+start)
-		if len(marker)+len(body)-start <= available {
-			return head + marker + body[start:]
-		}
-		next := TranscriptTailStart(body, available-len(marker))
-		if next <= start {
-			// Guard against non-progress if available is very small relative to marker.
-			if len(marker) >= available {
-				return head + ClipBytes(marker, available)
-			}
-			return head + marker + body[TranscriptTailStart(body, available-len(marker)):]
-		}
-		start = next
-	}
+	return head + "\n\n"
 }
 
 // TranscriptTailStart returns the UTF-8 rune-aligned start index of the last limit bytes of text.

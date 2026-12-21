@@ -7,14 +7,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // stallCloseAfter is how long a stalled terminal Agent may go with no supervisor action or real progress before the
@@ -41,15 +38,10 @@ func (s *Service) stalledSince(t Todo, c proto.Session, spinning bool) time.Time
 			at = moved
 		}
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	if w := b.m[[2]string{c.MachineID, c.SessionID}]; w != nil {
-		if spinning && w.since.After(at) {
-			at = w.since
-		}
-		if w.progressAt.After(at) {
-			at = w.progressAt
-		}
+		at = w.Latest(at, spinning)
 	}
 	b.mu.Unlock()
 	return at
@@ -86,11 +78,11 @@ func (s *Service) stalledCloseDue(ctx context.Context, t Todo, c proto.Session, 
 }
 
 func (s *Service) progressAfter(machine, session string, at time.Time) bool {
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.m[[2]string{machine, session}]
-	return w != nil && w.progressAt.After(at)
+	return w != nil && w.Latest(at, false).After(at)
 }
 
 // timeoutActivityAfter reports activity or supervisor handling that should cancel a recovered close. Polling during
@@ -308,16 +300,11 @@ func (s *Service) continueTimedOut(ctx context.Context, task Todo) (json.RawMess
 			d := prev.DefaultsInput()
 			prevDefs = &d
 		}
-		resolved, _, err := s.models().ResolveLaunch(sctx, models.LaunchResolveReq{
-			Draft:              assistantwire.LaunchDraftInput{Machine: a.MachineID, Todo: task.ID},
-			DraftFn:            launchadapt.DraftFromTimeoutContinue,
-			SpaceDefaults:      prevDefs,
-			KeepLegacyDefaults: true,
-			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
-		})
+		// Original session resumes on its node even if no fresh launcher defaults are configured.
+		resolved, err := s.models().ResolveTimeoutContinue(sctx, a.MachineID, task.ID, byID[[2]string{a.MachineID, a.SessionID}], prevDefs)
 		if err != nil {
-			// Original session resumes on its node even if no fresh launcher defaults are configured.
-			resolved = assistantwire.ResolvedLaunchWire{Machine: wireids.MachineID(a.MachineID)}
+			cancel()
+			return nil, err
 		}
 		_, err = s.startResolved(sctx, resolved, map[string]any{
 			"resume_session_id": a.SessionID,

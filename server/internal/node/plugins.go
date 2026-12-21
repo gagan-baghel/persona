@@ -1,15 +1,13 @@
 package node
 
-// Plugins' programs on this computer (docs/plans/plan-extensions.md "Running an extension on selected computers", #1830). The hub sends a package
-// (plugin.node.put.*), says what should run (plugin.node.start, …sync), renews the lease (…renew), and relays calls
-// (…call); the programs' events go back as plugin.node.event. They belong to this process, not to one connection: a
-// hub that reconnects finds them running; one gone longer than their lease finds them stopped (keep "always": still
-// running). Secrets reach a program in initialize only and are never written here.
+// Plugins' programs on this computer (docs/plans/plan-extensions.md "Running an extension on selected computers", #1830).
+// The hub sends packages (plugin.node.put.*), starts/stops them (…start/…sync), renews leases (…renew) and relays calls
+// (…call); events return as plugin.node.event. Programs belong to this process, not one connection, so a reconnecting
+// hub finds them running and a lease-lost one is stopped. Secrets reach a program only in initialize.
 //
-// They live in <persona dir>/node-plugins, never in <persona dir>/plugins: on the hub's machine the node shares the
-// persona dir with the hub, whose plugins/ holds its installed plugins (installed/, data/, staging/, markets…). A
-// node of #1921 kept its packages there and its sync took installed/ for a plugin no longer installed (#1933).
-// What it left there is not moved nor removed: the hub sends the packages again.
+// They live in <persona dir>/node-plugins, never <persona dir>/plugins: on the hub machine the node shares the persona
+// dir with the hub whose plugins/ holds installed plugins (#1933). Packages left by an older node are not moved or
+// removed; the hub sends them again.
 
 import (
 	"context"
@@ -17,12 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/node/runtimerelay"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -64,12 +64,21 @@ func (n *Node) plugins() *pluginHost {
 		ph.lcu = n.lcuComputerCall
 		ph.mu.Unlock()
 	}
+	ph.runtimeRelayTarget = func(extID string) func(context.Context) (net.Conn, error) {
+		return func(context.Context) (net.Conn, error) {
+			if n.runtimeHost == nil {
+				return nil, errors.New("runtime host is not ready")
+			}
+			a, b := net.Pipe()
+			go n.runtimeHost.serveConn(context.Background(), b, "", extID)
+			return a, nil
+		}
+	}
 	return ph
 }
 
-// pluginHostIfAny returns this node's plugin host without creating one. The legacy direct connector.* dispatch uses
-// it for the imessage hand-off (#16271): a node that has never handled plugin.node.* has no host and keeps answering
-// through the built-in reader only.
+// pluginHostIfAny returns this node's plugin host without creating one. The legacy direct connector.* dispatch uses it
+// for the imessage hand-off (#16271); a node with no plugin.node.* host keeps the built-in reader only.
 func (n *Node) pluginHostIfAny() *pluginHost {
 	pluginHosts.Lock()
 	defer pluginHosts.Unlock()
@@ -81,24 +90,25 @@ type pluginHost struct {
 	logf func(string, ...any)
 	now  func() time.Time
 
-	lifecycle      sync.Mutex // serializes identity, package replacement, start and destructive sync
-	identities     map[string]proto.PluginNodeIdentity
-	identityLoaded bool
-	mu             sync.Mutex
-	running        map[string]*pluginRun
-	uploads        map[string]*pluginUpload
-	notify         func(event string, params any)
-	// hubCaller is the latest connection's Call: the programs' plugin.node.hub_call go to the hub that is there now.
-	hubCaller func(ctx context.Context, method string, params, out any) error
-	lcu       lcuCaller // the latest connection's, so LCU's confirmations reach the hub that is there now
+	lifecycle          sync.Mutex // serializes identity, package replacement, start and destructive sync
+	identities         map[string]proto.PluginNodeIdentity
+	identityLoaded     bool
+	mu                 sync.Mutex
+	running            map[string]*pluginRun
+	uploads            map[string]*pluginUpload
+	notify             func(event string, params any)
+	hubCaller          func(ctx context.Context, method string, params, out any) error
+	lcu                lcuCaller                                                  // the latest connection's, so LCU's confirmations reach the hub that is there now
+	runtimeRelayTarget func(extID string) func(context.Context) (net.Conn, error) // tagged upstream for agent_runtimes relays
 }
 
 type pluginRun struct {
-	spec       proto.PluginNodeStart
-	sum        string // of spec, Init included: the same start again changes nothing
-	proc       *host.Proc
-	leaseUntil time.Time
-	expired    bool
+	spec         proto.PluginNodeStart
+	sum          string // of spec, Init included: the same start again changes nothing
+	proc         *host.Proc
+	leaseUntil   time.Time
+	expired      bool
+	runtimeRelay *runtimerelay.Relay // nil unless spec.AgentRuntimes
 }
 
 type pluginUpload struct {

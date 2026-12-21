@@ -1,10 +1,12 @@
 // Portal wrapper for `side_panel` / `fullscreen` display mode on declarative UI v14 cards (RFC 3.5).
 // Narrow viewports (< 1024px) automatically fall back `side_panel` to `fullscreen`.
-import { useEffect, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../i18n";
 import { cx } from "./atoms";
 import { Icon } from "./icons";
+import { useEscapeClose, useModalFocus } from "./overlay";
+import { useModalBackground } from "./modal-background";
 import "./intelligent-card.css";
 
 export type CardDisplayMode = "inline" | "side_panel" | "fullscreen";
@@ -26,23 +28,24 @@ export function CardDisplayModal({
   onModeChange: (next: CardDisplayMode) => void;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onModeChange("inline");
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onModeChange]);
+  const dialog = useRef<HTMLDivElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
+  const modal = mode === "fullscreen";
+  useEscapeClose(true, () => onModeChange("inline"));
+  useModalFocus(dialog, modal);
+  useModalBackground(layer, dialog, modal);
 
   const panel = (
     <div
+      ref={dialog}
       role="dialog"
-      aria-modal={mode === "fullscreen" ? "true" : undefined}
+      aria-modal={modal ? "true" : undefined}
       aria-label={title}
+      tabIndex={-1}
       data-card-display-modal={mode}
       style={mode === "side_panel" ? { width: "min(560px, 48vw)" } : undefined}
       className={cx(
-        "p-frosted-panel fixed z-50 flex flex-col overflow-hidden",
+        "p-frosted-panel fixed z-50 flex flex-col overflow-hidden outline-none",
         mode === "fullscreen"
           ? "inset-4"
           : "inset-y-3 right-3",
@@ -70,12 +73,12 @@ export function CardDisplayModal({
 
   if (typeof document === "undefined") return panel;
   return createPortal(
-    <>
-      {mode === "fullscreen" && (
+    <div ref={layer} className="contents">
+      {modal && (
         <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm" aria-hidden="true" onClick={() => onModeChange("inline")} />
       )}
       {panel}
-    </>,
+    </div>,
     document.body,
   );
 }

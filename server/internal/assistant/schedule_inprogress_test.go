@@ -70,14 +70,16 @@ func checkRecorded(t *testing.T, s lastRunShown, begin time.Time) {
 // snapshotShown is the live snapshot's line for the task, as the assistant's conversations read it.
 func snapshotShown(t *testing.T, h *Service, loc *time.Location, now time.Time) (lastRunShown, string) {
 	t.Helper()
-	_, _, routines, total, _, _ := h.snapshotSchedule(context.Background(), loc, now)
-	text := prompts.RenderSnapshot(prompts.Snapshot{Now: now.In(loc), Zone: loc.String(), Routines: routines, RoutinesTotal: total})
-	for _, r := range routines {
+	h.schedule().LoadSchedule(t.Context())
+	snap := prompts.Snapshot{Now: now.In(loc), Zone: loc.String()}
+	h.schedule().FillSnapshot(t.Context(), "", &snap)
+	text := prompts.RenderSnapshot(snap)
+	for _, r := range snap.Routines {
 		if r.Label == "早报" {
 			return lastRunShown{view: "live snapshot", at: r.LastAt, status: r.LastStatus, reason: r.LastWhy}, text
 		}
 	}
-	t.Fatalf("the snapshot has no 早报: %+v", routines)
+	t.Fatalf("the snapshot is missing the briefing: %+v", snap.Routines)
 	return lastRunShown{}, ""
 }
 
@@ -141,6 +143,7 @@ func TestARunInProgressDoesNotShowTheLastRunsFailure(t *testing.T) {
 			f.settings = &Settings{Timezone: "Asia/Shanghai"}
 			h := newStorelessService(t, f)
 			setTasks(h, inProgressTask(prev))
+			h.schedule().RecordRun(schedule.ScheduleRun{RefID: "brief", SpaceAtRun: new(""), Of: prev, At: prev, Status: schedule.RunFailed, Error: inProgressPrevErr})
 			start := time.Date(2026, 11, 16, 8, 45, 5, 0, loc)
 			begin := start
 			if tc.name == "run now" {
@@ -211,6 +214,7 @@ func TestARunCutShortByARestartDoesNotShowTheLastRunsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc.Mu.Unlock()
+	h1.schedule().RecordRun(schedule.ScheduleRun{RefID: "brief", SpaceAtRun: new(""), Of: prev, At: prev, Status: schedule.RunFailed, Error: inProgressPrevErr})
 
 	// The first hub holds the run inside assistant.send; the second one comes up on the same database meanwhile.
 	sending, release := make(chan struct{}), make(chan struct{})

@@ -117,6 +117,8 @@ func TestWorkGuidePrepareTracksToolAvailability(t *testing.T) {
 
 func TestWorkGuideLinkedDispatchAndApproval(t *testing.T) {
 	s, f, _ := briefService(t, "Have someone prepare my release checklist")
+	f.setItems()
+	seedVerifiedOwnerTurn(t, s, f, "server", "conv1", "Have someone prepare my release checklist")
 	setSettings(t, s, func(v *Settings) { v.StartRequestedTasks = ptr(false) })
 	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Prepare the release checklist"}); bad {
 		t.Fatal(out)

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -41,7 +40,7 @@ func TestMinutesFailedNotifiesOwnerAndRegenerateResets(t *testing.T) {
 	rec.MinutesFails = recordingwire.MinutesTries
 	rec.MinutesFailRev = rec.Revision
 	rec.MinutesFailReason = recordingwire.MinutesFailTruncated
-	if err := kb.RecordingCore(e).PutMeta(&rec); err != nil {
+	if err := e.RecordingCore().PutMeta(&rec); err != nil {
 		t.Fatalf("PutMeta: %v", err)
 	}
 

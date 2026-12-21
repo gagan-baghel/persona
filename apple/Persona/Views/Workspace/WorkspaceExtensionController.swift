@@ -85,6 +85,7 @@ nonisolated struct WorkspaceExtensionActionRequest: Encodable, Sendable {
     }
 
     func perform(_ action: ExtensionAction, with chosen: [String: String] = [:]) async -> ExtensionViewModel.Outcome {
+        if let copy = action.copy { return ExtensionLocalCopy.write(copy) }
         if let target = action.open, !target.isEmpty {
             return openOutcome(target)
         }

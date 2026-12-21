@@ -110,6 +110,16 @@ class ExtensionCodegenTests(unittest.TestCase):
         self.assertIn("[]requiredJSONNative", go)
         self.assertNotIn("var fields map[string]json.RawMessage", go)
 
+    def test_optional_json_null_stays_distinct_from_absence(self):
+        definitions = self.definitions({
+            "Value": {"oneOf": [{"type": "null"}, {"type": "string"}],
+                      "x-untagged": True, "x-json-value": True},
+            "Reply": {"type": "object", "properties": {"data": {"$ref": "#/$defs/Value"}}},
+        })
+        go = GEN.gofmt(GEN.gen_go(definitions))
+        self.assertIn("type Value = json.RawMessage", go)
+        self.assertIn('Data Value `json:"data,omitempty"`', go)
+
     def test_typed_json_dependencies_respect_application_boundary(self):
         definitions = self.definitions({
             "Private": {"type": "object", "properties": {"value": {"type": "string"}}},

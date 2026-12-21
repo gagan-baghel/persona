@@ -3,7 +3,6 @@ package webpublishadapt_test
 import (
 	"context"
 	"os"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,30 +30,27 @@ func TestManagerStartsWhileListingThePublishingTools(test *testing.T) {
 		}
 	}
 	var manager *extmgr.Manager
-	var listedWhileStarting atomic.Bool
 	port := webpublishadapt.Bind(newFakeHost(newFakeHubClient()), func() any { return manager }, nil)
+	ctx, cancel := context.WithCancel(test.Context())
+	defer cancel()
+	list := func() []proto.Tool { return port.Tools(ctx) }
 	manager = extmgr.New(extmgr.Options{
 		Dir: dir, Store: store, Config: &extmgr.Config{}, Modules: moduleswitch.Off(off...),
 		BuiltinBootstraps: settings.BuiltinBootstraps(nil),
-		AssistantTools: func() []proto.Tool {
-			select {
-			case <-manager.Started():
-			default:
-				listedWhileStarting.Store(true)
-			}
-			return port.Tools(context.Background())
-		},
+		AssistantTools:    list,
 	})
-	ctx, cancel := context.WithCancel(test.Context())
 	done := make(chan error, 1)
-	go func() { done <- manager.Run(ctx) }()
+	go func() {
+		// Exercise the startup dependency even in builds with no default connectors.
+		if len(list()) != 0 {
+			test.Error("publishing tools were available before the manager started")
+		}
+		done <- manager.Run(ctx)
+	}()
 	select {
 	case <-manager.Started():
 	case <-time.After(15 * time.Second):
 		test.Fatal("the manager did not finish starting while it listed the assistant's tools")
-	}
-	if !listedWhileStarting.Load() {
-		test.Fatal("the manager did not list the assistant's tools while starting: the test misses the start it is about")
 	}
 	cancel()
 	select {

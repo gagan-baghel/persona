@@ -39,7 +39,15 @@ func testHTTPInstallation(test *testing.T, handler http.HandlerFunc) (Installati
 	if err != nil {
 		test.Fatal(err)
 	}
-	socket := filepath.Join(manager.cfg.dir, "fixture.sock")
+	runtime := testInstallationRuntime(test, slot, handler)
+	programs.reg.OnChange = func(change extension.Change) { programs.applyRuntime(test.Context(), change.ID, nil) }
+	return slot, runtime
+}
+
+func testInstallationRuntime(test *testing.T, slot Installation, handler http.HandlerFunc) *hubExtension {
+	test.Helper()
+	row := slot.provider.Record
+	socket := filepath.Join(slot.host.cfg.dir, "fixture.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		test.Fatal(err)
@@ -47,13 +55,12 @@ func testHTTPInstallation(test *testing.T, handler http.HandlerFunc) (Installati
 	server := &http.Server{Handler: handler}
 	go func() { _ = server.Serve(listener) }()
 	test.Cleanup(func() { _ = server.Close() })
-	runtime := &hubExtension{id: standardID, socket: socket, recallNotBefore: row.InstalledAt, recordUpdatedAt: row.UpdatedAt, settingsEpoch: &slot.epoch}
-	runtime.setProxy(standardID)
-	runtime.proc = host.Start(test.Context(), host.Spec{ID: standardID, HTTP: true, Socket: socket, Attached: true, Startup: true})
+	runtime := &hubExtension{id: row.ID, socket: socket, recallNotBefore: row.InstalledAt, recordUpdatedAt: row.UpdatedAt, settingsEpoch: &slot.epoch}
+	runtime.setProxy(row.ID)
+	runtime.proc = host.Start(test.Context(), host.Spec{ID: row.ID, HTTP: true, Socket: socket, Attached: true, Startup: true})
 	test.Cleanup(runtime.stop)
-	programs.byID[standardID] = runtime
-	programs.reg.OnChange = func(change extension.Change) { programs.applyRuntime(test.Context(), change.ID, nil) }
-	return slot, runtime
+	slot.host.extensions.byID[row.ID] = runtime
+	return runtime
 }
 
 func TestInstallationDispatchAllowsConcurrentReadAndRevocation(test *testing.T) {
@@ -67,7 +74,7 @@ func TestInstallationDispatchAllowsConcurrentReadAndRevocation(test *testing.T) 
 		}
 		out.WriteHeader(http.StatusOK)
 	})
-	ctx, cancel := context.WithTimeout(test.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(withPrincipal(test.Context(), principal{Role: roleFull}), 10*time.Second)
 	defer cancel()
 	dispatch := func(path string) error {
 		out := httptest.NewRecorder()
@@ -163,7 +170,46 @@ func TestInstallationAliasTracksReadiness(test *testing.T) {
 	check(false, false)
 }
 
-func TestInstallationAliasRejectsBrokenBootstrap(test *testing.T) {
+func TestModuleAliasDuringSettingsWrite(t *testing.T) {
+	ctx := t.Context()
+	h := newTestManager(t)
+	h.opts.BuiltinModuleAliases = []string{standardID}
+	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h)
+	store := &auditHookStore{extensionStore: newExtensionStore()}
+	reg := extension.NewRegistry(h.extensions.root, store, nil, 0)
+	h.extensions.reg = reg
+	if err := h.addStandardBuiltin(reg, standardFixture()); err != nil {
+		t.Fatal(err)
+	}
+	reg.GetExact(standardID).Record.InstalledAt = time.Now()
+	slot, err := h.BuiltinInstallation(ctx, standardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The registry audits a switch after publishing the row but before closing the write epoch.
+	checked := false
+	store.onAudit = func(_, _ string) {
+		checked = true
+		if _, err := h.BuiltinInstallation(ctx, standardID); !errors.Is(err, ErrNoProvider) {
+			t.Fatalf("installation during switch: %v", err)
+		}
+		view := assistantwire.ModuleSwitchView{}
+		if err := h.ProjectModuleAliases(ctx, &view); err != nil || view.Unavailable[standardID] != assistantwire.CapabilityReasonCodeReadFailed {
+			t.Fatalf("switch during write: %+v, %v", view, err)
+		}
+		if p := capabilityExtensionAt(t, h, standardID).Provider; p.HotAlias || p.Official || p.Loaded {
+			t.Fatalf("catalog during switch: %+v", p)
+		}
+	}
+	if err := slot.SetEnabled(ctx, false, "test"); err != nil || !checked {
+		t.Fatalf("switch did not reach the audit hook: %v", err)
+	}
+	if p := capabilityExtensionAt(t, h, standardID).Provider; !p.HotAlias || !p.Official || p.Loaded {
+		t.Fatalf("disabled alias after switch: %+v", p)
+	}
+}
+
+func TestModuleAliasIsolatesBrokenBootstrap(test *testing.T) {
 	manager := newTestManager(test)
 	manager.opts.BuiltinModuleAliases = []string{standardID}
 	manager.extensions = newExtensionsWith(manager.cfg.dir, nil, manager.logf, manager)
@@ -171,11 +217,22 @@ func TestInstallationAliasRejectsBrokenBootstrap(test *testing.T) {
 	if err := manager.addStandardBuiltin(registry, standardFixture()); err != nil {
 		test.Fatal(err)
 	}
-	registry.GetExact(standardID).Problem = "bootstrap failed"
-	view := assistantwire.ModuleSwitchView{Disabled: []string{"other"}}
-	if err := manager.ProjectModuleAliases(test.Context(), &view); err == nil || len(view.Loaded) != 0 || !slices.Equal(view.Disabled, []string{"other"}) {
-		test.Fatalf("failed bootstrap projected an owner choice: %+v, %v", view, err)
+	provider := registry.GetExact(standardID)
+	check := func(reason assistantwire.CapabilityReasonCode) {
+		test.Helper()
+		view := assistantwire.ModuleSwitchView{
+			Enabled: []string{standardID}, Disabled: []string{"other", standardID}, OptIn: []string{standardID},
+			HotReload: []string{standardID}, Loaded: []string{standardID},
+		}
+		if err := manager.ProjectModuleAliases(test.Context(), &view); err != nil ||
+			view.Unavailable[standardID] != reason || len(view.Loaded)+len(view.Enabled)+len(view.OptIn)+len(view.HotReload) != 0 ||
+			!slices.Equal(view.Disabled, []string{"other"}) {
+			test.Fatalf("invalid installation projected a switch: %+v, %v", view, err)
+		}
 	}
+	check(assistantwire.CapabilityReasonCodeOwnerUnverified)
+	provider.Problem = "bootstrap failed"
+	check(assistantwire.CapabilityReasonCodeModuleLoadFailed)
 	rows, err := manager.CapabilityExtensions(test.Context())
 	if err != nil || len(rows) != 1 || rows[0].Provider.Loaded || rows[0].Availability.State == assistantwire.IntegrationStateAvailable {
 		test.Fatalf("failed bootstrap was available: %+v, %v", rows, err)
@@ -191,7 +248,7 @@ func TestInstallationDispatchDoesNotLockDuringStartup(test *testing.T) {
 		case <-req.Context().Done():
 		}
 	})
-	ctx, cancel := context.WithTimeout(test.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(withPrincipal(test.Context(), principal{Role: roleFull}), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -219,7 +276,8 @@ func TestInstallationWaitsForHTTPListener(test *testing.T) {
 	synctest.Test(test, func(test *testing.T) {
 		runtime := &hubExtension{socket: socket}
 		runtime.setProxy("example")
-		request, err := new(Manager).installationRequest(httptest.NewRequest("POST", "/", nil), "/action")
+		ctx := withPrincipal(test.Context(), principal{Role: roleFull})
+		request, err := (&Manager{}).installationRequest(httptest.NewRequestWithContext(ctx, "POST", "/", nil), "/action")
 		if err != nil {
 			test.Fatal(err)
 		}
@@ -273,5 +331,60 @@ func TestInstallationCallerBoundary(test *testing.T) {
 	request.Header.Add(assistantwire.RoleHeader, roleAnswer)
 	if _, err := manager.installationRequest(request, "/fixed"); err == nil {
 		test.Fatal("ambiguous role allowed")
+	}
+}
+
+func TestInstallationDispatchIdentity(t *testing.T) {
+	slot, _ := testHTTPInstallation(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/identity" {
+			fmt.Fprintf(w, "%q", r.Header.Get(extwire.HeaderRole))
+		}
+	})
+	for _, tc := range []struct {
+		method string
+		header http.Header
+		want   string
+	}{
+		{"GET", nil, ""},
+		{"POST", nil, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {""}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full", "guest"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full", "full"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full, guest"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"guest"}}, ""},
+		{"POST", http.Header{assistantwire.RoleHeader: {"answer"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full"}, assistantwire.ExtensionHeader: {""}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"guest"}, assistantwire.ExtensionHeader: {"caller"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full"}, assistantwire.ExtensionHeader: {"caller", "other"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full"}, assistantwire.ExtensionHeader: {"caller"}}, roleExtension},
+		{"POST", http.Header{assistantwire.RoleHeader: {"full"}, assistantwire.ExtensionHeader: {"caller"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full"}, assistantwire.DeviceIDHeader: {"phone", "extension:caller"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full"}, assistantwire.DeviceIDHeader: {"phone, extension:caller"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"full"}, assistantwire.DeviceIDHeader: {"extension:caller"}}, ""},
+		{"GET", http.Header{assistantwire.RoleHeader: {"answer"}}, roleAnswer},
+		{"POST", http.Header{assistantwire.RoleHeader: {"full"}}, roleFull},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), tc.method, "/identity", nil)
+		req.Header = tc.header
+		reply := httptest.NewRecorder()
+		err := slot.Dispatch(reply, req, "/identity")
+		if tc.want == "" {
+			if !errors.Is(err, extension.ErrIdentity) || reply.Body.Len() != 0 {
+				t.Errorf("%s with %v: want identity refusal, got %q, %v", tc.method, tc.header, reply.Body, err)
+			}
+		} else if err != nil || reply.Code != 200 || reply.Body.String() != fmt.Sprintf("%q", tc.want) {
+			t.Errorf("%s with %v: got %d %q, %v", tc.method, tc.header, reply.Code, reply.Body, err)
+		}
+	}
+	var role string
+	if _, err := slot.CallJSON(t.Context(), "POST", "/identity", nil, "", &role); err != nil || role != roleFull {
+		t.Fatalf("internal call: %q, %v", role, err)
+	}
+	watch := withPrincipal(t.Context(), principal{Role: roleAnswer})
+	if _, err := slot.CallJSON(watch, "GET", "/identity", nil, "", &role); err != nil || role != roleAnswer {
+		t.Fatalf("watch read: %q, %v", role, err)
+	}
+	if _, err := slot.CallJSON(watch, "POST", "/identity", nil, "", &role); !errors.Is(err, extension.ErrIdentity) {
+		t.Fatalf("watch write: %v", err)
 	}
 }

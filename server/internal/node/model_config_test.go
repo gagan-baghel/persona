@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -44,50 +46,9 @@ func TestCodexExactModelIsSentOnStartResumeAndTurn(t *testing.T) {
 	}
 }
 
-func TestModelFingerprintTracksManagedProviderChanges(t *testing.T) {
-	n, _ := testNode(t)
-	option := modelExecution{Model: "specific", Fingerprint: "binding"}
-	n.setManaged([]proto.ManagedLauncher{{Name: "provider", Model: "default", APIKey: "key-one"}})
-	first := n.executionFingerprint("provider", option)
-	n.setManaged([]proto.ManagedLauncher{{Name: "provider", Model: "default", APIKey: "key-two"}})
-	if second := n.executionFingerprint("provider", option); first == second {
-		t.Fatal("credential change reused old process")
-	}
-	if first == n.executionFingerprint("provider", modelExecution{Model: "different", Fingerprint: "binding"}) {
-		t.Fatal("model change reused old process")
-	}
-}
-
-// Every provider field (#2455) is in the fingerprint.
-func TestModelFingerprintTracksProviderFields(t *testing.T) {
-	n, _ := testNode(t)
-	base := proto.ManagedLauncher{Name: "p", Kind: "api", BaseURL: "https://gw.example.com", APIKey: "sk-test-k", Model: "m"}
-	opt := modelExecution{Model: "m", Fingerprint: "b"}
-	n.setManaged([]proto.ManagedLauncher{base})
-	plain := n.executionFingerprint("p", opt)
-	for name, change := range map[string]func(*proto.ManagedLauncher){
-		"models":         func(l *proto.ManagedLauncher) { l.Models = []proto.ProviderModel{{ID: "m", ContextWindow: 1000000}} },
-		"opus":           func(l *proto.ManagedLauncher) { l.OpusModel = "o" },
-		"sonnet":         func(l *proto.ManagedLauncher) { l.SonnetModel = "s" },
-		"haiku":          func(l *proto.ManagedLauncher) { l.HaikuModel = "h" },
-		"fable":          func(l *proto.ManagedLauncher) { l.FableModel = "f" },
-		"subagent force": func(l *proto.ManagedLauncher) { l.SubagentForce = true },
-		"headers":        func(l *proto.ManagedLauncher) { l.Headers = "X-Test: 1" },
-		"proxy":          func(l *proto.ManagedLauncher) { l.Proxy = "http://proxy.example.com" },
-		"no proxy":       func(l *proto.ManagedLauncher) { l.NoProxy = "localhost" },
-		"timeout":        func(l *proto.ManagedLauncher) { l.TimeoutMS = 1 },
-		"compact":        func(l *proto.ManagedLauncher) { l.CompactWindow = 1 },
-		"max context":    func(l *proto.ManagedLauncher) { l.MaxContext = 1 },
-		"effort":         func(l *proto.ManagedLauncher) { l.Effort = "high" },
-	} {
-		l := base
-		change(&l)
-		n.setManaged([]proto.ManagedLauncher{l})
-		if n.executionFingerprint("p", opt) == plain {
-			t.Errorf("%s change reused old process", name)
-		}
-	}
-}
+// The managed-provider fingerprint rules (credential/model/field tracking) moved
+// to agentexec/modelswitch/fingerprint_rules_test.go (W10-1b3). The node-coupled
+// busy-switch and codex start/resume suites stay here.
 
 // A conversation answering or running background tasks takes a message whose model changed on what it runs: a new
 // process would kill the tasks, and refusing it left the user unable to send while it kept starting more (#1554). The
@@ -106,12 +67,12 @@ func TestModelChangeWhileBusyGoesToTheRunningProcess(t *testing.T) {
 			in := &stdinBuf{}
 			p := &assistantProc{id: testThread, agent: "claude", launcher: "claude", cwd: t.TempDir(), stdin: in, exited: make(chan struct{}), born: time.Now(),
 				mode: "default", model: old, fingerprint: n.executionFingerprint("claude", old), tasks: []string{"background work"}}
-			n.procs[testThread] = p
+			n.processes.Register(testThread, "", p)
 			n.state.put(testThread, sessionState{Launcher: "claude", Cwd: p.cwd, StartedAt: time.Now().UTC(), Model: "old", ModelFingerprint: "before", Tasks: p.tasks})
 			if _, err := n.assistantSend(context.Background(), testThread, p.cwd, "claude", "hello", nil, mode, "", modelExecution{Model: "new", Fingerprint: "after"}); err != nil {
 				t.Fatalf("a busy conversation refused the message: %v", err)
 			}
-			if !p.alive() || n.procs[testThread] != p {
+			if !p.alive() || n.processes.Session(testThread) != p {
 				t.Fatal("background process killed")
 			}
 			if !strings.Contains(in.String(), "hello") {
@@ -135,10 +96,10 @@ func TestAssistantModelComesFromTheHub(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	fh.mu.Lock()
-	fh.model = map[string]any{"launcher": "conv", "effort": "high", "model_fingerprint": "fp", "origin_known": true}
+	fh.model = map[string]any{"launcher": "conv", "effort": "high", "model_fingerprint": "fp", "origin_known": true, "follows_setting": true}
 	fh.mu.Unlock()
 	l, m, answered := n.assistantModelDecision(context.Background(), testThread)
-	if l != "conv" || !answered || m != (modelExecution{Effort: "high", UseEffort: true, Fingerprint: "fp", OriginKnown: true}) {
+	if l != "conv" || !answered || m != (modelExecution{Effort: "high", UseEffort: true, Fingerprint: "fp", OriginKnown: true, FollowsSetting: true}) {
 		t.Fatalf("assistantModel = %q %+v answered=%v", l, m, answered)
 	}
 	fh.mu.Lock()

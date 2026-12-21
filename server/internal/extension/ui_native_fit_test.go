@@ -29,7 +29,7 @@ func fitNativeOracle(raw []byte, slot UISlot, version int, lang i18n.Lang) (json
 	if err != nil {
 		return nil, err
 	}
-	if _, err = fit(&view, slot, version, nil, true, lang); err != nil {
+	if _, err = fit(&view, slot, version, "", nil, true, lang); err != nil {
 		return nil, err
 	}
 	after, err := json.Marshal(view)
@@ -125,6 +125,27 @@ func canonicalOf(t *testing.T, raw []byte) string {
 	}
 	out, _ := json.Marshal(v)
 	return string(out)
+}
+
+func TestFitNativePreservesChangedActionsAfterFiltering(t *testing.T) {
+	slot, _ := Slot("nav_page")
+	const raw = `{"sections":[{"key":"main","items":[{"key":"row","type":"row","title":"Details","actions":[
+		{"title":"Copy","action":{"id":"copy","copy":{"text":"Example"}}},
+		{"title":"Open","swipe":false,"action":{"id":"open","push":{"state":"detail","title":"","presentation":"sheet"}}},
+		{"title":"Copy link","swipe":true,"action":{"id":"link","copy":{"text":"Link"}}},
+		{"title":"Preview","action":{"id":"preview","push":{"state":"detail","presentation":"sheet"}}}
+	]}]}]}`
+	const expected = `{"sections":[{"key":"main","items":[{"key":"row","type":"row","title":"Details","actions":[
+		{"title":"Open","swipe":false,"action":{"id":"open","push":{"state":"detail","title":""}}},
+		{"title":"Preview","action":{"id":"preview","push":{"state":"detail"}}}
+	]}]}]}`
+	got, err := FitNative([]byte(raw), slot, 17, i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canonicalOf(t, got) != canonicalOf(t, []byte(expected)) {
+		t.Fatalf("fitted actions: %s", got)
+	}
 }
 
 func TestFitNativePreservesNoCache(t *testing.T) {

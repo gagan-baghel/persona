@@ -139,7 +139,8 @@ describe("Accept all in the main conversation's To verify tray (#21863)", () => 
     expect(confirmAnswer.asked).toHaveLength(1);
     expect(confirmAnswer.asked[0].title).toBe(t("assistant-tasks.accept_all_title", { count: 2 }));
     expect(posts).toHaveLength(1);
-    expect(posts[0].url).toContain("/todos/accept-verifications");
+    // Wave 1 (#34278): the Core /tasks twin is the first choice; the strict pre-handler fallback keeps /todos for N-1 hubs.
+    expect(posts[0].url).toContain("/tasks/accept-verifications");
     expect(posts[0].body).toEqual({
       conversation,
       items: [{ todo_id: "uc-round", asked_at: at }, { todo_id: "uc-plain" }],

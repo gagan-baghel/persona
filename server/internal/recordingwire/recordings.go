@@ -312,9 +312,9 @@ type Recording struct {
 	// The day's one push (day_recap_write.go "The push"), across its parts: RecapWait, its recap time came with no
 	// recap ready, so the day's first recap pushes; RecapPush, the push is due from this recording's recap (set in the
 	// same write as that recap, or as its recap time, RecapPushSince) and DayRecapWritten has not taken it yet
-	// (RecapPushTries calls failed, the next not before RecapPushAt; RecapPushTook the destinations that took it so
-	// far, which it is not sent to again); RecapPushed, it has, or was given up on (RecapPushFailed: dayPushGiveUp
-	// after it became due, some destination never took it).
+	// (RecapPushTries calls failed, the next not before RecapPushAt; RecapPushTook keeps the destinations already
+	// served and the receipt that permits retrying copies); RecapPushed means the attempt is complete (including a
+	// suppression), or it was given up on (RecapPushFailed: some destination still failed at dayPushGiveUp).
 	RecapWait       bool      `json:"recap_wait,omitempty"`
 	RecapPush       bool      `json:"recap_push,omitempty"`
 	RecapPushed     bool      `json:"recap_pushed,omitempty"`
@@ -338,9 +338,10 @@ type Recording struct {
 // RecordingWriter is who wrote an extension's recording and the digest of what it last wrote, so the same write again
 // changes nothing.
 type RecordingWriter struct {
-	By  string    `json:"by"`  // "ext:<extension id>"
-	Sum string    `json:"sum"` // sha256 of the last write's params, hex
-	At  time.Time `json:"at"`
+	KeySum string    `json:"key_sum,omitempty"` // Digest only, since metadata may be read by others.
+	By     string    `json:"by"`                // "ext:<extension id>"
+	Sum    string    `json:"sum"`               // sha256 of the last write's params, hex
+	At     time.Time `json:"at"`
 }
 
 // Trimmed: the transcript went with recording_days; only the metadata and the minutes are left.

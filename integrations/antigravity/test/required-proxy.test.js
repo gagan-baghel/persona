@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer as httpServer } from 'node:http'
-import { createServer as tcpServer } from 'node:net'
+import { connect, createServer as tcpServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -19,6 +19,27 @@ async function listen(server) {
   return server.address().port
 }
 
+// The first thing a fake agy's direct connection sends (fake-agy-proxy.mjs and the Seatbelt test's inline fake). The
+// origin counts only connections that open with it and closes any other uncounted, such as a node's port probe
+// (portProbe below). See docs/lessons/testing.md, "Raw TCP test listeners get the port probe too".
+const DIRECT_HELLO = 'fake-agy direct\n'
+
+function directOrigin(count) {
+  return tcpServer(socket => {
+    socket.on('error', () => {})
+    socket.setEncoding('latin1')
+    let said = ''
+    socket.on('data', chunk => {
+      said += chunk
+      if (!DIRECT_HELLO.startsWith(said)) socket.destroy()
+      else if (said === DIRECT_HELLO) {
+        count()
+        socket.end('ok\n') // the fake reports its direct route only once it reads this, so the count comes first
+      }
+    })
+  })
+}
+
 async function fixture(t, { configured = true, supervised = true, setting } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'agy-required-proxy-'))
   const bin = join(home, 'agy')
@@ -27,7 +48,7 @@ async function fixture(t, { configured = true, supervised = true, setting } = {}
   writeFileSync(join(home, 'package.json'), '{"type":"module"}')
   chmodSync(bin, 0o700)
   const traffic = { direct: 0, proxy: [], status: 200 }
-  const origin = tcpServer(socket => { ++traffic.direct; socket.end() })
+  const origin = directOrigin(() => { ++traffic.direct })
   const originPort = await listen(origin)
   const proxy = httpServer()
   proxy.on('connect', (req, socket) => {
@@ -60,7 +81,7 @@ async function fixture(t, { configured = true, supervised = true, setting } = {}
   })
   await Promise.race([node.ready, exit.then(() => { throw new Error(stderr) })])
   return {
-    traffic, proxy,
+    traffic, proxy, originPort,
     models: (channel, refresh = true) => node.peer.call('launchers.models', { launcher: 'agy', refresh, channel }),
     acp: (channel) => node.peer.call('session.start', { cwd: home, channel }),
   }
@@ -91,6 +112,29 @@ for (const operation of ['models', 'acp']) {
       assert.equal(f.traffic.direct, 0)
     })
 }
+
+// What a Persona node sends each new listener in an Agent's process tree (probePort, server/internal/node/ports.go).
+// When an Agent runs these tests on a machine with a node, the origin is such a listener. The probe is not a direct
+// connection of the fake agy's, yet counting it failed the assertions above now and then (#31753).
+function portProbe(port) {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1')
+    socket.once('connect', () => socket.write(`GET / HTTP/1.1\r\nHost: localhost:${port}\r\n` +
+      'User-Agent: persona-ports\r\nAccept: text/html\r\nConnection: close\r\n\r\n'))
+    socket.once('error', reject)
+    socket.once('close', resolve)
+    socket.resume()
+  })
+}
+
+test('a port probe reaching the origin is not counted as a direct connection',
+  { skip: process.platform !== 'darwin' }, async t => {
+    const f = await fixture(t)
+    await portProbe(f.originPort)
+    assert.equal((await f.models()).models[0].id, 'proxied')
+    assert.match((await f.acp()).session.session_id, /11111111-2222-4333-8444-000000000001$/)
+    assert.equal(f.traffic.direct, 0)
+  })
 
 test('invalid, unreadable and unsupported settings cannot enable a direct launch', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-proxy-setting-'))
@@ -155,7 +199,7 @@ test('macOS Seatbelt merges agy-proxy and assistant write sandbox into one profi
     const bin = join(root, 'fake-agy.mjs')
     let directHits = 0
     let proxyHits = 0
-    const origin = tcpServer(socket => { ++directHits; socket.end() })
+    const origin = directOrigin(() => { ++directHits })
     const originPort = await listen(origin)
     const proxy = httpServer()
     proxy.on('connect', (_req, socket) => {
@@ -182,8 +226,10 @@ async function probe() {
   try {
     await new Promise((resolve, reject) => {
       const sock = connect(Number(process.env.ORIGIN_PORT), '127.0.0.1')
-      sock.once('connect', () => { sock.end(); resolve() })
+      sock.once('connect', () => sock.write(${JSON.stringify(DIRECT_HELLO)}))
+      sock.once('data', () => { sock.end(); resolve() })
       sock.once('error', reject)
+      sock.once('close', () => reject(new Error('origin closed without answering')))
     })
   } catch (err) { directCode = err.code || err.message }
   writeFileSync(process.env.ALLOWED_FILE, 'ok')

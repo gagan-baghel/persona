@@ -6,14 +6,14 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { conversationPage } from "../../lib/conversation-page";
-import { shownManager } from "../../lib/manager-choice";
+import { otherManager, shownManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import {
   BYPASS, DAY_NAMES, everyLabel, fromLocalInput, grantKinds, INTERVALS, lastRunText, MAX_EVERY, MIN_EVERY, momentLabel, nextRun, normalizeDays,
   parseTime, permissionModeOptions, repeatsLabel, sameTask, taskBody, taskStartsFresh, taskTitle, toLocalInput, untilLabel, validateTask,
-  INBOX_SOURCE_LABELS_FEATURE, TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task, type RunHistory, historyRuns,
+  INBOX_SOURCE_LABELS_FEATURE, TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task, type TaskLauncherName, type RunHistory, historyRuns,
 } from "../../lib/routines";
-import { hubHas, useStore } from "../../lib/store";
+import { getState, hubHas, useStore } from "../../lib/store";
 import { Button, cx, Dialog, Spinner, toast, useNow } from "../../ui/atoms";
 import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
@@ -35,24 +35,35 @@ const reveal = (el: HTMLElement | null) => el?.scrollIntoView({ block: "nearest"
 const everyOk = (m?: number) => Number.isInteger(m) && (m ?? 0) >= MIN_EVERY && (m ?? 0) <= MAX_EVERY;
 
 // The note under a field, and a quick-pick chip (a weekday shortcut, an interval, a cron example), as every one writes them.
-const HINT = "mt-1.5 px-1 text-[11.5px] leading-relaxed text-ink-3";
+const HINT = "mt-1.5 px-1 text-submeta leading-relaxed text-ink-3";
 const CHIP = "h-6 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-colors";
 
 export function TaskEditor({
   task,
+  sourceLaunchers,
   history,
   latest,
+  readOptions,
+  manager,
+  isCurrent,
   onClose,
   onSaved,
   onDeleted,
 }: {
   task: Task;
+  sourceLaunchers?: readonly TaskLauncherName[];
   history?: Run[];
   latest?: Task;
+  readOptions?: NonNullable<Parameters<typeof api>[1]>;
+  manager?: string;
+  isCurrent?: () => boolean;
   onClose: () => void;
   onSaved: (t: Task) => void;
   onDeleted: (t: Task) => void;
 }) {
+  const reqOpts = useMemo(() => readOptions ?? {}, [readOptions]);
+  const targetManager = manager ?? shownManager();
+  const stillCurrent = () => isCurrent?.() ?? true;
   const creating = !task.id;
   const [draft, setDraft] = useState<Task>(task);
   const [saved, setSaved] = useState<Task | null>(creating ? null : task);
@@ -80,13 +91,13 @@ export function TaskEditor({
   useEffect(() => {
     if (history || !saved?.id) return;
     let live = true;
-    api<RunHistory>(`/assistant/runs?ref=${enc(saved.id)}`)
-      .then((r) => live && setRuns(historyRuns(r)))
+    api<RunHistory>(`/assistant/runs?ref=${enc(saved.id)}`, reqOpts)
+      .then((r) => live && stillCurrent() && setRuns(historyRuns(r)))
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [history, saved?.id, saved?.last_run]);
+  }, [history, reqOpts, saved?.id, saved?.last_run]);
 
   /** What the hub said is wrong with the cron expression being typed ("" while it is fine or not checked yet). */
   const [cronProblem, setCronProblem] = useState("");
@@ -115,8 +126,9 @@ export function TaskEditor({
     }
     const body = taskBody(draft, saved);
     const r = saved
-      ? await api<{ task: Task }>(`/assistant/tasks/${enc(saved.id)}`, { method: "PUT", json: body })
-      : await api<{ task: Task }>("/assistant/tasks", { method: "POST", json: body });
+      ? await api<{ task: Task }>(`/assistant/tasks/${enc(saved.id)}`, { ...reqOpts, method: "PUT", json: body })
+      : await api<{ task: Task }>("/assistant/tasks", { ...reqOpts, method: "POST", json: body });
+    if (!stillCurrent()) return null;
     setSaved(r.task);
     // A failed Run now keeps this draft. Reconcile canonical pins without replacing edits made during the save.
     setDraft((current) => {
@@ -153,10 +165,13 @@ export function TaskEditor({
     try {
       const task = await persist();
       if (!task) return;
-      const r = await api<{ session_id: string; machine_id: string }>(`/assistant/tasks/${enc(task.id)}/run`, { method: "POST", json: {} });
+      const r = await api<{ session_id: string; machine_id: string }>(`/assistant/tasks/${enc(task.id)}/run`, { ...reqOpts, method: "POST", json: {} });
+      if (!stillCurrent()) return;
       toast(t("assistant-taskeditor.run_started", { title: taskTitle(task) }));
       onClose();
-      navigate(conversationPage(r.session_id, r.machine_id, shownManager()));
+      const assistantMachine = getState().assistant?.machine_id;
+      const nameMachine = Boolean((r.machine_id && r.machine_id !== assistantMachine) || otherManager(targetManager));
+      navigate(conversationPage(r.session_id, r.machine_id, targetManager, undefined, nameMachine));
     } catch (e) {
       toast(e instanceof ApiError && e.status === 409 ? e.message || t("assistant-taskeditor.still_running") : errorText(e), "error");
     } finally {
@@ -168,7 +183,8 @@ export function TaskEditor({
     if (!saved) return;
     setBusy("fresh");
     try {
-      const r = await api<{ task: Task }>(`/assistant/tasks/${enc(saved.id)}/fresh`, { method: "POST", json: {} });
+      const r = await api<{ task: Task }>(`/assistant/tasks/${enc(saved.id)}/fresh`, { ...reqOpts, method: "POST", json: {} });
+      if (!stillCurrent()) return;
       setSaved((s) => (s ? { ...s, run_machine_id: r.task.run_machine_id, run_session_id: r.task.run_session_id, run_launcher: r.task.run_launcher } : s));
       onSaved({ ...saved, ...r.task });
       toast(t("assistant-taskeditor.fresh_next"), "ok");
@@ -185,7 +201,8 @@ export function TaskEditor({
     if (!saved || ungranting) return;
     setUngranting(kind);
     try {
-      const r = await api<{ task: Task }>(`/assistant/tasks/${enc(saved.id)}/start-grant`, { method: "DELETE", json: { kind } });
+      const r = await api<{ task: Task }>(`/assistant/tasks/${enc(saved.id)}/start-grant`, { ...reqOpts, method: "DELETE", json: { kind } });
+      if (!stillCurrent()) return;
       // only the grant: what the user is editing stays as it is
       setSaved((s) => (s ? { ...s, start_grant: r.task.start_grant ?? null } : s));
       onSaved(r.task);
@@ -200,7 +217,8 @@ export function TaskEditor({
     if (!saved) return;
     setBusy("delete");
     try {
-      await api(`/assistant/tasks/${enc(saved.id)}`, { method: "DELETE" });
+      await api(`/assistant/tasks/${enc(saved.id)}`, { ...reqOpts, method: "DELETE" });
+      if (!stillCurrent()) return;
       toast(t("assistant-taskeditor.deleted", { title: taskTitle(saved) }), "ok");
       onDeleted(saved);
       onClose();
@@ -212,7 +230,12 @@ export function TaskEditor({
 
   const open = (sid: string, mid?: string) => {
     onClose();
-    navigate(conversationPage(sid, mid, shownManager()));
+    const resolvedMid = mid
+      ?? runs.find((r) => r.session_id === sid && r.machine_id)?.machine_id
+      ?? (sid === saved?.run_session_id ? saved.run_machine_id : undefined);
+    const assistantMachine = getState().assistant?.machine_id;
+    const nameMachine = Boolean((resolvedMid && resolvedMid !== assistantMachine) || otherManager(targetManager));
+    navigate(conversationPage(sid, resolvedMid, targetManager, undefined, nameMachine));
   };
 
   const close = () => {
@@ -221,7 +244,7 @@ export function TaskEditor({
 
   const footer = confirmDelete ? (
     <>
-      <span className="mr-auto min-w-0 text-[12px] text-ink-2">{t("assistant-taskeditor.delete_confirm")}</span>
+      <span className="mr-auto min-w-0 text-meta text-ink-2">{t("assistant-taskeditor.delete_confirm")}</span>
       <Button tone="quiet" disabled={working} onClick={() => setConfirmDelete(false)}>{t("common.cancel")}</Button>
       <Button tone="danger" busy={busy === "delete"} onClick={() => void remove()}>{t("assistant-taskeditor.delete")}</Button>
     </>
@@ -230,7 +253,7 @@ export function TaskEditor({
       {!creating && (
         <Button tone="quiet" icon="trash" className="text-red enabled:hover:text-red" disabled={working} onClick={() => setConfirmDelete(true)}>{t("assistant-taskeditor.delete")}</Button>
       )}
-      <span className={cx("mr-auto min-w-0 truncate text-[11.5px]", problem ? "text-red" : "text-ink-3")}>{(changed || (draft.repeat === "cron" && !!cronProblem)) && (edited || !creating) && problem ? problem : ""}</span>
+      <span className={cx("mr-auto min-w-0 truncate text-submeta", problem ? "text-red" : "text-ink-3")}>{(changed || (draft.repeat === "cron" && !!cronProblem)) && (edited || !creating) && problem ? problem : ""}</span>
       <Button tone="quiet" disabled={working} onClick={onClose}>{t("common.cancel")}</Button>
       <Button tone="primary" busy={busy === "save"} disabled={working || !!problem || (!creating && !changed)} onClick={() => void save()}>{creating ? t("assistant-taskeditor.add") : t("common.save")}</Button>
     </>
@@ -258,7 +281,7 @@ export function TaskEditor({
                 />
               </Field>
             </div>
-            <label className="flex h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap text-[12.5px] text-ink-2">
+            <label className="flex h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap text-label text-ink-2">
               {t("assistant-taskeditor.enabled")}
               <Switch checked={draft.enabled} label={t("assistant-taskeditor.enabled")} onChange={(on) => set({ enabled: on })} />
             </label>
@@ -284,7 +307,7 @@ export function TaskEditor({
               {draft.repeat === "once" && <OnceWhen draft={draft} now={now} onChange={(at) => set({ at })} />}
               {draft.repeat === "daily" && <DailyWhen draft={draft} onChange={set} />}
               {draft.repeat === "interval" && <IntervalWhen minutes={draft.every_minutes ?? 0} onChange={(m) => set({ every_minutes: m })} />}
-              {draft.repeat === "cron" && <CronScheduleFields cron={draft.cron ?? ""} onChange={(cron) => set({ cron })} onProblem={setCronProblem} />}
+              {draft.repeat === "cron" && <CronScheduleFields cron={draft.cron ?? ""} readOptions={reqOpts} onChange={(cron) => set({ cron })} onProblem={setCronProblem} />}
               {draft.repeat !== "once" && <UntilWhen draft={draft} now={now} onChange={(until) => set({ until })} />}
             </div>
             <p className={HINT}>
@@ -309,11 +332,11 @@ export function TaskEditor({
             )}
           </section>
 
-          {hasExecution && <Suspense fallback={<Spinner />}><TaskExecutionFields draft={draft} saved={saved} disabled={working} onChange={set} /></Suspense>}
+          {hasExecution && <Suspense fallback={<Spinner />}><TaskExecutionFields draft={draft} sourceLaunchers={sourceLaunchers} saved={saved} manager={manager} disabled={working} onChange={set} /></Suspense>}
 
           <section>
             <SectionTitle>{t("assistant-taskeditor.section_prompt")}</SectionTitle>
-            {hasInput ? <Suspense fallback={<Spinner />}><TaskPromptEditor draft={draft} saved={saved} disabled={working} onChange={(prompt, prompt_selections) => set({ prompt, prompt_selections })} /></Suspense> : <textarea
+            {hasInput ? <Suspense fallback={<Spinner />}><TaskPromptEditor draft={draft} saved={saved} manager={manager} readOptions={readOptions} isCurrent={isCurrent} disabled={working} onChange={(prompt, prompt_selections) => set({ prompt, prompt_selections })} /></Suspense> : <textarea
               className={textareaClass}
               rows={6}
               value={draft.prompt}
@@ -381,8 +404,8 @@ export function TaskEditor({
             </div>
             {askBypass ? (
               <div ref={reveal} role="alertdialog" aria-label={t("assistant-taskeditor.bypass_title")} className="mt-3 rounded-card bg-red-tint p-3">
-                <p className="text-[13px] font-medium text-red">{t("assistant-taskeditor.bypass_title")}</p>
-                <p className="mt-1 text-[12px] leading-relaxed text-ink-2">
+                <p className="text-meta font-medium text-red">{t("assistant-taskeditor.bypass_title")}</p>
+                <p className="mt-1 text-meta leading-relaxed text-ink-2">
                   {t("assistant-taskeditor.bypass_body")}
                 </p>
                 <div className="mt-2.5 flex justify-end gap-2">
@@ -399,7 +422,7 @@ export function TaskEditor({
                 </div>
               </div>
             ) : draft.permission_mode === BYPASS ? (
-              <p className="mt-1.5 flex items-center gap-1.5 px-1 text-[11.5px] font-medium text-red">
+              <p className="mt-1.5 flex items-center gap-1.5 px-1 text-submeta text-red">
                 <Icon name="info" size={13} />
                 {t("assistant-taskeditor.bypass_on")}
               </p>
@@ -478,7 +501,7 @@ export function TaskEditor({
             <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
               {origin && draft.push !== "asked" && !freshEachRun && (
                 <div className="flex items-center gap-3 px-3.5 py-2.5">
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{t("assistant-taskeditor.resume_chat")}</span>
+                  <span className="min-w-0 flex-1 truncate text-meta text-ink">{t("assistant-taskeditor.resume_chat")}</span>
                   <Switch checked={!!draft.session_id} label={t("assistant-taskeditor.resume_chat")} onChange={(on) => set({ session_id: on ? origin : undefined })} />
                 </div>
               )}
@@ -492,7 +515,7 @@ export function TaskEditor({
                     <LinkRow icon="plus" label={t("assistant-taskeditor.fresh_chat")} busy={busy === "fresh"} disabled={working} onClick={() => void startOver()} chevron={false} />
                   </>
                 ) : (
-                  <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-[13px] text-ink-2">
+                  <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-meta text-ink-2">
                     <Icon name="chat" size={14} className="text-ink-3" />
                     {t("assistant-taskeditor.same_chat")}
                   </div>
@@ -515,9 +538,9 @@ export function TaskEditor({
               {saved?.last_session_id && saved.last_session_id !== own && (
                 <Button tone="quiet" icon="chat" disabled={working} onClick={() => open(saved.last_session_id!)}>{t("assistant-taskeditor.view_last")}</Button>
               )}
-              {last && <span className={cx("text-[11.5px] tabular-nums", last.failed ? "text-red" : "text-ink-3")}>{last.text}</span>}
+              {last && <span className={cx("text-submeta tabular-nums", last.failed ? "text-red" : "text-ink-3")}>{last.text}</span>}
             </div>
-            <p className={cx("mt-1.5 px-1 text-[11.5px] leading-relaxed", last?.failed && summary?.last_error ? "text-red" : "text-ink-3")}>
+            <p className={cx("mt-1.5 px-1 text-submeta leading-relaxed", last?.failed && summary?.last_error ? "text-red" : "text-ink-3")}>
               {last?.failed && summary?.last_error
                 ? t("assistant-taskeditor.last_failed", { error: summary.last_error })
                 : creating || changed ? t("assistant-taskeditor.run_now_hint_save") : t("assistant-taskeditor.run_now_hint")}
@@ -526,7 +549,7 @@ export function TaskEditor({
 
           {runs.length > 0 && (
             <section>
-              <SectionTitle right={runs.length > 5 ? <span className="text-[11px] text-ink-3">{t("assistant-taskeditor.run_total", { count: runs.length })}</span> : undefined}>{t("assistant-taskeditor.section_history")}</SectionTitle>
+              <SectionTitle right={runs.length > 5 ? <span className="text-submeta text-ink-3">{t("assistant-taskeditor.run_total", { count: runs.length })}</span> : undefined}>{t("assistant-taskeditor.section_history")}</SectionTitle>
               <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
                 {runs.slice(0, 5).map((r) => (
                   <RunLine key={r.id} run={r} now={now} onOpen={open} />
@@ -579,7 +602,7 @@ function StartGrantSection({ task, removing, onRemove }: { task: Task; removing:
 
 function LinkRow({ icon, label, onClick, busy, disabled, chevron = true }: { icon: "chat" | "plus"; label: string; onClick: () => void; busy?: boolean; disabled?: boolean; chevron?: boolean }) {
   return (
-    <button type="button" disabled={disabled} onClick={onClick} className="flex w-full items-center gap-2.5 whitespace-nowrap px-3.5 py-2.5 text-left text-[13px] text-accent-ink transition-colors enabled:hover:bg-hover disabled:opacity-50">
+    <button type="button" disabled={disabled} onClick={onClick} className="flex w-full items-center gap-2.5 whitespace-nowrap px-3.5 py-2.5 text-left text-meta text-accent-ink transition-colors enabled:hover:bg-hover disabled:opacity-50">
       <Icon name={icon} size={14} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {busy ? <Spinner /> : chevron ? <Icon name="chevronRight" size={12} stroke={2} className="text-ink-3" /> : null}
@@ -657,7 +680,7 @@ function DailyWhen({ draft, onChange }: { draft: Task; onChange: (p: Partial<Tas
         />
       </Field>
       <div>
-        <span className="mb-1.5 block text-[12px] font-medium text-ink-2">{t("assistant-taskeditor.which_days")}</span>
+        <span className="mb-1.5 block text-label font-medium text-ink-2">{t("assistant-taskeditor.which_days")}</span>
         <div className="flex flex-wrap items-center gap-1.5">
           {DAY_NAMES.map((n, i) => {
             const on = selected.has(i + 1);

@@ -31,6 +31,16 @@ func TestSelectVerifiedSendAndDenial(t *testing.T) {
 	if len(got) != 1 || got[0].Code != CodeDeclined || got[0].Title != "Send not approved" {
 		t.Fatalf("denied send = %+v", got)
 	}
+
+	for _, outcome := range []string{"outcome_unknown", "failed_or_unknown"} {
+		unkRec := []db.InteractionRecord{receiptRecord("ix-unk-"+outcome, resolved, *allow)}
+		unkSends := []db.SentAsUser{{Action: "message_send", At: resolved.Add(time.Minute),
+			LetThrough: []byte(`{"kind":"card","interaction_id":"ix-unk-` + outcome + `","outcome":"` + outcome + `"}`)}}
+		got = SelectAll(unkRec, unkSends, time.Time{}, start, nil, func(string) bool { return true })
+		if len(got) != 1 || got[0].Code != CodeUnknown {
+			t.Fatalf("outcome=%q receipt = %+v, want CodeUnknown", outcome, got)
+		}
+	}
 }
 
 func TestSelectLedgerRowWithoutOutcomeIsSuccessfulWrite(t *testing.T) {

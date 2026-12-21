@@ -13,12 +13,14 @@ import { inboxWorkRoute, type InboxWorkKind, type InboxWorkScope } from "./inbox
 import type { ContextRef } from "./links";
 import { larkPath } from "./lark-accounts";
 import { mailReading } from "./mail";
-import { uuid } from "./format";
+import { tightCJK, uuid } from "./format";
 import { displayInteractionTitle } from "./interaction-title";
 import type { Route } from "./router";
 import { getSession, getState } from "./store";
 import type { Interaction, Session } from "./types";
-import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyAutoAgent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, kindLabel, sourceMailbox, unsentReplies } from "./inbox";
+import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyAutoAgent, type PolicyTier, type PolicyTwin, itemKey, itemRoute, unsentReplies } from "./inbox";
+import { agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemPath, itemRequest, sourceMailbox } from "./inbox-more";
+import { kindLabel } from "./inbox-list";
 
 const AT_ME = t("lib-inbox.kind_at_me");
 
@@ -124,14 +126,6 @@ export function openTitle(it: InboxItem): string {
   return connectorOpenTitle(it.source) ?? (url ? tightCJK(t("lib-inbox.open_in", { name: it.account_name || it.source })) : t("lib-inbox.open"));
 }
 
-/**
- * Drops template spaces between adjacent Chinese characters. Spaces around Latin product names remain;
- * other scripts are left alone.
- */
-export function tightCJK(text: string): string {
-  return text.replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, "");
-}
-
 /** A connector item's `open_url` as the browser opens it; an sms: one carries the reply as its body (the kept edit, or
  *  the AI twin's draft). */
 export function openURL(it: InboxItem): string | undefined {
@@ -210,9 +204,12 @@ export function contextXML(kind: string, title: string, url: string, text: strin
 export const HANDOFF_PRESETS = [t("lib-inbox-page.handoff_summarize"), t("lib-inbox-page.handoff_research"), t("lib-inbox-page.handoff_handle")];
 
 /** The item as context the chat shows as a chip, then what to do with it (InboxHandOffSheet.message). */
-export function handOffMessage(it: InboxItem, ask: string): string {
+export function handOffMessage(it: InboxItem, ask: string, hasImages = false): string {
   const ref = handOffContext(it);
-  return `${contextXML(ref.kind, ref.title, ref.url, ref.text)}\n\n${ask.trim() || HANDOFF_PRESETS[0]}`;
+  const xml = contextXML(ref.kind, ref.title, ref.url, ref.text);
+  const body = ask.trim();
+  if (!body && hasImages) return xml;
+  return `${xml}\n\n${body || HANDOFF_PRESETS[0]}`;
 }
 
 /** The item as a `<persona-context kind="context">` (InboxHandOffSheet.contextRef): where it came from, its words, and how

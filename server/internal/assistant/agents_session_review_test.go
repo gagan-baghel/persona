@@ -411,6 +411,7 @@ func TestSessionReviewStopFailureIsRetried(t *testing.T) {
 	}
 	fx.node.stopErr = nil
 	fx.ft.s.sessionReviewTick(context.Background(), time.Now())
+	sessionReviewAssertCard(t, sessionReviewOneCard(t, fx.ft.s), sessionReviewDisplayReport, 2)
 	if got := fx.node.stoppedOf(fx.ft.f); len(got) != 2 {
 		t.Fatalf("stop was not retried after the transient failure: %v", got)
 	}
@@ -457,16 +458,129 @@ func TestSessionReviewResumeStartsWithoutPromptThenSendsOnce(t *testing.T) {
 }
 
 func TestSessionReviewReadFailureKeepsPendingCard(t *testing.T) {
-	store := &settingFailing{fleetMem: newFleetMem()}
+	store, setFail := settingFailing()
 	fx := newSessionReviewFixtureOn(t, store)
 	fx.ft.s.fleet.started.Do(func() {})
 	_, reviewer := fx.start(t)
 	finished := fx.finish(t, reviewer, sessionReviewRawReport, sessionReviewDisplayReport)
-	store.setFail(sessionreview.BookSettingKey)
+	setFail(sessionreview.BookSettingKey)
 	fx.ft.s.sessionReviewComp().ForgetLoadedForTest()
 	fx.ft.s.FleetUp(t.Context())
 	still := sessionReviewOneCard(t, fx.ft.s)
 	if still.ID != finished.ID || still.ReviewReport != sessionReviewDisplayReport {
 		t.Fatalf("a store read failure withdrew the pending card: %+v", still)
+	}
+}
+
+func TestSessionReviewAnswerFromRecoveredInventory(t *testing.T) {
+	for _, usePostgres := range []bool{false, true} {
+		for _, send := range []bool{true, false} {
+			storeName := "memory"
+			if usePostgres {
+				storeName = "postgres"
+			}
+			action := "dismiss"
+			if send {
+				action = "send"
+			}
+			t.Run(storeName+"/"+action, func(t *testing.T) {
+				var st Store = newFleetMem()
+				if usePostgres {
+					st = todoTestDB(t)
+				}
+				first := newSessionReviewFixtureOn(t, st)
+				_, reviewer := first.start(t)
+				finished := first.finish(t, reviewer, sessionReviewRawReport, sessionReviewDisplayReport)
+				waitFor(t, "completed review cleanup", func() bool {
+					list, err := first.ft.s.sessionReviewRecords(t.Context())
+					e, ok := sessionreview.ByIDForTest(list, finished.ID)
+					return err == nil && ok && e.CleanedAt != nil
+				})
+				first.ft.cancel()
+
+				// A reconnect can announce the durable inventory before its snapshot
+				// waiter has run. Answer the card as soon as the new manager lists it.
+				back := newSessionReviewFixtureOn(t, st)
+				card := sessionReviewOneCard(t, back.ft.s)
+				if card.ID != finished.ID || card.ReviewReport != sessionReviewDisplayReport {
+					t.Fatalf("recovered a different review: %+v", card)
+				}
+				answer := proto.Resolution{Dismiss: true}
+				wantOutcome, wantAttempts := "dismissed", 0
+				if send {
+					answer = sessionReviewSendResolution(t, card)
+					wantOutcome, wantAttempts = "resolved", 1
+				}
+				if w := back.resolve(t, card, answer); w.Code < 200 || w.Code >= 300 {
+					t.Fatalf("first %s of a listed review: HTTP %d, node sends %d: %s",
+						action, w.Code, len(sessionReviewSendAttempts(back.ft.f)), w.Body)
+				}
+				if cards := sessionReviewCards(back.ft.s); len(cards) != 0 {
+					t.Fatalf("answered review still listed: %+v", cards)
+				}
+				if got, _, err := back.ft.s.fleetStore().InteractionOutcome(t.Context(), card.ID); err != nil || got != wantOutcome {
+					t.Fatalf("durable outcome = %q, %v; want %q", got, err, wantOutcome)
+				}
+				if w := back.resolve(t, card, answer); w.Code >= http.StatusInternalServerError {
+					t.Fatalf("repeated %s: HTTP %d: %s", action, w.Code, w.Body)
+				}
+				calls := sessionReviewSendAttempts(back.ft.f)
+				if len(calls) != wantAttempts {
+					t.Fatalf("guarded node calls = %+v, want %d", calls, wantAttempts)
+				}
+				if send && (calls[0]["method"] != DeviceSessionSendOnce || calls[0]["client_msg_id"] != card.ID ||
+					calls[0]["session_id"] != sessionReviewSource || calls[0]["text"] != sessionReviewDisplayReport) {
+					t.Fatalf("wrong guarded delivery: %+v", calls)
+				}
+			})
+		}
+	}
+}
+
+func TestSessionReviewTerminalAnswerRequiresMatchingDurableOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, winning, delivery string
+		accepted                           bool
+	}{
+		{"same dismiss", "dismiss", "dismiss", "", true},
+		{"same sent report", sessionreview.ReviewAnswerSend, sessionreview.ReviewAnswerSend, sessionreview.ReviewDeliverySent, true},
+		{"opposite decision", "dismiss", sessionreview.ReviewAnswerSend, sessionreview.ReviewDeliverySent, false},
+		{"send without delivery receipt", sessionreview.ReviewAnswerSend, sessionreview.ReviewAnswerSend, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, st := t.Context(), todoTestDB(t)
+			first, replay := newSessionReviewFixtureOn(t, st), newSessionReviewFixtureOn(t, st)
+			e := sessionReview{ID: sessionReviewPrefix + "competing", MachineID: sessionReviewMachine, SessionID: sessionReviewSource,
+				State: sessionreview.Pending, StartedAt: time.Now().UTC(), Delivery: tc.delivery}
+			if err := first.ft.s.sessionReviewComp().AddForTest(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			// The request and the other manager's replay saw the same pending revision.
+			if seen, _, err := replay.ft.s.sessionReviewComp().ForAnswer(ctx, e.ID); err != nil || seen.State != sessionreview.Pending {
+				t.Fatalf("original inventory = %+v, %v", seen, err)
+			}
+			if err := first.ft.s.sessionReviewComp().FinishAnswerForTest(ctx, e, tc.winning); err != nil {
+				t.Fatal(err)
+			}
+			err := replay.ft.s.sessionReviewComp().FinishAnswerForTest(ctx, e, tc.requested)
+			if tc.accepted && err != nil || !tc.accepted && !errors.Is(err, sessionreview.ErrBookConflict) {
+				t.Fatalf("concurrent outcome = %v, want accepted=%t", err, tc.accepted)
+			}
+			var doc sessionreview.BookDocument
+			if _, err := st.Setting(ctx, sessionreview.BookSettingKey, &doc); err != nil {
+				t.Fatal(err)
+			}
+			winner, ok := sessionreview.ByIDForTest(doc.Reviews, e.ID)
+			want := sessionreview.ReviewStateDismissed
+			if tc.winning == sessionreview.ReviewAnswerSend {
+				want = sessionreview.ReviewStateSent
+			}
+			if !ok || doc.Revision != 2 || winner.State != want || winner.ResolvedAt == nil || winner.Delivery != tc.delivery {
+				t.Fatalf("winning revision was overwritten: %+v", doc)
+			}
+			if calls := sessionReviewSendAttempts(replay.ft.f); len(calls) != 0 {
+				t.Fatalf("acknowledging the winning revision sent to the node again: %+v", calls)
+			}
+		})
 	}
 }

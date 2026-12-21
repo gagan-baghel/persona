@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_context_inspector_open">Inspect context</string>
+    <string name="chat_context_inspector_open_subtitle">Estimate share from loaded messages</string>
+    <string name="chat_context_inspector_title">Context inspector</string>
+    <string name="chat_context_inspector_preview_title">Payload preview</string>
+    <string name="chat_context_inspector_back">Back</string>
+    <string name="chat_context_inspector_overview_label">Loaded estimate</string>
+    <string name="chat_context_inspector_window_summary">Window: %1$s / %2$s (%3$d%%)</string>
+    <string name="chat_context_inspector_reported_only">Reported: %1$s</string>
+    <string name="chat_context_inspector_loaded_tokens">~%1$s tokens</string>
+    <string name="chat_context_inspector_tokens_share">~%1$s · %2$s</string>
+    <string name="chat_context_inspector_not_reported">Not reported</string>
+    <string name="chat_context_inspector_unmeasured">Not measured</string>
+    <string name="chat_context_inspector_bucket_system_and_rules">System &amp; rules</string>
+    <string name="chat_context_inspector_bucket_tools_and_mcp">Tools &amp; MCP</string>
+    <string name="chat_context_inspector_bucket_persona_context">Persona context</string>
+    <string name="chat_context_inspector_bucket_turns_and_outputs">Turns &amp; outputs</string>
+    <string name="chat_context_inspector_scope_note">Estimated from loaded messages only. Server-side system prompts, built-in tool schemas, and cache boundaries are not exposed.</string>
+    <string name="chat_context_inspector_limited_note">Earlier history may not be loaded, or long entries were capped; remaining loaded text stays in totals.</string>
+    <string name="chat_context_inspector_largest_section">Largest loaded items</string>
+    <string name="chat_context_inspector_categories_section">Breakdown by category</string>
+    <string name="chat_context_inspector_empty_all">No loaded messages to inspect yet.</string>
+    <string name="chat_context_inspector_empty_bucket">No visible loaded items in this category.</string>
+    <string name="chat_context_inspector_kind_runtime">Runtime baseline</string>
+    <string name="chat_context_inspector_kind_system">System</string>
+    <string name="chat_context_inspector_kind_tools">Observed tools</string>
+    <string name="chat_context_inspector_kind_context">Injected</string>
+    <string name="chat_context_inspector_kind_recovery">Recovery</string>
+    <string name="chat_context_inspector_kind_user">User</string>
+    <string name="chat_context_inspector_kind_assistant">Assistant</string>
+    <string name="chat_context_inspector_kind_thinking">Thinking</string>
+    <string name="chat_context_inspector_kind_tool">Tool</string>
+    <string name="chat_context_inspector_kind_other">Other</string>
+    <string name="chat_context_inspector_runtime_missing">Private server prompts and built-in schemas are not exposed by the runtime.</string>
+    <string name="chat_context_inspector_tools_missing">Observed tool names from loaded calls only, not the installed catalog or schemas. Call payloads are counted under Turns &amp; outputs.</string>
+    <string name="chat_context_inspector_overflow_note">Additional loaded entries folded to keep inspection responsive.</string>
+    <string name="chat_context_inspector_payload_missing">No inspectable text payload is available for this entry.</string>
+    <string name="chat_context_inspector_truncated">Preview bounded to %1$d characters and %2$d lines for responsiveness.</string>
+    <string name="chat_context_inspector_copy">Copy</string>
+    <string name="chat_context_inspector_copied">Preview copied</string>
+    <string name="chat_context_inspector_jump">Jump to message</string>
+    <string name="chat_context_inspector_jump_unavailable">This entry does not map to a single visible message row.</string>
+    <string name="chat_context_inspector_bar_segment_cd">%1$s: %2$s</string>
+    <string name="chat_context_inspector_item_count">%1$d items</string>
+</resources>

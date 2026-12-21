@@ -116,7 +116,7 @@ class WorkTraceShotsTest {
             }
         }
         rule.mainClock.advanceTimeByFrame()
-        rule.onNodeWithText("Step 2/3").assertDoesNotExist()
+        rule.onNodeWithText("第 2/3 步").assertDoesNotExist()
         // As iOS (#4339 C5): the running line names its step and its time; done, its counts and its time.
         rule.onNodeWithText("./gradlew :feature:chat:testDebugUnitTest", substring = true).assertIsDisplayed()
         rule.onNodeWithText("workSummary").assertDoesNotExist()
@@ -124,7 +124,7 @@ class WorkTraceShotsTest {
         // Latest plan card plus every older update remain inspectable; collapsed work draws none of them.
         rule.onAllNodesWithText("画计划卡").assertCountEquals(2)
         rule.onNodeWithText("旧计划第一项").assertIsDisplayed()
-        rule.onAllNodesWithText("Step", substring = true).assertCountEquals(0) // The completed plan has a checkmark, not Step N/M.
+        rule.onAllNodesWithText("步", substring = true).assertCountEquals(0) // The completed plan has a checkmark, not Step N/M.
         val corners = mutableMapOf<AppStyle, MutableList<Int>>()
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d

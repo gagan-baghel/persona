@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -10,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/compaction"
 )
 
 // The background supervisor's rounds (#7315, assistant_round.go). The transcripts below are reduced to what Claude Code
@@ -139,8 +143,7 @@ func TestRoundAnchor(t *testing.T) {
 
 // roundRefusal is what Claude Code 2.1.322 prints on stdout for a --resume-session-at it cannot find, before it says so
 // on stderr and exits 1: a result with no turn, and no init before it.
-const roundRefusal = `{"type":"result","subtype":"error_during_execution","duration_ms":0,"is_error":true,"num_turns":0,` +
-	`"stop_reason":null,"session_id":"` + roundConversation + `","errors":["No message found with message.uuid of: x"]}`
+const roundRefusal = `{"type":"result","subtype":"error_during_execution","duration_ms":0,"is_error":true,"num_turns":0,"stop_reason":null,"session_id":"` + roundConversation + `","errors":["No message found with message.uuid of: x"]}`
 
 // roundTestNode is a node with the conversation's transcript lines on disk and a fake claude that logs each start's
 // arguments (one per line, "----" after each) to argv and each message it reads to input. failRound: it refuses a
@@ -151,23 +154,21 @@ func roundTestNode(t *testing.T, lines *roundLines, failRound bool) (n *Node, ar
 	return n, argv, input
 }
 
-// roundTestHub is roundTestNode with the hub the node pushes its rows to (fakeHub.rows).
+// roundTestHub is roundTestNode with the hub the node pushes its rows to (fakeHub.rows), seeded with compaction.Delivery() as assistant.context sets for background supervisors.
 func roundTestHub(t *testing.T, lines *roundLines, failRound bool) (n *Node, argv, input string, hub *fakeHub) {
 	t.Helper()
 	dir := t.TempDir()
 	argv, input = filepath.Join(dir, "argv"), filepath.Join(dir, "input")
 	refuse := ""
 	if failRound {
-		refuse = "case \" $* \" in *' --resume-session-at '*) echo '" + roundRefusal + "'; " +
-			"echo 'No message found with message.uuid of: x' >&2; exit 1;; esac\n"
+		refuse = "case \" $* \" in *' --resume-session-at '*) echo '" + roundRefusal + "'; echo 'No message found with message.uuid of: x' >&2; exit 1;; esac\n"
 	}
 	fakeClaudeHome(t, "printf '%s\\n' \"$@\" >> "+argv+"\necho ---- >> "+argv+"\n"+refuse+
-		"first=1\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> "+input+"\n"+
-		"  if [ $first = 1 ]; then echo '{\"type\":\"system\",\"subtype\":\"init\"}'; first=0; fi\ndone\nsleep 30\n")
+		"first=1\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> "+input+"\n  if [ $first = 1 ]; then echo '{\"type\":\"system\",\"subtype\":\"init\"}'; first=0; fi\ndone\nsleep 30\n")
 	n = kindTestNode(t)
 	hub = withFakeHub(t, n)
 	lines.write(t, filepath.Join(n.home, ".claude", "projects", "-assistant", roundConversation+".jsonl"))
-	n.state.put(roundConversation, sessionState{Launcher: "claude", Cwd: t.TempDir(), OriginKnown: true})
+	n.state.put(roundConversation, sessionState{Launcher: "claude", Cwd: t.TempDir(), OriginKnown: true, IsMain: true, CompactProfile: compaction.Delivery()})
 	t.Cleanup(func() { n.stopAssistant(roundConversation) })
 	return n, argv, input, hub
 }
@@ -184,16 +185,6 @@ func roundStarts(t *testing.T, argv string) [][]string {
 		out = append(out, strings.Split(strings.TrimSuffix(start, "\n"), "\n"))
 	}
 	return out
-}
-
-// argAfter is what follows name in args ("" when it is not there).
-func argAfter(args []string, name string) string {
-	for i, a := range args {
-		if a == name && i+1 < len(args) {
-			return args[i+1]
-		}
-	}
-	return ""
 }
 
 func hasArg(args []string, name string) bool {
@@ -230,7 +221,7 @@ func sendRound(t *testing.T, n *Node, onceID string) map[string]any {
 // idleRound makes the conversation's process idle, as a while after its turn's result: settled (stopSettled).
 func idleRound(n *Node) *assistantProc {
 	n.mu.Lock()
-	p := n.procs[roundConversation]
+	p := n.processes.Session(roundConversation)
 	n.mu.Unlock()
 	if p != nil {
 		p.mu.Lock()

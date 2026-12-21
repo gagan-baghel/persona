@@ -322,6 +322,80 @@ public nonisolated enum VoiceAutoFixCode: Codable, Hashable, Sendable {
     }
 }
 
+/// Anonymous telemetry-only observation code classifying raw or redundant entity identifier presentation in outbound
+/// prose.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum VoiceLintObservationCode: Codable, Hashable, Sendable {
+    case REDUNDANTURLID
+    case RAWINTERNALHANDLE
+    case BARELABELEDENTITYID
+    case BARENUMERICID
+    case BAREMRREF
+    case BUILDVERSION4PART
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [VoiceLintObservationCode] = [.REDUNDANTURLID, .RAWINTERNALHANDLE, .BARELABELEDENTITYID, .BARENUMERICID, .BAREMRREF, .BUILDVERSION4PART]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "REDUNDANT_URL_ID": self = .REDUNDANTURLID
+        case "RAW_INTERNAL_HANDLE": self = .RAWINTERNALHANDLE
+        case "BARE_LABELED_ENTITY_ID": self = .BARELABELEDENTITYID
+        case "BARE_NUMERIC_ID": self = .BARENUMERICID
+        case "BARE_MR_REF": self = .BAREMRREF
+        case "BUILD_VERSION_4PART": self = .BUILDVERSION4PART
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .REDUNDANTURLID: "REDUNDANT_URL_ID"
+        case .RAWINTERNALHANDLE: "RAW_INTERNAL_HANDLE"
+        case .BARELABELEDENTITYID: "BARE_LABELED_ENTITY_ID"
+        case .BARENUMERICID: "BARE_NUMERIC_ID"
+        case .BAREMRREF: "BARE_MR_REF"
+        case .BUILDVERSION4PART: "BUILD_VERSION_4PART"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Anonymous telemetry-only count for one entity presentation observation code; carries no raw matched identifier or
+/// prose.
+public nonisolated struct VoiceLintObservation: Codable, Hashable, Sendable {
+    public var code: VoiceLintObservationCode
+    /// Number of occurrences of this observation code in the scanned text.
+    public var count: Int
+
+    public init(code: VoiceLintObservationCode = .unknown(""), count: Int = 0) {
+        self.code = code
+        self.count = count
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code
+        case count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.code = (try? c.decodeIfPresent(VoiceLintObservationCode.self, forKey: .code)) ?? .unknown("")
+        self.count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? 0
+    }
+}
+
 /// One blocking integrity or fact warning requiring owner review and explicit acknowledgement before sending.
 public nonisolated struct VoiceLintHardBlock: Codable, Hashable, Sendable {
     public var code: VoiceLintHardBlockCode
@@ -388,12 +462,16 @@ public nonisolated struct VoiceLintReport: Codable, Hashable, Sendable {
     public var softHints: [VoiceLintSoftHint]?
     /// Zero-semantic-risk mechanical formatting fixes already applied to the frozen draft before card presentation.
     public var autoFixes: [VoiceAutoFixCode]?
+    /// Anonymous server-side telemetry observations for outbound entity presentation; omitted from approval-card wire
+    /// payloads.
+    public var observations: [VoiceLintObservation]?
 
-    public init(lang: VoiceLintLang = .unknown(""), hardBlocks: [VoiceLintHardBlock]? = nil, softHints: [VoiceLintSoftHint]? = nil, autoFixes: [VoiceAutoFixCode]? = nil) {
+    public init(lang: VoiceLintLang = .unknown(""), hardBlocks: [VoiceLintHardBlock]? = nil, softHints: [VoiceLintSoftHint]? = nil, autoFixes: [VoiceAutoFixCode]? = nil, observations: [VoiceLintObservation]? = nil) {
         self.lang = lang
         self.hardBlocks = hardBlocks
         self.softHints = softHints
         self.autoFixes = autoFixes
+        self.observations = observations
     }
 
     enum CodingKeys: String, CodingKey {
@@ -401,6 +479,7 @@ public nonisolated struct VoiceLintReport: Codable, Hashable, Sendable {
         case hardBlocks = "hard_blocks"
         case softHints = "soft_hints"
         case autoFixes = "auto_fixes"
+        case observations
     }
 
     public init(from decoder: Decoder) throws {
@@ -409,5 +488,6 @@ public nonisolated struct VoiceLintReport: Codable, Hashable, Sendable {
         self.hardBlocks = try? c.decodeIfPresent([VoiceLintHardBlock].self, forKey: .hardBlocks)
         self.softHints = try? c.decodeIfPresent([VoiceLintSoftHint].self, forKey: .softHints)
         self.autoFixes = try? c.decodeIfPresent([VoiceAutoFixCode].self, forKey: .autoFixes)
+        self.observations = try? c.decodeIfPresent([VoiceLintObservation].self, forKey: .observations)
     }
 }

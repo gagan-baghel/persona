@@ -14,6 +14,8 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/errreport"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
+	"github.com/nwverse/persona/server/internal/hub/publicshare"
 )
 
 // The hub's own errors (docs/extensions/extensions.md "Error reports"): its log's error lines and the panics of its handlers
@@ -53,6 +55,17 @@ func (h *Hub) errorBuild() errreport.Build {
 		b.Build = strconv.FormatInt(h.build.Number, 10)
 	}
 	return b
+}
+
+// telemetryNames are what the computers and their users are called, which telemetry never sends (telemetry.Start).
+func (h *Hub) telemetryNames() (names []string) {
+	for _, m := range h.machinesNow() {
+		m.mu.Lock()
+		home := m.info.Home
+		names = append(names, m.name(), m.cfg.ID, m.cfg.SSHHost, m.info.Hostname, home[strings.LastIndexAny(home, `/\`)+1:])
+		m.mu.Unlock()
+	}
+	return names
 }
 
 // teeErrors makes the hub's log also report its error lines, and count them (process_status.go).
@@ -119,12 +132,12 @@ func recoverPanics(h *Hub, next http.Handler) http.Handler {
 			if strings.HasPrefix(r.URL.Path, "/share/") || strings.HasPrefix(r.URL.Path, publicSharePrefix) || strings.Contains(r.URL.Path, "/agent-shares") {
 				// A panic value or captured stack can contain a bearer or prepared
 				// content. Sharing never sends either to logs or error telemetry.
-				shareHeaders(w)
+				publicshare.ShareHeaders(w)
 				h.logf("sharing handler failed on %s", routeOf(r))
 				h.shareTransportError(w, r, http.StatusInternalServerError, "internal")
 				return
 			}
-			if isReviewPath(r.URL.Path) || strings.Contains(r.URL.Path, "/review-shares") {
+			if publicshare.IsPath(r.URL.Path) || strings.Contains(r.URL.Path, "/review-shares") {
 				reviewHeaders(w)
 				h.logf("review handler failed on %s", routeOf(r))
 				reviewJSONError(w, http.StatusInternalServerError, "internal", "Internal error")
@@ -153,7 +166,7 @@ func isArtifactPublicPath(p string) bool {
 	for _, prefix := range []string{"/s/", "/p/"} {
 		if rest, ok := strings.CutPrefix(p, prefix); ok {
 			tok, _, _ := strings.Cut(rest, "/")
-			if isWellFormedArtifactToken(tok) {
+			if artifactrules.WellFormedToken(tok) {
 				return true
 			}
 		}
@@ -164,7 +177,7 @@ func isArtifactPublicPath(p string) bool {
 // routeOf says which route r is without its ids: the mux's pattern when it has one, else the path's first three
 // segments (/api/v1/sessions).
 func routeOf(r *http.Request) string {
-	if strings.HasPrefix(r.URL.Path, "/share/") || strings.HasPrefix(r.URL.Path, publicSharePrefix) || isReviewPath(r.URL.Path) || isArtifactPublicPath(r.URL.Path) {
+	if strings.HasPrefix(r.URL.Path, "/share/") || strings.HasPrefix(r.URL.Path, publicSharePrefix) || publicshare.IsPath(r.URL.Path) || isArtifactPublicPath(r.URL.Path) {
 		return loggedPath(r.URL.Path)
 	}
 	if r.Pattern != "" {

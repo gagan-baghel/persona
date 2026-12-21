@@ -31,6 +31,16 @@ case $(uname -s) in
     jni_flags=(-shared -Wl,-z,defs,--gc-sections,--exclude-libs,ALL -Wl,-soname,"$jni_library")
     system_libs=(-lm -ldl)
     ;;
+  MINGW*|MSYS*)
+    # Git Bash on Windows, which has no C compiler to rely on: the pinned Zig's clang (zig cc, set below) builds a DLL
+    # for the GNU ABI that the JVM loads like any other.
+    target=$arch-windows-gnu
+    compiler=()
+    jni_platform=win32
+    jni_library=persona_terminal_vt.dll
+    jni_flags=(-shared)
+    system_libs=()
+    ;;
   *) fail "unsupported host $(uname -s)" ;;
 esac
 
@@ -42,6 +52,12 @@ archive=$(vt_build "$target")
 printf 'persona-terminal-vt-host: building C and JNI (%s)\n' "$target"
 
 common=(-std=c11 -Wall -Wextra -Werror -Os -fPIC -fvisibility=hidden -pthread -I"$VT_ROOT/c")
+if [[ $jni_platform == win32 ]]; then
+  compiler=("$VT_ZIG" cc -target "$target")
+  # Ghostty's header otherwise declares its API __declspec(dllimport) on Windows; the archive is linked in statically.
+  common+=(-DGHOSTTY_STATIC)
+  JDK=$(cygpath -m "$JDK")
+fi
 object="$VT_TMP/persona_terminal_vt.o"
 static="$VT_TMP/libpersona_terminal_vt.a"
 "${compiler[@]}" "${common[@]}" -I"$VT_SOURCE/include" -c "$VT_ROOT/c/persona_terminal_vt.c" -o "$object"

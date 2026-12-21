@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -21,11 +22,17 @@ type Preview struct {
 	before, after, note string
 	hasText             bool
 	diff                *CardDiff
+	details             json.RawMessage
 }
 
 // NewPreview creates the before and after content shown for a setting change.
 func NewPreview(before, after, note string) *Preview {
 	return &Preview{before: before, after: after, note: note, hasText: true}
+}
+
+// NewDetailsPreview keeps exact values in Original without offering a line diff.
+func NewDetailsPreview(details json.RawMessage) *Preview {
+	return &Preview{details: details}
 }
 
 const maxSettingPreviewBytes = 64 * 1024
@@ -41,37 +48,6 @@ func ProposalDigest(key, action, before, after string) string {
 	write(before)
 	write(after)
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// SensitiveKey reports whether key names a password, key, token, secret or credential setting whose
-// plaintext must never appear in approval card summaries, diffs or ToolInput.
-func SensitiveKey(key string) bool {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return false
-	}
-	// Numeric context-window token thresholds and direction prompts are non-sensitive.
-	switch key {
-	case "assistant.idle_auto_compact_tokens", "assistant.agy_idle_auto_compact_tokens", "assistant.main_auto_compact_tokens":
-		return false
-	case "mail.accounts":
-		return true
-	}
-	if _, ok := DirectionPromptID(key); ok {
-		return false
-	}
-	if _, ok := DirectionAutoReviewPolicyID(key); ok {
-		return false
-	}
-	if proto.SecretKey(key) {
-		return true
-	}
-	for _, seg := range strings.FieldsFunc(key, func(r rune) bool { return r == '.' || r == '/' || r == ':' }) {
-		if proto.SecretKey(seg) {
-			return true
-		}
-	}
-	return false
 }
 
 // ChangedExcerpt returns the changed span with surrounding context when either side exceeds the 120-rune
@@ -164,6 +140,12 @@ func cardToolInputPayload(key, title, action string, value json.RawMessage, prev
 		if cutBefore || cutAfter {
 			payload["truncated"] = true
 		}
+	} else if preview != nil && preview.details != nil {
+		if len(preview.details) <= maxSettingPreviewBytes {
+			if redacted := proto.RedactArgs(preview.details); redacted != "" {
+				payload["details"] = json.RawMessage(redacted)
+			}
+		}
 	} else if len(bytes.TrimSpace(value)) > 0 {
 		if redacted := proto.RedactArgs(value); redacted != "" {
 			payload["value"] = json.RawMessage(redacted)
@@ -187,18 +169,8 @@ func CardToolInput(toolName, key, title, action string, value json.RawMessage, p
 	return shown
 }
 
-// AutoApproveReversibleSettingsKey is the administrator switch recorded in the decision history.
+// AutoApproveReversibleSettingsKey is the owner switch recorded in the decision history.
 const AutoApproveReversibleSettingsKey = "assistant.auto_approve_reversible_settings"
-
-// ReversibleSettingAutoApproved is the complete allowlist. Adding a setter descriptor alone cannot bypass a card.
-func ReversibleSettingAutoApproved(key string) bool {
-	switch key {
-	case "assistant.main_background_folded", "assistant.recent_task_chats", "assistant.briefing_waits":
-		return true
-	default:
-		return false
-	}
-}
 
 type approvalHost interface {
 	AskSetting(context.Context, proto.Interaction) (proto.Resolution, error)
@@ -267,7 +239,8 @@ func ApplyReversible(ctx context.Context, writer decisionHistory, ix proto.Inter
 }
 
 // ApplyReversibleWith records an audited cardless reversible operation before executing save, then marks the record
-// "saved" or "not_saved". If the write-ahead history insert fails, save is never invoked.
+// "saved" or "not_saved" only for a known outcome. A lost commit reply leaves
+// the original "attempted" record for reconciliation without replaying the edit.
 func ApplyReversibleWith(ctx context.Context, writer decisionHistory, ix proto.Interaction, a ReversibleAudit,
 	logf func(string, ...any), save func(context.Context) error) error {
 	if a.switchKey == "" {
@@ -322,6 +295,9 @@ func ApplyReversibleWith(ctx context.Context, writer decisionHistory, ix proto.I
 		return fmt.Errorf("%w: write the reversible-setting history record: %v", approval.ErrNotApplied, err)
 	}
 	err := save(ctx)
+	if errors.Is(err, ErrCommitUnknown) {
+		return err
+	}
 	outcome := "not_saved"
 	if err == nil {
 		outcome = "saved"

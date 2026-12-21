@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentprefs"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -633,7 +634,7 @@ func TestInteractionCardHerdrSessionNames(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	s := newTestService(t, newFakeHub())
 	ctx := context.Background()
-	if err := s.store().PutSetting(ctx, agentsUseHerdrTabNameKey, true); err != nil {
+	if err := s.store().PutSetting(ctx, agentprefs.AgentsUseHerdrTabNameKeyForTest, true); err != nil {
 		t.Fatal(err)
 	}
 	d := newFleetDevs()

@@ -1,0 +1,66 @@
+# The memory ledger's sources' mappings (internal/assistant/entrysources, #7891; docs/assistant/health.md "Memory by
+# scene"): the owner's answers to a question card written into the ledger as decisions (with the card's to-do, project
+# and direction and an expiry), the answer's behavior event, and the entries tool (decisions_query, a recall of the
+# ledger with the memory extension's entries; decision_record, a model's decision and the user quotes it cites).
+# Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set entries_sources.go -field zzentrysources \
+#     -to internal/assistant/entrysources \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/entrysources.map rewrite
+# It runs without -tests: the root's tests of the card decisions and the tool run them through a whole Service (the
+# manager database, the to-do book, the directions, the guests, the memory extension) and stay.
+# The rewrite moves the file (git mv), turns s.store, s.logf and s.session into the base's Store, Logf and Session,
+# the Service members below into Host methods and isOutwardReader into a Host call, and exports what the rest of the
+# package uses. Then the hand edits, which the move's commit lists:
+# - The generated zzentrysources_wire.go goes into the root's entries.go, beside the ledger API's side (a file of its
+#   own would add one to the root's source files): entrySources(), which makes the component at each call (it holds
+#   no state, so the Service gains no field; the rewrite adds none, and its TODO to build the component in New is not
+#   done); the forwarders ledgerCardDecisions and toolEntries under the names tools.go and todo_decisions.go call
+#   (open PRs hold tools.go, and todo_decisions.go is #19908's); the constants entryTagTodoPrefix and
+#   entryTagDirectionPrefix, which leader_memory.go (#19908's) reads, as the component's; and the adapter
+#   entrySourcesHost with the Service in a field, its methods' bodies written by hand.
+# - leader_memory.go, todo_decisions.go and tools.go come back from the commit before the move, unedited.
+# - The to-do reads of the card's scope (the to-do the card names, else the one active in its conversation; the
+#   book's load; the to-do's project, supervisor and direction) become one Host method, CardTodoScope, which the
+#   adapter answers from the to-do book; interactionTodoID stays in the component and passes the id the card names.
+# - s.supervisionRoleOf(ctx, x).IsLeader() becomes Host.IsLeader(ctx, x), so supervisionrole is not in the Host.
+# - isGuest and guestOf become one Host method, Guest(ctx, machine, session) (bool, error); the card decisions log its
+#   error as isGuest did ("assistant: %v") and go on as for an ordinary conversation.
+# - s.settings(ctx).MachineID becomes Host.OwnerMachine(ctx), so the root's Settings is not in the Host.
+# - s.entries().DB() becomes the component's ledger(), the base's Store as entries.Ledger (what entries' DB is), and
+#   s.entries().List becomes Host.ListEntries.
+# - recallMemory's result becomes the recall's entries (Host.RecallMemory), so the root's assembled is not in the Host.
+# - resolveRecallProject and recallExtensionMemoryFor become one Host method, RecallExtensionMemory(ctx, machine,
+#   session, project, tag), which the adapter answers with both, in that order: each recalled entry as the proto entry
+#   of its id, text and extension, so the root's recalledMemory is not in the Host. The tool's answer writes each one
+#   as the root's recalledMemory did ({"id","text"}: the component's own unexported recalledMemory), and the journal
+#   gets each one's id and extension, as before.
+# - journalMemory's Host method takes no trailing extra arguments (the tool passes none): JournalMemory(ctx, session,
+#   role, scene, entries).
+# - entrysources/host.go (the package doc, the layer, a Host that names the base's Store, Logf and Session rather than
+#   embedding platform.Base, Component and New), entrysources/shared.go (the copies of the root's strictParams,
+#   conversationsInvalid and spaceOf, each naming the root file it copies) and entrysources/hooks.go are by hand.
+# - entrysources/entries_sources.go gets doc comments on CardDecisions, Tool, TodoTagPrefix and DirectionTagPrefix,
+#   and Tool's two comments name the root's memory_assemble.go and memory_extension_source.go as the root's.
+# - entrysources/entrysources_test.go tests the card decisions and the tool on a fake Host.
+# - entries_test.go's call of cardDecisionScopeAndMeta and its three reads of cardDecisionDefaultTTL go through the
+#   hooks ScopeAndMetaForTest and DecisionTTLForTest (entrysources/hooks.go), each the same number of lines.
+# - Comments that named the root's entries_sources.go or its entrySourceID for what moved name the package now:
+#   entries/host.go, entries/entries_test.go, rulebooks/shared.go, factbooks/rpc.go and entries.map.
+#
+# What stays in the root, and why: the side described above, in entries.go; the tests of the card decisions
+# and the tool, which run through the whole Service (entries_test.go, behavior_events_test.go,
+# memory_assemble_test.go, memory_extension_source_test.go); the memory recall (memory_assemble.go,
+# memory_extension_source.go), the guests (guest.go), the leaders' bound projects (leader_memory.go) and the to-do
+# book (todos.go), which the adapter reads.
+
+# Root objects: a Host call, and the component's own copies of the root's small helpers (shared.go).
+ident isOutwardReader c.host.OutwardReader
+ident strictParams strictParams
+ident conversationsInvalid conversationsInvalid
+ident spaceOf spaceOf
+
+# The exported names of what the rest of the package uses.
+export ledgerCardDecisions CardDecisions
+export toolEntries Tool
+export entryTagTodoPrefix TodoTagPrefix
+export entryTagDirectionPrefix DirectionTagPrefix

@@ -28,6 +28,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
 import persona.core.moduleapi.AudioFocus
@@ -45,11 +46,12 @@ internal fun VoiceScreen(
     extensions: VoiceExtensions,
     identity: String,
     audioFocus: AudioFocus,
-    onModelConfiguration: ((String) -> Unit)?,
+    onModelConfiguration: ((String, String?) -> Unit)?,
 ) {
     val context = LocalContext.current
     val text = rememberVoiceText()
     val title = route.title.ifBlank { text.title }
+    val manager = route.manager?.trim()?.takeIf { it.isNotEmpty() }
     var granted by remember { mutableStateOf(microphoneAllowed(context)) }
     var denied by remember { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -65,7 +67,17 @@ internal fun VoiceScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
     if (granted) {
-        VoiceConversation(route.extensionId, title, navigator, extensions, identity, audioFocus, onModelConfiguration)
+        VoiceConversation(
+            route.extensionId,
+            title,
+            manager,
+            route.explicitTarget,
+            navigator,
+            extensions,
+            identity,
+            audioFocus,
+            onModelConfiguration,
+        )
         return
     }
     JPage(title, onBack = navigator::back) { padding ->
@@ -94,23 +106,43 @@ internal fun VoiceScreen(
 private fun VoiceConversation(
     extensionId: String,
     title: String,
+    manager: String?,
+    explicitTarget: VoiceTarget?,
     navigator: Navigator,
     extensions: VoiceExtensions,
     identity: String,
     audioFocus: AudioFocus,
-    onModelConfiguration: ((String) -> Unit)?,
+    onModelConfiguration: ((String, String?) -> Unit)?,
 ) {
     val app = LocalContext.current.applicationContext
     val text = rememberVoiceText()
     val scope = rememberCoroutineScope()
-    val page = remember(extensions, extensionId, identity) {
-        VoicePage(extensions, extensionId, VoicePrefs.of(app.filesDir, identity), scope, text) {
+    val roster = rememberUpdatedState(LocalManagerRoster.current)
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val defaultWide = VoiceAvatarLayout.isWide(configuration.screenWidthDp.toFloat(), configuration.screenHeightDp.toFloat())
+    val page = remember(extensions, extensionId, manager, identity, explicitTarget) {
+        VoicePage(
+            extensions = extensions,
+            extensionId = extensionId,
+            prefs = VoicePrefs.of(app.filesDir, identity) {
+                roster.value?.defaultManagerId ?: AssistantManagerChoice.current.value.defaultId
+            },
+            scope = scope,
+            text = text,
+            manager = manager,
+            identity = identity,
+            defaultWide = defaultWide,
+            explicitTarget = explicitTarget,
+        ) {
             VoiceAudioOverride.factory?.invoke() ?: AndroidVoiceAudio(app, audioFocus)
         }
     }
     DisposableEffect(page) {
         page.begin()
         onDispose { page.close() }
+    }
+    VoiceAvatarDeviceObserver { visible, allowed ->
+        page.setAvatarVisibility(pageVisible = visible, deviceVideoAllowed = allowed)
     }
     // Leaving the app ends the conversation: the microphone is only ever on while this page is in front.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -139,7 +171,7 @@ private fun VoiceConversation(
         title, subtitle = state.subtitle, onBack = navigator::back, ambience = ambienceOf(talk, problem),
         actions = {
             VoiceMenu(buildList {
-                onModelConfiguration?.let { open -> add(JAction(stringResource(R.string.voice_model_configuration), PhIcons.SlidersHorizontal) { open(voicePurposeId(extensionId)) }) }
+                onModelConfiguration?.let { open -> add(JAction(stringResource(R.string.voice_model_configuration), PhIcons.SlidersHorizontal) { open(voicePurposeId(extensionId), manager) }) }
                 if (setup is VoiceSetup.Ready) add(JAction(text.voices, PhIcons.Waveform) { picking = true })
             })
         },
@@ -168,13 +200,26 @@ private fun VoiceConversation(
         when (setup) {
             is VoiceSetup.Unavailable -> Problem(
                 text.modelUnavailable, setup.reason, padding, page::begin,
-                onConfigure = onModelConfiguration?.let { open -> { open(voicePurposeId(extensionId)) } },
+                onConfigure = onModelConfiguration?.let { open -> { open(voicePurposeId(extensionId), manager) } },
             )
             is VoiceSetup.Failed -> Problem(text.configUnreadable, setup.message, padding, page::begin)
-            else -> Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-                VoiceOrb(orbMode(talk), Modifier.fillMaxWidth().weight(0.44f).padding(vertical = Tokens.Space.l), level = { level?.value ?: 0f })
-                VoiceStatus(statusText(talk, text), error = talk.error)
-                Captions(talk.lines, Modifier.fillMaxWidth().weight(0.56f), padding.calculateBottomPadding())
+            else -> if (talk.avatar.negotiated) {
+                VoiceAvatarConversationBody(
+                    talk = talk,
+                    text = text,
+                    padding = padding,
+                    level = { level?.value ?: 0f },
+                    onSelectMode = page::setAvatarMode,
+                    onAttachSurface = page::attachAvatarSurface,
+                    onInterrupt = { running?.interrupt() },
+                    captions = { mod, capPadding -> Captions(talk.lines, mod, capPadding.calculateBottomPadding()) },
+                )
+            } else {
+                Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+                    VoiceOrb(orbMode(talk), Modifier.fillMaxWidth().weight(0.44f).padding(vertical = Tokens.Space.l), level = { level?.value ?: 0f })
+                    VoiceStatus(statusText(talk, text), error = talk.error)
+                    Captions(talk.lines, Modifier.fillMaxWidth().weight(0.56f), padding.calculateBottomPadding())
+                }
             }
         }
     }

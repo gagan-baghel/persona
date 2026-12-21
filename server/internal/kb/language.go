@@ -35,14 +35,19 @@ func (e *Engine) writingOwner(lang i18n.Lang) prompts.KBOwner {
 	return o
 }
 
+// ownerLang is the owner's hub language, falling back to Simplified Chinese for legacy prompts.
+func (e *Engine) ownerLang() i18n.Lang {
+	if e.OwnerLanguage != nil {
+		if l := e.OwnerLanguage(); i18n.Valid(l) {
+			return l
+		}
+	}
+	return i18n.ZhHans
+}
+
 // knowledgeOwner selects the owner's language once for a new non-recording model call.
 // It does not schedule refreshes or change stored source content.
 func (e *Engine) knowledgeOwner() prompts.KBOwner {
-	lang := i18n.ZhHans
-	if e.OwnerLanguage != nil {
-		if l := e.OwnerLanguage(); i18n.Valid(l) {
-			lang = l
-		}
-	}
+	lang := e.ownerLang()
 	return e.writingOwner(lang)
 }

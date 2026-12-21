@@ -13,6 +13,7 @@ import {
 import { VoiceAvatarController, type AvatarSocketLike, type AvatarSurfaceKind } from "./avatar";
 import type { AvatarDisplayMode, AvatarVideoSize } from "./avatar-layout";
 import { Uplink } from "./uplink";
+import { LocalBargeIn } from "./barge-in";
 import { INTERRUPT_FRAME, parseFrame, resendFrame, startFrame, textFrame } from "./frames";
 import {
   DEFAULT_INPUT_RATE, DEFAULT_OUTPUT_RATE, runOpen, SPEECH_GATE_FEATURE,
@@ -20,6 +21,7 @@ import {
 } from "./wire";
 import { ownedSub } from "../../lib/manager-choice";
 import type { Session } from "../../lib/types";
+import type { OutboundCallContextPacket } from "../../lib/voice-request";
 import type { VoiceCue } from "./cues";
 
 export type VoiceLiveState = "listening" | "hearing" | "speaking";
@@ -123,7 +125,7 @@ export interface VoiceSnapshot {
 export interface VoiceAudio {
   /** Opens the microphone (the browser asks for permission) and starts sending frames at `inputRate`. Rejects with
    *  VoiceAudioError. */
-  start(o: { inputRate: number; muted: boolean; onFrame: (frame: Int16Array, rate: number) => void; onEvent: (e: VoiceAudioEvent) => void }): Promise<void>;
+  start(o: { inputRate: number; muted: boolean; onFrame: (frame: Int16Array, rate: number, rms?: number) => void; onEvent: (e: VoiceAudioEvent) => void }): Promise<void>;
   setInputRate(rate: number): void;
   setMuted(on: boolean): void;
   /** PCM16 little-endian at `rate`, after what is already queued, with no gap. */
@@ -222,6 +224,8 @@ export const READY_TIMEOUT = 15_000;
 export const HEARING_QUIET = 2000;
 export const IDLE_LIMIT = 600_000;
 export const IDLE_CHECK = 30_000;
+/** Longest the PCM of a reply cut here is dropped while the extension's `clear` has not come (#33179). */
+export const PCM_CUT_MAX_MS = 2000;
 const RUN_LIMIT = 20;
 
 /** When a call that nothing happens in ends by itself (docs/assistant/voice.md 6.5). */
@@ -246,6 +250,8 @@ export class VoiceConversation {
   private listeners = new Set<() => void>();
   private readonly deps: VoiceDeps;
   private readonly recent: VoiceLine[];
+  private readonly callID?: string;
+  private readonly contextPacket?: OutboundCallContextPacket;
   private uplink = new Uplink();
   private audio: VoiceAudio | null = null;
   private socket: VoiceSocket | null = null;
@@ -264,6 +270,13 @@ export class VoiceConversation {
   /** The connection that last reported each run: only that one knows it (see `canResend`). */
   private runSeen = new Map<string, number>();
   private playing = false;
+  /** Local barge-in (barge-in.ts): the user talking over the voice cuts it off here at once. */
+  private readonly barge = new LocalBargeIn();
+  /** The voice's PCM generation (#33179): bumped by a cut made here (Interrupt, local barge-in), so the PCM of the cut
+   *  reply still on its way is dropped; `pcmAccepted` catches up with it once the extension's `clear` (its answer to the
+   *  interrupt, after the last of that reply) or a new reply comes, or after PCM_CUT_MAX_MS whatever happens. */
+  private pcmGen = 0;
+  private pcmAccepted = 0;
   private hearing = false;
   private hearingTick = 0;
   private resolved = false;
@@ -275,8 +288,10 @@ export class VoiceConversation {
   private epoch = 0;
   private timers = new Map<string, unknown>();
 
-  constructor(o: { mid: string; sid: string; extensionID: string; manager?: string; recent?: VoiceLine[]; deps: VoiceDeps }) {
+  constructor(o: { mid: string; sid: string; extensionID: string; manager?: string; recent?: VoiceLine[]; callID?: string; contextPacket?: OutboundCallContextPacket; deps: VoiceDeps }) {
     this.mid = o.mid;
+    this.callID = o.callID;
+    this.contextPacket = o.contextPacket;
     this.sid = o.sid;
     this.extensionID = o.extensionID;
     this.manager = o.manager;
@@ -352,8 +367,10 @@ export class VoiceConversation {
       await audio.start({
         inputRate: this.format.inputRate,
         muted: this.snap.muted,
-        onFrame: (frame, rate) => {
-          if (epoch === this.epoch) uplink.push(frame, rate);
+        onFrame: (frame, rate, rms) => {
+          if (epoch !== this.epoch) return;
+          uplink.push(frame, rate);
+          if (rms !== undefined && rate > 0) this.listenForBargeIn(rms, (frame.length / rate) * 1000);
         },
         onEvent: (e) => this.audioEvent(e, epoch),
       });
@@ -424,7 +441,24 @@ export class VoiceConversation {
     this.opus?.reset();
     this.audio?.clear();
     this.avatar.onClear(undefined);
+    this.barge.reset();
+    // what of the cut reply is still on its way is not played (pcmGen)
+    this.pcmGen++;
+    this.after(PCM_CUT_MAX_MS, "pcm-cut", () => this.acceptPCM());
     this.lastActivity = this.deps.now();
+  }
+
+  /** A frame of the microphone at level `rms`, `ms` long: the user talking over the voice for long enough, while it
+   *  plays and the microphone cancels echo, interrupts it here at once (barge-in.ts), as the Interrupt button does. */
+  private listenForBargeIn(rms: number, ms: number): void {
+    const armed = this.ready && this.playing && !this.snap.muted && this.audio?.cancelsEcho === true;
+    if (this.barge.push(rms, ms, armed)) this.interruptSpeech();
+  }
+
+  /** The cut reply's PCM is over: what comes now is played. */
+  private acceptPCM(): void {
+    this.cancel("pcm-cut");
+    this.pcmAccepted = this.pcmGen;
   }
 
   /** The page could not show the avatar's poster at `url`: the call's own avatar instead. */
@@ -519,6 +553,7 @@ export class VoiceConversation {
       history: historyOf(this.snap.captions), resume: this.snap.runs.filter((r) => runOpen(r.state)), echoCancellation: this.audio?.cancelsEcho,
       speechGate: true,
       ...(this.avatarOffered ? { avatar: AVATAR_OFFER } : {}),
+      ...(this.callID ? { mode: "call" as const, callID: this.callID, ...(this.contextPacket ? { contextPacket: this.contextPacket } : {}) } : {}),
     };
   }
 
@@ -589,12 +624,16 @@ export class VoiceConversation {
       const frame = parseFrame(data);
       if (frame) this.handle(frame);
     } else if (data instanceof ArrayBuffer && this.ready) {
+      // PCM of a reply cut here (interruptSpeech) still on its way is dropped; the avatar's Opus has its own gen
+      const cut = this.pcmAccepted !== this.pcmGen;
       if (!this.avatarNegotiated) {
+        if (cut) return;
         this.audio?.play(data, this.format.outputRate);
         return;
       }
       const parsed = parseAvatarAudioFrame(data);
       if (parsed.kind === "pcm") {
+        if (cut) return;
         this.avatar.onVoiceAsPCM();
         this.audio?.play(parsed.pcm, this.format.outputRate);
       } else if (parsed.kind === "opus") {
@@ -641,6 +680,8 @@ export class VoiceConversation {
   /** What the voice of a connection that went away still had to say is stale. */
   private dropSpeech(): void {
     this.audio?.clear();
+    this.barge.reset();
+    this.acceptPCM();
     this.playing = false;
     this.hearing = false;
   }
@@ -653,6 +694,8 @@ export class VoiceConversation {
         this.opus?.reset();
         this.audio?.clear();
         this.avatar.onClear(frame.gen);
+        this.barge.reset();
+        this.acceptPCM(); // what comes after the extension's clear is not the reply that was cut
         return;
       case "transcript":
         return this.caption(frame.transcript);
@@ -676,6 +719,7 @@ export class VoiceConversation {
         this.set({ link: frame.state });
         return;
       case "reply":
+        if (frame.state === "start") this.acceptPCM(); // a new reply: not the one cut here
         if (this.ready) {
           this.audio?.reply?.(frame.state === "start");
           if (frame.state === "end") this.avatar.onReplyEnded(this.playing);

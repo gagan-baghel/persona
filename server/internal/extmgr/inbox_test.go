@@ -17,10 +17,8 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mailwire"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -218,7 +216,6 @@ type inboxMail struct {
 	lists atomic.Int32
 }
 
-func (*inboxMail) Tools() []proto.Tool   { return nil } // registering the mail connector lists them
 func (*inboxMail) Handler() http.Handler { return http.NotFoundHandler() }
 func (*inboxMail) ListAccounts() ([]mailwire.MailAccount, error) {
 	return []mailwire.MailAccount{{ID: "acc1", Email: "me@example.com"}}, nil
@@ -478,11 +475,11 @@ func TestMergeRoundsBounds(t *testing.T) {
 func TestInboxSourcesAnswerTheManager(t *testing.T) {
 	h := newTestManager(t)
 	ctx := context.Background()
-	// The mail's text is the mail module's (its HTML read as text).
+	// The Mail program converts the HTML to text.
 	m := &inboxMail{inboxOnlyMail: inboxOnlyMail{testMail(t)}, full: map[uint32]*mailwire.MailMessage{9: {MailSummary: mailwire.MailSummary{Subject: "季度汇报", MessageID: "<m9@example.com>",
 		From: mailwire.Address{Name: "HR", Email: "hr@example.com"}, Date: "2026-10-27T03:00:00Z"}, HTML: "<p>请周五前提交</p>"}}}
 	h.mail = m
-	h.connectors = connector.NewRegistry(nil)
+	registerMailFixture(t, h)
 	g := &groupingConnector{}
 	_ = h.addConnector(g)
 	h.cfg.Inbox.Rules = "  示例规则  "
@@ -629,80 +626,6 @@ func TestInboxChangedTellsTheApps(t *testing.T) {
 	}
 }
 
-// GitHub's muted repositories are the inbox's (the manager's) mutes: the ones its options kept move there when the
-// manager connects; its settings list them from there and set them there; a repository without its owner is refused.
-func TestGitHubMutedReposAreTheInboxMutes(t *testing.T) {
-	h := newTestManager(t)
-	h.store = newKeepStore()
-	h.connectors = connector.NewRegistry(nil)
-	ctx := context.Background()
-	gh := newGitHubForTest(t, []string{"Example-Org/Old-Site"})
-	if err := h.addConnector(gh); err != nil {
-		t.Fatal(err)
-	}
-	fm, link := connectFakeManager(t, h)
-	eventually(t, 5*time.Second, "the old ones moved", func() bool {
-		fm.mu.Lock()
-		defer fm.mu.Unlock()
-		return slices.Equal(fm.repos["github"], []string{"Example-Org/Old-Site"})
-	})
-	eventually(t, 5*time.Second, "GitHub's options emptied", func() bool {
-		var kept struct {
-			MutedRepos []string `json:"muted_repos"`
-		}
-		_ = json.Unmarshal(gh.Options(), &kept)
-		return len(kept.MutedRepos) == 0
-	})
-	listed := func() []string {
-		for _, info := range h.listedConnectors(ctx, true) {
-			if info.ID == "github" {
-				var o struct {
-					MutedRepos []string `json:"muted_repos"`
-				}
-				_ = json.Unmarshal(info.Options, &o)
-				return o.MutedRepos
-			}
-		}
-		return nil
-	}
-	if got := listed(); !slices.Equal(got, []string{"Example-Org/Old-Site"}) {
-		t.Fatalf("GitHub's page lists %v", got)
-	}
-	if err := h.setConnectorOptions(ctx, "github", json.RawMessage(`{"ci":"all","muted_repos":["example-org/new"],"ignore_branches":["train/*"]}`)); err != nil {
-		t.Fatal(err)
-	}
-	if got := listed(); !slices.Equal(got, []string{"example-org/new"}) {
-		t.Fatalf("after setting: %v", got)
-	}
-	var o struct {
-		CI string `json:"ci"`
-	}
-	_ = json.Unmarshal(gh.Options(), &o)
-	if o.CI != "all" {
-		t.Fatalf("the CI choice did not reach GitHub: %s", gh.Options())
-	}
-	if err := h.setConnectorOptions(ctx, "github", json.RawMessage(`{"muted_repos":["nope"]}`)); err == nil {
-		t.Fatal("a repository without its owner was taken")
-	}
-	// Options that do not list them (no muted_repos, or null) leave the mutes as they are.
-	for _, opts := range []string{`{"ci":"off"}`, `{"ci":"off","muted_repos":null}`} {
-		if err := h.setConnectorOptions(ctx, "github", json.RawMessage(opts)); err != nil {
-			t.Fatal(err)
-		}
-		if got := listed(); !slices.Equal(got, []string{"example-org/new"}) {
-			t.Fatalf("after saving %s: %v", opts, got)
-		}
-	}
-	// The manager away: GitHub lists no options (the apps draw no inbox section for it): showing none muted would be
-	// untrue, and saving that would unmute every repository.
-	link.drop()
-	for _, info := range h.listedConnectors(ctx, true) {
-		if info.ID == "github" && info.Options != nil {
-			t.Fatalf("GitHub's options without the manager: %s", info.Options)
-		}
-	}
-}
-
 // An extension's inbox_item slot draws the item the manager keeps (inbox.item); none while it can't say.
 func TestUIItemAsksTheManager(t *testing.T) {
 	h := newTestManager(t)
@@ -741,6 +664,7 @@ func TestInboxMailReply(t *testing.T) {
 func TestInboxMailBodyPreservesUnknownAccount(t *testing.T) {
 	h := newTestManager(t)
 	h.mail = testMail(t) // No accounts: the lookup fails before any connection is attempted.
+	registerMailFixture(t, h)
 	_, handled, err := h.AppCall(context.Background(), assistantwire.AppCall{
 		AppID: assistantwire.AppInbox, Method: assistantwire.InboxMailBody,
 		Params: json.RawMessage(`{"account_id":"none","uid":1,"mailbox":"INBOX","readable":true}`),
@@ -772,12 +696,6 @@ func TestAIConfigOver(t *testing.T) {
 	if got.BaseURL != "http://gw" || got.APIKeyFile != "~/k" || got.Model != "other" {
 		t.Fatalf("over = %+v", got)
 	}
-}
-
-// newGitHubForTest is the GitHub connector with repositories its options still mute (as before they moved).
-func newGitHubForTest(t *testing.T, muted []string) githubwire.Connector {
-	t.Helper()
-	return newTestGitHub(t, githubwire.Config{Inbox: githubwire.InboxOptions{MutedRepos: muted}}, "Mac", nil)
 }
 
 // replyMail records what it was asked to send.

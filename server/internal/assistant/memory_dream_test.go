@@ -44,7 +44,7 @@ func TestMemoryDreamUsesOnlyNewUserText(t *testing.T) {
 }
 
 type dreamTestHub struct {
-	Hub
+	Hub        Hub
 	reads      int
 	writeReply func(op, id string) (json.RawMessage, error)
 	writes     []struct {
@@ -53,7 +53,7 @@ type dreamTestHub struct {
 	}
 }
 
-func (h *dreamTestHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *dreamTestHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method != DeviceAssistantMemory {
 		return h.Hub.DeviceCall(ctx, p)
 	}
@@ -89,7 +89,7 @@ func TestMemoryDreamProcessesIdleMainOnce(t *testing.T) {
 	f.judge = `{"body":"Prefers tea."}`
 	h := &dreamTestHub{Hub: f}
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
+	s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: h.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 	setSettings(t, s, func(v *Settings) {
 		v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
 	})
@@ -125,7 +125,7 @@ func TestMemoryDreamSettingsPrecedenceAndMidFlightAbort(t *testing.T) {
 		if init != nil {
 			init(f, st)
 		}
-		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
+		s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: h.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 		setSettings(t, s, func(v *Settings) {
 			v.Main, v.MainMachineID, v.MachineID, v.MemoryDreaming = "main", "server", "server", &on
 		})
@@ -373,7 +373,7 @@ func TestMemoryDreamReviewRouteRecoversLostApplyAndUndoReplies(t *testing.T) {
 	f.judge = `{"body":"Prefers tea."}`
 	st := &memStore{}
 	h := &dreamTestHub{Hub: f}
-	s := newServiceOnOpts(t, f, st, Options{Hub: h})
+	s := newServiceOnOpts(t, f, st, Options{Hub: &hubOver{Hub: f, deviceCall: h.deviceCall}})
 	setSettings(t, s, func(v *Settings) { v.Main, v.MainMachineID, v.MachineID = "main", "server", "server" })
 	read := func() map[string]any {
 		t.Helper()

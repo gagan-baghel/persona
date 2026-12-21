@@ -27,7 +27,8 @@ func assistantSessionStart(t *testing.T, bin, envFile string) []byte {
 	t.Setenv("PERSONA_HOME", t.TempDir())
 	t.Setenv("PERSONA_ASSISTANT", "1")
 	t.Setenv("PERSONA_ASSISTANT_BIN", bin)
-	t.Setenv("PERSONA_LARK_CLI_GATE", "synthetic-lease-never-persist")
+	t.Setenv("PERSONA_LARK_CLI_GATE", "")
+	t.Setenv("LARKSUITE_CLI_PROFILE", "private-profile")
 	t.Setenv("CLAUDE_ENV_FILE", envFile)
 	var out bytes.Buffer
 	RunHook(context.Background(), nil, strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"synthetic-session"}`), &out)
@@ -46,8 +47,8 @@ func TestClaudeSessionStartRestoresPathAfterSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for dir, body := range map[string]string{bin: "shim", raw: "raw"} {
-		if err := os.WriteFile(filepath.Join(dir, "lark-cli"), []byte("#!/bin/sh\nprintf '%s\\n' "+body+"\n"), 0o700); err != nil {
+	for path, body := range map[string]string{filepath.Join(bin, "ol"): "gate", filepath.Join(raw, "lark-cli"): "raw"} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' "+body+"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -62,8 +63,8 @@ func TestClaudeSessionStartRestoresPathAfterSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "synthetic-lease-never-persist") {
-		t.Fatal("lease leaked into a shell file")
+	if strings.Contains(string(data), "private-profile") {
+		t.Fatal("profile leaked into a shell file")
 	}
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
@@ -76,10 +77,10 @@ func TestClaudeSessionStartRestoresPathAfterSnapshot(t *testing.T) {
 				flags = []string{"-f", "-c"}
 			}
 			// Claude runs the snapshot first, then CLAUDE_ENV_FILE, then user source.
-			script := `PATH="$2:/usr/bin:/bin"; . "$1"; . "$1"; lark-cli; printf '%s\n%s\n' "${PATH%%:*}" "$KEEP_MARKER"`
+			script := `PATH="$2:/usr/bin:/bin"; . "$1"; . "$1"; ol; lark-cli; printf '%s\n%s\n' "${PATH%%:*}" "$KEEP_MARKER"`
 			cmd := exec.Command(program, append(flags, script, "fixture", envFile, raw)...)
 			out, err := cmd.CombinedOutput()
-			want := "shim\n" + bin + "\npreserved\n"
+			want := "gate\nraw\n" + bin + "\npreserved\n"
 			if err != nil || string(out) != want {
 				t.Fatalf("post-snapshot execution=%q err=%v want=%q", out, err, want)
 			}
@@ -189,8 +190,6 @@ func TestClaudeSessionStartConcurrentHooksLeaveOneBlock(t *testing.T) {
 			return "1"
 		case "PERSONA_ASSISTANT_BIN":
 			return bin
-		case "PERSONA_LARK_CLI_GATE":
-			return "synthetic-lease"
 		case "CLAUDE_ENV_FILE":
 			return envFile
 		}
@@ -237,20 +236,24 @@ func TestClaudeSessionStartPathFailureStopsSession(t *testing.T) {
 	}
 }
 
-func TestClaudeSessionStartWithoutEnvFileStopsSession(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX Claude Bash environment")
+func TestClaudeSessionStartWithoutBinOrEnvFileSkipsPATH(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	file := filepath.Join(t.TempDir(), "env")
+	for _, paths := range [][2]string{{t.TempDir(), ""}, {"", file}} {
+		t.Setenv("PERSONA_ASSISTANT_BIN", paths[0])
+		t.Setenv("CLAUDE_ENV_FILE", paths[1])
+		if err := persistAssistantShellPATH([]byte(`{"hook_event_name":"SessionStart"}`), os.Getenv); err != nil {
+			t.Fatal(err)
+		}
 	}
-	out := assistantSessionStart(t, t.TempDir(), "")
-	var reply map[string]any
-	if json.Unmarshal(out, &reply) != nil || reply["continue"] != false {
-		t.Fatalf("missing env-file support allowed a prepared shim to be bypassed: %s", out)
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("unexpected environment file: %v", err)
 	}
 }
 
 func TestOrdinarySessionStartLeavesEnvFileAlone(t *testing.T) {
 	t.Setenv("PERSONA_HOME", t.TempDir())
-	t.Setenv("PERSONA_LARK_CLI_GATE", "")
+	t.Setenv("PERSONA_ASSISTANT", "")
 	t.Setenv("PERSONA_ASSISTANT_BIN", t.TempDir())
 	envFile := filepath.Join(t.TempDir(), "session-env.sh")
 	t.Setenv("CLAUDE_ENV_FILE", envFile)

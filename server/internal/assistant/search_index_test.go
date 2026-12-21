@@ -16,12 +16,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/searchindex"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/chatsearch"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // memSearch is the index's store in memory, answering as the SQL does (db.SearchAssistantItems).
@@ -304,10 +302,9 @@ func TestSearchFindsChatsByWhatWasSaid(t *testing.T) {
 func TestSearchHidesInlineReferenceTrailersInOlderRows(t *testing.T) {
 	s, _, store := searchService(t)
 	body := "Use Review.\n\n<!-- persona-inline-v1 [[7,6,\"opaque-anchor\"]] -->"
-	err := store.PutSearchItems(t.Context(), "server", "trip", "", 1, []db.SearchItemRow{{
-		Seq: 1, ItemID: "inline#0", Role: "user", Body: body, Folded: chatsearch.Fold(body),
-	}}, false)
-	if err != nil {
+	if err := store.PutSearchItems(t.Context(), "server", "trip", "", 1, []db.SearchItemRow{{
+		Seq: 1, ItemID: "inline#0", Role: "user", Body: body, Folded: searchtext.Fold(body),
+	}}, false); err != nil {
 		t.Fatal(err)
 	}
 	result := searchFor(t, s, "Review")
@@ -705,67 +702,4 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 	if _, ok := s.searchIndex().IndexCursorOf("server", "chat-00"); !ok {
 		t.Fatal("surviving offline cursor lost during searchSweep")
 	}
-}
-
-// A conversation on a machine another manager owns is refused by the hub. Its read waits out the refusal's backoff (not
-// the minute of an ordinary failure) even while the conversation keeps changing, and is asked for again at once when
-// the machine becomes this manager's.
-func TestSearchWaitsForAnotherManagersMachine(t *testing.T) {
-	s, feed, _, list := searchFixture(t)
-	ctx := context.Background()
-	s.searchIndex().SweepIndex(ctx)
-	feed.reads = nil
-	feed.fail = anotherManagersMachine()
-	list.edit(t, "trip", func(c *proto.Session) { c.Rev = 2 })
-	before := time.Now()
-	s.searchIndex().SweepIndex(ctx)
-	if at, ok := s.searchIndex().RetryIndexOf("server", "trip"); !ok || at.Sub(before) < 4*time.Minute {
-		t.Fatalf("the refused read waits until %v (%v), want the refusal backoff", at, ok)
-	}
-	for rev := int64(3); rev <= 5; rev++ {
-		list.edit(t, "trip", func(c *proto.Session) { c.Rev = rev })
-		s.searchIndex().SweepIndex(ctx)
-	}
-	if !slices.Equal(feed.reads, []string{"trip 6"}) {
-		t.Fatalf("reads %v, want the one refused read while the conversation changed", feed.reads)
-	}
-
-	s.searchIndex().RetryOwnershipRefusals(func(string) bool { return false }) // nothing moved here
-	s.searchIndex().SweepIndex(ctx)
-	if len(feed.reads) != 1 {
-		t.Fatalf("reads %v after a change that moved no machine here", feed.reads)
-	}
-	s.searchIndex().RetryOwnershipRefusals(func(machine string) bool { return machine == "server" })
-	s.searchIndex().SweepIndex(ctx)
-	if !slices.Equal(feed.reads, []string{"trip 6", "trip 6"}) {
-		t.Fatalf("reads %v, want one more once the machine is this manager's", feed.reads)
-	}
-}
-
-// A machine that becomes this manager's while a read of it is out: the stale refusal that read brings back does not
-// start a wait, so the next sweep reads it.
-func TestSearchOwnershipChangeDuringARead(t *testing.T) {
-	s, feed, store, list := searchFixture(t)
-	ctx := context.Background()
-	s.searchIndex().SweepIndex(ctx)
-	idx := s.searchIndex()
-	idx.UseIndexFakes(func(ctx context.Context, machine, session string, after int) (searchindex.IndexPage, error) {
-		if session == "trip" {
-			idx.RetryOwnershipRefusals(func(string) bool { return true })
-			return searchindex.IndexPage{}, anotherManagersMachine()
-		}
-		return feed.fetch(ctx, machine, session, after)
-	}, store)
-	// Seed one earlier refusal so the change has a wait to end.
-	feed.reads = nil
-	list.edit(t, "trip", func(c *proto.Session) { c.Rev = 2 })
-	idx.SweepIndex(ctx)
-	if at, ok := idx.RetryIndexOf("server", "trip"); ok && at.After(time.Now()) {
-		t.Fatalf("a stale refusal set a wait until %v", at)
-	}
-}
-
-func anotherManagersMachine() error {
-	return busError(&rpc.Error{Code: assistantwire.CodeNoDevice, Message: "session.items on machine \"server\": another manager's",
-		Data: json.RawMessage(`{"reason":"` + devicewire.RefusalOtherManager + `"}`)})
 }

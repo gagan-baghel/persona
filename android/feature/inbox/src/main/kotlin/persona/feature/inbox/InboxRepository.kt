@@ -5,18 +5,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import persona.core.inbox.*
+import persona.feature.inbox.collab.CollabWorkspace
 
 private val emptyReplyComposers: StateFlow<ReplyComposers?> = MutableStateFlow(null)
 private val emptyConversationInbox: StateFlow<InboxConversations?> = MutableStateFlow(null)
 private val emptyLarkMessages: StateFlow<LarkMessagesRepository?> = MutableStateFlow(null)
+private val emptyCollaboration: StateFlow<CollabWorkspace?> = MutableStateFlow(null)
 private val emptyMessageReads: StateFlow<Set<InboxMessageRead>> = MutableStateFlow(emptySet())
 
 /** The Inbox pages' repository: the shared contract ([persona.core.inbox.InboxRepository]) and what only these pages read. */
 interface InboxRepository : persona.core.inbox.InboxRepository {
+    val handOffDirectory: HandOffDirectory? get() = null
     val conversationInbox: StateFlow<InboxConversations?> get() = emptyConversationInbox
     /** Optional all-chats browser; null in demo mode, lightweight fakes and while a real pairing assembles DI.
      * No request is made merely by creating it. */
     val larkMessages: StateFlow<LarkMessagesRepository?> get() = emptyLarkMessages
+    val collaboration: StateFlow<CollabWorkspace?> get() = emptyCollaboration
     val messageReads: StateFlow<Set<InboxMessageRead>> get() = emptyMessageReads
     val replyComposers: StateFlow<ReplyComposers?> get() = emptyReplyComposers
     suspend fun readingStore(): LarkReadingStore? = null

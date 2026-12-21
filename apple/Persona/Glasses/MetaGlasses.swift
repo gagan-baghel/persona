@@ -11,7 +11,7 @@ nonisolated struct GlassesError: LocalizedError, Sendable {
     var errorDescription: String? { message }
 }
 
-#if os(iOS) && canImport(MWDATCore) && canImport(MWDATCamera)
+#if os(iOS) && PERSONA_META_WEARABLES
 import MWDATCamera
 import MWDATCore
 import Observation

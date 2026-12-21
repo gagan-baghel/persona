@@ -75,6 +75,33 @@
   color: var(--green);
 }
 
+.task-detail-delivery-auth-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: var(--radius-control);
+  border: 1px solid color-mix(in srgb, var(--orange) 34%, var(--line));
+  background: color-mix(in srgb, var(--orange-tint) 65%, var(--surface));
+  color: var(--ink);
+  min-width: 0;
+}
+
+.task-detail-delivery-auth-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.task-detail-delivery-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-left: 23px;
+}
+
 /* Tier 1: Compact highlighted active blocking gates */
 .task-detail-active-gates {
   display: flex;
@@ -946,6 +973,9 @@
   background: none;
   padding: 0;
   font-size: var(--text-meta);
+}
+.task-detail-tabs .task-review-rounds .tasks-core-pill {
+  font-size: var(--text-label);
 }
 
 .task-detail-tabs .task-detail-spec,

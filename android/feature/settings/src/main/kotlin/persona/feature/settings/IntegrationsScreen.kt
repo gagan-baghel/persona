@@ -30,6 +30,7 @@ import persona.core.contracts.api.CurrentAssistant
 import persona.core.contracts.api.ExtensionManagement
 import persona.core.contracts.api.SUBSCRIPTIONS_UI
 import persona.core.contracts.api.supportsCapabilitiesCatalog
+import persona.core.contracts.api.supportsIntegrationsProjection
 import persona.core.contracts.generated.IntegrationCategoryID
 import persona.core.contracts.generated.IntegrationCategoryMeta
 import persona.core.designsystem.GroupPosition
@@ -101,9 +102,11 @@ internal fun IntegrationsPage(
     val extensionService = mine.extensions.takeUnless { services.demo }
     val assistantRepo = services.assistant.takeUnless { services.demo }
     val capabilitiesApi = services.capabilitiesCatalog.takeUnless { services.demo }
+    val projectionApi = services.integrationsProjection.takeUnless { services.demo }
     val supportsServerCatalog = !services.demo && capabilitiesApi != null && assistant.manager.supportsCapabilitiesCatalog()
-    val model = remember(channelService, extensionService, connectorsService, assistantRepo, capabilitiesApi, assistant.id) {
-        IntegrationsListModel(channelService, extensionService, connectorsService, assistantRepo, capabilitiesApi)
+    val supportsProjectionCatalog = !services.demo && !supportsServerCatalog && projectionApi != null && assistant.manager.supportsIntegrationsProjection()
+    val model = remember(channelService, extensionService, connectorsService, assistantRepo, capabilitiesApi, projectionApi, assistant.id) {
+        IntegrationsListModel(channelService, extensionService, connectorsService, assistantRepo, capabilitiesApi, projectionApi)
     }
     val state by model.state.collectAsState()
 
@@ -144,6 +147,7 @@ internal fun IntegrationsPage(
         larkChats = larkChats,
         assistant = assistant,
         supportsServerCatalog = supportsServerCatalog,
+        supportsProjectionCatalog = supportsProjectionCatalog,
         extensionService = extensionService,
     )
 
@@ -153,6 +157,7 @@ internal fun IntegrationsPage(
     val failingSubscriptions = subscriptionCounts?.second ?: 0
 
     val useServerUi = supportsServerCatalog || state.usesServerCapabilities
+    val useProjectionUi = !useServerUi && (supportsProjectionCatalog || state.usesIntegrationsProjection)
     val serverSnapshot = remember(res, state.serverCatalog, assistant.id, phonePermissionsOn) {
         state.serverCatalog?.let { raw ->
             buildServerCapabilityCatalog(
@@ -164,9 +169,20 @@ internal fun IntegrationsPage(
             )
         }
     }
+    val projectionSnapshot = remember(res, state.projectionCatalog, state.projectionManager, assistant.id, assistant.roster?.defaultManagerId) {
+        state.projectionCatalog?.let { raw ->
+            buildIntegrationProjectionCatalog(
+                res = res,
+                catalog = raw,
+                managerId = state.projectionManager ?: assistant.id,
+                defaultManagerId = assistant.roster?.defaultManagerId,
+            )
+        }
+    }
     val legacyCatalog = remember(
         res,
         useServerUi,
+        useProjectionUi,
         state.channels,
         state.extensions,
         state.connectors,
@@ -179,7 +195,7 @@ internal fun IntegrationsPage(
         owner,
         services.demo,
     ) {
-        if (useServerUi) IntegrationCatalogSnapshot()
+        if (useServerUi || useProjectionUi) IntegrationCatalogSnapshot()
         else buildIntegrationCatalog(
             res = res,
             input = IntegrationCatalogInput(
@@ -210,10 +226,17 @@ internal fun IntegrationsPage(
             ?: CapabilityCatalogPartition(emptyList(), emptyList())
     }
 
-    val legacyAttention = legacyCatalog.attentionCount + if (inboxSources && failingSubscriptions > 0) 1 else 0
-    val effectiveLegacyFilter = if (activeLegacyFilter == IntegrationFilter.Attention && legacyAttention == 0) {
+    val activeAttention = if (useProjectionUi) {
+        (projectionSnapshot?.attentionCount ?: 0) + if (inboxSources && failingSubscriptions > 0) 1 else 0
+    } else {
+        legacyCatalog.attentionCount + if (inboxSources && failingSubscriptions > 0) 1 else 0
+    }
+    val effectiveLegacyFilter = if (activeLegacyFilter == IntegrationFilter.Attention && activeAttention == 0) {
         IntegrationFilter.All
     } else activeLegacyFilter
+    val projectionSections = remember(projectionSnapshot, effectiveLegacyFilter) {
+        projectionSnapshot?.sections(effectiveLegacyFilter).orEmpty()
+    }
     val legacySections = remember(legacyCatalog, effectiveLegacyFilter) { legacyCatalog.sections(effectiveLegacyFilter) }
 
     val showInboxShortcut = !services.demo && inboxSources && onNavigate != null && if (useServerUi) {
@@ -263,7 +286,7 @@ internal fun IntegrationsPage(
                 JNotice(stringResource(R.string.settings_integrations_demo_notice))
             }
         }
-        if (!useServerUi && state.partialError) {
+        if (!useServerUi && !useProjectionUi && state.partialError) {
             item("integrations-partial-error") {
                 JNotice(
                     stringResource(R.string.settings_integrations_partial_error),
@@ -330,6 +353,22 @@ internal fun IntegrationsPage(
                 onRetry = { loadAll(false) },
                 onOpenDestination = onOpenDestination,
             )
+        } else if (useProjectionUi) {
+            integrationsProjectionContent(
+                state = state,
+                snapshot = projectionSnapshot,
+                sections = projectionSections,
+                activeFilter = effectiveLegacyFilter,
+                attentionCount = activeAttention,
+                detailKey = detailKey,
+                roster = roster,
+                logoApi = logoApi,
+                logoLoader = logoLoader,
+                errorText = state.projectionError?.let { projectionErrorMessage(res, it) },
+                onSelectFilter = { legacyFilterName = it.name },
+                onRetry = { loadAll(false) },
+                onOpenDestination = onOpenDestination,
+            )
         } else {
             legacyIntegrationsContent(
                 demo = services.demo,
@@ -337,7 +376,7 @@ internal fun IntegrationsPage(
                 catalog = legacyCatalog,
                 sections = legacySections,
                 activeFilter = effectiveLegacyFilter,
-                attentionCount = legacyAttention,
+                attentionCount = activeAttention,
                 detailKey = detailKey,
                 roster = roster,
                 logoApi = logoApi,
@@ -367,6 +406,7 @@ private fun IntegrationsLoadEffects(
     larkChats: Boolean,
     assistant: CurrentAssistant,
     supportsServerCatalog: Boolean,
+    supportsProjectionCatalog: Boolean,
     extensionService: ExtensionManagement?,
 ) {
     LaunchedEffect(
@@ -379,6 +419,7 @@ private fun IntegrationsLoadEffects(
         connection,
         assistant.id,
         supportsServerCatalog,
+        supportsProjectionCatalog,
     ) {
         if (!demo && connection == ConnectionState.Online) {
             model.load(
@@ -391,7 +432,7 @@ private fun IntegrationsLoadEffects(
             )
         }
     }
-    LaunchedEffect(extensionService, model, assistant.id, supportsServerCatalog) {
+    LaunchedEffect(extensionService, model, assistant.id, supportsServerCatalog, supportsProjectionCatalog) {
         if (extensionService != null) {
             ExtensionChanges.of(extensionService).collect {
                 model.load(
@@ -663,6 +704,111 @@ private fun CapabilitiesCategoryBar(
     }
 }
 
+private fun LazyListScope.integrationsProjectionContent(
+    state: IntegrationsUiState,
+    snapshot: IntegrationProjectionSnapshot?,
+    sections: List<IntegrationCatalogSection>,
+    activeFilter: IntegrationFilter,
+    attentionCount: Int,
+    detailKey: NavKey?,
+    roster: persona.core.contracts.api.ManagerRoster?,
+    logoApi: ExtensionManagement?,
+    logoLoader: coil3.ImageLoader?,
+    errorText: String?,
+    onSelectFilter: (IntegrationFilter) -> Unit,
+    onRetry: () -> Unit,
+    onOpenDestination: (IntegrationDestination) -> Unit,
+) {
+    if (errorText != null) {
+        item("projection-error") {
+            JNotice(
+                text = errorText,
+                modifier = Modifier
+                    .padding(top = Tokens.Space.m)
+                    .testTag("integrations-projection-error"),
+                status = Status.NeedsYou,
+                icon = PersonaIcons.error,
+                actionLabel = stringResource(R.string.settings_src_retry),
+                onAction = onRetry,
+            )
+        }
+        return
+    }
+    if (state.loading && snapshot == null) {
+        item("projection-loading") { JLoading() }
+        return
+    }
+    if (snapshot == null) return
+
+    if (snapshot.degradedSources.isNotEmpty()) {
+        item("projection-degraded") {
+            JNotice(
+                text = stringResource(R.string.settings_integ_v2_projection_degraded),
+                modifier = Modifier
+                    .padding(top = Tokens.Space.m)
+                    .testTag("integrations-projection-degraded"),
+                status = Status.NeedsYou,
+                actionLabel = stringResource(R.string.settings_src_retry),
+                onAction = onRetry,
+            )
+        }
+    }
+    item("projection-filters") {
+        IntegrationsFilterBar(
+            selected = activeFilter,
+            countOf = snapshot::count,
+            attentionCount = attentionCount,
+            onSelect = onSelectFilter,
+        )
+    }
+    if (sections.isEmpty()) {
+        item("projection-empty") {
+            val filtered = activeFilter != IntegrationFilter.All
+            JEmptyState(
+                title = stringResource(
+                    if (filtered) R.string.settings_integrations_empty_filtered_title
+                    else R.string.settings_integrations_empty_all_title,
+                ),
+                description = stringResource(
+                    if (filtered) R.string.settings_integrations_empty_filtered_detail
+                    else R.string.settings_integrations_empty_all_detail,
+                ),
+                icon = PersonaIcons.skills,
+                action = if (filtered) {
+                    {
+                        JButton(
+                            stringResource(R.string.settings_integrations_show_all),
+                            onClick = { onSelectFilter(IntegrationFilter.All) },
+                            kind = JButtonKind.Secondary,
+                            size = JButtonSize.Small,
+                        )
+                    }
+                } else null,
+            )
+        }
+        return
+    }
+    sections.forEach { section ->
+        item("proj-section-${section.group.name}") {
+            JSectionHeader(
+                stringResource(section.group.titleRes()),
+                count = section.items.size.takeIf { section.items.size > 1 },
+            )
+        }
+        itemsIndexed(section.items, key = { _, item -> item.key }) { index, item ->
+            JGroupItem(GroupPosition.of(index, section.items.size)) {
+                IntegrationCatalogRow(
+                    item = item,
+                    selected = isIntegrationItemSelected(item, detailKey, roster),
+                    logoApi = logoApi,
+                    logoLoader = logoLoader,
+                    onClick = item.destination?.let { dest -> { onOpenDestination(dest) } },
+                )
+            }
+        }
+    }
+}
+
 private fun LazyListScope.legacyIntegrationsContent(
     demo: Boolean,
     state: IntegrationsUiState,
@@ -680,7 +826,7 @@ private fun LazyListScope.legacyIntegrationsContent(
     item("integrations-filters") {
         IntegrationsFilterBar(
             selected = activeFilter,
-            catalog = catalog,
+            countOf = catalog::count,
             attentionCount = attentionCount,
             onSelect = onSelectFilter,
         )
@@ -846,7 +992,7 @@ private fun LazyListScope.integrationsQuickShortcuts(
 @Composable
 private fun IntegrationsFilterBar(
     selected: IntegrationFilter,
-    catalog: IntegrationCatalogSnapshot,
+    countOf: (IntegrationFilter) -> Int,
     attentionCount: Int,
     onSelect: (IntegrationFilter) -> Unit,
 ) {
@@ -862,7 +1008,7 @@ private fun IntegrationsFilterBar(
         JChip(
             text = stringResource(R.string.settings_integrations_filter_all),
             selected = selected == IntegrationFilter.All,
-            count = catalog.count(IntegrationFilter.All).takeIf { it > 0 },
+            count = countOf(IntegrationFilter.All).takeIf { it > 0 },
             onClick = { onSelect(IntegrationFilter.All) },
         )
         if (attentionCount > 0) {
@@ -877,19 +1023,19 @@ private fun IntegrationsFilterBar(
         JChip(
             text = stringResource(R.string.settings_integrations_filter_channels),
             selected = selected == IntegrationFilter.Channels,
-            count = catalog.count(IntegrationFilter.Channels).takeIf { it > 0 },
+            count = countOf(IntegrationFilter.Channels).takeIf { it > 0 },
             onClick = { onSelect(IntegrationFilter.Channels) },
         )
         JChip(
             text = stringResource(R.string.settings_integrations_filter_data),
             selected = selected == IntegrationFilter.Data,
-            count = catalog.count(IntegrationFilter.Data).takeIf { it > 0 },
+            count = countOf(IntegrationFilter.Data).takeIf { it > 0 },
             onClick = { onSelect(IntegrationFilter.Data) },
         )
         JChip(
             text = stringResource(R.string.settings_integrations_filter_tools),
             selected = selected == IntegrationFilter.Tools,
-            count = catalog.count(IntegrationFilter.Tools).takeIf { it > 0 },
+            count = countOf(IntegrationFilter.Tools).takeIf { it > 0 },
             onClick = { onSelect(IntegrationFilter.Tools) },
         )
     }

@@ -4,12 +4,14 @@ package managerupdate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
@@ -26,12 +28,8 @@ func TestLaunchdManagerCutoverRollbackVerdict(t *testing.T) {
 		t.Skip("requires a disposable PostgreSQL cluster")
 	}
 	requireManagerDrillClients(t, base)
-	policy := standalonePublishedPolicy
-	t.Cleanup(func() { standalonePublishedPolicy = policy })
-	standalonePublishedPolicy = func() (json.RawMessage, error) {
-		return json.RawMessage(`{"format":1,"manager_from_generation":1}`), nil
-	}
-	for _, phase := range []string{"unacknowledged", "quiesced", "may_commit", "committed"} {
+	useReferenceManager(t, "complete")
+	for _, phase := range []string{"unacknowledged", "quiesced", "may_commit", "committed", "chain", "old_writer"} {
 		t.Run(phase, func(t *testing.T) {
 			c, p := fixture(t)
 			url := prepareManagerDrillDB(t, base)
@@ -53,9 +51,22 @@ func TestLaunchdManagerCutoverRollbackVerdict(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if phase == "chain" || phase == "old_writer" {
+				useReferenceManager(t, "chain")
+				c.Exe, err = os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.BinarySHA256, err = hashFile(c.Exe)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(managerDrill, "guardian")
+				t.Setenv("GORACE", "atexit_sleep_ms=0")
+			}
 			prepare(t, p)
 			state := managerInstallState(p.Dir)
-			ctx, cancel := context.WithCancel(t.Context())
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			loaded, oldRestarts, stops := true, 0, 0
 			override := c.Command
@@ -88,6 +99,9 @@ func TestLaunchdManagerCutoverRollbackVerdict(t *testing.T) {
 						if err := errors.Join(err, conn.Close(ctx)); err != nil {
 							t.Fatal(err)
 						}
+						if phase == "old_writer" {
+							dropManagerDestination(t, state)
+						}
 						return nil, state.MarkQuiesced(status.AttemptID())
 					}
 					return nil, nil
@@ -107,6 +121,18 @@ func TestLaunchdManagerCutoverRollbackVerdict(t *testing.T) {
 					}
 					if sum != p.BinarySHA256 || loaded {
 						t.Fatal("candidate replaced a live service or did not match the verified image")
+					}
+					if phase == "old_writer" {
+						t.Fatal("the guardian launched after losing the chain destination")
+					}
+					if phase == "chain" {
+						cmd := exec.CommandContext(ctx, p.Binary, "manager", "run", "--dir", p.Dir)
+						if output, err := cmd.CombinedOutput(); err != nil {
+							t.Fatalf("candidate: %v: %s", err, output)
+						}
+						loaded = true
+						ready := Ready{ManagerID: p.ManagerID, RunID: p.RunID, PID: 777, Exe: p.Binary, Source: p.Source, Version: p.Version, NativeSHA256: p.BinarySHA256, ConfigSHA256: p.ConfigSHA256, Connected: true, StoresOpened: true, At: c.Now()}
+						return nil, writeJSON(filepath.Join(txDir(p), "ready.json"), ready)
 					}
 					if phase != "quiesced" {
 						status, err := state.Inspect()
@@ -132,7 +158,7 @@ func TestLaunchdManagerCutoverRollbackVerdict(t *testing.T) {
 								}
 							}
 						}
-						if err := state.ExecuteCutover(ctx, status.AttemptID(), referenceManagerRegistry("complete"), referenceManagerCompatibility, []backup.Target{target}, archive, []update.Swapped{{Target: p.Binary, Prev: filepath.Join(txDir(p), "previous")}}, nil, atCommit, nil); err != nil {
+						if err := state.ExecuteCutover(ctx, status.AttemptID(), referenceManagerRegistry("complete"), standalonePublishedPolicy, referenceManagerCompatibility, []backup.Target{target}, archive, []update.Swapped{{Target: p.Binary, Prev: filepath.Join(txDir(p), "previous")}}, nil, atCommit, nil); err != nil {
 							t.Fatal(err)
 						}
 						loaded = true
@@ -143,6 +169,24 @@ func TestLaunchdManagerCutoverRollbackVerdict(t *testing.T) {
 				}
 				return override(ctx, command, args...)
 			}
+			confirmed := make(chan error, 1)
+			if phase == "chain" {
+				go func() {
+					tick := time.NewTicker(20 * time.Millisecond)
+					defer tick.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-tick.C:
+							if r, err := readReceipt(p); err == nil && r.Ready != nil {
+								confirmed <- c.Acknowledge(ctx, p, "confirm")
+								return
+							}
+						}
+					}
+				}()
+			}
 			r, err := c.Run(ctx, p)
 			if err != nil {
 				t.Fatal(err)
@@ -151,7 +195,18 @@ func TestLaunchdManagerCutoverRollbackVerdict(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if phase == "unacknowledged" || phase == "quiesced" {
+			if phase == "chain" {
+				if r.Phase != "confirmed" || !r.Controlled || sum != p.BinarySHA256 || oldRestarts != 0 {
+					t.Fatalf("guardian failed to confirm: %+v", r)
+				}
+				if err := <-confirmed; err != nil {
+					t.Fatal(err)
+				}
+				assertManagerChain(t, state, url)
+			} else if phase == "unacknowledged" || phase == "quiesced" || phase == "old_writer" {
+				if phase == "old_writer" && !strings.Contains(r.Error, "bridge release") {
+					t.Fatalf("missing bridge advice: %+v", r)
+				}
 				if r.Phase != "rollback" || sum != p.PreviousSHA256 || oldRestarts != 1 || !loaded {
 					t.Fatalf("pre-commit rollback: phase %s, old restarts %d, loaded %v", r.Phase, oldRestarts, loaded)
 				}
@@ -193,6 +248,7 @@ func TestDevelopmentCutoverIgnoresAnOrdinaryPackage(t *testing.T) {
 }
 
 func TestManagerCutoverBindsTheServingDatabase(t *testing.T) {
+	useReferenceManager(t, "complete")
 	base := os.Getenv(dbtest.Env)
 	if base == "" {
 		t.Skip("requires a disposable PostgreSQL cluster")
@@ -369,5 +425,224 @@ func TestInterruptedControlledGuardianRequiresARecordedRestore(t *testing.T) {
 				t.Fatalf("recorded pre-commit restoration did not resume: %s, %d boots", r.Phase, boots)
 			}
 		})
+	}
+}
+
+func dropManagerDestination(t *testing.T, state upgrade.InstallState) {
+	t.Helper()
+	path := state.DiagnosticPath()
+	var record map[string]any
+	if ok, err := update.Load(path, &record); !ok || err != nil {
+		t.Fatal(err)
+	}
+	change := record["cutover"].([]any)[0].(map[string]any)
+	if change["to_generation"] != float64(3) {
+		t.Fatalf("missing planned destination: %v", change)
+	}
+	delete(change, "to_generation")
+	if err := writeJSON(path, record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertManagerChain(t *testing.T, state upgrade.InstallState, url string) {
+	t.Helper()
+	if status, err := state.Inspect(); err != nil || status.Phase() != upgrade.NoAttempt() {
+		t.Fatalf("unconfirmed: %v, %v", status.Phase(), err)
+	}
+	paths, err := filepath.Glob(filepath.Join(state.BackupRoot(), "snapshot-*", "manifest.json"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("expected one recovery set: %v %v", paths, err)
+	}
+	var manifest struct {
+		Databases []struct {
+			Part string
+			From int64 `json:"from_generation"`
+			To   int64 `json:"to_generation"`
+		}
+	}
+	if ok, err := update.Load(paths[0], &manifest); !ok || err != nil {
+		t.Fatal(err)
+	}
+	if d := manifest.Databases; len(d) != 1 || d[0].Part != "manager" || d[0].From != 1 || d[0].To != 3 {
+		t.Fatalf("recovery set: %+v", d)
+	}
+	d, err := db.Attach(t.Context(), url, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ledger, err := db.ReadMigrationLedger(t.Context(), d)
+	receipts := ledger.Receipts(db.ManagerMigrationTrack())
+	if err != nil || len(receipts) != 2 || receipts[0].UnitID != "reference_manager_split" || receipts[1].UnitID != "reference_manager_finish" || receipts[1].Generation != 3 {
+		t.Fatalf("Manager receipts: %+v, %v", receipts, err)
+	}
+}
+
+func TestManagerCandidateRejectsBeforeCommit(t *testing.T) {
+	useReferenceManager(t, "chain")
+	base := os.Getenv(dbtest.Env)
+	if base == "" {
+		t.Skip("requires a disposable PostgreSQL cluster")
+	}
+	ctx := t.Context()
+	dir := t.TempDir()
+	raw := prepareManagerDrillDB(t, base)
+	if err := writeJSON(filepath.Join(dir, "manager.json"), map[string]string{"database_url": raw}); err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := selectManagerCutover(ctx, dir, 2, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := hashFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := update.Build{Version: "previous", Number: 1}
+	staged := stageReferenceManager(t, dir, exe, true)
+	dbHandle, err := db.Attach(ctx, raw, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged.FromGeneration = 2
+	staged.ActiveDatabase, err = dbHandle.Identity(ctx)
+	dbHandle.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, checked := range []bool{false, true} {
+		staged.CheckedChain = checked
+		s := developmentState{Launcher: launcherIdentity(launcher)}
+		if checked {
+			s.Launcher = "different/1/"
+		}
+		cutover, err := prepareDevelopmentCutover(ctx, dir, launcher, &s, staged)
+		if cutover.active() || !errors.Is(err, errManagerBridge) {
+			t.Fatalf("unsafe launcher handoff: %v", err)
+		}
+	}
+	build := developmentBuild(staged)
+	id, err := beginManagerCutover(dir, plan, build, "previous", exe, sum, update.Swapped{Target: exe, Prev: exe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := managerInstallState(dir)
+	if err := state.MarkQuiesced(id); err != nil {
+		t.Fatal(err)
+	}
+	reject := func(ctx context.Context, url string, want string) {
+		t.Helper()
+		ok, err := AdmitManagerStartup(ctx, dir, build, url)
+		if ok || err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("candidate admission = %t, %v, want %q", ok, err, want)
+		}
+		status, err := state.Inspect()
+		if err != nil || status.Phase() != upgrade.Quiesced() || status.BlocksRollback() {
+			t.Fatalf("lost rollback: %v, %v", status.Phase(), err)
+		}
+	}
+	short, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	reject(short, raw, "deadline exceeded")
+	reject(ctx, prepareManagerDrillDB(t, base), "no longer matches")
+	conn, err := pgx.Connect(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(ctx, `CREATE SCHEMA alternate;
+		CREATE TABLE alternate.schema_migrations (LIKE public.schema_migrations INCLUDING ALL);
+		INSERT INTO alternate.schema_migrations SELECT * FROM public.schema_migrations;`)
+	if err := errors.Join(err, conn.Close(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	other := managerSchemaURL(t, raw, "alternate")
+	reject(ctx, other, "no longer matches")
+	dropManagerDestination(t, state)
+	reject(ctx, raw, "bridge release")
+	if paths, err := filepath.Glob(filepath.Join(state.BackupRoot(), "snapshot-*")); err != nil || len(paths) != 0 {
+		t.Fatalf("unexpected dump: %v, %v", paths, err)
+	}
+}
+
+func managerSchemaURL(t *testing.T, raw, schema string) string {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func TestManagerAuthorityAndSelectionRespectSchema(t *testing.T) {
+	useReferenceManager(t, "chain")
+	base := os.Getenv(dbtest.Env)
+	if base == "" {
+		t.Skip("requires a disposable PostgreSQL cluster")
+	}
+	ctx := t.Context()
+	raw := prepareManagerDrillDB(t, base)
+	c, p := fixture(t)
+	c.FileCheck = func(string, int) error { return nil }
+	path := filepath.Join(p.Dir, "manager.json")
+	configure := func(schema string) {
+		t.Helper()
+		if err := writeJSON(path, map[string]string{"id": p.ManagerID, "database_url": managerSchemaURL(t, raw, schema)}); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		p.ConfigSHA256, err = hashFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	active, err := db.Attach(ctx, raw, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	id, err := active.Identity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `CREATE SCHEMA alternate;
+		CREATE TABLE alternate.settings (LIKE public.settings INCLUDING ALL);
+		INSERT INTO alternate.settings(key,value) VALUES ('assistant','{"main":"example","machine_id":"fixture"}')`); err != nil {
+		t.Fatal(err)
+	}
+	configure("alternate,public")
+	if _, err := c.ReadAuthority(ctx, p); err == nil {
+		t.Fatal("accepted authority from a shadow table")
+	}
+	configure("alternate")
+	if _, err := conn.Exec(ctx, "CREATE TABLE alternate.schema_migrations (LIKE public.schema_migrations INCLUDING ALL)"); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := c.ReadAuthority(ctx, p); err != nil || a.Main != "example" {
+		t.Fatalf("private authority: %+v, %v", a, err)
+	}
+	if _, _, err := selectManagerCutover(ctx, p.Dir, 2, id); err == nil || !strings.Contains(err.Error(), "configured database changed") {
+		t.Fatalf("different serving schema: %v", err)
+	}
+	configure("public")
+	if _, err := conn.Exec(ctx, "CREATE TABLE alternate.device_tokens(id int)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, current := range []string{"", id} {
+		if _, _, err := selectManagerCutover(ctx, p.Dir, 2, current); err == nil || !strings.Contains(err.Error(), "separate database") {
+			t.Fatalf("admitted a shared database: %v", err)
+		}
 	}
 }

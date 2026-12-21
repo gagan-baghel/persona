@@ -66,19 +66,22 @@ interface EvictionCandidate {
 }
 
 /**
- * Strips live-connection write capabilities (such as `conversation_pins_supported`)
- * from cached `sidebarConfig` snapshots so offline restores never inherit write
- * authorization across Hubs, Managers, or server rollbacks, while keeping cached
- * display lists (`pinned_conversations`, `leaders`, etc.) readable offline.
+ * Strips live-connection write/capability flags (`conversation_pins_supported`,
+ * `conversation_pins_orthogonal`) from cached `sidebarConfig` snapshots so offline
+ * restores never inherit live capabilities across Hubs, Managers, or server rollbacks,
+ * while keeping cached display lists (`pinned_conversations`, `leaders`, etc.) readable offline.
  */
 export function sanitizeSnapshotSidebarConfig(sidebarConfig?: string): string | undefined {
   if (typeof sidebarConfig !== 'string' || !sidebarConfig) return sidebarConfig;
   const record = parsed(sidebarConfig);
-  if (!Object.keys(record).length || !Object.prototype.hasOwnProperty.call(record, 'conversation_pins_supported')) {
+  const hasSupported = Object.prototype.hasOwnProperty.call(record, 'conversation_pins_supported');
+  const hasOrthogonal = Object.prototype.hasOwnProperty.call(record, 'conversation_pins_orthogonal');
+  if (!Object.keys(record).length || (!hasSupported && !hasOrthogonal)) {
     return sidebarConfig;
   }
   const clean: Payload = { ...record };
   delete clean['conversation_pins_supported'];
+  delete clean['conversation_pins_orthogonal'];
   return JSON.stringify(clean);
 }
 

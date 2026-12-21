@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/healthhost"
@@ -317,7 +316,7 @@ func TestFeedOfNeverNotedChatIsNotToldByAnotherComputersAssistantRow(t *testing.
 	})
 }
 
-// #12216 item 16: an extension's feed of a visible conversation keeps non-health views.FeedView items
+// #12216 item 16: an extension's feed of a visible conversation keeps non-health view items
 // aligned with its views, view_actions and view_blocks snapshot, while omitting empty-ref and
 // health-prefixed view items/views/view_actions defensively. A health conversation's feed stays 404.
 func TestConversationFeedViewsToAnExtension(t *testing.T) {
@@ -360,7 +359,7 @@ func TestConversationFeedViewsToAnExtension(t *testing.T) {
 		{"conv1", "", map[string]any{"view": map[string]any{"title": "Missing ref view"}}},
 		{"h0", healthChatID, map[string]any{"view": map[string]any{"id": healthChatID, "title": "Sleep review"}}},
 	} {
-		if _, err := e.s.appendFeedAt(ctx, entry.conv, views.FeedView, entry.ref, entry.body, at); err != nil {
+		if _, err := e.s.appendFeedAt(ctx, entry.conv, assistantwire.FeedView, entry.ref, entry.body, at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -387,7 +386,7 @@ func TestConversationFeedViewsToAnExtension(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 				t.Fatalf("%s (%s): unmarshal: %v", path, role, err)
 			}
-			if !slices.ContainsFunc(out.Items, func(it FeedItem) bool { return it.Kind == views.FeedView && it.Ref == shownViewID }) {
+			if !slices.ContainsFunc(out.Items, func(it FeedItem) bool { return it.Kind == assistantwire.FeedView && it.Ref == shownViewID }) {
 				t.Errorf("%s (%s): missing %s feedView item: %+v", path, role, shownViewID, out.Items)
 			}
 			if _, ok := out.Views[shownViewID]; !ok {

@@ -132,6 +132,7 @@ func TestDarwinAgentProfile(t *testing.T) {
 		`  (subpath "` + D + `/extensions/staging")`,
 		`  (subpath "` + D + `/plugins")`,
 		`  (subpath "` + D + `/node-plugins")`,
+		`  (subpath "` + D + `/agy-usage")`,
 		`  (subpath "` + D + `/managers")`,
 		`  (subpath "` + D + `/extensions/run")`,
 		`  (subpath "` + D + `/run"))`,
@@ -444,6 +445,62 @@ func TestLinuxAgentArgumentLimit(t *testing.T) {
 	argv := []string{"/bin/echo", "hello"}
 	if got, _, st := WrapAgent(plan, argv, nil); st.State != AgentSkipped || !strings.Contains(st.Why, "9000") || !slices.Equal(got, argv) {
 		t.Fatalf("%+v %q", st, got)
+	}
+}
+
+// The parent walks of LinuxAgent and DarwinAgent stop at "/", at "." and at any other root, which is its own parent. On
+// Windows a walk from a data directory ends at its volume root (`E:\`), which never becomes "/": LinuxAgent used to
+// spin there forever (TestLinuxAgentArgumentLimit hung the package). LinuxAgent binds each folder above the data
+// directory, deepest first, up to but not including the root.
+func TestAgentParentWalkStopsAtAnyRoot(t *testing.T) {
+	tops, inner := []string{"/", "."}, []string{"/a", "/a/b", "a", ".."}
+	if runtime.GOOS == "windows" {
+		tops = append(tops, `C:\`, `\\server\share\`)
+		inner = append(inner, `C:\a`, `\\server\share\a`)
+	}
+	for _, p := range tops {
+		if !atWalkTop(p) {
+			t.Errorf("%q is a root, but a walk would go on", p)
+		}
+	}
+	for _, p := range inner {
+		if atWalkTop(p) {
+			t.Errorf("%q is not a root, but a walk would stop", p)
+		}
+	}
+
+	dir, home := filepath.Join(t.TempDir(), "state"), t.TempDir()
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := realPath(dir)
+	root := filepath.VolumeName(data) + string(filepath.Separator)
+	want := []string{"bwrap", "--die-with-parent", "--unshare-user", "--bind", "/", "/", "--dev-bind", "/dev", "/dev"}
+	for p := filepath.Dir(data); p != root; p = filepath.Dir(p) {
+		want = append(want, "--bind", p, p)
+	}
+	type result struct {
+		args []string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		args, err := LinuxAgent("bwrap", AgentPlan{DataDirs: []string{dir}, Home: home})
+		done <- result{args, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if got := r.args[:min(len(r.args), len(want))]; !slices.Equal(got, want) {
+			t.Errorf("args start\n%q\nwant\n%q", got, want)
+		}
+		if root != "/" && slices.Contains(r.args, root) {
+			t.Errorf("the volume root %s is bound: %q", root, r.args)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("LinuxAgent's parent walk from %s did not end", data)
 	}
 }
 

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -68,9 +70,9 @@ func TestCodexApprovalSurvivesReconnect(t *testing.T) {
 			t.Run(kind+"/"+name, func(t *testing.T) {
 				a, b := codexTestNode(t), codexTestNode(t)
 				k := newAssistantKeeper()
-				a.keeper = k
-				b.keeper = k
-				a.larkCfg, a.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+				a.keeperState = k
+				b.keeperState = k
+				a.setPolicy(olCfg(), time.Now().Add(time.Hour))
 				// Default mode: Full access would let the connector send through without a card (#25228).
 				a.noteModes(testThread, "default", "")
 				p := keptProc(t, a, testThread, "codex")
@@ -130,7 +132,7 @@ func TestCodexDisconnectedApprovalStopsWaiting(t *testing.T) {
 	for _, reason := range []string{"stop", "expiry", "reconnect-timeout"} {
 		t.Run(reason, func(t *testing.T) {
 			n := codexTestNode(t)
-			n.keeper = newAssistantKeeper()
+			n.keeperState = newAssistantKeeper()
 			p := &assistantProc{exited: make(chan struct{})}
 			c := &codexConn{n: n, p: p}
 			asked, _, disconnect := approvalPeer(t, n)
@@ -166,7 +168,7 @@ func TestCodexReportsToAdoptedNode(t *testing.T) {
 	oldHub, newHub := withFakeHub(t, a), withFakeHub(t, b)
 	p, c, _ := newFakeCodex(t, a, t.TempDir())
 	p.id = testThread
-	p.owner.Store(b)
+	b.bindOwner(p)
 	c.notification("item/agentMessage/delta", json.RawMessage(`{"delta":"continued"}`))
 	waitFor(t, "delta on new connection", func() bool {
 		newHub.mu.Lock()
